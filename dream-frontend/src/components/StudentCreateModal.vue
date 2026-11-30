@@ -36,7 +36,7 @@
         <div class="flex items-center gap-4">
           <label
             for="avatar-upload-input"
-            class="relative w-18 h-18 sm:w-20 sm:h-20 rounded-full bg-slate-100 ring-2 ring-slate-200 grid place-items-center overflow-hidden cursor-pointer shrink-0 hover:ring-teal-500 transition"
+            class="relative w-18 h-18 sm:w-20 sm:h-20 rounded-full bg-slate-100 ring-2 ring-slate-200 grid place-items-center overflow-hidden cursor-pointer shrink-0 hover:ring-indigo-500 transition"
           >
             <img
               v-if="avatarDataUrl"
@@ -58,7 +58,7 @@
             <input
               id="avatar-upload-input"
               type="file"
-              accept="image/*"
+              accept="image/jpeg,image/png,image/webp"
               class="hidden"
               @change="handleAvatarFileSelect"
             />
@@ -87,7 +87,7 @@
             type="text"
             maxlength="32"
             :placeholder="t('profile.modal.realNamePlaceholder')"
-            class="w-full h-11 px-3.5 rounded-xl border border-slate-200 focus:border-teal-500 focus:ring-2 focus:ring-teal-500/20 outline-none text-sm bg-white transition"
+            class="w-full h-11 px-3.5 rounded-xl border border-slate-200 bg-slate-50/70 focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-500/15 outline-none text-[16px] text-slate-900 transition"
           />
         </div>
 
@@ -104,7 +104,7 @@
               maxlength="24"
               :disabled="isEditMode"
               :placeholder="t('profile.modal.englishNamePlaceholder')"
-              class="w-full h-11 px-3.5 rounded-xl border border-slate-200 focus:border-teal-500 focus:ring-2 focus:ring-teal-500/20 outline-none text-sm bg-white disabled:bg-slate-100 disabled:text-slate-500 transition"
+              class="w-full h-11 px-3.5 rounded-xl border border-slate-200 bg-slate-50/70 focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-500/15 outline-none text-[16px] text-slate-900 disabled:bg-slate-100 disabled:text-slate-500 transition"
               @input="onNicknameInput"
             />
           </div>
@@ -119,7 +119,7 @@
               maxlength="1"
               :disabled="isEditMode"
               :placeholder="t('profile.modal.surnameInitialPlaceholder')"
-              class="w-full h-11 px-2 rounded-xl border border-slate-200 focus:border-teal-500 focus:ring-2 focus:ring-teal-500/20 outline-none text-sm text-center uppercase font-bold bg-white disabled:bg-slate-100 disabled:text-slate-500 transition"
+              class="w-full h-11 px-2 rounded-xl border border-slate-200 bg-slate-50/70 focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-500/15 outline-none text-[16px] text-slate-900 text-center uppercase font-bold disabled:bg-slate-100 disabled:text-slate-500 transition"
               @input="onInitialInput"
             />
           </div>
@@ -134,7 +134,7 @@
               min="1"
               max="99"
               :placeholder="t('profile.modal.agePlaceholder')"
-              class="w-full h-11 px-2 rounded-xl border border-slate-200 focus:border-teal-500 focus:ring-2 focus:ring-teal-500/20 outline-none text-sm text-center bg-white transition"
+              class="w-full h-11 px-2 rounded-xl border border-slate-200 bg-slate-50/70 focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-500/15 outline-none text-[16px] text-slate-900 text-center transition"
               @input="onNicknameInput"
             />
           </div>
@@ -142,9 +142,9 @@
 
         <!-- Real-time Live Preview Card (PRD/Prototype Spec) -->
         <div class="rounded-xl bg-slate-50 border border-slate-200/80 p-3.5 space-y-1">
-          <div class="flex items-center justify-between text-xs text-slate-500">
+          <div class="flex items-center justify-between text-xs text-slate-600">
             <span>{{ t('profile.modal.previewTitle') }}</span>
-            <span class="text-[11px] text-slate-500 flex items-center gap-1">
+            <span class="text-[11px] text-slate-600 flex items-center gap-1">
               <svg class="w-3 h-3 text-slate-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
               </svg>
@@ -154,7 +154,7 @@
 
           <div
             class="font-mono text-lg sm:text-xl font-bold tracking-tight"
-            :class="previewNickname ? 'text-teal-700' : 'text-slate-300'"
+            :class="previewNickname ? 'text-indigo-700' : 'text-slate-500'"
           >
             {{ previewNickname || 'AliceZ12' }}
           </div>
@@ -207,7 +207,7 @@
             type="text"
             maxlength="3"
             :placeholder="t('profile.modal.suffixPlaceholder')"
-            class="w-36 h-11 px-3.5 rounded-xl border border-slate-200 focus:border-teal-500 focus:ring-2 focus:ring-teal-500/20 outline-none text-sm lowercase bg-white transition"
+            class="w-36 h-11 px-3.5 rounded-xl border border-slate-200 bg-slate-50/70 focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-500/15 outline-none text-[16px] text-slate-900 lowercase transition"
             @input="onNicknameInput"
           />
         </div>
@@ -223,8 +223,8 @@
               v-for="genderOption in (['male', 'female', 'undisclosed'] as const)"
               :key="genderOption"
               @click="form.gender = genderOption"
-              class="h-11 px-4 rounded-lg font-medium transition min-h-[44px] min-w-[64px]"
-              :class="form.gender === genderOption ? 'bg-white text-teal-700 shadow-sm' : 'text-slate-600 hover:text-slate-900'"
+              class="h-11 px-4 rounded-lg font-semibold transition min-h-[44px] min-w-[64px]"
+              :class="form.gender === genderOption ? 'bg-white text-indigo-700' : 'text-slate-600 hover:text-slate-900'"
             >
               {{ t(`profile.modal.${genderOption}`) }}
             </button>
@@ -240,7 +240,7 @@
             id="student-birth-date"
             v-model="form.birthDate"
             type="date"
-            class="w-full h-11 px-3.5 rounded-xl border border-slate-200 focus:border-teal-500 focus:ring-2 focus:ring-teal-500/20 outline-none text-sm bg-white transition"
+            class="w-full h-11 px-3.5 rounded-xl border border-slate-200 bg-slate-50/70 focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-500/15 outline-none text-[16px] text-slate-900 transition"
           />
         </div>
 
@@ -258,27 +258,32 @@
 
       <!-- Modal Footer (Action Buttons with >= 44px height) -->
       <div class="px-5 py-3 border-t border-slate-100 flex gap-3 shrink-0 bg-white">
-        <button
-          type="button"
+        <DreamButton
+          variant="secondary"
           @click="handleClose"
-          class="flex-1 h-11 rounded-xl border border-slate-200 text-sm font-medium text-slate-700 hover:bg-slate-50 transition min-h-[44px]"
+          class="flex-1"
         >
           {{ t('common.cancel') }}
-        </button>
-        <button
-          type="button"
+        </DreamButton>
+        <DreamButton
+          variant="primary"
           :disabled="isSubmitDisabled"
+          :loading="submitting"
           @click="handleSubmit"
-          class="flex-[2] h-11 rounded-xl bg-teal-600 text-white text-sm font-medium hover:bg-teal-700 disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed transition flex items-center justify-center gap-2 min-h-[44px]"
+          class="flex-[2]"
         >
-          <svg v-if="submitting" class="animate-spin w-4 h-4 text-white" viewBox="0 0 24 24" fill="none">
-            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-            <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"></path>
-          </svg>
-          <span>{{ isEditMode ? t('profile.modal.submitUpdate') : t('profile.modal.submitCreate') }}</span>
-        </button>
+          {{ isEditMode ? t('profile.modal.submitUpdate') : t('profile.modal.submitCreate') }}
+        </DreamButton>
       </div>
     </div>
+
+    <AvatarCropperModal
+      v-model:visible="avatarCropperVisible"
+      :file="avatarCropperFile"
+      :busy="croppingAvatar"
+      @confirm="handleStudentAvatarCropped"
+      @cancel="avatarCropperFile = null"
+    />
   </div>
 </template>
 
@@ -286,6 +291,9 @@
 import { ref, computed, watch, reactive } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useProfileStore } from '../stores/profile';
+import { blobToDataUrl } from '../utils/avatarCrop';
+import AvatarCropperModal from './AvatarCropperModal.vue';
+import { DreamButton } from './ui';
 import type {
   StudentProfileDto,
   StudentGender,
@@ -332,6 +340,9 @@ const form = reactive({
 
 const avatarDataUrl = ref<string>('');
 const avatarCroppedInfo = ref<string>('');
+const avatarCropperVisible = ref<boolean>(false);
+const avatarCropperFile = ref<File | null>(null);
+const croppingAvatar = ref<boolean>(false);
 const submitting = ref<boolean>(false);
 const errorMessage = ref<string>('');
 
@@ -437,35 +448,26 @@ function onNicknameInput() {
 function handleAvatarFileSelect(e: Event) {
   const target = e.target as HTMLInputElement;
   const file = target.files?.[0];
+  target.value = '';
   if (!file) return;
 
-  const reader = new FileReader();
-  reader.onload = (evt: ProgressEvent<FileReader>) => {
-    const rawUrl = evt.target?.result as string;
-    if (!rawUrl) return;
+  avatarCropperFile.value = file;
+  avatarCropperVisible.value = true;
+}
 
-    const img = new Image();
-    img.onload = () => {
-      const canvas = document.createElement('canvas');
-      const size = 200;
-      canvas.width = size;
-      canvas.height = size;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-
-      const minSide = Math.min(img.width, img.height);
-      const sx = (img.width - minSide) / 2;
-      const sy = (img.height - minSide) / 2;
-      ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
-
-      const webpUrl = canvas.toDataURL('image/webp', 0.85);
-      avatarDataUrl.value = webpUrl;
-      const approxKb = Math.round((webpUrl.length * 0.75) / 1024);
-      avatarCroppedInfo.value = `${t('profile.modal.avatarSuccess')} (${approxKb} KB)`;
-    };
-    img.src = rawUrl;
-  };
-  reader.readAsDataURL(file);
+async function handleStudentAvatarCropped(payload: { blob: Blob; fileName: string }) {
+  croppingAvatar.value = true;
+  try {
+    const webpUrl = await blobToDataUrl(payload.blob);
+    avatarDataUrl.value = webpUrl;
+    avatarCroppedInfo.value = t('profile.modal.avatarSuccess');
+  } catch {
+    errorMessage.value = t('avatarCropper.cropFailed');
+  } finally {
+    avatarCropperVisible.value = false;
+    avatarCropperFile.value = null;
+    croppingAvatar.value = false;
+  }
 }
 
 function resetForm() {

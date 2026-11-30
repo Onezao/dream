@@ -247,15 +247,18 @@
 
 ## 4. UI 组件库搭配与 100% Tailwind 铁律
 
-### 4.1 组件库选型搭配
+### 4.1 组件库选型搭配与视觉分层 (TDesign + Dream* Primitives)
 - **移动端触控优先场景 (`tdesign-mobile-vue`)**：
-  - 家长端约课日历、学员个人档案、手机端快速留言与临时课预约抽屉，统一采用 **`tdesign-mobile-vue`** 标准组件，保障单手触控与滑动体验。
+  - 家长端约课日历、学员个人档案、手机端快速留言与临时课预约抽屉，统一采用 **`tdesign-mobile-vue`** 承载底层交互机制（`t-popup`、`t-dialog`、`t-input`、`t-textarea`、`t-switch`、`t-checkbox`、`t-badge`、`t-icon`、`Toast`），保障单手触控、键盘收起与滑动阻尼体验。
 - **管理看板与复杂财务报表场景 (`tdesign-vue-next`)**：
-  - 管理员后台与班长工作台的排课批量调配、跨老师/学员的分账对账看板、双周结算导出表格，搭配 **`tdesign-vue-next`** 桌面级组件。
+  - 管理员后台与班长工作台的排课批量调配、跨老师/学员的分账对账看板、双周结算导出表格，搭配 **`tdesign-vue-next`** 桌面级交互组件（如 `t-table`、`t-dialog`、`t-input`、`t-switch`、`t-checkbox`、`t-badge`、`t-icon`）。
+- **共享视觉原语 (`src/components/ui/Dream*`)**：
+  - 业务层统一封装共享 `Dream*` 基础组件（位于 `dream-frontend/src/components/ui/`），通过组合 Tailwind 原子类与 TDesign 交互内核，确保卡片、按钮、状态胶囊、表单分组、抽屉壳层与 `prototype/*.html` 保持 **1:1 视觉一致**。
 
-### 4.2 样式开发红线 (Zero Custom CSS)
+### 4.2 样式开发红线 (Zero Custom CSS & Token Overrides)
 - **100% Tailwind CSS**：所有间距、色彩、阴影、对齐、响应式断点与过渡动画必须 100% 使用 Tailwind CSS 原子类。
-- **严禁手写 CSS**：**严禁在前端业务代码中编写任何形式的手写 CSS（包括 `.vue` 文件中的 `<style>` 块或外部自定义 `.css` 文件）**，确保样式高度原子化、易维护与系统级一致。
+- **全局唯一的 TDesign Token 覆盖层**：`dream-frontend/src/style.css` 仅允许保留 `@tailwind` 三条指令及 `:root, :root[theme-mode='light']` 下的 `--td-*` CSS 变量赋值，用于将 TDesign 主题色统一对齐至 Indigo 主色（`#4f46e5`）、Rose/Amber/Emerald 语义色及 `12px`/`16px` 圆角体系，严禁在其中编写任何选择器样式规则。
+- **`.vue` 文件零手写 CSS 铁律**：**所有 `.vue` 文件严格保持零 `<style>` 块且零任何自定义 CSS 规则**（也不得在业务代码中引入其他自定义 `.css` 文件），确保样式高度原子化、易维护与系统级一致。
 - **安全渲染红线**：严禁在页面渲染中无防护使用 `v-html`，防止 XSS 攻击注入。
 
 ### 4.3 响应式断点规范 (Mobile & Tablet Responsive)

@@ -10,6 +10,8 @@ declare module 'vue-router' {
     requiresAuth?: boolean;
     allowedRoles?: BusinessRole[];
     activeTab?: string;
+    titleKey?: string;
+    backTo?: string;
   }
 }
 

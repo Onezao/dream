@@ -1,128 +1,126 @@
 <!-- (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. -->
 <template>
-  <main class="max-w-2xl mx-auto px-4 pt-4 pb-12 space-y-5">
-    <!-- Top Subpage Bar -->
-    <div class="h-14 flex items-center justify-between border-b border-slate-200">
-      <button
-        type="button"
-        @click="router.push('/profile')"
-        class="inline-flex items-center gap-1 text-sm font-semibold text-teal-700 hover:text-teal-800 min-h-[44px] pr-3"
-      >
-        <t-icon name="chevron-left" size="18px" />
-        <span>{{ t('common.back') }}</span>
-      </button>
-      <h1 class="text-base font-bold text-slate-900">{{ t('adminGovernance.pageTitle') }}</h1>
-      <button
-        v-if="canManage"
-        type="button"
-        @click="openGrantDialog"
-        class="h-10 px-3 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold min-h-[44px] shrink-0"
-      >
-        + {{ t('adminGovernance.addAdmin') }}
-      </button>
-      <div v-else class="w-14" />
-    </div>
+  <main class="max-w-2xl mx-auto px-4 pt-4 pb-12 space-y-4">
+    <!-- Top Summary Card (No duplicate subpage back bar) -->
+    <DreamCard variant="neutral" padding="p-4 space-y-3">
+      <div class="flex items-center justify-between gap-3">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <span class="grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-slate-200 bg-white text-indigo-600">
+            <t-icon name="usergroup" size="18px" />
+          </span>
+          <div class="min-w-0">
+            <p class="text-[14px] font-bold text-slate-900 truncate">
+              {{ t('adminGovernance.pageTitle') }}
+            </p>
+            <p class="text-[12px] font-medium text-slate-600 truncate">
+              {{ t('adminGovernance.totalSummary', { total: items.length, active: activeCount }) }}
+            </p>
+          </div>
+        </div>
+        <DreamButton
+          v-if="canManage"
+          variant="primary"
+          @click="openGrantDialog"
+          class="shrink-0"
+        >
+          <t-icon name="add" size="16px" />
+          <span>{{ t('adminGovernance.addAdmin') }}</span>
+        </DreamButton>
+        <span
+          v-else-if="!loading"
+          class="shrink-0 rounded-full border border-amber-300 bg-amber-100 px-2.5 py-0.5 text-[12px] font-bold text-amber-900"
+        >
+          {{ t('adminGovernance.readonlyShort') }}
+        </span>
+      </div>
+    </DreamCard>
 
     <!-- Read-only Banner for Ordinary Admins -->
-    <div
-      v-if="!loading && !canManage"
-      class="rounded-xl border border-slate-300 bg-slate-100 px-4 py-3 text-xs text-slate-700 leading-relaxed"
-    >
-      {{ t('adminGovernance.readonlyBanner') }}
-    </div>
+    <DreamCard v-if="!loading && !canManage" variant="amber" padding="px-4 py-3">
+      <p class="text-[12px] font-medium text-amber-900 leading-relaxed">
+        {{ t('adminGovernance.readonlyBanner') }}
+      </p>
+    </DreamCard>
 
-    <!-- Client-Side Search & Filter Bar (Mode A) -->
-    <div class="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-sm space-y-3">
-      <input
+    <!-- Client-Side Search & Filter Bar -->
+    <DreamCard variant="neutral" padding="p-3.5 space-y-3">
+      <DreamFormInput
         v-model.trim="searchKeyword"
         type="text"
+        clearable
         :placeholder="t('adminGovernance.searchPlaceholder')"
-        class="w-full h-11 px-3.5 rounded-xl border border-slate-300 text-sm text-slate-900 bg-white focus:outline-none focus:border-teal-600"
+      >
+        <template #prefix>
+          <t-icon name="search" size="16px" class="text-slate-500" />
+        </template>
+      </DreamFormInput>
+      <DreamFilterPills
+        :model-value="statusFilter"
+        :options="statusFilterOptions"
+        @update:model-value="handleFilterChange"
       />
-      <div class="flex gap-2">
-        <button
-          v-for="tab in (['ALL', 'ACTIVE', 'REVOKED'] as const)"
-          :key="tab"
-          type="button"
-          @click="statusFilter = tab"
-          class="flex-1 h-10 rounded-xl text-xs font-semibold transition min-h-[44px]"
-          :class="
-            statusFilter === tab
-              ? 'bg-slate-900 text-white'
-              : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-          "
-        >
-          {{
-            tab === 'ALL'
-              ? t('adminGovernance.filterAll')
-              : tab === 'ACTIVE'
-                ? t('adminGovernance.filterActive')
-                : t('adminGovernance.filterRevoked')
-          }}
-        </button>
-      </div>
-    </div>
+    </DreamCard>
 
     <!-- Admin Roster List (Zero Audit Log UI) -->
-    <div v-if="loading" class="py-10 text-center text-xs text-slate-600">
+    <div v-if="loading" class="py-10 text-center text-[12px] font-medium text-slate-600">
       {{ t('common.loading') }}
     </div>
 
-    <div
-      v-else-if="filteredItems.length === 0"
-      class="py-10 text-center text-xs text-slate-600 bg-white rounded-2xl border border-slate-200"
-    >
-      {{ t('adminGovernance.emptyList') }}
-    </div>
+    <DreamCard v-else-if="filteredItems.length === 0" variant="neutral" padding="py-10 px-4 text-center">
+      <p class="text-[12px] font-medium text-slate-600">
+        {{ t('adminGovernance.emptyList') }}
+      </p>
+    </DreamCard>
 
     <div v-else class="space-y-3">
-      <article
+      <DreamCard
         v-for="item in filteredItems"
         :key="item.id"
-        class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-3"
+        :variant="item.status === 'REVOKED' ? 'archived' : 'neutral'"
+        padding="p-4 space-y-3"
       >
-        <div class="flex items-start justify-between gap-3">
-          <div class="space-y-1 min-w-0">
+        <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+          <div class="space-y-1.5 min-w-0">
             <div class="flex flex-wrap items-center gap-2">
-              <span class="text-sm font-bold text-slate-900 truncate">
+              <span class="text-[16px] font-bold text-slate-900 truncate">
                 {{ item.displayName || item.accountId }}
               </span>
               <span
                 v-if="item.isPermanentPrimary"
-                class="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300"
+                class="inline-flex items-center gap-1 text-[12px] font-bold px-2.5 py-0.5 rounded-full bg-violet-100 text-violet-800 border border-violet-200"
               >
                 <span>{{ t('adminGovernance.permanentBadge') }}</span>
                 <button
                   type="button"
                   :aria-label="t('adminGovernance.emergencyInfoTitle')"
                   @click="showEmergencyInfo = !showEmergencyInfo"
-                  class="w-5 h-5 rounded-full bg-amber-200 hover:bg-amber-300 text-amber-950 font-bold text-[11px] inline-flex items-center justify-center"
+                  class="w-5 h-5 rounded-full bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 font-bold text-[11px] inline-flex items-center justify-center"
                 >
                   i
                 </button>
               </span>
               <span
                 v-else-if="item.status === 'ACTIVE'"
-                class="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200"
+                class="text-[12px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200"
               >
                 {{ t('adminGovernance.activeBadge') }}
               </span>
               <span
                 v-else
-                class="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-300"
+                class="text-[12px] font-bold px-2 py-0.5 rounded-full bg-white text-slate-600 border border-slate-300"
               >
                 {{ t('adminGovernance.revokedBadge') }}
               </span>
             </div>
 
-            <p class="text-xs font-mono text-slate-600">{{ item.emailMasked }}</p>
+            <p class="text-[12px] font-mono font-medium text-slate-600">{{ item.emailMasked }}</p>
 
             <!-- Co-Role Badges -->
-            <div class="flex flex-wrap gap-1.5 pt-0.5">
+            <div v-if="item.coRoles.length > 0" class="flex flex-wrap gap-1.5 pt-0.5">
               <span
                 v-for="role in item.coRoles"
                 :key="role"
-                class="text-[11px] px-2 py-0.5 rounded-md bg-slate-100 text-slate-700"
+                class="text-[12px] font-medium px-2 py-0.5 rounded-full bg-white border border-slate-200 text-slate-700"
               >
                 {{ t(`adminGovernance.roleLabel.${role}`) }}
               </span>
@@ -131,34 +129,32 @@
 
           <!-- Action Buttons: Only Permanent Master Admin sees write buttons -->
           <div v-if="canManage && item.status === 'ACTIVE'" class="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              @click="openRenameDialog(item)"
-              class="h-10 px-3 rounded-xl border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50 min-h-[44px]"
-            >
+            <DreamButton variant="secondary" @click="openRenameDialog(item)">
               {{ t('adminGovernance.editName') }}
-            </button>
-            <button
+            </DreamButton>
+            <DreamButton
               v-if="!item.isPermanentPrimary"
-              type="button"
+              variant="danger"
               @click="openRevokeDialog(item)"
-              class="h-10 px-3 rounded-xl border border-rose-300 text-xs font-semibold text-rose-700 hover:bg-rose-50 min-h-[44px]"
             >
               {{ t('adminGovernance.revokeAdmin') }}
-            </button>
+            </DreamButton>
           </div>
         </div>
 
         <!-- Collapsible Emergency Recovery Info Popover (Natural Language) -->
         <div
           v-if="item.isPermanentPrimary && showEmergencyInfo"
-          class="rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-950 space-y-1.5 leading-relaxed"
+          class="rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-[12px] text-amber-950 space-y-1.5 leading-relaxed"
         >
           <p class="font-bold">{{ t('adminGovernance.emergencyInfoTitle') }}</p>
           <p>{{ t('adminGovernance.emergencyInfoBody') }}</p>
         </div>
 
-        <div class="text-[11px] text-slate-600 flex flex-wrap gap-x-4 gap-y-1 pt-1 border-t border-slate-100">
+        <div
+          v-if="item.grantedByName || item.revokedByName"
+          class="text-[12px] font-medium text-slate-600 flex flex-wrap gap-x-4 gap-y-1 pt-2 border-t border-slate-200/80"
+        >
           <span v-if="item.grantedByName">
             {{ t('adminGovernance.grantedBy', { name: item.grantedByName }) }}
           </span>
@@ -166,50 +162,50 @@
             {{ t('adminGovernance.revokedBy', { name: item.revokedByName }) }}
           </span>
         </div>
-      </article>
+      </DreamCard>
     </div>
 
     <!-- Grant Ordinary Admin Sheet -->
-    <t-popup v-model="grantDialog.visible" placement="bottom" class="rounded-t-3xl overflow-hidden">
-      <div class="bg-white p-6 pb-8 space-y-4">
-        <div class="flex justify-between items-center">
-          <h3 class="text-base font-bold text-slate-900">{{ t('adminGovernance.addAdmin') }}</h3>
-          <button type="button" @click="grantDialog.visible = false" class="p-2 text-slate-600 min-h-[44px]">
-            <t-icon name="close" size="20px" />
-          </button>
-        </div>
-
+    <DreamBottomSheet
+      v-model:visible="grantDialog.visible"
+      :title="t('adminGovernance.addAdmin')"
+    >
+      <div class="space-y-4">
         <div class="space-y-2">
-          <label class="block text-xs font-semibold text-slate-700">{{ t('adminGovernance.lookupEmailLabel') }}</label>
-          <div class="flex gap-2">
-            <input
-              v-model.trim="grantDialog.email"
-              type="email"
-              :placeholder="t('adminGovernance.lookupEmailPlaceholder')"
-              class="flex-1 h-11 px-3.5 rounded-xl border border-slate-300 text-sm text-slate-900 bg-white"
-            />
-            <button
-              type="button"
-              :disabled="grantDialog.lookingUp"
+          <label class="block px-0.5 text-[12px] font-bold text-slate-600">
+            {{ t('adminGovernance.lookupEmailLabel') }}
+          </label>
+          <div class="flex items-start gap-2">
+            <div class="min-w-0 flex-1">
+              <DreamFormInput
+                v-model.trim="grantDialog.email"
+                type="text"
+                inputmode="email"
+                :placeholder="t('adminGovernance.lookupEmailPlaceholder')"
+              />
+            </div>
+            <DreamButton
+              variant="secondary"
+              :loading="grantDialog.lookingUp"
               @click="handleLookup"
-              class="h-11 px-3.5 rounded-xl border border-teal-600 text-teal-700 text-xs font-semibold min-h-[44px] shrink-0"
+              class="shrink-0"
             >
               {{ t('adminGovernance.lookupBtn') }}
-            </button>
+            </DreamButton>
           </div>
         </div>
 
         <div
           v-if="grantDialog.lookup"
-          class="rounded-xl p-3 text-xs space-y-1 border"
+          class="rounded-xl p-3 text-[12px] space-y-1 border"
           :class="
             grantDialog.lookup.isEligibleToGrant
               ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
               : 'bg-rose-50 border-rose-200 text-rose-900'
           "
         >
-          <p class="font-semibold">{{ grantDialog.lookup.emailMasked }}</p>
-          <p>
+          <p class="font-bold">{{ grantDialog.lookup.emailMasked }}</p>
+          <p class="font-medium">
             {{
               grantDialog.lookup.currentAdminStatus === 'ACTIVE'
                 ? t('adminGovernance.lookupAlreadyActive')
@@ -221,107 +217,91 @@
         </div>
 
         <template v-if="grantDialog.lookup?.isEligibleToGrant">
-          <div>
-            <label class="block text-xs font-semibold text-slate-700 mb-1">
-              {{ t('adminGovernance.displayNameLabel') }}
-            </label>
-            <input
-              v-model.trim="grantDialog.displayName"
-              type="text"
-              maxlength="50"
-              :placeholder="t('adminGovernance.displayNamePlaceholder')"
-              class="w-full h-11 px-3.5 rounded-xl border border-slate-300 text-sm text-slate-900 bg-white"
-            />
-          </div>
-          <div>
-            <label class="block text-xs font-semibold text-slate-700 mb-1">
-              {{ t('adminGovernance.grantConfirmLabel') }}
-            </label>
-            <input
-              v-model.trim="grantDialog.confirmText"
-              type="text"
-              class="w-full h-11 px-3.5 rounded-xl border border-slate-300 text-sm text-slate-900 bg-white"
-            />
-          </div>
-          <button
-            type="button"
-            :disabled="grantDialog.submitting"
-            @click="submitGrant"
-            class="w-full h-11 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:bg-slate-300 text-white text-sm font-semibold min-h-[44px]"
-          >
-            {{ t('adminGovernance.grantSubmit') }}
-          </button>
+          <DreamFormInput
+            v-model.trim="grantDialog.displayName"
+            type="text"
+            :maxlength="50"
+            :label="t('adminGovernance.displayNameLabel')"
+            :placeholder="t('adminGovernance.displayNamePlaceholder')"
+          />
+          <DreamFormInput
+            v-model.trim="grantDialog.confirmText"
+            type="text"
+            :label="t('adminGovernance.grantConfirmLabel')"
+          />
         </template>
       </div>
-    </t-popup>
+
+      <template v-if="grantDialog.lookup?.isEligibleToGrant" #footer>
+        <DreamButton
+          variant="primary"
+          block
+          :loading="grantDialog.submitting"
+          @click="submitGrant"
+        >
+          {{ t('adminGovernance.grantSubmit') }}
+        </DreamButton>
+      </template>
+    </DreamBottomSheet>
 
     <!-- Rename Admin Sheet -->
-    <t-popup v-model="renameDialog.visible" placement="bottom" class="rounded-t-3xl overflow-hidden">
-      <div class="bg-white p-6 pb-8 space-y-4">
-        <div class="flex justify-between items-center">
-          <h3 class="text-base font-bold text-slate-900">{{ t('adminGovernance.renameTitle') }}</h3>
-          <button type="button" @click="renameDialog.visible = false" class="p-2 text-slate-600 min-h-[44px]">
-            <t-icon name="close" size="20px" />
-          </button>
-        </div>
-        <input
-          v-model.trim="renameDialog.displayName"
-          type="text"
-          maxlength="50"
-          :placeholder="t('adminGovernance.displayNamePlaceholder')"
-          class="w-full h-11 px-3.5 rounded-xl border border-slate-300 text-sm text-slate-900 bg-white"
-        />
-        <button
-          type="button"
-          :disabled="renameDialog.submitting"
+    <DreamBottomSheet
+      v-model:visible="renameDialog.visible"
+      :title="t('adminGovernance.renameTitle')"
+    >
+      <DreamFormInput
+        v-model.trim="renameDialog.displayName"
+        type="text"
+        :maxlength="50"
+        :label="t('adminGovernance.displayNameLabel')"
+        :placeholder="t('adminGovernance.displayNamePlaceholder')"
+      />
+      <template #footer>
+        <DreamButton
+          variant="primary"
+          block
+          :loading="renameDialog.submitting"
           @click="submitRename"
-          class="w-full h-11 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:bg-slate-300 text-white text-sm font-semibold min-h-[44px]"
         >
           {{ t('auth.profile.confirmSave') }}
-        </button>
-      </div>
-    </t-popup>
+        </DreamButton>
+      </template>
+    </DreamBottomSheet>
 
     <!-- Revoke Admin Sheet -->
-    <t-popup v-model="revokeDialog.visible" placement="bottom" class="rounded-t-3xl overflow-hidden">
-      <div class="bg-white p-6 pb-8 space-y-4">
-        <div class="flex justify-between items-center">
-          <h3 class="text-base font-bold text-rose-700">{{ t('adminGovernance.revokeTitle') }}</h3>
-          <button type="button" @click="revokeDialog.visible = false" class="p-2 text-slate-600 min-h-[44px]">
-            <t-icon name="close" size="20px" />
-          </button>
-        </div>
-        <p class="text-xs text-slate-700 bg-rose-50 border border-rose-200 rounded-xl p-3 leading-relaxed">
+    <DreamBottomSheet
+      v-model:visible="revokeDialog.visible"
+      :title="t('adminGovernance.revokeTitle')"
+    >
+      <div class="space-y-4">
+        <p class="text-[12px] font-medium text-rose-800 bg-rose-50 border border-rose-200 rounded-xl p-3 leading-relaxed">
           {{ t('adminGovernance.revokeNotice', { name: revokeDialog.target?.displayName || '' }) }}
         </p>
-        <div>
-          <label class="block text-xs font-semibold text-slate-700 mb-1">
-            {{ t('adminGovernance.revokeConfirmLabel', { name: revokeDialog.target?.displayName || '' }) }}
-          </label>
-          <input
-            v-model.trim="revokeDialog.confirmText"
-            type="text"
-            class="w-full h-11 px-3.5 rounded-xl border border-slate-300 text-sm text-slate-900 bg-white"
-          />
-        </div>
-        <button
-          type="button"
-          :disabled="revokeDialog.submitting || !revokeDialog.confirmText"
+        <DreamFormInput
+          v-model.trim="revokeDialog.confirmText"
+          type="text"
+          :label="t('adminGovernance.revokeConfirmLabel', { name: revokeDialog.target?.displayName || '' })"
+        />
+      </div>
+      <template #footer>
+        <DreamButton
+          variant="danger"
+          block
+          :loading="revokeDialog.submitting"
+          :disabled="!revokeDialog.confirmText.trim()"
           @click="submitRevoke"
-          class="w-full h-11 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:bg-slate-300 text-white text-sm font-semibold min-h-[44px]"
         >
           {{ t('adminGovernance.revokeSubmit') }}
-        </button>
-      </div>
-    </t-popup>
+        </DreamButton>
+      </template>
+    </DreamBottomSheet>
   </main>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { useRouter } from 'vue-router';
-import { Toast } from 'tdesign-mobile-vue';
+import { Icon as TIcon, Toast } from 'tdesign-mobile-vue';
 import {
   grantAdmin,
   listAdmins,
@@ -332,16 +312,39 @@ import {
   type AdminLookupResult,
 } from '../../api/auth';
 import { resolveApiErrorMessage } from '../../utils/apiError';
+import {
+  DreamBottomSheet,
+  DreamButton,
+  DreamCard,
+  DreamFilterPills,
+  DreamFormInput,
+  type DreamFilterOption,
+} from '../../components/ui';
+
+type StatusFilter = 'ALL' | 'ACTIVE' | 'REVOKED';
 
 const { t } = useI18n();
-const router = useRouter();
 
 const loading = ref(true);
 const canManage = ref(false);
 const items = ref<AdminAccountItem[]>([]);
 const searchKeyword = ref('');
-const statusFilter = ref<'ALL' | 'ACTIVE' | 'REVOKED'>('ALL');
+const statusFilter = ref<StatusFilter>('ALL');
 const showEmergencyInfo = ref(false);
+
+const activeCount = computed(() => items.value.filter((item) => item.status === 'ACTIVE').length);
+
+const statusFilterOptions = computed<DreamFilterOption[]>(() => [
+  { value: 'ALL', label: t('adminGovernance.filterAll') },
+  { value: 'ACTIVE', label: t('adminGovernance.filterActive') },
+  { value: 'REVOKED', label: t('adminGovernance.filterRevoked') },
+]);
+
+function handleFilterChange(value: string) {
+  if (value === 'ALL' || value === 'ACTIVE' || value === 'REVOKED') {
+    statusFilter.value = value;
+  }
+}
 
 const grantDialog = reactive<{
   visible: boolean;
@@ -386,7 +389,7 @@ const revokeDialog = reactive<{
 });
 
 const filteredItems = computed(() => {
-  const kw = searchKeyword.value.toLowerCase();
+  const kw = searchKeyword.value.trim().toLowerCase();
   return items.value.filter((item) => {
     if (statusFilter.value !== 'ALL' && item.status !== statusFilter.value) {
       return false;
@@ -422,10 +425,12 @@ function openGrantDialog() {
 }
 
 async function handleLookup() {
-  if (!grantDialog.email || grantDialog.lookingUp) return;
+  const email = grantDialog.email.trim();
+  if (!email || grantDialog.lookingUp) return;
+  grantDialog.email = email;
   grantDialog.lookingUp = true;
   try {
-    const res = await lookupAdminCandidate(grantDialog.email);
+    const res = await lookupAdminCandidate(email);
     grantDialog.lookup = res.data ?? null;
     if (res.data?.currentDisplayName) {
       grantDialog.displayName = res.data.currentDisplayName;
@@ -441,12 +446,18 @@ async function handleLookup() {
 
 async function submitGrant() {
   if (grantDialog.submitting) return;
+  const email = grantDialog.email.trim();
+  const displayName = grantDialog.displayName.trim();
+  const confirmText = grantDialog.confirmText.trim();
+  grantDialog.email = email;
+  grantDialog.displayName = displayName;
+  grantDialog.confirmText = confirmText;
   grantDialog.submitting = true;
   try {
     await grantAdmin({
-      email: grantDialog.email,
-      displayName: grantDialog.displayName,
-      confirmText: grantDialog.confirmText,
+      email,
+      displayName,
+      confirmText,
     });
     Toast({ message: t('adminGovernance.grantSuccess'), theme: 'success' });
     grantDialog.visible = false;
@@ -467,9 +478,11 @@ function openRenameDialog(item: AdminAccountItem) {
 
 async function submitRename() {
   if (!renameDialog.target || renameDialog.submitting) return;
+  const displayName = renameDialog.displayName.trim();
+  renameDialog.displayName = displayName;
   renameDialog.submitting = true;
   try {
-    await updateAdminDisplayName(renameDialog.target.id, renameDialog.displayName);
+    await updateAdminDisplayName(renameDialog.target.id, displayName);
     Toast({ message: t('adminGovernance.renameSuccess'), theme: 'success' });
     renameDialog.visible = false;
     await loadRoster();
@@ -489,9 +502,11 @@ function openRevokeDialog(item: AdminAccountItem) {
 
 async function submitRevoke() {
   if (!revokeDialog.target || revokeDialog.submitting) return;
+  const confirmText = revokeDialog.confirmText.trim();
+  revokeDialog.confirmText = confirmText;
   revokeDialog.submitting = true;
   try {
-    await revokeAdmin(revokeDialog.target.id, revokeDialog.confirmText);
+    await revokeAdmin(revokeDialog.target.id, confirmText);
     Toast({ message: t('adminGovernance.revokeSuccess'), theme: 'success' });
     revokeDialog.visible = false;
     await loadRoster();

@@ -1,3 +1,39 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+:root,
+:root[theme-mode='light'] {
+  --td-brand-color-1: #eef2ff;
+  --td-brand-color-2: #e0e7ff;
+  --td-brand-color-3: #c7d2fe;
+  --td-brand-color-4: #a5b4fc;
+  --td-brand-color-5: #818cf8;
+  --td-brand-color-6: #6366f1;
+  --td-brand-color-7: #4f46e5;
+  --td-brand-color-8: #4338ca;
+  --td-brand-color-9: #3730a3;
+  --td-brand-color-10: #1e1b4b;
+  --td-brand-color: #4f46e5;
+  --td-brand-color-hover: #4338ca;
+  --td-brand-color-active: #3730a3;
+  --td-brand-color-focus: #e0e7ff;
+  --td-brand-color-disabled: #c7d2fe;
+  --td-brand-color-light: #eef2ff;
+  --td-brand-color-light-active: #e0e7ff;
+  --td-error-color: #e11d48;
+  --td-error-color-hover: #be123c;
+  --td-error-color-active: #9f1239;
+  --td-error-color-light: #fff1f2;
+  --td-warning-color: #d97706;
+  --td-warning-color-hover: #b45309;
+  --td-warning-color-active: #92400e;
+  --td-warning-color-light: #fffbeb;
+  --td-success-color: #059669;
+  --td-success-color-hover: #047857;
+  --td-success-color-active: #065f46;
+  --td-success-color-light: #ecfdf5;
+  --td-radius-default: 12px;
+  --td-radius-large: 16px;
+  --td-font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Inter", "Segoe UI", Roboto, sans-serif;
+}

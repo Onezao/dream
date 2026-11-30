@@ -1,103 +1,91 @@
 <!-- (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. -->
 <template>
-  <main class="max-w-xl mx-auto px-4 pt-4 pb-10 space-y-5">
-    <!-- Unified Subpage Top Bar -->
-    <div class="h-14 flex items-center justify-between border-b border-slate-200">
-      <button
-        type="button"
-        @click="router.push('/profile')"
-        class="inline-flex items-center gap-1 text-sm font-semibold text-teal-700 hover:text-teal-800 min-h-[44px] pr-3"
-      >
-        <t-icon name="chevron-left" size="18px" />
-        <span>{{ t('common.back') }}</span>
-      </button>
-      <h1 class="text-base font-bold text-slate-900">{{ t('accountSecurity.changeEmailTitle') }}</h1>
-      <div class="w-14" />
-    </div>
+  <main class="max-w-xl mx-auto px-4 pt-4 pb-10 space-y-4">
+    <DreamCard variant="neutral" padding="p-3.5">
+      <p class="text-[12px] font-medium text-slate-700 leading-relaxed">
+        {{ t('accountSecurity.changeEmailDesc') }}
+      </p>
+    </DreamCard>
 
-    <p class="text-xs text-slate-600 leading-relaxed bg-slate-100 rounded-xl p-3.5">
-      {{ t('accountSecurity.changeEmailDesc') }}
-    </p>
-
-    <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4">
+    <DreamCard variant="form-section" padding="p-5 space-y-4">
       <div v-if="step === 1" class="space-y-4">
-        <p class="text-xs text-slate-700 leading-relaxed bg-indigo-50 border border-indigo-200 rounded-xl p-3">
+        <p class="text-[12px] font-medium text-indigo-900 leading-relaxed bg-indigo-50 border border-indigo-200 rounded-xl p-3">
           {{ t('auth.profile.emailStep1Desc', { email: currentDisplayEmail }) }}
         </p>
 
-        <div class="flex gap-2">
-          <input
-            v-model="oldCode"
-            type="text"
-            maxlength="6"
-            inputmode="numeric"
-            :placeholder="t('auth.profile.oldCodePlaceholder')"
-            class="flex-1 h-11 px-3.5 rounded-xl border border-slate-300 text-sm text-slate-900 bg-white focus:outline-none focus:border-teal-600"
-          />
-          <button
-            type="button"
+        <div class="flex items-start gap-2">
+          <div class="flex-1 min-w-0">
+            <DreamFormInput
+              v-model="oldCode"
+              type="text"
+              :maxlength="6"
+              inputmode="numeric"
+              :placeholder="t('auth.profile.oldCodePlaceholder')"
+            />
+          </div>
+          <DreamButton
+            variant="secondary"
             :disabled="oldCooldown > 0 || sendingCode"
             @click="sendOldEmailCode"
-            class="h-11 px-4 rounded-xl border border-teal-600 text-teal-700 text-xs font-semibold hover:bg-teal-50 disabled:border-slate-300 disabled:text-slate-500 transition shrink-0 min-h-[44px]"
+            class="shrink-0"
           >
             {{ oldCooldown > 0 ? `${oldCooldown}s` : t('auth.profile.sendCode') }}
-          </button>
+          </DreamButton>
         </div>
 
-        <button
-          type="button"
-          :disabled="submitting"
+        <DreamButton
+          variant="primary"
+          block
+          :loading="submitting"
           @click="verifyOldEmailStep"
-          class="w-full h-11 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:bg-slate-300 text-white text-sm font-semibold transition min-h-[44px]"
         >
           {{ submitting ? t('auth.profile.saving') : t('common.confirm') }}
-        </button>
+        </DreamButton>
       </div>
 
       <div v-else class="space-y-4">
-        <p class="text-xs text-emerald-800 leading-relaxed bg-emerald-50 border border-emerald-200 rounded-xl p-3">
+        <p class="text-[12px] font-medium text-emerald-800 leading-relaxed bg-emerald-50 border border-emerald-200 rounded-xl p-3">
           {{ t('auth.profile.emailStep2Desc') }}
         </p>
 
-        <div>
-          <input
-            v-model="newEmail"
-            type="email"
-            autocomplete="email"
-            :placeholder="t('auth.profile.newEmailPlaceholder')"
-            class="w-full h-11 px-3.5 rounded-xl border border-slate-300 text-sm text-slate-900 bg-white focus:outline-none focus:border-teal-600"
-          />
-        </div>
+        <DreamFormInput
+          v-model="newEmail"
+          type="text"
+          inputmode="email"
+          autocomplete="email"
+          :placeholder="t('auth.profile.newEmailPlaceholder')"
+        />
 
-        <div class="flex gap-2">
-          <input
-            v-model="newCode"
-            type="text"
-            maxlength="6"
-            inputmode="numeric"
-            :placeholder="t('auth.profile.newCodePlaceholder')"
-            class="flex-1 h-11 px-3.5 rounded-xl border border-slate-300 text-sm text-slate-900 bg-white focus:outline-none focus:border-teal-600"
-          />
-          <button
-            type="button"
+        <div class="flex items-start gap-2">
+          <div class="flex-1 min-w-0">
+            <DreamFormInput
+              v-model="newCode"
+              type="text"
+              :maxlength="6"
+              inputmode="numeric"
+              :placeholder="t('auth.profile.newCodePlaceholder')"
+            />
+          </div>
+          <DreamButton
+            variant="secondary"
             :disabled="newCooldown > 0 || sendingCode"
             @click="sendNewEmailCode"
-            class="h-11 px-4 rounded-xl border border-teal-600 text-teal-700 text-xs font-semibold hover:bg-teal-50 disabled:border-slate-300 disabled:text-slate-500 transition shrink-0 min-h-[44px]"
+            class="shrink-0"
           >
             {{ newCooldown > 0 ? `${newCooldown}s` : t('auth.profile.sendCode') }}
-          </button>
+          </DreamButton>
         </div>
 
-        <button
-          type="button"
-          :disabled="submitting"
+        <DreamButton
+          variant="primary"
+          block
+          :loading="submitting"
           @click="submitNewEmail"
-          class="w-full h-11 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:bg-slate-300 text-white text-sm font-semibold transition min-h-[44px]"
         >
           {{ submitting ? t('auth.profile.saving') : t('auth.profile.confirmSave') }}
-        </button>
+        </DreamButton>
       </div>
-    </div>
+    </DreamCard>
   </main>
 </template>
 
@@ -109,6 +97,7 @@ import { Toast } from 'tdesign-mobile-vue';
 import { useAuthStore } from '../../stores/auth';
 import { changeEmail, sendCode, verifyCurrentEmail } from '../../api/auth';
 import { extractApiErrorCode, resolveApiErrorMessage } from '../../utils/apiError';
+import { DreamButton, DreamCard, DreamFormInput } from '../../components/ui';
 
 const { t } = useI18n();
 const router = useRouter();

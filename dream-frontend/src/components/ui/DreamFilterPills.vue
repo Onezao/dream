@@ -1,0 +1,39 @@
+<!-- (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. -->
+<template>
+  <div class="flex items-center gap-1.5 overflow-x-auto py-0.5" role="tablist">
+    <button
+      v-for="option in options"
+      :key="option.value"
+      type="button"
+      role="tab"
+      :aria-selected="modelValue === option.value"
+      :class="getFilterPillClasses(modelValue === option.value, size)"
+      @click="emit('update:modelValue', option.value)"
+    >
+      {{ option.label }}
+    </button>
+  </div>
+</template>
+
+<script setup lang="ts">
+import {
+  getFilterPillClasses,
+  type DreamFilterOption,
+  type DreamFilterSize,
+} from './uiTokens';
+
+withDefaults(
+  defineProps<{
+    modelValue: string;
+    options: DreamFilterOption[];
+    size?: DreamFilterSize;
+  }>(),
+  {
+    size: 'md',
+  }
+);
+
+const emit = defineEmits<{
+  'update:modelValue': [value: string];
+}>();
+</script>

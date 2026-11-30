@@ -38,6 +38,7 @@
   - **修改 `prototype/` 目录的 `.html` 文件（执行模式 1 · 物理子代理派发）**：**必须通过 `invoke_subagent` 派发名为 `Prototype-Designer` 的独立子代理**物理隔离执行。严格遵循高质感原则、100% Tailwind CSS（严禁手写 CSS）、真实逼真业务 Mock 数据、移动端 390×812 适配及 [DESIGN.md](./DESIGN.md) 视觉规范，完成修改后子代理必须通过 Node.js VM 语法校验并向主会话交付；
   - **修改 `docs/guides/` 目录的用户手册（`.md` / `.html`）**：**必须自动读取并严格遵循 [用户手册编写规范 (docs/USER_GUIDE_STANDARDS.md)](./docs/USER_GUIDE_STANDARDS.md)** 与 `writing-documentation-with-diataxis`（`write-guide`）技能（读者视角组织结构、零研发编号/状态机/技术词汇、通俗流程图 + `[角色]处理要点`/`联动影响与协作提示`；生成 `.html` 时**必须同步激活 `frontend-design` 技能**，并保持单文件零服务器 100% Tailwind CSS）；
   - **修改 `docs/tdd/` 目录的技术设计文档（`.md`）**：**必须自动读取并严格遵循 [技术设计文档编写与技术选型规范 (docs/TDD_STANDARDS.md)](./docs/TDD_STANDARDS.md)** 与 `technical-design-doc-creator` 技能（统一 DB/服务端整点分钟缓存/端侧 PWA 缓存/配置/定时与异步任务/i18n/安全设计选型，禁止私自引入替代库，文末附本地架构规范自检表）；
+  - **修改业务源码与迁移脚本（`dream-core/`、`dream-backend/`、`dream-worker/`、`dream-frontend/`、`db-schema/` 下的 `.ts`、`.js`、`.vue`、`.sql` 等源码文件，含缺陷修复与重构）**：**必须自动激活并执行 `subagent-driven-development` 技能**（先读 `SKILL.md`，按任务拆解派发隔离实施子代理与 Reviewer 复核子代理，强制补齐/更新对应单元测试并完成相关包的 `npm test`、`npm run build` 及架构合规审计自检；同时仍严格遵守 §3 Git 红线——未经用户确认严禁执行 `git add/commit/push/tag`），**严禁跳过单测、构建验证与复核流程直接随意改动源码**；
   - **双向联动与工作流次序**：若单一需求同时涉及 PRD 规约与原型页面，必须严格遵循 **“Docs First（主会话先 PRD 业务封板，后派发子代理 Prototype 视觉对齐）”** 的两阶段工作流，严禁脱离 PRD 擅自在原型中发明业务逻辑。
 - **实体生命周期、数据修改与流转日志唯一归口铁律 (Entity & Log SSOT · 双层归口 + 跨实体联动规范)**：
   - **第 1 层 · 唯一归口定义（状态 + 修改规则 + 留痕 + 留存全归本主 PRD）**：全域所有业务实体（学员/教师/班长档案、班级、课件、留言、购课单、清退记录、排课时段覆盖、代课/请假/异常工单、站内提醒、周转账单、老师周课酬单）的**实体状态机、字段可编/锁定规则、状态流转日志与字段修改留痕触发条件、以及数据留存与清理策略**，100% 统一且唯一由其对应专属模块的子 PRD (`docs/prd/m*.md`) 负责定义与管辖。
@@ -100,7 +101,7 @@
 以下指令跨项目通用：
 - **design / tdd**：触发 `technical-design-doc-creator` 技能进行符合工程规范的高合规技术方案设计。
 - **prototype**：触发 `prototype` 技能，快速生成与维护高保真单文件 HTML 交互原型，强制管辖 `prototype/` 目录下所有原型文件。
-- **implement**：触发 `subagent-driven-development` 进行多子代理隔离 TDD 代码与单测实现。
+- **implement**：触发 `subagent-driven-development` 进行多子代理隔离 TDD 代码、单测实现与复核验证（同时受 §1「资产与 Skill 物理强绑定铁律」管辖，自动强制覆盖 `.ts`/`.js`/`.vue`/`.sql` 业务源码变更）。
 - **fix / debug**：触发 `bug-hunter` 进行侦探式深度排障。
 - **test**：触发 `test-fixer` 运行并自动修复单元测试。
 - **sync**：触发 `dependency-sync` 同步 package.json 依赖。

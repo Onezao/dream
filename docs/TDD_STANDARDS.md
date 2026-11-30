@@ -28,7 +28,7 @@
 | **异步与定时任务** | **优先 `@topeetop/task-relay-client`（TaskRelay 服务）** + `dream-worker`（固定 Cron 批处理） | 严禁在 `dream-backend` 中使用裸定时器或 `node-cron`；**所有异步投递与 31 天内精确单次定时任务优先使用 TaskRelay**；仅全校周期性 Cron 扫表归口 `dream-worker`（详见 §2.2） |
 | **通知与实时推送** | `@topeetop/notification-core`（`NotificationManager` + `SseHub` / `DbPollerManager`） | 严禁自建 WebSocket 或手写 SSE 轮询骨架；邮件经 `NotificationManager`（配置 `relay` 走 TaskRelay），浏览器实时推送统一挂载 `createNotificationRouter` SSE 总线（详见 §2.3） |
 | **认证与鉴权** | `@topeetop/auth-core` + `@topeetop/shared-core` (`JwtAuthHook`) | 仅复用 `auth-core` 自然人认证与 JWKS 验签；**严禁使用 `auth-core` 角色体系**，业务身份由本地 `admin_accounts`/`monitor_profiles`/`teacher_profiles`/`student_profiles` 解析 |
-| **文件与媒体存储** | `@aws-sdk/client-s3` + `@aws-sdk/s3-request-presigner`（遵循 `packages/docs/s3-upload-guide.md`） | 浏览器端 S3 预签名 `PUT` 直传；**图片默认在浏览器端转为 WebP 后直传，不限制原图大小**；**PDF 或其他格式必须限制文件大小**；DB 仅存相对 `key`（详见 §2.4） |
+| **文件与媒体存储** | `@aws-sdk/client-s3` + `@aws-sdk/s3-request-presigner` + `vue-cropper`（遵循 `packages/docs/s3-upload-guide.md`） | 浏览器端 S3 预签名 `PUT` 直传；**不限制原图大小**，头像统一经 `vue-cropper` 1:1 交互裁切并缩放为 **`256×256` WebP**，教师风采照等比缩放至**最大宽 `768px` WebP**，凭证最大宽 `1024px` WebP（ClassIn 二维码豁免有损压缩与 1:1 裁切）；**PDF 或其他格式必须限制文件大小**；DB 仅存相对 `key`（详见 §2.4） |
 | **双语 (i18n) 与错误码** | 后端 `dream-core` 英文 `ApiError` + 大写 `errorCode`；前端 `vue-i18n` (`zh-CN`/`en-US`) | `dream-core` 严禁硬编码中文；前端按 `errors.<CODE>` 翻译；语言偏好存 `LocalStorage(dream_locale)` 与 `dream.user_preferences`（外教默认 `en-US`，家长/班长默认 `zh-CN`） |
 | **遥测与日志** | `@topeetop/telemetry-core`（stdout JSON + `trace_id`） | 日志禁止明文输出 `password`/`token`/`secret`/`authorization`/`cookie` |
 | **前端 UI 与样式** | Vue 3 + Pinia + Vue Router + TDesign + **100% Tailwind CSS** | 严禁手写 `<style>` 块或外部 CSS 样式表；工作台按 `effectiveRoles` 路由隔离 |
@@ -117,16 +117,25 @@
 
 ---
 
-## 2.4 文件与媒体直传选型基线（S3 Presigned PUT + WebP 免限）
+## 2.4 文件与媒体直传选型基线（S3 Presigned PUT + `vue-cropper` + WebP 免限）
 
 全项目文件上传统一遵循 `packages/docs/s3-upload-guide.md` 采用**浏览器端 S3 预签名 `PUT` 直传**（不经业务后端中转二进制流），并按文件类型执行差异化前置处理：
 
-1. **图片上传（不限制原图大小 · 浏览器端统一转 WebP）**：
-   - 头像、老师风采相册、二维码、付款/退款/转账凭证截图等所有图片，**浏览器端不对用户选择的原图大小做拦截限制**；
-   - 选择图片后，由前端在浏览器内通过 Canvas 完成等比例缩放与压缩，统一导出为 **`image/webp`** Blob 后再向后端申请预签名 URL 并 `PUT` 直传（后端 `PutObjectCommand` 的 `ContentType` 锁定为 `image/webp`，有效期推荐 3–8 分钟）；数据库仅保存相对 `key`。
-2. **PDF 及其他非图片格式（严格限制大小）**：
-   - PDF 凭证、介绍视频等无法在浏览器端转 WebP 的非图片文件，**必须在浏览器选档阶段与预签名申请接口双端强校验文件大小上限**（例如凭证 PDF $\le 10\text{MB}$、试讲视频按 M1B 规格上限）及 `Content-Type` 白名单，超限立即阻断提示。
-3. **敏感图片与文档私有访问隔离（严禁公开域名直出）**：
+1. **选图免限制原图体积与内存安全加载**：
+   - 账号头像、学员头像、老师风采相册、ClassIn 二维码、付款/退款/转账凭证截图等所有图片，**浏览器端选图阶段均不对用户选择的原图大小做拦截限制**；
+   - 客户端读图与预览优先使用 `URL.createObjectURL(file)`（组件关闭或裁切完毕立即 `URL.revokeObjectURL`），避免大尺寸原图转 Base64 造成移动端内存峰值。
+2. **交互式 1:1 头像区域裁切（`vue-cropper` + `256×256` WebP）**：
+   - 账号个人头像（M0A）、学员头像（M1A）与老师主头像（M1B）统一引入 **`vue-cropper`**（参考 `@topee-auth/admin-frontend` `AvatarEditor.vue` 方案：`fixedBox: true` / `centerBox: true` / `canMove: true` / `outputType: 'webp'`），支持用户在一张图片内通过拖拽平移、缩放选取 1:1 头像区域；
+   - 确认裁切后，**再经 Canvas 将裁切结果统一缩放导出为 `256×256px` 的 `image/webp` Blob**（推荐质量阶梯 `0.88 → 0.72 → 0.56`，单张体积稳定收敛至 `< 100KB`，远低于 `<= 2MB` / `<= 1MB` 上限）；M1B 主头像删除自动晋升兜底场景则由 Canvas 居中 1:1 裁切生成 `256×256` WebP。
+3. **非 1:1 业务图片尺寸基线与豁免规则**：
+   - **教师风采相册照片（M1B）**：保留原始拍摄横竖构图纵横比（不强制 1:1 裁切），浏览器端经 Canvas 等比例缩放至**最大宽度 `768px`**（原图宽度 `<= 768px` 时不放大；对超长竖图可叠加长边防爆高上限），导出 **`image/webp`**（推荐质量 `0.82`，超 `1MB` 阶梯降质，严格满足 `<= 1MB`）；
+   - **ClassIn 二维码**：遵循 M1B `AC-1B-05` **豁免有损 WebP 压缩与 1:1 裁切**，按原图 PNG/JPG 无损直传（校验 `<= 1MB`），保障扫码识别清晰度；
+   - **购课 / 转账 / 退款 / 发薪凭证截图**：保留原图纵横比，客户端等比例缩放至最大宽度 `1024px` 导出 `image/webp` 后直传。
+4. **S3 预签名 `PUT` 直传与 `Content-Type` 对齐**：
+   - 前端向后端申请短时效（推荐 3–8 分钟 / `300s`）预签名 `PUT` URL 后直接发送二进制 `Blob/File`；**PUT 请求头须严格与预签名 `PutObjectCommand` 一致**（锁定 `Content-Type: image/webp` 等，避免附加未参与签名的自定义头导致签名或 CORS 校验失败）；数据库仅保存相对 `key`（M0A 账号头像按其 TDD 契约保存）。
+5. **PDF 及其他非图片格式（严格限制大小）**：
+   - PDF 凭证、介绍视频等无法在浏览器端转 WebP 的非图片文件，**必须在浏览器选档阶段与预签名申请接口双端强校验文件大小上限**（例如凭证 PDF $\le 10\text{MB}$、试讲视频按 M1B 规格 `<= 50MB`）及 `Content-Type` 白名单，超限立即阻断提示。
+6. **敏感图片与文档私有访问隔离（严禁公开域名直出）**：
    - **公开宣传素材**（老师风采相册、试讲视频、课件样图、公开头像）可配置公开 CDN 域名；
    - **敏感图片与文档**（付款/转账/退款凭证截图与 PDF、微信收款/联系二维码、证件或内部审计附件等）**严禁存入公开桶或通过公开域名匿名访问**；必须存入私有 S3 桶/私有前缀，仅在后端校验登录态（`JwtAuthHook`）及资源归属/角色权限通过后，动态签发短时效 `GetObject` 预签名 URL（推荐 60–300 秒）或经鉴权代理返回。
 

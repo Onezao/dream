@@ -1,128 +1,292 @@
 <!-- (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. -->
 <template>
-  <main class="max-w-4xl mx-auto p-4 sm:p-6 space-y-6">
-    <!-- Parent Workspace Active Child Card & Schedule -->
-    <section v-if="workspaceStore.currentWorkspace === 'parent'" class="space-y-4">
-      <!-- Empty Child Weak Guide -->
-      <div
-        v-if="profileStore.profileCount === 0"
-        class="bg-amber-50/80 border border-amber-200/80 rounded-2xl p-5 text-amber-900 space-y-3"
+  <main class="max-w-2xl mx-auto px-4 py-4 pb-10 space-y-4">
+    <!-- Greeting Header -->
+    <section class="flex items-end justify-between gap-2 px-1">
+      <div class="min-w-0">
+        <h2 class="text-[18px] font-bold tracking-tight text-slate-900 truncate">
+          {{ greetingTitle }}
+        </h2>
+        <p class="mt-0.5 text-[12px] font-medium text-slate-600 truncate">
+          {{ greetingSummary }}
+        </p>
+      </div>
+      <span class="shrink-0 text-[12px] font-medium text-slate-600">
+        {{ formattedToday }}
+      </span>
+    </section>
+
+    <!-- King-Kong 4-Icon Quick Row -->
+    <section class="grid grid-cols-4 gap-2">
+      <button
+        v-for="item in quickActions"
+        :key="item.key"
+        type="button"
+        @click="handleQuickAction(item)"
+        class="relative flex flex-col items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50/70 px-1 py-2.5 transition hover:bg-slate-100/70 active:scale-95 min-h-[44px]"
       >
+        <span class="grid h-8 w-8 place-items-center rounded-full border border-slate-200 bg-white text-indigo-600">
+          <t-icon :name="item.icon" size="16px" />
+        </span>
+        <span class="whitespace-nowrap tracking-tight text-[12px] font-bold leading-tight text-slate-700 truncate max-w-full">
+          {{ item.label }}
+        </span>
+      </button>
+    </section>
+
+    <!-- Parent Workspace Active Child Card & Schedule -->
+    <section v-if="showParentSection" class="space-y-3">
+      <!-- Empty Child Amber Reminder -->
+      <DreamCard v-if="profileStore.profileCount === 0" variant="amber" padding="p-4 space-y-3">
         <div class="flex items-start gap-3">
-          <svg class="w-5 h-5 text-amber-600 shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-          </svg>
-          <div class="text-xs leading-relaxed">
-            <span class="font-bold block text-sm mb-1 text-amber-950">欢迎来到 Dream 少儿教务系统</span>
-            当前账号暂未绑定学员档案。您可以随时浏览公开名师与排期，预约排课前系统将引导您添加宝贝档案。
+          <span class="grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-amber-200 bg-white text-amber-700">
+            <t-icon name="info-circle" size="18px" />
+          </span>
+          <div class="text-[12px] leading-relaxed text-amber-900 min-w-0">
+            <p class="font-bold text-[14px] mb-1 text-amber-950">
+              {{ t('home.emptyChildTitle') }}
+            </p>
+            <p class="font-medium text-amber-900">
+              {{ t('home.emptyChildDesc') }}
+            </p>
           </div>
         </div>
-        <div class="pt-1 flex items-center gap-3">
-          <router-link
-            to="/profile"
-            class="h-10 px-4 rounded-xl bg-teal-600 text-white text-xs font-semibold hover:bg-teal-700 transition inline-flex items-center gap-1.5 shadow-sm min-h-[44px]"
-          >
-            <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" />
-            </svg>
-            <span>添加第一个孩子档案</span>
-          </router-link>
+        <div class="pt-0.5 flex items-center">
+          <DreamButton variant="primary" @click="router.push('/profile')">
+            <t-icon name="add" size="16px" />
+            <span>{{ t('home.addFirstChild') }}</span>
+          </DreamButton>
         </div>
-      </div>
+      </DreamCard>
 
-      <!-- Active Child Card -->
-      <div v-else class="space-y-4">
-        <div class="bg-white rounded-2xl p-5 border border-slate-200/90 shadow-sm space-y-3">
+      <!-- Active Child Card & Weekly Schedule Preview -->
+      <template v-else-if="profileStore.activeProfile">
+        <DreamCard variant="neutral" padding="p-4">
           <div class="flex items-center justify-between gap-3">
-            <div class="flex items-center gap-3.5">
-              <div class="relative w-12 h-12 rounded-full overflow-hidden bg-slate-100 ring-2 ring-teal-500/30 shrink-0 flex items-center justify-center">
+            <div class="flex items-center gap-3 min-w-0">
+              <div class="relative w-12 h-12 rounded-full overflow-hidden bg-white border border-slate-200 shrink-0 flex items-center justify-center">
                 <img
-                  v-if="profileStore.activeProfile?.avatarUrl"
+                  v-if="profileStore.activeProfile.avatarUrl"
                   :src="profileStore.activeProfile.avatarUrl"
                   class="w-full h-full object-cover"
                   :alt="profileStore.activeProfile.nickname"
                 />
-                <span v-else class="text-base font-bold text-teal-700">
-                  {{ profileStore.activeProfile?.surnameInitial || 'D' }}
+                <span v-else class="text-base font-bold text-indigo-700">
+                  {{ profileStore.activeProfile.surnameInitial || 'D' }}
                 </span>
               </div>
-              <div>
-                <div class="flex items-center gap-2">
-                  <span class="font-bold text-slate-900 text-base sm:text-lg">
-                    {{ profileStore.activeProfile?.nickname }}
+              <div class="min-w-0">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="font-bold text-slate-900 text-[16px] truncate">
+                    {{ profileStore.activeProfile.nickname }}
                   </span>
-                  <span class="text-xs px-2 py-0.5 rounded-full bg-teal-50 text-teal-800 font-medium">
-                    {{ profileStore.activeProfile?.gender === 'female' ? '女孩' : profileStore.activeProfile?.gender === 'male' ? '男孩' : '宝贝' }} · {{ profileStore.activeProfile?.age }}岁
+                  <span class="text-[12px] px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-100 font-bold shrink-0">
+                    {{ formatGender(profileStore.activeProfile.gender) }} · {{ profileStore.activeProfile.age }}{{ t('profile.switcher.ageSuffix') }}
                   </span>
                 </div>
-                <div class="text-xs text-slate-500 mt-0.5">
-                  真实姓名: {{ profileStore.activeProfile?.realName }} · 档案ID: <span class="font-mono text-slate-600">{{ profileStore.activeProfile?.id }}</span>
+                <div class="text-[12px] font-medium text-slate-600 mt-0.5 truncate">
+                  {{ t('home.realNameLabel') }}: {{ profileStore.activeProfile.realName }} · {{ t('home.profileIdLabel') }}:
+                  <span class="font-mono text-slate-700">{{ profileStore.activeProfile.id }}</span>
                 </div>
               </div>
             </div>
 
-            <div class="flex items-center gap-2">
-              <router-link
-                to="/profile"
-                class="h-9 px-3 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-600 transition flex items-center gap-1 min-h-[44px]"
-              >
-                <span>管理多孩 ({{ profileStore.profileCount }}/10)</span>
-              </router-link>
-            </div>
+            <DreamButton
+              variant="compact-pill"
+              tone="neutral"
+              @click="router.push('/profile')"
+            >
+              {{ t('home.manageChildren', { count: profileStore.profileCount }) }}
+            </DreamButton>
           </div>
-        </div>
+        </DreamCard>
 
-        <!-- Weekly Schedule Preview (7-color calendar preview) -->
-        <div class="bg-white rounded-2xl p-5 border border-slate-200/90 shadow-sm space-y-3">
-          <div class="flex items-center justify-between">
-            <span class="text-sm font-bold text-slate-900">
-              {{ profileStore.activeProfile?.nickname }} 的当周课表
+        <!-- Weekly Schedule Preview -->
+        <DreamCard variant="neutral" padding="p-4 space-y-3">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-[14px] font-bold text-slate-900 truncate">
+              {{ t('home.weeklyScheduleTitle', { name: profileStore.activeProfile.nickname }) }}
             </span>
-            <span class="text-xs text-teal-600 font-semibold cursor-pointer hover:underline">
-              完整日历 &rarr;
-            </span>
+            <DreamButton variant="text-link" @click="notifyComingSoon">
+              {{ t('home.fullScheduleLink') }}
+            </DreamButton>
           </div>
-          <div class="py-6 text-center text-xs text-slate-500 bg-slate-50 rounded-xl border border-slate-100">
-            本周暂无已排课次，快去约课吧
+          <div class="py-6 px-4 text-center text-[12px] font-medium text-slate-600 bg-white rounded-xl border border-slate-200">
+            {{ t('home.weeklyEmptyHint') }}
           </div>
-        </div>
-      </div>
+        </DreamCard>
+      </template>
     </section>
 
-    <!-- General System Status Card -->
-    <div class="bg-white rounded-xl shadow-sm border border-gray-100 p-6 space-y-4">
-      <div class="flex items-center justify-between">
-        <h1 class="text-lg font-semibold text-gray-900">Dream 教务排班与分账系统</h1>
-        <span class="text-xs font-medium px-2 py-1 rounded bg-green-50 text-green-700 border border-green-200">
-          Phase 4 多孩中心就绪
+    <!-- Non-parent Role Overview Card -->
+    <DreamCard v-else variant="neutral" padding="p-4 space-y-3">
+      <div class="flex items-start justify-between gap-3">
+        <div class="min-w-0 space-y-1">
+          <h3 class="text-[16px] font-bold text-slate-900">
+            {{ t('home.workspaceCardTitle', { workspace: workspaceTitle }) }}
+          </h3>
+          <p class="text-[12px] font-medium text-slate-600 leading-relaxed">
+            {{ t('home.workspaceCardDesc') }}
+          </p>
+        </div>
+        <span class="grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-slate-200 bg-white text-indigo-600">
+          <t-icon name="app" size="18px" />
         </span>
       </div>
-
-      <p class="text-sm text-gray-600 leading-relaxed">
-        系统已完成 Monorepo 骨架、多角色工作台物理隔离以及多孩全局档案切换器（Profile Switcher）、规范昵称实时防抖查重与学员建档/编辑能力。
-      </p>
-
-      <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs pt-2">
-        <div class="p-3 bg-gray-50 rounded-lg space-y-1">
-          <span class="text-gray-500 font-medium">当前工作台模式</span>
-          <p class="text-sm font-semibold text-gray-800">{{ workspaceStore.currentWorkspace }}</p>
-        </div>
-        <div class="p-3 bg-gray-50 rounded-lg space-y-1">
-          <span class="text-gray-500 font-medium">单 Schema 约束</span>
-          <p class="text-sm font-semibold text-gray-800">PostgreSQL (dream.*)</p>
-        </div>
+      <div class="flex flex-wrap items-center gap-2 pt-1">
+        <DreamButton variant="primary" @click="router.push('/profile')">
+          {{ t('home.goProfileAction') }}
+        </DreamButton>
+        <DreamButton
+          v-if="authStore.hasAnyRole(['admin'])"
+          variant="secondary"
+          @click="router.push('/admin/admins')"
+        >
+          {{ t('home.goAdminGovernance') }}
+        </DreamButton>
       </div>
-    </div>
+    </DreamCard>
   </main>
 </template>
 
 <script setup lang="ts">
-import { onMounted } from 'vue';
+import { computed, onMounted } from 'vue';
+import { useI18n } from 'vue-i18n';
+import { useRouter } from 'vue-router';
+import { Icon as TIcon, Toast } from 'tdesign-mobile-vue';
+import { useAuthStore } from '../stores/auth';
 import { useWorkspaceStore } from '../stores/workspace';
 import { useProfileStore } from '../stores/profile';
+import { DreamButton, DreamCard } from '../components/ui';
+import type { StudentGender } from '../types';
 
+interface QuickActionItem {
+  key: string;
+  icon: string;
+  label: string;
+  to?: string;
+}
+
+const { t, locale } = useI18n();
+const router = useRouter();
+const authStore = useAuthStore();
 const workspaceStore = useWorkspaceStore();
 const profileStore = useProfileStore();
+
+const currentRole = computed(() =>
+  authStore.dreamContext ? authStore.primaryRole : workspaceStore.currentWorkspace
+);
+
+const showParentSection = computed(
+  () => currentRole.value === 'parent' || authStore.effectiveRoles.includes('parent')
+);
+
+const workspaceTitle = computed(() => {
+  switch (currentRole.value) {
+    case 'admin':
+      return t('workspace.admin');
+    case 'monitor':
+      return t('workspace.monitor');
+    case 'teacher':
+      return t('workspace.teacher');
+    default:
+      return t('workspace.parent');
+  }
+});
+
+const greetingTitle = computed(() => {
+  const displayName =
+    authStore.userInfo?.nickname ||
+    authStore.userInfo?.username ||
+    authStore.dreamContext?.adminAccount?.displayName ||
+    authStore.dreamContext?.monitorProfile?.displayName ||
+    authStore.dreamContext?.teacherProfile?.displayName;
+  return displayName
+    ? t('home.greeting', { name: displayName })
+    : t('home.greetingDefault');
+});
+
+const greetingSummary = computed(() => {
+  if (currentRole.value === 'parent') {
+    return profileStore.profileCount > 0
+      ? t('home.parentSummary', { count: profileStore.profileCount })
+      : t('home.parentEmptySummary');
+  }
+  return t('home.roleSummary', { workspace: workspaceTitle.value });
+});
+
+const formattedToday = computed(() => {
+  try {
+    return new Intl.DateTimeFormat(locale.value === 'en-US' ? 'en-US' : 'zh-CN', {
+      month: 'numeric',
+      day: 'numeric',
+      weekday: 'short',
+    }).format(new Date());
+  } catch {
+    return '';
+  }
+});
+
+const quickActions = computed<QuickActionItem[]>(() => {
+  if (currentRole.value === 'admin') {
+    return [
+      { key: 'transfer', icon: 'wallet', label: t('home.quick.transferReview') },
+      { key: 'payroll', icon: 'money-circle', label: t('home.quick.payroll') },
+      { key: 'scheduling', icon: 'calendar', label: t('home.quick.scheduling') },
+      {
+        key: 'admins',
+        icon: 'usergroup',
+        label: t('home.quick.adminGovernance'),
+        to: '/admin/admins',
+      },
+    ];
+  }
+  if (currentRole.value === 'monitor') {
+    return [
+      { key: 'renewal', icon: 'cart', label: t('home.quick.renewal') },
+      { key: 'scheduling', icon: 'calendar', label: t('home.quick.scheduling') },
+      { key: 'dispatch', icon: 'time', label: t('home.quick.todayDispatch') },
+      { key: 'teachers', icon: 'usergroup', label: t('home.quick.teachers') },
+    ];
+  }
+  if (currentRole.value === 'teacher') {
+    return [
+      { key: 'availability', icon: 'time', label: t('home.quick.availability') },
+      { key: 'card', icon: 'user', label: t('home.quick.myCard'), to: '/profile' },
+      { key: 'history', icon: 'history', label: t('home.quick.teachingHistory') },
+      { key: 'pay', icon: 'wallet', label: t('home.quick.weeklyPay') },
+    ];
+  }
+  return [
+    { key: 'book', icon: 'calendar-add', label: t('home.quick.bookTemp') },
+    { key: 'children', icon: 'user', label: t('home.quick.myChildren'), to: '/profile' },
+    { key: 'courseware', icon: 'book-open', label: t('home.quick.courseware') },
+    { key: 'orders', icon: 'file-paste', label: t('home.quick.orders') },
+  ];
+});
+
+function formatGender(gender: StudentGender): string {
+  switch (gender) {
+    case 'male':
+      return t('profile.modal.male');
+    case 'female':
+      return t('profile.modal.female');
+    default:
+      return t('profile.modal.undisclosed');
+  }
+}
+
+function handleQuickAction(item: QuickActionItem) {
+  if (item.to) {
+    void router.push(item.to);
+    return;
+  }
+  notifyComingSoon();
+}
+
+function notifyComingSoon() {
+  Toast({ message: t('home.comingSoon') });
+}
 
 onMounted(async () => {
   if (profileStore.profiles.length === 0) {

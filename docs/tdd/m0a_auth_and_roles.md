@@ -380,7 +380,7 @@ ON dream.audit_logs (target_type, target_id, created_at DESC);
    - 邮箱验证码与换绑：6 位数字验证码有效 **`120s`**，重发冷却 **`60s`** + 每日限额，同邮箱同场景单码连错 **`5` 次**立即作废（`TOO_MANY_FAILED_ATTEMPTS`）；安全换绑第 1 步校验旧邮箱后签发单次消费 `securityToken`（TTL **`600s`**，超时返回 `SECURITY_TOKEN_INVALID` 退回第 1 步），第 2 步换绑成功后原旧邮箱即刻释放可供重注（**封禁账号永久保留原邮箱占位严禁释放**），下游 M4 邮件与 M1B/管理员展示统一实时读取最新账号邮箱；
    - 登录保持周期：`rememberMe = true` Refresh Token 有效期 **7 天**，`false` 仅本次会话有效。
 2. **头像预签名直传（对齐 `TDD_STANDARDS.md §2.4` + `AC-M0A-11`）**：
-   - 个人中心头像支持选取 JPG/PNG/WebP 原图（遵循 `TDD_STANDARDS.md §2.4`，浏览器选图阶段不拦截高清原图大小），在浏览器内经 Canvas 1:1 裁切并压缩统一导出为 `image/webp`（压缩后体积 $\le 2\text{MB}$），再调用 `POST /api/dream/v1/me/avatar/upload-url` 获取 300s 有效且 `ContentType` 锁定为 `image/webp` 的预签名 `PUT` 链接直传至公开头像前缀 `dream/accounts/avatars/{yyyy}/{mm}/{dd}/{uuid12}.webp`（DB 仅存相对 `key`），随后将公开访问路径归集写入 `PUT /api/auth/v1/user`。
+   - 个人中心头像支持选取 JPG/PNG/WebP 原图（遵循 `TDD_STANDARDS.md §2.4`，浏览器选图阶段不拦截高清原图大小，采用 `URL.createObjectURL` 预览），前端引入 **`vue-cropper`** 弹窗支持用户在一张图片内拖拽平移与缩放选取 1:1 头像区域，随后经 Canvas 缩放并按质量阶梯（`0.88 → 0.72 → 0.56`）导出为 **`256×256px` `image/webp`** Blob（体积远低于 $\le 2\text{MB}$ 上限），再调用 `POST /api/dream/v1/me/avatar/upload-url` 获取 300s 有效且 `ContentType` 锁定为 `image/webp` 的预签名 `PUT` 链接直传至公开头像前缀 `dream/accounts/avatars/{yyyy}/{mm}/{dd}/{uuid12}.webp`（请求头仅锁 `Content-Type: image/webp`），随后将公开访问路径写入 `PUT /api/auth/v1/user`。
 3. **永久主管理员初始化与极端失联应急恢复（仅受控运维 CLI，无前端入口）**：
    - 平台初始化通过受控运维脚本 `scripts/bootstrap-master-admin.ts`（校验目标已注册账号为 `ACTIVE` 且全平台尚无 `is_permanent_primary = TRUE` 记录）落盘唯一永久主管理员；
    - 极端封禁或彻底失联情形下，通过双人审批的运维应急恢复脚本 `scripts/recover-master-admin.ts` 在单事务内将原主管理员解除保护并交接至新指定 `ACTIVE` 账号，同步写入 `dream.audit_logs (action = 'MASTER_ADMIN_RECOVERY')` 并触发角色缓存失效；前端仅在保护徽章旁通过可点击 **`ⓘ` 图标浮层**以纯自然语言说明此应急路径，绝不暴露任何操作按钮或工程术语。
@@ -452,7 +452,7 @@ ON dream.audit_logs (target_type, target_id, created_at DESC);
 | **端侧 PWA 四级缓存** | L2 存身份/偏好、L3 分区脱敏快照、L4 禁离线写、清理缓存不掉线、登出全清 | 明确 L2/L3/L4 边界，【清理缓存】仅清 L3 IndexedDB 留登录态，【退出登录】清 L2+L3 仅留 `dream_locale` | **通过** |
 | **列表排序与搜索选型** | 按 `TDD_STANDARDS.md §2.1` 四档选型 | 管理员名单总量极小，采用模式 A（服务端排好基准序、端侧 Pinia 0ms 检索筛选） | **通过** |
 | **异步任务与实时推送** | 优先 TaskRelay 异步发信；浏览器实时推送走 `@topeetop/notification-core` SSE | `authCore.plugin.ts` 接入 `NotificationManager`（TaskRelay）；撤销管理员走 `SseHub` 推送 `ROLE_CONTEXT_INVALIDATED` | **通过** |
-| **文件与媒体直传** | S3 预签名 `PUT` 浏览器端转 WebP 直传，公开/私密分桶 | 个人头像选图不限原图大小（JPG/PNG/WebP），前端 1:1 裁切转 WebP（$\le 2\text{MB}$）并锁定 `ContentType: image/webp` 直传公开头像前缀 | **通过** |
+| **文件与媒体直传** | S3 预签名 `PUT` + `vue-cropper` 交互裁切转 WebP 直传，公开/私密分桶 | 个人头像选图不限原图大小（JPG/PNG/WebP），前端经 `vue-cropper` 1:1 选取区域并缩放导出 `256×256` WebP（$\le 2\text{MB}$）直传公开头像前缀 | **通过** |
 | **认证解耦与安全检查** | 零 `auth-core` 角色依赖、IDOR 隔离、策略 B 实时验活、PII 双端脱敏、测试后门限定 `test` | 全部 6 项强制安全检查闭环，唯一永久主管理员受 DB 唯一索引 + 双重守卫硬保护 | **通过** |
 | **语言中立与 UI/文案规范** | `dream-core` 零硬编码中文、100% Tailwind CSS、去技术词、前端不展示审计日志 | 全量大写 `errorCode` + 英文 `ApiError`，前端 `vue-i18n` 自然表达、统一外壳防遮挡、`ⓘ` 折叠应急说明、零审计外显 | **通过** |
 | **遥测与日志** | `@topeetop/telemetry-core` stdout JSON + `trace_id` + 敏感字段脱敏 | 透传 `trace_id` 至日志与 `dream.audit_logs`，自动脱敏密码/Token/securityToken/Email | **通过** |

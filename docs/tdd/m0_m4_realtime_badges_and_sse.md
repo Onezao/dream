@@ -78,7 +78,7 @@ Dream 工作台包含两类核心的端内准实时状态指示需求，数据�
 ```mermaid
 sequenceDiagram
     autonumber
-    actor Actor as 操作端 / 批处理 / TaskRelay
+    actor Operator as 操作端 / 批处理 / TaskRelay
     participant BizSvc as 业务 Service (M2/M3/M4/M5)
     participant DreamDB as PostgreSQL (dream.*)
     participant Outbox as notification.messages (既有基础设施表)
@@ -86,13 +86,13 @@ sequenceDiagram
     actor Client as 在线端 (NotificationClient 单例 + badgeStore)
     participant BadgeAPI as GET /api/dream/v1/me/home-badges
 
-    Note over Actor,DreamDB: 1. 业务写入与信令解耦（零幽灵通知）
-    Actor->>BizSvc: 提交业务操作（发通知 / 标记已读 / 请假 / 代课 / 审单 / 回退）
+    Note over Operator,DreamDB: 1. 业务写入与信令解耦（零幽灵通知）
+    Operator->>BizSvc: 提交业务操作（发通知 / 标记已读 / 请假 / 代课 / 审单 / 回退）
     BizSvc->>DreamDB: BEGIN TX -> 写业务单据与 dream.notifications -> COMMIT TX
     opt 若产生 >3h 待代课且 <= 31 天
-        BizSvc->>Actor: 预埋 TaskRelay T-3h 定时回调（提前指派则 deleteTask 撤销）
+        BizSvc->>Operator: 预埋 TaskRelay T-3h 定时回调（提前指派则 deleteTask 撤销）
     end
-    BizSvc-->>Actor: 本端返回成功（前端乐观更新 + 刷新 home-badges）
+    BizSvc-->>Operator: 本端返回成功（前端乐观更新 + 刷新 home-badges）
     BizSvc->>Outbox: 事务提交后写入轻量信令 (userId=目标账号, audience='user', eventType='BADGE_SYNC')
 
     Note over Outbox,Client: 2. 跨端准实时触达（≤ 5s）与 60s 周期自愈重连
@@ -103,7 +103,7 @@ sequenceDiagram
     Note over Client,BadgeAPI: 3. 角色与信号域裁剪聚合拉取
     alt 收到 BADGE_SYNC OR 60s重连/切回唤醒 (onSyncRequired)
         Client->>BadgeAPI: 300~500ms 防抖合并请求 (?scope=notifications 或 all)
-        BadgeAPI->>DreamDB: 纯家长/老师仅查 dream.notifications (1表); 班长/管理员按 scope 并发 EXISTS
+        BadgeAPI->>DreamDB: 纯家长/老师仅查 dream.notifications (1表)；班长/管理员按 scope 并发 EXISTS
         BadgeAPI-->>Client: 返回铃铛数 + 首页代表卡 + opsBadges 布尔集
         Client->>Client: 更新 Pinia badgeStore & BroadcastChannel 同步同源 Tab
     end

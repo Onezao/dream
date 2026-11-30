@@ -1,6 +1,6 @@
 <!-- (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. -->
 <template>
-  <div class="min-h-screen flex flex-col bg-slate-50 text-slate-900 font-sans">
+  <div class="min-h-screen flex flex-col bg-white text-slate-900 font-sans">
     <WorkspaceHeader />
     <div :class="['flex-1', showBottomTabs ? 'pb-20' : '']">
       <router-view />
@@ -23,7 +23,9 @@ const route = useRoute();
 const router = useRouter();
 const authStore = useAuthStore();
 
-const showBottomTabs = computed(() => authStore.isLoggedIn && !route.meta.public);
+const showBottomTabs = computed(
+  () => authStore.isLoggedIn && !route.meta.public && !route.meta.backTo
+);
 
 watch(
   () => authStore.isLoggedIn,
