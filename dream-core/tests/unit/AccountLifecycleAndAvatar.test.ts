@@ -56,7 +56,7 @@ describe('AccountLifecycleService & AvatarUploadService (Unit Tests)', () => {
     };
     mockAuthPort = {
       findByEmail: jest.fn(),
-      findByIds: jest.fn(),
+      findByIds: jest.fn().mockResolvedValue(new Map()),
       deactivateAccountAndRevokeSessions: jest.fn().mockResolvedValue(undefined),
     };
 
@@ -127,7 +127,75 @@ describe('AccountLifecycleService & AvatarUploadService (Unit Tests)', () => {
       ).rejects.toMatchObject({ statusCode: 409, errorCode: 'DEACTIVATE_BLOCKED_ACTIVE_TEACHER' });
     });
 
+    it('should reject with 403 ACCOUNT_NOT_ACTIVE or 403 ACCOUNT_BANNED when live account status inside tx is not ACTIVE', async () => {
+      mockAuthPort.findByIds.mockResolvedValueOnce(
+        new Map([
+          [
+            'accDeact001',
+            {
+              id: 'accDeact001',
+              email: 'deact@topee.top',
+              emailConfirmedAt: new Date('2026-11-01T00:00:00Z'),
+              bannedUntil: null,
+              lockedUntil: null,
+              deletedAt: new Date('2026-11-30T10:00:00Z'),
+              accountStatus: 'DEACTIVATED',
+            },
+          ],
+        ])
+      );
+
+      await expect(
+        lifecycleService.deactivateSelf('accDeact001', 'deact@topee.top', {
+          confirmEmail: 'deact@topee.top',
+        })
+      ).rejects.toMatchObject({ statusCode: 403, errorCode: 'ACCOUNT_NOT_ACTIVE' });
+
+      mockAuthPort.findByIds.mockResolvedValueOnce(
+        new Map([
+          [
+            'accBanned001',
+            {
+              id: 'accBanned001',
+              email: 'banned@topee.top',
+              emailConfirmedAt: new Date('2026-11-01T00:00:00Z'),
+              bannedUntil: new Date('2026-12-30T00:00:00Z'),
+              lockedUntil: null,
+              deletedAt: null,
+              accountStatus: 'BANNED',
+            },
+          ],
+        ])
+      );
+
+      await expect(
+        lifecycleService.deactivateSelf('accBanned001', 'banned@topee.top', {
+          confirmEmail: 'banned@topee.top',
+        })
+      ).rejects.toMatchObject({ statusCode: 403, errorCode: 'ACCOUNT_BANNED' });
+
+      expect(mockAuthPort.deactivateAccountAndRevokeSessions).not.toHaveBeenCalled();
+      expect(mockAuditMapper.append).not.toHaveBeenCalled();
+    });
+
     it('should deactivate account, revoke sessions, append audit log, and clear cache when all clearances pass', async () => {
+      mockAuthPort.findByIds.mockResolvedValueOnce(
+        new Map([
+          [
+            'accClean001',
+            {
+              id: 'accClean001',
+              email: 'clean@topee.top',
+              emailConfirmedAt: new Date('2026-11-01T00:00:00Z'),
+              bannedUntil: null,
+              lockedUntil: null,
+              deletedAt: null,
+              accountStatus: 'ACTIVE',
+            },
+          ],
+        ])
+      );
+
       const res = await lifecycleService.deactivateSelf(
         'accClean001',
         'clean@topee.top',
@@ -137,6 +205,7 @@ describe('AccountLifecycleService & AvatarUploadService (Unit Tests)', () => {
 
       expect(res).toEqual({ deactivated: true });
       expect(mockStudentMapper.lockAccountScope).toHaveBeenCalledWith('accClean001', mockClient);
+      expect(mockAuthPort.findByIds).toHaveBeenCalledWith(['accClean001'], mockClient);
       expect(mockAuthPort.deactivateAccountAndRevokeSessions).toHaveBeenCalledWith(
         'accClean001',
         mockClient

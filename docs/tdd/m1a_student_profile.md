@@ -1,0 +1,409 @@
+/** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
+
+# 技术设计文档 (TDD) — M1A：学员与多孩档案中心 (Student Profile)
+
+| 元数据项 | 说明 / 内容 |
+|---|---|
+| **技术负责人 (Tech Lead)** | @Dream-Architecture |
+| **关联需求 / PRD** | [m1a_student_profile.md](../prd/m1a_student_profile.md) / [Prd-v5.md](../Prd-v5.md) / [m0a_auth_and_account.md](../prd/m0a_auth_and_account.md) |
+| **关联底座 / 规范 TDD** | [TECHNICAL_MODULE_ARCHITECTURE.md](../TECHNICAL_MODULE_ARCHITECTURE.md) / [infra_shared_foundations.md](./infra_shared_foundations.md) |
+| **文档状态** | 已评审定稿 (Approved) |
+| **适用工程规范** | [GEMINI.md](../../GEMINI.md) / [TDD_STANDARDS.md](../TDD_STANDARDS.md) / [CODING_STANDARDS.md](../CODING_STANDARDS.md) / [BUSINESS_RULES.md](../BUSINESS_RULES.md) / [GLOSSARY.md](../GLOSSARY.md) / [DESIGN.md](../../DESIGN.md) |
+| **创建与更新日期** | 2026-11-30 (创建) / 2026-12-01 (架构评审定稿：补齐既有 `StudentProfileMapper` 缺陷修复、试课 4 分段与动态关联 SQL 口径、试课改绑与软删联动、通用 `trialContact` 脱敏及 `infra_shared_foundations` 对接) |
+
+---
+
+## 1. 背景与上下文 (Context)
+
+学员与多孩档案中心（`m1a`）是 Dream 教务排班与分账管理系统的核心教学主数据模块（SSOT 唯一归口于 [m1a_student_profile.md](../prd/m1a_student_profile.md#46-学员档案唯一归口四支柱生命周期字段锁定留痕与跨实体联动-entity--log-ssot)）。系统严格贯彻**自然人账号与上课学员物理级解耦**：
+- **出资家长账号 (`account_id`)**：由 `@topeetop/auth-core` 托管，1 个账号可挂载最多 `10` 个「正式在读 (`ACTIVE`)」学员档案，顶部常驻全局档案切换器（`Profile Switcher`）与 `X-Profile-Id` 上下文穿透；
+- **待认领试课档案 (`UNBOUND`)**：由班长或平台管理员预先代建，不绑定家长账号（`account_id IS NULL`），配合 1v1 临时课快速完成试听转化，并支持**双通道认领**（管理员/班长按精准 Email 绑定，或家长端凭规范英文名 + 预留联系方式后四位自助认领）；
+- **全局唯一规范英文名 (`nickname`)**：按 `英文名 + 大写姓首字母 + [0–2位小写微调字母] + 年龄`（如 `AliceZ12` / `AliceZb12`）组装并全平台大小写不敏感永久锁定；对老师端与跨端业务流水物理隐藏中文小名（`real_name`）、作息偏好及出资家长隐私；
+- **四方共管纯文本学生备注 (`Student Note`)**：家长/授权授课老师/关联班长/管理员四方按权限共管 2000 字符纯文本备注，采用乐观版本校验防并发静默覆盖，所有字段级变动与状态跃迁在同一事务内落盘审计。
+
+当前仓库已在 [db-schema/schema.sql](../../db-schema/schema.sql)、[StudentProfileMapper.ts](../../dream-core/src/db/StudentProfileMapper.ts)、[studentProfile.types.ts](../../dream-core/src/types/studentProfile.types.ts) 及 [dream-frontend/src/stores/profile.ts](../../dream-frontend/src/stores/profile.ts) 落地了 V0 基础骨架；本方案在此基础上给出覆盖 M1A 完整闭环的可执行技术架构、数据库建模、API 契约、并发防线与跨模块协同设计。
+
+---
+
+## 2. 问题陈述与动因 (Problem Statement & Motivation)
+
+### 2.1 正在解决的核心痛点
+- **多孩家庭与试课转化闭环缺失**：现有 `dream.student_profiles` 仅有基础建档字段，尚未落盘 `student_note`、`preferred_schedule_slots`（常态作息偏好）、`nickname_suffix`、`archive_reason_type`、`trial_owner_monitor_id`、`trial_contact`、乐观锁版本号及 `dream.student_profile_status_logs` 状态时间轴表；
+- **并发安全与资产守卫缺口**：缺少双通道认领的原子抢占防重与 5 次失败 30 分钟冷却防爆破、归档前置 5 项在途资产全清零校验（`AC-1A-12a`）、四方并发编辑 `Student Note` 与作息偏好的乐观锁版本校验，以及 `30` 天未认领试课自动归档跑批；
+- **跨角色权限裁剪与前端三列表隔离**：班长【所辖学员】需按 1v1 三条动态关系聚合，管理员需物理分流【自家孩子 / 试课学员管理 / 全员学员列表】，老师端【我的学员】须物理隐藏中文小名、作息偏好、价位、总余额及内部变更日志，并仅展示本轮本人授课进度（`本轮 已上X次/共Y次`）。
+
+### 2.2 为什么必须现在解决？
+- **业务驱动**：`M1C`（小班成员绑定/归档自动解绑）、`M2A`（购课裂变与同家庭课次划转）、`M2B`（课次清退）、`M3A/M3D`（日历与排课工作台、快速建试课档）、`M1E`（在学课件进度）与 `M0A`（账号注销前置清零）均以 M1A 学员档案为核心主键与权限锚点。
+- **技术驱动**：先于排课与订单模块固化 `StudentProfile` 数据模型、DTO 角色脱敏投影、5 项资产校验端口与跨实体原子联动边界，可避免下游重复查询或绕过 `StudentProfileMapper` 产生脏写。
+
+### 2.3 不解决的代价 (Impact of NOT Solving)
+- 双通道并发认领或同一家长超额建档在并发请求下可能突破 `10` 个上限或重复归集资产；
+- 缺少 `archive_reason_type` 双型隔离与 5 项在途资产守卫，会导致有未结课次/HOLD 的学员被误删或试课池与家庭归档混杂；
+- 若不在服务端 DTO 层按角色物理裁剪 `real_name`、联系方式与价位，将发生隐私泄露与前端越权展示风险。
+
+---
+
+## 3. 范围边界 (Scope)
+
+### ✅ 本期必须交付 (In Scope - V1)
+1. **数据库与迁移 (`db-schema`)**：升级 `dream.student_profiles`（补齐状态机、双归档类型、备注、作息偏好、试课归属、乐观锁版本号与防重索引），新增 `dream.student_profile_status_logs` 与 `dream.student_claim_guards`，复用 `dream.audit_logs`；
+2. **领域层与 Mapper (`dream-core`)**：升级 `StudentProfileMapper`、`StudentProfileStatusLogMapper`、`StudentClaimGuardMapper`，落地 `NicknameHelper`（生成、正则与自右向左无歧义反解析）、`StudentProfileService`、`TrialStudentService`、`StudentClaimService`、`StudentLifecycleService`，定义 `StudentAssetCheckPort` 与跨模块联动端口；
+3. **API 与鉴权层 (`dream-backend`)**：按角色镜像前缀挂载 `/parent/*`、`/monitor/*`、`/teacher/*`、`/admin/*` 接口，严格绑定 `JwtAuthHook`、`authenticateAndResolveProfile`、`requireRole` 与高危操作 `verifyActiveAccount`；支持 `student_avatar` 预签名 `PUT` 直传；
+4. **后台批处理 (`dream-worker`)**：每日 `02:30`（`Asia/Shanghai`，在 `02:00` 自动结课后）扫描超 30 个自然日且满足 5 项清零的 `UNBOUND` 试课档案并幂等归档；
+5. **前端交互与离线策略 (`dream-frontend`)**：多孩切换器与认领入口、极简/完整建档与 `vue-cropper` `256×256` WebP 头像、三合一三大列表与单级分段器（数字唯一出口）、Mode A 端侧排序/1-2 字母检索/超 10 人首字母索引、综合档案抽屉（`Student Note` 唯一编辑入口与长文本折叠）、`L2/L3/L4` 缓存隔离。
+
+### ❌ 本期明确不做 (Out of Scope - V1)
+- 不支持双家长账号共同绑定/共管同一位孩子（严格一对多单向归属）；
+- 不支持已绑定家长的「正式在读」档案跨家长账号任意迁徙合并；
+- 不提供任何前端或后端物理删库接口，已锁定规范昵称永不释放；
+- 班长【所辖学员】严格只保留 1v1 三条动态关联，不混入纯本人主理 `M1C` 小班的外组学员。
+
+### 🔮 未来规划与演进 (Future Considerations - V2+)
+- 若全校在读学员突破 `1,000` 人阈值，【全员学员列表】与【所辖学员】可由模式 A（端侧全量）平滑升级为模式 C（服务端 Keyset 分页检索）；
+- `dream.student_profile_status_logs` 与 `dream.audit_logs` 留存满 1–2 年后按自然年转入低成本冷存表。
+
+---
+
+## 4. 技术方案与系统架构 (Technical Solution)
+
+### 4.1 架构全景与分层职责（严格对齐 C-S-M 与 TDD_STANDARDS）
+
+- **表现层 (`dream-frontend` · Vue 3 + Pinia + TDesign + 100% Tailwind CSS)**：
+  - **列表与排序选型（对齐 `TDD_STANDARDS.md §2.1 模式 A`）**：家长名下孩子（$\le 10$）、班长所辖学员、试课学员及全校在读学员（单校 $\le 500$ 条）均采用**端侧全量 + Pinia `computed` 0ms 过滤排序**；搜索按规范英文名（含 `1–2` 字母前缀，大小写不敏感）匹配并自动切为 `A → Z`；超过 `10` 人时在搜索栏下方展示默认收起的 `[ 🔤 首字母索引 ▾ ]`；
+  - **长文本折叠与零重复入口**：单学生列表卡内 `Student Note` / `Process Note` 将换行收敛为空格后按 `1 行 / ≤ 36–40 字符` 折叠；综合档案抽屉内按 `2 行 / ≤ 64 字符` 折叠并提供 `[ 展开全文 ▾ ]`；全页严格仅在【学生备注】区块右上角保留唯一 `[ 编辑备注 ]` 入口；
+  - **头像裁剪与直传**：使用 `AvatarCropperModal.vue`（`vue-cropper` `1:1` 交互裁切 + Canvas 导出 `256×256` `image/webp` Blob）请求 `POST /api/dream/v1/files/upload-url`（`bizType: 'student_avatar'`）直传 S3 公开头像前缀，前端仅提交 `avatarKey`；
+  - **PWA 四级缓存**：`L2` (`LocalStorage + Pinia`) 缓存 `dream_active_profile_id` 与自家孩子精简列表；`L3` (`IndexedDB`) 按 `[accountId, roleScope, storeKey]` 分区缓存脱敏只读档案快照；`L4` (`NetworkOnly`) 严格覆盖建档、改备注、认领、归档、再激活、删除等所有写操作（断网禁用）。
+- **控制器与路由层 (`dream-backend` · Fastify + `fastify-type-provider-zod`)**：
+  - 按 `PAGE_ROUTING_AND_NAVIGATION_TOPOLOGY.md` **1:1 角色镜像前缀**挂载：`parentStudentRoutes`（`/api/dream/v1/parent/*`）、`monitorStudentRoutes`（`/api/dream/v1/monitor/*`）、`teacherStudentRoutes`（`/api/dream/v1/teacher/*`）、`adminStudentRoutes`（`/api/dream/v1/admin/*`）；
+  - 所有写接口与敏感操作（认领绑定、归档、删除、再激活）强制叠加 `verifyActiveAccount`（策略 B 实时校验未被封禁）；所有参数经过 Zod Fail-Fast 校验，Controller 零 SQL、零业务判断。
+- **领域服务层 (`dream-core` · `@topeetop/dream-core`)**：
+  - `NicknameHelper`：规范英文名组装、正则校验（`^[A-Za-z]{1,24}[A-Z][a-z]{0,2}\d{1,2}$`）、自右向左无歧义解析（支撑 2 字段极简试课建档）与首字母递增推荐；
+  - `StudentProfileService`：家长端/班长端/管理员端档案查询（含多角色 DTO 隐私裁剪）、自家孩子建档（`pg_advisory_xact_lock` 防并发突破 `10` 上限）、基础信息更新、`Student Note` / 作息偏好乐观锁并发更新（`version` 校验）；
+  - `TrialStudentService`：试课档完整/极简 2 字段建档、试课列表 4 互斥子集投影与剩余归档天数计算、`30` 天自动归档批处理逻辑；
+  - `StudentClaimService`：双通道原子抢占认领（通道 A 校验目标账号 `ACTIVE` + 非在职/冻结教职及管理员 + 在读 `< 10`；通道 B 连续 5 次失败锁定 30 分钟 + 统一模糊报错）、跨实体资产归集；
+  - `StudentLifecycleService`：删除（严格 `0` 历史 TS 且 `0` 历史购课单）与归档（5 项资产清零守卫 + `TRIAL_EXPIRED` / `OFFICIAL_PAUSED` 不可变绑定 + 关停自动续费 + 解除 `M1C` 小班活跃成员绑定）及同类型手工再激活。
+- **数据访问层 (`dream-core/src/db/*Mapper.ts`)**：
+  - 严守一表一 Mapper 与 DI 注入 `DatabaseService`：`StudentProfileMapper`、`StudentProfileStatusLogMapper`、`StudentClaimGuardMapper`、`AuditLogMapper`；所有 SQL 显式声明 `dream.` 前缀，主键统一 `generateShortUuid()`（`VARCHAR(12)`）。
+
+### 4.2 核心规则、状态机与跨实体联动设计
+
+#### 1. 规范英文名自右向左无歧义解析与永久锁定
+- **组装公式**：`englishName + surnameInitial.toUpperCase() + (nicknameSuffix || '') + String(age)`，校验正则 `^[A-Za-z]{1,24}[A-Z][a-z]{0,2}\d{1,2}$`（总长 `3–29` 字符，`age` 为 `1–99` 整数）。
+- **无歧义解析算法（极简 2 字段建档）**：从字符串右侧向左切分：① 末尾 `1–2` 位数字 $\rightarrow$ `age`；② 紧邻其前 `0–2` 位连续小写字母 $\rightarrow$ `nicknameSuffix`；③ 再向前紧邻的 `1` 位大写字母 $\rightarrow$ `surnameInitial`；④ 剩余最左侧 `1–24` 位纯英文字母 $\rightarrow$ `englishName`。
+- **永久锁定策略**：`english_name`、`surname_initial`、`nickname_suffix`、`nickname` 在创建后永久只读（更新接口白名单物理剔除该 4 字段；修改 `age` 明确不重算 `nickname`）；数据库唯一索引 `uq_student_profiles_nickname_lower ON dream.student_profiles (LOWER(nickname))` 不加 `WHERE deleted_at IS NULL` 过滤，确保归档与软删除后昵称仍永久占用。
+
+#### 2. 生命周期状态机与双归档隔离
+- `status` 枚举：`ACTIVE`（正式在读）、`UNBOUND`（待认领试课）、`ARCHIVED`（已归档）；软删除使用 `deleted_at IS NOT NULL` 标记。
+- `archive_reason_type`（不可变归档类型）：`NULL`（未归档） / `OFFICIAL_PAUSED`（正式暂别归档） / `TRIAL_EXPIRED`（试课失效归档）。
+- **手工再激活硬守卫**：`OFFICIAL_PAUSED` 仅可由家长本人或管理员再激活为 `ACTIVE`（且校验在读 `< 10`）；`TRIAL_EXPIRED` 仅可由建档班长或管理员再激活为 `UNBOUND`（重置 `reactivated_at = NOW()`、`reactivate_count += 1`，从次日零点所在自然日起重算 30 天有效期）。
+
+#### 3. 乐观锁防并发覆盖（`Student Note` & 作息偏好）
+- 表内独立维护 `note_version INTEGER NOT NULL DEFAULT 1` 与 `schedule_pref_version INTEGER NOT NULL DEFAULT 1`；
+- 任一方提交修改时必须携带当前读取到的 `noteVersion` / `schedulePrefVersion`，SQL 执行原子条件更新：
+  `UPDATE dream.student_profiles SET student_note = $1, note_version = note_version + 1, updated_at = NOW() WHERE id = $2 AND note_version = $3 AND status IN ('ACTIVE', 'UNBOUND') AND deleted_at IS NULL RETURNING *;`
+- 若影响行数为 `0` 且记录存在且未归档，Service 抛出 `409 Conflict (STALE_DATA_CONFLICT)`，前端弹窗提示“内容已被其他老师/家长更新，请刷新核对最新内容后再保存”；若值与库内完全一致则直接幂等返回，不写 `dream.audit_logs`。
+
+#### 4. 第 2 层跨实体同事务联动边界（Ports & Adapters + 跨模块端口）
+- 为保持 `dream-core` `L2 -> L5` 无环分层，M1A 通过端口接口与暴露方法在**同一 `PoolClient` 事务内**协同上下游：
+  - `StudentAssetCheckPort.inspectDeletionAndArchiveGuard(studentProfileId, client)`：聚合查询 `dream.timeslots`（历史总数、`PENDING_SCHEDULE` 数、未来及当日未结课 `SCHEDULED` 数、`is_hold = TRUE` 数）、`dream.course_orders`（历史总数、`PENDING_PAYMENT` 数）与 `M5A` 待处理异常回退数；
+  - `StudentClaimPropagationPort.propagateClaimedAssets(studentProfileId, targetAccountId, client)`：认领转正时同事务更新 `M2A` 试课购课单归属账号（`holder_id` 不变）；
+  - `StudentArchivePropagationPort.onStudentDeactivatedFromActive(studentProfileId, actorAccountId, mode, client)` (`mode: 'ARCHIVE' | 'DELETE'`)：归档时关停 `M2A` 自动续费配置；**正式学员归档或空档软删除时**，均同事务将 `M1C` `dream.class_students` 活跃小班成员绑定置为 `REMOVED` 并记小班日志；
+  - **试课归属批量改绑端口（供 M1B 班长离职 / M0A 账号封禁强绑调用）**：`TrialStudentService.reassignTrialOwner(fromMonitorId, toMonitorId, actorAccountId, traceId, client)`——在同一事务内将该班长名下全部 `status = 'UNBOUND' AND deleted_at IS NULL` 的试课档案 `trial_owner_monitor_id` 更新为新在职班长，并逐条追加写入 `dream.student_profile_status_logs`（`trigger_source = 'MONITOR_HANDOVER_REBIND'`）与 `dream.audit_logs`。
+
+#### 5. 既有源码兼容性修复与字段冻结说明（必改项）
+- **修复名额计数口径缺陷**：现有 [StudentProfileMapper.ts](../../dream-core/src/db/StudentProfileMapper.ts) 的 `countActiveByAccountId` 仅过滤 `WHERE account_id = $1 AND deleted_at IS NULL`，**漏判 `status = 'ACTIVE'`**，会导致已归档 (`OFFICIAL_PAUSED`) 孩子继续占用 10 个在读名额。必须重构为显式过滤 `AND status = 'ACTIVE'`（与 `countOfficialActiveByAccountId` 对齐）；
+- **不可变字段物理剔除与可空修正**：现有 [studentProfile.types.ts](../../dream-core/src/types/studentProfile.types.ts) 中 `account_id` / `accountId` 需调整为 `string | null`（支撑 `UNBOUND` 试课）；`UpdateStudentProfileDbInput` 与 `StudentProfileMapper.update()` 必须**物理移除 `englishName`、`surnameInitial`、`nickname` 更新分支**，杜绝 Mapper 层意外放开锁定字段；`create()` 补充写入 `status`、`nickname_suffix`、`trial_owner_monitor_id`、`trial_contact`、`preferred_schedule_slots`；
+- **旧字段 `preferred_course_type_ids` 兼容处置**：[schema.sql](../../db-schema/schema.sql) 既有 `preferred_course_type_ids JSONB` 列保留数据库默认值 `'[]'::jsonb` 向下兼容（不执行破坏性 `DROP COLUMN`），新业务接口与 DTO 一律不再读写该列，作息偏好统一由 `preferred_schedule_slots` 承载。
+
+### 4.3 核心架构时序流向图 (Mermaid Sequence Diagrams)
+
+#### 1. 双通道认领试课档案与原子抢占防重时序
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Actor as 家长(自助) / 班长·管理员(后台绑定)
+    participant Ctrl as StudentClaimController
+    participant Guard as Auth + verifyActiveAccount
+    participant Svc as StudentClaimService
+    participant DB as PostgreSQL (dream.*)
+
+    Actor->>Ctrl: 提交认领请求 (通道A targetEmail / 通道B nickname + contactLast4)
+    Ctrl->>Guard: Zod校验 + JwtAuthHook + 策略B实时验活
+    Guard-->>Ctrl: 放行 (actorAccountId, roles)
+    Ctrl->>Svc: executeClaim(...)
+    Svc->>DB: BEGIN TX
+    alt 通道B 家长自助认领
+        Svc->>DB: 查询 dream.student_claim_guards (locked_until > NOW() 则拦截 429 CLAIM_RATE_LIMITED)
+    else 通道A 后台输入 Email 绑定
+        Svc->>Svc: AuthAccountPort 校验目标账号 ACTIVE 且非在职/冻结班长/老师/管理员
+    end
+    Svc->>DB: pg_advisory_xact_lock(hashtext(targetAccountId))
+    Svc->>DB: 校验目标家长 ACTIVE 档案数 < 10
+    Svc->>DB: UPDATE dream.student_profiles SET account_id=$1, status='ACTIVE', claimed_at=NOW() WHERE id=$2 AND status='UNBOUND' AND deleted_at IS NULL RETURNING *
+    alt 未更新任何行 (已被并发抢占或已归档)
+        Svc->>DB: ROLLBACK (通道B在独立短事务累计失败次数，满5次锁30分钟)
+        Svc-->>Ctrl: 409 PROFILE_ALREADY_CLAIMED / 404 CLAIM_MATCH_NOT_FOUND
+    else 抢占成功
+        Svc->>DB: 通道B清零失败计数；调用 StudentClaimPropagationPort 归集 M2A 试课购课单
+        Svc->>DB: INSERT dream.student_profile_status_logs (UNBOUND -> ACTIVE)
+        Svc->>DB: INSERT dream.audit_logs (CLAIM_BOUND)
+        Svc->>DB: COMMIT TX
+        Svc-->>Ctrl: 200 OK (返回 StudentProfileDto)
+    end
+```
+
+#### 2. 档案归档五项清零守卫与 M1C/M2A 同事务联动时序
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor User as 家长 / 建档班长 / 管理员
+    participant Ctrl as StudentLifecycleController
+    participant Svc as StudentLifecycleService
+    participant DB as PostgreSQL (dream.*)
+
+    User->>Ctrl: POST /archive (或 DELETE 空档)
+    Ctrl->>Svc: archiveProfile(profileId, actor, traceId)
+    Svc->>DB: BEGIN TX + SELECT ... FOR UPDATE 锁定目标 student_profiles 行
+    Svc->>DB: 校验操作权 (正式归属家长/管理员；试课归属建档班长/管理员)
+    Svc->>DB: StudentAssetCheckPort 查询 5 项在途资产 & 历史 TS/订单总数
+    alt 存在任一在途资产 > 0 (归档阻断)
+        Svc->>DB: ROLLBACK
+        Svc-->>Ctrl: 409 ARCHIVE_BLOCKED_ACTIVE_ASSETS (details 含 5 项明细计数)
+    else 5 项全为 0
+        Svc->>DB: UPDATE dream.student_profiles SET status='ARCHIVED', archive_reason_type=..., archived_at=NOW()
+        Svc->>DB: 关停 M2A 自动续费配置；解除 M1C 小班活跃成员绑定
+        Svc->>DB: INSERT dream.student_profile_status_logs + dream.audit_logs
+        Svc->>DB: COMMIT TX
+        Svc-->>Ctrl: 200 OK (返回归档结果及下一位激活孩子ID)
+    end
+```
+
+### 4.4 核心 API 契约设计 (API Contracts)
+
+> **路由镜像、DTO 脱敏与核心查询口径铁律**：
+> - 全部接口按 `/api/dream/v1/{parent|monitor|teacher|admin}/...` 物理隔离挂载；
+> - **服务端投影防越权**：`teacher` 角色接口物理不返回 `realName`（中文小名）、`preferredScheduleSlots`、`trialContact`、课次价位/总余额及 `audit_logs`；`parent` 接口不返回 `trialContact` 与内部审计日志；管理员/班长【所辖学员】返回 `recentLeaveAnomalyCount`（近 30 天请假与 `<3h` 变动次数与占比，家长端隐藏）；
+> - **班长【所辖学员】3 条 1v1 动态关联边界（`GET /monitor/students`）**：仅聚合满足以下任一 `EXISTS` 条件的「正式在读 (`ACTIVE`)」及名下试课学员，**严格禁止混入纯本人主理 `M1C` 小班外组学员**：① 本人建档试课（`trial_owner_monitor_id = :monitorId`）；② 本人负责在职/离职期老师（`teacher_profiles.monitor_profile_id = :monitorId`）近 90 天及未来存在 1v1 `timeslots` 课次；③ 本人作为资金持有人（`holder_id = :monitorAccountId`）名下存在未结 1v1 TS 或 `PENDING_PAYMENT` 购课单；
+> - **管理端试课 4 互斥分段投影口径（`GET /admin/trial-students`）**：① `待认领`：`status = 'UNBOUND'` 且未结课 TS $= 0$；② `试课中`：`status = 'UNBOUND'` 且未结课 TS $> 0$；③ `已转正`：`status = 'ACTIVE' AND trial_owner_monitor_id IS NOT NULL`；④ `已归档`：`status = 'ARCHIVED' AND archive_reason_type = 'TRIAL_EXPIRED'`；
+> - **抽屉 `/logs` 列表模式说明**：单生抽屉 `/student-profiles/:id/logs` 仅查询单一学员档案的历史日志，默认按模式 C（`limit = 20`，`ORDER BY created_at DESC, id DESC`）服务端分页呈现最新变动；若后续纳入端侧离线审计流水缓存，复用 [infra_shared_foundations.md](./infra_shared_foundations.md) Pattern D1 `(created_at, id)` 升序游标增量协议。
+
+| 接口端点 (Endpoint) | HTTP | 权限守卫 | 功能描述 | 请求 Schema / 参数 | 响应格式 |
+|---|---|---|---|---|---|
+| `/api/dream/v1/parent/student-profiles` | `GET` | `requireRole('parent')` | 查询名下 `ACTIVE`（及可选 `?includeArchived=true` 仅 `OFFICIAL_PAUSED`）档案 | Query `includeArchived` | `200 OK ({ data })` |
+| `/api/dream/v1/parent/student-profiles` | `POST` | `parent` + `verifyActiveAccount` | 家长自主建档（校验 `< 10`、唯一昵称、2 字段/完整） | `CreateOfficialStudentSchema` | `201 Created` |
+| `/api/dream/v1/parent/nicknames/availability` | `GET` | `authenticateAndResolveProfile` | 规范英文名实时查重与推荐可用小写微调字母 | Query `nickname` | `200 OK ({ available, suggestion? })` |
+| `/api/dream/v1/parent/student-profiles/claim/preview` | `POST` | `parent` + `verifyActiveAccount` | 自助认领核验匹配（5 次失败锁 30m，统一模糊报错） | `SelfClaimSchema` | `200 OK ({ preview })` |
+| `/api/dream/v1/parent/student-profiles/claim` | `POST` | `parent` + `verifyActiveAccount` | 自助认领确认原子绑定（`UNBOUND -> ACTIVE`） | `SelfClaimSchema` | `200 OK ({ data })` |
+| `/api/dream/v1/parent/student-profiles/:id` | `PATCH` | `parent`（归属核验） | 更新小名、年龄（不重算昵称）、性别、头像、作息偏好 | `UpdateOfficialStudentSchema` | `200 OK ({ data })` |
+| `/api/dream/v1/parent/student-profiles/:id/archive` | `POST` | `parent` + `verifyActiveAccount` | 正式档案手工归档（5 项清零守卫 + M1C 解绑） | - | `200 OK ({ data })` |
+| `/api/dream/v1/parent/student-profiles/:id/reactivate` | `POST` | `parent` + `verifyActiveAccount` | 仅限 `OFFICIAL_PAUSED` 手工再激活（校验 `< 10`） | - | `200 OK ({ data })` |
+| `/api/dream/v1/parent/student-profiles/:id` | `DELETE` | `parent` + `verifyActiveAccount` | 空档软删除（严格 `0` 历史 TS 且 `0` 购课单，同事务解除 `M1C` 小班活跃绑定） | - | `200 OK ({ success: true })` |
+| `/api/dream/v1/monitor/students` | `GET` | `requireRole('monitor')` | 班长 Tab 3【所辖学员】（1v1 三条动态关系，Mode A 全量） | - | `200 OK ({ data })` |
+| `/api/dream/v1/monitor/trial-students` | `GET` / `POST` | `monitor` (+ `verifyActiveAccount` 写) | 班长本人试课池列表 / 完整或 2 字段极简新建试课档 | `CreateTrialStudentSchema` | `200 / 201` |
+| `/api/dream/v1/admin/trial-students` | `GET` / `POST` | `requireRole('admin')` (+ 验活) | 全校试课学员管理（4 互斥分段 + 30 天转正） / 新建 | `CreateTrialStudentSchema` | `200 / 201` |
+| `/api/dream/v1/admin/students` | `GET` | `requireRole('admin')` | Tab 3【全员学员列表】（复用组件，支持按班长筛选） | Query `monitorProfileId?` | `200 OK ({ data })` |
+| `/api/dream/v1/{monitor\|admin}/student-profiles/:id/claim-by-email` | `POST` | `monitor`(本人试课) / `admin` + 验活 | 通道 A 录入家长已注册 Email 原子绑定 | `ClaimByEmailSchema` | `200 OK ({ data })` |
+| `/api/dream/v1/{monitor\|admin}/student-profiles/:id/archive` | `POST` | `monitor`(本人试课) / `admin` + 验活 | 试课/正式档案归档（5 项清零守卫） | - | `200 OK ({ data })` |
+| `/api/dream/v1/{monitor\|admin}/student-profiles/:id/reactivate` | `POST` | `monitor`(本人试课) / `admin` + 验活 | 按原归档类型再激活（试课重算 30 天） | - | `200 OK ({ data })` |
+| `/api/dream/v1/{parent\|monitor\|teacher\|admin}/student-profiles/:id/drawer` | `GET` | 各角色对应动态鉴权 | 学员综合档案抽屉聚合 DTO（按角色物理裁剪敏感字段） | - | `200 OK ({ data })` |
+| `/api/dream/v1/{parent\|monitor\|teacher\|admin}/student-profiles/:id/note` | `PATCH` | 四方动态鉴权（含授权老师校验） | 更新 2000 字纯文本 `Student Note`（带 `noteVersion` 乐观锁） | `UpdateStudentNoteSchema` | `200 OK ({ data })` |
+| `/api/dream/v1/{monitor\|admin}/student-profiles/:id/logs` | `GET` | `monitor`(动态关联) / `admin` | 抽屉内状态流转与字段变动日志（家长/老师端无此端口） | - | `200 OK ({ data })` |
+| `/api/dream/v1/teacher/students` | `GET` | `requireRole('teacher')` | 老师端 Tab 3【我的学员】（隐藏小名/作息/价位，仅含本轮课次进度） | - | `200 OK ({ data })` |
+
+```typescript
+// dream-core 入参 Zod 契约 (100% 英文诊断信息，严格遵循 FAIL-FAST 原则)
+import { z } from 'zod';
+
+export const CANONICAL_NICKNAME_REGEX = /^[A-Za-z]{1,24}[A-Z][a-z]{0,2}\d{1,2}$/;
+
+export const ScheduleSlotPreferenceSchema = z.object({
+  dayOfWeek: z.number().int().min(1).max(7), // 1=Mon ... 7=Sun
+  period: z.enum(['MORNING_06_11', 'NOON_10_15', 'AFTERNOON_14_19', 'EVENING_18_24']),
+});
+
+export const CreateOfficialStudentSchema = z.object({
+  realName: z.string().trim().max(32).default(''),
+  englishName: z.string().trim().regex(/^[A-Za-z]{1,24}$/, 'English name must be 1-24 letters'),
+  surnameInitial: z.string().trim().regex(/^[A-Za-z]$/, 'Surname initial must be 1 letter').transform((v) => v.toUpperCase()),
+  nicknameSuffix: z.string().trim().regex(/^[a-z]{0,2}$/, 'Suffix must be 0-2 lowercase letters').optional().default(''),
+  age: z.number().int().min(1).max(99),
+  gender: z.enum(['male', 'female', 'undisclosed']).optional().default('undisclosed'),
+  avatarKey: z.string().trim().max(255).nullable().optional(),
+  preferredScheduleSlots: z.array(ScheduleSlotPreferenceSchema).max(28).optional().default([]),
+});
+
+export const CreateTrialStudentSchema = z.union([
+  CreateOfficialStudentSchema.extend({
+    trialContact: z.string().trim().min(4, 'Contact must be at least 4 characters').max(64),
+  }),
+  z.object({
+    mode: z.literal('quick'),
+    canonicalNickname: z.string().trim().regex(CANONICAL_NICKNAME_REGEX, 'Invalid canonical nickname format'),
+    trialContact: z.string().trim().min(4, 'Contact must be at least 4 characters').max(64),
+  }),
+]);
+
+export const UpdateStudentNoteSchema = z.object({
+  studentNote: z.string().max(2000, 'Student note cannot exceed 2000 characters'),
+  noteVersion: z.number().int().positive(),
+});
+
+export const ClaimByEmailSchema = z.object({
+  email: z.string().trim().email('Invalid email format').transform((v) => v.toLowerCase()),
+});
+
+export const SelfClaimSchema = z.object({
+  nickname: z.string().trim().regex(CANONICAL_NICKNAME_REGEX, 'Invalid canonical nickname format'),
+  contactLast4: z.string().trim().length(4, 'Last 4 characters of contact are required'),
+});
+```
+
+#### 核心大写错误码字典（`dream-core` 英文 `ApiError` $\rightarrow$ 前端 `vue-i18n`）
+
+| HTTP | 大写错误码 (`code`) | 触发条件 |
+|---|---|---|
+| `403` | `PROFILE_ACCESS_DENIED` / `TEACHER_NOTE_ACCESS_REVOKED` | 非本人孩子、`X-Profile-Id` 越权，或代课撤销/结课后老师不再有未结课次 |
+| `409` | `PROFILE_LIMIT_EXCEEDED` / `NICKNAME_ALREADY_EXISTS` | 家长在读档案达 `10` 个上限；或规范英文名大小写不敏感重名 |
+| `409` | `DELETE_BLOCKED_HAS_HISTORY` / `ARCHIVE_BLOCKED_ACTIVE_ASSETS` | 存在历史 TS 或购课单禁止删除；或 5 项在途资产未清零禁止归档 |
+| `409` | `STALE_DATA_CONFLICT` / `PROFILE_ALREADY_CLAIMED` | 四方并发更新备注/作息版本过期；或双通道认领被并发抢先绑定 |
+| `400` | `CLAIM_TARGET_STAFF_FORBIDDEN` / `ARCHIVE_TYPE_REACTIVATION_MISMATCH` | 通道 A 目标为在职/冻结教职或管理员；或跨归档类型非法再激活 |
+| `404` | `CLAIM_MATCH_NOT_FOUND` | 通道 B 认领未匹配（所有未命中/已归档/后四位错统一返回此模糊码） |
+| `429` | `CLAIM_RATE_LIMITED` | 通道 B 同一家长账号连续认领匹配失败满 `5` 次触发 `30` 分钟锁定 |
+
+### 4.5 数据存储与模型设计 (Database Modeling)
+
+全部表统一属于单 Schema `dream.`，主键使用 12 位短 ID (`VARCHAR(12)`)，遵循软删除 `deleted_at` 与不可变审计规则：
+
+```sql
+-- 1. 升级 dream.student_profiles 主表（兼容现有字段并补齐 M1A 闭环字段）
+ALTER TABLE dream.student_profiles
+    ADD COLUMN IF NOT EXISTS nickname_suffix VARCHAR(2) NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS archive_reason_type VARCHAR(24) DEFAULT NULL,
+    ADD COLUMN IF NOT EXISTS preferred_schedule_slots JSONB NOT NULL DEFAULT '[]'::jsonb,
+    ADD COLUMN IF NOT EXISTS student_note TEXT NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS note_version INTEGER NOT NULL DEFAULT 1,
+    ADD COLUMN IF NOT EXISTS schedule_pref_version INTEGER NOT NULL DEFAULT 1,
+    ADD COLUMN IF NOT EXISTS trial_owner_monitor_id VARCHAR(12) DEFAULT NULL,
+    ADD COLUMN IF NOT EXISTS trial_contact VARCHAR(64) DEFAULT NULL,
+    ADD COLUMN IF NOT EXISTS claimed_at TIMESTAMP WITH TIME ZONE DEFAULT NULL,
+    ADD COLUMN IF NOT EXISTS archived_at TIMESTAMP WITH TIME ZONE DEFAULT NULL,
+    ADD COLUMN IF NOT EXISTS reactivated_at TIMESTAMP WITH TIME ZONE DEFAULT NULL,
+    ADD COLUMN IF NOT EXISTS reactivate_count INTEGER NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS last_trial_ts_settled_at TIMESTAMP WITH TIME ZONE DEFAULT NULL,
+    CONSTRAINT chk_student_archive_reason_type CHECK (
+        (status <> 'ARCHIVED' AND archive_reason_type IS NULL)
+        OR (status = 'ARCHIVED' AND archive_reason_type IN ('OFFICIAL_PAUSED', 'TRIAL_EXPIRED'))
+    ),
+    CONSTRAINT chk_student_note_length CHECK (char_length(student_note) <= 2000);
+
+CREATE INDEX IF NOT EXISTS idx_student_profiles_trial_owner
+ON dream.student_profiles (trial_owner_monitor_id, status)
+WHERE deleted_at IS NULL AND trial_owner_monitor_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_student_profiles_unbound_archive_scan
+ON dream.student_profiles (status, created_at, reactivated_at, last_trial_ts_settled_at)
+WHERE status = 'UNBOUND' AND deleted_at IS NULL;
+
+-- 2. 学员档案生命周期状态流转时间轴表（Append-Only，家长与老师端不可见）
+CREATE TABLE IF NOT EXISTS dream.student_profile_status_logs (
+    id VARCHAR(12) PRIMARY KEY,
+    student_profile_id VARCHAR(12) NOT NULL REFERENCES dream.student_profiles(id),
+    from_status VARCHAR(16) DEFAULT NULL,
+    to_status VARCHAR(16) NOT NULL,
+    archive_reason_type VARCHAR(24) DEFAULT NULL,
+    trigger_source VARCHAR(32) NOT NULL, -- SELF_CREATE / TRIAL_CREATE / CLAIM_EMAIL / CLAIM_SELF / ARCHIVE_MANUAL / ARCHIVE_30D_CRON / REACTIVATE / SOFT_DELETE / MONITOR_HANDOVER_REBIND
+    actor_account_id VARCHAR(12) DEFAULT NULL,
+    reason VARCHAR(200) DEFAULT NULL,
+    metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+    trace_id VARCHAR(64) DEFAULT NULL,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_student_status_logs_profile_created
+ON dream.student_profile_status_logs (student_profile_id, created_at DESC, id DESC);
+
+-- 3. 家长自助认领防暴力枚举计数与冷却锁表（Serverless 多实例共享持久化）
+CREATE TABLE IF NOT EXISTS dream.student_claim_guards (
+    account_id VARCHAR(12) PRIMARY KEY,
+    fail_count INTEGER NOT NULL DEFAULT 0,
+    locked_until TIMESTAMP WITH TIME ZONE DEFAULT NULL,
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+```
+
+### 4.6 后台批处理 (`dream-worker`) 与底座衔接
+- **复用基础设施底座（[infra_shared_foundations.md](./infra_shared_foundations.md)）**：
+  - 所有档案字段修改审计（如修改小名、年龄、性别、`Student Note`、作息偏好）统一调用 `AuditHelper.computeFieldDiff(before, after)`，仅在值实际改变时随主事务写入 `dream.audit_logs`；
+  - 头像预签名直传统一委托 `FileStorageService`（`bizType: 'student_avatar'`，遵循 `FILE_BIZ_POLICY_MAP` 公开头像策略）；
+  - 超时归档天数读取 `SystemConfigService.get('trial_profile_archive_days', 30)`（整点分钟缓存）。
+- **每日试课超时归档 Cron**：在 [dream-worker/src/scheduler.ts](../../dream-worker/src/scheduler.ts) 注册 `0 30 2 * * *`（`Asia/Shanghai` 每日 `02:30`，紧跟 `02:00` 结课批处理之后）：
+  1. 检索 `status = 'UNBOUND' AND deleted_at IS NULL` 的试课档案；
+  2. 以平台运营时区（`Asia/Shanghai`）计算起算基准自然日：若存在新产生的 `last_trial_ts_settled_at`（且晚于 `reactivated_at`）取其自然日；否则取 `COALESCE(reactivated_at, created_at)` 所在自然日；
+  3. 仅当 `(当前自然日 - 起算基准自然日) > trial_profile_archive_days`（默认 `30`）**且**事务内校验 5 项在途资产全部为 `0` 时，执行 `UNBOUND -> ARCHIVED (TRIAL_EXPIRED)` 并写入 `student_profile_status_logs` 与 `dream.audit_logs`。
+
+---
+
+## 5. 风险评估与规避措施 (Risks & Mitigation)
+
+| 风险描述 | 影响级别 | 发生概率 | 规避与缓解手段 |
+|---|---|---|---|
+| **双通道并发认领或同一家长并发创建突破 10 名额上限** | 高 | 中 | 认领与建档统一在 `executeTx` 内先执行 `pg_advisory_xact_lock(hashtext(accountId))` 串行化家长名额校验；认领更新使用条件 `WHERE id = $1 AND status = 'UNBOUND' AND deleted_at IS NULL` 原子抢占，先到先得 |
+| **四方并发编辑 `Student Note` 或作息偏好发生静默覆盖** | 中 | 中 | 强制引入 `note_version` / `schedule_pref_version` 乐观锁更新校验，版本不匹配返回 `409 STALE_DATA_CONFLICT` 引导刷新比对 |
+| **自助认领通道 B 遭遇暴力枚举撞库** | 高 | 中 | 独立持久化表 `dream.student_claim_guards` 记录失败次数，连错 `5` 次硬锁 `30` 分钟；未锁定前统一模糊提示 `CLAIM_MATCH_NOT_FOUND` 不泄露具体错因 |
+| **老师端/跨角色接口误吐中文小名、联系方式或课次价位** | 高 | 低 | 严格在 `dream-core` DTO 投影层按角色裁剪字段（禁止查出全量行直接返回前端隐藏），并编写专职脱敏单测覆盖 |
+| **试课 30 天归档跑批早于当日 `02:00` 自动结课导致误判** | 中 | 低 | `dream-worker` 将试课 30 天归档固定编排于 `02:30 UTC+8`，并在单事务内复核 5 项在途资产全清零 |
+
+---
+
+## 6. 实施与交付计划 (Implementation Plan)
+
+| 阶段 | 任务模块 | 交付成果与内容简述 | 负责人 | 状态 | 工时预估 |
+|---|---|---|---|---|---|
+| **Phase 1: 数据库与迁移** | `db-schema` | 新增 `migration_v006_m1a_student_profile_lifecycle.sql` 并同步更新 `schema.sql`（含 `student_profiles` 新列、索引、`student_profile_status_logs`、`student_claim_guards`） | @Backend | 待开始 | 0.5 天 |
+| **Phase 2: 领域服务与 Mapper** | `dream-core` | 修复 `StudentProfileMapper.countActiveByAccountId` 漏判 `status='ACTIVE'` 缺陷、重构 `create/update` 剥离不可变字段并升级 `studentProfile.types.ts`（可空 `accountId`）；新增 `StudentProfileStatusLogMapper`、`StudentClaimGuardMapper`、`NicknameHelper`、4 个领域 Service（含 `reassignTrialOwner`）与 DI 白盒单测 | @Backend | 待开始 | 2.5 天 |
+| **Phase 3: API 与 Worker 跑批** | `dream-backend` + `dream-worker` | 挂载 4 角色镜像路由、DTO 脱敏投影、5 项资产校验适配器（未建表模块先提供标准 Port/Stub）及 `02:30` 试课自动归档 Cron + 集成测试 | @Backend | 待开始 | 2 天 |
+| **Phase 4: 前端三列表与综合抽屉** | `dream-frontend` | 落地极简/完整建档、双通道认领弹窗、5 项资产阻断弹窗、班长/管理员/老师三类列表（Mode A 排序 + `>10` 首字母索引）、M1A 综合档案抽屉（`Student Note` 乐观锁 + 折叠展开）及 E2E 测试 | @Frontend | 待开始 | 3 天 |
+
+---
+
+## 7. 生产防线：安全、监控与回滚预案 (Production Readiness)
+
+### 7.1 安全与合规设计（对齐 `TDD_STANDARDS.md §3`）
+1. **IDOR 物理隔离**：家长端所有操作仅从已验签 `request.user.id` 提取 `accountId`；`X-Profile-Id` 强制经 `StudentProfileMapper.isOwnedByAccount` 核验；试课档案仅建档班长（`trial_owner_monitor_id = monitorProfileId`）或 `admin` 可管。
+2. **高危操作二次验活**：建档、双通道认领、归档、再激活、空档软删除统一叠加 `verifyActiveAccount` 实时核验账号正常生效。
+3. **并发与防重放**：`pg_advisory_xact_lock` 守护家庭 `10` 人上限；`status = 'UNBOUND'` 条件更新防并发双认领；`note_version` / `schedule_pref_version` 乐观锁防静默覆盖。
+4. **敏感信息 API 响应脱敏**：试课预留联系方式（支持手机号与微信号，长度 `4–64`）在列表与非详情接口统一采用安全掩码函数 `maskTrialContact` 脱敏返回（`len <= 4` 全掩码 `****`；`5 <= len <= 8` 保留前 1 后 2 如 `w****89`；`len > 8` 保留前 3 后 2 如 `138****34`），**严禁在任何列表 DTO 或自助认领 `preview` 接口暴露与通道 B 核验口令一致的完整后 4 位**；`teacher` 端物理屏蔽 `realName`、作息偏好与联系方式；`parent`/`teacher` 端不提供内部状态流转与字段变动日志。
+5. **媒体存储安全**：学员头像经 `vue-cropper` 导出 `256×256` WebP，复用 [infra_shared_foundations.md](./infra_shared_foundations.md) 定义的 `POST /api/dream/v1/files/upload-url`（`bizType: 'student_avatar'`）获取 300s 预签名 `PUT` 直传公开头像前缀，DB 仅存相对 `avatar_key`。
+
+### 7.2 监控、告警与可观测性 (Monitoring & Observability)
+- **核心指标**：`409 STALE_DATA_CONFLICT` 突增、`429 CLAIM_RATE_LIMITED` 频次告警、试课 `02:30` 自动归档每日处理条数与失败数、建档/认领接口 P99 `> 300ms` 告警。
+- **链路追踪**：统一经 `@topeetop/telemetry-core` 输出结构化 `stdout` JSON 日志并透传 `trace_id` 至 `dream.student_profile_status_logs` 与 `dream.audit_logs`，日志严禁明文打印 `trial_contact` 原文。
+
+### 7.3 回滚与应急预案 (Rollback Plan)
+- **触发红线**：认领接口出现误归集、5 项清零守卫误放行或 `02:30` 试课跑批误归档未结课学员。
+- **分步回滚步骤**：
+  1. 通过配置开关/镜像回滚停用 `dream-worker` 试课自动归档任务并回滚 `dream-backend`/`dream-frontend` 容器；
+  2. 若发生误归档，利用 `dream.student_profile_status_logs` 追溯批次 `trace_id`，按管理员手工再激活链路恢复为 `UNBOUND`；
+  3. 新增列与新日志表均向下兼容，回滚代码时严禁执行 `DROP TABLE` 删除审计与状态日志。
+
+---
+
+## 8. 本地架构规范对齐自检表 (Local Compliance Checklist)
+
+| 本地规范领域 | 审计红线与标准（`TDD_STANDARDS.md` & `CODING_STANDARDS.md`） | 本方案对位情况 | 判定 |
+|---|---|---|---|
+| **分层架构与 Mapper 隔离** | C-S-M 三层，SQL 100% 收敛至 `dream-core` `*Mapper` 并通过 DI 注入 `DatabaseService` | 仅 `StudentProfileMapper` / `StudentProfileStatusLogMapper` / `StudentClaimGuardMapper` / `AuditLogMapper` 含 SQL | **通过** |
+| **实体 ID 与 Schema 规约** | 单 Schema `dream.` 前缀 + 12 位 `VARCHAR(12)` 短 ID + `deleted_at` 软删除 | 全部新旧表显式带 `dream.` 前缀，主键统一 `generateShortUuid()`，严禁物理删库 | **通过** |
+| **服务端与端侧缓存选型** | 无定时器服务端缓存；端侧 PWA 四级缓存（L2/L3/L4 隔离） | M1A 写操作全走 L4 `NetworkOnly`，列表采用模式 A（Pinia `computed` 0ms 筛选排序） | **通过** |
+| **异步与定时调度** | 全校周期性扫表归口 `dream-worker`，无裸定时器 | 试课 30 天自动归档归口 `dream-worker` 每日 `02:30` Cron | **通过** |
+| **文件与媒体直传** | S3 预签名 `PUT` + `vue-cropper` `256×256` WebP，DB 仅存 `avatar_key` | 选图不限原图，本地裁切转 WebP 后直传，DB 只存相对 Key | **通过** |
+| **安全与语言中立** | IDOR 隔离、策略 B 验活、DTO 脱敏、`dream-core` 零中文硬编码、前端 100% Tailwind | 角色镜像路由 + DTO 角色裁剪 + 英文 `ApiError` + 大写错误码 | **通过** |
+
+---
+
+## 9. 待定事项与假设清单 (Open Questions & Assumptions)
+
+- **假设 1（下游模块未建表期间的 5 项守卫适配）**：在 `M2A`（`course_orders`）、`M3A`（`timeslots`）、`M1C`（`class_students`）与 `M1E` 表结构尚未全部迁移落库前，`StudentAssetCheckPort`、`StudentClaimPropagationPort` 与 `StudentArchivePropagationPort` 在 `dream-backend` 组合根默认注入“返回 0 在途资产”的过渡适配器；待对应模块表落地后替换为真实 Mapper/Workflow 适配器，`dream-core` 核心逻辑零改动。
+- **底座衔接说明（`trial_profile_archive_days` 动态配置）**：`trial_profile_archive_days`（默认 `30` 天）与 `global_4week_anchor_monday` 的读表与整点分钟缓存方案已统一归口 [infra_shared_foundations.md](./infra_shared_foundations.md)，本模块通过 `SystemConfigService` 直接读取并平滑兜底默认值 `30`。

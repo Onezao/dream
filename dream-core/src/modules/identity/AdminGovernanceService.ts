@@ -56,6 +56,25 @@ export class AdminGovernanceService {
     return defaultExecuteTx(fn);
   }
 
+  private assertTargetAccountActive(
+    account: AuthAccountSummary | null | undefined
+  ): AuthAccountSummary {
+    if (!account) {
+      throw new ApiError(
+        'Account not found for the specified email',
+        404,
+        'ACCOUNT_NOT_FOUND'
+      );
+    }
+    if (account.accountStatus === 'BANNED') {
+      throw new ApiError('Target account is banned', 403, 'ACCOUNT_BANNED');
+    }
+    if (account.accountStatus !== 'ACTIVE') {
+      throw new ApiError('Target account is not active', 403, 'ACCOUNT_NOT_ACTIVE');
+    }
+    return account;
+  }
+
   private async resolveCoRoles(
     accountId: string
   ): Promise<Array<'monitor' | 'teacher' | 'parent'>> {
@@ -212,23 +231,24 @@ export class AdminGovernanceService {
       );
     }
 
-    const targetAccount = await this.authAccountPort.findByEmail(email);
-    if (!targetAccount) {
-      throw new ApiError(
-        'Account not found for the specified email',
-        404,
-        'ACCOUNT_NOT_FOUND'
-      );
-    }
-    if (targetAccount.accountStatus === 'BANNED') {
-      throw new ApiError('Target account is banned', 403, 'ACCOUNT_BANNED');
-    }
-    if (targetAccount.accountStatus !== 'ACTIVE') {
-      throw new ApiError('Target account is not active', 403, 'ACCOUNT_NOT_ACTIVE');
-    }
+    const targetAccount = this.assertTargetAccountActive(
+      await this.authAccountPort.findByEmail(email)
+    );
 
     const saved = await this.runTx(async (client) => {
       await this.adminAccountMapper.lockGovernanceScope(client);
+      await this.adminAccountMapper.lockAccountScope(targetAccount.id, client);
+
+      const liveAuthMap = await this.authAccountPort.findByIds([targetAccount.id], client);
+      const liveTargetAccount = liveAuthMap.get(targetAccount.id);
+      const verifiedTargetAccount = this.assertTargetAccountActive(liveTargetAccount);
+      if (verifiedTargetAccount.email.trim().toLowerCase() !== email) {
+        throw new ApiError(
+          'Account not found for the specified email',
+          404,
+          'ACCOUNT_NOT_FOUND'
+        );
+      }
 
       const actor = await this.adminAccountMapper.findActiveByAccountId(actorAccountId, client);
       if (!actor || !actor.isPermanentPrimary || actor.status !== 'ACTIVE') {

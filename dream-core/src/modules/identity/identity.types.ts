@@ -161,7 +161,7 @@ export interface AuthAccountSummary {
  */
 export interface AuthAccountPort {
   findByEmail(email: string): Promise<AuthAccountSummary | null>;
-  findByIds(accountIds: string[]): Promise<Map<string, AuthAccountSummary>>;
+  findByIds(accountIds: string[], client?: PoolClient): Promise<Map<string, AuthAccountSummary>>;
   deactivateAccountAndRevokeSessions(accountId: string, client?: PoolClient): Promise<void>;
 }
 

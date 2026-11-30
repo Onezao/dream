@@ -8,7 +8,7 @@
 | **关联需求 / PRD** | [m0a_auth_and_account.md](../prd/m0a_auth_and_account.md) / [m0_workspace_and_home.md](../prd/m0_workspace_and_home.md) / [m1a_student_profile.md](../prd/m1a_student_profile.md) / [m1b_teacher_profile.md](../prd/m1b_teacher_profile.md) / [m5a_transfer_collection.md](../prd/m5a_transfer_collection.md) / [m5b_weekly_settlement.md](../prd/m5b_weekly_settlement.md) |
 | **文档状态** | V1.1 全栈代码与单测已落地 (Implemented & Verified) |
 | **适用工程规范** | [GEMINI.md](../../GEMINI.md) / [TDD_STANDARDS.md](../TDD_STANDARDS.md) / [CODING_STANDARDS.md](../CODING_STANDARDS.md) / [GLOSSARY.md](../GLOSSARY.md) / [DESIGN.md](../../DESIGN.md) / [auth_integration_guide.md](../../../packages/docs/auth_integration_guide.md) |
-| **创建与更新日期** | 2026-11-18 (创建) / 2026-11-19 (对齐 TDD_STANDARDS 与整点分钟缓存实现) / 2026-11-24 (同步最新 M0A PRD：补齐唯一「永久主管理员」与普通管理员增改撤全链路、`dream.audit_logs` 后台静默合规留痕、账号注销跨模块前置清零防线、防错码锁号与两步换绑参数对齐、Notification/TaskRelay 发信与 SSE 实时降级、S3 WebP 头像直传及统一前端外壳/二级页路由规范) |
+| **创建与更新日期** | 2026-11-18 (创建) / 2026-11-19 (对齐 TDD_STANDARDS) / 2026-11-24 (V1.1 全链路) / 2026-12-01 (依据红队评审修正可用性耦合 SOP、break-glass 审批口径、多实例 ≤60s 读窗口边界与注销并发防线说明) |
 
 ---
 
@@ -197,6 +197,7 @@ sequenceDiagram
     Ctrl->>Guard: 验签 + 策略 B 实时核验账号正常生效（封禁账号禁止自助注销）
     Ctrl->>Svc: deactivateSelf(accountId, email, confirmEmail, traceId)
     Svc->>DB: BEGIN TX + pg_advisory_xact_lock(hashtext(accountId))
+    Note over Svc,DB: [V1.1.1 已加固] grantAdmin 已共享 BaseMapper.lockAccountScope 锁；M1A/M1B 建档写路径落地时同取该锁
     Svc->>DB: 校验 M1A student_profiles (status='ACTIVE' 数量 == 0)
     Svc->>DB: 校验 M1B monitor_profiles (无 ACTIVE / HANDOVER_FROZEN) & teacher_profiles (无 ACTIVE / ON_LEAVE / RESIGNING)
     Svc->>DB: 校验 M0A admin_accounts (无 ACTIVE 管理员；永久主管理员物理禁止自助注销)
@@ -383,7 +384,7 @@ ON dream.audit_logs (target_type, target_id, created_at DESC);
    - 个人中心头像支持选取 JPG/PNG/WebP 原图（遵循 `TDD_STANDARDS.md §2.4`，浏览器选图阶段不拦截高清原图大小，采用 `URL.createObjectURL` 预览），前端引入 **`vue-cropper`** 弹窗支持用户在一张图片内拖拽平移与缩放选取 1:1 头像区域，随后经 Canvas 缩放并按质量阶梯（`0.88 → 0.72 → 0.56`）导出为 **`256×256px` `image/webp`** Blob（体积远低于 $\le 2\text{MB}$ 上限），再调用 `POST /api/dream/v1/me/avatar/upload-url` 获取 300s 有效且 `ContentType` 锁定为 `image/webp` 的预签名 `PUT` 链接直传至公开头像前缀 `dream/accounts/avatars/{yyyy}/{mm}/{dd}/{uuid12}.webp`（请求头仅锁 `Content-Type: image/webp`），随后将公开访问路径写入 `PUT /api/auth/v1/user`。
 3. **永久主管理员初始化与极端失联应急恢复（仅受控运维 CLI，无前端入口）**：
    - 平台初始化通过受控运维脚本 `scripts/bootstrap-master-admin.ts`（校验目标已注册账号为 `ACTIVE` 且全平台尚无 `is_permanent_primary = TRUE` 记录）落盘唯一永久主管理员；
-   - 极端封禁或彻底失联情形下，通过双人审批的运维应急恢复脚本 `scripts/recover-master-admin.ts` 在单事务内将原主管理员解除保护并交接至新指定 `ACTIVE` 账号，同步写入 `dream.audit_logs (action = 'MASTER_ADMIN_RECOVERY')` 并触发角色缓存失效；前端仅在保护徽章旁通过可点击 **`ⓘ` 图标浮层**以纯自然语言说明此应急路径，绝不暴露任何操作按钮或工程术语。
+   - 极端封禁或彻底失联情形下，通过受控运维应急恢复脚本 `scripts/recover-master-admin.ts` 在单事务内将原主管理员解除保护并交接至新指定 `ACTIVE` 账号，同步写入 `dream.audit_logs (action = 'MASTER_ADMIN_RECOVERY')` 并触发角色缓存失效；**注**：当前脚本 `--approver` 参数为审计登记文本（无技术层第二人凭据校验），安全边界依赖生产 `DB_URL` 最小权限隔离与事后审计通道告警；前端仅在保护徽章旁通过可点击 **`ⓘ` 图标浮层**以纯自然语言说明此应急路径，绝不暴露任何操作按钮或工程术语。
 
 ---
 
@@ -393,7 +394,9 @@ ON dream.audit_logs (target_type, target_id, created_at DESC);
 |---|---|---|---|
 | **多端并发 401 换票导致 Refresh Token 轮换误杀踢下线** | 高 | 高 | 前端 `httpClient` 强制实现单通道 `isRefreshing` 互斥锁 + `failedQueue` 挂起队列，同时间全局仅允许 1 次刷新请求 |
 | **并发撤销普通管理员或剩余管理员已被封禁导致全平台可用管理员归零** | 高 | 低 | `revokeOrdinaryAdmin` 在 `executeTx` 内加事务级咨询锁 `pg_advisory_xact_lock('dream:admin_accounts:governance')`，并结合 `AuthAccountPort` 实时核验其余 `ACTIVE` 管理员中至少 1 人处于未封禁 `ACTIVE` 态；数据库部分唯一索引与 CHECK 约束兜底永久主管理员不可撤销 |
-| **管理员撤销后 0–60 秒整点分钟缓存窗口期内目标端继续持有管理视图** | 中 | 中 | 撤销成功后本实例立即 `invalidateRoleDirectoryCache()` + 经 `SseHub` 向目标推送 `ROLE_CONTEXT_INVALIDATED` 强制刷新降级；所有高危写接口（M0A/M2B/M5A/M5B）统一通过 `requirePermanentMasterAdmin` 绕过缓存直查 DB，彻底消除权限漂移窗口 |
+| **管理员撤销后 0–60 秒整点分钟缓存窗口期内目标端继续持有管理视图** | 中 | 中 | 撤销成功后本实例立即 `invalidateRoleDirectoryCache()` + 经 `SseHub` 向目标推送 `ROLE_CONTEXT_INVALIDATED`（best-effort 降级）；所有高危**写**接口（M0A/M2B/M5A/M5B）统一通过 `requirePermanentMasterAdmin` 绕过缓存直查 DB，实现**写路径 0 漂移**；多实例部署下只读管理视图仍存在最长 `≤ 60s` 整点分钟缓存读窗口 |
+| **高危财务/治理操作与 `auth-core` 可用性硬耦合（fail-closed）** | 高 | 低 | `verifyActiveAccount` 强制 fail-closed（`5s` 超时或异常即返回 `503 AUTH_SERVICE_UNAVAILABLE`），宁可停付不误放行；M5A/M5B 上线前需完成 `AUTH_BASE_URL` 故障演练并配置恢复后人工续跑 SOP |
+| **账号注销与并发「建档/授任」竞态产生孤儿身份** | 中 | 低 | **[V1.1.1 已加固 M0A]** `BaseMapper.lockAccountScope` 收敛 `pg_advisory_xact_lock(hashtext(accountId))`；`deactivateSelf` 与 `grantAdmin` 均在锁内通过 `AuthAccountPort.findByIds(..., client)` 复核实时状态与邮箱（防重复注销/换绑/停用并发）；M1A/M1B 建档写路径落地时必须同取 `lockAccountScope` + 事务内复核 |
 | **账号被封禁后 15 分钟 Access Token 窗口期内执行高危财务或注销操作** | 高 | 低 | 所有高危操作（M0A 管理员写/注销、M5A、M5B、M2B、M1B 离职）统一叠加策略 B `verifyActiveAccount` 实时调用 `GET /api/auth/v1/user` 核验封禁与停用态 |
 | **Email 查验接口被滥用枚举全平台已注册用户** | 中 | 中 | `/api/dream/v1/admin/admins/lookup` 仅对唯一永久主管理员开放且叠加策略 B 验活与频控，仅接受完整精准 Email，严禁模糊搜索或返回未绑定普通用户列表，响应统一脱敏 `emailMasked` |
 | **生产环境 `auth-core` 邮件验证码发送阻塞或失败** | 高 | 中 | 将 `authCore.plugin.ts` 的 `notificationAdapter.sendEmail` 接入 `@topeetop/notification-core` `NotificationManager`（配置 `relay` 走 TaskRelay 异步投递 + 幂等键 + 重试），严禁同步阻塞 HTTP 线程或生产留存 mock |
@@ -438,7 +441,8 @@ ON dream.audit_logs (target_type, target_id, created_at DESC);
   1. 将 `dream-backend` 与 `dream-frontend` 快速回滚至上一稳定容器镜像；
   2. 验证 `/health`、`/api/auth/.well-known/jwks.json` 与 `/api/dream/v1/me/context` 恢复正常；
   3. `schema.sql` 新增列、索引与 `dream.audit_logs` 表均可安全保留，回滚旧版代码时严禁 `DROP TABLE` 销毁合规留痕；
-  4. 若生产发生唯一永久主管理员账号被封禁或失联，按受控运维双人审批 SOP 执行 `scripts/recover-master-admin.ts` 完成主管理员交接并核验 `dream.audit_logs` 留痕。
+  4. **`auth-core` 不可用/超时（`503 AUTH_SERVICE_UNAVAILABLE`）连续性 SOP**：`verifyActiveAccount` 坚持 fail-closed（宁可停付不误放行）。若周一结算/发薪窗口撞上 `auth-core` 故障，暂停当批 M5A/M5B 终审确认与发薪打款，优先恢复 `auth-core` 健康检查后由永久主管理员人工续跑确认；M5A/M5B 上线前需完成 `AUTH_BASE_URL` 不可达故障演练；
+  5. 若生产发生唯一永久主管理员账号被封禁或失联，由持生产库运维权限人员按受控运维 SOP 执行 `scripts/recover-master-admin.ts`（记录 `--approver` 与 `MASTER_ADMIN_RECOVERY` 审计告警）完成主管理员交接并核验 `dream.audit_logs` 留痕。
 
 ---
 
@@ -464,3 +468,7 @@ ON dream.audit_logs (target_type, target_id, created_at DESC);
 - **假设 1（`auth-core` 内部适配能力）**：`dream-backend` 在同进程挂载 `auth-core`（`MOUNT_AUTH_PLUGIN=true`）的前提下，`AuthAccountPort` 可直接复用同库或内部受控服务适配器按精准 Email 查询账号状态与停用账号；若未来 `auth-core` 拆分为独立部署服务，仅需替换 `AuthAccountPort` 实现为带服务间鉴权的内部 HTTP 客户端，`dream-core` 领域服务零改动。
 - **假设 2（协议正文录入）**：《用户服务协议》与《隐私保护政策》由法务与产品定稿后写入 `cms.documents`（`status = 'published'`），`PolicyController` 自动下发最新中英文版本并在注册时固化版本号。
 - **待定 1（开发库与生产初始化唯一永久主管理员）**：开发库直接重建/重跑 `db-schema/schema.sql` 与 `seed_dev.sql` 即可生效唯一永久主管理员；未采用开发种子的空白生产/预发库需运行一次 `scripts/bootstrap-master-admin.ts --email=<owner_email> --name=<display_name>` 确立唯一 `is_permanent_primary = TRUE` 记录，方可在前端解锁管理员增撤与 M5A/M5B 资金终审功能。
+- **已拍板 2（`auth-core` 宕机时的发薪/终审策略 · 方案 A）**：`verifyActiveAccount` 坚持硬 `fail-closed`（`503 AUTH_SERVICE_UNAVAILABLE`），绝不降级放行；故障期间暂停当批 M5A/M5B 终审打款，待 `auth-core` 恢复后由永久主管理员按 §7.3 连续性 SOP 人工续跑确认。
+- **已拍板 3（`recover-master-admin.ts` 审批强度 · 方案 A）**：保持「受控单人运维 CLI + `--approver` 审计登记 + 强制 `MASTER_ADMIN_RECOVERY` 审计告警」，安全边界依赖生产 `DB_URL` 最小权限隔离（文档已移除“技术层双人审批”表述）。
+- **已拍板 4（管理员只读接口 `≤60s` 读窗口 · 方案 A）**：保留 `MinuteBucketCache` 0 查库读性能，确认「高危写路径 0 漂移（DB 直查）、多实例只读视图 `≤60s` 读窗口（SSE best-effort 加速）」为可接受架构边界。
+- **已落地 V1.1.1（注销并发防线 · M0A 闭环 + 并发单测）**：已将 `lockAccountScope(accountId, client)` 上移至 `BaseMapper`，并在 `grantAdmin`、`deactivateSelf` 事务内闭环咨询锁、`findByIds(..., client)` 实时状态/邮箱复核及 `AccountDeactivateConcurrency.test.ts` 并发交错单测；后续 M1A `createStudentProfile` 与 M1B 建档写路径实施时直接沿用 `BaseMapper.lockAccountScope` 契约即可。

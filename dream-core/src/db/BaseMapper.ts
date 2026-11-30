@@ -71,4 +71,16 @@ export abstract class BaseMapper<T extends QueryResultRow> {
     const rows = await this.executeQuery(sql, [id], client);
     return rows.length > 0;
   }
+
+  /**
+   * Acquires a transaction-level PostgreSQL advisory lock scoped to an account ID.
+   * Must be executed on an active transaction PoolClient.
+   */
+  async lockAccountScope(accountId: string, client: PoolClient): Promise<void> {
+    if (!client) {
+      throw new Error('lockAccountScope requires an active transaction client');
+    }
+    const sql = 'SELECT pg_advisory_xact_lock(hashtext($1));';
+    await client.query(sql, [accountId]);
+  }
 }

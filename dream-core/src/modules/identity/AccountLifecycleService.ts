@@ -80,6 +80,17 @@ export class AccountLifecycleService {
     await this.runTx(async (client) => {
       await this.studentProfileMapper.lockAccountScope(accountId, client);
 
+      const liveAuthMap = await this.authAccountPort.findByIds([accountId], client);
+      const liveAccount = liveAuthMap.get(accountId);
+      if (liveAccount) {
+        if (liveAccount.accountStatus === 'BANNED') {
+          throw new ApiError('Target account is banned', 403, 'ACCOUNT_BANNED');
+        }
+        if (liveAccount.accountStatus !== 'ACTIVE') {
+          throw new ApiError('Target account is not active', 403, 'ACCOUNT_NOT_ACTIVE');
+        }
+      }
+
       const activeAdmin = await this.adminAccountMapper.findActiveByAccountId(accountId, client);
       if (activeAdmin?.isPermanentPrimary) {
         throw new ApiError(

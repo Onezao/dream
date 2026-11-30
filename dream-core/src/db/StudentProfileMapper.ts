@@ -322,13 +322,4 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
 
     return super.softDelete(id, client);
   }
-
-  /**
-   * 在事务内锁定家长账号作用域 (防止并发创建超额突破 10 个上限)
-   * 必须在已开启事务的 PoolClient 上执行
-   */
-  async lockAccountScope(accountId: string, client: PoolClient): Promise<void> {
-    const sql = 'SELECT pg_advisory_xact_lock(hashtext($1));';
-    await client.query(sql, [accountId]);
-  }
 }

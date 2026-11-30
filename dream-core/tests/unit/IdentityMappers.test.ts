@@ -189,6 +189,20 @@ describe('Identity & Preference Mappers (DI Unit Tests)', () => {
       expect(queryMock).toHaveBeenCalledTimes(1);
       expect(mockDb.getOne).not.toHaveBeenCalled();
     });
+
+    it('lockAccountScope should acquire pg_advisory_xact_lock(hashtext($1)) and guard missing client', async () => {
+      const { client, queryMock } = createMockClient();
+      queryMock.mockResolvedValueOnce({ rows: [] });
+
+      await mapper.lockAccountScope('acc123456789', client);
+      expect(queryMock).toHaveBeenCalledWith('SELECT pg_advisory_xact_lock(hashtext($1));', [
+        'acc123456789',
+      ]);
+
+      await expect(
+        mapper.lockAccountScope('acc123456789', undefined as unknown as PoolClient)
+      ).rejects.toThrow('lockAccountScope requires an active transaction client');
+    });
   });
 
   // ===========================================================================
@@ -528,6 +542,20 @@ describe('Identity & Preference Mappers (DI Unit Tests)', () => {
       expect(owned).toBe(true);
       expect(queryMock).toHaveBeenCalledTimes(1);
       expect(mockDb.getOne).not.toHaveBeenCalled();
+    });
+
+    it('lockAccountScope should acquire pg_advisory_xact_lock(hashtext($1)) and guard missing client', async () => {
+      const { client, queryMock } = createMockClient();
+      queryMock.mockResolvedValueOnce({ rows: [] });
+
+      await mapper.lockAccountScope('acc123456789', client);
+      expect(queryMock).toHaveBeenCalledWith('SELECT pg_advisory_xact_lock(hashtext($1));', [
+        'acc123456789',
+      ]);
+
+      await expect(
+        mapper.lockAccountScope('acc123456789', undefined as unknown as PoolClient)
+      ).rejects.toThrow('lockAccountScope requires an active transaction client');
     });
   });
 });

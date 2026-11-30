@@ -404,12 +404,57 @@ describe('Admin Governance, Account Lifecycle, Avatar Upload & SSE Ticket Tests'
       expect(byIds.get('acc001')?.email).toBe('ops@topee.top');
       expect(mockDb.executeQuery).toHaveBeenCalledTimes(2);
 
-      const queryMock = jest.fn().mockResolvedValue({ rows: [] });
+      const inFlight = { count: 0, maxConcurrent: 0 };
+      const queryMock = jest.fn().mockImplementation(async (sql: string, params: unknown[]) => {
+        inFlight.count += 1;
+        inFlight.maxConcurrent = Math.max(inFlight.maxConcurrent, inFlight.count);
+        await Promise.resolve();
+        inFlight.count -= 1;
+
+        if (sql.trim().toLowerCase().startsWith('select') && params[0] === 'acc001') {
+          return {
+            rows: [
+              {
+                id: 'acc001',
+                email: 'ops@topee.top',
+                email_confirmed_at: new Date('2026-11-01T00:00:00Z'),
+                banned_until: null,
+                deleted_at: null,
+                failed_login_attempts: 0,
+              },
+            ],
+          };
+        }
+        if (sql.trim().toLowerCase().startsWith('select') && params[0] === 'acc002') {
+          return {
+            rows: [
+              {
+                id: 'acc002',
+                email: 'ops2@topee.top',
+                email_confirmed_at: new Date('2026-11-02T00:00:00Z'),
+                banned_until: null,
+                deleted_at: null,
+                failed_login_attempts: 0,
+              },
+            ],
+          };
+        }
+        return { rows: [] };
+      });
       const client = { query: queryMock } as unknown as PoolClient;
+
+      const byIdsInTx = await adapter.findByIds(['acc001', 'acc002'], client);
+      expect(byIdsInTx.size).toBe(2);
+      expect(byIdsInTx.get('acc001')?.accountStatus).toBe('ACTIVE');
+      expect(byIdsInTx.get('acc002')?.email).toBe('ops2@topee.top');
+      expect(inFlight.maxConcurrent).toBe(1);
+      expect(mockDb.executeQuery).toHaveBeenCalledTimes(2);
+      expect(queryMock).toHaveBeenCalledTimes(2);
+
       await adapter.deactivateAccountAndRevokeSessions('acc001', client);
-      expect(queryMock).toHaveBeenCalledTimes(3);
-      expect(queryMock.mock.calls[0][0]).toContain('UPDATE tauth.users');
-      expect(queryMock.mock.calls[1][0]).toContain('DELETE FROM tauth.sessions');
+      expect(queryMock).toHaveBeenCalledTimes(5);
+      expect(queryMock.mock.calls[2][0]).toContain('UPDATE tauth.users');
+      expect(queryMock.mock.calls[3][0]).toContain('DELETE FROM tauth.sessions');
     });
 
     it('POST /api/notification/v1/ticket should issue an SSE ticket for valid RS256 Bearer JWT', async () => {

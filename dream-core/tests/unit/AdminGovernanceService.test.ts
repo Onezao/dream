@@ -67,6 +67,7 @@ describe('AdminGovernanceService (Unit Tests)', () => {
 
     mockAdminMapper = {
       lockGovernanceScope: jest.fn().mockResolvedValue(undefined),
+      lockAccountScope: jest.fn().mockResolvedValue(undefined),
       findAllActiveMinimal: jest.fn().mockResolvedValue([]),
       findActiveByAccountId: jest.fn().mockResolvedValue(null),
       findById: jest.fn().mockResolvedValue(null),
@@ -209,9 +210,13 @@ describe('AdminGovernanceService (Unit Tests)', () => {
     });
     mockAdminMapper.create.mockResolvedValueOnce(created);
     mockAdminMapper.listAll.mockResolvedValueOnce([createAdminRecord(), created]);
-    mockAuthPort.findByIds.mockResolvedValueOnce(
-      new Map([['accNew000001', createAuthSummary({ id: 'accNew000001', email: 'newops@topee.top' })]])
-    );
+    mockAuthPort.findByIds
+      .mockResolvedValueOnce(
+        new Map([['accNew000001', createAuthSummary({ id: 'accNew000001', email: 'newops@topee.top' })]])
+      )
+      .mockResolvedValueOnce(
+        new Map([['accNew000001', createAuthSummary({ id: 'accNew000001', email: 'newops@topee.top' })]])
+      );
 
     const dto = await service.grantAdmin(
       'accMaster001',
@@ -226,6 +231,8 @@ describe('AdminGovernanceService (Unit Tests)', () => {
     expect(dto.id).toBe('admNew000001');
     expect(dto.isPermanentPrimary).toBe(false);
     expect(mockAdminMapper.lockGovernanceScope).toHaveBeenCalledWith(mockClient);
+    expect(mockAdminMapper.lockAccountScope).toHaveBeenCalledWith('accNew000001', mockClient);
+    expect(mockAuthPort.findByIds).toHaveBeenNthCalledWith(1, ['accNew000001'], mockClient);
     expect(mockAuditMapper.append).toHaveBeenCalledWith(
       expect.objectContaining({
         module: 'M0A',
@@ -268,9 +275,13 @@ describe('AdminGovernanceService (Unit Tests)', () => {
     });
     mockAdminMapper.reactivate.mockResolvedValueOnce(reactivated);
     mockAdminMapper.listAll.mockResolvedValueOnce([createAdminRecord(), reactivated]);
-    mockAuthPort.findByIds.mockResolvedValueOnce(
-      new Map([['accRev000001', createAuthSummary({ id: 'accRev000001', email: 'rev@topee.top' })]])
-    );
+    mockAuthPort.findByIds
+      .mockResolvedValueOnce(
+        new Map([['accRev000001', createAuthSummary({ id: 'accRev000001', email: 'rev@topee.top' })]])
+      )
+      .mockResolvedValueOnce(
+        new Map([['accRev000001', createAuthSummary({ id: 'accRev000001', email: 'rev@topee.top' })]])
+      );
 
     const dto = await service.grantAdmin('accMaster001', {
       email: 'rev@topee.top',
@@ -280,12 +291,84 @@ describe('AdminGovernanceService (Unit Tests)', () => {
 
     expect(dto.status).toBe('ACTIVE');
     expect(dto.displayName).toBe('Restored Name');
+    expect(mockAdminMapper.lockGovernanceScope).toHaveBeenCalledWith(mockClient);
+    expect(mockAdminMapper.lockAccountScope).toHaveBeenCalledWith('accRev000001', mockClient);
     expect(mockAdminMapper.reactivate).toHaveBeenCalledTimes(1);
     expect(mockAdminMapper.create).not.toHaveBeenCalled();
     expect(mockAuditMapper.append).toHaveBeenCalledWith(
       expect.objectContaining({ action: 'ADMIN_REACTIVATED' }),
       mockClient
     );
+  });
+
+  it('grantAdmin should reject with 403 ACCOUNT_NOT_ACTIVE when target account becomes DEACTIVATED inside the locked transaction', async () => {
+    mockAuthPort.findByEmail.mockResolvedValueOnce(
+      createAuthSummary({ id: 'accRace000001', email: 'race@topee.top', accountStatus: 'ACTIVE' })
+    );
+    mockAuthPort.findByIds.mockResolvedValueOnce(
+      new Map([
+        [
+          'accRace000001',
+          createAuthSummary({
+            id: 'accRace000001',
+            email: 'race@topee.top',
+            accountStatus: 'DEACTIVATED',
+            deletedAt: new Date('2026-11-30T16:50:00Z'),
+          }),
+        ],
+      ])
+    );
+
+    await expect(
+      service.grantAdmin('accMaster001', {
+        email: 'race@topee.top',
+        displayName: 'Race Ops',
+        confirmText: 'race@topee.top',
+      })
+    ).rejects.toMatchObject({ statusCode: 403, errorCode: 'ACCOUNT_NOT_ACTIVE' });
+
+    expect(mockAdminMapper.lockGovernanceScope).toHaveBeenCalledWith(mockClient);
+    expect(mockAdminMapper.lockAccountScope).toHaveBeenCalledWith('accRace000001', mockClient);
+    expect(mockAuthPort.findByIds).toHaveBeenCalledWith(['accRace000001'], mockClient);
+    expect(mockAdminMapper.lockGovernanceScope.mock.invocationCallOrder[0]).toBeLessThan(
+      mockAdminMapper.lockAccountScope.mock.invocationCallOrder[0]
+    );
+    expect(mockAdminMapper.create).not.toHaveBeenCalled();
+    expect(mockAdminMapper.reactivate).not.toHaveBeenCalled();
+    expect(mockAuditMapper.append).not.toHaveBeenCalled();
+  });
+
+  it('grantAdmin should reject with 404 ACCOUNT_NOT_FOUND when target account email changed concurrently inside the locked transaction', async () => {
+    mockAuthPort.findByEmail.mockResolvedValueOnce(
+      createAuthSummary({ id: 'accSwap000001', email: 'before@topee.top', accountStatus: 'ACTIVE' })
+    );
+    mockAuthPort.findByIds.mockResolvedValueOnce(
+      new Map([
+        [
+          'accSwap000001',
+          createAuthSummary({
+            id: 'accSwap000001',
+            email: 'after@topee.top',
+            accountStatus: 'ACTIVE',
+          }),
+        ],
+      ])
+    );
+
+    await expect(
+      service.grantAdmin('accMaster001', {
+        email: 'before@topee.top',
+        displayName: 'Swap Ops',
+        confirmText: 'before@topee.top',
+      })
+    ).rejects.toMatchObject({ statusCode: 404, errorCode: 'ACCOUNT_NOT_FOUND' });
+
+    expect(mockAdminMapper.lockGovernanceScope).toHaveBeenCalledWith(mockClient);
+    expect(mockAdminMapper.lockAccountScope).toHaveBeenCalledWith('accSwap000001', mockClient);
+    expect(mockAuthPort.findByIds).toHaveBeenCalledWith(['accSwap000001'], mockClient);
+    expect(mockAdminMapper.create).not.toHaveBeenCalled();
+    expect(mockAdminMapper.reactivate).not.toHaveBeenCalled();
+    expect(mockAuditMapper.append).not.toHaveBeenCalled();
   });
 
   it('revokeOrdinaryAdmin should protect permanent primary, prevent self-revoke, prevent last healthy admin removal, and push SSE invalidation', async () => {

@@ -123,17 +123,28 @@ export class AuthAccountAdapter implements AuthAccountPort {
     return preferred ? mapUserRow(preferred) : null;
   }
 
-  async findByIds(accountIds: string[]): Promise<Map<string, AuthAccountSummary>> {
+  async findByIds(
+    accountIds: string[],
+    client?: PoolClient
+  ): Promise<Map<string, AuthAccountSummary>> {
     const map = new Map<string, AuthAccountSummary>();
     const uniqueIds = Array.from(new Set(accountIds.filter(Boolean)));
     if (uniqueIds.length === 0) {
       return map;
     }
 
-    const userProvider = this.createUserProvider();
-    const rowGroups = (await Promise.all(
-      uniqueIds.map((id) => userProvider.findUserById(id))
-    )) as AuthCoreUserRow[][];
+    const userProvider = this.createUserProvider(client);
+    let rowGroups: AuthCoreUserRow[][];
+    if (client && uniqueIds.length > 1) {
+      rowGroups = [];
+      for (const id of uniqueIds) {
+        rowGroups.push((await userProvider.findUserById(id)) as AuthCoreUserRow[]);
+      }
+    } else {
+      rowGroups = (await Promise.all(
+        uniqueIds.map((id) => userProvider.findUserById(id))
+      )) as AuthCoreUserRow[][];
+    }
 
     for (const rows of rowGroups) {
       if (rows && rows.length > 0) {
