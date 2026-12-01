@@ -465,12 +465,12 @@ ON dream.audit_logs (created_at ASC, id ASC);
   - **个人中心【清理缓存】**：`clearAllL3Data()` 清空 `dream_pwa_l3_db` 全部三张 Store，**绝对保留 L2 令牌与 `dream_locale`**。
 
 #### 5. TaskRelay 协议与幂等守卫 (`TaskRelayDispatcher`)
-对齐 `TDD_STANDARDS.md §2.2`：
-- **发信/异步任务标准载荷**：
+对齐 `TDD_STANDARDS.md §2.2`（基于 `@topeetop/task-relay-client@^0.9.111`）：
+- **发信/异步任务与原生 Cron 调度标准载荷**：
   - `httpRequest.body` 必须进行 **Base64 编码**，编码后总体积校验 $\le 200\text{ KB}$（超出直接抛 `TASK_PAYLOAD_TOO_LARGE`）；
-  - 必传唯一 `idempotencyKey`（如 `dream:renewal-remind:{orderId}:{stage}`）与 `httpRequest.headers['x-trace-id']`；
-  - 队列通过启动/运维脚本调用 `saveQueue` 配置 `allowed_domains`（SSRF 白名单）与重试策略；
-  - 内部回调 Endpoint 必须挂载 `verifyTaskRelaySignature` 守卫（采用 `crypto.timingSafeEqual` 常量时间比对 `x-task-relay-token` / `x-relay-psk` 与 `config.TASK_RELAY_TOKEN`），先执行幂等状态守卫（如单据已作废/已付款则直接返回 `200 OK { skipped: true }`）；短耗时同步返回 `200 OK`，长任务返回 `202 Accepted` 并保证 30 分钟内调用 `completeTask`。
+  - 单次任务必传唯一 `idempotencyKey`（如 `dream:renewal-remind:{orderId}:{stage}`）与 `httpRequest.headers['x-trace-id']`；周期任务通过 `saveCron` 注册标准 **5 位分钟级 Cron + `timezone: 'Asia/Shanghai'` + `misfirePolicy: 'RUN_ONCE'`**，由 Server 自动派生 `cron:{name}:{slot}` 幂等键并透传 **`x-relay-cron-name`、`x-relay-scheduled-time`、`x-relay-task-id`、`x-idempotency-key`**；
+  - 队列在 `dream-worker` 启动期幂等调用 `saveQueue` 配置 `allowed_domains`（SSRF 白名单）与重试策略，随后循环调用 `saveCron` 对齐周期规则；
+  - 内部回调与 Worker Job Endpoint 必须挂载 `verifyTaskRelaySignature` 守卫（采用 `crypto.timingSafeEqual` 常量时间比对 `x-task-relay-token` 与共享密钥），Cron 逻辑日期统一优先以 `x-relay-scheduled-time` 为准，避免退避重试跨日漂移；短耗时同步返回 `200 OK`，长任务返回 `202 Accepted` 并保证 30 分钟内调用 `completeTask`。
 
 ---
 

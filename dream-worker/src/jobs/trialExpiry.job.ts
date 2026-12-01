@@ -1,10 +1,13 @@
 /** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
 
+import type { JobExecutionContext } from './types.js';
+
 export interface TrialExpiryPort {
   runDailyTrialExpiryBatch(now?: Date): Promise<unknown>;
 }
 
-export const TRIAL_EXPIRY_CRON = '0 30 2 * * *';
+export const TRIAL_EXPIRY_JOB_KEY = 'trial-student-expiry';
+export const TRIAL_EXPIRY_CRON = '30 2 * * *';
 export const TRIAL_EXPIRY_TIMEZONE = 'Asia/Shanghai';
 
 /**
@@ -13,14 +16,14 @@ export const TRIAL_EXPIRY_TIMEZONE = 'Asia/Shanghai';
  */
 export function createTrialExpiryHandler(
   studentLifecycleService?: TrialExpiryPort | null
-): () => Promise<void> {
-  return async () => {
+): (ctx?: JobExecutionContext) => Promise<unknown> {
+  return async (ctx?: JobExecutionContext) => {
     if (!studentLifecycleService) {
       console.warn(
         '[TrialExpiry] studentLifecycleService is not initialized; skipping daily trial expiry batch.'
       );
-      return;
+      return undefined;
     }
-    await studentLifecycleService.runDailyTrialExpiryBatch(new Date());
+    return studentLifecycleService.runDailyTrialExpiryBatch(ctx?.scheduledAt ?? new Date());
   };
 }

@@ -450,6 +450,8 @@ export function extractPrivacyConfirmWords(error: unknown): string[] | null {
     return null;
   }
   const errObj = error as {
+    matchedWords?: unknown;
+    details?: { matchedWords?: unknown };
     response?: {
       data?: {
         matchedWords?: unknown;
@@ -458,7 +460,10 @@ export function extractPrivacyConfirmWords(error: unknown): string[] | null {
     };
   };
   const candidates =
-    errObj?.response?.data?.matchedWords ?? errObj?.response?.data?.details?.matchedWords;
+    errObj?.details?.matchedWords ??
+    errObj?.matchedWords ??
+    errObj?.response?.data?.matchedWords ??
+    errObj?.response?.data?.details?.matchedWords;
   if (Array.isArray(candidates)) {
     return candidates.filter((item): item is string => typeof item === 'string');
   }

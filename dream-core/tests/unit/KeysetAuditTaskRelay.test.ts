@@ -2,8 +2,10 @@
 
 import {
   AuditHelper,
+  formatUtc8Date,
   KeysetSyncHelper,
   MAX_TASK_RELAY_PAYLOAD_BYTES,
+  TASK_RELAY_HEADER_KEYS,
   TaskRelayDispatcher,
 } from '../../src/modules/shared/index.js';
 
@@ -156,6 +158,190 @@ describe('KeysetSyncHelper, AuditHelper & TaskRelayDispatcher (Unit Tests)', () 
       expect(TaskRelayDispatcher.verifyTaskRelaySignature('secret-abd', 'secret-abc')).toBe(false);
       expect(TaskRelayDispatcher.verifyTaskRelaySignature('short', 'secret-abc')).toBe(false);
       expect(TaskRelayDispatcher.verifyTaskRelaySignature(undefined, 'secret-abc')).toBe(false);
+    });
+
+    it('should export standard lowercase TASK_RELAY_HEADER_KEYS', () => {
+      expect(TASK_RELAY_HEADER_KEYS).toEqual({
+        TOKEN: 'x-task-relay-token',
+        TASK_ID: 'x-relay-task-id',
+        CRON_NAME: 'x-relay-cron-name',
+        SCHEDULED_TIME: 'x-relay-scheduled-time',
+        TRACE_ID: 'x-trace-id',
+        IDEMPOTENCY_KEY: 'x-idempotency-key',
+      });
+    });
+
+    describe('parseInboundCronHeaders', () => {
+      it('should parse valid x-relay-scheduled-time and standard headers', () => {
+        const meta = TaskRelayDispatcher.parseInboundCronHeaders({
+          'x-relay-scheduled-time': '2026-12-01T02:00:00.000Z',
+          'x-relay-task-id': 'task-001',
+          'x-relay-cron-name': 'dream:daily-close-lessons',
+          'x-trace-id': 'trace-cron-1',
+          'x-idempotency-key': 'idem-cron-1',
+        });
+
+        expect(meta.hasScheduledTimeHeader).toBe(true);
+        expect(meta.scheduledAt.toISOString()).toBe('2026-12-01T02:00:00.000Z');
+        expect(meta.taskId).toBe('task-001');
+        expect(meta.cronName).toBe('dream:daily-close-lessons');
+        expect(meta.traceId).toBe('trace-cron-1');
+        expect(meta.idempotencyKey).toBe('idem-cron-1');
+      });
+
+      it('should fall back to fallbackNow when x-relay-scheduled-time is omitted or blank', () => {
+        const fallback = new Date('2026-12-01T08:30:00.000Z');
+        const meta = TaskRelayDispatcher.parseInboundCronHeaders(
+          {
+            'x-relay-scheduled-time': '   ',
+            'x-relay-task-id': undefined,
+          },
+          fallback
+        );
+
+        expect(meta.hasScheduledTimeHeader).toBe(false);
+        expect(meta.scheduledAt).toBe(fallback);
+        expect(meta.taskId).toBeNull();
+        expect(meta.cronName).toBeNull();
+        expect(meta.traceId).toBeNull();
+        expect(meta.idempotencyKey).toBeNull();
+      });
+
+      it('should handle array headers and case-insensitive header keys', () => {
+        const meta = TaskRelayDispatcher.parseInboundCronHeaders({
+          'X-Relay-Scheduled-Time': ['2026-12-01T10:00:00+08:00', '2026-12-01T11:00:00+08:00'],
+          'X-Relay-Task-Id': ['  task-arr-1  '],
+          'X-Relay-Cron-Name': ['dream:weekly-settlement'],
+          'X-Trace-Id': ['trace-arr'],
+          'X-Idempotency-Key': ['idem-arr'],
+        });
+
+        expect(meta.hasScheduledTimeHeader).toBe(true);
+        expect(meta.scheduledAt.toISOString()).toBe('2026-12-01T02:00:00.000Z');
+        expect(meta.taskId).toBe('task-arr-1');
+        expect(meta.cronName).toBe('dream:weekly-settlement');
+        expect(meta.traceId).toBe('trace-arr');
+        expect(meta.idempotencyKey).toBe('idem-arr');
+      });
+
+      it('should throw 400 INVALID_SCHEDULED_TIME when x-relay-scheduled-time is invalid', () => {
+        expect(() =>
+          TaskRelayDispatcher.parseInboundCronHeaders({
+            'x-relay-scheduled-time': 'not-a-valid-timestamp',
+          })
+        ).toThrow();
+
+        try {
+          TaskRelayDispatcher.parseInboundCronHeaders({
+            'x-relay-scheduled-time': 'not-a-valid-timestamp',
+          });
+        } catch (err) {
+          expect(err).toMatchObject({
+            statusCode: 400,
+            errorCode: 'INVALID_SCHEDULED_TIME',
+          });
+        }
+      });
+    });
+
+    describe('formatUtc8Date', () => {
+      it('should format dates deterministically in UTC+8 across UTC midnight boundaries', () => {
+        expect(formatUtc8Date(new Date('2026-11-30T15:59:59.999Z'))).toBe('2026-11-30');
+        expect(formatUtc8Date(new Date('2026-11-30T16:05:00.000Z'))).toBe('2026-12-01');
+        expect(formatUtc8Date(new Date('2026-12-01T15:59:59.000Z'))).toBe('2026-12-01');
+        expect(formatUtc8Date(new Date('2026-12-01T16:00:00.000Z'))).toBe('2026-12-02');
+      });
+    });
+
+    describe('buildCronScheduleEnvelope', () => {
+      it('should build a valid 5-field cron schedule envelope with Base64 payload and auth token', () => {
+        const envelope = TaskRelayDispatcher.buildCronScheduleEnvelope({
+          name: 'dream:daily-close-lessons',
+          cronExpression: '5 0 * * *',
+          queue: 'dream-cron',
+          url: 'https://worker.topee.top/internal/cron/daily-close',
+          authToken: 'cron-secret-token',
+          payload: { job: 'daily-close', dryRun: false },
+        });
+
+        expect(envelope).toEqual({
+          name: 'dream:daily-close-lessons',
+          cronExpression: '5 0 * * *',
+          timezone: 'Asia/Shanghai',
+          queue: 'dream-cron',
+          enabled: true,
+          misfirePolicy: 'RUN_ONCE',
+          httpRequest: {
+            url: 'https://worker.topee.top/internal/cron/daily-close',
+            httpMethod: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'x-task-relay-token': 'cron-secret-token',
+            },
+            body: expect.any(String),
+          },
+        });
+
+        expect(
+          JSON.parse(Buffer.from(envelope.httpRequest.body, 'base64').toString('utf8'))
+        ).toEqual({
+          job: 'daily-close',
+          dryRun: false,
+        });
+      });
+
+      it('should use default payload, timezone, enabled, and misfirePolicy when omitted', () => {
+        const envelope = TaskRelayDispatcher.buildCronScheduleEnvelope({
+          name: 'dream:hourly-check',
+          cronExpression: '0 * * * *',
+          queue: 'dream-cron',
+          url: 'https://worker.topee.top/internal/cron/hourly-check',
+        });
+
+        expect(envelope.timezone).toBe('Asia/Shanghai');
+        expect(envelope.enabled).toBe(true);
+        expect(envelope.misfirePolicy).toBe('RUN_ONCE');
+        expect(envelope.httpRequest.headers['x-task-relay-token']).toBeUndefined();
+        expect(
+          JSON.parse(Buffer.from(envelope.httpRequest.body, 'base64').toString('utf8'))
+        ).toEqual({ source: 'cron' });
+      });
+
+      it('should reject 6-field cron expression with 400 INVALID_CRON_EXPRESSION', () => {
+        try {
+          TaskRelayDispatcher.buildCronScheduleEnvelope({
+            name: 'dream:bad-cron',
+            cronExpression: '0 5 0 * * *',
+            queue: 'dream-cron',
+            url: 'https://worker.topee.top/internal/cron/bad',
+          });
+          throw new Error('Expected buildCronScheduleEnvelope to throw');
+        } catch (err) {
+          expect(err).toMatchObject({
+            statusCode: 400,
+            errorCode: 'INVALID_CRON_EXPRESSION',
+          });
+        }
+      });
+
+      it('should reject payloads exceeding 200KB with 400 TASK_PAYLOAD_TOO_LARGE', () => {
+        const oversizedPayload = { blob: 'A'.repeat(MAX_TASK_RELAY_PAYLOAD_BYTES) };
+        try {
+          TaskRelayDispatcher.buildCronScheduleEnvelope({
+            name: 'dream:oversized-cron',
+            cronExpression: '0 2 * * *',
+            queue: 'dream-cron',
+            url: 'https://worker.topee.top/internal/cron/oversized',
+            payload: oversizedPayload,
+          });
+          throw new Error('Expected buildCronScheduleEnvelope to throw');
+        } catch (err) {
+          expect(err).toMatchObject({
+            statusCode: 400,
+            errorCode: 'TASK_PAYLOAD_TOO_LARGE',
+          });
+        }
+      });
     });
   });
 });

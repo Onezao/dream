@@ -31,9 +31,9 @@ dream/
 - **`dream-backend` (主业务 HTTP API 服务)**：
   - 业务编排与 API 接入层（Fastify）。负责入参 Zod 强校验、路由分发、Controller 结果包装、IDOR 纵深防越权以及跨表事务编排。
   - **红线**：严格执行 `Controller -> Service -> Mapper` 三层架构；**严禁在 Controller 或 Service 中直接书写 SQL 语句**；严禁在 HTTP 请求线程中同步执行耗时过长的重计算或批量发信。
-- **`dream-worker` (独立后台调度与异步批处理服务)**：
-  - 独立后台批处理与任务调度执行器。承担每日凌晨 02:00 自动结课跑批、周末周结单生成、站内信超时兜底邮件补发等。
-  - **红线**：严禁对外暴露公网业务 HTTP 接口（仅限健康检查与内部触发）；严禁绕过 Mapper 进行无校验写入。
+- **`dream-worker` (独立无状态任务执行与批处理服务)**：
+  - 基于 TaskRelay 原生 Cron 调度驱动的无状态 HTTP 批处理执行器（严禁进程内使用 `node-cron` 或裸定时器；启动时幂等调用 `saveQueue` + `saveCron` 对齐周期规则，经 `x-task-relay-token` 验签执行）。承担每日 00:05 师资生命周期同步、02:00 自动结课跑批、02:30 试课归档、03:00 通知清理、周末周结单生成等。
+  - **红线**：严禁对外暴露公网业务 HTTP 接口（仅限 `/health` 与验签 `/internal/jobs/*`）；严禁绕过 Mapper 进行无校验写入。
 - **`dream-core` (领域与数据共享核心库 - `@topeetop/dream-core`)**：
   - 系统业务逻辑与数据访问的唯一核心。收敛所有数据库表专属 Mapper（一表一 Mapper）、五大业务模块领域 Services、纯业务计算器（12.5% 请假配额、小班课自负盈亏与预留盈余公式、尾差吸收算法）、实体与 DTO 类型。供 `dream-backend` 与 `dream-worker` 共同依赖。
   - **红线**：严禁依赖 Fastify 等上层 HTTP 框架或定时器组件（保持纯净领域库）；**语言中立铁律**：严禁硬编码中文字符串（Zod 报错、ApiError 诊断日志统一为英文）。
@@ -235,15 +235,14 @@ dream/
     ```
 - **PII 敏感字段自动脱敏**：以下敏感字段在输出至日志前必须自动转换为 `***`：`password`, `token`, `secret`, `authorization`, `cookie`, `credential`, `email`, `phone`。
 
-### 6.2 异步任务中转与定时调度 (`@topeetop/task-relay-client`)
-主业务 HTTP 请求线程严禁同步执行阻塞性重计算与网络 IO，以下场景必须委托给 TaskRelay 或交由 `dream-worker`：
-1. **多用户批量邮件/短信并发派发**；
-2. **延迟状态校验**（如 30 分钟未读自动超时补发兜底 Email）；
-3. **周度财务单据批量对账跑批**。
-- **调用规范**：
-  - 任务 Payload 强制 Base64 编码：`Buffer.from(JSON.stringify(payload)).toString("base64")`；
-  - 必须设置幂等 Key（`idempotencyKey`）防止重试引发重复扣款或重复发信；
-  - 声明 SSRF 域名白名单（`allowed_domains`），严禁向未报备的私有内网或未知公网 IP 发送流量。
+### 6.2 异步任务中转与定时调度 (`@topeetop/task-relay-client@^0.9.111`)
+主业务 HTTP 请求线程严禁同步执行阻塞性重计算与网络 IO，且**全仓库（含 `dream-backend` 与 `dream-worker`）严禁使用进程内 `node-cron` 或裸定时器**；异步任务与周期调度统一委托给 **TaskRelay Server**：
+1. **单次异步与延迟任务（`createTask`，≤ 31 天）**：多用户批量邮件/短信、延迟状态校验与退回提醒；
+2. **全校周期性 Cron（`saveCron`，5 位分钟级 + `Asia/Shanghai`）**：`dream-worker` 启动时幂等调用 `saveQueue` + `saveCron` 对齐周期规则，由 TaskRelay 到点 HTTP 触发无状态 `dream-worker` 执行（每日结课、试课归档、周度财务对账与续费跑批等）。
+- **调用与入站规范**：
+  - 任务 Payload 强制 Base64 编码：`Buffer.from(JSON.stringify(payload)).toString("base64")`（≤ 200KB）；
+  - 单次任务必须设置幂等 Key（`idempotencyKey`），Cron 任务由 Server 自动派生 `cron:{name}:{slot}` 并透传 `x-relay-cron-name`、`x-relay-scheduled-time`（Worker 逻辑日期基准）与 `x-relay-task-id`；
+  - 声明 SSRF 域名白名单（`allowed_domains`），Worker 入口必须用 `TaskRelayDispatcher.verifyTaskRelaySignature` 常量时间校验 `x-task-relay-token`；
 - **Worker 响应码生命周期标准**：
   - `200 OK`：任务同步完结，TaskRelay 立即归档为 `SUCCESS`；
   - `202 Accepted`：耗时任务进入 `PENDING_CALLBACK` 状态，暂停主动重试，Worker 必须在 30 分钟内调用 `completeTask` 结案；
