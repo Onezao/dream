@@ -1,0 +1,818 @@
+/** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
+
+import type { PoolClient } from 'pg';
+import {
+  ApiError,
+  DatabaseService,
+  executeTx as defaultExecuteTx,
+  generateShortUuid,
+} from '@topeetop/shared-core';
+import { AdminAccountMapper } from '../../db/AdminAccountMapper.js';
+import { EntityStateLogMapper } from '../../db/EntityStateLogMapper.js';
+import { MonitorProfileMapper } from '../../db/MonitorProfileMapper.js';
+import { TimeslotMapper } from '../../db/TimeslotMapper.js';
+import {
+  type CreateTransferOrderItemDbInput,
+  TransferOrderItemMapper,
+} from '../../db/TransferOrderItemMapper.js';
+import {
+  type ListTransferOrdersFilter,
+  TransferOrderMapper,
+} from '../../db/TransferOrderMapper.js';
+import type {
+  M4NotificationPort,
+  PreparedDispatchHandle,
+} from '../notification/notification.types.js';
+import type { TimeslotRecord } from '../orders/orders.types.js';
+import {
+  type CreateResignationHandoverInput,
+  CreateResignationHandoverSchema,
+  type PoolSourceTag,
+  type RejectTransferOrderInput,
+  RejectTransferOrderSchema,
+  type SettlementActorContext,
+  type SubmitTransferProofInput,
+  SubmitTransferProofSchema,
+  type TransferOrderItemRecord,
+  type TransferOrderRecord,
+  type VoidTransferOrderInput,
+  VoidTransferOrderSchema,
+} from './settlement.types.js';
+import { getPreviousIsoWeekBounds } from './settlement.utils.js';
+
+export interface TransferCollectionServiceDeps {
+  db?: DatabaseService;
+  transferOrderMapper?: TransferOrderMapper;
+  transferOrderItemMapper?: TransferOrderItemMapper;
+  timeslotMapper?: TimeslotMapper;
+  monitorProfileMapper?: MonitorProfileMapper;
+  adminAccountMapper?: AdminAccountMapper;
+  entityStateLogMapper?: EntityStateLogMapper;
+  m4NotificationPort?: M4NotificationPort;
+}
+
+export interface WeeklyTransferGenerationResult {
+  weekStartDate: string;
+  weekEndDate: string;
+  createdOrders: TransferOrderRecord[];
+  skippedHolders: string[];
+}
+
+export interface TransferOrderDetailResult {
+  order: TransferOrderRecord;
+  items: TransferOrderItemRecord[];
+}
+
+/**
+ * M5A Transfer Collection & Resignation Handover Service:
+ * - Monday 03:30 weekly draft generation (`PRE_POOLED_RECONCILE` vs `MONITOR_COLLECTED_DUE`)
+ * - Proof submission (`PENDING_CONFIRM`) & proxy submission for banned monitors
+ * - Permanent primary super-admin exclusive `directReconcile`, `approve`, `reject`
+ * - Draft voiding with soft-release (`is_active_binding = FALSE`)
+ * - Resignation handover Maker-Checker & holder rebinding (`handover_transfer_order_id`)
+ */
+export class TransferCollectionService {
+  private readonly db?: DatabaseService;
+  private readonly transferOrderMapper: TransferOrderMapper;
+  private readonly transferOrderItemMapper: TransferOrderItemMapper;
+  private readonly timeslotMapper: TimeslotMapper;
+  private readonly monitorProfileMapper: MonitorProfileMapper;
+  private readonly adminAccountMapper: AdminAccountMapper;
+  private readonly entityStateLogMapper: EntityStateLogMapper;
+  private readonly m4NotificationPort?: M4NotificationPort;
+
+  constructor(deps: TransferCollectionServiceDeps = {}) {
+    this.db = deps.db;
+    this.transferOrderMapper = deps.transferOrderMapper ?? new TransferOrderMapper(deps.db);
+    this.transferOrderItemMapper =
+      deps.transferOrderItemMapper ?? new TransferOrderItemMapper(deps.db);
+    this.timeslotMapper = deps.timeslotMapper ?? new TimeslotMapper(deps.db);
+    this.monitorProfileMapper = deps.monitorProfileMapper ?? new MonitorProfileMapper(deps.db);
+    this.adminAccountMapper = deps.adminAccountMapper ?? new AdminAccountMapper(deps.db);
+    this.entityStateLogMapper = deps.entityStateLogMapper ?? new EntityStateLogMapper(deps.db);
+    this.m4NotificationPort = deps.m4NotificationPort;
+  }
+
+  private async runTx<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
+    if (this.db) {
+      return this.db.executeTx(fn);
+    }
+    return defaultExecuteTx(fn);
+  }
+
+  private assertPermanentSuperAdmin(actor: SettlementActorContext): void {
+    if (actor.role !== 'ADMIN' || !actor.isPermanentSuperAdmin) {
+      throw new ApiError(
+        'Only the permanent primary super administrator can perform this action',
+        403,
+        'PERMANENT_SUPER_ADMIN_ONLY'
+      );
+    }
+  }
+
+  async generateWeeklyDrafts(referenceDate?: Date): Promise<WeeklyTransferGenerationResult> {
+    const { weekStartDate, weekEndDate } = getPreviousIsoWeekBounds(referenceDate);
+    const createdOrders: TransferOrderRecord[] = [];
+    const skippedHolders: string[] = [];
+
+    await this.runTx(async (client) => {
+      const permanentAdmin = await this.adminAccountMapper.findPermanentPrimaryActive(client);
+      const permanentAdminAccountId = permanentAdmin?.accountId ?? null;
+
+      const candidates = await this.timeslotMapper.findCompletedUnpackedForTransfer(
+        weekStartDate,
+        weekEndDate,
+        client
+      );
+      if (candidates.length === 0) {
+        return;
+      }
+
+      const lockedByHolder = new Map<string, TimeslotRecord[]>();
+      for (const candidate of candidates) {
+        const locked = await this.timeslotMapper.lockTimeslotForSettlement(candidate.id, client);
+        if (!locked || locked.status !== 'COMPLETED') {
+          continue;
+        }
+        const existingBinding = await this.transferOrderItemMapper.findActiveByTimeslotId(
+          locked.id,
+          client
+        );
+        if (existingBinding) {
+          continue;
+        }
+        const list = lockedByHolder.get(locked.holderAccountId) ?? [];
+        list.push(locked);
+        lockedByHolder.set(locked.holderAccountId, list);
+      }
+
+      const dueAt = new Date((referenceDate ?? new Date()).getTime() + 48 * 60 * 60 * 1000);
+
+      for (const [holderAccountId, slots] of lockedByHolder.entries()) {
+        const monitor = await this.monitorProfileMapper.findByAccountId(holderAccountId, client);
+        if (monitor && monitor.status === 'HANDOVER_FROZEN') {
+          const activeResignOrder = await this.transferOrderMapper.findActiveResignationByHolder(
+            holderAccountId,
+            client
+          );
+          if (activeResignOrder) {
+            skippedHolders.push(holderAccountId);
+            continue;
+          }
+        }
+
+        const existingWeekly = await this.transferOrderMapper.findActiveDraftByHolderAndWeek(
+          holderAccountId,
+          weekStartDate,
+          'WEEKLY',
+          client
+        );
+        if (existingWeekly) {
+          skippedHolders.push(holderAccountId);
+          continue;
+        }
+
+        let totalPoints = 0;
+        let prePooledPoints = 0;
+        let cashDuePoints = 0;
+        const itemInputs: Omit<CreateTransferOrderItemDbInput, 'transferOrderId'>[] = [];
+
+        for (const ts of slots) {
+          if (ts.totalPoints <= 0) {
+            continue;
+          }
+          const isPrePooled =
+            Boolean(ts.handoverTransferOrderId) ||
+            (permanentAdminAccountId !== null && ts.holderAccountId === permanentAdminAccountId);
+          const poolSourceTag: PoolSourceTag = isPrePooled
+            ? 'PRE_POOLED_RECONCILE'
+            : 'MONITOR_COLLECTED_DUE';
+
+          totalPoints += ts.totalPoints;
+          if (isPrePooled) {
+            prePooledPoints += ts.totalPoints;
+          } else {
+            cashDuePoints += ts.totalPoints;
+          }
+
+          itemInputs.push({
+            timeslotId: ts.id,
+            poolSourceTag,
+            sourceRefNo: ts.handoverTransferOrderId ?? null,
+            slotKind: ts.slotKind,
+            studentProfileId: ts.actualStudentProfileId ?? ts.studentProfileId ?? null,
+            classId: ts.classId ?? null,
+            teacherId: ts.currentTeacherId ?? null,
+            lessonDate: ts.lessonDate ?? null,
+            pointsSnapshot: ts.totalPoints,
+          });
+        }
+
+        if (totalPoints <= 0 || itemInputs.length === 0) {
+          skippedHolders.push(holderAccountId);
+          continue;
+        }
+
+        const orderId = generateShortUuid();
+        const orderNo = `TR-${weekStartDate.replace(/-/g, '')}-${orderId.slice(0, 6).toUpperCase()}`;
+        const order = await this.transferOrderMapper.create(
+          {
+            id: orderId,
+            orderNo,
+            orderType: 'WEEKLY',
+            holderAccountId,
+            weekStartDate,
+            weekEndDate,
+            status: 'DRAFT_PENDING_PAY',
+            totalPoints,
+            prePooledPoints,
+            cashDuePoints,
+            totalSlotCount: itemInputs.length,
+            dueAt,
+          },
+          client
+        );
+
+        await this.transferOrderItemMapper.bulkInsert(
+          itemInputs.map((item) => ({
+            ...item,
+            transferOrderId: order.id,
+          })),
+          client
+        );
+
+        await this.entityStateLogMapper.append(
+          {
+            entityType: 'TRANSFER_ORDER',
+            entityId: order.id,
+            fromStatus: null,
+            toStatus: 'DRAFT_PENDING_PAY',
+            actorAccountId: 'SYSTEM_WORKER',
+            reason: 'WEEKLY_TRANSFER_DRAFT_GENERATED',
+            contextJson: {
+              weekStartDate,
+              weekEndDate,
+              totalPoints,
+              prePooledPoints,
+              cashDuePoints,
+            },
+          },
+          client
+        );
+
+        createdOrders.push(order);
+      }
+    });
+
+    return {
+      weekStartDate,
+      weekEndDate,
+      createdOrders,
+      skippedHolders,
+    };
+  }
+
+  async listTransferOrders(
+    filter: ListTransferOrdersFilter,
+    actor: SettlementActorContext
+  ): Promise<TransferOrderRecord[]> {
+    if (actor.role === 'TEACHER') {
+      throw new ApiError('Teachers cannot access transfer orders', 403, 'FORBIDDEN');
+    }
+    const effectiveFilter: ListTransferOrdersFilter =
+      actor.role === 'MONITOR'
+        ? { ...filter, holderAccountId: actor.accountId }
+        : filter;
+    return this.transferOrderMapper.list(effectiveFilter);
+  }
+
+  async getTransferOrderDetail(
+    transferOrderId: string,
+    actor: SettlementActorContext
+  ): Promise<TransferOrderDetailResult> {
+    if (actor.role === 'TEACHER') {
+      throw new ApiError('Teachers cannot access transfer orders', 403, 'FORBIDDEN');
+    }
+    const order = await this.transferOrderMapper.findById(transferOrderId);
+    if (!order) {
+      throw new ApiError('Transfer order not found', 404, 'TRANSFER_ORDER_NOT_FOUND');
+    }
+    if (actor.role === 'MONITOR' && order.holderAccountId !== actor.accountId) {
+      throw new ApiError('Forbidden', 403, 'FORBIDDEN');
+    }
+    const items = await this.transferOrderItemMapper.listActiveByOrderId(order.id);
+    return { order, items };
+  }
+
+  async submitProof(
+    transferOrderId: string,
+    input: SubmitTransferProofInput,
+    actor: SettlementActorContext,
+    traceId?: string
+  ): Promise<TransferOrderRecord> {
+    const parsed = SubmitTransferProofSchema.safeParse(input);
+    if (!parsed.success) {
+      throw new ApiError('Validation failed', 400, 'VALIDATION_FAILED', parsed.error.flatten());
+    }
+    const data = parsed.data;
+
+    if (actor.role === 'TEACHER') {
+      throw new ApiError('Forbidden', 403, 'FORBIDDEN');
+    }
+
+    let preparedNotification: PreparedDispatchHandle | null = null;
+
+    const updated = await this.runTx(async (client) => {
+      const order = await this.transferOrderMapper.findByIdForUpdate(transferOrderId, client);
+      if (!order) {
+        throw new ApiError('Transfer order not found', 404, 'TRANSFER_ORDER_NOT_FOUND');
+      }
+      if (order.status !== 'DRAFT_PENDING_PAY') {
+        throw new ApiError(
+          'Only DRAFT_PENDING_PAY transfer orders can submit proof',
+          409,
+          'INVALID_TRANSFER_ORDER_STATE'
+        );
+      }
+
+      const isHolder = actor.accountId === order.holderAccountId;
+      let isProxyAdmin = false;
+      if (!isHolder) {
+        if (actor.role !== 'ADMIN') {
+          throw new ApiError('Forbidden', 403, 'FORBIDDEN');
+        }
+        isProxyAdmin = true;
+      }
+
+      const proofKeys = data.proofFileKeys ?? [];
+      if (order.cashDuePoints > 0 && proofKeys.length === 0) {
+        throw new ApiError(
+          'Transfer proof is required when cash due points > 0',
+          400,
+          'TRANSFER_PROOF_REQUIRED'
+        );
+      }
+
+      const next = await this.transferOrderMapper.submitProof(
+        order.id,
+        {
+          proofFileKeys: proofKeys,
+          proxySubmittedBy: isProxyAdmin ? actor.accountId : null,
+          proxyNote: data.proxyNote ?? null,
+        },
+        client
+      );
+      if (!next) {
+        throw new ApiError(
+          'Transfer order state changed concurrently',
+          409,
+          'INVALID_TRANSFER_ORDER_STATE'
+        );
+      }
+
+      await this.entityStateLogMapper.append(
+        {
+          entityType: 'TRANSFER_ORDER',
+          entityId: order.id,
+          fromStatus: 'DRAFT_PENDING_PAY',
+          toStatus: 'PENDING_CONFIRM',
+          actorAccountId: actor.accountId,
+          reason: data.proxyNote ?? 'PROOF_SUBMITTED',
+          traceId: traceId ?? null,
+        },
+        client
+      );
+
+      if (isProxyAdmin && this.m4NotificationPort?.isReady()) {
+        const permanentAdmin = await this.adminAccountMapper.findPermanentPrimaryActive(client);
+        if (permanentAdmin) {
+          preparedNotification = await this.m4NotificationPort.enqueueInTx(client, [
+            {
+              recipientAccountId: permanentAdmin.accountId,
+              businessView: 'ADMIN',
+              controlledTag: 'TRANSFER_URGENT',
+              cardSurface: 'WARNING_YELLOW',
+              titleZh: 'Proxy Transfer Proof Submitted',
+              titleEn: 'Proxy Transfer Proof Submitted',
+              summaryZh: `Transfer order ${order.orderNo} submitted for confirmation`,
+              summaryEn: `Transfer order ${order.orderNo} submitted for confirmation`,
+              bodyZh: `Proxy submission for ${order.orderNo} requires permanent super admin review.`,
+              bodyEn: `Proxy submission for ${order.orderNo} requires permanent super admin review.`,
+              targetEntityType: 'TRANSFER_ORDER',
+              targetEntityId: order.id,
+              dedupKey: `TRANSFER_PROXY:${order.id}:${Date.now()}`,
+              sendEmail: false,
+            },
+          ]);
+        }
+      }
+
+      return next;
+    });
+
+    if (preparedNotification && this.m4NotificationPort) {
+      await this.m4NotificationPort.flushPostCommit(preparedNotification);
+    }
+
+    return updated;
+  }
+
+  async directReconcile(
+    transferOrderId: string,
+    actor: SettlementActorContext,
+    traceId?: string
+  ): Promise<TransferOrderRecord> {
+    this.assertPermanentSuperAdmin(actor);
+
+    return this.runTx(async (client) => {
+      const order = await this.transferOrderMapper.findByIdForUpdate(transferOrderId, client);
+      if (!order) {
+        throw new ApiError('Transfer order not found', 404, 'TRANSFER_ORDER_NOT_FOUND');
+      }
+      if (order.status !== 'DRAFT_PENDING_PAY') {
+        throw new ApiError(
+          'Only DRAFT_PENDING_PAY transfer orders can be direct-reconciled',
+          409,
+          'INVALID_TRANSFER_ORDER_STATE'
+        );
+      }
+      if (order.cashDuePoints > 0) {
+        throw new ApiError(
+          'Direct reconcile is only allowed when cash due points is zero',
+          409,
+          'TRANSFER_PROOF_REQUIRED'
+        );
+      }
+
+      const updated = await this.transferOrderMapper.markCompletedDeposited(
+        order.id,
+        actor.accountId,
+        ['DRAFT_PENDING_PAY'],
+        client
+      );
+      if (!updated) {
+        throw new ApiError(
+          'Transfer order state changed concurrently',
+          409,
+          'INVALID_TRANSFER_ORDER_STATE'
+        );
+      }
+
+      await this.entityStateLogMapper.append(
+        {
+          entityType: 'TRANSFER_ORDER',
+          entityId: order.id,
+          fromStatus: 'DRAFT_PENDING_PAY',
+          toStatus: 'COMPLETED_DEPOSITED',
+          actorAccountId: actor.accountId,
+          reason: 'DIRECT_RECONCILE_PRE_POOLED',
+          traceId: traceId ?? null,
+        },
+        client
+      );
+
+      return updated;
+    });
+  }
+
+  async approveTransferOrder(
+    transferOrderId: string,
+    actor: SettlementActorContext,
+    traceId?: string
+  ): Promise<TransferOrderRecord> {
+    this.assertPermanentSuperAdmin(actor);
+
+    return this.runTx(async (client) => {
+      const order = await this.transferOrderMapper.findByIdForUpdate(transferOrderId, client);
+      if (!order) {
+        throw new ApiError('Transfer order not found', 404, 'TRANSFER_ORDER_NOT_FOUND');
+      }
+      if (order.status !== 'PENDING_CONFIRM') {
+        throw new ApiError(
+          'Only PENDING_CONFIRM transfer orders can be approved',
+          409,
+          'INVALID_TRANSFER_ORDER_STATE'
+        );
+      }
+
+      const updated = await this.transferOrderMapper.markCompletedDeposited(
+        order.id,
+        actor.accountId,
+        ['PENDING_CONFIRM'],
+        client
+      );
+      if (!updated) {
+        throw new ApiError(
+          'Transfer order state changed concurrently',
+          409,
+          'INVALID_TRANSFER_ORDER_STATE'
+        );
+      }
+
+      if (order.orderType === 'RESIGNATION_HANDOVER') {
+        const permanentAdmin = await this.adminAccountMapper.findPermanentPrimaryActive(client);
+        const targetHolderAccountId = permanentAdmin?.accountId ?? actor.accountId;
+        const activeItems = await this.transferOrderItemMapper.listActiveByOrderId(
+          order.id,
+          client
+        );
+        const timeslotIds = activeItems.map((item) => item.timeslotId);
+        await this.timeslotMapper.rebindHolderAndHandoverOrder(
+          timeslotIds,
+          targetHolderAccountId,
+          order.id,
+          client
+        );
+      }
+
+      await this.entityStateLogMapper.append(
+        {
+          entityType: 'TRANSFER_ORDER',
+          entityId: order.id,
+          fromStatus: 'PENDING_CONFIRM',
+          toStatus: 'COMPLETED_DEPOSITED',
+          actorAccountId: actor.accountId,
+          reason: 'APPROVED_DEPOSITED',
+          traceId: traceId ?? null,
+        },
+        client
+      );
+
+      return updated;
+    });
+  }
+
+  async rejectTransferOrder(
+    transferOrderId: string,
+    input: RejectTransferOrderInput,
+    actor: SettlementActorContext,
+    traceId?: string
+  ): Promise<TransferOrderRecord> {
+    this.assertPermanentSuperAdmin(actor);
+
+    const parsed = RejectTransferOrderSchema.safeParse(input);
+    if (!parsed.success) {
+      throw new ApiError('Validation failed', 400, 'VALIDATION_FAILED', parsed.error.flatten());
+    }
+    const data = parsed.data;
+
+    let preparedNotification: PreparedDispatchHandle | null = null;
+
+    const updated = await this.runTx(async (client) => {
+      const order = await this.transferOrderMapper.findByIdForUpdate(transferOrderId, client);
+      if (!order) {
+        throw new ApiError('Transfer order not found', 404, 'TRANSFER_ORDER_NOT_FOUND');
+      }
+      if (order.status !== 'PENDING_CONFIRM') {
+        throw new ApiError(
+          'Only PENDING_CONFIRM transfer orders can be rejected',
+          409,
+          'INVALID_TRANSFER_ORDER_STATE'
+        );
+      }
+
+      const next = await this.transferOrderMapper.rejectToDraft(order.id, data.reason, client);
+      if (!next) {
+        throw new ApiError(
+          'Transfer order state changed concurrently',
+          409,
+          'INVALID_TRANSFER_ORDER_STATE'
+        );
+      }
+
+      await this.entityStateLogMapper.append(
+        {
+          entityType: 'TRANSFER_ORDER',
+          entityId: order.id,
+          fromStatus: 'PENDING_CONFIRM',
+          toStatus: 'DRAFT_PENDING_PAY',
+          actorAccountId: actor.accountId,
+          reason: data.reason,
+          traceId: traceId ?? null,
+        },
+        client
+      );
+
+      if (this.m4NotificationPort?.isReady()) {
+        preparedNotification = await this.m4NotificationPort.enqueueInTx(client, [
+          {
+            recipientAccountId: order.holderAccountId,
+            businessView: 'MONITOR',
+            controlledTag: 'TRANSFER_URGENT',
+            cardSurface: 'WARNING_YELLOW',
+            titleZh: 'Transfer Order Rejected',
+            titleEn: 'Transfer Order Rejected',
+            summaryZh: `Transfer order ${order.orderNo} was rejected`,
+            summaryEn: `Transfer order ${order.orderNo} was rejected`,
+            bodyZh: `Transfer order ${order.orderNo} was rejected: ${data.reason}`,
+            bodyEn: `Transfer order ${order.orderNo} was rejected: ${data.reason}`,
+            targetEntityType: 'TRANSFER_ORDER',
+            targetEntityId: order.id,
+            dedupKey: `TRANSFER_REJECT:${order.id}:${Date.now()}`,
+            sendEmail: false,
+          },
+        ]);
+      }
+
+      return next;
+    });
+
+    if (preparedNotification && this.m4NotificationPort) {
+      await this.m4NotificationPort.flushPostCommit(preparedNotification);
+    }
+
+    return updated;
+  }
+
+  async voidDraft(
+    transferOrderId: string,
+    input: VoidTransferOrderInput,
+    actor: SettlementActorContext,
+    traceId?: string
+  ): Promise<TransferOrderRecord> {
+    if (actor.role === 'TEACHER') {
+      throw new ApiError('Forbidden', 403, 'FORBIDDEN');
+    }
+    const parsed = VoidTransferOrderSchema.safeParse(input);
+    if (!parsed.success) {
+      throw new ApiError('Validation failed', 400, 'VALIDATION_FAILED', parsed.error.flatten());
+    }
+    const data = parsed.data;
+
+    return this.runTx(async (client) => {
+      const order = await this.transferOrderMapper.findByIdForUpdate(transferOrderId, client);
+      if (!order) {
+        throw new ApiError('Transfer order not found', 404, 'TRANSFER_ORDER_NOT_FOUND');
+      }
+      if (actor.role === 'MONITOR' && order.holderAccountId !== actor.accountId) {
+        throw new ApiError('Forbidden', 403, 'FORBIDDEN');
+      }
+      if (order.status !== 'DRAFT_PENDING_PAY') {
+        throw new ApiError(
+          'Only DRAFT_PENDING_PAY transfer orders can be voided',
+          409,
+          'INVALID_TRANSFER_ORDER_STATE'
+        );
+      }
+
+      const voided = await this.transferOrderMapper.markVoided(order.id, data.reason, client);
+      if (!voided) {
+        throw new ApiError(
+          'Transfer order state changed concurrently',
+          409,
+          'INVALID_TRANSFER_ORDER_STATE'
+        );
+      }
+
+      await this.transferOrderItemMapper.softReleaseByOrderId(order.id, 'DRAFT_VOIDED', client);
+
+      await this.entityStateLogMapper.append(
+        {
+          entityType: 'TRANSFER_ORDER',
+          entityId: order.id,
+          fromStatus: 'DRAFT_PENDING_PAY',
+          toStatus: 'VOIDED',
+          actorAccountId: actor.accountId,
+          reason: data.reason,
+          traceId: traceId ?? null,
+        },
+        client
+      );
+
+      return voided;
+    });
+  }
+
+  async createResignationHandover(
+    input: CreateResignationHandoverInput,
+    actor: SettlementActorContext,
+    traceId?: string
+  ): Promise<TransferOrderRecord> {
+    if (actor.role === 'TEACHER') {
+      throw new ApiError('Forbidden', 403, 'FORBIDDEN');
+    }
+    const parsed = CreateResignationHandoverSchema.safeParse(input);
+    if (!parsed.success) {
+      throw new ApiError('Validation failed', 400, 'VALIDATION_FAILED', parsed.error.flatten());
+    }
+    const data = parsed.data;
+
+    return this.runTx(async (client) => {
+      const monitor = await this.monitorProfileMapper.findByIdForUpdate(data.monitorId, client);
+      if (!monitor) {
+        throw new ApiError('Monitor profile not found', 404, 'MONITOR_NOT_FOUND');
+      }
+      if (actor.role === 'MONITOR' && actor.accountId !== monitor.accountId) {
+        throw new ApiError('Forbidden', 403, 'FORBIDDEN');
+      }
+
+      const hasPending = await this.transferOrderMapper.hasPendingConfirmByHolder(
+        monitor.accountId,
+        client
+      );
+      if (hasPending) {
+        throw new ApiError(
+          'Cannot create resignation handover while a transfer order is pending confirmation',
+          409,
+          'RESIGNATION_PENDING_ORDER_EXISTS'
+        );
+      }
+
+      const existingDrafts = await this.transferOrderMapper.listActiveDraftsByHolder(
+        monitor.accountId,
+        client
+      );
+      for (const draft of existingDrafts) {
+        await this.transferOrderMapper.markVoided(draft.id, 'RESIGNATION_REPACK', client);
+        await this.transferOrderItemMapper.softReleaseByOrderId(
+          draft.id,
+          'RESIGNATION_REPACK',
+          client
+        );
+      }
+
+      const packableSlots = await this.timeslotMapper.findResignationPackableByHolder(
+        monitor.accountId,
+        client
+      );
+
+      const lockedSlots: TimeslotRecord[] = [];
+      for (const slot of packableSlots) {
+        const locked = await this.timeslotMapper.lockTimeslotForSettlement(slot.id, client);
+        if (locked && locked.holderAccountId === monitor.accountId) {
+          lockedSlots.push(locked);
+        }
+      }
+
+      let totalPoints = 0;
+      const itemInputs: Omit<CreateTransferOrderItemDbInput, 'transferOrderId'>[] = [];
+      for (const ts of lockedSlots) {
+        if (ts.totalPoints <= 0) {
+          continue;
+        }
+        totalPoints += ts.totalPoints;
+        itemInputs.push({
+          timeslotId: ts.id,
+          poolSourceTag: 'MONITOR_COLLECTED_DUE',
+          sourceRefNo: null,
+          slotKind: ts.slotKind,
+          studentProfileId: ts.actualStudentProfileId ?? ts.studentProfileId ?? null,
+          classId: ts.classId ?? null,
+          teacherId: ts.currentTeacherId ?? null,
+          lessonDate: ts.lessonDate ?? null,
+          pointsSnapshot: ts.totalPoints,
+        });
+      }
+
+      const orderId = generateShortUuid();
+      const orderNo = `RH-${orderId.slice(0, 8).toUpperCase()}`;
+      const order = await this.transferOrderMapper.create(
+        {
+          id: orderId,
+          orderNo,
+          orderType: 'RESIGNATION_HANDOVER',
+          holderAccountId: monitor.accountId,
+          weekStartDate: null,
+          weekEndDate: null,
+          status: 'DRAFT_PENDING_PAY',
+          totalPoints,
+          prePooledPoints: 0,
+          cashDuePoints: totalPoints,
+          totalSlotCount: itemInputs.length,
+          dueAt: null,
+        },
+        client
+      );
+
+      if (itemInputs.length > 0) {
+        await this.transferOrderItemMapper.bulkInsert(
+          itemInputs.map((item) => ({
+            ...item,
+            transferOrderId: order.id,
+          })),
+          client
+        );
+      }
+
+      await this.entityStateLogMapper.append(
+        {
+          entityType: 'TRANSFER_ORDER',
+          entityId: order.id,
+          fromStatus: null,
+          toStatus: 'DRAFT_PENDING_PAY',
+          actorAccountId: actor.accountId,
+          reason: 'RESIGNATION_HANDOVER_CREATED',
+          contextJson: {
+            monitorId: monitor.id,
+            totalPoints,
+            totalSlotCount: itemInputs.length,
+          },
+          traceId: traceId ?? null,
+        },
+        client
+      );
+
+      return order;
+    });
+  }
+}

@@ -1,0 +1,209 @@
+/** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
+
+import type { FastifyReply, FastifyRequest } from 'fastify';
+import { ApiError } from '@topeetop/shared-core';
+import {
+  CalendarGridService,
+  SlotOverrideService,
+  type SchedulingActorContext,
+  type TodayDispatchItemDto,
+  type UpsertSlotOverrideInput,
+} from '@topeetop/dream-core';
+import type { AuthUser } from '../middlewares/auth.middleware.js';
+
+export interface CalendarControllerDeps {
+  calendarGridService?: CalendarGridService;
+  slotOverrideService?: SlotOverrideService;
+}
+
+export interface TeacherWeekQuery {
+  teacherId: string;
+  cycleOffset?: number;
+  weekIndex?: number;
+  anchorDate?: string;
+}
+
+export interface StudentWeekQuery {
+  studentProfileId: string;
+  cycleOffset?: number;
+  weekIndex?: number;
+  anchorDate?: string;
+}
+
+export interface GroupClassWeekQuery {
+  classId: string;
+  cycleOffset?: number;
+  weekIndex?: number;
+  anchorDate?: string;
+}
+
+export interface TodayDispatchQuery {
+  dayOffset?: number;
+  viewMode?: 'TEACHER' | 'STUDENT_CLASS';
+  keyword?: string;
+  onlyAnomaly?: boolean;
+}
+
+function matchesDispatchKeyword(item: TodayDispatchItemDto, keyword: string): boolean {
+  const needle = keyword.trim().toLowerCase();
+  if (!needle) {
+    return true;
+  }
+  const fields = [
+    item.timeslotId,
+    item.originalTeacherId,
+    item.currentTeacherId,
+    item.studentProfileId,
+    item.classId,
+    item.monitorDisplayName,
+  ];
+  return fields.some((val) => typeof val === 'string' && val.toLowerCase().includes(needle));
+}
+
+/**
+ * HTTP controller for M3A 7-color weekly calendar grids, today dispatch, and slot overrides.
+ */
+export class CalendarController {
+  private readonly calendarGridService: CalendarGridService;
+  private readonly slotOverrideService: SlotOverrideService;
+
+  constructor(deps: CalendarControllerDeps = {}) {
+    this.calendarGridService = deps.calendarGridService ?? new CalendarGridService();
+    this.slotOverrideService = deps.slotOverrideService ?? new SlotOverrideService();
+  }
+
+  private getAuthenticatedAccountId(request: FastifyRequest): string {
+    const user = request.user as AuthUser | undefined;
+    const accountId = request.identity?.accountId ?? user?.id;
+    if (!accountId) {
+      throw new ApiError('Authentication token is required', 401, 'UNAUTHORIZED');
+    }
+    return accountId;
+  }
+
+  private getEffectiveRoles(request: FastifyRequest): string[] {
+    if (request.identity?.effectiveRoles) {
+      return request.identity.effectiveRoles;
+    }
+    const user = request.user as AuthUser | undefined;
+    return Array.isArray(user?.roles) ? user.roles : [];
+  }
+
+  private buildActor(request: FastifyRequest): SchedulingActorContext {
+    const accountId = this.getAuthenticatedAccountId(request);
+    const roles = this.getEffectiveRoles(request);
+    const monitorProfileId = request.identity?.monitorProfile?.id ?? null;
+    const teacherProfileId = request.identity?.teacherProfile?.id ?? null;
+
+    if (roles.includes('admin')) {
+      return {
+        accountId,
+        role: 'ADMIN',
+        isPermanentMasterAdmin: Boolean(request.identity?.adminAccount?.isPermanentPrimary),
+        monitorProfileId,
+        teacherProfileId,
+      };
+    }
+    if (roles.includes('monitor')) {
+      return {
+        accountId,
+        role: 'MONITOR',
+        isPermanentMasterAdmin: false,
+        monitorProfileId,
+        teacherProfileId,
+      };
+    }
+    if (roles.includes('teacher')) {
+      return {
+        accountId,
+        role: 'TEACHER',
+        isPermanentMasterAdmin: false,
+        monitorProfileId,
+        teacherProfileId,
+      };
+    }
+    return {
+      accountId,
+      role: 'PARENT',
+      isPermanentMasterAdmin: false,
+      monitorProfileId: null,
+      teacherProfileId: null,
+    };
+  }
+
+  getTeacherWeek = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    const actor = this.buildActor(request);
+    const query = request.query as TeacherWeekQuery;
+    const grid = await this.calendarGridService.getTeacherWeekGrid(
+      {
+        teacherId: query.teacherId,
+        cycleOffset: query.cycleOffset,
+        weekIndex: query.weekIndex,
+        anchorDate: query.anchorDate,
+      },
+      actor
+    );
+    return reply.status(200).send(grid);
+  };
+
+  getStudentWeek = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    const actor = this.buildActor(request);
+    const query = request.query as StudentWeekQuery;
+    const grid = await this.calendarGridService.getStudentWeekGrid(
+      {
+        studentProfileId: query.studentProfileId,
+        cycleOffset: query.cycleOffset,
+        weekIndex: query.weekIndex,
+        anchorDate: query.anchorDate,
+      },
+      actor
+    );
+    return reply.status(200).send(grid);
+  };
+
+  getGroupClassWeek = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    const actor = this.buildActor(request);
+    const query = request.query as GroupClassWeekQuery;
+    const grid = await this.calendarGridService.getGroupClassWeekGrid(
+      {
+        classId: query.classId,
+        cycleOffset: query.cycleOffset,
+        weekIndex: query.weekIndex,
+        anchorDate: query.anchorDate,
+      },
+      actor
+    );
+    return reply.status(200).send(grid);
+  };
+
+  getTodayDispatch = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    const actor = this.buildActor(request);
+    const query = (request.query ?? {}) as TodayDispatchQuery;
+    const result = await this.calendarGridService.getTodayDispatch(
+      {
+        dayOffset: query.dayOffset ?? 0,
+        viewMode: query.viewMode ?? 'TEACHER',
+        onlyAnomaly: query.onlyAnomaly ?? false,
+      },
+      actor
+    );
+
+    const keyword = query.keyword?.trim();
+    if (!keyword) {
+      return reply.status(200).send(result);
+    }
+
+    return reply.status(200).send({
+      ...result,
+      anomalies: result.anomalies.filter((item) => matchesDispatchKeyword(item, keyword)),
+      items: result.items.filter((item) => matchesDispatchKeyword(item, keyword)),
+    });
+  };
+
+  upsertOverride = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    const actor = this.buildActor(request);
+    const body = request.body as UpsertSlotOverrideInput;
+    const override = await this.slotOverrideService.applyAction(body, actor);
+    return reply.status(200).send({ override });
+  };
+}

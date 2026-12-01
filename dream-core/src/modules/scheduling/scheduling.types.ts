@@ -1,0 +1,365 @@
+/** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
+
+import type { PoolClient } from 'pg';
+import { ApiError } from '@topeetop/shared-core';
+import { z } from 'zod';
+import type { SlotsByDayMap } from '../../db/TeacherWeeklyTemplateMapper.js';
+import type { TimeslotLeaveState, TimeslotScheduleKind } from '../orders/orders.types.js';
+
+const MS_PER_MINUTE = 60_000;
+const MS_PER_DAY = 86_400_000;
+const UTC8_OFFSET_MS = 8 * 60 * MS_PER_MINUTE;
+const DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
+const SLOT_TIME_PATTERN = /^([01]\d|2[0-3]):(00|30)$/;
+
+export const CalendarCellColorEnum = [
+  'ORANGE_FIXED',
+  'YELLOW_TEMP',
+  'BLUE_SUBBED',
+  'PURPLE_SUB_COVER',
+  'TEAL_GROUP',
+  'RED_LEAVE',
+  'RED_LEAVE_PENDING',
+  'GRAY_OFF',
+  'GREEN_OPEN',
+  'GRAY_GROUP_OCCUPIED',
+  'RENEWAL_HOLD',
+] as const;
+
+export type CalendarCellColor = (typeof CalendarCellColorEnum)[number];
+
+export const SlotOverrideActionSchema = z.enum([
+  'OPEN',
+  'RESTORE_OFF',
+  'LOCK',
+  'UNLOCK',
+  'LEAVE',
+  'CANCEL_LEAVE',
+]);
+export type SlotOverrideAction = z.infer<typeof SlotOverrideActionSchema>;
+
+export const SlotTimeHmSchema = z
+  .string()
+  .trim()
+  .regex(SLOT_TIME_PATTERN, 'Slot start time must be HH:00 or HH:30');
+
+export const IsoDateSchema = z
+  .string()
+  .trim()
+  .regex(DATE_PATTERN, 'Date must be in YYYY-MM-DD format');
+
+export const UpsertSlotOverrideSchema = z.object({
+  teacherId: z.string().trim().min(1).max(12),
+  lessonDate: IsoDateSchema,
+  slotStartAt: SlotTimeHmSchema,
+  action: SlotOverrideActionSchema,
+  reason: z.string().trim().max(200).optional(),
+});
+export type UpsertSlotOverrideInput = z.infer<typeof UpsertSlotOverrideSchema>;
+
+export const SchedulingSlotInputSchema = z.object({
+  lessonDate: IsoDateSchema,
+  slotStartAt: SlotTimeHmSchema,
+});
+export type SchedulingSlotInput = z.infer<typeof SchedulingSlotInputSchema>;
+
+export const SubmitSchedulingBatchSchema = z.object({
+  mode: z.enum(['TEMP_1V1', 'FIXED_4W', 'GROUP_4W', 'GROUP_MAKEUP']),
+  teacherId: z.string().trim().min(1).max(12),
+  studentProfileId: z.string().trim().min(1).max(12).optional(),
+  classId: z.string().trim().min(1).max(12).optional(),
+  priceTierPoints: z.number().int().positive().optional(),
+  slots: z.array(SchedulingSlotInputSchema).min(1).max(40),
+  idempotencyKey: z.string().trim().min(6).max(64).optional(),
+});
+export type SubmitSchedulingBatchInput = z.infer<typeof SubmitSchedulingBatchSchema>;
+
+export const QuickBookAndOrderSchema = z.object({
+  studentProfileId: z.string().trim().min(1).max(12),
+  teacherId: z.string().trim().min(1).max(12),
+  lessonDate: IsoDateSchema,
+  slotStartAt: SlotTimeHmSchema,
+  count: z.number().int().min(1).max(4),
+  idempotencyKey: z.string().trim().min(6).max(64),
+  proofKeys: z.array(z.string().trim().min(1).max(512)).max(5).optional(),
+});
+export type QuickBookAndOrderInput = z.infer<typeof QuickBookAndOrderSchema>;
+
+export interface SchedulingActorContext {
+  accountId: string;
+  role: 'ADMIN' | 'MONITOR' | 'PARENT' | 'TEACHER';
+  isPermanentMasterAdmin?: boolean;
+  monitorProfileId?: string | null;
+  teacherProfileId?: string | null;
+}
+
+export interface PendingPriceScheduleSummary {
+  effectiveDate: string;
+  toPriceTierId: string;
+  toPricePoints: number;
+}
+
+export interface TeacherScheduleContext {
+  teacherId: string;
+  monitorProfileId: string | null;
+  status: string;
+  resignationDate: string | null;
+  currentPriceTierId: string | null;
+  currentPricePoints: number | null;
+  pendingPriceSchedule: PendingPriceScheduleSummary | null;
+  weeklyTemplate: SlotsByDayMap;
+}
+
+/**
+ * Port for querying M1B teacher schedule context (template, resignation date, pending price change).
+ */
+export interface TeacherScheduleQueryPort {
+  getScheduleContext(teacherId: string, client?: PoolClient): Promise<TeacherScheduleContext>;
+}
+
+/**
+ * Port for syncing M1C group class first_scheduled_at within the same transaction.
+ */
+export interface ClassSchedulePort {
+  syncFirstScheduledAt(client: PoolClient, classId: string): Promise<Date | null>;
+}
+
+/**
+ * Port for M3B leave/reschedule workflows to manipulate slot_overrides cleanly.
+ */
+export interface SlotOverridePort {
+  applyTeacherLeaveOverrides(
+    client: PoolClient,
+    params: {
+      teacherId: string;
+      slots: Array<{ lessonDate: string; slotStartAt: string }>;
+      reason?: string;
+      actorAccountId: string;
+    }
+  ): Promise<void>;
+  restoreTeacherLeaveOverrides(
+    client: PoolClient,
+    params: {
+      teacherId: string;
+      slots: Array<{ lessonDate: string; slotStartAt: string }>;
+    }
+  ): Promise<void>;
+}
+
+/**
+ * Optional post-commit notification port for M3D scheduling events.
+ */
+export interface SchedulingNotificationPort {
+  notifyBatchScheduled(params: {
+    teacherId: string;
+    batchId: string;
+    mode: string;
+    scheduledCount: number;
+    crossGroup?: boolean;
+    targetMonitorProfileId?: string | null;
+  }): Promise<void>;
+}
+
+export interface CalendarGridCellDto {
+  lessonDate: string;
+  slotStartAt: string;
+  slotEndAt: string;
+  color: CalendarCellColor;
+  spanRows: 1 | 2;
+  coveredByPrevSlot?: boolean;
+  timeslotId?: string;
+  orderId?: string;
+  scheduleKind?: TimeslotScheduleKind | null;
+  leaveState?: TimeslotLeaveState;
+  studentProfileId?: string | null;
+  classId?: string | null;
+  classShortName?: string | null;
+  monitorDisplayName?: string | null;
+  isGroupHold?: boolean;
+  isReadOnly?: boolean;
+  subRole?: 'ORIGINAL' | 'COVER' | null;
+}
+
+export interface FoldedGapDto {
+  startAt: string;
+  endAt: string;
+  slotCount: number;
+}
+
+export interface CalendarWeekGridDto {
+  weekStartDate: string;
+  weekEndDate: string;
+  cycleIndex: number;
+  weekInCycle: number;
+  minTimeSlot: string;
+  maxTimeSlot: string;
+  visibleTimeSlots: string[];
+  foldedGaps: FoldedGapDto[];
+  days: Array<{
+    lessonDate: string;
+    weekday: number;
+    cells: Record<string, CalendarGridCellDto>;
+  }>;
+  pendingPriceSchedule?: PendingPriceScheduleSummary | null;
+  resignationDate?: string | null;
+}
+
+export type DispatchAnomalyType =
+  | 'PENDING_REASSIGN'
+  | 'EMERGENCY_RESCUE'
+  | 'ATTENDANCE_ANOMALY';
+
+export interface TodayDispatchItemDto {
+  timeslotId: string;
+  lessonDate: string;
+  slotStartAt: string;
+  slotEndAt: string;
+  lessonStartAt: Date | null;
+  lessonEndAt: Date | null;
+  slotKind: 'ONE_ON_ONE' | 'GROUP';
+  status: string;
+  leaveState: TimeslotLeaveState;
+  originalTeacherId: string | null;
+  currentTeacherId: string | null;
+  studentProfileId: string | null;
+  classId: string | null;
+  monitorProfileId: string | null;
+  monitorDisplayName: string | null;
+  anomalyType: DispatchAnomalyType | null;
+}
+
+export interface TodayDispatchDto {
+  lessonDate: string;
+  dayOffset: number;
+  isReadOnlyHistory: boolean;
+  viewMode: 'TEACHER' | 'STUDENT_CLASS';
+  anomalies: TodayDispatchItemDto[];
+  items: TodayDispatchItemDto[];
+}
+
+export interface ExpandedSlot30m {
+  lessonDate: string;
+  slotStartAt: string;
+  slotEndAt: string;
+  lessonStartAt: Date;
+  lessonEndAt: Date;
+}
+
+/**
+ * Pure UTC+8 (Asia/Shanghai) slot clock helper ensuring DB trigger compatibility.
+ */
+export class TimeSlotClock {
+  static parseIsoDate(dateStr: string): { year: number; month: number; day: number } {
+    const match = DATE_PATTERN.exec(dateStr.trim());
+    if (!match) {
+      throw new ApiError('Date must be in YYYY-MM-DD format', 400, 'INVALID_DATE_FORMAT');
+    }
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    const check = new Date(Date.UTC(year, month - 1, day, 0, 0, 0, 0));
+    if (
+      check.getUTCFullYear() !== year ||
+      check.getUTCMonth() !== month - 1 ||
+      check.getUTCDate() !== day
+    ) {
+      throw new ApiError(`Invalid calendar date '${dateStr}'`, 400, 'INVALID_DATE_FORMAT');
+    }
+    return { year, month, day };
+  }
+
+  static parseSlotStartAt(slotStartAt: string): { hour: number; minute: number } {
+    const match = SLOT_TIME_PATTERN.exec(slotStartAt.trim());
+    if (!match) {
+      throw new ApiError(
+        `Invalid slotStartAt '${slotStartAt}': expected HH:00 or HH:30`,
+        400,
+        'INVALID_SLOT_TIME'
+      );
+    }
+    return { hour: Number(match[1]), minute: Number(match[2]) };
+  }
+
+  static slotIndexToHm(slotIndex: number): string {
+    if (!Number.isInteger(slotIndex) || slotIndex < 0 || slotIndex > 48) {
+      throw new ApiError(`Invalid slot index '${slotIndex}'`, 400, 'INVALID_SLOT_TIME');
+    }
+    const hour = Math.floor(slotIndex / 2);
+    const minute = (slotIndex % 2) * 30;
+    return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+  }
+
+  static hmToSlotIndex(hm: string): number {
+    const { hour, minute } = TimeSlotClock.parseSlotStartAt(hm);
+    return hour * 2 + (minute === 30 ? 1 : 0);
+  }
+
+  static computeSlot30m(lessonDate: string, slotStartAt: string): ExpandedSlot30m {
+    const { year, month, day } = TimeSlotClock.parseIsoDate(lessonDate);
+    const { hour, minute } = TimeSlotClock.parseSlotStartAt(slotStartAt);
+    const slotIndex = hour * 2 + (minute === 30 ? 1 : 0);
+    const slotEndAt = TimeSlotClock.slotIndexToHm(slotIndex + 1);
+    const lessonStartAt = new Date(Date.UTC(year, month - 1, day, hour - 8, minute, 0, 0));
+    const lessonEndAt = new Date(lessonStartAt.getTime() + 30 * MS_PER_MINUTE);
+    return {
+      lessonDate: lessonDate.trim(),
+      slotStartAt: slotStartAt.trim(),
+      slotEndAt,
+      lessonStartAt,
+      lessonEndAt,
+    };
+  }
+
+  static computeSlot60m(
+    lessonDate: string,
+    slotStartAt: string
+  ): {
+    first: ExpandedSlot30m;
+    second: ExpandedSlot30m;
+    lessonStartAt: Date;
+    lessonEndAt: Date;
+    slotEndAt: string;
+  } {
+    const first = TimeSlotClock.computeSlot30m(lessonDate, slotStartAt);
+    const nextIndex = TimeSlotClock.hmToSlotIndex(slotStartAt) + 1;
+    if (nextIndex >= 48) {
+      throw new ApiError(
+        'Group lesson cannot start at 23:30 across midnight',
+        400,
+        'INVALID_SLOT_TIME'
+      );
+    }
+    const second = TimeSlotClock.computeSlot30m(lessonDate, TimeSlotClock.slotIndexToHm(nextIndex));
+    return {
+      first,
+      second,
+      lessonStartAt: first.lessonStartAt,
+      lessonEndAt: second.lessonEndAt,
+      slotEndAt: second.slotEndAt,
+    };
+  }
+
+  static getTodayDateUtc8(now: Date = new Date()): string {
+    return new Date(now.getTime() + UTC8_OFFSET_MS).toISOString().slice(0, 10);
+  }
+
+  static addDaysIsoDate(dateStr: string, days: number): string {
+    const { year, month, day } = TimeSlotClock.parseIsoDate(dateStr);
+    const utcMidnight = Date.UTC(year, month - 1, day, 0, 0, 0, 0);
+    return new Date(utcMidnight + days * MS_PER_DAY).toISOString().slice(0, 10);
+  }
+
+  static diffDaysIsoDate(fromDateStr: string, toDateStr: string): number {
+    const from = TimeSlotClock.parseIsoDate(fromDateStr);
+    const to = TimeSlotClock.parseIsoDate(toDateStr);
+    const fromMs = Date.UTC(from.year, from.month - 1, from.day);
+    const toMs = Date.UTC(to.year, to.month - 1, to.day);
+    return Math.round((toMs - fromMs) / MS_PER_DAY);
+  }
+
+  static getWeekdayIso(dateStr: string): 1 | 2 | 3 | 4 | 5 | 6 | 7 {
+    const { year, month, day } = TimeSlotClock.parseIsoDate(dateStr);
+    const utcDay = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+    return (utcDay === 0 ? 7 : utcDay) as 1 | 2 | 3 | 4 | 5 | 6 | 7;
+  }
+}

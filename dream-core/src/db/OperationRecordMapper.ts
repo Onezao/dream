@@ -1,0 +1,194 @@
+/** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
+
+import type { PoolClient, QueryResultRow } from 'pg';
+import { DatabaseService, generateShortUuid } from '@topeetop/shared-core';
+import { BaseMapper } from './BaseMapper.js';
+
+export interface OperationRecordRow extends QueryResultRow {
+  id: string;
+  operator_id: string;
+  operator_name: string;
+  operator_role: string;
+  action_type: string;
+  target_summary: string;
+  detail_summary: string;
+  responsible_teacher_id: string | null;
+  is_under_3h: boolean;
+  is_cross_group_rescue: boolean;
+  orig_owner_name: string | null;
+  reason: string | null;
+  context_json: Record<string, unknown> | string | null;
+  created_at: Date | string;
+}
+
+export interface OperationRecordEntity {
+  id: string;
+  operatorId: string;
+  operatorName: string;
+  operatorRole: string;
+  actionType: string;
+  targetSummary: string;
+  detailSummary: string;
+  responsibleTeacherId: string | null;
+  isUnder3h: boolean;
+  isCrossGroupRescue: boolean;
+  origOwnerName: string | null;
+  reason: string | null;
+  contextJson: Record<string, unknown> | null;
+  createdAt: Date;
+}
+
+export interface AppendOperationRecordDbInput {
+  id?: string;
+  operatorId: string;
+  operatorName: string;
+  operatorRole: string;
+  actionType: string;
+  targetSummary: string;
+  detailSummary: string;
+  responsibleTeacherId?: string | null;
+  isUnder3h?: boolean;
+  isCrossGroupRescue?: boolean;
+  origOwnerName?: string | null;
+  reason?: string | null;
+  contextJson?: Record<string, unknown> | null;
+}
+
+export interface ListOperationRecordsFilter {
+  operatorId?: string;
+  actionType?: string;
+  limit: number;
+  offset: number;
+}
+
+function parseContextJson(
+  val: Record<string, unknown> | string | null | undefined
+): Record<string, unknown> | null {
+  if (val === null || val === undefined) {
+    return null;
+  }
+  if (typeof val === 'object') {
+    return val;
+  }
+  try {
+    const parsed = JSON.parse(val);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function mapRowToOperationRecordEntity(row: OperationRecordRow): OperationRecordEntity {
+  return {
+    id: row.id,
+    operatorId: row.operator_id,
+    operatorName: row.operator_name,
+    operatorRole: row.operator_role,
+    actionType: row.action_type,
+    targetSummary: row.target_summary,
+    detailSummary: row.detail_summary,
+    responsibleTeacherId: row.responsible_teacher_id ?? null,
+    isUnder3h: Boolean(row.is_under_3h),
+    isCrossGroupRescue: Boolean(row.is_cross_group_rescue),
+    origOwnerName: row.orig_owner_name ?? null,
+    reason: row.reason ?? null,
+    contextJson: parseContextJson(row.context_json),
+    createdAt: row.created_at instanceof Date ? row.created_at : new Date(row.created_at),
+  };
+}
+
+/**
+ * Single-table append-only mapper for `dream.operation_records`.
+ */
+export class OperationRecordMapper extends BaseMapper<OperationRecordRow> {
+  protected readonly tableName = 'operation_records';
+
+  constructor(db?: DatabaseService) {
+    super(db);
+  }
+
+  async append(
+    input: AppendOperationRecordDbInput,
+    client: PoolClient
+  ): Promise<OperationRecordEntity> {
+    const id = input.id || generateShortUuid();
+    const sql = `
+      INSERT INTO ${this.fullTableName} (
+        id,
+        operator_id,
+        operator_name,
+        operator_role,
+        action_type,
+        target_summary,
+        detail_summary,
+        responsible_teacher_id,
+        is_under_3h,
+        is_cross_group_rescue,
+        orig_owner_name,
+        reason,
+        context_json,
+        created_at
+      ) VALUES (
+        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, NOW()
+      )
+      RETURNING *;
+    `;
+    const row = await this.executeQuerySingle<OperationRecordRow>(
+      sql,
+      [
+        id,
+        input.operatorId,
+        input.operatorName,
+        input.operatorRole,
+        input.actionType,
+        input.targetSummary,
+        input.detailSummary,
+        input.responsibleTeacherId ?? null,
+        Boolean(input.isUnder3h),
+        Boolean(input.isCrossGroupRescue),
+        input.origOwnerName ?? null,
+        input.reason ?? null,
+        input.contextJson ? JSON.stringify(input.contextJson) : null,
+      ],
+      client
+    );
+    if (!row) {
+      throw new Error('Failed to append operation record: no row returned');
+    }
+    return mapRowToOperationRecordEntity(row);
+  }
+
+  async list(
+    filter: ListOperationRecordsFilter,
+    client?: PoolClient
+  ): Promise<OperationRecordEntity[]> {
+    const conditions: string[] = [];
+    const params: unknown[] = [];
+
+    if (filter.operatorId) {
+      params.push(filter.operatorId);
+      conditions.push(`operator_id = $${params.length}`);
+    }
+    if (filter.actionType) {
+      params.push(filter.actionType);
+      conditions.push(`action_type = $${params.length}`);
+    }
+
+    params.push(filter.limit);
+    const limitParam = `$${params.length}`;
+    params.push(filter.offset);
+    const offsetParam = `$${params.length}`;
+
+    const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      ${whereClause}
+      ORDER BY created_at DESC, id DESC
+      LIMIT ${limitParam}
+      OFFSET ${offsetParam};
+    `;
+    const rows = await this.executeQuery<OperationRecordRow>(sql, params, client);
+    return rows.map(mapRowToOperationRecordEntity);
+  }
+}

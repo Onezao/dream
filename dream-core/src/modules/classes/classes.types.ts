@@ -74,6 +74,16 @@ export interface ClassLifecycleGuardPort {
   isReady(): boolean;
   assertCanArchiveOrDissolve(classId: string, client?: PoolClient): Promise<void>;
   hasActiveScheduledLessons(classId: string, client?: PoolClient): Promise<boolean>;
+  hasOrdersOrTimeslots?(classId: string, client?: PoolClient): Promise<boolean>;
+}
+
+/**
+ * Writable port exposed by M1C classes for M2A course orders to atomically lock
+ * a group class on first order and reconcile back to Phase 1 when all orders are cancelled.
+ */
+export interface ClassOrderLockPort {
+  lockForOrder(classId: string, client: PoolClient): Promise<{ feePointsPerLesson: number }>;
+  reconcilePhase1IfNoOrders(classId: string, client: PoolClient): Promise<boolean>;
 }
 
 /**
@@ -89,6 +99,10 @@ export class FailClosedClassLifecycleGuardStub implements ClassLifecycleGuardPor
   }
 
   async hasActiveScheduledLessons(_classId: string, _client?: PoolClient): Promise<boolean> {
+    throw new ApiError('Class lifecycle guard is not ready', 503, 'GUARD_NOT_READY');
+  }
+
+  async hasOrdersOrTimeslots(_classId: string, _client?: PoolClient): Promise<boolean> {
     throw new ApiError('Class lifecycle guard is not ready', 503, 'GUARD_NOT_READY');
   }
 }

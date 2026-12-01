@@ -24,6 +24,19 @@ import MonitorManagementView from '../views/staff/MonitorManagementView.vue';
 import PriceTierSettingsView from '../views/staff/PriceTierSettingsView.vue';
 import ClassManagementView from '../views/classes/ClassManagementView.vue';
 import CoursewareLibraryView from '../views/courseware/CoursewareLibraryView.vue';
+import NotificationsView from '../views/shared/NotificationsView.vue';
+import OrdersView from '../views/orders/OrdersView.vue';
+import OrderDetailView from '../views/orders/OrderDetailView.vue';
+import CreditDeductionsView from '../views/orders/CreditDeductionsView.vue';
+import CalendarView from '../views/calendar/CalendarView.vue';
+import TodayDispatchView from '../views/calendar/TodayDispatchView.vue';
+import AvailabilityBoardView from '../views/scheduling/AvailabilityBoardView.vue';
+import OperationRecordsView from '../views/attendance/OperationRecordsView.vue';
+import TeachingHistoryView from '../views/teacher/TeachingHistoryView.vue';
+import TransferOrdersView from '../views/finance/TransferOrdersView.vue';
+import TransferOrderDetailView from '../views/finance/TransferOrderDetailView.vue';
+import SalaryReportsView from '../views/finance/SalaryReportsView.vue';
+import SalaryReportDetailView from '../views/finance/SalaryReportDetailView.vue';
 import { authBeforeEach } from './guard';
 
 const router = createRouter({
@@ -395,6 +408,205 @@ const router = createRouter({
         allowedRoles: ['parent'],
         activeTab: 'assets',
         titleKey: 'staff.teacherDirectoryTitle',
+      },
+    },
+    {
+      path: '/notifications',
+      name: 'notifications',
+      component: NotificationsView,
+      meta: {
+        requiresAuth: true,
+        titleKey: 'notificationsCenter.pageTitle',
+        backTo: '/',
+      },
+    },
+    {
+      path: '/admin/orders',
+      name: 'admin-orders',
+      component: OrdersView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['admin'],
+        activeTab: 'workbench',
+        titleKey: 'orders.pageTitle',
+      },
+    },
+    {
+      path: '/monitor/orders',
+      name: 'monitor-orders',
+      component: OrdersView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['monitor'],
+        activeTab: 'workbench',
+        titleKey: 'orders.pageTitle',
+      },
+    },
+    {
+      path: '/parent/orders',
+      name: 'parent-orders',
+      component: OrdersView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['parent'],
+        activeTab: 'profile',
+        titleKey: 'orders.pageTitle',
+      },
+    },
+    {
+      path: '/orders/:id',
+      name: 'order-detail',
+      component: OrderDetailView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['admin', 'monitor', 'parent'],
+        activeTab: 'workbench',
+        titleKey: 'orders.detailTitle',
+        backTo: '/',
+      },
+    },
+    {
+      path: '/admin/deductions',
+      name: 'admin-deductions',
+      component: CreditDeductionsView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['admin'],
+        activeTab: 'workbench',
+        titleKey: 'deductions.pageTitle',
+        backTo: '/admin/orders',
+      },
+    },
+    {
+      path: '/monitor/deductions',
+      name: 'monitor-deductions',
+      component: CreditDeductionsView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['monitor'],
+        activeTab: 'workbench',
+        titleKey: 'deductions.pageTitle',
+        backTo: '/monitor/orders',
+      },
+    },
+    {
+      path: '/calendar',
+      name: 'calendar',
+      component: CalendarView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['admin', 'monitor', 'teacher', 'parent'],
+        activeTab: 'schedule',
+        titleKey: 'calendar.pageTitle',
+        backTo: '/',
+      },
+    },
+    {
+      path: '/dispatch/today',
+      name: 'today-dispatch',
+      component: TodayDispatchView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['admin', 'monitor'],
+        activeTab: 'workbench',
+        titleKey: 'dispatch.pageTitle',
+        backTo: '/',
+      },
+    },
+    {
+      path: '/scheduling/availability',
+      name: 'scheduling-availability',
+      component: AvailabilityBoardView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['admin', 'monitor', 'parent'],
+        activeTab: 'workbench',
+        titleKey: 'scheduling.boardTitle',
+        backTo: '/',
+      },
+    },
+    {
+      path: '/admin/operation-records',
+      name: 'admin-operation-records',
+      component: OperationRecordsView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['admin'],
+        activeTab: 'workbench',
+        titleKey: 'm3b.operationRecordsTitle',
+        backTo: '/admin/home',
+      },
+    },
+    {
+      path: '/monitor/operation-records',
+      name: 'monitor-operation-records',
+      component: OperationRecordsView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['monitor'],
+        activeTab: 'workbench',
+        titleKey: 'm3b.operationRecordsTitle',
+        backTo: '/monitor/home',
+      },
+    },
+    {
+      path: '/teacher/teaching-history',
+      name: 'teacher-teaching-history',
+      component: TeachingHistoryView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['teacher'],
+        activeTab: 'home',
+        titleKey: 'm3b.teachingHistoryTitle',
+        backTo: '/teacher/home',
+      },
+    },
+    {
+      path: '/finance/transfer-orders',
+      name: 'finance-transfer-orders',
+      component: TransferOrdersView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['admin', 'monitor'],
+        activeTab: 'workbench',
+        titleKey: 'm5.transferOrdersTitle',
+        backTo: '/',
+      },
+    },
+    {
+      path: '/finance/transfer-orders/:id',
+      name: 'finance-transfer-order-detail',
+      component: TransferOrderDetailView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['admin', 'monitor'],
+        activeTab: 'workbench',
+        titleKey: 'm5.transferOrderDetailTitle',
+        backTo: '/finance/transfer-orders',
+      },
+    },
+    {
+      path: '/finance/salary-reports',
+      name: 'finance-salary-reports',
+      component: SalaryReportsView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['admin', 'teacher'],
+        activeTab: 'workbench',
+        titleKey: 'm5.salaryReportsTitle',
+        backTo: '/',
+      },
+    },
+    {
+      path: '/finance/salary-reports/:id',
+      name: 'finance-salary-report-detail',
+      component: SalaryReportDetailView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['admin', 'teacher'],
+        activeTab: 'workbench',
+        titleKey: 'm5.salaryReportDetailTitle',
+        backTo: '/finance/salary-reports',
       },
     },
     {

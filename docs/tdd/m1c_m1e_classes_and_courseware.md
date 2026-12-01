@@ -103,7 +103,7 @@ flowchart TB
 
 - **双轨状态与阶段判定（不冗余存 stage 字段，由核心字段原子推导）**：
   - `PHASE_1_UNORDERED`：`status = 'ACTIVE' AND has_ever_ordered = FALSE`（允许改 `max_students`、`fee_points_per_lesson`、`teacher_profile_id`）；
-  - `PHASE_2_ORDERED_UNSCHEDULED`：`status = 'ACTIVE' AND has_ever_ordered = TRUE AND first_scheduled_at IS NULL`（锁 `max_students` 与 `fee_points_per_lesson`；允许委任/改选 `teacher_profile_id`；**同事务回退协议**：当 M2A 作废在途单时，必须在同一 DB 事务内调用 `GroupClassService.reconcilePhase1OnOrderCancelled(classId, client)`——先 `SELECT ... FROM dream.classes WHERE id=$1 FOR UPDATE`，再由 M1C 自己通过 `ClassLifecycleGuardPort` 在同一 `client` 上独立复核 `course_orders` 有效在途/已付单数 `== 0` 且 `timeslots` 总数 `== 0`〔绝不盲信 M2A 传入结论〕，方重置 `has_ever_ordered = FALSE` 回退阶段 ①；同步要求下游 M2A 新建订单与 M3D/M3A 新建 TS 在插入前必须先对 `dream.classes` 执行 `SELECT ... FOR SHARE`）；
+  - `PHASE_2_ORDERED_UNSCHEDULED`：`status = 'ACTIVE' AND has_ever_ordered = TRUE AND first_scheduled_at IS NULL`（锁 `max_students` 与 `fee_points_per_lesson`；允许委任/改选 `teacher_profile_id`；**同事务锁定与回退协议**：在 `classes/` 模块声明可写 **`ClassOrderLockPort`**〔`lockForOrder(classId, client)` 与 `reconcilePhase1IfNoOrders(classId, client)`，由 `ClassOrderLockAdapter` 协同 `ClassMapper` + `ClassLifecycleGuardPort` 实现〕，供 M2A `CourseOrderService` 依赖倒置调用——建单加锁校验 `ACTIVE` 并置 `has_ever_ordered = TRUE`，作废末单同事务先 `SELECT ... FROM dream.classes WHERE id=$1 FOR UPDATE`，再独立复核 `course_orders` 有效单数 `== 0` 且 `timeslots` 总数 `== 0`〔绝不盲信 M2A 传入结论〕后重置 `has_ever_ordered = FALSE` 回退阶段 ①；同步要求下游 M2A 新建订单与 M3D/M3A 新建 TS 在插入前必须与 `dream.classes` 持有事务内锁互斥）；
   - `PHASE_3_SCHEDULED_LOCKED`：`status = 'ACTIVE' AND first_scheduled_at IS NOT NULL`（永久锁定 `teacher_profile_id`；暂停退回待排池不清空 `first_scheduled_at`）；
   - `PHASE_4_TERMINAL`：`status IN ('ARCHIVED', 'DISSOLVED_EARLY')`（全字段永久只读）。
 
@@ -495,7 +495,7 @@ ON dream.learning_progress (target_type, target_id, status, sort_order ASC);
 | **多方并发修改 `Process Note` 或级别造成静默覆盖** | 中 | 中 | `dream.learning_progress` 内建 `version` 乐观锁条件更新（`WHERE id=$1 AND version=$2`），冲突即抛 `409 STALE_DATA_CONFLICT` |
 | **`1vN` 小班 `Process Note` 漏出他生姓名或家长手机号** | 高 | 中 | 双层防线：`ProcessNotePrivacyScanner` 对联络特征硬阻断 + 已绑历史/当前学员词面拦截二次确认 + 必勾隐私确认框 + 归档三方只读强制隐藏编辑入口 |
 | **过渡期空桩误放行小班解散/归档或误删在用课件** | 高 | 高 | `ClassLifecycleGuardPort` 与 `CoursewareUsagePort` 默认注入 `FailClosedGuardStub` 返回 `503 GUARD_NOT_READY`，禁止静默返回 `0` 放行 |
-| **阶段 ②→① 回调或小班解散遭遇跨表并发 TOCTOU** | 高 | 中 | `reconcilePhase1OnOrderCancelled` 与 `dissolveEarly` 均对 `dream.classes` 取 `FOR UPDATE` 且由 M1C 自己复检 `course_orders`/`timeslots`；要求 M2A 建单与 M3D/M3A 建 TS 写前必取 `dream.classes FOR SHARE` 严格互斥；`dissolveEarly` 先落终态 `DISSOLVED_EARLY` 再清退下游 |
+| **阶段 ②→① 回调或小班解散遭遇跨表并发 TOCTOU** | 高 | 中 | `ClassOrderLockPort.reconcilePhase1IfNoOrders` 与 `dissolveEarly` 均对 `dream.classes` 取 `FOR UPDATE` 且由 M1C 自己复检 `course_orders`/`timeslots`；要求 M2A 建单经 `lockForOrder` 与 M3D/M3A 建 TS 写前必取 `dream.classes FOR SHARE` 严格互斥；`dissolveEarly` 先落终态 `DISSOLVED_EARLY` 再清退下游 |
 | **在学课件绑定误挂其他课件的分级 ID** | 中 | 中 | `courseware_levels` 增加 `(id, courseware_id)` 唯一约束并在 `learning_progress` 建立复合外键 `fk_lp_level_same_courseware`，Service 层同步校验匹配（否则 `400 INVALID_COURSEWARE_LEVEL_MISMATCH`） |
 | **小班解散主事务成功后发信失败导致业务回滚** | 中 | 中 | `L5 ClassDissolveWorkflow` 严格执行“核心资产清算先 `COMMIT TX`，M4 与 TaskRelay Email 在提交后异步投递”，发信失败仅异步重试 |
 
@@ -506,7 +506,7 @@ ON dream.learning_progress (target_type, target_id, status, sort_order ASC);
 | 阶段 | 目标包 | 交付成果与内容简述 | 预计工时 |
 |---|---|---|---|
 | **Phase 1: Schema 与迁移** | `db-schema` | 编写 `migration_v009_m1c_m1e_classes_courseware.sql` 并同步 `schema.sql`（5 张表、约束与索引） | 0.5 天 |
-| **Phase 2: L0/L2 服务与 L5 编排骨架** | `dream-core` | 落地 5 个 Mapper + `GroupClassService`（含 `reconcilePhase1OnOrderCancelled` 独立复检 + `作废末单 ∥ 并发新单` 竞态单测 + `short_name` 大小写不敏感重名 `409` 单测）、`ClassStudentService`（对接 M1A `StudentArchivePropagationPort` + 验证同名学员如 `Alice` 可无阻断绑入 `'Alice班'`）、`CoursewareCatalogService`、`LearningProgressService`（含跨课件 `levelId` `400` 单测）、`ProcessNotePrivacyScanner`；**交付 `L5 ClassDissolveWorkflow` 编排骨架 + `FailClosedGuardStub` (`503`) / Mock 并发解散 (`解散 ∥ 新建TS`) 单测** *(注：真实 M2A/M2B/M3A 清算适配器待下游建表波次接线与端到端实测)* | 3 天 |
+| **Phase 2: L0/L2 服务与 L5 编排骨架** | `dream-core` | 落地 5 个 Mapper + `ClassService`（及 `ClassOrderLockPort` / `ClassOrderLockAdapter` 支持 `lockForOrder`、`reconcilePhase1IfNoOrders` 独立复检 + `作废末单 ∥ 并发新单` 竞态单测 + `short_name` 大小写不敏感重名 `409` 单测，注：完整 `ClassOrderLockPort` 在 M2 Task 1 随 `course_orders` 接线落地）、`ClassStudentService`（对接 M1A `StudentArchivePropagationPort` + 验证同名学员如 `Alice` 可无阻断绑入 `'Alice班'`）、`CoursewareCatalogService`、`LearningProgressService`（含跨课件 `levelId` `400` 单测）、`ProcessNotePrivacyScanner`；**交付 `L5 ClassDissolveWorkflow` 编排骨架 + `FailClosedGuardStub` (`503`) / Mock 并发解散 (`解散 ∥ 新建TS`) 单测** *(注：真实 M2A/M2B/M3A 清算适配器待下游建表波次接线与端到端实测)* | 3 天 |
 | **Phase 3: Backend、Worker 与下游真接线** | `dream-backend` + `dream-worker` | 挂载双轨路由、Zod 校验、Fail-Closed 组合根断言（验证未接线必 `503`）及每日 `09:00 UTC+8` 无师滞留 14 天提醒 Job；随 `M2A/M2B/M3A` 建表落地真实 `ClassLifecycleGuardPort` 适配器（含 `FOR SHARE` 跨表锁）并启用解散/归档正式链路 | 2 天 (+下游联调 1 天) |
 | **Phase 4: Frontend 页面与抽屉** | `dream-frontend` | 落地小班看板/详情/解散弹窗、成员绑定、课件库管理、`[ 配置课件 ]` 与 `[ 更新进度 ]` 双抽屉及样图灯箱 | 3.5 天 |
 

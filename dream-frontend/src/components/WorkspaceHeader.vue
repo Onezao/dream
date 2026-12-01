@@ -15,7 +15,6 @@
 import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRoute, useRouter } from 'vue-router';
-import { Toast } from 'tdesign-mobile-vue';
 import { useAuthStore } from '../stores/auth';
 import { useWorkspaceStore } from '../stores/workspace';
 import { type WorkspaceRole } from './ui';
@@ -80,6 +79,6 @@ function handleBack() {
 }
 
 function handleBellClick() {
-  Toast({ message: t('home.comingSoon') });
+  void router.push('/notifications');
 }
 </script>

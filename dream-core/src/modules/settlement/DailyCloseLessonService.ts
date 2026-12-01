@@ -1,0 +1,51 @@
+/** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
+
+import type { PoolClient } from 'pg';
+import { DatabaseService, executeTx as defaultExecuteTx } from '@topeetop/shared-core';
+import { TimeslotMapper } from '../../db/TimeslotMapper.js';
+import { getPreviousUtc8Date } from './settlement.utils.js';
+
+export interface DailyCloseLessonServiceDeps {
+  db?: DatabaseService;
+  timeslotMapper?: TimeslotMapper;
+}
+
+export interface DailyCloseLessonResult {
+  targetDate: string;
+  closedCount: number;
+  closedTimeslotIds: string[];
+}
+
+/**
+ * M5A Daily 02:00 (UTC+8) batch service: transitions previous day's
+ * `SCHEDULED` (non-`PENDING_REASSIGN`) timeslots to `COMPLETED`.
+ */
+export class DailyCloseLessonService {
+  private readonly db?: DatabaseService;
+  private readonly timeslotMapper: TimeslotMapper;
+
+  constructor(deps: DailyCloseLessonServiceDeps = {}) {
+    this.db = deps.db;
+    this.timeslotMapper = deps.timeslotMapper ?? new TimeslotMapper(deps.db);
+  }
+
+  private async runTx<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
+    if (this.db) {
+      return this.db.executeTx(fn);
+    }
+    return defaultExecuteTx(fn);
+  }
+
+  async closePreviousDayLessons(scheduledTimeUtc8?: Date): Promise<DailyCloseLessonResult> {
+    const targetDate = getPreviousUtc8Date(scheduledTimeUtc8);
+    const closedTimeslotIds = await this.runTx(async (client) => {
+      return this.timeslotMapper.closeCompletedLessonsForDate(targetDate, client);
+    });
+
+    return {
+      targetDate,
+      closedCount: closedTimeslotIds.length,
+      closedTimeslotIds,
+    };
+  }
+}

@@ -1,0 +1,270 @@
+/** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
+
+import type { PoolClient } from 'pg';
+import { DatabaseService, generateShortUuid } from '@topeetop/shared-core';
+import { BaseMapper } from './BaseMapper.js';
+import type {
+  CreditDeductionRecord,
+  CreditDeductionRow,
+  DeductionDetailEntry,
+  DeductionDisputeStatus,
+  DeductionKind,
+  DeductionSourceTag,
+} from '../modules/orders/orders.types.js';
+
+export interface CreateCreditDeductionDbInput {
+  id?: string;
+  deductionKind: DeductionKind;
+  studentProfileId?: string | null;
+  classId?: string | null;
+  sourceTag?: DeductionSourceTag | null;
+  totalLessons: number;
+  totalPoints: number;
+  financeRemark: string;
+  detailJson: DeductionDetailEntry[];
+  operatorAccountId: string;
+  isAdminFallback?: boolean;
+}
+
+export interface SyncCreditDeductionsInput {
+  cursorTs?: string;
+  cursorId?: string;
+  limitPlusOne: number;
+  studentProfileId?: string;
+  deductionKind?: DeductionKind;
+  parentAccountId?: string;
+  holderAccountId?: string;
+}
+
+function parseDetailJson(val: DeductionDetailEntry[] | string): DeductionDetailEntry[] {
+  if (Array.isArray(val)) {
+    return val;
+  }
+  try {
+    const parsed = JSON.parse(val);
+    return Array.isArray(parsed) ? (parsed as DeductionDetailEntry[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function toNullableDate(val: Date | string | null | undefined): Date | null {
+  if (!val) {
+    return null;
+  }
+  return val instanceof Date ? val : new Date(val);
+}
+
+export function mapRowToCreditDeductionRecord(row: CreditDeductionRow): CreditDeductionRecord {
+  return {
+    id: row.id,
+    deductionKind: row.deduction_kind as DeductionKind,
+    studentProfileId: row.student_profile_id ?? null,
+    classId: row.class_id ?? null,
+    sourceTag: (row.source_tag as DeductionSourceTag | null) ?? null,
+    totalLessons: Number(row.total_lessons),
+    totalPoints: Number(row.total_points),
+    financeRemark: row.finance_remark,
+    detailJson: parseDetailJson(row.detail_json),
+    operatorAccountId: row.operator_account_id,
+    isAdminFallback: Boolean(row.is_admin_fallback),
+    disputeStatus: row.dispute_status as DeductionDisputeStatus,
+    disputeNote: row.dispute_note ?? null,
+    disputeRaisedAt: toNullableDate(row.dispute_raised_at),
+    disputeResolvedBy: row.dispute_resolved_by ?? null,
+    disputeResolvedAt: toNullableDate(row.dispute_resolved_at),
+    disputeDeadlineAt: toNullableDate(row.dispute_deadline_at),
+    createdAt: row.created_at instanceof Date ? row.created_at : new Date(row.created_at),
+    updatedAt: row.updated_at instanceof Date ? row.updated_at : new Date(row.updated_at),
+  };
+}
+
+/**
+ * Single-table mapper for `dream.credit_deductions`.
+ */
+export class CreditDeductionMapper extends BaseMapper<CreditDeductionRow> {
+  protected readonly tableName = 'credit_deductions';
+
+  constructor(db?: DatabaseService) {
+    super(db);
+  }
+
+  async create(
+    data: CreateCreditDeductionDbInput,
+    client: PoolClient
+  ): Promise<CreditDeductionRecord> {
+    const id = data.id || generateShortUuid();
+    const sql = `
+      INSERT INTO ${this.fullTableName} (
+        id,
+        deduction_kind,
+        student_profile_id,
+        class_id,
+        source_tag,
+        total_lessons,
+        total_points,
+        finance_remark,
+        detail_json,
+        operator_account_id,
+        is_admin_fallback,
+        dispute_status,
+        created_at,
+        updated_at
+      ) VALUES (
+        $1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, 'NONE', NOW(), NOW()
+      )
+      RETURNING *;
+    `;
+
+    const params: unknown[] = [
+      id,
+      data.deductionKind,
+      data.studentProfileId ?? null,
+      data.classId ?? null,
+      data.sourceTag ?? null,
+      data.totalLessons,
+      data.totalPoints,
+      data.financeRemark,
+      JSON.stringify(data.detailJson),
+      data.operatorAccountId,
+      data.isAdminFallback ?? false,
+    ];
+
+    const row = await this.executeQuerySingle<CreditDeductionRow>(sql, params, client);
+    if (!row) {
+      throw new Error('Failed to create credit deduction record: no row returned');
+    }
+    return mapRowToCreditDeductionRecord(row);
+  }
+
+  async findById(id: string, client?: PoolClient): Promise<CreditDeductionRecord | null> {
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE id = $1
+      LIMIT 1;
+    `;
+    const row = await this.executeQuerySingle<CreditDeductionRow>(sql, [id], client);
+    return row ? mapRowToCreditDeductionRecord(row) : null;
+  }
+
+  async findByIdForUpdate(
+    id: string,
+    client: PoolClient
+  ): Promise<CreditDeductionRecord | null> {
+    if (!client) {
+      throw new Error('findByIdForUpdate requires an active transaction client');
+    }
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE id = $1
+      FOR UPDATE;
+    `;
+    const row = await this.executeQuerySingle<CreditDeductionRow>(sql, [id], client);
+    return row ? mapRowToCreditDeductionRecord(row) : null;
+  }
+
+  async raiseDispute(
+    id: string,
+    note: string,
+    raisedAt: Date,
+    deadlineAt: Date,
+    client: PoolClient
+  ): Promise<CreditDeductionRecord | null> {
+    const sql = `
+      UPDATE ${this.fullTableName}
+      SET dispute_status = 'PENDING_MASTER_REVIEW',
+          dispute_note = $2,
+          dispute_raised_at = $3,
+          dispute_deadline_at = $4,
+          updated_at = NOW()
+      WHERE id = $1
+        AND dispute_status = 'NONE'
+      RETURNING *;
+    `;
+    const row = await this.executeQuerySingle<CreditDeductionRow>(
+      sql,
+      [id, note, raisedAt, deadlineAt],
+      client
+    );
+    return row ? mapRowToCreditDeductionRecord(row) : null;
+  }
+
+  async resolveDispute(
+    id: string,
+    resolvedBy: string,
+    resolvedAt: Date,
+    client: PoolClient
+  ): Promise<CreditDeductionRecord | null> {
+    const sql = `
+      UPDATE ${this.fullTableName}
+      SET dispute_status = 'RESOLVED',
+          dispute_resolved_by = $2,
+          dispute_resolved_at = $3,
+          updated_at = NOW()
+      WHERE id = $1
+        AND dispute_status = 'PENDING_MASTER_REVIEW'
+      RETURNING *;
+    `;
+    const row = await this.executeQuerySingle<CreditDeductionRow>(
+      sql,
+      [id, resolvedBy, resolvedAt],
+      client
+    );
+    return row ? mapRowToCreditDeductionRecord(row) : null;
+  }
+
+  async syncKeyset(
+    input: SyncCreditDeductionsInput,
+    client?: PoolClient
+  ): Promise<CreditDeductionRecord[]> {
+    const conditions: string[] = [];
+    const params: unknown[] = [];
+    let paramIndex = 1;
+
+    if (input.studentProfileId !== undefined) {
+      conditions.push(`cd.student_profile_id = $${paramIndex++}`);
+      params.push(input.studentProfileId);
+    }
+
+    if (input.deductionKind !== undefined) {
+      conditions.push(`cd.deduction_kind = $${paramIndex++}`);
+      params.push(input.deductionKind);
+    }
+
+    if (input.parentAccountId !== undefined) {
+      conditions.push(
+        `EXISTS (SELECT 1 FROM dream.student_profiles sp WHERE sp.id = cd.student_profile_id AND sp.account_id = $${paramIndex++})`
+      );
+      params.push(input.parentAccountId);
+    }
+
+    if (input.holderAccountId !== undefined) {
+      const holderParam = paramIndex++;
+      conditions.push(
+        `(cd.operator_account_id = $${holderParam} OR EXISTS (SELECT 1 FROM dream.credit_deduction_order_slices cdo WHERE cdo.deduction_id = cd.id AND cdo.holder_account_id = $${holderParam}))`
+      );
+      params.push(input.holderAccountId);
+    }
+
+    if (input.cursorTs !== undefined && input.cursorId !== undefined) {
+      conditions.push(`(cd.created_at, cd.id) > ($${paramIndex++}::timestamptz, $${paramIndex++})`);
+      params.push(input.cursorTs, input.cursorId);
+    }
+
+    const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    params.push(input.limitPlusOne);
+
+    const sql = `
+      SELECT cd.*
+      FROM ${this.fullTableName} cd
+      ${whereClause}
+      ORDER BY cd.created_at ASC, cd.id ASC
+      LIMIT $${paramIndex++};
+    `;
+
+    const rows = await this.executeQuery<CreditDeductionRow>(sql, params, client);
+    return rows.map(mapRowToCreditDeductionRecord);
+  }
+}

@@ -36,6 +36,13 @@ import {
   type UnassignedClassRemindPort,
 } from '../src/jobs/dailyUnassignedClassRemind.job.js';
 import {
+  createDailyMaintenanceCleanupHandler,
+  DAILY_MAINTENANCE_CLEANUP_CRON,
+  DAILY_MAINTENANCE_CLEANUP_JOB_KEY,
+  DAILY_MAINTENANCE_CLEANUP_TIMEZONE,
+  type DailyMaintenanceCleanupPort,
+} from '../src/jobs/dailyMaintenanceCleanup.job.js';
+import {
   getWorkerConfig,
   resetWorkerConfigCache,
   resolveInboundSecret,
@@ -75,11 +82,11 @@ describe('dream-worker TaskRelay JobRegistry & env config', () => {
     jest.restoreAllMocks();
   });
 
-  it('registers all 4 default jobs with 5-field minute expressions in Asia/Shanghai and RUN_ONCE policy', () => {
+  it('registers all 8 default jobs with 5-field minute expressions in Asia/Shanghai and RUN_ONCE policy', () => {
     const registry = createJobRegistry();
     const jobs = registry.listJobs();
 
-    expect(jobs).toHaveLength(4);
+    expect(jobs).toHaveLength(13);
     expect(
       jobs.map((job) => ({
         jobKey: job.jobKey,
@@ -122,12 +129,98 @@ describe('dream-worker TaskRelay JobRegistry & env config', () => {
         misfirePolicy: 'RUN_ONCE',
         executionMode: 'sync',
       },
+      {
+        jobKey: DAILY_MAINTENANCE_CLEANUP_JOB_KEY,
+        cronName: `dream:${DAILY_MAINTENANCE_CLEANUP_JOB_KEY}`,
+        expression: '45 3 * * *',
+        timezone: DAILY_MAINTENANCE_CLEANUP_TIMEZONE,
+        misfirePolicy: 'RUN_ONCE',
+        executionMode: 'sync',
+      },
+      {
+        jobKey: 'poll-leave-and-hold',
+        cronName: 'dream:poll-leave-and-hold',
+        expression: '*/10 * * * *',
+        timezone: 'Asia/Shanghai',
+        misfirePolicy: 'RUN_ONCE',
+        executionMode: 'sync',
+      },
+      {
+        jobKey: 'renewal-t24h-reminder',
+        cronName: 'dream:renewal-t24h-reminder',
+        expression: '*/30 * * * *',
+        timezone: 'Asia/Shanghai',
+        misfirePolicy: 'RUN_ONCE',
+        executionMode: 'sync',
+      },
+      {
+        jobKey: 'daily-close-lessons',
+        cronName: 'dream:daily-close-lessons',
+        expression: '0 2 * * *',
+        timezone: 'Asia/Shanghai',
+        misfirePolicy: 'RUN_ONCE',
+        executionMode: 'sync',
+      },
+      {
+        jobKey: 'weekly-monday-salary-generation',
+        cronName: 'dream:weekly-monday-salary-generation',
+        expression: '0 3 * * 1',
+        timezone: 'Asia/Shanghai',
+        misfirePolicy: 'RUN_ONCE',
+        executionMode: 'sync',
+      },
+      {
+        jobKey: 'weekly-monday-transfer-generation',
+        cronName: 'dream:weekly-monday-transfer-generation',
+        expression: '30 3 * * 1',
+        timezone: 'Asia/Shanghai',
+        misfirePolicy: 'RUN_ONCE',
+        executionMode: 'sync',
+      },
+      {
+        jobKey: 'weekly-monday-transfer-remind',
+        cronName: 'dream:weekly-monday-transfer-remind',
+        expression: '0 8 * * 1',
+        timezone: 'Asia/Shanghai',
+        misfirePolicy: 'RUN_ONCE',
+        executionMode: 'sync',
+      },
+      {
+        jobKey: 'weekly-monday-pipeline',
+        cronName: 'dream:weekly-monday-pipeline',
+        expression: '30 8 * * 1',
+        timezone: 'Asia/Shanghai',
+        misfirePolicy: 'RUN_ONCE',
+        executionMode: 'sync',
+      },
+      {
+        jobKey: 'weekly-tuesday-release',
+        cronName: 'dream:weekly-tuesday-release',
+        expression: '0 20 * * 2',
+        timezone: 'Asia/Shanghai',
+        misfirePolicy: 'RUN_ONCE',
+        executionMode: 'sync',
+      },
     ]);
 
     expect(NOTIFICATION_CLEANUP_CRON).toBe('0 3 * * *');
     expect(TRIAL_EXPIRY_CRON).toBe('30 2 * * *');
     expect(STAFF_LIFECYCLE_CRON).toBe('5 0 * * *');
     expect(UNASSIGNED_CLASS_REMIND_CRON).toBe('0 9 * * *');
+    expect(DAILY_MAINTENANCE_CLEANUP_CRON).toBe('45 3 * * *');
+  });
+
+  it('executes dailyMaintenanceCleanup handler calling purgeExpiredNotifications()', async () => {
+    const mockCenter: DailyMaintenanceCleanupPort = {
+      purgeExpiredNotifications: jest.fn(async () => ({
+        purgedReadCount: 15,
+        purgedExpiredCount: 3,
+      })),
+    };
+    const handler = createDailyMaintenanceCleanupHandler(mockCenter);
+    const result = await handler();
+    expect(mockCenter.purgeExpiredNotifications).toHaveBeenCalledTimes(1);
+    expect(result).toEqual({ purgedReadCount: 15, purgedExpiredCount: 3 });
   });
 
   it('forwards scheduledAt context across all 4 default jobs including UTC+8 date boundary conversion', async () => {
@@ -224,6 +317,15 @@ describe('dream-worker TaskRelay JobRegistry & env config', () => {
         'dream:trial-student-expiry',
         'dream:staff-resignation-and-price-batch',
         'dream:daily-unassigned-class-remind',
+        'dream:daily-maintenance-cleanup',
+        'dream:poll-leave-and-hold',
+        'dream:renewal-t24h-reminder',
+        'dream:daily-close-lessons',
+        'dream:weekly-monday-salary-generation',
+        'dream:weekly-monday-transfer-generation',
+        'dream:weekly-monday-transfer-remind',
+        'dream:weekly-monday-pipeline',
+        'dream:weekly-tuesday-release',
       ],
     });
 
@@ -234,7 +336,7 @@ describe('dream-worker TaskRelay JobRegistry & env config', () => {
       allowed_domains: ['dream-worker.topee.top'],
     });
 
-    expect(saveCronMock).toHaveBeenCalledTimes(4);
+    expect(saveCronMock).toHaveBeenCalledTimes(13);
     const firstCall = saveCronMock.mock.calls[0][0];
     expect(firstCall.name).toBe('dream:notification-signal-cleanup');
     expect(firstCall.cronExpression).toBe('0 3 * * *');

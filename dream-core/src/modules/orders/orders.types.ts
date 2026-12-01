@@ -1,0 +1,568 @@
+/** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
+
+import type { PoolClient, QueryResultRow } from 'pg';
+import { z } from 'zod';
+
+export const ShortIdSchema = z.string().trim().min(1).max(12);
+
+export type OrderKind = 'ONE_ON_ONE' | 'GROUP';
+export type OrderSource = 'MANUAL' | 'AUTO_RENEWAL' | 'QUICK_BOOKING';
+export type OrderStatus = 'PENDING_CONFIRM' | 'PAID' | 'CANCELLED';
+export type NegotiationStatus = 'PENDING_MONITOR' | 'HANDLED';
+export type ProofUploaderRole = 'MONITOR' | 'ADMIN' | 'PARENT';
+
+export type TimeslotKind = 'ONE_ON_ONE' | 'GROUP';
+export type TimeslotStatus = 'UNSCHEDULED' | 'SCHEDULED' | 'COMPLETED' | 'CANCELLED';
+export type TimeslotScheduleKind = 'FIXED' | 'TEMP';
+export type TimeslotCancelledReason = 'DEDUCTION' | 'CLASS_DISSOLVE' | 'ABNORMAL_ROLLBACK';
+export type TimeslotLeaveState = 'NONE' | 'PENDING_REASSIGN';
+
+export type DeductionKind = 'ONE_ON_ONE_MANUAL' | 'GROUP_CLASS_DISSOLVE';
+export type DeductionSourceTag = 'DISSOLVE_REFUND' | 'DISSOLVE_CARRYOVER';
+export type DeductionDisputeStatus = 'NONE' | 'PENDING_MASTER_REVIEW' | 'RESOLVED';
+
+export const AdjustTagEnum = z.enum([
+  'CHANGE_TIME',
+  'CHANGE_TEACHER',
+  'PAUSE_RENEWAL',
+  'CHANGE_LESSON_COUNT',
+  'OTHER',
+]);
+export type AdjustTag = z.infer<typeof AdjustTagEnum>;
+
+export const OrderItemInputSchema = z.object({
+  priceTierId: ShortIdSchema,
+  lessonCount: z.number().int().min(1).max(200),
+});
+export type OrderItemInput = z.infer<typeof OrderItemInputSchema>;
+
+export const CreateOneOnOneOrderSchema = z
+  .object({
+    studentProfileId: ShortIdSchema,
+    intendedTeacherProfileId: ShortIdSchema.optional(),
+    hasExtraPrepFee: z.boolean().default(false),
+    items: z.array(OrderItemInputSchema).min(1).max(10),
+    receivedPoints: z.number().int().positive(),
+    forceSubmit: z.boolean().default(false),
+    forceReason: z.string().trim().min(1).max(200).optional(),
+    proofKeys: z.array(z.string().trim().min(1).max(512)).max(5).default([]),
+  })
+  .superRefine((val, ctx) => {
+    if (val.forceSubmit && !val.forceReason) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['forceReason'],
+        message: 'Force submit reason is required when forceSubmit is true',
+      });
+    }
+    if (!val.forceSubmit && val.forceReason) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['forceReason'],
+        message: 'Force submit reason must only be provided when forceSubmit is true',
+      });
+    }
+  });
+export type CreateOneOnOneOrderInput = z.input<typeof CreateOneOnOneOrderSchema>;
+
+export const CreateGroupOrderSchema = z.object({
+  classId: ShortIdSchema,
+  lessonCount: z
+    .number()
+    .int()
+    .min(4)
+    .max(200)
+    .refine((n) => n % 4 === 0, 'Group order lessonCount must be a multiple of 4'),
+  receivedPoints: z.number().int().positive(),
+  linkedDissolvedClassId: ShortIdSchema.optional(),
+  businessRemark: z.string().trim().max(200).optional(),
+  proofKeys: z.array(z.string().trim().min(1).max(512)).max(5).default([]),
+});
+export type CreateGroupOrderInput = z.input<typeof CreateGroupOrderSchema>;
+
+export const CancelOrderSchema = z.object({
+  reason: z.string().trim().min(1).max(200),
+  expectedEditVersion: z.number().int().nonnegative(),
+});
+export type CancelOrderInput = z.infer<typeof CancelOrderSchema>;
+
+export const AddOrderProofsSchema = z.object({
+  proofKeys: z.array(z.string().trim().min(1).max(512)).min(1).max(5),
+});
+export type AddOrderProofsInput = z.infer<typeof AddOrderProofsSchema>;
+
+export const HoldSlotDraftSchema = z.object({
+  weekday: z.number().int().min(1).max(7),
+  startSlot: z.number().int().min(0).max(47),
+  weekIndex: z.number().int().min(1).max(4).optional(),
+});
+export type HoldSlotDraft = z.infer<typeof HoldSlotDraftSchema>;
+
+export const UpdateAutoRenewalOrderSchema = z.object({
+  expectedEditVersion: z.number().int().nonnegative(),
+  lessonCount: z
+    .number()
+    .int()
+    .min(4)
+    .refine((n) => n % 4 === 0, 'Lesson count must be a multiple of 4'),
+  receivedPoints: z.number().int().positive(),
+  teacherProfileId: ShortIdSchema.optional(),
+  holdSlots: z.array(HoldSlotDraftSchema).max(40),
+  forceReason: z.string().trim().min(1).max(200).optional(),
+});
+export type UpdateAutoRenewalOrderInput = z.infer<typeof UpdateAutoRenewalOrderSchema>;
+
+export const ParentRenewalActionSchema = z.discriminatedUnion('action', [
+  z.object({
+    action: z.literal('ATTACH_PROOF'),
+    proofKeys: z.array(z.string().trim().min(1).max(512)).min(1).max(5),
+  }),
+  z.object({
+    action: z.literal('REQUEST_ADJUST'),
+    tags: z.array(AdjustTagEnum).min(1),
+    note: z.string().trim().max(200),
+  }),
+  z.object({
+    action: z.literal('DECLINE_RENEWAL'),
+  }),
+]);
+export type ParentRenewalActionInput = z.infer<typeof ParentRenewalActionSchema>;
+
+export const ReallocateGroupInputSchema = z.object({
+  priceTierPoints: z.number().int().positive(),
+  extraPrepFeePoints: z.union([z.literal(0), z.literal(10)]),
+  lessonCount: z.number().int().min(0),
+});
+export type ReallocateGroupInput = z.infer<typeof ReallocateGroupInputSchema>;
+
+export const ReallocateCreditsSchema = z.object({
+  fromStudentProfileId: ShortIdSchema,
+  toStudentProfileId: ShortIdSchema,
+  groups: z.array(ReallocateGroupInputSchema).min(1),
+  remark: z.string().trim().min(1).max(200),
+});
+export type ReallocateCreditsInput = z.infer<typeof ReallocateCreditsSchema>;
+
+export const DeductionGroupInputSchema = z.object({
+  priceTierPoints: z.number().int().positive(),
+  extraPrepFeePoints: z.union([z.literal(0), z.literal(10)]),
+  holderId: ShortIdSchema,
+  lessonCount: z.number().int().min(0),
+});
+export type DeductionGroupInput = z.infer<typeof DeductionGroupInputSchema>;
+
+export const CreateCreditDeductionSchema = z.object({
+  studentProfileId: ShortIdSchema,
+  groups: z.array(DeductionGroupInputSchema).min(1),
+  financeRemark: z.string().trim().min(1).max(200),
+  confirmNickname: z.string().trim().min(1),
+  confirmTotalLessons: z.number().int().positive(),
+  proofKeys: z.array(z.string().trim().min(1).max(512)).max(5).default([]),
+});
+export type CreateCreditDeductionInput = z.input<typeof CreateCreditDeductionSchema>;
+
+export const RaiseDeductionDisputeSchema = z.object({
+  note: z.string().trim().min(1).max(200),
+});
+export type RaiseDeductionDisputeInput = z.infer<typeof RaiseDeductionDisputeSchema>;
+
+export interface OrderActorContext {
+  accountId: string;
+  role: 'ADMIN' | 'MONITOR' | 'PARENT';
+  isPermanentMasterAdmin?: boolean;
+}
+
+// --- DB Row & Domain Record Types ---
+
+export interface CourseOrderRow extends QueryResultRow {
+  id: string;
+  order_kind: string;
+  source: string;
+  status: string;
+  student_profile_id: string | null;
+  parent_account_id: string | null;
+  class_id: string | null;
+  holder_account_id: string;
+  intended_teacher_profile_id: string | null;
+  has_extra_prep_fee: boolean;
+  total_lessons: number;
+  expected_points: number | null;
+  received_points: number;
+  force_submit_reason: string | null;
+  cancel_reason: string | null;
+  negotiation_status: string | null;
+  negotiation_tags: string[] | string | null;
+  negotiation_note: string | null;
+  has_proof: boolean;
+  renewal_cycle_start: Date | string | null;
+  renewal_target_key: string | null;
+  overdue_cancel_at: Date | string | null;
+  hold_skip_reason: string | null;
+  linked_dissolved_class_id: string | null;
+  business_remark: string | null;
+  edit_version: number;
+  created_by: string;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
+
+export interface CourseOrderRecord {
+  id: string;
+  orderKind: OrderKind;
+  source: OrderSource;
+  status: OrderStatus;
+  studentProfileId: string | null;
+  parentAccountId: string | null;
+  classId: string | null;
+  holderAccountId: string;
+  intendedTeacherProfileId: string | null;
+  hasExtraPrepFee: boolean;
+  totalLessons: number;
+  expectedPoints: number | null;
+  receivedPoints: number;
+  forceSubmitReason: string | null;
+  cancelReason: string | null;
+  negotiationStatus: NegotiationStatus | null;
+  negotiationTags: string[] | null;
+  negotiationNote: string | null;
+  hasProof: boolean;
+  renewalCycleStart: string | null;
+  renewalTargetKey: string | null;
+  overdueCancelAt: Date | null;
+  holdSkipReason: string | null;
+  linkedDissolvedClassId: string | null;
+  businessRemark: string | null;
+  editVersion: number;
+  createdBy: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface CourseOrderItemRow extends QueryResultRow {
+  id: string;
+  order_id: string;
+  line_no: number;
+  price_tier_id: string;
+  price_tier_points: number;
+  lesson_count: number;
+  allocated_points: number;
+  created_at: Date | string;
+}
+
+export interface CourseOrderItemRecord {
+  id: string;
+  orderId: string;
+  lineNo: number;
+  priceTierId: string;
+  priceTierPoints: number;
+  lessonCount: number;
+  allocatedPoints: number;
+  createdAt: Date;
+}
+
+export interface CourseOrderProofRow extends QueryResultRow {
+  id: string;
+  order_id: string;
+  object_key: string;
+  uploaded_by: string;
+  uploader_role: string;
+  created_at: Date | string;
+}
+
+export interface CourseOrderProofRecord {
+  id: string;
+  orderId: string;
+  objectKey: string;
+  uploadedBy: string;
+  uploaderRole: ProofUploaderRole;
+  createdAt: Date;
+}
+
+export interface ReallocationSliceDetail {
+  orderId: string;
+  holderAccountId: string;
+  priceTierPoints: number;
+  extraPrepFeePoints: 0 | 10;
+  count: number;
+}
+
+export interface CourseOrderReallocationLogRow extends QueryResultRow {
+  id: string;
+  from_student_profile_id: string;
+  to_student_profile_id: string;
+  primary_holder_account_id: string | null;
+  total_lessons: number;
+  detail_json: ReallocationSliceDetail[] | string;
+  remark: string;
+  created_by: string;
+  created_at: Date | string;
+}
+
+export interface CourseOrderReallocationLogRecord {
+  id: string;
+  fromStudentProfileId: string;
+  toStudentProfileId: string;
+  primaryHolderAccountId: string | null;
+  totalLessons: number;
+  detailJson: ReallocationSliceDetail[];
+  remark: string;
+  createdBy: string;
+  createdAt: Date;
+}
+
+export interface TimeslotRow extends QueryResultRow {
+  id: string;
+  slot_kind: string;
+  status: string;
+  order_id: string;
+  student_profile_id: string | null;
+  class_id: string | null;
+  holder_account_id: string;
+  price_tier_points: number | null;
+  extra_prep_fee_points: number;
+  total_points: number;
+  schedule_kind: string | null;
+  cancelled_reason: string | null;
+  lesson_date?: Date | string | null;
+  slot_start_at?: string | null;
+  slot_end_at?: string | null;
+  lesson_start_at?: Date | string | null;
+  lesson_end_at?: Date | string | null;
+  original_teacher_id?: string | null;
+  current_teacher_id?: string | null;
+  actual_student_profile_id?: string | null;
+  leave_state?: string | null;
+  schedule_batch_id?: string | null;
+  completed_at?: Date | string | null;
+  transfer_note?: string | null;
+  handover_transfer_order_id?: string | null;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
+
+export interface TimeslotRecord {
+  id: string;
+  slotKind: TimeslotKind;
+  status: TimeslotStatus;
+  orderId: string;
+  studentProfileId: string | null;
+  classId: string | null;
+  holderAccountId: string;
+  priceTierPoints: number | null;
+  extraPrepFeePoints: 0 | 10;
+  totalPoints: number;
+  scheduleKind: TimeslotScheduleKind | null;
+  cancelledReason: TimeslotCancelledReason | null;
+  lessonDate?: string | null;
+  slotStartAt?: string | null;
+  slotEndAt?: string | null;
+  lessonStartAt?: Date | null;
+  lessonEndAt?: Date | null;
+  originalTeacherId?: string | null;
+  currentTeacherId?: string | null;
+  actualStudentProfileId?: string | null;
+  leaveState?: TimeslotLeaveState;
+  scheduleBatchId?: string | null;
+  completedAt?: Date | null;
+  transferNote?: string | null;
+  handoverTransferOrderId?: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface UnscheduledTimeslotSummaryRow extends QueryResultRow {
+  price_tier_points: number | null;
+  extra_prep_fee_points: number;
+  holder_account_id: string;
+  lesson_count: number | string;
+  total_points: number | string;
+}
+
+export interface UnscheduledTimeslotGroupSummary {
+  priceTierPoints: number | null;
+  extraPrepFeePoints: 0 | 10;
+  holderAccountId: string;
+  lessonCount: number;
+  totalPoints: number;
+}
+
+export interface DeductionDetailEntry {
+  timeslotId: string;
+  orderId: string;
+  holderAccountId: string;
+  priceTierPoints: number | null;
+  extraPrepFeePoints: 0 | 10;
+  totalPoints: number;
+}
+
+export interface CreditDeductionRow extends QueryResultRow {
+  id: string;
+  deduction_kind: string;
+  student_profile_id: string | null;
+  class_id: string | null;
+  source_tag: string | null;
+  total_lessons: number;
+  total_points: number;
+  finance_remark: string;
+  detail_json: DeductionDetailEntry[] | string;
+  operator_account_id: string;
+  is_admin_fallback: boolean;
+  dispute_status: string;
+  dispute_note: string | null;
+  dispute_raised_at: Date | string | null;
+  dispute_resolved_by: string | null;
+  dispute_resolved_at: Date | string | null;
+  dispute_deadline_at: Date | string | null;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
+
+export interface CreditDeductionRecord {
+  id: string;
+  deductionKind: DeductionKind;
+  studentProfileId: string | null;
+  classId: string | null;
+  sourceTag: DeductionSourceTag | null;
+  totalLessons: number;
+  totalPoints: number;
+  financeRemark: string;
+  detailJson: DeductionDetailEntry[];
+  operatorAccountId: string;
+  isAdminFallback: boolean;
+  disputeStatus: DeductionDisputeStatus;
+  disputeNote: string | null;
+  disputeRaisedAt: Date | null;
+  disputeResolvedBy: string | null;
+  disputeResolvedAt: Date | null;
+  disputeDeadlineAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface CreditDeductionOrderSliceRow extends QueryResultRow {
+  id: string;
+  deduction_id: string;
+  order_id: string;
+  holder_account_id: string;
+  lesson_count: number;
+  points: number;
+}
+
+export interface CreditDeductionOrderSliceRecord {
+  id: string;
+  deductionId: string;
+  orderId: string;
+  holderAccountId: string;
+  lessonCount: number;
+  points: number;
+}
+
+export interface CreditDeductionProofRow extends QueryResultRow {
+  id: string;
+  deduction_id: string;
+  object_key: string;
+  created_at: Date | string;
+}
+
+export interface CreditDeductionProofRecord {
+  id: string;
+  deductionId: string;
+  objectKey: string;
+  createdAt: Date;
+}
+
+export interface EntityStateLogRow extends QueryResultRow {
+  id: string;
+  entity_type: string;
+  entity_id: string;
+  from_status: string | null;
+  to_status: string;
+  actor_account_id: string | null;
+  reason: string | null;
+  context_json: Record<string, unknown> | string | null;
+  trace_id: string | null;
+  created_at: Date | string;
+}
+
+export interface EntityStateLogRecord {
+  id: string;
+  entityType: string;
+  entityId: string;
+  fromStatus: string | null;
+  toStatus: string;
+  actorAccountId: string | null;
+  reason: string | null;
+  contextJson: Record<string, unknown> | null;
+  traceId: string | null;
+  createdAt: Date;
+}
+
+// --- Cross-module Ports ---
+
+export interface CreatePaidTempOrderParams {
+  studentProfileId: string;
+  teacherProfileId: string;
+  slotCount: number;
+  lessonDateUtc8: string;
+  actorAccountId: string;
+  actorRole: 'MONITOR' | 'ADMIN';
+  proofKeys?: string[];
+  traceId?: string;
+}
+
+export interface CreatePaidTempOrderResult {
+  orderId: string;
+  timeslotIds: string[];
+  priceTierPoints: number;
+}
+
+/**
+ * Writable transactional port exposed by M2 orders for M3 scheduling.
+ */
+export interface OrderDeductionPort {
+  checkActiveAutoRenewalOrders(
+    client: PoolClient,
+    studentProfileId: string
+  ): Promise<{ pendingOrderIds: string[]; hasProofPendingOrder: boolean }>;
+  cancelOrderWithClient(
+    client: PoolClient,
+    orderId: string,
+    actorAccountId: string,
+    reason: string,
+    traceId?: string
+  ): Promise<CourseOrderRecord>;
+  createPaidTempOrderAndMintTimeslots(
+    client: PoolClient,
+    params: CreatePaidTempOrderParams
+  ): Promise<CreatePaidTempOrderResult>;
+}
+
+/**
+ * Optional port to resolve the permanent master admin account ID for platform-direct collections.
+ */
+export interface AdminAccountPort {
+  getPermanentMasterAdminAccountId(client?: PoolClient): Promise<string>;
+}
+
+export interface OrderSnapshotItem {
+  priceTierPoints: number | null;
+  extraPrepFeePoints: 0 | 10;
+  totalPoints: number;
+}
+
+export interface ConfirmPaymentResult {
+  order: CourseOrderRecord;
+  timeslots: TimeslotRecord[];
+  idempotent: boolean;
+}
+
+export interface ReferenceLeaveQuotaResult {
+  effectiveLessonCount: number;
+  referenceLeaveQuota: number;
+}
+
+export interface DeductionPreviewResult {
+  studentProfileId: string;
+  hasBlockingFutureSlots: boolean;
+  groups: UnscheduledTimeslotGroupSummary[];
+}

@@ -2,5 +2,6 @@
 
 export * from './MonitorHandoverWorkflow.js';
 export * from './ClassDissolveWorkflow.js';
+export * from './ClassLifecycleGuardAdapter.js';
 export * from './StudentArchiveClassCleanupAdapter.js';
 export * from './WaveAWorkspaceAdapters.js';

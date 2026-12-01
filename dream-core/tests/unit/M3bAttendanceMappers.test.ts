@@ -1,0 +1,263 @@
+/** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
+
+import type { DatabaseService } from '@topeetop/shared-core';
+import type { PoolClient } from 'pg';
+import {
+  AttendanceAnomalyMapper,
+  OperationRecordMapper,
+  SubstitutionTicketMapper,
+  TeacherLeaveRequestMapper,
+  TeacherLeaveSlotMapper,
+  TeacherSlotOccupancyMapper,
+  TimeslotMapper,
+} from '../../src/db/index.js';
+
+function createMockClient(rows: unknown[] = []) {
+  return {
+    query: jest.fn().mockResolvedValue({ rows }),
+  } as unknown as PoolClient & { query: jest.Mock };
+}
+
+function createMockDb(rows: unknown[] = []) {
+  return {
+    executeQuery: jest.fn().mockResolvedValue(rows),
+    getOne: jest.fn().mockResolvedValue(rows[0] ?? null),
+  } as unknown as DatabaseService & { executeQuery: jest.Mock; getOne: jest.Mock };
+}
+
+describe('M3B Mappers (DI White-Box)', () => {
+  it('TeacherLeaveRequestMapper & TeacherLeaveSlotMapper target dream.teacher_leave_* tables', async () => {
+    const now = new Date('2026-12-01T10:00:00.000Z');
+    const client = createMockClient([
+      {
+        id: 'tlr_001',
+        teacher_id: 'tch_1',
+        lesson_date: '2026-12-02',
+        source_type: 'TEACHER_SELF',
+        status: 'ACTIVE',
+        reason: 'Medical appointment',
+        slot_starts_json: ['09:00', '09:30'],
+        affected_timeslot_ids_json: ['ts_1'],
+        handoff_snapshot_json: null,
+        created_by: 'acc_1',
+        created_role: 'TEACHER',
+        created_at: now,
+        updated_at: now,
+      },
+    ]);
+
+    const reqMapper = new TeacherLeaveRequestMapper();
+    const created = await reqMapper.create(
+      {
+        id: 'tlr_001',
+        teacherId: 'tch_1',
+        lessonDate: '2026-12-02',
+        sourceType: 'TEACHER_SELF',
+        status: 'ACTIVE',
+        reason: 'Medical appointment',
+        slotStarts: ['09:00', '09:30'],
+        affectedTimeslotIds: ['ts_1'],
+        createdBy: 'acc_1',
+        createdRole: 'TEACHER',
+      },
+      client
+    );
+    expect(created.id).toBe('tlr_001');
+    expect(created.slotStarts).toEqual(['09:00', '09:30']);
+    expect(client.query.mock.calls[0][0]).toContain('INSERT INTO dream.teacher_leave_requests');
+
+    const slotClient = createMockClient([
+      {
+        id: 'tls_001',
+        leave_request_id: 'tlr_001',
+        timeslot_id: 'ts_1',
+        is_active: true,
+        created_at: now,
+      },
+    ]);
+    const slotMapper = new TeacherLeaveSlotMapper();
+    const slots = await slotMapper.bulkInsertActive('tlr_001', ['ts_1'], slotClient);
+    expect(slots).toHaveLength(1);
+    expect(slots[0].isActive).toBe(true);
+    expect(slotClient.query.mock.calls[0][0]).toContain('INSERT INTO dream.teacher_leave_slots');
+  });
+
+  it('SubstitutionTicketMapper creates, assigns, reverts, and cancels tickets in dream.substitution_tickets', async () => {
+    const now = new Date('2026-12-01T10:00:00.000Z');
+    const client = createMockClient([
+      {
+        id: 'sub_001',
+        timeslot_id: 'ts_1',
+        leave_request_id: null,
+        slot_kind: 'GROUP',
+        original_teacher_id: 'tch_1',
+        substitute_teacher_id: null,
+        status: 'PENDING_ASSIGN',
+        attribution: null,
+        cancel_code: null,
+        is_under_3h: false,
+        is_cross_group_rescue: false,
+        is_cross_high_tier: false,
+        cancel_reason: null,
+        handled_by: 'mon_1',
+        handled_by_name: 'Monitor A',
+        created_at: now,
+        updated_at: now,
+      },
+    ]);
+    const mapper = new SubstitutionTicketMapper();
+    const ticket = await mapper.create(
+      {
+        id: 'sub_001',
+        timeslotId: 'ts_1',
+        slotKind: 'GROUP',
+        originalTeacherId: 'tch_1',
+        status: 'PENDING_ASSIGN',
+        handledBy: 'mon_1',
+        handledByName: 'Monitor A',
+      },
+      client
+    );
+    expect(ticket.slotKind).toBe('GROUP');
+    expect(ticket.attribution).toBeNull();
+    expect(client.query.mock.calls[0][0]).toContain('INSERT INTO dream.substitution_tickets');
+
+    await mapper.markCancelled(
+      {
+        id: 'sub_001',
+        cancelCode: 'SUBSTITUTE_ABSENT',
+        cancelReason: 'No show',
+      },
+      client
+    );
+    expect(client.query.mock.calls[1][0]).toContain('UPDATE dream.substitution_tickets');
+    expect(client.query.mock.calls[1][1]).toContain('SUBSTITUTE_ABSENT');
+  });
+
+  it('AttendanceAnomalyMapper enforces STUDENT domain is_irregular_counted = false and supports salary query', async () => {
+    const now = new Date('2026-12-01T10:00:00.000Z');
+    const client = createMockClient([
+      {
+        id: 'ano_001',
+        record_domain: 'STUDENT',
+        teacher_id: null,
+        student_profile_id: 'stu_1',
+        timeslot_id: 'ts_1',
+        slot_kind: 'ONE_ON_ONE',
+        anomaly_type: 'STUDENT_UNDER_3H_CHANGE',
+        time_window_bucket: 'UNDER_3H',
+        hours_before_start: '1.50',
+        is_irregular_counted: false,
+        week_start_date: '2026-11-30',
+        source_role: 'MONITOR',
+        operator_id: 'mon_1',
+        reason: 'Last minute reschedule',
+        disposition_result: 'LENIENT_RETURN',
+        status: 'ACTIVE',
+        created_at: now,
+        updated_at: now,
+      },
+    ]);
+    const mapper = new AttendanceAnomalyMapper();
+    const created = await mapper.create(
+      {
+        id: 'ano_001',
+        recordDomain: 'STUDENT',
+        studentProfileId: 'stu_1',
+        timeslotId: 'ts_1',
+        slotKind: 'ONE_ON_ONE',
+        anomalyType: 'STUDENT_UNDER_3H_CHANGE',
+        timeWindowBucket: 'UNDER_3H',
+        hoursBeforeStart: 1.5,
+        isIrregularCounted: true, // must be forced to false by mapper for STUDENT domain
+        weekStartDate: '2026-11-30',
+        sourceRole: 'MONITOR',
+        operatorId: 'mon_1',
+        reason: 'Last minute reschedule',
+      },
+      client
+    );
+    expect(created.isIrregularCounted).toBe(false);
+    expect(client.query.mock.calls[0][1][9]).toBe(false);
+
+    const mockDb = createMockDb([]);
+    const readMapper = new AttendanceAnomalyMapper(mockDb);
+    await readMapper.findWeeklyAnomaliesForSalary(['tch_1'], '2026-11-30', '2026-12-06');
+    expect(mockDb.executeQuery).toHaveBeenCalledWith(
+      expect.stringContaining('FROM dream.attendance_anomalies'),
+      [['tch_1'], '2026-11-30', '2026-12-06']
+    );
+  });
+
+  it('OperationRecordMapper appends and lists dream.operation_records', async () => {
+    const now = new Date('2026-12-01T10:00:00.000Z');
+    const client = createMockClient([
+      {
+        id: 'opr_001',
+        operator_id: 'mon_1',
+        operator_name: 'Monitor A',
+        operator_role: 'MONITOR',
+        action_type: 'ASSIGN_SUB',
+        target_summary: 'Ticket sub_1',
+        detail_summary: 'Assigned tch_2',
+        responsible_teacher_id: 'tch_1',
+        is_under_3h: true,
+        is_cross_group_rescue: true,
+        orig_owner_name: 'Monitor B',
+        reason: 'Urgent cover',
+        context_json: { timeslotId: 'ts_1' },
+        created_at: now,
+      },
+    ]);
+    const mapper = new OperationRecordMapper();
+    const record = await mapper.append(
+      {
+        id: 'opr_001',
+        operatorId: 'mon_1',
+        operatorName: 'Monitor A',
+        operatorRole: 'MONITOR',
+        actionType: 'ASSIGN_SUB',
+        targetSummary: 'Ticket sub_1',
+        detailSummary: 'Assigned tch_2',
+        responsibleTeacherId: 'tch_1',
+        isUnder3h: true,
+        isCrossGroupRescue: true,
+        origOwnerName: 'Monitor B',
+        reason: 'Urgent cover',
+        contextJson: { timeslotId: 'ts_1' },
+      },
+      client
+    );
+    expect(record.isCrossGroupRescue).toBe(true);
+    expect(client.query.mock.calls[0][0]).toContain('INSERT INTO dream.operation_records');
+
+    const mockDb = createMockDb([]);
+    const listMapper = new OperationRecordMapper(mockDb);
+    await listMapper.list({ operatorId: 'mon_1', limit: 20, offset: 0 });
+    expect(mockDb.executeQuery).toHaveBeenCalledWith(
+      expect.stringContaining('FROM dream.operation_records'),
+      ['mon_1', 20, 0]
+    );
+  });
+
+  it('TimeslotMapper and TeacherSlotOccupancyMapper M3B helpers issue dream-prefixed queries', async () => {
+    const mockDb = createMockDb([]);
+    const tsMapper = new TimeslotMapper(mockDb);
+    await tsMapper.findExpiredPendingReassign1v1(new Date('2026-12-01T12:00:00.000Z'));
+    expect(mockDb.executeQuery).toHaveBeenCalledWith(
+      expect.stringContaining("leave_state = 'PENDING_REASSIGN'"),
+      [expect.any(Date)]
+    );
+
+    const occMapper = new TeacherSlotOccupancyMapper(mockDb);
+    const busy = await occMapper.findBusyTeacherIdsInSlots(
+      ['tch_1'],
+      [{ lessonDate: '2026-12-02', slotStartAt: '09:00' }]
+    );
+    expect(busy.size).toBe(0);
+    expect(mockDb.executeQuery).toHaveBeenCalledWith(
+      expect.stringContaining('FROM dream.teacher_slot_occupancies'),
+      [['tch_1'], ['2026-12-02'], ['09:00']]
+    );
+  });
+});

@@ -1,0 +1,111 @@
+/** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
+
+import { request } from './auth';
+import type { TimeslotDto } from './orders';
+
+export type SchedulingBatchMode = 'TEMP_1V1' | 'FIXED_4W' | 'GROUP_4W' | 'GROUP_MAKEUP';
+
+export interface AvailabilityTeacherSummary {
+  teacherId: string;
+  displayName: string;
+  priceTierPoints: number | null;
+  monitorProfileId: string | null;
+  resignationDate: string | null;
+  openSlotCount: number;
+  matchScore: number;
+  availableByDate: Record<string, string[]>;
+}
+
+export interface AvailabilityBoardDto {
+  dateFrom: string;
+  dateTo: string;
+  mode: 'TEMP' | 'FIXED' | 'GROUP';
+  teachers: AvailabilityTeacherSummary[];
+}
+
+export interface SubmitSchedulingBatchPayload {
+  mode: SchedulingBatchMode;
+  teacherId: string;
+  studentProfileId?: string;
+  classId?: string;
+  priceTierPoints?: number;
+  slots: Array<{ lessonDate: string; slotStartAt: string }>;
+  idempotencyKey?: string;
+}
+
+export interface SubmitSchedulingBatchResult {
+  batchId: string;
+  scheduledCount: number;
+  remainingUnscheduledCount: number;
+  slotIds: string[];
+  replacedRenewalOrderId: string | null;
+  idempotent: boolean;
+}
+
+export interface QuickBookAndOrderPayload {
+  studentProfileId: string;
+  teacherId: string;
+  lessonDate: string;
+  slotStartAt: string;
+  count: number;
+  idempotencyKey: string;
+  proofKeys?: string[];
+}
+
+export interface QuickBookAndOrderResult {
+  orderId: string;
+  batchId: string;
+  slotIds: string[];
+  priceTierPoints: number;
+  crossGroup: boolean;
+  idempotent: boolean;
+}
+
+export function getAvailabilityBoard(params: {
+  studentProfileId?: string;
+  classId?: string;
+  mode?: 'TEMP' | 'FIXED' | 'GROUP';
+  dateFrom?: string;
+  dateTo?: string;
+  priceTier?: number;
+}): Promise<AvailabilityBoardDto> {
+  const qs = new URLSearchParams();
+  if (params.studentProfileId) qs.set('studentProfileId', params.studentProfileId);
+  if (params.classId) qs.set('classId', params.classId);
+  if (params.mode) qs.set('mode', params.mode);
+  if (params.dateFrom) qs.set('dateFrom', params.dateFrom);
+  if (params.dateTo) qs.set('dateTo', params.dateTo);
+  if (params.priceTier !== undefined) qs.set('priceTier', String(params.priceTier));
+  const query = qs.toString();
+  return request<AvailabilityBoardDto>(
+    `/api/dream/v1/scheduling/availability-board${query ? `?${query}` : ''}`
+  );
+}
+
+export function submitSchedulingBatch(
+  payload: SubmitSchedulingBatchPayload
+): Promise<SubmitSchedulingBatchResult> {
+  return request<SubmitSchedulingBatchResult>('/api/dream/v1/scheduling/batches', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function quickBookAndOrder(
+  payload: QuickBookAndOrderPayload
+): Promise<QuickBookAndOrderResult> {
+  return request<QuickBookAndOrderResult>('/api/dream/v1/scheduling/quick-book-and-order', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function unscheduleTimeslot(timeslotId: string): Promise<{ timeslot: TimeslotDto }> {
+  return request<{ timeslot: TimeslotDto }>(
+    `/api/dream/v1/scheduling/timeslots/${encodeURIComponent(timeslotId)}/unschedule`,
+    {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }
+  );
+}

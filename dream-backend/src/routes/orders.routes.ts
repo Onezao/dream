@@ -1,0 +1,258 @@
+/** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
+
+import type { FastifyPluginAsync } from 'fastify';
+import { ZodTypeProvider } from 'fastify-type-provider-zod';
+import { z } from 'zod';
+import {
+  AddOrderProofsSchema,
+  CancelOrderSchema,
+  CourseOrderItemMapper,
+  CourseOrderMapper,
+  CourseOrderProofMapper,
+  CourseOrderService,
+  CreateCreditDeductionSchema,
+  CreateGroupOrderSchema,
+  CreateOneOnOneOrderSchema,
+  CreditDeductionOrderSliceMapper,
+  CreditDeductionService,
+  EntityStateLogMapper,
+  ParentRenewalActionSchema,
+  RaiseDeductionDisputeSchema,
+  ReallocateCreditsSchema,
+  ShortIdSchema,
+  TimeslotMapper,
+  UpdateAutoRenewalOrderSchema,
+} from '@topeetop/dream-core';
+import {
+  authenticateAndResolveProfile,
+  requireRole,
+  verifyActiveAccount,
+} from '../middlewares/auth.middleware.js';
+import { OrdersController } from '../controllers/OrdersController.js';
+
+export interface OrdersRouteOptions {
+  courseOrderService?: CourseOrderService;
+  creditDeductionService?: CreditDeductionService;
+  courseOrderMapper?: CourseOrderMapper;
+  courseOrderItemMapper?: CourseOrderItemMapper;
+  courseOrderProofMapper?: CourseOrderProofMapper;
+  timeslotMapper?: TimeslotMapper;
+  entityStateLogMapper?: EntityStateLogMapper;
+  deductionSliceMapper?: CreditDeductionOrderSliceMapper;
+}
+
+const OrderIdParamsSchema = z.object({
+  id: ShortIdSchema,
+});
+
+const ListOrdersQuerySchema = z.object({
+  status: z.enum(['PENDING_CONFIRM', 'PAID', 'CANCELLED']).optional(),
+  orderKind: z.enum(['ONE_ON_ONE', 'GROUP']).optional(),
+  studentProfileId: ShortIdSchema.optional(),
+  holderAccountId: ShortIdSchema.optional(),
+  limit: z.coerce.number().int().min(1).max(200).optional(),
+  offset: z.coerce.number().int().min(0).optional(),
+});
+
+const CreateOrderBodySchema = z.union([CreateOneOnOneOrderSchema, CreateGroupOrderSchema]);
+
+const PreviewDeductionBodySchema = z.object({
+  studentProfileId: ShortIdSchema,
+});
+
+const ListDeductionsQuerySchema = z.object({
+  cursorTs: z.string().optional(),
+  cursorId: ShortIdSchema.optional(),
+  limit: z.coerce.number().int().min(1).max(500).optional(),
+  studentProfileId: ShortIdSchema.optional(),
+});
+
+export const ordersRoutes: FastifyPluginAsync<OrdersRouteOptions> = async (
+  fastify,
+  options
+): Promise<void> => {
+  const controller = new OrdersController({
+    courseOrderService: options?.courseOrderService,
+    creditDeductionService: options?.creditDeductionService,
+    courseOrderMapper: options?.courseOrderMapper,
+    courseOrderItemMapper: options?.courseOrderItemMapper,
+    courseOrderProofMapper: options?.courseOrderProofMapper,
+    timeslotMapper: options?.timeslotMapper,
+    entityStateLogMapper: options?.entityStateLogMapper,
+    deductionSliceMapper: options?.deductionSliceMapper,
+  });
+
+  const server = fastify.withTypeProvider<ZodTypeProvider>();
+  server.addHook('preHandler', authenticateAndResolveProfile);
+
+  // ==========================================
+  // M2A Course Orders
+  // ==========================================
+
+  server.post(
+    '/orders',
+    {
+      preHandler: [requireRole(['admin', 'monitor']), verifyActiveAccount],
+      schema: {
+        body: CreateOrderBodySchema,
+      },
+    },
+    controller.createOrder
+  );
+
+  server.get(
+    '/orders',
+    {
+      preHandler: [requireRole(['admin', 'monitor', 'parent'])],
+      schema: {
+        querystring: ListOrdersQuerySchema,
+      },
+    },
+    controller.listOrders
+  );
+
+  server.post(
+    '/orders/transfer',
+    {
+      preHandler: [requireRole(['admin', 'monitor']), verifyActiveAccount],
+      schema: {
+        body: ReallocateCreditsSchema,
+      },
+    },
+    controller.transferCredits
+  );
+
+  // ==========================================
+  // M2B Credit Deductions (static before :id)
+  // ==========================================
+
+  server.post(
+    '/orders/deductions/preview',
+    {
+      preHandler: [requireRole(['admin', 'monitor'])],
+      schema: {
+        body: PreviewDeductionBodySchema,
+      },
+    },
+    controller.previewDeduction
+  );
+
+  server.post(
+    '/orders/deductions',
+    {
+      preHandler: [requireRole(['admin', 'monitor']), verifyActiveAccount],
+      schema: {
+        body: CreateCreditDeductionSchema,
+      },
+    },
+    controller.createDeduction
+  );
+
+  server.get(
+    '/orders/deductions',
+    {
+      preHandler: [requireRole(['admin', 'monitor', 'parent'])],
+      schema: {
+        querystring: ListDeductionsQuerySchema,
+      },
+    },
+    controller.listDeductions
+  );
+
+  server.post(
+    '/orders/deductions/:id/dispute',
+    {
+      preHandler: [requireRole(['admin', 'monitor']), verifyActiveAccount],
+      schema: {
+        params: OrderIdParamsSchema,
+        body: RaiseDeductionDisputeSchema,
+      },
+    },
+    controller.raiseDispute
+  );
+
+  server.post(
+    '/orders/deductions/:id/resolve-dispute',
+    {
+      preHandler: [requireRole('admin'), verifyActiveAccount],
+      schema: {
+        params: OrderIdParamsSchema,
+      },
+    },
+    controller.resolveDispute
+  );
+
+  // ==========================================
+  // M2A Single Order Operations
+  // ==========================================
+
+  server.get(
+    '/orders/:id',
+    {
+      preHandler: [requireRole(['admin', 'monitor', 'parent'])],
+      schema: {
+        params: OrderIdParamsSchema,
+      },
+    },
+    controller.getOrderDetail
+  );
+
+  server.post(
+    '/orders/:id/proof',
+    {
+      preHandler: [requireRole(['admin', 'monitor', 'parent']), verifyActiveAccount],
+      schema: {
+        params: OrderIdParamsSchema,
+        body: AddOrderProofsSchema,
+      },
+    },
+    controller.addProof
+  );
+
+  server.post(
+    '/orders/:id/confirm-payment',
+    {
+      preHandler: [requireRole(['admin', 'monitor']), verifyActiveAccount],
+      schema: {
+        params: OrderIdParamsSchema,
+      },
+    },
+    controller.confirmPayment
+  );
+
+  server.patch(
+    '/orders/:id',
+    {
+      preHandler: [requireRole(['admin', 'monitor']), verifyActiveAccount],
+      schema: {
+        params: OrderIdParamsSchema,
+        body: UpdateAutoRenewalOrderSchema,
+      },
+    },
+    controller.updateAutoRenewalOrder
+  );
+
+  server.post(
+    '/orders/:id/cancel',
+    {
+      preHandler: [requireRole(['admin', 'monitor']), verifyActiveAccount],
+      schema: {
+        params: OrderIdParamsSchema,
+        body: CancelOrderSchema,
+      },
+    },
+    controller.cancelOrder
+  );
+
+  server.post(
+    '/orders/:id/renewal-action',
+    {
+      preHandler: [requireRole('parent'), verifyActiveAccount],
+      schema: {
+        params: OrderIdParamsSchema,
+        body: ParentRenewalActionSchema,
+      },
+    },
+    controller.handleParentRenewalAction
+  );
+};

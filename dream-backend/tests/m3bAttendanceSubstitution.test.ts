@@ -1,0 +1,542 @@
+/** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
+
+process.env.NODE_ENV = 'test';
+
+import type { FastifyInstance } from 'fastify';
+import { ApiError } from '@topeetop/shared-core';
+import {
+  AttendanceAnomalyMapper,
+  AttendanceService,
+  IdentityContextService,
+  LeaveAndRescheduleService,
+  OperationRecordMapper,
+  SubstitutionService,
+  TeacherHistoryService,
+  type RoleResolutionSnapshot,
+} from '@topeetop/dream-core';
+import { buildApp } from '../src/app.js';
+import { resetConfigCache } from '../src/config/env.config.js';
+import { resetIdentityContextService } from '../src/middlewares/auth.middleware.js';
+
+function createMockIdentityService(snapshot: RoleResolutionSnapshot): IdentityContextService {
+  const service = new IdentityContextService();
+  jest.spyOn(service, 'resolveRolesFromCache').mockResolvedValue(snapshot);
+  return service;
+}
+
+const monitorSnapshot: RoleResolutionSnapshot = {
+  accountId: 'acc_mon_0001',
+  primaryRole: 'monitor',
+  effectiveRoles: ['monitor'],
+  adminAccount: null,
+  monitorProfile: { id: 'mon_00000001', displayName: 'Monitor Alpha', status: 'ACTIVE' },
+  teacherProfile: null,
+};
+
+const adminSnapshot: RoleResolutionSnapshot = {
+  accountId: 'acc_adm_0001',
+  primaryRole: 'admin',
+  effectiveRoles: ['admin'],
+  adminAccount: { id: 'adm_00000001', displayName: 'Admin One', isPermanentPrimary: false },
+  monitorProfile: null,
+  teacherProfile: null,
+};
+
+const teacherSnapshot: RoleResolutionSnapshot = {
+  accountId: 'acc_tch_0001',
+  primaryRole: 'teacher',
+  effectiveRoles: ['teacher'],
+  adminAccount: null,
+  monitorProfile: null,
+  teacherProfile: { id: 'tch_00000001', displayName: 'Teacher Daisy', status: 'ACTIVE' },
+};
+
+const parentSnapshot: RoleResolutionSnapshot = {
+  accountId: 'acc_par_0001',
+  primaryRole: 'parent',
+  effectiveRoles: ['parent'],
+  adminAccount: null,
+  monitorProfile: null,
+  teacherProfile: null,
+};
+
+describe('M3B Attendance, Leave & Substitution API routes', () => {
+  let app: FastifyInstance | null = null;
+  const originalFetch = global.fetch;
+
+  beforeEach(() => {
+    resetConfigCache();
+    resetIdentityContextService();
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ user: { id: 'acc_test_0001' } }),
+    } as unknown as Response);
+  });
+
+  afterEach(async () => {
+    global.fetch = originalFetch;
+    if (app) {
+      await app.close();
+      app = null;
+    }
+    jest.restoreAllMocks();
+  });
+
+  it('handles 1v1 leave, same-teacher move, change-student, teacher leave & resume, and mark-exception', async () => {
+    const leaveAndRescheduleService = new LeaveAndRescheduleService();
+    const attendanceService = new AttendanceService();
+
+    jest.spyOn(leaveAndRescheduleService, 'submitOneOnOneLeave').mockResolvedValue({
+      processedTimeslotIds: ['ts_00000001'],
+      disposition: 'UNSCHEDULED',
+      operationRecordId: 'opr_00000001',
+      isCrossGroupRescue: false,
+    });
+    jest.spyOn(leaveAndRescheduleService, 'moveSameTeacher').mockResolvedValue({
+      movedTimeslotIds: ['ts_00000001'],
+      operationRecordId: 'opr_00000002',
+      isCrossGroupRescue: false,
+    });
+    jest.spyOn(leaveAndRescheduleService, 'changeStudent').mockResolvedValue({
+      timeslotId: 'ts_00000001',
+      actualStudentProfileId: 'stu_00000002',
+      isCrossFamily: true,
+      operationRecordId: 'opr_00000003',
+    });
+    jest.spyOn(leaveAndRescheduleService, 'submitTeacherLeave').mockResolvedValue({
+      leaveRequestId: 'tlr_00000001',
+      affectedTimeslotIds: ['ts_00000002'],
+      idleSlotStarts: ['09:00'],
+      ticketIds: ['sub_00000001'],
+    });
+    jest.spyOn(leaveAndRescheduleService, 'resumeTeacherLeave').mockResolvedValue({
+      resumedTimeslotIds: ['ts_00000002'],
+      skippedAssignedTimeslotIds: [],
+      restoredIdleSlots: ['09:00'],
+    });
+    jest.spyOn(attendanceService, 'markException').mockResolvedValue({
+      timeslotId: 'ts_00000003',
+      action: 'TEACHER_LATE',
+      attributedTeacherId: 'tch_00000001',
+      anomalyId: 'ano_00000001',
+      operationRecordId: 'opr_00000004',
+    });
+
+    app = await buildApp({
+      skipDbInit: true,
+      identityService: createMockIdentityService(monitorSnapshot),
+      leaveAndRescheduleService,
+      attendanceService,
+    });
+
+    const leaveRes = await app.inject({
+      method: 'POST',
+      url: '/api/dream/v1/attendance/1v1-leave',
+      headers: {
+        authorization: 'Bearer mock-monitor-token',
+        'x-account-id': monitorSnapshot.accountId,
+        'x-roles': 'monitor',
+      },
+      payload: {
+        timeslotIds: ['ts_00000001'],
+        under3hDisposition: 'LENIENT_RETURN',
+        reason: 'Sick leave',
+      },
+    });
+    expect(leaveRes.statusCode).toBe(200);
+    expect(leaveRes.json()).toMatchObject({
+      processedTimeslotIds: ['ts_00000001'],
+      disposition: 'UNSCHEDULED',
+    });
+
+    const moveRes = await app.inject({
+      method: 'POST',
+      url: '/api/dream/v1/attendance/same-teacher-move',
+      headers: {
+        authorization: 'Bearer mock-monitor-token',
+        'x-account-id': monitorSnapshot.accountId,
+        'x-roles': 'monitor',
+      },
+      payload: {
+        timeslotIds: ['ts_00000001'],
+        targetLessonDate: '2026-12-10',
+        targetSlotStartAt: '19:00',
+      },
+    });
+    expect(moveRes.statusCode).toBe(200);
+    expect(moveRes.json().movedTimeslotIds).toEqual(['ts_00000001']);
+
+    const changeRes = await app.inject({
+      method: 'POST',
+      url: '/api/dream/v1/attendance/change-student',
+      headers: {
+        authorization: 'Bearer mock-monitor-token',
+        'x-account-id': monitorSnapshot.accountId,
+        'x-roles': 'monitor',
+      },
+      payload: {
+        timeslotId: 'ts_00000001',
+        targetStudentProfileId: 'stu_00000002',
+        crossFamilyNote: 'Parent agreed to swap',
+      },
+    });
+    expect(changeRes.statusCode).toBe(200);
+    expect(changeRes.json().isCrossFamily).toBe(true);
+
+    const tLeaveRes = await app.inject({
+      method: 'POST',
+      url: '/api/dream/v1/attendance/teacher-leave',
+      headers: {
+        authorization: 'Bearer mock-monitor-token',
+        'x-account-id': monitorSnapshot.accountId,
+        'x-roles': 'monitor',
+      },
+      payload: {
+        teacherId: 'tch_00000001',
+        lessonDate: '2026-12-10',
+        slotStartAts: ['09:00', '09:30'],
+        reason: 'Sudden fever',
+      },
+    });
+    expect(tLeaveRes.statusCode).toBe(200);
+    expect(tLeaveRes.json().leaveRequestId).toBe('tlr_00000001');
+
+    const tResumeRes = await app.inject({
+      method: 'POST',
+      url: '/api/dream/v1/attendance/teacher-leave/resume',
+      headers: {
+        authorization: 'Bearer mock-monitor-token',
+        'x-account-id': monitorSnapshot.accountId,
+        'x-roles': 'monitor',
+      },
+      payload: {
+        teacherId: 'tch_00000001',
+        lessonDate: '2026-12-10',
+        slotStartAts: ['09:00', '09:30'],
+      },
+    });
+    expect(tResumeRes.statusCode).toBe(200);
+    expect(tResumeRes.json().resumedTimeslotIds).toEqual(['ts_00000002']);
+
+    const markRes = await app.inject({
+      method: 'POST',
+      url: '/api/dream/v1/attendance/mark-exception',
+      headers: {
+        authorization: 'Bearer mock-monitor-token',
+        'x-account-id': monitorSnapshot.accountId,
+        'x-roles': 'monitor',
+      },
+      payload: {
+        timeslotId: 'ts_00000003',
+        action: 'TEACHER_LATE',
+        reason: 'Late by 10 mins',
+      },
+    });
+    expect(markRes.statusCode).toBe(200);
+    expect(markRes.json().action).toBe('TEACHER_LATE');
+  });
+
+  it('enforces role guards and monitor isolation on operation-records and anomalies', async () => {
+    const operationRecordMapper = new OperationRecordMapper();
+    const attendanceAnomalyMapper = new AttendanceAnomalyMapper();
+
+    const listRecordsSpy = jest.spyOn(operationRecordMapper, 'list').mockResolvedValue([
+      {
+        id: 'opr_00000001',
+        operatorId: 'acc_mon_0001',
+        operatorName: 'Monitor Alpha',
+        operatorRole: 'MONITOR',
+        actionType: 'ASSIGN_SUB',
+        targetSummary: 'AliceZ12 · 19:00',
+        detailSummary: 'Assigned Daisy -> Mia',
+        responsibleTeacherId: 'tch_00000001',
+        isUnder3h: true,
+        isCrossGroupRescue: false,
+        origOwnerName: null,
+        reason: 'Emergency sub',
+        contextJson: null,
+        createdAt: new Date('2026-12-01T10:00:00Z'),
+      },
+    ]);
+    const listAnomaliesSpy = jest.spyOn(attendanceAnomalyMapper, 'list').mockResolvedValue([]);
+
+    // Monitor view: forced to own accountId even if monitorId query param is passed
+    app = await buildApp({
+      skipDbInit: true,
+      identityService: createMockIdentityService(monitorSnapshot),
+      operationRecordMapper,
+      attendanceAnomalyMapper,
+    });
+
+    const monRes = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/attendance/operation-records?monitorId=acc_other&page=1&pageSize=20',
+      headers: {
+        authorization: 'Bearer mock-monitor-token',
+        'x-account-id': monitorSnapshot.accountId,
+        'x-roles': 'monitor',
+      },
+    });
+    expect(monRes.statusCode).toBe(200);
+    expect(listRecordsSpy).toHaveBeenCalledWith({
+      operatorId: 'acc_mon_0001',
+      actionType: undefined,
+      limit: 20,
+      offset: 0,
+    });
+
+    const anomRes = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/attendance/anomalies?domain=TEACHER&weekStart=2026-12-07',
+      headers: {
+        authorization: 'Bearer mock-monitor-token',
+        'x-account-id': monitorSnapshot.accountId,
+        'x-roles': 'monitor',
+      },
+    });
+    expect(anomRes.statusCode).toBe(200);
+    expect(listAnomaliesSpy).toHaveBeenCalledWith({
+      teacherId: undefined,
+      recordDomain: 'TEACHER',
+      weekStartDate: '2026-12-07',
+    });
+
+    await app.close();
+
+    // Admin view: can filter by monitorId
+    app = await buildApp({
+      skipDbInit: true,
+      identityService: createMockIdentityService(adminSnapshot),
+      operationRecordMapper,
+      attendanceAnomalyMapper,
+    });
+
+    const admRes = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/attendance/operation-records?monitorId=acc_mon_0002&actionType=ASSIGN_SUB',
+      headers: {
+        authorization: 'Bearer mock-admin-token',
+        'x-account-id': adminSnapshot.accountId,
+        'x-roles': 'admin',
+      },
+    });
+    expect(admRes.statusCode).toBe(200);
+    expect(listRecordsSpy).toHaveBeenLastCalledWith({
+      operatorId: 'acc_mon_0002',
+      actionType: 'ASSIGN_SUB',
+      limit: 20,
+      offset: 0,
+    });
+  });
+
+  it('handles substitution candidates, one-step, ticket assign & revoke, and parent 403 on revoke', async () => {
+    const substitutionService = new SubstitutionService();
+    jest.spyOn(substitutionService, 'findCandidateTeachers').mockResolvedValue({
+      candidates: [
+        {
+          teacherId: 'tch_00000002',
+          displayName: 'Teacher Mia',
+          priceTierPoints: 18,
+          tierDelta: 0,
+          hasTaughtBefore: true,
+          weeklyBookedCount: 12,
+          isCrossHighTier: false,
+        },
+      ],
+      requiresHighTierWarning: false,
+    });
+    jest.spyOn(substitutionService, 'executeOneStep').mockResolvedValue({
+      ticketIds: ['sub_00000001'],
+      operationRecordId: 'opr_00000005',
+      crossTierMarked: false,
+      isCrossGroupRescue: false,
+    });
+    jest.spyOn(substitutionService, 'assignTicket').mockResolvedValue({
+      ticketId: 'sub_00000001',
+      timeslotId: 'ts_00000001',
+      substituteTeacherId: 'tch_00000002',
+      isCrossGroupRescue: false,
+    });
+    jest.spyOn(substitutionService, 'revokeSubstitution').mockResolvedValue({
+      ticketId: 'sub_00000001',
+      timeslotId: 'ts_00000001',
+      resultingTicketStatus: 'CANCELLED',
+      resultingLeaveState: 'NONE',
+    });
+
+    app = await buildApp({
+      skipDbInit: true,
+      identityService: createMockIdentityService(monitorSnapshot),
+      substitutionService,
+    });
+
+    const candRes = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/substitution/candidates?timeslotIds=ts_00000001,ts_00000002&keyword=Mia',
+      headers: {
+        authorization: 'Bearer mock-monitor-token',
+        'x-account-id': monitorSnapshot.accountId,
+        'x-roles': 'monitor',
+      },
+    });
+    expect(candRes.statusCode).toBe(200);
+    expect(candRes.json().candidates).toHaveLength(1);
+
+    const oneStepRes = await app.inject({
+      method: 'POST',
+      url: '/api/dream/v1/substitution/one-step',
+      headers: {
+        authorization: 'Bearer mock-monitor-token',
+        'x-account-id': monitorSnapshot.accountId,
+        'x-roles': 'monitor',
+      },
+      payload: {
+        timeslotIds: ['ts_00000001'],
+        mode: 'ASSIGN',
+        subTeacherId: 'tch_00000002',
+        attribution: 'TEACHER_REASON',
+        reason: 'Teacher sick',
+      },
+    });
+    expect(oneStepRes.statusCode).toBe(200);
+    expect(oneStepRes.json().ticketIds).toEqual(['sub_00000001']);
+
+    const assignRes = await app.inject({
+      method: 'POST',
+      url: '/api/dream/v1/substitution/tickets/sub_00000001/assign',
+      headers: {
+        authorization: 'Bearer mock-monitor-token',
+        'x-account-id': monitorSnapshot.accountId,
+        'x-roles': 'monitor',
+      },
+      payload: {
+        subTeacherId: 'tch_00000002',
+        reason: 'Assigned cover',
+      },
+    });
+    expect(assignRes.statusCode).toBe(200);
+    expect(assignRes.json().substituteTeacherId).toBe('tch_00000002');
+
+    const revokeRes = await app.inject({
+      method: 'POST',
+      url: '/api/dream/v1/substitution/tickets/sub_00000001/revoke',
+      headers: {
+        authorization: 'Bearer mock-monitor-token',
+        'x-account-id': monitorSnapshot.accountId,
+        'x-roles': 'monitor',
+      },
+      payload: {
+        reason: 'Original teacher recovered',
+      },
+    });
+    expect(revokeRes.statusCode).toBe(200);
+    expect(revokeRes.json().resultingTicketStatus).toBe('CANCELLED');
+
+    await app.close();
+
+    // Parent cannot revoke
+    app = await buildApp({
+      skipDbInit: true,
+      identityService: createMockIdentityService(parentSnapshot),
+      substitutionService,
+    });
+    const parentRevokeRes = await app.inject({
+      method: 'POST',
+      url: '/api/dream/v1/substitution/tickets/sub_00000001/revoke',
+      headers: {
+        authorization: 'Bearer mock-parent-token',
+        'x-account-id': parentSnapshot.accountId,
+        'x-roles': 'parent',
+      },
+      payload: { reason: 'Parent try' },
+    });
+    expect(parentRevokeRes.statusCode).toBe(403);
+  });
+
+  it('handles teacher teaching-history and post-lesson notes, and propagates M3B ApiError codes', async () => {
+    const teacherHistoryService = new TeacherHistoryService();
+    const leaveAndRescheduleService = new LeaveAndRescheduleService();
+
+    jest.spyOn(teacherHistoryService, 'listTeachingHistory').mockResolvedValue({
+      items: [],
+      totalGrouped: 0,
+      hasMore: false,
+      summaryStats: {
+        normalCount: 8,
+        subCoverCount: 2,
+        subbedCount: 1,
+      },
+    });
+    jest.spyOn(teacherHistoryService, 'updatePostLessonNotes').mockResolvedValue({
+      timeslotId: 'ts_00000005',
+      updated: true,
+    });
+    jest
+      .spyOn(leaveAndRescheduleService, 'submitOneOnOneLeave')
+      .mockRejectedValue(
+        new ApiError('Parents cannot cancel within 24 hours', 403, 'PARENT_LEAVE_UNDER_24H')
+      );
+
+    app = await buildApp({
+      skipDbInit: true,
+      identityService: createMockIdentityService(teacherSnapshot),
+      teacherHistoryService,
+      leaveAndRescheduleService,
+    });
+
+    const histRes = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/teacher/teaching-history?range=THIS_MONTH&offset=0&limit=20',
+      headers: {
+        authorization: 'Bearer mock-access-token',
+        'x-account-id': teacherSnapshot.accountId,
+        'x-roles': 'teacher',
+      },
+    });
+    expect(histRes.statusCode).toBe(200);
+    expect(histRes.json().summaryStats).toEqual({
+      normalCount: 8,
+      subCoverCount: 2,
+      subbedCount: 1,
+    });
+
+    const notesRes = await app.inject({
+      method: 'PATCH',
+      url: '/api/dream/v1/teacher/teaching-history/ts_00000005/notes',
+      headers: {
+        authorization: 'Bearer mock-access-token',
+        'x-account-id': teacherSnapshot.accountId,
+        'x-roles': 'teacher',
+      },
+      payload: {
+        studentNote: 'Great pronunciation today.',
+        processNote: 'Unit 3 Page 24',
+      },
+    });
+    expect(notesRes.statusCode).toBe(200);
+    expect(notesRes.json()).toEqual({ timeslotId: 'ts_00000005', updated: true });
+
+    await app.close();
+
+    app = await buildApp({
+      skipDbInit: true,
+      identityService: createMockIdentityService(parentSnapshot),
+      leaveAndRescheduleService,
+    });
+    const errRes = await app.inject({
+      method: 'POST',
+      url: '/api/dream/v1/attendance/1v1-leave',
+      headers: {
+        authorization: 'Bearer mock-parent-token',
+        'x-account-id': parentSnapshot.accountId,
+        'x-roles': 'parent',
+      },
+      payload: {
+        timeslotIds: ['ts_00000001'],
+      },
+    });
+    expect(errRes.statusCode).toBe(403);
+    expect(errRes.json().code).toBe('PARENT_LEAVE_UNDER_24H');
+  });
+});

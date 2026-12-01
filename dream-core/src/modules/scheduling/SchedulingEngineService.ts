@@ -1,0 +1,972 @@
+/** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
+
+import type { PoolClient } from 'pg';
+import {
+  ApiError,
+  DatabaseService,
+  executeTx as defaultExecuteTx,
+  generateShortUuid,
+} from '@topeetop/shared-core';
+import { ClassMapper } from '../../db/ClassMapper.js';
+import { ClassStudentMapper } from '../../db/ClassStudentMapper.js';
+import { EntityStateLogMapper } from '../../db/EntityStateLogMapper.js';
+import {
+  ScheduleBatchTaskMapper,
+  type ScheduleBatchSlotSnapshot,
+} from '../../db/ScheduleBatchTaskMapper.js';
+import { SlotOverrideMapper } from '../../db/SlotOverrideMapper.js';
+import { StudentProfileMapper } from '../../db/StudentProfileMapper.js';
+import {
+  type CreateTeacherSlotOccupancyDbInput,
+  TeacherSlotOccupancyMapper,
+} from '../../db/TeacherSlotOccupancyMapper.js';
+import { TimeslotMapper } from '../../db/TimeslotMapper.js';
+import type { OrderDeductionPort, TimeslotRecord } from '../orders/orders.types.js';
+import type { ScheduleHoldPort } from '../orders/ScheduleHoldPort.js';
+import {
+  type ClassSchedulePort,
+  type ExpandedSlot30m,
+  type QuickBookAndOrderInput,
+  QuickBookAndOrderSchema,
+  type SchedulingActorContext,
+  type SchedulingNotificationPort,
+  type SubmitSchedulingBatchInput,
+  SubmitSchedulingBatchSchema,
+  type TeacherScheduleContext,
+  type TeacherScheduleQueryPort,
+  TimeSlotClock,
+} from './scheduling.types.js';
+
+export interface SchedulingEngineServiceDeps {
+  db?: DatabaseService;
+  timeslotMapper?: TimeslotMapper;
+  occupancyMapper?: TeacherSlotOccupancyMapper;
+  slotOverrideMapper?: SlotOverrideMapper;
+  scheduleBatchTaskMapper?: ScheduleBatchTaskMapper;
+  studentProfileMapper?: StudentProfileMapper;
+  classMapper?: ClassMapper;
+  classStudentMapper?: ClassStudentMapper;
+  entityStateLogMapper?: EntityStateLogMapper;
+  teacherScheduleQueryPort?: TeacherScheduleQueryPort;
+  classSchedulePort?: ClassSchedulePort;
+  orderDeductionPort?: OrderDeductionPort;
+  scheduleHoldPort?: ScheduleHoldPort;
+  notificationPort?: SchedulingNotificationPort;
+  now?: () => number;
+}
+
+export interface SubmitSchedulingBatchResult {
+  batchId: string;
+  scheduledCount: number;
+  remainingUnscheduledCount: number;
+  slotIds: string[];
+  replacedRenewalOrderId: string | null;
+  idempotent: boolean;
+}
+
+export interface QuickBookAndOrderResult {
+  orderId: string;
+  batchId: string;
+  slotIds: string[];
+  priceTierPoints: number;
+  crossGroup: boolean;
+  idempotent: boolean;
+}
+
+function isPgUniqueViolation(err: unknown): boolean {
+  if (!err || typeof err !== 'object') {
+    return false;
+  }
+  const code = (err as { code?: unknown }).code;
+  return code === '23505';
+}
+
+/**
+ * Core M3D scheduling engine: TEMP_1V1, FIXED_4W, GROUP_4W, GROUP_MAKEUP,
+ * 2-step-in-1 quick-book-and-order, and unschedule-to-pool.
+ */
+export class SchedulingEngineService {
+  private readonly db?: DatabaseService;
+  private readonly timeslotMapper: TimeslotMapper;
+  private readonly occupancyMapper: TeacherSlotOccupancyMapper;
+  private readonly slotOverrideMapper: SlotOverrideMapper;
+  private readonly scheduleBatchTaskMapper: ScheduleBatchTaskMapper;
+  private readonly studentProfileMapper: StudentProfileMapper;
+  private readonly classMapper: ClassMapper;
+  private readonly classStudentMapper: ClassStudentMapper;
+  private readonly entityStateLogMapper: EntityStateLogMapper;
+  private readonly teacherScheduleQueryPort?: TeacherScheduleQueryPort;
+  private readonly classSchedulePort?: ClassSchedulePort;
+  private readonly orderDeductionPort?: OrderDeductionPort;
+  private readonly scheduleHoldPort?: ScheduleHoldPort;
+  private readonly notificationPort?: SchedulingNotificationPort;
+  private readonly now: () => number;
+
+  constructor(deps: SchedulingEngineServiceDeps = {}) {
+    this.db = deps.db;
+    this.timeslotMapper = deps.timeslotMapper ?? new TimeslotMapper(this.db);
+    this.occupancyMapper = deps.occupancyMapper ?? new TeacherSlotOccupancyMapper(this.db);
+    this.slotOverrideMapper = deps.slotOverrideMapper ?? new SlotOverrideMapper(this.db);
+    this.scheduleBatchTaskMapper =
+      deps.scheduleBatchTaskMapper ?? new ScheduleBatchTaskMapper(this.db);
+    this.studentProfileMapper = deps.studentProfileMapper ?? new StudentProfileMapper(this.db);
+    this.classMapper = deps.classMapper ?? new ClassMapper(this.db);
+    this.classStudentMapper = deps.classStudentMapper ?? new ClassStudentMapper(this.db);
+    this.entityStateLogMapper = deps.entityStateLogMapper ?? new EntityStateLogMapper(this.db);
+    this.teacherScheduleQueryPort = deps.teacherScheduleQueryPort;
+    this.classSchedulePort = deps.classSchedulePort;
+    this.orderDeductionPort = deps.orderDeductionPort;
+    this.scheduleHoldPort = deps.scheduleHoldPort;
+    this.notificationPort = deps.notificationPort;
+    this.now = deps.now ?? (() => Date.now());
+  }
+
+  private async runTx<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
+    if (this.db) {
+      return this.db.executeTx(fn);
+    }
+    return defaultExecuteTx(fn);
+  }
+
+  private assertTeacherAvailableForSlots(
+    expandedSlots: ExpandedSlot30m[],
+    overrides: Array<{ lessonDate: string; slotStartAt: string; overrideType: string }>,
+    teacherCtx?: TeacherScheduleContext | null
+  ): void {
+    const overrideMap = new Map(
+      overrides.map((o) => [`${o.lessonDate}|${o.slotStartAt}`, o.overrideType])
+    );
+
+    for (const slot of expandedSlots) {
+      if (teacherCtx?.resignationDate && slot.lessonDate >= teacherCtx.resignationDate) {
+        throw new ApiError(
+          'Cannot schedule on or after teacher resignation date',
+          409,
+          'TEACHER_RESIGNATION_BLOCKED'
+        );
+      }
+      if (
+        teacherCtx?.pendingPriceSchedule &&
+        slot.lessonDate >= teacherCtx.pendingPriceSchedule.effectiveDate
+      ) {
+        throw new ApiError(
+          'Cannot schedule across pending teacher price schedule effective date',
+          409,
+          'CROSS_PRICE_CYCLE_FORBIDDEN'
+        );
+      }
+
+      const ovType = overrideMap.get(`${slot.lessonDate}|${slot.slotStartAt}`);
+      if (ovType === 'LOCKED_UNAVAILABLE' || ovType === 'LEAVE_UNAVAILABLE') {
+        throw new ApiError(
+          `Teacher slot ${slot.lessonDate} ${slot.slotStartAt} is unavailable (${ovType})`,
+          409,
+          'SLOT_CONFLICT_DETECTED'
+        );
+      }
+
+      if (ovType !== 'TEMP_OPEN' && teacherCtx) {
+        const weekday = TimeSlotClock.getWeekdayIso(slot.lessonDate);
+        const daySlots =
+          teacherCtx.weeklyTemplate[String(weekday) as keyof typeof teacherCtx.weeklyTemplate] ?? [];
+        if (!daySlots.includes(slot.slotStartAt)) {
+          throw new ApiError(
+            `Teacher slot ${slot.lessonDate} ${slot.slotStartAt} is not open in weekly template`,
+            409,
+            'SLOT_CONFLICT_DETECTED'
+          );
+        }
+      }
+    }
+  }
+
+  private async assertStudentsNoOverlap(
+    studentIds: string[],
+    expandedSlots: ExpandedSlot30m[],
+    client: PoolClient
+  ): Promise<void> {
+    const checkKeys = expandedSlots.map((s) => ({
+      lessonDate: s.lessonDate,
+      slotStartAt: s.slotStartAt,
+    }));
+    const reqSet = new Set(checkKeys.map((k) => `${k.lessonDate}|${k.slotStartAt}`));
+    const minDate = expandedSlots.reduce(
+      (min, s) => (s.lessonDate < min ? s.lessonDate : min),
+      expandedSlots[0].lessonDate
+    );
+    const maxDate = expandedSlots.reduce(
+      (max, s) => (s.lessonDate > max ? s.lessonDate : max),
+      expandedSlots[0].lessonDate
+    );
+
+    for (const sid of studentIds) {
+      const has1v1 = await this.timeslotMapper.hasStudent1v1Conflict(sid, checkKeys, client);
+      if (has1v1) {
+        throw new ApiError(
+          'Student already has a scheduled 1v1 lesson in the requested slot',
+          409,
+          'SLOT_CONFLICT_DETECTED'
+        );
+      }
+
+      const hasHold = await this.occupancyMapper.hasStudent1v1HoldConflict(sid, checkKeys, client);
+      if (hasHold) {
+        throw new ApiError(
+          'Student has an active renewal hold in the requested slot',
+          409,
+          'SLOT_CONFLICT_DETECTED'
+        );
+      }
+
+      const activeClassIds = await this.classStudentMapper.listActiveClassIdsByStudent(sid, client);
+      if (activeClassIds.length > 0) {
+        const groupLessons = await this.timeslotMapper.findGroupLessonsByClassIdsInRange(
+          activeClassIds,
+          minDate,
+          maxDate,
+          client
+        );
+        for (const g of groupLessons) {
+          if (!g.lessonDate || !g.slotStartAt) {
+            continue;
+          }
+          const firstKey = `${g.lessonDate}|${g.slotStartAt}`;
+          const secondHm = TimeSlotClock.slotIndexToHm(
+            TimeSlotClock.hmToSlotIndex(g.slotStartAt) + 1
+          );
+          const secondKey = `${g.lessonDate}|${secondHm}`;
+          if (reqSet.has(firstKey) || reqSet.has(secondKey)) {
+            throw new ApiError(
+              'Student has an overlapping group class lesson in the requested slot',
+              409,
+              'SLOT_CONFLICT_DETECTED'
+            );
+          }
+        }
+      }
+    }
+  }
+
+  async submitBatch(
+    rawInput: SubmitSchedulingBatchInput,
+    actor: SchedulingActorContext
+  ): Promise<SubmitSchedulingBatchResult> {
+    const input = SubmitSchedulingBatchSchema.parse(rawInput);
+
+    if (actor.role === 'TEACHER') {
+      throw new ApiError('Teachers cannot submit scheduling batches', 403, 'FORBIDDEN');
+    }
+
+    if (input.idempotencyKey) {
+      const existing = await this.scheduleBatchTaskMapper.findByIdempotencyKey(
+        input.idempotencyKey
+      );
+      if (existing) {
+        return {
+          batchId: existing.id,
+          scheduledCount: existing.scheduledCount,
+          remainingUnscheduledCount: existing.remainingUnscheduledCount,
+          slotIds: existing.slotSnapshotsJson.map((s) => s.timeslotId),
+          replacedRenewalOrderId: existing.replacedRenewalOrderId,
+          idempotent: true,
+        };
+      }
+    }
+
+    const todayUtc8 = TimeSlotClock.getTodayDateUtc8(new Date(this.now()));
+    const isGroup = input.mode === 'GROUP_4W' || input.mode === 'GROUP_MAKEUP';
+
+    if (!isGroup && !input.studentProfileId) {
+      throw new ApiError(
+        'studentProfileId is required for 1v1 scheduling',
+        400,
+        'VALIDATION_ERROR'
+      );
+    }
+    if (isGroup && !input.classId) {
+      throw new ApiError('classId is required for group scheduling', 400, 'VALIDATION_ERROR');
+    }
+
+    if (input.mode === 'TEMP_1V1') {
+      if (input.slots.length < 1 || input.slots.length > 4) {
+        throw new ApiError(
+          'Temporary 1v1 booking requires 1 to 4 consecutive slots',
+          400,
+          'OUTSIDE_BOOKING_WINDOW'
+        );
+      }
+      const baseDate = input.slots[0].lessonDate;
+      const diff = TimeSlotClock.diffDaysIsoDate(todayUtc8, baseDate);
+      if (diff < 1 || diff > 7) {
+        throw new ApiError(
+          'Temporary 1v1 booking must be within 1 to 7 days from today',
+          400,
+          'OUTSIDE_BOOKING_WINDOW'
+        );
+      }
+      const sortedIndices = input.slots
+        .map((s) => {
+          if (s.lessonDate !== baseDate) {
+            throw new ApiError(
+              'Temporary 1v1 consecutive slots must be on the same date',
+              400,
+              'OUTSIDE_BOOKING_WINDOW'
+            );
+          }
+          return TimeSlotClock.hmToSlotIndex(s.slotStartAt);
+        })
+        .sort((a, b) => a - b);
+      for (let i = 1; i < sortedIndices.length; i += 1) {
+        if (sortedIndices[i] !== sortedIndices[i - 1] + 1) {
+          throw new ApiError(
+            'Temporary 1v1 booking slots must be consecutive',
+            400,
+            'OUTSIDE_BOOKING_WINDOW'
+          );
+        }
+      }
+      if (actor.role === 'PARENT') {
+        const owned = await this.studentProfileMapper.isOwnedByAccount(
+          input.studentProfileId!,
+          actor.accountId
+        );
+        if (!owned) {
+          throw new ApiError('Student profile does not belong to current parent', 403, 'FORBIDDEN');
+        }
+      }
+    } else if (input.mode === 'FIXED_4W') {
+      if (actor.role === 'PARENT') {
+        throw new ApiError('Parents cannot submit 4-week fixed batches', 403, 'FORBIDDEN');
+      }
+      for (const s of input.slots) {
+        if (s.lessonDate <= todayUtc8) {
+          throw new ApiError(
+            'Fixed 4-week scheduling cannot select today or past dates',
+            400,
+            'OUTSIDE_BOOKING_WINDOW'
+          );
+        }
+      }
+    } else {
+      if (actor.role === 'PARENT') {
+        throw new ApiError('Parents cannot submit group class batches', 403, 'FORBIDDEN');
+      }
+      for (const s of input.slots) {
+        if (s.lessonDate < todayUtc8) {
+          throw new ApiError(
+            'Group scheduling cannot select past dates',
+            400,
+            'OUTSIDE_BOOKING_WINDOW'
+          );
+        }
+      }
+    }
+
+    const teacherCtx = this.teacherScheduleQueryPort
+      ? await this.teacherScheduleQueryPort.getScheduleContext(input.teacherId)
+      : null;
+
+    if (
+      input.mode === 'FIXED_4W' &&
+      actor.role === 'MONITOR' &&
+      !actor.isPermanentMasterAdmin &&
+      teacherCtx &&
+      teacherCtx.monitorProfileId !== actor.monitorProfileId
+    ) {
+      throw new ApiError(
+        'Monitor cannot schedule 1v1 fixed lessons for a teacher outside their group',
+        403,
+        'FORBIDDEN_CROSS_MONITOR_FIXED'
+      );
+    }
+
+    if (
+      (input.mode === 'FIXED_4W' || (input.mode === 'TEMP_1V1' && actor.role === 'PARENT')) &&
+      input.priceTierPoints !== undefined &&
+      teacherCtx?.currentPricePoints !== null &&
+      teacherCtx?.currentPricePoints !== undefined &&
+      input.priceTierPoints !== teacherCtx.currentPricePoints
+    ) {
+      throw new ApiError(
+        'Selected price tier does not match teacher current price tier',
+        409,
+        'PRICE_TIER_MISMATCH'
+      );
+    }
+
+    // Build expanded 30m slots and lesson units
+    const lessonUnits: Array<{
+      lessonDate: string;
+      slotStartAt: string;
+      slotEndAt: string;
+      lessonStartAt: Date;
+      lessonEndAt: Date;
+      slots30m: ExpandedSlot30m[];
+    }> = [];
+    const allExpanded30m: ExpandedSlot30m[] = [];
+
+    for (const s of input.slots) {
+      if (isGroup) {
+        const slot60 = TimeSlotClock.computeSlot60m(s.lessonDate, s.slotStartAt);
+        lessonUnits.push({
+          lessonDate: s.lessonDate,
+          slotStartAt: slot60.first.slotStartAt,
+          slotEndAt: slot60.slotEndAt,
+          lessonStartAt: slot60.lessonStartAt,
+          lessonEndAt: slot60.lessonEndAt,
+          slots30m: [slot60.first, slot60.second],
+        });
+        allExpanded30m.push(slot60.first, slot60.second);
+      } else {
+        const slot30 = TimeSlotClock.computeSlot30m(s.lessonDate, s.slotStartAt);
+        lessonUnits.push({
+          lessonDate: slot30.lessonDate,
+          slotStartAt: slot30.slotStartAt,
+          slotEndAt: slot30.slotEndAt,
+          lessonStartAt: slot30.lessonStartAt,
+          lessonEndAt: slot30.lessonEndAt,
+          slots30m: [slot30],
+        });
+        allExpanded30m.push(slot30);
+      }
+    }
+
+    allExpanded30m.sort((a, b) =>
+      `${a.lessonDate}|${a.slotStartAt}`.localeCompare(`${b.lessonDate}|${b.slotStartAt}`)
+    );
+
+    const txResult = await this.runTx(async (client) => {
+      if (input.idempotencyKey) {
+        const existingInTx = await this.scheduleBatchTaskMapper.findByIdempotencyKey(
+          input.idempotencyKey,
+          client
+        );
+        if (existingInTx) {
+          return {
+            batchId: existingInTx.id,
+            scheduledCount: existingInTx.scheduledCount,
+            remainingUnscheduledCount: existingInTx.remainingUnscheduledCount,
+            slotIds: existingInTx.slotSnapshotsJson.map((s) => s.timeslotId),
+            replacedRenewalOrderId: existingInTx.replacedRenewalOrderId,
+            idempotent: true,
+          };
+        }
+      }
+
+      let replacedRenewalOrderId: string | null = null;
+      if (input.mode === 'FIXED_4W' && this.orderDeductionPort && input.studentProfileId) {
+        const renewalCheck = await this.orderDeductionPort.checkActiveAutoRenewalOrders(
+          client,
+          input.studentProfileId
+        );
+        if (renewalCheck.hasProofPendingOrder) {
+          throw new ApiError(
+            'Active auto-renewal order has uploaded proof pending review',
+            409,
+            'RENEWAL_PROOF_PENDING_REVIEW'
+          );
+        }
+        for (const renewalOrderId of renewalCheck.pendingOrderIds) {
+          if (this.scheduleHoldPort && this.scheduleHoldPort.isReady()) {
+            await this.scheduleHoldPort.releaseHolds(
+              client,
+              renewalOrderId,
+              'REPLACED_BY_FIXED_BATCH'
+            );
+          }
+          await this.orderDeductionPort.cancelOrderWithClient(
+            client,
+            renewalOrderId,
+            actor.accountId,
+            'REPLACED_BY_FIXED_BATCH'
+          );
+          replacedRenewalOrderId = renewalOrderId;
+        }
+      }
+
+      // Lock order: 1. classes FOR SHARE -> 2. student_profiles FOR UPDATE (sorted ASC)
+      const studentIdsToLock: string[] = [];
+      if (isGroup && input.classId) {
+        const cls = await this.classMapper.findByIdForShare(input.classId, client);
+        if (!cls) {
+          throw new ApiError('Group class not found', 404, 'CLASS_NOT_FOUND');
+        }
+        const members = await this.classStudentMapper.listByClassId(
+          input.classId,
+          ['ACTIVE'],
+          client
+        );
+        for (const m of members) {
+          studentIdsToLock.push(m.studentProfileId);
+        }
+      } else if (input.studentProfileId) {
+        studentIdsToLock.push(input.studentProfileId);
+      }
+
+      const sortedStudentIds = [...new Set(studentIdsToLock)].sort((a, b) => a.localeCompare(b));
+      for (const sid of sortedStudentIds) {
+        const st = await this.studentProfileMapper.findByIdForUpdate(sid, client);
+        if (!st) {
+          throw new ApiError(`Student profile '${sid}' not found`, 404, 'STUDENT_NOT_FOUND');
+        }
+      }
+
+      // 3. Lock overrides & validate teacher availability + resignation + cross-price
+      const overrides = await this.slotOverrideMapper.lockByTeacherSlots(
+        input.teacherId,
+        allExpanded30m.map((s) => ({ lessonDate: s.lessonDate, slotStartAt: s.slotStartAt })),
+        client
+      );
+      this.assertTeacherAvailableForSlots(allExpanded30m, overrides, teacherCtx);
+
+      // 4. Student overlap checks (under student_profiles FOR UPDATE)
+      await this.assertStudentsNoOverlap(sortedStudentIds, allExpanded30m, client);
+
+      // 5. FIFO lock UNSCHEDULED timeslots
+      const lockedTimeslots: TimeslotRecord[] = isGroup
+        ? await this.timeslotMapper.lockUnscheduledGroupByClassLimit(
+            input.classId!,
+            lessonUnits.length,
+            client
+          )
+        : await this.timeslotMapper.lockUnscheduled1v1ForScheduling(
+            input.studentProfileId!,
+            input.priceTierPoints ?? teacherCtx?.currentPricePoints ?? null,
+            lessonUnits.length,
+            client
+          );
+
+      if (lockedTimeslots.length < lessonUnits.length) {
+        throw new ApiError(
+          'Insufficient unscheduled timeslots in pool',
+          409,
+          'INSUFFICIENT_UNSCHEDULED_TS'
+        );
+      }
+
+      const batchId = generateShortUuid();
+      const occupancyInputs: CreateTeacherSlotOccupancyDbInput[] = [];
+      const snapshots: ScheduleBatchSlotSnapshot[] = [];
+      const scheduleKind = input.mode === 'TEMP_1V1' ? 'TEMP' : 'FIXED';
+
+      for (let i = 0; i < lessonUnits.length; i += 1) {
+        const unit = lessonUnits[i];
+        const ts = lockedTimeslots[i];
+
+        await this.timeslotMapper.markScheduled(
+          {
+            id: ts.id,
+            scheduleKind,
+            lessonDate: unit.lessonDate,
+            slotStartAt: unit.slotStartAt,
+            slotEndAt: unit.slotEndAt,
+            lessonStartAt: unit.lessonStartAt,
+            lessonEndAt: unit.lessonEndAt,
+            originalTeacherId: input.teacherId,
+            currentTeacherId: input.teacherId,
+            actualStudentProfileId: isGroup ? null : input.studentProfileId!,
+            scheduleBatchId: batchId,
+          },
+          client
+        );
+
+        for (const half of unit.slots30m) {
+          occupancyInputs.push({
+            teacherId: input.teacherId,
+            lessonDate: half.lessonDate,
+            slotStartAt: half.slotStartAt,
+            slotEndAt: half.slotEndAt,
+            lessonStartAt: half.lessonStartAt,
+            lessonEndAt: half.lessonEndAt,
+            occupancyKind: 'LESSON_PRIMARY',
+            timeslotId: ts.id,
+          });
+        }
+
+        snapshots.push({
+          timeslotId: ts.id,
+          lessonDate: unit.lessonDate,
+          slotStartAt: unit.slotStartAt,
+          slotEndAt: unit.slotEndAt,
+          orderId: ts.orderId,
+        });
+      }
+
+      occupancyInputs.sort((a, b) =>
+        `${a.lessonDate}|${a.slotStartAt}`.localeCompare(`${b.lessonDate}|${b.slotStartAt}`)
+      );
+
+      try {
+        await this.occupancyMapper.insertOccupanciesStrict(occupancyInputs, client);
+      } catch (err) {
+        if (isPgUniqueViolation(err)) {
+          throw new ApiError(
+            'Requested slot conflicts with an existing occupancy',
+            409,
+            'SLOT_CONFLICT_DETECTED'
+          );
+        }
+        throw err;
+      }
+
+      if (isGroup && input.classId && this.classSchedulePort) {
+        await this.classSchedulePort.syncFirstScheduledAt(client, input.classId);
+      }
+
+      const remainingUnscheduledCount = !isGroup && input.studentProfileId
+        ? Math.max(
+            0,
+            (await this.timeslotMapper.countEffectiveByStudent(input.studentProfileId, client)) -
+              lessonUnits.length
+          )
+        : 0;
+
+      await this.scheduleBatchTaskMapper.insert(
+        {
+          id: batchId,
+          idempotencyKey: input.idempotencyKey ?? null,
+          batchMode: input.mode,
+          operatorId: actor.accountId,
+          operatorRole: actor.role,
+          teacherId: input.teacherId,
+          studentProfileId: input.studentProfileId ?? null,
+          classId: input.classId ?? null,
+          priceTierPoints: input.priceTierPoints ?? teacherCtx?.currentPricePoints ?? null,
+          scheduledCount: lessonUnits.length,
+          remainingUnscheduledCount,
+          replacedRenewalOrderId,
+          slotSnapshotsJson: snapshots,
+        },
+        client
+      );
+
+      await this.entityStateLogMapper.append(
+        {
+          entityType: 'SCHEDULE_BATCH',
+          entityId: batchId,
+          fromStatus: 'UNSCHEDULED',
+          toStatus: 'SCHEDULED',
+          actorAccountId: actor.accountId,
+          reason: input.mode,
+          contextJson: {
+            teacherId: input.teacherId,
+            scheduledCount: lessonUnits.length,
+            replacedRenewalOrderId,
+          },
+        },
+        client
+      );
+
+      return {
+        batchId,
+        scheduledCount: lessonUnits.length,
+        remainingUnscheduledCount,
+        slotIds: snapshots.map((s) => s.timeslotId),
+        replacedRenewalOrderId,
+        idempotent: false,
+      };
+    });
+
+    if (!txResult.idempotent && this.notificationPort) {
+      try {
+        await this.notificationPort.notifyBatchScheduled({
+          teacherId: input.teacherId,
+          batchId: txResult.batchId,
+          mode: input.mode,
+          scheduledCount: txResult.scheduledCount,
+        });
+      } catch {
+        // Post-commit notification must not fail committed scheduling transaction
+      }
+    }
+
+    return txResult;
+  }
+
+  async quickBookWithTempOrder(
+    rawInput: QuickBookAndOrderInput,
+    actor: SchedulingActorContext
+  ): Promise<QuickBookAndOrderResult> {
+    const input = QuickBookAndOrderSchema.parse(rawInput);
+
+    if (actor.role !== 'MONITOR' && actor.role !== 'ADMIN') {
+      throw new ApiError(
+        'Only monitors or administrators can perform quick booking with order creation',
+        403,
+        'FORBIDDEN'
+      );
+    }
+
+    if (!this.orderDeductionPort) {
+      throw new ApiError('Order deduction port is not configured', 503, 'GUARD_NOT_READY');
+    }
+
+    const existing = await this.scheduleBatchTaskMapper.findByIdempotencyKey(input.idempotencyKey);
+    if (existing) {
+      return {
+        orderId: existing.slotSnapshotsJson[0]?.orderId ?? '',
+        batchId: existing.id,
+        slotIds: existing.slotSnapshotsJson.map((s) => s.timeslotId),
+        priceTierPoints: existing.priceTierPoints ?? 0,
+        crossGroup: false,
+        idempotent: true,
+      };
+    }
+
+    const todayUtc8 = TimeSlotClock.getTodayDateUtc8(new Date(this.now()));
+    const diff = TimeSlotClock.diffDaysIsoDate(todayUtc8, input.lessonDate);
+    if (diff < 1 || diff > 7) {
+      throw new ApiError(
+        'Quick booking must be within 1 to 7 days from today',
+        400,
+        'OUTSIDE_BOOKING_WINDOW'
+      );
+    }
+
+    const startIdx = TimeSlotClock.hmToSlotIndex(input.slotStartAt);
+    const expandedSlots: ExpandedSlot30m[] = [];
+    for (let i = 0; i < input.count; i += 1) {
+      const idx = startIdx + i;
+      if (idx > 47) {
+        throw new ApiError('Quick booking slots cannot cross midnight', 400, 'INVALID_SLOT_TIME');
+      }
+      expandedSlots.push(
+        TimeSlotClock.computeSlot30m(input.lessonDate, TimeSlotClock.slotIndexToHm(idx))
+      );
+    }
+
+    const teacherCtx = this.teacherScheduleQueryPort
+      ? await this.teacherScheduleQueryPort.getScheduleContext(input.teacherId)
+      : null;
+
+    const crossGroup =
+      actor.role === 'MONITOR' &&
+      Boolean(teacherCtx?.monitorProfileId) &&
+      teacherCtx?.monitorProfileId !== actor.monitorProfileId;
+
+    const txResult = await this.runTx(async (client) => {
+      const existingInTx = await this.scheduleBatchTaskMapper.findByIdempotencyKey(
+        input.idempotencyKey,
+        client
+      );
+      if (existingInTx) {
+        return {
+          orderId: existingInTx.slotSnapshotsJson[0]?.orderId ?? '',
+          batchId: existingInTx.id,
+          slotIds: existingInTx.slotSnapshotsJson.map((s) => s.timeslotId),
+          priceTierPoints: existingInTx.priceTierPoints ?? 0,
+          crossGroup,
+          idempotent: true,
+        };
+      }
+
+      const student = await this.studentProfileMapper.findByIdForUpdate(
+        input.studentProfileId,
+        client
+      );
+      if (!student) {
+        throw new ApiError('Student profile not found', 404, 'STUDENT_NOT_FOUND');
+      }
+
+      const overrides = await this.slotOverrideMapper.lockByTeacherSlots(
+        input.teacherId,
+        expandedSlots.map((s) => ({ lessonDate: s.lessonDate, slotStartAt: s.slotStartAt })),
+        client
+      );
+      this.assertTeacherAvailableForSlots(expandedSlots, overrides, teacherCtx);
+      await this.assertStudentsNoOverlap([input.studentProfileId], expandedSlots, client);
+
+      const orderResult = await this.orderDeductionPort!.createPaidTempOrderAndMintTimeslots(
+        client,
+        {
+          studentProfileId: input.studentProfileId,
+          teacherProfileId: input.teacherId,
+          slotCount: input.count,
+          lessonDateUtc8: input.lessonDate,
+          actorAccountId: actor.accountId,
+          actorRole: actor.role === 'ADMIN' ? 'ADMIN' : 'MONITOR',
+          proofKeys: input.proofKeys,
+        }
+      );
+
+      if (orderResult.timeslotIds.length < expandedSlots.length) {
+        throw new ApiError(
+          'Minted timeslot count does not match requested slot count',
+          500,
+          'INTERNAL_SERVER_ERROR'
+        );
+      }
+
+      const batchId = generateShortUuid();
+      const occupancyInputs: CreateTeacherSlotOccupancyDbInput[] = [];
+      const snapshots: ScheduleBatchSlotSnapshot[] = [];
+
+      for (let i = 0; i < expandedSlots.length; i += 1) {
+        const slot = expandedSlots[i];
+        const tsId = orderResult.timeslotIds[i];
+
+        await this.timeslotMapper.markScheduled(
+          {
+            id: tsId,
+            scheduleKind: 'TEMP',
+            lessonDate: slot.lessonDate,
+            slotStartAt: slot.slotStartAt,
+            slotEndAt: slot.slotEndAt,
+            lessonStartAt: slot.lessonStartAt,
+            lessonEndAt: slot.lessonEndAt,
+            originalTeacherId: input.teacherId,
+            currentTeacherId: input.teacherId,
+            actualStudentProfileId: input.studentProfileId,
+            scheduleBatchId: batchId,
+          },
+          client
+        );
+
+        occupancyInputs.push({
+          teacherId: input.teacherId,
+          lessonDate: slot.lessonDate,
+          slotStartAt: slot.slotStartAt,
+          slotEndAt: slot.slotEndAt,
+          lessonStartAt: slot.lessonStartAt,
+          lessonEndAt: slot.lessonEndAt,
+          occupancyKind: 'LESSON_PRIMARY',
+          timeslotId: tsId,
+        });
+
+        snapshots.push({
+          timeslotId: tsId,
+          lessonDate: slot.lessonDate,
+          slotStartAt: slot.slotStartAt,
+          slotEndAt: slot.slotEndAt,
+          orderId: orderResult.orderId,
+        });
+      }
+
+      try {
+        await this.occupancyMapper.insertOccupanciesStrict(occupancyInputs, client);
+      } catch (err) {
+        if (isPgUniqueViolation(err)) {
+          throw new ApiError(
+            'Requested slot conflicts with an existing occupancy',
+            409,
+            'SLOT_CONFLICT_DETECTED'
+          );
+        }
+        throw err;
+      }
+
+      await this.scheduleBatchTaskMapper.insert(
+        {
+          id: batchId,
+          idempotencyKey: input.idempotencyKey,
+          batchMode: 'QUICK_BOOK_ORDER',
+          operatorId: actor.accountId,
+          operatorRole: actor.role,
+          teacherId: input.teacherId,
+          studentProfileId: input.studentProfileId,
+          classId: null,
+          priceTierPoints: orderResult.priceTierPoints,
+          scheduledCount: expandedSlots.length,
+          remainingUnscheduledCount: 0,
+          replacedRenewalOrderId: null,
+          slotSnapshotsJson: snapshots,
+        },
+        client
+      );
+
+      await this.entityStateLogMapper.append(
+        {
+          entityType: 'SCHEDULE_BATCH',
+          entityId: batchId,
+          fromStatus: 'UNSCHEDULED',
+          toStatus: 'SCHEDULED',
+          actorAccountId: actor.accountId,
+          reason: 'QUICK_BOOK_ORDER',
+          contextJson: {
+            orderId: orderResult.orderId,
+            teacherId: input.teacherId,
+            crossGroup,
+          },
+        },
+        client
+      );
+
+      return {
+        orderId: orderResult.orderId,
+        batchId,
+        slotIds: snapshots.map((s) => s.timeslotId),
+        priceTierPoints: orderResult.priceTierPoints,
+        crossGroup,
+        idempotent: false,
+      };
+    });
+
+    if (!txResult.idempotent && this.notificationPort) {
+      try {
+        await this.notificationPort.notifyBatchScheduled({
+          teacherId: input.teacherId,
+          batchId: txResult.batchId,
+          mode: 'QUICK_BOOK_ORDER',
+          scheduledCount: txResult.slotIds.length,
+          crossGroup: txResult.crossGroup,
+          targetMonitorProfileId: teacherCtx?.monitorProfileId ?? null,
+        });
+      } catch {
+        // Post-commit notification must not fail committed scheduling transaction
+      }
+    }
+
+    return txResult;
+  }
+
+  async unscheduleTimeslot(
+    timeslotId: string,
+    actor: SchedulingActorContext
+  ): Promise<TimeslotRecord> {
+    if (actor.role !== 'MONITOR' && actor.role !== 'ADMIN') {
+      throw new ApiError('Only monitors or administrators can unschedule timeslots', 403, 'FORBIDDEN');
+    }
+
+    return this.runTx(async (client) => {
+      const ts = await this.timeslotMapper.findByIdForUpdate(timeslotId, client);
+      if (!ts) {
+        throw new ApiError('Timeslot not found', 404, 'TIMESLOT_NOT_FOUND');
+      }
+      if (ts.status !== 'SCHEDULED') {
+        throw new ApiError(
+          'Only SCHEDULED timeslots can be unscheduled back to pool',
+          409,
+          'INVALID_TIMESLOT_STATUS'
+        );
+      }
+
+      if (ts.slotKind === 'GROUP' && ts.classId) {
+        await this.classMapper.findByIdForShare(ts.classId, client);
+      }
+
+      await this.occupancyMapper.deleteByTimeslotId(timeslotId, client);
+      const updated = await this.timeslotMapper.unscheduleToPool(timeslotId, client);
+      if (!updated) {
+        throw new ApiError('Failed to unschedule timeslot', 409, 'INVALID_TIMESLOT_STATUS');
+      }
+
+      if (ts.slotKind === 'GROUP' && ts.classId && this.classSchedulePort) {
+        await this.classSchedulePort.syncFirstScheduledAt(client, ts.classId);
+      }
+
+      await this.entityStateLogMapper.append(
+        {
+          entityType: 'TIMESLOT',
+          entityId: timeslotId,
+          fromStatus: 'SCHEDULED',
+          toStatus: 'UNSCHEDULED',
+          actorAccountId: actor.accountId,
+          reason: 'UNSCHEDULE_TO_POOL',
+        },
+        client
+      );
+
+      return updated;
+    });
+  }
+}
