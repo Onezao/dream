@@ -7,3 +7,4 @@ export * from './UserPreferenceMapper.js';
 export * from './StudentProfileMapper.js';
 export * from './MonitorProfileMapper.js';
 export * from './TeacherProfileMapper.js';
+export * from './SystemConfigMapper.js';

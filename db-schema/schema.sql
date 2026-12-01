@@ -149,3 +149,34 @@ ON dream.audit_logs (module, created_at DESC, id DESC);
 
 CREATE INDEX IF NOT EXISTS idx_audit_logs_target
 ON dream.audit_logs (target_type, target_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_audit_logs_keyset_asc
+ON dream.audit_logs (created_at ASC, id ASC);
+
+-- -----------------------------------------------------------------------------
+-- Shared Foundations: System Configs (动态运营参数与不可变基准锚点表)
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS dream.system_configs (
+    id VARCHAR(12) PRIMARY KEY,
+    config_key VARCHAR(64) NOT NULL,
+    value_json JSONB NOT NULL,
+    description VARCHAR(255) NOT NULL DEFAULT '',
+    is_editable BOOLEAN NOT NULL DEFAULT FALSE,
+    is_locked_immutable BOOLEAN NOT NULL DEFAULT FALSE,
+    updated_by VARCHAR(12) DEFAULT NULL,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    deleted_at TIMESTAMP WITH TIME ZONE DEFAULT NULL,
+    CONSTRAINT chk_global_4week_anchor_monday CHECK (
+        config_key <> 'global_4week_anchor_monday'
+        OR (
+            jsonb_typeof(value_json) = 'string'
+            AND (value_json #>> '{}') ~ '^\d{4}-\d{2}-\d{2}$'
+            AND EXTRACT(ISODOW FROM ((value_json #>> '{}')::date)) = 1
+        )
+    )
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_system_configs_key
+ON dream.system_configs (config_key)
+WHERE deleted_at IS NULL;
