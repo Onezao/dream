@@ -4,7 +4,12 @@ import { computed, onMounted, ref } from 'vue';
 import { useRoute } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { useAuthStore } from '../../stores/auth';
+import DreamBottomSheet from '../../components/ui/DreamBottomSheet.vue';
+import DreamButton from '../../components/ui/DreamButton.vue';
 import DreamDrawerSelect from '../../components/ui/DreamDrawerSelect.vue';
+import DreamFormInput from '../../components/ui/DreamFormInput.vue';
+import DreamModal from '../../components/ui/DreamModal.vue';
+import { parseApiFormError } from '../../utils/apiError';
 import {
   createAdminTeacher,
   getAdminTeacherWeeklyTemplate,
@@ -13,6 +18,7 @@ import {
   listAdminPriceTiers,
   listAdminTeachers,
   listMonitorTeachers,
+  lookupTeacherAccountByEmail,
   resignAdminTeacher,
   scheduleTeacherPrice,
   updateAdminTeacher,
@@ -24,6 +30,7 @@ import {
   type PriceTierDto,
   type PublicTeacherCardDto,
   type SlotsByDayMap,
+  type StaffAccountLookupResult,
   type TeacherProfileDto,
 } from '../../api/staff';
 
@@ -73,7 +80,10 @@ const selectedTierFilter = ref('');
 // Teacher form modal
 const showTeacherModal = ref(false);
 const editingTeacherId = ref<string | null>(null);
+const teacherModalError = ref('');
+const teacherFieldErrors = ref<Record<string, string>>({});
 const teacherForm = ref({
+  accountEmail: '',
   displayName: '',
   nationalityTimezone: 'Asia/Manila',
   currentPriceTierId: '',
@@ -82,6 +92,25 @@ const teacherForm = ref({
   photoKey: null as string | null,
 });
 const uploadingPhoto = ref(false);
+const lookingUpAccount = ref(false);
+const teacherLookupResult = ref<StaffAccountLookupResult | null>(null);
+const teacherVerifiedEmail = ref('');
+
+const isTeacherLookupReady = computed(() => {
+  if (!teacherLookupResult.value) return false;
+  if (teacherVerifiedEmail.value !== teacherForm.value.accountEmail.trim().toLowerCase()) {
+    return false;
+  }
+  return (
+    teacherLookupResult.value.eligibility === 'ELIGIBLE' ||
+    teacherLookupResult.value.eligibility === 'ELIGIBLE_REHIRE'
+  );
+});
+
+const isTeacherEmailStale = computed(() => {
+  const current = teacherForm.value.accountEmail.trim().toLowerCase();
+  return Boolean(current && teacherLookupResult.value && teacherVerifiedEmail.value !== current);
+});
 
 // Weekly template editor
 const showTemplateEditor = ref(false);
@@ -100,6 +129,8 @@ const slotsByDay = ref<SlotsByDayMap>({
 // Pricing / resignation modal
 const showPricingModal = ref(false);
 const pricingTeacherId = ref<string | null>(null);
+const pricingModalError = ref('');
+const pricingFieldErrors = ref<Record<string, string>>({});
 const pricingForm = ref({
   priceTierId: '',
   reason: '',
@@ -107,6 +138,8 @@ const pricingForm = ref({
 
 const showResignModal = ref(false);
 const resignTeacherId = ref<string | null>(null);
+const resignModalError = ref('');
+const resignFieldErrors = ref<Record<string, string>>({});
 const resignForm = ref({
   resignationDate: '',
   reason: '',
@@ -164,7 +197,10 @@ async function loadData(): Promise<void> {
 
 function openCreateTeacher(): void {
   editingTeacherId.value = null;
+  teacherModalError.value = '';
+  teacherFieldErrors.value = {};
   teacherForm.value = {
+    accountEmail: '',
     displayName: '',
     nationalityTimezone: 'Asia/Manila',
     currentPriceTierId: priceTiers.value[0]?.id ?? '',
@@ -172,12 +208,17 @@ function openCreateTeacher(): void {
     introEn: '',
     photoKey: null,
   };
+  teacherLookupResult.value = null;
+  teacherVerifiedEmail.value = '';
   showTeacherModal.value = true;
 }
 
 function openEditTeacher(teacher: TeacherProfileDto): void {
   editingTeacherId.value = teacher.id;
+  teacherModalError.value = '';
+  teacherFieldErrors.value = {};
   teacherForm.value = {
+    accountEmail: '',
     displayName: teacher.displayName,
     nationalityTimezone: teacher.nationalityTimezone,
     currentPriceTierId: teacher.currentPriceTierId ?? '',
@@ -185,7 +226,51 @@ function openEditTeacher(teacher: TeacherProfileDto): void {
     introEn: teacher.introEn,
     photoKey: teacher.photoKey,
   };
+  teacherLookupResult.value = null;
+  teacherVerifiedEmail.value = '';
   showTeacherModal.value = true;
+}
+
+async function handleLookupTeacherEmail(): Promise<void> {
+  const email = teacherForm.value.accountEmail.trim().toLowerCase();
+  if (!email) {
+    teacherFieldErrors.value = {
+      ...teacherFieldErrors.value,
+      accountEmail: t('staff.validationEmailRequired'),
+    };
+    teacherModalError.value = t('staff.validationEmailRequired');
+    return;
+  }
+  lookingUpAccount.value = true;
+  teacherModalError.value = '';
+  if (teacherFieldErrors.value.accountEmail) {
+    const { accountEmail: _ignored, ...rest } = teacherFieldErrors.value;
+    teacherFieldErrors.value = rest;
+  }
+  try {
+    const result = await lookupTeacherAccountByEmail(email);
+    teacherLookupResult.value = result;
+    teacherVerifiedEmail.value = email;
+    if (
+      (result.eligibility === 'ELIGIBLE' || result.eligibility === 'ELIGIBLE_REHIRE') &&
+      result.displayName &&
+      !teacherForm.value.displayName.trim()
+    ) {
+      teacherForm.value.displayName = result.displayName;
+    }
+  } catch (err) {
+    const parsed = parseApiFormError(err, {
+      accountEmail: t('staff.optionalAccountEmail'),
+    });
+    teacherFieldErrors.value = {
+      ...teacherFieldErrors.value,
+      ...parsed.fieldErrors,
+    };
+    teacherModalError.value =
+      parsed.summary || (err instanceof Error ? err.message : t('common.loadFailed'));
+  } finally {
+    lookingUpAccount.value = false;
+  }
 }
 
 async function handlePhotoSelected(event: Event): Promise<void> {
@@ -194,13 +279,15 @@ async function handlePhotoSelected(event: Event): Promise<void> {
   if (!file) return;
 
   uploadingPhoto.value = true;
-  errorMessage.value = '';
+  teacherModalError.value = '';
   try {
     const key = await uploadProportionalWebpAsset(file, 'teacher_photo', `${file.name}.webp`);
     teacherForm.value.photoKey = key;
     successMessage.value = t('staff.photoUploaded');
   } catch (err) {
-    errorMessage.value = err instanceof Error ? err.message : t('common.saveFailed');
+    const parsed = parseApiFormError(err);
+    teacherModalError.value =
+      parsed.summary || (err instanceof Error ? err.message : t('common.saveFailed'));
   } finally {
     uploadingPhoto.value = false;
     input.value = '';
@@ -208,14 +295,43 @@ async function handlePhotoSelected(event: Event): Promise<void> {
 }
 
 async function saveTeacher(): Promise<void> {
+  teacherModalError.value = '';
+  const errors: Record<string, string> = {};
+  if (
+    !editingTeacherId.value &&
+    viewMode.value === 'admin' &&
+    teacherForm.value.accountEmail.trim() &&
+    !isTeacherLookupReady.value
+  ) {
+    errors.accountEmail = t('staff.validationEmailVerifyRequired');
+  }
+  if (!teacherForm.value.displayName.trim()) {
+    errors.displayName = t('staff.validationDisplayNameRequired');
+  }
+  if (!teacherForm.value.nationalityTimezone.trim()) {
+    errors.nationalityTimezone = t('staff.validationTimezoneRequired');
+  }
+  if (
+    !editingTeacherId.value &&
+    viewMode.value === 'admin' &&
+    !teacherForm.value.currentPriceTierId
+  ) {
+    errors.currentPriceTierId = t('staff.validationPriceTierRequired');
+  }
+  if (Object.keys(errors).length > 0) {
+    teacherFieldErrors.value = errors;
+    teacherModalError.value = Object.values(errors)[0];
+    return;
+  }
+
   saving.value = true;
-  errorMessage.value = '';
+  teacherFieldErrors.value = {};
   successMessage.value = '';
   try {
     if (editingTeacherId.value) {
       const payload = {
-        displayName: teacherForm.value.displayName,
-        nationalityTimezone: teacherForm.value.nationalityTimezone,
+        displayName: teacherForm.value.displayName.trim(),
+        nationalityTimezone: teacherForm.value.nationalityTimezone.trim(),
         introZh: teacherForm.value.introZh,
         introEn: teacherForm.value.introEn,
         photoKey: teacherForm.value.photoKey,
@@ -227,8 +343,12 @@ async function saveTeacher(): Promise<void> {
       }
     } else {
       await createAdminTeacher({
-        displayName: teacherForm.value.displayName,
-        nationalityTimezone: teacherForm.value.nationalityTimezone,
+        accountEmail:
+          viewMode.value === 'admin' && isTeacherLookupReady.value
+            ? teacherForm.value.accountEmail.trim().toLowerCase()
+            : undefined,
+        displayName: teacherForm.value.displayName.trim(),
+        nationalityTimezone: teacherForm.value.nationalityTimezone.trim(),
         currentPriceTierId: teacherForm.value.currentPriceTierId || null,
         introZh: teacherForm.value.introZh,
         introEn: teacherForm.value.introEn,
@@ -239,7 +359,18 @@ async function saveTeacher(): Promise<void> {
     successMessage.value = t('staff.teacherSaved');
     await loadData();
   } catch (err) {
-    errorMessage.value = err instanceof Error ? err.message : t('common.saveFailed');
+    const parsed = parseApiFormError(err, {
+      accountEmail: t('staff.optionalAccountEmail'),
+      displayName: t('staff.displayName'),
+      nationalityTimezone: t('staff.timezone'),
+      currentPriceTierId: t('staff.priceTier'),
+      introZh: t('staff.introZh'),
+      introEn: t('staff.introEn'),
+      photoKey: t('staff.uploadPhoto'),
+    });
+    teacherFieldErrors.value = parsed.fieldErrors;
+    teacherModalError.value =
+      parsed.summary || (err instanceof Error ? err.message : t('common.saveFailed'));
   } finally {
     saving.value = false;
   }
@@ -308,6 +439,8 @@ async function saveWeeklyTemplate(): Promise<void> {
 
 function openPricingModal(teacher: TeacherProfileDto): void {
   pricingTeacherId.value = teacher.id;
+  pricingModalError.value = '';
+  pricingFieldErrors.value = {};
   pricingForm.value = {
     priceTierId: teacher.currentPriceTierId ?? priceTiers.value[0]?.id ?? '',
     reason: '',
@@ -316,30 +449,43 @@ function openPricingModal(teacher: TeacherProfileDto): void {
 }
 
 async function submitPricing(mode: 'immediate' | 'schedule'): Promise<void> {
-  if (!pricingTeacherId.value || !pricingForm.value.priceTierId) return;
+  if (!pricingTeacherId.value) return;
+  pricingModalError.value = '';
+  if (!pricingForm.value.priceTierId) {
+    const msg = t('staff.validationPriceTierRequired');
+    pricingFieldErrors.value = { priceTierId: msg };
+    pricingModalError.value = msg;
+    return;
+  }
   saving.value = true;
-  errorMessage.value = '';
+  pricingFieldErrors.value = {};
   successMessage.value = '';
   try {
     if (mode === 'immediate') {
       await updateTeacherImmediatePrice(
         pricingTeacherId.value,
         pricingForm.value.priceTierId,
-        pricingForm.value.reason || undefined
+        pricingForm.value.reason.trim() || undefined
       );
       successMessage.value = t('staff.priceUpdated');
     } else {
       await scheduleTeacherPrice(
         pricingTeacherId.value,
         pricingForm.value.priceTierId,
-        pricingForm.value.reason || undefined
+        pricingForm.value.reason.trim() || undefined
       );
       successMessage.value = t('staff.priceScheduled');
     }
     showPricingModal.value = false;
     await loadData();
   } catch (err) {
-    errorMessage.value = err instanceof Error ? err.message : t('common.saveFailed');
+    const parsed = parseApiFormError(err, {
+      priceTierId: t('staff.priceTier'),
+      reason: t('staff.reasonLabel'),
+    });
+    pricingFieldErrors.value = parsed.fieldErrors;
+    pricingModalError.value =
+      parsed.summary || (err instanceof Error ? err.message : t('common.saveFailed'));
   } finally {
     saving.value = false;
   }
@@ -347,6 +493,8 @@ async function submitPricing(mode: 'immediate' | 'schedule'): Promise<void> {
 
 function openResignModal(teacher: TeacherProfileDto): void {
   resignTeacherId.value = teacher.id;
+  resignModalError.value = '';
+  resignFieldErrors.value = {};
   resignForm.value = {
     resignationDate: '',
     reason: '',
@@ -355,21 +503,34 @@ function openResignModal(teacher: TeacherProfileDto): void {
 }
 
 async function submitResign(): Promise<void> {
-  if (!resignTeacherId.value || !resignForm.value.resignationDate) return;
+  if (!resignTeacherId.value) return;
+  resignModalError.value = '';
+  if (!resignForm.value.resignationDate) {
+    const msg = t('staff.validationResignationDateRequired');
+    resignFieldErrors.value = { resignationDate: msg };
+    resignModalError.value = msg;
+    return;
+  }
   saving.value = true;
-  errorMessage.value = '';
+  resignFieldErrors.value = {};
   successMessage.value = '';
   try {
     await resignAdminTeacher(
       resignTeacherId.value,
       resignForm.value.resignationDate,
-      resignForm.value.reason || undefined
+      resignForm.value.reason.trim() || undefined
     );
     showResignModal.value = false;
     successMessage.value = t('staff.resignSubmitted');
     await loadData();
   } catch (err) {
-    errorMessage.value = err instanceof Error ? err.message : t('common.saveFailed');
+    const parsed = parseApiFormError(err, {
+      resignationDate: t('staff.resignationDate'),
+      reason: t('staff.reasonLabel'),
+    });
+    resignFieldErrors.value = parsed.fieldErrors;
+    resignModalError.value =
+      parsed.summary || (err instanceof Error ? err.message : t('common.saveFailed'));
   } finally {
     saving.value = false;
   }
@@ -424,7 +585,7 @@ onMounted(() => {
     <!-- Weekly Availability 2-Color Template Editor -->
     <div
       v-if="!loading && showTemplateEditor"
-      class="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"
+      class="space-y-4 rounded-2xl border border-slate-200 bg-white p-5"
     >
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -508,7 +669,7 @@ onMounted(() => {
       <div
         v-for="teacher in publicTeachers"
         :key="teacher.id"
-        class="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"
+        class="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-4"
       >
         <div class="space-y-3">
           <div class="flex items-start justify-between gap-2">
@@ -518,7 +679,7 @@ onMounted(() => {
             </div>
             <span
               v-if="teacher.priceTierPoints"
-              class="rounded-full bg-indigo-50 px-2.5 py-0.5 text-xs font-medium text-indigo-700"
+              class="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-bold text-indigo-700"
             >
               {{
                 formatTierLabel(
@@ -551,7 +712,7 @@ onMounted(() => {
       <div
         v-for="teacher in staffTeachers"
         :key="teacher.id"
-        class="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"
+        class="space-y-3 rounded-2xl border border-slate-200 bg-white p-4"
       >
         <div class="flex items-start justify-between gap-2">
           <div>
@@ -572,7 +733,7 @@ onMounted(() => {
           </div>
           <span
             :class="statusBadgeClass(teacher.status)"
-            class="rounded-full border px-2.5 py-0.5 text-xs font-medium"
+            class="rounded-full border px-2.5 py-0.5 text-[11px] font-bold"
           >
             {{ statusLabel(teacher.status) }}
           </span>
@@ -625,225 +786,284 @@ onMounted(() => {
       </div>
     </div>
 
-    <!-- Teacher Edit/Create Modal -->
-    <div
-      v-if="showTeacherModal"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
+    <!-- Teacher Edit/Create Bottom Sheet -->
+    <DreamBottomSheet
+      v-model:visible="showTeacherModal"
+      body-tone="muted"
+      :title="editingTeacherId ? t('staff.editTeacher') : t('staff.addTeacher')"
+      :error-message="teacherModalError"
     >
-      <div class="w-full max-w-lg space-y-4 rounded-2xl bg-white p-6 shadow-xl">
-        <h2 class="text-lg font-semibold text-slate-900">
-          {{ editingTeacherId ? t('staff.editTeacher') : t('staff.addTeacher') }}
-        </h2>
-
-        <div class="space-y-3">
-          <div>
-            <label class="mb-1 block text-xs font-medium text-slate-700">
-              {{ t('staff.displayName') }}
-            </label>
-            <input
-              v-model="teacherForm.displayName"
-              type="text"
-              :placeholder="t('staff.displayNamePlaceholder')"
-              class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
-            />
+      <div class="space-y-3.5">
+        <div v-if="!editingTeacherId && viewMode === 'admin'" class="space-y-1.5">
+          <label class="block px-0.5 text-[12px] font-bold text-slate-600">
+            {{ t('staff.optionalAccountEmail') }}
+          </label>
+          <div class="flex items-start gap-2">
+            <div class="min-w-0 flex-1">
+              <DreamFormInput
+                v-model="teacherForm.accountEmail"
+                inputmode="email"
+                :placeholder="t('staff.optionalAccountEmailPlaceholder')"
+                :error="teacherFieldErrors.accountEmail"
+              />
+            </div>
+            <DreamButton
+              variant="secondary"
+              :disabled="lookingUpAccount || !teacherForm.accountEmail.trim()"
+              :loading="lookingUpAccount"
+              class="shrink-0"
+              @click="handleLookupTeacherEmail"
+            >
+              {{ lookingUpAccount ? t('staff.lookupChecking') : t('staff.lookupVerify') }}
+            </DreamButton>
           </div>
-
-          <div>
-            <label class="mb-1 block text-xs font-medium text-slate-700">
-              {{ t('staff.timezone') }}
-            </label>
-            <input
-              v-model="teacherForm.nationalityTimezone"
-              type="text"
-              :placeholder="t('staff.timezonePlaceholder')"
-              class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
-            />
-          </div>
-
-          <div v-if="!editingTeacherId && viewMode === 'admin'">
-            <DreamDrawerSelect
-              v-model="teacherForm.currentPriceTierId"
-              :label="t('staff.priceTier')"
-              :placeholder="t('staff.selectPriceTier')"
-              :options="
-                priceTiers.map((tier) => ({
-                  value: tier.id,
-                  label: formatTierLabel(tier.points, tier.labelZh, tier.labelEn),
-                }))
-              "
-            />
-          </div>
-
-          <div>
-            <label class="mb-1 block text-xs font-medium text-slate-700">
-              {{ t('staff.introZh') }}
-            </label>
-            <textarea
-              v-model="teacherForm.introZh"
-              rows="2"
-              :placeholder="t('staff.introZhPlaceholder')"
-              class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
-            ></textarea>
-          </div>
-
-          <div>
-            <label class="mb-1 block text-xs font-medium text-slate-700">
-              {{ t('staff.introEn') }}
-            </label>
-            <textarea
-              v-model="teacherForm.introEn"
-              rows="2"
-              :placeholder="t('staff.introEnPlaceholder')"
-              class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
-            ></textarea>
-          </div>
-
-          <div>
-            <label class="mb-1 block text-xs font-medium text-slate-700">
-              {{ t('staff.uploadPhoto') }}
-            </label>
-            <input
-              type="file"
-              accept="image/*"
-              :disabled="uploadingPhoto"
-              class="block w-full text-xs text-slate-600"
-              @change="handlePhotoSelected"
-            />
-            <p v-if="teacherForm.photoKey" class="mt-1 truncate text-xs text-emerald-700">
-              {{ teacherForm.photoKey }}
+          <p v-if="isTeacherEmailStale" class="px-0.5 text-xs font-medium text-amber-700">
+            {{ t('staff.lookupReverifyHint') }}
+          </p>
+          <div
+            v-else-if="teacherLookupResult"
+            :class="
+              isTeacherLookupReady
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                : 'border-rose-200 bg-rose-50 text-rose-800'
+            "
+            class="mt-2 space-y-1 rounded-xl border px-3 py-2 text-xs"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="font-semibold">
+                {{ teacherLookupResult.emailMasked || teacherForm.accountEmail.trim() }}
+              </span>
+              <span
+                :class="
+                  isTeacherLookupReady
+                    ? 'bg-emerald-100 text-emerald-800'
+                    : 'bg-rose-100 text-rose-800'
+                "
+                class="rounded-full px-2.5 py-0.5 text-[11px] font-bold"
+              >
+                {{ teacherLookupResult.eligibility }}
+              </span>
+            </div>
+            <p v-if="teacherLookupResult.displayName" class="text-[11px] opacity-90">
+              {{ teacherLookupResult.displayName }}
             </p>
+            <p>{{ t(`staff.lookupEligibility.${teacherLookupResult.eligibility}`) }}</p>
           </div>
         </div>
 
-        <div class="flex justify-end gap-2 pt-2">
-          <button
-            type="button"
-            class="rounded-xl border border-slate-200 px-4 py-2 text-sm text-slate-700 hover:bg-slate-50"
-            @click="showTeacherModal = false"
-          >
+        <DreamFormInput
+          v-model="teacherForm.displayName"
+          required
+          :label="t('staff.displayName')"
+          :placeholder="t('staff.displayNamePlaceholder')"
+          :error="teacherFieldErrors.displayName"
+        />
+
+        <DreamFormInput
+          v-model="teacherForm.nationalityTimezone"
+          required
+          :label="t('staff.timezone')"
+          :placeholder="t('staff.timezonePlaceholder')"
+          :error="teacherFieldErrors.nationalityTimezone"
+        />
+
+        <div v-if="!editingTeacherId && viewMode === 'admin'">
+          <DreamDrawerSelect
+            v-model="teacherForm.currentPriceTierId"
+            required
+            :label="t('staff.priceTier')"
+            :placeholder="t('staff.selectPriceTier')"
+            :error="teacherFieldErrors.currentPriceTierId"
+            :options="
+              priceTiers.map((tier) => ({
+                value: tier.id,
+                label: formatTierLabel(tier.points, tier.labelZh, tier.labelEn),
+              }))
+            "
+          />
+        </div>
+
+        <div class="space-y-1.5">
+          <label class="block px-0.5 text-[12px] font-bold text-slate-600">
+            {{ t('staff.introZh') }}
+          </label>
+          <textarea
+            v-model="teacherForm.introZh"
+            rows="2"
+            :placeholder="t('staff.introZhPlaceholder')"
+            :class="[
+              'w-full rounded-xl border bg-slate-50/70 px-3.5 py-2.5 text-[16px] text-slate-900 outline-none transition focus:bg-white focus:ring-2',
+              teacherFieldErrors.introZh
+                ? 'border-rose-400 bg-rose-50/40 focus:border-rose-500 focus:ring-rose-500/15'
+                : 'border-slate-200 focus:border-indigo-500 focus:ring-indigo-500/15',
+            ]"
+          ></textarea>
+          <p v-if="teacherFieldErrors.introZh" class="px-0.5 text-[12px] font-medium text-rose-600">
+            {{ teacherFieldErrors.introZh }}
+          </p>
+        </div>
+
+        <div class="space-y-1.5">
+          <label class="block px-0.5 text-[12px] font-bold text-slate-600">
+            {{ t('staff.introEn') }}
+          </label>
+          <textarea
+            v-model="teacherForm.introEn"
+            rows="2"
+            :placeholder="t('staff.introEnPlaceholder')"
+            :class="[
+              'w-full rounded-xl border bg-slate-50/70 px-3.5 py-2.5 text-[16px] text-slate-900 outline-none transition focus:bg-white focus:ring-2',
+              teacherFieldErrors.introEn
+                ? 'border-rose-400 bg-rose-50/40 focus:border-rose-500 focus:ring-rose-500/15'
+                : 'border-slate-200 focus:border-indigo-500 focus:ring-indigo-500/15',
+            ]"
+          ></textarea>
+          <p v-if="teacherFieldErrors.introEn" class="px-0.5 text-[12px] font-medium text-rose-600">
+            {{ teacherFieldErrors.introEn }}
+          </p>
+        </div>
+
+        <div class="space-y-1.5">
+          <label class="block px-0.5 text-[12px] font-bold text-slate-600">
+            {{ t('staff.uploadPhoto') }}
+          </label>
+          <input
+            type="file"
+            accept="image/*"
+            :disabled="uploadingPhoto"
+            class="block w-full text-xs text-slate-600"
+            @change="handlePhotoSelected"
+          />
+          <p v-if="teacherForm.photoKey" class="mt-1 truncate text-xs text-emerald-700">
+            {{ teacherForm.photoKey }}
+          </p>
+          <p v-if="teacherFieldErrors.photoKey" class="px-0.5 text-[12px] font-medium text-rose-600">
+            {{ teacherFieldErrors.photoKey }}
+          </p>
+        </div>
+      </div>
+
+      <template #footer>
+        <div class="flex justify-end gap-2.5">
+          <DreamButton variant="secondary" @click="showTeacherModal = false">
             {{ t('common.cancel') }}
-          </button>
-          <button
-            type="button"
+          </DreamButton>
+          <DreamButton
+            variant="primary"
             :disabled="saving || uploadingPhoto"
-            class="rounded-xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+            :loading="saving"
             @click="saveTeacher"
           >
             {{ saving ? t('common.saving') : t('common.save') }}
-          </button>
+          </DreamButton>
         </div>
-      </div>
-    </div>
+      </template>
+    </DreamBottomSheet>
 
     <!-- Pricing Modal -->
-    <div
-      v-if="showPricingModal"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
+    <DreamModal
+      v-model:visible="showPricingModal"
+      :title="t('staff.pricingAction')"
+      :error-message="pricingModalError"
     >
-      <div class="w-full max-w-md space-y-4 rounded-2xl bg-white p-6 shadow-xl">
-        <h2 class="text-lg font-semibold text-slate-900">{{ t('staff.pricingAction') }}</h2>
-        <div class="space-y-3">
-          <div>
-            <DreamDrawerSelect
-              v-model="pricingForm.priceTierId"
-              :label="t('staff.priceTier')"
-              :placeholder="t('staff.selectPriceTier')"
-              :options="
-                priceTiers.map((tier) => ({
-                  value: tier.id,
-                  label: formatTierLabel(tier.points, tier.labelZh, tier.labelEn),
-                }))
-              "
-            />
-          </div>
-          <div>
-            <label class="mb-1 block text-xs font-medium text-slate-700">
-              {{ t('staff.reasonLabel') }}
-            </label>
-            <input
-              v-model="pricingForm.reason"
-              type="text"
-              :placeholder="t('staff.reasonPlaceholder')"
-              class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
-            />
-          </div>
-        </div>
-        <div class="flex flex-wrap justify-end gap-2 pt-2">
-          <button
-            type="button"
-            class="rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-700"
-            @click="showPricingModal = false"
-          >
+      <div class="space-y-3.5">
+        <DreamDrawerSelect
+          v-model="pricingForm.priceTierId"
+          required
+          :label="t('staff.priceTier')"
+          :placeholder="t('staff.selectPriceTier')"
+          :error="pricingFieldErrors.priceTierId"
+          :options="
+            priceTiers.map((tier) => ({
+              value: tier.id,
+              label: formatTierLabel(tier.points, tier.labelZh, tier.labelEn),
+            }))
+          "
+        />
+
+        <DreamFormInput
+          v-model="pricingForm.reason"
+          :label="t('staff.reasonLabel')"
+          :placeholder="t('staff.reasonPlaceholder')"
+          :error="pricingFieldErrors.reason"
+        />
+      </div>
+
+      <template #footer>
+        <div class="flex flex-wrap justify-end gap-2">
+          <DreamButton variant="secondary" @click="showPricingModal = false">
             {{ t('common.cancel') }}
-          </button>
-          <button
-            type="button"
+          </DreamButton>
+          <DreamButton
+            variant="secondary"
             :disabled="saving"
-            class="rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-sm font-medium text-indigo-700"
             @click="submitPricing('schedule')"
           >
             {{ t('staff.scheduleNextCycle') }}
-          </button>
-          <button
-            type="button"
+          </DreamButton>
+          <DreamButton
+            variant="primary"
             :disabled="saving"
-            class="rounded-xl bg-indigo-600 px-3 py-2 text-sm font-medium text-white"
+            :loading="saving"
             @click="submitPricing('immediate')"
           >
             {{ t('staff.immediatePrice') }}
-          </button>
+          </DreamButton>
         </div>
-      </div>
-    </div>
+      </template>
+    </DreamModal>
 
     <!-- Resignation Modal -->
-    <div
-      v-if="showResignModal"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
+    <DreamModal
+      v-model:visible="showResignModal"
+      :title="t('staff.scheduleResign')"
+      :error-message="resignModalError"
     >
-      <div class="w-full max-w-md space-y-4 rounded-2xl bg-white p-6 shadow-xl">
-        <h2 class="text-lg font-semibold text-slate-900">{{ t('staff.scheduleResign') }}</h2>
-        <div class="space-y-3">
-          <div>
-            <label class="mb-1 block text-xs font-medium text-slate-700">
-              {{ t('staff.resignationDate') }}
-            </label>
-            <input
-              v-model="resignForm.resignationDate"
-              type="date"
-              class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
-            />
-          </div>
-          <div>
-            <label class="mb-1 block text-xs font-medium text-slate-700">
-              {{ t('staff.reasonLabel') }}
-            </label>
-            <input
-              v-model="resignForm.reason"
-              type="text"
-              :placeholder="t('staff.reasonPlaceholder')"
-              class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
-            />
-          </div>
-        </div>
-        <div class="flex justify-end gap-2 pt-2">
-          <button
-            type="button"
-            class="rounded-xl border border-slate-200 px-4 py-2 text-sm text-slate-700"
-            @click="showResignModal = false"
+      <div class="space-y-3.5">
+        <div class="space-y-1.5">
+          <label class="block px-0.5 text-[12px] font-bold text-slate-600">
+            <span>{{ t('staff.resignationDate') }}</span>
+            <span class="ml-0.5 text-rose-600">*</span>
+          </label>
+          <input
+            v-model="resignForm.resignationDate"
+            type="date"
+            :class="[
+              'h-11 min-h-[44px] w-full rounded-xl border bg-slate-50/70 px-3.5 text-[16px] text-slate-900 outline-none transition focus:bg-white focus:ring-2',
+              resignFieldErrors.resignationDate
+                ? 'border-rose-400 bg-rose-50/40 focus:border-rose-500 focus:ring-rose-500/15'
+                : 'border-slate-200 focus:border-indigo-500 focus:ring-indigo-500/15',
+            ]"
+          />
+          <p
+            v-if="resignFieldErrors.resignationDate"
+            class="px-0.5 text-[12px] font-medium text-rose-600"
           >
-            {{ t('common.cancel') }}
-          </button>
-          <button
-            type="button"
-            :disabled="saving || !resignForm.resignationDate"
-            class="rounded-xl bg-rose-600 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
-            @click="submitResign"
-          >
-            {{ t('common.confirm') }}
-          </button>
+            {{ resignFieldErrors.resignationDate }}
+          </p>
         </div>
+
+        <DreamFormInput
+          v-model="resignForm.reason"
+          :label="t('staff.reasonLabel')"
+          :placeholder="t('staff.reasonPlaceholder')"
+          :error="resignFieldErrors.reason"
+        />
       </div>
-    </div>
+
+      <template #footer>
+        <DreamButton variant="secondary" @click="showResignModal = false">
+          {{ t('common.cancel') }}
+        </DreamButton>
+        <DreamButton
+          variant="danger"
+          :disabled="saving"
+          :loading="saving"
+          @click="submitResign"
+        >
+          {{ t('common.confirm') }}
+        </DreamButton>
+      </template>
+    </DreamModal>
   </div>
 </template>

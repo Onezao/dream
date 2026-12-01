@@ -10,6 +10,7 @@ import type { NotificationManager } from '@topeetop/notification-core';
 import {
   AccountLifecycleService,
   AdminGovernanceService,
+  AuthAccountPort,
   AvatarUploadService,
   ClassDissolveWorkflow,
   ClassLifecycleGuardPort,
@@ -87,6 +88,7 @@ export interface BuildAppOptions {
   priceTierUsageCheckPort?: PriceTierUsageCheckPort;
   staffLifecycleGuardPort?: StaffLifecycleGuardPort;
   staffRoleInvalidationPort?: StaffRoleInvalidationPort;
+  accountLookupPort?: AuthAccountPort;
   classService?: ClassService;
   classStudentService?: ClassStudentService;
   coursewareService?: CoursewareService;
@@ -98,6 +100,27 @@ export interface BuildAppOptions {
   mountAuthPlugin?: boolean;
   mountNotificationPlugin?: boolean;
   skipDbInit?: boolean;
+}
+
+interface FastifyValidationItem {
+  instancePath?: string;
+  keyword?: string;
+  message?: string;
+  params?: Record<string, unknown>;
+}
+
+/** Normalize Fastify/Zod validation item path into dot-separated field name. */
+function normalizeValidationField(item: FastifyValidationItem): string {
+  const rawPath =
+    typeof item.instancePath === 'string' ? item.instancePath.replace(/^\//, '').trim() : '';
+  if (rawPath) {
+    return rawPath.replace(/\//g, '.');
+  }
+  const missingProp = item.params?.missingProperty;
+  if (typeof missingProp === 'string' && missingProp.trim()) {
+    return missingProp.trim();
+  }
+  return '';
 }
 
 export async function buildApp(options?: BuildAppOptions) {
@@ -170,11 +193,19 @@ export async function buildApp(options?: BuildAppOptions) {
       });
     }
 
-    if ((error as any).validation) {
+    if ((error as { validation?: unknown }).validation) {
+      const rawValidation = (error as { validation?: FastifyValidationItem[] }).validation;
+      const validationItems = Array.isArray(rawValidation) ? rawValidation : [];
       return reply.status(400).send({
         error: 'Validation failed',
         code: 'VALIDATION_ERROR',
-        details: (error as any).validation,
+        details: rawValidation,
+        fieldErrors: validationItems.map((item) => ({
+          field: normalizeValidationField(item),
+          code: item.keyword ?? 'invalid',
+          message: item.message ?? 'Invalid value',
+          ...(item.params ? { params: item.params } : {}),
+        })),
         timestamp: new Date().toISOString(),
       });
     }
@@ -267,6 +298,7 @@ export async function buildApp(options?: BuildAppOptions) {
     priceTierUsageCheckPort: options?.priceTierUsageCheckPort,
     staffLifecycleGuardPort: options?.staffLifecycleGuardPort,
     staffRoleInvalidationPort: options?.staffRoleInvalidationPort,
+    accountLookupPort: options?.accountLookupPort,
   });
 
   await app.register(classesCoursewareRoutes, {

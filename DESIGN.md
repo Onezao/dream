@@ -374,6 +374,11 @@
 | **M5B 老师课酬单** | 二级页 | **老师课酬结算** / `Weekly Settlement`| 老师端可选带英文对照节数说明 | 🔔 铃铛 (未读红点) |
 | **M1D 简易留言板** | 二级页 | **家校留言板** / `Student Notes` | 可选展示学员名如 `Alice 的学习备忘` | 🔔 铃铛 (未读红点) |
 
+### 7.8 全局术语一致性铁律 (`docs/GLOSSARY.md` SSOT)
+- 所有前端 UI 文案与 `vue-i18n` 语言包（`zh-CN` / `en-US`）**必须 100% 对齐 [`docs/GLOSSARY.md`](./docs/GLOSSARY.md)**：
+  - 课酬/费用单位统一使用 **`积分` / `Pts`**（严禁使用“点”或“点数”）；
+  - 教师课酬分级统一使用 **`档位` / `Price Tier`**（严禁使用“价位”）。
+
 ---
 
 ## 8. 交互容器、按钮筛选与页面骨架规范 (Containers, Controls & Page Skeletons)
@@ -453,3 +458,10 @@
 1. **折叠 / 展开开关**：所有 `prototype/*.html` 页面顶部的原型演示/角色切换导航栏，**必须提供一个清晰的折叠与展开按钮**（如 `[ ▲ 收起 ]` / `[ ▾ 展开导航 ]`）。
 2. **收起态表现**：点击折叠后，完整原型演示工具栏收起隐藏，仅保留一枚极简紧凑小胶囊（如右上角半透明或吸顶微条 `[ ▾ 导航 ]`，不遮挡业务顶栏核心标题与操作按钮），将 `100%` 真实手机首屏空间让渡给业务界面。
 3. **展开与状态记忆**：轻触小胶囊即可重新展开完整原型角色/场景切换条，可选通过本地存储记忆用户的展开/折叠偏好。
+
+---
+
+### 8.6 弹窗表单组件唯一性、报错隔离与选人抽屉铁律 (Frontend Vue Enforcement)
+1. **严禁手写遮罩与原生表单控件**：`dream-frontend/src/views/**/*.vue` 严禁手写 `fixed inset-0` 弹窗/抽屉遮罩或原生 `<select>`；所有弹窗与抽屉必须统一使用 `components/ui/` 提供的 `DreamBottomSheet`、`DreamModal`、`DreamDrawerSelect`、`DreamFormInput` 与 `DreamButton`（由 `npm run audit:ui` 的 `no-raw-overlay-in-views` 自动阻断）。
+2. **报错严禁泄漏到主页面**：弹窗/抽屉内的客户端校验错误与服务端接口异常（经 `parseApiFormError` 解析），**必须 100% 渲染在弹窗内部**（`DreamBottomSheet` / `DreamModal` 的 `:error-message` 横幅 + 字段级 `:error` 内联提示），严禁写入底层主页面的 `errorMessage`。
+3. **关联实体禁填内部 ID**：所有需要关联班长、老师、学员、课件或账号的表单，一律通过 `DreamDrawerSelect` 选人抽屉或管理员专属 Email 查验（`lookupAccountByEmail`）完成选择，**严禁让用户输入 12 位内部 ID**（如 `accountId`、`teacherProfileId`、`monitorProfileId`）。

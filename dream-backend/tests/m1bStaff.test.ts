@@ -100,6 +100,7 @@ describe('M1B Teacher & Monitor Routes & Role Guards', () => {
       getPublicList: jest.fn(),
       listAdminTeachers: jest.fn(),
       listMonitorTeachers: jest.fn(),
+      lookupAccountByEmail: jest.fn(),
       assertMonitorOwnsTeacher: jest.fn(),
       getWeeklyTemplateRecord: jest.fn(),
       createTeacher: jest.fn(),
@@ -115,6 +116,7 @@ describe('M1B Teacher & Monitor Routes & Role Guards', () => {
 
     mockMonitorService = {
       listMonitors: jest.fn(),
+      lookupAccountByEmail: jest.fn(),
       appointMonitor: jest.fn(),
       updateMonitorQr: jest.fn(),
       startOrCompleteResignation: jest.fn(async () => {
@@ -467,6 +469,105 @@ describe('M1B Teacher & Monitor Routes & Role Guards', () => {
 
       expect(qrRes.statusCode).toBe(200);
       expect(qrRes.json().data.wechatQrKey).toBe('monitors/monProf00001/qr.webp');
+    });
+  });
+
+  describe('Staff Email Lookup Endpoints', () => {
+    it('POST /admin/monitors/lookup enforces admin role and returns ELIGIBLE / NOT_FOUND', async () => {
+      const forbiddenRes = await app.inject({
+        method: 'POST',
+        url: '/api/dream/v1/admin/monitors/lookup',
+        headers: authHeaders('accMonitor01'),
+        payload: { email: 'candidate@example.com' },
+      });
+      expect(forbiddenRes.statusCode).toBe(403);
+
+      mockMonitorService.lookupAccountByEmail.mockResolvedValueOnce({
+        found: true,
+        eligibility: 'ELIGIBLE',
+        accountId: 'accCand00001',
+        emailMasked: 'ca***@example.com',
+      });
+      const eligibleRes = await app.inject({
+        method: 'POST',
+        url: '/api/dream/v1/admin/monitors/lookup',
+        headers: authHeaders('accAdmin0001'),
+        payload: { email: 'Candidate@Example.com' },
+      });
+      expect(eligibleRes.statusCode).toBe(200);
+      expect(eligibleRes.json().data).toEqual({
+        found: true,
+        eligibility: 'ELIGIBLE',
+        accountId: 'accCand00001',
+        emailMasked: 'ca***@example.com',
+      });
+
+      mockMonitorService.lookupAccountByEmail.mockResolvedValueOnce({
+        found: false,
+        eligibility: 'NOT_FOUND',
+      });
+      const notFoundRes = await app.inject({
+        method: 'POST',
+        url: '/api/dream/v1/admin/monitors/lookup',
+        headers: authHeaders('accAdmin0001'),
+        payload: { email: 'missing@example.com' },
+      });
+      expect(notFoundRes.statusCode).toBe(200);
+      expect(notFoundRes.json().data).toEqual({
+        found: false,
+        eligibility: 'NOT_FOUND',
+      });
+    });
+
+    it('POST /admin/teachers/lookup enforces admin role and returns ELIGIBLE / NOT_FOUND', async () => {
+      const forbiddenRes = await app.inject({
+        method: 'POST',
+        url: '/api/dream/v1/admin/teachers/lookup',
+        headers: authHeaders('accParent001'),
+        payload: { email: 'teacher@example.com' },
+      });
+      expect(forbiddenRes.statusCode).toBe(403);
+
+      mockTeacherService.lookupAccountByEmail.mockResolvedValueOnce({
+        found: true,
+        eligibility: 'ELIGIBLE',
+        accountId: 'accTch000001',
+        emailMasked: 'te***@example.com',
+      });
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/dream/v1/admin/teachers/lookup',
+        headers: authHeaders('accAdmin0001'),
+        payload: { email: 'teacher@example.com' },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(res.json().data.eligibility).toBe('ELIGIBLE');
+    });
+
+    it('blocks monitor/non-admin callers from account email lookup endpoints', async () => {
+      const monitorLookupRouteRes = await app.inject({
+        method: 'POST',
+        url: '/api/dream/v1/monitor/teachers/lookup',
+        headers: authHeaders('accMonitor01'),
+        payload: { email: 'teacher@example.com' },
+      });
+      expect(monitorLookupRouteRes.statusCode).toBe(404);
+
+      const monitorOnAdminTeachersLookup = await app.inject({
+        method: 'POST',
+        url: '/api/dream/v1/admin/teachers/lookup',
+        headers: authHeaders('accMonitor01'),
+        payload: { email: 'teacher@example.com' },
+      });
+      expect(monitorOnAdminTeachersLookup.statusCode).toBe(403);
+
+      const monitorOnAdminMonitorsLookup = await app.inject({
+        method: 'POST',
+        url: '/api/dream/v1/admin/monitors/lookup',
+        headers: authHeaders('accMonitor01'),
+        payload: { email: 'monitor@example.com' },
+      });
+      expect(monitorOnAdminMonitorsLookup.statusCode).toBe(403);
     });
   });
 });

@@ -171,13 +171,13 @@ describe('Workspace Shell UI Contracts', () => {
       expect(parentTabs.map((t) => t.to)).toEqual([
         '/parent/home',
         '/parent/schedule',
-        '/parent/assets',
+        '/parent/teachers',
         '/profile',
       ]);
       expect(teacherTabs.map((t) => t.to)).toEqual([
         '/teacher/home',
         '/teacher/schedule',
-        '/teacher/classes',
+        '/teacher/students',
         '/profile',
       ]);
       expect(monitorTabs.map((t) => t.to)).toEqual([
@@ -191,6 +191,30 @@ describe('Workspace Shell UI Contracts', () => {
         '/admin/schedule',
         '/admin/ops-todos',
         '/profile',
+      ]);
+      expect(parentTabs.map((t) => t.labelKey)).toEqual([
+        'nav.home',
+        'nav.parentSchedule',
+        'nav.parentHall',
+        'nav.me',
+      ]);
+      expect(teacherTabs.map((t) => t.labelKey)).toEqual([
+        'nav.home',
+        'nav.teacherSchedule',
+        'nav.teacherStudents',
+        'nav.me',
+      ]);
+      expect(monitorTabs.map((t) => t.labelKey)).toEqual([
+        'nav.home',
+        'nav.opsSchedule',
+        'nav.opsTodos',
+        'nav.me',
+      ]);
+      expect(adminTabs.map((t) => t.labelKey)).toEqual([
+        'nav.home',
+        'nav.opsSchedule',
+        'nav.opsTodos',
+        'nav.adminSettings',
       ]);
       expect(monitorTabs[2].hasRedDot).toBe(true);
       expect(adminTabs[2].hasRedDot).toBe(true);
@@ -217,7 +241,7 @@ describe('Workspace Shell UI Contracts', () => {
       tagCode: 'LEAVE_APPROVED',
       titleZh: '孩子2请假已确认',
       titleEn: 'Child 2 Leave Approved',
-      summaryZh: '已释放课时',
+      summaryZh: '已释放课次',
       summaryEn: 'Lesson released',
       severity: 'warning',
       urgentCount: 0,
@@ -250,14 +274,22 @@ describe('Workspace Shell UI Contracts', () => {
       expect(dotFile).not.toContain('<style');
     });
 
-    it('has zh-CN and en-US keys for workspaceShell and policies', () => {
+    it('has zh-CN and en-US keys for workspaceShell, nav tabs, profileMenu, and policies', () => {
       setLocale('zh-CN');
       expect(i18n.global.t('workspaceShell.ops.adminTransferAudit')).toBe('主管理员转账审核');
       expect(i18n.global.t('policies.pageTitle')).toBe('平台协议与政策');
+      expect(i18n.global.t('nav.parentHall')).toBe('约课大厅');
+      expect(i18n.global.t('nav.opsTodos')).toBe('教务中心');
+      expect(i18n.global.t('nav.adminSettings')).toBe('管理与设置');
+      expect(i18n.global.t('profileMenu.sectionPlatformGovernance')).toBe('平台机构与主数据治理');
 
       setLocale('en-US');
       expect(i18n.global.t('workspaceShell.ops.adminTransferAudit')).toBe('Primary Transfer Audit');
       expect(i18n.global.t('policies.pageTitle')).toBe('Policies & Terms');
+      expect(i18n.global.t('nav.parentHall')).toBe('Hall');
+      expect(i18n.global.t('nav.opsTodos')).toBe('Ops Center');
+      expect(i18n.global.t('nav.adminSettings')).toBe('Admin & Settings');
+      expect(i18n.global.t('profileMenu.sectionPlatformGovernance')).toBe('Platform & Master Data');
     });
   });
 });

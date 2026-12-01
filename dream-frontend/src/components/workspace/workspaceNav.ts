@@ -132,7 +132,7 @@ export function getRoleTabItems(
         icon: 'view-list',
         hasRedDot: showOpsDot,
       },
-      { id: 'profile', labelKey: 'nav.me', to: '/profile', icon: 'user', hasRedDot: false },
+      { id: 'profile', labelKey: 'nav.adminSettings', to: '/profile', icon: 'setting', hasRedDot: false },
     ];
   }
 
@@ -155,7 +155,7 @@ export function getRoleTabItems(
     return [
       { id: 'home', labelKey: 'nav.home', to: '/teacher/home', icon: 'home', hasRedDot: false },
       { id: 'schedule', labelKey: 'nav.teacherSchedule', to: '/teacher/schedule', icon: 'calendar', hasRedDot: false },
-      { id: 'workbench', labelKey: 'nav.teacherClasses', to: '/teacher/classes', icon: 'usergroup', hasRedDot: false },
+      { id: 'workbench', labelKey: 'nav.teacherStudents', to: '/teacher/students', icon: 'usergroup', hasRedDot: false },
       { id: 'profile', labelKey: 'nav.me', to: '/profile', icon: 'user', hasRedDot: false },
     ];
   }
@@ -163,7 +163,7 @@ export function getRoleTabItems(
   return [
     { id: 'home', labelKey: 'nav.home', to: '/parent/home', icon: 'home', hasRedDot: false },
     { id: 'schedule', labelKey: 'nav.parentSchedule', to: '/parent/schedule', icon: 'calendar', hasRedDot: false },
-    { id: 'assets', labelKey: 'nav.parentAssets', to: '/parent/assets', icon: 'wallet', hasRedDot: false },
+    { id: 'assets', labelKey: 'nav.parentHall', to: '/parent/teachers', icon: 'add-circle', hasRedDot: false },
     { id: 'profile', labelKey: 'nav.me', to: '/profile', icon: 'user', hasRedDot: false },
   ];
 }

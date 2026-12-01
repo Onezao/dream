@@ -2,8 +2,25 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { Icon as TIcon } from 'tdesign-mobile-vue';
 import { useAuthStore } from '../../stores/auth';
-import DreamDrawerSelect from '../../components/ui/DreamDrawerSelect.vue';
+import {
+  DreamBottomSheet,
+  DreamButton,
+  DreamDrawerSelect,
+  DreamFormInput,
+  DreamModal,
+  type DreamSelectOption,
+} from '../../components/ui';
+import { parseApiFormError } from '../../utils/apiError';
+import {
+  getPublicTeachers,
+  listAdminMonitors,
+  listAdminTeachers,
+  type MonitorProfileDto,
+  type PublicTeacherCardDto,
+  type TeacherProfileDto,
+} from '../../api/staff';
 import {
   archiveClass,
   bindClassStudent,
@@ -59,6 +76,8 @@ const filteredClasses = computed(() => {
 // Create / Edit Class Modal
 const showClassModal = ref(false);
 const editingClassId = ref<string | null>(null);
+const classModalError = ref('');
+const classFieldErrors = ref<Record<string, string>>({});
 const classForm = ref({
   name: '',
   shortName: '',
@@ -68,14 +87,66 @@ const classForm = ref({
   feePointsPerLesson: 50,
 });
 
+const isAdmin = computed(() => authStore.hasAnyRole(['admin']));
+const teacherOptionsSource = ref<Array<TeacherProfileDto | PublicTeacherCardDto>>([]);
+const monitorOptionsSource = ref<MonitorProfileDto[]>([]);
+
+const teacherSelectOptions = computed<DreamSelectOption[]>(() => {
+  const unassigned: DreamSelectOption = {
+    value: '',
+    label: t('classes.unassignedTeacherOption'),
+  };
+  const items = teacherOptionsSource.value.map((teacher): DreamSelectOption => {
+    const isUnavailable = teacher.status !== 'ACTIVE' || Boolean(teacher.resignationDate);
+    const pointsText =
+      teacher.priceTierPoints !== null && teacher.priceTierPoints !== undefined
+        ? `${teacher.priceTierPoints} ${t('classes.pointsUnit')}`
+        : '';
+    const label = pointsText ? `${teacher.displayName} · ${pointsText}` : teacher.displayName;
+    let description: string | undefined;
+    if (teacher.resignationDate) {
+      description = t('classes.teacherResigningTag', { date: teacher.resignationDate });
+    } else if (teacher.status !== 'ACTIVE') {
+      description = t('classes.teacherInactiveTag');
+    } else if (teacher.monitorDisplayName) {
+      description = teacher.monitorDisplayName;
+    }
+    return {
+      value: teacher.id,
+      label,
+      description,
+      disabled: isUnavailable,
+    };
+  });
+  return [unassigned, ...items];
+});
+
+const monitorSelectOptions = computed<DreamSelectOption[]>(() =>
+  monitorOptionsSource.value.map((monitor) => ({
+    value: monitor.id,
+    label: monitor.displayName,
+    description: monitor.emailMasked || monitor.id,
+  }))
+);
+
+const lockedMonitorDisplayName = computed(() => {
+  const name =
+    authStore.dreamContext?.monitorProfile?.displayName ||
+    classForm.value.monitorProfileId ||
+    '-';
+  return `${name} (${t('classes.monitorLockedSuffix')})`;
+});
+
 // Roster Drawer
 const showMembersDrawer = ref(false);
 const activeClass = ref<GroupClassDto | null>(null);
 const members = ref<ClassStudentDto[]>([]);
 const newStudentId = ref('');
+const membersModalError = ref('');
 
 // Dissolve Modal
 const showDissolveModal = ref(false);
+const dissolveModalError = ref('');
 const dissolveForm = ref<{
   dissolveReason: DissolveReason;
   dissolveDisposition: DissolveDisposition;
@@ -88,6 +159,7 @@ const dissolveForm = ref<{
 
 // Learning Progress & Process Note Drawer
 const showProgressDrawer = ref(false);
+const progressModalError = ref('');
 const progressList = ref<LearningProgressDto[]>([]);
 const coursewares = ref<CoursewareDto[]>([]);
 const levelsByCourseware = ref<Record<string, CoursewareLevelDto[]>>({});
@@ -100,6 +172,7 @@ const editingNotes = ref<Record<string, { currentLevelId: string; processNote: s
 
 // Privacy Confirmation Modal
 const showPrivacyModal = ref(false);
+const sensitiveModalError = ref('');
 const privacyMatchedWords = ref<string[]>([]);
 const pendingPrivacyAction = ref<{
   mode: 'bind' | 'update';
@@ -157,8 +230,34 @@ async function loadClasses(): Promise<void> {
   }
 }
 
+async function loadStaffOptions(): Promise<void> {
+  try {
+    teacherOptionsSource.value = isAdmin.value
+      ? await listAdminTeachers()
+      : await getPublicTeachers();
+  } catch {
+    try {
+      teacherOptionsSource.value = await getPublicTeachers();
+    } catch {
+      teacherOptionsSource.value = [];
+    }
+  }
+  if (isAdmin.value) {
+    try {
+      const list = await listAdminMonitors();
+      monitorOptionsSource.value = list.filter((m) => m.status === 'ACTIVE');
+    } catch {
+      monitorOptionsSource.value = [];
+    }
+  } else {
+    monitorOptionsSource.value = [];
+  }
+}
+
 function openCreateModal(): void {
   editingClassId.value = null;
+  classModalError.value = '';
+  classFieldErrors.value = {};
   classForm.value = {
     name: '',
     shortName: '',
@@ -168,10 +267,15 @@ function openCreateModal(): void {
     feePointsPerLesson: 50,
   };
   showClassModal.value = true;
+  if (teacherOptionsSource.value.length === 0 || (isAdmin.value && monitorOptionsSource.value.length === 0)) {
+    void loadStaffOptions();
+  }
 }
 
 function openEditModal(item: GroupClassDto): void {
   editingClassId.value = item.id;
+  classModalError.value = '';
+  classFieldErrors.value = {};
   classForm.value = {
     name: item.name,
     shortName: item.shortName,
@@ -181,11 +285,46 @@ function openEditModal(item: GroupClassDto): void {
     feePointsPerLesson: item.feePointsPerLesson,
   };
   showClassModal.value = true;
+  if (teacherOptionsSource.value.length === 0 || (isAdmin.value && monitorOptionsSource.value.length === 0)) {
+    void loadStaffOptions();
+  }
+}
+
+function validateClassForm(): boolean {
+  const errors: Record<string, string> = {};
+  if (!classForm.value.name.trim()) {
+    errors.name = t('classes.validationNameRequired');
+  }
+  if (!classForm.value.shortName.trim()) {
+    errors.shortName = t('classes.validationShortNameRequired');
+  }
+  if (!classForm.value.monitorProfileId.trim()) {
+    errors.monitorProfileId = t('classes.validationMonitorRequired');
+  }
+  const maxVal = Number(classForm.value.maxStudents);
+  if (!Number.isInteger(maxVal) || maxVal < 2 || maxVal > 20) {
+    errors.maxStudents = t('classes.validationMaxStudentsRange');
+  }
+  const feeVal = Number(classForm.value.feePointsPerLesson);
+  if (!Number.isInteger(feeVal) || feeVal < 1) {
+    errors.feePointsPerLesson = t('classes.validationFeePointsMin');
+  }
+
+  classFieldErrors.value = errors;
+  const firstError = Object.values(errors)[0];
+  if (firstError) {
+    classModalError.value = firstError;
+    return false;
+  }
+  classModalError.value = '';
+  return true;
 }
 
 async function submitClassForm(): Promise<void> {
+  if (!validateClassForm()) return;
   saving.value = true;
-  errorMessage.value = '';
+  classModalError.value = '';
+  classFieldErrors.value = {};
   successMessage.value = '';
   try {
     const teacherProfileId = classForm.value.teacherProfileId.trim() || null;
@@ -212,7 +351,16 @@ async function submitClassForm(): Promise<void> {
     successMessage.value = t('common.saveSuccess');
     await loadClasses();
   } catch (err) {
-    errorMessage.value = err instanceof Error ? err.message : t('common.saveFailed');
+    const parsed = parseApiFormError(err, {
+      name: t('classes.nameLabel'),
+      shortName: t('classes.shortNameLabel'),
+      monitorProfileId: t('classes.monitorLabel'),
+      teacherProfileId: t('classes.teacherLabel'),
+      maxStudents: t('classes.maxStudentsLabel'),
+      feePointsPerLesson: t('classes.feePointsLabel'),
+    });
+    classFieldErrors.value = parsed.fieldErrors;
+    classModalError.value = parsed.summary || (err instanceof Error ? err.message : t('common.saveFailed'));
   } finally {
     saving.value = false;
   }
@@ -235,6 +383,7 @@ async function handleArchive(item: GroupClassDto): Promise<void> {
 
 function openDissolveModal(item: GroupClassDto): void {
   activeClass.value = item;
+  dissolveModalError.value = '';
   dissolveForm.value = {
     dissolveReason: 'SCHEDULE_CONFLICT',
     dissolveDisposition: 'TRANSFER_NEW_CLASS',
@@ -246,14 +395,15 @@ function openDissolveModal(item: GroupClassDto): void {
 async function submitDissolve(): Promise<void> {
   if (!activeClass.value) return;
   saving.value = true;
-  errorMessage.value = '';
+  dissolveModalError.value = '';
   try {
     await dissolveClass(activeClass.value.id, dissolveForm.value);
     showDissolveModal.value = false;
     successMessage.value = t('common.saveSuccess');
     await loadClasses();
   } catch (err) {
-    errorMessage.value = err instanceof Error ? err.message : t('common.saveFailed');
+    const parsed = parseApiFormError(err);
+    dissolveModalError.value = parsed.summary || (err instanceof Error ? err.message : t('common.saveFailed'));
   } finally {
     saving.value = false;
   }
@@ -262,24 +412,27 @@ async function submitDissolve(): Promise<void> {
 async function openMembersDrawer(item: GroupClassDto): Promise<void> {
   activeClass.value = item;
   newStudentId.value = '';
+  membersModalError.value = '';
   showMembersDrawer.value = true;
   try {
     members.value = await listClassStudents(item.id, 'ACTIVE');
   } catch (err) {
-    errorMessage.value = err instanceof Error ? err.message : t('common.loadFailed');
+    const parsed = parseApiFormError(err);
+    membersModalError.value = parsed.summary || (err instanceof Error ? err.message : t('common.loadFailed'));
   }
 }
 
 async function submitBindStudent(): Promise<void> {
   if (!activeClass.value || !newStudentId.value.trim()) return;
   saving.value = true;
-  errorMessage.value = '';
+  membersModalError.value = '';
   try {
     await bindClassStudent(activeClass.value.id, newStudentId.value.trim());
     newStudentId.value = '';
     members.value = await listClassStudents(activeClass.value.id, 'ACTIVE');
   } catch (err) {
-    errorMessage.value = err instanceof Error ? err.message : t('common.saveFailed');
+    const parsed = parseApiFormError(err);
+    membersModalError.value = parsed.summary || (err instanceof Error ? err.message : t('common.saveFailed'));
   } finally {
     saving.value = false;
   }
@@ -288,12 +441,13 @@ async function submitBindStudent(): Promise<void> {
 async function handleRemoveStudent(studentProfileId: string): Promise<void> {
   if (!activeClass.value) return;
   saving.value = true;
-  errorMessage.value = '';
+  membersModalError.value = '';
   try {
     await removeClassStudent(activeClass.value.id, studentProfileId);
     members.value = await listClassStudents(activeClass.value.id, 'ACTIVE');
   } catch (err) {
-    errorMessage.value = err instanceof Error ? err.message : t('common.saveFailed');
+    const parsed = parseApiFormError(err);
+    membersModalError.value = parsed.summary || (err instanceof Error ? err.message : t('common.saveFailed'));
   } finally {
     saving.value = false;
   }
@@ -307,6 +461,7 @@ async function ensureCoursewareLevels(coursewareId: string): Promise<void> {
 
 async function openProgressDrawer(item: GroupClassDto): Promise<void> {
   activeClass.value = item;
+  progressModalError.value = '';
   showProgressDrawer.value = true;
   bindForm.value = { coursewareId: '', currentLevelId: '', processNote: '' };
   try {
@@ -327,14 +482,16 @@ async function openProgressDrawer(item: GroupClassDto): Promise<void> {
     }
     editingNotes.value = noteMap;
   } catch (err) {
-    errorMessage.value = err instanceof Error ? err.message : t('common.loadFailed');
+    const parsed = parseApiFormError(err);
+    progressModalError.value = parsed.summary || (err instanceof Error ? err.message : t('common.loadFailed'));
   }
 }
 
 async function submitBindProgress(confirmWords?: string[]): Promise<void> {
   if (!activeClass.value || !bindForm.value.coursewareId) return;
   saving.value = true;
-  errorMessage.value = '';
+  progressModalError.value = '';
+  sensitiveModalError.value = '';
   try {
     await bindLearningProgress('CLASS', activeClass.value.id, {
       coursewareId: bindForm.value.coursewareId,
@@ -352,7 +509,13 @@ async function submitBindProgress(confirmWords?: string[]): Promise<void> {
       pendingPrivacyAction.value = { mode: 'bind' };
       showPrivacyModal.value = true;
     } else {
-      errorMessage.value = err instanceof Error ? err.message : t('common.saveFailed');
+      const parsed = parseApiFormError(err);
+      const msg = parsed.summary || (err instanceof Error ? err.message : t('common.saveFailed'));
+      if (showPrivacyModal.value) {
+        sensitiveModalError.value = msg;
+      } else {
+        progressModalError.value = msg;
+      }
     }
   } finally {
     saving.value = false;
@@ -363,7 +526,8 @@ async function submitUpdateProgress(progressId: string, confirmWords?: string[])
   const draft = editingNotes.value[progressId];
   if (!draft || !activeClass.value) return;
   saving.value = true;
-  errorMessage.value = '';
+  progressModalError.value = '';
+  sensitiveModalError.value = '';
   try {
     await updateLearningProgress(progressId, {
       currentLevelId: draft.currentLevelId || null,
@@ -382,7 +546,13 @@ async function submitUpdateProgress(progressId: string, confirmWords?: string[])
       pendingPrivacyAction.value = { mode: 'update', progressId };
       showPrivacyModal.value = true;
     } else {
-      errorMessage.value = err instanceof Error ? err.message : t('common.saveFailed');
+      const parsed = parseApiFormError(err);
+      const msg = parsed.summary || (err instanceof Error ? err.message : t('common.saveFailed'));
+      if (showPrivacyModal.value) {
+        sensitiveModalError.value = msg;
+      } else {
+        progressModalError.value = msg;
+      }
     }
   } finally {
     saving.value = false;
@@ -407,19 +577,20 @@ function coursewareLabel(coursewareId: string): string {
 
 onMounted(() => {
   void loadClasses();
+  void loadStaffOptions();
 });
 </script>
 
 <template>
   <div class="mx-auto max-w-5xl space-y-4 p-4">
-    <div class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+    <div class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4">
       <div>
         <h1 class="text-lg font-semibold text-slate-900">{{ $t('classes.pageTitle') }}</h1>
         <p class="mt-0.5 text-xs text-slate-500">{{ $t('classes.pageSubtitle') }}</p>
       </div>
       <button
         type="button"
-        class="rounded-xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-indigo-700"
+        class="rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700"
         @click="openCreateModal"
       >
         {{ $t('classes.createBtn') }}
@@ -444,7 +615,7 @@ onMounted(() => {
         v-model="searchKeyword"
         type="text"
         :placeholder="$t('classes.searchPlaceholder')"
-        class="min-w-[220px] flex-1 rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-800 focus:border-indigo-500 focus:outline-none"
+        class="h-11 min-w-[220px] flex-1 rounded-xl border border-slate-200 bg-white px-3 text-[16px] text-slate-900 outline-none focus:border-indigo-500"
       />
       <div class="flex flex-wrap gap-1.5">
         <button
@@ -487,7 +658,7 @@ onMounted(() => {
       <div
         v-for="item in filteredClasses"
         :key="item.id"
-        class="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"
+        class="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-4"
       >
         <div class="space-y-2">
           <div class="flex items-start justify-between gap-2">
@@ -504,7 +675,7 @@ onMounted(() => {
               </p>
             </div>
             <span
-              class="rounded-full border px-2.5 py-0.5 text-xs font-medium"
+              class="rounded-full border px-2.5 py-0.5 text-[11px] font-bold"
               :class="statusBadgeClass(item.status)"
             >
               {{ statusLabel(item.status) }}
@@ -559,254 +730,313 @@ onMounted(() => {
       </div>
     </div>
 
-    <!-- Create / Edit Class Modal -->
-    <div
-      v-if="showClassModal"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
+    <!-- Create / Edit Class Bottom Sheet -->
+    <DreamBottomSheet
+      v-model:visible="showClassModal"
+      body-tone="muted"
+      :title="editingClassId ? $t('classes.editBtn') : $t('classes.createBtn')"
+      :error-message="classModalError"
     >
-      <div class="w-full max-w-md space-y-4 rounded-2xl bg-white p-5 shadow-xl">
-        <h3 class="text-base font-semibold text-slate-900">
-          {{ editingClassId ? $t('classes.editBtn') : $t('classes.createBtn') }}
-        </h3>
-        <div class="space-y-3 text-sm">
-          <div>
-            <label class="mb-1 block text-xs font-medium text-slate-600">{{ $t('classes.nameLabel') }}</label>
-            <input v-model="classForm.name" type="text" class="w-full rounded-xl border border-slate-200 px-3 py-2" />
+      <div class="space-y-4">
+        <!-- Section 1: Basic Info -->
+        <section class="rounded-2xl border border-slate-200/80 bg-white p-4">
+          <div class="flex items-center gap-2">
+            <span class="grid h-5 w-5 place-items-center rounded-full bg-indigo-50 text-[11px] font-bold text-indigo-600">1</span>
+            <h2 class="text-[14px] font-bold text-slate-900">{{ $t('classes.sectionBasicInfo') }}</h2>
           </div>
-          <div>
-            <label class="mb-1 block text-xs font-medium text-slate-600">{{ $t('classes.shortNameLabel') }}</label>
-            <input v-model="classForm.shortName" type="text" class="w-full rounded-xl border border-slate-200 px-3 py-2" />
-          </div>
-          <div>
-            <label class="mb-1 block text-xs font-medium text-slate-600">{{ $t('classes.monitorLabel') }}</label>
-            <input v-model="classForm.monitorProfileId" type="text" class="w-full rounded-xl border border-slate-200 px-3 py-2" />
-          </div>
-          <div>
-            <label class="mb-1 block text-xs font-medium text-slate-600">{{ $t('classes.teacherLabel') }}</label>
-            <input v-model="classForm.teacherProfileId" type="text" class="w-full rounded-xl border border-slate-200 px-3 py-2" />
-          </div>
-          <div class="grid grid-cols-2 gap-3">
-            <div>
-              <label class="mb-1 block text-xs font-medium text-slate-600">{{ $t('classes.maxStudentsLabel') }}</label>
-              <input v-model.number="classForm.maxStudents" type="number" min="2" max="20" class="w-full rounded-xl border border-slate-200 px-3 py-2" />
+          <div class="mt-3 space-y-3.5">
+            <DreamFormInput
+              v-model="classForm.name"
+              required
+              :maxlength="64"
+              :label="$t('classes.nameLabel')"
+              :placeholder="$t('classes.namePlaceholder')"
+              :error="classFieldErrors.name"
+            />
+            <DreamFormInput
+              v-model="classForm.shortName"
+              required
+              :maxlength="32"
+              :label="$t('classes.shortNameLabel')"
+              :placeholder="$t('classes.shortNamePlaceholder')"
+              :error="classFieldErrors.shortName"
+            />
+            <DreamDrawerSelect
+              v-model="classForm.teacherProfileId"
+              variant="field"
+              searchable
+              allow-reset
+              :label="$t('classes.teacherLabel')"
+              :placeholder="$t('classes.unassignedTeacherOption')"
+              :options="teacherSelectOptions"
+              :error="classFieldErrors.teacherProfileId"
+            />
+            <DreamDrawerSelect
+              v-if="isAdmin"
+              v-model="classForm.monitorProfileId"
+              variant="field"
+              searchable
+              required
+              :label="$t('classes.monitorLabel')"
+              :placeholder="$t('classes.selectMonitor')"
+              :options="monitorSelectOptions"
+              :error="classFieldErrors.monitorProfileId"
+            />
+            <div v-else class="space-y-1.5">
+              <label class="block px-0.5 text-[12px] font-bold text-slate-600">
+                <span>{{ $t('classes.monitorLabel') }}</span>
+                <span class="ml-0.5 text-rose-600">*</span>
+              </label>
+              <div class="flex h-11 min-h-[44px] items-center justify-between rounded-xl border border-slate-200 bg-slate-100 px-3.5 text-[14px] font-medium text-slate-600">
+                <span class="truncate">{{ lockedMonitorDisplayName }}</span>
+                <t-icon name="lock" size="16px" class="shrink-0 text-slate-500" />
+              </div>
+              <p v-if="classFieldErrors.monitorProfileId" class="px-0.5 text-[12px] font-medium text-rose-600">
+                {{ classFieldErrors.monitorProfileId }}
+              </p>
             </div>
-            <div>
-              <label class="mb-1 block text-xs font-medium text-slate-600">{{ $t('classes.feePointsLabel') }}</label>
-              <input v-model.number="classForm.feePointsPerLesson" type="number" min="1" class="w-full rounded-xl border border-slate-200 px-3 py-2" />
-            </div>
           </div>
-        </div>
-        <div class="flex justify-end gap-2 pt-2">
-          <button type="button" class="rounded-xl border border-slate-200 px-4 py-2 text-sm text-slate-600" @click="showClassModal = false">
-            {{ $t('common.cancel') }}
-          </button>
-          <button type="button" :disabled="saving" class="rounded-xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white" @click="submitClassForm">
-            {{ $t('common.confirm') }}
-          </button>
-        </div>
-      </div>
-    </div>
+        </section>
 
-    <!-- Roster Drawer -->
-    <div
-      v-if="showMembersDrawer && activeClass"
-      class="fixed inset-0 z-50 flex justify-end bg-slate-900/40"
-    >
-      <div class="flex h-full w-full max-w-md flex-col bg-white p-5 shadow-xl">
-        <div class="flex items-center justify-between border-b border-slate-100 pb-3">
-          <h3 class="text-base font-semibold text-slate-900">
-            {{ $t('classes.membersTitle') }} · {{ activeClass.shortName }}
-          </h3>
-          <button type="button" class="text-sm text-slate-500" @click="showMembersDrawer = false">
-            {{ $t('common.close') }}
-          </button>
+        <!-- Section 2: Class Capacity -->
+        <section class="rounded-2xl border border-slate-200/80 bg-white p-4">
+          <div class="flex items-center justify-between">
+            <div class="flex items-center gap-2">
+              <span class="grid h-5 w-5 place-items-center rounded-full bg-indigo-50 text-[11px] font-bold text-indigo-600">2</span>
+              <h2 class="text-[14px] font-bold text-slate-900">{{ $t('classes.sectionCapacity') }}</h2>
+            </div>
+            <span class="text-[12px] font-medium text-slate-500">2~20</span>
+          </div>
+          <div class="mt-3">
+            <DreamFormInput
+              v-model="classForm.maxStudents"
+              type="number"
+              inputmode="numeric"
+              required
+              :label="$t('classes.maxStudentsLabel')"
+              :hint="$t('classes.maxStudentsHint')"
+              :error="classFieldErrors.maxStudents"
+            />
+          </div>
+        </section>
+
+        <!-- Section 3: Finance -->
+        <section class="rounded-2xl border border-slate-200/80 bg-white p-4">
+          <div class="flex items-center gap-2">
+            <span class="grid h-5 w-5 place-items-center rounded-full bg-indigo-50 text-[11px] font-bold text-indigo-600">3</span>
+            <h2 class="text-[14px] font-bold text-slate-900">{{ $t('classes.sectionFinance') }}</h2>
+          </div>
+          <div class="mt-3">
+            <DreamFormInput
+              v-model="classForm.feePointsPerLesson"
+              type="number"
+              inputmode="numeric"
+              required
+              :label="$t('classes.feePointsLabel')"
+              :hint="$t('classes.feePointsHint')"
+              :error="classFieldErrors.feePointsPerLesson"
+            />
+          </div>
+        </section>
+      </div>
+
+      <template #footer>
+        <div class="flex gap-2.5">
+          <DreamButton variant="secondary" class="flex-1" @click="showClassModal = false">
+            {{ $t('common.cancel') }}
+          </DreamButton>
+          <DreamButton variant="primary" class="flex-[2]" :loading="saving" @click="submitClassForm">
+            {{ editingClassId ? $t('common.save') : $t('classes.createSubmitBtn') }}
+          </DreamButton>
         </div>
-        <div class="mt-4 flex gap-2">
-          <input
-            v-model="newStudentId"
-            type="text"
-            :placeholder="$t('classes.studentIdPlaceholder')"
-            class="flex-1 rounded-xl border border-slate-200 px-3 py-2 text-sm"
-          />
-          <button
-            type="button"
-            :disabled="saving"
-            class="rounded-xl bg-indigo-600 px-3 py-2 text-xs font-medium text-white"
+      </template>
+    </DreamBottomSheet>
+
+    <!-- Roster Bottom Sheet -->
+    <DreamBottomSheet
+      v-model:visible="showMembersDrawer"
+      :title="activeClass ? `${$t('classes.membersTitle')} · ${activeClass.shortName}` : ''"
+      :error-message="membersModalError"
+    >
+      <div class="space-y-4">
+        <div class="flex items-end gap-2">
+          <div class="flex-1">
+            <DreamFormInput
+              v-model="newStudentId"
+              :placeholder="$t('classes.studentIdPlaceholder')"
+            />
+          </div>
+          <DreamButton
+            variant="primary"
+            :loading="saving"
+            :disabled="!newStudentId.trim()"
             @click="submitBindStudent"
           >
             {{ $t('classes.bindStudentBtn') }}
-          </button>
+          </DreamButton>
         </div>
-        <div class="mt-4 flex-1 space-y-2 overflow-y-auto">
+
+        <div class="space-y-2">
           <div v-if="members.length === 0" class="py-8 text-center text-xs text-slate-500">
             {{ $t('classes.noMembers') }}
           </div>
           <div
             v-for="m in members"
             :key="m.id"
-            class="flex items-center justify-between rounded-xl border border-slate-200 px-3 py-2 text-sm"
+            class="flex items-center justify-between rounded-xl border border-slate-200 px-3 py-2.5 text-sm"
           >
             <span class="font-medium text-slate-800">{{ m.studentProfileId }}</span>
-            <button
-              type="button"
-              class="text-xs font-medium text-rose-600 hover:underline"
+            <DreamButton
+              variant="compact-pill"
+              tone="rose"
+              :disabled="saving"
               @click="handleRemoveStudent(m.studentProfileId)"
             >
               {{ $t('classes.removeStudentBtn') }}
-            </button>
+            </DreamButton>
           </div>
         </div>
       </div>
-    </div>
+    </DreamBottomSheet>
 
-    <!-- Dissolve Modal -->
-    <div
-      v-if="showDissolveModal && activeClass"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
+    <!-- Early Dissolve Modal -->
+    <DreamModal
+      v-model:visible="showDissolveModal"
+      :title="activeClass ? `${$t('classes.dissolveTitle')} · ${activeClass.shortName}` : ''"
+      :error-message="dissolveModalError"
     >
-      <div class="w-full max-w-md space-y-4 rounded-2xl bg-white p-5 shadow-xl">
-        <h3 class="text-base font-semibold text-slate-900">
-          {{ $t('classes.dissolveTitle') }} · {{ activeClass.shortName }}
-        </h3>
-        <div class="space-y-3 text-sm">
-          <div>
-            <DreamDrawerSelect
-              v-model="dissolveForm.dissolveReason"
-              variant="field"
-              :label="$t('classes.dissolveReasonLabel')"
-              :options="dissolveReasonOptions"
-            />
-          </div>
-          <div>
-            <DreamDrawerSelect
-              v-model="dissolveForm.dissolveDisposition"
-              variant="field"
-              :label="$t('classes.dissolveDispositionLabel')"
-              :options="dissolveDispositionOptions"
-            />
-          </div>
-          <div>
-            <label class="mb-1 block text-xs font-medium text-slate-600">{{ $t('classes.dissolveRemarkLabel') }}</label>
-            <textarea v-model="dissolveForm.dissolveRemark" rows="3" class="w-full rounded-xl border border-slate-200 px-3 py-2" />
-          </div>
-        </div>
-        <div class="flex justify-end gap-2 pt-2">
-          <button type="button" class="rounded-xl border border-slate-200 px-4 py-2 text-sm text-slate-600" @click="showDissolveModal = false">
-            {{ $t('common.cancel') }}
-          </button>
-          <button type="button" :disabled="saving" class="rounded-xl bg-rose-600 px-4 py-2 text-sm font-medium text-white" @click="submitDissolve">
-            {{ $t('common.confirm') }}
-          </button>
+      <div class="space-y-3 text-sm">
+        <DreamDrawerSelect
+          v-model="dissolveForm.dissolveReason"
+          variant="field"
+          :label="$t('classes.dissolveReasonLabel')"
+          :options="dissolveReasonOptions"
+        />
+        <DreamDrawerSelect
+          v-model="dissolveForm.dissolveDisposition"
+          variant="field"
+          :label="$t('classes.dissolveDispositionLabel')"
+          :options="dissolveDispositionOptions"
+        />
+        <div class="space-y-1.5">
+          <label class="block px-0.5 text-[12px] font-bold text-slate-600">
+            {{ $t('classes.dissolveRemarkLabel') }}
+          </label>
+          <textarea
+            v-model="dissolveForm.dissolveRemark"
+            rows="3"
+            class="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-[16px] text-slate-900 outline-none transition focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-500/15"
+          />
         </div>
       </div>
-    </div>
 
-    <!-- Learning Progress & Process Note Drawer -->
-    <div
-      v-if="showProgressDrawer && activeClass"
-      class="fixed inset-0 z-50 flex justify-end bg-slate-900/40"
+      <template #footer>
+        <DreamButton variant="secondary" @click="showDissolveModal = false">
+          {{ $t('common.cancel') }}
+        </DreamButton>
+        <DreamButton variant="danger" :loading="saving" @click="submitDissolve">
+          {{ $t('common.confirm') }}
+        </DreamButton>
+      </template>
+    </DreamModal>
+
+    <!-- Learning Progress & Process Note Bottom Sheet -->
+    <DreamBottomSheet
+      v-model:visible="showProgressDrawer"
+      body-tone="muted"
+      :title="activeClass ? `${$t('classes.progressTitle')} · ${activeClass.shortName}` : ''"
+      :error-message="progressModalError"
     >
-      <div class="flex h-full w-full max-w-lg flex-col bg-white p-5 shadow-xl">
-        <div class="flex items-center justify-between border-b border-slate-100 pb-3">
-          <h3 class="text-base font-semibold text-slate-900">
-            {{ $t('classes.progressTitle') }} · {{ activeClass.shortName }}
-          </h3>
-          <button type="button" class="text-sm text-slate-500" @click="showProgressDrawer = false">
-            {{ $t('common.close') }}
-          </button>
+      <div class="space-y-4">
+        <div class="space-y-3 rounded-2xl border border-slate-200/80 bg-white p-4">
+          <p class="text-[13px] font-bold text-slate-800">{{ $t('classes.bindCoursewareTitle') }}</p>
+          <DreamDrawerSelect
+            v-model="bindForm.coursewareId"
+            variant="field"
+            searchable
+            :placeholder="$t('classes.selectCourseware')"
+            :options="coursewareSelectOptions"
+            @update:modelValue="ensureCoursewareLevels"
+          />
+          <DreamDrawerSelect
+            v-if="bindForm.coursewareId"
+            v-model="bindForm.currentLevelId"
+            variant="field"
+            :placeholder="$t('classes.selectLevel')"
+            :options="levelSelectOptions(bindForm.coursewareId)"
+          />
+          <textarea
+            v-model="bindForm.processNote"
+            maxlength="3000"
+            rows="3"
+            :placeholder="$t('classes.processNotePlaceholder')"
+            class="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-[16px] text-slate-900 outline-none transition focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-500/15"
+          />
+          <div class="flex items-center justify-between text-xs text-slate-500">
+            <span>{{ bindForm.processNote.length }} / 3000</span>
+            <DreamButton
+              variant="primary"
+              :loading="saving"
+              :disabled="!bindForm.coursewareId"
+              @click="submitBindProgress()"
+            >
+              {{ $t('classes.bindCoursewareTitle') }}
+            </DreamButton>
+          </div>
         </div>
 
-        <div class="mt-4 flex-1 space-y-4 overflow-y-auto">
-          <div class="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3">
-            <p class="text-xs font-semibold text-slate-700">{{ $t('classes.bindCoursewareTitle') }}</p>
-            <DreamDrawerSelect
-              v-model="bindForm.coursewareId"
-              variant="field"
-              :placeholder="$t('classes.selectCourseware')"
-              :options="coursewareSelectOptions"
-              @update:modelValue="ensureCoursewareLevels"
-            />
-            <DreamDrawerSelect
-              v-if="bindForm.coursewareId"
-              v-model="bindForm.currentLevelId"
-              variant="field"
-              :placeholder="$t('classes.selectLevel')"
-              :options="levelSelectOptions(bindForm.coursewareId)"
-            />
-            <textarea
-              v-model="bindForm.processNote"
-              maxlength="3000"
-              rows="3"
-              :placeholder="$t('classes.processNotePlaceholder')"
-              class="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"
-            />
-            <div class="flex items-center justify-between text-xs text-slate-500">
-              <span>{{ bindForm.processNote.length }} / 3000</span>
-              <button
-                type="button"
-                :disabled="saving || !bindForm.coursewareId"
-                class="rounded-xl bg-indigo-600 px-3 py-1.5 font-medium text-white disabled:opacity-50"
-                @click="submitBindProgress()"
-              >
-                {{ $t('classes.bindCoursewareTitle') }}
-              </button>
-            </div>
+        <div
+          v-for="prog in progressList"
+          :key="prog.id"
+          class="space-y-3 rounded-2xl border border-slate-200/80 bg-white p-4"
+        >
+          <div class="flex items-center justify-between">
+            <span class="text-sm font-semibold text-slate-900">
+              {{ coursewareLabel(prog.coursewareId) }}
+            </span>
+            <span
+              v-if="prog.isStale180d"
+              class="rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-700"
+            >
+              {{ $t('classes.stale180dWarning') }}
+            </span>
           </div>
-
-          <div
-            v-for="prog in progressList"
-            :key="prog.id"
-            class="space-y-2 rounded-xl border border-slate-200 p-3"
-          >
-            <div class="flex items-center justify-between">
-              <span class="text-sm font-semibold text-slate-900">
-                {{ coursewareLabel(prog.coursewareId) }}
-              </span>
-              <span
-                v-if="prog.isStale180d"
-                class="rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-700"
-              >
-                {{ $t('classes.stale180dWarning') }}
-              </span>
-            </div>
-            <DreamDrawerSelect
-              v-if="editingNotes[prog.id]"
-              v-model="editingNotes[prog.id].currentLevelId"
-              variant="field"
-              :placeholder="$t('classes.selectLevel')"
-              :options="levelSelectOptions(prog.coursewareId)"
-            />
-            <textarea
-              v-if="editingNotes[prog.id]"
-              v-model="editingNotes[prog.id].processNote"
-              maxlength="3000"
-              rows="4"
-              :placeholder="$t('classes.processNotePlaceholder')"
-              class="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-            />
-            <div v-if="editingNotes[prog.id]" class="flex items-center justify-between text-xs text-slate-500">
-              <span>{{ editingNotes[prog.id].processNote.length }} / 3000</span>
-              <button
-                type="button"
-                :disabled="saving"
-                class="rounded-xl bg-indigo-600 px-3 py-1.5 font-medium text-white"
-                @click="submitUpdateProgress(prog.id)"
-              >
-                {{ $t('classes.saveProgressBtn') }}
-              </button>
-            </div>
+          <DreamDrawerSelect
+            v-if="editingNotes[prog.id]"
+            v-model="editingNotes[prog.id].currentLevelId"
+            variant="field"
+            :placeholder="$t('classes.selectLevel')"
+            :options="levelSelectOptions(prog.coursewareId)"
+          />
+          <textarea
+            v-if="editingNotes[prog.id]"
+            v-model="editingNotes[prog.id].processNote"
+            maxlength="3000"
+            rows="4"
+            :placeholder="$t('classes.processNotePlaceholder')"
+            class="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-[16px] text-slate-900 outline-none transition focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-500/15"
+          />
+          <div v-if="editingNotes[prog.id]" class="flex items-center justify-between text-xs text-slate-500">
+            <span>{{ editingNotes[prog.id].processNote.length }} / 3000</span>
+            <DreamButton
+              variant="primary"
+              :loading="saving"
+              @click="submitUpdateProgress(prog.id)"
+            >
+              {{ $t('classes.saveProgressBtn') }}
+            </DreamButton>
           </div>
         </div>
       </div>
-    </div>
+    </DreamBottomSheet>
 
     <!-- Privacy Confirmation Modal -->
-    <div
-      v-if="showPrivacyModal"
-      class="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/50 p-4"
+    <DreamModal
+      v-model:visible="showPrivacyModal"
+      :title="$t('classes.privacyConfirmTitle')"
+      :error-message="sensitiveModalError"
     >
-      <div class="w-full max-w-sm space-y-3 rounded-2xl bg-white p-5 shadow-xl">
-        <h4 class="text-base font-semibold text-slate-900">{{ $t('classes.privacyConfirmTitle') }}</h4>
+      <div class="space-y-3">
         <p class="text-sm text-slate-600">{{ $t('classes.privacyConfirmBody') }}</p>
         <div class="flex flex-wrap gap-1.5">
           <span
@@ -817,24 +1047,16 @@ onMounted(() => {
             {{ word }}
           </span>
         </div>
-        <div class="flex justify-end gap-2 pt-2">
-          <button
-            type="button"
-            class="rounded-xl border border-slate-200 px-3 py-1.5 text-sm text-slate-600"
-            @click="showPrivacyModal = false"
-          >
-            {{ $t('common.cancel') }}
-          </button>
-          <button
-            type="button"
-            :disabled="saving"
-            class="rounded-xl bg-amber-600 px-3 py-1.5 text-sm font-medium text-white"
-            @click="confirmPrivacyAndRetry"
-          >
-            {{ $t('classes.privacyConfirmBtn') }}
-          </button>
-        </div>
       </div>
-    </div>
+
+      <template #footer>
+        <DreamButton variant="secondary" @click="showPrivacyModal = false">
+          {{ $t('common.cancel') }}
+        </DreamButton>
+        <DreamButton variant="primary" :loading="saving" @click="confirmPrivacyAndRetry">
+          {{ $t('classes.privacyConfirmBtn') }}
+        </DreamButton>
+      </template>
+    </DreamModal>
   </div>
 </template>

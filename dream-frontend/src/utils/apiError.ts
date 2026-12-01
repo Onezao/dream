@@ -53,3 +53,326 @@ export function extractApiErrorCode(error: unknown): string | undefined {
   if (errObj.message === 'CAPTCHA_REQUIRED') return 'CAPTCHA_REQUIRED';
   return undefined;
 }
+
+export interface ParsedApiFormError {
+  summary: string;
+  fieldErrors: Record<string, string>;
+  code?: string;
+  matchedWords?: string[];
+}
+
+interface RawValidationItem {
+  field?: string;
+  instancePath?: string;
+  path?: unknown[];
+  code?: string;
+  keyword?: string;
+  message?: string;
+  params?: Record<string, unknown>;
+  minimum?: number;
+  maximum?: number;
+  type?: string;
+  validation?: string;
+  expected?: string;
+  received?: string;
+}
+
+function isChineseLocale(): boolean {
+  const localeObj = i18n.global.locale as unknown as string | { value?: string };
+  const localeVal = typeof localeObj === 'string' ? localeObj : localeObj?.value ?? 'zh-CN';
+  return String(localeVal).toLowerCase().startsWith('zh');
+}
+
+function extractValidationField(item: RawValidationItem): string {
+  if (typeof item.field === 'string' && item.field.trim()) {
+    return item.field.trim();
+  }
+  if (typeof item.instancePath === 'string' && item.instancePath.trim()) {
+    return item.instancePath.replace(/^\//, '').replace(/\//g, '.').trim();
+  }
+  if (Array.isArray(item.path) && item.path.length > 0) {
+    return item.path.map(String).join('.');
+  }
+  const missingProp = item.params?.missingProperty;
+  if (typeof missingProp === 'string' && missingProp.trim()) {
+    return missingProp.trim();
+  }
+  return '';
+}
+
+function formatValidationMessage(
+  item: RawValidationItem,
+  field: string,
+  fieldLabels: Record<string, string> | undefined,
+  isZh: boolean
+): string {
+  const label = (field && fieldLabels?.[field]) || field;
+  const params = item.params && typeof item.params === 'object' ? item.params : {};
+  const issue =
+    params.issue && typeof params.issue === 'object'
+      ? (params.issue as Record<string, unknown>)
+      : {};
+  const merged: Record<string, unknown> = { ...item, ...params, ...issue };
+  const issueCode = String(item.code || item.keyword || merged.code || 'invalid');
+
+  if (
+    issueCode === 'required' ||
+    (issueCode === 'invalid_type' &&
+      (merged.received === 'undefined' || item.message === 'Required'))
+  ) {
+    return isZh
+      ? label
+        ? `${label}不能为空`
+        : '必填项不能为空'
+      : label
+        ? `${label} is required`
+        : 'This field is required';
+  }
+
+  if (issueCode === 'too_small' || issueCode === 'minLength' || issueCode === 'minimum') {
+    const min = merged.minimum ?? merged.min ?? merged.limit;
+    const valType = merged.type;
+    if (min !== undefined) {
+      if (
+        Number(min) === 1 &&
+        (valType === 'string' ||
+          item.message?.toLowerCase().includes('empty') ||
+          item.message?.toLowerCase().includes('at least 1 character'))
+      ) {
+        return isZh
+          ? label
+            ? `${label}不能为空`
+            : '不能为空'
+          : label
+            ? `${label} cannot be empty`
+            : 'Cannot be empty';
+      }
+      if (valType === 'string') {
+        return isZh
+          ? label
+            ? `${label}至少需要 ${min} 个字符`
+            : `至少需要 ${min} 个字符`
+          : label
+            ? `${label} must be at least ${min} characters`
+            : `Must be at least ${min} characters`;
+      }
+      if (valType === 'array') {
+        return isZh
+          ? label
+            ? `${label}至少需要选择 ${min} 项`
+            : `至少需要选择 ${min} 项`
+          : label
+            ? `${label} must have at least ${min} items`
+            : `Must have at least ${min} items`;
+      }
+      return isZh
+        ? label
+          ? `${label}不能小于 ${min}`
+          : `不能小于 ${min}`
+        : label
+          ? `${label} must be at least ${min}`
+          : `Must be at least ${min}`;
+    }
+    return isZh
+      ? label
+        ? `${label}长度或数值过小`
+        : '输入过小'
+      : label
+        ? `${label} is too small`
+        : 'Value is too small';
+  }
+
+  if (issueCode === 'too_big' || issueCode === 'maxLength' || issueCode === 'maximum') {
+    const max = merged.maximum ?? merged.max ?? merged.limit;
+    const valType = merged.type;
+    if (max !== undefined) {
+      if (valType === 'string') {
+        return isZh
+          ? label
+            ? `${label}不能超过 ${max} 个字符`
+            : `不能超过 ${max} 个字符`
+          : label
+            ? `${label} must be at most ${max} characters`
+            : `Must be at most ${max} characters`;
+      }
+      if (valType === 'array') {
+        return isZh
+          ? label
+            ? `${label}最多只能选择 ${max} 项`
+            : `最多只能选择 ${max} 项`
+          : label
+            ? `${label} must have at most ${max} items`
+            : `Must have at most ${max} items`;
+      }
+      return isZh
+        ? label
+          ? `${label}不能大于 ${max}`
+          : `不能大于 ${max}`
+        : label
+          ? `${label} must be at most ${max}`
+          : `Must be at most ${max}`;
+    }
+    return isZh
+      ? label
+        ? `${label}长度或数值过大`
+        : '输入过大'
+      : label
+        ? `${label} is too large`
+        : 'Value is too large';
+  }
+
+  if (issueCode === 'invalid_type') {
+    return isZh
+      ? label
+        ? `${label}格式类型不正确`
+        : '格式类型不正确'
+      : label
+        ? `${label} has an invalid type`
+        : 'Invalid type';
+  }
+
+  if (issueCode === 'invalid_string') {
+    const validation = merged.validation;
+    if (validation === 'email') {
+      return isZh
+        ? label
+          ? `${label}邮箱格式不正确`
+          : '邮箱格式不正确'
+        : label
+          ? `${label} must be a valid email`
+          : 'Must be a valid email';
+    }
+    if (validation === 'url') {
+      return isZh
+        ? label
+          ? `${label}链接格式不正确`
+          : '链接格式不正确'
+        : label
+          ? `${label} must be a valid URL`
+          : 'Must be a valid URL';
+    }
+    return isZh
+      ? label
+        ? `${label}格式不正确`
+        : '格式不正确'
+      : label
+        ? `${label} format is invalid`
+        : 'Invalid format';
+  }
+
+  if (issueCode === 'invalid_enum_value' || issueCode === 'enum') {
+    return isZh
+      ? label
+        ? `${label}选项无效`
+        : '选项无效'
+      : label
+        ? `${label} has an invalid option`
+        : 'Invalid option';
+  }
+
+  const rawMessage = typeof item.message === 'string' ? item.message.trim() : '';
+  if (rawMessage && rawMessage !== 'Invalid input' && rawMessage !== 'Invalid value') {
+    if (label && !rawMessage.includes(label)) {
+      return isZh ? `${label}：${rawMessage}` : `${label}: ${rawMessage}`;
+    }
+    return rawMessage;
+  }
+
+  return isZh
+    ? label
+      ? `${label}输入无效`
+      : '输入无效'
+    : label
+      ? `${label} is invalid`
+      : 'Invalid value';
+}
+
+/**
+ * 解析 API 表单错误，返回摘要文案、字段级错误映射、错误码及敏感词列表
+ */
+export function parseApiFormError(
+  error: unknown,
+  fieldLabels?: Record<string, string>
+): ParsedApiFormError {
+  const errObj =
+    error && typeof error === 'object'
+      ? (error as {
+          response?: { data?: Record<string, unknown>; status?: number };
+          status?: number;
+          statusCode?: number;
+          message?: string;
+        } & Record<string, unknown>)
+      : undefined;
+
+  const data = errObj?.response?.data ?? errObj;
+  const status = errObj?.response?.status ?? errObj?.status ?? errObj?.statusCode;
+  const code =
+    (typeof data?.code === 'string' ? data.code : undefined) ??
+    (typeof data?.errorCode === 'string' ? data.errorCode : undefined) ??
+    extractApiErrorCode(error);
+
+  const rawMatched =
+    data?.matchedWords ??
+    (data?.details && typeof data.details === 'object'
+      ? (data.details as Record<string, unknown>).matchedWords
+      : undefined);
+  const matchedWords = Array.isArray(rawMatched)
+    ? rawMatched.filter((w): w is string => typeof w === 'string' && w.trim().length > 0)
+    : undefined;
+
+  const isZh = isChineseLocale();
+  const fieldErrors: Record<string, string> = {};
+
+  if (
+    code === 'VALIDATION_ERROR' &&
+    data &&
+    (Array.isArray(data.fieldErrors) || Array.isArray(data.details))
+  ) {
+    const rawItems = (
+      Array.isArray(data.fieldErrors) && data.fieldErrors.length > 0
+        ? data.fieldErrors
+        : data.details
+    ) as RawValidationItem[];
+
+    const messages: string[] = [];
+    for (const item of rawItems) {
+      if (!item || typeof item !== 'object') continue;
+      const field = extractValidationField(item);
+      const friendly = formatValidationMessage(item, field, fieldLabels, isZh);
+      if (field && !fieldErrors[field]) {
+        fieldErrors[field] = friendly;
+      }
+      if (friendly) {
+        messages.push(friendly);
+      }
+    }
+
+    if (messages.length > 0) {
+      return {
+        summary: messages.join(isZh ? '；' : '; '),
+        fieldErrors,
+        code,
+        ...(matchedWords && matchedWords.length > 0 ? { matchedWords } : {}),
+      };
+    }
+  }
+
+  let summary = resolveApiErrorMessage(data, status);
+  if (matchedWords && matchedWords.length > 0) {
+    const wordsText = isZh
+      ? `包含敏感词：${matchedWords.join('、')}`
+      : `Restricted words: ${matchedWords.join(', ')}`;
+    if (!summary || summary === 'Request failed') {
+      summary = wordsText;
+    } else if (!matchedWords.every((w) => summary.includes(w))) {
+      summary = isZh ? `${summary}（${wordsText}）` : `${summary} (${wordsText})`;
+    }
+  }
+
+  return {
+    summary,
+    fieldErrors,
+    ...(code ? { code } : {}),
+    ...(matchedWords && matchedWords.length > 0 ? { matchedWords } : {}),
+  };
+}

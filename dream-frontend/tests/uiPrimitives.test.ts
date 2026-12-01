@@ -189,4 +189,69 @@ describe('Dream UI Primitives Tokens & Contracts', () => {
       }
     );
   });
+
+  describe('DreamBottomSheet, DreamModal, DreamFormInput & DreamDrawerSelect contracts', () => {
+    const uiDir = path.resolve(__dirname, '../src/components/ui');
+    const readUi = (name: string) => fs.readFileSync(path.join(uiDir, name), 'utf8');
+
+    it('DreamBottomSheet aligns with prototype width, drag handle, bodyTone, errorMessage, and zIndex', () => {
+      const src = readUi('DreamBottomSheet.vue');
+      expect(src).toContain('max-w-[640px]');
+      expect(src).toContain('mx-auto');
+      expect(src).toContain('max-h-[88vh]');
+      expect(src).toContain('h-1.5 w-10 rounded-full bg-slate-300');
+      expect(src).toContain("bodyTone?: 'white' | 'muted'");
+      expect(src).toContain("bodyTone === 'muted' ? 'bg-slate-50' : 'bg-white'");
+      expect(src).toContain('errorMessage?: string');
+      expect(src).toContain('data-testid="bottom-sheet-error"');
+      expect(src).toContain('role="alert"');
+      expect(src).toContain('rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-[13px] font-medium text-rose-700');
+      expect(src).toContain(':z-index="zIndex"');
+    });
+
+    it('DreamModal supports scrollable body and in-modal errorMessage banner before footer', () => {
+      const src = readUi('DreamModal.vue');
+      expect(src).toContain('max-h-[85vh]');
+      expect(src).toContain('flex flex-col');
+      expect(src).toContain('overflow-y-auto');
+      expect(src).toContain('errorMessage?: string');
+      expect(src).toContain('data-testid="modal-error"');
+      expect(src).toContain('role="alert"');
+      expect(src).toContain('rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-[13px] font-medium text-rose-700');
+      const errorIdx = src.indexOf('data-testid="modal-error"');
+      const footerIdx = src.indexOf('v-if="$slots.footer"');
+      expect(errorIdx).toBeGreaterThan(-1);
+      expect(footerIdx).toBeGreaterThan(errorIdx);
+    });
+
+    it('DreamFormInput aligns with prototype input styling and supports required, error, and hint', () => {
+      const src = readUi('DreamFormInput.vue');
+      expect(src).toContain('h-11');
+      expect(src).toContain('rounded-xl border bg-slate-50/70');
+      expect(src).toContain('text-[16px] text-slate-900');
+      expect(src).toContain('focus-within:bg-white focus-within:ring-2');
+      expect(src).toContain('border-slate-200 focus-within:border-indigo-500 focus-within:ring-indigo-500/15');
+      expect(src).toContain('border-rose-400');
+      expect(src).toContain('focus-within:border-rose-500 focus-within:ring-rose-500/15');
+      expect(src).toContain('required?: boolean');
+      expect(src).toContain('v-if="required"');
+      expect(src).toContain('text-[12px] font-medium text-rose-600');
+      expect(src).toContain('text-[12px] text-slate-500');
+    });
+
+    it('DreamDrawerSelect supports required, error, hint in field mode and nested zIndex', () => {
+      const src = readUi('DreamDrawerSelect.vue');
+      expect(src).toContain('required?: boolean');
+      expect(src).toContain('error?: string');
+      expect(src).toContain('hint?: string');
+      expect(src).toContain('zIndex?: number');
+      expect(src).toContain('zIndex: 2600');
+      expect(src).toContain(':z-index="zIndex"');
+      expect(src).toContain('border-rose-400');
+      expect(src).toContain('h-11 min-h-[44px] w-full');
+      expect(src).toContain('px-3.5 text-left text-[16px]');
+      expect(src).toContain('v-if="variant === \'field\' && error"');
+      expect(src).toContain('v-else-if="variant === \'field\' && hint"');
+    });
+  });
 });

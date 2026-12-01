@@ -28,10 +28,12 @@ import type {
 import { AuditHelper } from '../shared/AuditHelper.js';
 import { CycleAnchorCalculator } from '../shared/CycleAnchorCalculator.js';
 import { SystemConfigService } from '../shared/SystemConfigService.js';
+import { AuthAccountPort, maskEmailAddress } from '../identity/identity.types.js';
 import {
   CreateTeacherSchema,
   FailClosedStaffLifecycleGuardStub,
   PublicTeacherCardDto,
+  StaffAccountLookupResult,
   StaffLifecycleGuardPort,
   StaffRoleInvalidationPort,
   TeacherAvailabilityQueryPort,
@@ -40,6 +42,8 @@ import {
   UpdateTeacherProfileSchema,
   UpdateTeacherWeeklyTemplateSchema,
   mapRecordToPublicTeacherCardDto,
+  parseEmailLookupInput,
+  resolveActiveAccountIdByEmail,
 } from './teacher.types.js';
 
 const GLOBAL_CYCLE_ANCHOR_CONFIG_KEY = 'global_4week_anchor_monday';
@@ -56,6 +60,7 @@ export interface TeacherServiceDeps {
   systemConfigService?: SystemConfigService;
   staffLifecycleGuardPort?: StaffLifecycleGuardPort;
   staffRoleInvalidationPort?: StaffRoleInvalidationPort;
+  accountLookupPort?: AuthAccountPort;
   now?: () => number;
 }
 
@@ -109,6 +114,7 @@ export class TeacherService implements TeacherPricingQueryPort, TeacherAvailabil
   private readonly systemConfigService: SystemConfigService;
   private readonly staffLifecycleGuardPort: StaffLifecycleGuardPort;
   private readonly staffRoleInvalidationPort?: StaffRoleInvalidationPort;
+  private readonly accountLookupPort?: AuthAccountPort;
   private readonly now: () => number;
 
   constructor(deps: TeacherServiceDeps = {}) {
@@ -126,6 +132,7 @@ export class TeacherService implements TeacherPricingQueryPort, TeacherAvailabil
     this.staffLifecycleGuardPort =
       deps.staffLifecycleGuardPort ?? new FailClosedStaffLifecycleGuardStub();
     this.staffRoleInvalidationPort = deps.staffRoleInvalidationPort;
+    this.accountLookupPort = deps.accountLookupPort;
     this.now = deps.now ?? (() => Date.now());
   }
 
@@ -137,7 +144,53 @@ export class TeacherService implements TeacherPricingQueryPort, TeacherAvailabil
   }
 
   /**
-   * Creates a teacher profile, enforcing account uniqueness if `accountId` is provided.
+   * Looks up an M0A account by email and computes teacher binding eligibility.
+   */
+  async lookupAccountByEmail(rawInput: unknown): Promise<StaffAccountLookupResult> {
+    if (!this.accountLookupPort) {
+      throw new ApiError('Account lookup port is not ready', 503, 'GUARD_NOT_READY');
+    }
+
+    const email = parseEmailLookupInput(rawInput);
+    const account = await this.accountLookupPort.findByEmail(email);
+    if (!account || account.accountStatus === 'DEACTIVATED') {
+      return { found: false, eligibility: 'NOT_FOUND' };
+    }
+
+    const emailMasked = maskEmailAddress(account.email);
+    if (account.accountStatus !== 'ACTIVE') {
+      return {
+        found: true,
+        eligibility: 'ACCOUNT_BANNED',
+        accountId: account.id,
+        emailMasked,
+      };
+    }
+
+    const existing = await this.teacherProfileMapper.findByAccountId(account.id);
+    if (existing) {
+      const eligibility =
+        existing.status === 'RESIGNED' ? 'ELIGIBLE_REHIRE' : 'ALREADY_BOUND_TEACHER';
+      return {
+        found: true,
+        eligibility,
+        accountId: account.id,
+        emailMasked,
+        displayName: existing.displayName,
+        existingProfileId: existing.id,
+      };
+    }
+
+    return {
+      found: true,
+      eligibility: 'ELIGIBLE',
+      accountId: account.id,
+      emailMasked,
+    };
+  }
+
+  /**
+   * Creates a teacher profile, enforcing account uniqueness if `accountId` or `accountEmail` is provided.
    */
   async createTeacher(
     actorAccountId: string,
@@ -150,10 +203,15 @@ export class TeacherService implements TeacherPricingQueryPort, TeacherAvailabil
     }
 
     const input = parsed.data;
+    const resolvedAccountId =
+      !input.accountId && input.accountEmail
+        ? await resolveActiveAccountIdByEmail(this.accountLookupPort, input.accountEmail)
+        : input.accountId ?? null;
+
     return this.runTx(async (client) => {
-      if (input.accountId) {
+      if (resolvedAccountId) {
         const existingByAccount = await this.teacherProfileMapper.findByAccountId(
-          input.accountId,
+          resolvedAccountId,
           client
         );
         if (existingByAccount) {
@@ -174,7 +232,7 @@ export class TeacherService implements TeacherPricingQueryPort, TeacherAvailabil
 
       const created = await this.teacherProfileMapper.create(
         {
-          accountId: input.accountId ?? null,
+          accountId: resolvedAccountId,
           displayName: input.displayName,
           monitorProfileId: input.monitorProfileId ?? null,
           nationalityTimezone: input.nationalityTimezone,

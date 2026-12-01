@@ -8,10 +8,10 @@
 
     <div
       :class="[
-        'rounded-xl border transition min-h-[44px]',
+        'flex h-11 min-h-[44px] items-center rounded-xl border bg-slate-50/70 text-[16px] text-slate-900 outline-none transition focus-within:bg-white focus-within:ring-2',
         error
-          ? 'border-rose-400 bg-rose-50/40 focus-within:border-rose-500 focus-within:ring-2 focus-within:ring-rose-500/15'
-          : 'border-slate-200 bg-slate-50/70 focus-within:border-indigo-500 focus-within:bg-white focus-within:ring-2 focus-within:ring-indigo-500/15',
+          ? 'border-rose-400 bg-rose-50/40 focus-within:border-rose-500 focus-within:ring-rose-500/15'
+          : 'border-slate-200 focus-within:border-indigo-500 focus-within:ring-indigo-500/15',
         disabled ? 'opacity-60 cursor-not-allowed' : '',
       ]"
     >
@@ -28,7 +28,7 @@
         :maxlength="maxlength"
         :autocomplete="autocomplete"
         :name="name"
-        class="!bg-transparent !px-3.5 !py-2.5 !min-h-[44px] !text-[16px] !text-slate-900"
+        class="!bg-transparent !px-3.5 !py-2.5 !min-h-[44px] !w-full !text-[16px] !text-slate-900"
         @blur="handleBlur"
         @focus="handleFocus"
       >
@@ -44,7 +44,7 @@
     <p v-if="error" class="px-0.5 text-[12px] font-medium text-rose-600">
       {{ error }}
     </p>
-    <p v-else-if="hint" class="px-0.5 text-[12px] text-slate-600">
+    <p v-else-if="hint" class="px-0.5 text-[12px] text-slate-500">
       {{ hint }}
     </p>
   </div>

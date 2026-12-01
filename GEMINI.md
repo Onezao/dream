@@ -71,6 +71,8 @@
 ## 3. 开发工作流与构建规范
 
 - **Docs First**：修改核心逻辑、业务状态机或数据结构前，必须先更新设计文档与规范，获批后再动手。
+- **Vue 页面开发与门禁铁律**：生成或修改 `dream-frontend/src/views/**/*.vue` 前，**必须先读取 [`DESIGN.md`](./DESIGN.md)（重点 `§7`、`§8`）、[`docs/GLOSSARY.md`](./docs/GLOSSARY.md) 与对应 `prototype/*.html`**；所有弹窗/抽屉/表单控件必须强制复用 `components/ui/`（`DreamBottomSheet` / `DreamModal` / `DreamDrawerSelect` / `DreamFormInput` / `DreamButton`），收尾前必须通过 `npm run audit:ui --workspace=@topeetop/dream-frontend`（含禁用视图内手写 `fixed inset-0` 检查）。
+- **DB 迁移同步铁律**：涉及 `db-schema/` 变更的任务，启动本地服务或联调验证前必须确认本地库已执行最新 `migration_vxxx.sql`。
 - **Architecture Self-Audit**：完成代码开发后，**必须**主动对照三份核心规范文档进行自检。
 - **分支策略**：涉及重大重构或中大型功能开发时，**必须**提醒用户创建新分支（如 `feat/...` 或 `refactor/...`），严禁直接在 `main` 分支进行大规模提交。
 - **Git 规范**：使用 Conventional Commits（`feat:`, `fix:`, `refactor:`, `chore:`, `docs:`）。严禁在未经确认的情况下执行 `git add`, `commit`, `push` 或 `tag`。

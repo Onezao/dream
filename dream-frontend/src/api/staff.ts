@@ -11,6 +11,23 @@ import {
 export type PriceTierStatus = 'ACTIVE' | 'DISABLED';
 export type TeacherProfileStatus = 'ACTIVE' | 'RESIGNING' | 'RESIGNED';
 export type MonitorProfileStatus = 'ACTIVE' | 'HANDOVER_FROZEN' | 'RESIGNED';
+export type StaffAccountLookupEligibility =
+  | 'ELIGIBLE'
+  | 'ALREADY_ACTIVE_MONITOR'
+  | 'HANDOVER_FROZEN'
+  | 'ALREADY_BOUND_TEACHER'
+  | 'ELIGIBLE_REHIRE'
+  | 'ACCOUNT_BANNED'
+  | 'NOT_FOUND';
+
+export interface StaffAccountLookupResult {
+  found: boolean;
+  eligibility: StaffAccountLookupEligibility;
+  accountId?: string;
+  emailMasked?: string;
+  displayName?: string;
+  existingProfileId?: string;
+}
 
 export interface TeacherGalleryPhotoDto {
   key: string;
@@ -107,6 +124,7 @@ export interface MonitorProfileDto {
   accountId: string;
   status: MonitorProfileStatus;
   displayName: string;
+  emailMasked?: string | null;
   phone: string | null;
   wechatQrKey: string | null;
   handoverFrozenAt: string | null;
@@ -132,7 +150,7 @@ export interface CreatePriceTierPayload {
 }
 
 export interface CreateTeacherPayload {
-  accountId?: string | null;
+  accountEmail?: string;
   displayName: string;
   monitorProfileId?: string | null;
   nationalityTimezone?: string;
@@ -158,7 +176,7 @@ export interface UpdateTeacherPayload {
 }
 
 export interface AppointMonitorPayload {
-  accountId: string;
+  accountEmail: string;
   displayName: string;
   phone?: string | null;
   wechatQrKey?: string | null;
@@ -228,6 +246,19 @@ export async function deleteAdminPriceTier(id: string): Promise<void> {
 
 export async function listAdminTeachers(): Promise<TeacherProfileDto[]> {
   const res = await request<ApiResponse<TeacherProfileDto[]>>(`${API_PREFIX}/admin/teachers`);
+  return unwrapData(res);
+}
+
+export async function lookupTeacherAccountByEmail(
+  email: string
+): Promise<StaffAccountLookupResult> {
+  const res = await request<ApiResponse<StaffAccountLookupResult>>(
+    `${API_PREFIX}/admin/teachers/lookup`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    }
+  );
   return unwrapData(res);
 }
 
@@ -367,6 +398,19 @@ export async function updateAdminTeacherWeeklyTemplate(
 
 export async function listAdminMonitors(): Promise<MonitorProfileDto[]> {
   const res = await request<ApiResponse<MonitorProfileDto[]>>(`${API_PREFIX}/admin/monitors`);
+  return unwrapData(res);
+}
+
+export async function lookupMonitorAccountByEmail(
+  email: string
+): Promise<StaffAccountLookupResult> {
+  const res = await request<ApiResponse<StaffAccountLookupResult>>(
+    `${API_PREFIX}/admin/monitors/lookup`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    }
+  );
   return unwrapData(res);
 }
 

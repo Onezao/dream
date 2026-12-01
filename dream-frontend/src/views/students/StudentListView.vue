@@ -95,7 +95,7 @@
       <article
         v-for="student in displayedStudents"
         :key="student.id"
-        class="rounded-xl border border-slate-200 bg-white p-4 space-y-2.5"
+        class="rounded-2xl border border-slate-200 bg-white p-4 space-y-2.5"
       >
         <div class="flex items-start justify-between gap-3">
           <div class="min-w-0 space-y-0.5">
@@ -105,7 +105,7 @@
               </h3>
               <span
                 :class="[
-                  'rounded-md px-2 py-0.5 text-[11px] font-semibold',
+                  'rounded-full px-2.5 py-0.5 text-[11px] font-bold',
                   student.status === 'ACTIVE'
                     ? 'bg-emerald-50 text-emerald-700'
                     : student.status === 'UNBOUND'
@@ -185,47 +185,61 @@
       </article>
     </section>
 
-    <!-- Create / Edit Official Student Modal (Parent) -->
-    <div
-      v-if="officialModalVisible"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
-      @click.self="officialModalVisible = false"
+    <!-- Create / Edit Official Student Bottom Sheet (Parent) -->
+    <DreamBottomSheet
+      v-model:visible="officialModalVisible"
+      body-tone="muted"
+      :title="editingStudentId ? t('students.editOfficialTitle') : t('students.createOfficialTitle')"
+      :error-message="officialModalError"
     >
-      <div class="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl space-y-4">
-        <h2 class="text-[16px] font-bold text-slate-900">
-          {{ editingStudentId ? t('students.editOfficialTitle') : t('students.createOfficialTitle') }}
-        </h2>
-
-        <div class="space-y-3 text-[13px]">
-          <div>
-            <label class="block text-[12px] font-medium text-slate-700">{{ t('students.fields.realName') }}</label>
-            <input v-model="officialForm.realName" type="text" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5" />
-          </div>
+      <div class="space-y-4">
+        <section class="rounded-2xl border border-slate-200/80 bg-white p-4 space-y-3.5">
+          <DreamFormInput
+            v-model="officialForm.realName"
+            required
+            :label="t('students.fields.realName')"
+            :error="officialFieldErrors.realName"
+          />
 
           <template v-if="!editingStudentId">
-            <div class="grid grid-cols-3 gap-2">
+            <div class="grid grid-cols-3 gap-2.5">
               <div class="col-span-2">
-                <label class="block text-[12px] font-medium text-slate-700">{{ t('students.fields.englishName') }}</label>
-                <input v-model="officialForm.englishName" type="text" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5" />
+                <DreamFormInput
+                  v-model="officialForm.englishName"
+                  required
+                  :label="t('students.fields.englishName')"
+                  :error="officialFieldErrors.englishName"
+                />
               </div>
               <div>
-                <label class="block text-[12px] font-medium text-slate-700">{{ t('students.fields.surnameInitial') }}</label>
-                <input v-model="officialForm.surnameInitial" maxlength="1" type="text" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5" />
+                <DreamFormInput
+                  v-model="officialForm.surnameInitial"
+                  required
+                  :maxlength="1"
+                  :label="t('students.fields.surnameInitial')"
+                  :error="officialFieldErrors.surnameInitial"
+                />
               </div>
             </div>
-            <div class="grid grid-cols-2 gap-2">
-              <div>
-                <label class="block text-[12px] font-medium text-slate-700">{{ t('students.fields.nicknameSuffix') }}</label>
-                <input v-model="officialForm.nicknameSuffix" maxlength="2" type="text" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5" />
-              </div>
-              <div>
-                <label class="block text-[12px] font-medium text-slate-700">{{ t('students.fields.age') }}</label>
-                <input v-model.number="officialForm.age" type="number" min="1" max="99" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5" />
-              </div>
+            <div class="grid grid-cols-2 gap-2.5">
+              <DreamFormInput
+                v-model="officialForm.nicknameSuffix"
+                :maxlength="2"
+                :label="t('students.fields.nicknameSuffix')"
+                :error="officialFieldErrors.nicknameSuffix"
+              />
+              <DreamFormInput
+                v-model="officialForm.age"
+                type="number"
+                inputmode="numeric"
+                required
+                :label="t('students.fields.age')"
+                :error="officialFieldErrors.age"
+              />
             </div>
 
-            <div class="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2">
-              <span class="text-[12px] text-slate-700">
+            <div class="flex items-center justify-between rounded-xl border border-slate-200/80 bg-slate-50 px-3.5 py-2.5">
+              <span class="text-[12px] font-medium text-slate-700">
                 {{ previewCanonicalNickname || '-' }}
               </span>
               <button
@@ -236,114 +250,130 @@
                 {{ t('students.checkNickname') }}
               </button>
             </div>
-            <p v-if="nicknameCheckResult" class="text-[12px]" :class="nicknameCheckResult.available ? 'text-emerald-700' : 'text-amber-700'">
+            <p
+              v-if="nicknameCheckResult"
+              class="px-0.5 text-[12px] font-medium"
+              :class="nicknameCheckResult.available ? 'text-emerald-700' : 'text-amber-700'"
+            >
               {{ nicknameCheckResult.available ? t('students.nicknameAvailable') : t('students.nicknameTaken', { suggestions: nicknameCheckResult.suggestions.join(', ') }) }}
             </p>
           </template>
 
-          <div v-else>
-            <label class="block text-[12px] font-medium text-slate-700">{{ t('students.fields.age') }}</label>
-            <input v-model.number="officialForm.age" type="number" min="1" max="99" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5" />
-          </div>
-        </div>
-
-        <div class="flex justify-end gap-2">
-          <button type="button" class="rounded-lg border border-slate-200 px-3 py-1.5 text-[12px]" @click="officialModalVisible = false">
-            {{ t('common.cancel') }}
-          </button>
-          <button type="button" class="rounded-lg bg-indigo-600 px-3.5 py-1.5 text-[12px] font-semibold text-white" @click="submitOfficialModal">
-            {{ t('common.save') }}
-          </button>
-        </div>
+          <DreamFormInput
+            v-else
+            v-model="officialForm.age"
+            type="number"
+            inputmode="numeric"
+            required
+            :label="t('students.fields.age')"
+            :error="officialFieldErrors.age"
+          />
+        </section>
       </div>
-    </div>
+
+      <template #footer>
+        <div class="flex gap-2.5">
+          <DreamButton variant="secondary" class="flex-1" @click="officialModalVisible = false">
+            {{ t('common.cancel') }}
+          </DreamButton>
+          <DreamButton variant="primary" class="flex-[2]" :loading="savingOfficial" @click="submitOfficialModal">
+            {{ t('common.save') }}
+          </DreamButton>
+        </div>
+      </template>
+    </DreamBottomSheet>
 
     <!-- Self-Claim Modal (Parent) -->
-    <div
-      v-if="selfClaimModalVisible"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
-      @click.self="selfClaimModalVisible = false"
+    <DreamModal
+      v-model:visible="selfClaimModalVisible"
+      :title="t('students.selfClaimTitle')"
+      :error-message="selfClaimModalError"
     >
-      <div class="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl space-y-4">
-        <h2 class="text-[16px] font-bold text-slate-900">{{ t('students.selfClaimTitle') }}</h2>
-        <div class="space-y-3 text-[13px]">
-          <div>
-            <label class="block text-[12px] font-medium text-slate-700">{{ t('students.fields.nickname') }}</label>
-            <input v-model="selfClaimForm.nickname" type="text" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5" />
-          </div>
-          <div>
-            <label class="block text-[12px] font-medium text-slate-700">{{ t('students.fields.contactLast4') }}</label>
-            <input v-model="selfClaimForm.contactLast4" maxlength="4" type="text" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5" />
-          </div>
-          <div v-if="selfClaimPreview" class="rounded-lg bg-emerald-50 p-3 text-[12px] text-emerald-800">
-            {{ selfClaimPreview.nickname }} · {{ selfClaimPreview.age }}
-          </div>
-        </div>
-        <div class="flex justify-end gap-2">
-          <button type="button" class="rounded-lg border border-slate-200 px-3 py-1.5 text-[12px]" @click="selfClaimModalVisible = false">
-            {{ t('common.cancel') }}
-          </button>
-          <button type="button" class="rounded-lg border border-indigo-200 px-3 py-1.5 text-[12px] text-indigo-700" @click="handlePreviewSelfClaim">
-            {{ t('students.previewClaim') }}
-          </button>
-          <button type="button" class="rounded-lg bg-indigo-600 px-3.5 py-1.5 text-[12px] font-semibold text-white" @click="handleConfirmSelfClaim">
-            {{ t('students.confirmClaim') }}
-          </button>
+      <div class="space-y-3">
+        <DreamFormInput
+          v-model="selfClaimForm.nickname"
+          required
+          :label="t('students.fields.nickname')"
+          :error="selfClaimFieldErrors.nickname"
+        />
+        <DreamFormInput
+          v-model="selfClaimForm.contactLast4"
+          required
+          :maxlength="4"
+          :label="t('students.fields.contactLast4')"
+          :error="selfClaimFieldErrors.contactLast4"
+        />
+        <div v-if="selfClaimPreview" class="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-[12px] font-medium text-emerald-800">
+          {{ selfClaimPreview.nickname }} · {{ selfClaimPreview.age }}
         </div>
       </div>
-    </div>
+
+      <template #footer>
+        <DreamButton variant="secondary" @click="selfClaimModalVisible = false">
+          {{ t('common.cancel') }}
+        </DreamButton>
+        <DreamButton variant="secondary" :loading="previewingSelfClaim" @click="handlePreviewSelfClaim">
+          {{ t('students.previewClaim') }}
+        </DreamButton>
+        <DreamButton variant="primary" :loading="savingSelfClaim" @click="handleConfirmSelfClaim">
+          {{ t('students.confirmClaim') }}
+        </DreamButton>
+      </template>
+    </DreamModal>
 
     <!-- Create Trial Modal (Monitor / Admin) -->
-    <div
-      v-if="trialModalVisible"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
-      @click.self="trialModalVisible = false"
+    <DreamModal
+      v-model:visible="trialModalVisible"
+      :title="t('students.createTrialTitle')"
+      :error-message="trialModalError"
     >
-      <div class="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl space-y-4">
-        <h2 class="text-[16px] font-bold text-slate-900">{{ t('students.createTrialTitle') }}</h2>
-        <div class="space-y-3 text-[13px]">
-          <div>
-            <label class="block text-[12px] font-medium text-slate-700">{{ t('students.fields.nickname') }}</label>
-            <input v-model="trialForm.canonicalNickname" type="text" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5" />
-          </div>
-          <div>
-            <label class="block text-[12px] font-medium text-slate-700">{{ t('students.fields.trialContact') }}</label>
-            <input v-model="trialForm.trialContact" type="text" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5" />
-          </div>
-        </div>
-        <div class="flex justify-end gap-2">
-          <button type="button" class="rounded-lg border border-slate-200 px-3 py-1.5 text-[12px]" @click="trialModalVisible = false">
-            {{ t('common.cancel') }}
-          </button>
-          <button type="button" class="rounded-lg bg-indigo-600 px-3.5 py-1.5 text-[12px] font-semibold text-white" @click="submitTrialModal">
-            {{ t('common.save') }}
-          </button>
-        </div>
+      <div class="space-y-3">
+        <DreamFormInput
+          v-model="trialForm.canonicalNickname"
+          required
+          :label="t('students.fields.nickname')"
+          :error="trialFieldErrors.canonicalNickname"
+        />
+        <DreamFormInput
+          v-model="trialForm.trialContact"
+          required
+          :label="t('students.fields.trialContact')"
+          :error="trialFieldErrors.trialContact"
+        />
       </div>
-    </div>
+
+      <template #footer>
+        <DreamButton variant="secondary" @click="trialModalVisible = false">
+          {{ t('common.cancel') }}
+        </DreamButton>
+        <DreamButton variant="primary" :loading="savingTrial" @click="submitTrialModal">
+          {{ t('common.save') }}
+        </DreamButton>
+      </template>
+    </DreamModal>
 
     <!-- Claim By Email Modal (Monitor / Admin) -->
-    <div
-      v-if="claimEmailModalVisible"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
-      @click.self="claimEmailModalVisible = false"
+    <DreamModal
+      v-model:visible="claimEmailModalVisible"
+      :title="t('students.claimByEmailTitle')"
+      :error-message="claimEmailModalError"
     >
-      <div class="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl space-y-4">
-        <h2 class="text-[16px] font-bold text-slate-900">{{ t('students.claimByEmailTitle') }}</h2>
-        <div>
-          <label class="block text-[12px] font-medium text-slate-700">{{ t('students.fields.parentEmail') }}</label>
-          <input v-model="claimEmailTarget.email" type="email" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5 text-[13px]" />
-        </div>
-        <div class="flex justify-end gap-2">
-          <button type="button" class="rounded-lg border border-slate-200 px-3 py-1.5 text-[12px]" @click="claimEmailModalVisible = false">
-            {{ t('common.cancel') }}
-          </button>
-          <button type="button" class="rounded-lg bg-indigo-600 px-3.5 py-1.5 text-[12px] font-semibold text-white" @click="submitClaimByEmail">
-            {{ t('students.confirmClaim') }}
-          </button>
-        </div>
-      </div>
-    </div>
+      <DreamFormInput
+        v-model="claimEmailTarget.email"
+        required
+        :label="t('students.fields.parentEmail')"
+        :error="claimEmailFieldErrors.email"
+      />
+
+      <template #footer>
+        <DreamButton variant="secondary" @click="claimEmailModalVisible = false">
+          {{ t('common.cancel') }}
+        </DreamButton>
+        <DreamButton variant="primary" :loading="savingClaimEmail" @click="submitClaimByEmail">
+          {{ t('students.confirmClaim') }}
+        </DreamButton>
+      </template>
+    </DreamModal>
 
     <!-- Student Drawer -->
     <StudentDrawer
@@ -360,6 +390,8 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRoute } from 'vue-router';
+import { DreamBottomSheet, DreamButton, DreamFormInput, DreamModal } from '../../components/ui';
+import { parseApiFormError } from '../../utils/apiError';
 import StudentDrawer from './StudentDrawer.vue';
 import {
   archiveStudent,
@@ -415,6 +447,9 @@ const drawerVisible = ref(false);
 const drawerStudentId = ref<string | null>(null);
 
 const officialModalVisible = ref(false);
+const savingOfficial = ref(false);
+const officialModalError = ref('');
+const officialFieldErrors = ref<Record<string, string>>({});
 const editingStudentId = ref<string | null>(null);
 const nicknameCheckResult = ref<NicknameAvailabilityDto | null>(null);
 const officialForm = reactive({
@@ -426,13 +461,23 @@ const officialForm = reactive({
 });
 
 const selfClaimModalVisible = ref(false);
+const previewingSelfClaim = ref(false);
+const savingSelfClaim = ref(false);
+const selfClaimModalError = ref('');
+const selfClaimFieldErrors = ref<Record<string, string>>({});
 const selfClaimPreview = ref<SelfClaimPreviewDto | null>(null);
 const selfClaimForm = reactive({ nickname: '', contactLast4: '' });
 
 const trialModalVisible = ref(false);
+const savingTrial = ref(false);
+const trialModalError = ref('');
+const trialFieldErrors = ref<Record<string, string>>({});
 const trialForm = reactive({ canonicalNickname: '', trialContact: '' });
 
 const claimEmailModalVisible = ref(false);
+const savingClaimEmail = ref(false);
+const claimEmailModalError = ref('');
+const claimEmailFieldErrors = ref<Record<string, string>>({});
 const claimEmailTarget = reactive({ studentId: '', email: '' });
 
 const previewCanonicalNickname = computed(() => {
@@ -484,6 +529,8 @@ function openDrawer(id: string) {
 function openCreateOfficialModal() {
   editingStudentId.value = null;
   nicknameCheckResult.value = null;
+  officialModalError.value = '';
+  officialFieldErrors.value = {};
   officialForm.realName = '';
   officialForm.englishName = '';
   officialForm.surnameInitial = '';
@@ -495,6 +542,8 @@ function openCreateOfficialModal() {
 function openEditOfficialModal(student: ParentStudentDto) {
   editingStudentId.value = student.id;
   nicknameCheckResult.value = null;
+  officialModalError.value = '';
+  officialFieldErrors.value = {};
   officialForm.realName = student.realName;
   officialForm.age = student.age;
   officialModalVisible.value = true;
@@ -502,76 +551,188 @@ function openEditOfficialModal(student: ParentStudentDto) {
 
 async function handleCheckNickname() {
   if (!previewCanonicalNickname.value) return;
+  officialModalError.value = '';
   try {
     nicknameCheckResult.value = await checkNicknameAvailability(previewCanonicalNickname.value);
   } catch (err) {
-    errorMessage.value = err instanceof Error ? err.message : t('common.loadFailed');
+    const parsed = parseApiFormError(err);
+    officialModalError.value = parsed.summary || (err instanceof Error ? err.message : t('common.loadFailed'));
   }
 }
 
+function validateOfficialForm(): boolean {
+  const errors: Record<string, string> = {};
+  if (!officialForm.realName.trim()) {
+    errors.realName = t('common.fieldRequired', { field: t('students.fields.realName') });
+  }
+  if (!editingStudentId.value) {
+    if (!officialForm.englishName.trim()) {
+      errors.englishName = t('common.fieldRequired', { field: t('students.fields.englishName') });
+    }
+    if (!officialForm.surnameInitial.trim()) {
+      errors.surnameInitial = t('common.fieldRequired', { field: t('students.fields.surnameInitial') });
+    }
+  }
+  const ageNum = Number(officialForm.age);
+  if (!Number.isFinite(ageNum) || ageNum < 1 || ageNum > 99) {
+    errors.age = t('students.validation.ageRange');
+  }
+  officialFieldErrors.value = errors;
+  const firstError = Object.values(errors)[0];
+  if (firstError) {
+    officialModalError.value = firstError;
+    return false;
+  }
+  officialModalError.value = '';
+  return true;
+}
+
 async function submitOfficialModal() {
+  if (!validateOfficialForm()) return;
+  savingOfficial.value = true;
+  officialModalError.value = '';
+  officialFieldErrors.value = {};
   try {
     if (editingStudentId.value) {
       await updateParentStudent(editingStudentId.value, {
-        realName: officialForm.realName,
-        age: officialForm.age,
+        realName: officialForm.realName.trim(),
+        age: Number(officialForm.age),
       });
     } else {
       await createParentStudent({
-        realName: officialForm.realName,
-        englishName: officialForm.englishName,
-        surnameInitial: officialForm.surnameInitial,
-        nicknameSuffix: officialForm.nicknameSuffix,
-        age: officialForm.age,
+        realName: officialForm.realName.trim(),
+        englishName: officialForm.englishName.trim(),
+        surnameInitial: officialForm.surnameInitial.trim(),
+        nicknameSuffix: officialForm.nicknameSuffix.trim(),
+        age: Number(officialForm.age),
       });
     }
     officialModalVisible.value = false;
     await loadStudents();
   } catch (err) {
-    errorMessage.value = err instanceof Error ? err.message : t('common.saveFailed');
+    const parsed = parseApiFormError(err, {
+      realName: t('students.fields.realName'),
+      englishName: t('students.fields.englishName'),
+      surnameInitial: t('students.fields.surnameInitial'),
+      nicknameSuffix: t('students.fields.nicknameSuffix'),
+      age: t('students.fields.age'),
+    });
+    officialFieldErrors.value = parsed.fieldErrors;
+    officialModalError.value =
+      parsed.summary || (err instanceof Error ? err.message : t('common.saveFailed'));
+  } finally {
+    savingOfficial.value = false;
   }
 }
 
 function openSelfClaimModal() {
   selfClaimPreview.value = null;
+  selfClaimModalError.value = '';
+  selfClaimFieldErrors.value = {};
   selfClaimForm.nickname = '';
   selfClaimForm.contactLast4 = '';
   selfClaimModalVisible.value = true;
 }
 
+function validateSelfClaimForm(): boolean {
+  const errors: Record<string, string> = {};
+  if (!selfClaimForm.nickname.trim()) {
+    errors.nickname = t('common.fieldRequired', { field: t('students.fields.nickname') });
+  }
+  if (selfClaimForm.contactLast4.trim().length !== 4) {
+    errors.contactLast4 = t('students.validation.contactLast4Length');
+  }
+  selfClaimFieldErrors.value = errors;
+  const firstError = Object.values(errors)[0];
+  if (firstError) {
+    selfClaimModalError.value = firstError;
+    return false;
+  }
+  selfClaimModalError.value = '';
+  return true;
+}
+
 async function handlePreviewSelfClaim() {
+  if (!validateSelfClaimForm()) return;
+  previewingSelfClaim.value = true;
+  selfClaimModalError.value = '';
+  selfClaimFieldErrors.value = {};
   try {
     selfClaimPreview.value = await previewSelfClaim(
-      selfClaimForm.nickname,
-      selfClaimForm.contactLast4
+      selfClaimForm.nickname.trim(),
+      selfClaimForm.contactLast4.trim()
     );
   } catch (err) {
-    errorMessage.value = err instanceof Error ? err.message : t('common.loadFailed');
+    const parsed = parseApiFormError(err, {
+      nickname: t('students.fields.nickname'),
+      contactLast4: t('students.fields.contactLast4'),
+    });
+    selfClaimFieldErrors.value = parsed.fieldErrors;
+    selfClaimModalError.value =
+      parsed.summary || (err instanceof Error ? err.message : t('common.loadFailed'));
+  } finally {
+    previewingSelfClaim.value = false;
   }
 }
 
 async function handleConfirmSelfClaim() {
+  if (!validateSelfClaimForm()) return;
+  savingSelfClaim.value = true;
+  selfClaimModalError.value = '';
+  selfClaimFieldErrors.value = {};
   try {
-    await confirmSelfClaim(selfClaimForm.nickname, selfClaimForm.contactLast4);
+    await confirmSelfClaim(selfClaimForm.nickname.trim(), selfClaimForm.contactLast4.trim());
     selfClaimModalVisible.value = false;
     await loadStudents();
   } catch (err) {
-    errorMessage.value = err instanceof Error ? err.message : t('common.saveFailed');
+    const parsed = parseApiFormError(err, {
+      nickname: t('students.fields.nickname'),
+      contactLast4: t('students.fields.contactLast4'),
+    });
+    selfClaimFieldErrors.value = parsed.fieldErrors;
+    selfClaimModalError.value =
+      parsed.summary || (err instanceof Error ? err.message : t('common.saveFailed'));
+  } finally {
+    savingSelfClaim.value = false;
   }
 }
 
 function openCreateTrialModal() {
+  trialModalError.value = '';
+  trialFieldErrors.value = {};
   trialForm.canonicalNickname = '';
   trialForm.trialContact = '';
   trialModalVisible.value = true;
 }
 
+function validateTrialForm(): boolean {
+  const errors: Record<string, string> = {};
+  if (!trialForm.canonicalNickname.trim()) {
+    errors.canonicalNickname = t('common.fieldRequired', { field: t('students.fields.nickname') });
+  }
+  if (!trialForm.trialContact.trim()) {
+    errors.trialContact = t('common.fieldRequired', { field: t('students.fields.trialContact') });
+  }
+  trialFieldErrors.value = errors;
+  const firstError = Object.values(errors)[0];
+  if (firstError) {
+    trialModalError.value = firstError;
+    return false;
+  }
+  trialModalError.value = '';
+  return true;
+}
+
 async function submitTrialModal() {
+  if (!validateTrialForm()) return;
+  savingTrial.value = true;
+  trialModalError.value = '';
+  trialFieldErrors.value = {};
   try {
     const payload = {
       mode: 'quick' as const,
-      canonicalNickname: trialForm.canonicalNickname,
-      trialContact: trialForm.trialContact,
+      canonicalNickname: trialForm.canonicalNickname.trim(),
+      trialContact: trialForm.trialContact.trim(),
     };
     if (role.value === 'admin') {
       await createAdminTrialStudent(payload);
@@ -581,24 +742,69 @@ async function submitTrialModal() {
     trialModalVisible.value = false;
     await loadStudents();
   } catch (err) {
-    errorMessage.value = err instanceof Error ? err.message : t('common.saveFailed');
+    const parsed = parseApiFormError(err, {
+      canonicalNickname: t('students.fields.nickname'),
+      trialContact: t('students.fields.trialContact'),
+    });
+    trialFieldErrors.value = parsed.fieldErrors;
+    trialModalError.value =
+      parsed.summary || (err instanceof Error ? err.message : t('common.saveFailed'));
+  } finally {
+    savingTrial.value = false;
   }
 }
 
 function openClaimByEmailModal(studentId: string) {
+  claimEmailModalError.value = '';
+  claimEmailFieldErrors.value = {};
   claimEmailTarget.studentId = studentId;
   claimEmailTarget.email = '';
   claimEmailModalVisible.value = true;
 }
 
+function validateClaimEmailForm(): boolean {
+  const errors: Record<string, string> = {};
+  const email = claimEmailTarget.email.trim();
+  if (!email) {
+    errors.email = t('common.fieldRequired', { field: t('students.fields.parentEmail') });
+  } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    errors.email = t('common.invalidEmail');
+  }
+  claimEmailFieldErrors.value = errors;
+  const firstError = Object.values(errors)[0];
+  if (firstError) {
+    claimEmailModalError.value = firstError;
+    return false;
+  }
+  claimEmailModalError.value = '';
+  return true;
+}
+
 async function submitClaimByEmail() {
   if (role.value !== 'monitor' && role.value !== 'admin') return;
+  if (!validateClaimEmailForm()) return;
+  savingClaimEmail.value = true;
+  claimEmailModalError.value = '';
+  claimEmailFieldErrors.value = {};
   try {
-    await claimByEmail(role.value, claimEmailTarget.studentId, claimEmailTarget.email);
+    await claimByEmail(role.value, claimEmailTarget.studentId, claimEmailTarget.email.trim());
     claimEmailModalVisible.value = false;
     await loadStudents();
   } catch (err) {
-    errorMessage.value = err instanceof Error ? err.message : t('common.saveFailed');
+    const parsed = parseApiFormError(err, {
+      email: t('students.fields.parentEmail'),
+      parentEmail: t('students.fields.parentEmail'),
+    });
+    claimEmailFieldErrors.value = {
+      ...parsed.fieldErrors,
+      ...(parsed.fieldErrors.parentEmail && !parsed.fieldErrors.email
+        ? { email: parsed.fieldErrors.parentEmail }
+        : {}),
+    };
+    claimEmailModalError.value =
+      parsed.summary || (err instanceof Error ? err.message : t('common.saveFailed'));
+  } finally {
+    savingClaimEmail.value = false;
   }
 }
 

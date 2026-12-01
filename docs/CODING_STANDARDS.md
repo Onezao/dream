@@ -103,6 +103,8 @@ dream/
 - **物理 IDOR 防御底线**：
   - 永远不要信任前端传递的归属权 ID。从 `request.user.id` 获取当前登录账号的真实 `accountId`；
   - 查询和更新家长或学生关联数据时，Service 与 SQL 必须物理包含 `account_id` 或 `student_profile_id` 过滤条件（如 `WHERE id = :id AND account_id = :accountId AND deleted_at IS NULL`）。
+- **账号反查接口仅限管理员 (`requireRole('admin')`)**：
+  - 所有通过 Email / 手机号反查账号是否存在、账号状态或资格的接口（如 `lookupAccountByEmail`），**必须物理强制校验 `requireRole('admin')`**，严禁向普通角色开放以防账号枚举与隐私越权。
 
 ### 3.4 软删除与高频并发索引规范
 - **标准时间戳与软删除**：
@@ -118,6 +120,9 @@ dream/
     WHERE deleted_at IS NULL;
     ```
 - **事务时长控制**：持有行级排他锁期间仅执行状态校验与更新，严禁调用外部 HTTP API 或派发网络邮件，确保事务在 50ms 内提交释放锁。
+
+### 3.5 数据库迁移同步铁律 (Migration Sync Gate)
+- 每次新增或修改 `db-schema/migration_vxxx.sql` 后，**在启动本地服务联调或执行集成验证前，必须先通过 `database-ops` 执行最新迁移并核验表/字段已落库**，严禁代码已引用新列而本地数据库仍停留在旧版本导致运行时 `500`。
 
 ---
 
@@ -153,7 +158,8 @@ dream/
 2. **第二道防线（后端 Zod 强校验防御底线）**：
    - 采用 `zod` + `fastify-type-provider-zod` 实现 Fail-Fast 校验。
    - `class.types.ts`、`types.ts`、`teacher.types.ts` 等类型契约中的 Zod 错误信息**统一使用标准英文**（如 `min(2, 'Class name must be at least 2 characters')`），保持领域中立。
-   - 若绕过前端请求接口触发校验，后端统一返回 `400 Bad Request` 与 `VALIDATION_ERROR`，前端统一错误拦截器将其本地化提示。
+   - 若绕过前端请求接口触发校验，后端统一返回 `400 Bad Request` 与 `VALIDATION_ERROR`，且 `setErrorHandler` **必须同时返回标准化的 `fieldErrors: Array<{ field, code, message, params? }>`**（保留 `details` 兼容），避免前端仅得到笼统的通用提示。
+   - 前端表单提交**必须统一调用 `parseApiFormError(error, fieldLabels)`** 解析 `fieldErrors` / `matchedWords` / `code` 并回填到弹窗内 `modalError` 与字段级 `fieldErrors`，严禁只用 `resolveApiErrorMessage` 吞掉字段明细或把错误显示在底层主页面。
 
 ### 4.3 全栈双语与错误码交互范式 (ErrorCode Protocol)
 对齐 `@topeetop/auth-core` 官方范式，遵循**“后端传标准 Code 与英文 Fallback，前端按 Code 翻译双语”**：

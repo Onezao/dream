@@ -638,7 +638,7 @@ test.describe('3. Router Guard Isolation & Concurrent 401 Refresh (AC-M0A-07, AC
     await page.goto('/profile');
 
     await expect(page).toHaveURL(/\/profile$/);
-    await expect(page.getByText('学生档案')).toBeVisible();
+    await expect(page.getByText('自家孩子')).toBeVisible();
     expect(refreshCallCount).toBe(1);
 
     const storedToken = await page.evaluate(() => localStorage.getItem('access_token'));

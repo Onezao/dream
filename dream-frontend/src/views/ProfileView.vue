@@ -1,282 +1,280 @@
 <!-- (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. -->
 <template>
-  <main class="max-w-2xl mx-auto px-4 py-4 pb-10 space-y-4">
-    <!-- User Info Card -->
-    <DreamCard variant="neutral" padding="p-4 sm:p-5 flex items-center gap-4">
-      <div class="relative w-16 h-16 rounded-2xl bg-indigo-50 border-2 border-indigo-200 overflow-hidden flex items-center justify-center shrink-0">
+  <main class="mx-auto w-full max-w-[640px] space-y-3 px-4 py-4 pb-10">
+    <!-- Top Profile Card -->
+    <DreamCard variant="neutral" padding="p-4 flex items-center gap-3.5">
+      <div
+        class="relative h-14 w-14 shrink-0 overflow-hidden rounded-2xl border-2 border-indigo-200 bg-indigo-50 flex items-center justify-center"
+      >
         <img
-          :src="authStore.userInfo?.avatar_url || authStore.userInfo?.avatar || 'https://tdesign.gtimg.com/mobile/demos/avatar1.png'"
-          class="w-full h-full object-cover"
+          :src="
+            authStore.userInfo?.avatar_url ||
+            authStore.userInfo?.avatar ||
+            'https://tdesign.gtimg.com/mobile/demos/avatar1.png'
+          "
+          class="h-full w-full object-cover"
           alt="Avatar"
         />
         <button
           type="button"
+          data-testid="profile-avatar-edit-btn"
+          class="absolute inset-x-0 bottom-0 bg-slate-900/75 py-0.5 text-center text-[10px] font-semibold text-white"
           @click="openEdit('avatar')"
-          class="absolute bottom-0 inset-x-0 bg-slate-900/75 text-white text-[11px] py-0.5 text-center font-semibold"
         >
           {{ t('auth.profile.modify') }}
         </button>
       </div>
-      <div class="flex-1 min-w-0">
-        <h2 class="text-[18px] font-bold text-slate-900 truncate">
-          {{ authStore.userInfo?.nickname || authStore.userInfo?.username || t('auth.profile.defaultUser') }}
-        </h2>
-        <p class="text-[12px] font-medium text-slate-600 truncate mt-0.5">
+
+      <div class="min-w-0 flex-1">
+        <div class="flex flex-wrap items-center gap-1.5">
+          <h2 class="truncate text-[17px] font-bold text-slate-900">
+            {{
+              authStore.userInfo?.nickname ||
+              authStore.userInfo?.username ||
+              t('auth.profile.defaultUser')
+            }}
+          </h2>
+          <button
+            type="button"
+            data-testid="profile-nickname-edit-btn"
+            class="inline-flex h-6 items-center gap-1 rounded-full border border-slate-200 bg-white px-2 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+            @click="openEdit('nickname')"
+          >
+            <t-icon name="edit" size="12px" />
+            <span>{{ t('common.edit') }}</span>
+          </button>
+        </div>
+        <p class="mt-0.5 truncate text-[12px] font-medium text-slate-600">
           {{ authStore.emailMasked || maskedCurrentEmail }}
         </p>
-      </div>
-    </DreamCard>
-
-    <!-- Student Profiles Section -->
-    <DreamCard variant="neutral" padding="p-4 sm:p-5 space-y-4">
-      <div class="flex items-center justify-between gap-2 pb-3 border-b border-slate-200/80">
-        <div class="flex items-center gap-2 min-w-0">
-          <h2 class="text-[16px] font-bold text-slate-900 truncate">
-            {{ t('profile.switcher.title') }}
-          </h2>
-          <span class="text-[12px] font-mono font-semibold text-slate-700 bg-white border border-slate-200 px-2 py-0.5 rounded-full shrink-0">
-            {{ profileStore.profileCount }}/10
+        <div class="mt-1.5 flex flex-wrap items-center gap-1.5">
+          <span
+            class="inline-flex items-center rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[11px] font-bold text-indigo-700"
+          >
+            {{ t(`workspace.${authStore.primaryRole}`) }}
+          </span>
+          <span
+            v-if="authStore.isPermanentPrimary"
+            class="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-800"
+          >
+            {{ t('workspace.permanentMasterBadge') }}
           </span>
         </div>
-        <DreamButton
-          variant="primary"
-          :disabled="profileStore.isMaxProfiles"
-          @click="openAddStudentModal"
-          class="shrink-0"
-        >
-          <t-icon name="add" size="16px" />
-          <span>{{ t('common.add') }}</span>
-        </DreamButton>
       </div>
+    </DreamCard>
 
-      <!-- Empty Profiles Warning -->
+    <!-- Role-Specific Grouped Menu Sections -->
+    <section v-for="section in roleSections" :key="section.key">
+      <div class="mb-1.5 px-1 text-[12px] font-bold text-slate-600">
+        {{ section.title }}
+      </div>
       <div
-        v-if="profileStore.profileCount === 0"
-        class="py-6 px-4 text-center rounded-xl border border-dashed border-slate-300 bg-white space-y-3"
+        class="divide-y divide-slate-200/80 overflow-hidden rounded-2xl border border-slate-300 bg-slate-50/70"
       >
-        <p class="text-[12px] font-medium text-slate-600">{{ t('profile.switcher.noChild') }}</p>
-        <DreamButton variant="secondary" @click="openAddStudentModal">
-          {{ t('profile.switcher.addPrompt') }}
-        </DreamButton>
-      </div>
-
-      <!-- Profiles List -->
-      <div v-else class="space-y-3">
-        <div
-          v-for="student in profileStore.profiles"
-          :key="student.id"
-          class="p-3.5 rounded-xl border transition flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white"
-          :class="student.id === profileStore.activeProfileId ? 'border-indigo-500 ring-1 ring-indigo-500/20' : 'border-slate-200 hover:border-slate-300'"
-        >
-          <div class="flex items-center gap-3 min-w-0">
-            <div class="w-11 h-11 rounded-full overflow-hidden bg-indigo-50 border border-slate-200 shrink-0 flex items-center justify-center">
-              <img
-                v-if="student.avatarUrl"
-                :src="student.avatarUrl"
-                class="w-full h-full object-cover"
-                :alt="student.nickname"
-              />
-              <span v-else class="text-[14px] font-bold text-indigo-700">
-                {{ student.surnameInitial || 'D' }}
+        <template v-for="item in section.items" :key="item.key">
+          <router-link
+            v-if="item.to"
+            :to="item.to"
+            class="flex min-h-[52px] w-full items-center justify-between gap-2 px-3.5 py-3 text-left transition hover:bg-white/80"
+          >
+            <div class="flex min-w-0 items-center gap-3">
+              <span
+                class="grid h-8 w-8 shrink-0 place-items-center rounded-xl border border-slate-200 bg-white text-slate-600"
+              >
+                <t-icon :name="item.icon" size="16px" />
               </span>
-            </div>
-            <div class="min-w-0">
-              <div class="flex flex-wrap items-center gap-1.5">
-                <span class="font-bold text-[14px] sm:text-[16px] text-slate-900 truncate">{{ student.nickname }}</span>
-                <span
-                  v-if="student.id === profileStore.activeProfileId"
-                  class="text-[12px] font-bold bg-indigo-600 text-white px-2 py-0.5 rounded-full"
-                >
-                  {{ t('common.current') }}
-                </span>
-                <span class="text-[12px] font-medium text-slate-600 bg-slate-100 px-2 py-0.5 rounded-full">
-                  {{ student.age }}{{ t('profile.switcher.ageSuffix') }} · {{ formatGender(student.gender) }}
-                </span>
-              </div>
-              <div class="text-[12px] font-medium text-slate-600 mt-1 truncate">
-                {{ student.realName }} · ID: <span class="font-mono text-slate-700">{{ student.id }}</span>
+              <div class="min-w-0">
+                <div class="truncate text-[14px] font-bold text-slate-800">{{ item.title }}</div>
+                <div v-if="item.desc" class="truncate text-[12px] font-medium text-slate-600">
+                  {{ item.desc }}
+                </div>
               </div>
             </div>
-          </div>
+            <t-icon name="chevron-right" size="16px" class="shrink-0 text-slate-500" />
+          </router-link>
 
-          <!-- Student Actions -->
-          <div class="flex items-center flex-wrap gap-1.5 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-100">
-            <DreamButton
-              v-if="student.id !== profileStore.activeProfileId"
-              variant="compact-pill"
-              tone="indigo"
-              @click="profileStore.selectProfile(student.id)"
-            >
-              {{ t('auth.profile.setAsCurrent') }}
-            </DreamButton>
-            <DreamButton
-              variant="compact-pill"
-              tone="neutral"
-              @click="copyTransferCode(student.nickname)"
-            >
-              <t-icon name="file-copy" size="13px" />
-              <span>{{ t('common.transferCode') }}</span>
-            </DreamButton>
-            <DreamButton
-              variant="compact-pill"
-              tone="neutral"
-              @click="openEditStudentModal(student)"
-            >
-              {{ t('common.edit') }}
-            </DreamButton>
-            <DreamButton
-              variant="compact-pill"
-              tone="rose"
-              @click="confirmDeleteStudent(student)"
-            >
-              {{ t('common.delete') }}
-            </DreamButton>
-          </div>
-        </div>
-      </div>
-    </DreamCard>
-
-    <!-- Admin Governance Entry (Shown exclusively when effectiveRoles includes admin) -->
-    <router-link
-      v-if="authStore.hasAnyRole(['admin'])"
-      to="/admin/admins"
-      class="block"
-    >
-      <DreamCard variant="neutral" padding="p-4 flex items-center gap-3 hover:bg-slate-100/70 transition-colors">
-        <span class="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-indigo-600 text-white">
-          <t-icon name="usergroup" size="20px" />
-        </span>
-        <div class="min-w-0 flex-1">
-          <p class="text-[14px] font-bold text-slate-900">{{ t('adminGovernance.entryTitle') }}</p>
-          <p class="text-[12px] font-medium text-slate-600 mt-0.5">{{ t('adminGovernance.entryDesc') }}</p>
-        </div>
-        <t-icon name="chevron-right" size="18px" class="text-slate-500 shrink-0" />
-      </DreamCard>
-    </router-link>
-
-    <!-- Preferences & Security Items -->
-    <DreamCard variant="neutral" padding="p-0 divide-y divide-slate-200 overflow-hidden">
-      <!-- Nickname Edit -->
-      <button
-        type="button"
-        class="w-full px-4 py-3.5 flex justify-between items-center hover:bg-white/70 transition-colors text-left min-h-[52px]"
-        @click="openEdit('nickname')"
-      >
-        <span class="text-[14px] font-bold text-slate-800">{{ t('auth.profile.editNickname') }}</span>
-        <div class="flex items-center text-slate-600 gap-1">
-          <span class="text-[12px] font-medium text-slate-600">{{ authStore.userInfo?.nickname || t('auth.profile.notSet') }}</span>
-          <t-icon name="chevron-right" size="16px" />
-        </div>
-      </button>
-
-      <!-- Avatar URL Edit -->
-      <button
-        type="button"
-        class="w-full px-4 py-3.5 flex justify-between items-center hover:bg-white/70 transition-colors text-left min-h-[52px]"
-        @click="openEdit('avatar')"
-      >
-        <span class="text-[14px] font-bold text-slate-800">{{ t('auth.profile.editAvatar') }}</span>
-        <div class="flex items-center text-slate-600 gap-1">
-          <span class="text-[12px] font-medium text-slate-600">{{ t('auth.profile.updateAvatar') }}</span>
-          <t-icon name="chevron-right" size="16px" />
-        </div>
-      </button>
-
-      <!-- Email Edit (Independent Secondary Page) -->
-      <router-link
-        to="/account/change-email"
-        class="w-full px-4 py-3.5 flex justify-between items-center hover:bg-white/70 transition-colors text-left min-h-[52px]"
-      >
-        <span class="text-[14px] font-bold text-slate-800">{{ t('auth.profile.changeEmail') }}</span>
-        <div class="flex items-center text-slate-600 gap-1">
-          <span class="text-[12px] font-medium text-slate-600">{{ authStore.emailMasked || maskedCurrentEmail }}</span>
-          <t-icon name="chevron-right" size="16px" />
-        </div>
-      </router-link>
-
-      <!-- Change Password (Independent Secondary Page) -->
-      <router-link
-        to="/account/change-password"
-        class="w-full px-4 py-3.5 flex justify-between items-center hover:bg-white/70 transition-colors text-left min-h-[52px]"
-      >
-        <span class="text-[14px] font-bold text-slate-800">{{ t('auth.profile.changePassword') }}</span>
-        <div class="flex items-center text-slate-600 gap-1">
-          <span class="text-[12px] font-medium text-slate-600">{{ t('auth.profile.passwordHint') }}</span>
-          <t-icon name="chevron-right" size="16px" />
-        </div>
-      </router-link>
-
-      <!-- Account Security & Deactivation Center -->
-      <router-link
-        to="/account/security"
-        class="w-full px-4 py-3.5 flex justify-between items-center hover:bg-white/70 transition-colors text-left min-h-[52px]"
-      >
-        <span class="text-[14px] font-bold text-slate-800">{{ t('accountSecurity.securityCenterTitle') }}</span>
-        <div class="flex items-center text-slate-600 gap-1">
-          <span class="text-[12px] font-medium text-slate-600">{{ t('accountSecurity.deactivateTitle') }}</span>
-          <t-icon name="chevron-right" size="16px" />
-        </div>
-      </router-link>
-
-      <!-- Language Preference -->
-      <div class="px-4 py-3.5 flex justify-between items-center gap-3 min-h-[52px]">
-        <span class="text-[14px] font-bold text-slate-800">{{ t('auth.profile.language') }}</span>
-        <div class="inline-flex rounded-xl border border-slate-200 bg-white p-1">
           <button
+            v-else
             type="button"
-            :disabled="updatingLocale"
-            @click="switchLanguage('zh-CN')"
-            class="px-3 py-1.5 rounded-lg text-[12px] font-bold transition min-h-[36px]"
-            :class="currentLocale === 'zh-CN' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:text-slate-900'"
+            class="flex min-h-[52px] w-full items-center justify-between gap-2 px-3.5 py-3 text-left transition hover:bg-white/80"
+            @click="item.action?.()"
           >
-            {{ t('auth.profile.languageZh') }}
+            <div class="flex min-w-0 items-center gap-3">
+              <span
+                class="grid h-8 w-8 shrink-0 place-items-center rounded-xl border border-slate-200 bg-white text-slate-600"
+              >
+                <t-icon :name="item.icon" size="16px" />
+              </span>
+              <div class="min-w-0">
+                <div class="truncate text-[14px] font-bold text-slate-800">{{ item.title }}</div>
+                <div v-if="item.desc" class="truncate text-[12px] font-medium text-slate-600">
+                  {{ item.desc }}
+                </div>
+              </div>
+            </div>
+            <t-icon name="chevron-right" size="16px" class="shrink-0 text-slate-500" />
           </button>
-          <button
-            type="button"
-            :disabled="updatingLocale"
-            @click="switchLanguage('en-US')"
-            class="px-3 py-1.5 rounded-lg text-[12px] font-bold transition min-h-[36px]"
-            :class="currentLocale === 'en-US' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:text-slate-900'"
-          >
-            {{ t('auth.profile.languageEn') }}
-          </button>
-        </div>
+        </template>
       </div>
+    </section>
 
-      <!-- Clear Local Cache (Preserves Auth Tokens) -->
-      <div class="px-4 py-3.5 flex justify-between items-center gap-3 min-h-[52px]">
-        <div class="min-w-0">
-          <p class="text-[14px] font-bold text-slate-800">{{ t('auth.profile.clearCache') }}</p>
-          <p class="text-[12px] font-medium text-slate-600 mt-0.5">{{ t('auth.profile.clearCacheDesc') }}</p>
+    <!-- System Preferences -->
+    <section>
+      <div class="mb-1.5 px-1 text-[12px] font-bold text-slate-600">
+        {{ t('profileMenu.sectionPreferences') }}
+      </div>
+      <div
+        class="divide-y divide-slate-200/80 overflow-hidden rounded-2xl border border-slate-300 bg-slate-50/70"
+      >
+        <!-- Language Toggle -->
+        <div class="flex min-h-[52px] items-center justify-between gap-3 px-3.5 py-3">
+          <div class="flex min-w-0 items-center gap-3">
+            <span
+              class="grid h-8 w-8 shrink-0 place-items-center rounded-xl border border-slate-200 bg-white text-slate-600"
+            >
+              <t-icon name="translate" size="16px" />
+            </span>
+            <span class="truncate text-[14px] font-bold text-slate-800">
+              {{ t('auth.profile.language') }}
+            </span>
+          </div>
+          <div class="inline-flex shrink-0 rounded-xl border border-slate-200 bg-white p-1">
+            <button
+              type="button"
+              :disabled="updatingLocale"
+              class="min-h-[34px] rounded-lg px-2.5 py-1 text-[12px] font-bold transition"
+              :class="
+                currentLocale === 'zh-CN'
+                  ? 'bg-slate-900 text-white'
+                  : 'text-slate-600 hover:text-slate-900'
+              "
+              @click="switchLanguage('zh-CN')"
+            >
+              {{ t('auth.profile.languageZh') }}
+            </button>
+            <button
+              type="button"
+              :disabled="updatingLocale"
+              class="min-h-[34px] rounded-lg px-2.5 py-1 text-[12px] font-bold transition"
+              :class="
+                currentLocale === 'en-US'
+                  ? 'bg-slate-900 text-white'
+                  : 'text-slate-600 hover:text-slate-900'
+              "
+              @click="switchLanguage('en-US')"
+            >
+              {{ t('auth.profile.languageEn') }}
+            </button>
+          </div>
         </div>
-        <DreamButton
-          variant="secondary"
-          :loading="clearingCache"
+
+        <!-- Check Updates & Clear Cache -->
+        <button
+          type="button"
+          :disabled="clearingCache"
+          class="flex min-h-[52px] w-full items-center justify-between gap-2 px-3.5 py-3 text-left transition hover:bg-white/80"
           @click="handleClearCache"
-          class="shrink-0"
         >
-          {{ t('auth.profile.clearCacheAction') }}
-        </DreamButton>
+          <div class="flex min-w-0 items-center gap-3">
+            <span
+              class="grid h-8 w-8 shrink-0 place-items-center rounded-xl border border-slate-200 bg-white text-slate-600"
+            >
+              <t-icon name="refresh" size="16px" />
+            </span>
+            <div class="min-w-0">
+              <div class="truncate text-[14px] font-bold text-slate-800">
+                {{ t('profileMenu.checkUpdateClearCache') }}
+              </div>
+              <div class="truncate text-[12px] font-medium text-slate-600">
+                {{ t('profileMenu.checkUpdateClearCacheDesc') }}
+              </div>
+            </div>
+          </div>
+          <t-icon name="chevron-right" size="16px" class="shrink-0 text-slate-500" />
+        </button>
+
+        <!-- Sign Out -->
+        <button
+          type="button"
+          class="flex min-h-[52px] w-full items-center justify-between gap-2 px-3.5 py-3 text-left transition hover:bg-rose-50/70"
+          @click="handleLogout"
+        >
+          <div class="flex min-w-0 items-center gap-3">
+            <span
+              class="grid h-8 w-8 shrink-0 place-items-center rounded-xl border border-rose-200 bg-white text-rose-600"
+            >
+              <t-icon name="logout" size="16px" />
+            </span>
+            <div class="min-w-0">
+              <div class="truncate text-[14px] font-bold text-rose-700">
+                {{ t('profileMenu.signOut') }}
+              </div>
+              <div class="truncate text-[12px] font-medium text-slate-600">
+                {{ t('profileMenu.signOutDesc') }}
+              </div>
+            </div>
+          </div>
+          <t-icon name="chevron-right" size="16px" class="shrink-0 text-slate-500" />
+        </button>
+
+        <!-- Deactivate Account -->
+        <router-link
+          to="/account/security"
+          class="flex min-h-[52px] w-full items-center justify-between gap-2 px-3.5 py-3 text-left transition hover:bg-white/80"
+        >
+          <div class="flex min-w-0 items-center gap-3">
+            <span
+              class="grid h-8 w-8 shrink-0 place-items-center rounded-xl border border-slate-200 bg-white text-slate-600"
+            >
+              <t-icon name="user-clear" size="16px" />
+            </span>
+            <div class="min-w-0">
+              <div class="truncate text-[14px] font-bold text-slate-800">
+                {{ t('profileMenu.deactivateAccount') }}
+              </div>
+              <div class="truncate text-[12px] font-medium text-slate-600">
+                {{ t('profileMenu.deactivateAccountDesc') }}
+              </div>
+            </div>
+          </div>
+          <t-icon name="chevron-right" size="16px" class="shrink-0 text-slate-500" />
+        </router-link>
       </div>
+    </section>
 
-      <!-- Logout -->
-      <button
-        type="button"
-        class="w-full px-4 py-3.5 flex justify-between items-center hover:bg-rose-50 transition-colors text-left min-h-[52px]"
-        @click="handleLogout"
+    <!-- Legal & About -->
+    <section>
+      <div class="mb-1.5 px-1 text-[12px] font-bold text-slate-600">
+        {{ t('profileMenu.sectionLegalAbout') }}
+      </div>
+      <div
+        class="divide-y divide-slate-200/80 overflow-hidden rounded-2xl border border-slate-300 bg-slate-50/70"
       >
-        <span class="text-[14px] font-bold text-rose-700">{{ t('auth.profile.logout') }}</span>
-        <t-icon name="logout" size="18px" class="text-rose-600" />
-      </button>
-    </DreamCard>
+        <router-link
+          v-for="legal in legalItems"
+          :key="legal.key"
+          to="/policies"
+          class="flex min-h-[52px] w-full items-center justify-between gap-2 px-3.5 py-3 text-left transition hover:bg-white/80"
+        >
+          <div class="flex min-w-0 items-center gap-3">
+            <span
+              class="grid h-8 w-8 shrink-0 place-items-center rounded-xl border border-slate-200 bg-white text-slate-600"
+            >
+              <t-icon :name="legal.icon" size="16px" />
+            </span>
+            <div class="min-w-0">
+              <div class="truncate text-[14px] font-bold text-slate-800">{{ legal.title }}</div>
+              <div class="truncate text-[12px] font-medium text-slate-600">{{ legal.desc }}</div>
+            </div>
+          </div>
+          <t-icon name="chevron-right" size="16px" class="shrink-0 text-slate-500" />
+        </router-link>
+      </div>
+    </section>
 
-    <!-- Edit Popup Sheet -->
-    <DreamBottomSheet
-      v-model:visible="editPopup.visible"
-      :title="editPopup.title"
-    >
+    <!-- Edit Nickname / Avatar Popup Sheet -->
+    <DreamBottomSheet v-model:visible="editPopup.visible" :title="editPopup.title">
       <div class="space-y-4">
-        <!-- Nickname Edit -->
         <DreamFormInput
           v-if="editPopup.type === 'nickname'"
           v-model="editForm.nickname"
@@ -284,20 +282,24 @@
           :placeholder="t('auth.profile.editNicknamePlaceholder')"
         />
 
-        <!-- Avatar Edit (Cropper + Presigned Upload) -->
         <div v-if="editPopup.type === 'avatar'" class="space-y-4">
           <div class="flex items-center gap-4">
-            <div class="w-16 h-16 rounded-full overflow-hidden bg-slate-100 border border-slate-200 shrink-0">
+            <div class="h-16 w-16 shrink-0 overflow-hidden rounded-full border border-slate-200 bg-slate-100">
               <img
-                :src="editForm.avatar || authStore.userInfo?.avatar_url || authStore.userInfo?.avatar || 'https://tdesign.gtimg.com/mobile/demos/avatar1.png'"
-                class="w-full h-full object-cover"
+                :src="
+                  editForm.avatar ||
+                  authStore.userInfo?.avatar_url ||
+                  authStore.userInfo?.avatar ||
+                  'https://tdesign.gtimg.com/mobile/demos/avatar1.png'
+                "
+                class="h-full w-full object-cover"
                 alt="Avatar preview"
               />
             </div>
-            <div class="space-y-1.5 flex-1">
+            <div class="flex-1 space-y-1.5">
               <label
                 for="account-avatar-file"
-                class="h-11 px-4 rounded-xl border border-indigo-600 text-indigo-700 text-[12px] font-semibold hover:bg-indigo-50 cursor-pointer inline-flex items-center min-h-[44px]"
+                class="inline-flex h-11 min-h-[44px] cursor-pointer items-center rounded-xl border border-indigo-600 px-4 text-[12px] font-semibold text-indigo-700 hover:bg-indigo-50"
               >
                 {{ uploadingAvatar ? t('common.loading') : t('profile.modal.choosePhoto') }}
                 <input
@@ -308,59 +310,48 @@
                   @change="handleAvatarFilePicked"
                 />
               </label>
-              <p class="text-[12px] font-medium text-slate-600">{{ t('profile.modal.avatarHint') }}</p>
+              <p class="text-[12px] font-medium text-slate-600">
+                {{ t('profile.modal.avatarHint') }}
+              </p>
             </div>
           </div>
         </div>
       </div>
 
       <template #footer>
-        <DreamButton
-          variant="primary"
-          block
-          :loading="saving"
-          @click="handleSave"
-        >
+        <DreamButton variant="primary" block :loading="saving" @click="handleSave">
           {{ saving ? t('auth.profile.saving') : t('auth.profile.confirmSave') }}
         </DreamButton>
       </template>
     </DreamBottomSheet>
 
-    <!-- Delete Student Profile Confirmation Modal -->
-    <DreamModal
-      v-model:visible="deleteConfirmVisible"
-      :title="t('profile.modal.deleteConfirmTitle')"
+    <!-- WeChat QR Upload Sheet (Admin / Monitor) -->
+    <DreamBottomSheet
+      v-model:visible="wechatQrVisible"
+      :title="t('profileMenu.wechatQrModalTitle')"
     >
-      <div class="space-y-3 text-center">
-        <div class="w-12 h-12 rounded-full bg-rose-50 text-rose-600 border border-rose-200 grid place-items-center mx-auto">
-          <t-icon name="delete" size="22px" />
-        </div>
-        <p class="text-[12px] font-medium text-slate-700 leading-relaxed">
-          {{ t('profile.modal.deleteConfirmMsg', { name: studentToDelete?.nickname || '' }) }}
+      <div class="space-y-4">
+        <p class="text-[12px] font-medium text-slate-600">
+          {{ t('profileMenu.wechatQrModalHint') }}
         </p>
-      </div>
-      <template #footer>
-        <DreamButton variant="secondary" @click="deleteConfirmVisible = false">
-          {{ t('common.cancel') }}
-        </DreamButton>
-        <DreamButton
-          variant="danger"
-          :loading="deletingStudent"
-          @click="handleDeleteStudent"
+        <label
+          for="monitor-wechat-qr-input"
+          class="inline-flex h-11 min-h-[44px] w-full cursor-pointer items-center justify-center rounded-xl border border-indigo-600 bg-indigo-50/50 px-4 text-[13px] font-bold text-indigo-700 hover:bg-indigo-50"
         >
-          {{ deletingStudent ? t('common.loading') : t('common.delete') }}
-        </DreamButton>
-      </template>
-    </DreamModal>
+          {{ uploadingWechatQr ? t('common.loading') : t('profileMenu.wechatQrUploadBtn') }}
+          <input
+            id="monitor-wechat-qr-input"
+            type="file"
+            accept="image/*"
+            class="hidden"
+            :disabled="uploadingWechatQr"
+            @change="handleWechatQrUpload"
+          />
+        </label>
+      </div>
+    </DreamBottomSheet>
 
-    <!-- Student Create/Edit Modal Mount -->
-    <StudentCreateModal
-      v-model="studentModalVisible"
-      :edit-profile="selectedEditProfile"
-      @success="handleStudentSuccess"
-    />
-
-    <!-- Account Avatar 1:1 Cropper Modal -->
+    <!-- Account Avatar Cropper Modal -->
     <AvatarCropperModal
       v-model:visible="accountCropperVisible"
       :file="accountCropperFile"
@@ -372,7 +363,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref, onMounted } from 'vue';
+import { computed, onMounted, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { Toast, Icon as TIcon } from 'tdesign-mobile-vue';
@@ -380,20 +371,28 @@ import { useAuthStore } from '../stores/auth';
 import { useProfileStore } from '../stores/profile';
 import { updateMePreferences, requestAvatarUploadUrl } from '../api/auth';
 import { uploadFileToPresignedUrl } from '../api/file';
+import { updateMyMonitorQr, uploadProportionalWebpAsset } from '../api/staff';
 import { setLocale, type SupportedLocale } from '../i18n';
 import { resolveApiErrorMessage } from '../utils/apiError';
 import { clearL3Snapshots } from '../utils/l3Cache';
 import { maskEmail } from '../utils/password';
 import AvatarCropperModal from '../components/AvatarCropperModal.vue';
-import StudentCreateModal from '../components/StudentCreateModal.vue';
-import {
-  DreamBottomSheet,
-  DreamButton,
-  DreamCard,
-  DreamFormInput,
-  DreamModal,
-} from '../components/ui';
-import type { StudentProfileDto, StudentGender } from '../types';
+import { DreamBottomSheet, DreamButton, DreamCard, DreamFormInput } from '../components/ui';
+
+interface MenuItem {
+  key: string;
+  icon: string;
+  title: string;
+  desc?: string;
+  to?: string;
+  action?: () => void;
+}
+
+interface MenuSection {
+  key: string;
+  title: string;
+  items: MenuItem[];
+}
 
 const router = useRouter();
 const { t, locale } = useI18n();
@@ -414,6 +413,289 @@ const clearingCache = ref(false);
 const uploadingAvatar = ref(false);
 const accountCropperVisible = ref(false);
 const accountCropperFile = ref<File | null>(null);
+const wechatQrVisible = ref(false);
+const uploadingWechatQr = ref(false);
+const wechatQrUploaded = ref(false);
+
+const editPopup = reactive({
+  visible: false,
+  type: '' as '' | 'nickname' | 'avatar',
+  title: '',
+});
+
+const editForm = reactive({
+  nickname: '',
+  avatar: '',
+});
+
+const kidsDesc = computed(() =>
+  profileStore.profileCount > 0
+    ? t('profileMenu.multiChildProfilesDesc', { count: profileStore.profileCount })
+    : t('profileMenu.multiChildProfilesEmptyDesc')
+);
+
+const wechatQrDesc = computed(() =>
+  wechatQrUploaded.value
+    ? t('profileMenu.myWechatQrUploaded')
+    : t('profileMenu.myWechatQrEmpty')
+);
+
+const accountSecurityItems = computed<MenuItem[]>(() => [
+  {
+    key: 'change-password',
+    icon: 'lock-on',
+    title: t('profileMenu.changePassword'),
+    desc: t('profileMenu.changePasswordDesc'),
+    to: '/account/change-password',
+  },
+  {
+    key: 'change-email',
+    icon: 'mail',
+    title: t('profileMenu.changeEmail'),
+    desc: t('profileMenu.changeEmailDesc'),
+    to: '/account/change-email',
+  },
+  {
+    key: 'security',
+    icon: 'secured',
+    title: t('profileMenu.accountSecurityCenter'),
+    desc: t('profileMenu.accountSecurityDesc'),
+    to: '/account/security',
+  },
+]);
+
+const roleSections = computed<MenuSection[]>(() => {
+  const role = authStore.primaryRole;
+
+  if (role === 'admin') {
+    return [
+      {
+        key: 'admin-governance',
+        title: t('profileMenu.sectionPlatformGovernance'),
+        items: [
+          {
+            key: 'admins',
+            icon: 'secured',
+            title: t('profileMenu.adminManagement'),
+            desc: authStore.isPermanentPrimary
+              ? t('profileMenu.adminManagementMasterDesc')
+              : t('profileMenu.adminManagementReadonlyDesc'),
+            to: '/admin/admins',
+          },
+          {
+            key: 'monitors',
+            icon: 'usergroup',
+            title: t('profileMenu.monitorManagement'),
+            desc: t('profileMenu.monitorManagementDesc'),
+            to: '/admin/monitors',
+          },
+          {
+            key: 'teachers',
+            icon: 'user-circle',
+            title: t('profileMenu.teacherManagement'),
+            desc: t('profileMenu.teacherManagementDesc'),
+            to: '/admin/teachers',
+          },
+          {
+            key: 'trials',
+            icon: 'user-add',
+            title: t('profileMenu.trialStudentManagement'),
+            desc: t('profileMenu.trialStudentManagementDesc'),
+            to: '/admin/students',
+          },
+          {
+            key: 'classes',
+            icon: 'view-module',
+            title: t('profileMenu.classManagement'),
+            desc: t('profileMenu.classManagementDesc'),
+            to: '/admin/classes',
+          },
+        ],
+      },
+      {
+        key: 'admin-dicts',
+        title: t('profileMenu.sectionBaseDict'),
+        items: [
+          {
+            key: 'price-tiers',
+            icon: 'currency-exchange',
+            title: t('profileMenu.priceTierDict'),
+            desc: t('profileMenu.priceTierDictDesc'),
+            to: '/admin/price-tiers',
+          },
+          {
+            key: 'coursewares',
+            icon: 'book',
+            title: t('profileMenu.coursewareLib'),
+            desc: t('profileMenu.coursewareLibDesc'),
+            to: '/admin/coursewares',
+          },
+        ],
+      },
+      {
+        key: 'admin-family-account',
+        title: t('profileMenu.sectionFamilyAccount'),
+        items: [
+          {
+            key: 'kids',
+            icon: 'user',
+            title: t('profileMenu.multiChildProfiles'),
+            desc: kidsDesc.value,
+            to: '/parent/students',
+          },
+          {
+            key: 'orders',
+            icon: 'wallet',
+            title: t('profileMenu.familyOrdersAdmin'),
+            desc: t('profileMenu.familyOrdersAdminDesc'),
+            to: '/parent/assets',
+          },
+          {
+            key: 'wechat-qr',
+            icon: 'qrcode',
+            title: t('profileMenu.myWechatQr'),
+            desc: wechatQrDesc.value,
+            action: () => {
+              wechatQrVisible.value = true;
+            },
+          },
+          ...accountSecurityItems.value,
+        ],
+      },
+    ];
+  }
+
+  if (role === 'monitor') {
+    return [
+      {
+        key: 'monitor-family',
+        title: t('profileMenu.sectionFamilyKids'),
+        items: [
+          {
+            key: 'kids',
+            icon: 'user',
+            title: t('profileMenu.multiChildProfiles'),
+            desc: kidsDesc.value,
+            to: '/parent/students',
+          },
+          {
+            key: 'orders',
+            icon: 'wallet',
+            title: t('profileMenu.familyOrdersParent'),
+            desc: t('profileMenu.familyOrdersParentDesc'),
+            to: '/parent/assets',
+          },
+        ],
+      },
+      {
+        key: 'monitor-card',
+        title: t('profileMenu.sectionMonitorCard'),
+        items: [
+          {
+            key: 'wechat-qr',
+            icon: 'qrcode',
+            title: t('profileMenu.myWechatQr'),
+            desc: wechatQrDesc.value,
+            action: () => {
+              wechatQrVisible.value = true;
+            },
+          },
+        ],
+      },
+      {
+        key: 'monitor-security',
+        title: t('profileMenu.sectionAccountSecurity'),
+        items: accountSecurityItems.value,
+      },
+    ];
+  }
+
+  if (role === 'teacher') {
+    return [
+      {
+        key: 'teacher-profile',
+        title: t('profileMenu.sectionTeacherProfile'),
+        items: [
+          {
+            key: 'teacher-card',
+            icon: 'user-circle',
+            title: t('profileMenu.myTeacherCard'),
+            desc: t('profileMenu.myTeacherCardDesc'),
+            to: '/teacher/availability',
+          },
+          {
+            key: 'teacher-pay',
+            icon: 'wallet',
+            title: t('profileMenu.weeklyPayReconcile'),
+            desc: t('profileMenu.weeklyPayReconcileDesc'),
+            to: '/teacher/schedule',
+          },
+        ],
+      },
+      {
+        key: 'teacher-security',
+        title: t('profileMenu.sectionAccountSecurity'),
+        items: accountSecurityItems.value,
+      },
+    ];
+  }
+
+  return [
+    {
+      key: 'parent-family',
+      title: t('profileMenu.sectionFamilyKids'),
+      items: [
+        {
+          key: 'kids',
+          icon: 'user',
+          title: t('profileMenu.multiChildProfiles'),
+          desc: kidsDesc.value,
+          to: '/parent/students',
+        },
+        {
+          key: 'orders',
+          icon: 'wallet',
+          title: t('profileMenu.familyOrdersParent'),
+          desc: t('profileMenu.familyOrdersParentDesc'),
+          to: '/parent/assets',
+        },
+      ],
+    },
+    {
+      key: 'parent-security',
+      title: t('profileMenu.sectionAccountSecurity'),
+      items: accountSecurityItems.value,
+    },
+  ];
+});
+
+const legalItems = computed(() => [
+  {
+    key: 'terms',
+    icon: 'file',
+    title: t('profileMenu.termsOfService'),
+    desc: t('profileMenu.termsOfServiceDesc'),
+  },
+  {
+    key: 'privacy',
+    icon: 'secured',
+    title: t('profileMenu.privacyPolicy'),
+    desc: t('profileMenu.privacyPolicyDesc'),
+  },
+  {
+    key: 'about',
+    icon: 'info-circle',
+    title: t('profileMenu.aboutDream'),
+    desc: t('profileMenu.aboutDreamDesc'),
+  },
+]);
+
+onMounted(() => {
+  authStore.fetchAuthUser();
+  profileStore.fetchProfiles().catch(() => {
+    // Ignore initial profile fetch error
+  });
+});
 
 function handleAvatarFilePicked(event: Event) {
   const input = event.target as HTMLInputElement;
@@ -457,98 +739,30 @@ async function handleAccountAvatarCropped(payload: { blob: Blob; fileName: strin
   }
 }
 
-const editPopup = reactive({
-  visible: false,
-  type: '' as '' | 'nickname' | 'avatar',
-  title: '',
-});
-
-const editForm = reactive({
-  nickname: '',
-  avatar: '',
-});
-
-// Student Profile Management State
-const studentModalVisible = ref(false);
-const selectedEditProfile = ref<StudentProfileDto | null>(null);
-const deleteConfirmVisible = ref(false);
-const studentToDelete = ref<StudentProfileDto | null>(null);
-const deletingStudent = ref(false);
-
-onMounted(() => {
-  authStore.fetchAuthUser();
-  profileStore.fetchProfiles().catch(() => {
-    // Ignore initial profile fetch error
-  });
-});
-
-function formatGender(gender: StudentGender): string {
-  switch (gender) {
-    case 'male':
-      return t('profile.modal.male');
-    case 'female':
-      return t('profile.modal.female');
-    default:
-      return t('profile.modal.undisclosed');
-  }
-}
-
-function openAddStudentModal() {
-  if (profileStore.isMaxProfiles) {
-    Toast({ message: t('profile.errors.PROFILE_LIMIT_EXCEEDED'), theme: 'warning' });
-    return;
-  }
-  selectedEditProfile.value = null;
-  studentModalVisible.value = true;
-}
-
-function openEditStudentModal(student: StudentProfileDto) {
-  selectedEditProfile.value = student;
-  studentModalVisible.value = true;
-}
-
-function confirmDeleteStudent(student: StudentProfileDto) {
-  studentToDelete.value = student;
-  deleteConfirmVisible.value = true;
-}
-
-async function handleDeleteStudent() {
-  if (!studentToDelete.value) return;
-  deletingStudent.value = true;
+async function handleWechatQrUpload(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file || uploadingWechatQr.value) return;
+  uploadingWechatQr.value = true;
   try {
-    await profileStore.deleteProfile(studentToDelete.value.id);
-    Toast({ message: t('common.success'), theme: 'success' });
-    deleteConfirmVisible.value = false;
-    studentToDelete.value = null;
-  } catch (err: unknown) {
-    const errData = (err as { response?: { data?: unknown } })?.response?.data;
-    const msg = resolveApiErrorMessage(
-      errData,
-      undefined,
-      err instanceof Error ? err.message : t('common.failed')
-    );
-    Toast({ message: msg, theme: 'error' });
+    const key = await uploadProportionalWebpAsset(file, 'monitor_wechat_qr', `${file.name}.webp`);
+    await updateMyMonitorQr(key);
+    wechatQrUploaded.value = true;
+    wechatQrVisible.value = false;
+    Toast({ message: t('profileMenu.wechatQrUploadedSuccess'), theme: 'success' });
+  } catch (error: unknown) {
+    const errData = (error as { response?: { data?: unknown } })?.response?.data;
+    Toast({
+      message: resolveApiErrorMessage(
+        errData,
+        undefined,
+        error instanceof Error ? error.message : t('common.failed')
+      ),
+      theme: 'error',
+    });
   } finally {
-    deletingStudent.value = false;
-  }
-}
-
-function handleStudentSuccess(_profile: StudentProfileDto) {
-  Toast({ message: t('common.success'), theme: 'success' });
-}
-
-function copyTransferCode(nickname: string) {
-  if (typeof navigator !== 'undefined' && navigator.clipboard) {
-    navigator.clipboard
-      .writeText(nickname)
-      .then(() => {
-        Toast({ message: `${t('common.copied')}: ${nickname}`, theme: 'success' });
-      })
-      .catch(() => {
-        Toast({ message: nickname, theme: 'success' });
-      });
-  } else {
-    Toast({ message: nickname, theme: 'success' });
+    uploadingWechatQr.value = false;
   }
 }
 
@@ -612,7 +826,6 @@ async function switchLanguage(nextLocale: SupportedLocale) {
     }
     Toast({ message: t('auth.profile.languageUpdated'), theme: 'success' });
   } catch {
-    // Keep local dream_locale applied even if remote sync fails
     Toast({ message: t('auth.profile.languageUpdated'), theme: 'success' });
   } finally {
     updatingLocale.value = false;

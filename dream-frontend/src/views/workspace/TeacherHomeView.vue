@@ -45,6 +45,28 @@
       </div>
     </DreamCard>
 
+    <!-- Teacher Quick King Tiles -->
+    <section class="rounded-2xl border border-slate-200 bg-white p-3.5">
+      <div class="grid grid-cols-4 gap-2">
+        <button
+          v-for="item in quickTiles"
+          :key="item.id"
+          type="button"
+          class="relative flex flex-col items-center gap-1 rounded-xl border border-slate-200 bg-slate-50/70 px-0.5 py-2 transition active:scale-95"
+          @click="router.push(item.to)"
+        >
+          <span
+            class="grid h-8 w-8 place-items-center rounded-full border border-slate-200 bg-white text-indigo-600"
+          >
+            <t-icon :name="item.icon" size="16px" />
+          </span>
+          <span class="max-w-full truncate text-[11px] font-semibold text-slate-700">
+            {{ item.label }}
+          </span>
+        </button>
+      </div>
+    </section>
+
     <!-- Weekly Summary Capsule -->
     <section class="grid grid-cols-3 gap-2.5">
       <DreamCard variant="neutral" padding="p-3 text-center">
@@ -157,6 +179,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { useRouter } from 'vue-router';
+import { Icon as TIcon } from 'tdesign-mobile-vue';
 import { useAuthStore } from '../../stores/auth';
 import { useBadgeStore } from '../../stores/badge';
 import {
@@ -168,8 +192,36 @@ import {
 import { DreamCard } from '../../components/ui';
 
 const { t, locale } = useI18n();
+const router = useRouter();
 const authStore = useAuthStore();
 const badgeStore = useBadgeStore();
+
+const quickTiles = computed(() => [
+  {
+    id: 'availability',
+    icon: 'time',
+    label: t('home.quick.availability'),
+    to: '/teacher/availability',
+  },
+  {
+    id: 'myCard',
+    icon: 'user-circle',
+    label: t('home.quick.myCard'),
+    to: '/teacher/availability',
+  },
+  {
+    id: 'teachingHistory',
+    icon: 'history',
+    label: t('home.quick.teachingHistory'),
+    to: '/teacher/schedule',
+  },
+  {
+    id: 'weeklyPay',
+    icon: 'wallet',
+    label: t('home.quick.weeklyPay'),
+    to: '/teacher/schedule',
+  },
+]);
 
 const loading = ref(false);
 const dashboard = ref<TeacherHomeDashboardDto | null>(null);

@@ -9,6 +9,7 @@ import type {
   TeacherProfileWithDetailsRecord,
 } from '../../types/teacherProfile.types.js';
 import type { SlotsByDayMap } from '../../db/TeacherWeeklyTemplateMapper.js';
+import type { AuthAccountPort } from '../identity/identity.types.js';
 
 export const TeacherGalleryPhotoSchema = z.object({
   key: z.string().trim().min(1, 'Photo key is required').max(255),
@@ -31,8 +32,37 @@ export const UpdatePriceTierStatusSchema = z.object({
 });
 export type UpdatePriceTierStatusInput = z.infer<typeof UpdatePriceTierStatusSchema>;
 
+export const LookupStaffAccountByEmailSchema = z.object({
+  email: z.string().trim().email('Invalid email format').transform((v) => v.toLowerCase()),
+});
+export type LookupStaffAccountByEmailInput = z.infer<typeof LookupStaffAccountByEmailSchema>;
+
+export type StaffAccountLookupEligibility =
+  | 'ELIGIBLE'
+  | 'ALREADY_ACTIVE_MONITOR'
+  | 'HANDOVER_FROZEN'
+  | 'ALREADY_BOUND_TEACHER'
+  | 'ELIGIBLE_REHIRE'
+  | 'ACCOUNT_BANNED'
+  | 'NOT_FOUND';
+
+export interface StaffAccountLookupResult {
+  found: boolean;
+  eligibility: StaffAccountLookupEligibility;
+  accountId?: string;
+  emailMasked?: string;
+  displayName?: string;
+  existingProfileId?: string;
+}
+
 export const CreateTeacherSchema = z.object({
   accountId: z.string().trim().min(1).max(12).nullable().optional(),
+  accountEmail: z
+    .string()
+    .trim()
+    .email('Invalid email format')
+    .transform((v) => v.toLowerCase())
+    .optional(),
   displayName: z.string().trim().min(1, 'Display name is required').max(64),
   monitorProfileId: z.string().trim().min(1).max(12).nullable().optional(),
   nationalityTimezone: z.string().trim().min(1).max(64).optional().default('UTC'),
@@ -101,12 +131,22 @@ export const TeacherResignationSchema = z.object({
 });
 export type TeacherResignationInput = z.infer<typeof TeacherResignationSchema>;
 
-export const AppointMonitorSchema = z.object({
-  accountId: z.string().trim().min(1, 'Account ID is required').max(12),
-  displayName: z.string().trim().min(1, 'Display name is required').max(64),
-  phone: z.string().trim().max(32).nullable().optional(),
-  wechatQrKey: z.string().trim().max(255).nullable().optional(),
-});
+export const AppointMonitorSchema = z
+  .object({
+    accountEmail: z
+      .string()
+      .trim()
+      .email('Invalid email format')
+      .transform((v) => v.toLowerCase())
+      .optional(),
+    accountId: z.string().trim().min(1, 'Account ID is required').max(12).optional(),
+    displayName: z.string().trim().min(1, 'Display name is required').max(64),
+    phone: z.string().trim().max(32).nullable().optional(),
+    wechatQrKey: z.string().trim().max(255).nullable().optional(),
+  })
+  .refine((v) => Boolean(v.accountEmail || v.accountId), {
+    message: 'Either accountEmail or accountId is required',
+  });
 export type AppointMonitorInput = z.infer<typeof AppointMonitorSchema>;
 
 export const MonitorHandoverSchema = z.object({
@@ -236,4 +276,36 @@ export function mapRecordToPublicTeacherCardDto(
     monitorDisplayName: record.monitorDisplayName,
     resignationDate: record.resignationDate,
   };
+}
+
+/**
+ * Parses either a raw email string or `{ email }` payload via LookupStaffAccountByEmailSchema.
+ */
+export function parseEmailLookupInput(rawInput: unknown): string {
+  const normalizedInput = typeof rawInput === 'string' ? { email: rawInput } : rawInput;
+  const parsed = LookupStaffAccountByEmailSchema.safeParse(normalizedInput);
+  if (!parsed.success) {
+    throw new ApiError('Validation failed', 400, 'VALIDATION_FAILED', parsed.error.flatten());
+  }
+  return parsed.data.email;
+}
+
+/**
+ * Resolves an active M0A accountId from an email address via AuthAccountPort.
+ */
+export async function resolveActiveAccountIdByEmail(
+  accountLookupPort: AuthAccountPort | undefined,
+  email: string
+): Promise<string> {
+  if (!accountLookupPort) {
+    throw new ApiError('Account lookup port is not ready', 503, 'GUARD_NOT_READY');
+  }
+  const account = await accountLookupPort.findByEmail(email);
+  if (!account || account.accountStatus === 'DEACTIVATED') {
+    throw new ApiError('Account not found for the specified email', 404, 'ACCOUNT_NOT_FOUND');
+  }
+  if (account.accountStatus !== 'ACTIVE') {
+    throw new ApiError('Target account is not active', 400, 'ACCOUNT_BANNED');
+  }
+  return account.id;
 }

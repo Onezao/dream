@@ -35,6 +35,28 @@
       />
     </section>
 
+    <!-- Parent Quick King Tiles -->
+    <section class="rounded-2xl border border-slate-200 bg-white p-3.5">
+      <div class="grid grid-cols-4 gap-2">
+        <button
+          v-for="item in parentQuickTiles"
+          :key="item.id"
+          type="button"
+          class="relative flex flex-col items-center gap-1 rounded-xl border border-slate-200 bg-slate-50/70 px-0.5 py-2 transition active:scale-95"
+          @click="router.push(item.to)"
+        >
+          <span
+            class="grid h-8 w-8 place-items-center rounded-full border border-slate-200 bg-white text-indigo-600"
+          >
+            <t-icon :name="item.icon" size="16px" />
+          </span>
+          <span class="max-w-full truncate text-[11px] font-semibold text-slate-700">
+            {{ item.label }}
+          </span>
+        </button>
+      </div>
+    </section>
+
     <!-- Urgent / Recent Notification Card (Single-Child Override vs All-Children Badge) -->
     <DreamCard
       v-if="activeNoticeCard"
@@ -275,6 +297,33 @@ const studentFilterOptions = computed<DreamFilterOption[]>(() => [
     value: p.id,
     label: p.nickname,
   })),
+]);
+
+const parentQuickTiles = computed(() => [
+  {
+    id: 'bookLesson',
+    icon: 'add-circle',
+    label: t('home.quick.bookLesson'),
+    to: '/parent/teachers',
+  },
+  {
+    id: 'buyCourse',
+    icon: 'wallet',
+    label: t('home.quick.buyCourse'),
+    to: '/parent/assets',
+  },
+  {
+    id: 'profileMgmt',
+    icon: 'user',
+    label: t('home.quick.profileMgmt'),
+    to: '/parent/students',
+  },
+  {
+    id: 'historyRecords',
+    icon: 'history',
+    label: t('home.quick.historyRecords'),
+    to: '/parent/assets?tab=movements',
+  },
 ]);
 
 const activeNoticeCard = computed(() =>

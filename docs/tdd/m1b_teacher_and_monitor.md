@@ -178,7 +178,8 @@ sequenceDiagram
 | `/api/dream/v1/parent/teachers/:id` | `GET` | `requireRole(['parent'])` | 老师公开详情（`accountHasPaidOrder` 为 `true` 时下发私有 `classinQrKey` 供调 `/files/read-url`） | - |
 | `/api/dream/v1/teacher/me/profile` | `GET` | `requireRole(['teacher'])` | 老师【我的名片】只读预览 DTO + 我的负责班长及微信二维码 Key | - |
 | `/api/dream/v1/teacher/weekly-template`<br>`/api/dream/v1/{monitor\|admin}/teachers/:id/weekly-template` | `GET` / `PUT` | 老师本人 / 负责班长 / `admin` | 读取/保存纯 2 色常规可约周模板（`PUT` 支持 `confirmConflicts` 二次确认且提示文案零学员姓名） | `SaveWeeklyTemplateSchema` |
-| `/api/dream/v1/{monitor\|admin}/teachers` | `GET` / `POST` | `monitor` / `admin` (+ 验活) | 班长/管理员共用统一老师列表（带派生状态微徽章与档案 5 项齐全度）；录入新老师（班长锁定本人） | `CreateTeacherSchema` |
+| `/api/dream/v1/{monitor\|admin}/teachers` | `GET` / `POST` | `monitor` / `admin` (+ 验活) | 班长/管理员共用统一老师列表（带派生状态微徽章与档案 5 项齐全度）；录入新老师（班长锁定本人，`accountEmail` 由服务端解析为 `accountId`，前端表单**严禁**手动输入 `accountId`） | `CreateTeacherSchema` |
+| `/api/dream/v1/admin/teachers/lookup` | `POST` | `requireRole(['admin'])` + 验活 | **仅限管理员**按邮箱检索 M0A 正常生效账号（防枚举脱敏返回 + 状态 `ELIGIBLE` \| `ALREADY_BOUND_TEACHER` \| `ELIGIBLE_REHIRE` \| `ACCOUNT_BANNED` \| `NOT_FOUND`；班长与普通角色禁止调用账号检索） | `LookupStaffAccountByEmailSchema` (`{ email }`) |
 | `/api/dream/v1/{monitor\|admin}/teachers/:id` | `GET` / `PATCH` | 负责班长 / `admin` (+ 验活) | 综合档案详情（`admin` 含只读变动日志）与编辑；**班长 `PATCH` 物理拒绝 `currentPriceTierId` / `monitorProfileId` 变更**；管理员触发立即改价且存在固定位/排期/`PENDING` 调价时须带 `confirmAffectedImpacts: true`（否则 `409` 返回影响数） | `UpdateTeacherSchema` |
 | `/api/dream/v1/admin/teachers/:id/logs` | `GET` | `requireRole(['admin'])` | 管理员在老师档案详情展开只读【档案变动日志】与状态流转轴（Mode C 分页） | Query `limit, offset` |
 | `/api/dream/v1/{monitor\|admin}/teachers/:id/bind-account` | `POST` | 负责班长 / `admin` + 验活 | 检索绑定/换绑 M0A 正常生效账号（拦截已绑定非离职老师或已离职历史档案提示复用恢复） | `BindTeacherAccountSchema` |
@@ -186,7 +187,8 @@ sequenceDiagram
 | `/api/dream/v1/admin/teachers/:id/resignation` | `POST` / `PATCH` / `DELETE` | `requireRole(['admin'])` + 验活 | 设置/变更/撤销老师离职日 `D`（`>= D` 四防线阻塞返回明细 + 一键催办小班主理人；**安全防线未接入时 Fail-Closed `503`**） | `TeacherResignationSchema` |
 | `/api/dream/v1/admin/teachers/:id/rehire` | `POST` | `requireRole(['admin'])` + 验活 | 已离职老师二次入职复用恢复（`RESIGNED -> ACTIVE`） | `RehireTeacherSchema` |
 | `/api/dream/v1/admin/teachers/:id/remind-group-dissolve` | `POST` | `requireRole(['admin'])` + 验活 | 针对阻断防线 C 的下级班长小班发送 M4 浅黄催办解散提醒 | `{ classId }` |
-| `/api/dream/v1/admin/monitors` | `GET` / `POST` | `requireRole(['admin'])` (+ 验活) | 全量班长列表（含脱敏邮箱、`isAccountBanned`、3 项负荷 + 待归集已结课下钻）与邮箱检索委任/复用恢复 | `AppointMonitorSchema` |
+| `/api/dream/v1/admin/monitors` | `GET` / `POST` | `requireRole(['admin'])` (+ 验活) | 全量班长列表（含脱敏邮箱、`isAccountBanned`、3 项负荷 + 待归集已结课下钻）与邮箱检索委任/复用恢复（`accountEmail` 由服务端解析为 `accountId`，前端表单**严禁**手动输入 `accountId`） | `AppointMonitorSchema` |
+| `/api/dream/v1/admin/monitors/lookup` | `POST` | `requireRole(['admin'])` + 验活 | 按邮箱检索 M0A 正常生效账号（防枚举脱敏返回 + 状态 `ELIGIBLE` \| `ALREADY_ACTIVE_MONITOR` \| `HANDOVER_FROZEN` \| `ELIGIBLE_REHIRE` \| `ACCOUNT_BANNED` \| `NOT_FOUND`） | `LookupStaffAccountByEmailSchema` (`{ email }`) |
 | `/api/dream/v1/admin/monitors/:id/rebind` | `POST` | `requireRole(['admin'])` + 验活 | 单人/批量改绑在职老师、小班（前置拦截在途待付款单）及封禁班长试课档案 | `BulkRebindMonitorSchema` |
 | `/api/dream/v1/admin/monitors/:id/handover/start` & `cancel` | `POST` | `requireRole(['admin'])` + 验活 | 开启（非本人）/ 取消交接冻结 | - |
 | `/api/dream/v1/admin/monitors/:id/dismiss` | `POST` | `requireRole(['admin'])` + 验活 | **硬前置 `status === 'HANDOVER_FROZEN'`** + 双防线原子复检后解除班长职务（禁解除本人；**安全防线未接入时 Fail-Closed `503`**） | `{ confirmDisplayName }` |

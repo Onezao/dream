@@ -38,6 +38,7 @@ export interface DreamSelectOption {
   value: string;
   label: string;
   description?: string;
+  disabled?: boolean;
 }
 
 const ROLE_BANNER_GRADIENT_MAP: Record<WorkspaceRole, string> = {

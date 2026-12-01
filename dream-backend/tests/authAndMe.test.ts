@@ -226,7 +226,20 @@ describe('Auth Middleware, JWKS & /me/* Routes Integration Tests', () => {
       });
 
       expect(response.statusCode).toBe(400);
-      expect(response.json().code).toBe('VALIDATION_ERROR');
+      const body = response.json();
+      expect(body.code).toBe('VALIDATION_ERROR');
+      expect(body.error).toBe('Validation failed');
+      expect(Array.isArray(body.details)).toBe(true);
+      expect(Array.isArray(body.fieldErrors)).toBe(true);
+      expect(body.fieldErrors.length).toBeGreaterThan(0);
+      expect(body.fieldErrors[0]).toEqual(
+        expect.objectContaining({
+          field: 'locale',
+          code: expect.any(String),
+          message: expect.any(String),
+          params: expect.any(Object),
+        })
+      );
       expect(mockIdentityService.updatePreferences).not.toHaveBeenCalled();
     });
   });

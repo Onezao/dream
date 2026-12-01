@@ -4,6 +4,8 @@ import type { PoolClient } from 'pg';
 import { ApiError, DatabaseService } from '@topeetop/shared-core';
 import {
   AuditLogMapper,
+  AuthAccountPort,
+  AuthAccountSummary,
   FailClosedPriceTierUsageCheckStub,
   FailClosedStaffLifecycleGuardStub,
   MonitorHandoverWorkflow,
@@ -874,6 +876,290 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
         mockClient
       );
       expect(invalidationPort.invalidateAccounts).toHaveBeenCalledWith(['accMonitor01']);
+    });
+  });
+
+  describe('Email Lookup & accountEmail Resolution', () => {
+    function buildAuthAccount(overrides: Partial<AuthAccountSummary> = {}): AuthAccountSummary {
+      return {
+        id: 'accLookup001',
+        email: 'alex.staff@example.com',
+        emailConfirmedAt: new Date('2026-11-01T00:00:00Z'),
+        bannedUntil: null,
+        lockedUntil: null,
+        deletedAt: null,
+        accountStatus: 'ACTIVE',
+        ...overrides,
+      };
+    }
+
+    it('MonitorService.lookupAccountByEmail throws 503 GUARD_NOT_READY when port is missing', async () => {
+      const service = new MonitorService({ db: createMockDb(createMockClient()) });
+      await expectApiError(
+        service.lookupAccountByEmail({ email: 'alex.staff@example.com' }),
+        503,
+        'GUARD_NOT_READY'
+      );
+    });
+
+    it('MonitorService.lookupAccountByEmail returns NOT_FOUND, ACCOUNT_BANNED, and monitor eligibility states', async () => {
+      const mockClient = createMockClient();
+      const mockDb = createMockDb(mockClient);
+      const accountLookupPort: jest.Mocked<AuthAccountPort> = {
+        findByEmail: jest.fn(),
+        findByIds: jest.fn(),
+        deactivateAccountAndRevokeSessions: jest.fn(),
+      };
+      const monitorProfileMapper = {
+        findByAccountId: jest.fn(),
+      } as unknown as jest.Mocked<MonitorProfileMapper>;
+
+      const service = new MonitorService({
+        db: mockDb,
+        monitorProfileMapper,
+        accountLookupPort,
+      });
+
+      // NOT_FOUND
+      accountLookupPort.findByEmail.mockResolvedValueOnce(null);
+      expect(await service.lookupAccountByEmail('missing@example.com')).toEqual({
+        found: false,
+        eligibility: 'NOT_FOUND',
+      });
+
+      // ACCOUNT_BANNED
+      accountLookupPort.findByEmail.mockResolvedValueOnce(
+        buildAuthAccount({ accountStatus: 'BANNED' })
+      );
+      expect(await service.lookupAccountByEmail({ email: 'alex.staff@example.com' })).toEqual({
+        found: true,
+        eligibility: 'ACCOUNT_BANNED',
+        accountId: 'accLookup001',
+        emailMasked: 'al***@example.com',
+      });
+
+      // ALREADY_ACTIVE_MONITOR
+      accountLookupPort.findByEmail.mockResolvedValueOnce(buildAuthAccount());
+      monitorProfileMapper.findByAccountId.mockResolvedValueOnce({
+        id: 'mp0000000010',
+        accountId: 'accLookup001',
+        status: 'ACTIVE',
+        displayName: 'Alex Monitor',
+      } as MonitorProfileRecord);
+      expect(await service.lookupAccountByEmail({ email: 'alex.staff@example.com' })).toEqual({
+        found: true,
+        eligibility: 'ALREADY_ACTIVE_MONITOR',
+        accountId: 'accLookup001',
+        emailMasked: 'al***@example.com',
+        displayName: 'Alex Monitor',
+        existingProfileId: 'mp0000000010',
+      });
+
+      // HANDOVER_FROZEN
+      accountLookupPort.findByEmail.mockResolvedValueOnce(buildAuthAccount());
+      monitorProfileMapper.findByAccountId.mockResolvedValueOnce({
+        id: 'mp0000000010',
+        accountId: 'accLookup001',
+        status: 'HANDOVER_FROZEN',
+        displayName: 'Alex Monitor',
+      } as MonitorProfileRecord);
+      expect(await service.lookupAccountByEmail({ email: 'alex.staff@example.com' })).toMatchObject({
+        found: true,
+        eligibility: 'HANDOVER_FROZEN',
+      });
+
+      // ELIGIBLE_REHIRE
+      accountLookupPort.findByEmail.mockResolvedValueOnce(buildAuthAccount());
+      monitorProfileMapper.findByAccountId.mockResolvedValueOnce({
+        id: 'mp0000000010',
+        accountId: 'accLookup001',
+        status: 'RESIGNED',
+        displayName: 'Alex Monitor',
+      } as MonitorProfileRecord);
+      expect(await service.lookupAccountByEmail({ email: 'alex.staff@example.com' })).toMatchObject({
+        found: true,
+        eligibility: 'ELIGIBLE_REHIRE',
+      });
+
+      // ELIGIBLE
+      accountLookupPort.findByEmail.mockResolvedValueOnce(buildAuthAccount());
+      monitorProfileMapper.findByAccountId.mockResolvedValueOnce(null);
+      expect(await service.lookupAccountByEmail({ email: 'alex.staff@example.com' })).toEqual({
+        found: true,
+        eligibility: 'ELIGIBLE',
+        accountId: 'accLookup001',
+        emailMasked: 'al***@example.com',
+      });
+    });
+
+    it('MonitorService.appointMonitor resolves accountEmail and rejects missing/banned accounts', async () => {
+      const mockClient = createMockClient();
+      const mockDb = createMockDb(mockClient);
+      const accountLookupPort: jest.Mocked<AuthAccountPort> = {
+        findByEmail: jest.fn(),
+        findByIds: jest.fn(),
+        deactivateAccountAndRevokeSessions: jest.fn(),
+      };
+      const monitorProfileMapper = {
+        findByAccountId: jest.fn().mockResolvedValue(null),
+        create: jest.fn().mockResolvedValue({
+          id: 'mp0000000099',
+          accountId: 'accLookup001',
+          status: 'ACTIVE',
+          displayName: 'Alex Monitor',
+        }),
+      } as unknown as jest.Mocked<MonitorProfileMapper>;
+      const staffStatusLogMapper = {
+        append: jest.fn().mockResolvedValue({}),
+      } as unknown as jest.Mocked<StaffStatusLogMapper>;
+      const auditLogMapper = {
+        append: jest.fn().mockResolvedValue({}),
+      } as unknown as jest.Mocked<AuditLogMapper>;
+
+      const service = new MonitorService({
+        db: mockDb,
+        monitorProfileMapper,
+        staffStatusLogMapper,
+        auditLogMapper,
+        accountLookupPort,
+      });
+
+      accountLookupPort.findByEmail.mockResolvedValueOnce(null);
+      await expectApiError(
+        service.appointMonitor('adm01', {
+          accountEmail: 'missing@example.com',
+          displayName: 'Alex Monitor',
+        }),
+        404,
+        'ACCOUNT_NOT_FOUND'
+      );
+
+      accountLookupPort.findByEmail.mockResolvedValueOnce(
+        buildAuthAccount({ accountStatus: 'BANNED' })
+      );
+      await expectApiError(
+        service.appointMonitor('adm01', {
+          accountEmail: 'alex.staff@example.com',
+          displayName: 'Alex Monitor',
+        }),
+        400,
+        'ACCOUNT_BANNED'
+      );
+
+      accountLookupPort.findByEmail.mockResolvedValueOnce(buildAuthAccount());
+      const appointed = await service.appointMonitor('adm01', {
+        accountEmail: 'ALEX.STAFF@example.com',
+        displayName: 'Alex Monitor',
+      });
+      expect(accountLookupPort.findByEmail).toHaveBeenLastCalledWith('alex.staff@example.com');
+      expect(appointed.accountId).toBe('accLookup001');
+    });
+
+    it('TeacherService.lookupAccountByEmail returns teacher eligibility states', async () => {
+      const mockClient = createMockClient();
+      const mockDb = createMockDb(mockClient);
+      const accountLookupPort: jest.Mocked<AuthAccountPort> = {
+        findByEmail: jest.fn(),
+        findByIds: jest.fn(),
+        deactivateAccountAndRevokeSessions: jest.fn(),
+      };
+      const teacherProfileMapper = {
+        findByAccountId: jest.fn(),
+      } as unknown as jest.Mocked<TeacherProfileMapper>;
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        accountLookupPort,
+      });
+
+      accountLookupPort.findByEmail.mockResolvedValueOnce(null);
+      expect(await service.lookupAccountByEmail({ email: 'missing@example.com' })).toEqual({
+        found: false,
+        eligibility: 'NOT_FOUND',
+      });
+
+      accountLookupPort.findByEmail.mockResolvedValueOnce(buildAuthAccount());
+      teacherProfileMapper.findByAccountId.mockResolvedValueOnce(
+        buildTeacherRecord({ id: 'tp0000000022', accountId: 'accLookup001', status: 'ACTIVE' })
+      );
+      expect(await service.lookupAccountByEmail({ email: 'alex.staff@example.com' })).toEqual({
+        found: true,
+        eligibility: 'ALREADY_BOUND_TEACHER',
+        accountId: 'accLookup001',
+        emailMasked: 'al***@example.com',
+        displayName: 'Emma Johnson',
+        existingProfileId: 'tp0000000022',
+      });
+
+      accountLookupPort.findByEmail.mockResolvedValueOnce(buildAuthAccount());
+      teacherProfileMapper.findByAccountId.mockResolvedValueOnce(
+        buildTeacherRecord({ id: 'tp0000000022', accountId: 'accLookup001', status: 'RESIGNED' })
+      );
+      expect(await service.lookupAccountByEmail({ email: 'alex.staff@example.com' })).toMatchObject({
+        found: true,
+        eligibility: 'ELIGIBLE_REHIRE',
+      });
+
+      accountLookupPort.findByEmail.mockResolvedValueOnce(buildAuthAccount());
+      teacherProfileMapper.findByAccountId.mockResolvedValueOnce(null);
+      expect(await service.lookupAccountByEmail({ email: 'alex.staff@example.com' })).toEqual({
+        found: true,
+        eligibility: 'ELIGIBLE',
+        accountId: 'accLookup001',
+        emailMasked: 'al***@example.com',
+      });
+    });
+
+    it('TeacherService.createTeacher resolves accountEmail when accountId is omitted', async () => {
+      const mockClient = createMockClient();
+      const mockDb = createMockDb(mockClient);
+      const accountLookupPort: jest.Mocked<AuthAccountPort> = {
+        findByEmail: jest.fn(),
+        findByIds: jest.fn(),
+        deactivateAccountAndRevokeSessions: jest.fn(),
+      };
+      const teacherProfileMapper = {
+        findByAccountId: jest.fn().mockResolvedValue(null),
+        create: jest
+          .fn()
+          .mockResolvedValue(buildTeacherRecord({ id: 'tp0000000099', accountId: 'accLookup001' })),
+      } as unknown as jest.Mocked<TeacherProfileMapper>;
+      const staffStatusLogMapper = {
+        append: jest.fn().mockResolvedValue({}),
+      } as unknown as jest.Mocked<StaffStatusLogMapper>;
+      const auditLogMapper = {
+        append: jest.fn().mockResolvedValue({}),
+      } as unknown as jest.Mocked<AuditLogMapper>;
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        staffStatusLogMapper,
+        auditLogMapper,
+        accountLookupPort,
+      });
+
+      accountLookupPort.findByEmail.mockResolvedValueOnce(null);
+      await expectApiError(
+        service.createTeacher('adm01', {
+          accountEmail: 'missing@example.com',
+          displayName: 'Alex Teacher',
+        }),
+        404,
+        'ACCOUNT_NOT_FOUND'
+      );
+
+      accountLookupPort.findByEmail.mockResolvedValueOnce(buildAuthAccount());
+      const created = await service.createTeacher('adm01', {
+        accountEmail: 'alex.staff@example.com',
+        displayName: 'Alex Teacher',
+      });
+      expect(created.accountId).toBe('accLookup001');
+      expect(teacherProfileMapper.create).toHaveBeenCalledWith(
+        expect.objectContaining({ accountId: 'accLookup001' }),
+        mockClient
+      );
     });
   });
 });

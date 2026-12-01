@@ -5,8 +5,10 @@ import { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import {
   AppointMonitorSchema,
+  AuthAccountPort,
   CreatePriceTierSchema,
   CreateTeacherSchema,
+  LookupStaffAccountByEmailSchema,
   MonitorHandoverWorkflow,
   MonitorService,
   PriceTierService,
@@ -34,6 +36,7 @@ export interface StaffRouteOptions {
   priceTierUsageCheckPort?: PriceTierUsageCheckPort;
   staffLifecycleGuardPort?: StaffLifecycleGuardPort;
   staffRoleInvalidationPort?: StaffRoleInvalidationPort;
+  accountLookupPort?: AuthAccountPort;
 }
 
 const IdParamsSchema = z.object({
@@ -70,6 +73,7 @@ export const staffRoutes: FastifyPluginAsync<StaffRouteOptions> = async (
     priceTierUsageCheckPort: options?.priceTierUsageCheckPort,
     staffLifecycleGuardPort: options?.staffLifecycleGuardPort,
     staffRoleInvalidationPort: options?.staffRoleInvalidationPort,
+    accountLookupPort: options?.accountLookupPort,
   });
 
   const server = fastify.withTypeProvider<ZodTypeProvider>();
@@ -136,6 +140,15 @@ export const staffRoutes: FastifyPluginAsync<StaffRouteOptions> = async (
       preHandler: [requireRole('admin')],
     },
     controller.listAdminTeachers
+  );
+
+  server.post(
+    '/admin/teachers/lookup',
+    {
+      preHandler: [requireRole('admin'), verifyActiveAccount],
+      schema: { body: LookupStaffAccountByEmailSchema },
+    },
+    controller.lookupTeacherAccount
   );
 
   server.post(
@@ -262,6 +275,15 @@ export const staffRoutes: FastifyPluginAsync<StaffRouteOptions> = async (
       preHandler: [requireRole('admin')],
     },
     controller.listMonitors
+  );
+
+  server.post(
+    '/admin/monitors/lookup',
+    {
+      preHandler: [requireRole('admin'), verifyActiveAccount],
+      schema: { body: LookupStaffAccountByEmailSchema },
+    },
+    controller.lookupMonitorAccount
   );
 
   server.post(

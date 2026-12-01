@@ -2,7 +2,8 @@
 <template>
   <div :class="variant === 'field' ? 'space-y-1.5' : 'inline-block'">
     <label v-if="label && variant === 'field'" class="block px-0.5 text-[12px] font-bold text-slate-600">
-      {{ label }}
+      <span>{{ label }}</span>
+      <span v-if="required" class="ml-0.5 text-rose-600">*</span>
     </label>
 
     <button
@@ -20,10 +21,18 @@
       />
     </button>
 
+    <p v-if="variant === 'field' && error" class="px-0.5 text-[12px] font-medium text-rose-600">
+      {{ error }}
+    </p>
+    <p v-else-if="variant === 'field' && hint" class="px-0.5 text-[12px] text-slate-500">
+      {{ hint }}
+    </p>
+
     <DreamBottomSheet
       v-model:visible="sheetVisible"
       :title="drawerTitle"
       :subtitle="subtitle"
+      :z-index="zIndex"
       @close="resetSearch"
     >
       <div v-if="searchable" class="mb-3">
@@ -43,14 +52,17 @@
           v-for="option in filteredOptions"
           :key="option.value"
           type="button"
+          :disabled="option.disabled"
           :data-testid="`drawer-select-option-${option.value}`"
           :class="[
             'flex w-full min-h-[44px] items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-left transition',
-            option.value === modelValue
-              ? 'bg-indigo-50/80 text-indigo-700 font-semibold'
-              : 'text-slate-800 hover:bg-slate-50 font-medium',
+            option.disabled
+              ? 'opacity-50 cursor-not-allowed text-slate-500'
+              : option.value === modelValue
+                ? 'bg-indigo-50/80 text-indigo-700 font-semibold'
+                : 'text-slate-800 hover:bg-slate-50 font-medium',
           ]"
-          @click="selectOption(option.value)"
+          @click="!option.disabled && selectOption(option.value)"
         >
           <div class="min-w-0">
             <div class="truncate text-[14px]">{{ option.label }}</div>
@@ -105,6 +117,10 @@ const props = withDefaults(
     emptyText?: string;
     disabled?: boolean;
     active?: boolean;
+    required?: boolean;
+    error?: string;
+    hint?: string;
+    zIndex?: number;
   }>(),
   {
     placeholder: '',
@@ -119,6 +135,10 @@ const props = withDefaults(
     emptyText: '',
     disabled: false,
     active: false,
+    required: false,
+    error: '',
+    hint: '',
+    zIndex: 2600,
   }
 );
 
@@ -148,8 +168,12 @@ const isHighlighted = computed(() => props.active || (props.variant === 'pill' &
 const triggerClasses = computed(() => {
   const disabledCls = props.disabled ? 'opacity-50 cursor-not-allowed' : '';
   if (props.variant === 'field') {
+    const stateCls = props.error
+      ? 'border-rose-400 bg-rose-50/40 focus:border-rose-500 focus:bg-white focus:ring-2 focus:ring-rose-500/15'
+      : 'border-slate-200 bg-slate-50/70 hover:bg-white focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-500/15';
     return [
-      'flex h-11 min-h-[44px] w-full items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 text-left text-[16px] text-slate-900 transition hover:bg-white focus:border-indigo-500 focus:bg-white',
+      'flex h-11 min-h-[44px] w-full items-center justify-between gap-2 rounded-xl border px-3.5 text-left text-[16px] text-slate-900 outline-none transition',
+      stateCls,
       disabledCls,
     ];
   }

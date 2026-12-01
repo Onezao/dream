@@ -1,45 +1,21 @@
 <!-- (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. -->
 <template>
-  <div
-    v-if="visible"
-    class="fixed inset-0 z-50 flex justify-end bg-slate-900/40 backdrop-blur-[1px]"
-    @click.self="emit('close')"
+  <DreamBottomSheet
+    :visible="visible"
+    body-tone="muted"
+    :title="drawer?.profile.nickname || t('students.drawerTitle')"
+    :subtitle="drawer ? t(`students.status.${drawer.profile.status}`) : ''"
+    :error-message="drawerError"
+    @update:visible="(val) => { if (!val) emit('close'); }"
   >
-    <aside
-      class="flex h-full w-full max-w-md flex-col bg-white shadow-2xl border-l border-slate-200 overflow-hidden"
-    >
-      <!-- Header -->
-      <header class="flex items-center justify-between border-b border-slate-200 px-5 py-4">
-        <div class="min-w-0">
-          <h2 class="truncate text-[16px] font-bold text-slate-900">
-            {{ drawer?.profile.nickname || t('students.drawerTitle') }}
-          </h2>
-          <p v-if="drawer" class="text-[12px] text-slate-500">
-            {{ t(`students.status.${drawer.profile.status}`) }}
-          </p>
-        </div>
-        <button
-          type="button"
-          class="rounded-lg border border-slate-200 px-3 py-1.5 text-[12px] font-medium text-slate-600 hover:bg-slate-50"
-          @click="emit('close')"
-        >
-          {{ t('common.close') }}
-        </button>
-      </header>
+    <div class="space-y-4">
+      <div v-if="loading" class="py-10 text-center text-[13px] text-slate-500">
+        {{ t('common.loading') }}
+      </div>
 
-      <!-- Body -->
-      <div class="flex-1 overflow-y-auto px-5 py-4 space-y-5">
-        <div v-if="loading" class="py-10 text-center text-[13px] text-slate-500">
-          {{ t('common.loading') }}
-        </div>
-
-        <div v-else-if="errorMessage" class="rounded-xl bg-rose-50 p-3 text-[12px] text-rose-700">
-          {{ errorMessage }}
-        </div>
-
-        <template v-else-if="drawer">
+      <template v-else-if="drawer">
           <!-- Profile Summary -->
-          <section class="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-2.5">
+          <section class="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-2.5">
             <h3 class="text-[13px] font-bold text-slate-800">
               {{ t('students.profileSummary') }}
             </h3>
@@ -79,7 +55,7 @@
           <!-- Schedule Slot Preferences (Hidden from teacher) -->
           <section
             v-if="visibility.canSeeSchedulePrefs && 'preferredScheduleSlots' in drawer.profile"
-            class="rounded-xl border border-slate-200 bg-white p-4 space-y-2"
+            class="rounded-2xl border border-slate-200 bg-white p-4 space-y-2"
           >
             <h3 class="text-[13px] font-bold text-slate-800">
               {{ t('students.schedulePrefs') }}
@@ -102,7 +78,7 @@
           </section>
 
           <!-- Optimistic-Locked Student Note Editor -->
-          <section class="rounded-xl border border-slate-200 bg-white p-4 space-y-2.5">
+          <section class="rounded-2xl border border-slate-200 bg-white p-4 space-y-2.5">
             <div class="flex items-center justify-between">
               <h3 class="text-[13px] font-bold text-slate-800">
                 {{ t('students.studentNote') }}
@@ -116,8 +92,19 @@
               maxlength="3000"
               rows="4"
               :placeholder="t('students.notePlaceholder')"
-              class="w-full rounded-lg border border-slate-300 px-3 py-2 text-[13px] text-slate-900 focus:border-indigo-500 focus:outline-none"
+              :class="[
+                'w-full rounded-xl border bg-slate-50/70 px-3.5 py-2.5 text-[16px] text-slate-900 outline-none transition focus:bg-white focus:ring-2',
+                noteFieldErrors.studentNote || noteFieldErrors.note
+                  ? 'border-rose-400 bg-rose-50/40 focus:border-rose-500 focus:ring-rose-500/15'
+                  : 'border-slate-200 focus:border-indigo-500 focus:ring-indigo-500/15',
+              ]"
             />
+            <p
+              v-if="noteFieldErrors.studentNote || noteFieldErrors.note"
+              class="px-0.5 text-[12px] font-medium text-rose-600"
+            >
+              {{ noteFieldErrors.studentNote || noteFieldErrors.note }}
+            </p>
             <div class="flex items-center justify-between gap-2">
               <span v-if="noteFeedback" class="text-[12px] text-emerald-700">
                 {{ noteFeedback }}
@@ -125,21 +112,20 @@
               <span v-else class="text-[11px] text-slate-600">
                 v{{ drawer.profile.noteVersion }}
               </span>
-              <button
-                type="button"
-                :disabled="savingNote"
-                class="rounded-lg bg-indigo-600 px-3.5 py-1.5 text-[12px] font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+              <DreamButton
+                variant="primary"
+                :loading="savingNote"
                 @click="handleSaveNote"
               >
                 {{ savingNote ? t('common.saving') : t('students.saveNote') }}
-              </button>
+              </DreamButton>
             </div>
           </section>
 
           <!-- Lifecycle Logs (Monitor & Admin only) -->
           <section
             v-if="visibility.canSeeLogs"
-            class="rounded-xl border border-slate-200 bg-white p-4 space-y-2.5"
+            class="rounded-2xl border border-slate-200 bg-white p-4 space-y-2.5"
           >
             <h3 class="text-[13px] font-bold text-slate-800">
               {{ t('students.lifecycleLogs') }}
@@ -168,15 +154,16 @@
               {{ t('students.noLogs') }}
             </p>
           </section>
-        </template>
-      </div>
-    </aside>
-  </div>
+      </template>
+    </div>
+  </DreamBottomSheet>
 </template>
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { DreamBottomSheet, DreamButton } from '../../components/ui';
+import { parseApiFormError } from '../../utils/apiError';
 import {
   getStudentDrawer,
   getStudentRoleVisibility,
@@ -199,7 +186,8 @@ const emit = defineEmits<{
 const { t } = useI18n();
 const loading = ref(false);
 const savingNote = ref(false);
-const errorMessage = ref('');
+const drawerError = ref('');
+const noteFieldErrors = ref<Record<string, string>>({});
 const noteFeedback = ref('');
 const drawer = ref<StudentDrawerDto | null>(null);
 const noteDraft = ref('');
@@ -211,14 +199,16 @@ async function loadDrawer() {
     return;
   }
   loading.value = true;
-  errorMessage.value = '';
+  drawerError.value = '';
+  noteFieldErrors.value = {};
   noteFeedback.value = '';
   try {
     const data = await getStudentDrawer(props.role, props.studentId);
     drawer.value = data;
     noteDraft.value = data.profile.studentNote ?? '';
   } catch (err) {
-    errorMessage.value = err instanceof Error ? err.message : t('common.loadFailed');
+    const parsed = parseApiFormError(err);
+    drawerError.value = parsed.summary || (err instanceof Error ? err.message : t('common.loadFailed'));
   } finally {
     loading.value = false;
   }
@@ -229,7 +219,8 @@ async function handleSaveNote() {
     return;
   }
   savingNote.value = true;
-  errorMessage.value = '';
+  drawerError.value = '';
+  noteFieldErrors.value = {};
   noteFeedback.value = '';
   try {
     const updated = await updateStudentNote(
@@ -245,7 +236,12 @@ async function handleSaveNote() {
     noteFeedback.value = t('students.noteSaved');
     emit('updated');
   } catch (err) {
-    errorMessage.value = err instanceof Error ? err.message : t('common.saveFailed');
+    const parsed = parseApiFormError(err, {
+      studentNote: t('students.studentNote'),
+      note: t('students.studentNote'),
+    });
+    noteFieldErrors.value = parsed.fieldErrors;
+    drawerError.value = parsed.summary || (err instanceof Error ? err.message : t('common.saveFailed'));
   } finally {
     savingNote.value = false;
   }

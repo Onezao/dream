@@ -10,11 +10,15 @@ import { AuditLogMapper } from '../../db/AuditLogMapper.js';
 import { MonitorProfileMapper } from '../../db/MonitorProfileMapper.js';
 import { StaffStatusLogMapper } from '../../db/StaffStatusLogMapper.js';
 import type { MonitorProfileRecord } from '../../types/teacherProfile.types.js';
+import { AuthAccountPort, maskEmailAddress } from '../identity/identity.types.js';
 import {
   AppointMonitorSchema,
   FailClosedStaffLifecycleGuardStub,
+  StaffAccountLookupResult,
   StaffLifecycleGuardPort,
   StaffRoleInvalidationPort,
+  parseEmailLookupInput,
+  resolveActiveAccountIdByEmail,
 } from './teacher.types.js';
 
 export interface MonitorServiceDeps {
@@ -24,6 +28,7 @@ export interface MonitorServiceDeps {
   auditLogMapper?: AuditLogMapper;
   staffLifecycleGuardPort?: StaffLifecycleGuardPort;
   staffRoleInvalidationPort?: StaffRoleInvalidationPort;
+  accountLookupPort?: AuthAccountPort;
   now?: () => number;
 }
 
@@ -37,6 +42,7 @@ export class MonitorService {
   private readonly auditLogMapper: AuditLogMapper;
   private readonly staffLifecycleGuardPort: StaffLifecycleGuardPort;
   private readonly staffRoleInvalidationPort?: StaffRoleInvalidationPort;
+  private readonly accountLookupPort?: AuthAccountPort;
   private readonly now: () => number;
 
   constructor(deps: MonitorServiceDeps = {}) {
@@ -47,6 +53,7 @@ export class MonitorService {
     this.staffLifecycleGuardPort =
       deps.staffLifecycleGuardPort ?? new FailClosedStaffLifecycleGuardStub();
     this.staffRoleInvalidationPort = deps.staffRoleInvalidationPort;
+    this.accountLookupPort = deps.accountLookupPort;
     this.now = deps.now ?? (() => Date.now());
   }
 
@@ -55,6 +62,56 @@ export class MonitorService {
       return this.db.executeTx(fn);
     }
     return defaultExecuteTx(fn);
+  }
+
+  /**
+   * Looks up an M0A account by email and computes monitor appointment eligibility.
+   */
+  async lookupAccountByEmail(rawInput: unknown): Promise<StaffAccountLookupResult> {
+    if (!this.accountLookupPort) {
+      throw new ApiError('Account lookup port is not ready', 503, 'GUARD_NOT_READY');
+    }
+
+    const email = parseEmailLookupInput(rawInput);
+    const account = await this.accountLookupPort.findByEmail(email);
+    if (!account || account.accountStatus === 'DEACTIVATED') {
+      return { found: false, eligibility: 'NOT_FOUND' };
+    }
+
+    const emailMasked = maskEmailAddress(account.email);
+    if (account.accountStatus !== 'ACTIVE') {
+      return {
+        found: true,
+        eligibility: 'ACCOUNT_BANNED',
+        accountId: account.id,
+        emailMasked,
+      };
+    }
+
+    const existing = await this.monitorProfileMapper.findByAccountId(account.id);
+    if (existing) {
+      const eligibility =
+        existing.status === 'ACTIVE'
+          ? 'ALREADY_ACTIVE_MONITOR'
+          : existing.status === 'HANDOVER_FROZEN'
+            ? 'HANDOVER_FROZEN'
+            : 'ELIGIBLE_REHIRE';
+      return {
+        found: true,
+        eligibility,
+        accountId: account.id,
+        emailMasked,
+        displayName: existing.displayName,
+        existingProfileId: existing.id,
+      };
+    }
+
+    return {
+      found: true,
+      eligibility: 'ELIGIBLE',
+      accountId: account.id,
+      emailMasked,
+    };
   }
 
   /**
@@ -71,8 +128,12 @@ export class MonitorService {
     }
 
     const input = parsed.data;
+    const targetAccountId = input.accountEmail
+      ? await resolveActiveAccountIdByEmail(this.accountLookupPort, input.accountEmail)
+      : input.accountId!;
+
     return this.runTx(async (client) => {
-      const existing = await this.monitorProfileMapper.findByAccountId(input.accountId, client);
+      const existing = await this.monitorProfileMapper.findByAccountId(targetAccountId, client);
       if (existing && existing.status !== 'RESIGNED') {
         throw new ApiError(
           'An active or frozen monitor profile already exists for this account',
@@ -83,7 +144,7 @@ export class MonitorService {
 
       const created = await this.monitorProfileMapper.create(
         {
-          accountId: input.accountId,
+          accountId: targetAccountId,
           status: 'ACTIVE',
           displayName: input.displayName,
           phone: input.phone ?? null,

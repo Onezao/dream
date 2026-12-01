@@ -1,9 +1,13 @@
 /** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
 
+import fs from 'node:fs';
+import path from 'node:path';
 import { setActivePinia, createPinia } from 'pinia';
 import type { NavigationGuardNext, RouteLocationNormalized } from 'vue-router';
 import { authBeforeEach } from '../src/router/guard';
 import { useAuthStore } from '../src/stores/auth';
+import i18n, { setLocale } from '../src/i18n';
+import { parseApiFormError } from '../src/utils/apiError';
 import * as authApi from '../src/api/auth';
 import * as fileApi from '../src/api/file';
 import * as avatarCrop from '../src/utils/avatarCrop';
@@ -174,7 +178,6 @@ describe('M1C/M1E Classes, Courseware & Learning Progress Frontend UI', () => {
         uploadUrl: 'https://s3.example.com/upload',
         key: 'courseware/cover/abc.webp',
         expiresInSeconds: 300,
-        maxSizeBytes: 1024 * 1024,
       });
       uploadMock.mockResolvedValue();
 
@@ -199,7 +202,6 @@ describe('M1C/M1E Classes, Courseware & Learning Progress Frontend UI', () => {
         uploadUrl: 'https://s3.example.com/sample',
         key: 'courseware/sample/xyz.webp',
         expiresInSeconds: 300,
-        maxSizeBytes: 1024 * 1024,
       });
       const sampleKey = await classesCoursewareApi.uploadCoursewareImageAsset(
         'courseware_sample',
@@ -229,8 +231,7 @@ describe('M1C/M1E Classes, Courseware & Learning Progress Frontend UI', () => {
         teacherProfile: { id: 'tchProf00001', displayName: 'Teacher A', status: 'ACTIVE' },
         preferences: {
           locale: 'zh-CN',
-          lastActiveRole: 'teacher',
-          lastActiveStudentProfileId: null,
+          timezone: 'Asia/Shanghai',
         },
         studentProfiles: [],
       };
@@ -280,6 +281,97 @@ describe('M1C/M1E Classes, Courseware & Learning Progress Frontend UI', () => {
         next
       );
       expect(next).toHaveBeenCalledWith();
+    });
+  });
+
+  describe('ClassManagementView UI & Error Isolation Contracts', () => {
+    const viewPath = path.resolve(__dirname, '../src/views/classes/ClassManagementView.vue');
+    const viewSrc = fs.readFileSync(viewPath, 'utf8');
+
+    it('eliminates all raw fixed inset-0 overlays and adheres to UI hygiene', () => {
+      expect(viewSrc).not.toContain('fixed inset-0');
+      expect(viewSrc).not.toMatch(/<style[\s>]/i);
+      expect(viewSrc).not.toContain('text-slate-400');
+      expect(viewSrc).not.toMatch(/:\s*any\b|\bas\s+any\b|<any>/);
+    });
+
+    it('uses DreamBottomSheet, DreamModal, DreamDrawerSelect, DreamFormInput, and DreamButton', () => {
+      expect(viewSrc).toContain('DreamBottomSheet');
+      expect(viewSrc).toContain('DreamModal');
+      expect(viewSrc).toContain('DreamDrawerSelect');
+      expect(viewSrc).toContain('DreamFormInput');
+      expect(viewSrc).toContain('DreamButton');
+      expect(viewSrc).toContain('body-tone="muted"');
+    });
+
+    it('uses DreamDrawerSelect for teacherProfileId and monitorProfileId with locked fallback for monitor role', () => {
+      expect(viewSrc).toContain('v-model="classForm.teacherProfileId"');
+      expect(viewSrc).toContain('v-model="classForm.monitorProfileId"');
+      expect(viewSrc).toContain('teacherSelectOptions');
+      expect(viewSrc).toContain('monitorSelectOptions');
+      expect(viewSrc).toContain('listAdminTeachers');
+      expect(viewSrc).toContain('getPublicTeachers');
+      expect(viewSrc).toContain('listAdminMonitors');
+      expect(viewSrc).toContain('lockedMonitorDisplayName');
+      expect(viewSrc).toContain('name="lock"');
+      expect(viewSrc).toContain('teacher.resignationDate');
+    });
+
+    it('renders 3-section create/edit form and isolates modal errors from page-level errorMessage', () => {
+      expect(viewSrc).toContain("classes.sectionBasicInfo");
+      expect(viewSrc).toContain("classes.sectionCapacity");
+      expect(viewSrc).toContain("classes.sectionFinance");
+      expect(viewSrc).toContain(':error-message="classModalError"');
+      expect(viewSrc).toContain(':error-message="membersModalError"');
+      expect(viewSrc).toContain(':error-message="dissolveModalError"');
+      expect(viewSrc).toContain(':error-message="progressModalError"');
+      expect(viewSrc).toContain(':error-message="sensitiveModalError"');
+      expect(viewSrc).toContain('parseApiFormError');
+
+      // Only loadClasses and handleArchive (page-level actions) may set errorMessage.value
+      const errorMessageAssignments = viewSrc.match(/errorMessage\.value\s*=/g) ?? [];
+      expect(errorMessageAssignments.length).toBeLessThanOrEqual(4);
+    });
+
+    it('defines required classes.* i18n keys in both locales using 积分 / Pts', () => {
+      setLocale('zh-CN');
+      expect(i18n.global.t('classes.pointsUnit')).toBe('积分');
+      expect(i18n.global.t('classes.unassignedTeacherOption')).toBe('暂不委任老师（待委任）');
+      expect(i18n.global.t('classes.sectionBasicInfo')).toBe('基本信息');
+      expect(i18n.global.t('classes.sectionCapacity')).toBe('小班规模');
+      expect(i18n.global.t('classes.sectionFinance')).toBe('财务参数');
+
+      setLocale('en-US');
+      expect(i18n.global.t('classes.pointsUnit')).toBe('Pts');
+      expect(i18n.global.t('classes.unassignedTeacherOption')).toBe('Unassigned (Assign later)');
+      expect(i18n.global.t('classes.sectionBasicInfo')).toBe('Basic Info');
+      expect(i18n.global.t('classes.sectionCapacity')).toBe('Class Capacity');
+      expect(i18n.global.t('classes.sectionFinance')).toBe('Finance');
+    });
+
+    it('maps backend class validation errors to classFieldErrors via parseApiFormError', () => {
+      setLocale('zh-CN');
+      const parsed = parseApiFormError(
+        {
+          response: {
+            status: 400,
+            data: {
+              code: 'VALIDATION_ERROR',
+              fieldErrors: [
+                { path: ['maxStudents'], code: 'too_big', message: 'Too big' },
+                { path: ['feePointsPerLesson'], code: 'too_small', message: 'Too small' },
+              ],
+            },
+          },
+        },
+        {
+          maxStudents: '最大容纳人数',
+          feePointsPerLesson: '单节积分',
+        }
+      );
+      expect(parsed.fieldErrors.maxStudents).toBeTruthy();
+      expect(parsed.fieldErrors.feePointsPerLesson).toBeTruthy();
+      expect(parsed.summary).toContain('最大容纳人数');
     });
   });
 });

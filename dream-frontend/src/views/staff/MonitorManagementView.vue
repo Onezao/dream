@@ -4,15 +4,22 @@ import { computed, onMounted, ref } from 'vue';
 import { useRoute } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { useAuthStore } from '../../stores/auth';
+import DreamBottomSheet from '../../components/ui/DreamBottomSheet.vue';
+import DreamButton from '../../components/ui/DreamButton.vue';
 import DreamDrawerSelect from '../../components/ui/DreamDrawerSelect.vue';
+import DreamFormInput from '../../components/ui/DreamFormInput.vue';
+import DreamModal from '../../components/ui/DreamModal.vue';
+import { parseApiFormError } from '../../utils/apiError';
 import {
   appointMonitor,
   handoverMonitor,
   listAdminMonitors,
+  lookupMonitorAccountByEmail,
   resignMonitor,
   updateMyMonitorQr,
   uploadProportionalWebpAsset,
   type MonitorProfileDto,
+  type StaffAccountLookupResult,
 } from '../../api/staff';
 
 const { t } = useI18n();
@@ -31,15 +38,38 @@ const monitors = ref<MonitorProfileDto[]>([]);
 
 // Appoint modal
 const showAppointModal = ref(false);
+const appointModalError = ref('');
+const appointFieldErrors = ref<Record<string, string>>({});
 const appointForm = ref({
-  accountId: '',
+  accountEmail: '',
   displayName: '',
   phone: '',
+});
+const lookingUpAccount = ref(false);
+const appointLookupResult = ref<StaffAccountLookupResult | null>(null);
+const appointVerifiedEmail = ref('');
+
+const isAppointLookupReady = computed(() => {
+  if (!appointLookupResult.value) return false;
+  if (appointVerifiedEmail.value !== appointForm.value.accountEmail.trim().toLowerCase()) {
+    return false;
+  }
+  return (
+    appointLookupResult.value.eligibility === 'ELIGIBLE' ||
+    appointLookupResult.value.eligibility === 'ELIGIBLE_REHIRE'
+  );
+});
+
+const isAppointEmailStale = computed(() => {
+  const current = appointForm.value.accountEmail.trim().toLowerCase();
+  return Boolean(appointLookupResult.value && appointVerifiedEmail.value !== current);
 });
 
 // Handover modal
 const showHandoverModal = ref(false);
 const handoverFromId = ref('');
+const handoverModalError = ref('');
+const handoverFieldErrors = ref<Record<string, string>>({});
 const handoverForm = ref({
   toMonitorId: '',
   reason: '',
@@ -72,22 +102,98 @@ async function loadMonitors(): Promise<void> {
   }
 }
 
+function openAppointModal(): void {
+  appointForm.value = { accountEmail: '', displayName: '', phone: '' };
+  appointLookupResult.value = null;
+  appointVerifiedEmail.value = '';
+  appointModalError.value = '';
+  appointFieldErrors.value = {};
+  showAppointModal.value = true;
+}
+
+async function handleLookupMonitorEmail(): Promise<void> {
+  const email = appointForm.value.accountEmail.trim().toLowerCase();
+  if (!email) {
+    appointFieldErrors.value = {
+      ...appointFieldErrors.value,
+      accountEmail: t('staff.validationEmailRequired'),
+    };
+    appointModalError.value = t('staff.validationEmailRequired');
+    return;
+  }
+  lookingUpAccount.value = true;
+  appointModalError.value = '';
+  if (appointFieldErrors.value.accountEmail) {
+    const { accountEmail: _ignored, ...rest } = appointFieldErrors.value;
+    appointFieldErrors.value = rest;
+  }
+  try {
+    const result = await lookupMonitorAccountByEmail(email);
+    appointLookupResult.value = result;
+    appointVerifiedEmail.value = email;
+    if (
+      (result.eligibility === 'ELIGIBLE' || result.eligibility === 'ELIGIBLE_REHIRE') &&
+      result.displayName &&
+      !appointForm.value.displayName.trim()
+    ) {
+      appointForm.value.displayName = result.displayName;
+    }
+  } catch (err) {
+    const parsed = parseApiFormError(err, {
+      accountEmail: t('staff.registeredEmailRequired'),
+    });
+    appointFieldErrors.value = {
+      ...appointFieldErrors.value,
+      ...parsed.fieldErrors,
+    };
+    appointModalError.value =
+      parsed.summary || (err instanceof Error ? err.message : t('common.loadFailed'));
+  } finally {
+    lookingUpAccount.value = false;
+  }
+}
+
 async function submitAppoint(): Promise<void> {
+  appointModalError.value = '';
+  const errors: Record<string, string> = {};
+  if (!appointForm.value.accountEmail.trim()) {
+    errors.accountEmail = t('staff.validationEmailRequired');
+  } else if (!isAppointLookupReady.value) {
+    errors.accountEmail = t('staff.validationEmailVerifyRequired');
+  }
+  if (!appointForm.value.displayName.trim()) {
+    errors.displayName = t('staff.validationDisplayNameRequired');
+  }
+  if (Object.keys(errors).length > 0) {
+    appointFieldErrors.value = errors;
+    appointModalError.value = Object.values(errors)[0];
+    return;
+  }
+
   saving.value = true;
-  errorMessage.value = '';
+  appointFieldErrors.value = {};
   successMessage.value = '';
   try {
     await appointMonitor({
-      accountId: appointForm.value.accountId.trim(),
+      accountEmail: appointForm.value.accountEmail.trim().toLowerCase(),
       displayName: appointForm.value.displayName.trim(),
       phone: appointForm.value.phone.trim() || null,
     });
     showAppointModal.value = false;
-    appointForm.value = { accountId: '', displayName: '', phone: '' };
+    appointForm.value = { accountEmail: '', displayName: '', phone: '' };
+    appointLookupResult.value = null;
+    appointVerifiedEmail.value = '';
     successMessage.value = t('common.success');
     await loadMonitors();
   } catch (err) {
-    errorMessage.value = err instanceof Error ? err.message : t('common.saveFailed');
+    const parsed = parseApiFormError(err, {
+      accountEmail: t('staff.registeredEmailRequired'),
+      displayName: t('staff.displayName'),
+      phone: t('staff.phoneLabel'),
+    });
+    appointFieldErrors.value = parsed.fieldErrors;
+    appointModalError.value =
+      parsed.summary || (err instanceof Error ? err.message : t('common.saveFailed'));
   } finally {
     saving.value = false;
   }
@@ -95,6 +201,8 @@ async function submitAppoint(): Promise<void> {
 
 function openHandoverModal(fromMonitorId: string): void {
   handoverFromId.value = fromMonitorId;
+  handoverModalError.value = '';
+  handoverFieldErrors.value = {};
   const firstOther = monitors.value.find(
     (m) => m.id !== fromMonitorId && m.status === 'ACTIVE'
   );
@@ -106,11 +214,23 @@ function openHandoverModal(fromMonitorId: string): void {
 }
 
 async function submitHandover(): Promise<void> {
-  if (!handoverFromId.value || !handoverForm.value.toMonitorId || !handoverForm.value.reason.trim()) {
+  if (!handoverFromId.value) return;
+  handoverModalError.value = '';
+  const errors: Record<string, string> = {};
+  if (!handoverForm.value.toMonitorId) {
+    errors.toMonitorId = t('staff.validationTargetMonitorRequired');
+  }
+  if (!handoverForm.value.reason.trim()) {
+    errors.reason = t('staff.validationHandoverReasonRequired');
+  }
+  if (Object.keys(errors).length > 0) {
+    handoverFieldErrors.value = errors;
+    handoverModalError.value = Object.values(errors)[0];
     return;
   }
+
   saving.value = true;
-  errorMessage.value = '';
+  handoverFieldErrors.value = {};
   successMessage.value = '';
   try {
     const result = await handoverMonitor(
@@ -125,7 +245,13 @@ async function submitHandover(): Promise<void> {
     });
     await loadMonitors();
   } catch (err) {
-    errorMessage.value = err instanceof Error ? err.message : t('common.saveFailed');
+    const parsed = parseApiFormError(err, {
+      toMonitorId: t('staff.targetMonitor'),
+      reason: t('staff.reasonLabel'),
+    });
+    handoverFieldErrors.value = parsed.fieldErrors;
+    handoverModalError.value =
+      parsed.summary || (err instanceof Error ? err.message : t('common.saveFailed'));
   } finally {
     saving.value = false;
   }
@@ -178,8 +304,8 @@ onMounted(() => {
       <button
         v-if="!isMonitorSelf"
         type="button"
-        class="rounded-xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-indigo-700"
-        @click="showAppointModal = true"
+        class="rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700"
+        @click="openAppointModal"
       >
         {{ t('staff.appointMonitor') }}
       </button>
@@ -202,9 +328,9 @@ onMounted(() => {
     <!-- Monitor Self QR Upload -->
     <div
       v-if="isMonitorSelf"
-      class="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"
+      class="space-y-3 rounded-2xl border border-slate-200 bg-white p-5"
     >
-      <label class="block text-sm font-medium text-slate-800">
+      <label class="block text-[13px] font-semibold text-slate-700">
         {{ t('staff.uploadWechatQr') }}
       </label>
       <input
@@ -225,19 +351,18 @@ onMounted(() => {
       <div
         v-for="monitor in monitors"
         :key="monitor.id"
-        class="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"
+        class="space-y-3 rounded-2xl border border-slate-200 bg-white p-4"
       >
         <div class="flex items-start justify-between gap-2">
           <div>
             <h3 class="text-base font-semibold text-slate-900">{{ monitor.displayName }}</h3>
             <p class="text-xs text-slate-500">
-              {{ monitor.accountId }}
-              <span v-if="monitor.phone">· {{ monitor.phone }}</span>
+              <span v-if="monitor.phone">{{ monitor.phone }}</span>
             </p>
           </div>
           <span
             :class="statusBadgeClass(monitor.status)"
-            class="rounded-full border px-2.5 py-0.5 text-xs font-medium"
+            class="rounded-full border px-2.5 py-0.5 text-[11px] font-bold"
           >
             {{ statusLabel(monitor.status) }}
           </span>
@@ -272,118 +397,147 @@ onMounted(() => {
       </div>
     </div>
 
-    <!-- Appoint Modal -->
-    <div
-      v-if="showAppointModal"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
+    <!-- Appoint Bottom Sheet -->
+    <DreamBottomSheet
+      v-model:visible="showAppointModal"
+      body-tone="muted"
+      :title="t('staff.appointMonitor')"
+      :error-message="appointModalError"
     >
-      <div class="w-full max-w-md space-y-4 rounded-2xl bg-white p-6 shadow-xl">
-        <h2 class="text-lg font-semibold text-slate-900">{{ t('staff.appointMonitor') }}</h2>
-        <div class="space-y-3">
-          <div>
-            <label class="mb-1 block text-xs font-medium text-slate-700">
-              {{ t('staff.accountIdLabel') }}
-            </label>
-            <input
-              v-model="appointForm.accountId"
-              type="text"
-              :placeholder="t('staff.accountIdPlaceholder')"
-              class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
-            />
+      <div class="space-y-3.5">
+        <div class="space-y-1.5">
+          <label class="block px-0.5 text-[12px] font-bold text-slate-600">
+            {{ t('staff.registeredEmailRequired') }}
+          </label>
+          <div class="flex items-start gap-2">
+            <div class="min-w-0 flex-1">
+              <DreamFormInput
+                v-model="appointForm.accountEmail"
+                inputmode="email"
+                :placeholder="t('staff.registeredEmailPlaceholder')"
+                :error="appointFieldErrors.accountEmail"
+              />
+            </div>
+            <DreamButton
+              variant="secondary"
+              :disabled="lookingUpAccount || !appointForm.accountEmail.trim()"
+              :loading="lookingUpAccount"
+              class="shrink-0"
+              @click="handleLookupMonitorEmail"
+            >
+              {{ lookingUpAccount ? t('staff.lookupChecking') : t('staff.lookupVerify') }}
+            </DreamButton>
           </div>
-          <div>
-            <label class="mb-1 block text-xs font-medium text-slate-700">
-              {{ t('staff.displayName') }}
-            </label>
-            <input
-              v-model="appointForm.displayName"
-              type="text"
-              :placeholder="t('staff.displayNamePlaceholder')"
-              class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
-            />
-          </div>
-          <div>
-            <label class="mb-1 block text-xs font-medium text-slate-700">
-              {{ t('staff.phoneLabel') }}
-            </label>
-            <input
-              v-model="appointForm.phone"
-              type="text"
-              :placeholder="t('staff.phonePlaceholder')"
-              class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
-            />
+          <p v-if="isAppointEmailStale" class="px-0.5 text-xs font-medium text-amber-700">
+            {{ t('staff.lookupReverifyHint') }}
+          </p>
+          <div
+            v-else-if="appointLookupResult"
+            :class="
+              isAppointLookupReady
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                : 'border-rose-200 bg-rose-50 text-rose-800'
+            "
+            class="mt-2 space-y-1 rounded-xl border px-3 py-2 text-xs"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="font-semibold">
+                {{ appointLookupResult.emailMasked || appointForm.accountEmail.trim() }}
+              </span>
+              <span
+                :class="
+                  isAppointLookupReady
+                    ? 'bg-emerald-100 text-emerald-800'
+                    : 'bg-rose-100 text-rose-800'
+                "
+                class="rounded-full px-2.5 py-0.5 text-[11px] font-bold"
+              >
+                {{ appointLookupResult.eligibility }}
+              </span>
+            </div>
+            <p v-if="appointLookupResult.displayName" class="text-[11px] opacity-90">
+              {{ appointLookupResult.displayName }}
+            </p>
+            <p>{{ t(`staff.lookupEligibility.${appointLookupResult.eligibility}`) }}</p>
           </div>
         </div>
-        <div class="flex justify-end gap-2 pt-2">
-          <button
-            type="button"
-            class="rounded-xl border border-slate-200 px-4 py-2 text-sm text-slate-700"
-            @click="showAppointModal = false"
-          >
+
+        <DreamFormInput
+          v-model="appointForm.displayName"
+          required
+          :label="t('staff.displayName')"
+          :placeholder="t('staff.displayNamePlaceholder')"
+          :error="appointFieldErrors.displayName"
+        />
+
+        <DreamFormInput
+          v-model="appointForm.phone"
+          type="tel"
+          :label="t('staff.phoneLabel')"
+          :placeholder="t('staff.phonePlaceholder')"
+          :error="appointFieldErrors.phone"
+        />
+      </div>
+
+      <template #footer>
+        <div class="flex justify-end gap-2.5">
+          <DreamButton variant="secondary" @click="showAppointModal = false">
             {{ t('common.cancel') }}
-          </button>
-          <button
-            type="button"
-            :disabled="saving || !appointForm.accountId || !appointForm.displayName"
-            class="rounded-xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
+          </DreamButton>
+          <DreamButton
+            variant="primary"
+            :disabled="saving"
+            :loading="saving"
             @click="submitAppoint"
           >
             {{ saving ? t('common.saving') : t('common.confirm') }}
-          </button>
+          </DreamButton>
         </div>
-      </div>
-    </div>
+      </template>
+    </DreamBottomSheet>
 
     <!-- Handover Modal -->
-    <div
-      v-if="showHandoverModal"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
+    <DreamModal
+      v-model:visible="showHandoverModal"
+      :title="t('staff.handoverTitle')"
+      :error-message="handoverModalError"
     >
-      <div class="w-full max-w-md space-y-4 rounded-2xl bg-white p-6 shadow-xl">
-        <h2 class="text-lg font-semibold text-slate-900">{{ t('staff.handoverTitle') }}</h2>
-        <div class="space-y-3">
-          <div>
-            <DreamDrawerSelect
-              v-model="handoverForm.toMonitorId"
-              :label="t('staff.targetMonitor')"
-              :placeholder="t('staff.selectTargetMonitor')"
-              :options="
-                monitors
-                  .filter((m) => m.id !== handoverFromId && m.status === 'ACTIVE')
-                  .map((target) => ({ value: target.id, label: target.displayName }))
-              "
-            />
-          </div>
-          <div>
-            <label class="mb-1 block text-xs font-medium text-slate-700">
-              {{ t('staff.reasonLabel') }}
-            </label>
-            <input
-              v-model="handoverForm.reason"
-              type="text"
-              :placeholder="t('staff.handoverReasonPlaceholder')"
-              class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
-            />
-          </div>
-        </div>
-        <div class="flex justify-end gap-2 pt-2">
-          <button
-            type="button"
-            class="rounded-xl border border-slate-200 px-4 py-2 text-sm text-slate-700"
-            @click="showHandoverModal = false"
-          >
-            {{ t('common.cancel') }}
-          </button>
-          <button
-            type="button"
-            :disabled="saving || !handoverForm.toMonitorId || !handoverForm.reason.trim()"
-            class="rounded-xl bg-amber-600 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
-            @click="submitHandover"
-          >
-            {{ saving ? t('common.saving') : t('common.confirm') }}
-          </button>
-        </div>
+      <div class="space-y-3.5">
+        <DreamDrawerSelect
+          v-model="handoverForm.toMonitorId"
+          required
+          :label="t('staff.targetMonitor')"
+          :placeholder="t('staff.selectTargetMonitor')"
+          :error="handoverFieldErrors.toMonitorId"
+          :options="
+            monitors
+              .filter((m) => m.id !== handoverFromId && m.status === 'ACTIVE')
+              .map((target) => ({ value: target.id, label: target.displayName }))
+          "
+        />
+
+        <DreamFormInput
+          v-model="handoverForm.reason"
+          required
+          :label="t('staff.reasonLabel')"
+          :placeholder="t('staff.handoverReasonPlaceholder')"
+          :error="handoverFieldErrors.reason"
+        />
       </div>
-    </div>
+
+      <template #footer>
+        <DreamButton variant="secondary" @click="showHandoverModal = false">
+          {{ t('common.cancel') }}
+        </DreamButton>
+        <DreamButton
+          variant="primary"
+          :disabled="saving"
+          :loading="saving"
+          @click="submitHandover"
+        >
+          {{ saving ? t('common.saving') : t('common.confirm') }}
+        </DreamButton>
+      </template>
+    </DreamModal>
   </div>
 </template>

@@ -4,6 +4,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import { ApiError } from '@topeetop/shared-core';
 import { telemetryContext } from '@topeetop/telemetry-core';
 import {
+  AuthAccountPort,
   MonitorHandoverWorkflow,
   MonitorService,
   PriceTierService,
@@ -14,6 +15,7 @@ import {
   UpdateTeacherProfileInput,
 } from '@topeetop/dream-core';
 import type { AuthUser } from '../middlewares/auth.middleware.js';
+import { AuthAccountAdapter } from '../adapters/authAccount.adapter.js';
 
 export interface StaffControllerDeps {
   priceTierService?: PriceTierService;
@@ -23,6 +25,7 @@ export interface StaffControllerDeps {
   priceTierUsageCheckPort?: PriceTierUsageCheckPort;
   staffLifecycleGuardPort?: StaffLifecycleGuardPort;
   staffRoleInvalidationPort?: StaffRoleInvalidationPort;
+  accountLookupPort?: AuthAccountPort;
 }
 
 export class StaffController {
@@ -32,6 +35,8 @@ export class StaffController {
   private readonly monitorHandoverWorkflow: MonitorHandoverWorkflow;
 
   constructor(deps: StaffControllerDeps = {}) {
+    const accountLookupPort = deps.accountLookupPort ?? new AuthAccountAdapter();
+
     this.priceTierService =
       deps.priceTierService ??
       new PriceTierService({
@@ -43,6 +48,7 @@ export class StaffController {
       new TeacherService({
         staffLifecycleGuardPort: deps.staffLifecycleGuardPort,
         staffRoleInvalidationPort: deps.staffRoleInvalidationPort,
+        accountLookupPort,
       });
 
     this.monitorService =
@@ -50,6 +56,7 @@ export class StaffController {
       new MonitorService({
         staffLifecycleGuardPort: deps.staffLifecycleGuardPort,
         staffRoleInvalidationPort: deps.staffRoleInvalidationPort,
+        accountLookupPort,
       });
 
     this.monitorHandoverWorkflow =
@@ -152,6 +159,12 @@ export class StaffController {
 
   listAdminTeachers = async (_request: FastifyRequest, reply: FastifyReply): Promise<void> => {
     const data = await this.teacherService.listAdminTeachers();
+    return reply.status(200).send({ data });
+  };
+
+  lookupTeacherAccount = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    this.getAuthenticatedUser(request);
+    const data = await this.teacherService.lookupAccountByEmail(request.body);
     return reply.status(200).send({ data });
   };
 
@@ -325,6 +338,12 @@ export class StaffController {
 
   listMonitors = async (_request: FastifyRequest, reply: FastifyReply): Promise<void> => {
     const data = await this.monitorService.listMonitors();
+    return reply.status(200).send({ data });
+  };
+
+  lookupMonitorAccount = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    this.getAuthenticatedUser(request);
+    const data = await this.monitorService.lookupAccountByEmail(request.body);
     return reply.status(200).send({ data });
   };
 

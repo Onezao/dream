@@ -1,5 +1,7 @@
 /** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
 
+import fs from 'node:fs';
+import path from 'node:path';
 import { setActivePinia, createPinia } from 'pinia';
 import type { NavigationGuardNext, RouteLocationNormalized } from 'vue-router';
 import { authBeforeEach } from '../src/router/guard';
@@ -107,6 +109,73 @@ describe('M1B Staff Frontend API, Route Guards & 768px WebP Upload', () => {
           expectedVersion: 2,
         }),
       });
+    });
+
+    it('calls admin-only email lookup endpoints for monitors and teachers and submits accountEmail', async () => {
+      const reqMock = authApi.request as jest.MockedFunction<typeof authApi.request>;
+      reqMock.mockResolvedValue({
+        data: {
+          found: true,
+          eligibility: 'ELIGIBLE',
+          accountId: 'acc000000001',
+          emailMasked: 'a***@topee.top',
+          displayName: 'Alice Monitor',
+        },
+      });
+
+      await staffApi.lookupMonitorAccountByEmail('alice@topee.top');
+      expect(reqMock).toHaveBeenCalledWith('/api/dream/v1/admin/monitors/lookup', {
+        method: 'POST',
+        body: JSON.stringify({ email: 'alice@topee.top' }),
+      });
+
+      await staffApi.lookupTeacherAccountByEmail('teacher@topee.top');
+      expect(reqMock).toHaveBeenCalledWith('/api/dream/v1/admin/teachers/lookup', {
+        method: 'POST',
+        body: JSON.stringify({ email: 'teacher@topee.top' }),
+      });
+
+      await staffApi.appointMonitor({
+        accountEmail: 'alice@topee.top',
+        displayName: 'Alice Monitor',
+        phone: null,
+      });
+      expect(reqMock).toHaveBeenCalledWith('/api/dream/v1/admin/monitors/appoint', {
+        method: 'POST',
+        body: JSON.stringify({
+          accountEmail: 'alice@topee.top',
+          displayName: 'Alice Monitor',
+          phone: null,
+        }),
+      });
+
+      await staffApi.createAdminTeacher({
+        accountEmail: 'teacher@topee.top',
+        displayName: 'Teacher Alice',
+      });
+      expect(reqMock).toHaveBeenCalledWith('/api/dream/v1/admin/teachers', {
+        method: 'POST',
+        body: JSON.stringify({
+          accountEmail: 'teacher@topee.top',
+          displayName: 'Teacher Alice',
+        }),
+      });
+    });
+
+    it('ensures MonitorManagementView and TeacherDirectoryView contain no manual accountId input', () => {
+      const monitorViewPath = path.resolve(
+        __dirname,
+        '../src/views/staff/MonitorManagementView.vue'
+      );
+      const teacherViewPath = path.resolve(
+        __dirname,
+        '../src/views/staff/TeacherDirectoryView.vue'
+      );
+      const monitorSource = fs.readFileSync(monitorViewPath, 'utf8');
+      const teacherSource = fs.readFileSync(teacherViewPath, 'utf8');
+
+      expect(monitorSource).not.toMatch(/accountId/);
+      expect(teacherSource).not.toMatch(/accountId/);
     });
   });
 

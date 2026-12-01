@@ -252,6 +252,7 @@ async function runAudit() {
     'check-4-no-native-select': [],
     'check-5-no-v-html': [],
     'check-6-no-dev-jargon': [],
+    'check-7-no-raw-overlay-in-views': [],
   };
 
   for (const absPath of files) {
@@ -349,6 +350,19 @@ async function runAudit() {
           }
         });
 
+        // Check 7: No raw `fixed inset-0` overlays in src/views/** (excluding src/components/ui/**)
+        if (fileRel.startsWith('src/views/') && !fileRel.startsWith('src/components/ui/')) {
+          for (const match of cleanedTemplate.matchAll(/\bfixed\s+inset-0\b/g)) {
+            const offsetLine = lineNumberAt(cleanedTemplate, match.index ?? 0) - 1;
+            violations['check-7-no-raw-overlay-in-views'].push({
+              file: fileRel,
+              line: templateSection.startLine + offsetLine,
+              detail:
+                'Forbidden raw "fixed inset-0" overlay in view; use DreamBottomSheet, DreamModal, or DreamDrawerSelect instead',
+            });
+          }
+        }
+
         // Check 6 (part A): Scan visible template text nodes and UI copy attributes
         const withoutSvg = cleanedTemplate.replace(/<svg\b[\s\S]*?<\/svg>/gi, (m) =>
           m.replace(/[^\n]/g, ' ')
@@ -411,6 +425,7 @@ async function runAudit() {
     ['check-4-no-native-select', 'Check 4: No Native <select>'],
     ['check-5-no-v-html', 'Check 5: Zero v-html Outside SVG Captcha Whitelist'],
     ['check-6-no-dev-jargon', 'Check 6: Zero Dev Jargon in User Copy'],
+    ['check-7-no-raw-overlay-in-views', 'Check 7: No Raw fixed inset-0 Overlays in Views'],
   ];
 
   console.log(`Dream UI Audit — scanned ${files.length} source files under src/`);
@@ -434,7 +449,7 @@ async function runAudit() {
     process.exit(1);
   }
 
-  console.log('\nAll 6 UI audit checks passed.');
+  console.log(`\nAll ${ruleDescriptions.length} UI audit checks passed.`);
   process.exit(0);
 }
 

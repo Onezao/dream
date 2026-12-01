@@ -25,60 +25,80 @@
       </router-link>
     </section>
 
-    <!-- 3-Metric Admin Capsule -->
-    <section class="grid grid-cols-3 gap-2.5">
-      <DreamCard variant="neutral" padding="p-3 text-center">
-        <div class="text-[20px] font-bold text-slate-900">{{ capsule?.studentCount ?? 0 }}</div>
-        <div class="text-[11px] font-medium text-slate-600">
-          {{ t('workspaceShell.ops.studentCount') }}
-        </div>
-      </DreamCard>
-      <DreamCard variant="neutral" padding="p-3 text-center">
-        <div class="text-[20px] font-bold text-slate-900">{{ capsule?.teacherCount ?? 0 }}</div>
-        <div class="text-[11px] font-medium text-slate-600">
-          {{ t('workspaceShell.ops.teacherCount') }}
-        </div>
-      </DreamCard>
-      <DreamCard variant="neutral" padding="p-3 text-center">
-        <div class="text-[20px] font-bold text-slate-900">{{ capsule?.classCount ?? 0 }}</div>
-        <div class="text-[11px] font-medium text-slate-600">
-          {{ t('workspaceShell.ops.classCount') }}
-        </div>
-      </DreamCard>
-    </section>
-
-    <!-- Admin Ops Quick Grid with 1:1 7px Red Dots (Permanent Primary Admin Isolated) -->
-    <DreamCard variant="neutral" padding="p-4 space-y-3">
-      <div class="flex items-center justify-between gap-2">
-        <h3 class="text-[14px] font-bold text-slate-900">
-          {{ t('workspaceShell.ops.quickActionsTitle') }}
-        </h3>
+    <!-- 36px Admin Micro-Capsule -->
+    <section
+      class="flex h-9 items-center justify-between gap-1.5 rounded-xl border border-slate-300 bg-slate-50/70 px-2.5 text-[12px] text-slate-600"
+    >
+      <div class="flex min-w-0 items-center gap-2.5 overflow-x-auto">
         <router-link
-          to="/admin/ops-todos"
-          class="text-[12px] font-semibold text-indigo-600 hover:underline"
+          to="/admin/students"
+          class="whitespace-nowrap font-medium transition active:scale-95"
         >
-          {{ t('workspaceShell.ops.viewAllTodos') }}
+          <span class="text-slate-600">{{ t('home.capsule.allStudents') }}</span>
+          <span class="ml-1 font-bold text-slate-800">
+            {{ t('home.capsule.studentUnit', { count: capsule?.studentCount ?? 0 }) }}
+          </span>
+        </router-link>
+        <router-link
+          to="/admin/teachers"
+          class="whitespace-nowrap font-medium transition active:scale-95"
+        >
+          <span class="text-slate-600">{{ t('home.capsule.certifiedTeachers') }}</span>
+          <span class="ml-1 font-bold text-slate-800">
+            {{ t('home.capsule.teacherUnit', { count: capsule?.teacherCount ?? 0 }) }}
+          </span>
+        </router-link>
+        <router-link
+          to="/admin/classes"
+          class="whitespace-nowrap font-medium transition active:scale-95"
+        >
+          <span class="text-slate-600">{{ t('home.capsule.activeClasses') }}</span>
+          <span class="ml-1 font-bold text-slate-800">
+            {{ t('home.capsule.classUnit', { count: capsule?.classCount ?? 0 }) }}
+          </span>
         </router-link>
       </div>
+      <router-link
+        to="/profile"
+        class="shrink-0 whitespace-nowrap font-bold text-indigo-600 hover:underline"
+      >
+        {{ t('home.capsule.adminConsoleLink') }}
+      </router-link>
+    </section>
 
-      <div class="grid grid-cols-2 gap-2.5">
-        <button
-          v-for="item in quickOps"
-          :key="item.badgeKey"
-          type="button"
-          :data-testid="`admin-ops-${item.badgeKey}`"
-          class="relative flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-3 text-left transition hover:bg-slate-50 active:scale-[0.99] min-h-[44px]"
-          @click="router.push(item.to)"
-        >
-          <div class="flex items-center gap-2 min-w-0">
-            <t-icon :name="item.icon" size="18px" class="text-indigo-600 shrink-0" />
-            <span class="text-[13px] font-bold text-slate-800 truncate">{{ item.label }}</span>
-          </div>
-          <OpsRedDot :visible="showDot(item.badgeKey)" />
-        </button>
+    <!-- Partitioned Quick King Tiles -->
+    <section class="rounded-2xl border border-slate-200 bg-white p-3.5 space-y-3">
+      <div v-for="group in partitionedRows" :key="group.key" class="space-y-1.5">
+        <div class="px-0.5 text-[11px] font-bold text-slate-600">
+          {{ group.partitionLabel }} · {{ group.title }}
+        </div>
+        <div class="grid grid-cols-4 gap-2">
+          <button
+            v-for="item in group.items"
+            :key="item.id"
+            type="button"
+            :data-testid="item.badgeKey ? `admin-ops-${item.badgeKey}` : undefined"
+            class="relative flex flex-col items-center gap-1 rounded-xl border border-slate-200 bg-slate-50/70 px-0.5 py-2 transition active:scale-95"
+            @click="router.push(item.to)"
+          >
+            <span
+              class="grid h-8 w-8 place-items-center rounded-full border border-slate-200 bg-white text-indigo-600"
+            >
+              <t-icon :name="item.icon" size="16px" />
+            </span>
+            <span class="max-w-full truncate text-[11px] font-semibold text-slate-700">
+              {{ item.label }}
+            </span>
+            <OpsRedDot
+              v-if="item.badgeKey"
+              :visible="showDot(item.badgeKey)"
+              class="absolute right-2 top-2 ring-2 ring-white"
+            />
+          </button>
+        </div>
       </div>
 
-      <div class="pt-1 flex items-center justify-between border-t border-slate-200">
+      <div class="pt-2 flex items-center justify-between border-t border-slate-200">
         <span class="text-[12px] text-slate-600">
           {{
             authStore.isPermanentPrimary
@@ -90,7 +110,7 @@
           {{ t('home.goAdminGovernance') }}
         </DreamButton>
       </div>
-    </DreamCard>
+    </section>
   </main>
 </template>
 
@@ -108,9 +128,24 @@ import {
   type AdminHomeCapsuleDto,
   type TeachingCycleDto,
 } from '../../api/workspace';
-import { DreamButton, DreamCard } from '../../components/ui';
+import { DreamButton } from '../../components/ui';
 import OpsRedDot from '../../components/workspace/OpsRedDot.vue';
 import { hasOpsRedDot } from '../../components/workspace/workspaceNav';
+
+interface QuickTileItem {
+  id: string;
+  icon: string;
+  label: string;
+  to: string;
+  badgeKey?: keyof OpsBadgesDto;
+}
+
+interface PartitionedRow {
+  key: string;
+  partitionLabel: string;
+  title: string;
+  items: QuickTileItem[];
+}
 
 const { t } = useI18n();
 const router = useRouter();
@@ -128,52 +163,114 @@ const greetingTitle = computed(() => {
   return displayName ? t('home.greeting', { name: displayName }) : t('home.greetingDefault');
 });
 
-const quickOps = computed<
-  Array<{ badgeKey: keyof OpsBadgesDto; icon: string; label: string; to: string }>
->(() => {
-  const base: Array<{ badgeKey: keyof OpsBadgesDto; icon: string; label: string; to: string }> = [
-    {
-      badgeKey: 'dailyDispatch',
-      icon: 'time',
-      label: t('workspaceShell.ops.dailyDispatch'),
-      to: '/admin/ops-todos?category=SCHEDULING',
-    },
-    {
-      badgeKey: 'courseOrders',
-      icon: 'cart',
-      label: t('workspaceShell.ops.courseOrders'),
-      to: '/admin/ops-todos?category=RENEWAL',
-    },
-    {
-      badgeKey: 'refundOrders',
-      icon: 'rollback',
-      label: t('workspaceShell.ops.refundOrders'),
-      to: '/admin/ops-todos?category=REFUND',
-    },
-    {
-      badgeKey: 'abnormalRollback',
-      icon: 'error-circle',
-      label: t('workspaceShell.ops.abnormalRollback'),
-      to: '/admin/ops-todos?category=SCHEDULING',
-    },
-  ];
+const partitionedRows = computed<PartitionedRow[]>(() => {
+  const platformItems: QuickTileItem[] = [];
   if (authStore.isPermanentPrimary) {
-    base.push(
+    platformItems.push(
       {
-        badgeKey: 'weeklySettlements',
-        icon: 'money-circle',
-        label: t('workspaceShell.ops.weeklySettlements'),
-        to: '/admin/ops-todos?category=SALARY',
-      },
-      {
+        id: 'transferReview',
         badgeKey: 'adminTransferAudit',
         icon: 'wallet',
-        label: t('workspaceShell.ops.adminTransferAudit'),
+        label: t('home.quick.transferReview'),
         to: '/admin/ops-todos?category=TRANSFER',
+      },
+      {
+        id: 'payroll',
+        badgeKey: 'weeklySettlements',
+        icon: 'money-circle',
+        label: t('home.quick.payroll'),
+        to: '/admin/ops-todos?category=SALARY',
       }
     );
   }
-  return base;
+  platformItems.push(
+    {
+      id: 'operationRecords',
+      icon: 'history',
+      label: t('home.quick.operationRecords'),
+      to: '/admin/ops-todos',
+    },
+    {
+      id: 'abnormalRollback',
+      badgeKey: 'abnormalRollback',
+      icon: 'error-circle',
+      label: t('home.quick.abnormalRollback'),
+      to: '/admin/ops-todos?category=SCHEDULING',
+    }
+  );
+
+  return [
+    {
+      key: 'platform-ops',
+      partitionLabel: t('home.partitions.business'),
+      title: t('home.partitions.platformOps'),
+      items: platformItems,
+    },
+    {
+      key: 'academic-dispatch',
+      partitionLabel: t('home.partitions.business'),
+      title: t('home.partitions.academicDispatch'),
+      items: [
+        {
+          id: 'renewal',
+          badgeKey: 'courseOrders',
+          icon: 'cart',
+          label: t('home.quick.renewal'),
+          to: '/admin/ops-todos?category=RENEWAL',
+        },
+        {
+          id: 'scheduling',
+          icon: 'calendar',
+          label: t('home.quick.scheduling'),
+          to: '/admin/schedule',
+        },
+        {
+          id: 'todayDispatch',
+          badgeKey: 'dailyDispatch',
+          icon: 'time',
+          label: t('home.quick.todayDispatch'),
+          to: '/admin/ops-todos?category=SCHEDULING',
+        },
+        {
+          id: 'teachers',
+          icon: 'user-circle',
+          label: t('home.quick.teachers'),
+          to: '/admin/teachers',
+        },
+      ],
+    },
+    {
+      key: 'family-children',
+      partitionLabel: t('home.partitions.family'),
+      title: t('home.partitions.myChildren'),
+      items: [
+        {
+          id: 'bookLesson',
+          icon: 'add-circle',
+          label: t('home.quick.bookLesson'),
+          to: '/parent/teachers',
+        },
+        {
+          id: 'buyCourse',
+          icon: 'wallet',
+          label: t('home.quick.buyCourse'),
+          to: '/parent/assets',
+        },
+        {
+          id: 'profileMgmt',
+          icon: 'user',
+          label: t('home.quick.profileMgmt'),
+          to: '/parent/students',
+        },
+        {
+          id: 'historyRecords',
+          icon: 'history',
+          label: t('home.quick.historyRecords'),
+          to: '/parent/assets?tab=movements',
+        },
+      ],
+    },
+  ];
 });
 
 function showDot(key: keyof OpsBadgesDto): boolean {
