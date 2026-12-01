@@ -1,12 +1,11 @@
 <!-- (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. -->
 <template>
-  <DreamRoleBanner
+  <WorkspaceTopBar
     v-if="!route.meta.public"
     :role="activeWorkspace"
     :title="bannerTitle"
     :initial="userInitial"
     :show-back="Boolean(route.meta.backTo)"
-    :show-bell="!route.meta.backTo"
     @back="handleBack"
     @bell-click="handleBellClick"
   />
@@ -19,7 +18,8 @@ import { useRoute, useRouter } from 'vue-router';
 import { Toast } from 'tdesign-mobile-vue';
 import { useAuthStore } from '../stores/auth';
 import { useWorkspaceStore } from '../stores/workspace';
-import { DreamRoleBanner, type WorkspaceRole } from './ui';
+import { type WorkspaceRole } from './ui';
+import WorkspaceTopBar from './workspace/WorkspaceTopBar.vue';
 
 const { t } = useI18n();
 const route = useRoute();

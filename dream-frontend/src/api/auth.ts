@@ -80,6 +80,14 @@ export interface ApiRequestError extends Error {
 
 const API_BASE = '';
 const AUTH_STORAGE_KEYS = ['access_token', 'refresh_token', 'user_info', 'dream_context'] as const;
+const sessionClearHooks = new Set<() => void>();
+
+export function registerSessionClearHook(hook: () => void): () => void {
+  sessionClearHooks.add(hook);
+  return () => {
+    sessionClearHooks.delete(hook);
+  };
+}
 
 let isRefreshing = false;
 let failedQueue: Array<{
@@ -143,6 +151,13 @@ export function clearAuthAndRedirect(): void {
     // ignore JSON parse error
   }
   clearAuthStorage();
+  for (const hook of sessionClearHooks) {
+    try {
+      hook();
+    } catch {
+      // ignore session clear hook errors
+    }
+  }
   if (accountId) {
     void clearAccountL3Snapshots(accountId);
   } else {

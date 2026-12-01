@@ -25,7 +25,7 @@
 | **端侧 PWA 缓存** | `vite-plugin-pwa` 四级缓存体系（见 [DESIGN.md](../DESIGN.md#5-pwa-与端侧四级数据缓存策略-pwa--caching-hierarchy)） | L1 `CacheStorage`（壳/静态资源）；L2 `LocalStorage + Pinia`（身份/字典）；L3 `IndexedDB`（`dream_pwa_l3_db` 脱敏只读快照 + **不可变流水 90 天/2000 条 Keyset 游标增量快照**，支持离线排序筛选）；L4 `NetworkOnly`（支付/清退/转账/抢位提交及在途可变单据**绝对禁止离线缓存与离线写入**） |
 | **静态配置与密钥** | `@topeetop/env-secure-conf` + `zod` (`env.config.ts`) | 启动时强校验环境变量；严禁在代码或注释中明文写入密钥 |
 | **动态运营配置** | `dream.system_configs` 键值表 + 整点分钟缓存 + `dream.audit_logs` | 仅收录已拍板的高频参数（见 [SYSTEM_CONFIG_PARAMETERS_CANDIDATES.md](./SYSTEM_CONFIG_PARAMETERS_CANDIDATES.md)）；变更即时对新操作/新单据生效，**严禁追溯修改已生成单据或已排课格** |
-| **异步与定时任务** | **优先 `@topeetop/task-relay-client`（TaskRelay 服务）** + `dream-worker`（固定 Cron 批处理） | 严禁在 `dream-backend` 中使用裸定时器或 `node-cron`；**所有异步投递与 31 天内精确单次定时任务优先使用 TaskRelay**；仅全校周期性 Cron 扫表归口 `dream-worker`（详见 §2.2） |
+| **异步与定时任务** | **全面统一 `@topeetop/task-relay-client`（TaskRelay `createTask` + 原生 `CronSchedule`）** + `dream-worker`（无状态 HTTP Job Executor） | **全仓库（含 `dream-backend` 与 `dream-worker`）严禁使用 `node-cron`、裸定时器或 `setInterval`**；**所有异步投递、31 天内单次延迟任务与全校周期 Cron（5 位分钟级）统一托管于 TaskRelay Server**，`dream-worker` 启动时幂等对齐 `saveCron` 并通过受验签 HTTP 路由执行（详见 §2.2） |
 | **通知与实时推送** | `@topeetop/notification-core`（`NotificationManager` + `SseHub` / `DbPollerManager`） | 严禁自建 WebSocket 或手写 SSE 轮询骨架；邮件经 `NotificationManager`（配置 `relay` 走 TaskRelay），浏览器实时推送统一挂载 `createNotificationRouter` SSE 总线（详见 §2.3） |
 | **认证与鉴权** | `@topeetop/auth-core` + `@topeetop/shared-core` (`JwtAuthHook`) | 仅复用 `auth-core` 自然人认证与 JWKS 验签；**严禁使用 `auth-core` 角色体系**，业务身份由本地 `admin_accounts`/`monitor_profiles`/`teacher_profiles`/`student_profiles` 解析 |
 | **文件与媒体存储** | `@aws-sdk/client-s3` + `@aws-sdk/s3-request-presigner` + `vue-cropper`（遵循 `packages/docs/s3-upload-guide.md`） | 浏览器端 S3 预签名 `PUT` 直传；**不限制原图大小**，头像统一经 `vue-cropper` 1:1 交互裁切并缩放为 **`256×256` WebP**，教师风采照等比缩放至**最大宽 `768px` WebP**，凭证最大宽 `1024px` WebP（ClassIn 二维码豁免有损压缩与 1:1 裁切）；**PDF 或其他格式必须限制文件大小**；DB 仅存相对 `key`（详见 §2.4） |
@@ -88,20 +88,22 @@
 
 ---
 
-## 2.2 异步任务与定时调度选型基线（优先 TaskRelay 服务）
+## 2.2 异步任务与定时调度选型基线（全面统一 TaskRelay 服务）
 
-在设计异步操作或延迟/定时触发方案时，**优先使用自托管 TaskRelay 服务（`@topeetop/task-relay-client`）**，避免为了单据级定时触发而高频轮询数据库：
+在设计异步操作、单次延迟触发或全校周期调度方案时，**全面统一使用自托管 TaskRelay 服务（`@topeetop/task-relay-client@^0.9.111`）**，全仓库（含 `dream-backend` 与 `dream-worker`）**严禁使用进程内 `node-cron`、裸定时器或高频数据库轮询**：
 
-1. **优先使用 TaskRelay 的场景（异步解耦 + 31 天内精确单次延迟任务）**：
+1. **单次异步与延迟任务（`createTask`，`scheduleTime` / `delaySeconds` $\le 31$ 天）**：
    - **全部异步投递**：邮件发送（续费账单、临期催办、代课变动、周结发薪通知、应急调度等）、外部 Webhook 回调；
-   - **单据/课次级精确定时触发（`scheduleTime` / `delaySeconds` $\le 31$ 天）**：例如 `AUTO_RENEWAL` 续费单生成时直接预埋“开课前 48h 催办”与“开课前 24h 超时作废释放 `HOLD`”任务；老师请假时预埋“原定下课时间未处理自动退回待排期”任务（若提前付款/处理，可调用 `deleteTask` 撤销，并在回调接口做状态幂等守卫）。
-2. **归口 `dream-worker` 的场景（仅全校级固定 Cron 周期扫表）**：
-   - 每日 02:00 自动结课、每周一 03:00/03:30 周课酬单与周转账单预生成、周一 08:00/08:30 转账催办与固定位续费扫描、超 30 天试课归档及历史覆盖/通知清理等无特定单据触发源的批处理；批处理产出的下游发信动作仍通过 TaskRelay 异步投递。
+   - **单据/课次级精确定时触发**：例如 `AUTO_RENEWAL` 续费单生成时直接预埋“开课前 48h 催办”与“开课前 24h 超时作废释放 `HOLD`”任务；老师请假时预埋“原定下课时间未处理自动退回待排期”任务（若提前付款/处理，可调用 `deleteTask` 撤销，并在回调接口做状态幂等守卫）。
+2. **全校周期性 Cron 调度（TaskRelay 原生 `saveCron` + `dream-worker` 无状态 HTTP 执行器）**：
+   - **注册与生命周期**：所有全校级周期扫表（`00:05` 老师离职/调价落盘、`02:00` 自动结课、`02:30` 超 30 天试课归档、`03:00`/`03:45` 维护清理、`09:00` 无师提醒、每 `10m`/`30m` 请假与 `HOLD` 扫表、每周一 `03:00`/`03:30`/`08:00`/`08:30` 周结算与自动续费等）统一通过 `dream-worker` 启动时幂等调用 `saveQueue` + `saveCron` 注册至 TaskRelay Server；
+   - **Cron 规则约束**：使用标准 **5 位分钟级 Cron 表达式**（禁用 6 位秒级），必须显式声明 **`timezone: 'Asia/Shanghai'`** 与 **`misfirePolicy: 'RUN_ONCE'`**；Cron 规则本体**永久循环有效**（`<= 31 天` 仅限制相邻两次触发间隔与单次任务上限）；
+   - **入站执行规范**：TaskRelay 到点通过 `POST /internal/jobs/:jobKey` 投递至无状态 `dream-worker`，Worker 必须经 `TaskRelayDispatcher.verifyTaskRelaySignature` 常量时间校验 `x-task-relay-token`，并优先以 **`x-relay-scheduled-time`** 作为逻辑日期基准（避免退避重试跨日错位）。
 3. **TaskRelay 接入强制协议规范**：
    - **Body 编码**：`httpRequest.body`（v2.4+）必须进行 **Base64 编码**，单任务 Payload 上限 **200 KB**；
-   - **幂等与追踪**：必须携带 **`idempotencyKey`** 防重放，并在 `httpRequest.headers` 透传 **`x-trace-id`**；
+   - **幂等与追踪**：单次任务必传 **`idempotencyKey`**（周期 Cron 由 Server 自动派生 `cron:{name}:{slot}`）并透传 **`x-trace-id`**、`x-relay-cron-name`、`x-relay-scheduled-time`、`x-relay-task-id`；
    - **队列安全**：队列需通过 `saveQueue` 配置 **`allowed_domains`**（SSRF 白名单）与重试上限；
-   - **回调生命周期**：同步完成返回 `200 OK`；长时异步任务返回 `202 Accepted` 并必须在 **30 分钟内**调用 `completeTask` 结案（超时将被回收标记 `EXHAUSTED`）。
+   - **回调生命周期**：短耗时任务同步完成返回 `200 OK`；预计超过 10 秒的长耗时批处理返回 `202 Accepted` 并必须在 **30 分钟内**调用 `completeTask` 结案（超时将被回收标记 `EXHAUSTED`）。
 
 ---
 

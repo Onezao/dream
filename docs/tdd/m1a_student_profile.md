@@ -343,7 +343,7 @@ CREATE TABLE IF NOT EXISTS dream.student_claim_guards (
   - 所有档案字段修改审计（如修改小名、年龄、性别、`Student Note`、作息偏好）统一调用 `AuditHelper.computeFieldDiff(before, after)`，仅在值实际改变时随主事务写入 `dream.audit_logs`；
   - 头像预签名直传统一委托 `FileStorageService`（`bizType: 'student_avatar'`，遵循 `FILE_BIZ_POLICY_MAP` 公开头像策略）；
   - 超时归档天数读取 `SystemConfigService.get('trial_profile_archive_days', 30)`（整点分钟缓存）。
-- **每日试课超时归档 Cron**：在 [dream-worker/src/scheduler.ts](../../dream-worker/src/scheduler.ts) 注册 `0 30 2 * * *`（`Asia/Shanghai` 每日 `02:30`，紧跟 `02:00` 结课批处理之后）：
+- **每日试课超时归档 Cron**：在 [dream-worker/src/scheduler.ts](../../dream-worker/src/scheduler.ts) 注册 TaskRelay Cron `dream:trial-student-expiry`（**`30 2 * * *`**，`timezone: 'Asia/Shanghai'`，每日 `02:30` 紧跟 `02:00` 结课批处理之后由 TaskRelay 投递 `POST /internal/jobs/trial-student-expiry`，以 `x-relay-scheduled-time` 作为参考时间）：
   0. **Fail-Closed 守卫**：若 `!studentAssetCheckPort.isReady()`（`M2A/M3A/M1C` 真实表尚未全部接入），直接跳过本次跑批并输出警告日志，严禁空门卫放行误归档；
   1. 检索 `status = 'UNBOUND' AND deleted_at IS NULL` 的试课档案；
   2. 以平台运营时区（`Asia/Shanghai`）计算起算基准自然日（**严格对齐 `PRD AC-1A-18` 滑动基准**）：若存在新产生的 `last_trial_ts_settled_at`（且晚于 `reactivated_at`）取其自然日；否则取 `COALESCE(reactivated_at, created_at)` 所在自然日；
@@ -368,7 +368,7 @@ CREATE TABLE IF NOT EXISTS dream.student_claim_guards (
 
 | 阶段 | 任务模块 | 交付成果与内容简述 | 负责人 | 状态 | 工时预估 |
 |---|---|---|---|---|---|
-| **Phase 1: 数据库与迁移** | `db-schema` | 新增 `migration_v006_m1a_student_profile_lifecycle.sql` 并同步更新 `schema.sql`（含 `student_profiles` 新列、索引、`student_profile_status_logs`、`student_claim_guards`） | @Backend | 待开始 | 0.5 天 |
+| **Phase 1: 数据库与迁移** | `db-schema` | 新增 `migration_v007_m1a_student_profile_lifecycle.sql` 并同步更新 `schema.sql`（含 `student_profiles` 新列、索引、`student_profile_status_logs`、`student_claim_guards`） | @Backend | 待开始 | 0.5 天 |
 | **Phase 2: 领域服务与 Mapper** | `dream-core` | 修复 `StudentProfileMapper.countActiveByAccountId` 漏判 `status='ACTIVE'` 缺陷、重构 `create/update` 剥离不可变字段并升级 `studentProfile.types.ts`（可空 `accountId`）；新增 `StudentProfileStatusLogMapper`、`StudentClaimGuardMapper`、`NicknameHelper`（含 `AlicebC12`/`AliceZb12` 等 round-trip 往返单测）、4 个领域 Service（含 `BaseMapper.lockAccountScope` + `AuthAccountPort.findByIds` 事务内停用防线、`isReady()` Fail-Closed 守卫、`reassignTrialOwner`）与 DI 白盒单测 | @Backend | 待开始 | 2.5 天 |
 | **Phase 3: API 与 Worker 跑批** | `dream-backend` + `dream-worker` | 挂载 4 角色镜像路由、DTO 脱敏投影、5 项资产校验适配器（过渡 Stub 态 `isReady()=false` 强制返回 `503 GUARD_NOT_READY`，并补齐 DI 组合根断言单测）、通道 B 单 IP 限频与 `02:30` 试课自动归档 Cron + 集成测试 | @Backend | 待开始 | 2 天 |
 | **Phase 4: 前端三列表与综合抽屉** | `dream-frontend` | 落地极简/完整建档、双通道认领弹窗、5 项资产阻断弹窗、班长/管理员/老师三类列表（Mode A 排序 + `>10` 首字母索引）、M1A 综合档案抽屉（`Student Note` 乐观锁 + 折叠展开）及 E2E 测试 | @Frontend | 待开始 | 3 天 |

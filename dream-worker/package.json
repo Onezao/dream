@@ -16,15 +16,15 @@
     "@topeetop/dream-core": "*",
     "@topeetop/env-secure-conf": "^0.9.110",
     "@topeetop/notification-client": "^0.9.110",
+    "@topeetop/notification-core": "^0.9.112",
     "@topeetop/shared-core": "^0.9.111",
+    "@topeetop/task-relay-client": "^0.9.111",
     "fastify": "^4.28.1",
-    "node-cron": "^3.0.3",
     "pg": "^8.11.3",
     "zod": "^3.22.4"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",
-    "@types/node-cron": "^3.0.11",
     "@types/pg": "^8.11.10",
     "tsup": "^8.3.5",
     "tsx": "^4.19.2",

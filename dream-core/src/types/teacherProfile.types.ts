@@ -1,109 +1,115 @@
 /** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
 
 import type { QueryResultRow } from 'pg';
-import { parseCourseTypeIds } from './studentProfile.types.js';
 
-// =============================================================================
-// 1. 课程类型字典 (Course Types)
-// =============================================================================
+export type MonitorProfileStatus = 'ACTIVE' | 'HANDOVER_FROZEN' | 'RESIGNED';
 
-export interface CourseTypeRow extends QueryResultRow {
-  id: string;
-  name: string;
-  sort_order: number;
-  is_active: boolean;
-  created_at: Date | string;
-  updated_at: Date | string;
-}
+export type TeacherProfileStatus =
+  | 'PENDING_BIND'
+  | 'ACTIVE'
+  | 'ON_LEAVE'
+  | 'RESIGNING'
+  | 'RESIGNED';
 
-export interface CourseTypeRecord {
-  id: string;
-  name: string;
-  sortOrder: number;
-  isActive: boolean;
-  createdAt: Date;
-  updatedAt: Date;
-}
-
-export interface CreateCourseTypeDbInput {
-  id?: string;
-  name: string;
+export interface TeacherGalleryPhoto {
+  key: string;
   sortOrder?: number;
-  isActive?: boolean;
 }
 
-export interface UpdateCourseTypeDbInput {
-  name?: string;
-  sortOrder?: number;
-  isActive?: boolean;
+function parseOptionalDate(val: Date | string | null | undefined): Date | null {
+  if (!val) {
+    return null;
+  }
+  return val instanceof Date ? val : new Date(val);
 }
 
-export function mapRowToCourseTypeRecord(row: CourseTypeRow): CourseTypeRecord {
-  return {
-    id: row.id,
-    name: row.name,
-    sortOrder: Number(row.sort_order),
-    isActive: Boolean(row.is_active),
-    createdAt: row.created_at instanceof Date ? row.created_at : new Date(row.created_at),
-    updatedAt: row.updated_at instanceof Date ? row.updated_at : new Date(row.updated_at),
-  };
+export function formatDateOnly(val: Date | string | null | undefined): string | null {
+  if (!val) {
+    return null;
+  }
+  if (val instanceof Date) {
+    return val.toISOString().slice(0, 10);
+  }
+  const str = String(val).trim();
+  if (!str) {
+    return null;
+  }
+  return str.slice(0, 10);
+}
+
+function parseMonitorStatus(val: unknown): MonitorProfileStatus {
+  if (val === 'HANDOVER_FROZEN' || val === 'RESIGNED' || val === 'ACTIVE') {
+    return val;
+  }
+  return 'ACTIVE';
+}
+
+function parseTeacherStatus(val: unknown): TeacherProfileStatus {
+  if (
+    val === 'PENDING_BIND' ||
+    val === 'ACTIVE' ||
+    val === 'ON_LEAVE' ||
+    val === 'RESIGNING' ||
+    val === 'RESIGNED'
+  ) {
+    return val;
+  }
+  return 'ACTIVE';
+}
+
+export function parseGalleryPhotos(val: unknown): TeacherGalleryPhoto[] {
+  if (!val) {
+    return [];
+  }
+  let rawList: unknown[] = [];
+  if (Array.isArray(val)) {
+    rawList = val;
+  } else if (typeof val === 'string') {
+    try {
+      const parsed: unknown = JSON.parse(val);
+      if (Array.isArray(parsed)) {
+        rawList = parsed;
+      }
+    } catch {
+      return [];
+    }
+  }
+
+  const photos: TeacherGalleryPhoto[] = [];
+  for (const item of rawList) {
+    if (typeof item === 'string' && item.trim().length > 0) {
+      photos.push({ key: item });
+    } else if (typeof item === 'object' && item !== null) {
+      const candidate = item as Record<string, unknown>;
+      if (typeof candidate.key === 'string' && candidate.key.trim().length > 0) {
+        const photo: TeacherGalleryPhoto = { key: candidate.key };
+        if (typeof candidate.sortOrder === 'number') {
+          photo.sortOrder = candidate.sortOrder;
+        }
+        photos.push(photo);
+      }
+    }
+  }
+  return photos;
 }
 
 // =============================================================================
-// 2. 教师定级字典 (Teacher Levels)
-// =============================================================================
-
-export interface TeacherLevelRow extends QueryResultRow {
-  id: string;
-  name: string;
-  sort_order: number;
-  is_active: boolean;
-  created_at: Date | string;
-  updated_at: Date | string;
-}
-
-export interface TeacherLevelRecord {
-  id: string;
-  name: string;
-  sortOrder: number;
-  isActive: boolean;
-  createdAt: Date;
-  updatedAt: Date;
-}
-
-export interface CreateTeacherLevelDbInput {
-  id?: string;
-  name: string;
-  sortOrder?: number;
-  isActive?: boolean;
-}
-
-export interface UpdateTeacherLevelDbInput {
-  name?: string;
-  sortOrder?: number;
-  isActive?: boolean;
-}
-
-export function mapRowToTeacherLevelRecord(row: TeacherLevelRow): TeacherLevelRecord {
-  return {
-    id: row.id,
-    name: row.name,
-    sortOrder: Number(row.sort_order),
-    isActive: Boolean(row.is_active),
-    createdAt: row.created_at instanceof Date ? row.created_at : new Date(row.created_at),
-    updatedAt: row.updated_at instanceof Date ? row.updated_at : new Date(row.updated_at),
-  };
-}
-
-// =============================================================================
-// 3. 班长档案 (Monitor Profiles)
+// 1. Monitor Profiles (dream.monitor_profiles)
 // =============================================================================
 
 export interface MonitorProfileRow extends QueryResultRow {
   id: string;
   account_id: string;
+  status: MonitorProfileStatus | string;
   display_name: string;
   phone: string | null;
+  wechat_qr_key: string | null;
+  appointed_by: string | null;
+  appointed_at: Date | string | null;
+  handover_frozen_at: Date | string | null;
+  handover_expires_at: Date | string | null;
+  resigned_at: Date | string | null;
+  resigned_by: string | null;
   created_at: Date | string;
   updated_at: Date | string;
   deleted_at: Date | string | null;
@@ -112,8 +118,16 @@ export interface MonitorProfileRow extends QueryResultRow {
 export interface MonitorProfileRecord {
   id: string;
   accountId: string;
+  status: MonitorProfileStatus;
   displayName: string;
   phone: string | null;
+  wechatQrKey: string | null;
+  appointedBy: string | null;
+  appointedAt: Date;
+  handoverFrozenAt: Date | null;
+  handoverExpiresAt: Date | null;
+  resignedAt: Date | null;
+  resignedBy: string | null;
   createdAt: Date;
   updatedAt: Date;
   deletedAt: Date | null;
@@ -122,48 +136,72 @@ export interface MonitorProfileRecord {
 export interface CreateMonitorProfileDbInput {
   id?: string;
   accountId: string;
+  status?: MonitorProfileStatus;
   displayName: string;
   phone?: string | null;
+  wechatQrKey?: string | null;
+  appointedBy?: string | null;
+  appointedAt?: Date | string | null;
 }
 
 export interface UpdateMonitorProfileDbInput {
+  status?: MonitorProfileStatus;
   displayName?: string;
   phone?: string | null;
+  wechatQrKey?: string | null;
+  handoverFrozenAt?: Date | string | null;
+  handoverExpiresAt?: Date | string | null;
+  resignedAt?: Date | string | null;
+  resignedBy?: string | null;
 }
 
 export function mapRowToMonitorProfileRecord(row: MonitorProfileRow): MonitorProfileRecord {
+  const createdAt = row.created_at instanceof Date ? row.created_at : new Date(row.created_at);
   return {
     id: row.id,
     accountId: row.account_id,
+    status: parseMonitorStatus(row.status),
     displayName: row.display_name,
     phone: row.phone ?? null,
-    createdAt: row.created_at instanceof Date ? row.created_at : new Date(row.created_at),
+    wechatQrKey: row.wechat_qr_key ?? null,
+    appointedBy: row.appointed_by ?? null,
+    appointedAt: parseOptionalDate(row.appointed_at) ?? createdAt,
+    handoverFrozenAt: parseOptionalDate(row.handover_frozen_at),
+    handoverExpiresAt: parseOptionalDate(row.handover_expires_at),
+    resignedAt: parseOptionalDate(row.resigned_at),
+    resignedBy: row.resigned_by ?? null,
+    createdAt,
     updatedAt: row.updated_at instanceof Date ? row.updated_at : new Date(row.updated_at),
-    deletedAt: row.deleted_at
-      ? row.deleted_at instanceof Date
-        ? row.deleted_at
-        : new Date(row.deleted_at)
-      : null,
+    deletedAt: parseOptionalDate(row.deleted_at),
   };
 }
 
 // =============================================================================
-// 4. 教师档案 (Teacher Profiles)
+// 2. Teacher Profiles (dream.teacher_profiles)
 // =============================================================================
 
 export interface TeacherProfileRow extends QueryResultRow {
   id: string;
   account_id: string | null;
+  status: TeacherProfileStatus | string;
   display_name: string;
-  level_id: string;
-  monitor_profile_id: string;
-  skill_course_type_ids: string[] | string;
+  monitor_profile_id: string | null;
+  nationality_timezone: string;
+  current_price_tier_id: string | null;
   intro_zh: string;
   intro_en: string;
   photo_key: string | null;
+  avatar_crop_key: string | null;
+  avatar_crop_source_key: string | null;
+  gallery_photos: TeacherGalleryPhoto[] | string[] | string;
   video_key: string | null;
   classin_qr_key: string | null;
+  resignation_date: Date | string | null;
+  resignation_set_by: string | null;
+  resignation_set_at: Date | string | null;
   resigned_at: Date | string | null;
+  reactivated_at: Date | string | null;
+  reactivate_count: number;
   created_at: Date | string;
   updated_at: Date | string;
   deleted_at: Date | string | null;
@@ -172,16 +210,25 @@ export interface TeacherProfileRow extends QueryResultRow {
 export interface TeacherProfileRecord {
   id: string;
   accountId: string | null;
+  status: TeacherProfileStatus;
   displayName: string;
-  levelId: string;
-  monitorProfileId: string;
-  skillCourseTypeIds: string[];
+  monitorProfileId: string | null;
+  nationalityTimezone: string;
+  currentPriceTierId: string | null;
   introZh: string;
   introEn: string;
   photoKey: string | null;
+  avatarCropKey: string | null;
+  avatarCropSourceKey: string | null;
+  galleryPhotos: TeacherGalleryPhoto[];
   videoKey: string | null;
   classinQrKey: string | null;
+  resignationDate: string | null;
+  resignationSetBy: string | null;
+  resignationSetAt: Date | null;
   resignedAt: Date | null;
+  reactivatedAt: Date | null;
+  reactivateCount: number;
   createdAt: Date;
   updatedAt: Date;
   deletedAt: Date | null;
@@ -190,71 +237,89 @@ export interface TeacherProfileRecord {
 export interface CreateTeacherProfileDbInput {
   id?: string;
   accountId?: string | null;
+  status?: TeacherProfileStatus;
   displayName: string;
-  levelId: string;
-  monitorProfileId: string;
-  skillCourseTypeIds: string[];
+  monitorProfileId?: string | null;
+  nationalityTimezone?: string;
+  currentPriceTierId?: string | null;
   introZh: string;
   introEn: string;
   photoKey?: string | null;
+  avatarCropKey?: string | null;
+  avatarCropSourceKey?: string | null;
+  galleryPhotos?: TeacherGalleryPhoto[];
   videoKey?: string | null;
   classinQrKey?: string | null;
 }
 
 export interface UpdateTeacherProfileDbInput {
   accountId?: string | null;
+  status?: TeacherProfileStatus;
   displayName?: string;
-  levelId?: string;
-  monitorProfileId?: string;
-  skillCourseTypeIds?: string[];
+  monitorProfileId?: string | null;
+  nationalityTimezone?: string;
+  currentPriceTierId?: string | null;
   introZh?: string;
   introEn?: string;
   photoKey?: string | null;
+  avatarCropKey?: string | null;
+  avatarCropSourceKey?: string | null;
+  galleryPhotos?: TeacherGalleryPhoto[];
   videoKey?: string | null;
   classinQrKey?: string | null;
+  resignationDate?: string | Date | null;
+  resignationSetBy?: string | null;
+  resignationSetAt?: string | Date | null;
   resignedAt?: string | Date | null;
+  reactivatedAt?: string | Date | null;
+  reactivateCount?: number;
 }
 
 export function mapRowToTeacherProfileRecord(row: TeacherProfileRow): TeacherProfileRecord {
   return {
     id: row.id,
     accountId: row.account_id ?? null,
+    status: parseTeacherStatus(row.status),
     displayName: row.display_name,
-    levelId: row.level_id,
-    monitorProfileId: row.monitor_profile_id,
-    skillCourseTypeIds: parseCourseTypeIds(row.skill_course_type_ids),
+    monitorProfileId: row.monitor_profile_id ?? null,
+    nationalityTimezone: row.nationality_timezone ?? '',
+    currentPriceTierId: row.current_price_tier_id ?? null,
     introZh: row.intro_zh,
     introEn: row.intro_en,
     photoKey: row.photo_key ?? null,
+    avatarCropKey: row.avatar_crop_key ?? null,
+    avatarCropSourceKey: row.avatar_crop_source_key ?? null,
+    galleryPhotos: parseGalleryPhotos(row.gallery_photos),
     videoKey: row.video_key ?? null,
     classinQrKey: row.classin_qr_key ?? null,
-    resignedAt: row.resigned_at
-      ? row.resigned_at instanceof Date
-        ? row.resigned_at
-        : new Date(row.resigned_at)
-      : null,
+    resignationDate: formatDateOnly(row.resignation_date),
+    resignationSetBy: row.resignation_set_by ?? null,
+    resignationSetAt: parseOptionalDate(row.resignation_set_at),
+    resignedAt: parseOptionalDate(row.resigned_at),
+    reactivatedAt: parseOptionalDate(row.reactivated_at),
+    reactivateCount: row.reactivate_count !== undefined ? Number(row.reactivate_count) : 0,
     createdAt: row.created_at instanceof Date ? row.created_at : new Date(row.created_at),
     updatedAt: row.updated_at instanceof Date ? row.updated_at : new Date(row.updated_at),
-    deletedAt: row.deleted_at
-      ? row.deleted_at instanceof Date
-        ? row.deleted_at
-        : new Date(row.deleted_at)
-      : null,
+    deletedAt: parseOptionalDate(row.deleted_at),
   };
 }
 
 // =============================================================================
-// 5. 教师档案详情 (含关联等级与班长信息)
+// 3. Teacher Profile With Details (Monitor & Price Tier joins)
 // =============================================================================
 
 export interface TeacherProfileWithDetailsRow extends TeacherProfileRow {
-  level_name: string;
-  monitor_display_name: string;
+  monitor_display_name: string | null;
+  price_tier_points?: number | null;
+  price_tier_label_zh?: string | null;
+  price_tier_label_en?: string | null;
 }
 
 export interface TeacherProfileWithDetailsRecord extends TeacherProfileRecord {
-  levelName: string;
-  monitorDisplayName: string;
+  monitorDisplayName: string | null;
+  priceTierPoints: number | null;
+  priceTierLabelZh: string | null;
+  priceTierLabelEn: string | null;
 }
 
 export function mapRowToTeacherProfileWithDetailsRecord(
@@ -263,7 +328,12 @@ export function mapRowToTeacherProfileWithDetailsRecord(
   const base = mapRowToTeacherProfileRecord(row);
   return {
     ...base,
-    levelName: row.level_name,
-    monitorDisplayName: row.monitor_display_name,
+    monitorDisplayName: row.monitor_display_name ?? null,
+    priceTierPoints:
+      row.price_tier_points !== undefined && row.price_tier_points !== null
+        ? Number(row.price_tier_points)
+        : null,
+    priceTierLabelZh: row.price_tier_label_zh ?? null,
+    priceTierLabelEn: row.price_tier_label_en ?? null,
   };
 }

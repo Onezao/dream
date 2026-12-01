@@ -30,6 +30,7 @@ import {
   createJwksFastifyPlugin,
 } from '@topeetop/auth-core';
 import type { AppConfig } from '../config/env.config.js';
+import { authenticateAndResolveProfile } from '../middlewares/auth.middleware.js';
 import crypto from 'crypto';
 
 function normalizePem(value: string): string {
@@ -138,11 +139,54 @@ export async function registerNotificationPlugin(
     async (notificationScope) => {
       notificationScope.addHook('preHandler', async (request, reply) => {
         if (request.method === 'POST' && request.url.includes('/ticket')) {
-          await JwtAuthHook(request, reply);
+          await authenticateAndResolveProfile(request, reply);
           const userObj = request.user as Record<string, unknown> | undefined;
-          if (userObj && !userObj.userId && typeof userObj.id === 'string') {
-            userObj.userId = userObj.id;
+          const accountId =
+            (typeof userObj?.id === 'string' && userObj.id) ||
+            (typeof userObj?.userId === 'string' && userObj.userId) ||
+            request.identity?.accountId;
+          if (accountId) {
+            request.user = {
+              ...(userObj ?? {}),
+              id: accountId,
+              userId: accountId,
+              role: 'user',
+            };
           }
+          return;
+        }
+
+        if (request.method === 'GET' && request.url.includes('/events')) {
+          reply.header('X-Accel-Buffering', 'no');
+          reply.header('Cache-Control', 'no-cache, no-transform');
+          reply.raw.setHeader('X-Accel-Buffering', 'no');
+          reply.raw.setHeader('Cache-Control', 'no-cache, no-transform');
+
+          const origWriteHead = reply.raw.writeHead.bind(reply.raw);
+          reply.raw.writeHead = ((statusCode: number, ...args: unknown[]) => {
+            const headerBag = args.find(
+              (arg): arg is Record<string, unknown> => typeof arg === 'object' && arg !== null
+            );
+            if (headerBag) {
+              headerBag['X-Accel-Buffering'] = 'no';
+              headerBag['Cache-Control'] = 'no-cache, no-transform';
+            }
+            return (origWriteHead as (...params: unknown[]) => unknown)(statusCode, ...args);
+          }) as typeof reply.raw.writeHead;
+
+          const softCloseDelayMs = 50_000 + Math.floor(Math.random() * 10_000);
+          const softCloseTimer = setTimeout(() => {
+            if (!reply.raw.writableEnded) {
+              reply.raw.end();
+            }
+          }, softCloseDelayMs);
+          softCloseTimer.unref?.();
+
+          const clearSoftClose = () => {
+            clearTimeout(softCloseTimer);
+          };
+          request.raw.on('close', clearSoftClose);
+          reply.raw.on('close', clearSoftClose);
         }
       });
 

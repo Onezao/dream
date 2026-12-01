@@ -1,0 +1,252 @@
+/** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
+
+import type { PoolClient } from 'pg';
+import {
+  ApiError,
+  DatabaseService,
+  executeTx as defaultExecuteTx,
+} from '@topeetop/shared-core';
+import { AuditLogMapper } from '../../db/AuditLogMapper.js';
+import { PriceTierMapper, PriceTierRecord } from '../../db/PriceTierMapper.js';
+import {
+  CreatePriceTierSchema,
+  FailClosedPriceTierUsageCheckStub,
+  PriceTierUsageCheckPort,
+  UpdatePriceTierStatusSchema,
+} from './teacher.types.js';
+
+export interface PriceTierServiceDeps {
+  db?: DatabaseService;
+  priceTierMapper?: PriceTierMapper;
+  auditLogMapper?: AuditLogMapper;
+  priceTierUsageCheckPort?: PriceTierUsageCheckPort;
+}
+
+/**
+ * Domain service managing teacher price tiers, uniqueness, active-tier protection, and fail-closed deletion.
+ */
+export class PriceTierService {
+  private readonly db?: DatabaseService;
+  private readonly priceTierMapper: PriceTierMapper;
+  private readonly auditLogMapper: AuditLogMapper;
+  private readonly priceTierUsageCheckPort: PriceTierUsageCheckPort;
+
+  constructor(deps: PriceTierServiceDeps = {}) {
+    this.db = deps.db;
+    this.priceTierMapper = deps.priceTierMapper ?? new PriceTierMapper(deps.db);
+    this.auditLogMapper = deps.auditLogMapper ?? new AuditLogMapper(deps.db);
+    this.priceTierUsageCheckPort =
+      deps.priceTierUsageCheckPort ?? new FailClosedPriceTierUsageCheckStub();
+  }
+
+  private async runTx<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
+    if (this.db) {
+      return this.db.executeTx(fn);
+    }
+    return defaultExecuteTx(fn);
+  }
+
+  /**
+   * Lists all non-deleted price tiers ordered by points ascending.
+   */
+  async listAll(): Promise<PriceTierRecord[]> {
+    return this.priceTierMapper.listAll();
+  }
+
+  /**
+   * Lists all ACTIVE, non-deleted price tiers ordered by points ascending.
+   */
+  async listActive(): Promise<PriceTierRecord[]> {
+    return this.priceTierMapper.listActive();
+  }
+
+  /**
+   * Creates a new price tier after validating points uniqueness.
+   */
+  async createTier(
+    actorAccountId: string,
+    rawInput: unknown,
+    traceId?: string
+  ): Promise<PriceTierRecord> {
+    const parsed = CreatePriceTierSchema.safeParse(rawInput);
+    if (!parsed.success) {
+      throw new ApiError('Validation failed', 400, 'VALIDATION_FAILED', parsed.error.flatten());
+    }
+
+    return this.runTx(async (client) => {
+      const existing = await this.priceTierMapper.listAll(client);
+      if (existing.some((tier) => tier.points === parsed.data.points)) {
+        throw new ApiError(
+          `Price tier with ${parsed.data.points} points already exists`,
+          409,
+          'PRICE_TIER_POINTS_EXISTS'
+        );
+      }
+
+      let created: PriceTierRecord;
+      try {
+        created = await this.priceTierMapper.create(
+          {
+            points: parsed.data.points,
+            labelZh: parsed.data.labelZh,
+            labelEn: parsed.data.labelEn,
+            status: 'ACTIVE',
+            createdBy: actorAccountId,
+          },
+          client
+        );
+      } catch (err: unknown) {
+        const pgErr = err as { code?: string };
+        if (pgErr?.code === '23505') {
+          throw new ApiError(
+            `Price tier with ${parsed.data.points} points already exists`,
+            409,
+            'PRICE_TIER_POINTS_EXISTS'
+          );
+        }
+        throw err;
+      }
+
+      await this.auditLogMapper.append(
+        {
+          actorAccountId,
+          module: 'M1B',
+          action: 'PRICE_TIER_CREATED',
+          targetType: 'price_tier',
+          targetId: created.id,
+          beforeState: null,
+          afterState: {
+            points: created.points,
+            labelZh: created.labelZh,
+            labelEn: created.labelEn,
+            status: created.status,
+          },
+          traceId: traceId ?? null,
+        },
+        client
+      );
+
+      return created;
+    });
+  }
+
+  /**
+   * Toggles a price tier between ACTIVE and DISABLED while protecting the last active tier.
+   */
+  async toggleStatus(
+    actorAccountId: string,
+    tierId: string,
+    rawInput: unknown,
+    traceId?: string
+  ): Promise<PriceTierRecord> {
+    const parsed = UpdatePriceTierStatusSchema.safeParse(rawInput);
+    if (!parsed.success) {
+      throw new ApiError('Validation failed', 400, 'VALIDATION_FAILED', parsed.error.flatten());
+    }
+
+    return this.runTx(async (client) => {
+      const existing = await this.priceTierMapper.findById(tierId, client);
+      if (!existing) {
+        throw new ApiError('Price tier not found', 404, 'PRICE_TIER_NOT_FOUND');
+      }
+
+      if (existing.status === 'ACTIVE' && parsed.data.status === 'DISABLED') {
+        const activeCount = await this.priceTierMapper.countActive(client);
+        if (activeCount <= 1) {
+          throw new ApiError(
+            'At least one active price tier must remain',
+            409,
+            'LAST_ACTIVE_PRICE_TIER_REQUIRED'
+          );
+        }
+      }
+
+      if (existing.status === parsed.data.status) {
+        return existing;
+      }
+
+      const updated = await this.priceTierMapper.updateStatus(tierId, parsed.data.status, client);
+      if (!updated) {
+        throw new ApiError('Price tier not found', 404, 'PRICE_TIER_NOT_FOUND');
+      }
+
+      await this.auditLogMapper.append(
+        {
+          actorAccountId,
+          module: 'M1B',
+          action: 'PRICE_TIER_STATUS_UPDATED',
+          targetType: 'price_tier',
+          targetId: tierId,
+          beforeState: { status: existing.status },
+          afterState: { status: updated.status },
+          traceId: traceId ?? null,
+        },
+        client
+      );
+
+      return updated;
+    });
+  }
+
+  /**
+   * Soft-deletes an unused price tier. Fail-Closed if the usage guard is not ready.
+   */
+  async softDeleteUnusedTier(
+    actorAccountId: string,
+    tierId: string,
+    traceId?: string
+  ): Promise<void> {
+    if (!this.priceTierUsageCheckPort.isReady()) {
+      throw new ApiError('Price tier usage guard is not ready', 503, 'GUARD_NOT_READY');
+    }
+
+    await this.runTx(async (client) => {
+      const existing = await this.priceTierMapper.findById(tierId, client);
+      if (!existing) {
+        throw new ApiError('Price tier not found', 404, 'PRICE_TIER_NOT_FOUND');
+      }
+
+      const inUse = await this.priceTierUsageCheckPort.isPriceTierUsed(tierId, client);
+      if (inUse) {
+        throw new ApiError(
+          'Price tier is currently in use and cannot be deleted',
+          409,
+          'PRICE_TIER_IN_USE'
+        );
+      }
+
+      if (existing.status === 'ACTIVE') {
+        const activeCount = await this.priceTierMapper.countActive(client);
+        if (activeCount <= 1) {
+          throw new ApiError(
+            'At least one active price tier must remain',
+            409,
+            'LAST_ACTIVE_PRICE_TIER_REQUIRED'
+          );
+        }
+      }
+
+      const deleted = await this.priceTierMapper.softDelete(tierId, client);
+      if (!deleted) {
+        throw new ApiError('Price tier not found', 404, 'PRICE_TIER_NOT_FOUND');
+      }
+
+      await this.auditLogMapper.append(
+        {
+          actorAccountId,
+          module: 'M1B',
+          action: 'PRICE_TIER_DELETED',
+          targetType: 'price_tier',
+          targetId: tierId,
+          beforeState: {
+            points: existing.points,
+            status: existing.status,
+          },
+          afterState: { deleted: true },
+          traceId: traceId ?? null,
+        },
+        client
+      );
+    });
+  }
+}

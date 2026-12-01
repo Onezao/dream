@@ -17,11 +17,13 @@ import { useI18n } from 'vue-i18n';
 import WorkspaceHeader from './components/WorkspaceHeader.vue';
 import BottomTabBar from './components/BottomTabBar.vue';
 import { useAuthStore } from './stores/auth';
+import { useBadgeStore } from './stores/badge';
 
 const { t } = useI18n();
 const route = useRoute();
 const router = useRouter();
 const authStore = useAuthStore();
+const badgeStore = useBadgeStore();
 
 const showBottomTabs = computed(
   () => authStore.isLoggedIn && !route.meta.public && !route.meta.backTo
@@ -31,6 +33,10 @@ watch(
   () => authStore.isLoggedIn,
   (loggedIn) => {
     if (loggedIn) {
+      badgeStore.initRealtimeBadges(async () => {
+        await authStore.fetchDreamContext();
+      });
+      void badgeStore.refresh('all');
       void authStore.connectRoleInvalidationStream(() => {
         const currentPath = router.currentRoute.value.path;
         if (currentPath.startsWith('/admin') && !authStore.hasAnyRole(['admin'])) {
@@ -39,6 +45,7 @@ watch(
         }
       });
     } else {
+      badgeStore.destroyRealtimeBadges();
       authStore.disconnectRoleInvalidationStream();
     }
   },

@@ -141,16 +141,19 @@ dream-backend/src/
 └── controllers/                 # 按资源域拆分的薄控制器（Zod Fail-Fast + 鉴权，零 SQL 零业务逻辑）
 ```
 
-### 5.3 `dream-worker/src/`（薄调度壳 · 严格对应 `BUSINESS_RULES.md §5`）
+### 5.3 `dream-worker/src/`（无状态 TaskRelay HTTP 执行器 · 严格对应 `BUSINESS_RULES.md §5`）
 
-| Job 文件 (`dream-worker/src/jobs/`) | Cron 调度时刻 (`Asia/Shanghai`) | 调用 `dream-core` 模块 / 工作流 |
+`dream-worker` 禁绝进程内 `node-cron` 与 `setTimeout` 轮询；服务启动（`bootstrap()`）自动幂等调用 `TaskRelayClient.saveQueue` + `saveCron`（**标准 5 位分钟级表达式 + `Asia/Shanghai` + 永久规则 / `<= 31 天` 相邻触发间隔**），并挂载鉴权 HTTP 路由 `POST /internal/jobs/:jobKey` 接收 `TaskRelay` 派发（验签 `x-task-relay-token`，以 `x-relay-scheduled-time` 作为逻辑日期基准）。
+
+| Job 文件 (`dream-worker/src/jobs/`) | TaskRelay Cron (`Asia/Shanghai`) | 调用 `dream-core` 模块 / 工作流 |
 |---|---|---|
-| `dailyCloseLessons.job.ts` | 每日 `02:00` | `settlement/`：前日营业期完结已排 TS 批量流转为 `已结课` |
-| `dailyTrialArchive.job.ts` | 每日 `02:30` | `student/` + `StudentAssetCheckPort`：超 30 天未认领且 5 项清零试课档自动归档 |
-| `dailyUnassignedClassRemind.job.ts` | 每日 `09:00` | `classes/` + `notification/`：待委任老师小班待排滞留满 14 天提醒主理人 |
-| `dailyMaintenanceCleanup.job.ts` | 每日 `03:45` | `shared/` + `notification/`：清理 >90 天 `slot_overrides`、>90/180 天 `notifications`、`notification.messages` 7 天清理 |
-| `pollLeaveAndHold.job.ts` | 每 `10m` / 每 `30m` | `workflows/`：10m 扫描老师请假过点退回待排 + `HOLD` 逾期作废（含周一 `01:00` 清场，豁免 `已传凭证待核`）；30m 扫描续费临期二次提醒 |
-| `weeklyMondayPipeline.job.ts` | 周一 `03:00` / `03:30` / `08:00` / `08:30` | `settlement/` + `workflows/`：依次生成老师周课酬单（`03:00`）、班长周转账草稿（`03:30`）、转账催办（`08:00`）、固定位与小班自动续费扫描（`08:30`） |
+| `staffLifecycle.job.ts` | 每日 `00:05` (`5 0 * * *`) | `teacher/`：到期离职转 `RESIGNED` 与到期预约调价计划落盘（Read-Through 优先，0 误差容忍） |
+| `dailyCloseLessons.job.ts` | 每日 `02:00` (`0 2 * * *`) | `settlement/`：前日营业期完结已排 TS 批量流转为 `已结课` |
+| `trialExpiry.job.ts` (`dailyTrialArchive`) | 每日 `02:30` (`30 2 * * *`) | `student/` + `StudentAssetCheckPort`：超 30 天未认领且 5 项清零试课档自动归档 |
+| `notificationCleanup.job.ts` & `dailyMaintenanceCleanup.job.ts` | 每日 `03:00` / `03:45` (`0 3 * * *` / `45 3 * * *`) | `shared/` + `notification/`：`notification.messages` 7 天清理、>90 天 `slot_overrides`、>90/180 天 `notifications` |
+| `dailyUnassignedClassRemind.job.ts` | 每日 `09:00` (`0 9 * * *`) | `classes/` + `notification/`：待委任老师小班待排滞留满 14 天提醒主理人 |
+| `pollLeaveAndHold.job.ts` | 每 `10m` / 每 `30m` (`*/10 * * * *`, `*/30 * * * *`) | `workflows/`：10m 扫描老师请假过点退回待排 + `HOLD` 逾期作废（含周一 `01:00` 清场，豁免 `已传凭证待核`）；30m 扫描续费临期二次提醒 |
+| `weeklyMondayPipeline.job.ts` | 周一 `03:00` / `03:30` / `08:00` / `08:30` (`0 3 * * 1` 等) | `settlement/` + `workflows/`：依次生成老师周课酬单（`03:00`）、班长周转账草稿（`03:30`）、转账催办（`08:00`）、固定位与小班自动续费扫描（`08:30`）；长耗时走 `202 + completeTask` |
 
 ### 5.4 `dream-frontend/src/`（工作台物理隔离 + PWA 四级缓存）
 

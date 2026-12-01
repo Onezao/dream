@@ -6,6 +6,8 @@ import { telemetryContext } from '@topeetop/telemetry-core';
 import {
   AccountLifecycleService,
   AvatarUploadService,
+  HomeBadgeService,
+  HomeBadgesQueryInput,
   IdentityContextService,
 } from '@topeetop/dream-core';
 import { AuthUser, getIdentityContextService } from '../middlewares/auth.middleware.js';
@@ -16,12 +18,14 @@ export interface MeControllerDeps {
   identityService?: IdentityContextService;
   accountLifecycleService?: AccountLifecycleService;
   avatarUploadService?: AvatarUploadService;
+  homeBadgeService?: HomeBadgeService;
 }
 
 export class MeController {
   private readonly identityService: IdentityContextService;
   private readonly accountLifecycleService: AccountLifecycleService;
   private readonly avatarUploadService: AvatarUploadService;
+  private readonly homeBadgeService: HomeBadgeService;
 
   constructor(deps: MeControllerDeps | IdentityContextService = {}) {
     if (deps instanceof IdentityContextService) {
@@ -31,6 +35,7 @@ export class MeController {
         authAccountPort: new AuthAccountAdapter(),
       });
       this.avatarUploadService = this.createDefaultAvatarUploadService();
+      this.homeBadgeService = new HomeBadgeService();
     } else {
       const resolvedIdentity = deps.identityService ?? getIdentityContextService();
       this.identityService = resolvedIdentity;
@@ -42,6 +47,7 @@ export class MeController {
         });
       this.avatarUploadService =
         deps.avatarUploadService ?? this.createDefaultAvatarUploadService();
+      this.homeBadgeService = deps.homeBadgeService ?? new HomeBadgeService();
     }
   }
 
@@ -127,6 +133,22 @@ export class MeController {
       request.body,
       this.resolveTraceId(request)
     );
+    return reply.status(200).send({ data });
+  };
+
+  /**
+   * 聚合当前账号站内未读数、首页代表通知卡与角色裁剪后的金刚位红点布尔集
+   */
+  getHomeBadges = async (
+    request: FastifyRequest,
+    reply: FastifyReply
+  ): Promise<void> => {
+    this.getAuthenticatedUser(request);
+    if (!request.identity) {
+      throw new ApiError('Authentication token is required', 401, 'UNAUTHORIZED');
+    }
+    const query = (request.query ?? {}) as HomeBadgesQueryInput;
+    const data = await this.homeBadgeService.getHomeBadges(request.identity, query.scope);
     return reply.status(200).send({ data });
   };
 }

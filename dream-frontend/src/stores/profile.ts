@@ -15,6 +15,7 @@ import {
   deleteStudentProfile,
   checkNicknameAvailability,
 } from '../api/profile';
+import { resolveApiErrorMessage } from '../utils/apiError';
 
 const STORAGE_ACTIVE_PROFILE_KEY = 'dream_active_profile_id';
 
@@ -91,7 +92,7 @@ export const useProfileStore = defineStore('profile', () => {
       setProfiles(list);
       return list;
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : '获取学员档案失败';
+      const message = resolveApiErrorMessage(err, undefined, 'FETCH_PROFILES_FAILED');
       error.value = message;
       throw err;
     } finally {
@@ -109,7 +110,7 @@ export const useProfileStore = defineStore('profile', () => {
       selectProfile(created.id);
       return created;
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : '创建学员档案失败';
+      const message = resolveApiErrorMessage(err, undefined, 'CREATE_PROFILE_FAILED');
       error.value = message;
       throw err;
     } finally {
@@ -132,7 +133,7 @@ export const useProfileStore = defineStore('profile', () => {
       }
       return updated;
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : '更新学员档案失败';
+      const message = resolveApiErrorMessage(err, undefined, 'UPDATE_PROFILE_FAILED');
       error.value = message;
       throw err;
     } finally {
@@ -155,7 +156,7 @@ export const useProfileStore = defineStore('profile', () => {
         }
       }
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : '删除学员档案失败';
+      const message = resolveApiErrorMessage(err, undefined, 'DELETE_PROFILE_FAILED');
       error.value = message;
       throw err;
     } finally {

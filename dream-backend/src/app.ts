@@ -11,7 +11,37 @@ import {
   AccountLifecycleService,
   AdminGovernanceService,
   AvatarUploadService,
+  ClassDissolveWorkflow,
+  ClassLifecycleGuardPort,
+  ClassService,
+  ClassStudentService,
+  CoursewareService,
+  CoursewareUsagePort,
+  FileAccessGuardPort,
+  FileStorageService,
+  HomeBadgeService,
   IdentityContextService,
+  LearningProgressAuthPort,
+  LearningProgressService,
+  MonitorHandoverWorkflow,
+  MonitorService,
+  OpsCapsulePort,
+  ParentHomeFeedPort,
+  PriceTierService,
+  PriceTierUsageCheckPort,
+  StaffAccountCheckPort,
+  StaffLifecycleGuardPort,
+  StaffRoleInvalidationPort,
+  StudentArchivePropagationPort,
+  StudentAssetCheckPort,
+  StudentLifecycleService,
+  StudentProfileService,
+  SystemConfigService,
+  TeacherDashboardPort,
+  TeacherService,
+  TeacherStudentAccessPort,
+  TrialStudentService,
+  WorkspaceHomeService,
 } from '@topeetop/dream-core';
 import { loadConfig, loadConfigAsync } from './config/env.config.js';
 import { setIdentityContextService } from './middlewares/auth.middleware.js';
@@ -24,12 +54,47 @@ import {
 } from './plugins/authCore.plugin.js';
 import { meRoutes } from './routes/me.routes.js';
 import { adminRoutes } from './routes/admin.routes.js';
+import { filesRoutes } from './routes/files.routes.js';
+import { workspaceRoutes } from './routes/workspace.routes.js';
+import { studentsRoutes } from './routes/students.routes.js';
+import { staffRoutes } from './routes/staff.routes.js';
+import { classesCoursewareRoutes } from './routes/classesCourseware.routes.js';
 
 export interface BuildAppOptions {
   identityService?: IdentityContextService;
   adminGovernanceService?: AdminGovernanceService;
   accountLifecycleService?: AccountLifecycleService;
   avatarUploadService?: AvatarUploadService;
+  fileStorageService?: FileStorageService;
+  fileAccessGuard?: FileAccessGuardPort;
+  systemConfigService?: SystemConfigService;
+  homeBadgeService?: HomeBadgeService;
+  workspaceHomeService?: WorkspaceHomeService;
+  parentHomeFeedPort?: ParentHomeFeedPort;
+  teacherDashboardPort?: TeacherDashboardPort;
+  opsCapsulePort?: OpsCapsulePort;
+  studentProfileService?: StudentProfileService;
+  trialStudentService?: TrialStudentService;
+  studentLifecycleService?: StudentLifecycleService;
+  staffAccountCheckPort?: StaffAccountCheckPort;
+  teacherStudentAccessPort?: TeacherStudentAccessPort;
+  studentAssetCheckPort?: StudentAssetCheckPort;
+  studentArchivePropagationPort?: StudentArchivePropagationPort;
+  priceTierService?: PriceTierService;
+  teacherService?: TeacherService;
+  monitorService?: MonitorService;
+  monitorHandoverWorkflow?: MonitorHandoverWorkflow;
+  priceTierUsageCheckPort?: PriceTierUsageCheckPort;
+  staffLifecycleGuardPort?: StaffLifecycleGuardPort;
+  staffRoleInvalidationPort?: StaffRoleInvalidationPort;
+  classService?: ClassService;
+  classStudentService?: ClassStudentService;
+  coursewareService?: CoursewareService;
+  learningProgressService?: LearningProgressService;
+  classDissolveWorkflow?: ClassDissolveWorkflow;
+  classLifecycleGuardPort?: ClassLifecycleGuardPort;
+  coursewareUsagePort?: CoursewareUsagePort;
+  learningProgressAuthPort?: LearningProgressAuthPort;
   mountAuthPlugin?: boolean;
   mountNotificationPlugin?: boolean;
   skipDbInit?: boolean;
@@ -90,10 +155,17 @@ export async function buildApp(options?: BuildAppOptions) {
   // 6. 全局异常拦截器 (统合 ApiError 标准格式 + maskPII 脱敏日志)
   app.setErrorHandler((error, _request, reply) => {
     if (ApiError.isApiError(error) || error instanceof ApiError) {
-      const apiErr = error as ApiError;
+      const apiErr = error as ApiError & { details?: unknown };
+      const details = apiErr.details;
+      const matchedWords =
+        details && typeof details === 'object' && 'matchedWords' in details
+          ? (details as { matchedWords?: unknown }).matchedWords
+          : undefined;
       return reply.status(apiErr.statusCode).send({
         error: apiErr.message,
         code: (apiErr as any).code || apiErr.errorCode || 'BUSINESS_ERROR',
+        ...(details !== undefined ? { details } : {}),
+        ...(matchedWords !== undefined ? { matchedWords } : {}),
         timestamp: new Date().toISOString(),
       });
     }
@@ -120,7 +192,8 @@ export async function buildApp(options?: BuildAppOptions) {
   let notificationManager: NotificationManager | null = null;
 
   const shouldMountNotification =
-    options?.mountNotificationPlugin ?? (Boolean(jwtProvider) && !options?.skipDbInit);
+    options?.mountNotificationPlugin ??
+    (config.MOUNT_NOTIFICATION_PLUGIN && Boolean(jwtProvider) && !options?.skipDbInit);
   if (shouldMountNotification && jwtProvider) {
     const infra = await registerNotificationPlugin(app, config, jwtProvider, {
       skipPollerInit: options?.skipDbInit || config.NODE_ENV === 'test',
@@ -148,6 +221,7 @@ export async function buildApp(options?: BuildAppOptions) {
     service: options?.identityService,
     accountLifecycleService: options?.accountLifecycleService,
     avatarUploadService: options?.avatarUploadService,
+    homeBadgeService: options?.homeBadgeService,
   });
 
   await app.register(adminRoutes, {
@@ -155,6 +229,57 @@ export async function buildApp(options?: BuildAppOptions) {
     adminGovernanceService: options?.adminGovernanceService,
     identityService: options?.identityService,
     roleInvalidationNotifier,
+    systemConfigService: options?.systemConfigService,
+  });
+
+  await app.register(filesRoutes, {
+    prefix: '/api/dream/v1',
+    fileStorageService: options?.fileStorageService,
+    fileAccessGuard: options?.fileAccessGuard,
+  });
+
+  await app.register(workspaceRoutes, {
+    prefix: '/api/dream/v1',
+    workspaceHomeService: options?.workspaceHomeService,
+    systemConfigService: options?.systemConfigService,
+    parentHomeFeedPort: options?.parentHomeFeedPort,
+    teacherDashboardPort: options?.teacherDashboardPort,
+    opsCapsulePort: options?.opsCapsulePort,
+  });
+
+  await app.register(studentsRoutes, {
+    prefix: '/api/dream/v1',
+    studentProfileService: options?.studentProfileService,
+    trialStudentService: options?.trialStudentService,
+    studentLifecycleService: options?.studentLifecycleService,
+    staffAccountCheckPort: options?.staffAccountCheckPort,
+    teacherStudentAccessPort: options?.teacherStudentAccessPort,
+    studentAssetCheckPort: options?.studentAssetCheckPort,
+    studentArchivePropagationPort: options?.studentArchivePropagationPort,
+  });
+
+  await app.register(staffRoutes, {
+    prefix: '/api/dream/v1',
+    priceTierService: options?.priceTierService,
+    teacherService: options?.teacherService,
+    monitorService: options?.monitorService,
+    monitorHandoverWorkflow: options?.monitorHandoverWorkflow,
+    priceTierUsageCheckPort: options?.priceTierUsageCheckPort,
+    staffLifecycleGuardPort: options?.staffLifecycleGuardPort,
+    staffRoleInvalidationPort: options?.staffRoleInvalidationPort,
+  });
+
+  await app.register(classesCoursewareRoutes, {
+    prefix: '/api/dream/v1',
+    classService: options?.classService,
+    classStudentService: options?.classStudentService,
+    coursewareService: options?.coursewareService,
+    learningProgressService: options?.learningProgressService,
+    classDissolveWorkflow: options?.classDissolveWorkflow,
+    classLifecycleGuardPort: options?.classLifecycleGuardPort,
+    coursewareUsagePort: options?.coursewareUsagePort,
+    learningProgressAuthPort: options?.learningProgressAuthPort,
+    systemConfigService: options?.systemConfigService,
   });
 
   return app;

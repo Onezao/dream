@@ -1,0 +1,293 @@
+/** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
+
+import type { FastifyPluginAsync } from 'fastify';
+import { ZodTypeProvider } from 'fastify-type-provider-zod';
+import { z } from 'zod';
+import {
+  AppointMonitorSchema,
+  CreatePriceTierSchema,
+  CreateTeacherSchema,
+  MonitorHandoverWorkflow,
+  MonitorService,
+  PriceTierService,
+  PriceTierUsageCheckPort,
+  StaffLifecycleGuardPort,
+  StaffRoleInvalidationPort,
+  TeacherResignationSchema,
+  TeacherService,
+  UpdatePriceTierStatusSchema,
+  UpdateTeacherProfileSchema,
+  UpdateTeacherWeeklyTemplateSchema,
+} from '@topeetop/dream-core';
+import {
+  authenticateAndResolveProfile,
+  requireRole,
+  verifyActiveAccount,
+} from '../middlewares/auth.middleware.js';
+import { StaffController } from '../controllers/StaffController.js';
+
+export interface StaffRouteOptions {
+  priceTierService?: PriceTierService;
+  teacherService?: TeacherService;
+  monitorService?: MonitorService;
+  monitorHandoverWorkflow?: MonitorHandoverWorkflow;
+  priceTierUsageCheckPort?: PriceTierUsageCheckPort;
+  staffLifecycleGuardPort?: StaffLifecycleGuardPort;
+  staffRoleInvalidationPort?: StaffRoleInvalidationPort;
+}
+
+const IdParamsSchema = z.object({
+  id: z.string().trim().min(1).max(32),
+});
+
+const PublicTeacherQuerySchema = z.object({
+  priceTierId: z.string().trim().min(1).max(12).optional(),
+});
+
+const TeacherPriceChangeBodySchema = z.object({
+  priceTierId: z.string().trim().min(1).max(12),
+  reason: z.string().trim().max(500).optional(),
+});
+
+const MonitorHandoverBodySchema = z.object({
+  toMonitorId: z.string().trim().min(1).max(12),
+  reason: z.string().trim().min(1).max(500),
+});
+
+const UpdateMonitorQrBodySchema = z.object({
+  wechatQrKey: z.string().trim().max(255).nullable(),
+});
+
+export const staffRoutes: FastifyPluginAsync<StaffRouteOptions> = async (
+  fastify,
+  options
+): Promise<void> => {
+  const controller = new StaffController({
+    priceTierService: options?.priceTierService,
+    teacherService: options?.teacherService,
+    monitorService: options?.monitorService,
+    monitorHandoverWorkflow: options?.monitorHandoverWorkflow,
+    priceTierUsageCheckPort: options?.priceTierUsageCheckPort,
+    staffLifecycleGuardPort: options?.staffLifecycleGuardPort,
+    staffRoleInvalidationPort: options?.staffRoleInvalidationPort,
+  });
+
+  const server = fastify.withTypeProvider<ZodTypeProvider>();
+  server.addHook('preHandler', authenticateAndResolveProfile);
+
+  // ==========================================
+  // Public / Authenticated Teacher Directory
+  // ==========================================
+
+  server.get(
+    '/teachers/public',
+    {
+      schema: { querystring: PublicTeacherQuerySchema },
+    },
+    controller.getPublicTeachers
+  );
+
+  // ==========================================
+  // Admin Price Tiers
+  // ==========================================
+
+  server.get(
+    '/admin/price-tiers',
+    {
+      preHandler: [requireRole('admin')],
+    },
+    controller.listPriceTiers
+  );
+
+  server.post(
+    '/admin/price-tiers',
+    {
+      preHandler: [requireRole('admin'), verifyActiveAccount],
+      schema: { body: CreatePriceTierSchema },
+    },
+    controller.createPriceTier
+  );
+
+  server.patch(
+    '/admin/price-tiers/:id/status',
+    {
+      preHandler: [requireRole('admin'), verifyActiveAccount],
+      schema: { params: IdParamsSchema, body: UpdatePriceTierStatusSchema },
+    },
+    controller.togglePriceTierStatus
+  );
+
+  server.delete(
+    '/admin/price-tiers/:id',
+    {
+      preHandler: [requireRole('admin'), verifyActiveAccount],
+      schema: { params: IdParamsSchema },
+    },
+    controller.deletePriceTier
+  );
+
+  // ==========================================
+  // Admin Teacher Management
+  // ==========================================
+
+  server.get(
+    '/admin/teachers',
+    {
+      preHandler: [requireRole('admin')],
+    },
+    controller.listAdminTeachers
+  );
+
+  server.post(
+    '/admin/teachers',
+    {
+      preHandler: [requireRole('admin'), verifyActiveAccount],
+      schema: { body: CreateTeacherSchema },
+    },
+    controller.createTeacher
+  );
+
+  server.patch(
+    '/admin/teachers/:id',
+    {
+      preHandler: [requireRole('admin'), verifyActiveAccount],
+      schema: { params: IdParamsSchema, body: UpdateTeacherProfileSchema },
+    },
+    controller.updateAdminTeacher
+  );
+
+  server.put(
+    '/admin/teachers/:id/price/immediate',
+    {
+      preHandler: [requireRole('admin'), verifyActiveAccount],
+      schema: { params: IdParamsSchema, body: TeacherPriceChangeBodySchema },
+    },
+    controller.updateTeacherImmediatePrice
+  );
+
+  server.post(
+    '/admin/teachers/:id/price/schedule',
+    {
+      preHandler: [requireRole('admin'), verifyActiveAccount],
+      schema: { params: IdParamsSchema, body: TeacherPriceChangeBodySchema },
+    },
+    controller.scheduleTeacherPrice
+  );
+
+  server.post(
+    '/admin/teachers/:id/resign',
+    {
+      preHandler: [requireRole('admin'), verifyActiveAccount],
+      schema: { params: IdParamsSchema, body: TeacherResignationSchema },
+    },
+    controller.resignTeacher
+  );
+
+  server.get(
+    '/admin/teachers/:id/weekly-template',
+    {
+      preHandler: [requireRole('admin')],
+      schema: { params: IdParamsSchema },
+    },
+    controller.getAdminTeacherWeeklyTemplate
+  );
+
+  server.put(
+    '/admin/teachers/:id/weekly-template',
+    {
+      preHandler: [requireRole('admin'), verifyActiveAccount],
+      schema: { params: IdParamsSchema, body: UpdateTeacherWeeklyTemplateSchema },
+    },
+    controller.updateAdminTeacherWeeklyTemplate
+  );
+
+  // ==========================================
+  // Monitor Teacher Management & Self QR
+  // ==========================================
+
+  server.get(
+    '/monitor/teachers',
+    {
+      preHandler: [requireRole('monitor')],
+    },
+    controller.listMonitorTeachers
+  );
+
+  server.patch(
+    '/monitor/teachers/:id',
+    {
+      preHandler: [requireRole('monitor'), verifyActiveAccount],
+      schema: { params: IdParamsSchema, body: UpdateTeacherProfileSchema },
+    },
+    controller.updateMonitorTeacher
+  );
+
+  server.patch(
+    '/monitor/me/qr',
+    {
+      preHandler: [requireRole('monitor'), verifyActiveAccount],
+      schema: { body: UpdateMonitorQrBodySchema },
+    },
+    controller.updateMyMonitorQr
+  );
+
+  // ==========================================
+  // Teacher Self Weekly Availability
+  // ==========================================
+
+  server.get(
+    '/teacher/me/weekly-template',
+    {
+      preHandler: [requireRole('teacher')],
+    },
+    controller.getMyWeeklyTemplate
+  );
+
+  server.put(
+    '/teacher/me/weekly-template',
+    {
+      preHandler: [requireRole('teacher'), verifyActiveAccount],
+      schema: { body: UpdateTeacherWeeklyTemplateSchema },
+    },
+    controller.updateMyWeeklyTemplate
+  );
+
+  // ==========================================
+  // Admin Monitor Governance
+  // ==========================================
+
+  server.get(
+    '/admin/monitors',
+    {
+      preHandler: [requireRole('admin')],
+    },
+    controller.listMonitors
+  );
+
+  server.post(
+    '/admin/monitors/appoint',
+    {
+      preHandler: [requireRole('admin'), verifyActiveAccount],
+      schema: { body: AppointMonitorSchema },
+    },
+    controller.appointMonitor
+  );
+
+  server.post(
+    '/admin/monitors/:id/handover',
+    {
+      preHandler: [requireRole('admin'), verifyActiveAccount],
+      schema: { params: IdParamsSchema, body: MonitorHandoverBodySchema },
+    },
+    controller.handoverMonitor
+  );
+
+  server.post(
+    '/admin/monitors/:id/resign',
+    {
+      preHandler: [requireRole('admin'), verifyActiveAccount],
+      schema: { params: IdParamsSchema },
+    },
+    controller.resignMonitor
+  );
+};

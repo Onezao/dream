@@ -289,6 +289,7 @@ const envSchema = z.object({
   // CORS & Network
   CORS_ORIGIN: z.string().default('*'),
   MOUNT_AUTH_PLUGIN: envBoolean(true),
+  MOUNT_NOTIFICATION_PLUGIN: envBoolean(true),
   AUTH_BASE_URL: z.string().default('http://127.0.0.1:8070'),
 
   // Cache
@@ -304,6 +305,7 @@ const envSchema = z.object({
 
   // S3 / R2 Cloudflare
   S3_BUCKET: z.string().min(1).default('topee-st'),
+  S3_PRIVATE_BUCKET: z.string().min(1).optional(),
   S3_REGION: z.string().default('auto'),
   S3_ENDPOINT: z.string().default('https://06c8433e36655d05fb8093031bd61394.r2.cloudflarestorage.com/'),
   S3_PUBLIC_DOMAIN: z.string().default('https://st.topee.top'),
@@ -388,6 +390,7 @@ function buildRawResolvedEnv(decryptedOverrides?: Map<string, string | undefined
     JWT_CURRENT_PUBLIC_KEY: jwtPublicKey,
     JWT_PREVIOUS_PUBLIC_KEY: jwtPrevPublicKey,
     S3_BUCKET: process.env.S3_BUCKET || process.env.R2_BUCKET,
+    S3_PRIVATE_BUCKET: process.env.S3_PRIVATE_BUCKET || process.env.R2_PRIVATE_BUCKET,
     S3_REGION: process.env.S3_REGION || process.env.R2_REGION,
     S3_ENDPOINT: process.env.S3_ENDPOINT || process.env.R2_ENDPOINT,
     S3_PUBLIC_DOMAIN:
@@ -412,7 +415,23 @@ function finalizeConfig(rawEnv: Record<string, unknown>): AppConfig {
     process.exit(1);
   }
 
-  const config = result.data;
+  if (
+    result.data.NODE_ENV !== 'test' &&
+    result.data.MOUNT_NOTIFICATION_PLUGIN &&
+    !result.data.SECRET_MASTER_KEY?.trim()
+  ) {
+    console.error(
+      '[Config] FATAL: SECRET_MASTER_KEY is required in non-test environments when SSE/notification plugin is enabled.'
+    );
+    process.exit(1);
+  }
+
+  const config: AppConfig = {
+    ...result.data,
+    S3_PRIVATE_BUCKET:
+      result.data.S3_PRIVATE_BUCKET ||
+      (result.data.NODE_ENV !== 'production' ? result.data.S3_BUCKET : undefined),
+  };
   process.env.DB_URL = config.DB_URL;
   if (config.TASK_RELAY_TOKEN) {
     process.env.TASK_RELAY_TOKEN = config.TASK_RELAY_TOKEN;

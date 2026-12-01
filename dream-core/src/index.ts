@@ -2,4 +2,12 @@
 
 export * from './types/index.js';
 export * from './db/index.js';
+export * from './modules/classes/index.js';
+export * from './modules/courseware/index.js';
 export * from './modules/identity/index.js';
+export * from './modules/m0/index.js';
+export * from './modules/shared/index.js';
+export * from './modules/student/index.js';
+export * from './modules/teacher/index.js';
+export * from './modules/workflows/index.js';
+export * from './modules/workspace/index.js';

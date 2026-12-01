@@ -33,30 +33,47 @@ export class MonitorProfileMapper extends BaseMapper<MonitorProfileRow> {
   }
 
   /**
-   * 创建班长档案记录
+   * Creates a monitor profile record.
    */
   async create(
     data: CreateMonitorProfileDbInput,
     client?: PoolClient
   ): Promise<MonitorProfileRecord> {
     const id = data.id || generateShortUuid();
+    const status = data.status ?? 'ACTIVE';
     const phone = data.phone ?? null;
+    const wechatQrKey = data.wechatQrKey ?? null;
+    const appointedBy = data.appointedBy ?? null;
+    const appointedAt = data.appointedAt ?? new Date();
 
     const sql = `
       INSERT INTO ${this.fullTableName} (
         id,
         account_id,
+        status,
         display_name,
         phone,
+        wechat_qr_key,
+        appointed_by,
+        appointed_at,
         created_at,
         updated_at
       ) VALUES (
-        $1, $2, $3, $4, NOW(), NOW()
+        $1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW()
       )
       RETURNING *;
     `;
 
-    const params: unknown[] = [id, data.accountId, data.displayName, phone];
+    const params: unknown[] = [
+      id,
+      data.accountId,
+      status,
+      data.displayName,
+      phone,
+      wechatQrKey,
+      appointedBy,
+      appointedAt,
+    ];
     const row = await this.executeQuerySingle<MonitorProfileRow>(sql, params, client);
     if (!row) {
       throw new Error('Failed to create monitor profile record: no row returned');
@@ -66,7 +83,7 @@ export class MonitorProfileMapper extends BaseMapper<MonitorProfileRow> {
   }
 
   /**
-   * 按 ID 查询有效班长档案
+   * Finds an active (non-deleted) monitor profile by ID.
    */
   async findById(id: string, client?: PoolClient): Promise<MonitorProfileRecord | null> {
     const sql = `
@@ -81,7 +98,22 @@ export class MonitorProfileMapper extends BaseMapper<MonitorProfileRow> {
   }
 
   /**
-   * 按账号 ID (account_id) 查询有效班长档案
+   * Finds a non-deleted monitor profile by ID with row-level lock (FOR UPDATE).
+   */
+  async findByIdForUpdate(id: string, client: PoolClient): Promise<MonitorProfileRecord | null> {
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE id = $1 AND deleted_at IS NULL
+      FOR UPDATE;
+    `;
+
+    const row = await this.executeQuerySingle<MonitorProfileRow>(sql, [id], client);
+    return row ? mapRowToMonitorProfileRecord(row) : null;
+  }
+
+  /**
+   * Finds a non-deleted monitor profile by account ID.
    */
   async findByAccountId(accountId: string, client?: PoolClient): Promise<MonitorProfileRecord | null> {
     const sql = `
@@ -96,7 +128,7 @@ export class MonitorProfileMapper extends BaseMapper<MonitorProfileRow> {
   }
 
   /**
-   * 按账号 ID 查询处于 ACTIVE 状态且未软删除的班长档案
+   * Finds an ACTIVE, non-deleted monitor profile by account ID.
    */
   async findActiveByAccountId(
     accountId: string,
@@ -114,7 +146,7 @@ export class MonitorProfileMapper extends BaseMapper<MonitorProfileRow> {
   }
 
   /**
-   * 查询所有处于 ACTIVE 或 HANDOVER_FROZEN 状态且未软删除的班长最小身份列表
+   * Lists minimal summaries for all ACTIVE or HANDOVER_FROZEN monitors.
    */
   async findAllActiveMinimal(client?: PoolClient): Promise<MonitorProfileMinimal[]> {
     const sql = `
@@ -134,7 +166,7 @@ export class MonitorProfileMapper extends BaseMapper<MonitorProfileRow> {
   }
 
   /**
-   * 校验账号名下是否存在阻塞注销的班长档案 (ACTIVE 或 HANDOVER_FROZEN)
+   * Checks whether an account has an ACTIVE or HANDOVER_FROZEN monitor profile blocking deactivation.
    */
   async hasBlockingByAccountId(accountId: string, client?: PoolClient): Promise<boolean> {
     const sql = `
@@ -151,7 +183,7 @@ export class MonitorProfileMapper extends BaseMapper<MonitorProfileRow> {
   }
 
   /**
-   * 查询所有有效班长档案列表
+   * Lists all non-deleted monitor profiles.
    */
   async listAll(client?: PoolClient): Promise<MonitorProfileRecord[]> {
     const sql = `
@@ -166,7 +198,7 @@ export class MonitorProfileMapper extends BaseMapper<MonitorProfileRow> {
   }
 
   /**
-   * 更新班长档案
+   * Updates monitor profile fields.
    */
   async update(
     id: string,
@@ -177,6 +209,10 @@ export class MonitorProfileMapper extends BaseMapper<MonitorProfileRow> {
     const params: unknown[] = [id];
     let paramIndex = 2;
 
+    if (data.status !== undefined) {
+      setClauses.push(`status = $${paramIndex++}`);
+      params.push(data.status);
+    }
     if (data.displayName !== undefined) {
       setClauses.push(`display_name = $${paramIndex++}`);
       params.push(data.displayName);
@@ -184,6 +220,26 @@ export class MonitorProfileMapper extends BaseMapper<MonitorProfileRow> {
     if (data.phone !== undefined) {
       setClauses.push(`phone = $${paramIndex++}`);
       params.push(data.phone);
+    }
+    if (data.wechatQrKey !== undefined) {
+      setClauses.push(`wechat_qr_key = $${paramIndex++}`);
+      params.push(data.wechatQrKey);
+    }
+    if (data.handoverFrozenAt !== undefined) {
+      setClauses.push(`handover_frozen_at = $${paramIndex++}`);
+      params.push(data.handoverFrozenAt);
+    }
+    if (data.handoverExpiresAt !== undefined) {
+      setClauses.push(`handover_expires_at = $${paramIndex++}`);
+      params.push(data.handoverExpiresAt);
+    }
+    if (data.resignedAt !== undefined) {
+      setClauses.push(`resigned_at = $${paramIndex++}`);
+      params.push(data.resignedAt);
+    }
+    if (data.resignedBy !== undefined) {
+      setClauses.push(`resigned_by = $${paramIndex++}`);
+      params.push(data.resignedBy);
     }
 
     if (setClauses.length === 0) {

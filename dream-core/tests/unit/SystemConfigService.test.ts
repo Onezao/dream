@@ -1,0 +1,222 @@
+/** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
+
+import type { PoolClient } from 'pg';
+import { DatabaseService } from '@topeetop/shared-core';
+import { AuditLogMapper } from '../../src/db/AuditLogMapper.js';
+import { SystemConfigMapper, SystemConfigRecord } from '../../src/db/SystemConfigMapper.js';
+import { SystemConfigService } from '../../src/modules/shared/index.js';
+
+function makeRecord(overrides: Partial<SystemConfigRecord>): SystemConfigRecord {
+  return {
+    id: 'cfg000000001',
+    configKey: 'parent_leave_cutoff_hours',
+    valueJson: 24,
+    description: 'Leave cutoff hours',
+    isEditable: true,
+    isLockedImmutable: false,
+    updatedBy: null,
+    createdAt: new Date('2026-11-24T00:00:00Z'),
+    updatedAt: new Date('2026-11-24T00:00:00Z'),
+    deletedAt: null,
+    ...overrides,
+  };
+}
+
+describe('SystemConfigService (Unit Tests)', () => {
+  let mockClient: PoolClient;
+  let mockDb: jest.Mocked<DatabaseService>;
+  let mockConfigMapper: jest.Mocked<
+    Pick<SystemConfigMapper, 'findAllActive' | 'findByKey' | 'updateMutableValue'>
+  >;
+  let mockAuditMapper: jest.Mocked<Pick<AuditLogMapper, 'append'>>;
+  let nowMs: number;
+  let service: SystemConfigService;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    nowMs = 60_000 * 1000;
+    mockClient = { query: jest.fn(), release: jest.fn() } as unknown as PoolClient;
+    mockDb = {
+      executeTx: jest.fn(async (cb: (client: PoolClient) => Promise<unknown>) => cb(mockClient)),
+    } as unknown as jest.Mocked<DatabaseService>;
+
+    mockConfigMapper = {
+      findAllActive: jest.fn().mockResolvedValue([
+        makeRecord({
+          id: 'cfg_anchor01',
+          configKey: 'global_4week_anchor_monday',
+          valueJson: '2026-01-05',
+          isEditable: false,
+          isLockedImmutable: true,
+        }),
+        makeRecord({
+          id: 'cfg_p0_plc01',
+          configKey: 'parent_leave_cutoff_hours',
+          valueJson: 24,
+          isEditable: true,
+          isLockedImmutable: false,
+        }),
+      ]),
+      findByKey: jest.fn(),
+      updateMutableValue: jest.fn(),
+    };
+
+    mockAuditMapper = {
+      append: jest.fn().mockResolvedValue({ id: 'aud000000001' }),
+    };
+
+    service = new SystemConfigService({
+      db: mockDb,
+      systemConfigMapper: mockConfigMapper as unknown as SystemConfigMapper,
+      auditLogMapper: mockAuditMapper as unknown as AuditLogMapper,
+      now: () => nowMs,
+    });
+  });
+
+  it('should cache listConfigs and getConfigValue within the same minute bucket', async () => {
+    const list1 = await service.listConfigs();
+    const list2 = await service.listConfigs();
+    const anchor = await service.getConfigValue<string>('global_4week_anchor_monday');
+    const cutoff = await service.getConfigValue<number>('parent_leave_cutoff_hours');
+
+    expect(list1).toHaveLength(2);
+    expect(list2).toHaveLength(2);
+    expect(anchor).toBe('2026-01-05');
+    expect(cutoff).toBe(24);
+    expect(mockConfigMapper.findAllActive).toHaveBeenCalledTimes(1);
+
+    await expect(service.getConfigValue('missing_key')).rejects.toMatchObject({
+      statusCode: 404,
+      errorCode: 'CONFIG_NOT_FOUND',
+    });
+  });
+
+  it('should reject updates to immutable or non-editable configs with 403 CONFIG_IMMUTABLE', async () => {
+    mockConfigMapper.findByKey.mockResolvedValueOnce(
+      makeRecord({
+        id: 'cfg_anchor01',
+        configKey: 'global_4week_anchor_monday',
+        valueJson: '2026-01-05',
+        isEditable: false,
+        isLockedImmutable: true,
+      })
+    );
+
+    await expect(
+      service.updateMutableConfig(
+        'global_4week_anchor_monday',
+        '2026-02-02',
+        'Try changing anchor',
+        'adm000000001',
+        'trace-1'
+      )
+    ).rejects.toMatchObject({
+      statusCode: 403,
+      errorCode: 'CONFIG_IMMUTABLE',
+    });
+
+    expect(mockDb.executeTx).not.toHaveBeenCalled();
+  });
+
+  it('should validate P0 mutable config schemas and reject invalid payloads with 400 VALIDATION_FAILED', async () => {
+    mockConfigMapper.findByKey.mockResolvedValueOnce(
+      makeRecord({
+        id: 'cfg_p0_tbw01',
+        configKey: 'temp_booking_window_days',
+        valueJson: { minDays: 1, maxDays: 7 },
+      })
+    );
+
+    await expect(
+      service.updateMutableConfig(
+        'temp_booking_window_days',
+        { minDays: 10, maxDays: 3 },
+        'Invalid window',
+        'adm000000001'
+      )
+    ).rejects.toMatchObject({
+      statusCode: 400,
+      errorCode: 'VALIDATION_FAILED',
+    });
+
+    mockConfigMapper.findByKey.mockResolvedValueOnce(
+      makeRecord({
+        id: 'cfg_p0_taa01',
+        configKey: 'teacher_anomaly_alert_threshold',
+        valueJson: { rollingDays: 30, ratioLimit: 0.125, countLimit: 4 },
+      })
+    );
+
+    await expect(
+      service.updateMutableConfig(
+        'teacher_anomaly_alert_threshold',
+        { rollingDays: 30, ratioLimit: 1.5, countLimit: 4 },
+        'Invalid ratio',
+        'adm000000001'
+      )
+    ).rejects.toMatchObject({
+      statusCode: 400,
+      errorCode: 'VALIDATION_FAILED',
+    });
+  });
+
+  it('should update mutable config in tx, append audit log, and invalidate cache', async () => {
+    // Prime cache
+    expect(await service.getConfigValue<number>('parent_leave_cutoff_hours')).toBe(24);
+    expect(mockConfigMapper.findAllActive).toHaveBeenCalledTimes(1);
+
+    const existing = makeRecord({
+      id: 'cfg_p0_plc01',
+      configKey: 'parent_leave_cutoff_hours',
+      valueJson: 24,
+    });
+    const updated = makeRecord({
+      id: 'cfg_p0_plc01',
+      configKey: 'parent_leave_cutoff_hours',
+      valueJson: 12,
+      updatedBy: 'adm000000001',
+    });
+
+    mockConfigMapper.findByKey.mockResolvedValueOnce(existing);
+    mockConfigMapper.updateMutableValue.mockResolvedValueOnce(updated);
+    mockConfigMapper.findAllActive.mockResolvedValueOnce([updated]);
+
+    const res = await service.updateMutableConfig(
+      'parent_leave_cutoff_hours',
+      12,
+      'Holiday adjustment',
+      'adm000000001',
+      'trace-cfg-1'
+    );
+
+    expect(res.valueJson).toBe(12);
+    expect(mockDb.executeTx).toHaveBeenCalledTimes(1);
+    expect(mockConfigMapper.updateMutableValue).toHaveBeenCalledWith(
+      'parent_leave_cutoff_hours',
+      12,
+      'adm000000001',
+      mockClient
+    );
+    expect(mockAuditMapper.append).toHaveBeenCalledWith(
+      {
+        actorAccountId: 'adm000000001',
+        module: 'M0A',
+        action: 'SYSTEM_CONFIG_UPDATED',
+        targetType: 'system_config',
+        targetId: 'cfg_p0_plc01',
+        beforeState: { configKey: 'parent_leave_cutoff_hours', valueJson: 24 },
+        afterState: {
+          configKey: 'parent_leave_cutoff_hours',
+          valueJson: 12,
+          reason: 'Holiday adjustment',
+        },
+        traceId: 'trace-cfg-1',
+      },
+      mockClient
+    );
+
+    // Cache must be invalidated so next read fetches updated value even in same minute bucket
+    expect(await service.getConfigValue<number>('parent_leave_cutoff_hours')).toBe(12);
+    expect(mockConfigMapper.findAllActive).toHaveBeenCalledTimes(2);
+  });
+});

@@ -39,7 +39,7 @@
 ## 3. 范围边界 (Scope)
 
 ### ✅ 本期必须交付 (In Scope - V1)
-1. **数据库迁移 (`db-schema/migration_v008_m1c_m1e_classes_courseware.sql`)**：
+1. **数据库迁移 (`db-schema/migration_v009_m1c_m1e_classes_courseware.sql`)**：
    - 新建 `dream.classes`、`dream.class_students`、`dream.coursewares`、`dream.courseware_levels`、`dream.learning_progress` 5 张核心表及相关部分唯一索引与外键约束；状态流转与字段变更审计复用 `dream.audit_logs`。
 2. **`dream-core` (`L0` 5 个 Mapper + `L2 classes/` & `L2 courseware/` + `L5 ClassDissolveWorkflow`)**：
    - 新增 `ClassMapper`、`ClassStudentMapper`、`CoursewareMapper`、`CoursewareLevelMapper`、`LearningProgressMapper`（100% 继承 `BaseMapper` + DI）；
@@ -321,7 +321,7 @@ export const UpdateLearningProgressNoteSchema = z.object({
 
 ### 4.4 数据库存储与模型设计 (Database Modeling)
 
-全部表归属单 Schema `dream.`，主键为 `VARCHAR(12)`（`generateShortUuid()`），迁移脚本 `db-schema/migration_v008_m1c_m1e_classes_courseware.sql`：
+全部表归属单 Schema `dream.`，主键为 `VARCHAR(12)`（`generateShortUuid()`），迁移脚本 `db-schema/migration_v009_m1c_m1e_classes_courseware.sql`：
 
 ```sql
 -- 1. 1vN 小班主表 (严格纯化为 1vN，零 1v1 虚拟班级)
@@ -481,7 +481,7 @@ ON dream.learning_progress (target_type, target_id, status, sort_order ASC);
    - 选图阶段**不限制原始图片大小**；课件封面（`courseware_cover`）与分级样图（`courseware_sample`）在前端浏览器统一按与 `teacher_photo` 相同的管道等比例缩放至最大宽 **`768px`** 并导出 `image/webp`（`<= 1MB`），复用 [infra_shared_foundations.md](./infra_shared_foundations.md#L219-L220) 公开前缀预签名直传，数据库仅存相对 `key`。
 4. **Fail-Closed 守卫与 `dream-worker` 每日 `09:00 UTC+8` 滞留提醒**：
    - 在 `M2A`/`M3A`/`M5A` 真实适配器上线前，`ClassLifecycleGuardPort.isReady()` 与 `CoursewareUsagePort.isReady()` 默认注入 `FailClosedGuardStub`：触发小班归档、提前结课解散或删除课件/级别均返回 `503 GUARD_NOT_READY`；
-   - `dream-worker` 注册 `dailyUnassignedClassRemind.job.ts`（`0 0 9 * * *` `Asia/Shanghai`）：查询 `status = 'ACTIVE' AND teacher_profile_id IS NULL` 且存在未排 `TS` 距裂变创建已满 `14 天 (336h)` 的小班，调用 M4 向该班当前 `monitor_profile_id` 对应账号（`receivePerspective: 'MONITOR'`）投递受控标签 **`[教学协同]`**（`LEARN_SYNC`）浅黄提醒卡（零 Email，不发家长/管理员，通过 `unassigned_remind:{classId}:{14d_bucket}` 去重每 14 天最多 1 次）。
+   - `dream-worker` 注册 TaskRelay Cron `dream:daily-unassigned-class-remind`（`0 9 * * *`、`Asia/Shanghai`）：查询 `status = 'ACTIVE' AND teacher_profile_id IS NULL` 且存在未排 `TS` 距裂变创建已满 `14 天 (336h)` 的小班，调用 M4 向该班当前 `monitor_profile_id` 对应账号（`receivePerspective: 'MONITOR'`）投递受控标签 **`[教学协同]`**（`LEARN_SYNC`）浅黄提醒卡（零 Email，不发家长/管理员，通过 `unassigned_remind:{classId}:{14d_bucket}` 去重每 14 天最多 1 次）。
 5. **前端列表与离线策略**：
    - 小班列表、绑定成员检索与课件库全部采用 **Mode A（端侧全量 + Pinia `computed` 0ms 筛选排序）**；全部写操作严格归 **L4 `NetworkOnly`**；日志查询（`/classes/:id/logs`）支持模式 C 分页及对接 Pattern D1 `(created_at, id)` 游标。
 
@@ -505,7 +505,7 @@ ON dream.learning_progress (target_type, target_id, status, sort_order ASC);
 
 | 阶段 | 目标包 | 交付成果与内容简述 | 预计工时 |
 |---|---|---|---|
-| **Phase 1: Schema 与迁移** | `db-schema` | 编写 `migration_v008_m1c_m1e_classes_courseware.sql` 并同步 `schema.sql`（5 张表、约束与索引） | 0.5 天 |
+| **Phase 1: Schema 与迁移** | `db-schema` | 编写 `migration_v009_m1c_m1e_classes_courseware.sql` 并同步 `schema.sql`（5 张表、约束与索引） | 0.5 天 |
 | **Phase 2: L0/L2 服务与 L5 编排骨架** | `dream-core` | 落地 5 个 Mapper + `GroupClassService`（含 `reconcilePhase1OnOrderCancelled` 独立复检 + `作废末单 ∥ 并发新单` 竞态单测 + `short_name` 大小写不敏感重名 `409` 单测）、`ClassStudentService`（对接 M1A `StudentArchivePropagationPort` + 验证同名学员如 `Alice` 可无阻断绑入 `'Alice班'`）、`CoursewareCatalogService`、`LearningProgressService`（含跨课件 `levelId` `400` 单测）、`ProcessNotePrivacyScanner`；**交付 `L5 ClassDissolveWorkflow` 编排骨架 + `FailClosedGuardStub` (`503`) / Mock 并发解散 (`解散 ∥ 新建TS`) 单测** *(注：真实 M2A/M2B/M3A 清算适配器待下游建表波次接线与端到端实测)* | 3 天 |
 | **Phase 3: Backend、Worker 与下游真接线** | `dream-backend` + `dream-worker` | 挂载双轨路由、Zod 校验、Fail-Closed 组合根断言（验证未接线必 `503`）及每日 `09:00 UTC+8` 无师滞留 14 天提醒 Job；随 `M2A/M2B/M3A` 建表落地真实 `ClassLifecycleGuardPort` 适配器（含 `FOR SHARE` 跨表锁）并启用解散/归档正式链路 | 2 天 (+下游联调 1 天) |
 | **Phase 4: Frontend 页面与抽屉** | `dream-frontend` | 落地小班看板/详情/解散弹窗、成员绑定、课件库管理、`[ 配置课件 ]` 与 `[ 更新进度 ]` 双抽屉及样图灯箱 | 3.5 天 |
@@ -521,7 +521,7 @@ ON dream.learning_progress (target_type, target_id, status, sort_order ASC);
 
 ### 7.2 监控、告警与回滚预案
 - **黄金指标**：`ClassDissolveWorkflow` 执行耗时与失败告警、`409 STALE_DATA_CONFLICT` 突增、`400 PROCESS_NOTE_CONTACT_BLOCKED` 拦截频次、`09:00 UTC+8` 无师提醒 Job 执行结果、`x-trace-id` 透传至 `audit_logs`。
-- **回滚预案**：保留 `migration_v008` 五张业务表与 `audit_logs` 不可变审计日志，遇故障仅回滚 `dream-backend`/`dream-worker`/`dream-frontend` 镜像并关闭 `09:00` 定时提醒 Job，严禁 `DROP TABLE`。
+- **回滚预案**：保留 `migration_v009` 五张业务表与 `audit_logs` 不可变审计日志，遇故障仅回滚 `dream-backend`/`dream-worker`/`dream-frontend` 镜像并关闭 `09:00` 定时提醒 Job，严禁 `DROP TABLE`。
 
 ---
 

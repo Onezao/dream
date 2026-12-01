@@ -10,7 +10,9 @@ import {
   LookupAccountByEmailSchema,
   RevokeAdminSchema,
   RoleInvalidationNotifier,
+  SystemConfigService,
   UpdateAdminDisplayNameSchema,
+  UpdateSystemConfigSchema,
 } from '@topeetop/dream-core';
 import {
   authenticateAndResolveProfile,
@@ -19,15 +21,21 @@ import {
   verifyActiveAccount,
 } from '../middlewares/auth.middleware.js';
 import { AdminAccountController } from '../controllers/AdminAccountController.js';
+import { AdminConfigController } from '../controllers/AdminConfigController.js';
 
 export interface AdminRouteOptions {
   adminGovernanceService?: AdminGovernanceService;
   identityService?: IdentityContextService;
   roleInvalidationNotifier?: RoleInvalidationNotifier;
+  systemConfigService?: SystemConfigService;
 }
 
 const AdminIdParamsSchema = z.object({
   id: z.string().trim().min(1).max(16),
+});
+
+const ConfigKeyParamsSchema = z.object({
+  key: z.string().trim().min(1).max(100),
 });
 
 export const adminRoutes: FastifyPluginAsync<AdminRouteOptions> = async (
@@ -38,6 +46,9 @@ export const adminRoutes: FastifyPluginAsync<AdminRouteOptions> = async (
     adminGovernanceService: options?.adminGovernanceService,
     identityService: options?.identityService,
     roleInvalidationNotifier: options?.roleInvalidationNotifier,
+  });
+  const configController = new AdminConfigController({
+    systemConfigService: options?.systemConfigService,
   });
   const server = fastify.withTypeProvider<ZodTypeProvider>();
 
@@ -95,5 +106,25 @@ export const adminRoutes: FastifyPluginAsync<AdminRouteOptions> = async (
       },
     },
     controller.revokeAdmin
+  );
+
+  server.get(
+    '/admin/configs',
+    {
+      preHandler: [requireRole('admin')],
+    },
+    configController.listConfigs
+  );
+
+  server.put(
+    '/admin/configs/:key',
+    {
+      preHandler: [requirePermanentMasterAdmin, verifyActiveAccount],
+      schema: {
+        params: ConfigKeyParamsSchema,
+        body: UpdateSystemConfigSchema,
+      },
+    },
+    configController.updateConfig
   );
 };

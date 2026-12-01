@@ -115,6 +115,21 @@ export async function compressImageToWebp(
 }
 
 /**
+ * 按最大宽度（如教师风采照/课件样例 768px、凭证 1024px）等比缩放导出 image/webp，
+ * 不在缩放前拒绝大图原件，并通过 decodeImageFromBlob 在 finally 中释放 Object URL。
+ */
+export async function compressImageToWebpMaxWidth(
+  file: Blob,
+  maxWidthPx = TEACHER_PHOTO_MAX_WIDTH_PX,
+  maxBytes = MAX_GALLERY_WEBP_BYTES
+): Promise<Blob> {
+  return compressImageToWebp(file, {
+    maxWidth: maxWidthPx,
+    maxBytes,
+  });
+}
+
+/**
  * 将 Blob 转为 Data URL，供表单就地预览或内联提交使用
  */
 export function blobToDataUrl(blob: Blob): Promise<string> {

@@ -10,6 +10,20 @@ import ChangePasswordView from '../views/account/ChangePasswordView.vue';
 import ChangeEmailView from '../views/account/ChangeEmailView.vue';
 import AccountSecurityView from '../views/account/AccountSecurityView.vue';
 import AdminManagementView from '../views/admin/AdminManagementView.vue';
+import ParentHomeView from '../views/workspace/ParentHomeView.vue';
+import TeacherHomeView from '../views/workspace/TeacherHomeView.vue';
+import MonitorHomeView from '../views/workspace/MonitorHomeView.vue';
+import AdminHomeView from '../views/workspace/AdminHomeView.vue';
+import OpsTodosView from '../views/workspace/OpsTodosView.vue';
+import ParentAssetsView from '../views/workspace/ParentAssetsView.vue';
+import PoliciesView from '../views/workspace/PoliciesView.vue';
+import WorkspaceScheduleView from '../views/workspace/WorkspaceScheduleView.vue';
+import StudentListView from '../views/students/StudentListView.vue';
+import TeacherDirectoryView from '../views/staff/TeacherDirectoryView.vue';
+import MonitorManagementView from '../views/staff/MonitorManagementView.vue';
+import PriceTierSettingsView from '../views/staff/PriceTierSettingsView.vue';
+import ClassManagementView from '../views/classes/ClassManagementView.vue';
+import CoursewareLibraryView from '../views/courseware/CoursewareLibraryView.vue';
 import { authBeforeEach } from './guard';
 
 const router = createRouter({
@@ -94,6 +108,303 @@ const router = createRouter({
         activeTab: 'profile',
         titleKey: 'adminGovernance.pageTitle',
         backTo: '/profile',
+      },
+    },
+    {
+      path: '/parent/home',
+      name: 'parent-home',
+      component: ParentHomeView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['parent'],
+        activeTab: 'home',
+        titleKey: 'workspace.parent',
+      },
+    },
+    {
+      path: '/parent/schedule',
+      name: 'parent-schedule',
+      component: WorkspaceScheduleView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['parent'],
+        activeTab: 'schedule',
+        titleKey: 'nav.parentSchedule',
+      },
+    },
+    {
+      path: '/parent/assets',
+      name: 'parent-assets',
+      component: ParentAssetsView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['parent'],
+        activeTab: 'assets',
+        titleKey: 'nav.parentAssets',
+      },
+    },
+    {
+      path: '/parent/students',
+      name: 'parent-students',
+      component: StudentListView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['parent'],
+        activeTab: 'profile',
+        titleKey: 'students.pageTitle',
+      },
+    },
+    {
+      path: '/teacher/home',
+      name: 'teacher-home',
+      component: TeacherHomeView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['teacher'],
+        activeTab: 'home',
+        titleKey: 'workspace.teacher',
+      },
+    },
+    {
+      path: '/teacher/schedule',
+      name: 'teacher-schedule',
+      component: WorkspaceScheduleView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['teacher'],
+        activeTab: 'schedule',
+        titleKey: 'nav.teacherSchedule',
+      },
+    },
+    {
+      path: '/teacher/classes',
+      name: 'teacher-classes',
+      component: WorkspaceScheduleView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['teacher'],
+        activeTab: 'workbench',
+        titleKey: 'nav.teacherClasses',
+      },
+    },
+    {
+      path: '/teacher/students',
+      name: 'teacher-students',
+      component: StudentListView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['teacher'],
+        activeTab: 'workbench',
+        titleKey: 'students.pageTitle',
+      },
+    },
+    {
+      path: '/monitor/home',
+      name: 'monitor-home',
+      component: MonitorHomeView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['monitor'],
+        activeTab: 'home',
+        titleKey: 'workspace.monitor',
+      },
+    },
+    {
+      path: '/monitor/schedule',
+      name: 'monitor-schedule',
+      component: WorkspaceScheduleView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['monitor'],
+        activeTab: 'ops',
+        titleKey: 'nav.opsSchedule',
+      },
+    },
+    {
+      path: '/monitor/ops-todos',
+      name: 'monitor-ops-todos',
+      component: OpsTodosView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['monitor'],
+        activeTab: 'workbench',
+        titleKey: 'nav.opsTodos',
+      },
+    },
+    {
+      path: '/monitor/students',
+      name: 'monitor-students',
+      component: StudentListView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['monitor'],
+        activeTab: 'workbench',
+        titleKey: 'students.pageTitle',
+      },
+    },
+    {
+      path: '/admin/home',
+      name: 'admin-home',
+      component: AdminHomeView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['admin'],
+        activeTab: 'home',
+        titleKey: 'workspace.admin',
+      },
+    },
+    {
+      path: '/admin/schedule',
+      name: 'admin-schedule',
+      component: WorkspaceScheduleView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['admin'],
+        activeTab: 'ops',
+        titleKey: 'nav.opsSchedule',
+      },
+    },
+    {
+      path: '/admin/ops-todos',
+      name: 'admin-ops-todos',
+      component: OpsTodosView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['admin'],
+        activeTab: 'workbench',
+        titleKey: 'nav.opsTodos',
+      },
+    },
+    {
+      path: '/admin/students',
+      name: 'admin-students',
+      component: StudentListView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['admin'],
+        activeTab: 'workbench',
+        titleKey: 'students.pageTitle',
+      },
+    },
+    {
+      path: '/admin/teachers',
+      name: 'admin-teachers',
+      component: TeacherDirectoryView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['admin'],
+        activeTab: 'workbench',
+        titleKey: 'staff.teacherManagementTitle',
+      },
+    },
+    {
+      path: '/admin/monitors',
+      name: 'admin-monitors',
+      component: MonitorManagementView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['admin'],
+        activeTab: 'workbench',
+        titleKey: 'staff.monitorManagementTitle',
+      },
+    },
+    {
+      path: '/admin/price-tiers',
+      name: 'admin-price-tiers',
+      component: PriceTierSettingsView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['admin'],
+        activeTab: 'profile',
+        titleKey: 'staff.priceTierTitle',
+        backTo: '/profile',
+      },
+    },
+    {
+      path: '/monitor/teachers',
+      name: 'monitor-teachers',
+      component: TeacherDirectoryView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['monitor'],
+        activeTab: 'workbench',
+        titleKey: 'staff.teacherManagementTitle',
+      },
+    },
+    {
+      path: '/admin/classes',
+      name: 'admin-classes',
+      component: ClassManagementView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['admin'],
+        activeTab: 'workbench',
+        titleKey: 'classes.pageTitle',
+      },
+    },
+    {
+      path: '/monitor/classes',
+      name: 'monitor-classes',
+      component: ClassManagementView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['monitor'],
+        activeTab: 'workbench',
+        titleKey: 'classes.pageTitle',
+      },
+    },
+    {
+      path: '/admin/coursewares',
+      name: 'admin-coursewares',
+      component: CoursewareLibraryView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['admin'],
+        activeTab: 'workbench',
+        titleKey: 'courseware.pageTitle',
+      },
+    },
+    {
+      path: '/teacher/coursewares',
+      name: 'teacher-coursewares',
+      component: CoursewareLibraryView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['teacher'],
+        activeTab: 'workbench',
+        titleKey: 'courseware.pageTitle',
+      },
+    },
+    {
+      path: '/teacher/availability',
+      name: 'teacher-availability',
+      component: TeacherDirectoryView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['teacher'],
+        activeTab: 'workbench',
+        titleKey: 'staff.teacherAvailabilityTitle',
+      },
+    },
+    {
+      path: '/parent/teachers',
+      name: 'parent-teachers',
+      component: TeacherDirectoryView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['parent'],
+        activeTab: 'assets',
+        titleKey: 'staff.teacherDirectoryTitle',
+      },
+    },
+    {
+      path: '/policies',
+      name: 'policies',
+      component: PoliciesView,
+      meta: {
+        public: true,
+        titleKey: 'policies.pageTitle',
+        backTo: '/',
       },
     },
   ],
