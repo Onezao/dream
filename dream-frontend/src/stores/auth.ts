@@ -19,6 +19,7 @@ import {
 } from '../api/auth';
 import { setLocale } from '../i18n';
 import { clearAccountL3Snapshots } from '../utils/l3Cache';
+import { useBadgeStore } from './badge';
 import { useWorkspaceStore } from './workspace';
 
 export type { BusinessRole, DreamContext };
@@ -299,6 +300,7 @@ export const useAuthStore = defineStore('auth', () => {
     await apiDeactivateAccount({ confirmEmail });
     const accountId = dreamContext.value?.accountId || userInfo.value?.id;
     disconnectRoleInvalidationStream();
+    useBadgeStore().destroyRealtimeBadges();
     token.value = '';
     userInfo.value = null;
     dreamContext.value = null;
@@ -309,6 +311,7 @@ export const useAuthStore = defineStore('auth', () => {
   async function logout() {
     const accountId = dreamContext.value?.accountId || userInfo.value?.id;
     disconnectRoleInvalidationStream();
+    useBadgeStore().destroyRealtimeBadges();
     try {
       await apiLogout().catch(() => {});
     } finally {

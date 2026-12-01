@@ -6,6 +6,7 @@ import {
   PROOF_IMAGE_MAX_WIDTH_PX,
   blobToDataUrl,
   compressImageToWebp,
+  compressImageToWebpMaxWidth,
   cropImageToSquareWebp,
   resizeBlobToSquareWebp,
 } from '../src/utils/avatarCrop';
@@ -220,5 +221,21 @@ describe('avatarCrop & WebP Compression Standards', () => {
 
     shouldFailRead = true;
     await expect(blobToDataUrl(blob)).rejects.toThrow('BLOB_READ_FAILED');
+  });
+
+  it('compressImageToWebpMaxWidth resizes proportionally to maxWidthPx and revokes object URL in finally', async () => {
+    mockImageDims = { width: 3200, height: 1600 };
+    const largeFile = new File([new Uint8Array(64)], 'large.png', { type: 'image/png' });
+
+    const out = await compressImageToWebpMaxWidth(
+      largeFile,
+      TEACHER_PHOTO_MAX_WIDTH_PX,
+      1024 * 1024
+    );
+
+    expect(out.type).toBe('image/webp');
+    expect(lastCanvas.width).toBe(TEACHER_PHOTO_MAX_WIDTH_PX);
+    expect(lastCanvas.height).toBe(384);
+    expect((URL.revokeObjectURL as jest.Mock)).toHaveBeenCalledWith('blob:mock-object-url');
   });
 });

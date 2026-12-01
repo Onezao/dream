@@ -136,7 +136,16 @@ export type UpdateTeacherProfileInput = Partial<CreateTeacherProfileInput>;
 export interface PresignedUploadResult {
   uploadUrl: string;
   key: string;
-  expiresIn: number;
+  isPrivate?: boolean;
+  publicUrl?: string | null;
+  expiresIn?: number;
+  expiresInSeconds?: number;
+}
+
+export interface PrivateReadUrlResult {
+  readUrl: string;
+  key: string;
+  expiresInSeconds: number;
 }
 
 export type ClassStatus = 'recruiting' | 'active' | 'completed' | 'cancelled';

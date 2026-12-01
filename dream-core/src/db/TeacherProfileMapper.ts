@@ -15,8 +15,7 @@ import {
 } from '../types/teacherProfile.types.js';
 
 export interface PublicTeacherFilters {
-  courseTypeId?: string;
-  levelId?: string;
+  priceTierId?: string;
 }
 
 export interface TeacherProfileMinimal {
@@ -41,7 +40,7 @@ export class TeacherProfileMapper extends BaseMapper<TeacherProfileRow> {
   }
 
   /**
-   * 创建教师档案
+   * Creates a teacher profile record.
    */
   async create(
     data: CreateTeacherProfileDbInput,
@@ -49,28 +48,38 @@ export class TeacherProfileMapper extends BaseMapper<TeacherProfileRow> {
   ): Promise<TeacherProfileRecord> {
     const id = data.id || generateShortUuid();
     const accountId = data.accountId ?? null;
+    const status = data.status ?? (accountId ? 'ACTIVE' : 'PENDING_BIND');
+    const monitorProfileId = data.monitorProfileId ?? null;
+    const nationalityTimezone = data.nationalityTimezone ?? '';
+    const currentPriceTierId = data.currentPriceTierId ?? null;
     const photoKey = data.photoKey ?? null;
+    const avatarCropKey = data.avatarCropKey ?? null;
+    const avatarCropSourceKey = data.avatarCropSourceKey ?? null;
+    const galleryPhotosJson = JSON.stringify(data.galleryPhotos ?? []);
     const videoKey = data.videoKey ?? null;
     const classinQrKey = data.classinQrKey ?? null;
-    const skillCourseTypeIdsJson = JSON.stringify(data.skillCourseTypeIds ?? []);
 
     const sql = `
       INSERT INTO ${this.fullTableName} (
         id,
         account_id,
+        status,
         display_name,
-        level_id,
         monitor_profile_id,
-        skill_course_type_ids,
+        nationality_timezone,
+        current_price_tier_id,
         intro_zh,
         intro_en,
         photo_key,
+        avatar_crop_key,
+        avatar_crop_source_key,
+        gallery_photos,
         video_key,
         classin_qr_key,
         created_at,
         updated_at
       ) VALUES (
-        $1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, $11, NOW(), NOW()
+        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, $14, $15, NOW(), NOW()
       )
       RETURNING *;
     `;
@@ -78,13 +87,17 @@ export class TeacherProfileMapper extends BaseMapper<TeacherProfileRow> {
     const params: unknown[] = [
       id,
       accountId,
+      status,
       data.displayName,
-      data.levelId,
-      data.monitorProfileId,
-      skillCourseTypeIdsJson,
+      monitorProfileId,
+      nationalityTimezone,
+      currentPriceTierId,
       data.introZh,
       data.introEn,
       photoKey,
+      avatarCropKey,
+      avatarCropSourceKey,
+      galleryPhotosJson,
       videoKey,
       classinQrKey,
     ];
@@ -98,7 +111,7 @@ export class TeacherProfileMapper extends BaseMapper<TeacherProfileRow> {
   }
 
   /**
-   * 按 ID 查询教师档案 (未软删除)
+   * Finds a non-deleted teacher profile by ID.
    */
   async findById(id: string, client?: PoolClient): Promise<TeacherProfileRecord | null> {
     const sql = `
@@ -113,7 +126,22 @@ export class TeacherProfileMapper extends BaseMapper<TeacherProfileRow> {
   }
 
   /**
-   * 按账号 ID (account_id) 查询教师档案 (未软删除)
+   * Finds a non-deleted teacher profile by ID with row-level lock (FOR UPDATE).
+   */
+  async findByIdForUpdate(id: string, client: PoolClient): Promise<TeacherProfileRecord | null> {
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE id = $1 AND deleted_at IS NULL
+      FOR UPDATE;
+    `;
+
+    const row = await this.executeQuerySingle<TeacherProfileRow>(sql, [id], client);
+    return row ? mapRowToTeacherProfileRecord(row) : null;
+  }
+
+  /**
+   * Finds a non-deleted teacher profile by account ID.
    */
   async findByAccountId(
     accountId: string,
@@ -131,7 +159,7 @@ export class TeacherProfileMapper extends BaseMapper<TeacherProfileRow> {
   }
 
   /**
-   * 查询所有已绑定账号且处于 ACTIVE / ON_LEAVE / RESIGNING 状态的教师最小身份列表
+   * Lists minimal summaries for all bound teachers in ACTIVE / ON_LEAVE / RESIGNING status.
    */
   async findAllActiveMinimal(client?: PoolClient): Promise<TeacherProfileMinimal[]> {
     const sql = `
@@ -153,7 +181,7 @@ export class TeacherProfileMapper extends BaseMapper<TeacherProfileRow> {
   }
 
   /**
-   * 校验账号名下是否存在阻塞注销的老师档案 (ACTIVE / ON_LEAVE / RESIGNING)
+   * Checks whether an account has an ACTIVE / ON_LEAVE / RESIGNING teacher profile blocking deactivation.
    */
   async hasBlockingByAccountId(accountId: string, client?: PoolClient): Promise<boolean> {
     const sql = `
@@ -170,7 +198,7 @@ export class TeacherProfileMapper extends BaseMapper<TeacherProfileRow> {
   }
 
   /**
-   * 按负责班长 ID 查询教师团队列表 (未软删除)
+   * Lists non-deleted teacher profiles assigned to a given monitor.
    */
   async findByMonitorProfileId(
     monitorProfileId: string,
@@ -188,7 +216,7 @@ export class TeacherProfileMapper extends BaseMapper<TeacherProfileRow> {
   }
 
   /**
-   * 管理员/通用更新教师档案
+   * Updates teacher profile fields (Admin / internal service).
    */
   async update(
     id: string,
@@ -203,21 +231,25 @@ export class TeacherProfileMapper extends BaseMapper<TeacherProfileRow> {
       setClauses.push(`account_id = $${paramIndex++}`);
       params.push(data.accountId);
     }
+    if (data.status !== undefined) {
+      setClauses.push(`status = $${paramIndex++}`);
+      params.push(data.status);
+    }
     if (data.displayName !== undefined) {
       setClauses.push(`display_name = $${paramIndex++}`);
       params.push(data.displayName);
-    }
-    if (data.levelId !== undefined) {
-      setClauses.push(`level_id = $${paramIndex++}`);
-      params.push(data.levelId);
     }
     if (data.monitorProfileId !== undefined) {
       setClauses.push(`monitor_profile_id = $${paramIndex++}`);
       params.push(data.monitorProfileId);
     }
-    if (data.skillCourseTypeIds !== undefined) {
-      setClauses.push(`skill_course_type_ids = $${paramIndex++}::jsonb`);
-      params.push(JSON.stringify(data.skillCourseTypeIds));
+    if (data.nationalityTimezone !== undefined) {
+      setClauses.push(`nationality_timezone = $${paramIndex++}`);
+      params.push(data.nationalityTimezone);
+    }
+    if (data.currentPriceTierId !== undefined) {
+      setClauses.push(`current_price_tier_id = $${paramIndex++}`);
+      params.push(data.currentPriceTierId);
     }
     if (data.introZh !== undefined) {
       setClauses.push(`intro_zh = $${paramIndex++}`);
@@ -231,6 +263,18 @@ export class TeacherProfileMapper extends BaseMapper<TeacherProfileRow> {
       setClauses.push(`photo_key = $${paramIndex++}`);
       params.push(data.photoKey);
     }
+    if (data.avatarCropKey !== undefined) {
+      setClauses.push(`avatar_crop_key = $${paramIndex++}`);
+      params.push(data.avatarCropKey);
+    }
+    if (data.avatarCropSourceKey !== undefined) {
+      setClauses.push(`avatar_crop_source_key = $${paramIndex++}`);
+      params.push(data.avatarCropSourceKey);
+    }
+    if (data.galleryPhotos !== undefined) {
+      setClauses.push(`gallery_photos = $${paramIndex++}::jsonb`);
+      params.push(JSON.stringify(data.galleryPhotos));
+    }
     if (data.videoKey !== undefined) {
       setClauses.push(`video_key = $${paramIndex++}`);
       params.push(data.videoKey);
@@ -239,9 +283,29 @@ export class TeacherProfileMapper extends BaseMapper<TeacherProfileRow> {
       setClauses.push(`classin_qr_key = $${paramIndex++}`);
       params.push(data.classinQrKey);
     }
+    if (data.resignationDate !== undefined) {
+      setClauses.push(`resignation_date = $${paramIndex++}`);
+      params.push(data.resignationDate);
+    }
+    if (data.resignationSetBy !== undefined) {
+      setClauses.push(`resignation_set_by = $${paramIndex++}`);
+      params.push(data.resignationSetBy);
+    }
+    if (data.resignationSetAt !== undefined) {
+      setClauses.push(`resignation_set_at = $${paramIndex++}`);
+      params.push(data.resignationSetAt);
+    }
     if (data.resignedAt !== undefined) {
       setClauses.push(`resigned_at = $${paramIndex++}`);
       params.push(data.resignedAt);
+    }
+    if (data.reactivatedAt !== undefined) {
+      setClauses.push(`reactivated_at = $${paramIndex++}`);
+      params.push(data.reactivatedAt);
+    }
+    if (data.reactivateCount !== undefined) {
+      setClauses.push(`reactivate_count = $${paramIndex++}`);
+      params.push(data.reactivateCount);
     }
 
     if (setClauses.length === 0) {
@@ -262,7 +326,7 @@ export class TeacherProfileMapper extends BaseMapper<TeacherProfileRow> {
   }
 
   /**
-   * 班长端权限隔离更新 (IDOR 强隔离: 必须同时匹配 id 与 monitorProfileId)
+   * Monitor-scoped update with IDOR guard (requires matching both id and monitorProfileId).
    */
   async updateByMonitor(
     id: string,
@@ -282,13 +346,9 @@ export class TeacherProfileMapper extends BaseMapper<TeacherProfileRow> {
       setClauses.push(`display_name = $${paramIndex++}`);
       params.push(data.displayName);
     }
-    if (data.levelId !== undefined) {
-      setClauses.push(`level_id = $${paramIndex++}`);
-      params.push(data.levelId);
-    }
-    if (data.skillCourseTypeIds !== undefined) {
-      setClauses.push(`skill_course_type_ids = $${paramIndex++}::jsonb`);
-      params.push(JSON.stringify(data.skillCourseTypeIds));
+    if (data.nationalityTimezone !== undefined) {
+      setClauses.push(`nationality_timezone = $${paramIndex++}`);
+      params.push(data.nationalityTimezone);
     }
     if (data.introZh !== undefined) {
       setClauses.push(`intro_zh = $${paramIndex++}`);
@@ -302,6 +362,18 @@ export class TeacherProfileMapper extends BaseMapper<TeacherProfileRow> {
       setClauses.push(`photo_key = $${paramIndex++}`);
       params.push(data.photoKey);
     }
+    if (data.avatarCropKey !== undefined) {
+      setClauses.push(`avatar_crop_key = $${paramIndex++}`);
+      params.push(data.avatarCropKey);
+    }
+    if (data.avatarCropSourceKey !== undefined) {
+      setClauses.push(`avatar_crop_source_key = $${paramIndex++}`);
+      params.push(data.avatarCropSourceKey);
+    }
+    if (data.galleryPhotos !== undefined) {
+      setClauses.push(`gallery_photos = $${paramIndex++}::jsonb`);
+      params.push(JSON.stringify(data.galleryPhotos));
+    }
     if (data.videoKey !== undefined) {
       setClauses.push(`video_key = $${paramIndex++}`);
       params.push(data.videoKey);
@@ -309,10 +381,6 @@ export class TeacherProfileMapper extends BaseMapper<TeacherProfileRow> {
     if (data.classinQrKey !== undefined) {
       setClauses.push(`classin_qr_key = $${paramIndex++}`);
       params.push(data.classinQrKey);
-    }
-    if (data.resignedAt !== undefined) {
-      setClauses.push(`resigned_at = $${paramIndex++}`);
-      params.push(data.resignedAt);
     }
 
     if (setClauses.length === 0) {
@@ -344,7 +412,7 @@ export class TeacherProfileMapper extends BaseMapper<TeacherProfileRow> {
   }
 
   /**
-   * 班长端权限隔离软删除 (IDOR 强隔离: 必须同时匹配 id 与 monitorProfileId)
+   * Monitor-scoped soft delete with IDOR guard.
    */
   async softDeleteByMonitor(
     id: string,
@@ -363,54 +431,36 @@ export class TeacherProfileMapper extends BaseMapper<TeacherProfileRow> {
   }
 
   /**
-   * 查询家长端/公开只读教师卡片列表 (JOIN 等级与班长，物理脱敏排除已离职与已删除)
+   * Lists public-facing teacher cards (only ACTIVE or RESIGNING teachers, never RESIGNED or deleted).
    */
   async findPublicList(
     filters?: PublicTeacherFilters,
     client?: PoolClient
   ): Promise<TeacherProfileWithDetailsRecord[]> {
     const conditions: string[] = [
-      'tp.resigned_at IS NULL',
+      "tp.status IN ('ACTIVE', 'RESIGNING')",
       'tp.deleted_at IS NULL',
-      'mp.deleted_at IS NULL',
     ];
     const params: unknown[] = [];
     let paramIndex = 1;
 
-    if (filters?.levelId) {
-      conditions.push(`tp.level_id = $${paramIndex++}`);
-      params.push(filters.levelId);
-    }
-
-    if (filters?.courseTypeId) {
-      conditions.push(`tp.skill_course_type_ids @> $${paramIndex++}::jsonb`);
-      params.push(JSON.stringify([filters.courseTypeId]));
+    if (filters?.priceTierId) {
+      conditions.push(`tp.current_price_tier_id = $${paramIndex++}`);
+      params.push(filters.priceTierId);
     }
 
     const sql = `
       SELECT
-        tp.id,
-        tp.account_id,
-        tp.display_name,
-        tp.level_id,
-        tl.name AS level_name,
-        tp.monitor_profile_id,
+        tp.*,
         mp.display_name AS monitor_display_name,
-        tp.skill_course_type_ids,
-        tp.intro_zh,
-        tp.intro_en,
-        tp.photo_key,
-        tp.video_key,
-        tp.classin_qr_key,
-        tp.resigned_at,
-        tp.created_at,
-        tp.updated_at,
-        tp.deleted_at
+        pt.points AS price_tier_points,
+        pt.label_zh AS price_tier_label_zh,
+        pt.label_en AS price_tier_label_en
       FROM ${this.fullTableName} tp
-      JOIN dream.teacher_levels tl ON tp.level_id = tl.id
-      JOIN dream.monitor_profiles mp ON tp.monitor_profile_id = mp.id
+      LEFT JOIN dream.monitor_profiles mp ON tp.monitor_profile_id = mp.id AND mp.deleted_at IS NULL
+      LEFT JOIN dream.price_tiers pt ON tp.current_price_tier_id = pt.id AND pt.deleted_at IS NULL
       WHERE ${conditions.join(' AND ')}
-      ORDER BY tl.sort_order ASC, tp.created_at ASC;
+      ORDER BY tp.created_at ASC;
     `;
 
     const rows = await this.executeQuery<TeacherProfileWithDetailsRow>(sql, params, client);
@@ -418,7 +468,7 @@ export class TeacherProfileMapper extends BaseMapper<TeacherProfileRow> {
   }
 
   /**
-   * 查询家长端/公开单个教师详情 (JOIN 等级与班长，已离职或已删除返回 null)
+   * Finds a public-facing teacher detail record (only ACTIVE or RESIGNING).
    */
   async findPublicById(
     id: string,
@@ -426,30 +476,17 @@ export class TeacherProfileMapper extends BaseMapper<TeacherProfileRow> {
   ): Promise<TeacherProfileWithDetailsRecord | null> {
     const sql = `
       SELECT
-        tp.id,
-        tp.account_id,
-        tp.display_name,
-        tp.level_id,
-        tl.name AS level_name,
-        tp.monitor_profile_id,
+        tp.*,
         mp.display_name AS monitor_display_name,
-        tp.skill_course_type_ids,
-        tp.intro_zh,
-        tp.intro_en,
-        tp.photo_key,
-        tp.video_key,
-        tp.classin_qr_key,
-        tp.resigned_at,
-        tp.created_at,
-        tp.updated_at,
-        tp.deleted_at
+        pt.points AS price_tier_points,
+        pt.label_zh AS price_tier_label_zh,
+        pt.label_en AS price_tier_label_en
       FROM ${this.fullTableName} tp
-      JOIN dream.teacher_levels tl ON tp.level_id = tl.id
-      JOIN dream.monitor_profiles mp ON tp.monitor_profile_id = mp.id
+      LEFT JOIN dream.monitor_profiles mp ON tp.monitor_profile_id = mp.id AND mp.deleted_at IS NULL
+      LEFT JOIN dream.price_tiers pt ON tp.current_price_tier_id = pt.id AND pt.deleted_at IS NULL
       WHERE tp.id = $1
-        AND tp.resigned_at IS NULL
+        AND tp.status IN ('ACTIVE', 'RESIGNING')
         AND tp.deleted_at IS NULL
-        AND mp.deleted_at IS NULL
       LIMIT 1;
     `;
 
@@ -458,36 +495,68 @@ export class TeacherProfileMapper extends BaseMapper<TeacherProfileRow> {
   }
 
   /**
-   * 管理员查询全量教师列表 (JOIN 等级与班长，含已离职教师)
+   * Lists all non-deleted teachers with monitor and price tier details (Admin view).
    */
   async findAllWithDetails(client?: PoolClient): Promise<TeacherProfileWithDetailsRecord[]> {
     const sql = `
       SELECT
-        tp.id,
-        tp.account_id,
-        tp.display_name,
-        tp.level_id,
-        COALESCE(tl.name, '') AS level_name,
-        tp.monitor_profile_id,
-        COALESCE(mp.display_name, '') AS monitor_display_name,
-        tp.skill_course_type_ids,
-        tp.intro_zh,
-        tp.intro_en,
-        tp.photo_key,
-        tp.video_key,
-        tp.classin_qr_key,
-        tp.resigned_at,
-        tp.created_at,
-        tp.updated_at,
-        tp.deleted_at
+        tp.*,
+        mp.display_name AS monitor_display_name,
+        pt.points AS price_tier_points,
+        pt.label_zh AS price_tier_label_zh,
+        pt.label_en AS price_tier_label_en
       FROM ${this.fullTableName} tp
-      LEFT JOIN dream.teacher_levels tl ON tp.level_id = tl.id
-      LEFT JOIN dream.monitor_profiles mp ON tp.monitor_profile_id = mp.id
+      LEFT JOIN dream.monitor_profiles mp ON tp.monitor_profile_id = mp.id AND mp.deleted_at IS NULL
+      LEFT JOIN dream.price_tiers pt ON tp.current_price_tier_id = pt.id AND pt.deleted_at IS NULL
       WHERE tp.deleted_at IS NULL
       ORDER BY tp.created_at DESC;
     `;
 
     const rows = await this.executeQuery<TeacherProfileWithDetailsRow>(sql, [], client);
     return rows.map(mapRowToTeacherProfileWithDetailsRecord);
+  }
+
+  /**
+   * Finds RESIGNING teachers whose resignation_date is on or before todayUtc8Date (YYYY-MM-DD).
+   */
+  async findResigningDueByDate(
+    todayUtc8Date: string,
+    client?: PoolClient
+  ): Promise<TeacherProfileRecord[]> {
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE status = 'RESIGNING'
+        AND resignation_date IS NOT NULL
+        AND resignation_date <= $1::date
+        AND deleted_at IS NULL
+      ORDER BY resignation_date ASC, created_at ASC;
+    `;
+
+    const rows = await this.executeQuery<TeacherProfileRow>(sql, [todayUtc8Date], client);
+    return rows.map(mapRowToTeacherProfileRecord);
+  }
+
+  /**
+   * Batch-reassigns all non-deleted teachers from one monitor to another (or null for platform-managed).
+   */
+  async reassignTeachersToMonitor(
+    fromMonitorId: string,
+    toMonitorId: string | null,
+    client?: PoolClient
+  ): Promise<TeacherProfileRecord[]> {
+    const sql = `
+      UPDATE ${this.fullTableName}
+      SET monitor_profile_id = $2, updated_at = NOW()
+      WHERE monitor_profile_id = $1 AND deleted_at IS NULL
+      RETURNING *;
+    `;
+
+    const rows = await this.executeQuery<TeacherProfileRow>(
+      sql,
+      [fromMonitorId, toMonitorId],
+      client
+    );
+    return rows.map(mapRowToTeacherProfileRecord);
   }
 }

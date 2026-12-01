@@ -162,8 +162,10 @@ export async function authenticateAndResolveProfile(
   }
 
   const snapshot = await service.resolveRolesFromCache(accountId);
-  request.identity = snapshot;
-  request.user.roles = snapshot.effectiveRoles;
+  if (snapshot) {
+    request.identity = snapshot;
+    request.user.roles = snapshot.effectiveRoles;
+  }
 }
 
 /**

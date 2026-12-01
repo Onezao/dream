@@ -11,6 +11,13 @@ import type {
   AuthAccountPort,
   AuthAccountSummary,
   ExternalAccountStatus,
+  StaffAccountCheckPort,
+  StaffAccountCheckResult,
+} from '@topeetop/dream-core';
+import {
+  AdminAccountMapper,
+  MonitorProfileMapper,
+  TeacherProfileMapper,
 } from '@topeetop/dream-core';
 
 interface AuthCoreUserRow {
@@ -166,5 +173,53 @@ export class AuthAccountAdapter implements AuthAccountPort {
     await userProvider.softDeleteUser(accountId);
     await sessionProvider.deleteSessionsByUserId(accountId);
     await refreshTokenProvider.deleteRefreshTokensByUserId({ userId: accountId });
+  }
+}
+
+/**
+ * StaffAccountCheckPort adapter checking auth-core user existence and dream staff/admin tables.
+ */
+export class AuthStaffAccountCheckAdapter implements StaffAccountCheckPort {
+  private readonly authAccountAdapter: AuthAccountAdapter;
+  private readonly adminAccountMapper: AdminAccountMapper;
+  private readonly monitorProfileMapper: MonitorProfileMapper;
+  private readonly teacherProfileMapper: TeacherProfileMapper;
+
+  constructor(db?: DatabaseService) {
+    this.authAccountAdapter = new AuthAccountAdapter(db);
+    this.adminAccountMapper = new AdminAccountMapper(db);
+    this.monitorProfileMapper = new MonitorProfileMapper(db);
+    this.teacherProfileMapper = new TeacherProfileMapper(db);
+  }
+
+  async checkEmailForTrialClaim(
+    email: string,
+    client?: PoolClient
+  ): Promise<StaffAccountCheckResult> {
+    const account = await this.authAccountAdapter.findByEmail(email);
+    if (!account || account.accountStatus === 'DEACTIVATED') {
+      return { accountId: null, isForbiddenStaff: false };
+    }
+
+    const [admin, monitor, teacher] = await Promise.all([
+      this.adminAccountMapper.findByAccountId(account.id, client),
+      this.monitorProfileMapper.findByAccountId(account.id, client),
+      this.teacherProfileMapper.findByAccountId(account.id, client),
+    ]);
+
+    const hasActiveAdmin = admin !== null && admin.status === 'ACTIVE';
+    const hasStaffMonitor = monitor !== null && monitor.deletedAt === null;
+    const hasStaffTeacher =
+      teacher !== null && teacher.deletedAt === null && teacher.resignedAt === null;
+
+    if (hasActiveAdmin || hasStaffMonitor || hasStaffTeacher) {
+      return {
+        accountId: account.id,
+        isForbiddenStaff: true,
+        reason: 'Cannot claim trial profile to an active or frozen staff/admin account',
+      };
+    }
+
+    return { accountId: account.id, isForbiddenStaff: false };
   }
 }

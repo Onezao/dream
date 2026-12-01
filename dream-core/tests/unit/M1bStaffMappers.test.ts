@@ -1,0 +1,486 @@
+/** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
+
+import type { PoolClient } from 'pg';
+import { DatabaseService } from '@topeetop/shared-core';
+import {
+  PriceTierMapper,
+  TeacherPriceScheduleMapper,
+  TeacherWeeklyTemplateMapper,
+  StaffStatusLogMapper,
+  TeacherProfileMapper,
+  MonitorProfileMapper,
+} from '../../src/db/index.js';
+import type {
+  MonitorProfileRow,
+  TeacherProfileRow,
+  TeacherProfileWithDetailsRow,
+} from '../../src/types/teacherProfile.types.js';
+
+function createMockClient(): { client: PoolClient; queryMock: jest.Mock } {
+  const queryMock = jest.fn();
+  const client = {
+    query: queryMock,
+    release: jest.fn(),
+  } as unknown as PoolClient;
+  return { client, queryMock };
+}
+
+function buildTeacherRow(overrides: Partial<TeacherProfileRow> = {}): TeacherProfileRow {
+  return {
+    id: 'tp0000000001',
+    account_id: 'accTeacher01',
+    status: 'ACTIVE',
+    display_name: 'Emma Johnson',
+    monitor_profile_id: 'mp0000000001',
+    nationality_timezone: 'America/New_York',
+    current_price_tier_id: 'prtDev000018',
+    intro_zh: 'Experienced ESL teacher',
+    intro_en: 'Experienced ESL teacher',
+    photo_key: 'dream/teachers/photos/2026/12/01/emma.webp',
+    avatar_crop_key: 'dream/teachers/photos/2026/12/01/emma_crop.webp',
+    avatar_crop_source_key: 'dream/teachers/photos/2026/12/01/emma.webp',
+    gallery_photos: [{ key: 'dream/teachers/photos/2026/12/01/emma.webp', sortOrder: 1 }],
+    video_key: null,
+    classin_qr_key: null,
+    resignation_date: null,
+    resignation_set_by: null,
+    resignation_set_at: null,
+    resigned_at: null,
+    reactivated_at: null,
+    reactivate_count: 0,
+    created_at: '2026-12-01T00:00:00Z',
+    updated_at: '2026-12-01T00:00:00Z',
+    deleted_at: null,
+    ...overrides,
+  };
+}
+
+function buildMonitorRow(overrides: Partial<MonitorProfileRow> = {}): MonitorProfileRow {
+  return {
+    id: 'mp0000000001',
+    account_id: 'accMonitor01',
+    status: 'ACTIVE',
+    display_name: 'Sarah Monitor',
+    phone: '+8613800000001',
+    wechat_qr_key: 'dream/monitors/qr/2026/12/01/sarah.png',
+    appointed_by: 'adm000000001',
+    appointed_at: '2026-12-01T00:00:00Z',
+    handover_frozen_at: null,
+    handover_expires_at: null,
+    resigned_at: null,
+    resigned_by: null,
+    created_at: '2026-12-01T00:00:00Z',
+    updated_at: '2026-12-01T00:00:00Z',
+    deleted_at: null,
+    ...overrides,
+  };
+}
+
+describe('M1B Staff Mappers (DI Unit Tests)', () => {
+  let mockDb: jest.Mocked<DatabaseService>;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockDb = {
+      executeQuery: jest.fn(),
+      getOne: jest.fn(),
+      executeTx: jest.fn(),
+      healthCheck: jest.fn(),
+      close: jest.fn(),
+      getPool: jest.fn(),
+    } as unknown as jest.Mocked<DatabaseService>;
+  });
+
+  // ===========================================================================
+  // 1. PriceTierMapper
+  // ===========================================================================
+  describe('PriceTierMapper', () => {
+    let mapper: PriceTierMapper;
+
+    beforeEach(() => {
+      mapper = new PriceTierMapper(mockDb);
+    });
+
+    it('listAll and listActive should query dream.price_tiers ordered by points ASC', async () => {
+      mockDb.executeQuery.mockResolvedValueOnce([
+        {
+          id: 'prtDev000016',
+          points: 16,
+          label_zh: '16积分',
+          label_en: '16 Pts',
+          status: 'ACTIVE',
+          created_by: null,
+          created_at: '2026-12-01T00:00:00Z',
+          updated_at: '2026-12-01T00:00:00Z',
+          deleted_at: null,
+        },
+      ]);
+
+      const all = await mapper.listAll();
+      expect(all).toHaveLength(1);
+      expect(all[0].points).toBe(16);
+      expect(all[0].status).toBe('ACTIVE');
+      expect(mockDb.executeQuery.mock.calls[0][0]).toContain('FROM dream.price_tiers');
+      expect(mockDb.executeQuery.mock.calls[0][0]).toContain('ORDER BY points ASC');
+
+      mockDb.executeQuery.mockResolvedValueOnce([]);
+      await mapper.listActive();
+      expect(mockDb.executeQuery.mock.calls[1][0]).toContain("status = 'ACTIVE'");
+    });
+
+    it('countActive, create, updateStatus, and softDelete should execute expected SQL', async () => {
+      mockDb.getOne.mockResolvedValueOnce({ cnt: 3 });
+      const cnt = await mapper.countActive();
+      expect(cnt).toBe(3);
+
+      mockDb.getOne.mockResolvedValueOnce({
+        id: 'prt000000025',
+        points: 25,
+        label_zh: '25积分',
+        label_en: '25 Pts',
+        status: 'ACTIVE',
+        created_by: 'adm000000001',
+        created_at: '2026-12-01T00:00:00Z',
+        updated_at: '2026-12-01T00:00:00Z',
+        deleted_at: null,
+      });
+      const created = await mapper.create({
+        id: 'prt000000025',
+        points: 25,
+        labelZh: '25积分',
+        labelEn: '25 Pts',
+        createdBy: 'adm000000001',
+      });
+      expect(created.id).toBe('prt000000025');
+      expect(created.points).toBe(25);
+      expect(mockDb.getOne.mock.calls[1][0]).toContain('INSERT INTO dream.price_tiers');
+
+      mockDb.getOne.mockResolvedValueOnce({
+        id: 'prt000000025',
+        points: 25,
+        label_zh: '25积分',
+        label_en: '25 Pts',
+        status: 'DISABLED',
+        created_by: 'adm000000001',
+        created_at: '2026-12-01T00:00:00Z',
+        updated_at: '2026-12-01T00:00:00Z',
+        deleted_at: null,
+      });
+      const updated = await mapper.updateStatus('prt000000025', 'DISABLED');
+      expect(updated?.status).toBe('DISABLED');
+
+      mockDb.executeQuery.mockResolvedValueOnce([{ id: 'prt000000025' }]);
+      const deleted = await mapper.softDelete('prt000000025');
+      expect(deleted).toBe(true);
+    });
+  });
+
+  // ===========================================================================
+  // 2. TeacherPriceScheduleMapper
+  // ===========================================================================
+  describe('TeacherPriceScheduleMapper', () => {
+    let mapper: TeacherPriceScheduleMapper;
+
+    beforeEach(() => {
+      mapper = new TeacherPriceScheduleMapper(mockDb);
+    });
+
+    it('findPendingByTeacherId, createPending, cancelPending, findDuePendingSchedules, and markApplied should work', async () => {
+      const scheduleRow = {
+        id: 'tps000000001',
+        teacher_profile_id: 'tp0000000001',
+        from_price_tier_id: 'prtDev000016',
+        to_price_tier_id: 'prtDev000021',
+        effective_date: '2026-12-07',
+        status: 'PENDING',
+        created_by: 'adm000000001',
+        applied_at: null,
+        cancelled_at: null,
+        cancelled_by: null,
+        created_at: '2026-12-01T00:00:00Z',
+        updated_at: '2026-12-01T00:00:00Z',
+        deleted_at: null,
+      };
+
+      mockDb.getOne.mockResolvedValueOnce(scheduleRow);
+      const pending = await mapper.findPendingByTeacherId('tp0000000001');
+      expect(pending?.effectiveDate).toBe('2026-12-07');
+      expect(mockDb.getOne.mock.calls[0][0]).toContain('FROM dream.teacher_price_schedules');
+      expect(mockDb.getOne.mock.calls[0][0]).toContain("status = 'PENDING'");
+
+      mockDb.getOne.mockResolvedValueOnce(scheduleRow);
+      const created = await mapper.createPending({
+        id: 'tps000000001',
+        teacherProfileId: 'tp0000000001',
+        fromPriceTierId: 'prtDev000016',
+        toPriceTierId: 'prtDev000021',
+        effectiveDate: '2026-12-07',
+        createdBy: 'adm000000001',
+      });
+      expect(created.toPriceTierId).toBe('prtDev000021');
+
+      mockDb.getOne.mockResolvedValueOnce({
+        ...scheduleRow,
+        status: 'CANCELLED_MANUAL',
+        cancelled_at: '2026-12-02T00:00:00Z',
+        cancelled_by: 'adm000000001',
+      });
+      const cancelled = await mapper.cancelPending(
+        'tp0000000001',
+        'CANCELLED_MANUAL',
+        'adm000000001'
+      );
+      expect(cancelled?.status).toBe('CANCELLED_MANUAL');
+
+      mockDb.executeQuery.mockResolvedValueOnce([scheduleRow]);
+      const due = await mapper.findDuePendingSchedules('2026-12-07');
+      expect(due).toHaveLength(1);
+      expect(mockDb.executeQuery.mock.calls[0][0]).toContain('effective_date <= $1::date');
+
+      mockDb.getOne.mockResolvedValueOnce({
+        ...scheduleRow,
+        status: 'APPLIED',
+        applied_at: '2026-12-07T00:00:01Z',
+      });
+      const applied = await mapper.markApplied('tps000000001');
+      expect(applied?.status).toBe('APPLIED');
+    });
+  });
+
+  // ===========================================================================
+  // 3. TeacherWeeklyTemplateMapper
+  // ===========================================================================
+  describe('TeacherWeeklyTemplateMapper', () => {
+    let mapper: TeacherWeeklyTemplateMapper;
+
+    beforeEach(() => {
+      mapper = new TeacherWeeklyTemplateMapper(mockDb);
+    });
+
+    it('findByTeacherId and upsertOptimistic should handle version match and conflict', async () => {
+      const slots = {
+        '1': ['09:00', '09:30'],
+        '2': [],
+        '3': ['19:00'],
+        '4': [],
+        '5': [],
+        '6': ['10:00'],
+        '7': [],
+      };
+
+      mockDb.getOne.mockResolvedValueOnce({
+        id: 'twt000000001',
+        teacher_profile_id: 'tp0000000001',
+        slots_by_day: slots,
+        version: 1,
+        updated_by: 'accTeacher01',
+        created_at: '2026-12-01T00:00:00Z',
+        updated_at: '2026-12-01T00:00:00Z',
+      });
+
+      const found = await mapper.findByTeacherId('tp0000000001');
+      expect(found?.version).toBe(1);
+      expect(found?.slotsByDay['1']).toEqual(['09:00', '09:30']);
+
+      mockDb.getOne.mockResolvedValueOnce({
+        id: 'twt000000001',
+        teacher_profile_id: 'tp0000000001',
+        slots_by_day: slots,
+        version: 2,
+        updated_by: 'accTeacher01',
+        created_at: '2026-12-01T00:00:00Z',
+        updated_at: '2026-12-01T01:00:00Z',
+      });
+
+      const updated = await mapper.upsertOptimistic(
+        'tp0000000001',
+        slots,
+        1,
+        'accTeacher01'
+      );
+      expect(updated?.version).toBe(2);
+      const [sql, params] = mockDb.getOne.mock.calls[1];
+      expect(sql).toContain('ON CONFLICT (teacher_profile_id) DO UPDATE');
+      expect(sql).toContain('WHERE dream.teacher_weekly_templates.version = $5');
+      expect(params?.[4]).toBe(1);
+
+      // Optimistic conflict returns null
+      mockDb.getOne.mockResolvedValueOnce(null);
+      const conflict = await mapper.upsertOptimistic(
+        'tp0000000001',
+        slots,
+        1,
+        'accTeacher01'
+      );
+      expect(conflict).toBeNull();
+    });
+  });
+
+  // ===========================================================================
+  // 4. StaffStatusLogMapper
+  // ===========================================================================
+  describe('StaffStatusLogMapper', () => {
+    let mapper: StaffStatusLogMapper;
+
+    beforeEach(() => {
+      mapper = new StaffStatusLogMapper(mockDb);
+    });
+
+    it('append and listByEntity should write and read from dream.staff_status_logs', async () => {
+      const logRow = {
+        id: 'ssl000000001',
+        entity_type: 'TEACHER',
+        entity_id: 'tp0000000001',
+        from_status: 'ACTIVE',
+        to_status: 'RESIGNING',
+        trigger_source: 'ADMIN_RESIGN_SCHEDULE',
+        actor_account_id: 'adm000000001',
+        reason: 'Personal reasons',
+        metadata: { resignationDate: '2026-12-31' },
+        trace_id: 'trace-123',
+        created_at: '2026-12-01T00:00:00Z',
+      };
+
+      mockDb.getOne.mockResolvedValueOnce(logRow);
+      const appended = await mapper.append({
+        id: 'ssl000000001',
+        entityType: 'TEACHER',
+        entityId: 'tp0000000001',
+        fromStatus: 'ACTIVE',
+        toStatus: 'RESIGNING',
+        triggerSource: 'ADMIN_RESIGN_SCHEDULE',
+        actorAccountId: 'adm000000001',
+        reason: 'Personal reasons',
+        metadata: { resignationDate: '2026-12-31' },
+        traceId: 'trace-123',
+      });
+      expect(appended.entityType).toBe('TEACHER');
+      expect(appended.metadata).toEqual({ resignationDate: '2026-12-31' });
+      expect(mockDb.getOne.mock.calls[0][0]).toContain('INSERT INTO dream.staff_status_logs');
+
+      mockDb.executeQuery.mockResolvedValueOnce([logRow]);
+      const logs = await mapper.listByEntity('TEACHER', 'tp0000000001');
+      expect(logs).toHaveLength(1);
+      const [listSql, listParams] = mockDb.executeQuery.mock.calls[0];
+      expect(listSql).toContain('FROM dream.staff_status_logs');
+      expect(listSql).toContain('ORDER BY created_at DESC, id DESC');
+      expect(listParams).toEqual(['TEACHER', 'tp0000000001', 20]);
+    });
+  });
+
+  // ===========================================================================
+  // 5. TeacherProfileMapper (M1B Upgrades)
+  // ===========================================================================
+  describe('TeacherProfileMapper (M1B)', () => {
+    let mapper: TeacherProfileMapper;
+
+    beforeEach(() => {
+      mapper = new TeacherProfileMapper(mockDb);
+    });
+
+    it('findPublicList should filter status IN (ACTIVE, RESIGNING) and never include RESIGNED or V0 columns', async () => {
+      const publicRow: TeacherProfileWithDetailsRow = {
+        ...buildTeacherRow({ status: 'RESIGNING', resignation_date: '2026-12-31' }),
+        monitor_display_name: 'Sarah Monitor',
+        price_tier_points: 18,
+        price_tier_label_zh: '18积分',
+        price_tier_label_en: '18 Pts',
+      };
+      mockDb.executeQuery.mockResolvedValueOnce([publicRow]);
+
+      const list = await mapper.findPublicList({ priceTierId: 'prtDev000018' });
+      expect(list).toHaveLength(1);
+      expect(list[0].status).toBe('RESIGNING');
+      expect(list[0].currentPriceTierId).toBe('prtDev000018');
+      expect(list[0].priceTierPoints).toBe(18);
+      expect(list[0].resignationDate).toBe('2026-12-31');
+
+      const [sql, params] = mockDb.executeQuery.mock.calls[0];
+      expect(sql).toContain("tp.status IN ('ACTIVE', 'RESIGNING')");
+      expect(sql).toContain('tp.current_price_tier_id = $1');
+      expect(sql).not.toContain('teacher_levels');
+      expect(sql).not.toContain('skill_course_type_ids');
+      expect(params).toEqual(['prtDev000018']);
+    });
+
+    it('findResigningDueByDate should query RESIGNING teachers with resignation_date <= todayUtc8Date', async () => {
+      mockDb.executeQuery.mockResolvedValueOnce([
+        buildTeacherRow({ status: 'RESIGNING', resignation_date: '2026-12-01' }),
+      ]);
+
+      const due = await mapper.findResigningDueByDate('2026-12-01');
+      expect(due).toHaveLength(1);
+      expect(due[0].resignationDate).toBe('2026-12-01');
+      const [sql, params] = mockDb.executeQuery.mock.calls[0];
+      expect(sql).toContain("WHERE status = 'RESIGNING'");
+      expect(sql).toContain('resignation_date <= $1::date');
+      expect(params).toEqual(['2026-12-01']);
+    });
+
+    it('findByIdForUpdate and reassignTeachersToMonitor should use client and FOR UPDATE', async () => {
+      const { client, queryMock } = createMockClient();
+      queryMock.mockResolvedValueOnce({ rows: [buildTeacherRow()] });
+
+      const locked = await mapper.findByIdForUpdate('tp0000000001', client);
+      expect(locked?.id).toBe('tp0000000001');
+      expect(queryMock.mock.calls[0][0]).toContain('FOR UPDATE');
+
+      queryMock.mockResolvedValueOnce({
+        rows: [buildTeacherRow({ monitor_profile_id: 'mp0000000002' })],
+      });
+      const reassigned = await mapper.reassignTeachersToMonitor(
+        'mp0000000001',
+        'mp0000000002',
+        client
+      );
+      expect(reassigned).toHaveLength(1);
+      expect(reassigned[0].monitorProfileId).toBe('mp0000000002');
+    });
+  });
+
+  // ===========================================================================
+  // 6. MonitorProfileMapper (M1B Upgrades)
+  // ===========================================================================
+  describe('MonitorProfileMapper (M1B)', () => {
+    let mapper: MonitorProfileMapper;
+
+    beforeEach(() => {
+      mapper = new MonitorProfileMapper(mockDb);
+    });
+
+    it('create, findByIdForUpdate, and update should map new M1B lifecycle columns', async () => {
+      mockDb.getOne.mockResolvedValueOnce(buildMonitorRow());
+      const created = await mapper.create({
+        id: 'mp0000000001',
+        accountId: 'accMonitor01',
+        displayName: 'Sarah Monitor',
+        wechatQrKey: 'dream/monitors/qr/2026/12/01/sarah.png',
+        appointedBy: 'adm000000001',
+      });
+      expect(created.wechatQrKey).toBe('dream/monitors/qr/2026/12/01/sarah.png');
+      expect(created.appointedBy).toBe('adm000000001');
+
+      const { client, queryMock } = createMockClient();
+      queryMock.mockResolvedValueOnce({ rows: [buildMonitorRow()] });
+      const locked = await mapper.findByIdForUpdate('mp0000000001', client);
+      expect(locked?.id).toBe('mp0000000001');
+      expect(queryMock.mock.calls[0][0]).toContain('FOR UPDATE');
+
+      mockDb.getOne.mockResolvedValueOnce(
+        buildMonitorRow({
+          status: 'HANDOVER_FROZEN',
+          handover_frozen_at: '2026-12-01T10:00:00Z',
+          handover_expires_at: '2026-12-15T10:00:00Z',
+        })
+      );
+      const frozen = await mapper.update('mp0000000001', {
+        status: 'HANDOVER_FROZEN',
+        handoverFrozenAt: '2026-12-01T10:00:00Z',
+        handoverExpiresAt: '2026-12-15T10:00:00Z',
+      });
+      expect(frozen?.status).toBe('HANDOVER_FROZEN');
+      expect(frozen?.handoverFrozenAt).toBeInstanceOf(Date);
+      expect(frozen?.handoverExpiresAt).toBeInstanceOf(Date);
+    });
+  });
+});

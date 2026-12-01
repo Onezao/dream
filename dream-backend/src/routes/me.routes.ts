@@ -6,6 +6,8 @@ import {
   AccountLifecycleService,
   AvatarUploadService,
   DeactivateAccountSchema,
+  HomeBadgeService,
+  HomeBadgesQuerySchema,
   IdentityContextService,
   RequestAvatarUploadUrlSchema,
   UpdatePreferencesSchema,
@@ -20,6 +22,7 @@ export interface MeRouteOptions {
   service?: IdentityContextService;
   accountLifecycleService?: AccountLifecycleService;
   avatarUploadService?: AvatarUploadService;
+  homeBadgeService?: HomeBadgeService;
 }
 
 export const meRoutes: FastifyPluginAsync<MeRouteOptions> = async (
@@ -30,12 +33,23 @@ export const meRoutes: FastifyPluginAsync<MeRouteOptions> = async (
     identityService: options?.service,
     accountLifecycleService: options?.accountLifecycleService,
     avatarUploadService: options?.avatarUploadService,
+    homeBadgeService: options?.homeBadgeService,
   });
   const server = fastify.withTypeProvider<ZodTypeProvider>();
 
   server.addHook('preHandler', authenticateAndResolveProfile);
 
   server.get('/me/context', controller.getContext);
+
+  server.get(
+    '/me/home-badges',
+    {
+      schema: {
+        querystring: HomeBadgesQuerySchema,
+      },
+    },
+    controller.getHomeBadges
+  );
 
   server.put(
     '/me/preferences',

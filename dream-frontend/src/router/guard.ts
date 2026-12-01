@@ -3,6 +3,7 @@
 import type { NavigationGuardNext, RouteLocationNormalized } from 'vue-router';
 import { useAuthStore } from '../stores/auth';
 import type { BusinessRole } from '../api/auth';
+import { resolveRoleHomePath } from '../components/workspace/workspaceNav';
 
 declare module 'vue-router' {
   interface RouteMeta {
@@ -45,6 +46,11 @@ export async function authBeforeEach(
     !authStore.hasAnyRole(to.meta.allowedRoles)
   ) {
     next({ name: 'home' });
+    return;
+  }
+
+  if (to.name === 'home' && authStore.isLoggedIn) {
+    next({ path: resolveRoleHomePath(authStore.primaryRole) });
     return;
   }
 

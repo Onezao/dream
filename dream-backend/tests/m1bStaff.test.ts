@@ -1,0 +1,472 @@
+/** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
+
+process.env.NODE_ENV = 'test';
+process.env.DB_URL = process.env.DB_URL || 'postgresql://localhost:5432/dream_test';
+
+import type { FastifyInstance } from 'fastify';
+import { ApiError } from '@topeetop/shared-core';
+import {
+  FailClosedPriceTierUsageCheckStub,
+  FailClosedStaffLifecycleGuardStub,
+  IdentityContextService,
+  MonitorHandoverWorkflow,
+  MonitorService,
+  PriceTierService,
+  RoleResolutionSnapshot,
+  TeacherService,
+} from '@topeetop/dream-core';
+import { buildApp } from '../src/app.js';
+import { resetConfigCache } from '../src/config/env.config.js';
+import { resetIdentityContextService } from '../src/middlewares/auth.middleware.js';
+
+describe('M1B Teacher & Monitor Routes & Role Guards', () => {
+  let app: FastifyInstance;
+  let mockIdentityService: jest.Mocked<IdentityContextService>;
+  let mockPriceTierService: jest.Mocked<PriceTierService>;
+  let mockTeacherService: jest.Mocked<TeacherService>;
+  let mockMonitorService: jest.Mocked<MonitorService>;
+  let mockHandoverWorkflow: jest.Mocked<MonitorHandoverWorkflow>;
+
+  const originalFetch = global.fetch;
+
+  const parentSnapshot: RoleResolutionSnapshot = {
+    accountId: 'accParent001',
+    primaryRole: 'parent',
+    effectiveRoles: ['parent'],
+    adminAccount: null,
+    monitorProfile: null,
+    teacherProfile: null,
+  };
+
+  const monitorSnapshot: RoleResolutionSnapshot = {
+    accountId: 'accMonitor01',
+    primaryRole: 'monitor',
+    effectiveRoles: ['monitor'],
+    adminAccount: null,
+    monitorProfile: { id: 'monProf00001', displayName: 'Monitor A', status: 'ACTIVE' },
+    teacherProfile: null,
+  };
+
+  const teacherSnapshot: RoleResolutionSnapshot = {
+    accountId: 'accTeacher01',
+    primaryRole: 'teacher',
+    effectiveRoles: ['teacher'],
+    adminAccount: null,
+    monitorProfile: null,
+    teacherProfile: { id: 'tchProf00001', displayName: 'Teacher A', status: 'ACTIVE' },
+  };
+
+  const adminSnapshot: RoleResolutionSnapshot = {
+    accountId: 'accAdmin0001',
+    primaryRole: 'admin',
+    effectiveRoles: ['admin'],
+    adminAccount: { id: 'admAcc000001', displayName: 'Admin A', isPermanentPrimary: true },
+    monitorProfile: null,
+    teacherProfile: null,
+  };
+
+  beforeAll(async () => {
+    resetConfigCache();
+    resetIdentityContextService();
+
+    mockIdentityService = {
+      resolveRolesFromCache: jest.fn(async (accountId: string) => {
+        if (accountId === 'accParent001') return parentSnapshot;
+        if (accountId === 'accMonitor01') return monitorSnapshot;
+        if (accountId === 'accTeacher01') return teacherSnapshot;
+        if (accountId === 'accAdmin0001') return adminSnapshot;
+        return parentSnapshot;
+      }),
+      resolveContext: jest.fn(),
+      updatePreferences: jest.fn(),
+      invalidateRoleDirectoryCache: jest.fn(),
+      verifyPermanentMasterAdminFromDb: jest.fn(),
+    } as unknown as jest.Mocked<IdentityContextService>;
+
+    const failClosedTierUsage = new FailClosedPriceTierUsageCheckStub();
+    const failClosedLifecycle = new FailClosedStaffLifecycleGuardStub();
+
+    mockPriceTierService = {
+      listAll: jest.fn(),
+      listActive: jest.fn(),
+      createTier: jest.fn(),
+      toggleStatus: jest.fn(),
+      softDeleteUnusedTier: jest.fn(async () => {
+        await failClosedTierUsage.isPriceTierUsed('tier00000001');
+      }),
+    } as unknown as jest.Mocked<PriceTierService>;
+
+    mockTeacherService = {
+      getPublicList: jest.fn(),
+      listAdminTeachers: jest.fn(),
+      listMonitorTeachers: jest.fn(),
+      assertMonitorOwnsTeacher: jest.fn(),
+      getWeeklyTemplateRecord: jest.fn(),
+      createTeacher: jest.fn(),
+      updateProfile: jest.fn(),
+      updateImmediatePrice: jest.fn(),
+      scheduleNextCyclePrice: jest.fn(),
+      scheduleResignation: jest.fn(async () => {
+        await failClosedLifecycle.hasBlockingAssetsForTeacherResign('tchProf00001');
+        return {} as never;
+      }),
+      updateWeeklyTemplate: jest.fn(),
+    } as unknown as jest.Mocked<TeacherService>;
+
+    mockMonitorService = {
+      listMonitors: jest.fn(),
+      appointMonitor: jest.fn(),
+      updateMonitorQr: jest.fn(),
+      startOrCompleteResignation: jest.fn(async () => {
+        await failClosedLifecycle.hasBlockingAssetsForMonitorResign('monProf00001');
+        return {} as never;
+      }),
+    } as unknown as jest.Mocked<MonitorService>;
+
+    mockHandoverWorkflow = {
+      executeHandover: jest.fn(),
+    } as unknown as jest.Mocked<MonitorHandoverWorkflow>;
+
+    app = await buildApp({
+      identityService: mockIdentityService,
+      priceTierService: mockPriceTierService,
+      teacherService: mockTeacherService,
+      monitorService: mockMonitorService,
+      monitorHandoverWorkflow: mockHandoverWorkflow,
+      skipDbInit: true,
+      mountAuthPlugin: false,
+      mountNotificationPlugin: false,
+    });
+  });
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    global.fetch = jest.fn(async () => {
+      return new Response(
+        JSON.stringify({ user: { id: 'active-user', banned_until: null, deleted_at: null } }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as typeof fetch;
+  });
+
+  afterAll(async () => {
+    global.fetch = originalFetch;
+    await app.close();
+  });
+
+  function authHeaders(accountId: string) {
+    return {
+      authorization: 'Bearer mock-access-token',
+      'x-account-id': accountId,
+    };
+  }
+
+  describe('Public Teacher Directory Sanitization', () => {
+    it('returns sanitized public teacher cards without RESIGNED or PII for authenticated parent', async () => {
+      mockTeacherService.getPublicList.mockResolvedValueOnce([
+        {
+          id: 'tchProf00001',
+          status: 'ACTIVE',
+          displayName: 'Teacher Alice',
+          nationalityTimezone: 'Asia/Manila',
+          currentPriceTierId: 'tier00000001',
+          priceTierPoints: 10,
+          priceTierLabelZh: '10点/节',
+          priceTierLabelEn: '10 pts/class',
+          introZh: '擅长自然拼读',
+          introEn: 'Phonics specialist',
+          photoKey: 'teachers/alice/photo.webp',
+          avatarCropKey: 'teachers/alice/avatar.webp',
+          galleryPhotos: [{ key: 'teachers/alice/g1.webp', sortOrder: 0 }],
+          videoKey: null,
+          classinQrKey: null,
+          monitorDisplayName: 'Monitor A',
+          resignationDate: null,
+        },
+      ]);
+
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/teachers/public?priceTierId=tier00000001',
+        headers: authHeaders('accParent001'),
+      });
+
+      expect(res.statusCode).toBe(200);
+      const body = res.json();
+      expect(body.data).toHaveLength(1);
+      expect(body.data[0].id).toBe('tchProf00001');
+      expect(body.data[0].status).not.toBe('RESIGNED');
+      expect(body.data[0].accountId).toBeUndefined();
+      expect(mockTeacherService.getPublicList).toHaveBeenCalledWith({
+        priceTierId: 'tier00000001',
+      });
+    });
+
+    it('rejects unauthenticated access to /teachers/public with 401', async () => {
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/teachers/public',
+      });
+      expect(res.statusCode).toBe(401);
+    });
+  });
+
+  describe('Price Tier Governance & Fail-Closed Delete', () => {
+    it('propagates 409 LAST_ACTIVE_TIER_PROTECTED when disabling last active tier', async () => {
+      mockPriceTierService.toggleStatus.mockRejectedValueOnce(
+        new ApiError('Cannot disable the last active price tier', 409, 'LAST_ACTIVE_TIER_PROTECTED')
+      );
+
+      const res = await app.inject({
+        method: 'PATCH',
+        url: '/api/dream/v1/admin/price-tiers/tier00000001/status',
+        headers: authHeaders('accAdmin0001'),
+        payload: { status: 'DISABLED' },
+      });
+
+      expect(res.statusCode).toBe(409);
+      expect(res.json().code).toBe('LAST_ACTIVE_TIER_PROTECTED');
+    });
+
+    it('returns 503 GUARD_NOT_READY on DELETE /admin/price-tiers/:id while stubbed', async () => {
+      const res = await app.inject({
+        method: 'DELETE',
+        url: '/api/dream/v1/admin/price-tiers/tier00000001',
+        headers: authHeaders('accAdmin0001'),
+      });
+
+      expect(res.statusCode).toBe(503);
+      expect(res.json().code).toBe('GUARD_NOT_READY');
+    });
+  });
+
+  describe('Teacher Scheduled Pricing & Resignation', () => {
+    it('schedules next-cycle pricing via POST /admin/teachers/:id/price/schedule', async () => {
+      mockTeacherService.scheduleNextCyclePrice.mockResolvedValueOnce({
+        id: 'sch000000001',
+        teacherProfileId: 'tchProf00001',
+        fromPriceTierId: 'tier00000001',
+        toPriceTierId: 'tier00000002',
+        effectiveDate: '2026-12-28',
+        status: 'PENDING',
+        createdBy: 'accAdmin0001',
+        cancelledBy: null,
+        cancelledAt: null,
+        appliedAt: null,
+        createdAt: new Date('2026-12-01T00:00:00.000Z'),
+        updatedAt: new Date('2026-12-01T00:00:00.000Z'),
+        deletedAt: null,
+      });
+
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/dream/v1/admin/teachers/tchProf00001/price/schedule',
+        headers: authHeaders('accAdmin0001'),
+        payload: { priceTierId: 'tier00000002', reason: 'Annual review' },
+      });
+
+      expect(res.statusCode).toBe(201);
+      expect(res.json().data.effectiveDate).toBe('2026-12-28');
+      expect(mockTeacherService.scheduleNextCyclePrice).toHaveBeenCalledWith(
+        'accAdmin0001',
+        'tchProf00001',
+        'tier00000002',
+        'Annual review',
+        expect.any(String)
+      );
+    });
+
+    it('returns 503 GUARD_NOT_READY on POST /admin/teachers/:id/resign while stubbed', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/dream/v1/admin/teachers/tchProf00001/resign',
+        headers: authHeaders('accAdmin0001'),
+        payload: { resignationDate: '2026-12-31', reason: 'Personal' },
+      });
+
+      expect(res.statusCode).toBe(503);
+      expect(res.json().code).toBe('GUARD_NOT_READY');
+    });
+  });
+
+  describe('Monitor Handover Workflow & Resignation', () => {
+    it('wires POST /admin/monitors/:id/handover to MonitorHandoverWorkflow.executeHandover', async () => {
+      mockHandoverWorkflow.executeHandover.mockResolvedValueOnce({
+        fromMonitor: {
+          id: 'monProf00001',
+          accountId: 'accMonitor01',
+          status: 'HANDOVER_FROZEN',
+          displayName: 'Monitor A',
+          phone: null,
+          wechatQrKey: null,
+          handoverFrozenAt: new Date('2026-12-08T00:00:00.000Z'),
+          handoverExpiresAt: new Date('2026-12-15T00:00:00.000Z'),
+          appointedBy: 'accAdmin0001',
+          appointedAt: new Date('2026-11-01T00:00:00.000Z'),
+          resignedAt: null,
+          resignedBy: null,
+          createdAt: new Date('2026-12-01T00:00:00.000Z'),
+          updatedAt: new Date('2026-12-01T00:00:00.000Z'),
+          deletedAt: null,
+        },
+        toMonitor: {
+          id: 'monProf00002',
+          accountId: 'accMonitor02',
+          status: 'ACTIVE',
+          displayName: 'Monitor B',
+          phone: null,
+          wechatQrKey: null,
+          handoverFrozenAt: null,
+          handoverExpiresAt: null,
+          appointedBy: 'accAdmin0001',
+          appointedAt: new Date('2026-11-01T00:00:00.000Z'),
+          resignedAt: null,
+          resignedBy: null,
+          createdAt: new Date('2026-12-01T00:00:00.000Z'),
+          updatedAt: new Date('2026-12-01T00:00:00.000Z'),
+          deletedAt: null,
+        },
+        reassignedTeacherCount: 3,
+        reassignedTrialStudentCount: 5,
+        reassignedTeachers: [],
+        reassignedTrialStudents: [],
+      });
+
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/dream/v1/admin/monitors/monProf00001/handover',
+        headers: authHeaders('accAdmin0001'),
+        payload: { toMonitorId: 'monProf00002', reason: 'Transition' },
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.json().data.reassignedTeacherCount).toBe(3);
+      expect(mockHandoverWorkflow.executeHandover).toHaveBeenCalledWith(
+        'accAdmin0001',
+        'monProf00001',
+        'monProf00002',
+        'Transition',
+        expect.any(String)
+      );
+    });
+
+    it('returns 503 GUARD_NOT_READY on POST /admin/monitors/:id/resign while stubbed', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/dream/v1/admin/monitors/monProf00001/resign',
+        headers: authHeaders('accAdmin0001'),
+      });
+
+      expect(res.statusCode).toBe(503);
+      expect(res.json().code).toBe('GUARD_NOT_READY');
+    });
+  });
+
+  describe('Role Guards & Isolation', () => {
+    it('blocks parent from admin/monitor/teacher endpoints with 403', async () => {
+      const adminRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/admin/price-tiers',
+        headers: authHeaders('accParent001'),
+      });
+      expect(adminRes.statusCode).toBe(403);
+
+      const monitorRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/monitor/teachers',
+        headers: authHeaders('accParent001'),
+      });
+      expect(monitorRes.statusCode).toBe(403);
+
+      const teacherRes = await app.inject({
+        method: 'PUT',
+        url: '/api/dream/v1/teacher/me/weekly-template',
+        headers: authHeaders('accParent001'),
+        payload: {
+          slotsByDay: { '1': [], '2': [], '3': [], '4': [], '5': [], '6': [], '7': [] },
+          expectedVersion: 0,
+        },
+      });
+      expect(teacherRes.statusCode).toBe(403);
+    });
+
+    it('forbids monitor from patching a teacher belonging to another monitor', async () => {
+      mockTeacherService.assertMonitorOwnsTeacher.mockRejectedValueOnce(
+        new ApiError(
+          'Cannot modify a teacher not assigned to your monitor profile',
+          403,
+          'FORBIDDEN'
+        )
+      );
+
+      const res = await app.inject({
+        method: 'PATCH',
+        url: '/api/dream/v1/monitor/teachers/tchProf00099',
+        headers: authHeaders('accMonitor01'),
+        payload: { displayName: 'Hijacked' },
+      });
+
+      expect(res.statusCode).toBe(403);
+      expect(mockTeacherService.updateProfile).not.toHaveBeenCalled();
+    });
+
+    it('allows teacher to update own weekly template and monitor to update own QR', async () => {
+      const slotsByDay = {
+        '1': ['09:00', '09:30'],
+        '2': [],
+        '3': [],
+        '4': [],
+        '5': [],
+        '6': [],
+        '7': [],
+      };
+      mockTeacherService.updateWeeklyTemplate.mockResolvedValueOnce({
+        id: 'tpl000000001',
+        teacherProfileId: 'tchProf00001',
+        slotsByDay,
+        version: 1,
+        updatedBy: 'accTeacher01',
+        createdAt: new Date('2026-12-01T00:00:00.000Z'),
+        updatedAt: new Date('2026-12-01T00:00:00.000Z'),
+      });
+
+      const tplRes = await app.inject({
+        method: 'PUT',
+        url: '/api/dream/v1/teacher/me/weekly-template',
+        headers: authHeaders('accTeacher01'),
+        payload: { slotsByDay, expectedVersion: 0 },
+      });
+
+      expect(tplRes.statusCode).toBe(200);
+      expect(tplRes.json().data.version).toBe(1);
+
+      mockMonitorService.updateMonitorQr.mockResolvedValueOnce({
+        id: 'monProf00001',
+        accountId: 'accMonitor01',
+        status: 'ACTIVE',
+        displayName: 'Monitor A',
+        phone: null,
+        wechatQrKey: 'monitors/monProf00001/qr.webp',
+        handoverFrozenAt: null,
+        handoverExpiresAt: null,
+        appointedBy: 'accAdmin0001',
+        appointedAt: new Date('2026-11-01T00:00:00.000Z'),
+        resignedAt: null,
+        resignedBy: null,
+        createdAt: new Date('2026-12-01T00:00:00.000Z'),
+        updatedAt: new Date('2026-12-01T00:00:00.000Z'),
+        deletedAt: null,
+      });
+
+      const qrRes = await app.inject({
+        method: 'PATCH',
+        url: '/api/dream/v1/monitor/me/qr',
+        headers: authHeaders('accMonitor01'),
+        payload: { wechatQrKey: 'monitors/monProf00001/qr.webp' },
+      });
+
+      expect(qrRes.statusCode).toBe(200);
+      expect(qrRes.json().data.wechatQrKey).toBe('monitors/monProf00001/qr.webp');
+    });
+  });
+});

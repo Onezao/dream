@@ -1,0 +1,478 @@
+/** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
+
+import type { PoolClient } from 'pg';
+import {
+  ApiError,
+  DatabaseService,
+  executeTx as defaultExecuteTx,
+} from '@topeetop/shared-core';
+import { AuditLogMapper } from '../../db/AuditLogMapper.js';
+import { ClassStudentMapper } from '../../db/ClassStudentMapper.js';
+import { CoursewareLevelMapper } from '../../db/CoursewareLevelMapper.js';
+import { CoursewareMapper } from '../../db/CoursewareMapper.js';
+import { LearningProgressMapper } from '../../db/LearningProgressMapper.js';
+import { StudentProfileMapper } from '../../db/StudentProfileMapper.js';
+import type {
+  LearningProgressRecord,
+  LearningProgressTargetType,
+  LearningProgressUpdateAuditMeta,
+  TeacherUpdateStatsMap,
+} from '../../types/classCourseware.types.js';
+import { SystemConfigService } from '../shared/SystemConfigService.js';
+import {
+  LearningProgressActor,
+  LearningProgressAuthPort,
+  LearningProgressViewDto,
+  PrivacyScanResult,
+  PrivacyScanStudentIdentity,
+  SaveLearningProgressConfigInput,
+  SaveLearningProgressConfigSchema,
+  UpdateLearningProgressNoteInput,
+  UpdateLearningProgressNoteSchema,
+} from './courseware.types.js';
+import { ProcessNotePrivacyScanner } from './ProcessNotePrivacyScanner.js';
+
+const DEFAULT_STALE_WARNING_DAYS = 180;
+const MS_PER_DAY = 86_400_000;
+
+export interface LearningProgressServiceDeps {
+  db?: DatabaseService;
+  learningProgressMapper?: LearningProgressMapper;
+  coursewareMapper?: CoursewareMapper;
+  coursewareLevelMapper?: CoursewareLevelMapper;
+  classStudentMapper?: ClassStudentMapper;
+  studentProfileMapper?: StudentProfileMapper;
+  auditLogMapper?: AuditLogMapper;
+  privacyScanner?: ProcessNotePrivacyScanner;
+  learningProgressAuthPort?: LearningProgressAuthPort;
+  now?: () => number;
+}
+
+function selectPrimaryTeacherProfileId(stats: TeacherUpdateStatsMap): string | null {
+  let bestId: string | null = null;
+  let bestCount = -1;
+  let bestLastAtMs = -1;
+
+  for (const [teacherProfileId, entry] of Object.entries(stats)) {
+    const entryLastAtMs = Date.parse(entry.lastAt);
+    const normalizedLastAtMs = Number.isFinite(entryLastAtMs) ? entryLastAtMs : 0;
+    if (
+      entry.count > bestCount ||
+      (entry.count === bestCount && normalizedLastAtMs > bestLastAtMs)
+    ) {
+      bestId = teacherProfileId;
+      bestCount = entry.count;
+      bestLastAtMs = normalizedLastAtMs;
+    }
+  }
+
+  return bestId;
+}
+
+/**
+ * L2 domain service managing M1E learning progress bindings, level/note updates,
+ * class-note privacy scanning, teacher contribution tracking, and 180-day stale detection.
+ */
+export class LearningProgressService {
+  private readonly db?: DatabaseService;
+  private readonly learningProgressMapper: LearningProgressMapper;
+  private readonly coursewareMapper: CoursewareMapper;
+  private readonly coursewareLevelMapper: CoursewareLevelMapper;
+  private readonly classStudentMapper: ClassStudentMapper;
+  private readonly studentProfileMapper: StudentProfileMapper;
+  private readonly auditLogMapper: AuditLogMapper;
+  private readonly privacyScanner: ProcessNotePrivacyScanner;
+  private readonly learningProgressAuthPort?: LearningProgressAuthPort;
+  private readonly now: () => number;
+
+  constructor(deps: LearningProgressServiceDeps = {}) {
+    this.db = deps.db;
+    this.learningProgressMapper =
+      deps.learningProgressMapper ?? new LearningProgressMapper(deps.db);
+    this.coursewareMapper = deps.coursewareMapper ?? new CoursewareMapper(deps.db);
+    this.coursewareLevelMapper =
+      deps.coursewareLevelMapper ?? new CoursewareLevelMapper(deps.db);
+    this.classStudentMapper = deps.classStudentMapper ?? new ClassStudentMapper(deps.db);
+    this.studentProfileMapper = deps.studentProfileMapper ?? new StudentProfileMapper(deps.db);
+    this.auditLogMapper = deps.auditLogMapper ?? new AuditLogMapper(deps.db);
+    this.privacyScanner = deps.privacyScanner ?? new ProcessNotePrivacyScanner();
+    this.learningProgressAuthPort = deps.learningProgressAuthPort;
+    this.now = deps.now ?? (() => Date.now());
+  }
+
+  private async runTx<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
+    if (this.db) {
+      return this.db.executeTx(fn);
+    }
+    return defaultExecuteTx(fn);
+  }
+
+  private async assertCanEditClassProgress(
+    actor: LearningProgressActor,
+    classId: string,
+    client: PoolClient
+  ): Promise<void> {
+    if (this.learningProgressAuthPort) {
+      const allowed = await this.learningProgressAuthPort.canEditClassProgress(
+        actor,
+        classId,
+        client
+      );
+      if (!allowed) {
+        throw new ApiError('Forbidden to edit class learning progress', 403, 'FORBIDDEN');
+      }
+      return;
+    }
+
+    if (actor.role === 'parent') {
+      throw new ApiError('Parents cannot edit class learning progress', 403, 'FORBIDDEN');
+    }
+  }
+
+  private async loadClassStudentIdentities(
+    classId: string,
+    client: PoolClient
+  ): Promise<PrivacyScanStudentIdentity[]> {
+    const members = await this.classStudentMapper.listByClassId(classId, ['ACTIVE'], client);
+    if (members.length === 0) {
+      return [];
+    }
+
+    const profiles = await Promise.all(
+      members.map((member) => this.studentProfileMapper.findById(member.studentProfileId, client))
+    );
+
+    const identities: PrivacyScanStudentIdentity[] = [];
+    for (const profile of profiles) {
+      if (profile) {
+        identities.push({
+          realName: profile.realName,
+          englishName: profile.englishName,
+          nickname: profile.nickname,
+        });
+      }
+    }
+    return identities;
+  }
+
+  /**
+   * Binds a courseware (and optional starting level/note) to a STUDENT or CLASS target.
+   */
+  async bindCourseware(
+    actor: LearningProgressActor,
+    targetType: LearningProgressTargetType,
+    targetId: string,
+    input: SaveLearningProgressConfigInput,
+    traceId?: string
+  ): Promise<LearningProgressRecord> {
+    const parsed = SaveLearningProgressConfigSchema.safeParse(input);
+    if (!parsed.success) {
+      throw new ApiError('Validation failed', 400, 'VALIDATION_FAILED', parsed.error.flatten());
+    }
+
+    const data = parsed.data;
+
+    return this.runTx(async (client) => {
+      if (targetType === 'CLASS') {
+        await this.assertCanEditClassProgress(actor, targetId, client);
+      }
+
+      const courseware = await this.coursewareMapper.findById(data.coursewareId, client);
+      if (!courseware) {
+        throw new ApiError('Courseware not found', 404, 'COURSEWARE_NOT_FOUND');
+      }
+
+      if (data.currentLevelId) {
+        const level = await this.coursewareLevelMapper.findById(data.currentLevelId, client);
+        if (!level || level.coursewareId !== data.coursewareId) {
+          throw new ApiError(
+            'Courseware level does not match courseware',
+            400,
+            'INVALID_COURSEWARE_LEVEL_MISMATCH'
+          );
+        }
+      }
+
+      let privacyResult: PrivacyScanResult = { matchedWords: [], privacyConfirmOverride: false };
+      if (targetType === 'CLASS' && data.processNote.trim().length > 0) {
+        const identities = await this.loadClassStudentIdentities(targetId, client);
+        privacyResult = this.privacyScanner.scan(
+          data.processNote,
+          identities,
+          data.confirmMatchedWords
+        );
+      }
+
+      const nowDate = new Date(this.now());
+      const isTeacher = actor.role === 'teacher' && Boolean(actor.teacherProfileId);
+      const initialStats: TeacherUpdateStatsMap =
+        isTeacher && actor.teacherProfileId
+          ? {
+              [actor.teacherProfileId]: {
+                count: 1,
+                lastAt: nowDate.toISOString(),
+              },
+            }
+          : {};
+
+      const bound = await this.learningProgressMapper.bindCourseware(
+        {
+          targetType,
+          targetId,
+          coursewareId: data.coursewareId,
+          currentLevelId: data.currentLevelId ?? null,
+          processNote: data.processNote,
+          sortOrder: data.sortOrder,
+          lastUpdatedByAccountId: actor.accountId,
+          lastUpdatedByRole: actor.role,
+          lastUpdatedAt: nowDate,
+          lastTeacherUpdatedAt: isTeacher ? nowDate : null,
+          primaryTeacherProfileId:
+            isTeacher && actor.teacherProfileId ? actor.teacherProfileId : null,
+          teacherUpdateStats: initialStats,
+        },
+        client
+      );
+
+      await this.auditLogMapper.append(
+        {
+          actorAccountId: actor.accountId,
+          module: 'M1E_COURSEWARE',
+          action: 'BIND_LEARNING_PROGRESS',
+          targetType: 'LEARNING_PROGRESS',
+          targetId: bound.id,
+          afterState: {
+            targetType,
+            targetId,
+            coursewareId: bound.coursewareId,
+            currentLevelId: bound.currentLevelId,
+            ...(privacyResult.privacyConfirmOverride
+              ? {
+                  privacyConfirmOverride: true,
+                  matchedWords: privacyResult.matchedWords,
+                }
+              : {}),
+          },
+          traceId: traceId ?? null,
+        },
+        client
+      );
+
+      return bound;
+    });
+  }
+
+  /**
+   * Updates `currentLevelId` and/or `processNote` with optimistic locking,
+   * class privacy scanning, and teacher contribution tracking.
+   */
+  async updateProgress(
+    actor: LearningProgressActor,
+    progressId: string,
+    input: UpdateLearningProgressNoteInput,
+    traceId?: string
+  ): Promise<LearningProgressRecord> {
+    const parsed = UpdateLearningProgressNoteSchema.safeParse(input);
+    if (!parsed.success) {
+      throw new ApiError('Validation failed', 400, 'VALIDATION_FAILED', parsed.error.flatten());
+    }
+
+    const data = parsed.data;
+
+    return this.runTx(async (client) => {
+      const existing = await this.learningProgressMapper.findByIdForUpdate(progressId, client);
+      if (!existing || existing.status !== 'ACTIVE') {
+        throw new ApiError('Learning progress not found', 404, 'LEARNING_PROGRESS_NOT_FOUND');
+      }
+
+      if (existing.targetType === 'CLASS') {
+        await this.assertCanEditClassProgress(actor, existing.targetId, client);
+      }
+
+      if (existing.version !== data.version) {
+        throw new ApiError(
+          'Learning progress was modified concurrently',
+          409,
+          'STALE_DATA_CONFLICT'
+        );
+      }
+
+      const nextLevelId =
+        data.currentLevelId !== undefined ? data.currentLevelId : existing.currentLevelId;
+      const nextProcessNote =
+        data.processNote !== undefined ? data.processNote : existing.processNote;
+
+      if (data.currentLevelId !== undefined && data.currentLevelId !== null) {
+        const level = await this.coursewareLevelMapper.findById(data.currentLevelId, client);
+        if (!level || level.coursewareId !== existing.coursewareId) {
+          throw new ApiError(
+            'Courseware level does not match courseware',
+            400,
+            'INVALID_COURSEWARE_LEVEL_MISMATCH'
+          );
+        }
+      }
+
+      let privacyResult: PrivacyScanResult = { matchedWords: [], privacyConfirmOverride: false };
+      if (existing.targetType === 'CLASS' && nextProcessNote.trim().length > 0) {
+        const identities = await this.loadClassStudentIdentities(existing.targetId, client);
+        privacyResult = this.privacyScanner.scan(
+          nextProcessNote,
+          identities,
+          data.confirmMatchedWords
+        );
+      }
+
+      const levelChanged = nextLevelId !== existing.currentLevelId;
+      const noteChanged = nextProcessNote !== existing.processNote;
+      const isSubstantiveChange = levelChanged || noteChanged;
+
+      const nowDate = new Date(this.now());
+      const auditMeta: LearningProgressUpdateAuditMeta = {
+        lastUpdatedByAccountId: actor.accountId,
+        lastUpdatedByRole: actor.role,
+        lastUpdatedAt: nowDate,
+      };
+
+      if (actor.role === 'teacher' && actor.teacherProfileId && isSubstantiveChange) {
+        const updatedStats: TeacherUpdateStatsMap = { ...existing.teacherUpdateStats };
+        const prevEntry = updatedStats[actor.teacherProfileId];
+        updatedStats[actor.teacherProfileId] = {
+          count: (prevEntry?.count ?? 0) + 1,
+          lastAt: nowDate.toISOString(),
+        };
+
+        auditMeta.lastTeacherUpdatedAt = nowDate;
+        auditMeta.teacherUpdateStats = updatedStats;
+        auditMeta.primaryTeacherProfileId = selectPrimaryTeacherProfileId(updatedStats);
+      }
+
+      const updated = await this.learningProgressMapper.updateProgressOptimistic(
+        progressId,
+        nextLevelId,
+        nextProcessNote,
+        data.version,
+        auditMeta,
+        client
+      );
+      if (!updated) {
+        throw new ApiError(
+          'Learning progress was modified concurrently',
+          409,
+          'STALE_DATA_CONFLICT'
+        );
+      }
+
+      await this.auditLogMapper.append(
+        {
+          actorAccountId: actor.accountId,
+          module: 'M1E_COURSEWARE',
+          action: 'UPDATE_LEARNING_PROGRESS',
+          targetType: 'LEARNING_PROGRESS',
+          targetId: progressId,
+          beforeState: {
+            currentLevelId: existing.currentLevelId,
+            processNote: existing.processNote,
+            version: existing.version,
+          },
+          afterState: {
+            currentLevelId: updated.currentLevelId,
+            processNote: updated.processNote,
+            version: updated.version,
+            ...(privacyResult.privacyConfirmOverride
+              ? {
+                  privacyConfirmOverride: true,
+                  matchedWords: privacyResult.matchedWords,
+                }
+              : {}),
+          },
+          traceId: traceId ?? null,
+        },
+        client
+      );
+
+      return updated;
+    });
+  }
+
+  /**
+   * Transitions an ACTIVE learning progress binding to REMOVED.
+   */
+  async removeBinding(
+    actor: LearningProgressActor,
+    progressId: string,
+    traceId?: string
+  ): Promise<LearningProgressRecord> {
+    return this.runTx(async (client) => {
+      const existing = await this.learningProgressMapper.findByIdForUpdate(progressId, client);
+      if (!existing || existing.status !== 'ACTIVE') {
+        throw new ApiError('Learning progress not found', 404, 'LEARNING_PROGRESS_NOT_FOUND');
+      }
+
+      if (existing.targetType === 'CLASS') {
+        await this.assertCanEditClassProgress(actor, existing.targetId, client);
+      }
+
+      const removed = await this.learningProgressMapper.removeBinding(progressId, client);
+      if (!removed) {
+        throw new ApiError('Learning progress not found', 404, 'LEARNING_PROGRESS_NOT_FOUND');
+      }
+
+      await this.auditLogMapper.append(
+        {
+          actorAccountId: actor.accountId,
+          module: 'M1E_COURSEWARE',
+          action: 'REMOVE_LEARNING_PROGRESS',
+          targetType: 'LEARNING_PROGRESS',
+          targetId: progressId,
+          beforeState: { status: existing.status },
+          afterState: { status: removed.status },
+          traceId: traceId ?? null,
+        },
+        client
+      );
+
+      return removed;
+    });
+  }
+
+  /**
+   * Lists active learning progress records for a target and computes `isStale180d`
+   * from `courseware_stale_warning_days` (default 180).
+   */
+  async listTargetProgress(
+    targetType: LearningProgressTargetType,
+    targetId: string,
+    systemConfigService?: SystemConfigService
+  ): Promise<LearningProgressViewDto[]> {
+    const records = await this.learningProgressMapper.listActiveByTarget(targetType, targetId);
+
+    let staleWarningDays = DEFAULT_STALE_WARNING_DAYS;
+    if (systemConfigService) {
+      try {
+        const configured = await systemConfigService.getConfigValue<unknown>(
+          'courseware_stale_warning_days'
+        );
+        if (typeof configured === 'number' && Number.isFinite(configured) && configured > 0) {
+          staleWarningDays = configured;
+        }
+      } catch (err) {
+        if (!(err instanceof ApiError && err.errorCode === 'CONFIG_NOT_FOUND')) {
+          throw err;
+        }
+      }
+    }
+
+    const nowMs = this.now();
+    const thresholdMs = staleWarningDays * MS_PER_DAY;
+
+    return records.map((record) => {
+      const refDate = record.lastTeacherUpdatedAt ?? record.boundAt;
+      const isStale180d = nowMs - refDate.getTime() >= thresholdMs;
+      return {
+        ...record,
+        isStale180d,
+      };
+    });
+  }
+}

@@ -6,6 +6,8 @@ import { BaseMapper } from './BaseMapper.js';
 import {
   StudentProfileRow,
   StudentProfileRecord,
+  StudentArchiveReasonType,
+  PreferredScheduleSlot,
   CreateStudentProfileDbInput,
   UpdateStudentProfileDbInput,
   formatBirthDate,
@@ -32,7 +34,8 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
   }
 
   /**
-   * 创建学员档案记录
+   * Creates a student profile record.
+   * Positional parameters $1..$11 are preserved for backward compatibility.
    */
   async create(
     data: CreateStudentProfileDbInput,
@@ -43,6 +46,12 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
     const birthDate = formatBirthDate(data.birthDate);
     const avatarKey = data.avatarKey ?? null;
     const preferredCourseTypeIdsJson = JSON.stringify(data.preferredCourseTypeIds ?? []);
+    const status = data.status ?? (data.accountId ? 'ACTIVE' : 'UNBOUND');
+    const nicknameSuffix = data.nicknameSuffix ?? '';
+    const preferredScheduleSlotsJson = JSON.stringify(data.preferredScheduleSlots ?? []);
+    const studentNote = data.studentNote ?? '';
+    const trialOwnerMonitorId = data.trialOwnerMonitorId ?? null;
+    const trialContact = data.trialContact ?? null;
 
     const sql = `
       INSERT INTO ${this.fullTableName} (
@@ -57,10 +66,17 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
         birth_date,
         avatar_key,
         preferred_course_type_ids,
+        status,
+        nickname_suffix,
+        preferred_schedule_slots,
+        student_note,
+        trial_owner_monitor_id,
+        trial_contact,
         created_at,
         updated_at
       ) VALUES (
-        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, NOW(), NOW()
+        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb,
+        $12, $13, $14::jsonb, $15, $16, $17, NOW(), NOW()
       )
       RETURNING *;
     `;
@@ -77,6 +93,12 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
       birthDate,
       avatarKey,
       preferredCourseTypeIdsJson,
+      status,
+      nicknameSuffix,
+      preferredScheduleSlotsJson,
+      studentNote,
+      trialOwnerMonitorId,
+      trialContact,
     ];
 
     const row = await this.executeQuerySingle<StudentProfileRow>(sql, params, client);
@@ -88,7 +110,7 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
   }
 
   /**
-   * 根据档案 ID 查询有效学员档案 (WHERE deleted_at IS NULL)
+   * Finds an active (non-deleted) student profile by ID.
    */
   async findById(id: string, client?: PoolClient): Promise<StudentProfileRecord | null> {
     const sql = `
@@ -103,7 +125,27 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
   }
 
   /**
-   * 根据家长账号 ID 查询名下所有有效学员档案
+   * Acquires a row-level FOR UPDATE lock on a non-deleted student profile inside a transaction.
+   */
+  async findByIdForUpdate(id: string, client: PoolClient): Promise<StudentProfileRecord | null> {
+    if (!client) {
+      throw new Error('findByIdForUpdate requires an active transaction client');
+    }
+
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE id = $1 AND deleted_at IS NULL
+      LIMIT 1
+      FOR UPDATE;
+    `;
+
+    const row = await this.executeQuerySingle<StudentProfileRow>(sql, [id], client);
+    return row ? mapRowToStudentProfileRecord(row) : null;
+  }
+
+  /**
+   * Lists all non-deleted student profiles belonging to a parent account.
    */
   async findByAccountId(accountId: string, client?: PoolClient): Promise<StudentProfileRecord[]> {
     const sql = `
@@ -118,7 +160,30 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
   }
 
   /**
-   * 根据家长账号 ID 查询名下处于 ACTIVE 状态且未软删除的学员摘要列表
+   * Lists student profiles for a parent account, optionally including OFFICIAL_PAUSED archived profiles.
+   */
+  async listByParentAccount(
+    accountId: string,
+    includeArchivedPaused: boolean,
+    client?: PoolClient
+  ): Promise<StudentProfileRecord[]> {
+    const statusFilter = includeArchivedPaused
+      ? `(status = 'ACTIVE' OR (status = 'ARCHIVED' AND archive_reason_type = 'OFFICIAL_PAUSED'))`
+      : `status = 'ACTIVE'`;
+
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE account_id = $1 AND deleted_at IS NULL AND ${statusFilter}
+      ORDER BY created_at ASC;
+    `;
+
+    const rows = await this.executeQuery<StudentProfileRow>(sql, [accountId], client);
+    return rows.map(mapRowToStudentProfileRecord);
+  }
+
+  /**
+   * Lists minimal ACTIVE student summaries for a parent account (used in auth context switcher).
    */
   async findActiveByAccountId(
     accountId: string,
@@ -140,7 +205,7 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
   }
 
   /**
-   * 校验指定学员档案是否归属于目标家长账号 (ACTIVE 且未软删除)
+   * Checks whether a student profile is owned by the given parent account and ACTIVE.
    */
   async isOwnedByAccount(
     profileId: string,
@@ -159,10 +224,7 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
   }
 
   /**
-   * 根据规范昵称查询学员档案（大小写不敏感匹配）
-   * @param nickname 规范昵称 (如 AliceZ12)
-   * @param client 可选事务客户端
-   * @param includeDeleted 是否包含软删除档案 (默认 false，仅查有效档案)
+   * Finds a student profile by canonical nickname (case-insensitive).
    */
   async findByNickname(
     nickname: string,
@@ -181,7 +243,34 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
   }
 
   /**
-   * 统计家长名下处于有效状态的档案数量 (用于 10 个数量上限拦截)
+   * Checks whether a canonical nickname already exists (case-insensitive, across all rows matching uq_student_profiles_nickname_lower).
+   */
+  async existsByNicknameCaseInsensitive(
+    nickname: string,
+    excludeId?: string,
+    client?: PoolClient
+  ): Promise<boolean> {
+    const sql = excludeId
+      ? `
+        SELECT 1
+        FROM ${this.fullTableName}
+        WHERE LOWER(nickname) = LOWER($1) AND id <> $2
+        LIMIT 1;
+      `
+      : `
+        SELECT 1
+        FROM ${this.fullTableName}
+        WHERE LOWER(nickname) = LOWER($1)
+        LIMIT 1;
+      `;
+
+    const params = excludeId ? [nickname, excludeId] : [nickname];
+    const row = await this.executeQuerySingle<QueryResultRow>(sql, params, client);
+    return Boolean(row);
+  }
+
+  /**
+   * Counts non-deleted profiles under an account.
    */
   async countActiveByAccountId(accountId: string, client?: PoolClient): Promise<number> {
     const sql = `
@@ -195,12 +284,9 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
   }
 
   /**
-   * 统计家长名下处于正式在读 (status = 'ACTIVE') 且未软删除的档案数量 (用于账号注销清零防线)
+   * Counts official ACTIVE (non-deleted) student profiles under an account.
    */
-  async countOfficialActiveByAccountId(
-    accountId: string,
-    client?: PoolClient
-  ): Promise<number> {
+  async countOfficialActiveByAccount(accountId: string, client?: PoolClient): Promise<number> {
     const sql = `
       SELECT COUNT(*)::int AS total
       FROM ${this.fullTableName}
@@ -212,7 +298,252 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
   }
 
   /**
-   * 更新学员档案 (IDOR 强隔离: 必须同时匹配 id 与 accountId 且未删除)
+   * Alias preserved for existing identity module callers.
+   */
+  async countOfficialActiveByAccountId(accountId: string, client?: PoolClient): Promise<number> {
+    return this.countOfficialActiveByAccount(accountId, client);
+  }
+
+  /**
+   * Counts all non-deleted active or unbound student profiles for monitor/admin ops capsules.
+   */
+  async countActiveProfiles(client?: PoolClient): Promise<number> {
+    const sql = `
+      SELECT COUNT(*)::int AS total
+      FROM ${this.fullTableName}
+      WHERE status IN ('ACTIVE', 'UNBOUND') AND deleted_at IS NULL;
+    `;
+
+    const row = await this.executeQuerySingle<{ total: number }>(sql, [], client);
+    return row?.total ? Number(row.total) : 0;
+  }
+
+  /**
+   * Lists trial-origin student profiles owned by a specific monitor.
+   */
+  async listTrialByMonitor(
+    monitorProfileId: string,
+    client?: PoolClient
+  ): Promise<StudentProfileRecord[]> {
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE trial_owner_monitor_id = $1 AND deleted_at IS NULL
+      ORDER BY created_at DESC;
+    `;
+
+    const rows = await this.executeQuery<StudentProfileRow>(sql, [monitorProfileId], client);
+    return rows.map(mapRowToStudentProfileRecord);
+  }
+
+  /**
+   * Lists all trial-origin or UNBOUND student profiles for admin governance views.
+   */
+  async listAllTrial(client?: PoolClient): Promise<StudentProfileRecord[]> {
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE (status = 'UNBOUND' OR trial_owner_monitor_id IS NOT NULL) AND deleted_at IS NULL
+      ORDER BY created_at DESC;
+    `;
+
+    const rows = await this.executeQuery<StudentProfileRow>(sql, [], client);
+    return rows.map(mapRowToStudentProfileRecord);
+  }
+
+  /**
+   * Atomically claims an UNBOUND trial student profile to a parent account.
+   * Returns null if already claimed, archived, or deleted.
+   */
+  async atomicClaimToParent(
+    id: string,
+    parentAccountId: string,
+    client: PoolClient
+  ): Promise<StudentProfileRecord | null> {
+    if (!client) {
+      throw new Error('atomicClaimToParent requires an active transaction client');
+    }
+
+    const sql = `
+      UPDATE ${this.fullTableName}
+      SET
+        account_id = $2,
+        status = 'ACTIVE',
+        archive_reason_type = NULL,
+        claimed_at = NOW(),
+        updated_at = NOW()
+      WHERE id = $1 AND status = 'UNBOUND' AND deleted_at IS NULL
+      RETURNING *;
+    `;
+
+    const row = await this.executeQuerySingle<StudentProfileRow>(
+      sql,
+      [id, parentAccountId],
+      client
+    );
+    return row ? mapRowToStudentProfileRecord(row) : null;
+  }
+
+  /**
+   * Updates student_note using optimistic concurrency control on note_version.
+   * Returns null when version mismatches or record is missing/deleted.
+   */
+  async updateNoteOptimistic(
+    id: string,
+    studentNote: string,
+    expectedVersion: number,
+    client?: PoolClient
+  ): Promise<StudentProfileRecord | null> {
+    const sql = `
+      UPDATE ${this.fullTableName}
+      SET
+        student_note = $2,
+        note_version = note_version + 1,
+        updated_at = NOW()
+      WHERE id = $1 AND note_version = $3 AND deleted_at IS NULL
+      RETURNING *;
+    `;
+
+    const row = await this.executeQuerySingle<StudentProfileRow>(
+      sql,
+      [id, studentNote, expectedVersion],
+      client
+    );
+    return row ? mapRowToStudentProfileRecord(row) : null;
+  }
+
+  /**
+   * Updates preferred_schedule_slots using optimistic concurrency control on schedule_pref_version.
+   * Returns null when version mismatches or record is missing/deleted.
+   */
+  async updateSchedulePrefsOptimistic(
+    id: string,
+    slots: PreferredScheduleSlot[],
+    expectedVersion: number,
+    client?: PoolClient
+  ): Promise<StudentProfileRecord | null> {
+    const sql = `
+      UPDATE ${this.fullTableName}
+      SET
+        preferred_schedule_slots = $2::jsonb,
+        schedule_pref_version = schedule_pref_version + 1,
+        updated_at = NOW()
+      WHERE id = $1 AND schedule_pref_version = $3 AND deleted_at IS NULL
+      RETURNING *;
+    `;
+
+    const row = await this.executeQuerySingle<StudentProfileRow>(
+      sql,
+      [id, JSON.stringify(slots), expectedVersion],
+      client
+    );
+    return row ? mapRowToStudentProfileRecord(row) : null;
+  }
+
+  /**
+   * Archives an ACTIVE or UNBOUND student profile with a concrete archive_reason_type.
+   */
+  async archiveProfile(
+    id: string,
+    archiveReasonType: StudentArchiveReasonType,
+    client: PoolClient
+  ): Promise<StudentProfileRecord | null> {
+    if (!client) {
+      throw new Error('archiveProfile requires an active transaction client');
+    }
+
+    const sql = `
+      UPDATE ${this.fullTableName}
+      SET
+        status = 'ARCHIVED',
+        archive_reason_type = $2,
+        archived_at = NOW(),
+        updated_at = NOW()
+      WHERE id = $1 AND status IN ('ACTIVE', 'UNBOUND') AND deleted_at IS NULL
+      RETURNING *;
+    `;
+
+    const row = await this.executeQuerySingle<StudentProfileRow>(
+      sql,
+      [id, archiveReasonType],
+      client
+    );
+    return row ? mapRowToStudentProfileRecord(row) : null;
+  }
+
+  /**
+   * Reactivates an ARCHIVED student profile back to ACTIVE (if bound) or UNBOUND (if unbound).
+   */
+  async reactivateProfile(id: string, client: PoolClient): Promise<StudentProfileRecord | null> {
+    if (!client) {
+      throw new Error('reactivateProfile requires an active transaction client');
+    }
+
+    const sql = `
+      UPDATE ${this.fullTableName}
+      SET
+        status = CASE WHEN account_id IS NOT NULL THEN 'ACTIVE' ELSE 'UNBOUND' END,
+        archive_reason_type = NULL,
+        reactivated_at = NOW(),
+        reactivate_count = reactivate_count + 1,
+        updated_at = NOW()
+      WHERE id = $1 AND status = 'ARCHIVED' AND deleted_at IS NULL
+      RETURNING *;
+    `;
+
+    const row = await this.executeQuerySingle<StudentProfileRow>(sql, [id], client);
+    return row ? mapRowToStudentProfileRecord(row) : null;
+  }
+
+  /**
+   * Reassigns all UNBOUND trial profiles from a departing monitor to a successor monitor.
+   */
+  async reassignTrialOwner(
+    fromMonitorId: string,
+    toMonitorId: string,
+    client: PoolClient
+  ): Promise<StudentProfileRecord[]> {
+    if (!client) {
+      throw new Error('reassignTrialOwner requires an active transaction client');
+    }
+
+    const sql = `
+      UPDATE ${this.fullTableName}
+      SET
+        trial_owner_monitor_id = $2,
+        updated_at = NOW()
+      WHERE trial_owner_monitor_id = $1 AND status = 'UNBOUND' AND deleted_at IS NULL
+      RETURNING *;
+    `;
+
+    const rows = await this.executeQuery<StudentProfileRow>(
+      sql,
+      [fromMonitorId, toMonitorId],
+      client
+    );
+    return rows.map(mapRowToStudentProfileRecord);
+  }
+
+  /**
+   * Finds all UNBOUND non-deleted trial student profiles as candidates for 30-day expiry archiving.
+   */
+  async findUnboundTrialCandidatesForExpiry(
+    client?: PoolClient
+  ): Promise<StudentProfileRecord[]> {
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE status = 'UNBOUND' AND deleted_at IS NULL
+      ORDER BY created_at ASC;
+    `;
+
+    const rows = await this.executeQuery<StudentProfileRow>(sql, [], client);
+    return rows.map(mapRowToStudentProfileRecord);
+  }
+
+  /**
+   * Updates mutable student profile fields with parent account IDOR isolation.
+   * Immutable identity fields (englishName, surnameInitial, nickname) are intentionally excluded.
    */
   async update(
     id: string,
@@ -228,21 +559,9 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
       setClauses.push(`real_name = $${paramIndex++}`);
       params.push(data.realName);
     }
-    if (data.englishName !== undefined) {
-      setClauses.push(`english_name = $${paramIndex++}`);
-      params.push(data.englishName);
-    }
-    if (data.surnameInitial !== undefined) {
-      setClauses.push(`surname_initial = $${paramIndex++}`);
-      params.push(data.surnameInitial);
-    }
     if (data.age !== undefined) {
       setClauses.push(`age = $${paramIndex++}`);
       params.push(data.age);
-    }
-    if (data.nickname !== undefined) {
-      setClauses.push(`nickname = $${paramIndex++}`);
-      params.push(data.nickname);
     }
     if (data.gender !== undefined) {
       setClauses.push(`gender = $${paramIndex++}`);
@@ -259,6 +578,10 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
     if (data.preferredCourseTypeIds !== undefined) {
       setClauses.push(`preferred_course_type_ids = $${paramIndex++}::jsonb`);
       params.push(JSON.stringify(data.preferredCourseTypeIds));
+    }
+    if (data.trialContact !== undefined) {
+      setClauses.push(`trial_contact = $${paramIndex++}`);
+      params.push(data.trialContact);
     }
 
     if (setClauses.length === 0) {
@@ -281,16 +604,12 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
       RETURNING *;
     `;
 
-    const row = await this.executeQuerySingle<StudentProfileRow>(
-      sql,
-      params,
-      client
-    );
+    const row = await this.executeQuerySingle<StudentProfileRow>(sql, params, client);
     return row ? mapRowToStudentProfileRecord(row) : null;
   }
 
   /**
-   * 软删除学员档案 (IDOR 强隔离: 必须同时匹配 id 与 accountId 且未删除)
+   * Soft deletes a student profile (supports IDOR accountId scoping).
    */
   override async softDelete(id: string, client?: PoolClient): Promise<boolean>;
   override async softDelete(id: string, accountId: string, client?: PoolClient): Promise<boolean>;

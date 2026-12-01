@@ -1,0 +1,879 @@
+/** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
+
+import type { PoolClient } from 'pg';
+import { ApiError, DatabaseService } from '@topeetop/shared-core';
+import {
+  AuditLogMapper,
+  FailClosedPriceTierUsageCheckStub,
+  FailClosedStaffLifecycleGuardStub,
+  MonitorHandoverWorkflow,
+  MonitorProfileMapper,
+  MonitorProfileRecord,
+  MonitorService,
+  PriceTierMapper,
+  PriceTierRecord,
+  PriceTierService,
+  PriceTierUsageCheckPort,
+  StaffLifecycleGuardPort,
+  StaffRoleInvalidationPort,
+  StaffStatusLogMapper,
+  StudentProfileMapper,
+  StudentProfileRecord,
+  StudentProfileStatusLogMapper,
+  SystemConfigMapper,
+  SystemConfigRecord,
+  SystemConfigService,
+  TeacherPriceScheduleMapper,
+  TeacherPriceScheduleRecord,
+  TeacherProfileMapper,
+  TeacherProfileRecord,
+  TeacherProfileWithDetailsRecord,
+  TeacherService,
+  TeacherWeeklyTemplateMapper,
+  TeacherWeeklyTemplateRecord,
+  TrialStudentService,
+  createEmptySlotsByDay,
+} from '../../src/index.js';
+
+function createMockClient(): PoolClient {
+  return {
+    query: jest.fn(),
+    release: jest.fn(),
+  } as unknown as PoolClient;
+}
+
+function createMockDb(client: PoolClient): jest.Mocked<DatabaseService> {
+  return {
+    executeQuery: jest.fn(),
+    getOne: jest.fn(),
+    executeTx: jest.fn(async (fn: (c: PoolClient) => Promise<unknown>) => fn(client)),
+  } as unknown as jest.Mocked<DatabaseService>;
+}
+
+async function expectApiError(
+  promise: Promise<unknown>,
+  expectedStatus: number,
+  expectedErrorCode: string
+): Promise<ApiError> {
+  try {
+    await promise;
+    throw new Error(
+      `Expected ApiError(${expectedStatus}, ${expectedErrorCode}), but promise resolved`
+    );
+  } catch (err) {
+    expect(err).toBeInstanceOf(ApiError);
+    const apiErr = err as ApiError;
+    expect(apiErr.statusCode).toBe(expectedStatus);
+    expect(apiErr.errorCode).toBe(expectedErrorCode);
+    return apiErr;
+  }
+}
+
+function buildPriceTierRecord(overrides: Partial<PriceTierRecord> = {}): PriceTierRecord {
+  return {
+    id: 'prt000000001',
+    points: 18,
+    labelZh: '18 Points',
+    labelEn: '18 Points',
+    status: 'ACTIVE',
+    createdBy: 'adm000000001',
+    createdAt: new Date('2026-12-01T00:00:00Z'),
+    updatedAt: new Date('2026-12-01T00:00:00Z'),
+    deletedAt: null,
+    ...overrides,
+  };
+}
+
+function buildTeacherRecord(overrides: Partial<TeacherProfileRecord> = {}): TeacherProfileRecord {
+  return {
+    id: 'tp0000000001',
+    accountId: 'accTeacher01',
+    status: 'ACTIVE',
+    displayName: 'Emma Johnson',
+    monitorProfileId: 'mp0000000001',
+    nationalityTimezone: 'America/New_York',
+    currentPriceTierId: 'prt000000001',
+    introZh: 'Experienced teacher',
+    introEn: 'Experienced teacher',
+    photoKey: 'dream/teachers/photos/emma.webp',
+    avatarCropKey: 'dream/teachers/photos/emma_crop.webp',
+    avatarCropSourceKey: 'dream/teachers/photos/emma_src.webp',
+    galleryPhotos: [{ key: 'dream/teachers/photos/emma_1.webp', sortOrder: 1 }],
+    videoKey: null,
+    classinQrKey: null,
+    resignationDate: null,
+    resignationSetBy: null,
+    resignationSetAt: null,
+    resignedAt: null,
+    reactivatedAt: null,
+    reactivateCount: 0,
+    createdAt: new Date('2026-12-01T00:00:00Z'),
+    updatedAt: new Date('2026-12-01T00:00:00Z'),
+    deletedAt: null,
+    ...overrides,
+  };
+}
+
+function buildTeacherDetailsRecord(
+  overrides: Partial<TeacherProfileWithDetailsRecord> = {}
+): TeacherProfileWithDetailsRecord {
+  return {
+    ...buildTeacherRecord(),
+    monitorDisplayName: 'Sarah Monitor',
+    priceTierPoints: 18,
+    priceTierLabelZh: '18 Points',
+    priceTierLabelEn: '18 Points',
+    ...overrides,
+  };
+}
+
+function buildMonitorRecord(overrides: Partial<MonitorProfileRecord> = {}): MonitorProfileRecord {
+  return {
+    id: 'mp0000000001',
+    accountId: 'accMonitor01',
+    status: 'ACTIVE',
+    displayName: 'Sarah Monitor',
+    phone: '+8613800000001',
+    wechatQrKey: 'dream/monitors/qr/sarah.png',
+    appointedBy: 'adm000000001',
+    appointedAt: new Date('2026-12-01T00:00:00Z'),
+    handoverFrozenAt: null,
+    handoverExpiresAt: null,
+    resignedAt: null,
+    resignedBy: null,
+    createdAt: new Date('2026-12-01T00:00:00Z'),
+    updatedAt: new Date('2026-12-01T00:00:00Z'),
+    deletedAt: null,
+    ...overrides,
+  };
+}
+
+describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
+  let mockClient: PoolClient;
+  let mockDb: jest.Mocked<DatabaseService>;
+
+  beforeEach(() => {
+    mockClient = createMockClient();
+    mockDb = createMockDb(mockClient);
+  });
+
+  // =========================================================================
+  // PriceTierService
+  // =========================================================================
+  describe('PriceTierService', () => {
+    let priceTierMapper: jest.Mocked<PriceTierMapper>;
+    let auditLogMapper: jest.Mocked<AuditLogMapper>;
+
+    beforeEach(() => {
+      priceTierMapper = {
+        listAll: jest.fn(),
+        listActive: jest.fn(),
+        countActive: jest.fn(),
+        findById: jest.fn(),
+        create: jest.fn(),
+        updateStatus: jest.fn(),
+        softDelete: jest.fn(),
+      } as unknown as jest.Mocked<PriceTierMapper>;
+      auditLogMapper = {
+        append: jest.fn().mockResolvedValue({}),
+      } as unknown as jest.Mocked<AuditLogMapper>;
+    });
+
+    it('rejects duplicate points on createTier with 409 PRICE_TIER_POINTS_EXISTS', async () => {
+      priceTierMapper.listAll.mockResolvedValue([buildPriceTierRecord({ points: 20 })]);
+
+      const service = new PriceTierService({
+        db: mockDb,
+        priceTierMapper,
+        auditLogMapper,
+      });
+
+      await expectApiError(
+        service.createTier('adm01', { points: 20, labelZh: '20', labelEn: '20' }),
+        409,
+        'PRICE_TIER_POINTS_EXISTS'
+      );
+      expect(priceTierMapper.create).not.toHaveBeenCalled();
+    });
+
+    it('protects the last active tier from being disabled (409 LAST_ACTIVE_PRICE_TIER_REQUIRED)', async () => {
+      priceTierMapper.findById.mockResolvedValue(buildPriceTierRecord({ status: 'ACTIVE' }));
+      priceTierMapper.countActive.mockResolvedValue(1);
+
+      const service = new PriceTierService({
+        db: mockDb,
+        priceTierMapper,
+        auditLogMapper,
+      });
+
+      await expectApiError(
+        service.toggleStatus('adm01', 'prt000000001', { status: 'DISABLED' }),
+        409,
+        'LAST_ACTIVE_PRICE_TIER_REQUIRED'
+      );
+      expect(priceTierMapper.updateStatus).not.toHaveBeenCalled();
+    });
+
+    it('throws 503 GUARD_NOT_READY on softDeleteUnusedTier when default FailClosed stub is active', async () => {
+      const service = new PriceTierService({
+        db: mockDb,
+        priceTierMapper,
+        auditLogMapper,
+        priceTierUsageCheckPort: new FailClosedPriceTierUsageCheckStub(),
+      });
+
+      await expectApiError(
+        service.softDeleteUnusedTier('adm01', 'prt000000001'),
+        503,
+        'GUARD_NOT_READY'
+      );
+    });
+
+    it('blocks softDeleteUnusedTier with 409 PRICE_TIER_IN_USE when tier is referenced', async () => {
+      const usagePort: PriceTierUsageCheckPort = {
+        isReady: () => true,
+        isPriceTierUsed: jest.fn().mockResolvedValue(true),
+      };
+      priceTierMapper.findById.mockResolvedValue(buildPriceTierRecord());
+
+      const service = new PriceTierService({
+        db: mockDb,
+        priceTierMapper,
+        auditLogMapper,
+        priceTierUsageCheckPort: usagePort,
+      });
+
+      await expectApiError(
+        service.softDeleteUnusedTier('adm01', 'prt000000001'),
+        409,
+        'PRICE_TIER_IN_USE'
+      );
+      expect(priceTierMapper.softDelete).not.toHaveBeenCalled();
+    });
+
+    it('soft-deletes unused disabled tier when usage guard is ready and unused', async () => {
+      const usagePort: PriceTierUsageCheckPort = {
+        isReady: () => true,
+        isPriceTierUsed: jest.fn().mockResolvedValue(false),
+      };
+      priceTierMapper.findById.mockResolvedValue(buildPriceTierRecord({ status: 'DISABLED' }));
+      priceTierMapper.softDelete.mockResolvedValue(true);
+
+      const service = new PriceTierService({
+        db: mockDb,
+        priceTierMapper,
+        auditLogMapper,
+        priceTierUsageCheckPort: usagePort,
+      });
+
+      await service.softDeleteUnusedTier('adm01', 'prt000000001', 'trace-1');
+      expect(priceTierMapper.softDelete).toHaveBeenCalledWith('prt000000001', mockClient);
+      expect(auditLogMapper.append).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // =========================================================================
+  // TeacherService
+  // =========================================================================
+  describe('TeacherService', () => {
+    let teacherProfileMapper: jest.Mocked<TeacherProfileMapper>;
+    let priceTierMapper: jest.Mocked<PriceTierMapper>;
+    let teacherPriceScheduleMapper: jest.Mocked<TeacherPriceScheduleMapper>;
+    let teacherWeeklyTemplateMapper: jest.Mocked<TeacherWeeklyTemplateMapper>;
+    let staffStatusLogMapper: jest.Mocked<StaffStatusLogMapper>;
+    let auditLogMapper: jest.Mocked<AuditLogMapper>;
+    let systemConfigMapper: jest.Mocked<SystemConfigMapper>;
+    let systemConfigService: SystemConfigService;
+
+    beforeEach(() => {
+      teacherProfileMapper = {
+        create: jest.fn(),
+        findById: jest.fn(),
+        findByIdForUpdate: jest.fn(),
+        findByAccountId: jest.fn(),
+        update: jest.fn(),
+        findPublicList: jest.fn(),
+        findResigningDueByDate: jest.fn(),
+      } as unknown as jest.Mocked<TeacherProfileMapper>;
+
+      priceTierMapper = {
+        findById: jest.fn(),
+        listAll: jest.fn(),
+      } as unknown as jest.Mocked<PriceTierMapper>;
+
+      teacherPriceScheduleMapper = {
+        findPendingByTeacherId: jest.fn(),
+        createPending: jest.fn(),
+        cancelPending: jest.fn(),
+        findDuePendingSchedules: jest.fn(),
+        markApplied: jest.fn(),
+      } as unknown as jest.Mocked<TeacherPriceScheduleMapper>;
+
+      teacherWeeklyTemplateMapper = {
+        findByTeacherId: jest.fn(),
+        upsertOptimistic: jest.fn(),
+      } as unknown as jest.Mocked<TeacherWeeklyTemplateMapper>;
+
+      staffStatusLogMapper = {
+        append: jest.fn().mockResolvedValue({}),
+      } as unknown as jest.Mocked<StaffStatusLogMapper>;
+
+      auditLogMapper = {
+        append: jest.fn().mockResolvedValue({}),
+      } as unknown as jest.Mocked<AuditLogMapper>;
+
+      const anchorConfigRecord: SystemConfigRecord = {
+        id: 'cfg000000001',
+        configKey: 'global_4week_anchor_monday',
+        valueJson: '2026-11-30',
+        description: '4-week anchor',
+        isEditable: false,
+        isLockedImmutable: true,
+        updatedBy: null,
+        createdAt: new Date('2026-11-30T00:00:00Z'),
+        updatedAt: new Date('2026-11-30T00:00:00Z'),
+        deletedAt: null,
+      };
+
+      systemConfigMapper = {
+        findAllActive: jest.fn().mockResolvedValue([anchorConfigRecord]),
+      } as unknown as jest.Mocked<SystemConfigMapper>;
+
+      systemConfigService = new SystemConfigService({
+        db: mockDb,
+        systemConfigMapper,
+        auditLogMapper,
+        now: () => Date.UTC(2026, 11, 5, 4, 0, 0),
+      });
+    });
+
+    it('rejects duplicate accountId on createTeacher with 409 TEACHER_ACCOUNT_ALREADY_EXISTS', async () => {
+      teacherProfileMapper.findByAccountId.mockResolvedValue(buildTeacherRecord());
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        priceTierMapper,
+        teacherPriceScheduleMapper,
+        teacherWeeklyTemplateMapper,
+        staffStatusLogMapper,
+        auditLogMapper,
+        systemConfigService,
+      });
+
+      await expectApiError(
+        service.createTeacher('adm01', {
+          accountId: 'accTeacher01',
+          displayName: 'Emma',
+        }),
+        409,
+        'TEACHER_ACCOUNT_ALREADY_EXISTS'
+      );
+      expect(teacherProfileMapper.create).not.toHaveBeenCalled();
+    });
+
+    it('updates profile fields and records AuditHelper diff', async () => {
+      const existing = buildTeacherRecord();
+      const updated = buildTeacherRecord({
+        avatarCropKey: 'dream/teachers/photos/new_crop.webp',
+        videoKey: 'dream/teachers/videos/intro.mp4',
+        nationalityTimezone: 'Europe/London',
+      });
+      teacherProfileMapper.findByIdForUpdate.mockResolvedValue(existing);
+      teacherProfileMapper.update.mockResolvedValue(updated);
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        priceTierMapper,
+        teacherPriceScheduleMapper,
+        teacherWeeklyTemplateMapper,
+        staffStatusLogMapper,
+        auditLogMapper,
+        systemConfigService,
+      });
+
+      const res = await service.updateProfile('adm01', existing.id, {
+        avatarCropKey: 'dream/teachers/photos/new_crop.webp',
+        introVideoKey: 'dream/teachers/videos/intro.mp4',
+        nationalityTimezone: 'Europe/London',
+      });
+
+      expect(res.avatarCropKey).toBe('dream/teachers/photos/new_crop.webp');
+      expect(auditLogMapper.append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'TEACHER_PROFILE_UPDATED',
+          beforeState: {
+            avatarCropKey: 'dream/teachers/photos/emma_crop.webp',
+            videoKey: null,
+            nationalityTimezone: 'America/New_York',
+          },
+          afterState: {
+            avatarCropKey: 'dream/teachers/photos/new_crop.webp',
+            videoKey: 'dream/teachers/videos/intro.mp4',
+            nationalityTimezone: 'Europe/London',
+          },
+        }),
+        mockClient
+      );
+    });
+
+    it('getPublicList filters out RESIGNED and strips PII/internal fields', async () => {
+      teacherProfileMapper.findPublicList.mockResolvedValue([
+        buildTeacherDetailsRecord({ id: 'tp01', status: 'ACTIVE' }),
+        buildTeacherDetailsRecord({ id: 'tp02', status: 'RESIGNED' }),
+      ]);
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        priceTierMapper,
+        teacherPriceScheduleMapper,
+        teacherWeeklyTemplateMapper,
+        staffStatusLogMapper,
+        auditLogMapper,
+        systemConfigService,
+      });
+
+      const list = await service.getPublicList();
+      expect(list).toHaveLength(1);
+      expect(list[0].id).toBe('tp01');
+      expect((list[0] as unknown as Record<string, unknown>).accountId).toBeUndefined();
+      expect((list[0] as unknown as Record<string, unknown>).avatarCropSourceKey).toBeUndefined();
+      expect((list[0] as unknown as Record<string, unknown>).resignationSetBy).toBeUndefined();
+    });
+
+    it('enforces optimistic locking (409 STALE_DATA_CONFLICT) on updateWeeklyTemplate', async () => {
+      teacherProfileMapper.findById.mockResolvedValue(buildTeacherRecord());
+      teacherWeeklyTemplateMapper.upsertOptimistic.mockResolvedValue(null);
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        priceTierMapper,
+        teacherPriceScheduleMapper,
+        teacherWeeklyTemplateMapper,
+        staffStatusLogMapper,
+        auditLogMapper,
+        systemConfigService,
+      });
+
+      const slots = createEmptySlotsByDay();
+      slots['1'] = ['09:00', '09:30'];
+
+      await expectApiError(
+        service.updateWeeklyTemplate('adm01', 'tp0000000001', slots, 1),
+        409,
+        'STALE_DATA_CONFLICT'
+      );
+    });
+
+    it('schedules next-cycle price via CycleAnchorCalculator and rejects duplicate PENDING (409)', async () => {
+      teacherProfileMapper.findByIdForUpdate.mockResolvedValue(
+        buildTeacherRecord({ currentPriceTierId: 'prt000000001' })
+      );
+      priceTierMapper.findById.mockResolvedValue(
+        buildPriceTierRecord({ id: 'prt000000002', points: 24 })
+      );
+
+      const createdSchedule: TeacherPriceScheduleRecord = {
+        id: 'tps000000001',
+        teacherProfileId: 'tp0000000001',
+        fromPriceTierId: 'prt000000001',
+        toPriceTierId: 'prt000000002',
+        effectiveDate: '2026-12-28',
+        status: 'PENDING',
+        createdBy: 'adm01',
+        appliedAt: null,
+        cancelledAt: null,
+        cancelledBy: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        deletedAt: null,
+      };
+      teacherPriceScheduleMapper.findPendingByTeacherId.mockResolvedValueOnce(null);
+      teacherPriceScheduleMapper.createPending.mockResolvedValue(createdSchedule);
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        priceTierMapper,
+        teacherPriceScheduleMapper,
+        teacherWeeklyTemplateMapper,
+        staffStatusLogMapper,
+        auditLogMapper,
+        systemConfigService,
+        now: () => Date.UTC(2026, 11, 5, 4, 0, 0),
+      });
+
+      const scheduled = await service.scheduleNextCyclePrice(
+        'adm01',
+        'tp0000000001',
+        'prt000000002'
+      );
+      expect(scheduled.effectiveDate).toBe('2026-12-28');
+      expect(teacherPriceScheduleMapper.createPending).toHaveBeenCalledWith(
+        expect.objectContaining({
+          effectiveDate: '2026-12-28',
+          fromPriceTierId: 'prt000000001',
+          toPriceTierId: 'prt000000002',
+        }),
+        mockClient
+      );
+
+      teacherPriceScheduleMapper.findPendingByTeacherId.mockResolvedValueOnce(createdSchedule);
+      await expectApiError(
+        service.scheduleNextCyclePrice('adm01', 'tp0000000001', 'prt000000002'),
+        409,
+        'PENDING_PRICE_SCHEDULE_EXISTS'
+      );
+    });
+
+    it('updateImmediatePrice cancels any PENDING schedule as CANCELLED_BY_IMMEDIATE', async () => {
+      teacherProfileMapper.findByIdForUpdate.mockResolvedValue(buildTeacherRecord());
+      priceTierMapper.findById.mockResolvedValue(
+        buildPriceTierRecord({ id: 'prt000000002', points: 24 })
+      );
+      teacherProfileMapper.update.mockResolvedValue(
+        buildTeacherRecord({ currentPriceTierId: 'prt000000002' })
+      );
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        priceTierMapper,
+        teacherPriceScheduleMapper,
+        teacherWeeklyTemplateMapper,
+        staffStatusLogMapper,
+        auditLogMapper,
+        systemConfigService,
+      });
+
+      const updated = await service.updateImmediatePrice('adm01', 'tp0000000001', 'prt000000002');
+      expect(updated.currentPriceTierId).toBe('prt000000002');
+      expect(teacherPriceScheduleMapper.cancelPending).toHaveBeenCalledWith(
+        'tp0000000001',
+        'CANCELLED_BY_IMMEDIATE',
+        'adm01',
+        mockClient
+      );
+    });
+
+    it('scheduleResignation throws 503 GUARD_NOT_READY when FailClosed stub is active', async () => {
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        priceTierMapper,
+        teacherPriceScheduleMapper,
+        teacherWeeklyTemplateMapper,
+        staffStatusLogMapper,
+        auditLogMapper,
+        systemConfigService,
+        staffLifecycleGuardPort: new FailClosedStaffLifecycleGuardStub(),
+      });
+
+      await expectApiError(
+        service.scheduleResignation('adm01', 'tp0000000001', { resignationDate: '2026-12-31' }),
+        503,
+        'GUARD_NOT_READY'
+      );
+    });
+
+    it('scheduleResignation sets RESIGNING, cancels pending price schedule, and logs staff status', async () => {
+      const guardPort: StaffLifecycleGuardPort = {
+        isReady: () => true,
+        hasBlockingAssetsForTeacherResign: jest.fn().mockResolvedValue(false),
+        hasBlockingAssetsForMonitorResign: jest.fn().mockResolvedValue(false),
+      };
+      teacherProfileMapper.findByIdForUpdate.mockResolvedValue(buildTeacherRecord());
+      teacherProfileMapper.update.mockResolvedValue(
+        buildTeacherRecord({ status: 'RESIGNING', resignationDate: '2026-12-31' })
+      );
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        priceTierMapper,
+        teacherPriceScheduleMapper,
+        teacherWeeklyTemplateMapper,
+        staffStatusLogMapper,
+        auditLogMapper,
+        systemConfigService,
+        staffLifecycleGuardPort: guardPort,
+      });
+
+      const res = await service.scheduleResignation('adm01', 'tp0000000001', {
+        resignationDate: '2026-12-31',
+        reason: 'Relocating',
+      });
+      expect(res.status).toBe('RESIGNING');
+      expect(teacherPriceScheduleMapper.cancelPending).toHaveBeenCalledWith(
+        'tp0000000001',
+        'CANCELLED_BY_RESIGN',
+        'adm01',
+        mockClient
+      );
+      expect(staffStatusLogMapper.append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          entityType: 'TEACHER',
+          entityId: 'tp0000000001',
+          fromStatus: 'ACTIVE',
+          toStatus: 'RESIGNING',
+        }),
+        mockClient
+      );
+    });
+
+    it('runDailyResignationAndPriceBatch applies due schedules and transitions due resignations when guard ready', async () => {
+      const dueSchedule: TeacherPriceScheduleRecord = {
+        id: 'tps000000001',
+        teacherProfileId: 'tp0000000001',
+        fromPriceTierId: 'prt000000001',
+        toPriceTierId: 'prt000000002',
+        effectiveDate: '2026-12-28',
+        status: 'PENDING',
+        createdBy: 'adm01',
+        appliedAt: null,
+        cancelledAt: null,
+        cancelledBy: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        deletedAt: null,
+      };
+      teacherPriceScheduleMapper.findDuePendingSchedules.mockResolvedValue([dueSchedule]);
+      teacherPriceScheduleMapper.markApplied.mockResolvedValue({
+        ...dueSchedule,
+        status: 'APPLIED',
+      });
+
+      const resigningTeacher = buildTeacherRecord({
+        id: 'tp0000000002',
+        accountId: 'accTeacher02',
+        status: 'RESIGNING',
+        resignationDate: '2026-12-28',
+      });
+      teacherProfileMapper.findResigningDueByDate.mockResolvedValue([resigningTeacher]);
+      teacherProfileMapper.findByIdForUpdate
+        .mockResolvedValueOnce(buildTeacherRecord({ id: 'tp0000000001' }))
+        .mockResolvedValueOnce(resigningTeacher);
+      teacherProfileMapper.update.mockResolvedValue(
+        buildTeacherRecord({ id: 'tp0000000002', status: 'RESIGNED' })
+      );
+
+      const guardPort: StaffLifecycleGuardPort = {
+        isReady: () => true,
+        hasBlockingAssetsForTeacherResign: jest.fn().mockResolvedValue(false),
+        hasBlockingAssetsForMonitorResign: jest.fn().mockResolvedValue(false),
+      };
+      const invalidationPort: StaffRoleInvalidationPort = {
+        invalidateAccounts: jest.fn().mockResolvedValue(undefined),
+      };
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        priceTierMapper,
+        teacherPriceScheduleMapper,
+        teacherWeeklyTemplateMapper,
+        staffStatusLogMapper,
+        auditLogMapper,
+        systemConfigService,
+        staffLifecycleGuardPort: guardPort,
+        staffRoleInvalidationPort: invalidationPort,
+      });
+
+      const batchResult = await service.runDailyResignationAndPriceBatch('2026-12-28');
+      expect(batchResult.appliedSchedulesCount).toBe(1);
+      expect(batchResult.resignedTeachersCount).toBe(1);
+      expect(batchResult.skippedResignationsDueToGuard).toBe(false);
+      expect(invalidationPort.invalidateAccounts).toHaveBeenCalledWith(['accTeacher02']);
+    });
+
+    it('implements TeacherPricingQueryPort and TeacherAvailabilityQueryPort', async () => {
+      teacherProfileMapper.findById.mockResolvedValue(
+        buildTeacherRecord({ currentPriceTierId: 'prt000000001' })
+      );
+      priceTierMapper.findById.mockResolvedValue(buildPriceTierRecord({ points: 18 }));
+      priceTierMapper.listAll.mockResolvedValue([buildPriceTierRecord({ points: 18 })]);
+      const templateRecord: TeacherWeeklyTemplateRecord = {
+        id: 'twt000000001',
+        teacherProfileId: 'tp0000000001',
+        slotsByDay: { ...createEmptySlotsByDay(), '1': ['19:00'] },
+        version: 2,
+        updatedBy: 'adm01',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      };
+      teacherWeeklyTemplateMapper.findByTeacherId.mockResolvedValue(templateRecord);
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        priceTierMapper,
+        teacherPriceScheduleMapper,
+        teacherWeeklyTemplateMapper,
+        staffStatusLogMapper,
+        auditLogMapper,
+        systemConfigService,
+      });
+
+      expect(await service.getCurrentPricePoints('tp0000000001')).toBe(18);
+      const batch = await service.getBatchPricePoints(['tp0000000001']);
+      expect(batch.get('tp0000000001')).toBe(18);
+      const weekly = await service.getWeeklyTemplate('tp0000000001');
+      expect(weekly['1']).toEqual(['19:00']);
+    });
+  });
+
+  // =========================================================================
+  // MonitorService
+  // =========================================================================
+  describe('MonitorService', () => {
+    it('throws 503 GUARD_NOT_READY on resignation when FailClosed stub is active', async () => {
+      const service = new MonitorService({
+        db: mockDb,
+        staffLifecycleGuardPort: new FailClosedStaffLifecycleGuardStub(),
+      });
+
+      await expectApiError(
+        service.startOrCompleteResignation('adm01', 'mp0000000001'),
+        503,
+        'GUARD_NOT_READY'
+      );
+    });
+  });
+
+  // =========================================================================
+  // MonitorHandoverWorkflow
+  // =========================================================================
+  describe('MonitorHandoverWorkflow', () => {
+    it('atomically freezes departing monitor, reassigns teachers and M1A trial students, and writes logs', async () => {
+      const fromMonitor = buildMonitorRecord({ id: 'mp0000000001', accountId: 'accMonitor01' });
+      const toMonitor = buildMonitorRecord({ id: 'mp0000000002', accountId: 'accMonitor02' });
+      const frozenMonitor = buildMonitorRecord({
+        id: 'mp0000000001',
+        accountId: 'accMonitor01',
+        status: 'HANDOVER_FROZEN',
+      });
+
+      const monitorProfileMapper = {
+        findByIdForUpdate: jest
+          .fn()
+          .mockResolvedValueOnce(fromMonitor)
+          .mockResolvedValueOnce(toMonitor),
+        update: jest.fn().mockResolvedValue(frozenMonitor),
+      } as unknown as jest.Mocked<MonitorProfileMapper>;
+
+      const teacherProfileMapper = {
+        reassignTeachersToMonitor: jest
+          .fn()
+          .mockResolvedValue([buildTeacherRecord({ monitorProfileId: 'mp0000000002' })]),
+      } as unknown as jest.Mocked<TeacherProfileMapper>;
+
+      const trialProfile: StudentProfileRecord = {
+        id: 'sp0000000001',
+        accountId: null,
+        status: 'UNBOUND',
+        realName: '',
+        englishName: 'Leo',
+        surnameInitial: 'W',
+        age: 7,
+        nickname: 'LeoW07',
+        nicknameSuffix: '',
+        gender: 'male',
+        birthDate: null,
+        avatarKey: null,
+        preferredCourseTypeIds: [],
+        archiveReasonType: null,
+        preferredScheduleSlots: [],
+        studentNote: '',
+        noteVersion: 1,
+        schedulePrefVersion: 1,
+        trialOwnerMonitorId: 'mp0000000002',
+        trialContact: '13800001111',
+        claimedAt: null,
+        archivedAt: null,
+        reactivatedAt: null,
+        reactivateCount: 0,
+        lastTrialTsSettledAt: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        deletedAt: null,
+      };
+
+      const studentProfileMapper = {
+        reassignTrialOwner: jest.fn().mockResolvedValue([trialProfile]),
+      } as unknown as jest.Mocked<StudentProfileMapper>;
+
+      const studentProfileStatusLogMapper = {
+        append: jest.fn().mockResolvedValue({}),
+      } as unknown as jest.Mocked<StudentProfileStatusLogMapper>;
+
+      const staffStatusLogMapper = {
+        append: jest.fn().mockResolvedValue({}),
+      } as unknown as jest.Mocked<StaffStatusLogMapper>;
+
+      const auditLogMapper = {
+        append: jest.fn().mockResolvedValue({}),
+      } as unknown as jest.Mocked<AuditLogMapper>;
+
+      const trialStudentService = new TrialStudentService({
+        db: mockDb,
+        studentProfileMapper,
+        studentProfileStatusLogMapper,
+        auditLogMapper,
+        staffAccountCheckPort: {
+          checkEmailForTrialClaim: jest.fn(),
+        },
+      });
+
+      const invalidationPort: StaffRoleInvalidationPort = {
+        invalidateAccounts: jest.fn().mockResolvedValue(undefined),
+      };
+
+      const workflow = new MonitorHandoverWorkflow({
+        db: mockDb,
+        monitorProfileMapper,
+        teacherProfileMapper,
+        trialStudentService,
+        staffStatusLogMapper,
+        auditLogMapper,
+        staffRoleInvalidationPort: invalidationPort,
+      });
+
+      const result = await workflow.executeHandover(
+        'adm01',
+        'mp0000000001',
+        'mp0000000002',
+        'Monitor resignation handover',
+        'trace-handover-1'
+      );
+
+      expect(mockDb.executeTx).toHaveBeenCalledTimes(1);
+      expect(result.fromMonitor.status).toBe('HANDOVER_FROZEN');
+      expect(result.reassignedTeacherCount).toBe(1);
+      expect(result.reassignedTrialStudentCount).toBe(1);
+      expect(teacherProfileMapper.reassignTeachersToMonitor).toHaveBeenCalledWith(
+        'mp0000000001',
+        'mp0000000002',
+        mockClient
+      );
+      expect(studentProfileMapper.reassignTrialOwner).toHaveBeenCalledWith(
+        'mp0000000001',
+        'mp0000000002',
+        mockClient
+      );
+      expect(staffStatusLogMapper.append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          entityType: 'MONITOR',
+          entityId: 'mp0000000001',
+          fromStatus: 'ACTIVE',
+          toStatus: 'HANDOVER_FROZEN',
+          triggerSource: 'MONITOR_HANDOVER',
+        }),
+        mockClient
+      );
+      expect(invalidationPort.invalidateAccounts).toHaveBeenCalledWith(['accMonitor01']);
+    });
+  });
+});
