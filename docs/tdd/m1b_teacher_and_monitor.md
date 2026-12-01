@@ -1,0 +1,458 @@
+/** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
+
+# 技术设计文档 (TDD) — M1B：老师与班长档案、价位字典与离职交接 (Teacher, Monitor & Price Tier Governance)
+
+| 元数据项 | 说明 / 内容 |
+|---|---|
+| **技术负责人 (Tech Lead)** | @Dream-Architecture |
+| **关联需求 / PRD** | [m1b_teacher_profile.md](../prd/m1b_teacher_profile.md) / [Prd-v5.md](../Prd-v5.md) / [m0a_auth_and_account.md](../prd/m0a_auth_and_account.md) |
+| **关联底座 / 规范 TDD** | [TECHNICAL_MODULE_ARCHITECTURE.md](../TECHNICAL_MODULE_ARCHITECTURE.md) / [infra_shared_foundations.md](./infra_shared_foundations.md) / [m0a_auth_and_roles.md](./m0a_auth_and_roles.md) / [m0_workspace_shell.md](./m0_workspace_shell.md) / [m1a_student_profile.md](./m1a_student_profile.md) |
+| **文档状态** | 已评审定稿 (Approved - 完成红队审查与 3 项策略决策确认) |
+| **适用工程规范** | [GEMINI.md](../../GEMINI.md) / [TDD_STANDARDS.md](../TDD_STANDARDS.md) / [CODING_STANDARDS.md](../CODING_STANDARDS.md) / [BUSINESS_RULES.md](../BUSINESS_RULES.md) / [DESIGN.md](../../DESIGN.md) |
+| **创建与更新日期** | 2026-12-01 (红队修复并确认决策 A/B/C 默认方案定稿：落实 Fail-Closed `503 GUARD_NOT_READY` 装配断言、确立 `TeacherPricingQueryPort` 唯一有效价位真相源与 `00:00:05` 延迟容忍说明、`DELETE /price-schedule` 对齐 `08:30` 截点、`dismiss` 硬前置 `HANDOVER_FROZEN`、明确 `price_tiers` 标签派生契约、服务端主图裁切不变量校验及修正 `MonitorProfileMapper` 诊断表述) |
+
+---
+
+## 1. 背景与上下文 (Context)
+
+老师与班长档案管理（`m1b`）是 Dream 系统的**教学供给侧与教务经纪人主数据中枢**（实体生命周期、字段可编/锁定与留痕 SSOT 唯一归口于 [m1b_teacher_profile.md §4.7](../prd/m1b_teacher_profile.md#47-老师班长与价位字典唯一归口四支柱生命周期字段锁定留痕与跨实体联动-entity--log-ssot)）。本模块涵盖四大核心域：
+1. **班长职务档案 (`MonitorProfile`)**：基于 M0A 账号委任（支持兼任家长/老师/管理员，不写入认证中心角色）、`wechat_qr_key` 私有二维码维护、交接冻结期（上限 7 天）与「资金清算 + 教务交接」双防线解除职务（含账号封禁兜底）；
+2. **老师档案与多媒体履历 (`TeacherProfile`)**：支持 `1:1 归属班长` 或管理员直录未划拨时的 `平台直管/未划拨`（`monitor_profile_id IS NULL`）、先建档后补绑 M0A 账号的 `待绑定账号` 内部草稿门禁、1~6 张风采相册 + 独立 1:1 裁切主头像（删主头像自动顺延居中裁切）、MP4 试讲视频、私有 ClassIn 二维码，以及「公开下架 + 未来日期 `D` 四防线清零 + 历史课酬正常周结 + 二次入职复用」；
+3. **老师价位字典与预约定时调价 (`PriceTier` & `TeacherPriceSchedule`)**：管理员维护 `1–200` 正整数积分数价位字典（创建即锁定积分数，未用错档可软删留痕、已用仅可三防线停用与重新启用）；单师支持「立即改价（自动作废待生效计划）」与「预约下轮首日定时调价（基于 `CycleAnchorCalculator` 自动锁定下一轮首日且受本轮第 4 周周一 `08:30 UTC+8` 截点管控）」；
+4. **老师常规可约时段独立模板 (`TeacherWeeklyTemplate`)**：`周一~周日 × 06:00–24:00`（`UTC+8`）纯 2 色（`🟢 开放可约 / ⚪ 休息`）独立设置页，零学员名字、禁预约交互，支持连续 `>= 2h` 全休折叠及关闭已排固定位时的无姓名冲突提醒。
+
+**当前代码现状与缺陷盘点**：
+- [schema.sql](../../db-schema/schema.sql#L88-L129) 已建立 `dream.monitor_profiles` 与 `dream.teacher_profiles` 基础表；
+- 但既有的 [TeacherProfileMapper.ts](../../dream-core/src/db/TeacherProfileMapper.ts)、[MonitorProfileMapper.ts](../../dream-core/src/db/MonitorProfileMapper.ts) 与 [teacherProfile.types.ts](../../dream-core/src/types/teacherProfile.types.ts) 仍存在以下 V0 遗留问题：① `TeacherProfileMapper.ts` 引用了**已从 `schema.sql` 移除的旧字段**（`level_id`、`skill_course_type_ids`、`CourseTypeRow`、`TeacherLevelRow`），且 `findPublicList()` / `findPublicById()` 仅检查 `resigned_at IS NULL`、缺失 `status = 'ACTIVE' AND account_id IS NOT NULL` 及 `resignation_date > today` 门禁；② `MonitorProfileMapper.ts` 虽已在 `findActiveByAccountId` / `findAllActiveMinimal` 中具备 `status` 过滤与最小投影，但 `MonitorProfileRow/Record` 与 `TeacherProfileRow/Record` 完整领域类型及 `create()` 仍缺 `status` / `resigned_at` 映射；③ `teacher_profiles.monitor_profile_id` 当前建表为 `NOT NULL`，尚未支持 `平台未划拨 / 平台直管`、相册多图、价位字典、调价计划、周模板与状态流转日志。
+
+---
+
+## 2. 问题陈述与动因 (Problem Statement & Motivation)
+
+### 2.1 正在解决的核心痛点
+1. **V0 Mapper 与现行 Schema 撕裂无法运行**：`TeacherProfileMapper` 仍在 `INSERT/SELECT` 中引用已被废弃的 `level_id` 与 `skill_course_type_ids`，必须彻底清理并对齐现行价位字典模型。
+2. **班长与老师退场无原子防线导致资金与课表断崖**：缺少班长交接冻结期、封禁班长代清算与双防线事务复检，缺少老师离职日期 `D`（`>= D 00:00:00 UTC+8`）日历熔断与四防线清零拦截，直接引发孤儿试课生、未归集托管款与学员进教室空堂事故。
+3. **价位语义混乱与调价跨周期错位**：需在数据层将 `price_tiers` 永久绑定为“家长单节付费积分”（严禁写入老师课酬单价），并通过 `CycleAnchorCalculator` 将预约调价精确锁定下一轮首日与周一 `08:30` 自动续费截点。
+4. **Tab 3 与 Tab 4 复用组件权限边界模糊**：必须落实 `AC-M0-08b` 与 `AC-1B-31`，让班长与管理员复用同一套 3 段式老师列表，同时在后端严控调价、跨班长改绑、办理离职与字典维护仅对管理员开放。
+
+### 2.2 为什么必须现在解决？
+- **下游全部强依赖**：M1C（委任小班主讲老师与防改绑在途小班单）、M2A（取老师当前生效价位与下轮首日调价算自动续费价）、M3A/M3D（取老师常规可约周模板、待离职日 `D` 熔断、已绑定账号上架门禁）与 M5A/M5B（离职班长移交、离职老师发薪）均以 M1B 主数据为前置基座。
+
+---
+
+## 3. 范围边界 (Scope)
+
+### ✅ 本期必须交付 (In Scope - V1)
+1. **数据库 Schema 升级与新表 (`db-schema`)**：
+   - 升级 `dream.monitor_profiles`（补齐 `wechat_qr_key`、`appointed_by`、`appointed_at`、`handover_frozen_at`、`handover_expires_at`、`resigned_by`）；
+   - 升级 `dream.teacher_profiles`（将 `monitor_profile_id` 放开为可空以支撑 `平台直管/未划拨`，新增 `nationality_timezone`、`current_price_tier_id`、`avatar_crop_key`、`gallery_photos`、`resignation_date`、`resignation_set_by`、`resignation_set_at`、`reactivated_at`、`reactivate_count`）；
+   - 新增 `dream.price_tiers`、`dream.teacher_price_schedules`、`dream.teacher_weekly_templates`、`dream.staff_status_logs`；字段级变更复用 `dream.audit_logs`。
+2. **`dream-core` (`L0` Mapper + `L2 teacher/` 领域服务 + `L5` 跨模块编排配合)**：
+   - 重构 `MonitorProfileMapper`、`TeacherProfileMapper`（清理 `level_id`/`skill_course_type_ids`）；新增 `PriceTierMapper`、`TeacherPriceScheduleMapper`、`TeacherWeeklyTemplateMapper`、`StaffStatusLogMapper`；
+   - 实现 `MonitorGovernanceService`（委任、改绑、交接冻结/取消/解除双防线）、`TeacherProfileService`（录入、相册/1:1 主头像、账号绑定门禁、编辑与脱敏列表）、`PriceTierService`（字典增停删启与立即/预约调价）、`TeacherTemplateService`（2 色周模板与无姓名冲突提醒）、`TeacherResignationService`（`D` 日历熔断、四防线检验、二次入职复用）；
+   - 全部通过 Port 接口（DIP）对接 M0A（`AuthAccountPort`）、M1A（`TrialStudentHandoverPort`）、M1C/M2/M3/M5A（`StaffLifecycleGuardPort`、`PriceTierUsageCheckPort`）及 M4（`NotificationPort`），严守 `L2 -> L5` 无环架构。
+3. **`dream-backend` 镜像路由与控制器**：
+   - 家长选课大厅（`/parent/teachers`）、班长工作台（`/monitor/teachers`）、老师本人只读名片与周模板（`/teacher/me/profile`、`/teacher/weekly-template`）、管理员工作台（`/admin/monitors`、`/admin/teachers`、`/admin/price-tiers`）。
+4. **`dream-worker` 定时任务 (`Asia/Shanghai`)**：
+   - 每日 `00:00:05` 执行「到达离职日 `D` 老师自动转为 `RESIGNED`」与「到达下轮首日预约调价计划生效切换」；
+   - 每日 `01:00`（或每小时）扫描超 7 天未完结的班长 `HANDOVER_FROZEN` 自动解冻并提醒管理员。
+5. **`dream-frontend` 统一组件与端侧降级**：
+   - 家长端选师列表（Mode A + L3 `snapshots` 弱网降级、1:1 主头像 + 2x2/3x3 相册灯箱 + 视频就地播放 + 已购课门禁 ClassIn 二维码）；
+   - 班长/管理员共用同一 M1B 3 段式老师列表组件（支持 `opsMode` 区分运营态 vs 治理态、单级分段器计数）；
+   - 独立 2 色【老师常规可约时段】页（`UTC+8`、连续 `>= 2h` 全休折叠、零学员名与禁预约交互）；
+   - 独立【老师价位字典与审计】二级页（增停删启 + 预约下轮调价双态弹窗）。
+
+### ❌ 本期明确不做 (Out of Scope - V1)
+- 不提供课程类型字典与老师技能标签（已全面取消）；
+- 不在老师档案持久化任何老师内部课酬单价（统一收口 M5B 永久主管理员当期保密试算）；
+- 不支持老师长期休假态（`ON_LEAVE` 保留 schema CHECK 枚举兼容但不开放 UI 流转，短期停课走周模板关闭或 M3B 请假）；
+- 不提供服务端视频转码或相册图片 AI 鉴黄流水线。
+
+---
+
+## 4. 技术方案与系统架构 (Technical Solution)
+
+### 4.1 架构全景与无环依赖设计
+
+```mermaid
+flowchart TB
+    subgraph BE["dream-backend (双场域镜像路由 & 守卫)"]
+        R_P["parent.routes.ts (/parent/teachers*)"]
+        R_T["teacher.routes.ts (/teacher/me/profile, /teacher/weekly-template)"]
+        R_M["monitor.routes.ts (/monitor/teachers*)"]
+        R_A["admin.routes.ts (/admin/monitors*, /admin/teachers*, /admin/price-tiers*)"]
+    end
+
+    subgraph Core_L2["dream-core L2 teacher/ (核心服务)"]
+        S_Mon["MonitorGovernanceService"]
+        S_Tea["TeacherProfileService"]
+        S_Price["PriceTierService (字典 + 立即/预约调价)"]
+        S_Tpl["TeacherTemplateService (2色周模板)"]
+        S_Res["TeacherResignationService (D日历熔断 + 四防线 + 再入职)"]
+    end
+
+    subgraph Ports["L2 反转端口 & L1 底座"]
+        L1["L1 shared/: CycleAnchorCalculator, FileStorageService, AuditHelper<br/>L1 identity/: IdentityContextService (失效缓存+SSE)<br/>L1 notification/: NotificationPort"]
+        P_Ext["L2 Ports (由 L5 workflows/ 或 Adapter 实现):<br/>AuthAccountPort (M0A) / StaffLifecycleGuardPort (M1C/M2/M3/M5A)<br/>PriceTierUsageCheckPort (M2/M3) / TrialStudentHandoverPort (M1A)"]
+    end
+
+    subgraph Core_L0["L0 db/ (一表一 Mapper)"]
+        M_All["MonitorProfileMapper / TeacherProfileMapper / PriceTierMapper<br/>TeacherPriceScheduleMapper / TeacherWeeklyTemplateMapper / StaffStatusLogMapper / AuditLogMapper"]
+    end
+
+    R_P & R_T & R_M & R_A --> S_Mon & S_Tea & S_Price & S_Tpl & S_Res
+    S_Mon & S_Tea & S_Price & S_Tpl & S_Res --> L1 & P_Ext & M_All
+```
+
+---
+
+### 4.2 核心业务状态机与关键时序
+
+#### 4.2.1 班长交接冻结、双防线复检与封禁兜底时序
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Admin as 非本人平台管理员
+    participant Ctrl as AdminMonitorController
+    participant Svc as MonitorGovernanceService
+    participant Guard as StaffLifecycleGuardPort (M5A/M2A/M1C/M1A)
+    participant DB as PostgreSQL (dream.*)
+
+    Admin->>Ctrl: POST /admin/monitors/:id/handover/start (启动解除冻结)
+    Ctrl->>Svc: startHandoverFreeze(monitorId, adminAccountId)
+    Svc->>DB: 校验非本人且 status='ACTIVE' -> UPDATE status='HANDOVER_FROZEN', handover_expires_at = NOW() + 7 days
+    Note over Svc,Guard: 冻结期间 M2A 周一 08:30 自动续费自动跳过该班长名下固定位与小班
+
+    Admin->>Ctrl: POST /admin/monitors/:id/dismiss { confirmDisplayName }
+    Ctrl->>Svc: dismissMonitor(monitorId, confirmDisplayName, adminAccountId)
+    Svc->>Guard: Fail-Closed 校验：若未注入真实 Guard 适配器 -> 立即抛出 503 GUARD_NOT_READY
+    Svc->>DB: BEGIN TX + SELECT ... FOR UPDATE 锁定 monitor_profiles 行
+    Svc->>DB: 硬前置校验：status === 'HANDOVER_FROZEN'（非冻结态直接 409 MONITOR_MUST_FREEZE_FIRST 引导先冻结）
+    Svc->>Guard: 原子复检防线一 (待排/未结/待归集已结课 TS == 0 AND 在途待付/HOLD == 0)
+    Svc->>Guard: 原子复检防线二 (在职老师 == 0 AND 正式开课小班 == 0 AND UNBOUND 试课生 == 0)
+    alt 任一防线 > 0
+        Svc->>DB: ROLLBACK
+        Svc-->>Ctrl: 409 MONITOR_DISMISS_BLOCKED (details 含防线一/二各分类明细)
+    else 双防线全清零
+        Svc->>DB: UPDATE status='RESIGNED', resigned_at=NOW(), resigned_by=$admin
+        Svc->>DB: INSERT dream.staff_status_logs + dream.audit_logs
+        Svc->>DB: COMMIT TX
+        Svc->>Svc: 失效 IdentityContextService 缓存 + 推送 SSE ROLE_CONTEXT_INVALIDATED
+        Svc-->>Ctrl: 200 OK
+    end
+```
+
+#### 4.2.2 预约定时调价（设置/覆盖与撤销）截点校验与立即改价自动作废时序
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Admin as 平台管理员
+    participant Svc as PriceTierService
+    participant Cycle as CycleAnchorCalculator (UTC+8)
+    participant DB as PostgreSQL (dream.*)
+
+    Admin->>Svc: POST /price-schedule (设置/覆盖) OR DELETE /price-schedule (撤销)
+    Svc->>Cycle: getCycleSnapshot(now()) -> 计算 nextCycleStartDate & 第4周周一 08:30 UTC+8 截点
+    alt now >= fourthWeekMonday0830Utc8
+        Svc-->>Admin: 400 PRICE_SCHEDULE_CUTOFF_PASSED (过 08:30 续费出单截点，禁止新增、覆盖或撤销)
+    else 未过截点
+        Svc->>DB: BEGIN TX (SELECT ... FOR UPDATE 锁 teacher_profiles)
+        alt 设置 / 覆盖
+            Svc->>DB: 校验目标档位 ACTIVE 且 != current_price_tier_id 且 != 原 PENDING 目标
+            Svc->>DB: 若存在旧 PENDING 计划则置为 CANCELLED_MANUAL，插入新 PENDING (effective_date = nextCycleStartDate)
+            Svc->>DB: 写 dream.audit_logs + 同事务落盘 M4 中性站内卡通知受影响固定位/续费家长
+        else 手动撤销
+            Svc->>DB: 将 PENDING 置为 CANCELLED_MANUAL + 写 dream.audit_logs + 按需通知受影响家长
+        end
+        Svc->>DB: COMMIT TX
+    end
+```
+
+---
+
+### 4.3 核心 API 契约设计 (API Contracts & Zod Schemas)
+
+| 接口端点 (Endpoint) | HTTP | 权限守卫 | 功能描述 | 请求 Schema / 参数 |
+|---|---|---|---|---|
+| `/api/dream/v1/parent/teachers` | `GET` | `requireRole(['parent'])` | 家长端选课大厅公开老师列表（已绑定正常账号且未离职，Mode A 全量 + 熟客优先排序，严禁返回邮箱/私密字段） | - |
+| `/api/dream/v1/parent/teachers/:id` | `GET` | `requireRole(['parent'])` | 老师公开详情（`accountHasPaidOrder` 为 `true` 时下发私有 `classinQrKey` 供调 `/files/read-url`） | - |
+| `/api/dream/v1/teacher/me/profile` | `GET` | `requireRole(['teacher'])` | 老师【我的名片】只读预览 DTO + 我的负责班长及微信二维码 Key | - |
+| `/api/dream/v1/teacher/weekly-template`<br>`/api/dream/v1/{monitor\|admin}/teachers/:id/weekly-template` | `GET` / `PUT` | 老师本人 / 负责班长 / `admin` | 读取/保存纯 2 色常规可约周模板（`PUT` 支持 `confirmConflicts` 二次确认且提示文案零学员姓名） | `SaveWeeklyTemplateSchema` |
+| `/api/dream/v1/{monitor\|admin}/teachers` | `GET` / `POST` | `monitor` / `admin` (+ 验活) | 班长/管理员共用统一老师列表（带派生状态微徽章与档案 5 项齐全度）；录入新老师（班长锁定本人） | `CreateTeacherSchema` |
+| `/api/dream/v1/{monitor\|admin}/teachers/:id` | `GET` / `PATCH` | 负责班长 / `admin` (+ 验活) | 综合档案详情（`admin` 含只读变动日志）与编辑；**班长 `PATCH` 物理拒绝 `currentPriceTierId` / `monitorProfileId` 变更**；管理员触发立即改价且存在固定位/排期/`PENDING` 调价时须带 `confirmAffectedImpacts: true`（否则 `409` 返回影响数） | `UpdateTeacherSchema` |
+| `/api/dream/v1/admin/teachers/:id/logs` | `GET` | `requireRole(['admin'])` | 管理员在老师档案详情展开只读【档案变动日志】与状态流转轴（Mode C 分页） | Query `limit, offset` |
+| `/api/dream/v1/{monitor\|admin}/teachers/:id/bind-account` | `POST` | 负责班长 / `admin` + 验活 | 检索绑定/换绑 M0A 正常生效账号（拦截已绑定非离职老师或已离职历史档案提示复用恢复） | `BindTeacherAccountSchema` |
+| `/api/dream/v1/admin/teachers/:id/price-schedule` | `POST` / `DELETE` | `requireRole(['admin'])` + 验活 | 设置/覆盖或**撤销**下一轮首日预约调价计划（**`POST` 与 `DELETE` 同口径强制受第 4 周周一 `08:30 UTC+8` 截点阻断**） | `ScheduleTeacherPriceSchema` |
+| `/api/dream/v1/admin/teachers/:id/resignation` | `POST` / `PATCH` / `DELETE` | `requireRole(['admin'])` + 验活 | 设置/变更/撤销老师离职日 `D`（`>= D` 四防线阻塞返回明细 + 一键催办小班主理人；**安全防线未接入时 Fail-Closed `503`**） | `TeacherResignationSchema` |
+| `/api/dream/v1/admin/teachers/:id/rehire` | `POST` | `requireRole(['admin'])` + 验活 | 已离职老师二次入职复用恢复（`RESIGNED -> ACTIVE`） | `RehireTeacherSchema` |
+| `/api/dream/v1/admin/teachers/:id/remind-group-dissolve` | `POST` | `requireRole(['admin'])` + 验活 | 针对阻断防线 C 的下级班长小班发送 M4 浅黄催办解散提醒 | `{ classId }` |
+| `/api/dream/v1/admin/monitors` | `GET` / `POST` | `requireRole(['admin'])` (+ 验活) | 全量班长列表（含脱敏邮箱、`isAccountBanned`、3 项负荷 + 待归集已结课下钻）与邮箱检索委任/复用恢复 | `AppointMonitorSchema` |
+| `/api/dream/v1/admin/monitors/:id/rebind` | `POST` | `requireRole(['admin'])` + 验活 | 单人/批量改绑在职老师、小班（前置拦截在途待付款单）及封禁班长试课档案 | `BulkRebindMonitorSchema` |
+| `/api/dream/v1/admin/monitors/:id/handover/start` & `cancel` | `POST` | `requireRole(['admin'])` + 验活 | 开启（非本人）/ 取消交接冻结 | - |
+| `/api/dream/v1/admin/monitors/:id/dismiss` | `POST` | `requireRole(['admin'])` + 验活 | **硬前置 `status === 'HANDOVER_FROZEN'`** + 双防线原子复检后解除班长职务（禁解除本人；**安全防线未接入时 Fail-Closed `503`**） | `{ confirmDisplayName }` |
+| `/api/dream/v1/admin/price-tiers` | `GET` / `POST` | `requireRole(['admin'])` (+ 验活) | 全局价位字典列表（按积分升序） / 新增 `1–200` 档位（**Service 自动派生 `labelZh = "${points}积分"`, `labelEn = "${points} Pts"`**） | `CreatePriceTierSchema` |
+| `/api/dream/v1/admin/price-tiers/audit-logs` | `GET` | `requireRole(['admin'])` | 全局价位字典【只读配置审计日志】分页（含 `[删除]` 记录，永不可删） | Query `limit, offset` |
+| `/api/dream/v1/admin/price-tiers/:id/disable`<br>`/enable` / `DELETE` | `POST` / `DELETE` | `requireRole(['admin'])` + 验活 | 停用（三防线 + 存量待排 TS 影响确认 `confirmAffectedTs`）/ 重新启用 / 四零使用错档移除（**未接入用量校验适配器时 Fail-Closed `503`**） | `{ confirmAffectedTs? }` |
+| `/api/dream/v1/{monitor\|admin}/me/wechat-qr` | `PUT` | `monitor` / `admin` + 验活 | 班长/管理员在 Tab 4 个人中心维护本人 `wechat_qr_key` | `{ wechatQrKey: string \| null }` |
+
+```typescript
+// dream-core/src/modules/teacher/teacher.types.ts
+import { z } from 'zod';
+
+export const GalleryPhotoItemSchema = z.object({
+  key: z.string().min(10).max(255),
+  sortOrder: z.number().int().min(0).max(5),
+  isPrimary: z.boolean(),
+});
+
+export const CreateTeacherSchema = z.object({
+  displayName: z.string().trim().min(1).max(64),
+  nationalityTimezone: z.string().trim().min(1).max(64),
+  currentPriceTierId: z.string().length(12),
+  monitorProfileId: z.string().length(12).nullable().optional(), // null = 平台直管/未划拨 (仅 admin 可传 null 或他组)
+  accountEmail: z.string().trim().email().transform((v) => v.toLowerCase()).optional(),
+  introZh: z.string().trim().min(1).max(2000),
+  introEn: z.string().trim().min(1).max(2000),
+  galleryPhotos: z.array(GalleryPhotoItemSchema).min(1).max(6).refine(
+    (items) => items.filter((i) => i.isPrimary).length === 1,
+    { message: 'Exactly one primary photo is required' }
+  ),
+  avatarCropKey: z.string().min(10).max(255), // 256x256 WebP
+  videoKey: z.string().min(10).max(255).nullable().optional(),
+  classinQrKey: z.string().min(10).max(255).nullable().optional(),
+});
+
+export const CreatePriceTierSchema = z.object({
+  points: z.number().int().min(1).max(200),
+});
+// PriceTierService 派生规则（对齐 AC-1B-09b #2）：
+// labelZh = `${points}积分`, labelEn = `${points} Pts`（写入 dream.price_tiers NOT NULL 列）
+
+export const SaveWeeklyTemplateSchema = z.object({
+  version: z.number().int().positive(),
+  confirmConflicts: z.boolean().optional().default(false),
+  // key: "1".."7" (Mon..Sun), value: sorted unique "HH:MM" (06:00..23:30 step 30m)
+  slotsByDay: z.record(
+    z.enum(['1', '2', '3', '4', '5', '6', '7']),
+    z.array(z.string().regex(/^(0[6-9]|1[0-9]|2[0-3]):(00|30)$/))
+  ),
+});
+
+export const TeacherResignationSchema = z.object({
+  resignationDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), // 北京时间 YYYY-MM-DD (UTC+8)
+  reason: z.string().trim().max(200).optional(),
+});
+```
+
+---
+
+### 4.4 数据库存储与模型设计 (Database Modeling)
+
+全部表归属单 Schema `dream.`，主键为 `VARCHAR(12)`（`generateShortUuid()`），迁移脚本 `db-schema/migration_v007_m1b_teacher_monitor_pricing.sql`：
+
+```sql
+-- 1. 升级 dream.monitor_profiles（补齐微信二维码、委任与交接冻结期字段）
+ALTER TABLE dream.monitor_profiles
+    ADD COLUMN IF NOT EXISTS wechat_qr_key VARCHAR(255) DEFAULT NULL,
+    ADD COLUMN IF NOT EXISTS appointed_by VARCHAR(12) DEFAULT NULL,
+    ADD COLUMN IF NOT EXISTS appointed_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    ADD COLUMN IF NOT EXISTS handover_frozen_at TIMESTAMP WITH TIME ZONE DEFAULT NULL,
+    ADD COLUMN IF NOT EXISTS handover_expires_at TIMESTAMP WITH TIME ZONE DEFAULT NULL,
+    ADD COLUMN IF NOT EXISTS resigned_by VARCHAR(12) DEFAULT NULL;
+
+-- 2. 新建 dream.price_tiers（全局老师价位字典：创建后 points 不可改，未用可软删，已用仅停用/启用）
+CREATE TABLE IF NOT EXISTS dream.price_tiers (
+    id VARCHAR(12) PRIMARY KEY,
+    points INTEGER NOT NULL CHECK (points >= 1 AND points <= 200),
+    label_zh VARCHAR(32) NOT NULL,
+    label_en VARCHAR(32) NOT NULL,
+    status VARCHAR(16) NOT NULL DEFAULT 'ACTIVE',
+    created_by VARCHAR(12) DEFAULT NULL,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    deleted_at TIMESTAMP WITH TIME ZONE DEFAULT NULL,
+    CONSTRAINT chk_price_tier_status CHECK (status IN ('ACTIVE', 'DISABLED'))
+);
+
+-- 允许未用错档软删除后重新新增同积分；禁止与启用中或已停用档位重复
+CREATE UNIQUE INDEX IF NOT EXISTS uq_price_tiers_points_active
+ON dream.price_tiers (points)
+WHERE deleted_at IS NULL;
+
+-- 3. 升级 dream.teacher_profiles（清理旧 V0 概念，支持平台直管/未划拨 NULL、相册/裁剪头像、价位与离职日 D）
+ALTER TABLE dream.teacher_profiles
+    ALTER COLUMN monitor_profile_id DROP NOT NULL,
+    ADD COLUMN IF NOT EXISTS nationality_timezone VARCHAR(64) NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS current_price_tier_id VARCHAR(12) DEFAULT NULL REFERENCES dream.price_tiers(id),
+    ADD COLUMN IF NOT EXISTS avatar_crop_key VARCHAR(255) DEFAULT NULL,
+    ADD COLUMN IF NOT EXISTS avatar_crop_source_key VARCHAR(255) DEFAULT NULL,
+    ADD COLUMN IF NOT EXISTS gallery_photos JSONB NOT NULL DEFAULT '[]'::jsonb,
+    ADD COLUMN IF NOT EXISTS resignation_date DATE DEFAULT NULL,
+    ADD COLUMN IF NOT EXISTS resignation_set_by VARCHAR(12) DEFAULT NULL,
+    ADD COLUMN IF NOT EXISTS resignation_set_at TIMESTAMP WITH TIME ZONE DEFAULT NULL,
+    ADD COLUMN IF NOT EXISTS reactivated_at TIMESTAMP WITH TIME ZONE DEFAULT NULL,
+    ADD COLUMN IF NOT EXISTS reactivate_count INTEGER NOT NULL DEFAULT 0;
+
+-- 保证每个 M0A account_id 全生命周期最多绑定 1 个未删除老师档案（已离职须走再入职复用，严禁建重号）
+CREATE UNIQUE INDEX IF NOT EXISTS uq_teacher_profiles_account_unique
+ON dream.teacher_profiles (account_id)
+WHERE account_id IS NOT NULL AND deleted_at IS NULL;
+
+CREATE INDEX IF NOT EXISTS idx_teacher_profiles_price_tier
+ON dream.teacher_profiles (current_price_tier_id)
+WHERE deleted_at IS NULL AND status <> 'RESIGNED';
+
+CREATE INDEX IF NOT EXISTS idx_teacher_profiles_resignation_scan
+ON dream.teacher_profiles (resignation_date)
+WHERE deleted_at IS NULL AND status <> 'RESIGNED' AND resignation_date IS NOT NULL;
+
+-- 4. 新建 dream.teacher_price_schedules（单师预约定时调价计划：最多 1 条 PENDING）
+CREATE TABLE IF NOT EXISTS dream.teacher_price_schedules (
+    id VARCHAR(12) PRIMARY KEY,
+    teacher_profile_id VARCHAR(12) NOT NULL REFERENCES dream.teacher_profiles(id),
+    from_price_tier_id VARCHAR(12) NOT NULL REFERENCES dream.price_tiers(id),
+    to_price_tier_id VARCHAR(12) NOT NULL REFERENCES dream.price_tiers(id),
+    effective_date DATE NOT NULL, -- 固定为下一轮首日 (周一 UTC+8)
+    status VARCHAR(32) NOT NULL DEFAULT 'PENDING',
+    created_by VARCHAR(12) NOT NULL,
+    applied_at TIMESTAMP WITH TIME ZONE DEFAULT NULL,
+    cancelled_at TIMESTAMP WITH TIME ZONE DEFAULT NULL,
+    cancelled_by VARCHAR(12) DEFAULT NULL,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    deleted_at TIMESTAMP WITH TIME ZONE DEFAULT NULL,
+    CONSTRAINT chk_price_schedule_status CHECK (
+        status IN ('PENDING', 'APPLIED', 'CANCELLED_MANUAL', 'CANCELLED_BY_IMMEDIATE', 'CANCELLED_BY_RESIGN')
+    )
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_teacher_pending_price_schedule
+ON dream.teacher_price_schedules (teacher_profile_id)
+WHERE status = 'PENDING' AND deleted_at IS NULL;
+
+-- 5. 新建 dream.teacher_weekly_templates（2色常规可约时段模板：UTC+8 单师单行 + 乐观锁）
+CREATE TABLE IF NOT EXISTS dream.teacher_weekly_templates (
+    id VARCHAR(12) PRIMARY KEY,
+    teacher_profile_id VARCHAR(12) NOT NULL REFERENCES dream.teacher_profiles(id),
+    slots_by_day JSONB NOT NULL DEFAULT '{"1":[],"2":[],"3":[],"4":[],"5":[],"6":[],"7":[]}'::jsonb,
+    version INTEGER NOT NULL DEFAULT 1,
+    updated_by VARCHAR(12) DEFAULT NULL,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_teacher_weekly_template_teacher
+ON dream.teacher_weekly_templates (teacher_profile_id);
+
+-- 6. 新建 dream.staff_status_logs（老师/班长状态流转时间轴 Append-Only，家长/老师端隐藏）
+CREATE TABLE IF NOT EXISTS dream.staff_status_logs (
+    id VARCHAR(12) PRIMARY KEY,
+    entity_type VARCHAR(16) NOT NULL, -- 'TEACHER' | 'MONITOR'
+    entity_id VARCHAR(12) NOT NULL,
+    from_status VARCHAR(24) DEFAULT NULL,
+    to_status VARCHAR(24) NOT NULL,
+    trigger_source VARCHAR(40) NOT NULL,
+    actor_account_id VARCHAR(12) DEFAULT NULL,
+    reason VARCHAR(200) DEFAULT NULL,
+    metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+    trace_id VARCHAR(64) DEFAULT NULL,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    CONSTRAINT chk_staff_status_log_type CHECK (entity_type IN ('TEACHER', 'MONITOR'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_staff_status_logs_entity
+ON dream.staff_status_logs (entity_type, entity_id, created_at DESC, id DESC);
+```
+
+---
+
+### 4.5 核心工程细节与定时批处理
+
+1. **相册顺序、服务端主头像降级不变量与私有 QR 处理**：
+   - `gallery_photos`（1–6 张）经浏览器等比压缩至最大宽 `768px` WebP (`<= 1MB`, `bizType: 'teacher_photo'`)；
+   - `avatar_crop_key` 由 `vue-cropper` 导出 `256×256` WebP 统一使用 `bizType: 'teacher_photo'`（`dream/teachers/photos/...`）直传，并在 `teacher_profiles` 附带 `avatar_crop_source_key`（记录该 `avatar_crop_key` 对应的原图 `gallery_photos[].key`）；
+   - **主头像服务端不变量硬校验（闭合防绕过漏洞）**：无论 `POST` 创建还是 `PATCH` 更新，`UpdateTeacherSchema` 与 `TeacherProfileService.update()` 在服务端强制执行以下三项不变量：① `galleryPhotos` 长度 `1–6` 且必须**恰好有 1 张 `isPrimary: true`**；② 若主图发生变更（新 `primaryPhoto.key !== oldPrimaryPhoto.key`），**必须同时提交新的 `avatarCropKey`（`!== oldAvatarCropKey`）且服务端置 `avatar_crop_source_key = newPrimaryPhoto.key`**，否则立即返回 `400 PRIMARY_AVATAR_CROP_REQUIRED` 拒绝仅删图不换头像的半截请求；③ 前端删主图时自动对剩余第 1 张执行 `resizeBlobToSquareWebp` 并随同一 `PATCH` 提交新 `galleryPhotos` + 新 `avatarCropKey`。
+   - `classin_qr_key` (`teacher_classin_qr`) 与 `wechat_qr_key` (`monitor_wechat_qr`) 均走 [infra_shared_foundations.md](./infra_shared_foundations.md) 私有桶 + `POST /api/dream/v1/files/read-url` 鉴权签发，绝不落盘至公开 CDN。
+2. **既有 V0 Mapper 清理与 `status` / 账号封禁门禁补齐**：
+   - 彻底从 [TeacherProfileMapper.ts](../../dream-core/src/db/TeacherProfileMapper.ts) 和 [teacherProfile.types.ts](../../dream-core/src/types/teacherProfile.types.ts) 删除废止的 `level_id`、`skill_course_type_ids`、`CourseTypeRow`、`TeacherLevelRow` 等残留代码，确保 `create()` / `update()` / `find*()` 与 `schema.sql + migration_v007` 100% 匹配；
+   - 保留 [MonitorProfileMapper.ts](../../dream-core/src/db/MonitorProfileMapper.ts) 既有的 `status` 过滤与最小投影，补齐 `MonitorProfileRow/Record`、`TeacherProfileRow/Record` 完整领域模型的 `status` / `resigned_at` 字段映射与 `create()` 写入；`TeacherProfileMapper.findPublicList()` / `findPublicById()` 必须同时校验 `tp.status = 'ACTIVE' AND tp.account_id IS NOT NULL AND (tp.resignation_date IS NULL OR tp.resignation_date > CURRENT_DATE_UTC8)` 并排除 M0A 已封禁/未激活账号；
+   - 在 `TeacherProfileService` 与 `MonitorGovernanceService` 管理视图中调用 `AuthAccountPort` 批量聚合 `emailMasked` 与 `isAccountBanned` 状态徽章（支撑 `账号已封禁` 标红展示）。
+3. **「有效价位」单一真相源 & 对外只读契约（消除物化列双源分歧）**：
+   - **单一取价铁律**：全系统**所有业务算价与排课价位校验（`M2A` 录单/自动续费、`M3A`/`M3D` 约排校验）严禁直接读取 `teacher_profiles.current_price_tier_id`**，必须 100% 统一调用 **`TeacherPricingQueryPort.getEffectiveTierOnDate(teacherId, targetDateUtc8)`**（纯函数 Read-Through 现算：若存在 `status = 'PENDING'` 且 `targetDateUtc8 >= effectiveDate` 返回 `toPriceTier`，否则返回 `currentPriceTier`）；`M1B` 详情/列表展示「当前生效价位」亦复用 `getEffectiveTierOnDate(teacherId, todayUtc8)`。
+   - **物化列与 `00:00:05` 延迟容忍说明**：`teacher_profiles.current_price_tier_id` 仅作为基础槽位与列表索引冗余，由 `00:00:05` Worker 将 `effective_date <= today_utc8` 的 `PENDING` 落盘为 `APPLIED` 并补写【档案变动日志】。因全量取价与可约性已做 Read-Through 现算，**即使 `00:00:05` 定时任务因重启/积压延迟数小时，业务算价（续费/约课）与 `>= D` 离职日熔断的准确度容忍误差为 0**（仅老师工作台 SSE 强制下线与审计日志落盘延后至 Worker 追平）。
+   - `TeacherAvailabilityQueryPort.isBookableOnDate(teacherId, dateUtc8)`：校验 `status = 'ACTIVE' && accountId !== null && !isAccountBanned && (resignationDate === null || dateUtc8 < resignationDate)`，并透出 `teacher_weekly_templates`。
+4. **Fail-Closed 装配守卫（杜绝空桩放行不可逆操作）**：
+   - `StaffLifecycleGuardPort`（用于 `dismissMonitor` / `resignTeacher`）与 `PriceTierUsageCheckPort`（用于 `disablePriceTier` / `deletePriceTier`）**严禁注入“返回 0 引用/待交接”的静默放行桩**。
+   - 在下游 `M1C`/`M2A`/`M3`/`M5A` 表尚未落地并装配真实适配器前，默认注入 **`FailClosedGuardStub`**：凡触发 `dismissMonitor`、`setTeacherResignation`、`disablePriceTier`、`deletePriceTier` 时，必须立即抛出 **`503 SERVICE_UNAVAILABLE (GUARD_NOT_READY)`** 物理拒绝对未就绪的高危操作放行；并在 `dream-backend` 组合根加装启动/单测断言验证。
+5. **`dream-worker` 零点批处理 (`Asia/Shanghai` · 幂等补漏)**：
+   - **`00:00:05 UTC+8` 每日任务**（使用 `<= CURRENT_DATE_UTC8` 保证服务重启后自动补漏，单师事务幂等）：
+     1. 将到达 `resignation_date <= CURRENT_DATE_UTC8` 的老师单事务流转为 `RESIGNED`、作废 `PENDING` 调价计划、写 `staff_status_logs` + `audit_logs`，并调 `IdentityContextService.invalidateRoleDirectoryCache()` + SSE 收回老师工作台；
+     2. 将 `effective_date <= CURRENT_DATE_UTC8` 的 `PENDING` 调价计划切换 `teacher_profiles.current_price_tier_id`、更新计划为 `APPLIED` 并写 `audit_logs`。
+   - **每日 `01:00 UTC+8` 超时解冻任务**：扫描 `monitor_profiles.status = 'HANDOVER_FROZEN' AND handover_expires_at <= NOW()` 的班长，自动恢复 `ACTIVE`、写日志并向平台管理员发 M4 站内中性卡提醒。
+6. **前端列表缓存选型与去技术自白 (`AC-1B-10a` / `AC-1B-11` / `AC-1B-30`)**：
+   - 家长端选课大厅与班长/管理员老师列表采用 **Mode A（端侧全量 + Pinia 0ms 排序筛选）**，配合 **L3 `snapshots`** 仅缓存脱敏公开老师列表快照以支撑弱网/断网只读浏览；
+   - 班长管理列表与价位字典全部写操作严格归 **L4 `NetworkOnly`**；
+   - 家长端 UI 严禁出现“公开履历已脱敏”、“离线快照”、“不展示课酬”等研发自白文案。
+
+---
+
+## 5. 风险评估与规避措施 (Risks & Mitigation)
+
+| 风险描述 | 影响级别 | 发生概率 | 规避与缓解手段 |
+|---|---|---|---|
+| **安全防线未接入真实适配器时高危端点误放行** | 高 | 高 | 严禁注入返回 0 的静默放行桩；默认注入 `FailClosedGuardStub`，在真实 `StaffLifecycleGuardPort` / `PriceTierUsageCheckPort` 就绪前调用 `dismiss`/`resign`/`disable`/`delete` 直接 `503 GUARD_NOT_READY` |
+| **取价消费方直读 `current_price_tier_id` 导致新轮 `00:00:05` 前算错价** | 高 | 中 | 订死 `TeacherPricingQueryPort.getEffectiveTierOnDate`（Read-Through 现算）为全站唯一取价真相源，加装「`effective_date` 当日 `worker` 未跑前」分歧单测断言 M2A 仍取 `to-tier` |
+| **多管理员并发新增相同积分价位或并发停用仅剩最后 1 档** | 高 | 低 | `PriceTierService` 写操作在 `executeTx` 内获取 `pg_advisory_xact_lock('dream:price_tiers')` 串行校验三防线/四零门槛，且 DB `uq_price_tiers_points_active` 兜底唯一 |
+| **未冻结班长直接调用解除导致复检与提交之间漏入新单/新 TS** | 高 | 中 | **`dismissMonitor` 事务内硬前置校验 `status === 'HANDOVER_FROZEN'`（否则 `409 MONITOR_MUST_FREEZE_FIRST`）**；冻结期让 M2A 跳过续费并阻断新收款，锁行后再次原子复检防线一、防线二 |
+| **老师离职日 `D` 变更后未按新日期重过四防线导致漏交接** | 高 | 中 | `PATCH /admin/teachers/:id/resignation` 修改 `D` 时无条件按新 `D` 重新执行完整四防线校验，不缓存旧校验结果 |
+| **预约调价（设置或撤销）错过第 4 周周一 `08:30` 自动续费截点** | 高 | 中 | `POST` 与 `DELETE /price-schedule` 同口径校验 `now < fourthWeekMonday0830Utc8`，过截点一律返回 `400 PRICE_SCHEDULE_CUTOFF_PASSED` |
+| **跳过前端直接 PATCH 删除主图导致无主图或头像失配** | 中 | 中 | 服务端强制不变量校验：必须恰好 1 张 `isPrimary: true` 且主图变化时必须提供新 `avatarCropKey` 并同步 `avatar_crop_source_key`，否则 `400 PRIMARY_AVATAR_CROP_REQUIRED` |
+
+---
+
+## 6. 实施与交付计划 (Implementation Plan)
+
+| 阶段 | 目标包 | 交付成果与内容简述 | 预计工时 |
+|---|---|---|---|
+| **Phase 1: Schema 与 V0 清理** | `db-schema` + `dream-core` | 编写 `migration_v007_m1b_teacher_monitor_pricing.sql` 并同步 `schema.sql`；清理 `TeacherProfileMapper.ts` / `teacherProfile.types.ts` V0 残留列，补齐 `MonitorProfileRecord`/`TeacherProfileRecord` `status` 映射及 `findPublicList` 门禁 | 1 天 |
+| **Phase 2: L0/L2 Mapper 与核心 Services** | `dream-core` | 新增 4 个 Mapper 与 5 个领域 Service + 反转端口接口（含 `MonitorHandoverWorkflow` L5 配合、`FailClosedGuardStub`、主图不变量、分歧窗口单测与 `08:30` `POST`/`DELETE` 截点单测）+ DI 白盒单测 | 3.5 天 |
+| **Phase 3: Backend 接口与 Worker 批处理** | `dream-backend` + `dream-worker` | 挂载 parent/teacher/monitor/admin 路由与控制器（含 `FileAccessGuardPort` 与组合根 Fail-Closed `503 GUARD_NOT_READY` 装配断言）+ `00:00:05`/`01:00` 定时 Job | 2 天 |
+| **Phase 4: Frontend 列表、模板与字典页面** | `dream-frontend` | 落地家长选师与相册灯箱、双端共用 3 段式老师列表、综合档案抽屉（拖拽排序+1:1裁切）、2 色常规可约时段页、班长管理台与价位字典页 | 4 天 |
+
+---
+
+## 7. 生产防线：安全、监控与回滚预案 (Production Readiness)
+
+### 7.1 安全与合规设计（对齐 `TDD_STANDARDS.md §3`）
+1. **IDOR 物理隔离**：班长写老师仅允许 `teacher.monitorProfileId === callerMonitorId`；家长公开 DTO 物理剔除 `accountId`、真实邮箱、离职/内部审计日志；管理员/班长变动日志对家长/老师完全不可见。
+2. **高危操作二次验活**：班长委任/改绑/解除、老师账号绑定/改价/离职/再入职、价位字典增停删启均强制叠加 `verifyActiveAccount`（策略 B）。
+3. **私有文件权限隔离**：`teacher_classin_qr` 与 `monitor_wechat_qr` 均通过 `S3_PRIVATE_BUCKET` + `POST /api/dream/v1/files/read-url` 鉴权读取（验证 `accountHasPaidOrder` 或登录关联关系）。
+
+### 7.2 监控、告警与回滚预案
+- **黄金指标**：`00:00:05` 离职/调价切轮批处理成功状态、`409 MONITOR_DISMISS_BLOCKED` / `409 TEACHER_RESIGN_BLOCKED` 明细告警、`403` 越权改价探测告警。
+- **回滚预案**：若新表发布需代码回滚，保留 `migration_v007` 表结构与 `staff_status_logs`/`audit_logs` 留痕，仅回滚容器镜像并停用新 Cron 任务。
+
+---
+
+## 8. 本地架构规范对齐自检表 (Local Compliance Checklist)
+
+| 本地规范领域 | 审计红线与标准（`TDD_STANDARDS.md` & `CODING_STANDARDS.md`） | 本方案对位情况 | 判定 |
+|---|---|---|---|
+| **分层架构与 Mapper 隔离** | C-S-M，一表一 Mapper，DI 注入 `DatabaseService`，无循环依赖 | 6 张表严格一表一 Mapper；跨模块防线/交接经 L2 Port + L5 Workflow 解耦 | **通过** |
+| **实体 ID 与 Schema 规约** | 单 Schema `dream.` + `VARCHAR(12)` 短 ID + `deleted_at` 软删除 | 全部新表显式 `dream.` 前缀，价位删除走 `deleted_at` + 部分唯一索引保留审计 | **通过** |
+| **服务端缓存与时间基准** | 禁用裸定时器；周期计算统一 UTC+8 `CycleAnchorCalculator` | 调价生效与截点全走 `CycleAnchorCalculator`；到期切换归口 `dream-worker` | **通过** |
+| **端侧缓存与列表选型** | 老师/班长/字典列表采用 Mode A，公开列表支持 L3 离线只读，写走 L4 | 家长/教务老师列表 Mode A + 公开快照 L3 降级；管理写操作严守 L4 | **通过** |
+| **媒体直传与私有隔离** | 选图不限原图、相册 `768px` WebP、头像 `256×256`、QR 免压缩私有读取 | 完全对接 `infra_shared_foundations.md` `FILE_BIZ_POLICY_MAP` | **通过** |
+| **安全与语言中立** | IDOR、策略 B 验活、`dream-core` 零中文、家长端零技术自白 | `teacher.types.ts` 与 `ApiError` 全英文，家长端严格按 `AC-1B-10a` 去自白 | **通过** |
+
+---
+
+## 9. 待定事项与假设清单 (Open Questions & Assumptions)
+
+1. **既有 V0 `TeacherProfileMapper` 清理影响面**：清理 `level_id` / `skill_course_type_ids` 时，需同步检查 `dream-core/tests/` 中是否有针对旧 V0 字段的遗留单测一并重构（已在 Phase 1 纳入）。
+2. **默认初始价位种子数据**：`migration_v007`（或 `seed_dev.sql`）需预置 `16积分` / `18积分` / `21积分` 三档初始启用价位，确保满足「全平台至少保留 1 个启用档位」底线。
+3. **跨模块守护适配器过渡策略（Fail-Closed 铁律）**：在 `M1C`/`M2A`/`M3`/`M5A` 表未全量建表前，**严禁**对 `StaffLifecycleGuardPort` 与 `PriceTierUsageCheckPort` 注入“返回 0 引用/待交接”的静默放行桩；组合根默认注入 `FailClosedGuardStub`（触发 `dismiss`/`resign`/`disable`/`delete` 直接返回 `503 GUARD_NOT_READY`），直至上游真表与适配器上线后替换并解除阻断。
+4. **已确认的 3 项策略决策（2026-12-01 按默认方案定稿）**：
+   - **决策 A（`DELETE /price-schedule` 过 `08:30` 截点口径）**：**已确认**同 `POST` 一并受第 4 周周一 `08:30 UTC+8` 截点阻断（返回 `400 PRICE_SCHEDULE_CUTOFF_PASSED`），防止撤销后已出自动续费单与老师价位错配。
+   - **决策 B（`dismissMonitor` 必须先冻结 `HANDOVER_FROZEN`）**：**已确认**硬前置校验 `status === 'HANDOVER_FROZEN'`（否则 `409 MONITOR_MUST_FREEZE_FIRST`），与 M1B PRD `§4.4` 流程图一致，彻底封堵 `ACTIVE` 期防线复检后并发插单漏洞。
+   - **决策 C（主头像降级裁切责任归属）**：**已确认**由前端在删主图时自动居中裁切新第 1 张并上传，服务端强制执行 `avatarCropKey` 必填与 `avatar_crop_source_key` 一致性硬校验（否则 `400 PRIMARY_AVATAR_CROP_REQUIRED`），保持服务端零原生图像处理二进制依赖。

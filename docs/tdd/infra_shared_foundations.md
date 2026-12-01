@@ -8,8 +8,8 @@
 | **关联架构基准** | [TECHNICAL_MODULE_ARCHITECTURE.md](../TECHNICAL_MODULE_ARCHITECTURE.md) / [TDD_STANDARDS.md](../TDD_STANDARDS.md) / [CODING_STANDARDS.md](../CODING_STANDARDS.md) / [BUSINESS_RULES.md](../BUSINESS_RULES.md) |
 | **关联需求 / 规范** | 横跨 M0–M5 全模块公共能力 ｜ [SYSTEM_CONFIG_PARAMETERS_CANDIDATES.md](../SYSTEM_CONFIG_PARAMETERS_CANDIDATES.md) ｜ [DESIGN.md](../../DESIGN.md) ｜ [s3-upload-guide.md](../../../packages/docs/s3-upload-guide.md) |
 | **关联已落地 TDD** | [m0a_auth_and_roles.md](./m0a_auth_and_roles.md) ｜ [m0_m4_realtime_badges_and_sse.md](./m0_m4_realtime_badges_and_sse.md) ｜ [m1a_student_profile.md](./m1a_student_profile.md) |
-| **文档状态** | 草案契约 (Draft Contract - 需完成红队准出项后封板) |
-| **创建与更新日期** | 2026-12-01 (更新：依据红队评审修复 Schema 一致性、补充周期锚点黄金向量与 DB CHECK/纠错 SOP、明确物理私有桶与 D1/D2 消费者验证准出条件) |
+| **文档状态** | 已评审定稿 (Approved) |
+| **创建与更新日期** | 2026-12-01 (创建并完成红队评审定稿：补齐 `monitor_wechat_qr` 私有类型、`S3_FORCE_PATH_STYLE` 透传、Pattern D 三 Store 隔离清理与防死循环上限、TaskRelay 常量时间验签及 `AvatarUploadService` 字段兼容桥接) |
 
 ---
 
@@ -219,6 +219,7 @@ export const FILE_BIZ_POLICY_MAP = {
   courseware_cover:    { visibility: 'public',  prefix: 'dream/courseware/covers',      resourceType: null,                allowedMimes: ['image/webp'],                      maxBytes: 1 * 1024 * 1024 },
   courseware_sample:   { visibility: 'public',  prefix: 'dream/courseware/samples',     resourceType: null,                allowedMimes: ['image/webp'],                      maxBytes: 1 * 1024 * 1024 },
   teacher_classin_qr:  { visibility: 'private', prefix: 'private/dream/teachers/qr',    resourceType: 'teacher_classin_qr',allowedMimes: ['image/png', 'image/jpeg'],         maxBytes: 1 * 1024 * 1024 },
+  monitor_wechat_qr:   { visibility: 'private', prefix: 'private/dream/monitors/qr',    resourceType: 'monitor_wechat_qr', allowedMimes: ['image/png', 'image/jpeg', 'image/webp'], maxBytes: 1 * 1024 * 1024 },
   order_payment_proof: { visibility: 'private', prefix: 'private/dream/orders/proofs',  resourceType: 'course_order',      allowedMimes: ['image/webp', 'application/pdf'],   maxBytes: 10 * 1024 * 1024 },
   refund_proof:        { visibility: 'private', prefix: 'private/dream/refunds/proofs', resourceType: 'credit_deduction',  allowedMimes: ['image/webp', 'application/pdf'],   maxBytes: 10 * 1024 * 1024 },
   transfer_proof:      { visibility: 'private', prefix: 'private/dream/transfers/proofs',resourceType:'transfer_order',    allowedMimes: ['image/webp', 'application/pdf'],   maxBytes: 10 * 1024 * 1024 },
@@ -229,6 +230,7 @@ export type FileBizType = keyof typeof FILE_BIZ_POLICY_MAP;
 
 export const PRIVATE_RESOURCE_TYPES = [
   'teacher_classin_qr',
+  'monitor_wechat_qr',
   'course_order',
   'credit_deduction',
   'transfer_order',
@@ -291,7 +293,8 @@ export interface FileAccessGuardPort {
 | `account_avatar` / `student_avatar` | `public` | `dream/accounts/avatars` / `dream/students/avatars` | N/A（公开 CDN） | `image/webp` | `2 MB` |
 | `teacher_photo` / `courseware_cover` / `courseware_sample` | `public` | `dream/teachers/photos` / `dream/courseware/{covers,samples}` | N/A（公开 CDN） | `image/webp` | `1 MB` |
 | `teacher_video` | `public` | `dream/teachers/videos` | N/A（公开 CDN） | `video/mp4` | `50 MB` |
-| `teacher_classin_qr` | `private` | `private/dream/teachers/qr` | `teacher_classin_qr`（仅老师本人 / 已购课学员 / 管理员） | `image/png`, `image/jpeg` | `1 MB` |
+| `teacher_classin_qr` | `private` | `private/dream/teachers/qr` | `teacher_classin_qr`（仅老师本人 / 已购课账号 / 管理员） | `image/png`, `image/jpeg` | `1 MB` |
+| `monitor_wechat_qr` | `private` | `private/dream/monitors/qr` | `monitor_wechat_qr`（仅登录用户关联班长/主理人或管理员） | `image/png`, `image/jpeg`, `image/webp` | `1 MB` |
 | `order_payment_proof` | `private` | `private/dream/orders/proofs` | `course_order`（购课家长 / 收款班长 / 管理员） | `image/webp`, `application/pdf` | `10 MB` |
 | `refund_proof` | `private` | `private/dream/refunds/proofs` | `credit_deduction`（涉事家长 / 经办班长 / 管理员） | `image/webp`, `application/pdf` | `10 MB` |
 | `transfer_proof` | `private` | `private/dream/transfers/proofs` | `transfer_order`（打款班长 / 管理员） | `image/webp`, `application/pdf` | `10 MB` |
@@ -446,7 +449,7 @@ ON dream.audit_logs (created_at ASC, id ASC);
   - 非 1:1 图片类：`teacher_photo` / `courseware_sample` 等比最大宽 `768px` WebP；`order_payment_proof` / `refund_proof` / `transfer_proof` / `salary_payout_proof` 等比最大宽 `1024px` WebP；
   - **豁免项**：`teacher_classin_qr` 跳过 WebP 有损压缩与裁切，原图 PNG/JPG 直传（仅校验 `<= 1MB`）；
   - **非图片限制**：`application/pdf`（$\le 10\text{MB}$）与 `video/mp4`（$\le 50\text{MB}$）在选档阶段与后端 `/files/upload-url` 接口双端强拦截。
-- **私有资源读取鉴权 (`FileAccessGuardPort`)**：`POST /api/dream/v1/files/read-url` 根据 `resourceType + resourceId` 委托对应业务模块（或 Port 适配器）核验当前 `request.identity` 是否有权读取该单据（IDOR 校验），校验通过后由 `FileStorageService` 签发 `60–300s` `GetObjectCommand` 预签名链接；**严禁在任何公开 CDN 域名下存放或拼出 `private/` 对象 URL**。
+- **私有资源读取鉴权 (`FileAccessGuardPort`) & S3 客户端配置**：`POST /api/dream/v1/files/read-url` 根据 `resourceType + resourceId` 委托对应业务模块（或 Port 适配器）核验当前 `request.identity` 是否有权读取该单据（IDOR 校验），校验通过后由 `FileStorageService` 签发 `60–300s` `GetObjectCommand` 预签名链接；`S3Client` 初始化必须显式透传 `forcePathStyle: config.S3_FORCE_PATH_STYLE`，`visibility === 'private'` 路由至 `S3_PRIVATE_BUCKET`（**严禁在任何公开 CDN 域名下存放或拼出 `private/` 对象 URL**）。
 
 #### 4. PWA Pattern D IndexedDB 引擎 (`dream_pwa_l3_db` v2)
 升级 [l3Cache.ts](../../dream-frontend/src/utils/l3Cache.ts)（向后兼容现有 `snapshots` store）：
@@ -454,12 +457,12 @@ ON dream.audit_logs (created_at ASC, id ASC);
   1. `snapshots`（已有，存 Mode A/B 页面轻量脱敏快照）；
   2. `sync_cursors`（主键 `[accountId, roleScope, storeKey]`，记录 `{ cursorTs, cursorId, lastSyncAt }`）；
   3. `ledger_records`（主键 `[accountId, roleScope, storeKey, id]`，建立索引 `by_partition_ts` `[accountId, roleScope, storeKey, evictTs]` 以便同一事务内快速查询与超出 `90 天 / 2,000 条` 的最旧记录滑动删除）。
-- **游标键 (`sortTs`) 与淘汰键 (`evictTs`) 显式定义（已拍板）**：
-  - `sortTs` 用于服务端增量游标（D1=`created_at`，D2=`updated_at`）；
-  - 全站 D1/D2 统一采用 `evictTs = sortTs`（即 D1 按 `created_at`、D2 按 `updated_at` 滑动淘汰 90 天外记录，与增量游标共用 `by_partition_ts` 索引）。
-- **清理隔离语义**：
-  - **【退出登录】 / `401` / `403 ACCOUNT_BANNED`**：调用 `clearAccountL3Data(accountId)`，同时清空当前账号在 `snapshots`、`sync_cursors`、`ledger_records` 的全部记录，以及 L2 令牌（仅保留 `dream_locale`）。
-  - **个人中心【清理缓存】**：仅清 `dream_pwa_l3_db` 三张 store，**绝对保留 L2 令牌与 `dream_locale`**。
+- **游标键 (`sortTs`)、淘汰键 (`evictTs`) 与并发安全循环保护**：
+  - `sortTs` 用于服务端增量游标（D1=`created_at`，D2=`updated_at`）；全站 D1/D2 统一采用 `evictTs = sortTs`；
+  - 客户端 `l3SyncEngine` 增量循环必须绑定 `AbortController`（切页/切账号/登出立即中止在途追平），并设置单次同步最大翻页上限 `MAX_SYNC_PAGES = 15`（$15 \times 200 = 3000 > 2000$），防服务端游标异常导致浏览器死循环。
+- **清理隔离语义（覆盖全部 3 张 Object Store）**：
+  - **【退出登录】 / `401` / `403 ACCOUNT_BANNED`**：`clearAccountL3Data(accountId)` 必须在同一事务遍历 **`snapshots`、`sync_cursors`、`ledger_records`** 三张 Store，清空当前账号全部记录并清空 L2 令牌（仅保留 `dream_locale`）。
+  - **个人中心【清理缓存】**：`clearAllL3Data()` 清空 `dream_pwa_l3_db` 全部三张 Store，**绝对保留 L2 令牌与 `dream_locale`**。
 
 #### 5. TaskRelay 协议与幂等守卫 (`TaskRelayDispatcher`)
 对齐 `TDD_STANDARDS.md §2.2`：
@@ -467,7 +470,7 @@ ON dream.audit_logs (created_at ASC, id ASC);
   - `httpRequest.body` 必须进行 **Base64 编码**，编码后总体积校验 $\le 200\text{ KB}$（超出直接抛 `TASK_PAYLOAD_TOO_LARGE`）；
   - 必传唯一 `idempotencyKey`（如 `dream:renewal-remind:{orderId}:{stage}`）与 `httpRequest.headers['x-trace-id']`；
   - 队列通过启动/运维脚本调用 `saveQueue` 配置 `allowed_domains`（SSRF 白名单）与重试策略；
-  - 内部回调 Endpoint 必须验证 `TASK_RELAY_TOKEN`（或签名），先执行幂等状态守卫（如单据已作废/已付款则直接返回 `200 OK { skipped: true }`）；短耗时同步返回 `200 OK`，长任务返回 `202 Accepted` 并保证 30 分钟内调用 `completeTask`。
+  - 内部回调 Endpoint 必须挂载 `verifyTaskRelaySignature` 守卫（采用 `crypto.timingSafeEqual` 常量时间比对 `x-task-relay-token` / `x-relay-psk` 与 `config.TASK_RELAY_TOKEN`），先执行幂等状态守卫（如单据已作废/已付款则直接返回 `200 OK { skipped: true }`）；短耗时同步返回 `200 OK`，长任务返回 `202 Accepted` 并保证 30 分钟内调用 `completeTask`。
 
 ---
 
@@ -542,5 +545,5 @@ ON dream.audit_logs (created_at ASC, id ASC);
 
 1. **生产环境 `global_4week_anchor_monday` 初始化值（已拍板默认基准）**：统一采用 `'2026-01-05'`（已验证为自然周一，`UTC+8`）作为 `seed` 初始化基准值并锁定 `is_locked_immutable = TRUE`（正式上线库初始化前如需调整，仅允许按 §7.3 上线前 SOP 变更一次）。
 2. **S3/R2 私有隔离方案（已拍板 · 方案 A）**：在 `env.config.ts` 新增物理独立私有桶 `S3_PRIVATE_BUCKET` 专供 `visibility === 'private'` 使用，彻底隔离 `S3_PUBLIC_DOMAIN` 公网 CDN 回源。
-3. **`AvatarUploadService` 平滑迁移**：M0A 现有 `POST /api/dream/v1/me/avatar/upload-url` 接口可保留路径不变，底层直接委托新的 `FileStorageService.createUploadUrl(accountId, { bizType: 'account_avatar', ... })`，避免破坏已有单测与前端调用。
+3. **`AvatarUploadService` 平滑迁移与字段兼容桥接**：M0A 现有 `POST /api/dream/v1/me/avatar/upload-url`（[identity.types.ts](../../dream-core/src/modules/identity/identity.types.ts) 入参为 `fileSizeBytes`）保留路径与入参向后兼容，内部桥接至 `FileStorageService.createUploadUrl(accountId, { bizType: 'account_avatar', contentType, contentLength: fileSizeBytes })`；前端 [file.ts](../../dream-frontend/src/api/file.ts) 对统一新端点 `/api/dream/v1/files/upload-url` 补齐 `application/pdf` 与全量 `FileBizType` 支持。
 4. **D2 同步表 90 天滑动淘汰窗口口径（已拍板）**：全站 D2 表统一按 `updated_at`（即 `evictTs = sortTs`）执行 90 天 / 2,000 条滑动淘汰，与增量游标共用同一索引，保持端侧底座极简一致。

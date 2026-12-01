@@ -25,17 +25,17 @@ PRD（`docs/prd/*.md`）与 TDD（`docs/tdd/*.md`）服务的视角不同，因�
 
 ## 2. 14 份 PRD → 12 份 TDD 映射全景矩阵
 
-全系统现存 **14 份业务 PRD** 收敛为 **12 份可执行 TDD 文档**（10 份业务主干 TDD + 2 份横切底座/专项 TDD；当前 2 份已落地 + 1 份方案已定稿 + 2 份草稿待评审 + 7 份待编写）：
+全系统现存 **14 份业务 PRD** 收敛为 **12 份可执行 TDD 文档**（10 份业务主干 TDD + 2 份横切底座/专项 TDD；当前 2 份已落地 + 5 份方案已定稿 + 5 份待编写）：
 
 | 序号 | TDD 文件 (`docs/tdd/`) | 关联 PRD (`docs/prd/`) | 映射模式 | 核心技术管辖边界与 DDL 主表 | 当前状态 |
 |---:|---|---|---|---|---|
 | 1 | [m0a_auth_and_roles.md](./tdd/m0a_auth_and_roles.md) | [m0a_auth_and_account.md](./prd/m0a_auth_and_account.md) | `1 : 1` | `@topeetop/auth-core` 挂载、JWKS 验签、`IdentityContextService`（整点分钟角色缓存）、唯一「永久主管理员」治理、账号注销防线；主表：`admin_accounts`、`user_preferences`、`audit_logs` | ✅ 代码与单测已落地 |
 | 2 | [m0_m4_realtime_badges_and_sse.md](./tdd/m0_m4_realtime_badges_and_sse.md) | [m0_workspace_and_home.md](./prd/m0_workspace_and_home.md) + [m4_notification.md](./prd/m4_notification.md) | `N : 1` (横切) | `@topeetop/notification-core` (`SseHub` + `DbPollerManager`) 60s 轻量变更信令总线、`GET /api/dream/v1/me/home-badges` 聚合接口、`<3h` TaskRelay 跨阈唤醒 | ✅ 基线已定稿 |
-| 3 | [infra_shared_foundations.md](./tdd/infra_shared_foundations.md) | *横跨 M0–M5 公共能力* | `横切底座` | S3 预签名 PUT/GET 私有鉴权与 WebP 压缩管道、PWA Pattern D `(created_at, id)`/`(updated_at, id)` Keyset 增量同步引擎、`system_configs` 整点分钟缓存、全局 4 周轮次锚点计算器、`audit_logs` 写入器 | 🟡 草稿待评审 |
-| 4 | [m0_workspace_shell.md](./tdd/m0_workspace_shell.md) | [m0_workspace_and_home.md](./prd/m0_workspace_and_home.md) | `1 : 1` | 四角色工作台路由物理隔离与 4-Tab 骨架、首页聚合 BFF（家长信息流 / 班长紧急待办 / 老师 6+6 / 管理员总览）、ClassIn 二维码扫码灯箱、法律合规占位页 | 🟡 草稿待评审 |
+| 3 | [infra_shared_foundations.md](./tdd/infra_shared_foundations.md) | *横跨 M0–M5 公共能力* | `横切底座` | S3 预签名 PUT/GET 私有鉴权与 WebP 压缩管道、PWA Pattern D `(created_at, id)`/`(updated_at, id)` Keyset 增量同步引擎、`system_configs` 整点分钟缓存、全局 4 周轮次锚点计算器、`audit_logs` 写入器 | ✅ 方案已定稿 |
+| 4 | [m0_workspace_shell.md](./tdd/m0_workspace_shell.md) | [m0_workspace_and_home.md](./prd/m0_workspace_and_home.md) | `1 : 1` | 四角色工作台路由物理隔离与 4-Tab 骨架、首页聚合 BFF（家长信息流 / 班长紧急待办 / 老师 6+6 / 管理员总览）、ClassIn 二维码扫码灯箱、法律合规占位页 | ✅ 方案已定稿 |
 | 5 | [m1a_student_profile.md](./tdd/m1a_student_profile.md) | [m1a_student_profile.md](./prd/m1a_student_profile.md) | `1 : 1` | 多孩档案解耦与 10 上限、`NicknameHelper`（`AliceZ12` 锁定与反解析）、待认领试课双通道认领与 30 天归档、`Student Note` 乐观锁、`StudentAssetCheckPort`；表：`student_profiles`、`student_profile_status_logs`、`student_claim_guards` | ✅ 方案已定稿（含 V0 骨架） |
-| 6 | `m1b_teacher_and_monitor.md` | [m1b_teacher_profile.md](./prd/m1b_teacher_profile.md) | `1 : 1` | 班长委任/1:1 强绑定/改绑与离职双防线、老师多媒体履历、**全局老师价位字典与预约定时调价（锁定下轮首日）**、**2 色常规可约时段模板**、老师离职四防线；表：`monitor_profiles`、`teacher_profiles`、`price_tiers`、`teacher_price_schedules`、`teacher_weekly_templates` | 📝 待编写（含 V0 骨架） |
-| 7 | `m1c_m1e_classes_and_courseware.md` | [m1c_classes.md](./prd/m1c_classes.md) + [m1e_courseware.md](./prd/m1e_courseware.md) | `2 : 1` | **M1C**：1vN 小班实体、建班双轨锁定（待委任开单放行/排课阻断）、正式学员轻量绑定与 `Process Note` 隐私扫描、提前解散跨实体编排接口；**M1E**：课件库与分级样图、1v1/小班在学课件与进度更新；表：`classes`、`class_students`、`coursewares`、`courseware_levels`、`learning_progress` | 📝 待编写 |
+| 6 | [m1b_teacher_and_monitor.md](./tdd/m1b_teacher_and_monitor.md) | [m1b_teacher_profile.md](./prd/m1b_teacher_profile.md) | `1 : 1` | 班长委任/1:1 强绑定/改绑与离职双防线、老师多媒体履历、**全局老师价位字典与预约定时调价（锁定下轮首日）**、**2 色常规可约时段模板**、老师离职四防线；表：`monitor_profiles`、`teacher_profiles`、`price_tiers`、`teacher_price_schedules`、`teacher_weekly_templates`、`staff_status_logs` | ✅ 方案已定稿（含 V0 骨架） |
+| 7 | [m1c_m1e_classes_and_courseware.md](./tdd/m1c_m1e_classes_and_courseware.md) | [m1c_classes.md](./prd/m1c_classes.md) + [m1e_courseware.md](./prd/m1e_courseware.md) | `2 : 1` | **M1C**：1vN 小班实体、建班双轨锁定（待委任开单放行/排课阻断）、正式学员轻量绑定与 `Process Note` 隐私扫描、提前解散跨实体编排接口；**M1E**：课件库与分级样图、1v1/小班在学课件与进度更新；表：`classes`、`class_students`、`coursewares`、`courseware_levels`、`learning_progress` | ✅ 方案已定稿 |
 | 8 | `m2_orders_and_deductions.md` | [m2a_course_orders.md](./prd/m2a_course_orders.md) + [m2b_refund_orders.md](./prd/m2b_refund_orders.md) | `2 : 1` | **M2A**：1v1 多价位防呆校验、尾差吸收算法、TS 原子裂变、同家庭课次划转、固定位/小班周一 `08:30` 自动续费与 `已传凭证待核` 豁免、保留 `0.125` 软参考额度（零硬拦截）；**M2B**：1v1 课次清退双要素盲输、兜底 `72h` 异议复核、小班解散伴生清退；表：`course_orders`、`course_order_items`、`credit_deductions`、`credit_deduction_order_slices` | 📝 待编写 |
 | 9 | `m3a_m3d_calendar_and_scheduling.md` | [m3a_calendar_grid.md](./prd/m3a_calendar_grid.md) + [m3d_course_scheduling.md](./prd/m3d_course_scheduling.md) | `2 : 1` | `dream.timeslots` 核心状态机与 `slot_overrides`、`schedule_batch_tasks` DDL；动态时间窗裁剪、7 色 DTO 计算、小班专属周课表与今日调度双视角、M3D 空闲大盘与 4 周批量排课（模板+逐周调整）、`SELECT ... FOR UPDATE` 并发防超卖锁与 `HOLD`/`G-HOLD` 释放（含周一 `01:00 UTC+8` 清场） | 📝 待编写 |
 | 10 | `m3b_attendance_and_substitution.md` | [m3b_attendance_substitution.md](./prd/m3b_attendance_substitution.md) | `1 : 1` | 家长 `24h/3h` 门槛与班长不锁、`<3h` 跨班长急救驰援、直接【更换实际上课学员】（财课分离）、一步代课/仅请假与老师请假单、考勤门禁与双视角渲染、授课历史补录；表：`teacher_leave_requests`、`substitution_tickets`、`attendance_anomalies`、`operation_records`、`entity_state_logs` | 📝 待编写 |
@@ -43,7 +43,7 @@ PRD（`docs/prd/*.md`）与 TDD（`docs/tdd/*.md`）服务的视角不同，因�
 | 12 | `m5_settlement_and_reconciliation.md` | [m5a_transfer_collection.md](./prd/m5a_transfer_collection.md) + [m5b_weekly_settlement.md](./prd/m5b_weekly_settlement.md) | `2 : 1` | **M5A**：02:00 结课跑批、双重冻结保护与异常未上课回退补生（区分老师责任/平台故障）、离职一键移交、周一 `03:30`/`08:00` 周转账单归集（永久主管理员终审）；**M5B**：周一 `03:00` 老师周课酬单（只出节数，永久主管理员双轨手工单价试算 + 差额调整项，无平台工具费单）；表：`transfer_orders`、`transfer_order_items`、`teacher_salary_reports`、`teacher_salary_items`、`salary_adjustments` | 📝 待编写 |
 
 > [!NOTE]
-> 注：序号 1–2 为已落地/已定稿文档，序号 5（[m1a_student_profile.md](./tdd/m1a_student_profile.md)）方案已定稿待编码，序号 3（[infra_shared_foundations.md](./tdd/infra_shared_foundations.md)）与序号 4（[m0_workspace_shell.md](./tdd/m0_workspace_shell.md)）草稿待评审，其余 7 份待编写；总计 **12 份文档**（10 份业务 TDD + 2 份横切专项 `m0_m4_realtime_badges_and_sse.md` 与 `infra_shared_foundations.md`）。
+> 注：序号 1–2 为已落地/已定稿文档，序号 3（[infra_shared_foundations.md](./tdd/infra_shared_foundations.md)）、序号 4（[m0_workspace_shell.md](./tdd/m0_workspace_shell.md)）、序号 5（[m1a_student_profile.md](./tdd/m1a_student_profile.md)）、序号 6（[m1b_teacher_and_monitor.md](./tdd/m1b_teacher_and_monitor.md)）与序号 7（[m1c_m1e_classes_and_courseware.md](./tdd/m1c_m1e_classes_and_courseware.md)）方案已定稿待编码，其余 5 份待编写；总计 **12 份文档**（10 份业务 TDD + 2 份横切专项 `m0_m4_realtime_badges_and_sse.md` 与 `infra_shared_foundations.md`）。
 
 ---
 
@@ -113,7 +113,7 @@ flowchart TB
 |---|---|---|---|
 | **底座 / M0A** | `admin_accounts`, `user_preferences`, `audit_logs` | `system_configs` | `BaseMapper`, `AdminAccountMapper`, `UserPreferenceMapper`, `AuditLogMapper`, `SystemConfigMapper` |
 | **M1A** | `student_profiles` | `student_profile_status_logs`, `student_claim_guards` | `StudentProfileMapper`, `StudentProfileStatusLogMapper`, `StudentClaimGuardMapper` |
-| **M1B** | `monitor_profiles`, `teacher_profiles` | `price_tiers`, `teacher_price_schedules`, `teacher_weekly_templates` | `MonitorProfileMapper`, `TeacherProfileMapper`, `PriceTierMapper`, `TeacherPriceScheduleMapper`, `TeacherWeeklyTemplateMapper` |
+| **M1B** | `monitor_profiles`, `teacher_profiles` | `price_tiers`, `teacher_price_schedules`, `teacher_weekly_templates`, `staff_status_logs` | `MonitorProfileMapper`, `TeacherProfileMapper`, `PriceTierMapper`, `TeacherPriceScheduleMapper`, `TeacherWeeklyTemplateMapper`, `StaffStatusLogMapper` |
 | **M1C + M1E** | — | `classes`, `class_students`, `coursewares`, `courseware_levels`, `learning_progress` | `ClassMapper`, `ClassStudentMapper`, `CoursewareMapper`, `CoursewareLevelMapper`, `LearningProgressMapper` |
 | **M2A + M2B** | — | `course_orders`, `course_order_items`, `credit_deductions`, `credit_deduction_order_slices` | `CourseOrderMapper`, `CourseOrderItemMapper`, `CreditDeductionMapper`, `CreditDeductionOrderSliceMapper` |
 | **M3A + M3B + M3D** | — | `timeslots`, `slot_overrides`, `schedule_batch_tasks`, `teacher_leave_requests`, `substitution_tickets`, `attendance_anomalies`, `operation_records`, `entity_state_logs` | `TimeslotMapper`, `SlotOverrideMapper`, `ScheduleBatchTaskMapper`, `TeacherLeaveRequestMapper`, `SubstitutionTicketMapper`, `AttendanceAnomalyMapper`, `OperationRecordMapper`, `EntityStateLogMapper` |

@@ -7,9 +7,9 @@
 | **技术负责人 (Tech Lead)** | @Dream-Architecture |
 | **关联需求 / PRD** | [m0_workspace_and_home.md](../prd/m0_workspace_and_home.md) / [PAGE_ROUTING_AND_NAVIGATION_TOPOLOGY.md](../PAGE_ROUTING_AND_NAVIGATION_TOPOLOGY.md) / [Prd-v5.md](../Prd-v5.md) |
 | **关联底座 / 规范 TDD** | [TECHNICAL_MODULE_ARCHITECTURE.md](../TECHNICAL_MODULE_ARCHITECTURE.md) / [m0a_auth_and_roles.md](./m0a_auth_and_roles.md) / [m0_m4_realtime_badges_and_sse.md](./m0_m4_realtime_badges_and_sse.md) / [infra_shared_foundations.md](./infra_shared_foundations.md) |
-| **文档状态** | 草稿 (Draft - 待评审) |
+| **文档状态** | 已评审定稿 (Approved) |
 | **适用工程规范** | [GEMINI.md](../../GEMINI.md) / [TDD_STANDARDS.md](../TDD_STANDARDS.md) / [CODING_STANDARDS.md](../CODING_STANDARDS.md) / [BUSINESS_RULES.md](../BUSINESS_RULES.md) / [DESIGN.md](../../DESIGN.md) |
-| **创建与更新日期** | 2026-12-01 (创建：覆盖四工作台 4-Tab 外壳隔离、首页 BFF 只读聚合、Tab 3/Tab 4 双场域组件复用、ClassIn 扫码灯箱、法律合规中心与零技术词治理) |
+| **创建与更新日期** | 2026-12-01 (创建并完成红队评审定稿：补齐单孩筛选 `notificationCard` 与 `m0_m4` 协同口径、`opsBadges` 金刚位 1:1 映射表、核心 Response DTO 契约、`PAGE_ROUTING_AND_NAVIGATION_TOPOLOGY` 全量 Tab 3/4 路由表、`monitor_wechat_qr` 私有鉴权及动态 `backTo` 回退规则) |
 
 ---
 
@@ -170,7 +170,8 @@ sequenceDiagram
     MonitorB->>OpsUI: 点击该卡 [ 指派代课 ]
     OpsUI->>OpsUI: 跳转 /monitor/ops/teachers/:teacherId/calendar?date=...&slot=...&rescue=1 (底栏锁定 Tab 3)
     MonitorB->>API: 提交 <3h 紧急代课指派 (携带原 TS 版本/状态原子更新)
-    API->>SSE: 提交成功 -> 原子核销待办池 & 广播 BADGE_SYNC (ops_badges)
+    API->>SSE: 提交成功 -> 下游 TS 状态改变 (待办可见性谓词自动归 FALSE) & 广播 BADGE_SYNC (ops_badges)
+    Note over OpsUI,SSE: 待办可见性单源谓词 (M3B/M3A): status='SCHEDULED' 且存在未处理请假/异常且未指派代课 -> 核销后下次 GET 即刻消失
     opt 若班长 A 同毫秒并发提交同一节代课
         MonitorA->>API: 提交代课指派
         API-->>MonitorA: 409 CONFLICT (TODO_ALREADY_HANDLED, handledByName: "班长 B")
@@ -216,36 +217,158 @@ export const TeacherDashboardQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(6).default(6),
 });
 
+export const OpsTodoKeysetCursorSchema = z.object({
+  tierRank: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]), // 1=己方浅红, 2=他组<3h浅红, 3=己方浅黄排课, 4=己方浅黄审单
+  sortTs: z.string().datetime({ offset: true }),
+  itemId: z.string().length(12),
+});
+
 export const MonitorOpsTodosQuerySchema = z.object({
   ownership: z.enum(['all', 'mine']).default('all'),
   category: z.enum(['ALL', 'SCHEDULING', 'RENEWAL', 'REFUND', 'TRANSFER']).default('ALL'),
   keyword: z.string().trim().max(64).optional(),
+  cursorTier: z.coerce.number().int().min(1).max(4).optional(),
+  cursorTs: z.string().datetime({ offset: true }).optional(),
+  cursorId: z.string().length(12).optional(),
   limit: z.coerce.number().int().min(1).max(100).default(20),
-  offset: z.coerce.number().int().min(0).default(0),
-});
+}).refine(
+  (v) => (v.cursorTier === undefined) === (v.cursorTs === undefined) && (v.cursorTs === undefined) === (v.cursorId === undefined),
+  { message: 'cursorTier, cursorTs and cursorId must be provided together' }
+);
 
 export const AdminOpsTodosQuerySchema = z.object({
   monitorScope: z.enum(['ALL', 'MINE', 'SPECIFIC']).default('ALL'),
   monitorProfileId: z.string().length(12).optional(),
   category: z.enum(['ALL', 'SCHEDULING', 'RENEWAL', 'REFUND', 'TRANSFER', 'SALARY']).default('ALL'),
   keyword: z.string().trim().max(64).optional(),
+  cursorTier: z.coerce.number().int().min(1).max(4).optional(),
+  cursorTs: z.string().datetime({ offset: true }).optional(),
+  cursorId: z.string().length(12).optional(),
   limit: z.coerce.number().int().min(1).max(100).default(20),
-  offset: z.coerce.number().int().min(0).default(0),
 }).refine(
   (v) => v.monitorScope !== 'SPECIFIC' || Boolean(v.monitorProfileId),
   { message: 'monitorProfileId is required when monitorScope is SPECIFIC' }
+).refine(
+  (v) => (v.cursorTier === undefined) === (v.cursorTs === undefined) && (v.cursorTs === undefined) === (v.cursorId === undefined),
+  { message: 'cursorTier, cursorTs and cursorId must be provided together' }
 );
 ```
 
-#### 核心 DTO 脱敏与字段裁剪规则（在 `WorkspaceHomeService` 强制执行）
-1. **家长课程卡 (`courseCard`)**：
+#### 核心 Response DTO 契约与脱敏边界（`dream-core` 直接编码基准）
+
+```typescript
+export interface TeachingCycleDto {
+  timezone: 'Asia/Shanghai';
+  currentCycle: { startDate: string; endDate: string; weekIndex: 1 | 2 | 3 | 4 };
+  nextCycle: { startDate: string; endDate: string };
+  anchorMonday?: string; // 仅当 primaryRole === 'admin' 时返回 (AC-M0-10a)
+}
+
+export interface ParentHomeFeedDto {
+  filterStudentProfileId: string | null;
+  // 仅当 filterStudentProfileId 指定单孩时按该孩重算（对齐 m0_m4 §4.3.1 多孩筛选防错覆）；全家庭态为 null 并直接复用 badgeStore.homeNotices.parentUrgentCard
+  notificationCard: {
+    id: string;
+    studentProfileId: string;
+    tagCode: string;
+    titleZh: string;
+    titleEn: string;
+    summaryZh: string;
+    summaryEn: string;
+    severity: 'urgent' | 'warning' | 'normal';
+    urgentCount: number;
+    createdAt: string;
+  } | null;
+  courseCard: {
+    kind: '1v1' | 'group_class';
+    studentProfileId: string;
+    studentNickname: string;
+    lessonDate: string;
+    startTime: string;
+    endTime: string;
+    teacherDisplayName: string;
+    countdownSeconds: number;
+    accountHasPaidOrder: boolean;
+    teacherClassinQrKey: string | null; // 私有 Key，经 /files/read-url 鉴权
+    monitorWechatQrKey: string | null;  // 私有 Key，[G]小班联系主理班长或空态引导联系班长
+  } | null;
+  reminderCard: {
+    studentProfileId: string;
+    studentNickname: string;
+    remainingCount: number;
+    deadlineAt: string | null;
+    monitorWechatQrKey: string | null;
+  } | null;
+  assetCard: {
+    totalAvailableCount: number; // 绝对不含小班，0 资产也返回
+    tierBreakdown: Array<{ priceTierPoints: number; count: number }>;
+  };
+  coursewareCard: {
+    totalActiveCourses: number;
+    isGroupReadOnly: boolean;
+    primaryTitle: string;
+    summaryPreview: string; // 换行收为空格，<= 40 字符
+    updatedAt: string | null;
+  } | null;
+}
+
+export interface OpsTodosResponseDto {
+  counts: Record<string, number>; // 顶部筛选胶囊统计 (ALL / SCHEDULING / RENEWAL / REFUND / TRANSFER / SALARY)
+  items: Array<{
+    todoId: string;
+    tsId?: string;
+    tierRank: 1 | 2 | 3 | 4;
+    severity: 'urgent' | 'warning';
+    todoType: string;
+    isCrossGroupRescue: boolean;
+    ownerMonitorName: string | null; // 他组 <3h 必显「协助 · 负责班长: X」
+    studentNickname?: string;        // 他组 <3h 白名单：绝不含 realName/手机号/trialContact
+    teacherDisplayName?: string;
+    lessonDate?: string;
+    startTime?: string;
+    endTime?: string;
+    rescueAllowed: boolean;
+  }>;
+  nextCursor: { tierRank: 1 | 2 | 3 | 4; sortTs: string; itemId: string } | null;
+  hasMore: boolean;
+}
+```
+
+#### 核心 DTO 脱敏、红点同步映射与下游表字段契约（在 `WorkspaceHomeService` 强制执行）
+1. **家长课程卡 (`courseCard`) 与多孩筛选同步**：
+   - 当家长处于全家庭视图时，通知卡直接消费 `m0_m4` 的 `badgeStore.homeNotices.parentUrgentCard`；当家长在 2 孩分段 Tab 或 3–10 孩抽屉选中**单个孩子**（`?studentProfileId=xxx`）时，若 `parentUrgentCard.studentProfileId !== xxx`，前端自动采用 `/parent/home-feed?studentProfileId=xxx` 返回的单孩专属 `notificationCard`，彻底杜绝全家庭代表卡错覆单孩视图；
    - 若同一孩子在同一时段同时存在 `1v1` 与已绑定 `M1C` 小班 `[G]` 课次（由小班叠排产生），`WorkspaceHomeService` 在展示层优先选出 `1v1` 作为代表课程；
-   - 若代表课为 `[G]` 小班，DTO 中强制置 `canLeave = false`、`canReschedule = false`、`classMemberCount = undefined`、`classmateNames = undefined`（严禁透出同班人数或同学），并仅下发主理班长的微信二维码 `privateKey`（若有）供通过 `/files/read-url` 鉴权查看；
-   - ClassIn 二维码门禁：`hasPaidOrder === true` 时才下发 `teacherClassinQrKey`（私有 Key），未购课账号下发 `teacherClassinQrLocked: true` 与 `teacherClassinQrKey: null`。
-2. **老师首页卡片 (`upcomingClasses` / `completedClasses`)**：
-   - 同天相邻连课（`studentProfileId` 或 `classId` 相同且时间紧邻 30 分钟边界）在 `WorkspaceHomeService` 内合并为单张卡片（返回 `slotCount`, `totalMinutes`, `startTime`, `endTime`）；
+   - 若代表课为 `[G]` 小班，DTO 中强制置 `canLeave = false`、`canReschedule = false`、`classMemberCount = undefined`、`classmateNames = undefined`（严禁透出同班人数或同学），并仅下发主理班长的微信二维码 `monitorWechatQrKey` 供通过 `/files/read-url` 鉴权查看；
+   - **ClassIn 二维码账号级门禁 (`accountHasPaidOrder`)**：为避免被误解为“单老师已购课”，Parent DTO 字段显式命名为 **`accountHasPaidOrder: boolean`**（严格对齐 `PRD §6.2.9` 与 `M1B AC-1B-08`：当该家长账号名下全平台存在 `>= 1` 笔已付款购课单时为 `true`，方可经 `/files/read-url` 签名查看老师私有 `teacherClassinQrKey`；否则下发 `accountHasPaidOrder: false, teacherClassinQrKey: null`）；班长联系微信二维码（`monitorWechatQrKey`）无须购课门禁，仅校验登录态与业务关联即可鉴权读取。
+2. **老师首页卡片 (`upcomingClasses` / `completedClasses`) & 课表变动条**：
+   - 老师首页顶部【近期课表变动通知条】直接绑定 `m0_m4` 的 `badgeStore.homeNotices.teacherScheduleNotice`；点击查看或标已读调用 M4 已读接口并触发 `badgeStore.refresh()`；
+   - 同天相邻连课（`studentProfileId` 或 `classId` 相同且时间紧邻 `<= 30` 分钟间隔）在 `WorkspaceHomeService` 内原子合并为单张卡片（返回 `slotCount`, `totalMinutes`, `startTime`, `endTime`）；
    - 仅返回 `studentNickname`（规范英文名），物理剔除 `studentRealName`（中文小名）、`teacherOwnClassinQrKey` 与任何“跳转学生课表”字段；
-   - 主课件按 `AC-M0-03(4)` 四级优先级选定 1 门，并将换行收敛为空格截取前 40 字符作为 `summaryPreview`，完整 2000 字存入 `fullNote` 供点击卡片就地展开。
+   - **主课件 4 级确定性优先级（对齐 `PRD AC-M0-03`）**：当学员或小班绑定多门在学课件时，按以下严格顺序选出 1 门主课件并附 `+N门` 徽标：① `primaryUpdateTeacherId === currentTeacherId`（主力更新老师为当前登录老师本人）→ ② 若为 `🟣 代课 (Sub)`，优先取原任老师的主力更新课件 → ③ 最近更新进度时间（`progressUpdatedAt DESC`）最新的一门 → ④ 绑定顺序第一门（`sortOrder ASC`）；同时将换行收敛为空格截取前 40 字符作为 `summaryPreview`，完整 2000 字存入 `fullNote` 供点击展开。
+3. **首页与 Tab 3 `7px` 红点 1:1 映射表（严格对齐 `m0_m4` `HomeBadgesDto.opsBadges`）**：
+
+| `HomeBadgesDto.opsBadges` 字段 | 班长首页 / Tab 3 对应金刚位 | 管理员首页 / Tab 3 对应金刚位 | 权限隔离规则 |
+|---|---|---|---|
+| `dailyDispatch` | `📅 今日调度` | `📅 今日调度` | 含全校 `<3h` 紧急驰援；任一人核销后同步熄灭 |
+| `courseOrders` | `📋 购课续费` | `📋 购课续费` | 班长仅本人待确认/冲突单；管理员覆盖全校 |
+| `refundOrders` | `↩️ 退款管理`（Tab 3） | `↩️ 退款管理`（Tab 3） | 仅存在 `72h` 待处理异议/待核销时点亮 |
+| `monitorTransferSubmit` | `💰 周转账单`（Tab 3） | *N/A (`false`)* | 三合一管理员 Tab 3 不因兼任班长点亮此项 |
+| `adminTransferAudit` | *N/A (`false`)* | `💸 审核转账` / `💸 周转审核` | **仅唯一「永久主管理员」点亮**，普通管理员恒 `false` |
+| `weeklySettlements` | *N/A (`false`)* | `💰 课酬发薪` | **仅唯一「永久主管理员」点亮**，普通管理员恒 `false` |
+| `abnormalRollback` | *N/A (`false`)* | `⚠️ 异常回退` | 存在旷课/异常标记未结 TS 时全管理员亮起 |
+3. **`<3h` 跨班长可见阈值与待办单源谓词 (`OpsTodoAggregatePort`)**：
+   - **精确 `<3h` 时钟与边界口径**：统一以服务端/PostgreSQL 当前时刻 `serverNowMs`（`UTC+8` 业务窗口）对比排课开课时间 `lessonStartAtMs`，**严格 `<` 判定**：`(lessonStartAtMs - serverNowMs) < 3 * 3600_000` 且课次处于未结课待处置状态（含刚过开课未结课但未逾结课窗口的异常待处理单据；`2h59m59s` 可见、`3h00m00s` 对非本组班长不可见）；
+   - **他组 `<3h` 卡片字段白名单与搜索隔离**：非本人负责（跨班长）的 `<3h` 紧急待办在 BFF DTO 强制裁为最小白名单：`todoId`, `tsId`, `todoType`, `studentNickname`（仅规范英文名，禁返 `realName` / 家长手机号 / `trialContact`）、`teacherDisplayName`, `lessonDate`, `startTime`, `endTime`, `ownerMonitorName`, `rescueAllowed: true`；`/monitor/ops-todos` `keyword` 搜索命中他组时**严禁按家长电话/联系方式反向匹配他组 `<3h` 学员**（消除侧信道套取手机号风险）；
+   - **待办可见性单源谓词 (No Shadow Table)**：M0 不维护独立待办表，完全由下游源实体实时谓词驱动——紧急代课/异常待办可见 $\iff$ `timeslots.status = 'SCHEDULED'` 且存在未处置请假/异常且未指派代课；一旦 M3B/M3A `SELECT ... FOR UPDATE` 事务提交，源行谓词即失效，配合优先元组 Keyset 游标翻页彻底消除 `offset` 漂移与幽灵卡片。
+
+**BFF 核心能力 × 下游真表字段映射核对表（各业务 TDD 落地必对位）**：
+
+| M0 BFF 计算逻辑 | 依赖下游模块 | 必须落盘的源字段约束 | 若缺失的回退影响 |
+|---|---|---|---|
+| **30 分钟连课合并** | M3A (`timeslots`) | `student_profile_id` / `group_class_id`、`lesson_date`、`slot_start_at`、`slot_end_at` | 连课无法原子合卡 |
+| **4 级主课件优选** | M1E (`student_courseware` / `class_courseware`) | `primary_teacher_id`、`progress_updated_at`、`sort_order` | 仅能退化为绑定序首门 |
+| **`<3h` 紧急驰援与核销** | M3A/M3B (`timeslots` + 异常/请假) | `lesson_start_at`、`status`、`current_teacher_id`、`monitor_owner_id`、`leave_state` | 无法判定跨组 `<3h` 可见性 |
+| **ClassIn 账号门禁** | M2A (`course_orders`) | `parent_account_id`、`payment_status IN ('PAID', ...)` | `accountHasPaidOrder` 默认 `false`（安全拒看） |
 
 ---
 
@@ -275,9 +398,9 @@ M0 严格遵循 `Zero Business Entity SSOT` 原则，**不新建任何数据库�
 | `/monitor/ops` / `/admin/ops` | `monitor` / `admin` | `catalog` | `true` | `'operations'` | Tab 3【教务中心】（顶部金刚位 + 待办流） |
 | `/parent/me` / `/monitor/me` / `/teacher/me` | 对应角色 | `profile` | `true` | - | Tab 4 纯私域个人中心（兼容保留 `/profile` 重定向） |
 | `/admin/settings` | `admin` | `profile` | `true` | `'governance'` | Tab 4【管理与设置】（主数据治理 + 字典 + 底部个人安全） |
-| `/monitor/ops/students/:studentId/calendar`<br>`/monitor/ops/teachers/:teacherId/calendar`<br>`/monitor/ops/classes`<br>`/monitor/ops/teachers`<br>`/monitor/ops/attendance/records` | `monitor` / `admin` | `catalog` | **`true`** | `'operations'` | **穿透底栏锁定 Tab 3**：顶部显示 `< 返回`，底部导航常驻并高亮 Tab 3，注入运营态上下文 |
-| `/admin/students/:studentId/calendar`<br>`/admin/teachers`<br>`/admin/admins`<br>`/account/change-password`<br>`/account/change-email`<br>`/account/security` | 对应角色 | `profile` | **`true`** | `'governance'` | **穿透底栏锁定 Tab 4**：顶部显示 `< 返回`，底部导航常驻并高亮 Tab 4，管理员页注入治理态上下文 |
-| `/notifications`<br>`/parent/assets`<br>`/orders/:orderId`<br>`/students/:studentId`<br>`/legal/:docType` | 全角色 / 对应角色 | `none` | **`false`** | - | **全屏二级页**：隐藏底部导航，顶部显示 `< 返回` 与页面真实标题 |
+| `/monitor/ops/students/:studentId/calendar`<br>`/monitor/ops/teachers/:teacherId/calendar`<br>`/monitor/ops/daily-dispatch` / `/admin/ops/daily-dispatch`<br>`/monitor/ops/classes` / `/monitor/ops/teachers`<br>`/monitor/ops/orders` / `/monitor/ops/refunds`<br>`/monitor/ops/attendance/records`<br>`/finance/transfers` / `/finance/transfers/rollback`<br>`/finance/settlements/weekly` | `monitor` / `admin` | `catalog` | **`true`** | `'operations'` | **穿透底栏锁定 Tab 3**：顶部显示 `< 返回`，底部导航常驻并高亮 Tab 3，注入运营态上下文（禁显示价位改写与人事划拨） |
+| `/admin/students/:studentId/calendar`<br>`/admin/teachers` / `/admin/monitors`<br>`/admin/trial-students` / `/admin/classes`<br>`/admin/price-tiers` / `/admin/admins`<br>`/account/change-password` / `/account/change-email`<br>`/account/security` | 对应角色 | `profile` | **`true`** | `'governance'` | **穿透底栏锁定 Tab 4**：顶部显示 `< 返回`（`/account/*` 动态回退至 `/${primaryRole === 'admin' ? 'admin/settings' : `${primaryRole}/me`}`），底部导航常驻并高亮 Tab 4，管理员页注入治理态上下文 |
+| `/notifications`<br>`/parent/assets`<br>`/monitor/schedule/availability`<br>`/orders/:orderId` / `/refunds/:refundId`<br>`/students/:studentId` / `/finance/settlements/:id`<br>`/legal/:docType` | 全角色 / 对应角色 | `none` | **`false`** | - | **全屏二级页**：隐藏底部导航，顶部显示 `< 返回` 与页面真实标题 |
 
 #### 2. `BottomTabBar.vue` 与 `WorkspaceHeader.vue` 修正规则
 - **`BottomTabBar.vue` 显示判定**：改为 `v-if="authStore.isLoggedIn && !route.meta.public && route.meta.lockBottomNav !== false && route.meta.activeTab !== 'none'"`；激活态严格匹配 `route.meta.activeTab`（不再用脆弱的 `path.startsWith` 猜测）；
@@ -300,8 +423,8 @@ M0 严格遵循 `Zero Business Entity SSOT` 原则，**不新建任何数据库�
 | **Tab 3 与 Tab 4 复用 M1B/M1C 组件时越权修改价位或划拨班长** | 高 | 中 | 前端通过 `route.meta.opsMode` 显式区分 `operations` vs `governance` 裁切 UI 按钮；**后端写接口物理拆分为独立治理端点并强制检验 `admin`/`permanentMasterAdmin` 权限**，绝不依赖前端隐藏 |
 | **兼职管理员因兼任班长导致 Tab 3 误亮「周转审核」红点或混乱待办** | 高 | 中 | `HomeBadgeService` 与 `AdminOpsTodos` 严格按 `isPermanentPrimary` 判定审单红点，且普通管理员与三合一管理员分别按指定口径筛选 |
 | **首页【自家信息流】卡片超出 `120px` 高度导致 390×812 首屏无法完整展示 4 张** | 中 | 高 | 服务端聚合 DTO 对 `Process Note` 摘要截断至 `≤40` 字符且移除换行，前端卡片样式锁定 `h-[120px] overflow-hidden` 与单行 `truncate` |
-| **班长跨组点击 `<3h` 紧急待办发生并发抢单重复派代课** | 高 | 低 | 实际派代课写接口在 M3B/M3A 执行 `SELECT ... FOR UPDATE` 原子防撞，若已被他人处理直接返回 `409 TODO_ALREADY_HANDLED` 并附处理人姓名供前端弹窗提示后刷新列表 |
-| **未购课家长通过拼凑路径直接读取老师私有 ClassIn 二维码** | 高 | 低 | ClassIn 二维码统一存入 `private/dream/teachers/qr/`；`POST /files/read-url` 校验该家长账号名下是否存在 `>= 1` 笔已付款购课单，否则返回 `403 CLASSIN_QR_REQUIRES_PAID_ORDER` |
+| **班长跨组点击 `<3h` 紧急待办发生并发抢单重复派代课** | 高 | 低 | 下游 M3B/M3A 在 `SELECT ... FOR UPDATE` 事务内原子抢占核销，已被他人处理直接返回 `409 TODO_ALREADY_HANDLED`；同时 `ops-todos` 采用单源谓词 + `(tierRank, sortTs, itemId)` 优先元组 Keyset 游标彻底消除 `offset` 漂移 |
+| **未购课家长通过拼凑路径直接读取老师私有 ClassIn 二维码** | 高 | 低 | ClassIn 二维码统一存入 `private/dream/teachers/qr/`；`POST /files/read-url` 校验账号级 `accountHasPaidOrder`（全平台 `>= 1` 笔已付款购课单），否则返回 `403 CLASSIN_QR_REQUIRES_PAID_ORDER` |
 
 ---
 
@@ -309,7 +432,7 @@ M0 严格遵循 `Zero Business Entity SSOT` 原则，**不新建任何数据库�
 
 | 阶段 | 目标包 | 交付成果与内容简述 | 预计工时 |
 |---|---|---|---|
-| **Phase 1: Core BFF 聚合层与 Ports** | `dream-core` | 新增 `src/modules/workspace/`（`workspace.types.ts`、`WorkspaceHomeService` 及 `ParentHomeFeedPort` / `TeacherDashboardPort` / `OpsCapsulePort` / `OpsTodoAggregatePort` 接口）+ DI 单元测试 | 2 天 |
+| **Phase 1: Core BFF 聚合层与 Ports** | `dream-core` | 新增 `src/modules/workspace/`（`workspace.types.ts`、`WorkspaceHomeService` 及 `ParentHomeFeedPort` / `TeacherDashboardPort` / `OpsCapsulePort` / `OpsTodoAggregatePort` 接口，含 4 级主课件优选与连课合并算法）+ DI 单元测试（覆盖 `<3h` `2h59m59s` vs `3h00m00s` 边界、`他组搜索禁匹配手机号`、`核销谓词变化即移出` 与 `4 级课件优选`） | 2 天 |
 | **Phase 2: Backend 镜像路由与控制器** | `dream-backend` | 新增 `WorkspaceController` 与对应 `me`/`parent`/`teacher`/`monitor`/`admin` BFF 路由（含未建表模块的空态桩适配器注册），对接 `files/read-url` 老师 QR 鉴权守卫 + 集成测试 | 1.5 天 |
 | **Phase 3: Frontend 外壳与四角色首页** | `dream-frontend` | 重构 `router/index.ts`、`router/guard.ts`、`WorkspaceHeader.vue`、`BottomTabBar.vue`（修复 `lockBottomNav` 与 `opsMode`）；开发四角色首页 Views（5 卡自家信息流、老师 6+6、班长/管理员微胶囊与多行金刚位） | 3.5 天 |
 | **Phase 4: Tab 3 待办聚合、账单与合规页** | `dream-frontend` | 开发 `MonitorOpsView` / `AdminOpsView`（`<3h` 驰援卡片与 4 段排序）、`ParentAssetsAndBillsView`、ClassIn QR 灯箱与 `LegalPolicyView` + 全端 `vue-i18n` 词条去技术词审计 | 2.5 天 |
@@ -319,15 +442,15 @@ M0 严格遵循 `Zero Business Entity SSOT` 原则，**不新建任何数据库�
 ## 7. 生产防线：安全、监控与回滚预案 (Production Readiness)
 
 ### 7.1 安全与合规设计（对齐 `TDD_STANDARDS.md §3`）
-1. **IDOR 物理隔离**：`/parent/home-feed` 与 `/parent/assets-and-bills` 强制核验 `studentProfileId` 归属于 JWT `request.user.id`；`/monitor/ops-todos` 中他组任务仅暴露 `<3h` 浅红急救字段，严禁泄露他组 `3~24h` 待办、他组购课金额或退款明细。
-2. **敏感信息双端脱敏**：老师首页卡片 DTO 物理不包含学生中文小名 `realName`；家长首页 `[G]` 小班课程卡物理不包含同班人数与同学名单；班长/管理员 Tab 3 搜索支持电话/姓名但不在卡片正文裸露非授权手机号。
+1. **IDOR 物理隔离**：`/parent/home-feed` 与 `/parent/assets-and-bills` 强制核验 `studentProfileId` 归属于 JWT `request.user.id`；`/monitor/ops-todos` 中他组任务严格以 `(lessonStartAtMs - serverNowMs) < 3 * 3600_000`（`UTC+8`）裁定，且仅暴露最小白名单字段（`todoId`, `tsId`, `todoType`, `studentNickname`, `teacherDisplayName`, `lessonDate`, `startTime`, `endTime`, `ownerMonitorName`, `rescueAllowed`），严禁泄露他组 `>= 3h` 待办、金额、退款明细或联系方式。
+2. **敏感信息双端脱敏与搜索隔离**：老师首页卡片 DTO 物理不包含学生中文小名 `realName`；家长首页 `[G]` 小班课程卡物理不包含同班人数与同学名单；`/monitor/ops-todos` 仅限按**本组/已授权学员**支持联系方式搜索，对**他组 `<3h` 待办严禁按手机号/联系方式反查命中**，且所有待办卡片正文物理不返回非授权手机号。
 3. **私有文件权限隔离**：老师 ClassIn 二维码与班长联系微信二维码统一走私有前缀 + `POST /api/dream/v1/files/read-url` 鉴权签发 `60–300s` 短时效 `readUrl`。
 4. **PWA 缓存分级**：所有 BFF 首页接口与 `/ops-todos` 严格走 **L4 `NetworkOnly`**（仅在 `l3Cache` 保留非敏感 UI 展示记忆与模式 D 流水）；清理缓存保留 L2 登录态。
 
 ### 7.2 监控、告警与可观测性
 - **核心指标**：
   - `GET /parent/home-feed`、`GET /teacher/home-dashboard`、`GET /monitor/ops-todos` P99 延迟 `> 400ms` 告警；
-  - `403 CLASSIN_QR_REQUIRES_PAID_ORDER` / `403 FORBIDDEN_ROLE` 越权探测告警；
+  - `403 CLASSIN_QR_REQUIRES_PAID_ORDER` / `403 FORBIDDEN_ROLE` 越权探测告警，以及单家长账号短时高频调 `/files/read-url`（`teacher_classin_qr`）拉取多位非授教老师二维码的风控告警；
   - 全链路 `x-trace-id` 注入结构化 `stdout` JSON 日志。
 
 ### 7.3 回滚与应急预案
@@ -354,6 +477,7 @@ M0 严格遵循 `Zero Business Entity SSOT` 原则，**不新建任何数据库�
 
 ## 9. 待定事项与假设清单 (Open Questions & Assumptions)
 
-1. **下游模块渐进适配策略**：在 `M1B` / `M1C` / `M1E` / `M2A` / `M3A` / `M3B` / `M5A` / `M5B` 表尚未全部落盘前，`WorkspaceHomeService` 依赖的 4 个只读 Port 默认注入安全空态实现（返回 `null` / `[]` / `0`），待各模块逐个上线后在 `dream-backend` 组合根逐一替换注入真实查询适配器。
+1. **「外壳先行、契约后验」与下游适配策略（已拍板 · 方案 A）**：在 `M1B` / `M1C` / `M1E` / `M2A` / `M3A` / `M3B` / `M5A` / `M5B` 表尚未全部落盘前，`WorkspaceHomeService` 依赖的 4 个只读 Port 默认注入安全空态实现（返回 `null` / `[]` / `0`）。先以当前**「草案契约」**按 `Phase 1–3` 落地 App Shell、路由与安全空态 BFF 骨架，待 `M1–M3` 真实表（尤其 `timeslots` / `student_courseware` / `course_orders`）落地并逐字段回验上述「BFF×下游字段核对表」及 `P99 <= 400ms` 性能实测后再正式封板（若某聚合查询达不到性能红线再评估轻量物化视图）。
 2. **协议正文托管来源**：【关于我们】【用户服务协议】【隐私保护政策】V1 版本若暂未接入外部 CMS，可在 `dream-frontend` 内置静态双语合规 Markdown/组件配合后端版本号配置下发，确保登录页、个人中心与购课页一致展示。
 3. **班长/管理员个人微信二维码字段归口**：班长/管理员在 Tab 4 个人中心维护【我的微信二维码】时，底层持久化字段 `wechat_qr_key` 统一归口于下一篇 `m1b_teacher_and_monitor.md` 的 `dream.monitor_profiles` DDL 中落盘。
+4. **ClassIn 二维码门禁粒度（已拍板 · 方案 A）**：维持现行 `PRD §6.2.9` 约定的 **`accountHasPaidOrder`** 账号级 `>= 1` 笔已付款门禁口径，并在 `/files/read-url`（`resourceType === 'teacher_classin_qr'`）叠加单家长账号短时高频拉取多位非授教老师二维码的风控告警与审计追踪。
