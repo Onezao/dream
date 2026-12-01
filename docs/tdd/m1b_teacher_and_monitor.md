@@ -248,7 +248,7 @@ export const TeacherResignationSchema = z.object({
 
 ### 4.4 数据库存储与模型设计 (Database Modeling)
 
-全部表归属单 Schema `dream.`，主键为 `VARCHAR(12)`（`generateShortUuid()`），迁移脚本 `db-schema/migration_v007_m1b_teacher_monitor_pricing.sql`：
+全部表归属单 Schema `dream.`，主键为 `VARCHAR(12)`（`generateShortUuid()`），迁移脚本 `db-schema/migration_v008_m1b_teacher_monitor_pricing.sql`：
 
 ```sql
 -- 1. 升级 dream.monitor_profiles（补齐微信二维码、委任与交接冻结期字段）
@@ -374,7 +374,7 @@ ON dream.staff_status_logs (entity_type, entity_id, created_at DESC, id DESC);
    - **主头像服务端不变量硬校验（闭合防绕过漏洞）**：无论 `POST` 创建还是 `PATCH` 更新，`UpdateTeacherSchema` 与 `TeacherProfileService.update()` 在服务端强制执行以下三项不变量：① `galleryPhotos` 长度 `1–6` 且必须**恰好有 1 张 `isPrimary: true`**；② 若主图发生变更（新 `primaryPhoto.key !== oldPrimaryPhoto.key`），**必须同时提交新的 `avatarCropKey`（`!== oldAvatarCropKey`）且服务端置 `avatar_crop_source_key = newPrimaryPhoto.key`**，否则立即返回 `400 PRIMARY_AVATAR_CROP_REQUIRED` 拒绝仅删图不换头像的半截请求；③ 前端删主图时自动对剩余第 1 张执行 `resizeBlobToSquareWebp` 并随同一 `PATCH` 提交新 `galleryPhotos` + 新 `avatarCropKey`。
    - `classin_qr_key` (`teacher_classin_qr`) 与 `wechat_qr_key` (`monitor_wechat_qr`) 均走 [infra_shared_foundations.md](./infra_shared_foundations.md) 私有桶 + `POST /api/dream/v1/files/read-url` 鉴权签发，绝不落盘至公开 CDN。
 2. **既有 V0 Mapper 清理与 `status` / 账号封禁门禁补齐**：
-   - 彻底从 [TeacherProfileMapper.ts](../../dream-core/src/db/TeacherProfileMapper.ts) 和 [teacherProfile.types.ts](../../dream-core/src/types/teacherProfile.types.ts) 删除废止的 `level_id`、`skill_course_type_ids`、`CourseTypeRow`、`TeacherLevelRow` 等残留代码，确保 `create()` / `update()` / `find*()` 与 `schema.sql + migration_v007` 100% 匹配；
+   - 彻底从 [TeacherProfileMapper.ts](../../dream-core/src/db/TeacherProfileMapper.ts) 和 [teacherProfile.types.ts](../../dream-core/src/types/teacherProfile.types.ts) 删除废止的 `level_id`、`skill_course_type_ids`、`CourseTypeRow`、`TeacherLevelRow` 等残留代码，确保 `create()` / `update()` / `find*()` 与 `schema.sql + migration_v008` 100% 匹配；
    - 保留 [MonitorProfileMapper.ts](../../dream-core/src/db/MonitorProfileMapper.ts) 既有的 `status` 过滤与最小投影，补齐 `MonitorProfileRow/Record`、`TeacherProfileRow/Record` 完整领域模型的 `status` / `resigned_at` 字段映射与 `create()` 写入；`TeacherProfileMapper.findPublicList()` / `findPublicById()` 必须同时校验 `tp.status = 'ACTIVE' AND tp.account_id IS NOT NULL AND (tp.resignation_date IS NULL OR tp.resignation_date > CURRENT_DATE_UTC8)` 并排除 M0A 已封禁/未激活账号；
    - 在 `TeacherProfileService` 与 `MonitorGovernanceService` 管理视图中调用 `AuthAccountPort` 批量聚合 `emailMasked` 与 `isAccountBanned` 状态徽章（支撑 `账号已封禁` 标红展示）。
 3. **「有效价位」单一真相源 & 对外只读契约（消除物化列双源分歧）**：
@@ -414,7 +414,7 @@ ON dream.staff_status_logs (entity_type, entity_id, created_at DESC, id DESC);
 
 | 阶段 | 目标包 | 交付成果与内容简述 | 预计工时 |
 |---|---|---|---|
-| **Phase 1: Schema 与 V0 清理** | `db-schema` + `dream-core` | 编写 `migration_v007_m1b_teacher_monitor_pricing.sql` 并同步 `schema.sql`；清理 `TeacherProfileMapper.ts` / `teacherProfile.types.ts` V0 残留列，补齐 `MonitorProfileRecord`/`TeacherProfileRecord` `status` 映射及 `findPublicList` 门禁 | 1 天 |
+| **Phase 1: Schema 与 V0 清理** | `db-schema` + `dream-core` | 编写 `migration_v008_m1b_teacher_monitor_pricing.sql` 并同步 `schema.sql`；清理 `TeacherProfileMapper.ts` / `teacherProfile.types.ts` V0 残留列，补齐 `MonitorProfileRecord`/`TeacherProfileRecord` `status` 映射及 `findPublicList` 门禁 | 1 天 |
 | **Phase 2: L0/L2 Mapper 与核心 Services** | `dream-core` | 新增 4 个 Mapper 与 5 个领域 Service + 反转端口接口（含 `MonitorHandoverWorkflow` L5 配合、`FailClosedGuardStub`、主图不变量、分歧窗口单测与 `08:30` `POST`/`DELETE` 截点单测）+ DI 白盒单测 | 3.5 天 |
 | **Phase 3: Backend 接口与 Worker 批处理** | `dream-backend` + `dream-worker` | 挂载 parent/teacher/monitor/admin 路由与控制器（含 `FileAccessGuardPort` 与组合根 Fail-Closed `503 GUARD_NOT_READY` 装配断言）+ `00:00:05`/`01:00` 定时 Job | 2 天 |
 | **Phase 4: Frontend 列表、模板与字典页面** | `dream-frontend` | 落地家长选师与相册灯箱、双端共用 3 段式老师列表、综合档案抽屉（拖拽排序+1:1裁切）、2 色常规可约时段页、班长管理台与价位字典页 | 4 天 |
@@ -430,7 +430,7 @@ ON dream.staff_status_logs (entity_type, entity_id, created_at DESC, id DESC);
 
 ### 7.2 监控、告警与回滚预案
 - **黄金指标**：`00:00:05` 离职/调价切轮批处理成功状态、`409 MONITOR_DISMISS_BLOCKED` / `409 TEACHER_RESIGN_BLOCKED` 明细告警、`403` 越权改价探测告警。
-- **回滚预案**：若新表发布需代码回滚，保留 `migration_v007` 表结构与 `staff_status_logs`/`audit_logs` 留痕，仅回滚容器镜像并停用新 Cron 任务。
+- **回滚预案**：若新表发布需代码回滚，保留 `migration_v008` 表结构与 `staff_status_logs`/`audit_logs` 留痕，仅回滚容器镜像并停用新 Cron 任务。
 
 ---
 
@@ -450,7 +450,7 @@ ON dream.staff_status_logs (entity_type, entity_id, created_at DESC, id DESC);
 ## 9. 待定事项与假设清单 (Open Questions & Assumptions)
 
 1. **既有 V0 `TeacherProfileMapper` 清理影响面**：清理 `level_id` / `skill_course_type_ids` 时，需同步检查 `dream-core/tests/` 中是否有针对旧 V0 字段的遗留单测一并重构（已在 Phase 1 纳入）。
-2. **默认初始价位种子数据**：`migration_v007`（或 `seed_dev.sql`）需预置 `16积分` / `18积分` / `21积分` 三档初始启用价位，确保满足「全平台至少保留 1 个启用档位」底线。
+2. **默认初始价位种子数据**：`migration_v008`（或 `seed_dev.sql`）需预置 `16积分` / `18积分` / `21积分` 三档初始启用价位，确保满足「全平台至少保留 1 个启用档位」底线。
 3. **跨模块守护适配器过渡策略（Fail-Closed 铁律）**：在 `M1C`/`M2A`/`M3`/`M5A` 表未全量建表前，**严禁**对 `StaffLifecycleGuardPort` 与 `PriceTierUsageCheckPort` 注入“返回 0 引用/待交接”的静默放行桩；组合根默认注入 `FailClosedGuardStub`（触发 `dismiss`/`resign`/`disable`/`delete` 直接返回 `503 GUARD_NOT_READY`），直至上游真表与适配器上线后替换并解除阻断。
 4. **已确认的 3 项策略决策（2026-12-01 按默认方案定稿）**：
    - **决策 A（`DELETE /price-schedule` 过 `08:30` 截点口径）**：**已确认**同 `POST` 一并受第 4 周周一 `08:30 UTC+8` 截点阻断（返回 `400 PRICE_SCHEDULE_CUTOFF_PASSED`），防止撤销后已出自动续费单与老师价位错配。

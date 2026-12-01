@@ -368,7 +368,7 @@ CREATE TABLE IF NOT EXISTS dream.student_claim_guards (
 
 | 阶段 | 任务模块 | 交付成果与内容简述 | 负责人 | 状态 | 工时预估 |
 |---|---|---|---|---|---|
-| **Phase 1: 数据库与迁移** | `db-schema` | 新增 `migration_v006_m1a_student_profile_lifecycle.sql` 并同步更新 `schema.sql`（含 `student_profiles` 新列、索引、`student_profile_status_logs`、`student_claim_guards`） | @Backend | 待开始 | 0.5 天 |
+| **Phase 1: 数据库与迁移** | `db-schema` | 新增 `migration_v007_m1a_student_profile_lifecycle.sql` 并同步更新 `schema.sql`（含 `student_profiles` 新列、索引、`student_profile_status_logs`、`student_claim_guards`） | @Backend | 待开始 | 0.5 天 |
 | **Phase 2: 领域服务与 Mapper** | `dream-core` | 修复 `StudentProfileMapper.countActiveByAccountId` 漏判 `status='ACTIVE'` 缺陷、重构 `create/update` 剥离不可变字段并升级 `studentProfile.types.ts`（可空 `accountId`）；新增 `StudentProfileStatusLogMapper`、`StudentClaimGuardMapper`、`NicknameHelper`（含 `AlicebC12`/`AliceZb12` 等 round-trip 往返单测）、4 个领域 Service（含 `BaseMapper.lockAccountScope` + `AuthAccountPort.findByIds` 事务内停用防线、`isReady()` Fail-Closed 守卫、`reassignTrialOwner`）与 DI 白盒单测 | @Backend | 待开始 | 2.5 天 |
 | **Phase 3: API 与 Worker 跑批** | `dream-backend` + `dream-worker` | 挂载 4 角色镜像路由、DTO 脱敏投影、5 项资产校验适配器（过渡 Stub 态 `isReady()=false` 强制返回 `503 GUARD_NOT_READY`，并补齐 DI 组合根断言单测）、通道 B 单 IP 限频与 `02:30` 试课自动归档 Cron + 集成测试 | @Backend | 待开始 | 2 天 |
 | **Phase 4: 前端三列表与综合抽屉** | `dream-frontend` | 落地极简/完整建档、双通道认领弹窗、5 项资产阻断弹窗、班长/管理员/老师三类列表（Mode A 排序 + `>10` 首字母索引）、M1A 综合档案抽屉（`Student Note` 乐观锁 + 折叠展开）及 E2E 测试 | @Frontend | 待开始 | 3 天 |
