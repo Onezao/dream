@@ -458,6 +458,7 @@ describe('Account Deactivation Concurrency Hardening (V1.1.1)', () => {
     sim.authAccounts.set(masterAccountId, {
       id: masterAccountId,
       email: 'master@topee.top',
+      nickname: null,
       emailConfirmedAt: now,
       bannedUntil: null,
       lockedUntil: null,
@@ -467,6 +468,7 @@ describe('Account Deactivation Concurrency Hardening (V1.1.1)', () => {
     sim.authAccounts.set(targetAccountId, {
       id: targetAccountId,
       email: targetEmail,
+      nickname: null,
       emailConfirmedAt: now,
       bannedUntil: null,
       lockedUntil: null,

@@ -366,6 +366,7 @@ describe('dream-worker internal TaskRelay jobs HTTP executor', () => {
                 {
                   id: 'acc_teacher1',
                   email: 'david@example.com',
+                  nickname: null,
                   emailConfirmedAt: new Date('2026-11-01T00:00:00.000Z'),
                   bannedUntil: null,
                   lockedUntil: null,

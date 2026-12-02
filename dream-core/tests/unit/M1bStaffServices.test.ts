@@ -295,6 +295,8 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
         findByAccountId: jest.fn(),
         update: jest.fn(),
         findPublicList: jest.fn(),
+        findAllWithDetails: jest.fn(),
+        findByMonitorProfileId: jest.fn(),
         findResigningDueByDate: jest.fn(),
       } as unknown as jest.Mocked<TeacherProfileMapper>;
 
@@ -443,6 +445,7 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
       expect((list[0] as unknown as Record<string, unknown>).accountId).toBeUndefined();
       expect((list[0] as unknown as Record<string, unknown>).avatarCropSourceKey).toBeUndefined();
       expect((list[0] as unknown as Record<string, unknown>).resignationSetBy).toBeUndefined();
+      expect((list[0] as unknown as Record<string, unknown>).emailMasked).toBeUndefined();
     });
 
     it('enforces optimistic locking (409 STALE_DATA_CONFLICT) on updateWeeklyTemplate', async () => {
@@ -725,6 +728,142 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
       const weekly = await service.getWeeklyTemplate('tp0000000001');
       expect(weekly['1']).toEqual(['19:00']);
     });
+
+    // -----------------------------------------------------------------------
+    // V1.2 staff list emailMasked aggregation
+    // -----------------------------------------------------------------------
+    function buildAuthSummary(
+      id: string,
+      email: string,
+      overrides: Partial<AuthAccountSummary> = {}
+    ): AuthAccountSummary {
+      return {
+        id,
+        email,
+        nickname: null,
+        emailConfirmedAt: new Date('2026-11-01T00:00:00Z'),
+        bannedUntil: null,
+        lockedUntil: null,
+        deletedAt: null,
+        accountStatus: 'ACTIVE',
+        ...overrides,
+      };
+    }
+
+    function buildAccountLookupPort(
+      accounts: AuthAccountSummary[]
+    ): jest.Mocked<AuthAccountPort> {
+      const byId = new Map(accounts.map((account) => [account.id, account]));
+      return {
+        findByEmail: jest.fn(),
+        findByIds: jest.fn().mockResolvedValue(byId),
+        deactivateAccountAndRevokeSessions: jest.fn(),
+      };
+    }
+
+    it('listAdminTeachers attaches masked emails via a single batch findByIds call', async () => {
+      teacherProfileMapper.findAllWithDetails.mockResolvedValue([
+        buildTeacherDetailsRecord({ id: 'tpA', accountId: 'accA' }),
+        buildTeacherDetailsRecord({ id: 'tpB', accountId: 'accB' }),
+        buildTeacherDetailsRecord({ id: 'tpC', accountId: null }),
+      ]);
+      const accountLookupPort = buildAccountLookupPort([
+        buildAuthSummary('accA', 'alice@example.com'),
+        buildAuthSummary('accB', 'bob@example.com'),
+      ]);
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        accountLookupPort,
+      });
+
+      const list = await service.listAdminTeachers();
+
+      expect(list.map((item) => item.emailMasked)).toEqual([
+        'al***@example.com',
+        'bo***@example.com',
+        null,
+      ]);
+      expect(accountLookupPort.findByIds).toHaveBeenCalledTimes(1);
+      expect(accountLookupPort.findByIds).toHaveBeenCalledWith(['accA', 'accB']);
+    });
+
+    it('listAdminTeachers degrades every emailMasked to null when the batch lookup fails', async () => {
+      teacherProfileMapper.findAllWithDetails.mockResolvedValue([
+        buildTeacherDetailsRecord({ id: 'tpA', accountId: 'accA' }),
+      ]);
+      const accountLookupPort = buildAccountLookupPort([]);
+      accountLookupPort.findByIds.mockRejectedValueOnce(new Error('auth-core unavailable'));
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        accountLookupPort,
+      });
+
+      const list = await service.listAdminTeachers();
+
+      expect(list).toHaveLength(1);
+      expect(list[0].emailMasked).toBeNull();
+    });
+
+    it('listAdminTeachers degrades to null when the account lookup port is absent', async () => {
+      teacherProfileMapper.findAllWithDetails.mockResolvedValue([
+        buildTeacherDetailsRecord({ id: 'tpA', accountId: 'accA' }),
+      ]);
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+      });
+
+      const list = await service.listAdminTeachers();
+
+      expect(list[0].emailMasked).toBeNull();
+    });
+
+    it('listMonitorTeachers uses the targeted monitor query and attaches masked emails', async () => {
+      teacherProfileMapper.findByMonitorProfileId.mockResolvedValue([
+        buildTeacherRecord({
+          id: 'tpC',
+          accountId: 'accC',
+          monitorProfileId: 'mp0000000001',
+          createdAt: new Date('2026-12-01T00:00:00Z'),
+        }),
+        buildTeacherRecord({
+          id: 'tpA',
+          accountId: 'accA',
+          monitorProfileId: 'mp0000000001',
+          createdAt: new Date('2026-12-02T00:00:00Z'),
+        }),
+      ]);
+      const accountLookupPort = buildAccountLookupPort([
+        buildAuthSummary('accA', 'alice@example.com'),
+        buildAuthSummary('accC', 'carol@example.com'),
+      ]);
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        accountLookupPort,
+      });
+
+      const list = await service.listMonitorTeachers('mp0000000001');
+
+      expect(teacherProfileMapper.findByMonitorProfileId).toHaveBeenCalledWith(
+        'mp0000000001',
+        undefined
+      );
+      expect(teacherProfileMapper.findAllWithDetails).not.toHaveBeenCalled();
+      expect(list.map((item) => item.id)).toEqual(['tpC', 'tpA']);
+      expect(list.map((item) => item.emailMasked)).toEqual([
+        'ca***@example.com',
+        'al***@example.com',
+      ]);
+      expect(accountLookupPort.findByIds).toHaveBeenCalledTimes(1);
+      expect(accountLookupPort.findByIds).toHaveBeenCalledWith(['accC', 'accA']);
+    });
   });
 
   // =========================================================================
@@ -742,6 +881,84 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
         503,
         'GUARD_NOT_READY'
       );
+    });
+
+    it('listMonitors attaches masked emails via a single batch call and degrades on failure', async () => {
+      const monitorProfileMapper = {
+        listAll: jest.fn().mockResolvedValue([
+          buildMonitorRecord({ id: 'mp1', accountId: 'accM1' }),
+          buildMonitorRecord({ id: 'mp2', accountId: 'accM2' }),
+        ]),
+      } as unknown as jest.Mocked<MonitorProfileMapper>;
+
+      const accountLookupPort: jest.Mocked<AuthAccountPort> = {
+        findByEmail: jest.fn(),
+        findByIds: jest.fn().mockResolvedValue(
+          new Map<string, AuthAccountSummary>([
+            [
+              'accM1',
+              {
+                id: 'accM1',
+                email: 'monitor.one@example.com',
+                nickname: null,
+                emailConfirmedAt: new Date('2026-11-01T00:00:00Z'),
+                bannedUntil: null,
+                lockedUntil: null,
+                deletedAt: null,
+                accountStatus: 'ACTIVE',
+              },
+            ],
+            [
+              'accM2',
+              {
+                id: 'accM2',
+                email: 'monitor.two@example.com',
+                nickname: null,
+                emailConfirmedAt: new Date('2026-11-01T00:00:00Z'),
+                bannedUntil: null,
+                lockedUntil: null,
+                deletedAt: null,
+                accountStatus: 'ACTIVE',
+              },
+            ],
+          ])
+        ),
+        deactivateAccountAndRevokeSessions: jest.fn(),
+      };
+
+      const service = new MonitorService({
+        db: mockDb,
+        monitorProfileMapper,
+        accountLookupPort,
+      });
+
+      const list = await service.listMonitors();
+      expect(list.map((item) => item.emailMasked)).toEqual([
+        'mo***@example.com',
+        'mo***@example.com',
+      ]);
+      expect(accountLookupPort.findByIds).toHaveBeenCalledTimes(1);
+      expect(accountLookupPort.findByIds).toHaveBeenCalledWith(['accM1', 'accM2']);
+
+      accountLookupPort.findByIds.mockRejectedValueOnce(new Error('auth-core unavailable'));
+      const degraded = await service.listMonitors();
+      expect(degraded.map((item) => item.emailMasked)).toEqual([null, null]);
+    });
+
+    it('listMonitors degrades to null emailMasked when the account lookup port is absent', async () => {
+      const monitorProfileMapper = {
+        listAll: jest
+          .fn()
+          .mockResolvedValue([buildMonitorRecord({ id: 'mp1', accountId: 'accM1' })]),
+      } as unknown as jest.Mocked<MonitorProfileMapper>;
+
+      const service = new MonitorService({
+        db: mockDb,
+        monitorProfileMapper,
+      });
+
+      const list = await service.listMonitors();
+      expect(list[0].emailMasked).toBeNull();
     });
   });
 
@@ -884,6 +1101,7 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
       return {
         id: 'accLookup001',
         email: 'alex.staff@example.com',
+        nickname: null,
         emailConfirmedAt: new Date('2026-11-01T00:00:00Z'),
         bannedUntil: null,
         lockedUntil: null,

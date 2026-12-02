@@ -8,7 +8,11 @@ import {
   StudentProfileMapper,
   UserPreferenceMapper,
 } from '../../src/db/index.js';
-import { IdentityContextService } from '../../src/modules/identity/index.js';
+import {
+  AuthAccountPort,
+  AuthAccountSummary,
+  IdentityContextService,
+} from '../../src/modules/identity/index.js';
 
 describe('IdentityContextService (Unit Tests)', () => {
   let mockAdminMapper: jest.Mocked<
@@ -20,6 +24,7 @@ describe('IdentityContextService (Unit Tests)', () => {
   let mockPreferenceMapper: jest.Mocked<
     Pick<UserPreferenceMapper, 'findByAccountId' | 'upsertPreference'>
   >;
+  let mockAuthAccountPort: jest.Mocked<AuthAccountPort>;
   let currentTimeMs: number;
   let service: IdentityContextService;
 
@@ -44,6 +49,11 @@ describe('IdentityContextService (Unit Tests)', () => {
       findByAccountId: jest.fn().mockResolvedValue(null),
       upsertPreference: jest.fn(),
     };
+    mockAuthAccountPort = {
+      findByEmail: jest.fn(),
+      findByIds: jest.fn().mockResolvedValue(new Map<string, AuthAccountSummary>()),
+      deactivateAccountAndRevokeSessions: jest.fn(),
+    };
 
     service = new IdentityContextService({
       adminAccountMapper: mockAdminMapper as unknown as AdminAccountMapper,
@@ -51,6 +61,7 @@ describe('IdentityContextService (Unit Tests)', () => {
       teacherProfileMapper: mockTeacherMapper as unknown as TeacherProfileMapper,
       studentProfileMapper: mockStudentMapper as unknown as StudentProfileMapper,
       userPreferenceMapper: mockPreferenceMapper as unknown as UserPreferenceMapper,
+      authAccountPort: mockAuthAccountPort,
       now: () => currentTimeMs,
     });
   });
@@ -69,6 +80,7 @@ describe('IdentityContextService (Unit Tests)', () => {
       expect(ctx).toEqual({
         accountId: 'accParent0001',
         emailMasked: 'pa***@topee.top',
+        nickname: null,
         primaryRole: 'parent',
         effectiveRoles: ['parent'],
         adminAccount: null,
@@ -483,6 +495,60 @@ describe('IdentityContextService (Unit Tests)', () => {
       });
 
       expect(mockPreferenceMapper.upsertPreference).not.toHaveBeenCalled();
+    });
+  });
+
+  // ===========================================================================
+  // 8.1 Account nickname resolution (V1.2)
+  // ===========================================================================
+  describe('Account nickname resolution', () => {
+    function buildSummary(overrides: Partial<AuthAccountSummary> = {}): AuthAccountSummary {
+      return {
+        id: 'accNick00001',
+        email: 'nick@topee.top',
+        nickname: null,
+        emailConfirmedAt: new Date('2026-11-01T00:00:00Z'),
+        bannedUntil: null,
+        lockedUntil: null,
+        deletedAt: null,
+        accountStatus: 'ACTIVE',
+        ...overrides,
+      };
+    }
+
+    it('should return nickname from AuthAccountPort using a single batch call', async () => {
+      mockAuthAccountPort.findByIds.mockResolvedValueOnce(
+        new Map([['accNick00001', buildSummary({ nickname: 'Alice' })]])
+      );
+
+      const ctx = await service.resolveContext('accNick00001', 'nick@topee.top');
+
+      expect(ctx.nickname).toBe('Alice');
+      expect(mockAuthAccountPort.findByIds).toHaveBeenCalledTimes(1);
+      expect(mockAuthAccountPort.findByIds).toHaveBeenCalledWith(['accNick00001']);
+    });
+
+    it('should return null nickname when the AuthAccountPort is missing', async () => {
+      const serviceWithoutPort = new IdentityContextService({
+        adminAccountMapper: mockAdminMapper as unknown as AdminAccountMapper,
+        monitorProfileMapper: mockMonitorMapper as unknown as MonitorProfileMapper,
+        teacherProfileMapper: mockTeacherMapper as unknown as TeacherProfileMapper,
+        studentProfileMapper: mockStudentMapper as unknown as StudentProfileMapper,
+        userPreferenceMapper: mockPreferenceMapper as unknown as UserPreferenceMapper,
+        now: () => currentTimeMs,
+      });
+
+      const ctx = await serviceWithoutPort.resolveContext('accNick00001', 'nick@topee.top');
+
+      expect(ctx.nickname).toBeNull();
+    });
+
+    it('should return null nickname when the AuthAccountPort lookup throws', async () => {
+      mockAuthAccountPort.findByIds.mockRejectedValueOnce(new Error('auth-core unavailable'));
+
+      const ctx = await service.resolveContext('accNick00001', 'nick@topee.top');
+
+      expect(ctx.nickname).toBeNull();
     });
   });
 

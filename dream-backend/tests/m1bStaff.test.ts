@@ -570,4 +570,70 @@ describe('M1B Teacher & Monitor Routes & Role Guards', () => {
       expect(monitorOnAdminMonitorsLookup.statusCode).toBe(403);
     });
   });
+
+  describe('Staff Lists emailMasked Projection (V1.2)', () => {
+    it('GET /admin/teachers passes through masked emails without plaintext email', async () => {
+      mockTeacherService.listAdminTeachers.mockResolvedValueOnce([
+        {
+          id: 'tchProf00001',
+          displayName: 'Teacher Alice',
+          accountId: 'accTeacher01',
+          emailMasked: 'te***@example.com',
+        },
+      ] as never);
+
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/admin/teachers',
+        headers: authHeaders('accAdmin0001'),
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.json().data[0].emailMasked).toBe('te***@example.com');
+      expect(res.json().data[0].email).toBeUndefined();
+    });
+
+    it('GET /monitor/teachers passes through masked emails for the caller monitor', async () => {
+      mockTeacherService.listMonitorTeachers.mockResolvedValueOnce([
+        {
+          id: 'tchProf00001',
+          displayName: 'Teacher Alice',
+          accountId: 'accTeacher01',
+          monitorProfileId: 'monProf00001',
+          emailMasked: 'te***@example.com',
+        },
+      ] as never);
+
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/monitor/teachers',
+        headers: authHeaders('accMonitor01'),
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.json().data[0].emailMasked).toBe('te***@example.com');
+      expect(mockTeacherService.listMonitorTeachers).toHaveBeenCalledWith('monProf00001');
+    });
+
+    it('GET /admin/monitors passes through masked emails', async () => {
+      mockMonitorService.listMonitors.mockResolvedValueOnce([
+        {
+          id: 'monProf00001',
+          displayName: 'Monitor A',
+          accountId: 'accMonitor01',
+          emailMasked: 'mo***@example.com',
+        },
+      ] as never);
+
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/admin/monitors',
+        headers: authHeaders('accAdmin0001'),
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.json().data[0].emailMasked).toBe('mo***@example.com');
+      expect(res.json().data[0].email).toBeUndefined();
+    });
+  });
 });

@@ -31,17 +31,17 @@
             <p :class="strength.minLength ? 'text-emerald-700 font-semibold' : 'text-slate-600'">
               {{ strength.minLength ? '✓' : '•' }} {{ t('auth.passwordRules.minLength') }}
             </p>
-            <p :class="strength.hasUppercase ? 'text-emerald-700 font-semibold' : 'text-slate-600'">
-              {{ strength.hasUppercase ? '✓' : '•' }} {{ t('auth.passwordRules.uppercase') }}
-            </p>
-            <p :class="strength.hasLowercase ? 'text-emerald-700 font-semibold' : 'text-slate-600'">
-              {{ strength.hasLowercase ? '✓' : '•' }} {{ t('auth.passwordRules.lowercase') }}
+            <p :class="strength.hasLetter ? 'text-emerald-700 font-semibold' : 'text-slate-600'">
+              {{ strength.hasLetter ? '✓' : '•' }} {{ t('auth.passwordRules.letters') }}
             </p>
             <p :class="strength.hasDigit ? 'text-emerald-700 font-semibold' : 'text-slate-600'">
               {{ strength.hasDigit ? '✓' : '•' }} {{ t('auth.passwordRules.digit') }}
             </p>
             <p :class="strength.hasSpecial ? 'text-emerald-700 font-semibold' : 'text-slate-600'">
               {{ strength.hasSpecial ? '✓' : '•' }} {{ t('auth.passwordRules.special') }}
+            </p>
+            <p :class="strength.categoryCount >= 2 ? 'text-emerald-700 font-semibold' : 'text-slate-600'">
+              {{ strength.categoryCount >= 2 ? '✓' : '•' }} {{ t('auth.passwordRules.atLeastTwo') }}
             </p>
           </div>
         </div>

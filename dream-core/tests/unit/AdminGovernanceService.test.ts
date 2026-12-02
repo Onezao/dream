@@ -35,6 +35,7 @@ function createAuthSummary(overrides: Partial<AuthAccountSummary> = {}): AuthAcc
   return {
     id: 'accTarget001',
     email: 'alice.ops@topee.top',
+    nickname: null,
     emailConfirmedAt: new Date('2026-11-01T00:00:00Z'),
     bannedUntil: null,
     lockedUntil: null,

@@ -7,6 +7,7 @@ import { TeacherProfileMapper } from '../../db/TeacherProfileMapper.js';
 import { StudentProfileMapper } from '../../db/StudentProfileMapper.js';
 import { UserPreferenceMapper, UserPreferenceRecord } from '../../db/UserPreferenceMapper.js';
 import {
+  AuthAccountPort,
   BusinessRole,
   CachedRoleDirectory,
   MeContextDto,
@@ -21,6 +22,7 @@ export interface IdentityContextServiceDeps {
   teacherProfileMapper?: TeacherProfileMapper;
   studentProfileMapper?: StudentProfileMapper;
   userPreferenceMapper?: UserPreferenceMapper;
+  authAccountPort?: AuthAccountPort;
   now?: () => number;
 }
 
@@ -30,6 +32,7 @@ export class IdentityContextService {
   private readonly teacherProfileMapper: TeacherProfileMapper;
   private readonly studentProfileMapper: StudentProfileMapper;
   private readonly userPreferenceMapper: UserPreferenceMapper;
+  private readonly authAccountPort?: AuthAccountPort;
   private readonly now: () => number;
 
   private cachedDirectory: CachedRoleDirectory | null = null;
@@ -42,6 +45,7 @@ export class IdentityContextService {
     this.teacherProfileMapper = deps.teacherProfileMapper ?? new TeacherProfileMapper();
     this.studentProfileMapper = deps.studentProfileMapper ?? new StudentProfileMapper();
     this.userPreferenceMapper = deps.userPreferenceMapper ?? new UserPreferenceMapper();
+    this.authAccountPort = deps.authAccountPort;
     this.now = deps.now ?? (() => Date.now());
   }
 
@@ -209,6 +213,22 @@ export class IdentityContextService {
   }
 
   /**
+   * Resolves the account display nickname from auth-core metadata.
+   * Degrades to `null` when the port is missing, the account is absent, or the lookup fails.
+   */
+  private async resolveAccountNickname(accountId: string): Promise<string | null> {
+    if (!this.authAccountPort) {
+      return null;
+    }
+    try {
+      const accounts = await this.authAccountPort.findByIds([accountId]);
+      return accounts.get(accountId)?.nickname ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
    * Resolves complete identity context for `/me/context` (roles + masked email + owned student profiles + preferences).
    */
   async resolveContext(
@@ -216,10 +236,11 @@ export class IdentityContextService {
     email: string,
     requestedProfileId?: string
   ): Promise<MeContextDto> {
-    const [roleSnapshot, studentProfiles, userPreference] = await Promise.all([
+    const [roleSnapshot, studentProfiles, userPreference, nickname] = await Promise.all([
       this.resolveRolesFromCache(accountId),
       this.studentProfileMapper.findActiveByAccountId(accountId),
       this.userPreferenceMapper.findByAccountId(accountId),
+      this.resolveAccountNickname(accountId),
     ]);
 
     if (requestedProfileId !== undefined) {
@@ -244,6 +265,7 @@ export class IdentityContextService {
     return {
       ...roleSnapshot,
       emailMasked: maskEmailAddress(email),
+      nickname,
       studentProfiles: studentProfiles.map((profile) => ({
         id: profile.id,
         nickname: profile.nickname,

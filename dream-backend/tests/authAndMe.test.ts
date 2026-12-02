@@ -39,6 +39,7 @@ describe('Auth Middleware, JWKS & /me/* Routes Integration Tests', () => {
   const sampleMeContext: MeContextDto = {
     ...sampleRoleSnapshot,
     emailMasked: 'al***@topee.top',
+    nickname: 'Alice',
     studentProfiles: [
       { id: 'stu123456789', nickname: 'AliceZ12', avatarKey: null },
     ],
@@ -118,6 +119,7 @@ describe('Auth Middleware, JWKS & /me/* Routes Integration Tests', () => {
       expect(response.statusCode).toBe(200);
       const json = response.json();
       expect(json.data).toEqual(sampleMeContext);
+      expect(json.data.nickname).toBe('Alice');
       expect(mockIdentityService.resolveRolesFromCache).toHaveBeenCalledWith(accountId);
       expect(mockIdentityService.resolveContext).toHaveBeenCalledWith(
         accountId,

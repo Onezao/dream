@@ -8,7 +8,7 @@
 | **关联需求 / PRD** | [m0a_auth_and_account.md](../prd/m0a_auth_and_account.md) / [m0_workspace_and_home.md](../prd/m0_workspace_and_home.md) / [m1a_student_profile.md](../prd/m1a_student_profile.md) / [m1b_teacher_profile.md](../prd/m1b_teacher_profile.md) / [m5a_transfer_collection.md](../prd/m5a_transfer_collection.md) / [m5b_weekly_settlement.md](../prd/m5b_weekly_settlement.md) |
 | **文档状态** | V1.1 全栈代码与单测已落地 (Implemented & Verified) |
 | **适用工程规范** | [GEMINI.md](../../GEMINI.md) / [TDD_STANDARDS.md](../TDD_STANDARDS.md) / [CODING_STANDARDS.md](../CODING_STANDARDS.md) / [GLOSSARY.md](../GLOSSARY.md) / [DESIGN.md](../../DESIGN.md) / [auth_integration_guide.md](../../../packages/docs/auth_integration_guide.md) |
-| **创建与更新日期** | 2026-11-18 (创建) / 2026-11-19 (对齐 TDD_STANDARDS) / 2026-11-24 (V1.1 全链路) / 2026-12-01 (依据红队评审修正可用性耦合 SOP、break-glass 审批口径、多实例 ≤60s 读窗口边界与注销并发防线说明) |
+| **创建与更新日期** | 2026-11-18 (创建) / 2026-11-19 (对齐 TDD_STANDARDS) / 2026-11-24 (V1.1 全链路) / 2026-12-01 (依据红队评审修正可用性耦合 SOP、break-glass 审批口径、多实例 ≤60s 读窗口边界与注销并发防线说明) / 2026-12-02 (V1.2 补齐注册昵称采集、账号昵称上下文与个人资料编辑口径) |
 
 ---
 
@@ -60,6 +60,10 @@ V1 阶段已完成 JWKS 无状态验签、`IdentityContextService`（0–60 秒�
 5. **[V1.1 新增] 账号注销跨模块前置清零防线 (`POST /api/dream/v1/me/deactivate`)**：单事务校验 M1A/M1B/M0A 全清零后停用账号登录权限并长期保留历史单据与档案；
 6. **[V1.1 新增] 生产级发信、头像直传与风控参数闭环**：`authCore.plugin.ts` 对接 `NotificationManager`（TaskRelay 异步投递）；明确登录/注册/验证码/换绑参数配置；头像经 S3 预签名 `PUT` 浏览器端转 WebP 直传；
 7. **[V1.1 升级] 前端统一应用外壳、二级安全页与缓存隔离 (`dream-frontend`)**：HTTP `isRefreshing` + `failedQueue` 并发续期、全角色统一【修改登录密码】/【安全换绑邮箱】/【账号安全中心】独立二级页、管理员管理页（`ⓘ` 折叠说明、零审计日志外显）、L3 清理缓存不掉线与登出清空隔离、零技术词汇双语错误码映射。
+8. **[V1.2 新增] 注册昵称采集与账号昵称上下文**：
+   - 注册表单在 Email / 验证码 / 密码之外新增 **昵称（Nickname）** 字段，必填，`trim` 后长度 **1–30 个 Unicode 字符**；
+   - 昵称随 `POST /api/auth/v1/signup` 的 `data.nickname` 一次落盘至 auth-core `tauth.users.raw_user_meta_data`，**不新增 Dream 表、不新增数据库迁移**；
+   - `GET /api/dream/v1/me/context` 返回 `nickname`（`string | null`），个人中心支持修改昵称并即时刷新端侧上下文；昵称仅用于展示与称呼，**不参与角色判定、鉴权、工作台路由或任何资金/教务门禁**。
 
 ### ❌ 本期明确不做 (Out of Scope)
 - 不使用 `auth-core` 的 `roles` 表或全局角色授予/回收接口；
@@ -102,7 +106,7 @@ V1 阶段已完成 JWKS 无状态验签、`IdentityContextService`（0–60 秒�
   - **`IdentityContextService`**：编排四大身份判定（`admin > monitor > teacher > parent`）、永久主管理员标识、`X-Profile-Id` 归属核验与默认语言策略（外教默认 `en-US`，家长/班长/管理员默认 `zh-CN`）；内置 **0–60 秒无定时器整点分钟角色目录缓存**（`minuteBucket = Math.floor(now() / 60_000)` + single-flight 并发防击穿锁 + `invalidateRoleDirectoryCache()`）；
   - **`AdminGovernanceService`（V1.1 新增）**：承接管理员名单组装（含兼任角色标签与 PII 邮箱脱敏）、精准 Email 查验、单事务增设/复用恢复（含防重锁）、改名、并发安全撤销（`pg_advisory_xact_lock` + 校验全平台剩余 $\ge 1$ 名账号正常的在任管理员 + 写静默 `dream.audit_logs` + 主动清缓存 + 触发 SSE 实时降级）；
   - **`AccountLifecycleService`（V1.1 新增）**：承接账号注销跨模块前置清零校验（M1A/M1B/M0A 原子检查）与经由 `AuthAccountPort` 调用 `auth-core` 停用账号、吊销全部 Refresh Token 及记录静默 `dream.audit_logs`；
-  - **`AuthAccountPort`（端口接口，由 `dream-backend` 注入适配器）**：为 `dream-core` 提供与 `auth-core` 的松耦合能力（按精准 Email 查账号状态、批量按 `accountIds` 查脱敏邮箱与封禁态、停用账号并吊销全端 Refresh Token），保持 `dream-core` 纯净零上层框架依赖与 100% 语言中立（仅英文 `ApiError` + 大写 `errorCode`）。
+  - **`AuthAccountPort`（端口接口，由 `dream-backend` 注入适配器）**：为 `dream-core` 提供与 `auth-core` 的松耦合能力（按精准 Email 查账号状态、批量按 `accountIds` 查脱敏邮箱、封禁态与 **`nickname`**、停用账号并吊销全端 Refresh Token），保持 `dream-core` 纯净零上层框架依赖与 100% 语言中立（仅英文 `ApiError` + 大写 `errorCode`）。`AuthAccountSummary` 在既有 `email / emailConfirmedAt / bannedUntil / lockedUntil / deletedAt / accountStatus` 基础上新增 **`nickname: string | null`**，由后端适配器从 auth-core `raw_user_meta_data.nickname` 映射；字段缺失或非字符串时一律回退 `null`，绝不因此阻断身份解析。
 - **数据访问层 (`dream-core/src/db/*Mapper.ts`)**：
   - 所有 SQL 100% 收敛至 `AdminAccountMapper`、`AuditLogMapper`（V1.1 新增）、`MonitorProfileMapper`、`TeacherProfileMapper`、`StudentProfileMapper`、`UserPreferenceMapper`，统一继承 `BaseMapper` 并通过构造函数 DI 注入 `DatabaseService`，显式声明 `dream.` 前缀，主键全部采用 12 位短 ID (`generateShortUuid()`)。
 - **实时推送与异步投递层（对齐 `TDD_STANDARDS.md §2.2 & §2.3`）**：
@@ -214,6 +218,12 @@ sequenceDiagram
 > - 所有管理端点统一挂在 `/api/dream/v1/admin/*`（镜像前端 `/admin/*`），个人端点挂在 `/api/dream/v1/me/*`；
 > - **列表排序与搜索选型（对齐 `TDD_STANDARDS.md §2.1 模式 A`）**：全平台管理员总数极小（有界 $\ll 500$ 条），`GET /api/dream/v1/admin/admins` 返回按「永久主管理员置顶 → 普通在任 → 已撤销」基准序排好的全量脱敏名单，前端在 Pinia `computed` 内 0ms 完成姓名/邮箱搜索与状态过滤；
 > - **PII 响应脱敏与零审计外显**：API 响应 DTO 对 Email 统一返回脱敏 `emailMasked`（如 `ab***@example.com`，绝不在列表接口吐出全量明文邮箱；个人中心 `/me/context` 仅对本人返回脱敏展示邮箱与最小必要字段），且**不提供任何面向前端的审计日志查询接口**。
+> - **注册昵称与账号资料归口（V1.2）**：昵称属于自然人账号展示资料，继续归口 `@topeetop/auth-core`，不在 Dream 本地重复建表：
+>   - `POST /api/auth/v1/signup` 请求体新增 `data: { nickname: string }`，与 Email / 密码 / 验证码同一次提交；auth-core 将其写入 `tauth.users.raw_user_meta_data.nickname`；
+>   - 昵称语义为「展示称呼」：`trim` 后 **1–30 个 Unicode 字符**，必填；禁止包含控制字符；不要求唯一，不参与登录、角色、权限、工作台与资金/教务判定；
+>   - **服务端写入防线**：`authBodyPolicyHook` 在 `preValidation` 阶段对 `/signup` 强制要求 `data.nickname` 存在并满足 1–30 字符 / 无控制字符，对 `PUT /user` 中出现的 `data.nickname` 执行同一校验并回写 `trim` 结果，直接 API 调用无法绕过；适配器读取端再做一次 1–30 上限兜底（超限按 `null` 处理）；
+>   - 个人中心修改昵称沿用 auth-core `PUT /api/auth/v1/user` 的 `{ data: { nickname } }` 增量合并语义（**严禁复用 `username` 字段承载昵称**，`username` 仅允许 ASCII 且受唯一性约束）；保存成功后前端刷新 `GET /api/auth/v1/user` 与 `GET /api/dream/v1/me/context`，并同步更新 L2 `dream_context`；
+>   - 列表/管理类 DTO 不返回昵称之外的账号资料；昵称绝不作为按 Email 反查、账号检索或审计日志的索引键。
 
 | 接口端点 (Endpoint) | HTTP 方法 | 权限守卫 | 功能描述 | 请求 Schema (Zod) | 响应数据格式 |
 |---|---|---|---|---|---|
@@ -268,6 +278,7 @@ export const RevokeAdminSchema = z.object({
 export interface MeContextDto {
   accountId: string; // 12-char Short UUID
   emailMasked: string; // e.g. ab***@example.com
+  nickname: string | null; // V1.2: auth-core raw_user_meta_data.nickname; null when absent/legacy accounts
   primaryRole: z.infer<typeof BusinessRoleSchema>;
   effectiveRoles: Array<z.infer<typeof BusinessRoleSchema>>;
   adminAccount: { id: string; displayName: string; isPermanentPrimary: boolean } | null;
@@ -376,7 +387,8 @@ ON dream.audit_logs (target_type, target_id, created_at DESC);
 
 1. **`auth-core` 风控与认证参数强对齐（覆盖 PRD `§8.2`）**：
    - 开放通道：`global.login_email = true`、`global.login_phone = false`、`global.allow_register = true/false`（全站维护返回 `503 MAINTENANCE_MODE`）；
-   - 密码规则：$\ge 8$ 位，须同时含大写字母、小写字母、数字与特殊字符；注册前置校验 6 位邮箱验证码通过后账号直接置为 `ACTIVE`（历史存量 `ACCOUNT_NOT_CONFIRMED` 账号支持登录页就地重发激活验证，受 `60s` 冷却限制）；
+   - 密码规则（2026-12-02 调整）：$\ge 8$ 位，且在「英文字母 / 数字 / 特殊字符」三类中**至少包含 2 类**；前端实时清单与后端采用同一判定口径（`/[A-Za-z]/`、`/[0-9]/`、`/[^A-Za-z0-9]/` 三类计数 $\ge 2$）。**复杂度只在密码写入入口强制**：`authCore.plugin.ts` 在 `/api/auth/v1` 作用域挂载 `authBodyPolicyHook`（`preValidation`），对 `POST /signup`、`POST /reset-password` 与 `PUT /user` 的 `newPassword` 执行 2 类校验；`DreamValidationService.validatePasswordPolicy` 仅保留最小长度校验，避免 auth-core 在**登录**时复用同一方法而把复杂度规则误施加到存量账号（登录仅校验长度，保持向后兼容）；注册前置校验 6 位邮箱验证码通过后账号直接置为 `ACTIVE`（历史存量 `ACCOUNT_NOT_CONFIRMED` 账号支持登录页就地重发激活验证，受 `60s` 冷却限制）；
+   - **注册昵称（V1.2）**：注册表单必填昵称，`trim` 后 1–30 个 Unicode 字符，随 `signup` 的 `data.nickname` 写入 auth-core 账号元数据；前端登录后由 `GET /api/dream/v1/me/context` 的 `nickname` 回填（个人资料页与改名成功后再以 `GET /api/auth/v1/user` 读取 `raw_user_meta_data.nickname` 复核），任一路径缺失时回退 `username`，再缺失则展示默认称呼；个人中心修改昵称统一走 `PUT /api/auth/v1/user` 的 `data.nickname` 合并更新（当前 `updateProfile` 以 `username` 承载昵称的旧实现必须移除，避免中文昵称被 `username` ASCII 规则拒绝）；
    - 防错码与锁号：登录连续输错密码达 **`2` 次**返回 `CAPTCHA_REQUIRED` 触发图形验证码（单张有效 **`300s`**，刷新受限流保护）；连续输错达 **`5` 次**触发 `ACCOUNT_LOCKED` 锁定 **`24` 小时**（响应返回精确剩余解锁秒数，找回密码重设成功后自动解锁并吊销全端 Refresh Token）；
    - 邮箱验证码与换绑：6 位数字验证码有效 **`120s`**，重发冷却 **`60s`** + 每日限额，同邮箱同场景单码连错 **`5` 次**立即作废（`TOO_MANY_FAILED_ATTEMPTS`）；安全换绑第 1 步校验旧邮箱后签发单次消费 `securityToken`（TTL **`600s`**，超时返回 `SECURITY_TOKEN_INVALID` 退回第 1 步），第 2 步换绑成功后原旧邮箱即刻释放可供重注（**封禁账号永久保留原邮箱占位严禁释放**），下游 M4 邮件与 M1B/管理员展示统一实时读取最新账号邮箱；
    - 登录保持周期：`rememberMe = true` Refresh Token 有效期 **7 天**，`false` 仅本次会话有效。
@@ -399,6 +411,8 @@ ON dream.audit_logs (target_type, target_id, created_at DESC);
 | **账号注销与并发「建档/授任」竞态产生孤儿身份** | 中 | 低 | **[V1.1.1 已加固 M0A]** `BaseMapper.lockAccountScope` 收敛 `pg_advisory_xact_lock(hashtext(accountId))`；`deactivateSelf` 与 `grantAdmin` 均在锁内通过 `AuthAccountPort.findByIds(..., client)` 复核实时状态与邮箱（防重复注销/换绑/停用并发）；M1A/M1B 建档写路径落地时必须同取 `lockAccountScope` + 事务内复核 |
 | **账号被封禁后 15 分钟 Access Token 窗口期内执行高危财务或注销操作** | 高 | 低 | 所有高危操作（M0A 管理员写/注销、M5A、M5B、M2B、M1B 离职）统一叠加策略 B `verifyActiveAccount` 实时调用 `GET /api/auth/v1/user` 核验封禁与停用态 |
 | **Email 查验接口被滥用枚举全平台已注册用户** | 中 | 中 | `/api/dream/v1/admin/admins/lookup` 仅对唯一永久主管理员开放且叠加策略 B 验活与频控，仅接受完整精准 Email，严禁模糊搜索或返回未绑定普通用户列表，响应统一脱敏 `emailMasked` |
+| **昵称写入 auth-core 元数据失败 / 历史账号无昵称** | 低 | 中 | 注册昵称与 signup 同一次请求写入 `data.nickname`；`/me/context` 与 `GET /api/auth/v1/user` 双通道回填，缺失时依次回退 `username` 与前端默认称呼，绝不阻断登录、角色解析与工作台进入 |
+| **昵称超长或 Unicode 校验绕过导致 UI 溢出/XSS** | 低 | 低 | 注册页与个人中心编辑框统一 `trim` + 30 个 Unicode 字符上限并置 `maxlength`；后端 `authBodyPolicyHook` 在 `/signup` 与 `PUT /user` 写入前强制要求 1–30 字符且拒绝控制字符/零宽字符，`AuthAccountAdapter` 读取端再以 1–30 上限兜底（超限按 `null` 处理）；昵称仅作为纯文本字符串进入 DTO，前端使用 Vue 默认转义渲染（严禁 `v-html`），且不参与任何 SQL、鉴权或日志索引 |
 | **生产环境 `auth-core` 邮件验证码发送阻塞或失败** | 高 | 中 | 将 `authCore.plugin.ts` 的 `notificationAdapter.sendEmail` 接入 `@topeetop/notification-core` `NotificationManager`（配置 `relay` 走 TaskRelay 异步投递 + 幂等键 + 重试），严禁同步阻塞 HTTP 线程或生产留存 mock |
 
 ---
@@ -414,6 +428,7 @@ ON dream.audit_logs (target_type, target_id, created_at DESC);
 | **Phase 5: V1.1 治理表结构与核心服务** | `db-schema` + `dream-core` | 直接重写 `db-schema/schema.sql` 与 `seed_dev.sql`；升级 `AdminAccountMapper` / `IdentityContextService`（`isPermanentPrimary`）；新增 `AuditLogMapper`、`AdminGovernanceService`、`AccountLifecycleService` 及完整 DI 白盒单测 | @Backend | ✅ 已完成 | 2 天 |
 | **Phase 6: V1.1 路由守卫、发信与 SSE** | `dream-backend` | 新增 `requirePermanentMasterAdmin`、`AdminAccountController`（`/admin/admins/*`）、`MeController` 注销与头像预签名接口；`authCore.plugin.ts` 对接 `NotificationManager`（TaskRelay）；撤销接入 `SseHub` 降级推送；编写初始化与应急恢复 CLI 脚本及集成测试 | @Backend | ✅ 已完成 | 2 天 |
 | **Phase 7: V1.1 统一外壳与安全二级页** | `dream-frontend` | 统一全模块 `56–64px` 顶栏与 Email 顶部留白防遮挡；落地 `/account/change-password`、`/account/change-email`、`/account/security` 与 `/admin/admins`（Mode A 客户端搜索排序、普通管理员只读、`ⓘ` 应急说明浮层、零审计外显）；完善 L3 清理缓存不掉线、SSE 实时降级与零技术词双语错误码 | @Frontend | ✅ 已完成 | 2 天 |
+| **Phase 8: V1.2 注册昵称与账号上下文** | `dream-core` + `dream-backend` + `dream-frontend`（无 DB 迁移） | `AuthAccountSummary` 增加 `nickname`（适配器读 `raw_user_meta_data`）；`MeContextDto` 与 `/me/context` 输出 `nickname`；注册页新增必填昵称并随 `signup.data` 提交，`authBodyPolicyHook` 服务端强制校验并写入；个人中心改名改走 `data.nickname` 并刷新上下文；补齐 `IdentityContextService`/适配器/密码策略单测与前端注册/资料页单测 | @Backend / @Frontend | ✅ 已完成 | 0.5 天 |
 
 ---
 
@@ -458,6 +473,7 @@ ON dream.audit_logs (target_type, target_id, created_at DESC);
 | **异步任务与实时推送** | 优先 TaskRelay 异步发信；浏览器实时推送走 `@topeetop/notification-core` SSE | `authCore.plugin.ts` 接入 `NotificationManager`（TaskRelay）；撤销管理员走 `SseHub` 推送 `ROLE_CONTEXT_INVALIDATED` | **通过** |
 | **文件与媒体直传** | S3 预签名 `PUT` + `vue-cropper` 交互裁切转 WebP 直传，公开/私密分桶 | 个人头像选图不限原图大小（JPG/PNG/WebP），前端经 `vue-cropper` 1:1 选取区域并缩放导出 `256×256` WebP（$\le 2\text{MB}$）直传公开头像前缀 | **通过** |
 | **认证解耦与安全检查** | 零 `auth-core` 角色依赖、IDOR 隔离、策略 B 实时验活、PII 双端脱敏、测试后门限定 `test` | 全部 6 项强制安全检查闭环，唯一永久主管理员受 DB 唯一索引 + 双重守卫硬保护 | **通过** |
+| **账号昵称归口** | 昵称属于 auth-core 自然人账号展示资料，Dream 本地不重复建表；`signup.data.nickname` 与 `PUT /user.data.nickname` 单一写入源 | `AuthAccountPort` 增加只读 `nickname`；`MeContextDto.nickname` 仅用于展示，不参与角色/鉴权/路由；无 DB 迁移 | **通过** |
 | **语言中立与 UI/文案规范** | `dream-core` 零硬编码中文、100% Tailwind CSS、去技术词、前端不展示审计日志 | 全量大写 `errorCode` + 英文 `ApiError`，前端 `vue-i18n` 自然表达、统一外壳防遮挡、`ⓘ` 折叠应急说明、零审计外显 | **通过** |
 | **遥测与日志** | `@topeetop/telemetry-core` stdout JSON + `trace_id` + 敏感字段脱敏 | 透传 `trace_id` 至日志与 `dream.audit_logs`，自动脱敏密码/Token/securityToken/Email | **通过** |
 
@@ -467,6 +483,7 @@ ON dream.audit_logs (target_type, target_id, created_at DESC);
 
 - **假设 1（`auth-core` 内部适配能力）**：`dream-backend` 在同进程挂载 `auth-core`（`MOUNT_AUTH_PLUGIN=true`）的前提下，`AuthAccountPort` 可直接复用同库或内部受控服务适配器按精准 Email 查询账号状态与停用账号；若未来 `auth-core` 拆分为独立部署服务，仅需替换 `AuthAccountPort` 实现为带服务间鉴权的内部 HTTP 客户端，`dream-core` 领域服务零改动。
 - **假设 2（协议正文录入）**：《用户服务协议》与《隐私保护政策》由法务与产品定稿后写入 `cms.documents`（`status = 'published'`），`PolicyController` 自动下发最新中英文版本并在注册时固化版本号。
+- **假设 3（昵称元数据承载）**：`@topeetop/auth-core` 的 `signup` 与 `updateUser` 均支持 `data` 字段并落盘至 `raw_user_meta_data`；Dream 以 `data.nickname` 作为昵称唯一写入通道。若未来 auth-core 调整该字段语义，仅需替换 `AuthAccountPort` 适配器的映射实现与前端读取键，Dream 领域服务与 API 契约不变。
 - **待定 1（开发库与生产初始化唯一永久主管理员）**：开发库直接重建/重跑 `db-schema/schema.sql` 与 `seed_dev.sql` 即可生效唯一永久主管理员；未采用开发种子的空白生产/预发库需运行一次 `scripts/bootstrap-master-admin.ts --email=<owner_email> --name=<display_name>` 确立唯一 `is_permanent_primary = TRUE` 记录，方可在前端解锁管理员增撤与 M5A/M5B 资金终审功能。
 - **已拍板 2（`auth-core` 宕机时的发薪/终审策略 · 方案 A）**：`verifyActiveAccount` 坚持硬 `fail-closed`（`503 AUTH_SERVICE_UNAVAILABLE`），绝不降级放行；故障期间暂停当批 M5A/M5B 终审打款，待 `auth-core` 恢复后由永久主管理员按 §7.3 连续性 SOP 人工续跑确认。
 - **已拍板 3（`recover-master-admin.ts` 审批强度 · 方案 A）**：保持「受控单人运维 CLI + `--approver` 审计登记 + 强制 `MASTER_ADMIN_RECOVERY` 审计告警」，安全边界依赖生产 `DB_URL` 最小权限隔离（文档已移除“技术层双人审批”表述）。

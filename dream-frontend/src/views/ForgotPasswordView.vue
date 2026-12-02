@@ -170,17 +170,20 @@
               <span :class="passwordStrength.minLength ? 'text-emerald-700 font-semibold' : 'text-slate-600'">
                 {{ passwordStrength.minLength ? '✓' : '○' }} {{ t('auth.passwordRules.minLength') }}
               </span>
-              <span :class="passwordStrength.hasUppercase ? 'text-emerald-700 font-semibold' : 'text-slate-600'">
-                {{ passwordStrength.hasUppercase ? '✓' : '○' }} {{ t('auth.passwordRules.uppercase') }}
-              </span>
-              <span :class="passwordStrength.hasLowercase ? 'text-emerald-700 font-semibold' : 'text-slate-600'">
-                {{ passwordStrength.hasLowercase ? '✓' : '○' }} {{ t('auth.passwordRules.lowercase') }}
+              <span :class="passwordStrength.hasLetter ? 'text-emerald-700 font-semibold' : 'text-slate-600'">
+                {{ passwordStrength.hasLetter ? '✓' : '○' }} {{ t('auth.passwordRules.letters') }}
               </span>
               <span :class="passwordStrength.hasDigit ? 'text-emerald-700 font-semibold' : 'text-slate-600'">
                 {{ passwordStrength.hasDigit ? '✓' : '○' }} {{ t('auth.passwordRules.digit') }}
               </span>
-              <span :class="passwordStrength.hasSpecial ? 'text-emerald-700 font-semibold' : 'text-slate-600'" class="sm:col-span-2">
+              <span :class="passwordStrength.hasSpecial ? 'text-emerald-700 font-semibold' : 'text-slate-600'">
                 {{ passwordStrength.hasSpecial ? '✓' : '○' }} {{ t('auth.passwordRules.special') }}
+              </span>
+              <span
+                :class="passwordStrength.categoryCount >= 2 ? 'text-emerald-700 font-semibold' : 'text-slate-600'"
+                class="sm:col-span-2"
+              >
+                {{ passwordStrength.categoryCount >= 2 ? '✓' : '○' }} {{ t('auth.passwordRules.atLeastTwo') }}
               </span>
             </div>
           </div>

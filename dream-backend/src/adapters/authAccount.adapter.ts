@@ -28,6 +28,7 @@ interface AuthCoreUserRow {
   deleted_at: Date | string | null;
   failed_login_attempts?: number | null;
   created_at?: Date | string | null;
+  raw_user_meta_data?: { nickname?: unknown } | null;
 }
 
 function toOptionalDate(value: Date | string | null | undefined): Date | null {
@@ -54,12 +55,31 @@ function resolveAccountStatus(row: AuthCoreUserRow, nowMs: number = Date.now()):
   return 'ACTIVE';
 }
 
+function resolveNickname(row: AuthCoreUserRow): string | null {
+  const metadata = row.raw_user_meta_data;
+  if (!metadata || typeof metadata !== 'object') {
+    return null;
+  }
+  const nickname = metadata.nickname;
+  if (typeof nickname !== 'string') {
+    return null;
+  }
+  const trimmed = nickname.trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+  // Enforce the 1-30 code point nickname contract at read time so malformed or
+  // legacy metadata can never surface an overlong nickname through the API.
+  return Array.from(trimmed).length <= 30 ? trimmed : null;
+}
+
 function mapUserRow(row: AuthCoreUserRow): AuthAccountSummary {
   const bannedUntil = toOptionalDate(row.banned_until);
   const status = resolveAccountStatus(row);
   return {
     id: row.id,
     email: row.email,
+    nickname: resolveNickname(row),
     emailConfirmedAt: toOptionalDate(row.email_confirmed_at),
     bannedUntil: status === 'BANNED' ? bannedUntil : null,
     lockedUntil: status === 'LOCKED' ? bannedUntil : null,
@@ -141,16 +161,25 @@ export class AuthAccountAdapter implements AuthAccountPort {
     }
 
     const userProvider = this.createUserProvider(client);
-    let rowGroups: AuthCoreUserRow[][];
+    const rowGroups: AuthCoreUserRow[][] = [];
     if (client && uniqueIds.length > 1) {
-      rowGroups = [];
       for (const id of uniqueIds) {
-        rowGroups.push((await userProvider.findUserById(id)) as AuthCoreUserRow[]);
+        try {
+          rowGroups.push((await userProvider.findUserById(id)) as AuthCoreUserRow[]);
+        } catch {
+          // A single failing account lookup degrades to "no account" without
+          // dropping emailMasked for the rest of the list.
+        }
       }
     } else {
-      rowGroups = (await Promise.all(
+      const results = await Promise.allSettled(
         uniqueIds.map((id) => userProvider.findUserById(id))
-      )) as AuthCoreUserRow[][];
+      );
+      for (const result of results) {
+        if (result.status === 'fulfilled') {
+          rowGroups.push(result.value as AuthCoreUserRow[]);
+        }
+      }
     }
 
     for (const rows of rowGroups) {

@@ -37,6 +37,7 @@ export interface UserInfo {
   gender?: string;
   avatar?: string;
   avatar_url?: string;
+  raw_user_meta_data?: { nickname?: string } | null;
 }
 
 function readStoredJson<T>(key: string): T | null {
@@ -84,6 +85,13 @@ export const useAuthStore = defineStore('auth', () => {
   const emailMasked = computed<string>(
     () => dreamContext.value?.emailMasked ?? ''
   );
+  const nickname = computed<string>(
+    () =>
+      dreamContext.value?.nickname ||
+      userInfo.value?.nickname ||
+      userInfo.value?.username ||
+      ''
+  );
 
   let sseSource: EventSource | null = null;
 
@@ -105,7 +113,7 @@ export const useAuthStore = defineStore('auth', () => {
     userInfo.value = {
       ...info,
       avatar_url: info.avatar_url || info.avatar,
-      nickname: info.nickname || info.username,
+      nickname: info.nickname || info.raw_user_meta_data?.nickname || info.username,
     };
     if (typeof localStorage !== 'undefined' && typeof localStorage.setItem === 'function') {
       localStorage.setItem('user_info', JSON.stringify(userInfo.value));
@@ -213,6 +221,7 @@ export const useAuthStore = defineStore('auth', () => {
     password: string;
     verificationCode: string;
     agreements?: Array<{ key: string; version: number }>;
+    data?: Record<string, unknown>;
   }) {
     await apiSignup(payload);
     return true;
@@ -248,14 +257,18 @@ export const useAuthStore = defineStore('auth', () => {
     avatar?: string;
     gender?: string;
   }) {
-    await apiUpdateUser({
-      nickname: data.nickname,
-      username: data.nickname,
+    const payload: Parameters<typeof apiUpdateUser>[0] = {
       firstName: data.firstName,
       lastName: data.lastName,
       avatar: data.avatar,
       gender: data.gender,
-    });
+    };
+    if (data.nickname !== undefined) {
+      // auth-core username is ASCII-only and unique, so a nickname must be
+      // persisted through account metadata (raw_user_meta_data.nickname).
+      payload.data = { nickname: data.nickname };
+    }
+    await apiUpdateUser(payload);
     if (userInfo.value) {
       setUserInfo({
         ...userInfo.value,
@@ -268,6 +281,10 @@ export const useAuthStore = defineStore('auth', () => {
         avatar: data.avatar ?? userInfo.value.avatar,
         avatar_url: data.avatar ?? userInfo.value.avatar_url,
       });
+    }
+    if (data.nickname !== undefined) {
+      await fetchAuthUser();
+      await fetchDreamContext();
     }
   }
 
@@ -351,6 +368,7 @@ export const useAuthStore = defineStore('auth', () => {
     primaryRole,
     isPermanentPrimary,
     emailMasked,
+    nickname,
     hasAnyRole,
     login,
     register,

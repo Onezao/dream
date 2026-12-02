@@ -102,6 +102,7 @@ export interface RoleResolutionSnapshot {
 
 export interface MeContextDto extends RoleResolutionSnapshot {
   emailMasked: string;
+  nickname: string | null;
   studentProfiles: Array<{ id: string; nickname: string; avatarKey: string | null }>;
   preferences: { locale: 'zh-CN' | 'en-US'; timezone: string };
   currentStudentProfileId?: string;
@@ -149,6 +150,7 @@ export interface AvatarUploadUrlDto {
 export interface AuthAccountSummary {
   id: string;
   email: string;
+  nickname: string | null;
   emailConfirmedAt: Date | null;
   bannedUntil: Date | null;
   lockedUntil: Date | null;

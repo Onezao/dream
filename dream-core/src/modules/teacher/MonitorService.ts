@@ -10,10 +10,15 @@ import { AuditLogMapper } from '../../db/AuditLogMapper.js';
 import { MonitorProfileMapper } from '../../db/MonitorProfileMapper.js';
 import { StaffStatusLogMapper } from '../../db/StaffStatusLogMapper.js';
 import type { MonitorProfileRecord } from '../../types/teacherProfile.types.js';
-import { AuthAccountPort, maskEmailAddress } from '../identity/identity.types.js';
+import {
+  AuthAccountPort,
+  AuthAccountSummary,
+  maskEmailAddress,
+} from '../identity/identity.types.js';
 import {
   AppointMonitorSchema,
   FailClosedStaffLifecycleGuardStub,
+  MonitorListItemDto,
   StaffAccountLookupResult,
   StaffLifecycleGuardPort,
   StaffRoleInvalidationPort,
@@ -229,10 +234,35 @@ export class MonitorService {
   }
 
   /**
-   * Lists all non-deleted monitor profiles.
+   * Lists all non-deleted monitor profiles enriched with server-side masked account emails.
+   * Missing port, missing account, or a failing batch degrades each `emailMasked` to `null`.
    */
-  async listMonitors(): Promise<MonitorProfileRecord[]> {
-    return this.monitorProfileMapper.listAll();
+  async listMonitors(): Promise<MonitorListItemDto[]> {
+    const records = await this.monitorProfileMapper.listAll();
+    const accountIds = Array.from(
+      new Set(
+        records
+          .map((record) => record.accountId)
+          .filter((accountId): accountId is string => Boolean(accountId))
+      )
+    );
+
+    let accounts = new Map<string, AuthAccountSummary>();
+    if (accountIds.length > 0 && this.accountLookupPort) {
+      try {
+        accounts = await this.accountLookupPort.findByIds(accountIds);
+      } catch {
+        accounts = new Map();
+      }
+    }
+
+    return records.map((record) => {
+      const account = accounts.get(record.accountId);
+      return {
+        ...record,
+        emailMasked: account ? maskEmailAddress(account.email) : null,
+      };
+    });
   }
 
   /**

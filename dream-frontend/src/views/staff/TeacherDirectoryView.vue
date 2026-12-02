@@ -969,6 +969,12 @@ onBeforeUnmount(() => {
                       {{ resolveTeacherMonitorName(teacher) }}
                     </span>
                   </p>
+                  <p
+                    v-if="teacher.emailMasked"
+                    class="mt-0.5 truncate text-[12px] font-medium text-slate-500"
+                  >
+                    {{ teacher.emailMasked }}
+                  </p>
                 </div>
               </div>
               <span

@@ -23,6 +23,7 @@ declare module '@topeetop/auth-core' {
 
   export class SystemConfigService {
     constructor(deps: { db: AuthDbAdapter });
+    getInt(key: string, fallback?: number): Promise<number>;
   }
 
   export class ValidationService {

@@ -379,6 +379,7 @@ describe('Admin Governance, Account Lifecycle, Avatar Upload & SSE Ticket Tests'
               deleted_at: null,
               created_at: new Date('2026-11-01T00:00:00Z'),
               failed_login_attempts: 0,
+              raw_user_meta_data: { nickname: '  Ops Lead  ' },
             },
           ])
           .mockResolvedValueOnce([
@@ -397,6 +398,7 @@ describe('Admin Governance, Account Lifecycle, Avatar Upload & SSE Ticket Tests'
       const found = await adapter.findByEmail('OPS@Topee.Top');
       expect(found?.id).toBe('acc001');
       expect(found?.accountStatus).toBe('ACTIVE');
+      expect(found?.nickname).toBe('Ops Lead');
       expect((mockDb.executeQuery as jest.Mock).mock.calls[0][1]).toEqual(['ops@topee.top']);
 
       const byIds = await adapter.findByIds(['acc001', 'acc001']);
@@ -455,6 +457,25 @@ describe('Admin Governance, Account Lifecycle, Avatar Upload & SSE Ticket Tests'
       expect(queryMock).toHaveBeenCalledTimes(5);
       expect(queryMock.mock.calls[2][0]).toContain('UPDATE tauth.users');
       expect(queryMock.mock.calls[3][0]).toContain('DELETE FROM tauth.sessions');
+    });
+
+    it('AuthAccountAdapter should drop overlong nicknames from account metadata', async () => {
+      const mockDb = {
+        executeQuery: jest.fn().mockResolvedValueOnce([
+          {
+            id: 'acc001',
+            email: 'ops@topee.top',
+            email_confirmed_at: new Date('2026-11-01T00:00:00Z'),
+            banned_until: null,
+            deleted_at: null,
+            raw_user_meta_data: { nickname: 'x'.repeat(31) },
+          },
+        ]),
+      } as unknown as DatabaseService;
+
+      const adapter = new AuthAccountAdapter(mockDb);
+      const found = await adapter.findByEmail('ops@topee.top');
+      expect(found?.nickname).toBeNull();
     });
 
     it('POST /api/notification/v1/ticket should issue an SSE ticket for valid RS256 Bearer JWT', async () => {

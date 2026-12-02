@@ -9,6 +9,7 @@ export interface DreamContext {
   accountId?: string;
   emailMasked?: string;
   email?: string;
+  nickname?: string | null;
   primaryRole: BusinessRole;
   effectiveRoles: BusinessRole[];
   adminAccount: { id: string; displayName?: string; isPermanentPrimary?: boolean } | null;
@@ -387,6 +388,7 @@ export function signup(data: {
   verificationCode: string;
   username?: string;
   agreements?: Array<{ key: string; version: number }>;
+  data?: Record<string, unknown>;
 }) {
   return request('/api/auth/v1/signup', {
     method: 'POST',
@@ -422,7 +424,6 @@ export function updateUser(data: {
   lastName?: string;
   data?: Record<string, unknown>;
   username?: string;
-  nickname?: string;
   avatar?: string;
   gender?: string;
 }) {

@@ -9,13 +9,51 @@ import {
 import { clearL3Snapshots } from '../src/utils/l3Cache';
 
 describe('Auth UI Helpers & Cache Isolation', () => {
-  it('validatePasswordStrength enforces min 8 chars + upper + lower + digit + special', () => {
-    expect(validatePasswordStrength('Ab1!').valid).toBe(false);
-    expect(validatePasswordStrength('abcdefgh1!').valid).toBe(false);
-    expect(validatePasswordStrength('ABCDEFGH1!').valid).toBe(false);
-    expect(validatePasswordStrength('Abcdefgh!').valid).toBe(false);
-    expect(validatePasswordStrength('Abcdefgh1').valid).toBe(false);
+  it('validatePasswordStrength enforces min 8 chars + at least 2 of letters/digits/special', () => {
+    // A single category is never enough, even at 8+ characters.
+    expect(validatePasswordStrength('abcdefgh').valid).toBe(false);
+    expect(validatePasswordStrength('12345678').valid).toBe(false);
+    expect(validatePasswordStrength('!@#$%^&*').valid).toBe(false);
+
+    // Any two categories pass.
+    expect(validatePasswordStrength('abcdefg1').valid).toBe(true);
+    expect(validatePasswordStrength('abcdefg!').valid).toBe(true);
+    expect(validatePasswordStrength('1234567!').valid).toBe(true);
+
+    // Below the 8-character minimum, even with two categories.
+    expect(validatePasswordStrength('abc123!').valid).toBe(false);
+
+    // Existing valid case (letters + digit + special).
     expect(validatePasswordStrength('Abcdef1!').valid).toBe(true);
+  });
+
+  it('validatePasswordStrength reports category flags and count', () => {
+    expect(validatePasswordStrength('abcdefgh')).toMatchObject({
+      valid: false,
+      minLength: true,
+      hasLetter: true,
+      hasDigit: false,
+      hasSpecial: false,
+      categoryCount: 1,
+    });
+
+    expect(validatePasswordStrength('Abcdef1!')).toMatchObject({
+      valid: true,
+      minLength: true,
+      hasLetter: true,
+      hasDigit: true,
+      hasSpecial: true,
+      categoryCount: 3,
+    });
+
+    expect(validatePasswordStrength('abc123!')).toMatchObject({
+      valid: false,
+      minLength: false,
+      hasLetter: true,
+      hasDigit: true,
+      hasSpecial: true,
+      categoryCount: 3,
+    });
   });
 
   it('isValidEmail validates email format', () => {

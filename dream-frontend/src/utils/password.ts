@@ -3,26 +3,26 @@
 export interface PasswordStrengthResult {
   valid: boolean;
   minLength: boolean;
-  hasUppercase: boolean;
-  hasLowercase: boolean;
+  hasLetter: boolean;
   hasDigit: boolean;
   hasSpecial: boolean;
+  categoryCount: number;
 }
 
 export function validatePasswordStrength(password: string): PasswordStrengthResult {
   const minLength = password.length >= 8;
-  const hasUppercase = /[A-Z]/.test(password);
-  const hasLowercase = /[a-z]/.test(password);
+  const hasLetter = /[A-Za-z]/.test(password);
   const hasDigit = /[0-9]/.test(password);
   const hasSpecial = /[^A-Za-z0-9]/.test(password);
+  const categoryCount = [hasLetter, hasDigit, hasSpecial].filter(Boolean).length;
 
   return {
-    valid: minLength && hasUppercase && hasLowercase && hasDigit && hasSpecial,
+    valid: minLength && categoryCount >= 2,
     minLength,
-    hasUppercase,
-    hasLowercase,
+    hasLetter,
     hasDigit,
     hasSpecial,
+    categoryCount,
   };
 }
 

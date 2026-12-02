@@ -28,11 +28,7 @@
       <div class="min-w-0 flex-1">
         <div class="flex flex-wrap items-center gap-1.5">
           <h2 class="truncate text-[17px] font-bold text-slate-900">
-            {{
-              authStore.userInfo?.nickname ||
-              authStore.userInfo?.username ||
-              t('auth.profile.defaultUser')
-            }}
+            {{ authStore.nickname || t('auth.profile.defaultUser') }}
           </h2>
           <button
             type="button"
@@ -279,6 +275,7 @@
         <div v-if="editPopup.type === 'nickname'" class="space-y-4">
           <DreamFormInput
             v-model="editForm.nickname"
+            :maxlength="30"
             :label="t('auth.profile.editNickname')"
             :placeholder="t('auth.profile.editNicknamePlaceholder')"
           />
@@ -921,7 +918,7 @@ function openEdit(type: 'nickname' | 'avatar') {
   editPopup.visible = true;
   if (type === 'nickname') {
     editPopup.title = t('auth.profile.editNickname');
-    editForm.nickname = authStore.userInfo?.nickname || '';
+    editForm.nickname = authStore.nickname || '';
     editForm.firstName =
       authStore.userInfo?.firstName || authStore.userInfo?.first_name || '';
     editForm.lastName = authStore.userInfo?.lastName || authStore.userInfo?.last_name || '';
@@ -939,6 +936,10 @@ async function handleSave() {
     if (editPopup.type === 'nickname') {
       if (!editForm.nickname.trim()) {
         Toast({ message: t('auth.profile.nicknameEmpty'), theme: 'error' });
+        return;
+      }
+      if (Array.from(editForm.nickname.trim()).length > 30) {
+        Toast({ message: t('auth.profile.nicknameTooLong'), theme: 'error' });
         return;
       }
       await authStore.updateProfile({

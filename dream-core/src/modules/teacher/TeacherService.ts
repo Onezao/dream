@@ -28,11 +28,17 @@ import type {
 import { AuditHelper } from '../shared/AuditHelper.js';
 import { CycleAnchorCalculator } from '../shared/CycleAnchorCalculator.js';
 import { SystemConfigService } from '../shared/SystemConfigService.js';
-import { AuthAccountPort, maskEmailAddress } from '../identity/identity.types.js';
+import {
+  AuthAccountPort,
+  AuthAccountSummary,
+  maskEmailAddress,
+} from '../identity/identity.types.js';
 import {
   CreateTeacherSchema,
   FailClosedStaffLifecycleGuardStub,
+  MonitorTeacherListItemDto,
   PublicTeacherCardDto,
+  StaffTeacherListItemDto,
   StaffAccountLookupResult,
   StaffLifecycleGuardPort,
   StaffRoleInvalidationPort,
@@ -913,20 +919,60 @@ export class TeacherService implements TeacherPricingQueryPort, TeacherAvailabil
   }
 
   /**
-   * Lists all non-deleted teachers with monitor and price tier details (Admin view).
+   * Aggregates masked account emails for staff teacher list projections in a single batch call.
+   * Missing port, missing account, or a failing batch degrades each `emailMasked` to `null`.
    */
-  async listAdminTeachers(client?: PoolClient): Promise<TeacherProfileWithDetailsRecord[]> {
-    return this.teacherProfileMapper.findAllWithDetails(client);
+  private async attachEmailMasked<T extends { accountId: string | null }>(
+    records: T[]
+  ): Promise<Array<T & { emailMasked: string | null }>> {
+    const accountIds = Array.from(
+      new Set(
+        records
+          .map((record) => record.accountId)
+          .filter((accountId): accountId is string => Boolean(accountId))
+      )
+    );
+
+    let accounts = new Map<string, AuthAccountSummary>();
+    if (accountIds.length > 0 && this.accountLookupPort) {
+      try {
+        accounts = await this.accountLookupPort.findByIds(accountIds);
+      } catch {
+        accounts = new Map();
+      }
+    }
+
+    return records.map((record) => {
+      const account = record.accountId ? accounts.get(record.accountId) : undefined;
+      return {
+        ...record,
+        emailMasked: account ? maskEmailAddress(account.email) : null,
+      };
+    });
   }
 
   /**
-   * Lists non-deleted teacher profiles assigned to a given monitor.
+   * Lists all non-deleted teachers with monitor and price tier details (Admin view),
+   * enriched with server-side masked account emails.
+   */
+  async listAdminTeachers(client?: PoolClient): Promise<StaffTeacherListItemDto[]> {
+    const records = await this.teacherProfileMapper.findAllWithDetails(client);
+    return this.attachEmailMasked(records);
+  }
+
+  /**
+   * Lists non-deleted teacher profiles assigned to a given monitor,
+   * enriched with server-side masked account emails.
    */
   async listMonitorTeachers(
     monitorProfileId: string,
     client?: PoolClient
-  ): Promise<TeacherProfileRecord[]> {
-    return this.teacherProfileMapper.findByMonitorProfileId(monitorProfileId, client);
+  ): Promise<MonitorTeacherListItemDto[]> {
+    const records = await this.teacherProfileMapper.findByMonitorProfileId(
+      monitorProfileId,
+      client
+    );
+    return this.attachEmailMasked(records);
   }
 
   /**

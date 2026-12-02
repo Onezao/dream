@@ -4,7 +4,9 @@ import type { PoolClient } from 'pg';
 import { ApiError } from '@topeetop/shared-core';
 import { z } from 'zod';
 import type {
+  MonitorProfileRecord,
   TeacherGalleryPhoto,
+  TeacherProfileRecord,
   TeacherProfileStatus,
   TeacherProfileWithDetailsRecord,
 } from '../../types/teacherProfile.types.js';
@@ -232,6 +234,29 @@ export interface TeacherAvailabilityQueryPort {
  */
 export interface StaffRoleInvalidationPort {
   invalidateAccounts(accountIds: string[]): Promise<void>;
+}
+
+/**
+ * Staff management list projection for teachers (admin/monitor views).
+ * `emailMasked` is aggregated via AuthAccountPort.findByIds and must never expose plaintext email.
+ */
+export interface StaffTeacherListItemDto extends TeacherProfileWithDetailsRecord {
+  emailMasked: string | null;
+}
+
+/**
+ * Monitor-view teacher list projection (targeted monitor query, no admin-only joins).
+ */
+export interface MonitorTeacherListItemDto extends TeacherProfileRecord {
+  emailMasked: string | null;
+}
+
+/**
+ * Staff management list projection for monitors (admin view).
+ * `emailMasked` is aggregated via AuthAccountPort.findByIds and must never expose plaintext email.
+ */
+export interface MonitorListItemDto extends MonitorProfileRecord {
+  emailMasked: string | null;
 }
 
 export interface PublicTeacherCardDto {

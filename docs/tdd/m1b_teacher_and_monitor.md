@@ -9,7 +9,7 @@
 | **关联底座 / 规范 TDD** | [TECHNICAL_MODULE_ARCHITECTURE.md](../TECHNICAL_MODULE_ARCHITECTURE.md) / [infra_shared_foundations.md](./infra_shared_foundations.md) / [m0a_auth_and_roles.md](./m0a_auth_and_roles.md) / [m0_workspace_shell.md](./m0_workspace_shell.md) / [m1a_student_profile.md](./m1a_student_profile.md) |
 | **文档状态** | 已评审定稿 (Approved - 完成红队审查与 3 项策略决策确认) |
 | **适用工程规范** | [GEMINI.md](../../GEMINI.md) / [TDD_STANDARDS.md](../TDD_STANDARDS.md) / [CODING_STANDARDS.md](../CODING_STANDARDS.md) / [BUSINESS_RULES.md](../BUSINESS_RULES.md) / [DESIGN.md](../../DESIGN.md) |
-| **创建与更新日期** | 2026-12-01 (红队修复并确认决策 A/B/C 默认方案定稿：落实 Fail-Closed `503 GUARD_NOT_READY` 装配断言、确立 `TeacherPricingQueryPort` 唯一有效价位真相源与 `00:00:05` 延迟容忍说明、`DELETE /price-schedule` 对齐 `08:30` 截点、`dismiss` 硬前置 `HANDOVER_FROZEN`、明确 `price_tiers` 标签派生契约、服务端主图裁切不变量校验及修正 `MonitorProfileMapper` 诊断表述) |
+| **创建与更新日期** | 2026-12-01 (红队修复并确认决策 A/B/C 默认方案定稿：落实 Fail-Closed `503 GUARD_NOT_READY` 装配断言、确立 `TeacherPricingQueryPort` 唯一有效价位真相源与 `00:00:05` 延迟容忍说明、`DELETE /price-schedule` 对齐 `08:30` 截点、`dismiss` 硬前置 `HANDOVER_FROZEN`、明确 `price_tiers` 标签派生契约、服务端主图裁切不变量校验及修正 `MonitorProfileMapper` 诊断表述) / 2026-12-02 (V1.2 补齐老师/班长管理卡片 `emailMasked` 列表契约、批量聚合与降级口径) |
 
 ---
 
@@ -53,6 +53,7 @@
    - 全部通过 Port 接口（DIP）对接 M0A（`AuthAccountPort`）、M1A（`TrialStudentHandoverPort`）、M1C/M2/M3/M5A（`StaffLifecycleGuardPort`、`PriceTierUsageCheckPort`）及 M4（`NotificationPort`），严守 `L2 -> L5` 无环架构。
 3. **`dream-backend` 镜像路由与控制器**：
    - 家长选课大厅（`/parent/teachers`）、班长工作台（`/monitor/teachers`）、老师本人只读名片与周模板（`/teacher/me/profile`、`/teacher/weekly-template`）、管理员工作台（`/admin/monitors`、`/admin/teachers`、`/admin/price-tiers`）。
+   - **V1.2 管理列表 Email 展示**：`/admin/teachers`、`/monitor/teachers`（老师管理列表）与 `/admin/monitors`（班长管理列表）的每个列表项统一补充 **`emailMasked`**（服务端经 `maskEmailAddress` 脱敏，如 `ab***@example.com`）；家长公开列表 `/parent/teachers` 物理不含 Email 字段，杜绝管理员邮箱向家长端外泄。
 4. **`dream-worker` TaskRelay 周期调度任务 (`Asia/Shanghai` · 5 位分钟级 Cron)**：
    - 每日 `00:05` (`5 0 * * *`) 执行「到达离职日 `D` 老师自动转为 `RESIGNED`」与「到达下轮首日预约调价计划生效切换」（优先以 `x-relay-scheduled-time` 转 UTC+8 日期为基准）；
    - 每日 `01:00` (`0 1 * * *`) 扫描超 7 天未完结的班长 `HANDOVER_FROZEN` 自动解冻并提醒管理员。
@@ -178,7 +179,7 @@ sequenceDiagram
 | `/api/dream/v1/parent/teachers/:id` | `GET` | `requireRole(['parent'])` | 老师公开详情（`accountHasPaidOrder` 为 `true` 时下发私有 `classinQrKey` 供调 `/files/read-url`） | - |
 | `/api/dream/v1/teacher/me/profile` | `GET` | `requireRole(['teacher'])` | 老师【我的名片】只读预览 DTO + 我的负责班长及微信二维码 Key | - |
 | `/api/dream/v1/teacher/weekly-template`<br>`/api/dream/v1/{monitor\|admin}/teachers/:id/weekly-template` | `GET` / `PUT` | 老师本人 / 负责班长 / `admin` | 读取/保存纯 2 色常规可约周模板（`PUT` 支持 `confirmConflicts` 二次确认且提示文案零学员姓名） | `SaveWeeklyTemplateSchema` |
-| `/api/dream/v1/{monitor\|admin}/teachers` | `GET` / `POST` | `monitor` / `admin` (+ 验活) | 班长/管理员共用统一老师列表（带派生状态微徽章与档案 5 项齐全度）；录入新老师（班长锁定本人，`accountEmail` 由服务端解析为 `accountId`，前端表单**严禁**手动输入 `accountId`） | `CreateTeacherSchema` |
+| `/api/dream/v1/{monitor\|admin}/teachers` | `GET` / `POST` | `monitor` / `admin` (+ 验活) | 班长/管理员共用统一老师列表（带派生状态微徽章与档案 5 项齐全度，**GET 列表项回填服务端脱敏 `emailMasked`**）；录入新老师（班长锁定本人，`accountEmail` 由服务端解析为 `accountId`，前端表单**严禁**手动输入 `accountId`） | `CreateTeacherSchema` |
 | `/api/dream/v1/admin/teachers/lookup` | `POST` | `requireRole(['admin'])` + 验活 | **仅限管理员**按邮箱检索 M0A 正常生效账号（防枚举脱敏返回 + 状态 `ELIGIBLE` \| `ALREADY_BOUND_TEACHER` \| `ELIGIBLE_REHIRE` \| `ACCOUNT_BANNED` \| `NOT_FOUND`；班长与普通角色禁止调用账号检索） | `LookupStaffAccountByEmailSchema` (`{ email }`) |
 | `/api/dream/v1/{monitor\|admin}/teachers/:id` | `GET` / `PATCH` | 负责班长 / `admin` (+ 验活) | 综合档案详情（`admin` 含只读变动日志）与编辑；**班长 `PATCH` 物理拒绝 `currentPriceTierId` / `monitorProfileId` 变更**；管理员触发立即改价且存在固定位/排期/`PENDING` 调价时须带 `confirmAffectedImpacts: true`（否则 `409` 返回影响数） | `UpdateTeacherSchema` |
 | `/api/dream/v1/admin/teachers/:id/logs` | `GET` | `requireRole(['admin'])` | 管理员在老师档案详情展开只读【档案变动日志】与状态流转轴（Mode C 分页） | Query `limit, offset` |
@@ -187,7 +188,7 @@ sequenceDiagram
 | `/api/dream/v1/admin/teachers/:id/resignation` | `POST` / `PATCH` / `DELETE` | `requireRole(['admin'])` + 验活 | 设置/变更/撤销老师离职日 `D`（`>= D` 四防线阻塞返回明细 + 一键催办小班主理人；**安全防线未接入时 Fail-Closed `503`**） | `TeacherResignationSchema` |
 | `/api/dream/v1/admin/teachers/:id/rehire` | `POST` | `requireRole(['admin'])` + 验活 | 已离职老师二次入职复用恢复（`RESIGNED -> ACTIVE`） | `RehireTeacherSchema` |
 | `/api/dream/v1/admin/teachers/:id/remind-group-dissolve` | `POST` | `requireRole(['admin'])` + 验活 | 针对阻断防线 C 的下级班长小班发送 M4 浅黄催办解散提醒 | `{ classId }` |
-| `/api/dream/v1/admin/monitors` | `GET` / `POST` | `requireRole(['admin'])` (+ 验活) | 全量班长列表（含脱敏邮箱、`isAccountBanned`、3 项负荷 + 待归集已结课下钻）与邮箱检索委任/复用恢复（`accountEmail` 由服务端解析为 `accountId`，前端表单**严禁**手动输入 `accountId`） | `AppointMonitorSchema` |
+| `/api/dream/v1/admin/monitors` | `GET` / `POST` | `requireRole(['admin'])` (+ 验活) | 全量班长列表（**列表项回填服务端脱敏 `emailMasked`**、`isAccountBanned`、3 项负荷 + 待归集已结课下钻）与邮箱检索委任/复用恢复（`accountEmail` 由服务端解析为 `accountId`，前端表单**严禁**手动输入 `accountId`） | `AppointMonitorSchema` |
 | `/api/dream/v1/admin/monitors/lookup` | `POST` | `requireRole(['admin'])` + 验活 | 按邮箱检索 M0A 正常生效账号（防枚举脱敏返回 + 状态 `ELIGIBLE` \| `ALREADY_ACTIVE_MONITOR` \| `HANDOVER_FROZEN` \| `ELIGIBLE_REHIRE` \| `ACCOUNT_BANNED` \| `NOT_FOUND`） | `LookupStaffAccountByEmailSchema` (`{ email }`) |
 | `/api/dream/v1/admin/monitors/:id/rebind` | `POST` | `requireRole(['admin'])` + 验活 | 单人/批量改绑在职老师、小班（前置拦截在途待付款单）及封禁班长试课档案 | `BulkRebindMonitorSchema` |
 | `/api/dream/v1/admin/monitors/:id/handover/start` & `cancel` | `POST` | `requireRole(['admin'])` + 验活 | 开启（非本人）/ 取消交接冻结 | - |
@@ -244,6 +245,27 @@ export const TeacherResignationSchema = z.object({
   resignationDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), // 北京时间 YYYY-MM-DD (UTC+8)
   reason: z.string().trim().max(200).optional(),
 });
+```
+
+**V1.2 管理列表统一投影契约（服务端脱敏，仅管理视图）**：
+
+```typescript
+// dream-core/src/modules/teacher/teacher.types.ts
+export interface StaffTeacherListItemDto extends TeacherProfileWithDetailsRecord {
+  // 由 AuthAccountPort.findByIds(accountIds) 批量聚合；无绑定账号/查询降级时为 null。
+  // 必须是 maskEmailAddress(account.email) 的结果，严禁返回完整明文 Email。
+  emailMasked: string | null;
+}
+
+export interface MonitorTeacherListItemDto extends TeacherProfileRecord {
+  // 班长视图使用 findByMonitorProfileId 定向查询后附加脱敏邮箱，不展开 admin 专属明细。
+  emailMasked: string | null;
+}
+
+export interface MonitorListItemDto extends MonitorProfileRecord {
+  // 同上；家长端公开老师列表不包含该字段。
+  emailMasked: string | null;
+}
 ```
 
 ---
@@ -395,6 +417,12 @@ ON dream.staff_status_logs (entity_type, entity_id, created_at DESC, id DESC);
    - 家长端选课大厅与班长/管理员老师列表采用 **Mode A（端侧全量 + Pinia 0ms 排序筛选）**，配合 **L3 `snapshots`** 仅缓存脱敏公开老师列表快照以支撑弱网/断网只读浏览；
    - 班长管理列表与价位字典全部写操作严格归 **L4 `NetworkOnly`**；
    - 家长端 UI 严禁出现“公开履历已脱敏”、“离线快照”、“不展示课酬”等研发自白文案。
+7. **管理列表脱敏 Email 批量聚合（V1.2）**：
+   - `TeacherService.listAdminTeachers()`、`TeacherService.listMonitorTeachers()` 与 `MonitorService.listMonitors()` 在返回前收集当前列表全部 `accountId`，**一次**调用 `AuthAccountPort.findByIds(accountIds)` 批量聚合账号邮箱，并对每项调用 `maskEmailAddress()` 生成 `emailMasked`；严禁逐条串行查询或在 Mapper 中跨库 JOIN auth-core 表；
+   - `listAdminTeachers()` 沿用 `findAllWithDetails()`；**`listMonitorTeachers()` 必须沿用 `findByMonitorProfileId()` 定向查询**，严禁先全表加载再内存过滤（避免随全校老师规模放大每次班长列表的查询成本）；
+   - `accountId` 为空（平台直管/未划拨老师）或账号查询失败时，`emailMasked` 降级为 `null`，**列表请求不得因此返回 500**；`findByIds` 必须按账号隔离失败（`Promise.allSettled` 或逐账号捕获），单个账号异常不得阻断整批；
+   - 完整明文 Email **只允许存在于后端适配器内存**，不得进入任何 DTO、日志、SSE 事件或端侧 IndexedDB；家长公开老师列表（`findPublicList`/`findPublicById`）的投影与缓存继续保持零 Email；
+   - 前端老师管理卡片在姓名/归属班长信息下方新增 `emailMasked` 展示行（`v-if` 非空，`truncate` 单行）；班长管理卡片沿用既有 `emailMasked` 展示位，仅需后端回填即可生效。不得在前端做截断式脱敏，也不得展示完整 Email。
 
 ---
 
@@ -409,6 +437,7 @@ ON dream.staff_status_logs (entity_type, entity_id, created_at DESC, id DESC);
 | **老师离职日 `D` 变更后未按新日期重过四防线导致漏交接** | 高 | 中 | `PATCH /admin/teachers/:id/resignation` 修改 `D` 时无条件按新 `D` 重新执行完整四防线校验，不缓存旧校验结果 |
 | **预约调价（设置或撤销）错过第 4 周周一 `08:30` 自动续费截点** | 高 | 中 | `POST` 与 `DELETE /price-schedule` 同口径校验 `now < fourthWeekMonday0830Utc8`，过截点一律返回 `400 PRICE_SCHEDULE_CUTOFF_PASSED` |
 | **跳过前端直接 PATCH 删除主图导致无主图或头像失配** | 中 | 中 | 服务端强制不变量校验：必须恰好 1 张 `isPrimary: true` 且主图变化时必须提供新 `avatarCropKey` 并同步 `avatar_crop_source_key`，否则 `400 PRIMARY_AVATAR_CROP_REQUIRED` |
+| **管理列表邮箱批量聚合失败拖垮列表或完整 Email 外泄** | 中 | 低 | 列表返回前仅一次 `AuthAccountPort.findByIds` 批量查询；单账号缺失/异常降级 `emailMasked: null` 不阻断整批；DTO 只输出 `maskEmailAddress()` 结果；家长公开列表与 L3 快照零 Email；日志与 SSE 严禁打印完整邮箱 |
 
 ---
 
@@ -429,6 +458,7 @@ ON dream.staff_status_logs (entity_type, entity_id, created_at DESC, id DESC);
 1. **IDOR 物理隔离**：班长写老师仅允许 `teacher.monitorProfileId === callerMonitorId`；家长公开 DTO 物理剔除 `accountId`、真实邮箱、离职/内部审计日志；管理员/班长变动日志对家长/老师完全不可见。
 2. **高危操作二次验活**：班长委任/改绑/解除、老师账号绑定/改价/离职/再入职、价位字典增停删启均强制叠加 `verifyActiveAccount`（策略 B）。
 3. **私有文件权限隔离**：`teacher_classin_qr` 与 `monitor_wechat_qr` 均通过 `S3_PRIVATE_BUCKET` + `POST /api/dream/v1/files/read-url` 鉴权读取（验证 `accountHasPaidOrder` 或登录关联关系）。
+4. **管理列表 PII 脱敏（V1.2）**：老师/班长管理列表的 `emailMasked` 必须在服务端 DTO 层由 `maskEmailAddress()` 生成后返回，完整明文 Email 不出后端；家长端公开老师列表与 L3 `snapshots` 物理不含 Email 字段；前端仅做纯文本展示，严禁自行拼接或反推完整邮箱。
 
 ### 7.2 监控、告警与回滚预案
 - **黄金指标**：`00:05` 离职/调价切轮批处理成功状态、`409 MONITOR_DISMISS_BLOCKED` / `409 TEACHER_RESIGN_BLOCKED` 明细告警、`403` 越权改价探测告警。
@@ -446,6 +476,7 @@ ON dream.staff_status_logs (entity_type, entity_id, created_at DESC, id DESC);
 | **端侧缓存与列表选型** | 老师/班长/字典列表采用 Mode A，公开列表支持 L3 离线只读，写走 L4 | 家长/教务老师列表 Mode A + 公开快照 L3 降级；管理写操作严守 L4 | **通过** |
 | **媒体直传与私有隔离** | 选图不限原图、相册 `768px` WebP、头像 `256×256`、QR 免压缩私有读取 | 完全对接 `infra_shared_foundations.md` `FILE_BIZ_POLICY_MAP` | **通过** |
 | **安全与语言中立** | IDOR、策略 B 验活、`dream-core` 零中文、家长端零技术自白 | `teacher.types.ts` 与 `ApiError` 全英文，家长端严格按 `AC-1B-10a` 去自白 | **通过** |
+| **PII 脱敏与列表投影** | Email 必须在服务端 DTO 层脱敏；管理列表展示 `emailMasked`，家长公开列表零 Email | 老师/班长管理列表经 `AuthAccountPort.findByIds` 批量聚合后 `maskEmailAddress()`；公开列表与 L3 快照物理不含 Email 字段 | **通过** |
 
 ---
 

@@ -9,6 +9,7 @@ import {
   BusinessRole,
 } from '@topeetop/dream-core';
 import { getConfig } from '../config/env.config.js';
+import { AuthAccountAdapter } from '../adapters/authAccount.adapter.js';
 
 export interface AuthUser {
   id: string; // 12-char account_id
@@ -47,7 +48,9 @@ export function setIdentityContextService(service: IdentityContextService): void
  */
 export function getIdentityContextService(): IdentityContextService {
   if (!identityContextService) {
-    identityContextService = new IdentityContextService();
+    identityContextService = new IdentityContextService({
+      authAccountPort: new AuthAccountAdapter(),
+    });
   }
   return identityContextService;
 }

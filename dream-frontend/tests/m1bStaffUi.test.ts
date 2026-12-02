@@ -162,6 +162,34 @@ describe('M1B Staff Frontend API, Route Guards & 768px WebP Upload', () => {
       });
     });
 
+    it('renders emailMasked on the staff/admin teacher card but never on the public parent card', () => {
+      const teacherViewPath = path.resolve(
+        __dirname,
+        '../src/views/staff/TeacherDirectoryView.vue'
+      );
+      const teacherSource = fs.readFileSync(teacherViewPath, 'utf8');
+
+      const publicStart = teacherSource.indexOf('v-for="teacher in publicTeachers"');
+      const staffStart = teacherSource.indexOf('v-for="teacher in filteredStaffTeachers"');
+      expect(publicStart).toBeGreaterThan(-1);
+      expect(staffStart).toBeGreaterThan(publicStart);
+
+      const publicCard = teacherSource.slice(publicStart, staffStart);
+      const staffCard = teacherSource.slice(staffStart);
+
+      expect(staffCard).toContain('v-if="teacher.emailMasked"');
+      expect(staffCard).toContain('{{ teacher.emailMasked }}');
+      expect(publicCard).not.toContain('emailMasked');
+    });
+
+    it('declares emailMasked on the staff TeacherProfileDto list contract', () => {
+      const staffApiSource = fs.readFileSync(
+        path.resolve(__dirname, '../src/api/staff.ts'),
+        'utf8'
+      );
+      expect(staffApiSource).toMatch(/emailMasked\?: string \| null;/);
+    });
+
     it('ensures MonitorManagementView and TeacherDirectoryView contain no manual accountId input', () => {
       const monitorViewPath = path.resolve(
         __dirname,

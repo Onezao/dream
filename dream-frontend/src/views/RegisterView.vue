@@ -55,7 +55,24 @@
 
       <!-- Form Section -->
       <form class="flex flex-col gap-4 max-w-md w-full mx-auto" @submit.prevent="onSubmit">
-        <!-- Email Only -->
+        <!-- Nickname -->
+        <div class="space-y-1.5">
+          <label class="px-0.5 text-[12px] font-semibold text-slate-700">{{ t('auth.register.nickname') }}</label>
+          <t-input
+            v-model="formData.nickname"
+            type="text"
+            :maxlength="30"
+            autocomplete="nickname"
+            :placeholder="t('auth.register.nicknamePlaceholder')"
+            :status="nicknameError ? 'error' : 'default'"
+            @blur="validateNickname"
+            @focus="nicknameError = ''"
+            class="!bg-slate-50/70 !rounded-xl border border-slate-200 focus-within:border-indigo-500 focus-within:!bg-white transition-colors !text-slate-900"
+          />
+          <div v-if="nicknameError" class="text-rose-700 text-[12px] px-0.5">{{ nicknameError }}</div>
+        </div>
+
+        <!-- Email -->
         <div class="space-y-1.5">
           <label class="px-0.5 text-[12px] font-semibold text-slate-700">{{ t('auth.common.email') }}</label>
           <t-input
@@ -143,17 +160,20 @@
               <span :class="passwordStrength.minLength ? 'text-emerald-700 font-semibold' : 'text-slate-600'">
                 {{ passwordStrength.minLength ? '✓' : '○' }} {{ t('auth.passwordRules.minLength') }}
               </span>
-              <span :class="passwordStrength.hasUppercase ? 'text-emerald-700 font-semibold' : 'text-slate-600'">
-                {{ passwordStrength.hasUppercase ? '✓' : '○' }} {{ t('auth.passwordRules.uppercase') }}
-              </span>
-              <span :class="passwordStrength.hasLowercase ? 'text-emerald-700 font-semibold' : 'text-slate-600'">
-                {{ passwordStrength.hasLowercase ? '✓' : '○' }} {{ t('auth.passwordRules.lowercase') }}
+              <span :class="passwordStrength.hasLetter ? 'text-emerald-700 font-semibold' : 'text-slate-600'">
+                {{ passwordStrength.hasLetter ? '✓' : '○' }} {{ t('auth.passwordRules.letters') }}
               </span>
               <span :class="passwordStrength.hasDigit ? 'text-emerald-700 font-semibold' : 'text-slate-600'">
                 {{ passwordStrength.hasDigit ? '✓' : '○' }} {{ t('auth.passwordRules.digit') }}
               </span>
-              <span :class="passwordStrength.hasSpecial ? 'text-emerald-700 font-semibold' : 'text-slate-600'" class="sm:col-span-2">
+              <span :class="passwordStrength.hasSpecial ? 'text-emerald-700 font-semibold' : 'text-slate-600'">
                 {{ passwordStrength.hasSpecial ? '✓' : '○' }} {{ t('auth.passwordRules.special') }}
+              </span>
+              <span
+                :class="passwordStrength.categoryCount >= 2 ? 'text-emerald-700 font-semibold' : 'text-slate-600'"
+                class="sm:col-span-2"
+              >
+                {{ passwordStrength.categoryCount >= 2 ? '✓' : '○' }} {{ t('auth.passwordRules.atLeastTwo') }}
               </span>
             </div>
           </div>
@@ -264,6 +284,7 @@ const authStore = useAuthStore();
 const currentLocale = computed(() => locale.value);
 
 const formData = reactive({
+  nickname: '',
   email: '',
   password: '',
   confirmPassword: '',
@@ -272,6 +293,7 @@ const formData = reactive({
   agreement: false,
 });
 
+const nicknameError = ref('');
 const emailError = ref('');
 const configLoaded = ref(false);
 const cooldown = ref(0);
@@ -323,6 +345,21 @@ const activePolicyContent = computed(() => {
 function toggleLanguage() {
   const next = currentLocale.value === 'zh-CN' ? 'en-US' : 'zh-CN';
   setLocale(next);
+}
+
+function validateNickname(): boolean {
+  nicknameError.value = '';
+  const val = formData.nickname.trim();
+  if (!val) {
+    nicknameError.value = t('auth.register.nicknameRequired');
+    return false;
+  }
+  if (Array.from(val).length > 30) {
+    nicknameError.value = t('auth.register.nicknameTooLong');
+    return false;
+  }
+  formData.nickname = val;
+  return true;
 }
 
 function validateEmail(): boolean {
@@ -454,6 +491,7 @@ async function onSubmit() {
     Toast({ message: t('auth.register.disabledNotice'), theme: 'error' });
     return;
   }
+  if (!validateNickname()) return;
   if (!validateEmail()) return;
   if (!formData.verificationCode.trim()) {
     Toast({ message: t('auth.common.verificationCodeRequired'), theme: 'error' });
@@ -482,6 +520,7 @@ async function onSubmit() {
         { key: 'user_agreement', version: policies.user_agreement.version },
         { key: 'privacy_policy', version: policies.privacy_policy.version },
       ],
+      data: { nickname: formData.nickname.trim() },
     });
     Toast({ message: t('auth.register.success'), theme: 'success' });
     await router.push('/login');

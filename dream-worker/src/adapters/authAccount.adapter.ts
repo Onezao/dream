@@ -46,6 +46,7 @@ function mapUserRow(row: AuthCoreUserRow): AuthAccountSummary {
   return {
     id: row.id,
     email: row.email,
+    nickname: null,
     emailConfirmedAt: toOptionalDate(row.email_confirmed_at),
     bannedUntil: status === 'BANNED' ? bannedUntil : null,
     lockedUntil: status === 'LOCKED' ? bannedUntil : null,

@@ -88,6 +88,7 @@ describe('Auth Store Controls & Lifecycle (M0A Context & Role Aggregation)', () 
       email: 'test@topee.top',
       password: 'Password123',
       verificationCode: '123456',
+      data: { nickname: '小梦' },
     };
     const result = await store.register(payload);
     expect(authApi.signup).toHaveBeenCalledWith(payload);
@@ -108,20 +109,86 @@ describe('Auth Store Controls & Lifecycle (M0A Context & Role Aggregation)', () 
     expect(result).toBe(true);
   });
 
-  it('5. should support updateProfile for nickname and avatar', async () => {
+  it('5. should support updateProfile for nickname and avatar without sending nickname as username', async () => {
     (authApi.updateUser as jest.Mock).mockResolvedValue({ success: true });
     const store = useAuthStore();
     store.userInfo = { id: 'u123', nickname: 'OldNick' };
 
     await store.updateProfile({ nickname: 'NewNick', avatar: 'https://img.topee.top/avatar.png' });
-    expect(authApi.updateUser).toHaveBeenCalledWith({
-      nickname: 'NewNick',
-      username: 'NewNick',
+    const call = (authApi.updateUser as jest.Mock).mock.calls[0][0];
+    expect(call).toEqual({
+      firstName: undefined,
+      lastName: undefined,
       avatar: 'https://img.topee.top/avatar.png',
       gender: undefined,
+      data: { nickname: 'NewNick' },
     });
+    expect(call.username).toBeUndefined();
+    expect(call.nickname).toBeUndefined();
     expect(store.userInfo?.nickname).toBe('NewNick');
     expect(store.userInfo?.avatar).toBe('https://img.topee.top/avatar.png');
+  });
+
+  it('5b. should refresh auth user and dream context after a successful nickname update', async () => {
+    (authApi.updateUser as jest.Mock).mockResolvedValue({ success: true });
+    (authApi.getAuthUser as jest.Mock).mockResolvedValue({
+      user: { id: 'u123', raw_user_meta_data: { nickname: '新昵称' } },
+    });
+    (authApi.getMeContext as jest.Mock).mockResolvedValue({
+      data: {
+        accountId: 'u123',
+        nickname: '新昵称',
+        primaryRole: 'parent',
+        effectiveRoles: ['parent'],
+        adminAccount: null,
+        monitorProfile: null,
+        teacherProfile: null,
+        studentProfiles: [],
+        preferences: { locale: 'zh-CN', timezone: 'Asia/Shanghai' },
+      },
+    });
+    const store = useAuthStore();
+    store.token = 'valid-token';
+    store.userInfo = { id: 'u123', nickname: 'OldNick' };
+
+    await store.updateProfile({ nickname: '新昵称' });
+
+    expect(authApi.updateUser).toHaveBeenCalledWith({
+      firstName: undefined,
+      lastName: undefined,
+      avatar: undefined,
+      gender: undefined,
+      data: { nickname: '新昵称' },
+    });
+    expect(authApi.getAuthUser).toHaveBeenCalledTimes(1);
+    expect(authApi.getMeContext).toHaveBeenCalledTimes(1);
+    expect(store.userInfo?.nickname).toBe('新昵称');
+    expect(store.nickname).toBe('新昵称');
+  });
+
+  it('5c. should map raw_user_meta_data.nickname and prefer dream context nickname', async () => {
+    (authApi.getAuthUser as jest.Mock).mockResolvedValue({
+      user: { id: 'u123', username: 'legacy_ascii', raw_user_meta_data: { nickname: '中文昵称' } },
+    });
+    const store = useAuthStore();
+    store.token = 'valid-token';
+
+    await store.fetchAuthUser();
+    expect(store.userInfo?.nickname).toBe('中文昵称');
+    expect(store.nickname).toBe('中文昵称');
+
+    store.dreamContext = {
+      accountId: 'u123',
+      nickname: '上下文中昵称',
+      primaryRole: 'parent',
+      effectiveRoles: ['parent'],
+      adminAccount: null,
+      monitorProfile: null,
+      teacherProfile: null,
+      studentProfiles: [],
+      preferences: { locale: 'zh-CN', timezone: 'Asia/Shanghai' },
+    };
+    expect(store.nickname).toBe('上下文中昵称');
   });
 
   it('6. should clear token, user state, dreamContext & auth storage while preserving dream_locale on logout', async () => {

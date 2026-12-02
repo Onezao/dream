@@ -81,6 +81,7 @@ export interface TeacherProfileDto {
   videoKey: string | null;
   classinQrKey: string | null;
   resignationDate: string | null;
+  emailMasked?: string | null;
   monitorDisplayName?: string | null;
   priceTierPoints?: number | null;
   priceTierLabelZh?: string | null;

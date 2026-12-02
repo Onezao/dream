@@ -137,6 +137,7 @@ describe('AccountLifecycleService & AvatarUploadService (Unit Tests)', () => {
             {
               id: 'accDeact001',
               email: 'deact@topee.top',
+              nickname: null,
               emailConfirmedAt: new Date('2026-11-01T00:00:00Z'),
               bannedUntil: null,
               lockedUntil: null,
@@ -160,6 +161,7 @@ describe('AccountLifecycleService & AvatarUploadService (Unit Tests)', () => {
             {
               id: 'accBanned001',
               email: 'banned@topee.top',
+              nickname: null,
               emailConfirmedAt: new Date('2026-11-01T00:00:00Z'),
               bannedUntil: new Date('2026-12-30T00:00:00Z'),
               lockedUntil: null,
@@ -188,6 +190,7 @@ describe('AccountLifecycleService & AvatarUploadService (Unit Tests)', () => {
             {
               id: 'accClean001',
               email: 'clean@topee.top',
+              nickname: null,
               emailConfirmedAt: new Date('2026-11-01T00:00:00Z'),
               bannedUntil: null,
               lockedUntil: null,

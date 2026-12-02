@@ -23,7 +23,6 @@ import {
   PolicyController,
   StorageService,
   SystemConfigService,
-  ValidationService,
   VerificationCodeController,
   VerificationCodeService,
   createAuthFastifyPlugin,
@@ -31,6 +30,8 @@ import {
 } from '@topeetop/auth-core';
 import type { AppConfig } from '../config/env.config.js';
 import { authenticateAndResolveProfile } from '../middlewares/auth.middleware.js';
+import { DreamValidationService } from './dreamValidation.service.js';
+import { authBodyPolicyHook } from './authBodyPolicy.js';
 import crypto from 'crypto';
 
 function normalizePem(value: string): string {
@@ -296,7 +297,7 @@ export async function registerAuthCorePlugin(
 
   const captchaProvider = new CaptchaProvider();
   const systemConfigService = new SystemConfigService({ db: dbAdapter });
-  const validationService = new ValidationService({ systemConfig: systemConfigService });
+  const validationService = new DreamValidationService({ systemConfig: systemConfigService });
   const storageService = new StorageService({
     bucket: config.S3_PUB_BUCKET || 'dream-avatars',
     publicDomain: config.S3_PUB_PUBLIC_DOMAIN || '',
@@ -402,6 +403,7 @@ export async function registerAuthCorePlugin(
 
   await app.register(
     async (authScope) => {
+      authScope.addHook('preValidation', authBodyPolicyHook);
       authScope.setValidatorCompiler(({ schema }) => {
         return (data) => {
           const result = (schema as any).safeParse(data);

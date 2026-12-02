@@ -8,6 +8,7 @@ import {
   verifyCurrentEmail,
   changeEmail,
   updateUser,
+  signup,
   sendCode,
   clearAuthStorage,
 } from '../src/api/auth';
@@ -277,6 +278,44 @@ describe('Auth API Client (401 Refresh Queue & M0A Contracts)', () => {
       expect.objectContaining({
         method: 'PUT',
         body: JSON.stringify({ locale: 'en-US', timezone: 'UTC' }),
+      })
+    );
+  });
+
+  it('4b. should forward signup data.nickname and nickname update via data only', async () => {
+    fetchMock.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ user: { id: 'u1' } }),
+    });
+
+    await signup({
+      email: 'new@topee.top',
+      password: 'Password123!',
+      verificationCode: '123456',
+      data: { nickname: '小梦' },
+    });
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      '/api/auth/v1/signup',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({
+          email: 'new@topee.top',
+          password: 'Password123!',
+          verificationCode: '123456',
+          data: { nickname: '小梦' },
+        }),
+      })
+    );
+
+    await updateUser({ data: { nickname: '新昵称' } });
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      '/api/auth/v1/user',
+      expect.objectContaining({
+        method: 'PUT',
+        body: JSON.stringify({ data: { nickname: '新昵称' } }),
       })
     );
   });
