@@ -10,32 +10,44 @@ export interface AvatarStorageConfig {
   region: string;
   endpoint: string;
   publicDomain: string;
+  forcePathStyle?: boolean;
   accessKeyId?: string;
   secretAccessKey?: string;
 }
 
-export interface AvatarUploadServiceDeps {
-  storageConfig: AvatarStorageConfig;
-  presignPutUrl?: (key: string, contentType: string, expiresInSeconds: number) => Promise<string>;
-  now?: () => Date;
-}
+export type AvatarUploadServiceDeps =
+  | {
+      fileStorageService: FileStorageService;
+    }
+  | {
+      storageConfig: AvatarStorageConfig;
+      presignPutUrl?: (key: string, contentType: string, expiresInSeconds: number) => Promise<string>;
+      now?: () => Date;
+    };
 
 export class AvatarUploadService {
   private readonly fileStorageService: FileStorageService;
 
   constructor(deps: AvatarUploadServiceDeps) {
+    if ('fileStorageService' in deps) {
+      this.fileStorageService = deps.fileStorageService;
+      return;
+    }
+
     const { storageConfig, presignPutUrl, now } = deps;
     this.fileStorageService = new FileStorageService({
       storageConfig: {
-        publicBucket: storageConfig.bucket,
-        privateBucket: storageConfig.bucket,
-        region: storageConfig.region,
-        endpoint: storageConfig.endpoint,
-        publicDomain: storageConfig.publicDomain,
-        accessKeyId: storageConfig.accessKeyId,
-        secretAccessKey: storageConfig.secretAccessKey,
+        public: {
+          bucket: storageConfig.bucket,
+          region: storageConfig.region,
+          endpoint: storageConfig.endpoint,
+          publicDomain: storageConfig.publicDomain,
+          forcePathStyle: storageConfig.forcePathStyle,
+          accessKeyId: storageConfig.accessKeyId,
+          secretAccessKey: storageConfig.secretAccessKey,
+        },
       },
-      s3Client: presignPutUrl ? ({} as S3Client) : undefined,
+      publicS3Client: presignPutUrl ? ({} as S3Client) : undefined,
       getSignedUrl: presignPutUrl
         ? async (_client, command, options) => {
             const key = command.input.Key ?? '';

@@ -83,7 +83,7 @@
           <div class="space-y-1.5 min-w-0">
             <div class="flex flex-wrap items-center gap-2">
               <span class="text-[16px] font-bold text-slate-900 truncate">
-                {{ item.displayName || item.accountId }}
+                {{ item.displayName || t('auth.profile.defaultUser') }}
               </span>
               <span
                 v-if="item.isPermanentPrimary"
@@ -94,7 +94,7 @@
                   type="button"
                   :aria-label="t('adminGovernance.emergencyInfoTitle')"
                   @click="showEmergencyInfo = !showEmergencyInfo"
-                  class="w-5 h-5 rounded-full bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 font-bold text-[11px] inline-flex items-center justify-center"
+                  class="w-5 h-5 rounded-full bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 font-bold text-[12px] inline-flex items-center justify-center"
                 >
                   i
                 </button>
@@ -127,17 +127,23 @@
             </div>
           </div>
 
-          <!-- Action Buttons: Only Permanent Master Admin sees write buttons -->
-          <div v-if="canManage && item.status === 'ACTIVE'" class="flex items-center gap-2 shrink-0">
-            <DreamButton variant="secondary" @click="openRenameDialog(item)">
-              {{ t('adminGovernance.editName') }}
-            </DreamButton>
+          <!-- Action Buttons: Only Permanent Master Admin sees write buttons on non-primary admins -->
+          <div v-if="canManage && !item.isPermanentPrimary" class="flex items-center gap-2 shrink-0">
+            <template v-if="item.status === 'ACTIVE'">
+              <DreamButton variant="compact-pill" tone="neutral" @click="openRenameDialog(item)">
+                {{ t('adminGovernance.editName') }}
+              </DreamButton>
+              <DreamButton variant="compact-pill" tone="rose" @click="openRevokeDialog(item)">
+                {{ t('adminGovernance.revokeAdmin') }}
+              </DreamButton>
+            </template>
             <DreamButton
-              v-if="!item.isPermanentPrimary"
-              variant="danger"
-              @click="openRevokeDialog(item)"
+              v-else-if="item.status === 'REVOKED'"
+              variant="compact-pill"
+              tone="indigo"
+              @click="openRegrantDialog(item)"
             >
-              {{ t('adminGovernance.revokeAdmin') }}
+              {{ t('adminGovernance.regrantAdmin') }}
             </DreamButton>
           </div>
         </div>
@@ -169,6 +175,7 @@
     <DreamBottomSheet
       v-model:visible="grantDialog.visible"
       :title="t('adminGovernance.addAdmin')"
+      :error-message="grantDialog.errorMessage"
     >
       <div class="space-y-4">
         <div class="space-y-2">
@@ -248,6 +255,7 @@
     <DreamBottomSheet
       v-model:visible="renameDialog.visible"
       :title="t('adminGovernance.renameTitle')"
+      :error-message="renameDialog.errorMessage"
     >
       <DreamFormInput
         v-model.trim="renameDialog.displayName"
@@ -272,6 +280,7 @@
     <DreamBottomSheet
       v-model:visible="revokeDialog.visible"
       :title="t('adminGovernance.revokeTitle')"
+      :error-message="revokeDialog.errorMessage"
     >
       <div class="space-y-4">
         <p class="text-[12px] font-medium text-rose-800 bg-rose-50 border border-rose-200 rounded-xl p-3 leading-relaxed">
@@ -354,6 +363,7 @@ const grantDialog = reactive<{
   displayName: string;
   confirmText: string;
   submitting: boolean;
+  errorMessage: string;
 }>({
   visible: false,
   email: '',
@@ -362,6 +372,7 @@ const grantDialog = reactive<{
   displayName: '',
   confirmText: '',
   submitting: false,
+  errorMessage: '',
 });
 
 const renameDialog = reactive<{
@@ -369,11 +380,13 @@ const renameDialog = reactive<{
   target: AdminAccountItem | null;
   displayName: string;
   submitting: boolean;
+  errorMessage: string;
 }>({
   visible: false,
   target: null,
   displayName: '',
   submitting: false,
+  errorMessage: '',
 });
 
 const revokeDialog = reactive<{
@@ -381,11 +394,13 @@ const revokeDialog = reactive<{
   target: AdminAccountItem | null;
   confirmText: string;
   submitting: boolean;
+  errorMessage: string;
 }>({
   visible: false,
   target: null,
   confirmText: '',
   submitting: false,
+  errorMessage: '',
 });
 
 const filteredItems = computed(() => {
@@ -421,6 +436,16 @@ function openGrantDialog() {
   grantDialog.lookup = null;
   grantDialog.displayName = '';
   grantDialog.confirmText = '';
+  grantDialog.errorMessage = '';
+  grantDialog.visible = true;
+}
+
+function openRegrantDialog(item: AdminAccountItem) {
+  grantDialog.email = '';
+  grantDialog.lookup = null;
+  grantDialog.displayName = item.displayName || '';
+  grantDialog.confirmText = '';
+  grantDialog.errorMessage = '';
   grantDialog.visible = true;
 }
 
@@ -428,6 +453,7 @@ async function handleLookup() {
   const email = grantDialog.email.trim();
   if (!email || grantDialog.lookingUp) return;
   grantDialog.email = email;
+  grantDialog.errorMessage = '';
   grantDialog.lookingUp = true;
   try {
     const res = await lookupAdminCandidate(email);
@@ -438,7 +464,7 @@ async function handleLookup() {
   } catch (error: unknown) {
     grantDialog.lookup = null;
     const errData = (error as { response?: { data?: unknown } })?.response?.data;
-    Toast({ message: resolveApiErrorMessage(errData, undefined, t('common.failed')), theme: 'error' });
+    grantDialog.errorMessage = resolveApiErrorMessage(errData, undefined, t('common.failed'));
   } finally {
     grantDialog.lookingUp = false;
   }
@@ -452,6 +478,7 @@ async function submitGrant() {
   grantDialog.email = email;
   grantDialog.displayName = displayName;
   grantDialog.confirmText = confirmText;
+  grantDialog.errorMessage = '';
   grantDialog.submitting = true;
   try {
     await grantAdmin({
@@ -464,7 +491,7 @@ async function submitGrant() {
     await loadRoster();
   } catch (error: unknown) {
     const errData = (error as { response?: { data?: unknown } })?.response?.data;
-    Toast({ message: resolveApiErrorMessage(errData, undefined, t('common.failed')), theme: 'error' });
+    grantDialog.errorMessage = resolveApiErrorMessage(errData, undefined, t('common.failed'));
   } finally {
     grantDialog.submitting = false;
   }
@@ -473,6 +500,7 @@ async function submitGrant() {
 function openRenameDialog(item: AdminAccountItem) {
   renameDialog.target = item;
   renameDialog.displayName = item.displayName;
+  renameDialog.errorMessage = '';
   renameDialog.visible = true;
 }
 
@@ -480,6 +508,7 @@ async function submitRename() {
   if (!renameDialog.target || renameDialog.submitting) return;
   const displayName = renameDialog.displayName.trim();
   renameDialog.displayName = displayName;
+  renameDialog.errorMessage = '';
   renameDialog.submitting = true;
   try {
     await updateAdminDisplayName(renameDialog.target.id, displayName);
@@ -488,7 +517,7 @@ async function submitRename() {
     await loadRoster();
   } catch (error: unknown) {
     const errData = (error as { response?: { data?: unknown } })?.response?.data;
-    Toast({ message: resolveApiErrorMessage(errData, undefined, t('common.failed')), theme: 'error' });
+    renameDialog.errorMessage = resolveApiErrorMessage(errData, undefined, t('common.failed'));
   } finally {
     renameDialog.submitting = false;
   }
@@ -497,6 +526,7 @@ async function submitRename() {
 function openRevokeDialog(item: AdminAccountItem) {
   revokeDialog.target = item;
   revokeDialog.confirmText = '';
+  revokeDialog.errorMessage = '';
   revokeDialog.visible = true;
 }
 
@@ -504,6 +534,7 @@ async function submitRevoke() {
   if (!revokeDialog.target || revokeDialog.submitting) return;
   const confirmText = revokeDialog.confirmText.trim();
   revokeDialog.confirmText = confirmText;
+  revokeDialog.errorMessage = '';
   revokeDialog.submitting = true;
   try {
     await revokeAdmin(revokeDialog.target.id, confirmText);
@@ -512,7 +543,7 @@ async function submitRevoke() {
     await loadRoster();
   } catch (error: unknown) {
     const errData = (error as { response?: { data?: unknown } })?.response?.data;
-    Toast({ message: resolveApiErrorMessage(errData, undefined, t('common.failed')), theme: 'error' });
+    revokeDialog.errorMessage = resolveApiErrorMessage(errData, undefined, t('common.failed'));
   } finally {
     revokeDialog.submitting = false;
   }

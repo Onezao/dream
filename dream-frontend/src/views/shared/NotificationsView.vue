@@ -50,7 +50,7 @@
         class="mt-2 rounded-2xl border border-dashed border-slate-300 bg-slate-50/70 px-6 py-12 text-center"
       >
         <div class="mx-auto grid h-12 w-12 place-items-center rounded-2xl bg-white text-slate-600">
-          <t-icon name="inbox" size="24px" />
+          <t-icon name="mail" size="24px" />
         </div>
         <p class="mt-3 text-[14px] font-bold text-slate-700">
           {{
@@ -73,7 +73,7 @@
       </div>
 
       <!-- Notification Cards -->
-      <div v-else class="space-y-2">
+      <div v-else class="space-y-2 md:grid md:grid-cols-2 md:gap-2 md:space-y-0">
         <article
           v-for="item in items"
           :key="item.id"
@@ -81,6 +81,7 @@
           :aria-expanded="isExpanded(item.id)"
           :class="[
             'w-full cursor-pointer rounded-2xl border p-3.5 transition active:scale-[0.995]',
+            isExpanded(item.id) ? 'md:col-span-2' : '',
             cardSurfaceClass(item),
           ]"
           @click="toggleExpand(item)"
@@ -219,6 +220,17 @@
                       }}
                     </span>
                     <button
+                      v-if="item.readStatus === 'UNREAD' && isOffline"
+                      type="button"
+                      disabled
+                      data-testid="offline-mark-read-btn"
+                      :title="t('notificationsCenter.offlineReadDisabled')"
+                      class="shrink-0 cursor-not-allowed rounded-lg border border-slate-200 bg-slate-100 px-2 py-1 text-[12px] font-semibold text-slate-500"
+                      @click.stop
+                    >
+                      {{ t('notificationsCenter.markRead') }}
+                    </button>
+                    <button
                       v-if="item.readStatus === 'READ' && !isOffline"
                       type="button"
                       data-testid="mark-unread-btn"
@@ -255,7 +267,7 @@
           class="mb-2"
           @click="loadMore"
         >
-          {{ t('notificationsCenter.loadMore') }}
+          {{ t('notificationsCenter.loadMoreWithRemaining', { count: remainingCount }) }}
         </DreamButton>
         <p class="text-[12px] font-medium text-slate-600">
           {{ t('notificationsCenter.totalCount', { count: total }) }}
@@ -278,7 +290,7 @@
     >
       <div class="space-y-2">
         <p class="text-[14px] font-medium leading-relaxed text-slate-700">
-          {{ t('notificationsCenter.confirmAllUrgent', { urgent: confirmUrgentCount }) }}
+          {{ t('notificationsCenter.confirmAllUrgentPrefix') }}<strong class="font-bold text-rose-700">{{ t('notificationsCenter.confirmAllUrgentHighlight', { urgent: confirmUrgentCount }) }}</strong>{{ t('notificationsCenter.confirmAllUrgentSuffix') }}
         </p>
         <p class="text-[12px] font-medium leading-relaxed text-slate-600">
           {{ t('notificationsCenter.confirmAllSummary', { unread: unreadCount }) }}
@@ -356,6 +368,7 @@ const isOffline = ref(typeof navigator !== 'undefined' ? !navigator.onLine : fal
 const autoReadTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 const showMultiViewBadge = computed(() => authStore.effectiveRoles.length > 1);
+const remainingCount = computed(() => Math.max(0, total.value - items.value.length));
 
 const filterOptions = computed<DreamFilterOption[]>(() => [
   { value: 'ALL', label: t('notificationsCenter.filterAll') },
@@ -430,6 +443,7 @@ function formatRelativeTime(isoDate: string): string {
   if (minutes < 60) return t('notificationsCenter.time.minutesAgo', { n: minutes });
   const hours = Math.floor(minutes / 60);
   if (hours < 24) return t('notificationsCenter.time.hoursAgo', { n: hours });
+  if (hours < 48) return t('notificationsCenter.time.yesterday');
   const days = Math.floor(hours / 24);
   return t('notificationsCenter.time.daysAgo', { n: days });
 }
@@ -512,6 +526,7 @@ async function performAutoMarkRead(item: NotificationInboxItemDto): Promise<void
       urgentRedUnreadCount.value = Math.max(0, urgentRedUnreadCount.value - 1);
       hasUnreadUrgentRed.value = urgentRedUnreadCount.value > 0;
     }
+    Toast({ message: t('notificationsCenter.markedReadToast') });
     void badgeStore.refresh('notifications');
   } catch {
     // Silent fallback; user can still read expanded content

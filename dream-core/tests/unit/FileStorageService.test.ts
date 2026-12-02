@@ -2,24 +2,36 @@
 
 import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import {
+  DualBucketFileStorageConfig,
   FILE_BIZ_POLICY_MAP,
   FileBizType,
   FileStorageService,
+  normalizeS3Endpoint,
 } from '../../src/modules/shared/index.js';
 
 describe('FileStorageService (Unit Tests)', () => {
-  const storageConfig = {
-    publicBucket: 'dream-public-bucket',
-    privateBucket: 'dream-private-bucket',
-    region: 'auto',
-    endpoint: 'https://r2.example.com',
-    publicDomain: 'https://st.topee.top/',
-    forcePathStyle: true,
-    accessKeyId: 'test-ak',
-    secretAccessKey: 'test-sk',
+  const storageConfig: DualBucketFileStorageConfig = {
+    public: {
+      bucket: 'dream-public-bucket',
+      region: 'ap-beijing',
+      endpoint: 'https://cos.ap-beijing.myqcloud.com',
+      publicDomain: 'https://st.topee.top/',
+      forcePathStyle: false,
+      accessKeyId: 'public-ak',
+      secretAccessKey: 'public-sk',
+    },
+    private: {
+      bucket: 'dream-private-bucket',
+      region: 'ap-guangzhou',
+      endpoint: 'https://cos.ap-guangzhou.myqcloud.com',
+      forcePathStyle: false,
+      accessKeyId: 'private-ak',
+      secretAccessKey: 'private-sk',
+    },
   };
 
-  const mockS3Client = {} as S3Client;
+  const mockPublicS3Client = { tag: 'public-client' } as unknown as S3Client;
+  const mockPrivateS3Client = { tag: 'private-client' } as unknown as S3Client;
 
   it.each(Object.keys(FILE_BIZ_POLICY_MAP) as FileBizType[])(
     'should enforce bucket isolation, prefix, MIME and size limits for bizType=%s',
@@ -29,7 +41,8 @@ describe('FileStorageService (Unit Tests)', () => {
 
       const service = new FileStorageService({
         storageConfig,
-        s3Client: mockS3Client,
+        publicS3Client: mockPublicS3Client,
+        privateS3Client: mockPrivateS3Client,
         getSignedUrl: getSignedUrlMock,
         now: () => new Date('2026-12-01T08:00:00Z'),
       });
@@ -43,13 +56,14 @@ describe('FileStorageService (Unit Tests)', () => {
 
       const expectedPrivate = policy.visibility === 'private';
       const expectedBucket = expectedPrivate
-        ? storageConfig.privateBucket
-        : storageConfig.publicBucket;
+        ? storageConfig.private!.bucket
+        : storageConfig.public.bucket;
+      const expectedClient = expectedPrivate ? mockPrivateS3Client : mockPublicS3Client;
 
       expect(dto.uploadUrl).toBe('https://signed.example.com/put');
       expect(dto.isPrivate).toBe(expectedPrivate);
       expect(dto.expiresInSeconds).toBe(300);
-      expect(dto.key.startsWith(`${policy.keyPrefix}/2026/12/01/`)).toBe(true);
+      expect(dto.key.startsWith(`${policy.keyPrefix}/202612/01/`)).toBe(true);
 
       if (expectedPrivate) {
         expect(dto.publicUrl).toBeNull();
@@ -57,7 +71,8 @@ describe('FileStorageService (Unit Tests)', () => {
         expect(dto.publicUrl).toBe(`https://st.topee.top/${dto.key}`);
       }
 
-      const [, command, options] = getSignedUrlMock.mock.calls[0];
+      const [clientArg, command, options] = getSignedUrlMock.mock.calls[0];
+      expect(clientArg).toBe(expectedClient);
       expect(command).toBeInstanceOf(PutObjectCommand);
       expect(command.input).toEqual({
         Bucket: expectedBucket,
@@ -86,18 +101,139 @@ describe('FileStorageService (Unit Tests)', () => {
     }
   );
 
+  it('should isolate cross-region S3Client instances between ap-beijing public and ap-guangzhou private buckets', async () => {
+    const getSignedUrlMock = jest.fn().mockResolvedValue('https://signed.example.com/cross-region');
+    const service = new FileStorageService({
+      storageConfig: {
+        public: {
+          bucket: 'dream-public-1252740990',
+          region: 'ap-beijing',
+          endpoint: 'https://dream-public-1252740990.cos.ap-beijing.myqcloud.com/',
+          publicDomain: 'https://st.topee.top',
+          forcePathStyle: false,
+          accessKeyId: 'beijing-ak',
+          secretAccessKey: 'beijing-sk',
+        },
+        private: {
+          bucket: 'dream-private-1252740990',
+          region: 'ap-guangzhou',
+          endpoint: 'https://dream-private-1252740990.cos.ap-guangzhou.myqcloud.com/',
+          forcePathStyle: false,
+          accessKeyId: 'guangzhou-ak',
+          secretAccessKey: 'guangzhou-sk',
+        },
+      },
+      getSignedUrl: getSignedUrlMock,
+      now: () => new Date('2026-12-01T08:00:00Z'),
+    });
+
+    await service.createUploadUrl('acc000000001', {
+      bizType: 'account_avatar',
+      contentType: 'image/webp',
+      fileSizeBytes: 1024,
+    });
+
+    await service.createUploadUrl('acc000000001', {
+      bizType: 'order_payment_proof',
+      contentType: 'application/pdf',
+      fileSizeBytes: 2048,
+    });
+
+    await service.createPrivateReadUrl('private/dream/orders/proofs/202612/01/abc123def456.pdf');
+
+    expect(getSignedUrlMock).toHaveBeenCalledTimes(3);
+    const publicClient = getSignedUrlMock.mock.calls[0][0] as S3Client;
+    const privateUploadClient = getSignedUrlMock.mock.calls[1][0] as S3Client;
+    const privateReadClient = getSignedUrlMock.mock.calls[2][0] as S3Client;
+
+    expect(publicClient).not.toBe(privateUploadClient);
+    expect(privateUploadClient).toBe(privateReadClient);
+    await expect(publicClient.config.region()).resolves.toBe('ap-beijing');
+    await expect(privateUploadClient.config.region()).resolves.toBe('ap-guangzhou');
+
+    const publicEndpoint = await publicClient.config.endpoint?.();
+    const privateEndpoint = await privateUploadClient.config.endpoint?.();
+    expect(publicEndpoint?.hostname).toBe('cos.ap-beijing.myqcloud.com');
+    expect(privateEndpoint?.hostname).toBe('cos.ap-guangzhou.myqcloud.com');
+  });
+
+  it('normalizeS3Endpoint should strip bucket prefix when forcePathStyle=false and preserve path-style endpoints', () => {
+    expect(normalizeS3Endpoint(undefined, 'dream-private', false)).toBeUndefined();
+    expect(normalizeS3Endpoint('   ', 'dream-private', false)).toBeUndefined();
+    expect(
+      normalizeS3Endpoint(
+        'https://dream-private-1252740990.cos.ap-guangzhou.myqcloud.com/',
+        'dream-private-1252740990',
+        false
+      )
+    ).toBe('https://cos.ap-guangzhou.myqcloud.com');
+    expect(
+      normalizeS3Endpoint(
+        'https://dream-private-1252740990.cos.ap-guangzhou.myqcloud.com/',
+        'dream-private-1252740990',
+        true
+      )
+    ).toBe('https://dream-private-1252740990.cos.ap-guangzhou.myqcloud.com');
+    expect(
+      normalizeS3Endpoint('https://r2.example.com/s3/', 'dream-public', true)
+    ).toBe('https://r2.example.com/s3');
+  });
+
+  it('should throw 500 STORAGE_BUCKET_CONFLICT when public.bucket equals private.bucket without allowSameBucketForTest', () => {
+    expect(
+      () =>
+        new FileStorageService({
+          storageConfig: {
+            public: {
+              bucket: 'shared-bucket',
+              region: 'ap-beijing',
+              publicDomain: 'https://st.topee.top',
+            },
+            private: {
+              bucket: 'shared-bucket',
+              region: 'ap-beijing',
+            },
+          },
+        })
+    ).toThrow(
+      expect.objectContaining({
+        statusCode: 500,
+        errorCode: 'STORAGE_BUCKET_CONFLICT',
+      })
+    );
+
+    expect(
+      () =>
+        new FileStorageService({
+          storageConfig: {
+            public: {
+              bucket: 'shared-bucket',
+              region: 'ap-beijing',
+              publicDomain: 'https://st.topee.top',
+            },
+            private: {
+              bucket: 'shared-bucket',
+              region: 'ap-beijing',
+            },
+            allowSameBucketForTest: true,
+          },
+        })
+    ).not.toThrow();
+  });
+
   it('should generate 180s GetObject signed URL from privateBucket and reject non-private keys', async () => {
     const getSignedUrlMock = jest.fn().mockResolvedValue('https://signed.example.com/get');
     const assertCanReadMock = jest.fn().mockResolvedValue(undefined);
 
     const service = new FileStorageService({
       storageConfig,
-      s3Client: mockS3Client,
+      publicS3Client: mockPublicS3Client,
+      privateS3Client: mockPrivateS3Client,
       getSignedUrl: getSignedUrlMock,
       fileAccessGuard: { assertCanRead: assertCanReadMock },
     });
 
-    const key = 'private/dream/orders/proofs/2026/12/01/abc123def456.pdf';
+    const key = 'private/dream/orders/proofs/202612/01/abc123def456.pdf';
     const res = await service.createPrivateReadUrl(key, {
       actorAccountId: 'accParent001',
       resourceType: 'course_order',
@@ -116,16 +252,69 @@ describe('FileStorageService (Unit Tests)', () => {
       key,
     });
 
-    const [, command, options] = getSignedUrlMock.mock.calls[0];
+    const [clientArg, command, options] = getSignedUrlMock.mock.calls[0];
+    expect(clientArg).toBe(mockPrivateS3Client);
     expect(command).toBeInstanceOf(GetObjectCommand);
     expect(command.input).toEqual({
-      Bucket: storageConfig.privateBucket,
+      Bucket: storageConfig.private!.bucket,
       Key: key,
     });
     expect(options).toEqual({ expiresIn: 180 });
 
     await expect(
-      service.createPrivateReadUrl('dream/accounts/avatars/2026/12/01/abc.webp')
+      service.createPrivateReadUrl('dream/accounts/avatars/202612/01/abc.webp')
     ).rejects.toMatchObject({ statusCode: 400, errorCode: 'INVALID_PRIVATE_KEY' });
+  });
+
+  it('createPrivateReadUrl should fail closed with 403 FORBIDDEN when fileAccessGuard is injected and actor/resource fields are omitted', async () => {
+    const getSignedUrlMock = jest.fn().mockResolvedValue('https://signed.example.com/get');
+    const assertCanReadMock = jest.fn().mockResolvedValue(undefined);
+
+    const service = new FileStorageService({
+      storageConfig,
+      privateS3Client: mockPrivateS3Client,
+      getSignedUrl: getSignedUrlMock,
+      fileAccessGuard: { assertCanRead: assertCanReadMock },
+    });
+
+    const key = 'private/dream/orders/proofs/202612/01/abc123def456.pdf';
+
+    await expect(service.createPrivateReadUrl(key, {})).rejects.toMatchObject({
+      statusCode: 403,
+      errorCode: 'FORBIDDEN',
+    });
+
+    await expect(
+      service.createPrivateReadUrl(key, {
+        actorAccountId: 'accParent001',
+        resourceType: 'course_order',
+      })
+    ).rejects.toMatchObject({
+      statusCode: 403,
+      errorCode: 'FORBIDDEN',
+    });
+
+    await expect(
+      service.createPrivateReadUrl(key, {
+        actorAccountId: 'accParent001',
+        resourceId: 'ord000000001',
+      })
+    ).rejects.toMatchObject({
+      statusCode: 403,
+      errorCode: 'FORBIDDEN',
+    });
+
+    await expect(
+      service.createPrivateReadUrl(key, {
+        resourceType: 'course_order',
+        resourceId: 'ord000000001',
+      })
+    ).rejects.toMatchObject({
+      statusCode: 403,
+      errorCode: 'FORBIDDEN',
+    });
+
+    expect(assertCanReadMock).not.toHaveBeenCalled();
+    expect(getSignedUrlMock).not.toHaveBeenCalled();
   });
 });

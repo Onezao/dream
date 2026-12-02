@@ -1,14 +1,30 @@
 <!-- (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. -->
 <template>
-  <main class="max-w-xl mx-auto px-4 pt-4 pb-10 space-y-4">
-    <DreamCard variant="neutral" padding="p-3.5">
-      <p class="text-[12px] font-medium text-slate-700 leading-relaxed">
-        {{ t('accountSecurity.changeEmailDesc') }}
-      </p>
-    </DreamCard>
+  <main class="min-h-screen bg-slate-50">
+    <div class="max-w-xl mx-auto px-4 pt-4 pb-10 space-y-4">
+      <DreamCard variant="neutral" padding="p-3.5">
+        <p class="text-[12px] font-medium text-slate-700 leading-relaxed">
+          {{ t('accountSecurity.changeEmailDesc') }}
+        </p>
+      </DreamCard>
 
-    <DreamCard variant="form-section" padding="p-5 space-y-4">
-      <div v-if="step === 1" class="space-y-4">
+      <DreamCard variant="form-section" padding="p-5 space-y-4">
+        <div class="flex items-center justify-between gap-2">
+          <span
+            class="inline-flex items-center rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-[12px] font-bold text-indigo-700"
+          >
+            {{ t('auth.profile.emailStepIndicator', { step }) }}
+          </span>
+          <DreamButton
+            v-if="step === 2"
+            variant="text-link"
+            @click="goBackToStep1"
+          >
+            {{ t('auth.profile.backToStep1') }}
+          </DreamButton>
+        </div>
+
+        <div v-if="step === 1" class="space-y-4">
         <p class="text-[12px] font-medium text-indigo-900 leading-relaxed bg-indigo-50 border border-indigo-200 rounded-xl p-3">
           {{ t('auth.profile.emailStep1Desc', { email: currentDisplayEmail }) }}
         </p>
@@ -85,7 +101,8 @@
           {{ submitting ? t('auth.profile.saving') : t('auth.profile.confirmSave') }}
         </DreamButton>
       </div>
-    </DreamCard>
+      </DreamCard>
+    </div>
   </main>
 </template>
 
@@ -116,8 +133,14 @@ let timerHandle: ReturnType<typeof setInterval> | null = null;
 
 const currentRawEmail = computed(() => authStore.userInfo?.email || '');
 const currentDisplayEmail = computed(
-  () => authStore.emailMasked || authStore.userInfo?.email || t('auth.profile.unbound')
+  () => authStore.emailMasked || t('auth.profile.unbound')
 );
+
+function goBackToStep1() {
+  step.value = 1;
+  securityToken.value = '';
+  newCode.value = '';
+}
 
 function startCooldown(target: typeof oldCooldown) {
   target.value = 60;

@@ -1,16 +1,14 @@
 <!-- (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. -->
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
-import { useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { useAuthStore } from '../../stores/auth';
 import {
   DreamBottomSheet,
   DreamButton,
+  DreamCard,
   DreamFilterPills,
   DreamFormInput,
-  DreamRoleBanner,
-  type WorkspaceRole,
 } from '../../components/ui';
 import {
   getTodayDispatch,
@@ -18,15 +16,14 @@ import {
   type TodayDispatchItemDto,
 } from '../../api/calendar';
 import { unscheduleTimeslot } from '../../api/scheduling';
+import { listAdminTeachers, listMonitorTeachers } from '../../api/staff';
+import { listAdminStudents, listMonitorStudents } from '../../api/students';
+import { listClasses } from '../../api/classesCourseware';
 import { parseApiFormError } from '../../utils/apiError';
 import M3bActionDrawerContent from '../../components/calendar/M3bActionDrawerContent.vue';
 
 const { t } = useI18n();
-const router = useRouter();
 const authStore = useAuthStore();
-const bannerRole = computed<WorkspaceRole>(() =>
-  authStore.hasAnyRole(['admin']) ? 'admin' : 'monitor'
-);
 
 const dayOffset = ref<number>(0);
 const viewMode = ref<'TEACHER' | 'STUDENT_CLASS'>('TEACHER');
@@ -43,13 +40,82 @@ const selectedItem = ref<TodayDispatchItemDto | null>(null);
 const modalError = ref('');
 const actionSubmitting = ref(false);
 
+const teacherNameMap = ref<Map<string, string>>(new Map());
+const studentNameMap = ref<Map<string, string>>(new Map());
+const classNameMap = ref<Map<string, string>>(new Map());
+
+function formatTabDate(offset: number): string {
+  const baseStr = dispatchData.value?.lessonDate;
+  let base: Date;
+  if (baseStr) {
+    const [y, m, d] = baseStr.split('-').map(Number);
+    base = new Date(Date.UTC(y, m - 1, d - dayOffset.value + offset));
+  } else {
+    const now = new Date();
+    base = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + offset));
+  }
+  return `${base.getUTCMonth() + 1}/${String(base.getUTCDate()).padStart(2, '0')}`;
+}
+
 const dayOptions = computed(() => [
-  { value: '-1', label: t('dispatch.days.yesterday') },
-  { value: '0', label: t('dispatch.days.today') },
-  { value: '1', label: t('dispatch.days.tomorrow') },
-  { value: '2', label: t('dispatch.days.dayAfter') },
-  { value: '3', label: t('dispatch.days.inThreeDays') },
+  { value: '-1', label: `${t('dispatch.days.yesterday')} ${formatTabDate(-1)}` },
+  { value: '0', label: `${t('dispatch.days.today')} ${formatTabDate(0)}` },
+  { value: '1', label: `${t('dispatch.days.tomorrow')} ${formatTabDate(1)}` },
+  { value: '2', label: `${t('dispatch.days.dayAfter')} ${formatTabDate(2)}` },
+  { value: '3', label: `${t('dispatch.days.inThreeDays')} ${formatTabDate(3)}` },
 ]);
+
+function resolveTeacherName(item: TodayDispatchItemDto): string {
+  const tid = item.currentTeacherId || item.originalTeacherId;
+  if (tid && teacherNameMap.value.has(tid)) return teacherNameMap.value.get(tid)!;
+  return t('dispatch.teacherFallback');
+}
+
+function resolveTargetName(item: TodayDispatchItemDto): string {
+  if (item.slotKind === 'GROUP') {
+    if (item.classId && classNameMap.value.has(item.classId)) return classNameMap.value.get(item.classId)!;
+    return t('dispatch.groupFallback');
+  }
+  if (item.studentProfileId && studentNameMap.value.has(item.studentProfileId)) {
+    return studentNameMap.value.get(item.studentProfileId)!;
+  }
+  return t('dispatch.studentFallback');
+}
+
+function resolveSlotKindLabel(slotKind: string): string {
+  if (slotKind === 'GROUP' || slotKind === 'ONE_ON_ONE') {
+    return t(`dispatch.slotKinds.${slotKind}`);
+  }
+  return slotKind;
+}
+
+function resolveStatusLabel(status: string): string {
+  const known = ['SCHEDULED', 'COMPLETED', 'CANCELLED', 'UNSCHEDULED', 'PENDING_REASSIGN', 'STUDENT_ABSENT', 'TEACHER_ABSENT'];
+  if (known.includes(status)) return t(`dispatch.statuses.${status}`);
+  return status;
+}
+
+function resolveItemCardVariant(item: TodayDispatchItemDto): 'rose' | 'amber' | 'neutral' {
+  if (item.anomalyType === 'EMERGENCY_RESCUE' || item.anomalyType === 'ATTENDANCE_ANOMALY') return 'rose';
+  if (item.anomalyType === 'PENDING_REASSIGN' || item.leaveState === 'PENDING_REASSIGN') return 'amber';
+  return 'neutral';
+}
+
+async function loadDirectoryNames(): Promise<void> {
+  try {
+    const isAdmin = authStore.hasAnyRole(['admin']);
+    const [teachers, students, classes] = await Promise.all([
+      isAdmin ? listAdminTeachers() : listMonitorTeachers(),
+      isAdmin ? listAdminStudents() : listMonitorStudents(),
+      listClasses(),
+    ]);
+    teacherNameMap.value = new Map(teachers.map((item) => [item.id, item.displayName]));
+    studentNameMap.value = new Map(students.map((item) => [item.id, item.nickname]));
+    classNameMap.value = new Map(classes.map((item) => [item.id, item.shortName || item.name]));
+  } catch {
+    // Fallback labels will be used if directory preload fails
+  }
+}
 
 const viewModeOptions = computed(() => [
   { value: 'TEACHER', label: t('dispatch.viewTeacher') },
@@ -109,23 +175,21 @@ watch([dayOffset, viewMode, onlyAnomaly], () => {
 });
 
 onMounted(() => {
+  loadDirectoryNames();
   loadDispatch();
 });
 </script>
 
 <template>
-  <div class="min-h-screen bg-slate-50 pb-20">
-    <DreamRoleBanner
-      :role="bannerRole"
-      :title="t('dispatch.pageTitle')"
-      :subtitle="dispatchData?.lessonDate ?? ''"
-      show-back
-      @back="router.back()"
-    />
-
+  <div class="min-h-screen bg-white pb-6">
     <div class="mx-auto max-w-3xl space-y-3 px-3 py-3">
       <!-- 5-Day Quick Tabs -->
-      <div class="rounded-2xl border border-slate-200 bg-white p-3 space-y-2.5">
+      <div class="rounded-2xl border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
+        <div v-if="dispatchData?.lessonDate" class="flex items-center justify-end">
+          <span class="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-600">
+            {{ dispatchData.lessonDate }}
+          </span>
+        </div>
         <DreamFilterPills
           :model-value="String(dayOffset)"
           :options="dayOptions"
@@ -189,80 +253,97 @@ onMounted(() => {
         <!-- Pinned Anomalies -->
         <div
           v-if="dispatchData.anomalies.length > 0"
-          class="space-y-2 rounded-2xl border border-rose-200 bg-rose-50/40 p-3"
+          class="space-y-2"
         >
-          <div class="text-[13px] font-bold text-rose-800">
+          <div class="text-[13px] font-bold text-rose-800 px-1">
             {{ t('dispatch.anomalySectionTitle') }} ({{ dispatchData.anomalies.length }})
           </div>
-          <button
+          <DreamCard
             v-for="item in dispatchData.anomalies"
             :key="`anom-${item.timeslotId}`"
-            type="button"
-            class="flex w-full items-center justify-between gap-3 rounded-xl border border-rose-200 bg-white px-3.5 py-2.5 text-left transition hover:bg-rose-50/50"
-            @click="openItemDrawer(item)"
+            variant="rose"
+            padding="p-3.5"
           >
-            <div class="min-w-0">
-              <div class="flex items-center gap-2">
-                <span class="font-mono text-[12px] font-bold text-slate-900">
-                  {{ item.slotStartAt }}-{{ item.slotEndAt }}
-                </span>
-                <span class="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-700">
-                  {{ item.anomalyType ? t(`dispatch.anomalies.${item.anomalyType}`) : '' }}
-                </span>
+            <div class="flex items-center justify-between gap-3">
+              <div class="min-w-0">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="font-mono text-[13px] font-bold text-slate-900">
+                    {{ item.slotStartAt }}-{{ item.slotEndAt }}
+                  </span>
+                  <span class="rounded-full bg-rose-100 px-2 py-0.5 text-[11px] font-bold text-rose-700">
+                    {{ item.anomalyType ? t(`dispatch.anomalies.${item.anomalyType}`) : '' }}
+                  </span>
+                </div>
+                <div class="mt-1 truncate text-[12px] font-semibold text-slate-700">
+                  {{ resolveTeacherName(item) }} · {{ resolveTargetName(item) }}
+                </div>
+                <div v-if="item.monitorDisplayName" class="mt-0.5 text-[11px] text-slate-600">
+                  {{ t('dispatch.monitorLabel', { name: item.monitorDisplayName }) }}
+                </div>
               </div>
-              <div class="mt-0.5 truncate text-[12px] text-slate-600">
-                {{ item.currentTeacherId || item.originalTeacherId }} ·
-                {{ item.slotKind === 'GROUP' ? item.classId : item.studentProfileId }}
-              </div>
+              <DreamButton
+                variant="compact-pill"
+                tone="rose"
+                @click="openItemDrawer(item)"
+              >
+                {{
+                  item.anomalyType === 'PENDING_REASSIGN'
+                    ? t('dispatch.quickActions.assignSub')
+                    : t('dispatch.quickActions.handle')
+                }}
+              </DreamButton>
             </div>
-            <span class="text-[12px] font-semibold text-indigo-600">→</span>
-          </button>
+          </DreamCard>
         </div>
 
         <!-- Full Day Schedule List -->
-        <div class="space-y-2 rounded-2xl border border-slate-200 bg-white p-3">
-          <div class="text-[13px] font-bold text-slate-800">
+        <div class="space-y-2">
+          <div class="text-[13px] font-bold text-slate-800 px-1">
             {{ t('dispatch.allSectionTitle') }} ({{ dispatchData.items.length }})
           </div>
 
           <div
             v-if="dispatchData.items.length === 0"
-            class="py-6 text-center text-[13px] text-slate-500"
+            class="rounded-2xl border border-dashed border-slate-300 bg-slate-50/70 py-6 text-center text-[13px] text-slate-600"
           >
             {{ t('dispatch.emptyItems') }}
           </div>
 
-          <button
+          <DreamCard
             v-for="item in dispatchData.items"
             :key="item.timeslotId"
-            type="button"
-            class="flex w-full items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/60 px-3.5 py-2.5 text-left transition hover:bg-slate-100/70"
+            :variant="resolveItemCardVariant(item)"
+            padding="p-3.5"
+            class="cursor-pointer transition hover:border-slate-400"
             @click="openItemDrawer(item)"
           >
-            <div class="min-w-0">
-              <div class="flex items-center gap-2">
-                <span class="font-mono text-[12px] font-bold text-slate-900">
-                  {{ item.slotStartAt }}-{{ item.slotEndAt }}
-                </span>
-                <!-- dream-ui-allow: group-class-teal -->
-                <span
-                  :class="[
-                    'rounded-full px-2 py-0.5 text-[10px] font-semibold',
-                    item.slotKind === 'GROUP'
-                      ? 'bg-teal-100 text-teal-800'
-                      : 'bg-orange-100 text-orange-800',
-                  ]"
-                >
-                  {{ item.slotKind === 'GROUP' ? '1vN' : '1v1' }}
-                </span>
+            <div class="flex items-center justify-between gap-3">
+              <div class="min-w-0">
+                <div class="flex items-center gap-2">
+                  <span class="font-mono text-[13px] font-bold text-slate-900">
+                    {{ item.slotStartAt }}-{{ item.slotEndAt }}
+                  </span>
+                  <!-- dream-ui-allow: group-class-teal -->
+                  <span
+                    :class="[
+                      'rounded-full px-2 py-0.5 text-[10px] font-semibold',
+                      item.slotKind === 'GROUP'
+                        ? 'bg-teal-100 text-teal-800'
+                        : 'bg-amber-100 text-amber-900',
+                    ]"
+                  >
+                    {{ resolveSlotKindLabel(item.slotKind) }}
+                  </span>
+                </div>
+                <div class="mt-1 truncate text-[12px] font-semibold text-slate-700">
+                  {{ resolveTeacherName(item) }} · {{ resolveTargetName(item) }}
+                </div>
               </div>
-              <div class="mt-0.5 truncate text-[12px] text-slate-600">
-                {{ item.currentTeacherId || item.originalTeacherId }} ·
-                {{ item.slotKind === 'GROUP' ? item.classId : item.studentProfileId }}
-              </div>
+              <span class="shrink-0 rounded-full bg-white px-2.5 py-0.5 text-[11px] font-semibold text-slate-700 border border-slate-200">
+                {{ resolveStatusLabel(item.status) }}
+              </span>
             </div>
-            <span class="text-[12px] font-medium text-slate-500">{{ item.status }}</span>
-          </button>
+          </DreamCard>
         </div>
       </template>
     </div>
@@ -276,8 +357,15 @@ onMounted(() => {
     >
       <div v-if="selectedItem" class="space-y-3">
         <div class="rounded-xl border border-slate-200 bg-slate-50 p-3 text-[13px] text-slate-700 space-y-1">
-          <div>{{ selectedItem.slotKind }} · {{ selectedItem.status }}</div>
-          <div v-if="selectedItem.monitorDisplayName">{{ selectedItem.monitorDisplayName }}</div>
+          <div class="font-semibold text-slate-900">
+            {{ resolveSlotKindLabel(selectedItem.slotKind) }} · {{ resolveStatusLabel(selectedItem.status) }}
+          </div>
+          <div class="text-[12px] text-slate-700">
+            {{ resolveTeacherName(selectedItem) }} · {{ resolveTargetName(selectedItem) }}
+          </div>
+          <div v-if="selectedItem.monitorDisplayName" class="text-[12px] text-slate-600">
+            {{ t('dispatch.monitorLabel', { name: selectedItem.monitorDisplayName }) }}
+          </div>
         </div>
 
         <DreamButton

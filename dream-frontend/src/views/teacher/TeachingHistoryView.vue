@@ -1,7 +1,6 @@
 <!-- (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. -->
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
-import { useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { Icon as TIcon } from 'tdesign-mobile-vue';
 import {
@@ -11,7 +10,6 @@ import {
   DreamDrawerSelect,
   DreamFilterPills,
   DreamModal,
-  DreamRoleBanner,
   type DreamSelectOption,
 } from '../../components/ui';
 import {
@@ -23,7 +21,6 @@ import {
 import { parseApiFormError } from '../../utils/apiError';
 
 const { t } = useI18n();
-const router = useRouter();
 
 const rangeFilter = ref<string>('THIS_MONTH');
 const selectedCustomMonth = ref<string>('');
@@ -65,6 +62,7 @@ const fulfillmentOptions = computed(() => [
   { value: 'NORMAL', label: t('m3b.teachingHistoryTypeNormal') },
   { value: 'SUB_COVER', label: t('m3b.teachingHistoryTypeSubCover') },
   { value: 'SUBBED', label: t('m3b.teachingHistoryTypeSubbed') },
+  { value: 'EXCEPTION', label: t('m3b.teachingHistoryTypeException') },
 ]);
 
 const recent12Months = computed(() => {
@@ -79,20 +77,46 @@ const recent12Months = computed(() => {
 });
 
 const studentOptions = computed<DreamSelectOption[]>(() => {
-  const seen = new Map<string, string>();
+  const seen: string[] = [];
   for (const card of cards.value) {
-    if (card.studentProfileId && !seen.has(card.studentProfileId)) {
-      seen.set(card.studentProfileId, card.studentProfileId);
+    if (card.studentProfileId && !seen.includes(card.studentProfileId)) {
+      seen.push(card.studentProfileId);
     }
   }
   return [
     { value: '', label: t('m3b.teachingHistoryAllStudents') },
-    ...Array.from(seen.keys()).map((id) => ({
+    ...seen.map((id, idx) => ({
       value: id,
-      label: id,
+      label: `${t('m3b.teachingHistoryStudentFallback')} #${idx + 1}`,
     })),
   ];
 });
+
+const exceptionCount = computed(
+  () => cards.value.filter((c) => c.status !== 'COMPLETED').length
+);
+
+const displayedCards = computed(() => {
+  if (fulfillmentFilter.value === 'EXCEPTION') {
+    return cards.value.filter((c) => c.status !== 'COMPLETED');
+  }
+  return cards.value;
+});
+
+function isCardCountedInPay(card: TeachingHistoryGroupedCard): boolean {
+  return card.status === 'COMPLETED' && (card.fulfillmentType === 'NORMAL' || card.fulfillmentType === 'SUB_COVER');
+}
+
+function formatCompletedAt(val: string | null): string {
+  if (!val) return '';
+  const dt = new Date(val);
+  if (Number.isNaN(dt.getTime())) return val.slice(0, 16).replace('T', ' ');
+  const mm = String(dt.getMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getDate()).padStart(2, '0');
+  const hh = String(dt.getHours()).padStart(2, '0');
+  const min = String(dt.getMinutes()).padStart(2, '0');
+  return `${mm}-${dd} ${hh}:${min}`;
+}
 
 const activeRangeParam = computed(() => selectedCustomMonth.value || rangeFilter.value);
 
@@ -109,7 +133,7 @@ async function fetchHistory(reset = true): Promise<void> {
       range: activeRangeParam.value,
       studentProfileId: studentFilter.value || undefined,
       fulfillmentType:
-        fulfillmentFilter.value === 'ALL'
+        fulfillmentFilter.value === 'ALL' || fulfillmentFilter.value === 'EXCEPTION'
           ? undefined
           : (fulfillmentFilter.value as TeacherHistoryFulfillmentType),
       offset,
@@ -177,50 +201,59 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="min-h-screen bg-slate-50 pb-20">
-    <DreamRoleBanner
-      role="teacher"
-      :title="t('m3b.teachingHistoryTitle')"
-      show-back
-      @back="router.back()"
-    >
-      <template #actions>
+  <div class="min-h-screen bg-white pb-6">
+    <div class="mx-auto max-w-3xl space-y-3 px-3 py-3">
+      <!-- Rules Info Bar -->
+      <div class="flex items-center justify-between px-1">
+        <span class="text-[12px] font-semibold text-slate-600">
+          {{ t('m3b.teachingHistoryTitle') }}
+        </span>
         <button
           type="button"
-          class="inline-flex h-8 w-8 items-center justify-center rounded-lg text-white/90 hover:bg-white/10 active:bg-white/15"
+          class="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 active:bg-slate-200"
           :aria-label="t('m3b.teachingHistoryRulesTitle')"
           @click="rulesModalVisible = true"
         >
           <t-icon name="info-circle" size="18px" />
         </button>
-      </template>
-    </DreamRoleBanner>
+      </div>
 
-    <div class="mx-auto max-w-3xl space-y-3 px-3 py-3">
       <!-- 3 Pure Count Summary Tiles (No financial figures) -->
       <div class="grid grid-cols-3 gap-2">
         <div class="rounded-2xl border border-emerald-200 bg-emerald-50/70 px-3 py-2.5 text-center">
-          <div class="text-[20px] font-bold text-emerald-900">{{ summaryStats.normalCount }}</div>
-          <div class="text-[12px] font-semibold text-emerald-800">
-            {{ t('m3b.teachingHistoryStatsNormal') }}
+          <div class="flex items-center justify-center gap-1 text-emerald-700">
+            <t-icon name="check-circle" size="14px" />
+            <span class="text-[11px] font-semibold">{{ t('m3b.teachingHistoryStatsNormal') }}</span>
           </div>
-        </div>
-        <div class="rounded-2xl border border-purple-200 bg-purple-50/70 px-3 py-2.5 text-center">
-          <div class="text-[20px] font-bold text-purple-900">{{ summaryStats.subCoverCount }}</div>
-          <div class="text-[12px] font-semibold text-purple-800">
-            {{ t('m3b.teachingHistoryStatsSubCover') }}
+          <div class="mt-0.5 flex items-baseline justify-center gap-1">
+            <span class="text-[20px] font-bold text-emerald-900">{{ summaryStats.normalCount }}</span>
+            <span class="text-[11px] font-medium text-emerald-800">{{ t('m3b.teachingHistoryUnit') }}</span>
           </div>
         </div>
         <div class="rounded-2xl border border-blue-200 bg-blue-50/70 px-3 py-2.5 text-center">
-          <div class="text-[20px] font-bold text-blue-900">{{ summaryStats.subbedCount }}</div>
-          <div class="text-[12px] font-semibold text-blue-800">
-            {{ t('m3b.teachingHistoryStatsSubbed') }}
+          <div class="flex items-center justify-center gap-1 text-blue-700">
+            <t-icon name="swap" size="14px" />
+            <span class="text-[11px] font-semibold">{{ t('m3b.teachingHistoryStatsSubbed') }}</span>
+          </div>
+          <div class="mt-0.5 flex items-baseline justify-center gap-1">
+            <span class="text-[20px] font-bold text-blue-900">{{ summaryStats.subbedCount }}</span>
+            <span class="text-[11px] font-medium text-blue-800">{{ t('m3b.teachingHistoryUnit') }}</span>
+          </div>
+        </div>
+        <div class="rounded-2xl border border-rose-200 bg-rose-50/70 px-3 py-2.5 text-center">
+          <div class="flex items-center justify-center gap-1 text-rose-700">
+            <t-icon name="error-circle" size="14px" />
+            <span class="text-[11px] font-semibold">{{ t('m3b.teachingHistoryStatsException') }}</span>
+          </div>
+          <div class="mt-0.5 flex items-baseline justify-center gap-1">
+            <span class="text-[20px] font-bold text-rose-900">{{ exceptionCount }}</span>
+            <span class="text-[11px] font-medium text-rose-800">{{ t('m3b.teachingHistoryUnit') }}</span>
           </div>
         </div>
       </div>
 
       <!-- Filters -->
-      <div class="rounded-2xl border border-slate-200 bg-white p-3 space-y-2.5">
+      <div class="rounded-2xl border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
         <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
           <DreamFilterPills
             :model-value="selectedCustomMonth ? '' : rangeFilter"
@@ -278,26 +311,33 @@ onMounted(() => {
       </div>
 
       <div
-        v-else-if="cards.length === 0"
-        class="rounded-2xl border border-dashed border-slate-300 bg-white px-5 py-8 text-center"
+        v-else-if="displayedCards.length === 0"
+        class="rounded-2xl border border-dashed border-slate-300 bg-slate-50/70 px-5 py-8 text-center"
       >
         <div class="text-[14px] font-bold text-slate-900">{{ t('m3b.teachingHistoryEmpty') }}</div>
-        <div class="mt-1 text-[12px] text-slate-500">{{ t('m3b.teachingHistoryEmptyDesc') }}</div>
+        <div class="mt-1 text-[12px] text-slate-600">{{ t('m3b.teachingHistoryEmptyDesc') }}</div>
       </div>
 
       <div v-else class="space-y-2.5">
-        <DreamCard v-for="card in cards" :key="card.groupKey">
+        <DreamCard v-for="card in displayedCards" :key="card.groupKey" variant="neutral">
           <div class="flex items-start justify-between gap-2">
             <div>
               <div class="text-[14px] font-bold text-slate-900">
                 {{ card.lessonDate }} · {{ card.startSlot }} - {{ card.endSlot }}
               </div>
-              <div class="mt-0.5 text-[12px] font-medium text-slate-500">
-                {{ card.slotKind === 'GROUP' ? '1vN' : '1v1' }} ·
-                {{ card.studentProfileId || card.classId || '—' }}
+              <div class="mt-1 flex flex-wrap items-center gap-1.5 text-[12px] font-medium text-slate-600">
+                <span class="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-700">
+                  {{ card.slotKind === 'GROUP' ? t('m3b.teachingHistoryCourseGroup') : t('m3b.teachingHistoryCourse1v1') }}
+                </span>
+                <span>
+                  {{ card.slotKind === 'GROUP' ? t('m3b.teachingHistoryGroupFallback') : t('m3b.teachingHistoryStudentFallback') }}
+                </span>
+                <span v-if="card.completedAt" class="text-[11px] text-slate-600">
+                  · {{ t('m3b.teachingHistoryCompletedAt', { time: formatCompletedAt(card.completedAt) }) }}
+                </span>
               </div>
             </div>
-            <div class="flex flex-wrap items-center gap-1.5">
+            <div class="flex flex-wrap items-center justify-end gap-1.5">
               <span
                 v-if="card.slotCount > 1"
                 class="rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-bold text-indigo-700"
@@ -322,18 +362,41 @@ onMounted(() => {
                       : t('m3b.teachingHistoryTypeNormal')
                 }}
               </span>
+              <span
+                :class="[
+                  'rounded-full px-2 py-0.5 text-[11px] font-semibold',
+                  isCardCountedInPay(card)
+                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                    : 'bg-slate-100 text-slate-600',
+                ]"
+              >
+                {{ isCardCountedInPay(card) ? t('m3b.teachingHistorySettlementPaid') : t('m3b.teachingHistorySettlementUnpaid') }}
+              </span>
             </div>
           </div>
 
-          <div v-if="card.isEditable" class="mt-2.5 flex justify-end">
-            <button
-              type="button"
-              class="h-7 rounded-lg border border-indigo-200 bg-indigo-50/80 px-2.5 text-[12px] font-bold text-indigo-700 hover:bg-indigo-100/70"
-              @click="openNotesSheet(card)"
-            >
-              {{ t('m3b.teachingHistoryEditNotes') }}
-            </button>
-          </div>
+          <!-- Clickable Student / Process Note Rows -->
+          <button
+            type="button"
+            class="mt-2.5 w-full space-y-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-left transition hover:bg-slate-50"
+            @click="openNotesSheet(card)"
+          >
+            <div class="flex items-center justify-between text-[12px]">
+              <span class="font-bold text-slate-700">{{ t('m3b.teachingHistoryStudentNote') }}</span>
+              <span class="font-semibold text-indigo-600">
+                {{ card.isEditable ? t('m3b.teachingHistoryEditNotes') : t('m3b.teachingHistoryViewNotes') }}
+              </span>
+            </div>
+            <div class="truncate text-[12px] text-slate-600">
+              {{ card.studentNote || '—' }}
+            </div>
+            <div class="pt-0.5 text-[12px] font-bold text-slate-700">
+              {{ t('m3b.teachingHistoryProcessNote') }}
+            </div>
+            <div class="truncate text-[12px] text-slate-600">
+              {{ card.processNote || '—' }}
+            </div>
+          </button>
         </DreamCard>
 
         <DreamButton
@@ -384,31 +447,39 @@ onMounted(() => {
     <!-- Post-lesson Notes Sheet -->
     <DreamBottomSheet
       v-model:visible="notesSheetVisible"
-      :title="t('m3b.teachingHistoryEditNotes')"
+      :title="editingCard?.isEditable ? t('m3b.teachingHistoryEditNotes') : t('m3b.teachingHistoryViewNotes')"
       :subtitle="t('m3b.teachingHistoryNotesSubtitle')"
       :error-message="modalError"
     >
       <div class="space-y-3">
         <div>
-          <label class="block text-[12px] font-bold text-slate-700">
-            {{ t('m3b.teachingHistoryStudentNote') }}
-          </label>
+          <div class="flex items-center justify-between">
+            <label class="block text-[12px] font-bold text-slate-700">
+              {{ t('m3b.teachingHistoryStudentNote') }}
+            </label>
+            <span class="text-[11px] font-medium text-slate-600">{{ studentNoteDraft.length }} / 2000</span>
+          </div>
           <textarea
             v-model="studentNoteDraft"
             rows="3"
             maxlength="2000"
-            class="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-[14px] text-slate-900 outline-none focus:border-indigo-500 focus:bg-white"
+            :readonly="!editingCard?.isEditable"
+            class="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-[16px] text-slate-900 outline-none focus:border-indigo-500 focus:bg-white"
           />
         </div>
         <div>
-          <label class="block text-[12px] font-bold text-slate-700">
-            {{ t('m3b.teachingHistoryProcessNote') }}
-          </label>
+          <div class="flex items-center justify-between">
+            <label class="block text-[12px] font-bold text-slate-700">
+              {{ t('m3b.teachingHistoryProcessNote') }}
+            </label>
+            <span class="text-[11px] font-medium text-slate-600">{{ processNoteDraft.length }} / 2000</span>
+          </div>
           <textarea
             v-model="processNoteDraft"
             rows="3"
             maxlength="2000"
-            class="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-[14px] text-slate-900 outline-none focus:border-indigo-500 focus:bg-white"
+            :readonly="!editingCard?.isEditable"
+            class="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-[16px] text-slate-900 outline-none focus:border-indigo-500 focus:bg-white"
           />
         </div>
       </div>
@@ -416,9 +487,10 @@ onMounted(() => {
       <template #footer>
         <div class="flex gap-2">
           <DreamButton variant="secondary" class="flex-1" @click="notesSheetVisible = false">
-            {{ t('common.cancel') }}
+            {{ editingCard?.isEditable ? t('common.cancel') : t('common.close') }}
           </DreamButton>
           <DreamButton
+            v-if="editingCard?.isEditable"
             variant="primary"
             class="flex-[2]"
             :loading="savingNotes"
@@ -451,6 +523,10 @@ onMounted(() => {
         <div class="rounded-xl border border-slate-200 bg-slate-50 p-2.5">
           <div class="font-bold text-slate-900">{{ t('m3b.teachingHistoryRules.resignedTitle') }}</div>
           <div class="mt-0.5 text-slate-600">{{ t('m3b.teachingHistoryRules.resignedDesc') }}</div>
+        </div>
+        <div class="rounded-xl border border-slate-200 bg-slate-50 p-2.5">
+          <div class="font-bold text-slate-900">{{ t('m3b.teachingHistoryRules.exceptionTitle') }}</div>
+          <div class="mt-0.5 text-slate-600">{{ t('m3b.teachingHistoryRules.exceptionDesc') }}</div>
         </div>
       </div>
       <template #footer>

@@ -12,9 +12,7 @@ import {
   DreamDrawerSelect,
   DreamFilterPills,
   DreamFormInput,
-  DreamRoleBanner,
   type DreamSelectOption,
-  type WorkspaceRole,
 } from '../../components/ui';
 import {
   upsertSlotOverride,
@@ -47,12 +45,6 @@ const isTeacherOnly = computed(
 const isParentOnly = computed(
   () => authStore.hasAnyRole(['parent']) && !authStore.hasAnyRole(['admin', 'monitor', 'teacher'])
 );
-const bannerRole = computed<WorkspaceRole>(() => {
-  if (authStore.hasAnyRole(['admin'])) return 'admin';
-  if (authStore.hasAnyRole(['monitor'])) return 'monitor';
-  if (authStore.hasAnyRole(['teacher'])) return 'teacher';
-  return 'parent';
-});
 
 const teacherOptions = ref<DreamSelectOption[]>([]);
 const studentOptions = ref<DreamSelectOption[]>([]);
@@ -80,12 +72,50 @@ const viewKindOptions = computed(() => {
   return [];
 });
 
-const weekIndexOptions = computed(() => [
-  { value: '1', label: t('calendar.weekLabel', { n: 1 }) },
-  { value: '2', label: t('calendar.weekLabel', { n: 2 }) },
-  { value: '3', label: t('calendar.weekLabel', { n: 3 }) },
-  { value: '4', label: t('calendar.weekLabel', { n: 4 }) },
+const parentChildren = computed(() => authStore.dreamContext?.studentProfiles ?? []);
+
+const draftModeOptions = computed(() => [
+  { value: 'TEMP_1V1', label: t('calendar.draftModes.TEMP_1V1') },
+  { value: 'FIXED_4W', label: t('calendar.draftModes.FIXED_4W') },
+  { value: 'GROUP_4W', label: t('calendar.draftModes.GROUP_4W') },
 ]);
+
+function formatShortMmDd(isoDate: string): string {
+  const parts = isoDate.split('-');
+  if (parts.length !== 3) return isoDate;
+  return `${parts[1]}/${parts[2]}`;
+}
+
+function addDaysIso(isoDate: string, days: number): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  if (!y || !m || !d) return isoDate;
+  const dt = new Date(Date.UTC(y, m - 1, d + days));
+  return dt.toISOString().slice(0, 10);
+}
+
+const cycleWeek1Start = computed(() => {
+  const ws = calendarStore.grid?.weekStartDate;
+  if (!ws) return '';
+  return addDaysIso(ws, -(calendarStore.weekIndex - 1) * 7);
+});
+
+const cycleDateRangeText = computed(() => {
+  if (!cycleWeek1Start.value) return '';
+  const cycleEnd = addDaysIso(cycleWeek1Start.value, 27);
+  return t('calendar.cycleRangeLabel', {
+    start: formatShortMmDd(cycleWeek1Start.value),
+    end: formatShortMmDd(cycleEnd),
+  });
+});
+
+const weekIndexOptions = computed(() =>
+  [1, 2, 3, 4].map((n) => {
+    const baseLabel = t('calendar.weekLabel', { n });
+    if (!cycleWeek1Start.value) return { value: String(n), label: baseLabel };
+    const startMmDd = formatShortMmDd(addDaysIso(cycleWeek1Start.value, (n - 1) * 7));
+    return { value: String(n), label: `${baseLabel} · ${startMmDd}` };
+  })
+);
 
 const weekdayNames = computed(() => tm('calendar.weekdays') as string[]);
 
@@ -125,21 +155,77 @@ function toggleFoldGap(startAt: string): void {
 
 function cellColorClasses(cell: CalendarGridCellDto): string {
   const map: Record<CalendarCellColor, string> = {
-    ORANGE_FIXED: 'bg-orange-50 text-orange-800 border-orange-300',
-    YELLOW_TEMP: 'bg-yellow-50 text-yellow-900 border-yellow-300',
-    BLUE_SUBBED: 'bg-blue-50 text-blue-900 border-blue-300',
-    PURPLE_SUB_COVER: 'bg-purple-50 text-purple-900 border-purple-300',
-    TEAL_GROUP: 'bg-teal-50 text-teal-800 border-teal-300', // dream-ui-allow: group-class-teal
-    RED_LEAVE: 'bg-rose-50 text-rose-800 border-rose-300',
-    RED_LEAVE_PENDING: 'bg-rose-50 text-rose-800 border-rose-300',
-    GRAY_OFF: 'bg-slate-100 text-slate-500 border-slate-200',
-    GREEN_OPEN: 'bg-emerald-50 text-emerald-800 border-emerald-200',
-    GRAY_GROUP_OCCUPIED: 'bg-slate-100 text-slate-500 border-slate-300',
+    ORANGE_FIXED: 'bg-amber-50 border-amber-300 text-amber-900',
+    YELLOW_TEMP: 'bg-yellow-50 border-yellow-300 text-yellow-900',
+    BLUE_SUBBED: 'bg-blue-50 border-blue-300 text-blue-900',
+    PURPLE_SUB_COVER: 'bg-purple-50 border-purple-300 text-purple-900',
+    TEAL_GROUP: 'border-2 border-teal-400 bg-teal-50 text-teal-950', // dream-ui-allow: group-class-teal
+    RED_LEAVE: 'bg-rose-50 border-rose-200 text-rose-700',
+    RED_LEAVE_PENDING: 'bg-rose-50 border-rose-200 text-rose-700',
+    GRAY_OFF: 'bg-slate-100 border-slate-200 text-slate-600',
+    GREEN_OPEN: 'bg-emerald-50/80 border-emerald-200 text-emerald-700 hover:bg-emerald-100',
+    GRAY_GROUP_OCCUPIED: 'bg-slate-100 border-slate-300 text-slate-600',
     RENEWAL_HOLD: cell.isGroupHold
-      ? 'bg-teal-50/70 text-teal-800 border-teal-400 border-dashed' // dream-ui-allow: group-class-teal
-      : 'bg-orange-50/70 text-orange-800 border-orange-400 border-dashed',
+      ? 'bg-teal-50/70 border-teal-400 border-dashed text-teal-800' // dream-ui-allow: group-class-teal
+      : 'bg-amber-50/70 border-amber-400 border-dashed text-amber-800',
   };
   return map[cell.color] ?? 'bg-slate-50 text-slate-600 border-slate-200';
+}
+
+const legendItems = computed(() => [
+  { color: 'ORANGE_FIXED', swatch: 'bg-amber-50 border-amber-300' },
+  { color: 'YELLOW_TEMP', swatch: 'bg-yellow-50 border-yellow-300' },
+  { color: 'BLUE_SUBBED', swatch: 'bg-blue-50 border-blue-300' },
+  { color: 'PURPLE_SUB_COVER', swatch: 'bg-purple-50 border-purple-300' },
+  { color: 'TEAL_GROUP', swatch: 'bg-teal-50 border-2 border-teal-400' }, // dream-ui-allow: group-class-teal
+  { color: 'GREEN_OPEN', swatch: 'bg-emerald-50/80 border-emerald-200' },
+  { color: 'RED_LEAVE', swatch: 'bg-rose-50 border-rose-200' },
+  { color: 'GRAY_OFF', swatch: 'bg-slate-100 border-slate-200' },
+  { color: 'RENEWAL_HOLD', swatch: 'bg-amber-50/70 border-amber-400 border-dashed' },
+]);
+
+const studentNameMap = computed(() => {
+  const map = new Map<string, string>();
+  for (const opt of studentOptions.value) {
+    map.set(String(opt.value), opt.label);
+  }
+  return map;
+});
+
+function resolveCellLabel(cell: CalendarGridCellDto): string {
+  if (cell.classShortName) return cell.classShortName;
+  if (cell.studentProfileId && studentNameMap.value.has(cell.studentProfileId)) {
+    return studentNameMap.value.get(cell.studentProfileId)!;
+  }
+  return t(`calendar.colors.${cell.color}`);
+}
+
+function resolveCellBadge(cell: CalendarGridCellDto): string {
+  if (cell.color === 'RENEWAL_HOLD') return t('calendar.badges.hold');
+  if (cell.color === 'TEAL_GROUP' || cell.classId) return t('calendar.badges.group');
+  if (
+    cell.subRole === 'ORIGINAL' ||
+    cell.subRole === 'COVER' ||
+    cell.color === 'BLUE_SUBBED' ||
+    cell.color === 'PURPLE_SUB_COVER'
+  ) {
+    return t('calendar.badges.sub');
+  }
+  return '';
+}
+
+function selectParentChild(childId: string): void {
+  profileStore.selectProfile(childId);
+  calendarStore.fetchGrid({ kind: 'STUDENT', id: childId });
+}
+
+function handleDraftModeSwitch(nextMode: string | number): void {
+  const m = nextMode as 'TEMP_1V1' | 'FIXED_4W' | 'GROUP_4W';
+  calendarStore.startDraft({
+    mode: m,
+    studentProfileId: m === 'GROUP_4W' ? undefined : String(studentOptions.value[0]?.value ?? ''),
+    classId: m === 'GROUP_4W' ? String(groupClassOptions.value[0]?.value ?? '') : undefined,
+  });
 }
 
 function isDraftSelected(lessonDate: string, slotStartAt: string): boolean {
@@ -398,18 +484,31 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="min-h-screen bg-slate-50 pb-24">
-    <DreamRoleBanner
-      :role="bannerRole"
-      :title="isParentOnly ? t('calendar.familyScheduleTitle') : t('calendar.pageTitle')"
-      :subtitle="calendarStore.grid ? `${calendarStore.grid.weekStartDate} ~ ${calendarStore.grid.weekEndDate}` : ''"
-      show-back
-      @back="router.back()"
-    />
-
+  <div class="min-h-screen bg-white pb-6">
     <div class="mx-auto max-w-4xl space-y-3 px-3 py-3">
+      <!-- Parent Multi-Child Switcher -->
+      <div
+        v-if="isParentOnly && parentChildren.length > 0"
+        class="flex items-center gap-1.5 overflow-x-auto rounded-2xl border border-slate-200 bg-slate-50/70 px-3 py-2"
+      >
+        <button
+          v-for="child in parentChildren"
+          :key="child.id"
+          type="button"
+          :class="[
+            'h-8 shrink-0 rounded-full px-3 text-[12px] transition',
+            calendarStore.targetId === child.id
+              ? 'bg-slate-900 font-semibold text-white'
+              : 'bg-white border border-slate-200 font-medium text-slate-700 hover:bg-slate-100',
+          ]"
+          @click="selectParentChild(child.id)"
+        >
+          {{ child.nickname }}
+        </button>
+      </div>
+
       <!-- Role View Switch & Target Picker -->
-      <div class="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white p-3">
+      <div class="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-slate-50/70 p-3">
         <DreamFilterPills
           v-if="viewKindOptions.length > 0"
           :model-value="calendarStore.viewKind"
@@ -418,9 +517,9 @@ onMounted(async () => {
           @update:model-value="handleViewKindChange"
         />
 
-        <div class="flex items-center gap-2">
+        <div class="flex flex-wrap items-center gap-2">
           <DreamDrawerSelect
-            v-if="!isTeacherOnly && currentTargetOptions.length > 0"
+            v-if="!isTeacherOnly && !isParentOnly && currentTargetOptions.length > 0"
             :model-value="calendarStore.targetId"
             :options="currentTargetOptions"
             :placeholder="currentTargetPlaceholder"
@@ -429,6 +528,15 @@ onMounted(async () => {
             searchable
             @update:model-value="handleTargetChange"
           />
+
+          <DreamButton
+            v-if="isStaff"
+            variant="compact-pill"
+            tone="indigo"
+            @click="router.push('/scheduling/availability')"
+          >
+            {{ t('calendar.availabilityBoardLink') }}
+          </DreamButton>
 
           <DreamButton
             v-if="isStaff && calendarStore.viewKind === 'TEACHER' && calendarStore.targetId"
@@ -445,18 +553,24 @@ onMounted(async () => {
       </div>
 
       <!-- 4-Week Cycle Navigation -->
-      <div class="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white px-3 py-2">
+      <div class="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-slate-50/70 px-3 py-2">
         <div class="flex items-center gap-1.5">
           <button
             type="button"
-            class="h-7 rounded-lg border border-slate-200 px-2.5 text-[12px] font-medium text-slate-700 hover:bg-slate-50"
+            class="h-7 rounded-lg border border-slate-200 bg-white px-2.5 text-[12px] font-medium text-slate-700 hover:bg-slate-50"
             @click="calendarStore.cycleOffset -= 1"
           >
             {{ t('calendar.prevCycle') }}
           </button>
+          <span
+            v-if="cycleDateRangeText"
+            class="rounded-full bg-white border border-slate-200 px-2.5 py-0.5 text-[11px] font-semibold text-slate-600"
+          >
+            {{ cycleDateRangeText }}
+          </span>
           <button
             type="button"
-            class="h-7 rounded-lg border border-slate-200 px-2.5 text-[12px] font-medium text-slate-700 hover:bg-slate-50"
+            class="h-7 rounded-lg border border-slate-200 bg-white px-2.5 text-[12px] font-medium text-slate-700 hover:bg-slate-50"
             @click="calendarStore.cycleOffset += 1"
           >
             {{ t('calendar.nextCycle') }}
@@ -514,87 +628,129 @@ onMounted(async () => {
       </div>
 
       <!-- 7-Column Single-Screen Excel Grid -->
-      <div v-else class="overflow-hidden rounded-2xl border border-slate-200 bg-white">
-        <!-- Sticky Weekday Header -->
-        <div class="grid grid-cols-[40px_repeat(7,minmax(0,1fr))] border-b border-slate-200 bg-slate-50 text-center">
-          <div class="py-2 text-[10px] font-semibold text-slate-500">UTC+8</div>
-          <div
-            v-for="(day, idx) in calendarStore.grid.days"
-            :key="day.lessonDate"
-            class="border-l border-slate-200 py-1.5"
-          >
-            <div class="text-[11px] font-bold text-slate-800">{{ weekdayNames[idx] ?? '' }}</div>
-            <div class="text-[10px] font-mono text-slate-500">{{ day.lessonDate.slice(5) }}</div>
+      <div v-else class="space-y-2.5">
+        <div class="overflow-x-auto rounded-2xl border border-slate-200 bg-white">
+          <div class="min-w-[356px]">
+            <!-- Sticky Weekday Header -->
+            <div class="sticky top-0 z-20 grid grid-cols-[44px_repeat(7,minmax(0,1fr))] border-b border-slate-200 bg-slate-50 text-center">
+              <div class="sticky left-0 z-30 bg-slate-50 py-2 text-[10px] font-semibold text-slate-600">UTC+8</div>
+              <div
+                v-for="(day, idx) in calendarStore.grid.days"
+                :key="day.lessonDate"
+                class="border-l border-slate-200 py-1.5"
+              >
+                <div class="text-[11px] font-bold text-slate-800">{{ weekdayNames[idx] ?? '' }}</div>
+                <div class="text-[10px] font-mono text-slate-600">{{ day.lessonDate.slice(5) }}</div>
+              </div>
+            </div>
+
+            <!-- Time Rows -->
+            <template v-for="slotTime in calendarStore.grid.visibleTimeSlots" :key="slotTime">
+              <!-- Collapsed Gap Row -->
+              <button
+                v-if="foldedGapAtSlot.has(slotTime) && !expandedGaps[slotTime]"
+                type="button"
+                class="flex h-[24px] w-full items-center justify-center border-b border-slate-200 bg-slate-100/80 text-[11px] font-medium text-slate-600 hover:bg-slate-200/70"
+                @click="toggleFoldGap(slotTime)"
+              >
+                {{
+                  t('calendar.foldGapLabel', {
+                    start: foldedGapAtSlot.get(slotTime)?.startAt,
+                    end: foldedGapAtSlot.get(slotTime)?.endAt,
+                    count: foldedGapAtSlot.get(slotTime)?.slotCount,
+                  })
+                }}
+              </button>
+
+              <template v-else-if="!isSlotHiddenByFold(slotTime)">
+                <!-- Expanded Gap Collapse Bar -->
+                <button
+                  v-if="foldedGapAtSlot.has(slotTime) && expandedGaps[slotTime]"
+                  type="button"
+                  class="flex h-[22px] w-full items-center justify-center border-b border-indigo-200 bg-indigo-50/70 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100/70"
+                  @click="toggleFoldGap(slotTime)"
+                >
+                  {{
+                    t('calendar.collapseGapBar', {
+                      start: foldedGapAtSlot.get(slotTime)?.startAt,
+                      end: foldedGapAtSlot.get(slotTime)?.endAt,
+                      count: foldedGapAtSlot.get(slotTime)?.slotCount,
+                    })
+                  }}
+                </button>
+
+                <div class="grid grid-cols-[44px_repeat(7,minmax(0,1fr))] border-b border-slate-100">
+                  <!-- Frozen Time Axis -->
+                  <div class="sticky left-0 z-10 flex h-[28px] items-center justify-center border-r border-slate-100 bg-slate-50 font-mono text-[10px] font-medium text-slate-600">
+                    {{ slotTime }}
+                  </div>
+
+                  <!-- 7 Day Cells -->
+                  <div
+                    v-for="day in calendarStore.grid.days"
+                    :key="`${day.lessonDate}-${slotTime}`"
+                    class="relative border-l border-slate-100 p-0.5"
+                  >
+                    <template v-if="day.cells[slotTime] && !day.cells[slotTime].coveredByPrevSlot">
+                      <button
+                        type="button"
+                        :class="[
+                          'w-full rounded-md border px-1 text-left text-[10px] font-semibold leading-tight transition',
+                          day.cells[slotTime].spanRows === 2 ? 'h-[54px]' : 'h-[24px]',
+                          cellColorClasses(day.cells[slotTime]),
+                          isDraftSelected(day.lessonDate, slotTime)
+                            ? 'ring-2 ring-inset ring-indigo-600'
+                            : '',
+                          isFlashSlot(day.lessonDate, slotTime) ? 'animate-pulse ring-2 ring-emerald-500' : '',
+                        ]"
+                        @click="handleCellClick(day.cells[slotTime])"
+                      >
+                        <span class="flex items-center justify-between gap-0.5">
+                          <span class="truncate">{{ resolveCellLabel(day.cells[slotTime]) }}</span>
+                          <span
+                            v-if="resolveCellBadge(day.cells[slotTime])"
+                            class="shrink-0 text-[9px] font-bold opacity-85"
+                          >
+                            {{ resolveCellBadge(day.cells[slotTime]) }}
+                          </span>
+                        </span>
+                      </button>
+                    </template>
+                  </div>
+                </div>
+              </template>
+            </template>
           </div>
         </div>
 
-        <!-- Time Rows -->
-        <template v-for="slotTime in calendarStore.grid.visibleTimeSlots" :key="slotTime">
-          <!-- Folded Gap Row -->
-          <button
-            v-if="foldedGapAtSlot.has(slotTime) && !expandedGaps[slotTime]"
-            type="button"
-            class="flex h-[22px] w-full items-center justify-center border-b border-slate-200 bg-slate-100/80 text-[10px] font-medium text-slate-500 hover:bg-slate-200/70"
-            @click="toggleFoldGap(slotTime)"
-          >
-            {{
-              t('calendar.foldGapLabel', {
-                start: foldedGapAtSlot.get(slotTime)?.startAt,
-                end: foldedGapAtSlot.get(slotTime)?.endAt,
-                count: foldedGapAtSlot.get(slotTime)?.slotCount,
-              })
-            }}
-          </button>
-
-          <div
-            v-else-if="!isSlotHiddenByFold(slotTime)"
-            class="grid grid-cols-[40px_repeat(7,minmax(0,1fr))] border-b border-slate-100"
-          >
-            <!-- Frozen Time Axis -->
-            <div class="flex h-[28px] items-center justify-center bg-slate-50/70 font-mono text-[10px] text-slate-500">
-              {{ slotTime }}
-            </div>
-
-            <!-- 7 Day Cells -->
+        <!-- 7-Color Legend -->
+        <div class="rounded-2xl border border-slate-200 bg-slate-50/70 px-3 py-2.5">
+          <div class="mb-1.5 text-[11px] font-bold text-slate-600">{{ t('calendar.legendTitle') }}</div>
+          <div class="flex flex-wrap gap-x-3 gap-y-1.5">
             <div
-              v-for="day in calendarStore.grid.days"
-              :key="`${day.lessonDate}-${slotTime}`"
-              class="relative border-l border-slate-100 p-0.5"
+              v-for="item in legendItems"
+              :key="item.color"
+              class="flex items-center gap-1.5 text-[11px] font-medium text-slate-700"
             >
-              <template v-if="day.cells[slotTime] && !day.cells[slotTime].coveredByPrevSlot">
-                <button
-                  type="button"
-                  :class="[
-                    'w-full rounded border px-1 text-left text-[10px] font-semibold leading-tight transition',
-                    day.cells[slotTime].spanRows === 2 ? 'h-[54px]' : 'h-[24px]',
-                    cellColorClasses(day.cells[slotTime]),
-                    isDraftSelected(day.lessonDate, slotTime)
-                      ? 'ring-2 ring-inset ring-indigo-600'
-                      : '',
-                    isFlashSlot(day.lessonDate, slotTime) ? 'animate-pulse ring-2 ring-emerald-500' : '',
-                  ]"
-                  @click="handleCellClick(day.cells[slotTime])"
-                >
-                  <span class="block truncate">
-                    {{
-                      day.cells[slotTime].classShortName ||
-                      t(`calendar.colors.${day.cells[slotTime].color}`)
-                    }}
-                  </span>
-                </button>
-              </template>
+              <span :class="['inline-block h-3 w-3 rounded border', item.swatch]" />
+              <span>{{ t(`calendar.colors.${item.color}`) }}</span>
             </div>
           </div>
-        </template>
+        </div>
       </div>
 
       <!-- Draft Submission Sticky Bar -->
       <div
         v-if="calendarStore.draftMode"
-        class="sticky bottom-16 z-10 flex items-center justify-between gap-3 rounded-2xl border border-indigo-200 bg-indigo-50 px-4 py-3"
+        class="sticky bottom-16 z-20 space-y-2 rounded-2xl border border-indigo-200 bg-indigo-50 px-4 py-3"
       >
-        <div class="flex items-center gap-2 text-[12px] font-semibold text-indigo-900">
-          <span>{{ calendarStore.draftMode }}</span>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <DreamFilterPills
+            :model-value="calendarStore.draftMode"
+            :options="draftModeOptions"
+            size="sm"
+            @update:model-value="handleDraftModeSwitch"
+          />
           <button
             v-if="calendarStore.weekIndex > 1"
             type="button"
@@ -604,13 +760,18 @@ onMounted(async () => {
             {{ t('calendar.actions.restoreTemplate') }}
           </button>
         </div>
-        <DreamButton
-          variant="primary"
-          :disabled="totalDraftSlotCount === 0"
-          @click="handleSubmitDraftBatch"
-        >
-          {{ t('calendar.actions.submitDraft', { count: totalDraftSlotCount }) }}
-        </DreamButton>
+        <div class="flex items-center justify-between gap-3">
+          <span class="text-[12px] font-semibold text-indigo-900">
+            {{ t(`calendar.draftModes.${calendarStore.draftMode}`) }}
+          </span>
+          <DreamButton
+            variant="primary"
+            :disabled="totalDraftSlotCount === 0"
+            @click="handleSubmitDraftBatch"
+          >
+            {{ t('calendar.actions.submitDraft', { count: totalDraftSlotCount }) }}
+          </DreamButton>
+        </div>
       </div>
     </div>
 
@@ -705,23 +866,27 @@ onMounted(async () => {
               {{ t('calendar.actions.unschedule') }}
             </DreamButton>
           </div>
-
-          <M3bActionDrawerContent
-            :timeslot-id="selectedCell.timeslotId"
-            :lesson-date="selectedCell.lessonDate"
-            :slot-start-at="selectedCell.slotStartAt"
-            :teacher-id="calendarStore.viewKind === 'TEACHER' ? calendarStore.targetId : null"
-            :student-profile-id="selectedCell.studentProfileId"
-            :is-group="Boolean(selectedCell.classId)"
-            :is-parent-only="isParentOnly"
-            :is-teacher-only="isTeacherOnly"
-            :is-staff="isStaff"
-            :is-read-only="Boolean(selectedCell.isReadOnly)"
-            :student-options="studentOptions"
-            @done="handleM3bDone"
-            @error="(msg) => (modalError = msg)"
-          />
         </template>
+
+        <M3bActionDrawerContent
+          v-if="!quickBookMode && selectedCell.timeslotId"
+          :timeslot-id="selectedCell.timeslotId"
+          :lesson-date="selectedCell.lessonDate"
+          :slot-start-at="selectedCell.slotStartAt"
+          :teacher-id="calendarStore.viewKind === 'TEACHER' ? calendarStore.targetId : null"
+          :student-profile-id="
+            selectedCell.studentProfileId ||
+            (calendarStore.viewKind === 'STUDENT' ? calendarStore.targetId : null)
+          "
+          :is-group="Boolean(selectedCell.classId || calendarStore.viewKind === 'GROUP_CLASS')"
+          :is-parent-only="isParentOnly"
+          :is-teacher-only="isTeacherOnly"
+          :is-staff="isStaff"
+          :is-read-only="Boolean(selectedCell.isReadOnly)"
+          :student-options="studentOptions"
+          @done="handleM3bDone"
+          @error="(msg) => (modalError = msg)"
+        />
 
         <template v-else-if="quickBookMode">
           <DreamDrawerSelect

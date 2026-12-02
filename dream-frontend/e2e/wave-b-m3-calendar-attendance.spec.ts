@@ -1,0 +1,448 @@
+/** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
+
+import { expect, test, type Page } from '@playwright/test';
+import {
+  buildContextForRole,
+  fulfillJson,
+  seedDreamSession,
+  setupWaveABaseRoutes,
+  type MockBadgePayload,
+} from './helpers/waveAFixtures';
+
+test.use({ viewport: { width: 390, height: 812 } });
+
+const ADMIN_BADGES: MockBadgePayload = {
+  notificationBell: { unreadTotal: 1 },
+  homeNotices: {
+    parentUrgentCard: null,
+    teacherScheduleNotice: null,
+  },
+  opsBadges: {
+    dailyDispatch: true,
+    courseOrders: false,
+    refundOrders: false,
+    monitorTransferSubmit: false,
+    adminTransferAudit: false,
+    weeklySettlements: false,
+    abnormalRollback: false,
+  },
+  serverTime: '2026-12-01T01:00:00.000Z',
+};
+
+const TEACHER_BADGES: MockBadgePayload = {
+  notificationBell: { unreadTotal: 0 },
+  homeNotices: {
+    parentUrgentCard: null,
+    teacherScheduleNotice: null,
+  },
+  opsBadges: null,
+  serverTime: '2026-12-01T01:00:00.000Z',
+};
+
+const WEEK_DATES = [
+  '2026-11-30',
+  '2026-12-01',
+  '2026-12-02',
+  '2026-12-03',
+  '2026-12-04',
+  '2026-12-05',
+  '2026-12-06',
+];
+
+function buildCalendarWeekGrid(weekInCycle = 1, cycleIndex = 0) {
+  const days = WEEK_DATES.map((lessonDate, idx) => {
+    const cells: Record<string, unknown> = {
+      '08:00': {
+        lessonDate,
+        slotStartAt: '08:00',
+        slotEndAt: '08:30',
+        color: 'GREEN_OPEN',
+        spanRows: 1,
+      },
+      '09:00':
+        idx === 1
+          ? {
+              lessonDate,
+              slotStartAt: '09:00',
+              slotEndAt: '09:30',
+              color: 'ORANGE_FIXED',
+              spanRows: 1,
+              timeslotId: 'ts_booked_01',
+              orderId: 'ord_00000001',
+              scheduleKind: 'FIXED',
+              leaveState: 'NONE',
+              studentProfileId: 'stu_00000001',
+              classShortName: 'AliceL8',
+              monitorDisplayName: 'Monitor Leo',
+            }
+          : {
+              lessonDate,
+              slotStartAt: '09:00',
+              slotEndAt: '09:30',
+              color: 'GRAY_OFF',
+              spanRows: 1,
+            },
+    };
+    return {
+      lessonDate,
+      weekday: idx + 1,
+      cells,
+    };
+  });
+
+  return {
+    weekStartDate: weekInCycle === 2 ? '2026-12-07' : '2026-11-30',
+    weekEndDate: weekInCycle === 2 ? '2026-12-13' : '2026-12-06',
+    cycleIndex,
+    weekInCycle,
+    minTimeSlot: '08:00',
+    maxTimeSlot: '09:30',
+    visibleTimeSlots: ['08:00', '09:00'],
+    foldedGaps: [],
+    days,
+    pendingPriceSchedule: null,
+    resignationDate: null,
+  };
+}
+
+async function setupM3AdminMocks(
+  page: Page,
+  options?: {
+    onCalendarRequest?: (url: URL) => void;
+    onDispatchRequest?: (url: URL) => void;
+  }
+): Promise<void> {
+  const ctx = buildContextForRole('permanentAdmin');
+  await seedDreamSession(page, ctx);
+
+  await page.route('**/api/dream/v1/admin/teachers**', (route) =>
+    fulfillJson(route, 200, {
+      data: [
+        {
+          id: 'tch_00000001',
+          displayName: 'Teacher Emma',
+          status: 'ACTIVE',
+          priceTierPoints: 80,
+        },
+      ],
+    })
+  );
+
+  await page.route('**/api/dream/v1/admin/students**', (route) =>
+    fulfillJson(route, 200, {
+      data: [{ id: 'stu_00000001', nickname: 'AliceL8' }],
+    })
+  );
+
+  await page.route('**/api/dream/v1/classes**', (route) =>
+    fulfillJson(route, 200, {
+      data: [{ id: 'cls_00000001', name: 'Phonics G1', shortName: 'Phonics' }],
+    })
+  );
+
+  await page.route('**/api/dream/v1/admin/monitors**', (route) =>
+    fulfillJson(route, 200, {
+      data: [{ id: 'mon_00000001', accountId: 'acc_mon00001', displayName: 'Monitor Leo', status: 'ACTIVE' }],
+    })
+  );
+
+  await page.route('**/api/dream/v1/admin/price-tiers**', (route) =>
+    fulfillJson(route, 200, {
+      data: [
+        { id: 'pt_80', points: 80, status: 'ACTIVE' },
+        { id: 'pt_100', points: 100, status: 'ACTIVE' },
+      ],
+    })
+  );
+
+  await page.route('**/api/dream/v1/calendar/teacher-week**', (route) => {
+    const url = new URL(route.request().url());
+    options?.onCalendarRequest?.(url);
+    const weekIndex = Number(url.searchParams.get('weekIndex') || '1');
+    const cycleOffset = Number(url.searchParams.get('cycleOffset') || '0');
+    return fulfillJson(route, 200, buildCalendarWeekGrid(weekIndex, cycleOffset));
+  });
+
+  await page.route('**/api/dream/v1/calendar/today-dispatch**', (route) => {
+    const url = new URL(route.request().url());
+    options?.onDispatchRequest?.(url);
+    const dayOffset = Number(url.searchParams.get('dayOffset') || '0');
+    const viewMode = (url.searchParams.get('viewMode') || 'TEACHER') as 'TEACHER' | 'STUDENT_CLASS';
+    const onlyAnomaly = url.searchParams.get('onlyAnomaly') === 'true';
+
+    const anomalyItem = {
+      timeslotId: 'ts_anom_01',
+      lessonDate: '2026-12-01',
+      slotStartAt: '10:00',
+      slotEndAt: '10:30',
+      lessonStartAt: '2026-12-01T10:00:00.000Z',
+      lessonEndAt: '2026-12-01T10:30:00.000Z',
+      slotKind: 'ONE_ON_ONE',
+      status: 'SCHEDULED',
+      leaveState: 'PENDING_REASSIGN',
+      originalTeacherId: 'tch_00000001',
+      currentTeacherId: 'tch_00000001',
+      studentProfileId: 'stu_00000001',
+      classId: null,
+      monitorProfileId: 'mon_00000001',
+      monitorDisplayName: 'Monitor Leo',
+      anomalyType: 'PENDING_REASSIGN',
+    };
+
+    const normalItem = {
+      timeslotId: 'ts_norm_01',
+      lessonDate: '2026-12-01',
+      slotStartAt: '14:00',
+      slotEndAt: '14:30',
+      lessonStartAt: '2026-12-01T14:00:00.000Z',
+      lessonEndAt: '2026-12-01T14:30:00.000Z',
+      slotKind: 'ONE_ON_ONE',
+      status: 'SCHEDULED',
+      leaveState: 'NONE',
+      originalTeacherId: 'tch_00000001',
+      currentTeacherId: 'tch_00000001',
+      studentProfileId: 'stu_00000002',
+      classId: null,
+      monitorProfileId: 'mon_00000001',
+      monitorDisplayName: 'Monitor Leo',
+      anomalyType: null,
+    };
+
+    return fulfillJson(route, 200, {
+      lessonDate: dayOffset === 1 ? '2026-12-02' : '2026-12-01',
+      dayOffset,
+      isReadOnlyHistory: dayOffset === -1,
+      viewMode,
+      anomalies: [anomalyItem],
+      items: onlyAnomaly ? [anomalyItem] : [anomalyItem, normalItem],
+    });
+  });
+
+  await page.route('**/api/dream/v1/scheduling/availability-board**', (route) =>
+    fulfillJson(route, 200, {
+      dateFrom: '2026-12-01',
+      dateTo: '2026-12-07',
+      mode: 'TEMP',
+      teachers: [
+        {
+          teacherId: 'tch_00000001',
+          displayName: 'Teacher Emma',
+          priceTierPoints: 80,
+          monitorProfileId: 'mon_00000001',
+          resignationDate: null,
+          openSlotCount: 6,
+          matchScore: 95,
+          availableByDate: {
+            '2026-12-01': ['08:00', '08:30'],
+            '2026-12-02': ['09:00'],
+          },
+        },
+      ],
+    })
+  );
+
+  await page.route('**/api/dream/v1/attendance/operation-records**', (route) =>
+    fulfillJson(route, 200, {
+      items: [
+        {
+          id: 'opr_00000001',
+          operatorId: 'acc_adm_pri1',
+          operatorName: 'Sarah',
+          operatorRole: 'admin',
+          actionType: 'ASSIGN_SUB',
+          targetSummary: '2026-12-01 09:00 · AliceL8',
+          detailSummary: 'Teacher Emma -> Teacher Mia',
+          responsibleTeacherId: 'tch_00000001',
+          isUnder3h: true,
+          isCrossGroupRescue: true,
+          origOwnerName: 'Monitor Leo',
+          reason: 'Teacher sick leave',
+          contextJson: { isCrossHighTier: true },
+          createdAt: '2026-12-01T08:30:00.000Z',
+        },
+      ],
+      page: 1,
+      pageSize: 20,
+    })
+  );
+
+  await setupWaveABaseRoutes(page, ctx, ADMIN_BADGES);
+}
+
+test.describe('Wave B M3A/M3D Calendar, Scheduling & M3B Attendance E2E', () => {
+  test('Admin /admin/schedule renders 7-column grid, 4-week cycle nav, and M3B action drawer on booked cell click', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    const requestedUrls: string[] = [];
+    await setupM3AdminMocks(page, {
+      onCalendarRequest: (url) => requestedUrls.push(url.search),
+    });
+
+    await page.goto('/admin/schedule');
+
+    // 7-column header dates rendered
+    for (const dateStr of WEEK_DATES) {
+      await expect(page.getByText(dateStr.slice(5), { exact: true })).toBeVisible();
+    }
+
+    // 4-week cycle navigation
+    await expect(page.getByRole('button', { name: /上一轮|Prev Cycle/i })).toBeVisible();
+    await expect(page.getByRole('button', { name: /下一轮|Next Cycle/i })).toBeVisible();
+    await page.getByRole('tab', { name: /第 2 周|Week 2/i }).click();
+    await expect
+      .poll(() => requestedUrls.some((qs) => qs.includes('weekIndex=2')))
+      .toBe(true);
+
+    // Click booked cell to open DreamBottomSheet with M3B actions
+    await page.getByRole('button', { name: 'AliceL8' }).click();
+    await expect(page.getByText('2026-12-01 09:00-09:30')).toBeVisible();
+    await expect(
+      page.getByRole('button', { name: /1v1 请假退期待排|1v1 Leave/i })
+    ).toBeVisible();
+    await expect(
+      page.getByRole('button', { name: /同师挪位|Same-Teacher Reschedule/i })
+    ).toBeVisible();
+    await expect(
+      page.getByRole('button', { name: /更换上课学员|Change Student/i })
+    ).toBeVisible();
+    await expect(
+      page.getByRole('button', { name: /一步指派代课|One-Step Substitute/i })
+    ).toBeVisible();
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('/dispatch/today supports 5-day tabs, view mode switch, and anomaly toggle', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    const dispatchQueries: string[] = [];
+    await setupM3AdminMocks(page, {
+      onDispatchRequest: (url) => dispatchQueries.push(url.search),
+    });
+
+    await page.goto('/dispatch/today');
+
+    await expect(page.getByText('10:00-10:30').first()).toBeVisible();
+    await expect(page.getByText('14:00-14:30')).toBeVisible();
+
+    // 5-day tabs
+    await page.getByRole('tab', { name: /明天|Tomorrow/i }).click();
+    await expect
+      .poll(() => dispatchQueries.some((qs) => qs.includes('dayOffset=1')))
+      .toBe(true);
+
+    // View mode switch
+    await page.getByRole('tab', { name: /学员|Student/i }).click();
+    await expect
+      .poll(() => dispatchQueries.some((qs) => qs.includes('viewMode=STUDENT_CLASS')))
+      .toBe(true);
+
+    // Anomaly toggle
+    await page.getByRole('tab', { name: /仅看异常|Anomalies Only/i }).click();
+    await expect
+      .poll(() => dispatchQueries.some((qs) => qs.includes('onlyAnomaly=true')))
+      .toBe(true);
+    await expect(page.getByText('14:00-14:30')).toHaveCount(0);
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('/scheduling/availability renders candidate teachers and navigates to booking calendar', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await setupM3AdminMocks(page);
+    await page.goto('/scheduling/availability');
+
+    await expect(page.getByText('Teacher Emma')).toBeVisible();
+    await expect(page.getByText(/95/)).toBeVisible();
+
+    await page.getByRole('button', { name: /进入课表排课|Open Calendar/i }).click();
+    await expect(page).toHaveURL(/\/calendar\?teacherId=tch_00000001&mode=TEMP/);
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('/admin/operation-records renders read-only audit records', async ({ page }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await setupM3AdminMocks(page);
+    await page.goto('/admin/operation-records');
+
+    await expect(page.getByText('2026-12-01 09:00 · AliceL8')).toBeVisible();
+    await expect(page.getByText('Teacher Emma -> Teacher Mia')).toBeVisible();
+    await expect(page.getByText(/指派代课|Assign Sub/i)).toBeVisible();
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('/teacher/teaching-history displays 3 pure count stats, zero rate/money, and opens rules modal', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    const ctx = buildContextForRole('teacher');
+    await seedDreamSession(page, ctx);
+
+    await page.route('**/api/dream/v1/teacher/teaching-history**', (route) =>
+      fulfillJson(route, 200, {
+        items: [
+          {
+            groupKey: '2026-12-01|09:00|stu_00000001',
+            lessonDate: '2026-12-01',
+            startSlot: '09:00',
+            endSlot: '10:00',
+            slotCount: 2,
+            timeslotIds: ['ts_1', 'ts_2'],
+            primaryTimeslotId: 'ts_1',
+            slotKind: 'ONE_ON_ONE',
+            studentProfileId: 'stu_00000001',
+            classId: null,
+            fulfillmentType: 'NORMAL',
+            status: 'COMPLETED',
+            isEditable: true,
+            completedAt: '2026-12-01T10:00:00.000Z',
+            studentNote: 'Great pronunciation',
+            processNote: 'Completed Unit 2',
+          },
+        ],
+        totalGrouped: 1,
+        hasMore: false,
+        summaryStats: {
+          normalCount: 12,
+          subCoverCount: 3,
+          subbedCount: 1,
+        },
+      })
+    );
+
+    await setupWaveABaseRoutes(page, ctx, TEACHER_BADGES);
+    await page.goto('/teacher/teaching-history');
+
+    await expect(page.getByText('12', { exact: true })).toBeVisible();
+    await expect(page.getByText('1', { exact: true })).toBeVisible();
+    await expect(page.getByText('0', { exact: true })).toBeVisible();
+    await expect(page.getByText('2026-12-01 · 09:00 - 10:00')).toBeVisible();
+
+    const bodyText = await page.locator('body').innerText();
+    expect(bodyText).not.toMatch(/¥|\$|单价|试算|积分|Pts/);
+
+    // Open ⓘ rules modal
+    await page.getByRole('button', { name: /规则|Rules/i }).click();
+    await expect(
+      page.getByRole('heading', { name: /授课历史规则说明|Teaching History Rules/i })
+    ).toBeVisible();
+
+    expect(pageErrors).toEqual([]);
+  });
+});

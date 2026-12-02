@@ -1,13 +1,17 @@
 <!-- (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. -->
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { Icon as TIcon } from 'tdesign-mobile-vue';
 import { useAuthStore } from '../../stores/auth';
 import {
   DreamBottomSheet,
   DreamButton,
-  DreamDrawerSelect,
+  DreamCard,
+  DreamFilterPills,
   DreamFormInput,
+  DreamModal,
+  type DreamFilterOption,
 } from '../../components/ui';
 import { parseApiFormError } from '../../utils/apiError';
 import {
@@ -41,6 +45,20 @@ const coursewares = ref<CoursewareDto[]>([]);
 const searchKeyword = ref('');
 const statusFilter = ref<'ALL' | CoursewareStatus>('ALL');
 
+const statusFilterOptions = computed<DreamFilterOption[]>(() => [
+  { value: 'ALL', label: t('courseware.filterAll') },
+  { value: 'ACTIVE', label: t('courseware.filterActive') },
+  { value: 'DISABLED', label: t('courseware.filterDisabled') },
+]);
+
+const totalCount = computed(() => coursewares.value.length);
+const activeCount = computed(
+  () => coursewares.value.filter((item) => item.status === 'ACTIVE').length
+);
+const disabledCount = computed(
+  () => coursewares.value.filter((item) => item.status === 'DISABLED').length
+);
+
 const filteredCoursewares = computed(() => {
   const kw = searchKeyword.value.trim().toLowerCase();
   return coursewares.value.filter((item) => {
@@ -50,8 +68,7 @@ const filteredCoursewares = computed(() => {
     if (!kw) return true;
     return (
       item.nameZh.toLowerCase().includes(kw) ||
-      item.nameEn.toLowerCase().includes(kw) ||
-      item.id.toLowerCase().includes(kw)
+      item.nameEn.toLowerCase().includes(kw)
     );
   });
 });
@@ -61,12 +78,56 @@ const showCoursewareModal = ref(false);
 const editingCoursewareId = ref<string | null>(null);
 const coursewareModalError = ref('');
 const coursewareFieldErrors = ref<Record<string, string>>({});
+const coverPreviewObjectUrl = ref<string | null>(null);
 const cwForm = ref({
   nameZh: '',
   nameEn: '',
   introZh: '',
   introEn: '',
   coverKey: '' as string,
+});
+
+function resolveImageUrl(keyOrUrl: string | null | undefined): string | null {
+  if (!keyOrUrl) return null;
+  if (
+    keyOrUrl.startsWith('http://') ||
+    keyOrUrl.startsWith('https://') ||
+    keyOrUrl.startsWith('data:') ||
+    keyOrUrl.startsWith('/')
+  ) {
+    return keyOrUrl;
+  }
+  return null;
+}
+
+const editorCoverPreviewUrl = computed(
+  () => coverPreviewObjectUrl.value || resolveImageUrl(cwForm.value.coverKey)
+);
+
+function revokeCoverPreview(): void {
+  if (coverPreviewObjectUrl.value) {
+    URL.revokeObjectURL(coverPreviewObjectUrl.value);
+    coverPreviewObjectUrl.value = null;
+  }
+}
+
+onBeforeUnmount(() => {
+  revokeCoverPreview();
+});
+
+// Confirmation Modal (Toggle Status / Delete Courseware / Delete Level)
+const confirmDialog = ref<{
+  visible: boolean;
+  mode: 'toggle' | 'delete' | 'deleteLevel';
+  item: CoursewareDto | null;
+  level: CoursewareLevelDto | null;
+  error: string;
+}>({
+  visible: false,
+  mode: 'toggle',
+  item: null,
+  level: null,
+  error: '',
 });
 
 // Levels Drawer
@@ -108,6 +169,7 @@ function openCreateCourseware(): void {
   editingCoursewareId.value = null;
   coursewareModalError.value = '';
   coursewareFieldErrors.value = {};
+  revokeCoverPreview();
   cwForm.value = { nameZh: '', nameEn: '', introZh: '', introEn: '', coverKey: '' };
   showCoursewareModal.value = true;
 }
@@ -116,6 +178,7 @@ function openEditCourseware(item: CoursewareDto): void {
   editingCoursewareId.value = item.id;
   coursewareModalError.value = '';
   coursewareFieldErrors.value = {};
+  revokeCoverPreview();
   cwForm.value = {
     nameZh: item.nameZh,
     nameEn: item.nameEn,
@@ -134,6 +197,8 @@ async function handleCoverUpload(event: Event): Promise<void> {
   coursewareModalError.value = '';
   try {
     cwForm.value.coverKey = await uploadCoursewareImageAsset('courseware_cover', file);
+    revokeCoverPreview();
+    coverPreviewObjectUrl.value = URL.createObjectURL(file);
   } catch (err) {
     const parsed = parseApiFormError(err);
     coursewareModalError.value = parsed.summary || (err instanceof Error ? err.message : t('common.saveFailed'));
@@ -141,6 +206,11 @@ async function handleCoverUpload(event: Event): Promise<void> {
     uploading.value = false;
     input.value = '';
   }
+}
+
+function clearCover(): void {
+  revokeCoverPreview();
+  cwForm.value.coverKey = '';
 }
 
 function validateCoursewareForm(): boolean {
@@ -204,28 +274,86 @@ async function submitCourseware(): Promise<void> {
   }
 }
 
-async function handleToggleStatus(item: CoursewareDto): Promise<void> {
-  saving.value = true;
-  errorMessage.value = '';
-  try {
-    const nextStatus: CoursewareStatus = item.status === 'ACTIVE' ? 'DISABLED' : 'ACTIVE';
-    await toggleCoursewareStatus(item.id, nextStatus);
-    await loadCatalog();
-  } catch (err) {
-    errorMessage.value = err instanceof Error ? err.message : t('common.saveFailed');
-  } finally {
-    saving.value = false;
-  }
+function promptToggleStatus(item: CoursewareDto): void {
+  confirmDialog.value = {
+    visible: true,
+    mode: 'toggle',
+    item,
+    level: null,
+    error: '',
+  };
 }
 
-async function handleDeleteCourseware(item: CoursewareDto): Promise<void> {
+function promptDeleteCourseware(item: CoursewareDto): void {
+  confirmDialog.value = {
+    visible: true,
+    mode: 'delete',
+    item,
+    level: null,
+    error: '',
+  };
+}
+
+function promptDeleteLevel(lvl: CoursewareLevelDto): void {
+  confirmDialog.value = {
+    visible: true,
+    mode: 'deleteLevel',
+    item: activeCourseware.value,
+    level: lvl,
+    error: '',
+  };
+}
+
+const confirmDialogTitle = computed(() => {
+  if (confirmDialog.value.mode === 'toggle') return t('courseware.confirmToggleTitle');
+  if (confirmDialog.value.mode === 'delete') return t('courseware.confirmDeleteTitle');
+  return t('courseware.confirmDeleteLevelTitle');
+});
+
+const confirmDialogBody = computed(() => {
+  const item = confirmDialog.value.item;
+  if (confirmDialog.value.mode === 'toggle' && item) {
+    const name = locale.value === 'en-US' ? item.nameEn : item.nameZh;
+    return item.status === 'ACTIVE'
+      ? t('courseware.confirmToggleDisableDesc', { name })
+      : t('courseware.confirmToggleEnableDesc', { name });
+  }
+  if (confirmDialog.value.mode === 'delete' && item) {
+    const name = locale.value === 'en-US' ? item.nameEn : item.nameZh;
+    return t('courseware.confirmDeleteDesc', { name });
+  }
+  if (confirmDialog.value.mode === 'deleteLevel' && confirmDialog.value.level) {
+    return t('courseware.confirmDeleteLevelDesc', { name: confirmDialog.value.level.nameEn });
+  }
+  return '';
+});
+
+async function submitConfirmDialog(): Promise<void> {
   saving.value = true;
-  errorMessage.value = '';
+  confirmDialog.value.error = '';
   try {
-    await deleteCourseware(item.id);
-    await loadCatalog();
+    if (confirmDialog.value.mode === 'toggle' && confirmDialog.value.item) {
+      const nextStatus: CoursewareStatus =
+        confirmDialog.value.item.status === 'ACTIVE' ? 'DISABLED' : 'ACTIVE';
+      await toggleCoursewareStatus(confirmDialog.value.item.id, nextStatus);
+      await loadCatalog();
+    } else if (confirmDialog.value.mode === 'delete' && confirmDialog.value.item) {
+      await deleteCourseware(confirmDialog.value.item.id);
+      await loadCatalog();
+    } else if (
+      confirmDialog.value.mode === 'deleteLevel' &&
+      activeCourseware.value &&
+      confirmDialog.value.level
+    ) {
+      await deleteCoursewareLevel(activeCourseware.value.id, confirmDialog.value.level.id);
+      levels.value = await listCoursewareLevels(activeCourseware.value.id, !isAdmin.value);
+    }
+    confirmDialog.value.visible = false;
+    successMessage.value = t('common.saveSuccess');
   } catch (err) {
-    errorMessage.value = err instanceof Error ? err.message : t('common.saveFailed');
+    const parsed = parseApiFormError(err);
+    confirmDialog.value.error =
+      parsed.summary || (err instanceof Error ? err.message : t('common.saveFailed'));
   } finally {
     saving.value = false;
   }
@@ -333,162 +461,165 @@ async function submitLevel(): Promise<void> {
   }
 }
 
-async function handleDeleteLevel(levelId: string): Promise<void> {
-  if (!activeCourseware.value) return;
-  saving.value = true;
-  levelsModalError.value = '';
-  try {
-    await deleteCoursewareLevel(activeCourseware.value.id, levelId);
-    levels.value = await listCoursewareLevels(activeCourseware.value.id, !isAdmin.value);
-  } catch (err) {
-    const parsed = parseApiFormError(err);
-    levelsModalError.value = parsed.summary || (err instanceof Error ? err.message : t('common.saveFailed'));
-  } finally {
-    saving.value = false;
-  }
-}
-
 onMounted(() => {
   void loadCatalog();
 });
 </script>
 
 <template>
-  <div class="mx-auto max-w-5xl space-y-4 p-4">
-    <div class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4">
-      <div>
-        <h1 class="text-lg font-semibold text-slate-900">{{ $t('courseware.pageTitle') }}</h1>
-        <p class="mt-0.5 text-xs text-slate-500">{{ $t('courseware.pageSubtitle') }}</p>
-      </div>
-      <button
-        v-if="isAdmin"
-        type="button"
-        class="rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700"
-        @click="openCreateCourseware"
-      >
-        {{ $t('courseware.createBtn') }}
-      </button>
-    </div>
-
-    <div
-      v-if="errorMessage"
-      class="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-sm text-rose-700"
-    >
-      {{ errorMessage }}
-    </div>
-    <div
-      v-if="successMessage"
-      class="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm text-emerald-700"
-    >
-      {{ successMessage }}
-    </div>
-
-    <div class="flex flex-wrap items-center gap-3 rounded-2xl border border-slate-200 bg-white p-3">
-      <input
-        v-model="searchKeyword"
-        type="text"
-        :placeholder="$t('courseware.searchPlaceholder')"
-        class="h-11 min-w-[220px] flex-1 rounded-xl border border-slate-200 bg-white px-3 text-[16px] text-slate-900 outline-none focus:border-indigo-500"
-      />
-      <div v-if="isAdmin" class="flex gap-1.5">
-        <button
-          v-for="tab in (['ALL', 'ACTIVE', 'DISABLED'] as const)"
-          :key="tab"
-          type="button"
-          class="rounded-lg px-3 py-1.5 text-xs font-medium"
-          :class="
-            statusFilter === tab
-              ? 'bg-indigo-600 text-white'
-              : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-          "
-          @click="statusFilter = tab"
-        >
-          {{
-            tab === 'ALL'
-              ? $t('courseware.filterAll')
-              : tab === 'ACTIVE'
-                ? $t('courseware.filterActive')
-                : $t('courseware.filterDisabled')
-          }}
-        </button>
-      </div>
-    </div>
-
-    <div v-if="loading" class="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
-      {{ $t('common.loading') }}
-    </div>
-
-    <div
-      v-else-if="filteredCoursewares.length === 0"
-      class="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500"
-    >
-      {{ $t('courseware.empty') }}
-    </div>
-
-    <div v-else class="grid gap-3 md:grid-cols-2">
-      <div
-        v-for="item in filteredCoursewares"
-        :key="item.id"
-        class="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-4"
-      >
-        <div class="space-y-2">
-          <div class="flex items-start justify-between gap-2">
-            <div>
-              <h2 class="text-base font-semibold text-slate-900">
-                {{ locale === 'en-US' ? item.nameEn : item.nameZh }}
-              </h2>
-              <p class="text-xs text-slate-500">
-                {{ locale === 'en-US' ? item.nameZh : item.nameEn }}
-              </p>
-            </div>
-            <span
-              class="rounded-full border px-2.5 py-0.5 text-[11px] font-bold"
-              :class="
-                item.status === 'ACTIVE'
-                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                  : 'border-slate-200 bg-slate-100 text-slate-600'
-              "
-            >
-              {{ item.status === 'ACTIVE' ? $t('courseware.statusActive') : $t('courseware.statusDisabled') }}
-            </span>
-          </div>
-          <p class="text-xs text-slate-600">
-            {{ locale === 'en-US' ? item.introEn : item.introZh }}
+  <div class="min-h-full bg-white">
+    <div class="mx-auto max-w-4xl space-y-4 px-4 py-4">
+      <!-- Header directly on bg-white -->
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="min-w-0">
+          <h1 class="text-[18px] font-bold tracking-tight text-slate-900">
+            {{ $t('courseware.pageTitle') }}
+          </h1>
+          <p class="mt-0.5 text-[12px] font-medium text-slate-600">
+            {{ $t('courseware.pageSubtitle') }}
           </p>
         </div>
+        <DreamButton v-if="isAdmin" variant="primary" @click="openCreateCourseware">
+          {{ $t('courseware.createBtn') }}
+        </DreamButton>
+      </div>
 
-        <div class="mt-4 flex flex-wrap gap-2 border-t border-slate-100 pt-3">
-          <button
-            type="button"
-            class="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
-            @click="openLevelsDrawer(item)"
-          >
-            {{ $t('courseware.levelsTitle') }}
-          </button>
-          <template v-if="isAdmin">
-            <button
-              type="button"
-              class="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
-              @click="openEditCourseware(item)"
-            >
-              {{ $t('courseware.editBtn') }}
-            </button>
-            <button
-              type="button"
-              class="rounded-lg border border-amber-200 px-2.5 py-1 text-xs font-medium text-amber-700 hover:bg-amber-50"
-              @click="handleToggleStatus(item)"
-            >
-              {{ item.status === 'ACTIVE' ? $t('courseware.toggleDisable') : $t('courseware.toggleEnable') }}
-            </button>
-            <button
-              type="button"
-              class="rounded-lg border border-rose-200 px-2.5 py-1 text-xs font-medium text-rose-700 hover:bg-rose-50"
-              @click="handleDeleteCourseware(item)"
-            >
-              {{ $t('courseware.deleteBtn') }}
-            </button>
-          </template>
+      <!-- 3-col KPI summary -->
+      <div class="grid grid-cols-3 gap-2.5">
+        <div class="rounded-2xl border border-slate-200 bg-slate-50/70 px-3 py-2.5">
+          <p class="text-[12px] font-medium text-slate-600">{{ $t('courseware.kpiTotal') }}</p>
+          <p class="mt-0.5 font-mono text-[18px] font-bold text-slate-900">{{ totalCount }}</p>
         </div>
+        <div class="rounded-2xl border border-slate-200 bg-slate-50/70 px-3 py-2.5">
+          <p class="text-[12px] font-medium text-slate-600">{{ $t('courseware.kpiActive') }}</p>
+          <p class="mt-0.5 font-mono text-[18px] font-bold text-emerald-700">{{ activeCount }}</p>
+        </div>
+        <div class="rounded-2xl border border-slate-200 bg-slate-50/70 px-3 py-2.5">
+          <p class="text-[12px] font-medium text-slate-600">{{ $t('courseware.kpiDisabled') }}</p>
+          <p class="mt-0.5 font-mono text-[18px] font-bold text-slate-700">{{ disabledCount }}</p>
+        </div>
+      </div>
+
+      <div
+        v-if="errorMessage"
+        class="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-[13px] font-medium text-rose-700"
+      >
+        {{ errorMessage }}
+      </div>
+      <div
+        v-if="successMessage"
+        class="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-[13px] font-medium text-emerald-700"
+      >
+        {{ successMessage }}
+      </div>
+
+      <!-- Search + Filter Pills -->
+      <div class="space-y-2.5">
+        <DreamFormInput
+          v-model="searchKeyword"
+          clearable
+          :placeholder="$t('courseware.searchPlaceholder')"
+        >
+          <template #prefix>
+            <t-icon name="search" size="16px" class="text-slate-500" />
+          </template>
+        </DreamFormInput>
+
+        <DreamFilterPills
+          v-if="isAdmin"
+          v-model="statusFilter"
+          :options="statusFilterOptions"
+        />
+      </div>
+
+      <div
+        v-if="loading"
+        class="rounded-2xl border border-slate-200 bg-slate-50/70 p-8 text-center text-[13px] font-medium text-slate-600"
+      >
+        {{ $t('common.loading') }}
+      </div>
+
+      <div
+        v-else-if="filteredCoursewares.length === 0"
+        class="rounded-2xl border border-dashed border-slate-300 bg-slate-50/60 p-8 text-center text-[13px] font-medium text-slate-600"
+      >
+        {{ $t('courseware.empty') }}
+      </div>
+
+      <div v-else class="grid gap-3 md:grid-cols-2">
+        <DreamCard
+          v-for="item in filteredCoursewares"
+          :key="item.id"
+          :variant="item.status === 'ACTIVE' ? 'neutral' : 'archived'"
+          class="flex flex-col justify-between"
+        >
+          <div class="space-y-2.5">
+            <div class="flex items-start gap-3">
+              <!-- Cover Thumbnail Preview -->
+              <div class="grid h-14 w-14 shrink-0 place-items-center overflow-hidden rounded-xl border border-slate-200 bg-white">
+                <img
+                  v-if="resolveImageUrl(item.coverKey)"
+                  :src="resolveImageUrl(item.coverKey)!"
+                  :alt="locale === 'en-US' ? item.nameEn : item.nameZh"
+                  class="h-full w-full object-cover"
+                />
+                <t-icon
+                  v-else
+                  :name="item.coverKey ? 'image' : 'book'"
+                  size="22px"
+                  :class="item.coverKey ? 'text-indigo-600' : 'text-slate-500'"
+                />
+              </div>
+
+              <div class="min-w-0 flex-1">
+                <div class="flex items-start justify-between gap-2">
+                  <div class="min-w-0">
+                    <h2 class="truncate text-[16px] font-bold text-slate-900">
+                      {{ locale === 'en-US' ? item.nameEn : item.nameZh }}
+                    </h2>
+                    <p class="truncate text-[12px] font-medium text-slate-600">
+                      {{ locale === 'en-US' ? item.nameZh : item.nameEn }}
+                    </p>
+                  </div>
+                  <span
+                    class="shrink-0 rounded-full border px-2.5 py-0.5 text-[12px] font-bold"
+                    :class="
+                      item.status === 'ACTIVE'
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                        : 'border-slate-300 bg-white text-slate-700'
+                    "
+                  >
+                    {{ item.status === 'ACTIVE' ? $t('courseware.statusActive') : $t('courseware.statusDisabled') }}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <p
+              v-if="locale === 'en-US' ? item.introEn : item.introZh"
+              class="line-clamp-2 text-[12px] font-medium text-slate-600"
+            >
+              {{ locale === 'en-US' ? item.introEn : item.introZh }}
+            </p>
+          </div>
+
+          <div class="mt-4 flex flex-wrap gap-1.5 border-t border-slate-200/80 pt-3">
+            <DreamButton variant="compact-pill" tone="indigo" @click="openLevelsDrawer(item)">
+              {{ $t('courseware.levelsTitle') }}
+            </DreamButton>
+            <template v-if="isAdmin">
+              <DreamButton variant="compact-pill" tone="neutral" @click="openEditCourseware(item)">
+                {{ $t('courseware.editBtn') }}
+              </DreamButton>
+              <DreamButton variant="compact-pill" tone="amber" @click="promptToggleStatus(item)">
+                {{ item.status === 'ACTIVE' ? $t('courseware.toggleDisable') : $t('courseware.toggleEnable') }}
+              </DreamButton>
+              <DreamButton variant="compact-pill" tone="rose" @click="promptDeleteCourseware(item)">
+                {{ $t('courseware.deleteBtn') }}
+              </DreamButton>
+            </template>
+          </div>
+        </DreamCard>
       </div>
     </div>
 
@@ -553,12 +684,40 @@ onMounted(() => {
             <label class="block px-0.5 text-[12px] font-bold text-slate-600">
               {{ $t('courseware.coverLabel') }}
             </label>
-            <div class="flex items-center gap-2">
-              <label class="cursor-pointer rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50">
-                {{ $t('courseware.uploadCoverBtn') }}
-                <input type="file" accept="image/*" class="hidden" @change="handleCoverUpload" />
-              </label>
-              <span v-if="cwForm.coverKey" class="truncate text-xs text-slate-500">{{ cwForm.coverKey }}</span>
+            <div class="flex items-center gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-2.5">
+              <div class="grid h-14 w-14 shrink-0 place-items-center overflow-hidden rounded-xl border border-slate-200 bg-white">
+                <img
+                  v-if="editorCoverPreviewUrl"
+                  :src="editorCoverPreviewUrl"
+                  :alt="$t('courseware.coverLabel')"
+                  class="h-full w-full object-cover"
+                />
+                <t-icon
+                  v-else
+                  :name="cwForm.coverKey ? 'image' : 'book'"
+                  size="22px"
+                  :class="cwForm.coverKey ? 'text-indigo-600' : 'text-slate-500'"
+                />
+              </div>
+              <div class="min-w-0 flex-1 space-y-1.5">
+                <p class="text-[12px] font-semibold" :class="cwForm.coverKey ? 'text-emerald-700' : 'text-slate-600'">
+                  {{ cwForm.coverKey ? $t('courseware.coverUploaded') : $t('courseware.coverNotUploaded') }}
+                </p>
+                <div class="flex flex-wrap items-center gap-2">
+                  <label class="inline-flex h-8 cursor-pointer items-center rounded-lg border border-slate-300 bg-white px-3 text-[12px] font-semibold text-slate-800 hover:bg-slate-50">
+                    {{ $t('courseware.uploadCoverBtn') }}
+                    <input type="file" accept="image/*" class="hidden" @change="handleCoverUpload" />
+                  </label>
+                  <DreamButton
+                    v-if="cwForm.coverKey"
+                    variant="compact-pill"
+                    tone="rose"
+                    @click="clearCover"
+                  >
+                    {{ $t('courseware.removeCoverBtn') }}
+                  </DreamButton>
+                </div>
+              </div>
             </div>
             <p v-if="coursewareFieldErrors.coverKey" class="px-0.5 text-[12px] font-medium text-rose-600">
               {{ coursewareFieldErrors.coverKey }}
@@ -613,12 +772,12 @@ onMounted(() => {
             </div>
           </div>
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <label class="cursor-pointer rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50">
+            <label class="inline-flex h-9 cursor-pointer items-center rounded-xl border border-slate-300 bg-white px-3 text-[12px] font-semibold text-slate-800 hover:bg-slate-50">
               {{ $t('courseware.uploadSampleBtn') }} ({{ levelForm.sampleImageKeys.length }}/9)
               <input type="file" accept="image/*" class="hidden" @change="handleSampleUpload" />
             </label>
-            <div class="flex items-center gap-2">
-              <DreamDrawerSelect
+            <div class="flex flex-wrap items-center gap-2">
+              <DreamFilterPills
                 v-model="levelForm.status"
                 :options="levelStatusOptions"
               />
@@ -635,32 +794,55 @@ onMounted(() => {
         </div>
 
         <div class="space-y-2">
-          <div v-if="sortedLevels.length === 0" class="py-8 text-center text-xs text-slate-500">
+          <div v-if="sortedLevels.length === 0" class="py-8 text-center text-[12px] font-medium text-slate-500">
             {{ $t('courseware.noLevels') }}
           </div>
           <div
             v-for="lvl in sortedLevels"
             :key="lvl.id"
-            class="flex items-center justify-between rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm"
+            class="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-[14px]"
           >
-            <div>
-              <span class="mr-2 rounded bg-slate-100 px-1.5 py-0.5 text-xs font-semibold text-slate-700">
+            <div class="min-w-0">
+              <span class="mr-2 rounded bg-white border border-slate-200 px-1.5 py-0.5 text-[12px] font-bold text-slate-700">
                 #{{ lvl.sortOrder }}
               </span>
-              <span class="font-medium text-slate-900">{{ lvl.nameEn }}</span>
-              <span class="ml-2 text-xs text-slate-500">({{ lvl.sampleImageKeys.length }}/9)</span>
+              <span class="font-semibold text-slate-900">{{ lvl.nameEn }}</span>
+              <span class="ml-2 text-[12px] font-medium text-slate-600">({{ lvl.sampleImageKeys.length }}/9)</span>
             </div>
-            <div v-if="isAdmin" class="flex items-center gap-2">
-              <button type="button" class="text-xs font-medium text-indigo-600 hover:underline" @click="editLevel(lvl)">
+            <div v-if="isAdmin" class="flex items-center gap-1.5 shrink-0">
+              <DreamButton variant="compact-pill" tone="neutral" @click="editLevel(lvl)">
                 {{ $t('courseware.editBtn') }}
-              </button>
-              <button type="button" class="text-xs font-medium text-rose-600 hover:underline" @click="handleDeleteLevel(lvl.id)">
+              </DreamButton>
+              <DreamButton variant="compact-pill" tone="rose" @click="promptDeleteLevel(lvl)">
                 {{ $t('courseware.deleteBtn') }}
-              </button>
+              </DreamButton>
             </div>
           </div>
         </div>
       </div>
     </DreamBottomSheet>
+
+    <!-- Confirmation Modal -->
+    <DreamModal
+      v-model:visible="confirmDialog.visible"
+      :title="confirmDialogTitle"
+      :error-message="confirmDialog.error"
+    >
+      <p class="text-[14px] leading-relaxed text-slate-700">
+        {{ confirmDialogBody }}
+      </p>
+      <template #footer>
+        <DreamButton variant="secondary" @click="confirmDialog.visible = false">
+          {{ $t('common.cancel') }}
+        </DreamButton>
+        <DreamButton
+          :variant="confirmDialog.mode === 'toggle' ? 'primary' : 'danger'"
+          :loading="saving"
+          @click="submitConfirmDialog"
+        >
+          {{ $t('common.confirm') }}
+        </DreamButton>
+      </template>
+    </DreamModal>
   </div>
 </template>

@@ -2,17 +2,26 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { Icon as TIcon } from 'tdesign-mobile-vue';
+import { Icon as TIcon, Switch as TSwitch } from 'tdesign-mobile-vue';
 import { useAuthStore } from '../../stores/auth';
 import {
   DreamBottomSheet,
   DreamButton,
+  DreamCard,
   DreamDrawerSelect,
+  DreamFilterPills,
   DreamFormInput,
   DreamModal,
+  type DreamFilterOption,
   type DreamSelectOption,
 } from '../../components/ui';
 import { parseApiFormError } from '../../utils/apiError';
+import {
+  listAdminStudents,
+  listMonitorStudents,
+  type AdminStudentDto,
+  type MonitorStudentDto,
+} from '../../api/students';
 import {
   getPublicTeachers,
   listAdminMonitors,
@@ -57,6 +66,15 @@ const successMessage = ref('');
 const classes = ref<GroupClassDto[]>([]);
 const searchKeyword = ref('');
 const statusFilter = ref<'ALL' | GroupClassStatus>('ALL');
+const monitorFilter = ref('');
+const teacherFilter = ref('');
+
+const statusFilterOptions = computed<DreamFilterOption[]>(() => [
+  { value: 'ALL', label: t('classes.filterAll') },
+  { value: 'ACTIVE', label: t('classes.filterActive') },
+  { value: 'ARCHIVED', label: t('classes.filterArchived') },
+  { value: 'DISSOLVED_EARLY', label: t('classes.filterDissolved') },
+]);
 
 const filteredClasses = computed(() => {
   const kw = searchKeyword.value.trim().toLowerCase();
@@ -64,11 +82,20 @@ const filteredClasses = computed(() => {
     if (statusFilter.value !== 'ALL' && item.status !== statusFilter.value) {
       return false;
     }
+    if (monitorFilter.value && item.monitorProfileId !== monitorFilter.value) {
+      return false;
+    }
+    if (teacherFilter.value && item.teacherProfileId !== teacherFilter.value) {
+      return false;
+    }
     if (!kw) return true;
+    const teacherName = resolveTeacherName(item.teacherProfileId).toLowerCase();
+    const monitorName = resolveMonitorName(item.monitorProfileId).toLowerCase();
     return (
       item.name.toLowerCase().includes(kw) ||
       item.shortName.toLowerCase().includes(kw) ||
-      item.id.toLowerCase().includes(kw)
+      teacherName.includes(kw) ||
+      monitorName.includes(kw)
     );
   });
 });
@@ -76,6 +103,7 @@ const filteredClasses = computed(() => {
 // Create / Edit Class Modal
 const showClassModal = ref(false);
 const editingClassId = ref<string | null>(null);
+const editingClass = ref<GroupClassDto | null>(null);
 const classModalError = ref('');
 const classFieldErrors = ref<Record<string, string>>({});
 const classForm = ref({
@@ -85,11 +113,37 @@ const classForm = ref({
   teacherProfileId: '',
   maxStudents: 3,
   feePointsPerLesson: 50,
+  autoRenewalPaused: false,
 });
+
+const isMonitorAndFeeLocked = computed(() =>
+  Boolean(editingClass.value?.hasEverOrdered)
+);
+const isCapacityAndTeacherLocked = computed(() =>
+  Boolean(editingClass.value?.firstScheduledAt)
+);
 
 const isAdmin = computed(() => authStore.hasAnyRole(['admin']));
 const teacherOptionsSource = ref<Array<TeacherProfileDto | PublicTeacherCardDto>>([]);
 const monitorOptionsSource = ref<MonitorProfileDto[]>([]);
+const studentOptionsSource = ref<Array<AdminStudentDto | MonitorStudentDto>>([]);
+
+const monitorFilterOptions = computed<DreamSelectOption[]>(() => [
+  { value: '', label: t('classes.allMonitorsFilter') },
+  ...monitorOptionsSource.value.map((m) => ({
+    value: m.id,
+    label: m.displayName,
+    description: m.emailMasked || undefined,
+  })),
+]);
+
+const teacherFilterOptions = computed<DreamSelectOption[]>(() => [
+  { value: '', label: t('classes.allTeachersFilter') },
+  ...teacherOptionsSource.value.map((teacher) => ({
+    value: teacher.id,
+    label: teacher.displayName,
+  })),
+]);
 
 const teacherSelectOptions = computed<DreamSelectOption[]>(() => {
   const unassigned: DreamSelectOption = {
@@ -125,17 +179,32 @@ const monitorSelectOptions = computed<DreamSelectOption[]>(() =>
   monitorOptionsSource.value.map((monitor) => ({
     value: monitor.id,
     label: monitor.displayName,
-    description: monitor.emailMasked || monitor.id,
+    description: monitor.emailMasked || undefined,
   }))
 );
 
 const lockedMonitorDisplayName = computed(() => {
-  const name =
-    authStore.dreamContext?.monitorProfile?.displayName ||
-    classForm.value.monitorProfileId ||
-    '-';
+  const fromContext = authStore.dreamContext?.monitorProfile?.displayName;
+  const fromList = monitorOptionsSource.value.find(
+    (m) => m.id === classForm.value.monitorProfileId
+  )?.displayName;
+  const name = fromContext || fromList || t('classes.currentMonitorFallback');
   return `${name} (${t('classes.monitorLockedSuffix')})`;
 });
+
+function resolveTeacherName(teacherProfileId: string | null): string {
+  if (!teacherProfileId) return t('classes.unassignedBadge');
+  const found = teacherOptionsSource.value.find((tItem) => tItem.id === teacherProfileId);
+  return found?.displayName || t('classes.teacherLabel');
+}
+
+function resolveMonitorName(monitorProfileId: string): string {
+  if (authStore.dreamContext?.monitorProfile?.id === monitorProfileId) {
+    return authStore.dreamContext.monitorProfile.displayName;
+  }
+  const found = monitorOptionsSource.value.find((m) => m.id === monitorProfileId);
+  return found?.displayName || t('classes.currentMonitorFallback');
+}
 
 // Roster Drawer
 const showMembersDrawer = ref(false);
@@ -144,9 +213,27 @@ const members = ref<ClassStudentDto[]>([]);
 const newStudentId = ref('');
 const membersModalError = ref('');
 
+const studentSelectOptions = computed<DreamSelectOption[]>(() => {
+  const enrolledIds = new Set(members.value.map((m) => m.studentProfileId));
+  return studentOptionsSource.value
+    .filter((s) => s.status === 'ACTIVE')
+    .map((s) => ({
+      value: s.id,
+      label: s.nickname,
+      description: `${s.age}`,
+      disabled: enrolledIds.has(s.id),
+    }));
+});
+
+function resolveStudentNickname(studentProfileId: string): string {
+  const found = studentOptionsSource.value.find((s) => s.id === studentProfileId);
+  return found?.nickname || t('classes.selectStudentPlaceholder');
+}
+
 // Dissolve Modal
 const showDissolveModal = ref(false);
 const dissolveModalError = ref('');
+const dissolveDisclaimerAccepted = ref(false);
 const dissolveForm = ref<{
   dissolveReason: DissolveReason;
   dissolveDisposition: DissolveDisposition;
@@ -254,8 +341,19 @@ async function loadStaffOptions(): Promise<void> {
   }
 }
 
+async function loadStudentOptions(): Promise<void> {
+  try {
+    studentOptionsSource.value = isAdmin.value
+      ? await listAdminStudents()
+      : await listMonitorStudents();
+  } catch {
+    studentOptionsSource.value = [];
+  }
+}
+
 function openCreateModal(): void {
   editingClassId.value = null;
+  editingClass.value = null;
   classModalError.value = '';
   classFieldErrors.value = {};
   classForm.value = {
@@ -265,6 +363,7 @@ function openCreateModal(): void {
     teacherProfileId: '',
     maxStudents: 3,
     feePointsPerLesson: 50,
+    autoRenewalPaused: false,
   };
   showClassModal.value = true;
   if (teacherOptionsSource.value.length === 0 || (isAdmin.value && monitorOptionsSource.value.length === 0)) {
@@ -274,6 +373,7 @@ function openCreateModal(): void {
 
 function openEditModal(item: GroupClassDto): void {
   editingClassId.value = item.id;
+  editingClass.value = item;
   classModalError.value = '';
   classFieldErrors.value = {};
   classForm.value = {
@@ -283,6 +383,7 @@ function openEditModal(item: GroupClassDto): void {
     teacherProfileId: item.teacherProfileId ?? '',
     maxStudents: item.maxStudents,
     feePointsPerLesson: item.feePointsPerLesson,
+    autoRenewalPaused: Boolean(item.autoRenewalPaused),
   };
   showClassModal.value = true;
   if (teacherOptionsSource.value.length === 0 || (isAdmin.value && monitorOptionsSource.value.length === 0)) {
@@ -295,8 +396,11 @@ function validateClassForm(): boolean {
   if (!classForm.value.name.trim()) {
     errors.name = t('classes.validationNameRequired');
   }
-  if (!classForm.value.shortName.trim()) {
+  const shortTrimmed = classForm.value.shortName.trim();
+  if (!shortTrimmed) {
     errors.shortName = t('classes.validationShortNameRequired');
+  } else if (shortTrimmed.length < 2 || shortTrimmed.length > 12) {
+    errors.shortName = t('classes.validationShortNameLength');
   }
   if (!classForm.value.monitorProfileId.trim()) {
     errors.monitorProfileId = t('classes.validationMonitorRequired');
@@ -332,10 +436,19 @@ async function submitClassForm(): Promise<void> {
       await updateClass(editingClassId.value, {
         name: classForm.value.name.trim(),
         shortName: classForm.value.shortName.trim(),
-        monitorProfileId: classForm.value.monitorProfileId.trim(),
-        teacherProfileId,
-        maxStudents: Number(classForm.value.maxStudents),
-        feePointsPerLesson: Number(classForm.value.feePointsPerLesson),
+        ...(isMonitorAndFeeLocked.value
+          ? {}
+          : {
+              monitorProfileId: classForm.value.monitorProfileId.trim(),
+              feePointsPerLesson: Number(classForm.value.feePointsPerLesson),
+            }),
+        ...(isCapacityAndTeacherLocked.value
+          ? {}
+          : {
+              teacherProfileId,
+              maxStudents: Number(classForm.value.maxStudents),
+            }),
+        autoRenewalPaused: classForm.value.autoRenewalPaused,
       });
     } else {
       await createClass({
@@ -384,6 +497,7 @@ async function handleArchive(item: GroupClassDto): Promise<void> {
 function openDissolveModal(item: GroupClassDto): void {
   activeClass.value = item;
   dissolveModalError.value = '';
+  dissolveDisclaimerAccepted.value = false;
   dissolveForm.value = {
     dissolveReason: 'SCHEDULE_CONFLICT',
     dissolveDisposition: 'TRANSFER_NEW_CLASS',
@@ -394,10 +508,21 @@ function openDissolveModal(item: GroupClassDto): void {
 
 async function submitDissolve(): Promise<void> {
   if (!activeClass.value) return;
+  if (!dissolveForm.value.dissolveRemark.trim()) {
+    dissolveModalError.value = t('classes.validationDissolveRemarkRequired');
+    return;
+  }
+  if (!dissolveDisclaimerAccepted.value) {
+    dissolveModalError.value = t('classes.validationDissolveDisclaimerRequired');
+    return;
+  }
   saving.value = true;
   dissolveModalError.value = '';
   try {
-    await dissolveClass(activeClass.value.id, dissolveForm.value);
+    await dissolveClass(activeClass.value.id, {
+      ...dissolveForm.value,
+      dissolveRemark: dissolveForm.value.dissolveRemark.trim(),
+    });
     showDissolveModal.value = false;
     successMessage.value = t('common.saveSuccess');
     await loadClasses();
@@ -415,7 +540,11 @@ async function openMembersDrawer(item: GroupClassDto): Promise<void> {
   membersModalError.value = '';
   showMembersDrawer.value = true;
   try {
-    members.value = await listClassStudents(item.id, 'ACTIVE');
+    const [roster] = await Promise.all([
+      listClassStudents(item.id, 'ACTIVE'),
+      studentOptionsSource.value.length === 0 ? loadStudentOptions() : Promise.resolve(),
+    ]);
+    members.value = roster;
   } catch (err) {
     const parsed = parseApiFormError(err);
     membersModalError.value = parsed.summary || (err instanceof Error ? err.message : t('common.loadFailed'));
@@ -571,7 +700,7 @@ async function confirmPrivacyAndRetry(): Promise<void> {
 
 function coursewareLabel(coursewareId: string): string {
   const found = coursewares.value.find((c) => c.id === coursewareId);
-  if (!found) return coursewareId;
+  if (!found) return t('classes.unknownCourseware');
   return locale.value === 'en-US' ? found.nameEn : found.nameZh;
 }
 
@@ -582,151 +711,171 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="mx-auto max-w-5xl space-y-4 p-4">
-    <div class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4">
-      <div>
-        <h1 class="text-lg font-semibold text-slate-900">{{ $t('classes.pageTitle') }}</h1>
-        <p class="mt-0.5 text-xs text-slate-500">{{ $t('classes.pageSubtitle') }}</p>
+  <div class="min-h-full bg-white">
+    <div class="mx-auto max-w-4xl space-y-4 px-4 py-4">
+      <!-- Header directly on bg-white -->
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="min-w-0">
+          <h1 class="text-[18px] font-bold tracking-tight text-slate-900">
+            {{ $t('classes.pageTitle') }}
+          </h1>
+          <p class="mt-0.5 text-[12px] font-medium text-slate-600">
+            {{ $t('classes.pageSubtitle') }}
+          </p>
+        </div>
+        <DreamButton variant="primary" @click="openCreateModal">
+          {{ $t('classes.createBtn') }}
+        </DreamButton>
       </div>
-      <button
-        type="button"
-        class="rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700"
-        @click="openCreateModal"
-      >
-        {{ $t('classes.createBtn') }}
-      </button>
-    </div>
 
-    <div
-      v-if="errorMessage"
-      class="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-sm text-rose-700"
-    >
-      {{ errorMessage }}
-    </div>
-    <div
-      v-if="successMessage"
-      class="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm text-emerald-700"
-    >
-      {{ successMessage }}
-    </div>
-
-    <div class="flex flex-wrap items-center gap-3 rounded-2xl border border-slate-200 bg-white p-3">
-      <input
-        v-model="searchKeyword"
-        type="text"
-        :placeholder="$t('classes.searchPlaceholder')"
-        class="h-11 min-w-[220px] flex-1 rounded-xl border border-slate-200 bg-white px-3 text-[16px] text-slate-900 outline-none focus:border-indigo-500"
-      />
-      <div class="flex flex-wrap gap-1.5">
-        <button
-          v-for="tab in (['ALL', 'ACTIVE', 'ARCHIVED', 'DISSOLVED_EARLY'] as const)"
-          :key="tab"
-          type="button"
-          class="rounded-lg px-3 py-1.5 text-xs font-medium transition"
-          :class="
-            statusFilter === tab
-              ? 'bg-indigo-600 text-white'
-              : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-          "
-          @click="statusFilter = tab"
-        >
-          {{
-            tab === 'ALL'
-              ? $t('classes.filterAll')
-              : tab === 'ACTIVE'
-                ? $t('classes.filterActive')
-                : tab === 'ARCHIVED'
-                  ? $t('classes.filterArchived')
-                  : $t('classes.filterDissolved')
-          }}
-        </button>
-      </div>
-    </div>
-
-    <div v-if="loading" class="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
-      {{ $t('common.loading') }}
-    </div>
-
-    <div
-      v-else-if="filteredClasses.length === 0"
-      class="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500"
-    >
-      {{ $t('classes.empty') }}
-    </div>
-
-    <div v-else class="grid gap-3 md:grid-cols-2">
       <div
-        v-for="item in filteredClasses"
-        :key="item.id"
-        class="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-4"
+        v-if="errorMessage"
+        class="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-[13px] font-medium text-rose-700"
       >
-        <div class="space-y-2">
-          <div class="flex items-start justify-between gap-2">
-            <div>
-              <div class="flex items-center gap-2">
-                <span class="rounded-md bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-700">
-                  {{ item.shortName }}
-                </span>
-                <h2 class="text-base font-semibold text-slate-900">{{ item.name }}</h2>
+        {{ errorMessage }}
+      </div>
+      <div
+        v-if="successMessage"
+        class="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-[13px] font-medium text-emerald-700"
+      >
+        {{ successMessage }}
+      </div>
+
+      <!-- Search + Filter Pills + Admin Owner/Teacher Drawer Filters -->
+      <div class="space-y-2.5">
+        <DreamFormInput
+          v-model="searchKeyword"
+          clearable
+          :placeholder="$t('classes.searchPlaceholder')"
+        >
+          <template #prefix>
+            <t-icon name="search" size="16px" class="text-slate-500" />
+          </template>
+        </DreamFormInput>
+
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <DreamFilterPills v-model="statusFilter" :options="statusFilterOptions" />
+
+          <div v-if="isAdmin" class="flex flex-wrap items-center gap-1.5">
+            <DreamDrawerSelect
+              v-if="monitorOptionsSource.length > 0"
+              v-model="monitorFilter"
+              variant="pill"
+              searchable
+              allow-reset
+              :placeholder="$t('classes.allMonitorsFilter')"
+              :options="monitorFilterOptions"
+            />
+            <DreamDrawerSelect
+              v-if="teacherOptionsSource.length > 0"
+              v-model="teacherFilter"
+              variant="pill"
+              searchable
+              allow-reset
+              :placeholder="$t('classes.allTeachersFilter')"
+              :options="teacherFilterOptions"
+            />
+          </div>
+        </div>
+      </div>
+
+      <div
+        v-if="loading"
+        class="rounded-2xl border border-slate-200 bg-slate-50/70 p-8 text-center text-[13px] font-medium text-slate-600"
+      >
+        {{ $t('common.loading') }}
+      </div>
+
+      <div
+        v-else-if="filteredClasses.length === 0"
+        class="rounded-2xl border border-dashed border-slate-300 bg-slate-50/60 p-8 text-center text-[13px] font-medium text-slate-600"
+      >
+        {{ $t('classes.empty') }}
+      </div>
+
+      <div v-else class="grid gap-3 md:grid-cols-2">
+        <DreamCard
+          v-for="item in filteredClasses"
+          :key="item.id"
+          :variant="item.status === 'ACTIVE' ? 'neutral' : 'archived'"
+          class="flex flex-col justify-between"
+        >
+          <div class="space-y-2">
+            <div class="flex items-start justify-between gap-2">
+              <div class="min-w-0">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="rounded-md bg-white px-2 py-0.5 text-[12px] font-bold text-slate-700 border border-slate-200">
+                    {{ item.shortName }}
+                  </span>
+                  <h2 class="truncate text-[16px] font-bold text-slate-900">{{ item.name }}</h2>
+                </div>
+                <p class="mt-1.5 text-[12px] font-medium text-slate-600">
+                  {{ $t('classes.monitorPrefix') }}: {{ resolveMonitorName(item.monitorProfileId) }}
+                  ·
+                  {{ $t('classes.teacherPrefix') }}: {{ resolveTeacherName(item.teacherProfileId) }}
+                </p>
+                <p class="mt-0.5 text-[12px] font-semibold text-slate-700">
+                  {{ $t('classes.maxStudentsLabel') }}: {{ item.maxStudents }} ·
+                  {{ $t('classes.feePointsLabel') }}: {{ item.feePointsPerLesson }} {{ $t('classes.pointsUnit') }}
+                </p>
               </div>
-              <p class="mt-1 text-xs text-slate-500">
-                {{ $t('classes.maxStudentsLabel') }}: {{ item.maxStudents }} ·
-                {{ $t('classes.feePointsLabel') }}: {{ item.feePointsPerLesson }}
-              </p>
+              <span
+                class="shrink-0 rounded-full border px-2.5 py-0.5 text-[12px] font-bold"
+                :class="statusBadgeClass(item.status)"
+              >
+                {{ statusLabel(item.status) }}
+              </span>
             </div>
-            <span
-              class="rounded-full border px-2.5 py-0.5 text-[11px] font-bold"
-              :class="statusBadgeClass(item.status)"
+
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span
+                v-if="!item.teacherProfileId"
+                class="inline-block rounded-full border border-amber-300 bg-amber-100 px-2.5 py-0.5 text-[12px] font-bold text-amber-900"
+              >
+                {{ $t('classes.unassignedBadge') }}
+              </span>
+              <span
+                v-if="item.autoRenewalPaused"
+                class="inline-block rounded-full border border-slate-300 bg-white px-2.5 py-0.5 text-[12px] font-semibold text-slate-700"
+              >
+                {{ $t('classes.autoRenewalPausedLabel') }}
+              </span>
+            </div>
+          </div>
+
+          <div class="mt-4 flex flex-wrap gap-1.5 border-t border-slate-200/80 pt-3">
+            <DreamButton variant="compact-pill" tone="neutral" @click="openMembersDrawer(item)">
+              {{ $t('classes.membersBtn') }}
+            </DreamButton>
+            <DreamButton variant="compact-pill" tone="indigo" @click="openProgressDrawer(item)">
+              {{ $t('classes.progressBtn') }}
+            </DreamButton>
+            <DreamButton
+              v-if="item.status === 'ACTIVE'"
+              variant="compact-pill"
+              tone="neutral"
+              @click="openEditModal(item)"
             >
-              {{ statusLabel(item.status) }}
-            </span>
+              {{ $t('classes.editBtn') }}
+            </DreamButton>
+            <DreamButton
+              v-if="item.status === 'ACTIVE'"
+              variant="compact-pill"
+              tone="amber"
+              @click="handleArchive(item)"
+            >
+              {{ $t('classes.archiveBtn') }}
+            </DreamButton>
+            <DreamButton
+              v-if="item.status === 'ACTIVE'"
+              variant="compact-pill"
+              tone="rose"
+              @click="openDissolveModal(item)"
+            >
+              {{ $t('classes.dissolveBtn') }}
+            </DreamButton>
           </div>
-
-          <div v-if="!item.teacherProfileId" class="inline-block rounded-lg bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-700">
-            {{ $t('classes.unassignedBadge') }}
-          </div>
-        </div>
-
-        <div class="mt-4 flex flex-wrap gap-2 border-t border-slate-100 pt-3">
-          <button
-            type="button"
-            class="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
-            @click="openMembersDrawer(item)"
-          >
-            {{ $t('classes.membersBtn') }}
-          </button>
-          <button
-            type="button"
-            class="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
-            @click="openProgressDrawer(item)"
-          >
-            {{ $t('classes.progressBtn') }}
-          </button>
-          <button
-            v-if="item.status === 'ACTIVE'"
-            type="button"
-            class="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
-            @click="openEditModal(item)"
-          >
-            {{ $t('classes.editBtn') }}
-          </button>
-          <button
-            v-if="item.status === 'ACTIVE'"
-            type="button"
-            class="rounded-lg border border-amber-200 px-2.5 py-1 text-xs font-medium text-amber-700 hover:bg-amber-50"
-            @click="handleArchive(item)"
-          >
-            {{ $t('classes.archiveBtn') }}
-          </button>
-          <button
-            v-if="item.status === 'ACTIVE'"
-            type="button"
-            class="rounded-lg border border-rose-200 px-2.5 py-1 text-xs font-medium text-rose-700 hover:bg-rose-50"
-            @click="openDissolveModal(item)"
-          >
-            {{ $t('classes.dissolveBtn') }}
-          </button>
-        </div>
+        </DreamCard>
       </div>
     </div>
 
@@ -756,7 +905,7 @@ onMounted(() => {
             <DreamFormInput
               v-model="classForm.shortName"
               required
-              :maxlength="32"
+              :maxlength="12"
               :label="$t('classes.shortNameLabel')"
               :placeholder="$t('classes.shortNamePlaceholder')"
               :error="classFieldErrors.shortName"
@@ -766,8 +915,10 @@ onMounted(() => {
               variant="field"
               searchable
               allow-reset
+              :disabled="isCapacityAndTeacherLocked"
               :label="$t('classes.teacherLabel')"
               :placeholder="$t('classes.unassignedTeacherOption')"
+              :hint="isCapacityAndTeacherLocked ? $t('classes.lockedAfterScheduleHint') : ''"
               :options="teacherSelectOptions"
               :error="classFieldErrors.teacherProfileId"
             />
@@ -777,8 +928,10 @@ onMounted(() => {
               variant="field"
               searchable
               required
+              :disabled="isMonitorAndFeeLocked"
               :label="$t('classes.monitorLabel')"
               :placeholder="$t('classes.selectMonitor')"
+              :hint="isMonitorAndFeeLocked ? $t('classes.lockedAfterOrderHint') : ''"
               :options="monitorSelectOptions"
               :error="classFieldErrors.monitorProfileId"
             />
@@ -789,7 +942,7 @@ onMounted(() => {
               </label>
               <div class="flex h-11 min-h-[44px] items-center justify-between rounded-xl border border-slate-200 bg-slate-100 px-3.5 text-[14px] font-medium text-slate-600">
                 <span class="truncate">{{ lockedMonitorDisplayName }}</span>
-                <t-icon name="lock" size="16px" class="shrink-0 text-slate-500" />
+                <t-icon name="lock-on" size="16px" class="shrink-0 text-slate-500" />
               </div>
               <p v-if="classFieldErrors.monitorProfileId" class="px-0.5 text-[12px] font-medium text-rose-600">
                 {{ classFieldErrors.monitorProfileId }}
@@ -813,8 +966,9 @@ onMounted(() => {
               type="number"
               inputmode="numeric"
               required
+              :disabled="isCapacityAndTeacherLocked"
               :label="$t('classes.maxStudentsLabel')"
-              :hint="$t('classes.maxStudentsHint')"
+              :hint="isCapacityAndTeacherLocked ? $t('classes.lockedAfterScheduleHint') : $t('classes.maxStudentsHint')"
               :error="classFieldErrors.maxStudents"
             />
           </div>
@@ -826,16 +980,31 @@ onMounted(() => {
             <span class="grid h-5 w-5 place-items-center rounded-full bg-indigo-50 text-[11px] font-bold text-indigo-600">3</span>
             <h2 class="text-[14px] font-bold text-slate-900">{{ $t('classes.sectionFinance') }}</h2>
           </div>
-          <div class="mt-3">
+          <div class="mt-3 space-y-3.5">
             <DreamFormInput
               v-model="classForm.feePointsPerLesson"
               type="number"
               inputmode="numeric"
               required
+              :disabled="isMonitorAndFeeLocked"
               :label="$t('classes.feePointsLabel')"
-              :hint="$t('classes.feePointsHint')"
+              :hint="isMonitorAndFeeLocked ? $t('classes.lockedAfterOrderHint') : $t('classes.feePointsHint')"
               :error="classFieldErrors.feePointsPerLesson"
             />
+            <div
+              v-if="editingClassId"
+              class="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5"
+            >
+              <div class="min-w-0">
+                <p class="text-[14px] font-semibold text-slate-900">
+                  {{ $t('classes.autoRenewalPausedLabel') }}
+                </p>
+                <p class="text-[12px] text-slate-600">
+                  {{ $t('classes.autoRenewalPausedHint') }}
+                </p>
+              </div>
+              <t-switch v-model="classForm.autoRenewalPaused" />
+            </div>
           </div>
         </section>
       </div>
@@ -860,10 +1029,14 @@ onMounted(() => {
     >
       <div class="space-y-4">
         <div class="flex items-end gap-2">
-          <div class="flex-1">
-            <DreamFormInput
+          <div class="flex-1 min-w-0">
+            <DreamDrawerSelect
               v-model="newStudentId"
-              :placeholder="$t('classes.studentIdPlaceholder')"
+              variant="field"
+              searchable
+              :placeholder="$t('classes.selectStudentPlaceholder')"
+              :empty-label="$t('classes.noAvailableStudents')"
+              :options="studentSelectOptions"
             />
           </div>
           <DreamButton
@@ -877,15 +1050,15 @@ onMounted(() => {
         </div>
 
         <div class="space-y-2">
-          <div v-if="members.length === 0" class="py-8 text-center text-xs text-slate-500">
+          <div v-if="members.length === 0" class="py-8 text-center text-[12px] font-medium text-slate-500">
             {{ $t('classes.noMembers') }}
           </div>
           <div
             v-for="m in members"
             :key="m.id"
-            class="flex items-center justify-between rounded-xl border border-slate-200 px-3 py-2.5 text-sm"
+            class="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2.5 text-[14px]"
           >
-            <span class="font-medium text-slate-800">{{ m.studentProfileId }}</span>
+            <span class="font-semibold text-slate-900">{{ resolveStudentNickname(m.studentProfileId) }}</span>
             <DreamButton
               variant="compact-pill"
               tone="rose"
@@ -919,15 +1092,31 @@ onMounted(() => {
           :options="dissolveDispositionOptions"
         />
         <div class="space-y-1.5">
-          <label class="block px-0.5 text-[12px] font-bold text-slate-600">
-            {{ $t('classes.dissolveRemarkLabel') }}
-          </label>
+          <div class="flex items-center justify-between px-0.5">
+            <label class="text-[12px] font-bold text-slate-600">
+              {{ $t('classes.dissolveRemarkLabel') }}
+              <span class="ml-0.5 text-rose-600">*</span>
+            </label>
+            <span class="text-[12px] font-medium text-slate-500">
+              {{ dissolveForm.dissolveRemark.length }}/200
+            </span>
+          </div>
           <textarea
             v-model="dissolveForm.dissolveRemark"
             rows="3"
+            maxlength="200"
+            :placeholder="$t('classes.dissolveRemarkPlaceholder')"
             class="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-[16px] text-slate-900 outline-none transition focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-500/15"
           />
         </div>
+        <label class="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50/70 p-2.5 text-[12px] font-medium text-amber-950 cursor-pointer">
+          <input
+            v-model="dissolveDisclaimerAccepted"
+            type="checkbox"
+            class="mt-0.5 h-4 w-4 shrink-0 rounded border-amber-400 text-indigo-600 focus:ring-indigo-500"
+          />
+          <span>{{ $t('classes.dissolveDisclaimerLabel') }}</span>
+        </label>
       </div>
 
       <template #footer>

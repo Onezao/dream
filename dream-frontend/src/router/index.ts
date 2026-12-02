@@ -137,7 +137,7 @@ const router = createRouter({
     {
       path: '/parent/schedule',
       name: 'parent-schedule',
-      component: WorkspaceScheduleView,
+      component: CalendarView,
       meta: {
         requiresAuth: true,
         allowedRoles: ['parent'],
@@ -181,7 +181,7 @@ const router = createRouter({
     {
       path: '/teacher/schedule',
       name: 'teacher-schedule',
-      component: WorkspaceScheduleView,
+      component: CalendarView,
       meta: {
         requiresAuth: true,
         allowedRoles: ['teacher'],
@@ -225,7 +225,7 @@ const router = createRouter({
     {
       path: '/monitor/schedule',
       name: 'monitor-schedule',
-      component: WorkspaceScheduleView,
+      component: CalendarView,
       meta: {
         requiresAuth: true,
         allowedRoles: ['monitor'],
@@ -269,7 +269,7 @@ const router = createRouter({
     {
       path: '/admin/schedule',
       name: 'admin-schedule',
-      component: WorkspaceScheduleView,
+      component: CalendarView,
       meta: {
         requiresAuth: true,
         allowedRoles: ['admin'],
@@ -474,7 +474,6 @@ const router = createRouter({
         allowedRoles: ['admin'],
         activeTab: 'workbench',
         titleKey: 'deductions.pageTitle',
-        backTo: '/admin/orders',
       },
     },
     {
@@ -486,7 +485,6 @@ const router = createRouter({
         allowedRoles: ['monitor'],
         activeTab: 'workbench',
         titleKey: 'deductions.pageTitle',
-        backTo: '/monitor/orders',
       },
     },
     {
@@ -498,7 +496,6 @@ const router = createRouter({
         allowedRoles: ['admin', 'monitor', 'teacher', 'parent'],
         activeTab: 'schedule',
         titleKey: 'calendar.pageTitle',
-        backTo: '/',
       },
     },
     {
@@ -510,7 +507,6 @@ const router = createRouter({
         allowedRoles: ['admin', 'monitor'],
         activeTab: 'workbench',
         titleKey: 'dispatch.pageTitle',
-        backTo: '/',
       },
     },
     {
@@ -522,7 +518,6 @@ const router = createRouter({
         allowedRoles: ['admin', 'monitor', 'parent'],
         activeTab: 'workbench',
         titleKey: 'scheduling.boardTitle',
-        backTo: '/',
       },
     },
     {
@@ -534,7 +529,6 @@ const router = createRouter({
         allowedRoles: ['admin'],
         activeTab: 'workbench',
         titleKey: 'm3b.operationRecordsTitle',
-        backTo: '/admin/home',
       },
     },
     {
@@ -546,7 +540,6 @@ const router = createRouter({
         allowedRoles: ['monitor'],
         activeTab: 'workbench',
         titleKey: 'm3b.operationRecordsTitle',
-        backTo: '/monitor/home',
       },
     },
     {
@@ -558,7 +551,6 @@ const router = createRouter({
         allowedRoles: ['teacher'],
         activeTab: 'home',
         titleKey: 'm3b.teachingHistoryTitle',
-        backTo: '/teacher/home',
       },
     },
     {
@@ -570,7 +562,6 @@ const router = createRouter({
         allowedRoles: ['admin', 'monitor'],
         activeTab: 'workbench',
         titleKey: 'm5.transferOrdersTitle',
-        backTo: '/',
       },
     },
     {
@@ -594,7 +585,6 @@ const router = createRouter({
         allowedRoles: ['admin', 'teacher'],
         activeTab: 'workbench',
         titleKey: 'm5.salaryReportsTitle',
-        backTo: '/',
       },
     },
     {

@@ -166,7 +166,19 @@ DECLARE v_status VARCHAR(16);
 DECLARE v_sub_count INT;
 DECLARE v_match_count INT;
 BEGIN
-  v_ts_id := COALESCE(NEW.timeslot_id, OLD.timeslot_id, NEW.id, OLD.id);
+  IF TG_TABLE_NAME = 'timeslots' THEN
+    IF TG_OP = 'DELETE' THEN
+      v_ts_id := OLD.id;
+    ELSE
+      v_ts_id := NEW.id;
+    END IF;
+  ELSE
+    IF TG_OP = 'DELETE' THEN
+      v_ts_id := OLD.timeslot_id;
+    ELSE
+      v_ts_id := NEW.timeslot_id;
+    END IF;
+  END IF;
   SELECT id, original_teacher_id, current_teacher_id, status
     INTO v_ts_id, v_orig, v_curr, v_status
     FROM dream.timeslots WHERE id = v_ts_id;

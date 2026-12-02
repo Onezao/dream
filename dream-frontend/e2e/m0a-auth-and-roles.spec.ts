@@ -247,9 +247,38 @@ async function mockBaselineRoutes(
   await page.route('**/api/dream/v1/parent/student-profiles', (route) =>
     fulfillJson(route, { code: 'OK', data: [], meta: { total: 0, limit: 10 } })
   );
-  await page.route('**/api/notification/v1/ticket', (route) =>
-    fulfillJson(route, { code: 'OK', data: { ticket: '' } })
+  await page.route('**/api/dream/v1/me/home-badges*', (route) =>
+    fulfillJson(route, {
+      code: 'OK',
+      data: {
+        notificationBell: { unreadTotal: 0 },
+        homeNotices: {},
+        opsBadges: null,
+        serverTime: '2026-12-01T00:00:00.000Z',
+      },
+    })
   );
+  await page.route('**/api/dream/v1/me/teaching-cycle*', (route) =>
+    fulfillJson(route, {
+      code: 'OK',
+      data: {
+        timezone: 'Asia/Shanghai',
+        currentCycle: { startDate: '2026-11-30', endDate: '2026-12-27', weekIndex: 1 },
+        nextCycle: { startDate: '2026-12-28', endDate: '2027-01-24' },
+      },
+    })
+  );
+  await page.route('**/api/notification/v1/**', (route) => {
+    const url = route.request().url();
+    if (url.includes('/events')) {
+      return route.fulfill({
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+        body: 'event: ping\ndata: {}\n\n',
+      });
+    }
+    return fulfillJson(route, { code: 'OK', data: { ticket: '' } });
+  });
 }
 
 test.describe('1. Login Security & Error Guidance (AC-M0A-01, AC-M0A-05, AC-M0A-08)', () => {
@@ -571,7 +600,7 @@ test.describe('3. Router Guard Isolation & Concurrent 401 Refresh (AC-M0A-07, AC
       await mockBaselineRoutes(page, ctx);
 
       await page.goto('/admin/admins');
-      await expect(page).toHaveURL(/\/$/);
+      await expect(page).toHaveURL(new RegExp(`/${role}/home$`));
     });
   }
 
@@ -665,7 +694,7 @@ test.describe('4. Profile Cache Isolation, Logout, Change Password, Change Email
 
     await page.goto('/profile');
 
-    await page.getByRole('button', { name: '立即清理' }).click();
+    await page.getByRole('button', { name: /检查更新与清理缓存/ }).click();
     await expect(page.getByText('本地业务缓存已清理（登录状态已保留）')).toBeVisible();
 
     const afterClear = await page.evaluate(() => ({
@@ -679,7 +708,8 @@ test.describe('4. Profile Cache Isolation, Logout, Change Password, Change Email
     expect(afterClear.dreamLocale).toBe('zh-CN');
     expect(afterClear.l3Cache).toBeNull();
 
-    await page.getByRole('button', { name: '退出登录' }).click();
+    await page.getByTestId('profile-signout-btn').click();
+    await page.getByTestId('profile-signout-confirm-btn').click();
     await expect(page).toHaveURL(/\/login$/);
 
     const afterLogout = await page.evaluate(() => ({
@@ -717,9 +747,9 @@ test.describe('4. Profile Cache Isolation, Logout, Change Password, Change Email
     await page.getByPlaceholder('请输入当前登录密码').fill('OldPass@123');
     await page.getByPlaceholder('请设置符合安全规范的新密码').fill('NewPass@456');
     await page.getByPlaceholder('请再次输入新密码').fill('Different@456');
-    await page.getByRole('button', { name: '确认保存' }).click();
 
     await expect(page.getByText('两次输入的密码不一致')).toBeVisible();
+    await expect(page.getByRole('button', { name: '确认保存' })).toBeDisabled();
     expect(updatePayload).toBeNull();
 
     await page.getByPlaceholder('请再次输入新密码').fill('NewPass@456');
@@ -890,7 +920,7 @@ test.describe('5. Admin Governance /admin/admins (AC-M0A-16, AC-M0A-17, AC-M0A-1
     const primaryCard = page.locator('article').filter({ hasText: '永久主管理员 · 受保护' });
     await expect(primaryCard).toBeVisible();
     await expect(primaryCard.getByText('Sarah', { exact: true })).toBeVisible();
-    await expect(primaryCard.getByRole('button', { name: '改名' })).toBeVisible();
+    await expect(primaryCard.getByRole('button', { name: '改名' })).toHaveCount(0);
     await expect(primaryCard.getByRole('button', { name: '撤销' })).toHaveCount(0);
 
     const ordinaryCard = page.locator('article').filter({ hasText: 'le***@topee.top' });

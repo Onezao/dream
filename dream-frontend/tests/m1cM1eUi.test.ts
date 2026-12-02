@@ -313,7 +313,7 @@ describe('M1C/M1E Classes, Courseware & Learning Progress Frontend UI', () => {
       expect(viewSrc).toContain('getPublicTeachers');
       expect(viewSrc).toContain('listAdminMonitors');
       expect(viewSrc).toContain('lockedMonitorDisplayName');
-      expect(viewSrc).toContain('name="lock"');
+      expect(viewSrc).toContain('name="lock-on"');
       expect(viewSrc).toContain('teacher.resignationDate');
     });
 

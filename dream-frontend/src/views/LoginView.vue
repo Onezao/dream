@@ -1,157 +1,172 @@
 <!-- (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. -->
 <template>
-  <div class="flex min-h-screen flex-col bg-slate-900 text-white px-6 pb-8">
-    <!-- Top Bar (Unified 56-64px height + natural pt-4 spacing below) -->
-    <div class="h-14 sm:h-16 flex items-center justify-end shrink-0">
-      <button
-        type="button"
-        @click="toggleLanguage"
-        class="h-10 px-3 rounded-xl border border-slate-700 bg-slate-800/80 hover:bg-slate-800 text-xs font-semibold text-slate-200 transition flex items-center gap-1.5 min-h-[44px]"
-      >
-        <span>{{ currentLocale === 'zh-CN' ? 'English' : '简体中文' }}</span>
-      </button>
-    </div>
-
-    <!-- Header Section -->
-    <div class="pt-4 mb-8 max-w-md w-full mx-auto">
-      <div class="w-12 h-12 bg-indigo-500/20 border border-indigo-400/30 rounded-2xl flex items-center justify-center mb-4 text-indigo-300 font-black text-xl shadow-lg">
-        D
+  <div class="flex min-h-screen flex-col bg-white text-slate-900">
+    <!-- h-16 Gradient Auth Banner (m0a_auth_and_account.html:758-767) -->
+    <header class="relative flex h-16 shrink-0 items-center overflow-hidden bg-gradient-to-br from-slate-800 via-indigo-950 to-slate-800 px-4 text-white">
+      <div class="relative mx-auto flex w-full max-w-md items-center justify-between gap-2">
+        <div class="flex min-w-0 items-center gap-2.5">
+          <span class="grid h-8 w-8 shrink-0 place-items-center rounded-xl bg-white/20 text-[14px] font-bold ring-1 ring-white/30">
+            D
+          </span>
+          <h1 class="truncate text-[18px] font-bold tracking-tight text-white">
+            {{ t('auth.login.title') }}
+          </h1>
+        </div>
+        <div class="inline-flex shrink-0 items-center gap-0.5 rounded-xl bg-white/15 p-0.5 ring-1 ring-white/20">
+          <button
+            type="button"
+            class="rounded-lg px-2.5 py-1 text-[12px] font-semibold transition"
+            :class="currentLocale === 'zh-CN' ? 'bg-white text-indigo-700 shadow-sm' : 'text-white/80 hover:bg-white/10'"
+            @click="setLocale('zh-CN')"
+          >
+            中文
+          </button>
+          <button
+            type="button"
+            class="rounded-lg px-2.5 py-1 text-[12px] font-semibold transition"
+            :class="currentLocale === 'en-US' ? 'bg-white text-indigo-700 shadow-sm' : 'text-white/80 hover:bg-white/10'"
+            @click="setLocale('en-US')"
+          >
+            English
+          </button>
+        </div>
       </div>
-      <h1 class="text-3xl font-bold tracking-tight text-white">{{ t('auth.login.title') }}</h1>
-      <p class="mt-2 text-sm text-slate-300">{{ t('auth.login.subtitle') }}</p>
-    </div>
+    </header>
 
-    <!-- Form Section -->
-    <form class="flex flex-col gap-5 max-w-md w-full mx-auto" @submit.prevent="onSubmit">
-      <!-- Error Banner -->
-      <div
-        v-if="errorBanner"
-        role="alert"
-        class="rounded-2xl border border-rose-500/40 bg-rose-950/60 px-4 py-3 text-xs text-rose-200 space-y-1.5"
-      >
-        <p class="font-semibold text-rose-100">{{ errorBanner.title }}</p>
-        <p v-if="errorBanner.guidance" class="text-rose-200/90 leading-relaxed">{{ errorBanner.guidance }}</p>
-        <div v-if="errorBanner.showForgotLink" class="pt-1">
-          <router-link to="/forgot-password" class="font-semibold text-indigo-300 underline hover:text-indigo-200">
+    <div class="flex flex-1 flex-col px-5 pt-6 pb-8">
+      <!-- Subtitle -->
+      <p class="mb-5 max-w-md w-full mx-auto text-[14px] font-medium text-slate-600">
+        {{ t('auth.login.subtitle') }}
+      </p>
+
+      <!-- Form Section -->
+      <form class="flex flex-col gap-4 max-w-md w-full mx-auto" @submit.prevent="onSubmit">
+        <!-- Error Banner -->
+        <div
+          v-if="errorBanner"
+          role="alert"
+          class="rounded-2xl border border-rose-200 border-l-4 border-l-rose-600 bg-rose-50/80 px-4 py-3 text-[12px] text-rose-800 space-y-1.5"
+        >
+          <p class="font-bold text-rose-900">{{ errorBanner.title }}</p>
+          <p v-if="errorBanner.guidance" class="text-rose-800 leading-relaxed">{{ errorBanner.guidance }}</p>
+          <div v-if="errorBanner.showForgotLink" class="pt-1">
+            <router-link to="/forgot-password" class="font-semibold text-indigo-600 underline hover:text-indigo-700">
+              {{ t('auth.login.forgotLink') }}
+            </router-link>
+          </div>
+          <div v-if="errorBanner.showResendActivation" class="pt-1">
+            <button
+              type="button"
+              :disabled="resendCooldown > 0 || resendingActivation"
+              @click="handleResendActivation"
+              class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-300 text-white font-semibold text-[12px] transition min-h-[36px]"
+            >
+              {{
+                resendCooldown > 0
+                  ? t('auth.login.resendCooldown', { seconds: resendCooldown })
+                  : t('auth.login.resendActivation')
+              }}
+            </button>
+          </div>
+        </div>
+
+        <!-- Email -->
+        <div class="space-y-1.5">
+          <label class="px-0.5 text-[12px] font-semibold text-slate-700">{{ t('auth.common.email') }}</label>
+          <t-input
+            v-model="formData.email"
+            type="text"
+            autocomplete="email"
+            :placeholder="t('auth.common.emailPlaceholder')"
+            :status="emailError ? 'error' : 'default'"
+            @blur="validateEmail"
+            @focus="emailError = ''"
+            class="!bg-slate-50/70 !rounded-xl border border-slate-200 focus-within:border-indigo-500 focus-within:!bg-white transition-colors !text-slate-900"
+          >
+            <template #suffix>
+              <t-icon name="mail" class="text-slate-500" size="18px" />
+            </template>
+          </t-input>
+          <div v-if="emailError" class="text-rose-700 text-[12px] px-0.5">{{ emailError }}</div>
+        </div>
+
+        <!-- Password -->
+        <div class="space-y-1.5">
+          <label class="px-0.5 text-[12px] font-semibold text-slate-700">{{ t('auth.common.password') }}</label>
+          <t-input
+            v-model="formData.password"
+            type="password"
+            autocomplete="current-password"
+            :placeholder="t('auth.common.passwordPlaceholder')"
+            :status="passwordError ? 'error' : 'default'"
+            @focus="passwordError = ''"
+            class="!bg-slate-50/70 !rounded-xl border border-slate-200 focus-within:border-indigo-500 focus-within:!bg-white transition-colors !text-slate-900"
+          >
+            <template #suffix>
+              <t-icon name="lock-on" class="text-slate-500" size="18px" />
+            </template>
+          </t-input>
+          <div v-if="passwordError" class="text-rose-700 text-[12px] px-0.5">{{ passwordError }}</div>
+        </div>
+
+        <!-- Security Captcha Check (Triggered dynamically on CAPTCHA_REQUIRED) -->
+        <div v-if="showCaptcha" class="space-y-1.5">
+          <label class="px-0.5 text-[12px] font-semibold text-slate-700">{{ t('auth.common.captcha') }}</label>
+          <div class="flex gap-2">
+            <t-input
+              v-model="formData.captchaText"
+              :placeholder="t('auth.common.captchaPlaceholder')"
+              class="!bg-slate-50/70 !rounded-xl border border-slate-200 focus-within:border-indigo-500 focus-within:!bg-white transition-colors !text-slate-900 flex-1"
+            />
+            <button
+              type="button"
+              class="w-28 h-11 rounded-xl overflow-hidden cursor-pointer bg-slate-100 flex items-center justify-center shrink-0 border border-slate-200 active:scale-95 transition-transform"
+              :title="t('auth.common.captchaRefresh')"
+              @click="fetchCaptcha"
+            >
+              <div
+                v-if="isSvgCaptcha"
+                v-html="captchaImage"
+                class="w-full h-full [&>svg]:w-full [&>svg]:h-full"
+              ></div>
+              <img
+                v-else-if="captchaImageSrc"
+                :src="captchaImageSrc"
+                alt="Captcha"
+                class="w-full h-full object-contain"
+              />
+              <span v-else class="text-[12px] text-slate-600">{{ t('auth.common.captchaLoading') }}</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Remember Me -->
+        <div class="mt-0.5 flex items-center justify-between">
+          <t-checkbox v-model="formData.rememberMe" class="!bg-transparent !p-0">
+            <span class="text-[12px] font-medium text-slate-700">{{ t('auth.login.rememberMe') }}</span>
+          </t-checkbox>
+        </div>
+
+        <button
+          type="submit"
+          :disabled="loading"
+          class="mt-1 h-11 w-full rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-[16px] shadow-sm active:scale-[0.98] transition-all disabled:bg-slate-300 disabled:cursor-not-allowed"
+        >
+          {{ loading ? t('auth.login.submitting') : t('auth.login.submit') }}
+        </button>
+      </form>
+
+      <!-- Footer Links -->
+      <div class="mt-auto pt-8 text-center max-w-md w-full mx-auto">
+        <div class="flex items-center justify-center gap-4 text-[12px] text-slate-600">
+          <router-link to="/register" class="font-bold text-indigo-600 hover:text-indigo-700">
+            {{ t('auth.login.registerLink') }}
+          </router-link>
+          <span class="text-slate-300">|</span>
+          <router-link to="/forgot-password" class="font-medium text-slate-600 hover:text-slate-900 transition-colors">
             {{ t('auth.login.forgotLink') }}
           </router-link>
         </div>
-        <div v-if="errorBanner.showResendActivation" class="pt-1">
-          <button
-            type="button"
-            :disabled="resendCooldown > 0 || resendingActivation"
-            @click="handleResendActivation"
-            class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-700 text-white font-semibold text-xs transition min-h-[36px]"
-          >
-            {{
-              resendCooldown > 0
-                ? t('auth.login.resendCooldown', { seconds: resendCooldown })
-                : t('auth.login.resendActivation')
-            }}
-          </button>
-        </div>
-      </div>
-
-      <!-- Email -->
-      <div class="space-y-1.5">
-        <label class="px-1 text-xs font-semibold text-slate-300">{{ t('auth.common.email') }}</label>
-        <t-input
-          v-model="formData.email"
-          type="text"
-          autocomplete="email"
-          :placeholder="t('auth.common.emailPlaceholder')"
-          :status="emailError ? 'error' : 'default'"
-          @blur="validateEmail"
-          @focus="emailError = ''"
-          class="!bg-slate-800/80 !rounded-xl border border-slate-700/80 focus-within:border-indigo-500 transition-colors !text-white"
-        >
-          <template #suffix>
-            <t-icon name="mail" class="text-slate-300" size="18px" />
-          </template>
-        </t-input>
-        <div v-if="emailError" class="text-rose-400 text-xs px-1">{{ emailError }}</div>
-      </div>
-
-      <!-- Password -->
-      <div class="space-y-1.5">
-        <label class="px-1 text-xs font-semibold text-slate-300">{{ t('auth.common.password') }}</label>
-        <t-input
-          v-model="formData.password"
-          type="password"
-          autocomplete="current-password"
-          :placeholder="t('auth.common.passwordPlaceholder')"
-          :status="passwordError ? 'error' : 'default'"
-          @focus="passwordError = ''"
-          class="!bg-slate-800/80 !rounded-xl border border-slate-700/80 focus-within:border-indigo-500 transition-colors !text-white"
-        >
-          <template #suffix>
-            <t-icon name="lock-on" class="text-slate-300" size="18px" />
-          </template>
-        </t-input>
-        <div v-if="passwordError" class="text-rose-400 text-xs px-1">{{ passwordError }}</div>
-      </div>
-
-      <!-- Security Captcha Check (Triggered dynamically on CAPTCHA_REQUIRED) -->
-      <div v-if="showCaptcha" class="space-y-1.5">
-        <label class="px-1 text-xs font-semibold text-slate-300">{{ t('auth.common.captcha') }}</label>
-        <div class="flex gap-2">
-          <t-input
-            v-model="formData.captchaText"
-            :placeholder="t('auth.common.captchaPlaceholder')"
-            class="!bg-slate-800/80 !rounded-xl border border-slate-700/80 focus-within:border-indigo-500 transition-colors !text-white flex-1"
-          />
-          <button
-            type="button"
-            class="w-28 h-12 rounded-xl overflow-hidden cursor-pointer bg-slate-800 flex items-center justify-center shrink-0 border border-slate-700 active:scale-95 transition-transform"
-            :title="t('auth.common.captchaRefresh')"
-            @click="fetchCaptcha"
-          >
-            <div
-              v-if="isSvgCaptcha"
-              v-html="captchaImage"
-              class="w-full h-full [&>svg]:w-full [&>svg]:h-full"
-            ></div>
-            <img
-              v-else-if="captchaImageSrc"
-              :src="captchaImageSrc"
-              alt="Captcha"
-              class="w-full h-full object-contain"
-            />
-            <span v-else class="text-xs text-slate-300">{{ t('auth.common.captchaLoading') }}</span>
-          </button>
-        </div>
-      </div>
-
-      <!-- Remember Me -->
-      <div class="mt-1 flex items-center justify-between">
-        <t-checkbox v-model="formData.rememberMe" class="!bg-transparent !p-0">
-          <span class="text-xs text-slate-300">{{ t('auth.login.rememberMe') }}</span>
-        </t-checkbox>
-      </div>
-
-      <t-button
-        theme="primary"
-        size="large"
-        block
-        type="submit"
-        :loading="loading"
-        class="!h-13 !rounded-xl !text-base !font-bold shadow-lg shadow-indigo-600/30 mt-2 bg-indigo-600 border-none"
-        @click="onSubmit"
-      >
-        {{ loading ? t('auth.login.submitting') : t('auth.login.submit') }}
-      </t-button>
-    </form>
-
-    <!-- Footer Links -->
-    <div class="mt-auto pt-10 text-center max-w-md w-full mx-auto">
-      <div class="flex items-center justify-center gap-4 text-xs text-slate-300">
-        <router-link to="/register" class="font-bold text-indigo-400 hover:text-indigo-300">
-          {{ t('auth.login.registerLink') }}
-        </router-link>
-        <span class="text-slate-600">|</span>
-        <router-link to="/forgot-password" class="text-slate-300 hover:text-white transition-colors">
-          {{ t('auth.login.forgotLink') }}
-        </router-link>
       </div>
     </div>
   </div>

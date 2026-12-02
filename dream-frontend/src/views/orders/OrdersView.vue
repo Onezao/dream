@@ -1,26 +1,39 @@
 <!-- (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. -->
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { useAuthStore } from '../../stores/auth';
 import {
   DreamBottomSheet,
   DreamButton,
+  DreamCard,
   DreamDrawerSelect,
+  DreamFilterPills,
   DreamFormInput,
+  DreamModal,
+  type DreamCardVariant,
+  type DreamFilterOption,
   type DreamSelectOption,
 } from '../../components/ui';
 import { parseApiFormError } from '../../utils/apiError';
 import {
+  cancelOrder,
+  confirmOrderPayment,
   createGroupOrder,
   createOneOnOneOrder,
   listOrders,
   transferCredits,
   type CourseOrderDto,
   type OrderKind,
+  type OrderSource,
   type OrderStatus,
 } from '../../api/orders';
+import {
+  getPresignedUploadUrl,
+  uploadFileToPresignedUrl,
+  type AllowedFileContentType,
+} from '../../api/file';
 import {
   listAdminStudents,
   listMonitorStudents,
@@ -30,7 +43,9 @@ import {
 import { listClasses, type GroupClassDto } from '../../api/classesCourseware';
 import {
   getPublicTeachers,
+  listAdminMonitors,
   listAdminPriceTiers,
+  type MonitorProfileDto,
   type PriceTierDto,
   type PublicTeacherCardDto,
 } from '../../api/staff';
@@ -41,22 +56,35 @@ const authStore = useAuthStore();
 
 const isStaff = computed(() => authStore.hasAnyRole(['admin', 'monitor']));
 const isAdmin = computed(() => authStore.hasAnyRole(['admin']));
+const isMonitor = computed(() => authStore.hasAnyRole(['monitor']));
+
+// Reactive offline state
+const isOffline = ref(typeof navigator !== 'undefined' ? !navigator.onLine : false);
+function syncOnlineStatus(): void {
+  isOffline.value = typeof navigator !== 'undefined' ? !navigator.onLine : false;
+}
 
 const loading = ref(false);
 const pageError = ref('');
 const orders = ref<CourseOrderDto[]>([]);
 const statusFilter = ref<'ALL' | OrderStatus>('ALL');
+const sourceFilter = ref<'ALL' | 'MANUAL' | 'AUTO_RENEWAL'>('ALL');
+const selectedChildFilter = ref<string>('ALL');
 const searchKeyword = ref('');
 
 const students = ref<Array<MonitorStudentDto | AdminStudentDto>>([]);
 const classesList = ref<GroupClassDto[]>([]);
 const teachers = ref<PublicTeacherCardDto[]>([]);
 const priceTiers = ref<PriceTierDto[]>([]);
+const monitors = ref<MonitorProfileDto[]>([]);
 
 const studentNameMap = computed(() => {
   const map = new Map<string, string>();
   for (const s of students.value) {
     map.set(s.id, s.nickname);
+  }
+  for (const sp of authStore.dreamContext?.studentProfiles ?? []) {
+    if (!map.has(sp.id)) map.set(sp.id, sp.nickname);
   }
   return map;
 });
@@ -69,13 +97,60 @@ const classNameMap = computed(() => {
   return map;
 });
 
+const teacherNameMap = computed(() => {
+  const map = new Map<string, string>();
+  for (const tc of teachers.value) {
+    map.set(tc.id, tc.displayName);
+  }
+  return map;
+});
+
+const monitorAccountNameMap = computed(() => {
+  const map = new Map<string, string>();
+  for (const m of monitors.value) {
+    map.set(m.accountId, m.displayName);
+  }
+  return map;
+});
+
+const parentChildren = computed(() => authStore.dreamContext?.studentProfiles ?? []);
+const showParentChildSwitcher = computed(() => !isStaff.value && parentChildren.value.length > 1);
+
+const childFilterOptions = computed<DreamFilterOption[]>(() => [
+  { value: 'ALL', label: t('orders.allChildren') },
+  ...parentChildren.value.map((c) => ({ value: c.id, label: c.nickname })),
+]);
+
+const statusFilterOptions = computed<DreamFilterOption[]>(() => [
+  { value: 'ALL', label: t('orders.statusAll') },
+  { value: 'PENDING_CONFIRM', label: t('orders.statusPending') },
+  { value: 'PAID', label: t('orders.statusPaid') },
+  { value: 'CANCELLED', label: t('orders.statusCancelled') },
+]);
+
+const sourceFilterOptions = computed<DreamFilterOption[]>(() => [
+  { value: 'ALL', label: t('orders.sourceAll') },
+  { value: 'MANUAL', label: t('orders.sourceManual') },
+  { value: 'AUTO_RENEWAL', label: t('orders.sourceAutoRenewal') },
+]);
+
+const roleContextLabel = computed(() => {
+  if (isAdmin.value) return t('orders.roleAdmin');
+  if (isMonitor.value) return t('orders.roleMonitor');
+  return t('orders.roleParent');
+});
+
+const pendingCount = computed(
+  () => orders.value.filter((o) => o.status === 'PENDING_CONFIRM').length
+);
+
 const studentOptions = computed<DreamSelectOption[]>(() =>
   students.value
     .filter((s) => s.status !== 'ARCHIVED')
     .map((s) => ({
       value: s.id,
       label: s.nickname,
-      description: s.status === 'UNBOUND' ? 'Trial' : undefined,
+      description: s.status === 'UNBOUND' ? t('orders.trialTag') : undefined,
     }))
 );
 
@@ -106,23 +181,72 @@ const priceTierOptions = computed<DreamSelectOption[]>(() =>
     }))
 );
 
+const priceTierMap = computed(() => {
+  const map = new Map<string, PriceTierDto>();
+  for (const pt of priceTiers.value) {
+    map.set(pt.id, pt);
+  }
+  return map;
+});
+
+function isOrderUrgent(order: CourseOrderDto): boolean {
+  if (order.status !== 'PENDING_CONFIRM') return false;
+  return Boolean(
+    order.overdueCancelAt || order.holdSkipReason || order.negotiationStatus === 'PENDING_MONITOR'
+  );
+}
+
+function orderCardVariant(order: CourseOrderDto): DreamCardVariant {
+  if (order.status === 'CANCELLED') return 'archived';
+  if (order.status === 'PAID') return 'neutral';
+  return isOrderUrgent(order) ? 'rose' : 'amber';
+}
+
+function statusPriority(status: OrderStatus): number {
+  if (status === 'PENDING_CONFIRM') return 0;
+  if (status === 'PAID') return 1;
+  return 2;
+}
+
 const filteredOrders = computed(() => {
   const kw = searchKeyword.value.trim().toLowerCase();
-  return orders.value.filter((item) => {
-    if (statusFilter.value !== 'ALL' && item.status !== statusFilter.value) {
-      return false;
-    }
-    if (!kw) return true;
-    const studentName = item.studentProfileId
-      ? (studentNameMap.value.get(item.studentProfileId) ?? '').toLowerCase()
-      : '';
-    const className = item.classId ? (classNameMap.value.get(item.classId) ?? '').toLowerCase() : '';
-    return (
-      item.id.toLowerCase().includes(kw) ||
-      studentName.includes(kw) ||
-      className.includes(kw)
-    );
-  });
+  return orders.value
+    .filter((item) => {
+      if (statusFilter.value !== 'ALL' && item.status !== statusFilter.value) {
+        return false;
+      }
+      if (sourceFilter.value !== 'ALL' && item.source !== sourceFilter.value) {
+        return false;
+      }
+      if (
+        showParentChildSwitcher.value &&
+        selectedChildFilter.value !== 'ALL' &&
+        item.studentProfileId !== selectedChildFilter.value
+      ) {
+        return false;
+      }
+      if (!kw) return true;
+      const studentName = item.studentProfileId
+        ? (studentNameMap.value.get(item.studentProfileId) ?? '').toLowerCase()
+        : '';
+      const className = item.classId
+        ? (classNameMap.value.get(item.classId) ?? '').toLowerCase()
+        : '';
+      return (
+        item.id.toLowerCase().includes(kw) ||
+        studentName.includes(kw) ||
+        className.includes(kw)
+      );
+    })
+    .slice()
+    .sort((a, b) => {
+      const pDiff = statusPriority(a.status) - statusPriority(b.status);
+      if (pDiff !== 0) return pDiff;
+      if (isOrderUrgent(a) !== isOrderUrgent(b)) {
+        return isOrderUrgent(a) ? -1 : 1;
+      }
+      return b.createdAt.localeCompare(a.createdAt);
+    });
 });
 
 async function fetchOrders(): Promise<void> {
@@ -145,35 +269,50 @@ async function fetchOrders(): Promise<void> {
 async function fetchReferenceData(): Promise<void> {
   if (!isStaff.value) return;
   try {
-    const [stuList, clsList, tcList, tierList] = await Promise.all([
+    const [stuList, clsList, tcList, tierList, monList] = await Promise.all([
       isAdmin.value ? listAdminStudents() : listMonitorStudents(),
       listClasses().catch(() => []),
       getPublicTeachers().catch(() => []),
       listAdminPriceTiers().catch(() => []),
+      isAdmin.value ? listAdminMonitors().catch(() => []) : Promise.resolve([]),
     ]);
     students.value = stuList;
     classesList.value = clsList;
     teachers.value = tcList;
     priceTiers.value = tierList;
+    monitors.value = monList;
   } catch {
     // Non-blocking reference data
   }
 }
 
 onMounted(async () => {
+  window.addEventListener('online', syncOnlineStatus);
+  window.addEventListener('offline', syncOnlineStatus);
   await Promise.all([fetchOrders(), fetchReferenceData()]);
+});
+
+onUnmounted(() => {
+  window.removeEventListener('online', syncOnlineStatus);
+  window.removeEventListener('offline', syncOnlineStatus);
 });
 
 function statusBadgeClass(status: OrderStatus): string {
   if (status === 'PAID') return 'bg-emerald-100 text-emerald-800 border-emerald-200';
-  if (status === 'CANCELLED') return 'bg-slate-100 text-slate-600 border-slate-200';
-  return 'bg-amber-100 text-amber-800 border-amber-200';
+  if (status === 'CANCELLED') return 'bg-slate-100 text-slate-600 border-slate-300';
+  return 'bg-amber-100 text-amber-900 border-amber-300';
 }
 
 function statusLabel(status: OrderStatus): string {
   if (status === 'PAID') return t('orders.statusPaid');
   if (status === 'CANCELLED') return t('orders.statusCancelled');
   return t('orders.statusPending');
+}
+
+function sourceLabel(source: OrderSource): string {
+  if (source === 'AUTO_RENEWAL') return t('orders.sourceAutoRenewal');
+  if (source === 'QUICK_BOOKING') return t('orders.sourceQuickBooking');
+  return t('orders.sourceManual');
 }
 
 function orderTitle(order: CourseOrderDto): string {
@@ -186,7 +325,26 @@ function orderTitle(order: CourseOrderDto): string {
   );
 }
 
+function resolveHolderDisplay(holderAccountId: string): string {
+  if (holderAccountId === authStore.userInfo?.id) {
+    return t('orders.holderSelf');
+  }
+  const monitorName = monitorAccountNameMap.value.get(holderAccountId);
+  if (monitorName) return monitorName;
+  return t('orders.holderMonitor');
+}
+
+function formatShortDate(iso: string): string {
+  if (!iso) return '';
+  return iso.slice(0, 10);
+}
+
 // Create Order BottomSheet
+interface OrderTierRow {
+  priceTierId: string;
+  lessonCount: number;
+}
+
 const showCreateSheet = ref(false);
 const createSaving = ref(false);
 const createModalError = ref('');
@@ -196,13 +354,69 @@ const createForm = ref({
   studentProfileId: '',
   classId: '',
   intendedTeacherProfileId: '',
-  priceTierId: '',
+  items: [] as OrderTierRow[],
   lessonCount: 8,
   receivedPoints: 144,
   hasExtraPrepFee: false,
   forceSubmit: false,
   forceReason: '',
   businessRemark: '',
+  proofKeys: [] as string[],
+});
+
+const selectedStudent = computed(() =>
+  students.value.find((s) => s.id === createForm.value.studentProfileId)
+);
+const isTrialStudent = computed(() => selectedStudent.value?.status === 'UNBOUND');
+
+const selectedGroupClass = computed(() =>
+  classesList.value.find((c) => c.id === createForm.value.classId)
+);
+
+const totalCreateLessons = computed(() => {
+  if (createKind.value === 'GROUP') {
+    return Math.max(0, Number(createForm.value.lessonCount) || 0);
+  }
+  return createForm.value.items.reduce((sum, row) => sum + Math.max(0, Number(row.lessonCount) || 0), 0);
+});
+
+const expectedPointsPreview = computed(() => {
+  if (createKind.value === 'GROUP') {
+    const unit = selectedGroupClass.value?.feePointsPerLesson ?? 0;
+    return unit * totalCreateLessons.value;
+  }
+  const base = createForm.value.items.reduce((sum, row) => {
+    const tier = priceTierMap.value.get(row.priceTierId);
+    return sum + (tier?.points ?? 0) * Math.max(0, Number(row.lessonCount) || 0);
+  }, 0);
+  const prep = createForm.value.hasExtraPrepFee ? totalCreateLessons.value * 10 : 0;
+  return base + prep;
+});
+
+const leaveQuotaPreview = computed(() => {
+  const raw = totalCreateLessons.value * 0.125;
+  return Number.isInteger(raw) ? String(raw) : raw.toFixed(1);
+});
+
+const pointsDiff = computed(
+  () => Number(createForm.value.receivedPoints || 0) - expectedPointsPreview.value
+);
+
+watch(
+  [expectedPointsPreview, isTrialStudent],
+  ([nextExpected, trial]) => {
+    if (trial) {
+      createKind.value = 'ONE_ON_ONE';
+      createForm.value.receivedPoints = nextExpected;
+      createForm.value.forceSubmit = false;
+    }
+  }
+);
+
+watch(isTrialStudent, (trial) => {
+  if (trial && totalCreateLessons.value > 20 && createForm.value.items[0]) {
+    createForm.value.items[0].lessonCount = 20;
+  }
 });
 
 function openCreateSheet(): void {
@@ -210,19 +424,77 @@ function openCreateSheet(): void {
   createFieldErrors.value = {};
   createKind.value = 'ONE_ON_ONE';
   const defaultTier = priceTiers.value.find((pt) => pt.status === 'ACTIVE');
+  const defaultExpected = defaultTier ? defaultTier.points * 8 : 144;
   createForm.value = {
     studentProfileId: studentOptions.value[0]?.value ? String(studentOptions.value[0].value) : '',
     classId: classOptions.value[0]?.value ? String(classOptions.value[0].value) : '',
     intendedTeacherProfileId: '',
-    priceTierId: defaultTier?.id ?? '',
+    items: [{ priceTierId: defaultTier?.id ?? '', lessonCount: 8 }],
     lessonCount: 8,
-    receivedPoints: defaultTier ? defaultTier.points * 8 : 144,
+    receivedPoints: defaultExpected,
     hasExtraPrepFee: false,
     forceSubmit: false,
     forceReason: '',
     businessRemark: '',
+    proofKeys: [],
   };
   showCreateSheet.value = true;
+}
+
+function addTierRow(): void {
+  const defaultTier = priceTiers.value.find((pt) => pt.status === 'ACTIVE');
+  createForm.value.items.push({ priceTierId: defaultTier?.id ?? '', lessonCount: 4 });
+}
+
+function removeTierRow(idx: number): void {
+  if (createForm.value.items.length <= 1) return;
+  createForm.value.items.splice(idx, 1);
+}
+
+// Proof file upload in Create Order sheet
+const proofFileInputRef = ref<HTMLInputElement | null>(null);
+const proofUploading = ref(false);
+const proofUploadProgress = ref(0);
+
+function triggerProofFileSelect(): void {
+  proofFileInputRef.value?.click();
+}
+
+async function handleProofFileSelected(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+
+  const allowedTypes: AllowedFileContentType[] = [
+    'image/webp',
+    'image/jpeg',
+    'image/png',
+    'application/pdf',
+  ];
+  const contentType = allowedTypes.includes(file.type as AllowedFileContentType)
+    ? (file.type as AllowedFileContentType)
+    : 'image/png';
+
+  proofUploading.value = true;
+  proofUploadProgress.value = 0;
+  createModalError.value = '';
+  try {
+    const presigned = await getPresignedUploadUrl({
+      bizType: 'order_payment_proof',
+      contentType,
+      fileSizeBytes: file.size,
+      fileName: file.name,
+    });
+    await uploadFileToPresignedUrl(presigned.uploadUrl, file, contentType, (pct) => {
+      proofUploadProgress.value = pct;
+    });
+    createForm.value.proofKeys.push(presigned.key);
+  } catch (err) {
+    createModalError.value = parseApiFormError(err).summary;
+  } finally {
+    proofUploading.value = false;
+  }
 }
 
 async function submitCreateOrder(): Promise<void> {
@@ -230,29 +502,31 @@ async function submitCreateOrder(): Promise<void> {
   createModalError.value = '';
   createFieldErrors.value = {};
   try {
+    const proofKeys =
+      createForm.value.proofKeys.length > 0 ? createForm.value.proofKeys : undefined;
     if (createKind.value === 'GROUP') {
       await createGroupOrder({
         classId: createForm.value.classId,
         lessonCount: Number(createForm.value.lessonCount),
         receivedPoints: Number(createForm.value.receivedPoints),
         businessRemark: createForm.value.businessRemark.trim() || undefined,
+        proofKeys,
       });
     } else {
       await createOneOnOneOrder({
         studentProfileId: createForm.value.studentProfileId,
         intendedTeacherProfileId: createForm.value.intendedTeacherProfileId || undefined,
         hasExtraPrepFee: createForm.value.hasExtraPrepFee,
-        items: [
-          {
-            priceTierId: createForm.value.priceTierId,
-            lessonCount: Number(createForm.value.lessonCount),
-          },
-        ],
+        items: createForm.value.items.map((row) => ({
+          priceTierId: row.priceTierId,
+          lessonCount: Number(row.lessonCount),
+        })),
         receivedPoints: Number(createForm.value.receivedPoints),
         forceSubmit: createForm.value.forceSubmit,
         forceReason: createForm.value.forceSubmit
           ? createForm.value.forceReason.trim()
           : undefined,
+        proofKeys,
       });
     }
     showCreateSheet.value = false;
@@ -263,6 +537,69 @@ async function submitCreateOrder(): Promise<void> {
     createFieldErrors.value = parsed.fieldErrors;
   } finally {
     createSaving.value = false;
+  }
+}
+
+// Quick Confirm & Void Modals
+const showConfirmModal = ref(false);
+const confirmSaving = ref(false);
+const confirmModalError = ref('');
+const confirmTargetOrder = ref<CourseOrderDto | null>(null);
+
+function openQuickConfirmModal(order: CourseOrderDto): void {
+  confirmTargetOrder.value = order;
+  confirmModalError.value = '';
+  showConfirmModal.value = true;
+}
+
+async function handleQuickConfirm(): Promise<void> {
+  if (!confirmTargetOrder.value) return;
+  confirmSaving.value = true;
+  confirmModalError.value = '';
+  try {
+    await confirmOrderPayment(confirmTargetOrder.value.id);
+    showConfirmModal.value = false;
+    await fetchOrders();
+  } catch (err) {
+    confirmModalError.value = parseApiFormError(err).summary;
+  } finally {
+    confirmSaving.value = false;
+  }
+}
+
+const showVoidModal = ref(false);
+const voidSaving = ref(false);
+const voidModalError = ref('');
+const voidFieldErrors = ref<Record<string, string>>({});
+const voidReason = ref('');
+const voidTargetOrder = ref<CourseOrderDto | null>(null);
+
+function openQuickVoidModal(order: CourseOrderDto): void {
+  voidTargetOrder.value = order;
+  voidModalError.value = '';
+  voidFieldErrors.value = {};
+  voidReason.value = '';
+  showVoidModal.value = true;
+}
+
+async function handleQuickVoid(): Promise<void> {
+  if (!voidTargetOrder.value) return;
+  voidSaving.value = true;
+  voidModalError.value = '';
+  voidFieldErrors.value = {};
+  try {
+    await cancelOrder(voidTargetOrder.value.id, {
+      reason: voidReason.value.trim(),
+      expectedEditVersion: voidTargetOrder.value.editVersion,
+    });
+    showVoidModal.value = false;
+    await fetchOrders();
+  } catch (err) {
+    const parsed = parseApiFormError(err);
+    voidModalError.value = parsed.summary;
+    voidFieldErrors.value = parsed.fieldErrors;
+  } finally {
+    voidSaving.value = false;
   }
 }
 
@@ -332,55 +669,70 @@ function goDeductions(): void {
 </script>
 
 <template>
-  <div class="min-h-screen bg-slate-50 pb-24">
-    <div class="mx-auto max-w-2xl px-4 py-4 space-y-4">
-      <!-- Top Action Bar -->
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="flex items-center gap-1.5 overflow-x-auto py-0.5">
-          <button
-            v-for="tab in (['ALL', 'PENDING_CONFIRM', 'PAID', 'CANCELLED'] as const)"
-            :key="tab"
-            type="button"
-            :class="[
-              'h-8 px-3 text-[12px] rounded-full whitespace-nowrap shrink-0 transition',
-              statusFilter === tab
-                ? 'bg-slate-900 text-white font-semibold'
-                : 'bg-slate-100 hover:bg-slate-200/80 text-slate-600 font-medium',
-            ]"
-            @click="
-              statusFilter = tab;
-              fetchOrders();
-            "
+  <div class="min-h-screen bg-white pb-24">
+    <div class="mx-auto max-w-3xl px-4 py-4 space-y-3">
+      <!-- Offline Banner -->
+      <div
+        v-if="isOffline"
+        class="rounded-xl border border-amber-300 bg-amber-50/80 px-3.5 py-2 text-[12px] font-semibold text-amber-900"
+      >
+        {{ t('orders.offlineBanner') }}
+      </div>
+
+      <!-- Top Summary & Staff Action Bar -->
+      <div class="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5">
+        <div class="flex items-center gap-2 flex-wrap">
+          <span
+            v-if="pendingCount > 0"
+            class="inline-flex items-center rounded-full border border-amber-300 bg-amber-100 px-2.5 py-0.5 text-[12px] font-bold text-amber-900"
           >
-            {{
-              tab === 'ALL'
-                ? t('orders.statusAll')
-                : tab === 'PENDING_CONFIRM'
-                  ? t('orders.statusPending')
-                  : tab === 'PAID'
-                    ? t('orders.statusPaid')
-                    : t('orders.statusCancelled')
-            }}
-          </button>
+            {{ t('orders.pendingCountSummary', { count: pendingCount }) }}
+          </span>
+          <span class="text-[12px] font-semibold text-slate-700">
+            {{ t('orders.roleHolderContext', { role: roleContextLabel }) }}
+          </span>
         </div>
 
-        <div v-if="isStaff" class="flex items-center gap-2">
+        <div v-if="isStaff" class="flex items-center gap-2 flex-wrap">
           <DreamButton variant="secondary" size="sm" @click="goDeductions">
             {{ t('orders.deductionsLink') }}
           </DreamButton>
-          <DreamButton variant="secondary" size="sm" @click="openTransferSheet">
+          <DreamButton variant="secondary" size="sm" :disabled="isOffline" @click="openTransferSheet">
             {{ t('orders.transferBtn') }}
           </DreamButton>
-          <DreamButton variant="primary" size="sm" @click="openCreateSheet">
+          <DreamButton variant="primary" size="sm" :disabled="isOffline" @click="openCreateSheet">
             {{ t('orders.newOrderBtn') }}
           </DreamButton>
         </div>
       </div>
 
+      <!-- Parent Multi-Child Switcher -->
+      <DreamFilterPills
+        v-if="showParentChildSwitcher"
+        v-model="selectedChildFilter"
+        :options="childFilterOptions"
+        size="md"
+      />
+
+      <!-- Status & Source Filters -->
+      <div class="space-y-1.5">
+        <DreamFilterPills
+          v-model="statusFilter"
+          :options="statusFilterOptions"
+          size="md"
+          @update:model-value="fetchOrders()"
+        />
+        <DreamFilterPills
+          v-model="sourceFilter"
+          :options="sourceFilterOptions"
+          size="sm"
+        />
+      </div>
+
       <!-- Search -->
       <DreamFormInput
         v-model="searchKeyword"
-        :placeholder="t('common.search')"
+        :placeholder="t('orders.searchPlaceholder')"
         type="search"
       />
 
@@ -393,67 +745,118 @@ function goDeductions(): void {
       </div>
 
       <!-- Loading -->
-      <div v-if="loading" class="py-12 text-center text-[13px] text-slate-500">
+      <div v-if="loading" class="py-12 text-center text-[13px] font-medium text-slate-600">
         {{ t('common.loading') }}
       </div>
 
       <!-- Empty -->
-      <div
-        v-else-if="filteredOrders.length === 0"
-        class="rounded-2xl border border-slate-200/80 bg-white p-8 text-center text-[13px] text-slate-500"
-      >
-        {{ t('orders.empty') }}
-      </div>
+      <DreamCard v-else-if="filteredOrders.length === 0" variant="neutral" padding="p-8">
+        <p class="text-center text-[13px] font-medium text-slate-600">
+          {{ t('orders.empty') }}
+        </p>
+      </DreamCard>
 
       <!-- Orders List -->
-      <div v-else class="space-y-3">
-        <button
+      <div v-else class="space-y-3 md:grid md:grid-cols-2 md:gap-2 md:space-y-0">
+        <DreamCard
           v-for="order in filteredOrders"
           :key="order.id"
-          type="button"
-          class="w-full text-left rounded-2xl border border-slate-200/80 bg-white p-4 transition hover:border-indigo-200 active:scale-[0.99]"
-          @click="goDetail(order.id)"
+          :variant="orderCardVariant(order)"
+          padding="p-4"
         >
-          <div class="flex items-start justify-between gap-2">
-            <div class="min-w-0">
-              <div class="flex items-center gap-2 flex-wrap">
-                <span class="text-[15px] font-bold text-slate-900 truncate">
-                  {{ orderTitle(order) }}
-                </span>
-                <span
-                  :class="[
-                    'inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold',
-                    statusBadgeClass(order.status),
-                  ]"
-                >
-                  {{ statusLabel(order.status) }}
-                </span>
-                <span
-                  v-if="order.source === 'AUTO_RENEWAL'"
-                  class="inline-flex items-center rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700"
-                >
-                  {{ t('orders.sourceAutoRenewal') }}
-                </span>
+          <div class="flex h-full flex-col justify-between gap-2.5">
+            <button
+              type="button"
+              class="w-full text-left focus:outline-none"
+              @click="goDetail(order.id)"
+            >
+              <div class="flex items-start justify-between gap-2">
+                <div class="min-w-0">
+                  <div class="flex items-center gap-1.5 flex-wrap">
+                    <span class="text-[14px] font-bold text-slate-900 truncate">
+                      {{ orderTitle(order) }}
+                    </span>
+                    <span
+                      class="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-700"
+                    >
+                      {{ order.orderKind === 'GROUP' ? t('orders.kindGroupChip') : t('orders.kind1v1Chip') }}
+                    </span>
+                    <span
+                      class="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-700"
+                    >
+                      {{ sourceLabel(order.source) }}
+                    </span>
+                    <span
+                      :class="[
+                        'inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold',
+                        statusBadgeClass(order.status),
+                      ]"
+                    >
+                      {{ statusLabel(order.status) }}
+                    </span>
+                  </div>
+                  <p class="mt-1 text-[12px] font-semibold text-slate-700">
+                    {{ order.orderKind === 'GROUP' ? t('orders.kindGroup') : t('orders.kindOneOnOne') }}
+                    · {{ order.totalLessons }} {{ t('orders.lessonsUnit') }}
+                    <span
+                      v-if="order.intendedTeacherProfileId && teacherNameMap.get(order.intendedTeacherProfileId)"
+                    >
+                      · {{ teacherNameMap.get(order.intendedTeacherProfileId) }}
+                    </span>
+                  </p>
+                  <p class="mt-0.5 text-[12px] font-medium text-slate-600">
+                    {{ order.id }}
+                    <span v-if="order.expectedPoints !== null && order.expectedPoints !== order.receivedPoints">
+                      · {{ t('orders.expectedLabel') }} {{ order.expectedPoints }} {{ t('orders.pointsUnit') }}
+                    </span>
+                  </p>
+                </div>
+
+                <div class="text-right shrink-0">
+                  <div class="text-[17px] font-bold text-slate-900">
+                    {{ order.receivedPoints }}
+                    <span class="text-[12px] font-semibold text-slate-600">
+                      {{ t('orders.pointsUnit') }}
+                    </span>
+                  </div>
+                  <div class="mt-0.5 text-[12px] font-medium text-slate-600">
+                    {{ order.hasProof ? t('orders.proofUploaded') : t('orders.proofMissing') }}
+                  </div>
+                </div>
               </div>
-              <p class="mt-1 text-[12px] text-slate-500">
-                {{ order.orderKind === 'GROUP' ? t('orders.kindGroup') : t('orders.kindOneOnOne') }}
-                · {{ order.totalLessons }} {{ t('orders.lessonsUnit') }}
-                · {{ order.id }}
-              </p>
-            </div>
-            <div class="text-right shrink-0">
-              <div class="text-[16px] font-bold text-slate-900">
-                {{ order.receivedPoints }}
-                <span class="text-[11px] font-medium text-slate-500">
-                  {{ t('orders.pointsUnit') }}
-                </span>
-              </div>
-              <div class="mt-0.5 text-[11px] text-slate-500">
-                {{ order.hasProof ? t('orders.proofUploaded') : t('orders.proofMissing') }}
+            </button>
+
+            <div class="flex items-center justify-between gap-2 border-t border-slate-200/70 pt-2">
+              <span class="text-[12px] font-medium text-slate-600 truncate">
+                {{ t('orders.holderLabel') }}: {{ resolveHolderDisplay(order.holderAccountId) }}
+                · {{ formatShortDate(order.createdAt) }}
+              </span>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <DreamButton variant="text-link" @click="goDetail(order.id)">
+                  {{ t('orders.viewDetailBtn') }} →
+                </DreamButton>
+                <template v-if="isStaff && order.status === 'PENDING_CONFIRM'">
+                  <DreamButton
+                    variant="compact-pill"
+                    tone="rose"
+                    :disabled="isOffline"
+                    @click="openQuickVoidModal(order)"
+                  >
+                    {{ t('orders.quickVoidBtn') }}
+                  </DreamButton>
+                  <DreamButton
+                    variant="compact-pill"
+                    tone="amber"
+                    :disabled="isOffline"
+                    @click="openQuickConfirmModal(order)"
+                  >
+                    {{ t('orders.quickConfirmBtn') }}
+                  </DreamButton>
+                </template>
               </div>
             </div>
           </div>
-        </button>
+        </DreamCard>
       </div>
     </div>
 
@@ -463,103 +866,260 @@ function goDeductions(): void {
       :title="t('orders.createSheetTitle')"
       :error-message="createModalError"
     >
-      <div class="space-y-4">
-        <div>
-          <label class="block text-[12px] font-semibold text-slate-700 mb-1.5">
-            {{ t('orders.orderKindLabel') }}
-          </label>
-          <div class="grid grid-cols-2 gap-2">
-            <button
-              v-for="kind in (['ONE_ON_ONE', 'GROUP'] as const)"
-              :key="kind"
-              type="button"
-              :class="[
-                'h-11 rounded-xl border text-[13px] font-semibold transition',
-                createKind === kind
-                  ? 'border-indigo-500 bg-indigo-50/60 text-indigo-950 ring-1 ring-indigo-500'
-                  : 'border-slate-200 bg-slate-50/60 text-slate-700',
-              ]"
-              @click="createKind = kind"
-            >
-              {{ kind === 'ONE_ON_ONE' ? t('orders.kindOneOnOne') : t('orders.kindGroup') }}
-            </button>
+      <div class="space-y-3">
+        <!-- Section 1: Student & Kind -->
+        <DreamCard variant="form-section" padding="p-4 space-y-3.5">
+          <div class="flex items-center gap-2">
+            <span class="grid h-5 w-5 place-items-center rounded-full bg-indigo-50 text-[11px] font-bold text-indigo-600">1</span>
+            <h3 class="text-[14px] font-bold text-slate-900">{{ t('orders.sectionStudentKind') }}</h3>
           </div>
-        </div>
 
-        <template v-if="createKind === 'ONE_ON_ONE'">
-          <DreamDrawerSelect
-            v-model="createForm.studentProfileId"
-            :label="t('orders.studentLabel')"
-            :placeholder="t('orders.selectStudentPlaceholder')"
-            :options="studentOptions"
-            :error="createFieldErrors.studentProfileId"
-            searchable
-          />
-          <DreamDrawerSelect
-            v-model="createForm.intendedTeacherProfileId"
-            :label="t('orders.teacherLabel')"
-            :placeholder="t('orders.selectTeacherPlaceholder')"
-            :options="teacherOptions"
-            searchable
-          />
-          <DreamDrawerSelect
-            v-model="createForm.priceTierId"
-            :label="t('orders.priceTierLabel')"
-            :placeholder="t('orders.selectTierPlaceholder')"
-            :options="priceTierOptions"
-            :error="createFieldErrors.items"
-          />
-        </template>
-        <template v-else>
-          <DreamDrawerSelect
-            v-model="createForm.classId"
-            :label="t('orders.classLabel')"
-            :placeholder="t('orders.selectClassPlaceholder')"
-            :options="classOptions"
-            :error="createFieldErrors.classId"
-            searchable
-          />
-        </template>
+          <div>
+            <label class="block text-[12px] font-semibold text-slate-700 mb-1.5">
+              {{ t('orders.orderKindLabel') }}
+            </label>
+            <div class="grid grid-cols-2 gap-2">
+              <button
+                v-for="kind in (['ONE_ON_ONE', 'GROUP'] as const)"
+                :key="kind"
+                type="button"
+                :disabled="kind === 'GROUP' && isTrialStudent"
+                :class="[
+                  'h-11 rounded-xl border text-[13px] font-semibold transition disabled:opacity-40 disabled:cursor-not-allowed',
+                  createKind === kind
+                    ? 'border-indigo-500 bg-indigo-50/60 text-indigo-950 ring-1 ring-indigo-500'
+                    : 'border-slate-200 bg-slate-50/60 text-slate-700',
+                ]"
+                @click="createKind = kind"
+              >
+                {{ kind === 'ONE_ON_ONE' ? t('orders.kindOneOnOne') : t('orders.kindGroup') }}
+              </button>
+            </div>
+          </div>
 
-        <div class="grid grid-cols-2 gap-3">
-          <DreamFormInput
-            v-model="createForm.lessonCount"
-            type="number"
-            :label="t('orders.lessonCountLabel')"
-            :error="createFieldErrors.lessonCount"
-          />
+          <template v-if="createKind === 'ONE_ON_ONE'">
+            <DreamDrawerSelect
+              v-model="createForm.studentProfileId"
+              :label="t('orders.studentLabel')"
+              :placeholder="t('orders.selectStudentPlaceholder')"
+              :options="studentOptions"
+              :error="createFieldErrors.studentProfileId"
+              searchable
+            />
+            <p
+              v-if="isTrialStudent"
+              class="rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-[12px] font-medium text-amber-900"
+            >
+              {{ t('orders.trialRestrictionHint') }}
+            </p>
+            <DreamDrawerSelect
+              v-model="createForm.intendedTeacherProfileId"
+              :label="t('orders.teacherLabel')"
+              :placeholder="t('orders.selectTeacherPlaceholder')"
+              :options="teacherOptions"
+              searchable
+            />
+          </template>
+          <template v-else>
+            <DreamDrawerSelect
+              v-model="createForm.classId"
+              :label="t('orders.classLabel')"
+              :placeholder="t('orders.selectClassPlaceholder')"
+              :options="classOptions"
+              :error="createFieldErrors.classId"
+              searchable
+            />
+          </template>
+        </DreamCard>
+
+        <!-- Section 2: Lessons & Pricing -->
+        <DreamCard variant="form-section" padding="p-4 space-y-3.5">
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+              <span class="grid h-5 w-5 place-items-center rounded-full bg-indigo-50 text-[11px] font-bold text-indigo-600">2</span>
+              <h3 class="text-[14px] font-bold text-slate-900">{{ t('orders.sectionLessonsPricing') }}</h3>
+            </div>
+            <DreamButton
+              v-if="createKind === 'ONE_ON_ONE'"
+              variant="text-link"
+              @click="addTierRow"
+            >
+              {{ t('orders.addTierRowBtn') }}
+            </DreamButton>
+          </div>
+
+          <template v-if="createKind === 'ONE_ON_ONE'">
+            <div
+              v-for="(row, idx) in createForm.items"
+              :key="idx"
+              class="rounded-xl border border-slate-200 bg-slate-50/60 p-3 space-y-2.5"
+            >
+              <div class="grid grid-cols-3 gap-2 items-end">
+                <div class="col-span-2">
+                  <DreamDrawerSelect
+                    v-model="row.priceTierId"
+                    :label="t('orders.tierRowLabel')"
+                    :placeholder="t('orders.selectTierPlaceholder')"
+                    :options="priceTierOptions"
+                    :error="idx === 0 ? createFieldErrors.items : undefined"
+                  />
+                </div>
+                <DreamFormInput
+                  v-model="row.lessonCount"
+                  type="number"
+                  :label="t('orders.tierLessonsLabel')"
+                />
+              </div>
+              <div v-if="createForm.items.length > 1" class="flex justify-end">
+                <DreamButton variant="text-link" @click="removeTierRow(idx)">
+                  {{ t('orders.removeTierRowBtn') }}
+                </DreamButton>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              role="switch"
+              :aria-checked="createForm.hasExtraPrepFee"
+              class="flex w-full items-center justify-between rounded-xl border px-3 py-2.5 text-left transition"
+              :class="
+                createForm.hasExtraPrepFee
+                  ? 'border-indigo-500 bg-indigo-50/60 text-indigo-950'
+                  : 'border-slate-200 bg-slate-50/60 text-slate-700'
+              "
+              @click="createForm.hasExtraPrepFee = !createForm.hasExtraPrepFee"
+            >
+              <span class="text-[13px] font-medium">{{ t('orders.extraPrepLabel') }}</span>
+              <span
+                class="grid h-5 w-5 place-items-center rounded-md border text-[12px] font-bold"
+                :class="
+                  createForm.hasExtraPrepFee
+                    ? 'border-indigo-600 bg-indigo-600 text-white'
+                    : 'border-slate-300 bg-white text-transparent'
+                "
+              >
+                ✓
+              </span>
+            </button>
+          </template>
+
+          <template v-else>
+            <DreamFormInput
+              v-model="createForm.lessonCount"
+              type="number"
+              :label="t('orders.lessonCountLabel')"
+              :error="createFieldErrors.lessonCount"
+            />
+          </template>
+
           <DreamFormInput
             v-model="createForm.receivedPoints"
             type="number"
             :label="t('orders.receivedPointsLabel')"
+            :disabled="isTrialStudent"
             :error="createFieldErrors.receivedPoints"
           />
-        </div>
 
-        <template v-if="createKind === 'ONE_ON_ONE'">
-          <label class="flex items-center gap-2 text-[13px] font-medium text-slate-700">
-            <input v-model="createForm.hasExtraPrepFee" type="checkbox" class="h-4 w-4 rounded" />
-            <span>{{ t('orders.extraPrepLabel') }}</span>
-          </label>
-          <label class="flex items-center gap-2 text-[13px] font-medium text-slate-700">
-            <input v-model="createForm.forceSubmit" type="checkbox" class="h-4 w-4 rounded" />
-            <span>{{ t('orders.forceSubmitLabel') }}</span>
-          </label>
+          <!-- Live Calculation Summary -->
+          <div class="rounded-2xl border border-indigo-200/80 bg-indigo-50/50 p-3.5 space-y-1.5">
+            <div class="flex items-center justify-between text-[12px] font-semibold text-slate-700">
+              <span>{{ t('orders.expectedSummaryLabel') }}</span>
+              <span class="text-[15px] font-bold text-slate-900">
+                {{ expectedPointsPreview }} {{ t('orders.pointsUnit') }}
+              </span>
+            </div>
+            <div class="flex items-center justify-between text-[12px] font-medium text-slate-600">
+              <span>{{ t('orders.leaveQuotaPreviewLabel') }}</span>
+              <span>{{ leaveQuotaPreview }} {{ t('orders.lessonsUnit') }}</span>
+            </div>
+            <div class="flex items-center justify-between text-[12px] font-semibold">
+              <span class="text-slate-600">{{ t('orders.receivedLabel') }}</span>
+              <span :class="pointsDiff === 0 ? 'text-emerald-700' : 'text-amber-800'">
+                {{
+                  pointsDiff === 0
+                    ? t('orders.diffIndicatorMatch')
+                    : t('orders.diffIndicatorMismatch', { diff: pointsDiff > 0 ? `+${pointsDiff}` : pointsDiff })
+                }}
+              </span>
+            </div>
+          </div>
+
+          <template v-if="createKind === 'ONE_ON_ONE' && !isTrialStudent && pointsDiff !== 0">
+            <button
+              type="button"
+              role="switch"
+              :aria-checked="createForm.forceSubmit"
+              class="flex w-full items-center justify-between rounded-xl border px-3 py-2.5 text-left transition"
+              :class="
+                createForm.forceSubmit
+                  ? 'border-amber-500 bg-amber-50/70 text-amber-950'
+                  : 'border-slate-200 bg-slate-50/60 text-slate-700'
+              "
+              @click="createForm.forceSubmit = !createForm.forceSubmit"
+            >
+              <span class="text-[13px] font-semibold">{{ t('orders.forceSubmitLabel') }}</span>
+              <span
+                class="grid h-5 w-5 place-items-center rounded-md border text-[12px] font-bold"
+                :class="
+                  createForm.forceSubmit
+                    ? 'border-amber-600 bg-amber-600 text-white'
+                    : 'border-slate-300 bg-white text-transparent'
+                "
+              >
+                ✓
+              </span>
+            </button>
+            <DreamFormInput
+              v-if="createForm.forceSubmit"
+              v-model="createForm.forceReason"
+              :label="t('orders.forceReasonLabel')"
+              :placeholder="t('orders.forceReasonPlaceholder')"
+              :error="createFieldErrors.forceReason"
+            />
+          </template>
+        </DreamCard>
+
+        <!-- Section 3: Proofs & Remark -->
+        <DreamCard variant="form-section" padding="p-4 space-y-3.5">
+          <div class="flex items-center gap-2">
+            <span class="grid h-5 w-5 place-items-center rounded-full bg-indigo-50 text-[11px] font-bold text-indigo-600">3</span>
+            <h3 class="text-[14px] font-bold text-slate-900">{{ t('orders.sectionProofsRemark') }}</h3>
+          </div>
+
+          <div class="space-y-2">
+            <input
+              ref="proofFileInputRef"
+              type="file"
+              accept="image/webp,image/jpeg,image/png,application/pdf"
+              class="hidden"
+              @change="handleProofFileSelected"
+            />
+            <div class="flex items-center justify-between gap-2">
+              <DreamButton
+                variant="secondary"
+                size="sm"
+                :loading="proofUploading"
+                @click="triggerProofFileSelect"
+              >
+                {{
+                  proofUploading
+                    ? t('orders.uploadingProof', { percent: proofUploadProgress })
+                    : t('orders.uploadProofFileBtn')
+                }}
+              </DreamButton>
+              <span v-if="createForm.proofKeys.length > 0" class="text-[12px] font-semibold text-emerald-700">
+                {{ t('orders.uploadedProofCount', { count: createForm.proofKeys.length }) }}
+              </span>
+            </div>
+          </div>
+
           <DreamFormInput
-            v-if="createForm.forceSubmit"
-            v-model="createForm.forceReason"
-            :label="t('orders.forceReasonLabel')"
-            :placeholder="t('orders.forceReasonPlaceholder')"
-            :error="createFieldErrors.forceReason"
-          />
-        </template>
-        <template v-else>
-          <DreamFormInput
+            v-if="createKind === 'GROUP'"
             v-model="createForm.businessRemark"
             :label="t('orders.remarkLabel')"
             :error="createFieldErrors.businessRemark"
           />
-        </template>
+        </DreamCard>
       </div>
 
       <template #footer>
@@ -571,6 +1131,7 @@ function goDeductions(): void {
             variant="primary"
             class="flex-1"
             :loading="createSaving"
+            :disabled="isOffline"
             @click="submitCreateOrder"
           >
             {{ t('orders.submitCreateBtn') }}
@@ -578,6 +1139,79 @@ function goDeductions(): void {
         </div>
       </template>
     </DreamBottomSheet>
+
+    <!-- Quick Confirm Payment Modal -->
+    <DreamModal
+      v-model:visible="showConfirmModal"
+      :title="t('orders.confirmPaymentTitle')"
+      :error-message="confirmModalError"
+    >
+      <div class="space-y-2.5">
+        <div
+          v-if="confirmTargetOrder"
+          class="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[12px] font-semibold text-slate-800"
+        >
+          {{ orderTitle(confirmTargetOrder) }} ·
+          {{
+            t('orders.confirmOrderSummary', {
+              received: confirmTargetOrder.receivedPoints,
+              lessons: confirmTargetOrder.totalLessons,
+            })
+          }}
+        </div>
+        <p class="text-[13px] text-slate-700">{{ t('orders.confirmPaymentDesc') }}</p>
+        <p class="rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-[12px] font-medium text-indigo-900">
+          {{ t('orders.confirmRemainderNotice') }}
+        </p>
+      </div>
+      <template #footer>
+        <div class="flex gap-2">
+          <DreamButton variant="secondary" class="flex-1" @click="showConfirmModal = false">
+            {{ t('common.cancel') }}
+          </DreamButton>
+          <DreamButton
+            variant="primary"
+            class="flex-1"
+            :loading="confirmSaving"
+            @click="handleQuickConfirm"
+          >
+            {{ t('common.confirm') }}
+          </DreamButton>
+        </div>
+      </template>
+    </DreamModal>
+
+    <!-- Quick Void Order Modal -->
+    <DreamModal
+      v-model:visible="showVoidModal"
+      :title="t('orders.voidConfirmTitle')"
+      :error-message="voidModalError"
+    >
+      <div class="space-y-3">
+        <p class="text-[13px] text-slate-700">{{ t('orders.voidConfirmDesc') }}</p>
+        <DreamFormInput
+          v-model="voidReason"
+          :label="t('orders.voidReasonLabel')"
+          :placeholder="t('orders.voidReasonPlaceholder')"
+          :error="voidFieldErrors.reason"
+        />
+      </div>
+      <template #footer>
+        <div class="flex gap-2">
+          <DreamButton variant="secondary" class="flex-1" @click="showVoidModal = false">
+            {{ t('common.cancel') }}
+          </DreamButton>
+          <DreamButton
+            variant="danger"
+            class="flex-1"
+            :loading="voidSaving"
+            @click="handleQuickVoid"
+          >
+            {{ t('orders.voidOrderBtn') }}
+          </DreamButton>
+        </div>
+      </template>
+    </DreamModal>
 
     <!-- Transfer Credits BottomSheet -->
     <DreamBottomSheet

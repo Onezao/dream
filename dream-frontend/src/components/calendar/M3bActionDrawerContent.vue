@@ -69,7 +69,18 @@ const targetSlot = ref('');
 
 // Change student
 const targetStudentId = ref('');
+const isCrossFamily = ref(false);
 const crossFamilyNote = ref('');
+
+const hoursToStart = computed<number | null>(() => {
+  if (!props.lessonDate || !props.slotStartAt) return null;
+  const ms = Date.parse(`${props.lessonDate}T${props.slotStartAt}:00+08:00`);
+  if (Number.isNaN(ms)) return null;
+  return (ms - Date.now()) / 3600_000;
+});
+
+const isWithin3hKnown = computed(() => hoursToStart.value !== null && hoursToStart.value < 3);
+const showUnder3hRadio = computed(() => hoursToStart.value === null || hoursToStart.value < 3);
 
 // Teacher batch leave
 const batchLeaveSlots = ref('');
@@ -97,6 +108,7 @@ watch(
     targetDate.value = props.lessonDate;
     targetSlot.value = props.slotStartAt;
     targetStudentId.value = '';
+    isCrossFamily.value = false;
     crossFamilyNote.value = '';
     batchLeaveSlots.value = props.slotStartAt;
     handoffProcessNote.value = '';
@@ -120,7 +132,8 @@ async function handleOneOnOneLeave(): Promise<void> {
   try {
     await submitOneOnOneLeave({
       timeslotIds: [props.timeslotId],
-      under3hDisposition: props.isParentOnly ? undefined : under3hDisposition.value,
+      under3hDisposition:
+        props.isParentOnly || !showUnder3hRadio.value ? undefined : under3hDisposition.value,
       reason: reasonDraft.value.trim() || undefined,
     });
     emit('done');
@@ -158,7 +171,7 @@ async function handleChangeStudent(): Promise<void> {
     await changeStudent({
       timeslotId: props.timeslotId,
       targetStudentProfileId: targetStudentId.value,
-      crossFamilyNote: crossFamilyNote.value.trim() || undefined,
+      crossFamilyNote: isCrossFamily.value ? crossFamilyNote.value.trim() || undefined : undefined,
     });
     emit('done');
   } catch (err: unknown) {
@@ -358,8 +371,10 @@ async function handleAttendanceMark(action: AttendanceExceptionAction): Promise<
       <div v-if="isParentOnly" class="text-[12px] text-slate-600">
         {{ t('m3b.drawer.leaveUnder24hParent') }}
       </div>
-      <div v-else class="space-y-1.5">
-        <div class="text-[12px] font-bold text-slate-700">{{ t('m3b.drawer.leaveUnder3hDisposition') }}</div>
+      <div v-else-if="showUnder3hRadio" class="space-y-1.5">
+        <div class="text-[12px] font-bold text-slate-700">
+          {{ isWithin3hKnown ? t('m3b.drawer.leaveUnder3hDisposition') : t('m3b.drawer.under3hUnknownHint') }}
+        </div>
         <div class="grid grid-cols-2 gap-1.5">
           <button
             type="button"
@@ -411,7 +426,16 @@ async function handleAttendanceMark(action: AttendanceExceptionAction): Promise<
         :label="t('m3b.drawer.targetStudent')"
         :placeholder="t('m3b.drawer.targetStudent')"
       />
+      <label class="flex cursor-pointer items-center gap-2 text-[12px] font-medium text-slate-700">
+        <input
+          v-model="isCrossFamily"
+          type="checkbox"
+          class="h-4 w-4 rounded border-slate-300 text-indigo-600"
+        />
+        <span>{{ t('m3b.drawer.crossFamilyCheckbox') }}</span>
+      </label>
       <DreamFormInput
+        v-if="isCrossFamily"
         v-model="crossFamilyNote"
         :label="t('m3b.drawer.crossFamilyNote')"
         :placeholder="t('m3b.drawer.reasonPlaceholder')"

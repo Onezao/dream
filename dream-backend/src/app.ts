@@ -74,6 +74,7 @@ import {
 } from '@topeetop/dream-core';
 import { loadConfig, loadConfigAsync } from './config/env.config.js';
 import { setIdentityContextService } from './middlewares/auth.middleware.js';
+import { createDefaultFileStorageService } from './controllers/FileController.js';
 import { NotificationRoleInvalidationNotifier } from './adapters/roleInvalidation.notifier.js';
 import { NotificationSseAdapter } from './adapters/notificationSse.adapter.js';
 import {
@@ -367,12 +368,16 @@ export async function buildApp(options?: BuildAppOptions) {
       settlementFreezePort: anomalyRefundService,
     });
 
+  const fileStorageService =
+    options?.fileStorageService ?? createDefaultFileStorageService(config);
+
   // 8. 挂载业务路由
   await app.register(meRoutes, {
     prefix: '/api/dream/v1',
     service: options?.identityService,
     accountLifecycleService: options?.accountLifecycleService,
     avatarUploadService: options?.avatarUploadService,
+    fileStorageService,
     homeBadgeService: options?.homeBadgeService,
   });
 
@@ -386,7 +391,7 @@ export async function buildApp(options?: BuildAppOptions) {
 
   await app.register(filesRoutes, {
     prefix: '/api/dream/v1',
-    fileStorageService: options?.fileStorageService,
+    fileStorageService,
     fileAccessGuard: options?.fileAccessGuard,
   });
 

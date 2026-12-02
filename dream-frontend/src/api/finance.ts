@@ -2,6 +2,8 @@
 
 import { request } from './auth';
 
+const API_PREFIX = '/api/dream/v1';
+
 export type TransferOrderType = 'WEEKLY' | 'RESIGNATION_HANDOVER';
 export type TransferOrderStatus =
   | 'DRAFT_PENDING_PAY'
@@ -152,7 +154,7 @@ export interface AnomalyRefundResult {
 export async function executeAnomalyRefund(
   payload: AnomalyRefundPayload
 ): Promise<AnomalyRefundResult> {
-  return request<AnomalyRefundResult>('/finance/anomaly-refund', {
+  return request<AnomalyRefundResult>(`${API_PREFIX}/finance/anomaly-refund`, {
     method: 'POST',
     body: JSON.stringify(payload),
   });
@@ -168,12 +170,16 @@ export async function listTransferOrders(params?: {
   if (params?.status) qs.set('status', params.status);
   if (params?.overdueOnly) qs.set('overdueOnly', 'true');
   const suffix = qs.toString() ? `?${qs.toString()}` : '';
-  const res = await request<{ orders: TransferOrderDto[] }>(`/finance/transfer-orders${suffix}`);
+  const res = await request<{ orders: TransferOrderDto[] }>(
+    `${API_PREFIX}/finance/transfer-orders${suffix}`
+  );
   return res.orders;
 }
 
 export async function getTransferOrderDetail(id: string): Promise<TransferOrderDetailDto> {
-  return request<TransferOrderDetailDto>(`/finance/transfer-orders/${encodeURIComponent(id)}`);
+  return request<TransferOrderDetailDto>(
+    `${API_PREFIX}/finance/transfer-orders/${encodeURIComponent(id)}`
+  );
 }
 
 export async function submitTransferProof(
@@ -181,7 +187,7 @@ export async function submitTransferProof(
   payload: { proofFileKeys?: string[]; proxyNote?: string }
 ): Promise<TransferOrderDto> {
   const res = await request<{ order: TransferOrderDto }>(
-    `/finance/transfer-orders/${encodeURIComponent(id)}/submit-proof`,
+    `${API_PREFIX}/finance/transfer-orders/${encodeURIComponent(id)}/submit-proof`,
     {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -192,7 +198,7 @@ export async function submitTransferProof(
 
 export async function directReconcileTransferOrder(id: string): Promise<TransferOrderDto> {
   const res = await request<{ order: TransferOrderDto }>(
-    `/finance/transfer-orders/${encodeURIComponent(id)}/direct-reconcile`,
+    `${API_PREFIX}/finance/transfer-orders/${encodeURIComponent(id)}/direct-reconcile`,
     { method: 'POST', body: JSON.stringify({}) }
   );
   return res.order;
@@ -200,7 +206,7 @@ export async function directReconcileTransferOrder(id: string): Promise<Transfer
 
 export async function approveTransferOrder(id: string): Promise<TransferOrderDto> {
   const res = await request<{ order: TransferOrderDto }>(
-    `/finance/transfer-orders/${encodeURIComponent(id)}/approve`,
+    `${API_PREFIX}/finance/transfer-orders/${encodeURIComponent(id)}/approve`,
     { method: 'POST', body: JSON.stringify({}) }
   );
   return res.order;
@@ -208,7 +214,7 @@ export async function approveTransferOrder(id: string): Promise<TransferOrderDto
 
 export async function rejectTransferOrder(id: string, reason: string): Promise<TransferOrderDto> {
   const res = await request<{ order: TransferOrderDto }>(
-    `/finance/transfer-orders/${encodeURIComponent(id)}/reject`,
+    `${API_PREFIX}/finance/transfer-orders/${encodeURIComponent(id)}/reject`,
     { method: 'POST', body: JSON.stringify({ reason }) }
   );
   return res.order;
@@ -216,7 +222,7 @@ export async function rejectTransferOrder(id: string, reason: string): Promise<T
 
 export async function voidTransferOrder(id: string, reason: string): Promise<TransferOrderDto> {
   const res = await request<{ order: TransferOrderDto }>(
-    `/finance/transfer-orders/${encodeURIComponent(id)}/void`,
+    `${API_PREFIX}/finance/transfer-orders/${encodeURIComponent(id)}/void`,
     { method: 'POST', body: JSON.stringify({ reason }) }
   );
   return res.order;
@@ -224,7 +230,7 @@ export async function voidTransferOrder(id: string, reason: string): Promise<Tra
 
 export async function createResignationHandover(monitorId: string): Promise<TransferOrderDto> {
   const res = await request<{ order: TransferOrderDto }>(
-    '/finance/transfer-orders/resignation-handover',
+    `${API_PREFIX}/finance/transfer-orders/resignation-handover`,
     { method: 'POST', body: JSON.stringify({ monitorId }) }
   );
   return res.order;
@@ -241,14 +247,14 @@ export async function listSalaryReports(params?: {
   if (params?.status) qs.set('status', params.status);
   const suffix = qs.toString() ? `?${qs.toString()}` : '';
   const res = await request<{ reports: TeacherSalaryReportDto[] }>(
-    `/finance/salary-reports${suffix}`
+    `${API_PREFIX}/finance/salary-reports${suffix}`
   );
   return res.reports;
 }
 
 export async function getSalaryReportDetail(id: string): Promise<TeacherSalaryReportDetailDto> {
   return request<TeacherSalaryReportDetailDto>(
-    `/finance/salary-reports/${encodeURIComponent(id)}`
+    `${API_PREFIX}/finance/salary-reports/${encodeURIComponent(id)}`
   );
 }
 
@@ -257,7 +263,7 @@ export async function updateSalaryRates(
   payload: { manual1v1RatePoints?: number | null; manualGroupRatePoints?: number | null }
 ): Promise<TeacherSalaryReportDto> {
   const res = await request<{ report: TeacherSalaryReportDto }>(
-    `/finance/salary-reports/${encodeURIComponent(id)}/rates`,
+    `${API_PREFIX}/finance/salary-reports/${encodeURIComponent(id)}/rates`,
     {
       method: 'PATCH',
       body: JSON.stringify(payload),
@@ -276,7 +282,7 @@ export async function addSalaryAdjustment(
   }
 ): Promise<TeacherSalaryReportDto> {
   const res = await request<{ report: TeacherSalaryReportDto }>(
-    `/finance/salary-reports/${encodeURIComponent(id)}/adjustments`,
+    `${API_PREFIX}/finance/salary-reports/${encodeURIComponent(id)}/adjustments`,
     {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -289,7 +295,7 @@ export async function batchReleaseSalaryReports(
   reportIds: string[]
 ): Promise<TeacherSalaryReportDto[]> {
   const res = await request<{ reports: TeacherSalaryReportDto[] }>(
-    '/finance/salary-reports/batch-release',
+    `${API_PREFIX}/finance/salary-reports/batch-release`,
     {
       method: 'POST',
       body: JSON.stringify({ reportIds }),
@@ -308,7 +314,7 @@ export async function markSalaryPaid(
   }
 ): Promise<TeacherSalaryReportDto> {
   const res = await request<{ report: TeacherSalaryReportDto }>(
-    `/finance/salary-reports/${encodeURIComponent(id)}/mark-paid`,
+    `${API_PREFIX}/finance/salary-reports/${encodeURIComponent(id)}/mark-paid`,
     {
       method: 'POST',
       body: JSON.stringify(payload),

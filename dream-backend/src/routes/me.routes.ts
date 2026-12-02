@@ -6,6 +6,7 @@ import {
   AccountLifecycleService,
   AvatarUploadService,
   DeactivateAccountSchema,
+  FileStorageService,
   HomeBadgeService,
   HomeBadgesQuerySchema,
   IdentityContextService,
@@ -22,6 +23,7 @@ export interface MeRouteOptions {
   service?: IdentityContextService;
   accountLifecycleService?: AccountLifecycleService;
   avatarUploadService?: AvatarUploadService;
+  fileStorageService?: FileStorageService;
   homeBadgeService?: HomeBadgeService;
 }
 
@@ -33,6 +35,7 @@ export const meRoutes: FastifyPluginAsync<MeRouteOptions> = async (
     identityService: options?.service,
     accountLifecycleService: options?.accountLifecycleService,
     avatarUploadService: options?.avatarUploadService,
+    fileStorageService: options?.fileStorageService,
     homeBadgeService: options?.homeBadgeService,
   });
   const server = fastify.withTypeProvider<ZodTypeProvider>();

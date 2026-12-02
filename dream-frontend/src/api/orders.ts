@@ -2,6 +2,8 @@
 
 import { request, type ApiResponse } from './auth';
 
+const API_PREFIX = '/api/dream/v1';
+
 export type OrderKind = 'ONE_ON_ONE' | 'GROUP';
 export type OrderSource = 'MANUAL' | 'AUTO_RENEWAL' | 'QUICK_BOOKING';
 export type OrderStatus = 'PENDING_CONFIRM' | 'PAID' | 'CANCELLED';
@@ -164,12 +166,12 @@ export async function listOrders(params: {
   const queryStr = qs.toString() ? `?${qs.toString()}` : '';
   const res = await request<
     ApiResponse<{ items: CourseOrderDto[]; limit: number; offset: number }>
-  >(`/orders${queryStr}`);
+  >(`${API_PREFIX}/orders${queryStr}`);
   return res.data!;
 }
 
 export async function getOrderDetail(id: string): Promise<OrderDetailDto> {
-  const res = await request<ApiResponse<OrderDetailDto>>(`/orders/${id}`);
+  const res = await request<ApiResponse<OrderDetailDto>>(`${API_PREFIX}/orders/${id}`);
   return res.data!;
 }
 
@@ -183,7 +185,7 @@ export async function createOneOnOneOrder(payload: {
   forceReason?: string;
   proofKeys?: string[];
 }): Promise<CourseOrderDto> {
-  const res = await request<ApiResponse<CourseOrderDto>>('/orders', {
+  const res = await request<ApiResponse<CourseOrderDto>>(`${API_PREFIX}/orders`, {
     method: 'POST',
     body: JSON.stringify(payload),
   });
@@ -198,7 +200,7 @@ export async function createGroupOrder(payload: {
   businessRemark?: string;
   proofKeys?: string[];
 }): Promise<CourseOrderDto> {
-  const res = await request<ApiResponse<CourseOrderDto>>('/orders', {
+  const res = await request<ApiResponse<CourseOrderDto>>(`${API_PREFIX}/orders`, {
     method: 'POST',
     body: JSON.stringify(payload),
   });
@@ -209,10 +211,13 @@ export async function addOrderProofs(
   orderId: string,
   proofKeys: string[]
 ): Promise<CourseOrderProofDto[]> {
-  const res = await request<ApiResponse<CourseOrderProofDto[]>>(`/orders/${orderId}/proof`, {
-    method: 'POST',
-    body: JSON.stringify({ proofKeys }),
-  });
+  const res = await request<ApiResponse<CourseOrderProofDto[]>>(
+    `${API_PREFIX}/orders/${orderId}/proof`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ proofKeys }),
+    }
+  );
   return res.data!;
 }
 
@@ -221,7 +226,7 @@ export async function confirmOrderPayment(
 ): Promise<{ order: CourseOrderDto; timeslots: TimeslotDto[]; idempotent: boolean }> {
   const res = await request<
     ApiResponse<{ order: CourseOrderDto; timeslots: TimeslotDto[]; idempotent: boolean }>
-  >(`/orders/${orderId}/confirm-payment`, {
+  >(`${API_PREFIX}/orders/${orderId}/confirm-payment`, {
     method: 'POST',
   });
   return res.data!;
@@ -231,7 +236,7 @@ export async function cancelOrder(
   orderId: string,
   payload: { reason: string; expectedEditVersion: number }
 ): Promise<CourseOrderDto> {
-  const res = await request<ApiResponse<CourseOrderDto>>(`/orders/${orderId}/cancel`, {
+  const res = await request<ApiResponse<CourseOrderDto>>(`${API_PREFIX}/orders/${orderId}/cancel`, {
     method: 'POST',
     body: JSON.stringify(payload),
   });
@@ -249,7 +254,7 @@ export async function transferCredits(payload: {
   remark: string;
 }): Promise<{ id: string; totalLessons: number }> {
   const res = await request<ApiResponse<{ id: string; totalLessons: number }>>(
-    '/orders/transfer',
+    `${API_PREFIX}/orders/transfer`,
     {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -261,10 +266,13 @@ export async function transferCredits(payload: {
 export async function previewDeduction(
   studentProfileId: string
 ): Promise<DeductionPreviewDto> {
-  const res = await request<ApiResponse<DeductionPreviewDto>>('/orders/deductions/preview', {
-    method: 'POST',
-    body: JSON.stringify({ studentProfileId }),
-  });
+  const res = await request<ApiResponse<DeductionPreviewDto>>(
+    `${API_PREFIX}/orders/deductions/preview`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ studentProfileId }),
+    }
+  );
   return res.data!;
 }
 
@@ -281,7 +289,7 @@ export async function createDeduction(payload: {
   confirmTotalLessons: number;
   proofKeys?: string[];
 }): Promise<CreditDeductionDto> {
-  const res = await request<ApiResponse<CreditDeductionDto>>('/orders/deductions', {
+  const res = await request<ApiResponse<CreditDeductionDto>>(`${API_PREFIX}/orders/deductions`, {
     method: 'POST',
     body: JSON.stringify(payload),
   });
@@ -301,7 +309,7 @@ export async function syncDeductions(params: {
   if (params.studentProfileId) qs.set('studentProfileId', params.studentProfileId);
   const queryStr = qs.toString() ? `?${qs.toString()}` : '';
   const res = await request<ApiResponse<KeysetDeductionSyncResult>>(
-    `/orders/deductions${queryStr}`
+    `${API_PREFIX}/orders/deductions${queryStr}`
   );
   return res.data!;
 }
@@ -311,7 +319,7 @@ export async function raiseDeductionDispute(
   note: string
 ): Promise<CreditDeductionDto> {
   const res = await request<ApiResponse<CreditDeductionDto>>(
-    `/orders/deductions/${deductionId}/dispute`,
+    `${API_PREFIX}/orders/deductions/${deductionId}/dispute`,
     {
       method: 'POST',
       body: JSON.stringify({ note }),
@@ -324,7 +332,7 @@ export async function resolveDeductionDispute(
   deductionId: string
 ): Promise<CreditDeductionDto> {
   const res = await request<ApiResponse<CreditDeductionDto>>(
-    `/orders/deductions/${deductionId}/resolve-dispute`,
+    `${API_PREFIX}/orders/deductions/${deductionId}/resolve-dispute`,
     {
       method: 'POST',
     }
