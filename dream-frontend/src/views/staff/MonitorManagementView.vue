@@ -1,15 +1,20 @@
 <!-- (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. -->
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
-import { useRoute } from 'vue-router';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
+import { Icon as TIcon } from 'tdesign-mobile-vue';
 import { useAuthStore } from '../../stores/auth';
 import DreamBottomSheet from '../../components/ui/DreamBottomSheet.vue';
 import DreamButton from '../../components/ui/DreamButton.vue';
+import DreamCard from '../../components/ui/DreamCard.vue';
 import DreamDrawerSelect from '../../components/ui/DreamDrawerSelect.vue';
+import DreamFilterPills from '../../components/ui/DreamFilterPills.vue';
 import DreamFormInput from '../../components/ui/DreamFormInput.vue';
 import DreamModal from '../../components/ui/DreamModal.vue';
+import { type DreamCardVariant, type DreamFilterOption } from '../../components/ui/uiTokens';
 import { parseApiFormError } from '../../utils/apiError';
+import { getPrivateReadUrl } from '../../api/file';
 import {
   appointMonitor,
   handoverMonitor,
@@ -24,6 +29,7 @@ import {
 
 const { t } = useI18n();
 const route = useRoute();
+const router = useRouter();
 const authStore = useAuthStore();
 
 const isMonitorSelf = computed(
@@ -35,6 +41,35 @@ const saving = ref(false);
 const errorMessage = ref('');
 const successMessage = ref('');
 const monitors = ref<MonitorProfileDto[]>([]);
+const searchQuery = ref('');
+const statusFilter = ref<'ALL' | 'ACTIVE' | 'HANDOVER_FROZEN' | 'RESIGNED'>('ALL');
+
+const statusFilterOptions = computed<DreamFilterOption[]>(() => {
+  const all = monitors.value;
+  const activeCount = all.filter((m) => m.status === 'ACTIVE').length;
+  const frozenCount = all.filter((m) => m.status === 'HANDOVER_FROZEN').length;
+  const resignedCount = all.filter((m) => m.status === 'RESIGNED').length;
+  return [
+    { value: 'ALL', label: `${t('staff.allStatuses')} (${all.length})` },
+    { value: 'ACTIVE', label: `${t('staff.statusActive')} (${activeCount})` },
+    { value: 'HANDOVER_FROZEN', label: `${t('staff.statusFrozen')} (${frozenCount})` },
+    { value: 'RESIGNED', label: `${t('staff.statusResigned')} (${resignedCount})` },
+  ];
+});
+
+const filteredMonitors = computed(() => {
+  const q = searchQuery.value.trim().toLowerCase();
+  return monitors.value.filter((monitor) => {
+    if (statusFilter.value !== 'ALL' && monitor.status !== statusFilter.value) {
+      return false;
+    }
+    if (!q) return true;
+    const name = (monitor.displayName || '').toLowerCase();
+    const email = (monitor.emailMasked || '').toLowerCase();
+    const phone = (monitor.phone || '').toLowerCase();
+    return name.includes(q) || email.includes(q) || phone.includes(q);
+  });
+});
 
 // Appoint modal
 const showAppointModal = ref(false);
@@ -44,7 +79,10 @@ const appointForm = ref({
   accountEmail: '',
   displayName: '',
   phone: '',
+  wechatQrKey: '' as string | null,
 });
+const appointQrPreviewUrl = ref('');
+const uploadingAppointQr = ref(false);
 const lookingUpAccount = ref(false);
 const appointLookupResult = ref<StaffAccountLookupResult | null>(null);
 const appointVerifiedEmail = ref('');
@@ -76,6 +114,25 @@ const handoverForm = ref({
 });
 
 const uploadingQr = ref(false);
+const selfQrKey = ref<string | null>(null);
+const selfQrPreviewUrl = ref('');
+
+// QR Preview modal (admin list)
+const showQrPreviewModal = ref(false);
+const qrPreviewMonitor = ref<MonitorProfileDto | null>(null);
+const qrPreviewUrl = ref('');
+const qrPreviewLoading = ref(false);
+const qrPreviewError = ref('');
+
+// Resign confirmation modal
+const showResignConfirmModal = ref(false);
+const resignTargetMonitor = ref<MonitorProfileDto | null>(null);
+
+function monitorCardVariant(status: string): DreamCardVariant {
+  if (status === 'HANDOVER_FROZEN') return 'amber';
+  if (status === 'RESIGNED') return 'archived';
+  return 'neutral';
+}
 
 function statusBadgeClass(status: string): string {
   if (status === 'ACTIVE') return 'bg-emerald-50 text-emerald-700 border-emerald-200';
@@ -102,13 +159,47 @@ async function loadMonitors(): Promise<void> {
   }
 }
 
+function revokeUrl(url: string): void {
+  if (url && url.startsWith('blob:')) {
+    URL.revokeObjectURL(url);
+  }
+}
+
 function openAppointModal(): void {
-  appointForm.value = { accountEmail: '', displayName: '', phone: '' };
+  revokeUrl(appointQrPreviewUrl.value);
+  appointQrPreviewUrl.value = '';
+  appointForm.value = { accountEmail: '', displayName: '', phone: '', wechatQrKey: null };
   appointLookupResult.value = null;
   appointVerifiedEmail.value = '';
   appointModalError.value = '';
   appointFieldErrors.value = {};
   showAppointModal.value = true;
+}
+
+async function handleAppointQrUpload(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  if (!file) return;
+
+  uploadingAppointQr.value = true;
+  appointModalError.value = '';
+  try {
+    const key = await uploadProportionalWebpAsset(file, 'monitor_wechat_qr', `${file.name}.webp`);
+    revokeUrl(appointQrPreviewUrl.value);
+    appointQrPreviewUrl.value = URL.createObjectURL(file);
+    appointForm.value.wechatQrKey = key;
+  } catch (err) {
+    appointModalError.value = err instanceof Error ? err.message : t('common.saveFailed');
+  } finally {
+    uploadingAppointQr.value = false;
+    input.value = '';
+  }
+}
+
+function clearAppointQr(): void {
+  revokeUrl(appointQrPreviewUrl.value);
+  appointQrPreviewUrl.value = '';
+  appointForm.value.wechatQrKey = null;
 }
 
 async function handleLookupMonitorEmail(): Promise<void> {
@@ -164,6 +255,9 @@ async function submitAppoint(): Promise<void> {
   if (!appointForm.value.displayName.trim()) {
     errors.displayName = t('staff.validationDisplayNameRequired');
   }
+  if (!appointForm.value.phone.trim()) {
+    errors.phone = t('staff.validationPhoneRequired');
+  }
   if (Object.keys(errors).length > 0) {
     appointFieldErrors.value = errors;
     appointModalError.value = Object.values(errors)[0];
@@ -177,10 +271,13 @@ async function submitAppoint(): Promise<void> {
     await appointMonitor({
       accountEmail: appointForm.value.accountEmail.trim().toLowerCase(),
       displayName: appointForm.value.displayName.trim(),
-      phone: appointForm.value.phone.trim() || null,
+      phone: appointForm.value.phone.trim(),
+      wechatQrKey: appointForm.value.wechatQrKey || null,
     });
     showAppointModal.value = false;
-    appointForm.value = { accountEmail: '', displayName: '', phone: '' };
+    revokeUrl(appointQrPreviewUrl.value);
+    appointQrPreviewUrl.value = '';
+    appointForm.value = { accountEmail: '', displayName: '', phone: '', wechatQrKey: null };
     appointLookupResult.value = null;
     appointVerifiedEmail.value = '';
     successMessage.value = t('common.success');
@@ -257,18 +354,47 @@ async function submitHandover(): Promise<void> {
   }
 }
 
-async function handleResignMonitor(id: string): Promise<void> {
+function openResignConfirmModal(monitor: MonitorProfileDto): void {
+  resignTargetMonitor.value = monitor;
+  showResignConfirmModal.value = true;
+}
+
+async function confirmResignMonitor(): Promise<void> {
+  if (!resignTargetMonitor.value) return;
   saving.value = true;
   errorMessage.value = '';
   successMessage.value = '';
   try {
-    await resignMonitor(id);
+    await resignMonitor(resignTargetMonitor.value.id);
+    showResignConfirmModal.value = false;
+    resignTargetMonitor.value = null;
     successMessage.value = t('common.success');
     await loadMonitors();
   } catch (err) {
     errorMessage.value = err instanceof Error ? err.message : t('common.saveFailed');
   } finally {
     saving.value = false;
+  }
+}
+
+async function openQrPreviewModal(monitor: MonitorProfileDto): Promise<void> {
+  if (!monitor.wechatQrKey) return;
+  qrPreviewMonitor.value = monitor;
+  qrPreviewUrl.value = '';
+  qrPreviewError.value = '';
+  showQrPreviewModal.value = true;
+  qrPreviewLoading.value = true;
+  try {
+    const res = await getPrivateReadUrl({
+      key: monitor.wechatQrKey,
+      resourceType: 'monitor_profile',
+      resourceId: monitor.id,
+    });
+    qrPreviewUrl.value = res.readUrl;
+  } catch (err) {
+    qrPreviewError.value = err instanceof Error ? err.message : t('common.loadFailed');
+  } finally {
+    qrPreviewLoading.value = false;
   }
 }
 
@@ -283,6 +409,9 @@ async function handleQrUpload(event: Event): Promise<void> {
   try {
     const key = await uploadProportionalWebpAsset(file, 'monitor_wechat_qr', `${file.name}.webp`);
     await updateMyMonitorQr(key);
+    revokeUrl(selfQrPreviewUrl.value);
+    selfQrPreviewUrl.value = URL.createObjectURL(file);
+    selfQrKey.value = key;
     successMessage.value = t('staff.qrUploaded');
   } catch (err) {
     errorMessage.value = err instanceof Error ? err.message : t('common.saveFailed');
@@ -292,108 +421,227 @@ async function handleQrUpload(event: Event): Promise<void> {
   }
 }
 
+async function handleClearSelfQr(): Promise<void> {
+  uploadingQr.value = true;
+  errorMessage.value = '';
+  successMessage.value = '';
+  try {
+    await updateMyMonitorQr(null);
+    revokeUrl(selfQrPreviewUrl.value);
+    selfQrPreviewUrl.value = '';
+    selfQrKey.value = null;
+    successMessage.value = t('staff.qrCleared');
+  } catch (err) {
+    errorMessage.value = err instanceof Error ? err.message : t('common.saveFailed');
+  } finally {
+    uploadingQr.value = false;
+  }
+}
+
 onMounted(() => {
   void loadMonitors();
+});
+
+onBeforeUnmount(() => {
+  revokeUrl(appointQrPreviewUrl.value);
+  revokeUrl(selfQrPreviewUrl.value);
 });
 </script>
 
 <template>
-  <div class="mx-auto max-w-5xl space-y-6 p-4 sm:p-6">
-    <div class="flex flex-wrap items-center justify-between gap-3">
-      <h1 class="text-xl font-bold text-slate-900">{{ t('staff.monitorManagementTitle') }}</h1>
-      <button
-        v-if="!isMonitorSelf"
-        type="button"
-        class="rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700"
-        @click="openAppointModal"
-      >
-        {{ t('staff.appointMonitor') }}
-      </button>
-    </div>
-
-    <div
-      v-if="errorMessage"
-      class="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700"
-    >
-      {{ errorMessage }}
-    </div>
-
-    <div
-      v-if="successMessage"
-      class="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700"
-    >
-      {{ successMessage }}
-    </div>
-
-    <!-- Monitor Self QR Upload -->
-    <div
-      v-if="isMonitorSelf"
-      class="space-y-3 rounded-2xl border border-slate-200 bg-white p-5"
-    >
-      <label class="block text-[13px] font-semibold text-slate-700">
-        {{ t('staff.uploadWechatQr') }}
-      </label>
-      <input
-        type="file"
-        accept="image/*"
-        :disabled="uploadingQr"
-        class="block w-full text-sm text-slate-600"
-        @change="handleQrUpload"
-      />
-    </div>
-
-    <div v-if="loading" class="py-8 text-center text-sm text-slate-500">
-      {{ t('common.loading') }}
-    </div>
-
-    <!-- Admin Monitor List -->
-    <div v-if="!loading && !isMonitorSelf" class="grid gap-4 sm:grid-cols-2">
-      <div
-        v-for="monitor in monitors"
-        :key="monitor.id"
-        class="space-y-3 rounded-2xl border border-slate-200 bg-white p-4"
-      >
-        <div class="flex items-start justify-between gap-2">
-          <div>
-            <h3 class="text-base font-semibold text-slate-900">{{ monitor.displayName }}</h3>
-            <p class="text-xs text-slate-500">
-              <span v-if="monitor.phone">{{ monitor.phone }}</span>
-            </p>
-          </div>
-          <span
-            :class="statusBadgeClass(monitor.status)"
-            class="rounded-full border px-2.5 py-0.5 text-[11px] font-bold"
-          >
-            {{ statusLabel(monitor.status) }}
-          </span>
-        </div>
-
-        <div class="flex flex-wrap gap-2 pt-1">
-          <button
-            v-if="monitor.status === 'ACTIVE'"
-            type="button"
-            class="rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-800 hover:bg-amber-100"
-            @click="openHandoverModal(monitor.id)"
-          >
-            {{ t('staff.handoverAction') }}
-          </button>
-          <button
-            v-if="monitor.status !== 'RESIGNED'"
-            type="button"
-            :disabled="saving"
-            class="rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-100"
-            @click="handleResignMonitor(monitor.id)"
-          >
-            {{ t('staff.resignMonitor') }}
-          </button>
+  <div class="min-h-screen bg-white">
+    <div class="mx-auto max-w-5xl space-y-4 p-4 sm:p-6">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <h1 class="text-[18px] font-bold tracking-tight text-slate-900">
+          {{ t('staff.monitorManagementTitle') }}
+        </h1>
+        <div v-if="!isMonitorSelf" class="flex flex-wrap items-center gap-2">
+          <DreamButton variant="secondary" @click="router.push('/admin/price-tiers')">
+            {{ t('staff.priceTierDictAction') }}
+          </DreamButton>
+          <DreamButton variant="primary" @click="openAppointModal">
+            {{ t('staff.appointMonitor') }}
+          </DreamButton>
         </div>
       </div>
 
       <div
-        v-if="monitors.length === 0"
-        class="col-span-full rounded-2xl border border-dashed border-slate-200 py-12 text-center text-sm text-slate-500"
+        v-if="errorMessage"
+        class="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700"
       >
-        {{ t('staff.emptyMonitors') }}
+        {{ errorMessage }}
+      </div>
+
+      <div
+        v-if="successMessage"
+        class="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700"
+      >
+        {{ successMessage }}
+      </div>
+
+      <!-- Monitor Self QR Upload -->
+      <DreamCard v-if="isMonitorSelf" variant="form-section" padding="p-5" class="space-y-3">
+        <div class="flex items-center justify-between gap-2">
+          <label class="block text-[14px] font-bold text-slate-800">
+            {{ t('staff.uploadWechatQr') }}
+          </label>
+          <span
+            :class="selfQrKey || selfQrPreviewUrl ? 'text-emerald-700' : 'text-slate-500'"
+            class="text-[12px] font-semibold"
+          >
+            {{ selfQrKey || selfQrPreviewUrl ? t('staff.wechatQrUploaded') : t('staff.wechatQrNotUploaded') }}
+          </span>
+        </div>
+        <p class="text-[12px] font-medium text-slate-500">
+          {{ t('staff.wechatQrUploadHint') }}
+        </p>
+        <div class="flex items-center gap-3">
+          <div class="grid h-20 w-20 shrink-0 place-items-center overflow-hidden rounded-xl border border-slate-200 bg-slate-50 p-1">
+            <img
+              v-if="selfQrPreviewUrl"
+              :src="selfQrPreviewUrl"
+              :alt="t('staff.wechatQrLabel')"
+              class="h-full w-full object-contain"
+            />
+            <t-icon v-else name="qrcode" size="28px" class="text-slate-300" />
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <label
+              class="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50/80 px-3 text-[12px] font-bold text-indigo-700 transition hover:bg-indigo-100/70"
+            >
+              <input
+                type="file"
+                accept="image/jpeg,image/png,image/webp,image/*"
+                :disabled="uploadingQr"
+                class="hidden"
+                @change="handleQrUpload"
+              />
+              {{ selfQrKey || selfQrPreviewUrl ? t('staff.wechatQrReplace') : t('staff.uploadWechatQr') }}
+            </label>
+            <DreamButton
+              v-if="selfQrKey || selfQrPreviewUrl"
+              variant="compact-pill"
+              tone="neutral"
+              :disabled="uploadingQr"
+              @click="handleClearSelfQr"
+            >
+              {{ t('staff.wechatQrClear') }}
+            </DreamButton>
+          </div>
+        </div>
+      </DreamCard>
+
+      <div v-if="loading" class="py-8 text-center text-sm text-slate-500">
+        {{ t('common.loading') }}
+      </div>
+
+      <!-- Search & Filter Pills -->
+      <div v-if="!loading && !isMonitorSelf" class="space-y-2.5">
+        <DreamFormInput
+          v-model="searchQuery"
+          type="search"
+          clearable
+          :placeholder="t('staff.monitorSearchPlaceholder')"
+        >
+          <template #prefix>
+            <t-icon name="search" size="18px" class="text-slate-500" />
+          </template>
+        </DreamFormInput>
+
+        <DreamFilterPills v-model="statusFilter" :options="statusFilterOptions" />
+      </div>
+
+      <!-- Admin Monitor List -->
+      <div
+        v-if="!loading && !isMonitorSelf"
+        class="space-y-2 md:grid md:grid-cols-2 md:gap-2 md:space-y-0"
+      >
+        <DreamCard
+          v-for="monitor in filteredMonitors"
+          :key="monitor.id"
+          :variant="monitorCardVariant(monitor.status)"
+          padding="p-4"
+          class="space-y-3"
+        >
+          <div class="flex items-start justify-between gap-2">
+            <div class="flex min-w-0 items-center gap-2.5">
+              <span
+                :class="
+                  monitor.status === 'RESIGNED'
+                    ? 'bg-slate-200 text-slate-500'
+                    : 'bg-slate-900 text-amber-300'
+                "
+                class="grid h-11 w-11 shrink-0 place-items-center rounded-full text-[16px] font-bold"
+              >
+                {{ (monitor.displayName || '?').charAt(0).toUpperCase() }}
+              </span>
+              <div class="min-w-0">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <h3 class="truncate text-[16px] font-bold text-slate-900">
+                    {{ monitor.displayName }}
+                  </h3>
+                  <span
+                    :class="statusBadgeClass(monitor.status)"
+                    class="shrink-0 rounded-full border px-2 py-0.5 text-[12px] font-bold"
+                  >
+                    {{ statusLabel(monitor.status) }}
+                  </span>
+                </div>
+                <p v-if="monitor.emailMasked" class="mt-0.5 truncate text-[12px] font-medium text-slate-500">
+                  {{ monitor.emailMasked }}
+                </p>
+                <p v-if="monitor.phone" class="truncate font-mono text-[12px] font-medium text-slate-500">
+                  {{ monitor.phone }}
+                </p>
+                <div class="mt-1 flex items-center gap-1.5">
+                  <button
+                    v-if="monitor.wechatQrKey"
+                    type="button"
+                    class="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[12px] font-semibold text-emerald-700 transition hover:bg-emerald-100/70"
+                    @click="openQrPreviewModal(monitor)"
+                  >
+                    <t-icon name="qrcode" size="12px" class="shrink-0" />
+                    {{ t('staff.wechatQrLabel') }} · {{ t('staff.wechatQrPreview') }}
+                  </button>
+                  <span
+                    v-else
+                    class="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[12px] font-medium text-slate-500"
+                  >
+                    <t-icon name="qrcode" size="12px" class="shrink-0" />
+                    {{ t('staff.wechatQrNotUploaded') }}
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center justify-end gap-1.5 border-t border-slate-200/70 pt-2.5">
+            <DreamButton
+              v-if="monitor.status === 'ACTIVE'"
+              variant="compact-pill"
+              tone="amber"
+              @click="openHandoverModal(monitor.id)"
+            >
+              {{ t('staff.handoverAction') }}
+            </DreamButton>
+            <DreamButton
+              v-if="monitor.status !== 'RESIGNED'"
+              variant="compact-pill"
+              tone="rose"
+              :disabled="saving"
+              @click="openResignConfirmModal(monitor)"
+            >
+              {{ t('staff.resignMonitor') }}
+            </DreamButton>
+          </div>
+        </DreamCard>
+
+        <div
+          v-if="filteredMonitors.length === 0"
+          class="col-span-full rounded-2xl border border-dashed border-slate-200 py-12 text-center text-sm text-slate-500"
+        >
+          {{ t('staff.emptyMonitors') }}
+        </div>
       </div>
     </div>
 
@@ -428,7 +676,7 @@ onMounted(() => {
               {{ lookingUpAccount ? t('staff.lookupChecking') : t('staff.lookupVerify') }}
             </DreamButton>
           </div>
-          <p v-if="isAppointEmailStale" class="px-0.5 text-xs font-medium text-amber-700">
+          <p v-if="isAppointEmailStale" class="px-0.5 text-[12px] font-medium text-amber-700">
             {{ t('staff.lookupReverifyHint') }}
           </p>
           <div
@@ -438,7 +686,7 @@ onMounted(() => {
                 ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
                 : 'border-rose-200 bg-rose-50 text-rose-800'
             "
-            class="mt-2 space-y-1 rounded-xl border px-3 py-2 text-xs"
+            class="mt-2 space-y-1 rounded-xl border px-3 py-2 text-[12px]"
           >
             <div class="flex flex-wrap items-center justify-between gap-2">
               <span class="font-semibold">
@@ -450,12 +698,12 @@ onMounted(() => {
                     ? 'bg-emerald-100 text-emerald-800'
                     : 'bg-rose-100 text-rose-800'
                 "
-                class="rounded-full px-2.5 py-0.5 text-[11px] font-bold"
+                class="rounded-full px-2.5 py-0.5 text-[12px] font-bold"
               >
-                {{ appointLookupResult.eligibility }}
+                {{ t(`staff.lookupEligibilityBadge.${appointLookupResult.eligibility}`) }}
               </span>
             </div>
-            <p v-if="appointLookupResult.displayName" class="text-[11px] opacity-90">
+            <p v-if="appointLookupResult.displayName" class="text-[12px] opacity-90">
               {{ appointLookupResult.displayName }}
             </p>
             <p>{{ t(`staff.lookupEligibility.${appointLookupResult.eligibility}`) }}</p>
@@ -473,10 +721,60 @@ onMounted(() => {
         <DreamFormInput
           v-model="appointForm.phone"
           type="tel"
+          required
           :label="t('staff.phoneLabel')"
           :placeholder="t('staff.phonePlaceholder')"
           :error="appointFieldErrors.phone"
         />
+
+        <!-- Optional WeChat QR Upload -->
+        <div class="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-[12px] font-bold text-slate-700">
+              {{ t('staff.wechatQrLabel') }}
+              <span class="font-medium text-slate-500">({{ t('staff.wechatQrOptional') }})</span>
+            </span>
+            <span
+              :class="appointForm.wechatQrKey ? 'text-emerald-700' : 'text-slate-500'"
+              class="text-[12px] font-medium"
+            >
+              {{ appointForm.wechatQrKey ? t('staff.wechatQrUploaded') : t('staff.wechatQrNotUploaded') }}
+            </span>
+          </div>
+          <div class="flex items-center gap-3">
+            <div class="grid h-16 w-16 shrink-0 place-items-center overflow-hidden rounded-xl border border-slate-200 bg-slate-50 p-1">
+              <img
+                v-if="appointQrPreviewUrl"
+                :src="appointQrPreviewUrl"
+                :alt="t('staff.wechatQrLabel')"
+                class="h-full w-full object-contain"
+              />
+              <t-icon v-else name="qrcode" size="24px" class="text-slate-300" />
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <label
+                class="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50/80 px-3 text-[12px] font-bold text-indigo-700 transition hover:bg-indigo-100/70"
+              >
+                <input
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp,image/*"
+                  :disabled="uploadingAppointQr"
+                  class="hidden"
+                  @change="handleAppointQrUpload"
+                />
+                {{ appointForm.wechatQrKey ? t('staff.wechatQrReplace') : t('staff.clickToUploadQr') }}
+              </label>
+              <DreamButton
+                v-if="appointForm.wechatQrKey"
+                variant="compact-pill"
+                tone="neutral"
+                @click="clearAppointQr"
+              >
+                {{ t('staff.wechatQrClear') }}
+              </DreamButton>
+            </div>
+          </div>
+        </div>
       </div>
 
       <template #footer>
@@ -486,7 +784,7 @@ onMounted(() => {
           </DreamButton>
           <DreamButton
             variant="primary"
-            :disabled="saving"
+            :disabled="saving || uploadingAppointQr"
             :loading="saving"
             @click="submitAppoint"
           >
@@ -536,6 +834,54 @@ onMounted(() => {
           @click="submitHandover"
         >
           {{ saving ? t('common.saving') : t('common.confirm') }}
+        </DreamButton>
+      </template>
+    </DreamModal>
+
+    <!-- Resign Confirmation Modal -->
+    <DreamModal
+      v-model:visible="showResignConfirmModal"
+      :title="t('staff.resignMonitorConfirmTitle')"
+    >
+      <p class="text-[14px] leading-relaxed text-slate-700">
+        {{ t('staff.resignMonitorConfirmDesc', { name: resignTargetMonitor?.displayName || '' }) }}
+      </p>
+      <template #footer>
+        <DreamButton variant="secondary" @click="showResignConfirmModal = false">
+          {{ t('common.cancel') }}
+        </DreamButton>
+        <DreamButton
+          variant="danger"
+          :disabled="saving"
+          :loading="saving"
+          @click="confirmResignMonitor"
+        >
+          {{ saving ? t('common.saving') : t('common.confirm') }}
+        </DreamButton>
+      </template>
+    </DreamModal>
+
+    <!-- QR Preview Modal -->
+    <DreamModal
+      v-model:visible="showQrPreviewModal"
+      :title="t('staff.wechatQrPreviewTitle')"
+      :subtitle="qrPreviewMonitor?.displayName || ''"
+      :error-message="qrPreviewError"
+    >
+      <div class="flex flex-col items-center justify-center py-2">
+        <p v-if="qrPreviewLoading" class="py-8 text-[13px] text-slate-500">
+          {{ t('common.loading') }}
+        </p>
+        <img
+          v-else-if="qrPreviewUrl"
+          :src="qrPreviewUrl"
+          :alt="t('staff.wechatQrLabel')"
+          class="max-h-64 w-auto rounded-xl border border-slate-200 object-contain"
+        />
+      </div>
+      <template #footer>
+        <DreamButton variant="secondary" @click="showQrPreviewModal = false">
+          {{ t('common.close') }}
         </DreamButton>
       </template>
     </DreamModal>

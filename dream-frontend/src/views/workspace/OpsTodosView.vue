@@ -1,8 +1,40 @@
 <!-- (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. -->
 <template>
   <main class="max-w-2xl mx-auto px-4 py-4 pb-10 space-y-4">
-    <!-- Scope & Category Filter Pills -->
+    <!-- Ops Center Quick Tiles (教务中心金刚位) -->
+    <section>
+      <div class="grid grid-cols-4 gap-2">
+        <button
+          v-for="tile in opsQuickTiles"
+          :key="tile.id"
+          type="button"
+          class="flex flex-col items-center gap-1 rounded-xl border border-slate-200 bg-slate-50/70 px-0.5 py-2 transition active:scale-95"
+          @click="router.push(tile.to)"
+        >
+          <span
+            class="grid h-8 w-8 place-items-center rounded-full border border-slate-200 bg-white text-indigo-600"
+          >
+            <t-icon :name="tile.icon" size="16px" />
+          </span>
+          <span class="max-w-full truncate text-[12px] font-semibold text-slate-700">
+            {{ tile.label }}
+          </span>
+        </button>
+      </div>
+    </section>
+
+    <!-- Search & Filter Pills -->
     <section class="space-y-2.5">
+      <DreamFormInput
+        v-model.trim="searchKeyword"
+        type="text"
+        clearable
+        :placeholder="t('workspaceShell.ops.searchPlaceholder')"
+      >
+        <template #prefix>
+          <t-icon name="search" size="16px" class="text-slate-500" />
+        </template>
+      </DreamFormInput>
       <DreamFilterPills
         :model-value="scopeFilter"
         :options="scopeOptions"
@@ -18,13 +50,13 @@
     </section>
 
     <!-- Todo List -->
-    <DreamCard variant="neutral" padding="p-4 space-y-3">
-      <div class="flex items-center justify-between gap-2">
+    <section class="space-y-2.5">
+      <div class="flex items-center justify-between gap-2 px-1">
         <h2 class="text-[14px] font-bold text-slate-900">
           {{ t('workspaceShell.ops.todosTitle') }}
         </h2>
         <span class="text-[12px] font-medium text-slate-600">
-          {{ items.length }}
+          {{ filteredItems.length }}
         </span>
       </div>
 
@@ -32,30 +64,31 @@
         {{ t('common.loading') }}
       </div>
 
-      <div v-else-if="items.length > 0" class="space-y-2.5">
-        <div
-          v-for="item in items"
+      <div v-else-if="filteredItems.length > 0" class="space-y-2.5">
+        <DreamCard
+          v-for="item in filteredItems"
           :key="item.todoId"
-          class="rounded-xl border border-slate-200 bg-white p-3.5 space-y-1.5"
+          :variant="item.severity === 'urgent' ? 'rose' : 'amber'"
+          padding="p-3.5 space-y-1.5"
         >
           <div class="flex items-center justify-between gap-2">
             <div class="flex items-center gap-2 min-w-0">
               <OpsRedDot :visible="item.severity === 'urgent'" />
               <span
                 :class="[
-                  'rounded-md px-2 py-0.5 text-[11px] font-bold',
+                  'rounded-md px-2 py-0.5 text-[12px] font-bold',
                   item.severity === 'urgent'
-                    ? 'bg-rose-50 text-rose-700'
-                    : 'bg-amber-50 text-amber-800',
+                    ? 'bg-rose-100 text-rose-800'
+                    : 'bg-amber-100 text-amber-900',
                 ]"
               >
-                {{ item.todoType }}
+                {{ formatTodoType(item.todoType) }}
               </span>
-              <span v-if="item.isCrossGroupRescue" class="text-[11px] font-semibold text-indigo-600">
+              <span v-if="item.isCrossGroupRescue" class="text-[12px] font-semibold text-indigo-600">
                 {{ t('workspaceShell.ops.crossGroupRescue') }}
               </span>
             </div>
-            <span v-if="item.ownerMonitorName" class="text-[11px] font-medium text-slate-600 shrink-0">
+            <span v-if="item.ownerMonitorName" class="text-[12px] font-medium text-slate-600 shrink-0">
               {{ item.ownerMonitorName }}
             </span>
           </div>
@@ -68,7 +101,7 @@
               {{ item.lessonDate }} {{ item.startTime ?? '' }}–{{ item.endTime ?? '' }}
             </span>
           </div>
-        </div>
+        </DreamCard>
 
         <div v-if="hasMore" class="pt-2 flex justify-center">
           <DreamButton variant="secondary" :disabled="loading" @click="loadMore">
@@ -77,20 +110,19 @@
         </div>
       </div>
 
-      <div
-        v-else
-        class="py-6 px-4 text-center text-[12px] font-medium text-slate-600 bg-white rounded-xl border border-slate-200"
-      >
-        {{ t('workspaceShell.ops.emptyTodos') }}
-      </div>
-    </DreamCard>
+      <DreamCard v-else variant="neutral" padding="py-6 px-4 text-center">
+        <p class="text-[12px] font-medium text-slate-600">
+          {{ t('workspaceShell.ops.emptyTodos') }}
+        </p>
+      </DreamCard>
+    </section>
   </main>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { useRoute } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import {
   fetchAdminOpsTodos,
   fetchMonitorOpsTodos,
@@ -99,19 +131,58 @@ import {
   type OpsTodoItemDto,
   type OpsTodoKeysetCursor,
 } from '../../api/workspace';
-import { DreamButton, DreamCard, DreamFilterPills, type DreamFilterOption } from '../../components/ui';
+import { Icon as TIcon } from 'tdesign-mobile-vue';
+import { DreamButton, DreamCard, DreamFilterPills, DreamFormInput, type DreamFilterOption } from '../../components/ui';
 import OpsRedDot from '../../components/workspace/OpsRedDot.vue';
 
-const { t } = useI18n();
+const { t, te } = useI18n();
 const route = useRoute();
+const router = useRouter();
 
 const isAdmin = computed(() => route.path.startsWith('/admin'));
+
+const opsQuickTiles = computed(() => {
+  const prefix = isAdmin.value ? '/admin' : '/monitor';
+  return [
+    { id: 'orders', icon: 'cart', label: t('home.quick.renewal'), to: `${prefix}/orders` },
+    { id: 'deductions', icon: 'rollback', label: t('deductions.title'), to: `${prefix}/deductions` },
+    { id: 'dispatch', icon: 'time', label: t('home.quick.todayDispatch'), to: '/dispatch/today' },
+    { id: 'availability', icon: 'calendar', label: t('home.quick.scheduling'), to: '/scheduling/availability' },
+    { id: 'records', icon: 'history', label: t('home.quick.operationRecords'), to: `${prefix}/operation-records` },
+    { id: 'transfers', icon: 'wallet', label: t('home.quick.transferReview'), to: '/finance/transfer-orders' },
+    { id: 'classes', icon: 'usergroup', label: t('nav.classes'), to: `${prefix}/classes` },
+    isAdmin.value
+      ? { id: 'salary', icon: 'money', label: t('home.quick.payroll'), to: '/finance/salary-reports' }
+      : { id: 'students', icon: 'user', label: t('students.pageTitle'), to: '/monitor/students' },
+  ];
+});
 const scopeFilter = ref<string>('ALL');
 const categoryFilter = ref<string>('ALL');
+const searchKeyword = ref<string>('');
 const items = ref<OpsTodoItemDto[]>([]);
 const nextCursor = ref<OpsTodoKeysetCursor | null>(null);
 const hasMore = ref(false);
 const loading = ref(false);
+
+function formatTodoType(todoType: string): string {
+  const key = `workspaceShell.ops.todoTypes.${todoType}`;
+  return te(key) ? t(key) : t('workspaceShell.ops.todoTypes.SCHEDULING');
+}
+
+const filteredItems = computed(() => {
+  const kw = searchKeyword.value.trim().toLowerCase();
+  if (!kw) return items.value;
+  return items.value.filter((item) => {
+    const label = formatTodoType(item.todoType).toLowerCase();
+    return (
+      label.includes(kw) ||
+      (item.studentNickname?.toLowerCase().includes(kw) ?? false) ||
+      (item.teacherDisplayName?.toLowerCase().includes(kw) ?? false) ||
+      (item.ownerMonitorName?.toLowerCase().includes(kw) ?? false) ||
+      (item.lessonDate?.toLowerCase().includes(kw) ?? false)
+    );
+  });
+});
 
 const scopeOptions = computed<DreamFilterOption[]>(() =>
   isAdmin.value

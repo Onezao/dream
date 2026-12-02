@@ -11,6 +11,8 @@ const CRITICAL_SECRETS: ReadonlyArray<{ plain: string; cipher: string }> = [
   { plain: 'DB_URL', cipher: 'DB_URL_CIPHER' },
   { plain: 'JWT_CURRENT_PRIVATE_KEY', cipher: 'JWT_CURRENT_PRIVATE_KEY_CIPHER' },
   { plain: 'S3_SECRET_ACCESS_KEY', cipher: 'S3_SECRET_ACCESS_KEY_CIPHER' },
+  { plain: 'S3_PUB_SECRET_ACCESS_KEY', cipher: 'S3_PUB_SECRET_ACCESS_KEY_CIPHER' },
+  { plain: 'S3_PRI_SECRET_ACCESS_KEY', cipher: 'S3_PRI_SECRET_ACCESS_KEY_CIPHER' },
   { plain: 'EMAIL_API_KEY', cipher: 'EMAIL_API_KEY_CIPHER' },
   { plain: 'TASK_RELAY_TOKEN', cipher: 'TASK_RELAY_TOKEN_CIPHER' },
 ];
@@ -22,6 +24,10 @@ const CIPHER_SECRET_KEYS = [
   'JWT_PREVIOUS_PUBLIC_KEY_CIPHER',
   'S3_ACCESS_KEY_ID_CIPHER',
   'S3_SECRET_ACCESS_KEY_CIPHER',
+  'S3_PUB_ACCESS_KEY_ID_CIPHER',
+  'S3_PUB_SECRET_ACCESS_KEY_CIPHER',
+  'S3_PRI_ACCESS_KEY_ID_CIPHER',
+  'S3_PRI_SECRET_ACCESS_KEY_CIPHER',
   'EMAIL_API_KEY_CIPHER',
   'SMS_ACCESS_KEY_SECRET_CIPHER',
   'TASK_RELAY_TOKEN_CIPHER',
@@ -303,7 +309,20 @@ const envSchema = z.object({
   JWT_PREVIOUS_VERSION: z.string().optional(),
   JWT_PREVIOUS_PUBLIC_KEY: z.string().optional(),
 
-  // S3 / R2 Cloudflare
+  // S3 / R2 Cloudflare (Dual Public / Private + Legacy Mirrors)
+  S3_PUB_BUCKET: z.string().min(1).default('topee-st'),
+  S3_PUB_REGION: z.string().default('auto'),
+  S3_PUB_ENDPOINT: z.string().default('https://06c8433e36655d05fb8093031bd61394.r2.cloudflarestorage.com/'),
+  S3_PUB_PUBLIC_DOMAIN: z.string().default('https://st.topee.top'),
+  S3_PUB_FORCE_PATH_STYLE: envBoolean(false),
+  S3_PUB_ACCESS_KEY_ID: z.string().optional(),
+  S3_PUB_SECRET_ACCESS_KEY: z.string().optional(),
+  S3_PRI_BUCKET: z.string().min(1).optional(),
+  S3_PRI_REGION: z.string().default('auto'),
+  S3_PRI_ENDPOINT: z.string().optional(),
+  S3_PRI_FORCE_PATH_STYLE: envBoolean(false),
+  S3_PRI_ACCESS_KEY_ID: z.string().optional(),
+  S3_PRI_SECRET_ACCESS_KEY: z.string().optional(),
   S3_BUCKET: z.string().min(1).default('topee-st'),
   S3_PRIVATE_BUCKET: z.string().min(1).optional(),
   S3_REGION: z.string().default('auto'),
@@ -369,12 +388,48 @@ function buildRawResolvedEnv(decryptedOverrides?: Map<string, string | undefined
   const jwtPrevPublicKey =
     pickCipherOrResolve('JWT_PREVIOUS_PUBLIC_KEY_CIPHER', 'JWT_PREVIOUS_PUBLIC_KEY', 'public');
 
-  const s3AccessKeyId =
+  const legacyS3AccessKeyId =
     pickCipherOrResolve('S3_ACCESS_KEY_ID_CIPHER', 'S3_ACCESS_KEY_ID') ||
     process.env.R2_ACCESS_KEY_ID?.trim();
-  const s3SecretKey =
+  const legacyS3SecretKey =
     pickCipherOrResolve('S3_SECRET_ACCESS_KEY_CIPHER', 'S3_SECRET_ACCESS_KEY') ||
     process.env.R2_SECRET_ACCESS_KEY?.trim();
+
+  const pubAk =
+    pickCipherOrResolve('S3_PUB_ACCESS_KEY_ID_CIPHER', 'S3_PUB_ACCESS_KEY_ID') ||
+    legacyS3AccessKeyId;
+  const pubSk =
+    pickCipherOrResolve('S3_PUB_SECRET_ACCESS_KEY_CIPHER', 'S3_PUB_SECRET_ACCESS_KEY') ||
+    legacyS3SecretKey;
+
+  const priAk =
+    pickCipherOrResolve('S3_PRI_ACCESS_KEY_ID_CIPHER', 'S3_PRI_ACCESS_KEY_ID') || pubAk;
+  const priSk =
+    pickCipherOrResolve('S3_PRI_SECRET_ACCESS_KEY_CIPHER', 'S3_PRI_SECRET_ACCESS_KEY') || pubSk;
+
+  const pubBucket = process.env.S3_PUB_BUCKET || process.env.S3_BUCKET || process.env.R2_BUCKET;
+  const pubRegion = process.env.S3_PUB_REGION || process.env.S3_REGION || process.env.R2_REGION;
+  const pubEndpoint =
+    process.env.S3_PUB_ENDPOINT || process.env.S3_ENDPOINT || process.env.R2_ENDPOINT;
+  const pubPublicDomain =
+    process.env.S3_PUB_PUBLIC_DOMAIN ||
+    process.env.S3_PUBLIC_DOMAIN ||
+    process.env.R2_PUBLIC_DOMAIN ||
+    process.env.R2_PUBLIC_URL;
+  const pubForcePathStyle =
+    process.env.S3_PUB_FORCE_PATH_STYLE ??
+    process.env.S3_PUB_FORCEPATHSTYLE ??
+    process.env.S3_FORCE_PATH_STYLE ??
+    process.env.R2_FORCE_PATH_STYLE;
+
+  const priBucket =
+    process.env.S3_PRI_BUCKET || process.env.S3_PRIVATE_BUCKET || process.env.R2_PRIVATE_BUCKET;
+  const priRegion = process.env.S3_PRI_REGION || pubRegion;
+  const priEndpoint = process.env.S3_PRI_ENDPOINT || pubEndpoint;
+  const priForcePathStyle =
+    process.env.S3_PRI_FORCE_PATH_STYLE ??
+    process.env.S3_PRI_FORCEPATHSTYLE ??
+    pubForcePathStyle;
 
   const emailApiKey = pickCipherOrResolve('EMAIL_API_KEY_CIPHER', 'EMAIL_API_KEY');
   const smsSecret = pickCipherOrResolve('SMS_ACCESS_KEY_SECRET_CIPHER', 'SMS_ACCESS_KEY_SECRET');
@@ -389,15 +444,27 @@ function buildRawResolvedEnv(decryptedOverrides?: Map<string, string | undefined
     JWT_CURRENT_PRIVATE_KEY: jwtPrivateKey,
     JWT_CURRENT_PUBLIC_KEY: jwtPublicKey,
     JWT_PREVIOUS_PUBLIC_KEY: jwtPrevPublicKey,
-    S3_BUCKET: process.env.S3_BUCKET || process.env.R2_BUCKET,
-    S3_PRIVATE_BUCKET: process.env.S3_PRIVATE_BUCKET || process.env.R2_PRIVATE_BUCKET,
-    S3_REGION: process.env.S3_REGION || process.env.R2_REGION,
-    S3_ENDPOINT: process.env.S3_ENDPOINT || process.env.R2_ENDPOINT,
-    S3_PUBLIC_DOMAIN:
-      process.env.S3_PUBLIC_DOMAIN || process.env.R2_PUBLIC_DOMAIN || process.env.R2_PUBLIC_URL,
-    S3_FORCE_PATH_STYLE: process.env.S3_FORCE_PATH_STYLE ?? process.env.R2_FORCE_PATH_STYLE,
-    S3_ACCESS_KEY_ID: s3AccessKeyId,
-    S3_SECRET_ACCESS_KEY: s3SecretKey,
+    S3_PUB_BUCKET: pubBucket,
+    S3_PUB_REGION: pubRegion,
+    S3_PUB_ENDPOINT: pubEndpoint,
+    S3_PUB_PUBLIC_DOMAIN: pubPublicDomain,
+    S3_PUB_FORCE_PATH_STYLE: pubForcePathStyle,
+    S3_PUB_ACCESS_KEY_ID: pubAk,
+    S3_PUB_SECRET_ACCESS_KEY: pubSk,
+    S3_PRI_BUCKET: priBucket,
+    S3_PRI_REGION: priRegion,
+    S3_PRI_ENDPOINT: priEndpoint,
+    S3_PRI_FORCE_PATH_STYLE: priForcePathStyle,
+    S3_PRI_ACCESS_KEY_ID: priAk,
+    S3_PRI_SECRET_ACCESS_KEY: priSk,
+    S3_BUCKET: pubBucket,
+    S3_PRIVATE_BUCKET: priBucket,
+    S3_REGION: pubRegion,
+    S3_ENDPOINT: pubEndpoint,
+    S3_PUBLIC_DOMAIN: pubPublicDomain,
+    S3_FORCE_PATH_STYLE: pubForcePathStyle,
+    S3_ACCESS_KEY_ID: pubAk,
+    S3_SECRET_ACCESS_KEY: pubSk,
     EMAIL_API_KEY: emailApiKey,
     SMS_ACCESS_KEY_SECRET: smsSecret,
     TASK_RELAY_TOKEN: taskRelayToken,
@@ -426,11 +493,39 @@ function finalizeConfig(rawEnv: Record<string, unknown>): AppConfig {
     process.exit(1);
   }
 
+  const isStrictProd = result.data.NODE_ENV === 'production' && !process.env.PREVIEW_MODE;
+  if (isStrictProd) {
+    if (!result.data.S3_PRI_BUCKET) {
+      console.error(
+        '[Config] FATAL: S3_PRI_BUCKET is required in production and must not fallback to S3_PUB_BUCKET.'
+      );
+      process.exit(1);
+    }
+    if (result.data.S3_PRI_BUCKET === result.data.S3_PUB_BUCKET) {
+      console.error(
+        '[Config] FATAL: S3_PRI_BUCKET must be distinct from S3_PUB_BUCKET in production.'
+      );
+      process.exit(1);
+    }
+  }
+
+  const resolvedPriBucket =
+    result.data.S3_PRI_BUCKET ||
+    (result.data.NODE_ENV !== 'production' ? result.data.S3_PUB_BUCKET : undefined);
+  const resolvedPriEndpoint = result.data.S3_PRI_ENDPOINT || result.data.S3_PUB_ENDPOINT;
+
   const config: AppConfig = {
     ...result.data,
-    S3_PRIVATE_BUCKET:
-      result.data.S3_PRIVATE_BUCKET ||
-      (result.data.NODE_ENV !== 'production' ? result.data.S3_BUCKET : undefined),
+    S3_PRI_BUCKET: resolvedPriBucket,
+    S3_PRI_ENDPOINT: resolvedPriEndpoint,
+    S3_BUCKET: result.data.S3_PUB_BUCKET,
+    S3_REGION: result.data.S3_PUB_REGION,
+    S3_ENDPOINT: result.data.S3_PUB_ENDPOINT,
+    S3_PUBLIC_DOMAIN: result.data.S3_PUB_PUBLIC_DOMAIN,
+    S3_FORCE_PATH_STYLE: result.data.S3_PUB_FORCE_PATH_STYLE,
+    S3_ACCESS_KEY_ID: result.data.S3_PUB_ACCESS_KEY_ID,
+    S3_SECRET_ACCESS_KEY: result.data.S3_PUB_SECRET_ACCESS_KEY,
+    S3_PRIVATE_BUCKET: resolvedPriBucket,
   };
   process.env.DB_URL = config.DB_URL;
   if (config.TASK_RELAY_TOKEN) {

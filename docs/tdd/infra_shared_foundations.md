@@ -9,7 +9,7 @@
 | **关联需求 / 规范** | 横跨 M0–M5 全模块公共能力 ｜ [SYSTEM_CONFIG_PARAMETERS_CANDIDATES.md](../SYSTEM_CONFIG_PARAMETERS_CANDIDATES.md) ｜ [DESIGN.md](../../DESIGN.md) ｜ [s3-upload-guide.md](../../../packages/docs/s3-upload-guide.md) |
 | **关联已落地 TDD** | [m0a_auth_and_roles.md](./m0a_auth_and_roles.md) ｜ [m0_m4_realtime_badges_and_sse.md](./m0_m4_realtime_badges_and_sse.md) ｜ [m1a_student_profile.md](./m1a_student_profile.md) |
 | **文档状态** | 已评审定稿 (Approved) |
-| **创建与更新日期** | 2026-12-01 (创建并完成红队评审定稿：补齐 `monitor_wechat_qr` 私有类型、`S3_FORCE_PATH_STYLE` 透传、Pattern D 三 Store 隔离清理与防死循环上限、TaskRelay 常量时间验签及 `AvatarUploadService` 字段兼容桥接) |
+| **创建与更新日期** | 2026-12-02 (完成公私双桶物理隔离与跨地域 COS 升级定稿：拆分为 `S3_PUB_*` 与 `S3_PRI_*` 双独立 `S3Client` 配置及 `*_CIPHER` 解密、`normalizeS3Endpoint` 防止 Virtual-Hosted 双桶前缀、`FileStorageService` 双客户端隔离 + 单次 Fail-Closed 鉴权、`AvatarUploadService` 共享注入去冗余) |
 
 ---
 
@@ -449,7 +449,7 @@ ON dream.audit_logs (created_at ASC, id ASC);
   - 非 1:1 图片类：`teacher_photo` / `courseware_sample` 等比最大宽 `768px` WebP；`order_payment_proof` / `refund_proof` / `transfer_proof` / `salary_payout_proof` 等比最大宽 `1024px` WebP；
   - **豁免项**：`teacher_classin_qr` 跳过 WebP 有损压缩与裁切，原图 PNG/JPG 直传（仅校验 `<= 1MB`）；
   - **非图片限制**：`application/pdf`（$\le 10\text{MB}$）与 `video/mp4`（$\le 50\text{MB}$）在选档阶段与后端 `/files/upload-url` 接口双端强拦截。
-- **私有资源读取鉴权 (`FileAccessGuardPort`) & S3 客户端配置**：`POST /api/dream/v1/files/read-url` 根据 `resourceType + resourceId` 委托对应业务模块（或 Port 适配器）核验当前 `request.identity` 是否有权读取该单据（IDOR 校验），校验通过后由 `FileStorageService` 签发 `60–300s` `GetObjectCommand` 预签名链接；`S3Client` 初始化必须显式透传 `forcePathStyle: config.S3_FORCE_PATH_STYLE`，`visibility === 'private'` 路由至 `S3_PRIVATE_BUCKET`（**严禁在任何公开 CDN 域名下存放或拼出 `private/` 对象 URL**）。
+- **私有资源读取鉴权 (`FileAccessGuardPort`) & 跨地域双桶 `S3Client` 配置**：`POST /api/dream/v1/files/read-url` 由 `FileStorageService.createPrivateReadUrl` 统一触发一次 `FileAccessGuardPort.assertCanRead` 核验当前账号对 `resourceType + resourceId + key` 的归属/角色权限（配置了 Guard 但缺省归属参数时 Fail-Closed 抛 `403 FORBIDDEN`），校验通过后签发 `60–300s` `GetObjectCommand` 预签名链接；`FileStorageService` 内部按 **`public` (`S3_PUB_*`)** 与 **`private` (`S3_PRI_*`)** 维护两个独立的懒加载 `S3Client` 实例，分别独立配置 `bucket / region / endpoint / forcePathStyle / credentials`（支撑腾讯云 COS 跨地域如北京公开桶 + 广州私有桶），并通过 `normalizeS3Endpoint` 自动剥离 Virtual-Hosted 模式下误填在 `endpoint` 中的 `${bucket}.` 前缀，**严禁在任何公开 CDN 域名下存放或拼出 `private/` 对象 URL**。
 
 #### 4. PWA Pattern D IndexedDB 引擎 (`dream_pwa_l3_db` v2)
 升级 [l3Cache.ts](../../dream-frontend/src/utils/l3Cache.ts)（向后兼容现有 `snapshots` store）：
@@ -478,7 +478,7 @@ ON dream.audit_logs (created_at ASC, id ASC);
 
 | 风险描述 | 影响级别 | 发生概率 | 规避与缓解手段 |
 |---|---|---|---|
-| **私有凭证 Key 被拼接至 `S3_PUBLIC_DOMAIN` 导致匿名泄露** | 高 | 低 | `FileStorageService` 对 `visibility === 'private'` 强制路由至独立物理私有桶 `S3_PRIVATE_BUCKET`（不绑定 `S3_PUBLIC_DOMAIN`）且强制返回 `publicUrl: null` |
+| **私有凭证 Key 被拼接至 `S3_PUBLIC_DOMAIN` 或跨地域 COS 签名/双前缀错乱** | 高 | 低 | `FileStorageService` 将 `public` (`S3_PUB_*`) 与 `private` (`S3_PRI_*`) 物理拆分为双独立 `S3Client`（`ap-beijing` vs `ap-guangzhou` 各走其端）、`publicUrl` 恒为 `null`、生产强制 `S3_PUB_BUCKET !== S3_PRI_BUCKET` 且 `normalizeS3Endpoint` 防双桶域名前缀 |
 | **Pattern D `cursorTs` 使用客户端本地时钟导致漏同步或重复** | 高 | 中 | 全链路游标只信任数据库 `created_at` / `updated_at` 与 `serverTime`（`NOW()`），严禁前端用 `Date.now()` 推进游标；采用 `(ts, id)` 元组比较并建联合索引 |
 | **IndexedDB 滑动淘汰未与写入处于同一事务导致存储超配额** | 中 | 中 | 在 `l3SyncEngine` 的单次 `readwrite` IDB 事务内执行 `put` + `cutoff(90d)` + `count > 2000` 裁剪，单事务原子完成 |
 | **`global_4week_anchor_monday` 被误改导致全校排课/续费错位** | 高 | 低 | 表列 `is_locked_immutable = TRUE` 在 SQL 与 Service 双层拒绝 `UPDATE`，且管理后台 UI 完全不渲染该配置项 |
@@ -544,6 +544,6 @@ ON dream.audit_logs (created_at ASC, id ASC);
 ## 9. 待定事项与假设清单 (Open Questions & Assumptions)
 
 1. **生产环境 `global_4week_anchor_monday` 初始化值（已拍板默认基准）**：统一采用 `'2026-01-05'`（已验证为自然周一，`UTC+8`）作为 `seed` 初始化基准值并锁定 `is_locked_immutable = TRUE`（正式上线库初始化前如需调整，仅允许按 §7.3 上线前 SOP 变更一次）。
-2. **S3/R2 私有隔离方案（已拍板 · 方案 A）**：在 `env.config.ts` 新增物理独立私有桶 `S3_PRIVATE_BUCKET` 专供 `visibility === 'private'` 使用，彻底隔离 `S3_PUBLIC_DOMAIN` 公网 CDN 回源。
-3. **`AvatarUploadService` 平滑迁移与字段兼容桥接**：M0A 现有 `POST /api/dream/v1/me/avatar/upload-url`（[identity.types.ts](../../dream-core/src/modules/identity/identity.types.ts) 入参为 `fileSizeBytes`）保留路径与入参向后兼容，内部桥接至 `FileStorageService.createUploadUrl(accountId, { bizType: 'account_avatar', contentType, contentLength: fileSizeBytes })`；前端 [file.ts](../../dream-frontend/src/api/file.ts) 对统一新端点 `/api/dream/v1/files/upload-url` 补齐 `application/pdf` 与全量 `FileBizType` 支持。
+2. **S3/COS/R2 跨地域公私双桶物理隔离方案（已拍板 · 升级定稿）**：`env.config.ts` 采用 **`S3_PUB_*`（公开桶：`BUCKET / REGION / ENDPOINT / PUBLIC_DOMAIN / FORCE_PATH_STYLE \| FORCEPATHSTYLE / ACCESS_KEY_ID(_CIPHER) / SECRET_ACCESS_KEY(_CIPHER)`）** 与 **`S3_PRI_*`（私有桶：`BUCKET / REGION / ENDPOINT / FORCE_PATH_STYLE \| FORCEPATHSTYLE / ACCESS_KEY_ID(_CIPHER) / SECRET_ACCESS_KEY(_CIPHER)`）** 双套独立环境变量（兼容旧 `S3_*` / `R2_*` 回退），并在生产环境禁止公私同桶及明文密钥；`FileStorageService` 持有双独立 `S3Client` 与 `normalizeS3Endpoint` 防双前缀。
+3. **`AvatarUploadService` 共享复用与字段兼容桥接**：M0A 现有 `POST /api/dream/v1/me/avatar/upload-url`（[identity.types.ts](../../dream-core/src/modules/identity/identity.types.ts) 入参为 `fileSizeBytes`）保留路径与入参向后兼容；`AvatarUploadService` 优先注入 Composition Root 共享的 `FileStorageService`（仅构造旧测试入参时按 `public` 单桶安全回退，彻底去除 `privateBucket = publicBucket` 的错位配置与重复实例）；`authCore.plugin.ts` 的 `StorageService` 消费 `S3_PUB_*`。
 4. **D2 同步表 90 天滑动淘汰窗口口径（已拍板）**：全站 D2 表统一按 `updated_at`（即 `evictTs = sortTs`）执行 90 天 / 2,000 条滑动淘汰，与增量游标共用同一索引，保持端侧底座极简一致。

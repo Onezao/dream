@@ -85,8 +85,7 @@
                   </span>
                 </div>
                 <div class="text-[12px] font-medium text-slate-600 mt-0.5 truncate">
-                  {{ t('home.realNameLabel') }}: {{ profileStore.activeProfile.realName }} · {{ t('home.profileIdLabel') }}:
-                  <span class="font-mono text-slate-700">{{ profileStore.activeProfile.id }}</span>
+                  {{ t('home.realNameLabel') }}: {{ profileStore.activeProfile.realName }}
                 </div>
               </div>
             </div>
@@ -231,7 +230,7 @@ const quickActions = computed<QuickActionItem[]>(() => {
   if (currentRole.value === 'admin') {
     return [
       { key: 'transfer', icon: 'wallet', label: t('home.quick.transferReview') },
-      { key: 'payroll', icon: 'money-circle', label: t('home.quick.payroll') },
+      { key: 'payroll', icon: 'money', label: t('home.quick.payroll') },
       { key: 'scheduling', icon: 'calendar', label: t('home.quick.scheduling') },
       {
         key: 'admins',
@@ -258,7 +257,7 @@ const quickActions = computed<QuickActionItem[]>(() => {
     ];
   }
   return [
-    { key: 'book', icon: 'calendar-add', label: t('home.quick.bookTemp') },
+    { key: 'book', icon: 'calendar-edit', label: t('home.quick.bookTemp') },
     { key: 'children', icon: 'user', label: t('home.quick.myChildren'), to: '/profile' },
     { key: 'courseware', icon: 'book-open', label: t('home.quick.courseware') },
     { key: 'orders', icon: 'file-paste', label: t('home.quick.orders') },

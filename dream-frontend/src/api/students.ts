@@ -107,6 +107,17 @@ export interface SelfClaimPreviewDto {
   gender: string;
 }
 
+export type SchedulePeriod =
+  | 'MORNING_06_11'
+  | 'NOON_10_15'
+  | 'AFTERNOON_14_19'
+  | 'EVENING_18_24';
+
+export interface ScheduleSlotPreferenceInput {
+  dayOfWeek: number;
+  period: SchedulePeriod;
+}
+
 export interface CreateOfficialStudentPayload {
   realName?: string;
   englishName: string;
@@ -115,7 +126,9 @@ export interface CreateOfficialStudentPayload {
   age: number;
   gender?: StudentGender;
   birthDate?: string | null;
+  avatarKey?: string | null;
   preferredCourseTypeIds?: string[];
+  preferredScheduleSlots?: ScheduleSlotPreferenceInput[];
 }
 
 export interface UpdateOfficialStudentPayload {
@@ -123,6 +136,8 @@ export interface UpdateOfficialStudentPayload {
   age?: number;
   gender?: StudentGender;
   birthDate?: string | null;
+  avatarKey?: string | null;
+  preferredCourseTypeIds?: string[];
 }
 
 export type CreateTrialStudentPayload =

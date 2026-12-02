@@ -1,274 +1,563 @@
 <!-- (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. -->
 <template>
-  <main class="max-w-3xl mx-auto px-4 py-4 pb-12 space-y-4">
-    <!-- Top Action Bar -->
-    <section class="flex flex-wrap items-center justify-between gap-3">
-      <div>
-        <h1 class="text-[18px] font-bold text-slate-900">
-          {{ t('students.pageTitle') }}
-        </h1>
-        <p class="text-[12px] text-slate-500">
-          {{ t(`students.roleSubtitle.${role}`) }}
-        </p>
-      </div>
+  <main class="min-h-full bg-white">
+    <div class="mx-auto w-full max-w-[640px] space-y-4 px-4 py-4 pb-12">
+      <!-- Top Action Bar (Zero role-explanatory subtitle per DESIGN.md §7.7) -->
+      <section class="flex flex-wrap items-center justify-between gap-3">
+        <div class="min-w-0">
+          <h1 class="text-[18px] font-bold tracking-tight text-slate-900">
+            {{ role === 'parent' ? t('students.parentPageTitle') : t('students.pageTitle') }}
+          </h1>
+          <p v-if="role === 'parent'" class="mt-0.5 text-[12px] font-medium text-slate-600">
+            {{ t('students.childCountSummary', { count: activeParentStudents.length }) }}
+          </p>
+        </div>
 
-      <div class="flex flex-wrap items-center gap-2">
-        <button
-          v-if="visibility.canSelfClaim"
-          type="button"
-          class="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-[12px] font-semibold text-indigo-700 hover:bg-indigo-100"
-          @click="openSelfClaimModal"
+        <div class="flex flex-wrap items-center gap-2">
+          <DreamButton
+            v-if="visibility.canSelfClaim"
+            variant="compact-pill"
+            tone="indigo"
+            :disabled="isParentLimitReached"
+            @click="openSelfClaimModal"
+          >
+            {{ t('students.selfClaimBtn') }}
+          </DreamButton>
+
+          <DreamButton
+            v-if="visibility.canCreateOfficial"
+            variant="primary"
+            :disabled="isParentLimitReached"
+            @click="openCreateOfficialModal"
+          >
+            {{ t('students.createOfficialBtn') }}
+          </DreamButton>
+
+          <DreamButton
+            v-if="visibility.canCreateTrial"
+            variant="primary"
+            @click="openCreateTrialModal"
+          >
+            {{ t('students.createTrialBtn') }}
+          </DreamButton>
+        </div>
+      </section>
+
+      <!-- Parent 10/10 Limit Warning Banner -->
+      <DreamCard v-if="role === 'parent' && isParentLimitReached" variant="amber" padding="px-3.5 py-3">
+        <div class="space-y-0.5 text-[12px] font-medium text-amber-900">
+          <p class="font-bold">{{ t('students.childLimitBannerTitle') }}</p>
+          <p>{{ t('students.childLimitBannerDesc') }}</p>
+        </div>
+      </DreamCard>
+
+      <!-- Parent Multi-Child Switcher (when >= 2 active children) -->
+      <section v-if="role === 'parent' && activeParentStudents.length > 1" class="overflow-x-auto">
+        <DreamFilterPills
+          v-model="selectedChildId"
+          :options="parentChildSwitcherOptions"
+          size="md"
+        />
+      </section>
+
+      <!-- Search Bar + Filter Pills (Admin / Monitor / Teacher) -->
+      <section v-if="role !== 'parent'" class="space-y-2.5">
+        <DreamFormInput
+          v-model="searchQuery"
+          type="search"
+          clearable
+          :placeholder="role === 'teacher' ? t('students.searchPlaceholder') : t('students.searchTrialPlaceholder')"
+        />
+
+        <DreamFilterPills
+          v-if="role === 'admin'"
+          v-model="activeAdminTab"
+          :options="adminSegmentTabs"
+          size="md"
+        />
+
+        <DreamFilterPills
+          v-else-if="role === 'monitor'"
+          v-model="activeMonitorTab"
+          :options="monitorRelationTabs"
+          size="md"
+        />
+      </section>
+
+      <!-- Error Banner -->
+      <DreamCard v-if="errorMessage" variant="rose" padding="p-3">
+        <p class="text-[12px] font-medium text-rose-700">{{ errorMessage }}</p>
+      </DreamCard>
+
+      <!-- Student List -->
+      <section class="space-y-2.5">
+        <DreamCard v-if="loading" variant="neutral" padding="py-10 text-center">
+          <p class="text-[13px] font-medium text-slate-600">{{ t('common.loading') }}</p>
+        </DreamCard>
+
+        <DreamCard
+          v-else-if="displayedStudents.length === 0"
+          variant="archived"
+          padding="px-5 py-8 text-center"
         >
-          {{ t('students.selfClaimBtn') }}
-        </button>
+          <p class="text-[14px] font-semibold text-slate-700">
+            {{ role === 'parent' ? t('students.emptyParentTitle') : t('students.emptyList') }}
+          </p>
+          <p v-if="role === 'parent'" class="mt-1 text-[12px] font-medium text-slate-600">
+            {{ t('students.emptyParentDesc') }}
+          </p>
+          <div v-else-if="searchQuery || activeAdminTab !== 'all' || activeMonitorTab !== 'all'" class="mt-3">
+            <DreamButton variant="secondary" @click="resetStaffFilters">
+              {{ t('students.resetFilter') }}
+            </DreamButton>
+          </div>
+        </DreamCard>
 
+        <div v-else class="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+          <DreamCard
+            v-for="student in displayedStudents"
+            :key="student.id"
+            :variant="student.status === 'ARCHIVED' ? 'archived' : 'neutral'"
+            padding="p-3.5 space-y-2.5"
+          >
+            <div class="flex items-start gap-3">
+              <!-- Avatar / Initial -->
+              <div
+                class="grid h-11 w-11 shrink-0 place-items-center overflow-hidden rounded-full border border-slate-300 bg-white text-[15px] font-bold text-indigo-700"
+              >
+                <img
+                  v-if="avatarUrlMap[student.id]"
+                  :src="avatarUrlMap[student.id]"
+                  :alt="student.nickname"
+                  class="h-full w-full object-cover"
+                />
+                <span v-else>{{ getAvatarInitial(student) }}</span>
+              </div>
+
+              <!-- Primary Info -->
+              <div class="min-w-0 flex-1 space-y-1">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <h3 class="truncate font-mono text-[16px] font-bold text-slate-900">
+                    {{ student.nickname }}
+                  </h3>
+                  <span
+                    v-if="role === 'parent'"
+                    class="shrink-0 rounded-full border border-indigo-200 bg-white px-2 py-0.5 text-[11px] font-bold text-indigo-700"
+                  >
+                    {{ t('students.familyTag') }}
+                  </span>
+                  <span
+                    :class="[
+                      'shrink-0 rounded-full px-2 py-0.5 text-[11px] font-bold',
+                      student.status === 'ACTIVE'
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : student.status === 'UNBOUND'
+                          ? 'bg-amber-100 text-amber-900'
+                          : 'bg-slate-200 text-slate-700',
+                    ]"
+                  >
+                    {{ t(`students.status.${student.status}`) }}
+                  </span>
+                </div>
+
+                <p class="truncate text-[12px] font-medium text-slate-600">
+                  <span v-if="visibility.canSeeRealName && 'realName' in student && student.realName">
+                    {{ student.realName }} ·
+                  </span>
+                  <span>{{ t(`students.gender.${student.gender}`) }}</span>
+                  <span> · {{ t('students.ageYears', { age: student.age }) }}</span>
+                </p>
+
+                <p
+                  v-if="visibility.canSeeTrialContact && 'trialContact' in student && student.trialContact"
+                  class="truncate text-[12px] font-medium text-slate-600"
+                >
+                  {{ t('students.fields.trialContact') }}: {{ student.trialContact }}
+                </p>
+
+                <p
+                  v-if="visibility.canSeeSchedulePrefs && 'preferredScheduleSlots' in student && student.preferredScheduleSlots.length > 0"
+                  class="truncate text-[12px] font-medium text-indigo-700"
+                >
+                  {{ t('students.schedulePrefs') }}: {{ student.preferredScheduleSlots.length }}
+                </p>
+              </div>
+            </div>
+
+            <!-- Compact Student Note Preview -->
+            <p
+              v-if="student.studentNote"
+              class="line-clamp-1 rounded-xl border border-slate-200/80 bg-white px-2.5 py-1.5 text-[12px] font-medium text-slate-600"
+            >
+              <span class="font-semibold text-slate-700">{{ t('students.studentNote') }}: </span>{{ student.studentNote }}
+            </p>
+
+            <!-- Card Actions -->
+            <div class="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/80 pt-2.5">
+              <DreamButton variant="text-link" @click="openDrawer(student.id)">
+                {{ t('students.openDrawer') }} →
+              </DreamButton>
+
+              <div class="flex flex-wrap items-center gap-1.5">
+                <DreamButton
+                  v-if="role === 'parent' && student.status === 'ACTIVE'"
+                  variant="compact-pill"
+                  tone="neutral"
+                  @click="openEditOfficialModal(student as ParentStudentDto)"
+                >
+                  {{ t('common.edit') }}
+                </DreamButton>
+
+                <DreamButton
+                  v-if="visibility.canClaimByEmail && student.status === 'UNBOUND'"
+                  variant="compact-pill"
+                  tone="indigo"
+                  @click="openClaimByEmailModal(student.id)"
+                >
+                  {{ t('students.claimByEmailBtn') }}
+                </DreamButton>
+
+                <DreamButton
+                  v-if="(role === 'parent' || role === 'monitor' || role === 'admin') && student.status !== 'ARCHIVED'"
+                  variant="compact-pill"
+                  tone="amber"
+                  @click="openConfirmAction('archive', student)"
+                >
+                  {{ t('students.archiveBtn') }}
+                </DreamButton>
+
+                <DreamButton
+                  v-if="(role === 'parent' || role === 'monitor' || role === 'admin') && student.status === 'ARCHIVED'"
+                  variant="compact-pill"
+                  tone="indigo"
+                  @click="openConfirmAction('reactivate', student)"
+                >
+                  {{ t('students.reactivateBtn') }}
+                </DreamButton>
+
+                <DreamButton
+                  v-if="role === 'parent'"
+                  variant="compact-pill"
+                  tone="rose"
+                  @click="openConfirmAction('delete', student)"
+                >
+                  {{ t('common.delete') }}
+                </DreamButton>
+              </div>
+            </div>
+          </DreamCard>
+        </div>
+
+        <!-- Parent Quick Add Child Row -->
         <button
-          v-if="visibility.canCreateOfficial"
+          v-if="role === 'parent'"
           type="button"
-          class="rounded-lg bg-indigo-600 px-3.5 py-1.5 text-[12px] font-semibold text-white hover:bg-indigo-700"
+          :disabled="isParentLimitReached"
+          class="flex h-11 w-full items-center justify-center gap-1.5 rounded-2xl border border-dashed border-slate-300 bg-slate-50/70 text-[14px] font-semibold text-indigo-700 transition hover:bg-indigo-50/50 disabled:cursor-not-allowed disabled:text-slate-600 disabled:opacity-60"
           @click="openCreateOfficialModal"
         >
-          {{ t('students.createOfficialBtn') }}
+          <span>+ {{ isParentLimitReached ? t('students.addChildLimitReached') : t('students.addChildRow', { count: activeParentStudents.length }) }}</span>
         </button>
+      </section>
 
-        <button
-          v-if="visibility.canCreateTrial"
-          type="button"
-          class="rounded-lg bg-indigo-600 px-3.5 py-1.5 text-[12px] font-semibold text-white hover:bg-indigo-700"
-          @click="openCreateTrialModal"
-        >
-          {{ t('students.createTrialBtn') }}
-        </button>
-      </div>
-    </section>
-
-    <!-- Parent Archived Filter -->
-    <section v-if="role === 'parent'" class="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-4 py-2.5">
-      <span class="text-[12px] font-medium text-slate-700">
-        {{ t('students.includeArchived') }}
-      </span>
-      <input
-        v-model="includeArchived"
-        type="checkbox"
-        class="h-4 w-4 rounded border-slate-300 text-indigo-600"
-        @change="loadStudents"
-      />
-    </section>
-
-    <!-- Admin 4-Segment Trial Tabs -->
-    <section v-if="role === 'admin'" class="grid grid-cols-2 sm:grid-cols-4 gap-2">
-      <button
-        v-for="seg in adminSegmentTabs"
-        :key="seg.key"
-        type="button"
-        :class="[
-          'rounded-xl border px-3 py-2 text-left transition-colors',
-          activeAdminTab === seg.key
-            ? 'border-indigo-500 bg-indigo-50 text-indigo-800'
-            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50',
-        ]"
-        @click="activeAdminTab = seg.key"
-      >
-        <div class="text-[11px] font-medium">{{ seg.label }}</div>
-        <div class="text-[16px] font-bold">{{ seg.count }}</div>
-      </button>
-    </section>
-
-    <!-- Error Banner -->
-    <div v-if="errorMessage" class="rounded-xl bg-rose-50 p-3 text-[12px] text-rose-700">
-      {{ errorMessage }}
-    </div>
-
-    <!-- Student List -->
-    <section class="space-y-2.5">
-      <div v-if="loading" class="rounded-xl border border-slate-200 bg-white py-10 text-center text-[13px] text-slate-500">
-        {{ t('common.loading') }}
-      </div>
-
-      <div
-        v-else-if="displayedStudents.length === 0"
-        class="rounded-xl border border-dashed border-slate-300 bg-white py-10 text-center text-[13px] text-slate-500"
-      >
-        {{ t('students.emptyList') }}
-      </div>
-
-      <article
-        v-for="student in displayedStudents"
-        :key="student.id"
-        class="rounded-2xl border border-slate-200 bg-white p-4 space-y-2.5"
-      >
+      <!-- Parent Self-Claim Entry Card -->
+      <DreamCard v-if="role === 'parent'" variant="neutral" padding="p-4">
         <div class="flex items-start justify-between gap-3">
-          <div class="min-w-0 space-y-0.5">
-            <div class="flex items-center gap-2">
-              <h3 class="text-[15px] font-bold text-slate-900">
-                {{ student.nickname }}
-              </h3>
-              <span
-                :class="[
-                  'rounded-full px-2.5 py-0.5 text-[11px] font-bold',
-                  student.status === 'ACTIVE'
-                    ? 'bg-emerald-50 text-emerald-700'
-                    : student.status === 'UNBOUND'
-                      ? 'bg-amber-50 text-amber-800'
-                      : 'bg-slate-100 text-slate-600',
-                ]"
-              >
-                {{ t(`students.status.${student.status}`) }}
-              </span>
-            </div>
-            <p class="text-[12px] text-slate-600">
-              {{ t('students.fields.age') }}: {{ student.age }}
-              <span v-if="visibility.canSeeRealName && 'realName' in student && student.realName">
-                · {{ student.realName }}
-              </span>
-              <span v-if="visibility.canSeeTrialContact && 'trialContact' in student && student.trialContact">
-                · {{ student.trialContact }}
-              </span>
+          <div class="min-w-0 flex-1 space-y-1">
+            <h2 class="text-[15px] font-bold text-slate-900">
+              {{ t('students.selfClaimCardTitle') }}
+            </h2>
+            <p class="text-[12px] font-medium leading-relaxed text-slate-600">
+              {{ t('students.selfClaimCardDesc') }}
             </p>
           </div>
-
-          <div class="flex flex-wrap items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              class="rounded-lg border border-slate-200 px-2.5 py-1 text-[12px] font-medium text-slate-700 hover:bg-slate-50"
-              @click="openDrawer(student.id)"
-            >
-              {{ t('students.openDrawer') }}
-            </button>
-
-            <button
-              v-if="role === 'parent' && student.status === 'ACTIVE'"
-              type="button"
-              class="rounded-lg border border-slate-200 px-2.5 py-1 text-[12px] font-medium text-slate-700 hover:bg-slate-50"
-              @click="openEditOfficialModal(student as ParentStudentDto)"
-            >
-              {{ t('common.edit') }}
-            </button>
-
-            <button
-              v-if="visibility.canClaimByEmail && student.status === 'UNBOUND'"
-              type="button"
-              class="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[12px] font-semibold text-indigo-700 hover:bg-indigo-100"
-              @click="openClaimByEmailModal(student.id)"
-            >
-              {{ t('students.claimByEmailBtn') }}
-            </button>
-
-            <button
-              v-if="(role === 'parent' || role === 'monitor' || role === 'admin') && student.status !== 'ARCHIVED'"
-              type="button"
-              class="rounded-lg border border-amber-200 px-2.5 py-1 text-[12px] font-medium text-amber-700 hover:bg-amber-50"
-              @click="handleArchive(student.id)"
-            >
-              {{ t('students.archiveBtn') }}
-            </button>
-
-            <button
-              v-if="(role === 'parent' || role === 'monitor' || role === 'admin') && student.status === 'ARCHIVED'"
-              type="button"
-              class="rounded-lg border border-emerald-200 px-2.5 py-1 text-[12px] font-medium text-emerald-700 hover:bg-emerald-50"
-              @click="handleReactivate(student.id)"
-            >
-              {{ t('students.reactivateBtn') }}
-            </button>
-
-            <button
-              v-if="role === 'parent'"
-              type="button"
-              class="rounded-lg border border-rose-200 px-2.5 py-1 text-[12px] font-medium text-rose-700 hover:bg-rose-50"
-              @click="handleDelete(student.id)"
-            >
-              {{ t('common.delete') }}
-            </button>
-          </div>
+          <DreamButton
+            variant="compact-pill"
+            tone="indigo"
+            :disabled="isParentLimitReached"
+            @click="openSelfClaimModal"
+          >
+            {{ t('students.selfClaimStartBtn') }}
+          </DreamButton>
         </div>
-      </article>
-    </section>
+      </DreamCard>
 
-    <!-- Create / Edit Official Student Bottom Sheet (Parent) -->
+      <!-- Parent Collapsible Archived Children Section -->
+      <details
+        v-if="role === 'parent' && archivedParentStudents.length > 0"
+        class="group rounded-2xl border border-slate-300 bg-slate-50/70"
+      >
+        <summary class="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 [&::-webkit-details-marker]:hidden">
+          <span class="text-[15px] font-bold text-slate-900">
+            {{ t('students.archivedChildrenTitle', { count: archivedParentStudents.length }) }}
+          </span>
+          <span class="text-[12px] font-bold text-slate-600">
+            <span class="group-open:hidden">▾</span>
+            <span class="hidden group-open:inline">▴</span>
+          </span>
+        </summary>
+        <div class="space-y-2 px-3 pb-3">
+          <DreamCard
+            v-for="archivedChild in archivedParentStudents"
+            :key="archivedChild.id"
+            variant="archived"
+            padding="p-3 space-y-2 bg-white"
+          >
+            <div class="flex items-center justify-between gap-2">
+              <div class="min-w-0">
+                <div class="flex items-center gap-1.5">
+                  <span class="truncate font-mono text-[14px] font-bold text-slate-900">
+                    {{ archivedChild.nickname }}
+                  </span>
+                  <span class="rounded-full bg-slate-200 px-2 py-0.5 text-[11px] font-bold text-slate-700">
+                    {{ t('students.status.ARCHIVED') }}
+                  </span>
+                </div>
+                <p class="mt-0.5 text-[12px] font-medium text-slate-600">
+                  {{ archivedChild.realName || '-' }} · {{ t('students.archivedAtLabel', { date: formatShortDate(archivedChild.archivedAt) }) }}
+                </p>
+              </div>
+            </div>
+            <div class="flex items-center justify-between gap-2">
+              <DreamButton variant="text-link" @click="openDrawer(archivedChild.id)">
+                {{ t('students.openDrawer') }} →
+              </DreamButton>
+              <div class="flex items-center gap-1.5">
+                <DreamButton
+                  variant="compact-pill"
+                  tone="indigo"
+                  :disabled="isParentLimitReached"
+                  @click="openConfirmAction('reactivate', archivedChild)"
+                >
+                  {{ t('students.reactivateBtn') }}
+                </DreamButton>
+                <DreamButton
+                  variant="compact-pill"
+                  tone="rose"
+                  @click="openConfirmAction('delete', archivedChild)"
+                >
+                  {{ t('common.delete') }}
+                </DreamButton>
+              </div>
+            </div>
+          </DreamCard>
+        </div>
+      </details>
+    </div>
+
+    <!-- Create / Edit Official Student Bottom Sheet (3 Numbered Form-Section Cards) -->
     <DreamBottomSheet
       v-model:visible="officialModalVisible"
       body-tone="muted"
       :title="editingStudentId ? t('students.editOfficialTitle') : t('students.createOfficialTitle')"
       :error-message="officialModalError"
     >
-      <div class="space-y-4">
-        <section class="rounded-2xl border border-slate-200/80 bg-white p-4 space-y-3.5">
+      <div class="space-y-3">
+        <!-- Section 1: Basic Info -->
+        <DreamCard variant="form-section" padding="p-4 space-y-3.5">
+          <div class="flex items-center gap-2">
+            <span class="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-indigo-50 text-[11px] font-bold text-indigo-600">
+              1
+            </span>
+            <h3 class="text-[14px] font-bold text-slate-900">
+              {{ t('students.form.section1Title') }}
+            </h3>
+          </div>
+
+          <!-- Avatar Upload & Crop -->
+          <div class="flex items-center gap-3.5">
+            <label
+              for="student-avatar-upload"
+              class="relative grid h-16 w-16 shrink-0 cursor-pointer place-items-center overflow-hidden rounded-full border border-slate-300 bg-slate-50/70 transition hover:border-indigo-500"
+            >
+              <img
+                v-if="officialAvatarPreviewUrl"
+                :src="officialAvatarPreviewUrl"
+                alt="Avatar"
+                class="h-full w-full object-cover"
+              />
+              <span v-else class="text-[18px] font-bold text-slate-600">
+                {{ (officialForm.englishName || officialForm.realName || '?').slice(0, 1).toUpperCase() }}
+              </span>
+              <input
+                id="student-avatar-upload"
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                class="hidden"
+                @change="handleOfficialAvatarSelect"
+              />
+            </label>
+            <div class="min-w-0 flex-1">
+              <label
+                for="student-avatar-upload"
+                class="inline-flex h-9 cursor-pointer items-center rounded-xl border border-slate-300 bg-white px-3 text-[13px] font-semibold text-slate-800 transition hover:bg-slate-50"
+              >
+                {{ t('students.avatarUploadLabel') }}
+              </label>
+              <p class="mt-1 text-[12px] font-medium text-slate-600">
+                {{ officialForm.avatarKey ? t('students.avatarUploaded') : t('students.avatarHint') }}
+              </p>
+            </div>
+          </div>
+
+          <!-- Pet Name (realName) -->
           <DreamFormInput
             v-model="officialForm.realName"
             required
+            :maxlength="32"
             :label="t('students.fields.realName')"
             :error="officialFieldErrors.realName"
           />
 
-          <template v-if="!editingStudentId">
-            <div class="grid grid-cols-3 gap-2.5">
-              <div class="col-span-2">
-                <DreamFormInput
-                  v-model="officialForm.englishName"
-                  required
-                  :label="t('students.fields.englishName')"
-                  :error="officialFieldErrors.englishName"
-                />
-              </div>
-              <div>
-                <DreamFormInput
-                  v-model="officialForm.surnameInitial"
-                  required
-                  :maxlength="1"
-                  :label="t('students.fields.surnameInitial')"
-                  :error="officialFieldErrors.surnameInitial"
-                />
-              </div>
-            </div>
-            <div class="grid grid-cols-2 gap-2.5">
-              <DreamFormInput
-                v-model="officialForm.nicknameSuffix"
-                :maxlength="2"
-                :label="t('students.fields.nicknameSuffix')"
-                :error="officialFieldErrors.nicknameSuffix"
-              />
-              <DreamFormInput
-                v-model="officialForm.age"
-                type="number"
-                inputmode="numeric"
-                required
-                :label="t('students.fields.age')"
-                :error="officialFieldErrors.age"
-              />
-            </div>
+          <!-- English Name + Surname Initial + Age -->
+          <div class="grid grid-cols-[1fr_76px_76px] gap-2">
+            <DreamFormInput
+              v-model="officialForm.englishName"
+              required
+              :maxlength="24"
+              :disabled="Boolean(editingStudentId)"
+              :label="t('students.fields.englishName')"
+              :error="officialFieldErrors.englishName"
+            />
+            <DreamFormInput
+              v-model="officialForm.surnameInitial"
+              required
+              :maxlength="1"
+              :disabled="Boolean(editingStudentId)"
+              :label="t('students.fields.surnameInitial')"
+              :error="officialFieldErrors.surnameInitial"
+            />
+            <DreamFormInput
+              v-model="officialForm.age"
+              type="number"
+              inputmode="numeric"
+              required
+              :label="t('students.fields.age')"
+              :error="officialFieldErrors.age"
+            />
+          </div>
 
-            <div class="flex items-center justify-between rounded-xl border border-slate-200/80 bg-slate-50 px-3.5 py-2.5">
-              <span class="text-[12px] font-medium text-slate-700">
-                {{ previewCanonicalNickname || '-' }}
-              </span>
+          <!-- Nickname Suffix (Disabled in edit mode instead of hidden) -->
+          <div class="w-40">
+            <DreamFormInput
+              v-model="officialForm.nicknameSuffix"
+              :maxlength="2"
+              :disabled="Boolean(editingStudentId)"
+              :label="t('students.fields.nicknameSuffix')"
+              :hint="editingStudentId ? t('students.form.lockedFieldHint') : ''"
+              :error="officialFieldErrors.nicknameSuffix"
+            />
+          </div>
+
+          <!-- Gender Selector Pills -->
+          <div class="space-y-1.5">
+            <span class="block px-0.5 text-[12px] font-bold text-slate-600">
+              {{ t('students.fields.gender') }}
+            </span>
+            <div class="grid grid-cols-3 gap-2">
               <button
+                v-for="genderOpt in (['male', 'female', 'undisclosed'] as const)"
+                :key="genderOpt"
                 type="button"
-                class="text-[12px] font-semibold text-indigo-600 hover:underline"
-                @click="handleCheckNickname"
+                :class="[
+                  'h-11 rounded-xl border px-2 text-[14px] font-semibold transition',
+                  officialForm.gender === genderOpt
+                    ? 'border-indigo-500 bg-indigo-50/60 text-indigo-950 ring-1 ring-indigo-500'
+                    : 'border-slate-200 bg-slate-50/60 text-slate-700 hover:bg-slate-100',
+                ]"
+                @click="officialForm.gender = genderOpt"
               >
-                {{ t('students.checkNickname') }}
+                {{ t(`students.gender.${genderOpt}`) }}
               </button>
             </div>
-            <p
-              v-if="nicknameCheckResult"
-              class="px-0.5 text-[12px] font-medium"
-              :class="nicknameCheckResult.available ? 'text-emerald-700' : 'text-amber-700'"
-            >
-              {{ nicknameCheckResult.available ? t('students.nicknameAvailable') : t('students.nicknameTaken', { suggestions: nicknameCheckResult.suggestions.join(', ') }) }}
-            </p>
-          </template>
+          </div>
+        </DreamCard>
 
-          <DreamFormInput
-            v-else
-            v-model="officialForm.age"
-            type="number"
-            inputmode="numeric"
-            required
-            :label="t('students.fields.age')"
-            :error="officialFieldErrors.age"
-          />
-        </section>
+        <!-- Section 2: Preferred Schedule Slots -->
+        <DreamCard variant="form-section" padding="p-4 space-y-2.5">
+          <div class="flex items-center gap-2">
+            <span class="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-indigo-50 text-[11px] font-bold text-indigo-600">
+              2
+            </span>
+            <h3 class="text-[14px] font-bold text-slate-900">
+              {{ t('students.form.section2Title') }}
+              <span class="ml-1 text-[12px] font-normal text-slate-600">
+                {{ t('students.form.section2Optional') }}
+              </span>
+            </h3>
+          </div>
+          <p class="text-[12px] font-medium leading-relaxed text-slate-600">
+            {{ editingStudentId ? t('students.schedulePrefsReadonlyHint') : t('students.form.section2Hint') }}
+          </p>
+          <div class="space-y-1.5">
+            <div v-for="day in SCHEDULE_DAYS" :key="day" class="flex items-start gap-2">
+              <span class="w-9 shrink-0 pt-1.5 text-[12px] font-semibold text-slate-600">
+                {{ t(`students.weekdays.${day}`) }}
+              </span>
+              <div class="flex min-w-0 flex-1 flex-wrap gap-1">
+                <button
+                  v-for="period in SCHEDULE_PERIODS"
+                  :key="period"
+                  type="button"
+                  :disabled="Boolean(editingStudentId)"
+                  :class="[
+                    'h-7 shrink-0 rounded-full px-2.5 text-[11px] transition disabled:cursor-not-allowed disabled:opacity-60',
+                    isSlotSelected(day, period)
+                      ? 'bg-indigo-600 font-bold text-white'
+                      : 'bg-slate-100 font-medium text-slate-600 hover:bg-slate-200/80',
+                  ]"
+                  @click="toggleScheduleSlot(day, period)"
+                >
+                  {{ t(`students.periods.${period}`) }}
+                </button>
+              </div>
+            </div>
+          </div>
+        </DreamCard>
+
+        <!-- Section 3: Note & Save / Live Canonical Nickname Preview -->
+        <DreamCard variant="form-section" padding="p-4 space-y-3">
+          <div class="flex items-center gap-2">
+            <span class="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-indigo-50 text-[11px] font-bold text-indigo-600">
+              3
+            </span>
+            <h3 class="text-[14px] font-bold text-slate-900">
+              {{ t('students.form.section3Title') }}
+            </h3>
+          </div>
+
+          <div class="rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 space-y-1">
+            <div class="flex items-center justify-between text-[12px]">
+              <span class="font-semibold text-slate-700">
+                {{ editingStudentId ? t('students.nicknameLockedTitle') : t('students.nicknamePreviewTitle') }}
+              </span>
+              <span class="font-medium text-slate-600">
+                {{ t('students.nicknameUniqueHint') }}
+              </span>
+            </div>
+            <div
+              class="break-all font-mono text-[18px] font-bold"
+              :class="displayOfficialNickname ? 'text-slate-900' : 'text-slate-600'"
+            >
+              {{ displayOfficialNickname || t('students.nicknamePlaceholderHint') }}
+            </div>
+            <div v-if="!editingStudentId" class="min-h-[18px] text-[12px] font-medium">
+              <span v-if="checkingNickname" class="text-amber-700">
+                {{ t('students.checkingNickname') }}
+              </span>
+              <span v-else-if="nicknameCheckResult?.available" class="text-emerald-700">
+                ✓ {{ t('students.nicknameAvailable') }}
+              </span>
+              <span v-else-if="nicknameCheckResult && !nicknameCheckResult.available" class="text-amber-700">
+                {{ t('students.nicknameTaken', { suggestions: (nicknameCheckResult.suggestions ?? []).join(', ') }) }}
+              </span>
+            </div>
+          </div>
+
+          <p class="text-[12px] font-medium leading-relaxed text-slate-600">
+            {{ t('students.form.section3SaveHint') }}
+          </p>
+        </DreamCard>
       </div>
 
       <template #footer>
@@ -283,74 +572,240 @@
       </template>
     </DreamBottomSheet>
 
-    <!-- Self-Claim Modal (Parent) -->
+    <!-- Avatar Cropper Modal -->
+    <AvatarCropperModal
+      :visible="cropperVisible"
+      :file="pendingAvatarFile"
+      :busy="uploadingAvatar"
+      @cancel="cropperVisible = false"
+      @confirm="handleAvatarCropped"
+    />
+
+    <!-- Self-Claim 2-Step Wizard Modal (Parent) -->
     <DreamModal
       v-model:visible="selfClaimModalVisible"
       :title="t('students.selfClaimTitle')"
+      :subtitle="t('students.selfClaimHint')"
       :error-message="selfClaimModalError"
     >
       <div class="space-y-3">
-        <DreamFormInput
-          v-model="selfClaimForm.nickname"
-          required
-          :label="t('students.fields.nickname')"
-          :error="selfClaimFieldErrors.nickname"
-        />
-        <DreamFormInput
-          v-model="selfClaimForm.contactLast4"
-          required
-          :maxlength="4"
-          :label="t('students.fields.contactLast4')"
-          :error="selfClaimFieldErrors.contactLast4"
-        />
-        <div v-if="selfClaimPreview" class="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-[12px] font-medium text-emerald-800">
-          {{ selfClaimPreview.nickname }} · {{ selfClaimPreview.age }}
+        <!-- 2-Step Indicator -->
+        <div class="flex items-center gap-2 px-1">
+          <div class="flex items-center gap-1.5">
+            <span class="grid h-6 w-6 place-items-center rounded-full bg-indigo-600 text-[12px] font-bold text-white">
+              1
+            </span>
+            <span class="text-[12px] font-semibold text-indigo-700">
+              {{ t('students.selfClaimStep1') }}
+            </span>
+          </div>
+          <div class="h-px flex-1 bg-slate-200" />
+          <div class="flex items-center gap-1.5">
+            <span
+              :class="[
+                'grid h-6 w-6 place-items-center rounded-full text-[12px] font-bold',
+                selfClaimStep === 2 ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600',
+              ]"
+            >
+              2
+            </span>
+            <span
+              :class="[
+                'text-[12px] font-semibold',
+                selfClaimStep === 2 ? 'text-indigo-700' : 'text-slate-600',
+              ]"
+            >
+              {{ t('students.selfClaimStep2') }}
+            </span>
+          </div>
         </div>
+
+        <!-- Step 1: Verify -->
+        <template v-if="selfClaimStep === 1">
+          <DreamFormInput
+            v-model="selfClaimForm.nickname"
+            required
+            :label="t('students.fields.nickname')"
+            :error="selfClaimFieldErrors.nickname"
+          />
+          <DreamFormInput
+            v-model="selfClaimForm.contactLast4"
+            required
+            :maxlength="4"
+            inputmode="numeric"
+            :label="t('students.fields.contactLast4')"
+            :error="selfClaimFieldErrors.contactLast4"
+          />
+        </template>
+
+        <!-- Step 2: Confirm & 5-Category Inheritance Notice -->
+        <template v-else-if="selfClaimPreview">
+          <DreamCard variant="neutral" padding="p-3 space-y-1">
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-mono text-[16px] font-bold text-slate-900">
+                {{ selfClaimPreview.nickname }}
+              </span>
+              <span class="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-900">
+                {{ t('students.status.UNBOUND') }}
+              </span>
+            </div>
+            <p class="text-[12px] font-medium text-slate-600">
+              {{ t(`students.gender.${selfClaimPreview.gender}`) }} · {{ t('students.ageYears', { age: selfClaimPreview.age }) }}
+            </p>
+          </DreamCard>
+
+          <DreamCard variant="indigo-info" padding="p-3 space-y-1.5">
+            <p class="text-[12px] font-bold text-indigo-950">
+              {{ t('students.selfClaimInheritTitle') }}
+            </p>
+            <ul class="space-y-0.5 text-[12px] font-medium text-slate-700">
+              <li>{{ t('students.selfClaimInherit1') }}</li>
+              <li>{{ t('students.selfClaimInherit2') }}</li>
+              <li>{{ t('students.selfClaimInherit3') }}</li>
+              <li>{{ t('students.selfClaimInherit4') }}</li>
+              <li>{{ t('students.selfClaimInherit5') }}</li>
+            </ul>
+          </DreamCard>
+        </template>
       </div>
 
       <template #footer>
-        <DreamButton variant="secondary" @click="selfClaimModalVisible = false">
-          {{ t('common.cancel') }}
-        </DreamButton>
-        <DreamButton variant="secondary" :loading="previewingSelfClaim" @click="handlePreviewSelfClaim">
-          {{ t('students.previewClaim') }}
-        </DreamButton>
-        <DreamButton variant="primary" :loading="savingSelfClaim" @click="handleConfirmSelfClaim">
-          {{ t('students.confirmClaim') }}
-        </DreamButton>
+        <template v-if="selfClaimStep === 1">
+          <DreamButton variant="secondary" @click="selfClaimModalVisible = false">
+            {{ t('common.cancel') }}
+          </DreamButton>
+          <DreamButton variant="primary" :loading="previewingSelfClaim" @click="handlePreviewSelfClaim">
+            {{ t('students.previewClaim') }}
+          </DreamButton>
+        </template>
+        <template v-else>
+          <DreamButton variant="secondary" @click="selfClaimStep = 1">
+            {{ t('students.backToVerify') }}
+          </DreamButton>
+          <DreamButton variant="primary" :loading="savingSelfClaim" @click="handleConfirmSelfClaim">
+            {{ t('students.confirmClaim') }}
+          </DreamButton>
+        </template>
       </template>
     </DreamModal>
 
-    <!-- Create Trial Modal (Monitor / Admin) -->
-    <DreamModal
+    <!-- Create Trial Modal (Monitor / Admin: Full & Quick Modes + 30-day notice) -->
+    <DreamBottomSheet
       v-model:visible="trialModalVisible"
+      body-tone="muted"
       :title="t('students.createTrialTitle')"
       :error-message="trialModalError"
     >
       <div class="space-y-3">
-        <DreamFormInput
-          v-model="trialForm.canonicalNickname"
-          required
-          :label="t('students.fields.nickname')"
-          :error="trialFieldErrors.canonicalNickname"
-        />
-        <DreamFormInput
-          v-model="trialForm.trialContact"
-          required
-          :label="t('students.fields.trialContact')"
-          :error="trialFieldErrors.trialContact"
-        />
+        <!-- Full / Quick Mode Toggle -->
+        <div class="flex rounded-xl bg-slate-200/70 p-1">
+          <button
+            type="button"
+            :class="[
+              'h-9 flex-1 rounded-lg text-[13px] font-semibold transition',
+              trialMode === 'full' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600',
+            ]"
+            @click="trialMode = 'full'"
+          >
+            {{ t('students.trialModeFull') }}
+          </button>
+          <button
+            type="button"
+            :class="[
+              'h-9 flex-1 rounded-lg text-[13px] font-semibold transition',
+              trialMode === 'quick' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600',
+            ]"
+            @click="trialMode = 'quick'"
+          >
+            {{ t('students.trialModeQuick') }}
+          </button>
+        </div>
+
+        <DreamCard variant="amber" padding="px-3 py-2.5">
+          <p class="text-[12px] font-medium leading-relaxed text-amber-900">
+            {{ t('students.trial30DayNotice') }}
+          </p>
+        </DreamCard>
+
+        <DreamCard variant="form-section" padding="p-4 space-y-3">
+          <template v-if="trialMode === 'quick'">
+            <DreamFormInput
+              v-model="trialForm.canonicalNickname"
+              required
+              :label="t('students.fields.nickname')"
+              :placeholder="t('students.nicknamePlaceholderHint')"
+              :error="trialFieldErrors.canonicalNickname"
+            />
+          </template>
+          <template v-else>
+            <DreamFormInput
+              v-model="trialForm.realName"
+              :maxlength="32"
+              :label="t('students.fields.realName')"
+              :error="trialFieldErrors.realName"
+            />
+            <div class="grid grid-cols-[1fr_76px_76px] gap-2">
+              <DreamFormInput
+                v-model="trialForm.englishName"
+                required
+                :maxlength="24"
+                :label="t('students.fields.englishName')"
+                :error="trialFieldErrors.englishName"
+              />
+              <DreamFormInput
+                v-model="trialForm.surnameInitial"
+                required
+                :maxlength="1"
+                :label="t('students.fields.surnameInitial')"
+                :error="trialFieldErrors.surnameInitial"
+              />
+              <DreamFormInput
+                v-model="trialForm.age"
+                type="number"
+                inputmode="numeric"
+                required
+                :label="t('students.fields.age')"
+                :error="trialFieldErrors.age"
+              />
+            </div>
+            <div class="w-40">
+              <DreamFormInput
+                v-model="trialForm.nicknameSuffix"
+                :maxlength="2"
+                :label="t('students.fields.nicknameSuffix')"
+                :error="trialFieldErrors.nicknameSuffix"
+              />
+            </div>
+            <div class="rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2">
+              <span class="text-[11px] font-semibold text-slate-600">
+                {{ t('students.nicknamePreviewTitle') }}:
+              </span>
+              <span class="font-mono text-[14px] font-bold text-slate-900">
+                {{ previewTrialNickname || '-' }}
+              </span>
+            </div>
+          </template>
+
+          <DreamFormInput
+            v-model="trialForm.trialContact"
+            required
+            :label="t('students.fields.trialContact')"
+            :error="trialFieldErrors.trialContact"
+          />
+        </DreamCard>
       </div>
 
       <template #footer>
-        <DreamButton variant="secondary" @click="trialModalVisible = false">
-          {{ t('common.cancel') }}
-        </DreamButton>
-        <DreamButton variant="primary" :loading="savingTrial" @click="submitTrialModal">
-          {{ t('common.save') }}
-        </DreamButton>
+        <div class="flex gap-2.5">
+          <DreamButton variant="secondary" class="flex-1" @click="trialModalVisible = false">
+            {{ t('common.cancel') }}
+          </DreamButton>
+          <DreamButton variant="primary" class="flex-[2]" :loading="savingTrial" @click="submitTrialModal">
+            {{ t('common.save') }}
+          </DreamButton>
+        </div>
       </template>
-    </DreamModal>
+    </DreamBottomSheet>
 
     <!-- Claim By Email Modal (Monitor / Admin) -->
     <DreamModal
@@ -375,6 +830,30 @@
       </template>
     </DreamModal>
 
+    <!-- Archive / Reactivate / Delete Confirmation Modal -->
+    <DreamModal
+      v-model:visible="confirmModalVisible"
+      :title="confirmModalTitle"
+      :error-message="confirmModalError"
+    >
+      <p class="text-[13px] font-medium leading-relaxed text-slate-700">
+        {{ confirmModalDesc }}
+      </p>
+
+      <template #footer>
+        <DreamButton variant="secondary" @click="confirmModalVisible = false">
+          {{ t('common.cancel') }}
+        </DreamButton>
+        <DreamButton
+          :variant="confirmTarget?.action === 'delete' ? 'danger' : 'primary'"
+          :loading="executingConfirm"
+          @click="executeConfirmAction"
+        >
+          {{ t('common.confirm') }}
+        </DreamButton>
+      </template>
+    </DreamModal>
+
     <!-- Student Drawer -->
     <StudentDrawer
       :visible="drawerVisible"
@@ -387,10 +866,20 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRoute } from 'vue-router';
-import { DreamBottomSheet, DreamButton, DreamFormInput, DreamModal } from '../../components/ui';
+import AvatarCropperModal from '../../components/AvatarCropperModal.vue';
+import {
+  DreamBottomSheet,
+  DreamButton,
+  DreamCard,
+  DreamFilterPills,
+  DreamFormInput,
+  DreamModal,
+} from '../../components/ui';
+import { getPrivateReadUrl } from '../../api/file';
+import { uploadProportionalWebpAsset } from '../../api/staff';
 import { parseApiFormError } from '../../utils/apiError';
 import StudentDrawer from './StudentDrawer.vue';
 import {
@@ -403,20 +892,48 @@ import {
   createParentStudent,
   deleteParentStudent,
   getStudentRoleVisibility,
+  listAdminStudents,
   listAdminTrialSegments,
+  listMonitorStudents,
   listMonitorTrialStudents,
   listParentStudents,
   listTeacherStudents,
   previewSelfClaim,
   reactivateStudent,
   updateParentStudent,
+  type AdminStudentDto,
   type AdminTrialSegmentsDto,
+  type CreateTrialStudentPayload,
+  type MonitorStudentDto,
   type NicknameAvailabilityDto,
   type ParentStudentDto,
+  type PreferredScheduleSlotDto,
   type RoleScopedStudentDto,
+  type SchedulePeriod,
+  type ScheduleSlotPreferenceInput,
   type SelfClaimPreviewDto,
+  type StudentGender,
   type StudentRole,
 } from '../../api/students';
+
+const SCHEDULE_DAYS = [1, 2, 3, 4, 5, 6, 7] as const;
+const SCHEDULE_PERIODS: readonly SchedulePeriod[] = [
+  'MORNING_06_11',
+  'NOON_10_15',
+  'AFTERNOON_14_19',
+  'EVENING_18_24',
+];
+
+const START_TIME_TO_PERIOD: Record<string, SchedulePeriod> = {
+  '06:00': 'MORNING_06_11',
+  '10:00': 'NOON_10_15',
+  '14:00': 'AFTERNOON_14_19',
+  '18:00': 'EVENING_18_24',
+};
+
+type AdminTabKey = 'all' | keyof AdminTrialSegmentsDto;
+type MonitorTabKey = 'all' | 'trial' | 'group' | 'holder';
+type ConfirmActionType = 'archive' | 'reactivate' | 'delete';
 
 const { t } = useI18n();
 const route = useRoute();
@@ -433,15 +950,19 @@ const visibility = computed(() => getStudentRoleVisibility(role.value));
 
 const loading = ref(false);
 const errorMessage = ref('');
-const includeArchived = ref(false);
 const students = ref<RoleScopedStudentDto[]>([]);
+const adminAllStudents = ref<AdminStudentDto[]>([]);
 const adminSegments = ref<AdminTrialSegmentsDto>({
   pendingClaim: [],
   inTrial: [],
   converted: [],
   archived: [],
 });
-const activeAdminTab = ref<keyof AdminTrialSegmentsDto>('pendingClaim');
+const activeAdminTab = ref<AdminTabKey>('all');
+const activeMonitorTab = ref<MonitorTabKey>('all');
+const searchQuery = ref('');
+const selectedChildId = ref<string>('all');
+const avatarUrlMap = reactive<Record<string, string>>({});
 
 const drawerVisible = ref(false);
 const drawerStudentId = ref<string | null>(null);
@@ -451,16 +972,27 @@ const savingOfficial = ref(false);
 const officialModalError = ref('');
 const officialFieldErrors = ref<Record<string, string>>({});
 const editingStudentId = ref<string | null>(null);
+const editingLockedNickname = ref('');
+const checkingNickname = ref(false);
 const nicknameCheckResult = ref<NicknameAvailabilityDto | null>(null);
+const officialAvatarPreviewUrl = ref('');
+const cropperVisible = ref(false);
+const pendingAvatarFile = ref<File | null>(null);
+const uploadingAvatar = ref(false);
+
 const officialForm = reactive({
   realName: '',
   englishName: '',
   surnameInitial: '',
   nicknameSuffix: '',
-  age: 8,
+  age: '' as string | number,
+  gender: 'undisclosed' as StudentGender,
+  avatarKey: null as string | null,
+  preferredScheduleSlots: [] as ScheduleSlotPreferenceInput[],
 });
 
 const selfClaimModalVisible = ref(false);
+const selfClaimStep = ref<1 | 2>(1);
 const previewingSelfClaim = ref(false);
 const savingSelfClaim = ref(false);
 const selfClaimModalError = ref('');
@@ -469,10 +1001,19 @@ const selfClaimPreview = ref<SelfClaimPreviewDto | null>(null);
 const selfClaimForm = reactive({ nickname: '', contactLast4: '' });
 
 const trialModalVisible = ref(false);
+const trialMode = ref<'full' | 'quick'>('full');
 const savingTrial = ref(false);
 const trialModalError = ref('');
 const trialFieldErrors = ref<Record<string, string>>({});
-const trialForm = reactive({ canonicalNickname: '', trialContact: '' });
+const trialForm = reactive({
+  canonicalNickname: '',
+  realName: '',
+  englishName: '',
+  surnameInitial: '',
+  nicknameSuffix: '',
+  age: '' as string | number,
+  trialContact: '',
+});
 
 const claimEmailModalVisible = ref(false);
 const savingClaimEmail = ref(false);
@@ -480,39 +1021,214 @@ const claimEmailModalError = ref('');
 const claimEmailFieldErrors = ref<Record<string, string>>({});
 const claimEmailTarget = reactive({ studentId: '', email: '' });
 
+const confirmModalVisible = ref(false);
+const executingConfirm = ref(false);
+const confirmModalError = ref('');
+const confirmTarget = ref<{ action: ConfirmActionType; student: RoleScopedStudentDto } | null>(null);
+
+let nicknameDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+
 const previewCanonicalNickname = computed(() => {
-  if (!officialForm.englishName || !officialForm.surnameInitial || !officialForm.age) {
+  const en = officialForm.englishName.trim();
+  const initial = officialForm.surnameInitial.trim().toUpperCase();
+  const ageStr = String(officialForm.age ?? '').trim();
+  if (!en || !initial || !ageStr) {
     return '';
   }
-  return `${officialForm.englishName.trim()}${officialForm.surnameInitial.trim().toUpperCase()}${officialForm.nicknameSuffix.trim().toLowerCase()}${officialForm.age}`;
+  const suffix = officialForm.nicknameSuffix.trim().toLowerCase();
+  return `${en}${initial}${suffix}${ageStr}`;
 });
 
-const adminSegmentTabs = computed(() => [
-  { key: 'pendingClaim' as const, label: t('students.tabs.pendingClaim'), count: adminSegments.value.pendingClaim.length },
-  { key: 'inTrial' as const, label: t('students.tabs.inTrial'), count: adminSegments.value.inTrial.length },
-  { key: 'converted' as const, label: t('students.tabs.converted'), count: adminSegments.value.converted.length },
-  { key: 'archived' as const, label: t('students.tabs.archived'), count: adminSegments.value.archived.length },
+const displayOfficialNickname = computed(() =>
+  editingStudentId.value ? editingLockedNickname.value : previewCanonicalNickname.value
+);
+
+const previewTrialNickname = computed(() => {
+  const en = trialForm.englishName.trim();
+  const initial = trialForm.surnameInitial.trim().toUpperCase();
+  const ageStr = String(trialForm.age ?? '').trim();
+  if (!en || !initial || !ageStr) {
+    return '';
+  }
+  const suffix = trialForm.nicknameSuffix.trim().toLowerCase();
+  return `${en}${initial}${suffix}${ageStr}`;
+});
+
+const activeParentStudents = computed<ParentStudentDto[]>(() => {
+  if (role.value !== 'parent') return [];
+  return (students.value as ParentStudentDto[]).filter((s) => s.status !== 'ARCHIVED');
+});
+
+const archivedParentStudents = computed<ParentStudentDto[]>(() => {
+  if (role.value !== 'parent') return [];
+  return (students.value as ParentStudentDto[]).filter((s) => s.status === 'ARCHIVED');
+});
+
+const isParentLimitReached = computed(
+  () => role.value === 'parent' && activeParentStudents.value.length >= 10
+);
+
+const parentChildSwitcherOptions = computed(() => [
+  { value: 'all', label: `${t('students.tabs.all')} (${activeParentStudents.value.length})` },
+  ...activeParentStudents.value.map((child) => ({
+    value: child.id,
+    label: child.nickname,
+  })),
 ]);
 
-const displayedStudents = computed<RoleScopedStudentDto[]>(() => {
-  if (role.value === 'admin') {
-    return adminSegments.value[activeAdminTab.value] ?? [];
-  }
-  return students.value;
+const adminSegmentTabs = computed(() => [
+  { value: 'all', label: `${t('students.tabs.all')} (${adminAllStudents.value.length})` },
+  { value: 'pendingClaim', label: `${t('students.tabs.pendingClaim')} (${adminSegments.value.pendingClaim.length})` },
+  { value: 'inTrial', label: `${t('students.tabs.inTrial')} (${adminSegments.value.inTrial.length})` },
+  { value: 'converted', label: `${t('students.tabs.converted')} (${adminSegments.value.converted.length})` },
+  { value: 'archived', label: `${t('students.tabs.archived')} (${adminSegments.value.archived.length})` },
+]);
+
+const monitorRelationTabs = computed(() => {
+  const list = students.value as MonitorStudentDto[];
+  return [
+    { value: 'all', label: `${t('students.tabs.all')} (${list.length})` },
+    { value: 'trial', label: `${t('students.tabs.trialPending')} (${list.filter((s) => s.status === 'UNBOUND').length})` },
+    { value: 'group', label: `${t('students.tabs.groupEnrolled')} (${list.filter((s) => s.status === 'ACTIVE').length})` },
+    { value: 'holder', label: `${t('students.tabs.holdingCredits')} (${list.filter((s) => Boolean(s.trialOwnerMonitorId)).length})` },
+  ];
 });
+
+function matchesSearchQuery(student: RoleScopedStudentDto, query: string): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  if (student.nickname.toLowerCase().includes(q)) return true;
+  if (
+    visibility.value.canSeeTrialContact &&
+    'trialContact' in student &&
+    student.trialContact &&
+    student.trialContact.toLowerCase().includes(q)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+const displayedStudents = computed<RoleScopedStudentDto[]>(() => {
+  if (role.value === 'parent') {
+    if (selectedChildId.value !== 'all') {
+      return activeParentStudents.value.filter((s) => s.id === selectedChildId.value);
+    }
+    return activeParentStudents.value;
+  }
+
+  let base: RoleScopedStudentDto[] = [];
+  if (role.value === 'admin') {
+    base =
+      activeAdminTab.value === 'all'
+        ? adminAllStudents.value
+        : (adminSegments.value[activeAdminTab.value] ?? []);
+  } else if (role.value === 'monitor') {
+    const list = students.value as MonitorStudentDto[];
+    if (activeMonitorTab.value === 'trial') {
+      base = list.filter((s) => s.status === 'UNBOUND');
+    } else if (activeMonitorTab.value === 'group') {
+      base = list.filter((s) => s.status === 'ACTIVE');
+    } else if (activeMonitorTab.value === 'holder') {
+      base = list.filter((s) => Boolean(s.trialOwnerMonitorId));
+    } else {
+      base = list;
+    }
+  } else {
+    base = students.value;
+  }
+
+  return base.filter((student) => matchesSearchQuery(student, searchQuery.value));
+});
+
+const confirmModalTitle = computed(() => {
+  if (!confirmTarget.value) return '';
+  if (confirmTarget.value.action === 'archive') return t('students.confirmArchiveTitle');
+  if (confirmTarget.value.action === 'reactivate') return t('students.confirmReactivateTitle');
+  return t('students.confirmDeleteTitle');
+});
+
+const confirmModalDesc = computed(() => {
+  if (!confirmTarget.value) return '';
+  const name = confirmTarget.value.student.nickname;
+  if (confirmTarget.value.action === 'archive') {
+    return t('students.confirmArchiveDesc', { name });
+  }
+  if (confirmTarget.value.action === 'reactivate') {
+    return t('students.confirmReactivateDesc', { name });
+  }
+  return t('students.confirmDeleteDesc', { name });
+});
+
+function getAvatarInitial(student: RoleScopedStudentDto): string {
+  return (student.englishName || student.nickname || '?').slice(0, 1).toUpperCase();
+}
+
+function formatShortDate(iso: string | null): string {
+  if (!iso) return '—';
+  return iso.slice(0, 10);
+}
+
+async function resolveAvatarUrls(list: RoleScopedStudentDto[]) {
+  const pending = list.filter((s) => s.avatarKey && !avatarUrlMap[s.id]);
+  await Promise.all(
+    pending.map(async (student) => {
+      if (!student.avatarKey) return;
+      try {
+        const res = await getPrivateReadUrl({
+          key: student.avatarKey,
+          resourceType: 'student_profile',
+          resourceId: student.id,
+        });
+        if (res.readUrl) {
+          avatarUrlMap[student.id] = res.readUrl;
+        }
+      } catch {
+        // Fallback silently to initial circle when presigned URL is unavailable.
+      }
+    })
+  );
+}
 
 async function loadStudents() {
   loading.value = true;
   errorMessage.value = '';
   try {
     if (role.value === 'parent') {
-      students.value = await listParentStudents(includeArchived.value);
+      students.value = await listParentStudents(true);
+      await resolveAvatarUrls(students.value);
     } else if (role.value === 'monitor') {
-      students.value = await listMonitorTrialStudents();
+      const [allList, trialList] = await Promise.all([
+        listMonitorStudents().catch(() => [] as MonitorStudentDto[]),
+        listMonitorTrialStudents().catch(() => [] as MonitorStudentDto[]),
+      ]);
+      const merged = new Map<string, MonitorStudentDto>();
+      for (const item of [...allList, ...trialList]) {
+        merged.set(item.id, item);
+      }
+      students.value = Array.from(merged.values());
+      await resolveAvatarUrls(students.value);
     } else if (role.value === 'teacher') {
       students.value = await listTeacherStudents();
+      await resolveAvatarUrls(students.value);
     } else {
-      adminSegments.value = await listAdminTrialSegments();
+      const [allList, segments] = await Promise.all([
+        listAdminStudents().catch(() => [] as AdminStudentDto[]),
+        listAdminTrialSegments(),
+      ]);
+      adminSegments.value = segments;
+      const merged = new Map<string, AdminStudentDto>();
+      for (const item of [
+        ...allList,
+        ...segments.pendingClaim,
+        ...segments.inTrial,
+        ...segments.converted,
+        ...segments.archived,
+      ]) {
+        merged.set(item.id, item);
+      }
+      adminAllStudents.value = Array.from(merged.values());
+      await resolveAvatarUrls(adminAllStudents.value);
     }
   } catch (err) {
     errorMessage.value = err instanceof Error ? err.message : t('common.loadFailed');
@@ -521,44 +1237,136 @@ async function loadStudents() {
   }
 }
 
+function resetStaffFilters() {
+  searchQuery.value = '';
+  activeAdminTab.value = 'all';
+  activeMonitorTab.value = 'all';
+}
+
 function openDrawer(id: string) {
   drawerStudentId.value = id;
   drawerVisible.value = true;
 }
 
+function isSlotSelected(dayOfWeek: number, period: SchedulePeriod): boolean {
+  return officialForm.preferredScheduleSlots.some(
+    (s) => s.dayOfWeek === dayOfWeek && s.period === period
+  );
+}
+
+function toggleScheduleSlot(dayOfWeek: number, period: SchedulePeriod) {
+  if (editingStudentId.value) return;
+  const idx = officialForm.preferredScheduleSlots.findIndex(
+    (s) => s.dayOfWeek === dayOfWeek && s.period === period
+  );
+  if (idx >= 0) {
+    officialForm.preferredScheduleSlots.splice(idx, 1);
+  } else if (officialForm.preferredScheduleSlots.length < 28) {
+    officialForm.preferredScheduleSlots.push({ dayOfWeek, period });
+  }
+}
+
+function mapDbSlotsToInputs(slots: PreferredScheduleSlotDto[]): ScheduleSlotPreferenceInput[] {
+  const result: ScheduleSlotPreferenceInput[] = [];
+  for (const slot of slots) {
+    const period = START_TIME_TO_PERIOD[slot.startTime];
+    if (period) {
+      result.push({ dayOfWeek: slot.weekday, period });
+    }
+  }
+  return result;
+}
+
 function openCreateOfficialModal() {
   editingStudentId.value = null;
+  editingLockedNickname.value = '';
   nicknameCheckResult.value = null;
+  checkingNickname.value = false;
   officialModalError.value = '';
   officialFieldErrors.value = {};
   officialForm.realName = '';
   officialForm.englishName = '';
   officialForm.surnameInitial = '';
   officialForm.nicknameSuffix = '';
-  officialForm.age = 8;
+  officialForm.age = '';
+  officialForm.gender = 'undisclosed';
+  officialForm.avatarKey = null;
+  officialForm.preferredScheduleSlots = [];
+  officialAvatarPreviewUrl.value = '';
   officialModalVisible.value = true;
 }
 
 function openEditOfficialModal(student: ParentStudentDto) {
   editingStudentId.value = student.id;
+  editingLockedNickname.value = student.nickname;
   nicknameCheckResult.value = null;
+  checkingNickname.value = false;
   officialModalError.value = '';
   officialFieldErrors.value = {};
   officialForm.realName = student.realName;
+  officialForm.englishName = student.englishName;
+  officialForm.surnameInitial = student.surnameInitial;
+  officialForm.nicknameSuffix = student.nicknameSuffix ?? '';
   officialForm.age = student.age;
+  officialForm.gender = student.gender ?? 'undisclosed';
+  officialForm.avatarKey = student.avatarKey ?? null;
+  officialForm.preferredScheduleSlots = mapDbSlotsToInputs(student.preferredScheduleSlots ?? []);
+  officialAvatarPreviewUrl.value = avatarUrlMap[student.id] ?? '';
   officialModalVisible.value = true;
 }
 
-async function handleCheckNickname() {
-  if (!previewCanonicalNickname.value) return;
+function handleOfficialAvatarSelect(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+  pendingAvatarFile.value = file;
+  cropperVisible.value = true;
+}
+
+async function handleAvatarCropped(payload: { blob: Blob; fileName: string }) {
+  uploadingAvatar.value = true;
   officialModalError.value = '';
   try {
-    nicknameCheckResult.value = await checkNicknameAvailability(previewCanonicalNickname.value);
+    const key = await uploadProportionalWebpAsset(
+      payload.blob,
+      'student_avatar',
+      payload.fileName || 'avatar.webp'
+    );
+    officialForm.avatarKey = key;
+    officialAvatarPreviewUrl.value = URL.createObjectURL(payload.blob);
+    cropperVisible.value = false;
   } catch (err) {
-    const parsed = parseApiFormError(err);
-    officialModalError.value = parsed.summary || (err instanceof Error ? err.message : t('common.loadFailed'));
+    officialModalError.value = err instanceof Error ? err.message : t('common.saveFailed');
+  } finally {
+    uploadingAvatar.value = false;
   }
 }
+
+watch(previewCanonicalNickname, (nextNick) => {
+  if (nicknameDebounceTimer) {
+    clearTimeout(nicknameDebounceTimer);
+    nicknameDebounceTimer = null;
+  }
+  if (editingStudentId.value || !officialModalVisible.value) {
+    return;
+  }
+  if (!nextNick || !/^[A-Za-z]{1,24}[A-Z][a-z]{0,2}\d{1,2}$/.test(nextNick)) {
+    nicknameCheckResult.value = null;
+    checkingNickname.value = false;
+    return;
+  }
+  checkingNickname.value = true;
+  nicknameDebounceTimer = setTimeout(async () => {
+    try {
+      nicknameCheckResult.value = await checkNicknameAvailability(nextNick);
+    } catch {
+      nicknameCheckResult.value = null;
+    } finally {
+      checkingNickname.value = false;
+    }
+  }, 350);
+});
 
 function validateOfficialForm(): boolean {
   const errors: Record<string, string> = {};
@@ -574,7 +1382,7 @@ function validateOfficialForm(): boolean {
     }
   }
   const ageNum = Number(officialForm.age);
-  if (!Number.isFinite(ageNum) || ageNum < 1 || ageNum > 99) {
+  if (officialForm.age === '' || !Number.isFinite(ageNum) || ageNum < 1 || ageNum > 99) {
     errors.age = t('students.validation.ageRange');
   }
   officialFieldErrors.value = errors;
@@ -597,14 +1405,21 @@ async function submitOfficialModal() {
       await updateParentStudent(editingStudentId.value, {
         realName: officialForm.realName.trim(),
         age: Number(officialForm.age),
+        gender: officialForm.gender,
+        ...(officialForm.avatarKey !== null ? { avatarKey: officialForm.avatarKey } : {}),
       });
     } else {
       await createParentStudent({
         realName: officialForm.realName.trim(),
         englishName: officialForm.englishName.trim(),
-        surnameInitial: officialForm.surnameInitial.trim(),
-        nicknameSuffix: officialForm.nicknameSuffix.trim(),
+        surnameInitial: officialForm.surnameInitial.trim().toUpperCase(),
+        nicknameSuffix: officialForm.nicknameSuffix.trim().toLowerCase(),
         age: Number(officialForm.age),
+        gender: officialForm.gender,
+        ...(officialForm.avatarKey ? { avatarKey: officialForm.avatarKey } : {}),
+        ...(officialForm.preferredScheduleSlots.length > 0
+          ? { preferredScheduleSlots: officialForm.preferredScheduleSlots }
+          : {}),
       });
     }
     officialModalVisible.value = false;
@@ -626,6 +1441,7 @@ async function submitOfficialModal() {
 }
 
 function openSelfClaimModal() {
+  selfClaimStep.value = 1;
   selfClaimPreview.value = null;
   selfClaimModalError.value = '';
   selfClaimFieldErrors.value = {};
@@ -662,6 +1478,7 @@ async function handlePreviewSelfClaim() {
       selfClaimForm.nickname.trim(),
       selfClaimForm.contactLast4.trim()
     );
+    selfClaimStep.value = 2;
   } catch (err) {
     const parsed = parseApiFormError(err, {
       nickname: t('students.fields.nickname'),
@@ -698,17 +1515,36 @@ async function handleConfirmSelfClaim() {
 }
 
 function openCreateTrialModal() {
+  trialMode.value = 'full';
   trialModalError.value = '';
   trialFieldErrors.value = {};
   trialForm.canonicalNickname = '';
+  trialForm.realName = '';
+  trialForm.englishName = '';
+  trialForm.surnameInitial = '';
+  trialForm.nicknameSuffix = '';
+  trialForm.age = '';
   trialForm.trialContact = '';
   trialModalVisible.value = true;
 }
 
 function validateTrialForm(): boolean {
   const errors: Record<string, string> = {};
-  if (!trialForm.canonicalNickname.trim()) {
-    errors.canonicalNickname = t('common.fieldRequired', { field: t('students.fields.nickname') });
+  if (trialMode.value === 'quick') {
+    if (!trialForm.canonicalNickname.trim()) {
+      errors.canonicalNickname = t('common.fieldRequired', { field: t('students.fields.nickname') });
+    }
+  } else {
+    if (!trialForm.englishName.trim()) {
+      errors.englishName = t('common.fieldRequired', { field: t('students.fields.englishName') });
+    }
+    if (!trialForm.surnameInitial.trim()) {
+      errors.surnameInitial = t('common.fieldRequired', { field: t('students.fields.surnameInitial') });
+    }
+    const ageNum = Number(trialForm.age);
+    if (trialForm.age === '' || !Number.isFinite(ageNum) || ageNum < 1 || ageNum > 99) {
+      errors.age = t('students.validation.ageRange');
+    }
   }
   if (!trialForm.trialContact.trim()) {
     errors.trialContact = t('common.fieldRequired', { field: t('students.fields.trialContact') });
@@ -729,11 +1565,21 @@ async function submitTrialModal() {
   trialModalError.value = '';
   trialFieldErrors.value = {};
   try {
-    const payload = {
-      mode: 'quick' as const,
-      canonicalNickname: trialForm.canonicalNickname.trim(),
-      trialContact: trialForm.trialContact.trim(),
-    };
+    const payload: CreateTrialStudentPayload =
+      trialMode.value === 'quick'
+        ? {
+            mode: 'quick',
+            canonicalNickname: trialForm.canonicalNickname.trim(),
+            trialContact: trialForm.trialContact.trim(),
+          }
+        : {
+            realName: trialForm.realName.trim(),
+            englishName: trialForm.englishName.trim(),
+            surnameInitial: trialForm.surnameInitial.trim().toUpperCase(),
+            nicknameSuffix: trialForm.nicknameSuffix.trim().toLowerCase(),
+            age: Number(trialForm.age),
+            trialContact: trialForm.trialContact.trim(),
+          };
     if (role.value === 'admin') {
       await createAdminTrialStudent(payload);
     } else {
@@ -744,6 +1590,10 @@ async function submitTrialModal() {
   } catch (err) {
     const parsed = parseApiFormError(err, {
       canonicalNickname: t('students.fields.nickname'),
+      englishName: t('students.fields.englishName'),
+      surnameInitial: t('students.fields.surnameInitial'),
+      nicknameSuffix: t('students.fields.nicknameSuffix'),
+      age: t('students.fields.age'),
       trialContact: t('students.fields.trialContact'),
     });
     trialFieldErrors.value = parsed.fieldErrors;
@@ -808,32 +1658,33 @@ async function submitClaimByEmail() {
   }
 }
 
-async function handleArchive(id: string) {
-  if (role.value === 'teacher') return;
-  try {
-    await archiveStudent(role.value, id);
-    await loadStudents();
-  } catch (err) {
-    errorMessage.value = err instanceof Error ? err.message : t('common.saveFailed');
-  }
+function openConfirmAction(action: ConfirmActionType, student: RoleScopedStudentDto) {
+  confirmModalError.value = '';
+  confirmTarget.value = { action, student };
+  confirmModalVisible.value = true;
 }
 
-async function handleReactivate(id: string) {
-  if (role.value === 'teacher') return;
+async function executeConfirmAction() {
+  if (!confirmTarget.value) return;
+  const { action, student } = confirmTarget.value;
+  executingConfirm.value = true;
+  confirmModalError.value = '';
   try {
-    await reactivateStudent(role.value, id);
+    if (action === 'archive') {
+      if (role.value === 'teacher') return;
+      await archiveStudent(role.value, student.id);
+    } else if (action === 'reactivate') {
+      if (role.value === 'teacher') return;
+      await reactivateStudent(role.value, student.id);
+    } else {
+      await deleteParentStudent(student.id);
+    }
+    confirmModalVisible.value = false;
     await loadStudents();
   } catch (err) {
-    errorMessage.value = err instanceof Error ? err.message : t('common.saveFailed');
-  }
-}
-
-async function handleDelete(id: string) {
-  try {
-    await deleteParentStudent(id);
-    await loadStudents();
-  } catch (err) {
-    errorMessage.value = err instanceof Error ? err.message : t('common.saveFailed');
+    confirmModalError.value = err instanceof Error ? err.message : t('common.saveFailed');
+  } finally {
+    executingConfirm.value = false;
   }
 }
 
@@ -841,7 +1692,17 @@ onMounted(() => {
   void loadStudents();
 });
 
+onBeforeUnmount(() => {
+  if (nicknameDebounceTimer) {
+    clearTimeout(nicknameDebounceTimer);
+  }
+});
+
 watch(role, () => {
+  searchQuery.value = '';
+  selectedChildId.value = 'all';
+  activeAdminTab.value = 'all';
+  activeMonitorTab.value = 'all';
   void loadStudents();
 });
 </script>

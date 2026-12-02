@@ -30,6 +30,11 @@ export interface UserInfo {
   phone?: string;
   username?: string;
   nickname?: string;
+  first_name?: string;
+  last_name?: string;
+  firstName?: string;
+  lastName?: string;
+  gender?: string;
   avatar?: string;
   avatar_url?: string;
 }
@@ -236,19 +241,32 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  async function updateProfile(data: { nickname?: string; avatar?: string; gender?: string }) {
+  async function updateProfile(data: {
+    nickname?: string;
+    firstName?: string;
+    lastName?: string;
+    avatar?: string;
+    gender?: string;
+  }) {
     await apiUpdateUser({
       nickname: data.nickname,
       username: data.nickname,
+      firstName: data.firstName,
+      lastName: data.lastName,
       avatar: data.avatar,
       gender: data.gender,
     });
     if (userInfo.value) {
       setUserInfo({
         ...userInfo.value,
-        nickname: data.nickname || userInfo.value.nickname,
-        avatar: data.avatar || userInfo.value.avatar,
-        avatar_url: data.avatar || userInfo.value.avatar_url,
+        nickname: data.nickname ?? userInfo.value.nickname,
+        firstName: data.firstName ?? userInfo.value.firstName,
+        lastName: data.lastName ?? userInfo.value.lastName,
+        first_name: data.firstName ?? userInfo.value.first_name,
+        last_name: data.lastName ?? userInfo.value.last_name,
+        gender: data.gender ?? userInfo.value.gender,
+        avatar: data.avatar ?? userInfo.value.avatar,
+        avatar_url: data.avatar ?? userInfo.value.avatar_url,
       });
     }
   }

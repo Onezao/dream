@@ -26,6 +26,14 @@ const workerEnvSchema = z
     TASK_RELAY_QUEUE_NAME: z.string().default('dream-cron-jobs'),
     TASK_RELAY_INBOUND_SECRET: z.string().optional(),
     WORKER_PUBLIC_BASE_URL: z.string().optional(),
+    EMAIL_API_KEY: z.string().optional(),
+    EMAIL_SENDER_EMAIL: z
+      .preprocess(
+        (val) => (typeof val === 'string' ? val.replace(/['"]/g, '').trim() : val),
+        z.string().email()
+      )
+      .default('hai@topee.top'),
+    EMAIL_SENDER_NAME: z.string().default('Topee'),
   })
   .superRefine((val, ctx) => {
     if (val.NODE_ENV !== 'production') {

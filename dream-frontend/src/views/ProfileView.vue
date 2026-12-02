@@ -18,7 +18,7 @@
         <button
           type="button"
           data-testid="profile-avatar-edit-btn"
-          class="absolute inset-x-0 bottom-0 bg-slate-900/75 py-0.5 text-center text-[10px] font-semibold text-white"
+          class="absolute inset-x-0 bottom-0 bg-slate-900/75 py-0.5 text-center text-[12px] font-semibold text-white"
           @click="openEdit('avatar')"
         >
           {{ t('auth.profile.modify') }}
@@ -37,7 +37,7 @@
           <button
             type="button"
             data-testid="profile-nickname-edit-btn"
-            class="inline-flex h-6 items-center gap-1 rounded-full border border-slate-200 bg-white px-2 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+            class="inline-flex h-6 items-center gap-1 rounded-full border border-slate-200 bg-white px-2 text-[12px] font-semibold text-slate-700 hover:bg-slate-50"
             @click="openEdit('nickname')"
           >
             <t-icon name="edit" size="12px" />
@@ -49,13 +49,13 @@
         </p>
         <div class="mt-1.5 flex flex-wrap items-center gap-1.5">
           <span
-            class="inline-flex items-center rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[11px] font-bold text-indigo-700"
+            class="inline-flex items-center rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[12px] font-bold text-indigo-700"
           >
             {{ t(`workspace.${authStore.primaryRole}`) }}
           </span>
           <span
             v-if="authStore.isPermanentPrimary"
-            class="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-800"
+            class="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[12px] font-bold text-amber-800"
           >
             {{ t('workspace.permanentMasterBadge') }}
           </span>
@@ -196,8 +196,9 @@
         <!-- Sign Out -->
         <button
           type="button"
+          data-testid="profile-signout-btn"
           class="flex min-h-[52px] w-full items-center justify-between gap-2 px-3.5 py-3 text-left transition hover:bg-rose-50/70"
-          @click="handleLogout"
+          @click="signOutConfirmVisible = true"
         >
           <div class="flex min-w-0 items-center gap-3">
             <span
@@ -275,12 +276,48 @@
     <!-- Edit Nickname / Avatar Popup Sheet -->
     <DreamBottomSheet v-model:visible="editPopup.visible" :title="editPopup.title">
       <div class="space-y-4">
-        <DreamFormInput
-          v-if="editPopup.type === 'nickname'"
-          v-model="editForm.nickname"
-          :label="t('auth.profile.editNickname')"
-          :placeholder="t('auth.profile.editNicknamePlaceholder')"
-        />
+        <div v-if="editPopup.type === 'nickname'" class="space-y-4">
+          <DreamFormInput
+            v-model="editForm.nickname"
+            :label="t('auth.profile.editNickname')"
+            :placeholder="t('auth.profile.editNicknamePlaceholder')"
+          />
+
+          <div class="grid grid-cols-2 gap-3">
+            <DreamFormInput
+              v-model="editForm.firstName"
+              :label="t('auth.profile.firstName')"
+              :placeholder="t('auth.profile.firstNamePlaceholder')"
+            />
+            <DreamFormInput
+              v-model="editForm.lastName"
+              :label="t('auth.profile.lastName')"
+              :placeholder="t('auth.profile.lastNamePlaceholder')"
+            />
+          </div>
+
+          <div class="space-y-1.5">
+            <label class="block px-0.5 text-[12px] font-bold text-slate-600">
+              {{ t('auth.profile.gender') }}
+            </label>
+            <div class="grid grid-cols-3 gap-2">
+              <button
+                v-for="opt in genderOptions"
+                :key="opt.value"
+                type="button"
+                class="min-h-[40px] rounded-xl border px-3 text-[13px] font-semibold transition"
+                :class="
+                  editForm.gender === opt.value
+                    ? 'border-indigo-500 bg-indigo-50/60 text-indigo-950 ring-1 ring-indigo-500'
+                    : 'border-slate-200 bg-slate-50/60 text-slate-700 hover:bg-slate-100'
+                "
+                @click="editForm.gender = editForm.gender === opt.value ? '' : opt.value"
+              >
+                {{ opt.label }}
+              </button>
+            </div>
+          </div>
+        </div>
 
         <div v-if="editPopup.type === 'avatar'" class="space-y-4">
           <div class="flex items-center gap-4">
@@ -334,22 +371,73 @@
         <p class="text-[12px] font-medium text-slate-600">
           {{ t('profileMenu.wechatQrModalHint') }}
         </p>
+        <div
+          v-if="wechatQrPreviewUrl"
+          class="flex flex-col items-center gap-2 rounded-2xl border border-slate-200 bg-slate-50 p-4"
+        >
+          <img
+            :src="wechatQrPreviewUrl"
+            alt="WeChat QR"
+            class="h-44 w-44 rounded-xl border border-slate-200 bg-white object-contain"
+          />
+        </div>
         <label
           for="monitor-wechat-qr-input"
           class="inline-flex h-11 min-h-[44px] w-full cursor-pointer items-center justify-center rounded-xl border border-indigo-600 bg-indigo-50/50 px-4 text-[13px] font-bold text-indigo-700 hover:bg-indigo-50"
         >
-          {{ uploadingWechatQr ? t('common.loading') : t('profileMenu.wechatQrUploadBtn') }}
+          {{
+            uploadingWechatQr
+              ? t('common.loading')
+              : wechatQrUploaded || wechatQrPreviewUrl
+                ? t('staff.wechatQrReplace')
+                : t('profileMenu.wechatQrUploadBtn')
+          }}
           <input
             id="monitor-wechat-qr-input"
             type="file"
             accept="image/*"
             class="hidden"
-            :disabled="uploadingWechatQr"
+            :disabled="uploadingWechatQr || clearingWechatQr"
             @change="handleWechatQrUpload"
           />
         </label>
+        <DreamButton
+          v-if="wechatQrUploaded || wechatQrPreviewUrl"
+          variant="danger"
+          block
+          :loading="clearingWechatQr"
+          :disabled="uploadingWechatQr"
+          @click="handleClearWechatQr"
+        >
+          {{ t('profileMenu.wechatQrClearBtn') }}
+        </DreamButton>
       </div>
     </DreamBottomSheet>
+
+    <!-- Sign Out Confirmation Modal -->
+    <DreamModal
+      v-model:visible="signOutConfirmVisible"
+      :title="t('auth.profile.signOutConfirmTitle')"
+      :subtitle="t('auth.profile.signOutConfirmDesc')"
+    >
+      <template #footer>
+        <DreamButton
+          variant="secondary"
+          :disabled="signingOut"
+          @click="signOutConfirmVisible = false"
+        >
+          {{ t('common.cancel') }}
+        </DreamButton>
+        <DreamButton
+          variant="danger"
+          data-testid="profile-signout-confirm-btn"
+          :loading="signingOut"
+          @click="handleLogout"
+        >
+          {{ t('profileMenu.signOut') }}
+        </DreamButton>
+      </template>
+    </DreamModal>
 
     <!-- Account Avatar Cropper Modal -->
     <AvatarCropperModal
@@ -363,21 +451,21 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { Toast, Icon as TIcon } from 'tdesign-mobile-vue';
 import { useAuthStore } from '../stores/auth';
 import { useProfileStore } from '../stores/profile';
 import { updateMePreferences, requestAvatarUploadUrl } from '../api/auth';
-import { uploadFileToPresignedUrl } from '../api/file';
+import { getPrivateReadUrl, uploadFileToPresignedUrl } from '../api/file';
 import { updateMyMonitorQr, uploadProportionalWebpAsset } from '../api/staff';
 import { setLocale, type SupportedLocale } from '../i18n';
 import { resolveApiErrorMessage } from '../utils/apiError';
 import { clearL3Snapshots } from '../utils/l3Cache';
 import { maskEmail } from '../utils/password';
 import AvatarCropperModal from '../components/AvatarCropperModal.vue';
-import { DreamBottomSheet, DreamButton, DreamCard, DreamFormInput } from '../components/ui';
+import { DreamBottomSheet, DreamButton, DreamCard, DreamFormInput, DreamModal } from '../components/ui';
 
 interface MenuItem {
   key: string;
@@ -415,7 +503,11 @@ const accountCropperVisible = ref(false);
 const accountCropperFile = ref<File | null>(null);
 const wechatQrVisible = ref(false);
 const uploadingWechatQr = ref(false);
+const clearingWechatQr = ref(false);
 const wechatQrUploaded = ref(false);
+const wechatQrPreviewUrl = ref('');
+const signOutConfirmVisible = ref(false);
+const signingOut = ref(false);
 
 const editPopup = reactive({
   visible: false,
@@ -425,8 +517,17 @@ const editPopup = reactive({
 
 const editForm = reactive({
   nickname: '',
+  firstName: '',
+  lastName: '',
+  gender: '',
   avatar: '',
 });
+
+const genderOptions = computed(() => [
+  { value: 'male', label: t('auth.profile.genderMale') },
+  { value: 'female', label: t('auth.profile.genderFemale') },
+  { value: 'undisclosed', label: t('auth.profile.genderUndisclosed') },
+]);
 
 const kidsDesc = computed(() =>
   profileStore.profileCount > 0
@@ -628,7 +729,7 @@ const roleSections = computed<MenuSection[]>(() => {
             icon: 'wallet',
             title: t('profileMenu.weeklyPayReconcile'),
             desc: t('profileMenu.weeklyPayReconcileDesc'),
-            to: '/teacher/schedule',
+            to: '/finance/salary-reports',
           },
         ],
       },
@@ -739,6 +840,21 @@ async function handleAccountAvatarCropped(payload: { blob: Blob; fileName: strin
   }
 }
 
+onBeforeUnmount(() => {
+  revokeQrPreviewUrl();
+});
+
+function revokeQrPreviewUrl() {
+  if (
+    wechatQrPreviewUrl.value &&
+    wechatQrPreviewUrl.value.startsWith('blob:') &&
+    typeof URL !== 'undefined' &&
+    typeof URL.revokeObjectURL === 'function'
+  ) {
+    URL.revokeObjectURL(wechatQrPreviewUrl.value);
+  }
+}
+
 async function handleWechatQrUpload(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
@@ -747,9 +863,19 @@ async function handleWechatQrUpload(event: Event): Promise<void> {
   uploadingWechatQr.value = true;
   try {
     const key = await uploadProportionalWebpAsset(file, 'monitor_wechat_qr', `${file.name}.webp`);
-    await updateMyMonitorQr(key);
+    const updated = await updateMyMonitorQr(key);
+    revokeQrPreviewUrl();
+    if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+      wechatQrPreviewUrl.value = URL.createObjectURL(file);
+    } else if (updated.wechatQrKey && updated.id) {
+      const readRes = await getPrivateReadUrl({
+        key: updated.wechatQrKey,
+        resourceType: 'monitor_profile',
+        resourceId: updated.id,
+      });
+      wechatQrPreviewUrl.value = readRes.readUrl;
+    }
     wechatQrUploaded.value = true;
-    wechatQrVisible.value = false;
     Toast({ message: t('profileMenu.wechatQrUploadedSuccess'), theme: 'success' });
   } catch (error: unknown) {
     const errData = (error as { response?: { data?: unknown } })?.response?.data;
@@ -766,12 +892,40 @@ async function handleWechatQrUpload(event: Event): Promise<void> {
   }
 }
 
+async function handleClearWechatQr(): Promise<void> {
+  if (clearingWechatQr.value) return;
+  clearingWechatQr.value = true;
+  try {
+    await updateMyMonitorQr(null);
+    revokeQrPreviewUrl();
+    wechatQrPreviewUrl.value = '';
+    wechatQrUploaded.value = false;
+    Toast({ message: t('profileMenu.wechatQrClearedSuccess'), theme: 'success' });
+  } catch (error: unknown) {
+    const errData = (error as { response?: { data?: unknown } })?.response?.data;
+    Toast({
+      message: resolveApiErrorMessage(
+        errData,
+        undefined,
+        error instanceof Error ? error.message : t('common.failed')
+      ),
+      theme: 'error',
+    });
+  } finally {
+    clearingWechatQr.value = false;
+  }
+}
+
 function openEdit(type: 'nickname' | 'avatar') {
   editPopup.type = type;
   editPopup.visible = true;
   if (type === 'nickname') {
     editPopup.title = t('auth.profile.editNickname');
     editForm.nickname = authStore.userInfo?.nickname || '';
+    editForm.firstName =
+      authStore.userInfo?.firstName || authStore.userInfo?.first_name || '';
+    editForm.lastName = authStore.userInfo?.lastName || authStore.userInfo?.last_name || '';
+    editForm.gender = authStore.userInfo?.gender || '';
   } else if (type === 'avatar') {
     editPopup.title = t('auth.profile.updateAvatar');
     editForm.avatar = authStore.userInfo?.avatar || authStore.userInfo?.avatar_url || '';
@@ -787,7 +941,12 @@ async function handleSave() {
         Toast({ message: t('auth.profile.nicknameEmpty'), theme: 'error' });
         return;
       }
-      await authStore.updateProfile({ nickname: editForm.nickname.trim() });
+      await authStore.updateProfile({
+        nickname: editForm.nickname.trim(),
+        firstName: editForm.firstName.trim() || undefined,
+        lastName: editForm.lastName.trim() || undefined,
+        gender: editForm.gender || undefined,
+      });
       Toast({ message: t('auth.profile.nicknameSuccess'), theme: 'success' });
       editPopup.visible = false;
     } else if (editPopup.type === 'avatar') {
@@ -844,8 +1003,15 @@ async function handleClearCache() {
 }
 
 async function handleLogout() {
-  await authStore.logout();
-  Toast({ message: t('auth.profile.logoutSuccess'), theme: 'success' });
-  await router.push('/login');
+  if (signingOut.value) return;
+  signingOut.value = true;
+  try {
+    await authStore.logout();
+    signOutConfirmVisible.value = false;
+    Toast({ message: t('auth.profile.logoutSuccess'), theme: 'success' });
+    await router.push('/login');
+  } finally {
+    signingOut.value = false;
+  }
 }
 </script>

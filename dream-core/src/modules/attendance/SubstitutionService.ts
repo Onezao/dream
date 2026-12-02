@@ -1,0 +1,1064 @@
+/** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
+
+import type { PoolClient } from 'pg';
+import {
+  ApiError,
+  DatabaseService,
+  executeTx as defaultExecuteTx,
+} from '@topeetop/shared-core';
+import { AttendanceAnomalyMapper } from '../../db/AttendanceAnomalyMapper.js';
+import { EntityStateLogMapper } from '../../db/EntityStateLogMapper.js';
+import { OperationRecordMapper } from '../../db/OperationRecordMapper.js';
+import {
+  type SubstitutionAttribution,
+  SubstitutionTicketMapper,
+} from '../../db/SubstitutionTicketMapper.js';
+import { TeacherLeaveRequestMapper } from '../../db/TeacherLeaveRequestMapper.js';
+import { TeacherLeaveSlotMapper } from '../../db/TeacherLeaveSlotMapper.js';
+import { TeacherSlotOccupancyMapper } from '../../db/TeacherSlotOccupancyMapper.js';
+import { TimeslotMapper } from '../../db/TimeslotMapper.js';
+import type { TimeslotRecord } from '../orders/orders.types.js';
+import {
+  type AssignSubstitutionInput,
+  AssignSubstitutionSchema,
+  type AttendanceActorContext,
+  type CandidateTeacherPoolPort,
+  type ClassOwnershipQueryPort,
+  computeHoursBeforeStart,
+  CrossMonitorRescueGuard,
+  deriveTimeWindowBucket,
+  getNaturalMondayUtc8,
+  type M4AttendanceNotificationPort,
+  type OneStepSubstitutionInput,
+  OneStepSubstitutionSchema,
+  type RevokeSubstitutionInput,
+  RevokeSubstitutionSchema,
+  type TeacherOwnershipQueryPort,
+  type AttendanceTeacherPricingQueryPort,
+} from './attendance.types.js';
+
+export interface CandidateTeacherRankedItem {
+  teacherId: string;
+  displayName: string;
+  priceTierPoints: number | null;
+  tierDelta: number | null;
+  hasTaughtBefore: boolean;
+  weeklyBookedCount: number;
+  isCrossHighTier: boolean;
+}
+
+export interface SubstitutionServiceDeps {
+  db?: DatabaseService;
+  timeslotMapper?: TimeslotMapper;
+  occupancyMapper?: TeacherSlotOccupancyMapper;
+  substitutionTicketMapper?: SubstitutionTicketMapper;
+  teacherLeaveRequestMapper?: TeacherLeaveRequestMapper;
+  teacherLeaveSlotMapper?: TeacherLeaveSlotMapper;
+  attendanceAnomalyMapper?: AttendanceAnomalyMapper;
+  operationRecordMapper?: OperationRecordMapper;
+  entityStateLogMapper?: EntityStateLogMapper;
+  candidateTeacherPoolPort?: CandidateTeacherPoolPort;
+  teacherPricingQueryPort?: AttendanceTeacherPricingQueryPort;
+  teacherOwnershipPort?: TeacherOwnershipQueryPort;
+  classOwnershipPort?: ClassOwnershipQueryPort;
+  notificationPort?: M4AttendanceNotificationPort;
+  now?: () => Date;
+}
+
+function addDaysIsoDate(isoDate: string, days: number): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + days));
+  return dt.toISOString().slice(0, 10);
+}
+
+function getTierDeltaRank(delta: number | null): number {
+  if (delta === 0) return 0;
+  if (delta === -1) return 1;
+  if (delta === 1) return 2;
+  return 3;
+}
+
+/**
+ * M3B service for smart candidate teacher ranking, one-step/two-step substitution,
+ * anti-empty-slot revocation, and 10-minute timeout release.
+ */
+export class SubstitutionService {
+  private readonly db?: DatabaseService;
+  private readonly timeslotMapper: TimeslotMapper;
+  private readonly occupancyMapper: TeacherSlotOccupancyMapper;
+  private readonly substitutionTicketMapper: SubstitutionTicketMapper;
+  private readonly teacherLeaveRequestMapper: TeacherLeaveRequestMapper;
+  private readonly teacherLeaveSlotMapper: TeacherLeaveSlotMapper;
+  private readonly attendanceAnomalyMapper: AttendanceAnomalyMapper;
+  private readonly operationRecordMapper: OperationRecordMapper;
+  private readonly entityStateLogMapper: EntityStateLogMapper;
+  private readonly candidateTeacherPoolPort?: CandidateTeacherPoolPort;
+  private readonly teacherPricingQueryPort?: AttendanceTeacherPricingQueryPort;
+  private readonly teacherOwnershipPort?: TeacherOwnershipQueryPort;
+  private readonly classOwnershipPort?: ClassOwnershipQueryPort;
+  private readonly notificationPort?: M4AttendanceNotificationPort;
+  private readonly now: () => Date;
+
+  constructor(deps: SubstitutionServiceDeps = {}) {
+    this.db = deps.db;
+    this.timeslotMapper = deps.timeslotMapper ?? new TimeslotMapper(this.db);
+    this.occupancyMapper = deps.occupancyMapper ?? new TeacherSlotOccupancyMapper(this.db);
+    this.substitutionTicketMapper =
+      deps.substitutionTicketMapper ?? new SubstitutionTicketMapper(this.db);
+    this.teacherLeaveRequestMapper =
+      deps.teacherLeaveRequestMapper ?? new TeacherLeaveRequestMapper(this.db);
+    this.teacherLeaveSlotMapper =
+      deps.teacherLeaveSlotMapper ?? new TeacherLeaveSlotMapper(this.db);
+    this.attendanceAnomalyMapper =
+      deps.attendanceAnomalyMapper ?? new AttendanceAnomalyMapper(this.db);
+    this.operationRecordMapper = deps.operationRecordMapper ?? new OperationRecordMapper(this.db);
+    this.entityStateLogMapper = deps.entityStateLogMapper ?? new EntityStateLogMapper(this.db);
+    this.candidateTeacherPoolPort = deps.candidateTeacherPoolPort;
+    this.teacherPricingQueryPort = deps.teacherPricingQueryPort;
+    this.teacherOwnershipPort = deps.teacherOwnershipPort;
+    this.classOwnershipPort = deps.classOwnershipPort;
+    this.notificationPort = deps.notificationPort;
+    this.now = deps.now ?? (() => new Date());
+  }
+
+  private async runTx<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
+    if (this.db) {
+      return this.db.executeTx(fn);
+    }
+    return defaultExecuteTx(fn);
+  }
+
+  private async resolveOwnerMonitorId(
+    ts: TimeslotRecord,
+    client: PoolClient
+  ): Promise<string | null> {
+    if (ts.slotKind === 'GROUP' && ts.classId && this.classOwnershipPort) {
+      const cls = await this.classOwnershipPort.getClassOwnership(ts.classId, client);
+      return cls.monitorProfileId;
+    }
+    if (ts.originalTeacherId && this.teacherOwnershipPort) {
+      const info = await this.teacherOwnershipPort.getTeacherOwnership(
+        ts.originalTeacherId,
+        client
+      );
+      return info.monitorProfileId;
+    }
+    return null;
+  }
+
+  /**
+   * Ranks available substitute teachers:
+   * taught before -> tier delta (0, -1, +1, other) -> weekly load ASC.
+   */
+  async findCandidateTeachers(
+    params: { timeslotIds: string[]; keyword?: string },
+    actor: AttendanceActorContext
+  ): Promise<{
+    candidates: CandidateTeacherRankedItem[];
+    requiresHighTierWarning: boolean;
+  }> {
+    if (!this.candidateTeacherPoolPort) {
+      throw new ApiError(
+        'Candidate teacher pool port is not configured',
+        503,
+        'CANDIDATE_POOL_NOT_READY'
+      );
+    }
+
+    const uniqueIds = Array.from(new Set(params.timeslotIds)).sort();
+    const now = this.now();
+
+    return this.runTx(async (client) => {
+      const timeslots = await this.timeslotMapper.findByIdsForUpdate(uniqueIds, client);
+      if (timeslots.length !== uniqueIds.length) {
+        throw new ApiError('One or more timeslots were not found', 404, 'TIMESLOT_NOT_FOUND');
+      }
+
+      const firstTs = timeslots[0];
+      const lessonDate = firstTs.lessonDate;
+      if (!lessonDate) {
+        throw new ApiError('Timeslots must be scheduled', 409, 'INVALID_TIMESLOT_STATE');
+      }
+
+      if (actor.role === 'PARENT') {
+        for (const ts of timeslots) {
+          if (!ts.lessonStartAt || computeHoursBeforeStart(ts.lessonStartAt, now) < 3) {
+            throw new ApiError(
+              'Parents cannot switch teachers within 3 hours of lesson start',
+              403,
+              'PARENT_MOVE_UNDER_3H'
+            );
+          }
+        }
+      }
+
+      const [activeTeachers, activeTiers] = await Promise.all([
+        this.candidateTeacherPoolPort!.listActiveTeachers(client),
+        this.candidateTeacherPoolPort!.listActivePriceTiers(client),
+      ]);
+
+      const excludedTeacherIds = new Set<string>();
+      for (const ts of timeslots) {
+        if (ts.originalTeacherId) excludedTeacherIds.add(ts.originalTeacherId);
+        if (ts.currentTeacherId) excludedTeacherIds.add(ts.currentTeacherId);
+      }
+
+      const keywordLower = params.keyword?.trim().toLowerCase() ?? '';
+      const eligiblePool = activeTeachers.filter((t) => {
+        if (t.status !== 'ACTIVE') return false;
+        if (excludedTeacherIds.has(t.teacherId)) return false;
+        if (t.resignationDate && lessonDate >= t.resignationDate) return false;
+        if (keywordLower && !t.displayName.toLowerCase().includes(keywordLower)) return false;
+        return true;
+      });
+
+      const slots = timeslots
+        .filter((ts) => ts.lessonDate && ts.slotStartAt)
+        .map((ts) => ({ lessonDate: ts.lessonDate!, slotStartAt: ts.slotStartAt! }));
+
+      const busyIds = await this.occupancyMapper.findBusyTeacherIdsInSlots(
+        eligiblePool.map((t) => t.teacherId),
+        slots,
+        client
+      );
+      const freeTeachers = eligiblePool.filter((t) => !busyIds.has(t.teacherId));
+
+      const effectivePointsMap = new Map<string, number | null>();
+      for (const t of freeTeachers) {
+        if (this.teacherPricingQueryPort) {
+          const eff = await this.teacherPricingQueryPort.getEffectiveTierOnDate(
+            t.teacherId,
+            lessonDate,
+            client
+          );
+          effectivePointsMap.set(t.teacherId, eff.pricePoints);
+        } else {
+          effectivePointsMap.set(t.teacherId, t.currentPricePoints);
+        }
+      }
+
+      const filteredTeachers =
+        actor.role === 'PARENT'
+          ? freeTeachers.filter(
+              (t) => effectivePointsMap.get(t.teacherId) === firstTs.priceTierPoints
+            )
+          : freeTeachers;
+
+      const sortedTiers = [...activeTiers].sort((a, b) => a.points - b.points);
+      const tsTierIdx = sortedTiers.findIndex((tier) => tier.points === firstTs.priceTierPoints);
+
+      const weekStart = getNaturalMondayUtc8(firstTs.lessonStartAt ?? now);
+      const weekEnd = addDaysIsoDate(weekStart, 6);
+
+      const [taughtBeforeSet, weeklyLoadMap] = await Promise.all([
+        this.timeslotMapper.findTaughtBeforeTeacherIds(
+          firstTs.actualStudentProfileId ?? firstTs.studentProfileId,
+          firstTs.classId,
+          client
+        ),
+        this.timeslotMapper.countWeeklyBookedByTeachers(
+          filteredTeachers.map((t) => t.teacherId),
+          weekStart,
+          weekEnd,
+          client
+        ),
+      ]);
+
+      const ranked: CandidateTeacherRankedItem[] = filteredTeachers.map((t) => {
+        const candPoints = effectivePointsMap.get(t.teacherId) ?? null;
+        const candTierIdx =
+          candPoints !== null ? sortedTiers.findIndex((tier) => tier.points === candPoints) : -1;
+        const tierDelta = tsTierIdx >= 0 && candTierIdx >= 0 ? candTierIdx - tsTierIdx : null;
+        return {
+          teacherId: t.teacherId,
+          displayName: t.displayName,
+          priceTierPoints: candPoints,
+          tierDelta,
+          hasTaughtBefore: taughtBeforeSet.has(t.teacherId),
+          weeklyBookedCount: weeklyLoadMap.get(t.teacherId) ?? 0,
+          isCrossHighTier: tierDelta !== null && tierDelta >= 2,
+        };
+      });
+
+      ranked.sort((a, b) => {
+        if (a.hasTaughtBefore !== b.hasTaughtBefore) {
+          return a.hasTaughtBefore ? -1 : 1;
+        }
+        const rankA = getTierDeltaRank(a.tierDelta);
+        const rankB = getTierDeltaRank(b.tierDelta);
+        if (rankA !== rankB) {
+          return rankA - rankB;
+        }
+        if (a.tierDelta !== null && b.tierDelta !== null && a.tierDelta !== b.tierDelta) {
+          const absDiff = Math.abs(a.tierDelta) - Math.abs(b.tierDelta);
+          if (absDiff !== 0) return absDiff;
+          return a.tierDelta - b.tierDelta;
+        }
+        if (a.weeklyBookedCount !== b.weeklyBookedCount) {
+          return a.weeklyBookedCount - b.weeklyBookedCount;
+        }
+        return a.teacherId.localeCompare(b.teacherId);
+      });
+
+      return {
+        candidates: ranked,
+        requiresHighTierWarning: ranked.some((c) => c.isCrossHighTier),
+      };
+    });
+  }
+
+  /**
+   * One-step substitution (`ASSIGN` or `LEAVE_ONLY`) for 1-4 timeslots.
+   */
+  async executeOneStep(
+    rawInput: OneStepSubstitutionInput,
+    actor: AttendanceActorContext
+  ): Promise<{
+    ticketIds: string[];
+    operationRecordId: string;
+    crossTierMarked: boolean;
+    isCrossGroupRescue: boolean;
+  }> {
+    const input = OneStepSubstitutionSchema.parse(rawInput);
+    const uniqueIds = Array.from(new Set(input.timeslotIds)).sort();
+    const now = this.now();
+
+    if (actor.role !== 'MONITOR' && actor.role !== 'ADMIN') {
+      throw new ApiError(
+        'Only monitors or administrators can execute one-step substitution',
+        403,
+        'FORBIDDEN'
+      );
+    }
+    if (input.mode === 'ASSIGN' && !input.subTeacherId) {
+      throw new ApiError(
+        'Substitute teacher ID is required when mode is ASSIGN',
+        400,
+        'SUBSTITUTE_TEACHER_REQUIRED'
+      );
+    }
+
+    const txResult = await this.runTx(async (client) => {
+      const timeslots = await this.timeslotMapper.findByIdsForUpdate(uniqueIds, client);
+      if (timeslots.length !== uniqueIds.length) {
+        throw new ApiError('One or more timeslots were not found', 404, 'TIMESLOT_NOT_FOUND');
+      }
+
+      for (const ts of timeslots) {
+        if (ts.status !== 'SCHEDULED' || !ts.lessonStartAt || !ts.lessonEndAt || !ts.lessonDate) {
+          throw new ApiError(
+            'Only scheduled timeslots support substitution',
+            409,
+            'INVALID_TIMESLOT_STATE'
+          );
+        }
+        const activeTicket = await this.substitutionTicketMapper.findActiveByTimeslotIdForUpdate(
+          ts.id,
+          client
+        );
+        if (activeTicket?.status === 'ASSIGNED') {
+          throw new ApiError(
+            'Timeslot has already been handled by another monitor',
+            409,
+            'HANDLED_BY_OTHER_MONITOR',
+            { handledByName: activeTicket.handledByName }
+          );
+        }
+      }
+
+      const ownerMonitorId = await this.resolveOwnerMonitorId(timeslots[0], client);
+      const guard = CrossMonitorRescueGuard.evaluate({
+        actor,
+        action: input.mode === 'ASSIGN' ? 'ASSIGN_SUB' : 'TEACHER_LEAVE_PROXY',
+        ownerMonitorProfileId: ownerMonitorId,
+        timeslots,
+        now,
+      });
+
+      const weekStartDate = getNaturalMondayUtc8(now);
+      const ticketIds: string[] = [];
+      let crossTierMarked = false;
+
+      if (input.mode === 'ASSIGN') {
+        const subTeacherId = input.subTeacherId!;
+        const slotRefs = timeslots.map((ts) => ({
+          lessonDate: ts.lessonDate!,
+          slotStartAt: ts.slotStartAt!,
+        }));
+        const busyIds = await this.occupancyMapper.findBusyTeacherIdsInSlots(
+          [subTeacherId],
+          slotRefs,
+          client
+        );
+        if (busyIds.has(subTeacherId)) {
+          throw new ApiError(
+            'Substitute teacher is not available for all selected slots',
+            409,
+            'SUBSTITUTE_TEACHER_NOT_AVAILABLE'
+          );
+        }
+
+        let isCrossHighTier = false;
+        if (this.teacherPricingQueryPort && this.candidateTeacherPoolPort) {
+          const [eff, tiers] = await Promise.all([
+            this.teacherPricingQueryPort.getEffectiveTierOnDate(
+              subTeacherId,
+              timeslots[0].lessonDate!,
+              client
+            ),
+            this.candidateTeacherPoolPort.listActivePriceTiers(client),
+          ]);
+          const sortedTiers = [...tiers].sort((a, b) => a.points - b.points);
+          const tsIdx = sortedTiers.findIndex((t) => t.points === timeslots[0].priceTierPoints);
+          const subIdx = sortedTiers.findIndex((t) => t.points === eff.pricePoints);
+          if (tsIdx >= 0 && subIdx >= 0 && subIdx - tsIdx >= 2) {
+            isCrossHighTier = true;
+            crossTierMarked = true;
+          }
+        }
+
+        for (const ts of timeslots) {
+          const hoursBefore = computeHoursBeforeStart(ts.lessonStartAt!, now);
+          const isUnder3h = hoursBefore < 3;
+          const attribution: SubstitutionAttribution =
+            hoursBefore < 24 ? 'TEACHER_REASON' : input.attribution ?? 'TEACHER_REASON';
+
+          await this.occupancyMapper.insertOccupanciesStrict(
+            [
+              {
+                teacherId: subTeacherId,
+                lessonDate: ts.lessonDate!,
+                slotStartAt: ts.slotStartAt!,
+                slotEndAt: ts.slotEndAt!,
+                lessonStartAt: ts.lessonStartAt!,
+                lessonEndAt: ts.lessonEndAt!,
+                occupancyKind: 'LESSON_SUB_COVER',
+                timeslotId: ts.id,
+              },
+            ],
+            client
+          );
+
+          await this.timeslotMapper.assignSubstituteTeacher(ts.id, subTeacherId, client);
+
+          let ticket = await this.substitutionTicketMapper.findActiveByTimeslotIdForUpdate(
+            ts.id,
+            client
+          );
+          if (ticket) {
+            ticket = await this.substitutionTicketMapper.markAssigned(
+              {
+                id: ticket.id,
+                substituteTeacherId: subTeacherId,
+                attribution,
+                isUnder3h,
+                isCrossGroupRescue: guard.isCrossGroupRescue,
+                isCrossHighTier,
+                handledBy: actor.accountId,
+                handledByName: actor.accountName ?? actor.accountId,
+              },
+              client
+            );
+          } else {
+            let leaveRequestId: string | null = null;
+            if (attribution === 'TEACHER_REASON' || hoursBefore < 24) {
+              const archive = await this.teacherLeaveRequestMapper.create(
+                {
+                  teacherId: ts.originalTeacherId!,
+                  lessonDate: ts.lessonDate!,
+                  sourceType: 'ONE_STEP_ARCHIVE',
+                  status: 'CLOSED',
+                  reason: input.reason,
+                  slotStarts: [ts.slotStartAt!],
+                  affectedTimeslotIds: [ts.id],
+                  createdBy: actor.accountId,
+                  createdRole: actor.role,
+                },
+                client
+              );
+              leaveRequestId = archive.id;
+            }
+            ticket = await this.substitutionTicketMapper.create(
+              {
+                timeslotId: ts.id,
+                leaveRequestId,
+                slotKind: ts.slotKind,
+                originalTeacherId: ts.originalTeacherId!,
+                substituteTeacherId: subTeacherId,
+                status: 'ASSIGNED',
+                attribution,
+                isUnder3h,
+                isCrossGroupRescue: guard.isCrossGroupRescue,
+                isCrossHighTier,
+                handledBy: actor.accountId,
+                handledByName: actor.accountName ?? actor.accountId,
+              },
+              client
+            );
+          }
+          if (ticket) {
+            ticketIds.push(ticket.id);
+          }
+
+          if (attribution === 'TEACHER_REASON' || hoursBefore < 24) {
+            await this.attendanceAnomalyMapper.create(
+              {
+                recordDomain: 'TEACHER',
+                teacherId: ts.originalTeacherId!,
+                timeslotId: ts.id,
+                slotKind: ts.slotKind,
+                anomalyType: hoursBefore < 24 ? 'IRREGULAR_DIRECT_SUB' : 'TEACHER_LEAVE',
+                timeWindowBucket: deriveTimeWindowBucket(hoursBefore),
+                hoursBeforeStart: hoursBefore,
+                isIrregularCounted: hoursBefore < 24,
+                weekStartDate,
+                sourceRole: actor.role,
+                operatorId: actor.accountId,
+                reason: input.reason,
+              },
+              client
+            );
+          }
+
+          await this.entityStateLogMapper.append(
+            {
+              entityType: 'SUBSTITUTION_TICKET',
+              entityId: ticket!.id,
+              fromStatus: null,
+              toStatus: 'ASSIGNED',
+              actorAccountId: actor.accountId,
+              reason: input.reason,
+              contextJson: { timeslotId: ts.id, subTeacherId, attribution },
+            },
+            client
+          );
+        }
+      } else {
+        for (const ts of timeslots) {
+          const hoursBefore = computeHoursBeforeStart(ts.lessonStartAt!, now);
+          const isUnder3h = hoursBefore < 3;
+
+          await this.timeslotMapper.updateLeaveState(ts.id, 'PENDING_REASSIGN', client);
+          const ticket = await this.substitutionTicketMapper.create(
+            {
+              timeslotId: ts.id,
+              slotKind: ts.slotKind,
+              originalTeacherId: ts.originalTeacherId!,
+              substituteTeacherId: null,
+              status: 'PENDING_ASSIGN',
+              attribution: null,
+              isUnder3h,
+              isCrossGroupRescue: guard.isCrossGroupRescue,
+              handledBy: actor.accountId,
+              handledByName: actor.accountName ?? actor.accountId,
+            },
+            client
+          );
+          ticketIds.push(ticket.id);
+
+          await this.attendanceAnomalyMapper.create(
+            {
+              recordDomain: 'TEACHER',
+              teacherId: ts.originalTeacherId!,
+              timeslotId: ts.id,
+              slotKind: ts.slotKind,
+              anomalyType: 'TEACHER_LEAVE',
+              timeWindowBucket: deriveTimeWindowBucket(hoursBefore),
+              hoursBeforeStart: hoursBefore,
+              isIrregularCounted: hoursBefore < 24,
+              weekStartDate,
+              sourceRole: actor.role,
+              operatorId: actor.accountId,
+              reason: input.reason,
+            },
+            client
+          );
+
+          await this.entityStateLogMapper.append(
+            {
+              entityType: 'SUBSTITUTION_TICKET',
+              entityId: ticket.id,
+              fromStatus: null,
+              toStatus: 'PENDING_ASSIGN',
+              actorAccountId: actor.accountId,
+              reason: input.reason,
+              contextJson: { timeslotId: ts.id, mode: 'LEAVE_ONLY' },
+            },
+            client
+          );
+        }
+      }
+
+      const op = await this.operationRecordMapper.append(
+        {
+          operatorId: actor.accountId,
+          operatorName: actor.accountName ?? actor.accountId,
+          operatorRole: actor.role,
+          actionType: input.mode === 'ASSIGN' ? 'ONE_STEP_SUB_ASSIGN' : 'ONE_STEP_LEAVE_ONLY',
+          targetSummary: `Timeslots x${timeslots.length}`,
+          detailSummary: `${input.mode} for ${timeslots.length} slot(s)`,
+          responsibleTeacherId: timeslots[0].originalTeacherId,
+          isUnder3h: timeslots.some((ts) => computeHoursBeforeStart(ts.lessonStartAt!, now) < 3),
+          isCrossGroupRescue: guard.isCrossGroupRescue,
+          reason: input.reason,
+          contextJson: { timeslotIds: uniqueIds, ticketIds },
+        },
+        client
+      );
+
+      return {
+        ticketIds,
+        operationRecordId: op.id,
+        crossTierMarked,
+        isCrossGroupRescue: guard.isCrossGroupRescue,
+        ownerMonitorId,
+      };
+    });
+
+    if (this.notificationPort) {
+      await this.notificationPort.dispatchAfterCommit({
+        eventType: 'ONE_STEP_SUBSTITUTION',
+        actorAccountId: actor.accountId,
+        timeslotIds: uniqueIds,
+        isCrossGroupRescue: txResult.isCrossGroupRescue,
+        origOwnerMonitorId: txResult.ownerMonitorId,
+        payload: { mode: input.mode, ticketIds: txResult.ticketIds },
+      });
+    }
+
+    return {
+      ticketIds: txResult.ticketIds,
+      operationRecordId: txResult.operationRecordId,
+      crossTierMarked: txResult.crossTierMarked,
+      isCrossGroupRescue: txResult.isCrossGroupRescue,
+    };
+  }
+
+  /**
+   * Two-step assignment for a PENDING_ASSIGN ticket (or parent >=3h same-tier self-switch).
+   */
+  async assignTicket(
+    rawInput: AssignSubstitutionInput,
+    actor: AttendanceActorContext
+  ): Promise<{
+    ticketId: string;
+    timeslotId: string;
+    substituteTeacherId: string;
+    isCrossGroupRescue: boolean;
+  }> {
+    const input = AssignSubstitutionSchema.parse(rawInput);
+    const now = this.now();
+
+    const txResult = await this.runTx(async (client) => {
+      const ticket = await this.substitutionTicketMapper.findByIdForUpdate(input.ticketId, client);
+      if (!ticket) {
+        throw new ApiError('Substitution ticket not found', 404, 'TICKET_NOT_FOUND');
+      }
+      if (ticket.status !== 'PENDING_ASSIGN') {
+        throw new ApiError(
+          'Substitution ticket has already been handled by another monitor',
+          409,
+          'HANDLED_BY_OTHER_MONITOR',
+          { handledByName: ticket.handledByName }
+        );
+      }
+
+      const ts = await this.timeslotMapper.findByIdForUpdate(ticket.timeslotId, client);
+      if (!ts || ts.status !== 'SCHEDULED' || !ts.lessonStartAt || !ts.lessonEndAt || !ts.lessonDate) {
+        throw new ApiError('Timeslot is not in a valid scheduled state', 409, 'INVALID_TIMESLOT_STATE');
+      }
+
+      const hoursBefore = computeHoursBeforeStart(ts.lessonStartAt, now);
+      let isCrossGroupRescue = false;
+      const ownerMonitorId = await this.resolveOwnerMonitorId(ts, client);
+
+      if (actor.role === 'PARENT') {
+        if (hoursBefore < 3) {
+          throw new ApiError(
+            'Parents cannot switch teachers within 3 hours of lesson start',
+            403,
+            'PARENT_MOVE_UNDER_3H'
+          );
+        }
+        if (this.teacherPricingQueryPort) {
+          const eff = await this.teacherPricingQueryPort.getEffectiveTierOnDate(
+            input.subTeacherId,
+            ts.lessonDate,
+            client
+          );
+          if (eff.pricePoints !== ts.priceTierPoints) {
+            throw new ApiError(
+              'Parents can only switch to a substitute teacher at the same price tier',
+              403,
+              'SAME_TIER_REQUIRED_FOR_PARENT'
+            );
+          }
+        }
+      } else if (actor.role === 'MONITOR') {
+        const guard = CrossMonitorRescueGuard.evaluate({
+          actor,
+          action: 'ASSIGN_SUB',
+          ownerMonitorProfileId: ownerMonitorId,
+          timeslots: [ts],
+          now,
+        });
+        isCrossGroupRescue = guard.isCrossGroupRescue;
+      } else if (actor.role !== 'ADMIN') {
+        throw new ApiError('Teachers cannot assign substitution tickets', 403, 'FORBIDDEN');
+      }
+
+      const busyIds = await this.occupancyMapper.findBusyTeacherIdsInSlots(
+        [input.subTeacherId],
+        [{ lessonDate: ts.lessonDate, slotStartAt: ts.slotStartAt! }],
+        client
+      );
+      if (busyIds.has(input.subTeacherId)) {
+        throw new ApiError(
+          'Substitute teacher is not available for this slot',
+          409,
+          'SUBSTITUTE_TEACHER_NOT_AVAILABLE'
+        );
+      }
+
+      await this.occupancyMapper.insertOccupanciesStrict(
+        [
+          {
+            teacherId: input.subTeacherId,
+            lessonDate: ts.lessonDate,
+            slotStartAt: ts.slotStartAt!,
+            slotEndAt: ts.slotEndAt!,
+            lessonStartAt: ts.lessonStartAt,
+            lessonEndAt: ts.lessonEndAt,
+            occupancyKind: 'LESSON_SUB_COVER',
+            timeslotId: ts.id,
+          },
+        ],
+        client
+      );
+
+      await this.timeslotMapper.assignSubstituteTeacher(ts.id, input.subTeacherId, client);
+
+      const attribution: SubstitutionAttribution = input.attribution ?? 'TEACHER_REASON';
+      await this.substitutionTicketMapper.markAssigned(
+        {
+          id: ticket.id,
+          substituteTeacherId: input.subTeacherId,
+          attribution,
+          isUnder3h: hoursBefore < 3,
+          isCrossGroupRescue,
+          isCrossHighTier: false,
+          handledBy: actor.accountId,
+          handledByName: actor.accountName ?? actor.accountId,
+        },
+        client
+      );
+
+      await this.entityStateLogMapper.append(
+        {
+          entityType: 'SUBSTITUTION_TICKET',
+          entityId: ticket.id,
+          fromStatus: 'PENDING_ASSIGN',
+          toStatus: 'ASSIGNED',
+          actorAccountId: actor.accountId,
+          reason: input.reason ?? 'Assign substitute teacher',
+          contextJson: { subTeacherId: input.subTeacherId },
+        },
+        client
+      );
+
+      await this.operationRecordMapper.append(
+        {
+          operatorId: actor.accountId,
+          operatorName: actor.accountName ?? actor.accountId,
+          operatorRole: actor.role,
+          actionType: 'ASSIGN_SUB',
+          targetSummary: `Ticket ${ticket.id}`,
+          detailSummary: `Assigned substitute ${input.subTeacherId} to timeslot ${ts.id}`,
+          responsibleTeacherId: ts.originalTeacherId,
+          isUnder3h: hoursBefore < 3,
+          isCrossGroupRescue,
+          reason: input.reason ?? null,
+        },
+        client
+      );
+
+      return {
+        ticketId: ticket.id,
+        timeslotId: ts.id,
+        substituteTeacherId: input.subTeacherId,
+        isCrossGroupRescue,
+        ownerMonitorId,
+      };
+    });
+
+    if (this.notificationPort) {
+      await this.notificationPort.dispatchAfterCommit({
+        eventType: 'ASSIGN_SUBSTITUTION',
+        actorAccountId: actor.accountId,
+        timeslotIds: [txResult.timeslotId],
+        isCrossGroupRescue: txResult.isCrossGroupRescue,
+        origOwnerMonitorId: txResult.ownerMonitorId,
+      });
+    }
+
+    return {
+      ticketId: txResult.ticketId,
+      timeslotId: txResult.timeslotId,
+      substituteTeacherId: txResult.substituteTeacherId,
+      isCrossGroupRescue: txResult.isCrossGroupRescue,
+    };
+  }
+
+  /**
+   * Revokes an assigned substitution ticket with anti-empty-slot branching:
+   * - If original teacher still has an active leave lock (or ONE_STEP_ARCHIVE with TEACHER_REASON),
+   *   reverts ticket to PENDING_ASSIGN and timeslot leave_state to PENDING_REASSIGN.
+   * - Otherwise cancels ticket (ADMIN_ADJUST_REVOKE) and restores original teacher with leave_state = NONE.
+   */
+  async revokeSubstitution(
+    rawInput: RevokeSubstitutionInput,
+    actor: AttendanceActorContext
+  ): Promise<{
+    ticketId: string;
+    timeslotId: string;
+    resultingTicketStatus: 'PENDING_ASSIGN' | 'CANCELLED';
+    resultingLeaveState: 'PENDING_REASSIGN' | 'NONE';
+  }> {
+    const input = RevokeSubstitutionSchema.parse(rawInput);
+    const now = this.now();
+
+    const txResult = await this.runTx(async (client) => {
+      const ticket = await this.substitutionTicketMapper.findByIdForUpdate(input.ticketId, client);
+      if (!ticket) {
+        throw new ApiError('Substitution ticket not found', 404, 'TICKET_NOT_FOUND');
+      }
+      if (ticket.status !== 'ASSIGNED') {
+        throw new ApiError(
+          'Only ASSIGNED substitution tickets can be revoked',
+          409,
+          'INVALID_TICKET_STATE'
+        );
+      }
+
+      const ts = await this.timeslotMapper.findByIdForUpdate(ticket.timeslotId, client);
+      if (!ts || ts.status !== 'SCHEDULED') {
+        throw new ApiError('Timeslot is not in a valid scheduled state', 409, 'INVALID_TIMESLOT_STATE');
+      }
+
+      const ownerMonitorId = await this.resolveOwnerMonitorId(ts, client);
+      const guard = CrossMonitorRescueGuard.evaluate({
+        actor,
+        action: 'REVOKE_SUB',
+        ownerMonitorProfileId: ownerMonitorId,
+        timeslots: [ts],
+        now,
+      });
+
+      await this.occupancyMapper.deleteByTimeslotIdAndKind(ts.id, 'LESSON_SUB_COVER', client);
+
+      const activeLeaveSlot = await this.teacherLeaveSlotMapper.findActiveByTimeslotIdForUpdate(
+        ts.id,
+        client
+      );
+      const effectiveArchive = activeLeaveSlot
+        ? null
+        : await this.teacherLeaveRequestMapper.findEffectiveArchiveForTimeslot(ts.id, client);
+
+      const stillOnLeave =
+        Boolean(activeLeaveSlot) ||
+        (Boolean(effectiveArchive) && ticket.attribution === 'TEACHER_REASON');
+
+      if (stillOnLeave) {
+        await this.substitutionTicketMapper.revertToPendingAssign(
+          {
+            id: ticket.id,
+            handledBy: actor.accountId,
+            handledByName: actor.accountName ?? actor.accountId,
+          },
+          client
+        );
+        await this.timeslotMapper.restoreOriginalTeacher(ts.id, 'PENDING_REASSIGN', client);
+        await this.entityStateLogMapper.append(
+          {
+            entityType: 'SUBSTITUTION_TICKET',
+            entityId: ticket.id,
+            fromStatus: 'ASSIGNED',
+            toStatus: 'PENDING_ASSIGN',
+            actorAccountId: actor.accountId,
+            reason: input.reason,
+          },
+          client
+        );
+      } else {
+        await this.substitutionTicketMapper.markCancelled(
+          {
+            id: ticket.id,
+            cancelCode: 'ADMIN_ADJUST_REVOKE',
+            cancelReason: input.reason,
+            handledBy: actor.accountId,
+            handledByName: actor.accountName ?? actor.accountId,
+          },
+          client
+        );
+        await this.timeslotMapper.restoreOriginalTeacher(ts.id, 'NONE', client);
+        await this.entityStateLogMapper.append(
+          {
+            entityType: 'SUBSTITUTION_TICKET',
+            entityId: ticket.id,
+            fromStatus: 'ASSIGNED',
+            toStatus: 'CANCELLED',
+            actorAccountId: actor.accountId,
+            reason: input.reason,
+          },
+          client
+        );
+      }
+
+      await this.operationRecordMapper.append(
+        {
+          operatorId: actor.accountId,
+          operatorName: actor.accountName ?? actor.accountId,
+          operatorRole: actor.role,
+          actionType: 'REVOKE_SUB',
+          targetSummary: `Ticket ${ticket.id}`,
+          detailSummary: stillOnLeave
+            ? `Revoked substitute; reverted timeslot ${ts.id} to PENDING_REASSIGN`
+            : `Revoked substitute; restored original teacher on ${ts.id}`,
+          responsibleTeacherId: ts.originalTeacherId,
+          isUnder3h: ts.lessonStartAt ? computeHoursBeforeStart(ts.lessonStartAt, now) < 3 : false,
+          isCrossGroupRescue: guard.isCrossGroupRescue,
+          reason: input.reason,
+        },
+        client
+      );
+
+      return {
+        ticketId: ticket.id,
+        timeslotId: ts.id,
+        resultingTicketStatus: stillOnLeave
+          ? ('PENDING_ASSIGN' as const)
+          : ('CANCELLED' as const),
+        resultingLeaveState: stillOnLeave ? ('PENDING_REASSIGN' as const) : ('NONE' as const),
+        isCrossGroupRescue: guard.isCrossGroupRescue,
+        ownerMonitorId,
+      };
+    });
+
+    if (this.notificationPort) {
+      await this.notificationPort.dispatchAfterCommit({
+        eventType: 'REVOKE_SUBSTITUTION',
+        actorAccountId: actor.accountId,
+        timeslotIds: [txResult.timeslotId],
+        isCrossGroupRescue: txResult.isCrossGroupRescue,
+        origOwnerMonitorId: txResult.ownerMonitorId,
+      });
+    }
+
+    return {
+      ticketId: txResult.ticketId,
+      timeslotId: txResult.timeslotId,
+      resultingTicketStatus: txResult.resultingTicketStatus,
+      resultingLeaveState: txResult.resultingLeaveState,
+    };
+  }
+
+  /**
+   * Releases 1v1 SCHEDULED + PENDING_REASSIGN timeslots whose lesson_end_at <= now.
+   * Intended for 10-minute TaskRelay cron job (`pollLeaveAndHold.job.ts`).
+   */
+  async releaseExpiredPendingSubstitutions(
+    referenceNow?: Date
+  ): Promise<{ releasedTimeslotIds: string[] }> {
+    const now = referenceNow ?? this.now();
+    const expiredCandidates = await this.timeslotMapper.findExpiredPendingReassign1v1(now);
+    const releasedTimeslotIds: string[] = [];
+
+    for (const candidate of expiredCandidates) {
+      const released = await this.runTx(async (client) => {
+        const ts = await this.timeslotMapper.findByIdForUpdate(candidate.id, client);
+        if (
+          !ts ||
+          ts.slotKind !== 'ONE_ON_ONE' ||
+          ts.status !== 'SCHEDULED' ||
+          ts.leaveState !== 'PENDING_REASSIGN' ||
+          !ts.lessonEndAt ||
+          ts.lessonEndAt.getTime() > now.getTime()
+        ) {
+          return false;
+        }
+
+        await this.occupancyMapper.deleteByTimeslotIdAndKind(ts.id, 'LESSON_PRIMARY', client);
+        await this.timeslotMapper.unscheduleToPool(ts.id, client);
+
+        const activeTicket = await this.substitutionTicketMapper.findActiveByTimeslotIdForUpdate(
+          ts.id,
+          client
+        );
+        if (activeTicket) {
+          await this.substitutionTicketMapper.markCancelled(
+            {
+              id: activeTicket.id,
+              cancelCode: 'TIMEOUT_RELEASE',
+              cancelReason: 'Pending reassignment expired after lesson end',
+            },
+            client
+          );
+          await this.entityStateLogMapper.append(
+            {
+              entityType: 'SUBSTITUTION_TICKET',
+              entityId: activeTicket.id,
+              fromStatus: activeTicket.status,
+              toStatus: 'CANCELLED',
+              actorAccountId: null,
+              reason: 'TIMEOUT_RELEASE',
+            },
+            client
+          );
+        }
+
+        const deactivated = await this.teacherLeaveSlotMapper.deactivateByTimeslotIds([ts.id], client);
+        for (const slot of deactivated) {
+          const remaining = await this.teacherLeaveSlotMapper.countActiveByLeaveRequestId(
+            slot.leaveRequestId,
+            client
+          );
+          if (remaining === 0) {
+            await this.teacherLeaveRequestMapper.updateStatus(
+              slot.leaveRequestId,
+              'CLOSED',
+              client
+            );
+          }
+        }
+
+        await this.entityStateLogMapper.append(
+          {
+            entityType: 'TIMESLOT',
+            entityId: ts.id,
+            fromStatus: 'SCHEDULED',
+            toStatus: 'UNSCHEDULED',
+            actorAccountId: null,
+            reason: 'TIMEOUT_RELEASE',
+          },
+          client
+        );
+
+        return true;
+      });
+
+      if (released) {
+        releasedTimeslotIds.push(candidate.id);
+      }
+    }
+
+    if (this.notificationPort && releasedTimeslotIds.length > 0) {
+      await this.notificationPort.dispatchAfterCommit({
+        eventType: 'TIMEOUT_RELEASE_PENDING_SUBSTITUTION',
+        actorAccountId: 'SYSTEM',
+        timeslotIds: releasedTimeslotIds,
+      });
+    }
+
+    return { releasedTimeslotIds };
+  }
+}

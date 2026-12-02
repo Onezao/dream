@@ -1,6 +1,7 @@
 /** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
 
 import type { PoolClient } from 'pg';
+import type { S3Client } from '@aws-sdk/client-s3';
 import { DatabaseService } from '@topeetop/shared-core';
 import { AdminAccountMapper } from '../../src/db/AdminAccountMapper.js';
 import { AuditLogMapper } from '../../src/db/AuditLogMapper.js';
@@ -13,6 +14,7 @@ import {
   AvatarUploadService,
   IdentityContextService,
 } from '../../src/modules/identity/index.js';
+import { FileStorageService } from '../../src/modules/shared/index.js';
 
 describe('AccountLifecycleService & AvatarUploadService (Unit Tests)', () => {
   let mockClient: PoolClient;
@@ -244,9 +246,48 @@ describe('AccountLifecycleService & AvatarUploadService (Unit Tests)', () => {
 
       expect(dto.uploadUrl).toBe('https://r2.signed.example/put');
       expect(dto.expiresInSeconds).toBe(300);
-      expect(dto.key).toMatch(/^dream\/accounts\/avatars\/2026\/11\/24\/[A-Za-z0-9]{12}\.webp$/);
+      expect(dto.key).toMatch(/^dream\/accounts\/avatars\/202611\/24\/[A-Za-z0-9]{12}\.webp$/);
       expect(dto.publicUrl).toBe(`https://st.topee.top/${dto.key}`);
       expect(presignMock).toHaveBeenCalledWith(dto.key, 'image/webp', 300);
+    });
+
+    it('should delegate to shared injected FileStorageService without creating duplicate clients', async () => {
+      const mockPublicClient = { tag: 'shared-public' } as unknown as S3Client;
+      const getSignedUrlMock = jest.fn().mockResolvedValue('https://cos.signed.example/avatar');
+      const sharedFileStorage = new FileStorageService({
+        storageConfig: {
+          public: {
+            bucket: 'dream-public',
+            region: 'ap-beijing',
+            endpoint: 'https://cos.ap-beijing.myqcloud.com',
+            publicDomain: 'https://st.topee.top/',
+          },
+        },
+        publicS3Client: mockPublicClient,
+        getSignedUrl: getSignedUrlMock,
+        now: () => new Date('2026-11-24T12:00:00Z'),
+      });
+
+      const avatarService = new AvatarUploadService({
+        fileStorageService: sharedFileStorage,
+      });
+
+      const dto = await avatarService.createAvatarUploadUrl('accUser001', {
+        contentType: 'image/webp',
+        fileSizeBytes: 256_000,
+      });
+
+      expect(dto.uploadUrl).toBe('https://cos.signed.example/avatar');
+      expect(dto.expiresInSeconds).toBe(300);
+      expect(dto.key).toMatch(/^dream\/accounts\/avatars\/202611\/24\/[A-Za-z0-9]{12}\.webp$/);
+      expect(dto.publicUrl).toBe(`https://st.topee.top/${dto.key}`);
+      expect(getSignedUrlMock).toHaveBeenCalledTimes(1);
+      expect(getSignedUrlMock.mock.calls[0][0]).toBe(mockPublicClient);
+      expect(getSignedUrlMock.mock.calls[0][1].input).toEqual({
+        Bucket: 'dream-public',
+        Key: dto.key,
+        ContentType: 'image/webp',
+      });
     });
 
     it('should reject non-webp or files exceeding 2MB with 400 VALIDATION_FAILED', async () => {

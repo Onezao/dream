@@ -13,7 +13,22 @@ import {
   PrivateResourceType,
 } from './shared.types.js';
 
-export interface FileStorageConfig {
+export interface BucketStorageConfig {
+  bucket: string;
+  region: string;
+  endpoint?: string;
+  forcePathStyle?: boolean;
+  accessKeyId?: string;
+  secretAccessKey?: string;
+}
+
+export interface DualBucketFileStorageConfig {
+  public: BucketStorageConfig & { publicDomain: string };
+  private?: BucketStorageConfig;
+  allowSameBucketForTest?: boolean;
+}
+
+export interface LegacyFileStorageConfig {
   publicBucket: string;
   privateBucket: string;
   region: string;
@@ -24,6 +39,8 @@ export interface FileStorageConfig {
   secretAccessKey?: string;
 }
 
+export type FileStorageConfig = DualBucketFileStorageConfig | LegacyFileStorageConfig;
+
 export type SignedUrlGenerator = (
   client: S3Client,
   command: PutObjectCommand | GetObjectCommand,
@@ -32,6 +49,8 @@ export type SignedUrlGenerator = (
 
 export interface FileStorageServiceDeps {
   storageConfig: FileStorageConfig;
+  publicS3Client?: S3Client;
+  privateS3Client?: S3Client;
   s3Client?: S3Client;
   getSignedUrl?: SignedUrlGenerator;
   fileAccessGuard?: FileAccessGuardPort;
@@ -42,6 +61,74 @@ export interface CreatePrivateReadUrlOptions {
   actorAccountId?: string;
   resourceType?: PrivateResourceType;
   resourceId?: string;
+}
+
+interface ResolvedBucketConfigs {
+  publicConfig: BucketStorageConfig & { publicDomain: string };
+  privateConfig: BucketStorageConfig | null;
+  allowSameBucketForTest: boolean;
+  isDualConfig: boolean;
+}
+
+function resolveBucketConfigs(storageConfig: FileStorageConfig): ResolvedBucketConfigs {
+  if ('public' in storageConfig) {
+    return {
+      publicConfig: storageConfig.public,
+      privateConfig: storageConfig.private ?? null,
+      allowSameBucketForTest: Boolean(storageConfig.allowSameBucketForTest),
+      isDualConfig: true,
+    };
+  }
+
+  return {
+    publicConfig: {
+      bucket: storageConfig.publicBucket,
+      region: storageConfig.region,
+      endpoint: storageConfig.endpoint,
+      forcePathStyle: storageConfig.forcePathStyle,
+      accessKeyId: storageConfig.accessKeyId,
+      secretAccessKey: storageConfig.secretAccessKey,
+      publicDomain: storageConfig.publicDomain,
+    },
+    privateConfig: storageConfig.privateBucket
+      ? {
+          bucket: storageConfig.privateBucket,
+          region: storageConfig.region,
+          endpoint: storageConfig.endpoint,
+          forcePathStyle: storageConfig.forcePathStyle,
+          accessKeyId: storageConfig.accessKeyId,
+          secretAccessKey: storageConfig.secretAccessKey,
+        }
+      : null,
+    allowSameBucketForTest: true,
+    isDualConfig: false,
+  };
+}
+
+/**
+ * Normalizes S3/COS endpoints by stripping trailing slashes and removing a redundant
+ * leading `<bucket>.` host prefix when virtual-hosted style (`!forcePathStyle`) is used.
+ */
+export function normalizeS3Endpoint(
+  endpoint: string | undefined,
+  bucket: string,
+  forcePathStyle: boolean
+): string | undefined {
+  const trimmed = endpoint?.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+
+  const url = new URL(trimmed);
+  if (!forcePathStyle && bucket) {
+    const bucketPrefix = `${bucket.toLowerCase()}.`;
+    if (url.hostname.toLowerCase().startsWith(bucketPrefix)) {
+      url.hostname = url.hostname.slice(bucketPrefix.length);
+    }
+  }
+
+  const cleanPath = url.pathname === '/' ? '' : url.pathname.replace(/\/+$/, '');
+  return `${url.protocol}//${url.host}${cleanPath}`;
 }
 
 const UPLOAD_URL_TTL_SECONDS = 300;
@@ -64,15 +151,33 @@ function resolveExtensionForMime(mimeType: string): string {
  * per-bizType MIME/size policies, and private key prefix validation.
  */
 export class FileStorageService {
-  private readonly storageConfig: FileStorageConfig;
+  private readonly publicConfig: BucketStorageConfig & { publicDomain: string };
+  private readonly privateConfig: BucketStorageConfig | null;
   private readonly getSignedUrlFn: SignedUrlGenerator;
   private readonly fileAccessGuard?: FileAccessGuardPort;
   private readonly now: () => Date;
-  private s3Client: S3Client | null;
+  private publicS3Client: S3Client | null;
+  private privateS3Client: S3Client | null;
 
   constructor(deps: FileStorageServiceDeps) {
-    this.storageConfig = deps.storageConfig;
-    this.s3Client = deps.s3Client ?? null;
+    const resolved = resolveBucketConfigs(deps.storageConfig);
+    if (
+      resolved.isDualConfig &&
+      resolved.privateConfig?.bucket &&
+      resolved.publicConfig.bucket === resolved.privateConfig.bucket &&
+      !resolved.allowSameBucketForTest
+    ) {
+      throw new ApiError(
+        'Public and private storage buckets must be distinct',
+        500,
+        'STORAGE_BUCKET_CONFLICT'
+      );
+    }
+
+    this.publicConfig = resolved.publicConfig;
+    this.privateConfig = resolved.privateConfig;
+    this.publicS3Client = deps.publicS3Client ?? deps.s3Client ?? null;
+    this.privateS3Client = deps.privateS3Client ?? deps.s3Client ?? null;
     this.getSignedUrlFn =
       deps.getSignedUrl ??
       ((client, command, options) => defaultGetSignedUrl(client, command, options));
@@ -80,13 +185,14 @@ export class FileStorageService {
     this.now = deps.now ?? (() => new Date());
   }
 
-  private getS3Client(): S3Client {
-    if (this.s3Client) {
-      return this.s3Client;
+  private getS3ClientFor(visibility: 'public' | 'private'): S3Client {
+    const existing = visibility === 'private' ? this.privateS3Client : this.publicS3Client;
+    if (existing) {
+      return existing;
     }
 
-    const { accessKeyId, secretAccessKey, region, endpoint, forcePathStyle } = this.storageConfig;
-    if (!accessKeyId || !secretAccessKey) {
+    const cfg = visibility === 'private' ? this.privateConfig : this.publicConfig;
+    if (!cfg || !cfg.bucket || !cfg.accessKeyId || !cfg.secretAccessKey) {
       throw new ApiError(
         'Object storage credentials are not configured',
         503,
@@ -94,16 +200,22 @@ export class FileStorageService {
       );
     }
 
-    this.s3Client = new S3Client({
-      region: region || 'auto',
-      endpoint: endpoint || undefined,
-      forcePathStyle: forcePathStyle ?? false,
+    const client = new S3Client({
+      region: cfg.region || 'auto',
+      endpoint: normalizeS3Endpoint(cfg.endpoint, cfg.bucket, Boolean(cfg.forcePathStyle)),
+      forcePathStyle: cfg.forcePathStyle ?? false,
       credentials: {
-        accessKeyId,
-        secretAccessKey,
+        accessKeyId: cfg.accessKeyId,
+        secretAccessKey: cfg.secretAccessKey,
       },
     });
-    return this.s3Client;
+
+    if (visibility === 'private') {
+      this.privateS3Client = client;
+    } else {
+      this.publicS3Client = client;
+    }
+    return client;
   }
 
   private buildObjectKey(prefix: string, contentType: string): string {
@@ -113,11 +225,11 @@ export class FileStorageService {
     const dd = String(dt.getUTCDate()).padStart(2, '0');
     const ext = resolveExtensionForMime(contentType);
     const cleanPrefix = prefix.replace(/\/+$/, '');
-    return `${cleanPrefix}/${yyyy}/${mm}/${dd}/${generateShortUuid()}.${ext}`;
+    return `${cleanPrefix}/${yyyy}${mm}/${dd}/${generateShortUuid()}.${ext}`;
   }
 
   /**
-   * Generates a 300s presigned PUT URL routed to either `publicBucket` or `privateBucket`
+   * Generates a 300s presigned PUT URL routed to either `public` or `private` bucket/client
    * according to `FILE_BIZ_POLICY_MAP`.
    */
   async createUploadUrl(_accountId: string, rawInput: unknown): Promise<FileUploadUrlDto> {
@@ -145,8 +257,10 @@ export class FileStorageService {
       );
     }
 
-    const isPrivate = policy.visibility === 'private';
-    const bucket = isPrivate ? this.storageConfig.privateBucket : this.storageConfig.publicBucket;
+    const visibility = policy.visibility;
+    const isPrivate = visibility === 'private';
+    const targetConfig = isPrivate ? this.privateConfig : this.publicConfig;
+    const bucket = targetConfig?.bucket;
     if (!bucket) {
       throw new ApiError(
         'Target object storage bucket is not configured',
@@ -156,7 +270,7 @@ export class FileStorageService {
     }
 
     const key = this.buildObjectKey(policy.keyPrefix, contentType);
-    const client = this.getS3Client();
+    const client = this.getS3ClientFor(visibility);
     const command = new PutObjectCommand({
       Bucket: bucket,
       Key: key,
@@ -167,7 +281,7 @@ export class FileStorageService {
       expiresIn: UPLOAD_URL_TTL_SECONDS,
     });
 
-    const domainBase = this.storageConfig.publicDomain.replace(/\/+$/, '');
+    const domainBase = this.publicConfig.publicDomain.replace(/\/+$/, '');
     return {
       uploadUrl,
       key,
@@ -178,7 +292,7 @@ export class FileStorageService {
   }
 
   /**
-   * Generates a 180s presigned GET URL from `privateBucket` for keys under `private/dream/`.
+   * Generates a 180s presigned GET URL from `private` bucket/client for keys under `private/dream/`.
    */
   async createPrivateReadUrl(
     key: string,
@@ -199,12 +313,10 @@ export class FileStorageService {
       );
     }
 
-    if (
-      this.fileAccessGuard &&
-      options.actorAccountId &&
-      parsed.data.resourceType &&
-      parsed.data.resourceId
-    ) {
+    if (this.fileAccessGuard) {
+      if (!options.actorAccountId || !parsed.data.resourceType || !parsed.data.resourceId) {
+        throw new ApiError('Access to private file is forbidden', 403, 'FORBIDDEN');
+      }
       await this.fileAccessGuard.assertCanRead({
         actorAccountId: options.actorAccountId,
         resourceType: parsed.data.resourceType,
@@ -213,7 +325,7 @@ export class FileStorageService {
       });
     }
 
-    if (!this.storageConfig.privateBucket) {
+    if (!this.privateConfig?.bucket) {
       throw new ApiError(
         'Private object storage bucket is not configured',
         503,
@@ -221,9 +333,9 @@ export class FileStorageService {
       );
     }
 
-    const client = this.getS3Client();
+    const client = this.getS3ClientFor('private');
     const command = new GetObjectCommand({
-      Bucket: this.storageConfig.privateBucket,
+      Bucket: this.privateConfig.bucket,
       Key: parsed.data.key,
     });
 

@@ -1,0 +1,341 @@
+/** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
+
+import { request, type ApiResponse } from './auth';
+
+const API_PREFIX = '/api/dream/v1';
+
+export type OrderKind = 'ONE_ON_ONE' | 'GROUP';
+export type OrderSource = 'MANUAL' | 'AUTO_RENEWAL' | 'QUICK_BOOKING';
+export type OrderStatus = 'PENDING_CONFIRM' | 'PAID' | 'CANCELLED';
+export type DeductionKind = 'ONE_ON_ONE_MANUAL' | 'GROUP_CLASS_DISSOLVE';
+export type DeductionDisputeStatus = 'NONE' | 'PENDING_MASTER_REVIEW' | 'RESOLVED';
+
+export interface CourseOrderDto {
+  id: string;
+  orderKind: OrderKind;
+  source: OrderSource;
+  status: OrderStatus;
+  studentProfileId: string | null;
+  parentAccountId: string | null;
+  classId: string | null;
+  holderAccountId: string;
+  intendedTeacherProfileId: string | null;
+  hasExtraPrepFee: boolean;
+  totalLessons: number;
+  expectedPoints: number | null;
+  receivedPoints: number;
+  forceSubmitReason: string | null;
+  cancelReason: string | null;
+  negotiationStatus: 'PENDING_MONITOR' | 'HANDLED' | null;
+  negotiationTags: string[] | null;
+  negotiationNote: string | null;
+  hasProof: boolean;
+  renewalCycleStart: string | null;
+  renewalTargetKey: string | null;
+  overdueCancelAt: string | null;
+  holdSkipReason: string | null;
+  linkedDissolvedClassId: string | null;
+  businessRemark: string | null;
+  editVersion: number;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CourseOrderItemDto {
+  id: string;
+  orderId: string;
+  lineNo: number;
+  priceTierId: string;
+  priceTierPoints: number;
+  lessonCount: number;
+  allocatedPoints: number;
+  createdAt: string;
+}
+
+export interface CourseOrderProofDto {
+  id: string;
+  orderId: string;
+  objectKey: string;
+  uploadedBy: string;
+  uploaderRole: 'MONITOR' | 'ADMIN' | 'PARENT';
+  createdAt: string;
+}
+
+export interface TimeslotDto {
+  id: string;
+  slotKind: 'ONE_ON_ONE' | 'GROUP';
+  status: 'UNSCHEDULED' | 'SCHEDULED' | 'COMPLETED' | 'CANCELLED';
+  orderId: string;
+  studentProfileId: string | null;
+  classId: string | null;
+  holderAccountId: string;
+  priceTierPoints: number | null;
+  extraPrepFeePoints: 0 | 10;
+  totalPoints: number;
+  scheduleKind: 'FIXED' | 'TEMP' | null;
+  cancelledReason: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EntityStateLogDto {
+  id: string;
+  entityType: string;
+  entityId: string;
+  fromStatus: string | null;
+  toStatus: string;
+  actorAccountId: string | null;
+  reason: string | null;
+  createdAt: string;
+}
+
+export interface CreditDeductionOrderSliceDto {
+  id: string;
+  deductionId: string;
+  orderId: string;
+  holderAccountId: string;
+  lessonCount: number;
+  points: number;
+}
+
+export interface OrderDetailDto {
+  order: CourseOrderDto;
+  items: CourseOrderItemDto[];
+  proofs: CourseOrderProofDto[];
+  timeslots: TimeslotDto[];
+  stateLogs: EntityStateLogDto[];
+  deductionSlices: CreditDeductionOrderSliceDto[];
+}
+
+export interface UnscheduledTimeslotGroupDto {
+  priceTierPoints: number | null;
+  extraPrepFeePoints: 0 | 10;
+  holderAccountId: string;
+  lessonCount: number;
+  totalPoints: number;
+}
+
+export interface DeductionPreviewDto {
+  studentProfileId: string;
+  hasBlockingFutureSlots: boolean;
+  groups: UnscheduledTimeslotGroupDto[];
+}
+
+export interface CreditDeductionDto {
+  id: string;
+  deductionKind: DeductionKind;
+  studentProfileId: string | null;
+  classId: string | null;
+  sourceTag: string | null;
+  totalLessons: number;
+  totalPoints: number;
+  financeRemark: string;
+  operatorAccountId: string;
+  isAdminFallback: boolean;
+  disputeStatus: DeductionDisputeStatus;
+  disputeNote: string | null;
+  disputeRaisedAt: string | null;
+  disputeResolvedBy: string | null;
+  disputeResolvedAt: string | null;
+  disputeDeadlineAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface KeysetDeductionSyncResult {
+  items: CreditDeductionDto[];
+  nextCursor: { ts: string; id: string } | null;
+  hasMore: boolean;
+  serverTime: string;
+}
+
+export async function listOrders(params: {
+  status?: OrderStatus;
+  orderKind?: OrderKind;
+  studentProfileId?: string;
+  limit?: number;
+  offset?: number;
+} = {}): Promise<{ items: CourseOrderDto[]; limit: number; offset: number }> {
+  const qs = new URLSearchParams();
+  if (params.status) qs.set('status', params.status);
+  if (params.orderKind) qs.set('orderKind', params.orderKind);
+  if (params.studentProfileId) qs.set('studentProfileId', params.studentProfileId);
+  if (params.limit !== undefined) qs.set('limit', String(params.limit));
+  if (params.offset !== undefined) qs.set('offset', String(params.offset));
+  const queryStr = qs.toString() ? `?${qs.toString()}` : '';
+  const res = await request<
+    ApiResponse<{ items: CourseOrderDto[]; limit: number; offset: number }>
+  >(`${API_PREFIX}/orders${queryStr}`);
+  return res.data!;
+}
+
+export async function getOrderDetail(id: string): Promise<OrderDetailDto> {
+  const res = await request<ApiResponse<OrderDetailDto>>(`${API_PREFIX}/orders/${id}`);
+  return res.data!;
+}
+
+export async function createOneOnOneOrder(payload: {
+  studentProfileId: string;
+  intendedTeacherProfileId?: string;
+  hasExtraPrepFee?: boolean;
+  items: Array<{ priceTierId: string; lessonCount: number }>;
+  receivedPoints: number;
+  forceSubmit?: boolean;
+  forceReason?: string;
+  proofKeys?: string[];
+}): Promise<CourseOrderDto> {
+  const res = await request<ApiResponse<CourseOrderDto>>(`${API_PREFIX}/orders`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return res.data!;
+}
+
+export async function createGroupOrder(payload: {
+  classId: string;
+  lessonCount: number;
+  receivedPoints: number;
+  linkedDissolvedClassId?: string;
+  businessRemark?: string;
+  proofKeys?: string[];
+}): Promise<CourseOrderDto> {
+  const res = await request<ApiResponse<CourseOrderDto>>(`${API_PREFIX}/orders`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return res.data!;
+}
+
+export async function addOrderProofs(
+  orderId: string,
+  proofKeys: string[]
+): Promise<CourseOrderProofDto[]> {
+  const res = await request<ApiResponse<CourseOrderProofDto[]>>(
+    `${API_PREFIX}/orders/${orderId}/proof`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ proofKeys }),
+    }
+  );
+  return res.data!;
+}
+
+export async function confirmOrderPayment(
+  orderId: string
+): Promise<{ order: CourseOrderDto; timeslots: TimeslotDto[]; idempotent: boolean }> {
+  const res = await request<
+    ApiResponse<{ order: CourseOrderDto; timeslots: TimeslotDto[]; idempotent: boolean }>
+  >(`${API_PREFIX}/orders/${orderId}/confirm-payment`, {
+    method: 'POST',
+  });
+  return res.data!;
+}
+
+export async function cancelOrder(
+  orderId: string,
+  payload: { reason: string; expectedEditVersion: number }
+): Promise<CourseOrderDto> {
+  const res = await request<ApiResponse<CourseOrderDto>>(`${API_PREFIX}/orders/${orderId}/cancel`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return res.data!;
+}
+
+export async function transferCredits(payload: {
+  fromStudentProfileId: string;
+  toStudentProfileId: string;
+  groups: Array<{
+    priceTierPoints: number;
+    extraPrepFeePoints: 0 | 10;
+    lessonCount: number;
+  }>;
+  remark: string;
+}): Promise<{ id: string; totalLessons: number }> {
+  const res = await request<ApiResponse<{ id: string; totalLessons: number }>>(
+    `${API_PREFIX}/orders/transfer`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }
+  );
+  return res.data!;
+}
+
+export async function previewDeduction(
+  studentProfileId: string
+): Promise<DeductionPreviewDto> {
+  const res = await request<ApiResponse<DeductionPreviewDto>>(
+    `${API_PREFIX}/orders/deductions/preview`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ studentProfileId }),
+    }
+  );
+  return res.data!;
+}
+
+export async function createDeduction(payload: {
+  studentProfileId: string;
+  groups: Array<{
+    priceTierPoints: number;
+    extraPrepFeePoints: 0 | 10;
+    holderId: string;
+    lessonCount: number;
+  }>;
+  financeRemark: string;
+  confirmNickname: string;
+  confirmTotalLessons: number;
+  proofKeys?: string[];
+}): Promise<CreditDeductionDto> {
+  const res = await request<ApiResponse<CreditDeductionDto>>(`${API_PREFIX}/orders/deductions`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return res.data!;
+}
+
+export async function syncDeductions(params: {
+  cursorTs?: string;
+  cursorId?: string;
+  limit?: number;
+  studentProfileId?: string;
+} = {}): Promise<KeysetDeductionSyncResult> {
+  const qs = new URLSearchParams();
+  if (params.cursorTs) qs.set('cursorTs', params.cursorTs);
+  if (params.cursorId) qs.set('cursorId', params.cursorId);
+  if (params.limit !== undefined) qs.set('limit', String(params.limit));
+  if (params.studentProfileId) qs.set('studentProfileId', params.studentProfileId);
+  const queryStr = qs.toString() ? `?${qs.toString()}` : '';
+  const res = await request<ApiResponse<KeysetDeductionSyncResult>>(
+    `${API_PREFIX}/orders/deductions${queryStr}`
+  );
+  return res.data!;
+}
+
+export async function raiseDeductionDispute(
+  deductionId: string,
+  note: string
+): Promise<CreditDeductionDto> {
+  const res = await request<ApiResponse<CreditDeductionDto>>(
+    `${API_PREFIX}/orders/deductions/${deductionId}/dispute`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ note }),
+    }
+  );
+  return res.data!;
+}
+
+export async function resolveDeductionDispute(
+  deductionId: string
+): Promise<CreditDeductionDto> {
+  const res = await request<ApiResponse<CreditDeductionDto>>(
+    `${API_PREFIX}/orders/deductions/${deductionId}/resolve-dispute`,
+    {
+      method: 'POST',
+    }
+  );
+  return res.data!;
+}

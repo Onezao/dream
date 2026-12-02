@@ -1,237 +1,232 @@
 <!-- (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. -->
 <template>
-  <div class="flex min-h-screen flex-col bg-slate-900 text-white px-6 pb-8">
-    <!-- Unified 56-64px Top Bar -->
-    <div class="h-14 sm:h-16 flex items-center justify-end shrink-0">
-      <button
-        type="button"
-        @click="toggleLanguage"
-        class="h-10 px-3 rounded-xl border border-slate-700 bg-slate-800/80 hover:bg-slate-800 text-xs font-semibold text-slate-200 transition flex items-center gap-1.5 min-h-[44px]"
-      >
-        <span>{{ currentLocale === 'zh-CN' ? 'English' : '简体中文' }}</span>
-      </button>
-    </div>
-
-    <!-- Header Section -->
-    <div class="pt-4 mb-6 max-w-md w-full mx-auto">
-      <h1 class="text-3xl font-bold tracking-tight text-white mb-2">{{ t('auth.register.title') }}</h1>
-      <p class="text-sm text-slate-300">{{ t('auth.register.subtitle') }}</p>
-    </div>
-
-    <!-- Registration Disabled Notice -->
-    <div
-      v-if="configLoaded && !authStore.sysConfig.allowRegister"
-      role="alert"
-      class="max-w-md w-full mx-auto mb-6 rounded-2xl border border-amber-500/40 bg-amber-950/50 px-4 py-3.5 text-xs text-amber-200 space-y-1"
-    >
-      <p class="font-bold text-amber-100">{{ t('auth.register.disabledTitle') }}</p>
-      <p class="leading-relaxed text-amber-200/90">{{ t('auth.register.disabledNotice') }}</p>
-    </div>
-
-    <!-- Form Section -->
-    <form class="flex flex-col gap-5 max-w-md w-full mx-auto" @submit.prevent="onSubmit">
-      <!-- Email Only -->
-      <div class="space-y-1.5">
-        <label class="px-1 text-xs font-semibold text-slate-300">{{ t('auth.common.email') }}</label>
-        <t-input
-          v-model="formData.email"
-          type="text"
-          autocomplete="email"
-          :placeholder="t('auth.common.emailPlaceholder')"
-          :status="emailError ? 'error' : 'default'"
-          @blur="validateEmail"
-          @focus="emailError = ''"
-          class="!bg-slate-800/80 !rounded-xl border border-slate-700/80 focus-within:border-indigo-500 transition-colors !text-white"
-        />
-        <div v-if="emailError" class="text-rose-400 text-xs px-1">{{ emailError }}</div>
-      </div>
-
-      <!-- Dynamic Graphic Captcha (Shown when CAPTCHA_REQUIRED) -->
-      <div v-if="showCaptcha" class="space-y-1.5 rounded-2xl border border-amber-500/40 bg-slate-800/60 p-3">
-        <div class="flex items-center justify-between">
-          <label class="text-xs font-semibold text-amber-300">{{ t('auth.register.captchaModalTitle') }}</label>
-          <span class="text-xs text-slate-300">{{ t('auth.register.captchaPrompt') }}</span>
+  <div class="flex min-h-screen flex-col bg-white text-slate-900">
+    <!-- h-16 Gradient Auth Banner -->
+    <header class="relative flex h-16 shrink-0 items-center overflow-hidden bg-gradient-to-br from-slate-800 via-indigo-950 to-slate-800 px-4 text-white">
+      <div class="relative mx-auto flex w-full max-w-md items-center justify-between gap-2">
+        <div class="flex min-w-0 items-center gap-2">
+          <router-link
+            to="/login"
+            class="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg px-2 -ml-1 text-[13px] font-semibold text-white/90 transition hover:bg-white/10 active:bg-white/15"
+            :aria-label="t('common.back')"
+          >
+            <t-icon name="chevron-left" size="16px" />
+            <span>{{ t('common.back') }}</span>
+          </router-link>
+          <h1 class="truncate text-[18px] font-bold tracking-tight text-white">
+            {{ t('auth.register.title') }}
+          </h1>
         </div>
-        <div class="flex gap-2 mt-2">
-          <t-input
-            v-model="formData.captchaText"
-            :placeholder="t('auth.common.captchaPlaceholder')"
-            class="!bg-slate-900/90 !rounded-xl border border-slate-700/80 focus-within:border-indigo-500 transition-colors !text-white flex-1"
-          />
+        <div class="inline-flex shrink-0 items-center gap-0.5 rounded-xl bg-white/15 p-0.5 ring-1 ring-white/20">
           <button
             type="button"
-            class="w-28 h-12 rounded-xl overflow-hidden cursor-pointer bg-slate-900 flex items-center justify-center shrink-0 border border-slate-700 active:scale-95 transition-transform"
-            :title="t('auth.common.captchaRefresh')"
-            @click="fetchCaptcha"
+            class="rounded-lg px-2.5 py-1 text-[12px] font-semibold transition"
+            :class="currentLocale === 'zh-CN' ? 'bg-white text-indigo-700 shadow-sm' : 'text-white/80 hover:bg-white/10'"
+            @click="setLocale('zh-CN')"
           >
-            <div
-              v-if="isSvgCaptcha"
-              v-html="captchaImage"
-              class="w-full h-full [&>svg]:w-full [&>svg]:h-full"
-            ></div>
-            <img
-              v-else-if="captchaImageSrc"
-              :src="captchaImageSrc"
-              alt="Captcha"
-              class="w-full h-full object-contain"
-            />
-            <span v-else class="text-xs text-slate-300">{{ t('auth.common.captchaLoading') }}</span>
+            中文
+          </button>
+          <button
+            type="button"
+            class="rounded-lg px-2.5 py-1 text-[12px] font-semibold transition"
+            :class="currentLocale === 'en-US' ? 'bg-white text-indigo-700 shadow-sm' : 'text-white/80 hover:bg-white/10'"
+            @click="setLocale('en-US')"
+          >
+            English
           </button>
         </div>
       </div>
+    </header>
 
-      <!-- Email Verification Code -->
-      <div class="space-y-1.5">
-        <label class="px-1 text-xs font-semibold text-slate-300">{{ t('auth.common.verificationCode') }}</label>
-        <div class="flex gap-2">
-          <t-input
-            v-model="formData.verificationCode"
-            :placeholder="t('auth.common.verificationCodePlaceholder')"
-            class="!bg-slate-800/80 !rounded-xl border border-slate-700/80 focus-within:border-indigo-500 transition-colors !text-white flex-1"
-          />
-          <t-button
-            type="button"
-            theme="primary"
-            variant="outline"
-            :disabled="cooldown > 0 || !authStore.sysConfig.allowRegister"
-            :loading="sendingCode"
-            @click="handleSendCode"
-            class="!rounded-xl !h-12 w-32 !border-indigo-500/50 !text-indigo-300 shrink-0"
-          >
-            {{ cooldown > 0 ? t('auth.common.resendIn', { seconds: cooldown }) : t('auth.common.sendCode') }}
-          </t-button>
-        </div>
+    <div class="flex flex-1 flex-col px-5 pt-5 pb-8">
+      <p class="mb-4 max-w-md w-full mx-auto text-[14px] font-medium text-slate-600">
+        {{ t('auth.register.subtitle') }}
+      </p>
+
+      <!-- Registration Disabled Notice -->
+      <div
+        v-if="configLoaded && !authStore.sysConfig.allowRegister"
+        role="alert"
+        class="max-w-md w-full mx-auto mb-4 rounded-2xl border border-amber-300 bg-amber-50/70 px-4 py-3 text-[12px] text-amber-900 space-y-1"
+      >
+        <p class="font-bold text-amber-950">{{ t('auth.register.disabledTitle') }}</p>
+        <p class="leading-relaxed text-amber-900">{{ t('auth.register.disabledNotice') }}</p>
       </div>
 
-      <!-- Password + Strength Hint -->
-      <div class="space-y-1.5">
-        <label class="px-1 text-xs font-semibold text-slate-300">{{ t('auth.common.password') }}</label>
-        <t-input
-          v-model="formData.password"
-          type="password"
-          autocomplete="new-password"
-          :placeholder="t('auth.common.passwordPlaceholder')"
-          class="!bg-slate-800/80 !rounded-xl border border-slate-700/80 focus-within:border-indigo-500 transition-colors !text-white"
-        />
-        <!-- Real-time Password Strength Checklist -->
-        <div class="rounded-xl bg-slate-800/60 border border-slate-700/60 p-3 space-y-1.5 text-xs">
-          <p class="font-semibold text-slate-300">{{ t('auth.passwordRules.title') }}</p>
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-1">
-            <span :class="passwordStrength.minLength ? 'text-emerald-400' : 'text-slate-300'">
-              {{ passwordStrength.minLength ? '✓' : '○' }} {{ t('auth.passwordRules.minLength') }}
-            </span>
-            <span :class="passwordStrength.hasUppercase ? 'text-emerald-400' : 'text-slate-300'">
-              {{ passwordStrength.hasUppercase ? '✓' : '○' }} {{ t('auth.passwordRules.uppercase') }}
-            </span>
-            <span :class="passwordStrength.hasLowercase ? 'text-emerald-400' : 'text-slate-300'">
-              {{ passwordStrength.hasLowercase ? '✓' : '○' }} {{ t('auth.passwordRules.lowercase') }}
-            </span>
-            <span :class="passwordStrength.hasDigit ? 'text-emerald-400' : 'text-slate-300'">
-              {{ passwordStrength.hasDigit ? '✓' : '○' }} {{ t('auth.passwordRules.digit') }}
-            </span>
-            <span :class="passwordStrength.hasSpecial ? 'text-emerald-400' : 'text-slate-300'" class="sm:col-span-2">
-              {{ passwordStrength.hasSpecial ? '✓' : '○' }} {{ t('auth.passwordRules.special') }}
-            </span>
+      <!-- Form Section -->
+      <form class="flex flex-col gap-4 max-w-md w-full mx-auto" @submit.prevent="onSubmit">
+        <!-- Email Only -->
+        <div class="space-y-1.5">
+          <label class="px-0.5 text-[12px] font-semibold text-slate-700">{{ t('auth.common.email') }}</label>
+          <t-input
+            v-model="formData.email"
+            type="text"
+            autocomplete="email"
+            :placeholder="t('auth.common.emailPlaceholder')"
+            :status="emailError ? 'error' : 'default'"
+            @blur="validateEmail"
+            @focus="emailError = ''"
+            class="!bg-slate-50/70 !rounded-xl border border-slate-200 focus-within:border-indigo-500 focus-within:!bg-white transition-colors !text-slate-900"
+          />
+          <div v-if="emailError" class="text-rose-700 text-[12px] px-0.5">{{ emailError }}</div>
+        </div>
+
+        <!-- Dynamic Graphic Captcha (Shown when CAPTCHA_REQUIRED) -->
+        <div v-if="showCaptcha" class="space-y-1.5 rounded-2xl border border-amber-300 bg-amber-50/50 p-3">
+          <div class="flex items-center justify-between">
+            <label class="text-[12px] font-semibold text-amber-900">{{ t('auth.register.captchaModalTitle') }}</label>
+            <span class="text-[12px] text-slate-600">{{ t('auth.register.captchaPrompt') }}</span>
+          </div>
+          <div class="flex gap-2 mt-2">
+            <t-input
+              v-model="formData.captchaText"
+              :placeholder="t('auth.common.captchaPlaceholder')"
+              class="!bg-white !rounded-xl border border-slate-200 focus-within:border-indigo-500 transition-colors !text-slate-900 flex-1"
+            />
+            <button
+              type="button"
+              class="w-28 h-11 rounded-xl overflow-hidden cursor-pointer bg-slate-100 flex items-center justify-center shrink-0 border border-slate-200 active:scale-95 transition-transform"
+              :title="t('auth.common.captchaRefresh')"
+              @click="fetchCaptcha"
+            >
+              <div
+                v-if="isSvgCaptcha"
+                v-html="captchaImage"
+                class="w-full h-full [&>svg]:w-full [&>svg]:h-full"
+              ></div>
+              <img
+                v-else-if="captchaImageSrc"
+                :src="captchaImageSrc"
+                alt="Captcha"
+                class="w-full h-full object-contain"
+              />
+              <span v-else class="text-[12px] text-slate-600">{{ t('auth.common.captchaLoading') }}</span>
+            </button>
           </div>
         </div>
-      </div>
 
-      <!-- Confirm Password -->
-      <div class="space-y-1.5">
-        <label class="px-1 text-xs font-semibold text-slate-300">{{ t('auth.register.confirmPassword') }}</label>
-        <t-input
-          v-model="formData.confirmPassword"
-          type="password"
-          autocomplete="new-password"
-          :placeholder="t('auth.register.confirmPasswordPlaceholder')"
-          class="!bg-slate-800/80 !rounded-xl border border-slate-700/80 focus-within:border-indigo-500 transition-colors !text-white"
-        />
-        <div
-          v-if="formData.confirmPassword && formData.confirmPassword !== formData.password"
-          class="text-rose-400 text-xs px-1"
-        >
-          {{ t('auth.passwordRules.mismatch') }}
+        <!-- Email Verification Code -->
+        <div class="space-y-1.5">
+          <label class="px-0.5 text-[12px] font-semibold text-slate-700">{{ t('auth.common.verificationCode') }}</label>
+          <div class="flex gap-2">
+            <t-input
+              v-model="formData.verificationCode"
+              :placeholder="t('auth.common.verificationCodePlaceholder')"
+              class="!bg-slate-50/70 !rounded-xl border border-slate-200 focus-within:border-indigo-500 focus-within:!bg-white transition-colors !text-slate-900 flex-1"
+            />
+            <DreamButton
+              variant="secondary"
+              :disabled="cooldown > 0 || !authStore.sysConfig.allowRegister"
+              :loading="sendingCode"
+              class="shrink-0"
+              @click="handleSendCode"
+            >
+              {{ cooldown > 0 ? t('auth.common.resendIn', { seconds: cooldown }) : t('auth.common.sendCode') }}
+            </DreamButton>
+          </div>
         </div>
-      </div>
 
-      <!-- Agreement Checkbox & Policy Links -->
-      <div class="mt-1 text-left">
-        <t-checkbox v-model="formData.agreement" class="!bg-transparent !p-0">
-          <span class="text-xs text-slate-300 leading-relaxed">
-            {{ t('auth.register.agreementPrefix') }}
-            <button
-              type="button"
-              class="text-indigo-400 hover:text-indigo-300 underline font-medium"
-              @click.stop.prevent="openPolicyModal('user_agreement')"
-            >
-              {{ t('auth.register.userAgreement') }}
-            </button>
-            <span> {{ t('auth.register.and') }} </span>
-            <button
-              type="button"
-              class="text-indigo-400 hover:text-indigo-300 underline font-medium"
-              @click.stop.prevent="openPolicyModal('privacy_policy')"
-            >
-              {{ t('auth.register.privacyPolicy') }}
-            </button>
-          </span>
-        </t-checkbox>
-      </div>
-
-      <t-button
-        theme="primary"
-        size="large"
-        block
-        type="submit"
-        :loading="loading"
-        :disabled="!authStore.sysConfig.allowRegister || loading"
-        class="!h-13 !rounded-xl !text-base !font-bold shadow-lg shadow-indigo-600/30 mt-2 bg-indigo-600 border-none disabled:opacity-50"
-        @click="onSubmit"
-      >
-        {{ loading ? t('auth.register.submitting') : t('auth.register.submit') }}
-      </t-button>
-    </form>
-
-    <!-- Policy Modal -->
-    <t-dialog
-      v-model:visible="showPolicyModal"
-      confirm-btn=""
-      cancel-btn=""
-      :close-btn="false"
-      class="!bg-transparent !w-full !max-w-none !p-0 !border-none"
-    >
-      <div class="bg-slate-900 rounded-3xl border border-slate-700 shadow-2xl overflow-hidden w-[94%] max-w-lg mx-auto relative p-6">
-        <div class="flex justify-between items-start gap-3 pb-3 border-b border-slate-800">
-          <div class="space-y-1">
-            <h2 class="text-base font-bold text-white">{{ activePolicyTitle }}</h2>
-            <div class="flex items-center gap-2 text-xs text-slate-300">
-              <span class="px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 font-mono">
-                {{ t('auth.register.policyVersion', { version: activePolicyVersion }) }}
+        <!-- Password + Strength Hint -->
+        <div class="space-y-1.5">
+          <label class="px-0.5 text-[12px] font-semibold text-slate-700">{{ t('auth.common.password') }}</label>
+          <t-input
+            v-model="formData.password"
+            type="password"
+            autocomplete="new-password"
+            :placeholder="t('auth.common.passwordPlaceholder')"
+            class="!bg-slate-50/70 !rounded-xl border border-slate-200 focus-within:border-indigo-500 focus-within:!bg-white transition-colors !text-slate-900"
+          />
+          <!-- Real-time Password Strength Checklist -->
+          <div class="rounded-xl bg-slate-50 border border-slate-200 p-3 space-y-1.5 text-[12px]">
+            <p class="font-semibold text-slate-700">{{ t('auth.passwordRules.title') }}</p>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-1">
+              <span :class="passwordStrength.minLength ? 'text-emerald-700 font-semibold' : 'text-slate-600'">
+                {{ passwordStrength.minLength ? '✓' : '○' }} {{ t('auth.passwordRules.minLength') }}
               </span>
-              <span v-if="activePolicyEffectiveDate">
-                {{ t('auth.register.policyEffective', { date: activePolicyEffectiveDate }) }}
+              <span :class="passwordStrength.hasUppercase ? 'text-emerald-700 font-semibold' : 'text-slate-600'">
+                {{ passwordStrength.hasUppercase ? '✓' : '○' }} {{ t('auth.passwordRules.uppercase') }}
+              </span>
+              <span :class="passwordStrength.hasLowercase ? 'text-emerald-700 font-semibold' : 'text-slate-600'">
+                {{ passwordStrength.hasLowercase ? '✓' : '○' }} {{ t('auth.passwordRules.lowercase') }}
+              </span>
+              <span :class="passwordStrength.hasDigit ? 'text-emerald-700 font-semibold' : 'text-slate-600'">
+                {{ passwordStrength.hasDigit ? '✓' : '○' }} {{ t('auth.passwordRules.digit') }}
+              </span>
+              <span :class="passwordStrength.hasSpecial ? 'text-emerald-700 font-semibold' : 'text-slate-600'" class="sm:col-span-2">
+                {{ passwordStrength.hasSpecial ? '✓' : '○' }} {{ t('auth.passwordRules.special') }}
               </span>
             </div>
           </div>
-          <button
-            type="button"
-            @click="showPolicyModal = false"
-            class="text-slate-300 hover:text-white p-1 min-h-[44px] min-w-[44px] flex items-center justify-center"
-          >
-            <t-icon name="close" size="18px" />
-          </button>
         </div>
-        <div class="text-xs text-slate-200 max-h-[60vh] overflow-y-auto mt-4 leading-relaxed whitespace-pre-wrap">
+
+        <!-- Confirm Password -->
+        <div class="space-y-1.5">
+          <label class="px-0.5 text-[12px] font-semibold text-slate-700">{{ t('auth.register.confirmPassword') }}</label>
+          <t-input
+            v-model="formData.confirmPassword"
+            type="password"
+            autocomplete="new-password"
+            :placeholder="t('auth.register.confirmPasswordPlaceholder')"
+            class="!bg-slate-50/70 !rounded-xl border border-slate-200 focus-within:border-indigo-500 focus-within:!bg-white transition-colors !text-slate-900"
+          />
+          <div
+            v-if="formData.confirmPassword && formData.confirmPassword !== formData.password"
+            class="text-rose-700 text-[12px] px-0.5"
+          >
+            {{ t('auth.passwordRules.mismatch') }}
+          </div>
+        </div>
+
+        <!-- Agreement Checkbox & Policy Links -->
+        <div class="mt-0.5 text-left">
+          <t-checkbox v-model="formData.agreement" class="!bg-transparent !p-0">
+            <span class="text-[12px] text-slate-700 leading-relaxed">
+              {{ t('auth.register.agreementPrefix') }}
+              <button
+                type="button"
+                class="text-indigo-600 hover:text-indigo-700 underline font-semibold"
+                @click.stop.prevent="openPolicyModal('user_agreement')"
+              >
+                {{ t('auth.register.userAgreement') }}
+              </button>
+              <span> {{ t('auth.register.and') }} </span>
+              <button
+                type="button"
+                class="text-indigo-600 hover:text-indigo-700 underline font-semibold"
+                @click.stop.prevent="openPolicyModal('privacy_policy')"
+              >
+                {{ t('auth.register.privacyPolicy') }}
+              </button>
+            </span>
+          </t-checkbox>
+        </div>
+
+        <button
+          type="submit"
+          :disabled="!authStore.sysConfig.allowRegister || loading"
+          class="mt-1 h-11 w-full rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-[16px] shadow-sm active:scale-[0.98] transition-all disabled:bg-slate-300 disabled:cursor-not-allowed"
+        >
+          {{ loading ? t('auth.register.submitting') : t('auth.register.submit') }}
+        </button>
+      </form>
+
+      <!-- Policy Bottom Sheet -->
+      <DreamBottomSheet
+        v-model:visible="showPolicyModal"
+        :title="activePolicyTitle"
+        :subtitle="`${t('auth.register.policyVersion', { version: activePolicyVersion })}${activePolicyEffectiveDate ? ' · ' + t('auth.register.policyEffective', { date: activePolicyEffectiveDate }) : ''}`"
+      >
+        <div class="text-[12px] text-slate-700 leading-relaxed whitespace-pre-wrap">
           {{ activePolicyContent }}
         </div>
-      </div>
-    </t-dialog>
+      </DreamBottomSheet>
 
-    <!-- Back to Login -->
-    <div class="mt-auto pt-10 text-center max-w-md w-full mx-auto">
-      <router-link to="/login" class="text-xs text-slate-300 font-medium hover:text-white transition-colors">
-        {{ t('auth.register.hasAccount') }}
-      </router-link>
+      <!-- Back to Login -->
+      <div class="mt-auto pt-8 text-center max-w-md w-full mx-auto">
+        <router-link to="/login" class="text-[12px] text-indigo-600 font-semibold hover:text-indigo-700">
+          {{ t('auth.register.hasAccount') }}
+        </router-link>
+      </div>
     </div>
   </div>
 </template>
@@ -243,11 +238,10 @@ import { useI18n } from 'vue-i18n';
 import {
   Toast,
   Input as TInput,
-  Button as TButton,
   Checkbox as TCheckbox,
-  Dialog as TDialog,
   Icon as TIcon,
 } from 'tdesign-mobile-vue';
+import { DreamBottomSheet, DreamButton } from '../components/ui';
 import { useAuthStore } from '../stores/auth';
 import { getCaptcha, getPolicy, sendCode } from '../api/auth';
 import { setLocale } from '../i18n';

@@ -1,14 +1,15 @@
 <!-- (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. -->
 <template>
-  <main class="max-w-xl mx-auto px-4 pt-4 pb-10 space-y-4">
-    <DreamCard variant="neutral" padding="p-3.5">
-      <p class="text-[12px] font-medium text-slate-700 leading-relaxed">
-        {{ t('accountSecurity.changePasswordDesc') }}
-      </p>
-    </DreamCard>
+  <main class="min-h-screen bg-slate-50">
+    <div class="max-w-xl mx-auto px-4 pt-4 pb-10 space-y-4">
+      <DreamCard variant="neutral" padding="p-3.5">
+        <p class="text-[12px] font-medium text-slate-700 leading-relaxed">
+          {{ t('accountSecurity.changePasswordDesc') }}
+        </p>
+      </DreamCard>
 
-    <DreamCard variant="form-section" padding="p-5">
-      <form class="space-y-4" @submit.prevent="handleSubmit">
+      <DreamCard variant="form-section" padding="p-5">
+        <form class="space-y-4" @submit.prevent="handleSubmit">
         <DreamFormInput
           v-model="oldPassword"
           type="password"
@@ -51,6 +52,7 @@
           autocomplete="new-password"
           :label="t('auth.profile.confirmNewPassword')"
           :placeholder="t('auth.profile.confirmNewPasswordPlaceholder')"
+          :error="passwordMismatch ? t('auth.passwordRules.mismatch') : ''"
         />
 
         <DreamButton
@@ -58,11 +60,13 @@
           variant="primary"
           block
           :loading="saving"
+          :disabled="!canSubmit"
         >
           {{ saving ? t('auth.profile.saving') : t('auth.profile.confirmSave') }}
         </DreamButton>
       </form>
     </DreamCard>
+    </div>
   </main>
 </template>
 
@@ -87,6 +91,16 @@ const confirmPassword = ref('');
 const saving = ref(false);
 
 const strength = computed(() => validatePasswordStrength(newPassword.value));
+const passwordMismatch = computed(
+  () => Boolean(confirmPassword.value) && newPassword.value !== confirmPassword.value
+);
+const canSubmit = computed(
+  () =>
+    Boolean(oldPassword.value) &&
+    strength.value.valid &&
+    Boolean(confirmPassword.value) &&
+    newPassword.value === confirmPassword.value
+);
 
 async function handleSubmit() {
   if (saving.value) return;

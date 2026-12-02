@@ -8,14 +8,14 @@
       <div v-if="loading" class="py-4 text-center text-[12px] text-slate-600">
         {{ t('common.loading') }}
       </div>
-      <div v-else class="space-y-2.5">
+      <div v-else class="divide-y divide-slate-200">
         <a
           v-for="item in policyItems"
           :key="item.key"
           :href="item.doc.url"
           target="_blank"
           rel="noopener noreferrer"
-          class="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3.5 transition hover:bg-slate-50"
+          class="flex items-center justify-between gap-3 py-3 first:pt-1 last:pb-1 transition hover:opacity-80"
         >
           <div class="min-w-0">
             <div class="text-[14px] font-bold text-slate-900">{{ item.label }}</div>

@@ -1,199 +1,223 @@
 <!-- (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. -->
 <template>
-  <div class="flex min-h-screen flex-col bg-slate-900 text-white px-6 pb-8">
-    <!-- Unified 56-64px Top Bar -->
-    <div class="h-14 sm:h-16 flex items-center justify-end shrink-0">
-      <button
-        type="button"
-        @click="toggleLanguage"
-        class="h-10 px-3 rounded-xl border border-slate-700 bg-slate-800/80 hover:bg-slate-800 text-xs font-semibold text-slate-200 transition flex items-center gap-1.5 min-h-[44px]"
-      >
-        <span>{{ currentLocale === 'zh-CN' ? 'English' : '简体中文' }}</span>
-      </button>
-    </div>
+  <div class="flex min-h-screen flex-col bg-white text-slate-900">
+    <!-- h-16 Gradient Auth Banner -->
+    <header class="relative flex h-16 shrink-0 items-center overflow-hidden bg-gradient-to-br from-slate-800 via-indigo-950 to-slate-800 px-4 text-white">
+      <div class="relative mx-auto flex w-full max-w-md items-center justify-between gap-2">
+        <div class="flex min-w-0 items-center gap-2">
+          <router-link
+            to="/login"
+            class="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg px-2 -ml-1 text-[13px] font-semibold text-white/90 transition hover:bg-white/10 active:bg-white/15"
+            :aria-label="t('common.back')"
+          >
+            <t-icon name="chevron-left" size="16px" />
+            <span>{{ t('common.back') }}</span>
+          </router-link>
+          <h1 class="truncate text-[18px] font-bold tracking-tight text-white">
+            {{ t('auth.forgotPassword.title') }}
+          </h1>
+        </div>
+        <div class="inline-flex shrink-0 items-center gap-0.5 rounded-xl bg-white/15 p-0.5 ring-1 ring-white/20">
+          <button
+            type="button"
+            class="rounded-lg px-2.5 py-1 text-[12px] font-semibold transition"
+            :class="currentLocale === 'zh-CN' ? 'bg-white text-indigo-700 shadow-sm' : 'text-white/80 hover:bg-white/10'"
+            @click="setLocale('zh-CN')"
+          >
+            中文
+          </button>
+          <button
+            type="button"
+            class="rounded-lg px-2.5 py-1 text-[12px] font-semibold transition"
+            :class="currentLocale === 'en-US' ? 'bg-white text-indigo-700 shadow-sm' : 'text-white/80 hover:bg-white/10'"
+            @click="setLocale('en-US')"
+          >
+            English
+          </button>
+        </div>
+      </div>
+    </header>
 
-    <!-- Header Section -->
-    <div class="pt-4 mb-6 max-w-md w-full mx-auto">
-      <h1 class="text-3xl font-bold tracking-tight text-white mb-2">{{ t('auth.forgotPassword.title') }}</h1>
-      <p class="text-sm text-slate-300">{{ t('auth.forgotPassword.subtitle') }}</p>
-      <p class="mt-3 text-xs font-semibold text-indigo-300">
-        {{ step === 1 ? t('auth.forgotPassword.step1Title') : t('auth.forgotPassword.step2Title') }}
-      </p>
-    </div>
-
-    <!-- Step 1: Email + Mandatory Graphic Captcha -->
-    <form
-      v-if="step === 1"
-      class="flex flex-col gap-5 max-w-md w-full mx-auto"
-      @submit.prevent="handleSendCode"
-    >
-      <div class="space-y-1.5">
-        <label class="px-1 text-xs font-semibold text-slate-300">{{ t('auth.common.email') }}</label>
-        <t-input
-          v-model="formData.email"
-          type="text"
-          autocomplete="email"
-          :placeholder="t('auth.common.emailPlaceholder')"
-          :status="emailError ? 'error' : 'default'"
-          @blur="validateEmail"
-          @focus="emailError = ''"
-          class="!bg-slate-800/80 !rounded-xl border border-slate-700/80 focus-within:border-indigo-500 transition-colors !text-white"
-        />
-        <div v-if="emailError" class="text-rose-400 text-xs px-1">{{ emailError }}</div>
+    <div class="flex flex-1 flex-col px-5 pt-5 pb-8">
+      <!-- Subtitle & Step -->
+      <div class="mb-5 max-w-md w-full mx-auto space-y-1">
+        <p class="text-[14px] font-medium text-slate-600">{{ t('auth.forgotPassword.subtitle') }}</p>
+        <p class="text-[12px] font-bold text-indigo-600">
+          {{ step === 1 ? t('auth.forgotPassword.step1Title') : t('auth.forgotPassword.step2Title') }}
+        </p>
       </div>
 
-      <!-- Mandatory Graphic Captcha -->
-      <div class="space-y-1.5">
-        <label class="px-1 text-xs font-semibold text-slate-300">{{ t('auth.common.captcha') }}</label>
-        <div class="flex gap-2">
+      <!-- Step 1: Email + Mandatory Graphic Captcha -->
+      <form
+        v-if="step === 1"
+        class="flex flex-col gap-4 max-w-md w-full mx-auto"
+        @submit.prevent="handleSendCode"
+      >
+        <div class="space-y-1.5">
+          <label class="px-0.5 text-[12px] font-semibold text-slate-700">{{ t('auth.common.email') }}</label>
           <t-input
-            v-model="formData.captchaText"
-            :placeholder="t('auth.common.captchaPlaceholder')"
-            class="!bg-slate-800/80 !rounded-xl border border-slate-700/80 focus-within:border-indigo-500 transition-colors !text-white flex-1"
+            v-model="formData.email"
+            type="text"
+            autocomplete="email"
+            :placeholder="t('auth.common.emailPlaceholder')"
+            :status="emailError ? 'error' : 'default'"
+            @blur="validateEmail"
+            @focus="emailError = ''"
+            class="!bg-slate-50/70 !rounded-xl border border-slate-200 focus-within:border-indigo-500 focus-within:!bg-white transition-colors !text-slate-900"
           />
-          <button
-            type="button"
-            class="w-28 h-12 rounded-xl overflow-hidden cursor-pointer bg-slate-800 flex items-center justify-center shrink-0 border border-slate-700 active:scale-95 transition-transform"
-            :title="t('auth.common.captchaRefresh')"
-            @click="fetchCaptcha"
-          >
-            <div
-              v-if="isSvgCaptcha"
-              v-html="captchaImage"
-              class="w-full h-full [&>svg]:w-full [&>svg]:h-full"
-            ></div>
-            <img
-              v-else-if="captchaImageSrc"
-              :src="captchaImageSrc"
-              alt="Captcha"
-              class="w-full h-full object-contain"
+          <div v-if="emailError" class="text-rose-700 text-[12px] px-0.5">{{ emailError }}</div>
+        </div>
+
+        <!-- Mandatory Graphic Captcha -->
+        <div class="space-y-1.5">
+          <label class="px-0.5 text-[12px] font-semibold text-slate-700">{{ t('auth.common.captcha') }}</label>
+          <div class="flex gap-2">
+            <t-input
+              v-model="formData.captchaText"
+              :placeholder="t('auth.common.captchaPlaceholder')"
+              class="!bg-slate-50/70 !rounded-xl border border-slate-200 focus-within:border-indigo-500 focus-within:!bg-white transition-colors !text-slate-900 flex-1"
             />
-            <span v-else class="text-xs text-slate-300">{{ t('auth.common.captchaLoading') }}</span>
-          </button>
-        </div>
-      </div>
-
-      <t-button
-        theme="primary"
-        size="large"
-        block
-        type="submit"
-        :loading="sendingCode"
-        class="!h-13 !rounded-xl !text-base !font-bold shadow-lg shadow-indigo-600/30 mt-2 bg-indigo-600 border-none"
-        @click="handleSendCode"
-      >
-        {{ t('auth.forgotPassword.sendResetCode') }}
-      </t-button>
-    </form>
-
-    <!-- Step 2: Locked Email + Verification Code + New Password -->
-    <form
-      v-else
-      class="flex flex-col gap-5 max-w-md w-full mx-auto"
-      @submit.prevent="onSubmit"
-    >
-      <!-- Locked Readonly Email -->
-      <div class="space-y-1.5">
-        <div class="flex items-center justify-between px-1">
-          <label class="text-xs font-semibold text-slate-300">{{ t('auth.common.email') }}</label>
-          <button
-            type="button"
-            class="text-xs text-indigo-400 hover:text-indigo-300 font-medium"
-            @click="backToStep1"
-          >
-            {{ t('auth.forgotPassword.changeEmailBack') }}
-          </button>
-        </div>
-        <input
-          :value="formData.email"
-          type="email"
-          readonly
-          class="w-full h-12 px-4 rounded-xl bg-slate-800/40 border border-slate-700/60 text-slate-300 text-sm cursor-not-allowed focus:outline-none"
-        />
-      </div>
-
-      <!-- Verification Code -->
-      <div class="space-y-1.5">
-        <div class="flex items-center justify-between px-1">
-          <label class="text-xs font-semibold text-slate-300">{{ t('auth.common.verificationCode') }}</label>
-          <span v-if="cooldown > 0" class="text-xs text-slate-300 font-mono">
-            {{ t('auth.common.resendIn', { seconds: cooldown }) }}
-          </span>
-        </div>
-        <t-input
-          v-model="formData.verificationCode"
-          :placeholder="t('auth.common.verificationCodePlaceholder')"
-          class="!bg-slate-800/80 !rounded-xl border border-slate-700/80 focus-within:border-indigo-500 transition-colors !text-white"
-        />
-      </div>
-
-      <!-- New Password + Strength Checklist -->
-      <div class="space-y-1.5">
-        <label class="px-1 text-xs font-semibold text-slate-300">{{ t('auth.forgotPassword.newPassword') }}</label>
-        <t-input
-          v-model="formData.newPassword"
-          type="password"
-          autocomplete="new-password"
-          :placeholder="t('auth.forgotPassword.newPasswordPlaceholder')"
-          class="!bg-slate-800/80 !rounded-xl border border-slate-700/80 focus-within:border-indigo-500 transition-colors !text-white"
-        />
-        <div class="rounded-xl bg-slate-800/60 border border-slate-700/60 p-3 space-y-1.5 text-xs">
-          <p class="font-semibold text-slate-300">{{ t('auth.passwordRules.title') }}</p>
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-1">
-            <span :class="passwordStrength.minLength ? 'text-emerald-400' : 'text-slate-300'">
-              {{ passwordStrength.minLength ? '✓' : '○' }} {{ t('auth.passwordRules.minLength') }}
-            </span>
-            <span :class="passwordStrength.hasUppercase ? 'text-emerald-400' : 'text-slate-300'">
-              {{ passwordStrength.hasUppercase ? '✓' : '○' }} {{ t('auth.passwordRules.uppercase') }}
-            </span>
-            <span :class="passwordStrength.hasLowercase ? 'text-emerald-400' : 'text-slate-300'">
-              {{ passwordStrength.hasLowercase ? '✓' : '○' }} {{ t('auth.passwordRules.lowercase') }}
-            </span>
-            <span :class="passwordStrength.hasDigit ? 'text-emerald-400' : 'text-slate-300'">
-              {{ passwordStrength.hasDigit ? '✓' : '○' }} {{ t('auth.passwordRules.digit') }}
-            </span>
-            <span :class="passwordStrength.hasSpecial ? 'text-emerald-400' : 'text-slate-300'" class="sm:col-span-2">
-              {{ passwordStrength.hasSpecial ? '✓' : '○' }} {{ t('auth.passwordRules.special') }}
-            </span>
+            <button
+              type="button"
+              class="w-28 h-11 rounded-xl overflow-hidden cursor-pointer bg-slate-100 flex items-center justify-center shrink-0 border border-slate-200 active:scale-95 transition-transform"
+              :title="t('auth.common.captchaRefresh')"
+              @click="fetchCaptcha"
+            >
+              <div
+                v-if="isSvgCaptcha"
+                v-html="captchaImage"
+                class="w-full h-full [&>svg]:w-full [&>svg]:h-full"
+              ></div>
+              <img
+                v-else-if="captchaImageSrc"
+                :src="captchaImageSrc"
+                alt="Captcha"
+                class="w-full h-full object-contain"
+              />
+              <span v-else class="text-[12px] text-slate-600">{{ t('auth.common.captchaLoading') }}</span>
+            </button>
           </div>
         </div>
-      </div>
 
-      <!-- Confirm New Password -->
-      <div class="space-y-1.5">
-        <label class="px-1 text-xs font-semibold text-slate-300">{{ t('auth.forgotPassword.confirmNewPassword') }}</label>
-        <t-input
-          v-model="formData.confirmPassword"
-          type="password"
-          autocomplete="new-password"
-          :placeholder="t('auth.forgotPassword.confirmNewPasswordPlaceholder')"
-          class="!bg-slate-800/80 !rounded-xl border border-slate-700/80 focus-within:border-indigo-500 transition-colors !text-white"
-        />
-        <div
-          v-if="formData.confirmPassword && formData.confirmPassword !== formData.newPassword"
-          class="text-rose-400 text-xs px-1"
+        <button
+          type="submit"
+          :disabled="sendingCode"
+          class="mt-1 h-11 w-full rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-[16px] shadow-sm active:scale-[0.98] transition-all disabled:bg-slate-300 disabled:cursor-not-allowed"
         >
-          {{ t('auth.passwordRules.mismatch') }}
-        </div>
-      </div>
+          {{ t('auth.forgotPassword.sendResetCode') }}
+        </button>
+      </form>
 
-      <t-button
-        theme="primary"
-        size="large"
-        block
-        type="submit"
-        :loading="loading"
-        class="!h-13 !rounded-xl !text-base !font-bold shadow-lg shadow-indigo-600/30 mt-2 bg-indigo-600 border-none"
-        @click="onSubmit"
+      <!-- Step 2: Locked Email + Verification Code + New Password -->
+      <form
+        v-else
+        class="flex flex-col gap-4 max-w-md w-full mx-auto"
+        @submit.prevent="onSubmit"
       >
-        {{ loading ? t('auth.forgotPassword.submitting') : t('auth.forgotPassword.submit') }}
-      </t-button>
-    </form>
+        <!-- Locked Readonly Email -->
+        <div class="space-y-1.5">
+          <div class="flex items-center justify-between px-0.5">
+            <div class="flex items-center gap-1.5">
+              <label class="text-[12px] font-semibold text-slate-700">{{ t('auth.common.email') }}</label>
+              <span class="rounded-full bg-slate-100 px-2 py-0.5 text-[12px] font-bold text-slate-700">
+                [{{ t('auth.forgotPassword.lockedBadge') }}]
+              </span>
+            </div>
+            <button
+              type="button"
+              class="text-[12px] text-indigo-600 hover:text-indigo-700 font-semibold"
+              @click="backToStep1"
+            >
+              {{ t('auth.forgotPassword.changeEmailBack') }}
+            </button>
+          </div>
+          <input
+            :value="formData.email"
+            type="email"
+            readonly
+            class="w-full h-11 px-3.5 rounded-xl bg-slate-100 border border-slate-200 text-slate-700 text-[14px] cursor-not-allowed focus:outline-none"
+          />
+        </div>
 
-    <div class="mt-auto pt-10 text-center max-w-md w-full mx-auto">
-      <router-link to="/login" class="text-xs text-slate-300 font-medium hover:text-white transition-colors">
-        {{ t('auth.common.backToLogin') }}
-      </router-link>
+        <!-- Verification Code -->
+        <div class="space-y-1.5">
+          <div class="flex items-center justify-between px-0.5">
+            <label class="text-[12px] font-semibold text-slate-700">{{ t('auth.common.verificationCode') }}</label>
+            <span v-if="cooldown > 0" class="text-[12px] text-slate-600 font-mono">
+              {{ t('auth.common.resendIn', { seconds: cooldown }) }}
+            </span>
+          </div>
+          <t-input
+            v-model="formData.verificationCode"
+            :placeholder="t('auth.common.verificationCodePlaceholder')"
+            class="!bg-slate-50/70 !rounded-xl border border-slate-200 focus-within:border-indigo-500 focus-within:!bg-white transition-colors !text-slate-900"
+          />
+        </div>
+
+        <!-- New Password + Strength Checklist -->
+        <div class="space-y-1.5">
+          <label class="px-0.5 text-[12px] font-semibold text-slate-700">{{ t('auth.forgotPassword.newPassword') }}</label>
+          <t-input
+            v-model="formData.newPassword"
+            type="password"
+            autocomplete="new-password"
+            :placeholder="t('auth.forgotPassword.newPasswordPlaceholder')"
+            class="!bg-slate-50/70 !rounded-xl border border-slate-200 focus-within:border-indigo-500 focus-within:!bg-white transition-colors !text-slate-900"
+          />
+          <div class="rounded-xl bg-slate-50 border border-slate-200 p-3 space-y-1.5 text-[12px]">
+            <p class="font-semibold text-slate-700">{{ t('auth.passwordRules.title') }}</p>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-1">
+              <span :class="passwordStrength.minLength ? 'text-emerald-700 font-semibold' : 'text-slate-600'">
+                {{ passwordStrength.minLength ? '✓' : '○' }} {{ t('auth.passwordRules.minLength') }}
+              </span>
+              <span :class="passwordStrength.hasUppercase ? 'text-emerald-700 font-semibold' : 'text-slate-600'">
+                {{ passwordStrength.hasUppercase ? '✓' : '○' }} {{ t('auth.passwordRules.uppercase') }}
+              </span>
+              <span :class="passwordStrength.hasLowercase ? 'text-emerald-700 font-semibold' : 'text-slate-600'">
+                {{ passwordStrength.hasLowercase ? '✓' : '○' }} {{ t('auth.passwordRules.lowercase') }}
+              </span>
+              <span :class="passwordStrength.hasDigit ? 'text-emerald-700 font-semibold' : 'text-slate-600'">
+                {{ passwordStrength.hasDigit ? '✓' : '○' }} {{ t('auth.passwordRules.digit') }}
+              </span>
+              <span :class="passwordStrength.hasSpecial ? 'text-emerald-700 font-semibold' : 'text-slate-600'" class="sm:col-span-2">
+                {{ passwordStrength.hasSpecial ? '✓' : '○' }} {{ t('auth.passwordRules.special') }}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Confirm New Password -->
+        <div class="space-y-1.5">
+          <label class="px-0.5 text-[12px] font-semibold text-slate-700">{{ t('auth.forgotPassword.confirmNewPassword') }}</label>
+          <t-input
+            v-model="formData.confirmPassword"
+            type="password"
+            autocomplete="new-password"
+            :placeholder="t('auth.forgotPassword.confirmNewPasswordPlaceholder')"
+            class="!bg-slate-50/70 !rounded-xl border border-slate-200 focus-within:border-indigo-500 focus-within:!bg-white transition-colors !text-slate-900"
+          />
+          <div
+            v-if="formData.confirmPassword && formData.confirmPassword !== formData.newPassword"
+            class="text-rose-700 text-[12px] px-0.5"
+          >
+            {{ t('auth.passwordRules.mismatch') }}
+          </div>
+        </div>
+
+        <button
+          type="submit"
+          :disabled="loading"
+          class="mt-1 h-11 w-full rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-[16px] shadow-sm active:scale-[0.98] transition-all disabled:bg-slate-300 disabled:cursor-not-allowed"
+        >
+          {{ loading ? t('auth.forgotPassword.submitting') : t('auth.forgotPassword.submit') }}
+        </button>
+      </form>
+
+      <div class="mt-auto pt-8 text-center max-w-md w-full mx-auto">
+        <router-link to="/login" class="text-[12px] text-indigo-600 font-semibold hover:text-indigo-700">
+          {{ t('auth.common.backToLogin') }}
+        </router-link>
+      </div>
     </div>
   </div>
 </template>
@@ -202,7 +226,7 @@
 import { computed, reactive, ref, onMounted, onUnmounted } from 'vue';
 import { useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
-import { Toast, Input as TInput, Button as TButton } from 'tdesign-mobile-vue';
+import { Toast, Input as TInput, Icon as TIcon } from 'tdesign-mobile-vue';
 import { useAuthStore } from '../stores/auth';
 import { getCaptcha, sendCode } from '../api/auth';
 import { setLocale } from '../i18n';

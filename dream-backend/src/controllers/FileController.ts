@@ -21,33 +21,40 @@ const DEFAULT_FAIL_CLOSED_GUARD: FileAccessGuardPort = {
   },
 };
 
+export function createDefaultFileStorageService(config = getConfig()): FileStorageService {
+  return new FileStorageService({
+    storageConfig: {
+      public: {
+        bucket: config.S3_PUB_BUCKET,
+        region: config.S3_PUB_REGION,
+        endpoint: config.S3_PUB_ENDPOINT,
+        publicDomain: config.S3_PUB_PUBLIC_DOMAIN,
+        forcePathStyle: config.S3_PUB_FORCE_PATH_STYLE,
+        accessKeyId: config.S3_PUB_ACCESS_KEY_ID,
+        secretAccessKey: config.S3_PUB_SECRET_ACCESS_KEY,
+      },
+      private: config.S3_PRI_BUCKET
+        ? {
+            bucket: config.S3_PRI_BUCKET,
+            region: config.S3_PRI_REGION,
+            endpoint: config.S3_PRI_ENDPOINT,
+            forcePathStyle: config.S3_PRI_FORCE_PATH_STYLE,
+            accessKeyId: config.S3_PRI_ACCESS_KEY_ID,
+            secretAccessKey: config.S3_PRI_SECRET_ACCESS_KEY,
+          }
+        : undefined,
+      allowSameBucketForTest: config.NODE_ENV !== 'production',
+    },
+  });
+}
+
 export class FileController {
   private readonly fileAccessGuard: FileAccessGuardPort;
   private readonly fileStorageService: FileStorageService;
 
   constructor(deps: FileControllerDeps = {}) {
     this.fileAccessGuard = deps.fileAccessGuard ?? DEFAULT_FAIL_CLOSED_GUARD;
-    this.fileStorageService =
-      deps.fileStorageService ?? this.createDefaultFileStorageService(this.fileAccessGuard);
-  }
-
-  private createDefaultFileStorageService(
-    fileAccessGuard: FileAccessGuardPort
-  ): FileStorageService {
-    const config = getConfig();
-    return new FileStorageService({
-      storageConfig: {
-        publicBucket: config.S3_BUCKET,
-        privateBucket: config.S3_PRIVATE_BUCKET ?? '',
-        region: config.S3_REGION,
-        endpoint: config.S3_ENDPOINT,
-        publicDomain: config.S3_PUBLIC_DOMAIN,
-        forcePathStyle: config.S3_FORCE_PATH_STYLE,
-        accessKeyId: config.S3_ACCESS_KEY_ID,
-        secretAccessKey: config.S3_SECRET_ACCESS_KEY,
-      },
-      fileAccessGuard,
-    });
+    this.fileStorageService = deps.fileStorageService ?? createDefaultFileStorageService();
   }
 
   private getAuthenticatedUser(request: FastifyRequest): AuthUser {

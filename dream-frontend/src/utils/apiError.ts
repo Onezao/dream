@@ -54,6 +54,65 @@ export function extractApiErrorCode(error: unknown): string | undefined {
   return undefined;
 }
 
+export const M4_NOTIFICATION_ERROR_CODES = [
+  'NOTIFICATION_NOT_FOUND',
+  'URGENT_RED_CONFIRM_REQUIRED',
+  'INVALID_CONTROLLED_TAG',
+  'NOTIFICATION_FORBIDDEN_ROLE',
+  'INVALID_DEDUP_KEY',
+  'INVALID_NOTIFICATION_BODY',
+] as const;
+
+export const M3_SCHEDULING_ERROR_CODES = [
+  'OUTSIDE_BOOKING_WINDOW',
+  'CROSS_PRICE_CYCLE_FORBIDDEN',
+  'TEACHER_RESIGNATION_BLOCKED',
+  'PRICE_TIER_MISMATCH',
+  'RENEWAL_PROOF_PENDING_REVIEW',
+  'SLOT_CONFLICT_DETECTED',
+  'INSUFFICIENT_UNSCHEDULED_TS',
+  'FORBIDDEN_CROSS_MONITOR_FIXED',
+] as const;
+
+export const M3B_ERROR_CODES = [
+  'PARENT_LEAVE_UNDER_24H',
+  'PARENT_MOVE_UNDER_3H',
+  'FORBIDDEN_CROSS_MONITOR_ACTION',
+  'HANDLED_BY_OTHER_MONITOR',
+  'CROSS_FAMILY_NOTE_REQUIRED',
+  'ATTENDANCE_BEFORE_LESSON_START',
+  'TEACHER_SELF_ANOMALY_FORBIDDEN',
+  'SETTLEMENT_ALREADY_FROZEN',
+  'SETTLEMENT_GUARD_NOT_READY',
+  'TEACHER_LEAVE_CONFLICT',
+  'SUBSTITUTE_TEACHER_NOT_AVAILABLE',
+] as const;
+
+export const M5_ERROR_CODES = [
+  'PERMANENT_SUPER_ADMIN_ONLY',
+  'TIMESLOT_ALREADY_REFUNDED_OR_NOT_COMPLETED',
+  'SETTLEMENT_ALREADY_FROZEN',
+  'TRANSFER_ORDER_PENDING_CONFIRM_LOCKED',
+  'PLATFORM_FAULT_ADMIN_ONLY',
+  'TRANSFER_PROOF_REQUIRED',
+  'RESIGNATION_PENDING_ORDER_EXISTS',
+  'TRANSFER_ORDER_NOT_FOUND',
+  'SALARY_REPORT_NOT_FOUND',
+  'INVALID_TRANSFER_ORDER_STATE',
+] as const;
+
+export function extractUrgentRedCountFromError(error: unknown): number | undefined {
+  if (!error || typeof error !== 'object') {
+    return undefined;
+  }
+  const errObj = error as {
+    response?: { data?: { details?: { urgentRedCount?: unknown } } };
+    details?: { urgentRedCount?: unknown };
+  };
+  const count = errObj.response?.data?.details?.urgentRedCount ?? errObj.details?.urgentRedCount;
+  return typeof count === 'number' && Number.isFinite(count) ? count : undefined;
+}
+
 export interface ParsedApiFormError {
   summary: string;
   fieldErrors: Record<string, string>;

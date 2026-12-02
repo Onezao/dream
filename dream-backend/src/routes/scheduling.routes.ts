@@ -1,0 +1,138 @@
+/** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
+
+import type { FastifyPluginAsync } from 'fastify';
+import { ZodTypeProvider } from 'fastify-type-provider-zod';
+import { z } from 'zod';
+import {
+  IsoDateSchema,
+  SchedulingEngineService,
+  ShortIdSchema,
+  SlotOverrideMapper,
+  StudentProfileMapper,
+  TeacherProfileMapper,
+  TeacherSlotOccupancyMapper,
+  TeacherWeeklyTemplateMapper,
+  TimeslotMapper,
+} from '@topeetop/dream-core';
+import {
+  authenticateAndResolveProfile,
+  requireRole,
+  verifyActiveAccount,
+} from '../middlewares/auth.middleware.js';
+import { SchedulingController } from '../controllers/SchedulingController.js';
+
+export interface SchedulingRouteOptions {
+  schedulingEngineService?: SchedulingEngineService;
+  teacherProfileMapper?: TeacherProfileMapper;
+  teacherWeeklyTemplateMapper?: TeacherWeeklyTemplateMapper;
+  slotOverrideMapper?: SlotOverrideMapper;
+  occupancyMapper?: TeacherSlotOccupancyMapper;
+  timeslotMapper?: TimeslotMapper;
+  studentProfileMapper?: StudentProfileMapper;
+}
+
+const AvailabilityBoardQuerySchema = z.object({
+  studentProfileId: ShortIdSchema.optional(),
+  classId: ShortIdSchema.optional(),
+  mode: z.enum(['TEMP', 'FIXED', 'GROUP']).optional(),
+  dateFrom: IsoDateSchema.optional(),
+  dateTo: IsoDateSchema.optional(),
+  priceTier: z.coerce.number().int().positive().optional(),
+});
+
+const TimeslotIdParamsSchema = z.object({
+  id: ShortIdSchema,
+});
+
+const SlotDateSchema = z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/);
+const SlotHmSchema = z.string().trim().regex(/^([01]\d|2[0-3]):(00|30)$/);
+
+const SubmitSchedulingBatchBodySchema = z.object({
+  mode: z.enum(['TEMP_1V1', 'FIXED_4W', 'GROUP_4W', 'GROUP_MAKEUP']),
+  teacherId: ShortIdSchema,
+  studentProfileId: ShortIdSchema.optional(),
+  classId: ShortIdSchema.optional(),
+  priceTierPoints: z.number().int().positive().optional(),
+  slots: z
+    .array(
+      z.object({
+        lessonDate: SlotDateSchema,
+        slotStartAt: SlotHmSchema,
+      })
+    )
+    .min(1)
+    .max(40),
+  idempotencyKey: z.string().trim().min(6).max(64).optional(),
+});
+
+const QuickBookAndOrderBodySchema = z.object({
+  studentProfileId: ShortIdSchema,
+  teacherId: ShortIdSchema,
+  lessonDate: SlotDateSchema,
+  slotStartAt: SlotHmSchema,
+  count: z.number().int().min(1).max(4),
+  idempotencyKey: z.string().trim().min(6).max(64),
+  proofKeys: z.array(z.string().trim().min(1).max(512)).max(5).optional(),
+});
+
+export const schedulingRoutes: FastifyPluginAsync<SchedulingRouteOptions> = async (
+  fastify,
+  options
+): Promise<void> => {
+  const controller = new SchedulingController({
+    schedulingEngineService: options?.schedulingEngineService,
+    teacherProfileMapper: options?.teacherProfileMapper,
+    teacherWeeklyTemplateMapper: options?.teacherWeeklyTemplateMapper,
+    slotOverrideMapper: options?.slotOverrideMapper,
+    occupancyMapper: options?.occupancyMapper,
+    timeslotMapper: options?.timeslotMapper,
+    studentProfileMapper: options?.studentProfileMapper,
+  });
+
+  const server = fastify.withTypeProvider<ZodTypeProvider>();
+  server.addHook('preHandler', authenticateAndResolveProfile);
+
+  server.get(
+    '/scheduling/availability-board',
+    {
+      preHandler: [requireRole(['parent', 'monitor', 'admin'])],
+      schema: {
+        querystring: AvailabilityBoardQuerySchema,
+      },
+    },
+    controller.getAvailabilityBoard
+  );
+
+  server.post(
+    '/scheduling/batches',
+    {
+      preHandler: [requireRole(['parent', 'monitor', 'admin']), verifyActiveAccount],
+      schema: {
+        body: SubmitSchedulingBatchBodySchema,
+      },
+    },
+    controller.submitBatch
+  );
+
+  server.post(
+    '/scheduling/quick-book-and-order',
+    {
+      preHandler: [requireRole(['monitor', 'admin']), verifyActiveAccount],
+      schema: {
+        body: QuickBookAndOrderBodySchema,
+      },
+    },
+    controller.quickBookAndOrder
+  );
+
+  server.post(
+    '/scheduling/timeslots/:id/unschedule',
+    {
+      preHandler: [requireRole(['monitor', 'admin']), verifyActiveAccount],
+      schema: {
+        params: TimeslotIdParamsSchema,
+      },
+    },
+    controller.unscheduleTimeslot
+  );
+};

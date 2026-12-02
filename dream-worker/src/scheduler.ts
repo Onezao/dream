@@ -36,6 +36,64 @@ import {
   type UnassignedClassRemindDispatcher,
   type UnassignedClassRemindPort,
 } from './jobs/dailyUnassignedClassRemind.job.js';
+import {
+  createDailyMaintenanceCleanupHandler,
+  DAILY_MAINTENANCE_CLEANUP_CRON,
+  DAILY_MAINTENANCE_CLEANUP_JOB_KEY,
+  DAILY_MAINTENANCE_CLEANUP_TIMEZONE,
+  type DailyMaintenanceCleanupPort,
+  type SlotOverrideCleanupPort,
+} from './jobs/dailyMaintenanceCleanup.job.js';
+import {
+  createPollLeaveAndHoldHandler,
+  createRenewalReminderHandler,
+  POLL_LEAVE_AND_HOLD_CRON,
+  POLL_LEAVE_AND_HOLD_JOB_KEY,
+  POLL_LEAVE_AND_HOLD_TIMEZONE,
+  RENEWAL_REMINDER_CRON,
+  RENEWAL_REMINDER_JOB_KEY,
+  RENEWAL_REMINDER_TIMEZONE,
+  type PendingSubstitutionReleasePort,
+  type PollLeaveAndHoldPort,
+  type RenewalReminderPort,
+} from './jobs/pollLeaveAndHold.job.js';
+import type { M4NotificationPort } from '@topeetop/dream-core';
+import {
+  createDailyCloseLessonsHandler,
+  DAILY_CLOSE_LESSONS_CRON,
+  DAILY_CLOSE_LESSONS_JOB_KEY,
+  DAILY_CLOSE_LESSONS_TIMEZONE,
+  type DailyCloseLessonPort,
+} from './jobs/dailyCloseLessons.job.js';
+import {
+  createWeeklyMondayPipelineHandler,
+  createWeeklyMondaySalaryGenerationHandler,
+  createWeeklyMondayTransferGenerationHandler,
+  createWeeklyMondayTransferRemindHandler,
+  WEEKLY_MONDAY_PIPELINE_CRON,
+  WEEKLY_MONDAY_PIPELINE_JOB_KEY,
+  WEEKLY_MONDAY_PIPELINE_TIMEZONE,
+  WEEKLY_MONDAY_SALARY_GENERATION_CRON,
+  WEEKLY_MONDAY_SALARY_GENERATION_JOB_KEY,
+  WEEKLY_MONDAY_SALARY_GENERATION_TIMEZONE,
+  WEEKLY_MONDAY_TRANSFER_GENERATION_CRON,
+  WEEKLY_MONDAY_TRANSFER_GENERATION_JOB_KEY,
+  WEEKLY_MONDAY_TRANSFER_GENERATION_TIMEZONE,
+  WEEKLY_MONDAY_TRANSFER_REMIND_CRON,
+  WEEKLY_MONDAY_TRANSFER_REMIND_JOB_KEY,
+  WEEKLY_MONDAY_TRANSFER_REMIND_TIMEZONE,
+  type WeeklyMondayPipelinePort,
+  type WeeklyMondaySalaryPort,
+  type WeeklyMondayTransferPort,
+  type WeeklyMondayTransferRemindPort,
+} from './jobs/weeklyMondayPipeline.job.js';
+import {
+  createWeeklyTuesdayReleaseHandler,
+  WEEKLY_TUESDAY_RELEASE_CRON,
+  WEEKLY_TUESDAY_RELEASE_JOB_KEY,
+  WEEKLY_TUESDAY_RELEASE_TIMEZONE,
+  type WeeklyTuesdayReleasePort,
+} from './jobs/weeklyTuesdayRelease.job.js';
 import type { JobExecutionContext, JobHandler } from './jobs/types.js';
 
 export type { JobExecutionContext, JobHandler };
@@ -64,10 +122,21 @@ export interface RegisterJobInput {
 
 export interface SchedulerDeps {
   notificationManager?: NotificationCleanupPort | null;
+  notificationCenterService?: DailyMaintenanceCleanupPort | null;
+  slotOverrideService?: SlotOverrideCleanupPort | null;
   studentLifecycleService?: TrialExpiryPort | null;
   teacherService?: StaffLifecyclePort | null;
   classService?: UnassignedClassRemindPort | null;
   unassignedClassRemindDispatcher?: UnassignedClassRemindDispatcher | null;
+  pollLeaveAndHoldPort?: PollLeaveAndHoldPort | null;
+  substitutionService?: PendingSubstitutionReleasePort | null;
+  renewalReminderPort?: RenewalReminderPort | null;
+  weeklyMondayPipelinePort?: WeeklyMondayPipelinePort | null;
+  dailyCloseLessonService?: DailyCloseLessonPort | null;
+  teacherSalaryService?: (WeeklyMondaySalaryPort & WeeklyTuesdayReleasePort) | null;
+  transferCollectionService?: WeeklyMondayTransferPort | null;
+  weeklyMondayTransferRemindPort?: WeeklyMondayTransferRemindPort | null;
+  m4NotificationPort?: M4NotificationPort | null;
 }
 
 /**
@@ -186,6 +255,93 @@ export function registerDefaultJobs(
       deps?.classService,
       deps?.unassignedClassRemindDispatcher
     ),
+  });
+
+  registry.register({
+    jobKey: DAILY_MAINTENANCE_CLEANUP_JOB_KEY,
+    expression: DAILY_MAINTENANCE_CLEANUP_CRON,
+    timezone: DAILY_MAINTENANCE_CLEANUP_TIMEZONE,
+    misfirePolicy: 'RUN_ONCE',
+    executionMode: 'sync',
+    handler: createDailyMaintenanceCleanupHandler(
+      deps?.notificationCenterService,
+      deps?.slotOverrideService
+    ),
+  });
+
+  registry.register({
+    jobKey: POLL_LEAVE_AND_HOLD_JOB_KEY,
+    expression: POLL_LEAVE_AND_HOLD_CRON,
+    timezone: POLL_LEAVE_AND_HOLD_TIMEZONE,
+    misfirePolicy: 'RUN_ONCE',
+    executionMode: 'sync',
+    handler: createPollLeaveAndHoldHandler(
+      deps?.pollLeaveAndHoldPort,
+      deps?.substitutionService
+    ),
+  });
+
+  registry.register({
+    jobKey: RENEWAL_REMINDER_JOB_KEY,
+    expression: RENEWAL_REMINDER_CRON,
+    timezone: RENEWAL_REMINDER_TIMEZONE,
+    misfirePolicy: 'RUN_ONCE',
+    executionMode: 'sync',
+    handler: createRenewalReminderHandler(deps?.renewalReminderPort),
+  });
+
+  registry.register({
+    jobKey: DAILY_CLOSE_LESSONS_JOB_KEY,
+    expression: DAILY_CLOSE_LESSONS_CRON,
+    timezone: DAILY_CLOSE_LESSONS_TIMEZONE,
+    misfirePolicy: 'RUN_ONCE',
+    executionMode: 'sync',
+    handler: createDailyCloseLessonsHandler(deps?.dailyCloseLessonService),
+  });
+
+  registry.register({
+    jobKey: WEEKLY_MONDAY_SALARY_GENERATION_JOB_KEY,
+    expression: WEEKLY_MONDAY_SALARY_GENERATION_CRON,
+    timezone: WEEKLY_MONDAY_SALARY_GENERATION_TIMEZONE,
+    misfirePolicy: 'RUN_ONCE',
+    executionMode: 'sync',
+    handler: createWeeklyMondaySalaryGenerationHandler(deps?.teacherSalaryService),
+  });
+
+  registry.register({
+    jobKey: WEEKLY_MONDAY_TRANSFER_GENERATION_JOB_KEY,
+    expression: WEEKLY_MONDAY_TRANSFER_GENERATION_CRON,
+    timezone: WEEKLY_MONDAY_TRANSFER_GENERATION_TIMEZONE,
+    misfirePolicy: 'RUN_ONCE',
+    executionMode: 'sync',
+    handler: createWeeklyMondayTransferGenerationHandler(deps?.transferCollectionService),
+  });
+
+  registry.register({
+    jobKey: WEEKLY_MONDAY_TRANSFER_REMIND_JOB_KEY,
+    expression: WEEKLY_MONDAY_TRANSFER_REMIND_CRON,
+    timezone: WEEKLY_MONDAY_TRANSFER_REMIND_TIMEZONE,
+    misfirePolicy: 'RUN_ONCE',
+    executionMode: 'sync',
+    handler: createWeeklyMondayTransferRemindHandler(deps?.weeklyMondayTransferRemindPort),
+  });
+
+  registry.register({
+    jobKey: WEEKLY_MONDAY_PIPELINE_JOB_KEY,
+    expression: WEEKLY_MONDAY_PIPELINE_CRON,
+    timezone: WEEKLY_MONDAY_PIPELINE_TIMEZONE,
+    misfirePolicy: 'RUN_ONCE',
+    executionMode: 'sync',
+    handler: createWeeklyMondayPipelineHandler(deps?.weeklyMondayPipelinePort),
+  });
+
+  registry.register({
+    jobKey: WEEKLY_TUESDAY_RELEASE_JOB_KEY,
+    expression: WEEKLY_TUESDAY_RELEASE_CRON,
+    timezone: WEEKLY_TUESDAY_RELEASE_TIMEZONE,
+    misfirePolicy: 'RUN_ONCE',
+    executionMode: 'sync',
+    handler: createWeeklyTuesdayReleaseHandler(deps?.teacherSalaryService),
   });
 }
 

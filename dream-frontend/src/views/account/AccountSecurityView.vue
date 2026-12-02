@@ -12,7 +12,7 @@
       <div class="px-4 py-3.5 flex items-center justify-between gap-2">
         <span class="text-[14px] font-bold text-slate-800">{{ t('accountSecurity.emailBoundLabel') }}</span>
         <span class="text-[12px] font-mono font-medium text-slate-700">
-          {{ authStore.emailMasked || authStore.userInfo?.email || t('auth.profile.unbound') }}
+          {{ authStore.emailMasked || t('auth.profile.unbound') }}
         </span>
       </div>
     </DreamCard>

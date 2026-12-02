@@ -204,8 +204,11 @@ export async function request<T = any>(
   isRetry = false
 ): Promise<T> {
   const token = getStorageItem('access_token');
+  const hasJsonBody =
+    options.body !== undefined &&
+    !(typeof FormData !== 'undefined' && options.body instanceof FormData);
   const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
+    ...(hasJsonBody ? { 'Content-Type': 'application/json' } : {}),
     ...((options.headers as Record<string, string>) || {}),
   };
 

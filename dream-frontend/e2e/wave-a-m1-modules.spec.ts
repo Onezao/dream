@@ -98,9 +98,9 @@ test.describe('Wave A M1A / M1B / M1C / M1E Core Journeys', () => {
     // Create a new official student profile
     await page.getByRole('button', { name: /新增正式学员|Add Student/ }).click();
     const modal = page.locator('.t-popup:visible').last();
-    await modal.locator('input').nth(0).fill('张米娅');
-    await modal.locator('input').nth(1).fill('Mia');
-    await modal.locator('input').nth(2).fill('Z');
+    await modal.locator('input:not([type="file"])').nth(0).fill('张米娅');
+    await modal.locator('input:not([type="file"])').nth(1).fill('Mia');
+    await modal.locator('input:not([type="file"])').nth(2).fill('Z');
     await modal.locator('input[type="number"]').fill('7');
     await modal.getByRole('button', { name: /保存|Save/ }).click();
     await expect(modal).toBeHidden();
@@ -153,7 +153,9 @@ test.describe('Wave A M1A / M1B / M1C / M1E Core Journeys', () => {
 
     // Trigger fail-closed delete and verify error feedback appears without crashing
     await page.getByRole('button', { name: /删除价位|删除档位|Delete/ }).first().click();
-    await expect(page.getByText(/暂未就绪|GUARD_NOT_READY|Price tier usage guard/)).toBeVisible();
+    const confirmModal = page.locator('.t-popup:visible').last();
+    await confirmModal.getByRole('button', { name: /确认|Confirm/ }).click();
+    await expect(confirmModal.getByText(/暂未就绪|GUARD_NOT_READY|Price tier usage guard/)).toBeVisible();
   });
 
   test('@critical M1C/M1E: admin edits class Process Note with 409 privacy confirm override flow', async ({
@@ -393,7 +395,7 @@ test.describe('Wave A M1A / M1B / M1C / M1E Core Journeys', () => {
     });
 
     await page.goto('/admin/monitors');
-    await page.getByRole('button', { name: /任命新班长|Appoint Monitor/ }).click();
+    await page.getByRole('button', { name: /委任班长|任命新班长|Appoint Monitor/ }).click();
 
     const modal = page.locator('.t-popup:visible').last();
     await expect(modal.getByText(/关联账号 ID|Account ID/)).toHaveCount(0);
@@ -401,8 +403,9 @@ test.describe('Wave A M1A / M1B / M1C / M1E Core Journeys', () => {
     await modal.locator('input').first().fill('lin@topee.top');
     await modal.getByRole('button', { name: /查验|Verify/ }).click();
 
-    await expect(modal.getByText('ELIGIBLE')).toBeVisible();
+    await expect(modal.getByText(/^可用$|^Eligible$/)).toBeVisible();
     await expect(modal.locator('input').nth(1)).toHaveValue('Monitor Lin');
+    await modal.locator('input[type="tel"]').fill('13800001111');
 
     await modal.getByRole('button', { name: /确认|Confirm/ }).click();
     await expect(page.getByRole('heading', { name: 'Monitor Lin' })).toBeVisible();
@@ -503,10 +506,10 @@ test.describe('Wave A M1A / M1B / M1C / M1E Core Journeys', () => {
     const drawerTriggers = sheet.getByTestId('drawer-select-trigger');
     // Trigger 0 = teacher, Trigger 1 = monitor
     await drawerTriggers.nth(0).click();
-    await page.getByTestId('drawer-select-option-tch_00000001').click();
+    await page.locator('.t-popup:visible').last().getByTestId('drawer-select-option-tch_00000001').click();
 
     await drawerTriggers.nth(1).click();
-    await page.getByTestId('drawer-select-option-mon_00000001').click();
+    await page.locator('.t-popup:visible').last().getByTestId('drawer-select-option-mon_00000001').click();
 
     await sheet.getByRole('button', { name: /创建并生效|Create/ }).click();
     await expect(page.getByText('KET1')).toBeVisible();

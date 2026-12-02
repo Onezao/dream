@@ -13,22 +13,22 @@
 
     <!-- Points Summary Card -->
     <DreamCard variant="neutral" padding="p-4 space-y-2">
-      <div class="text-[13px] font-bold text-slate-900">
+      <div class="text-[14px] font-bold text-slate-900">
         {{ t('workspaceShell.parent.assetsTitle') }}
       </div>
-      <p class="text-[24px] font-bold text-slate-900">
+      <p class="text-[18px] font-bold text-slate-900">
         {{ data?.assetSummary.totalAvailableCount ?? 0 }}
         <span class="text-[12px] font-medium text-slate-600">
-          {{ t('workspaceShell.parent.pointsUnit') }}
+          {{ t('orders.pointsUnit') }}
         </span>
       </p>
       <div v-if="data?.assetSummary.tierBreakdown.length" class="flex flex-wrap gap-1.5">
         <span
           v-for="tier in data.assetSummary.tierBreakdown"
           :key="tier.priceTierPoints"
-          class="rounded-md bg-white border border-slate-200 px-2 py-0.5 text-[11px] font-medium text-slate-700"
+          class="rounded-md bg-white border border-slate-200 px-2 py-0.5 text-[12px] font-medium text-slate-700"
         >
-          {{ tier.priceTierPoints }}pt × {{ tier.count }}
+          {{ tier.priceTierPoints }} {{ t('orders.pointsUnit') }} × {{ tier.count }}
         </span>
       </div>
     </DreamCard>
@@ -48,57 +48,73 @@
       </div>
 
       <template v-else-if="activeTab === 'orders'">
-        <div
-          v-for="order in data?.orders ?? []"
-          :key="order.orderId"
-          class="rounded-xl border border-slate-200 bg-white p-3.5 space-y-1"
-        >
-          <div class="flex items-center justify-between gap-2">
-            <span class="text-[13px] font-bold text-slate-900 truncate">{{ order.packageName }}</span>
-            <span class="text-[12px] font-semibold text-indigo-600 shrink-0">
-              {{ order.remainingCount }}/{{ order.totalCount }}
-            </span>
-          </div>
-          <div class="flex items-center justify-between text-[11px] text-slate-600">
-            <span>{{ order.studentNickname }} · {{ order.priceTierPoints }}pt</span>
-            <span>{{ order.status }}</span>
+        <div v-if="data?.orders.length" class="divide-y divide-slate-200">
+          <div
+            v-for="order in data.orders"
+            :key="order.orderId"
+            class="py-3 first:pt-0 last:pb-0 space-y-1"
+          >
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-[14px] font-bold text-slate-900 truncate">{{ order.packageName }}</span>
+              <span class="text-[12px] font-semibold text-indigo-600 shrink-0">
+                {{ order.remainingCount }}/{{ order.totalCount }}
+              </span>
+            </div>
+            <div class="flex items-center justify-between text-[12px] text-slate-600">
+              <span>{{ order.studentNickname }} · {{ order.priceTierPoints }} {{ t('orders.pointsUnit') }}</span>
+              <span>{{ formatOrderStatus(order.status) }}</span>
+            </div>
           </div>
         </div>
         <div
-          v-if="!data?.orders.length"
-          class="py-6 text-center text-[12px] text-slate-600 bg-white rounded-xl border border-slate-200"
+          v-else
+          class="py-6 text-center text-[12px] text-slate-600"
         >
           {{ t('workspaceShell.parent.noOrders') }}
         </div>
       </template>
 
       <template v-else>
-        <div
-          v-for="mov in data?.movements ?? []"
-          :key="mov.movementId"
-          class="rounded-xl border border-slate-200 bg-white p-3.5 flex items-center justify-between gap-2"
-        >
-          <div class="min-w-0">
-            <div class="text-[13px] font-bold text-slate-900 truncate">{{ mov.reasonCode }}</div>
-            <div class="text-[11px] text-slate-600">{{ mov.studentNickname }}</div>
-          </div>
-          <span
-            :class="[
-              'text-[14px] font-bold shrink-0',
-              mov.deltaCount >= 0 ? 'text-emerald-700' : 'text-rose-700',
-            ]"
+        <div v-if="data?.movements.length" class="divide-y divide-slate-200">
+          <div
+            v-for="mov in data.movements"
+            :key="mov.movementId"
+            class="py-3 first:pt-0 last:pb-0 flex items-center justify-between gap-2"
           >
-            {{ mov.deltaCount >= 0 ? `+${mov.deltaCount}` : mov.deltaCount }}
-          </span>
+            <div class="min-w-0">
+              <div class="text-[14px] font-bold text-slate-900 truncate">
+                {{ formatMovementReason(mov.reasonCode) }}
+              </div>
+              <div class="text-[12px] text-slate-600">{{ mov.studentNickname }}</div>
+            </div>
+            <span
+              :class="[
+                'text-[14px] font-bold shrink-0',
+                mov.deltaCount >= 0 ? 'text-emerald-700' : 'text-rose-700',
+              ]"
+            >
+              {{ mov.deltaCount >= 0 ? `+${mov.deltaCount}` : mov.deltaCount }}
+            </span>
+          </div>
         </div>
         <div
-          v-if="!data?.movements.length"
-          class="py-6 text-center text-[12px] text-slate-600 bg-white rounded-xl border border-slate-200"
+          v-else
+          class="py-6 text-center text-[12px] text-slate-600"
         >
           {{ t('workspaceShell.parent.noMovements') }}
         </div>
       </template>
     </DreamCard>
+
+    <!-- Footer Links -->
+    <div class="flex items-center justify-between px-1 pt-1 text-[12px] font-semibold">
+      <router-link to="/parent/teachers" class="text-indigo-600 hover:underline">
+        {{ t('workspaceShell.parent.contactMonitor') }}
+      </router-link>
+      <router-link to="/parent/orders" class="text-indigo-600 hover:underline">
+        {{ t('workspaceShell.parent.allOrdersLink') }} →
+      </router-link>
+    </div>
   </main>
 </template>
 
@@ -112,8 +128,18 @@ import {
 } from '../../api/workspace';
 import { DreamCard, DreamFilterPills, type DreamFilterOption } from '../../components/ui';
 
-const { t } = useI18n();
+const { t, te } = useI18n();
 const profileStore = useProfileStore();
+
+function formatOrderStatus(status: string): string {
+  const key = `workspaceShell.parent.orderStatus.${status}`;
+  return te(key) ? t(key) : t('workspaceShell.parent.orderStatus.PAID');
+}
+
+function formatMovementReason(reasonCode: string): string {
+  const key = `workspaceShell.parent.movementReason.${reasonCode}`;
+  return te(key) ? t(key) : t('workspaceShell.parent.movementReason.MANUAL_ADJUST');
+}
 
 const selectedStudentId = ref('ALL');
 const activeTab = ref<'orders' | 'movements'>('orders');

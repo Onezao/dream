@@ -6,18 +6,20 @@ import { telemetryContext } from '@topeetop/telemetry-core';
 import {
   AccountLifecycleService,
   AvatarUploadService,
+  FileStorageService,
   HomeBadgeService,
   HomeBadgesQueryInput,
   IdentityContextService,
 } from '@topeetop/dream-core';
 import { AuthUser, getIdentityContextService } from '../middlewares/auth.middleware.js';
 import { AuthAccountAdapter } from '../adapters/authAccount.adapter.js';
-import { getConfig } from '../config/env.config.js';
+import { createDefaultFileStorageService } from './FileController.js';
 
 export interface MeControllerDeps {
   identityService?: IdentityContextService;
   accountLifecycleService?: AccountLifecycleService;
   avatarUploadService?: AvatarUploadService;
+  fileStorageService?: FileStorageService;
   homeBadgeService?: HomeBadgeService;
 }
 
@@ -34,7 +36,9 @@ export class MeController {
         identityContextService: deps,
         authAccountPort: new AuthAccountAdapter(),
       });
-      this.avatarUploadService = this.createDefaultAvatarUploadService();
+      this.avatarUploadService = new AvatarUploadService({
+        fileStorageService: createDefaultFileStorageService(),
+      });
       this.homeBadgeService = new HomeBadgeService();
     } else {
       const resolvedIdentity = deps.identityService ?? getIdentityContextService();
@@ -46,23 +50,12 @@ export class MeController {
           authAccountPort: new AuthAccountAdapter(),
         });
       this.avatarUploadService =
-        deps.avatarUploadService ?? this.createDefaultAvatarUploadService();
+        deps.avatarUploadService ??
+        new AvatarUploadService({
+          fileStorageService: deps.fileStorageService ?? createDefaultFileStorageService(),
+        });
       this.homeBadgeService = deps.homeBadgeService ?? new HomeBadgeService();
     }
-  }
-
-  private createDefaultAvatarUploadService(): AvatarUploadService {
-    const config = getConfig();
-    return new AvatarUploadService({
-      storageConfig: {
-        bucket: config.S3_BUCKET,
-        region: config.S3_REGION,
-        endpoint: config.S3_ENDPOINT,
-        publicDomain: config.S3_PUBLIC_DOMAIN,
-        accessKeyId: config.S3_ACCESS_KEY_ID,
-        secretAccessKey: config.S3_SECRET_ACCESS_KEY,
-      },
-    });
   }
 
   private getAuthenticatedUser(request: FastifyRequest): AuthUser {

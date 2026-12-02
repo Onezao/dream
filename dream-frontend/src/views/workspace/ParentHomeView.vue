@@ -36,7 +36,7 @@
     </section>
 
     <!-- Parent Quick King Tiles -->
-    <section class="rounded-2xl border border-slate-200 bg-white p-3.5">
+    <section>
       <div class="grid grid-cols-4 gap-2">
         <button
           v-for="item in parentQuickTiles"
@@ -50,7 +50,7 @@
           >
             <t-icon :name="item.icon" size="16px" />
           </span>
-          <span class="max-w-full truncate text-[11px] font-semibold text-slate-700">
+          <span class="max-w-full truncate text-[12px] font-semibold text-slate-700">
             {{ item.label }}
           </span>
         </button>
@@ -67,7 +67,7 @@
       <div class="flex items-center justify-between gap-2">
         <span
           :class="[
-            'text-[13px] font-bold',
+            'text-[14px] font-bold',
             activeNoticeCard.severity === 'urgent' ? 'text-rose-900' : 'text-amber-950',
           ]"
         >
@@ -75,7 +75,7 @@
         </span>
         <span
           v-if="activeNoticeCard.urgentCount > 0"
-          class="rounded-full bg-rose-600 px-2 py-0.5 text-[11px] font-bold text-white"
+          class="rounded-full bg-rose-600 px-2 py-0.5 text-[12px] font-bold text-white"
         >
           {{ activeNoticeCard.urgentCount }}
         </span>
@@ -129,10 +129,10 @@
         {{ t('common.loading') }}
       </div>
 
-      <div v-else-if="feed?.courseCard" class="space-y-2.5 rounded-xl border border-slate-200 bg-white p-3.5">
+      <div v-else-if="feed?.courseCard" class="space-y-2.5 pt-1 border-t border-slate-200">
         <div class="flex items-center justify-between gap-2">
           <div class="flex items-center gap-2 min-w-0">
-            <span class="rounded-md bg-indigo-50 px-2 py-0.5 text-[11px] font-bold text-indigo-700">
+            <span class="rounded-md bg-indigo-50 px-2 py-0.5 text-[12px] font-bold text-indigo-700">
               {{
                 feed.courseCard.kind === '1v1'
                   ? t('workspaceShell.lessonKind1v1')
@@ -179,7 +179,7 @@
 
       <div
         v-else
-        class="py-5 px-4 text-center text-[12px] font-medium text-slate-600 bg-white rounded-xl border border-slate-200"
+        class="py-4 text-center text-[12px] font-medium text-slate-600"
       >
         {{ t('home.weeklyEmptyHint') }}
       </div>
@@ -188,7 +188,7 @@
     <!-- Low Balance / Renewal Reminder Card -->
     <DreamCard v-if="feed?.reminderCard" variant="amber" padding="p-4 space-y-1.5">
       <div class="flex items-center justify-between gap-2">
-        <span class="text-[13px] font-bold text-amber-950">
+        <span class="text-[14px] font-bold text-amber-950">
           {{
             t('workspaceShell.parent.lowBalanceTitle', {
               name: feed.reminderCard.studentNickname,
@@ -206,7 +206,7 @@
     <section class="grid grid-cols-1 sm:grid-cols-2 gap-3">
       <DreamCard variant="neutral" padding="p-4 space-y-2">
         <div class="flex items-center justify-between">
-          <span class="text-[13px] font-bold text-slate-900">
+          <span class="text-[14px] font-bold text-slate-900">
             {{ t('workspaceShell.parent.assetsTitle') }}
           </span>
           <router-link
@@ -216,29 +216,29 @@
             {{ t('workspaceShell.parent.viewDetails') }}
           </router-link>
         </div>
-        <p class="text-[22px] font-bold text-slate-900">
+        <p class="text-[18px] font-bold text-slate-900">
           {{ feed?.assetCard.totalAvailableCount ?? 0 }}
           <span class="text-[12px] font-medium text-slate-600">
-            {{ t('workspaceShell.parent.pointsUnit') }}
+            {{ t('orders.pointsUnit') }}
           </span>
         </p>
         <div v-if="feed?.assetCard.tierBreakdown.length" class="flex flex-wrap gap-1.5">
           <span
             v-for="tier in feed.assetCard.tierBreakdown"
             :key="tier.priceTierPoints"
-            class="rounded-md bg-white border border-slate-200 px-2 py-0.5 text-[11px] font-medium text-slate-700"
+            class="rounded-md bg-white border border-slate-200 px-2 py-0.5 text-[12px] font-medium text-slate-700"
           >
-            {{ tier.priceTierPoints }}pt × {{ tier.count }}
+            {{ tier.priceTierPoints }} {{ t('orders.pointsUnit') }} × {{ tier.count }}
           </span>
         </div>
       </DreamCard>
 
       <DreamCard variant="neutral" padding="p-4 space-y-2">
         <div class="flex items-center justify-between">
-          <span class="text-[13px] font-bold text-slate-900">
+          <span class="text-[14px] font-bold text-slate-900">
             {{ t('workspaceShell.parent.coursewareTitle') }}
           </span>
-          <span v-if="feed?.coursewareCard?.isGroupReadOnly" class="text-[11px] font-medium text-slate-600">
+          <span v-if="feed?.coursewareCard?.isGroupReadOnly" class="text-[12px] font-medium text-slate-600">
             {{ t('workspaceShell.readOnlyLabel') }}
           </span>
         </div>
@@ -310,7 +310,7 @@ const parentQuickTiles = computed(() => [
     id: 'buyCourse',
     icon: 'wallet',
     label: t('home.quick.buyCourse'),
-    to: '/parent/assets',
+    to: '/parent/orders',
   },
   {
     id: 'profileMgmt',

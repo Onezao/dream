@@ -10,43 +10,73 @@ import type { NotificationManager } from '@topeetop/notification-core';
 import {
   AccountLifecycleService,
   AdminGovernanceService,
+  AnomalyRefundService,
+  AttendanceAnomalyMapper,
+  AttendanceService,
   AuthAccountPort,
   AvatarUploadService,
+  CalendarGridService,
   ClassDissolveWorkflow,
+  ClassLifecycleGuardAdapter,
   ClassLifecycleGuardPort,
   ClassService,
   ClassStudentService,
+  CourseOrderItemMapper,
+  CourseOrderMapper,
+  CourseOrderProofMapper,
+  CourseOrderService,
   CoursewareService,
   CoursewareUsagePort,
+  CreditDeductionOrderSliceMapper,
+  CreditDeductionService,
+  EntityStateLogMapper,
   FileAccessGuardPort,
   FileStorageService,
   HomeBadgeService,
   IdentityContextService,
   LearningProgressAuthPort,
   LearningProgressService,
+  LeaveAndRescheduleService,
   MonitorHandoverWorkflow,
   MonitorService,
+  NotificationCenterService,
+  OperationRecordMapper,
   OpsCapsulePort,
   ParentHomeFeedPort,
   PriceTierService,
   PriceTierUsageCheckPort,
+  ScheduleHoldService,
+  SchedulingEngineService,
+  SlotOverrideMapper,
+  SlotOverrideService,
   StaffAccountCheckPort,
   StaffLifecycleGuardPort,
   StaffRoleInvalidationPort,
   StudentArchivePropagationPort,
   StudentAssetCheckPort,
   StudentLifecycleService,
+  StudentProfileMapper,
   StudentProfileService,
+  SubstitutionService,
   SystemConfigService,
   TeacherDashboardPort,
+  TeacherHistoryService,
+  TeacherProfileMapper,
   TeacherService,
+  TeacherSlotOccupancyMapper,
   TeacherStudentAccessPort,
+  TeacherWeeklyTemplateMapper,
+  TeacherSalaryService,
+  TimeslotMapper,
+  TransferCollectionService,
   TrialStudentService,
   WorkspaceHomeService,
 } from '@topeetop/dream-core';
 import { loadConfig, loadConfigAsync } from './config/env.config.js';
 import { setIdentityContextService } from './middlewares/auth.middleware.js';
+import { createDefaultFileStorageService } from './controllers/FileController.js';
 import { NotificationRoleInvalidationNotifier } from './adapters/roleInvalidation.notifier.js';
+import { NotificationSseAdapter } from './adapters/notificationSse.adapter.js';
 import {
   createJwtProviderFromConfig,
   decorateJwtContainer,
@@ -60,6 +90,13 @@ import { workspaceRoutes } from './routes/workspace.routes.js';
 import { studentsRoutes } from './routes/students.routes.js';
 import { staffRoutes } from './routes/staff.routes.js';
 import { classesCoursewareRoutes } from './routes/classesCourseware.routes.js';
+import { notificationsRoutes } from './routes/notifications.routes.js';
+import { ordersRoutes } from './routes/orders.routes.js';
+import { calendarRoutes } from './routes/calendar.routes.js';
+import { schedulingRoutes } from './routes/scheduling.routes.js';
+import { attendanceRoutes } from './routes/attendance.routes.js';
+import { substitutionRoutes } from './routes/substitution.routes.js';
+import { financeRoutes } from './routes/finance.routes.js';
 
 export interface BuildAppOptions {
   identityService?: IdentityContextService;
@@ -97,6 +134,33 @@ export interface BuildAppOptions {
   classLifecycleGuardPort?: ClassLifecycleGuardPort;
   coursewareUsagePort?: CoursewareUsagePort;
   learningProgressAuthPort?: LearningProgressAuthPort;
+  notificationCenterService?: NotificationCenterService;
+  courseOrderService?: CourseOrderService;
+  creditDeductionService?: CreditDeductionService;
+  courseOrderMapper?: CourseOrderMapper;
+  courseOrderItemMapper?: CourseOrderItemMapper;
+  courseOrderProofMapper?: CourseOrderProofMapper;
+  timeslotMapper?: TimeslotMapper;
+  entityStateLogMapper?: EntityStateLogMapper;
+  deductionSliceMapper?: CreditDeductionOrderSliceMapper;
+  calendarGridService?: CalendarGridService;
+  slotOverrideService?: SlotOverrideService;
+  schedulingEngineService?: SchedulingEngineService;
+  teacherProfileMapper?: TeacherProfileMapper;
+  teacherWeeklyTemplateMapper?: TeacherWeeklyTemplateMapper;
+  slotOverrideMapper?: SlotOverrideMapper;
+  teacherSlotOccupancyMapper?: TeacherSlotOccupancyMapper;
+  studentProfileMapper?: StudentProfileMapper;
+  leaveAndRescheduleService?: LeaveAndRescheduleService;
+  attendanceService?: AttendanceService;
+  teacherHistoryService?: TeacherHistoryService;
+  operationRecordMapper?: OperationRecordMapper;
+  attendanceAnomalyMapper?: AttendanceAnomalyMapper;
+  substitutionService?: SubstitutionService;
+  scheduleHoldService?: ScheduleHoldService;
+  anomalyRefundService?: AnomalyRefundService;
+  transferCollectionService?: TransferCollectionService;
+  teacherSalaryService?: TeacherSalaryService;
   mountAuthPlugin?: boolean;
   mountNotificationPlugin?: boolean;
   skipDbInit?: boolean;
@@ -245,6 +309,67 @@ export async function buildApp(options?: BuildAppOptions) {
   const roleInvalidationNotifier = new NotificationRoleInvalidationNotifier(
     () => notificationManager
   );
+  const notificationSseAdapter = new NotificationSseAdapter(() => notificationManager);
+  const notificationCenterService =
+    options?.notificationCenterService ??
+    new NotificationCenterService({
+      sseDispatcher: notificationSseAdapter,
+    });
+
+  // 7.1 跨模块真实适配器装配 (Composition Root Cross-Module Wiring)
+  const classLifecycleGuardPort =
+    options?.classLifecycleGuardPort ?? new ClassLifecycleGuardAdapter();
+  const scheduleHoldService = options?.scheduleHoldService ?? new ScheduleHoldService();
+  const anomalyRefundService =
+    options?.anomalyRefundService ??
+    new AnomalyRefundService({
+      m4NotificationPort: notificationCenterService,
+    });
+  const transferCollectionService =
+    options?.transferCollectionService ??
+    new TransferCollectionService({
+      m4NotificationPort: notificationCenterService,
+    });
+  const teacherSalaryService =
+    options?.teacherSalaryService ??
+    new TeacherSalaryService({
+      m4NotificationPort: notificationCenterService,
+    });
+
+  const classService =
+    options?.classService ??
+    new ClassService({
+      classLifecycleGuardPort,
+    });
+  const classDissolveWorkflow =
+    options?.classDissolveWorkflow ??
+    new ClassDissolveWorkflow({
+      classLifecycleGuardPort,
+    });
+  const courseOrderService =
+    options?.courseOrderService ??
+    new CourseOrderService({
+      scheduleHoldPort: scheduleHoldService,
+      m4NotificationPort: notificationCenterService,
+    });
+  const creditDeductionService =
+    options?.creditDeductionService ??
+    new CreditDeductionService({
+      m4NotificationPort: notificationCenterService,
+    });
+  const schedulingEngineService =
+    options?.schedulingEngineService ??
+    new SchedulingEngineService({
+      scheduleHoldPort: scheduleHoldService,
+    });
+  const attendanceService =
+    options?.attendanceService ??
+    new AttendanceService({
+      settlementFreezePort: anomalyRefundService,
+    });
+
+  const fileStorageService =
+    options?.fileStorageService ?? createDefaultFileStorageService(config);
 
   // 8. 挂载业务路由
   await app.register(meRoutes, {
@@ -252,6 +377,7 @@ export async function buildApp(options?: BuildAppOptions) {
     service: options?.identityService,
     accountLifecycleService: options?.accountLifecycleService,
     avatarUploadService: options?.avatarUploadService,
+    fileStorageService,
     homeBadgeService: options?.homeBadgeService,
   });
 
@@ -265,7 +391,7 @@ export async function buildApp(options?: BuildAppOptions) {
 
   await app.register(filesRoutes, {
     prefix: '/api/dream/v1',
-    fileStorageService: options?.fileStorageService,
+    fileStorageService,
     fileAccessGuard: options?.fileAccessGuard,
   });
 
@@ -303,15 +429,70 @@ export async function buildApp(options?: BuildAppOptions) {
 
   await app.register(classesCoursewareRoutes, {
     prefix: '/api/dream/v1',
-    classService: options?.classService,
+    classService,
     classStudentService: options?.classStudentService,
     coursewareService: options?.coursewareService,
     learningProgressService: options?.learningProgressService,
-    classDissolveWorkflow: options?.classDissolveWorkflow,
-    classLifecycleGuardPort: options?.classLifecycleGuardPort,
+    classDissolveWorkflow,
+    classLifecycleGuardPort,
     coursewareUsagePort: options?.coursewareUsagePort,
     learningProgressAuthPort: options?.learningProgressAuthPort,
     systemConfigService: options?.systemConfigService,
+  });
+
+  await app.register(notificationsRoutes, {
+    prefix: '/api/dream/v1',
+    notificationCenterService,
+  });
+
+  await app.register(ordersRoutes, {
+    prefix: '/api/dream/v1',
+    courseOrderService,
+    creditDeductionService,
+    courseOrderMapper: options?.courseOrderMapper,
+    courseOrderItemMapper: options?.courseOrderItemMapper,
+    courseOrderProofMapper: options?.courseOrderProofMapper,
+    timeslotMapper: options?.timeslotMapper,
+    entityStateLogMapper: options?.entityStateLogMapper,
+    deductionSliceMapper: options?.deductionSliceMapper,
+  });
+
+  await app.register(calendarRoutes, {
+    prefix: '/api/dream/v1',
+    calendarGridService: options?.calendarGridService,
+    slotOverrideService: options?.slotOverrideService,
+  });
+
+  await app.register(schedulingRoutes, {
+    prefix: '/api/dream/v1',
+    schedulingEngineService,
+    teacherProfileMapper: options?.teacherProfileMapper,
+    teacherWeeklyTemplateMapper: options?.teacherWeeklyTemplateMapper,
+    slotOverrideMapper: options?.slotOverrideMapper,
+    occupancyMapper: options?.teacherSlotOccupancyMapper,
+    timeslotMapper: options?.timeslotMapper,
+    studentProfileMapper: options?.studentProfileMapper,
+  });
+
+  await app.register(attendanceRoutes, {
+    prefix: '/api/dream/v1',
+    leaveAndRescheduleService: options?.leaveAndRescheduleService,
+    attendanceService,
+    teacherHistoryService: options?.teacherHistoryService,
+    operationRecordMapper: options?.operationRecordMapper,
+    attendanceAnomalyMapper: options?.attendanceAnomalyMapper,
+  });
+
+  await app.register(substitutionRoutes, {
+    prefix: '/api/dream/v1',
+    substitutionService: options?.substitutionService,
+  });
+
+  await app.register(financeRoutes, {
+    prefix: '/api/dream/v1',
+    anomalyRefundService,
+    transferCollectionService,
+    teacherSalaryService,
   });
 
   return app;

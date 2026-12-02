@@ -67,9 +67,9 @@
     </section>
 
     <!-- Partitioned Quick King Tiles -->
-    <section class="rounded-2xl border border-slate-200 bg-white p-3.5 space-y-3">
+    <section class="space-y-3">
       <div v-for="group in partitionedRows" :key="group.key" class="space-y-1.5">
-        <div class="px-0.5 text-[11px] font-bold text-slate-600">
+        <div class="px-0.5 text-[12px] font-bold text-slate-600">
           {{ group.partitionLabel }} · {{ group.title }}
         </div>
         <div class="grid grid-cols-4 gap-2">
@@ -86,7 +86,7 @@
             >
               <t-icon :name="item.icon" size="16px" />
             </span>
-            <span class="max-w-full truncate text-[11px] font-semibold text-slate-700">
+            <span class="max-w-full truncate text-[12px] font-semibold text-slate-700">
               {{ item.label }}
             </span>
             <OpsRedDot
@@ -160,7 +160,7 @@ const partitionedRows = computed<PartitionedRow[]>(() => [
         badgeKey: 'courseOrders',
         icon: 'cart',
         label: t('home.quick.renewal'),
-        to: '/monitor/ops-todos?category=RENEWAL',
+        to: '/monitor/orders',
       },
       {
         id: 'scheduling',
@@ -173,7 +173,7 @@ const partitionedRows = computed<PartitionedRow[]>(() => [
         badgeKey: 'dailyDispatch',
         icon: 'time',
         label: t('home.quick.todayDispatch'),
-        to: '/monitor/ops-todos?category=SCHEDULING',
+        to: '/dispatch/today',
       },
       {
         id: 'teachers',
@@ -198,7 +198,7 @@ const partitionedRows = computed<PartitionedRow[]>(() => [
         id: 'buyCourse',
         icon: 'wallet',
         label: t('home.quick.buyCourse'),
-        to: '/parent/assets',
+        to: '/parent/orders',
       },
       {
         id: 'profileMgmt',

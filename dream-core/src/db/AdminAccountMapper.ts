@@ -155,6 +155,31 @@ export class AdminAccountMapper extends BaseMapper<AdminAccountRow> {
   }
 
   /**
+   * Finds the unique ACTIVE permanent primary admin account.
+   */
+  async findPermanentPrimaryActive(client?: PoolClient): Promise<AdminAccountMinimal | null> {
+    const sql = `
+      SELECT id, account_id, display_name, status, is_permanent_primary
+      FROM ${this.fullTableName}
+      WHERE is_permanent_primary = TRUE AND status = 'ACTIVE' AND deleted_at IS NULL
+      LIMIT 1;
+    `;
+
+    const row = await this.executeQuerySingle<AdminAccountMinimalRow>(sql, [], client);
+    if (!row) {
+      return null;
+    }
+
+    return {
+      id: row.id,
+      accountId: row.account_id,
+      displayName: row.display_name ?? '',
+      status: row.status,
+      isPermanentPrimary: Boolean(row.is_permanent_primary),
+    };
+  }
+
+  /**
    * Finds a non-deleted admin record by primary key ID.
    */
   async findById(id: string, client?: PoolClient): Promise<AdminAccountRecord | null> {

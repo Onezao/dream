@@ -298,18 +298,24 @@ export async function registerAuthCorePlugin(
   const systemConfigService = new SystemConfigService({ db: dbAdapter });
   const validationService = new ValidationService({ systemConfig: systemConfigService });
   const storageService = new StorageService({
-    bucket: config.S3_BUCKET || 'dream-avatars',
-    publicDomain: config.S3_PUBLIC_DOMAIN || '',
-    region: config.S3_REGION || 'auto',
-    endpoint: config.S3_ENDPOINT || 'https://s3.placeholder.local',
+    bucket: config.S3_PUB_BUCKET || 'dream-avatars',
+    publicDomain: config.S3_PUB_PUBLIC_DOMAIN || '',
+    region: config.S3_PUB_REGION || 'auto',
+    endpoint: config.S3_PUB_ENDPOINT || 'https://s3.placeholder.local',
     accessKeyId:
-      config.S3_ACCESS_KEY_ID ||
-      decryptSecretIfNeeded(process.env.S3_ACCESS_KEY_ID_CIPHER) ||
+      config.S3_PUB_ACCESS_KEY_ID ||
+      decryptSecretIfNeeded(
+        process.env.S3_PUB_ACCESS_KEY_ID_CIPHER || process.env.S3_ACCESS_KEY_ID_CIPHER
+      ) ||
+      process.env.S3_PUB_ACCESS_KEY_ID ||
       process.env.S3_ACCESS_KEY_ID ||
       'placeholder',
     secretAccessKey:
-      config.S3_SECRET_ACCESS_KEY ||
-      decryptSecretIfNeeded(process.env.S3_SECRET_ACCESS_KEY_CIPHER) ||
+      config.S3_PUB_SECRET_ACCESS_KEY ||
+      decryptSecretIfNeeded(
+        process.env.S3_PUB_SECRET_ACCESS_KEY_CIPHER || process.env.S3_SECRET_ACCESS_KEY_CIPHER
+      ) ||
+      process.env.S3_PUB_SECRET_ACCESS_KEY ||
       process.env.S3_SECRET_ACCESS_KEY ||
       'placeholder',
   });

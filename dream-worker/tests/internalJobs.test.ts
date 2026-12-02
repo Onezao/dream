@@ -13,6 +13,7 @@ import type { NotificationCleanupPort } from '../src/jobs/notificationCleanup.jo
 import type { TrialExpiryPort } from '../src/jobs/trialExpiry.job.js';
 import type { StaffLifecyclePort } from '../src/jobs/staffLifecycle.job.js';
 import type { UnassignedClassRemindPort } from '../src/jobs/dailyUnassignedClassRemind.job.js';
+import { createSendNotificationEmailHandler } from '../src/jobs/sendNotificationEmail.job.js';
 
 const TEST_SECRET = 'task-relay-test-secret-001';
 
@@ -319,5 +320,106 @@ describe('dream-worker internal TaskRelay jobs HTTP executor', () => {
     expect(completeTaskMock).toHaveBeenCalledWith('task_async_err', 'FAILURE', {
       error: 'SETTLEMENT_BATCH_FAILED',
     });
+  });
+
+  it('POST /internal/jobs/send-notification-email authenticates token, validates body, and sends bilingual email', async () => {
+    const sendEmailMock = jest.fn<Promise<{ messageId: string }>, [string, string, string, string?]>(
+      async () => ({ messageId: 'msg_1' })
+    );
+    const handler = createSendNotificationEmailHandler({
+      notificationMapper: {
+        findById: jest.fn(async () => ({
+          id: 'notif0000001',
+          recipientAccountId: 'acc_teacher1',
+          businessView: 'TEACHER' as const,
+          controlledTag: 'LESSON_CHANGE' as const,
+          cardSurface: 'URGENT_RED' as const,
+          readStatus: 'UNREAD' as const,
+          titleZh: '3 小时内代课变更',
+          titleEn: 'Substitute change within 3 hours',
+          summaryZh: '今日 18:00',
+          summaryEn: 'Today 18:00',
+          bodyZh: '今日 18:00 代课变更。',
+          bodyEn: 'Substitute changed for today at 18:00.',
+          actionLabelZh: null,
+          actionLabelEn: null,
+          actionTargetRoute: '/calendar',
+          targetEntityType: 'TIMESLOT',
+          targetEntityId: 'ts0000000001',
+          dedupKey: null,
+          contentHash: 'a'.repeat(64),
+          sendEmail: true,
+          emailSubjectZh: '紧急代课变更',
+          emailSubjectEn: 'Urgent Substitute Change',
+          dispatchState: 'PENDING_DISPATCH' as const,
+          dispatchedAt: null,
+          readStateUpdatedAt: null,
+          createdAt: new Date('2026-12-01T10:00:00.000Z'),
+        })),
+      },
+      authAccountPort: {
+        findByIds: jest.fn(
+          async () =>
+            new Map([
+              [
+                'acc_teacher1',
+                {
+                  id: 'acc_teacher1',
+                  email: 'david@example.com',
+                  emailConfirmedAt: new Date('2026-11-01T00:00:00.000Z'),
+                  bannedUntil: null,
+                  lockedUntil: null,
+                  deletedAt: null,
+                  accountStatus: 'ACTIVE' as const,
+                },
+              ],
+            ])
+        ),
+      },
+      emailSender: {
+        sendEmail: sendEmailMock,
+      },
+    });
+
+    const app = await createWorkerApp({
+      inboundSecret: TEST_SECRET,
+      sendNotificationEmailHandler: handler,
+    });
+    appsToClose.push(app);
+
+    const unauthRes = await app.inject({
+      method: 'POST',
+      url: '/internal/jobs/send-notification-email',
+      payload: { notificationId: 'notif0000001' },
+    });
+    expect(unauthRes.statusCode).toBe(401);
+
+    const invalidRes = await app.inject({
+      method: 'POST',
+      url: '/internal/jobs/send-notification-email',
+      headers: { [TASK_RELAY_HEADER_KEYS.TOKEN]: TEST_SECRET },
+      payload: {},
+    });
+    expect(invalidRes.statusCode).toBe(400);
+
+    const okRes = await app.inject({
+      method: 'POST',
+      url: '/internal/jobs/send-notification-email',
+      headers: { [TASK_RELAY_HEADER_KEYS.TOKEN]: TEST_SECRET },
+      payload: { notificationId: 'notif0000001', recipientAccountId: 'acc_teacher1' },
+    });
+    expect(okRes.statusCode).toBe(200);
+    expect(okRes.json()).toEqual({
+      ok: true,
+      jobKey: 'send-notification-email',
+      result: { sent: true, notificationId: 'notif0000001' },
+    });
+    expect(sendEmailMock).toHaveBeenCalledTimes(1);
+    const [to, subject, html, text] = sendEmailMock.mock.calls[0];
+    expect(to).toBe('david@example.com');
+    expect(subject).toBe('Urgent Substitute Change');
+    expect(text).toBeDefined();
+    expect(text!.indexOf('Substitute changed')).toBeLessThan(text!.indexOf('代课变更'));
+    expect(html).not.toContain('<table');
   });
 });

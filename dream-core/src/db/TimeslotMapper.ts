@@ -1,0 +1,1175 @@
+/** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
+
+import type { PoolClient, QueryResultRow } from 'pg';
+import { DatabaseService, generateShortUuid } from '@topeetop/shared-core';
+import { BaseMapper } from './BaseMapper.js';
+import type {
+  TimeslotCancelledReason,
+  TimeslotKind,
+  TimeslotLeaveState,
+  TimeslotRecord,
+  TimeslotRow,
+  TimeslotScheduleKind,
+  TimeslotStatus,
+  UnscheduledTimeslotGroupSummary,
+  UnscheduledTimeslotSummaryRow,
+} from '../modules/orders/orders.types.js';
+
+export interface CreateUnscheduledTimeslotDbInput {
+  id?: string;
+  slotKind: TimeslotKind;
+  orderId: string;
+  studentProfileId?: string | null;
+  classId?: string | null;
+  holderAccountId: string;
+  priceTierPoints: number | null;
+  extraPrepFeePoints: 0 | 10;
+  totalPoints: number;
+}
+
+function normalizeDateOnly(val: Date | string | null | undefined): string | null {
+  if (!val) {
+    return null;
+  }
+  if (val instanceof Date) {
+    return val.toISOString().slice(0, 10);
+  }
+  const trimmed = String(val).trim();
+  return trimmed ? trimmed.slice(0, 10) : null;
+}
+
+function normalizeTimeHm(val: string | null | undefined): string | null {
+  if (!val) {
+    return null;
+  }
+  const trimmed = String(val).trim();
+  return trimmed ? trimmed.slice(0, 5) : null;
+}
+
+function parseOptionalTimestamp(val: Date | string | null | undefined): Date | null {
+  if (!val) {
+    return null;
+  }
+  return val instanceof Date ? val : new Date(val);
+}
+
+export interface MarkTimeslotScheduledDbInput {
+  id: string;
+  scheduleKind: TimeslotScheduleKind;
+  lessonDate: string;
+  slotStartAt: string;
+  slotEndAt: string;
+  lessonStartAt: Date;
+  lessonEndAt: Date;
+  originalTeacherId: string;
+  currentTeacherId: string;
+  actualStudentProfileId: string | null;
+  scheduleBatchId: string | null;
+}
+
+export function mapRowToTimeslotRecord(row: TimeslotRow): TimeslotRecord {
+  return {
+    id: row.id,
+    slotKind: row.slot_kind as TimeslotKind,
+    status: row.status as TimeslotStatus,
+    orderId: row.order_id,
+    studentProfileId: row.student_profile_id ?? null,
+    classId: row.class_id ?? null,
+    holderAccountId: row.holder_account_id,
+    priceTierPoints: row.price_tier_points !== null ? Number(row.price_tier_points) : null,
+    extraPrepFeePoints: Number(row.extra_prep_fee_points) === 10 ? 10 : 0,
+    totalPoints: Number(row.total_points),
+    scheduleKind: (row.schedule_kind as TimeslotScheduleKind | null) ?? null,
+    cancelledReason: (row.cancelled_reason as TimeslotCancelledReason | null) ?? null,
+    lessonDate: normalizeDateOnly(row.lesson_date),
+    slotStartAt: normalizeTimeHm(row.slot_start_at),
+    slotEndAt: normalizeTimeHm(row.slot_end_at),
+    lessonStartAt: parseOptionalTimestamp(row.lesson_start_at),
+    lessonEndAt: parseOptionalTimestamp(row.lesson_end_at),
+    originalTeacherId: row.original_teacher_id ?? null,
+    currentTeacherId: row.current_teacher_id ?? null,
+    actualStudentProfileId: row.actual_student_profile_id ?? null,
+    leaveState: (row.leave_state as TimeslotLeaveState | undefined) ?? 'NONE',
+    scheduleBatchId: row.schedule_batch_id ?? null,
+    completedAt: parseOptionalTimestamp(row.completed_at),
+    transferNote: row.transfer_note ?? null,
+    handoverTransferOrderId: row.handover_transfer_order_id ?? null,
+    createdAt: row.created_at instanceof Date ? row.created_at : new Date(row.created_at),
+    updatedAt: row.updated_at instanceof Date ? row.updated_at : new Date(row.updated_at),
+  };
+}
+
+/**
+ * Single-table mapper for `dream.timeslots` (M2 minimal financial & asset skeleton).
+ */
+export class TimeslotMapper extends BaseMapper<TimeslotRow> {
+  protected readonly tableName = 'timeslots';
+
+  constructor(db?: DatabaseService) {
+    super(db);
+  }
+
+  /**
+   * Atomically mints UNSCHEDULED timeslots upon payment confirmation or quick booking.
+   */
+  async bulkInsertUnscheduled(
+    snapshots: CreateUnscheduledTimeslotDbInput[],
+    client: PoolClient
+  ): Promise<TimeslotRecord[]> {
+    if (snapshots.length === 0) {
+      return [];
+    }
+
+    const valuesClauses: string[] = [];
+    const params: unknown[] = [];
+    let paramIndex = 1;
+
+    for (const snap of snapshots) {
+      const id = snap.id || generateShortUuid();
+      valuesClauses.push(
+        `($${paramIndex++}, $${paramIndex++}, 'UNSCHEDULED', $${paramIndex++}, $${paramIndex++}, $${paramIndex++}, $${paramIndex++}, $${paramIndex++}, $${paramIndex++}, $${paramIndex++}, NOW(), NOW())`
+      );
+      params.push(
+        id,
+        snap.slotKind,
+        snap.orderId,
+        snap.studentProfileId ?? null,
+        snap.classId ?? null,
+        snap.holderAccountId,
+        snap.priceTierPoints,
+        snap.extraPrepFeePoints,
+        snap.totalPoints
+      );
+    }
+
+    const sql = `
+      INSERT INTO ${this.fullTableName} (
+        id,
+        slot_kind,
+        status,
+        order_id,
+        student_profile_id,
+        class_id,
+        holder_account_id,
+        price_tier_points,
+        extra_prep_fee_points,
+        total_points,
+        created_at,
+        updated_at
+      ) VALUES ${valuesClauses.join(', ')}
+      RETURNING *;
+    `;
+
+    const rows = await this.executeQuery<TimeslotRow>(sql, params, client);
+    return rows.map(mapRowToTimeslotRecord);
+  }
+
+  async listByOrderId(orderId: string, client?: PoolClient): Promise<TimeslotRecord[]> {
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE order_id = $1
+      ORDER BY created_at ASC, id ASC;
+    `;
+    const rows = await this.executeQuery<TimeslotRow>(sql, [orderId], client);
+    return rows.map(mapRowToTimeslotRecord);
+  }
+
+  /**
+   * Locks UNSCHEDULED 1v1 timeslots for FIFO reallocation (across holders if holderAccountId omitted).
+   */
+  async lockUnscheduledForReallocation(
+    studentProfileId: string,
+    priceTierPoints: number,
+    extraPrepFeePoints: 0 | 10,
+    limit: number,
+    client: PoolClient
+  ): Promise<TimeslotRecord[]> {
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE student_profile_id = $1
+        AND status = 'UNSCHEDULED'
+        AND slot_kind = 'ONE_ON_ONE'
+        AND price_tier_points = $2
+        AND extra_prep_fee_points = $3
+      ORDER BY created_at ASC, id ASC
+      LIMIT $4
+      FOR UPDATE;
+    `;
+    const rows = await this.executeQuery<TimeslotRow>(
+      sql,
+      [studentProfileId, priceTierPoints, extraPrepFeePoints, limit],
+      client
+    );
+    return rows.map(mapRowToTimeslotRecord);
+  }
+
+  /**
+   * Locks UNSCHEDULED 1v1 timeslots for FIFO deduction scoped to a specific holder.
+   */
+  async lockUnscheduledForFifo(
+    studentProfileId: string,
+    priceTierPoints: number,
+    extraPrepFeePoints: 0 | 10,
+    holderAccountId: string,
+    limit: number,
+    client: PoolClient
+  ): Promise<TimeslotRecord[]> {
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE student_profile_id = $1
+        AND status = 'UNSCHEDULED'
+        AND slot_kind = 'ONE_ON_ONE'
+        AND price_tier_points = $2
+        AND extra_prep_fee_points = $3
+        AND holder_account_id = $4
+      ORDER BY created_at ASC, id ASC
+      LIMIT $5
+      FOR UPDATE;
+    `;
+    const rows = await this.executeQuery<TimeslotRow>(
+      sql,
+      [studentProfileId, priceTierPoints, extraPrepFeePoints, holderAccountId, limit],
+      client
+    );
+    return rows.map(mapRowToTimeslotRecord);
+  }
+
+  /**
+   * Locks all UNSCHEDULED GROUP timeslots for a class (used during early dissolution).
+   */
+  async lockUnscheduledGroupByClass(
+    classId: string,
+    client: PoolClient
+  ): Promise<TimeslotRecord[]> {
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE class_id = $1
+        AND status = 'UNSCHEDULED'
+        AND slot_kind = 'GROUP'
+      ORDER BY created_at ASC, id ASC
+      FOR UPDATE;
+    `;
+    const rows = await this.executeQuery<TimeslotRow>(sql, [classId], client);
+    return rows.map(mapRowToTimeslotRecord);
+  }
+
+  /**
+   * Reassigns UNSCHEDULED timeslots to a sibling student profile without altering holder_account_id or order_id.
+   */
+  async transferStudentByIds(
+    ids: string[],
+    toStudentProfileId: string,
+    client: PoolClient
+  ): Promise<TimeslotRecord[]> {
+    if (ids.length === 0) {
+      return [];
+    }
+    const sql = `
+      UPDATE ${this.fullTableName}
+      SET student_profile_id = $2,
+          updated_at = NOW()
+      WHERE id = ANY($1::text[])
+        AND status = 'UNSCHEDULED'
+      RETURNING *;
+    `;
+    const rows = await this.executeQuery<TimeslotRow>(sql, [ids, toStudentProfileId], client);
+    return rows.map(mapRowToTimeslotRecord);
+  }
+
+  /**
+   * Permanently cancels UNSCHEDULED timeslots for deduction or class dissolution.
+   */
+  async cancelByIds(
+    ids: string[],
+    reason: TimeslotCancelledReason,
+    client: PoolClient
+  ): Promise<TimeslotRecord[]> {
+    if (ids.length === 0) {
+      return [];
+    }
+    const sql = `
+      UPDATE ${this.fullTableName}
+      SET status = 'CANCELLED',
+          cancelled_reason = $2,
+          updated_at = NOW()
+      WHERE id = ANY($1::text[])
+        AND status = 'UNSCHEDULED'
+      RETURNING *;
+    `;
+    const rows = await this.executeQuery<TimeslotRow>(sql, [ids, reason], client);
+    return rows.map(mapRowToTimeslotRecord);
+  }
+
+  /**
+   * Counts effective (non-CANCELLED) timeslots belonging to both the order and the given student.
+   * Dual filtering prevents reallocated lessons from inflating the original student's quota.
+   */
+  async countEffectiveByOrder(
+    orderId: string,
+    studentProfileId: string,
+    client?: PoolClient
+  ): Promise<number> {
+    const sql = `
+      SELECT COUNT(*)::int AS cnt
+      FROM ${this.fullTableName}
+      WHERE order_id = $1
+        AND student_profile_id = $2
+        AND status <> 'CANCELLED';
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow & { cnt: number | string }>(
+      sql,
+      [orderId, studentProfileId],
+      client
+    );
+    return row ? Number(row.cnt) : 0;
+  }
+
+  /**
+   * Counts all effective (non-CANCELLED) timeslots currently owned by a student.
+   */
+  async countEffectiveByStudent(
+    studentProfileId: string,
+    client?: PoolClient
+  ): Promise<number> {
+    const sql = `
+      SELECT COUNT(*)::int AS cnt
+      FROM ${this.fullTableName}
+      WHERE student_profile_id = $1
+        AND status <> 'CANCELLED';
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow & { cnt: number | string }>(
+      sql,
+      [studentProfileId],
+      client
+    );
+    return row ? Number(row.cnt) : 0;
+  }
+
+  async countTotalByClass(classId: string, client?: PoolClient): Promise<number> {
+    const sql = `
+      SELECT COUNT(*)::int AS cnt
+      FROM ${this.fullTableName}
+      WHERE class_id = $1;
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow & { cnt: number | string }>(
+      sql,
+      [classId],
+      client
+    );
+    return row ? Number(row.cnt) : 0;
+  }
+
+  async hasFutureScheduledByStudent(
+    studentProfileId: string,
+    client?: PoolClient
+  ): Promise<boolean> {
+    const sql = `
+      SELECT 1
+      FROM ${this.fullTableName}
+      WHERE student_profile_id = $1
+        AND status = 'SCHEDULED'
+      LIMIT 1;
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow>(sql, [studentProfileId], client);
+    return Boolean(row);
+  }
+
+  async listUnscheduledSummaryByStudent(
+    studentProfileId: string,
+    client?: PoolClient
+  ): Promise<UnscheduledTimeslotGroupSummary[]> {
+    const sql = `
+      SELECT
+        price_tier_points,
+        extra_prep_fee_points,
+        holder_account_id,
+        COUNT(*)::int AS lesson_count,
+        COALESCE(SUM(total_points), 0)::int AS total_points
+      FROM ${this.fullTableName}
+      WHERE student_profile_id = $1
+        AND status = 'UNSCHEDULED'
+        AND slot_kind = 'ONE_ON_ONE'
+      GROUP BY price_tier_points, extra_prep_fee_points, holder_account_id
+      ORDER BY price_tier_points ASC NULLS LAST, extra_prep_fee_points ASC, holder_account_id ASC;
+    `;
+    const rows = await this.executeQuery<UnscheduledTimeslotSummaryRow>(
+      sql,
+      [studentProfileId],
+      client
+    );
+    return rows.map((row) => ({
+      priceTierPoints: row.price_tier_points !== null ? Number(row.price_tier_points) : null,
+      extraPrepFeePoints: Number(row.extra_prep_fee_points) === 10 ? 10 : 0,
+      holderAccountId: row.holder_account_id,
+      lessonCount: Number(row.lesson_count),
+      totalPoints: Number(row.total_points),
+    }));
+  }
+
+  // =========================================================================
+  // M3A & M3D Calendar & Scheduling Methods
+  // =========================================================================
+
+  async findByIdForUpdate(id: string, client: PoolClient): Promise<TimeslotRecord | null> {
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE id = $1
+      FOR UPDATE;
+    `;
+    const row = await this.executeQuerySingle<TimeslotRow>(sql, [id], client);
+    return row ? mapRowToTimeslotRecord(row) : null;
+  }
+
+  async findTeacherLessonsInRange(
+    teacherId: string,
+    startDate: string,
+    endDate: string,
+    client?: PoolClient
+  ): Promise<TimeslotRecord[]> {
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE (original_teacher_id = $1 OR current_teacher_id = $1)
+        AND status IN ('SCHEDULED', 'COMPLETED')
+        AND lesson_date >= $2::date
+        AND lesson_date <= $3::date
+      ORDER BY lesson_date ASC, slot_start_at ASC, id ASC;
+    `;
+    const rows = await this.executeQuery<TimeslotRow>(sql, [teacherId, startDate, endDate], client);
+    return rows.map(mapRowToTimeslotRecord);
+  }
+
+  async findStudent1v1LessonsInRange(
+    studentProfileId: string,
+    startDate: string,
+    endDate: string,
+    client?: PoolClient
+  ): Promise<TimeslotRecord[]> {
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE actual_student_profile_id = $1
+        AND slot_kind = 'ONE_ON_ONE'
+        AND status IN ('SCHEDULED', 'COMPLETED')
+        AND lesson_date >= $2::date
+        AND lesson_date <= $3::date
+      ORDER BY lesson_date ASC, slot_start_at ASC, id ASC;
+    `;
+    const rows = await this.executeQuery<TimeslotRow>(
+      sql,
+      [studentProfileId, startDate, endDate],
+      client
+    );
+    return rows.map(mapRowToTimeslotRecord);
+  }
+
+  async findGroupLessonsByClassIdsInRange(
+    classIds: string[],
+    startDate: string,
+    endDate: string,
+    client?: PoolClient
+  ): Promise<TimeslotRecord[]> {
+    if (classIds.length === 0) {
+      return [];
+    }
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE class_id = ANY($1::text[])
+        AND slot_kind = 'GROUP'
+        AND status IN ('SCHEDULED', 'COMPLETED')
+        AND lesson_date >= $2::date
+        AND lesson_date <= $3::date
+      ORDER BY lesson_date ASC, slot_start_at ASC, id ASC;
+    `;
+    const rows = await this.executeQuery<TimeslotRow>(sql, [classIds, startDate, endDate], client);
+    return rows.map(mapRowToTimeslotRecord);
+  }
+
+  async findLessonsByDateForDispatch(
+    lessonDate: string,
+    client?: PoolClient
+  ): Promise<TimeslotRecord[]> {
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE lesson_date = $1::date
+        AND status IN ('SCHEDULED', 'COMPLETED')
+      ORDER BY slot_start_at ASC, id ASC;
+    `;
+    const rows = await this.executeQuery<TimeslotRow>(sql, [lessonDate], client);
+    return rows.map(mapRowToTimeslotRecord);
+  }
+
+  async lockUnscheduled1v1ForScheduling(
+    studentProfileId: string,
+    priceTierPoints: number | null,
+    limit: number,
+    client: PoolClient
+  ): Promise<TimeslotRecord[]> {
+    const params: unknown[] = [studentProfileId];
+    let tierFilter = '';
+    if (priceTierPoints !== null) {
+      params.push(priceTierPoints);
+      tierFilter = `AND price_tier_points = $${params.length}`;
+    }
+    params.push(limit);
+
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE student_profile_id = $1
+        AND status = 'UNSCHEDULED'
+        AND slot_kind = 'ONE_ON_ONE'
+        ${tierFilter}
+      ORDER BY created_at ASC, id ASC
+      LIMIT $${params.length}
+      FOR UPDATE;
+    `;
+    const rows = await this.executeQuery<TimeslotRow>(sql, params, client);
+    return rows.map(mapRowToTimeslotRecord);
+  }
+
+  async lockUnscheduledGroupByClassLimit(
+    classId: string,
+    limit: number,
+    client: PoolClient
+  ): Promise<TimeslotRecord[]> {
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE class_id = $1
+        AND status = 'UNSCHEDULED'
+        AND slot_kind = 'GROUP'
+      ORDER BY created_at ASC, id ASC
+      LIMIT $2
+      FOR UPDATE;
+    `;
+    const rows = await this.executeQuery<TimeslotRow>(sql, [classId, limit], client);
+    return rows.map(mapRowToTimeslotRecord);
+  }
+
+  async lockUnscheduledByOrderId(
+    orderId: string,
+    client: PoolClient
+  ): Promise<TimeslotRecord[]> {
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE order_id = $1
+        AND status = 'UNSCHEDULED'
+      ORDER BY created_at ASC, id ASC
+      FOR UPDATE;
+    `;
+    const rows = await this.executeQuery<TimeslotRow>(sql, [orderId], client);
+    return rows.map(mapRowToTimeslotRecord);
+  }
+
+  async markScheduled(
+    input: MarkTimeslotScheduledDbInput,
+    client: PoolClient
+  ): Promise<TimeslotRecord | null> {
+    const sql = `
+      UPDATE ${this.fullTableName}
+      SET status = 'SCHEDULED',
+          schedule_kind = $2,
+          lesson_date = $3::date,
+          slot_start_at = $4::time,
+          slot_end_at = $5::time,
+          lesson_start_at = $6,
+          lesson_end_at = $7,
+          original_teacher_id = $8,
+          current_teacher_id = $9,
+          actual_student_profile_id = $10,
+          leave_state = 'NONE',
+          schedule_batch_id = $11,
+          updated_at = NOW()
+      WHERE id = $1
+        AND status = 'UNSCHEDULED'
+      RETURNING *;
+    `;
+    const row = await this.executeQuerySingle<TimeslotRow>(
+      sql,
+      [
+        input.id,
+        input.scheduleKind,
+        input.lessonDate,
+        input.slotStartAt,
+        input.slotEndAt,
+        input.lessonStartAt,
+        input.lessonEndAt,
+        input.originalTeacherId,
+        input.currentTeacherId,
+        input.actualStudentProfileId,
+        input.scheduleBatchId,
+      ],
+      client
+    );
+    return row ? mapRowToTimeslotRecord(row) : null;
+  }
+
+  async unscheduleToPool(id: string, client: PoolClient): Promise<TimeslotRecord | null> {
+    const sql = `
+      UPDATE ${this.fullTableName}
+      SET status = 'UNSCHEDULED',
+          schedule_kind = NULL,
+          lesson_date = NULL,
+          slot_start_at = NULL,
+          slot_end_at = NULL,
+          lesson_start_at = NULL,
+          lesson_end_at = NULL,
+          original_teacher_id = NULL,
+          current_teacher_id = NULL,
+          actual_student_profile_id = NULL,
+          leave_state = 'NONE',
+          schedule_batch_id = NULL,
+          updated_at = NOW()
+      WHERE id = $1
+        AND status = 'SCHEDULED'
+      RETURNING *;
+    `;
+    const row = await this.executeQuerySingle<TimeslotRow>(sql, [id], client);
+    return row ? mapRowToTimeslotRecord(row) : null;
+  }
+
+  async findEarliestScheduledAtByClass(
+    classId: string,
+    client?: PoolClient
+  ): Promise<Date | null> {
+    const sql = `
+      SELECT MIN(lesson_start_at) AS min_start
+      FROM ${this.fullTableName}
+      WHERE class_id = $1
+        AND slot_kind = 'GROUP'
+        AND status IN ('SCHEDULED', 'COMPLETED');
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow & { min_start: Date | string | null }>(
+      sql,
+      [classId],
+      client
+    );
+    if (!row || !row.min_start) {
+      return null;
+    }
+    return row.min_start instanceof Date ? row.min_start : new Date(row.min_start);
+  }
+
+  async hasStudent1v1Conflict(
+    studentProfileId: string,
+    slots: Array<{ lessonDate: string; slotStartAt: string }>,
+    client: PoolClient
+  ): Promise<boolean> {
+    if (slots.length === 0) {
+      return false;
+    }
+    const dates = slots.map((s) => s.lessonDate);
+    const starts = slots.map((s) => s.slotStartAt);
+    const sql = `
+      SELECT 1
+      FROM ${this.fullTableName} t
+      JOIN UNNEST($2::date[], $3::time[]) AS req(lesson_date, slot_start_at)
+        ON t.lesson_date = req.lesson_date AND t.slot_start_at = req.slot_start_at
+      WHERE t.actual_student_profile_id = $1
+        AND t.slot_kind = 'ONE_ON_ONE'
+        AND t.status = 'SCHEDULED'
+      LIMIT 1;
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow>(
+      sql,
+      [studentProfileId, dates, starts],
+      client
+    );
+    return Boolean(row);
+  }
+
+  // =========================================================================
+  // M3B Attendance, Leave & Substitution Methods
+  // =========================================================================
+
+  async findByIdsForUpdate(ids: string[], client: PoolClient): Promise<TimeslotRecord[]> {
+    if (ids.length === 0) {
+      return [];
+    }
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE id = ANY($1::text[])
+      ORDER BY id ASC
+      FOR UPDATE;
+    `;
+    const rows = await this.executeQuery<TimeslotRow>(sql, [ids], client);
+    return rows.map(mapRowToTimeslotRecord);
+  }
+
+  async findTeacherScheduledOnDateForUpdate(
+    teacherId: string,
+    lessonDate: string,
+    client: PoolClient
+  ): Promise<TimeslotRecord[]> {
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE current_teacher_id = $1
+        AND lesson_date = $2::date
+        AND status = 'SCHEDULED'
+      ORDER BY slot_start_at ASC, id ASC
+      FOR UPDATE;
+    `;
+    const rows = await this.executeQuery<TimeslotRow>(sql, [teacherId, lessonDate], client);
+    return rows.map(mapRowToTimeslotRecord);
+  }
+
+  async updateLeaveState(
+    id: string,
+    leaveState: TimeslotLeaveState,
+    client: PoolClient
+  ): Promise<TimeslotRecord | null> {
+    const sql = `
+      UPDATE ${this.fullTableName}
+      SET leave_state = $2,
+          updated_at = NOW()
+      WHERE id = $1
+      RETURNING *;
+    `;
+    const row = await this.executeQuerySingle<TimeslotRow>(sql, [id, leaveState], client);
+    return row ? mapRowToTimeslotRecord(row) : null;
+  }
+
+  async cancelScheduledByIds(
+    ids: string[],
+    reason: TimeslotCancelledReason,
+    client: PoolClient
+  ): Promise<TimeslotRecord[]> {
+    if (ids.length === 0) {
+      return [];
+    }
+    const sql = `
+      UPDATE ${this.fullTableName}
+      SET status = 'CANCELLED',
+          cancelled_reason = $2,
+          leave_state = 'NONE',
+          updated_at = NOW()
+      WHERE id = ANY($1::text[])
+        AND status = 'SCHEDULED'
+      RETURNING *;
+    `;
+    const rows = await this.executeQuery<TimeslotRow>(sql, [ids, reason], client);
+    return rows.map(mapRowToTimeslotRecord);
+  }
+
+  async assignSubstituteTeacher(
+    id: string,
+    substituteTeacherId: string,
+    client: PoolClient
+  ): Promise<TimeslotRecord | null> {
+    const sql = `
+      UPDATE ${this.fullTableName}
+      SET current_teacher_id = $2,
+          leave_state = 'NONE',
+          updated_at = NOW()
+      WHERE id = $1
+        AND status = 'SCHEDULED'
+      RETURNING *;
+    `;
+    const row = await this.executeQuerySingle<TimeslotRow>(
+      sql,
+      [id, substituteTeacherId],
+      client
+    );
+    return row ? mapRowToTimeslotRecord(row) : null;
+  }
+
+  async restoreOriginalTeacher(
+    id: string,
+    leaveState: TimeslotLeaveState,
+    client: PoolClient
+  ): Promise<TimeslotRecord | null> {
+    const sql = `
+      UPDATE ${this.fullTableName}
+      SET current_teacher_id = original_teacher_id,
+          leave_state = $2,
+          updated_at = NOW()
+      WHERE id = $1
+        AND status = 'SCHEDULED'
+      RETURNING *;
+    `;
+    const row = await this.executeQuerySingle<TimeslotRow>(sql, [id, leaveState], client);
+    return row ? mapRowToTimeslotRecord(row) : null;
+  }
+
+  async rescheduleSameTeacher(
+    input: {
+      id: string;
+      lessonDate: string;
+      slotStartAt: string;
+      slotEndAt: string;
+      lessonStartAt: Date;
+      lessonEndAt: Date;
+      scheduleKind?: TimeslotScheduleKind;
+    },
+    client: PoolClient
+  ): Promise<TimeslotRecord | null> {
+    const sql = `
+      UPDATE ${this.fullTableName}
+      SET lesson_date = $2::date,
+          slot_start_at = $3::time,
+          slot_end_at = $4::time,
+          lesson_start_at = $5,
+          lesson_end_at = $6,
+          schedule_kind = COALESCE($7, schedule_kind),
+          current_teacher_id = original_teacher_id,
+          leave_state = 'NONE',
+          updated_at = NOW()
+      WHERE id = $1
+        AND status = 'SCHEDULED'
+      RETURNING *;
+    `;
+    const row = await this.executeQuerySingle<TimeslotRow>(
+      sql,
+      [
+        input.id,
+        input.lessonDate,
+        input.slotStartAt,
+        input.slotEndAt,
+        input.lessonStartAt,
+        input.lessonEndAt,
+        input.scheduleKind ?? null,
+      ],
+      client
+    );
+    return row ? mapRowToTimeslotRecord(row) : null;
+  }
+
+  async changeActualStudent(
+    id: string,
+    actualStudentProfileId: string,
+    transferNote: string | null,
+    client: PoolClient
+  ): Promise<TimeslotRecord | null> {
+    const sql = `
+      UPDATE ${this.fullTableName}
+      SET actual_student_profile_id = $2,
+          transfer_note = $3,
+          updated_at = NOW()
+      WHERE id = $1
+        AND status = 'SCHEDULED'
+      RETURNING *;
+    `;
+    const row = await this.executeQuerySingle<TimeslotRow>(
+      sql,
+      [id, actualStudentProfileId, transferNote],
+      client
+    );
+    return row ? mapRowToTimeslotRecord(row) : null;
+  }
+
+  async findExpiredPendingReassign1v1(
+    now: Date,
+    client?: PoolClient
+  ): Promise<TimeslotRecord[]> {
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE slot_kind = 'ONE_ON_ONE'
+        AND status = 'SCHEDULED'
+        AND leave_state = 'PENDING_REASSIGN'
+        AND lesson_end_at <= $1
+      ORDER BY lesson_end_at ASC, id ASC;
+    `;
+    const rows = await this.executeQuery<TimeslotRow>(sql, [now], client);
+    return rows.map(mapRowToTimeslotRecord);
+  }
+
+  async findTeacherHistoryLessons(
+    params: {
+      teacherId: string;
+      now: Date;
+      startAt?: Date;
+      endAt?: Date;
+      studentProfileId?: string;
+    },
+    client?: PoolClient
+  ): Promise<TimeslotRecord[]> {
+    const conditions: string[] = [
+      '(original_teacher_id = $1 OR current_teacher_id = $1)',
+      'lesson_start_at < $2',
+      "status IN ('SCHEDULED', 'COMPLETED', 'CANCELLED')",
+    ];
+    const values: unknown[] = [params.teacherId, params.now];
+
+    if (params.startAt) {
+      values.push(params.startAt);
+      conditions.push(`lesson_start_at >= $${values.length}`);
+    }
+    if (params.endAt) {
+      values.push(params.endAt);
+      conditions.push(`lesson_start_at < $${values.length}`);
+    }
+    if (params.studentProfileId) {
+      values.push(params.studentProfileId);
+      conditions.push(`actual_student_profile_id = $${values.length}`);
+    }
+
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE ${conditions.join(' AND ')}
+      ORDER BY lesson_start_at DESC, id DESC;
+    `;
+    const rows = await this.executeQuery<TimeslotRow>(sql, values, client);
+    return rows.map(mapRowToTimeslotRecord);
+  }
+
+  async findTaughtBeforeTeacherIds(
+    studentProfileId: string | null,
+    classId: string | null,
+    client?: PoolClient
+  ): Promise<Set<string>> {
+    if (!studentProfileId && !classId) {
+      return new Set<string>();
+    }
+    const sql = studentProfileId
+      ? `
+        SELECT DISTINCT current_teacher_id AS teacher_id
+        FROM ${this.fullTableName}
+        WHERE actual_student_profile_id = $1
+          AND status = 'COMPLETED'
+          AND current_teacher_id IS NOT NULL;
+      `
+      : `
+        SELECT DISTINCT current_teacher_id AS teacher_id
+        FROM ${this.fullTableName}
+        WHERE class_id = $1
+          AND status = 'COMPLETED'
+          AND current_teacher_id IS NOT NULL;
+      `;
+    const rows = await this.executeQuery<QueryResultRow & { teacher_id: string }>(
+      sql,
+      [studentProfileId ?? classId],
+      client
+    );
+    return new Set(rows.map((r) => r.teacher_id));
+  }
+
+  async countWeeklyBookedByTeachers(
+    teacherIds: string[],
+    weekStartDate: string,
+    weekEndDate: string,
+    client?: PoolClient
+  ): Promise<Map<string, number>> {
+    const counts = new Map<string, number>();
+    if (teacherIds.length === 0) {
+      return counts;
+    }
+    const sql = `
+      SELECT current_teacher_id AS teacher_id, COUNT(*)::int AS cnt
+      FROM ${this.fullTableName}
+      WHERE current_teacher_id = ANY($1::text[])
+        AND status IN ('SCHEDULED', 'COMPLETED')
+        AND lesson_date >= $2::date
+        AND lesson_date <= $3::date
+      GROUP BY current_teacher_id;
+    `;
+    const rows = await this.executeQuery<
+      QueryResultRow & { teacher_id: string; cnt: number | string }
+    >(sql, [teacherIds, weekStartDate, weekEndDate], client);
+    for (const row of rows) {
+      counts.set(row.teacher_id, Number(row.cnt));
+    }
+    return counts;
+  }
+
+  async countScheduledByClass(classId: string, client?: PoolClient): Promise<number> {
+    const sql = `
+      SELECT COUNT(*)::int AS cnt
+      FROM ${this.fullTableName}
+      WHERE class_id = $1
+        AND status = 'SCHEDULED';
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow & { cnt: number | string }>(
+      sql,
+      [classId],
+      client
+    );
+    return row ? Number(row.cnt) : 0;
+  }
+
+  async acquireSettlementTsAdvisoryLock(timeslotId: string, client: PoolClient): Promise<void> {
+    const sql = "SELECT pg_advisory_xact_lock(hashtext('dream:settlement:ts:' || $1));";
+    await this.executeQuery(sql, [timeslotId], client);
+  }
+
+  async lockTimeslotForSettlement(
+    timeslotId: string,
+    client: PoolClient
+  ): Promise<TimeslotRecord | null> {
+    await this.acquireSettlementTsAdvisoryLock(timeslotId, client);
+    return this.findByIdForUpdate(timeslotId, client);
+  }
+
+  async closeCompletedLessonsForDate(lessonDate: string, client: PoolClient): Promise<string[]> {
+    const sql = `
+      UPDATE ${this.fullTableName}
+      SET status = 'COMPLETED',
+          completed_at = NOW(),
+          updated_at = NOW()
+      WHERE lesson_date = $1::date
+        AND status = 'SCHEDULED'
+        AND leave_state = 'NONE'
+      RETURNING id;
+    `;
+    const rows = await this.executeQuery<QueryResultRow & { id: string }>(
+      sql,
+      [lessonDate],
+      client
+    );
+    return rows.map((row) => row.id);
+  }
+
+  async markCancelledAnomalyRollback(
+    timeslotId: string,
+    client: PoolClient
+  ): Promise<TimeslotRecord | null> {
+    const sql = `
+      UPDATE ${this.fullTableName}
+      SET status = 'CANCELLED',
+          cancelled_reason = 'ABNORMAL_ROLLBACK',
+          updated_at = NOW()
+      WHERE id = $1
+        AND status = 'COMPLETED'
+      RETURNING *;
+    `;
+    const row = await this.executeQuerySingle<TimeslotRow>(sql, [timeslotId], client);
+    return row ? mapRowToTimeslotRecord(row) : null;
+  }
+
+  async findCompletedUnpackedForTransfer(
+    weekStartDate: string,
+    weekEndDate: string,
+    client: PoolClient
+  ): Promise<TimeslotRecord[]> {
+    const sql = `
+      SELECT ts.*
+      FROM ${this.fullTableName} ts
+      WHERE ts.status = 'COMPLETED'
+        AND ts.lesson_date >= $1::date
+        AND ts.lesson_date <= $2::date
+        AND NOT EXISTS (
+          SELECT 1
+          FROM dream.transfer_order_items toi
+          JOIN dream.transfer_orders t ON t.id = toi.transfer_order_id
+          WHERE toi.timeslot_id = ts.id
+            AND toi.is_active_binding = TRUE
+            AND t.status <> 'VOIDED'
+        )
+      ORDER BY ts.id ASC;
+    `;
+    const rows = await this.executeQuery<TimeslotRow>(sql, [weekStartDate, weekEndDate], client);
+    return rows.map(mapRowToTimeslotRecord);
+  }
+
+  async findResignationPackableByHolder(
+    holderAccountId: string,
+    client: PoolClient
+  ): Promise<TimeslotRecord[]> {
+    const sql = `
+      SELECT ts.*
+      FROM ${this.fullTableName} ts
+      WHERE ts.holder_account_id = $1
+        AND (
+          ts.status IN ('UNSCHEDULED', 'SCHEDULED')
+          OR (
+            ts.status = 'COMPLETED'
+            AND NOT EXISTS (
+              SELECT 1
+              FROM dream.transfer_order_items toi
+              JOIN dream.transfer_orders t ON t.id = toi.transfer_order_id
+              WHERE toi.timeslot_id = ts.id
+                AND toi.is_active_binding = TRUE
+                AND t.status <> 'VOIDED'
+            )
+          )
+        )
+      ORDER BY ts.id ASC;
+    `;
+    const rows = await this.executeQuery<TimeslotRow>(sql, [holderAccountId], client);
+    return rows.map(mapRowToTimeslotRecord);
+  }
+
+  async rebindHolderAndHandoverOrder(
+    timeslotIds: string[],
+    newHolderAccountId: string,
+    handoverTransferOrderId: string,
+    client: PoolClient
+  ): Promise<number> {
+    if (timeslotIds.length === 0) {
+      return 0;
+    }
+    const sql = `
+      UPDATE ${this.fullTableName}
+      SET holder_account_id = $2,
+          handover_transfer_order_id = $3,
+          updated_at = NOW()
+      WHERE id = ANY($1::text[])
+        AND status IN ('UNSCHEDULED', 'SCHEDULED', 'COMPLETED')
+      RETURNING id;
+    `;
+    const rows = await this.executeQuery<QueryResultRow & { id: string }>(
+      sql,
+      [timeslotIds, newHolderAccountId, handoverTransferOrderId],
+      client
+    );
+    return rows.length;
+  }
+
+  async findCompletedForSalaryWeek(
+    weekStartDate: string,
+    weekEndDate: string,
+    client: PoolClient
+  ): Promise<TimeslotRecord[]> {
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE status = 'COMPLETED'
+        AND lesson_date >= $1::date
+        AND lesson_date <= $2::date
+        AND current_teacher_id IS NOT NULL
+      ORDER BY id ASC;
+    `;
+    const rows = await this.executeQuery<TimeslotRow>(sql, [weekStartDate, weekEndDate], client);
+    return rows.map(mapRowToTimeslotRecord);
+  }
+
+  async hasBlockingTimeslotsForMonitorResign(
+    holderAccountId: string,
+    client?: PoolClient
+  ): Promise<boolean> {
+    const sql = `
+      SELECT 1
+      FROM ${this.fullTableName} ts
+      WHERE ts.holder_account_id = $1
+        AND (
+          ts.status IN ('UNSCHEDULED', 'SCHEDULED')
+          OR (
+            ts.status = 'COMPLETED'
+            AND NOT EXISTS (
+              SELECT 1
+              FROM dream.transfer_order_items toi
+              JOIN dream.transfer_orders t ON t.id = toi.transfer_order_id
+              WHERE toi.timeslot_id = ts.id
+                AND toi.is_active_binding = TRUE
+                AND t.status = 'COMPLETED_DEPOSITED'
+            )
+          )
+        )
+      LIMIT 1;
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow>(sql, [holderAccountId], client);
+    return Boolean(row);
+  }
+}

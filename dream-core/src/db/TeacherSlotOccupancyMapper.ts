@@ -1,0 +1,447 @@
+/** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
+
+import type { PoolClient, QueryResultRow } from 'pg';
+import { DatabaseService, generateShortUuid } from '@topeetop/shared-core';
+import { BaseMapper } from './BaseMapper.js';
+
+export type OccupancyKind = 'LESSON_PRIMARY' | 'LESSON_SUB_COVER' | 'RENEWAL_HOLD';
+
+export interface TeacherSlotOccupancyRow extends QueryResultRow {
+  id: string;
+  teacher_id: string;
+  lesson_date: Date | string;
+  slot_start_at: string;
+  slot_end_at: string;
+  lesson_start_at: Date | string;
+  lesson_end_at: Date | string;
+  occupancy_kind: string;
+  timeslot_id: string | null;
+  renewal_order_id: string | null;
+  hold_student_profile_id: string | null;
+  hold_class_id: string | null;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
+
+export interface TeacherSlotOccupancyRecord {
+  id: string;
+  teacherId: string;
+  lessonDate: string;
+  slotStartAt: string;
+  slotEndAt: string;
+  lessonStartAt: Date;
+  lessonEndAt: Date;
+  occupancyKind: OccupancyKind;
+  timeslotId: string | null;
+  renewalOrderId: string | null;
+  holdStudentProfileId: string | null;
+  holdClassId: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface CreateTeacherSlotOccupancyDbInput {
+  id?: string;
+  teacherId: string;
+  lessonDate: string;
+  slotStartAt: string;
+  slotEndAt: string;
+  lessonStartAt: Date;
+  lessonEndAt: Date;
+  occupancyKind: OccupancyKind;
+  timeslotId?: string | null;
+  renewalOrderId?: string | null;
+  holdStudentProfileId?: string | null;
+  holdClassId?: string | null;
+}
+
+function normalizeDateOnly(val: Date | string): string {
+  if (val instanceof Date) {
+    return val.toISOString().slice(0, 10);
+  }
+  return String(val).trim().slice(0, 10);
+}
+
+function normalizeTimeHm(val: string): string {
+  return String(val).trim().slice(0, 5);
+}
+
+export function mapRowToTeacherSlotOccupancyRecord(
+  row: TeacherSlotOccupancyRow
+): TeacherSlotOccupancyRecord {
+  return {
+    id: row.id,
+    teacherId: row.teacher_id,
+    lessonDate: normalizeDateOnly(row.lesson_date),
+    slotStartAt: normalizeTimeHm(row.slot_start_at),
+    slotEndAt: normalizeTimeHm(row.slot_end_at),
+    lessonStartAt:
+      row.lesson_start_at instanceof Date ? row.lesson_start_at : new Date(row.lesson_start_at),
+    lessonEndAt:
+      row.lesson_end_at instanceof Date ? row.lesson_end_at : new Date(row.lesson_end_at),
+    occupancyKind: row.occupancy_kind as OccupancyKind,
+    timeslotId: row.timeslot_id ?? null,
+    renewalOrderId: row.renewal_order_id ?? null,
+    holdStudentProfileId: row.hold_student_profile_id ?? null,
+    holdClassId: row.hold_class_id ?? null,
+    createdAt: row.created_at instanceof Date ? row.created_at : new Date(row.created_at),
+    updatedAt: row.updated_at instanceof Date ? row.updated_at : new Date(row.updated_at),
+  };
+}
+
+/**
+ * Single-table mapper for `dream.teacher_slot_occupancies`.
+ * Strictly enforces 30-minute grain rows for LESSON_PRIMARY, LESSON_SUB_COVER, and RENEWAL_HOLD.
+ */
+export class TeacherSlotOccupancyMapper extends BaseMapper<TeacherSlotOccupancyRow> {
+  protected readonly tableName = 'teacher_slot_occupancies';
+
+  constructor(db?: DatabaseService) {
+    super(db);
+  }
+
+  async findByTeacherInRange(
+    teacherId: string,
+    startDate: string,
+    endDate: string,
+    client?: PoolClient
+  ): Promise<TeacherSlotOccupancyRecord[]> {
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE teacher_id = $1
+        AND lesson_date >= $2::date
+        AND lesson_date <= $3::date
+      ORDER BY lesson_date ASC, slot_start_at ASC;
+    `;
+    const rows = await this.executeQuery<TeacherSlotOccupancyRow>(
+      sql,
+      [teacherId, startDate, endDate],
+      client
+    );
+    return rows.map(mapRowToTeacherSlotOccupancyRecord);
+  }
+
+  async findHoldsByStudentInRange(
+    studentProfileId: string,
+    startDate: string,
+    endDate: string,
+    client?: PoolClient
+  ): Promise<TeacherSlotOccupancyRecord[]> {
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE occupancy_kind = 'RENEWAL_HOLD'
+        AND hold_student_profile_id = $1
+        AND lesson_date >= $2::date
+        AND lesson_date <= $3::date
+      ORDER BY lesson_date ASC, slot_start_at ASC;
+    `;
+    const rows = await this.executeQuery<TeacherSlotOccupancyRow>(
+      sql,
+      [studentProfileId, startDate, endDate],
+      client
+    );
+    return rows.map(mapRowToTeacherSlotOccupancyRecord);
+  }
+
+  async findHoldsByClassIdsInRange(
+    classIds: string[],
+    startDate: string,
+    endDate: string,
+    client?: PoolClient
+  ): Promise<TeacherSlotOccupancyRecord[]> {
+    if (classIds.length === 0) {
+      return [];
+    }
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE occupancy_kind = 'RENEWAL_HOLD'
+        AND hold_class_id = ANY($1::text[])
+        AND lesson_date >= $2::date
+        AND lesson_date <= $3::date
+      ORDER BY lesson_date ASC, slot_start_at ASC;
+    `;
+    const rows = await this.executeQuery<TeacherSlotOccupancyRow>(
+      sql,
+      [classIds, startDate, endDate],
+      client
+    );
+    return rows.map(mapRowToTeacherSlotOccupancyRecord);
+  }
+
+  async hasActiveHoldsByOrderId(orderId: string, client?: PoolClient): Promise<boolean> {
+    const sql = `
+      SELECT 1
+      FROM ${this.fullTableName}
+      WHERE renewal_order_id = $1
+        AND occupancy_kind = 'RENEWAL_HOLD'
+      LIMIT 1;
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow>(sql, [orderId], client);
+    return Boolean(row);
+  }
+
+  async lockHoldsByOrderId(
+    orderId: string,
+    client: PoolClient
+  ): Promise<TeacherSlotOccupancyRecord[]> {
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE renewal_order_id = $1
+        AND occupancy_kind = 'RENEWAL_HOLD'
+      ORDER BY lesson_date ASC, slot_start_at ASC
+      FOR UPDATE;
+    `;
+    const rows = await this.executeQuery<TeacherSlotOccupancyRow>(sql, [orderId], client);
+    return rows.map(mapRowToTeacherSlotOccupancyRecord);
+  }
+
+  async hasStudent1v1HoldConflict(
+    studentProfileId: string,
+    slots: Array<{ lessonDate: string; slotStartAt: string }>,
+    client: PoolClient
+  ): Promise<boolean> {
+    if (slots.length === 0) {
+      return false;
+    }
+    const dates = slots.map((s) => s.lessonDate);
+    const starts = slots.map((s) => s.slotStartAt);
+    const sql = `
+      SELECT 1
+      FROM ${this.fullTableName} o
+      JOIN UNNEST($2::date[], $3::time[]) AS req(lesson_date, slot_start_at)
+        ON o.lesson_date = req.lesson_date AND o.slot_start_at = req.slot_start_at
+      WHERE o.occupancy_kind = 'RENEWAL_HOLD'
+        AND o.hold_student_profile_id = $1
+      LIMIT 1;
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow>(
+      sql,
+      [studentProfileId, dates, starts],
+      client
+    );
+    return Boolean(row);
+  }
+
+  async insertOccupanciesStrict(
+    inputs: CreateTeacherSlotOccupancyDbInput[],
+    client: PoolClient
+  ): Promise<TeacherSlotOccupancyRecord[]> {
+    if (inputs.length === 0) {
+      return [];
+    }
+
+    const valuesClauses: string[] = [];
+    const params: unknown[] = [];
+    let idx = 1;
+
+    for (const item of inputs) {
+      const id = item.id || generateShortUuid();
+      valuesClauses.push(
+        `($${idx++}, $${idx++}, $${idx++}::date, $${idx++}::time, $${idx++}::time, $${idx++}, $${idx++}, $${idx++}, $${idx++}, $${idx++}, $${idx++}, $${idx++}, NOW(), NOW())`
+      );
+      params.push(
+        id,
+        item.teacherId,
+        item.lessonDate,
+        item.slotStartAt,
+        item.slotEndAt,
+        item.lessonStartAt,
+        item.lessonEndAt,
+        item.occupancyKind,
+        item.timeslotId ?? null,
+        item.renewalOrderId ?? null,
+        item.holdStudentProfileId ?? null,
+        item.holdClassId ?? null
+      );
+    }
+
+    const sql = `
+      INSERT INTO ${this.fullTableName} (
+        id,
+        teacher_id,
+        lesson_date,
+        slot_start_at,
+        slot_end_at,
+        lesson_start_at,
+        lesson_end_at,
+        occupancy_kind,
+        timeslot_id,
+        renewal_order_id,
+        hold_student_profile_id,
+        hold_class_id,
+        created_at,
+        updated_at
+      ) VALUES ${valuesClauses.join(', ')}
+      RETURNING *;
+    `;
+
+    const rows = await this.executeQuery<TeacherSlotOccupancyRow>(sql, params, client);
+    return rows.map(mapRowToTeacherSlotOccupancyRecord);
+  }
+
+  async tryInsertHoldOccupancies(
+    inputs: CreateTeacherSlotOccupancyDbInput[],
+    client: PoolClient
+  ): Promise<TeacherSlotOccupancyRecord[]> {
+    if (inputs.length === 0) {
+      return [];
+    }
+
+    const valuesClauses: string[] = [];
+    const params: unknown[] = [];
+    let idx = 1;
+
+    for (const item of inputs) {
+      const id = item.id || generateShortUuid();
+      valuesClauses.push(
+        `($${idx++}, $${idx++}, $${idx++}::date, $${idx++}::time, $${idx++}::time, $${idx++}, $${idx++}, 'RENEWAL_HOLD', NULL, $${idx++}, $${idx++}, $${idx++}, NOW(), NOW())`
+      );
+      params.push(
+        id,
+        item.teacherId,
+        item.lessonDate,
+        item.slotStartAt,
+        item.slotEndAt,
+        item.lessonStartAt,
+        item.lessonEndAt,
+        item.renewalOrderId ?? null,
+        item.holdStudentProfileId ?? null,
+        item.holdClassId ?? null
+      );
+    }
+
+    const sql = `
+      INSERT INTO ${this.fullTableName} (
+        id,
+        teacher_id,
+        lesson_date,
+        slot_start_at,
+        slot_end_at,
+        lesson_start_at,
+        lesson_end_at,
+        occupancy_kind,
+        timeslot_id,
+        renewal_order_id,
+        hold_student_profile_id,
+        hold_class_id,
+        created_at,
+        updated_at
+      ) VALUES ${valuesClauses.join(', ')}
+      ON CONFLICT (teacher_id, lesson_date, slot_start_at) DO NOTHING
+      RETURNING *;
+    `;
+
+    const rows = await this.executeQuery<TeacherSlotOccupancyRow>(sql, params, client);
+    return rows.map(mapRowToTeacherSlotOccupancyRecord);
+  }
+
+  async upgradeHoldIdsToLessonPrimary(
+    occupancyIds: string[],
+    timeslotId: string,
+    client: PoolClient
+  ): Promise<TeacherSlotOccupancyRecord[]> {
+    if (occupancyIds.length === 0) {
+      return [];
+    }
+    const sql = `
+      UPDATE ${this.fullTableName}
+      SET occupancy_kind = 'LESSON_PRIMARY',
+          timeslot_id = $2,
+          renewal_order_id = NULL,
+          hold_student_profile_id = NULL,
+          hold_class_id = NULL,
+          updated_at = NOW()
+      WHERE id = ANY($1::text[])
+        AND occupancy_kind = 'RENEWAL_HOLD'
+      RETURNING *;
+    `;
+    const rows = await this.executeQuery<TeacherSlotOccupancyRow>(
+      sql,
+      [occupancyIds, timeslotId],
+      client
+    );
+    return rows.map(mapRowToTeacherSlotOccupancyRecord);
+  }
+
+  async deleteByIds(ids: string[], client: PoolClient): Promise<number> {
+    if (ids.length === 0) {
+      return 0;
+    }
+    const sql = `
+      DELETE FROM ${this.fullTableName}
+      WHERE id = ANY($1::text[])
+      RETURNING id;
+    `;
+    const rows = await this.executeQuery<QueryResultRow>(sql, [ids], client);
+    return rows.length;
+  }
+
+  async deleteByOrderId(orderId: string, client: PoolClient): Promise<number> {
+    const sql = `
+      DELETE FROM ${this.fullTableName}
+      WHERE renewal_order_id = $1
+        AND occupancy_kind = 'RENEWAL_HOLD'
+      RETURNING id;
+    `;
+    const rows = await this.executeQuery<QueryResultRow>(sql, [orderId], client);
+    return rows.length;
+  }
+
+  async deleteByTimeslotId(timeslotId: string, client: PoolClient): Promise<number> {
+    const sql = `
+      DELETE FROM ${this.fullTableName}
+      WHERE timeslot_id = $1
+      RETURNING id;
+    `;
+    const rows = await this.executeQuery<QueryResultRow>(sql, [timeslotId], client);
+    return rows.length;
+  }
+
+  async deleteByTimeslotIdAndKind(
+    timeslotId: string,
+    occupancyKind: OccupancyKind,
+    client: PoolClient
+  ): Promise<number> {
+    const sql = `
+      DELETE FROM ${this.fullTableName}
+      WHERE timeslot_id = $1
+        AND occupancy_kind = $2
+      RETURNING id;
+    `;
+    const rows = await this.executeQuery<QueryResultRow>(
+      sql,
+      [timeslotId, occupancyKind],
+      client
+    );
+    return rows.length;
+  }
+
+  async findBusyTeacherIdsInSlots(
+    teacherIds: string[],
+    slots: Array<{ lessonDate: string; slotStartAt: string }>,
+    client?: PoolClient
+  ): Promise<Set<string>> {
+    if (teacherIds.length === 0 || slots.length === 0) {
+      return new Set<string>();
+    }
+    const dates = slots.map((s) => s.lessonDate);
+    const starts = slots.map((s) => s.slotStartAt);
+    const sql = `
+      SELECT DISTINCT o.teacher_id
+      FROM ${this.fullTableName} o
+      JOIN UNNEST($2::date[], $3::time[]) AS req(lesson_date, slot_start_at)
+        ON o.lesson_date = req.lesson_date AND o.slot_start_at = req.slot_start_at
+      WHERE o.teacher_id = ANY($1::text[]);
+    `;
+    const rows = await this.executeQuery<QueryResultRow & { teacher_id: string }>(
+      sql,
+      [teacherIds, dates, starts],
+      client
+    );
+    return new Set(rows.map((r) => r.teacher_id));
+  }
+}
