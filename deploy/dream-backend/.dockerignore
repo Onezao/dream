@@ -1,0 +1,32 @@
+# Dream Backend: Production Docker Ignore (Zero-Install Context)
+# IMPORTANT: Do NOT ignore node_modules or dist/app.js here!
+# The build pipeline or preview script prepares lean production node_modules and obfuscated dist/app.js.
+
+# Ignore source code and development/test assets
+src/
+tests/
+scripts/
+tsconfig.json
+tsup.config.ts
+jest.config.js
+
+# Ignore sensitive and env files
+.env
+.env.*
+.git
+.gitignore
+.gcloudignore
+.npmrc
+*.pem
+
+# Ignore documentation and logs
+README.md
+*.log
+logs/
+coverage/
+
+# Ignore temporary and build artifacts
+tmp/
+uploads/
+.DS_Store
+dist/*.map

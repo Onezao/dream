@@ -1,0 +1,61 @@
+# Dream Core (@topeetop/dream-core) Artifact Registry Publish Pipeline
+# (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential.
+options:
+  logging: CLOUD_LOGGING_ONLY
+
+steps:
+  # 0. Setup .npmrc for Private Google Artifact Registry access
+  - name: "node:20"
+    id: "Setup-Npmrc"
+    entrypoint: "bash"
+    env:
+      - "PROJECT_ID=$PROJECT_ID"
+      - "GAR_PROJECT_ID=$_GAR_PROJECT_ID"
+      - "GAR_REGION=$_GAR_REGION"
+      - "GAR_REPO=$_GAR_REPO"
+    args:
+      - "-c"
+      - |
+        set -e
+        TARGET_PROJECT="$${GAR_PROJECT_ID:-$PROJECT_ID}"
+        REGISTRY_URL="https://$${GAR_REGION}-npm.pkg.dev/$${TARGET_PROJECT}/$${GAR_REPO}/"
+        echo "@topeetop:registry=$${REGISTRY_URL}" > /workspace/.npmrc
+        echo "//$${GAR_REGION}-npm.pkg.dev/$${TARGET_PROJECT}/$${GAR_REPO}/:always-auth=true" >> /workspace/.npmrc
+        npx -y google-artifactregistry-auth --repo-config=/workspace/.npmrc --credential-config=/workspace/.npmrc
+
+  # 1. Build and Publish @topeetop/dream-core
+  - name: "node:20"
+    id: "Build-And-Publish-Core"
+    waitFor: ["Setup-Npmrc"]
+    dir: "dream-core"
+    entrypoint: "bash"
+    env:
+      - "PROJECT_ID=$PROJECT_ID"
+      - "GAR_PROJECT_ID=$_GAR_PROJECT_ID"
+      - "GAR_REGION=$_GAR_REGION"
+      - "GAR_REPO=$_GAR_REPO"
+    args:
+      - "-c"
+      - |
+        set -e
+        TARGET_PROJECT="$${GAR_PROJECT_ID:-$PROJECT_ID}"
+        REGISTRY_URL="https://$${GAR_REGION}-npm.pkg.dev/$${TARGET_PROJECT}/$${GAR_REPO}/"
+        sed -i "s|https://asia-northeast1-npm.pkg.dev/PROJECT_ID/topee-npm-repo/|$${REGISTRY_URL}|g" package.json
+        sed -i "s/PROJECT_ID/$${TARGET_PROJECT}/g" package.json
+
+        npm --no-workspaces install --userconfig /workspace/.npmrc --no-package-lock
+        npm --no-workspaces run build
+        npm --no-workspaces publish --userconfig /workspace/.npmrc
+
+  # 2. Cleanup credentials
+  - name: "bash"
+    id: "Cleanup"
+    waitFor: ["Build-And-Publish-Core"]
+    args: ["-c", "rm -f /workspace/.npmrc"]
+
+substitutions:
+  _GAR_PROJECT_ID: ""
+  _GAR_REGION: "asia-northeast1"
+  _GAR_REPO: "topee-npm-repo"
+
+timeout: "900s"

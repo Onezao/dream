@@ -1,6 +1,7 @@
 /** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
 
 import { z } from 'zod';
+import { EnvSecureConf } from '@topeetop/env-secure-conf';
 
 const workerEnvSchema = z
   .object({
@@ -102,12 +103,65 @@ export function resetWorkerConfigCache(): void {
   cachedConfig = null;
 }
 
+/**
+ * Resolves a worker secret from its encrypted `*_CIPHER` env var using `SECRET_MASTER_KEY`,
+ * falling back to the plaintext env var in non-production environments if decryption is unavailable.
+ */
+function resolveWorkerSecret(cipherKey: string, plainKey: string): string | undefined {
+  const cipherVal = process.env[cipherKey]?.trim();
+  const plainVal = process.env[plainKey]?.trim();
+  const masterKey = process.env.SECRET_MASTER_KEY?.trim();
+  const isProduction = process.env.NODE_ENV === 'production';
+
+  if (cipherVal) {
+    if (masterKey) {
+      try {
+        return EnvSecureConf.decrypt(cipherVal, masterKey);
+      } catch (err: unknown) {
+        console.error(`[WorkerConfig] Failed to decrypt ${cipherKey}: ${(err as Error).message}`);
+        if (isProduction) {
+          process.exit(1);
+        }
+      }
+    } else {
+      console.error(`[WorkerConfig] Detected ${cipherKey} without SECRET_MASTER_KEY.`);
+      if (isProduction) {
+        process.exit(1);
+      }
+    }
+  }
+
+  return plainVal || undefined;
+}
+
+/**
+ * Resolves the worker DB SSL flag from `DB_SSL` or `DB_USE_SSL` as `'true'` or `'false'`.
+ */
+function resolveWorkerDbSsl(): 'true' | 'false' {
+  const raw = (process.env.DB_SSL?.trim() ? process.env.DB_SSL : process.env.DB_USE_SSL)
+    ?.trim()
+    .toLowerCase();
+  return raw === 'true' || raw === '1' || raw === 'yes' ? 'true' : 'false';
+}
+
 export function getWorkerConfig(): WorkerConfig {
   if (cachedConfig) {
     return cachedConfig;
   }
 
-  const result = workerEnvSchema.safeParse(process.env);
+  const resolvedEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    DB_URL: resolveWorkerSecret('DB_URL_CIPHER', 'DB_URL'),
+    TASK_RELAY_TOKEN: resolveWorkerSecret('TASK_RELAY_TOKEN_CIPHER', 'TASK_RELAY_TOKEN'),
+    TASK_RELAY_INBOUND_SECRET: resolveWorkerSecret(
+      'TASK_RELAY_INBOUND_SECRET_CIPHER',
+      'TASK_RELAY_INBOUND_SECRET'
+    ),
+    EMAIL_API_KEY: resolveWorkerSecret('EMAIL_API_KEY_CIPHER', 'EMAIL_API_KEY'),
+    DB_SSL: resolveWorkerDbSsl(),
+  };
+
+  const result = workerEnvSchema.safeParse(resolvedEnv);
   if (!result.success) {
     const errorDetails = result.error.errors
       .map((err) => `  - ${err.path.join('.')}: ${err.message}`)

@@ -1,0 +1,163 @@
+# Dream Backend SCF Deployment Pipeline (Tencent Cloud SCF + COS Zip Repo)
+# (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential.
+options:
+  logging: CLOUD_LOGGING_ONLY
+
+steps:
+  # 0. Setup .npmrc for Private Google Artifact Registry access
+  - name: "node:20"
+    id: "Setup-Npmrc"
+    entrypoint: "bash"
+    env:
+      - "PROJECT_ID=$PROJECT_ID"
+      - "GAR_PROJECT_ID=$_GAR_PROJECT_ID"
+      - "GAR_REGION=$_GAR_REGION"
+      - "GAR_REPO=$_GAR_REPO"
+    args:
+      - "-c"
+      - |
+        set -e
+        rm -f /workspace/.npmrc dream-backend/.npmrc
+        TARGET_PROJECT="$${GAR_PROJECT_ID:-$PROJECT_ID}"
+        echo "@topeetop:registry=https://$${GAR_REGION}-npm.pkg.dev/$${TARGET_PROJECT}/$${GAR_REPO}/" > /workspace/.npmrc
+        echo "//$${GAR_REGION}-npm.pkg.dev/$${TARGET_PROJECT}/$${GAR_REPO}/:always-auth=true" >> /workspace/.npmrc
+        npx -y google-artifactregistry-auth --repo-config=/workspace/.npmrc --credential-config=/workspace/.npmrc
+
+  # 1. Build Backend (Workspace build + Obfuscation -> dream-backend/dist/app.js)
+  - name: "node:20"
+    id: "Build-Backend"
+    waitFor: ["Setup-Npmrc"]
+    entrypoint: "bash"
+    args:
+      - "-c"
+      - |
+        set -e
+        npm install --workspace=@topeetop/dream-core --workspace=@topeetop/dream-backend --include-workspace-root --userconfig /workspace/.npmrc
+        npm run build --workspace=@topeetop/dream-core
+        npm run build --workspace=@topeetop/dream-backend
+
+  # 2. Prepare Standalone SCF Deployment Package (Zero-Install / Dereferenced node_modules)
+  - name: "node:20"
+    id: "Prepare-SCF-Package"
+    waitFor: ["Build-Backend"]
+    entrypoint: "bash"
+    args:
+      - "-c"
+      - |
+        set -e
+        mkdir -p scf_deploy/dist
+
+        # Copy obfuscated CJS bundle
+        cp -r dream-backend/dist/* scf_deploy/dist/
+
+        # Dedicated standalone production install (pulls published @topeetop/dream-core from GAR)
+        cp /workspace/.npmrc dream-backend/.npmrc
+        cd dream-backend
+        rm -rf node_modules
+        npm install --omit=dev --prefer-offline --no-audit --no-package-lock --no-workspaces
+        rm -f .npmrc
+
+        cd ..
+        cp deploy/dream-backend/scf_bootstrap scf_deploy/
+        cp dream-backend/package.json scf_deploy/
+
+        # Dereference symlinks so SCF extracts physical files cleanly
+        cp -RL dream-backend/node_modules scf_deploy/
+
+        # Ensure no static frontend artifacts or credentials leak into backend zip
+        rm -rf scf_deploy/public scf_deploy/static scf_deploy/.npmrc
+        chmod +x scf_deploy/scf_bootstrap
+
+  # 3. Zip Package with Version + Timestamp
+  - name: "alpine"
+    id: "Zip-Package"
+    waitFor: ["Prepare-SCF-Package"]
+    entrypoint: "sh"
+    args:
+      - "-c"
+      - |
+        set -e
+        apk add --no-cache zip jq
+        VERSION=$(jq -r .version dream-backend/package.json)
+        TIMESTAMP=$(date +%m%d%H%M%S)
+        ZIP_NAME="v$${VERSION}_$${TIMESTAMP}.zip"
+        echo "Creating $${ZIP_NAME}..."
+        echo "$${ZIP_NAME}" > /workspace/ZIP_NAME
+        cd scf_deploy && zip -q -r "../$${ZIP_NAME}" .
+
+  # 4. Upload Zip to Tencent Cloud COS
+  - name: "amazon/aws-cli"
+    id: "Upload-To-COS"
+    waitFor: ["Zip-Package"]
+    secretEnv: ["AWS_SECRET_ACCESS_KEY"]
+    entrypoint: "bash"
+    args:
+      - "-c"
+      - |
+        set -e
+        ZIP_NAME=$(cat /workspace/ZIP_NAME)
+        echo "🚀 Uploading $${ZIP_NAME} to COS (Endpoint: $_COS_ENDPOINT)..."
+
+        aws configure set default.s3.addressing_style virtual
+        aws configure set default.s3.multipart_threshold 64MB
+
+        aws s3 cp "./$${ZIP_NAME}" "s3://$_COS_DEPLOY_BUCKET/dream-zip-repo/dream-backend/$${ZIP_NAME}" \
+          --endpoint-url "$_COS_ENDPOINT" \
+          --region "$_COS_REGION"
+    env:
+      - "AWS_ACCESS_KEY_ID=$_COS_SECRET_ID"
+
+  # 5. Update Tencent Cloud SCF Web Function Code from COS
+  - name: "python:3.10-slim"
+    id: "Deploy-SCF"
+    waitFor: ["Upload-To-COS"]
+    secretEnv: ["AWS_SECRET_ACCESS_KEY"]
+    entrypoint: "bash"
+    args:
+      - "-c"
+      - |
+        set -e
+        ZIP_NAME=$(cat /workspace/ZIP_NAME)
+        pip install tccli -q
+        tccli configure set secretId "${_COS_SECRET_ID}"
+        tccli configure set secretKey "$$AWS_SECRET_ACCESS_KEY"
+        tccli configure set region "${_SCF_REGION}"
+
+        echo "🚀 Updating SCF '${_SCF_FUNCTION_NAME}' in ${_SCF_REGION} from s3://${_COS_DEPLOY_BUCKET}/dream-zip-repo/dream-backend/$${ZIP_NAME}..."
+
+        tccli scf UpdateFunctionCode \
+          --FunctionName "${_SCF_FUNCTION_NAME}" \
+          --CosBucketName "${_COS_DEPLOY_BUCKET}" \
+          --CosObjectName "dream-zip-repo/dream-backend/$${ZIP_NAME}" \
+          --CosBucketRegion "${_COS_REGION}"
+
+  # 6. Final Cleanup
+  - name: "bash"
+    id: "Cleanup"
+    waitFor: ["Deploy-SCF"]
+    args:
+      - "-c"
+      - |
+        [ -f /workspace/ZIP_NAME ] && ZIP_NAME=$(cat /workspace/ZIP_NAME)
+        rm -rf scf_deploy
+        [ -n "$${ZIP_NAME}" ] && rm -f "$${ZIP_NAME}"
+        rm -f /workspace/ZIP_NAME /workspace/.npmrc .npmrc dream-backend/.npmrc
+
+substitutions:
+  _GAR_PROJECT_ID: ""
+  _GAR_REGION: "asia-northeast1"
+  _GAR_REPO: "topee-npm-repo"
+  _COS_DEPLOY_BUCKET: "YOUR_SCF_DEPLOY_COS_BUCKET"
+  _COS_REGION: "YOUR_COS_REGION"
+  _COS_ENDPOINT: "https://cos.YOUR_COS_REGION.myqcloud.com"
+  _COS_SECRET_ID: "YOUR_COS_SECRET_ID"
+  _SCF_FUNCTION_NAME: "YOUR_BACKEND_SCF_FUNCTION_NAME"
+  _SCF_REGION: "YOUR_SCF_REGION"
+  _SECRET_VERSION: "projects/YOUR_GCP_PROJECT_NUMBER/secrets/YOUR_COS_SECRET_KEY/versions/latest"
+
+availableSecrets:
+  secretManager:
+    - versionName: $_SECRET_VERSION
+      env: "AWS_SECRET_ACCESS_KEY"
+
+timeout: "1800s"

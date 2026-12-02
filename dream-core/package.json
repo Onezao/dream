@@ -5,6 +5,9 @@
   "main": "dist/index.js",
   "module": "dist/index.mjs",
   "types": "dist/index.d.ts",
+  "publishConfig": {
+    "registry": "https://asia-northeast1-npm.pkg.dev/PROJECT_ID/topee-npm-repo/"
+  },
   "scripts": {
     "build": "tsup",
     "dev": "tsup --watch",
