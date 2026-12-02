@@ -4,6 +4,7 @@ process.env.NODE_ENV = 'test';
 
 import { generateKeyPairSync } from 'node:crypto';
 import { EnvSecureConf } from '@topeetop/env-secure-conf';
+import { resolveDatabaseSslOption } from '../src/app.js';
 import {
   getConfig,
   loadConfig,
@@ -227,5 +228,10 @@ describe('env.config hardening (reference parity with topee-read user-backend)',
       exitSpy.mockRestore();
       errorSpy.mockRestore();
     }
+  });
+
+  it('resolveDatabaseSslOption returns false when disabled and { rejectUnauthorized: false } when enabled', () => {
+    expect(resolveDatabaseSslOption(false)).toBe(false);
+    expect(resolveDatabaseSslOption(true)).toEqual({ rejectUnauthorized: false });
   });
 });

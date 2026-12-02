@@ -1,0 +1,109 @@
+# Dream Frontend Deployment Pipeline (Tencent Cloud COS + EdgeOne)
+# (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential.
+options:
+  logging: CLOUD_LOGGING_ONLY
+
+steps:
+  # 0. Setup .npmrc for Private Artifact Registry access (future-proof if @topeetop/* deps are added)
+  - name: "node:20"
+    id: "Auth-Setup"
+    entrypoint: "bash"
+    env:
+      - "PROJECT_ID=$PROJECT_ID"
+      - "GAR_PROJECT_ID=$_GAR_PROJECT_ID"
+      - "GAR_REGION=$_GAR_REGION"
+      - "GAR_REPO=$_GAR_REPO"
+    args:
+      - "-c"
+      - |
+        set -e
+        rm -f /workspace/.npmrc dream-frontend/.npmrc
+        TARGET_PROJECT="$${GAR_PROJECT_ID:-$PROJECT_ID}"
+        echo "@topeetop:registry=https://$${GAR_REGION}-npm.pkg.dev/$${TARGET_PROJECT}/$${GAR_REPO}/" > /workspace/.npmrc
+        echo "//$${GAR_REGION}-npm.pkg.dev/$${TARGET_PROJECT}/$${GAR_REPO}/:always-auth=true" >> /workspace/.npmrc
+        npx -y google-artifactregistry-auth --repo-config=/workspace/.npmrc --credential-config=/workspace/.npmrc
+
+  # 1. Build Dream Frontend (outputs to dream-frontend/dist/)
+  - name: "node:20"
+    id: "Build-Frontend"
+    waitFor: ["Auth-Setup"]
+    entrypoint: "bash"
+    args:
+      - "-c"
+      - |
+        set -e
+        cd dream-frontend
+        cp /workspace/.npmrc .npmrc
+        npm install --no-workspaces --no-package-lock
+        npm run build
+        rm -f .npmrc
+    env:
+      - "VITE_API_BASE_URL=$_VITE_API_BASE_URL"
+      - "VITE_APP_BASE=$_VITE_APP_BASE"
+      - "VITE_ALLOWED_MEDIA_DOMAINS=$_VITE_ALLOWED_MEDIA_DOMAINS"
+
+  # 2. Sync static assets to Tencent Cloud COS with strict/long cache separation
+  - name: "amazon/aws-cli"
+    id: "Deploy-COS"
+    waitFor: ["Build-Frontend"]
+    entrypoint: "bash"
+    args:
+      - "-c"
+      - |
+        set -e
+        aws configure set default.s3.addressing_style virtual
+
+        STRICT_OPTS="--endpoint-url $_COS_ENDPOINT --region $_COS_REGION"
+        FAST_OPTS="--endpoint-url $_COS_ENDPOINT --region $_COS_REGION --size-only"
+
+        echo "🚀 Syncing Frontend Shell (no-cache, strict size/mtime check)..."
+        aws s3 sync ./dream-frontend/dist "s3://$_COS_BUCKET/" $${STRICT_OPTS} \
+          --exclude "assets/*" --exclude "libs/*" --exclude "icons/*" \
+          --cache-control "no-cache, no-store, must-revalidate"
+
+        if [ -d "./dream-frontend/dist/assets" ]; then
+          echo "📦 Syncing hashed assets (100-day immutable cache)..."
+          aws s3 sync ./dream-frontend/dist/assets "s3://$_COS_BUCKET/assets" $${FAST_OPTS} \
+            --cache-control "public, max-age=8640000, immutable"
+        fi
+
+        if [ -d "./dream-frontend/dist/libs" ]; then
+          echo "📚 Syncing libs (100-day immutable cache)..."
+          aws s3 sync ./dream-frontend/dist/libs "s3://$_COS_BUCKET/libs" $${FAST_OPTS} \
+            --cache-control "public, max-age=8640000, immutable"
+        fi
+
+        if [ -d "./dream-frontend/dist/icons" ]; then
+          echo "🎨 Syncing icons (100-day immutable cache)..."
+          aws s3 sync ./dream-frontend/dist/icons "s3://$_COS_BUCKET/icons" $${FAST_OPTS} \
+            --cache-control "public, max-age=8640000, immutable"
+        fi
+    env:
+      - "AWS_ACCESS_KEY_ID=$_COS_SECRET_ID"
+    secretEnv: ["AWS_SECRET_ACCESS_KEY"]
+
+  # 3. Final Cleanup
+  - name: "bash"
+    id: "Cleanup"
+    waitFor: ["Deploy-COS"]
+    args: ["-c", "rm -f /workspace/.npmrc dream-frontend/.npmrc"]
+
+substitutions:
+  _GAR_PROJECT_ID: ""
+  _GAR_REGION: "asia-northeast1"
+  _GAR_REPO: "topee-npm-repo"
+  _VITE_API_BASE_URL: "/api"
+  _VITE_APP_BASE: "/"
+  _VITE_ALLOWED_MEDIA_DOMAINS: "dream.engtop.top,st.engtop.top"
+  _COS_BUCKET: "YOUR_FRONTEND_COS_BUCKET"
+  _COS_REGION: "YOUR_COS_REGION"
+  _COS_ENDPOINT: "https://cos.YOUR_COS_REGION.myqcloud.com"
+  _COS_SECRET_ID: "YOUR_COS_SECRET_ID"
+  _SECRET_VERSION: "projects/YOUR_GCP_PROJECT_NUMBER/secrets/YOUR_COS_SECRET_KEY/versions/latest"
+
+availableSecrets:
+  secretManager:
+    - versionName: $_SECRET_VERSION
+      env: "AWS_SECRET_ACCESS_KEY"
+
+timeout: "1500s"

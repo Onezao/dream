@@ -187,6 +187,16 @@ function normalizeValidationField(item: FastifyValidationItem): string {
   return '';
 }
 
+/**
+ * Resolve pg.Pool SSL option. Tencent Cloud Lighthouse PostgreSQL uses a self-signed certificate,
+ * so `{ rejectUnauthorized: false }` is required when SSL is enabled.
+ */
+export function resolveDatabaseSslOption(
+  useSsl: boolean
+): false | { rejectUnauthorized: false } {
+  return useSsl ? { rejectUnauthorized: false } : false;
+}
+
 export async function buildApp(options?: BuildAppOptions) {
   const config = await loadConfigAsync();
 
@@ -195,7 +205,7 @@ export async function buildApp(options?: BuildAppOptions) {
     initializeDatabase({
       connectionString: config.DB_URL,
       max: config.DB_POOL_MAX,
-      ssl: config.DB_USE_SSL,
+      ssl: resolveDatabaseSslOption(config.DB_USE_SSL),
     });
   }
 
