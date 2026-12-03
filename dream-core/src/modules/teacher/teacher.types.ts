@@ -151,6 +151,13 @@ export const AppointMonitorSchema = z
   });
 export type AppointMonitorInput = z.infer<typeof AppointMonitorSchema>;
 
+export const UpdateMonitorProfileSchema = z.object({
+  displayName: z.string().trim().min(1, 'Display name is required').max(64),
+  phone: z.string().trim().max(32).nullable().optional(),
+  wechatQrKey: z.string().trim().max(255).nullable().optional(),
+});
+export type UpdateMonitorProfileInput = z.infer<typeof UpdateMonitorProfileSchema>;
+
 export const MonitorHandoverSchema = z.object({
   fromMonitorId: z.string().trim().min(1, 'Source monitor ID is required').max(12),
   toMonitorId: z.string().trim().min(1, 'Target monitor ID is required').max(12),

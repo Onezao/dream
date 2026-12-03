@@ -31,6 +31,9 @@ scratch/
 *.pid
 *.seed
 
+# Exported deployment image artifacts
+dream-backend-image-*.tar.gz
+
 # Testing & Coverage
 coverage/
 .nyc_output/

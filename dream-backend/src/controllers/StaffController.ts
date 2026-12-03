@@ -357,6 +357,18 @@ export class StaffController {
     return reply.status(201).send({ data });
   };
 
+  updateMonitorProfile = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    const user = this.getAuthenticatedUser(request);
+    const { id } = request.params as { id: string };
+    const data = await this.monitorService.updateProfile(
+      user.id,
+      id,
+      request.body,
+      this.resolveTraceId(request)
+    );
+    return reply.status(200).send({ data });
+  };
+
   handoverMonitor = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
     const user = this.getAuthenticatedUser(request);
     const { id } = request.params as { id: string };

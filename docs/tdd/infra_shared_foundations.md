@@ -24,14 +24,14 @@ Dream 系统在 [TECHNICAL_MODULE_ARCHITECTURE.md](../TECHNICAL_MODULE_ARCHITECT
 本底座（`infra_shared_foundations`）位于 `L1 dream-core/src/modules/shared/` 与对应接入层，为下游所有业务 TDD 提供**唯一、可复用、零循环依赖**的基础设施标准契约。
 
 > [!IMPORTANT]
-> **封板准出条件 (Sealing Exit Criteria)**：在正式作为 M1–M5 唯一冻结契约前，必须完成三项闭环验证：① 在 `env.config.ts` 与 `FileStorageService` 落地物理独立私有桶 `S3_PRIVATE_BUCKET` 隔离（已拍板）；② `CycleAnchorCalculator` 通过 6 条黄金向量单测且落盘 DB `CHECK` 约束；③ 至少使用 1 个真实 D1 消费者（如 M2B 清退流水）与 1 个真实 D2 消费者（如 M3B 出勤异常）验证 `KeysetSyncHelper` 与 `FileAccessGuardPort` 无需破坏性返工。
+> **封板准出条件 (Sealing Exit Criteria)**：在正式作为 M1–M5 唯一冻结契约前，必须完成三项闭环验证：① 在 `env.config.ts` 与 `FileStorageService` 落地物理独立私有桶 `S3_PRI_BUCKET` 隔离（已拍板）；② `CycleAnchorCalculator` 通过 6 条黄金向量单测且落盘 DB `CHECK` 约束；③ 至少使用 1 个真实 D1 消费者（如 M2B 清退流水）与 1 个真实 D2 消费者（如 M3B 出勤异常）验证 `KeysetSyncHelper` 与 `FileAccessGuardPort` 无需破坏性返工。
 
 ---
 
 ## 2. 问题陈述与动因 (Problem Statement & Motivation)
 
 ### 2.1 正在解决的核心痛点
-1. **敏感业务文件公开泄露风险**：购课凭证、周转账水单、退款/清退截图、老师私域 ClassIn 二维码若与头像混用 `S3_PUBLIC_DOMAIN` 公开前缀，任何知晓 URL 的匿名用户均可直接读取（违反 `TDD_STANDARDS.md §3.6`）。
+1. **敏感业务文件公开泄露风险**：购课凭证、周转账水单、退款/清退截图、老师私域 ClassIn 二维码若与头像混用 `S3_PUB_PUBLIC_DOMAIN` 公开前缀，任何知晓 URL 的匿名用户均可直接读取（违反 `TDD_STANDARDS.md §3.6`）。
 2. **业务参数硬编码与周期计算口径漂移**：临时课可约天数、家长请假/挪位截止时限、续费逾期小时数及全局 4 周轮次锚点若散落在 M1B/M2A/M3A/M3D/M5B 各自实现，极易出现各模块周序/下一轮首日算不一致的线上事故。
 3. **重流水页面重复造轮子与移动端配额溢出**：M2B 清退流水、M3B 经办记录/出勤异常/授课历史、全实体状态流转历史均需走 Pattern D（离线只读 + 本地 0ms 筛选排序），若无统一的 Keyset 服务端基座与 IndexedDB 滑动淘汰引擎，将导致各模块接口格式分裂或无限拉全库引发移动端崩溃。
 4. **重复开发基础设施引发耦合与规范漂移**：各垂直模块若各自写 S3 Client、各自写 `setInterval` 缓存或裸写 TaskRelay HTTP 调用，将破坏 Serverless 安全红线与 C-S-M 分层原则。
@@ -209,7 +209,7 @@ import { z } from 'zod';
 
 /**
  * 全站统一文件业务类型字典与公私桶隔离策略
- * - public 前缀允许返回 publicUrl (CDN)；private 前缀严禁返回 publicUrl，且优先落入独立私有桶 S3_PRIVATE_BUCKET
+ * - public 前缀允许返回 publicUrl (CDN)；private 前缀严禁返回 publicUrl，且优先落入独立私有桶 S3_PRI_BUCKET
  */
 export const FILE_BIZ_POLICY_MAP = {
   account_avatar:      { visibility: 'public',  prefix: 'dream/accounts/avatars',       resourceType: null,                allowedMimes: ['image/webp'],                      maxBytes: 2 * 1024 * 1024 },
@@ -478,7 +478,7 @@ ON dream.audit_logs (created_at ASC, id ASC);
 
 | 风险描述 | 影响级别 | 发生概率 | 规避与缓解手段 |
 |---|---|---|---|
-| **私有凭证 Key 被拼接至 `S3_PUBLIC_DOMAIN` 或跨地域 COS 签名/双前缀错乱** | 高 | 低 | `FileStorageService` 将 `public` (`S3_PUB_*`) 与 `private` (`S3_PRI_*`) 物理拆分为双独立 `S3Client`（`ap-beijing` vs `ap-guangzhou` 各走其端）、`publicUrl` 恒为 `null`、生产强制 `S3_PUB_BUCKET !== S3_PRI_BUCKET` 且 `normalizeS3Endpoint` 防双桶域名前缀 |
+| **私有凭证 Key 被拼接至 `S3_PUB_PUBLIC_DOMAIN` 或跨地域 COS 签名/双前缀错乱** | 高 | 低 | `FileStorageService` 将 `public` (`S3_PUB_*`) 与 `private` (`S3_PRI_*`) 物理拆分为双独立 `S3Client`（`ap-beijing` vs `ap-guangzhou` 各走其端）、`publicUrl` 恒为 `null`、生产强制 `S3_PUB_BUCKET !== S3_PRI_BUCKET` 且 `normalizeS3Endpoint` 防双桶域名前缀 |
 | **Pattern D `cursorTs` 使用客户端本地时钟导致漏同步或重复** | 高 | 中 | 全链路游标只信任数据库 `created_at` / `updated_at` 与 `serverTime`（`NOW()`），严禁前端用 `Date.now()` 推进游标；采用 `(ts, id)` 元组比较并建联合索引 |
 | **IndexedDB 滑动淘汰未与写入处于同一事务导致存储超配额** | 中 | 中 | 在 `l3SyncEngine` 的单次 `readwrite` IDB 事务内执行 `put` + `cutoff(90d)` + `count > 2000` 裁剪，单事务原子完成 |
 | **`global_4week_anchor_monday` 被误改导致全校排课/续费错位** | 高 | 低 | 表列 `is_locked_immutable = TRUE` 在 SQL 与 Service 双层拒绝 `UPDATE`，且管理后台 UI 完全不渲染该配置项 |
@@ -492,7 +492,7 @@ ON dream.audit_logs (created_at ASC, id ASC);
 | 阶段 | 目标包 | 交付成果与内容简述 | 预计工时 |
 |---|---|---|---|
 | **Phase 1: 数据库与基础设施配置** | `db-schema` | 新增 `migration_v006_infra_system_configs.sql`（`system_configs` 表 + 种子 + `audit_logs` 升序 Keyset 索引） | 0.5 天 |
-| **Phase 2: `dream-core/src/modules/shared/`** | `dream-core` | 落地 `MinuteBucketCache`、`CycleAnchorCalculator`（含 6 条黄金向量单测与启动校验）、`SystemConfigMapper` + `SystemConfigService`、`FileStorageService`（含 `S3_PRIVATE_BUCKET` 物理隔离、表驱动 `bizType` 一致性单测与 DI）、`KeysetSyncHelper`、`AuditHelper`（`computeFieldDiff`）、`TaskRelayDispatcher` 及全套 DI 白盒单测 | 2 天 |
+| **Phase 2: `dream-core/src/modules/shared/`** | `dream-core` | 落地 `MinuteBucketCache`、`CycleAnchorCalculator`（含 6 条黄金向量单测与启动校验）、`SystemConfigMapper` + `SystemConfigService`、`FileStorageService`（含 `S3_PRI_BUCKET` 物理隔离、表驱动 `bizType` 一致性单测与 DI）、`KeysetSyncHelper`、`AuditHelper`（`computeFieldDiff`）、`TaskRelayDispatcher` 及全套 DI 白盒单测 | 2 天 |
 | **Phase 3: `dream-backend` 接入层** | `dream-backend` | 新增 `files.routes.ts` / `FileController`（含 `read-url` 权限接口框架）、升级 `admin.routes.ts` 接入 `GET/PUT /admin/configs`（`requirePermanentMasterAdmin` + `verifyActiveAccount`）、重构 `AvatarUploadService` 复用 `FileStorageService` | 1 天 |
 | **Phase 4: `dream-frontend` 端侧底座** | `dream-frontend` | 升级 `l3Cache.ts` 至 `dream_pwa_l3_db` v2 并新增 `utils/l3Sync/`（游标同步 + 90d/2000 淘汰 + 离线横幅组件）；扩展 `api/file.ts` 与 `utils/avatarCrop.ts` 支持全 `bizType`（含私有凭证 `read-url` 与 PDF/MP4 校验） | 1.5 天 |
 

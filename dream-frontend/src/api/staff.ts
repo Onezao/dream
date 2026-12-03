@@ -183,6 +183,12 @@ export interface AppointMonitorPayload {
   wechatQrKey?: string | null;
 }
 
+export interface UpdateMonitorProfilePayload {
+  displayName: string;
+  phone?: string | null;
+  wechatQrKey?: string | null;
+}
+
 function unwrapData<T>(res: ApiResponse<T>): T {
   if (res.data === undefined) {
     throw new Error('Unexpected empty API response');
@@ -420,6 +426,20 @@ export async function appointMonitor(payload: AppointMonitorPayload): Promise<Mo
     `${API_PREFIX}/admin/monitors/appoint`,
     {
       method: 'POST',
+      body: JSON.stringify(payload),
+    }
+  );
+  return unwrapData(res);
+}
+
+export async function updateMonitorProfile(
+  id: string,
+  payload: UpdateMonitorProfilePayload
+): Promise<MonitorProfileDto> {
+  const res = await request<ApiResponse<MonitorProfileDto>>(
+    `${API_PREFIX}/admin/monitors/${id}`,
+    {
+      method: 'PATCH',
       body: JSON.stringify(payload),
     }
   );

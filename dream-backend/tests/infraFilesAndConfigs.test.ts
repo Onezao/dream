@@ -12,7 +12,7 @@ import {
   RoleResolutionSnapshot,
   SystemConfigService,
 } from '@topeetop/dream-core';
-import { buildApp } from '../src/app.js';
+import { authenticatedUserFileGuard, buildApp } from '../src/app.js';
 import { resetConfigCache } from '../src/config/env.config.js';
 import { resetIdentityContextService } from '../src/middlewares/auth.middleware.js';
 
@@ -233,6 +233,46 @@ describe('Infra Files & System Configs Routes Tests', () => {
         expect(res.json().data.readUrl).toBe('https://s3-private.example.com/signed-get');
       } finally {
         await guardedApp.close();
+      }
+    });
+
+    it('allows authenticated accounts via temporary production guard', async () => {
+      const productionLikeApp = await buildApp({
+        skipDbInit: true,
+        identityService: mockIdentityService,
+        fileStorageService: mockFileStorageService,
+        fileAccessGuard: authenticatedUserFileGuard,
+        mountAuthPlugin: false,
+        mountNotificationPlugin: false,
+      });
+      await productionLikeApp.ready();
+
+      try {
+        mockIdentityService.resolveRolesFromCache.mockResolvedValueOnce(parentSnapshot);
+        mockFileStorageService.createPrivateReadUrl.mockResolvedValueOnce({
+          readUrl: 'https://s3-private.example.com/signed-get',
+          key: 'private/dream/orders/proofs/2026/12/01/proof001.webp',
+          expiresInSeconds: 180,
+        });
+
+        const res = await productionLikeApp.inject({
+          method: 'POST',
+          url: '/api/dream/v1/files/read-url',
+          headers: {
+            authorization: 'Bearer mock-access-token',
+            'x-account-id': 'accParent001',
+          },
+          payload: {
+            key: 'private/dream/orders/proofs/2026/12/01/proof001.webp',
+            resourceType: 'course_order',
+            resourceId: 'ord123456789',
+          },
+        });
+
+        expect(res.statusCode).toBe(200);
+        expect(mockFileStorageService.createPrivateReadUrl).toHaveBeenCalledTimes(1);
+      } finally {
+        await productionLikeApp.close();
       }
     });
   });

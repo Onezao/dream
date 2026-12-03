@@ -9,7 +9,11 @@ import {
 import { AuditLogMapper } from '../../db/AuditLogMapper.js';
 import { MonitorProfileMapper } from '../../db/MonitorProfileMapper.js';
 import { StaffStatusLogMapper } from '../../db/StaffStatusLogMapper.js';
-import type { MonitorProfileRecord } from '../../types/teacherProfile.types.js';
+import type {
+  MonitorProfileRecord,
+  UpdateMonitorProfileDbInput,
+} from '../../types/teacherProfile.types.js';
+import { AuditHelper } from '../shared/AuditHelper.js';
 import {
   AuthAccountPort,
   AuthAccountSummary,
@@ -22,6 +26,7 @@ import {
   StaffAccountLookupResult,
   StaffLifecycleGuardPort,
   StaffRoleInvalidationPort,
+  UpdateMonitorProfileSchema,
   parseEmailLookupInput,
   resolveActiveAccountIdByEmail,
 } from './teacher.types.js';
@@ -228,6 +233,77 @@ export class MonitorService {
         },
         client
       );
+
+      return updated;
+    });
+  }
+
+  /**
+   * Updates an editable monitor profile and writes field-level audit diffs for changed fields.
+   */
+  async updateProfile(
+    actorAccountId: string,
+    monitorId: string,
+    rawInput: unknown,
+    traceId?: string
+  ): Promise<MonitorProfileRecord> {
+    const parsed = UpdateMonitorProfileSchema.safeParse(rawInput);
+    if (!parsed.success) {
+      throw new ApiError('Validation failed', 400, 'VALIDATION_FAILED', parsed.error.flatten());
+    }
+
+    const input = parsed.data;
+    const dbUpdate: UpdateMonitorProfileDbInput = {};
+    if (input.displayName !== undefined) dbUpdate.displayName = input.displayName;
+    if (input.phone !== undefined) dbUpdate.phone = input.phone;
+    if (input.wechatQrKey !== undefined) dbUpdate.wechatQrKey = input.wechatQrKey;
+
+    return this.runTx(async (client) => {
+      const existing = await this.monitorProfileMapper.findByIdForUpdate(monitorId, client);
+      if (!existing) {
+        throw new ApiError('Monitor profile not found', 404, 'MONITOR_NOT_FOUND');
+      }
+      if (existing.status === 'RESIGNED') {
+        throw new ApiError(
+          'Resigned monitor profile is not editable',
+          409,
+          'MONITOR_EDIT_FORBIDDEN'
+        );
+      }
+
+      const updated = await this.monitorProfileMapper.update(monitorId, dbUpdate, client);
+      if (!updated) {
+        throw new ApiError('Monitor profile not found', 404, 'MONITOR_NOT_FOUND');
+      }
+
+      const diff = AuditHelper.computeFieldDiff(
+        {
+          displayName: existing.displayName,
+          phone: existing.phone,
+          wechatQrKey: existing.wechatQrKey,
+        },
+        {
+          displayName: updated.displayName,
+          phone: updated.phone,
+          wechatQrKey: updated.wechatQrKey,
+        }
+      );
+
+      if (Object.keys(diff.afterState).length > 0) {
+        await this.auditLogMapper.append(
+          {
+            actorAccountId,
+            module: 'M1B',
+            action: 'MONITOR_PROFILE_UPDATED',
+            targetType: 'monitor_profile',
+            targetId: monitorId,
+            beforeState: diff.beforeState,
+            afterState: diff.afterState,
+            traceId: traceId ?? null,
+          },
+          client
+        );
+      }
 
       return updated;
     });

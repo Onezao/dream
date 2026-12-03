@@ -963,6 +963,211 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
   });
 
   // =========================================================================
+  // V1.3 MonitorService.updateProfile
+  // =========================================================================
+  describe('MonitorService.updateProfile', () => {
+    let monitorProfileMapper: jest.Mocked<MonitorProfileMapper>;
+    let auditLogMapper: jest.Mocked<AuditLogMapper>;
+    let staffStatusLogMapper: jest.Mocked<StaffStatusLogMapper>;
+    let service: MonitorService;
+
+    beforeEach(() => {
+      monitorProfileMapper = {
+        findByIdForUpdate: jest.fn(),
+        update: jest.fn(),
+      } as unknown as jest.Mocked<MonitorProfileMapper>;
+      auditLogMapper = {
+        append: jest.fn().mockResolvedValue({}),
+      } as unknown as jest.Mocked<AuditLogMapper>;
+      staffStatusLogMapper = {
+        append: jest.fn().mockResolvedValue({}),
+      } as unknown as jest.Mocked<StaffStatusLogMapper>;
+      service = new MonitorService({
+        db: mockDb,
+        monitorProfileMapper,
+        auditLogMapper,
+        staffStatusLogMapper,
+      });
+    });
+
+    it('updates all three fields together and audits the field-level diff', async () => {
+      const existing = buildMonitorRecord();
+      const updated = buildMonitorRecord({
+        displayName: 'Sarah Updated',
+        phone: '+8613900000002',
+        wechatQrKey: 'dream/monitors/qr/sarah_v2.png',
+      });
+      monitorProfileMapper.findByIdForUpdate.mockResolvedValue(existing);
+      monitorProfileMapper.update.mockResolvedValue(updated);
+
+      const res = await service.updateProfile(
+        'adm000000001',
+        'mp0000000001',
+        {
+          displayName: 'Sarah Updated',
+          phone: '+8613900000002',
+          wechatQrKey: 'dream/monitors/qr/sarah_v2.png',
+        },
+        'trace-profile-1'
+      );
+
+      expect(res).toBe(updated);
+      expect(monitorProfileMapper.findByIdForUpdate).toHaveBeenCalledWith(
+        'mp0000000001',
+        mockClient
+      );
+      expect(monitorProfileMapper.update).toHaveBeenCalledWith(
+        'mp0000000001',
+        {
+          displayName: 'Sarah Updated',
+          phone: '+8613900000002',
+          wechatQrKey: 'dream/monitors/qr/sarah_v2.png',
+        },
+        mockClient
+      );
+      expect(auditLogMapper.append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          actorAccountId: 'adm000000001',
+          module: 'M1B',
+          action: 'MONITOR_PROFILE_UPDATED',
+          targetType: 'monitor_profile',
+          targetId: 'mp0000000001',
+          beforeState: {
+            displayName: 'Sarah Monitor',
+            phone: '+8613800000001',
+            wechatQrKey: 'dream/monitors/qr/sarah.png',
+          },
+          afterState: {
+            displayName: 'Sarah Updated',
+            phone: '+8613900000002',
+            wechatQrKey: 'dream/monitors/qr/sarah_v2.png',
+          },
+          traceId: 'trace-profile-1',
+        }),
+        mockClient
+      );
+      expect(staffStatusLogMapper.append).not.toHaveBeenCalled();
+    });
+
+    it('keeps fields that were not explicitly provided', async () => {
+      const existing = buildMonitorRecord();
+      monitorProfileMapper.findByIdForUpdate.mockResolvedValue(existing);
+      monitorProfileMapper.update.mockResolvedValue(
+        buildMonitorRecord({ displayName: 'Sarah Renamed' })
+      );
+
+      const res = await service.updateProfile('adm000000001', 'mp0000000001', {
+        displayName: 'Sarah Renamed',
+      });
+
+      expect(monitorProfileMapper.update).toHaveBeenCalledWith(
+        'mp0000000001',
+        { displayName: 'Sarah Renamed' },
+        mockClient
+      );
+      expect(res.displayName).toBe('Sarah Renamed');
+      expect(res.phone).toBe('+8613800000001');
+      expect(res.wechatQrKey).toBe('dream/monitors/qr/sarah.png');
+      expect(auditLogMapper.append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          beforeState: { displayName: 'Sarah Monitor' },
+          afterState: { displayName: 'Sarah Renamed' },
+        }),
+        mockClient
+      );
+    });
+
+    it('clears phone and wechatQrKey when null is provided', async () => {
+      const existing = buildMonitorRecord();
+      monitorProfileMapper.findByIdForUpdate.mockResolvedValue(existing);
+      monitorProfileMapper.update.mockResolvedValue(
+        buildMonitorRecord({ phone: null, wechatQrKey: null })
+      );
+
+      const res = await service.updateProfile('adm000000001', 'mp0000000001', {
+        displayName: 'Sarah Monitor',
+        phone: null,
+        wechatQrKey: null,
+      });
+
+      expect(monitorProfileMapper.update).toHaveBeenCalledWith(
+        'mp0000000001',
+        { displayName: 'Sarah Monitor', phone: null, wechatQrKey: null },
+        mockClient
+      );
+      expect(res.phone).toBeNull();
+      expect(res.wechatQrKey).toBeNull();
+      expect(auditLogMapper.append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          beforeState: {
+            phone: '+8613800000001',
+            wechatQrKey: 'dream/monitors/qr/sarah.png',
+          },
+          afterState: { phone: null, wechatQrKey: null },
+        }),
+        mockClient
+      );
+    });
+
+    it('allows editing while HANDOVER_FROZEN', async () => {
+      const existing = buildMonitorRecord({ status: 'HANDOVER_FROZEN' });
+      monitorProfileMapper.findByIdForUpdate.mockResolvedValue(existing);
+      monitorProfileMapper.update.mockResolvedValue(
+        buildMonitorRecord({ status: 'HANDOVER_FROZEN', displayName: 'Sarah Updated' })
+      );
+
+      const res = await service.updateProfile('adm000000001', 'mp0000000001', {
+        displayName: 'Sarah Updated',
+      });
+
+      expect(res.status).toBe('HANDOVER_FROZEN');
+      expect(monitorProfileMapper.update).toHaveBeenCalled();
+    });
+
+    it('rejects editing a RESIGNED profile with 409 MONITOR_EDIT_FORBIDDEN', async () => {
+      monitorProfileMapper.findByIdForUpdate.mockResolvedValue(
+        buildMonitorRecord({ status: 'RESIGNED' })
+      );
+
+      await expectApiError(
+        service.updateProfile('adm000000001', 'mp0000000001', { displayName: 'Sarah Updated' }),
+        409,
+        'MONITOR_EDIT_FORBIDDEN'
+      );
+      expect(monitorProfileMapper.update).not.toHaveBeenCalled();
+      expect(auditLogMapper.append).not.toHaveBeenCalled();
+    });
+
+    it('returns 404 MONITOR_NOT_FOUND when the profile does not exist', async () => {
+      monitorProfileMapper.findByIdForUpdate.mockResolvedValue(null);
+
+      await expectApiError(
+        service.updateProfile('adm000000001', 'mp0000000012', { displayName: 'Nobody' }),
+        404,
+        'MONITOR_NOT_FOUND'
+      );
+      expect(monitorProfileMapper.update).not.toHaveBeenCalled();
+      expect(auditLogMapper.append).not.toHaveBeenCalled();
+    });
+
+    it('does not write an audit log when no tracked field changes', async () => {
+      const existing = buildMonitorRecord();
+      monitorProfileMapper.findByIdForUpdate.mockResolvedValue(existing);
+      monitorProfileMapper.update.mockResolvedValue(buildMonitorRecord());
+
+      const res = await service.updateProfile('adm000000001', 'mp0000000001', {
+        displayName: existing.displayName,
+        phone: existing.phone,
+        wechatQrKey: existing.wechatQrKey,
+      });
+
+      expect(res.displayName).toBe('Sarah Monitor');
+      expect(monitorProfileMapper.update).toHaveBeenCalled();
+      expect(auditLogMapper.append).not.toHaveBeenCalled();
+    });
+  });
+
+  // =========================================================================
   // MonitorHandoverWorkflow
   // =========================================================================
   describe('MonitorHandoverWorkflow', () => {

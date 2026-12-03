@@ -116,4 +116,33 @@ docker run --rm -p 8070:8070 \
 curl http://127.0.0.1:8070/health
 ```
 
+### Docker 生产镜像导出（上传服务器部署）
+
+```bash
+# 本机执行：构建 linux/amd64 镜像并导出为 gzip tar
+./deploy/dream-backend/preview-docker.sh
+# 默认产物：dream-backend-image-YYYYMMDD.tar.gz
+# 可通过环境变量覆盖：IMAGE_TAG=dream-backend:v1 IMAGE_FILE=dream-backend-v1.tar.gz ./...
+```
+
+脚本行为：
+1. 依次构建 `@topeetop/dream-core` 与混淆后的 `@topeetop/dream-backend`；
+2. 在 `tmp/docker_backend_install` 中执行 `npm install --omit=dev --no-workspaces` 拉取生产依赖；
+3. **用本地刚构建的 `dream-core` 覆盖 GAR 上的已发布版本**，确保镜像包含当前工作区代码；
+4. 以 Zero-Install 方式组装 `dist/app.js + node_modules + package.json` 构建 `linux/amd64` 镜像；
+5. `docker save | gzip` 导出交付文件，并清理临时目录。
+
+服务器部署：
+
+```bash
+docker load < dream-backend-image-YYYYMMDD.tar.gz
+docker run -d --name dream-backend -p 8070:8070 \
+  --env-file .env.prod \
+  --restart unless-stopped \
+  dream-backend:latest
+curl http://127.0.0.1:8070/health
+```
+
+> 生产 `.env.prod` 必须包含 `SECRET_MASTER_KEY` 与对应 `*_CIPHER` 密文；容器内监听 `0.0.0.0:8070`，可用 `-e PORT=...` 覆盖。
+
 > *(c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential.*

@@ -438,7 +438,10 @@ export async function uploadCoursewareImageAsset(
     fileName: `${baseName}.webp`,
   });
   await uploadFileToPresignedUrl(presigned.uploadUrl, webpBlob, 'image/webp');
-  return presigned.key;
+  if (!presigned.publicUrl) {
+    throw new Error('Upload succeeded but no public URL was returned');
+  }
+  return presigned.publicUrl;
 }
 
 /**

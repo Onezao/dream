@@ -177,6 +177,7 @@ describe('M1C/M1E Classes, Courseware & Learning Progress Frontend UI', () => {
       presignMock.mockResolvedValue({
         uploadUrl: 'https://s3.example.com/upload',
         key: 'courseware/cover/abc.webp',
+        publicUrl: 'https://st.engtop.top/courseware/cover/abc.webp',
         expiresInSeconds: 300,
       });
       uploadMock.mockResolvedValue();
@@ -189,7 +190,7 @@ describe('M1C/M1E Classes, Courseware & Learning Progress Frontend UI', () => {
         'courseware_cover',
         largeRawFile
       );
-      expect(coverKey).toBe('courseware/cover/abc.webp');
+      expect(coverKey).toBe('https://st.engtop.top/courseware/cover/abc.webp');
       expect(compressMock).toHaveBeenCalledWith(largeRawFile, 768, 1024 * 1024);
       expect(presignMock).toHaveBeenCalledWith({
         bizType: 'courseware_cover',
@@ -201,13 +202,14 @@ describe('M1C/M1E Classes, Courseware & Learning Progress Frontend UI', () => {
       presignMock.mockResolvedValueOnce({
         uploadUrl: 'https://s3.example.com/sample',
         key: 'courseware/sample/xyz.webp',
+        publicUrl: 'https://st.engtop.top/courseware/sample/xyz.webp',
         expiresInSeconds: 300,
       });
       const sampleKey = await classesCoursewareApi.uploadCoursewareImageAsset(
         'courseware_sample',
         largeRawFile
       );
-      expect(sampleKey).toBe('courseware/sample/xyz.webp');
+      expect(sampleKey).toBe('https://st.engtop.top/courseware/sample/xyz.webp');
       expect(presignMock).toHaveBeenCalledWith({
         bizType: 'courseware_sample',
         contentType: 'image/webp',

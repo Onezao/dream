@@ -303,22 +303,8 @@ export async function registerAuthCorePlugin(
     publicDomain: config.S3_PUB_PUBLIC_DOMAIN || '',
     region: config.S3_PUB_REGION || 'auto',
     endpoint: config.S3_PUB_ENDPOINT || 'https://s3.placeholder.local',
-    accessKeyId:
-      config.S3_PUB_ACCESS_KEY_ID ||
-      decryptSecretIfNeeded(
-        process.env.S3_PUB_ACCESS_KEY_ID_CIPHER || process.env.S3_ACCESS_KEY_ID_CIPHER
-      ) ||
-      process.env.S3_PUB_ACCESS_KEY_ID ||
-      process.env.S3_ACCESS_KEY_ID ||
-      'placeholder',
-    secretAccessKey:
-      config.S3_PUB_SECRET_ACCESS_KEY ||
-      decryptSecretIfNeeded(
-        process.env.S3_PUB_SECRET_ACCESS_KEY_CIPHER || process.env.S3_SECRET_ACCESS_KEY_CIPHER
-      ) ||
-      process.env.S3_PUB_SECRET_ACCESS_KEY ||
-      process.env.S3_SECRET_ACCESS_KEY ||
-      'placeholder',
+    accessKeyId: config.S3_PUB_ACCESS_KEY_ID || 'placeholder',
+    secretAccessKey: config.S3_PUB_SECRET_ACCESS_KEY || 'placeholder',
   });
 
   const hasTaskRelayEmail = Boolean(

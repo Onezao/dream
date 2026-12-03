@@ -867,7 +867,7 @@ async function handleWechatQrUpload(event: Event): Promise<void> {
     } else if (updated.wechatQrKey && updated.id) {
       const readRes = await getPrivateReadUrl({
         key: updated.wechatQrKey,
-        resourceType: 'monitor_profile',
+        resourceType: 'monitor_wechat_qr',
         resourceId: updated.id,
       });
       wechatQrPreviewUrl.value = readRes.readUrl;

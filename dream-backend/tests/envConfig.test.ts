@@ -21,8 +21,6 @@ describe('env.config hardening (reference parity with topee-read user-backend)',
     process.env = { ...originalEnv, NODE_ENV: 'test', CONFIG_PATH: '/dev/null' };
     delete process.env.DB_URL_CIPHER;
     delete process.env.TASK_RELAY_TOKEN_CIPHER;
-    delete process.env.S3_ACCESS_KEY_ID_CIPHER;
-    delete process.env.S3_SECRET_ACCESS_KEY_CIPHER;
     delete process.env.S3_PUB_BUCKET;
     delete process.env.S3_PUB_REGION;
     delete process.env.S3_PUB_ENDPOINT;
@@ -77,7 +75,7 @@ describe('env.config hardening (reference parity with topee-read user-backend)',
     );
   });
 
-  it('loadConfigAsync decrypts cipher secrets, normalizes R2 aliases, and strips email quotes', async () => {
+  it('loadConfigAsync decrypts cipher secrets, resolves S3_PUB_* config, and strips email quotes', async () => {
     const masterKey = 'unit-test-master-key-32-chars!!';
     process.env.SECRET_MASTER_KEY = masterKey;
     process.env.DB_URL_CIPHER = EnvSecureConf.encrypt(
@@ -85,18 +83,17 @@ describe('env.config hardening (reference parity with topee-read user-backend)',
       masterKey
     );
     process.env.TASK_RELAY_TOKEN_CIPHER = EnvSecureConf.encrypt('psk-decrypted-123', masterKey);
-    process.env.R2_BUCKET = 'r2-dream-bucket';
-    process.env.R2_FORCE_PATH_STYLE = 'true';
+    process.env.S3_PUB_BUCKET = 'dream-pub-bucket';
+    process.env.S3_PUB_FORCE_PATH_STYLE = 'true';
     process.env.EMAIL_SENDER_EMAIL = '"noreply@topee.top"';
-    delete process.env.S3_BUCKET;
     delete process.env.DB_URL;
     delete process.env.TASK_RELAY_TOKEN;
 
     const cfg = await loadConfigAsync();
     expect(cfg.DB_URL).toBe('postgresql://u:p@localhost:5432/dream_unit');
     expect(cfg.TASK_RELAY_TOKEN).toBe('psk-decrypted-123');
-    expect(cfg.S3_BUCKET).toBe('r2-dream-bucket');
-    expect(cfg.S3_FORCE_PATH_STYLE).toBe(true);
+    expect(cfg.S3_PUB_BUCKET).toBe('dream-pub-bucket');
+    expect(cfg.S3_PUB_FORCE_PATH_STYLE).toBe(true);
     expect(cfg.EMAIL_SENDER_EMAIL).toBe('noreply@topee.top');
     expect(getConfig()).toBe(cfg);
   });
@@ -163,15 +160,15 @@ describe('env.config hardening (reference parity with topee-read user-backend)',
     expect(cfg.S3_PRI_ACCESS_KEY_ID).toBe('pri-ak-decrypted');
     expect(cfg.S3_PRI_SECRET_ACCESS_KEY).toBe('pri-sk-decrypted');
 
-    // Legacy mirrors
-    expect(cfg.S3_BUCKET).toBe('dream-pub-bj');
-    expect(cfg.S3_PRIVATE_BUCKET).toBe('dream-pri-gz');
-    expect(cfg.S3_REGION).toBe('ap-beijing');
-    expect(cfg.S3_ENDPOINT).toBe('https://cos.ap-beijing.myqcloud.com');
-    expect(cfg.S3_PUBLIC_DOMAIN).toBe('https://pub.topee.top');
-    expect(cfg.S3_FORCE_PATH_STYLE).toBe(false);
-    expect(cfg.S3_ACCESS_KEY_ID).toBe('pub-ak-decrypted');
-    expect(cfg.S3_SECRET_ACCESS_KEY).toBe('pub-sk-decrypted');
+    // Legacy aliases are gone from the resolved config.
+    expect('S3_BUCKET' in cfg).toBe(false);
+    expect('S3_PRIVATE_BUCKET' in cfg).toBe(false);
+    expect('S3_REGION' in cfg).toBe(false);
+    expect('S3_ENDPOINT' in cfg).toBe(false);
+    expect('S3_PUBLIC_DOMAIN' in cfg).toBe(false);
+    expect('S3_FORCE_PATH_STYLE' in cfg).toBe(false);
+    expect('S3_ACCESS_KEY_ID' in cfg).toBe(false);
+    expect('S3_SECRET_ACCESS_KEY' in cfg).toBe(false);
   });
 
   it('strict production mode rejects missing S3_PRI_BUCKET or S3_PRI_BUCKET === S3_PUB_BUCKET via process.exit(1)', async () => {
@@ -185,13 +182,10 @@ describe('env.config hardening (reference parity with topee-read user-backend)',
       );
       delete process.env.DB_URL;
       delete process.env.JWT_CURRENT_PRIVATE_KEY;
-      delete process.env.S3_SECRET_ACCESS_KEY;
       delete process.env.S3_PUB_SECRET_ACCESS_KEY;
       delete process.env.S3_PRI_SECRET_ACCESS_KEY;
       delete process.env.EMAIL_API_KEY;
       delete process.env.TASK_RELAY_TOKEN;
-      delete process.env.S3_PRIVATE_BUCKET;
-      delete process.env.R2_PRIVATE_BUCKET;
       delete process.env.S3_PRI_BUCKET;
       process.env.S3_PUB_BUCKET = 'dream-pub-prod';
       process.env.S3_PUB_ACCESS_KEY_ID_CIPHER = EnvSecureConf.encrypt('pub-ak-prod', masterKey);

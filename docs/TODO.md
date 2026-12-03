@@ -178,6 +178,16 @@
 
 ---
 
+## 私有文件读取鉴权 (Private File Access Guard)
+
+来源：[infra_shared_foundations.md](./tdd/infra_shared_foundations.md) §「私有资源读取鉴权」、[m1b_teacher_and_monitor.md](./tdd/m1b_teacher_and_monitor.md) V1.3 私有二维码预览
+
+| ID | 待办事项 | 影响 | 负责人 | 状态 | 备注 |
+|---|---|---|---|---|---|
+| SEC-T1 | 实现真实 `FileAccessGuardPort`：按 `resourceType + resourceId + key` 校验登录账号对私有对象的归属/角色权限 | 私有二维码、凭证等对象读取的越权防线；生产环境从「登录即可读」升级为按归属放行 | 待定 | 未开始 | 2026-12-03 决议：鉴权方案尚未拍板，先由 `dream-backend/src/app.ts` 的 `authenticatedUserFileGuard` 临时放行所有已登录账号（路由已挂 `authenticateAndResolveProfile`），`buildApp` 默认仍保持 Fail-Closed 以供测试与后续替换；正式上线前必须实现归属校验并移除该临时守卫，同步更新相关 TDD 验收口径 |
+
+---
+
 ## 其他模块
 
 暂无。新增事项时按上方格式追加，并注明来源 PRD。

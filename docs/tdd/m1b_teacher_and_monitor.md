@@ -9,14 +9,14 @@
 | **关联底座 / 规范 TDD** | [TECHNICAL_MODULE_ARCHITECTURE.md](../TECHNICAL_MODULE_ARCHITECTURE.md) / [infra_shared_foundations.md](./infra_shared_foundations.md) / [m0a_auth_and_roles.md](./m0a_auth_and_roles.md) / [m0_workspace_shell.md](./m0_workspace_shell.md) / [m1a_student_profile.md](./m1a_student_profile.md) |
 | **文档状态** | 已评审定稿 (Approved - 完成红队审查与 3 项策略决策确认) |
 | **适用工程规范** | [GEMINI.md](../../GEMINI.md) / [TDD_STANDARDS.md](../TDD_STANDARDS.md) / [CODING_STANDARDS.md](../CODING_STANDARDS.md) / [BUSINESS_RULES.md](../BUSINESS_RULES.md) / [DESIGN.md](../../DESIGN.md) |
-| **创建与更新日期** | 2026-12-01 (红队修复并确认决策 A/B/C 默认方案定稿：落实 Fail-Closed `503 GUARD_NOT_READY` 装配断言、确立 `TeacherPricingQueryPort` 唯一有效价位真相源与 `00:00:05` 延迟容忍说明、`DELETE /price-schedule` 对齐 `08:30` 截点、`dismiss` 硬前置 `HANDOVER_FROZEN`、明确 `price_tiers` 标签派生契约、服务端主图裁切不变量校验及修正 `MonitorProfileMapper` 诊断表述) / 2026-12-02 (V1.2 补齐老师/班长管理卡片 `emailMasked` 列表契约、批量聚合与降级口径) |
+| **创建与更新日期** | 2026-12-01 (红队修复并确认决策 A/B/C 默认方案定稿：落实 Fail-Closed `503 GUARD_NOT_READY` 装配断言、确立 `TeacherPricingQueryPort` 唯一有效价位真相源与 `00:00:05` 延迟容忍说明、`DELETE /price-schedule` 对齐 `08:30` 截点、`dismiss` 硬前置 `HANDOVER_FROZEN`、明确 `price_tiers` 标签派生契约、服务端主图裁切不变量校验及修正 `MonitorProfileMapper` 诊断表述) / 2026-12-02 (V1.2 补齐老师/班长管理卡片 `emailMasked` 列表契约、批量聚合与降级口径) / 2026-12-03 (V1.3 补充管理员编辑班长档案设计：`PATCH /admin/monitors/:id` 支持 `displayName` / `phone` / `wechatQrKey` 修改与私有二维码代传、字段级审计留痕) |
 
 ---
 
 ## 1. 背景与上下文 (Context)
 
 老师与班长档案管理（`m1b`）是 Dream 系统的**教学供给侧与教务经纪人主数据中枢**（实体生命周期、字段可编/锁定与留痕 SSOT 唯一归口于 [m1b_teacher_profile.md §4.7](../prd/m1b_teacher_profile.md#47-老师班长与价位字典唯一归口四支柱生命周期字段锁定留痕与跨实体联动-entity--log-ssot)）。本模块涵盖四大核心域：
-1. **班长职务档案 (`MonitorProfile`)**：基于 M0A 账号委任（支持兼任家长/老师/管理员，不写入认证中心角色）、`wechat_qr_key` 私有二维码维护、交接冻结期（上限 7 天）与「资金清算 + 教务交接」双防线解除职务（含账号封禁兜底）；
+1. **班长职务档案 (`MonitorProfile`)**：基于 M0A 账号委任（支持兼任家长/老师/管理员，不写入认证中心角色）、`wechat_qr_key` 私有二维码维护（班长本人自助 + 管理员在 `/admin/monitors` 代传/更换/清除）、委任后仍可由管理员编辑 `display_name` / `phone` / `wechat_qr_key`（账号归属不可编辑，改绑仍走既有 `rebind` 流程）、交接冻结期（上限 7 天）与「资金清算 + 教务交接」双防线解除职务（含账号封禁兜底）；
 2. **老师档案与多媒体履历 (`TeacherProfile`)**：支持 `1:1 归属班长` 或管理员直录未划拨时的 `平台直管/未划拨`（`monitor_profile_id IS NULL`）、先建档后补绑 M0A 账号的 `待绑定账号` 内部草稿门禁、1~6 张风采相册 + 独立 1:1 裁切主头像（删主头像自动顺延居中裁切）、MP4 试讲视频、私有 ClassIn 二维码，以及「公开下架 + 未来日期 `D` 四防线清零 + 历史课酬正常周结 + 二次入职复用」；
 3. **老师价位字典与预约定时调价 (`PriceTier` & `TeacherPriceSchedule`)**：管理员维护 `1–200` 正整数积分数价位字典（创建即锁定积分数，未用错档可软删留痕、已用仅可三防线停用与重新启用）；单师支持「立即改价（自动作废待生效计划）」与「预约下轮首日定时调价（基于 `CycleAnchorCalculator` 自动锁定下一轮首日且受本轮第 4 周周一 `08:30 UTC+8` 截点管控）」；
 4. **老师常规可约时段独立模板 (`TeacherWeeklyTemplate`)**：`周一~周日 × 06:00–24:00`（`UTC+8`）纯 2 色（`🟢 开放可约 / ⚪ 休息`）独立设置页，零学员名字、禁预约交互，支持连续 `>= 2h` 全休折叠及关闭已排固定位时的无姓名冲突提醒。
@@ -53,6 +53,7 @@
    - 全部通过 Port 接口（DIP）对接 M0A（`AuthAccountPort`）、M1A（`TrialStudentHandoverPort`）、M1C/M2/M3/M5A（`StaffLifecycleGuardPort`、`PriceTierUsageCheckPort`）及 M4（`NotificationPort`），严守 `L2 -> L5` 无环架构。
 3. **`dream-backend` 镜像路由与控制器**：
    - 家长选课大厅（`/parent/teachers`）、班长工作台（`/monitor/teachers`）、老师本人只读名片与周模板（`/teacher/me/profile`、`/teacher/weekly-template`）、管理员工作台（`/admin/monitors`、`/admin/teachers`、`/admin/price-tiers`）。
+   - **V1.3 班长档案编辑**：新增管理员专属的班长档案更新端点（仅 `admin` + 策略 B 验活），仅允许修改显示名称、联系电话与微信二维码；账号归属改绑仍走既有 `rebind` 端点，职务状态与状态流转日志不受本能力影响。
    - **V1.2 管理列表 Email 展示**：`/admin/teachers`、`/monitor/teachers`（老师管理列表）与 `/admin/monitors`（班长管理列表）的每个列表项统一补充 **`emailMasked`**（服务端经 `maskEmailAddress` 脱敏，如 `ab***@example.com`）；家长公开列表 `/parent/teachers` 物理不含 Email 字段，杜绝管理员邮箱向家长端外泄。
 4. **`dream-worker` TaskRelay 周期调度任务 (`Asia/Shanghai` · 5 位分钟级 Cron)**：
    - 每日 `00:05` (`5 0 * * *`) 执行「到达离职日 `D` 老师自动转为 `RESIGNED`」与「到达下轮首日预约调价计划生效切换」（优先以 `x-relay-scheduled-time` 转 UTC+8 日期为基准）；
@@ -61,7 +62,8 @@
    - 家长端选师列表（Mode A + L3 `snapshots` 弱网降级、1:1 主头像 + 2x2/3x3 相册灯箱 + 视频就地播放 + 已购课门禁 ClassIn 二维码）；
    - 班长/管理员共用同一 M1B 3 段式老师列表组件（支持 `opsMode` 区分运营态 vs 治理态、单级分段器计数）；
    - 独立 2 色【老师常规可约时段】页（`UTC+8`、连续 `>= 2h` 全休折叠、零学员名与禁预约交互）；
-   - 独立【老师价位字典与审计】二级页（增停删启 + 预约下轮调价双态弹窗）。
+   - 独立【老师价位字典与审计】二级页（增停删启 + 预约下轮调价双态弹窗）；
+   - **V1.3 班长管理卡片「编辑」入口**：提供三段式表单（姓名 / 电话 / 微信二维码），支持二维码代传、清除与鉴权短时预览（`POST /files/read-url`，有效期 180s），保存后原地刷新列表卡片。
 
 ### ❌ 本期明确不做 (Out of Scope - V1)
 - 不提供课程类型字典与老师技能标签（已全面取消）；
@@ -189,6 +191,7 @@ sequenceDiagram
 | `/api/dream/v1/admin/teachers/:id/rehire` | `POST` | `requireRole(['admin'])` + 验活 | 已离职老师二次入职复用恢复（`RESIGNED -> ACTIVE`） | `RehireTeacherSchema` |
 | `/api/dream/v1/admin/teachers/:id/remind-group-dissolve` | `POST` | `requireRole(['admin'])` + 验活 | 针对阻断防线 C 的下级班长小班发送 M4 浅黄催办解散提醒 | `{ classId }` |
 | `/api/dream/v1/admin/monitors` | `GET` / `POST` | `requireRole(['admin'])` (+ 验活) | 全量班长列表（**列表项回填服务端脱敏 `emailMasked`**、`isAccountBanned`、3 项负荷 + 待归集已结课下钻）与邮箱检索委任/复用恢复（`accountEmail` 由服务端解析为 `accountId`，前端表单**严禁**手动输入 `accountId`） | `AppointMonitorSchema` |
+| `/api/dream/v1/admin/monitors/:id` | `PATCH` | `requireRole(['admin'])` + 验活 | **V1.3 编辑已委任班长档案**：仅允许修改 `displayName` / `phone` / `wechatQrKey`（含代传私有微信二维码、传 `null` 清除）；账号归属不可改（改绑走 `rebind`）；`RESIGNED` 档案拒绝编辑返回 `409 MONITOR_EDIT_FORBIDDEN`；字段级 diff 写 `dream.audit_logs`（`MONITOR_PROFILE_UPDATED`），不写 `staff_status_logs` | `UpdateMonitorProfileSchema` |
 | `/api/dream/v1/admin/monitors/lookup` | `POST` | `requireRole(['admin'])` + 验活 | 按邮箱检索 M0A 正常生效账号（防枚举脱敏返回 + 状态 `ELIGIBLE` \| `ALREADY_ACTIVE_MONITOR` \| `HANDOVER_FROZEN` \| `ELIGIBLE_REHIRE` \| `ACCOUNT_BANNED` \| `NOT_FOUND`） | `LookupStaffAccountByEmailSchema` (`{ email }`) |
 | `/api/dream/v1/admin/monitors/:id/rebind` | `POST` | `requireRole(['admin'])` + 验活 | 单人/批量改绑在职老师、小班（前置拦截在途待付款单）及封禁班长试课档案 | `BulkRebindMonitorSchema` |
 | `/api/dream/v1/admin/monitors/:id/handover/start` & `cancel` | `POST` | `requireRole(['admin'])` + 验活 | 开启（非本人）/ 取消交接冻结 | - |
@@ -246,6 +249,14 @@ export const TeacherResignationSchema = z.object({
   reason: z.string().trim().max(200).optional(),
 });
 ```
+
+**V1.3 班长档案编辑请求契约**（字段约束与委任端点同口径，账号归属不可写入）：
+
+| 字段 | 必填 | 约束 | 说明 |
+|---|---|---|---|
+| `displayName` | 是 | `trim` 后 1–64 字符 | 班长显示名称 |
+| `phone` | 否 | `trim` 后最长 32 字符 | `null` 表示清除 |
+| `wechatQrKey` | 否 | `trim` 后最长 255 字符 | 私有二维码对象 Key，`null` 表示清除 |
 
 **V1.2 管理列表统一投影契约（服务端脱敏，仅管理视图）**：
 
@@ -423,6 +434,13 @@ ON dream.staff_status_logs (entity_type, entity_id, created_at DESC, id DESC);
    - `accountId` 为空（平台直管/未划拨老师）或账号查询失败时，`emailMasked` 降级为 `null`，**列表请求不得因此返回 500**；`findByIds` 必须按账号隔离失败（`Promise.allSettled` 或逐账号捕获），单个账号异常不得阻断整批；
    - 完整明文 Email **只允许存在于后端适配器内存**，不得进入任何 DTO、日志、SSE 事件或端侧 IndexedDB；家长公开老师列表（`findPublicList`/`findPublicById`）的投影与缓存继续保持零 Email；
    - 前端老师管理卡片在姓名/归属班长信息下方新增 `emailMasked` 展示行（`v-if` 非空，`truncate` 单行）；班长管理卡片沿用既有 `emailMasked` 展示位，仅需后端回填即可生效。不得在前端做截断式脱敏，也不得展示完整 Email。
+8. **管理员编辑班长档案（V1.3）**：
+   - **无 DDL 变更**：复用 `dream.monitor_profiles` 既有的「显示名称 / 电话 / 微信二维码」列及其更新能力，本能力只新增校验规则、领域行为与对外契约；
+   - **领域行为契约**：更新在事务内锁定目标档案（不存在 → `404 MONITOR_NOT_FOUND`）；仅 `ACTIVE` / `HANDOVER_FROZEN` 可编辑（`RESIGNED` → `409 MONITOR_EDIT_FORBIDDEN`）；只对请求中**显式提供**的字段落库，未提供的保留原值，`null` 表示清除；仅对实际发生变化的字段写字段级审计（`MONITOR_PROFILE_UPDATED`），无变化不写；职务状态不变，因此不产生状态流转记录；
+   - **与既有写入端点并存**：班长本人自助 `PATCH /monitor/me/qr` 与个人中心自助维护端点 `PUT /{monitor|admin}/me/wechat-qr`（见本章 §4.3 API 表）保持独立；管理员对他人班长使用新增端点；三者共用同一 `monitor_wechat_qr` 私有文件策略，不产生重复写入路径；
+   - **私有二维码上传/预览**：二维码按平台统一私有文件策略处理（私有桶、专用前缀、允许的图片类型、≤1MB、无公开 URL），仅保存对象 Key；预览通过 `POST /files/read-url` 鉴权签发短时 URL（180s），请求中的 `resourceType` 必须与策略声明的 `monitor_wechat_qr` 一致、`resourceId` 为班长档案 ID；严禁将私有 Key 拼接至公开 CDN 域名；
+   - **管理端交互与文案**：管理端新增「编辑班长」入口与表单，字段与校验同委任流程；表单不提供账号 ID 手写项；保存后原地刷新列表；新增文案须双语齐备；
+   - **越权与审计防线**：仅管理员且强制验活；二维码预览受 Fail-Closed 文件访问守卫约束（守卫未就绪时拒绝签发，不得降级为公开直链）；字段级审计使「谁在何时改了班长姓名/电话/二维码」可回溯，与班长自助维护形成互补。
 
 ---
 
@@ -438,6 +456,7 @@ ON dream.staff_status_logs (entity_type, entity_id, created_at DESC, id DESC);
 | **预约调价（设置或撤销）错过第 4 周周一 `08:30` 自动续费截点** | 高 | 中 | `POST` 与 `DELETE /price-schedule` 同口径校验 `now < fourthWeekMonday0830Utc8`，过截点一律返回 `400 PRICE_SCHEDULE_CUTOFF_PASSED` |
 | **跳过前端直接 PATCH 删除主图导致无主图或头像失配** | 中 | 中 | 服务端强制不变量校验：必须恰好 1 张 `isPrimary: true` 且主图变化时必须提供新 `avatarCropKey` 并同步 `avatar_crop_source_key`，否则 `400 PRIMARY_AVATAR_CROP_REQUIRED` |
 | **管理列表邮箱批量聚合失败拖垮列表或完整 Email 外泄** | 中 | 低 | 列表返回前仅一次 `AuthAccountPort.findByIds` 批量查询；单账号缺失/异常降级 `emailMasked: null` 不阻断整批；DTO 只输出 `maskEmailAddress()` 结果；家长公开列表与 L3 快照零 Email；日志与 SSE 严禁打印完整邮箱 |
+| **管理员编辑班长姓名/电话/二维码未留痕或私有 QR 误走公开 CDN** | 中 | 中 | `PATCH /admin/monitors/:id` 强制验活 + `admin` 角色；仅对实际变化字段写 `MONITOR_PROFILE_UPDATED` 字段级审计；二维码仅接受 `monitor_wechat_qr` 私有 Key，预览走 Fail-Closed `/files/read-url` 且 `resourceType` 必须与策略一致，禁止拼接公开域名 |
 
 ---
 
@@ -449,6 +468,7 @@ ON dream.staff_status_logs (entity_type, entity_id, created_at DESC, id DESC);
 | **Phase 2: L0/L2 Mapper 与核心 Services** | `dream-core` | 新增 4 个 Mapper 与 5 个领域 Service + 反转端口接口（含 `MonitorHandoverWorkflow` L5 配合、`FailClosedGuardStub`、主图不变量、分歧窗口单测与 `08:30` `POST`/`DELETE` 截点单测）+ DI 白盒单测 | 3.5 天 |
 | **Phase 3: Backend 接口与 Worker 批处理** | `dream-backend` + `dream-worker` | 挂载 parent/teacher/monitor/admin 路由与控制器（含 `FileAccessGuardPort` 与组合根 Fail-Closed `503 GUARD_NOT_READY` 装配断言）+ `00:05`/`01:00` TaskRelay 周期 Job | 2 天 |
 | **Phase 4: Frontend 列表、模板与字典页面** | `dream-frontend` | 落地家长选师与相册灯箱、双端共用 3 段式老师列表、综合档案抽屉（拖拽排序+1:1裁切）、2 色常规可约时段页、班长管理台与价位字典页 | 4 天 |
+| **Phase 5 (V1.3): 班长档案编辑补齐** | `dream-core` + `dream-backend` + `dream-frontend` | `PATCH /admin/monitors/:id` 请求契约与领域编辑能力（字段级审计）+ 班长管理端「编辑」入口（姓名/电话/二维码代传与私有预览）+ 双语文案 + 各层单测；无 DDL 变更 | 0.5 天 |
 
 ---
 
@@ -457,8 +477,9 @@ ON dream.staff_status_logs (entity_type, entity_id, created_at DESC, id DESC);
 ### 7.1 安全与合规设计（对齐 `TDD_STANDARDS.md §3`）
 1. **IDOR 物理隔离**：班长写老师仅允许 `teacher.monitorProfileId === callerMonitorId`；家长公开 DTO 物理剔除 `accountId`、真实邮箱、离职/内部审计日志；管理员/班长变动日志对家长/老师完全不可见。
 2. **高危操作二次验活**：班长委任/改绑/解除、老师账号绑定/改价/离职/再入职、价位字典增停删启均强制叠加 `verifyActiveAccount`（策略 B）。
-3. **私有文件权限隔离**：`teacher_classin_qr` 与 `monitor_wechat_qr` 均通过 `S3_PRIVATE_BUCKET` + `POST /api/dream/v1/files/read-url` 鉴权读取（验证 `accountHasPaidOrder` 或登录关联关系）。
+3. **私有文件权限隔离**：`teacher_classin_qr` 与 `monitor_wechat_qr` 均通过 `S3_PRI_BUCKET` + `POST /api/dream/v1/files/read-url` 鉴权读取（验证 `accountHasPaidOrder` 或登录关联关系）。
 4. **管理列表 PII 脱敏（V1.2）**：老师/班长管理列表的 `emailMasked` 必须在服务端 DTO 层由 `maskEmailAddress()` 生成后返回，完整明文 Email 不出后端；家长端公开老师列表与 L3 `snapshots` 物理不含 Email 字段；前端仅做纯文本展示，严禁自行拼接或反推完整邮箱。
+5. **V1.3 班长档案编辑防线**：`PATCH /admin/monitors/:id` 仅限 `admin` 且叠加策略 B 验活；账号 ID 与职务状态不在可写字段内；姓名/电话/二维码变更以字段级差异审计写入审计日志；代传二维码的预览须以 `resourceType: 'monitor_wechat_qr'` + 班长档案 ID 走鉴权签发的短时 URL，Fail-Closed 守卫未就绪时拒绝签发而非降级为公开直链。
 
 ### 7.2 监控、告警与回滚预案
 - **黄金指标**：`00:05` 离职/调价切轮批处理成功状态、`409 MONITOR_DISMISS_BLOCKED` / `409 TEACHER_RESIGN_BLOCKED` 明细告警、`403` 越权改价探测告警。
@@ -466,7 +487,22 @@ ON dream.staff_status_logs (entity_type, entity_id, created_at DESC, id DESC);
 
 ---
 
-## 8. 本地架构规范对齐自检表 (Local Compliance Checklist)
+## 8. 测试策略 (Testing Strategy)
+
+V1.3 班长档案编辑新增用例并入各包既有的 M1B 测试套件，不引入新测试框架。
+
+| 测试类型 | 覆盖范围 | 关键场景 |
+|---|---|---|
+| **领域规则单元测试** | 编辑字段的校验与领域行为 | 三字段分别/组合更新；未提供字段保留原值、`null` 清除；`RESIGNED` 返回 `409 MONITOR_EDIT_FORBIDDEN`；目标不存在返回 `404 MONITOR_NOT_FOUND`；字段无变化不写审计、有变化写 `MONITOR_PROFILE_UPDATED` |
+| **API 集成测试** | `PATCH /admin/monitors/:id` | `admin` + 验活通过并返回更新后的班长档案 DTO；非 `admin` 返回 `403`；字段超长/空姓名返回 `400`；审计记录落库且含 before/after 差异 |
+| **管理端单元测试** | 编辑表单与提交交互 | 表单回填既有姓名/电话/二维码 Key；二维码按 `monitor_wechat_qr` 私有策略上传；清除传 `null`；预览的 `resourceType` 合法；保存后列表原地刷新；双语文案齐备且无账号 ID 手写项 |
+| **回归与契约** | 既有班长写入路径与私有文件读取 | `PATCH /monitor/me/qr`、`POST /admin/monitors/appoint`、`POST /admin/monitors/:id/rebind`、交接/解除行为不回退；`/files/read-url` 在 Fail-Closed 守卫未注入时拒绝签发，且不产生公开 CDN 链接 |
+
+**通过标准**：新增路径覆盖上述全部成功与失败分支；前端、后端、领域层三套测试全量回归无失败；全量类型检查通过。
+
+---
+
+## 9. 本地架构规范对齐自检表 (Local Compliance Checklist)
 
 | 本地规范领域 | 审计红线与标准（`TDD_STANDARDS.md` & `CODING_STANDARDS.md`） | 本方案对位情况 | 判定 |
 |---|---|---|---|
@@ -477,10 +513,11 @@ ON dream.staff_status_logs (entity_type, entity_id, created_at DESC, id DESC);
 | **媒体直传与私有隔离** | 选图不限原图、相册 `768px` WebP、头像 `256×256`、QR 免压缩私有读取 | 完全对接 `infra_shared_foundations.md` `FILE_BIZ_POLICY_MAP` | **通过** |
 | **安全与语言中立** | IDOR、策略 B 验活、`dream-core` 零中文、家长端零技术自白 | `teacher.types.ts` 与 `ApiError` 全英文，家长端严格按 `AC-1B-10a` 去自白 | **通过** |
 | **PII 脱敏与列表投影** | Email 必须在服务端 DTO 层脱敏；管理列表展示 `emailMasked`，家长公开列表零 Email | 老师/班长管理列表经 `AuthAccountPort.findByIds` 批量聚合后 `maskEmailAddress()`；公开列表与 L3 快照物理不含 Email 字段 | **通过** |
+| **V1.3 班长档案编辑可审计与私有隔离** | 写操作须验活 + 角色门禁 + 字段级审计；私有 QR 不得经公开域名读取 | `PATCH /admin/monitors/:id` 仅 `admin` + 策略 B，字段级差异审计写 `MONITOR_PROFILE_UPDATED`；二维码复用 `monitor_wechat_qr` 私有策略并以合法 `resourceType` 走 `/files/read-url` | **通过** |
 
 ---
 
-## 9. 待定事项与假设清单 (Open Questions & Assumptions)
+## 10. 待定事项与假设清单 (Open Questions & Assumptions)
 
 1. **既有 V0 `TeacherProfileMapper` 清理影响面**：清理 `level_id` / `skill_course_type_ids` 时，需同步检查 `dream-core/tests/` 中是否有针对旧 V0 字段的遗留单测一并重构（已在 Phase 1 纳入）。
 2. **默认初始价位种子数据**：`migration_v008`（或 `seed_dev.sql`）需预置 `16积分` / `18积分` / `21积分` 三档初始启用价位，确保满足「全平台至少保留 1 个启用档位」底线。
@@ -488,4 +525,6 @@ ON dream.staff_status_logs (entity_type, entity_id, created_at DESC, id DESC);
 4. **已确认的 3 项策略决策（2026-12-01 按默认方案定稿）**：
    - **决策 A（`DELETE /price-schedule` 过 `08:30` 截点口径）**：**已确认**同 `POST` 一并受第 4 周周一 `08:30 UTC+8` 截点阻断（返回 `400 PRICE_SCHEDULE_CUTOFF_PASSED`），防止撤销后已出自动续费单与老师价位错配。
    - **决策 B（`dismissMonitor` 必须先冻结 `HANDOVER_FROZEN`）**：**已确认**硬前置校验 `status === 'HANDOVER_FROZEN'`（否则 `409 MONITOR_MUST_FREEZE_FIRST`），与 M1B PRD `§4.4` 流程图一致，彻底封堵 `ACTIVE` 期防线复检后并发插单漏洞。
-   - **决策 C（主头像降级裁切责任归属）**：**已确认**由前端在删主图时自动居中裁切新第 1 张并上传，服务端强制执行 `avatarCropKey` 必填与 `avatar_crop_source_key` 一致性硬校验（否则 `400 PRIMARY_AVATAR_CROP_REQUIRED`），保持服务端零原生图像处理二进制依赖。
+    - **决策 C（主头像降级裁切责任归属）**：**已确认**由前端在删主图时自动居中裁切新第 1 张并上传，服务端强制执行 `avatarCropKey` 必填与 `avatar_crop_source_key` 一致性硬校验（否则 `400 PRIMARY_AVATAR_CROP_REQUIRED`），保持服务端零原生图像处理二进制依赖。
+5. **V1.3 新增决策 D（班长档案可编辑范围与状态门禁，默认方案待确认）**：**默认按** `PATCH /admin/monitors/:id` 仅允许编辑 `displayName` / `phone` / `wechatQrKey` 三字段；`ACTIVE` 与 `HANDOVER_FROZEN` 状态均可编辑（冻结期允许管理员修正联系方式/二维码以保证交接可达），`RESIGNED` 档案返回 `409 MONITOR_EDIT_FORBIDDEN`，如需恢复走既有复用委任流程；账号归属 (`accountId`) 与职务状态**物理不可**经本端点变更，仍走 `rebind` / `handover` / `resign` 专属流程。
+6. **V1.3 私有二维码预览 `resourceType` 口径统一**：现有管理端与个人中心在预览班长二维码时传入的 `resourceType` 与平台私有资源类型清单不一致（使用了 `monitor_profile`），按策略应统一为 `monitor_wechat_qr`；实现阶段须同步修正所有预览调用并补测试，避免 Fail-Closed 守卫下预览失败或后续接入真实守卫时越权。

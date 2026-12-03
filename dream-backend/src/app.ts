@@ -98,6 +98,18 @@ import { attendanceRoutes } from './routes/attendance.routes.js';
 import { substitutionRoutes } from './routes/substitution.routes.js';
 import { financeRoutes } from './routes/finance.routes.js';
 
+/**
+ * TEMPORARY: private file read access is allowed for every authenticated account until the
+ * FileAccessGuardPort ownership policy is decided (docs/TODO.md, SEC-T1). The files routes
+ * already run authenticateAndResolveProfile before this guard, so requests here are logged in.
+ * Replace this guard with real resource ownership checks before production rollout.
+ */
+export const authenticatedUserFileGuard: FileAccessGuardPort = {
+  async assertCanRead(): Promise<void> {
+    return undefined;
+  },
+};
+
 export interface BuildAppOptions {
   identityService?: IdentityContextService;
   adminGovernanceService?: AdminGovernanceService;
@@ -512,7 +524,7 @@ export async function buildApp(options?: BuildAppOptions) {
 if (process.env.NODE_ENV !== 'test') {
   const start = async () => {
     const config = loadConfig();
-    const app = await buildApp();
+    const app = await buildApp({ fileAccessGuard: authenticatedUserFileGuard });
 
     try {
       await app.listen({ port: config.PORT, host: config.HOST });

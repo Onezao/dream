@@ -17,6 +17,7 @@ import {
   StaffRoleInvalidationPort,
   TeacherResignationSchema,
   TeacherService,
+  UpdateMonitorProfileSchema,
   UpdatePriceTierStatusSchema,
   UpdateTeacherProfileSchema,
   UpdateTeacherWeeklyTemplateSchema,
@@ -293,6 +294,15 @@ export const staffRoutes: FastifyPluginAsync<StaffRouteOptions> = async (
       schema: { body: AppointMonitorSchema },
     },
     controller.appointMonitor
+  );
+
+  server.patch(
+    '/admin/monitors/:id',
+    {
+      preHandler: [requireRole('admin'), verifyActiveAccount],
+      schema: { params: IdParamsSchema, body: UpdateMonitorProfileSchema },
+    },
+    controller.updateMonitorProfile
   );
 
   server.post(

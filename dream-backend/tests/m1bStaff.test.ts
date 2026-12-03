@@ -119,6 +119,7 @@ describe('M1B Teacher & Monitor Routes & Role Guards', () => {
       lookupAccountByEmail: jest.fn(),
       appointMonitor: jest.fn(),
       updateMonitorQr: jest.fn(),
+      updateProfile: jest.fn(),
       startOrCompleteResignation: jest.fn(async () => {
         await failClosedLifecycle.hasBlockingAssetsForMonitorResign('monProf00001');
         return {} as never;
@@ -361,6 +362,113 @@ describe('M1B Teacher & Monitor Routes & Role Guards', () => {
 
       expect(res.statusCode).toBe(503);
       expect(res.json().code).toBe('GUARD_NOT_READY');
+    });
+  });
+
+  describe('Admin Monitor Profile Edit (V1.3)', () => {
+    const monitorId = 'monProf00001';
+    const editUrl = `/api/dream/v1/admin/monitors/${monitorId}`;
+    const editPayload = {
+      displayName: 'Monitor A Updated',
+      phone: '13800000000',
+      wechatQrKey: 'monitors/monProf00001/qr.webp',
+    };
+    const updatedMonitor = {
+      id: monitorId,
+      accountId: 'accMonitor01',
+      status: 'ACTIVE',
+      ...editPayload,
+      handoverFrozenAt: null,
+      handoverExpiresAt: null,
+      appointedBy: 'accAdmin0001',
+      appointedAt: new Date('2026-11-01T00:00:00.000Z'),
+      resignedAt: null,
+      resignedBy: null,
+      createdAt: new Date('2026-12-01T00:00:00.000Z'),
+      updatedAt: new Date('2026-12-03T00:00:00.000Z'),
+      deletedAt: null,
+    };
+
+    it('allows admin to update an editable monitor profile and returns the updated DTO', async () => {
+      mockMonitorService.updateProfile.mockResolvedValueOnce(updatedMonitor as never);
+
+      const res = await app.inject({
+        method: 'PATCH',
+        url: editUrl,
+        headers: authHeaders('accAdmin0001'),
+        payload: { ...editPayload, accountId: 'accHacked001', status: 'RESIGNED' },
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.json().data).toMatchObject({
+        id: monitorId,
+        displayName: 'Monitor A Updated',
+        phone: '13800000000',
+        wechatQrKey: 'monitors/monProf00001/qr.webp',
+      });
+      expect(mockMonitorService.updateProfile).toHaveBeenCalledWith(
+        'accAdmin0001',
+        monitorId,
+        editPayload,
+        expect.any(String)
+      );
+    });
+
+    it('forbids non-admin callers from editing a monitor profile', async () => {
+      const res = await app.inject({
+        method: 'PATCH',
+        url: editUrl,
+        headers: authHeaders('accMonitor01'),
+        payload: editPayload,
+      });
+
+      expect(res.statusCode).toBe(403);
+      expect(mockMonitorService.updateProfile).not.toHaveBeenCalled();
+    });
+
+    it('rejects an invalid profile payload with 400 before reaching the service', async () => {
+      const res = await app.inject({
+        method: 'PATCH',
+        url: editUrl,
+        headers: authHeaders('accAdmin0001'),
+        payload: { ...editPayload, displayName: '' },
+      });
+
+      expect(res.statusCode).toBe(400);
+      expect(res.json().code).toBe('VALIDATION_ERROR');
+      expect(mockMonitorService.updateProfile).not.toHaveBeenCalled();
+    });
+
+    it('returns 404 MONITOR_NOT_FOUND when the target profile does not exist', async () => {
+      mockMonitorService.updateProfile.mockRejectedValueOnce(
+        new ApiError('Monitor profile not found', 404, 'MONITOR_NOT_FOUND')
+      );
+
+      const res = await app.inject({
+        method: 'PATCH',
+        url: editUrl,
+        headers: authHeaders('accAdmin0001'),
+        payload: editPayload,
+      });
+
+      expect(res.statusCode).toBe(404);
+      expect(res.json().code).toBe('MONITOR_NOT_FOUND');
+    });
+
+    it('returns 409 MONITOR_EDIT_FORBIDDEN for a RESIGNED monitor', async () => {
+      mockMonitorService.updateProfile.mockRejectedValueOnce(
+        new ApiError('Resigned monitor profile is not editable', 409, 'MONITOR_EDIT_FORBIDDEN')
+      );
+
+      const res = await app.inject({
+        method: 'PATCH',
+        url: editUrl,
+        headers: authHeaders('accAdmin0001'),
+        payload: editPayload,
+      });
+
+      expect(res.statusCode).toBe(409);
+      expect(res.json().code).toBe('MONITOR_EDIT_FORBIDDEN');
     });
   });
 

@@ -162,6 +162,31 @@ describe('M1B Staff Frontend API, Route Guards & 768px WebP Upload', () => {
       });
     });
 
+    it('calls PATCH /admin/monitors/:id with the editable monitor profile fields', async () => {
+      const reqMock = authApi.request as jest.MockedFunction<typeof authApi.request>;
+      reqMock.mockResolvedValue({ data: {} });
+
+      await staffApi.updateMonitorProfile('mon000000001', {
+        displayName: 'Alice Monitor',
+        phone: null,
+        wechatQrKey: 'private/dream/monitors/qr/monQrKey01.webp',
+      });
+      expect(reqMock).toHaveBeenCalledWith('/api/dream/v1/admin/monitors/mon000000001', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          displayName: 'Alice Monitor',
+          phone: null,
+          wechatQrKey: 'private/dream/monitors/qr/monQrKey01.webp',
+        }),
+      });
+
+      const staffApiSource = fs.readFileSync(
+        path.resolve(__dirname, '../src/api/staff.ts'),
+        'utf8'
+      );
+      expect(staffApiSource).toContain('export interface UpdateMonitorProfilePayload');
+    });
+
     it('renders emailMasked on the staff/admin teacher card but never on the public parent card', () => {
       const teacherViewPath = path.resolve(
         __dirname,
@@ -204,6 +229,66 @@ describe('M1B Staff Frontend API, Route Guards & 768px WebP Upload', () => {
 
       expect(monitorSource).not.toMatch(/accountId/);
       expect(teacherSource).not.toMatch(/accountId/);
+    });
+  });
+
+  describe('Monitor Profile Edit UI Contract', () => {
+    it('wires the admin edit bottom sheet with isolated errors and no internal ID input', () => {
+      const monitorSource = fs.readFileSync(
+        path.resolve(__dirname, '../src/views/staff/MonitorManagementView.vue'),
+        'utf8'
+      );
+      expect(monitorSource).toContain("t('staff.editMonitor')");
+      expect(monitorSource).toContain("monitor.status !== 'RESIGNED'");
+      expect(monitorSource).toContain('function openEditModal');
+      expect(monitorSource).toContain('updateMonitorProfile(');
+      expect(monitorSource).toContain('function submitEdit');
+      expect(monitorSource).toContain(':error-message="editModalError"');
+      expect(monitorSource).toContain(':error="editFieldErrors.displayName"');
+      expect(monitorSource).toContain("parseApiFormError(err, {");
+      expect(monitorSource).toContain("uploadProportionalWebpAsset(file, 'monitor_wechat_qr'");
+      expect(monitorSource).not.toMatch(/accountId/);
+    });
+
+    it('uses the private monitor_wechat_qr resource type for every monitor QR preview', () => {
+      const monitorSource = fs.readFileSync(
+        path.resolve(__dirname, '../src/views/staff/MonitorManagementView.vue'),
+        'utf8'
+      );
+      const profileSource = fs.readFileSync(
+        path.resolve(__dirname, '../src/views/ProfileView.vue'),
+        'utf8'
+      );
+      for (const source of [monitorSource, profileSource]) {
+        expect(source).not.toContain("resourceType: 'monitor_profile'");
+        expect(source).toContain("resourceType: 'monitor_wechat_qr'");
+      }
+    });
+
+    it('declares the edit action and save-success copy in both staff locale blocks', () => {
+      const i18nSource = fs.readFileSync(
+        path.resolve(__dirname, '../src/i18n/index.ts'),
+        'utf8'
+      );
+      const localeParts = i18nSource.split("  'en-US': {");
+      expect(localeParts).toHaveLength(2);
+      const [zhPart, enPart] = localeParts;
+      const zhStaff = zhPart.slice(
+        zhPart.indexOf('    staff: {'),
+        zhPart.indexOf('\n    courseware: {')
+      );
+      const enStaff = enPart.slice(
+        enPart.indexOf('    staff: {'),
+        enPart.indexOf('\n    courseware: {')
+      );
+      for (const key of ['editMonitor', 'editMonitorTitle', 'editMonitorSubtitle', 'monitorSaved']) {
+        expect(zhStaff).toContain(`${key}:`);
+        expect(enStaff).toContain(`${key}:`);
+      }
+      expect(zhStaff).toContain("editMonitor: '编辑'");
+      expect(enStaff).toContain("editMonitor: 'Edit'");
+      expect(zhStaff).toContain("monitorSaved: '班长档案已保存'");
+      expect(enStaff).toContain("monitorSaved: 'Monitor profile saved'");
     });
   });
 

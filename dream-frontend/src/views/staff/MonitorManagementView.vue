@@ -21,6 +21,7 @@ import {
   listAdminMonitors,
   lookupMonitorAccountByEmail,
   resignMonitor,
+  updateMonitorProfile,
   updateMyMonitorQr,
   uploadProportionalWebpAsset,
   type MonitorProfileDto,
@@ -86,6 +87,19 @@ const uploadingAppointQr = ref(false);
 const lookingUpAccount = ref(false);
 const appointLookupResult = ref<StaffAccountLookupResult | null>(null);
 const appointVerifiedEmail = ref('');
+
+// Edit modal
+const showEditModal = ref(false);
+const editingMonitorId = ref<string | null>(null);
+const editModalError = ref('');
+const editFieldErrors = ref<Record<string, string>>({});
+const editForm = ref({
+  displayName: '',
+  phone: '',
+  wechatQrKey: null as string | null,
+});
+const editQrPreviewUrl = ref('');
+const uploadingEditQr = ref(false);
 
 const isAppointLookupReady = computed(() => {
   if (!appointLookupResult.value) return false;
@@ -296,6 +310,108 @@ async function submitAppoint(): Promise<void> {
   }
 }
 
+async function openEditModal(monitor: MonitorProfileDto): Promise<void> {
+  editingMonitorId.value = monitor.id;
+  editModalError.value = '';
+  editFieldErrors.value = {};
+  editForm.value = {
+    displayName: monitor.displayName,
+    phone: monitor.phone ?? '',
+    wechatQrKey: monitor.wechatQrKey ?? null,
+  };
+  revokeUrl(editQrPreviewUrl.value);
+  editQrPreviewUrl.value = '';
+  showEditModal.value = true;
+  if (!monitor.wechatQrKey) return;
+  try {
+    const res = await getPrivateReadUrl({
+      key: monitor.wechatQrKey,
+      resourceType: 'monitor_wechat_qr',
+      resourceId: monitor.id,
+    });
+    editQrPreviewUrl.value = res.readUrl;
+  } catch (err) {
+    editModalError.value = err instanceof Error ? err.message : t('common.loadFailed');
+  }
+}
+
+async function handleEditQrUpload(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  if (!file) return;
+
+  uploadingEditQr.value = true;
+  editModalError.value = '';
+  try {
+    const key = await uploadProportionalWebpAsset(file, 'monitor_wechat_qr', `${file.name}.webp`);
+    revokeUrl(editQrPreviewUrl.value);
+    editQrPreviewUrl.value = URL.createObjectURL(file);
+    editForm.value.wechatQrKey = key;
+  } catch (err) {
+    const parsed = parseApiFormError(err);
+    editModalError.value =
+      parsed.summary || (err instanceof Error ? err.message : t('common.saveFailed'));
+  } finally {
+    uploadingEditQr.value = false;
+    input.value = '';
+  }
+}
+
+function clearEditQr(): void {
+  revokeUrl(editQrPreviewUrl.value);
+  editQrPreviewUrl.value = '';
+  editForm.value.wechatQrKey = null;
+}
+
+function closeEditModal(): void {
+  showEditModal.value = false;
+  revokeUrl(editQrPreviewUrl.value);
+  editQrPreviewUrl.value = '';
+  editingMonitorId.value = null;
+}
+
+async function submitEdit(): Promise<void> {
+  if (!editingMonitorId.value) return;
+  editModalError.value = '';
+  const errors: Record<string, string> = {};
+  if (!editForm.value.displayName.trim()) {
+    errors.displayName = t('staff.validationDisplayNameRequired');
+  }
+  if (Object.keys(errors).length > 0) {
+    editFieldErrors.value = errors;
+    editModalError.value = Object.values(errors)[0];
+    return;
+  }
+
+  saving.value = true;
+  editFieldErrors.value = {};
+  successMessage.value = '';
+  try {
+    await updateMonitorProfile(editingMonitorId.value, {
+      displayName: editForm.value.displayName.trim(),
+      phone: editForm.value.phone.trim() || null,
+      wechatQrKey: editForm.value.wechatQrKey || null,
+    });
+    showEditModal.value = false;
+    revokeUrl(editQrPreviewUrl.value);
+    editQrPreviewUrl.value = '';
+    editingMonitorId.value = null;
+    successMessage.value = t('staff.monitorSaved');
+    await loadMonitors();
+  } catch (err) {
+    const parsed = parseApiFormError(err, {
+      displayName: t('staff.displayName'),
+      phone: t('staff.phoneLabel'),
+      wechatQrKey: t('staff.wechatQrLabel'),
+    });
+    editFieldErrors.value = parsed.fieldErrors;
+    editModalError.value =
+      parsed.summary || (err instanceof Error ? err.message : t('common.saveFailed'));
+  } finally {
+    saving.value = false;
+  }
+}
+
 function openHandoverModal(fromMonitorId: string): void {
   handoverFromId.value = fromMonitorId;
   handoverModalError.value = '';
@@ -387,7 +503,7 @@ async function openQrPreviewModal(monitor: MonitorProfileDto): Promise<void> {
   try {
     const res = await getPrivateReadUrl({
       key: monitor.wechatQrKey,
-      resourceType: 'monitor_profile',
+      resourceType: 'monitor_wechat_qr',
       resourceId: monitor.id,
     });
     qrPreviewUrl.value = res.readUrl;
@@ -444,6 +560,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   revokeUrl(appointQrPreviewUrl.value);
+  revokeUrl(editQrPreviewUrl.value);
   revokeUrl(selfQrPreviewUrl.value);
 });
 </script>
@@ -617,6 +734,14 @@ onBeforeUnmount(() => {
 
           <div class="flex flex-wrap items-center justify-end gap-1.5 border-t border-slate-200/70 pt-2.5">
             <DreamButton
+              v-if="!isMonitorSelf && monitor.status !== 'RESIGNED'"
+              variant="compact-pill"
+              tone="neutral"
+              @click="openEditModal(monitor)"
+            >
+              {{ t('staff.editMonitor') }}
+            </DreamButton>
+            <DreamButton
               v-if="monitor.status === 'ACTIVE'"
               variant="compact-pill"
               tone="amber"
@@ -789,6 +914,100 @@ onBeforeUnmount(() => {
             @click="submitAppoint"
           >
             {{ saving ? t('common.saving') : t('common.confirm') }}
+          </DreamButton>
+        </div>
+      </template>
+    </DreamBottomSheet>
+
+    <!-- Edit Monitor Bottom Sheet -->
+    <DreamBottomSheet
+      v-model:visible="showEditModal"
+      body-tone="muted"
+      :title="t('staff.editMonitorTitle')"
+      :subtitle="t('staff.editMonitorSubtitle')"
+      :error-message="editModalError"
+    >
+      <div class="space-y-3.5">
+        <DreamFormInput
+          v-model="editForm.displayName"
+          required
+          :maxlength="64"
+          :label="t('staff.displayName')"
+          :placeholder="t('staff.monitorDisplayNamePlaceholder')"
+          :error="editFieldErrors.displayName"
+        />
+
+        <DreamFormInput
+          v-model="editForm.phone"
+          type="tel"
+          :maxlength="32"
+          :label="t('staff.phoneLabel')"
+          :placeholder="t('staff.phonePlaceholder')"
+          :error="editFieldErrors.phone"
+        />
+
+        <div class="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-[12px] font-bold text-slate-700">
+              {{ t('staff.wechatQrLabel') }}
+              <span class="font-medium text-slate-500">({{ t('staff.wechatQrOptional') }})</span>
+            </span>
+            <span
+              :class="editForm.wechatQrKey ? 'text-emerald-700' : 'text-slate-500'"
+              class="text-[12px] font-medium"
+            >
+              {{ editForm.wechatQrKey ? t('staff.wechatQrUploaded') : t('staff.wechatQrNotUploaded') }}
+            </span>
+          </div>
+          <div class="flex items-center gap-3">
+            <div class="grid h-16 w-16 shrink-0 place-items-center overflow-hidden rounded-xl border border-slate-200 bg-slate-50 p-1">
+              <img
+                v-if="editQrPreviewUrl"
+                :src="editQrPreviewUrl"
+                :alt="t('staff.wechatQrLabel')"
+                class="h-full w-full object-contain"
+              />
+              <t-icon v-else name="qrcode" size="24px" class="text-slate-300" />
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <label
+                class="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50/80 px-3 text-[12px] font-bold text-indigo-700 transition hover:bg-indigo-100/70"
+              >
+                <input
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp,image/*"
+                  :disabled="uploadingEditQr"
+                  class="hidden"
+                  @change="handleEditQrUpload"
+                />
+                {{ editForm.wechatQrKey ? t('staff.wechatQrReplace') : t('staff.clickToUploadQr') }}
+              </label>
+              <DreamButton
+                v-if="editForm.wechatQrKey"
+                variant="compact-pill"
+                tone="neutral"
+                :disabled="uploadingEditQr"
+                @click="clearEditQr"
+              >
+                {{ t('staff.wechatQrClear') }}
+              </DreamButton>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <template #footer>
+        <div class="flex justify-end gap-2.5">
+          <DreamButton variant="secondary" @click="closeEditModal">
+            {{ t('common.cancel') }}
+          </DreamButton>
+          <DreamButton
+            variant="primary"
+            :disabled="saving || uploadingEditQr"
+            :loading="saving"
+            @click="submitEdit"
+          >
+            {{ saving ? t('common.saving') : t('common.save') }}
           </DreamButton>
         </div>
       </template>

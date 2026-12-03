@@ -10,7 +10,6 @@ import { SecretManagerFactory, EnvSecureConf } from '@topeetop/env-secure-conf';
 const CRITICAL_SECRETS: ReadonlyArray<{ plain: string; cipher: string }> = [
   { plain: 'DB_URL', cipher: 'DB_URL_CIPHER' },
   { plain: 'JWT_CURRENT_PRIVATE_KEY', cipher: 'JWT_CURRENT_PRIVATE_KEY_CIPHER' },
-  { plain: 'S3_SECRET_ACCESS_KEY', cipher: 'S3_SECRET_ACCESS_KEY_CIPHER' },
   { plain: 'S3_PUB_SECRET_ACCESS_KEY', cipher: 'S3_PUB_SECRET_ACCESS_KEY_CIPHER' },
   { plain: 'S3_PRI_SECRET_ACCESS_KEY', cipher: 'S3_PRI_SECRET_ACCESS_KEY_CIPHER' },
   { plain: 'EMAIL_API_KEY', cipher: 'EMAIL_API_KEY_CIPHER' },
@@ -22,8 +21,6 @@ const CIPHER_SECRET_KEYS = [
   'JWT_CURRENT_PRIVATE_KEY_CIPHER',
   'JWT_CURRENT_PUBLIC_KEY_CIPHER',
   'JWT_PREVIOUS_PUBLIC_KEY_CIPHER',
-  'S3_ACCESS_KEY_ID_CIPHER',
-  'S3_SECRET_ACCESS_KEY_CIPHER',
   'S3_PUB_ACCESS_KEY_ID_CIPHER',
   'S3_PUB_SECRET_ACCESS_KEY_CIPHER',
   'S3_PRI_ACCESS_KEY_ID_CIPHER',
@@ -309,11 +306,11 @@ const envSchema = z.object({
   JWT_PREVIOUS_VERSION: z.string().optional(),
   JWT_PREVIOUS_PUBLIC_KEY: z.string().optional(),
 
-  // S3 / R2 Cloudflare (Dual Public / Private + Legacy Mirrors)
+  // S3 / R2 Cloudflare (Dual Public / Private)
   S3_PUB_BUCKET: z.string().min(1).default('topee-st'),
   S3_PUB_REGION: z.string().default('auto'),
   S3_PUB_ENDPOINT: z.string().default('https://06c8433e36655d05fb8093031bd61394.r2.cloudflarestorage.com/'),
-  S3_PUB_PUBLIC_DOMAIN: z.string().default('https://st.topee.top'),
+  S3_PUB_PUBLIC_DOMAIN: z.string().default('https://st.engtop.top'),
   S3_PUB_FORCE_PATH_STYLE: envBoolean(false),
   S3_PUB_ACCESS_KEY_ID: z.string().optional(),
   S3_PUB_SECRET_ACCESS_KEY: z.string().optional(),
@@ -323,14 +320,6 @@ const envSchema = z.object({
   S3_PRI_FORCE_PATH_STYLE: envBoolean(false),
   S3_PRI_ACCESS_KEY_ID: z.string().optional(),
   S3_PRI_SECRET_ACCESS_KEY: z.string().optional(),
-  S3_BUCKET: z.string().min(1).default('topee-st'),
-  S3_PRIVATE_BUCKET: z.string().min(1).optional(),
-  S3_REGION: z.string().default('auto'),
-  S3_ENDPOINT: z.string().default('https://06c8433e36655d05fb8093031bd61394.r2.cloudflarestorage.com/'),
-  S3_PUBLIC_DOMAIN: z.string().default('https://st.topee.top'),
-  S3_ACCESS_KEY_ID: z.string().optional(),
-  S3_SECRET_ACCESS_KEY: z.string().optional(),
-  S3_FORCE_PATH_STYLE: envBoolean(false),
 
   // Notification (Email & SMS)
   EMAIL_PROVIDER: z.string().default('brevo'),
@@ -388,42 +377,25 @@ function buildRawResolvedEnv(decryptedOverrides?: Map<string, string | undefined
   const jwtPrevPublicKey =
     pickCipherOrResolve('JWT_PREVIOUS_PUBLIC_KEY_CIPHER', 'JWT_PREVIOUS_PUBLIC_KEY', 'public');
 
-  const legacyS3AccessKeyId =
-    pickCipherOrResolve('S3_ACCESS_KEY_ID_CIPHER', 'S3_ACCESS_KEY_ID') ||
-    process.env.R2_ACCESS_KEY_ID?.trim();
-  const legacyS3SecretKey =
-    pickCipherOrResolve('S3_SECRET_ACCESS_KEY_CIPHER', 'S3_SECRET_ACCESS_KEY') ||
-    process.env.R2_SECRET_ACCESS_KEY?.trim();
-
-  const pubAk =
-    pickCipherOrResolve('S3_PUB_ACCESS_KEY_ID_CIPHER', 'S3_PUB_ACCESS_KEY_ID') ||
-    legacyS3AccessKeyId;
-  const pubSk =
-    pickCipherOrResolve('S3_PUB_SECRET_ACCESS_KEY_CIPHER', 'S3_PUB_SECRET_ACCESS_KEY') ||
-    legacyS3SecretKey;
+  const pubAk = pickCipherOrResolve('S3_PUB_ACCESS_KEY_ID_CIPHER', 'S3_PUB_ACCESS_KEY_ID');
+  const pubSk = pickCipherOrResolve(
+    'S3_PUB_SECRET_ACCESS_KEY_CIPHER',
+    'S3_PUB_SECRET_ACCESS_KEY'
+  );
 
   const priAk =
     pickCipherOrResolve('S3_PRI_ACCESS_KEY_ID_CIPHER', 'S3_PRI_ACCESS_KEY_ID') || pubAk;
   const priSk =
     pickCipherOrResolve('S3_PRI_SECRET_ACCESS_KEY_CIPHER', 'S3_PRI_SECRET_ACCESS_KEY') || pubSk;
 
-  const pubBucket = process.env.S3_PUB_BUCKET || process.env.S3_BUCKET || process.env.R2_BUCKET;
-  const pubRegion = process.env.S3_PUB_REGION || process.env.S3_REGION || process.env.R2_REGION;
-  const pubEndpoint =
-    process.env.S3_PUB_ENDPOINT || process.env.S3_ENDPOINT || process.env.R2_ENDPOINT;
-  const pubPublicDomain =
-    process.env.S3_PUB_PUBLIC_DOMAIN ||
-    process.env.S3_PUBLIC_DOMAIN ||
-    process.env.R2_PUBLIC_DOMAIN ||
-    process.env.R2_PUBLIC_URL;
+  const pubBucket = process.env.S3_PUB_BUCKET;
+  const pubRegion = process.env.S3_PUB_REGION;
+  const pubEndpoint = process.env.S3_PUB_ENDPOINT;
+  const pubPublicDomain = process.env.S3_PUB_PUBLIC_DOMAIN;
   const pubForcePathStyle =
-    process.env.S3_PUB_FORCE_PATH_STYLE ??
-    process.env.S3_PUB_FORCEPATHSTYLE ??
-    process.env.S3_FORCE_PATH_STYLE ??
-    process.env.R2_FORCE_PATH_STYLE;
+    process.env.S3_PUB_FORCE_PATH_STYLE ?? process.env.S3_PUB_FORCEPATHSTYLE;
 
-  const priBucket =
-    process.env.S3_PRI_BUCKET || process.env.S3_PRIVATE_BUCKET || process.env.R2_PRIVATE_BUCKET;
+  const priBucket = process.env.S3_PRI_BUCKET;
   const priRegion = process.env.S3_PRI_REGION || pubRegion;
   const priEndpoint = process.env.S3_PRI_ENDPOINT || pubEndpoint;
   const priForcePathStyle =
@@ -457,14 +429,6 @@ function buildRawResolvedEnv(decryptedOverrides?: Map<string, string | undefined
     S3_PRI_FORCE_PATH_STYLE: priForcePathStyle,
     S3_PRI_ACCESS_KEY_ID: priAk,
     S3_PRI_SECRET_ACCESS_KEY: priSk,
-    S3_BUCKET: pubBucket,
-    S3_PRIVATE_BUCKET: priBucket,
-    S3_REGION: pubRegion,
-    S3_ENDPOINT: pubEndpoint,
-    S3_PUBLIC_DOMAIN: pubPublicDomain,
-    S3_FORCE_PATH_STYLE: pubForcePathStyle,
-    S3_ACCESS_KEY_ID: pubAk,
-    S3_SECRET_ACCESS_KEY: pubSk,
     EMAIL_API_KEY: emailApiKey,
     SMS_ACCESS_KEY_SECRET: smsSecret,
     TASK_RELAY_TOKEN: taskRelayToken,
@@ -518,14 +482,6 @@ function finalizeConfig(rawEnv: Record<string, unknown>): AppConfig {
     ...result.data,
     S3_PRI_BUCKET: resolvedPriBucket,
     S3_PRI_ENDPOINT: resolvedPriEndpoint,
-    S3_BUCKET: result.data.S3_PUB_BUCKET,
-    S3_REGION: result.data.S3_PUB_REGION,
-    S3_ENDPOINT: result.data.S3_PUB_ENDPOINT,
-    S3_PUBLIC_DOMAIN: result.data.S3_PUB_PUBLIC_DOMAIN,
-    S3_FORCE_PATH_STYLE: result.data.S3_PUB_FORCE_PATH_STYLE,
-    S3_ACCESS_KEY_ID: result.data.S3_PUB_ACCESS_KEY_ID,
-    S3_SECRET_ACCESS_KEY: result.data.S3_PUB_SECRET_ACCESS_KEY,
-    S3_PRIVATE_BUCKET: resolvedPriBucket,
   };
   process.env.DB_URL = config.DB_URL;
   if (config.TASK_RELAY_TOKEN) {
