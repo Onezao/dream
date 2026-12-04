@@ -16,5 +16,6 @@
 | **Prototype** | `prototype` 技能；`DESIGN.md` §4/§7/§8；对应模块 PRD 的页面章节；现有 `prototype/*.html` 模式 | 必须 `invoke_subagent` 派发 `Prototype-Designer`；100% Tailwind、390×812、Node.js VM 语法校验 |
 | **TDD 文档** | `docs/TDD_STANDARDS.md` §2（技术选型）、§3（安全清单）、§4（关联文档）；对应模块 PRD §4 + §6；对应 `docs/CODING_STANDARDS.md` 章节 | `technical-design-doc-creator`；禁止私自替换选型；文末附本地架构自检表 |
 | **用户手册** | `docs/USER_GUIDE_STANDARDS.md` §1–§4；`docs/GLOSSARY.md` §1–§5；对应模块 PRD §4 + §6 | `write-guide`（`writing-documentation-with-diataxis`）；生成 `.html` 时同步 `frontend-design` |
+| **任何任务（执行策略）** | `GEMINI.md` §3「Token 成本与上下文治理」 | 按风险档位选择内联 / SDD；子代理 brief/report、台账与会话阈值见 `docs/SDD_GOVERNANCE.md` |
 
 **维护**：章节号以标题文字为准；修改被引用文档的章节标题或编号后，必须同步更新本表，并在收尾前运行 `npm run docs:check`；未通过不得声称完成。禁止在本表复制规范正文。

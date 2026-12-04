@@ -38,6 +38,7 @@ steps:
         npm run build
         rm -f .npmrc
     env:
+      - "APP_ENV=$_APP_ENV"
       - "VITE_API_BASE_URL=$_VITE_API_BASE_URL"
       - "VITE_APP_BASE=$_VITE_APP_BASE"
       - "VITE_ALLOWED_MEDIA_DOMAINS=$_VITE_ALLOWED_MEDIA_DOMAINS"
@@ -89,6 +90,7 @@ steps:
     args: ["-c", "rm -f /workspace/.npmrc dream-frontend/.npmrc"]
 
 substitutions:
+  _APP_ENV: "YOUR_APP_ENV"
   _GAR_PROJECT_ID: ""
   _GAR_REGION: "asia-northeast1"
   _GAR_REPO: "topee-npm-repo"

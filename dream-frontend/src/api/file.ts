@@ -1,6 +1,7 @@
 /** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
 
 import { resolveApiErrorMessage } from '../utils/apiError';
+import { beginWrite } from '../utils/pwaLifecycle';
 import type { PresignedUploadResult, PrivateReadUrlResult } from '../types';
 
 export type FileBizType =
@@ -64,18 +65,23 @@ export async function getPresignedUploadUrl(
     ...(input.fileName ? { fileName: input.fileName } : {}),
   };
 
-  const res = await fetch(`${API_PREFIX}/files/upload-url`, {
-    method: 'POST',
-    headers: buildAuthHeaders(),
-    body: JSON.stringify(payload),
-  });
+  const endWrite = beginWrite('api');
+  try {
+    const res = await fetch(`${API_PREFIX}/files/upload-url`, {
+      method: 'POST',
+      headers: buildAuthHeaders(),
+      body: JSON.stringify(payload),
+    });
 
-  const json = (await res.json().catch(() => ({}))) as Record<string, any>;
-  if (!res.ok) {
-    throw new Error(resolveApiErrorMessage(json, res.status));
+    const json = (await res.json().catch(() => ({}))) as Record<string, any>;
+    if (!res.ok) {
+      throw new Error(resolveApiErrorMessage(json, res.status));
+    }
+
+    return json.data as PresignedUploadResult;
+  } finally {
+    endWrite();
   }
-
-  return json.data as PresignedUploadResult;
 }
 
 /**
@@ -108,31 +114,49 @@ export async function uploadFileToPresignedUrl(
   onProgress?: (progressPercent: number) => void
 ): Promise<void> {
   return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open('PUT', uploadUrl, true);
-    xhr.setRequestHeader('Content-Type', contentType);
+    const endWrite = beginWrite('upload');
+    try {
+      const xhr = new XMLHttpRequest();
+      xhr.open('PUT', uploadUrl, true);
+      xhr.setRequestHeader('Content-Type', contentType);
 
-    if (xhr.upload && onProgress) {
-      xhr.upload.onprogress = (e) => {
-        if (e.lengthComputable) {
-          const percent = Math.round((e.loaded / e.total) * 100);
-          onProgress(percent);
+      if (xhr.upload && onProgress) {
+        xhr.upload.onprogress = (e) => {
+          if (e.lengthComputable) {
+            const percent = Math.round((e.loaded / e.total) * 100);
+            onProgress(percent);
+          }
+        };
+      }
+
+      xhr.onload = () => {
+        endWrite();
+        if (xhr.status >= 200 && xhr.status < 300) {
+          resolve();
+        } else {
+          reject(new Error(`Storage PUT failed with status ${xhr.status}`));
         }
       };
+
+      xhr.onerror = () => {
+        endWrite();
+        reject(new Error('Network error during storage upload'));
+      };
+
+      xhr.onabort = () => {
+        endWrite();
+        reject(new Error('Storage upload aborted'));
+      };
+
+      xhr.ontimeout = () => {
+        endWrite();
+        reject(new Error('Storage upload timed out'));
+      };
+
+      xhr.send(fileOrBlob);
+    } catch (error) {
+      endWrite();
+      reject(error);
     }
-
-    xhr.onload = () => {
-      if (xhr.status >= 200 && xhr.status < 300) {
-        resolve();
-      } else {
-        reject(new Error(`Storage PUT failed with status ${xhr.status}`));
-      }
-    };
-
-    xhr.onerror = () => {
-      reject(new Error('Network error during storage upload'));
-    };
-
-    xhr.send(fileOrBlob);
   });
 }

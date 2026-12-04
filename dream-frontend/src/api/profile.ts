@@ -1,6 +1,7 @@
 /** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
 
 import { resolveApiErrorMessage } from '../utils/apiError';
+import { beginWrite } from '../utils/pwaLifecycle';
 import type {
   StudentProfileDto,
   CreateStudentProfileInput,
@@ -26,33 +27,41 @@ export interface ApiResponse<T> {
 }
 
 async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
-  const token = typeof localStorage !== 'undefined' ? localStorage.getItem('access_token') : null;
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    ...((options.headers as Record<string, string>) || {}),
-  };
+  const method = (options.method ?? 'GET').toUpperCase();
+  // Keep the legacy profile API contract intact while making every mutation
+  // visible to the shared version-reload drain tracker.
+  const endWrite = method === 'GET' || method === 'HEAD' ? undefined : beginWrite('api');
+  try {
+    const token = typeof localStorage !== 'undefined' ? localStorage.getItem('access_token') : null;
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      ...((options.headers as Record<string, string>) || {}),
+    };
 
-  if (token) {
-    headers['Authorization'] = `Bearer ${token}`;
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`;
+    }
+
+    const response = await fetch(url, {
+      ...options,
+      headers,
+    });
+
+    const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+
+    if (!response.ok) {
+      const message = resolveApiErrorMessage(body, response.status);
+      const error: ProfileApiError = new Error(message);
+      error.statusCode = response.status;
+      error.code = typeof body.code === 'string' ? body.code : undefined;
+      error.details = body.details;
+      throw error;
+    }
+
+    return body as T;
+  } finally {
+    endWrite?.();
   }
-
-  const response = await fetch(url, {
-    ...options,
-    headers,
-  });
-
-  const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;
-
-  if (!response.ok) {
-    const message = resolveApiErrorMessage(body, response.status);
-    const error: ProfileApiError = new Error(message);
-    error.statusCode = response.status;
-    error.code = typeof body.code === 'string' ? body.code : undefined;
-    error.details = body.details;
-    throw error;
-  }
-
-  return body as T;
 }
 
 const API_PREFIX = '/api/dream/v1';

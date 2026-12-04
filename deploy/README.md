@@ -36,6 +36,8 @@ Dream 采用 **“动静分离 + EdgeOne 边缘路由收敛 + Serverless 零安�
 
 ## 3. 腾讯云 EdgeOne 规则引擎配置 (`dream.engtop.top`)
 
+以下以 `dream.engtop.top` 为例；生产域名（拟定 `www.dreamvip.vip`，待确认）必须配置等价规则组。
+
 EdgeOne 规则遵循 **“下方优先级更高 / 按命中顺序生效”**（请在控制台按以下逻辑从高到低或等价条件配置）：
 
 | 优先级 | 规则名称 | 匹配条件 (Match) | 源站与响应行为 |
@@ -44,7 +46,7 @@ EdgeOne 规则遵循 **“下方优先级更高 / 按命中顺序生效”**（�
 | **2** | `rule-dream-api` | Host = `dream.engtop.top` 且 URI 正则 `^/api/(dream\|auth\|notification)(/\|$)` | 修改源站为 **`dream-backend` SCF Function URL**；**不缓存**；回源超时设 **60s - 300s**（兼容 `/api/notification/v1` SSE 长连接） |
 | **3** | `rule-invalid-api` | Host = `dream.engtop.top` 且 URI 匹配 `^/api/`（未命中白名单） | 直接应答 **404**，防止穿透到 COS 返回 `index.html` |
 | **4** | `rule-dream-assets` | Host = `dream.engtop.top` 且 URI 匹配 `^/(assets\|libs\|icons)/` | 源站为前端 COS 桶；节点 & 浏览器 **100 天强缓存**（带 Hash 资产） |
-| **5** | `rule-dream-shell` | Host = `dream.engtop.top` 且 URI 匹配 `^/(index\.html\|sw\.js\|manifest\.webmanifest\|vite\.svg)$` | 源站为前端 COS 桶；**节点不缓存 (`no-cache`)** |
+| **5** | `rule-dream-shell` | Host = `dream.engtop.top` 且 URI 匹配 `^/(index\.html\|sw\.js\|manifest\.webmanifest\|vite\.svg\|workbox-[A-Za-z0-9_-]+\.js)$` | 源站为前端 COS 桶；**节点不缓存 (`no-cache`)**；覆盖构建产出的根 `workbox-<hash>.js`，禁止新旧 SW 与旧 helper 混用 |
 | **6** | `rule-dream-spa` | Host = `dream.engtop.top` 且路径**不含后缀点号** (`^(/.*)?$` 且排除静态后缀) | URL 重写为 `/index.html`，回源前端 COS 桶；节点 **不缓存** |
 
 ### 跨域治理铁律 (Origin-First CORS)
@@ -139,12 +141,15 @@ _SECRET_VERSION="projects/YOUR_GCP_PROJECT_NUMBER/secrets/YOUR_COS_SECRET_KEY/ve
 ```bash
 gcloud builds submit --config deploy/dream-frontend/cloudbuild-scf.yaml . \
   --substitutions=\
+_APP_ENV="test",\
 _COS_BUCKET="YOUR_FRONTEND_COS_BUCKET",\
 _COS_REGION="ap-guangzhou",\
 _COS_ENDPOINT="https://cos.ap-guangzhou.myqcloud.com",\
 _COS_SECRET_ID="YOUR_COS_SECRET_ID",\
 _SECRET_VERSION="projects/YOUR_GCP_PROJECT_NUMBER/secrets/YOUR_COS_SECRET_KEY/versions/latest"
 ```
+
+> `_APP_ENV` 只能传 `test` 或 `product`，必须与目标域名/COS 桶/SCF 函数一致；缺省占位值会让 Vite 构建失败，属于刻意保留的防呆门禁。
 
 ---
 
@@ -162,6 +167,8 @@ npm run dev:worker
 # 终端 3：启动前端 (http://127.0.0.1:5173，/api 自动代理至 8070)
 npm run dev:frontend
 ```
+
+前端开发服务器默认使用测试环境标识，无需手动设置 `APP_ENV`；发布构建仍需显式指定 `test` 或 `product`。
 
 ### 7.2 发布前 SCF 打包与容器仿真
 

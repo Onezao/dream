@@ -2,6 +2,14 @@
 <template>
   <div class="min-h-screen flex flex-col bg-white text-slate-900 font-sans">
     <WorkspaceHeader />
+    <div
+      v-if="isTestEnv"
+      data-testid="test-env-banner"
+      role="status"
+      class="pointer-events-none select-none border-b border-amber-300 bg-amber-50 px-4 py-1.5 text-center text-[12px] font-semibold text-amber-900"
+    >
+      {{ t('pwaUpdate.testEnvBanner') }}
+    </div>
     <div :class="['flex-1', showBottomTabs ? 'pb-20' : '']">
       <router-view />
     </div>
@@ -10,7 +18,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onUnmounted, watch } from 'vue';
+import { computed, onMounted, onUnmounted, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { Toast } from 'tdesign-mobile-vue';
 import { useI18n } from 'vue-i18n';
@@ -18,8 +26,13 @@ import WorkspaceHeader from './components/WorkspaceHeader.vue';
 import BottomTabBar from './components/BottomTabBar.vue';
 import { useAuthStore } from './stores/auth';
 import { useBadgeStore } from './stores/badge';
+import { UPDATE_NOTICE_KEY } from './utils/pwaLifecycle';
+import { shouldShowTestEnvBanner } from './utils/pwaUiLogic';
 
 const { t } = useI18n();
+const isTestEnv = shouldShowTestEnvBanner(
+  typeof APP_ENV !== 'undefined' ? APP_ENV : undefined
+);
 const route = useRoute();
 const router = useRouter();
 const authStore = useAuthStore();
@@ -51,6 +64,19 @@ watch(
   },
   { immediate: true }
 );
+
+onMounted(() => {
+  // A forced version reload lands on the role home page, so the one-shot
+  // notice belongs to the shared shell rather than to the My page.
+  try {
+    if (globalThis.sessionStorage?.getItem(UPDATE_NOTICE_KEY)) {
+      Toast({ message: t('pwaUpdate.reloadNotice'), theme: 'warning' });
+      globalThis.sessionStorage.removeItem(UPDATE_NOTICE_KEY);
+    }
+  } catch {
+    // A blocked session store must not break the app shell.
+  }
+});
 
 onUnmounted(() => {
   authStore.disconnectRoleInvalidationStream();

@@ -2,6 +2,7 @@
 
 import { resolveApiErrorMessage } from '../utils/apiError';
 import { clearAccountL3Snapshots, clearL3Snapshots } from '../utils/l3Cache';
+import { beginWrite } from '../utils/pwaLifecycle';
 
 export type BusinessRole = 'admin' | 'monitor' | 'teacher' | 'parent';
 
@@ -204,6 +205,26 @@ export async function request<T = any>(
   options: RequestInit = {},
   isRetry = false
 ): Promise<T> {
+  const method = (options.method ?? 'GET').toUpperCase();
+  // Token requests (including the 401 refresh exchange) are not user writes.
+  const isWrite = method !== 'GET' && !url.includes('/api/auth/v1/token');
+  if (!isWrite) {
+    return requestWithoutWriteTracking<T>(url, options, isRetry);
+  }
+
+  const endWrite = beginWrite('api');
+  try {
+    return await requestWithoutWriteTracking<T>(url, options, isRetry);
+  } finally {
+    endWrite();
+  }
+}
+
+async function requestWithoutWriteTracking<T = any>(
+  url: string,
+  options: RequestInit = {},
+  isRetry = false
+): Promise<T> {
   const token = getStorageItem('access_token');
   const hasJsonBody =
     options.body !== undefined &&
@@ -231,7 +252,7 @@ export async function request<T = any>(
       return new Promise<string>((resolve, reject) => {
         failedQueue.push({ resolve, reject });
       }).then((newToken) =>
-        request<T>(
+        requestWithoutWriteTracking<T>(
           url,
           {
             ...options,
@@ -293,7 +314,7 @@ export async function request<T = any>(
       throw refreshError;
     }
 
-    return await request<T>(
+    return await requestWithoutWriteTracking<T>(
       url,
       {
         ...options,

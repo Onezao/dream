@@ -44,6 +44,7 @@ export default defineConfig({
     {
       command: 'npm run dev --workspace=@topeetop/dream-frontend',
       url: 'http://127.0.0.1:5173',
+      env: { APP_ENV: 'test' },
       reuseExistingServer: !process.env.CI,
       timeout: 30000,
     },

@@ -1,6 +1,9 @@
 <!-- (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. -->
 <template>
   <main class="mx-auto w-full max-w-[640px] space-y-3 px-4 py-4 pb-10">
+    <!-- Install hint is only rendered on the My page and never blocks the page. -->
+    <PwaInstallHint data-testid="profile-install-hint" @view-guide="openInstallGuideFromHint" />
+
     <!-- Top Profile Card -->
     <DreamCard variant="neutral" padding="p-4 flex items-center gap-3.5">
       <div
@@ -164,12 +167,38 @@
           </div>
         </div>
 
-        <!-- Check Updates & Clear Cache -->
+        <!-- Install to Desktop -->
         <button
           type="button"
-          :disabled="clearingCache"
+          data-testid="pwa-install-entry"
           class="flex min-h-[52px] w-full items-center justify-between gap-2 px-3.5 py-3 text-left transition hover:bg-white/80"
-          @click="handleClearCache"
+          @click="installGuideVisible = true"
+        >
+          <div class="flex min-w-0 items-center gap-3">
+            <span
+              class="grid h-8 w-8 shrink-0 place-items-center rounded-xl border border-slate-200 bg-white text-slate-600"
+            >
+              <t-icon name="app" size="16px" />
+            </span>
+            <div class="min-w-0">
+              <div class="truncate text-[14px] font-bold text-slate-800">
+                {{ t('pwaUpdate.entryInstall') }}
+              </div>
+              <div class="truncate text-[12px] font-medium text-slate-600">
+                {{ installEntryDesc }}
+              </div>
+            </div>
+          </div>
+          <t-icon name="chevron-right" size="16px" class="shrink-0 text-slate-500" />
+        </button>
+
+        <!-- Check for Updates -->
+        <button
+          type="button"
+          data-testid="pwa-update-check-entry"
+          :disabled="checkingUpdate"
+          class="flex min-h-[52px] w-full items-center justify-between gap-2 px-3.5 py-3 text-left transition hover:bg-white/80 disabled:opacity-70"
+          @click="handleCheckUpdate"
         >
           <div class="flex min-w-0 items-center gap-3">
             <span
@@ -179,10 +208,36 @@
             </span>
             <div class="min-w-0">
               <div class="truncate text-[14px] font-bold text-slate-800">
-                {{ t('profileMenu.checkUpdateClearCache') }}
+                {{ checkingUpdate ? t('pwaUpdate.entryChecking') : t('pwaUpdate.entryCheck') }}
               </div>
               <div class="truncate text-[12px] font-medium text-slate-600">
-                {{ t('profileMenu.checkUpdateClearCacheDesc') }}
+                {{ t('pwaUpdate.entryCheckDesc', { version: APP_VERSION }) }}
+              </div>
+            </div>
+          </div>
+          <t-icon name="chevron-right" size="16px" class="shrink-0 text-slate-500" />
+        </button>
+
+        <!-- Clear Offline Data -->
+        <button
+          type="button"
+          data-testid="pwa-clear-offline-entry"
+          :disabled="clearingCache"
+          class="flex min-h-[52px] w-full items-center justify-between gap-2 px-3.5 py-3 text-left transition hover:bg-white/80 disabled:opacity-70"
+          @click="handleClearCache"
+        >
+          <div class="flex min-w-0 items-center gap-3">
+            <span
+              class="grid h-8 w-8 shrink-0 place-items-center rounded-xl border border-slate-200 bg-white text-slate-600"
+            >
+              <t-icon name="delete" size="16px" />
+            </span>
+            <div class="min-w-0">
+              <div class="truncate text-[14px] font-bold text-slate-800">
+                {{ t('pwaUpdate.entryClear') }}
+              </div>
+              <div class="truncate text-[12px] font-medium text-slate-600">
+                {{ t('pwaUpdate.entryClearDesc') }}
               </div>
             </div>
           </div>
@@ -444,11 +499,17 @@
       @confirm="handleAccountAvatarCropped"
       @cancel="accountCropperFile = null"
     />
+
+    <PwaInstallGuide
+      v-model:visible="installGuideVisible"
+      :suppress-on-close="installGuideFromHint"
+      @installed="appInstalled = true"
+    />
   </main>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { Toast, Icon as TIcon } from 'tdesign-mobile-vue';
@@ -458,10 +519,20 @@ import { updateMePreferences, requestAvatarUploadUrl } from '../api/auth';
 import { getPrivateReadUrl, uploadFileToPresignedUrl } from '../api/file';
 import { updateMyMonitorQr, uploadProportionalWebpAsset } from '../api/staff';
 import { setLocale, type SupportedLocale } from '../i18n';
+import {
+  getPwaInstallState,
+  requestManualAppUpdateCheck,
+  subscribeInstallEvents,
+} from '../pwa/registerPwa';
+import { APP_VERSION } from '../utils/appVersion';
 import { resolveApiErrorMessage } from '../utils/apiError';
 import { clearL3Snapshots } from '../utils/l3Cache';
 import { maskEmail } from '../utils/password';
+import { readBrowserInstallEnv } from '../utils/pwaBrowserEnv';
+import { resolveUpdateNotice } from '../utils/pwaUiLogic';
 import AvatarCropperModal from '../components/AvatarCropperModal.vue';
+import PwaInstallGuide from '../components/PwaInstallGuide.vue';
+import PwaInstallHint from '../components/PwaInstallHint.vue';
 import { DreamBottomSheet, DreamButton, DreamCard, DreamFormInput, DreamModal } from '../components/ui';
 
 interface MenuItem {
@@ -491,10 +562,23 @@ const currentAccountEmail = computed(
 const maskedCurrentEmail = computed(() =>
   currentAccountEmail.value ? maskEmail(currentAccountEmail.value) : t('auth.profile.unbound')
 );
+const installEntryDesc = computed(() =>
+  appInstalled.value
+    ? t('pwaUpdate.entryInstalledDesc')
+    : t('pwaUpdate.entryInstallDesc')
+);
 
 const saving = ref(false);
 const updatingLocale = ref(false);
 const clearingCache = ref(false);
+const checkingUpdate = ref(false);
+const installGuideVisible = ref(false);
+// The hint already suppresses for 7 days when opened; the settings row is a
+// read-only manual entry and must not re-arm suppression just by being viewed.
+const installGuideFromHint = ref(false);
+const appInstalled = ref(
+  readBrowserInstallEnv(false).isStandalone || getPwaInstallState().isInstalled
+);
 const uploadingAvatar = ref(false);
 const accountCropperVisible = ref(false);
 const accountCropperFile = ref<File | null>(null);
@@ -788,10 +872,24 @@ const legalItems = computed(() => [
   },
 ]);
 
+let unsubscribeInstallEvents: (() => void) | undefined;
+
+watch(installGuideVisible, (visible) => {
+  if (!visible) installGuideFromHint.value = false;
+});
+
+function openInstallGuideFromHint(): void {
+  installGuideFromHint.value = true;
+  installGuideVisible.value = true;
+}
+
 onMounted(() => {
   authStore.fetchAuthUser();
   profileStore.fetchProfiles().catch(() => {
     // Ignore initial profile fetch error
+  });
+  unsubscribeInstallEvents = subscribeInstallEvents((event) => {
+    if (event.isInstalled) appInstalled.value = true;
   });
 });
 
@@ -839,6 +937,8 @@ async function handleAccountAvatarCropped(payload: { blob: Blob; fileName: strin
 
 onBeforeUnmount(() => {
   revokeQrPreviewUrl();
+  unsubscribeInstallEvents?.();
+  unsubscribeInstallEvents = undefined;
 });
 
 function revokeQrPreviewUrl() {
@@ -992,12 +1092,26 @@ async function switchLanguage(nextLocale: SupportedLocale) {
   }
 }
 
+async function handleCheckUpdate() {
+  if (checkingUpdate.value) return;
+  checkingUpdate.value = true;
+  try {
+    const result = await requestManualAppUpdateCheck();
+    const notice = resolveUpdateNotice(result);
+    Toast({ message: t(notice.copyKey), theme: notice.theme });
+  } catch {
+    Toast({ message: t('pwaUpdate.updateUnavailable'), theme: 'error' });
+  } finally {
+    checkingUpdate.value = false;
+  }
+}
+
 async function handleClearCache() {
   if (clearingCache.value) return;
   clearingCache.value = true;
   try {
     await clearL3Snapshots();
-    Toast({ message: t('auth.profile.cacheCleared'), theme: 'success' });
+    Toast({ message: t('pwaUpdate.offlineDataCleared'), theme: 'success' });
   } finally {
     clearingCache.value = false;
   }

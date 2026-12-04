@@ -43,6 +43,14 @@
 - **依赖同步**：修改 `package.json` 后必须调用 `dependency-sync`。
 - **规范文档同步门禁**：修改 `DESIGN.md`、`docs/BUSINESS_RULES.md`、`docs/CODING_STANDARDS.md`、`docs/TDD_STANDARDS.md`、`docs/GLOSSARY.md`、`docs/USER_GUIDE_STANDARDS.md`、`docs/prd/*.md`、`docs/tdd/*.md` 的章节标题或编号后，必须同步更新 `docs/CONTEXT_MAP.md`，并在收尾前运行 `npm run docs:check`；未通过不得声称完成。
 - **构建/测试命令顺序**：必须 `npm run build --workspace=...` / `npm test --workspace=...`，禁止 `npm --workspace=... run build`。
+
+### Token 成本与上下文治理 (Token Budget & Context Governance)
+
+- 开工前冻结 scope / AC / 非目标；中途变更先更新 brief/PRD/TDD 再继续。
+- 执行强度：小型机械改动（≤3 文件、无风险域）主会话内联 + 测试/构建 + 一次复核；中型 2–3 个任务，每任务最多 1 实施 + 1 复核；高风险/跨域执行完整 `subagent-driven-development`。
+- 风险域优先：资金、权限、状态机、DB 迁移、缓存边界、跨包契约一律按高风险。
+- 未获用户明确授权不得降档；档位与授权记入 SDD 台账。
+- 子代理/输出/台账/会话细则见 [`docs/SDD_GOVERNANCE.md`](./docs/SDD_GOVERNANCE.md)。
 - **构建安全**：后端生产构建必须经 `esbuild --minify` + `javascript-obfuscator`；镜像采用 `node:20-alpine` Zero-Install（容器内禁止 `npm install`）；构建第一步 `npx google-artifactregistry-auth`。所有 `.ts/.js/.vue` 顶部固定版权头：`/** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */`（详见 `docs/CODING_STANDARDS.md` §7.2）。
 
 ---

@@ -157,6 +157,80 @@ const enAdminGovernance = {
   readonlyShort: 'Read-only',
 };
 
+const zhPwaInstall = {
+  hintTitle: '把 Dream 放到桌面，打开更方便',
+  hintView: '查看方法',
+  hintDismiss: '暂不',
+  guideTitle: '添加到桌面',
+  install: '安装',
+  gotIt: '我知道了',
+  installSuccess: '已添加到桌面',
+  installFailed: '暂时无法完成添加，请稍后重试',
+  stepsWechatBrowser: '右上角 → 在浏览器中打开',
+  stepsWechatThen: '再按浏览器提示添加到桌面',
+  stepsIosShare: '点击底部“分享”',
+  stepsIosAdd: '选择“添加到主屏幕”',
+  stepsNative: '点击安装，按设备提示完成',
+  stepsSamsung: '打开三星浏览器菜单 → 添加到主屏幕',
+  stepsChinese: '打开浏览器菜单 → 添加到桌面',
+  stepsDesktop: '浏览器菜单 → 安装应用',
+  stepsGeneric: '浏览器菜单 → 添加到桌面',
+};
+
+const enPwaInstall = {
+  hintTitle: 'Add Dream to your desktop for quicker access',
+  hintView: 'How to',
+  hintDismiss: 'Not now',
+  guideTitle: 'Add to desktop',
+  install: 'Install',
+  gotIt: 'Got it',
+  installSuccess: 'Added to desktop',
+  installFailed: 'Could not complete this step. Please try again later.',
+  stepsWechatBrowser: 'Top right → Open in browser',
+  stepsWechatThen: 'Then follow the browser steps to add it to your desktop',
+  stepsIosShare: 'Tap Share at the bottom',
+  stepsIosAdd: 'Choose Add to Home Screen',
+  stepsNative: 'Tap Install and follow the on-screen steps',
+  stepsSamsung: 'Open the Samsung Internet menu → Add to Home Screen',
+  stepsChinese: 'Open the browser menu → Add to Home Screen',
+  stepsDesktop: 'Browser menu → Install app',
+  stepsGeneric: 'Browser menu → Add to Home Screen',
+};
+
+const zhPwaUpdate = {
+  entryInstall: '安装到桌面',
+  entryInstallDesc: '把 Dream 放到桌面，打开更方便',
+  entryInstalledDesc: '已添加到桌面',
+  entryCheck: '检查更新',
+  entryCheckDesc: '当前版本 {version}',
+  entryChecking: '正在检查',
+  entryClear: '清理离线数据',
+  entryClearDesc: '不会退出登录',
+  updateAvailable: '正在更新',
+  updateCurrent: '已是最新版本',
+  updateUnavailable: '暂时无法检查，请稍后重试',
+  offlineDataCleared: '离线数据已清理（登录状态已保留）',
+  reloadNotice: '若刚才有未完成的操作，请核对提交结果',
+  testEnvBanner: '测试环境 · 数据仅用于验证',
+};
+
+const enPwaUpdate = {
+  entryInstall: 'Add to desktop',
+  entryInstallDesc: 'Add Dream to your desktop for quicker access',
+  entryInstalledDesc: 'Added to desktop',
+  entryCheck: 'Check for updates',
+  entryCheckDesc: 'Current version {version}',
+  entryChecking: 'Checking',
+  entryClear: 'Clear offline data',
+  entryClearDesc: 'Keeps you signed in',
+  updateAvailable: 'Updating',
+  updateCurrent: 'Already up to date',
+  updateUnavailable: 'Cannot check right now. Please try again later.',
+  offlineDataCleared: 'Offline data cleared (sign-in preserved)',
+  reloadNotice: 'If an action was interrupted, please check whether it was submitted',
+  testEnvBanner: 'Test environment · Data is for verification only',
+};
+
 export const messages = {
   'zh-CN': {
     common: {
@@ -336,8 +410,6 @@ export const messages = {
       accountSecurity: '账号安全',
       accountSecurityCenter: '账号安全中心',
       accountSecurityDesc: '查看账号状态与安全保护说明',
-      checkUpdateClearCache: '检查更新与清理缓存',
-      checkUpdateClearCacheDesc: '当前版本 v1.0.0 · 不会退出登录',
       signOut: '退出登录',
       signOutDesc: '清除本地登录与暂存数据',
       deactivateAccount: '注销账号',
@@ -631,6 +703,8 @@ export const messages = {
     },
     accountSecurity: zhAccountSecurity,
     adminGovernance: zhAdminGovernance,
+    pwaInstall: zhPwaInstall,
+    pwaUpdate: zhPwaUpdate,
     profile: {
       switcher: {
         title: '自家孩子',
@@ -2187,8 +2261,6 @@ export const messages = {
       accountSecurity: 'Account Security',
       accountSecurityCenter: 'Security Center',
       accountSecurityDesc: 'Review account status and protection details',
-      checkUpdateClearCache: 'Clear Cache',
-      checkUpdateClearCacheDesc: 'Version v1.0.0 · keeps you signed in',
       signOut: 'Sign Out',
       signOutDesc: 'Clears local sign-in status and temporary data',
       deactivateAccount: 'Deactivate Account',
@@ -2482,6 +2554,8 @@ export const messages = {
     },
     accountSecurity: enAccountSecurity,
     adminGovernance: enAdminGovernance,
+    pwaInstall: enPwaInstall,
+    pwaUpdate: enPwaUpdate,
     profile: {
       switcher: {
         title: 'Student Profiles',
