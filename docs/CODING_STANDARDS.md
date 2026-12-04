@@ -4,6 +4,14 @@
 
 本文档是 Dream（教务排班与分账管理系统）技术研发的**工程架构与编码唯一真相源（Single Source of Truth）**。收敛整合了原有的 Monorepo 模块边界、依赖红线、三层分层模型与 Mapper 绝对隔离、数据库设计与短 ID 规约、REST API 与 Zod 校验、ApiError 错误码治理、文件预签名上传、云原生遥测与异步中转、以及构建混淆与运维部署规范。
 
+> **TL;DR（6 行速览）**
+> 1. Monorepo 包边界；跨包只用 `@topeetop/*`，禁止相对跨包引用。
+> 2. SQL 只写在 `dream-core` Mapper；一表一 Mapper；`BaseMapper` + DI；零自建连接池。
+> 3. 单 Schema `dream.`；12 位短 ID (`generateShortUuid`)；软删除 + 必要索引。
+> 4. REST + 两道 Zod；`ApiError` 英文 + 大写错误码；前端 `vue-i18n` 拦截翻译。
+> 5. S3 预签名直传（公开/私密分桶）；`telemetry-core` stdout；TaskRelay 异步。
+> 6. 生产构建混淆 + Zero-Install；版权头统一。
+
 ---
 
 ## 1. Monorepo 模块划分与依赖红线 (Module Positioning & Architecture)
@@ -72,6 +80,7 @@ dream/
 - **BaseMapper 继承与构造函数注入 (DI)**：
   - 所有表 Mapper 必须继承 `BaseMapper<RowType>`，构造函数必须支持注入 `DatabaseService` (`constructor(db?: DatabaseService) { super(db); }`)。
   - **事务分流**：若方法传入 `client: PoolClient`，直接通过 `client.query(...)` 执行，确保原子性与行级排他锁（`SELECT ... FOR UPDATE`）；
+  - **跨表事务编排**：Service 层跨表事务统一通过 `@topeetop/shared-core` 的 `DatabaseService.executeTx(client => ...)` 编排，并在回调内将同一 `client: PoolClient` 透传给相关 Mapper；严禁在事务内调用外部 HTTP/邮件。
   - **独立查询分流**：优先通过注入的 `this.db.executeQuery` 执行；若未注入实例则平滑回退至 `@topeetop/shared-core` 全局单例。
 - **白盒单测标准**：单元测试必须通过构造函数直接传入 `mockDb: jest.Mocked<DatabaseService>`，严禁使用模块级劫持（Monkey Patching）。
 

@@ -4,6 +4,13 @@
 
 本文档是 Dream（教务排课与分账管理系统）前端应用（`dream-frontend`）与交互原型（`prototype/`）的**视觉与交互唯一真相源（Single Source of Truth）**。整合了多角色工作台物理隔离、设计令牌（Design Tokens）、7 色智能日历规范、组件库选型、PWA 端侧缓存及全站中英双语（i18n）标准。
 
+> **TL;DR（5 行速览）**
+> 1. 四大工作台物理隔离；首页双焦点、最多 4 Tab；角色色只用于顶部 Banner。
+> 2. 排版 18/16/14/12px（11px 仅 3 类白名单）；主色 Indigo，语义色严格受控。
+> 3. 常规卡片只有中性/浅黄/浅红三种卡面，禁止投影；7 色仅限日历网格。
+> 4. 100% Tailwind CSS，零手写 CSS；弹窗/抽屉/表单复用 `components/ui/*`。
+> 5. 日历采用 7 色 + 代课双视角；PWA 四级缓存；全站 zh-CN / en-US。
+
 ---
 
 ## 1. 核心交互架构：公私分流与多孩日程聚合 (Interaction Architecture)
@@ -24,27 +31,27 @@
 - **Tab 2【学员课表】默认 7 色周课表网格（直观掌控整周排期）**：
   - 彻底取消长列表卡片流展现，默认直接呈现高直观度的**本周 7 色课表网格 (7-Color Weekly Calendar Grid)**，一眼看清全周上课时段与空闲；
   - 页面顶部常驻**吸顶多孩切换器**（如：`[ 👧 大宝 Alice (本周4节) ]` `[ 👦 二宝 Bob (本周2节) ]`），点击秒级下钻切换当前孩子课表；
-  - 采用 7 色 Design Tokens 语义上色，点击网格格子滑出底部轻量操作抽屉（进班、请假、挪位、转让）；右上角保留 `[查看完整课表]` 直通完整日历原型。
+  - 采用 7 色 Design Tokens 语义上色，点击网格格子滑出底部轻量操作抽屉（进班、请假、挪位、更换实际上课学员）；右上角保留 `[查看完整课表]` 直通完整日历原型。
 
 ---
 
 ## 2. 设计令牌体系 (Design Tokens)
 
 ### 2.1 字体与排版阶梯 (Typography - 4 级紧凑阶梯 18/16/14/12 + 日历特例 11)
-为保障教务工具的高信息密度与精致紧凑视觉，系统采用 **4 级紧凑字号规范 + 1 级日历业务特例 (18 - 16 - 14 - 12 + 11)**，兼顾信息容量、成年家长易读性与 iOS Safari 安全防缩放底线：
+为保障教务工具的高信息密度、成年家长易读性与 iOS Safari 安全防缩放底线，采用 **18 / 16 / 14 / 12 + 11 特例**：
 
-- **字体栈 (Font Stack)**：
-  - 无衬线主字体：`font-sans`（系统原生无衬线优先：`-apple-system, BlinkMacSystemFont, "PingFang SC", "Inter", "Segoe UI", Roboto, sans-serif`），保障中英文混排清晰度与零外部字体加载阻塞。
-  - 等宽数字与编码字体：`font-mono`（用于 12 位短 ID、订单编号、时间网格 `09:00`、积分金额核算对齐及学员昵称编码 `AliceZ12`）。
-- **紧凑 4 级字号与字重规范 (Typography Hierarchy)**：
-  - **L1 页面大标题 / 关键统计大数 (Page Title / KPI)**：**`18px` (`text-[18px]`)**，`font-bold tracking-tight text-slate-900`（如“晚上好，Amy”、“学员课表”、大盘统计关键数字等，小巧扎实，节约竖屏高度）。
-  - **L2 核心主标题 / 输入框 / 主按钮 (Section Title / Input / Action)**：**`16px` (`text-[16px]` / `text-base`)**：
-    - 输入框 (Input) 统一 `text-[16px]`，高度统一 `h-11` (44px) ~ `h-12` (48px)。踩准 iOS Safari 安全防缩放标准线，输入大字清晰规整。
-    - 卡片核心主标题、弹窗主项名称、主要确认按钮统一使用 `text-[16px]` (`font-semibold` 或 `font-bold`)。
-  - **L3 次级正文 / 课程名 / 内容摘要 (Body / Subtitle)**：**`14px` (`text-[14px]` / `text-sm`)**，`font-medium text-slate-800`（如课表主要名称 `少儿英语`、老师姓名、学情反馈评语正文，比 15px 更精悍耐读）。
-  - **L4 辅助说明 / 标签 / 徽标 / 底栏 (Caption / Badge / Nav)**：**`12px` (`text-[12px]` / `text-xs`)**，`font-medium text-slate-600` 或 `text-slate-500`（如真实姓名、档案 12 位短 ID、时间戳、底栏导航文字、状态胶囊微徽标。**严禁使用 `text-slate-400` 作为文字色**；**12px 为常规页面正文与标签物理绝对下限**）。
-  - **紧凑业务卡 (Compact Purpose Card)**：标题 `14px`、正文/辅助 `12px`、关键数字 `16–18px`（密度底线详见 2.2.1）。严禁为塞字段把正文降到 12px 以下，也不使用 10px 微缩字。
-  - **`11px` 业务特例白名单 (`text-[11px]`)**：仅允许用于以下 3 类高密度微元素，全站其余正文与标签严禁使用 11px 及以下字号：① 单屏 7 列周度日历微卡片（适配 45px 极窄列）；② `sm` 高密度筛选微胶囊（详见 8.1.2）；③ 表单分组序号圆标数字（详见 8.4）。
+- **字体栈**：`font-sans`（系统原生无衬线优先：`-apple-system, BlinkMacSystemFont, "PingFang SC", "Inter", "Segoe UI", Roboto, sans-serif`）；`font-mono`（12 位短 ID、订单编号、时间网格 `09:00`、积分金额核算、学员昵称编码 `AliceZ12`）。
+- **字号阶梯**：
+
+| 层级 | 字号 / 类名 | 字重与颜色 | 主要用途 |
+| :--- | :--- | :--- | :--- |
+| **L1** | `18px` (`text-[18px]`) | `font-bold tracking-tight text-slate-900` | 页面大标题、关键统计大数、迎宾语 |
+| **L2** | `16px` (`text-[16px]`) | `font-semibold` / `font-bold` | 输入框（`h-11`–`h-12`）、卡片主标题、弹窗主项、主按钮 |
+| **L3** | `14px` (`text-[14px]`) | `font-medium text-slate-800` | 次级正文、课程名、老师姓名、评语正文 |
+| **L4** | `12px` (`text-[12px]`) | `font-medium text-slate-600` / `text-slate-500` | 辅助说明、标签徽标、时间戳、底栏；**严禁 `text-slate-400`；12px 为绝对下限** |
+
+- **紧凑业务卡**：标题 `14px`、正文/辅助 `12px`、关键数字 `16–18px`（密度底线见 2.2.1），严禁低于 12px。
+- **`11px` 白名单**：仅限 ① 单屏 7 列日历微卡片；② `sm` 高密度筛选微胶囊（8.1.2）；③ 表单分组序号圆标（8.4）。
 
 ### 2.2 基础色彩系统与四层收敛模型 (Color Palette & 4-Layer Hierarchy)
 
@@ -75,77 +82,21 @@
 
 #### 2.2.1 卡片分级规范体系：三种卡面与一个特例 (Three Surfaces & One Exception)
 
-为彻底解决全站长列表卡片“字底同色泥泞（紫字叠紫底/黄字叠黄底）”、“灰字太浅看不清”及“常态全盘染色导致的彩虹拼盘碎花感”，系统正式确立**“三种卡面 + 一个业务专属特例”**的视觉分层治理体系。**常规列表场景中，白色不再作为卡面，只作为卡内子面与浮层**（表单录入页分组白卡例外，详见 8.4）。
+常规列表卡面只允许 **中性 / 浅黄提醒 / 浅红紧急** 三种，另设 **失效/归档** 降级变体；白色只用于卡内子面、浮层与表单分组白卡（8.4），不存在白底焦点卡。
 
-##### 卡面一：中性卡 · 新常态 (Neutral Card)
-- **适用场景**：
-  M2A 购课单、M2B 退款单、M5A 班长周转账单、M5B 老师课酬单、M4 消息通知、M1A 学员档案、M0 每孩一卡等全部常规业务卡与列表卡。
-- **表面与边框**：
-  - 统一 `rounded-2xl border border-slate-300 bg-slate-50/70`；
-  - **禁止投影**（`shadow-none`），卡面轮廓由 1px 边框定义；
-  - `slate-50/70` 叠于纯白页面之上对比度约 1.02:1，**边框不可省略**，严禁仅靠底色差区分卡片。
-- **文字与对比度硬红线**：
-  - 主标题与金额核心大数字：纯黑 **`text-slate-900 font-bold`**；
-  - 授课老师/小班名称/正文：深青灰 **`text-slate-700 font-semibold`**；
-  - 关键数据表头（课次/实收/请假等）与单位：**`text-slate-600 font-semibold`**；
-  - 辅助信息（时间戳、凭证张数、经办人/资金持有方）：**`text-slate-600 font-medium`**；
-  - **WCAG AA 4.5:1 硬红线**：**全面封杀 `text-slate-400` 作为文字色**，确保 12px 小字在长时间查阅下依然清晰。
-- **卡内微标签与操作按钮**：
-  - 业务类型标签（如 `1v1 固定位`、`自动续费`、`承接原班`）：中性浅灰微胶囊 **`bg-slate-100 text-slate-700 font-bold border-0`**；颜色全站唯一留给状态胶囊；
-  - 卡内操作按钮与文字链严格遵循 **8.1.1 按钮分级规范**；
-  - 卡内浅灰子块必须反白 `bg-white` 或改用 `bg-slate-100`，避免灰套灰。
+| 卡面 | 表面与边框 | 文字 / 标签 | 适用场景 | 禁止 |
+| :--- | :--- | :--- | :--- | :--- |
+| **中性卡** | `rounded-2xl border border-slate-300 bg-slate-50/70`；`shadow-none`，1px 边框不可省略 | 主标题/金额 `text-slate-900 font-bold`；正文/名称 `text-slate-700 font-semibold`；表头/辅助 `text-slate-600`；业务标签 `bg-slate-100 text-slate-700 font-bold border-0` | M2A/M2B/M5A/M5B/M4/M1A/M0 等全部常规业务卡与列表卡 | 禁投影；禁 `text-slate-400`；禁灰套灰（子块用 `bg-white` 或 `bg-slate-100`） |
+| **浅黄提醒卡** | `rounded-2xl border border-amber-300 bg-amber-50/50`；`shadow-none` | 状态胶囊 `bg-amber-100 text-amber-900 border-amber-300` | 待办/待确认/待处理/临期提醒（待确认退款、待审核周转、临期续费 HOLD） | 普通卡禁止装饰性使用 amber |
+| **浅红紧急卡** | `box-border w-full rounded-2xl border border-rose-200 border-l-4 border-l-rose-600 bg-rose-50/80`；`shadow-none` | 紧迫度用 rose 状态圆点表达；**严禁文字等级标签**（一级/二级/三级/紧急） | 开课前 `<3h` 授课保障期、`<3h` 临期请假/挪位、紧急代课/停课、异常考勤、资金/风控告警 | 普通卡禁止装饰性使用 rose；左侧粗边不得增加外框宽度 |
+| **失效/归档卡** | `rounded-2xl border border-dashed border-slate-400 bg-slate-50/60 opacity-60`；`shadow-none` | 保持中性文字层级 | 已取消/已作废/草稿归档 | 必须同时具备虚线边框 + 降透明度 |
 
-##### 卡面二：浅黄提醒卡 (Amber Reminder Card)
-- **适用场景**：
-  需要用户主动处理的待办、待确认、待处理与临期提醒（如待确认退款 `PENDING_REFUND`、待审核周转 `PENDING_CONFIRMATION`、临期续费 HOLD）。
-- **表面与状态**：
-  - `rounded-2xl border border-amber-300 bg-amber-50/50`，**禁止投影**；
-  - 右上角状态胶囊 `bg-amber-100 text-amber-900 border-amber-300`，实现“全屏唯有待办高亮、视线秒级吸附”；
-  - 仅真实待办/提醒使用，普通卡严禁用 amber 装饰。
-
-##### 卡面三：浅红紧急与风险提醒卡 (Rose Urgent & Risk Card)
-- **适用场景**：
-  真实紧急、高风险与强提醒卡片（开课前 <3h 授课保障期、<3h 临期请假/挪位、紧急代课/停课、异常考勤、资金异常、风控告警；常规 3~24h 调度与续费逾期警示不入此列）。
-- **表面与状态**：
-  - `box-border w-full rounded-2xl border border-rose-200 border-l-4 border-l-rose-600 bg-rose-50/80`，**禁止投影**；
-  - **左侧粗红强调条与等宽铁律**：所有红色背景的风险/紧急提醒卡片必须统一采用 `border-l-4 border-l-rose-600` 左侧粗红边框；同时所有卡片类型容器必须统一使用 `box-border w-full`，确保红色卡片与其余类型卡片的**外框总宽度 100% 一致，绝不因左侧粗边框而增加宽度**；
-  - **严禁增加任何文字等级标签**（如“一级/二级/三级/紧急”），紧迫度由浅红卡面、左侧粗红边框与 rose 状态圆点传达；
-  - 仅真实紧急/风险提醒使用，普通卡严禁用 rose 装饰。
-
-##### 失效/归档卡：中性卡的降级变体（不新增颜色）
-- 已取消/已作废/草稿归档统一 `rounded-2xl border border-dashed border-slate-400 bg-slate-50/60 opacity-60`，**禁止投影**；
-- 必须同时具备**虚线边框 + 降透明度**，与常态中性灰卡清晰区分，安静沉底、不争夺视线。
-
-##### 白色归属：卡内子面与浮层 (Inner Surfaces & Overlays)
-- **白色只用于卡内子面**：状态胶囊、图标底、子面板、白色次要按钮；
-- **浮层与控件保持白色**：弹窗、底部抽屉、输入框、表单控件，用于与页面和灰卡建立层级；
-- 页面壳、顶部角色 Banner、底部导航按各自规则处理，不参与卡面分级。
-
-##### 焦点表达：排版优先，无白底例外 (No White Hero Exception)
-- 全站取消“白底焦点卡”例外，不存在白底卡面；
-- 首屏唯一焦点通过**排版层级**建立：18px 纯黑时间/标题、加粗倒计时、Indigo 主按钮，必要时允许左侧 Indigo 细条；
-- 全屏焦点卡目标 1 张；严禁通过新增第四种卡面制造焦点。
-
-##### 语义色使用边界 (Semantic Accent Boundary)
-- 除 7 色日历特例外，**卡面颜色只允许上述三种**；
-- emerald / indigo / purple / teal 等**只能出现在 12px 胶囊、图标、文字链接、进度条与主按钮**，严禁作为卡面背景；
-- rose / amber 语义仍按 2.2 第三层严格受控，禁止装饰性使用。
-
-##### 特例：7 色周历排课网格微卡片 (Special Case: 7-Color Calendar Grid)
-- **适用场景**：
-  M3A 周课表网格单元格（专用于单屏 7 列高密度 45px 视口微卡片）。
-- **业务特征**：
-  系统唯一的业务视觉特例，全站其他任何列表与卡片严禁使用彩虹杂色，排课网格保持唯一视觉焦点。
-- **色彩与显示规范**：
-  - 严格执行 7 色 Design Tokens 语义上色（`colorCode`）；
-  - 采用**“呼吸感浅色底 (50 级) + 语义边框 (200 级) + 深色高对比文本 (700/800 级)”**微卡片设计；
-  - 严格支持代课双视角（老师视角深紫红代课色 vs 家长视角保持原老师颜色）。
-
-**卡片信息密度与排版底线**：
-- 单卡目标 **4–5 行内容、约 120–150px 高**；390×812 手机视口一屏目标 **3–4 张**（家庭事项信息流按 120px 可展示 4 张）。
-- 推荐字段分工：① 类型徽标 + 标题 + 关键数字；② 对象 / 课程 + 短标签；③ 1–2 行必要摘要；④ 底部状态 + 紧凑行动按钮。
-- 去掉重复字段与低价值信息：不在卡内堆叠三列小统计、大段引用、重复页脚或大尺寸主按钮；长内容进入详情页。
-- 卡片正文不得低于 12px；标题 14px，关键数字 16–18px。`11px` 仅限 2.1 白名单微元素。
+**通用硬规则**：
+- 所有卡片容器统一 `box-border w-full`；常规列表卡严禁投影（`shadow-none`），轮廓由 1px 边框定义。
+- 白色只用于卡内子面（状态胶囊、图标底、子面板、白色次要按钮）、浮层与控件；首屏唯一焦点靠排版层级建立（18px 纯黑标题、加粗倒计时、Indigo 主按钮，必要时左侧 Indigo 细条），全屏焦点卡目标 1 张，严禁新增第四种卡面。
+- 除 7 色日历特例外，卡面颜色只允许上述三种 + 归档变体；emerald / indigo / purple / teal 只能出现在胶囊、图标、文字链、进度条与主按钮，严禁作卡面背景；rose / amber 按 2.2 第三层严格受控。
+- **7 色周历特例**：仅用于 M3A 单屏 7 列 45px 视口微卡片；采用“呼吸感浅底 (50) + 语义边框 (200) + 深色高对比文本 (700/800)”，严格按 `colorCode` 上色并支持代课双视角；全站其他列表严禁彩虹杂色。
+- **信息密度**：单卡目标 4–5 行、约 120–150px 高；390×812 一屏 3–4 张；字段分工为 ① 类型徽标 + 标题 + 关键数字 ② 对象/课程 + 短标签 ③ 1–2 行摘要 ④ 状态 + 紧凑行动按钮；正文 ≥12px，标题 14px，关键数字 16–18px，`11px` 仅限 2.1 白名单。
 
 #### 2.2.2 角色身份 Banner (Role Identity Banner)
 
@@ -207,8 +158,8 @@
 
 | 颜色标识 | `colorCode` 枚举 | 状态名称 (中/英) | 单元格微卡片样式 (Tailwind Tokens) | 徽标强调色 (Badge) | 单元格缩写/角标规则 | 适用视角与核心业务说明 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| 🟠 **橙色** | `ORANGE` | **固定位 / Fixed Slot** | `bg-amber-50 border-amber-300 text-amber-900` *(正式)*<br>`bg-amber-50/70 border-amber-400 border-dashed text-amber-800` *(续费预占 HOLD)* | `bg-amber-500 text-white` | 学员昵称前3~4字（如 `Alic`）<br>• 转让加注【转】<br>• 续费预占加注【预】 | **全端通用**：四周一轮买 4 排 4 的固定位正课（最高预占优先级）。到期前 72h 自动生成续费单并虚线预占（`HOLD`）。 |
-| 🟡 **黄色** | `YELLOW` | **临时课 / Temp Lesson** | `bg-yellow-50 border-yellow-300 text-yellow-900` | `bg-yellow-400 text-slate-900` | 学员昵称前3~4字（如 `BobZ`）<br>• 转让加注【转】 | **全端通用**：家长提前 1-7 天自主抢位预约的临时正课（支持单次连约 1~4 节）。 |
+| 🟠 **橙色** | `ORANGE` | **固定位 / Fixed Slot** | `bg-amber-50 border-amber-300 text-amber-900` *(正式)*<br>`bg-amber-50/70 border-amber-400 border-dashed text-amber-800` *(续费预占 HOLD)* | `bg-amber-500 text-white` | 学员昵称前3~4字（如 `Alic`）<br>• 更换学员加注【换】<br>• 续费预占加注【预】 | **全端通用**：四周一轮买 4 排 4 的固定位正课（最高预占优先级）。到期前 72h 自动生成续费单并虚线预占（`HOLD`）。 |
+| 🟡 **黄色** | `YELLOW` | **临时课 / Temp Lesson** | `bg-yellow-50 border-yellow-300 text-yellow-900` | `bg-yellow-400 text-slate-900` | 学员昵称前3~4字（如 `BobZ`）<br>• 更换学员加注【换】 | **全端通用**：家长提前 1-7 天自主抢位预约的临时正课（支持单次连约 1~4 节）。 |
 | 🔵 **蓝色** | `BLUE` | **被代课 / Substituted** | `bg-blue-50 border-blue-300 text-blue-900` | `bg-blue-500 text-white` | 学员昵称前3~4字 + 蓝色代课指示点 | **仅在【原被代课老师、班长、家长/学员】视图显示**：提示本节课由代课老师上，不计原老师课酬。点击可弹窗查看代课老师信息。 |
 | 🟣 **紫色** | `PURPLE` | **代上课 / Substituting** | `bg-purple-50 border-purple-300 text-purple-900` | `bg-purple-600 text-white` | 学员昵称前3~4字 + 紫色代课指示点 | **仅在【代课老师】视图显示**：提示替同事代课并计入本人周课酬，点击可直接查看学员档案留言板掌握交接进度。 |
 | ⚪ **灰色** | `GRAY` | **不可约 / Unavailable** | `bg-slate-100 border-slate-200 text-slate-600` | `bg-slate-200 text-slate-600` | 居中显示单字 **“休”** | **全端通用**：老师未开放授课的日常休息时段或已过期不可操作时段。 |
@@ -271,12 +222,12 @@
 
 ## 5. PWA 与端侧四级数据缓存策略 (PWA & Caching Hierarchy)
 
-系统以 **PWA (Progressive Web App)** 为标准交付形态（集成 `vite-plugin-pwa`，支持“添加到主屏幕 A2HS”独立窗口运行），端侧实施四级数据缓存架构：
+系统以 **PWA (Progressive Web App)** 为标准交付形态，即将接入 `vite-plugin-pwa`（Manifest + Service Worker，支持“添加到主屏幕 A2HS”独立窗口运行）；当前已实现 L2/L3 缓存，L1 Service Worker 待接入。端侧统一按四级缓存架构设计：
 
 | 缓存级别 | 适用数据对象 | 缓存介质与策略 | 失效与更新机制 |
 | :--- | :--- | :--- | :--- |
 | **L1: 强缓存 (App Shell)** | 静态资源、HTML 离线壳、字体、图标 | CacheStorage (`CacheFirst`) | 随应用发版更新（hash 指纹驱动） |
-| **L2: 静态字典与会话上下文** | 课程类型字典 (`course_types`)、老师价位字典 (`price_tiers` / `teacher_levels`)、当前账号身份、名下学员档案列表、`activeProfileId` | LocalStorage + Pinia (`StaleWhileRevalidate`) | 24 小时 TTL，或在用户切换档案/修改偏好时主动广播失效 |
+| **L2: 静态字典与会话上下文** | 价位档位字典 (`price_tiers`)、当前账号身份与角色上下文、名下学员档案列表、`activeProfileId`、`user_preferences` | LocalStorage + Pinia (`StaleWhileRevalidate`) | 24 小时 TTL，或在用户切换档案/修改偏好时主动广播失效 |
 | **L3: 业务只读快照与不可变流水** | 老师公开脱敏履历列表、当周 7 色已排课表视图快照；**以及已脱敏的不可变只读流水（M2B 课次清退记录、M3B 经办记录、状态流转历史与变动日志，及条件适用之出勤异常/授课历史/终态单据的近 90 天/2,000 条游标增量快照）** | IndexedDB `dream_pwa_l3_db` (`NetworkFirst` / Keyset 游标增量同步) | 基础快照弱网降级只读；不可变流水 0ms 端侧筛选排序 + 在线静默追平游标，离线标“离线只读 · 已同步时间”，超窗口冷历史在线回退服务端；登出强制清空 |
 | **L4: 绝对零离线 (强制在线)** | 购课单支付确认、退款单、向平台转账单、排课并发抢位 (`SELECT ... FOR UPDATE`) | **严禁缓存 (`NetworkOnly`)** | 断网状态下操作按钮强制置灰阻断，Toast 提示“离线模式不可用” |
 
@@ -310,38 +261,29 @@
 为保障教育 SaaS 系统的专业度与亲和力，严禁在前端 UI 出现带有威权感、金融惩罚感或粗糙运营黑话的内部词汇。
 
 ### 7.1 敏感词屏蔽与前端脱敏映射红线
-- **严禁使用“自负盈亏 / 承包 / 抽佣”**：此类内部商务合作词汇一律不呈现在小班列表、卡片标题或导航栏。统一采用“小班管理”、“小班运营核算”、“平台服务分成比例”。
-- **严禁使用“已熔断 / 阶梯熔断 / 锁死”**：严禁在待上课卡片、协议提示中使用金融惩罚感词汇。统一转化为客观教学状态：“开课准备中”、“已进入授课准备期（开课前 3 小时内不可退改）”、“开课前 3 小时授课保障期”。
-- **严禁使用“平台最高管控 / 自家孩子私域”**：金刚位与工作台导航一律使用用户端语言，分别映射为“教务统筹 / 平台统筹”与“我的孩子 / 家庭课表”。
-- **严禁使用“抢占 / 散客 / 冲退”**：预约冲突提示使用“原学员续费专属优先期（72小时保护中）”，退课记录使用“课次退回 / 核销”。
+- 内部商务词、金融惩罚词与运营黑话的完整禁用/替代表统一见 [`docs/GLOSSARY.md`](./docs/GLOSSARY.md) §5；前端只使用表中的用户端语言。
 
 ### 7.2 按钮禁用与提示文案 (UX Copywriting)
 - 当按钮不可用时，必须**置灰禁用**并在点击或 Hover 时提供客观温和的 Tooltip 引导，禁止使用“物理锁死”、“强行拦截”等生硬字眼。
 
 ### 7.3 终端文案去工程代号与业务动线铁律 (Zero Developer-Jargon)
-- **严禁工程代号暴露**：严禁在面向终端用户的所有页面、按钮、弹窗、空状态引导或 Toast 中出现内部工程模块代号（如 `M0`~`M5`、`M1C`、`M3A` 等）或研发过程措辞（如“原型”、“打开Mx原型”、“见 Mxx”）。
-- **核心按钮文案收敛规约**：
-  - 【本机打开】/【打开 ClassIn】统一规范为 **【进入Classin】**；
-  - 【7 色网格】统一规范为 **【课表】**；
-  - 【打开 M1C】统一规范为 **【进入约课大厅】**；
-  - 【打开 M3A】/【M3A 完整日历】统一规范为 **【查看完整课表】**；
-  - 【打开 M4 通知原型】统一规范为 **【进入通知中心】**；
-  - 【去 M5A】统一规范为 **【资金移交】** / **【处理资产移交】**。
+- 严禁工程代号与研发过程措辞暴露（完整禁用词见 GLOSSARY §5）。
+- **核心按钮文案收敛**：
+
+| 旧文案 | 标准文案 |
+| :--- | :--- |
+| 【本机打开】/【打开 ClassIn】 | **【进入Classin】** |
+| 【7 色网格】 | **【课表】** |
+| 【打开 M1C】 | **【进入约课大厅】** |
+| 【打开 M3A】/【M3A 完整日历】 | **【查看完整课表】** |
+| 【打开 M4 通知原型】 | **【进入通知中心】** |
+| 【去 M5A】 | **【资金移交】** / **【处理资产移交】** |
 
 ### 7.4 界面底层技术词汇物理消解 (Elimination of Technical Jargon)
-- **底层架构与协议词汇零容忍**：严禁在面向用户的任何界面出现通信协议、异步队列或底层基础设施名称：
-  - ❌ `站内信 · 双语` $\rightarrow$ ✅ **`系统通知`** / **`通知中心`**
-  - ❌ `SSE 在线 · 5 秒推送` $\rightarrow$ ✅ **`服务连接正常`** / **`实时在线`**
-  - ❌ `task-relay 异步任务 / 邮件重试失败` $\rightarrow$ ✅ **`邮件发送中`** / **`邮件重发待处理`**
-  - ❌ `通信基础设施 / 通信风控` $\rightarrow$ ✅ **`消息通知服务`**
-  - ❌ `ClassIn A-302` $\rightarrow$ ✅ **`ClassIn 教室 A-302`**（标明是上课教室）
-  - ❌ `00:14:36 · 距开课` $\rightarrow$ ✅ **`00:14:36 · 距上课`**（生活化表述）
+- 完整禁用/替代映射见 GLOSSARY §5；严禁在面向用户的任何界面出现通信协议、异步队列或底层基础设施名称。
 
 ### 7.5 通知等级隐蔽化与自然业务表达 (Notification Tier De-quantification)
-- **前后端解耦铁律**：后端保留 `LEVEL_1` / `LEVEL_2` / `LEVEL_3` 技术调度分级，但在前端面向所有用户（含管理端监控）的视口中，**100% 物理禁止展示“一级/二级/三级”、“三级紧急”、“二级必达”等技术编号词**；
-- **业务自然语义映射**：
-  - 突发变故消息统一打标为 **`[紧急]`** 或 **`[重要]`**，并结合业务类型呈现（如 **`[课程变动]`**、**`[代课安排]`**、**`[退款通知]`**）；
-  - 副标题使用自然口吻陈述事实（如“老师因急事请假，已指派代课老师”），严禁自嗨式提示“含 1 条三级紧急通知”。
+- 后端保留 `LEVEL_1/2/3` 技术调度分级；前端 100% 禁止等级编号词，统一用 `[紧急]` / `[重要]` + 业务类型（`[课程变动]` / `[代课安排]` / `[退款通知]`），副标题用自然事实陈述（如“老师因急事请假，已指派代课老师”）。
 
 ### 7.6 仪表盘卡片信息去重与单一事实原则 (Card Field Deduplication Standard)
 - **严禁信息复读**：卡片各槽位（Tag / Title / Sub / Body / Foot）必须严格分工，同一词汇或同义时效表达严禁在单张卡片内出现超过 1 次；
@@ -372,7 +314,6 @@
 | **M4 消息通知** | 二级页 | **消息中心** / `Notification Center` | *（无副标题，留白）* | `[全部标为已读]` |
 | **M5A 周转账单** | 二级页 | **班长周转账单** / `Weekly Transfer` | 可选展示周期如 `2026年第46周归集单` | 🔔 铃铛 (未读红点) |
 | **M5B 老师课酬单** | 二级页 | **老师课酬结算** / `Weekly Settlement`| 老师端可选带英文对照节数说明 | 🔔 铃铛 (未读红点) |
-| **M1D 简易留言板** | 二级页 | **家校留言板** / `Student Notes` | 可选展示学员名如 `Alice 的学习备忘` | 🔔 铃铛 (未读红点) |
 
 ### 7.8 全局术语一致性铁律 (`docs/GLOSSARY.md` SSOT)
 - 所有前端 UI 文案与 `vue-i18n` 语言包（`zh-CN` / `en-US`）**必须 100% 对齐 [`docs/GLOSSARY.md`](./docs/GLOSSARY.md)**：
@@ -385,17 +326,16 @@
 
 ### 8.1 按钮与筛选控件全站统一规范 (Button Hierarchy & Filter Controls Standard)
 
-- **痛点与治理目标**：
-  - 彻底收敛各页面中筛选控件形态割裂与按钮分级混乱问题，建立全站唯一的**“按钮与动作分级表 + 标准筛选分段器”**工程规范。
+- 全站统一使用下方**按钮与动作分级表 + 标准筛选分段器**，禁止自造第三套按钮/筛选样式。
 
 #### 1. 按钮与卡内动作分级规范 (Button & In-Card Action Hierarchy)
 | 按钮级别 | 适用场景 | 标准 Tailwind 类名 | 视觉表现与交互规范 |
 | :--- | :--- | :--- | :--- |
-| **主要按钮 (Primary CTA)** | 表单最终提交、确认收款、确认排课、购课结案 | `bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl h-11 px-5 font-semibold text-[16px] shadow-sm active:scale-[0.98] transition-all` | 全屏/弹窗内唯一焦点主按钮（允许极轻 `shadow-sm` 提升可点感，卡片仍保持 `shadow-none`）；严禁单屏多个主按钮并列。 |
-| **次要按钮 (Secondary Action)** | 取消、返回、修改草稿、查看修改日志、重置筛选 | `border border-slate-300 bg-white text-slate-800 hover:bg-slate-50 rounded-xl h-11 px-4 font-medium text-[14px] active:bg-slate-100 transition-colors` | 白底深灰字，与主按钮平权并列，严禁使用弱对比灰字。 |
-| **破坏性按钮 (Danger / Destructive)** | 提前结课解散、作废单据、清退课次、拒绝退款 | `border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 rounded-xl h-11 px-4 font-semibold text-[14px]` 或确认终态时的 `bg-rose-600 text-white` | 浅红警示底配深红字，点击强二次确认，防止误触。 |
-| **卡内紧凑小按钮 (Compact In-Card Action Pill)** | **卡片内触发待办核销、审批、调度或对象选取等状态变更动作**（如 `指派代课`、`确认收款`、`立即排课`、`选取`） | 统一 `h-7 rounded-lg px-2.5 text-[12px] font-bold whitespace-nowrap transition`：<br>• 浅红紧急卡：`border border-rose-200 bg-white text-rose-700 hover:bg-rose-50`<br>• 浅黄提醒卡：`border border-amber-300 bg-white text-amber-900 hover:bg-amber-50`<br>• 中性卡直接操作：`border border-indigo-200 bg-indigo-50/80 text-indigo-700 hover:bg-indigo-100/70` | 高度固定 `28px`，视觉抓手明确、不挤占卡片高度；单张卡片右侧最多放 1 个紧凑小按钮。 |
-| **文字链动作 (Text Link Action)** | **卡片内纯跳转 / 只读查看 / 无业务状态变更**（如 `查看详情 →`、`学员档案 →`、`进入 ClassIn →`） | `inline-flex items-center gap-0.5 text-[12px] font-semibold text-indigo-600 hover:text-indigo-700 whitespace-nowrap hover:underline` | 紧凑轻量带箭头指示，仅用于只读穿透与跳转，严禁对需要审批/核销的待办主动作降格用纯文字链。 |
+| **主要按钮 (Primary CTA)** | 表单最终提交、确认收款、确认排课、购课结案 | `bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl h-11 px-5 font-semibold text-[16px] shadow-sm active:scale-[0.98] transition-all` | 全屏/弹窗内唯一焦点主按钮；允许极轻 `shadow-sm`，卡片仍 `shadow-none`；严禁单屏多个主按钮并列。 |
+| **次要按钮 (Secondary Action)** | 取消、返回、修改草稿、查看修改日志、重置筛选 | `border border-slate-300 bg-white text-slate-800 hover:bg-slate-50 rounded-xl h-11 px-4 font-medium text-[14px] active:bg-slate-100 transition-colors` | 白底深灰字，与主按钮平权；严禁弱对比灰字。 |
+| **破坏性按钮 (Danger / Destructive)** | 提前结课解散、作废单据、清退课次、拒绝退款 | `border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 rounded-xl h-11 px-4 font-semibold text-[14px]` 或确认终态时的 `bg-rose-600 text-white` | 浅红警示底配深红字；点击强二次确认。 |
+| **卡内紧凑小按钮 (Compact In-Card Action Pill)** | **卡片内触发待办核销、审批、调度或对象选取等状态变更动作**（如 `指派代课`、`确认收款`、`立即排课`、`选取`） | 统一 `h-7 rounded-lg px-2.5 text-[12px] font-bold whitespace-nowrap transition`：<br>• 浅红紧急卡：`border border-rose-200 bg-white text-rose-700 hover:bg-rose-50`<br>• 浅黄提醒卡：`border border-amber-300 bg-white text-amber-900 hover:bg-amber-50`<br>• 中性卡直接操作：`border border-indigo-200 bg-indigo-50/80 text-indigo-700 hover:bg-indigo-100/70` | 高度固定 `28px`；单张卡片右侧最多 1 个。 |
+| **文字链动作 (Text Link Action)** | **卡片内纯跳转 / 只读查看 / 无业务状态变更**（如 `查看详情 →`、`学员档案 →`、`进入 ClassIn →`） | `inline-flex items-center gap-0.5 text-[12px] font-semibold text-indigo-600 hover:text-indigo-700 whitespace-nowrap hover:underline` | 仅用于只读穿透与跳转；需要审批/核销的待办主动作不得降格为文字链。 |
 
 #### 2. 状态筛选分段器全站统一标准 (Segmented Filter Pills Standard)
 - **唯一色彩两态铁律（严禁混用 Indigo 或带边框方盒）**：
@@ -413,16 +353,14 @@
 
 ### 8.2 页面容器与承载形式决策矩阵：弹窗 (Modal) 与独立详情页 (Dedicated Page) 权能边界
 
-- **痛点与治理目标**：
-  - 目前某些重度单据详情（如购课单、退款单、转账单、课酬单）在部分实现中被错误塞入了居中弹窗（Modal），造成移动端视口内“盒中盒双滚动条”、信息严重挤压变形、无法直链分享、刷新丢失上下文及误触遮罩导致表单关闭；
-  - 必须对全系统所有交互场景实施**“独立全屏页 (Page) vs 底部滑出抽屉 (Drawer) vs 居中轻量弹窗 (Modal)”的三分法物理隔离**。
+- 全系统交互场景按 **独立全屏页 (Page) / 底部滑出抽屉 (Drawer) / 居中轻量弹窗 (Modal)** 三分法物理隔离；重度单据详情严禁塞入居中弹窗。
 
 #### 1. 交互容器承载形式决策矩阵 (Modal vs Drawer vs Page Matrix)
 
 | 场景类型 | 必须采用的容器形态 | 适用业务场景清单 | 设计红线与技术约束 |
 | :--- | :---: | :--- | :--- |
 | **单据详情与重度台账 (Documents & Ledgers)** | **独立全屏页**<br>`Dedicated Page`<br>(拥有独立路由) | • **M2A 购课单详情与课次拆解页** (`/orders/:id`)<br>• **M2B 退款单审批与资产清算流** (`/refunds/:id`)<br>• **M5A 班长周转账单双视角核算详情** (`/transfers/:id`)<br>• **M5B 老师课酬单节数与薪酬对账详情** (`/settlements/:id`)<br>• **M1C 小班运营、排期总览与修改日志页** (`/classes/:id`)<br>• **M3D 沉浸式专用批量排课工作台** (`/scheduling/workbench`) | **严禁使用居中弹窗！**<br>• 必须拥有专属 URL 路由，支持浏览器前进/后退与深度链接直达；<br>• 顶栏常驻 `< 返回` 按钮；<br>• 单页自然竖向纵深流动，杜绝视口内盒中盒双重滚动条。 |
-| **高频日历单步操作 (Cell Operations)** | **底部滑出抽屉**<br>`Bottom Sheet Drawer`<br>(自底向上滑出) | • M3A 日历单元格点击交互（进教室、挪位、请假、代办转让）<br>• 日历空闲格轻量约课（25/50min，占 1~2 个 30 分钟格）<br>• 老师 1~12 节批量请假报备抽屉<br>• 班长/老师切换多师负荷抽屉 | • 高度自适应（最大不超过屏幕高度的 85%）；<br>• 顶部常驻浅灰拖动把手条（Drag Handle）；<br>• 就地秒级闭环，点击背景遮罩或下滑平滑关闭，视口保持在原日历网格位置。 |
+| **高频日历单步操作 (Cell Operations)** | **底部滑出抽屉**<br>`Bottom Sheet Drawer`<br>(自底向上滑出) | • M3A 日历单元格点击交互（进教室、挪位、请假、更换实际上课学员）<br>• 日历空闲格轻量约课（25/50min，占 1~2 个 30 分钟格）<br>• 老师 1~12 节批量请假报备抽屉<br>• 班长/老师切换多师负荷抽屉 | • 高度自适应（最大不超过屏幕高度的 85%）；<br>• 顶部常驻浅灰拖动把手条（Drag Handle）；<br>• 就地秒级闭环，点击背景遮罩或下滑平滑关闭，视口保持在原日历网格位置。 |
 | **轻量确认与短输入 (Lightweight Modals)** | **居中紧凑弹窗**<br>`Center Modal`<br>(小巧卡片浮层) | • **破坏性操作二次确认**（提前结课解散承诺确认、作废单据确认）<br>• **极短字段单步录入**（管理员通道 B 特批急病请假原因录入框）<br>• **ClassIn 教室二维码/教室号扫码弹窗**<br>• **单张打款凭证大图灯箱预览** (`Lightbox`) | **严格白名单制，禁止塞入长列表！**<br>• 最大宽度严格限制在 340px ~ 360px；<br>• 单弹窗内容高度严禁超过首屏 60%，禁止弹窗内部产生滚动条；<br>• 包含清晰的标题、简短后果说明与【取消】/【确定】双按钮。 |
 
 #### 2. 单据详情页标准化布局规范 (Dedicated Document Page Layout)
@@ -448,7 +386,7 @@
 1. **浅灰画布 + 分组白卡容器**：表单页底层画布使用 `bg-slate-50`，按业务逻辑将字段拆入多个独立白卡（`rounded-2xl border border-slate-200/80 bg-white p-4 space-y-3.5`），卡间 `space-y-3`，层次清晰。
 2. **分组序号圆标**：每个白卡顶部的分组标题统一左侧带序号圆徽标（`h-5 w-5 rounded-full bg-indigo-50 text-indigo-600 text-[11px] font-bold grid place-items-center`）+ `text-[14px] font-bold text-slate-900`（如 `1. 学员与课程`、`2. 课次与计价`）。
 3. **呼吸感输入控件**：单行输入与选择框常态 `h-11 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 text-[16px] text-slate-900 outline-none transition`（`16px` 踩准 iOS Safari 防自动缩放底线），聚焦态切为 `focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-500/15`。
-4. **触感选项卡或抽屉取代原生下拉框**：2~4 个高频枚举选项（如班型、套餐、收款方式）优先使用 `grid-cols-2 gap-2` 紧凑选项卡（未选 `border border-slate-200 bg-slate-50/60 text-slate-700`；选中 `border-indigo-500 bg-indigo-50/60 ring-1 ring-indigo-500 text-indigo-950` + 右上角选中勾）；超过 4 个选项或选人/选课件/选档位等表单选择，**严禁使用原生 `<select>`**，统一点击选择框唤起**底部滑出抽屉 (`Bottom Sheet Drawer`)** 完成点选。
+4. **触感选项卡或抽屉取代原生下拉框**：2~4 个高频枚举用 `grid-cols-2 gap-2` 紧凑选项卡（未选 `border border-slate-200 bg-slate-50/60 text-slate-700`；选中 `border-indigo-500 bg-indigo-50/60 ring-1 ring-indigo-500 text-indigo-950` + 右上角选中勾）；超过 4 个或选人/选课件/选档位统一走 §8.1.2 触发器 + 底部抽屉，严禁原生 `<select>`（§8.6）。
 5. **实时试算摘要卡 + 吸底主提交栏**：金额/课次等试算汇总区采用柔色摘要卡（`rounded-2xl border border-indigo-200/80 bg-indigo-50/50 p-3.5`）突出大数字；底部常驻吸底提交栏（`bg-white/95 border-t border-slate-200/80 p-3`）承载全宽 `h-11 bg-indigo-600 text-[16px]` 主 CTA。
 
 ---

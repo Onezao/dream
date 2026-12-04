@@ -4,6 +4,13 @@
 
 本文档是 Dream 项目编写 `docs/tdd/*.md` 技术设计文档（TDD / Tech Spec）的唯一架构与选型基线，配合全局技能 `technical-design-doc-creator` 共同约束所有模块的技术方案设计。
 
+> **TL;DR（5 行速览）**
+> 1. Docs First：先有已评审 PRD，再写 TDD；统一放 `docs/tdd/m{模块}_{slug}.md`。
+> 2. 技术选型固定：Fastify + Zod、PostgreSQL + `DatabaseService`、`auth-core` 仅认证。
+> 3. 服务端缓存用整点分钟无定时器；PWA 四级缓存；列表按 A/B/C/D 模式选型。
+> 4. 异步与通知统一 TaskRelay + Notification/SSE；文件走 S3 预签名 + `vue-cropper`。
+> 5. TDD 必含 C-S-M 职责、Mermaid 时序、Zod 契约、DDL、风险、监控/回滚、自检表。
+
 ---
 
 ## 1. 归档规范与设计原则
