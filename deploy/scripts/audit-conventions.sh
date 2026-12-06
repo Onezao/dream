@@ -73,4 +73,9 @@ if [ -n "$CROSS_PKG_LEAK" ]; then
   exit 1
 fi
 
+# 6. Verify @topeetop/dream-core version bump & downstream sync when core changed
+if [ -f "scripts/sync-core-version.mjs" ]; then
+  node scripts/sync-core-version.mjs --check
+fi
+
 echo "✅ Audit Passed. Code complies with Dream engineering standards."

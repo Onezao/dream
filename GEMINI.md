@@ -40,6 +40,7 @@
 - **Vue 页面门禁**：改 `dream-frontend/src/views/**/*.vue` 前必须读 `DESIGN.md` §7/§8、`docs/GLOSSARY.md` 与对应 `prototype/*.html`；弹窗/抽屉/表单必须复用 `components/ui/` 的 `DreamBottomSheet` / `DreamModal` / `DreamDrawerSelect` / `DreamFormInput` / `DreamButton`；收尾必须通过 `npm run audit:ui --workspace=@topeetop/dream-frontend`（含禁用视图内手写 `fixed inset-0`）。
 - **DB 迁移同步**：改 `db-schema/` 后、启动本地服务或联调前，必须确认本地库已执行最新 `migration_vxxx.sql`（详见 `docs/CODING_STANDARDS.md` §3.5）。
 - **Git 门禁**：重大重构/中大型功能必须提醒用户建 `feat/*` 或 `refactor/*` 分支，禁止直接大规模提交 `main`；使用 Conventional Commits（`feat:` / `fix:` / `refactor:` / `chore:` / `docs:`）；**未经用户确认严禁执行 `git add` / `commit` / `push` / `tag`**。
+- **Core 版本联动门禁**：调用通用 `git-master`（或准备提交/打 Tag）前，必须先执行 `npm run core:check`；若 `dream-core/src/**/*.ts`、构建配置或 `dream-core/package.json` 元数据自上次升版以来有变动，或下游依赖不一致，必须先执行 `npm run core:sync` 递增 `dream-core` 版本并同步更新 `dream-backend`、`dream-worker` 与根 `package-lock.json`。
 - **依赖同步**：修改 `package.json` 后必须调用 `dependency-sync`。
 - **规范文档同步门禁**：修改 `DESIGN.md`、`docs/BUSINESS_RULES.md`、`docs/CODING_STANDARDS.md`、`docs/TDD_STANDARDS.md`、`docs/GLOSSARY.md`、`docs/USER_GUIDE_STANDARDS.md`、`docs/prd/*.md`、`docs/tdd/*.md` 的章节标题或编号后，必须同步更新 `docs/CONTEXT_MAP.md`，并在收尾前运行 `npm run docs:check`；未通过不得声称完成。
 - **构建/测试命令顺序**：必须 `npm run build --workspace=...` / `npm test --workspace=...`，禁止 `npm --workspace=... run build`。

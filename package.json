@@ -19,6 +19,8 @@
     "dev:frontend": "npm run dev --workspace=@topeetop/dream-frontend",
     "dev:worker": "npm run dev --workspace=@topeetop/dream-worker",
     "build:core": "npm run build --workspace=@topeetop/dream-core",
+    "core:check": "node scripts/sync-core-version.mjs --check",
+    "core:sync": "node scripts/sync-core-version.mjs --sync",
     "docs:check": "node scripts/check-context-map.mjs"
   },
   "keywords": [
