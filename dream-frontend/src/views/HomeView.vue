@@ -65,12 +65,20 @@
           <div class="flex items-center justify-between gap-3">
             <div class="flex items-center gap-3 min-w-0">
               <div class="relative w-12 h-12 rounded-full overflow-hidden bg-white border border-slate-200 shrink-0 flex items-center justify-center">
-                <img
+                <button
                   v-if="profileStore.activeProfile.avatarUrl"
-                  :src="profileStore.activeProfile.avatarUrl"
-                  class="w-full h-full object-cover"
-                  :alt="profileStore.activeProfile.nickname"
-                />
+                  type="button"
+                  class="h-full w-full cursor-pointer"
+                  :title="t('common.clickToZoom')"
+                  :aria-label="t('common.clickToZoom')"
+                  @click="avatarPreviewVisible = true"
+                >
+                  <img
+                    :src="profileStore.activeProfile.avatarUrl"
+                    class="w-full h-full object-cover"
+                    :alt="profileStore.activeProfile.nickname"
+                  />
+                </button>
                 <span v-else class="text-base font-bold text-indigo-700">
                   {{ profileStore.activeProfile.surnameInitial || 'D' }}
                 </span>
@@ -145,18 +153,23 @@
         </DreamButton>
       </div>
     </DreamCard>
+    <DreamImagePreviewModal
+      v-model:visible="avatarPreviewVisible"
+      :src="profileStore.activeProfile?.avatarUrl || ''"
+      :title="profileStore.activeProfile?.nickname || ''"
+    />
   </main>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRouter } from 'vue-router';
 import { Icon as TIcon, Toast } from 'tdesign-mobile-vue';
 import { useAuthStore } from '../stores/auth';
 import { useWorkspaceStore } from '../stores/workspace';
 import { useProfileStore } from '../stores/profile';
-import { DreamButton, DreamCard } from '../components/ui';
+import { DreamButton, DreamCard, DreamImagePreviewModal } from '../components/ui';
 import type { StudentGender } from '../types';
 
 interface QuickActionItem {
@@ -171,6 +184,7 @@ const router = useRouter();
 const authStore = useAuthStore();
 const workspaceStore = useWorkspaceStore();
 const profileStore = useProfileStore();
+const avatarPreviewVisible = ref(false);
 
 const currentRole = computed(() =>
   authStore.dreamContext ? authStore.primaryRole : workspaceStore.currentWorkspace

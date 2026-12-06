@@ -9,10 +9,17 @@ import {
   FileAccessGuardPort,
   FileStorageService,
   IdentityContextService,
+  MonitorProfileMapper,
   RoleResolutionSnapshot,
+  StudentProfileMapper,
+  StudentProfileRecord,
   SystemConfigService,
 } from '@topeetop/dream-core';
-import { authenticatedUserFileGuard, buildApp } from '../src/app.js';
+import {
+  authenticatedUserFileGuard,
+  buildApp,
+  createDreamFileAccessGuard,
+} from '../src/app.js';
 import { resetConfigCache } from '../src/config/env.config.js';
 import { resetIdentityContextService } from '../src/middlewares/auth.middleware.js';
 
@@ -154,6 +161,41 @@ describe('Infra Files & System Configs Routes Tests', () => {
       expect(body.data.key).toBe('dream/students/avatars/2026/12/01/abc123def456.webp');
       expect(body.data.isPrivate).toBe(false);
     });
+
+    it('accepts teacher_classin_qr with image/webp contentType', async () => {
+      mockIdentityService.resolveRolesFromCache.mockResolvedValueOnce(ordinaryAdminSnapshot);
+      mockFileStorageService.createUploadUrl.mockResolvedValueOnce({
+        uploadUrl: 'https://s3.example.com/upload-qr',
+        key: 'private/dream/teachers/qr/202612/06/qr1234567890.webp',
+        isPrivate: true,
+        publicUrl: null,
+        expiresInSeconds: 300,
+      });
+
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/dream/v1/files/upload-url',
+        headers: {
+          authorization: 'Bearer mock-access-token',
+          'x-account-id': 'accOrdinary1',
+        },
+        payload: {
+          bizType: 'teacher_classin_qr',
+          contentType: 'image/webp',
+          fileSizeBytes: 51200,
+        },
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(mockFileStorageService.createUploadUrl).toHaveBeenCalledWith('accOrdinary1', {
+        bizType: 'teacher_classin_qr',
+        contentType: 'image/webp',
+        fileSizeBytes: 51200,
+      });
+      const body = res.json();
+      expect(body.data.isPrivate).toBe(true);
+      expect(body.data.publicUrl).toBeNull();
+    });
   });
 
   describe('2. /api/dream/v1/files/read-url', () => {
@@ -273,6 +315,240 @@ describe('Infra Files & System Configs Routes Tests', () => {
         expect(mockFileStorageService.createPrivateReadUrl).toHaveBeenCalledTimes(1);
       } finally {
         await productionLikeApp.close();
+      }
+    });
+
+    it('enforces student_classin_qr ownership and role checks via createDreamFileAccessGuard', async () => {
+      const mockStudentMapper = {
+        findById: jest.fn(),
+        hasMonitorDynamicAccess: jest.fn(),
+      } as unknown as jest.Mocked<StudentProfileMapper>;
+      const mockMonitorMapper = {
+        findById: jest.fn(),
+      } as unknown as jest.Mocked<MonitorProfileMapper>;
+
+      const dreamGuard = createDreamFileAccessGuard({
+        identityService: mockIdentityService,
+        studentProfileMapper: mockStudentMapper,
+        monitorProfileMapper: mockMonitorMapper,
+      });
+
+      const guardedApp = await buildApp({
+        skipDbInit: true,
+        identityService: mockIdentityService,
+        fileStorageService: mockFileStorageService,
+        fileAccessGuard: dreamGuard,
+        mountAuthPlugin: false,
+        mountNotificationPlugin: false,
+      });
+      await guardedApp.ready();
+
+      const monitorSnapshot: RoleResolutionSnapshot = {
+        accountId: 'accMonitor01',
+        primaryRole: 'monitor',
+        effectiveRoles: ['monitor', 'parent'],
+        adminAccount: null,
+        monitorProfile: { id: 'monProf00001', displayName: 'Monitor A', status: 'ACTIVE' },
+        teacherProfile: null,
+      };
+      const teacherSnapshot: RoleResolutionSnapshot = {
+        accountId: 'accTeacher01',
+        primaryRole: 'teacher',
+        effectiveRoles: ['teacher'],
+        adminAccount: null,
+        monitorProfile: null,
+        teacherProfile: { id: 'tchProf00001', displayName: 'Teacher A', status: 'ACTIVE' },
+      };
+
+      const qrKey = 'private/dream/students/qr/202612/06/qr001.webp';
+
+      const activeStudent = {
+        id: 'stuProf00001',
+        accountId: 'accParent001',
+        status: 'ACTIVE',
+        trialOwnerMonitorId: null,
+        classinQrKey: qrKey,
+      } as unknown as StudentProfileRecord;
+
+      const unboundTrialStudent = {
+        id: 'stuTrial0001',
+        accountId: null,
+        status: 'UNBOUND',
+        trialOwnerMonitorId: 'monProf00001',
+        classinQrKey: qrKey,
+      } as unknown as StudentProfileRecord;
+
+      try {
+        // 1. Owning parent allowed
+        mockIdentityService.resolveRolesFromCache.mockResolvedValue(parentSnapshot);
+        mockStudentMapper.findById.mockResolvedValueOnce(activeStudent);
+        mockFileStorageService.createPrivateReadUrl.mockResolvedValueOnce({
+          readUrl: 'https://s3-private.example.com/qr-parent',
+          key: qrKey,
+          expiresInSeconds: 180,
+        });
+        const parentRes = await guardedApp.inject({
+          method: 'POST',
+          url: '/api/dream/v1/files/read-url',
+          headers: { authorization: 'Bearer mock-access-token', 'x-account-id': 'accParent001' },
+          payload: { key: qrKey, resourceType: 'student_classin_qr', resourceId: 'stuProf00001' },
+        });
+        expect(parentRes.statusCode).toBe(200);
+
+        // 2. Non-owning parent forbidden
+        mockIdentityService.resolveRolesFromCache.mockResolvedValue({
+          ...parentSnapshot,
+          accountId: 'accOtherParent',
+        });
+        mockStudentMapper.findById.mockResolvedValueOnce(activeStudent);
+        const otherParentRes = await guardedApp.inject({
+          method: 'POST',
+          url: '/api/dream/v1/files/read-url',
+          headers: { authorization: 'Bearer mock-access-token', 'x-account-id': 'accOtherParent' },
+          payload: { key: qrKey, resourceType: 'student_classin_qr', resourceId: 'stuProf00001' },
+        });
+        expect(otherParentRes.statusCode).toBe(403);
+        expect(otherParentRes.json().code).toBe('FORBIDDEN');
+
+        // 3. Associated monitor (UNBOUND trial owner) allowed
+        mockIdentityService.resolveRolesFromCache.mockResolvedValue(monitorSnapshot);
+        mockStudentMapper.findById.mockResolvedValueOnce(unboundTrialStudent);
+        mockFileStorageService.createPrivateReadUrl.mockResolvedValueOnce({
+          readUrl: 'https://s3-private.example.com/qr-trial-mon',
+          key: qrKey,
+          expiresInSeconds: 180,
+        });
+        const trialMonRes = await guardedApp.inject({
+          method: 'POST',
+          url: '/api/dream/v1/files/read-url',
+          headers: { authorization: 'Bearer mock-access-token', 'x-account-id': 'accMonitor01' },
+          payload: { key: qrKey, resourceType: 'student_classin_qr', resourceId: 'stuTrial0001' },
+        });
+        expect(trialMonRes.statusCode).toBe(200);
+
+        // 4. Associated monitor (ACTIVE dynamic access) allowed
+        mockStudentMapper.findById.mockResolvedValueOnce(activeStudent);
+        mockMonitorMapper.findById.mockResolvedValueOnce({
+          id: 'monProf00001',
+          accountId: 'accMonitor01',
+          status: 'ACTIVE',
+          displayName: 'Monitor A',
+        } as NonNullable<Awaited<ReturnType<MonitorProfileMapper['findById']>>>);
+        mockStudentMapper.hasMonitorDynamicAccess.mockResolvedValueOnce(true);
+        mockFileStorageService.createPrivateReadUrl.mockResolvedValueOnce({
+          readUrl: 'https://s3-private.example.com/qr-active-mon',
+          key: qrKey,
+          expiresInSeconds: 180,
+        });
+        const activeMonRes = await guardedApp.inject({
+          method: 'POST',
+          url: '/api/dream/v1/files/read-url',
+          headers: { authorization: 'Bearer mock-access-token', 'x-account-id': 'accMonitor01' },
+          payload: { key: qrKey, resourceType: 'student_classin_qr', resourceId: 'stuProf00001' },
+        });
+        expect(activeMonRes.statusCode).toBe(200);
+        expect(mockMonitorMapper.findById).toHaveBeenCalledWith('monProf00001');
+        expect(mockStudentMapper.hasMonitorDynamicAccess).toHaveBeenCalledWith(
+          'monProf00001',
+          'accMonitor01',
+          'stuProf00001'
+        );
+
+        // 5. Unassociated monitor forbidden (hasMonitorDynamicAccess -> false)
+        mockStudentMapper.findById.mockResolvedValueOnce(activeStudent);
+        mockMonitorMapper.findById.mockResolvedValueOnce({
+          id: 'monProf00001',
+          accountId: 'accMonitor01',
+          status: 'ACTIVE',
+          displayName: 'Monitor A',
+        } as NonNullable<Awaited<ReturnType<MonitorProfileMapper['findById']>>>);
+        mockStudentMapper.hasMonitorDynamicAccess.mockResolvedValueOnce(false);
+        const unassocMonRes = await guardedApp.inject({
+          method: 'POST',
+          url: '/api/dream/v1/files/read-url',
+          headers: { authorization: 'Bearer mock-access-token', 'x-account-id': 'accMonitor01' },
+          payload: { key: qrKey, resourceType: 'student_classin_qr', resourceId: 'stuProf00001' },
+        });
+        expect(unassocMonRes.statusCode).toBe(403);
+        expect(unassocMonRes.json().code).toBe('FORBIDDEN');
+
+        // 5b. Missing monitor profile forbidden
+        mockStudentMapper.hasMonitorDynamicAccess.mockClear();
+        mockStudentMapper.findById.mockResolvedValueOnce(activeStudent);
+        mockMonitorMapper.findById.mockResolvedValueOnce(null);
+        const missingMonRes = await guardedApp.inject({
+          method: 'POST',
+          url: '/api/dream/v1/files/read-url',
+          headers: { authorization: 'Bearer mock-access-token', 'x-account-id': 'accMonitor01' },
+          payload: { key: qrKey, resourceType: 'student_classin_qr', resourceId: 'stuProf00001' },
+        });
+        expect(missingMonRes.statusCode).toBe(403);
+        expect(missingMonRes.json().code).toBe('FORBIDDEN');
+        expect(mockStudentMapper.hasMonitorDynamicAccess).not.toHaveBeenCalled();
+
+        // 5c. RESIGNED monitor forbidden
+        mockStudentMapper.findById.mockResolvedValueOnce(activeStudent);
+        mockMonitorMapper.findById.mockResolvedValueOnce({
+          id: 'monProf00001',
+          accountId: 'accMonitor01',
+          status: 'RESIGNED',
+          displayName: 'Monitor A',
+        } as NonNullable<Awaited<ReturnType<MonitorProfileMapper['findById']>>>);
+        const resignedMonRes = await guardedApp.inject({
+          method: 'POST',
+          url: '/api/dream/v1/files/read-url',
+          headers: { authorization: 'Bearer mock-access-token', 'x-account-id': 'accMonitor01' },
+          payload: { key: qrKey, resourceType: 'student_classin_qr', resourceId: 'stuProf00001' },
+        });
+        expect(resignedMonRes.statusCode).toBe(403);
+        expect(resignedMonRes.json().code).toBe('FORBIDDEN');
+        expect(mockStudentMapper.hasMonitorDynamicAccess).not.toHaveBeenCalled();
+
+        // 6. Teacher-only forbidden
+        mockIdentityService.resolveRolesFromCache.mockResolvedValue(teacherSnapshot);
+        mockStudentMapper.findById.mockResolvedValueOnce(activeStudent);
+        const teacherRes = await guardedApp.inject({
+          method: 'POST',
+          url: '/api/dream/v1/files/read-url',
+          headers: { authorization: 'Bearer mock-access-token', 'x-account-id': 'accTeacher01' },
+          payload: { key: qrKey, resourceType: 'student_classin_qr', resourceId: 'stuProf00001' },
+        });
+        expect(teacherRes.statusCode).toBe(403);
+        expect(teacherRes.json().code).toBe('FORBIDDEN');
+
+        // 7. Admin allowed
+        mockIdentityService.resolveRolesFromCache.mockResolvedValue(ordinaryAdminSnapshot);
+        mockStudentMapper.findById.mockResolvedValueOnce(activeStudent);
+        mockFileStorageService.createPrivateReadUrl.mockResolvedValueOnce({
+          readUrl: 'https://s3-private.example.com/qr-admin',
+          key: qrKey,
+          expiresInSeconds: 180,
+        });
+        const adminRes = await guardedApp.inject({
+          method: 'POST',
+          url: '/api/dream/v1/files/read-url',
+          headers: { authorization: 'Bearer mock-access-token', 'x-account-id': 'accOrdinary1' },
+          payload: { key: qrKey, resourceType: 'student_classin_qr', resourceId: 'stuProf00001' },
+        });
+        expect(adminRes.statusCode).toBe(200);
+
+        // 8. Owning parent forbidden when key does not match student's classinQrKey
+        mockIdentityService.resolveRolesFromCache.mockResolvedValue(parentSnapshot);
+        mockStudentMapper.findById.mockResolvedValueOnce(activeStudent);
+        const mismatchedKeyRes = await guardedApp.inject({
+          method: 'POST',
+          url: '/api/dream/v1/files/read-url',
+          headers: { authorization: 'Bearer mock-access-token', 'x-account-id': 'accParent001' },
+          payload: {
+            key: 'private/dream/students/qr/202612/06/other-qr.webp',
+            resourceType: 'student_classin_qr',
+            resourceId: 'stuProf00001',
+          },
+        });
+        expect(mismatchedKeyRes.statusCode).toBe(403);
+        expect(mismatchedKeyRes.json().code).toBe('FORBIDDEN');
+      } finally {
+        await guardedApp.close();
       }
     });
   });

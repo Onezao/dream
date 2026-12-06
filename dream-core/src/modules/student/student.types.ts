@@ -53,6 +53,8 @@ export const CreateOfficialStudentSchema = z.object({
     .nullable()
     .optional(),
   avatarKey: z.string().trim().max(255).nullable().optional(),
+  contactInfo: z.string().trim().min(3, 'Contact info must be 3-64 characters').max(64),
+  classinQrKey: z.string().trim().max(255).nullable().optional(),
   preferredCourseTypeIds: z.array(z.string().trim().min(1).max(32)).max(20).optional().default([]),
   preferredScheduleSlots: z.array(ScheduleSlotPreferenceSchema).max(28).optional().default([]),
 });
@@ -68,23 +70,49 @@ export const UpdateOfficialStudentSchema = z.object({
     .nullable()
     .optional(),
   avatarKey: z.string().trim().max(255).nullable().optional(),
+  contactInfo: z.string().trim().min(3, 'Contact info must be 3-64 characters').max(64).optional(),
+  classinQrKey: z.string().trim().max(255).nullable().optional(),
   preferredCourseTypeIds: z.array(z.string().trim().min(1).max(32)).max(20).optional(),
 });
 export type UpdateOfficialStudentInput = z.infer<typeof UpdateOfficialStudentSchema>;
 
-export const CreateTrialStudentSchema = z.union([
-  CreateOfficialStudentSchema.extend({
-    trialContact: z.string().trim().min(4, 'Contact must be at least 4 characters').max(64),
-  }),
-  z.object({
+export const UpdateStaffStudentProfileSchema = z.object({
+  contactInfo: z.string().trim().min(3, 'Contact info must be 3-64 characters').max(64).optional(),
+  classinQrKey: z.string().trim().max(255).nullable().optional(),
+  realName: z.string().trim().max(32).optional(),
+  age: z.number().int().min(1).max(99).optional(),
+  gender: z.enum(['male', 'female', 'undisclosed']).optional(),
+  preferredScheduleSlots: z.array(ScheduleSlotPreferenceSchema).max(28).optional(),
+});
+export type UpdateStaffStudentProfileInput = z.infer<typeof UpdateStaffStudentProfileSchema>;
+
+const TrialFullStudentSchema = CreateOfficialStudentSchema.omit({ contactInfo: true })
+  .extend({
+    contactInfo: z.string().trim().min(3, 'Contact info must be 3-64 characters').max(64).optional(),
+    trialContact: z.string().trim().min(3, 'Contact info must be 3-64 characters').max(64).optional(),
+  })
+  .refine((data) => Boolean(data.contactInfo || data.trialContact), {
+    message: 'Contact info is required',
+    path: ['contactInfo'],
+  });
+
+const TrialQuickStudentSchema = z
+  .object({
     mode: z.literal('quick'),
     canonicalNickname: z
       .string()
       .trim()
       .regex(CANONICAL_NICKNAME_REGEX, 'Invalid canonical nickname format'),
-    trialContact: z.string().trim().min(4, 'Contact must be at least 4 characters').max(64),
-  }),
-]);
+    contactInfo: z.string().trim().min(3, 'Contact info must be 3-64 characters').max(64).optional(),
+    trialContact: z.string().trim().min(3, 'Contact info must be 3-64 characters').max(64).optional(),
+    classinQrKey: z.string().trim().max(255).nullable().optional(),
+  })
+  .refine((data) => Boolean(data.contactInfo || data.trialContact), {
+    message: 'Contact info is required',
+    path: ['contactInfo'],
+  });
+
+export const CreateTrialStudentSchema = z.union([TrialFullStudentSchema, TrialQuickStudentSchema]);
 export type CreateTrialStudentInput = z.infer<typeof CreateTrialStudentSchema>;
 
 export const UpdateStudentNoteSchema = z.object({
@@ -243,6 +271,8 @@ export interface ParentStudentDto {
   gender: StudentGender;
   birthDate: string | null;
   avatarKey: string | null;
+  contactInfo: string;
+  classinQrKey: string | null;
   preferredCourseTypeIds: string[];
   preferredScheduleSlots: PreferredScheduleSlot[];
   studentNote: string;
@@ -306,6 +336,8 @@ export function mapRecordToParentDto(record: StudentProfileRecord): ParentStuden
     gender: record.gender,
     birthDate: record.birthDate,
     avatarKey: record.avatarKey,
+    contactInfo: record.contactInfo,
+    classinQrKey: record.classinQrKey,
     preferredCourseTypeIds: record.preferredCourseTypeIds,
     preferredScheduleSlots: record.preferredScheduleSlots,
     studentNote: record.studentNote,

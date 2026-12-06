@@ -307,6 +307,7 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
 
       teacherPriceScheduleMapper = {
         findPendingByTeacherId: jest.fn(),
+        findAllPending: jest.fn().mockResolvedValue([]),
         createPending: jest.fn(),
         cancelPending: jest.fn(),
         findDuePendingSchedules: jest.fn(),
@@ -531,6 +532,169 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
         service.scheduleNextCyclePrice('adm01', 'tp0000000001', 'prt000000002'),
         409,
         'PENDING_PRICE_SCHEDULE_EXISTS'
+      );
+
+      teacherPriceScheduleMapper.findPendingByTeacherId.mockResolvedValueOnce(createdSchedule);
+      await expectApiError(
+        service.scheduleNextCyclePrice(
+          'adm01',
+          'tp0000000001',
+          'prt000000002',
+          undefined,
+          undefined,
+          false
+        ),
+        409,
+        'PENDING_PRICE_SCHEDULE_EXISTS'
+      );
+    });
+
+    it('overwrites existing PENDING price schedule with CANCELLED_MANUAL when confirmOverwrite is true', async () => {
+      teacherProfileMapper.findByIdForUpdate.mockResolvedValue(
+        buildTeacherRecord({ currentPriceTierId: 'prt000000001' })
+      );
+      priceTierMapper.findById.mockResolvedValue(
+        buildPriceTierRecord({ id: 'prt000000003', points: 30 })
+      );
+
+      const existingSchedule: TeacherPriceScheduleRecord = {
+        id: 'tps000000001',
+        teacherProfileId: 'tp0000000001',
+        fromPriceTierId: 'prt000000001',
+        toPriceTierId: 'prt000000002',
+        effectiveDate: '2026-12-28',
+        status: 'PENDING',
+        createdBy: 'adm01',
+        appliedAt: null,
+        cancelledAt: null,
+        cancelledBy: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        deletedAt: null,
+      };
+      const replacementSchedule: TeacherPriceScheduleRecord = {
+        ...existingSchedule,
+        id: 'tps000000002',
+        toPriceTierId: 'prt000000003',
+      };
+
+      teacherPriceScheduleMapper.findPendingByTeacherId.mockResolvedValueOnce(existingSchedule);
+      teacherPriceScheduleMapper.cancelPending.mockResolvedValueOnce({
+        ...existingSchedule,
+        status: 'CANCELLED_MANUAL',
+      });
+      teacherPriceScheduleMapper.createPending.mockResolvedValueOnce(replacementSchedule);
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        priceTierMapper,
+        teacherPriceScheduleMapper,
+        teacherWeeklyTemplateMapper,
+        staffStatusLogMapper,
+        auditLogMapper,
+        systemConfigService,
+        now: () => Date.UTC(2026, 11, 5, 4, 0, 0),
+      });
+
+      const scheduled = await service.scheduleNextCyclePrice(
+        'adm01',
+        'tp0000000001',
+        'prt000000003',
+        'Adjust to 30 pts',
+        'trace-overwrite',
+        true
+      );
+
+      expect(scheduled.id).toBe('tps000000002');
+      expect(teacherPriceScheduleMapper.cancelPending).toHaveBeenCalledWith(
+        'tp0000000001',
+        'CANCELLED_MANUAL',
+        'adm01',
+        mockClient
+      );
+      expect(teacherPriceScheduleMapper.createPending).toHaveBeenCalledWith(
+        expect.objectContaining({
+          teacherProfileId: 'tp0000000001',
+          fromPriceTierId: 'prt000000001',
+          toPriceTierId: 'prt000000003',
+        }),
+        mockClient
+      );
+      expect(auditLogMapper.append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'TEACHER_PRICE_SCHEDULED',
+          targetId: 'tps000000002',
+          beforeState: {
+            currentPriceTierId: 'prt000000001',
+            overwrittenScheduleId: 'tps000000001',
+            previousToPriceTierId: 'prt000000002',
+          },
+          afterState: {
+            toPriceTierId: 'prt000000003',
+            effectiveDate: '2026-12-28',
+            reason: 'Adjust to 30 pts',
+          },
+        }),
+        mockClient
+      );
+    });
+
+    it('enforces 0-6 galleryPhotos limit on createTeacher and updateProfile', async () => {
+      const sixPhotos = Array.from({ length: 6 }, (_, index) => ({
+        key: `dream/teachers/photos/g${index + 1}.webp`,
+        sortOrder: index,
+      }));
+      const sevenPhotos = Array.from({ length: 7 }, (_, index) => ({
+        key: `dream/teachers/photos/g${index + 1}.webp`,
+        sortOrder: index,
+      }));
+
+      teacherProfileMapper.create.mockResolvedValue(
+        buildTeacherRecord({ id: 'tpNew0000001', galleryPhotos: sixPhotos })
+      );
+      teacherProfileMapper.findByIdForUpdate.mockResolvedValue(buildTeacherRecord());
+      teacherProfileMapper.update.mockResolvedValue(
+        buildTeacherRecord({ galleryPhotos: [] })
+      );
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        priceTierMapper,
+        teacherPriceScheduleMapper,
+        teacherWeeklyTemplateMapper,
+        staffStatusLogMapper,
+        auditLogMapper,
+        systemConfigService,
+      });
+
+      const createdSix = await service.createTeacher('adm01', {
+        displayName: 'Gallery Six',
+        galleryPhotos: sixPhotos,
+      });
+      expect(createdSix.galleryPhotos).toHaveLength(6);
+
+      const updatedZero = await service.updateProfile('adm01', 'tp0000000001', {
+        galleryPhotos: [],
+      });
+      expect(updatedZero.galleryPhotos).toHaveLength(0);
+
+      await expectApiError(
+        service.createTeacher('adm01', {
+          displayName: 'Gallery Seven',
+          galleryPhotos: sevenPhotos,
+        }),
+        400,
+        'VALIDATION_FAILED'
+      );
+
+      await expectApiError(
+        service.updateProfile('adm01', 'tp0000000001', {
+          galleryPhotos: sevenPhotos,
+        }),
+        400,
+        'VALIDATION_FAILED'
       );
     });
 
@@ -863,6 +1027,52 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
       ]);
       expect(accountLookupPort.findByIds).toHaveBeenCalledTimes(1);
       expect(accountLookupPort.findByIds).toHaveBeenCalledWith(['accC', 'accA']);
+    });
+
+    it('listAdminTeachers attaches pendingPriceSchedule summary when pending schedules exist', async () => {
+      teacherProfileMapper.findAllWithDetails.mockResolvedValue([
+        buildTeacherDetailsRecord({ id: 'tpA', accountId: null }),
+        buildTeacherDetailsRecord({ id: 'tpB', accountId: null }),
+      ]);
+      teacherPriceScheduleMapper.findAllPending.mockResolvedValue([
+        {
+          id: 'tps000000001',
+          teacherProfileId: 'tpA',
+          fromPriceTierId: 'prt000000001',
+          toPriceTierId: 'prt000000002',
+          effectiveDate: '2026-12-28',
+          status: 'PENDING',
+          createdBy: 'adm01',
+          appliedAt: null,
+          cancelledAt: null,
+          cancelledBy: null,
+          createdAt: new Date('2026-12-05T00:00:00Z'),
+          updatedAt: new Date('2026-12-05T00:00:00Z'),
+          deletedAt: null,
+        },
+      ]);
+      priceTierMapper.listAll.mockResolvedValue([
+        buildPriceTierRecord({ id: 'prt000000001', points: 18, labelZh: '18点', labelEn: '18 pts' }),
+        buildPriceTierRecord({ id: 'prt000000002', points: 24, labelZh: '24点', labelEn: '24 pts' }),
+      ]);
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        priceTierMapper,
+        teacherPriceScheduleMapper,
+      });
+
+      const list = await service.listAdminTeachers();
+      expect(list[0].pendingPriceSchedule).toEqual({
+        id: 'tps000000001',
+        toPriceTierId: 'prt000000002',
+        toPriceTierPoints: 24,
+        toPriceTierLabelZh: '24点',
+        toPriceTierLabelEn: '24 pts',
+        effectiveDate: '2026-12-28',
+      });
+      expect(list[1].pendingPriceSchedule).toBeNull();
     });
   });
 
@@ -1215,6 +1425,8 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
         schedulePrefVersion: 1,
         trialOwnerMonitorId: 'mp0000000002',
         trialContact: '13800001111',
+        contactInfo: '13800001111',
+        classinQrKey: null,
         claimedAt: null,
         archivedAt: null,
         reactivatedAt: null,

@@ -10,6 +10,7 @@ import {
   DreamCard,
   DreamFilterPills,
   DreamFormInput,
+  DreamImagePreviewModal,
   DreamModal,
   type DreamFilterOption,
 } from '../../components/ui';
@@ -103,6 +104,56 @@ function resolveImageUrl(keyOrUrl: string | null | undefined): string | null {
 const editorCoverPreviewUrl = computed(
   () => coverPreviewObjectUrl.value || resolveImageUrl(cwForm.value.coverKey)
 );
+
+// Image Lightbox Preview
+const imagePreview = ref<{
+  visible: boolean;
+  images: string[];
+  initialIndex: number;
+  title: string;
+  subtitle: string;
+}>({
+  visible: false,
+  images: [],
+  initialIndex: 0,
+  title: '',
+  subtitle: '',
+});
+
+function resolveSampleUrls(keys: string[]): string[] {
+  return keys
+    .map((key) => resolveImageUrl(key))
+    .filter((url): url is string => Boolean(url));
+}
+
+function openImagePreview(images: string[], initialIndex = 0, title = '', subtitle = ''): void {
+  const valid = images.filter(Boolean);
+  if (valid.length === 0) return;
+  imagePreview.value = {
+    visible: true,
+    images: valid,
+    initialIndex,
+    title,
+    subtitle,
+  };
+}
+
+function openLevelSamplePreview(keys: string[], rawIndex: number, levelTitle: string): void {
+  const urls = resolveSampleUrls(keys);
+  if (urls.length === 0) return;
+  const targetUrl = resolveImageUrl(keys[rawIndex]);
+  const resolvedIndex = targetUrl ? Math.max(0, urls.indexOf(targetUrl)) : 0;
+  const cwTitle = activeCourseware.value
+    ? locale.value === 'en-US'
+      ? activeCourseware.value.nameEn
+      : activeCourseware.value.nameZh
+    : '';
+  openImagePreview(urls, resolvedIndex, cwTitle || levelTitle, cwTitle ? levelTitle : '');
+}
+
+function removeLevelSampleKey(idx: number): void {
+  levelForm.value.sampleImageKeys = levelForm.value.sampleImageKeys.filter((_, i) => i !== idx);
+}
 
 function revokeCoverPreview(): void {
   if (coverPreviewObjectUrl.value) {
@@ -556,15 +607,25 @@ onMounted(() => {
           <div class="space-y-2.5">
             <div class="flex items-start gap-3">
               <!-- Cover Thumbnail Preview -->
-              <div class="grid h-14 w-14 shrink-0 place-items-center overflow-hidden rounded-xl border border-slate-200 bg-white">
+              <button
+                v-if="resolveImageUrl(item.coverKey)"
+                type="button"
+                class="grid h-14 w-14 shrink-0 cursor-pointer place-items-center overflow-hidden rounded-xl border border-slate-200 bg-white transition hover:border-indigo-400"
+                :title="$t('common.clickToZoom')"
+                :aria-label="$t('common.clickToZoom')"
+                @click="openImagePreview([resolveImageUrl(item.coverKey)!], 0, locale === 'en-US' ? item.nameEn : item.nameZh)"
+              >
                 <img
-                  v-if="resolveImageUrl(item.coverKey)"
                   :src="resolveImageUrl(item.coverKey)!"
                   :alt="locale === 'en-US' ? item.nameEn : item.nameZh"
                   class="h-full w-full object-cover"
                 />
+              </button>
+              <div
+                v-else
+                class="grid h-14 w-14 shrink-0 place-items-center overflow-hidden rounded-xl border border-slate-200 bg-white"
+              >
                 <t-icon
-                  v-else
                   :name="item.coverKey ? 'image' : 'book'"
                   size="22px"
                   :class="item.coverKey ? 'text-indigo-600' : 'text-slate-500'"
@@ -685,15 +746,25 @@ onMounted(() => {
               {{ $t('courseware.coverLabel') }}
             </label>
             <div class="flex items-center gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-2.5">
-              <div class="grid h-14 w-14 shrink-0 place-items-center overflow-hidden rounded-xl border border-slate-200 bg-white">
+              <button
+                v-if="editorCoverPreviewUrl"
+                type="button"
+                class="grid h-14 w-14 shrink-0 cursor-pointer place-items-center overflow-hidden rounded-xl border border-slate-200 bg-white transition hover:border-indigo-400"
+                :title="$t('common.clickToZoom')"
+                :aria-label="$t('common.clickToZoom')"
+                @click="openImagePreview([editorCoverPreviewUrl], 0, (locale === 'en-US' ? cwForm.nameEn : cwForm.nameZh) || $t('courseware.coverLabel'))"
+              >
                 <img
-                  v-if="editorCoverPreviewUrl"
                   :src="editorCoverPreviewUrl"
                   :alt="$t('courseware.coverLabel')"
                   class="h-full w-full object-cover"
                 />
+              </button>
+              <div
+                v-else
+                class="grid h-14 w-14 shrink-0 place-items-center overflow-hidden rounded-xl border border-slate-200 bg-white"
+              >
                 <t-icon
-                  v-else
                   :name="cwForm.coverKey ? 'image' : 'book'"
                   size="22px"
                   :class="cwForm.coverKey ? 'text-indigo-600' : 'text-slate-500'"
@@ -771,6 +842,43 @@ onMounted(() => {
               />
             </div>
           </div>
+          <div v-if="levelForm.sampleImageKeys.length > 0" class="flex flex-wrap gap-2">
+            <div
+              v-for="(sampleKey, idx) in levelForm.sampleImageKeys"
+              :key="`${sampleKey}-${idx}`"
+              class="relative h-12 w-12 shrink-0"
+            >
+              <button
+                v-if="resolveImageUrl(sampleKey)"
+                type="button"
+                class="h-full w-full cursor-pointer overflow-hidden rounded-lg border border-slate-200 bg-white transition hover:border-indigo-400"
+                :title="$t('common.clickToZoom')"
+                :aria-label="$t('common.clickToZoom')"
+                @click="openLevelSamplePreview(levelForm.sampleImageKeys, idx, levelForm.nameEn || $t('courseware.sampleImagesLabel'))"
+              >
+                <img
+                  :src="resolveImageUrl(sampleKey)!"
+                  :alt="`${levelForm.nameEn || $t('courseware.sampleImagesLabel')} #${idx + 1}`"
+                  class="h-full w-full object-cover"
+                />
+              </button>
+              <div
+                v-else
+                class="grid h-full w-full place-items-center rounded-lg border border-slate-200 bg-white text-indigo-600"
+              >
+                <t-icon name="image" size="18px" />
+              </div>
+              <button
+                type="button"
+                class="absolute -right-1.5 -top-1.5 grid h-5 w-5 place-items-center rounded-full border border-white bg-rose-600 text-[11px] font-bold text-white hover:bg-rose-700"
+                :aria-label="$t('courseware.removeSampleBtn')"
+                :title="$t('courseware.removeSampleBtn')"
+                @click="removeLevelSampleKey(idx)"
+              >
+                ×
+              </button>
+            </div>
+          </div>
           <div class="flex flex-wrap items-center justify-between gap-2">
             <label class="inline-flex h-9 cursor-pointer items-center rounded-xl border border-slate-300 bg-white px-3 text-[12px] font-semibold text-slate-800 hover:bg-slate-50">
               {{ $t('courseware.uploadSampleBtn') }} ({{ levelForm.sampleImageKeys.length }}/9)
@@ -800,22 +908,45 @@ onMounted(() => {
           <div
             v-for="lvl in sortedLevels"
             :key="lvl.id"
-            class="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-[14px]"
+            class="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-[14px]"
           >
-            <div class="min-w-0">
-              <span class="mr-2 rounded bg-white border border-slate-200 px-1.5 py-0.5 text-[12px] font-bold text-slate-700">
-                #{{ lvl.sortOrder }}
-              </span>
-              <span class="font-semibold text-slate-900">{{ lvl.nameEn }}</span>
-              <span class="ml-2 text-[12px] font-medium text-slate-600">({{ lvl.sampleImageKeys.length }}/9)</span>
+            <div class="flex items-center justify-between gap-2">
+              <div class="min-w-0">
+                <span class="mr-2 rounded bg-white border border-slate-200 px-1.5 py-0.5 text-[12px] font-bold text-slate-700">
+                  #{{ lvl.sortOrder }}
+                </span>
+                <span class="font-semibold text-slate-900">{{ lvl.nameEn }}</span>
+                <span class="ml-2 text-[12px] font-medium text-slate-600">({{ lvl.sampleImageKeys.length }}/9)</span>
+              </div>
+              <div v-if="isAdmin" class="flex items-center gap-1.5 shrink-0">
+                <DreamButton variant="compact-pill" tone="neutral" @click="editLevel(lvl)">
+                  {{ $t('courseware.editBtn') }}
+                </DreamButton>
+                <DreamButton variant="compact-pill" tone="rose" @click="promptDeleteLevel(lvl)">
+                  {{ $t('courseware.deleteBtn') }}
+                </DreamButton>
+              </div>
             </div>
-            <div v-if="isAdmin" class="flex items-center gap-1.5 shrink-0">
-              <DreamButton variant="compact-pill" tone="neutral" @click="editLevel(lvl)">
-                {{ $t('courseware.editBtn') }}
-              </DreamButton>
-              <DreamButton variant="compact-pill" tone="rose" @click="promptDeleteLevel(lvl)">
-                {{ $t('courseware.deleteBtn') }}
-              </DreamButton>
+            <div v-if="lvl.sampleImageKeys.length > 0" class="flex flex-wrap gap-1.5">
+              <template
+                v-for="(sampleKey, idx) in lvl.sampleImageKeys"
+                :key="`${lvl.id}-sample-${idx}`"
+              >
+                <button
+                  v-if="resolveImageUrl(sampleKey)"
+                  type="button"
+                  class="h-10 w-10 shrink-0 cursor-pointer overflow-hidden rounded-lg border border-slate-200 bg-white transition hover:border-indigo-400"
+                  :title="$t('common.clickToZoom')"
+                  :aria-label="$t('common.clickToZoom')"
+                  @click="openLevelSamplePreview(lvl.sampleImageKeys, idx, lvl.nameEn)"
+                >
+                  <img
+                    :src="resolveImageUrl(sampleKey)!"
+                    :alt="`${lvl.nameEn} #${idx + 1}`"
+                    class="h-full w-full object-cover"
+                  />
+                </button>
+              </template>
             </div>
           </div>
         </div>
@@ -844,5 +975,13 @@ onMounted(() => {
         </DreamButton>
       </template>
     </DreamModal>
+    <!-- Fullscreen Image Preview Lightbox -->
+    <DreamImagePreviewModal
+      v-model:visible="imagePreview.visible"
+      :images="imagePreview.images"
+      :initial-index="imagePreview.initialIndex"
+      :title="imagePreview.title"
+      :subtitle="imagePreview.subtitle"
+    />
   </div>
 </template>

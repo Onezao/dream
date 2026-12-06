@@ -32,6 +32,16 @@ export interface StaffAccountLookupResult {
 export interface TeacherGalleryPhotoDto {
   key: string;
   sortOrder?: number;
+  url?: string;
+}
+
+export interface PendingTeacherPriceScheduleSummary {
+  id: string;
+  toPriceTierId: string;
+  toPriceTierPoints: number | null;
+  toPriceTierLabelZh: string | null;
+  toPriceTierLabelEn: string | null;
+  effectiveDate: string;
 }
 
 export interface PriceTierDto {
@@ -56,6 +66,7 @@ export interface PublicTeacherCardDto {
   introZh: string;
   introEn: string;
   photoKey: string | null;
+  photoUrl?: string | null;
   avatarCropKey: string | null;
   galleryPhotos: TeacherGalleryPhotoDto[];
   videoKey: string | null;
@@ -75,6 +86,7 @@ export interface TeacherProfileDto {
   introZh: string;
   introEn: string;
   photoKey: string | null;
+  photoUrl?: string | null;
   avatarCropKey: string | null;
   avatarCropSourceKey: string | null;
   galleryPhotos: TeacherGalleryPhotoDto[];
@@ -86,6 +98,7 @@ export interface TeacherProfileDto {
   priceTierPoints?: number | null;
   priceTierLabelZh?: string | null;
   priceTierLabelEn?: string | null;
+  pendingPriceSchedule?: PendingTeacherPriceScheduleSummary | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -308,13 +321,21 @@ export async function updateTeacherImmediatePrice(
 export async function scheduleTeacherPrice(
   id: string,
   priceTierId: string,
-  reason?: string
+  reason?: string,
+  confirmOverwrite?: boolean
 ): Promise<TeacherPriceScheduleDto> {
+  const payload: { priceTierId: string; reason?: string; confirmOverwrite?: boolean } = {
+    priceTierId,
+    reason,
+  };
+  if (confirmOverwrite !== undefined) {
+    payload.confirmOverwrite = confirmOverwrite;
+  }
   const res = await request<ApiResponse<TeacherPriceScheduleDto>>(
     `${API_PREFIX}/admin/teachers/${id}/price/schedule`,
     {
       method: 'POST',
-      body: JSON.stringify({ priceTierId, reason }),
+      body: JSON.stringify(payload),
     }
   );
   return unwrapData(res);

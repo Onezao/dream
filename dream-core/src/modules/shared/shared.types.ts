@@ -5,6 +5,7 @@ import { z } from 'zod';
 export type FileVisibility = 'public' | 'private';
 
 export const PRIVATE_RESOURCE_TYPES = [
+  'student_classin_qr',
   'teacher_classin_qr',
   'monitor_wechat_qr',
   'course_order',
@@ -18,6 +19,7 @@ export type PrivateResourceType = (typeof PRIVATE_RESOURCE_TYPES)[number];
 export const FILE_BIZ_TYPES = [
   'account_avatar',
   'student_avatar',
+  'student_classin_qr',
   'teacher_photo',
   'teacher_video',
   'courseware_cover',
@@ -55,6 +57,13 @@ export const FILE_BIZ_POLICY_MAP: Record<FileBizType, FileBizPolicy> = {
     allowedMimeTypes: ['image/webp'],
     maxSizeBytes: 2 * 1024 * 1024,
   },
+  student_classin_qr: {
+    visibility: 'private',
+    keyPrefix: 'private/dream/students/qr',
+    resourceType: 'student_classin_qr',
+    allowedMimeTypes: ['image/webp'],
+    maxSizeBytes: 1 * 1024 * 1024,
+  },
   teacher_photo: {
     visibility: 'public',
     keyPrefix: 'dream/teachers/photos',
@@ -87,7 +96,7 @@ export const FILE_BIZ_POLICY_MAP: Record<FileBizType, FileBizPolicy> = {
     visibility: 'private',
     keyPrefix: 'private/dream/teachers/qr',
     resourceType: 'teacher_classin_qr',
-    allowedMimeTypes: ['image/png', 'image/jpeg'],
+    allowedMimeTypes: ['image/png', 'image/jpeg', 'image/webp'],
     maxSizeBytes: 1 * 1024 * 1024,
   },
   monitor_wechat_qr: {

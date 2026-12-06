@@ -5,6 +5,8 @@ import { ApiError, DatabaseService } from '@topeetop/shared-core';
 import {
   AuditLogMapper,
   FailClosedStudentAssetCheckStub,
+  MonitorProfileMapper,
+  MonitorProfileRecord,
   NoopStudentArchivePropagationStub,
   StaffAccountCheckPort,
   StudentArchivePropagationPort,
@@ -61,11 +63,36 @@ function buildProfileRecord(
     schedulePrefVersion: 1,
     trialOwnerMonitorId: null,
     trialContact: null,
+    contactInfo: '13800138000',
+    classinQrKey: null,
     claimedAt: null,
     archivedAt: null,
     reactivatedAt: null,
     reactivateCount: 0,
     lastTrialTsSettledAt: null,
+    createdAt: new Date('2026-10-01T00:00:00Z'),
+    updatedAt: new Date('2026-10-01T00:00:00Z'),
+    deletedAt: null,
+    ...overrides,
+  };
+}
+
+function buildMonitorRecord(
+  overrides: Partial<MonitorProfileRecord> = {}
+): MonitorProfileRecord {
+  return {
+    id: 'mon_1',
+    accountId: 'acc_mon_1',
+    status: 'ACTIVE',
+    displayName: 'Monitor One',
+    phone: null,
+    wechatQrKey: null,
+    appointedBy: null,
+    appointedAt: new Date('2026-10-01T00:00:00Z'),
+    handoverFrozenAt: null,
+    handoverExpiresAt: null,
+    resignedAt: null,
+    resignedBy: null,
     createdAt: new Date('2026-10-01T00:00:00Z'),
     updatedAt: new Date('2026-10-01T00:00:00Z'),
     deletedAt: null,
@@ -94,6 +121,7 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
   let mockClient: PoolClient;
   let mockDb: jest.Mocked<DatabaseService>;
   let studentProfileMapper: jest.Mocked<StudentProfileMapper>;
+  let monitorProfileMapper: jest.Mocked<MonitorProfileMapper>;
   let statusLogMapper: jest.Mocked<StudentProfileStatusLogMapper>;
   let claimGuardMapper: jest.Mocked<StudentClaimGuardMapper>;
   let auditLogMapper: jest.Mocked<AuditLogMapper>;
@@ -115,6 +143,7 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
       listTrialByMonitor: jest.fn().mockResolvedValue([]),
       listAllTrial: jest.fn().mockResolvedValue([]),
       update: jest.fn(),
+      updateById: jest.fn(),
       updateNoteOptimistic: jest.fn(),
       updateSchedulePrefsOptimistic: jest.fn(),
       atomicClaimToParent: jest.fn(),
@@ -122,8 +151,13 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
       reactivateProfile: jest.fn(),
       reassignTrialOwner: jest.fn().mockResolvedValue([]),
       findUnboundTrialCandidatesForExpiry: jest.fn().mockResolvedValue([]),
+      hasMonitorDynamicAccess: jest.fn().mockResolvedValue(true),
       softDelete: jest.fn().mockResolvedValue(true),
     } as unknown as jest.Mocked<StudentProfileMapper>;
+
+    monitorProfileMapper = {
+      findById: jest.fn().mockResolvedValue(buildMonitorRecord()),
+    } as unknown as jest.Mocked<MonitorProfileMapper>;
 
     statusLogMapper = {
       append: jest.fn().mockResolvedValue({ id: 'slog_001' }),
@@ -157,6 +191,7 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
         studentProfileMapper,
         studentProfileStatusLogMapper: statusLogMapper,
         auditLogMapper,
+        monitorProfileMapper,
         teacherStudentAccessPort: teacherAccessPort,
       });
     });
@@ -173,7 +208,12 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
     });
 
     it('creates an official profile and logs SELF_CREATE + audit', async () => {
-      const created = buildProfileRecord({ id: 'sp_new_1', nickname: 'AliceZ8' });
+      const created = buildProfileRecord({
+        id: 'sp_new_1',
+        nickname: 'AliceZ8',
+        contactInfo: '13800138000',
+        classinQrKey: 'private/dream/students/qr/202612/06/qr1.webp',
+      });
       studentProfileMapper.create.mockResolvedValueOnce(created);
 
       const dto = await service.createOfficialProfile(
@@ -183,6 +223,8 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
           englishName: 'Alice',
           surnameInitial: 'z',
           age: 8,
+          contactInfo: '13800138000',
+          classinQrKey: 'private/dream/students/qr/202612/06/qr1.webp',
           preferredScheduleSlots: [{ dayOfWeek: 6, period: 'MORNING_06_11' }],
         },
         'trace-01'
@@ -190,6 +232,8 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
 
       expect(dto.id).toBe('sp_new_1');
       expect(dto.nickname).toBe('AliceZ8');
+      expect(dto.contactInfo).toBe('13800138000');
+      expect(dto.classinQrKey).toBe('private/dream/students/qr/202612/06/qr1.webp');
       expect(studentProfileMapper.lockAccountScope).toHaveBeenCalledWith('acc_parent_1', mockClient);
       expect(statusLogMapper.append).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -216,6 +260,7 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
           englishName: 'Bob',
           surnameInitial: 'L',
           age: 9,
+          contactInfo: '13800138000',
         }),
         409,
         'PROFILE_LIMIT_EXCEEDED'
@@ -240,9 +285,109 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
           englishName: 'Alice',
           surnameInitial: 'Z',
           age: 8,
+          contactInfo: '13800138000',
         }),
         409,
         'NICKNAME_ALREADY_EXISTS'
+      );
+    });
+
+    it('validates contactInfo (3-64 chars), allows duplicate contactInfo across siblings, and allows optional/nullable classinQrKey', async () => {
+      await expectApiError(
+        service.createOfficialProfile('acc_parent_1', {
+          englishName: 'Bob',
+          surnameInitial: 'Z',
+          age: 6,
+          contactInfo: 'ab',
+        }),
+        400,
+        'VALIDATION_FAILED'
+      );
+
+      await expectApiError(
+        service.createOfficialProfile('acc_parent_1', {
+          englishName: 'Bob',
+          surnameInitial: 'Z',
+          age: 6,
+          contactInfo: 'x'.repeat(65),
+        }),
+        400,
+        'VALIDATION_FAILED'
+      );
+
+      await expectApiError(
+        service.createOfficialProfile('acc_parent_1', {
+          englishName: 'Bob',
+          surnameInitial: 'Z',
+          age: 6,
+        }),
+        400,
+        'VALIDATION_FAILED'
+      );
+
+      const sibling1 = buildProfileRecord({
+        id: 'sp_sib_1',
+        nickname: 'AliceZ8',
+        contactInfo: 'wx_shared_family',
+        classinQrKey: null,
+      });
+      const sibling2 = buildProfileRecord({
+        id: 'sp_sib_2',
+        nickname: 'BobZ6',
+        contactInfo: 'wx_shared_family',
+        classinQrKey: 'private/dream/students/qr/202612/06/bob.webp',
+      });
+      studentProfileMapper.create
+        .mockResolvedValueOnce(sibling1)
+        .mockResolvedValueOnce(sibling2);
+
+      const dto1 = await service.createOfficialProfile('acc_parent_1', {
+        englishName: 'Alice',
+        surnameInitial: 'Z',
+        age: 8,
+        contactInfo: '  wx_shared_family  ',
+      });
+      const dto2 = await service.createOfficialProfile('acc_parent_1', {
+        englishName: 'Bob',
+        surnameInitial: 'Z',
+        age: 6,
+        contactInfo: 'wx_shared_family',
+        classinQrKey: 'private/dream/students/qr/202612/06/bob.webp',
+      });
+
+      expect(dto1.contactInfo).toBe('wx_shared_family');
+      expect(dto1.classinQrKey).toBeNull();
+      expect(dto2.contactInfo).toBe('wx_shared_family');
+      expect(dto2.classinQrKey).toBe('private/dream/students/qr/202612/06/bob.webp');
+
+      // Parent can update contactInfo and clear classinQrKey to null
+      studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(sibling2);
+      studentProfileMapper.update.mockResolvedValueOnce(
+        buildProfileRecord({
+          ...sibling2,
+          contactInfo: '13811112222',
+          classinQrKey: null,
+        })
+      );
+      const updatedDto2 = await service.updateOfficialProfile('acc_parent_1', 'sp_sib_2', {
+        contactInfo: '13811112222',
+        classinQrKey: null,
+      });
+      expect(updatedDto2.contactInfo).toBe('13811112222');
+      expect(updatedDto2.classinQrKey).toBeNull();
+      expect(auditLogMapper.append).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          action: 'STUDENT_PROFILE_UPDATED',
+          beforeState: {
+            contactInfo: 'wx_shared_family',
+            classinQrKey: 'private/dream/students/qr/202612/06/bob.webp',
+          },
+          afterState: {
+            contactInfo: '13811112222',
+            classinQrKey: null,
+          },
+        }),
+        mockClient
       );
     });
 
@@ -323,10 +468,12 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
       );
     });
 
-    it('sanitizes drawer DTOs by role (strips sensitive fields from teacher and parent)', async () => {
+    it('sanitizes drawer DTOs by role (strips sensitive fields from teacher and enforces monitor access guard)', async () => {
       const record = buildProfileRecord({
         realName: 'Secret Real Name',
         trialContact: '13800138000',
+        contactInfo: '13800138000',
+        classinQrKey: 'private/dream/students/qr/202612/06/qr.webp',
       });
       studentProfileMapper.findById.mockResolvedValue(record);
       statusLogMapper.listByStudentProfileId.mockResolvedValue([
@@ -353,6 +500,8 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
       expect('realName' in teacherDrawer.profile).toBe(false);
       expect('preferredScheduleSlots' in teacherDrawer.profile).toBe(false);
       expect('trialContact' in teacherDrawer.profile).toBe(false);
+      expect('contactInfo' in teacherDrawer.profile).toBe(false);
+      expect('classinQrKey' in teacherDrawer.profile).toBe(false);
 
       const parentDrawer = await service.getDrawerDto(
         { accountId: 'acc_parent_1', role: 'parent' },
@@ -361,6 +510,8 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
       expect(parentDrawer.statusLogs).toEqual([]);
       expect('realName' in parentDrawer.profile).toBe(true);
       expect('trialContact' in parentDrawer.profile).toBe(false);
+      expect('contactInfo' in parentDrawer.profile).toBe(true);
+      expect('classinQrKey' in parentDrawer.profile).toBe(true);
 
       const adminDrawer = await service.getDrawerDto(
         { accountId: 'acc_admin_1', role: 'admin' },
@@ -368,6 +519,212 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
       );
       expect(adminDrawer.statusLogs).toHaveLength(1);
       expect('trialContact' in adminDrawer.profile).toBe(true);
+      expect('contactInfo' in adminDrawer.profile).toBe(true);
+      expect('classinQrKey' in adminDrawer.profile).toBe(true);
+
+      const monitorDrawer = await service.getDrawerDto(
+        { accountId: 'acc_mon_1', role: 'monitor', monitorProfileId: 'mon_1' },
+        record.id
+      );
+      expect('contactInfo' in monitorDrawer.profile).toBe(true);
+      expect('classinQrKey' in monitorDrawer.profile).toBe(true);
+
+      studentProfileMapper.hasMonitorDynamicAccess.mockResolvedValueOnce(false);
+      await expectApiError(
+        service.getDrawerDto(
+          { accountId: 'acc_mon_other', role: 'monitor', monitorProfileId: 'mon_other' },
+          record.id
+        ),
+        403,
+        'PROFILE_ACCESS_DENIED'
+      );
+
+      // Missing monitorProfileId on actor rejects without DB lookups
+      studentProfileMapper.hasMonitorDynamicAccess.mockClear();
+      monitorProfileMapper.findById.mockClear();
+      await expectApiError(
+        service.getDrawerDto({ accountId: 'acc_mon_missing_id', role: 'monitor' }, record.id),
+        403,
+        'PROFILE_ACCESS_DENIED'
+      );
+      expect(monitorProfileMapper.findById).not.toHaveBeenCalled();
+      expect(studentProfileMapper.hasMonitorDynamicAccess).not.toHaveBeenCalled();
+
+      // Missing monitor profile (findById -> null) rejects without calling hasMonitorDynamicAccess
+      monitorProfileMapper.findById.mockResolvedValueOnce(null);
+      await expectApiError(
+        service.getDrawerDto(
+          { accountId: 'acc_mon_missing', role: 'monitor', monitorProfileId: 'mon_missing' },
+          record.id
+        ),
+        403,
+        'PROFILE_ACCESS_DENIED'
+      );
+      expect(studentProfileMapper.hasMonitorDynamicAccess).not.toHaveBeenCalled();
+
+      // RESIGNED monitor rejects without calling hasMonitorDynamicAccess
+      monitorProfileMapper.findById.mockResolvedValueOnce(
+        buildMonitorRecord({ id: 'mon_resigned', status: 'RESIGNED' })
+      );
+      await expectApiError(
+        service.getDrawerDto(
+          { accountId: 'acc_mon_resigned', role: 'monitor', monitorProfileId: 'mon_resigned' },
+          record.id
+        ),
+        403,
+        'PROFILE_ACCESS_DENIED'
+      );
+      expect(studentProfileMapper.hasMonitorDynamicAccess).not.toHaveBeenCalled();
+    });
+
+    it('updateProfileByStaff enforces role, ARCHIVED rejection, monitor vs admin field/IDOR permissions, and audit diffs', async () => {
+      await expectApiError(
+        service.updateProfileByStaff(
+          { accountId: 'acc_parent_1', role: 'parent' },
+          'sp0000000001',
+          { contactInfo: '13800138999' }
+        ),
+        403,
+        'PROFILE_ACCESS_DENIED'
+      );
+
+      studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(
+        buildProfileRecord({ status: 'ARCHIVED', archiveReasonType: 'OFFICIAL_PAUSED' })
+      );
+      await expectApiError(
+        service.updateProfileByStaff(
+          { accountId: 'acc_admin_1', role: 'admin' },
+          'sp0000000001',
+          { contactInfo: '13800138999' }
+        ),
+        409,
+        'PROFILE_ARCHIVED'
+      );
+
+      // Unassociated monitor on ACTIVE profile is rejected with 403
+      studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(
+        buildProfileRecord({ status: 'ACTIVE' })
+      );
+      studentProfileMapper.hasMonitorDynamicAccess.mockResolvedValueOnce(false);
+      await expectApiError(
+        service.updateProfileByStaff(
+          { accountId: 'acc_mon_other', role: 'monitor', monitorProfileId: 'mon_other' },
+          'sp0000000001',
+          { contactInfo: '13800138999' }
+        ),
+        403,
+        'PROFILE_ACCESS_DENIED'
+      );
+
+      // Missing monitor profile or RESIGNED monitor is rejected with 403 without calling hasMonitorDynamicAccess
+      studentProfileMapper.hasMonitorDynamicAccess.mockClear();
+      studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(
+        buildProfileRecord({ status: 'ACTIVE' })
+      );
+      monitorProfileMapper.findById.mockResolvedValueOnce(null);
+      await expectApiError(
+        service.updateProfileByStaff(
+          { accountId: 'acc_mon_missing', role: 'monitor', monitorProfileId: 'mon_missing' },
+          'sp0000000001',
+          { contactInfo: '13800138999' }
+        ),
+        403,
+        'PROFILE_ACCESS_DENIED'
+      );
+      expect(studentProfileMapper.hasMonitorDynamicAccess).not.toHaveBeenCalled();
+
+      studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(
+        buildProfileRecord({ status: 'ACTIVE' })
+      );
+      monitorProfileMapper.findById.mockResolvedValueOnce(
+        buildMonitorRecord({ id: 'mon_resigned', status: 'RESIGNED' })
+      );
+      await expectApiError(
+        service.updateProfileByStaff(
+          { accountId: 'acc_mon_resigned', role: 'monitor', monitorProfileId: 'mon_resigned' },
+          'sp0000000001',
+          { contactInfo: '13800138999' }
+        ),
+        403,
+        'PROFILE_ACCESS_DENIED'
+      );
+      expect(studentProfileMapper.hasMonitorDynamicAccess).not.toHaveBeenCalled();
+
+      // Associated monitor on ACTIVE profile cannot edit realName/age/gender
+      studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(
+        buildProfileRecord({ status: 'ACTIVE' })
+      );
+      await expectApiError(
+        service.updateProfileByStaff(
+          { accountId: 'acc_mon_1', role: 'monitor', monitorProfileId: 'mon_1' },
+          'sp0000000001',
+          { realName: 'Changed Name' }
+        ),
+        403,
+        'PROFILE_ACCESS_DENIED'
+      );
+
+      // Associated monitor on ACTIVE profile can edit contactInfo, classinQrKey, preferredScheduleSlots
+      const activeBefore = buildProfileRecord({
+        status: 'ACTIVE',
+        contactInfo: '13800138000',
+        classinQrKey: null,
+      });
+      const activeAfter = buildProfileRecord({
+        status: 'ACTIVE',
+        contactInfo: 'wx_new_contact',
+        classinQrKey: 'private/dream/students/qr/202612/06/qr_mon.webp',
+      });
+      studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(activeBefore);
+      studentProfileMapper.updateById.mockResolvedValueOnce(activeAfter);
+
+      const monitorUpdated = await service.updateProfileByStaff(
+        { accountId: 'acc_mon_1', role: 'monitor', monitorProfileId: 'mon_1' },
+        'sp0000000001',
+        {
+          contactInfo: 'wx_new_contact',
+          classinQrKey: 'private/dream/students/qr/202612/06/qr_mon.webp',
+        },
+        'trace-staff-1'
+      );
+      expect(monitorUpdated.contactInfo).toBe('wx_new_contact');
+      expect(monitorUpdated.classinQrKey).toBe('private/dream/students/qr/202612/06/qr_mon.webp');
+      expect(auditLogMapper.append).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          action: 'STUDENT_PROFILE_UPDATED',
+          beforeState: { contactInfo: '13800138000', classinQrKey: null },
+          afterState: {
+            contactInfo: 'wx_new_contact',
+            classinQrKey: 'private/dream/students/qr/202612/06/qr_mon.webp',
+          },
+        }),
+        mockClient
+      );
+
+      // Admin can edit all mutable fields including realName/age/gender on ACTIVE profile
+      studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(activeBefore);
+      studentProfileMapper.updateById.mockResolvedValueOnce(
+        buildProfileRecord({
+          ...activeBefore,
+          realName: 'Alice New',
+          age: 9,
+          gender: 'undisclosed',
+          contactInfo: '13900001111',
+        })
+      );
+      const adminUpdated = await service.updateProfileByStaff(
+        { accountId: 'acc_admin_1', role: 'admin' },
+        'sp0000000001',
+        {
+          realName: 'Alice New',
+          age: 9,
+          gender: 'undisclosed',
+          contactInfo: '13900001111',
+        }
+      );
+      expect(adminUpdated.realName).toBe('Alice New');
+      expect(adminUpdated.age).toBe(9);
+      expect(adminUpdated.contactInfo).toBe('13900001111');
     });
   });
 
@@ -400,6 +757,8 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
         nickname: 'LeoW10',
         trialOwnerMonitorId: 'mon_1',
         trialContact: '13912345678',
+        contactInfo: '13912345678',
+        classinQrKey: 'private/dream/students/qr/202612/06/trial_qr.webp',
       });
       studentProfileMapper.create.mockResolvedValueOnce(created);
 
@@ -409,13 +768,24 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
         {
           mode: 'quick',
           canonicalNickname: 'LeoW10',
-          trialContact: '13912345678',
+          contactInfo: '13912345678',
+          classinQrKey: 'private/dream/students/qr/202612/06/trial_qr.webp',
         },
         'trace-t1'
       );
 
       expect(dto.status).toBe('UNBOUND');
       expect(dto.trialOwnerMonitorId).toBe('mon_1');
+      expect(dto.contactInfo).toBe('13912345678');
+      expect(dto.classinQrKey).toBe('private/dream/students/qr/202612/06/trial_qr.webp');
+      expect(studentProfileMapper.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          contactInfo: '13912345678',
+          trialContact: '13912345678',
+          classinQrKey: 'private/dream/students/qr/202612/06/trial_qr.webp',
+        }),
+        mockClient
+      );
       expect(statusLogMapper.append).toHaveBeenCalledWith(
         expect.objectContaining({
           studentProfileId: 'sp_trial_1',
@@ -423,6 +793,22 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
           triggerSource: 'TRIAL_CREATE',
         }),
         mockClient
+      );
+
+      // Legacy trialContact alias still accepted; missing both contactInfo & trialContact rejected
+      studentProfileMapper.create.mockResolvedValueOnce(created);
+      await trialService.createTrialProfile('mon_1', 'acc_mon_1', {
+        mode: 'quick',
+        canonicalNickname: 'LeoW10',
+        trialContact: '13912345678',
+      });
+      await expectApiError(
+        trialService.createTrialProfile('mon_1', 'acc_mon_1', {
+          mode: 'quick',
+          canonicalNickname: 'LeoW10',
+        }),
+        400,
+        'VALIDATION_FAILED'
       );
     });
 
@@ -451,12 +837,18 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
         accountId: null,
         status: 'UNBOUND',
         trialOwnerMonitorId: 'mon_1',
+        contactInfo: 'wx_trial_8899',
+        trialContact: 'wx_trial_8899',
+        classinQrKey: 'private/dream/students/qr/202612/06/qr_trial.webp',
       });
       const claimed = buildProfileRecord({
         id: 'sp_trial_1',
         accountId: 'acc_parent_2',
         status: 'ACTIVE',
         trialOwnerMonitorId: 'mon_1',
+        contactInfo: 'wx_trial_8899',
+        trialContact: 'wx_trial_8899',
+        classinQrKey: 'private/dream/students/qr/202612/06/qr_trial.webp',
       });
       studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(unbound);
       studentProfileMapper.atomicClaimToParent.mockResolvedValueOnce(claimed);
@@ -469,6 +861,8 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
 
       expect(result.status).toBe('ACTIVE');
       expect(result.accountId).toBe('acc_parent_2');
+      expect(result.contactInfo).toBe('wx_trial_8899');
+      expect(result.classinQrKey).toBe('private/dream/students/qr/202612/06/qr_trial.webp');
       expect(statusLogMapper.append).toHaveBeenCalledWith(
         expect.objectContaining({
           triggerSource: 'CLAIM_EMAIL',
@@ -484,7 +878,9 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
         accountId: null,
         status: 'UNBOUND',
         nickname: 'LeoW10',
-        trialContact: '13912345678',
+        trialContact: null,
+        contactInfo: '13912345678',
+        classinQrKey: 'private/dream/students/qr/202612/06/self_qr.webp',
       });
       studentProfileMapper.findByNickname.mockResolvedValueOnce(unbound);
       claimGuardMapper.recordFailure.mockResolvedValueOnce({
@@ -528,6 +924,8 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
           accountId: 'acc_parent_1',
           status: 'ACTIVE',
           nickname: 'LeoW10',
+          contactInfo: '13912345678',
+          classinQrKey: 'private/dream/students/qr/202612/06/self_qr.webp',
         })
       );
 
@@ -536,6 +934,8 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
         contactLast4: '5678',
       });
       expect(claimed.status).toBe('ACTIVE');
+      expect(claimed.contactInfo).toBe('13912345678');
+      expect(claimed.classinQrKey).toBe('private/dream/students/qr/202612/06/self_qr.webp');
       expect(claimGuardMapper.resetOnSuccess).toHaveBeenCalledWith('acc_parent_1', mockClient);
       expect(statusLogMapper.append).toHaveBeenCalledWith(
         expect.objectContaining({

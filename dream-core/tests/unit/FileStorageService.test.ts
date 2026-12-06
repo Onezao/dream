@@ -317,4 +317,83 @@ describe('FileStorageService (Unit Tests)', () => {
     expect(assertCanReadMock).not.toHaveBeenCalled();
     expect(getSignedUrlMock).not.toHaveBeenCalled();
   });
+
+  it('student_classin_qr policy should require private image/webp <= 1MB and allow private read with guard', async () => {
+    const getSignedUrlMock = jest.fn().mockResolvedValue('https://signed.example.com/qr');
+    const assertCanReadMock = jest.fn().mockResolvedValue(undefined);
+
+    const service = new FileStorageService({
+      storageConfig,
+      publicS3Client: mockPublicS3Client,
+      privateS3Client: mockPrivateS3Client,
+      getSignedUrl: getSignedUrlMock,
+      fileAccessGuard: { assertCanRead: assertCanReadMock },
+      now: () => new Date('2026-12-06T08:00:00Z'),
+    });
+
+    const uploadDto = await service.createUploadUrl('accParent001', {
+      bizType: 'student_classin_qr',
+      contentType: 'image/webp',
+      fileSizeBytes: 1 * 1024 * 1024,
+    });
+
+    expect(uploadDto.isPrivate).toBe(true);
+    expect(uploadDto.publicUrl).toBeNull();
+    expect(uploadDto.key.startsWith('private/dream/students/qr/202612/06/')).toBe(true);
+    expect(uploadDto.key.endsWith('.webp')).toBe(true);
+
+    await expect(
+      service.createUploadUrl('accParent001', {
+        bizType: 'student_classin_qr',
+        contentType: 'image/png',
+        fileSizeBytes: 1024,
+      })
+    ).rejects.toMatchObject({ statusCode: 400, errorCode: 'UNSUPPORTED_FILE_TYPE' });
+
+    await expect(
+      service.createUploadUrl('accParent001', {
+        bizType: 'student_classin_qr',
+        contentType: 'image/webp',
+        fileSizeBytes: 1 * 1024 * 1024 + 1,
+      })
+    ).rejects.toMatchObject({ statusCode: 400, errorCode: 'FILE_SIZE_EXCEEDED' });
+
+    const readDto = await service.createPrivateReadUrl(uploadDto.key, {
+      actorAccountId: 'accParent001',
+      resourceType: 'student_classin_qr',
+      resourceId: 'sp0000000001',
+    });
+
+    expect(readDto.readUrl).toBe('https://signed.example.com/qr');
+    expect(assertCanReadMock).toHaveBeenCalledWith({
+      actorAccountId: 'accParent001',
+      resourceType: 'student_classin_qr',
+      resourceId: 'sp0000000001',
+      key: uploadDto.key,
+    });
+  });
+
+  it('teacher_classin_qr policy should accept image/webp, image/png, and image/jpeg', async () => {
+    const getSignedUrlMock = jest.fn().mockResolvedValue('https://signed.example.com/teacher-qr');
+    const service = new FileStorageService({
+      storageConfig,
+      publicS3Client: mockPublicS3Client,
+      privateS3Client: mockPrivateS3Client,
+      getSignedUrl: getSignedUrlMock,
+      now: () => new Date('2026-12-06T08:00:00Z'),
+    });
+
+    for (const contentType of ['image/webp', 'image/png', 'image/jpeg'] as const) {
+      const dto = await service.createUploadUrl('accAdmin001', {
+        bizType: 'teacher_classin_qr',
+        contentType,
+        fileSizeBytes: 512 * 1024,
+      });
+      expect(dto.isPrivate).toBe(true);
+      expect(dto.publicUrl).toBeNull();
+      expect(dto.key.startsWith('private/dream/teachers/qr/202612/06/')).toBe(true);
+    }
+
+    expect(getSignedUrlMock).toHaveBeenCalledTimes(3);
+  });
 });

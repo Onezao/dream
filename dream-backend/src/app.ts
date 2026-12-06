@@ -78,6 +78,11 @@ import { createDefaultFileStorageService } from './controllers/FileController.js
 import { NotificationRoleInvalidationNotifier } from './adapters/roleInvalidation.notifier.js';
 import { NotificationSseAdapter } from './adapters/notificationSse.adapter.js';
 import {
+  authenticatedUserFileGuard,
+  createDreamFileAccessGuard,
+  type DreamFileAccessGuardDeps,
+} from './adapters/fileAccessGuard.adapter.js';
+import {
   createJwtProviderFromConfig,
   decorateJwtContainer,
   registerAuthCorePlugin,
@@ -98,16 +103,10 @@ import { attendanceRoutes } from './routes/attendance.routes.js';
 import { substitutionRoutes } from './routes/substitution.routes.js';
 import { financeRoutes } from './routes/finance.routes.js';
 
-/**
- * TEMPORARY: private file read access is allowed for every authenticated account until the
- * FileAccessGuardPort ownership policy is decided (docs/TODO.md, SEC-T1). The files routes
- * already run authenticateAndResolveProfile before this guard, so requests here are logged in.
- * Replace this guard with real resource ownership checks before production rollout.
- */
-export const authenticatedUserFileGuard: FileAccessGuardPort = {
-  async assertCanRead(): Promise<void> {
-    return undefined;
-  },
+export {
+  authenticatedUserFileGuard,
+  createDreamFileAccessGuard,
+  type DreamFileAccessGuardDeps,
 };
 
 export interface BuildAppOptions {
@@ -524,7 +523,9 @@ export async function buildApp(options?: BuildAppOptions) {
 if (process.env.NODE_ENV !== 'test') {
   const start = async () => {
     const config = loadConfig();
-    const app = await buildApp({ fileAccessGuard: authenticatedUserFileGuard });
+    const app = await buildApp({
+      fileAccessGuard: createDreamFileAccessGuard(),
+    });
 
     try {
       await app.listen({ port: config.PORT, host: config.HOST });

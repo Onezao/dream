@@ -133,6 +133,22 @@ export class TeacherPriceScheduleMapper extends BaseMapper<TeacherPriceScheduleR
   }
 
   /**
+   * Lists all active PENDING price schedules across all teachers.
+   */
+  async findAllPending(client?: PoolClient): Promise<TeacherPriceScheduleRecord[]> {
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE status = 'PENDING'
+        AND deleted_at IS NULL
+      ORDER BY created_at DESC;
+    `;
+
+    const rows = await this.executeQuery<TeacherPriceScheduleRow>(sql, [], client);
+    return (rows ?? []).map(mapRowToTeacherPriceScheduleRecord);
+  }
+
+  /**
    * Creates a new PENDING scheduled price change.
    */
   async createPending(

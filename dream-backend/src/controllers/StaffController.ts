@@ -11,11 +11,13 @@ import {
   PriceTierUsageCheckPort,
   StaffLifecycleGuardPort,
   StaffRoleInvalidationPort,
+  TeacherGalleryPhoto,
   TeacherService,
   UpdateTeacherProfileInput,
 } from '@topeetop/dream-core';
 import type { AuthUser } from '../middlewares/auth.middleware.js';
 import { AuthAccountAdapter } from '../adapters/authAccount.adapter.js';
+import { getConfig } from '../config/env.config.js';
 
 export interface StaffControllerDeps {
   priceTierService?: PriceTierService;
@@ -99,15 +101,74 @@ export class StaffController {
     return teacherProfileId;
   }
 
+  private getPublicAssetDomain(): string {
+    try {
+      const raw = getConfig().S3_PUB_PUBLIC_DOMAIN;
+      return typeof raw === 'string' ? raw.trim().replace(/\/+$/, '') : '';
+    } catch {
+      return '';
+    }
+  }
+
+  private resolvePublicMediaUrl(
+    key: string | null | undefined,
+    publicDomain: string
+  ): string | null {
+    if (!key || !key.trim()) {
+      return null;
+    }
+    const trimmed = key.trim();
+    if (/^(https?:\/\/|data:|\/)/i.test(trimmed)) {
+      return trimmed;
+    }
+    if (!publicDomain) {
+      return null;
+    }
+    return `${publicDomain}/${trimmed.replace(/^\/+/, '')}`;
+  }
+
+  private hydrateTeacherMediaUrls<
+    T extends { photoKey?: string | null; galleryPhotos?: TeacherGalleryPhoto[] },
+  >(teacher: T): T & { photoUrl: string | null } {
+    const publicDomain = this.getPublicAssetDomain();
+    const photoUrl = this.resolvePublicMediaUrl(teacher.photoKey, publicDomain);
+
+    if (!Array.isArray(teacher.galleryPhotos)) {
+      return {
+        ...teacher,
+        photoUrl,
+      };
+    }
+
+    const galleryPhotos = teacher.galleryPhotos.map((photo) => {
+      const resolvedUrl = this.resolvePublicMediaUrl(photo.key, publicDomain);
+      if (resolvedUrl) {
+        return {
+          ...photo,
+          url: resolvedUrl,
+        };
+      }
+      const { url: _ignoredUrl, ...rest } = photo;
+      return rest;
+    });
+
+    return {
+      ...teacher,
+      photoUrl,
+      galleryPhotos,
+    };
+  }
+
   // ==========================================
   // Public / Authenticated Teacher Directory
   // ==========================================
 
   getPublicTeachers = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
     const query = (request.query ?? {}) as { priceTierId?: string };
-    const data = await this.teacherService.getPublicList({
+    const list = await this.teacherService.getPublicList({
       priceTierId: query.priceTierId,
     });
+    const data = list.map((item) => this.hydrateTeacherMediaUrls(item));
     return reply.status(200).send({ data });
   };
 
@@ -158,7 +219,8 @@ export class StaffController {
   // ==========================================
 
   listAdminTeachers = async (_request: FastifyRequest, reply: FastifyReply): Promise<void> => {
-    const data = await this.teacherService.listAdminTeachers();
+    const list = await this.teacherService.listAdminTeachers();
+    const data = list.map((item) => this.hydrateTeacherMediaUrls(item));
     return reply.status(200).send({ data });
   };
 
@@ -170,23 +232,25 @@ export class StaffController {
 
   createTeacher = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
     const user = this.getAuthenticatedUser(request);
-    const data = await this.teacherService.createTeacher(
+    const created = await this.teacherService.createTeacher(
       user.id,
       request.body,
       this.resolveTraceId(request)
     );
+    const data = this.hydrateTeacherMediaUrls(created);
     return reply.status(201).send({ data });
   };
 
   updateAdminTeacher = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
     const user = this.getAuthenticatedUser(request);
     const { id } = request.params as { id: string };
-    const data = await this.teacherService.updateProfile(
+    const updated = await this.teacherService.updateProfile(
       user.id,
       id,
       request.body,
       this.resolveTraceId(request)
     );
+    const data = this.hydrateTeacherMediaUrls(updated);
     return reply.status(200).send({ data });
   };
 
@@ -197,39 +261,56 @@ export class StaffController {
     const user = this.getAuthenticatedUser(request);
     const { id } = request.params as { id: string };
     const body = request.body as { priceTierId: string; reason?: string };
-    const data = await this.teacherService.updateImmediatePrice(
+    const updated = await this.teacherService.updateImmediatePrice(
       user.id,
       id,
       body.priceTierId,
       body.reason,
       this.resolveTraceId(request)
     );
+    const data = this.hydrateTeacherMediaUrls(updated);
     return reply.status(200).send({ data });
   };
 
   scheduleTeacherPrice = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
     const user = this.getAuthenticatedUser(request);
     const { id } = request.params as { id: string };
-    const body = request.body as { priceTierId: string; reason?: string };
-    const data = await this.teacherService.scheduleNextCyclePrice(
-      user.id,
-      id,
-      body.priceTierId,
-      body.reason,
-      this.resolveTraceId(request)
-    );
+    const body = request.body as {
+      priceTierId: string;
+      reason?: string;
+      confirmOverwrite?: boolean;
+    };
+    const traceId = this.resolveTraceId(request);
+    const data =
+      body.confirmOverwrite !== undefined
+        ? await this.teacherService.scheduleNextCyclePrice(
+            user.id,
+            id,
+            body.priceTierId,
+            body.reason,
+            traceId,
+            body.confirmOverwrite
+          )
+        : await this.teacherService.scheduleNextCyclePrice(
+            user.id,
+            id,
+            body.priceTierId,
+            body.reason,
+            traceId
+          );
     return reply.status(201).send({ data });
   };
 
   resignTeacher = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
     const user = this.getAuthenticatedUser(request);
     const { id } = request.params as { id: string };
-    const data = await this.teacherService.scheduleResignation(
+    const updated = await this.teacherService.scheduleResignation(
       user.id,
       id,
       request.body,
       this.resolveTraceId(request)
     );
+    const data = this.hydrateTeacherMediaUrls(updated);
     return reply.status(200).send({ data });
   };
 
@@ -268,7 +349,8 @@ export class StaffController {
 
   listMonitorTeachers = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
     const monitorProfileId = this.getMonitorProfileId(request);
-    const data = await this.teacherService.listMonitorTeachers(monitorProfileId);
+    const list = await this.teacherService.listMonitorTeachers(monitorProfileId);
+    const data = list.map((item) => this.hydrateTeacherMediaUrls(item));
     return reply.status(200).send({ data });
   };
 
@@ -283,12 +365,13 @@ export class StaffController {
     const sanitizedBody = { ...(request.body as UpdateTeacherProfileInput) };
     delete sanitizedBody.monitorProfileId;
 
-    const data = await this.teacherService.updateProfile(
+    const updated = await this.teacherService.updateProfile(
       user.id,
       id,
       sanitizedBody,
       this.resolveTraceId(request)
     );
+    const data = this.hydrateTeacherMediaUrls(updated);
     return reply.status(200).send({ data });
   };
 

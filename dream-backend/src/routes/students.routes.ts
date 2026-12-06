@@ -16,6 +16,7 @@ import {
   TeacherStudentAccessPort,
   TrialStudentService,
   UpdateOfficialStudentSchema,
+  UpdateStaffStudentProfileSchema,
   UpdateStudentNoteSchema,
 } from '@topeetop/dream-core';
 import {
@@ -245,6 +246,18 @@ export const studentsRoutes: FastifyPluginAsync<StudentRouteOptions> = async (
         schema: { params: StudentIdParamsSchema },
       },
       controller.getLogsForRole(role)
+    );
+
+    server.patch(
+      `/${role}/student-profiles/:id`,
+      {
+        preHandler: [requireRole(role), verifyActiveAccount],
+        schema: {
+          params: StudentIdParamsSchema,
+          body: UpdateStaffStudentProfileSchema,
+        },
+      },
+      controller.updateStaffStudent(role)
     );
   }
 

@@ -125,12 +125,20 @@
               <div
                 class="grid h-11 w-11 shrink-0 place-items-center overflow-hidden rounded-full border border-slate-300 bg-white text-[15px] font-bold text-indigo-700"
               >
-                <img
+                <button
                   v-if="avatarUrlMap[student.id]"
-                  :src="avatarUrlMap[student.id]"
-                  :alt="student.nickname"
-                  class="h-full w-full object-cover"
-                />
+                  type="button"
+                  class="h-full w-full cursor-pointer"
+                  :title="t('common.clickToZoom')"
+                  :aria-label="t('common.clickToZoom')"
+                  @click="openAvatarPreview(avatarUrlMap[student.id], student.nickname)"
+                >
+                  <img
+                    :src="avatarUrlMap[student.id]"
+                    :alt="student.nickname"
+                    class="h-full w-full object-cover"
+                  />
+                </button>
                 <span v-else>{{ getAvatarInitial(student) }}</span>
               </div>
 
@@ -168,12 +176,36 @@
                   <span> · {{ t('students.ageYears', { age: student.age }) }}</span>
                 </p>
 
-                <p
-                  v-if="visibility.canSeeTrialContact && 'trialContact' in student && student.trialContact"
-                  class="truncate text-[12px] font-medium text-slate-600"
+                <div
+                  v-if="visibility.canSeeContactInfo && role !== 'parent' && (resolveStudentContact(student) || ('classinQrKey' in student && student.classinQrKey))"
+                  class="flex flex-wrap items-center gap-1.5 pt-0.5"
                 >
-                  {{ t('students.fields.trialContact') }}: {{ student.trialContact }}
-                </p>
+                  <span
+                    v-if="resolveStudentContact(student)"
+                    data-testid="card-contact-info"
+                    class="truncate text-[12px] font-medium text-slate-700"
+                  >
+                    {{ resolveStudentContact(student) }}
+                  </span>
+                  <DreamButton
+                    v-if="resolveStudentContact(student)"
+                    variant="compact-pill"
+                    tone="neutral"
+                    data-testid="card-copy-contact-btn"
+                    @click="handleCopyCardContact(student)"
+                  >
+                    {{ copiedStudentId === student.id ? t('students.contactCopied') : t('students.copyContact') }}
+                  </DreamButton>
+                  <DreamButton
+                    v-if="'classinQrKey' in student && student.classinQrKey"
+                    variant="compact-pill"
+                    tone="indigo"
+                    data-testid="card-view-qr-btn"
+                    @click="openClassinQrLightbox(student)"
+                  >
+                    {{ t('students.viewClassinQr') }}
+                  </DreamButton>
+                </div>
 
                 <p
                   v-if="visibility.canSeeSchedulePrefs && 'preferredScheduleSlots' in student && student.preferredScheduleSlots.length > 0"
@@ -206,6 +238,16 @@
                   @click="openEditOfficialModal(student as ParentStudentDto)"
                 >
                   {{ t('common.edit') }}
+                </DreamButton>
+
+                <DreamButton
+                  v-if="(role === 'monitor' || role === 'admin') && student.status !== 'ARCHIVED'"
+                  variant="compact-pill"
+                  tone="neutral"
+                  data-testid="card-staff-edit-btn"
+                  @click="openStaffEditModal(student as MonitorStudentDto)"
+                >
+                  {{ t('students.editProfileBtn') }}
                 </DreamButton>
 
                 <DreamButton
@@ -366,26 +408,28 @@
 
           <!-- Avatar Upload & Crop -->
           <div class="flex items-center gap-3.5">
-            <label
-              for="student-avatar-upload"
+            <button
+              v-if="officialAvatarPreviewUrl"
+              type="button"
               class="relative grid h-16 w-16 shrink-0 cursor-pointer place-items-center overflow-hidden rounded-full border border-slate-300 bg-slate-50/70 transition hover:border-indigo-500"
+              :title="t('common.clickToZoom')"
+              :aria-label="t('common.clickToZoom')"
+              @click="openAvatarPreview(officialAvatarPreviewUrl, displayOfficialNickname || officialForm.realName || '')"
             >
               <img
-                v-if="officialAvatarPreviewUrl"
                 :src="officialAvatarPreviewUrl"
                 alt="Avatar"
                 class="h-full w-full object-cover"
               />
-              <span v-else class="text-[18px] font-bold text-slate-600">
+            </button>
+            <label
+              v-else
+              for="student-avatar-upload"
+              class="relative grid h-16 w-16 shrink-0 cursor-pointer place-items-center overflow-hidden rounded-full border border-slate-300 bg-slate-50/70 transition hover:border-indigo-500"
+            >
+              <span class="text-[18px] font-bold text-slate-600">
                 {{ (officialForm.englishName || officialForm.realName || '?').slice(0, 1).toUpperCase() }}
               </span>
-              <input
-                id="student-avatar-upload"
-                type="file"
-                accept="image/jpeg,image/png,image/webp"
-                class="hidden"
-                @change="handleOfficialAvatarSelect"
-              />
             </label>
             <div class="min-w-0 flex-1">
               <label
@@ -393,6 +437,13 @@
                 class="inline-flex h-9 cursor-pointer items-center rounded-xl border border-slate-300 bg-white px-3 text-[13px] font-semibold text-slate-800 transition hover:bg-slate-50"
               >
                 {{ t('students.avatarUploadLabel') }}
+                <input
+                  id="student-avatar-upload"
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  class="hidden"
+                  @change="handleOfficialAvatarSelect"
+                />
               </label>
               <p class="mt-1 text-[12px] font-medium text-slate-600">
                 {{ officialForm.avatarKey ? t('students.avatarUploaded') : t('students.avatarHint') }}
@@ -471,6 +522,27 @@
               </button>
             </div>
           </div>
+
+          <!-- Required Contact Info -->
+          <DreamFormInput
+            v-model="officialForm.contactInfo"
+            name="contactInfo"
+            data-testid="official-contact-info-input"
+            required
+            :maxlength="64"
+            :label="t('students.fields.contactInfo')"
+            :placeholder="t('students.contactInfoPlaceholder')"
+            :error="officialFieldErrors.contactInfo"
+          />
+
+          <!-- Optional ClassIn QR Upload -->
+          <StudentClassinQrField
+            v-model="officialForm.classinQrKey"
+            :student-id="editingStudentId"
+            input-id="official-classin-qr-upload"
+            test-id-prefix="official-classin-qr"
+            @uploading-change="uploadingOfficialQr = $event"
+          />
         </DreamCard>
 
         <!-- Section 2: Preferred Schedule Slots -->
@@ -565,7 +637,13 @@
           <DreamButton variant="secondary" class="flex-1" @click="officialModalVisible = false">
             {{ t('common.cancel') }}
           </DreamButton>
-          <DreamButton variant="primary" class="flex-[2]" :loading="savingOfficial" @click="submitOfficialModal">
+          <DreamButton
+            variant="primary"
+            class="flex-[2]"
+            :loading="savingOfficial"
+            :disabled="uploadingOfficialQr"
+            @click="submitOfficialModal"
+          >
             {{ t('common.save') }}
           </DreamButton>
         </div>
@@ -787,10 +865,21 @@
           </template>
 
           <DreamFormInput
-            v-model="trialForm.trialContact"
+            v-model="trialForm.contactInfo"
+            name="contactInfo"
+            data-testid="trial-contact-info-input"
             required
-            :label="t('students.fields.trialContact')"
-            :error="trialFieldErrors.trialContact"
+            :maxlength="64"
+            :label="t('students.fields.contactInfo')"
+            :placeholder="t('students.contactInfoPlaceholder')"
+            :error="trialFieldErrors.contactInfo"
+          />
+
+          <StudentClassinQrField
+            v-model="trialForm.classinQrKey"
+            input-id="trial-classin-qr-upload"
+            test-id-prefix="trial-classin-qr"
+            @uploading-change="uploadingTrialQr = $event"
           />
         </DreamCard>
       </div>
@@ -800,12 +889,135 @@
           <DreamButton variant="secondary" class="flex-1" @click="trialModalVisible = false">
             {{ t('common.cancel') }}
           </DreamButton>
-          <DreamButton variant="primary" class="flex-[2]" :loading="savingTrial" @click="submitTrialModal">
+          <DreamButton
+            variant="primary"
+            class="flex-[2]"
+            :loading="savingTrial"
+            :disabled="uploadingTrialQr"
+            @click="submitTrialModal"
+          >
             {{ t('common.save') }}
           </DreamButton>
         </div>
       </template>
     </DreamBottomSheet>
+
+    <!-- Staff Edit Student Bottom Sheet (Monitor / Admin) -->
+    <DreamBottomSheet
+      v-model:visible="staffEditModalVisible"
+      body-tone="muted"
+      :title="t('students.editStaffTitle')"
+      :subtitle="staffEditTargetNickname"
+      :error-message="staffEditModalError"
+    >
+      <div class="space-y-3">
+        <DreamCard variant="form-section" padding="p-4 space-y-3.5">
+          <DreamFormInput
+            v-model="staffEditForm.contactInfo"
+            name="contactInfo"
+            data-testid="staff-edit-contact-info-input"
+            required
+            :maxlength="64"
+            :label="t('students.fields.contactInfo')"
+            :placeholder="t('students.contactInfoPlaceholder')"
+            :error="staffEditFieldErrors.contactInfo"
+          />
+
+          <StudentClassinQrField
+            v-model="staffEditForm.classinQrKey"
+            :student-id="staffEditTargetId"
+            input-id="staff-classin-qr-upload"
+            test-id-prefix="staff-classin-qr"
+            @uploading-change="uploadingStaffQr = $event"
+          />
+
+          <template v-if="canStaffEditIdentity">
+            <DreamFormInput
+              v-model="staffEditForm.realName"
+              :maxlength="32"
+              :label="t('students.fields.realName')"
+              :error="staffEditFieldErrors.realName"
+            />
+            <DreamFormInput
+              v-model="staffEditForm.age"
+              type="number"
+              inputmode="numeric"
+              required
+              :label="t('students.fields.age')"
+              :error="staffEditFieldErrors.age"
+            />
+            <div class="space-y-1.5">
+              <span class="block px-0.5 text-[12px] font-bold text-slate-600">
+                {{ t('students.fields.gender') }}
+              </span>
+              <div class="grid grid-cols-3 gap-2">
+                <button
+                  v-for="genderOpt in (['male', 'female', 'undisclosed'] as const)"
+                  :key="genderOpt"
+                  type="button"
+                  :class="[
+                    'h-11 rounded-xl border px-2 text-[14px] font-semibold transition',
+                    staffEditForm.gender === genderOpt
+                      ? 'border-indigo-500 bg-indigo-50/60 text-indigo-950 ring-1 ring-indigo-500'
+                      : 'border-slate-200 bg-slate-50/60 text-slate-700 hover:bg-slate-100',
+                  ]"
+                  @click="staffEditForm.gender = genderOpt"
+                >
+                  {{ t(`students.gender.${genderOpt}`) }}
+                </button>
+              </div>
+            </div>
+          </template>
+          <p v-else class="text-[12px] font-medium leading-relaxed text-slate-600">
+            {{ t('students.staffIdentityReadonlyHint') }}
+          </p>
+        </DreamCard>
+      </div>
+
+      <template #footer>
+        <div class="flex gap-2.5">
+          <DreamButton variant="secondary" class="flex-1" @click="staffEditModalVisible = false">
+            {{ t('common.cancel') }}
+          </DreamButton>
+          <DreamButton
+            variant="primary"
+            class="flex-[2]"
+            :loading="savingStaffEdit"
+            :disabled="uploadingStaffQr"
+            data-testid="staff-edit-save-btn"
+            @click="submitStaffEditModal"
+          >
+            {{ t('common.save') }}
+          </DreamButton>
+        </div>
+      </template>
+    </DreamBottomSheet>
+
+    <!-- ClassIn QR Lightbox Modal (Monitor / Admin) -->
+    <DreamModal
+      v-model:visible="qrLightboxVisible"
+      :title="t('students.classinQrPreviewTitle')"
+      :subtitle="qrLightboxNickname"
+      :error-message="qrLightboxError"
+    >
+      <div class="flex flex-col items-center justify-center py-2">
+        <p v-if="qrLightboxLoading" class="py-8 text-[13px] text-slate-600">
+          {{ t('common.loading') }}
+        </p>
+        <img
+          v-else-if="qrLightboxUrl"
+          :src="qrLightboxUrl"
+          :alt="t('students.classinQr')"
+          data-testid="card-qr-lightbox-img"
+          class="max-h-64 w-auto rounded-xl border border-slate-200 object-contain"
+        />
+      </div>
+      <template #footer>
+        <DreamButton variant="secondary" @click="qrLightboxVisible = false">
+          {{ t('common.close') }}
+        </DreamButton>
+      </template>
+    </DreamModal>
 
     <!-- Claim By Email Modal (Monitor / Admin) -->
     <DreamModal
@@ -862,6 +1074,13 @@
       @close="drawerVisible = false"
       @updated="loadStudents"
     />
+
+    <!-- Avatar Lightbox -->
+    <DreamImagePreviewModal
+      v-model:visible="avatarPreviewVisible"
+      :src="avatarPreviewUrl"
+      :title="avatarPreviewTitle"
+    />
   </main>
 </template>
 
@@ -876,11 +1095,19 @@ import {
   DreamCard,
   DreamFilterPills,
   DreamFormInput,
+  DreamImagePreviewModal,
   DreamModal,
 } from '../../components/ui';
 import { getPrivateReadUrl } from '../../api/file';
 import { uploadProportionalWebpAsset } from '../../api/staff';
 import { parseApiFormError } from '../../utils/apiError';
+import {
+  copyTextToClipboard,
+  fetchStudentClassinQrReadUrl,
+  resolveStudentContact,
+  validateContactInfo,
+} from '../../utils/studentContact';
+import StudentClassinQrField from './StudentClassinQrField.vue';
 import StudentDrawer from './StudentDrawer.vue';
 import {
   archiveStudent,
@@ -900,6 +1127,8 @@ import {
   listTeacherStudents,
   previewSelfClaim,
   reactivateStudent,
+  updateAdminStudent,
+  updateMonitorStudent,
   updateParentStudent,
   type AdminStudentDto,
   type AdminTrialSegmentsDto,
@@ -913,7 +1142,9 @@ import {
   type ScheduleSlotPreferenceInput,
   type SelfClaimPreviewDto,
   type StudentGender,
+  type StudentProfileStatus,
   type StudentRole,
+  type UpdateStaffStudentPayload,
 } from '../../api/students';
 
 const SCHEDULE_DAYS = [1, 2, 3, 4, 5, 6, 7] as const;
@@ -979,6 +1210,7 @@ const officialAvatarPreviewUrl = ref('');
 const cropperVisible = ref(false);
 const pendingAvatarFile = ref<File | null>(null);
 const uploadingAvatar = ref(false);
+const uploadingOfficialQr = ref(false);
 
 const officialForm = reactive({
   realName: '',
@@ -988,6 +1220,8 @@ const officialForm = reactive({
   age: '' as string | number,
   gender: 'undisclosed' as StudentGender,
   avatarKey: null as string | null,
+  contactInfo: '',
+  classinQrKey: null as string | null,
   preferredScheduleSlots: [] as ScheduleSlotPreferenceInput[],
 });
 
@@ -1003,6 +1237,7 @@ const selfClaimForm = reactive({ nickname: '', contactLast4: '' });
 const trialModalVisible = ref(false);
 const trialMode = ref<'full' | 'quick'>('full');
 const savingTrial = ref(false);
+const uploadingTrialQr = ref(false);
 const trialModalError = ref('');
 const trialFieldErrors = ref<Record<string, string>>({});
 const trialForm = reactive({
@@ -1012,8 +1247,45 @@ const trialForm = reactive({
   surnameInitial: '',
   nicknameSuffix: '',
   age: '' as string | number,
-  trialContact: '',
+  contactInfo: '',
+  classinQrKey: null as string | null,
 });
+
+const staffEditModalVisible = ref(false);
+const savingStaffEdit = ref(false);
+const uploadingStaffQr = ref(false);
+const staffEditModalError = ref('');
+const staffEditFieldErrors = ref<Record<string, string>>({});
+const staffEditTargetId = ref<string | null>(null);
+const staffEditTargetNickname = ref('');
+const staffEditTargetStatus = ref<StudentProfileStatus>('ACTIVE');
+const staffEditForm = reactive({
+  contactInfo: '',
+  classinQrKey: null as string | null,
+  realName: '',
+  age: '' as string | number,
+  gender: 'undisclosed' as StudentGender,
+});
+
+const copiedStudentId = ref<string | null>(null);
+let cardCopyTimer: ReturnType<typeof setTimeout> | null = null;
+
+const qrLightboxVisible = ref(false);
+const qrLightboxNickname = ref('');
+const qrLightboxUrl = ref('');
+
+const avatarPreviewVisible = ref(false);
+const avatarPreviewUrl = ref('');
+const avatarPreviewTitle = ref('');
+
+function openAvatarPreview(url: string, title = ''): void {
+  if (!url) return;
+  avatarPreviewUrl.value = url;
+  avatarPreviewTitle.value = title;
+  avatarPreviewVisible.value = true;
+}
+const qrLightboxLoading = ref(false);
+const qrLightboxError = ref('');
 
 const claimEmailModalVisible = ref(false);
 const savingClaimEmail = ref(false);
@@ -1094,17 +1366,27 @@ const monitorRelationTabs = computed(() => {
   ];
 });
 
+const canStaffEditIdentity = computed(
+  () => role.value === 'admin' || (role.value === 'monitor' && staffEditTargetStatus.value === 'UNBOUND')
+);
+
 function matchesSearchQuery(student: RoleScopedStudentDto, query: string): boolean {
   const q = query.trim().toLowerCase();
   if (!q) return true;
   if (student.nickname.toLowerCase().includes(q)) return true;
   if (
-    visibility.value.canSeeTrialContact &&
-    'trialContact' in student &&
-    student.trialContact &&
-    student.trialContact.toLowerCase().includes(q)
+    visibility.value.canSeeRealName &&
+    'realName' in student &&
+    student.realName &&
+    student.realName.toLowerCase().includes(q)
   ) {
     return true;
+  }
+  if (visibility.value.canSeeContactInfo) {
+    const contact = resolveStudentContact(student);
+    if (contact && contact.toLowerCase().includes(q)) {
+      return true;
+    }
   }
   return false;
 }
@@ -1291,6 +1573,8 @@ function openCreateOfficialModal() {
   officialForm.age = '';
   officialForm.gender = 'undisclosed';
   officialForm.avatarKey = null;
+  officialForm.contactInfo = '';
+  officialForm.classinQrKey = null;
   officialForm.preferredScheduleSlots = [];
   officialAvatarPreviewUrl.value = '';
   officialModalVisible.value = true;
@@ -1310,6 +1594,8 @@ function openEditOfficialModal(student: ParentStudentDto) {
   officialForm.age = student.age;
   officialForm.gender = student.gender ?? 'undisclosed';
   officialForm.avatarKey = student.avatarKey ?? null;
+  officialForm.contactInfo = resolveStudentContact(student);
+  officialForm.classinQrKey = student.classinQrKey ?? null;
   officialForm.preferredScheduleSlots = mapDbSlotsToInputs(student.preferredScheduleSlots ?? []);
   officialAvatarPreviewUrl.value = avatarUrlMap[student.id] ?? '';
   officialModalVisible.value = true;
@@ -1385,6 +1671,12 @@ function validateOfficialForm(): boolean {
   if (officialForm.age === '' || !Number.isFinite(ageNum) || ageNum < 1 || ageNum > 99) {
     errors.age = t('students.validation.ageRange');
   }
+  const contactErr = validateContactInfo(officialForm.contactInfo);
+  if (contactErr === 'required') {
+    errors.contactInfo = t('common.fieldRequired', { field: t('students.fields.contactInfo') });
+  } else if (contactErr === 'length') {
+    errors.contactInfo = t('students.validation.contactInfoLength');
+  }
   officialFieldErrors.value = errors;
   const firstError = Object.values(errors)[0];
   if (firstError) {
@@ -1406,6 +1698,8 @@ async function submitOfficialModal() {
         realName: officialForm.realName.trim(),
         age: Number(officialForm.age),
         gender: officialForm.gender,
+        contactInfo: officialForm.contactInfo.trim(),
+        classinQrKey: officialForm.classinQrKey,
         ...(officialForm.avatarKey !== null ? { avatarKey: officialForm.avatarKey } : {}),
       });
     } else {
@@ -1416,6 +1710,8 @@ async function submitOfficialModal() {
         nicknameSuffix: officialForm.nicknameSuffix.trim().toLowerCase(),
         age: Number(officialForm.age),
         gender: officialForm.gender,
+        contactInfo: officialForm.contactInfo.trim(),
+        ...(officialForm.classinQrKey ? { classinQrKey: officialForm.classinQrKey } : {}),
         ...(officialForm.avatarKey ? { avatarKey: officialForm.avatarKey } : {}),
         ...(officialForm.preferredScheduleSlots.length > 0
           ? { preferredScheduleSlots: officialForm.preferredScheduleSlots }
@@ -1431,6 +1727,8 @@ async function submitOfficialModal() {
       surnameInitial: t('students.fields.surnameInitial'),
       nicknameSuffix: t('students.fields.nicknameSuffix'),
       age: t('students.fields.age'),
+      contactInfo: t('students.fields.contactInfo'),
+      classinQrKey: t('students.classinQr'),
     });
     officialFieldErrors.value = parsed.fieldErrors;
     officialModalError.value =
@@ -1524,7 +1822,8 @@ function openCreateTrialModal() {
   trialForm.surnameInitial = '';
   trialForm.nicknameSuffix = '';
   trialForm.age = '';
-  trialForm.trialContact = '';
+  trialForm.contactInfo = '';
+  trialForm.classinQrKey = null;
   trialModalVisible.value = true;
 }
 
@@ -1546,8 +1845,11 @@ function validateTrialForm(): boolean {
       errors.age = t('students.validation.ageRange');
     }
   }
-  if (!trialForm.trialContact.trim()) {
-    errors.trialContact = t('common.fieldRequired', { field: t('students.fields.trialContact') });
+  const contactErr = validateContactInfo(trialForm.contactInfo);
+  if (contactErr === 'required') {
+    errors.contactInfo = t('common.fieldRequired', { field: t('students.fields.contactInfo') });
+  } else if (contactErr === 'length') {
+    errors.contactInfo = t('students.validation.contactInfoLength');
   }
   trialFieldErrors.value = errors;
   const firstError = Object.values(errors)[0];
@@ -1564,13 +1866,16 @@ async function submitTrialModal() {
   savingTrial.value = true;
   trialModalError.value = '';
   trialFieldErrors.value = {};
+  const trimmedContact = trialForm.contactInfo.trim();
   try {
     const payload: CreateTrialStudentPayload =
       trialMode.value === 'quick'
         ? {
             mode: 'quick',
             canonicalNickname: trialForm.canonicalNickname.trim(),
-            trialContact: trialForm.trialContact.trim(),
+            contactInfo: trimmedContact,
+            trialContact: trimmedContact,
+            ...(trialForm.classinQrKey ? { classinQrKey: trialForm.classinQrKey } : {}),
           }
         : {
             realName: trialForm.realName.trim(),
@@ -1578,7 +1883,9 @@ async function submitTrialModal() {
             surnameInitial: trialForm.surnameInitial.trim().toUpperCase(),
             nicknameSuffix: trialForm.nicknameSuffix.trim().toLowerCase(),
             age: Number(trialForm.age),
-            trialContact: trialForm.trialContact.trim(),
+            contactInfo: trimmedContact,
+            trialContact: trimmedContact,
+            ...(trialForm.classinQrKey ? { classinQrKey: trialForm.classinQrKey } : {}),
           };
     if (role.value === 'admin') {
       await createAdminTrialStudent(payload);
@@ -1594,13 +1901,131 @@ async function submitTrialModal() {
       surnameInitial: t('students.fields.surnameInitial'),
       nicknameSuffix: t('students.fields.nicknameSuffix'),
       age: t('students.fields.age'),
-      trialContact: t('students.fields.trialContact'),
+      contactInfo: t('students.fields.contactInfo'),
+      trialContact: t('students.fields.contactInfo'),
+      classinQrKey: t('students.classinQr'),
     });
-    trialFieldErrors.value = parsed.fieldErrors;
+    trialFieldErrors.value = {
+      ...parsed.fieldErrors,
+      ...(parsed.fieldErrors.trialContact && !parsed.fieldErrors.contactInfo
+        ? { contactInfo: parsed.fieldErrors.trialContact }
+        : {}),
+    };
     trialModalError.value =
       parsed.summary || (err instanceof Error ? err.message : t('common.saveFailed'));
   } finally {
     savingTrial.value = false;
+  }
+}
+
+function openStaffEditModal(student: MonitorStudentDto) {
+  if (student.status === 'ARCHIVED') return;
+  staffEditModalError.value = '';
+  staffEditFieldErrors.value = {};
+  staffEditTargetId.value = student.id;
+  staffEditTargetNickname.value = student.nickname;
+  staffEditTargetStatus.value = student.status;
+  staffEditForm.contactInfo = resolveStudentContact(student);
+  staffEditForm.classinQrKey = student.classinQrKey ?? null;
+  staffEditForm.realName = student.realName ?? '';
+  staffEditForm.age = student.age;
+  staffEditForm.gender = student.gender ?? 'undisclosed';
+  staffEditModalVisible.value = true;
+}
+
+function validateStaffEditForm(): boolean {
+  const errors: Record<string, string> = {};
+  const contactErr = validateContactInfo(staffEditForm.contactInfo);
+  if (contactErr === 'required') {
+    errors.contactInfo = t('common.fieldRequired', { field: t('students.fields.contactInfo') });
+  } else if (contactErr === 'length') {
+    errors.contactInfo = t('students.validation.contactInfoLength');
+  }
+  if (canStaffEditIdentity.value) {
+    const ageNum = Number(staffEditForm.age);
+    if (staffEditForm.age === '' || !Number.isFinite(ageNum) || ageNum < 1 || ageNum > 99) {
+      errors.age = t('students.validation.ageRange');
+    }
+  }
+  staffEditFieldErrors.value = errors;
+  const firstError = Object.values(errors)[0];
+  if (firstError) {
+    staffEditModalError.value = firstError;
+    return false;
+  }
+  staffEditModalError.value = '';
+  return true;
+}
+
+async function submitStaffEditModal() {
+  if (!staffEditTargetId.value || (role.value !== 'monitor' && role.value !== 'admin')) {
+    return;
+  }
+  if (!validateStaffEditForm()) return;
+  savingStaffEdit.value = true;
+  staffEditModalError.value = '';
+  staffEditFieldErrors.value = {};
+  try {
+    const payload: UpdateStaffStudentPayload = {
+      contactInfo: staffEditForm.contactInfo.trim(),
+      classinQrKey: staffEditForm.classinQrKey,
+      ...(canStaffEditIdentity.value
+        ? {
+            realName: staffEditForm.realName.trim(),
+            age: Number(staffEditForm.age),
+            gender: staffEditForm.gender,
+          }
+        : {}),
+    };
+    if (role.value === 'admin') {
+      await updateAdminStudent(staffEditTargetId.value, payload);
+    } else {
+      await updateMonitorStudent(staffEditTargetId.value, payload);
+    }
+    staffEditModalVisible.value = false;
+    await loadStudents();
+  } catch (err) {
+    const parsed = parseApiFormError(err, {
+      contactInfo: t('students.fields.contactInfo'),
+      classinQrKey: t('students.classinQr'),
+      realName: t('students.fields.realName'),
+      age: t('students.fields.age'),
+      gender: t('students.fields.gender'),
+    });
+    staffEditFieldErrors.value = parsed.fieldErrors;
+    staffEditModalError.value =
+      parsed.summary || (err instanceof Error ? err.message : t('common.saveFailed'));
+  } finally {
+    savingStaffEdit.value = false;
+  }
+}
+
+async function handleCopyCardContact(student: RoleScopedStudentDto) {
+  const contact = resolveStudentContact(student);
+  if (!contact) return;
+  const ok = await copyTextToClipboard(contact);
+  if (ok) {
+    copiedStudentId.value = student.id;
+    if (cardCopyTimer) clearTimeout(cardCopyTimer);
+    cardCopyTimer = setTimeout(() => {
+      copiedStudentId.value = null;
+    }, 2000);
+  }
+}
+
+async function openClassinQrLightbox(student: RoleScopedStudentDto) {
+  if (!('classinQrKey' in student) || !student.classinQrKey) return;
+  qrLightboxNickname.value = student.nickname;
+  qrLightboxUrl.value = '';
+  qrLightboxError.value = '';
+  qrLightboxVisible.value = true;
+  qrLightboxLoading.value = true;
+  try {
+    qrLightboxUrl.value = await fetchStudentClassinQrReadUrl(student.classinQrKey, student.id);
+  } catch (err) {
+    qrLightboxError.value = err instanceof Error ? err.message : t('common.loadFailed');
+  } finally {
+    qrLightboxLoading.value = false;
   }
 }
 
@@ -1695,6 +2120,9 @@ onMounted(() => {
 onBeforeUnmount(() => {
   if (nicknameDebounceTimer) {
     clearTimeout(nicknameDebounceTimer);
+  }
+  if (cardCopyTimer) {
+    clearTimeout(cardCopyTimer);
   }
 });
 

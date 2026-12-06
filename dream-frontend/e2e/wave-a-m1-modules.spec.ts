@@ -39,6 +39,8 @@ test.describe('Wave A M1A / M1B / M1C / M1E Core Journeys', () => {
         gender: 'female',
         status: 'ACTIVE',
         archiveReasonType: null,
+        contactInfo: 'wx_alice_parent',
+        classinQrKey: null as string | null,
         preferredScheduleSlots: [],
         studentNote: 'Initial parent note',
         noteVersion: 1,
@@ -71,6 +73,8 @@ test.describe('Wave A M1A / M1B / M1C / M1E Core Journeys', () => {
           gender: 'undisclosed',
           status: 'ACTIVE',
           archiveReasonType: null,
+          contactInfo: String(body.contactInfo ?? ''),
+          classinQrKey: (body.classinQrKey as string | null) ?? null,
           preferredScheduleSlots: [],
           studentNote: '',
           noteVersion: 1,
@@ -102,18 +106,185 @@ test.describe('Wave A M1A / M1B / M1C / M1E Core Journeys', () => {
     await modal.locator('input:not([type="file"])').nth(1).fill('Mia');
     await modal.locator('input:not([type="file"])').nth(2).fill('Z');
     await modal.locator('input[type="number"]').fill('7');
+
+    // Submitting without required contactInfo shows inline error inside the bottom sheet
+    await modal.getByRole('button', { name: /保存|Save/ }).click();
+    await expect(modal.getByTestId('bottom-sheet-error')).toBeVisible();
+
+    // Fill required contactInfo & submit
+    await modal.getByTestId('official-contact-info-input').locator('input').fill('13800008888');
     await modal.getByRole('button', { name: /保存|Save/ }).click();
     await expect(modal).toBeHidden();
     await expect(page.getByRole('heading', { name: 'MiaZ7' })).toBeVisible();
 
-    // Open AliceL8 drawer & verify note save + no lifecycle logs section for parent
+    // Open AliceL8 drawer & verify contactInfo, ClassIn QR empty state, note save, and no lifecycle logs
     await page.getByRole('button', { name: /查看详情|Details/ }).first().click();
+    const drawerPopup = page.locator('.t-popup:visible').last();
+    await expect(drawerPopup.getByTestId('drawer-contact-info-value')).toHaveText('wx_alice_parent');
+    await expect(drawerPopup.getByTestId('drawer-copy-contact-btn')).toBeVisible();
+    await expect(drawerPopup.getByText(/未上传|Not uploaded/)).toBeVisible();
     const noteTextarea = page.locator('textarea').first();
     await expect(noteTextarea).toBeVisible();
     await noteTextarea.fill('Updated parent note for Alice');
     await page.getByRole('button', { name: /保存学生备注|保存备忘|Save Note/ }).click();
     await expect(noteTextarea).toHaveValue('Updated parent note for Alice');
     await expect(page.getByText(/状态流转日志|Lifecycle Logs/)).toHaveCount(0);
+  });
+
+  test('@critical M1A: monitor views/edits student contact & ClassIn QR lightbox while teacher remains isolated', async ({
+    page,
+  }) => {
+    const monitorCtx = buildContextForRole('monitor');
+    await seedDreamSession(page, monitorCtx);
+    await setupWaveABaseRoutes(page, monitorCtx, QUIET_BADGES);
+
+    const monitorStudents = [
+      {
+        id: 'stu_mon_001',
+        accountId: 'acc_par_001',
+        status: 'ACTIVE',
+        archiveReasonType: null,
+        realName: '小宝',
+        englishName: 'Leo',
+        surnameInitial: 'W',
+        nicknameSuffix: '',
+        age: 9,
+        nickname: 'LeoW9',
+        gender: 'male',
+        birthDate: null,
+        avatarKey: null,
+        contactInfo: 'wx_leo_family',
+        classinQrKey: 'private/dream/students/classin-qr/leo.webp',
+        preferredCourseTypeIds: [],
+        preferredScheduleSlots: [],
+        studentNote: 'Likes dinosaurs',
+        noteVersion: 1,
+        schedulePrefVersion: 1,
+        trialOwnerMonitorId: 'mon_00000001',
+        trialContact: 'wx_leo_family',
+        lastTrialTsSettledAt: null,
+        claimedAt: null,
+        archivedAt: null,
+        reactivatedAt: null,
+        reactivateCount: 0,
+        createdAt: '2026-11-01T00:00:00.000Z',
+        updatedAt: '2026-11-01T00:00:00.000Z',
+      },
+    ];
+
+    let readUrlRequestedResourceType = '';
+    const tinyPngDataUrl =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+
+    await page.route('**/api/dream/v1/files/read-url', async (route) => {
+      const body = route.request().postDataJSON() as { resourceType?: string };
+      readUrlRequestedResourceType = body.resourceType ?? '';
+      return fulfillJson(route, 200, {
+        data: {
+          readUrl: tinyPngDataUrl,
+          key: 'private/dream/students/classin-qr/leo.webp',
+          expiresInSeconds: 180,
+        },
+      });
+    });
+
+    await page.route('**/api/dream/v1/monitor/students', (route) =>
+      fulfillJson(route, 200, { data: monitorStudents })
+    );
+    await page.route('**/api/dream/v1/monitor/trial-students', (route) =>
+      fulfillJson(route, 200, { data: [] })
+    );
+    await page.route('**/api/dream/v1/monitor/student-profiles/stu_mon_001', async (route) => {
+      if (route.request().method() === 'PATCH') {
+        const body = route.request().postDataJSON() as {
+          contactInfo?: string;
+          classinQrKey?: string | null;
+        };
+        if (body.contactInfo !== undefined) monitorStudents[0].contactInfo = body.contactInfo;
+        if (body.classinQrKey !== undefined) {
+          monitorStudents[0].classinQrKey = body.classinQrKey ?? '';
+        }
+        return fulfillJson(route, 200, { data: monitorStudents[0] });
+      }
+      return route.fallback();
+    });
+
+    await page.goto('/monitor/students');
+    await expect(page.getByText('LeoW9')).toBeVisible();
+    await expect(page.getByTestId('card-contact-info')).toHaveText('wx_leo_family');
+    await expect(page.getByTestId('card-copy-contact-btn')).toBeVisible();
+
+    // Open ClassIn QR lightbox via private read URL
+    await page.getByTestId('card-view-qr-btn').click();
+    await expect(page.getByTestId('card-qr-lightbox-img')).toBeVisible();
+    expect(readUrlRequestedResourceType).toBe('student_classin_qr');
+    await page.locator('.t-popup:visible').last().getByTestId('modal-close').click();
+
+    // Staff edit sheet updates contactInfo
+    await page.getByTestId('card-staff-edit-btn').click();
+    const editSheet = page.locator('.t-popup:visible').last();
+    await editSheet.getByTestId('staff-edit-contact-info-input').locator('input').fill('13911112222');
+    await editSheet.getByTestId('staff-edit-save-btn').click();
+    await expect(editSheet).toBeHidden();
+    await expect(page.getByTestId('card-contact-info')).toHaveText('13911112222');
+
+    // Teacher role isolation: no contactInfo, no copy button, no ClassIn QR button
+    const teacherCtx = buildContextForRole('teacher');
+    await seedDreamSession(page, teacherCtx);
+    await setupWaveABaseRoutes(page, teacherCtx, QUIET_BADGES);
+    await page.route('**/api/dream/v1/teacher/students', (route) =>
+      fulfillJson(route, 200, {
+        data: [
+          {
+            id: 'stu_tch_001',
+            status: 'ACTIVE',
+            englishName: 'Leo',
+            surnameInitial: 'W',
+            age: 9,
+            nickname: 'LeoW9',
+            gender: 'male',
+            avatarKey: null,
+            preferredCourseTypeIds: [],
+            studentNote: 'Likes dinosaurs',
+            noteVersion: 1,
+            createdAt: '2026-11-01T00:00:00.000Z',
+            updatedAt: '2026-11-01T00:00:00.000Z',
+          },
+        ],
+      })
+    );
+    await page.route('**/api/dream/v1/teacher/student-profiles/stu_tch_001/drawer', (route) =>
+      fulfillJson(route, 200, {
+        data: {
+          profile: {
+            id: 'stu_tch_001',
+            status: 'ACTIVE',
+            englishName: 'Leo',
+            surnameInitial: 'W',
+            age: 9,
+            nickname: 'LeoW9',
+            gender: 'male',
+            avatarKey: null,
+            preferredCourseTypeIds: [],
+            studentNote: 'Likes dinosaurs',
+            noteVersion: 1,
+            createdAt: '2026-11-01T00:00:00.000Z',
+            updatedAt: '2026-11-01T00:00:00.000Z',
+          },
+          statusLogs: [],
+        },
+      })
+    );
+
+    await page.goto('/teacher/students');
+    await expect(page.getByText('LeoW9')).toBeVisible();
+    await expect(page.getByTestId('card-contact-info')).toHaveCount(0);
+    await expect(page.getByTestId('card-copy-contact-btn')).toHaveCount(0);
+    await expect(page.getByTestId('card-view-qr-btn')).toHaveCount(0);
+    await page.getByRole('button', { name: /查看详情|Details/ }).first().click();
+    await expect(page.getByTestId('drawer-contact-info-value')).toHaveCount(0);
+    await expect(page.getByTestId('drawer-edit-contact-btn')).toHaveCount(0);
+    await expect(page.getByTestId('drawer-view-qr-btn')).toHaveCount(0);
   });
 
   test('@critical M1B: admin price tier creation and fail-closed 503 delete guard', async ({

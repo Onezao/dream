@@ -10,10 +10,13 @@ import {
   IdentityContextService,
   RoleResolutionSnapshot,
   StudentLifecycleService,
+  StudentProfileMapper,
+  StudentProfileRecord,
   StudentProfileService,
   TrialStudentService,
 } from '@topeetop/dream-core';
 import { buildApp } from '../src/app.js';
+import { StudentController } from '../src/controllers/StudentController.js';
 import { resetConfigCache } from '../src/config/env.config.js';
 import { resetIdentityContextService } from '../src/middlewares/auth.middleware.js';
 
@@ -76,6 +79,8 @@ describe('M1A Student Profile Routes & Role Isolation', () => {
     gender: 'male' as const,
     birthDate: '2018-05-01',
     avatarKey: null,
+    contactInfo: '13800138000',
+    classinQrKey: 'private/dream/students/qr/202612/06/qr001.webp',
     preferredCourseTypeIds: ['ct001'],
     preferredScheduleSlots: [{ weekday: 6, startTime: '10:00', endTime: '15:00' }],
     studentNote: 'Prefers phonics games',
@@ -152,6 +157,7 @@ describe('M1A Student Profile Routes & Role Isolation', () => {
       checkNicknameAvailability: jest.fn(),
       createOfficialProfile: jest.fn(),
       updateOfficialProfile: jest.fn(),
+      updateProfileByStaff: jest.fn(),
       updateStudentNote: jest.fn(),
       updateSchedulePrefs: jest.fn(),
       getDrawerDto: jest.fn(),
@@ -238,11 +244,12 @@ describe('M1A Student Profile Routes & Role Isolation', () => {
       expect(resAdmin.json().code).toBe('FORBIDDEN');
     });
 
-    it('teacher drawer strips realName, trialContact, and statusLogs', async () => {
+    it('teacher drawer and list strip realName, contactInfo, classinQrKey, trialContact, and statusLogs', async () => {
       mockProfileService.getDrawerDto.mockResolvedValueOnce({
         profile: sampleTeacherDto,
         statusLogs: [],
       });
+      mockProfileService.listByRole.mockResolvedValueOnce([sampleTeacherDto]);
 
       const res = await app.inject({
         method: 'GET',
@@ -254,8 +261,22 @@ describe('M1A Student Profile Routes & Role Isolation', () => {
       const body = res.json();
       expect(body.data.profile.nickname).toBe('LucasZ8');
       expect(body.data.profile.realName).toBeUndefined();
+      expect(body.data.profile.contactInfo).toBeUndefined();
+      expect(body.data.profile.classinQrKey).toBeUndefined();
       expect(body.data.profile.trialContact).toBeUndefined();
       expect(body.data.statusLogs).toEqual([]);
+
+      const listRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/teacher/students',
+        headers: authHeaders('accTeacher01'),
+      });
+      expect(listRes.statusCode).toBe(200);
+      const listItem = listRes.json().data[0];
+      expect(listItem.nickname).toBe('LucasZ8');
+      expect(listItem.contactInfo).toBeUndefined();
+      expect(listItem.classinQrKey).toBeUndefined();
+      expect(listItem.realName).toBeUndefined();
     });
 
     it('monitor can access student logs', async () => {
@@ -333,14 +354,14 @@ describe('M1A Student Profile Routes & Role Isolation', () => {
       expect(res.json().data).toHaveLength(1);
     });
 
-    it('creates and updates an official parent student profile', async () => {
+    it('creates and updates an official parent student profile with required contactInfo and optional classinQrKey', async () => {
       mockProfileService.createOfficialProfile.mockResolvedValueOnce(sampleParentDto);
       mockProfileService.updateOfficialProfile.mockResolvedValueOnce({
         ...sampleParentDto,
         age: 9,
       });
 
-      const createRes = await app.inject({
+      const invalidCreateRes = await app.inject({
         method: 'POST',
         url: '/api/dream/v1/parent/student-profiles',
         headers: authHeaders('accParent001'),
@@ -352,8 +373,30 @@ describe('M1A Student Profile Routes & Role Isolation', () => {
           gender: 'male',
         },
       });
+      expect(invalidCreateRes.statusCode).toBe(400);
+      expect(invalidCreateRes.json().code).toBe('VALIDATION_ERROR');
+      expect(mockProfileService.createOfficialProfile).not.toHaveBeenCalled();
+
+      const createRes = await app.inject({
+        method: 'POST',
+        url: '/api/dream/v1/parent/student-profiles',
+        headers: authHeaders('accParent001'),
+        payload: {
+          realName: 'Zhang Xiaoming',
+          englishName: 'Lucas',
+          surnameInitial: 'Z',
+          age: 8,
+          gender: 'male',
+          contactInfo: '13800138000',
+          classinQrKey: 'private/dream/students/qr/202612/06/qr001.webp',
+        },
+      });
       expect(createRes.statusCode).toBe(201);
       expect(createRes.json().data.nickname).toBe('LucasZ8');
+      expect(createRes.json().data.contactInfo).toBe('13800138000');
+      expect(createRes.json().data.classinQrKey).toBe(
+        'private/dream/students/qr/202612/06/qr001.webp'
+      );
 
       const updateRes = await app.inject({
         method: 'PATCH',
@@ -363,6 +406,68 @@ describe('M1A Student Profile Routes & Role Isolation', () => {
       });
       expect(updateRes.statusCode).toBe(200);
       expect(updateRes.json().data.age).toBe(9);
+    });
+
+    it('supports PATCH /monitor/student-profiles/:id and PATCH /admin/student-profiles/:id', async () => {
+      mockProfileService.updateProfileByStaff.mockResolvedValueOnce({
+        ...sampleMonitorDto,
+        contactInfo: 'wx_monitor_updated',
+        classinQrKey: 'private/dream/students/qr/202612/06/qr_mon.webp',
+      });
+      mockProfileService.updateProfileByStaff.mockResolvedValueOnce({
+        ...sampleMonitorDto,
+        id: 'stuProf00001',
+        status: 'ACTIVE',
+        realName: 'Admin Updated',
+        contactInfo: '13900001111',
+      });
+
+      const forbiddenParentRes = await app.inject({
+        method: 'PATCH',
+        url: '/api/dream/v1/monitor/student-profiles/stuTrial0001',
+        headers: authHeaders('accParent001'),
+        payload: { contactInfo: '13900001111' },
+      });
+      expect(forbiddenParentRes.statusCode).toBe(403);
+      expect(forbiddenParentRes.json().code).toBe('FORBIDDEN');
+
+      const monitorRes = await app.inject({
+        method: 'PATCH',
+        url: '/api/dream/v1/monitor/student-profiles/stuTrial0001',
+        headers: authHeaders('accMonitor01'),
+        payload: {
+          contactInfo: 'wx_monitor_updated',
+          classinQrKey: 'private/dream/students/qr/202612/06/qr_mon.webp',
+        },
+      });
+      expect(monitorRes.statusCode).toBe(200);
+      expect(monitorRes.json().data.contactInfo).toBe('wx_monitor_updated');
+      expect(mockProfileService.updateProfileByStaff).toHaveBeenCalledWith(
+        expect.objectContaining({
+          accountId: 'accMonitor01',
+          role: 'monitor',
+          monitorProfileId: 'monProf00001',
+        }),
+        'stuTrial0001',
+        {
+          contactInfo: 'wx_monitor_updated',
+          classinQrKey: 'private/dream/students/qr/202612/06/qr_mon.webp',
+        },
+        expect.any(String)
+      );
+
+      const adminRes = await app.inject({
+        method: 'PATCH',
+        url: '/api/dream/v1/admin/student-profiles/stuProf00001',
+        headers: authHeaders('accAdmin0001'),
+        payload: {
+          realName: 'Admin Updated',
+          contactInfo: '13900001111',
+        },
+      });
+      expect(adminRes.statusCode).toBe(200);
+      expect(adminRes.json().data.realName).toBe('Admin Updated');
+      expect(adminRes.json().data.contactInfo).toBe('13900001111');
     });
 
     it('checks canonical nickname availability', async () => {
@@ -476,6 +581,88 @@ describe('M1A Student Profile Routes & Role Isolation', () => {
       });
       expect(res.statusCode).toBe(200);
       expect(res.json().data.noteVersion).toBe(2);
+    });
+  });
+
+  describe('StudentController & Teacher Projection Wiring', () => {
+    it('constructs StudentController with default deps and strips contactInfo and classinQrKey from teacher drawer response', async () => {
+      const mockStudentMapper = {
+        findById: jest.fn().mockResolvedValueOnce({
+          id: 'stuProf00001',
+          accountId: 'accParent001',
+          status: 'ACTIVE',
+          archiveReasonType: null,
+          realName: 'Zhang Xiaoming',
+          englishName: 'Lucas',
+          surnameInitial: 'Z',
+          nicknameSuffix: '',
+          age: 8,
+          nickname: 'LucasZ8',
+          gender: 'male',
+          birthDate: '2018-05-01',
+          avatarKey: null,
+          contactInfo: '13800138000',
+          classinQrKey: 'private/dream/students/qr/202612/06/qr001.webp',
+          preferredCourseTypeIds: ['ct001'],
+          preferredScheduleSlots: [{ weekday: 6, startTime: '10:00', endTime: '15:00' }],
+          studentNote: 'Prefers phonics games',
+          noteVersion: 1,
+          schedulePrefVersion: 1,
+          trialOwnerMonitorId: null,
+          trialContact: null,
+          lastTrialTsSettledAt: null,
+          claimedAt: null,
+          archivedAt: null,
+          reactivatedAt: null,
+          reactivateCount: 0,
+          createdAt: new Date('2026-12-01T00:00:00.000Z'),
+          updatedAt: new Date('2026-12-01T00:00:00.000Z'),
+          deletedAt: null,
+        } as unknown as StudentProfileRecord),
+      } as unknown as jest.Mocked<StudentProfileMapper>;
+
+      const realProfileService = new StudentProfileService({
+        studentProfileMapper: mockStudentMapper,
+        teacherStudentAccessPort: {
+          hasActiveStudentAccess: jest.fn().mockResolvedValueOnce(true),
+        },
+      });
+
+      const controller = new StudentController({
+        studentProfileService: realProfileService,
+      });
+      expect(controller).toBeInstanceOf(StudentController);
+
+      const defaultController = new StudentController();
+      expect(defaultController).toBeInstanceOf(StudentController);
+
+      const wiredApp = await buildApp({
+        identityService: mockIdentityService,
+        studentProfileService: realProfileService,
+        trialStudentService: mockTrialService,
+        studentLifecycleService: lifecycleService,
+        skipDbInit: true,
+        mountAuthPlugin: false,
+        mountNotificationPlugin: false,
+      });
+
+      try {
+        const res = await wiredApp.inject({
+          method: 'GET',
+          url: '/api/dream/v1/teacher/student-profiles/stuProf00001/drawer',
+          headers: authHeaders('accTeacher01'),
+        });
+
+        expect(res.statusCode).toBe(200);
+        const body = res.json();
+        expect(body.data.profile.nickname).toBe('LucasZ8');
+        expect(body.data.profile.contactInfo).toBeUndefined();
+        expect(body.data.profile.classinQrKey).toBeUndefined();
+        expect(body.data.profile.realName).toBeUndefined();
+        expect(body.data.statusLogs).toEqual([]);
+      } finally {
+        await wiredApp.close();
+      }
     });
   });
 });

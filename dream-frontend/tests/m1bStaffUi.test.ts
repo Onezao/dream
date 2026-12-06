@@ -92,6 +92,16 @@ describe('M1B Staff Frontend API, Route Guards & 768px WebP Upload', () => {
         body: JSON.stringify({ priceTierId: 'tier002', reason: 'Annual' }),
       });
 
+      await staffApi.scheduleTeacherPrice('tch001', 'tier003', 'Overwrite', true);
+      expect(reqMock).toHaveBeenCalledWith('/api/dream/v1/admin/teachers/tch001/price/schedule', {
+        method: 'POST',
+        body: JSON.stringify({
+          priceTierId: 'tier003',
+          reason: 'Overwrite',
+          confirmOverwrite: true,
+        }),
+      });
+
       await staffApi.handoverMonitor('mon001', 'mon002', 'Leave');
       expect(reqMock).toHaveBeenCalledWith('/api/dream/v1/admin/monitors/mon001/handover', {
         method: 'POST',
@@ -437,6 +447,119 @@ describe('M1B Staff Frontend API, Route Guards & 768px WebP Upload', () => {
         adminNext
       );
       expect(adminNext).toHaveBeenCalledWith();
+    });
+  });
+
+  describe('Teacher Directory Redesign Contracts (Resign Sheet, 0-6 Gallery, Template Copy, Pricing Overwrite)', () => {
+    const teacherViewSource = fs.readFileSync(
+      path.resolve(__dirname, '../src/views/staff/TeacherDirectoryView.vue'),
+      'utf8'
+    );
+    const staffApiSource = fs.readFileSync(
+      path.resolve(__dirname, '../src/api/staff.ts'),
+      'utf8'
+    );
+    const i18nSource = fs.readFileSync(
+      path.resolve(__dirname, '../src/i18n/index.ts'),
+      'utf8'
+    );
+
+    it('uses DreamBottomSheet with UTC+8 60-day compact date grid and zero <input type="date">', () => {
+      expect(teacherViewSource).not.toContain('type="date"');
+      expect(teacherViewSource).toContain('v-model:visible="showResignModal"');
+      expect(teacherViewSource).toContain('<DreamBottomSheet');
+      expect(teacherViewSource).toContain(':subtitle="resignTeacherName"');
+      expect(teacherViewSource).toContain(':error-message="resignModalError"');
+      expect(teacherViewSource).toContain('Date.now() + 8 * 3_600_000');
+      expect(teacherViewSource).toContain('offset <= 60');
+      expect(teacherViewSource).toContain('grid-cols-4');
+      expect(teacherViewSource).toContain('sm:grid-cols-5');
+      expect(teacherViewSource).toContain('max-h-60');
+    });
+
+    it('supports 0-6 gallery photos upload/restore/delete, ClassIn QR restore, and DreamImagePreviewModal', () => {
+      expect(staffApiSource).toContain('url?: string;');
+      expect(staffApiSource).toContain('photoUrl?: string | null;');
+      expect(teacherViewSource).toContain("from '../../components/ui'");
+      expect(teacherViewSource).toContain('<DreamImagePreviewModal');
+      expect(teacherViewSource).toContain('galleryPhotosDraft');
+      expect(teacherViewSource).toContain('galleryPhotos: galleryPhotosPayload');
+      expect(teacherViewSource).toContain('galleryPhotosDraft.length >= 6');
+      expect(teacherViewSource).toContain('removeGalleryPhoto(');
+      expect(teacherViewSource).toContain('resolveTeacherGalleryItems(');
+      expect(teacherViewSource).toContain('resolveTeacherPrimaryPhotoUrl(');
+      expect(teacherViewSource).toContain('openTeacherGalleryPreview(');
+      expect(teacherViewSource).toContain('openEditGalleryPreview(');
+      expect(teacherViewSource).toContain("resourceType: 'teacher_classin_qr'");
+      expect(teacherViewSource).toContain('qrRestoreToken');
+      expect(teacherViewSource).toContain("t('staff.viewClassinQr')");
+    });
+
+    it('distinguishes card weekly template button copy from editor heading copy in both locales', () => {
+      expect(teacherViewSource).toContain("t('staff.weeklyTemplateTitle')");
+      expect(teacherViewSource).toContain("t('staff.weeklyTemplateBtn')");
+
+      const [zhPart, enPart] = i18nSource.split("  'en-US': {");
+      const zhStaff = zhPart.slice(
+        zhPart.indexOf('    staff: {'),
+        zhPart.indexOf('\n    courseware: {')
+      );
+      const enStaff = enPart.slice(
+        enPart.indexOf('    staff: {'),
+        enPart.indexOf('\n    courseware: {')
+      );
+
+      expect(zhStaff).toContain("weeklyTemplateBtn: '每周可约模板'");
+      expect(enStaff).toContain("weeklyTemplateBtn: 'Weekly Template'");
+      expect(zhStaff).toContain("weeklyTemplateTitle: '每周常规可约模板'");
+      expect(enStaff).toContain("weeklyTemplateTitle: 'Weekly Availability Template'");
+      expect(zhStaff).toContain("scheduleNextCycle: '下轮生效调价'");
+      expect(enStaff).toContain("scheduleNextCycle: 'Next Round Effective'");
+
+      const requiredKeys = [
+        'resignDateWindowHint',
+        'todayBadge',
+        'galleryPhotosLabel',
+        'galleryLimitHint',
+        'viewClassinQr',
+        'currentPriceLabel',
+        'pendingPriceLabel',
+        'noPendingPrice',
+        'effectiveDateSuffix',
+        'targetPriceTier',
+        'overwritePriceTitle',
+        'overwritePriceDesc',
+        'confirmOverwriteBtn',
+      ];
+      for (const key of requiredKeys) {
+        expect(zhStaff).toContain(`${key}:`);
+        expect(enStaff).toContain(`${key}:`);
+      }
+    });
+
+    it('renders current/pending pricing summary, primary next-round button, and overwrite confirmation modal', () => {
+      expect(staffApiSource).toContain('export interface PendingTeacherPriceScheduleSummary');
+      expect(staffApiSource).toContain('pendingPriceSchedule?: PendingTeacherPriceScheduleSummary | null;');
+      expect(teacherViewSource).toContain("t('staff.currentPriceLabel')");
+      expect(teacherViewSource).toContain("t('staff.pendingPriceLabel')");
+      expect(teacherViewSource).toContain("t('staff.noPendingPrice')");
+      expect(teacherViewSource).toContain("t('staff.targetPriceTier')");
+      expect(teacherViewSource).toContain('v-model:visible="showOverwritePriceConfirm"');
+      expect(teacherViewSource).toContain(':title="t(\'staff.overwritePriceTitle\')"');
+      expect(teacherViewSource).toContain(':error-message="overwritePriceError"');
+      expect(teacherViewSource).toContain('confirmOverwriteScheduledPrice');
+      expect(teacherViewSource).toContain('true\n    );');
+
+      const pricingStart = teacherViewSource.indexOf('<!-- Pricing Modal -->');
+      const pricingEnd = teacherViewSource.indexOf('<!-- Overwrite Pending Scheduled Price Confirmation Modal -->');
+      const pricingSection = teacherViewSource.slice(pricingStart, pricingEnd);
+      expect(pricingSection).toContain("t('staff.scheduleNextCycle')");
+      expect(pricingSection).toMatch(
+        /variant="primary"[\s\S]*@click="submitPricing\('schedule'\)"[\s\S]*t\('staff\.scheduleNextCycle'\)/
+      );
+      expect(pricingSection).toMatch(
+        /variant="secondary"[\s\S]*@click="submitPricing\('immediate'\)"[\s\S]*t\('staff\.immediatePrice'\)/
+      );
     });
   });
 });

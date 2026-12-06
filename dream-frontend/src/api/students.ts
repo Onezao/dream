@@ -26,6 +26,8 @@ export interface ParentStudentDto {
   gender: StudentGender;
   birthDate: string | null;
   avatarKey: string | null;
+  contactInfo: string;
+  classinQrKey: string | null;
   preferredCourseTypeIds: string[];
   preferredScheduleSlots: PreferredScheduleSlotDto[];
   studentNote: string;
@@ -127,6 +129,8 @@ export interface CreateOfficialStudentPayload {
   gender?: StudentGender;
   birthDate?: string | null;
   avatarKey?: string | null;
+  contactInfo: string;
+  classinQrKey?: string | null;
   preferredCourseTypeIds?: string[];
   preferredScheduleSlots?: ScheduleSlotPreferenceInput[];
 }
@@ -137,15 +141,37 @@ export interface UpdateOfficialStudentPayload {
   gender?: StudentGender;
   birthDate?: string | null;
   avatarKey?: string | null;
+  contactInfo?: string;
+  classinQrKey?: string | null;
   preferredCourseTypeIds?: string[];
 }
 
+export interface UpdateStaffStudentPayload {
+  contactInfo?: string;
+  classinQrKey?: string | null;
+  realName?: string;
+  age?: number;
+  gender?: StudentGender;
+  preferredScheduleSlots?: ScheduleSlotPreferenceInput[];
+}
+
 export type CreateTrialStudentPayload =
-  | (CreateOfficialStudentPayload & { trialContact: string })
-  | { mode: 'quick'; canonicalNickname: string; trialContact: string };
+  | (CreateOfficialStudentPayload & {
+      trialContact?: string;
+      classinQrKey?: string | null;
+    })
+  | {
+      mode: 'quick';
+      canonicalNickname: string;
+      contactInfo: string;
+      trialContact?: string;
+      classinQrKey?: string | null;
+    };
 
 export interface StudentRoleVisibility {
   canSeeRealName: boolean;
+  canSeeContactInfo: boolean;
+  canEditContactInfo: boolean;
   canSeeTrialContact: boolean;
   canSeeSchedulePrefs: boolean;
   canSeeLogs: boolean;
@@ -158,6 +184,8 @@ export interface StudentRoleVisibility {
 export function getStudentRoleVisibility(role: StudentRole): StudentRoleVisibility {
   return {
     canSeeRealName: role !== 'teacher',
+    canSeeContactInfo: role !== 'teacher',
+    canEditContactInfo: role !== 'teacher',
     canSeeTrialContact: role === 'monitor' || role === 'admin',
     canSeeSchedulePrefs: role !== 'teacher',
     canSeeLogs: role === 'monitor' || role === 'admin',
@@ -294,6 +322,34 @@ export async function createAdminTrialStudent(
     method: 'POST',
     body: JSON.stringify(payload),
   });
+  return unwrapData(res);
+}
+
+export async function updateMonitorStudent(
+  id: string,
+  payload: UpdateStaffStudentPayload
+): Promise<MonitorStudentDto> {
+  const res = await request<ApiResponse<MonitorStudentDto>>(
+    `/api/dream/v1/monitor/student-profiles/${encodeURIComponent(id)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }
+  );
+  return unwrapData(res);
+}
+
+export async function updateAdminStudent(
+  id: string,
+  payload: UpdateStaffStudentPayload
+): Promise<AdminStudentDto> {
+  const res = await request<ApiResponse<AdminStudentDto>>(
+    `/api/dream/v1/admin/student-profiles/${encodeURIComponent(id)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }
+  );
   return unwrapData(res);
 }
 

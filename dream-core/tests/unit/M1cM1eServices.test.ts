@@ -151,6 +151,8 @@ function makeStudentProfile(
     archiveReasonType: null,
     trialOwnerMonitorId: null,
     trialContact: null,
+    contactInfo: '13800138000',
+    classinQrKey: null,
     claimedAt: null,
     archivedAt: null,
     reactivatedAt: null,

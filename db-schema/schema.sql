@@ -72,6 +72,8 @@ CREATE TABLE IF NOT EXISTS dream.student_profiles (
     schedule_pref_version INTEGER NOT NULL DEFAULT 1,
     trial_owner_monitor_id VARCHAR(12) DEFAULT NULL,
     trial_contact VARCHAR(64) DEFAULT NULL,
+    contact_info VARCHAR(64) NOT NULL DEFAULT '',
+    classin_qr_key VARCHAR(255) DEFAULT NULL,
     claimed_at TIMESTAMP WITH TIME ZONE DEFAULT NULL,
     archived_at TIMESTAMP WITH TIME ZONE DEFAULT NULL,
     reactivated_at TIMESTAMP WITH TIME ZONE DEFAULT NULL,

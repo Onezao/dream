@@ -7,6 +7,7 @@ import type { PresignedUploadResult, PrivateReadUrlResult } from '../types';
 export type FileBizType =
   | 'account_avatar'
   | 'student_avatar'
+  | 'student_classin_qr'
   | 'teacher_photo'
   | 'teacher_video'
   | 'courseware_cover'

@@ -7,9 +7,11 @@ import {
   executeTx as defaultExecuteTx,
 } from '@topeetop/shared-core';
 import { AuditLogMapper } from '../../db/AuditLogMapper.js';
+import { MonitorProfileMapper } from '../../db/MonitorProfileMapper.js';
 import { StudentProfileMapper } from '../../db/StudentProfileMapper.js';
 import { StudentProfileStatusLogMapper } from '../../db/StudentProfileStatusLogMapper.js';
 import type {
+  PreferredScheduleSlot,
   StudentProfileRecord,
   UpdateStudentProfileDbInput,
 } from '../../types/studentProfile.types.js';
@@ -27,6 +29,7 @@ import {
   TeacherStudentDto,
   UpdateOfficialStudentSchema,
   UpdateSchedulePrefsSchema,
+  UpdateStaffStudentProfileSchema,
   UpdateStudentNoteSchema,
   mapRecordToAdminDto,
   mapRecordToMonitorDto,
@@ -60,6 +63,7 @@ export interface StudentProfileServiceDeps {
   studentProfileMapper?: StudentProfileMapper;
   studentProfileStatusLogMapper?: StudentProfileStatusLogMapper;
   auditLogMapper?: AuditLogMapper;
+  monitorProfileMapper?: MonitorProfileMapper;
   teacherStudentAccessPort?: TeacherStudentAccessPort;
 }
 
@@ -114,6 +118,7 @@ export class StudentProfileService {
   private readonly studentProfileMapper: StudentProfileMapper;
   private readonly studentProfileStatusLogMapper: StudentProfileStatusLogMapper;
   private readonly auditLogMapper: AuditLogMapper;
+  private readonly monitorProfileMapper: MonitorProfileMapper;
   private readonly teacherStudentAccessPort?: TeacherStudentAccessPort;
 
   constructor(deps: StudentProfileServiceDeps = {}) {
@@ -122,6 +127,7 @@ export class StudentProfileService {
     this.studentProfileStatusLogMapper =
       deps.studentProfileStatusLogMapper ?? new StudentProfileStatusLogMapper(deps.db);
     this.auditLogMapper = deps.auditLogMapper ?? new AuditLogMapper(deps.db);
+    this.monitorProfileMapper = deps.monitorProfileMapper ?? new MonitorProfileMapper(deps.db);
     this.teacherStudentAccessPort = deps.teacherStudentAccessPort;
   }
 
@@ -146,6 +152,23 @@ export class StudentProfileService {
       case 'admin':
         return mapRecordToAdminDto(record);
     }
+  }
+
+  private async hasMonitorStudentAccess(
+    monitorProfileId: string,
+    studentProfileId: string,
+    client?: PoolClient
+  ): Promise<boolean> {
+    const monitorProfile = await this.monitorProfileMapper.findById(monitorProfileId, client);
+    if (!monitorProfile || monitorProfile.status === 'RESIGNED') {
+      return false;
+    }
+    return this.studentProfileMapper.hasMonitorDynamicAccess(
+      monitorProfileId,
+      monitorProfile.accountId,
+      studentProfileId,
+      client
+    );
   }
 
   private async assertActorReadAccess(
@@ -179,15 +202,41 @@ export class StudentProfileService {
     }
 
     if (actor.role === 'monitor') {
-      if (
-        profile.status === 'UNBOUND' &&
-        actor.monitorProfileId &&
-        profile.trialOwnerMonitorId &&
-        profile.trialOwnerMonitorId !== actor.monitorProfileId
-      ) {
-        throw new ApiError('Access denied to trial student profile', 403, 'PROFILE_ACCESS_DENIED');
+      if (profile.status === 'UNBOUND') {
+        if (!actor.monitorProfileId || profile.trialOwnerMonitorId !== actor.monitorProfileId) {
+          throw new ApiError('Access denied to trial student profile', 403, 'PROFILE_ACCESS_DENIED');
+        }
+        return;
+      }
+
+      if (!actor.monitorProfileId) {
+        throw new ApiError('Access denied to student profile', 403, 'PROFILE_ACCESS_DENIED');
+      }
+      const hasAccess = await this.hasMonitorStudentAccess(
+        actor.monitorProfileId,
+        profile.id,
+        client
+      );
+      if (!hasAccess) {
+        throw new ApiError('Access denied to student profile', 403, 'PROFILE_ACCESS_DENIED');
       }
     }
+  }
+
+  /**
+   * Verifies that an actor has read access to the specified student profile.
+   */
+  async assertCanAccessProfile(
+    actor: StudentActor,
+    profileId: string,
+    client?: PoolClient
+  ): Promise<StudentProfileRecord> {
+    const profile = await this.studentProfileMapper.findById(profileId, client);
+    if (!profile) {
+      throw new ApiError('Student profile not found', 404, 'PROFILE_NOT_FOUND');
+    }
+    await this.assertActorReadAccess(actor, profile, client);
+    return profile;
   }
 
   /**
@@ -282,6 +331,8 @@ export class StudentProfileService {
           gender: data.gender,
           birthDate: data.birthDate ?? null,
           avatarKey: data.avatarKey ?? null,
+          contactInfo: data.contactInfo,
+          classinQrKey: data.classinQrKey ?? null,
           preferredCourseTypeIds: data.preferredCourseTypeIds,
           preferredScheduleSlots: mapScheduleSlotPreferencesToDb(data.preferredScheduleSlots),
         },
@@ -368,6 +419,12 @@ export class StudentProfileService {
       if (parsed.data.avatarKey !== undefined) {
         updateInput.avatarKey = parsed.data.avatarKey;
       }
+      if (parsed.data.contactInfo !== undefined) {
+        updateInput.contactInfo = parsed.data.contactInfo;
+      }
+      if (parsed.data.classinQrKey !== undefined) {
+        updateInput.classinQrKey = parsed.data.classinQrKey;
+      }
       if (parsed.data.preferredCourseTypeIds !== undefined) {
         updateInput.preferredCourseTypeIds = parsed.data.preferredCourseTypeIds;
       }
@@ -389,6 +446,8 @@ export class StudentProfileService {
           gender: existing.gender,
           birthDate: existing.birthDate,
           avatarKey: existing.avatarKey,
+          contactInfo: existing.contactInfo,
+          classinQrKey: existing.classinQrKey,
           preferredCourseTypeIds: existing.preferredCourseTypeIds,
         },
         {
@@ -397,6 +456,8 @@ export class StudentProfileService {
           gender: nextRecord.gender,
           birthDate: nextRecord.birthDate,
           avatarKey: nextRecord.avatarKey,
+          contactInfo: nextRecord.contactInfo,
+          classinQrKey: nextRecord.classinQrKey,
           preferredCourseTypeIds: nextRecord.preferredCourseTypeIds,
         }
       );
@@ -421,6 +482,151 @@ export class StudentProfileService {
     });
 
     return mapRecordToParentDto(updated);
+  }
+
+  /**
+   * Updates mutable student profile fields for role-verified staff (monitor or admin).
+   * - ARCHIVED profiles are rejected with 409 PROFILE_ARCHIVED.
+   * - Monitors on UNBOUND trials must own the trial and may edit trial identity/contact/schedule fields.
+   * - Monitors on ACTIVE profiles must pass dynamic monitor access verification and may only edit contactInfo, classinQrKey, and preferredScheduleSlots.
+   * - Admins may edit all mutable fields in UpdateStaffStudentProfileSchema on ACTIVE or UNBOUND profiles.
+   */
+  async updateProfileByStaff(
+    actor: StudentActor,
+    profileId: string,
+    rawInput: unknown,
+    traceId?: string
+  ): Promise<MonitorStudentDto | AdminStudentDto> {
+    if (actor.role !== 'monitor' && actor.role !== 'admin') {
+      throw new ApiError(
+        'Only monitors or admins can update student profiles',
+        403,
+        'PROFILE_ACCESS_DENIED'
+      );
+    }
+
+    const parsed = UpdateStaffStudentProfileSchema.safeParse(rawInput);
+    if (!parsed.success) {
+      throw new ApiError('Validation failed', 400, 'VALIDATION_FAILED', parsed.error.flatten());
+    }
+
+    const data = parsed.data;
+
+    const updated = await this.runTx(async (client) => {
+      const existing = await this.studentProfileMapper.findByIdForUpdate(profileId, client);
+      if (!existing) {
+        throw new ApiError('Student profile not found', 404, 'PROFILE_NOT_FOUND');
+      }
+
+      if (existing.status === 'ARCHIVED') {
+        throw new ApiError('Cannot edit archived student profile', 409, 'PROFILE_ARCHIVED');
+      }
+
+      if (actor.role === 'monitor') {
+        if (!actor.monitorProfileId) {
+          throw new ApiError('Access denied to student profile', 403, 'PROFILE_ACCESS_DENIED');
+        }
+
+        if (existing.status === 'UNBOUND') {
+          if (existing.trialOwnerMonitorId !== actor.monitorProfileId) {
+            throw new ApiError(
+              'Access denied to trial student profile',
+              403,
+              'PROFILE_ACCESS_DENIED'
+            );
+          }
+        } else {
+          const hasAccess = await this.hasMonitorStudentAccess(
+            actor.monitorProfileId,
+            profileId,
+            client
+          );
+          if (!hasAccess) {
+            throw new ApiError('Access denied to student profile', 403, 'PROFILE_ACCESS_DENIED');
+          }
+
+          if (
+            data.realName !== undefined ||
+            data.age !== undefined ||
+            data.gender !== undefined
+          ) {
+            throw new ApiError(
+              'Monitors cannot edit identity fields on active student profiles',
+              403,
+              'PROFILE_ACCESS_DENIED'
+            );
+          }
+        }
+      }
+
+      const updateInput: UpdateStudentProfileDbInput & {
+        preferredScheduleSlots?: PreferredScheduleSlot[];
+      } = {};
+      if (data.contactInfo !== undefined) {
+        updateInput.contactInfo = data.contactInfo;
+      }
+      if (data.classinQrKey !== undefined) {
+        updateInput.classinQrKey = data.classinQrKey;
+      }
+      if (data.realName !== undefined) {
+        updateInput.realName = data.realName;
+      }
+      if (data.age !== undefined) {
+        updateInput.age = data.age;
+      }
+      if (data.gender !== undefined) {
+        updateInput.gender = data.gender;
+      }
+      if (data.preferredScheduleSlots !== undefined) {
+        updateInput.preferredScheduleSlots = mapScheduleSlotPreferencesToDb(
+          data.preferredScheduleSlots
+        );
+      }
+
+      const nextRecord = await this.studentProfileMapper.updateById(profileId, updateInput, client);
+      if (!nextRecord) {
+        throw new ApiError('Student profile not found', 404, 'PROFILE_NOT_FOUND');
+      }
+
+      const diff = AuditHelper.computeFieldDiff(
+        {
+          contactInfo: existing.contactInfo,
+          classinQrKey: existing.classinQrKey,
+          realName: existing.realName,
+          age: existing.age,
+          gender: existing.gender,
+          preferredScheduleSlots: existing.preferredScheduleSlots,
+        },
+        {
+          contactInfo: nextRecord.contactInfo,
+          classinQrKey: nextRecord.classinQrKey,
+          realName: nextRecord.realName,
+          age: nextRecord.age,
+          gender: nextRecord.gender,
+          preferredScheduleSlots: nextRecord.preferredScheduleSlots,
+        }
+      );
+
+      if (Object.keys(diff.afterState).length > 0) {
+        await this.auditLogMapper.append(
+          {
+            actorAccountId: actor.accountId,
+            module: 'M1A',
+            action: 'STUDENT_PROFILE_UPDATED',
+            targetType: 'student_profile',
+            targetId: profileId,
+            beforeState: diff.beforeState,
+            afterState: diff.afterState,
+            traceId: traceId ?? null,
+          },
+          client
+        );
+      }
+
+      return nextRecord;
+    });
+
+    return actor.role === 'admin' ? mapRecordToAdminDto(updated) : mapRecordToMonitorDto(updated);
   }
 
   /**
@@ -574,7 +780,7 @@ export class StudentProfileService {
 
   /**
    * Returns a role-sanitized student drawer DTO.
-   * Strips realName, preferredScheduleSlots, trialContact, and internal logs from teacher;
+   * Strips realName, preferredScheduleSlots, contactInfo, classinQrKey, trialContact, and internal logs from teacher;
    * strips trialContact and internal logs from parent.
    */
   async getDrawerDto(actor: StudentActor, profileId: string): Promise<StudentDrawerDto> {

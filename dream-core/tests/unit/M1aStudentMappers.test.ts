@@ -40,6 +40,8 @@ function buildStudentRow(overrides: Partial<StudentProfileRow> = {}): StudentPro
     schedule_pref_version: 1,
     trial_owner_monitor_id: null,
     trial_contact: null,
+    contact_info: '13800138000',
+    classin_qr_key: null,
     claimed_at: null,
     archived_at: null,
     reactivated_at: null,
@@ -332,6 +334,119 @@ describe('M1A Student Mappers (DI Unit Tests)', () => {
       expect(mockDb.executeQuery.mock.calls[0][0]).toContain(
         "WHERE status = 'UNBOUND' AND deleted_at IS NULL"
       );
+    });
+
+    it('create, update, updateById and row mapping should persist contact_info and classin_qr_key with fallback', async () => {
+      mockDb.getOne.mockResolvedValueOnce(
+        buildStudentRow({
+          id: 'sp_qr_001',
+          contact_info: 'wx_parent_01',
+          classin_qr_key: 'private/dream/students/qr/202612/06/qr001.webp',
+        })
+      );
+
+      const created = await mapper.create({
+        id: 'sp_qr_001',
+        accountId: 'acc000000001',
+        realName: 'Alice Zhang',
+        englishName: 'Alice',
+        surnameInitial: 'Z',
+        age: 8,
+        nickname: 'AliceZ08',
+        contactInfo: 'wx_parent_01',
+        classinQrKey: 'private/dream/students/qr/202612/06/qr001.webp',
+      });
+
+      expect(created.contactInfo).toBe('wx_parent_01');
+      expect(created.classinQrKey).toBe('private/dream/students/qr/202612/06/qr001.webp');
+      const [insertSql, insertParams = []] = mockDb.getOne.mock.calls[0];
+      expect(insertSql).toContain('contact_info');
+      expect(insertSql).toContain('classin_qr_key');
+      expect(insertParams[17]).toBe('wx_parent_01');
+      expect(insertParams[18]).toBe('private/dream/students/qr/202612/06/qr001.webp');
+
+      // Fallback when contact_info is empty string and trial_contact is populated
+      mockDb.getOne.mockResolvedValueOnce(
+        buildStudentRow({
+          contact_info: '',
+          trial_contact: 'legacy_trial_9999',
+          classin_qr_key: null,
+        })
+      );
+      const fallbackRecord = await mapper.findById('sp0000000001');
+      expect(fallbackRecord?.contactInfo).toBe('legacy_trial_9999');
+      expect(fallbackRecord?.classinQrKey).toBeNull();
+
+      // Parent-scoped update supports clearing classinQrKey to null
+      mockDb.getOne.mockResolvedValueOnce(
+        buildStudentRow({
+          contact_info: '13999998888',
+          classin_qr_key: null,
+        })
+      );
+      const updatedParent = await mapper.update('sp0000000001', 'acc000000001', {
+        contactInfo: '13999998888',
+        classinQrKey: null,
+      });
+      expect(updatedParent?.contactInfo).toBe('13999998888');
+      expect(updatedParent?.classinQrKey).toBeNull();
+      const [updateSql, updateParams = []] = mockDb.getOne.mock.calls[2];
+      expect(updateSql).toContain('contact_info = $3');
+      expect(updateSql).toContain('classin_qr_key = $4');
+      expect(updateSql).toContain('WHERE id = $1 AND account_id = $2 AND deleted_at IS NULL');
+      expect(updateSql).not.toContain('english_name');
+      expect(updateSql).not.toContain('surname_initial');
+      expect(updateSql).not.toContain('nickname =');
+      expect(updateParams).toEqual(['sp0000000001', 'acc000000001', '13999998888', null]);
+
+      // Staff updateById updates mutable fields & increments schedule_pref_version when slots change
+      mockDb.getOne.mockResolvedValueOnce(
+        buildStudentRow({
+          contact_info: 'wx_staff_edit',
+          classin_qr_key: 'private/dream/students/qr/202612/06/newqr.webp',
+          schedule_pref_version: 2,
+        })
+      );
+      const updatedStaff = await mapper.updateById('sp0000000001', {
+        contactInfo: 'wx_staff_edit',
+        classinQrKey: 'private/dream/students/qr/202612/06/newqr.webp',
+        preferredScheduleSlots: [{ weekday: 1, startTime: '18:00', endTime: '24:00' }],
+      });
+      expect(updatedStaff?.contactInfo).toBe('wx_staff_edit');
+      expect(updatedStaff?.classinQrKey).toBe('private/dream/students/qr/202612/06/newqr.webp');
+      const [staffSql] = mockDb.getOne.mock.calls[3];
+      expect(staffSql).toContain('preferred_schedule_slots =');
+      expect(staffSql).toContain('schedule_pref_version = schedule_pref_version + 1');
+      expect(staffSql).toContain('contact_info =');
+      expect(staffSql).toContain('classin_qr_key =');
+      expect(staffSql).toContain('WHERE id = $1 AND deleted_at IS NULL');
+      expect(staffSql).not.toContain('account_id = $2');
+    });
+
+    it('hasMonitorDynamicAccess queries UNBOUND owner and ACTIVE 1v1 timeslots/orders without invalid columns', async () => {
+      mockDb.getOne.mockResolvedValueOnce({ '?column?': 1 });
+
+      const allowed = await mapper.hasMonitorDynamicAccess(
+        'mon_00000001',
+        'acc_mon_0001',
+        'sp0000000001'
+      );
+      expect(allowed).toBe(true);
+      const [sql, params] = mockDb.getOne.mock.calls[0];
+      expect(sql).toContain('FROM dream.student_profiles sp');
+      expect(sql).toContain('FROM dream.timeslots ts');
+      expect(sql).toContain('JOIN dream.teacher_profiles tp');
+      expect(sql).toContain('FROM dream.course_orders co');
+      expect(sql).toContain("sp.status = 'UNBOUND' AND sp.trial_owner_monitor_id = $1");
+      expect(sql).toContain("ts.slot_kind = 'ONE_ON_ONE'");
+      expect(sql).toContain("INTERVAL '90 days'");
+      expect(sql).toContain("co.status = 'PENDING_CONFIRM'");
+      expect(sql).not.toContain('ts.deleted_at');
+      expect(params).toEqual(['mon_00000001', 'acc_mon_0001', 'sp0000000001']);
+
+      mockDb.getOne.mockResolvedValueOnce(null);
+      const denied = await mapper.hasMonitorDynamicAccess('mon_00000001', null, 'sp0000000002');
+      expect(denied).toBe(false);
     });
   });
 

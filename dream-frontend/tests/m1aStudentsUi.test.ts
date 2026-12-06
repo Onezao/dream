@@ -1,11 +1,19 @@
 /** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
 
+import fs from 'node:fs';
+import path from 'node:path';
 import { setActivePinia, createPinia } from 'pinia';
 import type { NavigationGuardNext, RouteLocationNormalized } from 'vue-router';
 import { authBeforeEach } from '../src/router/guard';
 import { useAuthStore } from '../src/stores/auth';
 import * as authApi from '../src/api/auth';
+import * as fileApi from '../src/api/file';
 import * as studentsApi from '../src/api/students';
+import {
+  fetchStudentClassinQrReadUrl,
+  resolveStudentContact,
+  validateContactInfo,
+} from '../src/utils/studentContact';
 
 jest.mock('../src/api/auth', () => {
   const actual = jest.requireActual('../src/api/auth');
@@ -55,28 +63,34 @@ describe('Student Profile Frontend API, Route Guards & Visibility Rules', () => 
   });
 
   describe('Role-Scoped Visibility Rules', () => {
-    it('hides realName, trialContact, schedulePrefs, and logs for teacher', () => {
+    it('hides realName, contactInfo, trialContact, schedulePrefs, and logs for teacher', () => {
       const rules = studentsApi.getStudentRoleVisibility('teacher');
       expect(rules.canSeeRealName).toBe(false);
+      expect(rules.canSeeContactInfo).toBe(false);
+      expect(rules.canEditContactInfo).toBe(false);
       expect(rules.canSeeTrialContact).toBe(false);
       expect(rules.canSeeSchedulePrefs).toBe(false);
       expect(rules.canSeeLogs).toBe(false);
       expect(rules.canClaimByEmail).toBe(false);
     });
 
-    it('hides trialContact and logs for parent while allowing self-claim and official creation', () => {
+    it('hides trialContact and logs for parent while allowing contactInfo, self-claim and official creation', () => {
       const rules = studentsApi.getStudentRoleVisibility('parent');
       expect(rules.canSeeRealName).toBe(true);
+      expect(rules.canSeeContactInfo).toBe(true);
+      expect(rules.canEditContactInfo).toBe(true);
       expect(rules.canSeeTrialContact).toBe(false);
       expect(rules.canSeeLogs).toBe(false);
       expect(rules.canSelfClaim).toBe(true);
       expect(rules.canCreateOfficial).toBe(true);
     });
 
-    it('allows logs, trialContact, and claimByEmail for monitor and admin', () => {
+    it('allows logs, contactInfo, trialContact, and claimByEmail for monitor and admin', () => {
       for (const role of ['monitor', 'admin'] as const) {
         const rules = studentsApi.getStudentRoleVisibility(role);
         expect(rules.canSeeRealName).toBe(true);
+        expect(rules.canSeeContactInfo).toBe(true);
+        expect(rules.canEditContactInfo).toBe(true);
         expect(rules.canSeeTrialContact).toBe(true);
         expect(rules.canSeeLogs).toBe(true);
         expect(rules.canClaimByEmail).toBe(true);
@@ -148,6 +162,113 @@ describe('Student Profile Frontend API, Route Guards & Visibility Rules', () => 
       await studentsApi.getStudentLogs('monitor', 'stu1');
       expect(reqMock).toHaveBeenNthCalledWith(4, '/api/dream/v1/monitor/student-profiles/stu1/logs');
     });
+
+    it('calls monitor and admin student profile PATCH endpoints for contact & ClassIn QR updates', async () => {
+      const reqMock = authApi.request as jest.MockedFunction<typeof authApi.request>;
+      reqMock
+        .mockResolvedValueOnce({ data: { id: 'stu1', contactInfo: 'wx_mon_001', classinQrKey: 'qr1.webp' } })
+        .mockResolvedValueOnce({ data: { id: 'stu2', contactInfo: '13900001111', classinQrKey: null } });
+
+      await studentsApi.updateMonitorStudent('stu1', {
+        contactInfo: 'wx_mon_001',
+        classinQrKey: 'qr1.webp',
+      });
+      expect(reqMock).toHaveBeenNthCalledWith(
+        1,
+        '/api/dream/v1/monitor/student-profiles/stu1',
+        expect.objectContaining({
+          method: 'PATCH',
+          body: JSON.stringify({ contactInfo: 'wx_mon_001', classinQrKey: 'qr1.webp' }),
+        })
+      );
+
+      await studentsApi.updateAdminStudent('stu2', {
+        contactInfo: '13900001111',
+        classinQrKey: null,
+        realName: '小二',
+        age: 9,
+      });
+      expect(reqMock).toHaveBeenNthCalledWith(
+        2,
+        '/api/dream/v1/admin/student-profiles/stu2',
+        expect.objectContaining({
+          method: 'PATCH',
+          body: JSON.stringify({
+            contactInfo: '13900001111',
+            classinQrKey: null,
+            realName: '小二',
+            age: 9,
+          }),
+        })
+      );
+    });
+  });
+
+  describe('Contact Info Validation, Resolution & ClassIn QR Private Read Helper', () => {
+    it('validates 3-64 character trimmed contact info', () => {
+      expect(validateContactInfo('')).toBe('required');
+      expect(validateContactInfo('   ')).toBe('required');
+      expect(validateContactInfo('ab')).toBe('length');
+      expect(validateContactInfo('  ab  ')).toBe('length');
+      expect(validateContactInfo('a'.repeat(65))).toBe('length');
+      expect(validateContactInfo('138')).toBeNull();
+      expect(validateContactInfo('  wx_family_001  ')).toBeNull();
+      expect(validateContactInfo('a'.repeat(64))).toBeNull();
+    });
+
+    it('resolves contactInfo with fallback to trialContact and strips absent fields on TeacherStudentDto', () => {
+      expect(
+        resolveStudentContact({
+          id: 'stu1',
+          contactInfo: '13800001111',
+          trialContact: 'old_contact',
+        } as studentsApi.MonitorStudentDto)
+      ).toBe('13800001111');
+      expect(
+        resolveStudentContact({
+          id: 'stu2',
+          contactInfo: '',
+          trialContact: 'wx_trial',
+        } as studentsApi.MonitorStudentDto)
+      ).toBe('wx_trial');
+      expect(
+        resolveStudentContact({
+          id: 'stu3',
+          status: 'ACTIVE',
+          englishName: 'Alice',
+          surnameInitial: 'L',
+          age: 8,
+          nickname: 'AliceL8',
+          gender: 'female',
+          avatarKey: null,
+          preferredCourseTypeIds: [],
+          studentNote: '',
+          noteVersion: 1,
+          createdAt: '',
+          updatedAt: '',
+        })
+      ).toBe('');
+    });
+
+    it('requests signed readUrl with student_classin_qr resourceType', async () => {
+      const spy = jest.spyOn(fileApi, 'getPrivateReadUrl').mockResolvedValueOnce({
+        readUrl: 'https://s3.example.com/signed-qr',
+        key: 'private/dream/students/classin-qr/stu1.webp',
+        expiresInSeconds: 180,
+      });
+
+      const url = await fetchStudentClassinQrReadUrl(
+        'private/dream/students/classin-qr/stu1.webp',
+        'stu1'
+      );
+      expect(spy).toHaveBeenCalledWith({
+        key: 'private/dream/students/classin-qr/stu1.webp',
+        resourceType: 'student_classin_qr',
+        resourceId: 'stu1',
+      });
+      expect(url).toBe('https://s3.example.com/signed-qr');
+      spy.mockRestore();
+    });
   });
 
   describe('Route Guards for Student Views', () => {
@@ -197,6 +318,48 @@ describe('Student Profile Frontend API, Route Guards & Visibility Rules', () => 
         nextMonitor
       );
       expect(nextMonitor).toHaveBeenCalledWith({ name: 'home' });
+    });
+  });
+
+  describe('Avatar & QR Lightbox Contracts across Student, Profile, Home & Monitor Views', () => {
+    const readView = (rel: string) => fs.readFileSync(path.resolve(__dirname, '../src/views', rel), 'utf8');
+
+    it('StudentListView preserves card-qr-lightbox-img and opens DreamImagePreviewModal for student avatars', () => {
+      const src = readView('students/StudentListView.vue');
+      expect(src).toContain('data-testid="card-qr-lightbox-img"');
+      expect(src).toContain('DreamImagePreviewModal');
+      expect(src).toContain('openAvatarPreview(avatarUrlMap[student.id], student.nickname)');
+      expect(src).toContain('openAvatarPreview(officialAvatarPreviewUrl');
+      expect(src).not.toContain('fixed inset-0');
+      expect(src).not.toContain('text-slate-400');
+    });
+
+    it('StudentDrawer triggers openQrLightbox on QR thumbnail click and StudentClassinQrField opens DreamImagePreviewModal', () => {
+      const drawerSrc = readView('students/StudentDrawer.vue');
+      expect(drawerSrc).toContain('data-testid="drawer-qr-thumbnail-btn"');
+      expect(drawerSrc).toContain('@click="openQrLightbox"');
+
+      const qrFieldSrc = readView('students/StudentClassinQrField.vue');
+      expect(qrFieldSrc).toContain('DreamImagePreviewModal');
+      expect(qrFieldSrc).toContain('previewModalVisible = true');
+    });
+
+    it('ProfileView, HomeView, and MonitorManagementView wire avatar and WeChat QR zoom to DreamImagePreviewModal', () => {
+      const profileSrc = readView('ProfileView.vue');
+      expect(profileSrc).toContain('DreamImagePreviewModal');
+      expect(profileSrc).toContain('openImagePreview(profileAvatarUrl');
+      expect(profileSrc).toContain('openImagePreview(editAvatarPreviewUrl');
+      expect(profileSrc).toContain('openImagePreview(wechatQrPreviewUrl');
+
+      const homeSrc = readView('HomeView.vue');
+      expect(homeSrc).toContain('DreamImagePreviewModal');
+      expect(homeSrc).toContain('avatarPreviewVisible = true');
+
+      const monitorSrc = readView('staff/MonitorManagementView.vue');
+      expect(monitorSrc).toContain('DreamImagePreviewModal');
+      expect(monitorSrc).toContain('openLocalQrPreview(selfQrPreviewUrl');
+      expect(monitorSrc).toContain('openLocalQrPreview(appointQrPreviewUrl');
+      expect(monitorSrc).toContain('openLocalQrPreview(editQrPreviewUrl');
     });
   });
 });

@@ -51,6 +51,7 @@ const PublicTeacherQuerySchema = z.object({
 const TeacherPriceChangeBodySchema = z.object({
   priceTierId: z.string().trim().min(1).max(12),
   reason: z.string().trim().max(500).optional(),
+  confirmOverwrite: z.boolean().optional(),
 });
 
 const MonitorHandoverBodySchema = z.object({

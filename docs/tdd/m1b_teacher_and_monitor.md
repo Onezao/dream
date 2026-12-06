@@ -161,8 +161,9 @@ sequenceDiagram
     else 未过截点
         Svc->>DB: BEGIN TX (SELECT ... FOR UPDATE 锁 teacher_profiles)
         alt 设置 / 覆盖
-            Svc->>DB: 校验目标档位 ACTIVE 且 != current_price_tier_id 且 != 原 PENDING 目标
-            Svc->>DB: 若存在旧 PENDING 计划则置为 CANCELLED_MANUAL，插入新 PENDING (effective_date = nextCycleStartDate)
+            Svc->>DB: 校验目标档位 ACTIVE 且 != current_price_tier_id
+            Svc->>DB: 若存在旧 PENDING 且未传 confirmOverwrite=true -> 返回 409 PENDING_PRICE_SCHEDULE_EXISTS
+            Svc->>DB: 若传 confirmOverwrite=true 则将旧 PENDING 置为 CANCELLED_MANUAL，插入新 PENDING (effective_date = nextCycleStartDate)
             Svc->>DB: 写 dream.audit_logs + 同事务落盘 M4 中性站内卡通知受影响固定位/续费家长
         else 手动撤销
             Svc->>DB: 将 PENDING 置为 CANCELLED_MANUAL + 写 dream.audit_logs + 按需通知受影响家长
@@ -186,7 +187,7 @@ sequenceDiagram
 | `/api/dream/v1/{monitor\|admin}/teachers/:id` | `GET` / `PATCH` | 负责班长 / `admin` (+ 验活) | 综合档案详情（`admin` 含只读变动日志）与编辑；**班长 `PATCH` 物理拒绝 `currentPriceTierId` / `monitorProfileId` 变更**；管理员触发立即改价且存在固定位/排期/`PENDING` 调价时须带 `confirmAffectedImpacts: true`（否则 `409` 返回影响数） | `UpdateTeacherSchema` |
 | `/api/dream/v1/admin/teachers/:id/logs` | `GET` | `requireRole(['admin'])` | 管理员在老师档案详情展开只读【档案变动日志】与状态流转轴（Mode C 分页） | Query `limit, offset` |
 | `/api/dream/v1/{monitor\|admin}/teachers/:id/bind-account` | `POST` | 负责班长 / `admin` + 验活 | 检索绑定/换绑 M0A 正常生效账号（拦截已绑定非离职老师或已离职历史档案提示复用恢复） | `BindTeacherAccountSchema` |
-| `/api/dream/v1/admin/teachers/:id/price-schedule` | `POST` / `DELETE` | `requireRole(['admin'])` + 验活 | 设置/覆盖或**撤销**下一轮首日预约调价计划（**`POST` 与 `DELETE` 同口径强制受第 4 周周一 `08:30 UTC+8` 截点阻断**） | `ScheduleTeacherPriceSchema` |
+| `/api/dream/v1/admin/teachers/:id/price/schedule`<br>`/api/dream/v1/admin/teachers/:id/price-schedule` | `POST` / `DELETE` | `requireRole(['admin'])` + 验活 | 设置/覆盖或**撤销**下一轮首日预约调价计划（可选 `confirmOverwrite: true` 覆盖已有 `PENDING` 计划，未传时返回 `409 PENDING_PRICE_SCHEDULE_EXISTS`） | `{ priceTierId, reason?, confirmOverwrite? }` |
 | `/api/dream/v1/admin/teachers/:id/resignation` | `POST` / `PATCH` / `DELETE` | `requireRole(['admin'])` + 验活 | 设置/变更/撤销老师离职日 `D`（`>= D` 四防线阻塞返回明细 + 一键催办小班主理人；**安全防线未接入时 Fail-Closed `503`**） | `TeacherResignationSchema` |
 | `/api/dream/v1/admin/teachers/:id/rehire` | `POST` | `requireRole(['admin'])` + 验活 | 已离职老师二次入职复用恢复（`RESIGNED -> ACTIVE`） | `RehireTeacherSchema` |
 | `/api/dream/v1/admin/teachers/:id/remind-group-dissolve` | `POST` | `requireRole(['admin'])` + 验活 | 针对阻断防线 C 的下级班长小班发送 M4 浅黄催办解散提醒 | `{ classId }` |
@@ -219,10 +220,7 @@ export const CreateTeacherSchema = z.object({
   accountEmail: z.string().trim().email().transform((v) => v.toLowerCase()).optional(),
   introZh: z.string().trim().min(1).max(2000),
   introEn: z.string().trim().min(1).max(2000),
-  galleryPhotos: z.array(GalleryPhotoItemSchema).min(1).max(6).refine(
-    (items) => items.filter((i) => i.isPrimary).length === 1,
-    { message: 'Exactly one primary photo is required' }
-  ),
+  galleryPhotos: z.array(GalleryPhotoItemSchema).max(6).optional().default([]), // 0–6 张风采照
   avatarCropKey: z.string().min(10).max(255), // 256x256 WebP
   videoKey: z.string().min(10).max(255).nullable().optional(),
   classinQrKey: z.string().min(10).max(255).nullable().optional(),
@@ -262,15 +260,27 @@ export const TeacherResignationSchema = z.object({
 
 ```typescript
 // dream-core/src/modules/teacher/teacher.types.ts
+export interface PendingTeacherPriceScheduleSummary {
+  id: string;
+  toPriceTierId: string;
+  toPriceTierPoints: number | null;
+  toPriceTierLabelZh: string | null;
+  toPriceTierLabelEn: string | null;
+  effectiveDate: string;
+}
+
 export interface StaffTeacherListItemDto extends TeacherProfileWithDetailsRecord {
   // 由 AuthAccountPort.findByIds(accountIds) 批量聚合；无绑定账号/查询降级时为 null。
   // 必须是 maskEmailAddress(account.email) 的结果，严禁返回完整明文 Email。
   emailMasked: string | null;
+  pendingPriceSchedule?: PendingTeacherPriceScheduleSummary | null;
+  photoUrl?: string | null;
 }
 
 export interface MonitorTeacherListItemDto extends TeacherProfileRecord {
   // 班长视图使用 findByMonitorProfileId 定向查询后附加脱敏邮箱，不展开 admin 专属明细。
   emailMasked: string | null;
+  photoUrl?: string | null;
 }
 
 export interface MonitorListItemDto extends MonitorProfileRecord {
@@ -403,11 +413,10 @@ ON dream.staff_status_logs (entity_type, entity_id, created_at DESC, id DESC);
 
 ### 4.5 核心工程细节与定时批处理
 
-1. **相册顺序、服务端主头像降级不变量与私有 QR 处理**：
-   - `gallery_photos`（1–6 张）经浏览器等比压缩至最大宽 `768px` WebP (`<= 1MB`, `bizType: 'teacher_photo'`)；
-   - `avatar_crop_key` 由 `vue-cropper` 导出 `256×256` WebP 统一使用 `bizType: 'teacher_photo'`（`dream/teachers/photos/...`）直传，并在 `teacher_profiles` 附带 `avatar_crop_source_key`（记录该 `avatar_crop_key` 对应的原图 `gallery_photos[].key`）；
-   - **主头像服务端不变量硬校验（闭合防绕过漏洞）**：无论 `POST` 创建还是 `PATCH` 更新，`UpdateTeacherSchema` 与 `TeacherProfileService.update()` 在服务端强制执行以下三项不变量：① `galleryPhotos` 长度 `1–6` 且必须**恰好有 1 张 `isPrimary: true`**；② 若主图发生变更（新 `primaryPhoto.key !== oldPrimaryPhoto.key`），**必须同时提交新的 `avatarCropKey`（`!== oldAvatarCropKey`）且服务端置 `avatar_crop_source_key = newPrimaryPhoto.key`**，否则立即返回 `400 PRIMARY_AVATAR_CROP_REQUIRED` 拒绝仅删图不换头像的半截请求；③ 前端删主图时自动对剩余第 1 张执行 `resizeBlobToSquareWebp` 并随同一 `PATCH` 提交新 `galleryPhotos` + 新 `avatarCropKey`。
-   - `classin_qr_key` (`teacher_classin_qr`) 与 `wechat_qr_key` (`monitor_wechat_qr`) 均走 [infra_shared_foundations.md](./infra_shared_foundations.md) 私有桶 + `POST /api/dream/v1/files/read-url` 鉴权签发，绝不落盘至公开 CDN。
+1. **相册顺序（0–6 张）、公开链接补全与私有 QR 处理**：
+   - `gallery_photos` 支持 **0–6 张**，经浏览器等比压缩至最大宽 `768px` WebP (`<= 1MB`, `bizType: 'teacher_photo'`)；第 1 张同步回写 `photo_key`（0 张时 `photo_key = null`）；
+   - `StaffController` 读取 `S3_PUB_PUBLIC_DOMAIN` 将非 `http(s)` 的相对 `photoKey` 与 `galleryPhotos[].key` 补全为完整公开访问 URL（`photoUrl` / `galleryPhotos[].url`），确保重新编辑老师档案与列表卡片均能稳定回显；
+   - `classin_qr_key` (`teacher_classin_qr`) 与 `wechat_qr_key` (`monitor_wechat_qr`) 均走 [infra_shared_foundations.md](./infra_shared_foundations.md) 私有桶 + `POST /api/dream/v1/files/read-url` 鉴权签发，绝不落盘至公开 CDN；编辑表单打开时同步签发私有读 URL 回显。
 2. **既有 V0 Mapper 清理与 `status` / 账号封禁门禁补齐**：
    - 彻底从 [TeacherProfileMapper.ts](../../dream-core/src/db/TeacherProfileMapper.ts) 和 [teacherProfile.types.ts](../../dream-core/src/types/teacherProfile.types.ts) 删除废止的 `level_id`、`skill_course_type_ids`、`CourseTypeRow`、`TeacherLevelRow` 等残留代码，确保 `create()` / `update()` / `find*()` 与 `schema.sql + migration_v008` 100% 匹配；
    - 保留 [MonitorProfileMapper.ts](../../dream-core/src/db/MonitorProfileMapper.ts) 既有的 `status` 过滤与最小投影，补齐 `MonitorProfileRow/Record`、`TeacherProfileRow/Record` 完整领域模型的 `status` / `resigned_at` 字段映射与 `create()` 写入；`TeacherProfileMapper.findPublicList()` / `findPublicById()` 必须同时校验 `tp.status = 'ACTIVE' AND tp.account_id IS NOT NULL AND (tp.resignation_date IS NULL OR tp.resignation_date > CURRENT_DATE_UTC8)` 并排除 M0A 已封禁/未激活账号；
@@ -441,6 +450,11 @@ ON dream.staff_status_logs (entity_type, entity_id, created_at DESC, id DESC);
    - **私有二维码上传/预览**：二维码按平台统一私有文件策略处理（私有桶、专用前缀、允许的图片类型、≤1MB、无公开 URL），仅保存对象 Key；预览通过 `POST /files/read-url` 鉴权签发短时 URL（180s），请求中的 `resourceType` 必须与策略声明的 `monitor_wechat_qr` 一致、`resourceId` 为班长档案 ID；严禁将私有 Key 拼接至公开 CDN 域名；
    - **管理端交互与文案**：管理端新增「编辑班长」入口与表单，字段与校验同委任流程；表单不提供账号 ID 手写项；保存后原地刷新列表；新增文案须双语齐备；
    - **越权与审计防线**：仅管理员且强制验活；二维码预览受 Fail-Closed 文件访问守卫约束（守卫未就绪时拒绝签发，不得降级为公开直链）；字段级审计使「谁在何时改了班长姓名/电话/二维码」可回溯，与班长自助维护形成互补。
+9. **V1.4 调价弹窗、离职抽屉、模板文案与全站图片放大**：
+   - `TeacherService.listAdminTeachers()` 通过 `TeacherPriceScheduleMapper.findAllPending()` 聚合待生效计划 (`pendingPriceSchedule`)，前端调价弹窗顶部只读展示**当前价位**与**待调价位**，底部默认主按钮命名为 **`下轮生效调价`**，已有待生效计划时点提交触发强提示二次确认并传 `confirmOverwrite: true` 覆盖更新；
+   - 老师离职日期录入采用 `DreamBottomSheet` 抽屉紧凑网格，支持选择今天（`UTC+8`）起未来 60 天（后端不做范围拦截）；
+   - 老师管理卡片模板按钮文案为 **`每周可约模板`**，模板编辑面板内部标题为 **`每周常规可约模板`**；
+   - 新增通用简洁全屏灯箱组件 `DreamImagePreviewModal`（支持单图及多图上一张 / 下一张切换），覆盖老师风采相册、ClassIn 二维码、班长微信二维码、用户/学员头像与课件封面。
 
 ---
 

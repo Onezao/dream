@@ -10,3 +10,4 @@ export { default as DreamBottomSheet } from './DreamBottomSheet.vue';
 export { default as DreamModal } from './DreamModal.vue';
 export { default as DreamFormInput } from './DreamFormInput.vue';
 export { default as DreamDrawerSelect } from './DreamDrawerSelect.vue';
+export { default as DreamImagePreviewModal } from './DreamImagePreviewModal.vue';

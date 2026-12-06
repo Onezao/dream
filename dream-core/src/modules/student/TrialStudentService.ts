@@ -119,6 +119,8 @@ export class TrialStudentService {
           identity.age
         );
 
+    const contactInfo = (input.contactInfo ?? input.trialContact ?? '').trim();
+
     const created = await this.runTx(async (client) => {
       const nicknameExists = await this.studentProfileMapper.existsByNicknameCaseInsensitive(
         nickname,
@@ -147,7 +149,9 @@ export class TrialStudentService {
             ? mapScheduleSlotPreferencesToDb(fullInput.preferredScheduleSlots)
             : [],
           trialOwnerMonitorId: monitorProfileId,
-          trialContact: input.trialContact,
+          contactInfo,
+          trialContact: contactInfo,
+          classinQrKey: input.classinQrKey ?? null,
         },
         client
       );
@@ -327,13 +331,12 @@ export class TrialStudentService {
     }
 
     const profile = await this.studentProfileMapper.findByNickname(parsed.data.nickname);
+    const effectiveContact = (profile?.contactInfo || profile?.trialContact || '').trim();
     const contactMatches =
       profile !== null &&
       profile.status === 'UNBOUND' &&
-      profile.trialContact !== null &&
-      profile.trialContact.trim().length >= 4 &&
-      profile.trialContact.trim().slice(-4).toLowerCase() ===
-        parsed.data.contactLast4.toLowerCase();
+      effectiveContact.length >= 4 &&
+      effectiveContact.slice(-4).toLowerCase() === parsed.data.contactLast4.toLowerCase();
 
     if (!contactMatches || !profile) {
       await this.studentClaimGuardMapper.recordFailure(

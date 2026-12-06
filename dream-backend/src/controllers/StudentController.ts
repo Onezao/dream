@@ -285,4 +285,18 @@ export class StudentController {
       return reply.status(200).send({ data: drawer.statusLogs });
     };
   };
+
+  updateStaffStudent = (role: 'monitor' | 'admin') => {
+    return async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+      const actor = this.buildActor(request, role);
+      const params = request.params as { id: string };
+      const data = await this.profileService.updateProfileByStaff(
+        actor,
+        params.id,
+        request.body,
+        this.resolveTraceId(request)
+      );
+      return reply.status(200).send({ data });
+    };
+  };
 }

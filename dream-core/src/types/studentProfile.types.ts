@@ -36,6 +36,8 @@ export interface StudentProfileRow extends QueryResultRow {
   schedule_pref_version?: number;
   trial_owner_monitor_id?: string | null;
   trial_contact?: string | null;
+  contact_info?: string;
+  classin_qr_key?: string | null;
   claimed_at?: Date | string | null;
   archived_at?: Date | string | null;
   reactivated_at?: Date | string | null;
@@ -70,6 +72,8 @@ export interface StudentProfileRecord {
   schedulePrefVersion: number;
   trialOwnerMonitorId: string | null;
   trialContact: string | null;
+  contactInfo: string;
+  classinQrKey: string | null;
   claimedAt: Date | null;
   archivedAt: Date | null;
   reactivatedAt: Date | null;
@@ -101,6 +105,8 @@ export interface CreateStudentProfileDbInput {
   studentNote?: string;
   trialOwnerMonitorId?: string | null;
   trialContact?: string | null;
+  contactInfo?: string;
+  classinQrKey?: string | null;
 }
 
 /**
@@ -114,7 +120,11 @@ export interface UpdateStudentProfileDbInput {
   birthDate?: string | Date | null;
   avatarKey?: string | null;
   preferredCourseTypeIds?: string[];
+  preferredScheduleSlots?: PreferredScheduleSlot[];
+  schedulePrefVersion?: number;
   trialContact?: string | null;
+  contactInfo?: string;
+  classinQrKey?: string | null;
 }
 
 /**
@@ -230,6 +240,8 @@ export function mapRowToStudentProfileRecord(row: StudentProfileRow): StudentPro
       row.schedule_pref_version !== undefined ? Number(row.schedule_pref_version) : 1,
     trialOwnerMonitorId: row.trial_owner_monitor_id ?? null,
     trialContact: row.trial_contact ?? null,
+    contactInfo: row.contact_info || row.trial_contact || '',
+    classinQrKey: row.classin_qr_key ?? null,
     claimedAt: parseOptionalDate(row.claimed_at),
     archivedAt: parseOptionalDate(row.archived_at),
     reactivatedAt: parseOptionalDate(row.reactivated_at),

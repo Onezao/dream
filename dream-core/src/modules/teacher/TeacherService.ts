@@ -37,6 +37,7 @@ import {
   CreateTeacherSchema,
   FailClosedStaffLifecycleGuardStub,
   MonitorTeacherListItemDto,
+  PendingTeacherPriceScheduleSummary,
   PublicTeacherCardDto,
   StaffTeacherListItemDto,
   StaffAccountLookupResult,
@@ -526,7 +527,8 @@ export class TeacherService implements TeacherPricingQueryPort, TeacherAvailabil
     teacherId: string,
     toPriceTierId: string,
     reason?: string,
-    traceId?: string
+    traceId?: string,
+    confirmOverwrite?: boolean
   ): Promise<TeacherPriceScheduleRecord> {
     const rawAnchorConfig = await this.systemConfigService.getConfigValue(
       GLOBAL_CYCLE_ANCHOR_CONFIG_KEY
@@ -562,11 +564,20 @@ export class TeacherService implements TeacherPricingQueryPort, TeacherAvailabil
         teacherId,
         client
       );
-      if (existingPending) {
+      if (existingPending && !confirmOverwrite) {
         throw new ApiError(
           'A pending price schedule already exists for this teacher',
           409,
           'PENDING_PRICE_SCHEDULE_EXISTS'
+        );
+      }
+
+      if (existingPending && confirmOverwrite === true) {
+        await this.teacherPriceScheduleMapper.cancelPending(
+          teacherId,
+          'CANCELLED_MANUAL',
+          actorAccountId,
+          client
         );
       }
 
@@ -588,7 +599,15 @@ export class TeacherService implements TeacherPricingQueryPort, TeacherAvailabil
           action: 'TEACHER_PRICE_SCHEDULED',
           targetType: 'teacher_price_schedule',
           targetId: schedule.id,
-          beforeState: { currentPriceTierId: teacher.currentPriceTierId },
+          beforeState: {
+            currentPriceTierId: teacher.currentPriceTierId,
+            ...(existingPending
+              ? {
+                  overwrittenScheduleId: existingPending.id,
+                  previousToPriceTierId: existingPending.toPriceTierId,
+                }
+              : {}),
+          },
           afterState: {
             toPriceTierId,
             effectiveDate: schedule.effectiveDate,
@@ -957,7 +976,39 @@ export class TeacherService implements TeacherPricingQueryPort, TeacherAvailabil
    */
   async listAdminTeachers(client?: PoolClient): Promise<StaffTeacherListItemDto[]> {
     const records = await this.teacherProfileMapper.findAllWithDetails(client);
-    return this.attachEmailMasked(records);
+    const enriched = await this.attachEmailMasked(records);
+    const pendingSchedules = (await this.teacherPriceScheduleMapper.findAllPending(client)) ?? [];
+
+    if (pendingSchedules.length === 0) {
+      return enriched.map((item) => ({
+        ...item,
+        pendingPriceSchedule: null,
+      }));
+    }
+
+    const tiers = (await this.priceTierMapper.listAll(client)) ?? [];
+    const tierById = new Map(tiers.map((tier) => [tier.id, tier]));
+    const pendingByTeacherId = new Map<string, PendingTeacherPriceScheduleSummary>();
+
+    for (const schedule of pendingSchedules) {
+      if (pendingByTeacherId.has(schedule.teacherProfileId)) {
+        continue;
+      }
+      const targetTier = tierById.get(schedule.toPriceTierId);
+      pendingByTeacherId.set(schedule.teacherProfileId, {
+        id: schedule.id,
+        toPriceTierId: schedule.toPriceTierId,
+        toPriceTierPoints: targetTier ? targetTier.points : null,
+        toPriceTierLabelZh: targetTier ? targetTier.labelZh : null,
+        toPriceTierLabelEn: targetTier ? targetTier.labelEn : null,
+        effectiveDate: schedule.effectiveDate,
+      });
+    }
+
+    return enriched.map((item) => ({
+      ...item,
+      pendingPriceSchedule: pendingByTeacherId.get(item.id) ?? null,
+    }));
   }
 
   /**

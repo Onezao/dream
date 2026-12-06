@@ -11,6 +11,7 @@ import DreamCard from '../../components/ui/DreamCard.vue';
 import DreamDrawerSelect from '../../components/ui/DreamDrawerSelect.vue';
 import DreamFilterPills from '../../components/ui/DreamFilterPills.vue';
 import DreamFormInput from '../../components/ui/DreamFormInput.vue';
+import DreamImagePreviewModal from '../../components/ui/DreamImagePreviewModal.vue';
 import DreamModal from '../../components/ui/DreamModal.vue';
 import { type DreamCardVariant, type DreamFilterOption } from '../../components/ui/uiTokens';
 import { parseApiFormError } from '../../utils/apiError';
@@ -131,12 +132,23 @@ const uploadingQr = ref(false);
 const selfQrKey = ref<string | null>(null);
 const selfQrPreviewUrl = ref('');
 
-// QR Preview modal (admin list)
+// QR Preview modal (admin list + local previews)
 const showQrPreviewModal = ref(false);
 const qrPreviewMonitor = ref<MonitorProfileDto | null>(null);
+const qrPreviewSubtitle = ref('');
 const qrPreviewUrl = ref('');
 const qrPreviewLoading = ref(false);
 const qrPreviewError = ref('');
+
+function openLocalQrPreview(url: string, subtitle = ''): void {
+  if (!url) return;
+  qrPreviewMonitor.value = null;
+  qrPreviewSubtitle.value = subtitle;
+  qrPreviewUrl.value = url;
+  qrPreviewError.value = '';
+  qrPreviewLoading.value = false;
+  showQrPreviewModal.value = true;
+}
 
 // Resign confirmation modal
 const showResignConfirmModal = ref(false);
@@ -496,6 +508,7 @@ async function confirmResignMonitor(): Promise<void> {
 async function openQrPreviewModal(monitor: MonitorProfileDto): Promise<void> {
   if (!monitor.wechatQrKey) return;
   qrPreviewMonitor.value = monitor;
+  qrPreviewSubtitle.value = monitor.displayName || '';
   qrPreviewUrl.value = '';
   qrPreviewError.value = '';
   showQrPreviewModal.value = true;
@@ -614,12 +627,20 @@ onBeforeUnmount(() => {
         </p>
         <div class="flex items-center gap-3">
           <div class="grid h-20 w-20 shrink-0 place-items-center overflow-hidden rounded-xl border border-slate-200 bg-slate-50 p-1">
-            <img
+            <button
               v-if="selfQrPreviewUrl"
-              :src="selfQrPreviewUrl"
-              :alt="t('staff.wechatQrLabel')"
-              class="h-full w-full object-contain"
-            />
+              type="button"
+              class="h-full w-full cursor-pointer"
+              :title="t('common.clickToZoom')"
+              :aria-label="t('common.clickToZoom')"
+              @click="openLocalQrPreview(selfQrPreviewUrl, t('staff.wechatQrLabel'))"
+            >
+              <img
+                :src="selfQrPreviewUrl"
+                :alt="t('staff.wechatQrLabel')"
+                class="h-full w-full object-contain"
+              />
+            </button>
             <t-icon v-else name="qrcode" size="28px" class="text-slate-300" />
           </div>
           <div class="flex flex-wrap items-center gap-2">
@@ -868,12 +889,20 @@ onBeforeUnmount(() => {
           </div>
           <div class="flex items-center gap-3">
             <div class="grid h-16 w-16 shrink-0 place-items-center overflow-hidden rounded-xl border border-slate-200 bg-slate-50 p-1">
-              <img
+              <button
                 v-if="appointQrPreviewUrl"
-                :src="appointQrPreviewUrl"
-                :alt="t('staff.wechatQrLabel')"
-                class="h-full w-full object-contain"
-              />
+                type="button"
+                class="h-full w-full cursor-pointer"
+                :title="t('common.clickToZoom')"
+                :aria-label="t('common.clickToZoom')"
+                @click="openLocalQrPreview(appointQrPreviewUrl, appointForm.displayName || t('staff.wechatQrLabel'))"
+              >
+                <img
+                  :src="appointQrPreviewUrl"
+                  :alt="t('staff.wechatQrLabel')"
+                  class="h-full w-full object-contain"
+                />
+              </button>
               <t-icon v-else name="qrcode" size="24px" class="text-slate-300" />
             </div>
             <div class="flex flex-wrap items-center gap-2">
@@ -961,12 +990,20 @@ onBeforeUnmount(() => {
           </div>
           <div class="flex items-center gap-3">
             <div class="grid h-16 w-16 shrink-0 place-items-center overflow-hidden rounded-xl border border-slate-200 bg-slate-50 p-1">
-              <img
+              <button
                 v-if="editQrPreviewUrl"
-                :src="editQrPreviewUrl"
-                :alt="t('staff.wechatQrLabel')"
-                class="h-full w-full object-contain"
-              />
+                type="button"
+                class="h-full w-full cursor-pointer"
+                :title="t('common.clickToZoom')"
+                :aria-label="t('common.clickToZoom')"
+                @click="openLocalQrPreview(editQrPreviewUrl, editForm.displayName || t('staff.wechatQrLabel'))"
+              >
+                <img
+                  :src="editQrPreviewUrl"
+                  :alt="t('staff.wechatQrLabel')"
+                  class="h-full w-full object-contain"
+                />
+              </button>
               <t-icon v-else name="qrcode" size="24px" class="text-slate-300" />
             </div>
             <div class="flex flex-wrap items-center gap-2">
@@ -1080,29 +1117,15 @@ onBeforeUnmount(() => {
       </template>
     </DreamModal>
 
-    <!-- QR Preview Modal -->
-    <DreamModal
+    <!-- QR Preview Lightbox -->
+    <DreamImagePreviewModal
       v-model:visible="showQrPreviewModal"
+      :src="qrPreviewUrl"
       :title="t('staff.wechatQrPreviewTitle')"
-      :subtitle="qrPreviewMonitor?.displayName || ''"
+      :subtitle="qrPreviewSubtitle || qrPreviewMonitor?.displayName || ''"
+      :alt="t('staff.wechatQrLabel')"
+      :loading="qrPreviewLoading"
       :error-message="qrPreviewError"
-    >
-      <div class="flex flex-col items-center justify-center py-2">
-        <p v-if="qrPreviewLoading" class="py-8 text-[13px] text-slate-500">
-          {{ t('common.loading') }}
-        </p>
-        <img
-          v-else-if="qrPreviewUrl"
-          :src="qrPreviewUrl"
-          :alt="t('staff.wechatQrLabel')"
-          class="max-h-64 w-auto rounded-xl border border-slate-200 object-contain"
-        />
-      </div>
-      <template #footer>
-        <DreamButton variant="secondary" @click="showQrPreviewModal = false">
-          {{ t('common.close') }}
-        </DreamButton>
-      </template>
-    </DreamModal>
+    />
   </div>
 </template>

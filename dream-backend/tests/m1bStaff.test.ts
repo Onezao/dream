@@ -279,6 +279,42 @@ describe('M1B Teacher & Monitor Routes & Role Guards', () => {
       );
     });
 
+    it('forwards confirmOverwrite=true as 6th arg on POST /admin/teachers/:id/price/schedule', async () => {
+      mockTeacherService.scheduleNextCyclePrice.mockResolvedValueOnce({
+        id: 'sch000000002',
+        teacherProfileId: 'tchProf00001',
+        fromPriceTierId: 'tier00000001',
+        toPriceTierId: 'tier00000003',
+        effectiveDate: '2026-12-28',
+        status: 'PENDING',
+        createdBy: 'accAdmin0001',
+        cancelledBy: null,
+        cancelledAt: null,
+        appliedAt: null,
+        createdAt: new Date('2026-12-01T00:00:00.000Z'),
+        updatedAt: new Date('2026-12-01T00:00:00.000Z'),
+        deletedAt: null,
+      });
+
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/dream/v1/admin/teachers/tchProf00001/price/schedule',
+        headers: authHeaders('accAdmin0001'),
+        payload: { priceTierId: 'tier00000003', reason: 'Confirmed override', confirmOverwrite: true },
+      });
+
+      expect(res.statusCode).toBe(201);
+      expect(res.json().data.toPriceTierId).toBe('tier00000003');
+      expect(mockTeacherService.scheduleNextCyclePrice).toHaveBeenCalledWith(
+        'accAdmin0001',
+        'tchProf00001',
+        'tier00000003',
+        'Confirmed override',
+        expect.any(String),
+        true
+      );
+    });
+
     it('returns 503 GUARD_NOT_READY on POST /admin/teachers/:id/resign while stubbed', async () => {
       const res = await app.inject({
         method: 'POST',
@@ -742,6 +778,106 @@ describe('M1B Teacher & Monitor Routes & Role Guards', () => {
       expect(res.statusCode).toBe(200);
       expect(res.json().data[0].emailMasked).toBe('mo***@example.com');
       expect(res.json().data[0].email).toBeUndefined();
+    });
+  });
+
+  describe('Teacher Media URL Hydration (Bug 3b)', () => {
+    it('hydrates photoUrl and galleryPhotos[].url from S3_PUB_PUBLIC_DOMAIN while keeping photoKey untouched', async () => {
+      const originalDomain = process.env.S3_PUB_PUBLIC_DOMAIN;
+      process.env.S3_PUB_PUBLIC_DOMAIN = 'https://st.engtop.top/';
+      resetConfigCache();
+
+      try {
+        mockTeacherService.listAdminTeachers.mockResolvedValueOnce([
+          {
+            id: 'tchProf00001',
+            displayName: 'Teacher Alice',
+            accountId: 'accTeacher01',
+            emailMasked: 'te***@example.com',
+            photoKey: 'dream/teachers/photos/alice.webp',
+            galleryPhotos: [
+              { key: 'dream/teachers/photos/g1.webp', sortOrder: 0 },
+              { key: 'https://cdn.example.com/abs.webp', sortOrder: 1 },
+            ],
+          },
+          {
+            id: 'tchProf00002',
+            displayName: 'Teacher Bob',
+            accountId: null,
+            emailMasked: null,
+            photoKey: null,
+            galleryPhotos: [],
+          },
+        ] as never);
+
+        const adminRes = await app.inject({
+          method: 'GET',
+          url: '/api/dream/v1/admin/teachers',
+          headers: authHeaders('accAdmin0001'),
+        });
+
+        expect(adminRes.statusCode).toBe(200);
+        const adminData = adminRes.json().data;
+        expect(adminData[0].photoKey).toBe('dream/teachers/photos/alice.webp');
+        expect(adminData[0].photoUrl).toBe('https://st.engtop.top/dream/teachers/photos/alice.webp');
+        expect(adminData[0].galleryPhotos).toEqual([
+          {
+            key: 'dream/teachers/photos/g1.webp',
+            sortOrder: 0,
+            url: 'https://st.engtop.top/dream/teachers/photos/g1.webp',
+          },
+          {
+            key: 'https://cdn.example.com/abs.webp',
+            sortOrder: 1,
+            url: 'https://cdn.example.com/abs.webp',
+          },
+        ]);
+        expect(adminData[1].photoKey).toBeNull();
+        expect(adminData[1].photoUrl).toBeNull();
+
+        mockTeacherService.getPublicList.mockResolvedValueOnce([
+          {
+            id: 'tchProf00001',
+            status: 'ACTIVE',
+            displayName: 'Teacher Alice',
+            nationalityTimezone: 'Asia/Manila',
+            currentPriceTierId: 'tier00000001',
+            priceTierPoints: 10,
+            priceTierLabelZh: '10点/节',
+            priceTierLabelEn: '10 pts/class',
+            introZh: 'Phonics',
+            introEn: 'Phonics',
+            photoKey: 'dream/teachers/photos/alice.webp',
+            avatarCropKey: null,
+            galleryPhotos: [{ key: 'dream/teachers/photos/g1.webp', sortOrder: 0 }],
+            videoKey: null,
+            classinQrKey: null,
+            monitorDisplayName: 'Monitor A',
+            resignationDate: null,
+          },
+        ]);
+
+        const publicRes = await app.inject({
+          method: 'GET',
+          url: '/api/dream/v1/teachers/public',
+          headers: authHeaders('accParent001'),
+        });
+
+        expect(publicRes.statusCode).toBe(200);
+        const publicData = publicRes.json().data;
+        expect(publicData[0].photoKey).toBe('dream/teachers/photos/alice.webp');
+        expect(publicData[0].photoUrl).toBe('https://st.engtop.top/dream/teachers/photos/alice.webp');
+        expect(publicData[0].galleryPhotos[0].url).toBe(
+          'https://st.engtop.top/dream/teachers/photos/g1.webp'
+        );
+      } finally {
+        if (originalDomain === undefined) {
+          delete process.env.S3_PUB_PUBLIC_DOMAIN;
+        } else {
+          process.env.S3_PUB_PUBLIC_DOMAIN = originalDomain;
+        }
+        resetConfigCache();
+      }
     });
   });
 });

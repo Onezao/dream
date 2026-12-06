@@ -325,14 +325,27 @@ describe('M1C/M1E Classes, Courseware & Learning Progress Frontend UI', () => {
       expect(viewSrc).toContain("classes.sectionFinance");
       expect(viewSrc).toContain(':error-message="classModalError"');
       expect(viewSrc).toContain(':error-message="membersModalError"');
+      expect(viewSrc).toContain(':error-message="archiveModalError"');
       expect(viewSrc).toContain(':error-message="dissolveModalError"');
       expect(viewSrc).toContain(':error-message="progressModalError"');
       expect(viewSrc).toContain(':error-message="sensitiveModalError"');
       expect(viewSrc).toContain('parseApiFormError');
 
-      // Only loadClasses and handleArchive (page-level actions) may set errorMessage.value
+      // Only loadClasses (page-level action) may set errorMessage.value
       const errorMessageAssignments = viewSrc.match(/errorMessage\.value\s*=/g) ?? [];
-      expect(errorMessageAssignments.length).toBeLessThanOrEqual(4);
+      expect(errorMessageAssignments.length).toBeLessThanOrEqual(2);
+    });
+
+    it('uses DreamModal confirmation before archiving a group class and isolates archive errors inside modal', () => {
+      expect(viewSrc).toContain('openArchiveConfirm(item)');
+      expect(viewSrc).not.toContain('@click="handleArchive(item)"');
+      expect(viewSrc).toContain('showArchiveConfirmModal');
+      expect(viewSrc).toContain('archiveTargetClass');
+      expect(viewSrc).toContain('archiveModalError');
+      expect(viewSrc).toContain("classes.confirmArchiveTitle");
+      expect(viewSrc).toContain("classes.confirmArchiveDesc");
+      expect(viewSrc).toContain('confirmArchive');
+      expect(viewSrc).toContain('variant="danger"');
     });
 
     it('defines required classes.* i18n keys in both locales using 积分 / Pts', () => {
@@ -342,6 +355,8 @@ describe('M1C/M1E Classes, Courseware & Learning Progress Frontend UI', () => {
       expect(i18n.global.t('classes.sectionBasicInfo')).toBe('基本信息');
       expect(i18n.global.t('classes.sectionCapacity')).toBe('小班规模');
       expect(i18n.global.t('classes.sectionFinance')).toBe('财务参数');
+      expect(i18n.global.t('classes.confirmArchiveTitle')).toBe('确认归档小班');
+      expect(i18n.global.t('classes.confirmArchiveDesc', { name: 'KET-A' })).toContain('KET-A');
 
       setLocale('en-US');
       expect(i18n.global.t('classes.pointsUnit')).toBe('Pts');
@@ -349,6 +364,8 @@ describe('M1C/M1E Classes, Courseware & Learning Progress Frontend UI', () => {
       expect(i18n.global.t('classes.sectionBasicInfo')).toBe('Basic Info');
       expect(i18n.global.t('classes.sectionCapacity')).toBe('Class Capacity');
       expect(i18n.global.t('classes.sectionFinance')).toBe('Finance');
+      expect(i18n.global.t('classes.confirmArchiveTitle')).toBe('Confirm Archive Class');
+      expect(i18n.global.t('classes.confirmArchiveDesc', { name: 'KET-A' })).toContain('KET-A');
     });
 
     it('maps backend class validation errors to classFieldErrors via parseApiFormError', () => {
@@ -374,6 +391,37 @@ describe('M1C/M1E Classes, Courseware & Learning Progress Frontend UI', () => {
       expect(parsed.fieldErrors.maxStudents).toBeTruthy();
       expect(parsed.fieldErrors.feePointsPerLesson).toBeTruthy();
       expect(parsed.summary).toContain('最大容纳人数');
+    });
+  });
+
+  describe('CoursewareLibraryView Cover & Level Sample Lightbox Contracts', () => {
+    const cwPath = path.resolve(__dirname, '../src/views/courseware/CoursewareLibraryView.vue');
+    const cwSrc = fs.readFileSync(cwPath, 'utf8');
+
+    it('adheres to UI hygiene and integrates DreamImagePreviewModal', () => {
+      expect(cwSrc).not.toContain('fixed inset-0');
+      expect(cwSrc).not.toMatch(/<style[\s>]/i);
+      expect(cwSrc).not.toContain('text-slate-400');
+      expect(cwSrc).not.toMatch(/:\s*any\b|\bas\s+any\b|<any>/);
+      expect(cwSrc).toContain('DreamImagePreviewModal');
+      expect(cwSrc).toContain(':images="imagePreview.images"');
+      expect(cwSrc).toContain(':initial-index="imagePreview.initialIndex"');
+    });
+
+    it('supports clicking courseware card cover, editor cover, and level sample thumbnails with remove button', () => {
+      expect(cwSrc).toContain('openImagePreview([resolveImageUrl(item.coverKey)!]');
+      expect(cwSrc).toContain('openImagePreview([editorCoverPreviewUrl]');
+      expect(cwSrc).toContain('levelForm.sampleImageKeys');
+      expect(cwSrc).toContain('removeLevelSampleKey');
+      expect(cwSrc).toContain('openLevelSamplePreview(levelForm.sampleImageKeys, idx');
+      expect(cwSrc).toContain('openLevelSamplePreview(lvl.sampleImageKeys, idx');
+      expect(cwSrc).toContain('h-10 w-10');
+      expect(cwSrc).toContain('courseware.removeSampleBtn');
+
+      setLocale('zh-CN');
+      expect(i18n.global.t('courseware.removeSampleBtn')).toBe('移除');
+      setLocale('en-US');
+      expect(i18n.global.t('courseware.removeSampleBtn')).toBe('Remove');
     });
   });
 });

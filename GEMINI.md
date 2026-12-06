@@ -70,10 +70,6 @@
 - **design / tdd** → `technical-design-doc-creator`
 - **prototype** → `prototype`（强制管辖 `prototype/`）
 - **implement** → `subagent-driven-development`（多子代理 TDD、单测与复核；受 §1 源码路由约束）
-- **fix / debug** → `bug-hunter`
-- **test** → `test-fixer`
-- **sync** → `dependency-sync`
-- **gitag / commit** → `git-master`
 - **write-guide** → `writing-documentation-with-diataxis`
 
 ---

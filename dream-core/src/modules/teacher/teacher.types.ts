@@ -74,7 +74,7 @@ export const CreateTeacherSchema = z.object({
   photoKey: z.string().trim().max(255).nullable().optional(),
   avatarCropKey: z.string().trim().max(255).nullable().optional(),
   avatarCropSourceKey: z.string().trim().max(255).nullable().optional(),
-  galleryPhotos: z.array(TeacherGalleryPhotoSchema).max(20).optional().default([]),
+  galleryPhotos: z.array(TeacherGalleryPhotoSchema).max(6).optional().default([]),
   videoKey: z.string().trim().max(255).nullable().optional(),
   classinQrKey: z.string().trim().max(255).nullable().optional(),
 });
@@ -89,7 +89,7 @@ export const UpdateTeacherProfileSchema = z.object({
   photoKey: z.string().trim().max(255).nullable().optional(),
   avatarCropKey: z.string().trim().max(255).nullable().optional(),
   avatarCropSourceKey: z.string().trim().max(255).nullable().optional(),
-  galleryPhotos: z.array(TeacherGalleryPhotoSchema).max(20).optional(),
+  galleryPhotos: z.array(TeacherGalleryPhotoSchema).max(6).optional(),
   videoKey: z.string().trim().max(255).nullable().optional(),
   introVideoKey: z.string().trim().max(255).nullable().optional(),
   classinQrKey: z.string().trim().max(255).nullable().optional(),
@@ -243,12 +243,23 @@ export interface StaffRoleInvalidationPort {
   invalidateAccounts(accountIds: string[]): Promise<void>;
 }
 
+export interface PendingTeacherPriceScheduleSummary {
+  id: string;
+  toPriceTierId: string;
+  toPriceTierPoints: number | null;
+  toPriceTierLabelZh: string | null;
+  toPriceTierLabelEn: string | null;
+  effectiveDate: string;
+}
+
 /**
  * Staff management list projection for teachers (admin/monitor views).
  * `emailMasked` is aggregated via AuthAccountPort.findByIds and must never expose plaintext email.
  */
 export interface StaffTeacherListItemDto extends TeacherProfileWithDetailsRecord {
   emailMasked: string | null;
+  photoUrl?: string | null;
+  pendingPriceSchedule?: PendingTeacherPriceScheduleSummary | null;
 }
 
 /**
@@ -256,6 +267,7 @@ export interface StaffTeacherListItemDto extends TeacherProfileWithDetailsRecord
  */
 export interface MonitorTeacherListItemDto extends TeacherProfileRecord {
   emailMasked: string | null;
+  photoUrl?: string | null;
 }
 
 /**
@@ -278,6 +290,7 @@ export interface PublicTeacherCardDto {
   introZh: string;
   introEn: string;
   photoKey: string | null;
+  photoUrl?: string | null;
   avatarCropKey: string | null;
   galleryPhotos: TeacherGalleryPhoto[];
   videoKey: string | null;

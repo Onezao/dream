@@ -22,10 +22,11 @@ describe('file API (getPresignedUploadUrl & getPrivateReadUrl)', () => {
     jest.clearAllMocks();
   });
 
-  it('supports all 12 FileBizType values and application/pdf contentType', async () => {
+  it('supports all 13 FileBizType values and application/pdf contentType', async () => {
     const allBizTypes: FileBizType[] = [
       'account_avatar',
       'student_avatar',
+      'student_classin_qr',
       'teacher_photo',
       'teacher_video',
       'courseware_cover',

@@ -50,7 +50,7 @@
 4. **`dream-worker` 定时任务 (`Asia/Shanghai`)**：
    - 每日 `09:00 UTC+8` (`dailyUnassignedClassRemind.job.ts`)：扫描待委任老师且待排池滞留满 `14 天 (336h)` 的小班，向主理人发 M4 `[教学协同]` 浅黄卡（无 Email、14 天去重）。
 5. **`dream-frontend` 端侧交互与缓存**：
-   - 小班看板（Mode A + 单级分段器 + 老师胶囊筛选 + 成员绑定弹窗 + 提前解散残值弹窗）、平台课件库管理、`[ 配置课件 ]` 与 `[ 更新进度 ]` 独立双抽屉（3000 字多行输入 + 追加式英文胶囊 + 样图灯箱 + 1vN 隐私拦截提示）；全部写操作归 L4 `NetworkOnly`。
+   - 小班看板（Mode A + 单级分段器 + 老师胶囊筛选 + 成员绑定弹窗 + **小班归档二次确认弹窗** + 提前解散残值弹窗）、平台课件库管理（**封面与级别抽屉样图缩略图及 `DreamImagePreviewModal` 放大灯箱**）、`[ 配置课件 ]` 与 `[ 更新进度 ]` 独立双抽屉（3000 字多行输入 + 追加式英文胶囊 + 样图灯箱 + 1vN 隐私拦截提示）；全部写操作归 L4 `NetworkOnly`。
 
 ### ❌ 本期明确不做 (Out of Scope - V1)
 - 严禁创建任何 1v1 虚拟班级或后台隐式个人班；
@@ -482,8 +482,10 @@ ON dream.learning_progress (target_type, target_id, status, sort_order ASC);
 4. **Fail-Closed 守卫与 `dream-worker` 每日 `09:00 UTC+8` 滞留提醒**：
    - 在 `M2A`/`M3A`/`M5A` 真实适配器上线前，`ClassLifecycleGuardPort.isReady()` 与 `CoursewareUsagePort.isReady()` 默认注入 `FailClosedGuardStub`：触发小班归档、提前结课解散或删除课件/级别均返回 `503 GUARD_NOT_READY`；
    - `dream-worker` 注册 TaskRelay Cron `dream:daily-unassigned-class-remind`（`0 9 * * *`、`Asia/Shanghai`）：查询 `status = 'ACTIVE' AND teacher_profile_id IS NULL` 且存在未排 `TS` 距裂变创建已满 `14 天 (336h)` 的小班，调用 M4 向该班当前 `monitor_profile_id` 对应账号（`receivePerspective: 'MONITOR'`）投递受控标签 **`[教学协同]`**（`LEARN_SYNC`）浅黄提醒卡（零 Email，不发家长/管理员，通过 `unassigned_remind:{classId}:{14d_bucket}` 去重每 14 天最多 1 次）。
-5. **前端列表与离线策略**：
+5. **前端列表、归档确认、灯箱与离线策略**：
    - 小班列表、绑定成员检索与课件库全部采用 **Mode A（端侧全量 + Pinia `computed` 0ms 筛选排序）**；全部写操作严格归 **L4 `NetworkOnly`**；日志查询（`/classes/:id/logs`）支持模式 C 分页及对接 Pattern D1 `(created_at, id)` 游标。
+   - **小班归档二次确认弹窗**：点击【归档小班】先打开 `DreamModal` 二次确认，取消不发请求，确认后调用 `POST /{monitor|admin}/classes/:id/archive`；若后端返回 `409 CLASS_ARCHIVE_BLOCKED` 或 `503 GUARD_NOT_READY`，错误提示隔离在模态框内部 `:error-message`。
+   - **课件封面与级别抽屉样图放大**：课件库列表卡片封面、编辑抽屉封面，以及级别抽屉中每个级别的 `0–9` 张样图缩略图条与编辑区样图预览，均接入 `DreamImagePreviewModal`（多图时支持上一张 / 下一张切换）。
 
 ---
 

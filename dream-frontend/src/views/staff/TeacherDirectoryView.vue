@@ -4,6 +4,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { useAuthStore } from '../../stores/auth';
+import { DreamImagePreviewModal } from '../../components/ui';
 import DreamBottomSheet from '../../components/ui/DreamBottomSheet.vue';
 import DreamButton from '../../components/ui/DreamButton.vue';
 import DreamCard from '../../components/ui/DreamCard.vue';
@@ -13,6 +14,7 @@ import DreamFormInput from '../../components/ui/DreamFormInput.vue';
 import DreamModal from '../../components/ui/DreamModal.vue';
 import type { DreamCardVariant, DreamFilterOption } from '../../components/ui/uiTokens';
 import { parseApiFormError } from '../../utils/apiError';
+import { getPrivateReadUrl } from '../../api/file';
 import {
   createAdminTeacher,
   getAdminTeacherWeeklyTemplate,
@@ -32,6 +34,7 @@ import {
   updateTeacherImmediatePrice,
   uploadProportionalWebpAsset,
   type MonitorProfileDto,
+  type PendingTeacherPriceScheduleSummary,
   type PriceTierDto,
   type PublicTeacherCardDto,
   type SlotsByDayMap,
@@ -86,14 +89,6 @@ const selectedTierFilter = ref('');
 const searchQuery = ref('');
 const selectedMonitorFilter = ref('ALL');
 const selectedStatusFilter = ref<'ALL' | 'ACTIVE' | 'RESIGNING' | 'RESIGNED'>('ALL');
-
-const todayIsoDate = computed(() => {
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = String(now.getMonth() + 1).padStart(2, '0');
-  const day = String(now.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
-});
 
 const monitorNameMap = computed(() => {
   const map = new Map<string, string>();
@@ -201,8 +196,21 @@ const teacherForm = ref({
 });
 const uploadingPhoto = ref(false);
 const uploadingQr = ref(false);
-const photoPreviewUrl = ref<string | null>(null);
+const galleryPhotosDraft = ref<Array<{ key: string; previewUrl: string }>>([]);
 const classinQrPreviewUrl = ref<string | null>(null);
+let qrRestoreToken = 0;
+let qrPreviewModalToken = 0;
+const imagePreview = ref({
+  visible: false,
+  src: '',
+  images: [] as string[],
+  initialIndex: 0,
+  title: '',
+  subtitle: '',
+  alt: '',
+  loading: false,
+  errorMessage: '',
+});
 const lookingUpAccount = ref(false);
 const teacherLookupResult = ref<StaffAccountLookupResult | null>(null);
 const teacherVerifiedEmail = ref('');
@@ -252,6 +260,14 @@ const pricingForm = ref({
   priceTierId: '',
   reason: '',
 });
+const showOverwritePriceConfirm = ref(false);
+const overwritePriceError = ref('');
+
+const pricingTeacherObj = computed(() =>
+  pricingTeacherId.value
+    ? (staffTeachers.value.find((item) => item.id === pricingTeacherId.value) ?? null)
+    : null
+);
 
 const showResignModal = ref(false);
 const resignTeacherId = ref<string | null>(null);
@@ -260,6 +276,33 @@ const resignFieldErrors = ref<Record<string, string>>({});
 const resignForm = ref({
   resignationDate: '',
   reason: '',
+});
+
+const resignTeacherName = computed(() =>
+  resignTeacherId.value
+    ? (staffTeachers.value.find((item) => item.id === resignTeacherId.value)?.displayName ?? '')
+    : ''
+);
+
+const resignDateOptions = computed(() => {
+  void showResignModal.value;
+  const baseMs = Date.now() + 8 * 3_600_000;
+  const options: Array<{ iso: string; mmdd: string; weekday: string; isToday: boolean }> = [];
+  for (let offset = 0; offset <= 60; offset += 1) {
+    const dateObj = new Date(baseMs + offset * 86_400_000);
+    const iso = dateObj.toISOString().slice(0, 10);
+    const mmdd = iso.slice(5);
+    const jsDay = dateObj.getUTCDay();
+    const weekdayKey = jsDay === 0 ? '7' : String(jsDay);
+    const weekday = offset === 0 ? t('staff.todayBadge') : t(`staff.weekdays.${weekdayKey}`);
+    options.push({
+      iso,
+      mmdd,
+      weekday,
+      isToday: offset === 0,
+    });
+  }
+  return options;
 });
 
 function createEmptySlots(): SlotsByDayMap {
@@ -295,14 +338,156 @@ function statusLabel(status: string): string {
   return t('staff.statusResigned');
 }
 
-function revokePreviewUrls(): void {
-  if (photoPreviewUrl.value) {
-    URL.revokeObjectURL(photoPreviewUrl.value);
-    photoPreviewUrl.value = null;
+function revokeIfBlobUrl(url?: string | null): void {
+  if (url && url.startsWith('blob:')) {
+    URL.revokeObjectURL(url);
   }
-  if (classinQrPreviewUrl.value) {
-    URL.revokeObjectURL(classinQrPreviewUrl.value);
-    classinQrPreviewUrl.value = null;
+}
+
+function revokePreviewUrls(): void {
+  for (const item of galleryPhotosDraft.value) {
+    revokeIfBlobUrl(item.previewUrl);
+  }
+  galleryPhotosDraft.value = [];
+  revokeIfBlobUrl(classinQrPreviewUrl.value);
+  classinQrPreviewUrl.value = null;
+}
+
+function resolveHttpUrl(candidate?: string | null): string {
+  if (!candidate) return '';
+  return /^https?:\/\//i.test(candidate) ? candidate : '';
+}
+
+function resolveTeacherGalleryItems(
+  teacher: Pick<TeacherProfileDto | PublicTeacherCardDto, 'galleryPhotos' | 'photoKey' | 'photoUrl'>
+): Array<{ key: string; previewUrl: string }> {
+  const list = Array.isArray(teacher.galleryPhotos) ? teacher.galleryPhotos : [];
+  if (list.length > 0) {
+    const sorted = [...list].sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
+    return sorted
+      .slice(0, 6)
+      .map((item, idx) => ({
+        key: item.key,
+        previewUrl:
+          item.url ||
+          (idx === 0 ? teacher.photoUrl || '' : '') ||
+          resolveHttpUrl(item.key),
+      }))
+      .filter((item) => Boolean(item.key));
+  }
+  if (teacher.photoKey) {
+    return [
+      {
+        key: teacher.photoKey,
+        previewUrl: teacher.photoUrl || resolveHttpUrl(teacher.photoKey),
+      },
+    ];
+  }
+  return [];
+}
+
+function resolveTeacherGalleryUrls(
+  teacher: Pick<TeacherProfileDto | PublicTeacherCardDto, 'galleryPhotos' | 'photoKey' | 'photoUrl'>
+): string[] {
+  return resolveTeacherGalleryItems(teacher)
+    .map((item) => item.previewUrl)
+    .filter((url) => url.length > 0);
+}
+
+function resolveTeacherPrimaryPhotoUrl(
+  teacher: Pick<TeacherProfileDto | PublicTeacherCardDto, 'galleryPhotos' | 'photoKey' | 'photoUrl'>
+): string {
+  return teacher.photoUrl || resolveTeacherGalleryUrls(teacher)[0] || '';
+}
+
+function openGalleryPreview(
+  urls: string[],
+  initialIndex: number,
+  title: string,
+  subtitle = ''
+): void {
+  const validUrls = urls.filter((url) => url.length > 0);
+  if (validUrls.length === 0) return;
+  qrPreviewModalToken += 1;
+  imagePreview.value = {
+    visible: true,
+    src: '',
+    images: validUrls,
+    initialIndex: Math.min(Math.max(0, initialIndex), validUrls.length - 1),
+    title,
+    subtitle,
+    alt: title,
+    loading: false,
+    errorMessage: '',
+  };
+}
+
+function openTeacherGalleryPreview(
+  teacher: Pick<TeacherProfileDto | PublicTeacherCardDto, 'displayName' | 'galleryPhotos' | 'photoKey' | 'photoUrl'>,
+  initialIndex = 0
+): void {
+  const urls = resolveTeacherGalleryUrls(teacher);
+  openGalleryPreview(urls, initialIndex, teacher.displayName);
+}
+
+function openEditGalleryPreview(draftIndex: number): void {
+  const target = galleryPhotosDraft.value[draftIndex];
+  if (!target?.previewUrl) return;
+  const urls = galleryPhotosDraft.value.map((item) => item.previewUrl).filter((u) => u.length > 0);
+  const resolvedIdx = urls.indexOf(target.previewUrl);
+  openGalleryPreview(
+    urls,
+    resolvedIdx >= 0 ? resolvedIdx : 0,
+    teacherForm.value.displayName || t('staff.photoPreviewAlt')
+  );
+}
+
+function openSingleImagePreview(src: string, title: string, subtitle = ''): void {
+  if (!src) return;
+  qrPreviewModalToken += 1;
+  imagePreview.value = {
+    visible: true,
+    src,
+    images: [src],
+    initialIndex: 0,
+    title,
+    subtitle,
+    alt: title,
+    loading: false,
+    errorMessage: '',
+  };
+}
+
+async function openClassinQrPreview(teacher: TeacherProfileDto): Promise<void> {
+  if (!teacher.classinQrKey) return;
+  qrPreviewModalToken += 1;
+  const currentToken = qrPreviewModalToken;
+  imagePreview.value = {
+    visible: true,
+    src: '',
+    images: [],
+    initialIndex: 0,
+    title: t('staff.viewClassinQr'),
+    subtitle: teacher.displayName,
+    alt: t('staff.classinQrLabel'),
+    loading: true,
+    errorMessage: '',
+  };
+  try {
+    const res = await getPrivateReadUrl({
+      key: teacher.classinQrKey,
+      resourceType: 'teacher_classin_qr',
+      resourceId: teacher.id,
+    });
+    if (currentToken !== qrPreviewModalToken || !imagePreview.value.visible) return;
+    imagePreview.value.src = res.readUrl;
+  } catch (err) {
+    if (currentToken !== qrPreviewModalToken || !imagePreview.value.visible) return;
+    imagePreview.value.errorMessage = err instanceof Error ? err.message : t('common.loadFailed');
+  } finally {
+    if (currentToken === qrPreviewModalToken) {
+      imagePreview.value.loading = false;
+    }
   }
 }
 
@@ -340,6 +525,7 @@ function openCreateTeacher(): void {
   editingTeacherId.value = null;
   teacherModalError.value = '';
   teacherFieldErrors.value = {};
+  qrRestoreToken += 1;
   revokePreviewUrls();
   teacherForm.value = {
     accountEmail: '',
@@ -361,7 +547,10 @@ function openEditTeacher(teacher: TeacherProfileDto): void {
   editingTeacherId.value = teacher.id;
   teacherModalError.value = '';
   teacherFieldErrors.value = {};
+  qrRestoreToken += 1;
+  const currentToken = qrRestoreToken;
   revokePreviewUrls();
+  galleryPhotosDraft.value = resolveTeacherGalleryItems(teacher);
   teacherForm.value = {
     accountEmail: '',
     displayName: teacher.displayName,
@@ -370,12 +559,41 @@ function openEditTeacher(teacher: TeacherProfileDto): void {
     currentPriceTierId: teacher.currentPriceTierId ?? '',
     introZh: teacher.introZh,
     introEn: teacher.introEn,
-    photoKey: teacher.photoKey,
+    photoKey: galleryPhotosDraft.value[0]?.key ?? null,
     classinQrKey: teacher.classinQrKey ?? null,
   };
   teacherLookupResult.value = null;
   teacherVerifiedEmail.value = '';
   showTeacherModal.value = true;
+
+  if (teacher.classinQrKey) {
+    void (async () => {
+      try {
+        const res = await getPrivateReadUrl({
+          key: teacher.classinQrKey!,
+          resourceType: 'teacher_classin_qr',
+          resourceId: teacher.id,
+        });
+        if (
+          currentToken !== qrRestoreToken ||
+          !showTeacherModal.value ||
+          editingTeacherId.value !== teacher.id
+        ) {
+          return;
+        }
+        classinQrPreviewUrl.value = res.readUrl;
+      } catch (err) {
+        if (
+          currentToken !== qrRestoreToken ||
+          !showTeacherModal.value ||
+          editingTeacherId.value !== teacher.id
+        ) {
+          return;
+        }
+        teacherModalError.value = err instanceof Error ? err.message : t('common.loadFailed');
+      }
+    })();
+  }
 }
 
 async function handleLookupTeacherEmail(): Promise<void> {
@@ -420,20 +638,34 @@ async function handleLookupTeacherEmail(): Promise<void> {
   }
 }
 
+function removeGalleryPhoto(index: number): void {
+  const target = galleryPhotosDraft.value[index];
+  if (!target) return;
+  revokeIfBlobUrl(target.previewUrl);
+  galleryPhotosDraft.value = galleryPhotosDraft.value.filter((_, idx) => idx !== index);
+  teacherForm.value.photoKey = galleryPhotosDraft.value[0]?.key ?? null;
+}
+
 async function handlePhotoSelected(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement;
-  const file = input.files?.[0];
-  if (!file) return;
+  const files = Array.from(input.files ?? []);
+  if (files.length === 0) return;
+
+  const remaining = Math.max(0, 6 - galleryPhotosDraft.value.length);
+  if (remaining === 0) {
+    input.value = '';
+    return;
+  }
 
   uploadingPhoto.value = true;
   teacherModalError.value = '';
   try {
-    const key = await uploadProportionalWebpAsset(file, 'teacher_photo', `${file.name}.webp`);
-    teacherForm.value.photoKey = key;
-    if (photoPreviewUrl.value) {
-      URL.revokeObjectURL(photoPreviewUrl.value);
+    for (const file of files.slice(0, remaining)) {
+      const key = await uploadProportionalWebpAsset(file, 'teacher_photo', `${file.name}.webp`);
+      const previewUrl = URL.createObjectURL(file);
+      galleryPhotosDraft.value = [...galleryPhotosDraft.value, { key, previewUrl }];
+      teacherForm.value.photoKey = galleryPhotosDraft.value[0]?.key ?? null;
     }
-    photoPreviewUrl.value = URL.createObjectURL(file);
     successMessage.value = t('staff.photoUploaded');
   } catch (err) {
     const parsed = parseApiFormError(err);
@@ -452,6 +684,7 @@ async function handleClassinQrSelected(event: Event): Promise<void> {
 
   uploadingQr.value = true;
   teacherModalError.value = '';
+  qrRestoreToken += 1;
   try {
     const key = await uploadProportionalWebpAsset(
       file,
@@ -459,9 +692,7 @@ async function handleClassinQrSelected(event: Event): Promise<void> {
       `${file.name}.webp`
     );
     teacherForm.value.classinQrKey = key;
-    if (classinQrPreviewUrl.value) {
-      URL.revokeObjectURL(classinQrPreviewUrl.value);
-    }
+    revokeIfBlobUrl(classinQrPreviewUrl.value);
     classinQrPreviewUrl.value = URL.createObjectURL(file);
     successMessage.value = t('staff.classinQrUploaded');
   } catch (err) {
@@ -512,13 +743,21 @@ async function saveTeacher(): Promise<void> {
   teacherFieldErrors.value = {};
   successMessage.value = '';
   try {
+    const primaryPhotoKey = galleryPhotosDraft.value[0]?.key ?? null;
+    const galleryPhotosPayload = galleryPhotosDraft.value.map((item, idx) => ({
+      key: item.key,
+      sortOrder: idx,
+    }));
+    teacherForm.value.photoKey = primaryPhotoKey;
+
     if (editingTeacherId.value) {
       const basePayload = {
         displayName: teacherForm.value.displayName.trim(),
         nationalityTimezone: teacherForm.value.nationalityTimezone.trim() || 'UTC+8',
         introZh: teacherForm.value.introZh,
         introEn: teacherForm.value.introEn,
-        photoKey: teacherForm.value.photoKey,
+        photoKey: primaryPhotoKey,
+        galleryPhotos: galleryPhotosPayload,
         classinQrKey: teacherForm.value.classinQrKey,
       };
       if (viewMode.value === 'monitor') {
@@ -541,7 +780,8 @@ async function saveTeacher(): Promise<void> {
         currentPriceTierId: teacherForm.value.currentPriceTierId || null,
         introZh: teacherForm.value.introZh,
         introEn: teacherForm.value.introEn,
-        photoKey: teacherForm.value.photoKey,
+        photoKey: primaryPhotoKey,
+        galleryPhotos: galleryPhotosPayload,
         classinQrKey: teacherForm.value.classinQrKey,
       });
     }
@@ -629,10 +869,50 @@ async function saveWeeklyTemplate(): Promise<void> {
   }
 }
 
+function formatTierById(tierId?: string | null): string {
+  if (!tierId) return '';
+  const tier = priceTiers.value.find((item) => item.id === tierId);
+  if (!tier) return '';
+  return formatTierLabel(tier.points, tier.labelZh, tier.labelEn);
+}
+
+function formatPendingTierOnly(schedule: PendingTeacherPriceScheduleSummary): string {
+  return (
+    formatTierLabel(
+      schedule.toPriceTierPoints,
+      schedule.toPriceTierLabelZh,
+      schedule.toPriceTierLabelEn
+    ) ||
+    (locale.value === 'en-US'
+      ? schedule.toPriceTierLabelEn || schedule.toPriceTierLabelZh
+      : schedule.toPriceTierLabelZh || schedule.toPriceTierLabelEn) ||
+    formatTierById(schedule.toPriceTierId) ||
+    schedule.toPriceTierId
+  );
+}
+
+function formatPendingScheduleSummary(schedule: PendingTeacherPriceScheduleSummary): string {
+  return `${formatPendingTierOnly(schedule)} (${schedule.effectiveDate} ${t('staff.effectiveDateSuffix')})`;
+}
+
+const overwritePriceWarningText = computed(() => {
+  const pending = pricingTeacherObj.value?.pendingPriceSchedule;
+  if (!pending) return '';
+  const current = formatPendingTierOnly(pending);
+  const next = formatTierById(pricingForm.value.priceTierId) || pricingForm.value.priceTierId;
+  return t('staff.overwritePriceDesc', {
+    current,
+    date: pending.effectiveDate,
+    next,
+  });
+});
+
 function openPricingModal(teacher: TeacherProfileDto): void {
   pricingTeacherId.value = teacher.id;
   pricingModalError.value = '';
   pricingFieldErrors.value = {};
+  showOverwritePriceConfirm.value = false;
+  overwritePriceError.value = '';
   pricingForm.value = {
     priceTierId: teacher.currentPriceTierId ?? priceTiers.value[0]?.id ?? '',
     reason: '',
@@ -647,6 +927,11 @@ async function submitPricing(mode: 'immediate' | 'schedule'): Promise<void> {
     const msg = t('staff.validationPriceTierRequired');
     pricingFieldErrors.value = { priceTierId: msg };
     pricingModalError.value = msg;
+    return;
+  }
+  if (mode === 'schedule' && pricingTeacherObj.value?.pendingPriceSchedule) {
+    overwritePriceError.value = '';
+    showOverwritePriceConfirm.value = true;
     return;
   }
   saving.value = true;
@@ -672,11 +957,39 @@ async function submitPricing(mode: 'immediate' | 'schedule'): Promise<void> {
     await loadData();
   } catch (err) {
     const parsed = parseApiFormError(err, {
-      priceTierId: t('staff.priceTier'),
+      priceTierId: t('staff.targetPriceTier'),
       reason: t('staff.reasonLabel'),
     });
     pricingFieldErrors.value = parsed.fieldErrors;
     pricingModalError.value =
+      parsed.summary || (err instanceof Error ? err.message : t('common.saveFailed'));
+  } finally {
+    saving.value = false;
+  }
+}
+
+async function confirmOverwriteScheduledPrice(): Promise<void> {
+  if (!pricingTeacherId.value || !pricingForm.value.priceTierId) return;
+  saving.value = true;
+  overwritePriceError.value = '';
+  successMessage.value = '';
+  try {
+    await scheduleTeacherPrice(
+      pricingTeacherId.value,
+      pricingForm.value.priceTierId,
+      pricingForm.value.reason.trim() || undefined,
+      true
+    );
+    showOverwritePriceConfirm.value = false;
+    showPricingModal.value = false;
+    successMessage.value = t('staff.priceScheduled');
+    await loadData();
+  } catch (err) {
+    const parsed = parseApiFormError(err, {
+      priceTierId: t('staff.targetPriceTier'),
+      reason: t('staff.reasonLabel'),
+    });
+    overwritePriceError.value =
       parsed.summary || (err instanceof Error ? err.message : t('common.saveFailed'));
   } finally {
     saving.value = false;
@@ -692,6 +1005,14 @@ function openResignModal(teacher: TeacherProfileDto): void {
     reason: '',
   };
   showResignModal.value = true;
+}
+
+function selectResignDate(iso: string): void {
+  resignForm.value.resignationDate = iso;
+  if (resignFieldErrors.value.resignationDate) {
+    const { resignationDate: _ignored, ...rest } = resignFieldErrors.value;
+    resignFieldErrors.value = rest;
+  }
 }
 
 async function submitResign(): Promise<void> {
@@ -872,7 +1193,21 @@ onBeforeUnmount(() => {
         <div class="space-y-3">
           <div class="flex items-start justify-between gap-2">
             <div class="flex min-w-0 items-center gap-2.5">
+              <button
+                v-if="resolveTeacherPrimaryPhotoUrl(teacher)"
+                type="button"
+                class="h-10 w-10 shrink-0 overflow-hidden rounded-full border border-indigo-100 bg-indigo-50"
+                :aria-label="teacher.displayName"
+                @click="openTeacherGalleryPreview(teacher, 0)"
+              >
+                <img
+                  :src="resolveTeacherPrimaryPhotoUrl(teacher)"
+                  :alt="teacher.displayName"
+                  class="h-full w-full object-cover"
+                />
+              </button>
               <div
+                v-else
                 class="grid h-10 w-10 shrink-0 place-items-center rounded-full border border-indigo-100 bg-indigo-50 text-[14px] font-bold text-indigo-700"
               >
                 {{ teacher.displayName.slice(0, 1).toUpperCase() }}
@@ -894,6 +1229,20 @@ onBeforeUnmount(() => {
                 )
               }}
             </span>
+          </div>
+          <div
+            v-if="resolveTeacherGalleryUrls(teacher).length > 1"
+            class="flex items-center gap-1.5 overflow-x-auto pb-0.5"
+          >
+            <button
+              v-for="(photoUrl, idx) in resolveTeacherGalleryUrls(teacher)"
+              :key="`${teacher.id}-pub-photo-${idx}`"
+              type="button"
+              class="h-11 w-11 shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-slate-50"
+              @click="openTeacherGalleryPreview(teacher, idx)"
+            >
+              <img :src="photoUrl" :alt="teacher.displayName" class="h-full w-full object-cover" />
+            </button>
           </div>
           <p class="line-clamp-3 text-sm text-slate-700">
             {{ locale === 'en-US' ? teacher.introEn || teacher.introZh : teacher.introZh || teacher.introEn }}
@@ -940,7 +1289,21 @@ onBeforeUnmount(() => {
           <div class="space-y-2.5">
             <div class="flex items-start justify-between gap-2">
               <div class="flex min-w-0 items-center gap-2.5">
+                <button
+                  v-if="resolveTeacherPrimaryPhotoUrl(teacher)"
+                  type="button"
+                  class="h-10 w-10 shrink-0 overflow-hidden rounded-full border border-indigo-100 bg-indigo-50"
+                  :aria-label="teacher.displayName"
+                  @click="openTeacherGalleryPreview(teacher, 0)"
+                >
+                  <img
+                    :src="resolveTeacherPrimaryPhotoUrl(teacher)"
+                    :alt="teacher.displayName"
+                    class="h-full w-full object-cover"
+                  />
+                </button>
                 <div
+                  v-else
                   class="grid h-10 w-10 shrink-0 place-items-center rounded-full border border-indigo-100 bg-indigo-50 text-[14px] font-bold text-indigo-700"
                 >
                   {{ teacher.displayName.slice(0, 1).toUpperCase() }}
@@ -985,6 +1348,21 @@ onBeforeUnmount(() => {
               </span>
             </div>
 
+            <div
+              v-if="resolveTeacherGalleryUrls(teacher).length > 1"
+              class="flex items-center gap-1.5 overflow-x-auto pb-0.5"
+            >
+              <button
+                v-for="(photoUrl, idx) in resolveTeacherGalleryUrls(teacher)"
+                :key="`${teacher.id}-staff-photo-${idx}`"
+                type="button"
+                class="h-11 w-11 shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-slate-50"
+                @click="openTeacherGalleryPreview(teacher, idx)"
+              >
+                <img :src="photoUrl" :alt="teacher.displayName" class="h-full w-full object-cover" />
+              </button>
+            </div>
+
             <p
               v-if="teacher.introZh || teacher.introEn"
               class="line-clamp-2 text-[13px] text-slate-700"
@@ -1007,7 +1385,7 @@ onBeforeUnmount(() => {
               tone="neutral"
               @click="openTeacherTemplate(teacher.id)"
             >
-              {{ t('staff.weeklyTemplateTitle') }}
+              {{ t('staff.weeklyTemplateBtn') }}
             </DreamButton>
             <DreamButton
               v-if="viewMode === 'admin'"
@@ -1016,6 +1394,14 @@ onBeforeUnmount(() => {
               @click="openPricingModal(teacher)"
             >
               {{ t('staff.pricingAction') }}
+            </DreamButton>
+            <DreamButton
+              v-if="teacher.classinQrKey"
+              variant="compact-pill"
+              tone="neutral"
+              @click="openClassinQrPreview(teacher)"
+            >
+              {{ t('staff.viewClassinQr') }}
             </DreamButton>
             <DreamButton
               v-if="viewMode === 'admin' && teacher.status !== 'RESIGNED'"
@@ -1255,41 +1641,73 @@ onBeforeUnmount(() => {
             </h3>
           </div>
 
-          <div class="space-y-2 rounded-xl border border-slate-200 bg-slate-50/60 p-3">
+          <div class="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/60 p-3">
             <div class="flex items-center justify-between gap-2">
               <span class="text-[13px] font-semibold text-slate-800">
-                {{ t('staff.uploadPhoto') }}
+                {{ t('staff.galleryPhotosLabel') }}
               </span>
               <span
-                :class="teacherForm.photoKey ? 'text-emerald-700' : 'text-amber-700'"
-                class="text-[12px] font-semibold"
+                :class="galleryPhotosDraft.length > 0 ? 'text-emerald-700' : 'text-slate-600'"
+                class="text-[12px] font-semibold tabular-nums"
               >
-                {{ teacherForm.photoKey ? t('staff.classinQrReady') : t('staff.classinQrPending') }}
+                {{ galleryPhotosDraft.length }}/6
               </span>
             </div>
-            <div class="flex items-center gap-3">
-              <img
-                v-if="photoPreviewUrl"
-                :src="photoPreviewUrl"
-                :alt="t('staff.photoPreviewAlt')"
-                class="h-14 w-14 shrink-0 rounded-xl border border-slate-200 bg-white object-cover"
-              />
+            <p class="text-[12px] text-slate-600">
+              {{ t('staff.galleryLimitHint') }}
+            </p>
+            <div v-if="galleryPhotosDraft.length > 0" class="flex flex-wrap gap-2.5">
+              <div
+                v-for="(photo, idx) in galleryPhotosDraft"
+                :key="`${photo.key}-${idx}`"
+                class="relative h-16 w-16 shrink-0"
+              >
+                <button
+                  type="button"
+                  :disabled="!photo.previewUrl"
+                  class="h-16 w-16 overflow-hidden rounded-xl border border-slate-200 bg-white disabled:cursor-default"
+                  @click="openEditGalleryPreview(idx)"
+                >
+                  <img
+                    v-if="photo.previewUrl"
+                    :src="photo.previewUrl"
+                    :alt="t('staff.photoPreviewAlt')"
+                    class="h-full w-full object-cover"
+                  />
+                  <span v-else class="grid h-full w-full place-items-center text-[11px] text-slate-500">
+                    #{{ idx + 1 }}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  :aria-label="t('common.delete')"
+                  class="absolute -right-1.5 -top-1.5 grid h-5 w-5 place-items-center rounded-full border border-white bg-slate-800 text-[12px] font-bold leading-none text-white shadow-sm hover:bg-rose-600"
+                  @click.stop="removeGalleryPhoto(idx)"
+                >
+                  ×
+                </button>
+              </div>
+            </div>
+            <div>
               <label
-                class="inline-flex h-10 cursor-pointer items-center justify-center rounded-xl border border-slate-300 bg-white px-3.5 text-[13px] font-semibold text-slate-800 transition hover:bg-slate-50"
+                :class="[
+                  'inline-flex h-10 items-center justify-center rounded-xl border px-3.5 text-[13px] font-semibold transition',
+                  uploadingPhoto || galleryPhotosDraft.length >= 6
+                    ? 'cursor-not-allowed border-slate-200 bg-slate-100 text-slate-500'
+                    : 'cursor-pointer border-slate-300 bg-white text-slate-800 hover:bg-slate-50',
+                ]"
               >
                 <input
                   type="file"
                   accept="image/*"
-                  :disabled="uploadingPhoto"
+                  multiple
+                  :disabled="uploadingPhoto || galleryPhotosDraft.length >= 6"
                   class="hidden"
                   @change="handlePhotoSelected"
                 />
                 {{ uploadingPhoto ? t('common.saving') : t('staff.clickToUploadPhoto') }}
               </label>
             </div>
-            <p v-if="teacherForm.photoKey" class="text-xs font-medium text-emerald-700">
-              {{ t('staff.photoUploaded') }}
-            </p>
             <p v-if="teacherFieldErrors.photoKey" class="text-[12px] font-medium text-rose-600">
               {{ teacherFieldErrors.photoKey }}
             </p>
@@ -1310,12 +1728,25 @@ onBeforeUnmount(() => {
               </span>
             </div>
             <div class="flex items-center gap-3">
-              <img
+              <button
                 v-if="classinQrPreviewUrl"
-                :src="classinQrPreviewUrl"
-                :alt="t('staff.classinQrLabel')"
-                class="h-14 w-14 shrink-0 rounded-xl border border-slate-200 bg-white object-contain p-1"
-              />
+                type="button"
+                class="h-14 w-14 shrink-0 overflow-hidden rounded-xl border border-slate-200 bg-white p-1 transition hover:border-indigo-400"
+                :aria-label="t('staff.classinQrLabel')"
+                @click="
+                  openSingleImagePreview(
+                    classinQrPreviewUrl,
+                    t('staff.classinQrLabel'),
+                    teacherForm.displayName
+                  )
+                "
+              >
+                <img
+                  :src="classinQrPreviewUrl"
+                  :alt="t('staff.classinQrLabel')"
+                  class="h-full w-full object-contain"
+                />
+              </button>
               <label
                 class="inline-flex h-10 cursor-pointer items-center justify-center rounded-xl border border-slate-300 bg-white px-3.5 text-[13px] font-semibold text-slate-800 transition hover:bg-slate-50"
               >
@@ -1363,13 +1794,47 @@ onBeforeUnmount(() => {
     <DreamModal
       v-model:visible="showPricingModal"
       :title="t('staff.pricingAction')"
+      :subtitle="pricingTeacherObj?.displayName || ''"
       :error-message="pricingModalError"
     >
       <div class="space-y-3.5">
+        <div class="grid grid-cols-1 gap-2 rounded-xl border border-slate-200 bg-slate-50/80 p-3 text-xs">
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-semibold text-slate-600">{{ t('staff.currentPriceLabel') }}</span>
+            <span class="font-bold text-slate-900">
+              {{
+                pricingTeacherObj?.priceTierPoints
+                  ? formatTierLabel(
+                      pricingTeacherObj.priceTierPoints,
+                      pricingTeacherObj.priceTierLabelZh,
+                      pricingTeacherObj.priceTierLabelEn
+                    )
+                  : '—'
+              }}
+            </span>
+          </div>
+          <div class="flex items-center justify-between gap-2 border-t border-slate-200/80 pt-2">
+            <span class="font-semibold text-slate-600">{{ t('staff.pendingPriceLabel') }}</span>
+            <span
+              :class="
+                pricingTeacherObj?.pendingPriceSchedule
+                  ? 'font-bold text-amber-800'
+                  : 'font-medium text-slate-500'
+              "
+            >
+              {{
+                pricingTeacherObj?.pendingPriceSchedule
+                  ? formatPendingScheduleSummary(pricingTeacherObj.pendingPriceSchedule)
+                  : t('staff.noPendingPrice')
+              }}
+            </span>
+          </div>
+        </div>
+
         <DreamDrawerSelect
           v-model="pricingForm.priceTierId"
           required
-          :label="t('staff.priceTier')"
+          :label="t('staff.targetPriceTier')"
           :placeholder="t('staff.selectPriceTier')"
           :error="pricingFieldErrors.priceTierId"
           :options="
@@ -1396,45 +1861,93 @@ onBeforeUnmount(() => {
           <DreamButton
             variant="secondary"
             :disabled="saving"
-            @click="submitPricing('schedule')"
+            @click="submitPricing('immediate')"
           >
-            {{ t('staff.scheduleNextCycle') }}
+            {{ t('staff.immediatePrice') }}
           </DreamButton>
           <DreamButton
             variant="primary"
             :disabled="saving"
             :loading="saving"
-            @click="submitPricing('immediate')"
+            @click="submitPricing('schedule')"
           >
-            {{ t('staff.immediatePrice') }}
+            {{ t('staff.scheduleNextCycle') }}
           </DreamButton>
         </div>
       </template>
     </DreamModal>
 
-    <!-- Resignation Modal -->
+    <!-- Overwrite Pending Scheduled Price Confirmation Modal -->
     <DreamModal
+      v-model:visible="showOverwritePriceConfirm"
+      :title="t('staff.overwritePriceTitle')"
+      :error-message="overwritePriceError"
+    >
+      <div
+        class="rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-[13px] font-medium leading-relaxed text-amber-900"
+      >
+        {{ overwritePriceWarningText }}
+      </div>
+
+      <template #footer>
+        <DreamButton variant="secondary" @click="showOverwritePriceConfirm = false">
+          {{ t('common.cancel') }}
+        </DreamButton>
+        <DreamButton
+          variant="danger"
+          :disabled="saving"
+          :loading="saving"
+          @click="confirmOverwriteScheduledPrice"
+        >
+          {{ t('staff.confirmOverwriteBtn') }}
+        </DreamButton>
+      </template>
+    </DreamModal>
+
+    <!-- Resignation Bottom Sheet -->
+    <DreamBottomSheet
       v-model:visible="showResignModal"
       :title="t('staff.scheduleResign')"
+      :subtitle="resignTeacherName"
       :error-message="resignModalError"
     >
       <div class="space-y-3.5">
         <div class="space-y-1.5">
-          <label class="block px-0.5 text-[12px] font-bold text-slate-600">
-            <span>{{ t('staff.resignationDate') }}</span>
-            <span class="ml-0.5 text-rose-600">*</span>
-          </label>
-          <input
-            v-model="resignForm.resignationDate"
-            type="date"
-            :min="todayIsoDate"
-            :class="[
-              'h-11 min-h-[44px] w-full rounded-xl border bg-slate-50/70 px-3.5 text-[16px] text-slate-900 outline-none transition focus:bg-white focus:ring-2',
-              resignFieldErrors.resignationDate
-                ? 'border-rose-400 bg-rose-50/40 focus:border-rose-500 focus:ring-rose-500/15'
-                : 'border-slate-200 focus:border-indigo-500 focus:ring-indigo-500/15',
-            ]"
-          />
+          <div class="flex items-center justify-between gap-2 px-0.5">
+            <label class="block text-[12px] font-bold text-slate-600">
+              <span>{{ t('staff.resignationDate') }}</span>
+              <span class="ml-0.5 text-rose-600">*</span>
+            </label>
+            <span class="text-[11px] font-medium text-slate-500">
+              {{ t('staff.resignDateWindowHint') }}
+            </span>
+          </div>
+          <div class="grid max-h-60 grid-cols-4 gap-1.5 overflow-y-auto pr-0.5 sm:grid-cols-5">
+            <button
+              v-for="opt in resignDateOptions"
+              :key="opt.iso"
+              type="button"
+              :class="[
+                'flex flex-col items-center justify-center rounded-xl border px-1.5 py-2 text-center transition',
+                resignForm.resignationDate === opt.iso
+                  ? 'border-rose-500 bg-rose-50 text-rose-800 ring-1 ring-rose-500/30'
+                  : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50',
+              ]"
+              @click="selectResignDate(opt.iso)"
+            >
+              <span
+                :class="[
+                  'text-[11px] font-semibold',
+                  opt.isToday ? 'text-indigo-700' : 'text-slate-600',
+                ]"
+              >
+                {{ opt.weekday }}
+              </span>
+              <span class="mt-0.5 font-mono text-[12px] font-bold tabular-nums">
+                {{ opt.mmdd }}
+              </span>
+            </button>
+          </div>
           <p
             v-if="resignFieldErrors.resignationDate"
             class="px-0.5 text-[12px] font-medium text-rose-600"
@@ -1452,19 +1965,34 @@ onBeforeUnmount(() => {
       </div>
 
       <template #footer>
-        <DreamButton variant="secondary" @click="showResignModal = false">
-          {{ t('common.cancel') }}
-        </DreamButton>
-        <DreamButton
-          variant="danger"
-          :disabled="saving"
-          :loading="saving"
-          @click="submitResign"
-        >
-          {{ t('common.confirm') }}
-        </DreamButton>
+        <div class="flex justify-end gap-2.5">
+          <DreamButton variant="secondary" @click="showResignModal = false">
+            {{ t('common.cancel') }}
+          </DreamButton>
+          <DreamButton
+            variant="danger"
+            :disabled="saving"
+            :loading="saving"
+            @click="submitResign"
+          >
+            {{ t('common.confirm') }}
+          </DreamButton>
+        </div>
       </template>
-    </DreamModal>
+    </DreamBottomSheet>
+
+    <!-- Fullscreen Image Preview Lightbox -->
+    <DreamImagePreviewModal
+      v-model:visible="imagePreview.visible"
+      :src="imagePreview.src"
+      :images="imagePreview.images"
+      :initial-index="imagePreview.initialIndex"
+      :title="imagePreview.title"
+      :subtitle="imagePreview.subtitle"
+      :alt="imagePreview.alt"
+      :loading="imagePreview.loading"
+      :error-message="imagePreview.errorMessage"
+    />
     </div>
   </div>
 </template>

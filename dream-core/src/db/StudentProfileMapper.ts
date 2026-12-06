@@ -52,6 +52,8 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
     const studentNote = data.studentNote ?? '';
     const trialOwnerMonitorId = data.trialOwnerMonitorId ?? null;
     const trialContact = data.trialContact ?? null;
+    const contactInfo = data.contactInfo ?? data.trialContact ?? '';
+    const classinQrKey = data.classinQrKey ?? null;
 
     const sql = `
       INSERT INTO ${this.fullTableName} (
@@ -72,11 +74,13 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
         student_note,
         trial_owner_monitor_id,
         trial_contact,
+        contact_info,
+        classin_qr_key,
         created_at,
         updated_at
       ) VALUES (
         $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb,
-        $12, $13, $14::jsonb, $15, $16, $17, NOW(), NOW()
+        $12, $13, $14::jsonb, $15, $16, $17, $18, $19, NOW(), NOW()
       )
       RETURNING *;
     `;
@@ -99,6 +103,8 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
       studentNote,
       trialOwnerMonitorId,
       trialContact,
+      contactInfo,
+      classinQrKey,
     ];
 
     const row = await this.executeQuerySingle<StudentProfileRow>(sql, params, client);
@@ -542,18 +548,16 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
   }
 
   /**
-   * Updates mutable student profile fields with parent account IDOR isolation.
+   * Builds parameterized SET clauses for mutable student profile fields.
    * Immutable identity fields (englishName, surnameInitial, nickname) are intentionally excluded.
    */
-  async update(
-    id: string,
-    accountId: string,
+  private buildMutableUpdateClauses(
     data: UpdateStudentProfileDbInput,
-    client?: PoolClient
-  ): Promise<StudentProfileRecord | null> {
+    startParamIndex: number
+  ): { setClauses: string[]; params: unknown[] } {
     const setClauses: string[] = [];
-    const params: unknown[] = [id, accountId];
-    let paramIndex = 3;
+    const params: unknown[] = [];
+    let paramIndex = startParamIndex;
 
     if (data.realName !== undefined) {
       setClauses.push(`real_name = $${paramIndex++}`);
@@ -579,10 +583,39 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
       setClauses.push(`preferred_course_type_ids = $${paramIndex++}::jsonb`);
       params.push(JSON.stringify(data.preferredCourseTypeIds));
     }
+    if (data.preferredScheduleSlots !== undefined) {
+      setClauses.push(`preferred_schedule_slots = $${paramIndex++}::jsonb`);
+      params.push(JSON.stringify(data.preferredScheduleSlots));
+      setClauses.push('schedule_pref_version = schedule_pref_version + 1');
+    }
     if (data.trialContact !== undefined) {
       setClauses.push(`trial_contact = $${paramIndex++}`);
       params.push(data.trialContact);
     }
+    if (data.contactInfo !== undefined) {
+      setClauses.push(`contact_info = $${paramIndex++}`);
+      params.push(data.contactInfo);
+    }
+    if (data.classinQrKey !== undefined) {
+      setClauses.push(`classin_qr_key = $${paramIndex++}`);
+      params.push(data.classinQrKey);
+    }
+
+    return { setClauses, params };
+  }
+
+  /**
+   * Updates mutable student profile fields with parent account IDOR isolation.
+   * Immutable identity fields (englishName, surnameInitial, nickname) are intentionally excluded.
+   */
+  async update(
+    id: string,
+    accountId: string,
+    data: UpdateStudentProfileDbInput,
+    client?: PoolClient
+  ): Promise<StudentProfileRecord | null> {
+    const { setClauses, params: fieldParams } = this.buildMutableUpdateClauses(data, 3);
+    const params: unknown[] = [id, accountId, ...fieldParams];
 
     if (setClauses.length === 0) {
       const sqlNoop = `
@@ -606,6 +639,110 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
 
     const row = await this.executeQuerySingle<StudentProfileRow>(sql, params, client);
     return row ? mapRowToStudentProfileRecord(row) : null;
+  }
+
+  /**
+   * Updates mutable student profile fields by ID for role-verified staff (monitor/admin).
+   * Immutable identity fields (englishName, surnameInitial, nickname) are intentionally excluded.
+   */
+  async updateById(
+    id: string,
+    data: UpdateStudentProfileDbInput & { preferredScheduleSlots?: PreferredScheduleSlot[] },
+    client?: PoolClient
+  ): Promise<StudentProfileRecord | null> {
+    const { setClauses, params: fieldParams } = this.buildMutableUpdateClauses(data, 2);
+    const params: unknown[] = [id, ...fieldParams];
+
+    if (setClauses.length === 0) {
+      return this.findById(id, client);
+    }
+
+    setClauses.push('updated_at = NOW()');
+
+    const sql = `
+      UPDATE ${this.fullTableName}
+      SET ${setClauses.join(', ')}
+      WHERE id = $1 AND deleted_at IS NULL
+      RETURNING *;
+    `;
+
+    const row = await this.executeQuerySingle<StudentProfileRow>(sql, params, client);
+    return row ? mapRowToStudentProfileRecord(row) : null;
+  }
+
+  /**
+   * Checks whether a monitor has dynamic access to a non-deleted student profile:
+   * 1) UNBOUND trial student owned by the monitor (trial_owner_monitor_id = monitorProfileId), OR
+   * 2) ACTIVE student with either:
+   *    - a 1v1 timeslot whose original/current teacher belongs to monitorProfileId
+   *      (lesson_date >= CURRENT_DATE - INTERVAL '90 days' OR status IN ('SCHEDULED', 'UNSCHEDULED')), OR
+   *    - monitorAccountId as holder_account_id on an uncompleted 1v1 timeslot (status IN ('UNSCHEDULED', 'SCHEDULED')), OR
+   *    - monitorAccountId as holder_account_id on a PENDING_CONFIRM 1v1 course order.
+   */
+  async hasMonitorDynamicAccess(
+    monitorProfileId: string,
+    monitorAccountId: string | null,
+    studentProfileId: string,
+    client?: PoolClient
+  ): Promise<boolean> {
+    const sql = `
+      SELECT 1
+      FROM ${this.fullTableName} sp
+      WHERE sp.id = $3
+        AND sp.deleted_at IS NULL
+        AND (
+          (sp.status = 'UNBOUND' AND sp.trial_owner_monitor_id = $1)
+          OR (
+            sp.status = 'ACTIVE'
+            AND (
+              EXISTS (
+                SELECT 1
+                FROM dream.timeslots ts
+                JOIN dream.teacher_profiles tp
+                  ON (tp.id = ts.current_teacher_id OR tp.id = ts.original_teacher_id)
+                WHERE (ts.student_profile_id = sp.id OR ts.actual_student_profile_id = sp.id)
+                  AND ts.slot_kind = 'ONE_ON_ONE'
+                  AND ts.status <> 'CANCELLED'
+                  AND tp.monitor_profile_id = $1
+                  AND tp.deleted_at IS NULL
+                  AND (
+                    ts.lesson_date >= CURRENT_DATE - INTERVAL '90 days'
+                    OR ts.status IN ('SCHEDULED', 'UNSCHEDULED')
+                  )
+              )
+              OR (
+                $2::varchar IS NOT NULL
+                AND (
+                  EXISTS (
+                    SELECT 1
+                    FROM dream.timeslots ts
+                    WHERE (ts.student_profile_id = sp.id OR ts.actual_student_profile_id = sp.id)
+                      AND ts.slot_kind = 'ONE_ON_ONE'
+                      AND ts.holder_account_id = $2
+                      AND ts.status IN ('UNSCHEDULED', 'SCHEDULED')
+                  )
+                  OR EXISTS (
+                    SELECT 1
+                    FROM dream.course_orders co
+                    WHERE co.student_profile_id = sp.id
+                      AND co.order_kind = 'ONE_ON_ONE'
+                      AND co.holder_account_id = $2
+                      AND co.status = 'PENDING_CONFIRM'
+                  )
+                )
+              )
+            )
+          )
+        )
+      LIMIT 1;
+    `;
+
+    const row = await this.executeQuerySingle<QueryResultRow>(
+      sql,
+      [monitorProfileId, monitorAccountId, studentProfileId],
+      client
+    );
+    return Boolean(row);
   }
 
   /**

@@ -155,16 +155,22 @@ describe('Dream UI Primitives Tokens & Contracts', () => {
   });
 
   describe('UI i18n keys', () => {
-    it('defines ui.searchPlaceholder, ui.resetSelection, and ui.noMatchingOptions in both locales', () => {
+    it('defines ui.searchPlaceholder, ui.resetSelection, ui.noMatchingOptions, and image preview keys in both locales', () => {
       setLocale('zh-CN');
       expect(i18n.global.t('ui.searchPlaceholder')).toBe('搜索选项...');
       expect(i18n.global.t('ui.resetSelection')).toBe('重置选择');
       expect(i18n.global.t('ui.noMatchingOptions')).toBe('暂无匹配项');
+      expect(i18n.global.t('common.prevImage')).toBe('上一张');
+      expect(i18n.global.t('common.nextImage')).toBe('下一张');
+      expect(i18n.global.t('common.clickToZoom')).toBe('点击查看大图');
 
       setLocale('en-US');
       expect(i18n.global.t('ui.searchPlaceholder')).toBe('Search options...');
       expect(i18n.global.t('ui.resetSelection')).toBe('Reset Selection');
       expect(i18n.global.t('ui.noMatchingOptions')).toBe('No matching options');
+      expect(i18n.global.t('common.prevImage')).toBe('Previous');
+      expect(i18n.global.t('common.nextImage')).toBe('Next');
+      expect(i18n.global.t('common.clickToZoom')).toBe('Click to zoom');
     });
   });
 
@@ -172,8 +178,11 @@ describe('Dream UI Primitives Tokens & Contracts', () => {
     const uiDir = path.resolve(__dirname, '../src/components/ui');
     const files = fs.readdirSync(uiDir).filter((file) => file.endsWith('.vue') || file.endsWith('.ts'));
 
-    it('contains all 11 expected primitive files', () => {
-      expect(files.length).toBeGreaterThanOrEqual(11);
+    it('contains all 12 expected primitive files including DreamImagePreviewModal', () => {
+      expect(files.length).toBeGreaterThanOrEqual(12);
+      expect(files).toContain('DreamImagePreviewModal.vue');
+      const indexSrc = fs.readFileSync(path.join(uiDir, 'index.ts'), 'utf8');
+      expect(indexSrc).toContain("export { default as DreamImagePreviewModal } from './DreamImagePreviewModal.vue'");
     });
 
     it.each(files)(
@@ -252,6 +261,27 @@ describe('Dream UI Primitives Tokens & Contracts', () => {
       expect(src).toContain('px-3.5 text-left text-[16px]');
       expect(src).toContain('v-if="variant === \'field\' && error"');
       expect(src).toContain('v-else-if="variant === \'field\' && hint"');
+    });
+
+    it('DreamImagePreviewModal supports single/multi-image lightbox, wrapping prev/next, 44x44 close, and backdrop dismiss', () => {
+      const src = readUi('DreamImagePreviewModal.vue');
+      expect(src).toContain('<t-popup');
+      expect(src).toContain('placement="center"');
+      expect(src).toContain('src?: string');
+      expect(src).toContain('images?: string[]');
+      expect(src).toContain('initialIndex?: number');
+      expect(src).toContain('loading?: boolean');
+      expect(src).toContain('errorMessage?: string');
+      expect(src).toContain('data-testid="image-preview-close"');
+      expect(src).toContain('min-h-[44px] min-w-[44px]');
+      expect(src).toContain('data-testid="image-preview-prev"');
+      expect(src).toContain('data-testid="image-preview-next"');
+      expect(src).toContain('data-testid="image-preview-counter"');
+      expect(src).toContain('data-testid="image-preview-img"');
+      expect(src).toContain('max-h-[75vh] max-w-[92vw] rounded-xl object-contain');
+      expect(src).toContain('@click.self="handleClose"');
+      expect(src).toContain('(currentIndex.value - 1 + len) % len');
+      expect(src).toContain('(currentIndex.value + 1) % len');
     });
   });
 });

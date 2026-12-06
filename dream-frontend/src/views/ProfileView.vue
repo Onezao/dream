@@ -9,15 +9,19 @@
       <div
         class="relative h-14 w-14 shrink-0 overflow-hidden rounded-2xl border-2 border-indigo-200 bg-indigo-50 flex items-center justify-center"
       >
-        <img
-          :src="
-            authStore.userInfo?.avatar_url ||
-            authStore.userInfo?.avatar ||
-            'https://tdesign.gtimg.com/mobile/demos/avatar1.png'
-          "
-          class="h-full w-full object-cover"
-          alt="Avatar"
-        />
+        <button
+          type="button"
+          class="h-full w-full cursor-pointer"
+          :title="t('common.clickToZoom')"
+          :aria-label="t('common.clickToZoom')"
+          @click="openImagePreview(profileAvatarUrl, authStore.nickname || t('auth.profile.defaultUser'))"
+        >
+          <img
+            :src="profileAvatarUrl"
+            class="h-full w-full object-cover"
+            alt="Avatar"
+          />
+        </button>
         <button
           type="button"
           data-testid="profile-avatar-edit-btn"
@@ -373,18 +377,19 @@
 
         <div v-if="editPopup.type === 'avatar'" class="space-y-4">
           <div class="flex items-center gap-4">
-            <div class="h-16 w-16 shrink-0 overflow-hidden rounded-full border border-slate-200 bg-slate-100">
+            <button
+              type="button"
+              class="h-16 w-16 shrink-0 cursor-pointer overflow-hidden rounded-full border border-slate-200 bg-slate-100"
+              :title="t('common.clickToZoom')"
+              :aria-label="t('common.clickToZoom')"
+              @click="openImagePreview(editAvatarPreviewUrl, authStore.nickname || t('auth.profile.defaultUser'))"
+            >
               <img
-                :src="
-                  editForm.avatar ||
-                  authStore.userInfo?.avatar_url ||
-                  authStore.userInfo?.avatar ||
-                  'https://tdesign.gtimg.com/mobile/demos/avatar1.png'
-                "
+                :src="editAvatarPreviewUrl"
                 class="h-full w-full object-cover"
                 alt="Avatar preview"
               />
-            </div>
+            </button>
             <div class="flex-1 space-y-1.5">
               <label
                 for="account-avatar-file"
@@ -427,11 +432,19 @@
           v-if="wechatQrPreviewUrl"
           class="flex flex-col items-center gap-2 rounded-2xl border border-slate-200 bg-slate-50 p-4"
         >
-          <img
-            :src="wechatQrPreviewUrl"
-            alt="WeChat QR"
-            class="h-44 w-44 rounded-xl border border-slate-200 bg-white object-contain"
-          />
+          <button
+            type="button"
+            class="cursor-pointer overflow-hidden rounded-xl border border-slate-200 bg-white transition hover:border-indigo-400"
+            :title="t('common.clickToZoom')"
+            :aria-label="t('common.clickToZoom')"
+            @click="openImagePreview(wechatQrPreviewUrl, t('profileMenu.myWechatQr'))"
+          >
+            <img
+              :src="wechatQrPreviewUrl"
+              alt="WeChat QR"
+              class="h-44 w-44 object-contain"
+            />
+          </button>
         </div>
         <label
           for="monitor-wechat-qr-input"
@@ -505,6 +518,12 @@
       :suppress-on-close="installGuideFromHint"
       @installed="appInstalled = true"
     />
+
+    <DreamImagePreviewModal
+      v-model:visible="imagePreviewVisible"
+      :src="imagePreviewSrc"
+      :title="imagePreviewTitle"
+    />
   </main>
 </template>
 
@@ -533,7 +552,7 @@ import { resolveUpdateNotice } from '../utils/pwaUiLogic';
 import AvatarCropperModal from '../components/AvatarCropperModal.vue';
 import PwaInstallGuide from '../components/PwaInstallGuide.vue';
 import PwaInstallHint from '../components/PwaInstallHint.vue';
-import { DreamBottomSheet, DreamButton, DreamCard, DreamFormInput, DreamModal } from '../components/ui';
+import { DreamBottomSheet, DreamButton, DreamCard, DreamFormInput, DreamImagePreviewModal, DreamModal } from '../components/ui';
 
 interface MenuItem {
   key: string;
@@ -589,6 +608,25 @@ const wechatQrUploaded = ref(false);
 const wechatQrPreviewUrl = ref('');
 const signOutConfirmVisible = ref(false);
 const signingOut = ref(false);
+const imagePreviewVisible = ref(false);
+const imagePreviewSrc = ref('');
+const imagePreviewTitle = ref('');
+
+const profileAvatarUrl = computed(
+  () =>
+    authStore.userInfo?.avatar_url ||
+    authStore.userInfo?.avatar ||
+    'https://tdesign.gtimg.com/mobile/demos/avatar1.png'
+);
+
+const editAvatarPreviewUrl = computed(() => editForm.avatar || profileAvatarUrl.value);
+
+function openImagePreview(src: string, title = ''): void {
+  if (!src) return;
+  imagePreviewSrc.value = src;
+  imagePreviewTitle.value = title;
+  imagePreviewVisible.value = true;
+}
 
 const editPopup = reactive({
   visible: false,

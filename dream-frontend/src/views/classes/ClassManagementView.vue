@@ -479,16 +479,31 @@ async function submitClassForm(): Promise<void> {
   }
 }
 
-async function handleArchive(item: GroupClassDto): Promise<void> {
+// Archive Confirm Modal
+const showArchiveConfirmModal = ref(false);
+const archiveTargetClass = ref<GroupClassDto | null>(null);
+const archiveModalError = ref('');
+
+function openArchiveConfirm(item: GroupClassDto): void {
+  archiveTargetClass.value = item;
+  archiveModalError.value = '';
+  showArchiveConfirmModal.value = true;
+}
+
+async function confirmArchive(): Promise<void> {
+  if (!archiveTargetClass.value) return;
   saving.value = true;
-  errorMessage.value = '';
+  archiveModalError.value = '';
   successMessage.value = '';
   try {
-    await archiveClass(item.id);
+    await archiveClass(archiveTargetClass.value.id);
+    showArchiveConfirmModal.value = false;
+    archiveTargetClass.value = null;
     successMessage.value = t('common.saveSuccess');
     await loadClasses();
   } catch (err) {
-    errorMessage.value = err instanceof Error ? err.message : t('common.saveFailed');
+    const parsed = parseApiFormError(err);
+    archiveModalError.value = parsed.summary || (err instanceof Error ? err.message : t('common.saveFailed'));
   } finally {
     saving.value = false;
   }
@@ -862,7 +877,8 @@ onMounted(() => {
               v-if="item.status === 'ACTIVE'"
               variant="compact-pill"
               tone="amber"
-              @click="handleArchive(item)"
+              data-testid="class-archive-btn"
+              @click="openArchiveConfirm(item)"
             >
               {{ $t('classes.archiveBtn') }}
             </DreamButton>
@@ -1071,6 +1087,30 @@ onMounted(() => {
         </div>
       </div>
     </DreamBottomSheet>
+
+    <!-- Archive Confirmation Modal -->
+    <DreamModal
+      v-model:visible="showArchiveConfirmModal"
+      :title="$t('classes.confirmArchiveTitle')"
+      :error-message="archiveModalError"
+    >
+      <p class="text-[14px] leading-relaxed text-slate-700">
+        {{ $t('classes.confirmArchiveDesc', { name: archiveTargetClass?.name || '' }) }}
+      </p>
+      <template #footer>
+        <DreamButton variant="secondary" @click="showArchiveConfirmModal = false">
+          {{ $t('common.cancel') }}
+        </DreamButton>
+        <DreamButton
+          variant="danger"
+          data-testid="class-archive-confirm-btn"
+          :loading="saving"
+          @click="confirmArchive"
+        >
+          {{ $t('common.confirm') }}
+        </DreamButton>
+      </template>
+    </DreamModal>
 
     <!-- Early Dissolve Modal -->
     <DreamModal

@@ -14,6 +14,7 @@ export type TeacherProfileStatus =
 export interface TeacherGalleryPhoto {
   key: string;
   sortOrder?: number;
+  url?: string;
 }
 
 function parseOptionalDate(val: Date | string | null | undefined): Date | null {

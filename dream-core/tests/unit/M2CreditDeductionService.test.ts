@@ -47,6 +47,8 @@ function makeStudent(overrides: Partial<StudentProfileRecord> = {}): StudentProf
     schedulePrefVersion: 0,
     trialOwnerMonitorId: null,
     trialContact: null,
+    contactInfo: '13800138000',
+    classinQrKey: null,
     claimedAt: null,
     archivedAt: null,
     reactivatedAt: null,
