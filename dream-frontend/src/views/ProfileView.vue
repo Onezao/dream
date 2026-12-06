@@ -99,8 +99,13 @@
           <button
             v-else
             type="button"
-            class="flex min-h-[52px] w-full items-center justify-between gap-2 px-3.5 py-3 text-left transition hover:bg-white/80"
-            @click="item.action?.()"
+            :disabled="item.disabled"
+            :data-testid="`profile-menu-${item.key}`"
+            :class="[
+              'flex min-h-[52px] w-full items-center justify-between gap-2 px-3.5 py-3 text-left transition',
+              item.disabled ? 'cursor-default' : 'hover:bg-white/80',
+            ]"
+            @click="!item.disabled && item.action?.()"
           >
             <div class="flex min-w-0 items-center gap-3">
               <span
@@ -115,7 +120,12 @@
                 </div>
               </div>
             </div>
-            <t-icon name="chevron-right" size="16px" class="shrink-0 text-slate-500" />
+            <t-icon
+              v-if="!item.disabled"
+              name="chevron-right"
+              size="16px"
+              class="shrink-0 text-slate-500"
+            />
           </button>
         </template>
       </div>
@@ -523,6 +533,9 @@
       v-model:visible="imagePreviewVisible"
       :src="imagePreviewSrc"
       :title="imagePreviewTitle"
+      :subtitle="imagePreviewSubtitle"
+      :loading="imagePreviewLoading"
+      :error-message="imagePreviewError"
     />
   </main>
 </template>
@@ -536,7 +549,13 @@ import { useAuthStore } from '../stores/auth';
 import { useProfileStore } from '../stores/profile';
 import { updateMePreferences, requestAvatarUploadUrl } from '../api/auth';
 import { getPrivateReadUrl, uploadFileToPresignedUrl } from '../api/file';
-import { updateMyMonitorQr, uploadProportionalWebpAsset } from '../api/staff';
+import {
+  getMyTeacherProfile,
+  updateMyMonitorQr,
+  uploadProportionalWebpAsset,
+  type TeacherSelfMonitorInfo,
+  type TeacherSelfProfileDto,
+} from '../api/staff';
 import { setLocale, type SupportedLocale } from '../i18n';
 import {
   getPwaInstallState,
@@ -560,6 +579,7 @@ interface MenuItem {
   title: string;
   desc?: string;
   to?: string;
+  disabled?: boolean;
   action?: () => void;
 }
 
@@ -611,6 +631,13 @@ const signingOut = ref(false);
 const imagePreviewVisible = ref(false);
 const imagePreviewSrc = ref('');
 const imagePreviewTitle = ref('');
+const imagePreviewSubtitle = ref('');
+const imagePreviewLoading = ref(false);
+const imagePreviewError = ref('');
+let imagePreviewToken = 0;
+
+const teacherSelfProfile = ref<TeacherSelfProfileDto | null>(null);
+const teacherSelfLoading = ref(false);
 
 const profileAvatarUrl = computed(
   () =>
@@ -621,11 +648,60 @@ const profileAvatarUrl = computed(
 
 const editAvatarPreviewUrl = computed(() => editForm.avatar || profileAvatarUrl.value);
 
-function openImagePreview(src: string, title = ''): void {
+function openImagePreview(src: string, title = '', subtitle = ''): void {
   if (!src) return;
+  imagePreviewToken += 1;
   imagePreviewSrc.value = src;
   imagePreviewTitle.value = title;
+  imagePreviewSubtitle.value = subtitle;
+  imagePreviewLoading.value = false;
+  imagePreviewError.value = '';
   imagePreviewVisible.value = true;
+}
+
+async function openTeacherMonitorQr(monitor: TeacherSelfMonitorInfo): Promise<void> {
+  if (!monitor.wechatQrKey) return;
+  imagePreviewToken += 1;
+  const currentToken = imagePreviewToken;
+  imagePreviewSrc.value = '';
+  imagePreviewTitle.value = t('profileMenu.myMonitorWithName', { name: monitor.displayName });
+  imagePreviewSubtitle.value = t('staff.wechatQrPreviewTitle');
+  imagePreviewLoading.value = true;
+  imagePreviewError.value = '';
+  imagePreviewVisible.value = true;
+  try {
+    const res = await getPrivateReadUrl({
+      key: monitor.wechatQrKey,
+      resourceType: 'monitor_wechat_qr',
+      resourceId: monitor.id,
+    });
+    if (currentToken !== imagePreviewToken || !imagePreviewVisible.value) return;
+    imagePreviewSrc.value = res.readUrl;
+  } catch (error: unknown) {
+    if (currentToken !== imagePreviewToken || !imagePreviewVisible.value) return;
+    const errData = (error as { response?: { data?: unknown } })?.response?.data;
+    imagePreviewError.value = resolveApiErrorMessage(
+      errData,
+      undefined,
+      error instanceof Error ? error.message : t('common.loadFailed')
+    );
+  } finally {
+    if (currentToken === imagePreviewToken) {
+      imagePreviewLoading.value = false;
+    }
+  }
+}
+
+async function loadTeacherSelfProfile(): Promise<void> {
+  if (teacherSelfLoading.value) return;
+  teacherSelfLoading.value = true;
+  try {
+    teacherSelfProfile.value = await getMyTeacherProfile();
+  } catch {
+    teacherSelfProfile.value = null;
+  } finally {
+    teacherSelfLoading.value = false;
+  }
 }
 
 const editPopup = reactive({
@@ -831,6 +907,28 @@ const roleSections = computed<MenuSection[]>(() => {
   }
 
   if (role === 'teacher') {
+    const monitor = teacherSelfProfile.value?.monitor ?? null;
+    const monitorItem: MenuItem = monitor
+      ? {
+          key: 'teacher-monitor',
+          icon: 'qrcode',
+          title: t('profileMenu.myMonitorWithName', { name: monitor.displayName }),
+          desc: monitor.wechatQrKey
+            ? t('profileMenu.myMonitorQrHint')
+            : t('profileMenu.myMonitorNoQr'),
+          disabled: !monitor.wechatQrKey,
+          action: monitor.wechatQrKey ? () => void openTeacherMonitorQr(monitor) : undefined,
+        }
+      : {
+          key: 'teacher-monitor',
+          icon: 'user',
+          title: t('profileMenu.myMonitorTitle'),
+          desc: teacherSelfLoading.value
+            ? t('common.loading')
+            : t('profileMenu.myMonitorUnbound'),
+          disabled: true,
+        };
+
     return [
       {
         key: 'teacher-profile',
@@ -841,8 +939,9 @@ const roleSections = computed<MenuSection[]>(() => {
             icon: 'user-circle',
             title: t('profileMenu.myTeacherCard'),
             desc: t('profileMenu.myTeacherCardDesc'),
-            to: '/teacher/availability',
+            to: '/teacher/card',
           },
+          monitorItem,
           {
             key: 'teacher-pay',
             icon: 'wallet',
@@ -920,6 +1019,16 @@ function openInstallGuideFromHint(): void {
   installGuideFromHint.value = true;
   installGuideVisible.value = true;
 }
+
+watch(
+  () => authStore.primaryRole,
+  (role) => {
+    if (role === 'teacher') {
+      void loadTeacherSelfProfile();
+    }
+  },
+  { immediate: true }
+);
 
 onMounted(() => {
   authStore.fetchAuthUser();

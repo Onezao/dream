@@ -291,5 +291,53 @@ describe('Workspace Shell UI Contracts', () => {
       expect(i18n.global.t('nav.adminSettings')).toBe('Admin & Settings');
       expect(i18n.global.t('profileMenu.sectionPlatformGovernance')).toBe('Platform & Master Data');
     });
+
+    it('routes TeacherHomeView myCard to /teacher/card, Monitor/Admin scheduling to /scheduling/availability, and ProfileView teacher card & monitor QR', () => {
+      const teacherHomeSource = fs.readFileSync(
+        path.resolve(__dirname, '../src/views/workspace/TeacherHomeView.vue'),
+        'utf8'
+      );
+      const monitorHomeSource = fs.readFileSync(
+        path.resolve(__dirname, '../src/views/workspace/MonitorHomeView.vue'),
+        'utf8'
+      );
+      const adminHomeSource = fs.readFileSync(
+        path.resolve(__dirname, '../src/views/workspace/AdminHomeView.vue'),
+        'utf8'
+      );
+      const profileViewSource = fs.readFileSync(
+        path.resolve(__dirname, '../src/views/ProfileView.vue'),
+        'utf8'
+      );
+
+      expect(teacherHomeSource).toMatch(/id:\s*'myCard'[\s\S]*?to:\s*'\/teacher\/card'/);
+      expect(monitorHomeSource).toMatch(
+        /id:\s*'scheduling'[\s\S]*?to:\s*'\/scheduling\/availability'/
+      );
+      expect(adminHomeSource).toMatch(
+        /id:\s*'scheduling'[\s\S]*?to:\s*'\/scheduling\/availability'/
+      );
+
+      expect(profileViewSource).toContain("to: '/teacher/card'");
+      expect(profileViewSource).toContain('getMyTeacherProfile');
+      expect(profileViewSource).toContain("resourceType: 'monitor_wechat_qr'");
+      expect(profileViewSource).toContain("t('profileMenu.myMonitorWithName'");
+      expect(profileViewSource).toContain("t('profileMenu.myMonitorQrHint')");
+      expect(profileViewSource).toContain("t('profileMenu.myMonitorNoQr')");
+      expect(profileViewSource).toContain("t('profileMenu.myMonitorUnbound')");
+
+      setLocale('zh-CN');
+      expect(i18n.global.t('profileMenu.myMonitorTitle')).toBe('我的负责班长');
+      expect(i18n.global.t('profileMenu.myMonitorWithName', { name: 'Leo' })).toBe(
+        '我的负责班长：Leo'
+      );
+      expect(i18n.global.t('profileMenu.myMonitorUnbound')).toBe('未绑定班长，请联系管理员绑定');
+
+      setLocale('en-US');
+      expect(i18n.global.t('profileMenu.myMonitorTitle')).toBe('My Monitor');
+      expect(i18n.global.t('profileMenu.myMonitorWithName', { name: 'Leo' })).toBe(
+        'My Monitor: Leo'
+      );
+    });
   });
 });

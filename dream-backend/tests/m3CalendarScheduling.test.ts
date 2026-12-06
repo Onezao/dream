@@ -12,6 +12,7 @@ import {
   SlotOverrideService,
   StudentProfileMapper,
   TeacherProfileMapper,
+  TeacherScheduleQueryPort,
   TeacherSlotOccupancyMapper,
   TeacherWeeklyTemplateMapper,
   TimeslotMapper,
@@ -511,5 +512,65 @@ describe('M3A & M3D Calendar & Scheduling HTTP Routes', () => {
     });
     expect(unscheduleRes.statusCode).toBe(200);
     expect(unscheduleRes.json().timeslot.status).toBe('UNSCHEDULED');
+  });
+
+  it('wires teacherScheduleQueryPort into default CalendarGridService and SlotOverrideService when omitted', async () => {
+    const teacherScheduleQueryPort: TeacherScheduleQueryPort = {
+      getScheduleContext: jest.fn().mockResolvedValue({
+        teacherId: 'tch_00000001',
+        monitorProfileId: 'mon_00000001',
+        status: 'ACTIVE',
+        resignationDate: '2026-12-08',
+        currentPriceTierId: 'tier_18',
+        currentPricePoints: 18,
+        pendingPriceSchedule: null,
+        weeklyTemplate: {
+          '1': ['10:00'],
+          '2': [],
+          '3': [],
+          '4': [],
+          '5': [],
+          '6': [],
+          '7': [],
+        },
+      }),
+    };
+
+    const monitorIdentity = createMockIdentityService({
+      accountId: 'acc_mon_1',
+      primaryRole: 'monitor',
+      effectiveRoles: ['monitor'],
+      adminAccount: null,
+      monitorProfile: { id: 'mon_00000001', displayName: 'Monitor Alpha', status: 'ACTIVE' },
+      teacherProfile: null,
+    });
+
+    app = await buildApp({
+      skipDbInit: true,
+      mountAuthPlugin: false,
+      mountNotificationPlugin: false,
+      identityService: monitorIdentity,
+      teacherScheduleQueryPort,
+    });
+
+    // SlotOverrideService should block override on or after resignationDate from teacherScheduleQueryPort
+    const res = await app.inject({
+      method: 'PUT',
+      url: '/api/dream/v1/calendar/overrides',
+      headers: {
+        authorization: 'Bearer mock-monitor-token',
+        'x-account-id': 'acc_mon_1',
+        'x-roles': 'monitor',
+      },
+      payload: {
+        teacherId: 'tch_00000001',
+        lessonDate: '2099-12-08',
+        slotStartAt: '09:00',
+        action: 'OPEN',
+      },
+    });
+    expect(res.statusCode).toBe(409);
+    expect(res.json().code).toBe('TEACHER_RESIGNATION_BLOCKED');
+    expect(teacherScheduleQueryPort.getScheduleContext).toHaveBeenCalledWith('tch_00000001');
   });
 });

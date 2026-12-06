@@ -38,12 +38,21 @@ const authStore = useAuthStore();
 const profileStore = useProfileStore();
 const calendarStore = useCalendarStore();
 
+const FAMILY_TAB_PATHS = new Set(['/parent/schedule', '/monitor/schedule', '/admin/schedule']);
+
 const isStaff = computed(() => authStore.hasAnyRole(['admin', 'monitor']));
 const isTeacherOnly = computed(
   () => authStore.hasAnyRole(['teacher']) && !authStore.hasAnyRole(['admin', 'monitor'])
 );
 const isParentOnly = computed(
   () => authStore.hasAnyRole(['parent']) && !authStore.hasAnyRole(['admin', 'monitor', 'teacher'])
+);
+const isFamilyTabMode = computed(() => FAMILY_TAB_PATHS.has(route.path));
+const isTeacherScheduleMode = computed(
+  () => isTeacherOnly.value || route.path === '/teacher/schedule'
+);
+const showStaffControls = computed(
+  () => !isFamilyTabMode.value && !isTeacherScheduleMode.value && isStaff.value
 );
 
 const teacherOptions = ref<DreamSelectOption[]>([]);
@@ -62,7 +71,7 @@ const modalError = ref('');
 const actionSubmitting = ref(false);
 
 const viewKindOptions = computed(() => {
-  if (isStaff.value) {
+  if (showStaffControls.value) {
     return [
       { value: 'TEACHER', label: t('calendar.teacherView') },
       { value: 'STUDENT', label: t('calendar.studentView') },
@@ -72,7 +81,10 @@ const viewKindOptions = computed(() => {
   return [];
 });
 
-const parentChildren = computed(() => authStore.dreamContext?.studentProfiles ?? []);
+const familyChildren = computed(() => authStore.dreamContext?.studentProfiles ?? []);
+const isFamilyEmpty = computed(
+  () => isFamilyTabMode.value && familyChildren.value.length === 0
+);
 
 const draftModeOptions = computed(() => [
   { value: 'TEMP_1V1', label: t('calendar.draftModes.TEMP_1V1') },
@@ -365,6 +377,15 @@ async function handleSubmitDraftBatch(): Promise<void> {
 }
 
 async function loadOptions(): Promise<void> {
+  if (isFamilyTabMode.value) {
+    studentOptions.value = familyChildren.value.map((item) => ({
+      value: item.id,
+      label: item.nickname,
+    }));
+    teacherOptions.value = [];
+    groupClassOptions.value = [];
+    return;
+  }
   try {
     if (authStore.hasAnyRole(['admin'])) {
       const [teachers, students, classes] = await Promise.all([
@@ -437,14 +458,45 @@ function handleTargetChange(nextId: string | number | undefined): void {
 watch(
   () => [calendarStore.cycleOffset, calendarStore.weekIndex],
   () => {
+    if (isFamilyEmpty.value) return;
     if (calendarStore.targetId) {
       calendarStore.fetchGrid();
     }
   }
 );
 
-onMounted(async () => {
+async function initCalendarView(): Promise<void> {
+  expandedGaps.value = {};
   await loadOptions();
+
+  if (isFamilyTabMode.value) {
+    calendarStore.clearDraft();
+    if (familyChildren.value.length === 0) {
+      calendarStore.viewKind = 'STUDENT';
+      calendarStore.targetId = '';
+      calendarStore.grid = null;
+      calendarStore.error = '';
+      return;
+    }
+    if (familyChildren.value.length === 1) {
+      const onlyChildId = familyChildren.value[0].id;
+      profileStore.selectProfile(onlyChildId);
+      await calendarStore.fetchGrid({ kind: 'STUDENT', id: onlyChildId });
+      return;
+    }
+    const qStudent =
+      typeof route.query.studentProfileId === 'string' ? route.query.studentProfileId : '';
+    const preferredChildId =
+      qStudent && familyChildren.value.some((c) => c.id === qStudent)
+        ? qStudent
+        : profileStore.currentProfileId &&
+            familyChildren.value.some((c) => c.id === profileStore.currentProfileId)
+          ? profileStore.currentProfileId
+          : familyChildren.value[0].id;
+    profileStore.selectProfile(preferredChildId);
+    await calendarStore.fetchGrid({ kind: 'STUDENT', id: preferredChildId });
+    return;
+  }
 
   const qTeacher = typeof route.query.teacherId === 'string' ? route.query.teacherId : '';
   const qStudent = typeof route.query.studentProfileId === 'string' ? route.query.studentProfileId : '';
@@ -459,7 +511,7 @@ onMounted(async () => {
     });
   }
 
-  if (isTeacherOnly.value) {
+  if (isTeacherScheduleMode.value) {
     const myTeacherId = authStore.dreamContext?.teacherProfile?.id ?? '';
     await calendarStore.fetchGrid({ kind: 'TEACHER', id: myTeacherId });
     return;
@@ -480,19 +532,31 @@ onMounted(async () => {
   } else if (teacherOptions.value[0]?.value) {
     await calendarStore.fetchGrid({ kind: 'TEACHER', id: String(teacherOptions.value[0].value) });
   }
+}
+
+watch(
+  () => route.path,
+  () => {
+    void initCalendarView();
+  }
+);
+
+onMounted(() => {
+  void initCalendarView();
 });
 </script>
 
 <template>
   <div class="min-h-screen bg-white pb-6">
     <div class="mx-auto max-w-4xl space-y-3 px-3 py-3">
-      <!-- Parent Multi-Child Switcher -->
+      <!-- Family Multi-Child Switcher (shown only when > 1 child) -->
       <div
-        v-if="isParentOnly && parentChildren.length > 0"
+        v-if="(isFamilyTabMode || isParentOnly) && familyChildren.length > 1"
+        data-testid="calendar-family-child-switcher"
         class="flex items-center gap-1.5 overflow-x-auto rounded-2xl border border-slate-200 bg-slate-50/70 px-3 py-2"
       >
         <button
-          v-for="child in parentChildren"
+          v-for="child in familyChildren"
           :key="child.id"
           type="button"
           :class="[
@@ -507,8 +571,12 @@ onMounted(async () => {
         </button>
       </div>
 
-      <!-- Role View Switch & Target Picker -->
-      <div class="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-slate-50/70 p-3">
+      <!-- Role View Switch & Target Picker (Management Calendar Only) -->
+      <div
+        v-if="showStaffControls"
+        data-testid="calendar-staff-controls"
+        class="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-slate-50/70 p-3"
+      >
         <DreamFilterPills
           v-if="viewKindOptions.length > 0"
           :model-value="calendarStore.viewKind"
@@ -519,7 +587,7 @@ onMounted(async () => {
 
         <div class="flex flex-wrap items-center gap-2">
           <DreamDrawerSelect
-            v-if="!isTeacherOnly && !isParentOnly && currentTargetOptions.length > 0"
+            v-if="currentTargetOptions.length > 0"
             :model-value="calendarStore.targetId"
             :options="currentTargetOptions"
             :placeholder="currentTargetPlaceholder"
@@ -530,7 +598,6 @@ onMounted(async () => {
           />
 
           <DreamButton
-            v-if="isStaff"
             variant="compact-pill"
             tone="indigo"
             @click="router.push('/scheduling/availability')"
@@ -539,7 +606,7 @@ onMounted(async () => {
           </DreamButton>
 
           <DreamButton
-            v-if="isStaff && calendarStore.viewKind === 'TEACHER' && calendarStore.targetId"
+            v-if="calendarStore.viewKind === 'TEACHER' && calendarStore.targetId"
             variant="secondary"
             @click="
               calendarStore.draftMode
@@ -553,7 +620,10 @@ onMounted(async () => {
       </div>
 
       <!-- 4-Week Cycle Navigation -->
-      <div class="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-slate-50/70 px-3 py-2">
+      <div
+        v-if="!isFamilyEmpty"
+        class="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-slate-50/70 px-3 py-2"
+      >
         <div class="flex items-center gap-1.5">
           <button
             type="button"
@@ -614,7 +684,25 @@ onMounted(async () => {
 
       <!-- Empty or Loading -->
       <div
-        v-if="calendarStore.loading"
+        v-if="isFamilyEmpty"
+        data-testid="calendar-family-empty"
+        class="rounded-2xl border border-slate-200 bg-white p-6 text-center space-y-3"
+      >
+        <div class="space-y-1">
+          <p class="text-[15px] font-bold text-slate-900">
+            {{ t('calendar.familyNoChildrenTitle') }}
+          </p>
+          <p class="text-[12px] font-medium text-slate-600">
+            {{ t('calendar.familyNoChildrenDesc') }}
+          </p>
+        </div>
+        <DreamButton variant="primary" @click="router.push('/profile')">
+          {{ t('calendar.goManageChildren') }}
+        </DreamButton>
+      </div>
+
+      <div
+        v-else-if="calendarStore.loading"
         class="rounded-2xl border border-slate-200 bg-white p-8 text-center text-[13px] text-slate-500"
       >
         {{ t('common.loading') }}
@@ -741,7 +829,7 @@ onMounted(async () => {
 
       <!-- Draft Submission Sticky Bar -->
       <div
-        v-if="calendarStore.draftMode"
+        v-if="!isFamilyTabMode && calendarStore.draftMode"
         class="sticky bottom-16 z-20 space-y-2 rounded-2xl border border-indigo-200 bg-indigo-50 px-4 py-3"
       >
         <div class="flex flex-wrap items-center justify-between gap-2">
@@ -793,7 +881,7 @@ onMounted(async () => {
           </div>
         </div>
 
-        <template v-if="calendarStore.viewKind === 'TEACHER' && !quickBookMode">
+        <template v-if="!isFamilyTabMode && calendarStore.viewKind === 'TEACHER' && !quickBookMode">
           <DreamFormInput
             v-model="overrideReason"
             :label="t('calendar.overrideReasonLabel')"
@@ -818,7 +906,7 @@ onMounted(async () => {
               {{ t('calendar.actions.restoreOff') }}
             </DreamButton>
             <DreamButton
-              v-if="isStaff && selectedCell.color === 'GREEN_OPEN'"
+              v-if="isStaff && !isFamilyTabMode && selectedCell.color === 'GREEN_OPEN'"
               variant="secondary"
               :disabled="actionSubmitting"
               @click="handleOverrideAction('LOCK')"
@@ -826,7 +914,7 @@ onMounted(async () => {
               {{ t('calendar.actions.lockSlot') }}
             </DreamButton>
             <DreamButton
-              v-if="isStaff && selectedCell.color === 'GRAY_OFF'"
+              v-if="isStaff && !isFamilyTabMode && selectedCell.color === 'GRAY_OFF'"
               variant="secondary"
               :disabled="actionSubmitting"
               @click="handleOverrideAction('UNLOCK')"
@@ -850,7 +938,7 @@ onMounted(async () => {
               {{ t('calendar.actions.cancelLeave') }}
             </DreamButton>
             <DreamButton
-              v-if="isStaff && selectedCell.color === 'GREEN_OPEN'"
+              v-if="isStaff && !isFamilyTabMode && selectedCell.color === 'GREEN_OPEN'"
               variant="primary"
               :disabled="actionSubmitting"
               @click="quickBookMode = true"
@@ -858,7 +946,7 @@ onMounted(async () => {
               {{ t('calendar.actions.quickBook') }}
             </DreamButton>
             <DreamButton
-              v-if="isStaff && selectedCell.timeslotId"
+              v-if="isStaff && !isFamilyTabMode && selectedCell.timeslotId"
               variant="danger"
               :disabled="actionSubmitting"
               @click="handleUnschedule"
@@ -879,9 +967,9 @@ onMounted(async () => {
             (calendarStore.viewKind === 'STUDENT' ? calendarStore.targetId : null)
           "
           :is-group="Boolean(selectedCell.classId || calendarStore.viewKind === 'GROUP_CLASS')"
-          :is-parent-only="isParentOnly"
-          :is-teacher-only="isTeacherOnly"
-          :is-staff="isStaff"
+          :is-parent-only="isParentOnly || isFamilyTabMode"
+          :is-teacher-only="isTeacherScheduleMode"
+          :is-staff="isStaff && !isFamilyTabMode"
           :is-read-only="Boolean(selectedCell.isReadOnly)"
           :student-options="studentOptions"
           @done="handleM3bDone"

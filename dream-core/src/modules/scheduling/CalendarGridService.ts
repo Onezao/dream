@@ -28,8 +28,8 @@ import {
 
 const GRID_MIN_SLOT_INDEX = 12; // 06:00
 const GRID_MAX_SLOT_INDEX = 47; // 23:30
-const DEFAULT_EMPTY_MIN_INDEX = 16; // 08:00
-const DEFAULT_EMPTY_MAX_INDEX = 41; // 20:30 (covers up to 21:00)
+const DEFAULT_EMPTY_MIN_INDEX = 20; // 10:00
+const DEFAULT_EMPTY_MAX_INDEX = 31; // 15:30 (covers up to 16:00)
 const FOLD_MIN_SLOTS = 4; // >= 2h
 const THREE_HOURS_MS = 3 * 60 * 60 * 1000;
 
@@ -152,8 +152,16 @@ export class CalendarGridService {
     }
 
     if (!Number.isFinite(minIdx) || !Number.isFinite(maxIdx)) {
-      minIdx = DEFAULT_EMPTY_MIN_INDEX;
-      maxIdx = DEFAULT_EMPTY_MAX_INDEX;
+      const visibleTimeSlots: string[] = [];
+      for (let i = DEFAULT_EMPTY_MIN_INDEX; i <= DEFAULT_EMPTY_MAX_INDEX; i += 1) {
+        visibleTimeSlots.push(TimeSlotClock.slotIndexToHm(i));
+      }
+      return {
+        minTimeSlot: TimeSlotClock.slotIndexToHm(DEFAULT_EMPTY_MIN_INDEX),
+        maxTimeSlot: TimeSlotClock.slotIndexToHm(DEFAULT_EMPTY_MAX_INDEX + 1),
+        visibleTimeSlots,
+        foldedGaps: [],
+      };
     }
 
     const visibleTimeSlots: string[] = [];
@@ -178,10 +186,9 @@ export class CalendarGridService {
           endAt: TimeSlotClock.slotIndexToHm(runEnd + 1),
           slotCount: runLength,
         });
-      } else {
-        for (let k = cursor; k <= runEnd; k += 1) {
-          visibleTimeSlots.push(TimeSlotClock.slotIndexToHm(k));
-        }
+      }
+      for (let k = cursor; k <= runEnd; k += 1) {
+        visibleTimeSlots.push(TimeSlotClock.slotIndexToHm(k));
       }
       cursor = runEnd + 1;
     }

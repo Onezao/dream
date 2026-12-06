@@ -214,7 +214,7 @@ const quickTiles = computed(() => [
     id: 'myCard',
     icon: 'user-circle',
     label: t('home.quick.myCard'),
-    to: '/teacher/availability',
+    to: '/teacher/card',
   },
   {
     id: 'teachingHistory',

@@ -5,3 +5,4 @@ export * from './ClassDissolveWorkflow.js';
 export * from './ClassLifecycleGuardAdapter.js';
 export * from './StudentArchiveClassCleanupAdapter.js';
 export * from './WaveAWorkspaceAdapters.js';
+export * from './TeacherScheduleQueryAdapter.js';

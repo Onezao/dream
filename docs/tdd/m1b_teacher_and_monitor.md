@@ -287,7 +287,24 @@ export interface MonitorListItemDto extends MonitorProfileRecord {
   // 同上；家长端公开老师列表不包含该字段。
   emailMasked: string | null;
 }
+
+export interface TeacherSelfMonitorInfo {
+  id: string;
+  displayName: string;
+  wechatQrKey: string | null; // 班长未上传或已离职时为 null
+}
+
+export interface TeacherSelfProfileDto extends TeacherProfileWithDetailsRecord {
+  photoUrl?: string | null;
+  videoUrl?: string | null;
+  pendingPriceSchedule?: PendingTeacherPriceScheduleSummary | null;
+  monitor: TeacherSelfMonitorInfo | null; // 未绑定班长时为 null
+}
 ```
+
+**V1.4 老师本人名片与私有二维码鉴权契约**：
+- `GET /api/dream/v1/teacher/me/profile`（`requireRole(['teacher'])`）：按 `request.identity.teacherProfile.id` 查询非 `RESIGNED` 老师档案及所属未离职班长，并通过 `hydrateTeacherMediaUrls` 解析公开媒体域名（`photoUrl`、`galleryPhotos[].url`、`videoUrl`）；私有 `classinQrKey` 与 `monitor.wechatQrKey` 不拼公开域名，由前端调用 `POST /api/dream/v1/files/read-url`（`resourceType: 'teacher_classin_qr'` / `'monitor_wechat_qr'`）获取短时效签名读链。
+- 前端只读预览路由 `/teacher/card`（`allowedRoles: ['teacher']`，`backTo: '/teacher/home'` 隐藏底栏），展示头像、英文名、价位、负责班长（未绑定显示 `暂未绑定班长`）、风采相册灯箱、中英双语简介、MP4 试讲视频与 ClassIn 二维码。
 
 ---
 
@@ -491,7 +508,7 @@ ON dream.staff_status_logs (entity_type, entity_id, created_at DESC, id DESC);
 ### 7.1 安全与合规设计（对齐 `TDD_STANDARDS.md §3`）
 1. **IDOR 物理隔离**：班长写老师仅允许 `teacher.monitorProfileId === callerMonitorId`；家长公开 DTO 物理剔除 `accountId`、真实邮箱、离职/内部审计日志；管理员/班长变动日志对家长/老师完全不可见。
 2. **高危操作二次验活**：班长委任/改绑/解除、老师账号绑定/改价/离职/再入职、价位字典增停删启均强制叠加 `verifyActiveAccount`（策略 B）。
-3. **私有文件权限隔离**：`teacher_classin_qr` 与 `monitor_wechat_qr` 均通过 `S3_PRI_BUCKET` + `POST /api/dream/v1/files/read-url` 鉴权读取（验证 `accountHasPaidOrder` 或登录关联关系）。
+3. **私有文件权限隔离**：`teacher_classin_qr` 与 `monitor_wechat_qr` 均通过 `S3_PRI_BUCKET` + `POST /api/dream/v1/files/read-url` 鉴权读取（`teacher_classin_qr` 允许老师本人、`admin`、负责班长及已购课家长；`monitor_wechat_qr` 允许班长本人、`admin`、归属该班长的老师及关联家长）。
 4. **管理列表 PII 脱敏（V1.2）**：老师/班长管理列表的 `emailMasked` 必须在服务端 DTO 层由 `maskEmailAddress()` 生成后返回，完整明文 Email 不出后端；家长端公开老师列表与 L3 `snapshots` 物理不含 Email 字段；前端仅做纯文本展示，严禁自行拼接或反推完整邮箱。
 5. **V1.3 班长档案编辑防线**：`PATCH /admin/monitors/:id` 仅限 `admin` 且叠加策略 B 验活；账号 ID 与职务状态不在可写字段内；姓名/电话/二维码变更以字段级差异审计写入审计日志；代传二维码的预览须以 `resourceType: 'monitor_wechat_qr'` + 班长档案 ID 走鉴权签发的短时 URL，Fail-Closed 守卫未就绪时拒绝签发而非降级为公开直链。
 

@@ -128,15 +128,21 @@ export class StaffController {
   }
 
   private hydrateTeacherMediaUrls<
-    T extends { photoKey?: string | null; galleryPhotos?: TeacherGalleryPhoto[] },
-  >(teacher: T): T & { photoUrl: string | null } {
+    T extends {
+      photoKey?: string | null;
+      videoKey?: string | null;
+      galleryPhotos?: TeacherGalleryPhoto[];
+    },
+  >(teacher: T): T & { photoUrl: string | null; videoUrl: string | null } {
     const publicDomain = this.getPublicAssetDomain();
     const photoUrl = this.resolvePublicMediaUrl(teacher.photoKey, publicDomain);
+    const videoUrl = this.resolvePublicMediaUrl(teacher.videoKey, publicDomain);
 
     if (!Array.isArray(teacher.galleryPhotos)) {
       return {
         ...teacher,
         photoUrl,
+        videoUrl,
       };
     }
 
@@ -155,6 +161,7 @@ export class StaffController {
     return {
       ...teacher,
       photoUrl,
+      videoUrl,
       galleryPhotos,
     };
   }
@@ -389,8 +396,15 @@ export class StaffController {
   };
 
   // ==========================================
-  // Teacher Self Weekly Availability
+  // Teacher Self Profile & Weekly Availability
   // ==========================================
+
+  getMyProfile = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    const teacherProfileId = this.getTeacherProfileId(request);
+    const profile = await this.teacherService.getSelfProfile(teacherProfileId);
+    const data = this.hydrateTeacherMediaUrls(profile);
+    return reply.status(200).send({ data });
+  };
 
   getMyWeeklyTemplate = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
     const teacherProfileId = this.getTeacherProfileId(request);

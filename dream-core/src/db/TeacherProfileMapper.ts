@@ -126,6 +126,31 @@ export class TeacherProfileMapper extends BaseMapper<TeacherProfileRow> {
   }
 
   /**
+   * Finds a non-deleted teacher profile by ID with monitor and price tier details (all statuses, including ON_LEAVE).
+   */
+  async findByIdWithDetails(
+    id: string,
+    client?: PoolClient
+  ): Promise<TeacherProfileWithDetailsRecord | null> {
+    const sql = `
+      SELECT
+        tp.*,
+        mp.display_name AS monitor_display_name,
+        pt.points AS price_tier_points,
+        pt.label_zh AS price_tier_label_zh,
+        pt.label_en AS price_tier_label_en
+      FROM ${this.fullTableName} tp
+      LEFT JOIN dream.monitor_profiles mp ON tp.monitor_profile_id = mp.id AND mp.deleted_at IS NULL
+      LEFT JOIN dream.price_tiers pt ON tp.current_price_tier_id = pt.id AND pt.deleted_at IS NULL
+      WHERE tp.id = $1 AND tp.deleted_at IS NULL
+      LIMIT 1;
+    `;
+
+    const row = await this.executeQuerySingle<TeacherProfileWithDetailsRow>(sql, [id], client);
+    return row ? mapRowToTeacherProfileWithDetailsRecord(row) : null;
+  }
+
+  /**
    * Finds a non-deleted teacher profile by ID with row-level lock (FOR UPDATE).
    */
   async findByIdForUpdate(id: string, client: PoolClient): Promise<TeacherProfileRecord | null> {

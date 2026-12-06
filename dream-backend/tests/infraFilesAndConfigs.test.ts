@@ -6,6 +6,7 @@ process.env.DB_URL = process.env.DB_URL || 'postgresql://localhost:5432/dream_te
 import type { FastifyInstance } from 'fastify';
 import { ApiError } from '@topeetop/shared-core';
 import {
+  CourseOrderMapper,
   FileAccessGuardPort,
   FileStorageService,
   IdentityContextService,
@@ -14,6 +15,8 @@ import {
   StudentProfileMapper,
   StudentProfileRecord,
   SystemConfigService,
+  TeacherProfileMapper,
+  TeacherProfileRecord,
 } from '@topeetop/dream-core';
 import {
   authenticatedUserFileGuard,
@@ -547,6 +550,250 @@ describe('Infra Files & System Configs Routes Tests', () => {
         });
         expect(mismatchedKeyRes.statusCode).toBe(403);
         expect(mismatchedKeyRes.json().code).toBe('FORBIDDEN');
+      } finally {
+        await guardedApp.close();
+      }
+    });
+
+    it('enforces teacher_classin_qr and monitor_wechat_qr ownership and role checks via createDreamFileAccessGuard', async () => {
+      const mockStudentMapper = {
+        findById: jest.fn(),
+        hasMonitorDynamicAccess: jest.fn(),
+      } as unknown as jest.Mocked<StudentProfileMapper>;
+      const mockMonitorMapper = {
+        findById: jest.fn(),
+      } as unknown as jest.Mocked<MonitorProfileMapper>;
+      const mockTeacherMapper = {
+        findById: jest.fn(),
+      } as unknown as jest.Mocked<TeacherProfileMapper>;
+      const mockOrderMapper = {
+        listByFilter: jest.fn(),
+      } as unknown as jest.Mocked<CourseOrderMapper>;
+
+      const dreamGuard = createDreamFileAccessGuard({
+        identityService: mockIdentityService,
+        studentProfileMapper: mockStudentMapper,
+        monitorProfileMapper: mockMonitorMapper,
+        teacherProfileMapper: mockTeacherMapper,
+        courseOrderMapper: mockOrderMapper,
+      });
+
+      const guardedApp = await buildApp({
+        skipDbInit: true,
+        identityService: mockIdentityService,
+        fileStorageService: mockFileStorageService,
+        fileAccessGuard: dreamGuard,
+        mountAuthPlugin: false,
+        mountNotificationPlugin: false,
+      });
+      await guardedApp.ready();
+
+      const monitorSnapshot: RoleResolutionSnapshot = {
+        accountId: 'accMonitor01',
+        primaryRole: 'monitor',
+        effectiveRoles: ['monitor'],
+        adminAccount: null,
+        monitorProfile: { id: 'monProf00001', displayName: 'Monitor A', status: 'ACTIVE' },
+        teacherProfile: null,
+      };
+      const teacherSnapshot: RoleResolutionSnapshot = {
+        accountId: 'accTeacher01',
+        primaryRole: 'teacher',
+        effectiveRoles: ['teacher'],
+        adminAccount: null,
+        monitorProfile: null,
+        teacherProfile: { id: 'tchProf00001', displayName: 'Teacher A', status: 'ACTIVE' },
+      };
+
+      const teacherQrKey = 'private/dream/teachers/qr/202612/06/tqr001.webp';
+      const monitorQrKey = 'private/dream/monitors/qr/202612/06/mqr001.webp';
+
+      const teacherRecord = {
+        id: 'tchProf00001',
+        status: 'ACTIVE',
+        monitorProfileId: 'monProf00001',
+        classinQrKey: teacherQrKey,
+      } as unknown as TeacherProfileRecord;
+
+      const activeMonitor = {
+        id: 'monProf00001',
+        accountId: 'accMonitor01',
+        status: 'ACTIVE',
+        displayName: 'Monitor A',
+        wechatQrKey: monitorQrKey,
+      } as NonNullable<Awaited<ReturnType<MonitorProfileMapper['findById']>>>;
+
+      try {
+        // --- teacher_classin_qr ---
+        // 1. Self teacher allowed
+        mockIdentityService.resolveRolesFromCache.mockResolvedValue(teacherSnapshot);
+        mockTeacherMapper.findById.mockResolvedValueOnce(teacherRecord);
+        mockFileStorageService.createPrivateReadUrl.mockResolvedValueOnce({
+          readUrl: 'https://s3-private.example.com/tqr-self',
+          key: teacherQrKey,
+          expiresInSeconds: 180,
+        });
+        const selfTchRes = await guardedApp.inject({
+          method: 'POST',
+          url: '/api/dream/v1/files/read-url',
+          headers: { authorization: 'Bearer mock-access-token', 'x-account-id': 'accTeacher01' },
+          payload: { key: teacherQrKey, resourceType: 'teacher_classin_qr', resourceId: 'tchProf00001' },
+        });
+        expect(selfTchRes.statusCode).toBe(200);
+
+        // 2. Other teacher forbidden
+        mockIdentityService.resolveRolesFromCache.mockResolvedValue({
+          ...teacherSnapshot,
+          teacherProfile: { id: 'tchProf00002', displayName: 'Teacher B', status: 'ACTIVE' },
+        });
+        mockTeacherMapper.findById.mockResolvedValueOnce(teacherRecord);
+        const otherTchRes = await guardedApp.inject({
+          method: 'POST',
+          url: '/api/dream/v1/files/read-url',
+          headers: { authorization: 'Bearer mock-access-token', 'x-account-id': 'accTeacher01' },
+          payload: { key: teacherQrKey, resourceType: 'teacher_classin_qr', resourceId: 'tchProf00001' },
+        });
+        expect(otherTchRes.statusCode).toBe(403);
+
+        // 3. Active monitor allowed
+        mockIdentityService.resolveRolesFromCache.mockResolvedValue(monitorSnapshot);
+        mockTeacherMapper.findById.mockResolvedValueOnce(teacherRecord);
+        mockMonitorMapper.findById.mockResolvedValueOnce(activeMonitor);
+        mockFileStorageService.createPrivateReadUrl.mockResolvedValueOnce({
+          readUrl: 'https://s3-private.example.com/tqr-mon',
+          key: teacherQrKey,
+          expiresInSeconds: 180,
+        });
+        const monTchRes = await guardedApp.inject({
+          method: 'POST',
+          url: '/api/dream/v1/files/read-url',
+          headers: { authorization: 'Bearer mock-access-token', 'x-account-id': 'accMonitor01' },
+          payload: { key: teacherQrKey, resourceType: 'teacher_classin_qr', resourceId: 'tchProf00001' },
+        });
+        expect(monTchRes.statusCode).toBe(200);
+
+        // 4. Paid parent allowed; unpaid parent forbidden
+        mockIdentityService.resolveRolesFromCache.mockResolvedValue(parentSnapshot);
+        mockTeacherMapper.findById.mockResolvedValueOnce(teacherRecord);
+        mockOrderMapper.listByFilter.mockResolvedValueOnce([{ id: 'ord000000001' }] as never);
+        mockFileStorageService.createPrivateReadUrl.mockResolvedValueOnce({
+          readUrl: 'https://s3-private.example.com/tqr-parent',
+          key: teacherQrKey,
+          expiresInSeconds: 180,
+        });
+        const paidParentRes = await guardedApp.inject({
+          method: 'POST',
+          url: '/api/dream/v1/files/read-url',
+          headers: { authorization: 'Bearer mock-access-token', 'x-account-id': 'accParent001' },
+          payload: { key: teacherQrKey, resourceType: 'teacher_classin_qr', resourceId: 'tchProf00001' },
+        });
+        expect(paidParentRes.statusCode).toBe(200);
+        expect(mockOrderMapper.listByFilter).toHaveBeenCalledWith({
+          parentAccountId: 'accParent001',
+          status: 'PAID',
+          limit: 1,
+        });
+
+        mockIdentityService.resolveRolesFromCache.mockResolvedValue(parentSnapshot);
+        mockTeacherMapper.findById.mockResolvedValueOnce(teacherRecord);
+        mockOrderMapper.listByFilter.mockResolvedValueOnce([]);
+        const unpaidParentRes = await guardedApp.inject({
+          method: 'POST',
+          url: '/api/dream/v1/files/read-url',
+          headers: { authorization: 'Bearer mock-access-token', 'x-account-id': 'accParent001' },
+          payload: { key: teacherQrKey, resourceType: 'teacher_classin_qr', resourceId: 'tchProf00001' },
+        });
+        expect(unpaidParentRes.statusCode).toBe(403);
+
+        // --- monitor_wechat_qr ---
+        // 5. Self monitor allowed; other monitor forbidden
+        mockIdentityService.resolveRolesFromCache.mockResolvedValue(monitorSnapshot);
+        mockMonitorMapper.findById.mockResolvedValueOnce(activeMonitor);
+        mockFileStorageService.createPrivateReadUrl.mockResolvedValueOnce({
+          readUrl: 'https://s3-private.example.com/mqr-self',
+          key: monitorQrKey,
+          expiresInSeconds: 180,
+        });
+        const selfMonRes = await guardedApp.inject({
+          method: 'POST',
+          url: '/api/dream/v1/files/read-url',
+          headers: { authorization: 'Bearer mock-access-token', 'x-account-id': 'accMonitor01' },
+          payload: { key: monitorQrKey, resourceType: 'monitor_wechat_qr', resourceId: 'monProf00001' },
+        });
+        expect(selfMonRes.statusCode).toBe(200);
+
+        mockIdentityService.resolveRolesFromCache.mockResolvedValue({
+          ...monitorSnapshot,
+          monitorProfile: { id: 'monProf00002', displayName: 'Monitor B', status: 'ACTIVE' },
+        });
+        mockMonitorMapper.findById.mockResolvedValueOnce(activeMonitor);
+        const otherMonRes = await guardedApp.inject({
+          method: 'POST',
+          url: '/api/dream/v1/files/read-url',
+          headers: { authorization: 'Bearer mock-access-token', 'x-account-id': 'accMonitor01' },
+          payload: { key: monitorQrKey, resourceType: 'monitor_wechat_qr', resourceId: 'monProf00001' },
+        });
+        expect(otherMonRes.statusCode).toBe(403);
+
+        // 6. Assigned teacher allowed; unassigned teacher forbidden
+        mockIdentityService.resolveRolesFromCache.mockResolvedValue(teacherSnapshot);
+        mockMonitorMapper.findById.mockResolvedValueOnce(activeMonitor);
+        mockTeacherMapper.findById.mockResolvedValueOnce(teacherRecord);
+        mockFileStorageService.createPrivateReadUrl.mockResolvedValueOnce({
+          readUrl: 'https://s3-private.example.com/mqr-tch',
+          key: monitorQrKey,
+          expiresInSeconds: 180,
+        });
+        const assignedTchRes = await guardedApp.inject({
+          method: 'POST',
+          url: '/api/dream/v1/files/read-url',
+          headers: { authorization: 'Bearer mock-access-token', 'x-account-id': 'accTeacher01' },
+          payload: { key: monitorQrKey, resourceType: 'monitor_wechat_qr', resourceId: 'monProf00001' },
+        });
+        expect(assignedTchRes.statusCode).toBe(200);
+
+        mockIdentityService.resolveRolesFromCache.mockResolvedValue(teacherSnapshot);
+        mockMonitorMapper.findById.mockResolvedValueOnce(activeMonitor);
+        mockTeacherMapper.findById.mockResolvedValueOnce({
+          ...teacherRecord,
+          monitorProfileId: 'monProf99999',
+        });
+        const unassignedTchRes = await guardedApp.inject({
+          method: 'POST',
+          url: '/api/dream/v1/files/read-url',
+          headers: { authorization: 'Bearer mock-access-token', 'x-account-id': 'accTeacher01' },
+          payload: { key: monitorQrKey, resourceType: 'monitor_wechat_qr', resourceId: 'monProf00001' },
+        });
+        expect(unassignedTchRes.statusCode).toBe(403);
+
+        // 7. Parent allowed for non-RESIGNED monitor, forbidden for RESIGNED monitor
+        mockIdentityService.resolveRolesFromCache.mockResolvedValue(parentSnapshot);
+        mockMonitorMapper.findById.mockResolvedValueOnce(activeMonitor);
+        mockFileStorageService.createPrivateReadUrl.mockResolvedValueOnce({
+          readUrl: 'https://s3-private.example.com/mqr-parent',
+          key: monitorQrKey,
+          expiresInSeconds: 180,
+        });
+        const parentMonRes = await guardedApp.inject({
+          method: 'POST',
+          url: '/api/dream/v1/files/read-url',
+          headers: { authorization: 'Bearer mock-access-token', 'x-account-id': 'accParent001' },
+          payload: { key: monitorQrKey, resourceType: 'monitor_wechat_qr', resourceId: 'monProf00001' },
+        });
+        expect(parentMonRes.statusCode).toBe(200);
+
+        mockIdentityService.resolveRolesFromCache.mockResolvedValue(parentSnapshot);
+        mockMonitorMapper.findById.mockResolvedValueOnce({
+          ...activeMonitor,
+          status: 'RESIGNED',
+        });
+        const resignedMonRes = await guardedApp.inject({
+          method: 'POST',
+          url: '/api/dream/v1/files/read-url',
+          headers: { authorization: 'Bearer mock-access-token', 'x-account-id': 'accParent001' },
+          payload: { key: monitorQrKey, resourceType: 'monitor_wechat_qr', resourceId: 'monProf00001' },
+        });
+        expect(resignedMonRes.statusCode).toBe(403);
       } finally {
         await guardedApp.close();
       }

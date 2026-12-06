@@ -252,6 +252,19 @@ export interface PendingTeacherPriceScheduleSummary {
   effectiveDate: string;
 }
 
+export interface TeacherSelfMonitorInfo {
+  id: string;
+  displayName: string;
+  wechatQrKey: string | null;
+}
+
+export interface TeacherSelfProfileDto extends TeacherProfileWithDetailsRecord {
+  photoUrl?: string | null;
+  videoUrl?: string | null;
+  pendingPriceSchedule?: PendingTeacherPriceScheduleSummary | null;
+  monitor: TeacherSelfMonitorInfo | null;
+}
+
 /**
  * Staff management list projection for teachers (admin/monitor views).
  * `emailMasked` is aggregated via AuthAccountPort.findByIds and must never expose plaintext email.

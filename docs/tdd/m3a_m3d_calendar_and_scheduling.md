@@ -307,8 +307,9 @@ sequenceDiagram
 
 #### 4.3.3 智能外接时间窗裁剪 $[T_{\min}, T_{\max}]$ 与长空档折叠
 - 扫描本周（7 天 × `06:00–24:00` 共 36 个半小时刻度）所有非 `GRAY_OFF` 单元格（即包含任意绿/橙/黄/蓝/紫/红/青绿/虚线）：
-  - 取最小刻度索引 $i_{\min}$ 与最大刻度索引 $i_{\max}$ 确定 $[T_{\min}, T_{\max}]$（若整周全休，默认保留 `08:00–21:00` 兜底展示空态）；
-  - 在 $[i_{\min}, i_{\max}]$ 内部，若存在连续 $\ge 4$ 个刻度（$\ge 2\text{h}$）且周一至周日 7 天均全为 `GRAY_OFF`（或仅含不可约状态），自动聚合为 `foldedGap: { startAt, endAt, slotCount }`（前端渲染为 `22px` 折叠条，点击可就地展开）。
+  - 取最小刻度索引 $i_{\min}$ 与最大刻度索引 $i_{\max}$ 确定 $[T_{\min}, T_{\max}]$；**若整周全休（老师无课且无开放格，或孩子无任何排课），默认固定返回 `10:00–16:00`（`slotIndex` `20..31` 共 12 个半小时行，且 `foldedGaps = []` 不整段折叠）**，确保空周网格直接可见且避免页面过长；
+  - 在 $[i_{\min}, i_{\max}]$ 内部，若存在连续 $\ge 4$ 个刻度（$\ge 2\text{h}$）且周一至周日 7 天均全为 `GRAY_OFF`（或仅含不可约状态），自动聚合为 `foldedGap: { startAt, endAt, slotCount }`；同时 **`visibleTimeSlots` 保留折叠锚点（及展开所需的全部刻度），使前端默认渲染 `22px` 折叠条并支持点击就地展开**；
+  - 组合根（`dream-backend/src/app.ts`）必须注入 `TeacherScheduleQueryAdapter` 实现 `TeacherScheduleQueryPort`，确保老师周模板开放绿格（`GREEN_OPEN`）、离职日与待调价计划在课表网格中实时生效。
 
 #### 4.3.4 统一并发防超卖与跨模式独占锁序（老师轴 DB 物理占位 + 学员轴行锁串行）
 所有写排期操作（M3D 临约/固定位/小班批量/小班单节补排、M3A 2 步合 1 步、M3B 同师挪位/代课、M2A `reserveHolds`）在 `executeTx` 内严格执行以下加锁与校验顺序（避免 `READ COMMITTED` 空网格幻读与死锁）：
@@ -609,9 +610,10 @@ SELECT indexname FROM pg_indexes WHERE schemaname = 'dream'
    - 严禁手写 `<style>` 或 `fixed inset-0` 自制遮罩；全部动作抽屉、老师切换半屏面板、小班只读抽屉统一复用 `components/ui/`（`DreamBottomSheet`、`DreamDrawerSelect`、`DreamModal`、`DreamButton`）；
    - 7 色卡片严格对齐 `DESIGN.md §2.3` 浅底+深字+语义边框规范（如 `bg-orange-50 text-orange-800 border-orange-300`、`border-dashed` 区分 `HOLD`/`G-HOLD`、`bg-teal-50 text-teal-800 border-teal-300 h-[56px]` 表示小班双格）；
    - 弹窗/抽屉内校验错误（如跨价位提示、`<3h` 确认、并发冲突列表）绑定局部 `modalError`，严禁使用全局 Toast 覆盖遮罩，并在每次打开/重开抽屉时清零 `modalError`。
-2. **单屏 7 列 Excel 网格与排课复选态状态机 (`useCalendarStore`)**：
-   - 网格采用 CSS Grid：`grid-template-columns: 40px repeat(7, minmax(0, 1fr))`；
-   - 移动端 30 分钟格固定 `h-[28px]`，小班双格 `row-span-2 h-[56px]`；
+2. **单屏 7 列 Excel 网格、Tab 2 自家课表隔离与排课复选态状态机 (`useCalendarStore`)**：
+   - 网格采用 CSS Grid：`grid-template-columns: 44px repeat(7, minmax(0, 1fr))`；
+   - 移动端 30 分钟格固定 `h-[24px]`/`h-[28px]`，小班双格 `h-[54px]`/`h-[56px]`；
+   - **Tab 2【自家课表】物理隔离**：当路由为 `/parent/schedule`、`/monitor/schedule` 或 `/admin/schedule` 时，即使账号具备 `monitor`/`admin` 权限，前端仍锁定为 `STUDENT` 自家孩子视图——隐藏视角切换器、目标下拉、`空闲大盘` 与 `进入排课选格` 按钮及空容器卡片；仅当名下孩子数 $\ge 2$ 时显示多孩切换器（仅有 1 个孩子时隐藏孩子姓名条；0 个孩子时展示引导添加空态）；教务师/生/班排课入口统一走 `/scheduling/availability` 与 `/calendar?...`；
    - **排课复选态本地草稿（`选格草稿中` / `草稿回传`）**：仅驻留 Pinia 内存会话，按第 1~4 周分别记录 `weekState: 'TEMPLATE' | 'FOLLOW_TEMPLATE' | 'ADJUSTED' | 'CONFLICT_PENDING'`；切换周次保留各周微调，点击 `[ 恢复跟随第 1 周 ]` 重新按模板穿透并校验；提交成功后触发刚排定单元格 `animate-pulse` 1 秒微闪烁（Success Flash）并局部刷新网格。
 3. **PWA 4 级缓存与 `MinuteBucketCache` 对齐**：
    - **L2 Pinia 内存 + L3 IndexedDB**（Pattern C SWR）：仅缓存“家长/老师常用本周课表只读视图”（按 `userId + role + profileId` 隔离键），进入页面先秒出缓存，后台静默拉取最新接口；

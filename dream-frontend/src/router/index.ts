@@ -20,6 +20,7 @@ import PoliciesView from '../views/workspace/PoliciesView.vue';
 import WorkspaceScheduleView from '../views/workspace/WorkspaceScheduleView.vue';
 import StudentListView from '../views/students/StudentListView.vue';
 import TeacherDirectoryView from '../views/staff/TeacherDirectoryView.vue';
+import TeacherCardView from '../views/staff/TeacherCardView.vue';
 import MonitorManagementView from '../views/staff/MonitorManagementView.vue';
 import PriceTierSettingsView from '../views/staff/PriceTierSettingsView.vue';
 import ClassManagementView from '../views/classes/ClassManagementView.vue';
@@ -397,6 +398,17 @@ const router = createRouter({
         allowedRoles: ['teacher'],
         activeTab: 'workbench',
         titleKey: 'staff.teacherAvailabilityTitle',
+      },
+    },
+    {
+      path: '/teacher/card',
+      name: 'teacher-card',
+      component: TeacherCardView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['teacher'],
+        titleKey: 'staff.teacherCardTitle',
+        backTo: '/teacher/home',
       },
     },
     {

@@ -62,6 +62,8 @@ import {
   TeacherDashboardPort,
   TeacherHistoryService,
   TeacherProfileMapper,
+  TeacherScheduleQueryAdapter,
+  TeacherScheduleQueryPort,
   TeacherService,
   TeacherSlotOccupancyMapper,
   TeacherStudentAccessPort,
@@ -157,6 +159,7 @@ export interface BuildAppOptions {
   calendarGridService?: CalendarGridService;
   slotOverrideService?: SlotOverrideService;
   schedulingEngineService?: SchedulingEngineService;
+  teacherScheduleQueryPort?: TeacherScheduleQueryPort;
   teacherProfileMapper?: TeacherProfileMapper;
   teacherWeeklyTemplateMapper?: TeacherWeeklyTemplateMapper;
   slotOverrideMapper?: SlotOverrideMapper;
@@ -378,10 +381,23 @@ export async function buildApp(options?: BuildAppOptions) {
     new CreditDeductionService({
       m4NotificationPort: notificationCenterService,
     });
+  const teacherScheduleQueryPort =
+    options?.teacherScheduleQueryPort ?? new TeacherScheduleQueryAdapter();
   const schedulingEngineService =
     options?.schedulingEngineService ??
     new SchedulingEngineService({
       scheduleHoldPort: scheduleHoldService,
+      teacherScheduleQueryPort,
+    });
+  const calendarGridService =
+    options?.calendarGridService ??
+    new CalendarGridService({
+      teacherScheduleQueryPort,
+    });
+  const slotOverrideService =
+    options?.slotOverrideService ??
+    new SlotOverrideService({
+      teacherScheduleQueryPort,
     });
   const attendanceService =
     options?.attendanceService ??
@@ -480,8 +496,8 @@ export async function buildApp(options?: BuildAppOptions) {
 
   await app.register(calendarRoutes, {
     prefix: '/api/dream/v1',
-    calendarGridService: options?.calendarGridService,
-    slotOverrideService: options?.slotOverrideService,
+    calendarGridService,
+    slotOverrideService,
   });
 
   await app.register(schedulingRoutes, {

@@ -119,6 +119,9 @@ describe('M1B Staff Frontend API, Route Guards & 768px WebP Upload', () => {
           expectedVersion: 2,
         }),
       });
+
+      await staffApi.getMyTeacherProfile();
+      expect(reqMock).toHaveBeenCalledWith('/api/dream/v1/teacher/me/profile');
     });
 
     it('calls admin-only email lookup endpoints for monitors and teachers and submits accountEmail', async () => {
@@ -560,6 +563,28 @@ describe('M1B Staff Frontend API, Route Guards & 768px WebP Upload', () => {
       expect(pricingSection).toMatch(
         /variant="secondary"[\s\S]*@click="submitPricing\('immediate'\)"[\s\S]*t\('staff\.immediatePrice'\)/
       );
+    });
+
+    it('wires /teacher/card route meta and TeacherCardView read-only preview contract', () => {
+      const routerSource = fs.readFileSync(
+        path.resolve(__dirname, '../src/router/index.ts'),
+        'utf8'
+      );
+      const teacherCardSource = fs.readFileSync(
+        path.resolve(__dirname, '../src/views/staff/TeacherCardView.vue'),
+        'utf8'
+      );
+
+      expect(routerSource).toMatch(
+        /path:\s*'\/teacher\/card'[\s\S]*?name:\s*'teacher-card'[\s\S]*?component:\s*TeacherCardView[\s\S]*?allowedRoles:\s*\['teacher'\][\s\S]*?titleKey:\s*'staff\.teacherCardTitle'[\s\S]*?backTo:\s*'\/teacher\/home'/
+      );
+      expect(teacherCardSource).toContain('getMyTeacherProfile');
+      expect(teacherCardSource).toContain('<DreamImagePreviewModal');
+      expect(teacherCardSource).toContain("resourceType: 'teacher_classin_qr'");
+      expect(teacherCardSource).toContain('<video');
+      expect(teacherCardSource).toContain("t('staff.readonlyCardNotice')");
+      expect(teacherCardSource).not.toContain('fixed inset-0');
+      expect(teacherCardSource).not.toContain('<style');
     });
   });
 });

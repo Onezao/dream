@@ -7,6 +7,7 @@ import {
   executeTx as defaultExecuteTx,
 } from '@topeetop/shared-core';
 import { AuditLogMapper } from '../../db/AuditLogMapper.js';
+import { MonitorProfileMapper } from '../../db/MonitorProfileMapper.js';
 import { PriceTierMapper } from '../../db/PriceTierMapper.js';
 import { StaffStatusLogMapper } from '../../db/StaffStatusLogMapper.js';
 import {
@@ -46,6 +47,8 @@ import {
   TeacherAvailabilityQueryPort,
   TeacherPricingQueryPort,
   TeacherResignationSchema,
+  TeacherSelfMonitorInfo,
+  TeacherSelfProfileDto,
   UpdateTeacherProfileSchema,
   UpdateTeacherWeeklyTemplateSchema,
   mapRecordToPublicTeacherCardDto,
@@ -59,6 +62,7 @@ const UTC8_OFFSET_MS = 8 * 3_600_000;
 export interface TeacherServiceDeps {
   db?: DatabaseService;
   teacherProfileMapper?: TeacherProfileMapper;
+  monitorProfileMapper?: MonitorProfileMapper;
   priceTierMapper?: PriceTierMapper;
   teacherPriceScheduleMapper?: TeacherPriceScheduleMapper;
   teacherWeeklyTemplateMapper?: TeacherWeeklyTemplateMapper;
@@ -113,6 +117,7 @@ function extractAnchorMonday(rawConfig: unknown): string {
 export class TeacherService implements TeacherPricingQueryPort, TeacherAvailabilityQueryPort {
   private readonly db?: DatabaseService;
   private readonly teacherProfileMapper: TeacherProfileMapper;
+  private readonly monitorProfileMapper: MonitorProfileMapper;
   private readonly priceTierMapper: PriceTierMapper;
   private readonly teacherPriceScheduleMapper: TeacherPriceScheduleMapper;
   private readonly teacherWeeklyTemplateMapper: TeacherWeeklyTemplateMapper;
@@ -127,6 +132,7 @@ export class TeacherService implements TeacherPricingQueryPort, TeacherAvailabil
   constructor(deps: TeacherServiceDeps = {}) {
     this.db = deps.db;
     this.teacherProfileMapper = deps.teacherProfileMapper ?? new TeacherProfileMapper(deps.db);
+    this.monitorProfileMapper = deps.monitorProfileMapper ?? new MonitorProfileMapper(deps.db);
     this.priceTierMapper = deps.priceTierMapper ?? new PriceTierMapper(deps.db);
     this.teacherPriceScheduleMapper =
       deps.teacherPriceScheduleMapper ?? new TeacherPriceScheduleMapper(deps.db);
@@ -1081,5 +1087,77 @@ export class TeacherService implements TeacherPricingQueryPort, TeacherAvailabil
         updatedAt: '',
       }
     );
+  }
+
+  /**
+   * Returns a teacher's self-profile card along with pending price schedule and assigned active monitor info.
+   */
+  async getSelfProfile(
+    teacherProfileId: string,
+    client?: PoolClient
+  ): Promise<TeacherSelfProfileDto> {
+    let teacher: TeacherProfileWithDetailsRecord | null = null;
+    if (typeof this.teacherProfileMapper.findByIdWithDetails === 'function') {
+      teacher = await this.teacherProfileMapper.findByIdWithDetails(teacherProfileId, client);
+    } else {
+      const base = await this.teacherProfileMapper.findById(teacherProfileId, client);
+      if (base) {
+        teacher = {
+          ...base,
+          monitorDisplayName: null,
+          priceTierPoints: null,
+          priceTierLabelZh: null,
+          priceTierLabelEn: null,
+        };
+      }
+    }
+
+    if (!teacher) {
+      throw new ApiError('Teacher profile not found', 404, 'TEACHER_NOT_FOUND');
+    }
+    if (teacher.status === 'RESIGNED') {
+      throw new ApiError('Teacher profile is resigned', 403, 'TEACHER_RESIGNED');
+    }
+
+    const pendingSchedule = await this.teacherPriceScheduleMapper.findPendingByTeacherId(
+      teacherProfileId,
+      client
+    );
+    let pendingPriceSchedule: PendingTeacherPriceScheduleSummary | null = null;
+    if (pendingSchedule) {
+      const targetTier = await this.priceTierMapper.findById(
+        pendingSchedule.toPriceTierId,
+        client
+      );
+      pendingPriceSchedule = {
+        id: pendingSchedule.id,
+        toPriceTierId: pendingSchedule.toPriceTierId,
+        toPriceTierPoints: targetTier ? targetTier.points : null,
+        toPriceTierLabelZh: targetTier ? targetTier.labelZh : null,
+        toPriceTierLabelEn: targetTier ? targetTier.labelEn : null,
+        effectiveDate: pendingSchedule.effectiveDate,
+      };
+    }
+
+    let monitor: TeacherSelfMonitorInfo | null = null;
+    if (teacher.monitorProfileId) {
+      const monitorRecord = await this.monitorProfileMapper.findById(
+        teacher.monitorProfileId,
+        client
+      );
+      if (monitorRecord && monitorRecord.status !== 'RESIGNED') {
+        monitor = {
+          id: monitorRecord.id,
+          displayName: monitorRecord.displayName,
+          wechatQrKey: monitorRecord.wechatQrKey,
+        };
+      }
+    }
+
+    return {
+      ...teacher,
+      pendingPriceSchedule,
+      monitor,
+    };
   }
 }

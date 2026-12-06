@@ -10,6 +10,7 @@ import {
   TimeSlotClock,
   type TeacherScheduleContext,
 } from '../../src/modules/scheduling/index.js';
+import { TeacherScheduleQueryAdapter } from '../../src/modules/workflows/TeacherScheduleQueryAdapter.js';
 import type { TimeslotRecord } from '../../src/modules/orders/orders.types.js';
 
 function createFakeDb() {
@@ -187,8 +188,50 @@ describe('CalendarGridService', () => {
     expect(grid.days[5].cells['18:00'].spanRows).toBe(2);
     expect(grid.days[5].cells['18:00'].monitorDisplayName).toBeNull();
     expect(grid.days[5].cells['18:30'].coveredByPrevSlot).toBe(true);
-    // >= 2h gap between 14:30 and 18:00 is folded
+    // >= 2h gap between 14:30 and 18:00 is folded, and visibleTimeSlots keeps gap slots for UI matching
     expect(grid.foldedGaps.some((g) => g.startAt === '14:30' && g.endAt === '18:00')).toBe(true);
+    expect(grid.visibleTimeSlots).toContain('14:30');
+    expect(grid.visibleTimeSlots).toContain('17:30');
+  });
+
+  it('returns 10:00-16:00 (12 slots) with no foldedGaps when entire week is GRAY_OFF', async () => {
+    const timeslotMapper = { findTeacherLessonsInRange: jest.fn().mockResolvedValue([]) };
+    const occupancyMapper = { findByTeacherInRange: jest.fn().mockResolvedValue([]) };
+    const slotOverrideMapper = { findByTeacherInRange: jest.fn().mockResolvedValue([]) };
+
+    const service = new CalendarGridService({
+      timeslotMapper: timeslotMapper as never,
+      occupancyMapper: occupancyMapper as never,
+      slotOverrideMapper: slotOverrideMapper as never,
+      teacherScheduleQueryPort: {
+        getScheduleContext: jest.fn().mockResolvedValue(
+          makeTeacherCtx({
+            weeklyTemplate: {
+              '1': [],
+              '2': [],
+              '3': [],
+              '4': [],
+              '5': [],
+              '6': [],
+              '7': [],
+            },
+          })
+        ),
+      },
+      now: fixedNow,
+    });
+
+    const grid = await service.getTeacherWeekGrid(
+      { teacherId: 'tch_1', cycleOffset: 0, weekIndex: 4, anchorDate: '2026-11-09' },
+      { accountId: 'acc_mon', role: 'MONITOR', monitorProfileId: 'mon_1' }
+    );
+
+    expect(grid.minTimeSlot).toBe('10:00');
+    expect(grid.maxTimeSlot).toBe('16:00');
+    expect(grid.visibleTimeSlots).toHaveLength(12);
+    expect(grid.visibleTimeSlots[0]).toBe('10:00');
+    expect(grid.visibleTimeSlots[11]).toBe('15:30');
+    expect(grid.foldedGaps).toEqual([]);
   });
 
   it('enforces TEACHER IDOR check on getTeacherWeekGrid', async () => {
@@ -668,5 +711,115 @@ describe('SchedulingEngineService', () => {
     expect(classMapper.findByIdForShare).toHaveBeenCalledWith('cls_1', client);
     expect(occupancyMapper.deleteByTimeslotId).toHaveBeenCalledWith('ts_g1', client);
     expect(classSchedulePort.syncFirstScheduledAt).toHaveBeenCalledWith(client, 'cls_1');
+  });
+});
+
+describe('TeacherScheduleQueryAdapter', () => {
+  it('loads schedule context with currentPricePoints, pendingPriceSchedule, and weeklyTemplate', async () => {
+    const teacherProfileMapper = {
+      findById: jest.fn().mockResolvedValue({
+        id: 'tch_1',
+        monitorProfileId: 'mon_1',
+        status: 'ACTIVE',
+        resignationDate: '2026-12-31',
+        currentPriceTierId: 'tier_18',
+      }),
+    };
+    const priceTierMapper = {
+      findById: jest
+        .fn()
+        .mockResolvedValueOnce({ id: 'tier_18', points: 18 })
+        .mockResolvedValueOnce({ id: 'tier_24', points: 24 }),
+    };
+    const teacherPriceScheduleMapper = {
+      findPendingByTeacherId: jest.fn().mockResolvedValue({
+        id: 'tps_1',
+        toPriceTierId: 'tier_24',
+        effectiveDate: '2026-12-28',
+      }),
+    };
+    const teacherWeeklyTemplateMapper = {
+      findByTeacherId: jest.fn().mockResolvedValue({
+        slotsByDay: {
+          '1': ['09:00', '09:30'],
+          '2': [],
+          '3': [],
+          '4': [],
+          '5': [],
+          '6': [],
+          '7': [],
+        },
+      }),
+    };
+
+    const adapter = new TeacherScheduleQueryAdapter({
+      teacherProfileMapper: teacherProfileMapper as never,
+      priceTierMapper: priceTierMapper as never,
+      teacherPriceScheduleMapper: teacherPriceScheduleMapper as never,
+      teacherWeeklyTemplateMapper: teacherWeeklyTemplateMapper as never,
+    });
+
+    const ctx = await adapter.getScheduleContext('tch_1');
+    expect(ctx).toEqual({
+      teacherId: 'tch_1',
+      monitorProfileId: 'mon_1',
+      status: 'ACTIVE',
+      resignationDate: '2026-12-31',
+      currentPriceTierId: 'tier_18',
+      currentPricePoints: 18,
+      pendingPriceSchedule: {
+        effectiveDate: '2026-12-28',
+        toPriceTierId: 'tier_24',
+        toPricePoints: 24,
+      },
+      weeklyTemplate: {
+        '1': ['09:00', '09:30'],
+        '2': [],
+        '3': [],
+        '4': [],
+        '5': [],
+        '6': [],
+        '7': [],
+      },
+    });
+  });
+
+  it('throws 404 TEACHER_NOT_FOUND when teacher is missing and falls back to empty template when absent', async () => {
+    const teacherProfileMapper = {
+      findById: jest
+        .fn()
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({
+          id: 'tch_2',
+          monitorProfileId: null,
+          status: 'ACTIVE',
+          resignationDate: null,
+          currentPriceTierId: null,
+        }),
+    };
+    const adapter = new TeacherScheduleQueryAdapter({
+      teacherProfileMapper: teacherProfileMapper as never,
+      priceTierMapper: { findById: jest.fn() } as never,
+      teacherPriceScheduleMapper: { findPendingByTeacherId: jest.fn().mockResolvedValue(null) } as never,
+      teacherWeeklyTemplateMapper: { findByTeacherId: jest.fn().mockResolvedValue(null) } as never,
+    });
+
+    await expect(adapter.getScheduleContext('missing')).rejects.toMatchObject({
+      statusCode: 404,
+      errorCode: 'TEACHER_NOT_FOUND',
+    });
+
+    const ctx = await adapter.getScheduleContext('tch_2');
+    expect(ctx.currentPricePoints).toBeNull();
+    expect(ctx.pendingPriceSchedule).toBeNull();
+    expect(ctx.weeklyTemplate).toEqual({
+      '1': [],
+      '2': [],
+      '3': [],
+      '4': [],
+      '5': [],
+      '6': [],
+      '7': [],
+    });
   });
 });

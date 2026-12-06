@@ -247,8 +247,16 @@ export const staffRoutes: FastifyPluginAsync<StaffRouteOptions> = async (
   );
 
   // ==========================================
-  // Teacher Self Weekly Availability
+  // Teacher Self Profile & Weekly Availability
   // ==========================================
+
+  server.get(
+    '/teacher/me/profile',
+    {
+      preHandler: [requireRole('teacher')],
+    },
+    controller.getMyProfile
+  );
 
   server.get(
     '/teacher/me/weekly-template',

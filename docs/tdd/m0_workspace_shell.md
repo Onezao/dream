@@ -61,7 +61,7 @@ M0 严格遵守 **“外壳零独立业务实体 (`Zero Business Entity SSOT`)�
    - `GET /api/dream/v1/monitor/ops-todos` & `GET /api/dream/v1/admin/ops-todos`：Tab 3【教务中心】全局待办流（含 `<3h` 跨组驰援融合、`[全部 | 我负责]` / `[全部班长 | 我亲自管的 | 指定班长]` 切片、4 段轻重排序与类别统计）。
 3. **ClassIn 二维码已购课门禁与私有灯箱、个人中心整合与法律合规中心**：
    - 接入 [infra_shared_foundations.md](./infra_shared_foundations.md) `POST /api/dream/v1/files/read-url` 获取老师 ClassIn 二维码短时效私密签名图（含未购课家长拦截）；
-   - 老师个人中心【我的名片】直达本人只读履历预览 + 【我的负责班长】微信二维码；班长/管理员【我的微信二维码】维护；
+   - 老师个人中心【我的名片】直达 `/teacher/card` 只读履历预览 + 【我的负责班长】（复用 `GET /api/dream/v1/teacher/me/profile`：已绑定展示姓名与微信二维码灯箱按钮，未绑定提示`未绑定班长，请联系管理员绑定`）；班长/管理员【我的微信二维码】维护；
    - 【关于我们 / 用户服务协议 / 隐私保护政策】合规入口与版本展示（登录页、个人中心、购课关键节点通用）。
 4. **终端去研发黑话与卡片防冗余规范 (`AC-M0-20` & `AC-M0-04`)**：
    - i18n 文案与 UI 组件强制遵循 `120px` 固定卡高、`7px` 圆点、最小 `12px` 字号、无阴影、浅红卡左侧粗红强调条及 0 工程代号规范。
@@ -392,7 +392,7 @@ M0 严格遵循 `Zero Business Entity SSOT` 原则，**不新建任何数据库�
 |---|---|---|---|---|---|
 | `/` | 全部已登录 | - | - | - | 根据 `primaryRole` 重定向至 `/{primaryRole}/home` |
 | `/parent/home` / `/teacher/home` / `/monitor/home` / `/admin/home` | 对应角色 | `home` | `true` | - | Tab 1 各角色专属首页（不显示 `< 返回`） |
-| `/calendar` | 全角色 | `schedule` | `true` | - | Tab 2 挂载 M3A（家长/班长/管理员=自家课表；老师=个人课表） |
+| `/parent/schedule` / `/monitor/schedule` / `/admin/schedule` / `/teacher/schedule` | 对应角色 | `schedule` / `ops` | `true` | - | Tab 2 挂载 `CalendarView.vue`（家长/班长/管理员锁定 `STUDENT` 自家孩子课表，单孩隐藏切换条、无多余筛选与空卡片；老师锁定本人课表）；首页「教务排课」统一指向 `/scheduling/availability`，师/生/班教务周课表走 `/calendar?...` |
 | `/parent/services` | `parent` | `catalog` | `true` | - | Tab 3 直接嵌入 M1B 选老师大厅（禁套中转卡） |
 | `/teacher/resources` | `teacher` | `catalog` | `true` | - | Tab 3 直接嵌入 M1A 老师端【我的学员】 |
 | `/monitor/ops` / `/admin/ops` | `monitor` / `admin` | `catalog` | `true` | `'operations'` | Tab 3【教务中心】（顶部金刚位 + 待办流） |

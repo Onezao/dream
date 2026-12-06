@@ -98,6 +98,7 @@ describe('M1B Teacher & Monitor Routes & Role Guards', () => {
 
     mockTeacherService = {
       getPublicList: jest.fn(),
+      getSelfProfile: jest.fn(),
       listAdminTeachers: jest.fn(),
       listMonitorTeachers: jest.fn(),
       lookupAccountByEmail: jest.fn(),
@@ -870,6 +871,69 @@ describe('M1B Teacher & Monitor Routes & Role Guards', () => {
         expect(publicData[0].galleryPhotos[0].url).toBe(
           'https://st.engtop.top/dream/teachers/photos/g1.webp'
         );
+
+        mockTeacherService.getSelfProfile.mockResolvedValueOnce({
+          id: 'tchProf00001',
+          accountId: 'accTeacher01',
+          status: 'ACTIVE',
+          displayName: 'Teacher Alice',
+          monitorProfileId: 'monProf00001',
+          nationalityTimezone: 'Asia/Manila',
+          currentPriceTierId: 'tier00000001',
+          introZh: 'Phonics',
+          introEn: 'Phonics',
+          photoKey: 'dream/teachers/photos/alice.webp',
+          avatarCropKey: null,
+          avatarCropSourceKey: null,
+          galleryPhotos: [{ key: 'dream/teachers/photos/g1.webp', sortOrder: 0 }],
+          videoKey: 'dream/teachers/videos/alice.mp4',
+          classinQrKey: 'private/dream/teachers/qr/alice.webp',
+          resignationDate: null,
+          resignationSetBy: null,
+          resignationSetAt: null,
+          resignedAt: null,
+          reactivatedAt: null,
+          reactivateCount: 0,
+          createdAt: new Date('2026-12-01T00:00:00Z'),
+          updatedAt: new Date('2026-12-01T00:00:00Z'),
+          deletedAt: null,
+          monitorDisplayName: 'Monitor A',
+          priceTierPoints: 10,
+          priceTierLabelZh: '10 pts',
+          priceTierLabelEn: '10 pts',
+          pendingPriceSchedule: null,
+          monitor: {
+            id: 'monProf00001',
+            displayName: 'Monitor A',
+            wechatQrKey: 'private/dream/monitors/qr/monA.webp',
+          },
+        });
+
+        const forbiddenSelfRes = await app.inject({
+          method: 'GET',
+          url: '/api/dream/v1/teacher/me/profile',
+          headers: authHeaders('accParent001'),
+        });
+        expect(forbiddenSelfRes.statusCode).toBe(403);
+
+        const selfRes = await app.inject({
+          method: 'GET',
+          url: '/api/dream/v1/teacher/me/profile',
+          headers: authHeaders('accTeacher01'),
+        });
+        expect(selfRes.statusCode).toBe(200);
+        expect(mockTeacherService.getSelfProfile).toHaveBeenCalledWith('tchProf00001');
+        const selfData = selfRes.json().data;
+        expect(selfData.photoUrl).toBe('https://st.engtop.top/dream/teachers/photos/alice.webp');
+        expect(selfData.videoUrl).toBe('https://st.engtop.top/dream/teachers/videos/alice.mp4');
+        expect(selfData.galleryPhotos[0].url).toBe(
+          'https://st.engtop.top/dream/teachers/photos/g1.webp'
+        );
+        expect(selfData.monitor).toEqual({
+          id: 'monProf00001',
+          displayName: 'Monitor A',
+          wechatQrKey: 'private/dream/monitors/qr/monA.webp',
+        });
       } finally {
         if (originalDomain === undefined) {
           delete process.env.S3_PUB_PUBLIC_DOMAIN;

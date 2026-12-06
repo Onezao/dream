@@ -1074,6 +1074,148 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
       });
       expect(list[1].pendingPriceSchedule).toBeNull();
     });
+
+    it('TeacherProfileMapper.findByIdWithDetails queries by id and deleted_at IS NULL without excluding ON_LEAVE', async () => {
+      const mapper = new TeacherProfileMapper(mockDb);
+      (mockDb.getOne as jest.Mock).mockResolvedValueOnce({
+        id: 'tpLeave00001',
+        account_id: 'accTeacher01',
+        status: 'ON_LEAVE',
+        display_name: 'Leave Teacher',
+        monitor_profile_id: 'mp0000000001',
+        nationality_timezone: 'Asia/Manila',
+        current_price_tier_id: 'prt000000001',
+        intro_zh: 'Bio zh',
+        intro_en: 'Bio en',
+        photo_key: 'dream/teachers/photos/leave.webp',
+        avatar_crop_key: null,
+        avatar_crop_source_key: null,
+        gallery_photos: [],
+        video_key: 'dream/teachers/videos/leave.mp4',
+        classin_qr_key: 'private/dream/teachers/qr/leave.webp',
+        resignation_date: null,
+        resignation_set_by: null,
+        resignation_set_at: null,
+        resigned_at: null,
+        reactivated_at: null,
+        reactivate_count: 0,
+        created_at: new Date('2026-12-01T00:00:00Z'),
+        updated_at: new Date('2026-12-01T00:00:00Z'),
+        deleted_at: null,
+        monitor_display_name: 'Sarah Monitor',
+        price_tier_points: 18,
+        price_tier_label_zh: '18 pts',
+        price_tier_label_en: '18 pts',
+      });
+
+      const record = await mapper.findByIdWithDetails('tpLeave00001');
+      expect(record).not.toBeNull();
+      expect(record?.status).toBe('ON_LEAVE');
+      expect(record?.monitorDisplayName).toBe('Sarah Monitor');
+      expect(record?.priceTierPoints).toBe(18);
+      const [calledSql, calledParams] = (mockDb.getOne as jest.Mock).mock.calls[0];
+      expect(calledSql).toContain('WHERE tp.id = $1 AND tp.deleted_at IS NULL');
+      expect(calledSql).toContain('LEFT JOIN dream.monitor_profiles');
+      expect(calledSql).toContain('LEFT JOIN dream.price_tiers');
+      expect(calledParams).toEqual(['tpLeave00001']);
+    });
+
+    it('getSelfProfile returns self profile with pendingPriceSchedule and active monitor, handles ON_LEAVE, and hides RESIGNED monitor', async () => {
+      const monitorProfileMapper = {
+        findById: jest.fn(),
+      } as unknown as jest.Mocked<MonitorProfileMapper>;
+
+      const mapperWithDetails = {
+        ...teacherProfileMapper,
+        findByIdWithDetails: jest.fn(),
+      } as unknown as jest.Mocked<TeacherProfileMapper>;
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper: mapperWithDetails,
+        monitorProfileMapper,
+        priceTierMapper,
+        teacherPriceScheduleMapper,
+        teacherWeeklyTemplateMapper,
+        staffStatusLogMapper,
+        auditLogMapper,
+        systemConfigService,
+      });
+
+      // 1. Not found -> 404 TEACHER_NOT_FOUND
+      (mapperWithDetails.findByIdWithDetails as jest.Mock).mockResolvedValueOnce(null);
+      await expectApiError(service.getSelfProfile('tpMissing001'), 404, 'TEACHER_NOT_FOUND');
+
+      // 2. RESIGNED -> 403 TEACHER_RESIGNED
+      (mapperWithDetails.findByIdWithDetails as jest.Mock).mockResolvedValueOnce(
+        buildTeacherDetailsRecord({ status: 'RESIGNED' })
+      );
+      await expectApiError(service.getSelfProfile('tp0000000001'), 403, 'TEACHER_RESIGNED');
+
+      // 3. ON_LEAVE teacher with active monitor & pending schedule
+      (mapperWithDetails.findByIdWithDetails as jest.Mock).mockResolvedValueOnce(
+        buildTeacherDetailsRecord({
+          status: 'ON_LEAVE',
+          videoKey: 'dream/teachers/videos/emma.mp4',
+          classinQrKey: 'private/dream/teachers/qr/emma.webp',
+        })
+      );
+      teacherPriceScheduleMapper.findPendingByTeacherId.mockResolvedValueOnce({
+        id: 'tps000000001',
+        teacherProfileId: 'tp0000000001',
+        fromPriceTierId: 'prt000000001',
+        toPriceTierId: 'prt000000002',
+        effectiveDate: '2026-12-28',
+        status: 'PENDING',
+        createdBy: 'adm01',
+        appliedAt: null,
+        cancelledAt: null,
+        cancelledBy: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        deletedAt: null,
+      });
+      priceTierMapper.findById.mockResolvedValueOnce(
+        buildPriceTierRecord({ id: 'prt000000002', points: 24, labelZh: '24 pts', labelEn: '24 pts' })
+      );
+      monitorProfileMapper.findById.mockResolvedValueOnce(
+        buildMonitorRecord({
+          id: 'mp0000000001',
+          displayName: 'Sarah Monitor',
+          wechatQrKey: 'private/dream/monitors/qr/sarah.webp',
+          status: 'ACTIVE',
+        })
+      );
+
+      const selfProfile = await service.getSelfProfile('tp0000000001');
+      expect(selfProfile.status).toBe('ON_LEAVE');
+      expect(selfProfile.pendingPriceSchedule).toEqual({
+        id: 'tps000000001',
+        toPriceTierId: 'prt000000002',
+        toPriceTierPoints: 24,
+        toPriceTierLabelZh: '24 pts',
+        toPriceTierLabelEn: '24 pts',
+        effectiveDate: '2026-12-28',
+      });
+      expect(selfProfile.monitor).toEqual({
+        id: 'mp0000000001',
+        displayName: 'Sarah Monitor',
+        wechatQrKey: 'private/dream/monitors/qr/sarah.webp',
+      });
+
+      // 4. RESIGNED monitor -> monitor: null
+      (mapperWithDetails.findByIdWithDetails as jest.Mock).mockResolvedValueOnce(
+        buildTeacherDetailsRecord({ monitorProfileId: 'mp0000000002' })
+      );
+      teacherPriceScheduleMapper.findPendingByTeacherId.mockResolvedValueOnce(null);
+      monitorProfileMapper.findById.mockResolvedValueOnce(
+        buildMonitorRecord({ id: 'mp0000000002', status: 'RESIGNED' })
+      );
+
+      const withoutMonitor = await service.getSelfProfile('tp0000000001');
+      expect(withoutMonitor.pendingPriceSchedule).toBeNull();
+      expect(withoutMonitor.monitor).toBeNull();
+    });
   });
 
   // =========================================================================

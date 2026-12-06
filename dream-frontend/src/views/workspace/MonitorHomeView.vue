@@ -166,7 +166,7 @@ const partitionedRows = computed<PartitionedRow[]>(() => [
         id: 'scheduling',
         icon: 'calendar',
         label: t('home.quick.scheduling'),
-        to: '/monitor/schedule',
+        to: '/scheduling/availability',
       },
       {
         id: 'todayDispatch',

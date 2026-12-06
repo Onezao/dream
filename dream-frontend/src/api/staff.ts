@@ -103,6 +103,17 @@ export interface TeacherProfileDto {
   updatedAt: string;
 }
 
+export interface TeacherSelfMonitorInfo {
+  id: string;
+  displayName: string;
+  wechatQrKey: string | null;
+}
+
+export interface TeacherSelfProfileDto extends TeacherProfileDto {
+  videoUrl?: string | null;
+  monitor: TeacherSelfMonitorInfo | null;
+}
+
 export interface TeacherPriceScheduleDto {
   id: string;
   teacherProfileId: string;
@@ -372,6 +383,11 @@ export async function updateMonitorTeacher(
       body: JSON.stringify(payload),
     }
   );
+  return unwrapData(res);
+}
+
+export async function getMyTeacherProfile(): Promise<TeacherSelfProfileDto> {
+  const res = await request<ApiResponse<TeacherSelfProfileDto>>(`${API_PREFIX}/teacher/me/profile`);
   return unwrapData(res);
 }
 
