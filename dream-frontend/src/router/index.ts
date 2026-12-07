@@ -530,6 +530,7 @@ const router = createRouter({
         allowedRoles: ['admin', 'monitor', 'parent'],
         activeTab: 'workbench',
         titleKey: 'scheduling.boardTitle',
+        backTo: '/',
       },
     },
     {

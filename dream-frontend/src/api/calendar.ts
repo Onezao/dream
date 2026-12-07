@@ -71,6 +71,12 @@ export interface CalendarWeekGridDto {
   }>;
   pendingPriceSchedule?: PendingPriceScheduleSummary | null;
   resignationDate?: string | null;
+  teacherMeta?: {
+    teacherId: string;
+    displayName: string;
+    priceTierPoints: number | null;
+    monitorProfileId: string | null;
+  } | null;
 }
 
 export type DispatchAnomalyType =

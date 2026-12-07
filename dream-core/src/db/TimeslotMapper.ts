@@ -3,6 +3,7 @@
 import type { PoolClient, QueryResultRow } from 'pg';
 import { DatabaseService, generateShortUuid } from '@topeetop/shared-core';
 import { BaseMapper } from './BaseMapper.js';
+import { formatDateOnly } from '../types/teacherProfile.types.js';
 import type {
   TimeslotCancelledReason,
   TimeslotKind,
@@ -28,14 +29,7 @@ export interface CreateUnscheduledTimeslotDbInput {
 }
 
 function normalizeDateOnly(val: Date | string | null | undefined): string | null {
-  if (!val) {
-    return null;
-  }
-  if (val instanceof Date) {
-    return val.toISOString().slice(0, 10);
-  }
-  const trimmed = String(val).trim();
-  return trimmed ? trimmed.slice(0, 10) : null;
+  return formatDateOnly(val);
 }
 
 function normalizeTimeHm(val: string | null | undefined): string | null {
@@ -535,6 +529,37 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
     return rows.map(mapRowToTimeslotRecord);
   }
 
+  /**
+   * FIFO-locks UNSCHEDULED 1v1 timeslots for Monitor/Admin cross-tier TEMP_1V1 scheduling,
+   * preferring matching price_tier_points first and falling back FIFO across any remaining tiers.
+   */
+  async lockUnscheduled1v1ForTempCrossTier(
+    studentProfileId: string,
+    preferredPriceTierPoints: number | null,
+    limit: number,
+    client: PoolClient
+  ): Promise<TimeslotRecord[]> {
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE student_profile_id = $1
+        AND status = 'UNSCHEDULED'
+        AND slot_kind = 'ONE_ON_ONE'
+      ORDER BY
+        CASE WHEN $2::int IS NOT NULL AND price_tier_points = $2 THEN 0 ELSE 1 END ASC,
+        created_at ASC,
+        id ASC
+      LIMIT $3
+      FOR UPDATE;
+    `;
+    const rows = await this.executeQuery<TimeslotRow>(
+      sql,
+      [studentProfileId, preferredPriceTierPoints, limit],
+      client
+    );
+    return rows.map(mapRowToTimeslotRecord);
+  }
+
   async lockUnscheduledGroupByClassLimit(
     classId: string,
     limit: number,
@@ -997,6 +1022,78 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
       client
     );
     return row ? Number(row.cnt) : 0;
+  }
+
+  /**
+   * Batch aggregates UNSCHEDULED 1v1 timeslots per student grouped by orthogonal price_tier_points.
+   */
+  async listUnscheduledTierSummariesByStudents(
+    studentIds: string[],
+    client?: PoolClient
+  ): Promise<Map<string, Record<number, number>>> {
+    const summaries = new Map<string, Record<number, number>>();
+    if (studentIds.length === 0) {
+      return summaries;
+    }
+
+    const sql = `
+      SELECT student_profile_id, price_tier_points, COUNT(*)::int AS cnt
+      FROM ${this.fullTableName}
+      WHERE student_profile_id = ANY($1::text[])
+        AND status = 'UNSCHEDULED'
+        AND slot_kind = 'ONE_ON_ONE'
+        AND price_tier_points IS NOT NULL
+      GROUP BY student_profile_id, price_tier_points;
+    `;
+    const rows = await this.executeQuery<
+      QueryResultRow & {
+        student_profile_id: string;
+        price_tier_points: number | string;
+        cnt: number | string;
+      }
+    >(sql, [studentIds], client);
+
+    for (const row of rows) {
+      const studentId = row.student_profile_id;
+      const tierPoints = Number(row.price_tier_points);
+      const count = Number(row.cnt);
+      const existing = summaries.get(studentId) ?? {};
+      existing[tierPoints] = count;
+      summaries.set(studentId, existing);
+    }
+
+    return summaries;
+  }
+
+  /**
+   * Batch counts UNSCHEDULED GROUP timeslots per class ID.
+   */
+  async countUnscheduledByClasses(
+    classIds: string[],
+    client?: PoolClient
+  ): Promise<Map<string, number>> {
+    const counts = new Map<string, number>();
+    if (classIds.length === 0) {
+      return counts;
+    }
+
+    const sql = `
+      SELECT class_id, COUNT(*)::int AS cnt
+      FROM ${this.fullTableName}
+      WHERE class_id = ANY($1::text[])
+        AND status = 'UNSCHEDULED'
+        AND slot_kind = 'GROUP'
+      GROUP BY class_id;
+    `;
+    const rows = await this.executeQuery<
+      QueryResultRow & { class_id: string; cnt: number | string }
+    >(sql, [classIds], client);
+
+    for (const row of rows) {
+      counts.set(row.class_id, Number(row.cnt));
+    }
+
+    return counts;
   }
 
   async acquireSettlementTsAdvisoryLock(timeslotId: string, client: PoolClient): Promise<void> {

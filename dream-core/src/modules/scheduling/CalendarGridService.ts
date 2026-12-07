@@ -210,19 +210,17 @@ export class CalendarGridService {
     },
     actor: SchedulingActorContext
   ): Promise<CalendarWeekGridDto> {
-    if (actor.role === 'PARENT') {
-      throw new ApiError('Parents cannot access teacher week grid directly', 403, 'FORBIDDEN');
-    }
     if (actor.role === 'TEACHER' && actor.teacherProfileId !== params.teacherId) {
       throw new ApiError('Teachers can only view their own calendar', 403, 'FORBIDDEN');
     }
 
+    const isParent = actor.role === 'PARENT';
     const window = this.resolveWeekWindow(params);
     const scheduleCtx = this.teacherScheduleQueryPort
       ? await this.teacherScheduleQueryPort.getScheduleContext(params.teacherId)
       : null;
 
-    const [lessons, occupancies, overrides] = await Promise.all([
+    const [lessons, occupancies, overrides, parentChildren] = await Promise.all([
       this.timeslotMapper.findTeacherLessonsInRange(
         params.teacherId,
         window.weekStartDate,
@@ -238,11 +236,18 @@ export class CalendarGridService {
         window.weekStartDate,
         window.weekEndDate
       ),
+      isParent
+        ? this.studentProfileMapper.listByParentAccount(actor.accountId, false)
+        : Promise.resolve([]),
     ]);
 
-    const classIds = [
-      ...new Set(lessons.map((l) => l.classId).filter((id): id is string => Boolean(id))),
-    ];
+    const ownedChildIds = isParent ? new Set(parentChildren.map((s) => s.id)) : null;
+
+    const classIds = isParent
+      ? []
+      : [
+          ...new Set(lessons.map((l) => l.classId).filter((id): id is string => Boolean(id))),
+        ];
     const classMap = new Map<string, { shortName: string; monitorProfileId: string }>();
     const monitorNameMap = new Map<string, string>();
 
@@ -298,14 +303,23 @@ export class CalendarGridService {
 
         if (skipNextSlotAsGroupSecondHalf) {
           skipNextSlotAsGroupSecondHalf = false;
-          cells[slotStartAt] = {
-            lessonDate,
-            slotStartAt,
-            slotEndAt,
-            color: 'TEAL_GROUP',
-            spanRows: 1,
-            coveredByPrevSlot: true,
-          };
+          cells[slotStartAt] = isParent
+            ? {
+                lessonDate,
+                slotStartAt,
+                slotEndAt,
+                color: 'GRAY_OFF',
+                spanRows: 1,
+                isReadOnly: true,
+              }
+            : {
+                lessonDate,
+                slotStartAt,
+                slotEndAt,
+                color: 'TEAL_GROUP',
+                spanRows: 1,
+                coveredByPrevSlot: true,
+              };
           continue;
         }
 
@@ -341,6 +355,36 @@ export class CalendarGridService {
             skipNextSlotAsGroupSecondHalf = true;
           }
 
+          if (isParent) {
+            const targetStudentId = lesson.actualStudentProfileId ?? lesson.studentProfileId ?? '';
+            if (isGroup || !ownedChildIds?.has(targetStudentId)) {
+              cells[slotStartAt] = {
+                lessonDate,
+                slotStartAt,
+                slotEndAt,
+                color: 'GRAY_OFF',
+                spanRows: 1,
+                isReadOnly: true,
+              };
+            } else {
+              cells[slotStartAt] = {
+                lessonDate,
+                slotStartAt,
+                slotEndAt: lesson.slotEndAt ?? slotEndAt,
+                color,
+                spanRows: 1,
+                timeslotId: lesson.id,
+                scheduleKind: lesson.scheduleKind,
+                leaveState: lesson.leaveState ?? 'NONE',
+                studentProfileId: targetStudentId,
+                monitorDisplayName: null,
+                isReadOnly: true,
+                subRole,
+              };
+            }
+            continue;
+          }
+
           const clsInfo = lesson.classId ? classMap.get(lesson.classId) : undefined;
           let monitorDisplayName: string | null = null;
           if (clsInfo) {
@@ -374,22 +418,42 @@ export class CalendarGridService {
 
         const hold = holdMap.get(key);
         if (hold) {
-          cells[slotStartAt] = {
-            lessonDate,
-            slotStartAt,
-            slotEndAt,
-            color: 'RENEWAL_HOLD',
-            spanRows: 1,
-            orderId: hold.renewalOrderId ?? undefined,
-            studentProfileId: hold.holdStudentProfileId,
-            classId: hold.holdClassId,
-            isGroupHold: hold.holdClassId !== null,
-          };
+          cells[slotStartAt] = isParent
+            ? {
+                lessonDate,
+                slotStartAt,
+                slotEndAt,
+                color: 'GRAY_OFF',
+                spanRows: 1,
+                isReadOnly: true,
+              }
+            : {
+                lessonDate,
+                slotStartAt,
+                slotEndAt,
+                color: 'RENEWAL_HOLD',
+                spanRows: 1,
+                orderId: hold.renewalOrderId ?? undefined,
+                studentProfileId: hold.holdStudentProfileId,
+                classId: hold.holdClassId,
+                isGroupHold: hold.holdClassId !== null,
+              };
           continue;
         }
 
         const override = overrideMap.get(key);
         if (override) {
+          if (isParent && override.overrideType === 'LEAVE_UNAVAILABLE') {
+            cells[slotStartAt] = {
+              lessonDate,
+              slotStartAt,
+              slotEndAt,
+              color: 'GRAY_OFF',
+              spanRows: 1,
+              isReadOnly: true,
+            };
+            continue;
+          }
           let color: CalendarCellColor = 'GRAY_OFF';
           if (override.overrideType === 'LEAVE_UNAVAILABLE') {
             color = 'RED_LEAVE';
@@ -404,17 +468,20 @@ export class CalendarGridService {
             slotEndAt,
             color,
             spanRows: 1,
+            ...(isParent ? { isReadOnly: color !== 'GREEN_OPEN' } : {}),
           };
           continue;
         }
 
         const isOpenInTemplate = !isResignedDate && templateSlots.has(slotStartAt);
+        const templateColor: CalendarCellColor = isOpenInTemplate ? 'GREEN_OPEN' : 'GRAY_OFF';
         cells[slotStartAt] = {
           lessonDate,
           slotStartAt,
           slotEndAt,
-          color: isOpenInTemplate ? 'GREEN_OPEN' : 'GRAY_OFF',
+          color: templateColor,
           spanRows: 1,
+          ...(isParent ? { isReadOnly: !isOpenInTemplate } : {}),
         };
       }
 
@@ -433,8 +500,16 @@ export class CalendarGridService {
       visibleTimeSlots: trimmed.visibleTimeSlots,
       foldedGaps: trimmed.foldedGaps,
       days,
-      pendingPriceSchedule: scheduleCtx?.pendingPriceSchedule ?? null,
+      pendingPriceSchedule: isParent ? null : (scheduleCtx?.pendingPriceSchedule ?? null),
       resignationDate: scheduleCtx?.resignationDate ?? null,
+      teacherMeta: scheduleCtx
+        ? {
+            teacherId: scheduleCtx.teacherId,
+            displayName: scheduleCtx.displayName ?? '',
+            priceTierPoints: scheduleCtx.currentPricePoints,
+            monitorProfileId: scheduleCtx.monitorProfileId,
+          }
+        : null,
     };
   }
 

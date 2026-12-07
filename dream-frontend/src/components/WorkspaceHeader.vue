@@ -3,9 +3,13 @@
   <WorkspaceTopBar
     v-if="!route.meta.public"
     :role="activeWorkspace"
-    :title="bannerTitle"
+    :title="resolvedTitle"
+    :subtitle="resolvedSubtitle"
+    :back-label="resolvedBackLabel"
     :initial="userInitial"
-    :show-back="Boolean(route.meta.backTo)"
+    :show-back="resolvedShowBack"
+    :right-badge="resolvedRightBadge"
+    :right-action="resolvedRightAction"
     @back="handleBack"
     @bell-click="handleBellClick"
   />
@@ -16,6 +20,7 @@ import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRoute, useRouter } from 'vue-router';
 import { useAuthStore } from '../stores/auth';
+import { usePageHeaderStore } from '../stores/pageHeader';
 import { useWorkspaceStore } from '../stores/workspace';
 import { type WorkspaceRole } from './ui';
 import WorkspaceTopBar from './workspace/WorkspaceTopBar.vue';
@@ -24,6 +29,7 @@ const { t } = useI18n();
 const route = useRoute();
 const router = useRouter();
 const authStore = useAuthStore();
+const pageHeaderStore = usePageHeaderStore();
 const workspaceStore = useWorkspaceStore();
 
 const activeWorkspace = computed<WorkspaceRole>(() => {
@@ -61,6 +67,15 @@ const bannerTitle = computed(() => {
   return workspaceBrandTitle.value;
 });
 
+const resolvedTitle = computed(() => pageHeaderStore.override?.title ?? bannerTitle.value);
+const resolvedSubtitle = computed(() => pageHeaderStore.override?.subtitle ?? '');
+const resolvedBackLabel = computed(() => pageHeaderStore.override?.backLabel ?? '');
+const resolvedShowBack = computed(
+  () => Boolean(route.meta.backTo) || Boolean(pageHeaderStore.override?.showBack)
+);
+const resolvedRightBadge = computed(() => pageHeaderStore.override?.rightBadge ?? '');
+const resolvedRightAction = computed(() => pageHeaderStore.override?.rightAction ?? null);
+
 const userInitial = computed(() => {
   const raw =
     authStore.userInfo?.nickname ||
@@ -73,6 +88,10 @@ const userInitial = computed(() => {
 });
 
 function handleBack() {
+  if (pageHeaderStore.override?.onBack) {
+    pageHeaderStore.override.onBack();
+    return;
+  }
   if (route.meta.backTo) {
     void router.push(String(route.meta.backTo));
   }

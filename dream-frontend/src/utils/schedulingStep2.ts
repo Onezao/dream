@@ -1,0 +1,970 @@
+/** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
+
+import type {
+  CalendarGridCellDto,
+  CalendarWeekGridDto,
+  FoldedGapDto,
+} from '../api/calendar';
+import type {
+  AvailabilityContextClassDto,
+  AvailabilityContextStudentDto,
+  PreferredScheduleSlotDto,
+  SchedulingBatchMode,
+} from '../api/scheduling';
+import { getUtc8TodayIso, getUtc8WeekRange } from './availabilityBoard';
+
+export const DEFAULT_CYCLE_ANCHOR = '2026-01-05';
+
+const GRID_MIN_SLOT_INDEX = 12; // 06:00
+const GRID_MAX_SLOT_INDEX = 47; // 23:30
+const DEFAULT_EMPTY_MIN_SLOT_INDEX = 20; // 10:00
+const DEFAULT_EMPTY_MAX_SLOT_INDEX = 31; // 15:30
+const FOLD_MIN_SLOTS = 4;
+const MS_PER_DAY = 86_400_000;
+const DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+export function pad2(value: number): string {
+  return String(value).padStart(2, '0');
+}
+
+export function hmToSlotIndex(hm: string): number {
+  const [hStr, mStr] = hm.split(':');
+  const h = Number(hStr);
+  const m = Number(mStr);
+  if (!Number.isFinite(h) || !Number.isFinite(m)) return -1;
+  return h * 2 + (m >= 30 ? 1 : 0);
+}
+
+export function slotIndexToHm(index: number): string {
+  const totalMinutes = index * 30;
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return `${pad2(hours)}:${pad2(minutes)}`;
+}
+
+export const ALL_36_SLOTS: string[] = Array.from(
+  { length: GRID_MAX_SLOT_INDEX - GRID_MIN_SLOT_INDEX + 1 },
+  (_, idx) => slotIndexToHm(GRID_MIN_SLOT_INDEX + idx)
+);
+
+export function addDaysIso(isoDate: string, days: number): string {
+  const match = DATE_PATTERN.exec(isoDate);
+  if (!match) return isoDate;
+  const dt = new Date(
+    Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]) + days)
+  );
+  return dt.toISOString().slice(0, 10);
+}
+
+function parseIsoDateToDayIndex(dateStr: string): number {
+  const match = DATE_PATTERN.exec(dateStr.trim());
+  if (!match) {
+    throw new Error(`Invalid ISO date: ${dateStr}`);
+  }
+  const utcMs = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  return Math.floor(utcMs / MS_PER_DAY);
+}
+
+export function getWeekdayIso(isoDate: string): number {
+  const match = DATE_PATTERN.exec(isoDate);
+  if (!match) return 1;
+  const dt = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+  const day = dt.getUTCDay();
+  return day === 0 ? 7 : day;
+}
+
+export function locateCycleWeekByOffset(
+  weekOffset: 0 | 1,
+  nowMs?: number
+): { cycleOffset: number; weekIndex: number; targetMonday: string } {
+  const todayUtc8 = getUtc8TodayIso(nowMs);
+  const targetMonday = getUtc8WeekRange(weekOffset, nowMs).dateFrom;
+
+  const anchorDayIndex = parseIsoDateToDayIndex(DEFAULT_CYCLE_ANCHOR);
+  const todayDayIndex = parseIsoDateToDayIndex(todayUtc8);
+  const targetDayIndex = parseIsoDateToDayIndex(targetMonday);
+
+  const currentCycleIndex = Math.floor((todayDayIndex - anchorDayIndex) / 28);
+  const targetDelta = targetDayIndex - anchorDayIndex;
+  const targetCycleIndex = Math.floor(targetDelta / 28);
+  const weekIndex = Math.floor((targetDelta - 28 * targetCycleIndex) / 7) + 1;
+
+  return {
+    cycleOffset: targetCycleIndex - currentCycleIndex,
+    weekIndex,
+    targetMonday,
+  };
+}
+
+export function resolveBatchEntryCycle(
+  weekOffset: 0 | 1,
+  nowMs?: number
+): { cycleOffset: number; weekIndex: 1 } {
+  const located = locateCycleWeekByOffset(weekOffset, nowMs);
+  const week1Monday = addDaysIso(located.targetMonday, -(located.weekIndex - 1) * 7);
+  const week1Sunday = addDaysIso(week1Monday, 6);
+  const todayUtc8 = getUtc8TodayIso(nowMs);
+  if (week1Sunday <= todayUtc8) {
+    return { cycleOffset: located.cycleOffset + 1, weekIndex: 1 };
+  }
+  return { cycleOffset: located.cycleOffset, weekIndex: 1 };
+}
+
+export function resolveBatchCycleOffsetFromGrid(
+  grid: Pick<CalendarWeekGridDto, 'weekStartDate'> | null | undefined,
+  weekIndex: number,
+  cycleOffset: number,
+  nowMs?: number
+): number {
+  if (!grid?.weekStartDate) {
+    return resolveBatchEntryCycle(0, nowMs).cycleOffset;
+  }
+  const week1Monday = addDaysIso(grid.weekStartDate, -(weekIndex - 1) * 7);
+  const week1Sunday = addDaysIso(week1Monday, 6);
+  const todayUtc8 = getUtc8TodayIso(nowMs);
+  if (week1Sunday <= todayUtc8) {
+    return resolveBatchEntryCycle(0, nowMs).cycleOffset;
+  }
+  return cycleOffset;
+}
+
+export function isWithinTempWindowUtc8(lessonDate: string, nowMs?: number): boolean {
+  const todayUtc8 = getUtc8TodayIso(nowMs);
+  const maxDate = addDaysIso(todayUtc8, 7);
+  return lessonDate > todayUtc8 && lessonDate <= maxDate;
+}
+
+export function isStudentPreferredSlot(
+  preferredScheduleSlots: PreferredScheduleSlotDto[] | undefined | null,
+  weekday: number,
+  slotStartAt: string
+): boolean {
+  if (!preferredScheduleSlots || preferredScheduleSlots.length === 0) return false;
+  return preferredScheduleSlots.some(
+    (pref) =>
+      pref.weekday === weekday &&
+      slotStartAt >= pref.startTime &&
+      slotStartAt < pref.endTime
+  );
+}
+
+export interface TempDurationOption {
+  count: 1 | 2 | 3 | 4;
+  slotRangeText: string;
+  available: boolean;
+  disabledReason?: string;
+  hitsPreference?: boolean;
+}
+
+export function evaluateTempDurationOptions(params: {
+  grid: CalendarWeekGridDto | null;
+  lessonDate: string;
+  slotStartAt: string;
+  availableCredits: number;
+  studentPreferredSlots?: PreferredScheduleSlotDto[] | null;
+  locale?: 'zh' | 'en';
+}): TempDurationOption[] {
+  const {
+    grid,
+    lessonDate,
+    slotStartAt,
+    availableCredits,
+    studentPreferredSlots,
+    locale = 'zh',
+  } = params;
+  const isEn = locale === 'en';
+  const startIdx = hmToSlotIndex(slotStartAt);
+  const day = grid?.days.find((d) => d.lessonDate === lessonDate) ?? null;
+  const weekday = day?.weekday ?? getWeekdayIso(lessonDate);
+  const counts: Array<1 | 2 | 3 | 4> = [1, 2, 3, 4];
+
+  return counts.map((count) => {
+    const endIdx = startIdx + count;
+    const slotRangeText =
+      startIdx >= 0 ? `${slotStartAt}~${slotIndexToHm(endIdx)}` : slotStartAt;
+
+    if (!day || startIdx < GRID_MIN_SLOT_INDEX || endIdx - 1 > GRID_MAX_SLOT_INDEX) {
+      return {
+        count,
+        slotRangeText,
+        available: false,
+        disabledReason: isEn ? 'Unavailable later slots' : '后续时段不可约',
+      };
+    }
+
+    if (
+      (grid?.resignationDate && lessonDate >= grid.resignationDate) ||
+      (grid?.pendingPriceSchedule && lessonDate >= grid.pendingPriceSchedule.effectiveDate)
+    ) {
+      return {
+        count,
+        slotRangeText,
+        available: false,
+        disabledReason: isEn ? 'Blocked after cutoff' : '预约截止已锁定',
+      };
+    }
+
+    let consecutiveOk = true;
+    let hitsPreference = false;
+    for (let i = 0; i < count; i += 1) {
+      const hm = slotIndexToHm(startIdx + i);
+      const cell = day.cells[hm];
+      if (!cell || cell.color !== 'GREEN_OPEN') {
+        consecutiveOk = false;
+        break;
+      }
+      if (isStudentPreferredSlot(studentPreferredSlots, weekday, hm)) {
+        hitsPreference = true;
+      }
+    }
+
+    if (!consecutiveOk) {
+      return {
+        count,
+        slotRangeText,
+        available: false,
+        disabledReason: isEn ? 'Unavailable later slots' : '后续时段已被占用',
+      };
+    }
+
+    if (availableCredits < count) {
+      return {
+        count,
+        slotRangeText,
+        available: false,
+        disabledReason: isEn ? 'Insufficient credits' : '待排课次不足',
+        hitsPreference,
+      };
+    }
+
+    return {
+      count,
+      slotRangeText,
+      available: true,
+      hitsPreference,
+    };
+  });
+}
+
+function describeNonBookableCell(
+  cell: CalendarGridCellDto | undefined,
+  locale: 'zh' | 'en' = 'zh'
+): string {
+  const isEn = locale === 'en';
+  if (!cell) return isEn ? 'Unavailable slot' : '该时段不可约';
+  if (cell.color === 'GRAY_OFF') return isEn ? 'Off / Unavailable' : '休息 / 不可约';
+  if (cell.color === 'RENEWAL_HOLD') {
+    return cell.isGroupHold
+      ? isEn
+        ? 'Group HOLD'
+        : '小班预占中'
+      : isEn
+        ? 'Renewal HOLD'
+        : '续费预占中';
+  }
+  if (cell.color === 'RED_LEAVE' || cell.color === 'RED_LEAVE_PENDING') {
+    return isEn ? 'Teacher on leave' : '老师请假';
+  }
+  return isEn ? 'Slot occupied' : '已被占用';
+}
+
+export function checkCellBookable(
+  grid: CalendarWeekGridDto,
+  lessonDate: string,
+  slotStartAt: string,
+  isClass: boolean,
+  isTempMode: boolean,
+  todayUtc8: string,
+  locale: 'zh' | 'en' = 'zh'
+): { ok: boolean; reason?: string } {
+  const isEn = locale === 'en';
+
+  if (grid.resignationDate && lessonDate >= grid.resignationDate) {
+    return {
+      ok: false,
+      reason: isEn
+        ? 'Teacher resignation date reached; scheduling blocked'
+        : '老师已预约离职，当日及之后不可排课',
+    };
+  }
+
+  if (!isTempMode && grid.pendingPriceSchedule && lessonDate >= grid.pendingPriceSchedule.effectiveDate) {
+    return {
+      ok: false,
+      reason: isEn
+        ? 'Cannot schedule across pending price change date'
+        : '跨越调价生效日，不可跨调价轮次排课',
+    };
+  }
+
+  if (lessonDate <= todayUtc8) {
+    return {
+      ok: false,
+      reason: isEn ? 'Today and past dates cannot be scheduled' : '当天及过去日期不可排课',
+    };
+  }
+
+  if (isTempMode) {
+    const maxDate = addDaysIso(todayUtc8, 7);
+    if (lessonDate > maxDate) {
+      return {
+        ok: false,
+        reason: isEn
+          ? 'Ad-hoc lessons can only be booked 1–7 days ahead'
+          : '仅支持提前 1-7 天预约临时课',
+      };
+    }
+    if (grid.pendingPriceSchedule && lessonDate >= grid.pendingPriceSchedule.effectiveDate) {
+      return {
+        ok: false,
+        reason: isEn
+          ? 'Cannot schedule across pending price change date'
+          : '跨越调价生效日，不可跨调价轮次排课',
+      };
+    }
+  }
+
+  const day = grid.days.find((d) => d.lessonDate === lessonDate);
+  if (!day) {
+    return { ok: false, reason: isEn ? 'Date not in current week' : '日期不在当前周内' };
+  }
+
+  const cell = day.cells[slotStartAt];
+  if (!cell) {
+    return { ok: false, reason: isEn ? 'Unavailable slot' : '该时段不可约' };
+  }
+
+  if (isClass) {
+    if (cell.color !== 'GREEN_OPEN') {
+      return { ok: false, reason: describeNonBookableCell(cell, locale) };
+    }
+    const startIdx = hmToSlotIndex(slotStartAt);
+    if (startIdx < GRID_MIN_SLOT_INDEX || startIdx + 1 > GRID_MAX_SLOT_INDEX) {
+      return { ok: false, reason: isEn ? 'Next slot unavailable' : '下格不可用' };
+    }
+    const nextHm = slotIndexToHm(startIdx + 1);
+    const nextCell = day.cells[nextHm];
+    if (!nextCell || nextCell.color !== 'GREEN_OPEN') {
+      return {
+        ok: false,
+        reason: nextCell
+          ? isEn
+            ? `Next slot: ${describeNonBookableCell(nextCell, locale)}`
+            : `下格${describeNonBookableCell(nextCell, locale)}`
+          : isEn
+            ? 'Next slot unavailable'
+            : '下格不可用',
+      };
+    }
+    return { ok: true };
+  }
+
+  // 1v1
+  if (cell.color === 'GREEN_OPEN') {
+    return { ok: true };
+  }
+  if (!isTempMode && cell.color === 'RENEWAL_HOLD' && !cell.isGroupHold) {
+    return { ok: true };
+  }
+
+  return { ok: false, reason: describeNonBookableCell(cell, locale) };
+}
+
+export interface Step2DraftSlotItem {
+  lessonDate: string;
+  slotStartAt: string;
+}
+
+export interface TemplateSlotPattern {
+  weekday: number;
+  slotStartAt: string;
+}
+
+export type Step2WeekPlanStatus =
+  | 'TEMPLATE'
+  | 'FOLLOW_TEMPLATE'
+  | 'ADJUSTED'
+  | 'CONFLICT_PENDING';
+
+export interface WeekPlanConflict {
+  lessonDate: string;
+  weekday: number;
+  slotStartAt: string;
+  reason: string;
+}
+
+export interface WeekPlanSummary {
+  weekIndex: 1 | 2 | 3 | 4;
+  status: Step2WeekPlanStatus;
+  slots: Step2DraftSlotItem[];
+  conflicts: WeekPlanConflict[];
+}
+
+export interface FourWeekPlanResult {
+  plansByWeek: Record<number, WeekPlanSummary>;
+  weeks: WeekPlanSummary[];
+  totalSelectedCount: number;
+  potentialCount: number;
+  remainingCount: number;
+}
+
+export function computeFourWeekPlans(params: {
+  templateSlots: TemplateSlotPattern[];
+  cycleGridsByWeek: Record<number, CalendarWeekGridDto>;
+  weekAdjusted: Record<number, boolean>;
+  weekManualSlots: Record<number, Step2DraftSlotItem[]>;
+  isClass: boolean;
+  isBatchMode: boolean;
+  todayUtc8: string;
+  locale?: 'zh' | 'en';
+}): FourWeekPlanResult {
+  const {
+    templateSlots,
+    cycleGridsByWeek,
+    weekAdjusted,
+    weekManualSlots,
+    isClass,
+    isBatchMode,
+    todayUtc8,
+    locale = 'zh',
+  } = params;
+  const fallbackUnavailable = locale === 'en' ? 'Unavailable' : '不可排';
+
+  const plansByWeek: Record<number, WeekPlanSummary> = {};
+  const weeks: WeekPlanSummary[] = [];
+
+  for (const weekIdx of [1, 2, 3, 4] as const) {
+    const grid = cycleGridsByWeek[weekIdx];
+
+    if (!isBatchMode) {
+      const emptyPlan: WeekPlanSummary = {
+        weekIndex: weekIdx,
+        status: weekIdx === 1 ? 'TEMPLATE' : 'FOLLOW_TEMPLATE',
+        slots: [],
+        conflicts: [],
+      };
+      plansByWeek[weekIdx] = emptyPlan;
+      weeks.push(emptyPlan);
+      continue;
+    }
+
+    if (weekIdx === 1) {
+      const slots: Step2DraftSlotItem[] = [];
+      const conflicts: WeekPlanConflict[] = [];
+      for (const tpl of templateSlots) {
+        const day = grid?.days.find((d) => d.weekday === tpl.weekday);
+        if (!grid || !day) continue;
+        const check = checkCellBookable(
+          grid,
+          day.lessonDate,
+          tpl.slotStartAt,
+          isClass,
+          false,
+          todayUtc8,
+          locale
+        );
+        if (check.ok) {
+          slots.push({ lessonDate: day.lessonDate, slotStartAt: tpl.slotStartAt });
+        } else {
+          conflicts.push({
+            lessonDate: day.lessonDate,
+            weekday: tpl.weekday,
+            slotStartAt: tpl.slotStartAt,
+            reason: check.reason ?? fallbackUnavailable,
+          });
+        }
+      }
+      const plan: WeekPlanSummary = {
+        weekIndex: 1,
+        status: 'TEMPLATE',
+        slots,
+        conflicts,
+      };
+      plansByWeek[1] = plan;
+      weeks.push(plan);
+      continue;
+    }
+
+    if (weekAdjusted[weekIdx]) {
+      const manual = [...(weekManualSlots[weekIdx] ?? [])];
+      const plan: WeekPlanSummary = {
+        weekIndex: weekIdx,
+        status: 'ADJUSTED',
+        slots: manual,
+        conflicts: [],
+      };
+      plansByWeek[weekIdx] = plan;
+      weeks.push(plan);
+      continue;
+    }
+
+    const slots: Step2DraftSlotItem[] = [];
+    const conflicts: WeekPlanConflict[] = [];
+
+    for (const tpl of templateSlots) {
+      const day = grid?.days.find((d) => d.weekday === tpl.weekday);
+      if (!grid || !day) continue;
+      const check = checkCellBookable(
+        grid,
+        day.lessonDate,
+        tpl.slotStartAt,
+        isClass,
+        false,
+        todayUtc8,
+        locale
+      );
+      if (check.ok) {
+        slots.push({ lessonDate: day.lessonDate, slotStartAt: tpl.slotStartAt });
+      } else {
+        conflicts.push({
+          lessonDate: day.lessonDate,
+          weekday: tpl.weekday,
+          slotStartAt: tpl.slotStartAt,
+          reason: check.reason ?? fallbackUnavailable,
+        });
+      }
+    }
+
+    const plan: WeekPlanSummary = {
+      weekIndex: weekIdx,
+      status: conflicts.length > 0 ? 'CONFLICT_PENDING' : 'FOLLOW_TEMPLATE',
+      slots,
+      conflicts,
+    };
+    plansByWeek[weekIdx] = plan;
+    weeks.push(plan);
+  }
+
+  const totalSelectedCount = weeks.reduce((sum, w) => sum + w.slots.length, 0);
+  const potentialCount = isBatchMode ? templateSlots.length * 4 : 0;
+  const remainingCount = Math.max(0, potentialCount - totalSelectedCount);
+
+  return {
+    plansByWeek,
+    weeks,
+    totalSelectedCount,
+    potentialCount,
+    remainingCount,
+  };
+}
+
+export interface Step2VisibleRowsResult {
+  visibleSlots: string[];
+  foldedGaps: FoldedGapDto[];
+  hiddenSlots: Set<string>;
+}
+
+export function computeStep2VisibleRows(params: {
+  grid: CalendarWeekGridDto | null;
+  allCycleGrids?: Record<number, CalendarWeekGridDto>;
+  isBatchMode: boolean;
+  onlyAvailable: boolean;
+  isClass: boolean;
+  isTempMode: boolean;
+  todayUtc8: string;
+  expandedGaps?: Record<string, boolean>;
+}): Step2VisibleRowsResult {
+  const {
+    grid,
+    allCycleGrids,
+    isBatchMode,
+    onlyAvailable,
+    isClass,
+    isTempMode,
+    todayUtc8,
+    expandedGaps = {},
+  } = params;
+
+  if (!onlyAvailable) {
+    return {
+      visibleSlots: [...ALL_36_SLOTS],
+      foldedGaps: [],
+      hiddenSlots: new Set<string>(),
+    };
+  }
+
+  const gridsToScan: CalendarWeekGridDto[] = [];
+  if (isBatchMode && allCycleGrids) {
+    for (const w of [1, 2, 3, 4]) {
+      const g = allCycleGrids[w];
+      if (g) gridsToScan.push(g);
+    }
+  }
+  if (gridsToScan.length === 0 && grid) {
+    gridsToScan.push(grid);
+  }
+
+  const rowHasAvailable = ALL_36_SLOTS.map((slotTime) => {
+    for (const g of gridsToScan) {
+      for (const day of g.days) {
+        if (checkCellBookable(g, day.lessonDate, slotTime, isClass, isTempMode, todayUtc8).ok) {
+          return true;
+        }
+      }
+    }
+    return false;
+  });
+
+  // Ensure the 2nd half of any bookable 60m class slot is kept visible as part of the row span
+  const rowNeeded = [...rowHasAvailable];
+  if (isClass) {
+    for (let i = 0; i < rowHasAvailable.length - 1; i += 1) {
+      if (rowHasAvailable[i]) {
+        rowNeeded[i + 1] = true;
+      }
+    }
+  }
+
+  let minArrIdx = -1;
+  let maxArrIdx = -1;
+  for (let i = 0; i < rowNeeded.length; i += 1) {
+    if (rowNeeded[i]) {
+      if (minArrIdx === -1) minArrIdx = i;
+      maxArrIdx = i;
+    }
+  }
+
+  if (minArrIdx === -1 || maxArrIdx === -1) {
+    const defaultStart = DEFAULT_EMPTY_MIN_SLOT_INDEX - GRID_MIN_SLOT_INDEX;
+    const defaultEnd = DEFAULT_EMPTY_MAX_SLOT_INDEX - GRID_MIN_SLOT_INDEX;
+    return {
+      visibleSlots: ALL_36_SLOTS.slice(defaultStart, defaultEnd + 1),
+      foldedGaps: [],
+      hiddenSlots: new Set<string>(),
+    };
+  }
+
+  const visibleSlots: string[] = [];
+  const foldedGaps: FoldedGapDto[] = [];
+  let cursor = minArrIdx;
+
+  while (cursor <= maxArrIdx) {
+    if (rowNeeded[cursor]) {
+      visibleSlots.push(ALL_36_SLOTS[cursor]);
+      cursor += 1;
+      continue;
+    }
+
+    let runEnd = cursor;
+    while (runEnd + 1 <= maxArrIdx && !rowNeeded[runEnd + 1]) {
+      runEnd += 1;
+    }
+
+    const runLength = runEnd - cursor + 1;
+    if (runLength >= FOLD_MIN_SLOTS) {
+      foldedGaps.push({
+        startAt: ALL_36_SLOTS[cursor],
+        endAt: slotIndexToHm(GRID_MIN_SLOT_INDEX + runEnd + 1),
+        slotCount: runLength,
+      });
+    }
+
+    for (let k = cursor; k <= runEnd; k += 1) {
+      visibleSlots.push(ALL_36_SLOTS[k]);
+    }
+    cursor = runEnd + 1;
+  }
+
+  const hiddenSlots = new Set<string>();
+  for (const gap of foldedGaps) {
+    if (expandedGaps[gap.startAt]) continue;
+    for (const slot of visibleSlots) {
+      if (slot > gap.startAt && slot < gap.endAt) {
+        hiddenSlots.add(slot);
+      }
+    }
+  }
+
+  return {
+    visibleSlots,
+    foldedGaps,
+    hiddenSlots,
+  };
+}
+
+export interface Step2BlockingResult {
+  reason: string;
+  isWarning: boolean;
+  canSubmit: boolean;
+}
+
+export function evaluateStep2BlockingReason(params: {
+  mode: SchedulingBatchMode;
+  role: 'admin' | 'monitor' | 'parent' | 'teacher';
+  myMonitorId?: string | null;
+  teacherMonitorId?: string | null;
+  teacherPriceTier: number | null;
+  selectedStudent: AvailabilityContextStudentDto | null;
+  selectedClass: AvailabilityContextClassDto | null;
+  templateSlotsCount: number;
+  totalSelectedCount: number;
+  hasRenewalProofPending?: boolean;
+  isOnline?: boolean;
+  locale?: 'zh' | 'en';
+}): Step2BlockingResult {
+  const {
+    mode,
+    role,
+    myMonitorId,
+    teacherMonitorId,
+    teacherPriceTier,
+    selectedStudent,
+    selectedClass,
+    templateSlotsCount,
+    totalSelectedCount,
+    hasRenewalProofPending = false,
+    isOnline = true,
+    locale = 'zh',
+  } = params;
+  const isEn = locale === 'en';
+
+  const isClass = mode === 'GROUP_4W' || mode === 'GROUP_MAKEUP' || Boolean(selectedClass);
+  const isBatch = mode === 'FIXED_4W' || mode === 'GROUP_4W';
+
+  if (!isOnline) {
+    return {
+      reason: isEn ? 'Cannot submit scheduling while offline' : '离线模式不可提交排课',
+      isWarning: true,
+      canSubmit: false,
+    };
+  }
+
+  if (!selectedStudent && !selectedClass) {
+    return {
+      reason: isEn ? 'Please select a student or group class' : '请先选择学员或小班',
+      isWarning: false,
+      canSubmit: false,
+    };
+  }
+
+  if (selectedClass && !selectedClass.teacherProfileId) {
+    return {
+      reason: isEn
+        ? 'Assign a lead teacher in Group Class Management first'
+        : '请先在小班管理中委任授课老师后再排课',
+      isWarning: true,
+      canSubmit: false,
+    };
+  }
+
+  if (
+    role === 'monitor' &&
+    !isClass &&
+    mode === 'FIXED_4W' &&
+    teacherMonitorId !== (myMonitorId ?? null)
+  ) {
+    return {
+      reason: isEn
+        ? 'Only the assigned monitor or admin can schedule 1v1 fixed slots'
+        : '仅该老师所属负责班长或平台管理员可排 1v1 固定位',
+      isWarning: true,
+      canSubmit: false,
+    };
+  }
+
+  if (isBatch && hasRenewalProofPending) {
+    return {
+      reason: isEn
+        ? 'Pending renewal proof awaiting review; verify in Order Management first'
+        : '关联自动续费单已传打款凭证待核，请先前往购课单管理核实收款或驳回作废后再重排',
+      isWarning: true,
+      canSubmit: false,
+    };
+  }
+
+  if (mode === 'FIXED_4W' && selectedStudent) {
+    const tierCredits =
+      teacherPriceTier !== null
+        ? (selectedStudent.tiersByPrice[String(teacherPriceTier)] ?? 0)
+        : selectedStudent.totalUnscheduledCount;
+
+    if (
+      teacherPriceTier !== null &&
+      tierCredits === 0 &&
+      selectedStudent.totalUnscheduledCount > 0
+    ) {
+      return {
+        reason: isEn
+          ? 'Lesson price tier must strictly match teacher active price tier'
+          : '原价位档位与老师生效价位不一致，禁止跨价位混扣',
+        isWarning: true,
+        canSubmit: false,
+      };
+    }
+
+    if (totalSelectedCount > tierCredits) {
+      return {
+        reason: isEn
+          ? `Insufficient credits in this tier (need ${totalSelectedCount}, ${tierCredits} left)`
+          : `该价位待排课次不足（需 ${totalSelectedCount} 节，仅剩 ${tierCredits} 节）`,
+        isWarning: true,
+        canSubmit: false,
+      };
+    }
+  }
+
+  if ((mode === 'GROUP_4W' || mode === 'GROUP_MAKEUP') && selectedClass) {
+    if (totalSelectedCount > selectedClass.unscheduledCount) {
+      return {
+        reason: isEn
+          ? `Insufficient group class credits (need ${totalSelectedCount}, ${selectedClass.unscheduledCount} left)`
+          : `小班待排课次不足（需 ${totalSelectedCount} 节，仅剩 ${selectedClass.unscheduledCount} 节）`,
+        isWarning: true,
+        canSubmit: false,
+      };
+    }
+  }
+
+  if (isBatch) {
+    if (templateSlotsCount === 0) {
+      return {
+        reason: isEn ? 'Select slots on Week 1 template first' : '请在第 1 周模板周点选时段',
+        isWarning: false,
+        canSubmit: false,
+      };
+    }
+    if (totalSelectedCount === 0) {
+      return {
+        reason: isEn ? 'No bookable slots selected' : '没有可落单的已选时段',
+        isWarning: false,
+        canSubmit: false,
+      };
+    }
+  } else if (mode === 'GROUP_MAKEUP') {
+    if (totalSelectedCount === 0) {
+      return {
+        reason: isEn
+          ? 'Tap consecutive double slots on the grid'
+          : '请在课表中点选连续双格',
+        isWarning: false,
+        canSubmit: false,
+      };
+    }
+  } else {
+    // TEMP_1V1
+    return {
+      reason: isEn
+        ? 'Tap an open slot to pick consecutive lessons and book immediately'
+        : '点选空闲绿格选择连约节数后即时预约',
+      isWarning: false,
+      canSubmit: false,
+    };
+  }
+
+  return { reason: '', isWarning: false, canSubmit: true };
+}
+
+const WEEKDAY_SHORT_ZH = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+const WEEKDAY_SHORT_EN = ['', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
+export function formatSlotDisplay(
+  lessonDate: string,
+  slotStartAt: string,
+  isClass: boolean,
+  locale: 'zh' | 'en' = 'zh'
+): string {
+  const wd = getWeekdayIso(lessonDate);
+  const wdLabel = (locale === 'en' ? WEEKDAY_SHORT_EN : WEEKDAY_SHORT_ZH)[wd] ?? '';
+  if (!isClass) {
+    return `${wdLabel} ${slotStartAt}`;
+  }
+  const idx = hmToSlotIndex(slotStartAt);
+  const endHm = idx >= 0 ? slotIndexToHm(idx + 2) : slotStartAt;
+  return `${wdLabel} ${slotStartAt}~${endHm}`;
+}
+
+export function formatSlotDisplayZh(
+  lessonDate: string,
+  slotStartAt: string,
+  isClass: boolean
+): string {
+  return formatSlotDisplay(lessonDate, slotStartAt, isClass, 'zh');
+}
+
+export interface Step2ConfirmationSummary {
+  teacherName: string;
+  typeLabel: string;
+  objectLabel: string;
+  weekSummaries: string[];
+}
+
+export function buildStep2ConfirmationSummary(params: {
+  mode: SchedulingBatchMode;
+  teacherName: string;
+  selectedStudent: AvailabilityContextStudentDto | null;
+  selectedClass: AvailabilityContextClassDto | null;
+  planResult: FourWeekPlanResult | null;
+  makeupSlots?: Step2DraftSlotItem[];
+  locale?: 'zh' | 'en';
+}): Step2ConfirmationSummary {
+  const {
+    mode,
+    teacherName,
+    selectedStudent,
+    selectedClass,
+    planResult,
+    makeupSlots = [],
+    locale = 'zh',
+  } = params;
+  const isEn = locale === 'en';
+  const isClass = mode === 'GROUP_4W' || mode === 'GROUP_MAKEUP';
+
+  const typeLabelMap: Record<SchedulingBatchMode, string> = isEn
+    ? {
+        TEMP_1V1: '1v1 Ad-hoc',
+        FIXED_4W: '1v1 Fixed',
+        GROUP_4W: '1vN Group Batch',
+        GROUP_MAKEUP: '1vN Group Makeup',
+      }
+    : {
+        TEMP_1V1: '1v1 临时课',
+        FIXED_4W: '1v1 固定位',
+        GROUP_4W: '小班整班',
+        GROUP_MAKEUP: '小班单节补排',
+      };
+
+  const objectLabel =
+    selectedStudent?.nickname || selectedClass?.name || (isEn ? 'Unselected' : '未选对象');
+
+  const weekSummaries: string[] = [];
+
+  if ((mode === 'FIXED_4W' || mode === 'GROUP_4W') && planResult) {
+    const statusTextMap: Record<Step2WeekPlanStatus, string> = isEn
+      ? {
+          TEMPLATE: 'Unselected',
+          FOLLOW_TEMPLATE: 'None open',
+          ADJUSTED: 'Cleared',
+          CONFLICT_PENDING: 'Conflict',
+        }
+      : {
+          TEMPLATE: '未选',
+          FOLLOW_TEMPLATE: '无可用',
+          ADJUSTED: '已清空',
+          CONFLICT_PENDING: '冲突待补',
+        };
+    for (const weekPlan of planResult.weeks) {
+      const weekPrefix = isEn ? `Week ${weekPlan.weekIndex}` : `第${weekPlan.weekIndex}周`;
+      if (weekPlan.slots.length > 0) {
+        const timeList = weekPlan.slots
+          .map((s) => formatSlotDisplay(s.lessonDate, s.slotStartAt, isClass, locale))
+          .join(isEn ? ', ' : '、');
+        weekSummaries.push(`${weekPrefix} ${timeList}`);
+      } else {
+        weekSummaries.push(`${weekPrefix} ${statusTextMap[weekPlan.status]}`);
+      }
+    }
+  } else if (mode === 'GROUP_MAKEUP' && makeupSlots.length > 0) {
+    for (const s of makeupSlots) {
+      weekSummaries.push(
+        `${s.lessonDate.slice(5)} ${formatSlotDisplay(s.lessonDate, s.slotStartAt, true, locale)}`
+      );
+    }
+  }
+
+  return {
+    teacherName: teacherName || (isEn ? 'Teacher' : '老师'),
+    typeLabel: typeLabelMap[mode],
+    objectLabel,
+    weekSummaries,
+  };
+}

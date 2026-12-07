@@ -14,11 +14,13 @@ import {
   AttendanceAnomalyMapper,
   AttendanceService,
   AuthAccountPort,
+  AvailabilityBoardService,
   AvatarUploadService,
   CalendarGridService,
   ClassDissolveWorkflow,
   ClassLifecycleGuardAdapter,
   ClassLifecycleGuardPort,
+  ClassMapper,
   ClassService,
   ClassStudentService,
   CourseOrderItemMapper,
@@ -61,6 +63,7 @@ import {
   SystemConfigService,
   TeacherDashboardPort,
   TeacherHistoryService,
+  TeacherPriceScheduleMapper,
   TeacherProfileMapper,
   TeacherScheduleQueryAdapter,
   TeacherScheduleQueryPort,
@@ -159,12 +162,15 @@ export interface BuildAppOptions {
   calendarGridService?: CalendarGridService;
   slotOverrideService?: SlotOverrideService;
   schedulingEngineService?: SchedulingEngineService;
+  availabilityBoardService?: AvailabilityBoardService;
   teacherScheduleQueryPort?: TeacherScheduleQueryPort;
   teacherProfileMapper?: TeacherProfileMapper;
+  teacherPriceScheduleMapper?: TeacherPriceScheduleMapper;
   teacherWeeklyTemplateMapper?: TeacherWeeklyTemplateMapper;
   slotOverrideMapper?: SlotOverrideMapper;
   teacherSlotOccupancyMapper?: TeacherSlotOccupancyMapper;
   studentProfileMapper?: StudentProfileMapper;
+  classMapper?: ClassMapper;
   leaveAndRescheduleService?: LeaveAndRescheduleService;
   attendanceService?: AttendanceService;
   teacherHistoryService?: TeacherHistoryService;
@@ -503,12 +509,15 @@ export async function buildApp(options?: BuildAppOptions) {
   await app.register(schedulingRoutes, {
     prefix: '/api/dream/v1',
     schedulingEngineService,
+    availabilityBoardService: options?.availabilityBoardService,
     teacherProfileMapper: options?.teacherProfileMapper,
+    teacherPriceScheduleMapper: options?.teacherPriceScheduleMapper,
     teacherWeeklyTemplateMapper: options?.teacherWeeklyTemplateMapper,
     slotOverrideMapper: options?.slotOverrideMapper,
     occupancyMapper: options?.teacherSlotOccupancyMapper,
     timeslotMapper: options?.timeslotMapper,
     studentProfileMapper: options?.studentProfileMapper,
+    classMapper: options?.classMapper,
   });
 
   await app.register(attendanceRoutes, {

@@ -29,6 +29,22 @@ export function formatDateOnly(val: Date | string | null | undefined): string | 
     return null;
   }
   if (val instanceof Date) {
+    if (Number.isNaN(val.getTime())) {
+      return null;
+    }
+    // node-postgres parses PostgreSQL DATE columns at local midnight (00:00:00.000);
+    // calling toISOString() in UTC+N shifts those dates backward by 1 calendar day.
+    if (
+      val.getHours() === 0 &&
+      val.getMinutes() === 0 &&
+      val.getSeconds() === 0 &&
+      val.getMilliseconds() === 0
+    ) {
+      const year = val.getFullYear();
+      const month = String(val.getMonth() + 1).padStart(2, '0');
+      const day = String(val.getDate()).padStart(2, '0');
+      return `${year}-${month}-${day}`;
+    }
     return val.toISOString().slice(0, 10);
   }
   const str = String(val).trim();

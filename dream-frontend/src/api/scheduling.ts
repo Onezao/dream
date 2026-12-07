@@ -12,8 +12,43 @@ export interface AvailabilityTeacherSummary {
   monitorProfileId: string | null;
   resignationDate: string | null;
   openSlotCount: number;
+  weeklyBookedCount: number;
+  weeklyCapacity: number;
+  taughtBefore: boolean;
   matchScore: number;
   availableByDate: Record<string, string[]>;
+}
+
+export interface PreferredScheduleSlotDto {
+  weekday: number;
+  startTime: string;
+  endTime: string;
+}
+
+export interface AvailabilityContextStudentDto {
+  id: string;
+  nickname: string;
+  status: 'ACTIVE' | 'UNBOUND';
+  tiersByPrice: Record<string, number>;
+  totalUnscheduledCount: number;
+  preferredScheduleSlots: PreferredScheduleSlotDto[];
+}
+
+export interface AvailabilityContextClassDto {
+  id: string;
+  name: string;
+  shortName: string;
+  monitorProfileId: string;
+  teacherProfileId: string | null;
+  teacherDisplayName: string | null;
+  feePointsPerLesson: number;
+  unscheduledCount: number;
+}
+
+export interface AvailabilityContextsDto {
+  students: AvailabilityContextStudentDto[];
+  classes: AvailabilityContextClassDto[];
+  activePriceTiers?: number[];
 }
 
 export interface AvailabilityBoardDto {
@@ -85,6 +120,12 @@ export async function searchSchedulingStudentCandidates(params: {
     `/api/dream/v1/scheduling/student-candidates?${qs.toString()}`
   );
   return res.data!;
+}
+
+export function getAvailabilityContexts(q?: string): Promise<AvailabilityContextsDto> {
+  return request<AvailabilityContextsDto>(
+    `/api/dream/v1/scheduling/availability-contexts${q ? `?q=${encodeURIComponent(q)}` : ''}`
+  );
 }
 
 export function getAvailabilityBoard(params: {

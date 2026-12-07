@@ -4,12 +4,15 @@ import type { FastifyPluginAsync } from 'fastify';
 import { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import {
+  AvailabilityBoardService,
+  ClassMapper,
   IsoDateSchema,
   SchedulingEngineService,
   SearchSchedulingStudentCandidatesQuerySchema,
   ShortIdSchema,
   SlotOverrideMapper,
   StudentProfileMapper,
+  TeacherPriceScheduleMapper,
   TeacherProfileMapper,
   TeacherSlotOccupancyMapper,
   TeacherWeeklyTemplateMapper,
@@ -24,12 +27,15 @@ import { SchedulingController } from '../controllers/SchedulingController.js';
 
 export interface SchedulingRouteOptions {
   schedulingEngineService?: SchedulingEngineService;
+  availabilityBoardService?: AvailabilityBoardService;
   teacherProfileMapper?: TeacherProfileMapper;
+  teacherPriceScheduleMapper?: TeacherPriceScheduleMapper;
   teacherWeeklyTemplateMapper?: TeacherWeeklyTemplateMapper;
   slotOverrideMapper?: SlotOverrideMapper;
   occupancyMapper?: TeacherSlotOccupancyMapper;
   timeslotMapper?: TimeslotMapper;
   studentProfileMapper?: StudentProfileMapper;
+  classMapper?: ClassMapper;
 }
 
 const AvailabilityBoardQuerySchema = z.object({
@@ -39,6 +45,10 @@ const AvailabilityBoardQuerySchema = z.object({
   dateFrom: IsoDateSchema.optional(),
   dateTo: IsoDateSchema.optional(),
   priceTier: z.coerce.number().int().positive().optional(),
+});
+
+const AvailabilityContextsQuerySchema = z.object({
+  q: z.string().trim().min(3).max(30).optional(),
 });
 
 const TimeslotIdParamsSchema = z.object({
@@ -82,12 +92,15 @@ export const schedulingRoutes: FastifyPluginAsync<SchedulingRouteOptions> = asyn
 ): Promise<void> => {
   const controller = new SchedulingController({
     schedulingEngineService: options?.schedulingEngineService,
+    availabilityBoardService: options?.availabilityBoardService,
     teacherProfileMapper: options?.teacherProfileMapper,
+    teacherPriceScheduleMapper: options?.teacherPriceScheduleMapper,
     teacherWeeklyTemplateMapper: options?.teacherWeeklyTemplateMapper,
     slotOverrideMapper: options?.slotOverrideMapper,
     occupancyMapper: options?.occupancyMapper,
     timeslotMapper: options?.timeslotMapper,
     studentProfileMapper: options?.studentProfileMapper,
+    classMapper: options?.classMapper,
   });
 
   const server = fastify.withTypeProvider<ZodTypeProvider>();
@@ -102,6 +115,17 @@ export const schedulingRoutes: FastifyPluginAsync<SchedulingRouteOptions> = asyn
       },
     },
     controller.getAvailabilityBoard
+  );
+
+  server.get(
+    '/scheduling/availability-contexts',
+    {
+      preHandler: [requireRole(['parent', 'monitor', 'admin'])],
+      schema: {
+        querystring: AvailabilityContextsQuerySchema,
+      },
+    },
+    controller.getAvailabilityContexts
   );
 
   server.post(

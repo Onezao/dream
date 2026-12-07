@@ -1,6 +1,7 @@
 /** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
 
 import type { QueryResultRow } from 'pg';
+import { formatDateOnly } from './teacherProfile.types.js';
 
 export type StudentGender = 'male' | 'female' | 'undisclosed';
 export type StudentProfileStatus = 'ACTIVE' | 'UNBOUND' | 'ARCHIVED';
@@ -131,16 +132,7 @@ export interface UpdateStudentProfileDbInput {
  * Formats a date or string into YYYY-MM-DD.
  */
 export function formatBirthDate(val: string | Date | null | undefined): string | null {
-  if (!val) {
-    return null;
-  }
-  if (val instanceof Date) {
-    return val.toISOString().slice(0, 10);
-  }
-  if (typeof val === 'string') {
-    return val.slice(0, 10);
-  }
-  return null;
+  return formatDateOnly(val);
 }
 
 /**

@@ -1,7 +1,7 @@
 /** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
 
 import { defineStore } from 'pinia';
-import { ref } from 'vue';
+import { ref, watch } from 'vue';
 import {
   getGroupClassWeekGrid,
   getStudentWeekGrid,
@@ -9,6 +9,13 @@ import {
   type CalendarWeekGridDto,
 } from '../api/calendar';
 import type { SchedulingBatchMode } from '../api/scheduling';
+import { getUtc8TodayIso } from '../utils/availabilityBoard';
+import {
+  checkCellBookable,
+  computeFourWeekPlans,
+  getWeekdayIso,
+  type TemplateSlotPattern,
+} from '../utils/schedulingStep2';
 
 export type CalendarViewKind = 'TEACHER' | 'STUDENT' | 'GROUP_CLASS';
 export type WeekDraftState = 'TEMPLATE' | 'FOLLOW_TEMPLATE' | 'ADJUSTED' | 'CONFLICT_PENDING';
@@ -27,11 +34,20 @@ export const useCalendarStore = defineStore('calendar', () => {
   const loading = ref(false);
   const error = ref('');
 
-  // Multi-week scheduling draft state (M3D)
+  // Multi-week scheduling draft state (Step 2)
   const draftMode = ref<SchedulingBatchMode | null>(null);
   const draftStudentId = ref('');
   const draftClassId = ref('');
   const draftPriceTier = ref<number | undefined>(undefined);
+  const draftFromAvailability = ref(false);
+  const onlyAvailable = ref(true);
+
+  const cycleGridsByWeek = ref<Record<number, CalendarWeekGridDto>>({});
+  const templateSlots = ref<TemplateSlotPattern[]>([]);
+  const weekAdjusted = ref<Record<number, boolean>>({ 2: false, 3: false, 4: false });
+  const weekManualSlots = ref<Record<number, DraftSlotItem[]>>({ 2: [], 3: [], 4: [] });
+  const selectedMakeupSlots = ref<DraftSlotItem[]>([]);
+
   const weekStates = ref<Record<number, WeekDraftState>>({
     1: 'TEMPLATE',
     2: 'FOLLOW_TEMPLATE',
@@ -46,16 +62,88 @@ export const useCalendarStore = defineStore('calendar', () => {
   });
   const flashSlotKeys = ref<string[]>([]);
 
+  function syncDraftDerivedState(todayUtc8 = getUtc8TodayIso()): void {
+    const mode = draftMode.value;
+    if (!mode) return;
+
+    if (mode === 'FIXED_4W' || mode === 'GROUP_4W') {
+      const hasAnyGrid = Object.keys(cycleGridsByWeek.value).length > 0;
+      if (!hasAnyGrid) return;
+
+      const result = computeFourWeekPlans({
+        templateSlots: templateSlots.value,
+        cycleGridsByWeek: cycleGridsByWeek.value,
+        weekAdjusted: weekAdjusted.value,
+        weekManualSlots: weekManualSlots.value,
+        isClass: mode === 'GROUP_4W',
+        isBatchMode: true,
+        todayUtc8,
+      });
+
+      draftSlotsByWeek.value = {
+        1: result.plansByWeek[1]?.slots ?? [],
+        2: result.plansByWeek[2]?.slots ?? [],
+        3: result.plansByWeek[3]?.slots ?? [],
+        4: result.plansByWeek[4]?.slots ?? [],
+      };
+      weekStates.value = {
+        1: result.plansByWeek[1]?.status ?? 'TEMPLATE',
+        2: result.plansByWeek[2]?.status ?? 'FOLLOW_TEMPLATE',
+        3: result.plansByWeek[3]?.status ?? 'FOLLOW_TEMPLATE',
+        4: result.plansByWeek[4]?.status ?? 'FOLLOW_TEMPLATE',
+      };
+      return;
+    }
+
+    if (mode === 'GROUP_MAKEUP') {
+      const nextByWeek: Record<number, DraftSlotItem[]> = { 1: [], 2: [], 3: [], 4: [] };
+      const allWeeks = Object.entries(cycleGridsByWeek.value);
+      if (allWeeks.length > 0) {
+        for (const slot of selectedMakeupSlots.value) {
+          let matchedWeek = weekIndex.value;
+          for (const [wKey, wGrid] of allWeeks) {
+            if (wGrid.days.some((d) => d.lessonDate === slot.lessonDate)) {
+              matchedWeek = Number(wKey);
+              break;
+            }
+          }
+          if (!nextByWeek[matchedWeek]) nextByWeek[matchedWeek] = [];
+          nextByWeek[matchedWeek].push(slot);
+        }
+      } else {
+        nextByWeek[weekIndex.value] = [...selectedMakeupSlots.value];
+      }
+      draftSlotsByWeek.value = nextByWeek;
+    }
+  }
+
+  watch(
+    [templateSlots, weekAdjusted, weekManualSlots, selectedMakeupSlots, cycleGridsByWeek, draftMode],
+    () => {
+      syncDraftDerivedState();
+    },
+    { deep: true }
+  );
+
   async function fetchGrid(params?: {
     kind?: CalendarViewKind;
     id?: string;
     cycleOffset?: number;
     weekIndex?: number;
   }): Promise<void> {
+    const targetChanged =
+      (params?.kind && params.kind !== viewKind.value) ||
+      (params?.id !== undefined && params.id !== targetId.value) ||
+      (params?.cycleOffset !== undefined && params.cycleOffset !== cycleOffset.value);
+
     if (params?.kind) viewKind.value = params.kind;
     if (params?.id !== undefined) targetId.value = params.id;
     if (params?.cycleOffset !== undefined) cycleOffset.value = params.cycleOffset;
     if (params?.weekIndex !== undefined) weekIndex.value = params.weekIndex;
+
+    if (targetChanged) {
+      cycleGridsByWeek.value = {};
+    }
 
     if (!targetId.value) {
       grid.value = null;
@@ -66,11 +154,17 @@ export const useCalendarStore = defineStore('calendar', () => {
     error.value = '';
     try {
       if (viewKind.value === 'TEACHER') {
-        grid.value = await getTeacherWeekGrid({
+        const fetched = await getTeacherWeekGrid({
           teacherId: targetId.value,
           cycleOffset: cycleOffset.value,
           weekIndex: weekIndex.value,
         });
+        grid.value = fetched;
+        cycleGridsByWeek.value = {
+          ...cycleGridsByWeek.value,
+          [weekIndex.value]: fetched,
+        };
+        syncDraftDerivedState();
       } else if (viewKind.value === 'STUDENT') {
         grid.value = await getStudentWeekGrid({
           studentProfileId: targetId.value,
@@ -91,16 +185,60 @@ export const useCalendarStore = defineStore('calendar', () => {
     }
   }
 
+  async function fetchAllCycleWeeks(teacherId?: string, nextCycleOffset?: number): Promise<void> {
+    if (teacherId !== undefined) {
+      viewKind.value = 'TEACHER';
+      targetId.value = teacherId;
+    }
+    if (nextCycleOffset !== undefined) {
+      cycleOffset.value = nextCycleOffset;
+    }
+    if (!targetId.value) {
+      grid.value = null;
+      cycleGridsByWeek.value = {};
+      return;
+    }
+
+    loading.value = true;
+    error.value = '';
+    try {
+      const [g1, g2, g3, g4] = await Promise.all(
+        [1, 2, 3, 4].map((w) =>
+          getTeacherWeekGrid({
+            teacherId: targetId.value,
+            cycleOffset: cycleOffset.value,
+            weekIndex: w,
+          })
+        )
+      );
+      cycleGridsByWeek.value = { 1: g1, 2: g2, 3: g3, 4: g4 };
+      grid.value = cycleGridsByWeek.value[weekIndex.value] ?? g1;
+      syncDraftDerivedState();
+    } catch (err: unknown) {
+      error.value = err instanceof Error ? err.message : 'Failed to load 4-week calendar';
+    } finally {
+      loading.value = false;
+    }
+  }
+
   function startDraft(params: {
     mode: SchedulingBatchMode;
     studentProfileId?: string;
     classId?: string;
     priceTierPoints?: number;
+    fromAvailability?: boolean;
   }): void {
     draftMode.value = params.mode;
     draftStudentId.value = params.studentProfileId ?? '';
     draftClassId.value = params.classId ?? '';
     draftPriceTier.value = params.priceTierPoints;
+    if (params.fromAvailability !== undefined) {
+      draftFromAvailability.value = params.fromAvailability;
+    }
+    templateSlots.value = [];
+    weekAdjusted.value = { 2: false, 3: false, 4: false };
+    weekManualSlots.value = { 2: [], 3: [], 4: [] };
+    selectedMakeupSlots.value = [];
     weekStates.value = {
       1: 'TEMPLATE',
       2: 'FOLLOW_TEMPLATE',
@@ -110,9 +248,93 @@ export const useCalendarStore = defineStore('calendar', () => {
     draftSlotsByWeek.value = { 1: [], 2: [], 3: [], 4: [] };
   }
 
+  function toggleTemplateSlot(weekday: number, slotStartAt: string): void {
+    const next = [...templateSlots.value];
+    const idx = next.findIndex((s) => s.weekday === weekday && s.slotStartAt === slotStartAt);
+    if (idx >= 0) {
+      next.splice(idx, 1);
+    } else {
+      next.push({ weekday, slotStartAt });
+    }
+    templateSlots.value = next;
+    syncDraftDerivedState();
+  }
+
+  function toggleWeekManualSlot(
+    week: number,
+    lessonDate: string,
+    weekday: number,
+    slotStartAt: string,
+    currentPlanSlots: DraftSlotItem[]
+  ): void {
+    if (week <= 1) {
+      toggleTemplateSlot(weekday, slotStartAt);
+      return;
+    }
+
+    const baseSlots = weekAdjusted.value[week]
+      ? [...(weekManualSlots.value[week] ?? [])]
+      : [...currentPlanSlots];
+
+    const idx = baseSlots.findIndex(
+      (s) => s.lessonDate === lessonDate && s.slotStartAt === slotStartAt
+    );
+    if (idx >= 0) {
+      baseSlots.splice(idx, 1);
+    } else {
+      baseSlots.push({ lessonDate, slotStartAt });
+    }
+
+    weekAdjusted.value = {
+      ...weekAdjusted.value,
+      [week]: true,
+    };
+    weekManualSlots.value = {
+      ...weekManualSlots.value,
+      [week]: baseSlots,
+    };
+    syncDraftDerivedState();
+  }
+
+  function toggleMakeupSlot(lessonDate: string, slotStartAt: string): void {
+    const next = [...selectedMakeupSlots.value];
+    const idx = next.findIndex(
+      (s) => s.lessonDate === lessonDate && s.slotStartAt === slotStartAt
+    );
+    if (idx >= 0) {
+      next.splice(idx, 1);
+    } else {
+      next.push({ lessonDate, slotStartAt });
+    }
+    selectedMakeupSlots.value = next;
+    syncDraftDerivedState();
+  }
+
   function toggleDraftSlot(lessonDate: string, slotStartAt: string): void {
+    if (draftMode.value === 'GROUP_MAKEUP') {
+      toggleMakeupSlot(lessonDate, slotStartAt);
+      return;
+    }
+    if (draftMode.value === 'FIXED_4W' || draftMode.value === 'GROUP_4W') {
+      const weekday =
+        grid.value?.days.find((d) => d.lessonDate === lessonDate)?.weekday ??
+        getWeekdayIso(lessonDate);
+      if (weekIndex.value <= 1) {
+        toggleTemplateSlot(weekday, slotStartAt);
+      } else {
+        toggleWeekManualSlot(
+          weekIndex.value,
+          lessonDate,
+          weekday,
+          slotStartAt,
+          draftSlotsByWeek.value[weekIndex.value] ?? []
+        );
+      }
+      return;
+    }
+
     const week = weekIndex.value;
-    const current = draftSlotsByWeek.value[week] ?? [];
+    const current = [...(draftSlotsByWeek.value[week] ?? [])];
     const idx = current.findIndex(
       (s) => s.lessonDate === lessonDate && s.slotStartAt === slotStartAt
     );
@@ -121,7 +343,7 @@ export const useCalendarStore = defineStore('calendar', () => {
     } else {
       current.push({ lessonDate, slotStartAt });
     }
-    draftSlotsByWeek.value[week] = [...current];
+    draftSlotsByWeek.value[week] = current;
     if (week > 1) {
       weekStates.value[week] = 'ADJUSTED';
     }
@@ -129,9 +351,26 @@ export const useCalendarStore = defineStore('calendar', () => {
 
   function restoreWeekToTemplate(week: number): void {
     if (week <= 1) return;
-    const templateSlots = draftSlotsByWeek.value[1] ?? [];
+    weekAdjusted.value = {
+      ...weekAdjusted.value,
+      [week]: false,
+    };
+    weekManualSlots.value = {
+      ...weekManualSlots.value,
+      [week]: [],
+    };
+
+    if (
+      (draftMode.value === 'FIXED_4W' || draftMode.value === 'GROUP_4W') &&
+      Object.keys(cycleGridsByWeek.value).length > 0
+    ) {
+      syncDraftDerivedState();
+      return;
+    }
+
+    const tplSlots = draftSlotsByWeek.value[1] ?? [];
     const dayShift = (week - 1) * 7;
-    draftSlotsByWeek.value[week] = templateSlots.map((slot) => {
+    draftSlotsByWeek.value[week] = tplSlots.map((slot) => {
       const [y, m, d] = slot.lessonDate.split('-').map(Number);
       const dt = new Date(Date.UTC(y, m - 1, d + dayShift));
       return {
@@ -142,11 +381,56 @@ export const useCalendarStore = defineStore('calendar', () => {
     weekStates.value[week] = 'FOLLOW_TEMPLATE';
   }
 
+  async function applyServerConflictHints(_errorPayload?: unknown): Promise<void> {
+    const mode = draftMode.value;
+    if (!mode || !targetId.value) return;
+
+    if (mode === 'FIXED_4W' || mode === 'GROUP_4W') {
+      await fetchAllCycleWeeks();
+      const todayUtc8 = getUtc8TodayIso();
+      const isClass = mode === 'GROUP_4W';
+      const cleanedManual: Record<number, DraftSlotItem[]> = { ...weekManualSlots.value };
+      for (const w of [2, 3, 4] as const) {
+        if (!weekAdjusted.value[w]) continue;
+        const wGrid = cycleGridsByWeek.value[w];
+        if (!wGrid) continue;
+        cleanedManual[w] = (cleanedManual[w] ?? []).filter(
+          (s) => checkCellBookable(wGrid, s.lessonDate, s.slotStartAt, isClass, false, todayUtc8).ok
+        );
+      }
+      weekManualSlots.value = cleanedManual;
+      syncDraftDerivedState(todayUtc8);
+    } else {
+      await fetchGrid();
+      if (mode === 'GROUP_MAKEUP' && grid.value) {
+        const todayUtc8 = getUtc8TodayIso();
+        const activeGrid = grid.value;
+        selectedMakeupSlots.value = selectedMakeupSlots.value.filter((s) => {
+          const inGrid = activeGrid.days.some((d) => d.lessonDate === s.lessonDate);
+          if (!inGrid) return true;
+          return checkCellBookable(activeGrid, s.lessonDate, s.slotStartAt, true, false, todayUtc8).ok;
+        });
+        syncDraftDerivedState(todayUtc8);
+      }
+    }
+  }
+
   function clearDraft(): void {
     draftMode.value = null;
     draftStudentId.value = '';
     draftClassId.value = '';
     draftPriceTier.value = undefined;
+    draftFromAvailability.value = false;
+    templateSlots.value = [];
+    weekAdjusted.value = { 2: false, 3: false, 4: false };
+    weekManualSlots.value = { 2: [], 3: [], 4: [] };
+    selectedMakeupSlots.value = [];
+    weekStates.value = {
+      1: 'TEMPLATE',
+      2: 'FOLLOW_TEMPLATE',
+      3: 'FOLLOW_TEMPLATE',
+      4: 'FOLLOW_TEMPLATE',
+    };
     draftSlotsByWeek.value = { 1: [], 2: [], 3: [], 4: [] };
   }
 
@@ -169,13 +453,25 @@ export const useCalendarStore = defineStore('calendar', () => {
     draftStudentId,
     draftClassId,
     draftPriceTier,
+    draftFromAvailability,
+    onlyAvailable,
+    cycleGridsByWeek,
+    templateSlots,
+    weekAdjusted,
+    weekManualSlots,
+    selectedMakeupSlots,
     weekStates,
     draftSlotsByWeek,
     flashSlotKeys,
     fetchGrid,
+    fetchAllCycleWeeks,
     startDraft,
+    toggleTemplateSlot,
+    toggleWeekManualSlot,
+    toggleMakeupSlot,
     toggleDraftSlot,
     restoreWeekToTemplate,
+    applyServerConflictHints,
     clearDraft,
     triggerFlashSlots,
   };

@@ -3,6 +3,7 @@
 import type { PoolClient, QueryResultRow } from 'pg';
 import { DatabaseService, generateShortUuid } from '@topeetop/shared-core';
 import { BaseMapper } from './BaseMapper.js';
+import { formatDateOnly } from '../types/teacherProfile.types.js';
 
 export type SlotOverrideType = 'TEMP_OPEN' | 'LOCKED_UNAVAILABLE' | 'LEAVE_UNAVAILABLE';
 export type SlotOverrideSourceBefore = 'TEMPLATE' | 'TEMP_OPEN';
@@ -53,10 +54,7 @@ export interface UpsertSlotOverrideDbInput {
 }
 
 function normalizeDateOnly(val: Date | string): string {
-  if (val instanceof Date) {
-    return val.toISOString().slice(0, 10);
-  }
-  return String(val).trim().slice(0, 10);
+  return formatDateOnly(val) ?? '';
 }
 
 function normalizeTimeHm(val: string): string {

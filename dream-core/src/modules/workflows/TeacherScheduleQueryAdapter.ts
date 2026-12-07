@@ -77,6 +77,7 @@ export class TeacherScheduleQueryAdapter implements TeacherScheduleQueryPort {
 
     return {
       teacherId: teacher.id,
+      displayName: teacher.displayName,
       monitorProfileId: teacher.monitorProfileId,
       status: teacher.status,
       resignationDate: teacher.resignationDate,

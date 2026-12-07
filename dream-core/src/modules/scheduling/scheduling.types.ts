@@ -4,6 +4,7 @@ import type { PoolClient } from 'pg';
 import { ApiError } from '@topeetop/shared-core';
 import { z } from 'zod';
 import type { SlotsByDayMap } from '../../db/TeacherWeeklyTemplateMapper.js';
+import type { PreferredScheduleSlot } from '../../types/studentProfile.types.js';
 import type { TimeslotLeaveState, TimeslotScheduleKind } from '../orders/orders.types.js';
 
 const MS_PER_MINUTE = 60_000;
@@ -119,6 +120,7 @@ export interface PendingPriceScheduleSummary {
 
 export interface TeacherScheduleContext {
   teacherId: string;
+  displayName?: string;
   monitorProfileId: string | null;
   status: string;
   resignationDate: string | null;
@@ -220,6 +222,68 @@ export interface CalendarWeekGridDto {
   }>;
   pendingPriceSchedule?: PendingPriceScheduleSummary | null;
   resignationDate?: string | null;
+  teacherMeta?: {
+    teacherId: string;
+    displayName: string;
+    priceTierPoints: number | null;
+    monitorProfileId: string | null;
+  } | null;
+}
+
+export interface AvailabilityBoardQuery {
+  studentProfileId?: string;
+  classId?: string;
+  mode?: 'TEMP' | 'FIXED' | 'GROUP';
+  dateFrom?: string;
+  dateTo?: string;
+  priceTier?: number;
+}
+
+export interface AvailabilityTeacherSummary {
+  teacherId: string;
+  displayName: string;
+  priceTierPoints: number | null;
+  monitorProfileId: string | null;
+  resignationDate: string | null;
+  openSlotCount: number;
+  weeklyBookedCount: number;
+  weeklyCapacity: number;
+  taughtBefore: boolean;
+  matchScore: number;
+  availableByDate: Record<string, string[]>;
+}
+
+export interface AvailabilityBoardResult {
+  dateFrom: string;
+  dateTo: string;
+  mode: 'TEMP' | 'FIXED' | 'GROUP';
+  teachers: AvailabilityTeacherSummary[];
+}
+
+export interface AvailabilityContextStudentDto {
+  id: string;
+  nickname: string;
+  status: 'ACTIVE' | 'UNBOUND';
+  tiersByPrice: Record<string, number>;
+  totalUnscheduledCount: number;
+  preferredScheduleSlots: PreferredScheduleSlot[];
+}
+
+export interface AvailabilityContextClassDto {
+  id: string;
+  name: string;
+  shortName: string;
+  monitorProfileId: string;
+  teacherProfileId: string | null;
+  teacherDisplayName: string | null;
+  feePointsPerLesson: number;
+  unscheduledCount: number;
+}
+
+export interface AvailabilityContextsResult {
+  students: AvailabilityContextStudentDto[];
+  classes: AvailabilityContextClassDto[];
+  activePriceTiers: number[];
 }
 
 export type DispatchAnomalyType =

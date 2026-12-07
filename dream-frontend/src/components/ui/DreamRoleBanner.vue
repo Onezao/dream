@@ -87,7 +87,7 @@
           @click="emit('back')"
         >
           <t-icon name="chevron-left" size="18px" />
-          <span>{{ t('common.back') }}</span>
+          <span>{{ backLabel || t('common.back') }}</span>
         </button>
         <span
           v-else
@@ -148,6 +148,7 @@ const props = withDefaults(
     role: WorkspaceRole;
     title: string;
     subtitle?: string;
+    backLabel?: string;
     initial?: string;
     showBack?: boolean;
     unreadCount?: number;
@@ -157,6 +158,7 @@ const props = withDefaults(
   }>(),
   {
     subtitle: '',
+    backLabel: '',
     initial: '',
     showBack: false,
     unreadCount: 0,

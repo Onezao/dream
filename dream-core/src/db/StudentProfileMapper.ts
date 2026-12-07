@@ -12,6 +12,7 @@ import {
   UpdateStudentProfileDbInput,
   formatBirthDate,
   mapRowToStudentProfileRecord,
+  parsePreferredScheduleSlots,
 } from '../types/studentProfile.types.js';
 
 export interface StudentProfileMinimal {
@@ -36,6 +37,34 @@ export interface OrderStudentCandidateRecord {
   id: string;
   nickname: string;
   status: 'ACTIVE' | 'UNBOUND';
+}
+
+export interface AvailabilityStudentCandidateRow extends QueryResultRow {
+  id: string;
+  nickname: string;
+  status: 'ACTIVE' | 'UNBOUND';
+  trial_owner_monitor_id: string | null;
+  preferred_schedule_slots: PreferredScheduleSlot[] | string;
+}
+
+export interface AvailabilityStudentCandidateRecord {
+  id: string;
+  nickname: string;
+  status: 'ACTIVE' | 'UNBOUND';
+  trialOwnerMonitorId: string | null;
+  preferredScheduleSlots: PreferredScheduleSlot[];
+}
+
+function mapRowToAvailabilityCandidate(
+  row: AvailabilityStudentCandidateRow
+): AvailabilityStudentCandidateRecord {
+  return {
+    id: row.id,
+    nickname: row.nickname,
+    status: row.status === 'UNBOUND' ? 'UNBOUND' : 'ACTIVE',
+    trialOwnerMonitorId: row.trial_owner_monitor_id ?? null,
+    preferredScheduleSlots: parsePreferredScheduleSlots(row.preferred_schedule_slots),
+  };
 }
 
 export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
@@ -784,6 +813,124 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
       client
     );
     return Boolean(row);
+  }
+
+  /**
+   * Lists all ACTIVE or UNBOUND non-deleted student profiles for Admin M3D availability context (zero PII).
+   */
+  async listAllActiveOrUnboundForAvailability(
+    client?: PoolClient
+  ): Promise<AvailabilityStudentCandidateRecord[]> {
+    const sql = `
+      SELECT id, nickname, status, trial_owner_monitor_id, preferred_schedule_slots
+      FROM ${this.fullTableName}
+      WHERE status IN ('ACTIVE', 'UNBOUND')
+        AND deleted_at IS NULL
+      ORDER BY LOWER(nickname) ASC, id ASC;
+    `;
+    const rows = await this.executeQuery<AvailabilityStudentCandidateRow>(sql, [], client);
+    return rows.map(mapRowToAvailabilityCandidate);
+  }
+
+  /**
+   * Lists dynamically accessible student profiles for Monitor M3D availability context (zero PII).
+   */
+  async listDynamicForMonitorAvailability(
+    monitorProfileId: string,
+    monitorAccountId: string | null,
+    client?: PoolClient
+  ): Promise<AvailabilityStudentCandidateRecord[]> {
+    const sql = `
+      SELECT sp.id, sp.nickname, sp.status, sp.trial_owner_monitor_id, sp.preferred_schedule_slots
+      FROM ${this.fullTableName} sp
+      WHERE sp.deleted_at IS NULL
+        AND (
+          (sp.status = 'UNBOUND' AND sp.trial_owner_monitor_id = $1)
+          OR (
+            sp.status = 'ACTIVE'
+            AND (
+              EXISTS (
+                SELECT 1
+                FROM dream.timeslots ts
+                JOIN dream.teacher_profiles tp
+                  ON (tp.id = ts.current_teacher_id OR tp.id = ts.original_teacher_id)
+                WHERE (ts.student_profile_id = sp.id OR ts.actual_student_profile_id = sp.id)
+                  AND ts.slot_kind = 'ONE_ON_ONE'
+                  AND ts.status <> 'CANCELLED'
+                  AND tp.monitor_profile_id = $1
+                  AND tp.deleted_at IS NULL
+                  AND (
+                    ts.lesson_date >= CURRENT_DATE - INTERVAL '90 days'
+                    OR ts.status IN ('SCHEDULED', 'UNSCHEDULED')
+                  )
+              )
+              OR (
+                $2::varchar IS NOT NULL
+                AND EXISTS (
+                  SELECT 1
+                  FROM dream.timeslots ts
+                  WHERE (ts.student_profile_id = sp.id OR ts.actual_student_profile_id = sp.id)
+                    AND ts.slot_kind = 'ONE_ON_ONE'
+                    AND ts.holder_account_id = $2
+                    AND ts.status IN ('UNSCHEDULED', 'SCHEDULED')
+                )
+              )
+            )
+          )
+        )
+      ORDER BY LOWER(sp.nickname) ASC, sp.id ASC;
+    `;
+    const rows = await this.executeQuery<AvailabilityStudentCandidateRow>(
+      sql,
+      [monitorProfileId, monitorAccountId],
+      client
+    );
+    return rows.map(mapRowToAvailabilityCandidate);
+  }
+
+  /**
+   * Searches availability student candidates by canonical nickname prefix (>= 3 chars, max 10, zero PII).
+   */
+  async searchAvailabilityCandidatesByNickname(
+    prefix: string,
+    monitorProfileId: string | null,
+    limit: number = 10,
+    client?: PoolClient
+  ): Promise<AvailabilityStudentCandidateRecord[]> {
+    const trimmed = prefix.trim();
+    if (trimmed.length < 3) {
+      return [];
+    }
+
+    const escaped = trimmed.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_');
+    const safeLimit = Math.min(Math.max(1, Math.trunc(limit)), 10);
+
+    const sql =
+      monitorProfileId !== null
+        ? `
+          SELECT id, nickname, status, trial_owner_monitor_id, preferred_schedule_slots
+          FROM ${this.fullTableName}
+          WHERE deleted_at IS NULL
+            AND (status = 'ACTIVE' OR (status = 'UNBOUND' AND trial_owner_monitor_id = $3))
+            AND LOWER(nickname) LIKE LOWER($1) || '%' ESCAPE '\\'
+          ORDER BY LOWER(nickname) ASC, id ASC
+          LIMIT $2;
+        `
+        : `
+          SELECT id, nickname, status, trial_owner_monitor_id, preferred_schedule_slots
+          FROM ${this.fullTableName}
+          WHERE deleted_at IS NULL
+            AND status IN ('ACTIVE', 'UNBOUND')
+            AND LOWER(nickname) LIKE LOWER($1) || '%' ESCAPE '\\'
+          ORDER BY LOWER(nickname) ASC, id ASC
+          LIMIT $2;
+        `;
+
+    const params: unknown[] =
+      monitorProfileId !== null ? [escaped, safeLimit, monitorProfileId] : [escaped, safeLimit];
+
+    const rows = await this.executeQuery<AvailabilityStudentCandidateRow>(sql, params, client);
+    return rows.map(mapRowToAvailabilityCandidate);
   }
 
   /**

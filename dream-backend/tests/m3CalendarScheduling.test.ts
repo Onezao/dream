@@ -5,16 +5,20 @@ process.env.NODE_ENV = 'test';
 import type { FastifyInstance } from 'fastify';
 import { ApiError } from '@topeetop/shared-core';
 import {
+  AvailabilityBoardService,
   CalendarGridService,
+  ClassMapper,
   IdentityContextService,
   SchedulingEngineService,
   SlotOverrideMapper,
   SlotOverrideService,
   StudentProfileMapper,
+  TeacherPriceScheduleMapper,
   TeacherProfileMapper,
   TeacherScheduleQueryPort,
   TeacherSlotOccupancyMapper,
   TeacherWeeklyTemplateMapper,
+  TimeSlotClock,
   TimeslotMapper,
   type CalendarWeekGridDto,
   type RoleResolutionSnapshot,
@@ -144,7 +148,7 @@ describe('M3A & M3D Calendar & Scheduling HTTP Routes', () => {
     jest.restoreAllMocks();
   });
 
-  it('enforces teacher self-view on GET /calendar/teacher-week and allows monitor', async () => {
+  it('enforces teacher self-view on GET /calendar/teacher-week and allows monitor and parent', async () => {
     const calendarGridService = new CalendarGridService();
     jest.spyOn(calendarGridService, 'getTeacherWeekGrid').mockImplementation(async (params, actor) => {
       if (actor.role === 'TEACHER' && actor.teacherProfileId !== params.teacherId) {
@@ -153,20 +157,33 @@ describe('M3A & M3D Calendar & Scheduling HTTP Routes', () => {
       return makeSampleGrid();
     });
 
-    const teacherIdentity = createMockIdentityService({
-      accountId: 'acc_tch_1',
-      primaryRole: 'teacher',
-      effectiveRoles: ['teacher'],
-      adminAccount: null,
-      monitorProfile: null,
-      teacherProfile: { id: 'tch_00000001', displayName: 'Teacher A', status: 'ACTIVE' },
+    const identityService = new IdentityContextService();
+    jest.spyOn(identityService, 'resolveRolesFromCache').mockImplementation(async (accountId) => {
+      if (accountId === 'acc_par_1') {
+        return {
+          accountId,
+          primaryRole: 'parent',
+          effectiveRoles: ['parent'],
+          adminAccount: null,
+          monitorProfile: null,
+          teacherProfile: null,
+        };
+      }
+      return {
+        accountId,
+        primaryRole: 'teacher',
+        effectiveRoles: ['teacher'],
+        adminAccount: null,
+        monitorProfile: null,
+        teacherProfile: { id: 'tch_00000001', displayName: 'Teacher A', status: 'ACTIVE' },
+      };
     });
 
     app = await buildApp({
       skipDbInit: true,
       mountAuthPlugin: false,
       mountNotificationPlugin: false,
-      identityService: teacherIdentity,
+      identityService,
       calendarGridService,
     });
 
@@ -181,6 +198,18 @@ describe('M3A & M3D Calendar & Scheduling HTTP Routes', () => {
     });
     expect(ownRes.statusCode).toBe(200);
     expect(ownRes.json().weekStartDate).toBe('2026-12-07');
+
+    const parentRes = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/calendar/teacher-week?teacherId=tch_00000001&cycleOffset=0&weekIndex=1',
+      headers: {
+        authorization: 'Bearer mock-access-token',
+        'x-account-id': 'acc_par_1',
+        'x-roles': 'parent',
+      },
+    });
+    expect(parentRes.statusCode).toBe(200);
+    expect(parentRes.json().weekStartDate).toBe('2026-12-07');
 
     const otherRes = await app.inject({
       method: 'GET',
@@ -341,6 +370,7 @@ describe('M3A & M3D Calendar & Scheduling HTTP Routes', () => {
   it('serves availability-board, batches, quick-book-and-order, and unschedule', async () => {
     const schedulingEngineService = new SchedulingEngineService();
     const teacherProfileMapper = new TeacherProfileMapper();
+    const teacherPriceScheduleMapper = new TeacherPriceScheduleMapper();
     const teacherWeeklyTemplateMapper = new TeacherWeeklyTemplateMapper();
     const slotOverrideMapper = new SlotOverrideMapper();
     const teacherSlotOccupancyMapper = new TeacherSlotOccupancyMapper();
@@ -354,8 +384,8 @@ describe('M3A & M3D Calendar & Scheduling HTTP Routes', () => {
         displayName: 'Teacher Alice',
         monitorProfileId: 'mon_00000001',
         monitorDisplayName: 'Monitor Alpha',
-        priceTierId: 'tier_18',
-        pricePoints: 18,
+        currentPriceTierId: 'tier_18',
+        priceTierPoints: 18,
         status: 'ACTIVE',
         resignationDate: null,
         resignationReason: null,
@@ -370,21 +400,28 @@ describe('M3A & M3D Calendar & Scheduling HTTP Routes', () => {
       teacherProfileId: 'tch_00000001',
       slotsByDay: {
         '1': ['09:00', '09:30'],
-        '2': [],
-        '3': [],
-        '4': [],
-        '5': [],
-        '6': [],
-        '7': [],
+        '2': ['09:00'],
+        '3': ['09:00'],
+        '4': ['09:00'],
+        '5': ['09:00'],
+        '6': ['09:00'],
+        '7': ['09:00'],
       },
       version: 0,
       updatedBy: null,
       createdAt: new Date(),
       updatedAt: new Date(),
     });
+    jest.spyOn(teacherPriceScheduleMapper, 'findAllPending').mockResolvedValue([]);
     jest.spyOn(slotOverrideMapper, 'findByTeacherInRange').mockResolvedValue([]);
     jest.spyOn(teacherSlotOccupancyMapper, 'findByTeacherInRange').mockResolvedValue([]);
     jest.spyOn(timeslotMapper, 'findTeacherLessonsInRange').mockResolvedValue([]);
+    jest
+      .spyOn(timeslotMapper, 'countWeeklyBookedByTeachers')
+      .mockResolvedValue(new Map<string, number>([['tch_00000001', 1]]));
+    jest
+      .spyOn(timeslotMapper, 'findTaughtBeforeTeacherIds')
+      .mockResolvedValue(new Set<string>(['tch_00000001']));
     jest.spyOn(studentProfileMapper, 'isOwnedByAccount').mockResolvedValue(true);
 
     jest.spyOn(schedulingEngineService, 'submitBatch').mockResolvedValue({
@@ -424,6 +461,7 @@ describe('M3A & M3D Calendar & Scheduling HTTP Routes', () => {
       identityService: monitorIdentity,
       schedulingEngineService,
       teacherProfileMapper,
+      teacherPriceScheduleMapper,
       teacherWeeklyTemplateMapper,
       slotOverrideMapper,
       teacherSlotOccupancyMapper,
@@ -433,7 +471,7 @@ describe('M3A & M3D Calendar & Scheduling HTTP Routes', () => {
 
     const boardRes = await app.inject({
       method: 'GET',
-      url: '/api/dream/v1/scheduling/availability-board?dateFrom=2026-12-07&dateTo=2026-12-07&mode=TEMP',
+      url: '/api/dream/v1/scheduling/availability-board?dateFrom=2099-01-05&dateTo=2099-01-05&mode=TEMP&studentProfileId=stu_00000001',
       headers: {
         authorization: 'Bearer mock-monitor-token',
         'x-account-id': 'acc_mon_1',
@@ -442,8 +480,29 @@ describe('M3A & M3D Calendar & Scheduling HTTP Routes', () => {
     });
     expect(boardRes.statusCode).toBe(200);
     expect(boardRes.json().teachers).toHaveLength(1);
-    expect(boardRes.json().teachers[0].openSlotCount).toBe(2);
-    expect(boardRes.json().teachers[0].availableByDate['2026-12-07']).toEqual(['09:00', '09:30']);
+    expect(boardRes.json().teachers[0]).toMatchObject({
+      teacherId: 'tch_00000001',
+      priceTierPoints: 18,
+      openSlotCount: 2,
+      weeklyBookedCount: 1,
+      weeklyCapacity: 2,
+      taughtBefore: true,
+    });
+    expect(boardRes.json().teachers[0].availableByDate['2099-01-05']).toEqual(['09:00', '09:30']);
+
+    const todayUtc8 = TimeSlotClock.getTodayDateUtc8();
+    const todayBoardRes = await app.inject({
+      method: 'GET',
+      url: `/api/dream/v1/scheduling/availability-board?dateFrom=${todayUtc8}&dateTo=${todayUtc8}&mode=TEMP`,
+      headers: {
+        authorization: 'Bearer mock-monitor-token',
+        'x-account-id': 'acc_mon_1',
+        'x-roles': 'monitor',
+      },
+    });
+    expect(todayBoardRes.statusCode).toBe(200);
+    expect(todayBoardRes.json().teachers[0].openSlotCount).toBe(0);
+    expect(todayBoardRes.json().teachers[0].availableByDate[todayUtc8]).toEqual([]);
 
     const batchRes = await app.inject({
       method: 'POST',
@@ -693,5 +752,311 @@ describe('M3A & M3D Calendar & Scheduling HTTP Routes', () => {
         teacherProfileId: null,
       }
     );
+  });
+
+  it('serves GET /scheduling/availability-contexts with role isolation and zero PII, and returns teacherMeta on GET /calendar/teacher-week', async () => {
+    const studentProfileMapper = new StudentProfileMapper();
+    const timeslotMapper = new TimeslotMapper();
+    const classMapper = new ClassMapper();
+    const teacherProfileMapper = new TeacherProfileMapper();
+
+    jest
+      .spyOn(studentProfileMapper, 'listAllActiveOrUnboundForAvailability')
+      .mockResolvedValue([
+        {
+          id: 'stu_all_0001',
+          nickname: 'AllStudent',
+          status: 'ACTIVE',
+          trialOwnerMonitorId: null,
+          preferredScheduleSlots: [],
+        },
+      ]);
+    jest
+      .spyOn(studentProfileMapper, 'listDynamicForMonitorAvailability')
+      .mockResolvedValue([
+        {
+          id: 'stu_mon_0001',
+          nickname: 'MonStudent',
+          status: 'UNBOUND',
+          trialOwnerMonitorId: 'mon_00000001',
+          preferredScheduleSlots: [{ weekday: 2, startTime: '14:00', endTime: '15:00' }],
+        },
+      ]);
+    jest
+      .spyOn(studentProfileMapper, 'searchAvailabilityCandidatesByNickname')
+      .mockResolvedValue([
+        {
+          id: 'stu_srch_001',
+          nickname: 'Marcus01',
+          status: 'ACTIVE',
+          trialOwnerMonitorId: null,
+          preferredScheduleSlots: [],
+        },
+      ]);
+    jest.spyOn(studentProfileMapper, 'listByParentAccount').mockResolvedValue([
+      {
+        id: 'stu_par_0001',
+        accountId: 'acc_par_1',
+        status: 'ACTIVE',
+        realName: 'Parent Secret Name',
+        englishName: 'Kid',
+        surnameInitial: 'P',
+        age: 8,
+        nickname: 'KidA',
+        nicknameSuffix: '',
+        gender: 'undisclosed',
+        birthDate: null,
+        avatarKey: null,
+        preferredCourseTypeIds: [],
+        archiveReasonType: null,
+        preferredScheduleSlots: [{ weekday: 6, startTime: '09:00', endTime: '10:00' }],
+        studentNote: 'private note',
+        noteVersion: 1,
+        schedulePrefVersion: 1,
+        trialOwnerMonitorId: null,
+        trialContact: 'wx_private_trial',
+        contactInfo: '13800138000',
+        classinQrKey: null,
+        claimedAt: null,
+        archivedAt: null,
+        reactivatedAt: null,
+        reactivateCount: 0,
+        lastTrialTsSettledAt: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        deletedAt: null,
+      },
+    ]);
+
+    jest
+      .spyOn(timeslotMapper, 'listUnscheduledTierSummariesByStudents')
+      .mockResolvedValue(new Map([['stu_mon_0001', { 18: 3 }]]));
+    jest
+      .spyOn(timeslotMapper, 'countUnscheduledByClasses')
+      .mockResolvedValue(new Map([['cls_00000001', 4]]));
+    jest.spyOn(classMapper, 'listByFilter').mockResolvedValue([
+      {
+        id: 'cls_00000001',
+        name: 'Starter Class',
+        shortName: 'ST-1',
+        monitorProfileId: 'mon_00000001',
+        teacherProfileId: 'tch_00000001',
+        maxStudents: 3,
+        feePointsPerLesson: 12,
+        status: 'ACTIVE',
+        hasEverOrdered: false,
+        firstScheduledAt: null,
+        autoRenewalPaused: false,
+        createdBy: 'acc_mon_1',
+        archivedAt: null,
+        dissolvedAt: null,
+        dissolveReason: null,
+        dissolveDisposition: null,
+        dissolveRemark: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        deletedAt: null,
+      },
+    ]);
+    jest.spyOn(teacherProfileMapper, 'findAllWithDetails').mockResolvedValue([
+      {
+        id: 'tch_00000001',
+        displayName: 'Teacher Alice',
+        status: 'ACTIVE',
+        priceTierPoints: 18,
+      } as never,
+    ]);
+
+    const availabilityBoardService = new AvailabilityBoardService({
+      studentProfileMapper,
+      timeslotMapper,
+      classMapper,
+      teacherProfileMapper,
+    });
+
+    const slotOverrideMapper = new SlotOverrideMapper();
+    const occupancyMapper = new TeacherSlotOccupancyMapper();
+    const calTimeslotMapper = new TimeslotMapper();
+    jest.spyOn(calTimeslotMapper, 'findTeacherLessonsInRange').mockResolvedValue([]);
+    jest.spyOn(occupancyMapper, 'findByTeacherInRange').mockResolvedValue([]);
+    jest.spyOn(slotOverrideMapper, 'findByTeacherInRange').mockResolvedValue([]);
+    const calendarGridService = new CalendarGridService({
+      timeslotMapper: calTimeslotMapper,
+      occupancyMapper,
+      slotOverrideMapper,
+      teacherScheduleQueryPort: {
+        getScheduleContext: jest.fn().mockResolvedValue({
+          teacherId: 'tch_00000001',
+          displayName: 'Teacher Alice',
+          monitorProfileId: 'mon_00000001',
+          status: 'ACTIVE',
+          resignationDate: null,
+          currentPriceTierId: 'tier_18',
+          currentPricePoints: 18,
+          pendingPriceSchedule: null,
+          weeklyTemplate: { '1': [], '2': [], '3': [], '4': [], '5': [], '6': [], '7': [] },
+        }),
+      },
+    });
+
+    const identityService = new IdentityContextService();
+    jest.spyOn(identityService, 'resolveRolesFromCache').mockImplementation(async (accountId) => {
+      if (accountId === 'acc_adm_1') {
+        return {
+          accountId,
+          primaryRole: 'admin',
+          effectiveRoles: ['admin'],
+          adminAccount: { id: 'adm_1', displayName: 'Admin One', isPermanentPrimary: true },
+          monitorProfile: null,
+          teacherProfile: null,
+        };
+      }
+      if (accountId === 'acc_mon_1') {
+        return {
+          accountId,
+          primaryRole: 'monitor',
+          effectiveRoles: ['monitor'],
+          adminAccount: null,
+          monitorProfile: { id: 'mon_00000001', displayName: 'Monitor Alpha', status: 'ACTIVE' },
+          teacherProfile: null,
+        };
+      }
+      if (accountId === 'acc_tch_1') {
+        return {
+          accountId,
+          primaryRole: 'teacher',
+          effectiveRoles: ['teacher'],
+          adminAccount: null,
+          monitorProfile: null,
+          teacherProfile: { id: 'tch_00000001', displayName: 'Teacher Alice', status: 'ACTIVE' },
+        };
+      }
+      return {
+        accountId,
+        primaryRole: 'parent',
+        effectiveRoles: ['parent'],
+        adminAccount: null,
+        monitorProfile: null,
+        teacherProfile: null,
+      };
+    });
+
+    app = await buildApp({
+      skipDbInit: true,
+      mountAuthPlugin: false,
+      mountNotificationPlugin: false,
+      identityService,
+      availabilityBoardService,
+      calendarGridService,
+    });
+
+    const teacherForbidden = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/scheduling/availability-contexts',
+      headers: {
+        authorization: 'Bearer mock-access-token',
+        'x-account-id': 'acc_tch_1',
+        'x-roles': 'teacher',
+      },
+    });
+    expect(teacherForbidden.statusCode).toBe(403);
+
+    const shortSearchRes = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/scheduling/availability-contexts?q=ab',
+      headers: {
+        authorization: 'Bearer mock-access-token',
+        'x-account-id': 'acc_mon_1',
+        'x-roles': 'monitor',
+      },
+    });
+    expect(shortSearchRes.statusCode).toBe(400);
+
+    const adminRes = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/scheduling/availability-contexts',
+      headers: {
+        authorization: 'Bearer mock-access-token',
+        'x-account-id': 'acc_adm_1',
+        'x-roles': 'admin',
+      },
+    });
+    expect(adminRes.statusCode).toBe(200);
+    expect(adminRes.json().students.map((s: { id: string }) => s.id)).toEqual(['stu_all_0001']);
+    expect(adminRes.json().classes).toHaveLength(1);
+    expect(adminRes.json().classes[0].teacherDisplayName).toBe('Teacher Alice');
+    expect(adminRes.json().activePriceTiers).toEqual([18]);
+
+    const monitorRes = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/scheduling/availability-contexts',
+      headers: {
+        authorization: 'Bearer mock-access-token',
+        'x-account-id': 'acc_mon_1',
+        'x-roles': 'monitor',
+      },
+    });
+    expect(monitorRes.statusCode).toBe(200);
+    expect(monitorRes.json().students[0].id).toBe('stu_mon_0001');
+    expect(monitorRes.json().students[0].tiersByPrice).toEqual({ '18': 3 });
+
+    const monitorSearchRes = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/scheduling/availability-contexts?q=Mar',
+      headers: {
+        authorization: 'Bearer mock-access-token',
+        'x-account-id': 'acc_mon_1',
+        'x-roles': 'monitor',
+      },
+    });
+    expect(monitorSearchRes.statusCode).toBe(200);
+    expect(monitorSearchRes.json().students.map((s: { id: string }) => s.id)).toEqual([
+      'stu_srch_001',
+    ]);
+
+    const parentRes = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/scheduling/availability-contexts',
+      headers: {
+        authorization: 'Bearer mock-access-token',
+        'x-account-id': 'acc_par_1',
+        'x-roles': 'parent',
+      },
+    });
+    expect(parentRes.statusCode).toBe(200);
+    expect(parentRes.json().classes).toEqual([]);
+    expect(parentRes.json().students).toEqual([
+      {
+        id: 'stu_par_0001',
+        nickname: 'KidA',
+        status: 'ACTIVE',
+        tiersByPrice: {},
+        totalUnscheduledCount: 0,
+        preferredScheduleSlots: [{ weekday: 6, startTime: '09:00', endTime: '10:00' }],
+      },
+    ]);
+    const parentRaw = parentRes.body;
+    expect(parentRaw).not.toContain('realName');
+    expect(parentRaw).not.toContain('contactInfo');
+    expect(parentRaw).not.toContain('trialContact');
+    expect(parentRaw).not.toContain('Parent Secret Name');
+    expect(parentRaw).not.toContain('13800138000');
+
+    const weekRes = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/calendar/teacher-week?teacherId=tch_00000001&cycleOffset=0&weekIndex=1',
+      headers: {
+        authorization: 'Bearer mock-access-token',
+        'x-account-id': 'acc_mon_1',
+        'x-roles': 'monitor',
+      },
+    });
+    expect(weekRes.statusCode).toBe(200);
+    expect(weekRes.json().teacherMeta).toEqual({
+      teacherId: 'tch_00000001',
+      displayName: 'Teacher Alice',
+      priceTierPoints: 18,
+      monitorProfileId: 'mon_00000001',
+    });
   });
 });

@@ -2,7 +2,9 @@
 
 import type { DatabaseService } from '@topeetop/shared-core';
 import type { PoolClient } from 'pg';
+import { StudentProfileMapper, TimeslotMapper } from '../../src/db/index.js';
 import {
+  AvailabilityBoardService,
   CalendarGridService,
   ScheduleHoldService,
   SchedulingEngineService,
@@ -719,6 +721,7 @@ describe('TeacherScheduleQueryAdapter', () => {
     const teacherProfileMapper = {
       findById: jest.fn().mockResolvedValue({
         id: 'tch_1',
+        displayName: 'Teacher Alice',
         monitorProfileId: 'mon_1',
         status: 'ACTIVE',
         resignationDate: '2026-12-31',
@@ -762,6 +765,7 @@ describe('TeacherScheduleQueryAdapter', () => {
     const ctx = await adapter.getScheduleContext('tch_1');
     expect(ctx).toEqual({
       teacherId: 'tch_1',
+      displayName: 'Teacher Alice',
       monitorProfileId: 'mon_1',
       status: 'ACTIVE',
       resignationDate: '2026-12-31',
@@ -925,5 +929,853 @@ describe('TeacherScheduleQueryAdapter', () => {
       expect(record.lastPaidHolderType).toBeUndefined();
       expect(record.lastPaidHolderName).toBeUndefined();
     }
+  });
+});
+
+describe('M3D Availability Board Mappers, Calendar teacherMeta & AvailabilityBoardService', () => {
+  it('TimeslotMapper batch aggregates unscheduled 1v1 tier summaries and group class counts via DI mockDb', async () => {
+    const executeQuery = jest.fn();
+    const mockDb = { executeQuery, getOne: jest.fn() } as unknown as DatabaseService;
+    const mapper = new TimeslotMapper(mockDb);
+
+    expect(await mapper.listUnscheduledTierSummariesByStudents([])).toEqual(new Map());
+    expect(await mapper.countUnscheduledByClasses([])).toEqual(new Map());
+    expect(executeQuery).not.toHaveBeenCalled();
+
+    executeQuery.mockResolvedValueOnce([
+      { student_profile_id: 'stu_1', price_tier_points: 18, cnt: 3 },
+      { student_profile_id: 'stu_1', price_tier_points: 24, cnt: 2 },
+      { student_profile_id: 'stu_2', price_tier_points: 18, cnt: 1 },
+    ]);
+    const tierMap = await mapper.listUnscheduledTierSummariesByStudents(['stu_1', 'stu_2']);
+    expect(executeQuery).toHaveBeenCalledTimes(1);
+    expect(executeQuery.mock.calls[0][0]).toContain('FROM dream.timeslots');
+    expect(executeQuery.mock.calls[0][0]).toContain("status = 'UNSCHEDULED'");
+    expect(executeQuery.mock.calls[0][0]).toContain("slot_kind = 'ONE_ON_ONE'");
+    expect(tierMap.get('stu_1')).toEqual({ 18: 3, 24: 2 });
+    expect(tierMap.get('stu_2')).toEqual({ 18: 1 });
+
+    executeQuery.mockResolvedValueOnce([
+      { class_id: 'cls_1', cnt: 6 },
+      { class_id: 'cls_2', cnt: 2 },
+    ]);
+    const classCounts = await mapper.countUnscheduledByClasses(['cls_1', 'cls_2']);
+    expect(executeQuery).toHaveBeenCalledTimes(2);
+    expect(executeQuery.mock.calls[1][0]).toContain('FROM dream.timeslots');
+    expect(executeQuery.mock.calls[1][0]).toContain("slot_kind = 'GROUP'");
+    expect(classCounts.get('cls_1')).toBe(6);
+    expect(classCounts.get('cls_2')).toBe(2);
+  });
+
+  it('StudentProfileMapper availability methods project zero PII and enforce prefix/monitor scopes via DI mockDb', async () => {
+    const executeQuery = jest.fn();
+    const mockDb = { executeQuery, getOne: jest.fn() } as unknown as DatabaseService;
+    const mapper = new StudentProfileMapper(mockDb);
+
+    // < 3 chars returns [] without querying DB
+    expect(await mapper.searchAvailabilityCandidatesByNickname('ab', null)).toEqual([]);
+    expect(executeQuery).not.toHaveBeenCalled();
+
+    executeQuery.mockResolvedValueOnce([
+      {
+        id: 'stu_a',
+        nickname: 'Alpha01',
+        status: 'ACTIVE',
+        trial_owner_monitor_id: null,
+        preferred_schedule_slots: [{ weekday: 1, startTime: '09:00', endTime: '10:00' }],
+      },
+    ]);
+    const allRes = await mapper.listAllActiveOrUnboundForAvailability();
+    expect(executeQuery.mock.calls[0][0]).toContain('FROM dream.student_profiles');
+    expect(executeQuery.mock.calls[0][0]).not.toContain('real_name');
+    expect(executeQuery.mock.calls[0][0]).not.toContain('contact_info');
+    expect(executeQuery.mock.calls[0][0]).not.toContain('trial_contact');
+    expect(allRes).toEqual([
+      {
+        id: 'stu_a',
+        nickname: 'Alpha01',
+        status: 'ACTIVE',
+        trialOwnerMonitorId: null,
+        preferredScheduleSlots: [{ weekday: 1, startTime: '09:00', endTime: '10:00' }],
+      },
+    ]);
+
+    executeQuery.mockResolvedValueOnce([
+      {
+        id: 'stu_b',
+        nickname: 'Beta01',
+        status: 'UNBOUND',
+        trial_owner_monitor_id: 'mon_1',
+        preferred_schedule_slots: [],
+      },
+    ]);
+    const dynRes = await mapper.listDynamicForMonitorAvailability('mon_1', 'acc_mon_1');
+    expect(executeQuery.mock.calls[1][0]).toContain('dream.timeslots');
+    expect(executeQuery.mock.calls[1][0]).toContain('dream.teacher_profiles');
+    expect(executeQuery.mock.calls[1][1]).toEqual(['mon_1', 'acc_mon_1']);
+    expect(dynRes[0].trialOwnerMonitorId).toBe('mon_1');
+
+    executeQuery.mockResolvedValueOnce([]);
+    await mapper.searchAvailabilityCandidatesByNickname(' Al%_\\ ', 'mon_1', 25);
+    expect(executeQuery.mock.calls[2][0]).toContain('trial_owner_monitor_id = $3');
+    expect(executeQuery.mock.calls[2][1]).toEqual(['Al\\%\\_\\\\', 10, 'mon_1']);
+  });
+
+  it('CalendarGridService.getTeacherWeekGrid enriches teacherMeta from TeacherScheduleContext', async () => {
+    const service = new CalendarGridService({
+      timeslotMapper: { findTeacherLessonsInRange: jest.fn().mockResolvedValue([]) } as never,
+      occupancyMapper: { findByTeacherInRange: jest.fn().mockResolvedValue([]) } as never,
+      slotOverrideMapper: { findByTeacherInRange: jest.fn().mockResolvedValue([]) } as never,
+      teacherScheduleQueryPort: {
+        getScheduleContext: jest.fn().mockResolvedValue(
+          makeTeacherCtx({
+            teacherId: 'tch_meta',
+            displayName: 'Teacher Meta',
+            currentPricePoints: 24,
+            monitorProfileId: 'mon_9',
+          })
+        ),
+      },
+      now: () => new Date('2026-12-01T02:00:00.000Z').getTime(),
+    });
+
+    const grid = await service.getTeacherWeekGrid(
+      { teacherId: 'tch_meta', cycleOffset: 0, weekIndex: 4, anchorDate: '2026-11-09' },
+      { accountId: 'acc_mon', role: 'MONITOR', monitorProfileId: 'mon_9' }
+    );
+    expect(grid.teacherMeta).toEqual({
+      teacherId: 'tch_meta',
+      displayName: 'Teacher Meta',
+      priceTierPoints: 24,
+      monitorProfileId: 'mon_9',
+    });
+  });
+
+  it('AvailabilityBoardService enforces today+past cutoff, calculates weeklyCapacity/weeklyBookedCount/taughtBefore, and sorts deterministically', async () => {
+    // 2026-12-07 10:00 UTC+8 (Monday)
+    const fixedNow = () => new Date('2026-12-07T02:00:00.000Z').getTime();
+
+    const teacherProfileMapper = {
+      findAllWithDetails: jest.fn().mockResolvedValue([
+        {
+          id: 'tch_1',
+          displayName: 'Teacher One',
+          monitorProfileId: 'mon_1',
+          priceTierPoints: 18,
+          status: 'ACTIVE',
+          resignationDate: null,
+        },
+        {
+          id: 'tch_2',
+          displayName: 'Teacher Two',
+          monitorProfileId: 'mon_1',
+          priceTierPoints: 18,
+          status: 'ACTIVE',
+          resignationDate: '2026-12-09',
+        },
+        {
+          id: 'tch_inactive',
+          displayName: 'Teacher Inactive',
+          monitorProfileId: 'mon_1',
+          priceTierPoints: 18,
+          status: 'ON_LEAVE',
+          resignationDate: null,
+        },
+      ]),
+    };
+
+    const teacherWeeklyTemplateMapper = {
+      findByTeacherId: jest.fn().mockImplementation(async (id: string) => ({
+        teacherProfileId: id,
+        slotsByDay: {
+          '1': ['09:00', '09:30'], // 2026-12-07 (today -> cutoff!)
+          '2': id === 'tch_1' ? ['10:00'] : ['10:00', '10:30', '11:00'], // 2026-12-08 (tomorrow)
+          '3': ['14:00'], // 2026-12-09 (tch_2 resigned)
+          '4': [],
+          '5': [],
+          '6': [],
+          '7': [],
+        },
+      })),
+    };
+
+    const slotOverrideMapper = {
+      findByTeacherInRange: jest.fn().mockImplementation(async (id: string) =>
+        id === 'tch_1'
+          ? [
+              {
+                teacherId: 'tch_1',
+                lessonDate: '2026-12-08',
+                slotStartAt: '15:00',
+                overrideType: 'TEMP_OPEN',
+              },
+            ]
+          : []
+      ),
+    };
+
+    const occupancyMapper = {
+      findByTeacherInRange: jest.fn().mockResolvedValue([]),
+    };
+
+    const timeslotMapper = {
+      countWeeklyBookedByTeachers: jest.fn().mockResolvedValue(
+        new Map<string, number>([
+          ['tch_1', 2],
+          ['tch_2', 1],
+        ])
+      ),
+      findTaughtBeforeTeacherIds: jest.fn().mockResolvedValue(new Set<string>(['tch_1'])),
+      findTeacherLessonsInRange: jest.fn().mockImplementation(async (id: string) =>
+        id === 'tch_2'
+          ? [
+              {
+                id: 'ts_booked',
+                slotKind: 'ONE_ON_ONE',
+                lessonDate: '2026-12-08',
+                slotStartAt: '10:00',
+              },
+            ]
+          : []
+      ),
+    };
+
+    const studentProfileMapper = {
+      isOwnedByAccount: jest.fn().mockResolvedValue(false),
+    };
+
+    const teacherPriceScheduleMapper = {
+      findAllPending: jest.fn().mockResolvedValue([]),
+    };
+
+    const service = new AvailabilityBoardService({
+      teacherProfileMapper: teacherProfileMapper as never,
+      teacherPriceScheduleMapper: teacherPriceScheduleMapper as never,
+      teacherWeeklyTemplateMapper: teacherWeeklyTemplateMapper as never,
+      slotOverrideMapper: slotOverrideMapper as never,
+      occupancyMapper: occupancyMapper as never,
+      timeslotMapper: timeslotMapper as never,
+      studentProfileMapper: studentProfileMapper as never,
+      now: fixedNow,
+    });
+
+    await expect(
+      service.getAvailabilityBoard(
+        { dateFrom: '2026-12-07', dateTo: '2026-12-09' },
+        { accountId: 'acc_t1', role: 'TEACHER', teacherProfileId: 'tch_1' }
+      )
+    ).rejects.toMatchObject({ statusCode: 403, errorCode: 'FORBIDDEN' });
+
+    await expect(
+      service.getAvailabilityBoard(
+        { studentProfileId: 'stu_other' },
+        { accountId: 'acc_p1', role: 'PARENT' }
+      )
+    ).rejects.toMatchObject({ statusCode: 403, errorCode: 'FORBIDDEN' });
+
+    await expect(
+      service.getAvailabilityBoard(
+        { dateFrom: '2026-12-09', dateTo: '2026-12-07' },
+        { accountId: 'acc_mon', role: 'MONITOR', monitorProfileId: 'mon_1' }
+      )
+    ).rejects.toMatchObject({ statusCode: 400, errorCode: 'INVALID_DATE_RANGE' });
+
+    const board = await service.getAvailabilityBoard(
+      { studentProfileId: 'stu_1', dateFrom: '2026-12-07', dateTo: '2026-12-09', priceTier: 18 },
+      { accountId: 'acc_mon', role: 'MONITOR', monitorProfileId: 'mon_1' }
+    );
+
+    expect(board.teachers).toHaveLength(2);
+    // tch_1 sorted first because taughtBefore=true even though tch_2 may have same openSlotCount
+    expect(board.teachers[0].teacherId).toBe('tch_1');
+    expect(board.teachers[0].taughtBefore).toBe(true);
+    expect(board.teachers[0].weeklyBookedCount).toBe(2);
+    // 2026-12-07 (2 template) + 2026-12-08 (1 template + 1 TEMP_OPEN) + 2026-12-09 (1 template) = 5
+    expect(board.teachers[0].weeklyCapacity).toBe(5);
+    // Today 2026-12-07 is []
+    expect(board.teachers[0].availableByDate['2026-12-07']).toEqual([]);
+    expect(board.teachers[0].availableByDate['2026-12-08']).toEqual(['10:00', '15:00']);
+    expect(board.teachers[0].availableByDate['2026-12-09']).toEqual(['14:00']);
+    expect(board.teachers[0].openSlotCount).toBe(3);
+
+    expect(board.teachers[1].teacherId).toBe('tch_2');
+    expect(board.teachers[1].taughtBefore).toBe(false);
+    expect(board.teachers[1].weeklyBookedCount).toBe(1);
+    expect(board.teachers[1].availableByDate['2026-12-07']).toEqual([]);
+    expect(board.teachers[1].availableByDate['2026-12-08']).toEqual(['10:30', '11:00']);
+    expect(board.teachers[1].availableByDate['2026-12-09']).toEqual([]);
+    expect(board.teachers[1].openSlotCount).toBe(2);
+  });
+
+  it('AvailabilityBoardService excludes dates >= pendingPriceSchedule.effectiveDate to stay consistent with Step 2 CROSS_PRICE_CYCLE_FORBIDDEN', async () => {
+    const fixedNow = () => new Date('2026-12-07T02:00:00.000Z').getTime();
+    const teacherProfileMapper = {
+      findAllWithDetails: jest.fn().mockResolvedValue([
+        {
+          id: 'tch_partial',
+          displayName: 'Teacher Partial',
+          status: 'ACTIVE',
+          priceTierPoints: 18,
+          monitorProfileId: 'mon_1',
+          resignationDate: null,
+        },
+        {
+          id: 'tch_due_today',
+          displayName: 'Domer',
+          status: 'ACTIVE',
+          priceTierPoints: 18,
+          monitorProfileId: 'mon_1',
+          resignationDate: null,
+        },
+      ]),
+    };
+
+    const teacherPriceScheduleMapper = {
+      findAllPending: jest.fn().mockResolvedValue([
+        {
+          id: 'tps_partial',
+          teacherProfileId: 'tch_partial',
+          fromPriceTierId: 'prt_18',
+          toPriceTierId: 'prt_21',
+          effectiveDate: '2026-12-09',
+          status: 'PENDING',
+        },
+        {
+          id: 'tps_due_today',
+          teacherProfileId: 'tch_due_today',
+          fromPriceTierId: 'prt_18',
+          toPriceTierId: 'prt_21',
+          effectiveDate: '2026-12-07',
+          status: 'PENDING',
+        },
+      ]),
+    };
+
+    const teacherWeeklyTemplateMapper = {
+      findByTeacherId: jest.fn().mockImplementation(async (teacherId: string) => ({
+        teacherId,
+        slotsByDay: {
+          '1': ['09:00'],
+          '2': ['10:00'],
+          '3': ['14:00', '14:30'],
+          '4': ['15:00'],
+          '5': [],
+          '6': [],
+          '7': [],
+        },
+      })),
+    };
+
+    const service = new AvailabilityBoardService({
+      teacherProfileMapper: teacherProfileMapper as never,
+      teacherPriceScheduleMapper: teacherPriceScheduleMapper as never,
+      teacherWeeklyTemplateMapper: teacherWeeklyTemplateMapper as never,
+      slotOverrideMapper: { findByTeacherInRange: jest.fn().mockResolvedValue([]) } as never,
+      occupancyMapper: { findByTeacherInRange: jest.fn().mockResolvedValue([]) } as never,
+      timeslotMapper: {
+        countWeeklyBookedByTeachers: jest.fn().mockResolvedValue(new Map()),
+        listTaughtBeforeTeacherIds: jest.fn().mockResolvedValue(new Set()),
+        findTeacherLessonsInRange: jest.fn().mockResolvedValue([]),
+      } as never,
+      studentProfileMapper: { isOwnedByAccount: jest.fn().mockResolvedValue(false) } as never,
+      now: fixedNow, // 2026-12-07
+    });
+
+    const board = await service.getAvailabilityBoard(
+      { dateFrom: '2026-12-07', dateTo: '2026-12-10', mode: 'TEMP' },
+      { accountId: 'acc_adm', role: 'ADMIN' }
+    );
+
+    const partial = board.teachers.find((t) => t.teacherId === 'tch_partial');
+    expect(partial?.availableByDate['2026-12-07']).toEqual([]);
+    expect(partial?.availableByDate['2026-12-08']).toEqual(['10:00']);
+    // 2026-12-09 and 2026-12-10 are >= effectiveDate (2026-12-09), blocked like Step 2
+    expect(partial?.availableByDate['2026-12-09']).toEqual([]);
+    expect(partial?.availableByDate['2026-12-10']).toEqual([]);
+    expect(partial?.openSlotCount).toBe(1);
+    expect(partial?.weeklyCapacity).toBe(2); // 12-07 (1) + 12-08 (1)
+
+    const dueToday = board.teachers.find((t) => t.teacherId === 'tch_due_today');
+    expect(dueToday?.openSlotCount).toBe(0);
+    expect(dueToday?.weeklyCapacity).toBe(0);
+    expect(dueToday?.availableByDate).toEqual({
+      '2026-12-07': [],
+      '2026-12-08': [],
+      '2026-12-09': [],
+      '2026-12-10': [],
+    });
+  });
+
+  it('AvailabilityBoardService.getAvailabilityContexts enforces role isolation, sorting, and zero PII', async () => {
+    const studentProfileMapper = {
+      listAllActiveOrUnboundForAvailability: jest.fn().mockResolvedValue([
+        {
+          id: 'stu_z',
+          nickname: 'Zack',
+          status: 'ACTIVE',
+          trialOwnerMonitorId: null,
+          preferredScheduleSlots: [],
+        },
+        {
+          id: 'stu_a',
+          nickname: 'Alice',
+          status: 'UNBOUND',
+          trialOwnerMonitorId: 'mon_1',
+          preferredScheduleSlots: [],
+        },
+      ]),
+      listDynamicForMonitorAvailability: jest.fn().mockResolvedValue([
+        {
+          id: 'stu_zero',
+          nickname: 'Aaron',
+          status: 'ACTIVE',
+          trialOwnerMonitorId: null,
+          preferredScheduleSlots: [],
+        },
+        {
+          id: 'stu_has',
+          nickname: 'Zoe',
+          status: 'ACTIVE',
+          trialOwnerMonitorId: null,
+          preferredScheduleSlots: [],
+        },
+      ]),
+      searchAvailabilityCandidatesByNickname: jest.fn().mockResolvedValue([
+        {
+          id: 'stu_srch',
+          nickname: 'Marcus',
+          status: 'ACTIVE',
+          trialOwnerMonitorId: null,
+          preferredScheduleSlots: [],
+        },
+      ]),
+      listByParentAccount: jest.fn().mockResolvedValue([
+        {
+          id: 'stu_p1',
+          nickname: 'KidOne',
+          status: 'ACTIVE',
+          realName: 'Sensitive Real Name',
+          contactInfo: '13800138000',
+          trialContact: 'wx_secret',
+          preferredScheduleSlots: [{ weekday: 6, startTime: '10:00', endTime: '11:00' }],
+        },
+        {
+          id: 'stu_p_arch',
+          nickname: 'KidPaused',
+          status: 'ARCHIVED',
+          preferredScheduleSlots: [],
+        },
+      ]),
+    };
+
+    const timeslotMapper = {
+      listUnscheduledTierSummariesByStudents: jest
+        .fn()
+        .mockImplementation(async (ids: string[]) => {
+          const m = new Map<string, Record<number, number>>();
+          if (ids.includes('stu_has')) {
+            m.set('stu_has', { 18: 4, 24: 1 });
+          }
+          if (ids.includes('stu_p1')) {
+            m.set('stu_p1', { 18: 2 });
+          }
+          return m;
+        }),
+      countUnscheduledByClasses: jest.fn().mockResolvedValue(new Map([['cls_1', 5]])),
+    };
+
+    const classMapper = {
+      listByFilter: jest.fn().mockResolvedValue([
+        {
+          id: 'cls_1',
+          name: 'Reading Group A',
+          shortName: 'RG-A',
+          monitorProfileId: 'mon_1',
+          teacherProfileId: 'tch_1',
+          feePointsPerLesson: 12,
+        },
+      ]),
+    };
+
+    const teacherProfileMapper = {
+      findAllWithDetails: jest.fn().mockResolvedValue([
+        { id: 'tch_1', displayName: 'Teacher Alice' },
+      ]),
+    };
+
+    const priceTierMapper = {
+      listActive: jest.fn().mockResolvedValue([
+        { id: 'pt_21', points: 21 },
+        { id: 'pt_16', points: 16 },
+        { id: 'pt_16_dup', points: 16 },
+      ]),
+    };
+
+    const service = new AvailabilityBoardService({
+      studentProfileMapper: studentProfileMapper as never,
+      timeslotMapper: timeslotMapper as never,
+      classMapper: classMapper as never,
+      teacherProfileMapper: teacherProfileMapper as never,
+      priceTierMapper: priceTierMapper as never,
+    });
+
+    await expect(
+      service.getAvailabilityContexts({}, { accountId: 'acc_t1', role: 'TEACHER' })
+    ).rejects.toMatchObject({ statusCode: 403, errorCode: 'FORBIDDEN' });
+
+    // MONITOR default: students with totalUnscheduledCount > 0 sorted first
+    const monCtx = await service.getAvailabilityContexts(
+      {},
+      { accountId: 'acc_m1', role: 'MONITOR', monitorProfileId: 'mon_1' }
+    );
+    expect(monCtx.activePriceTiers).toEqual([16, 21]);
+    expect(monCtx.students.map((s) => s.id)).toEqual(['stu_has', 'stu_zero']);
+    expect(monCtx.students[0].tiersByPrice).toEqual({ '18': 4, '24': 1 });
+    expect(monCtx.students[0].totalUnscheduledCount).toBe(5);
+    expect(monCtx.classes).toEqual([
+      {
+        id: 'cls_1',
+        name: 'Reading Group A',
+        shortName: 'RG-A',
+        monitorProfileId: 'mon_1',
+        teacherProfileId: 'tch_1',
+        teacherDisplayName: 'Teacher Alice',
+        feePointsPerLesson: 12,
+        unscheduledCount: 5,
+      },
+    ]);
+
+    // MONITOR search q >= 3
+    const monSearch = await service.getAvailabilityContexts(
+      { q: 'Mar' },
+      { accountId: 'acc_m1', role: 'MONITOR', monitorProfileId: 'mon_1' }
+    );
+    expect(studentProfileMapper.searchAvailabilityCandidatesByNickname).toHaveBeenCalledWith(
+      'Mar',
+      'mon_1',
+      10
+    );
+    expect(monSearch.students.map((s) => s.id)).toEqual(['stu_srch']);
+
+    // ADMIN A-Z sort
+    const adminCtx = await service.getAvailabilityContexts(
+      {},
+      { accountId: 'acc_adm', role: 'ADMIN' }
+    );
+    expect(adminCtx.students.map((s) => s.id)).toEqual(['stu_a', 'stu_z']);
+
+    // PARENT: own ACTIVE kids, zero classes, zero PII
+    const parentCtx = await service.getAvailabilityContexts(
+      {},
+      { accountId: 'acc_p1', role: 'PARENT' }
+    );
+    expect(parentCtx.classes).toEqual([]);
+    expect(parentCtx.students).toEqual([
+      {
+        id: 'stu_p1',
+        nickname: 'KidOne',
+        status: 'ACTIVE',
+        tiersByPrice: { '18': 2 },
+        totalUnscheduledCount: 2,
+        preferredScheduleSlots: [{ weekday: 6, startTime: '10:00', endTime: '11:00' }],
+      },
+    ]);
+    const serialized = JSON.stringify(parentCtx);
+    expect(serialized).not.toContain('Sensitive Real Name');
+    expect(serialized).not.toContain('13800138000');
+    expect(serialized).not.toContain('wx_secret');
+  });
+
+  it('TimeslotMapper.lockUnscheduled1v1ForTempCrossTier orders preferred tier first then FIFO across tiers via DI mockDb', async () => {
+    const query = jest.fn().mockResolvedValue({
+      rows: [
+        {
+          id: 'ts_21',
+          slot_kind: 'ONE_ON_ONE',
+          status: 'UNSCHEDULED',
+          order_id: 'ord_21',
+          student_profile_id: 'stu_1',
+          class_id: null,
+          holder_account_id: 'acc_mon',
+          price_tier_points: 21,
+          extra_prep_fee_points: 0,
+          total_points: 21,
+          created_at: new Date(),
+          updated_at: new Date(),
+        },
+      ],
+    });
+    const client = { query } as unknown as PoolClient;
+    const mapper = new TimeslotMapper();
+
+    const rows = await mapper.lockUnscheduled1v1ForTempCrossTier('stu_1', 16, 1, client);
+    expect(query).toHaveBeenCalledTimes(1);
+    const [sql, params] = query.mock.calls[0];
+    expect(sql).toContain('FROM dream.timeslots');
+    expect(sql).toContain("status = 'UNSCHEDULED'");
+    expect(sql).toContain("slot_kind = 'ONE_ON_ONE'");
+    expect(sql).toContain('CASE WHEN $2::int IS NOT NULL AND price_tier_points = $2 THEN 0 ELSE 1 END ASC');
+    expect(sql).toContain('FOR UPDATE');
+    expect(params).toEqual(['stu_1', 16, 1]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].priceTierPoints).toBe(21);
+  });
+
+  it('SchedulingEngineService.submitBatch uses cross-tier lock for MONITOR/ADMIN TEMP_1V1 and strict lock for PARENT TEMP_1V1 and FIXED_4W', async () => {
+    const { db, client } = createFakeDb();
+    const fixedNow = () => new Date('2026-12-01T02:00:00.000Z').getTime();
+
+    const makeEngine = () => {
+      const timeslotMapper = {
+        hasStudent1v1Conflict: jest.fn().mockResolvedValue(false),
+        lockUnscheduled1v1ForTempCrossTier: jest
+          .fn()
+          .mockResolvedValue([makeTimeslot({ id: 'ts_21', status: 'UNSCHEDULED', priceTierPoints: 21, totalPoints: 21 })]),
+        lockUnscheduled1v1ForScheduling: jest
+          .fn()
+          .mockResolvedValue([makeTimeslot({ id: 'ts_16', status: 'UNSCHEDULED', priceTierPoints: 16, totalPoints: 16 })]),
+        markScheduled: jest.fn().mockResolvedValue(makeTimeslot()),
+        countEffectiveByStudent: jest.fn().mockResolvedValue(2),
+      };
+      const engine = new SchedulingEngineService({
+        db,
+        scheduleBatchTaskMapper: {
+          findByIdempotencyKey: jest.fn().mockResolvedValue(null),
+          insert: jest.fn().mockResolvedValue({ id: 'bat_1' }),
+        } as never,
+        studentProfileMapper: {
+          findByIdForUpdate: jest.fn().mockResolvedValue({ id: 'stu_1' }),
+          isOwnedByAccount: jest.fn().mockResolvedValue(true),
+        } as never,
+        slotOverrideMapper: { lockByTeacherSlots: jest.fn().mockResolvedValue([]) } as never,
+        classStudentMapper: { listActiveClassIdsByStudent: jest.fn().mockResolvedValue([]) } as never,
+        occupancyMapper: {
+          hasStudent1v1HoldConflict: jest.fn().mockResolvedValue(false),
+          insertOccupanciesStrict: jest.fn().mockResolvedValue([]),
+        } as never,
+        timeslotMapper: timeslotMapper as never,
+        entityStateLogMapper: { append: jest.fn() } as never,
+        teacherScheduleQueryPort: {
+          getScheduleContext: jest.fn().mockResolvedValue(
+            makeTeacherCtx({ currentPriceTierId: 'tier_16', currentPricePoints: 16 })
+          ),
+        },
+        now: fixedNow,
+      });
+      return { engine, timeslotMapper };
+    };
+
+    // 1. MONITOR TEMP_1V1 uses cross-tier lock (teacher is 16 pts, student credit is 21 pts)
+    const monCase = makeEngine();
+    const monRes = await monCase.engine.submitBatch(
+      {
+        mode: 'TEMP_1V1',
+        teacherId: 'tch_1',
+        studentProfileId: 'stu_1',
+        priceTierPoints: 21,
+        slots: [{ lessonDate: '2026-12-02', slotStartAt: '09:00' }],
+      },
+      { accountId: 'acc_mon', role: 'MONITOR', monitorProfileId: 'mon_1' }
+    );
+    expect(monRes.scheduledCount).toBe(1);
+    expect(monCase.timeslotMapper.lockUnscheduled1v1ForTempCrossTier).toHaveBeenCalledWith(
+      'stu_1',
+      21,
+      1,
+      client
+    );
+    expect(monCase.timeslotMapper.lockUnscheduled1v1ForScheduling).not.toHaveBeenCalled();
+
+    // 2. ADMIN TEMP_1V1 uses cross-tier lock
+    const admCase = makeEngine();
+    await admCase.engine.submitBatch(
+      {
+        mode: 'TEMP_1V1',
+        teacherId: 'tch_1',
+        studentProfileId: 'stu_1',
+        slots: [{ lessonDate: '2026-12-02', slotStartAt: '09:00' }],
+      },
+      { accountId: 'acc_adm', role: 'ADMIN' }
+    );
+    expect(admCase.timeslotMapper.lockUnscheduled1v1ForTempCrossTier).toHaveBeenCalledWith(
+      'stu_1',
+      16,
+      1,
+      client
+    );
+
+    // 3. PARENT TEMP_1V1 uses strict single-tier lock
+    const parCase = makeEngine();
+    await parCase.engine.submitBatch(
+      {
+        mode: 'TEMP_1V1',
+        teacherId: 'tch_1',
+        studentProfileId: 'stu_1',
+        slots: [{ lessonDate: '2026-12-02', slotStartAt: '09:00' }],
+      },
+      { accountId: 'acc_par', role: 'PARENT' }
+    );
+    expect(parCase.timeslotMapper.lockUnscheduled1v1ForScheduling).toHaveBeenCalledWith(
+      'stu_1',
+      16,
+      1,
+      client
+    );
+    expect(parCase.timeslotMapper.lockUnscheduled1v1ForTempCrossTier).not.toHaveBeenCalled();
+
+    // 4. MONITOR FIXED_4W uses strict single-tier lock
+    const fixedCase = makeEngine();
+    await fixedCase.engine.submitBatch(
+      {
+        mode: 'FIXED_4W',
+        teacherId: 'tch_1',
+        studentProfileId: 'stu_1',
+        slots: [{ lessonDate: '2026-12-07', slotStartAt: '09:00' }],
+      },
+      { accountId: 'acc_mon', role: 'MONITOR', monitorProfileId: 'mon_1' }
+    );
+    expect(fixedCase.timeslotMapper.lockUnscheduled1v1ForScheduling).toHaveBeenCalledWith(
+      'stu_1',
+      16,
+      1,
+      client
+    );
+    expect(fixedCase.timeslotMapper.lockUnscheduled1v1ForTempCrossTier).not.toHaveBeenCalled();
+  });
+
+  it('CalendarGridService.getTeacherWeekGrid returns privacy-masked grid for PARENT role', async () => {
+    const fixedNow = () => new Date('2026-12-01T02:00:00.000Z').getTime();
+
+    const timeslotMapper = {
+      findTeacherLessonsInRange: jest.fn().mockResolvedValue([
+        makeTimeslot({
+          id: 'ts_own_child',
+          lessonDate: '2026-11-30',
+          slotStartAt: '09:00',
+          scheduleKind: 'FIXED',
+          actualStudentProfileId: 'stu_own',
+          studentProfileId: 'stu_own',
+          orderId: 'ord_secret_own',
+        }),
+        makeTimeslot({
+          id: 'ts_other_child',
+          lessonDate: '2026-12-01',
+          slotStartAt: '09:00',
+          scheduleKind: 'TEMP',
+          actualStudentProfileId: 'stu_other',
+          studentProfileId: 'stu_other',
+          orderId: 'ord_secret_other',
+        }),
+        makeTimeslot({
+          id: 'ts_group_other',
+          slotKind: 'GROUP',
+          classId: 'cls_secret',
+          lessonDate: '2026-12-05',
+          slotStartAt: '18:00',
+          slotEndAt: '19:00',
+        }),
+      ]),
+    };
+    const occupancyMapper = {
+      findByTeacherInRange: jest.fn().mockResolvedValue([
+        {
+          id: 'occ_hold',
+          teacherId: 'tch_1',
+          lessonDate: '2026-11-30',
+          slotStartAt: '10:00',
+          slotEndAt: '10:30',
+          occupancyKind: 'RENEWAL_HOLD',
+          renewalOrderId: 'ord_ren_secret',
+          holdStudentProfileId: 'stu_other',
+          holdClassId: null,
+        },
+      ]),
+    };
+    const slotOverrideMapper = {
+      findByTeacherInRange: jest.fn().mockResolvedValue([
+        {
+          teacherId: 'tch_1',
+          lessonDate: '2026-12-01',
+          slotStartAt: '14:00',
+          overrideType: 'LEAVE_UNAVAILABLE',
+        },
+      ]),
+    };
+    const studentProfileMapper = {
+      listByParentAccount: jest.fn().mockResolvedValue([{ id: 'stu_own', status: 'ACTIVE' }]),
+    };
+
+    const service = new CalendarGridService({
+      timeslotMapper: timeslotMapper as never,
+      occupancyMapper: occupancyMapper as never,
+      slotOverrideMapper: slotOverrideMapper as never,
+      studentProfileMapper: studentProfileMapper as never,
+      teacherScheduleQueryPort: {
+        getScheduleContext: jest.fn().mockResolvedValue(
+          makeTeacherCtx({
+            displayName: 'Teacher One',
+            pendingPriceSchedule: {
+              effectiveDate: '2026-12-28',
+              toPriceTierId: 'tier_24',
+              toPricePoints: 24,
+            },
+          })
+        ),
+      },
+      now: fixedNow,
+    });
+
+    const grid = await service.getTeacherWeekGrid(
+      { teacherId: 'tch_1', cycleOffset: 0, weekIndex: 4, anchorDate: '2026-11-09' },
+      { accountId: 'acc_par_1', role: 'PARENT' }
+    );
+
+    expect(grid.pendingPriceSchedule).toBeNull();
+    expect(grid.teacherMeta?.displayName).toBe('Teacher One');
+
+    // Own child 1v1 preserved read-only without orderId/monitorDisplayName
+    const ownCell = grid.days[0].cells['09:00'];
+    expect(ownCell.color).toBe('ORANGE_FIXED');
+    expect(ownCell.timeslotId).toBe('ts_own_child');
+    expect(ownCell.studentProfileId).toBe('stu_own');
+    expect(ownCell.orderId).toBeUndefined();
+    expect(ownCell.monitorDisplayName).toBeNull();
+    expect(ownCell.isReadOnly).toBe(true);
+
+    // Template GREEN_OPEN is bookable (isReadOnly: false)
+    const openCell = grid.days[0].cells['09:30'];
+    expect(openCell.color).toBe('GREEN_OPEN');
+    expect(openCell.isReadOnly).toBe(false);
+
+    // Renewal hold masked to GRAY_OFF read-only
+    const holdCell = grid.days[0].cells['10:00'];
+    expect(holdCell.color).toBe('GRAY_OFF');
+    expect(holdCell.isReadOnly).toBe(true);
+    expect(holdCell.orderId).toBeUndefined();
+    expect(holdCell.studentProfileId).toBeUndefined();
+
+    // Other student's 1v1 masked to GRAY_OFF read-only
+    const otherCell = grid.days[1].cells['09:00'];
+    expect(otherCell.color).toBe('GRAY_OFF');
+    expect(otherCell.isReadOnly).toBe(true);
+    expect(otherCell.timeslotId).toBeUndefined();
+    expect(otherCell.studentProfileId).toBeUndefined();
+
+    // Teacher leave masked to GRAY_OFF read-only
+    const leaveCell = grid.days[1].cells['14:00'];
+    expect(leaveCell.color).toBe('GRAY_OFF');
+    expect(leaveCell.isReadOnly).toBe(true);
+
+    // Group double slot masked to GRAY_OFF read-only on both halves
+    const grpFirst = grid.days[5].cells['18:00'];
+    const grpSecond = grid.days[5].cells['18:30'];
+    expect(grpFirst.color).toBe('GRAY_OFF');
+    expect(grpFirst.spanRows).toBe(1);
+    expect(grpFirst.isReadOnly).toBe(true);
+    expect(grpFirst.classId).toBeUndefined();
+    expect(grpFirst.classShortName).toBeUndefined();
+    expect(grpSecond.color).toBe('GRAY_OFF');
+    expect(grpSecond.coveredByPrevSlot).toBeUndefined();
+    expect(grpSecond.isReadOnly).toBe(true);
   });
 });

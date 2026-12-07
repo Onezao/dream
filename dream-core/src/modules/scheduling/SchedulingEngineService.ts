@@ -564,12 +564,19 @@ export class SchedulingEngineService {
             lessonUnits.length,
             client
           )
-        : await this.timeslotMapper.lockUnscheduled1v1ForScheduling(
-            input.studentProfileId!,
-            input.priceTierPoints ?? teacherCtx?.currentPricePoints ?? null,
-            lessonUnits.length,
-            client
-          );
+        : input.mode === 'TEMP_1V1' && (actor.role === 'MONITOR' || actor.role === 'ADMIN')
+          ? await this.timeslotMapper.lockUnscheduled1v1ForTempCrossTier(
+              input.studentProfileId!,
+              input.priceTierPoints ?? teacherCtx?.currentPricePoints ?? null,
+              lessonUnits.length,
+              client
+            )
+          : await this.timeslotMapper.lockUnscheduled1v1ForScheduling(
+              input.studentProfileId!,
+              input.priceTierPoints ?? teacherCtx?.currentPricePoints ?? null,
+              lessonUnits.length,
+              client
+            );
 
       if (lockedTimeslots.length < lessonUnits.length) {
         throw new ApiError(

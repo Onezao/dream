@@ -1,11 +1,13 @@
 <!-- (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. -->
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
+import { Icon as TIcon } from 'tdesign-mobile-vue';
 import { useAuthStore } from '../../stores/auth';
 import { useProfileStore } from '../../stores/profile';
-import { useCalendarStore, type CalendarViewKind } from '../../stores/calendar';
+import { usePageHeaderStore } from '../../stores/pageHeader';
+import { useCalendarStore, type CalendarViewKind, type DraftSlotItem } from '../../stores/calendar';
 import {
   DreamBottomSheet,
   DreamButton,
@@ -21,25 +23,57 @@ import {
   type SlotOverrideAction,
 } from '../../api/calendar';
 import {
+  getAvailabilityContexts,
   quickBookAndOrder,
   searchSchedulingStudentCandidates,
   submitSchedulingBatch,
   unscheduleTimeslot,
+  type AvailabilityContextClassDto,
+  type AvailabilityContextStudentDto,
+  type SchedulingBatchMode,
 } from '../../api/scheduling';
 import { getStudentOrderVerificationSummary } from '../../api/orders';
 import { getPublicTeachers, listAdminTeachers, listMonitorTeachers } from '../../api/staff';
 import { listAdminStudents, listMonitorStudents, listParentStudents } from '../../api/students';
 import { listClasses } from '../../api/classesCourseware';
-import { parseApiFormError } from '../../utils/apiError';
+import { extractApiErrorCode, parseApiFormError } from '../../utils/apiError';
 import { createControlledStudentPicker } from '../../utils/controlledStudentPicker';
+import {
+  getStudentPrimaryTierPoints,
+  getUtc8TodayIso,
+  resolveUiLocale,
+} from '../../utils/availabilityBoard';
+import {
+  buildStep2ConfirmationSummary,
+  checkCellBookable,
+  computeFourWeekPlans,
+  computeStep2VisibleRows,
+  evaluateStep2BlockingReason,
+  evaluateTempDurationOptions,
+  getWeekdayIso,
+  hmToSlotIndex,
+  isStudentPreferredSlot,
+  isWithinTempWindowUtc8,
+  locateCycleWeekByOffset,
+  resolveBatchCycleOffsetFromGrid,
+  resolveBatchEntryCycle,
+  slotIndexToHm,
+  type Step2WeekPlanStatus,
+  type WeekPlanConflict,
+} from '../../utils/schedulingStep2';
 import M3bActionDrawerContent from '../../components/calendar/M3bActionDrawerContent.vue';
 import StudentVerificationCard from '../../components/orders/StudentVerificationCard.vue';
+import AvailabilityContextSheet from '../../components/scheduling/AvailabilityContextSheet.vue';
+import AvailabilityRulesSheet from '../../components/scheduling/AvailabilityRulesSheet.vue';
+import Step2TempDurationSheet from '../../components/scheduling/Step2TempDurationSheet.vue';
+import Step2DraftFooter from '../../components/scheduling/Step2DraftFooter.vue';
 
-const { t, tm } = useI18n();
+const { t, tm, locale } = useI18n();
 const route = useRoute();
 const router = useRouter();
 const authStore = useAuthStore();
 const profileStore = useProfileStore();
+const pageHeaderStore = usePageHeaderStore();
 const calendarStore = useCalendarStore();
 
 const FAMILY_TAB_PATHS = new Set(['/parent/schedule', '/monitor/schedule', '/admin/schedule']);
@@ -63,6 +97,22 @@ const teacherOptions = ref<DreamSelectOption[]>([]);
 const studentOptions = ref<DreamSelectOption[]>([]);
 const groupClassOptions = ref<DreamSelectOption[]>([]);
 const expandedGaps = ref<Record<string, boolean>>({});
+const suppressGridWatch = ref(false);
+
+// Step 2 scheduling context & overlays
+const contextStudents = ref<AvailabilityContextStudentDto[]>([]);
+const remoteContextStudents = ref<AvailabilityContextStudentDto[] | null>(null);
+const contextClasses = ref<AvailabilityContextClassDto[]>([]);
+const extraSelectedStudent = ref<AvailabilityContextStudentDto | null>(null);
+const contextSheetVisible = ref(false);
+const contextSearchLoading = ref(false);
+const rulesSheetVisible = ref(false);
+const tempSheetVisible = ref(false);
+const tempSelectedSlot = ref<{ lessonDate: string; slotStartAt: string } | null>(null);
+const tempSubmitting = ref(false);
+const tempSheetError = ref('');
+const draftSubmitting = ref(false);
+const draftSubmitError = ref('');
 
 // Cell action sheet state (modalError scoped locally and cleared on open)
 const cellSheetVisible = ref(false);
@@ -123,11 +173,107 @@ const isFamilyEmpty = computed(
   () => isFamilyTabMode.value && familyChildren.value.length === 0
 );
 
-const draftModeOptions = computed(() => [
-  { value: 'TEMP_1V1', label: t('calendar.draftModes.TEMP_1V1') },
-  { value: 'FIXED_4W', label: t('calendar.draftModes.FIXED_4W') },
-  { value: 'GROUP_4W', label: t('calendar.draftModes.GROUP_4W') },
-]);
+const isStep2Draft = computed(
+  () => !isFamilyTabMode.value && calendarStore.draftMode !== null
+);
+const isBatchDraftMode = computed(
+  () => calendarStore.draftMode === 'FIXED_4W' || calendarStore.draftMode === 'GROUP_4W'
+);
+const isTempDraftMode = computed(() => calendarStore.draftMode === 'TEMP_1V1');
+
+const activeContextStudents = computed(
+  () => remoteContextStudents.value ?? contextStudents.value
+);
+
+const selectedContextStudent = computed<AvailabilityContextStudentDto | null>(() => {
+  if (!calendarStore.draftStudentId) return null;
+  const fromList = activeContextStudents.value.find(
+    (s) => s.id === calendarStore.draftStudentId
+  );
+  if (fromList) return fromList;
+  if (extraSelectedStudent.value?.id === calendarStore.draftStudentId) {
+    return extraSelectedStudent.value;
+  }
+  return null;
+});
+
+const selectedContextClass = computed<AvailabilityContextClassDto | null>(() => {
+  if (!calendarStore.draftClassId) return null;
+  return contextClasses.value.find((c) => c.id === calendarStore.draftClassId) ?? null;
+});
+
+const isClassDraftMode = computed(
+  () =>
+    calendarStore.draftMode === 'GROUP_4W' ||
+    calendarStore.draftMode === 'GROUP_MAKEUP' ||
+    Boolean(selectedContextClass.value)
+);
+
+const step2Role = computed<'admin' | 'monitor' | 'parent' | 'teacher'>(() => {
+  if (authStore.hasAnyRole(['admin'])) return 'admin';
+  if (authStore.hasAnyRole(['monitor'])) return 'monitor';
+  if (authStore.hasAnyRole(['teacher'])) return 'teacher';
+  return 'parent';
+});
+
+const contextSheetRole = computed<'admin' | 'monitor' | 'parent'>(() => {
+  if (step2Role.value === 'admin') return 'admin';
+  if (step2Role.value === 'monitor') return 'monitor';
+  return 'parent';
+});
+
+const myMonitorProfileId = computed(
+  () => authStore.dreamContext?.monitorProfile?.id ?? null
+);
+
+const step2TeacherName = computed(() => {
+  if (calendarStore.grid?.teacherMeta?.displayName) {
+    return calendarStore.grid.teacherMeta.displayName;
+  }
+  const found = teacherOptions.value.find((o) => String(o.value) === calendarStore.targetId);
+  return found?.label ?? t('calendar.teacherView');
+});
+
+const step2TeacherPriceTier = computed<number | null>(
+  () => calendarStore.grid?.teacherMeta?.priceTierPoints ?? null
+);
+
+const step2TeacherMonitorId = computed<string | null>(
+  () => calendarStore.grid?.teacherMeta?.monitorProfileId ?? null
+);
+
+const isMonitorCrossGroupTeacher = computed(
+  () =>
+    step2Role.value === 'monitor' &&
+    step2TeacherMonitorId.value !== myMonitorProfileId.value
+);
+
+const selectedContextKind = computed<'NONE' | 'STUDENT' | 'CLASS'>(() => {
+  if (selectedContextStudent.value) return 'STUDENT';
+  if (selectedContextClass.value) return 'CLASS';
+  return 'NONE';
+});
+
+const selectedContextId = computed(() => {
+  if (selectedContextStudent.value) return selectedContextStudent.value.id;
+  if (selectedContextClass.value) return selectedContextClass.value.id;
+  return '';
+});
+
+const selectedStudentPrimaryTier = computed(() =>
+  getStudentPrimaryTierPoints(selectedContextStudent.value)
+);
+
+const step2StudentAvailableCredits = computed(() => {
+  const stu = selectedContextStudent.value;
+  if (!stu) return 0;
+  if (step2Role.value === 'parent' || calendarStore.draftMode === 'FIXED_4W') {
+    return step2TeacherPriceTier.value !== null
+      ? (stu.tiersByPrice[String(step2TeacherPriceTier.value)] ?? 0)
+      : 0;
+  }
+  return stu.totalUnscheduledCount;
+});
 
 function formatShortMmDd(isoDate: string): string {
   const parts = isoDate.split('-');
@@ -180,6 +326,41 @@ const currentTargetPlaceholder = computed(() => {
   return t('calendar.selectGroupClass');
 });
 
+const uiLocale = computed(() => resolveUiLocale(locale.value));
+const todayUtc8 = computed(() => getUtc8TodayIso());
+
+const fourWeekPlanResult = computed(() => {
+  if (!isStep2Draft.value) return null;
+  return computeFourWeekPlans({
+    templateSlots: calendarStore.templateSlots,
+    cycleGridsByWeek: calendarStore.cycleGridsByWeek,
+    weekAdjusted: calendarStore.weekAdjusted,
+    weekManualSlots: calendarStore.weekManualSlots,
+    isClass: isClassDraftMode.value,
+    isBatchMode: isBatchDraftMode.value,
+    todayUtc8: todayUtc8.value,
+    locale: uiLocale.value,
+  });
+});
+
+const currentStep2WeekPlan = computed(
+  () => fourWeekPlanResult.value?.plansByWeek[calendarStore.weekIndex] ?? null
+);
+
+const step2VisibleRowsResult = computed(() => {
+  if (!isStep2Draft.value) return null;
+  return computeStep2VisibleRows({
+    grid: calendarStore.grid,
+    allCycleGrids: calendarStore.cycleGridsByWeek,
+    isBatchMode: isBatchDraftMode.value,
+    onlyAvailable: calendarStore.onlyAvailable,
+    isClass: isClassDraftMode.value,
+    isTempMode: isTempDraftMode.value,
+    todayUtc8: todayUtc8.value,
+    expandedGaps: expandedGaps.value,
+  });
+});
+
 const foldedGapAtSlot = computed(() => {
   const map = new Map<string, { startAt: string; endAt: string; slotCount: number }>();
   for (const gap of calendarStore.grid?.foldedGaps ?? []) {
@@ -188,8 +369,26 @@ const foldedGapAtSlot = computed(() => {
   return map;
 });
 
+const activeVisibleTimeSlots = computed(() => {
+  if (isStep2Draft.value && step2VisibleRowsResult.value) {
+    return step2VisibleRowsResult.value.visibleSlots;
+  }
+  return calendarStore.grid?.visibleTimeSlots ?? [];
+});
+
+const activeFoldedGapAtSlot = computed(() => {
+  if (!isStep2Draft.value || !step2VisibleRowsResult.value) {
+    return foldedGapAtSlot.value;
+  }
+  const map = new Map<string, { startAt: string; endAt: string; slotCount: number }>();
+  for (const gap of step2VisibleRowsResult.value.foldedGaps) {
+    map.set(gap.startAt, gap);
+  }
+  return map;
+});
+
 function isSlotHiddenByFold(slotTime: string): boolean {
-  for (const gap of calendarStore.grid?.foldedGaps ?? []) {
+  for (const gap of activeFoldedGapAtSlot.value.values()) {
     if (expandedGaps.value[gap.startAt]) continue;
     if (slotTime > gap.startAt && slotTime < gap.endAt) {
       return true;
@@ -268,40 +467,165 @@ function selectParentChild(childId: string): void {
   calendarStore.fetchGrid({ kind: 'STUDENT', id: childId });
 }
 
-function handleDraftModeSwitch(nextMode: string | number): void {
-  const m = nextMode as 'TEMP_1V1' | 'FIXED_4W' | 'GROUP_4W';
-  calendarStore.startDraft({
-    mode: m,
-    studentProfileId: m === 'GROUP_4W' ? undefined : String(studentOptions.value[0]?.value ?? ''),
-    classId: m === 'GROUP_4W' ? String(groupClassOptions.value[0]?.value ?? '') : undefined,
-  });
-}
-
 function isDraftSelected(lessonDate: string, slotStartAt: string): boolean {
   const list = calendarStore.draftSlotsByWeek[calendarStore.weekIndex] ?? [];
   return list.some((s) => s.lessonDate === lessonDate && s.slotStartAt === slotStartAt);
+}
+
+function isSecondOfSelectedGroup(lessonDate: string, slotTime: string): boolean {
+  if (!isStep2Draft.value || !isClassDraftMode.value) return false;
+  const idx = hmToSlotIndex(slotTime);
+  if (idx <= 0) return false;
+  const prevHm = slotIndexToHm(idx - 1);
+  return isDraftSelected(lessonDate, prevHm);
+}
+
+const currentConflictMap = computed(() => {
+  const map = new Map<string, WeekPlanConflict>();
+  for (const c of currentStep2WeekPlan.value?.conflicts ?? []) {
+    map.set(`${c.lessonDate}|${c.slotStartAt}`, c);
+  }
+  return map;
+});
+
+function step2ConflictAt(lessonDate: string, slotStartAt: string): WeekPlanConflict | undefined {
+  return currentConflictMap.value.get(`${lessonDate}|${slotStartAt}`);
+}
+
+function step2CellBookable(lessonDate: string, slotStartAt: string): { ok: boolean; reason?: string } {
+  if (!calendarStore.grid) return { ok: false };
+  return checkCellBookable(
+    calendarStore.grid,
+    lessonDate,
+    slotStartAt,
+    isClassDraftMode.value,
+    isTempDraftMode.value,
+    todayUtc8.value,
+    uiLocale.value
+  );
+}
+
+function step2SelectedTagLabel(): string {
+  if (isClassDraftMode.value) return t('calendar.step2.cellSelectedDouble');
+  if (isBatchDraftMode.value) {
+    if (calendarStore.weekIndex === 1) return t('calendar.step2.cellSelectedTemplate');
+    if (calendarStore.weekAdjusted[calendarStore.weekIndex]) {
+      return t('calendar.step2.cellSelectedAdjusted');
+    }
+    return t('calendar.step2.cellSelectedFollow');
+  }
+  return t('calendar.step2.cellSelectedSingle');
+}
+
+function isStep2PreferredOpenCell(weekday: number, slotStartAt: string): boolean {
+  if (isTeacherScheduleMode.value || !selectedContextStudent.value) return false;
+  return isStudentPreferredSlot(
+    selectedContextStudent.value.preferredScheduleSlots,
+    weekday,
+    slotStartAt
+  );
 }
 
 function isFlashSlot(lessonDate: string, slotStartAt: string): boolean {
   return calendarStore.flashSlotKeys.includes(`${lessonDate}|${slotStartAt}`);
 }
 
-function isBlockedByPendingPriceOrResign(lessonDate: string): boolean {
-  const resign = calendarStore.grid?.resignationDate;
-  if (resign && lessonDate >= resign) return true;
-  const pending = calendarStore.grid?.pendingPriceSchedule;
-  if (pending && lessonDate >= pending.effectiveDate) return true;
-  return false;
-}
+function handleCellClick(cell: CalendarGridCellDto, dayWeekday?: number): void {
+  if (isStep2Draft.value) {
+    if (cell.color === 'GREEN_OPEN') {
+      if (isTempDraftMode.value) {
+        if (!isWithinTempWindowUtc8(cell.lessonDate)) {
+          calendarStore.error = t('calendar.step2.tempWindowError');
+          return;
+        }
+        if (selectedContextClass.value) {
+          calendarStore.error = t('calendar.step2.tempNoClassForTemp');
+          return;
+        }
+        const bookCheck = step2CellBookable(cell.lessonDate, cell.slotStartAt);
+        if (!bookCheck.ok) {
+          calendarStore.error = bookCheck.reason ?? t('calendar.step2.tempWindowError');
+          return;
+        }
+        calendarStore.error = '';
+        tempSelectedSlot.value = { lessonDate: cell.lessonDate, slotStartAt: cell.slotStartAt };
+        tempSheetError.value = '';
+        tempSheetVisible.value = true;
+        return;
+      }
 
-function handleCellClick(cell: CalendarGridCellDto): void {
-  if (cell.isReadOnly || cell.color === 'GRAY_GROUP_OCCUPIED') return;
+      if (isBatchDraftMode.value) {
+        const bookCheck = step2CellBookable(cell.lessonDate, cell.slotStartAt);
+        if (!bookCheck.ok) return;
+        calendarStore.error = '';
+        draftSubmitError.value = '';
+        const wd = dayWeekday ?? getWeekdayIso(cell.lessonDate);
+        if (calendarStore.weekIndex <= 1) {
+          calendarStore.toggleTemplateSlot(wd, cell.slotStartAt);
+        } else {
+          calendarStore.toggleWeekManualSlot(
+            calendarStore.weekIndex,
+            cell.lessonDate,
+            wd,
+            cell.slotStartAt,
+            currentStep2WeekPlan.value?.slots ?? []
+          );
+        }
+        return;
+      }
 
-  if (calendarStore.draftMode && cell.color === 'GREEN_OPEN') {
-    if (isBlockedByPendingPriceOrResign(cell.lessonDate)) return;
-    calendarStore.toggleDraftSlot(cell.lessonDate, cell.slotStartAt);
+      if (calendarStore.draftMode === 'GROUP_MAKEUP') {
+        const alreadySelected = calendarStore.selectedMakeupSlots.some(
+          (s) => s.lessonDate === cell.lessonDate && s.slotStartAt === cell.slotStartAt
+        );
+        if (alreadySelected) {
+          calendarStore.error = '';
+          draftSubmitError.value = '';
+          calendarStore.toggleMakeupSlot(cell.lessonDate, cell.slotStartAt);
+          return;
+        }
+        const bookCheck = step2CellBookable(cell.lessonDate, cell.slotStartAt);
+        if (!bookCheck.ok) return;
+        if (
+          selectedContextClass.value &&
+          calendarStore.selectedMakeupSlots.length >= selectedContextClass.value.unscheduledCount
+        ) {
+          calendarStore.error = t('calendar.step2.makeupLimitError');
+          return;
+        }
+        calendarStore.error = '';
+        draftSubmitError.value = '';
+        calendarStore.toggleMakeupSlot(cell.lessonDate, cell.slotStartAt);
+        return;
+      }
+    }
+
+    if (
+      cell.color === 'RENEWAL_HOLD' &&
+      !cell.isGroupHold &&
+      calendarStore.draftMode === 'FIXED_4W'
+    ) {
+      const bookCheck = step2CellBookable(cell.lessonDate, cell.slotStartAt);
+      if (!bookCheck.ok) return;
+      calendarStore.error = '';
+      draftSubmitError.value = '';
+      const wd = dayWeekday ?? getWeekdayIso(cell.lessonDate);
+      if (calendarStore.weekIndex <= 1) {
+        calendarStore.toggleTemplateSlot(wd, cell.slotStartAt);
+      } else {
+        calendarStore.toggleWeekManualSlot(
+          calendarStore.weekIndex,
+          cell.lessonDate,
+          wd,
+          cell.slotStartAt,
+          currentStep2WeekPlan.value?.slots ?? []
+        );
+      }
+    }
     return;
   }
+
+  if (cell.isReadOnly || cell.color === 'GRAY_GROUP_OCCUPIED') return;
 
   selectedCell.value = cell;
   overrideReason.value = '';
@@ -409,14 +733,353 @@ async function handleQuickBookSubmit(): Promise<void> {
   }
 }
 
-const totalDraftSlotCount = computed(() =>
-  Object.values(calendarStore.draftSlotsByWeek).reduce((sum, list) => sum + list.length, 0)
+const tempDurationOptions = computed(() => {
+  if (!tempSelectedSlot.value) return [];
+  return evaluateTempDurationOptions({
+    grid: calendarStore.grid,
+    lessonDate: tempSelectedSlot.value.lessonDate,
+    slotStartAt: tempSelectedSlot.value.slotStartAt,
+    availableCredits: step2StudentAvailableCredits.value,
+    studentPreferredSlots: selectedContextStudent.value?.preferredScheduleSlots,
+    locale: uiLocale.value,
+  });
+});
+
+const step2TotalSelectedCount = computed(() => {
+  if (isBatchDraftMode.value) {
+    return fourWeekPlanResult.value?.totalSelectedCount ?? 0;
+  }
+  if (calendarStore.draftMode === 'GROUP_MAKEUP') {
+    return calendarStore.selectedMakeupSlots.length;
+  }
+  return 0;
+});
+
+const step2Blocking = computed(() =>
+  evaluateStep2BlockingReason({
+    mode: calendarStore.draftMode ?? 'TEMP_1V1',
+    role: step2Role.value,
+    myMonitorId: myMonitorProfileId.value,
+    teacherMonitorId: step2TeacherMonitorId.value,
+    teacherPriceTier: step2TeacherPriceTier.value,
+    selectedStudent: selectedContextStudent.value,
+    selectedClass: selectedContextClass.value,
+    templateSlotsCount: calendarStore.templateSlots.length,
+    totalSelectedCount: step2TotalSelectedCount.value,
+    locale: uiLocale.value,
+  })
 );
 
+const step2HasHoldReplacement = computed(() => {
+  if (calendarStore.draftMode !== 'FIXED_4W' || !fourWeekPlanResult.value) return false;
+  for (const weekPlan of fourWeekPlanResult.value.weeks) {
+    const wGrid = calendarStore.cycleGridsByWeek[weekPlan.weekIndex];
+    if (!wGrid) continue;
+    for (const slot of weekPlan.slots) {
+      const day = wGrid.days.find((d) => d.lessonDate === slot.lessonDate);
+      const cell = day?.cells[slot.slotStartAt];
+      if (cell?.color === 'RENEWAL_HOLD' && !cell.isGroupHold) {
+        return true;
+      }
+    }
+  }
+  return false;
+});
+
+const step2ConfirmationSummary = computed(() =>
+  buildStep2ConfirmationSummary({
+    mode: calendarStore.draftMode ?? 'TEMP_1V1',
+    teacherName: step2TeacherName.value,
+    selectedStudent: selectedContextStudent.value,
+    selectedClass: selectedContextClass.value,
+    planResult: fourWeekPlanResult.value,
+    makeupSlots: calendarStore.selectedMakeupSlots,
+    locale: uiLocale.value,
+  })
+);
+
+const step2CycleShortRangeText = computed(() => {
+  const start = cycleWeek1Start.value;
+  if (!start) return '';
+  const end = addDaysIso(start, 27);
+  const fmt = (iso: string) => `${iso.slice(5, 7)}.${iso.slice(8, 10)}`;
+  return t('calendar.step2.cycleRangeShort', { start: fmt(start), end: fmt(end) });
+});
+
+const step2WeekHintInfo = computed(() => {
+  if (!isBatchDraftMode.value || !currentStep2WeekPlan.value) return null;
+  const plan = currentStep2WeekPlan.value;
+  if (calendarStore.weekIndex === 1) {
+    return {
+      status: 'TEMPLATE' as Step2WeekPlanStatus,
+      count: plan.slots.length,
+      detail: '',
+    };
+  }
+  if (plan.status === 'ADJUSTED') {
+    return {
+      status: 'ADJUSTED' as Step2WeekPlanStatus,
+      count: plan.slots.length,
+      detail: '',
+    };
+  }
+  if (plan.status === 'CONFLICT_PENDING') {
+    const detail = plan.conflicts
+      .map((c) => `${weekdayNames.value[c.weekday - 1] ?? ''} ${c.slotStartAt}`)
+      .join(uiLocale.value === 'en' ? ', ' : '、');
+    return {
+      status: 'CONFLICT_PENDING' as Step2WeekPlanStatus,
+      count: plan.conflicts.length,
+      detail,
+    };
+  }
+  return {
+    status: 'FOLLOW_TEMPLATE' as Step2WeekPlanStatus,
+    count: plan.slots.length,
+    detail: '',
+  };
+});
+
+function step2WeekCapsuleMeta(weekIdx: number): {
+  label: string;
+  count: number;
+  dotClass: string;
+  toneClass: string;
+} {
+  if (!isBatchDraftMode.value) {
+    const count =
+      calendarStore.draftMode === 'GROUP_MAKEUP'
+        ? (calendarStore.draftSlotsByWeek[weekIdx]?.length ?? 0)
+        : 0;
+    return {
+      label: t('calendar.step2.singleWeekTag'),
+      count,
+      dotClass: 'bg-slate-300',
+      toneClass: 'text-slate-500',
+    };
+  }
+  const plan = fourWeekPlanResult.value?.plansByWeek[weekIdx];
+  const status = plan?.status ?? (weekIdx === 1 ? 'TEMPLATE' : 'FOLLOW_TEMPLATE');
+  const dotMap: Record<Step2WeekPlanStatus, string> = {
+    TEMPLATE: 'bg-indigo-500',
+    ADJUSTED: 'bg-amber-500',
+    CONFLICT_PENDING: 'bg-rose-500',
+    FOLLOW_TEMPLATE: 'bg-emerald-500',
+  };
+  const toneMap: Record<Step2WeekPlanStatus, string> = {
+    TEMPLATE: 'text-indigo-700',
+    ADJUSTED: 'text-amber-800',
+    CONFLICT_PENDING: 'text-rose-700',
+    FOLLOW_TEMPLATE: 'text-emerald-700',
+  };
+  return {
+    label: t(`calendar.step2.weekStatuses.${status}`),
+    count: plan?.slots.length ?? 0,
+    dotClass: dotMap[status],
+    toneClass: toneMap[status],
+  };
+}
+
+function resolveStep2BatchCycleOffset(): number {
+  return resolveBatchCycleOffsetFromGrid(
+    calendarStore.grid,
+    calendarStore.weekIndex,
+    calendarStore.cycleOffset
+  );
+}
+
+async function handleStep2ModeSwitch(nextMode: SchedulingBatchMode): Promise<void> {
+  if (step2Role.value === 'parent' && nextMode !== 'TEMP_1V1') return;
+  if (nextMode === 'FIXED_4W' && isMonitorCrossGroupTeacher.value) return;
+  if (
+    nextMode === 'GROUP_4W' &&
+    selectedContextClass.value &&
+    selectedContextClass.value.unscheduledCount < 4
+  ) {
+    return;
+  }
+  draftSubmitError.value = '';
+  calendarStore.error = '';
+  suppressGridWatch.value = true;
+  try {
+    calendarStore.startDraft({
+      mode: nextMode,
+      studentProfileId: calendarStore.draftStudentId || undefined,
+      classId: calendarStore.draftClassId || undefined,
+      priceTierPoints: step2TeacherPriceTier.value ?? undefined,
+      fromAvailability: calendarStore.draftFromAvailability,
+    });
+    if (nextMode === 'FIXED_4W' || nextMode === 'GROUP_4W') {
+      calendarStore.cycleOffset = resolveStep2BatchCycleOffset();
+      calendarStore.weekIndex = 1;
+      await calendarStore.fetchAllCycleWeeks(
+        calendarStore.targetId,
+        calendarStore.cycleOffset
+      );
+    }
+  } finally {
+    await nextTick();
+    suppressGridWatch.value = false;
+  }
+}
+
+function handleStep2SelectWeek(weekIdx: number): void {
+  calendarStore.weekIndex = weekIdx;
+}
+
+function handleSelectStep2Student(student: AvailabilityContextStudentDto): void {
+  extraSelectedStudent.value = student;
+  draftSubmitError.value = '';
+  calendarStore.error = '';
+  const nextMode: SchedulingBatchMode =
+    calendarStore.draftMode === 'GROUP_4W' || calendarStore.draftMode === 'GROUP_MAKEUP'
+      ? 'TEMP_1V1'
+      : (calendarStore.draftMode ?? 'TEMP_1V1');
+  calendarStore.startDraft({
+    mode: nextMode,
+    studentProfileId: student.id,
+    priceTierPoints: step2TeacherPriceTier.value ?? undefined,
+    fromAvailability: calendarStore.draftFromAvailability,
+  });
+  contextSheetVisible.value = false;
+}
+
+async function handleSelectStep2Class(cls: AvailabilityContextClassDto): Promise<void> {
+  extraSelectedStudent.value = null;
+  draftSubmitError.value = '';
+  calendarStore.error = '';
+  const nextMode: SchedulingBatchMode =
+    cls.unscheduledCount > 0 && cls.unscheduledCount < 4 ? 'GROUP_MAKEUP' : 'GROUP_4W';
+  suppressGridWatch.value = true;
+  contextSheetVisible.value = false;
+  try {
+    calendarStore.startDraft({
+      mode: nextMode,
+      classId: cls.id,
+      fromAvailability: calendarStore.draftFromAvailability,
+    });
+    if (nextMode === 'GROUP_4W') {
+      calendarStore.cycleOffset = resolveStep2BatchCycleOffset();
+      calendarStore.weekIndex = 1;
+      await calendarStore.fetchAllCycleWeeks(
+        calendarStore.targetId,
+        calendarStore.cycleOffset
+      );
+    }
+  } finally {
+    await nextTick();
+    suppressGridWatch.value = false;
+  }
+}
+
+function handleClearStep2Context(): void {
+  extraSelectedStudent.value = null;
+  draftSubmitError.value = '';
+  calendarStore.error = '';
+  const nextMode: SchedulingBatchMode =
+    calendarStore.draftMode === 'GROUP_4W' || calendarStore.draftMode === 'GROUP_MAKEUP'
+      ? 'TEMP_1V1'
+      : (calendarStore.draftMode ?? 'TEMP_1V1');
+  calendarStore.startDraft({
+    mode: nextMode,
+    priceTierPoints: step2TeacherPriceTier.value ?? undefined,
+    fromAvailability: calendarStore.draftFromAvailability,
+  });
+  contextSheetVisible.value = false;
+}
+
+let contextSearchSeq = 0;
+
+async function handleContextSearchQuery(query: string): Promise<void> {
+  const seq = ++contextSearchSeq;
+  if (!query) {
+    remoteContextStudents.value = null;
+    contextSearchLoading.value = false;
+    return;
+  }
+  contextSearchLoading.value = true;
+  try {
+    const res = await getAvailabilityContexts(query);
+    if (seq === contextSearchSeq) {
+      remoteContextStudents.value = res.students;
+    }
+  } catch {
+    if (seq === contextSearchSeq) {
+      remoteContextStudents.value = null;
+    }
+  } finally {
+    if (seq === contextSearchSeq) {
+      contextSearchLoading.value = false;
+    }
+  }
+}
+
+async function refreshAvailabilityContextsQuietly(): Promise<void> {
+  try {
+    const contexts = await getAvailabilityContexts();
+    contextStudents.value = contexts.students;
+    contextClasses.value = contexts.classes;
+    if (calendarStore.draftStudentId) {
+      const updated = contexts.students.find((s) => s.id === calendarStore.draftStudentId);
+      if (updated) extraSelectedStudent.value = updated;
+    }
+  } catch {
+    // Non-blocking context refresh
+  }
+}
+
+async function handleConfirmTempDuration(count: 1 | 2 | 3 | 4): Promise<void> {
+  if (!tempSelectedSlot.value || !selectedContextStudent.value || !calendarStore.targetId) return;
+  const startIdx = hmToSlotIndex(tempSelectedSlot.value.slotStartAt);
+  if (startIdx < 0) return;
+
+  const slots: DraftSlotItem[] = Array.from({ length: count }, (_, i) => ({
+    lessonDate: tempSelectedSlot.value!.lessonDate,
+    slotStartAt: slotIndexToHm(startIdx + i),
+  }));
+  const flashKeys = slots.map((s) => `${s.lessonDate}|${s.slotStartAt}`);
+  const idempotencyKey = `temp_${authStore.userInfo?.id ?? 'usr'}_${calendarStore.targetId}_${tempSelectedSlot.value.lessonDate}_${tempSelectedSlot.value.slotStartAt}_${count}_${Date.now()}`;
+
+  tempSubmitting.value = true;
+  tempSheetError.value = '';
+  try {
+    await submitSchedulingBatch({
+      mode: 'TEMP_1V1',
+      teacherId: calendarStore.targetId,
+      studentProfileId: selectedContextStudent.value.id,
+      priceTierPoints:
+        step2Role.value === 'parent' ? (step2TeacherPriceTier.value ?? undefined) : undefined,
+      slots,
+      idempotencyKey,
+    });
+    tempSheetVisible.value = false;
+    tempSelectedSlot.value = null;
+    await Promise.all([calendarStore.fetchGrid(), refreshAvailabilityContextsQuietly()]);
+    calendarStore.triggerFlashSlots(flashKeys);
+  } catch (err: unknown) {
+    tempSheetError.value = parseApiFormError(err).summary;
+    if (extractApiErrorCode(err) === 'SLOT_CONFLICT_DETECTED') {
+      await calendarStore.fetchGrid();
+    }
+  } finally {
+    tempSubmitting.value = false;
+  }
+}
+
 async function handleSubmitDraftBatch(): Promise<void> {
-  if (!calendarStore.draftMode || totalDraftSlotCount.value === 0) return;
-  const allSlots = Object.values(calendarStore.draftSlotsByWeek).flat();
+  if (!calendarStore.draftMode || !step2Blocking.value.canSubmit) return;
+
+  const allSlots = isBatchDraftMode.value
+    ? [1, 2, 3, 4].flatMap((w) => fourWeekPlanResult.value?.plansByWeek[w]?.slots ?? [])
+    : [...calendarStore.selectedMakeupSlots];
+  if (allSlots.length === 0) return;
+
   const flashKeys = allSlots.map((s) => `${s.lessonDate}|${s.slotStartAt}`);
+  const targetObjId = calendarStore.draftStudentId || calendarStore.draftClassId || 'none';
+  const idempotencyKey = `batch_${calendarStore.draftMode}_${calendarStore.targetId}_${targetObjId}_${allSlots.length}_${Date.now()}`;
+
+  draftSubmitting.value = true;
+  draftSubmitError.value = '';
   calendarStore.error = '';
   try {
     await submitSchedulingBatch({
@@ -424,16 +1087,84 @@ async function handleSubmitDraftBatch(): Promise<void> {
       teacherId: calendarStore.targetId,
       studentProfileId: calendarStore.draftStudentId || undefined,
       classId: calendarStore.draftClassId || undefined,
-      priceTierPoints: calendarStore.draftPriceTier,
+      priceTierPoints:
+        calendarStore.draftMode === 'FIXED_4W'
+          ? (step2TeacherPriceTier.value ?? calendarStore.draftPriceTier)
+          : undefined,
       slots: allSlots,
+      idempotencyKey,
     });
+    const wasBatch = isBatchDraftMode.value;
     calendarStore.clearDraft();
-    await calendarStore.fetchGrid();
+    await Promise.all([
+      wasBatch ? calendarStore.fetchAllCycleWeeks() : calendarStore.fetchGrid(),
+      refreshAvailabilityContextsQuietly(),
+    ]);
     calendarStore.triggerFlashSlots(flashKeys);
   } catch (err: unknown) {
-    calendarStore.error = parseApiFormError(err).summary;
+    const summary = parseApiFormError(err).summary;
+    draftSubmitError.value = summary;
+    calendarStore.error = summary;
+    if (extractApiErrorCode(err) === 'SLOT_CONFLICT_DETECTED') {
+      await calendarStore.applyServerConflictHints(err);
+    }
+  } finally {
+    draftSubmitting.value = false;
   }
 }
+
+function handleStep2Back(): void {
+  const focusTeacherId = calendarStore.targetId;
+  const fromAvail = calendarStore.draftFromAvailability;
+  calendarStore.clearDraft();
+  if (fromAvail) {
+    void router.push({
+      path: '/scheduling/availability',
+      query: focusTeacherId ? { focusTeacherId } : undefined,
+    });
+  }
+}
+
+watch(
+  () => [
+    calendarStore.draftMode,
+    calendarStore.viewKind,
+    calendarStore.targetId,
+    calendarStore.grid?.teacherMeta,
+    calendarStore.draftFromAvailability,
+    locale.value,
+  ],
+  () => {
+    if (
+      !isFamilyTabMode.value &&
+      calendarStore.draftMode &&
+      calendarStore.viewKind === 'TEACHER'
+    ) {
+      const price = step2TeacherPriceTier.value;
+      pageHeaderStore.setOverride({
+        title: t('calendar.step2.headerTitle', { name: step2TeacherName.value }),
+        subtitle: price
+          ? t('calendar.step2.headerSubtitleWithPrice', { points: price })
+          : t('calendar.step2.headerSubtitle'),
+        backLabel: calendarStore.draftFromAvailability
+          ? t('calendar.step2.backToBoard')
+          : t('calendar.step2.exitDraft'),
+        showBack: true,
+        hideBottomTabs: true,
+        rightBadge: t('calendar.step2.draftActiveBadge'),
+        onBack: handleStep2Back,
+      });
+    } else {
+      pageHeaderStore.reset();
+    }
+  },
+  { immediate: true }
+);
+
+onUnmounted(() => {
+  calendarStore.clearDraft();
+  pageHeaderStore.reset();
+});
 
 async function loadOptions(): Promise<void> {
   if (isFamilyTabMode.value) {
@@ -446,11 +1177,21 @@ async function loadOptions(): Promise<void> {
     return;
   }
   try {
+    const contextPromise =
+      isStaff.value || isParentOnly.value
+        ? getAvailabilityContexts().catch(() => ({
+            students: [],
+            classes: [],
+            activePriceTiers: [],
+          }))
+        : Promise.resolve({ students: [], classes: [], activePriceTiers: [] });
+
     if (authStore.hasAnyRole(['admin'])) {
-      const [teachers, students, classes] = await Promise.all([
+      const [teachers, students, classes, contexts] = await Promise.all([
         listAdminTeachers(),
         listAdminStudents(),
         listClasses(),
+        contextPromise,
       ]);
       teacherOptions.value = teachers.map((item) => ({
         value: item.id,
@@ -465,11 +1206,14 @@ async function loadOptions(): Promise<void> {
         value: item.id,
         label: item.shortName || item.name,
       }));
+      contextStudents.value = contexts.students;
+      contextClasses.value = contexts.classes;
     } else if (authStore.hasAnyRole(['monitor'])) {
-      const [teachers, students, classes] = await Promise.all([
+      const [teachers, students, classes, contexts] = await Promise.all([
         listMonitorTeachers(),
         listMonitorStudents(),
         listClasses(),
+        contextPromise,
       ]);
       teacherOptions.value = teachers.map((item) => ({
         value: item.id,
@@ -483,17 +1227,24 @@ async function loadOptions(): Promise<void> {
         value: item.id,
         label: item.shortName || item.name,
       }));
+      contextStudents.value = contexts.students;
+      contextClasses.value = contexts.classes;
     } else if (authStore.hasAnyRole(['parent'])) {
-      const children = await listParentStudents();
+      const [children, publicTeachers, contexts] = await Promise.all([
+        listParentStudents(),
+        getPublicTeachers(),
+        contextPromise,
+      ]);
       studentOptions.value = children.map((item) => ({
         value: item.id,
         label: item.nickname,
       }));
-      const publicTeachers = await getPublicTeachers();
       teacherOptions.value = publicTeachers.map((item) => ({
         value: item.id,
         label: item.displayName,
       }));
+      contextStudents.value = contexts.students;
+      contextClasses.value = contexts.classes;
     }
   } catch {
     // Non-blocking option preload failure
@@ -516,16 +1267,38 @@ function handleTargetChange(nextId: string | number | undefined): void {
 
 watch(
   () => [calendarStore.cycleOffset, calendarStore.weekIndex],
-  () => {
-    if (isFamilyEmpty.value) return;
-    if (calendarStore.targetId) {
-      calendarStore.fetchGrid();
+  ([nextCycle, nextWeek], [prevCycle]) => {
+    if (isFamilyEmpty.value || !calendarStore.targetId || suppressGridWatch.value) return;
+    if (isStep2Draft.value && calendarStore.viewKind === 'TEACHER') {
+      if (isBatchDraftMode.value) {
+        if (nextCycle !== prevCycle || !calendarStore.cycleGridsByWeek[nextWeek]) {
+          void calendarStore.fetchAllCycleWeeks();
+        } else {
+          calendarStore.grid = calendarStore.cycleGridsByWeek[nextWeek];
+        }
+        return;
+      }
+      if (calendarStore.cycleGridsByWeek[nextWeek] && nextCycle === prevCycle) {
+        calendarStore.grid = calendarStore.cycleGridsByWeek[nextWeek];
+        return;
+      }
     }
+    void calendarStore.fetchGrid();
   }
 );
 
+function mapRouteDraftMode(qMode: string): SchedulingBatchMode | null {
+  if (qMode === 'TEMP') return 'TEMP_1V1';
+  if (qMode === 'FIXED') return 'FIXED_4W';
+  if (qMode === 'GROUP') return 'GROUP_4W';
+  if (qMode === 'GROUP_MAKEUP') return 'GROUP_MAKEUP';
+  return null;
+}
+
 async function initCalendarView(): Promise<void> {
   expandedGaps.value = {};
+  extraSelectedStudent.value = null;
+  draftSubmitError.value = '';
   await loadOptions();
 
   if (isFamilyTabMode.value) {
@@ -561,40 +1334,121 @@ async function initCalendarView(): Promise<void> {
   const qStudent = typeof route.query.studentProfileId === 'string' ? route.query.studentProfileId : '';
   const qClass = typeof route.query.classId === 'string' ? route.query.classId : '';
   const qMode = typeof route.query.mode === 'string' ? route.query.mode : '';
+  const qFrom = typeof route.query.from === 'string' ? route.query.from : '';
+  const qWeekOffset = typeof route.query.weekOffset === 'string' ? route.query.weekOffset : '';
 
-  if (qMode === 'TEMP' || qMode === 'FIXED' || qMode === 'GROUP') {
-    calendarStore.startDraft({
-      mode: qMode === 'FIXED' ? 'FIXED_4W' : qMode === 'GROUP' ? 'GROUP_4W' : 'TEMP_1V1',
-      studentProfileId: qStudent || undefined,
-      classId: qClass || undefined,
-    });
+  const mappedMode = mapRouteDraftMode(qMode);
+  const fromAvailability = qFrom === 'availability';
+
+  if (qStudent) {
+    const matchedStudent = contextStudents.value.find((s) => s.id === qStudent) ?? null;
+    if (matchedStudent) extraSelectedStudent.value = matchedStudent;
   }
 
-  if (isTeacherScheduleMode.value) {
-    const myTeacherId = authStore.dreamContext?.teacherProfile?.id ?? '';
-    await calendarStore.fetchGrid({ kind: 'TEACHER', id: myTeacherId });
-    return;
-  }
+  suppressGridWatch.value = true;
+  try {
+    if (mappedMode) {
+      const effectiveMode: SchedulingBatchMode =
+        isParentOnly.value ? 'TEMP_1V1' : mappedMode;
+      const isEffectiveBatch =
+        effectiveMode === 'FIXED_4W' || effectiveMode === 'GROUP_4W';
+      const reqWeekOffset: 0 | 1 = Number(qWeekOffset) === 1 ? 1 : 0;
 
-  if (isParentOnly.value) {
-    const childId = qStudent || profileStore.currentProfileId || String(studentOptions.value[0]?.value ?? '');
-    await calendarStore.fetchGrid({ kind: 'STUDENT', id: childId });
-    return;
-  }
+      let resolvedStudentId = qStudent;
+      if (
+        isParentOnly.value &&
+        !resolvedStudentId &&
+        contextStudents.value.length === 1
+      ) {
+        resolvedStudentId = contextStudents.value[0].id;
+        extraSelectedStudent.value = contextStudents.value[0];
+      }
 
-  if (qTeacher) {
-    await calendarStore.fetchGrid({ kind: 'TEACHER', id: qTeacher });
-  } else if (qStudent) {
-    await calendarStore.fetchGrid({ kind: 'STUDENT', id: qStudent });
-  } else if (qClass) {
-    await calendarStore.fetchGrid({ kind: 'GROUP_CLASS', id: qClass });
-  } else if (teacherOptions.value[0]?.value) {
-    await calendarStore.fetchGrid({ kind: 'TEACHER', id: String(teacherOptions.value[0].value) });
+      if (isEffectiveBatch) {
+        const batchEntry = resolveBatchEntryCycle(reqWeekOffset);
+        calendarStore.cycleOffset = batchEntry.cycleOffset;
+        calendarStore.weekIndex = 1;
+
+        calendarStore.startDraft({
+          mode: effectiveMode,
+          studentProfileId: resolvedStudentId || undefined,
+          classId: qClass || undefined,
+          fromAvailability,
+        });
+
+        const resolvedTeacherId =
+          qTeacher || String(teacherOptions.value[0]?.value ?? '');
+        if (resolvedTeacherId) {
+          await calendarStore.fetchAllCycleWeeks(
+            resolvedTeacherId,
+            batchEntry.cycleOffset
+          );
+          return;
+        }
+      } else {
+        const located =
+          fromAvailability || qWeekOffset === '0' || qWeekOffset === '1'
+            ? locateCycleWeekByOffset(reqWeekOffset)
+            : null;
+
+        if (located) {
+          calendarStore.cycleOffset = located.cycleOffset;
+          calendarStore.weekIndex = located.weekIndex;
+        }
+
+        calendarStore.startDraft({
+          mode: effectiveMode,
+          studentProfileId: resolvedStudentId || undefined,
+          classId: effectiveMode === 'GROUP_MAKEUP' && !isParentOnly.value ? qClass || undefined : undefined,
+          fromAvailability,
+        });
+
+        const resolvedTeacherId =
+          qTeacher || String(teacherOptions.value[0]?.value ?? '');
+        if (resolvedTeacherId) {
+          await calendarStore.fetchGrid({
+            kind: 'TEACHER',
+            id: resolvedTeacherId,
+            cycleOffset: located ? located.cycleOffset : calendarStore.cycleOffset,
+            weekIndex: located ? located.weekIndex : calendarStore.weekIndex,
+          });
+          return;
+        }
+      }
+    } else {
+      calendarStore.clearDraft();
+    }
+
+    if (isTeacherScheduleMode.value) {
+      const myTeacherId = authStore.dreamContext?.teacherProfile?.id ?? '';
+      await calendarStore.fetchGrid({ kind: 'TEACHER', id: myTeacherId });
+      return;
+    }
+
+    if (isParentOnly.value && !qTeacher) {
+      const childId =
+        qStudent || profileStore.currentProfileId || String(studentOptions.value[0]?.value ?? '');
+      await calendarStore.fetchGrid({ kind: 'STUDENT', id: childId });
+      return;
+    }
+
+    if (qTeacher) {
+      await calendarStore.fetchGrid({ kind: 'TEACHER', id: qTeacher });
+    } else if (qStudent) {
+      await calendarStore.fetchGrid({ kind: 'STUDENT', id: qStudent });
+    } else if (qClass) {
+      await calendarStore.fetchGrid({ kind: 'GROUP_CLASS', id: qClass });
+    } else if (teacherOptions.value[0]?.value) {
+      await calendarStore.fetchGrid({ kind: 'TEACHER', id: String(teacherOptions.value[0].value) });
+    }
+  } finally {
+    await nextTick();
+    suppressGridWatch.value = false;
   }
 }
 
 watch(
-  () => route.path,
+  () => [route.path, route.query.from, route.query.teacherId, route.query.mode, route.query.weekOffset],
   () => {
     void initCalendarView();
   }
@@ -633,6 +1487,7 @@ onMounted(() => {
       <!-- Role View Switch & Target Picker (Management Calendar Only) -->
       <div
         v-if="showStaffControls"
+        v-show="!calendarStore.draftMode"
         data-testid="calendar-staff-controls"
         class="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-slate-50/70 p-3"
       >
@@ -670,7 +1525,10 @@ onMounted(() => {
             @click="
               calendarStore.draftMode
                 ? calendarStore.clearDraft()
-                : calendarStore.startDraft({ mode: 'TEMP_1V1', studentProfileId: String(studentOptions[0]?.value ?? '') })
+                : calendarStore.startDraft({
+                    mode: 'TEMP_1V1',
+                    studentProfileId: String(studentOptions[0]?.value ?? ''),
+                  })
             "
           >
             {{ calendarStore.draftMode ? t('calendar.actions.exitDraft') : t('calendar.actions.enterDraft') }}
@@ -678,9 +1536,332 @@ onMounted(() => {
         </div>
       </div>
 
-      <!-- 4-Week Cycle Navigation -->
+      <!-- Step 2 Top Area (Draft Mode Only) -->
+      <div v-if="isStep2Draft" data-testid="step2-top-area" class="space-y-1.5">
+        <!-- 1. Object Context Bar -->
+        <button
+          v-if="selectedContextStudent"
+          type="button"
+          data-testid="step2-context-bar-student"
+          class="flex w-full items-center justify-between gap-2 rounded-xl border border-slate-300 bg-slate-50/70 px-2.5 py-1.5 text-left transition hover:bg-slate-100"
+          @click="contextSheetVisible = true"
+        >
+          <span class="flex min-w-0 flex-wrap items-center gap-1.5">
+            <span
+              class="grid h-6 w-6 shrink-0 place-items-center rounded-lg border border-indigo-100 bg-indigo-50 text-[12px] font-bold text-indigo-700"
+            >
+              {{ selectedContextStudent.nickname.trim().slice(0, 1).toUpperCase() || 'S' }}
+            </span>
+            <span class="truncate text-[13px] font-bold text-slate-900">
+              {{ selectedContextStudent.nickname }}
+            </span>
+            <span
+              v-if="selectedStudentPrimaryTier !== null"
+              class="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-bold text-slate-700"
+            >
+              {{ t('calendar.step2.studentPriceTag', { points: selectedStudentPrimaryTier }) }}
+            </span>
+            <span class="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-bold text-slate-700">
+              {{ t('calendar.step2.studentRemainingTag', { count: selectedContextStudent.totalUnscheduledCount }) }}
+            </span>
+          </span>
+          <span class="shrink-0 text-[12px] font-semibold text-indigo-600">
+            {{ t('calendar.step2.switchTarget') }}
+          </span>
+        </button>
+
+        <button
+          v-else-if="selectedContextClass"
+          type="button"
+          data-testid="step2-context-bar-class"
+          :class="[
+            'flex w-full items-center justify-between gap-2 rounded-xl border px-2.5 py-1.5 text-left transition',
+            selectedContextClass.teacherProfileId
+              ? 'border-slate-300 bg-slate-50/70 hover:bg-slate-100'
+              : 'border-amber-300 bg-amber-50/50 hover:bg-amber-50',
+          ]"
+          @click="contextSheetVisible = true"
+        >
+          <span class="flex min-w-0 flex-wrap items-center gap-1.5">
+            <span
+              class="rounded bg-teal-50 px-1.5 py-0.5 text-[11px] font-bold text-teal-800 ring-1 ring-inset ring-teal-200"
+            >
+              {{ selectedContextClass.shortName || selectedContextClass.name }}
+            </span>
+            <span class="truncate text-[13px] font-bold text-slate-900">
+              {{ selectedContextClass.name }}
+            </span>
+            <span class="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-bold text-slate-700">
+              {{ t('calendar.step2.classRemainingTag', { count: selectedContextClass.unscheduledCount }) }}
+            </span>
+            <span
+              v-if="!selectedContextClass.teacherProfileId"
+              class="rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-bold text-amber-900"
+            >
+              {{ t('calendar.step2.unassignedTeacherTag') }}
+            </span>
+          </span>
+          <span class="shrink-0 text-[12px] font-semibold text-indigo-600">
+            {{ t('calendar.step2.switchTarget') }}
+          </span>
+        </button>
+
+        <button
+          v-else
+          type="button"
+          data-testid="step2-context-bar-empty"
+          class="flex w-full items-center justify-between gap-2 rounded-xl border border-dashed border-amber-300 bg-amber-50/50 px-2.5 py-1.5 text-left transition hover:bg-amber-50"
+          @click="contextSheetVisible = true"
+        >
+          <span class="truncate text-[12px] font-bold text-amber-900">
+            {{ t('calendar.step2.emptyContextPrompt') }}
+          </span>
+          <span class="shrink-0 text-[12px] font-bold text-indigo-600">
+            {{ t('calendar.step2.pickTargetBtn') }}
+          </span>
+        </button>
+
+        <!-- 2. Mode Switch & Only Available Toggle & Draft Badge & Rules -->
+        <div class="flex flex-wrap items-center justify-between gap-1.5">
+          <div class="inline-flex rounded-lg bg-slate-100 p-0.5">
+            <template v-if="selectedContextClass && step2Role !== 'parent'">
+              <button
+                type="button"
+                data-testid="step2-mode-group-4w"
+                :disabled="selectedContextClass.unscheduledCount < 4"
+                :class="[
+                  'h-7 rounded-md px-2.5 text-[11px] font-semibold transition',
+                  calendarStore.draftMode === 'GROUP_4W'
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : selectedContextClass.unscheduledCount < 4
+                      ? 'cursor-not-allowed text-slate-500 opacity-50'
+                      : 'text-slate-600 hover:text-slate-900',
+                ]"
+                @click="handleStep2ModeSwitch('GROUP_4W')"
+              >
+                🔁 {{ t('calendar.step2.modeBatch4W') }}
+              </button>
+              <button
+                type="button"
+                data-testid="step2-mode-group-makeup"
+                :class="[
+                  'h-7 rounded-md px-2.5 text-[11px] font-semibold transition',
+                  calendarStore.draftMode === 'GROUP_MAKEUP'
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900',
+                ]"
+                @click="handleStep2ModeSwitch('GROUP_MAKEUP')"
+              >
+                {{ t('calendar.step2.modeGroupMakeup') }}
+              </button>
+            </template>
+            <template v-else>
+              <button
+                type="button"
+                data-testid="step2-mode-temp-1v1"
+                :class="[
+                  'h-7 rounded-md px-2.5 text-[11px] font-semibold transition',
+                  calendarStore.draftMode === 'TEMP_1V1'
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900',
+                ]"
+                @click="handleStep2ModeSwitch('TEMP_1V1')"
+              >
+                🗓️ {{ t('calendar.step2.modeTempSingle') }}
+              </button>
+              <button
+                v-if="step2Role !== 'parent'"
+                type="button"
+                data-testid="step2-mode-fixed-4w"
+                :disabled="isMonitorCrossGroupTeacher"
+                :class="[
+                  'h-7 rounded-md px-2.5 text-[11px] font-semibold transition',
+                  calendarStore.draftMode === 'FIXED_4W'
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : isMonitorCrossGroupTeacher
+                      ? 'cursor-not-allowed text-slate-500 opacity-50'
+                      : 'text-slate-600 hover:text-slate-900',
+                ]"
+                @click="handleStep2ModeSwitch('FIXED_4W')"
+              >
+                🔁
+                {{
+                  isMonitorCrossGroupTeacher
+                    ? t('calendar.step2.modeBatchMonitorLocked')
+                    : t('calendar.step2.modeBatch4W')
+                }}
+              </button>
+            </template>
+          </div>
+
+          <div class="flex items-center gap-1 text-[11px] font-medium text-slate-600">
+            <button
+              type="button"
+              data-testid="step2-only-available-toggle"
+              :aria-pressed="calendarStore.onlyAvailable"
+              :class="[
+                'inline-flex h-7 items-center gap-1 rounded-md border px-2 font-semibold transition',
+                calendarStore.onlyAvailable
+                  ? 'border-indigo-200 bg-indigo-50 text-indigo-700'
+                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50',
+              ]"
+              @click="calendarStore.onlyAvailable = !calendarStore.onlyAvailable"
+            >
+              <span>👁️</span>
+              <span>{{ t('calendar.step2.onlyAvailableToggle') }}</span>
+              <span v-if="calendarStore.onlyAvailable">✓</span>
+            </button>
+            <span
+              class="inline-flex h-7 items-center rounded-md border border-slate-200 bg-white px-2 font-bold text-slate-500"
+              :title="t('calendar.step2.draftBadgeTitle')"
+            >
+              {{ t('calendar.step2.draftBadge') }}
+            </span>
+            <button
+              type="button"
+              data-testid="step2-rules-btn"
+              class="inline-flex h-7 items-center rounded-md bg-slate-100 px-2 font-semibold text-slate-700 hover:bg-slate-200"
+              @click="rulesSheetVisible = true"
+            >
+              {{ t('calendar.step2.rulesBtn') }}
+            </button>
+          </div>
+        </div>
+
+        <!-- 3. Upgraded 4-Week Cycle Nav -->
+        <div
+          data-testid="step2-cycle-nav"
+          class="rounded-xl border border-slate-200 bg-slate-50/70 px-1.5 py-1.5"
+        >
+          <div class="mb-1 flex items-center justify-between gap-1">
+            <button
+              type="button"
+              data-testid="step2-prev-cycle-btn"
+              class="inline-flex h-6 items-center gap-0.5 rounded-md px-1.5 text-[11px] font-semibold text-slate-600 hover:bg-white"
+              @click="calendarStore.cycleOffset -= 1"
+            >
+              <t-icon name="chevron-left" size="14px" />
+              <span>{{ t('calendar.prevCycle') }}</span>
+            </button>
+            <span class="truncate text-[11px] font-semibold text-slate-600">
+              {{ step2CycleShortRangeText || cycleDateRangeText }}
+            </span>
+            <button
+              type="button"
+              data-testid="step2-next-cycle-btn"
+              class="inline-flex h-6 items-center gap-0.5 rounded-md px-1.5 text-[11px] font-semibold text-slate-600 hover:bg-white"
+              @click="calendarStore.cycleOffset += 1"
+            >
+              <span>{{ t('calendar.nextCycle') }}</span>
+              <t-icon name="chevron-right" size="14px" />
+            </button>
+          </div>
+          <div class="grid grid-cols-4 gap-1">
+            <button
+              v-for="wIdx in [1, 2, 3, 4]"
+              :key="wIdx"
+              type="button"
+              :data-testid="`step2-week-capsule-${wIdx}`"
+              :class="[
+                'flex h-10 flex-col items-center justify-center rounded-lg px-0.5 transition',
+                calendarStore.weekIndex === wIdx
+                  ? 'bg-indigo-600 text-white shadow-sm'
+                  : 'bg-white text-slate-700 ring-1 ring-inset ring-slate-200 hover:bg-indigo-50',
+              ]"
+              @click="handleStep2SelectWeek(wIdx)"
+            >
+              <span class="text-[11px] font-bold leading-none">
+                {{ t('calendar.step2.weekNumber', { n: wIdx }) }}
+              </span>
+              <span
+                :class="[
+                  'mt-1 flex items-center gap-0.5 text-[10px] font-semibold leading-none',
+                  calendarStore.weekIndex === wIdx
+                    ? 'text-white/90'
+                    : step2WeekCapsuleMeta(wIdx).toneClass,
+                ]"
+              >
+                <span
+                  :class="[
+                    'h-1 w-1 rounded-full',
+                    calendarStore.weekIndex === wIdx
+                      ? 'bg-white/80'
+                      : step2WeekCapsuleMeta(wIdx).dotClass,
+                  ]"
+                />
+                <span>{{ step2WeekCapsuleMeta(wIdx).label }}</span>
+                <span v-if="step2WeekCapsuleMeta(wIdx).count > 0">
+                  {{ t('calendar.step2.slotCountUnit', { count: step2WeekCapsuleMeta(wIdx).count }) }}
+                </span>
+              </span>
+            </button>
+          </div>
+        </div>
+
+        <!-- 4. Per-Week Status Hint Banner -->
+        <div v-if="step2WeekHintInfo" data-testid="step2-week-hint">
+          <div
+            v-if="step2WeekHintInfo.status === 'TEMPLATE'"
+            class="rounded-xl border border-indigo-200 bg-indigo-50/60 px-2.5 py-1.5"
+          >
+            <p class="text-[11px] font-medium leading-relaxed text-indigo-900">
+              <span class="font-bold">{{ t('calendar.step2.templateHintTitle') }}</span> ·
+              {{
+                isClassDraftMode
+                  ? t('calendar.step2.templateHintClass')
+                  : t('calendar.step2.templateHint1v1')
+              }}
+            </p>
+          </div>
+
+          <div
+            v-else-if="step2WeekHintInfo.status === 'ADJUSTED'"
+            class="flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/60 px-2.5 py-1.5"
+          >
+            <p class="min-w-0 text-[11px] font-medium leading-relaxed text-amber-900">
+              <span class="font-bold">{{ t('calendar.step2.adjustedHintTitle') }}</span> ·
+              {{ t('calendar.step2.adjustedHintBody', { count: step2WeekHintInfo.count }) }}
+            </p>
+            <button
+              type="button"
+              data-testid="step2-restore-week-btn"
+              class="inline-flex h-6 shrink-0 items-center gap-0.5 rounded-md border border-amber-300 bg-white px-1.5 text-[10px] font-bold text-amber-900 hover:bg-amber-100"
+              @click="calendarStore.restoreWeekToTemplate(calendarStore.weekIndex)"
+            >
+              ↺ {{ t('calendar.step2.restoreWeekBtn') }}
+            </button>
+          </div>
+
+          <div
+            v-else-if="step2WeekHintInfo.status === 'CONFLICT_PENDING'"
+            class="rounded-xl border border-rose-200 bg-rose-50/60 px-2.5 py-1.5"
+          >
+            <p class="text-[11px] font-medium leading-relaxed text-rose-800">
+              <span class="font-bold">{{ t('calendar.step2.conflictHintTitle') }}</span> ·
+              {{
+                t('calendar.step2.conflictHintBody', {
+                  count: step2WeekHintInfo.count,
+                  detail: step2WeekHintInfo.detail,
+                })
+              }}
+            </p>
+          </div>
+
+          <div
+            v-else
+            class="rounded-xl border border-emerald-200 bg-emerald-50/60 px-2.5 py-1.5"
+          >
+            <p class="text-[11px] font-medium leading-relaxed text-emerald-800">
+              <span class="font-bold">{{ t('calendar.step2.followHintTitle') }}</span> ·
+              {{ t('calendar.step2.followHintBody', { count: step2WeekHintInfo.count }) }}
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <!-- 4-Week Cycle Navigation (Normal Browsing Mode) -->
       <div
-        v-if="!isFamilyEmpty"
+        v-if="!isFamilyEmpty && !isStep2Draft"
         class="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-slate-50/70 px-3 py-2"
       >
         <div class="flex items-center gap-1.5">
@@ -792,19 +1973,19 @@ onMounted(() => {
             </div>
 
             <!-- Time Rows -->
-            <template v-for="slotTime in calendarStore.grid.visibleTimeSlots" :key="slotTime">
+            <template v-for="slotTime in activeVisibleTimeSlots" :key="slotTime">
               <!-- Collapsed Gap Row -->
               <button
-                v-if="foldedGapAtSlot.has(slotTime) && !expandedGaps[slotTime]"
+                v-if="activeFoldedGapAtSlot.has(slotTime) && !expandedGaps[slotTime]"
                 type="button"
                 class="flex h-[24px] w-full items-center justify-center border-b border-slate-200 bg-slate-100/80 text-[11px] font-medium text-slate-600 hover:bg-slate-200/70"
                 @click="toggleFoldGap(slotTime)"
               >
                 {{
                   t('calendar.foldGapLabel', {
-                    start: foldedGapAtSlot.get(slotTime)?.startAt,
-                    end: foldedGapAtSlot.get(slotTime)?.endAt,
-                    count: foldedGapAtSlot.get(slotTime)?.slotCount,
+                    start: activeFoldedGapAtSlot.get(slotTime)?.startAt,
+                    end: activeFoldedGapAtSlot.get(slotTime)?.endAt,
+                    count: activeFoldedGapAtSlot.get(slotTime)?.slotCount,
                   })
                 }}
               </button>
@@ -812,16 +1993,16 @@ onMounted(() => {
               <template v-else-if="!isSlotHiddenByFold(slotTime)">
                 <!-- Expanded Gap Collapse Bar -->
                 <button
-                  v-if="foldedGapAtSlot.has(slotTime) && expandedGaps[slotTime]"
+                  v-if="activeFoldedGapAtSlot.has(slotTime) && expandedGaps[slotTime]"
                   type="button"
                   class="flex h-[22px] w-full items-center justify-center border-b border-indigo-200 bg-indigo-50/70 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100/70"
                   @click="toggleFoldGap(slotTime)"
                 >
                   {{
                     t('calendar.collapseGapBar', {
-                      start: foldedGapAtSlot.get(slotTime)?.startAt,
-                      end: foldedGapAtSlot.get(slotTime)?.endAt,
-                      count: foldedGapAtSlot.get(slotTime)?.slotCount,
+                      start: activeFoldedGapAtSlot.get(slotTime)?.startAt,
+                      end: activeFoldedGapAtSlot.get(slotTime)?.endAt,
+                      count: activeFoldedGapAtSlot.get(slotTime)?.slotCount,
                     })
                   }}
                 </button>
@@ -838,7 +2019,128 @@ onMounted(() => {
                     :key="`${day.lessonDate}-${slotTime}`"
                     class="relative border-l border-slate-100 p-0.5"
                   >
-                    <template v-if="day.cells[slotTime] && !day.cells[slotTime].coveredByPrevSlot">
+                    <template v-if="isStep2Draft">
+                      <div
+                        v-if="isSecondOfSelectedGroup(day.lessonDate, slotTime)"
+                        class="h-[24px] w-full rounded bg-indigo-50/40"
+                      />
+                      <template v-else-if="day.cells[slotTime] && !day.cells[slotTime].coveredByPrevSlot">
+                        <button
+                          v-if="isDraftSelected(day.lessonDate, slotTime)"
+                          type="button"
+                          :data-testid="`step2-cell-${day.lessonDate}-${slotTime}`"
+                          :class="[
+                            'flex w-full items-center justify-center rounded-md border-2 border-indigo-600 bg-indigo-600 text-[10px] font-bold text-white shadow-sm transition',
+                            isClassDraftMode ? 'absolute inset-x-0.5 top-0.5 z-10 h-[54px]' : 'h-[24px]',
+                          ]"
+                          @click="handleCellClick(day.cells[slotTime], day.weekday)"
+                        >
+                          ☑ {{ step2SelectedTagLabel() }}
+                        </button>
+
+                        <button
+                          v-else-if="
+                            day.cells[slotTime].color === 'GREEN_OPEN' &&
+                            isTempDraftMode &&
+                            !isWithinTempWindowUtc8(day.lessonDate)
+                          "
+                          type="button"
+                          :data-testid="`step2-cell-${day.lessonDate}-${slotTime}`"
+                          class="flex h-[24px] w-full items-center justify-center rounded-md border border-slate-200 bg-slate-100 text-[10px] font-medium text-slate-500 opacity-60"
+                          @click="handleCellClick(day.cells[slotTime], day.weekday)"
+                        >
+                          {{ t('calendar.step2.cellWindowBlocked') }}
+                        </button>
+
+                        <div
+                          v-else-if="
+                            day.cells[slotTime].color === 'GREEN_OPEN' &&
+                            isClassDraftMode &&
+                            !step2CellBookable(day.lessonDate, slotTime).ok
+                          "
+                          class="flex h-[24px] w-full items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-[10px] font-medium text-slate-500"
+                        >
+                          {{ t('calendar.step2.cellDoubleMissing') }}
+                        </div>
+
+                        <button
+                          v-else-if="
+                            day.cells[slotTime].color === 'GREEN_OPEN' &&
+                            step2CellBookable(day.lessonDate, slotTime).ok
+                          "
+                          type="button"
+                          :data-testid="`step2-cell-${day.lessonDate}-${slotTime}`"
+                          :class="[
+                            'flex h-[24px] w-full items-center justify-center rounded-md border border-emerald-200 bg-emerald-50/80 text-[10px] font-bold text-emerald-700 transition hover:bg-emerald-100',
+                            isFlashSlot(day.lessonDate, slotTime) ? 'animate-pulse ring-2 ring-emerald-500' : '',
+                          ]"
+                          @click="handleCellClick(day.cells[slotTime], day.weekday)"
+                        >
+                          {{
+                            isClassDraftMode
+                              ? t('calendar.step2.cellOpenDouble')
+                              : isStep2PreferredOpenCell(day.weekday, slotTime)
+                                ? t('calendar.step2.cellOpenPreferred')
+                                : t('calendar.step2.cellOpenBook')
+                          }}
+                        </button>
+
+                        <button
+                          v-else-if="
+                            day.cells[slotTime].color === 'GREEN_OPEN' &&
+                            !step2CellBookable(day.lessonDate, slotTime).ok
+                          "
+                          type="button"
+                          disabled
+                          class="flex h-[24px] w-full cursor-not-allowed items-center justify-center rounded-md border border-slate-200 bg-slate-100 text-[10px] font-medium text-slate-500 opacity-60"
+                        >
+                          {{ t('calendar.step2.cellWindowBlocked') }}
+                        </button>
+
+                        <button
+                          v-else-if="
+                            day.cells[slotTime].color === 'RENEWAL_HOLD' &&
+                            !day.cells[slotTime].isGroupHold &&
+                            calendarStore.draftMode === 'FIXED_4W' &&
+                            step2CellBookable(day.lessonDate, slotTime).ok
+                          "
+                          type="button"
+                          :data-testid="`step2-cell-${day.lessonDate}-${slotTime}`"
+                          :class="[
+                            'flex h-[24px] w-full items-center justify-center rounded-md border border-dashed border-amber-400 bg-amber-50/70 text-[10px] font-bold text-amber-800 transition hover:bg-amber-100',
+                            isFlashSlot(day.lessonDate, slotTime) ? 'animate-pulse ring-2 ring-emerald-500' : '',
+                          ]"
+                          @click="handleCellClick(day.cells[slotTime], day.weekday)"
+                        >
+                          {{ t('calendar.step2.cellHoldPrefix') }}{{ resolveCellLabel(day.cells[slotTime]).slice(0, 2) }}
+                        </button>
+
+                        <div
+                          v-else
+                          :class="[
+                            'flex w-full items-center justify-between gap-0.5 rounded-md border px-1 text-left text-[10px] font-semibold leading-tight',
+                            day.cells[slotTime].spanRows === 2 ? 'h-[54px]' : 'h-[24px]',
+                            cellColorClasses(day.cells[slotTime]),
+                            isFlashSlot(day.lessonDate, slotTime) ? 'animate-pulse ring-2 ring-emerald-500' : '',
+                          ]"
+                        >
+                          <span class="truncate">{{ resolveCellLabel(day.cells[slotTime]) }}</span>
+                          <span
+                            v-if="resolveCellBadge(day.cells[slotTime])"
+                            class="shrink-0 text-[9px] font-bold opacity-85"
+                          >
+                            {{ resolveCellBadge(day.cells[slotTime]) }}
+                          </span>
+                        </div>
+                      </template>
+                      <span
+                        v-if="step2ConflictAt(day.lessonDate, slotTime)"
+                        :title="step2ConflictAt(day.lessonDate, slotTime)?.reason"
+                        class="absolute right-0.5 top-0.5 z-20 h-1.5 w-1.5 rounded-full bg-rose-500 ring-1 ring-white"
+                      />
+                    </template>
+
+                    <template v-else-if="day.cells[slotTime] && !day.cells[slotTime].coveredByPrevSlot">
                       <button
                         type="button"
                         :class="[
@@ -886,39 +2188,28 @@ onMounted(() => {
         </div>
       </div>
 
-      <!-- Draft Submission Sticky Bar -->
-      <div
-        v-if="!isFamilyTabMode && calendarStore.draftMode"
-        class="sticky bottom-16 z-20 space-y-2 rounded-2xl border border-indigo-200 bg-indigo-50 px-4 py-3"
-      >
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <DreamFilterPills
-            :model-value="calendarStore.draftMode"
-            :options="draftModeOptions"
-            size="sm"
-            @update:model-value="handleDraftModeSwitch"
-          />
-          <button
-            v-if="calendarStore.weekIndex > 1"
-            type="button"
-            class="rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[11px] font-medium text-indigo-700"
-            @click="calendarStore.restoreWeekToTemplate(calendarStore.weekIndex)"
-          >
-            {{ t('calendar.actions.restoreTemplate') }}
-          </button>
-        </div>
-        <div class="flex items-center justify-between gap-3">
-          <span class="text-[12px] font-semibold text-indigo-900">
-            {{ t(`calendar.draftModes.${calendarStore.draftMode}`) }}
-          </span>
-          <DreamButton
-            variant="primary"
-            :disabled="totalDraftSlotCount === 0"
-            @click="handleSubmitDraftBatch"
-          >
-            {{ t('calendar.actions.submitDraft', { count: totalDraftSlotCount }) }}
-          </DreamButton>
-        </div>
+      <!-- Step 2 Draft Footer -->
+      <div v-if="!isFamilyTabMode && calendarStore.draftMode">
+        <Step2DraftFooter
+          :mode="calendarStore.draftMode"
+          :teacher-name="step2TeacherName"
+          :is-class="isClassDraftMode"
+          :object-label="selectedContextStudent?.nickname || selectedContextClass?.name || ''"
+          :plan-result="fourWeekPlanResult"
+          :makeup-slots="calendarStore.selectedMakeupSlots"
+          :available-credits="
+            selectedContextClass
+              ? selectedContextClass.unscheduledCount
+              : step2StudentAvailableCredits
+          "
+          :blocking="step2Blocking"
+          :has-hold-replacement="step2HasHoldReplacement"
+          :confirmation-summary="step2ConfirmationSummary"
+          :submitting="draftSubmitting"
+          :submit-error="draftSubmitError"
+          @submit="handleSubmitDraftBatch"
+          @remove-makeup-slot="(s) => calendarStore.toggleMakeupSlot(s.lessonDate, s.slotStartAt)"
+        />
       </div>
     </div>
 
@@ -1080,5 +2371,38 @@ onMounted(() => {
         </template>
       </div>
     </DreamBottomSheet>
+
+    <!-- Step 2 Shared Context Sheet -->
+    <AvailabilityContextSheet
+      v-model:visible="contextSheetVisible"
+      :role="contextSheetRole"
+      :students="activeContextStudents"
+      :classes="contextClasses"
+      :selected-kind="selectedContextKind"
+      :selected-id="selectedContextId"
+      :search-loading="contextSearchLoading"
+      @select-student="handleSelectStep2Student"
+      @select-class="handleSelectStep2Class"
+      @clear-context="handleClearStep2Context"
+      @search-query="handleContextSearchQuery"
+    />
+
+    <!-- Step 2 Shared Rules Sheet -->
+    <AvailabilityRulesSheet v-model:visible="rulesSheetVisible" />
+
+    <!-- Step 2 Ad-hoc Duration Sheet -->
+    <Step2TempDurationSheet
+      v-model:visible="tempSheetVisible"
+      :lesson-date="tempSelectedSlot?.lessonDate ?? ''"
+      :slot-start-at="tempSelectedSlot?.slotStartAt ?? ''"
+      :teacher-name="step2TeacherName"
+      :teacher-price-tier="step2TeacherPriceTier"
+      :student="selectedContextStudent"
+      :options="tempDurationOptions"
+      :submitting="tempSubmitting"
+      :error-message="tempSheetError"
+      :is-parent-role="step2Role === 'parent'"
+      @confirm-count="handleConfirmTempDuration"
+    />
   </div>
 </template>

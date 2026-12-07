@@ -75,7 +75,7 @@ export const calendarRoutes: FastifyPluginAsync<CalendarRouteOptions> = async (
   server.get(
     '/calendar/teacher-week',
     {
-      preHandler: [requireRole(['teacher', 'monitor', 'admin'])],
+      preHandler: [requireRole(['parent', 'teacher', 'monitor', 'admin'])],
       schema: {
         querystring: TeacherWeekQuerySchema,
       },

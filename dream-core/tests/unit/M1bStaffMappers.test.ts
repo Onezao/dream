@@ -244,6 +244,21 @@ describe('M1B Staff Mappers (DI Unit Tests)', () => {
       });
       const applied = await mapper.markApplied('tps000000001');
       expect(applied?.status).toBe('APPLIED');
+
+      // node-postgres parses SQL DATE into local midnight Date; must not shift backward in UTC+8
+      mockDb.getOne.mockResolvedValueOnce({
+        ...scheduleRow,
+        effective_date: new Date(2026, 11, 7),
+      });
+      const localMidnightRow = await mapper.findPendingByTeacherId('tp0000000001');
+      expect(localMidnightRow?.effectiveDate).toBe('2026-12-07');
+
+      mockDb.getOne.mockResolvedValueOnce({
+        ...scheduleRow,
+        effective_date: new Date('2026-12-07T00:00:00.000Z'),
+      });
+      const utcMidnightRow = await mapper.findPendingByTeacherId('tp0000000001');
+      expect(utcMidnightRow?.effectiveDate).toBe('2026-12-07');
     });
   });
 

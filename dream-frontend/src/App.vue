@@ -26,6 +26,7 @@ import WorkspaceHeader from './components/WorkspaceHeader.vue';
 import BottomTabBar from './components/BottomTabBar.vue';
 import { useAuthStore } from './stores/auth';
 import { useBadgeStore } from './stores/badge';
+import { usePageHeaderStore } from './stores/pageHeader';
 import { UPDATE_NOTICE_KEY } from './utils/pwaLifecycle';
 import { shouldShowTestEnvBanner } from './utils/pwaUiLogic';
 
@@ -37,9 +38,14 @@ const route = useRoute();
 const router = useRouter();
 const authStore = useAuthStore();
 const badgeStore = useBadgeStore();
+const pageHeaderStore = usePageHeaderStore();
 
 const showBottomTabs = computed(
-  () => authStore.isLoggedIn && !route.meta.public && !route.meta.backTo
+  () =>
+    authStore.isLoggedIn &&
+    !route.meta.public &&
+    !route.meta.backTo &&
+    !pageHeaderStore.override?.hideBottomTabs
 );
 
 watch(

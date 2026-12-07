@@ -3,6 +3,7 @@
 import type { PoolClient, QueryResultRow } from 'pg';
 import { DatabaseService, generateShortUuid } from '@topeetop/shared-core';
 import { BaseMapper } from './BaseMapper.js';
+import { formatDateOnly } from '../types/teacherProfile.types.js';
 
 export type TeacherLeaveSourceType = 'TEACHER_SELF' | 'MONITOR_PROXY' | 'ONE_STEP_ARCHIVE';
 export type TeacherLeaveStatus = 'ACTIVE' | 'REVOKED_BY_RESUME' | 'CLOSED';
@@ -54,10 +55,7 @@ export interface CreateTeacherLeaveRequestDbInput {
 }
 
 function normalizeDateOnly(val: Date | string): string {
-  if (val instanceof Date) {
-    return val.toISOString().slice(0, 10);
-  }
-  return String(val).trim().slice(0, 10);
+  return formatDateOnly(val) ?? '';
 }
 
 function parseJsonArray(val: string[] | string | null | undefined): string[] {
