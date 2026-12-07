@@ -141,7 +141,9 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
       findByNickname: jest.fn(),
       listByParentAccount: jest.fn().mockResolvedValue([]),
       listTrialByMonitor: jest.fn().mockResolvedValue([]),
+      listDynamicForMonitor: jest.fn().mockResolvedValue([]),
       listAllTrial: jest.fn().mockResolvedValue([]),
+      listAllNonDeleted: jest.fn().mockResolvedValue([]),
       update: jest.fn(),
       updateById: jest.fn(),
       updateNoteOptimistic: jest.fn(),
@@ -725,6 +727,92 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
       expect(adminUpdated.realName).toBe('Alice New');
       expect(adminUpdated.age).toBe(9);
       expect(adminUpdated.contactInfo).toBe('13900001111');
+    });
+
+    it('listByRole routes monitor (dynamic vs trialOnly, resigned guard) and admin (all non-deleted vs trialOnly)', async () => {
+      const dynamicRecord = buildProfileRecord({ id: 'sp_dyn_1', status: 'ACTIVE' });
+      const trialRecord = buildProfileRecord({
+        id: 'sp_trial_1',
+        accountId: null,
+        status: 'UNBOUND',
+        trialOwnerMonitorId: 'mon_1',
+        trialContact: 'wx_trial',
+      });
+      const allRecord = buildProfileRecord({ id: 'sp_all_1', status: 'ARCHIVED' });
+
+      // Monitor without monitorProfileId returns []
+      const noMonitorId = await service.listByRole({ accountId: 'acc_mon_1', role: 'monitor' });
+      expect(noMonitorId).toEqual([]);
+      expect(studentProfileMapper.listDynamicForMonitor).not.toHaveBeenCalled();
+
+      // Resigned monitor returns []
+      monitorProfileMapper.findById.mockResolvedValueOnce(
+        buildMonitorRecord({ id: 'mon_resigned', status: 'RESIGNED' })
+      );
+      const resignedRes = await service.listByRole({
+        accountId: 'acc_mon_resigned',
+        role: 'monitor',
+        monitorProfileId: 'mon_resigned',
+      });
+      expect(resignedRes).toEqual([]);
+      expect(studentProfileMapper.listDynamicForMonitor).not.toHaveBeenCalled();
+
+      // Active monitor default -> listDynamicForMonitor
+      monitorProfileMapper.findById.mockResolvedValueOnce(
+        buildMonitorRecord({ id: 'mon_1', accountId: 'acc_mon_profile', status: 'ACTIVE' })
+      );
+      studentProfileMapper.listDynamicForMonitor.mockResolvedValueOnce([dynamicRecord]);
+      const monitorDynamicRes = await service.listByRole({
+        accountId: 'acc_mon_1',
+        role: 'monitor',
+        monitorProfileId: 'mon_1',
+      });
+      expect(studentProfileMapper.listDynamicForMonitor).toHaveBeenCalledWith(
+        'mon_1',
+        'acc_mon_profile'
+      );
+      expect(monitorDynamicRes).toHaveLength(1);
+      expect(monitorDynamicRes[0].id).toBe('sp_dyn_1');
+
+      // Monitor with null monitorProfile falls back to actor.accountId
+      monitorProfileMapper.findById.mockResolvedValueOnce(null);
+      studentProfileMapper.listDynamicForMonitor.mockResolvedValueOnce([dynamicRecord]);
+      await service.listByRole({
+        accountId: 'acc_mon_fallback',
+        role: 'monitor',
+        monitorProfileId: 'mon_1',
+      });
+      expect(studentProfileMapper.listDynamicForMonitor).toHaveBeenLastCalledWith(
+        'mon_1',
+        'acc_mon_fallback'
+      );
+
+      // Monitor with trialOnly: true -> listTrialByMonitor
+      studentProfileMapper.listTrialByMonitor.mockResolvedValueOnce([trialRecord]);
+      const monitorTrialRes = await service.listByRole(
+        { accountId: 'acc_mon_1', role: 'monitor', monitorProfileId: 'mon_1' },
+        { trialOnly: true }
+      );
+      expect(studentProfileMapper.listTrialByMonitor).toHaveBeenCalledWith('mon_1');
+      expect(monitorTrialRes).toHaveLength(1);
+      expect(monitorTrialRes[0].id).toBe('sp_trial_1');
+
+      // Admin default -> listAllNonDeleted
+      studentProfileMapper.listAllNonDeleted.mockResolvedValueOnce([allRecord]);
+      const adminAllRes = await service.listByRole({ accountId: 'acc_admin_1', role: 'admin' });
+      expect(studentProfileMapper.listAllNonDeleted).toHaveBeenCalledTimes(1);
+      expect(adminAllRes).toHaveLength(1);
+      expect(adminAllRes[0].id).toBe('sp_all_1');
+
+      // Admin with trialOnly: true -> listAllTrial
+      studentProfileMapper.listAllTrial.mockResolvedValueOnce([trialRecord]);
+      const adminTrialRes = await service.listByRole(
+        { accountId: 'acc_admin_1', role: 'admin' },
+        { trialOnly: true }
+      );
+      expect(studentProfileMapper.listAllTrial).toHaveBeenCalledTimes(1);
+      expect(adminTrialRes).toHaveLength(1);
+      expect(adminTrialRes[0].id).toBe('sp_trial_1');
     });
   });
 

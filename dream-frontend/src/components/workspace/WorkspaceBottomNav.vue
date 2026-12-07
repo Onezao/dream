@@ -44,6 +44,7 @@ import { useRoute } from 'vue-router';
 import { Icon as TIcon } from 'tdesign-mobile-vue';
 import { useAuthStore } from '../../stores/auth';
 import { useBadgeStore } from '../../stores/badge';
+import { usePageHeaderStore } from '../../stores/pageHeader';
 import OpsRedDot from './OpsRedDot.vue';
 import { getRoleTabItems, type WorkspaceTabConfig } from './workspaceNav';
 
@@ -51,6 +52,7 @@ const { t } = useI18n();
 const route = useRoute();
 const authStore = useAuthStore();
 const badgeStore = useBadgeStore();
+const pageHeaderStore = usePageHeaderStore();
 
 const items = computed<WorkspaceTabConfig[]>(() =>
   getRoleTabItems(
@@ -61,6 +63,10 @@ const items = computed<WorkspaceTabConfig[]>(() =>
 );
 
 function isActive(item: WorkspaceTabConfig): boolean {
+  const activeTabOverride = pageHeaderStore.override?.activeTab;
+  if (activeTabOverride) {
+    return activeTabOverride === item.id;
+  }
   if (route.path === item.to) {
     return true;
   }

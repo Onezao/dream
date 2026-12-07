@@ -80,6 +80,21 @@ export const CreateTeacherSchema = z.object({
 });
 export type CreateTeacherInput = z.infer<typeof CreateTeacherSchema>;
 
+export const CreateMonitorTeacherSchema = z.object({
+  displayName: z.string().trim().min(1, 'Display name is required').max(64),
+  nationalityTimezone: z.string().trim().min(1).max(64).optional().default('UTC+8'),
+  currentPriceTierId: z.string().trim().min(1, 'Price tier ID is required').max(12),
+  introZh: z.string().trim().max(2000).optional().default(''),
+  introEn: z.string().trim().max(2000).optional().default(''),
+  photoKey: z.string().trim().max(255).nullable().optional(),
+  avatarCropKey: z.string().trim().max(255).nullable().optional(),
+  avatarCropSourceKey: z.string().trim().max(255).nullable().optional(),
+  galleryPhotos: z.array(TeacherGalleryPhotoSchema).max(6).optional().default([]),
+  videoKey: z.string().trim().max(255).nullable().optional(),
+  classinQrKey: z.string().trim().max(255).nullable().optional(),
+});
+export type CreateMonitorTeacherInput = z.infer<typeof CreateMonitorTeacherSchema>;
+
 export const UpdateTeacherProfileSchema = z.object({
   displayName: z.string().trim().min(1).max(64).optional(),
   monitorProfileId: z.string().trim().min(1).max(12).nullable().optional(),
@@ -106,21 +121,25 @@ export type UpdateTeacherPricingInput = z.infer<typeof UpdateTeacherPricingSchem
 const TimeSlotStringSchema = z
   .string()
   .trim()
-  .regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Time slot must be in HH:mm format');
+  .regex(
+    /^(0[6-9]|1[0-9]|2[0-3]):(00|30)$/,
+    'Time slot must be in HH:mm format between 06:00 and 23:30 in 30-minute increments'
+  );
 
 export const SlotsByDaySchema = z.object({
-  '1': z.array(TimeSlotStringSchema).max(48),
-  '2': z.array(TimeSlotStringSchema).max(48),
-  '3': z.array(TimeSlotStringSchema).max(48),
-  '4': z.array(TimeSlotStringSchema).max(48),
-  '5': z.array(TimeSlotStringSchema).max(48),
-  '6': z.array(TimeSlotStringSchema).max(48),
-  '7': z.array(TimeSlotStringSchema).max(48),
+  '1': z.array(TimeSlotStringSchema).max(36),
+  '2': z.array(TimeSlotStringSchema).max(36),
+  '3': z.array(TimeSlotStringSchema).max(36),
+  '4': z.array(TimeSlotStringSchema).max(36),
+  '5': z.array(TimeSlotStringSchema).max(36),
+  '6': z.array(TimeSlotStringSchema).max(36),
+  '7': z.array(TimeSlotStringSchema).max(36),
 });
 
 export const UpdateTeacherWeeklyTemplateSchema = z.object({
   slotsByDay: SlotsByDaySchema,
   expectedVersion: z.number().int().min(0),
+  confirmConflicts: z.boolean().optional().default(false),
 });
 export type UpdateTeacherWeeklyTemplateInput = z.infer<typeof UpdateTeacherWeeklyTemplateSchema>;
 

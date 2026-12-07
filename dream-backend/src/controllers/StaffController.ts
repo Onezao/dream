@@ -5,6 +5,7 @@ import { ApiError } from '@topeetop/shared-core';
 import { telemetryContext } from '@topeetop/telemetry-core';
 import {
   AuthAccountPort,
+  M4NotificationPort,
   MonitorHandoverWorkflow,
   MonitorService,
   PriceTierService,
@@ -28,6 +29,7 @@ export interface StaffControllerDeps {
   staffLifecycleGuardPort?: StaffLifecycleGuardPort;
   staffRoleInvalidationPort?: StaffRoleInvalidationPort;
   accountLookupPort?: AuthAccountPort;
+  m4NotificationPort?: M4NotificationPort;
 }
 
 export class StaffController {
@@ -51,6 +53,7 @@ export class StaffController {
         staffLifecycleGuardPort: deps.staffLifecycleGuardPort,
         staffRoleInvalidationPort: deps.staffRoleInvalidationPort,
         accountLookupPort,
+        m4NotificationPort: deps.m4NotificationPort,
       });
 
     this.monitorService =
@@ -91,6 +94,21 @@ export class StaffController {
       throw new ApiError('Monitor profile is required', 403, 'FORBIDDEN');
     }
     return monitorProfileId;
+  }
+
+  private assertMonitorNotFrozenFast(request: FastifyRequest): string {
+    const monitorProfile = request.identity?.monitorProfile;
+    if (!monitorProfile?.id) {
+      throw new ApiError('Monitor profile is required', 403, 'FORBIDDEN');
+    }
+    if (monitorProfile.status === 'HANDOVER_FROZEN') {
+      throw new ApiError(
+        'Handover-frozen monitor cannot modify teachers',
+        403,
+        'MONITOR_HANDOVER_FROZEN'
+      );
+    }
+    return monitorProfile.id;
   }
 
   private getTeacherProfileId(request: FastifyRequest): string {
@@ -339,13 +357,15 @@ export class StaffController {
     const body = request.body as {
       slotsByDay: Parameters<TeacherService['updateWeeklyTemplate']>[2];
       expectedVersion: number;
+      confirmConflicts?: boolean;
     };
     const data = await this.teacherService.updateWeeklyTemplate(
       user.id,
       id,
       body.slotsByDay,
       body.expectedVersion,
-      this.resolveTraceId(request)
+      this.resolveTraceId(request),
+      { confirmConflicts: body.confirmConflicts }
     );
     return reply.status(200).send({ data });
   };
@@ -354,6 +374,14 @@ export class StaffController {
   // Monitor Teacher Management & Self QR
   // ==========================================
 
+  listMonitorActivePriceTiers = async (
+    _request: FastifyRequest,
+    reply: FastifyReply
+  ): Promise<void> => {
+    const data = await this.priceTierService.listActive();
+    return reply.status(200).send({ data });
+  };
+
   listMonitorTeachers = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
     const monitorProfileId = this.getMonitorProfileId(request);
     const list = await this.teacherService.listMonitorTeachers(monitorProfileId);
@@ -361,11 +389,25 @@ export class StaffController {
     return reply.status(200).send({ data });
   };
 
+  createMonitorTeacher = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    const user = this.getAuthenticatedUser(request);
+    const monitorProfileId = this.assertMonitorNotFrozenFast(request);
+    const created = await this.teacherService.createMonitorTeacher(
+      user.id,
+      monitorProfileId,
+      request.body,
+      this.resolveTraceId(request)
+    );
+    const data = this.hydrateTeacherMediaUrls(created);
+    return reply.status(201).send({ data });
+  };
+
   updateMonitorTeacher = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
     const user = this.getAuthenticatedUser(request);
-    const monitorProfileId = this.getMonitorProfileId(request);
+    const monitorProfileId = this.assertMonitorNotFrozenFast(request);
     const { id } = request.params as { id: string };
 
+    await this.teacherService.assertMonitorActiveForWrite(monitorProfileId);
     await this.teacherService.assertMonitorOwnsTeacher(monitorProfileId, id);
 
     // Monitor cannot reassign monitorProfileId
@@ -379,6 +421,44 @@ export class StaffController {
       this.resolveTraceId(request)
     );
     const data = this.hydrateTeacherMediaUrls(updated);
+    return reply.status(200).send({ data });
+  };
+
+  getMonitorTeacherWeeklyTemplate = async (
+    request: FastifyRequest,
+    reply: FastifyReply
+  ): Promise<void> => {
+    const monitorProfileId = this.getMonitorProfileId(request);
+    const { id } = request.params as { id: string };
+    await this.teacherService.assertMonitorOwnsTeacher(monitorProfileId, id);
+    const data = await this.teacherService.getWeeklyTemplateRecord(id);
+    return reply.status(200).send({ data });
+  };
+
+  updateMonitorTeacherWeeklyTemplate = async (
+    request: FastifyRequest,
+    reply: FastifyReply
+  ): Promise<void> => {
+    const user = this.getAuthenticatedUser(request);
+    const monitorProfileId = this.assertMonitorNotFrozenFast(request);
+    const { id } = request.params as { id: string };
+
+    await this.teacherService.assertMonitorActiveForWrite(monitorProfileId);
+    await this.teacherService.assertMonitorOwnsTeacher(monitorProfileId, id);
+
+    const body = request.body as {
+      slotsByDay: Parameters<TeacherService['updateWeeklyTemplate']>[2];
+      expectedVersion: number;
+      confirmConflicts?: boolean;
+    };
+    const data = await this.teacherService.updateWeeklyTemplate(
+      user.id,
+      id,
+      body.slotsByDay,
+      body.expectedVersion,
+      this.resolveTraceId(request),
+      { confirmConflicts: body.confirmConflicts }
+    );
     return reply.status(200).send({ data });
   };
 
@@ -418,13 +498,15 @@ export class StaffController {
     const body = request.body as {
       slotsByDay: Parameters<TeacherService['updateWeeklyTemplate']>[2];
       expectedVersion: number;
+      confirmConflicts?: boolean;
     };
     const data = await this.teacherService.updateWeeklyTemplate(
       user.id,
       teacherProfileId,
       body.slotsByDay,
       body.expectedVersion,
-      this.resolveTraceId(request)
+      this.resolveTraceId(request),
+      { confirmConflicts: body.confirmConflicts }
     );
     return reply.status(200).send({ data });
   };

@@ -4,6 +4,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import { ApiError } from '@topeetop/shared-core';
 import { telemetryContext } from '@topeetop/telemetry-core';
 import {
+  ListStudentsByRoleOptions,
   parseCanonicalNickname,
   StudentArchiveClassCleanupAdapter,
   StudentArchivePropagationPort,
@@ -161,10 +162,12 @@ export class StudentController {
     return reply.status(204).send();
   };
 
-  listStudentsForRole = (role: StudentActorRole) => {
+  listStudentsForRole = (role: StudentActorRole, options?: ListStudentsByRoleOptions) => {
     return async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
       const actor = this.buildActor(request, role);
-      const data = await this.profileService.listByRole(actor);
+      const data = options
+        ? await this.profileService.listByRole(actor, options)
+        : await this.profileService.listByRole(actor);
       return reply.status(200).send({ data });
     };
   };

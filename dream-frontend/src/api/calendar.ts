@@ -55,6 +55,12 @@ export interface FoldedGapDto {
   slotCount: number;
 }
 
+export interface StudentUnscheduledSummaryItem {
+  priceTierPoints: number;
+  extraPrepFeePoints: 0 | 10;
+  count: number;
+}
+
 export interface CalendarWeekGridDto {
   weekStartDate: string;
   weekEndDate: string;
@@ -69,6 +75,7 @@ export interface CalendarWeekGridDto {
     weekday: number;
     cells: Record<string, CalendarGridCellDto>;
   }>;
+  unscheduledSummary?: StudentUnscheduledSummaryItem[];
   pendingPriceSchedule?: PendingPriceScheduleSummary | null;
   resignationDate?: string | null;
   teacherMeta?: {

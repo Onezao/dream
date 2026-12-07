@@ -47,6 +47,15 @@ describe('M1B Teacher & Monitor Routes & Role Guards', () => {
     teacherProfile: null,
   };
 
+  const frozenMonitorSnapshot: RoleResolutionSnapshot = {
+    accountId: 'accFrozenMon',
+    primaryRole: 'monitor',
+    effectiveRoles: ['monitor'],
+    adminAccount: null,
+    monitorProfile: { id: 'monFrozen001', displayName: 'Frozen Monitor', status: 'HANDOVER_FROZEN' },
+    teacherProfile: null,
+  };
+
   const teacherSnapshot: RoleResolutionSnapshot = {
     accountId: 'accTeacher01',
     primaryRole: 'teacher',
@@ -73,6 +82,7 @@ describe('M1B Teacher & Monitor Routes & Role Guards', () => {
       resolveRolesFromCache: jest.fn(async (accountId: string) => {
         if (accountId === 'accParent001') return parentSnapshot;
         if (accountId === 'accMonitor01') return monitorSnapshot;
+        if (accountId === 'accFrozenMon') return frozenMonitorSnapshot;
         if (accountId === 'accTeacher01') return teacherSnapshot;
         if (accountId === 'accAdmin0001') return adminSnapshot;
         return parentSnapshot;
@@ -102,9 +112,11 @@ describe('M1B Teacher & Monitor Routes & Role Guards', () => {
       listAdminTeachers: jest.fn(),
       listMonitorTeachers: jest.fn(),
       lookupAccountByEmail: jest.fn(),
+      assertMonitorActiveForWrite: jest.fn(),
       assertMonitorOwnsTeacher: jest.fn(),
       getWeeklyTemplateRecord: jest.fn(),
       createTeacher: jest.fn(),
+      createMonitorTeacher: jest.fn(),
       updateProfile: jest.fn(),
       updateImmediatePrice: jest.fn(),
       scheduleNextCyclePrice: jest.fn(),
@@ -942,6 +954,245 @@ describe('M1B Teacher & Monitor Routes & Role Guards', () => {
         }
         resetConfigCache();
       }
+    });
+  });
+
+  describe('V1.5 Monitor Teacher Creation, Frozen Guard & Weekly Template Sync', () => {
+    it('GET /monitor/price-tiers returns active tiers for monitor and blocks parent (403)', async () => {
+      const forbiddenRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/monitor/price-tiers',
+        headers: authHeaders('accParent001'),
+      });
+      expect(forbiddenRes.statusCode).toBe(403);
+
+      mockPriceTierService.listActive.mockResolvedValueOnce([
+        {
+          id: 'prt000000001',
+          points: 18,
+          labelZh: '18 pts',
+          labelEn: '18 pts',
+          status: 'ACTIVE',
+          createdBy: 'accAdmin0001',
+          createdAt: new Date('2026-12-01T00:00:00Z'),
+          updatedAt: new Date('2026-12-01T00:00:00Z'),
+          deletedAt: null,
+        },
+      ]);
+
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/monitor/price-tiers',
+        headers: authHeaders('accMonitor01'),
+      });
+      expect(res.statusCode).toBe(200);
+      expect(res.json().data).toHaveLength(1);
+      expect(res.json().data[0].id).toBe('prt000000001');
+      expect(mockPriceTierService.listActive).toHaveBeenCalledTimes(1);
+    });
+
+    it('POST /monitor/teachers creates teacher draft for active monitor, rejects frozen monitor (403 MONITOR_HANDOVER_FROZEN) and parent (403)', async () => {
+      const parentRes = await app.inject({
+        method: 'POST',
+        url: '/api/dream/v1/monitor/teachers',
+        headers: authHeaders('accParent001'),
+        payload: { displayName: 'New Teacher', currentPriceTierId: 'prt000000001' },
+      });
+      expect(parentRes.statusCode).toBe(403);
+
+      const frozenRes = await app.inject({
+        method: 'POST',
+        url: '/api/dream/v1/monitor/teachers',
+        headers: authHeaders('accFrozenMon'),
+        payload: { displayName: 'New Teacher', currentPriceTierId: 'prt000000001' },
+      });
+      expect(frozenRes.statusCode).toBe(403);
+      expect(frozenRes.json().code).toBe('MONITOR_HANDOVER_FROZEN');
+      expect(mockTeacherService.createMonitorTeacher).not.toHaveBeenCalled();
+
+      mockTeacherService.createMonitorTeacher.mockResolvedValueOnce({
+        id: 'tchDraft0001',
+        accountId: null,
+        status: 'PENDING_BIND',
+        displayName: 'New Draft Teacher',
+        monitorProfileId: 'monProf00001',
+        nationalityTimezone: 'UTC+8',
+        currentPriceTierId: 'prt000000001',
+        introZh: '',
+        introEn: '',
+        photoKey: null,
+        avatarCropKey: null,
+        avatarCropSourceKey: null,
+        galleryPhotos: [],
+        videoKey: null,
+        classinQrKey: null,
+        resignationDate: null,
+        resignationSetBy: null,
+        resignationSetAt: null,
+        resignedAt: null,
+        reactivatedAt: null,
+        reactivateCount: 0,
+        createdAt: new Date('2026-12-07T00:00:00Z'),
+        updatedAt: new Date('2026-12-07T00:00:00Z'),
+        deletedAt: null,
+      });
+
+      const okRes = await app.inject({
+        method: 'POST',
+        url: '/api/dream/v1/monitor/teachers',
+        headers: authHeaders('accMonitor01'),
+        payload: { displayName: 'New Draft Teacher', currentPriceTierId: 'prt000000001' },
+      });
+      expect(okRes.statusCode).toBe(201);
+      expect(okRes.json().data.id).toBe('tchDraft0001');
+      expect(okRes.json().data.accountId).toBeNull();
+      expect(mockTeacherService.createMonitorTeacher).toHaveBeenCalledWith(
+        'accMonitor01',
+        'monProf00001',
+        expect.objectContaining({
+          displayName: 'New Draft Teacher',
+          currentPriceTierId: 'prt000000001',
+        }),
+        expect.any(String)
+      );
+    });
+
+    it('PATCH /monitor/teachers/:id blocks HANDOVER_FROZEN monitor with 403 MONITOR_HANDOVER_FROZEN', async () => {
+      const res = await app.inject({
+        method: 'PATCH',
+        url: '/api/dream/v1/monitor/teachers/tchProf00001',
+        headers: authHeaders('accFrozenMon'),
+        payload: { displayName: 'Blocked Update' },
+      });
+      expect(res.statusCode).toBe(403);
+      expect(res.json().code).toBe('MONITOR_HANDOVER_FROZEN');
+      expect(mockTeacherService.updateProfile).not.toHaveBeenCalled();
+    });
+
+    it('GET/PUT /monitor/teachers/:id/weekly-template handles ownership, frozen monitor, and confirmConflicts forwarding across roles', async () => {
+      const slotsByDay = {
+        '1': ['09:00', '09:30'],
+        '2': [],
+        '3': [],
+        '4': [],
+        '5': [],
+        '6': [],
+        '7': [],
+      };
+
+      // 1. GET works for owning monitor
+      mockTeacherService.getWeeklyTemplateRecord.mockResolvedValueOnce({
+        id: 'tpl000000001',
+        teacherProfileId: 'tchProf00001',
+        slotsByDay,
+        version: 1,
+        updatedBy: 'accMonitor01',
+        createdAt: new Date('2026-12-01T00:00:00Z'),
+        updatedAt: new Date('2026-12-01T00:00:00Z'),
+      });
+      const getOk = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/monitor/teachers/tchProf00001/weekly-template',
+        headers: authHeaders('accMonitor01'),
+      });
+      expect(getOk.statusCode).toBe(200);
+      expect(mockTeacherService.assertMonitorOwnsTeacher).toHaveBeenCalledWith(
+        'monProf00001',
+        'tchProf00001'
+      );
+
+      // 2. GET blocks cross-monitor
+      mockTeacherService.assertMonitorOwnsTeacher.mockRejectedValueOnce(
+        new ApiError('Cannot modify a teacher not assigned to your monitor profile', 403, 'FORBIDDEN')
+      );
+      const getCross = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/monitor/teachers/tchProf00099/weekly-template',
+        headers: authHeaders('accMonitor01'),
+      });
+      expect(getCross.statusCode).toBe(403);
+
+      // 3. PUT blocks frozen monitor
+      const putFrozen = await app.inject({
+        method: 'PUT',
+        url: '/api/dream/v1/monitor/teachers/tchProf00001/weekly-template',
+        headers: authHeaders('accFrozenMon'),
+        payload: { slotsByDay, expectedVersion: 1 },
+      });
+      expect(putFrozen.statusCode).toBe(403);
+      expect(putFrozen.json().code).toBe('MONITOR_HANDOVER_FROZEN');
+
+      // 4. PUT blocks cross-monitor
+      mockTeacherService.assertMonitorOwnsTeacher.mockRejectedValueOnce(
+        new ApiError('Cannot modify a teacher not assigned to your monitor profile', 403, 'FORBIDDEN')
+      );
+      const putCross = await app.inject({
+        method: 'PUT',
+        url: '/api/dream/v1/monitor/teachers/tchProf00099/weekly-template',
+        headers: authHeaders('accMonitor01'),
+        payload: { slotsByDay, expectedVersion: 1 },
+      });
+      expect(putCross.statusCode).toBe(403);
+
+      // 5. PUT forwards confirmConflicts on monitor, admin, and teacher routes
+      const savedTpl = {
+        id: 'tpl000000001',
+        teacherProfileId: 'tchProf00001',
+        slotsByDay,
+        version: 2,
+        updatedBy: 'accMonitor01',
+        createdAt: new Date('2026-12-01T00:00:00Z'),
+        updatedAt: new Date('2026-12-07T00:00:00Z'),
+      };
+      mockTeacherService.updateWeeklyTemplate.mockResolvedValue(savedTpl);
+
+      const monitorPut = await app.inject({
+        method: 'PUT',
+        url: '/api/dream/v1/monitor/teachers/tchProf00001/weekly-template',
+        headers: authHeaders('accMonitor01'),
+        payload: { slotsByDay, expectedVersion: 1, confirmConflicts: true },
+      });
+      expect(monitorPut.statusCode).toBe(200);
+      expect(mockTeacherService.updateWeeklyTemplate).toHaveBeenLastCalledWith(
+        'accMonitor01',
+        'tchProf00001',
+        slotsByDay,
+        1,
+        expect.any(String),
+        { confirmConflicts: true }
+      );
+
+      const adminPut = await app.inject({
+        method: 'PUT',
+        url: '/api/dream/v1/admin/teachers/tchProf00001/weekly-template',
+        headers: authHeaders('accAdmin0001'),
+        payload: { slotsByDay, expectedVersion: 1, confirmConflicts: true },
+      });
+      expect(adminPut.statusCode).toBe(200);
+      expect(mockTeacherService.updateWeeklyTemplate).toHaveBeenLastCalledWith(
+        'accAdmin0001',
+        'tchProf00001',
+        slotsByDay,
+        1,
+        expect.any(String),
+        { confirmConflicts: true }
+      );
+
+      const teacherPut = await app.inject({
+        method: 'PUT',
+        url: '/api/dream/v1/teacher/me/weekly-template',
+        headers: authHeaders('accTeacher01'),
+        payload: { slotsByDay, expectedVersion: 1, confirmConflicts: true },
+      });
+      expect(teacherPut.statusCode).toBe(200);
+      expect(mockTeacherService.updateWeeklyTemplate).toHaveBeenLastCalledWith(
+        'accTeacher01',
+        'tchProf00001',
+        slotsByDay,
+        1,
+        expect.any(String),
+        { confirmConflicts: true }
+      );
     });
   });
 });

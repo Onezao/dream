@@ -191,7 +191,7 @@ describe('M1A Student Mappers (DI Unit Tests)', () => {
       );
     });
 
-    it('listTrialByMonitor and listAllTrial should query trial profiles', async () => {
+    it('listTrialByMonitor, listAllTrial, and listAllNonDeleted should query expected scopes', async () => {
       mockDb.executeQuery.mockResolvedValueOnce([
         buildStudentRow({ status: 'UNBOUND', account_id: null, trial_owner_monitor_id: 'mon1' }),
       ]);
@@ -208,6 +208,20 @@ describe('M1A Student Mappers (DI Unit Tests)', () => {
       expect(mockDb.executeQuery.mock.calls[1][0]).toContain(
         "WHERE (status = 'UNBOUND' OR trial_owner_monitor_id IS NOT NULL)"
       );
+
+      mockDb.executeQuery.mockResolvedValueOnce([
+        buildStudentRow({ id: 'sp_active_1', status: 'ACTIVE' }),
+        buildStudentRow({ id: 'sp_arch_1', status: 'ARCHIVED', archive_reason_type: 'OFFICIAL_PAUSED' }),
+      ]);
+      const allNonDeleted = await mapper.listAllNonDeleted();
+      expect(allNonDeleted).toHaveLength(2);
+      expect(allNonDeleted[0].id).toBe('sp_active_1');
+      expect(allNonDeleted[1].archiveReasonType).toBe('OFFICIAL_PAUSED');
+      const [allSql, allParams] = mockDb.executeQuery.mock.calls[2];
+      expect(allSql).toContain('FROM dream.student_profiles');
+      expect(allSql).toContain('WHERE deleted_at IS NULL');
+      expect(allSql).toContain('ORDER BY created_at DESC');
+      expect(allParams).toEqual([]);
     });
 
     it('atomicClaimToParent should atomically update UNBOUND profile to ACTIVE and return null if raced', async () => {
@@ -423,7 +437,7 @@ describe('M1A Student Mappers (DI Unit Tests)', () => {
       expect(staffSql).not.toContain('account_id = $2');
     });
 
-    it('hasMonitorDynamicAccess queries UNBOUND owner and ACTIVE 1v1 timeslots without PENDING_CONFIRM orders or invalid columns', async () => {
+    it('hasMonitorDynamicAccess, listDynamicForMonitor, and listDynamicForMonitorAvailability support 4 dynamic conditions (including own ACTIVE children) while excluding PENDING_CONFIRM', async () => {
       mockDb.getOne.mockResolvedValueOnce({ '?column?': 1 });
 
       const allowed = await mapper.hasMonitorDynamicAccess(
@@ -439,6 +453,7 @@ describe('M1A Student Mappers (DI Unit Tests)', () => {
       expect(sql).toContain("sp.status = 'UNBOUND' AND sp.trial_owner_monitor_id = $1");
       expect(sql).toContain("ts.slot_kind = 'ONE_ON_ONE'");
       expect(sql).toContain("INTERVAL '90 days'");
+      expect(sql).toContain('($2::varchar IS NOT NULL AND sp.account_id = $2)');
       expect(sql).not.toContain('PENDING_CONFIRM');
       expect(sql).not.toContain('dream.course_orders');
       expect(sql).not.toContain('ts.deleted_at');
@@ -447,6 +462,56 @@ describe('M1A Student Mappers (DI Unit Tests)', () => {
       mockDb.getOne.mockResolvedValueOnce(null);
       const denied = await mapper.hasMonitorDynamicAccess('mon_00000001', null, 'sp0000000002');
       expect(denied).toBe(false);
+
+      mockDb.executeQuery.mockResolvedValueOnce([
+        buildStudentRow({
+          id: 'sp_own_child',
+          account_id: 'acc_mon_0001',
+          status: 'ACTIVE',
+          nickname: 'ChildZ08',
+        }),
+        buildStudentRow({
+          id: 'sp_trial_own',
+          account_id: null,
+          status: 'UNBOUND',
+          trial_owner_monitor_id: 'mon_00000001',
+          nickname: 'TrialZ07',
+        }),
+      ]);
+      const dynamicList = await mapper.listDynamicForMonitor('mon_00000001', 'acc_mon_0001');
+      expect(dynamicList).toHaveLength(2);
+      expect(dynamicList[0].id).toBe('sp_own_child');
+      expect(dynamicList[0].accountId).toBe('acc_mon_0001');
+      expect(dynamicList[1].trialOwnerMonitorId).toBe('mon_00000001');
+      const [dynSql, dynParams] = mockDb.executeQuery.mock.calls[0];
+      expect(dynSql).toContain('SELECT sp.*');
+      expect(dynSql).toContain('FROM dream.student_profiles sp');
+      expect(dynSql).toContain('($2::varchar IS NOT NULL AND sp.account_id = $2)');
+      expect(dynSql).toContain('ORDER BY sp.created_at DESC');
+      expect(dynSql).not.toContain('PENDING_CONFIRM');
+      expect(dynSql).not.toContain('dream.course_orders');
+      expect(dynParams).toEqual(['mon_00000001', 'acc_mon_0001']);
+
+      mockDb.executeQuery.mockResolvedValueOnce([
+        {
+          id: 'sp_own_child',
+          nickname: 'ChildZ08',
+          status: 'ACTIVE',
+          trial_owner_monitor_id: null,
+          preferred_schedule_slots: [{ weekday: 6, startTime: '09:00', endTime: '10:00' }],
+        },
+      ]);
+      const availList = await mapper.listDynamicForMonitorAvailability(
+        'mon_00000001',
+        'acc_mon_0001'
+      );
+      expect(availList).toHaveLength(1);
+      expect(availList[0].id).toBe('sp_own_child');
+      const [availSql, availParams] = mockDb.executeQuery.mock.calls[1];
+      expect(availSql).toContain('($2::varchar IS NOT NULL AND sp.account_id = $2)');
+      expect(availSql).not.toContain('PENDING_CONFIRM');
+      expect(availSql).not.toContain('dream.course_orders');
+      expect(availParams).toEqual(['mon_00000001', 'acc_mon_0001']);
     });
 
     it('searchOrderCandidatesByNickname enforces >=3 chars, escapes LIKE wildcards, limits to 10, and projects zero PII', async () => {

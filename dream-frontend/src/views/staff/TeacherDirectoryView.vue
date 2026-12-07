@@ -13,16 +13,20 @@ import DreamFilterPills from '../../components/ui/DreamFilterPills.vue';
 import DreamFormInput from '../../components/ui/DreamFormInput.vue';
 import DreamModal from '../../components/ui/DreamModal.vue';
 import type { DreamCardVariant, DreamFilterOption } from '../../components/ui/uiTokens';
-import { parseApiFormError } from '../../utils/apiError';
+import { extractApiErrorCode, parseApiFormError } from '../../utils/apiError';
+import { ALL_36_SLOTS } from '../../utils/schedulingStep2';
 import { getPrivateReadUrl } from '../../api/file';
 import {
   createAdminTeacher,
+  createMonitorTeacher,
   getAdminTeacherWeeklyTemplate,
+  getMonitorTeacherWeeklyTemplate,
   getMyWeeklyTemplate,
   getPublicTeachers,
   listAdminMonitors,
   listAdminPriceTiers,
   listAdminTeachers,
+  listMonitorPriceTiers,
   listMonitorTeachers,
   lookupTeacherAccountByEmail,
   resignAdminTeacher,
@@ -30,6 +34,7 @@ import {
   updateAdminTeacher,
   updateAdminTeacherWeeklyTemplate,
   updateMonitorTeacher,
+  updateMonitorTeacherWeeklyTemplate,
   updateMyWeeklyTemplate,
   updateTeacherImmediatePrice,
   uploadProportionalWebpAsset,
@@ -47,24 +52,7 @@ const route = useRoute();
 const router = useRouter();
 const authStore = useAuthStore();
 
-const TIME_SLOTS = [
-  '08:00',
-  '08:30',
-  '09:00',
-  '09:30',
-  '10:00',
-  '10:30',
-  '14:00',
-  '14:30',
-  '15:00',
-  '15:30',
-  '19:00',
-  '19:30',
-  '20:00',
-  '20:30',
-  '21:00',
-  '21:30',
-];
+const TIME_SLOTS = ALL_36_SLOTS;
 const WEEKDAYS: Array<keyof SlotsByDayMap> = ['1', '2', '3', '4', '5', '6', '7'];
 
 const viewMode = computed<'admin' | 'monitor' | 'teacher' | 'parent'>(() => {
@@ -75,6 +63,12 @@ const viewMode = computed<'admin' | 'monitor' | 'teacher' | 'parent'>(() => {
   if (role === 'admin' || role === 'monitor' || role === 'teacher') return role;
   return 'parent';
 });
+
+const isMonitorFrozen = computed(
+  () =>
+    viewMode.value === 'monitor' &&
+    authStore.dreamContext?.monitorProfile?.status === 'HANDOVER_FROZEN'
+);
 
 const loading = ref(false);
 const saving = ref(false);
@@ -240,7 +234,13 @@ const isTeacherEmailStale = computed(() => {
 // Weekly template editor
 const showTemplateEditor = ref(false);
 const templateTeacherId = ref<string | null>(null);
+const templateTeacherName = ref('');
 const templateVersion = ref(0);
+const templateErrorMessage = ref('');
+const showStaleTemplateRefresh = ref(false);
+const showTemplateConflictConfirm = ref(false);
+const templateConflictError = ref('');
+const templateConflictSummary = ref({ conflictCount: 0, closedSlotCount: 0 });
 const slotsByDay = ref<SlotsByDayMap>({
   '1': [],
   '2': [],
@@ -497,6 +497,12 @@ async function loadData(): Promise<void> {
   try {
     if (viewMode.value === 'teacher') {
       const tpl = await getMyWeeklyTemplate();
+      templateTeacherId.value = null;
+      templateTeacherName.value = '';
+      templateErrorMessage.value = '';
+      showStaleTemplateRefresh.value = false;
+      showTemplateConflictConfirm.value = false;
+      templateConflictError.value = '';
       slotsByDay.value = tpl.slotsByDay;
       templateVersion.value = tpl.version;
       showTemplateEditor.value = true;
@@ -510,7 +516,12 @@ async function loadData(): Promise<void> {
       priceTiers.value = tiers;
       monitors.value = monitorList;
     } else if (viewMode.value === 'monitor') {
-      staffTeachers.value = await listMonitorTeachers();
+      const [teachers, tiers] = await Promise.all([
+        listMonitorTeachers(),
+        listMonitorPriceTiers(),
+      ]);
+      staffTeachers.value = teachers;
+      priceTiers.value = tiers;
     } else {
       publicTeachers.value = await getPublicTeachers(selectedTierFilter.value || undefined);
     }
@@ -728,7 +739,7 @@ async function saveTeacher(): Promise<void> {
   }
   if (
     !editingTeacherId.value &&
-    viewMode.value === 'admin' &&
+    (viewMode.value === 'admin' || viewMode.value === 'monitor') &&
     !teacherForm.value.currentPriceTierId
   ) {
     errors.currentPriceTierId = t('staff.validationPriceTierRequired');
@@ -768,6 +779,17 @@ async function saveTeacher(): Promise<void> {
           monitorProfileId: teacherForm.value.monitorProfileId || null,
         });
       }
+    } else if (viewMode.value === 'monitor') {
+      await createMonitorTeacher({
+        displayName: teacherForm.value.displayName.trim(),
+        nationalityTimezone: teacherForm.value.nationalityTimezone.trim() || 'UTC+8',
+        currentPriceTierId: teacherForm.value.currentPriceTierId,
+        introZh: teacherForm.value.introZh,
+        introEn: teacherForm.value.introEn,
+        photoKey: primaryPhotoKey,
+        galleryPhotos: galleryPhotosPayload,
+        classinQrKey: teacherForm.value.classinQrKey,
+      });
     } else {
       await createAdminTeacher({
         accountEmail:
@@ -808,12 +830,34 @@ async function saveTeacher(): Promise<void> {
   }
 }
 
+function openTeacherWeekSchedule(teacher: TeacherProfileDto, event?: MouseEvent): void {
+  event?.stopPropagation();
+  const from = viewMode.value === 'admin' ? 'admin-teachers' : 'monitor-teachers';
+  void router.push({
+    path: '/calendar',
+    query: {
+      teacherId: teacher.id,
+      from,
+    },
+  });
+}
+
 async function openTeacherTemplate(teacherId: string): Promise<void> {
   loading.value = true;
   errorMessage.value = '';
+  templateErrorMessage.value = '';
+  showStaleTemplateRefresh.value = false;
+  showTemplateConflictConfirm.value = false;
+  templateConflictError.value = '';
+  templateConflictSummary.value = { conflictCount: 0, closedSlotCount: 0 };
   try {
-    const tpl = await getAdminTeacherWeeklyTemplate(teacherId);
+    const tpl =
+      viewMode.value === 'monitor'
+        ? await getMonitorTeacherWeeklyTemplate(teacherId)
+        : await getAdminTeacherWeeklyTemplate(teacherId);
     templateTeacherId.value = teacherId;
+    templateTeacherName.value =
+      staffTeachers.value.find((item) => item.id === teacherId)?.displayName ?? '';
     slotsByDay.value = tpl.slotsByDay ?? createEmptySlots();
     templateVersion.value = tpl.version;
     showTemplateEditor.value = true;
@@ -843,27 +887,97 @@ function toggleSlot(day: keyof SlotsByDayMap, slot: string): void {
   }
 }
 
-async function saveWeeklyTemplate(): Promise<void> {
+async function fetchCurrentWeeklyTemplate() {
+  if (viewMode.value === 'teacher') {
+    return getMyWeeklyTemplate();
+  }
+  if (viewMode.value === 'monitor') {
+    return getMonitorTeacherWeeklyTemplate(templateTeacherId.value!);
+  }
+  return getAdminTeacherWeeklyTemplate(templateTeacherId.value!);
+}
+
+async function refreshWeeklyTemplate(): Promise<void> {
+  saving.value = true;
+  templateErrorMessage.value = '';
+  templateConflictError.value = '';
+  try {
+    const tpl = await fetchCurrentWeeklyTemplate();
+    slotsByDay.value = tpl.slotsByDay ?? createEmptySlots();
+    templateVersion.value = tpl.version;
+    showStaleTemplateRefresh.value = false;
+    showTemplateConflictConfirm.value = false;
+  } catch (err) {
+    const parsed = parseApiFormError(err);
+    templateErrorMessage.value =
+      parsed.summary || (err instanceof Error ? err.message : t('common.loadFailed'));
+  } finally {
+    saving.value = false;
+  }
+}
+
+async function saveWeeklyTemplate(confirmConflicts = false): Promise<void> {
+  const confirmed = confirmConflicts === true;
   saving.value = true;
   errorMessage.value = '';
   successMessage.value = '';
+  templateErrorMessage.value = '';
+  templateConflictError.value = '';
+  showStaleTemplateRefresh.value = false;
   try {
     const updated =
       viewMode.value === 'teacher'
-        ? await updateMyWeeklyTemplate(slotsByDay.value, templateVersion.value)
-        : await updateAdminTeacherWeeklyTemplate(
-            templateTeacherId.value!,
-            slotsByDay.value,
-            templateVersion.value
-          );
+        ? await updateMyWeeklyTemplate(slotsByDay.value, templateVersion.value, confirmed)
+        : viewMode.value === 'monitor'
+          ? await updateMonitorTeacherWeeklyTemplate(
+              templateTeacherId.value!,
+              slotsByDay.value,
+              templateVersion.value,
+              confirmed
+            )
+          : await updateAdminTeacherWeeklyTemplate(
+              templateTeacherId.value!,
+              slotsByDay.value,
+              templateVersion.value,
+              confirmed
+            );
     slotsByDay.value = updated.slotsByDay;
     templateVersion.value = updated.version;
+    showTemplateConflictConfirm.value = false;
     successMessage.value = t('staff.templateSaved');
-    if (viewMode.value === 'admin') {
+    if (viewMode.value === 'admin' || viewMode.value === 'monitor') {
       showTemplateEditor.value = false;
     }
   } catch (err) {
-    errorMessage.value = err instanceof Error ? err.message : t('common.saveFailed');
+    const code = extractApiErrorCode(err);
+    if (code === 'WEEKLY_TEMPLATE_CONFLICTS') {
+      const errData = err as {
+        response?: {
+          data?: { details?: { conflictCount?: unknown; closedSlotCount?: unknown } };
+        };
+        details?: { conflictCount?: unknown; closedSlotCount?: unknown };
+      };
+      const details = errData?.response?.data?.details ?? errData?.details;
+      const conflictCount = typeof details?.conflictCount === 'number' ? details.conflictCount : 0;
+      const closedSlotCount =
+        typeof details?.closedSlotCount === 'number' ? details.closedSlotCount : 0;
+      templateConflictSummary.value = { conflictCount, closedSlotCount };
+      showTemplateConflictConfirm.value = true;
+      return;
+    }
+    if (code === 'STALE_DATA_CONFLICT') {
+      showTemplateConflictConfirm.value = false;
+      showStaleTemplateRefresh.value = true;
+      templateErrorMessage.value = t('staff.staleTemplateConflictHint');
+      return;
+    }
+    const parsed = parseApiFormError(err);
+    const msg = parsed.summary || (err instanceof Error ? err.message : t('common.saveFailed'));
+    if (showTemplateConflictConfirm.value) {
+      templateConflictError.value = msg;
+    } else {
+      templateErrorMessage.value = msg;
+    }
   } finally {
     saving.value = false;
   }
@@ -1072,15 +1186,29 @@ onBeforeUnmount(() => {
           }}
         </h1>
 
-        <div v-if="viewMode === 'admin'" class="flex flex-wrap items-center gap-2">
-          <DreamButton variant="secondary" @click="router.push('/admin/price-tiers')">
+        <div
+          v-if="viewMode === 'admin' || viewMode === 'monitor'"
+          class="flex flex-wrap items-center gap-2"
+        >
+          <DreamButton
+            v-if="viewMode === 'admin'"
+            variant="secondary"
+            @click="router.push('/admin/price-tiers')"
+          >
             {{ t('staff.priceTierDictAction') }}
           </DreamButton>
-          <DreamButton variant="primary" @click="openCreateTeacher">
+          <DreamButton variant="primary" :disabled="isMonitorFrozen" @click="openCreateTeacher">
             {{ t('staff.addTeacher') }}
           </DreamButton>
         </div>
       </div>
+
+    <div
+      v-if="isMonitorFrozen"
+      class="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-medium text-amber-900"
+    >
+      {{ t('staff.handoverFrozenBanner') }}
+    </div>
 
     <div
       v-if="errorMessage"
@@ -1110,6 +1238,9 @@ onBeforeUnmount(() => {
           <h2 class="text-base font-semibold text-slate-900">
             {{ t('staff.weeklyTemplateTitle') }}
           </h2>
+          <p v-if="templateTeacherName" class="mt-0.5 text-xs font-medium text-slate-600">
+            {{ templateTeacherName }}
+          </p>
           <div class="mt-1 flex items-center gap-4 text-xs text-slate-600">
             <span class="inline-flex items-center gap-1.5">
               <span class="h-3 w-3 rounded bg-emerald-500"></span>
@@ -1123,7 +1254,7 @@ onBeforeUnmount(() => {
         </div>
         <div class="flex items-center gap-2">
           <button
-            v-if="viewMode === 'admin'"
+            v-if="viewMode === 'admin' || viewMode === 'monitor'"
             type="button"
             class="rounded-lg border border-slate-200 px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-50"
             @click="showTemplateEditor = false"
@@ -1134,11 +1265,27 @@ onBeforeUnmount(() => {
             type="button"
             :disabled="saving"
             class="rounded-lg bg-emerald-600 px-4 py-1.5 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
-            @click="saveWeeklyTemplate"
+            @click="saveWeeklyTemplate(false)"
           >
             {{ saving ? t('common.saving') : t('staff.saveTemplate') }}
           </button>
         </div>
+      </div>
+
+      <div
+        v-if="templateErrorMessage"
+        class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700"
+      >
+        <span>{{ templateErrorMessage }}</span>
+        <DreamButton
+          v-if="showStaleTemplateRefresh"
+          variant="compact-pill"
+          tone="neutral"
+          :disabled="saving"
+          @click="refreshWeeklyTemplate"
+        >
+          {{ t('staff.refreshTemplateBtn') }}
+        </DreamButton>
       </div>
 
       <div class="overflow-x-auto">
@@ -1376,13 +1523,31 @@ onBeforeUnmount(() => {
           </div>
 
           <div class="flex flex-wrap items-center gap-1.5 border-t border-slate-200/80 pt-2.5">
-            <DreamButton variant="compact-pill" tone="neutral" @click="openEditTeacher(teacher)">
+            <DreamButton
+              v-if="viewMode === 'admin' || viewMode === 'monitor'"
+              variant="compact-pill"
+              tone="indigo"
+              :data-testid="`teacher-week-schedule-${teacher.id}`"
+              @click="openTeacherWeekSchedule(teacher, $event)"
+            >
+              {{ t('staff.weekScheduleBtn') }}
+            </DreamButton>
+            <DreamButton
+              v-if="(viewMode === 'admin' || viewMode === 'monitor') && teacher.status !== 'RESIGNED'"
+              variant="compact-pill"
+              tone="neutral"
+              :disabled="isMonitorFrozen"
+              class="disabled:cursor-not-allowed disabled:opacity-50"
+              @click="openEditTeacher(teacher)"
+            >
               {{ t('staff.editTeacher') }}
             </DreamButton>
             <DreamButton
-              v-if="viewMode === 'admin'"
+              v-if="(viewMode === 'admin' || viewMode === 'monitor') && teacher.status !== 'RESIGNED'"
               variant="compact-pill"
               tone="neutral"
+              :disabled="isMonitorFrozen"
+              class="disabled:cursor-not-allowed disabled:opacity-50"
               @click="openTeacherTemplate(teacher.id)"
             >
               {{ t('staff.weeklyTemplateBtn') }}
@@ -1501,6 +1666,13 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
+          <div
+            v-else-if="!editingTeacherId && viewMode === 'monitor'"
+            class="rounded-xl border border-indigo-200 bg-indigo-50/70 px-3.5 py-2.5 text-xs font-medium leading-relaxed text-indigo-900"
+          >
+            {{ t('staff.monitorCreateNoAccountHint') }}
+          </div>
+
           <DreamFormInput
             v-model="teacherForm.displayName"
             required
@@ -1510,7 +1682,7 @@ onBeforeUnmount(() => {
             :error="teacherFieldErrors.displayName"
           />
 
-          <div v-if="!editingTeacherId && viewMode === 'admin'">
+          <div v-if="!editingTeacherId && (viewMode === 'admin' || viewMode === 'monitor')">
             <DreamDrawerSelect
               v-model="teacherForm.currentPriceTierId"
               required
@@ -1980,6 +2152,39 @@ onBeforeUnmount(() => {
         </div>
       </template>
     </DreamBottomSheet>
+
+    <!-- Weekly Template Conflict Confirmation Modal -->
+    <DreamModal
+      v-model:visible="showTemplateConflictConfirm"
+      :title="t('staff.weeklyTemplateCloseConfirmTitle')"
+      :subtitle="templateTeacherName"
+      :error-message="templateConflictError"
+    >
+      <div
+        class="rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-[13px] font-medium leading-relaxed text-amber-900"
+      >
+        {{
+          t('staff.weeklyTemplateCloseConfirmDesc', {
+            conflictCount: templateConflictSummary.conflictCount,
+            closedSlotCount: templateConflictSummary.closedSlotCount,
+          })
+        }}
+      </div>
+
+      <template #footer>
+        <DreamButton variant="secondary" @click="showTemplateConflictConfirm = false">
+          {{ t('common.cancel') }}
+        </DreamButton>
+        <DreamButton
+          variant="danger"
+          :disabled="saving"
+          :loading="saving"
+          @click="saveWeeklyTemplate(true)"
+        >
+          {{ t('staff.confirmSaveTemplateBtn') }}
+        </DreamButton>
+      </template>
+    </DreamModal>
 
     <!-- Fullscreen Image Preview Lightbox -->
     <DreamImagePreviewModal

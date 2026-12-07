@@ -7,21 +7,30 @@ import {
   executeTx as defaultExecuteTx,
 } from '@topeetop/shared-core';
 import { AuditLogMapper } from '../../db/AuditLogMapper.js';
+import { ClassMapper } from '../../db/ClassMapper.js';
 import { MonitorProfileMapper } from '../../db/MonitorProfileMapper.js';
 import { PriceTierMapper } from '../../db/PriceTierMapper.js';
 import { StaffStatusLogMapper } from '../../db/StaffStatusLogMapper.js';
+import { StudentProfileMapper } from '../../db/StudentProfileMapper.js';
 import {
   TeacherPriceScheduleMapper,
   TeacherPriceScheduleRecord,
 } from '../../db/TeacherPriceScheduleMapper.js';
 import { PublicTeacherFilters, TeacherProfileMapper } from '../../db/TeacherProfileMapper.js';
 import {
+  TeacherSlotOccupancyMapper,
+  TeacherSlotOccupancyRecord,
+} from '../../db/TeacherSlotOccupancyMapper.js';
+import {
   SlotsByDayMap,
   TeacherWeeklyTemplateMapper,
   TeacherWeeklyTemplateRecord,
+  WeeklyDayKey,
   createEmptySlotsByDay,
 } from '../../db/TeacherWeeklyTemplateMapper.js';
+import { TimeslotMapper } from '../../db/TimeslotMapper.js';
 import type {
+  MonitorProfileRecord,
   TeacherProfileRecord,
   TeacherProfileWithDetailsRecord,
   UpdateTeacherProfileDbInput,
@@ -34,7 +43,14 @@ import {
   AuthAccountSummary,
   maskEmailAddress,
 } from '../identity/identity.types.js';
+import type {
+  BusinessView,
+  M4NotificationPort,
+  NotificationDispatchItem,
+  PreparedDispatchHandle,
+} from '../notification/notification.types.js';
 import {
+  CreateMonitorTeacherSchema,
   CreateTeacherSchema,
   FailClosedStaffLifecycleGuardStub,
   MonitorTeacherListItemDto,
@@ -58,6 +74,7 @@ import {
 
 const GLOBAL_CYCLE_ANCHOR_CONFIG_KEY = 'global_4week_anchor_monday';
 const UTC8_OFFSET_MS = 8 * 3_600_000;
+const WEEKLY_DAY_KEYS: readonly WeeklyDayKey[] = ['1', '2', '3', '4', '5', '6', '7'];
 
 export interface TeacherServiceDeps {
   db?: DatabaseService;
@@ -66,12 +83,17 @@ export interface TeacherServiceDeps {
   priceTierMapper?: PriceTierMapper;
   teacherPriceScheduleMapper?: TeacherPriceScheduleMapper;
   teacherWeeklyTemplateMapper?: TeacherWeeklyTemplateMapper;
+  teacherSlotOccupancyMapper?: TeacherSlotOccupancyMapper;
+  timeslotMapper?: TimeslotMapper;
+  studentProfileMapper?: StudentProfileMapper;
+  classMapper?: ClassMapper;
   staffStatusLogMapper?: StaffStatusLogMapper;
   auditLogMapper?: AuditLogMapper;
   systemConfigService?: SystemConfigService;
   staffLifecycleGuardPort?: StaffLifecycleGuardPort;
   staffRoleInvalidationPort?: StaffRoleInvalidationPort;
   accountLookupPort?: AuthAccountPort;
+  m4NotificationPort?: M4NotificationPort;
   now?: () => number;
 }
 
@@ -85,6 +107,15 @@ export interface DailyTeacherBatchResult {
 
 function formatUtc8Date(utcMs: number): string {
   return new Date(utcMs + UTC8_OFFSET_MS).toISOString().slice(0, 10);
+}
+
+function getIsoWeekdayFromDateOnly(dateStr: string): WeeklyDayKey | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+    return null;
+  }
+  const [year, month, day] = dateStr.split('-').map(Number);
+  const utcDay = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+  return (utcDay === 0 ? '7' : String(utcDay)) as WeeklyDayKey;
 }
 
 function extractAnchorMonday(rawConfig: unknown): string {
@@ -121,12 +152,17 @@ export class TeacherService implements TeacherPricingQueryPort, TeacherAvailabil
   private readonly priceTierMapper: PriceTierMapper;
   private readonly teacherPriceScheduleMapper: TeacherPriceScheduleMapper;
   private readonly teacherWeeklyTemplateMapper: TeacherWeeklyTemplateMapper;
+  private readonly teacherSlotOccupancyMapper: TeacherSlotOccupancyMapper;
+  private readonly timeslotMapper: TimeslotMapper;
+  private readonly studentProfileMapper: StudentProfileMapper;
+  private readonly classMapper: ClassMapper;
   private readonly staffStatusLogMapper: StaffStatusLogMapper;
   private readonly auditLogMapper: AuditLogMapper;
   private readonly systemConfigService: SystemConfigService;
   private readonly staffLifecycleGuardPort: StaffLifecycleGuardPort;
   private readonly staffRoleInvalidationPort?: StaffRoleInvalidationPort;
   private readonly accountLookupPort?: AuthAccountPort;
+  private readonly m4NotificationPort?: M4NotificationPort;
   private readonly now: () => number;
 
   constructor(deps: TeacherServiceDeps = {}) {
@@ -138,6 +174,11 @@ export class TeacherService implements TeacherPricingQueryPort, TeacherAvailabil
       deps.teacherPriceScheduleMapper ?? new TeacherPriceScheduleMapper(deps.db);
     this.teacherWeeklyTemplateMapper =
       deps.teacherWeeklyTemplateMapper ?? new TeacherWeeklyTemplateMapper(deps.db);
+    this.teacherSlotOccupancyMapper =
+      deps.teacherSlotOccupancyMapper ?? new TeacherSlotOccupancyMapper(deps.db);
+    this.timeslotMapper = deps.timeslotMapper ?? new TimeslotMapper(deps.db);
+    this.studentProfileMapper = deps.studentProfileMapper ?? new StudentProfileMapper(deps.db);
+    this.classMapper = deps.classMapper ?? new ClassMapper(deps.db);
     this.staffStatusLogMapper = deps.staffStatusLogMapper ?? new StaffStatusLogMapper(deps.db);
     this.auditLogMapper = deps.auditLogMapper ?? new AuditLogMapper(deps.db);
     this.systemConfigService =
@@ -146,6 +187,7 @@ export class TeacherService implements TeacherPricingQueryPort, TeacherAvailabil
       deps.staffLifecycleGuardPort ?? new FailClosedStaffLifecycleGuardStub();
     this.staffRoleInvalidationPort = deps.staffRoleInvalidationPort;
     this.accountLookupPort = deps.accountLookupPort;
+    this.m4NotificationPort = deps.m4NotificationPort;
     this.now = deps.now ?? (() => Date.now());
   }
 
@@ -300,6 +342,113 @@ export class TeacherService implements TeacherPricingQueryPort, TeacherAvailabil
   }
 
   /**
+   * Ensures a monitor profile exists and is ACTIVE (not HANDOVER_FROZEN or RESIGNED) before write actions.
+   */
+  async assertMonitorActiveForWrite(
+    monitorProfileId: string,
+    client?: PoolClient
+  ): Promise<MonitorProfileRecord> {
+    const monitor = await this.monitorProfileMapper.findById(monitorProfileId, client);
+    if (!monitor) {
+      throw new ApiError('Monitor profile not found', 404, 'MONITOR_NOT_FOUND');
+    }
+    if (monitor.status === 'HANDOVER_FROZEN') {
+      throw new ApiError(
+        'Handover-frozen monitor cannot modify teachers',
+        403,
+        'MONITOR_HANDOVER_FROZEN'
+      );
+    }
+    if (monitor.status !== 'ACTIVE') {
+      throw new ApiError('Monitor profile is not active', 403, 'FORBIDDEN');
+    }
+    return monitor;
+  }
+
+  /**
+   * Creates an unbound teacher draft owned by an active monitor using an ACTIVE price tier.
+   */
+  async createMonitorTeacher(
+    actorAccountId: string,
+    monitorProfileId: string,
+    rawInput: unknown,
+    traceId?: string
+  ): Promise<TeacherProfileRecord> {
+    const parsed = CreateMonitorTeacherSchema.safeParse(rawInput);
+    if (!parsed.success) {
+      throw new ApiError('Validation failed', 400, 'VALIDATION_FAILED', parsed.error.flatten());
+    }
+
+    const input = parsed.data;
+
+    return this.runTx(async (client) => {
+      await this.assertMonitorActiveForWrite(monitorProfileId, client);
+
+      const tier = await this.priceTierMapper.findById(input.currentPriceTierId, client);
+      if (!tier) {
+        throw new ApiError('Price tier not found', 404, 'PRICE_TIER_NOT_FOUND');
+      }
+      if (tier.status !== 'ACTIVE') {
+        throw new ApiError('Price tier is disabled', 409, 'PRICE_TIER_DISABLED');
+      }
+
+      const created = await this.teacherProfileMapper.create(
+        {
+          accountId: null,
+          displayName: input.displayName,
+          monitorProfileId,
+          nationalityTimezone: input.nationalityTimezone,
+          currentPriceTierId: input.currentPriceTierId,
+          introZh: input.introZh,
+          introEn: input.introEn,
+          photoKey: input.photoKey ?? null,
+          avatarCropKey: input.avatarCropKey ?? null,
+          avatarCropSourceKey: input.avatarCropSourceKey ?? null,
+          galleryPhotos: input.galleryPhotos,
+          videoKey: input.videoKey ?? null,
+          classinQrKey: input.classinQrKey ?? null,
+        },
+        client
+      );
+
+      await this.staffStatusLogMapper.append(
+        {
+          entityType: 'TEACHER',
+          entityId: created.id,
+          fromStatus: null,
+          toStatus: created.status,
+          triggerSource: 'TEACHER_CREATED',
+          actorAccountId,
+          traceId: traceId ?? null,
+        },
+        client
+      );
+
+      await this.auditLogMapper.append(
+        {
+          actorAccountId,
+          module: 'M1B',
+          action: 'TEACHER_CREATED',
+          targetType: 'teacher_profile',
+          targetId: created.id,
+          beforeState: null,
+          afterState: {
+            accountId: created.accountId,
+            status: created.status,
+            displayName: created.displayName,
+            monitorProfileId: created.monitorProfileId,
+            currentPriceTierId: created.currentPriceTierId,
+          },
+          traceId: traceId ?? null,
+        },
+        client
+      );
+
+      return created;
+    });
+  }
+
+  /**
    * Updates teacher profile attributes and writes field-level audit diffs via AuditHelper.
    */
   async updateProfile(
@@ -337,6 +486,13 @@ export class TeacherService implements TeacherPricingQueryPort, TeacherAvailabil
       const existing = await this.teacherProfileMapper.findByIdForUpdate(teacherId, client);
       if (!existing) {
         throw new ApiError('Teacher profile not found', 404, 'TEACHER_NOT_FOUND');
+      }
+      if (existing.status === 'RESIGNED') {
+        throw new ApiError(
+          'Resigned teacher profile is read-only',
+          409,
+          'TEACHER_RESIGNED_READONLY'
+        );
       }
 
       const updated = await this.teacherProfileMapper.update(teacherId, dbUpdate, client);
@@ -403,25 +559,225 @@ export class TeacherService implements TeacherPricingQueryPort, TeacherAvailabil
       .map(mapRecordToPublicTeacherCardDto);
   }
 
+  private computeClosedWeeklySlotKeys(
+    previous: SlotsByDayMap | undefined,
+    next: SlotsByDayMap
+  ): Set<string> {
+    const closed = new Set<string>();
+    if (!previous) {
+      return closed;
+    }
+    for (const day of WEEKLY_DAY_KEYS) {
+      const nextSet = new Set(next[day] ?? []);
+      for (const slot of previous[day] ?? []) {
+        if (!nextSet.has(slot)) {
+          closed.add(`${day}|${slot}`);
+        }
+      }
+    }
+    return closed;
+  }
+
+  private async buildWeeklyTemplateCloseNotifications(
+    actorAccountId: string,
+    teacher: TeacherProfileRecord,
+    templateVersion: number,
+    closedSlotCount: number,
+    matchingOccupancies: TeacherSlotOccupancyRecord[],
+    client: PoolClient
+  ): Promise<NotificationDispatchItem[]> {
+    const itemsByRecipientKey = new Map<string, NotificationDispatchItem>();
+    const monitorAccountCache = new Map<string, string | null>();
+
+    const resolveMonitorAccountId = async (
+      monitorProfileId: string | null | undefined
+    ): Promise<string | null> => {
+      if (!monitorProfileId) {
+        return null;
+      }
+      if (monitorAccountCache.has(monitorProfileId)) {
+        return monitorAccountCache.get(monitorProfileId) ?? null;
+      }
+      const monitor = await this.monitorProfileMapper.findById(monitorProfileId, client);
+      const accountId = monitor?.accountId ?? null;
+      monitorAccountCache.set(monitorProfileId, accountId);
+      return accountId;
+    };
+
+    const addRecipientItem = (
+      accountId: string | null | undefined,
+      businessView: BusinessView
+    ): void => {
+      if (!accountId || accountId === actorAccountId) {
+        return;
+      }
+      const recipientKey = `${businessView}_${accountId}`;
+      if (itemsByRecipientKey.has(recipientKey)) {
+        return;
+      }
+      const dedupKey = `WEEKLY_TEMPLATE_CLOSE:${teacher.id}:${templateVersion}_${recipientKey}`.slice(
+        0,
+        96
+      );
+      itemsByRecipientKey.set(recipientKey, {
+        recipientAccountId: accountId,
+        businessView,
+        controlledTag: 'CLASS_COLLABORATION',
+        cardSurface: 'WARNING_YELLOW',
+        titleZh: 'Teacher Weekly Template Updated',
+        titleEn: 'Teacher Weekly Template Updated',
+        summaryZh: 'Closed weekly availability slots overlap existing lessons or holds',
+        summaryEn: 'Closed weekly availability slots overlap existing lessons or holds',
+        bodyZh: `Teacher ${teacher.displayName} closed ${closedSlotCount} weekly slot(s) overlapping ${matchingOccupancies.length} future lesson(s) or hold(s). Please coordinate scheduling.`,
+        bodyEn: `Teacher ${teacher.displayName} closed ${closedSlotCount} weekly slot(s) overlapping ${matchingOccupancies.length} future lesson(s) or hold(s). Please coordinate scheduling.`,
+        targetEntityType: 'TEACHER_PROFILE',
+        targetEntityId: teacher.id,
+        dedupKey,
+        sendEmail: false,
+      });
+    };
+
+    addRecipientItem(teacher.accountId, 'TEACHER');
+
+    if (teacher.monitorProfileId) {
+      const monitorAccountId = await resolveMonitorAccountId(teacher.monitorProfileId);
+      addRecipientItem(monitorAccountId, 'MONITOR');
+    }
+
+    const timeslotIds = Array.from(
+      new Set(
+        matchingOccupancies
+          .map((occ) => occ.timeslotId)
+          .filter((id): id is string => Boolean(id))
+      )
+    );
+    const timeslots =
+      timeslotIds.length > 0
+        ? (await this.timeslotMapper.findByIds(timeslotIds, client)) ?? []
+        : [];
+    const timeslotById = new Map(timeslots.map((ts) => [ts.id, ts]));
+
+    const affectedClassIds = new Set<string>();
+    const affected1v1StudentIds = new Set<string>();
+
+    for (const occ of matchingOccupancies) {
+      if (occ.holdClassId) {
+        affectedClassIds.add(occ.holdClassId);
+      } else if (occ.holdStudentProfileId) {
+        affected1v1StudentIds.add(occ.holdStudentProfileId);
+      }
+
+      if (occ.timeslotId) {
+        const ts = timeslotById.get(occ.timeslotId);
+        if (ts) {
+          if (ts.classId) {
+            affectedClassIds.add(ts.classId);
+          } else {
+            const studentId = ts.actualStudentProfileId ?? ts.studentProfileId;
+            if (studentId) {
+              affected1v1StudentIds.add(studentId);
+            }
+          }
+        }
+      }
+    }
+
+    for (const classId of affectedClassIds) {
+      const groupClass = await this.classMapper.findById(classId, client);
+      if (groupClass?.monitorProfileId) {
+        const groupOwnerAccountId = await resolveMonitorAccountId(groupClass.monitorProfileId);
+        addRecipientItem(groupOwnerAccountId, 'GROUP_MASTER');
+      }
+    }
+
+    for (const studentId of affected1v1StudentIds) {
+      const student = await this.studentProfileMapper.findById(studentId, client);
+      addRecipientItem(student?.accountId, 'PARENT');
+    }
+
+    return Array.from(itemsByRecipientKey.values());
+  }
+
   /**
-   * Updates a teacher's weekly availability template using optimistic locking (`409 STALE_DATA_CONFLICT`).
+   * Updates a teacher's weekly availability template using optimistic locking (`409 STALE_DATA_CONFLICT`),
+   * future occupancy conflict detection (`409 WEEKLY_TEMPLATE_CONFLICTS`), and M4 notifications.
    */
   async updateWeeklyTemplate(
     actorAccountId: string,
     teacherId: string,
     slotsByDay: SlotsByDayMap,
     expectedVersion: number,
-    traceId?: string
+    traceId?: string,
+    options?: { confirmConflicts?: boolean }
   ): Promise<TeacherWeeklyTemplateRecord> {
-    const parsed = UpdateTeacherWeeklyTemplateSchema.safeParse({ slotsByDay, expectedVersion });
+    const parsed = UpdateTeacherWeeklyTemplateSchema.safeParse({
+      slotsByDay,
+      expectedVersion,
+      confirmConflicts: options?.confirmConflicts ?? false,
+    });
     if (!parsed.success) {
       throw new ApiError('Validation failed', 400, 'VALIDATION_FAILED', parsed.error.flatten());
     }
 
-    return this.runTx(async (client) => {
+    const txResult = await this.runTx(async (client) => {
       const teacher = await this.teacherProfileMapper.findById(teacherId, client);
       if (!teacher) {
         throw new ApiError('Teacher profile not found', 404, 'TEACHER_NOT_FOUND');
+      }
+      if (teacher.status === 'RESIGNED') {
+        throw new ApiError(
+          'Resigned teacher profile is read-only',
+          409,
+          'TEACHER_RESIGNED_READONLY'
+        );
+      }
+
+      const previousTemplate = await this.teacherWeeklyTemplateMapper.findByTeacherId(
+        teacherId,
+        client
+      );
+      const closedSlotKeys = this.computeClosedWeeklySlotKeys(
+        previousTemplate?.slotsByDay,
+        parsed.data.slotsByDay
+      );
+
+      let matchingOccupancies: TeacherSlotOccupancyRecord[] = [];
+      if (closedSlotKeys.size > 0) {
+        const todayUtc8 = formatUtc8Date(this.now());
+        const futureOccupancies =
+          (await this.teacherSlotOccupancyMapper.findByTeacherInRange(
+            teacherId,
+            todayUtc8,
+            '2099-12-31',
+            client
+          )) ?? [];
+
+        matchingOccupancies = futureOccupancies.filter((occ) => {
+          if (
+            occ.occupancyKind !== 'LESSON_PRIMARY' &&
+            occ.occupancyKind !== 'LESSON_SUB_COVER' &&
+            occ.occupancyKind !== 'RENEWAL_HOLD'
+          ) {
+            return false;
+          }
+          const weekday = getIsoWeekdayFromDateOnly(occ.lessonDate);
+          if (!weekday) {
+            return false;
+          }
+          return closedSlotKeys.has(`${weekday}|${occ.slotStartAt.slice(0, 5)}`);
+        });
+
+        if (matchingOccupancies.length > 0 && !parsed.data.confirmConflicts) {
+          throw new ApiError(
+            'Closed slots have existing future lessons or holds',
+            409,
+            'WEEKLY_TEMPLATE_CONFLICTS',
+            {
+              conflictCount: matchingOccupancies.length,
+              closedSlotCount: closedSlotKeys.size,
+            }
+          );
+        }
       }
 
       const updated = await this.teacherWeeklyTemplateMapper.upsertOptimistic(
@@ -453,8 +809,29 @@ export class TeacherService implements TeacherPricingQueryPort, TeacherAvailabil
         client
       );
 
-      return updated;
+      let dispatchHandle: PreparedDispatchHandle | null = null;
+      if (matchingOccupancies.length > 0 && this.m4NotificationPort?.isReady()) {
+        const items = await this.buildWeeklyTemplateCloseNotifications(
+          actorAccountId,
+          teacher,
+          updated.version,
+          closedSlotKeys.size,
+          matchingOccupancies,
+          client
+        );
+        if (items.length > 0) {
+          dispatchHandle = await this.m4NotificationPort.enqueueInTx(client, items);
+        }
+      }
+
+      return { updated, dispatchHandle };
     });
+
+    if (txResult.dispatchHandle && this.m4NotificationPort?.isReady()) {
+      await this.m4NotificationPort.flushPostCommit(txResult.dispatchHandle);
+    }
+
+    return txResult.updated;
   }
 
   /**
@@ -1052,6 +1429,18 @@ export class TeacherService implements TeacherPricingQueryPort, TeacherAvailabil
       );
     }
     return existing;
+  }
+
+  /**
+   * Ensures a monitor is active for write and owns the target teacher profile.
+   */
+  async assertMonitorCanEditTeacher(
+    monitorProfileId: string,
+    teacherProfileId: string,
+    client?: PoolClient
+  ): Promise<TeacherProfileRecord> {
+    await this.assertMonitorActiveForWrite(monitorProfileId, client);
+    return this.assertMonitorOwnsTeacher(monitorProfileId, teacherProfileId, client);
   }
 
   /**

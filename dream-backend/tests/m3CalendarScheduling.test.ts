@@ -272,6 +272,114 @@ describe('M3A & M3D Calendar & Scheduling HTTP Routes', () => {
     expect(okRes.statusCode).toBe(200);
   });
 
+  it('forwards unscheduledSummary on GET /calendar/student-week while preserving PARENT IDOR and TEACHER 403', async () => {
+    const calendarGridService = new CalendarGridService({
+      studentProfileMapper: {
+        isOwnedByAccount: jest.fn(async (studentProfileId: string) => studentProfileId === 'stu_owned_01'),
+      } as never,
+      classStudentMapper: {
+        listActiveClassIdsByStudent: jest.fn().mockResolvedValue([]),
+      } as never,
+      timeslotMapper: {
+        findStudent1v1LessonsInRange: jest.fn().mockResolvedValue([]),
+        findGroupLessonsByClassIdsInRange: jest.fn().mockResolvedValue([]),
+        listUnscheduledSummaryByStudent: jest.fn().mockResolvedValue([
+          {
+            priceTierPoints: 100,
+            extraPrepFeePoints: 10 as const,
+            holderAccountId: 'acc_mon_2',
+            lessonCount: 2,
+            totalPoints: 220,
+          },
+          {
+            priceTierPoints: 80,
+            extraPrepFeePoints: 0 as const,
+            holderAccountId: 'acc_mon_1',
+            lessonCount: 3,
+            totalPoints: 240,
+          },
+          {
+            priceTierPoints: 80,
+            extraPrepFeePoints: 0 as const,
+            holderAccountId: 'acc_mon_2',
+            lessonCount: 1,
+            totalPoints: 80,
+          },
+        ]),
+      } as never,
+      occupancyMapper: {
+        findHoldsByStudentInRange: jest.fn().mockResolvedValue([]),
+      } as never,
+    });
+
+    const identityService = new IdentityContextService();
+    jest.spyOn(identityService, 'resolveRolesFromCache').mockImplementation(async (accountId) => {
+      if (accountId === 'acc_tch_1') {
+        return {
+          accountId,
+          primaryRole: 'teacher',
+          effectiveRoles: ['teacher'],
+          adminAccount: null,
+          monitorProfile: null,
+          teacherProfile: { id: 'tch_00000001', displayName: 'Teacher A', status: 'ACTIVE' },
+        };
+      }
+      return {
+        accountId,
+        primaryRole: 'parent',
+        effectiveRoles: ['parent'],
+        adminAccount: null,
+        monitorProfile: null,
+        teacherProfile: null,
+      };
+    });
+
+    app = await buildApp({
+      skipDbInit: true,
+      mountAuthPlugin: false,
+      mountNotificationPlugin: false,
+      identityService,
+      calendarGridService,
+    });
+
+    const okRes = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/calendar/student-week?studentProfileId=stu_owned_01',
+      headers: {
+        authorization: 'Bearer mock-parent-token',
+        'x-account-id': 'acc_par_1',
+        'x-roles': 'parent',
+      },
+    });
+    expect(okRes.statusCode).toBe(200);
+    expect(okRes.json().unscheduledSummary).toEqual([
+      { priceTierPoints: 80, extraPrepFeePoints: 0, count: 4 },
+      { priceTierPoints: 100, extraPrepFeePoints: 10, count: 2 },
+    ]);
+
+    const idorRes = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/calendar/student-week?studentProfileId=stu_other_99',
+      headers: {
+        authorization: 'Bearer mock-parent-token',
+        'x-account-id': 'acc_par_1',
+        'x-roles': 'parent',
+      },
+    });
+    expect(idorRes.statusCode).toBe(403);
+
+    const teacherRes = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/calendar/student-week?studentProfileId=stu_owned_01',
+      headers: {
+        authorization: 'Bearer mock-access-token',
+        'x-account-id': 'acc_tch_1',
+        'x-roles': 'teacher',
+      },
+    });
+    expect(teacherRes.statusCode).toBe(403);
+  });
+
   it('supports GET /calendar/group-class-week, /calendar/today-dispatch keyword filter, and PUT /calendar/overrides', async () => {
     const calendarGridService = new CalendarGridService();
     const slotOverrideService = new SlotOverrideService();

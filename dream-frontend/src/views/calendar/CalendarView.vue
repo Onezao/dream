@@ -21,6 +21,7 @@ import {
   type CalendarCellColor,
   type CalendarGridCellDto,
   type SlotOverrideAction,
+  type StudentUnscheduledSummaryItem,
 } from '../../api/calendar';
 import {
   getAvailabilityContexts,
@@ -431,6 +432,31 @@ const legendItems = computed(() => [
   { color: 'GRAY_OFF', swatch: 'bg-slate-100 border-slate-200' },
   { color: 'RENEWAL_HOLD', swatch: 'bg-amber-50/70 border-amber-400 border-dashed' },
 ]);
+
+const studentUnscheduledItems = computed<StudentUnscheduledSummaryItem[]>(() => {
+  const items = calendarStore.grid?.unscheduledSummary ?? [];
+  return items
+    .filter((item) => item.count > 0)
+    .slice()
+    .sort(
+      (a, b) =>
+        a.priceTierPoints - b.priceTierPoints ||
+        a.extraPrepFeePoints - b.extraPrepFeePoints
+    );
+});
+
+function formatUnscheduledSummaryItem(item: StudentUnscheduledSummaryItem): string {
+  if (item.extraPrepFeePoints === 10) {
+    return t('calendar.unscheduledSummaryItemWithPrep', {
+      points: item.priceTierPoints,
+      count: item.count,
+    });
+  }
+  return t('calendar.unscheduledSummaryItem', {
+    points: item.priceTierPoints,
+    count: item.count,
+  });
+}
 
 const studentNameMap = computed(() => {
   const map = new Map<string, string>();
@@ -1125,6 +1151,21 @@ function handleStep2Back(): void {
   }
 }
 
+const teacherOriginReturnPath = computed<string | null>(() => {
+  if (route.path !== '/calendar') return null;
+  const qFrom = typeof route.query.from === 'string' ? route.query.from : '';
+  if (qFrom === 'admin-teachers' && authStore.hasAnyRole(['admin'])) {
+    return '/admin/teachers';
+  }
+  if (qFrom === 'monitor-teachers' && authStore.hasAnyRole(['monitor'])) {
+    return '/monitor/teachers';
+  }
+  if ((qFrom === 'monitor-teachers' || qFrom === 'admin-teachers') && authStore.hasAnyRole(['admin'])) {
+    return '/admin/teachers';
+  }
+  return null;
+});
+
 watch(
   () => [
     calendarStore.draftMode,
@@ -1132,6 +1173,8 @@ watch(
     calendarStore.targetId,
     calendarStore.grid?.teacherMeta,
     calendarStore.draftFromAvailability,
+    teacherOriginReturnPath.value,
+    step2TeacherName.value,
     locale.value,
   ],
   () => {
@@ -1153,6 +1196,21 @@ watch(
         hideBottomTabs: true,
         rightBadge: t('calendar.step2.draftActiveBadge'),
         onBack: handleStep2Back,
+      });
+    } else if (!isFamilyTabMode.value && teacherOriginReturnPath.value) {
+      const returnPath = teacherOriginReturnPath.value;
+      const displayTitle =
+        calendarStore.viewKind === 'TEACHER' && calendarStore.targetId
+          ? t('calendar.teacherScheduleHeaderTitle', { name: step2TeacherName.value })
+          : t('calendar.pageTitle');
+      pageHeaderStore.setOverride({
+        title: displayTitle,
+        showBack: true,
+        hideBottomTabs: false,
+        activeTab: 'workbench',
+        onBack: () => {
+          void router.push(returnPath);
+        },
       });
     } else {
       pageHeaderStore.reset();
@@ -1299,6 +1357,9 @@ async function initCalendarView(): Promise<void> {
   expandedGaps.value = {};
   extraSelectedStudent.value = null;
   draftSubmitError.value = '';
+  if (isFamilyTabMode.value && authStore.isLoggedIn) {
+    await authStore.fetchDreamContext().catch(() => null);
+  }
   await loadOptions();
 
   if (isFamilyTabMode.value) {
@@ -2184,6 +2245,29 @@ onMounted(() => {
               <span :class="['inline-block h-3 w-3 rounded border', item.swatch]" />
               <span>{{ t(`calendar.colors.${item.color}`) }}</span>
             </div>
+          </div>
+        </div>
+
+        <!-- Student Unscheduled Lessons Read-Only Summary -->
+        <div
+          v-if="calendarStore.viewKind === 'STUDENT' && !isStep2Draft"
+          data-testid="student-unscheduled-summary"
+          class="rounded-2xl border border-slate-200 bg-slate-50/70 px-3 py-2.5 text-[12px] text-slate-700"
+        >
+          <div class="flex flex-wrap items-center gap-x-1.5 gap-y-1">
+            <span class="font-bold text-slate-600">{{ t('calendar.unscheduledSummaryLabel') }}</span>
+            <span v-if="studentUnscheduledItems.length === 0" class="font-medium text-slate-600">
+              {{ t('calendar.unscheduledSummaryZero') }}
+            </span>
+            <template v-else>
+              <span
+                v-for="(item, index) in studentUnscheduledItems"
+                :key="`${item.priceTierPoints}-${item.extraPrepFeePoints}`"
+                class="font-medium text-slate-700"
+              >
+                {{ formatUnscheduledSummaryItem(item) }}<template v-if="index < studentUnscheduledItems.length - 1">{{ t('calendar.unscheduledSummarySeparator') }}</template>
+              </span>
+            </template>
           </div>
         </div>
       </div>

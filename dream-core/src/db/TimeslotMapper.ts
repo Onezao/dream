@@ -716,6 +716,20 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
   // M3B Attendance, Leave & Substitution Methods
   // =========================================================================
 
+  async findByIds(ids: string[], client?: PoolClient): Promise<TimeslotRecord[]> {
+    if (ids.length === 0) {
+      return [];
+    }
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE id = ANY($1::text[])
+      ORDER BY id ASC;
+    `;
+    const rows = await this.executeQuery<TimeslotRow>(sql, [ids], client);
+    return rows.map(mapRowToTimeslotRecord);
+  }
+
   async findByIdsForUpdate(ids: string[], client: PoolClient): Promise<TimeslotRecord[]> {
     if (ids.length === 0) {
       return [];

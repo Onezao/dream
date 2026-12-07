@@ -1,7 +1,7 @@
 # 技术设计文档 (TDD) — M3A & M3D：7 色周度日历看板与全场景排课调度引擎
 
-> **文档状态**: ✅ 已评审定稿 (Approved - 完成两轮红队审查与全部跨模块决策闭环，2026-12-01；2026-12-07 同步复用 M2A 1v1 学员受控检索与核验方案)
-> **创建日期**: 2026-12-01（第二轮红队修复：钉死 `teacher_slot_occupancies` 严格 30 分钟一行、小班双格/G-HOLD 拆两行闭合后半格超卖；`quick-book-and-order` `idempotencyKey` 必填 + Step 0 幂等短路 + 先占格后裂变；`timeslots` 与 `slot_overrides` 补齐 `UTC+8` 触发器强校验与权威时间戳；新增代课 `DEFERRABLE` 跨表一致性约束触发器；修复 §1「3 态」文案、`chk_occupancy_ref` HOLD 二选一 XOR、`today-dispatch` `dayOffset=-1` 只读边界及 §5 学员轴措辞；2026-12-07 **增量同步复用 M2A 1v1 学员检索核验契约**：新增 `GET /scheduling/student-candidates`〔≥3 字符规范英文名前缀、上限 10 条、含他人激活试课、不含归档/软删、带 `availableLessonCount` 与 `hasSlotConflict` 且零联系方式〕，选中具体学员后复用 M2A `GET /orders/students/:studentId/verification-summary` 展示脱敏后四位/≤4 位全显与上次已付款持有人及跨班长温和提醒）
+> **文档状态**: ✅ 已评审定稿 (Approved - 完成两轮红队审查与全部跨模块决策闭环，2026-12-01；2026-12-07 同步复用 M2A 1v1 学员受控检索与核验方案；2026-12-08 增量补充【自家课表】与管理端【学员周课表】底部只读「待排课次」汇总方案)
+> **创建日期**: 2026-12-01（第二轮红队修复：钉死 `teacher_slot_occupancies` 严格 30 分钟一行、小班双格/G-HOLD 拆两行闭合后半格超卖；`quick-book-and-order` `idempotencyKey` 必填 + Step 0 幂等短路 + 先占格后裂变；`timeslots` 与 `slot_overrides` 补齐 `UTC+8` 触发器强校验与权威时间戳；新增代课 `DEFERRABLE` 跨表一致性约束触发器；修复 §1「3 态」文案、`chk_occupancy_ref` HOLD 二选一 XOR、`today-dispatch` `dayOffset=-1` 只读边界及 §5 学员轴措辞；2026-12-07 **增量同步复用 M2A 1v1 学员检索核验契约**：新增 `GET /scheduling/student-candidates`〔≥3 字符规范英文名前缀、上限 10 条、含他人激活试课、不含归档/软删、带 `availableLessonCount` 与 `hasSlotConflict` 且零联系方式〕，选中具体学员后复用 M2A `GET /orders/students/:studentId/verification-summary` 展示脱敏后四位/≤4 位全显与上次已付款持有人及跨班长温和提醒；2026-12-08 **增量补充【待排课次】底部只读汇总契约**：扩展 `GET /calendar/student-week` 响应 `unscheduledSummary` 字段〔零 DDL 变更，复用 `dream.timeslots` 现有部分索引 `idx_timeslots_fifo`〕，在 `CalendarGridService.getStudentWeekGrid` 聚合已付款 1v1 `UNSCHEDULED` 课次并按价位升序 + 含/不含额外备课费分开汇总、剥离 `holderAccountId` 与 `totalPoints`，前端在 Tab 2【自家课表】及管理端【学员周课表】页面最底部〔7 色图例下方〕纯只读展示 `待排课次：...` 或 `待排课次：0 节`，替代原顶栏资产胶囊）
 > **所属架构文档**: [docs/TECHNICAL_MODULE_ARCHITECTURE.md](../TECHNICAL_MODULE_ARCHITECTURE.md) 第 9 项（`2 : 1` 合并 TDD）
 > **覆盖范围**: [M3A 7色周度日历看板与全场景动作中枢](../prd/m3a_calendar_grid.md) + [M3D 全场景排课与约课调度引擎](../prd/m3d_course_scheduling.md)
 > **关联基线规范**:
@@ -51,7 +51,7 @@ Dream 教务排班与分账系统以**最小课次 TS (`dream.timeslots`)** 为�
 - **`dream-core` 领域层与数据层**：
   - 数据层（统一放 **`dream-core/src/db/`**）：`TimeslotMapper`、`TeacherSlotOccupancyMapper`、`SlotOverrideMapper`、`ScheduleBatchTaskMapper`（全继承 `BaseMapper`，支持 DI `DatabaseService`）；
   - 领域层（`dream-core/src/modules/scheduling/`）：
-    - `CalendarGridService`（外接时间窗裁剪 $[T_{\min}, T_{\max}]$、长空档折叠、7 色 DTO 计算、多视角投影、今日调度日网格）；
+    - `CalendarGridService`（外接时间窗裁剪 $[T_{\min}, T_{\max}]$、长空档折叠、7 色 DTO 计算、多视角投影、今日调度日网格，以及 `getStudentWeekGrid` 附带的 1v1 `UNSCHEDULED` 待排课次分档汇总 `unscheduledSummary`）；
     - `SlotOverrideService`（加开/恢复休息/锁格/空闲请假与销假/UTC+8 90 天清理）；
     - `SchedulingEngineService`（1v1 临约 1-7 天连约、1v1 4 周固定位批量与逐周状态级联、小班整班 4 周连续双格与单节补排、2 步合 1 步快速录单代约）；
     - 实现 M2 定义的 `ScheduleHoldPort`（`reserveHolds` / `releaseHolds` / `convertHoldsToScheduled`），供 M2 周一 `08:30` `AutoRenewalBatchWorkflow` 同事务预占及 `pollLeaveAndHold` 逾期释放调用。
@@ -60,7 +60,7 @@ Dream 教务排班与分账系统以**最小课次 TS (`dream.timeslots`)** 为�
 - **`dream-worker` 定时任务**：
   - 对接 `TaskRelay` 的 `pollLeaveAndHold.job.ts`（每 `10m` 扫描 `HOLD` 逾期释放与周一 `01:00` 清场，豁免 `已传凭证待核`）与 `dailyMaintenanceCleanup.job.ts`（每日 `03:45 UTC+8` 清理 >90 天 `slot_overrides`）；周一 `08:30` 自动续费批处理由 M2 `AutoRenewalBatchWorkflow` 唯一主控触发并调用本模块 `ScheduleHoldPort`。
 - **`dream-frontend` UI 组件与路由**：
-  - 通用 `/calendar` 周课表网格与复选态、`/dispatch/today` 今日调度日网格、`/scheduling/availability` M3D 空闲大盘、小班专属周课表、以及 `components/ui/` 标准动作抽屉与微闪烁反馈（含空闲格【代学员约课 / 2 步合 1 步快速录单】抽屉复用 M2A 学员受控检索与选中核验）。
+  - 通用 `/calendar` 周课表网格与复选态、`/dispatch/today` 今日调度日网格、`/scheduling/availability` M3D 空闲大盘、小班专属周课表、以及 `components/ui/` 标准动作抽屉与微闪烁反馈（含空闲格【代学员约课 / 2 步合 1 步快速录单】抽屉复用 M2A 学员受控检索与选中核验；以及在 Tab 2【自家课表】与管理端【学员周课表】页面最底部展示纯只读【待排课次】汇总区，替代原顶栏资产胶囊）。
 
 ### 3.2 范围外 (Out of Scope)
 - **请假/挪位/代课/考勤异常/退回补生细则**：由独立 TDD `m3b_attendance_and_substitution.md` 管辖（M3A 仅提供动作抽屉入口及调用其 Service/API，本 TDD 仅定义 M3A 抽屉与 TS 撤排/覆盖的边界接口）。
@@ -305,6 +305,19 @@ sequenceDiagram
      - 将未与 $S_{1v1}$ 重叠的另一半格标记为 `GRAY_GROUP_OCCUPIED`（`⚪ 不可约(小班占)`），前端置灰不可点击并阻断 1v1 约课、连约或挪位进入该格。
    - 若均不重叠，则正常渲染完整 `56px` `[G]` 双格（若老师被代课则按代课蓝 🔵 `[SUB]` 渲染）。
 
+#### 4.3.2a 学员周课表 1v1 待排课次分布聚合口径（`unscheduledSummary`）
+针对 M3A [§4.8.1 第 3 条 & AC-3A-29](../prd/m3a_calendar_grid.md) 新增的页面底部只读【待排课次】汇总展示，采用“**随周课表接口同路返回 · 零额外 HTTP 请求 · 零 DDL 变更**”架构方案：
+1. **数据来源与统计隔离**：
+   - 在 `CalendarGridService.getStudentWeekGrid` 内并行调用 `TimeslotMapper.listUnscheduledSummaryByStudent(studentProfileId)`，命中 `dream.timeslots` 既有部分索引 `idx_timeslots_fifo`（`WHERE status = 'UNSCHEDULED' AND slot_kind = 'ONE_ON_ONE'`）；
+   - 因未付款购课单尚未裂变生成 `dream.timeslots`，续费预占 `HOLD` 存放在 `dream.teacher_slot_occupancies(occupancy_kind = 'RENEWAL_HOLD')`，小班待排池为 `slot_kind = 'GROUP'`，该查询天然实现 100% 物理隔离（仅统计**已付款且当前处于「待排期」状态的 1v1 课次**）。
+2. **跨持有人合并、备课费分开标注与升序排序**：
+   - `TimeslotMapper.listUnscheduledSummaryByStudent` 因兼顾 M2A/M2B 按持有人清退与划转需求，按 `(price_tier_points, extra_prep_fee_points, holder_account_id)` 分组；
+   - 在 `CalendarGridService.getStudentWeekGrid` 内存层按复合键 `(priceTierPoints, extraPrepFeePoints)` 合并累加 `lessonCount`，**仅保留 `lessonCount > 0` 且 `priceTierPoints !== null` 的分组**；
+   - 按 **`priceTierPoints` 升序 → `extraPrepFeePoints` 升序（`0` 不含备课费排在 `10` 含备课费之前）** 稳定排序输出 `unscheduledSummary: Array<{ priceTierPoints: number; extraPrepFeePoints: 0 | 10; count: number }>`；当学员无可用待排时返回空数组 `[]`。
+3. **隐私与接口边界**：
+   - 响应 DTO 严格**剥离 `holderAccountId` 与 `totalPoints`**，不透出资金持有人身份与实付积分金额；
+   - `getTeacherWeekGrid`（含家长端 M1B 单师可约视图）与 `getGroupClassWeekGrid` **不查询、不返回** `unscheduledSummary` 字段。
+
 #### 4.3.3 智能外接时间窗裁剪 $[T_{\min}, T_{\max}]$ 与长空档折叠
 - 扫描本周（7 天 × `06:00–24:00` 共 36 个半小时刻度）所有非 `GRAY_OFF` 单元格（即包含任意绿/橙/黄/蓝/紫/红/青绿/虚线）：
   - 取最小刻度索引 $i_{\min}$ 与最大刻度索引 $i_{\max}$ 确定 $[T_{\min}, T_{\max}]$；**若整周全休（老师无课且无开放格，或孩子无任何排课），默认固定返回 `10:00–16:00`（`slotIndex` `20..31` 共 12 个半小时行，且 `foldedGaps = []` 不整段折叠）**，确保空周网格直接可见且避免页面过长；
@@ -337,7 +350,7 @@ sequenceDiagram
 | 路由 (`Prefix: /api/dream/v1`) | 方法 | 权限角色 | 核心入参 (Zod) & 业务行为 |
 | :--- | :---: | :--- | :--- |
 | `/calendar/teacher-week` | `GET` | `PARENT` / `TEACHER` / `MONITOR` / `ADMIN` | `?teacherId&cycleOffset&weekIndex(1..4)`；`TEACHER` 角色严格校验仅能查本人 `teacherProfileId`（否则 `403 FORBIDDEN`）；`PARENT` 仅返回严格脱敏网格（仅本人名下孩子 1v1 课次与 `GREEN_OPEN` 可约格可见，其余学员 1v1、小班双格与 `HOLD` 全部脱敏为只读 `GRAY_OFF` 且剥离学员/小班/班长标识）；返回裁剪网格、7 色 DTO、折叠空档、负荷统计、`pendingPriceSchedule`、`resignationDate` 与 `teacherMeta`（`teacherId`/`displayName`/`priceTierPoints`/`monitorProfileId`） |
-| `/calendar/student-week` | `GET` | `PARENT` / `MONITOR` / `ADMIN` | `?studentProfileId&cycleOffset&weekIndex`；校验家长 `student_profiles.account_id === currentUser.id`（防 IDOR）；执行 1v1 优先覆盖小班与半格占格投影 |
+| `/calendar/student-week` | `GET` | `PARENT` / `MONITOR` / `ADMIN` | `?studentProfileId&cycleOffset&weekIndex`；校验家长 `student_profiles.account_id === currentUser.id`（防 IDOR）；执行 1v1 优先覆盖小班与半格占格投影；随响应原子返回该学员 1v1 待排分布 `unscheduledSummary`（按价位升序并区分 `extraPrepFeePoints: 0 \| 10`，剥离持有人与实付积分，无待排返回 `[]`） |
 | `/calendar/group-class-week` | `GET` | `MONITOR` / `ADMIN` | `?classId&cycleOffset&weekIndex`；非本班主理（`classes.monitor_profile_id`）且非管理员返回 `403 FORBIDDEN`；展示主讲/代课、`[G-HOLD]` 与 `🔴 待代` |
 | `/calendar/today-dispatch` | `GET` | `MONITOR` / `ADMIN` | `?dayOffset(-1..3)&viewMode(TEACHER\|STUDENT_CLASS)&keyword&onlyAnomaly(boolean)`；返回当日有效 1v1 + `[G]` TS 及 3 类异常列置顶（**`dayOffset=-1` 昨天视角仅查询历史 `<3h` 应急驰援与考勤异常供展示与跳转到 [M3B](./m3b_attendance_and_substitution.md) 考勤纠偏，严禁常规加/撤排课**） |
 | `/calendar/overrides` | `PUT` | `TEACHER` / `MONITOR` / `ADMIN` | `{ teacherId, lessonDate, slotStartAt, action: 'OPEN'\|'RESTORE_OFF'\|'LOCK'\|'UNLOCK'\|'LEAVE'\|'CANCEL_LEAVE', reason? }`；严格校验当天及未来且 `< resignation_date`；班长代操作写【经办记录】 |
@@ -357,6 +370,21 @@ sequenceDiagram
 - `SLOT_CONFLICT_DETECTED`（并发抢占或老师/学员/小班半格撞课，附带冲突清单供前端标红 `冲突待补`）
 - `INSUFFICIENT_UNSCHEDULED_TS`（同价位待排期 TS 余额不足）
 - `FORBIDDEN_CROSS_MONITOR_FIXED`（普通班长禁止为非本人负责老师排 1v1 固定位）
+
+**`/calendar/student-week` 增量响应字段契约（`CalendarWeekGridDto`）**：
+
+```json
+{
+  "weekStartDate": "2026-12-07",
+  "weekEndDate": "2026-12-13",
+  "unscheduledSummary": [
+    { "priceTierPoints": 18, "extraPrepFeePoints": 0, "count": 2 },
+    { "priceTierPoints": 18, "extraPrepFeePoints": 10, "count": 1 },
+    { "priceTierPoints": 21, "extraPrepFeePoints": 0, "count": 6 }
+  ]
+}
+```
+- `unscheduledSummary` 仅在 `/calendar/student-week` 响应中存在（数组为空 `[]` 表示该学员当前无可用 1v1 待排课次）；`/calendar/teacher-week` 与 `/calendar/group-class-week` 不返回该字段。
 
 ---
 
@@ -618,7 +646,9 @@ SELECT indexname FROM pg_indexes WHERE schemaname = 'dream'
 2. **单屏 7 列 Excel 网格、Tab 2 自家课表隔离与排课复选态状态机 (`useCalendarStore`)**：
    - 网格采用 CSS Grid：`grid-template-columns: 44px repeat(7, minmax(0, 1fr))`；
    - 移动端 30 分钟格固定 `h-[24px]`/`h-[28px]`，小班双格 `h-[54px]`/`h-[56px]`；
-   - **Tab 2【自家课表】物理隔离**：当路由为 `/parent/schedule`、`/monitor/schedule` 或 `/admin/schedule` 时，即使账号具备 `monitor`/`admin` 权限，前端仍锁定为 `STUDENT` 自家孩子视图——隐藏视角切换器、目标下拉、`空闲大盘` 与 `进入排课选格` 按钮及空容器卡片；仅当名下孩子数 $\ge 2$ 时显示多孩切换器（仅有 1 个孩子时隐藏孩子姓名条；0 个孩子时展示引导添加空态）；教务师/生/班排课入口统一走 `/scheduling/availability` 与 `/calendar?...`；
+   - **Tab 2【自家课表】物理隔离与底部只读【待排课次】汇总区**：当路由为 `/parent/schedule`、`/monitor/schedule` 或 `/admin/schedule` 时，即使账号具备 `monitor`/`admin` 权限，前端仍锁定为 `STUDENT` 自家孩子视图——隐藏视角切换器、目标下拉、`空闲大盘` 与 `进入排课选格` 按钮及空容器卡片；仅当名下孩子数 $\ge 2$ 时显示多孩切换器（仅有 1 个孩子时隐藏孩子姓名条；0 个孩子时展示引导添加空态）；教务师/生/班排课入口统一走 `/scheduling/availability` 与 `/calendar?...`；
+     - **页面最底部只读【待排课次】汇总区（替代原顶栏资产胶囊）**：在 `viewKind === 'STUDENT'`、非无孩空态且非排课复选态时（**同步覆盖 Tab 2【自家课表】与班长/管理员从 Tab 3 穿透进入的管理端【学员周课表】**），于页面最底部（7 色图例卡片下方）渲染纯只读汇总容器（Tailwind 圆角浅灰底卡，禁放交互事件与跳转链接）；`TEACHER`（含单师可约穿透态）与 `GROUP_CLASS` 视图不渲染。
+     - 展示规则：当 `grid.unscheduledSummary` 非空时，按后端升序结果逐项格式化并通过 `vue-i18n` 映射（中文：`待排课次：18积分 × 2节；18积分(含备课费) × 1节；21积分 × 6节`；英文：`Unscheduled: 18 Pts × 2; 18 Pts (Prep) × 1; 21 Pts × 6`；严禁出现禁用词“未排课次”），多档位超宽自动换行；当 `unscheduledSummary` 为空数组时展示 `待排课次：0 节`（英文 `Unscheduled: 0`）。切换多孩或完成约课/请假/撤排刷新网格时随 `calendarStore.grid` 同步更新，零额外请求。
    - **排课复选态本地草稿（`选格草稿中` / `草稿回传`）**：仅驻留 Pinia 内存会话，按第 1~4 周分别记录 `weekState: 'TEMPLATE' | 'FOLLOW_TEMPLATE' | 'ADJUSTED' | 'CONFLICT_PENDING'`；切换周次保留各周微调，点击 `[ 恢复跟随第 1 周 ]` 重新按模板穿透并校验；提交成功后触发刚排定单元格 `animate-pulse` 1 秒微闪烁（Success Flash）并局部刷新网格。
 3. **PWA 4 级缓存与 `MinuteBucketCache` 对齐**：
    - **L2 Pinia 内存 + L3 IndexedDB**（Pattern C SWR）：仅缓存“家长/老师常用本周课表只读视图”（按 `userId + role + profileId` 隔离键），进入页面先秒出缓存，后台静默拉取最新接口；
@@ -646,6 +676,7 @@ SELECT indexname FROM pg_indexes WHERE schemaname = 'dream'
 | **学员并发约 1v1 与所属小班双格撞课（学员轴）** | 高 | 中 | **分层闭合边界（已按 §9 #6 方案 A 定稿）**：学员 `1v1 vs 1v1` 由 `idx_timeslots_student_1v1_unique` DB 物理兜底；**学员 `1v1 vs 小班双格` 采用「`student_profiles FOR UPDATE` 升序行锁串行 + M3A 投影退让/写双格整节检测（应用层双检）」**（M1C 学员入班同样锁定 `student_profiles FOR UPDATE` 保证并发互斥）。 |
 | **周一 `01:00` 清场误杀 `已传凭证待核` 的 1v1 续费 `HOLD`** | 高 | 低 | `pollLeaveAndHold.job.ts` 与 `ScheduleHoldPort` 在作废释放前必须校验关联订单状态/凭证（`has_proof = FALSE` 且无有效审核中凭证）；M3D 待排池替代新排固定位前同样调用 `OrderDeductionPort.checkActiveAutoRenewalOrders`，命中则抛出 `RENEWAL_PROOF_PENDING_REVIEW` 阻断覆盖。 |
 | **390px 移动端渲染高密度 7 列 × 36 行出现滚动卡顿** | 中 | 中 | 默认应用智能外接裁剪 $[T_{\min}, T_{\max}]$ 与连续 $\ge 2\text{h}$ 长空档折叠（纵向高度缩减 35%~50%），网格卡片采用纯 Tailwind CSS 轻量 Flex/Grid，避免深层组件嵌套与动态重排。 |
+| **底部「待排课次」汇总与网格时序不同步或泄漏资金持有人/备课费混算** | 中 | 低 | `unscheduledSummary` 与 `student-week` 网格同接口原子查询返回，避免独立请求造成的切换孩子时序错位；复用 `idx_timeslots_fifo` 部分索引并在 Service 层显式剥离 `holderAccountId`/`totalPoints`，按 `(priceTierPoints, extraPrepFeePoints)` 双字段有序输出，确保同价位含/不含备课费严格分开标注。 |
 
 ---
 
@@ -655,7 +686,7 @@ SELECT indexname FROM pg_indexes WHERE schemaname = 'dream'
 1. **Phase 1（DB 迁移与 `dream-core/src/db/` Mapper 层）**：编写并执行 `migration_v011_m3a_m3d_calendar_and_scheduling.sql`（含 `chk_occupancy_30m_grain`、HOLD 二选一 `chk_occupancy_ref`、UTC+8 触发器与代课跨表 `CONSTRAINT TRIGGER`）；在 **`dream-core/src/db/`** 统一落地 `TimeslotMapper`、`TeacherSlotOccupancyMapper`、`SlotOverrideMapper`、`ScheduleBatchTaskMapper` 及 DI 单元测试（覆盖 `dream.` 前缀、12 位短 ID、**小班 18:00–19:00 双格 vs 1v1 18:30 必冲突 409**、双师代课一致触发器拦截、错位 UTC+8 拒绝 `23514`）。
 2. **Phase 2（核心领域服务与 Port 实现）**：在 `dream-core/src/modules/scheduling/` 实现 `CalendarGridService`（外接裁剪、7 色 `TEAL_GROUP` 投影、1v1 优先覆盖小班算法）、`SlotOverrideService`、`SchedulingEngineService`（1v1 临约/固定位/小班批量/2 步合 1 步必填 `idempotencyKey` + Step 0 短路 + 同参异 key 双击仅落一笔 PAID 单）、`ScheduleHoldService`（双格拆 2 行、`hasActiveHolds`）；实现 M1B `TeacherScheduleQueryPort` 与 M2 `OrderDeductionPort` 对接，补齐 2-B 跨调价、离职日、防误杀、学员行锁并发与 IDOR 单测。
 3. **Phase 3（Backend HTTP API & TaskRelay Jobs）**：实现 `calendar.routes.ts` / `scheduling.routes.ts` 及 `dream-worker` 中 `pollLeaveAndHold.job.ts` / `dailyMaintenanceCleanup.job.ts`（`UTC+8` 90 天清理）对接。
-4. **Phase 4（Frontend 视图与 UI 门禁）**：实现 `/calendar`（含复选态与小班专属周课表）、`/dispatch/today`、`/scheduling/availability` 与 `components/ui/` 抽屉（含空闲格代约/快速录单抽屉接入 `GET /scheduling/student-candidates` 与 M2 `verification-summary` 核验条）；全量通过 `npm run audit:ui --workspace=@topeetop/dream-frontend` 与 Playwright 核心排课/撞课 E2E。
+4. **Phase 4（Frontend 视图与 UI 门禁）**：实现 `/calendar`（含复选态与小班专属周课表，以及 Tab 2【自家课表】与管理端【学员周课表】页面最底部只读【待排课次】汇总区）、`/dispatch/today`、`/scheduling/availability` 与 `components/ui/` 抽屉（含空闲格代约/快速录单抽屉接入 `GET /scheduling/student-candidates` 与 M2 `verification-summary` 核验条）；补齐 `CalendarGridService` 单测（覆盖 `unscheduledSummary` 升序、备课费分离、排除 `RENEWAL_HOLD`/`GROUP`、剥离持有人与 `0` 节返回 `[]`）及前端组件/E2E 验证，全量通过 `npm run audit:ui --workspace=@topeetop/dream-frontend` 与 Playwright 核心排课/撞课 E2E。
 
 ---
 
@@ -668,7 +699,7 @@ SELECT indexname FROM pg_indexes WHERE schemaname = 'dream'
 4. **输入校验与防注入**：Controller 层执行严格 Zod Schema 校验（如 `count: 1..4`、日期格式 `YYYY-MM-DD`、`slotStartAt` 30 分钟整点校验），Mapper 100% 使用参数化 SQL `$1, $2...`。
 5. **越权写入防护**：禁止前端传入 `holder_account_id` 或 `price_tier_points` 覆盖已购 TS 财务快照；2 步合 1 步快速录单由服务端校验并派生快照。
 6. **并发防重放与幂等**：`TaskRelay` 派发携带 `x-relay-scheduled-time` 与幂等任务键；`POST /scheduling/quick-book-and-order` **强制要求前端传入确定性 `idempotencyKey`**（如基于 `(operatorId, studentId, teacherId, lessonDate, slotStartAt, count)` 动作请求键），事务 Step 0 短路 + `uq_schedule_batch_idempotency` + 同事务 `teacher_slot_occupancies` 物理占格唯一键冲突整体回滚联合防止重复 `PAID` 建单；`POST /scheduling/batches` 支持可选 `idempotencyKey`。
-7. **隐私最小化**：老师/班长日历格严禁输出学员中文小名；家长小班投影严禁返回 `G-HOLD`、待排池、在读人数或同学名单；`GET /scheduling/student-candidates` 严禁返回任何联系方式或历史持有人字段，仅支持 `>=3` 字符规范英文名前缀检索且上限 `10` 条（禁止按手机号/微信号后四位或中文小名反搜），选中后由 M2 `verification-summary` 单学员脱敏返回且禁止落入 L3 缓存。
+7. **隐私最小化**：老师/班长日历格严禁输出学员中文小名；家长小班投影严禁返回 `G-HOLD`、待排池、在读人数或同学名单；`GET /calendar/student-week` 返回的 `unscheduledSummary` 严禁包含 `holderAccountId`、`orderId` 或实付积分 `totalPoints`；`GET /scheduling/student-candidates` 严禁返回任何联系方式或历史持有人字段，仅支持 `>=3` 字符规范英文名前缀检索且上限 `10` 条（禁止按手机号/微信号后四位或中文小名反搜），选中后由 M2 `verification-summary` 单学员脱敏返回且禁止落入 L3 缓存。
 8. **CORS 与传输安全**：遵循 `dream-backend` 统一 HTTPS 与受控源白名单配置。
 9. **依赖与构建安全**：不引入额外调度/缓存三方库，后端构建经 `esbuild --minify` + `javascript-obfuscator` 处理。
 
@@ -686,6 +717,7 @@ SELECT indexname FROM pg_indexes WHERE schemaname = 'dream'
 - [x] **`dream-core` 语言中立**：`ApiError` 仅含标准英文诊断与大写 `ErrorCode`，前端 `vue-i18n` 映射翻译。
 - [x] **100% Tailwind CSS 与组件复用**：禁用 `<style>` 与手写 `fixed inset-0`；复用 `components/ui/`；`modalError` 局部分离。
 - [x] **异步与定时任务边界**：零 `node-cron`/`setInterval`，全部走 `dream-worker` + `TaskRelay` 5 位 Cron (`Asia/Shanghai`)，单一入口不与 M2 重复。
+- [x] **零额外 DB 变更与隐私隔离**：`unscheduledSummary` 复用 `dream.timeslots` 既有部分索引 `idx_timeslots_fifo` 与 `TimeslotMapper.listUnscheduledSummaryByStudent`，Service 层剥离 `holderAccountId`/`totalPoints` 且禁止在 `teacher-week`/`group-class-week` 返回。
 
 ---
 

@@ -20,6 +20,7 @@ import {
   type DispatchAnomalyType,
   type FoldedGapDto,
   type SchedulingActorContext,
+  type StudentUnscheduledSummaryItem,
   type TeacherScheduleQueryPort,
   TimeSlotClock,
   type TodayDispatchDto,
@@ -513,6 +514,45 @@ export class CalendarGridService {
     };
   }
 
+  private buildUnscheduledSummary(
+    rows: Array<{
+      priceTierPoints: number | null;
+      extraPrepFeePoints: 0 | 10;
+      lessonCount: number;
+    }>
+  ): StudentUnscheduledSummaryItem[] {
+    const grouped = new Map<string, StudentUnscheduledSummaryItem>();
+    for (const row of rows) {
+      if (
+        row.priceTierPoints === null ||
+        !Number.isFinite(row.priceTierPoints) ||
+        row.lessonCount <= 0
+      ) {
+        continue;
+      }
+      const extraPrepFeePoints: 0 | 10 = row.extraPrepFeePoints === 10 ? 10 : 0;
+      const key = `${row.priceTierPoints}|${extraPrepFeePoints}`;
+      const existing = grouped.get(key);
+      if (existing) {
+        existing.count += row.lessonCount;
+      } else {
+        grouped.set(key, {
+          priceTierPoints: row.priceTierPoints,
+          extraPrepFeePoints,
+          count: row.lessonCount,
+        });
+      }
+    }
+    return Array.from(grouped.values())
+      .filter((item) => item.count > 0)
+      .sort((a, b) => {
+        if (a.priceTierPoints !== b.priceTierPoints) {
+          return a.priceTierPoints - b.priceTierPoints;
+        }
+        return a.extraPrepFeePoints - b.extraPrepFeePoints;
+      });
+  }
+
   async getStudentWeekGrid(
     params: {
       studentProfileId: string;
@@ -537,19 +577,23 @@ export class CalendarGridService {
 
     const window = this.resolveWeekWindow(params);
 
-    const [oneOnOneLessons, oneOnOneHolds, activeClassIds] = await Promise.all([
-      this.timeslotMapper.findStudent1v1LessonsInRange(
-        params.studentProfileId,
-        window.weekStartDate,
-        window.weekEndDate
-      ),
-      this.occupancyMapper.findHoldsByStudentInRange(
-        params.studentProfileId,
-        window.weekStartDate,
-        window.weekEndDate
-      ),
-      this.classStudentMapper.listActiveClassIdsByStudent(params.studentProfileId),
-    ]);
+    const [oneOnOneLessons, oneOnOneHolds, activeClassIds, rawUnscheduledSummary] =
+      await Promise.all([
+        this.timeslotMapper.findStudent1v1LessonsInRange(
+          params.studentProfileId,
+          window.weekStartDate,
+          window.weekEndDate
+        ),
+        this.occupancyMapper.findHoldsByStudentInRange(
+          params.studentProfileId,
+          window.weekStartDate,
+          window.weekEndDate
+        ),
+        this.classStudentMapper.listActiveClassIdsByStudent(params.studentProfileId),
+        typeof this.timeslotMapper.listUnscheduledSummaryByStudent === 'function'
+          ? this.timeslotMapper.listUnscheduledSummaryByStudent(params.studentProfileId)
+          : Promise.resolve([]),
+      ]);
 
     const groupLessons = await this.timeslotMapper.findGroupLessonsByClassIdsInRange(
       activeClassIds,
@@ -705,6 +749,7 @@ export class CalendarGridService {
     });
 
     const trimmed = this.applyBoundingBoxAndFold(days);
+    const unscheduledSummary = this.buildUnscheduledSummary(rawUnscheduledSummary);
 
     return {
       weekStartDate: window.weekStartDate,
@@ -716,6 +761,7 @@ export class CalendarGridService {
       visibleTimeSlots: trimmed.visibleTimeSlots,
       foldedGaps: trimmed.foldedGaps,
       days,
+      unscheduledSummary,
     };
   }
 

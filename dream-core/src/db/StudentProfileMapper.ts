@@ -399,6 +399,21 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
   }
 
   /**
+   * Lists all non-deleted student profiles ordered by creation timestamp descending.
+   */
+  async listAllNonDeleted(client?: PoolClient): Promise<StudentProfileRecord[]> {
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE deleted_at IS NULL
+      ORDER BY created_at DESC;
+    `;
+
+    const rows = await this.executeQuery<StudentProfileRow>(sql, [], client);
+    return rows.map(mapRowToStudentProfileRecord);
+  }
+
+  /**
    * Atomically claims an UNBOUND trial student profile to a parent account.
    * Returns null if already claimed, archived, or deleted.
    */
@@ -751,12 +766,61 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
   }
 
   /**
-   * Checks whether a monitor has dynamic access to a non-deleted student profile:
-   * 1) UNBOUND trial student owned by the monitor (trial_owner_monitor_id = monitorProfileId), OR
-   * 2) ACTIVE student with either:
-   *    - a 1v1 timeslot whose original/current teacher belongs to monitorProfileId
-   *      (lesson_date >= CURRENT_DATE - INTERVAL '90 days' OR status IN ('SCHEDULED', 'UNSCHEDULED')), OR
-   *    - monitorAccountId as holder_account_id on an uncompleted 1v1 timeslot (status IN ('UNSCHEDULED', 'SCHEDULED')).
+   * Builds the shared SQL predicate (referencing table alias `sp`, $1 = monitorProfileId,
+   * $2 = monitorAccountId) for dynamic monitor student access across 4 conditions:
+   * 1) UNBOUND trial student owned by monitorProfileId (sp.trial_owner_monitor_id = $1), OR
+   * 2) ACTIVE student with a non-cancelled 1v1 timeslot whose original/current teacher belongs
+   *    to monitorProfileId (lesson_date >= CURRENT_DATE - INTERVAL '90 days' OR status IN ('SCHEDULED', 'UNSCHEDULED')), OR
+   * 3) ACTIVE student with an uncompleted 1v1 timeslot held by monitorAccountId
+   *    (holder_account_id = $2 AND status IN ('UNSCHEDULED', 'SCHEDULED')), OR
+   * 4) ACTIVE student whose parent account is monitorAccountId (sp.account_id = $2).
+   * Pending-payment course orders (PENDING_CONFIRM) do NOT grant access until confirmed and minted.
+   */
+  private buildMonitorDynamicAccessPredicate(): string {
+    return `
+      sp.deleted_at IS NULL
+      AND (
+        (sp.status = 'UNBOUND' AND sp.trial_owner_monitor_id = $1)
+        OR (
+          sp.status = 'ACTIVE'
+          AND (
+            EXISTS (
+              SELECT 1
+              FROM dream.timeslots ts
+              JOIN dream.teacher_profiles tp
+                ON (tp.id = ts.current_teacher_id OR tp.id = ts.original_teacher_id)
+              WHERE (ts.student_profile_id = sp.id OR ts.actual_student_profile_id = sp.id)
+                AND ts.slot_kind = 'ONE_ON_ONE'
+                AND ts.status <> 'CANCELLED'
+                AND tp.monitor_profile_id = $1
+                AND tp.deleted_at IS NULL
+                AND (
+                  ts.lesson_date >= CURRENT_DATE - INTERVAL '90 days'
+                  OR ts.status IN ('SCHEDULED', 'UNSCHEDULED')
+                )
+            )
+            OR (
+              $2::varchar IS NOT NULL
+              AND EXISTS (
+                SELECT 1
+                FROM dream.timeslots ts
+                WHERE (ts.student_profile_id = sp.id OR ts.actual_student_profile_id = sp.id)
+                  AND ts.slot_kind = 'ONE_ON_ONE'
+                  AND ts.holder_account_id = $2
+                  AND ts.status IN ('UNSCHEDULED', 'SCHEDULED')
+              )
+            )
+            OR ($2::varchar IS NOT NULL AND sp.account_id = $2)
+          )
+        )
+      )
+    `.trim();
+  }
+
+  /**
+   * Checks whether a monitor has dynamic access to a non-deleted student profile across
+   * the 4 dynamic association conditions (trial owner, managed teacher 1v1 timeslots,
+   * held uncompleted 1v1 timeslots, or monitor's own ACTIVE children).
    * Pending-payment course orders do NOT grant access until confirmed and minted into 1v1 timeslots.
    */
   async hasMonitorDynamicAccess(
@@ -769,41 +833,7 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
       SELECT 1
       FROM ${this.fullTableName} sp
       WHERE sp.id = $3
-        AND sp.deleted_at IS NULL
-        AND (
-          (sp.status = 'UNBOUND' AND sp.trial_owner_monitor_id = $1)
-          OR (
-            sp.status = 'ACTIVE'
-            AND (
-              EXISTS (
-                SELECT 1
-                FROM dream.timeslots ts
-                JOIN dream.teacher_profiles tp
-                  ON (tp.id = ts.current_teacher_id OR tp.id = ts.original_teacher_id)
-                WHERE (ts.student_profile_id = sp.id OR ts.actual_student_profile_id = sp.id)
-                  AND ts.slot_kind = 'ONE_ON_ONE'
-                  AND ts.status <> 'CANCELLED'
-                  AND tp.monitor_profile_id = $1
-                  AND tp.deleted_at IS NULL
-                  AND (
-                    ts.lesson_date >= CURRENT_DATE - INTERVAL '90 days'
-                    OR ts.status IN ('SCHEDULED', 'UNSCHEDULED')
-                  )
-              )
-              OR (
-                $2::varchar IS NOT NULL
-                AND EXISTS (
-                  SELECT 1
-                  FROM dream.timeslots ts
-                  WHERE (ts.student_profile_id = sp.id OR ts.actual_student_profile_id = sp.id)
-                    AND ts.slot_kind = 'ONE_ON_ONE'
-                    AND ts.holder_account_id = $2
-                    AND ts.status IN ('UNSCHEDULED', 'SCHEDULED')
-                )
-              )
-            )
-          )
-        )
+        AND ${this.buildMonitorDynamicAccessPredicate()}
       LIMIT 1;
     `;
 
@@ -813,6 +843,30 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
       client
     );
     return Boolean(row);
+  }
+
+  /**
+   * Lists all non-deleted student profiles dynamically accessible to a monitor
+   * (trial owner, managed teacher 1v1 timeslots, held 1v1 timeslots, or monitor's own ACTIVE children).
+   */
+  async listDynamicForMonitor(
+    monitorProfileId: string,
+    monitorAccountId: string | null,
+    client?: PoolClient
+  ): Promise<StudentProfileRecord[]> {
+    const sql = `
+      SELECT sp.*
+      FROM ${this.fullTableName} sp
+      WHERE ${this.buildMonitorDynamicAccessPredicate()}
+      ORDER BY sp.created_at DESC;
+    `;
+
+    const rows = await this.executeQuery<StudentProfileRow>(
+      sql,
+      [monitorProfileId, monitorAccountId],
+      client
+    );
+    return rows.map(mapRowToStudentProfileRecord);
   }
 
   /**
@@ -843,41 +897,7 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
     const sql = `
       SELECT sp.id, sp.nickname, sp.status, sp.trial_owner_monitor_id, sp.preferred_schedule_slots
       FROM ${this.fullTableName} sp
-      WHERE sp.deleted_at IS NULL
-        AND (
-          (sp.status = 'UNBOUND' AND sp.trial_owner_monitor_id = $1)
-          OR (
-            sp.status = 'ACTIVE'
-            AND (
-              EXISTS (
-                SELECT 1
-                FROM dream.timeslots ts
-                JOIN dream.teacher_profiles tp
-                  ON (tp.id = ts.current_teacher_id OR tp.id = ts.original_teacher_id)
-                WHERE (ts.student_profile_id = sp.id OR ts.actual_student_profile_id = sp.id)
-                  AND ts.slot_kind = 'ONE_ON_ONE'
-                  AND ts.status <> 'CANCELLED'
-                  AND tp.monitor_profile_id = $1
-                  AND tp.deleted_at IS NULL
-                  AND (
-                    ts.lesson_date >= CURRENT_DATE - INTERVAL '90 days'
-                    OR ts.status IN ('SCHEDULED', 'UNSCHEDULED')
-                  )
-              )
-              OR (
-                $2::varchar IS NOT NULL
-                AND EXISTS (
-                  SELECT 1
-                  FROM dream.timeslots ts
-                  WHERE (ts.student_profile_id = sp.id OR ts.actual_student_profile_id = sp.id)
-                    AND ts.slot_kind = 'ONE_ON_ONE'
-                    AND ts.holder_account_id = $2
-                    AND ts.status IN ('UNSCHEDULED', 'SCHEDULED')
-                )
-              )
-            )
-          )
-        )
+      WHERE ${this.buildMonitorDynamicAccessPredicate()}
       ORDER BY LOWER(sp.nickname) ASC, sp.id ASC;
     `;
     const rows = await this.executeQuery<AvailabilityStudentCandidateRow>(

@@ -188,6 +188,20 @@ export interface CreateTeacherPayload {
   classinQrKey?: string | null;
 }
 
+export interface CreateMonitorTeacherPayload {
+  displayName: string;
+  nationalityTimezone: string;
+  currentPriceTierId: string;
+  introZh?: string;
+  introEn?: string;
+  photoKey?: string | null;
+  avatarCropKey?: string | null;
+  avatarCropSourceKey?: string | null;
+  galleryPhotos?: TeacherGalleryPhotoDto[];
+  videoKey?: string | null;
+  classinQrKey?: string | null;
+}
+
 export interface UpdateTeacherPayload {
   displayName?: string;
   monitorProfileId?: string | null;
@@ -367,8 +381,39 @@ export async function resignAdminTeacher(
   return unwrapData(res);
 }
 
+export async function listMonitorPriceTiers(): Promise<PriceTierDto[]> {
+  const res = await request<ApiResponse<PriceTierDto[]>>(`${API_PREFIX}/monitor/price-tiers`);
+  return unwrapData(res);
+}
+
+/**
+ * Resolve selectable price tiers using the endpoint permitted for the caller's staff role.
+ */
+export async function listStaffPriceTiers(roleFlags: {
+  isAdmin: boolean;
+  isMonitor: boolean;
+}): Promise<PriceTierDto[]> {
+  if (roleFlags.isAdmin) {
+    return listAdminPriceTiers();
+  }
+  if (roleFlags.isMonitor) {
+    return listMonitorPriceTiers();
+  }
+  return [];
+}
+
 export async function listMonitorTeachers(): Promise<TeacherProfileDto[]> {
   const res = await request<ApiResponse<TeacherProfileDto[]>>(`${API_PREFIX}/monitor/teachers`);
+  return unwrapData(res);
+}
+
+export async function createMonitorTeacher(
+  payload: CreateMonitorTeacherPayload
+): Promise<TeacherProfileDto> {
+  const res = await request<ApiResponse<TeacherProfileDto>>(`${API_PREFIX}/monitor/teachers`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
   return unwrapData(res);
 }
 
@@ -381,6 +426,35 @@ export async function updateMonitorTeacher(
     {
       method: 'PATCH',
       body: JSON.stringify(payload),
+    }
+  );
+  return unwrapData(res);
+}
+
+export async function getMonitorTeacherWeeklyTemplate(
+  id: string
+): Promise<TeacherWeeklyTemplateDto> {
+  const res = await request<ApiResponse<TeacherWeeklyTemplateDto>>(
+    `${API_PREFIX}/monitor/teachers/${id}/weekly-template`
+  );
+  return unwrapData(res);
+}
+
+export async function updateMonitorTeacherWeeklyTemplate(
+  id: string,
+  slotsByDay: SlotsByDayMap,
+  expectedVersion: number,
+  confirmConflicts?: boolean
+): Promise<TeacherWeeklyTemplateDto> {
+  const res = await request<ApiResponse<TeacherWeeklyTemplateDto>>(
+    `${API_PREFIX}/monitor/teachers/${id}/weekly-template`,
+    {
+      method: 'PUT',
+      body: JSON.stringify({
+        slotsByDay,
+        expectedVersion,
+        ...(confirmConflicts ? { confirmConflicts: true } : {}),
+      }),
     }
   );
   return unwrapData(res);
@@ -400,13 +474,18 @@ export async function getMyWeeklyTemplate(): Promise<TeacherWeeklyTemplateDto> {
 
 export async function updateMyWeeklyTemplate(
   slotsByDay: SlotsByDayMap,
-  expectedVersion: number
+  expectedVersion: number,
+  confirmConflicts?: boolean
 ): Promise<TeacherWeeklyTemplateDto> {
   const res = await request<ApiResponse<TeacherWeeklyTemplateDto>>(
     `${API_PREFIX}/teacher/me/weekly-template`,
     {
       method: 'PUT',
-      body: JSON.stringify({ slotsByDay, expectedVersion }),
+      body: JSON.stringify({
+        slotsByDay,
+        expectedVersion,
+        ...(confirmConflicts ? { confirmConflicts: true } : {}),
+      }),
     }
   );
   return unwrapData(res);
@@ -424,13 +503,18 @@ export async function getAdminTeacherWeeklyTemplate(
 export async function updateAdminTeacherWeeklyTemplate(
   id: string,
   slotsByDay: SlotsByDayMap,
-  expectedVersion: number
+  expectedVersion: number,
+  confirmConflicts?: boolean
 ): Promise<TeacherWeeklyTemplateDto> {
   const res = await request<ApiResponse<TeacherWeeklyTemplateDto>>(
     `${API_PREFIX}/admin/teachers/${id}/weekly-template`,
     {
       method: 'PUT',
-      body: JSON.stringify({ slotsByDay, expectedVersion }),
+      body: JSON.stringify({
+        slotsByDay,
+        expectedVersion,
+        ...(confirmConflicts ? { confirmConflicts: true } : {}),
+      }),
     }
   );
   return unwrapData(res);

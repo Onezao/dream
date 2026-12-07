@@ -6,8 +6,10 @@ import {
   AuditLogMapper,
   AuthAccountPort,
   AuthAccountSummary,
+  ClassMapper,
   FailClosedPriceTierUsageCheckStub,
   FailClosedStaffLifecycleGuardStub,
+  M4NotificationPort,
   MonitorHandoverWorkflow,
   MonitorProfileMapper,
   MonitorProfileRecord,
@@ -16,6 +18,7 @@ import {
   PriceTierRecord,
   PriceTierService,
   PriceTierUsageCheckPort,
+  SlotsByDaySchema,
   StaffLifecycleGuardPort,
   StaffRoleInvalidationPort,
   StaffStatusLogMapper,
@@ -31,8 +34,10 @@ import {
   TeacherProfileRecord,
   TeacherProfileWithDetailsRecord,
   TeacherService,
+  TeacherSlotOccupancyMapper,
   TeacherWeeklyTemplateMapper,
   TeacherWeeklyTemplateRecord,
+  TimeslotMapper,
   TrialStudentService,
   createEmptySlotsByDay,
 } from '../../src/index.js';
@@ -1215,6 +1220,396 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
       const withoutMonitor = await service.getSelfProfile('tp0000000001');
       expect(withoutMonitor.pendingPriceSchedule).toBeNull();
       expect(withoutMonitor.monitor).toBeNull();
+    });
+
+    // -----------------------------------------------------------------------
+    // V1.5 Monitor teacher draft, RESIGNED guard, 36-slot schema & conflict sync
+    // -----------------------------------------------------------------------
+    it('createMonitorTeacher locks monitorProfileId, forces accountId=null, and enforces active monitor & tier', async () => {
+      const monitorProfileMapper = {
+        findById: jest.fn(),
+      } as unknown as jest.Mocked<MonitorProfileMapper>;
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        monitorProfileMapper,
+        priceTierMapper,
+        staffStatusLogMapper,
+        auditLogMapper,
+      });
+
+      // 1. HANDOVER_FROZEN monitor -> 403 MONITOR_HANDOVER_FROZEN
+      monitorProfileMapper.findById.mockResolvedValueOnce(
+        buildMonitorRecord({ id: 'mpFrozen0001', status: 'HANDOVER_FROZEN' })
+      );
+      await expectApiError(
+        service.createMonitorTeacher('accMonitor01', 'mpFrozen0001', {
+          displayName: 'Draft Teacher',
+          currentPriceTierId: 'prt000000001',
+        }),
+        403,
+        'MONITOR_HANDOVER_FROZEN'
+      );
+      expect(teacherProfileMapper.create).not.toHaveBeenCalled();
+
+      // 2. DISABLED price tier -> 409 PRICE_TIER_DISABLED
+      monitorProfileMapper.findById.mockResolvedValueOnce(
+        buildMonitorRecord({ id: 'mp0000000001', status: 'ACTIVE' })
+      );
+      priceTierMapper.findById.mockResolvedValueOnce(
+        buildPriceTierRecord({ id: 'prtDisabled1', status: 'DISABLED' })
+      );
+      await expectApiError(
+        service.createMonitorTeacher('accMonitor01', 'mp0000000001', {
+          displayName: 'Draft Teacher',
+          currentPriceTierId: 'prtDisabled1',
+        }),
+        409,
+        'PRICE_TIER_DISABLED'
+      );
+      expect(teacherProfileMapper.create).not.toHaveBeenCalled();
+
+      // 3. Active monitor & active tier -> strips accountId/monitorProfileId overrides and forces accountId=null
+      monitorProfileMapper.findById.mockResolvedValueOnce(
+        buildMonitorRecord({ id: 'mp0000000001', status: 'ACTIVE' })
+      );
+      priceTierMapper.findById.mockResolvedValueOnce(
+        buildPriceTierRecord({ id: 'prt000000001', status: 'ACTIVE' })
+      );
+      const createdDraft = buildTeacherRecord({
+        id: 'tpDraft00001',
+        accountId: null,
+        status: 'PENDING_BIND',
+        displayName: 'Monitor Draft Teacher',
+        monitorProfileId: 'mp0000000001',
+      });
+      teacherProfileMapper.create.mockResolvedValueOnce(createdDraft);
+
+      const res = await service.createMonitorTeacher(
+        'accMonitor01',
+        'mp0000000001',
+        {
+          displayName: 'Monitor Draft Teacher',
+          currentPriceTierId: 'prt000000001',
+          accountId: 'accHijack001',
+          accountEmail: 'hijack@example.com',
+          monitorProfileId: 'mpOther00001',
+        },
+        'trace-mon-create'
+      );
+
+      expect(res.id).toBe('tpDraft00001');
+      expect(teacherProfileMapper.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          accountId: null,
+          monitorProfileId: 'mp0000000001',
+          currentPriceTierId: 'prt000000001',
+          displayName: 'Monitor Draft Teacher',
+        }),
+        mockClient
+      );
+      expect(staffStatusLogMapper.append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          entityType: 'TEACHER',
+          entityId: 'tpDraft00001',
+          toStatus: 'PENDING_BIND',
+          triggerSource: 'TEACHER_CREATED',
+        }),
+        mockClient
+      );
+    });
+
+    it('rejects RESIGNED teacher edits in updateProfile and updateWeeklyTemplate (409 TEACHER_RESIGNED_READONLY)', async () => {
+      const resignedTeacher = buildTeacherRecord({ status: 'RESIGNED' });
+      teacherProfileMapper.findByIdForUpdate.mockResolvedValueOnce(resignedTeacher);
+      teacherProfileMapper.findById.mockResolvedValueOnce(resignedTeacher);
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        teacherWeeklyTemplateMapper,
+        auditLogMapper,
+      });
+
+      await expectApiError(
+        service.updateProfile('adm01', resignedTeacher.id, { displayName: 'New Name' }),
+        409,
+        'TEACHER_RESIGNED_READONLY'
+      );
+      expect(teacherProfileMapper.update).not.toHaveBeenCalled();
+
+      await expectApiError(
+        service.updateWeeklyTemplate('adm01', resignedTeacher.id, createEmptySlotsByDay(), 0),
+        409,
+        'TEACHER_RESIGNED_READONLY'
+      );
+      expect(teacherWeeklyTemplateMapper.upsertOptimistic).not.toHaveBeenCalled();
+    });
+
+    it('SlotsByDaySchema enforces strict 36 slots (06:00-23:30 step 30m)', () => {
+      const valid = {
+        ...createEmptySlotsByDay(),
+        '1': ['06:00', '06:30', '12:00', '23:30'],
+      };
+      expect(SlotsByDaySchema.safeParse(valid).success).toBe(true);
+
+      for (const badSlot of ['05:30', '00:00', '09:15', '24:00', '23:45']) {
+        const invalid = {
+          ...createEmptySlotsByDay(),
+          '1': [badSlot],
+        };
+        expect(SlotsByDaySchema.safeParse(invalid).success).toBe(false);
+      }
+    });
+
+    it('updateWeeklyTemplate detects closed occupied slots (409 WEEKLY_TEMPLATE_CONFLICTS without PII) and notifies parties when confirmed', async () => {
+      const monitorProfileMapper = {
+        findById: jest.fn(),
+      } as unknown as jest.Mocked<MonitorProfileMapper>;
+      const teacherSlotOccupancyMapper = {
+        findByTeacherInRange: jest.fn(),
+      } as unknown as jest.Mocked<TeacherSlotOccupancyMapper>;
+      const timeslotMapper = {
+        findByIds: jest.fn(),
+      } as unknown as jest.Mocked<TimeslotMapper>;
+      const studentProfileMapper = {
+        findById: jest.fn(),
+      } as unknown as jest.Mocked<StudentProfileMapper>;
+      const classMapper = {
+        findById: jest.fn(),
+      } as unknown as jest.Mocked<ClassMapper>;
+      const mockDispatchHandle = {
+        notificationIds: ['ntf1'],
+        recipientAccountIds: ['accTeacher01', 'accMonitor01', 'accGroupMon1', 'accParent001'],
+        emailPayloads: [],
+        flushed: false,
+      };
+      const m4NotificationPort: jest.Mocked<M4NotificationPort> = {
+        isReady: jest.fn().mockReturnValue(true),
+        enqueueInTx: jest.fn().mockResolvedValue(mockDispatchHandle),
+        flushPostCommit: jest.fn().mockResolvedValue(undefined),
+      };
+
+      const teacher = buildTeacherRecord({
+        id: 'tp0000000001',
+        accountId: 'accTeacher01',
+        displayName: 'Emma Johnson',
+        monitorProfileId: 'mp0000000001',
+      });
+      const prevTemplate: TeacherWeeklyTemplateRecord = {
+        id: 'twt000000001',
+        teacherProfileId: teacher.id,
+        slotsByDay: {
+          ...createEmptySlotsByDay(),
+          '1': ['09:00', '09:30', '10:00'], // Monday (ISO weekday '1')
+        },
+        version: 1,
+        updatedBy: 'accTeacher01',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      };
+      const nextSlots = {
+        ...createEmptySlotsByDay(),
+        '1': ['10:00'], // Closed Monday 09:00 and 09:30
+      };
+
+      // 2026-12-07 is Monday ('1')
+      const occupancies = [
+        {
+          id: 'occ1',
+          teacherId: teacher.id,
+          lessonDate: '2026-12-07',
+          slotStartAt: '09:00',
+          slotEndAt: '09:30',
+          lessonStartAt: new Date('2026-12-07T01:00:00Z'),
+          lessonEndAt: new Date('2026-12-07T01:30:00Z'),
+          occupancyKind: 'LESSON_PRIMARY' as const,
+          timeslotId: 'ts1v1_000001',
+          renewalOrderId: null,
+          holdStudentProfileId: null,
+          holdClassId: null,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+        {
+          id: 'occ2',
+          teacherId: teacher.id,
+          lessonDate: '2026-12-07',
+          slotStartAt: '09:30',
+          slotEndAt: '10:00',
+          lessonStartAt: new Date('2026-12-07T01:30:00Z'),
+          lessonEndAt: new Date('2026-12-07T02:00:00Z'),
+          occupancyKind: 'RENEWAL_HOLD' as const,
+          timeslotId: null,
+          renewalOrderId: 'ordGrp000001',
+          holdStudentProfileId: null,
+          holdClassId: 'clsGroup0001',
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      ];
+
+      teacherProfileMapper.findById.mockResolvedValue(teacher);
+      teacherWeeklyTemplateMapper.findByTeacherId.mockResolvedValue(prevTemplate);
+      teacherSlotOccupancyMapper.findByTeacherInRange.mockResolvedValue(occupancies);
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        monitorProfileMapper,
+        teacherWeeklyTemplateMapper,
+        teacherSlotOccupancyMapper,
+        timeslotMapper,
+        studentProfileMapper,
+        classMapper,
+        auditLogMapper,
+        m4NotificationPort,
+        now: () => Date.UTC(2026, 11, 6, 4, 0, 0),
+      });
+
+      // 1. Without confirmConflicts -> 409 WEEKLY_TEMPLATE_CONFLICTS with zero PII
+      const err = await expectApiError(
+        service.updateWeeklyTemplate('accAdmin0001', teacher.id, nextSlots, 1, 'trace-1'),
+        409,
+        'WEEKLY_TEMPLATE_CONFLICTS'
+      );
+      expect((err as ApiError & { details?: unknown }).details).toEqual({
+        conflictCount: 2,
+        closedSlotCount: 2,
+      });
+      expect(teacherWeeklyTemplateMapper.upsertOptimistic).not.toHaveBeenCalled();
+
+      // 2. With confirmConflicts: true -> saves template and dispatches deduplicated M4 notifications
+      const updatedTemplate: TeacherWeeklyTemplateRecord = {
+        ...prevTemplate,
+        slotsByDay: nextSlots,
+        version: 2,
+        updatedBy: 'accAdmin0001',
+      };
+      teacherWeeklyTemplateMapper.upsertOptimistic.mockResolvedValueOnce(updatedTemplate);
+      timeslotMapper.findByIds.mockResolvedValueOnce([
+        {
+          id: 'ts1v1_000001',
+          slotKind: 'ONE_ON_ONE',
+          status: 'SCHEDULED',
+          orderId: 'ord1v1_00001',
+          studentProfileId: 'stuOrig00001',
+          actualStudentProfileId: 'stuActual001',
+          classId: null,
+          holderAccountId: 'accMonitor01',
+          priceTierPoints: 18,
+          extraPrepFeePoints: 0,
+          totalPoints: 18,
+          scheduleKind: 'FIXED',
+          cancelledReason: null,
+          lessonDate: '2026-12-07',
+          slotStartAt: '09:00',
+          slotEndAt: '09:30',
+          lessonStartAt: new Date('2026-12-07T01:00:00Z'),
+          lessonEndAt: new Date('2026-12-07T01:30:00Z'),
+          originalTeacherId: teacher.id,
+          currentTeacherId: teacher.id,
+          leaveState: 'NONE',
+          scheduleBatchId: null,
+          completedAt: null,
+          transferNote: null,
+          handoverTransferOrderId: null,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      ]);
+      monitorProfileMapper.findById.mockImplementation(async (id: string) => {
+        if (id === 'mp0000000001') {
+          return buildMonitorRecord({ id: 'mp0000000001', accountId: 'accMonitor01' });
+        }
+        if (id === 'mpGroup00001') {
+          return buildMonitorRecord({ id: 'mpGroup00001', accountId: 'accGroupMon1' });
+        }
+        return null;
+      });
+      classMapper.findById.mockResolvedValueOnce({
+        id: 'clsGroup0001',
+        name: 'Phonics Group',
+        shortName: 'PG1',
+        monitorProfileId: 'mpGroup00001',
+        teacherProfileId: teacher.id,
+        maxStudents: 3,
+        feePointsPerLesson: 10,
+        status: 'ACTIVE',
+        hasEverOrdered: true,
+        firstScheduledAt: null,
+        autoRenewalPaused: false,
+        createdBy: 'accGroupMon1',
+        dissolveReason: null,
+        dissolveDisposition: null,
+        dissolveRemark: null,
+        dissolvedAt: null,
+        archivedAt: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        deletedAt: null,
+      });
+      studentProfileMapper.findById.mockResolvedValueOnce({
+        id: 'stuActual001',
+        accountId: 'accParent001',
+        nickname: 'SecretStudentNick',
+      } as unknown as StudentProfileRecord);
+
+      const saved = await service.updateWeeklyTemplate(
+        'accAdmin0001',
+        teacher.id,
+        nextSlots,
+        1,
+        'trace-2',
+        { confirmConflicts: true }
+      );
+
+      expect(saved.version).toBe(2);
+      expect(m4NotificationPort.enqueueInTx).toHaveBeenCalledTimes(1);
+      const enqueuedItems = m4NotificationPort.enqueueInTx.mock.calls[0][1];
+      expect(enqueuedItems).toHaveLength(4);
+      expect(enqueuedItems).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            recipientAccountId: 'accTeacher01',
+            businessView: 'TEACHER',
+            controlledTag: 'CLASS_COLLABORATION',
+            cardSurface: 'WARNING_YELLOW',
+            sendEmail: false,
+            dedupKey: `WEEKLY_TEMPLATE_CLOSE:${teacher.id}:2_TEACHER_accTeacher01`,
+          }),
+          expect.objectContaining({
+            recipientAccountId: 'accMonitor01',
+            businessView: 'MONITOR',
+            controlledTag: 'CLASS_COLLABORATION',
+            cardSurface: 'WARNING_YELLOW',
+            sendEmail: false,
+            dedupKey: `WEEKLY_TEMPLATE_CLOSE:${teacher.id}:2_MONITOR_accMonitor01`,
+          }),
+          expect.objectContaining({
+            recipientAccountId: 'accGroupMon1',
+            businessView: 'GROUP_MASTER',
+            controlledTag: 'CLASS_COLLABORATION',
+            cardSurface: 'WARNING_YELLOW',
+            sendEmail: false,
+            dedupKey: `WEEKLY_TEMPLATE_CLOSE:${teacher.id}:2_GROUP_MASTER_accGroupMon1`,
+          }),
+          expect.objectContaining({
+            recipientAccountId: 'accParent001',
+            businessView: 'PARENT',
+            controlledTag: 'CLASS_COLLABORATION',
+            cardSurface: 'WARNING_YELLOW',
+            sendEmail: false,
+            dedupKey: `WEEKLY_TEMPLATE_CLOSE:${teacher.id}:2_PARENT_accParent001`,
+          }),
+        ])
+      );
+      for (const item of enqueuedItems) {
+        expect(item.bodyEn).not.toContain('SecretStudentNick');
+        expect(item.bodyZh).not.toContain('SecretStudentNick');
+      }
+      expect(m4NotificationPort.flushPostCommit).toHaveBeenCalledWith(mockDispatchHandle);
     });
   });
 

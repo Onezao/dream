@@ -1,6 +1,7 @@
 /** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
 
 import fs from 'node:fs';
+import { ALL_36_SLOTS } from '../src/utils/schedulingStep2';
 import path from 'node:path';
 import { setActivePinia, createPinia } from 'pinia';
 import type { NavigationGuardNext, RouteLocationNormalized } from 'vue-router';
@@ -117,6 +118,87 @@ describe('M1B Staff Frontend API, Route Guards & 768px WebP Upload', () => {
         body: JSON.stringify({
           slotsByDay: { '1': ['09:00'], '2': [], '3': [], '4': [], '5': [], '6': [], '7': [] },
           expectedVersion: 2,
+        }),
+      });
+
+      await staffApi.updateMyWeeklyTemplate(
+        { '1': [], '2': [], '3': [], '4': [], '5': [], '6': [], '7': [] },
+        3,
+        true
+      );
+      expect(reqMock).toHaveBeenCalledWith('/api/dream/v1/teacher/me/weekly-template', {
+        method: 'PUT',
+        body: JSON.stringify({
+          slotsByDay: { '1': [], '2': [], '3': [], '4': [], '5': [], '6': [], '7': [] },
+          expectedVersion: 3,
+          confirmConflicts: true,
+        }),
+      });
+
+      await staffApi.listMonitorPriceTiers();
+      expect(reqMock).toHaveBeenCalledWith('/api/dream/v1/monitor/price-tiers');
+
+      await staffApi.createMonitorTeacher({
+        displayName: 'Monitor Draft Teacher',
+        nationalityTimezone: 'UTC+8',
+        currentPriceTierId: 'tier00000001',
+        introZh: '中文',
+        introEn: 'English',
+      });
+      expect(reqMock).toHaveBeenCalledWith('/api/dream/v1/monitor/teachers', {
+        method: 'POST',
+        body: JSON.stringify({
+          displayName: 'Monitor Draft Teacher',
+          nationalityTimezone: 'UTC+8',
+          currentPriceTierId: 'tier00000001',
+          introZh: '中文',
+          introEn: 'English',
+        }),
+      });
+
+      await staffApi.getMonitorTeacherWeeklyTemplate('tch001');
+      expect(reqMock).toHaveBeenCalledWith('/api/dream/v1/monitor/teachers/tch001/weekly-template');
+
+      await staffApi.updateMonitorTeacherWeeklyTemplate(
+        'tch001',
+        { '1': ['10:00'], '2': [], '3': [], '4': [], '5': [], '6': [], '7': [] },
+        4
+      );
+      expect(reqMock).toHaveBeenCalledWith('/api/dream/v1/monitor/teachers/tch001/weekly-template', {
+        method: 'PUT',
+        body: JSON.stringify({
+          slotsByDay: { '1': ['10:00'], '2': [], '3': [], '4': [], '5': [], '6': [], '7': [] },
+          expectedVersion: 4,
+        }),
+      });
+
+      await staffApi.updateMonitorTeacherWeeklyTemplate(
+        'tch001',
+        { '1': [], '2': [], '3': [], '4': [], '5': [], '6': [], '7': [] },
+        5,
+        true
+      );
+      expect(reqMock).toHaveBeenCalledWith('/api/dream/v1/monitor/teachers/tch001/weekly-template', {
+        method: 'PUT',
+        body: JSON.stringify({
+          slotsByDay: { '1': [], '2': [], '3': [], '4': [], '5': [], '6': [], '7': [] },
+          expectedVersion: 5,
+          confirmConflicts: true,
+        }),
+      });
+
+      await staffApi.updateAdminTeacherWeeklyTemplate(
+        'tch001',
+        { '1': [], '2': [], '3': [], '4': [], '5': [], '6': [], '7': [] },
+        6,
+        true
+      );
+      expect(reqMock).toHaveBeenCalledWith('/api/dream/v1/admin/teachers/tch001/weekly-template', {
+        method: 'PUT',
+        body: JSON.stringify({
+          slotsByDay: { '1': [], '2': [], '3': [], '4': [], '5': [], '6': [], '7': [] },
+          expectedVersion: 6,
+          confirmConflicts: true,
         }),
       });
 
@@ -585,6 +667,92 @@ describe('M1B Staff Frontend API, Route Guards & 768px WebP Upload', () => {
       expect(teacherCardSource).toContain("t('staff.readonlyCardNotice')");
       expect(teacherCardSource).not.toContain('fixed inset-0');
       expect(teacherCardSource).not.toContain('<style');
+    });
+
+    it('renders full 06:00-24:00 (36 half-hour slots) in weekly availability template grid', () => {
+      expect(ALL_36_SLOTS).toHaveLength(36);
+      expect(ALL_36_SLOTS[0]).toBe('06:00');
+      expect(ALL_36_SLOTS[ALL_36_SLOTS.length - 1]).toBe('23:30');
+      expect(teacherViewSource).toContain('ALL_36_SLOTS');
+      expect(teacherViewSource).toContain('const TIME_SLOTS = ALL_36_SLOTS;');
+    });
+
+    it('wires monitor teacher draft creation, weekly template collaboration, freeze readonly, and conflict/stale handling', () => {
+      expect(staffApiSource).toContain('export interface CreateMonitorTeacherPayload');
+      expect(staffApiSource).toContain('export async function listMonitorPriceTiers');
+      expect(staffApiSource).toContain('export async function createMonitorTeacher');
+      expect(staffApiSource).toContain('export async function getMonitorTeacherWeeklyTemplate');
+      expect(staffApiSource).toContain('export async function updateMonitorTeacherWeeklyTemplate');
+
+      expect(teacherViewSource).toContain('isMonitorFrozen');
+      expect(teacherViewSource).toContain("status === 'HANDOVER_FROZEN'");
+      expect(teacherViewSource).toContain("t('staff.handoverFrozenBanner')");
+      expect(teacherViewSource).toContain("viewMode === 'admin' || viewMode === 'monitor'");
+      expect(teacherViewSource).toContain('listMonitorPriceTiers()');
+      expect(teacherViewSource).toContain('createMonitorTeacher(');
+      expect(teacherViewSource).toContain("t('staff.monitorCreateNoAccountHint')");
+      expect(teacherViewSource).toContain('getMonitorTeacherWeeklyTemplate(');
+      expect(teacherViewSource).toContain('updateMonitorTeacherWeeklyTemplate(');
+      expect(teacherViewSource).toContain("teacher.status !== 'RESIGNED'");
+      expect(teacherViewSource).toContain(':disabled="isMonitorFrozen"');
+      expect(teacherViewSource).toContain('WEEKLY_TEMPLATE_CONFLICTS');
+      expect(teacherViewSource).toContain('v-model:visible="showTemplateConflictConfirm"');
+      expect(teacherViewSource).toContain('saveWeeklyTemplate(true)');
+      expect(teacherViewSource).toContain('STALE_DATA_CONFLICT');
+      expect(teacherViewSource).toContain('refreshWeeklyTemplate');
+      expect(teacherViewSource).toContain("t('staff.refreshTemplateBtn')");
+
+      const [zhPart, enPart] = i18nSource.split("  'en-US': {");
+      const zhErrors = zhPart.slice(
+        zhPart.indexOf('    errors: {'),
+        zhPart.indexOf('\n    orders: {')
+      );
+      const enErrors = enPart.slice(
+        enPart.indexOf('    errors: {'),
+        enPart.indexOf('\n    orders: {')
+      );
+      for (const code of [
+        'MONITOR_HANDOVER_FROZEN',
+        'TEACHER_RESIGNED_READONLY',
+        'WEEKLY_TEMPLATE_CONFLICTS',
+        'PRICE_TIER_DISABLED',
+      ]) {
+        expect(zhErrors).toContain(`${code}:`);
+        expect(enErrors).toContain(`${code}:`);
+      }
+
+      const zhStaff = zhPart.slice(
+        zhPart.indexOf('    staff: {'),
+        zhPart.indexOf('\n    courseware: {')
+      );
+      const enStaff = enPart.slice(
+        enPart.indexOf('    staff: {'),
+        enPart.indexOf('\n    courseware: {')
+      );
+      for (const key of [
+        'handoverFrozenBanner',
+        'monitorCreateNoAccountHint',
+        'weeklyTemplateCloseConfirmTitle',
+        'weeklyTemplateCloseConfirmDesc',
+        'confirmSaveTemplateBtn',
+        'staleTemplateConflictHint',
+        'refreshTemplateBtn',
+        'weekScheduleBtn',
+      ]) {
+        expect(zhStaff).toContain(`${key}:`);
+        expect(enStaff).toContain(`${key}:`);
+      }
+      expect(zhStaff).toContain("weekScheduleBtn: '周排期'");
+      expect(enStaff).toContain("weekScheduleBtn: 'Weekly Schedule'");
+    });
+
+    it('renders teacher card week-schedule entry routing to /calendar with teacherId & origin from for monitor/admin', () => {
+      expect(teacherViewSource).toContain("t('staff.weekScheduleBtn')");
+      expect(teacherViewSource).toContain('openTeacherWeekSchedule(teacher, $event)');
+      expect(teacherViewSource).toContain('`teacher-week-schedule-${teacher.id}`');
+      expect(teacherViewSource).toContain("path: '/calendar'");
+      expect(teacherViewSource).toContain("viewMode.value === 'admin' ? 'admin-teachers' : 'monitor-teachers'");
+      expect(teacherViewSource).toContain('event?.stopPropagation()');
     });
   });
 });

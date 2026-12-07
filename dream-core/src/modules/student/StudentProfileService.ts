@@ -56,6 +56,7 @@ export interface NicknameAvailabilityResult {
 
 export interface ListStudentsByRoleOptions {
   includeArchivedPaused?: boolean;
+  trialOnly?: boolean;
 }
 
 export interface StudentProfileServiceDeps {
@@ -827,12 +828,26 @@ export class StudentProfileService {
       if (!actor.monitorProfileId) {
         return [];
       }
-      const records = await this.studentProfileMapper.listTrialByMonitor(actor.monitorProfileId);
+      if (options.trialOnly) {
+        const records = await this.studentProfileMapper.listTrialByMonitor(actor.monitorProfileId);
+        return records.map(mapRecordToMonitorDto);
+      }
+      const monitorProfile = await this.monitorProfileMapper.findById(actor.monitorProfileId);
+      if (monitorProfile?.status === 'RESIGNED') {
+        return [];
+      }
+      const accountId = monitorProfile?.accountId ?? actor.accountId ?? null;
+      const records = await this.studentProfileMapper.listDynamicForMonitor(
+        actor.monitorProfileId,
+        accountId
+      );
       return records.map(mapRecordToMonitorDto);
     }
 
     if (actor.role === 'admin') {
-      const records = await this.studentProfileMapper.listAllTrial();
+      const records = options.trialOnly
+        ? await this.studentProfileMapper.listAllTrial()
+        : await this.studentProfileMapper.listAllNonDeleted();
       return records.map(mapRecordToAdminDto);
     }
 

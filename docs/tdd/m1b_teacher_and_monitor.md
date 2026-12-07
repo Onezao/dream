@@ -7,9 +7,9 @@
 | **技术负责人 (Tech Lead)** | @Dream-Architecture |
 | **关联需求 / PRD** | [m1b_teacher_profile.md](../prd/m1b_teacher_profile.md) / [Prd-v5.md](../Prd-v5.md) / [m0a_auth_and_account.md](../prd/m0a_auth_and_account.md) |
 | **关联底座 / 规范 TDD** | [TECHNICAL_MODULE_ARCHITECTURE.md](../TECHNICAL_MODULE_ARCHITECTURE.md) / [infra_shared_foundations.md](./infra_shared_foundations.md) / [m0a_auth_and_roles.md](./m0a_auth_and_roles.md) / [m0_workspace_shell.md](./m0_workspace_shell.md) / [m1a_student_profile.md](./m1a_student_profile.md) |
-| **文档状态** | 已评审定稿 (Approved - 完成红队审查与 3 项策略决策确认) |
+| **文档状态** | 已评审定稿 (Approved - 含 V1.5 班长权限收口与周模板协同定稿) |
 | **适用工程规范** | [GEMINI.md](../../GEMINI.md) / [TDD_STANDARDS.md](../TDD_STANDARDS.md) / [CODING_STANDARDS.md](../CODING_STANDARDS.md) / [BUSINESS_RULES.md](../BUSINESS_RULES.md) / [DESIGN.md](../../DESIGN.md) |
-| **创建与更新日期** | 2026-12-01 (红队修复并确认决策 A/B/C 默认方案定稿：落实 Fail-Closed `503 GUARD_NOT_READY` 装配断言、确立 `TeacherPricingQueryPort` 唯一有效价位真相源与 `00:00:05` 延迟容忍说明、`DELETE /price-schedule` 对齐 `08:30` 截点、`dismiss` 硬前置 `HANDOVER_FROZEN`、明确 `price_tiers` 标签派生契约、服务端主图裁切不变量校验及修正 `MonitorProfileMapper` 诊断表述) / 2026-12-02 (V1.2 补齐老师/班长管理卡片 `emailMasked` 列表契约、批量聚合与降级口径) / 2026-12-03 (V1.3 补充管理员编辑班长档案设计：`PATCH /admin/monitors/:id` 支持 `displayName` / `phone` / `wechatQrKey` 修改与私有二维码代传、字段级审计留痕) |
+| **创建与更新日期** | 2026-12-01 (红队修复并确认决策 A/B/C 默认方案定稿：落实 Fail-Closed `503 GUARD_NOT_READY` 装配断言、确立 `TeacherPricingQueryPort` 唯一有效价位真相源与 `00:00:05` 延迟容忍说明、`DELETE /price-schedule` 对齐 `08:30` 截点、`dismiss` 硬前置 `HANDOVER_FROZEN`、明确 `price_tiers` 标签派生契约、服务端主图裁切不变量校验及修正 `MonitorProfileMapper` 诊断表述) / 2026-12-02 (V1.2 补齐老师/班长管理卡片 `emailMasked` 列表契约、批量聚合与降级口径) / 2026-12-03 (V1.3 补充管理员编辑班长档案设计：`PATCH /admin/monitors/:id` 支持 `displayName` / `phone` / `wechatQrKey` 修改与私有二维码代传、字段级审计留痕) / 2026-12-07 (V1.5 权限收口与班长全流程对齐：明确老师 M0A 账号绑定/换绑仅限 `admin`；新增班长录入新老师草稿、读取启用价位及读写所辖老师每周常规可约模板契约；补齐 `HANDOVER_FROZEN` 班长写拦截 `403 MONITOR_HANDOVER_FROZEN` 与 `RESIGNED` 老师只读拦截 `409 TEACHER_RESIGNED_READONLY`；周模板强制 `06:00–23:30` 36 格校验、关闭未来占用时段 `409 WEEKLY_TEMPLATE_CONFLICTS` 二次确认及 `M4NotificationPort` 同步提醒老师本人与相关方) |
 
 ---
 
@@ -54,6 +54,11 @@
 3. **`dream-backend` 镜像路由与控制器**：
    - 家长选课大厅（`/parent/teachers`）、班长工作台（`/monitor/teachers`）、老师本人只读名片与周模板（`/teacher/me/profile`、`/teacher/weekly-template`）、管理员工作台（`/admin/monitors`、`/admin/teachers`、`/admin/price-tiers`）。
    - **V1.3 班长档案编辑**：新增管理员专属的班长档案更新端点（仅 `admin` + 策略 B 验活），仅允许修改显示名称、联系电话与微信二维码；账号归属改绑仍走既有 `rebind` 端点，职务状态与状态流转日志不受本能力影响。
+   - **V1.5 班长管理负责老师与周模板权责对齐**：
+     - 新增 `GET /monitor/price-tiers`（只读启用价位列表）、`POST /monitor/teachers`（班长录入归属本人且不含账号绑定的 `待绑定账号` 内部草稿）及 `GET/PUT /monitor/teachers/:id/weekly-template`（负责班长读取/编辑所辖在职老师 36 格 `06:00–24:00` 模板）；
+     - 账号绑定/换绑权限收紧为**仅 `admin` 可操作**，班长端禁止传入 `accountId` / `accountEmail`；
+     - 补齐 `HANDOVER_FROZEN` 班长对老师的新增/编辑/模板写拦截（`403 MONITOR_HANDOVER_FROZEN`）与 `RESIGNED` 老师只读拦截（`409 TEACHER_RESIGNED_READONLY`）；
+     - 周模板保存时检测关闭的未来已占用时段（`409 WEEKLY_TEMPLATE_CONFLICTS` + `confirmConflicts` 二次确认），并在落盘同事务通过 `M4NotificationPort` 向老师本人（非本人修改时）、负责班长、关联小班主理人及受影响 1v1 家长派发 `[CLASS_COLLABORATION]` 浅黄站内提醒（不发 Email、零姓名泄露）。
    - **V1.2 管理列表 Email 展示**：`/admin/teachers`、`/monitor/teachers`（老师管理列表）与 `/admin/monitors`（班长管理列表）的每个列表项统一补充 **`emailMasked`**（服务端经 `maskEmailAddress` 脱敏，如 `ab***@example.com`）；家长公开列表 `/parent/teachers` 物理不含 Email 字段，杜绝管理员邮箱向家长端外泄。
 4. **`dream-worker` TaskRelay 周期调度任务 (`Asia/Shanghai` · 5 位分钟级 Cron)**：
    - 每日 `00:05` (`5 0 * * *`) 执行「到达离职日 `D` 老师自动转为 `RESIGNED`」与「到达下轮首日预约调价计划生效切换」（优先以 `x-relay-scheduled-time` 转 UTC+8 日期为基准）；
@@ -181,12 +186,13 @@ sequenceDiagram
 | `/api/dream/v1/parent/teachers` | `GET` | `requireRole(['parent'])` | 家长端选课大厅公开老师列表（已绑定正常账号且未离职，Mode A 全量 + 熟客优先排序，严禁返回邮箱/私密字段） | - |
 | `/api/dream/v1/parent/teachers/:id` | `GET` | `requireRole(['parent'])` | 老师公开详情（`accountHasPaidOrder` 为 `true` 时下发私有 `classinQrKey` 供调 `/files/read-url`） | - |
 | `/api/dream/v1/teacher/me/profile` | `GET` | `requireRole(['teacher'])` | 老师【我的名片】只读预览 DTO + 我的负责班长及微信二维码 Key | - |
-| `/api/dream/v1/teacher/weekly-template`<br>`/api/dream/v1/{monitor\|admin}/teachers/:id/weekly-template` | `GET` / `PUT` | 老师本人 / 负责班长 / `admin` | 读取/保存纯 2 色常规可约周模板（`PUT` 支持 `confirmConflicts` 二次确认且提示文案零学员姓名） | `SaveWeeklyTemplateSchema` |
-| `/api/dream/v1/{monitor\|admin}/teachers` | `GET` / `POST` | `monitor` / `admin` (+ 验活) | 班长/管理员共用统一老师列表（带派生状态微徽章与档案 5 项齐全度，**GET 列表项回填服务端脱敏 `emailMasked`**）；录入新老师（班长锁定本人，`accountEmail` 由服务端解析为 `accountId`，前端表单**严禁**手动输入 `accountId`） | `CreateTeacherSchema` |
+| `/api/dream/v1/teacher/weekly-template` / `/api/dream/v1/teacher/me/weekly-template`<br>`/api/dream/v1/{monitor\|admin}/teachers/:id/weekly-template` | `GET` / `PUT` | 老师本人 / 非冻结负责班长 / `admin` (+ `PUT` 验活) | 读取/保存纯 2 色 36 格常规可约周模板（`06:00–23:30`）；`PUT` 校验乐观锁版本（`409 STALE_DATA_CONFLICT`）、拦截 `RESIGNED` 老师与 `HANDOVER_FROZEN` 班长，并在关闭未来已占用时段时触发 `409 WEEKLY_TEMPLATE_CONFLICTS`（带 `confirmConflicts: true` 落盘并同事务派发 M4 浅黄提醒给老师本人及相关方） | `UpdateTeacherWeeklyTemplateSchema` |
+| `/api/dream/v1/monitor/price-tiers` | `GET` | `requireRole(['monitor'])` | 班长读取当前「启用中」(`ACTIVE`) 价位档位升序列表，供录入新老师草稿单选初始价位（严禁增停删启） | - |
+| `/api/dream/v1/{monitor\|admin}/teachers` | `GET` / `POST` | `monitor` / `admin` (+ `POST` 验活) | 班长/管理员共用统一老师列表（`GET` 列表项回填服务端脱敏 `emailMasked`）；录入新老师：`admin` 可传 `monitorProfileId` 与 `accountEmail` 精准解析绑定；**`monitor` 强制锁定 `monitorProfileId` 为本人、拦截 `HANDOVER_FROZEN`、且物理禁止传 `accountEmail`/`accountId`（强制存为 `待绑定账号` 草稿）** | `CreateTeacherSchema` |
 | `/api/dream/v1/admin/teachers/lookup` | `POST` | `requireRole(['admin'])` + 验活 | **仅限管理员**按邮箱检索 M0A 正常生效账号（防枚举脱敏返回 + 状态 `ELIGIBLE` \| `ALREADY_BOUND_TEACHER` \| `ELIGIBLE_REHIRE` \| `ACCOUNT_BANNED` \| `NOT_FOUND`；班长与普通角色禁止调用账号检索） | `LookupStaffAccountByEmailSchema` (`{ email }`) |
-| `/api/dream/v1/{monitor\|admin}/teachers/:id` | `GET` / `PATCH` | 负责班长 / `admin` (+ 验活) | 综合档案详情（`admin` 含只读变动日志）与编辑；**班长 `PATCH` 物理拒绝 `currentPriceTierId` / `monitorProfileId` 变更**；管理员触发立即改价且存在固定位/排期/`PENDING` 调价时须带 `confirmAffectedImpacts: true`（否则 `409` 返回影响数） | `UpdateTeacherSchema` |
+| `/api/dream/v1/{monitor\|admin}/teachers/:id` | `GET` / `PATCH` | 非冻结负责班长 / `admin` (+ `PATCH` 验活) | 综合档案详情（`admin` 含只读变动日志）与编辑；拦截 `RESIGNED` 老师返回 `409 TEACHER_RESIGNED_READONLY`；**班长 `PATCH` 拦截 `HANDOVER_FROZEN`（`403 MONITOR_HANDOVER_FROZEN`）并物理拒绝 `currentPriceTierId` / `monitorProfileId` / `accountId` 变更**；管理员触发立即改价且存在固定位/排期/`PENDING` 调价时须带 `confirmAffectedImpacts: true`（否则 `409` 返回影响数） | `UpdateTeacherProfileSchema` |
 | `/api/dream/v1/admin/teachers/:id/logs` | `GET` | `requireRole(['admin'])` | 管理员在老师档案详情展开只读【档案变动日志】与状态流转轴（Mode C 分页） | Query `limit, offset` |
-| `/api/dream/v1/{monitor\|admin}/teachers/:id/bind-account` | `POST` | 负责班长 / `admin` + 验活 | 检索绑定/换绑 M0A 正常生效账号（拦截已绑定非离职老师或已离职历史档案提示复用恢复） | `BindTeacherAccountSchema` |
+| `/api/dream/v1/admin/teachers/:id/bind-account` | `POST` | `requireRole(['admin'])` + 验活 | **仅限管理员**检索绑定/换绑老师 M0A 正常生效账号（拦截已绑定非离职老师或已离职历史档案提示复用恢复；班长无权调用） | `BindTeacherAccountSchema` |
 | `/api/dream/v1/admin/teachers/:id/price/schedule`<br>`/api/dream/v1/admin/teachers/:id/price-schedule` | `POST` / `DELETE` | `requireRole(['admin'])` + 验活 | 设置/覆盖或**撤销**下一轮首日预约调价计划（可选 `confirmOverwrite: true` 覆盖已有 `PENDING` 计划，未传时返回 `409 PENDING_PRICE_SCHEDULE_EXISTS`） | `{ priceTierId, reason?, confirmOverwrite? }` |
 | `/api/dream/v1/admin/teachers/:id/resignation` | `POST` / `PATCH` / `DELETE` | `requireRole(['admin'])` + 验活 | 设置/变更/撤销老师离职日 `D`（`>= D` 四防线阻塞返回明细 + 一键催办小班主理人；**安全防线未接入时 Fail-Closed `503`**） | `TeacherResignationSchema` |
 | `/api/dream/v1/admin/teachers/:id/rehire` | `POST` | `requireRole(['admin'])` + 验活 | 已离职老师二次入职复用恢复（`RESIGNED -> ACTIVE`） | `RehireTeacherSchema` |
@@ -232,14 +238,19 @@ export const CreatePriceTierSchema = z.object({
 // PriceTierService 派生规则（对齐 AC-1B-09b #2）：
 // labelZh = `${points}积分`, labelEn = `${points} Pts`（写入 dream.price_tiers NOT NULL 列）
 
-export const SaveWeeklyTemplateSchema = z.object({
-  version: z.number().int().positive(),
+export const UpdateTeacherWeeklyTemplateSchema = z.object({
+  expectedVersion: z.number().int().min(0),
   confirmConflicts: z.boolean().optional().default(false),
-  // key: "1".."7" (Mon..Sun), value: sorted unique "HH:MM" (06:00..23:30 step 30m)
-  slotsByDay: z.record(
-    z.enum(['1', '2', '3', '4', '5', '6', '7']),
-    z.array(z.string().regex(/^(0[6-9]|1[0-9]|2[0-3]):(00|30)$/))
-  ),
+  // key: "1".."7" (Mon..Sun), value: "HH:MM" (06:00..23:30 step 30m, 36 slots total)
+  slotsByDay: z.object({
+    '1': z.array(z.string().trim().regex(/^(0[6-9]|1[0-9]|2[0-3]):(00|30)$/)).max(36),
+    '2': z.array(z.string().trim().regex(/^(0[6-9]|1[0-9]|2[0-3]):(00|30)$/)).max(36),
+    '3': z.array(z.string().trim().regex(/^(0[6-9]|1[0-9]|2[0-3]):(00|30)$/)).max(36),
+    '4': z.array(z.string().trim().regex(/^(0[6-9]|1[0-9]|2[0-3]):(00|30)$/)).max(36),
+    '5': z.array(z.string().trim().regex(/^(0[6-9]|1[0-9]|2[0-3]):(00|30)$/)).max(36),
+    '6': z.array(z.string().trim().regex(/^(0[6-9]|1[0-9]|2[0-3]):(00|30)$/)).max(36),
+    '7': z.array(z.string().trim().regex(/^(0[6-9]|1[0-9]|2[0-3]):(00|30)$/)).max(36),
+  }),
 });
 
 export const TeacherResignationSchema = z.object({
@@ -472,6 +483,10 @@ ON dream.staff_status_logs (entity_type, entity_id, created_at DESC, id DESC);
    - 老师离职日期录入采用 `DreamBottomSheet` 抽屉紧凑网格，支持选择今天（`UTC+8`）起未来 60 天（后端不做范围拦截）；
    - 老师管理卡片模板按钮文案为 **`每周可约模板`**，模板编辑面板内部标题为 **`每周常规可约模板`**；
    - 新增通用简洁全屏灯箱组件 `DreamImagePreviewModal`（支持单图及多图上一张 / 下一张切换），覆盖老师风采相册、ClassIn 二维码、班长微信二维码、用户/学员头像与课件封面。
+10. **V1.5 班长录入草稿、周模板协同、冻结拦截与 36 格全时段**：
+    - **班长录入与编辑权限收口**：`POST /monitor/teachers` 强制设置 `accountId = null`、`monitorProfileId = callerMonitorId`，校验 `monitorProfile.status === 'ACTIVE'`（否则 `403 MONITOR_HANDOVER_FROZEN`）及 `currentPriceTierId` 属于 `ACTIVE` 价位字典；`PATCH /monitor/teachers/:id` 与 `PUT /monitor/teachers/:id/weekly-template` 同口径校验班长非 `HANDOVER_FROZEN`、归属权匹配，且拒绝操作 `RESIGNED` 老师（`409 TEACHER_RESIGNED_READONLY`）；
+    - **周模板关闭时段冲突检测与 M4 通知闭环**：`TeacherService.updateWeeklyTemplate` 对比旧模板与新模板，计算被关闭的 `(weekday, slot)` 集合，并在事务内查询 `TeacherSlotOccupancyMapper` 自 `todayUtc8` 起的未来占用记录（`LESSON_PRIMARY` / `LESSON_SUB_COVER` / `RENEWAL_HOLD`）。命中占用且 `confirmConflicts !== true` 时抛出 `409 WEEKLY_TEMPLATE_CONFLICTS`（`details` 仅返回 `{ conflictCount, closedSlotCount }`，**严禁含任何学员姓名**）；传 `confirmConflicts: true` 后落盘并通过 `M4NotificationPort`（`controlledTag: 'CLASS_COLLABORATION'`、`cardSurface: 'WARNING_YELLOW'`、`sendEmail: false`）同事务入队、提交后 `flushPostCommit`：① 当操作人非老师本人且 `teacher.accountId` 存在时，向老师本人（`TEACHER` 视角）发送 1 条站内提醒；② 若老师归属班长非操作人，向负责班长（`MONITOR` 视角）发送 1 条；③ 对受影响的小班主理人（`GROUP_MASTER` 视角）与 1v1 固定位家长（`PARENT` 视角）去重发送站内提醒；
+    - **前端统一**：`TeacherDirectoryView.vue` 对 `monitor` 开放 `[ + 录入新老师 ]`（隐藏邮箱查验/绑定与调价）、开放 `[ 每周可约模板 ]`（并在 `monitorProfile.status === 'HANDOVER_FROZEN'` 时禁用写操作并提示冻结原因），模板网格统一引用 `ALL_36_SLOTS`（`06:00–23:30` 36 格），处理 `409 WEEKLY_TEMPLATE_CONFLICTS` 二次确认与 `409 STALE_DATA_CONFLICT` 刷新提示。
 
 ---
 
@@ -487,6 +502,7 @@ ON dream.staff_status_logs (entity_type, entity_id, created_at DESC, id DESC);
 | **预约调价（设置或撤销）错过第 4 周周一 `08:30` 自动续费截点** | 高 | 中 | `POST` 与 `DELETE /price-schedule` 同口径校验 `now < fourthWeekMonday0830Utc8`，过截点一律返回 `400 PRICE_SCHEDULE_CUTOFF_PASSED` |
 | **跳过前端直接 PATCH 删除主图导致无主图或头像失配** | 中 | 中 | 服务端强制不变量校验：必须恰好 1 张 `isPrimary: true` 且主图变化时必须提供新 `avatarCropKey` 并同步 `avatar_crop_source_key`，否则 `400 PRIMARY_AVATAR_CROP_REQUIRED` |
 | **管理列表邮箱批量聚合失败拖垮列表或完整 Email 外泄** | 中 | 低 | 列表返回前仅一次 `AuthAccountPort.findByIds` 批量查询；单账号缺失/异常降级 `emailMasked: null` 不阻断整批；DTO 只输出 `maskEmailAddress()` 结果；家长公开列表与 L3 快照零 Email；日志与 SSE 严禁打印完整邮箱 |
+| **班长处于冻结态期间修改名下老师或跨组越权改绑/绑号** | 高 | 中 | 班长端写接口（`POST /monitor/teachers`、`PATCH /monitor/teachers/:id`、`PUT /monitor/teachers/:id/weekly-template`）双层校验 `monitor.status === 'ACTIVE'`，冻结态拦截 `403 MONITOR_HANDOVER_FROZEN`；账号绑定/换绑仅对 `admin` 开放 |
 | **管理员编辑班长姓名/电话/二维码未留痕或私有 QR 误走公开 CDN** | 中 | 中 | `PATCH /admin/monitors/:id` 强制验活 + `admin` 角色；仅对实际变化字段写 `MONITOR_PROFILE_UPDATED` 字段级审计；二维码仅接受 `monitor_wechat_qr` 私有 Key，预览走 Fail-Closed `/files/read-url` 且 `resourceType` 必须与策略一致，禁止拼接公开域名 |
 
 ---
@@ -500,13 +516,14 @@ ON dream.staff_status_logs (entity_type, entity_id, created_at DESC, id DESC);
 | **Phase 3: Backend 接口与 Worker 批处理** | `dream-backend` + `dream-worker` | 挂载 parent/teacher/monitor/admin 路由与控制器（含 `FileAccessGuardPort` 与组合根 Fail-Closed `503 GUARD_NOT_READY` 装配断言）+ `00:05`/`01:00` TaskRelay 周期 Job | 2 天 |
 | **Phase 4: Frontend 列表、模板与字典页面** | `dream-frontend` | 落地家长选师与相册灯箱、双端共用 3 段式老师列表、综合档案抽屉（拖拽排序+1:1裁切）、2 色常规可约时段页、班长管理台与价位字典页 | 4 天 |
 | **Phase 5 (V1.3): 班长档案编辑补齐** | `dream-core` + `dream-backend` + `dream-frontend` | `PATCH /admin/monitors/:id` 请求契约与领域编辑能力（字段级审计）+ 班长管理端「编辑」入口（姓名/电话/二维码代传与私有预览）+ 双语文案 + 各层单测；无 DDL 变更 | 0.5 天 |
+| **Phase 6 (V1.5): 班长权限收口与周模板协同** | `dream-core` + `dream-backend` + `dream-frontend` | 补齐 `POST /monitor/teachers`、`GET /monitor/price-tiers`、`GET/PUT /monitor/teachers/:id/weekly-template`、冻结班长拦截、离职老师只读守卫、周模板冲突二次确认与 M4 通知老师本人及全栈单测 | 1 天 |
 
 ---
 
 ## 7. 生产防线：安全、监控与回滚预案 (Production Readiness)
 
 ### 7.1 安全与合规设计（对齐 `TDD_STANDARDS.md §3`）
-1. **IDOR 物理隔离**：班长写老师仅允许 `teacher.monitorProfileId === callerMonitorId`；家长公开 DTO 物理剔除 `accountId`、真实邮箱、离职/内部审计日志；管理员/班长变动日志对家长/老师完全不可见。
+1. **IDOR 物理隔离**：班长写老师仅允许 `teacher.monitorProfileId === callerMonitorId` 且班长状态非 `HANDOVER_FROZEN`（否则 `403 MONITOR_HANDOVER_FROZEN`）；老师 M0A 账号绑定与换绑仅限 `admin`；家长公开 DTO 物理剔除 `accountId`、真实邮箱、离职/内部审计日志；管理员/班长变动日志对家长/老师完全不可见。
 2. **高危操作二次验活**：班长委任/改绑/解除、老师账号绑定/改价/离职/再入职、价位字典增停删启均强制叠加 `verifyActiveAccount`（策略 B）。
 3. **私有文件权限隔离**：`teacher_classin_qr` 与 `monitor_wechat_qr` 均通过 `S3_PRI_BUCKET` + `POST /api/dream/v1/files/read-url` 鉴权读取（`teacher_classin_qr` 允许老师本人、`admin`、负责班长及已购课家长；`monitor_wechat_qr` 允许班长本人、`admin`、归属该班长的老师及关联家长）。
 4. **管理列表 PII 脱敏（V1.2）**：老师/班长管理列表的 `emailMasked` 必须在服务端 DTO 层由 `maskEmailAddress()` 生成后返回，完整明文 Email 不出后端；家长端公开老师列表与 L3 `snapshots` 物理不含 Email 字段；前端仅做纯文本展示，严禁自行拼接或反推完整邮箱。
@@ -545,6 +562,7 @@ V1.3 班长档案编辑新增用例并入各包既有的 M1B 测试套件，不�
 | **安全与语言中立** | IDOR、策略 B 验活、`dream-core` 零中文、家长端零技术自白 | `teacher.types.ts` 与 `ApiError` 全英文，家长端严格按 `AC-1B-10a` 去自白 | **通过** |
 | **PII 脱敏与列表投影** | Email 必须在服务端 DTO 层脱敏；管理列表展示 `emailMasked`，家长公开列表零 Email | 老师/班长管理列表经 `AuthAccountPort.findByIds` 批量聚合后 `maskEmailAddress()`；公开列表与 L3 快照物理不含 Email 字段 | **通过** |
 | **V1.3 班长档案编辑可审计与私有隔离** | 写操作须验活 + 角色门禁 + 字段级审计；私有 QR 不得经公开域名读取 | `PATCH /admin/monitors/:id` 仅 `admin` + 策略 B，字段级差异审计写 `MONITOR_PROFILE_UPDATED`；二维码复用 `monitor_wechat_qr` 私有策略并以合法 `resourceType` 走 `/files/read-url` | **通过** |
+| **V1.5 班长老师管理与周模板协同** | 角色隔离 + 冻结拦截 + 冲突确认 + M4 通知 | `POST /monitor/teachers` 禁绑账号锁 `monitorProfileId`；`HANDOVER_FROZEN` 拦截 `403`；`RESIGNED` 拦截 `409`；`06:00–23:30` 36 格；关闭未来占用时段 `409 WEEKLY_TEMPLATE_CONFLICTS` 零姓名二次确认 + `M4NotificationPort` 通知老师本人及相关方 | **通过** |
 
 ---
 

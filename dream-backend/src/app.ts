@@ -468,6 +468,7 @@ export async function buildApp(options?: BuildAppOptions) {
     staffLifecycleGuardPort: options?.staffLifecycleGuardPort,
     staffRoleInvalidationPort: options?.staffRoleInvalidationPort,
     accountLookupPort: options?.accountLookupPort,
+    m4NotificationPort: notificationCenterService,
   });
 
   await app.register(classesCoursewareRoutes, {

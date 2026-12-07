@@ -121,4 +121,118 @@ describe('M3A Calendar Tab 2 Isolation, Multi-Child Switcher & 10:00-16:00 Grid'
     expect(calendarViewSource).toContain('expandedGaps');
     expect(calendarViewSource).toContain('toggleFoldGap');
   });
+
+  it('renders read-only student-unscheduled-summary below 7-Color Legend only in STUDENT non-draft view', () => {
+    const legendIdx = calendarViewSource.indexOf("t('calendar.legendTitle')");
+    const summaryIdx = calendarViewSource.indexOf('data-testid="student-unscheduled-summary"');
+    expect(legendIdx).toBeGreaterThan(-1);
+    expect(summaryIdx).toBeGreaterThan(legendIdx);
+
+    const summaryBlockEnd = calendarViewSource.indexOf('<!-- Step 2 Draft Footer -->', summaryIdx);
+    expect(summaryBlockEnd).toBeGreaterThan(summaryIdx);
+    const summaryBlock = calendarViewSource.slice(summaryIdx - 120, summaryBlockEnd);
+
+    expect(summaryBlock).toContain("v-if=\"calendarStore.viewKind === 'STUDENT' && !isStep2Draft\"");
+    expect(summaryBlock).toContain("t('calendar.unscheduledSummaryLabel')");
+    expect(summaryBlock).toContain("t('calendar.unscheduledSummaryZero')");
+    expect(summaryBlock).toContain('formatUnscheduledSummaryItem(item)');
+    expect(summaryBlock).not.toContain('@click');
+    expect(summaryBlock).not.toContain('<button');
+    expect(summaryBlock).not.toContain('<router-link');
+    expect(summaryBlock).not.toMatch(/<a[\s>]/);
+  });
+
+  it('defines zh-CN and en-US unscheduled summary i18n keys without banned terms', () => {
+    setLocale('zh-CN');
+    expect(i18n.global.t('calendar.unscheduledSummaryLabel')).toBe('待排课次：');
+    expect(i18n.global.t('calendar.unscheduledSummaryZero')).toBe('0 节');
+    expect(i18n.global.t('calendar.unscheduledSummarySeparator')).toBe('；');
+    expect(i18n.global.t('calendar.unscheduledSummaryItem', { points: 180, count: 2 })).toBe(
+      '180积分 × 2节'
+    );
+    expect(
+      i18n.global.t('calendar.unscheduledSummaryItemWithPrep', { points: 200, count: 1 })
+    ).toBe('200积分(含备课费) × 1节');
+    expect(i18n.global.t('calendar.unscheduledSummaryLabel')).not.toContain('未排课次');
+    expect(i18n.global.t('calendar.unscheduledSummaryLabel')).not.toContain('未排');
+
+    setLocale('en-US');
+    expect(i18n.global.t('calendar.unscheduledSummaryLabel')).toBe('Unscheduled:');
+    expect(i18n.global.t('calendar.unscheduledSummaryZero')).toBe('0');
+    expect(i18n.global.t('calendar.unscheduledSummarySeparator')).toBe('; ');
+    expect(i18n.global.t('calendar.unscheduledSummaryItem', { points: 180, count: 2 })).toBe(
+      '180 Pts × 2'
+    );
+    expect(
+      i18n.global.t('calendar.unscheduledSummaryItemWithPrep', { points: 200, count: 1 })
+    ).toBe('200 Pts (Prep) × 1');
+  });
+
+  it('stores and refreshes unscheduledSummary across child switches in useCalendarStore', async () => {
+    const baseGrid: Omit<calendarApi.CalendarWeekGridDto, 'unscheduledSummary'> = {
+      weekStartDate: '2026-12-07',
+      weekEndDate: '2026-12-13',
+      cycleIndex: 0,
+      weekInCycle: 1,
+      minTimeSlot: '10:00',
+      maxTimeSlot: '15:30',
+      visibleTimeSlots: ['10:00'],
+      foldedGaps: [],
+      days: [],
+    };
+    const getStudentMock = calendarApi.getStudentWeekGrid as jest.MockedFunction<
+      typeof calendarApi.getStudentWeekGrid
+    >;
+    getStudentMock
+      .mockResolvedValueOnce({
+        ...baseGrid,
+        unscheduledSummary: [
+          { priceTierPoints: 180, extraPrepFeePoints: 0, count: 2 },
+          { priceTierPoints: 200, extraPrepFeePoints: 10, count: 1 },
+        ],
+      })
+      .mockResolvedValueOnce({
+        ...baseGrid,
+        unscheduledSummary: [],
+      });
+
+    const store = useCalendarStore();
+    await store.fetchGrid({ kind: 'STUDENT', id: 'stu_00000001' });
+    expect(store.grid?.unscheduledSummary).toEqual([
+      { priceTierPoints: 180, extraPrepFeePoints: 0, count: 2 },
+      { priceTierPoints: 200, extraPrepFeePoints: 10, count: 1 },
+    ]);
+
+    await store.fetchGrid({ kind: 'STUDENT', id: 'stu_00000002' });
+    expect(store.targetId).toBe('stu_00000002');
+    expect(store.grid?.unscheduledSummary).toEqual([]);
+  });
+
+  it('supports teacher schedule entry from /monitor/teachers and /admin/teachers with < Back and locked workbench tab', () => {
+    const bottomNavSource = fs.readFileSync(
+      path.resolve(__dirname, '../src/components/workspace/WorkspaceBottomNav.vue'),
+      'utf8'
+    );
+    const pageHeaderSource = fs.readFileSync(
+      path.resolve(__dirname, '../src/stores/pageHeader.ts'),
+      'utf8'
+    );
+
+    expect(calendarViewSource).toContain('teacherOriginReturnPath');
+    expect(calendarViewSource).toContain("qFrom === 'monitor-teachers'");
+    expect(calendarViewSource).toContain("qFrom === 'admin-teachers'");
+    expect(calendarViewSource).toContain("activeTab: 'workbench'");
+    expect(calendarViewSource).toContain("t('calendar.teacherScheduleHeaderTitle'");
+    expect(pageHeaderSource).toContain('activeTab?: WorkspaceTabKey;');
+    expect(bottomNavSource).toContain('pageHeaderStore.override?.activeTab');
+
+    setLocale('zh-CN');
+    expect(i18n.global.t('calendar.teacherScheduleHeaderTitle', { name: 'David' })).toBe(
+      'David 的课表'
+    );
+    setLocale('en-US');
+    expect(i18n.global.t('calendar.teacherScheduleHeaderTitle', { name: 'David' })).toBe(
+      "David's Schedule"
+    );
+  });
 });

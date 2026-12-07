@@ -1088,6 +1088,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRoute } from 'vue-router';
+import { useAuthStore } from '../../stores/auth';
 import AvatarCropperModal from '../../components/AvatarCropperModal.vue';
 import {
   DreamBottomSheet,
@@ -1168,6 +1169,7 @@ type ConfirmActionType = 'archive' | 'reactivate' | 'delete';
 
 const { t } = useI18n();
 const route = useRoute();
+const authStore = useAuthStore();
 
 const role = computed<StudentRole>(() => {
   const path = route.path;
@@ -1720,6 +1722,7 @@ async function submitOfficialModal() {
     }
     officialModalVisible.value = false;
     await loadStudents();
+    await authStore.fetchDreamContext().catch(() => null);
   } catch (err) {
     const parsed = parseApiFormError(err, {
       realName: t('students.fields.realName'),
@@ -1799,6 +1802,7 @@ async function handleConfirmSelfClaim() {
     await confirmSelfClaim(selfClaimForm.nickname.trim(), selfClaimForm.contactLast4.trim());
     selfClaimModalVisible.value = false;
     await loadStudents();
+    await authStore.fetchDreamContext().catch(() => null);
   } catch (err) {
     const parsed = parseApiFormError(err, {
       nickname: t('students.fields.nickname'),
@@ -2106,6 +2110,9 @@ async function executeConfirmAction() {
     }
     confirmModalVisible.value = false;
     await loadStudents();
+    if (role.value === 'parent' || action === 'delete') {
+      await authStore.fetchDreamContext().catch(() => null);
+    }
   } catch (err) {
     confirmModalError.value = err instanceof Error ? err.message : t('common.saveFailed');
   } finally {

@@ -2,6 +2,7 @@
 
 import { defineStore } from 'pinia';
 import { ref } from 'vue';
+import type { WorkspaceTabKey } from '../components/workspace/workspaceNav';
 
 export interface PageHeaderRightAction {
   label: string;
@@ -15,6 +16,7 @@ export interface PageHeaderOverride {
   backLabel?: string;
   showBack?: boolean;
   hideBottomTabs?: boolean;
+  activeTab?: WorkspaceTabKey;
   rightBadge?: string;
   rightAction?: PageHeaderRightAction | null;
   onBack?: () => void;

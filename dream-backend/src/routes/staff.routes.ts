@@ -6,9 +6,11 @@ import { z } from 'zod';
 import {
   AppointMonitorSchema,
   AuthAccountPort,
+  CreateMonitorTeacherSchema,
   CreatePriceTierSchema,
   CreateTeacherSchema,
   LookupStaffAccountByEmailSchema,
+  M4NotificationPort,
   MonitorHandoverWorkflow,
   MonitorService,
   PriceTierService,
@@ -38,6 +40,7 @@ export interface StaffRouteOptions {
   staffLifecycleGuardPort?: StaffLifecycleGuardPort;
   staffRoleInvalidationPort?: StaffRoleInvalidationPort;
   accountLookupPort?: AuthAccountPort;
+  m4NotificationPort?: M4NotificationPort;
 }
 
 const IdParamsSchema = z.object({
@@ -76,6 +79,7 @@ export const staffRoutes: FastifyPluginAsync<StaffRouteOptions> = async (
     staffLifecycleGuardPort: options?.staffLifecycleGuardPort,
     staffRoleInvalidationPort: options?.staffRoleInvalidationPort,
     accountLookupPort: options?.accountLookupPort,
+    m4NotificationPort: options?.m4NotificationPort,
   });
 
   const server = fastify.withTypeProvider<ZodTypeProvider>();
@@ -221,11 +225,28 @@ export const staffRoutes: FastifyPluginAsync<StaffRouteOptions> = async (
   // ==========================================
 
   server.get(
+    '/monitor/price-tiers',
+    {
+      preHandler: [requireRole('monitor')],
+    },
+    controller.listMonitorActivePriceTiers
+  );
+
+  server.get(
     '/monitor/teachers',
     {
       preHandler: [requireRole('monitor')],
     },
     controller.listMonitorTeachers
+  );
+
+  server.post(
+    '/monitor/teachers',
+    {
+      preHandler: [requireRole('monitor'), verifyActiveAccount],
+      schema: { body: CreateMonitorTeacherSchema },
+    },
+    controller.createMonitorTeacher
   );
 
   server.patch(
@@ -235,6 +256,24 @@ export const staffRoutes: FastifyPluginAsync<StaffRouteOptions> = async (
       schema: { params: IdParamsSchema, body: UpdateTeacherProfileSchema },
     },
     controller.updateMonitorTeacher
+  );
+
+  server.get(
+    '/monitor/teachers/:id/weekly-template',
+    {
+      preHandler: [requireRole('monitor')],
+      schema: { params: IdParamsSchema },
+    },
+    controller.getMonitorTeacherWeeklyTemplate
+  );
+
+  server.put(
+    '/monitor/teachers/:id/weekly-template',
+    {
+      preHandler: [requireRole('monitor'), verifyActiveAccount],
+      schema: { params: IdParamsSchema, body: UpdateTeacherWeeklyTemplateSchema },
+    },
+    controller.updateMonitorTeacherWeeklyTemplate
   );
 
   server.patch(

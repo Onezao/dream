@@ -294,6 +294,156 @@ describe('CalendarGridService', () => {
     expect(saturday.cells['18:00'].color).toBe('YELLOW_TEMP');
     expect(saturday.cells['18:30'].color).toBe('GRAY_GROUP_OCCUPIED');
     expect(saturday.cells['18:30'].isReadOnly).toBe(true);
+    expect(grid.unscheduledSummary).toEqual([]);
+  });
+
+  it('aggregates, sorts, filters, and strips holder/total fields for student unscheduledSummary', async () => {
+    const studentProfileMapper = {
+      isOwnedByAccount: jest.fn().mockResolvedValue(true),
+    };
+    const classStudentMapper = {
+      listActiveClassIdsByStudent: jest.fn().mockResolvedValue([]),
+    };
+    const timeslotMapper = {
+      findStudent1v1LessonsInRange: jest.fn().mockResolvedValue([]),
+      findGroupLessonsByClassIdsInRange: jest.fn().mockResolvedValue([]),
+      listUnscheduledSummaryByStudent: jest.fn().mockResolvedValue([
+        {
+          priceTierPoints: 120,
+          extraPrepFeePoints: 10 as const,
+          holderAccountId: 'acc_mon_2',
+          lessonCount: 1,
+          totalPoints: 130,
+        },
+        {
+          priceTierPoints: 80,
+          extraPrepFeePoints: 0 as const,
+          holderAccountId: 'acc_mon_1',
+          lessonCount: 3,
+          totalPoints: 240,
+        },
+        {
+          priceTierPoints: 80,
+          extraPrepFeePoints: 0 as const,
+          holderAccountId: 'acc_mon_2',
+          lessonCount: 2,
+          totalPoints: 160,
+        },
+        {
+          priceTierPoints: 80,
+          extraPrepFeePoints: 10 as const,
+          holderAccountId: 'acc_mon_1',
+          lessonCount: 4,
+          totalPoints: 360,
+        },
+        {
+          priceTierPoints: null,
+          extraPrepFeePoints: 0 as const,
+          holderAccountId: 'acc_platform',
+          lessonCount: 2,
+          totalPoints: 0,
+        },
+        {
+          priceTierPoints: 100,
+          extraPrepFeePoints: 0 as const,
+          holderAccountId: 'acc_mon_1',
+          lessonCount: 0,
+          totalPoints: 0,
+        },
+      ]),
+    };
+    const occupancyMapper = {
+      findHoldsByStudentInRange: jest.fn().mockResolvedValue([]),
+    };
+
+    const service = new CalendarGridService({
+      studentProfileMapper: studentProfileMapper as never,
+      classStudentMapper: classStudentMapper as never,
+      timeslotMapper: timeslotMapper as never,
+      occupancyMapper: occupancyMapper as never,
+      now: fixedNow,
+    });
+
+    const grid = await service.getStudentWeekGrid(
+      { studentProfileId: 'stu_1', cycleOffset: 0, weekIndex: 4, anchorDate: '2026-11-09' },
+      { accountId: 'acc_parent', role: 'PARENT' }
+    );
+
+    expect(timeslotMapper.listUnscheduledSummaryByStudent).toHaveBeenCalledWith('stu_1');
+    expect(grid.unscheduledSummary).toEqual([
+      { priceTierPoints: 80, extraPrepFeePoints: 0, count: 5 },
+      { priceTierPoints: 80, extraPrepFeePoints: 10, count: 4 },
+      { priceTierPoints: 120, extraPrepFeePoints: 10, count: 1 },
+    ]);
+    for (const item of grid.unscheduledSummary ?? []) {
+      expect(Object.keys(item).sort()).toEqual(['count', 'extraPrepFeePoints', 'priceTierPoints']);
+      expect('holderAccountId' in item).toBe(false);
+      expect('orderId' in item).toBe(false);
+      expect('totalPoints' in item).toBe(false);
+    }
+  });
+
+  it('returns empty unscheduledSummary array when student has no unscheduled 1v1 lessons and omits it on teacher/group grids', async () => {
+    const studentProfileMapper = {
+      isOwnedByAccount: jest.fn().mockResolvedValue(true),
+    };
+    const classStudentMapper = {
+      listActiveClassIdsByStudent: jest.fn().mockResolvedValue([]),
+    };
+    const listUnscheduledSummaryByStudent = jest.fn().mockResolvedValue([]);
+    const timeslotMapper = {
+      findStudent1v1LessonsInRange: jest.fn().mockResolvedValue([]),
+      findGroupLessonsByClassIdsInRange: jest.fn().mockResolvedValue([]),
+      findTeacherLessonsInRange: jest.fn().mockResolvedValue([]),
+      listUnscheduledSummaryByStudent,
+    };
+    const occupancyMapper = {
+      findHoldsByStudentInRange: jest.fn().mockResolvedValue([]),
+      findByTeacherInRange: jest.fn().mockResolvedValue([]),
+      findHoldsByClassIdsInRange: jest.fn().mockResolvedValue([]),
+    };
+    const slotOverrideMapper = {
+      findByTeacherInRange: jest.fn().mockResolvedValue([]),
+    };
+    const classMapper = {
+      findById: jest.fn().mockResolvedValue({
+        id: 'cls_1',
+        shortName: 'G-A',
+        monitorProfileId: 'mon_1',
+      }),
+    };
+
+    const service = new CalendarGridService({
+      studentProfileMapper: studentProfileMapper as never,
+      classStudentMapper: classStudentMapper as never,
+      timeslotMapper: timeslotMapper as never,
+      occupancyMapper: occupancyMapper as never,
+      slotOverrideMapper: slotOverrideMapper as never,
+      classMapper: classMapper as never,
+      now: fixedNow,
+    });
+
+    const studentGrid = await service.getStudentWeekGrid(
+      { studentProfileId: 'stu_empty', cycleOffset: 0, weekIndex: 4, anchorDate: '2026-11-09' },
+      { accountId: 'acc_mon', role: 'MONITOR', monitorProfileId: 'mon_1' }
+    );
+    expect(studentGrid.unscheduledSummary).toEqual([]);
+    expect(listUnscheduledSummaryByStudent).toHaveBeenCalledTimes(1);
+
+    const teacherGrid = await service.getTeacherWeekGrid(
+      { teacherId: 'tch_1', cycleOffset: 0, weekIndex: 4, anchorDate: '2026-11-09' },
+      { accountId: 'acc_mon', role: 'MONITOR', monitorProfileId: 'mon_1' }
+    );
+    expect('unscheduledSummary' in teacherGrid).toBe(false);
+    expect(teacherGrid.unscheduledSummary).toBeUndefined();
+
+    const groupGrid = await service.getGroupClassWeekGrid(
+      { classId: 'cls_1', cycleOffset: 0, weekIndex: 4, anchorDate: '2026-11-09' },
+      { accountId: 'acc_mon', role: 'MONITOR', monitorProfileId: 'mon_1' }
+    );
+    expect('unscheduledSummary' in groupGrid).toBe(false);
+    expect(groupGrid.unscheduledSummary).toBeUndefined();
+    expect(listUnscheduledSummaryByStudent).toHaveBeenCalledTimes(1);
   });
 
   it('marks dayOffset=-1 as read-only history and classifies 3 dispatch anomaly types', async () => {

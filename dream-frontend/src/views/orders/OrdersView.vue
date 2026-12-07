@@ -48,7 +48,7 @@ import { listClasses, type GroupClassDto } from '../../api/classesCourseware';
 import {
   getPublicTeachers,
   listAdminMonitors,
-  listAdminPriceTiers,
+  listStaffPriceTiers,
   type MonitorProfileDto,
   type PriceTierDto,
   type PublicTeacherCardDto,
@@ -277,7 +277,7 @@ async function fetchReferenceData(): Promise<void> {
       isAdmin.value ? listAdminStudents() : listMonitorStudents(),
       listClasses().catch(() => []),
       getPublicTeachers().catch(() => []),
-      listAdminPriceTiers().catch(() => []),
+      listStaffPriceTiers({ isAdmin: isAdmin.value, isMonitor: isMonitor.value }).catch(() => []),
       isAdmin.value ? listAdminMonitors().catch(() => []) : Promise.resolve([]),
     ]);
     students.value = stuList;

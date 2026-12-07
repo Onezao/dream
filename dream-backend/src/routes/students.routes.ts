@@ -165,7 +165,7 @@ export const studentsRoutes: FastifyPluginAsync<StudentRouteOptions> = async (
   server.get(
     '/monitor/trial-students',
     { preHandler: [requireRole('monitor')] },
-    controller.listStudentsForRole('monitor')
+    controller.listStudentsForRole('monitor', { trialOnly: true })
   );
 
   server.post(

@@ -354,6 +354,58 @@ describe('M1A Student Profile Routes & Role Isolation', () => {
       expect(res.json().data).toHaveLength(1);
     });
 
+    it('separates /monitor/students (dynamic list) from /monitor/trial-students (trialOnly: true) and routes /admin/students', async () => {
+      mockProfileService.listByRole
+        .mockResolvedValueOnce([sampleParentDto])
+        .mockResolvedValueOnce([sampleMonitorDto])
+        .mockResolvedValueOnce([sampleParentDto]);
+
+      const monitorStudentsRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/monitor/students',
+        headers: authHeaders('accMonitor01'),
+      });
+      expect(monitorStudentsRes.statusCode).toBe(200);
+      expect(mockProfileService.listByRole).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({
+          accountId: 'accMonitor01',
+          role: 'monitor',
+          monitorProfileId: 'monProf00001',
+        })
+      );
+
+      const monitorTrialRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/monitor/trial-students',
+        headers: authHeaders('accMonitor01'),
+      });
+      expect(monitorTrialRes.statusCode).toBe(200);
+      expect(mockProfileService.listByRole).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({
+          accountId: 'accMonitor01',
+          role: 'monitor',
+          monitorProfileId: 'monProf00001',
+        }),
+        { trialOnly: true }
+      );
+
+      const adminStudentsRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/admin/students',
+        headers: authHeaders('accAdmin0001'),
+      });
+      expect(adminStudentsRes.statusCode).toBe(200);
+      expect(mockProfileService.listByRole).toHaveBeenNthCalledWith(
+        3,
+        expect.objectContaining({
+          accountId: 'accAdmin0001',
+          role: 'admin',
+        })
+      );
+    });
+
     it('creates and updates an official parent student profile with required contactInfo and optional classinQrKey', async () => {
       mockProfileService.createOfficialProfile.mockResolvedValueOnce(sampleParentDto);
       mockProfileService.updateOfficialProfile.mockResolvedValueOnce({

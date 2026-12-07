@@ -206,6 +206,12 @@ export interface FoldedGapDto {
   slotCount: number;
 }
 
+export interface StudentUnscheduledSummaryItem {
+  priceTierPoints: number;
+  extraPrepFeePoints: 0 | 10;
+  count: number;
+}
+
 export interface CalendarWeekGridDto {
   weekStartDate: string;
   weekEndDate: string;
@@ -228,6 +234,7 @@ export interface CalendarWeekGridDto {
     priceTierPoints: number | null;
     monitorProfileId: string | null;
   } | null;
+  unscheduledSummary?: StudentUnscheduledSummaryItem[];
 }
 
 export interface AvailabilityBoardQuery {
