@@ -423,7 +423,7 @@ describe('M1A Student Mappers (DI Unit Tests)', () => {
       expect(staffSql).not.toContain('account_id = $2');
     });
 
-    it('hasMonitorDynamicAccess queries UNBOUND owner and ACTIVE 1v1 timeslots/orders without invalid columns', async () => {
+    it('hasMonitorDynamicAccess queries UNBOUND owner and ACTIVE 1v1 timeslots without PENDING_CONFIRM orders or invalid columns', async () => {
       mockDb.getOne.mockResolvedValueOnce({ '?column?': 1 });
 
       const allowed = await mapper.hasMonitorDynamicAccess(
@@ -436,17 +436,46 @@ describe('M1A Student Mappers (DI Unit Tests)', () => {
       expect(sql).toContain('FROM dream.student_profiles sp');
       expect(sql).toContain('FROM dream.timeslots ts');
       expect(sql).toContain('JOIN dream.teacher_profiles tp');
-      expect(sql).toContain('FROM dream.course_orders co');
       expect(sql).toContain("sp.status = 'UNBOUND' AND sp.trial_owner_monitor_id = $1");
       expect(sql).toContain("ts.slot_kind = 'ONE_ON_ONE'");
       expect(sql).toContain("INTERVAL '90 days'");
-      expect(sql).toContain("co.status = 'PENDING_CONFIRM'");
+      expect(sql).not.toContain('PENDING_CONFIRM');
+      expect(sql).not.toContain('dream.course_orders');
       expect(sql).not.toContain('ts.deleted_at');
       expect(params).toEqual(['mon_00000001', 'acc_mon_0001', 'sp0000000001']);
 
       mockDb.getOne.mockResolvedValueOnce(null);
       const denied = await mapper.hasMonitorDynamicAccess('mon_00000001', null, 'sp0000000002');
       expect(denied).toBe(false);
+    });
+
+    it('searchOrderCandidatesByNickname enforces >=3 chars, escapes LIKE wildcards, limits to 10, and projects zero PII', async () => {
+      const tooShort = await mapper.searchOrderCandidatesByNickname('  ab  ');
+      expect(tooShort).toEqual([]);
+      expect(mockDb.executeQuery).not.toHaveBeenCalled();
+
+      mockDb.executeQuery.mockResolvedValueOnce([
+        { id: 'stu000000001', nickname: 'Ali%ce_1\\', status: 'ACTIVE' },
+        { id: 'stu000000002', nickname: 'AliTrial', status: 'UNBOUND' },
+      ]);
+
+      const rows = await mapper.searchOrderCandidatesByNickname(' Ali%_\\ ', 99);
+      expect(rows).toEqual([
+        { id: 'stu000000001', nickname: 'Ali%ce_1\\', status: 'ACTIVE' },
+        { id: 'stu000000002', nickname: 'AliTrial', status: 'UNBOUND' },
+      ]);
+
+      const [sql, params] = mockDb.executeQuery.mock.calls[0];
+      expect(sql).toContain('SELECT id, nickname, status');
+      expect(sql).toContain('FROM dream.student_profiles');
+      expect(sql).toContain('deleted_at IS NULL');
+      expect(sql).toContain("status IN ('ACTIVE', 'UNBOUND')");
+      expect(sql).toContain("LIKE LOWER($1) || '%' ESCAPE '\\'");
+      expect(sql).toContain('LIMIT $2');
+      expect(sql).not.toContain('contact_info');
+      expect(sql).not.toContain('trial_contact');
+      expect(sql).not.toContain('real_name');
+      expect(params).toEqual(['Ali\\%\\_\\\\', 10]);
     });
   });
 

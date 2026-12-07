@@ -1,7 +1,7 @@
 # 技术设计文档 (TDD) — M3A & M3D：7 色周度日历看板与全场景排课调度引擎
 
-> **文档状态**: ✅ 已评审定稿 (Approved - 完成两轮红队审查与全部跨模块决策闭环，2026-12-01)
-> **创建日期**: 2026-12-01（第二轮红队修复：钉死 `teacher_slot_occupancies` 严格 30 分钟一行、小班双格/G-HOLD 拆两行闭合后半格超卖；`quick-book-and-order` `idempotencyKey` 必填 + Step 0 幂等短路 + 先占格后裂变；`timeslots` 与 `slot_overrides` 补齐 `UTC+8` 触发器强校验与权威时间戳；新增代课 `DEFERRABLE` 跨表一致性约束触发器；修复 §1「3 态」文案、`chk_occupancy_ref` HOLD 二选一 XOR、`today-dispatch` `dayOffset=-1` 只读边界及 §5 学员轴措辞）
+> **文档状态**: ✅ 已评审定稿 (Approved - 完成两轮红队审查与全部跨模块决策闭环，2026-12-01；2026-12-07 同步复用 M2A 1v1 学员受控检索与核验方案)
+> **创建日期**: 2026-12-01（第二轮红队修复：钉死 `teacher_slot_occupancies` 严格 30 分钟一行、小班双格/G-HOLD 拆两行闭合后半格超卖；`quick-book-and-order` `idempotencyKey` 必填 + Step 0 幂等短路 + 先占格后裂变；`timeslots` 与 `slot_overrides` 补齐 `UTC+8` 触发器强校验与权威时间戳；新增代课 `DEFERRABLE` 跨表一致性约束触发器；修复 §1「3 态」文案、`chk_occupancy_ref` HOLD 二选一 XOR、`today-dispatch` `dayOffset=-1` 只读边界及 §5 学员轴措辞；2026-12-07 **增量同步复用 M2A 1v1 学员检索核验契约**：新增 `GET /scheduling/student-candidates`〔≥3 字符规范英文名前缀、上限 10 条、含他人激活试课、不含归档/软删、带 `availableLessonCount` 与 `hasSlotConflict` 且零联系方式〕，选中具体学员后复用 M2A `GET /orders/students/:studentId/verification-summary` 展示脱敏后四位/≤4 位全显与上次已付款持有人及跨班长温和提醒）
 > **所属架构文档**: [docs/TECHNICAL_MODULE_ARCHITECTURE.md](../TECHNICAL_MODULE_ARCHITECTURE.md) 第 9 项（`2 : 1` 合并 TDD）
 > **覆盖范围**: [M3A 7色周度日历看板与全场景动作中枢](../prd/m3a_calendar_grid.md) + [M3D 全场景排课与约课调度引擎](../prd/m3d_course_scheduling.md)
 > **关联基线规范**:
@@ -60,7 +60,7 @@ Dream 教务排班与分账系统以**最小课次 TS (`dream.timeslots`)** 为�
 - **`dream-worker` 定时任务**：
   - 对接 `TaskRelay` 的 `pollLeaveAndHold.job.ts`（每 `10m` 扫描 `HOLD` 逾期释放与周一 `01:00` 清场，豁免 `已传凭证待核`）与 `dailyMaintenanceCleanup.job.ts`（每日 `03:45 UTC+8` 清理 >90 天 `slot_overrides`）；周一 `08:30` 自动续费批处理由 M2 `AutoRenewalBatchWorkflow` 唯一主控触发并调用本模块 `ScheduleHoldPort`。
 - **`dream-frontend` UI 组件与路由**：
-  - 通用 `/calendar` 周课表网格与复选态、`/dispatch/today` 今日调度日网格、`/scheduling/availability` M3D 空闲大盘、小班专属周课表、以及 `components/ui/` 标准动作抽屉与微闪烁反馈。
+  - 通用 `/calendar` 周课表网格与复选态、`/dispatch/today` 今日调度日网格、`/scheduling/availability` M3D 空闲大盘、小班专属周课表、以及 `components/ui/` 标准动作抽屉与微闪烁反馈（含空闲格【代学员约课 / 2 步合 1 步快速录单】抽屉复用 M2A 学员受控检索与选中核验）。
 
 ### 3.2 范围外 (Out of Scope)
 - **请假/挪位/代课/考勤异常/退回补生细则**：由独立 TDD `m3b_attendance_and_substitution.md` 管辖（M3A 仅提供动作抽屉入口及调用其 Service/API，本 TDD 仅定义 M3A 抽屉与 TS 撤排/覆盖的边界接口）。
@@ -342,6 +342,7 @@ sequenceDiagram
 | `/calendar/today-dispatch` | `GET` | `MONITOR` / `ADMIN` | `?dayOffset(-1..3)&viewMode(TEACHER\|STUDENT_CLASS)&keyword&onlyAnomaly(boolean)`；返回当日有效 1v1 + `[G]` TS 及 3 类异常列置顶（**`dayOffset=-1` 昨天视角仅查询历史 `<3h` 应急驰援与考勤异常供展示与跳转到 [M3B](./m3b_attendance_and_substitution.md) 考勤纠偏，严禁常规加/撤排课**） |
 | `/calendar/overrides` | `PUT` | `TEACHER` / `MONITOR` / `ADMIN` | `{ teacherId, lessonDate, slotStartAt, action: 'OPEN'\|'RESTORE_OFF'\|'LOCK'\|'UNLOCK'\|'LEAVE'\|'CANCEL_LEAVE', reason? }`；严格校验当天及未来且 `< resignation_date`；班长代操作写【经办记录】 |
 | `/scheduling/availability-board` | `GET` | `PARENT` / `MONITOR` / `ADMIN` | `?studentProfileId?&classId?&mode(TEMP\|FIXED\|GROUP)&dateFrom&dateTo&priceTier?`；返回符合条件的在职老师空闲分布与学员意向作息交集匹配度 |
+| `/scheduling/student-candidates` | `GET` | `MONITOR` / `ADMIN` | `?q(3..30)&lessonDate(YYYY-MM-DD)&slotStartAt(0..47)&count(1..4)`；复用 `StudentProfileMapper.searchOrderCandidatesByNickname`（≥3 字符规范英文名前缀、上限 10 条、覆盖全校激活态 `ACTIVE` + 含他人创建 `UNBOUND` 试课、排除 `ARCHIVED` 与软删），并结合 `TimeslotMapper`/`ClassStudentMapper` 计算 `availableLessonCount` 与 `hasSlotConflict`；**严禁返回 `contactInfo`/`contactMask`/`lastPaidHolder`**，选中具体学员后前端复用 [M2 TDD §4.4](./m2_orders_and_deductions.md) `GET /orders/students/:studentId/verification-summary` |
 | `/scheduling/batches` | `POST` | `PARENT` / `MONITOR` / `ADMIN` | `{ mode: 'TEMP_1V1'\|'FIXED_4W'\|'GROUP_4W'\|'GROUP_MAKEUP', teacherId, studentProfileId?, classId?, priceTierPoints?, slots: Array<{lessonDate, slotStartAt}>, idempotencyKey? }`；执行 4.3.4 30m 物理占位独占、学员升序行锁、2-B/离职/防误杀拦截并支持幂等防重放 |
 | `/scheduling/quick-book-and-order` | `POST` | `MONITOR` / `ADMIN` | `{ studentProfileId, teacherId, lessonDate, slotStartAt, count(1..4), idempotencyKey(必填,6..64), proofKeys? }`；**禁传 `holderAccountId`/`priceTierPoints`（均由服务端按 §7.1.5 与 M2 §4.1 派生）**，先查 `idempotencyKey` 幂等短路，再同事务建单占格（冲突整体回滚） |
 | `/scheduling/timeslots/:id/unschedule` | `POST` | `MONITOR` / `ADMIN` | 撤排退回待排池（小班需校验未开课并更新 `first_scheduled_at`）；按时间窗异步发站内信与变更 Email |
@@ -610,6 +611,7 @@ SELECT indexname FROM pg_indexes WHERE schemaname = 'dream'
    - 严禁手写 `<style>` 或 `fixed inset-0` 自制遮罩；全部动作抽屉、老师切换半屏面板、小班只读抽屉统一复用 `components/ui/`（`DreamBottomSheet`、`DreamDrawerSelect`、`DreamModal`、`DreamButton`）；
    - 7 色卡片严格对齐 `DESIGN.md §2.3` 浅底+深字+语义边框规范（如 `bg-orange-50 text-orange-800 border-orange-300`、`border-dashed` 区分 `HOLD`/`G-HOLD`、`bg-teal-50 text-teal-800 border-teal-300 h-[56px]` 表示小班双格）；
    - 弹窗/抽屉内校验错误（如跨价位提示、`<3h` 确认、并发冲突列表）绑定局部 `modalError`，严禁使用全局 Toast 覆盖遮罩，并在每次打开/重开抽屉时清零 `modalError`。
+   - **【代学员约课 / 2 步合 1 步快速录单】学员检索核验复用**：`DreamDrawerSelect` 默认列表仅展示当前操作人动态关联学员（无关联时显空态引导，不兜底全校）；搜索输入 `< 3` 字符不发请求并显示字数引导，$\ge 3$ 字符经 `300ms` 防抖调用 `GET /scheduling/student-candidates` 返回最多 `10` 条候选（仅显规范英文名、可用课次与撞课提醒）；选中具体学员后，**L4 `NetworkOnly`** 调用 `GET /orders/students/:studentId/verification-summary` 展示脱敏联系方式后四位（`<=4` 位全显）与上次「已付款」资金持有人，跨班长时展示浅黄温和非阻断提醒。
 2. **单屏 7 列 Excel 网格、Tab 2 自家课表隔离与排课复选态状态机 (`useCalendarStore`)**：
    - 网格采用 CSS Grid：`grid-template-columns: 44px repeat(7, minmax(0, 1fr))`；
    - 移动端 30 分钟格固定 `h-[24px]`/`h-[28px]`，小班双格 `h-[54px]`/`h-[56px]`；
@@ -650,7 +652,7 @@ SELECT indexname FROM pg_indexes WHERE schemaname = 'dream'
 1. **Phase 1（DB 迁移与 `dream-core/src/db/` Mapper 层）**：编写并执行 `migration_v011_m3a_m3d_calendar_and_scheduling.sql`（含 `chk_occupancy_30m_grain`、HOLD 二选一 `chk_occupancy_ref`、UTC+8 触发器与代课跨表 `CONSTRAINT TRIGGER`）；在 **`dream-core/src/db/`** 统一落地 `TimeslotMapper`、`TeacherSlotOccupancyMapper`、`SlotOverrideMapper`、`ScheduleBatchTaskMapper` 及 DI 单元测试（覆盖 `dream.` 前缀、12 位短 ID、**小班 18:00–19:00 双格 vs 1v1 18:30 必冲突 409**、双师代课一致触发器拦截、错位 UTC+8 拒绝 `23514`）。
 2. **Phase 2（核心领域服务与 Port 实现）**：在 `dream-core/src/modules/scheduling/` 实现 `CalendarGridService`（外接裁剪、7 色 `TEAL_GROUP` 投影、1v1 优先覆盖小班算法）、`SlotOverrideService`、`SchedulingEngineService`（1v1 临约/固定位/小班批量/2 步合 1 步必填 `idempotencyKey` + Step 0 短路 + 同参异 key 双击仅落一笔 PAID 单）、`ScheduleHoldService`（双格拆 2 行、`hasActiveHolds`）；实现 M1B `TeacherScheduleQueryPort` 与 M2 `OrderDeductionPort` 对接，补齐 2-B 跨调价、离职日、防误杀、学员行锁并发与 IDOR 单测。
 3. **Phase 3（Backend HTTP API & TaskRelay Jobs）**：实现 `calendar.routes.ts` / `scheduling.routes.ts` 及 `dream-worker` 中 `pollLeaveAndHold.job.ts` / `dailyMaintenanceCleanup.job.ts`（`UTC+8` 90 天清理）对接。
-4. **Phase 4（Frontend 视图与 UI 门禁）**：实现 `/calendar`（含复选态与小班专属周课表）、`/dispatch/today`、`/scheduling/availability` 与 `components/ui/` 抽屉；全量通过 `npm run audit:ui --workspace=@topeetop/dream-frontend` 与 Playwright 核心排课/撞课 E2E。
+4. **Phase 4（Frontend 视图与 UI 门禁）**：实现 `/calendar`（含复选态与小班专属周课表）、`/dispatch/today`、`/scheduling/availability` 与 `components/ui/` 抽屉（含空闲格代约/快速录单抽屉接入 `GET /scheduling/student-candidates` 与 M2 `verification-summary` 核验条）；全量通过 `npm run audit:ui --workspace=@topeetop/dream-frontend` 与 Playwright 核心排课/撞课 E2E。
 
 ---
 
@@ -663,7 +665,7 @@ SELECT indexname FROM pg_indexes WHERE schemaname = 'dream'
 4. **输入校验与防注入**：Controller 层执行严格 Zod Schema 校验（如 `count: 1..4`、日期格式 `YYYY-MM-DD`、`slotStartAt` 30 分钟整点校验），Mapper 100% 使用参数化 SQL `$1, $2...`。
 5. **越权写入防护**：禁止前端传入 `holder_account_id` 或 `price_tier_points` 覆盖已购 TS 财务快照；2 步合 1 步快速录单由服务端校验并派生快照。
 6. **并发防重放与幂等**：`TaskRelay` 派发携带 `x-relay-scheduled-time` 与幂等任务键；`POST /scheduling/quick-book-and-order` **强制要求前端传入确定性 `idempotencyKey`**（如基于 `(operatorId, studentId, teacherId, lessonDate, slotStartAt, count)` 动作请求键），事务 Step 0 短路 + `uq_schedule_batch_idempotency` + 同事务 `teacher_slot_occupancies` 物理占格唯一键冲突整体回滚联合防止重复 `PAID` 建单；`POST /scheduling/batches` 支持可选 `idempotencyKey`。
-7. **隐私最小化**：老师/班长日历格严禁输出学员中文小名；家长小班投影严禁返回 `G-HOLD`、待排池、在读人数或同学名单。
+7. **隐私最小化**：老师/班长日历格严禁输出学员中文小名；家长小班投影严禁返回 `G-HOLD`、待排池、在读人数或同学名单；`GET /scheduling/student-candidates` 严禁返回任何联系方式或历史持有人字段，仅支持 `>=3` 字符规范英文名前缀检索且上限 `10` 条（禁止按手机号/微信号后四位或中文小名反搜），选中后由 M2 `verification-summary` 单学员脱敏返回且禁止落入 L3 缓存。
 8. **CORS 与传输安全**：遵循 `dream-backend` 统一 HTTPS 与受控源白名单配置。
 9. **依赖与构建安全**：不引入额外调度/缓存三方库，后端构建经 `esbuild --minify` + `javascript-obfuscator` 处理。
 

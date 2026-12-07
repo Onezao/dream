@@ -56,6 +56,16 @@ export interface UpdateAutoRenewalOrderDbInput {
   forceSubmitReason?: string | null;
 }
 
+export interface LatestPaidHolderRecord {
+  orderId: string;
+  holderAccountId: string;
+}
+
+interface LatestPaidHolderRow extends QueryResultRow {
+  id: string;
+  holder_account_id: string;
+}
+
 function toDate(val: Date | string): Date {
   return val instanceof Date ? val : new Date(val);
 }
@@ -458,5 +468,31 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
       client
     );
     return rows.length;
+  }
+
+  /**
+   * Finds the latest PAID 1v1 order holder account for a student profile.
+   */
+  async findLatestPaidOneOnOneByStudent(
+    studentProfileId: string,
+    client?: PoolClient
+  ): Promise<LatestPaidHolderRecord | null> {
+    const sql = `
+      SELECT id, holder_account_id
+      FROM ${this.fullTableName}
+      WHERE student_profile_id = $1
+        AND order_kind = 'ONE_ON_ONE'
+        AND status = 'PAID'
+      ORDER BY updated_at DESC, id DESC
+      LIMIT 1;
+    `;
+    const row = await this.executeQuerySingle<LatestPaidHolderRow>(sql, [studentProfileId], client);
+    if (!row) {
+      return null;
+    }
+    return {
+      orderId: row.id,
+      holderAccountId: row.holder_account_id,
+    };
   }
 }

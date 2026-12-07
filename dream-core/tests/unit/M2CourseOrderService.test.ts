@@ -13,6 +13,7 @@ import {
   CourseOrderRecord,
   CourseOrderService,
   EntityStateLogMapper,
+  MonitorProfileMapper,
   OrderActorContext,
   OrderTeacherPricingPort,
   PriceTierMapper,
@@ -666,5 +667,209 @@ describe('CourseOrderService', () => {
       'stu000000001'
     );
     expect(res).toEqual({ effectiveLessonCount: 16, referenceLeaveQuota: 2 });
+  });
+
+  it('CourseOrderMapper.findLatestPaidOneOnOneByStudent queries PAID 1v1 order ordered by updated_at DESC, id DESC', async () => {
+    const getOne = jest.fn().mockResolvedValueOnce({
+      id: 'ordPaid00001',
+      holder_account_id: 'accMon000002',
+    });
+    const db = { getOne } as unknown as DatabaseService;
+    const mapper = new CourseOrderMapper(db);
+
+    const latest = await mapper.findLatestPaidOneOnOneByStudent('stu000000001');
+    expect(latest).toEqual({
+      orderId: 'ordPaid00001',
+      holderAccountId: 'accMon000002',
+    });
+    const [sql, params] = getOne.mock.calls[0];
+    expect(sql).toContain('FROM dream.course_orders');
+    expect(sql).toContain("order_kind = 'ONE_ON_ONE'");
+    expect(sql).toContain("status = 'PAID'");
+    expect(sql).toContain('ORDER BY updated_at DESC, id DESC');
+    expect(sql).toContain('LIMIT 1');
+    expect(params).toEqual(['stu000000001']);
+  });
+
+  it('searchStudentCandidates validates >=3 chars, forbids non-monitor/admin, and returns up to 10 candidates without PII', async () => {
+    const studentProfileMapper = {
+      searchOrderCandidatesByNickname: jest.fn().mockResolvedValue([
+        { id: 'stu000000001', nickname: 'AliceZ', status: 'ACTIVE' },
+        { id: 'stu000000002', nickname: 'AliceTrial', status: 'UNBOUND' },
+      ]),
+    } as unknown as StudentProfileMapper;
+    const service = new CourseOrderService({ studentProfileMapper });
+
+    const parentActor: OrderActorContext = { accountId: 'accParent001', role: 'PARENT' };
+    await expect(service.searchStudentCandidates('Ali', parentActor)).rejects.toMatchObject({
+      statusCode: 403,
+      errorCode: 'FORBIDDEN',
+    });
+
+    const monitorActor: OrderActorContext = { accountId: 'accMonitor01', role: 'MONITOR' };
+    await expect(service.searchStudentCandidates('Al', monitorActor)).rejects.toMatchObject({
+      statusCode: 400,
+      errorCode: 'VALIDATION_FAILED',
+    });
+
+    const res = await service.searchStudentCandidates('  Ali ', monitorActor);
+    expect(studentProfileMapper.searchOrderCandidatesByNickname).toHaveBeenCalledWith('Ali', 10);
+    expect(res.items).toHaveLength(2);
+    expect(res.items[0]).toEqual({ id: 'stu000000001', nickname: 'AliceZ', status: 'ACTIVE' });
+    expect((res.items[0] as unknown as Record<string, unknown>).contactInfo).toBeUndefined();
+    expect((res.items[0] as unknown as Record<string, unknown>).contactMask).toBeUndefined();
+  });
+
+  it('getStudentOrderVerificationSummary masks contactInfo (including <=4 chars), rejects ARCHIVED/deleted, and classifies latest PAID holder', async () => {
+    const monitorActor: OrderActorContext = { accountId: 'accMonSelf01', role: 'MONITOR' };
+    const adminActorLocal: OrderActorContext = { accountId: 'accAdm000001', role: 'ADMIN' };
+    const adminAccountPort: AdminAccountPort = {
+      getPermanentMasterAdminAccountId: jest.fn().mockResolvedValue('accMasterAdm'),
+    };
+
+    // 1) >4 chars contact + other monitor holder => isCrossMonitor = true
+    const studentMapper1 = {
+      findById: jest.fn().mockResolvedValue(
+        makeStudent({ id: 'stu000000001', nickname: 'AliceZ', status: 'ACTIVE', contactInfo: '13800138000' })
+      ),
+    } as unknown as StudentProfileMapper;
+    const orderMapper1 = {
+      findLatestPaidOneOnOneByStudent: jest.fn().mockResolvedValue({
+        orderId: 'ordPaidOther',
+        holderAccountId: 'accMonOther1',
+      }),
+    } as unknown as CourseOrderMapper;
+    const monitorMapper1 = {
+      findByAccountId: jest.fn().mockResolvedValue({
+        id: 'monOther0001',
+        accountId: 'accMonOther1',
+        displayName: 'Mia',
+      }),
+    } as unknown as MonitorProfileMapper;
+
+    const svc1 = new CourseOrderService({
+      studentProfileMapper: studentMapper1,
+      courseOrderMapper: orderMapper1,
+      monitorProfileMapper: monitorMapper1,
+      adminAccountPort,
+    });
+    const res1 = await svc1.getStudentOrderVerificationSummary('stu000000001', monitorActor);
+    expect(res1).toEqual({
+      studentProfileId: 'stu000000001',
+      nickname: 'AliceZ',
+      status: 'ACTIVE',
+      contactMask: '****8000',
+      lastPaidHolderType: 'MONITOR',
+      lastPaidHolderName: 'Mia',
+      isCrossMonitor: true,
+    });
+
+    // 2) <=4 chars contact ('wx9' and 'ab12') + self monitor holder => isCrossMonitor = false
+    const studentMapper2 = {
+      findById: jest
+        .fn()
+        .mockResolvedValueOnce(
+          makeStudent({ id: 'stu000000002', status: 'UNBOUND', contactInfo: 'wx9' })
+        )
+        .mockResolvedValueOnce(
+          makeStudent({ id: 'stu000000003', status: 'ACTIVE', contactInfo: 'ab12' })
+        ),
+    } as unknown as StudentProfileMapper;
+    const orderMapper2 = {
+      findLatestPaidOneOnOneByStudent: jest.fn().mockResolvedValue({
+        orderId: 'ordPaidSelf',
+        holderAccountId: 'accMonSelf01',
+      }),
+    } as unknown as CourseOrderMapper;
+    const monitorMapper2 = {
+      findByAccountId: jest.fn().mockResolvedValue({
+        id: 'monSelf00001',
+        accountId: 'accMonSelf01',
+        displayName: 'Leo',
+      }),
+    } as unknown as MonitorProfileMapper;
+
+    const svc2 = new CourseOrderService({
+      studentProfileMapper: studentMapper2,
+      courseOrderMapper: orderMapper2,
+      monitorProfileMapper: monitorMapper2,
+      adminAccountPort,
+    });
+    const resShort3 = await svc2.getStudentOrderVerificationSummary('stu000000002', monitorActor);
+    expect(resShort3.contactMask).toBe('wx9');
+    expect(resShort3.lastPaidHolderType).toBe('MONITOR');
+    expect(resShort3.lastPaidHolderName).toBe('Leo');
+    expect(resShort3.isCrossMonitor).toBe(false);
+
+    const resShort4 = await svc2.getStudentOrderVerificationSummary('stu000000003', monitorActor);
+    expect(resShort4.contactMask).toBe('ab12');
+
+    // 3) Platform direct holder (permanent master admin OR missing monitor profile)
+    const orderMapperPlatform = {
+      findLatestPaidOneOnOneByStudent: jest
+        .fn()
+        .mockResolvedValueOnce({ orderId: 'ordPlat1', holderAccountId: 'accMasterAdm' })
+        .mockResolvedValueOnce({ orderId: 'ordPlat2', holderAccountId: 'accOrphanMon' }),
+    } as unknown as CourseOrderMapper;
+    const monitorMapperMissing = {
+      findByAccountId: jest.fn().mockResolvedValue(null),
+    } as unknown as MonitorProfileMapper;
+    const svcPlatform = new CourseOrderService({
+      studentProfileMapper: studentMapper1,
+      courseOrderMapper: orderMapperPlatform,
+      monitorProfileMapper: monitorMapperMissing,
+      adminAccountPort,
+    });
+
+    const resPlatMaster = await svcPlatform.getStudentOrderVerificationSummary(
+      'stu000000001',
+      monitorActor
+    );
+    expect(resPlatMaster.lastPaidHolderType).toBe('PLATFORM');
+    expect(resPlatMaster.lastPaidHolderName).toBeNull();
+    expect(resPlatMaster.isCrossMonitor).toBe(true);
+
+    const resPlatFallback = await svcPlatform.getStudentOrderVerificationSummary(
+      'stu000000001',
+      adminActorLocal
+    );
+    expect(resPlatFallback.lastPaidHolderType).toBe('PLATFORM');
+    expect(resPlatFallback.lastPaidHolderName).toBeNull();
+    expect(resPlatFallback.isCrossMonitor).toBe(false);
+
+    // 4) No PAID history (e.g. only PENDING_CONFIRM / CANCELLED ignored) => NONE, isCrossMonitor = false
+    const orderMapperNone = {
+      findLatestPaidOneOnOneByStudent: jest.fn().mockResolvedValue(null),
+    } as unknown as CourseOrderMapper;
+    const svcNone = new CourseOrderService({
+      studentProfileMapper: studentMapper1,
+      courseOrderMapper: orderMapperNone,
+      monitorProfileMapper: monitorMapperMissing,
+    });
+    const resNone = await svcNone.getStudentOrderVerificationSummary('stu000000001', monitorActor);
+    expect(resNone.lastPaidHolderType).toBe('NONE');
+    expect(resNone.lastPaidHolderName).toBeNull();
+    expect(resNone.isCrossMonitor).toBe(false);
+
+    // 5) ARCHIVED / deleted / missing student => 404 STUDENT_NOT_FOUND
+    const studentMapperMissing = {
+      findById: jest
+        .fn()
+        .mockResolvedValueOnce(makeStudent({ status: 'ARCHIVED' }))
+        .mockResolvedValueOnce(makeStudent({ deletedAt: new Date() }))
+        .mockResolvedValueOnce(null),
+    } as unknown as StudentProfileMapper;
+    const svcMissing = new CourseOrderService({
+      studentProfileMapper: studentMapperMissing,
+    });
+    await expect(
+      svcMissing.getStudentOrderVerificationSummary('stu000000001', monitorActor)
+    ).rejects.toMatchObject({ statusCode: 404, errorCode: 'STUDENT_NOT_FOUND' });
+    await expect(
+      svcMissing.getStudentOrderVerificationSummary('stu000000001', monitorActor)
+    ).rejects.toMatchObject({ statusCode: 404, errorCode: 'STUDENT_NOT_FOUND' });
+    await expect(
+      svcMissing.getStudentOrderVerificationSummary('stu000000001', monitorActor)
+    ).rejects.toMatchObject({ statusCode: 404, errorCode: 'STUDENT_NOT_FOUND' });
   });
 });

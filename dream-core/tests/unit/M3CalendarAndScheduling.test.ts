@@ -822,4 +822,108 @@ describe('TeacherScheduleQueryAdapter', () => {
       '7': [],
     });
   });
+
+  it('SchedulingEngineService.searchStudentCandidates validates >=3 chars and returns availableLessonCount and 1V1/HOLD/GROUP conflicts without PII', async () => {
+    const studentProfileMapper = {
+      searchOrderCandidatesByNickname: jest.fn().mockResolvedValue([
+        { id: 'stu_1v1', nickname: 'Ali1v1', status: 'ACTIVE' },
+        { id: 'stu_hold', nickname: 'AliHold', status: 'ACTIVE' },
+        { id: 'stu_grp', nickname: 'AliGrp', status: 'ACTIVE' },
+        { id: 'stu_ok', nickname: 'AliOk', status: 'UNBOUND' },
+      ]),
+    };
+    const timeslotMapper = {
+      listUnscheduledSummaryByStudent: jest.fn().mockImplementation(async (sid: string) => {
+        if (sid === 'stu_1v1') {
+          return [{ lessonCount: 3 }, { lessonCount: 2 }];
+        }
+        if (sid === 'stu_ok') {
+          return [{ lessonCount: 4 }];
+        }
+        return [];
+      }),
+      hasStudent1v1Conflict: jest.fn().mockImplementation(async (sid: string) => sid === 'stu_1v1'),
+      findGroupLessonsByClassIdsInRange: jest
+        .fn()
+        .mockImplementation(async (classIds: string[]) => {
+          if (classIds.includes('cls_overlap')) {
+            return [{ lessonDate: '2026-12-08', slotStartAt: '09:00' }];
+          }
+          return [];
+        }),
+    };
+    const occupancyMapper = {
+      hasStudent1v1HoldConflict: jest
+        .fn()
+        .mockImplementation(async (sid: string) => sid === 'stu_hold'),
+    };
+    const classStudentMapper = {
+      listActiveClassIdsByStudent: jest.fn().mockImplementation(async (sid: string) => {
+        if (sid === 'stu_grp') {
+          return ['cls_overlap'];
+        }
+        return [];
+      }),
+    };
+
+    const engine = new SchedulingEngineService({
+      studentProfileMapper: studentProfileMapper as never,
+      timeslotMapper: timeslotMapper as never,
+      occupancyMapper: occupancyMapper as never,
+      classStudentMapper: classStudentMapper as never,
+    });
+
+    const actor = { accountId: 'acc_mon_1', role: 'MONITOR' as const, monitorProfileId: 'mon_1' };
+
+    await expect(
+      engine.searchStudentCandidates(
+        { q: 'Al', lessonDate: '2026-12-08', slotStartAt: '09:30', count: 2 },
+        actor
+      )
+    ).rejects.toMatchObject({ statusCode: 400, errorCode: 'VALIDATION_FAILED' });
+
+    const res = await engine.searchStudentCandidates(
+      { q: 'Ali', lessonDate: '2026-12-08', slotStartAt: '09:30', count: 2 },
+      actor
+    );
+
+    expect(res.items).toEqual([
+      {
+        id: 'stu_1v1',
+        nickname: 'Ali1v1',
+        status: 'ACTIVE',
+        availableLessonCount: 5,
+        hasSlotConflict: true,
+      },
+      {
+        id: 'stu_hold',
+        nickname: 'AliHold',
+        status: 'ACTIVE',
+        availableLessonCount: 0,
+        hasSlotConflict: true,
+      },
+      {
+        id: 'stu_grp',
+        nickname: 'AliGrp',
+        status: 'ACTIVE',
+        availableLessonCount: 0,
+        hasSlotConflict: true,
+      },
+      {
+        id: 'stu_ok',
+        nickname: 'AliOk',
+        status: 'UNBOUND',
+        availableLessonCount: 4,
+        hasSlotConflict: false,
+      },
+    ]);
+
+    for (const item of res.items) {
+      const record = item as unknown as Record<string, unknown>;
+      expect(record.contactInfo).toBeUndefined();
+      expect(record.contactMask).toBeUndefined();
+      expect(record.lastPaidHolderType).toBeUndefined();
+      expect(record.lastPaidHolderName).toBeUndefined();
+    }
+  });
 });

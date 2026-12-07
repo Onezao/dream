@@ -1,9 +1,11 @@
 /** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
 
 import type { FastifyReply, FastifyRequest } from 'fastify';
+import type { z } from 'zod';
 import { ApiError } from '@topeetop/shared-core';
 import {
   SchedulingEngineService,
+  SearchSchedulingStudentCandidatesQuerySchema,
   SlotOverrideMapper,
   StudentProfileMapper,
   TeacherProfileMapper,
@@ -285,5 +287,12 @@ export class SchedulingController {
     const params = request.params as { id: string };
     const timeslot = await this.schedulingEngineService.unscheduleTimeslot(params.id, actor);
     return reply.status(200).send({ timeslot });
+  };
+
+  searchStudentCandidates = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    const actor = this.buildActor(request);
+    const query = request.query as z.input<typeof SearchSchedulingStudentCandidatesQuerySchema>;
+    const data = await this.schedulingEngineService.searchStudentCandidates(query, actor);
+    return reply.status(200).send({ data });
   };
 }

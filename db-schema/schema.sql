@@ -107,6 +107,10 @@ CREATE INDEX IF NOT EXISTS idx_student_profiles_unbound_archive_scan
 ON dream.student_profiles (status, created_at, reactivated_at, last_trial_ts_settled_at)
 WHERE status = 'UNBOUND' AND deleted_at IS NULL;
 
+CREATE INDEX IF NOT EXISTS idx_student_profiles_nickname_prefix
+ON dream.student_profiles (LOWER(nickname) text_pattern_ops)
+WHERE deleted_at IS NULL AND status IN ('ACTIVE', 'UNBOUND');
+
 CREATE TABLE IF NOT EXISTS dream.student_profile_status_logs (
     id VARCHAR(12) PRIMARY KEY,
     student_profile_id VARCHAR(12) NOT NULL REFERENCES dream.student_profiles(id),
@@ -475,3 +479,13 @@ WHERE status = 'ACTIVE';
 
 CREATE INDEX IF NOT EXISTS idx_learning_progress_target
 ON dream.learning_progress (target_type, target_id, status, sort_order ASC);
+
+-- Synced from migration_v017_m2a_student_search_verification.sql (course_orders created in migration_v010)
+DO $$
+BEGIN
+    IF to_regclass('dream.course_orders') IS NOT NULL THEN
+        CREATE INDEX IF NOT EXISTS idx_course_orders_student_paid_latest
+        ON dream.course_orders (student_profile_id, updated_at DESC, id DESC)
+        WHERE order_kind = 'ONE_ON_ONE' AND status = 'PAID';
+    END IF;
+END $$;

@@ -1,6 +1,6 @@
 /** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
 
-import { request } from './auth';
+import { request, type ApiResponse } from './auth';
 import type { TimeslotDto } from './orders';
 
 export type SchedulingBatchMode = 'TEMP_1V1' | 'FIXED_4W' | 'GROUP_4W' | 'GROUP_MAKEUP';
@@ -59,6 +59,32 @@ export interface QuickBookAndOrderResult {
   priceTierPoints: number;
   crossGroup: boolean;
   idempotent: boolean;
+}
+
+export interface SchedulingStudentCandidateDto {
+  id: string;
+  nickname: string;
+  status: 'ACTIVE' | 'UNBOUND';
+  availableLessonCount: number;
+  hasSlotConflict: boolean;
+}
+
+export async function searchSchedulingStudentCandidates(params: {
+  q: string;
+  lessonDate: string;
+  slotStartAt: string;
+  count: number;
+}): Promise<{ items: SchedulingStudentCandidateDto[] }> {
+  const qs = new URLSearchParams({
+    q: params.q,
+    lessonDate: params.lessonDate,
+    slotStartAt: params.slotStartAt,
+    count: String(params.count),
+  });
+  const res = await request<ApiResponse<{ items: SchedulingStudentCandidateDto[] }>>(
+    `/api/dream/v1/scheduling/student-candidates?${qs.toString()}`
+  );
+  return res.data!;
 }
 
 export function getAvailabilityBoard(params: {

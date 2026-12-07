@@ -19,7 +19,9 @@ import {
   ParentRenewalActionSchema,
   RaiseDeductionDisputeSchema,
   ReallocateCreditsSchema,
+  SearchOrderStudentCandidatesQuerySchema,
   ShortIdSchema,
+  StudentVerificationSummaryParamsSchema,
   TimeslotMapper,
   UpdateAutoRenewalOrderSchema,
 } from '@topeetop/dream-core';
@@ -120,6 +122,28 @@ export const ordersRoutes: FastifyPluginAsync<OrdersRouteOptions> = async (
       },
     },
     controller.transferCredits
+  );
+
+  server.get(
+    '/orders/student-candidates',
+    {
+      preHandler: [requireRole(['admin', 'monitor'])],
+      schema: {
+        querystring: SearchOrderStudentCandidatesQuerySchema,
+      },
+    },
+    controller.searchStudentCandidates
+  );
+
+  server.get(
+    '/orders/students/:studentId/verification-summary',
+    {
+      preHandler: [requireRole(['admin', 'monitor'])],
+      schema: {
+        params: StudentVerificationSummaryParamsSchema,
+      },
+    },
+    controller.getStudentVerificationSummary
   );
 
   // ==========================================

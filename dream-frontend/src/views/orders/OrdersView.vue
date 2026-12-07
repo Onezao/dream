@@ -17,12 +17,16 @@ import {
   type DreamSelectOption,
 } from '../../components/ui';
 import { parseApiFormError } from '../../utils/apiError';
+import { createControlledStudentPicker } from '../../utils/controlledStudentPicker';
+import StudentVerificationCard from '../../components/orders/StudentVerificationCard.vue';
 import {
   cancelOrder,
   confirmOrderPayment,
   createGroupOrder,
   createOneOnOneOrder,
+  getStudentOrderVerificationSummary,
   listOrders,
+  searchOrderStudentCandidates,
   transferCredits,
   type CourseOrderDto,
   type OrderKind,
@@ -364,10 +368,33 @@ const createForm = ref({
   proofKeys: [] as string[],
 });
 
+const studentPicker = createControlledStudentPicker({
+  dynamicOptions: studentOptions,
+  fetchCandidates: async (q: string) => {
+    const res = await searchOrderStudentCandidates(q);
+    return res.items.slice(0, 10).map((item) => ({
+      value: item.id,
+      label: item.nickname,
+      description: item.status === 'UNBOUND' ? t('orders.trialTag') : undefined,
+    }));
+  },
+  fetchVerification: getStudentOrderVerificationSummary,
+  messages: {
+    emptyDynamicGuide: t('orders.studentEmptyGuide'),
+    minLengthHint: t('orders.studentSearchMinLength'),
+    noMatchText: t('orders.studentSearchNoMatch'),
+  },
+});
+
 const selectedStudent = computed(() =>
   students.value.find((s) => s.id === createForm.value.studentProfileId)
 );
-const isTrialStudent = computed(() => selectedStudent.value?.status === 'UNBOUND');
+const isTrialStudent = computed(
+  () =>
+    studentPicker.verificationSummary.value?.status === 'UNBOUND' ||
+    studentPicker.selectedOptionCache.value?.status === 'UNBOUND' ||
+    selectedStudent.value?.status === 'UNBOUND'
+);
 
 const selectedGroupClass = computed(() =>
   classesList.value.find((c) => c.id === createForm.value.classId)
@@ -423,10 +450,12 @@ function openCreateSheet(): void {
   createModalError.value = '';
   createFieldErrors.value = {};
   createKind.value = 'ONE_ON_ONE';
+  studentPicker.reset();
   const defaultTier = priceTiers.value.find((pt) => pt.status === 'ACTIVE');
   const defaultExpected = defaultTier ? defaultTier.points * 8 : 144;
+  const firstStudentId = studentOptions.value[0]?.value ? String(studentOptions.value[0].value) : '';
   createForm.value = {
-    studentProfileId: studentOptions.value[0]?.value ? String(studentOptions.value[0].value) : '',
+    studentProfileId: firstStudentId,
     classId: classOptions.value[0]?.value ? String(classOptions.value[0].value) : '',
     intendedTeacherProfileId: '',
     items: [{ priceTierId: defaultTier?.id ?? '', lessonCount: 8 }],
@@ -439,6 +468,9 @@ function openCreateSheet(): void {
     proofKeys: [],
   };
   showCreateSheet.value = true;
+  if (firstStudentId) {
+    void studentPicker.handleSelectStudent(firstStudentId);
+  }
 }
 
 function addTierRow(): void {
@@ -530,6 +562,7 @@ async function submitCreateOrder(): Promise<void> {
       });
     }
     showCreateSheet.value = false;
+    studentPicker.reset();
     await fetchOrders();
   } catch (err) {
     const parsed = parseApiFormError(err);
@@ -865,6 +898,7 @@ function goDeductions(): void {
       v-model:visible="showCreateSheet"
       :title="t('orders.createSheetTitle')"
       :error-message="createModalError"
+      @close="studentPicker.reset()"
     >
       <div class="space-y-3">
         <!-- Section 1: Student & Kind -->
@@ -900,11 +934,26 @@ function goDeductions(): void {
           <template v-if="createKind === 'ONE_ON_ONE'">
             <DreamDrawerSelect
               v-model="createForm.studentProfileId"
+              variant="field"
               :label="t('orders.studentLabel')"
               :placeholder="t('orders.selectStudentPlaceholder')"
-              :options="studentOptions"
+              :options="studentPicker.activeOptions.value"
+              :selected-label-fallback="studentPicker.selectedLabel.value"
+              :search-hint="studentPicker.searchHint.value"
+              :search-loading="studentPicker.searchLoading.value"
+              :empty-text="studentPicker.emptyText.value"
+              :search-placeholder="t('orders.studentSearchPlaceholder')"
               :error="createFieldErrors.studentProfileId"
               searchable
+              remote-search
+              @search="studentPicker.handleSearchChange"
+              @change="(val) => studentPicker.handleSelectStudent(val)"
+            />
+            <StudentVerificationCard
+              :visible="Boolean(createForm.studentProfileId)"
+              :summary="studentPicker.verificationSummary.value"
+              :loading="studentPicker.verificationLoading.value"
+              :error="studentPicker.verificationError.value"
             />
             <p
               v-if="isTrialStudent"

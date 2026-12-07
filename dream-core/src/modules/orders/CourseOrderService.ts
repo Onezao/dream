@@ -13,6 +13,7 @@ import { CourseOrderProofMapper } from '../../db/CourseOrderProofMapper.js';
 import { CourseOrderReallocationLogMapper } from '../../db/CourseOrderReallocationLogMapper.js';
 import { EntityStateLogMapper } from '../../db/EntityStateLogMapper.js';
 import { PriceTierMapper } from '../../db/PriceTierMapper.js';
+import { MonitorProfileMapper } from '../../db/MonitorProfileMapper.js';
 import { StudentProfileMapper } from '../../db/StudentProfileMapper.js';
 import { TimeslotMapper } from '../../db/TimeslotMapper.js';
 import type { ClassOrderLockPort } from '../classes/classes.types.js';
@@ -33,9 +34,11 @@ import {
   CreateOneOnOneOrderSchema,
   CreatePaidTempOrderParams,
   CreatePaidTempOrderResult,
+  LastPaidHolderType,
   OrderActorContext,
   OrderDeductionPort,
   OrderSnapshotItem,
+  OrderStudentCandidateDto,
   ParentRenewalActionInput,
   ParentRenewalActionSchema,
   ProofUploaderRole,
@@ -43,6 +46,9 @@ import {
   ReallocateCreditsSchema,
   ReallocationSliceDetail,
   ReferenceLeaveQuotaResult,
+  SearchOrderStudentCandidatesQuerySchema,
+  StudentOrderVerificationSummaryDto,
+  StudentVerificationSummaryParamsSchema,
   TimeslotRecord,
   UpdateAutoRenewalOrderInput,
   UpdateAutoRenewalOrderSchema,
@@ -198,6 +204,20 @@ export function computeReferenceLeaveQuota(effectiveLessonCount: number): number
   return Math.floor(effectiveLessonCount * LEAVE_QUOTA_RATIO);
 }
 
+/**
+ * Masks a student contact string to reveal only the last 4 characters when longer than 4 chars.
+ */
+export function maskContactLast4(contactInfo: string | null | undefined): string | null {
+  const trimmed = (contactInfo ?? '').trim();
+  if (!trimmed) {
+    return null;
+  }
+  if (trimmed.length <= 4) {
+    return trimmed;
+  }
+  return `****${trimmed.slice(-4)}`;
+}
+
 export interface CourseOrderServiceDeps {
   db?: DatabaseService;
   courseOrderMapper?: CourseOrderMapper;
@@ -208,6 +228,7 @@ export interface CourseOrderServiceDeps {
   entityStateLogMapper?: EntityStateLogMapper;
   priceTierMapper?: PriceTierMapper;
   studentProfileMapper?: StudentProfileMapper;
+  monitorProfileMapper?: MonitorProfileMapper;
   auditLogMapper?: AuditLogMapper;
   classOrderLockPort?: ClassOrderLockPort;
   scheduleHoldPort?: ScheduleHoldPort;
@@ -231,6 +252,7 @@ export class CourseOrderService implements OrderDeductionPort {
   private readonly entityStateLogMapper: EntityStateLogMapper;
   private readonly priceTierMapper: PriceTierMapper;
   private readonly studentProfileMapper: StudentProfileMapper;
+  private readonly monitorProfileMapper: MonitorProfileMapper;
   private readonly auditLogMapper: AuditLogMapper;
   private readonly classOrderLockPort?: ClassOrderLockPort;
   private readonly scheduleHoldPort: ScheduleHoldPort;
@@ -251,6 +273,7 @@ export class CourseOrderService implements OrderDeductionPort {
     this.entityStateLogMapper = deps.entityStateLogMapper ?? new EntityStateLogMapper(deps.db);
     this.priceTierMapper = deps.priceTierMapper ?? new PriceTierMapper(deps.db);
     this.studentProfileMapper = deps.studentProfileMapper ?? new StudentProfileMapper(deps.db);
+    this.monitorProfileMapper = deps.monitorProfileMapper ?? new MonitorProfileMapper(deps.db);
     this.auditLogMapper = deps.auditLogMapper ?? new AuditLogMapper(deps.db);
     this.classOrderLockPort = deps.classOrderLockPort;
     this.scheduleHoldPort = deps.scheduleHoldPort ?? new FailClosedScheduleHoldStub();
@@ -1322,6 +1345,123 @@ export class CourseOrderService implements OrderDeductionPort {
       orderId: order.id,
       timeslotIds: timeslots.map((t) => t.id),
       priceTierPoints: effectiveTier.points,
+    };
+  }
+
+  /**
+   * Controlled 1v1 order student candidate prefix search (>= 3 chars, max 10, zero contact PII).
+   */
+  async searchStudentCandidates(
+    rawQuery: string,
+    actor: OrderActorContext
+  ): Promise<{ items: OrderStudentCandidateDto[] }> {
+    if (actor.role !== 'MONITOR' && actor.role !== 'ADMIN') {
+      throw new ApiError(
+        'Only monitors or administrators can search student candidates',
+        403,
+        'FORBIDDEN'
+      );
+    }
+
+    const parsed = SearchOrderStudentCandidatesQuerySchema.safeParse({ q: rawQuery });
+    if (!parsed.success) {
+      throw new ApiError(
+        parsed.error.issues[0]?.message || 'Validation failed',
+        400,
+        'VALIDATION_FAILED'
+      );
+    }
+
+    const items = await this.studentProfileMapper.searchOrderCandidatesByNickname(
+      parsed.data.q,
+      10
+    );
+    return { items };
+  }
+
+  /**
+   * Post-selection masked contact and latest PAID 1v1 holder verification summary.
+   */
+  async getStudentOrderVerificationSummary(
+    studentProfileId: string,
+    actor: OrderActorContext
+  ): Promise<StudentOrderVerificationSummaryDto> {
+    if (actor.role !== 'MONITOR' && actor.role !== 'ADMIN') {
+      throw new ApiError(
+        'Only monitors or administrators can view student verification summary',
+        403,
+        'FORBIDDEN'
+      );
+    }
+
+    const parsed = StudentVerificationSummaryParamsSchema.safeParse({
+      studentId: studentProfileId,
+    });
+    if (!parsed.success) {
+      throw new ApiError(
+        parsed.error.issues[0]?.message || 'Validation failed',
+        400,
+        'VALIDATION_FAILED'
+      );
+    }
+
+    const student = await this.studentProfileMapper.findById(parsed.data.studentId);
+    if (
+      !student ||
+      student.deletedAt !== null ||
+      (student.status !== 'ACTIVE' && student.status !== 'UNBOUND')
+    ) {
+      throw new ApiError('Student profile not found', 404, 'STUDENT_NOT_FOUND');
+    }
+
+    const rawContact = student.contactInfo?.trim() ? student.contactInfo : student.trialContact;
+    const contactMask = maskContactLast4(rawContact);
+
+    const latestPaid = await this.courseOrderMapper.findLatestPaidOneOnOneByStudent(student.id);
+    if (!latestPaid) {
+      return {
+        studentProfileId: student.id,
+        nickname: student.nickname,
+        status: student.status,
+        contactMask,
+        lastPaidHolderType: 'NONE',
+        lastPaidHolderName: null,
+        isCrossMonitor: false,
+      };
+    }
+
+    const masterAdminAccountId = this.adminAccountPort
+      ? await this.adminAccountPort.getPermanentMasterAdminAccountId()
+      : null;
+
+    let lastPaidHolderType: LastPaidHolderType;
+    let lastPaidHolderName: string | null = null;
+    let isCrossMonitor: boolean;
+
+    if (masterAdminAccountId !== null && latestPaid.holderAccountId === masterAdminAccountId) {
+      lastPaidHolderType = 'PLATFORM';
+      isCrossMonitor = actor.role === 'MONITOR';
+    } else {
+      const monitor = await this.monitorProfileMapper.findByAccountId(latestPaid.holderAccountId);
+      if (monitor) {
+        lastPaidHolderType = 'MONITOR';
+        lastPaidHolderName = monitor.displayName;
+        isCrossMonitor =
+          actor.role === 'MONITOR' && latestPaid.holderAccountId !== actor.accountId;
+      } else {
+        lastPaidHolderType = 'PLATFORM';
+        isCrossMonitor = actor.role === 'MONITOR';
+      }
+    }
+
+    return {
+      studentProfileId: student.id,
+      nickname: student.nickname,
+      status: student.status,
+      contactMask,
+      lastPaidHolderType,
+      lastPaidHolderName,
+      isCrossMonitor,
     };
   }
 }

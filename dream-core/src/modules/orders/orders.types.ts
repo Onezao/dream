@@ -166,6 +166,38 @@ export const RaiseDeductionDisputeSchema = z.object({
 });
 export type RaiseDeductionDisputeInput = z.infer<typeof RaiseDeductionDisputeSchema>;
 
+export const SearchOrderStudentCandidatesQuerySchema = z.object({
+  q: z.string().trim().min(3).max(30),
+});
+export type SearchOrderStudentCandidatesQueryInput = z.infer<
+  typeof SearchOrderStudentCandidatesQuerySchema
+>;
+
+export const StudentVerificationSummaryParamsSchema = z.object({
+  studentId: ShortIdSchema,
+});
+export type StudentVerificationSummaryParamsInput = z.infer<
+  typeof StudentVerificationSummaryParamsSchema
+>;
+
+export interface OrderStudentCandidateDto {
+  id: string;
+  nickname: string;
+  status: 'ACTIVE' | 'UNBOUND';
+}
+
+export type LastPaidHolderType = 'MONITOR' | 'PLATFORM' | 'NONE';
+
+export interface StudentOrderVerificationSummaryDto {
+  studentProfileId: string;
+  nickname: string;
+  status: 'ACTIVE' | 'UNBOUND';
+  contactMask: string | null;
+  lastPaidHolderType: LastPaidHolderType;
+  lastPaidHolderName: string | null;
+  isCrossMonitor: boolean;
+}
+
 export interface OrderActorContext {
   accountId: string;
   role: 'ADMIN' | 'MONITOR' | 'PARENT';

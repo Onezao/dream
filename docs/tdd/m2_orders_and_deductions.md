@@ -7,9 +7,9 @@
 | **技术负责人 (Tech Lead)** | @Dream-Architecture |
 | **关联需求 / PRD** | [m2a_course_orders.md](../prd/m2a_course_orders.md) / [m2b_refund_orders.md](../prd/m2b_refund_orders.md) / [Prd-v5.md](../Prd-v5.md) |
 | **关联底座 / 规范 TDD** | [TECHNICAL_MODULE_ARCHITECTURE.md](../TECHNICAL_MODULE_ARCHITECTURE.md) / [infra_shared_foundations.md](./infra_shared_foundations.md) / [m1a_student_profile.md](./m1a_student_profile.md) / [m1b_teacher_and_monitor.md](./m1b_teacher_and_monitor.md) / [m1c_m1e_classes_and_courseware.md](./m1c_m1e_classes_and_courseware.md) |
-| **文档状态** | 已评审定稿 (Approved - 完成两轮红队审查与全部跨模块决策闭环，2026-12-01) |
+| **文档状态** | 已评审定稿 (Approved - 完成两轮红队审查与全部跨模块决策闭环，2026-12-01；2026-12-07 增量同步 M2A 1v1 学员受控检索与核验方案) |
 | **适用工程规范** | [GEMINI.md](../../GEMINI.md) / [TDD_STANDARDS.md](../TDD_STANDARDS.md) / [CODING_STANDARDS.md](../CODING_STANDARDS.md) / [BUSINESS_RULES.md](../BUSINESS_RULES.md) / [GLOSSARY.md](../GLOSSARY.md) / [DESIGN.md](../../DESIGN.md) |
-| **创建与更新日期** | 2026-12-01 (Round-2 红队修复：修正 `TrialStudentService` 事务接线、锁定 `QUICK_BOOKING` 服务端派价/持有人派生、`reserveHolds` 与 `computeOverdueCancelAt` 两步倒置、消除 `holdSkipReason` 与 `timeslots.is_hold` 多真相源、修复改老师同步重算 `renewal_target_key` 与 `29` 位长度、对齐 `ClassOrderLockPort` `FOR UPDATE`、取价入参闭区间及续费/M3D 并发序列化) |
+| **创建与更新日期** | 2026-12-01 (Round-2 红队修复：修正 `TrialStudentService` 事务接线、锁定 `QUICK_BOOKING` 服务端派价/持有人派生、`reserveHolds` 与 `computeOverdueCancelAt` 两步倒置、消除 `holdSkipReason` 与 `timeslots.is_hold` 多真相源、修复改老师同步重算 `renewal_target_key` 与 `29` 位长度、对齐 `ClassOrderLockPort` `FOR UPDATE`、取价入参闭区间及续费/M3D 并发序列化) / 2026-12-07 (增量更新：对齐 [m2a §4.1 / AC-2A-28a](../prd/m2a_course_orders.md)，新增 1v1 购课单学员受控检索 `GET /orders/student-candidates`〔≥3 字符、上限 10 条、含他人激活试课、不含归档/软删〕与单学员选中核验 `GET /orders/students/:studentId/verification-summary`〔服务端脱敏联系方式后四位/≤4 位全显 + 最近一笔 `PAID` 1v1 单持有人 + 跨班长提醒判定〕、增量索引迁移 `migration_v017` 及 `DreamDrawerSelect` 异步检索交互) |
 
 ---
 
@@ -41,16 +41,17 @@ M2 是 Dream 的**资金入口与课次资产生成层**：M2A 负责把线下�
 ## 3. 范围边界 (Scope)
 
 ### ✅ 本期必须交付 (In Scope - V1)
-1. **数据库迁移** `db-schema/migration_v010_m2_orders_and_deductions.sql`：见 §4.5。
-2. **`dream-core`**：`L1` Mapper（一表一 Mapper，继承 `BaseMapper` + DI）、`L2 orders/` 服务（`CourseOrderService`、`AutoRenewalService`、`CreditReallocationService`、`CreditDeductionService`）、`L5` 工作流扩展（`AutoRenewalBatchWorkflow`、`ClassDissolveWorkflow` 接线）与适配器。
-3. **`dream-backend`**：`/api/dream/v1/orders/*`、`/api/dream/v1/deductions/*` 路由；**`dream-worker`**：TaskRelay Cron 注册与 `/internal/jobs/*` 执行器。
-4. **`dream-frontend`**：班长/管理员购课单列表与新建/改单/收款/划转/清退弹窗，家长「我的购课单」，均对位 `prototype/m2a_course_orders.html`、`prototype/m2b_refund_orders.html`。
+1. **数据库迁移** `db-schema/migration_v010_m2_orders_and_deductions.sql` 及增量索引迁移 **`db-schema/migration_v017_m2a_student_search_verification.sql`**：见 §4.5。
+2. **`dream-core`**：`L1` Mapper（一表一 Mapper，继承 `BaseMapper` + DI，扩展 `StudentProfileMapper.searchOrderCandidatesByNickname` 与 `CourseOrderMapper.findLatestPaidOneOnOneByStudent`）、`L2 orders/` 服务（`CourseOrderService` 含学员受控检索与单学员选中核验、`AutoRenewalService`、`CreditReallocationService`、`CreditDeductionService`）、`L5` 工作流扩展（`AutoRenewalBatchWorkflow`、`ClassDissolveWorkflow` 接线）与适配器。
+3. **`dream-backend`**：`/api/dream/v1/orders/*`（含 `/orders/student-candidates` 与 `/orders/students/:studentId/verification-summary`）、`/api/dream/v1/deductions/*` 路由；**`dream-worker`**：TaskRelay Cron 注册与 `/internal/jobs/*` 执行器。
+4. **`dream-frontend`**：班长/管理员购课单列表与新建/改单/收款/划转/清退弹窗（含 1v1 学员选择器默认无兜底、≥3 字符规范英文名检索与选中核对区），家长「我的购课单」，均对位 `prototype/m2a_course_orders.html`、`prototype/m2b_refund_orders.html`。
 
 ### ❌ 本期明确不做 (Out of Scope - V1)
 - M3A/M3D 日历网格渲染、约课与换师内部算法（仅定义 `ScheduleHoldPort` 契约）。
 - M5A/M5B 周转账单与老师周课酬单的内部核算（仅保证 TS 快照与 `holder_id` 语义交接）。
 - 线上支付网关、清退撤销/冲正、多级退款审批、12.5% 请假硬拦截（仅保留 `0.125` 非阻断软参考）。
 - `timeslots` 的排课态扩展字段与调课逻辑（归 M3 TDD；M2 仅建表并写入待排 TS）。
+- 按手机号/微信号后四位反搜学员、按中文小名搜索学员、在候选下拉行批量透出联系方式或超 4 位完整明文。
 
 ---
 
@@ -114,6 +115,7 @@ flowchart TD
     - `cancelOrderWithClient(client, orderId, actorAccountId, reason)`（M3D 固定位替代未传凭证续费单时先对 `dream.course_orders` 执行 `FOR UPDATE`、二次核验 `status === 'PENDING_CONFIRM' && has_proof === false` 后同事务作废并写 `dream.entity_state_logs`，与 10 分钟逾期批处理严格互斥）；
     - `createPaidTempOrderAndMintTimeslots(client, params)`（M3A「2 步合 1 步快速录单」：入参**严格限定**为 `{ studentProfileId, teacherProfileId, slotCount, lessonDateUtc8, actorAccountId, actorRole, proofKeys?, traceId? }`，**严禁**传入 `priceTierPoints` / `receivedPoints` / `holderAccountId`；服务端经 `TeacherPricingQueryPort.getEffectiveTierOnDate` 派生权威价位与 `expectedPoints = receivedPoints = slotCount * points`，按 `actorRole === 'MONITOR' ? actorAccountId : permanentMasterAdminAccountId` 锁定 `holderAccountId`（见 §9 #11），同事务写入 `source='QUICK_BOOKING', status='PAID'` 订单、明细、凭证、`entity_state_logs` 并原子裂变返回 `{ orderId, timeslotIds, priceTierPoints }`）。
   - 对 M3A/M3D 仅依赖 `ScheduleHoldPort`（签名按 `(client, params)` 与 M3 TDD 严丝合缝，人工预占/日历操作过渡期 `isReady() === false` → `503 GUARD_NOT_READY`，自动续费「出单与预占」按 §4.2.3/§4.7 解耦）；对 M4 统一依赖 **`M4NotificationPort`**（对齐 [M4 TDD §4.1 / §9 #3](./m4_notification_center.md)，M4 上线前 `isReady() === false` 时记录结构化 `warn` 安全跳过发信，不阻断购课/续费主事务；上线后 `enqueueInTx` 同事务落盘并在 `COMMIT` 后幂等调用 `flushPostCommit`）。
+- **1v1 学员受控检索与单学员选中核验解耦**：`CourseOrderService` 直接复用 `L1` `StudentProfileMapper`（仅按规范英文名前缀检索全校激活态 `ACTIVE` / `UNBOUND`，严禁返回完整 `contact_info`）与 `CourseOrderMapper`（查最近一笔 `status = 'PAID' AND order_kind = 'ONE_ON_ONE'` 订单）+ `MonitorProfileMapper` / `AdminAccountPort` 解析上次资金持有人显示名，**绝不跨入 `L3 scheduling/`**；M3A 快速录单选中具体学员后复用同一 `GET /orders/students/:studentId/verification-summary` 端点获取核验信息（见 [M3 TDD §4.4](./m3a_m3d_calendar_and_scheduling.md)）。
 - 全部 SQL 仅出现在 `*Mapper`；Service / Workflow 只编排并通过 `executeTx` 共享同一 `client`。
 
 ### 4.2 核心状态机与关键业务时序
@@ -208,6 +210,42 @@ sequenceDiagram
 两者都对「同一学员、同价位档位 + 备课费标记 + 持有人」的待排 TS 取 `SELECT ... FOR UPDATE ... ORDER BY created_at ASC, id ASC`。**锁序协议**：先锁 `student_profiles` 行（升序按 id，划转时双方学员按 id 升序加锁防死锁），再锁 TS 行；订单行仅在需要写切片时按 `order_id` 升序加锁。可用节数不足则整事务回滚并返回 `409 INSUFFICIENT_UNSCHEDULED_LESSONS`。
 - **跨持有人划转留痕**：划转日志 `detail_json` 逐切片强制记录 `{ orderId, holderAccountId, priceTierPoints, extraPrepFeePoints, count }`；主表仅存可空 `primary_holder_account_id`（跨多个资金持有人划转时置 `NULL`）。
 - **划转后清退挂载展示**：A 单划出 2 节至同家庭 B 后，TS 的 `order_id` 仍指向 A 原单（[m2a §4.1b.4](../prd/m2a_course_orders.md)）；后续对 B 发起清退时，`credit_deduction_order_slices.order_id` 仍关联 A 原单，且 A 的 `GET /orders/:id` 切片视图附带展示该切片所属当前学员规范英文名（`deductedStudentNickname`）以保持资金闭环可追溯。
+
+#### 4.2.5 1v1 购课录单学员受控搜索与选中核验时序（拆分防批量枚举）
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Op as 班长 / 管理员
+    participant UI as DreamDrawerSelect (M2A / M3A)
+    participant API as OrdersController
+    participant Svc as CourseOrderService
+    participant SPM as StudentProfileMapper
+    participant COM as CourseOrderMapper
+    participant MPM as MonitorProfileMapper
+
+    Note over UI: 默认列表仅加载操作人既有动态关联学员（无兜底）
+    Op->>UI: 输入 >= 3 个字符规范英文名 (300ms 防抖)
+    UI->>API: GET /api/dream/v1/orders/student-candidates?q={nickname}
+    API->>Svc: searchStudentCandidates(q, actor)
+    Svc->>SPM: searchOrderCandidatesByNickname(prefix, 10)
+    Note over SPM: WHERE deleted_at IS NULL AND status IN ('ACTIVE','UNBOUND')<br/>AND LOWER(nickname) LIKE prefix||'%' LIMIT 10 (无 contact/holder)
+    SPM-->>Svc: 最多 10 条 { id, nickname, status }
+    Svc-->>UI: 200 OK { items } (候选行仅显规范英文名与状态)
+    Op->>UI: 点击选中具体学员 studentId
+    UI->>API: GET /api/dream/v1/orders/students/:studentId/verification-summary
+    API->>Svc: getStudentVerificationSummary(studentId, actor)
+    Svc->>SPM: findById(studentId) (校验未删除且非 ARCHIVED)
+    Svc->>COM: findLatestPaidOneOnOneByStudent(studentId)
+    Note over Svc: 仅取最近一笔 status='PAID' AND order_kind='ONE_ON_ONE'<br/>contact_info >4位脱敏为 '****'+末4位，<=4位全显
+    opt 存在 PAID 记录且持有人非平台直收
+        Svc->>MPM: findByAccountId(holderAccountId)
+    end
+    Svc-->>UI: 200 OK { studentProfileId, nickname, status, contactMask,<br/>lastPaidHolderType, lastPaidHolderName, isCrossMonitor }
+    Note over UI: 表单核对区展示脱敏联系方式与上次持有人；<br/>若 isCrossMonitor=true 展示浅黄温和非阻断提醒（待收款确认后方解锁 M1A 明文）
+```
+
+---
 
 ### 4.3 核心算法与计算规约
 
@@ -324,11 +362,22 @@ export const CreateCreditDeductionSchema = z.object({
 export const RaiseDeductionDisputeSchema = z.object({
   note: z.string().trim().min(1).max(200),
 });
+
+// 1v1 学员受控检索（≥3 字符触发，硬限 10 条，禁止反搜联系方式）
+export const SearchOrderStudentCandidatesQuerySchema = z.object({
+  q: z.string().trim().min(3).max(30),
+});
+
+export const StudentVerificationSummaryParamsSchema = z.object({
+  studentId: ShortIdSchema,
+});
 ```
 
 | 方法 & 路径 | 角色 | 说明 |
 |---|---|---|
-| `POST /orders/one-on-one`、`POST /orders/group` | monitor/admin | 建单（持有人 = 当前收款人；小班仅主理人/管理员） |
+| `GET /orders/student-candidates` | monitor/admin | Query `q`（`3–30` 字符）；按规范英文名前缀（忽略大小写）匹配全校 `ACTIVE` 与 `UNBOUND` 学员（含他人试课，排除 `ARCHIVED` 与软删除），**硬上限 10 条**；响应仅含 `{ items: [{ id, nickname, status }] }`，严禁返回 `contactInfo` / `realName` / `lastPaidHolder` |
+| `GET /orders/students/:studentId/verification-summary` | monitor/admin | 仅在选中具体学员后请求（L4 `NetworkOnly`）；校验 `student_profiles` 未删除且 `status IN ('ACTIVE','UNBOUND')`（否则 `404 STUDENT_NOT_FOUND`）；返回 `{ studentProfileId, nickname, status, contactMask, lastPaidHolderType: 'MONITOR' \| 'PLATFORM' \| 'NONE', lastPaidHolderName, isCrossMonitor }`。**服务端脱敏**：`contactMask` 对 `>4` 位仅吐出 `'****' + last4`，`<=4` 位全部吐出；`lastPaidHolder` 仅取最近一笔 `status = 'PAID' AND order_kind = 'ONE_ON_ONE'`；`isCrossMonitor` 在 `actor.role === 'MONITOR'` 且存在历史持有人（`PLATFORM` 或其他 `MONITOR`）时为 `true` |
+| `POST /orders/one-on-one`、`POST /orders/group` | monitor/admin | 建单（持有人 = 当前收款人；小班仅主理人/管理员；创建 `PENDING_CONFIRM` 不提前解锁 M1A 完整明文） |
 | `GET /orders` | monitor/admin/parent | **Pattern C** 服务端分页（`status` 分段、`LIMIT/OFFSET`、300ms 防抖搜索）；家长端 `WHERE parent_account_id = request.user.id` 且小班单物理排除 |
 | `GET /orders/:id` | 同上 | 详情（家长 DTO 脱敏：不含 `forceReason`、小班单 404） |
 | `POST /orders/:id/confirm-payment`、`/cancel`、`/proofs` | 持有人/管理员 | 幂等确认；作废需 `expectedEditVersion` |
@@ -341,7 +390,7 @@ export const RaiseDeductionDisputeSchema = z.object({
 | `POST /files/upload-url`（复用） | — | `bizType = order_payment_proof / refund_proof`，PDF/图片 `<=10MB` |
 
 #### 核心大写错误码字典（`dream-core` 英文 `ApiError` → 前端 `errors.<CODE>`）
-`VALIDATION_FAILED`、`ORDER_NOT_FOUND`、`ORDER_STATE_CHANGED`、`RENEWAL_TARGET_CONFLICT`、`FORBIDDEN_NOT_HOLDER`、`PRICE_CALCULATION_MISMATCH`、`FORCE_REASON_REQUIRED`、`TRIAL_ORDER_FORCE_SUBMIT_FORBIDDEN`、`TRIAL_ORDER_LESSON_LIMIT`、`ORDER_POINTS_TOO_LOW_FOR_LESSONS`、`CLASS_NOT_ORDERABLE`、`TEACHER_RESIGN_DATE_CONFLICT`、`PROOF_LIMIT_EXCEEDED`、`PROOF_DUPLICATE_KEY`、`INSUFFICIENT_UNSCHEDULED_LESSONS`、`REALLOCATION_TARGET_INVALID`、`DEDUCTION_FUTURE_SLOTS_BLOCKING`、`DEDUCTION_CONFIRM_MISMATCH`、`DEDUCTION_PROOF_REQUIRED`、`DEDUCTION_HOLDER_FORBIDDEN`、`DISPUTE_NOT_ALLOWED`、`DISPUTE_WINDOW_EXPIRED`、`HOLD_STATE_CHANGED`、`GUARD_NOT_READY`。
+`VALIDATION_FAILED`、`STUDENT_NOT_FOUND`、`ORDER_NOT_FOUND`、`ORDER_STATE_CHANGED`、`RENEWAL_TARGET_CONFLICT`、`FORBIDDEN_NOT_HOLDER`、`PRICE_CALCULATION_MISMATCH`、`FORCE_REASON_REQUIRED`、`TRIAL_ORDER_FORCE_SUBMIT_FORBIDDEN`、`TRIAL_ORDER_LESSON_LIMIT`、`ORDER_POINTS_TOO_LOW_FOR_LESSONS`、`CLASS_NOT_ORDERABLE`、`TEACHER_RESIGN_DATE_CONFLICT`、`PROOF_LIMIT_EXCEEDED`、`PROOF_DUPLICATE_KEY`、`INSUFFICIENT_UNSCHEDULED_LESSONS`、`REALLOCATION_TARGET_INVALID`、`DEDUCTION_FUTURE_SLOTS_BLOCKING`、`DEDUCTION_CONFIRM_MISMATCH`、`DEDUCTION_PROOF_REQUIRED`、`DEDUCTION_HOLDER_FORBIDDEN`、`DISPUTE_NOT_ALLOWED`、`DISPUTE_WINDOW_EXPIRED`、`HOLD_STATE_CHANGED`、`GUARD_NOT_READY`。
 
 ### 4.5 数据库存储与模型设计 (Database Modeling)
 
@@ -533,6 +582,22 @@ CREATE INDEX IF NOT EXISTS idx_entity_state_logs_entity ON dream.entity_state_lo
 
 **自动续费改单留痕**复用 `dream.audit_logs`（`module='M2A'`，`before_state/after_state` 存字段快照），不另建表。
 
+```sql
+-- 10. 增量索引迁移 migration_v017_m2a_student_search_verification.sql
+-- 支撑 1v1 购课单 & M3A 快速录单 >=3 字符规范英文名前缀检索与上次已付款持有人 O(1) 回查
+CREATE INDEX IF NOT EXISTS idx_student_profiles_nickname_prefix
+ON dream.student_profiles (LOWER(nickname) text_pattern_ops)
+WHERE deleted_at IS NULL AND status IN ('ACTIVE', 'UNBOUND');
+
+CREATE INDEX IF NOT EXISTS idx_course_orders_student_paid_latest
+ON dream.course_orders (student_profile_id, updated_at DESC, id DESC)
+WHERE order_kind = 'ONE_ON_ONE' AND status = 'PAID';
+```
+
+- **Mapper 查询契约（SQL 严格收敛于 `*Mapper`）**：
+  - `StudentProfileMapper.searchOrderCandidatesByNickname(prefix: string, limit = 10)`：转义 `%` / `_` / `\` 后执行 `LOWER(nickname) LIKE LOWER($1) || '%' ESCAPE '\'`，`WHERE deleted_at IS NULL AND status IN ('ACTIVE', 'UNBOUND')`，`ORDER BY LOWER(nickname) ASC, id ASC LIMIT LEAST($2, 10)`，仅投影 `id, nickname, status`；
+  - `CourseOrderMapper.findLatestPaidOneOnOneByStudent(studentProfileId: string)`：`WHERE student_profile_id = $1 AND order_kind = 'ONE_ON_ONE' AND status = 'PAID' ORDER BY updated_at DESC, id DESC LIMIT 1`，仅返回 `{ id, holderAccountId }`。
+
 **迁移验证 SQL（`TDD_STANDARDS.md §3` 第 8 项）**：
 ```sql
 SELECT to_regclass('dream.course_orders'), to_regclass('dream.course_order_items'),
@@ -541,15 +606,16 @@ SELECT to_regclass('dream.course_orders'), to_regclass('dream.course_order_items
        to_regclass('dream.credit_deduction_order_slices'), to_regclass('dream.credit_deduction_proofs'),
        to_regclass('dream.entity_state_logs');                        -- 9 列均非 NULL
 SELECT indexname FROM pg_indexes WHERE schemaname='dream' AND indexname IN
-  ('uq_course_orders_auto_renewal','idx_timeslots_fifo','idx_credit_deductions_keyset'); -- 3 行
+  ('uq_course_orders_auto_renewal','idx_timeslots_fifo','idx_credit_deductions_keyset',
+   'idx_student_profiles_nickname_prefix','idx_course_orders_student_paid_latest'); -- 5 行
 ```
-执行顺序：本地 `psql` 应用 `migration_v010` → 跑验证 SQL → 再启动 `dream-backend` / `dream-worker` 联调（Migration Sync Gate）。
+执行顺序：本地 `psql` 应用 `migration_v010` + `migration_v017` → 跑验证 SQL → 再启动 `dream-backend` / `dream-worker` 联调（Migration Sync Gate）。
 
 ### 4.6 前端、PWA 缓存与 UI 合规 (`dream-frontend`)
 
 - **页面与原型对位**：`views/monitor/orders/*`、`views/parent/orders/*`、`views/admin/orders/*` 严格对位 `prototype/m2a_course_orders.html` 与 `prototype/m2b_refund_orders.html`；编码前先读 [DESIGN.md](../../DESIGN.md) §7–§8 与 [GLOSSARY.md](../GLOSSARY.md)。
 - **组件**：建单/改单/收款/划转/清退一律使用 `DreamBottomSheet` / `DreamModal` / `DreamDrawerSelect` / `DreamFormInput` / `DreamButton`；视图内禁止手写 `fixed inset-0`；100% Tailwind；收尾前跑 `npm run audit:ui --workspace=@topeetop/dream-frontend`。
-- **表单错误隔离**：提交失败用 `parseApiFormError` 拆分 `modalError`（弹窗内顶部）与 `fieldErrors`（字段下方），不得使用页面级 Toast 代替；学员/老师/班级选择使用 `DreamDrawerSelect`（显示规范英文名等，不暴露 12 位 ID）。学员搜索统一仅按规范英文名前 1–2 字母。
+- **表单错误隔离与 1v1 学员受控检索核验**：提交失败用 `parseApiFormError` 拆分 `modalError`（弹窗内顶部）与 `fieldErrors`（字段下方），不得使用页面级 Toast 代替；学员/老师/班级选择使用 `DreamDrawerSelect`（显示规范英文名等，不暴露 12 位 ID）。1v1 学员选择器默认列表仅展示当前操作人的动态关联学员（`GET /monitor/students` 或 `GET /admin/students`），**不做全校兜底**，无关联学员时展示空态引导；搜索框支持输入规范英文名异步检索（扩展 `DreamDrawerSelect` 异步搜索槽/事件，本地校验 `< 3` 字符不发请求并显示字数提示，$\ge 3$ 字符经 `300ms` 防抖请求 `GET /orders/student-candidates?q=...`，最多渲染 `10` 条，候选行仅显规范英文名与在读/试课徽标）；**选中具体学员后**，**L4 `NetworkOnly`** 立即请求 `GET /orders/students/:studentId/verification-summary` 并在选择器下方展示只读核对信息卡（脱敏联系方式后四位 + 上次已付款资金持有人），当 `isCrossMonitor === true` 时渲染浅黄温和非阻断提醒（不禁用提交按钮）。
 - **纯积分文案**：全界面仅「积分」，禁止「元 / 人民币 / ¥」；错误码走 `errors.<CODE>`。
 - **缓存分档**：
   - 购课单列表 → **Pattern C**（服务端分页，300ms 防抖搜索），在途单据 **L4 `NetworkOnly`**；
@@ -582,6 +648,7 @@ SELECT indexname FROM pg_indexes WHERE schemaname='dream' AND indexname IN
 | M1C 小班建单 / 解散 / 回退 TOCTOU | 高 | 中 | 建单前经 `ClassOrderLockPort.lockForOrder` 持 `FOR UPDATE` 行锁校验并置 `has_ever_ordered=TRUE`；回退经 `reconcilePhase1IfNoOrders` 持 `FOR UPDATE` 自行复核订单数/TS 全 0；`dissolveEarly` 互斥锁 |
 | 逾期 Cron 与 M3D 替代并发释放同一续费单 | 中 | 中 | 两者均先执行 `SELECT ... FROM dream.course_orders WHERE id = $1 FOR UPDATE` 并校验 `status='PENDING_CONFIRM'`，先提交者释放 HOLD 并记日志，后者互斥跳过/409 |
 | 下游 M3A/M4 未就绪时误放行守卫或误卡死出单 | 高 | 中 | 人工直接操作日历/预占时 `ScheduleHoldPort.isReady()===false` → `503 GUARD_NOT_READY`；自动续费依 §4.2.3 解耦跳过预占仍落单并记 `hold_skip_reason`；`M4NotificationPort.isReady()===false` 时记 `warn` 跳过通知不阻断主事务；Wave A 4 项守卫待真实表适配器接入后置 `true` |
+| 非关联班长借 1v1 搜人枚举全校联系方式后四位或提前解锁 M1A 明文 | 高 | 中 | 强制 `>= 3` 字符触发 + `LIMIT 10`；拆分 `/student-candidates`（零 PII）与 `/students/:id/verification-summary`（单学员实时脱敏 `****`+末4位，禁入 L3 缓存）；修正 M1A `hasMonitorDynamicAccess` 禁止 `PENDING_CONFIRM` 单提前解锁明文 |
 | 家长端泄露强提原因 / 小班单 / 他人凭证 | 高 | 低 | 服务端 DTO 裁剪；家长 SQL 强制 `parent_account_id = request.user.id` 且 `order_kind='ONE_ON_ONE'`；私有凭证读取经归属校验 |
 | 管理员兜底清退被滥用 | 中 | 低 | 强制 1–5 个凭证 + 双要素盲输 + 原持有人及永久主管理员双通知 + `72h` 异议审计留痕 |
 
@@ -596,6 +663,7 @@ SELECT indexname FROM pg_indexes WHERE schemaname='dream' AND indexname IN
 3. **Task 3 · 划转与清退**：`CreditReallocationService`（跨持有人 slice 记录）、`CreditDeductionService`（预览、双要素、兜底、仅限 `ONE_ON_ONE_MANUAL && isAdminFallback` 的 72h 异议守卫）、`ClassDissolveWorkflow` 伴生清退接线、**M1A [TrialStudentService](../../dream-core/src/modules/student/TrialStudentService.ts) 改造注入 `TrialClaimOrderPort` 在 `runTx` 内传递 `client` 回填 `parent_account_id`（同步更新 M1A TDD）**与 Wave A 4 个守卫的真实适配器。
 4. **Task 4 · 自动续费**：`AutoRenewalService`（多数决纯函数 + 基于 `reservedSlots` 的 `computeOverdueCancelAt` 与 `0/4` 周日 `00:00` 截点 + `getEffectiveTierOnDate`）、`AutoRenewalBatchWorkflow`（两步定界 + `ON CONFLICT DO NOTHING RETURNING id` 幂等跳过 + `FailClosedScheduleHoldStub` 下解耦出单验证）、`dream-worker` 两个 Cron（与 M3D 并发 `FOR UPDATE` 序列化）及内部任务路由；*注：真实日历 `HOLD` 预占与释放在 M3A TDD 落地接线后验收端到端*。
 5. **Task 5 · 路由与前端**：`orders.routes.ts`（含 A→B 划转后清退切片详情展示）、`dream-frontend` 页面与 i18n、Pattern D1 同步、`audit:ui`。
+6. **Task 6（增量）· 1v1 学员受控检索与选中核验闭环**：`migration_v017` 增量索引、`StudentProfileMapper.searchOrderCandidatesByNickname` 与 `CourseOrderMapper.findLatestPaidOneOnOneByStudent`、`CourseOrderService` 脱敏与上次持有人解析（含 DI 白盒单测覆盖 `<=4` 位全显、`>4` 位 `****` 脱敏、`PLATFORM` / `MONITOR` / `NONE` 三态）、`GET /orders/student-candidates` & `GET /orders/students/:studentId/verification-summary`、`DreamDrawerSelect` 异步搜索与 `OrdersView.vue` 核对区 + 跨班长温和提醒。
 
 每个任务完成门槛：对应包 `npm test`、`npm run build` 通过，并完成 §8 自检。**分支建议**：属中大型功能，请先建 `feat/m2-orders-and-deductions` 分支再编码。
 
@@ -608,10 +676,10 @@ SELECT indexname FROM pg_indexes WHERE schemaname='dream' AND indexname IN
 2. **高危操作二次验活**：建单、确认收款、作废、划转、清退、异议核验全部叠加 `verifyActiveAccount`；永久主管理员专属动作使用 `requirePermanentMasterAdmin`。
 3. **事务与锁**：资金/资产写入统一 `executeTx` + `SELECT ... FOR UPDATE`，状态条件更新，幂等重复确认。
 4. **无测试后门**：不提供跳过校验的 header / env 开关。
-5. **PII 与日志**：DTO 与日志仅出现规范英文名，不含手机号/邮箱；日志按敏感字段清单深拷贝脱敏；`trace_id` 透传至流转日志与 `audit_logs`。
+5. **PII 与日志**：DTO 与日志仅出现规范英文名，不含手机号/邮箱明文；`GET /orders/student-candidates` 零联系方式/持有人字段；`GET /orders/students/:studentId/verification-summary` 服务端按 `>4` 位脱敏为 `'****'+last4`、`<=4` 位全显（禁止 API 下发完整 `contact_info`），且 `PENDING_CONFIRM` 单据不提前解锁 M1A 完整明文；日志按敏感字段清单深拷贝脱敏；`trace_id` 透传至流转日志与 `audit_logs`。
 6. **私有凭证**：`private/dream/orders/proofs`、`private/dream/refunds/proofs` 仅存相对 key；读取经 `FileAccessGuardPort` 校验资源归属，短时效预签名。
-7. **账号查找**：本模块不新增邮箱反查接口；选择学员/老师/班级一律用档案级 `DreamDrawerSelect`。
-8. **迁移版本**：`migration_v010` + 验证 SQL（见 §4.5）。
+7. **账号查找**：本模块不新增邮箱或手机号反查接口；选择学员/老师/班级一律用档案级 `DreamDrawerSelect`（1v1 学员仅支持 `>=3` 字符规范英文名前缀搜索）。
+8. **迁移版本**：`migration_v010` + `migration_v017` 与验证 SQL（见 §4.5）。
 9. **前端错误隔离**：`modalError` + `fieldErrors` + `parseApiFormError`，见 §4.6。
 
 ### 7.2 监控、告警与回滚预案

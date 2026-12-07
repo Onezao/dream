@@ -47,7 +47,15 @@
         </DreamFormInput>
       </div>
 
-      <div v-if="filteredOptions.length > 0" class="space-y-1.5">
+      <p v-if="searchHint" class="mb-2 px-1 text-[12px] font-medium text-slate-500">
+        {{ searchHint }}
+      </p>
+
+      <div v-if="searchLoading" class="py-8 text-center text-[13px] font-medium text-slate-500">
+        {{ t('common.loading') }}
+      </div>
+
+      <div v-else-if="filteredOptions.length > 0" class="space-y-1.5">
         <button
           v-for="option in filteredOptions"
           :key="option.value"
@@ -79,7 +87,7 @@
         </button>
       </div>
 
-      <div v-else class="py-8 text-center text-[13px] font-medium text-slate-600">
+      <div v-else-if="!remoteSearch || !searchHint" class="py-8 text-center text-[13px] font-medium text-slate-600">
         {{ emptyLabel }}
       </div>
 
@@ -93,7 +101,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { Icon as TIcon } from 'tdesign-mobile-vue';
 import DreamBottomSheet from './DreamBottomSheet.vue';
@@ -121,6 +129,10 @@ const props = withDefaults(
     error?: string;
     hint?: string;
     zIndex?: number;
+    remoteSearch?: boolean;
+    searchHint?: string;
+    searchLoading?: boolean;
+    selectedLabelFallback?: string;
   }>(),
   {
     placeholder: '',
@@ -139,6 +151,10 @@ const props = withDefaults(
     error: '',
     hint: '',
     zIndex: 2600,
+    remoteSearch: false,
+    searchHint: '',
+    searchLoading: false,
+    selectedLabelFallback: '',
   }
 );
 
@@ -146,6 +162,7 @@ const emit = defineEmits<{
   'update:modelValue': [value: string];
   change: [value: string];
   reset: [];
+  search: [query: string];
 }>();
 
 const { t } = useI18n();
@@ -158,7 +175,12 @@ const selectedOption = computed(() =>
 );
 
 const displayLabel = computed(
-  () => selectedOption.value?.label || props.placeholder || props.label || ''
+  () =>
+    selectedOption.value?.label ||
+    props.selectedLabelFallback ||
+    props.placeholder ||
+    props.label ||
+    ''
 );
 
 const drawerTitle = computed(() => props.title || props.label || props.placeholder);
@@ -188,6 +210,7 @@ const triggerClasses = computed(() => {
 });
 
 const filteredOptions = computed(() => {
+  if (props.remoteSearch) return props.options;
   const query = searchQuery.value.trim().toLowerCase();
   if (!query) return props.options;
   return props.options.filter(
@@ -209,14 +232,26 @@ const emptyLabel = computed(
   () => props.emptyText || t('ui.noMatchingOptions')
 );
 
+watch(searchQuery, (val) => {
+  emit('search', val);
+});
+
+function syncEmptySearchAndNotify() {
+  const wasEmpty = searchQuery.value === '';
+  searchQuery.value = '';
+  if (wasEmpty) {
+    emit('search', '');
+  }
+}
+
 function openDrawer() {
   if (props.disabled) return;
-  searchQuery.value = '';
+  syncEmptySearchAndNotify();
   sheetVisible.value = true;
 }
 
 function resetSearch() {
-  searchQuery.value = '';
+  syncEmptySearchAndNotify();
 }
 
 function selectOption(value: string) {

@@ -310,6 +310,23 @@ export class OrdersController {
     return reply.status(201).send({ data });
   };
 
+  searchStudentCandidates = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    const actor = this.buildActor(request);
+    const query = request.query as { q: string };
+    const data = await this.courseOrderService.searchStudentCandidates(query.q, actor);
+    return reply.status(200).send({ data });
+  };
+
+  getStudentVerificationSummary = async (
+    request: FastifyRequest,
+    reply: FastifyReply
+  ): Promise<void> => {
+    const actor = this.buildActor(request);
+    const { studentId } = request.params as { studentId: string };
+    const data = await this.courseOrderService.getStudentOrderVerificationSummary(studentId, actor);
+    return reply.status(200).send({ data });
+  };
+
   previewDeduction = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
     const body = request.body as { studentProfileId: string };
     const data = await this.creditDeductionService.previewDeduction(body.studentProfileId);

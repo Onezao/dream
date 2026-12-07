@@ -101,6 +101,8 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
       | 'cancelOrder'
       | 'handleParentRenewalAction'
       | 'reallocateCredits'
+      | 'searchStudentCandidates'
+      | 'getStudentOrderVerificationSummary'
     >
   >;
   let mockCreditDeductionService: jest.Mocked<
@@ -150,6 +152,16 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
             teacherProfile: null,
           };
         }
+        if (accountId === 'acc_tch_1') {
+          return {
+            accountId,
+            primaryRole: 'teacher',
+            effectiveRoles: ['teacher'],
+            adminAccount: null,
+            monitorProfile: null,
+            teacherProfile: { id: 'tch_1', displayName: 'Teacher A', status: 'ACTIVE' },
+          };
+        }
         return {
           accountId,
           primaryRole: 'parent',
@@ -171,6 +183,8 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
       cancelOrder: jest.fn(),
       handleParentRenewalAction: jest.fn(),
       reallocateCredits: jest.fn(),
+      searchStudentCandidates: jest.fn(),
+      getStudentOrderVerificationSummary: jest.fn(),
     };
 
     mockCreditDeductionService = {
@@ -605,5 +619,105 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
     });
     expect(resResolveAdmin.statusCode).toBe(200);
     expect(resResolveAdmin.json().data.disputeStatus).toBe('RESOLVED');
+  });
+
+  it('serves controlled order student candidate search and verification summary without colliding with /orders/:id', async () => {
+    const resShortQuery = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/orders/student-candidates?q=ab',
+      headers: {
+        authorization: 'Bearer mock-monitor-token',
+        'x-account-id': 'acc_mon_1',
+        'x-roles': 'monitor',
+      },
+    });
+    expect(resShortQuery.statusCode).toBe(400);
+
+    for (const [accountId, role] of [
+      ['acc_parent_1', 'parent'],
+      ['acc_tch_1', 'teacher'],
+    ] as const) {
+      const resCandidatesForbidden = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/orders/student-candidates?q=Ali',
+        headers: {
+          authorization: 'Bearer mock-access-token',
+          'x-account-id': accountId,
+          'x-roles': role,
+        },
+      });
+      expect(resCandidatesForbidden.statusCode).toBe(403);
+
+      const resSummaryForbidden = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/orders/students/stu_00000001/verification-summary',
+        headers: {
+          authorization: 'Bearer mock-access-token',
+          'x-account-id': accountId,
+          'x-roles': role,
+        },
+      });
+      expect(resSummaryForbidden.statusCode).toBe(403);
+    }
+
+    mockCourseOrderService.searchStudentCandidates.mockResolvedValue({
+      items: [{ id: 'stu_00000001', nickname: 'AliceZ12', status: 'ACTIVE' }],
+    });
+
+    const resCandidates = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/orders/student-candidates?q=Ali',
+      headers: {
+        authorization: 'Bearer mock-monitor-token',
+        'x-account-id': 'acc_mon_1',
+        'x-roles': 'monitor',
+      },
+    });
+    expect(resCandidates.statusCode).toBe(200);
+    expect(resCandidates.json().data).toEqual({
+      items: [{ id: 'stu_00000001', nickname: 'AliceZ12', status: 'ACTIVE' }],
+    });
+    expect(mockCourseOrderService.searchStudentCandidates).toHaveBeenCalledWith('Ali', {
+      accountId: 'acc_mon_1',
+      role: 'MONITOR',
+    });
+    expect(mockCourseOrderMapper.findById).not.toHaveBeenCalled();
+
+    mockCourseOrderService.getStudentOrderVerificationSummary.mockResolvedValue({
+      studentProfileId: 'stu_00000001',
+      nickname: 'AliceZ12',
+      status: 'ACTIVE',
+      contactMask: '****5678',
+      lastPaidHolderType: 'MONITOR',
+      lastPaidHolderName: 'Leo',
+      isCrossMonitor: false,
+    });
+
+    const resSummary = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/orders/students/stu_00000001/verification-summary',
+      headers: {
+        authorization: 'Bearer mock-monitor-token',
+        'x-account-id': 'acc_mon_1',
+        'x-roles': 'monitor',
+      },
+    });
+    expect(resSummary.statusCode).toBe(200);
+    expect(resSummary.json().data).toEqual({
+      studentProfileId: 'stu_00000001',
+      nickname: 'AliceZ12',
+      status: 'ACTIVE',
+      contactMask: '****5678',
+      lastPaidHolderType: 'MONITOR',
+      lastPaidHolderName: 'Leo',
+      isCrossMonitor: false,
+    });
+    expect(mockCourseOrderService.getStudentOrderVerificationSummary).toHaveBeenCalledWith(
+      'stu_00000001',
+      {
+        accountId: 'acc_mon_1',
+        role: 'MONITOR',
+      }
+    );
   });
 });

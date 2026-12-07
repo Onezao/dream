@@ -22,14 +22,18 @@ import {
 } from '../../api/calendar';
 import {
   quickBookAndOrder,
+  searchSchedulingStudentCandidates,
   submitSchedulingBatch,
   unscheduleTimeslot,
 } from '../../api/scheduling';
+import { getStudentOrderVerificationSummary } from '../../api/orders';
 import { getPublicTeachers, listAdminTeachers, listMonitorTeachers } from '../../api/staff';
 import { listAdminStudents, listMonitorStudents, listParentStudents } from '../../api/students';
 import { listClasses } from '../../api/classesCourseware';
 import { parseApiFormError } from '../../utils/apiError';
+import { createControlledStudentPicker } from '../../utils/controlledStudentPicker';
 import M3bActionDrawerContent from '../../components/calendar/M3bActionDrawerContent.vue';
+import StudentVerificationCard from '../../components/orders/StudentVerificationCard.vue';
 
 const { t, tm } = useI18n();
 const route = useRoute();
@@ -69,6 +73,39 @@ const quickBookStudentId = ref('');
 const quickBookCount = ref('1');
 const modalError = ref('');
 const actionSubmitting = ref(false);
+
+const quickBookStudentPicker = createControlledStudentPicker({
+  dynamicOptions: studentOptions,
+  fetchCandidates: async (q: string) => {
+    if (!selectedCell.value) return [];
+    const count = Math.min(4, Math.max(1, Number(quickBookCount.value) || 1));
+    const res = await searchSchedulingStudentCandidates({
+      q,
+      lessonDate: selectedCell.value.lessonDate,
+      slotStartAt: selectedCell.value.slotStartAt,
+      count,
+    });
+    return res.items.slice(0, 10).map((item) => {
+      const parts = [
+        t('calendar.quickBookAvailableLessons', { count: item.availableLessonCount }),
+      ];
+      if (item.hasSlotConflict) {
+        parts.push(t('calendar.quickBookSlotConflict'));
+      }
+      return {
+        value: item.id,
+        label: item.nickname,
+        description: parts.join(' · '),
+      };
+    });
+  },
+  fetchVerification: getStudentOrderVerificationSummary,
+  messages: {
+    emptyDynamicGuide: t('orders.studentEmptyGuide'),
+    minLengthHint: t('orders.studentSearchMinLength'),
+    noMatchText: t('orders.studentSearchNoMatch'),
+  },
+});
 
 const viewKindOptions = computed(() => {
   if (showStaffControls.value) {
@@ -269,10 +306,31 @@ function handleCellClick(cell: CalendarGridCellDto): void {
   selectedCell.value = cell;
   overrideReason.value = '';
   quickBookMode.value = false;
+  quickBookStudentPicker.reset();
   quickBookStudentId.value = studentOptions.value[0]?.value ? String(studentOptions.value[0].value) : '';
   quickBookCount.value = '1';
   modalError.value = '';
   cellSheetVisible.value = true;
+}
+
+function enterQuickBookMode(): void {
+  quickBookMode.value = true;
+  quickBookStudentPicker.reset();
+  const firstId = studentOptions.value[0]?.value ? String(studentOptions.value[0].value) : '';
+  quickBookStudentId.value = firstId;
+  if (firstId) {
+    void quickBookStudentPicker.handleSelectStudent(firstId);
+  }
+}
+
+function exitQuickBookMode(): void {
+  quickBookMode.value = false;
+  quickBookStudentPicker.reset();
+}
+
+function handleCellSheetClose(): void {
+  quickBookMode.value = false;
+  quickBookStudentPicker.reset();
 }
 
 async function handleOverrideAction(action: SlotOverrideAction): Promise<void> {
@@ -341,6 +399,7 @@ async function handleQuickBookSubmit(): Promise<void> {
     });
     const flashKey = `${selectedCell.value.lessonDate}|${selectedCell.value.slotStartAt}`;
     cellSheetVisible.value = false;
+    quickBookStudentPicker.reset();
     await calendarStore.fetchGrid();
     calendarStore.triggerFlashSlots([flashKey]);
   } catch (err: unknown) {
@@ -869,6 +928,7 @@ onMounted(() => {
       :title="t('calendar.cellDetailTitle')"
       :subtitle="selectedCell ? `${selectedCell.lessonDate} ${selectedCell.slotStartAt}-${selectedCell.slotEndAt}` : ''"
       :error-message="modalError"
+      @close="handleCellSheetClose"
     >
       <div v-if="selectedCell" class="space-y-3">
         <div class="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-[13px] text-slate-700">
@@ -941,7 +1001,7 @@ onMounted(() => {
               v-if="isStaff && !isFamilyTabMode && selectedCell.color === 'GREEN_OPEN'"
               variant="primary"
               :disabled="actionSubmitting"
-              @click="quickBookMode = true"
+              @click="enterQuickBookMode"
             >
               {{ t('calendar.actions.quickBook') }}
             </DreamButton>
@@ -979,10 +1039,26 @@ onMounted(() => {
         <template v-else-if="quickBookMode">
           <DreamDrawerSelect
             v-model="quickBookStudentId"
+            variant="field"
             :label="t('calendar.selectStudent')"
-            :options="studentOptions"
-            :drawer-title="t('calendar.selectStudent')"
+            :placeholder="t('calendar.selectStudent')"
+            :title="t('calendar.selectStudent')"
+            :options="quickBookStudentPicker.activeOptions.value"
+            :selected-label-fallback="quickBookStudentPicker.selectedLabel.value"
+            :search-hint="quickBookStudentPicker.searchHint.value"
+            :search-loading="quickBookStudentPicker.searchLoading.value"
+            :empty-text="quickBookStudentPicker.emptyText.value"
+            :search-placeholder="t('orders.studentSearchPlaceholder')"
             searchable
+            remote-search
+            @search="quickBookStudentPicker.handleSearchChange"
+            @change="(val) => quickBookStudentPicker.handleSelectStudent(val)"
+          />
+          <StudentVerificationCard
+            :visible="Boolean(quickBookStudentId)"
+            :summary="quickBookStudentPicker.verificationSummary.value"
+            :loading="quickBookStudentPicker.verificationLoading.value"
+            :error="quickBookStudentPicker.verificationError.value"
           />
           <DreamFormInput
             v-model="quickBookCount"
@@ -990,7 +1066,7 @@ onMounted(() => {
             :label="t('calendar.quickBookCountLabel')"
           />
           <div class="flex gap-2">
-            <DreamButton variant="secondary" @click="quickBookMode = false">
+            <DreamButton variant="secondary" @click="exitQuickBookMode">
               {{ t('common.cancel') }}
             </DreamButton>
             <DreamButton

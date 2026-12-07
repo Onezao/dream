@@ -202,7 +202,7 @@ export class TeacherSlotOccupancyMapper extends BaseMapper<TeacherSlotOccupancyR
   async hasStudent1v1HoldConflict(
     studentProfileId: string,
     slots: Array<{ lessonDate: string; slotStartAt: string }>,
-    client: PoolClient
+    client?: PoolClient
   ): Promise<boolean> {
     if (slots.length === 0) {
       return false;

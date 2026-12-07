@@ -26,6 +26,18 @@ interface StudentProfileMinimalRow extends QueryResultRow {
   avatar_key: string | null;
 }
 
+export interface OrderStudentCandidateRow extends QueryResultRow {
+  id: string;
+  nickname: string;
+  status: 'ACTIVE' | 'UNBOUND';
+}
+
+export interface OrderStudentCandidateRecord {
+  id: string;
+  nickname: string;
+  status: 'ACTIVE' | 'UNBOUND';
+}
+
 export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
   protected readonly tableName = 'student_profiles';
 
@@ -671,13 +683,52 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
   }
 
   /**
+   * Searches active or unbound student profiles by canonical nickname prefix (>= 3 chars, max 10).
+   * Projects only id, nickname, and status (never contact PII or real_name).
+   */
+  async searchOrderCandidatesByNickname(
+    prefix: string,
+    limit: number = 10,
+    client?: PoolClient
+  ): Promise<OrderStudentCandidateRecord[]> {
+    const trimmed = prefix.trim();
+    if (trimmed.length < 3) {
+      return [];
+    }
+
+    const escaped = trimmed.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_');
+    const safeLimit = Math.min(Math.max(1, Math.trunc(limit)), 10);
+
+    const sql = `
+      SELECT id, nickname, status
+      FROM ${this.fullTableName}
+      WHERE deleted_at IS NULL
+        AND status IN ('ACTIVE', 'UNBOUND')
+        AND LOWER(nickname) LIKE LOWER($1) || '%' ESCAPE '\\'
+      ORDER BY LOWER(nickname) ASC, id ASC
+      LIMIT $2;
+    `;
+
+    const rows = await this.executeQuery<OrderStudentCandidateRow>(
+      sql,
+      [escaped, safeLimit],
+      client
+    );
+    return rows.map((row) => ({
+      id: row.id,
+      nickname: row.nickname,
+      status: row.status === 'UNBOUND' ? 'UNBOUND' : 'ACTIVE',
+    }));
+  }
+
+  /**
    * Checks whether a monitor has dynamic access to a non-deleted student profile:
    * 1) UNBOUND trial student owned by the monitor (trial_owner_monitor_id = monitorProfileId), OR
    * 2) ACTIVE student with either:
    *    - a 1v1 timeslot whose original/current teacher belongs to monitorProfileId
    *      (lesson_date >= CURRENT_DATE - INTERVAL '90 days' OR status IN ('SCHEDULED', 'UNSCHEDULED')), OR
-   *    - monitorAccountId as holder_account_id on an uncompleted 1v1 timeslot (status IN ('UNSCHEDULED', 'SCHEDULED')), OR
-   *    - monitorAccountId as holder_account_id on a PENDING_CONFIRM 1v1 course order.
+   *    - monitorAccountId as holder_account_id on an uncompleted 1v1 timeslot (status IN ('UNSCHEDULED', 'SCHEDULED')).
+   * Pending-payment course orders do NOT grant access until confirmed and minted into 1v1 timeslots.
    */
   async hasMonitorDynamicAccess(
     monitorProfileId: string,
@@ -712,23 +763,13 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
               )
               OR (
                 $2::varchar IS NOT NULL
-                AND (
-                  EXISTS (
-                    SELECT 1
-                    FROM dream.timeslots ts
-                    WHERE (ts.student_profile_id = sp.id OR ts.actual_student_profile_id = sp.id)
-                      AND ts.slot_kind = 'ONE_ON_ONE'
-                      AND ts.holder_account_id = $2
-                      AND ts.status IN ('UNSCHEDULED', 'SCHEDULED')
-                  )
-                  OR EXISTS (
-                    SELECT 1
-                    FROM dream.course_orders co
-                    WHERE co.student_profile_id = sp.id
-                      AND co.order_kind = 'ONE_ON_ONE'
-                      AND co.holder_account_id = $2
-                      AND co.status = 'PENDING_CONFIRM'
-                  )
+                AND EXISTS (
+                  SELECT 1
+                  FROM dream.timeslots ts
+                  WHERE (ts.student_profile_id = sp.id OR ts.actual_student_profile_id = sp.id)
+                    AND ts.slot_kind = 'ONE_ON_ONE'
+                    AND ts.holder_account_id = $2
+                    AND ts.status IN ('UNSCHEDULED', 'SCHEDULED')
                 )
               )
             )

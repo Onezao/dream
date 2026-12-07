@@ -85,6 +85,24 @@ export const QuickBookAndOrderSchema = z.object({
 });
 export type QuickBookAndOrderInput = z.infer<typeof QuickBookAndOrderSchema>;
 
+export const SearchSchedulingStudentCandidatesQuerySchema = z.object({
+  q: z.string().trim().min(3).max(30),
+  lessonDate: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/),
+  slotStartAt: z.string().trim().regex(/^([01]\d|2[0-3]):(00|30)$/),
+  count: z.coerce.number().int().min(1).max(4),
+});
+export type SearchSchedulingStudentCandidatesQueryInput = z.infer<
+  typeof SearchSchedulingStudentCandidatesQuerySchema
+>;
+
+export interface SchedulingStudentCandidateDto {
+  id: string;
+  nickname: string;
+  status: 'ACTIVE' | 'UNBOUND';
+  availableLessonCount: number;
+  hasSlotConflict: boolean;
+}
+
 export interface SchedulingActorContext {
   accountId: string;
   role: 'ADMIN' | 'MONITOR' | 'PARENT' | 'TEACHER';

@@ -6,6 +6,7 @@ import { z } from 'zod';
 import {
   IsoDateSchema,
   SchedulingEngineService,
+  SearchSchedulingStudentCandidatesQuerySchema,
   ShortIdSchema,
   SlotOverrideMapper,
   StudentProfileMapper,
@@ -134,5 +135,16 @@ export const schedulingRoutes: FastifyPluginAsync<SchedulingRouteOptions> = asyn
       },
     },
     controller.unscheduleTimeslot
+  );
+
+  server.get(
+    '/scheduling/student-candidates',
+    {
+      preHandler: [requireRole(['admin', 'monitor'])],
+      schema: {
+        querystring: SearchSchedulingStudentCandidatesQuerySchema,
+      },
+    },
+    controller.searchStudentCandidates
   );
 };

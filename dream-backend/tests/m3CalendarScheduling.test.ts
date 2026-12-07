@@ -573,4 +573,125 @@ describe('M3A & M3D Calendar & Scheduling HTTP Routes', () => {
     expect(res.json().code).toBe('TEACHER_RESIGNATION_BLOCKED');
     expect(teacherScheduleQueryPort.getScheduleContext).toHaveBeenCalledWith('tch_00000001');
   });
+
+  it('serves GET /scheduling/student-candidates with Zod validation, role guard, and candidate DTOs', async () => {
+    const schedulingEngineService = new SchedulingEngineService();
+    const searchSpy = jest
+      .spyOn(schedulingEngineService, 'searchStudentCandidates')
+      .mockResolvedValue({
+        items: [
+          {
+            id: 'stu_00000002',
+            nickname: 'Marcus99',
+            status: 'ACTIVE',
+            availableLessonCount: 4,
+            hasSlotConflict: true,
+          },
+        ],
+      });
+
+    const identityService = new IdentityContextService();
+    jest.spyOn(identityService, 'resolveRolesFromCache').mockImplementation(async (accountId) => {
+      if (accountId === 'acc_mon_1') {
+        return {
+          accountId,
+          primaryRole: 'monitor',
+          effectiveRoles: ['monitor'],
+          adminAccount: null,
+          monitorProfile: { id: 'mon_00000001', displayName: 'Monitor Alpha', status: 'ACTIVE' },
+          teacherProfile: null,
+        };
+      }
+      if (accountId === 'acc_tch_1') {
+        return {
+          accountId,
+          primaryRole: 'teacher',
+          effectiveRoles: ['teacher'],
+          adminAccount: null,
+          monitorProfile: null,
+          teacherProfile: { id: 'tch_00000001', displayName: 'Teacher A', status: 'ACTIVE' },
+        };
+      }
+      return {
+        accountId,
+        primaryRole: 'parent',
+        effectiveRoles: ['parent'],
+        adminAccount: null,
+        monitorProfile: null,
+        teacherProfile: null,
+      };
+    });
+
+    app = await buildApp({
+      skipDbInit: true,
+      mountAuthPlugin: false,
+      mountNotificationPlugin: false,
+      identityService,
+      schedulingEngineService,
+    });
+
+    const badQueryRes = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/scheduling/student-candidates?q=ab&lessonDate=2026-12-08&slotStartAt=18:00&count=1',
+      headers: {
+        authorization: 'Bearer mock-monitor-token',
+        'x-account-id': 'acc_mon_1',
+        'x-roles': 'monitor',
+      },
+    });
+    expect(badQueryRes.statusCode).toBe(400);
+
+    for (const [accountId, role] of [
+      ['acc_par_1', 'parent'],
+      ['acc_tch_1', 'teacher'],
+    ] as const) {
+      const forbiddenRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/scheduling/student-candidates?q=Mar&lessonDate=2026-12-08&slotStartAt=18:00&count=2',
+        headers: {
+          authorization: 'Bearer mock-access-token',
+          'x-account-id': accountId,
+          'x-roles': role,
+        },
+      });
+      expect(forbiddenRes.statusCode).toBe(403);
+    }
+
+    const okRes = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/scheduling/student-candidates?q=Mar&lessonDate=2026-12-08&slotStartAt=18:00&count=2',
+      headers: {
+        authorization: 'Bearer mock-monitor-token',
+        'x-account-id': 'acc_mon_1',
+        'x-roles': 'monitor',
+      },
+    });
+    expect(okRes.statusCode).toBe(200);
+    expect(okRes.json().data).toEqual({
+      items: [
+        {
+          id: 'stu_00000002',
+          nickname: 'Marcus99',
+          status: 'ACTIVE',
+          availableLessonCount: 4,
+          hasSlotConflict: true,
+        },
+      ],
+    });
+    expect(searchSpy).toHaveBeenCalledWith(
+      {
+        q: 'Mar',
+        lessonDate: '2026-12-08',
+        slotStartAt: '18:00',
+        count: 2,
+      },
+      {
+        accountId: 'acc_mon_1',
+        role: 'MONITOR',
+        isPermanentMasterAdmin: false,
+        monitorProfileId: 'mon_00000001',
+        teacherProfileId: null,
+      }
+    );
+  });
 });

@@ -1,6 +1,6 @@
 {
   "name": "@topeetop/dream-backend",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Dream Backend - Fastify HTTP API Service",
   "main": "dist/app.js",
   "scripts": {
@@ -12,7 +12,7 @@
   "dependencies": {
     "@fastify/cors": "^10.0.1",
     "@topeetop/auth-core": "^0.9.114",
-    "@topeetop/dream-core": "^0.1.3",
+    "@topeetop/dream-core": "^0.1.4",
     "@topeetop/env-secure-conf": "^0.9.110",
     "@topeetop/notification-client": "^0.9.110",
     "@topeetop/notification-core": "^0.9.112",

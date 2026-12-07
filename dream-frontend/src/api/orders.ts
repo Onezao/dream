@@ -150,6 +150,42 @@ export interface KeysetDeductionSyncResult {
   serverTime: string;
 }
 
+export interface OrderStudentCandidateDto {
+  id: string;
+  nickname: string;
+  status: 'ACTIVE' | 'UNBOUND';
+}
+
+export type LastPaidHolderType = 'MONITOR' | 'PLATFORM' | 'NONE';
+
+export interface StudentOrderVerificationSummaryDto {
+  studentProfileId: string;
+  nickname: string;
+  status: 'ACTIVE' | 'UNBOUND';
+  contactMask: string | null;
+  lastPaidHolderType: LastPaidHolderType;
+  lastPaidHolderName: string | null;
+  isCrossMonitor: boolean;
+}
+
+export async function searchOrderStudentCandidates(
+  q: string
+): Promise<{ items: OrderStudentCandidateDto[] }> {
+  const res = await request<ApiResponse<{ items: OrderStudentCandidateDto[] }>>(
+    `${API_PREFIX}/orders/student-candidates?q=${encodeURIComponent(q)}`
+  );
+  return res.data!;
+}
+
+export async function getStudentOrderVerificationSummary(
+  studentId: string
+): Promise<StudentOrderVerificationSummaryDto> {
+  const res = await request<ApiResponse<StudentOrderVerificationSummaryDto>>(
+    `${API_PREFIX}/orders/students/${encodeURIComponent(studentId)}/verification-summary`
+  );
+  return res.data!;
+}
+
 export async function listOrders(params: {
   status?: OrderStatus;
   orderKind?: OrderKind;

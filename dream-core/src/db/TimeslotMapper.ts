@@ -662,7 +662,7 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
   async hasStudent1v1Conflict(
     studentProfileId: string,
     slots: Array<{ lessonDate: string; slotStartAt: string }>,
-    client: PoolClient
+    client?: PoolClient
   ): Promise<boolean> {
     if (slots.length === 0) {
       return false;

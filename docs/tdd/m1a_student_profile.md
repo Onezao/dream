@@ -9,7 +9,7 @@
 | **关联底座 / 规范 TDD** | [TECHNICAL_MODULE_ARCHITECTURE.md](../TECHNICAL_MODULE_ARCHITECTURE.md) / [infra_shared_foundations.md](./infra_shared_foundations.md) |
 | **文档状态** | 已评审定稿 (Approved - 完成红队审查与决策闭环) |
 | **适用工程规范** | [GEMINI.md](../../GEMINI.md) / [TDD_STANDARDS.md](../TDD_STANDARDS.md) / [CODING_STANDARDS.md](../CODING_STANDARDS.md) / [BUSINESS_RULES.md](../BUSINESS_RULES.md) / [GLOSSARY.md](../GLOSSARY.md) / [DESIGN.md](../../DESIGN.md) |
-| **创建与更新日期** | 2026-11-30 (创建) / 2026-12-01 (红队审查修复：`StudentAssetCheckPort.isReady()` Fail-Closed 禁删防呆、V1.1.1 并发锁与邮箱态复核对齐、IP 限频与 `NicknameHelper` 往返单测补全，标明通道 B 与 30 天窗口决策项；同步将 `Student Note` 上限调整为 3000 字符) / 2026-12-06 (需求增量更新：全量学员档案新增必填 `contactInfo`〔支持手机号/微信 ID、允许跨档案重复、试课转正自动带入〕与选填 `classinQrKey`〔客户端不限原图大小等比压缩 WebP + 私有 S3 鉴权直传〕；新增班长/管理员编辑端口 `PATCH /{monitor\|admin}/student-profiles/:id` 与严格角色投影隔离；同步 `migration_v016` DDL) |
+| **创建与更新日期** | 2026-11-30 (创建) / 2026-12-01 (红队审查修复：`StudentAssetCheckPort.isReady()` Fail-Closed 禁删防呆、V1.1.1 并发锁与邮箱态复核对齐、IP 限频与 `NicknameHelper` 往返单测补全，标明通道 B 与 30 天窗口决策项；同步将 `Student Note` 上限调整为 3000 字符) / 2026-12-06 (需求增量更新：全量学员档案新增必填 `contactInfo`〔支持手机号/微信 ID、允许跨档案重复、试课转正自动带入〕与选填 `classinQrKey`〔客户端不限原图大小等比压缩 WebP + 私有 S3 鉴权直传〕；新增班长/管理员编辑端口 `PATCH /{monitor\|admin}/student-profiles/:id` 与严格角色投影隔离；同步 `migration_v016` DDL) / 2026-12-07 (对齐 M2A 录单核验规则：`StudentProfileMapper.hasMonitorDynamicAccess` 与 `GET /monitor/students` 动态关联移除 `PENDING_CONFIRM` 未确认单据提前解锁完整联系方式明文，须待收款确认裂变 1v1 TS 后生效；声明 [M2 TDD §4.4](./m2_orders_and_deductions.md) 单学员选中脱敏核验例外指针) |
 
 ---
 
@@ -194,7 +194,7 @@ sequenceDiagram
 > **路由镜像、DTO 脱敏与核心查询口径铁律**：
 > - 全部接口按 `/api/dream/v1/{parent|monitor|teacher|admin}/...` 物理隔离挂载；
 > - **服务端投影防越权**：`teacher` 角色接口物理不返回 `realName`（中文小名）、`preferredScheduleSlots`、`contactInfo`、`classinQrKey`、`trialContact`、课次价位/总余额及 `audit_logs`；`parent` 接口不返回内部审计日志，**正常返回本人名下孩子的 `contactInfo` 与 `classinQrKey`**；有权限的 `monitor`（建档试课归属本人或动态关联本人）与 `admin` 接口明文返回 `contactInfo` 与 `classinQrKey`（不掩码），管理员/班长【所辖学员】另返回 `recentLeaveAnomalyCount`（家长端隐藏）；
-> - **班长【所辖学员】3 条 1v1 动态关联边界（`GET /monitor/students`）**：仅聚合满足以下任一 `EXISTS` 条件的「正式在读 (`ACTIVE`)」及名下试课学员，**严格禁止混入纯本人主理 `M1C` 小班外组学员**：① 本人建档试课（`trial_owner_monitor_id = :monitorId`）；② 本人负责在职/离职期老师（`teacher_profiles.monitor_profile_id = :monitorId`）近 90 天及未来存在 1v1 `timeslots` 课次；③ 本人作为资金持有人（`holder_id = :monitorAccountId`）名下存在未结 1v1 TS 或 `PENDING_PAYMENT` 购课单；
+> - **班长【所辖学员】3 条 1v1 动态关联边界（`GET /monitor/students` 与 `StudentProfileMapper.hasMonitorDynamicAccess`）**：仅聚合满足以下任一 `EXISTS` 条件的「正式在读 (`ACTIVE`)」及名下试课学员，**严格禁止混入纯本人主理 `M1C` 小班外组学员，且严禁将「待付款确认 (`PENDING_CONFIRM`)」在途购课单视为动态关联（须待确认收款裂变正式课次后方可关联并解锁 M1A 完整明文）**：① 本人建档试课（`trial_owner_monitor_id = :monitorId`）；② 本人负责在职/离职期老师（`teacher_profiles.monitor_profile_id = :monitorId`）近 90 天及未来存在 1v1 `timeslots` 课次；③ 本人作为资金持有人（`holder_account_id = :monitorAccountId`）名下存在未结 1v1 `timeslots`（`status IN ('UNSCHEDULED', 'SCHEDULED')`）；
 > - **管理端试课 4 互斥分段投影口径（`GET /admin/trial-students`）**：① `待认领`：`status = 'UNBOUND'` 且未结课 TS $= 0$；② `试课中`：`status = 'UNBOUND'` 且未结课 TS $> 0$；③ `已转正`：`status = 'ACTIVE' AND trial_owner_monitor_id IS NOT NULL`；④ `已归档`：`status = 'ARCHIVED' AND archive_reason_type = 'TRIAL_EXPIRED'`；
 > - **抽屉 `/logs` 列表模式说明**：单生抽屉 `/student-profiles/:id/logs` 仅查询单一学员档案的历史日志，默认按模式 C（`limit = 20`，`ORDER BY created_at DESC, id DESC`）服务端分页呈现最新变动；若后续纳入端侧离线审计流水缓存，复用 [infra_shared_foundations.md](./infra_shared_foundations.md) Pattern D1 `(created_at, id)` 升序游标增量协议。
 
@@ -428,7 +428,7 @@ WHERE trial_contact IS NOT NULL AND contact_info = '';
 1. **IDOR 物理隔离**：家长端所有操作仅从已验签 `request.user.id` 提取 `accountId`；`X-Profile-Id` 强制经 `StudentProfileMapper.isOwnedByAccount` 核验；试课档案仅建档班长（`trial_owner_monitor_id = monitorProfileId`）或 `admin` 可管。
 2. **高危操作二次验活**：建档、双通道认领、归档、再激活、空档软删除统一叠加 `verifyActiveAccount` 实时核验账号正常生效。
 3. **并发与防重放**：`BaseMapper.lockAccountScope(accountId, client)` 守护家庭 `10` 人上限并与 `M0A deactivateSelf` + 事务内 `AuthAccountPort.findByIds([accountId], client)` 互斥防孤儿；`status = 'UNBOUND'` 条件更新防并发双认领；`note_version` / `schedule_pref_version` 乐观锁防静默覆盖；通道 B 认领叠加 per-account 5 次/30m 冷却与单 IP 频控防多号撞库。
-4. **敏感信息 API 响应控制与脱敏隔离**：全量学员必填联系方式（`contactInfo`，长度 `3–64`）与选填 `classinQrKey` **对所属家长、当前动态关联班长/建档班长及管理员在列表与详情接口明文返回**（不掩码，满足一线教务微信/电话建联）；**对所有 `teacher` 接口（列表、抽屉、课表、授课历史）与无关联 `monitor` 接口 100% 物理剥离**；**匿名/自助认领 `preview` 接口依然严禁返回完整联系方式及后 4 位**；
+4. **敏感信息 API 响应控制与脱敏隔离**：全量学员必填联系方式（`contactInfo`，长度 `3–64`）与选填 `classinQrKey` **对所属家长、当前动态关联班长/建档班长及管理员在列表与详情接口明文返回**（不掩码，满足一线教务微信/电话建联）；**对所有 `teacher` 接口（列表、抽屉、课表、授课历史）与无关联 `monitor` 接口 100% 物理剥离**（其中 `hasMonitorDynamicAccess` 与 `GET /monitor/students` **禁止由未确认收款的 `PENDING_CONFIRM` 购课单提前解锁**）；**唯一受控例外**为 [M2 TDD §4.4](./m2_orders_and_deductions.md) `GET /orders/students/:studentId/verification-summary`（供 M2A 新建购课单与 M3A 快速录单选中具体学员后核验，服务端脱敏仅返末 4 位或 `<=4` 位全显）；**匿名/自助认领 `preview` 接口依然严禁返回完整联系方式及后 4 位**；
 5. **媒体存储安全**：学员头像经 `vue-cropper` 导出 `256×256` WebP 直传公开 `student_avatar` 前缀；**学员 `ClassIn` 二维码**在浏览器端不限原图大小自动等比例压缩为 `image/webp`（最大宽 `768px`、`<= 1MB`）后申请 `bizType: 'student_classin_qr'`（`visibility: 'private'`）直传私有 `private/dream/students/qr` 前缀，DB 仅存相对 `classin_qr_key`，读取时强制经 `FileAccessGuardPort` 校验家长归属/动态关联班长/管理员权限后签发短时效私有读 URL（`teacher` 返回 `403 FORBIDDEN`）。
 
 ### 7.2 监控、告警与可观测性 (Monitoring & Observability)
