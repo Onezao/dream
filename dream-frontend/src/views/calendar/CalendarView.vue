@@ -1154,6 +1154,10 @@ function handleStep2Back(): void {
 const teacherOriginReturnPath = computed<string | null>(() => {
   if (route.path !== '/calendar') return null;
   const qFrom = typeof route.query.from === 'string' ? route.query.from : '';
+  const qFromTab = typeof route.query.fromTab === 'string' ? route.query.fromTab : '';
+  if (qFromTab === 'ops' && authStore.hasAnyRole(['admin', 'monitor'])) {
+    return '/dispatch/today';
+  }
   if (qFrom === 'admin-teachers' && authStore.hasAnyRole(['admin'])) {
     return '/admin/teachers';
   }

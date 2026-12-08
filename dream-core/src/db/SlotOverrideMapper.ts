@@ -113,6 +113,29 @@ export class SlotOverrideMapper extends BaseMapper<SlotOverrideRow> {
     return rows.map(mapRowToSlotOverrideRecord);
   }
 
+  async findByDateForTeachers(
+    lessonDate: string,
+    teacherIds: string[],
+    client?: PoolClient
+  ): Promise<SlotOverrideRecord[]> {
+    if (teacherIds.length === 0) {
+      return [];
+    }
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE lesson_date = $1::date
+        AND teacher_id = ANY($2::text[])
+      ORDER BY teacher_id ASC, slot_start_at ASC;
+    `;
+    const rows = await this.executeQuery<SlotOverrideRow>(
+      sql,
+      [lessonDate, teacherIds],
+      client
+    );
+    return rows.map(mapRowToSlotOverrideRecord);
+  }
+
   async findOneForUpdate(
     teacherId: string,
     lessonDate: string,

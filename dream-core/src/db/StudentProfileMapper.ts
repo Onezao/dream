@@ -172,6 +172,35 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
   }
 
   /**
+   * Batch-loads minimal student profile summaries (id and nickname ONLY, never real_name).
+   */
+  async findMinimalByIds(
+    ids: string[],
+    client?: PoolClient
+  ): Promise<Map<string, { id: string; nickname: string }>> {
+    const result = new Map<string, { id: string; nickname: string }>();
+    if (ids.length === 0) {
+      return result;
+    }
+
+    const sql = `
+      SELECT id, nickname
+      FROM ${this.fullTableName}
+      WHERE id = ANY($1::text[])
+        AND deleted_at IS NULL;
+    `;
+    const rows = await this.executeQuery<QueryResultRow & { id: string; nickname: string }>(
+      sql,
+      [ids],
+      client
+    );
+    for (const row of rows) {
+      result.set(row.id, { id: row.id, nickname: row.nickname });
+    }
+    return result;
+  }
+
+  /**
    * Acquires a row-level FOR UPDATE lock on a non-deleted student profile inside a transaction.
    */
   async findByIdForUpdate(id: string, client: PoolClient): Promise<StudentProfileRecord | null> {

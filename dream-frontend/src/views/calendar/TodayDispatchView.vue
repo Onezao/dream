@@ -1,142 +1,321 @@
 <!-- (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. -->
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
+import { Icon as TIcon } from 'tdesign-mobile-vue';
 import { useAuthStore } from '../../stores/auth';
+import { usePageHeaderStore } from '../../stores/pageHeader';
 import {
-  DreamBottomSheet,
   DreamButton,
-  DreamCard,
-  DreamFilterPills,
   DreamFormInput,
+  type DreamSelectOption,
 } from '../../components/ui';
+import TodayDispatchGrid from '../../components/calendar/TodayDispatchGrid.vue';
+import TodayDispatchCellSheet from '../../components/calendar/TodayDispatchCellSheet.vue';
+import TodayDispatchFreeSheet from '../../components/calendar/TodayDispatchFreeSheet.vue';
 import {
   getTodayDispatch,
+  type DispatchScope,
+  type TodayDispatchCellDto,
   type TodayDispatchDto,
-  type TodayDispatchItemDto,
 } from '../../api/calendar';
-import { unscheduleTimeslot } from '../../api/scheduling';
-import { listAdminTeachers, listMonitorTeachers } from '../../api/staff';
+import { moveSameTeacher } from '../../api/attendance';
+import { getSubstitutionCandidates } from '../../api/substitution';
 import { listAdminStudents, listMonitorStudents } from '../../api/students';
-import { listClasses } from '../../api/classesCourseware';
 import { parseApiFormError } from '../../utils/apiError';
-import M3bActionDrawerContent from '../../components/calendar/M3bActionDrawerContent.vue';
+import {
+  buildDispatchColumns,
+  findCompareSearchConflictHint,
+  findConsecutiveLessons,
+  findSameDayFreeSlots,
+  formatTabSlashDate,
+  getWeekdayLabel,
+  parseServerNowUtc8,
+  type DispatchCompareState,
+  type DispatchGridColumn,
+  type ServerUtc8Clock,
+} from '../../utils/todayDispatch';
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
+const route = useRoute();
+const router = useRouter();
 const authStore = useAuthStore();
+const pageHeaderStore = usePageHeaderStore();
 
 const dayOffset = ref<number>(0);
 const viewMode = ref<'TEACHER' | 'STUDENT_CLASS'>('TEACHER');
-const onlyAnomaly = ref<string>('ALL');
+const scope = ref<DispatchScope>(
+  authStore.hasAnyRole(['admin']) && route.query.scope !== 'MANAGED' ? 'ALL' : 'MANAGED'
+);
+const onlyAnomaly = ref<'ALL' | 'ANOMALY'>(
+  route.query.onlyAnomaly === 'true' ? 'ANOMALY' : 'ALL'
+);
 const keyword = ref('');
+const suppressFilterWatch = ref(false);
 
 const loading = ref(false);
 const pageError = ref('');
 const dispatchData = ref<TodayDispatchDto | null>(null);
+const clockTickMs = ref(Date.now());
+const clockAnchor = ref<ServerUtc8Clock | null>(null);
 
-// Action drawer state (modalError scoped locally and cleared on open)
-const detailSheetVisible = ref(false);
-const selectedItem = ref<TodayDispatchItemDto | null>(null);
-const modalError = ref('');
-const actionSubmitting = ref(false);
+const studentOptions = ref<DreamSelectOption[]>([]);
 
-const teacherNameMap = ref<Map<string, string>>(new Map());
-const studentNameMap = ref<Map<string, string>>(new Map());
-const classNameMap = ref<Map<string, string>>(new Map());
+// Same-screen Compare Mode state
+const compareState = ref<DispatchCompareState | null>(null);
+const compareIncidentColumn = ref<DispatchGridColumn | null>(null);
+const compareIncidentCell = ref<TodayDispatchCellDto | null>(null);
+const preselectedSubTeacherId = ref<string | null>(null);
 
-function formatTabDate(offset: number): string {
-  const baseStr = dispatchData.value?.lessonDate;
-  let base: Date;
-  if (baseStr) {
-    const [y, m, d] = baseStr.split('-').map(Number);
-    base = new Date(Date.UTC(y, m - 1, d - dayOffset.value + offset));
-  } else {
-    const now = new Date();
-    base = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + offset));
+// Grid same-teacher move mode state
+const gridMoveState = ref<{
+  teacherId: string;
+  teacherName: string;
+  lessonDate: string;
+  timeslotIds: string[];
+  isGroup: boolean;
+  count: number;
+  targetSlots: Set<string>;
+} | null>(null);
+
+// Cell action sheet state
+const cellSheetVisible = ref(false);
+const selectedColumn = ref<DispatchGridColumn | null>(null);
+const selectedCell = ref<TodayDispatchCellDto | null>(null);
+const selectedConsecutiveTimeslotIds = ref<string[]>([]);
+
+// Free cell action sheet state
+const freeSheetVisible = ref(false);
+const selectedFreeTeacher = ref<{
+  teacherId: string;
+  teacherName: string;
+  priceTierPoints: number | null;
+  cells: Record<string, TodayDispatchCellDto>;
+  isManagedByActor: boolean;
+} | null>(null);
+const selectedFreeCell = ref<TodayDispatchCellDto | null>(null);
+
+const isAdmin = computed(() => authStore.hasAnyRole(['admin']));
+const myMonitorProfileId = computed(() => authStore.dreamContext?.monitorProfile?.id ?? null);
+
+const serverNowMs = computed(() => {
+  if (clockAnchor.value) {
+    return clockAnchor.value.nowMs(clockTickMs.value);
   }
-  return `${base.getUTCMonth() + 1}/${String(base.getUTCDate()).padStart(2, '0')}`;
-}
+  return clockTickMs.value;
+});
 
-const dayOptions = computed(() => [
-  { value: '-1', label: `${t('dispatch.days.yesterday')} ${formatTabDate(-1)}` },
-  { value: '0', label: `${t('dispatch.days.today')} ${formatTabDate(0)}` },
-  { value: '1', label: `${t('dispatch.days.tomorrow')} ${formatTabDate(1)}` },
-  { value: '2', label: `${t('dispatch.days.dayAfter')} ${formatTabDate(2)}` },
-  { value: '3', label: `${t('dispatch.days.inThreeDays')} ${formatTabDate(3)}` },
-]);
-
-function resolveTeacherName(item: TodayDispatchItemDto): string {
-  const tid = item.currentTeacherId || item.originalTeacherId;
-  if (tid && teacherNameMap.value.has(tid)) return teacherNameMap.value.get(tid)!;
-  return t('dispatch.teacherFallback');
-}
-
-function resolveTargetName(item: TodayDispatchItemDto): string {
-  if (item.slotKind === 'GROUP') {
-    if (item.classId && classNameMap.value.has(item.classId)) return classNameMap.value.get(item.classId)!;
-    return t('dispatch.groupFallback');
+const currentUtc8Hm = computed(() => {
+  if (clockAnchor.value) {
+    return clockAnchor.value.hm(clockTickMs.value);
   }
-  if (item.studentProfileId && studentNameMap.value.has(item.studentProfileId)) {
-    return studentNameMap.value.get(item.studentProfileId)!;
+  return dispatchData.value?.serverNowHm ?? '09:00';
+});
+
+const loadedLessonDate = computed(() => {
+  if (dispatchData.value?.lessonDate) return dispatchData.value.lessonDate;
+  return new Date(serverNowMs.value + 8 * 3600_000).toISOString().slice(0, 10);
+});
+
+const loadedWeekday = computed(() => getWeekdayLabel(loadedLessonDate.value, locale.value));
+const loadedSlashDate = computed(() =>
+  formatTabSlashDate(loadedLessonDate.value, dayOffset.value, dayOffset.value)
+);
+
+const dayPills = computed(() => [
+  { offset: -1, label: t('dispatch.days.yesterday') },
+  { offset: 0, label: t('dispatch.days.today') },
+  { offset: 1, label: t('dispatch.days.tomorrow') },
+  { offset: 2, label: t('dispatch.days.dayAfter') },
+  { offset: 3, label: t('dispatch.days.inThreeDays') },
+].map((item) => ({
+  ...item,
+  slash: formatTabSlashDate(loadedLessonDate.value, dayOffset.value, item.offset),
+})));
+
+const abnormalTotalCount = computed(() => {
+  const data = dispatchData.value;
+  if (!data) return 0;
+  if (viewMode.value === 'TEACHER') {
+    if (data.teachers.length > 0) {
+      return data.teachers
+        .filter((col) => (scope.value === 'MANAGED' ? col.isManagedByActor : true))
+        .reduce((sum, col) => sum + col.abnormalCount, 0);
+    }
+    return data.anomalies.length;
   }
-  return t('dispatch.studentFallback');
-}
-
-function resolveSlotKindLabel(slotKind: string): string {
-  if (slotKind === 'GROUP' || slotKind === 'ONE_ON_ONE') {
-    return t(`dispatch.slotKinds.${slotKind}`);
+  const merged = [...data.students, ...data.groupClasses];
+  if (merged.length > 0) {
+    return merged.reduce((sum, col) => sum + col.abnormalCount, 0);
   }
-  return slotKind;
+  return data.anomalies.length;
+});
+
+const visibleColumns = computed<DispatchGridColumn[]>(() => {
+  if (!dispatchData.value) return [];
+  return buildDispatchColumns({
+    dispatch: dispatchData.value,
+    viewMode: viewMode.value,
+    scope: scope.value,
+    onlyAnomaly: onlyAnomaly.value === 'ANOMALY',
+    keyword: keyword.value,
+    compareState: compareState.value,
+    locale: locale.value,
+  });
+});
+
+const compareConflictHintText = computed(() => {
+  if (!dispatchData.value || !compareState.value) return '';
+  const hint = findCompareSearchConflictHint({
+    teachers: dispatchData.value.teachers,
+    compareState: compareState.value,
+    keyword: keyword.value,
+  });
+  if (!hint) return '';
+  const weekday = getWeekdayLabel(dispatchData.value.lessonDate, locale.value);
+  return t(
+    hint.reasonKind === 'BOOKED'
+      ? 'dispatch.compareConflictBooked'
+      : 'dispatch.compareConflictClosed',
+    {
+      teacher: hint.teacherName,
+      weekday,
+      time: hint.slotTime,
+    }
+  );
+});
+
+const compareBannerTeacherName = computed(() => {
+  if (!compareState.value || !dispatchData.value) return '';
+  const found = dispatchData.value.teachers.find(
+    (item) => item.teacherId === compareState.value?.incidentTeacherId
+  );
+  return found?.shortName || found?.displayName || '';
+});
+
+const consecutiveCellsForSelected = computed<TodayDispatchCellDto[]>(() => {
+  if (!selectedColumn.value || !selectedCell.value) return [];
+  return findConsecutiveLessons(selectedColumn.value, selectedCell.value.slotStartAt);
+});
+
+function computeBlockedSlotsForCell(
+  cell: TodayDispatchCellDto | null,
+  excludeCells: TodayDispatchCellDto[]
+): Set<string> {
+  const blocked = new Set<string>();
+  if (!cell || !dispatchData.value) return blocked;
+  const excludeIds = new Set(excludeCells.map((c) => c.timeslotId).filter(Boolean));
+
+  if (cell.slotKind === 'ONE_ON_ONE' && cell.studentProfileId) {
+    const stu = dispatchData.value.students.find(
+      (s) => s.studentProfileId === cell.studentProfileId
+    );
+    if (stu) {
+      for (const [hm, c] of Object.entries(stu.cells)) {
+        if (c.timeslotId && excludeIds.has(c.timeslotId)) continue;
+        if (c.timeslotId || c.color === 'RENEWAL_HOLD') {
+          blocked.add(hm);
+        }
+      }
+    }
+  } else if (cell.slotKind === 'GROUP' && cell.classId) {
+    const cls = dispatchData.value.groupClasses.find((g) => g.classId === cell.classId);
+    if (cls) {
+      for (const [hm, c] of Object.entries(cls.cells)) {
+        if (c.timeslotId && excludeIds.has(c.timeslotId)) continue;
+        if (c.timeslotId || c.coveredByPrevSlot || c.color === 'RENEWAL_HOLD') {
+          blocked.add(hm);
+        }
+      }
+    }
+  }
+  return blocked;
 }
 
-function resolveStatusLabel(status: string): string {
-  const known = ['SCHEDULED', 'COMPLETED', 'CANCELLED', 'UNSCHEDULED', 'PENDING_REASSIGN', 'STUDENT_ABSENT', 'TEACHER_ABSENT'];
-  if (known.includes(status)) return t(`dispatch.statuses.${status}`);
-  return status;
-}
+const activeSelectedCells = computed<TodayDispatchCellDto[]>(() => {
+  if (selectedConsecutiveTimeslotIds.value.length === 0) {
+    return consecutiveCellsForSelected.value;
+  }
+  const idSet = new Set(selectedConsecutiveTimeslotIds.value);
+  const matched = consecutiveCellsForSelected.value.filter(
+    (c) => c.timeslotId && idSet.has(c.timeslotId)
+  );
+  return matched.length > 0 ? matched : consecutiveCellsForSelected.value;
+});
 
-function resolveItemCardVariant(item: TodayDispatchItemDto): 'rose' | 'amber' | 'neutral' {
-  if (item.anomalyType === 'EMERGENCY_RESCUE' || item.anomalyType === 'ATTENDANCE_ANOMALY') return 'rose';
-  if (item.anomalyType === 'PENDING_REASSIGN' || item.leaveState === 'PENDING_REASSIGN') return 'amber';
-  return 'neutral';
-}
+const sameDayFreeSlotsForSelected = computed<string[]>(() => {
+  if (!selectedCell.value || !dispatchData.value) return [];
+  const teacherId =
+    selectedCell.value.originalTeacherId || selectedCell.value.currentTeacherId;
+  if (!teacherId) return [];
+  const isGroup = selectedCell.value.slotKind === 'GROUP';
+  const count = Math.max(1, activeSelectedCells.value.length);
+  const blocked = computeBlockedSlotsForCell(
+    selectedCell.value,
+    activeSelectedCells.value
+  );
+  return findSameDayFreeSlots({
+    teachers: dispatchData.value.teachers,
+    teacherId,
+    dayOffset: dayOffset.value,
+    currentUtc8Hm: currentUtc8Hm.value,
+    isGroup,
+    count,
+    blockedSlots: blocked,
+    limit: 8,
+  });
+});
 
-async function loadDirectoryNames(): Promise<void> {
+watch(
+  [loadedWeekday, loadedSlashDate, abnormalTotalCount, locale],
+  () => {
+    const subtitle =
+      abnormalTotalCount.value > 0
+        ? t('dispatch.bannerSubtitleWithCount', {
+            weekday: loadedWeekday.value,
+            date: loadedSlashDate.value,
+            count: abnormalTotalCount.value,
+          })
+        : t('dispatch.bannerSubtitleClear', {
+            weekday: loadedWeekday.value,
+            date: loadedSlashDate.value,
+          });
+    pageHeaderStore.setOverride({
+      title: t('dispatch.bannerTitle'),
+      subtitle,
+    });
+  },
+  { immediate: true }
+);
+
+async function loadStudentOptions(): Promise<void> {
   try {
-    const isAdmin = authStore.hasAnyRole(['admin']);
-    const [teachers, students, classes] = await Promise.all([
-      isAdmin ? listAdminTeachers() : listMonitorTeachers(),
-      isAdmin ? listAdminStudents() : listMonitorStudents(),
-      listClasses(),
-    ]);
-    teacherNameMap.value = new Map(teachers.map((item) => [item.id, item.displayName]));
-    studentNameMap.value = new Map(students.map((item) => [item.id, item.nickname]));
-    classNameMap.value = new Map(classes.map((item) => [item.id, item.shortName || item.name]));
+    const students = isAdmin.value ? await listAdminStudents() : await listMonitorStudents();
+    studentOptions.value = students.map((s) => ({
+      value: s.id,
+      label: s.nickname,
+    }));
   } catch {
-    // Fallback labels will be used if directory preload fails
+    // Non-blocking fallback
   }
 }
-
-const viewModeOptions = computed(() => [
-  { value: 'TEACHER', label: t('dispatch.viewTeacher') },
-  { value: 'STUDENT_CLASS', label: t('dispatch.viewStudentClass') },
-]);
-
-const anomalyFilterOptions = computed(() => [
-  { value: 'ALL', label: t('dispatch.allLessons') },
-  { value: 'ANOMALY', label: t('dispatch.onlyAnomaly') },
-]);
 
 async function loadDispatch(): Promise<void> {
   loading.value = true;
   pageError.value = '';
   try {
-    dispatchData.value = await getTodayDispatch({
+    const data = await getTodayDispatch({
       dayOffset: dayOffset.value,
       viewMode: viewMode.value,
-      keyword: keyword.value.trim() || undefined,
+      scope: scope.value,
       onlyAnomaly: onlyAnomaly.value === 'ANOMALY',
     });
+    dispatchData.value = data;
+    if (data.serverNowUtc8) {
+      clockAnchor.value = parseServerNowUtc8(data.serverNowUtc8);
+      clockTickMs.value = Date.now();
+    }
   } catch (err: unknown) {
     pageError.value = parseApiFormError(err).summary;
   } finally {
@@ -144,100 +323,444 @@ async function loadDispatch(): Promise<void> {
   }
 }
 
-function openItemDrawer(item: TodayDispatchItemDto): void {
-  selectedItem.value = item;
-  modalError.value = '';
-  detailSheetVisible.value = true;
+function exitCompare(): void {
+  compareState.value = null;
+  compareIncidentColumn.value = null;
+  compareIncidentCell.value = null;
+  preselectedSubTeacherId.value = null;
 }
 
-async function handleUnschedule(): Promise<void> {
-  if (!selectedItem.value || dispatchData.value?.isReadOnlyHistory) return;
-  actionSubmitting.value = true;
-  modalError.value = '';
+function exitGridMove(): void {
+  gridMoveState.value = null;
+}
+
+function handleCellClick(col: DispatchGridColumn, cell: TodayDispatchCellDto): void {
+  selectedColumn.value = col;
+  selectedCell.value = cell;
+  selectedConsecutiveTimeslotIds.value = [];
+  preselectedSubTeacherId.value = null;
+  cellSheetVisible.value = true;
+}
+
+function handleFreeCellClick(col: DispatchGridColumn, cell: TodayDispatchCellDto): void {
+  if (!dispatchData.value || col.kind !== 'TEACHER' || !col.teacherId) return;
+  const teacher = dispatchData.value.teachers.find((item) => item.teacherId === col.teacherId);
+  if (!teacher) return;
+  selectedFreeTeacher.value = {
+    teacherId: teacher.teacherId,
+    teacherName: teacher.displayName,
+    priceTierPoints: teacher.priceTierPoints,
+    cells: teacher.cells,
+    isManagedByActor: teacher.isManagedByActor,
+  };
+  selectedFreeCell.value = cell;
+  freeSheetVisible.value = true;
+}
+
+async function handleToggleCompare(payload: {
+  teacherId: string;
+  startSlot: string;
+  consecutiveSlots: string[];
+  isGroup: boolean;
+  timeslotIds: string[];
+}): Promise<void> {
+  if (compareState.value && compareState.value.incidentTeacherId === payload.teacherId && compareState.value.startSlot === payload.startSlot) {
+    exitCompare();
+    cellSheetVisible.value = false;
+    return;
+  }
+
+  pageError.value = '';
   try {
-    await unscheduleTimeslot(selectedItem.value.timeslotId);
-    detailSheetVisible.value = false;
-    await loadDispatch();
+    if (onlyAnomaly.value === 'ANOMALY') {
+      suppressFilterWatch.value = true;
+      onlyAnomaly.value = 'ALL';
+      await nextTick();
+      suppressFilterWatch.value = false;
+      await loadDispatch();
+    }
+    const res = await getSubstitutionCandidates({
+      timeslotIds: payload.timeslotIds,
+    });
+    compareIncidentColumn.value = selectedColumn.value;
+    compareIncidentCell.value = selectedCell.value;
+    compareState.value = {
+      incidentTeacherId: payload.teacherId,
+      startSlot: payload.startSlot,
+      consecutiveSlots: payload.consecutiveSlots,
+      isGroup: payload.isGroup,
+      candidates: res.candidates,
+      timeslotIds: payload.timeslotIds,
+    };
+    cellSheetVisible.value = false;
   } catch (err: unknown) {
-    modalError.value = parseApiFormError(err).summary;
-  } finally {
-    actionSubmitting.value = false;
+    pageError.value = parseApiFormError(err).summary;
   }
 }
 
-async function handleM3bDone(): Promise<void> {
-  detailSheetVisible.value = false;
+function handleComparePickCandidate(teacherId: string): void {
+  if (!compareIncidentColumn.value || !compareIncidentCell.value) return;
+  selectedColumn.value = compareIncidentColumn.value;
+  selectedCell.value = compareIncidentCell.value;
+  selectedConsecutiveTimeslotIds.value = [];
+  preselectedSubTeacherId.value = teacherId;
+  cellSheetVisible.value = true;
+}
+
+function handleStartGridMove(payload: {
+  teacherId: string;
+  timeslotIds: string[];
+  isGroup: boolean;
+  count: number;
+}): void {
+  if (!dispatchData.value || !selectedCell.value) return;
+  const teacher = dispatchData.value.teachers.find((item) => item.teacherId === payload.teacherId);
+  if (!teacher) return;
+  const blocked = computeBlockedSlotsForCell(selectedCell.value, consecutiveCellsForSelected.value);
+  const targets = findSameDayFreeSlots({
+    teachers: dispatchData.value.teachers,
+    teacherId: payload.teacherId,
+    dayOffset: dayOffset.value,
+    currentUtc8Hm: currentUtc8Hm.value,
+    isGroup: payload.isGroup,
+    count: payload.count,
+    blockedSlots: blocked,
+    limit: 48,
+  });
+  gridMoveState.value = {
+    teacherId: payload.teacherId,
+    teacherName: teacher.shortName || teacher.displayName,
+    lessonDate: selectedCell.value.lessonDate,
+    timeslotIds: payload.timeslotIds,
+    isGroup: payload.isGroup,
+    count: payload.count,
+    targetSlots: new Set(targets),
+  };
+  cellSheetVisible.value = false;
+}
+
+async function handleGridMoveTargetClick(targetSlot: string): Promise<void> {
+  if (!gridMoveState.value) return;
+  pageError.value = '';
+  try {
+    await moveSameTeacher({
+      timeslotIds: gridMoveState.value.timeslotIds,
+      targetLessonDate: gridMoveState.value.lessonDate,
+      targetSlotStartAt: targetSlot,
+    });
+    gridMoveState.value = null;
+    await loadDispatch();
+  } catch (err: unknown) {
+    pageError.value = parseApiFormError(err).summary;
+  }
+}
+
+async function handleSheetDone(): Promise<void> {
+  exitCompare();
+  exitGridMove();
   await loadDispatch();
 }
 
-watch([dayOffset, viewMode, onlyAnomaly], () => {
-  loadDispatch();
+function goBackToOps(): void {
+  void router.push(isAdmin.value ? '/admin/ops-todos' : '/monitor/ops-todos');
+}
+
+watch([dayOffset, viewMode, scope, onlyAnomaly], () => {
+  if (suppressFilterWatch.value) return;
+  exitCompare();
+  exitGridMove();
+  void loadDispatch();
 });
 
+let clockTimer: ReturnType<typeof setInterval> | null = null;
+
 onMounted(() => {
-  loadDirectoryNames();
-  loadDispatch();
+  void loadStudentOptions();
+  void loadDispatch();
+  clockTimer = setInterval(() => {
+    clockTickMs.value = Date.now();
+  }, 15_000);
+});
+
+onUnmounted(() => {
+  if (clockTimer !== null) {
+    clearInterval(clockTimer);
+    clockTimer = null;
+  }
+  pageHeaderStore.reset();
 });
 </script>
 
 <template>
   <div class="min-h-screen bg-white pb-6">
-    <div class="mx-auto max-w-3xl space-y-3 px-3 py-3">
-      <!-- 5-Day Quick Tabs -->
-      <div class="rounded-2xl border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
-        <div v-if="dispatchData?.lessonDate" class="flex items-center justify-end">
-          <span class="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-600">
-            {{ dispatchData.lessonDate }}
+    <!-- Top Control Strip -->
+    <div class="border-b border-slate-200 bg-white px-3 pb-2.5 pt-2">
+      <!-- Sub-header: Back to Ops Center + Current Clock -->
+      <div class="flex items-center justify-between gap-2">
+        <button
+          type="button"
+          data-testid="dispatch-back-ops"
+          class="flex h-8 items-center gap-0.5 text-[12px] font-semibold text-indigo-600 hover:text-indigo-700"
+          @click="goBackToOps"
+        >
+          <t-icon name="chevron-left" size="16px" />
+          <span>{{ t('dispatch.backToOps') }}</span>
+        </button>
+        <span
+          data-testid="dispatch-clock-label"
+          class="font-mono text-[12px] font-medium text-slate-600"
+        >
+          {{
+            dayOffset === 0
+              ? t('dispatch.currentClock', { time: currentUtc8Hm })
+              : `${loadedWeekday} ${loadedSlashDate}`
+          }}
+        </span>
+      </div>
+
+      <!-- 5-Day 2-Line Quick Pills -->
+      <div class="mt-1.5 grid grid-cols-5 gap-1.5" role="tablist">
+        <button
+          v-for="pill in dayPills"
+          :key="`day-pill-${pill.offset}`"
+          type="button"
+          role="tab"
+          :aria-selected="dayOffset === pill.offset"
+          :data-testid="`dispatch-day-${pill.offset}`"
+          :class="[
+            'h-10 rounded-lg border text-center transition',
+            dayOffset === pill.offset
+              ? 'border-slate-900 bg-slate-900 text-white'
+              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50',
+          ]"
+          @click="dayOffset = pill.offset"
+        >
+          <span class="block text-[12px] font-bold leading-tight">{{ pill.label }}</span>
+          <span
+            :class="[
+              'block font-mono text-[11px] font-medium leading-tight',
+              dayOffset === pill.offset ? 'text-white/80' : 'text-slate-600',
+            ]"
+          >
+            {{ pill.slash }}
           </span>
-        </div>
-        <DreamFilterPills
-          :model-value="String(dayOffset)"
-          :options="dayOptions"
-          size="md"
-          @update:model-value="(val) => (dayOffset = Number(val))"
-        />
+        </button>
+      </div>
 
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <DreamFilterPills
-            :model-value="viewMode"
-            :options="viewModeOptions"
-            size="sm"
-            @update:model-value="(val) => (viewMode = val as 'TEACHER' | 'STUDENT_CLASS')"
-          />
-          <DreamFilterPills
-            :model-value="onlyAnomaly"
-            :options="anomalyFilterOptions"
-            size="sm"
-            @update:model-value="(val) => (onlyAnomaly = String(val))"
-          />
+      <!-- Segmented Filter Controls -->
+      <div class="mt-2 flex flex-wrap items-center gap-1.5">
+        <!-- View Mode -->
+        <div
+          class="flex shrink-0 items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-100 p-0.5"
+          role="tablist"
+        >
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="viewMode === 'TEACHER'"
+            data-testid="dispatch-mode-teacher"
+            :class="[
+              'h-7 rounded-md px-2 text-[12px] font-semibold transition',
+              viewMode === 'TEACHER'
+                ? 'bg-slate-900 text-white'
+                : 'text-slate-600 hover:text-slate-800',
+            ]"
+            @click="viewMode = 'TEACHER'"
+          >
+            {{ t('dispatch.viewTeacher') }}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="viewMode === 'STUDENT_CLASS'"
+            data-testid="dispatch-mode-student"
+            :class="[
+              'h-7 rounded-md px-2 text-[12px] font-semibold transition',
+              viewMode === 'STUDENT_CLASS'
+                ? 'bg-slate-900 text-white'
+                : 'text-slate-600 hover:text-slate-800',
+            ]"
+            @click="viewMode = 'STUDENT_CLASS'"
+          >
+            {{ t('dispatch.viewStudentClass') }}
+          </button>
         </div>
 
-        <div class="flex items-center gap-2">
-          <div class="flex-1">
-            <DreamFormInput
-              v-model="keyword"
-              :placeholder="t('dispatch.searchPlaceholder')"
-              @keyup.enter="loadDispatch"
-            />
-          </div>
-          <DreamButton variant="secondary" @click="loadDispatch">
-            {{ t('common.search') }}
-          </DreamButton>
+        <!-- All vs Anomaly -->
+        <div
+          class="flex shrink-0 items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-100 p-0.5"
+          role="tablist"
+        >
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="onlyAnomaly === 'ALL'"
+            data-testid="dispatch-filter-all"
+            :class="[
+              'h-7 rounded-md px-2 text-[12px] font-semibold transition',
+              onlyAnomaly === 'ALL'
+                ? 'bg-slate-900 text-white'
+                : 'text-slate-600 hover:text-slate-800',
+            ]"
+            @click="onlyAnomaly = 'ALL'"
+          >
+            {{ t('dispatch.allPill') }}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="onlyAnomaly === 'ANOMALY'"
+            data-testid="dispatch-filter-anomaly"
+            :class="[
+              'h-7 rounded-md px-2 text-[12px] font-semibold transition',
+              onlyAnomaly === 'ANOMALY'
+                ? 'bg-slate-900 text-white'
+                : 'text-slate-600 hover:text-slate-800',
+            ]"
+            @click="onlyAnomaly = 'ANOMALY'"
+          >
+            {{
+              dayOffset === 0
+                ? t('dispatch.todayAnomalyCount', { count: abnormalTotalCount })
+                : t('dispatch.dayAnomalyCount', { count: abnormalTotalCount })
+            }}
+          </button>
         </div>
+
+        <!-- Scope Switch (TEACHER mode) -->
+        <div
+          v-if="viewMode === 'TEACHER'"
+          class="flex shrink-0 items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-100 p-0.5"
+          role="tablist"
+        >
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="scope === 'MANAGED'"
+            data-testid="dispatch-scope-managed"
+            :class="[
+              'h-7 rounded-md px-2 text-[12px] font-semibold transition',
+              scope === 'MANAGED'
+                ? 'bg-slate-900 text-white'
+                : 'text-slate-600 hover:text-slate-800',
+            ]"
+            @click="scope = 'MANAGED'"
+          >
+            {{ t('dispatch.scopeManaged') }}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="scope === 'ALL'"
+            data-testid="dispatch-scope-all"
+            :class="[
+              'h-7 rounded-md px-2 text-[12px] font-semibold transition',
+              scope === 'ALL'
+                ? 'bg-slate-900 text-white'
+                : 'text-slate-600 hover:text-slate-800',
+            ]"
+            @click="scope = 'ALL'"
+          >
+            {{ t('dispatch.scopeAll') }}
+          </button>
+        </div>
+      </div>
+
+      <!-- Instant Search Input (0ms client-side filter) -->
+      <div class="mt-2 flex items-center gap-1.5">
+        <div class="min-w-0 flex-1">
+          <DreamFormInput
+            v-model="keyword"
+            :placeholder="t('dispatch.searchPlaceholder')"
+          >
+            <template #prefix>
+              <t-icon name="search" size="16px" class="text-slate-500" />
+            </template>
+          </DreamFormInput>
+        </div>
+        <DreamButton
+          v-if="keyword.trim().length > 0"
+          variant="secondary"
+          data-testid="dispatch-clear-search"
+          @click="keyword = ''"
+        >
+          {{ t('dispatch.clearBtn') }}
+        </DreamButton>
+      </div>
+
+      <!-- Compare Search Conflict Hint Banner -->
+      <div
+        v-if="compareConflictHintText"
+        data-testid="dispatch-compare-conflict"
+        class="mt-1.5 flex items-start gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[12px] font-semibold leading-relaxed text-amber-900"
+      >
+        <t-icon name="error-circle" size="16px" class="mt-0.5 shrink-0" />
+        <span>{{ compareConflictHintText }}</span>
       </div>
 
       <!-- Yesterday Read-Only Banner -->
       <div
-        v-if="dispatchData?.isReadOnlyHistory"
-        class="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-[12px] font-medium text-amber-800"
+        v-if="dayOffset === -1"
+        data-testid="dispatch-yesterday-banner"
+        class="mt-1.5 rounded-lg border border-slate-300 bg-slate-100 px-2.5 py-1.5 text-[12px] font-semibold leading-relaxed text-slate-700"
       >
-        {{ t('dispatch.yesterdayReadonly') }}
+        {{ t('dispatch.yesterdayReadonlyFull') }}
       </div>
+    </div>
 
+    <!-- Same-Screen Compare Mode Banner -->
+    <div
+      v-if="compareState"
+      data-testid="dispatch-compare-banner"
+      class="flex items-center justify-between gap-2 border-b border-indigo-200 bg-indigo-50 px-3 py-2"
+    >
+      <span class="min-w-0 truncate text-[12px] font-bold text-indigo-800">
+        {{
+          t('dispatch.compareBanner', {
+            teacher: compareBannerTeacherName,
+            time: compareState.startSlot,
+          })
+        }}
+      </span>
+      <button
+        type="button"
+        data-testid="dispatch-exit-compare"
+        class="shrink-0 rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[12px] font-semibold text-indigo-700 hover:bg-indigo-100"
+        @click="exitCompare"
+      >
+        {{ t('dispatch.exitCompare') }}
+      </button>
+    </div>
+
+    <!-- Grid Move Mode Banner -->
+    <div
+      v-if="gridMoveState"
+      data-testid="dispatch-grid-move-banner"
+      class="flex items-center justify-between gap-2 border-b border-emerald-200 bg-emerald-50 px-3 py-2"
+    >
+      <span class="min-w-0 truncate text-[12px] font-bold text-emerald-900">
+        {{
+          t('dispatch.gridMoveBanner', {
+            teacher: gridMoveState.teacherName,
+            count: gridMoveState.count,
+          })
+        }}
+      </span>
+      <button
+        type="button"
+        class="shrink-0 rounded-lg border border-emerald-300 bg-white px-2 py-1 text-[12px] font-semibold text-emerald-800 hover:bg-emerald-100"
+        @click="exitGridMove"
+      >
+        {{ t('dispatch.exitGridMove') }}
+      </button>
+    </div>
+
+    <!-- Main Grid Content -->
+    <div class="px-3 pb-4 pt-2.5">
       <div
         v-if="pageError"
         role="alert"
-        class="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-[13px] font-medium text-rose-700"
+        class="mb-2.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-[13px] font-medium text-rose-700"
       >
         {{ pageError }}
       </div>
@@ -249,147 +772,60 @@ onMounted(() => {
         {{ t('common.loading') }}
       </div>
 
-      <template v-else-if="dispatchData">
-        <!-- Pinned Anomalies -->
-        <div
-          v-if="dispatchData.anomalies.length > 0"
-          class="space-y-2"
-        >
-          <div class="text-[13px] font-bold text-rose-800 px-1">
-            {{ t('dispatch.anomalySectionTitle') }} ({{ dispatchData.anomalies.length }})
-          </div>
-          <DreamCard
-            v-for="item in dispatchData.anomalies"
-            :key="`anom-${item.timeslotId}`"
-            variant="rose"
-            padding="p-3.5"
-          >
-            <div class="flex items-center justify-between gap-3">
-              <div class="min-w-0">
-                <div class="flex flex-wrap items-center gap-2">
-                  <span class="font-mono text-[13px] font-bold text-slate-900">
-                    {{ item.slotStartAt }}-{{ item.slotEndAt }}
-                  </span>
-                  <span class="rounded-full bg-rose-100 px-2 py-0.5 text-[11px] font-bold text-rose-700">
-                    {{ item.anomalyType ? t(`dispatch.anomalies.${item.anomalyType}`) : '' }}
-                  </span>
-                </div>
-                <div class="mt-1 truncate text-[12px] font-semibold text-slate-700">
-                  {{ resolveTeacherName(item) }} · {{ resolveTargetName(item) }}
-                </div>
-                <div v-if="item.monitorDisplayName" class="mt-0.5 text-[11px] text-slate-600">
-                  {{ t('dispatch.monitorLabel', { name: item.monitorDisplayName }) }}
-                </div>
-              </div>
-              <DreamButton
-                variant="compact-pill"
-                tone="rose"
-                @click="openItemDrawer(item)"
-              >
-                {{
-                  item.anomalyType === 'PENDING_REASSIGN'
-                    ? t('dispatch.quickActions.assignSub')
-                    : t('dispatch.quickActions.handle')
-                }}
-              </DreamButton>
-            </div>
-          </DreamCard>
-        </div>
-
-        <!-- Full Day Schedule List -->
-        <div class="space-y-2">
-          <div class="text-[13px] font-bold text-slate-800 px-1">
-            {{ t('dispatch.allSectionTitle') }} ({{ dispatchData.items.length }})
-          </div>
-
-          <div
-            v-if="dispatchData.items.length === 0"
-            class="rounded-2xl border border-dashed border-slate-300 bg-slate-50/70 py-6 text-center text-[13px] text-slate-600"
-          >
-            {{ t('dispatch.emptyItems') }}
-          </div>
-
-          <DreamCard
-            v-for="item in dispatchData.items"
-            :key="item.timeslotId"
-            :variant="resolveItemCardVariant(item)"
-            padding="p-3.5"
-            class="cursor-pointer transition hover:border-slate-400"
-            @click="openItemDrawer(item)"
-          >
-            <div class="flex items-center justify-between gap-3">
-              <div class="min-w-0">
-                <div class="flex items-center gap-2">
-                  <span class="font-mono text-[13px] font-bold text-slate-900">
-                    {{ item.slotStartAt }}-{{ item.slotEndAt }}
-                  </span>
-                  <!-- dream-ui-allow: group-class-teal -->
-                  <span
-                    :class="[
-                      'rounded-full px-2 py-0.5 text-[10px] font-semibold',
-                      item.slotKind === 'GROUP'
-                        ? 'bg-teal-100 text-teal-800'
-                        : 'bg-amber-100 text-amber-900',
-                    ]"
-                  >
-                    {{ resolveSlotKindLabel(item.slotKind) }}
-                  </span>
-                </div>
-                <div class="mt-1 truncate text-[12px] font-semibold text-slate-700">
-                  {{ resolveTeacherName(item) }} · {{ resolveTargetName(item) }}
-                </div>
-              </div>
-              <span class="shrink-0 rounded-full bg-white px-2.5 py-0.5 text-[11px] font-semibold text-slate-700 border border-slate-200">
-                {{ resolveStatusLabel(item.status) }}
-              </span>
-            </div>
-          </DreamCard>
-        </div>
-      </template>
+      <TodayDispatchGrid
+        v-else-if="dispatchData"
+        :visible-time-slots="dispatchData.visibleTimeSlots"
+        :columns="visibleColumns"
+        :day-offset="dayOffset"
+        :current-utc8-hm="currentUtc8Hm"
+        :only-anomaly="onlyAnomaly === 'ANOMALY'"
+        :has-keyword="keyword.trim().length > 0"
+        :compare-state="compareState"
+        :grid-move-state="gridMoveState"
+        @cell-click="handleCellClick"
+        @free-cell-click="handleFreeCellClick"
+        @compare-pick-candidate="handleComparePickCandidate"
+        @grid-move-target-click="handleGridMoveTargetClick"
+        @view-all="onlyAnomaly = 'ALL'"
+        @clear-search="keyword = ''"
+      />
     </div>
 
-    <!-- Item Detail & Action Sheet -->
-    <DreamBottomSheet
-      v-model:visible="detailSheetVisible"
-      :title="t('calendar.cellDetailTitle')"
-      :subtitle="selectedItem ? `${selectedItem.lessonDate} ${selectedItem.slotStartAt}-${selectedItem.slotEndAt}` : ''"
-      :error-message="modalError"
-    >
-      <div v-if="selectedItem" class="space-y-3">
-        <div class="rounded-xl border border-slate-200 bg-slate-50 p-3 text-[13px] text-slate-700 space-y-1">
-          <div class="font-semibold text-slate-900">
-            {{ resolveSlotKindLabel(selectedItem.slotKind) }} · {{ resolveStatusLabel(selectedItem.status) }}
-          </div>
-          <div class="text-[12px] text-slate-700">
-            {{ resolveTeacherName(selectedItem) }} · {{ resolveTargetName(selectedItem) }}
-          </div>
-          <div v-if="selectedItem.monitorDisplayName" class="text-[12px] text-slate-600">
-            {{ t('dispatch.monitorLabel', { name: selectedItem.monitorDisplayName }) }}
-          </div>
-        </div>
+    <!-- Lesson Cell Detail & Action Sheet -->
+    <TodayDispatchCellSheet
+      v-model:visible="cellSheetVisible"
+      :cell="selectedCell"
+      :consecutive-cells="consecutiveCellsForSelected"
+      :same-day-free-slots="sameDayFreeSlotsForSelected"
+      :view-mode="viewMode"
+      :day-offset="dayOffset"
+      :server-now-ms="serverNowMs"
+      :is-admin="isAdmin"
+      :my-monitor-profile-id="myMonitorProfileId"
+      :is-compare-active="Boolean(compareState)"
+      :preselected-sub-teacher-id="preselectedSubTeacherId"
+      :student-options="studentOptions"
+      @update:selected-timeslot-ids="(ids) => (selectedConsecutiveTimeslotIds = ids)"
+      @done="handleSheetDone"
+      @toggle-compare="handleToggleCompare"
+      @start-grid-move="handleStartGridMove"
+    />
 
-        <DreamButton
-          v-if="!dispatchData?.isReadOnlyHistory && selectedItem.status === 'SCHEDULED'"
-          variant="danger"
-          :disabled="actionSubmitting"
-          @click="handleUnschedule"
-        >
-          {{ t('calendar.actions.unschedule') }}
-        </DreamButton>
-
-        <M3bActionDrawerContent
-          :timeslot-id="selectedItem.timeslotId"
-          :lesson-date="selectedItem.lessonDate"
-          :slot-start-at="selectedItem.slotStartAt"
-          :teacher-id="selectedItem.currentTeacherId || selectedItem.originalTeacherId"
-          :student-profile-id="selectedItem.studentProfileId"
-          :is-group="selectedItem.slotKind === 'GROUP'"
-          is-staff
-          :is-read-only="Boolean(dispatchData?.isReadOnlyHistory)"
-          @done="handleM3bDone"
-          @error="(msg) => (modalError = msg)"
-        />
-      </div>
-    </DreamBottomSheet>
+    <!-- Free / Leave / Locked Cell Quick Sheet -->
+    <TodayDispatchFreeSheet
+      v-model:visible="freeSheetVisible"
+      :cell="selectedFreeCell"
+      :teacher-id="selectedFreeTeacher?.teacherId ?? ''"
+      :teacher-name="selectedFreeTeacher?.teacherName ?? ''"
+      :teacher-price-tier-points="selectedFreeTeacher?.priceTierPoints ?? null"
+      :teacher-cells="selectedFreeTeacher?.cells ?? {}"
+      :is-managed-by-actor="selectedFreeTeacher?.isManagedByActor ?? false"
+      :is-admin="isAdmin"
+      :day-offset="dayOffset"
+      :current-utc8-hm="currentUtc8Hm"
+      :actor-user-id="authStore.userInfo?.id ?? ''"
+      :student-options="studentOptions"
+      @done="handleSheetDone"
+    />
   </div>
 </template>

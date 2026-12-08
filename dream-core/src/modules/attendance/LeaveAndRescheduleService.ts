@@ -7,19 +7,31 @@ import {
   executeTx as defaultExecuteTx,
 } from '@topeetop/shared-core';
 import { AttendanceAnomalyMapper } from '../../db/AttendanceAnomalyMapper.js';
+import { ClassMapper } from '../../db/ClassMapper.js';
+import { ClassStudentMapper } from '../../db/ClassStudentMapper.js';
 import { EntityStateLogMapper } from '../../db/EntityStateLogMapper.js';
 import { OperationRecordMapper } from '../../db/OperationRecordMapper.js';
+import { SlotOverrideMapper } from '../../db/SlotOverrideMapper.js';
+import { StudentProfileMapper } from '../../db/StudentProfileMapper.js';
 import { SubstitutionTicketMapper } from '../../db/SubstitutionTicketMapper.js';
 import { TeacherLeaveRequestMapper } from '../../db/TeacherLeaveRequestMapper.js';
 import { TeacherLeaveSlotMapper } from '../../db/TeacherLeaveSlotMapper.js';
-import { TeacherSlotOccupancyMapper } from '../../db/TeacherSlotOccupancyMapper.js';
+import {
+  type CreateTeacherSlotOccupancyDbInput,
+  TeacherSlotOccupancyMapper,
+} from '../../db/TeacherSlotOccupancyMapper.js';
 import { TimeslotMapper } from '../../db/TimeslotMapper.js';
 import type { TimeslotRecord } from '../orders/orders.types.js';
-import type { SlotOverridePort } from '../scheduling/scheduling.types.js';
+import {
+  type ClassSchedulePort,
+  type SlotOverridePort,
+  TimeSlotClock,
+} from '../scheduling/scheduling.types.js';
 import {
   type AttendanceActorContext,
   type ChangeStudentInput,
   ChangeStudentSchema,
+  type ClassOwnershipQueryPort,
   computeHoursBeforeStart,
   computeSlot30mRange,
   CrossMonitorRescueGuard,
@@ -38,6 +50,10 @@ import {
   TeacherResumeSchema,
 } from './attendance.types.js';
 
+function isPgUniqueViolation(err: unknown): boolean {
+  return Boolean(err && typeof err === 'object' && (err as { code?: unknown }).code === '23505');
+}
+
 export interface LeaveAndRescheduleServiceDeps {
   db?: DatabaseService;
   timeslotMapper?: TimeslotMapper;
@@ -48,8 +64,14 @@ export interface LeaveAndRescheduleServiceDeps {
   attendanceAnomalyMapper?: AttendanceAnomalyMapper;
   operationRecordMapper?: OperationRecordMapper;
   entityStateLogMapper?: EntityStateLogMapper;
+  classMapper?: ClassMapper;
+  classStudentMapper?: ClassStudentMapper;
+  studentProfileMapper?: StudentProfileMapper;
+  slotOverrideMapper?: SlotOverrideMapper;
   slotOverridePort?: SlotOverridePort;
   teacherOwnershipPort?: TeacherOwnershipQueryPort;
+  classOwnershipPort?: ClassOwnershipQueryPort;
+  classSchedulePort?: ClassSchedulePort;
   studentOwnershipPort?: StudentOwnershipQueryPort;
   notificationPort?: M4AttendanceNotificationPort;
   now?: () => Date;
@@ -68,8 +90,14 @@ export class LeaveAndRescheduleService {
   private readonly attendanceAnomalyMapper: AttendanceAnomalyMapper;
   private readonly operationRecordMapper: OperationRecordMapper;
   private readonly entityStateLogMapper: EntityStateLogMapper;
+  private readonly classMapper: ClassMapper;
+  private readonly classStudentMapper: ClassStudentMapper;
+  private readonly studentProfileMapper: StudentProfileMapper;
+  private readonly slotOverrideMapper: SlotOverrideMapper;
   private readonly slotOverridePort?: SlotOverridePort;
   private readonly teacherOwnershipPort?: TeacherOwnershipQueryPort;
+  private readonly classOwnershipPort?: ClassOwnershipQueryPort;
+  private readonly classSchedulePort?: ClassSchedulePort;
   private readonly studentOwnershipPort?: StudentOwnershipQueryPort;
   private readonly notificationPort?: M4AttendanceNotificationPort;
   private readonly now: () => Date;
@@ -88,8 +116,14 @@ export class LeaveAndRescheduleService {
       deps.attendanceAnomalyMapper ?? new AttendanceAnomalyMapper(this.db);
     this.operationRecordMapper = deps.operationRecordMapper ?? new OperationRecordMapper(this.db);
     this.entityStateLogMapper = deps.entityStateLogMapper ?? new EntityStateLogMapper(this.db);
+    this.classMapper = deps.classMapper ?? new ClassMapper(this.db);
+    this.classStudentMapper = deps.classStudentMapper ?? new ClassStudentMapper(this.db);
+    this.studentProfileMapper = deps.studentProfileMapper ?? new StudentProfileMapper(this.db);
+    this.slotOverrideMapper = deps.slotOverrideMapper ?? new SlotOverrideMapper(this.db);
     this.slotOverridePort = deps.slotOverridePort;
     this.teacherOwnershipPort = deps.teacherOwnershipPort;
+    this.classOwnershipPort = deps.classOwnershipPort;
+    this.classSchedulePort = deps.classSchedulePort;
     this.studentOwnershipPort = deps.studentOwnershipPort;
     this.notificationPort = deps.notificationPort;
     this.now = deps.now ?? (() => new Date());
@@ -351,8 +385,351 @@ export class LeaveAndRescheduleService {
     };
   }
 
+  private async assertTeacherTargetSlotsAvailable(
+    teacherId: string,
+    targetSlotRefs: Array<{ lessonDate: string; slotStartAt: string }>,
+    timeslotIdsToRelease: string[],
+    client: PoolClient
+  ): Promise<void> {
+    if (typeof this.slotOverrideMapper.lockByTeacherSlots === 'function') {
+      const overrides = await this.slotOverrideMapper.lockByTeacherSlots(
+        teacherId,
+        targetSlotRefs,
+        client
+      );
+      for (const ov of overrides) {
+        if (
+          ov.overrideType === 'LEAVE_UNAVAILABLE' ||
+          ov.overrideType === 'LOCKED_UNAVAILABLE'
+        ) {
+          throw new ApiError(
+            `Teacher slot ${ov.lessonDate} ${ov.slotStartAt} is unavailable (${ov.overrideType})`,
+            409,
+            'SLOT_CONFLICT_DETECTED'
+          );
+        }
+      }
+    }
+
+    for (const id of timeslotIdsToRelease) {
+      await this.occupancyMapper.deleteByTimeslotId(id, client);
+    }
+
+    if (typeof this.occupancyMapper.findBusyTeacherIdsInSlots === 'function') {
+      const busyIds = await this.occupancyMapper.findBusyTeacherIdsInSlots(
+        [teacherId],
+        targetSlotRefs,
+        client
+      );
+      if (busyIds.has(teacherId)) {
+        throw new ApiError(
+          'Teacher already has a scheduled lesson or hold in target slot',
+          409,
+          'SLOT_CONFLICT_DETECTED'
+        );
+      }
+    }
+  }
+
+  private async cancelActiveTicketOnMove(
+    timeslotId: string,
+    reason: string,
+    actor: AttendanceActorContext,
+    client: PoolClient
+  ): Promise<void> {
+    const activeTicket = await this.substitutionTicketMapper.findActiveByTimeslotIdForUpdate(
+      timeslotId,
+      client
+    );
+    if (!activeTicket) {
+      return;
+    }
+    await this.substitutionTicketMapper.markCancelled(
+      {
+        id: activeTicket.id,
+        cancelCode: 'RETURNED_OR_MOVED',
+        cancelReason: reason,
+        handledBy: actor.accountId,
+        handledByName: actor.accountName ?? actor.accountId,
+      },
+      client
+    );
+  }
+
+  private async insertPrimaryOccupanciesOrThrow(
+    inputs: CreateTeacherSlotOccupancyDbInput[],
+    client: PoolClient
+  ): Promise<void> {
+    try {
+      await this.occupancyMapper.insertOccupanciesStrict(inputs, client);
+    } catch (err) {
+      if (isPgUniqueViolation(err)) {
+        throw new ApiError(
+          'Target slot conflicts with an existing teacher occupancy',
+          409,
+          'SLOT_CONFLICT_DETECTED'
+        );
+      }
+      throw err;
+    }
+  }
+
+  private async resolveGroupClassOwnerMonitorId(
+    classId: string,
+    client: PoolClient
+  ): Promise<string | null> {
+    if (typeof this.classMapper.findByIdForShare === 'function') {
+      const cls = await this.classMapper.findByIdForShare(classId, client);
+      if (!cls) {
+        throw new ApiError('Group class not found', 404, 'CLASS_NOT_FOUND');
+      }
+      return cls.monitorProfileId;
+    }
+    if (typeof this.classMapper.findById === 'function') {
+      const cls = await this.classMapper.findById(classId, client);
+      if (!cls) {
+        throw new ApiError('Group class not found', 404, 'CLASS_NOT_FOUND');
+      }
+      return cls.monitorProfileId;
+    }
+    if (this.classOwnershipPort) {
+      const cls = await this.classOwnershipPort.getClassOwnership(classId, client);
+      return cls.monitorProfileId;
+    }
+    return null;
+  }
+
+  private async assertClassStudentsNoTargetConflict(
+    ts: TimeslotRecord,
+    targetLessonDate: string,
+    targetSlotRefs: Array<{ lessonDate: string; slotStartAt: string }>,
+    client: PoolClient
+  ): Promise<void> {
+    const members =
+      typeof this.classStudentMapper.listByClassId === 'function'
+        ? await this.classStudentMapper.listByClassId(ts.classId!, ['ACTIVE'], client)
+        : [];
+    const sortedStudentIds = [...new Set(members.map((m) => m.studentProfileId))].sort((a, b) =>
+      a.localeCompare(b)
+    );
+
+    for (const sid of sortedStudentIds) {
+      if (typeof this.studentProfileMapper.findByIdForUpdate === 'function') {
+        await this.studentProfileMapper.findByIdForUpdate(sid, client);
+      }
+    }
+
+    const targetKeySet = new Set(targetSlotRefs.map((r) => `${r.lessonDate}|${r.slotStartAt}`));
+    for (const sid of sortedStudentIds) {
+      const has1v1 = await this.timeslotMapper.hasStudent1v1Conflict(sid, targetSlotRefs, client);
+      if (has1v1) {
+        throw new ApiError(
+          'An active class student already has a scheduled 1v1 lesson in target slot',
+          409,
+          'STUDENT_SLOT_CONFLICT'
+        );
+      }
+
+      if (typeof this.occupancyMapper.hasStudent1v1HoldConflict === 'function') {
+        const hasHold = await this.occupancyMapper.hasStudent1v1HoldConflict(
+          sid,
+          targetSlotRefs,
+          client
+        );
+        if (hasHold) {
+          throw new ApiError(
+            'An active class student has an active renewal hold in target slot',
+            409,
+            'STUDENT_SLOT_CONFLICT'
+          );
+        }
+      }
+
+      if (
+        typeof this.classStudentMapper.listActiveClassIdsByStudent !== 'function' ||
+        typeof this.timeslotMapper.findGroupLessonsByClassIdsInRange !== 'function'
+      ) {
+        continue;
+      }
+
+      const activeClassIds = await this.classStudentMapper.listActiveClassIdsByStudent(sid, client);
+      if (activeClassIds.length === 0) {
+        continue;
+      }
+      const groupLessons = await this.timeslotMapper.findGroupLessonsByClassIdsInRange(
+        activeClassIds,
+        targetLessonDate,
+        targetLessonDate,
+        client
+      );
+      for (const g of groupLessons) {
+        if (g.id === ts.id || !g.lessonDate || !g.slotStartAt) {
+          continue;
+        }
+        const gFirstKey = `${g.lessonDate}|${g.slotStartAt}`;
+        const gSecondHm = TimeSlotClock.slotIndexToHm(TimeSlotClock.hmToSlotIndex(g.slotStartAt) + 1);
+        const gSecondKey = `${g.lessonDate}|${gSecondHm}`;
+        if (targetKeySet.has(gFirstKey) || targetKeySet.has(gSecondKey)) {
+          throw new ApiError(
+            'An active class student has an overlapping group lesson in target slot',
+            409,
+            'STUDENT_SLOT_CONFLICT'
+          );
+        }
+      }
+    }
+  }
+
+  private async moveGroupSameTeacher(
+    ts: TimeslotRecord,
+    input: SameTeacherMoveInput,
+    actor: AttendanceActorContext,
+    now: Date,
+    client: PoolClient
+  ): Promise<{
+    movedTimeslotIds: string[];
+    operationRecordId: string;
+    isCrossGroupRescue: boolean;
+    ownerMonitorId: string | null;
+  }> {
+    if (ts.status !== 'SCHEDULED' || !ts.lessonStartAt || !ts.originalTeacherId || !ts.classId) {
+      throw new ApiError('Only scheduled group timeslots can be moved', 409, 'INVALID_TIMESLOT_STATE');
+    }
+    if (actor.role !== 'ADMIN' && actor.role !== 'MONITOR') {
+      throw new ApiError(
+        'Only monitors or administrators can move group class lessons',
+        403,
+        'FORBIDDEN'
+      );
+    }
+
+    const ownerMonitorId = await this.resolveGroupClassOwnerMonitorId(ts.classId, client);
+    const isCrossGroupRescue =
+      actor.role === 'MONITOR'
+        ? CrossMonitorRescueGuard.evaluate({
+            actor,
+            action: 'SAME_TEACHER_MOVE',
+            ownerMonitorProfileId: ownerMonitorId,
+            timeslots: [ts],
+            now,
+          }).isCrossGroupRescue
+        : false;
+
+    const targetStartIndex = TimeSlotClock.hmToSlotIndex(input.targetSlotStartAt);
+    if (targetStartIndex + 1 > 47) {
+      throw new ApiError(
+        'Group lesson cannot start at 23:30 across midnight',
+        400,
+        'INVALID_SLOT_TIME'
+      );
+    }
+    const slot60 = TimeSlotClock.computeSlot60m(input.targetLessonDate, input.targetSlotStartAt);
+    const targetSlotRefs = [
+      { lessonDate: slot60.first.lessonDate, slotStartAt: slot60.first.slotStartAt },
+      { lessonDate: slot60.second.lessonDate, slotStartAt: slot60.second.slotStartAt },
+    ];
+
+    await this.assertClassStudentsNoTargetConflict(
+      ts,
+      input.targetLessonDate,
+      targetSlotRefs,
+      client
+    );
+
+    const teacherId = ts.originalTeacherId;
+    await this.assertTeacherTargetSlotsAvailable(teacherId, targetSlotRefs, [ts.id], client);
+
+    const reason = input.reason?.trim() || 'Same-teacher group reschedule';
+    await this.cancelActiveTicketOnMove(ts.id, reason, actor, client);
+
+    await this.insertPrimaryOccupanciesOrThrow(
+      [
+        {
+          teacherId,
+          lessonDate: slot60.first.lessonDate,
+          slotStartAt: slot60.first.slotStartAt,
+          slotEndAt: slot60.first.slotEndAt,
+          lessonStartAt: slot60.first.lessonStartAt,
+          lessonEndAt: slot60.first.lessonEndAt,
+          occupancyKind: 'LESSON_PRIMARY',
+          timeslotId: ts.id,
+        },
+        {
+          teacherId,
+          lessonDate: slot60.second.lessonDate,
+          slotStartAt: slot60.second.slotStartAt,
+          slotEndAt: slot60.second.slotEndAt,
+          lessonStartAt: slot60.second.lessonStartAt,
+          lessonEndAt: slot60.second.lessonEndAt,
+          occupancyKind: 'LESSON_PRIMARY',
+          timeslotId: ts.id,
+        },
+      ],
+      client
+    );
+
+    await this.timeslotMapper.rescheduleSameTeacher(
+      {
+        id: ts.id,
+        lessonDate: slot60.first.lessonDate,
+        slotStartAt: slot60.first.slotStartAt,
+        slotEndAt: slot60.slotEndAt,
+        lessonStartAt: slot60.lessonStartAt,
+        lessonEndAt: slot60.lessonEndAt,
+      },
+      client
+    );
+
+    if (this.classSchedulePort) {
+      await this.classSchedulePort.syncFirstScheduledAt(client, ts.classId);
+    }
+
+    await this.entityStateLogMapper.append(
+      {
+        entityType: 'TIMESLOT',
+        entityId: ts.id,
+        fromStatus: 'SCHEDULED',
+        toStatus: 'SCHEDULED',
+        actorAccountId: actor.accountId,
+        reason,
+        contextJson: {
+          action: 'SAME_TEACHER_MOVE_GROUP',
+          targetLessonDate: slot60.first.lessonDate,
+          targetSlotStartAt: slot60.first.slotStartAt,
+          targetSlotEndAt: slot60.slotEndAt,
+        },
+      },
+      client
+    );
+
+    const hoursBefore = computeHoursBeforeStart(ts.lessonStartAt, now);
+    const op = await this.operationRecordMapper.append(
+      {
+        operatorId: actor.accountId,
+        operatorName: actor.accountName ?? actor.accountId,
+        operatorRole: actor.role,
+        actionType: 'SAME_TEACHER_MOVE',
+        targetSummary: `Group move -> ${slot60.first.lessonDate} ${slot60.first.slotStartAt}-${slot60.slotEndAt}`,
+        detailSummary: `Moved group timeslot ${ts.id} for teacher ${teacherId}`,
+        responsibleTeacherId: teacherId,
+        isUnder3h: hoursBefore < 3,
+        isCrossGroupRescue,
+        reason,
+        contextJson: { timeslotIds: [ts.id], classId: ts.classId },
+      },
+      client
+    );
+
+    return {
+      movedTimeslotIds: [ts.id],
+      operationRecordId: op.id,
+      isCrossGroupRescue,
+      ownerMonitorId,
+    };
+  }
+
   /**
-   * Same-teacher reschedule for 1-4 consecutive 1v1 timeslots.
+   * Same-teacher reschedule for 1-4 consecutive 1v1 timeslots or a single GROUP timeslot.
    */
   async moveSameTeacher(
     rawInput: SameTeacherMoveInput,
@@ -373,6 +750,9 @@ export class LeaveAndRescheduleService {
       }
 
       timeslots.sort((a, b) => (a.slotStartAt ?? '').localeCompare(b.slotStartAt ?? ''));
+      if (timeslots.length === 1 && timeslots[0].slotKind === 'GROUP') {
+        return this.moveGroupSameTeacher(timeslots[0], input, actor, now, client);
+      }
 
       for (const ts of timeslots) {
         if (
@@ -382,7 +762,7 @@ export class LeaveAndRescheduleService {
           !ts.originalTeacherId
         ) {
           throw new ApiError(
-            'Only scheduled 1v1 timeslots can be moved',
+            'Only scheduled 1v1 timeslots or a single scheduled group timeslot can be moved',
             409,
             'INVALID_TIMESLOT_STATE'
           );
@@ -398,8 +778,7 @@ export class LeaveAndRescheduleService {
       if (actor.role === 'PARENT') {
         await this.assertParentOwnsTimeslots(timeslots, actor, client);
         for (const ts of timeslots) {
-          const hoursBefore = computeHoursBeforeStart(ts.lessonStartAt!, now);
-          if (hoursBefore < 3) {
+          if (computeHoursBeforeStart(ts.lessonStartAt!, now) < 3) {
             throw new ApiError(
               'Parents cannot move lessons less than 3 hours before start',
               403,
@@ -408,14 +787,13 @@ export class LeaveAndRescheduleService {
           }
         }
       } else if (actor.role === 'MONITOR') {
-        const guard = CrossMonitorRescueGuard.evaluate({
+        isCrossGroupRescue = CrossMonitorRescueGuard.evaluate({
           actor,
           action: 'SAME_TEACHER_MOVE',
           ownerMonitorProfileId: ownerMonitorId,
           timeslots,
           now,
-        });
-        isCrossGroupRescue = guard.isCrossGroupRescue;
+        }).isCrossGroupRescue;
       } else if (actor.role !== 'ADMIN') {
         throw new ApiError('Teachers cannot move student lessons', 403, 'FORBIDDEN');
       }
@@ -428,11 +806,15 @@ export class LeaveAndRescheduleService {
         currentStartHm = range.slotEndAt;
       }
 
+      const targetSlotRefs = targetSlots.map((s) => ({
+        lessonDate: s.lessonDate,
+        slotStartAt: s.slotStartAt,
+      }));
       const studentId = timeslots[0].actualStudentProfileId ?? timeslots[0].studentProfileId;
       if (studentId) {
         const hasConflict = await this.timeslotMapper.hasStudent1v1Conflict(
           studentId,
-          targetSlots.map((s) => ({ lessonDate: s.lessonDate, slotStartAt: s.slotStartAt })),
+          targetSlotRefs,
           client
         );
         if (hasConflict) {
@@ -445,6 +827,8 @@ export class LeaveAndRescheduleService {
       }
 
       const teacherId = timeslots[0].originalTeacherId!;
+      await this.assertTeacherTargetSlotsAvailable(teacherId, targetSlotRefs, uniqueIds, client);
+
       const reason = input.reason?.trim() || 'Same-teacher reschedule';
       const weekStartDate = getNaturalMondayUtc8(now);
       let hasUnder3h = false;
@@ -457,26 +841,8 @@ export class LeaveAndRescheduleService {
           hasUnder3h = true;
         }
 
-        await this.occupancyMapper.deleteByTimeslotId(ts.id, client);
-
-        const activeTicket = await this.substitutionTicketMapper.findActiveByTimeslotIdForUpdate(
-          ts.id,
-          client
-        );
-        if (activeTicket) {
-          await this.substitutionTicketMapper.markCancelled(
-            {
-              id: activeTicket.id,
-              cancelCode: 'RETURNED_OR_MOVED',
-              cancelReason: reason,
-              handledBy: actor.accountId,
-              handledByName: actor.accountName ?? actor.accountId,
-            },
-            client
-          );
-        }
-
-        await this.occupancyMapper.insertOccupanciesStrict(
+        await this.cancelActiveTicketOnMove(ts.id, reason, actor, client);
+        await this.insertPrimaryOccupanciesOrThrow(
           [
             {
               teacherId,

@@ -15,9 +15,13 @@ import {
 } from '../../db/SubstitutionTicketMapper.js';
 import { TeacherLeaveRequestMapper } from '../../db/TeacherLeaveRequestMapper.js';
 import { TeacherLeaveSlotMapper } from '../../db/TeacherLeaveSlotMapper.js';
-import { TeacherSlotOccupancyMapper } from '../../db/TeacherSlotOccupancyMapper.js';
+import {
+  type CreateTeacherSlotOccupancyDbInput,
+  TeacherSlotOccupancyMapper,
+} from '../../db/TeacherSlotOccupancyMapper.js';
 import { TimeslotMapper } from '../../db/TimeslotMapper.js';
 import type { TimeslotRecord } from '../orders/orders.types.js';
+import { TimeSlotClock } from '../scheduling/scheduling.types.js';
 import {
   type AssignSubstitutionInput,
   AssignSubstitutionSchema,
@@ -128,6 +132,73 @@ export class SubstitutionService {
     return defaultExecuteTx(fn);
   }
 
+  private expandSlotRefsForTimeslots(
+    timeslots: TimeslotRecord[]
+  ): Array<{ lessonDate: string; slotStartAt: string }> {
+    const refs: Array<{ lessonDate: string; slotStartAt: string }> = [];
+    for (const ts of timeslots) {
+      if (!ts.lessonDate || !ts.slotStartAt) {
+        continue;
+      }
+      refs.push({ lessonDate: ts.lessonDate, slotStartAt: ts.slotStartAt });
+      if (ts.slotKind === 'GROUP') {
+        const nextIndex = TimeSlotClock.hmToSlotIndex(ts.slotStartAt) + 1;
+        if (nextIndex < 48) {
+          refs.push({
+            lessonDate: ts.lessonDate,
+            slotStartAt: TimeSlotClock.slotIndexToHm(nextIndex),
+          });
+        }
+      }
+    }
+    return refs;
+  }
+
+  private buildSubCoverOccupanciesForTimeslot(
+    ts: TimeslotRecord,
+    subTeacherId: string
+  ): CreateTeacherSlotOccupancyDbInput[] {
+    if (ts.slotKind === 'GROUP') {
+      const slot60 = TimeSlotClock.computeSlot60m(ts.lessonDate!, ts.slotStartAt!);
+      return [
+        {
+          teacherId: subTeacherId,
+          lessonDate: slot60.first.lessonDate,
+          slotStartAt: slot60.first.slotStartAt,
+          slotEndAt: slot60.first.slotEndAt,
+          lessonStartAt: slot60.first.lessonStartAt,
+          lessonEndAt: slot60.first.lessonEndAt,
+          occupancyKind: 'LESSON_SUB_COVER',
+          timeslotId: ts.id,
+        },
+        {
+          teacherId: subTeacherId,
+          lessonDate: slot60.second.lessonDate,
+          slotStartAt: slot60.second.slotStartAt,
+          slotEndAt: slot60.second.slotEndAt,
+          lessonStartAt: slot60.second.lessonStartAt,
+          lessonEndAt: slot60.second.lessonEndAt,
+          occupancyKind: 'LESSON_SUB_COVER',
+          timeslotId: ts.id,
+        },
+      ];
+    }
+
+    const slot30 = TimeSlotClock.computeSlot30m(ts.lessonDate!, ts.slotStartAt!);
+    return [
+      {
+        teacherId: subTeacherId,
+        lessonDate: slot30.lessonDate,
+        slotStartAt: slot30.slotStartAt,
+        slotEndAt: slot30.slotEndAt,
+        lessonStartAt: slot30.lessonStartAt,
+        lessonEndAt: slot30.lessonEndAt,
+        occupancyKind: 'LESSON_SUB_COVER',
+        timeslotId: ts.id,
+      },
+    ];
+  }
+
   private async resolveOwnerMonitorId(
     ts: TimeslotRecord,
     client: PoolClient
@@ -212,9 +283,7 @@ export class SubstitutionService {
         return true;
       });
 
-      const slots = timeslots
-        .filter((ts) => ts.lessonDate && ts.slotStartAt)
-        .map((ts) => ({ lessonDate: ts.lessonDate!, slotStartAt: ts.slotStartAt! }));
+      const slots = this.expandSlotRefsForTimeslots(timeslots);
 
       const busyIds = await this.occupancyMapper.findBusyTeacherIdsInSlots(
         eligiblePool.map((t) => t.teacherId),
@@ -381,10 +450,7 @@ export class SubstitutionService {
 
       if (input.mode === 'ASSIGN') {
         const subTeacherId = input.subTeacherId!;
-        const slotRefs = timeslots.map((ts) => ({
-          lessonDate: ts.lessonDate!,
-          slotStartAt: ts.slotStartAt!,
-        }));
+        const slotRefs = this.expandSlotRefsForTimeslots(timeslots);
         const busyIds = await this.occupancyMapper.findBusyTeacherIdsInSlots(
           [subTeacherId],
           slotRefs,
@@ -424,18 +490,7 @@ export class SubstitutionService {
             hoursBefore < 24 ? 'TEACHER_REASON' : input.attribution ?? 'TEACHER_REASON';
 
           await this.occupancyMapper.insertOccupanciesStrict(
-            [
-              {
-                teacherId: subTeacherId,
-                lessonDate: ts.lessonDate!,
-                slotStartAt: ts.slotStartAt!,
-                slotEndAt: ts.slotEndAt!,
-                lessonStartAt: ts.lessonStartAt!,
-                lessonEndAt: ts.lessonEndAt!,
-                occupancyKind: 'LESSON_SUB_COVER',
-                timeslotId: ts.id,
-              },
-            ],
+            this.buildSubCoverOccupanciesForTimeslot(ts, subTeacherId),
             client
           );
 
@@ -709,7 +764,7 @@ export class SubstitutionService {
 
       const busyIds = await this.occupancyMapper.findBusyTeacherIdsInSlots(
         [input.subTeacherId],
-        [{ lessonDate: ts.lessonDate, slotStartAt: ts.slotStartAt! }],
+        this.expandSlotRefsForTimeslots([ts]),
         client
       );
       if (busyIds.has(input.subTeacherId)) {
@@ -721,18 +776,7 @@ export class SubstitutionService {
       }
 
       await this.occupancyMapper.insertOccupanciesStrict(
-        [
-          {
-            teacherId: input.subTeacherId,
-            lessonDate: ts.lessonDate,
-            slotStartAt: ts.slotStartAt!,
-            slotEndAt: ts.slotEndAt!,
-            lessonStartAt: ts.lessonStartAt,
-            lessonEndAt: ts.lessonEndAt,
-            occupancyKind: 'LESSON_SUB_COVER',
-            timeslotId: ts.id,
-          },
-        ],
+        this.buildSubCoverOccupanciesForTimeslot(ts, input.subTeacherId),
         client
       );
 

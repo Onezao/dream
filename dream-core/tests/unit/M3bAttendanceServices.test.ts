@@ -4,8 +4,12 @@ import type { DatabaseService } from '@topeetop/shared-core';
 import type { PoolClient } from 'pg';
 import {
   AttendanceAnomalyMapper,
+  ClassMapper,
+  ClassStudentMapper,
   EntityStateLogMapper,
   OperationRecordMapper,
+  SlotOverrideMapper,
+  StudentProfileMapper,
   SubstitutionTicketMapper,
   TeacherLeaveRequestMapper,
   TeacherLeaveSlotMapper,
@@ -665,5 +669,318 @@ describe('M3B AttendanceService & TeacherHistoryService', () => {
     );
     expect(noteRes.updated).toBe(true);
     expect(teacherNotesPort.updatePostLessonNotes).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('M3B GROUP Double-Slot Concurrency Fixes', () => {
+  it('SubstitutionService expands GROUP timeslots into 2 consecutive 30m slots across findCandidateTeachers, executeOneStep, and assignTicket', async () => {
+    const db = createMockDb();
+    const grpTs = makeTimeslot({
+      id: 'ts_grp_1',
+      slotKind: 'GROUP',
+      studentProfileId: null,
+      actualStudentProfileId: null,
+      classId: 'cls_1',
+      lessonDate: '2026-12-02',
+      slotStartAt: '18:00',
+      slotEndAt: '19:00',
+      lessonStartAt: new Date('2026-12-02T10:00:00.000Z'), // 18:00 UTC+8
+      lessonEndAt: new Date('2026-12-02T11:00:00.000Z'),
+      originalTeacherId: 'tch_1',
+      currentTeacherId: 'tch_1',
+      priceTierPoints: 100,
+    });
+
+    const findBusyTeacherIdsInSlots = jest.fn().mockResolvedValue(new Set(['tch_half']));
+    const insertOccupanciesStrict = jest.fn().mockResolvedValue([]);
+    const assignSubstituteTeacher = jest.fn().mockResolvedValue(grpTs);
+
+    const subService = new SubstitutionService({
+      db,
+      timeslotMapper: {
+        findByIdsForUpdate: jest.fn().mockResolvedValue([grpTs]),
+        findByIdForUpdate: jest.fn().mockResolvedValue(grpTs),
+        assignSubstituteTeacher,
+        findTaughtBeforeTeacherIds: jest.fn().mockResolvedValue(new Set()),
+        countWeeklyBookedByTeachers: jest.fn().mockResolvedValue(new Map()),
+      } as unknown as TimeslotMapper,
+      occupancyMapper: {
+        findBusyTeacherIdsInSlots,
+        insertOccupanciesStrict,
+      } as unknown as TeacherSlotOccupancyMapper,
+      substitutionTicketMapper: {
+        findActiveByTimeslotIdForUpdate: jest.fn().mockResolvedValue(null),
+        findByIdForUpdate: jest.fn().mockResolvedValue({
+          id: 'tkt_grp_1',
+          timeslotId: 'ts_grp_1',
+          status: 'PENDING_ASSIGN',
+        }),
+        create: jest.fn().mockResolvedValue({ id: 'tkt_grp_created', status: 'ASSIGNED' }),
+        markAssigned: jest.fn().mockResolvedValue({ id: 'tkt_grp_1', status: 'ASSIGNED' }),
+      } as unknown as SubstitutionTicketMapper,
+      teacherLeaveRequestMapper: {
+        create: jest.fn().mockResolvedValue({ id: 'tlr_arc_1' }),
+      } as unknown as TeacherLeaveRequestMapper,
+      attendanceAnomalyMapper: { create: jest.fn() } as unknown as AttendanceAnomalyMapper,
+      operationRecordMapper: {
+        append: jest.fn().mockResolvedValue({ id: 'opr_sub_grp' }),
+      } as unknown as OperationRecordMapper,
+      entityStateLogMapper: { append: jest.fn() } as unknown as EntityStateLogMapper,
+      classOwnershipPort: {
+        getClassOwnership: jest.fn().mockResolvedValue({
+          classId: 'cls_1',
+          monitorProfileId: 'mon_1',
+        }),
+      },
+      candidateTeacherPoolPort: {
+        listActiveTeachers: jest.fn().mockResolvedValue([
+          {
+            teacherId: 'tch_half',
+            displayName: 'Half Busy',
+            monitorProfileId: 'mon_1',
+            status: 'ACTIVE',
+            resignationDate: null,
+            currentPriceTierId: 'tier_100',
+            currentPricePoints: 100,
+          },
+          {
+            teacherId: 'tch_free',
+            displayName: 'Free Teacher',
+            monitorProfileId: 'mon_1',
+            status: 'ACTIVE',
+            resignationDate: null,
+            currentPriceTierId: 'tier_100',
+            currentPricePoints: 100,
+          },
+        ]),
+        listActivePriceTiers: jest.fn().mockResolvedValue([{ id: 'tier_100', points: 100 }]),
+      },
+      now: () => new Date('2026-12-01T00:00:00.000Z'),
+    });
+
+    const candRes = await subService.findCandidateTeachers(
+      { timeslotIds: ['ts_grp_1'] },
+      { accountId: 'mon_acc_1', role: 'MONITOR', monitorProfileId: 'mon_1' }
+    );
+    expect(findBusyTeacherIdsInSlots).toHaveBeenCalledWith(
+      ['tch_half', 'tch_free'],
+      [
+        { lessonDate: '2026-12-02', slotStartAt: '18:00' },
+        { lessonDate: '2026-12-02', slotStartAt: '18:30' },
+      ],
+      expect.anything()
+    );
+    expect(candRes.candidates.map((c) => c.teacherId)).toEqual(['tch_free']);
+
+    // One-step ASSIGN inserts 2 strictly 30-min LESSON_SUB_COVER rows
+    findBusyTeacherIdsInSlots.mockResolvedValueOnce(new Set());
+    await subService.executeOneStep(
+      {
+        timeslotIds: ['ts_grp_1'],
+        mode: 'ASSIGN',
+        subTeacherId: 'tch_free',
+        attribution: 'TEACHER_REASON',
+        reason: 'Group teacher leave',
+      },
+      { accountId: 'mon_acc_1', role: 'MONITOR', monitorProfileId: 'mon_1' }
+    );
+    expect(insertOccupanciesStrict).toHaveBeenCalledTimes(1);
+    const oneStepRows = insertOccupanciesStrict.mock.calls[0][0];
+    expect(oneStepRows).toHaveLength(2);
+    expect(oneStepRows[0]).toMatchObject({
+      teacherId: 'tch_free',
+      slotStartAt: '18:00',
+      slotEndAt: '18:30',
+      occupancyKind: 'LESSON_SUB_COVER',
+      timeslotId: 'ts_grp_1',
+    });
+    expect(oneStepRows[1]).toMatchObject({
+      teacherId: 'tch_free',
+      slotStartAt: '18:30',
+      slotEndAt: '19:00',
+      occupancyKind: 'LESSON_SUB_COVER',
+      timeslotId: 'ts_grp_1',
+    });
+
+    // Two-step assignTicket checks both halves and inserts 2 strictly 30-min rows
+    findBusyTeacherIdsInSlots.mockResolvedValueOnce(new Set(['tch_half']));
+    await expect(
+      subService.assignTicket(
+        { ticketId: 'tkt_grp_1', subTeacherId: 'tch_half' },
+        { accountId: 'mon_acc_1', role: 'MONITOR', monitorProfileId: 'mon_1' }
+      )
+    ).rejects.toMatchObject({ errorCode: 'SUBSTITUTE_TEACHER_NOT_AVAILABLE', statusCode: 409 });
+
+    findBusyTeacherIdsInSlots.mockResolvedValueOnce(new Set());
+    await subService.assignTicket(
+      { ticketId: 'tkt_grp_1', subTeacherId: 'tch_free' },
+      { accountId: 'mon_acc_1', role: 'MONITOR', monitorProfileId: 'mon_1' }
+    );
+    expect(insertOccupanciesStrict).toHaveBeenCalledTimes(2);
+    expect(insertOccupanciesStrict.mock.calls[1][0]).toHaveLength(2);
+  });
+
+  it('LeaveAndRescheduleService.moveSameTeacher supports GROUP double-slot move with ascending student locks, conflict checks, and cross-monitor guard', async () => {
+    const db = createMockDb();
+    const grpTs = makeTimeslot({
+      id: 'ts_grp_move',
+      slotKind: 'GROUP',
+      studentProfileId: null,
+      actualStudentProfileId: null,
+      classId: 'cls_1',
+      lessonDate: '2026-12-02',
+      slotStartAt: '18:00',
+      slotEndAt: '19:00',
+      lessonStartAt: new Date('2026-12-02T10:00:00.000Z'), // 18:00 UTC+8
+      lessonEndAt: new Date('2026-12-02T11:00:00.000Z'),
+      originalTeacherId: 'tch_1',
+      currentTeacherId: 'tch_1',
+    });
+
+    const lockOrder: string[] = [];
+    const studentProfileMapper = {
+      findByIdForUpdate: jest.fn(async (id: string) => {
+        lockOrder.push(id);
+        return { id };
+      }),
+    } as unknown as StudentProfileMapper;
+
+    const hasStudent1v1Conflict = jest.fn().mockResolvedValue(false);
+    const findGroupLessonsByClassIdsInRange = jest.fn().mockResolvedValue([grpTs]);
+    const lockByTeacherSlots = jest.fn().mockResolvedValue([]);
+    const findBusyTeacherIdsInSlots = jest.fn().mockResolvedValue(new Set());
+    const deleteByTimeslotId = jest.fn().mockResolvedValue(2);
+    const insertOccupanciesStrict = jest.fn().mockResolvedValue([]);
+    const rescheduleSameTeacher = jest.fn().mockResolvedValue(grpTs);
+
+    const service = new LeaveAndRescheduleService({
+      db,
+      timeslotMapper: {
+        findByIdsForUpdate: jest.fn().mockResolvedValue([grpTs]),
+        hasStudent1v1Conflict,
+        findGroupLessonsByClassIdsInRange,
+        rescheduleSameTeacher,
+      } as unknown as TimeslotMapper,
+      occupancyMapper: {
+        deleteByTimeslotId,
+        hasStudent1v1HoldConflict: jest.fn().mockResolvedValue(false),
+        findBusyTeacherIdsInSlots,
+        insertOccupanciesStrict,
+      } as unknown as TeacherSlotOccupancyMapper,
+      classMapper: {
+        findByIdForShare: jest.fn().mockResolvedValue({
+          id: 'cls_1',
+          monitorProfileId: 'mon_1',
+        }),
+      } as unknown as ClassMapper,
+      classStudentMapper: {
+        listByClassId: jest.fn().mockResolvedValue([
+          { studentProfileId: 'stu_b' },
+          { studentProfileId: 'stu_a' },
+        ]),
+        listActiveClassIdsByStudent: jest.fn().mockResolvedValue(['cls_1']),
+      } as unknown as ClassStudentMapper,
+      studentProfileMapper,
+      slotOverrideMapper: {
+        lockByTeacherSlots,
+      } as unknown as SlotOverrideMapper,
+      substitutionTicketMapper: {
+        findActiveByTimeslotIdForUpdate: jest.fn().mockResolvedValue(null),
+      } as unknown as SubstitutionTicketMapper,
+      operationRecordMapper: {
+        append: jest.fn().mockResolvedValue({ id: 'opr_grp_move' }),
+      } as unknown as OperationRecordMapper,
+      entityStateLogMapper: { append: jest.fn() } as unknown as EntityStateLogMapper,
+      now: () => new Date('2026-12-01T00:00:00.000Z'),
+    });
+
+    // Rejects cross-monitor >=3h
+    await expect(
+      service.moveSameTeacher(
+        {
+          timeslotIds: ['ts_grp_move'],
+          targetLessonDate: '2026-12-02',
+          targetSlotStartAt: '19:00',
+        },
+        { accountId: 'mon_acc_2', role: 'MONITOR', monitorProfileId: 'mon_other' }
+      )
+    ).rejects.toMatchObject({ errorCode: 'FORBIDDEN_CROSS_MONITOR_ACTION', statusCode: 403 });
+
+    // Rejects 23:30 start for GROUP
+    await expect(
+      service.moveSameTeacher(
+        {
+          timeslotIds: ['ts_grp_move'],
+          targetLessonDate: '2026-12-02',
+          targetSlotStartAt: '23:30',
+        },
+        { accountId: 'mon_acc_1', role: 'MONITOR', monitorProfileId: 'mon_1' }
+      )
+    ).rejects.toMatchObject({ errorCode: 'INVALID_SLOT_TIME', statusCode: 400 });
+
+    // Allows overlapping self-move (18:00 -> 18:30) and locks students ASC, writes 2x30m rows, updates +60m
+    const res = await service.moveSameTeacher(
+      {
+        timeslotIds: ['ts_grp_move'],
+        targetLessonDate: '2026-12-02',
+        targetSlotStartAt: '18:30',
+      },
+      { accountId: 'mon_acc_1', role: 'MONITOR', monitorProfileId: 'mon_1' }
+    );
+    expect(res.movedTimeslotIds).toEqual(['ts_grp_move']);
+    expect(lockOrder).toEqual(['stu_a', 'stu_b']);
+    expect(deleteByTimeslotId).toHaveBeenCalledWith('ts_grp_move', expect.anything());
+    expect(insertOccupanciesStrict).toHaveBeenCalledWith(
+      [
+        expect.objectContaining({
+          slotStartAt: '18:30',
+          slotEndAt: '19:00',
+          occupancyKind: 'LESSON_PRIMARY',
+        }),
+        expect.objectContaining({
+          slotStartAt: '19:00',
+          slotEndAt: '19:30',
+          occupancyKind: 'LESSON_PRIMARY',
+        }),
+      ],
+      expect.anything()
+    );
+    expect(rescheduleSameTeacher).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'ts_grp_move',
+        lessonDate: '2026-12-02',
+        slotStartAt: '18:30',
+        slotEndAt: '19:30',
+      }),
+      expect.anything()
+    );
+
+    // Rejects if an active student has a 1v1 conflict in target slot
+    hasStudent1v1Conflict.mockResolvedValueOnce(true);
+    await expect(
+      service.moveSameTeacher(
+        {
+          timeslotIds: ['ts_grp_move'],
+          targetLessonDate: '2026-12-02',
+          targetSlotStartAt: '20:00',
+        },
+        { accountId: 'acc_adm', role: 'ADMIN' }
+      )
+    ).rejects.toMatchObject({ errorCode: 'STUDENT_SLOT_CONFLICT', statusCode: 409 });
+
+    // Rejects if teacher has LEAVE_UNAVAILABLE override in target slot
+    lockByTeacherSlots.mockResolvedValueOnce([
+      { lessonDate: '2026-12-02', slotStartAt: '20:30', overrideType: 'LEAVE_UNAVAILABLE' },
+    ]);
+    await expect(
+      service.moveSameTeacher(
+        {
+          timeslotIds: ['ts_grp_move'],
+          targetLessonDate: '2026-12-02',
+          targetSlotStartAt: '20:00',
+        },
+        { accountId: 'acc_adm', role: 'ADMIN' }
+      )
+    ).rejects.toMatchObject({ errorCode: 'SLOT_CONFLICT_DETECTED', statusCode: 409 });
   });
 });

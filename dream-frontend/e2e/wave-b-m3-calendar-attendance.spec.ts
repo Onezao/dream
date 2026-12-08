@@ -168,21 +168,26 @@ async function setupM3AdminMocks(
     options?.onDispatchRequest?.(url);
     const dayOffset = Number(url.searchParams.get('dayOffset') || '0');
     const viewMode = (url.searchParams.get('viewMode') || 'TEACHER') as 'TEACHER' | 'STUDENT_CLASS';
+    const scope = (url.searchParams.get('scope') || 'MANAGED') as 'MANAGED' | 'ALL';
     const onlyAnomaly = url.searchParams.get('onlyAnomaly') === 'true';
+    const lessonDate = dayOffset === 1 ? '2026-12-02' : '2026-12-01';
 
     const anomalyItem = {
       timeslotId: 'ts_anom_01',
-      lessonDate: '2026-12-01',
+      lessonDate,
       slotStartAt: '10:00',
       slotEndAt: '10:30',
-      lessonStartAt: '2026-12-01T10:00:00.000Z',
-      lessonEndAt: '2026-12-01T10:30:00.000Z',
+      lessonStartAt: `${lessonDate}T02:00:00.000Z`,
+      lessonEndAt: `${lessonDate}T02:30:00.000Z`,
       slotKind: 'ONE_ON_ONE',
       status: 'SCHEDULED',
       leaveState: 'PENDING_REASSIGN',
       originalTeacherId: 'tch_00000001',
       currentTeacherId: 'tch_00000001',
+      originalTeacherName: 'Teacher Emma',
+      currentTeacherName: 'Teacher Emma',
       studentProfileId: 'stu_00000001',
+      studentNickname: 'AliceL8',
       classId: null,
       monitorProfileId: 'mon_00000001',
       monitorDisplayName: 'Monitor Leo',
@@ -191,28 +196,149 @@ async function setupM3AdminMocks(
 
     const normalItem = {
       timeslotId: 'ts_norm_01',
-      lessonDate: '2026-12-01',
+      lessonDate,
       slotStartAt: '14:00',
       slotEndAt: '14:30',
-      lessonStartAt: '2026-12-01T14:00:00.000Z',
-      lessonEndAt: '2026-12-01T14:30:00.000Z',
+      lessonStartAt: `${lessonDate}T06:00:00.000Z`,
+      lessonEndAt: `${lessonDate}T06:30:00.000Z`,
       slotKind: 'ONE_ON_ONE',
       status: 'SCHEDULED',
       leaveState: 'NONE',
-      originalTeacherId: 'tch_00000001',
-      currentTeacherId: 'tch_00000001',
+      originalTeacherId: 'tch_00000002',
+      currentTeacherId: 'tch_00000002',
+      originalTeacherName: 'Teacher Mia',
+      currentTeacherName: 'Teacher Mia',
       studentProfileId: 'stu_00000002',
+      studentNickname: 'LeoK9',
       classId: null,
       monitorProfileId: 'mon_00000001',
       monitorDisplayName: 'Monitor Leo',
       anomalyType: null,
     };
 
+    const visibleTimeSlots = ['09:30', '10:00', '10:30', '13:30', '14:00', '14:30'];
+    const buildEmptyCells = () =>
+      Object.fromEntries(
+        visibleTimeSlots.map((hm) => [
+          hm,
+          {
+            lessonDate,
+            slotStartAt: hm,
+            slotEndAt: hm,
+            color: 'GREEN_OPEN',
+            spanRows: 1,
+          },
+        ])
+      );
+
+    const emmaCells = buildEmptyCells();
+    emmaCells['10:00'] = {
+      lessonDate,
+      slotStartAt: '10:00',
+      slotEndAt: '10:30',
+      color: 'RED_LEAVE_PENDING',
+      spanRows: 1,
+      timeslotId: 'ts_anom_01',
+      slotKind: 'ONE_ON_ONE',
+      scheduleKind: 'FIXED',
+      status: 'SCHEDULED',
+      leaveState: 'PENDING_REASSIGN',
+      originalTeacherId: 'tch_00000001',
+      currentTeacherId: 'tch_00000001',
+      originalTeacherName: 'Teacher Emma',
+      currentTeacherName: 'Teacher Emma',
+      studentProfileId: 'stu_00000001',
+      studentNickname: 'AliceL8',
+      monitorProfileId: 'mon_00000001',
+      monitorDisplayName: 'Monitor Leo',
+      anomalyType: 'PENDING_REASSIGN',
+    };
+
+    const miaCells = buildEmptyCells();
+    miaCells['14:00'] = {
+      lessonDate,
+      slotStartAt: '14:00',
+      slotEndAt: '14:30',
+      color: 'ORANGE_FIXED',
+      spanRows: 1,
+      timeslotId: 'ts_norm_01',
+      slotKind: 'ONE_ON_ONE',
+      scheduleKind: 'FIXED',
+      status: 'SCHEDULED',
+      leaveState: 'NONE',
+      originalTeacherId: 'tch_00000002',
+      currentTeacherId: 'tch_00000002',
+      originalTeacherName: 'Teacher Mia',
+      currentTeacherName: 'Teacher Mia',
+      studentProfileId: 'stu_00000002',
+      studentNickname: 'LeoK9',
+      monitorProfileId: 'mon_00000001',
+      monitorDisplayName: 'Monitor Leo',
+      anomalyType: null,
+    };
+
+    const allTeachers = [
+      {
+        teacherId: 'tch_00000001',
+        displayName: 'Teacher Emma',
+        shortName: 'Emma',
+        monitorProfileId: 'mon_00000001',
+        monitorDisplayName: 'Monitor Leo',
+        priceTierPoints: 80,
+        weeklyBookedCount: 4,
+        isManagedByActor: true,
+        abnormalCount: 1,
+        earliestAbnormalSlot: '10:00',
+        cells: emmaCells,
+      },
+      {
+        teacherId: 'tch_00000002',
+        displayName: 'Teacher Mia',
+        shortName: 'Mia',
+        monitorProfileId: 'mon_00000001',
+        monitorDisplayName: 'Monitor Leo',
+        priceTierPoints: 80,
+        weeklyBookedCount: 2,
+        isManagedByActor: true,
+        abnormalCount: 0,
+        earliestAbnormalSlot: null,
+        cells: miaCells,
+      },
+    ];
+
+    const allStudents = [
+      {
+        studentProfileId: 'stu_00000001',
+        nickname: 'AliceL8',
+        monitorProfileId: 'mon_00000001',
+        monitorDisplayName: 'Monitor Leo',
+        abnormalCount: 1,
+        earliestAbnormalSlot: '10:00',
+        cells: { '10:00': emmaCells['10:00'] },
+      },
+      {
+        studentProfileId: 'stu_00000002',
+        nickname: 'LeoK9',
+        monitorProfileId: 'mon_00000001',
+        monitorDisplayName: 'Monitor Leo',
+        abnormalCount: 0,
+        earliestAbnormalSlot: null,
+        cells: { '14:00': miaCells['14:00'] },
+      },
+    ];
+
     return fulfillJson(route, 200, {
-      lessonDate: dayOffset === 1 ? '2026-12-02' : '2026-12-01',
+      lessonDate,
       dayOffset,
       isReadOnlyHistory: dayOffset === -1,
       viewMode,
+      serverNowUtc8: `${lessonDate}T09:30:00+08:00`,
+      serverNowHm: '09:30',
+      scope,
+      visibleTimeSlots,
+      teachers: onlyAnomaly ? allTeachers.filter((t) => t.abnormalCount > 0) : allTeachers,
+      students: onlyAnomaly ? allStudents.filter((s) => s.abnormalCount > 0) : allStudents,
+      groupClasses: [],
       anomalies: [anomalyItem],
       items: onlyAnomaly ? [anomalyItem] : [anomalyItem, normalItem],
     });
@@ -315,7 +441,7 @@ test.describe('Wave B M3A/M3D Calendar, Scheduling & M3B Attendance E2E', () => 
     expect(pageErrors).toEqual([]);
   });
 
-  test('/dispatch/today supports 5-day tabs, view mode switch, and anomaly toggle', async ({
+  test('/dispatch/today supports multi-column grid, 5-day tabs, view mode switch, and anomaly toggle', async ({
     page,
   }) => {
     const pageErrors: string[] = [];
@@ -328,8 +454,10 @@ test.describe('Wave B M3A/M3D Calendar, Scheduling & M3B Attendance E2E', () => 
 
     await page.goto('/dispatch/today');
 
-    await expect(page.getByText('10:00-10:30').first()).toBeVisible();
-    await expect(page.getByText('14:00-14:30')).toBeVisible();
+    await expect(page.getByTestId('dispatch-col-tch_00000001')).toBeVisible();
+    await expect(page.getByTestId('dispatch-col-tch_00000002')).toBeVisible();
+    await expect(page.getByText('10:00').first()).toBeVisible();
+    await expect(page.getByText('LeoK9').first()).toBeVisible();
 
     // 5-day tabs
     await page.getByRole('tab', { name: /明天|Tomorrow/i }).click();
@@ -342,13 +470,16 @@ test.describe('Wave B M3A/M3D Calendar, Scheduling & M3B Attendance E2E', () => 
     await expect
       .poll(() => dispatchQueries.some((qs) => qs.includes('viewMode=STUDENT_CLASS')))
       .toBe(true);
+    await expect(page.getByTestId('dispatch-col-stu_00000001')).toBeVisible();
+    await expect(page.getByTestId('dispatch-col-stu_00000002')).toBeVisible();
 
     // Anomaly toggle
-    await page.getByRole('tab', { name: /仅看异常|Anomalies Only/i }).click();
+    await page.getByRole('tab', { name: /异常|Alerts/i }).click();
     await expect
       .poll(() => dispatchQueries.some((qs) => qs.includes('onlyAnomaly=true')))
       .toBe(true);
-    await expect(page.getByText('14:00-14:30')).toHaveCount(0);
+    await expect(page.getByTestId('dispatch-col-stu_00000001')).toBeVisible();
+    await expect(page.getByTestId('dispatch-col-stu_00000002')).toHaveCount(0);
 
     expect(pageErrors).toEqual([]);
   });

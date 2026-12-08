@@ -45,6 +45,7 @@ const GroupClassWeekQuerySchema = z.object({
 const TodayDispatchQuerySchema = z.object({
   dayOffset: z.coerce.number().int().min(-1).max(3).optional(),
   viewMode: z.enum(['TEACHER', 'STUDENT_CLASS']).optional(),
+  scope: z.enum(['MANAGED', 'ALL']).optional(),
   keyword: z.string().trim().max(80).optional(),
   onlyAnomaly: z
     .union([z.boolean(), z.enum(['true', 'false'])])

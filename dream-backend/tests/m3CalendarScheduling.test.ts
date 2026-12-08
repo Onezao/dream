@@ -62,6 +62,106 @@ function makeSampleDispatch(): TodayDispatchDto {
     dayOffset: 0,
     isReadOnlyHistory: false,
     viewMode: 'TEACHER',
+    serverNowUtc8: '2026-12-07T10:00:00+08:00',
+    serverNowHm: '10:00',
+    scope: 'MANAGED',
+    visibleTimeSlots: ['09:00', '09:30', '10:00', '10:30'],
+    teachers: [
+      {
+        teacherId: 'tch_00000001',
+        displayName: 'Teacher Alice',
+        shortName: 'Teacher',
+        monitorProfileId: 'mon_00000001',
+        monitorDisplayName: 'Monitor Alpha',
+        priceTierPoints: 18,
+        weeklyBookedCount: 2,
+        isManagedByActor: true,
+        abnormalCount: 1,
+        earliestAbnormalSlot: '09:00',
+        cells: {
+          '09:00': {
+            lessonDate: '2026-12-07',
+            slotStartAt: '09:00',
+            slotEndAt: '09:30',
+            color: 'RED_LEAVE_PENDING',
+            spanRows: 1,
+            timeslotId: 'ts_anom_0001',
+            originalTeacherId: 'tch_00000001',
+            originalTeacherName: 'Teacher Alice',
+            studentProfileId: 'stu_00000001',
+            studentNickname: 'Leo99',
+            monitorProfileId: 'mon_00000001',
+            monitorDisplayName: 'Monitor Alpha',
+            anomalyType: 'PENDING_REASSIGN',
+          },
+        },
+      },
+      {
+        teacherId: 'tch_00000002',
+        displayName: 'Teacher Bob',
+        shortName: 'Bob',
+        monitorProfileId: 'mon_00000002',
+        monitorDisplayName: 'Monitor Beta',
+        priceTierPoints: 21,
+        weeklyBookedCount: 1,
+        isManagedByActor: false,
+        abnormalCount: 0,
+        earliestAbnormalSlot: null,
+        cells: {
+          '10:00': {
+            lessonDate: '2026-12-07',
+            slotStartAt: '10:00',
+            slotEndAt: '10:30',
+            color: 'TEAL_GROUP',
+            spanRows: 2,
+            timeslotId: 'ts_norm_0002',
+            classId: 'cls_00000002',
+            classShortName: '[G] GB2',
+            className: null,
+            monitorProfileId: 'mon_00000002',
+            monitorDisplayName: null,
+            isCrossGroupMasked: true,
+          },
+        },
+      },
+    ],
+    students: [
+      {
+        studentProfileId: 'stu_00000001',
+        nickname: 'Leo99',
+        monitorProfileId: 'mon_00000001',
+        monitorDisplayName: 'Monitor Alpha',
+        abnormalCount: 1,
+        earliestAbnormalSlot: '09:00',
+        cells: {
+          '09:00': {
+            lessonDate: '2026-12-07',
+            slotStartAt: '09:00',
+            slotEndAt: '09:30',
+            color: 'RED_LEAVE_PENDING',
+            spanRows: 1,
+            timeslotId: 'ts_anom_0001',
+            studentProfileId: 'stu_00000001',
+            studentNickname: 'Leo99',
+            originalTeacherName: 'Teacher Alice',
+            anomalyType: 'PENDING_REASSIGN',
+          },
+        },
+      },
+    ],
+    groupClasses: [
+      {
+        classId: 'cls_00000001',
+        shortName: 'GA1',
+        name: 'Alpha Group',
+        monitorProfileId: 'mon_00000001',
+        monitorDisplayName: 'Monitor Alpha',
+        isOwnClass: true,
+        abnormalCount: 0,
+        earliestAbnormalSlot: null,
+        cells: {},
+      },
+    ],
     anomalies: [
       {
         timeslotId: 'ts_anom_0001',
@@ -75,7 +175,10 @@ function makeSampleDispatch(): TodayDispatchDto {
         leaveState: 'PENDING_REASSIGN',
         originalTeacherId: 'tch_00000001',
         currentTeacherId: 'tch_00000001',
+        originalTeacherName: 'Teacher Alice',
+        currentTeacherName: 'Teacher Alice',
         studentProfileId: 'stu_00000001',
+        studentNickname: 'Leo99',
         classId: null,
         monitorProfileId: 'mon_00000001',
         monitorDisplayName: 'Monitor Alpha',
@@ -95,7 +198,10 @@ function makeSampleDispatch(): TodayDispatchDto {
         leaveState: 'PENDING_REASSIGN',
         originalTeacherId: 'tch_00000001',
         currentTeacherId: 'tch_00000001',
+        originalTeacherName: 'Teacher Alice',
+        currentTeacherName: 'Teacher Alice',
         studentProfileId: 'stu_00000001',
+        studentNickname: 'Leo99',
         classId: null,
         monitorProfileId: 'mon_00000001',
         monitorDisplayName: 'Monitor Alpha',
@@ -108,15 +214,20 @@ function makeSampleDispatch(): TodayDispatchDto {
         slotEndAt: '10:30',
         lessonStartAt: null,
         lessonEndAt: null,
-        slotKind: 'ONE_ON_ONE',
+        slotKind: 'GROUP',
         status: 'SCHEDULED',
         leaveState: 'NONE',
         originalTeacherId: 'tch_00000002',
         currentTeacherId: 'tch_00000002',
-        studentProfileId: 'stu_00000002',
-        classId: null,
-        monitorProfileId: 'mon_00000001',
-        monitorDisplayName: 'Monitor Beta',
+        originalTeacherName: 'Teacher Bob',
+        currentTeacherName: 'Teacher Bob',
+        studentProfileId: null,
+        classId: 'cls_00000002',
+        classShortName: '[G] GB2',
+        className: null,
+        monitorProfileId: 'mon_00000002',
+        monitorDisplayName: null,
+        isCrossGroupMasked: true,
         anomalyType: null,
       },
     ],
@@ -433,7 +544,7 @@ describe('M3A & M3D Calendar & Scheduling HTTP Routes', () => {
 
     const dispatchRes = await app.inject({
       method: 'GET',
-      url: '/api/dream/v1/calendar/today-dispatch?dayOffset=0&viewMode=TEACHER&keyword=Alpha',
+      url: '/api/dream/v1/calendar/today-dispatch?dayOffset=0&viewMode=TEACHER&scope=ALL&keyword=Leo99',
       headers: {
         authorization: 'Bearer mock-monitor-token',
         'x-account-id': 'acc_mon_1',
@@ -441,8 +552,30 @@ describe('M3A & M3D Calendar & Scheduling HTTP Routes', () => {
       },
     });
     expect(dispatchRes.statusCode).toBe(200);
+    expect(calendarGridService.getTodayDispatch).toHaveBeenCalledWith(
+      { dayOffset: 0, viewMode: 'TEACHER', scope: 'ALL', onlyAnomaly: false },
+      expect.objectContaining({ role: 'MONITOR', monitorProfileId: 'mon_00000001' })
+    );
     expect(dispatchRes.json().items).toHaveLength(1);
     expect(dispatchRes.json().items[0].timeslotId).toBe('ts_anom_0001');
+    expect(dispatchRes.json().teachers).toHaveLength(1);
+    expect(dispatchRes.json().teachers[0].teacherId).toBe('tch_00000001');
+    expect(dispatchRes.json().students).toHaveLength(1);
+    expect(dispatchRes.json().students[0].nickname).toBe('Leo99');
+    expect(dispatchRes.json().groupClasses).toHaveLength(0);
+
+    const classKeywordRes = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/calendar/today-dispatch?dayOffset=0&viewMode=STUDENT_CLASS&keyword=Alpha%20Group',
+      headers: {
+        authorization: 'Bearer mock-monitor-token',
+        'x-account-id': 'acc_mon_1',
+        'x-roles': 'monitor',
+      },
+    });
+    expect(classKeywordRes.statusCode).toBe(200);
+    expect(classKeywordRes.json().groupClasses).toHaveLength(1);
+    expect(classKeywordRes.json().groupClasses[0].classId).toBe('cls_00000001');
 
     const badOffsetRes = await app.inject({
       method: 'GET',

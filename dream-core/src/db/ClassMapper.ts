@@ -95,6 +95,28 @@ export class ClassMapper extends BaseMapper<GroupClassRow> {
   }
 
   /**
+   * Batch-loads non-deleted group classes by IDs.
+   */
+  async findByIds(ids: string[], client?: PoolClient): Promise<Map<string, GroupClassRecord>> {
+    const result = new Map<string, GroupClassRecord>();
+    if (ids.length === 0) {
+      return result;
+    }
+
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE id = ANY($1::text[]) AND deleted_at IS NULL;
+    `;
+    const rows = await this.executeQuery<GroupClassRow>(sql, [ids], client);
+    for (const row of rows) {
+      const record = mapRowToGroupClassRecord(row);
+      result.set(record.id, record);
+    }
+    return result;
+  }
+
+  /**
    * Acquires a row-level FOR UPDATE lock on a non-deleted group class inside a transaction.
    */
   async findByIdForUpdate(id: string, client: PoolClient): Promise<GroupClassRecord | null> {

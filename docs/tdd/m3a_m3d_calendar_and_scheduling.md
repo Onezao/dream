@@ -1,6 +1,6 @@
 # 技术设计文档 (TDD) — M3A & M3D：7 色周度日历看板与全场景排课调度引擎
 
-> **文档状态**: ✅ 已评审定稿 (Approved - 完成两轮红队审查与全部跨模块决策闭环，2026-12-01；2026-12-07 同步复用 M2A 1v1 学员受控检索与核验方案；2026-12-08 增量补充【自家课表】与管理端【学员周课表】底部只读「待排课次」汇总方案)
+> **文档状态**: ✅ 已评审定稿 (Approved - 完成两轮红队审查与全部跨模块决策闭环，2026-12-01；2026-12-07 同步复用 M2A 1v1 学员受控检索与核验方案；2026-12-08 增量补充【自家课表】与管理端【学员周课表】底部只读「待排课次」汇总方案及【今日调度】多列日网格与小班双格代课/挪位契约)
 > **创建日期**: 2026-12-01（第二轮红队修复：钉死 `teacher_slot_occupancies` 严格 30 分钟一行、小班双格/G-HOLD 拆两行闭合后半格超卖；`quick-book-and-order` `idempotencyKey` 必填 + Step 0 幂等短路 + 先占格后裂变；`timeslots` 与 `slot_overrides` 补齐 `UTC+8` 触发器强校验与权威时间戳；新增代课 `DEFERRABLE` 跨表一致性约束触发器；修复 §1「3 态」文案、`chk_occupancy_ref` HOLD 二选一 XOR、`today-dispatch` `dayOffset=-1` 只读边界及 §5 学员轴措辞；2026-12-07 **增量同步复用 M2A 1v1 学员检索核验契约**：新增 `GET /scheduling/student-candidates`〔≥3 字符规范英文名前缀、上限 10 条、含他人激活试课、不含归档/软删、带 `availableLessonCount` 与 `hasSlotConflict` 且零联系方式〕，选中具体学员后复用 M2A `GET /orders/students/:studentId/verification-summary` 展示脱敏后四位/≤4 位全显与上次已付款持有人及跨班长温和提醒；2026-12-08 **增量补充【待排课次】底部只读汇总契约**：扩展 `GET /calendar/student-week` 响应 `unscheduledSummary` 字段〔零 DDL 变更，复用 `dream.timeslots` 现有部分索引 `idx_timeslots_fifo`〕，在 `CalendarGridService.getStudentWeekGrid` 聚合已付款 1v1 `UNSCHEDULED` 课次并按价位升序 + 含/不含额外备课费分开汇总、剥离 `holderAccountId` 与 `totalPoints`，前端在 Tab 2【自家课表】及管理端【学员周课表】页面最底部〔7 色图例下方〕纯只读展示 `待排课次：...` 或 `待排课次：0 节`，替代原顶栏资产胶囊）
 > **所属架构文档**: [docs/TECHNICAL_MODULE_ARCHITECTURE.md](../TECHNICAL_MODULE_ARCHITECTURE.md) 第 9 项（`2 : 1` 合并 TDD）
 > **覆盖范围**: [M3A 7色周度日历看板与全场景动作中枢](../prd/m3a_calendar_grid.md) + [M3D 全场景排课与约课调度引擎](../prd/m3d_course_scheduling.md)
@@ -330,7 +330,7 @@ sequenceDiagram
 2. **小班优先锁班 + 学员升序行锁串行（见 §9 #6）**：若含小班操作，先 `SELECT id, status, monitor_profile_id FROM dream.classes WHERE id = $1 FOR SHARE`（真实列名 `monitor_profile_id`）；随后收集涉及的全部学员 ID（1v1 为单学员，小班为 `class_students` 当前全部 `ACTIVE` 学员），按 **`student_profile_id` 升序执行 `SELECT id FROM dream.student_profiles WHERE id = ANY($1) ORDER BY id ASC FOR UPDATE`** 串行化同生跨模式排课并发（M1C 学员入班绑定同样需在 `student_profiles` 上加 `FOR UPDATE` 与排课互斥）；
 3. **老师时段 30 分钟物理独占插入（闭合空网格幻读、双格后半格与代课双师占格）**：按升序向 **`dream.teacher_slot_occupancies`** 插入严格 30 分钟粒度占用行（正式课 `'LESSON_PRIMARY'`，小班双格写 2 行同指同一 `timeslot_id`；代课时原师保留 `'LESSON_PRIMARY'`、代课师插入 `'LESSON_SUB_COVER'`；预占为 `'RENEWAL_HOLD'`，G-HOLD 同样拆 2 行）——依托 `UNIQUE (teacher_id, lesson_date, slot_start_at)` 触发 `23505` 即刻回滚抛 `409 SLOT_CONFLICT_DETECTED`；再对 `dream.slot_overrides FOR UPDATE` 校验目标格可约且无 `LEAVE_UNAVAILABLE` / `LOCKED_UNAVAILABLE`；
 4. **学员防撞校验（行锁串行 + DB 1v1 唯一索引双保险）**：在步骤 2 持有 `student_profiles FOR UPDATE` 的前提下，查询校验目标学员同日期半小时格无任何 `SCHEDULED` 1v1 课次（再由 `idx_timeslots_student_1v1_unique` DB 兜底）、无 1v1 `RENEWAL_HOLD`、且无已绑定小班 `[G]` 正式已排双格重叠；
-5. **代课跨表一致性收敛**：一切「代课指派 / 改派 / 撤销」写操作必须统一收敛至 M3B `LeaveAndRescheduleService` 单一事务方法，同步更新 `dream.timeslots.current_teacher_id` 与 `dream.teacher_slot_occupancies` (`LESSON_SUB_COVER`)，并由 DB `DEFERRABLE INITIALLY DEFERRED` 约束触发器（§9 #8）在提交前强制校验一致，杜绝三表漂移。
+5. **代课与小班双格跨表一致性收敛**：一切「代课指派 / 改派 / 撤销」写操作必须统一收敛至 M3B `SubstitutionService` 单一事务方法（`slotKind = 'GROUP'` 时同样按 `slot_start_at` 与 `slot_start_at + 30m` 展开 2 行校验空闲并写入/清理 `LESSON_SUB_COVER`，满足 `chk_occupancy_30m_grain`），同步更新 `dream.timeslots.current_teacher_id` 与 `dream.teacher_slot_occupancies` (`LESSON_SUB_COVER`)，并由 DB `DEFERRABLE INITIALLY DEFERRED` 约束触发器（§9 #8）在提交前强制校验一致，杜绝三表漂移；M3B `moveSameTeacher` 同步支持 `GROUP` 小班双格同师平移（校验目标连续 2 个 30 分钟格与绑定学员 1v1 无撞课）。
 
 #### 4.3.5 4 周轮次导航与 2-B 跨调价/离职熔断
 - 直接复用已落盘的 `dream-core/src/modules/shared/CycleAnchorCalculator.ts`（唯一基准周一 $E$，`E + 28 * k` 跨年无断层滚动）；
@@ -352,7 +352,7 @@ sequenceDiagram
 | `/calendar/teacher-week` | `GET` | `PARENT` / `TEACHER` / `MONITOR` / `ADMIN` | `?teacherId&cycleOffset&weekIndex(1..4)`；`TEACHER` 角色严格校验仅能查本人 `teacherProfileId`（否则 `403 FORBIDDEN`）；`PARENT` 仅返回严格脱敏网格（仅本人名下孩子 1v1 课次与 `GREEN_OPEN` 可约格可见，其余学员 1v1、小班双格与 `HOLD` 全部脱敏为只读 `GRAY_OFF` 且剥离学员/小班/班长标识）；返回裁剪网格、7 色 DTO、折叠空档、负荷统计、`pendingPriceSchedule`、`resignationDate` 与 `teacherMeta`（`teacherId`/`displayName`/`priceTierPoints`/`monitorProfileId`） |
 | `/calendar/student-week` | `GET` | `PARENT` / `MONITOR` / `ADMIN` | `?studentProfileId&cycleOffset&weekIndex`；校验家长 `student_profiles.account_id === currentUser.id`（防 IDOR）；执行 1v1 优先覆盖小班与半格占格投影；随响应原子返回该学员 1v1 待排分布 `unscheduledSummary`（按价位升序并区分 `extraPrepFeePoints: 0 \| 10`，剥离持有人与实付积分，无待排返回 `[]`） |
 | `/calendar/group-class-week` | `GET` | `MONITOR` / `ADMIN` | `?classId&cycleOffset&weekIndex`；非本班主理（`classes.monitor_profile_id`）且非管理员返回 `403 FORBIDDEN`；展示主讲/代课、`[G-HOLD]` 与 `🔴 待代` |
-| `/calendar/today-dispatch` | `GET` | `MONITOR` / `ADMIN` | `?dayOffset(-1..3)&viewMode(TEACHER\|STUDENT_CLASS)&keyword&onlyAnomaly(boolean)`；返回当日有效 1v1 + `[G]` TS 及 3 类异常列置顶（**`dayOffset=-1` 昨天视角仅查询历史 `<3h` 应急驰援与考勤异常供展示与跳转到 [M3B](./m3b_attendance_and_substitution.md) 考勤纠偏，严禁常规加/撤排课**） |
+| `/calendar/today-dispatch` | `GET` | `MONITOR` / `ADMIN` | `?dayOffset(-1..3)&viewMode(TEACHER\|STUDENT_CLASS)&scope(MANAGED\|ALL)&keyword?&onlyAnomaly(boolean)`；Pattern B 单日全态网格快照（常数次批量 SQL，零 N+1），返回 `serverNowUtc8`、裁剪时间轴、`teachers[]` / `students[]` / `groupClasses[]` 列网格（含 7 色枚举、空闲 `GREEN_OPEN`、请假空闲 `RED_LEAVE`、锁休 `GRAY_LOCKED`、`HOLD`、`attendanceMark`、`isNearUnder3h`、`ticketId`、`canAnomalyRefund` 与本周已排节数）及向下兼容 `anomalies` / `items`；关键字按老师姓名、学员规范英文名（严禁 `real_name`）、小班名称/简称匹配；班长查看他组 `>=3h` 小班仅半脱敏（隐藏主理人姓名与小班详情且不进 `groupClasses[]`）；**`dayOffset=-1` 昨天视角仅计历史 `<3h` 临期记录与活跃考勤异常并开放考勤纠偏/异常回退补生，严禁常规加/撤排课** |
 | `/calendar/overrides` | `PUT` | `TEACHER` / `MONITOR` / `ADMIN` | `{ teacherId, lessonDate, slotStartAt, action: 'OPEN'\|'RESTORE_OFF'\|'LOCK'\|'UNLOCK'\|'LEAVE'\|'CANCEL_LEAVE', reason? }`；严格校验当天及未来且 `< resignation_date`；班长代操作写【经办记录】 |
 | `/scheduling/availability-board` | `GET` | `PARENT` / `MONITOR` / `ADMIN` | `?studentProfileId?&classId?&mode(TEMP\|FIXED\|GROUP)&dateFrom&dateTo&priceTier?`；返回符合条件的在职老师空闲分布（`UTC+8` 本周自动将 `<= todayUtc8` 置空，最早明日 `00:00`）、周负荷与容量（`weeklyBookedCount` / `weeklyCapacity`）及是否曾教过该学员（`taughtBefore`） |
 | `/scheduling/availability-contexts` | `GET` | `PARENT` / `MONITOR` / `ADMIN` | `?q(3..30)?`；按角色隔离返回 M3D 对象选择抽屉所需零 PII 摘要（学员规范英文名、`tiersByPrice` 原价位待排 TS 汇总、`preferredScheduleSlots` 常态作息偏好；管理员加载全校、班长默认加载动态关联并置顶有待排 TS 者且支持 `q>=3` 检索全校正式在读与本人试课、家长仅本人孩子且不返回小班；含小班可用课次、主讲信息与全平台生效价位档位 `activePriceTiers`） |
@@ -385,6 +385,16 @@ sequenceDiagram
 }
 ```
 - `unscheduledSummary` 仅在 `/calendar/student-week` 响应中存在（数组为空 `[]` 表示该学员当前无可用 1v1 待排课次）；`/calendar/teacher-week` 与 `/calendar/group-class-week` 不返回该字段。
+
+**`/calendar/today-dispatch` 单日网格扩展响应契约（`TodayDispatchDto`）**：
+- 保留顶层 `lessonDate`、`dayOffset`、`isReadOnlyHistory`、`viewMode`、`anomalies`、`items` 以维持既有调用方与测试契约；
+- 扩展字段：
+  - `serverNowUtc8`: 权威 `UTC+8` 当前时间信息（ISO 时间戳及 `HH:mm`）；
+  - `visibleTimeSlots`: 当日裁剪后 30 分钟刻度序列（空日默认 `09:00–17:00`）；
+  - `teachers`: 老师列数组（含 `teacherId`、`displayName`、`shortName`、`monitorProfileId`、`monitorDisplayName`、`priceTierPoints`、`weeklyBookedCount`、`isManagedByActor`、`abnormalCount`、`earliestAbnormalSlot`、`cells`）；
+  - `students`: 学员列数组（仅含规范英文名 `nickname`，严禁 `real_name`）；
+  - `groupClasses`: 小班列数组（管理员全校 / 班长仅本人主理且当天有课小班）。
+- 单元格与条目安全裁剪：服务端统一注入 `attendanceMark`、`isNearUnder3h`、`ticketId`、`canAnomalyRefund`、`isCrossGroupMasked`、`isCrossGroupRescue`；`canAnomalyRefund` 仅以布尔值表达当前操作人是否具备异常回退补生权限（不透出资金持有人原始 `accountId`）。
 
 ---
 

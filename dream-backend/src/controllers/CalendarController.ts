@@ -5,7 +5,9 @@ import { ApiError } from '@topeetop/shared-core';
 import {
   CalendarGridService,
   SlotOverrideService,
+  type DispatchScope,
   type SchedulingActorContext,
+  type TodayDispatchCellDto,
   type TodayDispatchItemDto,
   type UpsertSlotOverrideInput,
 } from '@topeetop/dream-core';
@@ -40,8 +42,47 @@ export interface GroupClassWeekQuery {
 export interface TodayDispatchQuery {
   dayOffset?: number;
   viewMode?: 'TEACHER' | 'STUDENT_CLASS';
+  scope?: DispatchScope;
   keyword?: string;
   onlyAnomaly?: boolean;
+}
+
+function matchesAnyField(needle: string, fields: Array<string | null | undefined>): boolean {
+  return fields.some((val) => typeof val === 'string' && val.toLowerCase().includes(needle));
+}
+
+function extractDispatchSearchFields(
+  entry: Pick<
+    TodayDispatchCellDto,
+    | 'timeslotId'
+    | 'originalTeacherId'
+    | 'currentTeacherId'
+    | 'originalTeacherName'
+    | 'currentTeacherName'
+    | 'studentProfileId'
+    | 'studentNickname'
+    | 'classId'
+    | 'classShortName'
+    | 'className'
+    | 'monitorDisplayName'
+    | 'isCrossGroupMasked'
+  >
+): Array<string | null | undefined> {
+  const fields: Array<string | null | undefined> = [
+    entry.timeslotId,
+    entry.originalTeacherId,
+    entry.currentTeacherId,
+    entry.originalTeacherName,
+    entry.currentTeacherName,
+    entry.studentProfileId,
+    entry.studentNickname,
+    entry.classId,
+    entry.classShortName,
+  ];
+  if (!entry.isCrossGroupMasked) {
+    fields.push(entry.className, entry.monitorDisplayName);
+  }
+  return fields;
 }
 
 function matchesDispatchKeyword(item: TodayDispatchItemDto, keyword: string): boolean {
@@ -49,15 +90,14 @@ function matchesDispatchKeyword(item: TodayDispatchItemDto, keyword: string): bo
   if (!needle) {
     return true;
   }
-  const fields = [
-    item.timeslotId,
-    item.originalTeacherId,
-    item.currentTeacherId,
-    item.studentProfileId,
-    item.classId,
-    item.monitorDisplayName,
-  ];
-  return fields.some((val) => typeof val === 'string' && val.toLowerCase().includes(needle));
+  return matchesAnyField(needle, extractDispatchSearchFields(item));
+}
+
+function matchesDispatchCellKeyword(cell: TodayDispatchCellDto, needle: string): boolean {
+  if (cell.color === 'GRAY_OFF' || cell.coveredByPrevSlot) {
+    return false;
+  }
+  return matchesAnyField(needle, extractDispatchSearchFields(cell));
 }
 
 /**
@@ -183,6 +223,7 @@ export class CalendarController {
       {
         dayOffset: query.dayOffset ?? 0,
         viewMode: query.viewMode ?? 'TEACHER',
+        scope: query.scope ?? 'MANAGED',
         onlyAnomaly: query.onlyAnomaly ?? false,
       },
       actor
@@ -193,8 +234,35 @@ export class CalendarController {
       return reply.status(200).send(result);
     }
 
+    const needle = keyword.toLowerCase();
     return reply.status(200).send({
       ...result,
+      teachers: (result.teachers ?? []).filter(
+        (col) =>
+          matchesAnyField(needle, [
+            col.teacherId,
+            col.displayName,
+            col.shortName,
+            col.monitorDisplayName,
+          ]) || Object.values(col.cells).some((cell) => matchesDispatchCellKeyword(cell, needle))
+      ),
+      students: (result.students ?? []).filter(
+        (col) =>
+          matchesAnyField(needle, [
+            col.studentProfileId,
+            col.nickname,
+            col.monitorDisplayName,
+          ]) || Object.values(col.cells).some((cell) => matchesDispatchCellKeyword(cell, needle))
+      ),
+      groupClasses: (result.groupClasses ?? []).filter(
+        (col) =>
+          matchesAnyField(needle, [
+            col.classId,
+            col.shortName,
+            col.name,
+            col.monitorDisplayName,
+          ]) || Object.values(col.cells).some((cell) => matchesDispatchCellKeyword(cell, needle))
+      ),
       anomalies: result.anomalies.filter((item) => matchesDispatchKeyword(item, keyword)),
       items: result.items.filter((item) => matchesDispatchKeyword(item, keyword)),
     });

@@ -292,6 +292,22 @@ describe('Workspace Shell UI Contracts', () => {
       expect(i18n.global.t('profileMenu.sectionPlatformGovernance')).toBe('Platform & Master Data');
     });
 
+    it('resolves OpsTodosView quick tile labels including deductions.title in zh-CN and en-US', () => {
+      const opsTodosSource = fs.readFileSync(
+        path.resolve(__dirname, '../src/views/workspace/OpsTodosView.vue'),
+        'utf8'
+      );
+      expect(opsTodosSource).toContain("t('deductions.title')");
+
+      setLocale('zh-CN');
+      expect(i18n.global.te('deductions.title')).toBe(true);
+      expect(i18n.global.t('deductions.title')).toBe('退款管理');
+
+      setLocale('en-US');
+      expect(i18n.global.te('deductions.title')).toBe(true);
+      expect(i18n.global.t('deductions.title')).toBe('Refunds');
+    });
+
     it('routes TeacherHomeView myCard to /teacher/card, Monitor/Admin scheduling to /scheduling/availability, and ProfileView teacher card & monitor QR', () => {
       const teacherHomeSource = fs.readFileSync(
         path.resolve(__dirname, '../src/views/workspace/TeacherHomeView.vue'),

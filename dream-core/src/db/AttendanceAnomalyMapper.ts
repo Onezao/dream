@@ -278,4 +278,22 @@ export class AttendanceAnomalyMapper extends BaseMapper<AttendanceAnomalyRow> {
     const rows = await this.executeQuery<AttendanceAnomalyRow>(sql, params, client);
     return rows.map(mapRowToAttendanceAnomalyRecord);
   }
+
+  async findActiveByTimeslotIds(
+    timeslotIds: string[],
+    client?: PoolClient
+  ): Promise<AttendanceAnomalyRecord[]> {
+    if (timeslotIds.length === 0) {
+      return [];
+    }
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE timeslot_id = ANY($1::text[])
+        AND status = 'ACTIVE'
+      ORDER BY created_at DESC;
+    `;
+    const rows = await this.executeQuery<AttendanceAnomalyRow>(sql, [timeslotIds], client);
+    return rows.map(mapRowToAttendanceAnomalyRecord);
+  }
 }

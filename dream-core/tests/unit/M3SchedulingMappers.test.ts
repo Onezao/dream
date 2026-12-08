@@ -3,9 +3,15 @@
 import type { DatabaseService } from '@topeetop/shared-core';
 import type { PoolClient } from 'pg';
 import {
+  AttendanceAnomalyMapper,
+  ClassMapper,
+  MonitorProfileMapper,
   ScheduleBatchTaskMapper,
   SlotOverrideMapper,
+  StudentProfileMapper,
+  SubstitutionTicketMapper,
   TeacherSlotOccupancyMapper,
+  TeacherWeeklyTemplateMapper,
   TimeslotMapper,
 } from '../../src/db/index.js';
 
@@ -227,5 +233,107 @@ describe('M3A & M3D Mappers (DI White-Box)', () => {
     );
     expect(created.batchMode).toBe('FIXED_4W');
     expect(client.query.mock.calls[0][0]).toContain('INSERT INTO dream.schedule_batch_tasks');
+  });
+
+  it('batch dispatch mappers issue parameterized dream.* queries, populate Maps, and never expose real_name', async () => {
+    const mockDb = createMockDb([]);
+    const now = new Date('2026-12-01T02:00:00.000Z');
+
+    mockDb.executeQuery.mockResolvedValueOnce([
+      {
+        id: 'tpl_1',
+        teacher_profile_id: 'tch_1',
+        slots_by_day: { '1': ['09:00', '09:30'], '2': ['10:00'] },
+        version: 1,
+        updated_by: null,
+        created_at: now,
+        updated_at: now,
+      },
+    ]);
+    const tplMapper = new TeacherWeeklyTemplateMapper(mockDb);
+    const tplMap = await tplMapper.findAllByTeacherIds(['tch_1']);
+    expect(mockDb.executeQuery).toHaveBeenLastCalledWith(
+      expect.stringContaining('FROM dream.teacher_weekly_templates'),
+      [['tch_1']]
+    );
+    expect(tplMap.get('tch_1')?.['1']).toEqual(['09:00', '09:30']);
+    expect(tplMap.get('tch_1')?.['2']).toEqual(['10:00']);
+
+    const ovMapper = new SlotOverrideMapper(mockDb);
+    await ovMapper.findByDateForTeachers('2026-12-01', ['tch_1']);
+    expect(mockDb.executeQuery).toHaveBeenLastCalledWith(
+      expect.stringContaining('FROM dream.slot_overrides'),
+      ['2026-12-01', ['tch_1']]
+    );
+
+    const occMapper = new TeacherSlotOccupancyMapper(mockDb);
+    await occMapper.findHoldsByDate('2026-12-01');
+    expect(mockDb.executeQuery).toHaveBeenLastCalledWith(
+      expect.stringContaining("occupancy_kind = 'RENEWAL_HOLD'"),
+      ['2026-12-01']
+    );
+
+    mockDb.executeQuery.mockResolvedValueOnce([{ id: 'stu_1', nickname: 'AliceL12' }]);
+    const stuMapper = new StudentProfileMapper(mockDb);
+    const stuMap = await stuMapper.findMinimalByIds(['stu_1']);
+    const stuSql = mockDb.executeQuery.mock.calls[mockDb.executeQuery.mock.calls.length - 1][0] as string;
+    expect(stuSql).toContain('SELECT id, nickname');
+    expect(stuSql).not.toContain('real_name');
+    expect(stuMap.get('stu_1')).toEqual({ id: 'stu_1', nickname: 'AliceL12' });
+
+    const clsMapper = new ClassMapper(mockDb);
+    await clsMapper.findByIds(['cls_1']);
+    expect(mockDb.executeQuery).toHaveBeenLastCalledWith(
+      expect.stringContaining('FROM dream.classes'),
+      [['cls_1']]
+    );
+
+    const monMapper = new MonitorProfileMapper(mockDb);
+    await monMapper.findByIds(['mon_1']);
+    expect(mockDb.executeQuery).toHaveBeenLastCalledWith(
+      expect.stringContaining('FROM dream.monitor_profiles'),
+      [['mon_1']]
+    );
+
+    const anoMapper = new AttendanceAnomalyMapper(mockDb);
+    await anoMapper.findActiveByTimeslotIds(['ts_1']);
+    expect(mockDb.executeQuery).toHaveBeenLastCalledWith(
+      expect.stringContaining("status = 'ACTIVE'"),
+      [['ts_1']]
+    );
+
+    mockDb.executeQuery.mockResolvedValueOnce([
+      {
+        id: 'tkt_1',
+        timeslot_id: 'ts_1',
+        leave_request_id: null,
+        slot_kind: 'ONE_ON_ONE',
+        original_teacher_id: 'tch_1',
+        substitute_teacher_id: 'tch_2',
+        status: 'ASSIGNED',
+        attribution: 'TEACHER_REASON',
+        cancel_code: null,
+        is_under_3h: true,
+        is_cross_group_rescue: false,
+        is_cross_high_tier: false,
+        cancel_reason: null,
+        handled_by: 'acc_mon_1',
+        handled_by_name: 'Monitor Alpha',
+        created_at: now,
+        updated_at: now,
+      },
+    ]);
+    const tktMapper = new SubstitutionTicketMapper(mockDb);
+    const tktMap = await tktMapper.findLatestByTimeslotIds(['ts_1']);
+    expect(mockDb.executeQuery).toHaveBeenLastCalledWith(
+      expect.stringContaining('SELECT DISTINCT ON (timeslot_id)'),
+      [['ts_1']]
+    );
+    expect(tktMap.get('ts_1')).toMatchObject({
+      id: 'tkt_1',
+      timeslotId: 'ts_1',
+      status: 'ASSIGNED',
+      isUnder3h: true,
+    });
   });
 });

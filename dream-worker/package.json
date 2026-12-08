@@ -1,6 +1,6 @@
 {
   "name": "@topeetop/dream-worker",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "Dream Worker - Background Batch Processing & Scheduling Service",
   "private": true,
   "main": "./dist/index.js",
@@ -13,7 +13,7 @@
   },
   "dependencies": {
     "@fastify/cors": "^9.0.1",
-    "@topeetop/dream-core": "^0.1.6",
+    "@topeetop/dream-core": "^0.1.7",
     "@topeetop/env-secure-conf": "^0.9.110",
     "@topeetop/notification-client": "^0.9.110",
     "@topeetop/notification-core": "^0.9.112",

@@ -1,0 +1,552 @@
+<!-- (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. -->
+<!-- dream-ui-allow: group-class-teal -->
+<script setup lang="ts">
+import { nextTick, ref, watch } from 'vue';
+import { useI18n } from 'vue-i18n';
+import type { TodayDispatchCellDto } from '../../api/calendar';
+import {
+  addMinutesToHm,
+  hmToMinutes,
+  type DispatchCompareState,
+  type DispatchGridColumn,
+} from '../../utils/todayDispatch';
+import { DreamButton } from '../ui';
+
+const props = defineProps<{
+  visibleTimeSlots: string[];
+  columns: DispatchGridColumn[];
+  dayOffset: number;
+  currentUtc8Hm: string;
+  onlyAnomaly: boolean;
+  hasKeyword: boolean;
+  compareState: DispatchCompareState | null;
+  gridMoveState: {
+    teacherId: string;
+    timeslotIds: string[];
+    isGroup: boolean;
+    count: number;
+    targetSlots: Set<string>;
+  } | null;
+}>();
+
+const emit = defineEmits<{
+  cellClick: [column: DispatchGridColumn, cell: TodayDispatchCellDto];
+  freeCellClick: [column: DispatchGridColumn, cell: TodayDispatchCellDto];
+  comparePickCandidate: [teacherId: string];
+  gridMoveTargetClick: [slotStartAt: string];
+  viewAll: [];
+  clearSearch: [];
+}>();
+
+const { t } = useI18n();
+const gridRootRef = ref<HTMLElement | null>(null);
+
+function shortTeacherName(fullOrNull?: string | null): string {
+  if (!fullOrNull) return '';
+  const first = fullOrNull.trim().split(/\s+/)[0];
+  return (first || fullOrNull.trim()).slice(0, 10);
+}
+
+function isPastSlot(slotStartAt: string): boolean {
+  if (props.dayOffset !== 0) return false;
+  return hmToMinutes(slotStartAt) + 30 <= hmToMinutes(props.currentUtc8Hm);
+}
+
+function isNowInSlot(slotStartAt: string): boolean {
+  if (props.dayOffset !== 0) return false;
+  const nowMin = hmToMinutes(props.currentUtc8Hm);
+  const startMin = hmToMinutes(slotStartAt);
+  return nowMin >= startMin && nowMin < startMin + 30;
+}
+
+function isNowInSecondHalf(slotStartAt: string): boolean {
+  const nextSlot = addMinutesToHm(slotStartAt, 30);
+  return nextSlot ? isNowInSlot(nextSlot) : false;
+}
+
+function isGridMoveHighlight(col: DispatchGridColumn, slotStartAt: string): boolean {
+  return Boolean(
+    props.gridMoveState &&
+      col.kind === 'TEACHER' &&
+      col.teacherId === props.gridMoveState.teacherId &&
+      props.gridMoveState.targetSlots.has(slotStartAt)
+  );
+}
+
+function isCompareCandidateSlot(col: DispatchGridColumn, slotStartAt: string): boolean {
+  return Boolean(
+    props.compareState &&
+      col.compareMeta &&
+      props.compareState.consecutiveSlots.includes(slotStartAt)
+  );
+}
+
+function cellButtonClasses(col: DispatchGridColumn, cell: TodayDispatchCellDto): string {
+  if (cell.spanRows === 2) {
+    if (cell.color === 'RED_LEAVE_PENDING') {
+      return 'border-rose-300 bg-rose-50 text-rose-800';
+    }
+    if (cell.color === 'PURPLE_SUB_COVER' || cell.color === 'BLUE_SUBBED') {
+      return 'border-purple-300 bg-purple-50 text-purple-900';
+    }
+    if (cell.color === 'RENEWAL_HOLD') {
+      return 'border-dashed border-teal-400 bg-teal-50/70 text-teal-800';
+    }
+    return 'border-2 border-teal-400 bg-teal-50 text-teal-950';
+  }
+
+  if (isGridMoveHighlight(col, cell.slotStartAt)) {
+    return 'border-2 border-indigo-500 bg-indigo-50 text-indigo-800 hover:bg-indigo-100';
+  }
+
+  switch (cell.color) {
+    case 'ORANGE_FIXED':
+      return 'border-amber-300 bg-amber-50 text-amber-900';
+    case 'YELLOW_TEMP':
+      return 'border-yellow-300 bg-yellow-50 text-yellow-900';
+    case 'RED_LEAVE_PENDING':
+      return 'border-rose-300 bg-rose-50 text-rose-700';
+    case 'PURPLE_SUB_COVER':
+      return 'border-purple-300 bg-purple-50 text-purple-900';
+    case 'BLUE_SUBBED':
+      return 'border-blue-300 bg-blue-50 text-blue-900';
+    case 'RED_LEAVE':
+      return 'border-rose-300 bg-rose-50 text-rose-700';
+    case 'GRAY_LOCKED':
+      return 'border-slate-200 bg-slate-100 text-slate-600';
+    case 'GREEN_OPEN':
+      return 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100';
+    case 'RENEWAL_HOLD':
+      return 'border-dashed border-amber-400 bg-amber-50/70 text-amber-800';
+    case 'TEAL_GROUP':
+      return 'border-2 border-teal-400 bg-teal-50 text-teal-950';
+    case 'GRAY_OFF':
+    default:
+      return 'border-transparent bg-white cursor-default';
+  }
+}
+
+function oneOnOneCellText(col: DispatchGridColumn, cell: TodayDispatchCellDto): string {
+  if (isGridMoveHighlight(col, cell.slotStartAt)) {
+    return t('dispatch.gridMoveTargetCell');
+  }
+  switch (cell.color) {
+    case 'ORANGE_FIXED':
+    case 'YELLOW_TEMP':
+      return col.kind === 'TEACHER'
+        ? cell.studentNickname || t('dispatch.studentFallback')
+        : shortTeacherName(cell.currentTeacherName || cell.originalTeacherName) ||
+            t('dispatch.teacherFallback');
+    case 'RED_LEAVE_PENDING':
+      return t('dispatch.cellPendingSub');
+    case 'PURPLE_SUB_COVER':
+      return col.kind === 'TEACHER'
+        ? t('dispatch.cellSubCover')
+        : shortTeacherName(cell.currentTeacherName) || t('dispatch.cellSubCover');
+    case 'BLUE_SUBBED':
+      return (
+        shortTeacherName(cell.currentTeacherName) ||
+        shortTeacherName(cell.originalTeacherName) ||
+        t('dispatch.cellSubCover')
+      );
+    case 'RED_LEAVE':
+      return t('dispatch.cellLeaveFree');
+    case 'GRAY_LOCKED':
+      return t('dispatch.cellLocked');
+    case 'GREEN_OPEN':
+      return t('dispatch.cellOpen');
+    case 'RENEWAL_HOLD':
+      return t('dispatch.cellHold');
+    default:
+      return '';
+  }
+}
+
+function groupTeacherLabel(cell: TodayDispatchCellDto): string {
+  if (cell.isCrossGroupMasked) return '';
+  return shortTeacherName(cell.currentTeacherName || cell.originalTeacherName);
+}
+
+function groupCodeText(cell: TodayDispatchCellDto): string {
+  const raw = cell.classShortName || '';
+  if (raw.startsWith('[G]')) return raw.slice(3).trim();
+  return raw || t('dispatch.groupFallback');
+}
+
+function isInteractiveCell(col: DispatchGridColumn, cell: TodayDispatchCellDto): boolean {
+  if (isGridMoveHighlight(col, cell.slotStartAt)) return true;
+  if (isCompareCandidateSlot(col, cell.slotStartAt)) return true;
+  if (cell.timeslotId) return true;
+  if (cell.color === 'RENEWAL_HOLD') return true;
+  if (
+    col.kind === 'TEACHER' &&
+    (cell.color === 'GREEN_OPEN' || cell.color === 'RED_LEAVE' || cell.color === 'GRAY_LOCKED')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function handleCellClick(col: DispatchGridColumn, cell: TodayDispatchCellDto): void {
+  if (isGridMoveHighlight(col, cell.slotStartAt)) {
+    emit('gridMoveTargetClick', cell.slotStartAt);
+    return;
+  }
+  if (isCompareCandidateSlot(col, cell.slotStartAt) && col.teacherId) {
+    emit('comparePickCandidate', col.teacherId);
+    return;
+  }
+  if (cell.timeslotId || cell.color === 'RENEWAL_HOLD') {
+    emit('cellClick', col, cell);
+    return;
+  }
+  if (
+    col.kind === 'TEACHER' &&
+    (cell.color === 'GREEN_OPEN' || cell.color === 'RED_LEAVE' || cell.color === 'GRAY_LOCKED')
+  ) {
+    emit('freeCellClick', col, cell);
+  }
+}
+
+function formatCompareTierText(col: DispatchGridColumn): string {
+  const meta = col.compareMeta;
+  if (!meta) return '';
+  const taughtText = meta.hasTaughtBefore
+    ? t('dispatch.compareTaught')
+    : t('dispatch.compareNotTaught');
+  const tierText =
+    meta.priceTierPoints !== null
+      ? t('dispatch.compareTierPoints', { points: meta.priceTierPoints })
+      : t('dispatch.compareTierUnset');
+  return `${taughtText} · ${tierText}`;
+}
+
+function buildCellAriaLabel(col: DispatchGridColumn, cell: TodayDispatchCellDto): string {
+  if (cell.spanRows === 2) {
+    return `${groupCodeText(cell)} ${cell.slotStartAt} ${t('dispatch.slotKinds.GROUP')}`;
+  }
+  return `${col.title} ${cell.slotStartAt} ${oneOnOneCellText(col, cell) || t('dispatch.cellLocked')}`;
+}
+
+function scrollToCurrentAnchor(): void {
+  if (props.dayOffset !== 0 || props.visibleTimeSlots.length === 0) return;
+  const slots = props.visibleTimeSlots;
+  const nowMin = hmToMinutes(props.currentUtc8Hm);
+  let activeIdx = slots.findIndex((s) => {
+    const start = hmToMinutes(s);
+    return nowMin >= start && nowMin < start + 30;
+  });
+  if (activeIdx === -1) {
+    activeIdx = slots.findIndex((s) => hmToMinutes(s) >= nowMin);
+  }
+  if (activeIdx === -1) {
+    activeIdx = slots.length - 1;
+  }
+  const targetIdx = Math.max(0, activeIdx - 2);
+  const targetSlot = slots[targetIdx];
+  const root = gridRootRef.value;
+  if (!root || !targetSlot) return;
+  const targetRow = root.querySelector(`[data-day-slot="${targetSlot}"]`) as HTMLElement | null;
+  if (targetRow && typeof targetRow.scrollIntoView === 'function') {
+    targetRow.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  }
+}
+
+watch(
+  () => [props.dayOffset, props.visibleTimeSlots.join(',')],
+  () => {
+    if (props.dayOffset === 0 && props.visibleTimeSlots.length > 0) {
+      void nextTick(() => {
+        scrollToCurrentAnchor();
+      });
+    }
+  },
+  { immediate: true }
+);
+
+defineExpose({
+  scrollToCurrentAnchor,
+});
+</script>
+
+<template>
+  <div ref="gridRootRef" class="space-y-2">
+    <!-- Empty States -->
+    <div
+      v-if="onlyAnomaly && columns.length === 0"
+      data-testid="dispatch-empty-anomaly"
+      class="rounded-xl border border-slate-300 bg-slate-50/70 px-4 py-6 text-center"
+    >
+      <p class="text-[14px] font-bold text-slate-900">
+        {{ dayOffset === 0 ? t('dispatch.emptyAnomalyToday') : t('dispatch.emptyAnomalyDay') }}
+      </p>
+      <div class="mt-3 flex justify-center">
+        <DreamButton variant="secondary" @click="emit('viewAll')">
+          {{ t('dispatch.viewAllBtn') }}
+        </DreamButton>
+      </div>
+    </div>
+
+    <div
+      v-else-if="columns.length === 0"
+      data-testid="dispatch-empty-search"
+      class="rounded-xl border border-slate-300 bg-slate-50/70 px-4 py-6 text-center"
+    >
+      <p class="text-[14px] font-bold text-slate-900">
+        {{ t('dispatch.emptySearch') }}
+      </p>
+      <div v-if="hasKeyword" class="mt-3 flex justify-center">
+        <DreamButton variant="secondary" @click="emit('clearSearch')">
+          {{ t('dispatch.clearSearchBtn') }}
+        </DreamButton>
+      </div>
+    </div>
+
+    <!-- Multi-Column Excel Grid -->
+    <template v-else>
+      <section
+        class="overflow-hidden rounded-xl border border-slate-200/80 bg-white"
+        :aria-label="t('dispatch.gridAriaLabel')"
+      >
+        <div class="overflow-x-auto overscroll-x-contain">
+          <div class="flex min-w-max">
+            <!-- Sticky Left Time Axis -->
+            <div class="sticky left-0 z-20 w-10 shrink-0 border-r border-slate-200 bg-white">
+              <div
+                class="flex h-14 items-center justify-center border-b border-slate-200 bg-slate-50 font-mono text-[12px] font-semibold text-slate-500"
+              >
+                {{ t('dispatch.timeColHeader') }}
+              </div>
+              <div
+                v-for="slot in visibleTimeSlots"
+                :key="`axis-${slot}`"
+                :data-day-slot="slot"
+                :class="[
+                  'relative flex h-7 items-center justify-center border-b border-slate-100 font-mono text-[12px] font-medium',
+                  isPastSlot(slot) ? 'text-slate-500 opacity-60' : 'text-slate-600',
+                ]"
+              >
+                {{ slot }}
+                <span
+                  v-if="isNowInSlot(slot)"
+                  data-testid="dispatch-now-dot"
+                  class="absolute right-0.5 top-[21px] h-1.5 w-1.5 -translate-y-1/2 rounded-full bg-rose-600"
+                />
+              </div>
+            </div>
+
+            <!-- Scrollable Columns -->
+            <div class="flex">
+              <div
+                v-for="col in columns"
+                :key="`${col.kind}-${col.key}`"
+                :data-testid="`dispatch-col-${col.key}`"
+                class="w-[92px] shrink-0 border-r border-slate-200 last:border-r-0"
+              >
+                <!-- Column Header (h-14) -->
+                <div class="flex h-14 flex-col justify-center border-b border-slate-200 bg-slate-50 px-1">
+                  <div class="flex items-center gap-1">
+                    <span
+                      v-if="col.isClass"
+                      class="shrink-0 rounded bg-teal-600 px-1 text-[11px] font-bold leading-none text-white"
+                    >
+                      {{ t('dispatch.cellGroupBadge') }}
+                    </span>
+                    <span class="truncate text-[12px] font-bold text-slate-900">
+                      {{ col.title }}
+                    </span>
+                    <span
+                      v-if="col.abnormalCount > 0"
+                      class="shrink-0 rounded-full bg-rose-50 px-1 text-[11px] font-bold leading-none text-rose-700"
+                    >
+                      🔴 {{ col.abnormalCount }}
+                    </span>
+                  </div>
+
+                  <template v-if="col.compareMeta">
+                    <span
+                      :class="[
+                        'truncate text-[11px] font-semibold',
+                        col.compareMeta.hasTaughtBefore ? 'text-emerald-700' : 'text-slate-600',
+                      ]"
+                    >
+                      {{ formatCompareTierText(col) }}
+                    </span>
+                    <div class="flex items-center justify-between gap-1">
+                      <span class="truncate text-[11px] font-medium text-slate-600">
+                        {{ t('dispatch.compareWeeklyBooked', { n: col.compareMeta.weeklyBookedCount }) }}
+                      </span>
+                      <button
+                        v-if="col.teacherId"
+                        type="button"
+                        class="shrink-0 rounded bg-indigo-600 px-1 py-0.5 text-[10px] font-bold leading-none text-white hover:bg-indigo-700"
+                        @click="emit('comparePickCandidate', col.teacherId)"
+                      >
+                        {{ t('dispatch.comparePickBtn') }}
+                      </button>
+                    </div>
+                  </template>
+                  <span v-else class="truncate text-[11px] font-medium text-slate-600">
+                    {{ col.subtitle }}
+                  </span>
+                </div>
+
+                <!-- Column Cells -->
+                <template v-for="slot in visibleTimeSlots" :key="`${col.key}-${slot}`">
+                  <template v-if="col.cells[slot] && !col.cells[slot].coveredByPrevSlot">
+                    <!-- 1-Hour Group Class Cell (h-14) -->
+                    <div
+                      v-if="col.cells[slot].spanRows === 2"
+                      :class="[
+                        'relative h-14 w-full border-b border-slate-100 p-px',
+                        isPastSlot(slot) ? 'opacity-60' : '',
+                      ]"
+                    >
+                      <button
+                        type="button"
+                        :data-testid="`dispatch-cell-${col.key}-${slot}`"
+                        :class="[
+                          'relative flex h-full w-full min-w-0 flex-col items-center justify-center gap-1 overflow-hidden rounded-md border px-0.5 leading-none transition active:scale-95',
+                          cellButtonClasses(col, col.cells[slot]),
+                        ]"
+                        :aria-label="buildCellAriaLabel(col, col.cells[slot])"
+                        @click="handleCellClick(col, col.cells[slot])"
+                      >
+                        <template v-if="col.cells[slot].color === 'RED_LEAVE_PENDING'">
+                          <span class="text-[11px] font-bold leading-none">
+                            {{ t('dispatch.cellPendingSub') }}
+                          </span>
+                          <span class="max-w-full truncate text-[11px] font-semibold leading-none">
+                            {{ t('dispatch.cellGroupBadge') }} {{ groupCodeText(col.cells[slot]) }}
+                          </span>
+                        </template>
+                        <template
+                          v-else-if="
+                            col.cells[slot].color === 'PURPLE_SUB_COVER' ||
+                            col.cells[slot].color === 'BLUE_SUBBED'
+                          "
+                        >
+                          <span class="text-[11px] font-bold leading-none">
+                            {{ t('dispatch.cellSubCover') }}
+                          </span>
+                          <span class="max-w-full truncate text-[11px] font-semibold leading-none">
+                            {{ t('dispatch.cellGroupBadge') }} {{ groupCodeText(col.cells[slot])
+                            }}{{
+                              groupTeacherLabel(col.cells[slot])
+                                ? ` · ${groupTeacherLabel(col.cells[slot])}`
+                                : ''
+                            }}
+                          </span>
+                        </template>
+                        <template v-else>
+                          <span
+                            class="shrink-0 rounded-sm bg-teal-600 px-1 text-[11px] font-bold leading-none text-white"
+                          >
+                            {{ t('dispatch.cellGroupBadge') }}
+                          </span>
+                          <span class="max-w-full truncate text-[11px] font-bold leading-none">
+                            {{ groupCodeText(col.cells[slot])
+                            }}{{
+                              groupTeacherLabel(col.cells[slot])
+                                ? ` · ${groupTeacherLabel(col.cells[slot])}`
+                                : ''
+                            }}
+                          </span>
+                        </template>
+
+                        <!-- Top-right micro badge -->
+                        <span
+                          v-if="col.cells[slot].attendanceMark"
+                          class="pointer-events-none absolute right-0.5 top-0.5 text-[11px] leading-none"
+                          :aria-label="t('dispatch.attendanceAlertAria')"
+                        >
+                          ⚠️
+                        </span>
+                        <span
+                          v-else-if="col.cells[slot].isNearUnder3h"
+                          class="pointer-events-none absolute right-0.5 top-0.5 text-[11px] leading-none"
+                        >
+                          ⚡
+                        </span>
+
+                        <!-- Current-time red line -->
+                        <span
+                          v-if="isNowInSlot(slot)"
+                          class="pointer-events-none absolute inset-x-0 top-[21px] border-t-2 border-rose-500"
+                        />
+                        <span
+                          v-else-if="isNowInSecondHalf(slot)"
+                          class="pointer-events-none absolute inset-x-0 top-[49px] border-t-2 border-rose-500"
+                        />
+                      </button>
+                    </div>
+
+                    <!-- 30-Minute 1v1 / Non-Lesson Cell (h-7) -->
+                    <div
+                      v-else
+                      :class="[
+                        'relative h-7 w-full border-b border-slate-100 p-px',
+                        isPastSlot(slot) ? 'opacity-60' : '',
+                      ]"
+                    >
+                      <button
+                        type="button"
+                        :data-testid="`dispatch-cell-${col.key}-${slot}`"
+                        :disabled="!isInteractiveCell(col, col.cells[slot])"
+                        :class="[
+                          'relative flex h-full w-full min-w-0 items-center justify-center overflow-hidden rounded-md border px-0.5 leading-none transition',
+                          isInteractiveCell(col, col.cells[slot]) ? 'active:scale-95' : '',
+                          isCompareCandidateSlot(col, slot) ? 'ring-2 ring-indigo-500/70' : '',
+                          cellButtonClasses(col, col.cells[slot]),
+                        ]"
+                        :aria-label="buildCellAriaLabel(col, col.cells[slot])"
+                        @click="handleCellClick(col, col.cells[slot])"
+                      >
+                        <span class="truncate text-[11px] font-bold leading-none">
+                          {{ oneOnOneCellText(col, col.cells[slot]) }}
+                        </span>
+
+                        <!-- Top-right micro badge -->
+                        <span
+                          v-if="col.cells[slot].attendanceMark"
+                          class="pointer-events-none absolute right-0.5 top-0.5 text-[11px] leading-none"
+                          :aria-label="t('dispatch.attendanceAlertAria')"
+                        >
+                          ⚠️
+                        </span>
+                        <span
+                          v-else-if="col.cells[slot].isNearUnder3h"
+                          class="pointer-events-none absolute right-0.5 top-0.5 text-[11px] leading-none"
+                        >
+                          ⚡
+                        </span>
+
+                        <!-- Current-time red line -->
+                        <span
+                          v-if="isNowInSlot(slot)"
+                          class="pointer-events-none absolute inset-x-0 top-[21px] border-t-2 border-rose-500"
+                        />
+                      </button>
+                    </div>
+                  </template>
+                </template>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <p
+        v-if="compareState && columns.length <= 1"
+        data-testid="dispatch-compare-empty"
+        class="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-2 text-[12px] font-semibold text-amber-900"
+      >
+        {{ t('dispatch.compareEmpty') }}
+      </p>
+
+      <p class="text-[12px] font-medium leading-relaxed text-slate-600">
+        {{ t('dispatch.gridFootnote') }}
+      </p>
+    </template>
+  </div>
+</template>

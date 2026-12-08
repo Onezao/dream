@@ -120,6 +120,21 @@ export class TeacherSlotOccupancyMapper extends BaseMapper<TeacherSlotOccupancyR
     return rows.map(mapRowToTeacherSlotOccupancyRecord);
   }
 
+  async findHoldsByDate(
+    lessonDate: string,
+    client?: PoolClient
+  ): Promise<TeacherSlotOccupancyRecord[]> {
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE lesson_date = $1::date
+        AND occupancy_kind = 'RENEWAL_HOLD'
+      ORDER BY teacher_id ASC, slot_start_at ASC;
+    `;
+    const rows = await this.executeQuery<TeacherSlotOccupancyRow>(sql, [lessonDate], client);
+    return rows.map(mapRowToTeacherSlotOccupancyRecord);
+  }
+
   async findHoldsByStudentInRange(
     studentProfileId: string,
     startDate: string,

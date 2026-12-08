@@ -120,6 +120,35 @@ export class TeacherWeeklyTemplateMapper extends BaseMapper<TeacherWeeklyTemplat
   }
 
   /**
+   * Batch-loads weekly availability templates for multiple teachers.
+   */
+  async findAllByTeacherIds(
+    teacherProfileIds: string[],
+    client?: PoolClient
+  ): Promise<Map<string, SlotsByDayMap>> {
+    const result = new Map<string, SlotsByDayMap>();
+    if (teacherProfileIds.length === 0) {
+      return result;
+    }
+
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE teacher_profile_id = ANY($1::text[]);
+    `;
+    const rows = await this.executeQuery<TeacherWeeklyTemplateRow>(
+      sql,
+      [teacherProfileIds],
+      client
+    );
+    for (const row of rows) {
+      const record = mapRowToTeacherWeeklyTemplateRecord(row);
+      result.set(record.teacherProfileId, record.slotsByDay);
+    }
+    return result;
+  }
+
+  /**
    * Atomically inserts or updates a teacher's weekly template with optimistic version check.
    * Returns null if an existing row has a different version (optimistic lock conflict).
    */

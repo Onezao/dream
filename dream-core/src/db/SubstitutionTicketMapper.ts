@@ -334,4 +334,26 @@ export class SubstitutionTicketMapper extends BaseMapper<SubstitutionTicketRow> 
     const rows = await this.executeQuery<SubstitutionTicketRow>(sql, [], client);
     return rows.map(mapRowToSubstitutionTicketRecord);
   }
+
+  async findLatestByTimeslotIds(
+    timeslotIds: string[],
+    client?: PoolClient
+  ): Promise<Map<string, SubstitutionTicketRecord>> {
+    const result = new Map<string, SubstitutionTicketRecord>();
+    if (timeslotIds.length === 0) {
+      return result;
+    }
+    const sql = `
+      SELECT DISTINCT ON (timeslot_id) *
+      FROM ${this.fullTableName}
+      WHERE timeslot_id = ANY($1::text[])
+      ORDER BY timeslot_id, created_at DESC, id DESC;
+    `;
+    const rows = await this.executeQuery<SubstitutionTicketRow>(sql, [timeslotIds], client);
+    for (const row of rows) {
+      const record = mapRowToSubstitutionTicketRecord(row);
+      result.set(record.timeslotId, record);
+    }
+    return result;
+  }
 }

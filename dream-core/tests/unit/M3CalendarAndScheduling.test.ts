@@ -446,7 +446,7 @@ describe('CalendarGridService', () => {
     expect(listUnscheduledSummaryByStudent).toHaveBeenCalledTimes(1);
   });
 
-  it('marks dayOffset=-1 as read-only history and classifies 3 dispatch anomaly types', async () => {
+  it('marks dayOffset=-1 as read-only history and applies yesterday anomaly rules (attendanceMark or <3h only, ignoring >3h PENDING_REASSIGN)', async () => {
     const timeslotMapper = {
       findLessonsByDateForDispatch: jest.fn().mockResolvedValue([
         makeTimeslot({
@@ -457,19 +457,54 @@ describe('CalendarGridService', () => {
           leaveState: 'PENDING_REASSIGN',
         }),
         makeTimeslot({
+          id: 'ts_pending_old',
+          lessonDate: '2026-11-30',
+          slotStartAt: '09:00',
+          lessonStartAt: new Date('2026-11-30T01:00:00.000Z'), // > 3h ago
+          lessonEndAt: new Date('2026-11-30T01:30:00.000Z'),
+          status: 'COMPLETED',
+          leaveState: 'PENDING_REASSIGN',
+        }),
+        makeTimeslot({
           id: 'ts_att',
           lessonDate: '2026-11-30',
           slotStartAt: '08:00',
           lessonStartAt: new Date('2026-11-30T00:00:00.000Z'),
           lessonEndAt: new Date('2026-11-30T00:30:00.000Z'), // past
-          status: 'SCHEDULED',
+          status: 'COMPLETED',
           leaveState: 'NONE',
         }),
       ]),
+      countWeeklyBookedByTeachers: jest.fn().mockResolvedValue(new Map()),
     };
 
     const service = new CalendarGridService({
       timeslotMapper: timeslotMapper as never,
+      teacherProfileMapper: { findAllWithDetails: jest.fn().mockResolvedValue([]) } as never,
+      occupancyMapper: { findHoldsByDate: jest.fn().mockResolvedValue([]) } as never,
+      teacherWeeklyTemplateMapper: {
+        findAllByTeacherIds: jest.fn().mockResolvedValue(new Map()),
+      } as never,
+      slotOverrideMapper: { findByDateForTeachers: jest.fn().mockResolvedValue([]) } as never,
+      studentProfileMapper: {
+        findMinimalByIds: jest.fn().mockResolvedValue(new Map([['stu_1', { id: 'stu_1', nickname: 'Leo01' }]])),
+      } as never,
+      classMapper: { findByIds: jest.fn().mockResolvedValue(new Map()) } as never,
+      monitorProfileMapper: { findByIds: jest.fn().mockResolvedValue(new Map()) } as never,
+      attendanceAnomalyMapper: {
+        findActiveByTimeslotIds: jest.fn().mockResolvedValue([
+          {
+            id: 'ano_att',
+            timeslotId: 'ts_att',
+            anomalyType: 'STUDENT_ABSENT',
+            timeWindowBucket: 'OVER_24H',
+            status: 'ACTIVE',
+          },
+        ]),
+      } as never,
+      substitutionTicketMapper: {
+        findLatestByTimeslotIds: jest.fn().mockResolvedValue(new Map()),
+      } as never,
       now: fixedNow,
     });
 
@@ -480,9 +515,404 @@ describe('CalendarGridService', () => {
 
     expect(dispatch.isReadOnlyHistory).toBe(true);
     expect(dispatch.lessonDate).toBe('2026-11-30');
+    expect(dispatch.serverNowHm).toBe('10:00');
+    expect(dispatch.serverNowUtc8).toBe('2026-12-01T10:00:00+08:00');
     expect(dispatch.anomalies).toHaveLength(2);
     expect(dispatch.anomalies[0].anomalyType).toBe('EMERGENCY_RESCUE');
+    expect(dispatch.anomalies[0].isCrossGroupRescue).toBe(false);
     expect(dispatch.anomalies[1].anomalyType).toBe('ATTENDANCE_ANOMALY');
+    expect(dispatch.anomalies[1].attendanceMark).toBe('STUDENT_ABSENT');
+    expect(dispatch.anomalies[1].canAnomalyRefund).toBe(true);
+    const oldPending = dispatch.items.find((i) => i.timeslotId === 'ts_pending_old');
+    expect(oldPending?.anomalyType).toBeNull();
+  });
+
+  it('builds O(1) multi-column today dispatch grid with scope, cross-group masking/rescue, all cell priorities, and zero PII', async () => {
+    const timeslotMapper = {
+      findLessonsByDateForDispatch: jest.fn().mockResolvedValue([
+        makeTimeslot({
+          id: 'ts_1v1_own',
+          lessonDate: '2026-12-01',
+          slotStartAt: '09:00',
+          slotEndAt: '09:30',
+          lessonStartAt: new Date('2026-12-01T01:00:00.000Z'), // 09:00 UTC+8 (past vs 10:00)
+          lessonEndAt: new Date('2026-12-01T01:30:00.000Z'),
+          status: 'COMPLETED',
+          scheduleKind: 'FIXED',
+          originalTeacherId: 'tch_own',
+          currentTeacherId: 'tch_own',
+          actualStudentProfileId: 'stu_own',
+          holderAccountId: 'acc_other_mon',
+        }),
+        makeTimeslot({
+          id: 'ts_subbed',
+          lessonDate: '2026-12-01',
+          slotStartAt: '10:30',
+          slotEndAt: '11:00',
+          lessonStartAt: new Date('2026-12-01T02:30:00.000Z'), // 10:30 UTC+8 (<3h)
+          lessonEndAt: new Date('2026-12-01T03:00:00.000Z'),
+          status: 'SCHEDULED',
+          scheduleKind: 'TEMP',
+          originalTeacherId: 'tch_own',
+          currentTeacherId: 'tch_other',
+          actualStudentProfileId: 'stu_own',
+        }),
+        makeTimeslot({
+          id: 'ts_grp_masked',
+          slotKind: 'GROUP',
+          classId: 'cls_other',
+          studentProfileId: null,
+          actualStudentProfileId: null,
+          lessonDate: '2026-12-01',
+          slotStartAt: '18:00',
+          slotEndAt: '19:00',
+          lessonStartAt: new Date('2026-12-01T10:00:00.000Z'), // 18:00 UTC+8 (>=3h)
+          lessonEndAt: new Date('2026-12-01T11:00:00.000Z'),
+          status: 'SCHEDULED',
+          originalTeacherId: 'tch_other',
+          currentTeacherId: 'tch_other',
+        }),
+        makeTimeslot({
+          id: 'ts_grp_rescue',
+          slotKind: 'GROUP',
+          classId: 'cls_other_rescue',
+          studentProfileId: null,
+          actualStudentProfileId: null,
+          lessonDate: '2026-12-01',
+          slotStartAt: '11:00',
+          slotEndAt: '12:00',
+          lessonStartAt: new Date('2026-12-01T03:00:00.000Z'), // 11:00 UTC+8 (<3h)
+          lessonEndAt: new Date('2026-12-01T04:00:00.000Z'),
+          status: 'SCHEDULED',
+          leaveState: 'PENDING_REASSIGN',
+          originalTeacherId: 'tch_other',
+          currentTeacherId: 'tch_other',
+        }),
+      ]),
+      countWeeklyBookedByTeachers: jest.fn().mockResolvedValue(
+        new Map([
+          ['tch_own', 5],
+          ['tch_other', 3],
+        ])
+      ),
+    };
+
+    const service = new CalendarGridService({
+      timeslotMapper: timeslotMapper as never,
+      teacherProfileMapper: {
+        findAllWithDetails: jest.fn().mockResolvedValue([
+          {
+            id: 'tch_own',
+            displayName: 'Alice Smith',
+            monitorProfileId: 'mon_1',
+            monitorDisplayName: 'Monitor One',
+            priceTierPoints: 18,
+            status: 'ACTIVE',
+            resignationDate: null,
+          },
+          {
+            id: 'tch_other',
+            displayName: 'Bob Jones',
+            monitorProfileId: 'mon_2',
+            monitorDisplayName: 'Monitor Two',
+            priceTierPoints: 21,
+            status: 'ACTIVE',
+            resignationDate: null,
+          },
+        ]),
+      } as never,
+      occupancyMapper: {
+        findHoldsByDate: jest.fn().mockResolvedValue([
+          {
+            id: 'occ_hold',
+            teacherId: 'tch_own',
+            lessonDate: '2026-12-01',
+            slotStartAt: '14:00',
+            slotEndAt: '14:30',
+            occupancyKind: 'RENEWAL_HOLD',
+            renewalOrderId: 'ord_ren',
+            holdStudentProfileId: 'stu_own',
+            holdClassId: null,
+          },
+        ]),
+      } as never,
+      teacherWeeklyTemplateMapper: {
+        findAllByTeacherIds: jest.fn().mockResolvedValue(
+          new Map([
+            ['tch_own', { '1': [], '2': ['09:00', '09:30', '15:00'], '3': [], '4': [], '5': [], '6': [], '7': [] }],
+            ['tch_other', { '1': [], '2': ['10:00'], '3': [], '4': [], '5': [], '6': [], '7': [] }],
+          ])
+        ),
+      } as never,
+      slotOverrideMapper: {
+        findByDateForTeachers: jest.fn().mockResolvedValue([
+          {
+            teacherId: 'tch_own',
+            lessonDate: '2026-12-01',
+            slotStartAt: '15:00',
+            overrideType: 'LEAVE_UNAVAILABLE',
+          },
+          {
+            teacherId: 'tch_own',
+            lessonDate: '2026-12-01',
+            slotStartAt: '16:00',
+            overrideType: 'LOCKED_UNAVAILABLE',
+          },
+        ]),
+      } as never,
+      studentProfileMapper: {
+        findMinimalByIds: jest.fn().mockResolvedValue(
+          new Map([['stu_own', { id: 'stu_own', nickname: 'AliceL12' }]])
+        ),
+      } as never,
+      classMapper: {
+        findByIds: jest.fn().mockResolvedValue(
+          new Map([
+            [
+              'cls_other',
+              {
+                id: 'cls_other',
+                shortName: 'GA1',
+                name: 'Secret Other Class',
+                monitorProfileId: 'mon_2',
+              },
+            ],
+            [
+              'cls_other_rescue',
+              {
+                id: 'cls_other_rescue',
+                shortName: 'GB2',
+                name: 'Rescue Class',
+                monitorProfileId: 'mon_2',
+              },
+            ],
+          ])
+        ),
+      } as never,
+      monitorProfileMapper: {
+        findByIds: jest.fn().mockResolvedValue(new Map()),
+      } as never,
+      attendanceAnomalyMapper: {
+        findActiveByTimeslotIds: jest.fn().mockResolvedValue([
+          {
+            id: 'ano_1',
+            timeslotId: 'ts_1v1_own',
+            anomalyType: 'TEACHER_LATE',
+            timeWindowBucket: 'UNDER_3H',
+            status: 'ACTIVE',
+          },
+        ]),
+      } as never,
+      substitutionTicketMapper: {
+        findLatestByTimeslotIds: jest.fn().mockResolvedValue(
+          new Map([
+            [
+              'ts_subbed',
+              {
+                id: 'tkt_sub',
+                timeslotId: 'ts_subbed',
+                status: 'ASSIGNED',
+                isUnder3h: true,
+              },
+            ],
+          ])
+        ),
+      } as never,
+      now: fixedNow,
+    });
+
+    const managed = await service.getTodayDispatch(
+      { dayOffset: 0, viewMode: 'TEACHER', scope: 'MANAGED' },
+      { accountId: 'acc_mon_1', role: 'MONITOR', monitorProfileId: 'mon_1' }
+    );
+    expect(managed.scope).toBe('MANAGED');
+    expect(managed.teachers.map((t) => t.teacherId)).toEqual(['tch_own']);
+    expect(managed.groupClasses).toEqual([]); // cross-group classes excluded from groupClasses[]
+    expect(managed.students.map((s) => s.nickname)).toEqual(['AliceL12']);
+
+    const tchOwn = managed.teachers[0];
+    expect(tchOwn.shortName).toBe('Alice');
+    expect(tchOwn.weeklyBookedCount).toBe(5);
+    expect(tchOwn.abnormalCount).toBe(2); // ts_1v1_own + ts_subbed (<3h)
+    expect(tchOwn.earliestAbnormalSlot).toBe('09:00');
+    expect(tchOwn.cells['09:00'].color).toBe('ORANGE_FIXED');
+    expect(tchOwn.cells['09:00'].attendanceMark).toBe('TEACHER_LATE');
+    expect(tchOwn.cells['09:00'].canAnomalyRefund).toBe(true);
+    expect(tchOwn.cells['09:30'].color).toBe('GREEN_OPEN');
+    expect(tchOwn.cells['10:30'].color).toBe('BLUE_SUBBED');
+    expect(tchOwn.cells['10:30'].ticketId).toBe('tkt_sub');
+    expect(tchOwn.cells['14:00'].color).toBe('RENEWAL_HOLD');
+    expect(tchOwn.cells['15:00'].color).toBe('RED_LEAVE');
+    expect(tchOwn.cells['16:00'].color).toBe('GRAY_LOCKED');
+
+    const allScope = await service.getTodayDispatch(
+      { dayOffset: 0, viewMode: 'TEACHER', scope: 'ALL' },
+      { accountId: 'acc_mon_1', role: 'MONITOR', monitorProfileId: 'mon_1' }
+    );
+    expect(allScope.teachers.map((t) => t.teacherId)).toEqual(['tch_own', 'tch_other']);
+    expect(allScope.groupClasses).toEqual([]); // still excluded for MONITOR
+
+    const bob = allScope.teachers[1];
+    expect(bob.cells['10:30'].color).toBe('PURPLE_SUB_COVER');
+    expect(bob.cells['11:00'].color).toBe('RED_LEAVE_PENDING');
+    expect(bob.cells['11:00'].spanRows).toBe(2);
+    expect(bob.cells['11:30'].coveredByPrevSlot).toBe(true);
+    expect(bob.cells['11:00'].isCrossGroupRescue).toBe(true);
+    expect(bob.cells['11:00'].monitorDisplayName).toBe('Monitor Two');
+    expect(bob.cells['18:00'].color).toBe('TEAL_GROUP');
+    expect(bob.cells['18:00'].isCrossGroupMasked).toBe(true);
+    expect(bob.cells['18:00'].classShortName).toBe('[G] GA1');
+    expect(bob.cells['18:00'].className).toBeNull();
+    expect(bob.cells['18:00'].monitorDisplayName).toBeNull();
+    expect(bob.cells['18:30'].coveredByPrevSlot).toBe(true);
+
+    const rawJson = JSON.stringify(allScope);
+    expect(rawJson).not.toContain('realName');
+    expect(rawJson).not.toContain('holderAccountId');
+  });
+
+  it('defaults dispatch visibleTimeSlots to 09:00-16:30 when day is completely empty', async () => {
+    const service = new CalendarGridService({
+      timeslotMapper: {
+        findLessonsByDateForDispatch: jest.fn().mockResolvedValue([]),
+        countWeeklyBookedByTeachers: jest.fn().mockResolvedValue(new Map()),
+      } as never,
+      teacherProfileMapper: { findAllWithDetails: jest.fn().mockResolvedValue([]) } as never,
+      occupancyMapper: { findHoldsByDate: jest.fn().mockResolvedValue([]) } as never,
+      teacherWeeklyTemplateMapper: {
+        findAllByTeacherIds: jest.fn().mockResolvedValue(new Map()),
+      } as never,
+      slotOverrideMapper: { findByDateForTeachers: jest.fn().mockResolvedValue([]) } as never,
+      studentProfileMapper: { findMinimalByIds: jest.fn().mockResolvedValue(new Map()) } as never,
+      classMapper: { findByIds: jest.fn().mockResolvedValue(new Map()) } as never,
+      monitorProfileMapper: { findByIds: jest.fn().mockResolvedValue(new Map()) } as never,
+      attendanceAnomalyMapper: {
+        findActiveByTimeslotIds: jest.fn().mockResolvedValue([]),
+      } as never,
+      substitutionTicketMapper: {
+        findLatestByTimeslotIds: jest.fn().mockResolvedValue(new Map()),
+      } as never,
+      now: fixedNow,
+    });
+
+    const emptyDispatch = await service.getTodayDispatch(
+      { dayOffset: 1, viewMode: 'STUDENT_CLASS' },
+      { accountId: 'acc_admin', role: 'ADMIN' }
+    );
+    expect(emptyDispatch.visibleTimeSlots).toHaveLength(16);
+    expect(emptyDispatch.visibleTimeSlots[0]).toBe('09:00');
+    expect(emptyDispatch.visibleTimeSlots[15]).toBe('16:30');
+  });
+
+  it('masks cross-group GROUP lessons on dayOffset=-1 even with PENDING_REASSIGN or isNearUnder3h, and scopes visibleTimeSlots to visible columns only', async () => {
+    const timeslotMapper = {
+      findLessonsByDateForDispatch: jest.fn().mockResolvedValue([
+        makeTimeslot({
+          id: 'ts_yest_grp_pending',
+          slotKind: 'GROUP',
+          classId: 'cls_other',
+          studentProfileId: null,
+          actualStudentProfileId: null,
+          lessonDate: '2026-11-30',
+          slotStartAt: '20:00',
+          slotEndAt: '21:00',
+          lessonStartAt: new Date('2026-12-01T02:30:00.000Z'), // within 3h of fixedNow -> isNearUnder3h=true
+          lessonEndAt: new Date('2026-12-01T03:30:00.000Z'),
+          status: 'SCHEDULED',
+          leaveState: 'PENDING_REASSIGN',
+          originalTeacherId: 'tch_other',
+          currentTeacherId: 'tch_other',
+        }),
+        makeTimeslot({
+          id: 'ts_yest_own_1v1',
+          lessonDate: '2026-11-30',
+          slotStartAt: '10:00',
+          slotEndAt: '10:30',
+          lessonStartAt: new Date('2026-11-30T02:00:00.000Z'),
+          lessonEndAt: new Date('2026-11-30T02:30:00.000Z'),
+          status: 'COMPLETED',
+          originalTeacherId: 'tch_own',
+          currentTeacherId: 'tch_own',
+          actualStudentProfileId: 'stu_own',
+        }),
+      ]),
+      countWeeklyBookedByTeachers: jest.fn().mockResolvedValue(new Map()),
+    };
+
+    const service = new CalendarGridService({
+      timeslotMapper: timeslotMapper as never,
+      teacherProfileMapper: {
+        findAllWithDetails: jest.fn().mockResolvedValue([
+          {
+            id: 'tch_own',
+            displayName: 'Alice',
+            monitorProfileId: 'mon_1',
+            monitorDisplayName: 'Monitor One',
+            priceTierPoints: 18,
+            status: 'ACTIVE',
+            resignationDate: null,
+          },
+          {
+            id: 'tch_other',
+            displayName: 'Bob',
+            monitorProfileId: 'mon_2',
+            monitorDisplayName: 'Monitor Two',
+            priceTierPoints: 21,
+            status: 'ACTIVE',
+            resignationDate: null,
+          },
+        ]),
+      } as never,
+      occupancyMapper: { findHoldsByDate: jest.fn().mockResolvedValue([]) } as never,
+      teacherWeeklyTemplateMapper: {
+        findAllByTeacherIds: jest.fn().mockResolvedValue(new Map()),
+      } as never,
+      slotOverrideMapper: { findByDateForTeachers: jest.fn().mockResolvedValue([]) } as never,
+      studentProfileMapper: {
+        findMinimalByIds: jest.fn().mockResolvedValue(
+          new Map([['stu_own', { id: 'stu_own', nickname: 'OwnKid' }]])
+        ),
+      } as never,
+      classMapper: {
+        findByIds: jest.fn().mockResolvedValue(
+          new Map([
+            [
+              'cls_other',
+              {
+                id: 'cls_other',
+                shortName: 'GO9',
+                name: 'Other Group Secret',
+                monitorProfileId: 'mon_2',
+              },
+            ],
+          ])
+        ),
+      } as never,
+      monitorProfileMapper: { findByIds: jest.fn().mockResolvedValue(new Map()) } as never,
+      attendanceAnomalyMapper: {
+        findActiveByTimeslotIds: jest.fn().mockResolvedValue([]),
+      } as never,
+      substitutionTicketMapper: {
+        findLatestByTimeslotIds: jest.fn().mockResolvedValue(new Map()),
+      } as never,
+      now: fixedNow,
+    });
+
+    const dispatch = await service.getTodayDispatch(
+      { dayOffset: -1, viewMode: 'TEACHER', scope: 'MANAGED' },
+      { accountId: 'acc_mon_1', role: 'MONITOR', monitorProfileId: 'mon_1' }
+    );
+
+    const maskedItem = dispatch.items.find((i) => i.timeslotId === 'ts_yest_grp_pending');
+    expect(maskedItem?.isCrossGroupRescue).toBe(false);
+    expect(maskedItem?.isCrossGroupMasked).toBe(true);
+    expect(maskedItem?.className).toBeNull();
+    expect(maskedItem?.monitorDisplayName).toBeNull();
+    expect(maskedItem?.classShortName).toBe('[G] GO9');
+
+    // scope=MANAGED excludes tch_other (at 20:00), so visibleTimeSlots must NOT stretch to 20:00
+    expect(dispatch.teachers.map((t) => t.teacherId)).toEqual(['tch_own']);
+    expect(dispatch.visibleTimeSlots).toEqual(['09:30', '10:00', '10:30']);
   });
 });
 

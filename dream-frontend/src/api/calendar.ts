@@ -86,10 +86,101 @@ export interface CalendarWeekGridDto {
   } | null;
 }
 
+export type DispatchScope = 'MANAGED' | 'ALL';
+
+export type DispatchAttendanceMark =
+  | 'STUDENT_ABSENT'
+  | 'TEACHER_ABSENT'
+  | 'TEACHER_LATE'
+  | 'TEACHER_EARLY_LEAVE';
+
+export type TodayDispatchCellColor =
+  | 'GREEN_OPEN'
+  | 'ORANGE_FIXED'
+  | 'YELLOW_TEMP'
+  | 'BLUE_SUBBED'
+  | 'PURPLE_SUB_COVER'
+  | 'RED_LEAVE_PENDING'
+  | 'RED_LEAVE'
+  | 'TEAL_GROUP'
+  | 'RENEWAL_HOLD'
+  | 'GRAY_LOCKED'
+  | 'GRAY_OFF';
+
 export type DispatchAnomalyType =
   | 'PENDING_REASSIGN'
   | 'EMERGENCY_RESCUE'
   | 'ATTENDANCE_ANOMALY';
+
+export interface TodayDispatchCellDto {
+  lessonDate: string;
+  slotStartAt: string;
+  slotEndAt: string;
+  color: TodayDispatchCellColor;
+  spanRows: 1 | 2;
+  coveredByPrevSlot?: boolean;
+  timeslotId?: string | null;
+  slotKind?: 'ONE_ON_ONE' | 'GROUP' | null;
+  scheduleKind?: 'FIXED' | 'TEMP' | null;
+  status?: string | null;
+  leaveState?: 'NONE' | 'PENDING_REASSIGN' | null;
+  originalTeacherId?: string | null;
+  currentTeacherId?: string | null;
+  originalTeacherName?: string | null;
+  currentTeacherName?: string | null;
+  studentProfileId?: string | null;
+  studentNickname?: string | null;
+  classId?: string | null;
+  classShortName?: string | null;
+  className?: string | null;
+  monitorProfileId?: string | null;
+  monitorDisplayName?: string | null;
+  isCrossGroupMasked?: boolean;
+  isCrossGroupRescue?: boolean;
+  canAnomalyRefund?: boolean;
+  attendanceMark?: DispatchAttendanceMark | null;
+  isNearUnder3h?: boolean;
+  anomalyType?: DispatchAnomalyType | null;
+  ticketId?: string | null;
+  isGroupHold?: boolean;
+  orderId?: string | null;
+}
+
+export interface TodayDispatchTeacherColumnDto {
+  teacherId: string;
+  displayName: string;
+  shortName: string;
+  monitorProfileId: string | null;
+  monitorDisplayName: string | null;
+  priceTierPoints: number | null;
+  weeklyBookedCount: number;
+  isManagedByActor: boolean;
+  abnormalCount: number;
+  earliestAbnormalSlot: string | null;
+  cells: Record<string, TodayDispatchCellDto>;
+}
+
+export interface TodayDispatchStudentColumnDto {
+  studentProfileId: string;
+  nickname: string;
+  monitorProfileId: string | null;
+  monitorDisplayName: string | null;
+  abnormalCount: number;
+  earliestAbnormalSlot: string | null;
+  cells: Record<string, TodayDispatchCellDto>;
+}
+
+export interface TodayDispatchClassColumnDto {
+  classId: string;
+  shortName: string;
+  name: string;
+  monitorProfileId: string | null;
+  monitorDisplayName: string | null;
+  isOwnClass: boolean;
+  abnormalCount: number;
+  earliestAbnormalSlot: string | null;
+  cells: Record<string, TodayDispatchCellDto>;
+}
 
 export interface TodayDispatchItemDto {
   timeslotId: string;
@@ -108,6 +199,18 @@ export interface TodayDispatchItemDto {
   monitorProfileId: string | null;
   monitorDisplayName: string | null;
   anomalyType: DispatchAnomalyType | null;
+  originalTeacherName?: string | null;
+  currentTeacherName?: string | null;
+  studentNickname?: string | null;
+  classShortName?: string | null;
+  className?: string | null;
+  scheduleKind?: 'FIXED' | 'TEMP' | null;
+  attendanceMark?: DispatchAttendanceMark | null;
+  isNearUnder3h?: boolean;
+  ticketId?: string | null;
+  isCrossGroupMasked?: boolean;
+  isCrossGroupRescue?: boolean;
+  canAnomalyRefund?: boolean;
 }
 
 export interface TodayDispatchDto {
@@ -115,6 +218,13 @@ export interface TodayDispatchDto {
   dayOffset: number;
   isReadOnlyHistory: boolean;
   viewMode: 'TEACHER' | 'STUDENT_CLASS';
+  serverNowUtc8: string;
+  serverNowHm: string;
+  scope: DispatchScope;
+  visibleTimeSlots: string[];
+  teachers: TodayDispatchTeacherColumnDto[];
+  students: TodayDispatchStudentColumnDto[];
+  groupClasses: TodayDispatchClassColumnDto[];
   anomalies: TodayDispatchItemDto[];
   items: TodayDispatchItemDto[];
 }
@@ -172,12 +282,14 @@ export function getGroupClassWeekGrid(params: {
 export function getTodayDispatch(params: {
   dayOffset?: number;
   viewMode?: 'TEACHER' | 'STUDENT_CLASS';
+  scope?: DispatchScope;
   keyword?: string;
   onlyAnomaly?: boolean;
 }): Promise<TodayDispatchDto> {
   const qs = new URLSearchParams();
   if (params.dayOffset !== undefined) qs.set('dayOffset', String(params.dayOffset));
   if (params.viewMode) qs.set('viewMode', params.viewMode);
+  if (params.scope) qs.set('scope', params.scope);
   if (params.keyword?.trim()) qs.set('keyword', params.keyword.trim());
   if (params.onlyAnomaly !== undefined) qs.set('onlyAnomaly', String(params.onlyAnomaly));
   const query = qs.toString();

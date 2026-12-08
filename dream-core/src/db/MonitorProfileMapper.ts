@@ -98,6 +98,31 @@ export class MonitorProfileMapper extends BaseMapper<MonitorProfileRow> {
   }
 
   /**
+   * Batch-loads non-deleted monitor profiles by IDs.
+   */
+  async findByIds(
+    ids: string[],
+    client?: PoolClient
+  ): Promise<Map<string, MonitorProfileRecord>> {
+    const result = new Map<string, MonitorProfileRecord>();
+    if (ids.length === 0) {
+      return result;
+    }
+
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE id = ANY($1::text[]) AND deleted_at IS NULL;
+    `;
+    const rows = await this.executeQuery<MonitorProfileRow>(sql, [ids], client);
+    for (const row of rows) {
+      const record = mapRowToMonitorProfileRecord(row);
+      result.set(record.id, record);
+    }
+    return result;
+  }
+
+  /**
    * Finds a non-deleted monitor profile by ID with row-level lock (FOR UPDATE).
    */
   async findByIdForUpdate(id: string, client: PoolClient): Promise<MonitorProfileRecord | null> {
