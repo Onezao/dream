@@ -1170,6 +1170,15 @@ const teacherOriginReturnPath = computed<string | null>(() => {
   return null;
 });
 
+const studentOriginReturnPath = computed<string | null>(() => {
+  if (route.path !== '/calendar') return null;
+  const qFrom = typeof route.query.from === 'string' ? route.query.from : '';
+  if (qFrom !== 'students') return null;
+  if (authStore.hasAnyRole(['admin'])) return '/admin/students';
+  if (authStore.hasAnyRole(['monitor'])) return '/monitor/students';
+  return null;
+});
+
 watch(
   () => [
     calendarStore.draftMode,
@@ -1178,6 +1187,7 @@ watch(
     calendarStore.grid?.teacherMeta,
     calendarStore.draftFromAvailability,
     teacherOriginReturnPath.value,
+    studentOriginReturnPath.value,
     step2TeacherName.value,
     locale.value,
   ],
@@ -1209,6 +1219,24 @@ watch(
           : t('calendar.pageTitle');
       pageHeaderStore.setOverride({
         title: displayTitle,
+        showBack: true,
+        hideBottomTabs: false,
+        activeTab: 'workbench',
+        onBack: () => {
+          void router.push(returnPath);
+        },
+      });
+    } else if (!isFamilyTabMode.value && studentOriginReturnPath.value) {
+      const returnPath = studentOriginReturnPath.value;
+      const studentName =
+        studentNameMap.value.get(calendarStore.targetId) ??
+        String(
+          studentOptions.value.find(
+            (opt) => String(opt.value) === calendarStore.targetId
+          )?.label ?? ''
+        );
+      pageHeaderStore.setOverride({
+        title: t('calendar.studentScheduleHeaderTitle', { name: studentName }),
         showBack: true,
         hideBottomTabs: false,
         activeTab: 'workbench',
@@ -1513,7 +1541,14 @@ async function initCalendarView(): Promise<void> {
 }
 
 watch(
-  () => [route.path, route.query.from, route.query.teacherId, route.query.mode, route.query.weekOffset],
+  () => [
+    route.path,
+    route.query.from,
+    route.query.teacherId,
+    route.query.studentProfileId,
+    route.query.mode,
+    route.query.weekOffset,
+  ],
   () => {
     void initCalendarView();
   }

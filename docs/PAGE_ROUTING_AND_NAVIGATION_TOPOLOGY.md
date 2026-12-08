@@ -35,8 +35,8 @@
      - **Tab 3 业务中枢**：班长为教务中心 `/monitor/ops` ｜ 家长为服务中心 `/parent/services` ｜ 老师为教学资源 `/teacher/resources` ｜ 管理员为 `/admin/ops`
      - **Tab 4 个人/治理**：`/parent/me` ｜ `/monitor/me` ｜ `/teacher/me` ｜ 管理员为治理配置 `/admin/settings`
 4. **“场域穿透与底栏锁定”隔离铁律 (AC-M0-28)**：
-   - 班长在 Tab 3【教务中心】穿透查阅某个学员课表时，路由显式声明为 **`/monitor/ops/students/:studentId/calendar`**，**底栏必须 100% 锁定高亮在 Tab 3 (`ops`)**，绝对严禁跳切到 Tab 2（防止公私数据串扰）；
-   - 管理员在 Tab 4 查阅学员课表时，路由为 **`/admin/students/:studentId/calendar`**，底栏锁定在 Tab 4；
+   - 班长/管理员在 Tab 3【教务中心】穿透查阅某个学员课表时，统一路由为 **`/calendar?studentProfileId=<id>&from=students`**，**底栏必须 100% 锁定高亮在 Tab 3**，绝对严禁跳切到 Tab 2（防止公私数据串扰）；
+   - 家长从【多孩档案管理】查阅自家孩子课表时，路由为 **`/parent/schedule?studentProfileId=<id>`**，底栏锁定 Tab 2；
 5. **“抽屉优先（Drawer First），严禁滥建独立路由”与原型双轨 URL**：
    - 【课程详情/请假/挪位/转让/代课/打卡】、【老师公开画像】、【学员档案学情卡】，100% 采用**挂载在宿主页面上的底部半屏抽屉 (Bottom Sheet Drawer)**，通过 Query 参数（如 `?drawer=lesson&id=...`）或事件呼出，严禁跳出独立大页面破坏日历时间上下文；
    - **原型纯净 URL**：`prototype/index.html` 目录中仅收录无参纯净 URL，内置完备的默认 Mock 数据与快捷切换器，开箱即用；
@@ -116,8 +116,8 @@
 | :--- | :--- | :--- | :--- | :---: | :---: | :---: | :---: | :--- | :--- |
 | **7色周度日历看板与全场景动作中枢** | `prototype/m3a_calendar_grid.html` | `?role=parent&studentId=stu_alice`<br>`?role=monitor&teacherId=tea_david`<br>`?booked=1&day=Tue&time=18:30` | **`/calendar`** | Query `?studentId=` 或 `?teacherId=` | **Core Page (核心通用看板)** | **`Tab 2: calendar`** | 全角色自适应 | **底部主导航 Tab 2** | 无 (顶层 Tab) |
 | **↳ 日维度应急调度网格（今日调度）** | `prototype/m3a_calendar_grid.html` | `?view=daily&date=today` | **`/monitor/ops/daily-dispatch`**<br>**`/admin/ops/daily-dispatch`** | Query `?date=` (可选) | Page | **`Tab 3: ops` (铁律锁定)** | `monitor`, `admin` | ① 首页金刚位 `📅 今日调度`<br>② Tab 3 顶部金刚位 `📅 今日调度` | `/monitor/ops` 或 `/admin/ops` |
-| **↳ 班长穿透查阅学员课表** | `prototype/m3a_calendar_grid.html` | `?studentId=stu_alice&role=monitor&from=ops` | **`/monitor/ops/students/:studentId/calendar`** | `studentId` (必填) | Page | **`Tab 3: ops` (铁律锁定)** | `monitor` | 班长 Tab 3 所辖学员卡 `[ 📅 查看课表 ]` | `/monitor/ops` |
-| **↳ 管理员穿透查阅学员课表** | `prototype/m3a_calendar_grid.html` | `?studentId=stu_alice&role=admin&from=settings` | **`/admin/students/:studentId/calendar`** | `studentId` (必填) | Page | **`Tab 4: me` (铁律锁定)** | `admin` | 管理员 Tab 4 学员列表 `[ 📅 查看课表 ]` | `/admin/settings` |
+| **↳ 班长穿透查阅学员课表** | `prototype/m3a_calendar_grid.html` | `?studentId=stu_alice&role=monitor&from=ops` | **`/calendar`** | Query `?studentProfileId=&from=students` | Page | **`Tab 3: ops` (铁律锁定)** | `monitor` | 班长 Tab 3 所辖学员卡 `[ 📅 查看课表 ]` | `/monitor/students` |
+| **↳ 管理员穿透查阅学员课表** | `prototype/m3a_calendar_grid.html` | `?studentId=stu_alice&role=admin&from=settings` | **`/calendar`** | Query `?studentProfileId=&from=students` | Page | **`Tab 3: ops` (铁律锁定)** | `admin` | 管理员 Tab 3 全员学员卡 `[ 📅 查看课表 ]` | `/admin/students` |
 | **↳ 课表动作抽屉 (请假/挪位/转让/代课/打卡/进教室)** | 内嵌于 `m3a_calendar_grid.html` | 宿主内唤起 (或 `?drawer=lesson&id=lsn_01`) | 宿主内唤起 (或 `?drawer=lesson`) | `lessonId` (必填) | **Drawer (抽屉)** | 保持当前 Tab | 全角色 | 轻触日历中已有排课单元格 (🟠/🟡/🔵/🟩) | 原地关闭抽屉 |
 | **↳ 空闲预约单抽屉 (临时约课 30/60m)** | 内嵌于 `m3a_calendar_grid.html` | 宿主内唤起 (或 `?drawer=book&day=Tue&time=19:00`) | 宿主内唤起 (或 `?drawer=book`) | `teacherId`, `time` | **Drawer (抽屉)** | 保持当前 Tab | `parent`, `monitor` | 轻触日历中绿色空闲格 (🟢 约) | 原地关闭抽屉 |
 | **↳ 老师切换与负荷抽屉** | 内嵌于 `m3a_calendar_grid.html` | 宿主内唤起 (或 `?drawer=teachers`) | 宿主内唤起 (或 `?drawer=teachers`) | 无 | **Drawer (抽屉)** | 保持当前 Tab | `monitor`, `admin` | 点击日历吸顶老师状态卡 | 原地关闭抽屉 |
@@ -244,18 +244,8 @@ export const routes: RouteRecordRaw[] = [
     meta: { activeTab: 'none', title: '消息中心' }
   },
 
-  // 4. AC-M0-28 铁律：公私隔离与底栏锁定路由
-  {
-    path: '/monitor/ops/students/:studentId/calendar',
-    name: 'MonitorOpsStudentCalendar',
-    component: () => import('@/views/CalendarView.vue'),
-    meta: { activeTab: 'ops', roles: ['monitor'], title: '学员专属课表 (教务穿透)' }
-  },
-  {
-    path: '/admin/students/:studentId/calendar',
-    name: 'AdminStudentCalendar',
-    component: () => import('@/views/CalendarView.vue'),
-    meta: { activeTab: 'me', roles: ['admin'], title: '学员专属课表 (监管穿透)' }
-  }
+  // 4. AC-M0-28 / AC-1A-29 铁律：学员课表穿透统一复用 /calendar?studentProfileId=&from=students，
+  //    由 CalendarView 注入 activeTab=workbench（来源 Tab 3）并回 /monitor/students 或 /admin/students；
+  //    家长走 /parent/schedule?studentProfileId= 并锁定 Tab 2。
 ];
 ```

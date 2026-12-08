@@ -39,7 +39,7 @@
     <section>
       <div class="grid grid-cols-4 gap-2">
         <button
-          v-for="item in parentQuickTiles"
+          v-for="item in familyQuickTiles"
           :key="item.id"
           type="button"
           class="relative flex flex-col items-center gap-1 rounded-xl border border-slate-200 bg-slate-50/70 px-0.5 py-2 transition active:scale-95"
@@ -51,7 +51,7 @@
             <t-icon :name="item.icon" size="16px" />
           </span>
           <span class="max-w-full truncate text-[12px] font-semibold text-slate-700">
-            {{ item.label }}
+            {{ t(item.labelKey) }}
           </span>
         </button>
       </div>
@@ -273,6 +273,7 @@ import {
   type TeachingCycleDto,
 } from '../../api/workspace';
 import { DreamButton, DreamCard, DreamFilterPills, type DreamFilterOption } from '../../components/ui';
+import { buildFamilyQuickTiles } from '../../components/workspace/quickTiles';
 import { resolveParentNotificationCard } from '../../components/workspace/workspaceNav';
 
 const { t, locale } = useI18n();
@@ -299,32 +300,7 @@ const studentFilterOptions = computed<DreamFilterOption[]>(() => [
   })),
 ]);
 
-const parentQuickTiles = computed(() => [
-  {
-    id: 'bookLesson',
-    icon: 'add-circle',
-    label: t('home.quick.bookLesson'),
-    to: '/parent/teachers',
-  },
-  {
-    id: 'buyCourse',
-    icon: 'wallet',
-    label: t('home.quick.buyCourse'),
-    to: '/parent/orders',
-  },
-  {
-    id: 'profileMgmt',
-    icon: 'user',
-    label: t('home.quick.profileMgmt'),
-    to: '/parent/students',
-  },
-  {
-    id: 'historyRecords',
-    icon: 'history',
-    label: t('home.quick.historyRecords'),
-    to: '/parent/assets?tab=movements',
-  },
-]);
+const familyQuickTiles = buildFamilyQuickTiles();
 
 const activeNoticeCard = computed(() =>
   resolveParentNotificationCard(

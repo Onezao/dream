@@ -16,6 +16,10 @@ import {
   resolveParentNotificationCard,
   resolveRoleHomePath,
 } from '../src/components/workspace/workspaceNav';
+import {
+  buildFamilyQuickTiles,
+  buildOpsQuickRows,
+} from '../src/components/workspace/quickTiles';
 
 function createMockRoute(
   overrides: Partial<RouteLocationNormalized> = {}
@@ -292,12 +296,12 @@ describe('Workspace Shell UI Contracts', () => {
       expect(i18n.global.t('profileMenu.sectionPlatformGovernance')).toBe('Platform & Master Data');
     });
 
-    it('resolves OpsTodosView quick tile labels including deductions.title in zh-CN and en-US', () => {
-      const opsTodosSource = fs.readFileSync(
-        path.resolve(__dirname, '../src/views/workspace/OpsTodosView.vue'),
+    it('resolves quick tile labels including deductions.title in zh-CN and en-US', () => {
+      const quickTilesSource = fs.readFileSync(
+        path.resolve(__dirname, '../src/components/workspace/quickTiles.ts'),
         'utf8'
       );
-      expect(opsTodosSource).toContain("t('deductions.title')");
+      expect(quickTilesSource).toContain("labelKey: 'deductions.title'");
 
       setLocale('zh-CN');
       expect(i18n.global.te('deductions.title')).toBe(true);
@@ -306,6 +310,213 @@ describe('Workspace Shell UI Contracts', () => {
       setLocale('en-US');
       expect(i18n.global.te('deductions.title')).toBe(true);
       expect(i18n.global.t('deductions.title')).toBe('Refunds');
+    });
+
+    it('builds the admin ops matrix as 12 tiles in PRD order', () => {
+      const rows = buildOpsQuickRows('admin');
+      expect(rows.map((row) => row.items.length)).toEqual([4, 4, 4]);
+      expect(rows.flatMap((row) => row.items.map((item) => item.id))).toEqual([
+        'allStudents',
+        'allTeachers',
+        'todayDispatch',
+        'transferAudit',
+        'activeClasses',
+        'renewal',
+        'refunds',
+        'operationRecords',
+        'scheduling',
+        'platformDirect',
+        'payroll',
+        'abnormalRollback',
+      ]);
+      expect(rows.flatMap((row) => row.items.map((item) => item.to))).toEqual([
+        '/admin/students',
+        '/admin/teachers',
+        '/dispatch/today',
+        '/finance/transfer-orders',
+        '/admin/classes',
+        '/admin/orders',
+        '/admin/deductions',
+        '/admin/operation-records',
+        '/scheduling/availability',
+        '/admin/orders?create=1',
+        '/finance/salary-reports',
+        '/dispatch/today?onlyAnomaly=true',
+      ]);
+      expect(rows.flatMap((row) => row.items.map((item) => item.icon))).toEqual([
+        'user',
+        'user-circle',
+        'time',
+        'wallet',
+        'usergroup',
+        'cart',
+        'rollback',
+        'history',
+        'calendar',
+        'creditcard',
+        'money',
+        'error-circle',
+      ]);
+      expect(
+        rows
+          .flatMap((row) => row.items)
+          .filter((item) => item.badgeKey)
+          .map((item) => item.badgeKey)
+      ).toEqual([
+        'dailyDispatch',
+        'adminTransferAudit',
+        'courseOrders',
+        'refundOrders',
+        'weeklySettlements',
+        'abnormalRollback',
+      ]);
+    });
+
+    it('builds the monitor ops matrix as 8 tiles in PRD order', () => {
+      const rows = buildOpsQuickRows('monitor');
+      expect(rows.map((row) => row.items.length)).toEqual([4, 4]);
+      expect(rows.flatMap((row) => row.items.map((item) => item.id))).toEqual([
+        'managedStudents',
+        'managedTeachers',
+        'todayDispatch',
+        'transferBills',
+        'managedClasses',
+        'renewal',
+        'refunds',
+        'operationRecords',
+      ]);
+      expect(rows.flatMap((row) => row.items.map((item) => item.to))).toEqual([
+        '/monitor/students',
+        '/monitor/teachers',
+        '/dispatch/today',
+        '/finance/transfer-orders',
+        '/monitor/classes',
+        '/monitor/orders',
+        '/monitor/deductions',
+        '/monitor/operation-records',
+      ]);
+      expect(
+        rows
+          .flatMap((row) => row.items)
+          .filter((item) => item.badgeKey)
+          .map((item) => item.badgeKey)
+      ).toEqual([
+        'dailyDispatch',
+        'monitorTransferSubmit',
+        'courseOrders',
+        'refundOrders',
+      ]);
+    });
+
+    it('builds the canonical family row shared by parent, monitor and admin homes', () => {
+      const family = buildFamilyQuickTiles();
+      expect(family.map((item) => item.id)).toEqual([
+        'bookTemp',
+        'myChildren',
+        'courseware',
+        'orders',
+      ]);
+      expect(family.map((item) => item.labelKey)).toEqual([
+        'home.quick.bookTemp',
+        'home.quick.myChildren',
+        'home.quick.courseware',
+        'home.quick.orders',
+      ]);
+      expect(family.map((item) => item.to)).toEqual([
+        '/parent/teachers',
+        '/parent/students',
+        '/parent/students',
+        '/parent/orders',
+      ]);
+      expect(family.map((item) => item.icon)).toEqual([
+        'add-circle',
+        'user',
+        'book-open',
+        'creditcard',
+      ]);
+      expect(family.every((item) => item.badgeKey === undefined)).toBe(true);
+    });
+
+    it('resolves admin/monitor ops and family labels in zh-CN', () => {
+      setLocale('zh-CN');
+      expect(
+        buildOpsQuickRows('admin')
+          .flatMap((row) => row.items)
+          .map((item) => i18n.global.t(item.labelKey))
+      ).toEqual([
+        '全校学员',
+        '全校老师',
+        '今日调度',
+        '周转审核',
+        '活跃小班',
+        '购课续费',
+        '退款管理',
+        '经办记录',
+        '教务排课',
+        '平台直收',
+        '课酬发薪',
+        '异常回退',
+      ]);
+      expect(
+        buildOpsQuickRows('monitor')
+          .flatMap((row) => row.items)
+          .map((item) => i18n.global.t(item.labelKey))
+      ).toEqual([
+        '所辖学员',
+        '负责老师',
+        '今日调度',
+        '周转账单',
+        '主理小班',
+        '购课续费',
+        '退款管理',
+        '经办记录',
+      ]);
+      expect(buildFamilyQuickTiles().map((item) => i18n.global.t(item.labelKey))).toEqual([
+        '约临时课',
+        '自家孩子',
+        '在学课件',
+        '购课/账单',
+      ]);
+      expect(i18n.global.t('home.quick.transferReview')).toBe('审核转账');
+    });
+
+    it('resolves new ops labels in en-US', () => {
+      setLocale('en-US');
+      expect(i18n.global.t('home.ops.allStudents')).toBe('All Students');
+      expect(i18n.global.t('home.ops.allTeachers')).toBe('All Teachers');
+      expect(i18n.global.t('home.ops.managedStudents')).toBe('Managed Students');
+      expect(i18n.global.t('home.ops.activeClasses')).toBe('Active Classes');
+      expect(i18n.global.t('home.ops.managedClasses')).toBe('Managed Classes');
+      expect(i18n.global.t('home.ops.transferAudit')).toBe('Transfer Audit');
+      expect(i18n.global.t('home.ops.transferBills')).toBe('Transfer Bills');
+      expect(i18n.global.t('home.ops.platformDirect')).toBe('Platform Direct');
+    });
+
+    it('wires the shared matrices into ops and home views', () => {
+      const read = (relative: string) =>
+        fs.readFileSync(path.resolve(__dirname, relative), 'utf8');
+      const opsTodos = read('../src/views/workspace/OpsTodosView.vue');
+      const adminHome = read('../src/views/workspace/AdminHomeView.vue');
+      const monitorHome = read('../src/views/workspace/MonitorHomeView.vue');
+      const parentHome = read('../src/views/workspace/ParentHomeView.vue');
+
+      expect(opsTodos).toContain('buildOpsQuickRows(');
+      expect(opsTodos).toContain('opsQuickRows');
+      expect(opsTodos).toContain('grid-cols-4');
+      expect(opsTodos).toContain('hasOpsRedDot(');
+      expect(opsTodos).toContain('showDot(tile.badgeKey)');
+      expect(opsTodos).toContain('t(tile.labelKey)');
+
+      for (const source of [adminHome, monitorHome]) {
+        expect(source).toContain('buildFamilyQuickRow');
+        expect(source).toContain('t(item.labelKey)');
+        expect(source).not.toContain('home.quick.bookLesson');
+        expect(source).not.toContain('home.quick.historyRecords');
+      }
+      expect(parentHome).toContain('buildFamilyQuickTiles');
+      expect(parentHome).toContain('t(item.labelKey)');
+      expect(parentHome).not.toContain('home.quick.bookLesson');
+      expect(parentHome).not.toContain('home.quick.historyRecords');
     });
 
     it('routes TeacherHomeView myCard to /teacher/card, Monitor/Admin scheduling to /scheduling/availability, and ProfileView teacher card & monitor QR', () => {

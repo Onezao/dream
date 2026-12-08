@@ -332,4 +332,4 @@ dream/
 
 ### 8.4 移动端 4 主 Tab 底部导航与场域穿透锁定规范 (AC-M0-28)
 - 全系统移动端（PWA）统一遵循底部 4 个主 Tab 布局，主 Tab 之间切换不展示返回箭头；
-- **公私隔离穿透锁定**：当班长在 Tab 3【教务中心】穿透查阅学员课表时，路由显式声明为 `/monitor/ops/students/:studentId/calendar`，路由元信息标记 `meta: { activeTab: 'ops' }`，底栏必须 100% 锁定高亮在 Tab 3，严禁跳切到私域 Tab 2 课表，杜绝公私数据串扰。
+- **公私隔离穿透锁定**：当班长/管理员在 Tab 3【教务中心】穿透查阅学员课表时，统一路由为 `/calendar?studentProfileId=<id>&from=students`，由 `CalendarView` 注入 `activeTab: 'workbench'`，底栏必须 100% 锁定高亮在 Tab 3，严禁跳切到私域 Tab 2 课表，杜绝公私数据串扰。

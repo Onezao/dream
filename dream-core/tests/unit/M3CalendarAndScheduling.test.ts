@@ -386,6 +386,10 @@ describe('CalendarGridService', () => {
   it('returns empty unscheduledSummary array when student has no unscheduled 1v1 lessons and omits it on teacher/group grids', async () => {
     const studentProfileMapper = {
       isOwnedByAccount: jest.fn().mockResolvedValue(true),
+      findById: jest
+        .fn()
+        .mockResolvedValue({ id: 'stu_empty', status: 'ACTIVE', trialOwnerMonitorId: null }),
+      hasMonitorDynamicAccess: jest.fn().mockResolvedValue(true),
     };
     const classStudentMapper = {
       listActiveClassIdsByStudent: jest.fn().mockResolvedValue([]),
@@ -415,6 +419,11 @@ describe('CalendarGridService', () => {
 
     const service = new CalendarGridService({
       studentProfileMapper: studentProfileMapper as never,
+      monitorProfileMapper: {
+        findById: jest
+          .fn()
+          .mockResolvedValue({ id: 'mon_1', accountId: 'acc_mon', status: 'ACTIVE' }),
+      } as never,
       classStudentMapper: classStudentMapper as never,
       timeslotMapper: timeslotMapper as never,
       occupancyMapper: occupancyMapper as never,
@@ -444,6 +453,154 @@ describe('CalendarGridService', () => {
     expect('unscheduledSummary' in groupGrid).toBe(false);
     expect(groupGrid.unscheduledSummary).toBeUndefined();
     expect(listUnscheduledSummaryByStudent).toHaveBeenCalledTimes(1);
+  });
+
+  describe('getStudentWeekGrid monitor ownership guard', () => {
+    const buildService = (
+      options: {
+        profile?: { id: string; status: string; trialOwnerMonitorId: string | null } | null;
+        monitorStatus?: string | null;
+        hasDynamicAccess?: boolean;
+        ownedByParent?: boolean;
+      } = {}
+    ) => {
+      const studentProfileMapper = {
+        findById: jest
+          .fn()
+          .mockResolvedValue(
+            options.profile === undefined
+              ? { id: 'stu_1', status: 'ACTIVE', trialOwnerMonitorId: null }
+              : options.profile
+          ),
+        hasMonitorDynamicAccess: jest.fn().mockResolvedValue(options.hasDynamicAccess ?? false),
+        isOwnedByAccount: jest.fn().mockResolvedValue(options.ownedByParent ?? false),
+      };
+      const monitorProfileMapper = {
+        findById: jest
+          .fn()
+          .mockResolvedValue(
+            options.monitorStatus === null
+              ? null
+              : { id: 'mon_1', accountId: 'acc_mon', status: options.monitorStatus ?? 'ACTIVE' }
+          ),
+      };
+      const service = new CalendarGridService({
+        studentProfileMapper: studentProfileMapper as never,
+        monitorProfileMapper: monitorProfileMapper as never,
+        classStudentMapper: {
+          listActiveClassIdsByStudent: jest.fn().mockResolvedValue([]),
+        } as never,
+        timeslotMapper: {
+          findStudent1v1LessonsInRange: jest.fn().mockResolvedValue([]),
+          findGroupLessonsByClassIdsInRange: jest.fn().mockResolvedValue([]),
+        } as never,
+        occupancyMapper: {
+          findHoldsByStudentInRange: jest.fn().mockResolvedValue([]),
+        } as never,
+        now: fixedNow,
+      });
+      return { service, studentProfileMapper, monitorProfileMapper };
+    };
+
+    const monitorActor = { accountId: 'acc_mon', role: 'MONITOR' as const, monitorProfileId: 'mon_1' };
+    const weekParams = {
+      studentProfileId: 'stu_1',
+      cycleOffset: 0,
+      weekIndex: 4,
+      anchorDate: '2026-11-09',
+    };
+
+    it('rejects a MONITOR with no dynamic access to an unrelated ACTIVE student (403 PROFILE_ACCESS_DENIED)', async () => {
+      const { service } = buildService({ hasDynamicAccess: false });
+
+      await expect(service.getStudentWeekGrid(weekParams, monitorActor)).rejects.toMatchObject({
+        statusCode: 403,
+        errorCode: 'PROFILE_ACCESS_DENIED',
+      });
+    });
+
+    it('rejects a MONITOR reading another monitor\'s UNBOUND trial student (403 PROFILE_ACCESS_DENIED)', async () => {
+      const { service } = buildService({
+        profile: { id: 'stu_1', status: 'UNBOUND', trialOwnerMonitorId: 'mon_other' },
+      });
+
+      await expect(service.getStudentWeekGrid(weekParams, monitorActor)).rejects.toMatchObject({
+        statusCode: 403,
+        errorCode: 'PROFILE_ACCESS_DENIED',
+      });
+    });
+
+    it('allows a MONITOR reading their own UNBOUND trial student (200)', async () => {
+      const { service } = buildService({
+        profile: { id: 'stu_1', status: 'UNBOUND', trialOwnerMonitorId: 'mon_1' },
+      });
+
+      const grid = await service.getStudentWeekGrid(weekParams, monitorActor);
+      expect(grid.days).toHaveLength(7);
+    });
+
+    it('allows a MONITOR reading an ACTIVE student granted via dynamic association (including own child) (200)', async () => {
+      const { service, studentProfileMapper } = buildService({ hasDynamicAccess: true });
+
+      const grid = await service.getStudentWeekGrid(weekParams, monitorActor);
+      expect(grid.days).toHaveLength(7);
+      expect(studentProfileMapper.hasMonitorDynamicAccess).toHaveBeenCalledWith(
+        'mon_1',
+        'acc_mon',
+        'stu_1'
+      );
+    });
+
+    it('rejects a RESIGNED MONITOR even when dynamic access would otherwise resolve (403 PROFILE_ACCESS_DENIED)', async () => {
+      const { service, studentProfileMapper } = buildService({
+        monitorStatus: 'RESIGNED',
+        hasDynamicAccess: true,
+      });
+
+      await expect(service.getStudentWeekGrid(weekParams, monitorActor)).rejects.toMatchObject({
+        statusCode: 403,
+        errorCode: 'PROFILE_ACCESS_DENIED',
+      });
+      expect(studentProfileMapper.hasMonitorDynamicAccess).not.toHaveBeenCalled();
+    });
+
+    it('rejects every monitor when the MONITOR profile record no longer exists (403 PROFILE_ACCESS_DENIED)', async () => {
+      const { service } = buildService({ monitorStatus: null, hasDynamicAccess: true });
+
+      await expect(service.getStudentWeekGrid(weekParams, monitorActor)).rejects.toMatchObject({
+        statusCode: 403,
+        errorCode: 'PROFILE_ACCESS_DENIED',
+      });
+    });
+
+    it('allows ADMIN global access without consulting monitor or student ownership mappers (200)', async () => {
+      const { service, studentProfileMapper, monitorProfileMapper } = buildService();
+
+      const grid = await service.getStudentWeekGrid(weekParams, {
+        accountId: 'acc_adm',
+        role: 'ADMIN',
+      });
+      expect(grid.days).toHaveLength(7);
+      expect(studentProfileMapper.findById).not.toHaveBeenCalled();
+      expect(monitorProfileMapper.findById).not.toHaveBeenCalled();
+    });
+
+    it('rejects a PARENT whose account does not own the student (403)', async () => {
+      const { service } = buildService({ ownedByParent: false });
+
+      await expect(
+        service.getStudentWeekGrid(weekParams, { accountId: 'acc_parent', role: 'PARENT' })
+      ).rejects.toMatchObject({ statusCode: 403 });
+    });
+
+    it('returns 404 PROFILE_NOT_FOUND for a missing or soft-deleted student profile', async () => {
+      const { service } = buildService({ profile: null });
+
+      await expect(service.getStudentWeekGrid(weekParams, monitorActor)).rejects.toMatchObject({
+        statusCode: 404,
+        errorCode: 'PROFILE_NOT_FOUND',
+      });
+    });
   });
 
   it('marks dayOffset=-1 as read-only history and applies yesterday anomaly rules (attendanceMark or <3h only, ignoring >3h PENDING_REASSIGN)', async () => {

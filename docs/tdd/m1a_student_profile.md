@@ -9,7 +9,7 @@
 | **关联底座 / 规范 TDD** | [TECHNICAL_MODULE_ARCHITECTURE.md](../TECHNICAL_MODULE_ARCHITECTURE.md) / [infra_shared_foundations.md](./infra_shared_foundations.md) |
 | **文档状态** | 已评审定稿 (Approved - 完成红队审查与决策闭环) |
 | **适用工程规范** | [GEMINI.md](../../GEMINI.md) / [TDD_STANDARDS.md](../TDD_STANDARDS.md) / [CODING_STANDARDS.md](../CODING_STANDARDS.md) / [BUSINESS_RULES.md](../BUSINESS_RULES.md) / [GLOSSARY.md](../GLOSSARY.md) / [DESIGN.md](../../DESIGN.md) |
-| **创建与更新日期** | 2026-11-30 (创建) / 2026-12-01 (红队审查修复：`StudentAssetCheckPort.isReady()` Fail-Closed 禁删防呆、V1.1.1 并发锁与邮箱态复核对齐、IP 限频与 `NicknameHelper` 往返单测补全，标明通道 B 与 30 天窗口决策项；同步将 `Student Note` 上限调整为 3000 字符) / 2026-12-06 (需求增量更新：全量学员档案新增必填 `contactInfo`〔支持手机号/微信 ID、允许跨档案重复、试课转正自动带入〕与选填 `classinQrKey`〔客户端不限原图大小等比压缩 WebP + 私有 S3 鉴权直传〕；新增班长/管理员编辑端口 `PATCH /{monitor\|admin}/student-profiles/:id` 与严格角色投影隔离；同步 `migration_v016` DDL) / 2026-12-07 (对齐 M2A 录单核验规则：`StudentProfileMapper.hasMonitorDynamicAccess` 与 `GET /monitor/students` 动态关联移除 `PENDING_CONFIRM` 未确认单据提前解锁完整联系方式明文，须待收款确认裂变 1v1 TS 后生效；声明 [M2 TDD §4.4](./m2_orders_and_deductions.md) 单学员选中脱敏核验例外指针) / 2026-12-08 (修复班长端动态关联与自家课表上下文同步：将班长本人名下 `ACTIVE` 自家孩子 `sp.account_id = :monitorAccountId` 纳入 `hasMonitorDynamicAccess` / `listDynamicForMonitor` / `listDynamicForMonitorAvailability` 四条件，保持 `PENDING_CONFIRM` 不放行；分离 `GET /monitor/students` 动态全量与 `GET /monitor/trial-students` 试课专查，更新 `GET /admin/students` 返回全校非删除档案；规范前端自家孩子写操作及自家课表进入时同步刷新 `GET /api/dream/v1/me/context`) |
+| **创建与更新日期** | 2026-11-30 (创建) / 2026-12-01 (红队审查修复：`StudentAssetCheckPort.isReady()` Fail-Closed 禁删防呆、V1.1.1 并发锁与邮箱态复核对齐、IP 限频与 `NicknameHelper` 往返单测补全，标明通道 B 与 30 天窗口决策项；同步将 `Student Note` 上限调整为 3000 字符) / 2026-12-06 (需求增量更新：全量学员档案新增必填 `contactInfo`〔支持手机号/微信 ID、允许跨档案重复、试课转正自动带入〕与选填 `classinQrKey`〔客户端不限原图大小等比压缩 WebP + 私有 S3 鉴权直传〕；新增班长/管理员编辑端口 `PATCH /{monitor\|admin}/student-profiles/:id` 与严格角色投影隔离；同步 `migration_v016` DDL) / 2026-12-07 (对齐 M2A 录单核验规则：`StudentProfileMapper.hasMonitorDynamicAccess` 与 `GET /monitor/students` 动态关联移除 `PENDING_CONFIRM` 未确认单据提前解锁完整联系方式明文，须待收款确认裂变 1v1 TS 后生效；声明 [M2 TDD §4.4](./m2_orders_and_deductions.md) 单学员选中脱敏核验例外指针) / 2026-12-08 (修复班长端动态关联与自家课表上下文同步：将班长本人名下 `ACTIVE` 自家孩子 `sp.account_id = :monitorAccountId` 纳入 `hasMonitorDynamicAccess` / `listDynamicForMonitor` / `listDynamicForMonitorAvailability` 四条件，保持 `PENDING_CONFIRM` 不放行；分离 `GET /monitor/students` 动态全量与 `GET /monitor/trial-students` 试课专查，更新 `GET /admin/students` 返回全校非删除档案；规范前端自家孩子写操作及自家课表进入时同步刷新 `GET /api/dream/v1/me/context`) / 2026-12-08 (对齐 PRD `AC-1A-29`：学员列表卡片新增 `[ 📅 查看课表 ]`——家长 `ACTIVE` 孩子跳 `/parent/schedule?studentProfileId=<id>`，班长/管理员 `ACTIVE` 与 `UNBOUND` 试课卡跳 `/calendar?studentProfileId=<id>&from=students` 并锁定 `activeTab=workbench`；老师端与已归档卡不渲染；课表数据复用 M3A `GET /calendar/student-week`，不新增 M1A 接口，并在该接口补 MONITOR 动态关联 IDOR 守卫) |
 
 ---
 
@@ -50,7 +50,7 @@
 2. **领域层与 Mapper (`dream-core`)**：升级 `StudentProfileMapper`、`StudentProfileStatusLogMapper`、`StudentClaimGuardMapper`，落地 `NicknameHelper`（生成、正则与自右向左无歧义反解析）、`StudentProfileService`、`TrialStudentService`、`StudentClaimService`、`StudentLifecycleService`，定义 `StudentAssetCheckPort` 与跨模块联动端口；扩展 `FILE_BIZ_POLICY_MAP` 新增私有资源类型 `student_classin_qr`；
 3. **API 与鉴权层 (`dream-backend`)**：按角色镜像前缀挂载 `/parent/*`、`/monitor/*`、`/teacher/*`、`/admin/*` 接口（含班长/管理员按权限编辑学员档案的 `PATCH /{monitor|admin}/student-profiles/:id`），严格绑定 `JwtAuthHook`、`authenticateAndResolveProfile`、`requireRole` 与高危操作 `verifyActiveAccount`；支持 `student_avatar`（公开）与 `student_classin_qr`（私有鉴权）预签名 `PUT` 直传；
 4. **后台批处理 (`dream-worker`)**：每日 `02:30`（`Asia/Shanghai`，在 `02:00` 自动结课后）扫描超 30 个自然日且满足 5 项清零的 `UNBOUND` 试课档案并幂等归档；
-5. **前端交互与离线策略 (`dream-frontend`)**：多孩切换器与认领入口、极简/完整建档与 `vue-cropper` `256×256` WebP 头像、**必填联系方式（明文查看与一键复制）及选填 ClassIn 二维码（选图不限原图大小、客户端等比压缩 WebP 直传私有桶与预览/替换/清空）**、三合一三大列表与单级分段器（数字唯一出口）、Mode A 端侧排序/1-2 字母检索/超 10 人首字母索引、综合档案抽屉（`Student Note` 唯一编辑入口与长文本折叠）、`L2/L3/L4` 缓存隔离。
+5. **前端交互与离线策略 (`dream-frontend`)**：多孩切换器与认领入口、极简/完整建档与 `vue-cropper` `256×256` WebP 头像、**必填联系方式（明文查看与一键复制）及选填 ClassIn 二维码（选图不限原图大小、客户端等比压缩 WebP 直传私有桶与预览/替换/清空）**、三合一三大列表与单级分段器（数字唯一出口）、Mode A 端侧排序/1-2 字母检索/超 10 人首字母索引、综合档案抽屉（`Student Note` 唯一编辑入口与长文本折叠）、**学员卡片 `[ 📅 查看课表 ]` 入口与来源 Tab 锁定（家长 Tab 2 / 班长管理员 Tab 3）**、`L2/L3/L4` 缓存隔离。
 
 ### ❌ 本期明确不做 (Out of Scope - V1)
 - 不支持双家长账号共同绑定/共管同一位孩子（严格一对多单向归属）；
@@ -76,6 +76,7 @@
     - **学员头像**：使用 `AvatarCropperModal.vue`（`vue-cropper` `1:1` 交互裁切 + Canvas 导出 `256×256` `image/webp` Blob）请求 `POST /api/dream/v1/files/upload-url`（`bizType: 'student_avatar'`）直传 S3 公开头像前缀，前端仅提交 `avatarKey`；
     - **ClassIn 二维码（选填）**：不限制用户所选原始图片体积，支持常见图片格式，浏览器端通过 `uploadProportionalWebpAsset` 使用 Canvas 保留原始纵横比等比例压缩为 **`image/webp`（最大宽 `768px`、`<= 1MB`）**，申请 `bizType: 'student_classin_qr'` 预签名 `PUT` URL 直传私有 S3 前缀，前端提交 `classinQrKey`（支持传 `null` 清空）；展示与放大预览时按 `POST /api/dream/v1/files/private-read-url` 获取短时效私有读签名 URL（`60–300s`）；
     - **联系方式（必填）与列表卡片快捷操作**：建档与编辑表单强校验 `contactInfo` 去首尾空格后 `3–64` 字符，支持同一家庭多孩或本人重复填报；班长/管理员在【所辖学员 / 全校学员 / 试课学员】卡片及抽屉中可直接明文查看、一键复制联系方式，以及点击 `[ 📱 ClassIn 二维码 ]` 弹窗放大预览（老师端 UI 与组件状态中 100% 不渲染该两字段）。
+  - **学员列表卡片课表穿透（PRD `AC-1A-29`）**：`StudentListView.vue` 卡片动作组按角色提供唯一 `[ 📅 查看课表 ]`——家长仅 `ACTIVE` 孩子跳 `/parent/schedule?studentProfileId=<id>`（Tab 2 自家课表并选中该孩子）；班长/管理员对 `ACTIVE` 与 `UNBOUND` 试课卡跳 `/calendar?studentProfileId=<id>&from=students`，`CalendarView.vue` 以 `from=students` 锁定底栏 `activeTab: 'workbench'`、标题 `[规范英文名] 的课表`、`< 返回` 回 `/monitor/students` 或 `/admin/students`；老师端与已归档卡不渲染该入口。课格权限沿用模式 Z，课表数据仍由 M3A `GET /calendar/student-week` 提供，M1A 不新增接口；
   - **PWA 四级缓存**：`L2` (`LocalStorage + Pinia`) 缓存 `dream_active_profile_id` 与自家孩子精简列表（在 `StudentListView.vue` 完成自家孩子新建、修改、自助认领、归档、再激活、删除后立即调用 `authStore.fetchDreamContext()` 刷新，并在 `CalendarView.vue` 进入自家课表模式初始化时同步刷新，避免 `familyChildren` 读取过期空态缓存）；`L3` (`IndexedDB`) 按 `[accountId, roleScope, storeKey]` 分区缓存脱敏只读档案快照；`L4` (`NetworkOnly`) 严格覆盖建档、改备注、认领、归档、再激活、删除等所有写操作（断网禁用）。
 - **控制器与路由层 (`dream-backend` · Fastify + `fastify-type-provider-zod`)**：
   - 按 `PAGE_ROUTING_AND_NAVIGATION_TOPOLOGY.md` **1:1 角色镜像前缀**挂载：`parentStudentRoutes`（`/api/dream/v1/parent/*`）、`monitorStudentRoutes`（`/api/dream/v1/monitor/*`）、`teacherStudentRoutes`（`/api/dream/v1/teacher/*`）、`adminStudentRoutes`（`/api/dream/v1/admin/*`）；
@@ -193,6 +194,7 @@ sequenceDiagram
 
 > **路由镜像、DTO 脱敏与核心查询口径铁律**：
 > - 全部接口按 `/api/dream/v1/{parent|monitor|teacher|admin}/...` 物理隔离挂载；
+> - **课表入口只读指针（不新增 M1A 接口）**：卡片 `[ 📅 查看课表 ]` 仅做前端导航，课表数据读取复用 [M3A TDD §4.4](./m3a_m3d_calendar_and_scheduling.md) 的 `GET /calendar/student-week`；`UNBOUND` 试课仅建档/负责班长与管理员可读，`PARENT` 仅本人 `ACTIVE` 孩子，`TEACHER` 一律 `403`；
 > - **服务端投影防越权**：`teacher` 角色接口物理不返回 `realName`（中文小名）、`preferredScheduleSlots`、`contactInfo`、`classinQrKey`、`trialContact`、课次价位/总余额及 `audit_logs`；`parent` 接口不返回内部审计日志，**正常返回本人名下孩子的 `contactInfo` 与 `classinQrKey`**；有权限的 `monitor`（建档试课归属本人或动态关联本人）与 `admin` 接口明文返回 `contactInfo` 与 `classinQrKey`（不掩码），管理员/班长【所辖学员】另返回 `recentLeaveAnomalyCount`（家长端隐藏）；
 > - **班长【所辖学员】4 条 1v1 动态关联与自有家庭边界（`GET /monitor/students`、`StudentProfileMapper.hasMonitorDynamicAccess`、`listDynamicForMonitor` 与 `listDynamicForMonitorAvailability`）**：仅聚合满足以下任一条件的学员，**严格禁止混入纯本人主理 `M1C` 小班外组学员，且严禁将「待付款确认 (`PENDING_CONFIRM`)」在途购课单视为动态关联（须待确认收款裂变正式课次后方可关联并解锁 M1A 完整明文）**：① 本人建档未认领试课（`sp.status = 'UNBOUND' AND sp.trial_owner_monitor_id = :monitorId`）；② 本人负责在职/离职期老师（`teacher_profiles.monitor_profile_id = :monitorId`）近 90 天及未来存在 1v1 `timeslots` 课次的 `ACTIVE` 学员；③ 本人作为资金持有人（`holder_account_id = :monitorAccountId`）名下存在未结 1v1 `timeslots`（`status IN ('UNSCHEDULED', 'SCHEDULED')`）的 `ACTIVE` 学员；④ 班长本人名下「正式在读」自家孩子（`sp.status = 'ACTIVE' AND sp.account_id = :monitorAccountId`）。
 > - **端点分离与管理员全校列表口径**：`GET /api/dream/v1/monitor/students` 返回上述动态关联全量（`listDynamicForMonitor`），而 `GET /api/dream/v1/monitor/trial-students` 独立透传 `trialOnly: true` 仅返回本人名下试课池（`listTrialByMonitor`）；`GET /api/dream/v1/admin/students` 返回全校非删除档案（`listAllNonDeleted`），覆盖全部家长自主建档正式在读与试课档案。
@@ -409,6 +411,7 @@ WHERE trial_contact IS NOT NULL AND contact_info = '';
 | **过渡期间 `StudentAssetCheckPort` Stub 静默放行误删/误归档** | 高 | 中 | 为 `StudentAssetCheckPort` 强制引入 `isReady(): boolean` 守卫：Stub 态 `isReady()` 恒返回 `false`，`/archive`、`DELETE` 与 `02:30` 自动归档统一 Fail-Closed 返回 `503 GUARD_NOT_READY` / 跳过跑批 |
 | **老师端/跨角色接口误吐中文小名、联系方式、ClassIn 二维码或课次价位** | 高 | 低 | 严格在 `dream-core` DTO 投影层按角色裁剪字段（禁止查出全量行直接返回前端隐藏），`FileAccessGuardPort` 对 `student_classin_qr` 拦截 `teacher` 与非关联 `monitor`（`403`），并编写专职脱敏单测覆盖 |
 | **试课 30 天归档跑批早于当日 `02:00` 自动结课导致误判** | 中 | 低 | `dream-worker` 将试课 30 天归档固定编排于 `02:30 UTC+8`，并在单事务内复核 5 项在途资产全清零 |
+| **班长通过课表入口或直访 `student-week` 越权查看非关联学员（含他人试课）** | 高 | 中 | `CalendarGridService.getStudentWeekGrid` 对 `MONITOR` 强制 `trialOwnerMonitorId` / `hasMonitorDynamicAccess` 校验，`ADMIN` 全域、`PARENT` 仅本人 `ACTIVE`；补 IDOR 单测；前端入口仅对列表可见学员渲染，不作为权限防线 |
 
 ---
 
@@ -419,14 +422,14 @@ WHERE trial_contact IS NOT NULL AND contact_info = '';
 | **Phase 1: 数据库与迁移** | `db-schema` | 新增 `migration_v007_m1a_student_profile_lifecycle.sql` 与增量 **`migration_v016_m1a_contact_and_classin_qr.sql`**（`contact_info`、`classin_qr_key`）并同步更新 `schema.sql` | @Backend | 待更新 | 0.5 天 |
 | **Phase 2: 领域服务与 Mapper** | `dream-core` | 修复 `StudentProfileMapper.countActiveByAccountId`；重构 `create/update` 接入 `contactInfo`/`classinQrKey` 并剥离不可变字段；扩展 `FILE_BIZ_POLICY_MAP`（`student_classin_qr`）；强化 DTO 角色裁剪与转正继承及 DI 白盒单测 | @Backend | 待更新 | 2.5 天 |
 | **Phase 3: API 与 Worker 跑批** | `dream-backend` + `dream-worker` | 挂载 4 角色镜像路由（含 `PATCH /{monitor\|admin}/student-profiles/:id`）、DTO 脱敏投影、`FileAccessGuardPort` 校验 `student_classin_qr`、通道 B 单 IP 限频与 `02:30` 试课自动归档 Cron + 集成测试 | @Backend | 待更新 | 2 天 |
-| **Phase 4: 前端三列表与综合抽屉** | `dream-frontend` | 落地极简/完整建档（含必填 `contactInfo` 与选填 `classinQrKey` 等比压缩 WebP 上传预览）、列表卡片明文联系方式一键复制与二维码放大弹窗、双通道认领、M1A 综合档案抽屉及 E2E 测试 | @Frontend | 待更新 | 3 天 |
+| **Phase 4: 前端三列表与综合抽屉** | `dream-frontend` | 落地极简/完整建档（含必填 `contactInfo` 与选填 `classinQrKey` 等比压缩 WebP 上传预览）、列表卡片明文联系方式一键复制与二维码放大弹窗、双通道认领、M1A 综合档案抽屉、**学员卡片 `[ 📅 查看课表 ]` 入口与来源 Tab 锁定（家长 Tab 2 / 班长管理员 Tab 3）**及 E2E 测试 | @Frontend | 待更新 | 3 天 |
 
 ---
 
 ## 7. 生产防线：安全、监控与回滚预案 (Production Readiness)
 
 ### 7.1 安全与合规设计（对齐 `TDD_STANDARDS.md §3`）
-1. **IDOR 物理隔离**：家长端所有操作仅从已验签 `request.user.id` 提取 `accountId`；`X-Profile-Id` 强制经 `StudentProfileMapper.isOwnedByAccount` 核验；试课档案仅建档班长（`trial_owner_monitor_id = monitorProfileId`）或 `admin` 可管。
+1. **IDOR 物理隔离**：家长端所有操作仅从已验签 `request.user.id` 提取 `accountId`；`X-Profile-Id` 强制经 `StudentProfileMapper.isOwnedByAccount` 核验；试课档案仅建档班长（`trial_owner_monitor_id = monitorProfileId`）或 `admin` 可管；**课表入口同样受此约束**——`GET /calendar/student-week` 对 `MONITOR` 须通过 `trial_owner_monitor_id` / `hasMonitorDynamicAccess`，`PARENT` 仅本人 `ACTIVE`，`ADMIN` 全域。
 2. **高危操作二次验活**：建档、双通道认领、归档、再激活、空档软删除统一叠加 `verifyActiveAccount` 实时核验账号正常生效。
 3. **并发与防重放**：`BaseMapper.lockAccountScope(accountId, client)` 守护家庭 `10` 人上限并与 `M0A deactivateSelf` + 事务内 `AuthAccountPort.findByIds([accountId], client)` 互斥防孤儿；`status = 'UNBOUND'` 条件更新防并发双认领；`note_version` / `schedule_pref_version` 乐观锁防静默覆盖；通道 B 认领叠加 per-account 5 次/30m 冷却与单 IP 频控防多号撞库。
 4. **敏感信息 API 响应控制与脱敏隔离**：全量学员必填联系方式（`contactInfo`，长度 `3–64`）与选填 `classinQrKey` **对所属家长、当前动态关联班长/建档班长及管理员在列表与详情接口明文返回**（不掩码，满足一线教务微信/电话建联）；**对所有 `teacher` 接口（列表、抽屉、课表、授课历史）与无关联 `monitor` 接口 100% 物理剥离**（其中 `hasMonitorDynamicAccess` 与 `GET /monitor/students` **禁止由未确认收款的 `PENDING_CONFIRM` 购课单提前解锁**）；**唯一受控例外**为 [M2 TDD §4.4](./m2_orders_and_deductions.md) `GET /orders/students/:studentId/verification-summary`（供 M2A 新建购课单与 M3A 快速录单选中具体学员后核验，服务端脱敏仅返末 4 位或 `<=4` 位全显）；**匿名/自助认领 `preview` 接口依然严禁返回完整联系方式及后 4 位**；
@@ -455,6 +458,7 @@ WHERE trial_contact IS NOT NULL AND contact_info = '';
 | **异步与定时调度** | 全校周期性扫表归口 `dream-worker`，无裸定时器 | 试课 30 天自动归档归口 `dream-worker` 每日 `02:30` Cron | **通过** |
 | **文件与媒体直传** | S3 预签名 `PUT` + WebP，DB 仅存相对 `key` | 头像经 `vue-cropper` 导出 `256×256` WebP 传公开 `student_avatar`；`ClassIn` 二维码选图不限原图大小、客户端等比压缩 WebP（最大宽 `768px`）传私有 `student_classin_qr` 并经 `FileAccessGuardPort` 鉴权读取 | **通过** |
 | **安全与语言中立** | IDOR 隔离、策略 B 验活、DTO 脱敏、`dream-core` 零中文硬编码、前端 100% Tailwind | 角色镜像路由 + DTO 角色裁剪 + 英文 `ApiError` + 大写错误码 | **通过** |
+| **学员卡片课表入口与底栏锁定** | `AC-1A-29`：家长 → Tab 2；班长/管理员 → Tab 3 `activeTab=workbench`；老师/已归档不渲染；`student-week` 对 MONITOR 动态关联校验 | `StudentListView.vue` + `CalendarView.vue` `from=students` + M3A `getStudentWeekGrid` 守卫 | **通过** |
 
 ---
 
@@ -464,3 +468,4 @@ WHERE trial_contact IS NOT NULL AND contact_info = '';
 - **底座衔接说明（`trial_profile_archive_days` 动态配置）**：`trial_profile_archive_days`（默认 `30` 天）与 `global_4week_anchor_monday` 的读表与整点分钟缓存方案已统一归口 [infra_shared_foundations.md](./infra_shared_foundations.md)，本模块通过 `SystemConfigService` 直接读取并平滑兜底默认值 `30`。
 - **已拍板 1（通道 B 自助认领安全强化 · 方案 A）**：保持 `PRD AC-1A-16` 零摩擦自助绑定体验（规范英文名 + 联系方式后 4 位 + per-account 5 次/30m 锁定），服务端叠加单 IP 频控限流与同档案跨账号爆破告警，并在通道 B 认领成功后向原建档班长发送 **M4 站内知会**（事后可审计纠偏）。
 - **已拍板 2（试课 30 天自动归档起算基准 · 方案 A）**：确认维持 `PRD AC-1A-18` 口径（有已结课 TS 从最后一节已结课 TS 起算 30 天；从未上课则自建档/手工再激活日起算），保证活跃试听生不被误归档；后续由 M4 通知中心按需补充“试课超 30 天未转正温和提醒”。
+- **已拍板 3（学员卡片课表入口路由与底栏）**：管理端统一 `/calendar?studentProfileId=<id>&from=students`，由 `CalendarView` 注入 `activeTab: 'workbench'` 并回来源列表；不新建嵌套 `/monitor/ops/students/:id/calendar` 路由；家长统一 `/parent/schedule?studentProfileId=<id>`。

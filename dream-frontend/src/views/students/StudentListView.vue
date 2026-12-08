@@ -232,6 +232,16 @@
 
               <div class="flex flex-wrap items-center gap-1.5">
                 <DreamButton
+                  v-if="canViewSchedule(student)"
+                  variant="compact-pill"
+                  tone="neutral"
+                  data-testid="card-view-schedule-btn"
+                  @click="openStudentSchedule(student)"
+                >
+                  {{ t('students.viewSchedule') }}
+                </DreamButton>
+
+                <DreamButton
                   v-if="role === 'parent' && student.status === 'ACTIVE'"
                   variant="compact-pill"
                   tone="neutral"
@@ -1087,7 +1097,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { useRoute } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import { useAuthStore } from '../../stores/auth';
 import AvatarCropperModal from '../../components/AvatarCropperModal.vue';
 import {
@@ -1169,6 +1179,7 @@ type ConfirmActionType = 'archive' | 'reactivate' | 'delete';
 
 const { t } = useI18n();
 const route = useRoute();
+const router = useRouter();
 const authStore = useAuthStore();
 
 const role = computed<StudentRole>(() => {
@@ -1530,6 +1541,30 @@ function resetStaffFilters() {
 function openDrawer(id: string) {
   drawerStudentId.value = id;
   drawerVisible.value = true;
+}
+
+function canViewSchedule(student: RoleScopedStudentDto): boolean {
+  if (role.value === 'parent') return student.status === 'ACTIVE';
+  if (role.value === 'monitor' || role.value === 'admin') {
+    return student.status !== 'ARCHIVED';
+  }
+  return false;
+}
+
+function openStudentSchedule(student: RoleScopedStudentDto): void {
+  if (role.value === 'parent') {
+    void router.push({
+      path: '/parent/schedule',
+      query: { studentProfileId: student.id },
+    });
+    return;
+  }
+  if (role.value === 'monitor' || role.value === 'admin') {
+    void router.push({
+      path: '/calendar',
+      query: { studentProfileId: student.id, from: 'students' },
+    });
+  }
 }
 
 function isSlotSelected(dayOfWeek: number, period: SchedulePeriod): boolean {

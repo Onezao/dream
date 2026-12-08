@@ -32,7 +32,7 @@ M0 严格遵守 **“外壳零独立业务实体 (`Zero Business Entity SSOT`)�
 ### 2.1 正在解决的核心痛点
 1. **多角色公私混杂与误操作风险**：现有 `HomeView.vue` 与 `BottomTabBar.vue` 未实现“首页垂直分区聚合（上方教务微胶囊 + 下方自家信息流）”、“班长/管理员无孩保位空态”以及“Tab 3 教务运营态 vs Tab 4 主数据治理态”的同组件双场域隔离。
 2. **前端多接口瀑布流导致首屏渲染慢与数据口径分裂**：首页（家长 5 卡代表卡、老师 6+6 合并连课、班长/管理员 36px 概览微胶囊）及 Tab 3 全局待办流（含 `<3h` 跨组驰援、4 段排序）若由前端直调 5–6 个业务接口拼装，不仅首屏延迟高，还会导致“首页代表卡”与“Tab 3 红点/计数”口径漂移。
-3. **穿透二级页底栏高亮错乱与返回栈断层**：班长从 Tab 3 穿透查看学员课表（`/monitor/ops/students/:id/calendar`）或打开老师列表时，现有 `BottomTabBar.vue` 在 `meta.backTo` 存在时直接整栏隐藏，违背 `AC-M0-05(4)` / `AC-M0-08b`「保持底栏锁定来源 Tab + 左上角 `< 返回`」要求。
+3. **穿透二级页底栏高亮错乱与返回栈断层**：班长从 Tab 3 穿透查看学员课表（`/calendar?studentProfileId=<id>&from=students`）或打开老师列表时，现有 `BottomTabBar.vue` 在 `meta.backTo` 存在时直接整栏隐藏，违背 `AC-M0-05(4)` / `AC-M0-08b`「保持底栏锁定来源 Tab + 左上角 `< 返回`」要求。
 4. **ClassIn 二维码未购课越权与研发黑话漏出风险**：未购课家长不得查看老师 ClassIn 二维码，且私有二维码不得通过公开域名透出；终端文案需彻底清除 `M0–M5`、`SSE`、`task-relay` 等工程词汇。
 
 ### 2.2 为什么必须现在解决？
@@ -51,7 +51,8 @@ M0 严格遵守 **“外壳零独立业务实体 (`Zero Business Entity SSOT`)�
 1. **双轨制路由、根路径分流与底栏锁定引擎 (`dream-frontend/src/router/`)**：
    - `/` 按 `primaryRole` 智能重定向至 `/parent/home` | `/teacher/home` | `/monitor/home` | `/admin/home`；
    - 落地 4 种角色形态的严格 4-Tab 骨架与**穿透底栏锁定机制**（区分“锁定当前 Tab 并保留底栏 + `< 返回`”与“全屏二级页隐藏底栏 + `< 返回`”）；
-   - 落地 Tab 3 (`opsMode: 'operations'`) vs Tab 4 (`opsMode: 'governance'`) 同组件双场域上下文注入规范。
+   - 落地 Tab 3 (`opsMode: 'operations'`) vs Tab 4 (`opsMode: 'governance'`) 同组件双场域上下文注入规范；
+   - 学员列表卡片 `[ 📅 查看课表 ]` 穿透：班长/管理员统一 `/calendar?studentProfileId=<id>&from=students` 锁定来源 Tab 3，家长 `/parent/schedule?studentProfileId=<id>` 锁定 Tab 2。
 2. **M0 只读聚合 BFF 层 (`dream-core` `WorkspaceHomeService` + `dream-backend` `WorkspaceController`)**：
    - `GET /api/dream/v1/me/teaching-cycle`：全角色 Tab 4「当前教学轮次」同源展示（含 `admin` 专属锁定基准周一辅助行）；
    - `GET /api/dream/v1/parent/home-feed`：家长/兼职【自家信息流】4 卡聚合（课程/提醒/资产/课件，通知卡直连 `home-badges`）；
@@ -393,17 +394,19 @@ M0 严格遵循 `Zero Business Entity SSOT` 原则，**不新建任何数据库�
 | `/` | 全部已登录 | - | - | - | 根据 `primaryRole` 重定向至 `/{primaryRole}/home` |
 | `/parent/home` / `/teacher/home` / `/monitor/home` / `/admin/home` | 对应角色 | `home` | `true` | - | Tab 1 各角色专属首页（不显示 `< 返回`） |
 | `/parent/schedule` / `/monitor/schedule` / `/admin/schedule` / `/teacher/schedule` | 对应角色 | `schedule` / `ops` | `true` | - | Tab 2 挂载 `CalendarView.vue`（家长/班长/管理员锁定 `STUDENT` 自家孩子课表，单孩隐藏切换条、无多余筛选与空卡片；老师锁定本人课表）；首页「教务排课」统一指向 `/scheduling/availability`，师/生/班教务周课表走 `/calendar?...` |
+| `/calendar?studentProfileId=<id>&from=students` | `monitor` / `admin` | `workbench`（旧称 `catalog`） | **`true`** | `'operations'` | 学员卡片课表穿透：标题 `[规范英文名] 的课表` + `< 返回`，底栏锁定来源 Tab 3；`from=students` 决定返回 `/monitor/students` 或 `/admin/students` |
 | `/parent/services` | `parent` | `catalog` | `true` | - | Tab 3 直接嵌入 M1B 选老师大厅（禁套中转卡） |
 | `/teacher/resources` | `teacher` | `catalog` | `true` | - | Tab 3 直接嵌入 M1A 老师端【我的学员】 |
 | `/monitor/ops` / `/admin/ops` | `monitor` / `admin` | `catalog` | `true` | `'operations'` | Tab 3【教务中心】（顶部金刚位 + 待办流） |
 | `/parent/me` / `/monitor/me` / `/teacher/me` | 对应角色 | `profile` | `true` | - | Tab 4 纯私域个人中心（兼容保留 `/profile` 重定向） |
 | `/admin/settings` | `admin` | `profile` | `true` | `'governance'` | Tab 4【管理与设置】（主数据治理 + 字典 + 底部个人安全） |
-| `/monitor/ops/students/:studentId/calendar`<br>`/monitor/ops/teachers/:teacherId/calendar`<br>`/monitor/ops/daily-dispatch` / `/admin/ops/daily-dispatch`<br>`/monitor/ops/classes` / `/monitor/ops/teachers`<br>`/monitor/ops/orders` / `/monitor/ops/refunds`<br>`/monitor/ops/attendance/records`<br>`/finance/transfers` / `/finance/transfers/rollback`<br>`/finance/settlements/weekly` | `monitor` / `admin` | `catalog` | **`true`** | `'operations'` | **穿透底栏锁定 Tab 3**：顶部显示 `< 返回`，底部导航常驻并高亮 Tab 3，注入运营态上下文（禁显示价位改写与人事划拨） |
-| `/admin/students/:studentId/calendar`<br>`/admin/teachers` / `/admin/monitors`<br>`/admin/trial-students` / `/admin/classes`<br>`/admin/price-tiers` / `/admin/admins`<br>`/account/change-password` / `/account/change-email`<br>`/account/security` | 对应角色 | `profile` | **`true`** | `'governance'` | **穿透底栏锁定 Tab 4**：顶部显示 `< 返回`（`/account/*` 动态回退至 `/${primaryRole === 'admin' ? 'admin/settings' : `${primaryRole}/me`}`），底部导航常驻并高亮 Tab 4，管理员页注入治理态上下文 |
+| `/monitor/ops/teachers/:teacherId/calendar`<br>`/monitor/ops/daily-dispatch` / `/admin/ops/daily-dispatch`<br>`/monitor/ops/classes` / `/monitor/ops/teachers`<br>`/monitor/ops/orders` / `/monitor/ops/refunds`<br>`/monitor/ops/attendance/records`<br>`/finance/transfers` / `/finance/transfers/rollback`<br>`/finance/settlements/weekly` | `monitor` / `admin` | `catalog` | **`true`** | `'operations'` | **穿透底栏锁定 Tab 3**：顶部显示 `< 返回`，底部导航常驻并高亮 Tab 3，注入运营态上下文（禁显示价位改写与人事划拨） |
+| `/admin/teachers` / `/admin/monitors`<br>`/admin/trial-students` / `/admin/classes`<br>`/admin/price-tiers` / `/admin/admins`<br>`/account/change-password` / `/account/change-email`<br>`/account/security` | 对应角色 | `profile` | **`true`** | `'governance'` | **穿透底栏锁定 Tab 4**：顶部显示 `< 返回`（`/account/*` 动态回退至 `/${primaryRole === 'admin' ? 'admin/settings' : `${primaryRole}/me`}`），底部导航常驻并高亮 Tab 4，管理员页注入治理态上下文 |
 | `/notifications`<br>`/parent/assets`<br>`/monitor/schedule/availability`<br>`/orders/:orderId` / `/refunds/:refundId`<br>`/students/:studentId` / `/finance/settlements/:id`<br>`/legal/:docType` | 全角色 / 对应角色 | `none` | **`false`** | - | **全屏二级页**：隐藏底部导航，顶部显示 `< 返回` 与页面真实标题 |
 
 #### 2. `BottomTabBar.vue` 与 `WorkspaceHeader.vue` 修正规则
 - **`BottomTabBar.vue` 显示判定**：改为 `v-if="authStore.isLoggedIn && !route.meta.public && route.meta.lockBottomNav !== false && route.meta.activeTab !== 'none'"`；激活态严格匹配 `route.meta.activeTab`（不再用脆弱的 `path.startsWith` 猜测）；
+- **学员列表卡片课表来源锁定**：`/calendar` 携带 `from=students` 时，`CalendarView.vue` 注入 `pageHeaderStore` override `activeTab: 'workbench'`、`showBack`、标题 `[规范英文名] 的课表`，返回 `/monitor/students` 或 `/admin/students`；家长入口走 `/parent/schedule`，由路由 `activeTab: 'schedule'` 高亮 Tab 2。
 - **`WorkspaceHeader.vue` 标题与铃铛修复**：
   - 首页（4 个 `/*/home`）显示角色工作台标题，其余子页面通过 `route.meta.titleKey` 动态切换为真实业务标题（如 `自家课表`、`购课与账单`、`消息中心`）；
   - `@bell-click` 立即执行 `router.push('/notifications')`；
@@ -434,7 +437,7 @@ M0 严格遵循 `Zero Business Entity SSOT` 原则，**不新建任何数据库�
 |---|---|---|---|
 | **Phase 1: Core BFF 聚合层与 Ports** | `dream-core` | 新增 `src/modules/workspace/`（`workspace.types.ts`、`WorkspaceHomeService` 及 `ParentHomeFeedPort` / `TeacherDashboardPort` / `OpsCapsulePort` / `OpsTodoAggregatePort` 接口，含 4 级主课件优选与连课合并算法）+ DI 单元测试（覆盖 `<3h` `2h59m59s` vs `3h00m00s` 边界、`他组搜索禁匹配手机号`、`核销谓词变化即移出` 与 `4 级课件优选`） | 2 天 |
 | **Phase 2: Backend 镜像路由与控制器** | `dream-backend` | 新增 `WorkspaceController` 与对应 `me`/`parent`/`teacher`/`monitor`/`admin` BFF 路由（含未建表模块的空态桩适配器注册），对接 `files/read-url` 老师 QR 鉴权守卫 + 集成测试 | 1.5 天 |
-| **Phase 3: Frontend 外壳与四角色首页** | `dream-frontend` | 重构 `router/index.ts`、`router/guard.ts`、`WorkspaceHeader.vue`、`BottomTabBar.vue`（修复 `lockBottomNav` 与 `opsMode`）；开发四角色首页 Views（5 卡自家信息流、老师 6+6、班长/管理员微胶囊与多行金刚位） | 3.5 天 |
+| **Phase 3: Frontend 外壳与四角色首页** | `dream-frontend` | 重构 `router/index.ts`、`router/guard.ts`、`WorkspaceHeader.vue`、`BottomTabBar.vue`（修复 `lockBottomNav` 与 `opsMode`）；开发四角色首页 Views（5 卡自家信息流、老师 6+6、班长/管理员微胶囊与多行金刚位）；新增学员卡片 `[ 📅 查看课表 ]` 入口与 `/calendar?studentProfileId&from=students` 来源 Tab 锁定 | 3.5 天 |
 | **Phase 4: Tab 3 待办聚合、账单与合规页** | `dream-frontend` | 开发 `MonitorOpsView` / `AdminOpsView`（`<3h` 驰援卡片与 4 段排序）、`ParentAssetsAndBillsView`、ClassIn QR 灯箱与 `LegalPolicyView` + 全端 `vue-i18n` 词条去技术词审计 | 2.5 天 |
 
 ---
@@ -442,7 +445,7 @@ M0 严格遵循 `Zero Business Entity SSOT` 原则，**不新建任何数据库�
 ## 7. 生产防线：安全、监控与回滚预案 (Production Readiness)
 
 ### 7.1 安全与合规设计（对齐 `TDD_STANDARDS.md §3`）
-1. **IDOR 物理隔离**：`/parent/home-feed` 与 `/parent/assets-and-bills` 强制核验 `studentProfileId` 归属于 JWT `request.user.id`；`/monitor/ops-todos` 中他组任务严格以 `(lessonStartAtMs - serverNowMs) < 3 * 3600_000`（`UTC+8`）裁定，且仅暴露最小白名单字段（`todoId`, `tsId`, `todoType`, `studentNickname`, `teacherDisplayName`, `lessonDate`, `startTime`, `endTime`, `ownerMonitorName`, `rescueAllowed`），严禁泄露他组 `>= 3h` 待办、金额、退款明细或联系方式。
+1. **IDOR 物理隔离**：`/parent/home-feed` 与 `/parent/assets-and-bills` 强制核验 `studentProfileId` 归属于 JWT `request.user.id`；`/monitor/ops-todos` 中他组任务严格以 `(lessonStartAtMs - serverNowMs) < 3 * 3600_000`（`UTC+8`）裁定，且仅暴露最小白名单字段（`todoId`, `tsId`, `todoType`, `studentNickname`, `teacherDisplayName`, `lessonDate`, `startTime`, `endTime`, `ownerMonitorName`, `rescueAllowed`），严禁泄露他组 `>= 3h` 待办、金额、退款明细或联系方式；**`/calendar/student-week` 对 `MONITOR` 强制 `trial_owner_monitor_id` / `hasMonitorDynamicAccess`，禁止仅凭学员 ID 跨关系读取，`ADMIN` 全域、`PARENT` 仅本人 `ACTIVE`**。
 2. **敏感信息双端脱敏与搜索隔离**：老师首页卡片 DTO 物理不包含学生中文小名 `realName`；家长首页 `[G]` 小班课程卡物理不包含同班人数与同学名单；`/monitor/ops-todos` 仅限按**本组/已授权学员**支持联系方式搜索，对**他组 `<3h` 待办严禁按手机号/联系方式反查命中**，且所有待办卡片正文物理不返回非授权手机号。
 3. **私有文件权限隔离**：老师 ClassIn 二维码与班长联系微信二维码统一走私有前缀 + `POST /api/dream/v1/files/read-url` 鉴权签发 `60–300s` 短时效 `readUrl`。
 4. **PWA 缓存分级**：所有 BFF 首页接口与 `/ops-todos` 严格走 **L4 `NetworkOnly`**（仅在 `l3Cache` 保留非敏感 UI 展示记忆与模式 D 流水）；清理缓存保留 L2 登录态。
@@ -472,6 +475,7 @@ M0 严格遵循 `Zero Business Entity SSOT` 原则，**不新建任何数据库�
 | **红点与实时推送协同** | 不自建 SSE/轮询，复用 `m0_m4_realtime_badges_and_sse.md` | 顶栏铃铛、`parentUrgentCard`、金刚位红点 100% 绑定 `badgeStore` | **通过** |
 | **ClassIn 与媒体安全** | 敏感二维码禁走公开域名，需已购课门禁 + 短效预签名 | 通过 `/files/read-url` 校验购课状态后签发短效 `GetObject` URL | **通过** |
 | **UI 样式与去技术词** | 100% Tailwind CSS、零 `<style>`、零研发代号与数字等级 | 全部基于 `Dream*` 哑组件 + Tailwind，`vue-i18n` 严控零工程黑话 | **通过** |
+| **学员卡片课表穿透与来源 Tab** | `AC-1A-29`：`/calendar?studentProfileId&from=students` 锁定 Tab 3，家长 `/parent/schedule` 锁定 Tab 2，MONITOR `student-week` 动态关联校验 | `CalendarView.vue` pageHeader override + M3A `getStudentWeekGrid` 守卫 | **通过** |
 
 ---
 
