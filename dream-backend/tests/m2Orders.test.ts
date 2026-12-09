@@ -73,12 +73,6 @@ function createSampleDeduction(
     detailJson: [],
     operatorAccountId: 'acc_admin_1',
     isAdminFallback: true,
-    disputeStatus: 'NONE',
-    disputeNote: null,
-    disputeRaisedAt: null,
-    disputeResolvedBy: null,
-    disputeResolvedAt: null,
-    disputeDeadlineAt: new Date(now.getTime() + 72 * 3600_000),
     createdAt: now,
     updatedAt: now,
     ...overrides,
@@ -111,8 +105,6 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
       | 'previewDeduction'
       | 'createManualDeduction'
       | 'syncDeductions'
-      | 'raiseDispute'
-      | 'resolveDispute'
     >
   >;
   let mockCourseOrderMapper: jest.Mocked<Pick<CourseOrderMapper, 'listByFilter' | 'findById'>>;
@@ -191,8 +183,6 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
       previewDeduction: jest.fn(),
       createManualDeduction: jest.fn(),
       syncDeductions: jest.fn(),
-      raiseDispute: jest.fn(),
-      resolveDispute: jest.fn(),
     };
 
     mockCourseOrderMapper = {
@@ -474,7 +464,7 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
     expect(resTransfer.statusCode).toBe(201);
   });
 
-  it('handles M2B deduction preview, create, sync, dispute, and master-admin resolve', async () => {
+  it('handles M2B deduction preview, create, and sync', async () => {
     mockCreditDeductionService.previewDeduction.mockResolvedValue({
       studentProfileId: 'stu_00000001',
       hasBlockingFutureSlots: false,
@@ -576,49 +566,6 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
       expect.objectContaining({ limit: 10 }),
       { accountId: 'acc_admin_master', role: 'ADMIN', isPermanentMasterAdmin: true }
     );
-
-    mockCreditDeductionService.raiseDispute.mockResolvedValue(
-      createSampleDeduction({ disputeStatus: 'PENDING_MASTER_REVIEW' })
-    );
-    const resDispute = await app.inject({
-      method: 'POST',
-      url: '/api/dream/v1/orders/deductions/ded_00000001/dispute',
-      headers: {
-        authorization: 'Bearer mock-monitor-token',
-        'x-account-id': 'acc_mon_1',
-        'x-roles': 'monitor',
-      },
-      payload: { note: 'Amount mismatch' },
-    });
-    expect(resDispute.statusCode).toBe(200);
-
-    // Monitor cannot resolve dispute
-    const resResolveMon = await app.inject({
-      method: 'POST',
-      url: '/api/dream/v1/orders/deductions/ded_00000001/resolve-dispute',
-      headers: {
-        authorization: 'Bearer mock-monitor-token',
-        'x-account-id': 'acc_mon_1',
-        'x-roles': 'monitor',
-      },
-    });
-    expect(resResolveMon.statusCode).toBe(403);
-
-    // Master admin resolves dispute
-    mockCreditDeductionService.resolveDispute.mockResolvedValue(
-      createSampleDeduction({ disputeStatus: 'RESOLVED' })
-    );
-    const resResolveAdmin = await app.inject({
-      method: 'POST',
-      url: '/api/dream/v1/orders/deductions/ded_00000001/resolve-dispute',
-      headers: {
-        authorization: 'Bearer mock-admin-token',
-        'x-account-id': 'acc_admin_master',
-        'x-roles': 'admin',
-      },
-    });
-    expect(resResolveAdmin.statusCode).toBe(200);
-    expect(resResolveAdmin.json().data.disputeStatus).toBe('RESOLVED');
   });
 
   it('serves controlled order student candidate search and verification summary without colliding with /orders/:id', async () => {

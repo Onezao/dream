@@ -5,13 +5,16 @@ import { createSseManager } from '@topeetop/sse-core';
 import { TaskRelayClient } from '@topeetop/task-relay-client';
 import { DeliveryClient } from '@topeetop/delivery-client';
 import {
-  ClassService,
   DailyCloseLessonService,
   DeliveryNotificationEmailSender,
   NotificationCenterService,
   NotificationMapper,
+  SlotOverrideService,
+  StaffLifecycleGuardAdapter,
   StudentArchiveClassCleanupAdapter,
+  StudentAssetCheckAdapter,
   StudentLifecycleService,
+  SubstitutionService,
   TeacherSalaryService,
   TeacherService,
   TransferCollectionService,
@@ -41,9 +44,11 @@ async function bootstrap(): Promise<void> {
   );
   const studentLifecycleService = new StudentLifecycleService({
     studentArchivePropagationPort: new StudentArchiveClassCleanupAdapter(),
+    studentAssetCheckPort: new StudentAssetCheckAdapter(),
   });
-  const teacherService = new TeacherService({});
-  const classService = new ClassService({});
+  const teacherService = new TeacherService({
+    staffLifecycleGuardPort: new StaffLifecycleGuardAdapter(),
+  });
   const notificationMapper = new NotificationMapper();
   const authAccountPort = new WorkerAuthAccountAdapter();
   const deliveryEndpoint = config.DELIVERY_ENDPOINT?.trim();
@@ -77,8 +82,8 @@ async function bootstrap(): Promise<void> {
     notificationCenterService,
     studentLifecycleService,
     teacherService,
-    classService,
-    unassignedClassRemindDispatcher: null,
+    substitutionService: new SubstitutionService(),
+    slotOverrideService: new SlotOverrideService(),
     dailyCloseLessonService,
     teacherSalaryService,
     transferCollectionService,

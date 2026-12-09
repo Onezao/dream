@@ -210,7 +210,11 @@ export class FailClosedPriceTierUsageCheckStub implements PriceTierUsageCheckPor
  */
 export interface StaffLifecycleGuardPort {
   isReady(): boolean;
-  hasBlockingAssetsForTeacherResign(teacherId: string, client?: PoolClient): Promise<boolean>;
+  hasBlockingAssetsForTeacherResign(
+    teacherId: string,
+    client?: PoolClient,
+    effectiveResignationDate?: string
+  ): Promise<boolean>;
   hasBlockingAssetsForMonitorResign(monitorId: string, client?: PoolClient): Promise<boolean>;
 }
 
@@ -224,7 +228,8 @@ export class FailClosedStaffLifecycleGuardStub implements StaffLifecycleGuardPor
 
   async hasBlockingAssetsForTeacherResign(
     _teacherId: string,
-    _client?: PoolClient
+    _client?: PoolClient,
+    _effectiveResignationDate?: string
   ): Promise<boolean> {
     throw new ApiError('Staff lifecycle guard is not ready', 503, 'GUARD_NOT_READY');
   }

@@ -36,7 +36,7 @@ PRD（`docs/prd/*.md`）与 TDD（`docs/tdd/*.md`）服务的视角不同，因�
 | 5 | [m1a_student_profile.md](./tdd/m1a_student_profile.md) | [m1a_student_profile.md](./prd/m1a_student_profile.md) | `1 : 1` | 多孩档案解耦与 10 上限、`NicknameHelper`（`AliceZ12` 锁定与反解析）、待认领试课双通道认领与 30 天归档、`Student Note` 乐观锁、`StudentAssetCheckPort`；表：`student_profiles`、`student_profile_status_logs`、`student_claim_guards` | ✅ 方案已定稿（含 V0 骨架） |
 | 6 | [m1b_teacher_and_monitor.md](./tdd/m1b_teacher_and_monitor.md) | [m1b_teacher_profile.md](./prd/m1b_teacher_profile.md) | `1 : 1` | 班长委任/1:1 强绑定/改绑与离职双防线、老师多媒体履历、**全局老师价位字典与预约定时调价（锁定下轮首日）**、**2 色常规可约时段模板**、老师离职四防线；表：`monitor_profiles`、`teacher_profiles`、`price_tiers`、`teacher_price_schedules`、`teacher_weekly_templates`、`staff_status_logs` | ✅ 方案已定稿（含 V0 骨架） |
 | 7 | [m1c_m1e_classes_and_courseware.md](./tdd/m1c_m1e_classes_and_courseware.md) | [m1c_classes.md](./prd/m1c_classes.md) + [m1e_courseware.md](./prd/m1e_courseware.md) | `2 : 1` | **M1C**：1vN 小班实体、建班双轨锁定（待委任开单放行/排课阻断）、正式学员轻量绑定与 `Process Note` 隐私扫描、提前解散跨实体编排接口；**M1E**：课件库与分级样图、1v1/小班在学课件与进度更新；表：`classes`、`class_students`、`coursewares`、`courseware_levels`、`learning_progress` | ✅ 方案已定稿 |
-| 8 | [m2_orders_and_deductions.md](./tdd/m2_orders_and_deductions.md) | [m2a_course_orders.md](./prd/m2a_course_orders.md) + [m2b_refund_orders.md](./prd/m2b_refund_orders.md) | `2 : 1` | **M2A**：1v1 多价位防呆校验、尾差吸收算法、TS 原子裂变、同家庭课次划转、固定位/小班周一 `08:30` 自动续费与 `已传凭证待核` 豁免、保留 `0.125` 软参考额度（零硬拦截）；**M2B**：1v1 课次清退双要素盲输、兜底 `72h` 异议复核、小班解散伴生清退；表：`course_orders`、`course_order_items`、`credit_deductions`、`credit_deduction_order_slices` | ✅ 方案已定稿 |
+| 8 | [m2_orders_and_deductions.md](./tdd/m2_orders_and_deductions.md) | [m2a_course_orders.md](./prd/m2a_course_orders.md) + [m2b_refund_orders.md](./prd/m2b_refund_orders.md) | `2 : 1` | **M2A**：1v1 多价位防呆校验、尾差吸收算法、TS 原子裂变、同家庭课次划转、固定位/小班周一 `08:30` 自动续费与 `已传凭证待核` 豁免、保留 `0.125` 软参考额度（零硬拦截）；**M2B**：1v1 课次清退双要素盲输、管理员兜底凭证/双告警、小班解散伴生清退；表：`course_orders`、`course_order_items`、`credit_deductions`、`credit_deduction_order_slices` | ✅ 方案已定稿 |
 | 9 | [`m3a_m3d_calendar_and_scheduling.md`](./tdd/m3a_m3d_calendar_and_scheduling.md) | [m3a_calendar_grid.md](./prd/m3a_calendar_grid.md) + [m3d_course_scheduling.md](./prd/m3d_course_scheduling.md) | `2 : 1` | `dream.timeslots` 核心状态机与 `slot_overrides`、`schedule_batch_tasks` DDL；动态时间窗裁剪、7 色 DTO 计算、小班专属周课表与今日调度双视角、M3D 空闲大盘与 4 周批量排课（模板+逐周调整）、`SELECT ... FOR UPDATE` 并发防超卖锁与 `HOLD`/`G-HOLD` 释放（含周一 `01:00 UTC+8` 清场） | ✅ 方案已定稿 |
 | 10 | [`m3b_attendance_and_substitution.md`](./tdd/m3b_attendance_and_substitution.md) | [m3b_attendance_substitution.md](./prd/m3b_attendance_substitution.md) | `1 : 1` | 家长 `24h/3h` 门槛与班长不锁、`<3h` 跨班长急救驰援、直接【更换实际上课学员】（财课分离）、一步代课/仅请假与老师请假单、考勤门禁与双视角渲染、授课历史补录；表：`teacher_leave_requests`、`substitution_tickets`、`attendance_anomalies`、`operation_records`、`entity_state_logs` | ✅ 方案已定稿 |
 | 11 | [`m4_notification_center.md`](./tdd/m4_notification_center.md) | [m4_notification.md](./prd/m4_notification.md) | `1 : 1` | `dream.notifications` 主表（90/180 天清理）、视角隔离与三种卡面（浅红/浅黄/中性）、受控标签、60s 防重与已读/未读交互、关键触发即时邮件（`DeliveryClient` fire-and-forget 直发，无 30min 未读补发）；表：`notifications` | ✅ 方案已定稿 |
@@ -81,7 +81,7 @@ flowchart TB
     end
 
     subgraph L3["L3 · 订单与调度核心域"]
-        OR["orders/ (M2A+M2B: 购课裂变, 尾差, 划转, 清退, 异议复核)"]
+        OR["orders/ (M2A+M2B: 购课裂变, 尾差, 划转, 清退)"]
         SC["scheduling/ (M3A+M3B+M3D: TS状态机, 7色DTO, 并发排课, HOLD, 请假代课考勤)"]
     end
 
@@ -152,7 +152,6 @@ dream-backend/src/
 | `trialExpiry.job.ts` (`dailyTrialArchive`) | 每日 `02:30` (`30 2 * * *`) | `student/` + `StudentAssetCheckPort`：超 30 天未认领且 5 项清零试课档自动归档 |
 | `notificationCleanup.job.ts` (`notification-signal-cleanup`) | 每日 `03:00` (`0 3 * * *`) | 清理 7 天 `notification.messages` 旧信令（`SseManager.cleanup(7)`） |
 | `dailyMaintenanceCleanup.job.ts` (`daily-maintenance-cleanup`) | 每日 `03:45` (`45 3 * * *`) | M3A 清理 >90 天 `slot_overrides`；M4 通过 `purgeExpiredNotifications` 清理 `dream.notifications` 已读满 90 天与全部满 180 天记录 |
-| `dailyUnassignedClassRemind.job.ts` | 每日 `09:00` (`0 9 * * *`) | `classes/` + `notification/`：待委任老师小班待排滞留满 14 天提醒主理人 |
 | `pollLeaveAndHold.job.ts` | 每 `10m` (`*/10 * * * *`) | `workflows/`：扫描老师请假过点退回待排 + `HOLD` 逾期作废（含周一 `01:00` 清场，豁免 `已传凭证待核`） |
 | `pollLeaveAndHold.job.ts`（续费提醒） | 每 `30m` (`*/30 * * * *`) | `workflows/`：扫描续费临期二次提醒 |
 | `weeklyMondayPipeline.job.ts`（薪资生成） | 周一 `03:00` (`0 3 * * 1`) | `settlement/`：生成老师周课酬单草稿 |

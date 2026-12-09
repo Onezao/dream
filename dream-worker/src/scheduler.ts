@@ -24,14 +24,6 @@ import {
   type StaffLifecyclePort,
 } from './jobs/staffLifecycle.job.js';
 import {
-  createDailyUnassignedClassRemindHandler,
-  UNASSIGNED_CLASS_REMIND_CRON,
-  UNASSIGNED_CLASS_REMIND_JOB_KEY,
-  UNASSIGNED_CLASS_REMIND_TIMEZONE,
-  type UnassignedClassRemindDispatcher,
-  type UnassignedClassRemindPort,
-} from './jobs/dailyUnassignedClassRemind.job.js';
-import {
   createDailyMaintenanceCleanupHandler,
   DAILY_MAINTENANCE_CLEANUP_CRON,
   DAILY_MAINTENANCE_CLEANUP_JOB_KEY,
@@ -121,8 +113,6 @@ export interface SchedulerDeps {
   slotOverrideService?: SlotOverrideCleanupPort | null;
   studentLifecycleService?: TrialExpiryPort | null;
   teacherService?: StaffLifecyclePort | null;
-  classService?: UnassignedClassRemindPort | null;
-  unassignedClassRemindDispatcher?: UnassignedClassRemindDispatcher | null;
   pollLeaveAndHoldPort?: PollLeaveAndHoldPort | null;
   substitutionService?: PendingSubstitutionReleasePort | null;
   renewalReminderPort?: RenewalReminderPort | null;
@@ -188,7 +178,7 @@ function normalizeJobDefinition(
 }
 
 /**
- * Registers the 13 default Dream periodic jobs using 5-field Asia/Shanghai cron expressions.
+ * Registers the 12 default Dream periodic jobs using 5-field Asia/Shanghai cron expressions.
  */
 export function registerDefaultJobs(
   registry: Pick<JobRegistry, 'register'>,
@@ -219,18 +209,6 @@ export function registerDefaultJobs(
     misfirePolicy: 'RUN_ONCE',
     executionMode: 'sync',
     handler: createStaffLifecycleHandler(deps?.teacherService),
-  });
-
-  registry.register({
-    jobKey: UNASSIGNED_CLASS_REMIND_JOB_KEY,
-    expression: UNASSIGNED_CLASS_REMIND_CRON,
-    timezone: UNASSIGNED_CLASS_REMIND_TIMEZONE,
-    misfirePolicy: 'RUN_ONCE',
-    executionMode: 'sync',
-    handler: createDailyUnassignedClassRemindHandler(
-      deps?.classService,
-      deps?.unassignedClassRemindDispatcher
-    ),
   });
 
   registry.register({

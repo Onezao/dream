@@ -17,7 +17,6 @@ import {
   CreditDeductionService,
   EntityStateLogMapper,
   ParentRenewalActionSchema,
-  RaiseDeductionDisputeSchema,
   ReallocateCreditsSchema,
   SearchOrderStudentCandidatesQuerySchema,
   ShortIdSchema,
@@ -181,29 +180,6 @@ export const ordersRoutes: FastifyPluginAsync<OrdersRouteOptions> = async (
       },
     },
     controller.listDeductions
-  );
-
-  server.post(
-    '/orders/deductions/:id/dispute',
-    {
-      preHandler: [requireRole(['admin', 'monitor']), verifyActiveAccount],
-      schema: {
-        params: OrderIdParamsSchema,
-        body: RaiseDeductionDisputeSchema,
-      },
-    },
-    controller.raiseDispute
-  );
-
-  server.post(
-    '/orders/deductions/:id/resolve-dispute',
-    {
-      preHandler: [requireRole('admin'), verifyActiveAccount],
-      schema: {
-        params: OrderIdParamsSchema,
-      },
-    },
-    controller.resolveDispute
   );
 
   // ==========================================

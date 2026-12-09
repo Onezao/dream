@@ -24,12 +24,8 @@ import {
   DeductionPreviewResult,
   DeductionSourceTag,
   OrderActorContext,
-  RaiseDeductionDisputeInput,
-  RaiseDeductionDisputeSchema,
   TimeslotRecord,
 } from './orders.types.js';
-
-const DISPUTE_WINDOW_MS = 72 * 3_600_000;
 
 export interface CreditDeductionServiceDeps {
   db?: DatabaseService;
@@ -46,7 +42,7 @@ export interface CreditDeductionServiceDeps {
 
 /**
  * L3 domain service managing M2B manual 1v1 credit deductions (with blind two-factor check,
- * FIFO locking, admin fallback proofs, and 72h dispute review) and group-class dissolution refunds.
+ * FIFO locking, and admin fallback proofs) and group-class dissolution refunds.
  */
 export class CreditDeductionService {
   private readonly db?: DatabaseService;
@@ -373,136 +369,6 @@ export class CreditDeductionService {
     );
 
     return deduction;
-  }
-
-  /**
-   * Allows an original funds holder to raise a dispute within 72 hours of an admin-fallback
-   * 1v1 manual deduction.
-   */
-  async raiseDispute(
-    actor: OrderActorContext,
-    deductionId: string,
-    input: RaiseDeductionDisputeInput,
-    traceId?: string
-  ): Promise<CreditDeductionRecord> {
-    const parsed = RaiseDeductionDisputeSchema.safeParse(input);
-    if (!parsed.success) {
-      throw new ApiError('Validation failed', 400, 'VALIDATION_FAILED', parsed.error.flatten());
-    }
-
-    return this.runTx(async (client) => {
-      const deduction = await this.creditDeductionMapper.findByIdForUpdate(deductionId, client);
-      if (!deduction) {
-        throw new ApiError('Credit deduction not found', 404, 'ORDER_NOT_FOUND');
-      }
-
-      if (deduction.deductionKind !== 'ONE_ON_ONE_MANUAL' || !deduction.isAdminFallback) {
-        throw new ApiError(
-          'Disputes are only allowed for admin-fallback 1v1 manual deductions',
-          403,
-          'DISPUTE_NOT_ALLOWED'
-        );
-      }
-
-      const slices = await this.sliceMapper.listByDeductionId(deductionId, client);
-      const isAffectedHolder = slices.some((s) => s.holderAccountId === actor.accountId);
-      if (!isAffectedHolder && actor.role !== 'ADMIN') {
-        throw new ApiError(
-          'Only an affected funds holder can raise a dispute',
-          403,
-          'DISPUTE_NOT_ALLOWED'
-        );
-      }
-
-      if (deduction.disputeStatus !== 'NONE') {
-        throw new ApiError('Dispute has already been raised', 409, 'ORDER_STATE_CHANGED');
-      }
-
-      const nowMs = this.now();
-      const deadlineAt = new Date(deduction.createdAt.getTime() + DISPUTE_WINDOW_MS);
-      if (nowMs > deadlineAt.getTime()) {
-        throw new ApiError('72-hour dispute window has expired', 409, 'DISPUTE_WINDOW_EXPIRED');
-      }
-
-      const updated = await this.creditDeductionMapper.raiseDispute(
-        deductionId,
-        parsed.data.note,
-        new Date(nowMs),
-        deadlineAt,
-        client
-      );
-      if (!updated) {
-        throw new ApiError('Dispute state changed concurrently', 409, 'ORDER_STATE_CHANGED');
-      }
-
-      await this.entityStateLogMapper.append(
-        {
-          entityType: 'CREDIT_DEDUCTION_DISPUTE',
-          entityId: deductionId,
-          fromStatus: 'NONE',
-          toStatus: 'PENDING_MASTER_REVIEW',
-          actorAccountId: actor.accountId,
-          reason: parsed.data.note,
-          traceId: traceId ?? null,
-        },
-        client
-      );
-
-      return updated;
-    });
-  }
-
-  /**
-   * Allows the permanent master admin to resolve a pending deduction dispute.
-   */
-  async resolveDispute(
-    actor: OrderActorContext,
-    deductionId: string,
-    traceId?: string
-  ): Promise<CreditDeductionRecord> {
-    if (actor.role !== 'ADMIN' || !actor.isPermanentMasterAdmin) {
-      throw new ApiError(
-        'Only the permanent master administrator can resolve disputes',
-        403,
-        'DISPUTE_NOT_ALLOWED'
-      );
-    }
-
-    return this.runTx(async (client) => {
-      const deduction = await this.creditDeductionMapper.findByIdForUpdate(deductionId, client);
-      if (!deduction) {
-        throw new ApiError('Credit deduction not found', 404, 'ORDER_NOT_FOUND');
-      }
-
-      if (deduction.disputeStatus !== 'PENDING_MASTER_REVIEW') {
-        throw new ApiError('Dispute is not pending master review', 409, 'ORDER_STATE_CHANGED');
-      }
-
-      const resolved = await this.creditDeductionMapper.resolveDispute(
-        deductionId,
-        actor.accountId,
-        new Date(this.now()),
-        client
-      );
-      if (!resolved) {
-        throw new ApiError('Dispute state changed concurrently', 409, 'ORDER_STATE_CHANGED');
-      }
-
-      await this.entityStateLogMapper.append(
-        {
-          entityType: 'CREDIT_DEDUCTION_DISPUTE',
-          entityId: deductionId,
-          fromStatus: 'PENDING_MASTER_REVIEW',
-          toStatus: 'RESOLVED',
-          actorAccountId: actor.accountId,
-          reason: 'MASTER_ADMIN_RESOLVED_DISPUTE',
-          traceId: traceId ?? null,
-        },
-        client
-      );
-
-      return resolved;
-    });
   }
 
   /**

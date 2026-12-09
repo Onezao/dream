@@ -19,7 +19,6 @@ export type TimeslotLeaveState = 'NONE' | 'PENDING_REASSIGN';
 
 export type DeductionKind = 'ONE_ON_ONE_MANUAL' | 'GROUP_CLASS_DISSOLVE';
 export type DeductionSourceTag = 'DISSOLVE_REFUND' | 'DISSOLVE_CARRYOVER';
-export type DeductionDisputeStatus = 'NONE' | 'PENDING_MASTER_REVIEW' | 'RESOLVED';
 
 export const AdjustTagEnum = z.enum([
   'CHANGE_TIME',
@@ -160,11 +159,6 @@ export const CreateCreditDeductionSchema = z.object({
   proofKeys: z.array(z.string().trim().min(1).max(512)).max(5).default([]),
 });
 export type CreateCreditDeductionInput = z.input<typeof CreateCreditDeductionSchema>;
-
-export const RaiseDeductionDisputeSchema = z.object({
-  note: z.string().trim().min(1).max(200),
-});
-export type RaiseDeductionDisputeInput = z.infer<typeof RaiseDeductionDisputeSchema>;
 
 export const SearchOrderStudentCandidatesQuerySchema = z.object({
   q: z.string().trim().min(3).max(30),
@@ -439,12 +433,6 @@ export interface CreditDeductionRow extends QueryResultRow {
   detail_json: DeductionDetailEntry[] | string;
   operator_account_id: string;
   is_admin_fallback: boolean;
-  dispute_status: string;
-  dispute_note: string | null;
-  dispute_raised_at: Date | string | null;
-  dispute_resolved_by: string | null;
-  dispute_resolved_at: Date | string | null;
-  dispute_deadline_at: Date | string | null;
   created_at: Date | string;
   updated_at: Date | string;
 }
@@ -461,12 +449,6 @@ export interface CreditDeductionRecord {
   detailJson: DeductionDetailEntry[];
   operatorAccountId: string;
   isAdminFallback: boolean;
-  disputeStatus: DeductionDisputeStatus;
-  disputeNote: string | null;
-  disputeRaisedAt: Date | null;
-  disputeResolvedBy: string | null;
-  disputeResolvedAt: Date | null;
-  disputeDeadlineAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }

@@ -19,8 +19,6 @@ import { parseApiFormError } from '../../utils/apiError';
 import {
   createDeduction,
   previewDeduction,
-  raiseDeductionDispute,
-  resolveDeductionDispute,
   syncDeductions,
   type CreditDeductionDto,
   type DeductionPreviewDto,
@@ -45,7 +43,6 @@ const authStore = useAuthStore();
 
 const isStaff = computed(() => authStore.hasAnyRole(['admin', 'monitor']));
 const isAdmin = computed(() => authStore.hasAnyRole(['admin']));
-const isPermanentMasterAdmin = computed(() => Boolean(authStore.isPermanentPrimary));
 
 const isOffline = ref(typeof navigator !== 'undefined' ? !navigator.onLine : false);
 function syncOnlineStatus(): void {
@@ -62,7 +59,7 @@ const monitors = ref<MonitorProfileDto[]>([]);
 
 const searchKeyword = ref('');
 const timeRangeFilter = ref<'30d' | '90d' | 'all'>('30d');
-const typeFilter = ref<'ALL' | 'ONE_ON_ONE_MANUAL' | 'GROUP_CLASS_DISSOLVE' | 'PENDING_MASTER_REVIEW'>('ALL');
+const typeFilter = ref<'ALL' | 'ONE_ON_ONE_MANUAL' | 'GROUP_CLASS_DISSOLVE'>('ALL');
 
 const timeRangeOptions = computed<DreamFilterOption[]>(() => [
   { value: '30d', label: t('deductions.range30d') },
@@ -74,7 +71,6 @@ const typeFilterOptions = computed<DreamFilterOption[]>(() => [
   { value: 'ALL', label: t('deductions.filterAll') },
   { value: 'ONE_ON_ONE_MANUAL', label: t('deductions.filterManual') },
   { value: 'GROUP_CLASS_DISSOLVE', label: t('deductions.filterGroupDissolve') },
-  { value: 'PENDING_MASTER_REVIEW', label: t('deductions.filterDisputePending') },
 ]);
 
 const studentNameMap = computed(() => {
@@ -130,26 +126,8 @@ function resolveHolderName(holderAccountId: string): string {
   return monitorAccountNameMap.value.get(holderAccountId) ?? t('orders.holderMonitor');
 }
 
-function isWithinDisputeWindow(item: CreditDeductionDto): boolean {
-  if (!item.disputeDeadlineAt) return true;
-  const deadline = new Date(item.disputeDeadlineAt).getTime();
-  if (Number.isNaN(deadline)) return true;
-  return deadline > Date.now();
-}
-
-function canRaiseDispute(item: CreditDeductionDto): boolean {
-  return (
-    item.deductionKind === 'ONE_ON_ONE_MANUAL' &&
-    item.isAdminFallback &&
-    item.disputeStatus === 'NONE' &&
-    isStaff.value &&
-    isWithinDisputeWindow(item)
-  );
-}
-
 function deductionCardVariant(item: CreditDeductionDto): DreamCardVariant {
-  if (item.disputeStatus === 'PENDING_MASTER_REVIEW') return 'rose';
-  if (item.isAdminFallback && item.disputeStatus === 'NONE') return 'amber';
+  if (item.isAdminFallback) return 'amber';
   return 'neutral';
 }
 
@@ -181,12 +159,6 @@ const filteredRecords = computed(() => {
     if (
       typeFilter.value === 'GROUP_CLASS_DISSOLVE' &&
       item.deductionKind !== 'GROUP_CLASS_DISSOLVE'
-    ) {
-      return false;
-    }
-    if (
-      typeFilter.value === 'PENDING_MASTER_REVIEW' &&
-      item.disputeStatus !== 'PENDING_MASTER_REVIEW'
     ) {
       return false;
     }
@@ -470,67 +442,6 @@ async function handleCreateDeduction(): Promise<void> {
     createSaving.value = false;
   }
 }
-
-// Raise Dispute BottomSheet
-const showDisputeSheet = ref(false);
-const disputeSaving = ref(false);
-const disputeModalError = ref('');
-const disputeFieldErrors = ref<Record<string, string>>({});
-const disputeTargetId = ref('');
-const disputeNote = ref('');
-
-function openDisputeSheet(id: string): void {
-  disputeTargetId.value = id;
-  disputeModalError.value = '';
-  disputeFieldErrors.value = {};
-  disputeNote.value = '';
-  showDetailSheet.value = false;
-  showDisputeSheet.value = true;
-}
-
-async function handleRaiseDispute(): Promise<void> {
-  disputeSaving.value = true;
-  disputeModalError.value = '';
-  disputeFieldErrors.value = {};
-  try {
-    await raiseDeductionDispute(disputeTargetId.value, disputeNote.value.trim());
-    showDisputeSheet.value = false;
-    await fetchDeductions();
-  } catch (err) {
-    const parsed = parseApiFormError(err);
-    disputeModalError.value = parsed.summary;
-    disputeFieldErrors.value = parsed.fieldErrors;
-  } finally {
-    disputeSaving.value = false;
-  }
-}
-
-// Resolve Dispute Modal
-const showResolveModal = ref(false);
-const resolveSaving = ref(false);
-const resolveModalError = ref('');
-const resolveTargetId = ref('');
-
-function openResolveModal(id: string): void {
-  resolveTargetId.value = id;
-  resolveModalError.value = '';
-  showDetailSheet.value = false;
-  showResolveModal.value = true;
-}
-
-async function handleResolveDispute(): Promise<void> {
-  resolveSaving.value = true;
-  resolveModalError.value = '';
-  try {
-    await resolveDeductionDispute(resolveTargetId.value);
-    showResolveModal.value = false;
-    await fetchDeductions();
-  } catch (err) {
-    resolveModalError.value = parseApiFormError(err).summary;
-  } finally {
-    resolveSaving.value = false;
-  }
-}
 </script>
 
 <template>
@@ -641,18 +552,6 @@ async function handleResolveDispute(): Promise<void> {
                     >
                       {{ t('deductions.adminFallbackBadge') }}
                     </span>
-                    <span
-                      v-if="item.disputeStatus === 'PENDING_MASTER_REVIEW'"
-                      class="rounded-full bg-rose-100 px-2 py-0.5 text-[11px] font-semibold text-rose-800"
-                    >
-                      {{ t('deductions.disputePending') }}
-                    </span>
-                    <span
-                      v-else-if="item.disputeStatus === 'RESOLVED'"
-                      class="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-800"
-                    >
-                      {{ t('deductions.disputeResolved') }}
-                    </span>
                   </div>
                   <p class="mt-0.5 text-[12px] font-semibold text-slate-700">
                     {{
@@ -679,39 +578,12 @@ async function handleResolveDispute(): Promise<void> {
               <p class="mt-2 text-[12px] text-slate-700 bg-white rounded-xl px-3 py-2">
                 {{ item.financeRemark }}
               </p>
-
-              <p
-                v-if="item.disputeNote"
-                class="mt-1.5 text-[12px] text-rose-800 bg-rose-50 rounded-xl px-3 py-2 border border-rose-200"
-              >
-                {{ item.disputeNote }}
-              </p>
             </button>
 
             <div class="flex items-center justify-between gap-2 pt-1">
               <DreamButton variant="text-link" @click="openDetailSheet(item)">
                 {{ t('orders.viewDetailBtn') }} →
               </DreamButton>
-              <div class="flex items-center gap-2">
-                <DreamButton
-                  v-if="canRaiseDispute(item)"
-                  variant="compact-pill"
-                  tone="amber"
-                  :disabled="isOffline"
-                  @click="openDisputeSheet(item.id)"
-                >
-                  {{ t('deductions.raiseDisputeBtn') }}
-                </DreamButton>
-                <DreamButton
-                  v-if="item.disputeStatus === 'PENDING_MASTER_REVIEW' && isPermanentMasterAdmin"
-                  variant="compact-pill"
-                  tone="rose"
-                  :disabled="isOffline"
-                  @click="openResolveModal(item.id)"
-                >
-                  {{ t('deductions.resolveDisputeBtn') }}
-                </DreamButton>
-              </div>
             </div>
           </div>
         </DreamCard>
@@ -749,53 +621,12 @@ async function handleResolveDispute(): Promise<void> {
           <div class="font-semibold text-slate-700">{{ t('deductions.financeRemarkLabel') }}</div>
           <p class="text-slate-900">{{ detailTarget.financeRemark }}</p>
         </div>
-
-        <div
-          v-if="detailTarget.disputeStatus !== 'NONE' || detailTarget.disputeDeadlineAt"
-          class="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-1.5 text-[12px]"
-        >
-          <div class="flex items-center justify-between">
-            <span class="font-semibold text-slate-700">
-              {{
-                detailTarget.disputeStatus === 'PENDING_MASTER_REVIEW'
-                  ? t('deductions.disputePending')
-                  : detailTarget.disputeStatus === 'RESOLVED'
-                    ? t('deductions.disputeResolved')
-                    : t('deductions.disputeNone')
-              }}
-            </span>
-            <span v-if="detailTarget.disputeDeadlineAt" class="text-slate-600">
-              {{ t('deductions.disputeDeadlineLabel') }}: {{ formatDateTime(detailTarget.disputeDeadlineAt) }}
-            </span>
-          </div>
-          <p v-if="detailTarget.disputeNote" class="text-rose-800 font-medium">
-            {{ detailTarget.disputeNote }}
-          </p>
-        </div>
       </div>
 
       <template #footer>
         <div v-if="detailTarget" class="flex gap-2">
           <DreamButton variant="secondary" class="flex-1" @click="showDetailSheet = false">
             {{ t('common.close') }}
-          </DreamButton>
-          <DreamButton
-            v-if="canRaiseDispute(detailTarget)"
-            variant="primary"
-            class="flex-1"
-            :disabled="isOffline"
-            @click="openDisputeSheet(detailTarget.id)"
-          >
-            {{ t('deductions.raiseDisputeBtn') }}
-          </DreamButton>
-          <DreamButton
-            v-if="detailTarget.disputeStatus === 'PENDING_MASTER_REVIEW' && isPermanentMasterAdmin"
-            variant="danger"
-            class="flex-1"
-            :disabled="isOffline"
-            @click="openResolveModal(detailTarget.id)"
-          >
-            {{ t('deductions.resolveDisputeBtn') }}
           </DreamButton>
         </div>
       </template>
@@ -1007,76 +838,5 @@ async function handleResolveDispute(): Promise<void> {
       </template>
     </DreamModal>
 
-    <!-- Raise Dispute BottomSheet -->
-    <DreamBottomSheet
-      v-model:visible="showDisputeSheet"
-      :title="t('deductions.disputeSheetTitle')"
-      :error-message="disputeModalError"
-    >
-      <div class="space-y-3">
-        <p class="rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-[12px] font-medium text-amber-900">
-          {{ t('deductions.disputeWindowNotice') }}
-        </p>
-        <div>
-          <div class="flex items-center justify-between mb-1.5">
-            <label class="block text-[12px] font-semibold text-slate-700">
-              {{ t('deductions.disputeNoteLabel') }}
-            </label>
-            <span class="text-[12px] font-medium text-slate-600">
-              {{ disputeNote.length }}/200
-            </span>
-          </div>
-          <textarea
-            v-model="disputeNote"
-            rows="4"
-            maxlength="200"
-            :placeholder="t('deductions.disputeNotePlaceholder')"
-            class="w-full rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-[16px] text-slate-900 outline-none transition focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-500/15"
-          />
-          <p v-if="disputeFieldErrors.note" class="mt-1 text-[12px] font-medium text-rose-600">
-            {{ disputeFieldErrors.note }}
-          </p>
-        </div>
-      </div>
-      <template #footer>
-        <div class="flex gap-2">
-          <DreamButton variant="secondary" class="flex-1" @click="showDisputeSheet = false">
-            {{ t('common.cancel') }}
-          </DreamButton>
-          <DreamButton
-            variant="primary"
-            class="flex-1"
-            :loading="disputeSaving"
-            @click="handleRaiseDispute"
-          >
-            {{ t('deductions.submitDisputeBtn') }}
-          </DreamButton>
-        </div>
-      </template>
-    </DreamBottomSheet>
-
-    <!-- Resolve Dispute Modal -->
-    <DreamModal
-      v-model:visible="showResolveModal"
-      :title="t('deductions.resolveConfirmTitle')"
-      :error-message="resolveModalError"
-    >
-      <p class="text-[13px] text-slate-700">{{ t('deductions.resolveConfirmDesc') }}</p>
-      <template #footer>
-        <div class="flex gap-2">
-          <DreamButton variant="secondary" class="flex-1" @click="showResolveModal = false">
-            {{ t('common.cancel') }}
-          </DreamButton>
-          <DreamButton
-            variant="primary"
-            class="flex-1"
-            :loading="resolveSaving"
-            @click="handleResolveDispute"
-          >
-            {{ t('deductions.resolveDisputeBtn') }}
-          </DreamButton>
-        </div>
-      </template>
-    </DreamModal>
   </div>
 </template>

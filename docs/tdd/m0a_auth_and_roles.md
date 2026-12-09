@@ -8,7 +8,7 @@
 | **关联需求 / PRD** | [m0a_auth_and_account.md](../prd/m0a_auth_and_account.md) / [m0_workspace_and_home.md](../prd/m0_workspace_and_home.md) / [m1a_student_profile.md](../prd/m1a_student_profile.md) / [m1b_teacher_profile.md](../prd/m1b_teacher_profile.md) / [m5a_transfer_collection.md](../prd/m5a_transfer_collection.md) / [m5b_weekly_settlement.md](../prd/m5b_weekly_settlement.md) |
 | **文档状态** | V1.1 全栈代码与单测已落地 (Implemented & Verified) |
 | **适用工程规范** | [GEMINI.md](../../GEMINI.md) / [TDD_STANDARDS.md](../TDD_STANDARDS.md) / [CODING_STANDARDS.md](../CODING_STANDARDS.md) / [GLOSSARY.md](../GLOSSARY.md) / [DESIGN.md](../../DESIGN.md) / [auth_integration_guide.md](../../../packages/docs/auth_integration_guide.md) |
-| **创建与更新日期** | 2026-11-18 (创建) / 2026-11-19 (对齐 TDD_STANDARDS) / 2026-11-24 (V1.1 全链路) / 2026-12-01 (依据红队评审修正可用性耦合 SOP、break-glass 审批口径、多实例 ≤60s 读窗口边界与注销并发防线说明) / 2026-12-02 (V1.2 补齐注册昵称采集、账号昵称上下文与个人资料编辑口径) |
+| **创建与更新日期** | 2026-11-18 (创建) / 2026-11-19 (对齐 TDD_STANDARDS) / 2026-11-24 (V1.1 全链路) / 2026-12-01 (依据红队评审修正可用性耦合 SOP、break-glass 审批口径、多实例 ≤60s 读窗口边界与注销并发防线说明) / 2026-12-02 (V1.2 补齐注册昵称采集、账号昵称上下文与个人资料编辑口径) / 2026-12-09 (随 M2B 异议功能下线，收敛永久主管理员权限范围为 M0A/M5A/M5B 三项) |
 
 ---
 
@@ -28,7 +28,7 @@ V1 阶段已完成 JWKS 无状态验签、`IdentityContextService`（0–60 秒�
 ### 2.1 正在解决的核心痛点
 - **安全与越权防线缺口（V1 已解决基础伪造，V1.1 补齐治理权责分层）**：
   - V1 已彻底替换早期信任 `x-account-id` / `x-roles` Header 且裸写 SQL 的占位中间件；
-  - 但既有 `dream.admin_accounts` 仅含 `(id, account_id, status IN ('ACTIVE','DISABLED'), note)`，尚无法区分全平台唯一的**「永久主管理员（不可撤销）」**与普通「在任」管理员，导致无法在技术层阻断管理员互撤、自撤或越权放行 M5A 确认收款 / M5B 发薪打款 / M2B 72h 异议终审。
+  - 但既有 `dream.admin_accounts` 仅含 `(id, account_id, status IN ('ACTIVE','DISABLED'), note)`，尚无法区分全平台唯一的**「永久主管理员（不可撤销）」**与普通「在任」管理员，导致无法在技术层阻断管理员互撤、自撤或越权放行 M5A 确认收款 / M5B 发薪打款。
 - **平台管理员维护与账号注销无后端闭环**：
   - 缺乏管理员名单查询、精准 Email 检索、增设/复用恢复、改名、并发安全撤销（确保剩余 $\ge 1$ 名账号正常的在任管理员）与撤销后实时降级目标在线管理端视图的 API；
   - 缺乏账号注销前的跨模块清零前置校验（M1A 正式在读数 `== 0`、M1B 无在职/交接冻结班长或待离职老师、M0A 无在任管理员身份）及静默合规留痕机制。
@@ -99,7 +99,7 @@ V1 阶段已完成 JWKS 无状态验签、`IdentityContextService`（0–60 秒�
   - **`authCore.plugin.ts`**：挂载 `createAuthFastifyPlugin`（`/api/auth/v1`，含 Zod v4 `safeParse` 适配）与 `createJwksFastifyPlugin`（`/api/auth/.well-known`）；**`notificationAdapter.sendEmail` 接入 `@topeetop/delivery-client` 的 `DeliveryClient`（`DELIVERY_ENDPOINT` / `DELIVERY_PSK`，fire-and-forget 直发邮件验证码）**，消除生产发信阻塞与 mock 报错；
   - **`authenticateAndResolveProfile`**：通过 `@topeetop/shared-core` `JwtAuthHook` 验签提取 `accountId`/`email`（测试占位 `LEGACY_TEST_MOCK_TOKENS` 仅限 `NODE_ENV === 'test'` 物理隔离），调用 `IdentityContextService` 注入 `request.identity`（常规走 `resolveRolesFromCache` 0 查库；携带 `X-Profile-Id` 走 `resolveContext` 校验归属）；
   - **`requireRole(allowedRoles)`**：基于 `request.identity.effectiveRoles` 拦截越权请求；
-  - **`requirePermanentMasterAdmin`（V1.1 新增 · 跨模块复用）**：专用于 M0A 管理员增/改/撤、M2B `72h` 异议终审、M5A 转账单确认收款/驳回、M5B 老师周课酬单写与发薪确认；**强制绕过 60 秒内存缓存直查 `AdminAccountMapper.findActiveByAccountId` 验证 `isPermanentPrimary === true && status === 'ACTIVE'`**，并强制叠加 **`verifyActiveAccount`**（策略 B 调 `GET /api/auth/v1/user` 实时核验未被封禁/停用）；
+  - **`requirePermanentMasterAdmin`（V1.1 新增 · 跨模块复用）**：专用于 M0A 管理员增/改/撤、M5A 转账单确认收款/驳回、M5B 老师周课酬单写与发薪确认；**强制绕过 60 秒内存缓存直查 `AdminAccountMapper.findActiveByAccountId` 验证 `isPermanentPrimary === true && status === 'ACTIVE'`**，并强制叠加 **`verifyActiveAccount`**（策略 B 调 `GET /api/auth/v1/user` 实时核验未被封禁/停用）；
   - **`verifyActiveAccount`**：策略 B 实时验活守卫，高危操作（M0A 管理员写/账号注销、M5A、M5B、M2B、M1B 离职交接）前调用 `GET /api/auth/v1/user` 实时核验账号处于 `ACTIVE` 且 `banned_until` / `deleted_at` 无效；
   - **控制器**：`MeController`（`/me/context`、`/me/preferences`、`/me/deactivate`、`/me/avatar/upload-url`）、`AdminAccountController`（`/admin/admins/*`），全量 Zod Fail-Fast 校验，严禁直调 Mapper 或写 SQL。
 - **领域服务层 (`dream-core` · `@topeetop/dream-core`)**：
@@ -117,7 +117,7 @@ V1 阶段已完成 JWKS 无状态验签、`IdentityContextService`（0–60 秒�
 
 | 业务身份 | 判定数据源（唯一可信源） | 判定条件 | 兼任、优先级与导航映射 |
 |---|---|---|---|
-| **永久主管理员 (`admin` + `isPermanentPrimary: true`)** | `dream.admin_accounts` | `account_id = :id AND status = 'ACTIVE' AND is_permanent_primary = TRUE AND deleted_at IS NULL` | 优先级 **1（最高 · 全平台唯一 1 名，DB 部分唯一索引兜底）**；独占 M0A 管理员增改撤、M2B `72h` 异议终审、M5A 确认收款/驳回及 M5B 老师周课酬单写/发薪确认；不可撤销、不可自撤、不可自助注销 |
+| **永久主管理员 (`admin` + `isPermanentPrimary: true`)** | `dream.admin_accounts` | `account_id = :id AND status = 'ACTIVE' AND is_permanent_primary = TRUE AND deleted_at IS NULL` | 优先级 **1（最高 · 全平台唯一 1 名，DB 部分唯一索引兜底）**；独占 M0A 管理员增改撤、M5A 确认收款/驳回及 M5B 老师周课酬单写/发薪确认；不可撤销、不可自撤、不可自助注销 |
 | **普通管理员 (`admin` + `isPermanentPrimary: false`)** | `dream.admin_accounts` | `account_id = :id AND status = 'ACTIVE' AND is_permanent_primary = FALSE AND deleted_at IS NULL` | 优先级 **1**；日常教务与运营与永久主管理员平权；M0A `/admin/admins`、M5A 审单与 M5B 看板呈只读视图；撤销时严格保留兼任班长/老师/家长身份 |
 | **班长 (`monitor`)** | `dream.monitor_profiles` | `account_id = :id AND status IN ('ACTIVE', 'HANDOVER_FROZEN') AND deleted_at IS NULL` | 优先级 **2**；`ACTIVE` 正常执业，`HANDOVER_FROZEN`（交接冻结中）保留只读清算入口且阻断账号注销，仅离职转为 `RESIGNED` 后自然收回 |
 | **老师 (`teacher`)** | `dream.teacher_profiles` | `account_id = :id AND status IN ('ACTIVE', 'ON_LEAVE', 'RESIGNING') AND deleted_at IS NULL` | 优先级 **3**；M1B 按本人管辖老师/管理员精准 Email 绑定生效；休假与待离职期间保留课表/结算查看且阻断账号注销，离职置 `RESIGNED` 收回；底部导航为老师 **4-Tab（首页 / 课表 / 我的学员 / 我的）** |
@@ -436,7 +436,7 @@ ON dream.audit_logs (target_type, target_id, created_at DESC);
 
 ### 7.1 安全与合规设计（逐条对齐 `TDD_STANDARDS.md §3` 六项强制检查清单）
 1. **IDOR 物理隔离**：所有 `/me/*` 与档案操作一律从已验签 JWT 提取 `request.user.id`，严禁信任前端传入 `accountId` / `roles`；`X-Profile-Id` 强制经 `StudentProfileMapper` 校验归属。
-2. **高危操作二次验活 + 永久主管理员直查双门禁**：管理员增改撤、账号注销、M2B `72h` 核验、M5A 确认收款/驳回、M5B 发薪确认均强制叠加 `verifyActiveAccount`（策略 B 实时调 `/api/auth/v1/user`）与 DB 直查 `AdminAccountMapper`（绕过 60 秒内存缓存）。
+2. **高危操作二次验活 + 永久主管理员直查双门禁**：管理员增改撤、账号注销、M5A 确认收款/驳回、M5B 发薪确认均强制叠加 `verifyActiveAccount`（策略 B 实时调 `/api/auth/v1/user`）与 DB 直查 `AdminAccountMapper`（绕过 60 秒内存缓存）。
 3. **并发锁与防重放**：管理员增撤使用 `executeTx` + `pg_advisory_xact_lock` 防并发重复授任及管理员归零；注销使用按 `accountId` 咨询锁；前端刷新令牌实行 `isRefreshing` + `failedQueue` 单通道互斥。
 4. **测试后门严控**：`LEGACY_TEST_MOCK_TOKENS` 物理限定于 `NODE_ENV === 'test'`，生产与预发环境无条件禁用。
 5. **敏感信息 API 响应与日志双端脱敏**：API DTO 返回邮箱统一经脱敏函数处理为 `emailMasked`（如 `ab***@example.com`），不采集/存储/返回个人手机号；`@topeetop/telemetry-core` 输出前自动脱敏 `password`、`token`、`secret`、`authorization`、`cookie`、`securityToken`、`email`。

@@ -184,6 +184,74 @@ export class TeacherSlotOccupancyMapper extends BaseMapper<TeacherSlotOccupancyR
     return rows.map(mapRowToTeacherSlotOccupancyRecord);
   }
 
+  /**
+   * Counts active RENEWAL_HOLD occupancies for a student on or after the given UTC+8 date
+   * (student asset guard: pending refunds).
+   */
+  async countActiveHoldsByStudent(
+    studentProfileId: string,
+    fromDate: string,
+    client?: PoolClient
+  ): Promise<number> {
+    const sql = `
+      SELECT COUNT(*)::int AS cnt
+      FROM ${this.fullTableName}
+      WHERE hold_student_profile_id = $1
+        AND occupancy_kind = 'RENEWAL_HOLD'
+        AND lesson_date >= $2::date;
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow & { cnt: number | string }>(
+      sql,
+      [studentProfileId, fromDate],
+      client
+    );
+    return row ? Number(row.cnt) : 0;
+  }
+
+  /**
+   * Counts RENEWAL_HOLD occupancies assigned to a teacher on or after the given UTC+8 date
+   * (teacher resignation guard: outstanding renewal holds).
+   */
+  async countHoldsByTeacher(
+    teacherId: string,
+    fromDate: string,
+    client?: PoolClient
+  ): Promise<number> {
+    const sql = `
+      SELECT COUNT(*)::int AS cnt
+      FROM ${this.fullTableName}
+      WHERE teacher_id = $1
+        AND occupancy_kind = 'RENEWAL_HOLD'
+        AND lesson_date >= $2::date;
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow & { cnt: number | string }>(
+      sql,
+      [teacherId, fromDate],
+      client
+    );
+    return row ? Number(row.cnt) : 0;
+  }
+
+  /**
+   * Checks whether a holder account has any RENEWAL_HOLD occupancy funded by one of its
+   * course orders (monitor resignation guard: financial settlement).
+   */
+  async hasHoldsByHolderAccount(
+    accountId: string,
+    client?: PoolClient
+  ): Promise<boolean> {
+    const sql = `
+      SELECT 1
+      FROM ${this.fullTableName} o
+      JOIN dream.course_orders co ON co.id = o.renewal_order_id
+      WHERE co.holder_account_id = $1
+        AND o.occupancy_kind = 'RENEWAL_HOLD'
+      LIMIT 1;
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow>(sql, [accountId], client);
+    return Boolean(row);
+  }
+
   async hasActiveHoldsByOrderId(orderId: string, client?: PoolClient): Promise<boolean> {
     const sql = `
       SELECT 1

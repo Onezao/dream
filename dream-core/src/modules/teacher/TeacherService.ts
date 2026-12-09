@@ -1035,7 +1035,8 @@ export class TeacherService implements TeacherPricingQueryPort, TeacherAvailabil
 
       const hasBlocking = await this.staffLifecycleGuardPort.hasBlockingAssetsForTeacherResign(
         teacherId,
-        client
+        client,
+        parsed.data.resignationDate
       );
       if (hasBlocking) {
         throw new ApiError(
@@ -1191,7 +1192,8 @@ export class TeacherService implements TeacherPricingQueryPort, TeacherAvailabil
 
         const hasBlocking = await this.staffLifecycleGuardPort.hasBlockingAssetsForTeacherResign(
           locked.id,
-          client
+          client,
+          locked.resignationDate ?? undefined
         );
         if (hasBlocking) {
           warnings.push(`Skipped resignation for teacher ${locked.id} due to blocking assets`);
