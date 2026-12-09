@@ -299,6 +299,7 @@ sequenceDiagram
   - `>= 24h` 老师请假（含一步代课勾选「老师原因」）$\rightarrow$ `false`（仅计请假频次，不标红）；
   - 「教务/学员主动调剂」及全部 `STUDENT` 域记录 $\rightarrow$ `false`。
 - **自动撤销闭环**：老师销假恢复（且未代课/退排）或班长执行【恢复为正常出勤】时，同事务将对应 `dream.attendance_anomalies.status` 置为 `'REVOKED'`。
+- **老师旷课原子处置与退池（AC-3B-08）**：`TEACHER_ABSENT` 在常规态与 🟣 代课态共用同一原子事务——校验 `now >= lesson_start_at` 且 TS 未结课；按归属铁律写《出勤异常记录》；取消关联代课工单（代课态写 `cancel_code = 'SUBSTITUTE_ABSENT'`）；删除 `teacher_slot_occupancies` 对应占格，将原 TS 置回 `status = 'UNSCHEDULED'`、`leave_state = 'NONE'` 并清空排期字段，**保留** `price_tier_points`、`holder_account_id` 与原单实付快照；事务提交后向受影响方发 M4 中性卡（代课态同步知会 B 所属负责班长，不发 Email）。退池后的 TS 不参与次日 `02:00` 结课，也不进入 M5A 周转账或 M5B 课酬归集；若该 TS 已处于 `COMPLETED_DEPOSITED` 转账单或 `PAID` 课酬单，则禁止直接标记老师旷课，必须改走 M5A【异常未上课回退补生】。重复提交须防重：TS 已退池时以 `409 INVALID_TIMESLOT_STATE` 拒绝，不得重复退池或重复通知；前端刷新后展示既有异常记录。
 
 #### 4.3.4 老师端【授课历史】SQL 连堂聚合与分页 (`TeacherHistoryService`)
 1. 仅查询 `lesson_start_at < NOW()`（`TIMESTAMPTZ` 瞬时对比；日期范围筛选如 `THIS_WEEK` / `THIS_MONTH` / `YYYY-MM` 统一按 `NOW() AT TIME ZONE 'Asia/Shanghai'` 边界换算）且 `(current_teacher_id = :teacherId OR original_teacher_id = :teacherId)` 的历史课次（`已离职` 老师无权访问工作台；`在职` 恢复后自动恢复全部只读查阅）；

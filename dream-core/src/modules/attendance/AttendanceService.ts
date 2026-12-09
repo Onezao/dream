@@ -13,6 +13,7 @@ import {
 import { EntityStateLogMapper } from '../../db/EntityStateLogMapper.js';
 import { OperationRecordMapper } from '../../db/OperationRecordMapper.js';
 import { SubstitutionTicketMapper } from '../../db/SubstitutionTicketMapper.js';
+import { TeacherSlotOccupancyMapper } from '../../db/TeacherSlotOccupancyMapper.js';
 import { TimeslotMapper } from '../../db/TimeslotMapper.js';
 import type { TimeslotRecord } from '../orders/orders.types.js';
 import {
@@ -41,6 +42,7 @@ export interface AttendanceServiceDeps {
   attendanceAnomalyMapper?: AttendanceAnomalyMapper;
   operationRecordMapper?: OperationRecordMapper;
   entityStateLogMapper?: EntityStateLogMapper;
+  occupancyMapper?: TeacherSlotOccupancyMapper;
   settlementFreezePort?: SettlementFreezeCheckPort;
   teacherOwnershipPort?: TeacherOwnershipQueryPort;
   classOwnershipPort?: ClassOwnershipQueryPort;
@@ -59,6 +61,7 @@ export class AttendanceService {
   private readonly attendanceAnomalyMapper: AttendanceAnomalyMapper;
   private readonly operationRecordMapper: OperationRecordMapper;
   private readonly entityStateLogMapper: EntityStateLogMapper;
+  private readonly occupancyMapper: TeacherSlotOccupancyMapper;
   private readonly settlementFreezePort: SettlementFreezeCheckPort;
   private readonly teacherOwnershipPort?: TeacherOwnershipQueryPort;
   private readonly classOwnershipPort?: ClassOwnershipQueryPort;
@@ -74,6 +77,7 @@ export class AttendanceService {
       deps.attendanceAnomalyMapper ?? new AttendanceAnomalyMapper(this.db);
     this.operationRecordMapper = deps.operationRecordMapper ?? new OperationRecordMapper(this.db);
     this.entityStateLogMapper = deps.entityStateLogMapper ?? new EntityStateLogMapper(this.db);
+    this.occupancyMapper = deps.occupancyMapper ?? new TeacherSlotOccupancyMapper(this.db);
     this.settlementFreezePort = deps.settlementFreezePort ?? new FailClosedSettlementFreezeStub();
     this.teacherOwnershipPort = deps.teacherOwnershipPort;
     this.classOwnershipPort = deps.classOwnershipPort;
@@ -147,6 +151,14 @@ export class AttendanceService {
         );
       }
 
+      if (input.action === 'TEACHER_ABSENT' && ts.status === 'COMPLETED') {
+        throw new ApiError(
+          'Teacher absence after lesson close must use anomaly refund',
+          409,
+          'INVALID_TIMESLOT_STATE'
+        );
+      }
+
       if (now.getTime() < ts.lessonStartAt.getTime()) {
         throw new ApiError(
           'Cannot mark attendance before lesson start time',
@@ -190,6 +202,7 @@ export class AttendanceService {
 
       let anomalyId: string | null = null;
       let attributedTeacherId: string | null = null;
+      let returnedToPool = false;
 
       if (input.action === 'RESTORE_NORMAL') {
         if (ts.status === 'COMPLETED') {
@@ -326,6 +339,36 @@ export class AttendanceService {
             );
           }
         }
+
+        if (input.action === 'TEACHER_ABSENT') {
+          const previousCurrentTeacherId = ts.currentTeacherId ?? null;
+          await this.occupancyMapper.deleteByTimeslotId(ts.id, client);
+          const pooled = await this.timeslotMapper.unscheduleToPool(ts.id, client);
+          if (!pooled) {
+            throw new ApiError(
+              'Timeslot could not be returned to unscheduled pool',
+              409,
+              'INVALID_TIMESLOT_STATE'
+            );
+          }
+          await this.entityStateLogMapper.append(
+            {
+              entityType: 'TIMESLOT',
+              entityId: ts.id,
+              fromStatus: 'SCHEDULED',
+              toStatus: 'UNSCHEDULED',
+              actorAccountId: actor.accountId,
+              reason: 'TEACHER_ABSENT',
+              contextJson: {
+                attributedTeacherId,
+                slotKind: ts.slotKind,
+                previousCurrentTeacherId,
+              },
+            },
+            client
+          );
+          returnedToPool = true;
+        }
       }
 
       const op = await this.operationRecordMapper.append(
@@ -335,12 +378,16 @@ export class AttendanceService {
           operatorRole: actor.role,
           actionType: input.action,
           targetSummary: `Timeslot ${ts.id}`,
-          detailSummary: `Attendance action ${input.action}`,
+          detailSummary: returnedToPool
+            ? `Attendance action ${input.action}; returned to unscheduled pool`
+            : `Attendance action ${input.action}`,
           responsibleTeacherId: attributedTeacherId,
           isUnder3h: hoursBefore < 3,
           isCrossGroupRescue,
           reason,
-          contextJson: { timeslotId: ts.id, anomalyId },
+          contextJson: returnedToPool
+            ? { timeslotId: ts.id, anomalyId, returnedToPool: true }
+            : { timeslotId: ts.id, anomalyId },
         },
         client
       );
