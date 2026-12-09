@@ -19,7 +19,7 @@ Dream 系统在 [TECHNICAL_MODULE_ARCHITECTURE.md](../TECHNICAL_MODULE_ARCHITECT
 - **媒体直传现状碎片化**：[AvatarUploadService.ts](../../dream-core/src/modules/identity/AvatarUploadService.ts) 仅支持 `dream/accounts/avatars/` 公开前缀的头像 `PUT` 预签名直传，[file.ts](../../dream-frontend/src/api/file.ts) 与 [avatarCrop.ts](../../dream-frontend/src/utils/avatarCrop.ts) 虽已具备 `POST /api/dream/v1/files/upload-url` 调用与 Canvas WebP 压缩能力，但尚缺**敏感凭证/私有二维码私密隔离桶（禁走公开 CDN、需鉴权签发短时效 `GetObject` URL）**以及**课件/风采照/视频/PDF 的统一白名单管道**；
 - **服务端缓存与动态运营配置缺失公共载体**：[IdentityContextService.ts](../../dream-core/src/modules/identity/IdentityContextService.ts) 内置了整点分钟级目录缓存与 `single-flight` 防击穿逻辑，但未提取为通用 `MinuteBucketCache<T>`；同时 `dream.system_configs` 键值表及冷启动永久锁定的**全局 4 周轮次基准周一（`E`，UTC+8）**计算引擎尚未落盘；
 - **端侧 PWA Pattern D 增量同步引擎尚未成型**：[l3Cache.ts](../../dream-frontend/src/utils/l3Cache.ts) 仅提供基础 `snapshots` 键值读写与按 `accountId` 清空，尚未支持 [TDD_STANDARDS.md §2.1a](../TDD_STANDARDS.md#21a-pwa-端侧增量缓存与离线只读协议规范-pattern-d) 要求的 `(created_at, id)` / `(updated_at, id)` Keyset 复合游标增量拉取、`90 天 / 2,000 条` 事务级滑动淘汰与离线只读状态条协议；
-- **静默审计与异步任务协议待标准化**：[AuditLogMapper.ts](../../dream-core/src/db/AuditLogMapper.ts) 仅有 `append()`，缺少字段级 Diff 辅助与 Keyset 只读排查接口；TaskRelay 投递协议分散在插件配置中，需统一幂等键、Base64 Payload 与 `trace_id` 透传契约。
+- **静默审计与异步任务协议待标准化**：[AuditLogMapper.ts](../../dream-core/src/db/AuditLogMapper.ts) 仅有 `append()`，缺少字段级 Diff 辅助与 Keyset 只读排查接口；TaskRelay 投递协议分散在插件配置中，需统一幂等键、原始 JSON Payload 与 `trace_id` 透传契约。
 
 本底座（`infra_shared_foundations`）位于 `L1 dream-core/src/modules/shared/` 与对应接入层，为下游所有业务 TDD 提供**唯一、可复用、零循环依赖**的基础设施标准契约。
 
@@ -63,7 +63,7 @@ Dream 系统在 [TECHNICAL_MODULE_ARCHITECTURE.md](../TECHNICAL_MODULE_ARCHITECT
    - 前端升级 `l3Cache.ts` 与新增 `utils/l3Sync/`（IndexedDB `dream_pwa_l3_db` v2 多 store 事务读写、`90 天 / 2,000 条` 滑动淘汰、`[accountId, roleScope, storeKey]` 分区隔离、断网降级只读横幅组件）。
 4. **后台静默合规审计辅助与 TaskRelay 标准封装 (`AuditHelper` + `TaskRelayDispatcher`)**：
    - 统一 `computeFieldDiff` 工具（仅字段实际变化才写 `dream.audit_logs`）与透传 `telemetryContext` `trace_id`；
-   - 统一 `@topeetop/task-relay-client` 调用协议（Base64 Payload $\le 200\text{KB}$、`idempotencyKey`、`x-trace-id`、SSRF 队列白名单与回调防重守卫）。
+   - 统一 `@topeetop/task-relay-client` 调用协议（原始 JSON Payload $\le 200\text{KB}$、`idempotencyKey`、`x-trace-id`、SSRF 队列白名单与回调防重守卫）。
 
 ### ❌ 本期明确不做 (Out of Scope - V1)
 - 不实现 SSE 信令总线与 `home-badges`（已由 [m0_m4_realtime_badges_and_sse.md](./m0_m4_realtime_badges_and_sse.md) 独立封板）；
@@ -102,7 +102,7 @@ flowchart TB
         C_Cycle["CycleAnchorCalculator (UTC+8 E + 28*k 确定性轮次计算)"]
         C_Keyset["KeysetSyncHelper (D1/D2 元组游标 + 90d截断 + Zod契约)"]
         C_Audit["AuditHelper (computeFieldDiff + trace_id 透传)"]
-        C_Relay["TaskRelayDispatcher (Base64 + idempotencyKey + 200KB限制)"]
+        C_Relay["TaskRelayDispatcher (raw JSON + idempotencyKey + 200KB限制)"]
     end
 
     subgraph DB["L0 Data Access & Infra"]
@@ -465,12 +465,12 @@ ON dream.audit_logs (created_at ASC, id ASC);
   - **个人中心【清理缓存】**：`clearAllL3Data()` 清空 `dream_pwa_l3_db` 全部三张 Store，**绝对保留 L2 令牌与 `dream_locale`**。
 
 #### 5. TaskRelay 协议与幂等守卫 (`TaskRelayDispatcher`)
-对齐 `TDD_STANDARDS.md §2.2`（基于 `@topeetop/task-relay-client@^0.9.111`）：
-- **发信/异步任务与原生 Cron 调度标准载荷**：
-  - `httpRequest.body` 必须进行 **Base64 编码**，编码后总体积校验 $\le 200\text{ KB}$（超出直接抛 `TASK_PAYLOAD_TOO_LARGE`）；
-  - 单次任务必传唯一 `idempotencyKey`（如 `dream:renewal-remind:{orderId}:{stage}`）与 `httpRequest.headers['x-trace-id']`；周期任务通过 `saveCron` 注册标准 **5 位分钟级 Cron + `timezone: 'Asia/Shanghai'` + `misfirePolicy: 'RUN_ONCE'`**，由 Server 自动派生 `cron:{name}:{slot}` 幂等键并透传 **`x-relay-cron-name`、`x-relay-scheduled-time`、`x-relay-task-id`、`x-idempotency-key`**；
-  - 队列在 `dream-worker` 启动期幂等调用 `saveQueue` 配置 `allowed_domains`（SSRF 白名单）与重试策略，随后循环调用 `saveCron` 对齐周期规则；
-  - 内部回调与 Worker Job Endpoint 必须挂载 `verifyTaskRelaySignature` 守卫（采用 `crypto.timingSafeEqual` 常量时间比对 `x-task-relay-token` 与共享密钥），Cron 逻辑日期统一优先以 `x-relay-scheduled-time` 为准，避免退避重试跨日漂移；短耗时同步返回 `200 OK`，长任务返回 `202 Accepted` 并保证 30 分钟内调用 `completeTask`。
+对齐 `TDD_STANDARDS.md §2.2`（基于 `@topeetop/task-relay-client@^0.9.112`）：
+- **发信/异步任务与周期 Cron 调度标准载荷**：
+  - 单次任务 `createTask` 的 `httpRequest.body` 直接传原始 JSON（V2 约定），Payload 总体积校验 $\le 200\text{ KB}$（超出直接抛 `TASK_PAYLOAD_TOO_LARGE`）；
+  - 单次任务必传唯一 `idempotencyKey`（如 `dream:renewal-remind:{orderId}:{stage}`）与 `httpRequest.headers['x-trace-id']`；周期任务静态登记于 `deploy/cron-scheduler/cron-jobs.json` 的标准 **5 位分钟级 Cron + `timezone: 'Asia/Shanghai'`**，由调度器派生 `cron:{name}:{slotIsoUtc}` 幂等键并透传 **`x-relay-cron-name`、`x-relay-scheduled-time`、`x-relay-task-id`、`x-idempotency-key`**；
+  - 调度队列 `dream-cron-jobs` 的 `allowed_domains`（SSRF 白名单）与重试策略在 `cron-jobs.json` / 调度器侧配置；业务进程不在启动期动态注册 cron 规则；
+  - 内部回调与 Worker Job Endpoint 必须挂载 `verifyTaskRelaySignature` 守卫（采用 `crypto.timingSafeEqual` 常量时间比对 `x-task-relay-token` 与共享密钥），Cron 逻辑日期统一优先以 `x-relay-scheduled-time` 为准，避免退避重试跨日漂移；短耗时同步返回 `200 OK`，长任务返回 `202 Accepted` 并保证 30 分钟内调用 `completeTask`（终态 `SUCCESS` / `EXHAUSTED`）。
 
 ---
 
@@ -533,7 +533,7 @@ ON dream.audit_logs (created_at ASC, id ASC);
 | **实体 ID 与 Schema 规约** | 统一 `VARCHAR(12)` 短 ID + `generateShortUuid()` + 显式 `dream.` 前缀 | `dream.system_configs` 主键 `VARCHAR(12)`，所有 SQL 显式声明 `dream.` | **通过** |
 | **服务端缓存选型** | 无定时器整点分钟缓存（`Math.floor(now() / 60_000)` + single-flight） | 抽象 `MinuteBucketCache<T>`，彻底无 `setInterval`/`setTimeout`，Serverless 安全 | **通过** |
 | **端侧 PWA 四级缓存** | L1/L2/L3/L4 严格隔离；Pattern D 满足 6 项规范（D1/D2 游标、90d/2000条、分区、脱敏、离线横幅） | `dream_pwa_l3_db` v2 落盘 6 项规范；L4 写操作断网禁用；清理缓存留登录态 | **通过** |
-| **异步任务与实时推送** | 优先 TaskRelay（Base64、200KB、幂等键、`trace_id`、SSRF 白名单）；SSE 复用既有 `m0_m4` | `TaskRelayDispatcher` 严格对齐协议；SSE 不重复建设，直接引用 `m0_m4` | **通过** |
+| **异步任务与实时推送** | 优先 TaskRelay（原始 JSON、200KB、幂等键、`trace_id`、SSRF 白名单）；SSE 复用既有 `m0_m4` | `TaskRelayDispatcher` 严格对齐协议；SSE 不重复建设，直接引用 `m0_m4` | **通过** |
 | **文件与媒体直传** | S3 预签名直传、选图不限原图、头像 `256×256` WebP、相册 `768px`、凭证 `1024px`、QR 豁免、敏感文件私有访问 | `FILE_BIZ_POLICY_MAP` 物理分流公开/私有前缀，私有资源仅鉴权签发短时效 `readUrl` | **通过** |
 | **动态运营配置边界** | 仅收录 P0 高频参数，变更不追溯已生成单据或已排课格 | P0 Top 5 写入 `system_configs` + 审计；`global_4week_anchor_monday` 数据库级不可变锁定 | **通过** |
 | **安全与 IDOR 检查** | `account_id` 取自 JWT、`verifyActiveAccount` 策略 B、PII API 层脱敏 | `/files/read-url` 与 `/admin/configs` 全部实现权限/归属闭环与策略 B 验活 | **通过** |

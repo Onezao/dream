@@ -8,7 +8,7 @@
 > 1. Docs First：先有已评审 PRD，再写 TDD；统一放 `docs/tdd/m{模块}_{slug}.md`。
 > 2. 技术选型固定：Fastify + Zod、PostgreSQL + `DatabaseService`、`auth-core` 仅认证。
 > 3. 服务端缓存用整点分钟无定时器；PWA 四级缓存；列表按 A/B/C/D 模式选型。
-> 4. 异步与通知统一 TaskRelay + Notification/SSE；文件走 S3 预签名 + `vue-cropper`。
+> 4. 异步与通知统一 TaskRelay V2 + cron-scheduler + SSE / Delivery；文件走 S3 预签名 + `vue-cropper`。
 > 5. TDD 必含 C-S-M 职责、Mermaid 时序、Zod 契约、DDL、风险、监控/回滚、自检表。
 
 ---
@@ -32,8 +32,8 @@
 | **端侧 PWA 缓存** | `vite-plugin-pwa` 四级缓存体系（见 [DESIGN.md](../DESIGN.md#5-pwa-与端侧四级数据缓存策略-pwa--caching-hierarchy)） | L1 `CacheStorage`（壳/静态资源）；L2 `LocalStorage + Pinia`（身份/字典）；L3 `IndexedDB`（`dream_pwa_l3_db` 脱敏只读快照 + **不可变流水 90 天/2000 条 Keyset 游标增量快照**，支持离线排序筛选）；L4 `NetworkOnly`（支付/清退/转账/抢位提交及在途可变单据**绝对禁止离线缓存与离线写入**） |
 | **静态配置与密钥** | `@topeetop/env-secure-conf` + `zod` (`env.config.ts`) | 启动时强校验环境变量；严禁在代码或注释中明文写入密钥 |
 | **动态运营配置** | `dream.system_configs` 键值表 + 整点分钟缓存 + `dream.audit_logs` | 仅收录已拍板的高频参数（见 [SYSTEM_CONFIG_PARAMETERS_CANDIDATES.md](./SYSTEM_CONFIG_PARAMETERS_CANDIDATES.md)）；变更即时对新操作/新单据生效，**严禁追溯修改已生成单据或已排课格** |
-| **异步与定时任务** | **全面统一 `@topeetop/task-relay-client`（TaskRelay `createTask` + 原生 `CronSchedule`）** + `dream-worker`（无状态 HTTP Job Executor） | **全仓库（含 `dream-backend` 与 `dream-worker`）严禁使用 `node-cron`、裸定时器或 `setInterval`**；**所有异步投递、31 天内单次延迟任务与全校周期 Cron（5 位分钟级）统一托管于 TaskRelay Server**，`dream-worker` 启动时幂等对齐 `saveCron` 并通过受验签 HTTP 路由执行（详见 §2.2） |
-| **通知与实时推送** | `@topeetop/notification-core`（`NotificationManager` + `SseHub` / `DbPollerManager`） | 严禁自建 WebSocket 或手写 SSE 轮询骨架；邮件经 `NotificationManager`（配置 `relay` 走 TaskRelay），浏览器实时推送统一挂载 `createNotificationRouter` SSE 总线（详见 §2.3） |
+| **异步与定时任务** | **`@topeetop/task-relay-client@^0.9.112`（`createTask`，单次延迟 ≤ 7 天）+ `cron-scheduler-server`（`cron-jobs.json` 周期调度）** + `dream-worker`（无状态 HTTP Job Executor） | **全仓库（含 `dream-backend` 与 `dream-worker`）严禁使用 `node-cron`、裸定时器或 `setInterval`**；单次延迟任务统一经 `createTask` 派发；全校周期任务静态声明于 `deploy/cron-scheduler/cron-jobs.json`（5 位分钟级 + `Asia/Shanghai`），由外部 `cron-scheduler-server` 调度并以受验签 HTTP 路由触发 `dream-worker`（详见 §2.2） |
+| **通知与实时推送** | `@topeetop/sse-core`（`createSseManager` / `SseManager` + `SseHub` / `DbPollerManager` + `createSseFastifyPlugin`）承载浏览器实时推送；邮件统一 `@topeetop/delivery-client` → delivery-server（fire-and-forget，不经 task-relay） | 严禁自建 WebSocket 或手写 SSE 轮询骨架；邮件统一 `DeliveryClient`（`DELIVERY_ENDPOINT` / `DELIVERY_PSK`）直发，浏览器实时推送统一挂载 `createSseFastifyPlugin` SSE 总线（详见 §2.3） |
 | **认证与鉴权** | `@topeetop/auth-core` + `@topeetop/shared-core` (`JwtAuthHook`) | 仅复用 `auth-core` 自然人认证与 JWKS 验签；**严禁使用 `auth-core` 角色体系**，业务身份由本地 `admin_accounts`/`monitor_profiles`/`teacher_profiles`/`student_profiles` 解析 |
 | **文件与媒体存储** | `@aws-sdk/client-s3` + `@aws-sdk/s3-request-presigner` + `vue-cropper`（遵循 `packages/docs/s3-upload-guide.md`） | 浏览器端 S3 预签名 `PUT` 直传；**不限制原图大小**，头像统一经 `vue-cropper` 1:1 交互裁切并缩放为 **`256×256` WebP**，教师风采照等比缩放至**最大宽 `768px` WebP**，凭证最大宽 `1024px` WebP（ClassIn 二维码豁免有损压缩与 1:1 裁切）；**PDF 或其他格式必须限制文件大小**；DB 仅存相对 `key`（详见 §2.4） |
 | **双语 (i18n) 与错误码** | 后端 `dream-core` 英文 `ApiError` + 大写 `errorCode`；前端 `vue-i18n` (`zh-CN`/`en-US`) | `dream-core` 严禁硬编码中文；前端按 `errors.<CODE>` 翻译；语言偏好存 `LocalStorage(dream_locale)` 与 `dream.user_preferences`（外教默认 `en-US`，家长/班长默认 `zh-CN`） |
@@ -95,34 +95,38 @@
 
 ---
 
-## 2.2 异步任务与定时调度选型基线（全面统一 TaskRelay 服务）
+## 2.2 异步任务与定时调度选型基线（TaskRelay V2 + cron-scheduler）
 
-在设计异步操作、单次延迟触发或全校周期调度方案时，**全面统一使用自托管 TaskRelay 服务（`@topeetop/task-relay-client@^0.9.111`）**，全仓库（含 `dream-backend` 与 `dream-worker`）**严禁使用进程内 `node-cron`、裸定时器或高频数据库轮询**：
+在设计异步操作、单次延迟触发或全校周期调度方案时，**单次异步任务统一使用 `@topeetop/task-relay-client@^0.9.112` 的 `createTask`，周期任务统一交由 `cron-scheduler-server` 驱动**，全仓库（含 `dream-backend` 与 `dream-worker`）**严禁使用进程内 `node-cron`、裸定时器或高频数据库轮询**：
 
-1. **单次异步与延迟任务（`createTask`，`scheduleTime` / `delaySeconds` $\le 31$ 天）**：
-   - **全部异步投递**：邮件发送（续费账单、临期催办、代课变动、周结发薪通知、应急调度等）、外部 Webhook 回调；
-   - **单据/课次级精确定时触发**：例如 `AUTO_RENEWAL` 续费单生成时直接预埋“开课前 48h 催办”与“开课前 24h 超时作废释放 `HOLD`”任务；老师请假时预埋“原定下课时间未处理自动退回待排期”任务（若提前付款/处理，可调用 `deleteTask` 撤销，并在回调接口做状态幂等守卫）。
-2. **全校周期性 Cron 调度（TaskRelay 原生 `saveCron` + `dream-worker` 无状态 HTTP 执行器）**：
-   - **注册与生命周期**：所有全校级周期扫表（`00:05` 老师离职/调价落盘、`02:00` 自动结课、`02:30` 超 30 天试课归档、`03:00`/`03:45` 维护清理、`09:00` 无师提醒、每 `10m`/`30m` 请假与 `HOLD` 扫表、每周一 `03:00`/`03:30`/`08:00`/`08:30` 周结算与自动续费等）统一通过 `dream-worker` 启动时幂等调用 `saveQueue` + `saveCron` 注册至 TaskRelay Server；
-   - **Cron 规则约束**：使用标准 **5 位分钟级 Cron 表达式**（禁用 6 位秒级），必须显式声明 **`timezone: 'Asia/Shanghai'`** 与 **`misfirePolicy: 'RUN_ONCE'`**；Cron 规则本体**永久循环有效**（`<= 31 天` 仅限制相邻两次触发间隔与单次任务上限）；
-   - **入站执行规范**：TaskRelay 到点通过 `POST /internal/jobs/:jobKey` 投递至无状态 `dream-worker`，Worker 必须经 `TaskRelayDispatcher.verifyTaskRelaySignature` 常量时间校验 `x-task-relay-token`，并优先以 **`x-relay-scheduled-time`** 作为逻辑日期基准（避免退避重试跨日错位）。
-3. **TaskRelay 接入强制协议规范**：
-   - **Body 编码**：`httpRequest.body`（v2.4+）必须进行 **Base64 编码**，单任务 Payload 上限 **200 KB**；
-   - **幂等与追踪**：单次任务必传 **`idempotencyKey`**（周期 Cron 由 Server 自动派生 `cron:{name}:{slot}`）并透传 **`x-trace-id`**、`x-relay-cron-name`、`x-relay-scheduled-time`、`x-relay-task-id`；
-   - **队列安全**：队列需通过 `saveQueue` 配置 **`allowed_domains`**（SSRF 白名单）与重试上限；
-   - **回调生命周期**：短耗时任务同步完成返回 `200 OK`；预计超过 10 秒的长耗时批处理返回 `202 Accepted` 并必须在 **30 分钟内**调用 `completeTask` 结案（超时将被回收标记 `EXHAUSTED`）。
+1. **单次异步与延迟任务（`createTask`，`scheduleTime` / `delaySeconds` $\le 7$ 天）**：
+   - **异步投递**：外部 Webhook 回调、跨阈提醒等；业务邮件统一走 `@topeetop/delivery-client`（见 §2.3），不经 task-relay；
+   - **单据/课次级精确定时触发**：例如 `AUTO_RENEWAL` 续费单生成时直接预埋“开课前 48h 催办”与“开课前 24h 超时作废释放 `HOLD`”任务；老师请假时预埋“原定下课时间未处理自动退回待排期”任务（若提前付款/处理，可调用 `deleteTask` 撤销，并在回调接口做状态幂等守卫）；
+   - **请求体**：`createTask` 的 `httpRequest.body` 直接传原始 JSON（V2 约定），不做 Base64 包装；单任务 Payload 上限 **200 KB**。
+2. **全校周期性 Cron 调度（`cron-scheduler-server` + `dream-worker` 无状态 HTTP 执行器）**：
+   - **静态配置**：所有全校级周期扫表（`00:05` 老师离职/调价落盘、`02:00` 自动结课、`02:30` 超 30 天试课归档、`03:00`/`03:45` 维护清理、`09:00` 无师提醒、每 `10m`/`30m` 请假与 `HOLD` 扫表、每周一 `03:00`/`03:30`/`08:00`/`08:30` 周结算与自动续费等）统一登记于 `deploy/cron-scheduler/cron-jobs.json`；外部 `cron-scheduler-server` 由平台侧心跳调用其 `POST /api/v1/internal/cron/tick`（Bearer `CRON_PSK`）枚举触发点并生成 TaskRelay 延迟任务（该端点归外部调度器实现，Dream 侧不实现）；业务进程（含 `dream-worker`）**不再在启动期动态注册 cron 规则**；
+   - **任务清单**：当前 Dream 的周期任务共 13 项，统一声明于 `deploy/cron-scheduler/cron-jobs.json`（queue `dream-cron-jobs`，`Asia/Shanghai`）；
+   - **Cron 规则约束**：使用标准 **5 位分钟级 Cron 表达式**（禁用 6 位秒级），必须显式声明 **`timezone: 'Asia/Shanghai'`**；周期规则常驻调度器，单次任务延迟上限 **≤ 7 天**；
+   - **入站执行规范**：调度器到点通过 `POST /internal/jobs/:jobKey` 投递至无状态 `dream-worker`，Worker 必须经 `TaskRelayDispatcher.verifyTaskRelaySignature` 常量时间校验 `x-task-relay-token`，并优先以 **`x-relay-scheduled-time`** 作为逻辑日期基准（避免退避重试跨日错位）。
+3. **TaskRelay V2 接入强制协议规范**：
+   - **Body 编码**：单次任务 `httpRequest.body` 以原始 JSON 发送（V2 约定），单任务 Payload 上限 **200 KB**；
+   - **幂等与追踪**：单次任务必传 **`idempotencyKey`**（周期任务由调度器派生 `cron:{name}:{slotIsoUtc}`）并透传 **`x-trace-id`**、`x-relay-cron-name`、`x-relay-scheduled-time`、`x-relay-task-id`；
+   - **队列安全**：租户域名白名单 **`allowed_domains`** 配置于 task-relay-server 的 `tenants.json`，重试 / 退避 / 并发策略配置于 `queues.json`；
+   - **配置渲染强约定**：TaskRelay 服务端对 `cron-jobs.json` / `tenants.json` / `queues.json` **逐字使用，不做任何环境变量或占位符替换**。`httpRequest.url` 的 base、`x-task-relay-token`、`allowed_domains`、按环境区分的 `queue` 名必须在部署流水线挂载前渲染完成，渲染后不得残留 `<VAR>` 或 `${VAR}`；部署门禁须执行残留占位符与 URL 可解析性校验，未替换即阻断发布（否则回调会 401/403 静默重试至 `EXHAUSTED`）。详见 `packages/docs/integration_guide_task_relay.md` §9；
+   - **回调生命周期**：短耗时任务同步完成返回 `200 OK`；预计超过 10 秒的长耗时批处理返回 `202 Accepted` 并必须在 **30 分钟内**调用 `completeTask` 结案，终态为 `SUCCESS` 或 `EXHAUSTED`。
 
 ---
 
-## 2.3 通知投递与浏览器实时推送选型基线（Notification + SSE）
+## 2.3 通知投递与浏览器实时推送选型基线（SSE + Delivery）
 
-全项目邮件投递与浏览器端内实时推送统一使用 **`@topeetop/notification-core`**，严禁自建 WebSocket 服务或裸写前端轮询定时器：
+全项目浏览器端实时推送统一使用 **`@topeetop/sse-core`**，邮件投递统一使用 **`@topeetop/delivery-client`**，严禁自建 WebSocket 服务或裸写前端轮询定时器：
 
-1. **邮件与外部通知**：在应用 Composition Root 通过 `createNotificationManager(config, db)` 注入 `NotificationManager` 实例，并启用 `relay` 配置（`baseUrl`、`psk`、`enabled: true`）自动委托 TaskRelay 异步投递，禁止在请求链路内同步阻塞等待第三方邮件网关。
+1. **邮件与外部通知**：在应用 Composition Root 通过 `new DeliveryClient(config.DELIVERY_ENDPOINT, config.DELIVERY_PSK)` 注入 `DeliveryClient`，经 `NotificationEmailSenderPort`（`DeliveryNotificationEmailSender`）在 `NotificationCenterService.flushPostCommit` 中 fire-and-forget 直发 delivery-server；失败仅记录结构化告警（delivery-server 侧 `DELIVERY_ALERT`），禁止在请求链路内同步阻塞等待第三方邮件网关，也不经 task-relay 中转。
 2. **浏览器实时推送（SSE）**：
-   - 需要向浏览器实时推送信标红点、新待办或课表变动提醒时，统一使用 `DbPollerManager` + `SseHub` + `createNotificationRouter({ sseHub, authMiddleware })` 挂载至 Fastify（路径 `/api/notification/v1`）；
-   - `DbPollerManager` 复用 `@topeetop/shared-core` 的 `db.executeQuery.bind(db)`，默认 `pollIntervalMs: 5000`，严禁额外新建数据库连接池；
-   - 必须传入已校验 JWT 的 `authMiddleware` 防止未授权订阅或跨账号事件泄露。
+   - 需要向浏览器实时推送信标红点、新待办或课表变动提醒时，统一通过 `createSseManager(db, logger)` 初始化 `SseManager`，配合 `DbPollerManager` + `SseHub` + `createSseFastifyPlugin({ sseHub, jwtProvider, ticketExpiresIn: '10s' })` 挂载至 Fastify（路径 `/api/notification/v1`）；
+   - 前端统一使用 `@topeetop/sse-client` 的 `NotificationClient`（`getTicketFn(lastEventId)`、自动 last-event-id 指针、指数退避与可见性休眠）；
+   - `DbPollerManager` 复用 `@topeetop/shared-core` 的 `db.executeQuery.bind(db)`，默认 `pollIntervalMs: 3000`，严禁额外新建数据库连接池；
+   - `POST /ticket` 由业务侧 JWT 鉴权读取 `request.user.userId` 与 `role`，并同时接受 body/query 中的 `since`；`GET /events` 仅凭一次性 `10s` 票据建连，须防止未授权订阅或跨账号事件泄露。
 
 ---
 

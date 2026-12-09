@@ -159,11 +159,10 @@ export interface SseSignalDispatcherPort {
   dispatchBadgeSync(recipientAccountIds: string[]): Promise<void>;
 }
 
-export interface EmailTaskDispatcherPort {
-  dispatchNotificationEmail(payload: {
+export interface NotificationEmailSenderPort {
+  sendNotificationEmail(payload: {
     notificationId: string;
     recipientAccountId: string;
-    idempotencyKey: string;
   }): Promise<void>;
 }
 

@@ -12,8 +12,6 @@ const CRITICAL_SECRETS: ReadonlyArray<{ plain: string; cipher: string }> = [
   { plain: 'JWT_CURRENT_PRIVATE_KEY', cipher: 'JWT_CURRENT_PRIVATE_KEY_CIPHER' },
   { plain: 'S3_PUB_SECRET_ACCESS_KEY', cipher: 'S3_PUB_SECRET_ACCESS_KEY_CIPHER' },
   { plain: 'S3_PRI_SECRET_ACCESS_KEY', cipher: 'S3_PRI_SECRET_ACCESS_KEY_CIPHER' },
-  { plain: 'EMAIL_API_KEY', cipher: 'EMAIL_API_KEY_CIPHER' },
-  { plain: 'TASK_RELAY_TOKEN', cipher: 'TASK_RELAY_TOKEN_CIPHER' },
 ];
 
 const CIPHER_SECRET_KEYS = [
@@ -25,9 +23,7 @@ const CIPHER_SECRET_KEYS = [
   'S3_PUB_SECRET_ACCESS_KEY_CIPHER',
   'S3_PRI_ACCESS_KEY_ID_CIPHER',
   'S3_PRI_SECRET_ACCESS_KEY_CIPHER',
-  'EMAIL_API_KEY_CIPHER',
   'SMS_ACCESS_KEY_SECRET_CIPHER',
-  'TASK_RELAY_TOKEN_CIPHER',
 ] as const;
 
 /**
@@ -321,23 +317,17 @@ const envSchema = z.object({
   S3_PRI_ACCESS_KEY_ID: z.string().optional(),
   S3_PRI_SECRET_ACCESS_KEY: z.string().optional(),
 
-  // Notification (Email & SMS)
-  EMAIL_PROVIDER: z.string().default('brevo'),
-  EMAIL_API_KEY: z.string().optional(),
-  EMAIL_SENDER_EMAIL: z
-    .preprocess((val) => (typeof val === 'string' ? val.replace(/['"]/g, '').trim() : val), z.string().email())
-    .default('hai@topee.top'),
-  EMAIL_SENDER_NAME: z.string().default('Topee'),
+  // Notification (SMS)
   SMS_PROVIDER: z.string().default('aliyun'),
   SMS_ACCESS_KEY_ID: z.string().optional(),
   SMS_ACCESS_KEY_SECRET: z.string().optional(),
   SMS_SIGN_NAME: z.string().default('速通互联验证码'),
   SMS_TEMPLATE_CODE: z.string().default('100001'),
 
-  // Task Relay
-  TASK_RELAY_ENDPOINT: z.string().optional(),
-  TASK_RELAY_TOKEN: z.string().optional(),
-  TASK_RELAY_QUEUE_NAME: z.string().default('dream-queue-dev'),
+  // Delivery server (email / sms / push)
+  DELIVERY_ENDPOINT: z.string().optional(),
+  DELIVERY_PSK: z.string().optional(),
+  DELIVERY_TENANT_ID: z.string().optional(),
 
   // Telemetry
   TELEMETRY_PROVIDER: z.enum(['GCP', 'TENCENT', 'CONSOLE', 'LOCAL']).default('CONSOLE'),
@@ -403,9 +393,7 @@ function buildRawResolvedEnv(decryptedOverrides?: Map<string, string | undefined
     process.env.S3_PRI_FORCEPATHSTYLE ??
     pubForcePathStyle;
 
-  const emailApiKey = pickCipherOrResolve('EMAIL_API_KEY_CIPHER', 'EMAIL_API_KEY');
   const smsSecret = pickCipherOrResolve('SMS_ACCESS_KEY_SECRET_CIPHER', 'SMS_ACCESS_KEY_SECRET');
-  const taskRelayToken = pickCipherOrResolve('TASK_RELAY_TOKEN_CIPHER', 'TASK_RELAY_TOKEN');
 
   return {
     ...process.env,
@@ -429,9 +417,7 @@ function buildRawResolvedEnv(decryptedOverrides?: Map<string, string | undefined
     S3_PRI_FORCE_PATH_STYLE: priForcePathStyle,
     S3_PRI_ACCESS_KEY_ID: priAk,
     S3_PRI_SECRET_ACCESS_KEY: priSk,
-    EMAIL_API_KEY: emailApiKey,
     SMS_ACCESS_KEY_SECRET: smsSecret,
-    TASK_RELAY_TOKEN: taskRelayToken,
   };
 }
 
@@ -471,6 +457,12 @@ function finalizeConfig(rawEnv: Record<string, unknown>): AppConfig {
       );
       process.exit(1);
     }
+    if (!result.data.DELIVERY_ENDPOINT?.trim() || !result.data.DELIVERY_PSK?.trim()) {
+      console.error(
+        '[Config] FATAL: DELIVERY_ENDPOINT and DELIVERY_PSK are required in production.'
+      );
+      process.exit(1);
+    }
   }
 
   const resolvedPriBucket =
@@ -484,9 +476,6 @@ function finalizeConfig(rawEnv: Record<string, unknown>): AppConfig {
     S3_PRI_ENDPOINT: resolvedPriEndpoint,
   };
   process.env.DB_URL = config.DB_URL;
-  if (config.TASK_RELAY_TOKEN) {
-    process.env.TASK_RELAY_TOKEN = config.TASK_RELAY_TOKEN;
-  }
 
   if (config.NODE_ENV !== 'test') {
     console.log(`[Config] DB_URL ready: ${maskDbUrl(config.DB_URL)}`);

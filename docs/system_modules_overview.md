@@ -196,7 +196,7 @@ flowchart TD
 ### 模块四：三级消息通知分发网络 (Notification Network)
 
 - **模块代号**：`module4_notification`
-- **业务定位**：全链路多渠道家校沟通与超时未读升级兜底中心，依托 `@topeetop/notification-core` 与 `dream-worker`。
+- **业务定位**：全链路多渠道家校沟通与超时未读升级兜底中心，依托 `@topeetop/sse-core`（实时信令）与 `@topeetop/delivery-client`（邮件直发）。
 - **核心功能**：
   - **一级常规通知（仅站内信）**：课表生成、每周教师课酬节数单生成、学生档案留言板新公开回复。
   - **二级必达通知（站内信 + 超时兜底 Email）**：购课单确认、新排课成功、24h 之外常规请假/挪位。系统先发站内信，若超出未读超时阈值（默认 30 分钟），由 Worker 自动向家长绑定的通知邮箱补发 Email。
@@ -252,7 +252,7 @@ flowchart TD
 | **模块一：主数据** | `StudentProfileMapper`<br>`TeacherProfileMapper`<br>`ClassMapper`<br>`ProfileMessageMapper` | `StudentProfileController`<br>`TeacherProfileController`<br>`ClassController`<br>`ProfileMessageController` | 基础主数据清理 | 学员/教师/班级/留言板管理页面<br>TDesign 移动端适配 |
 | **模块二：购课单** | `CourseOrderMapper`<br>`CourseOrderService`<br>12.5%请假算法 | `CourseOrderController`<br>防呆金额强提醒拦截 | - | 购课表单与防呆强提醒弹窗<br>积分明细列表 |
 | **模块三：排班日历** | `TimeslotMapper`<br>`TimeslotLeaveMapper`<br>`TimeslotTransferMapper`<br>`TimeslotScheduleService`<br>`TimeslotAttendanceService`<br>`TimeslotTransferService` | `CalendarController`<br>`ScheduleController`<br>`AttendanceController`<br>`TransferController` | - | 7 色智能排课日历网格<br>代课双视角渲染<br>跨家长转让检索弹窗 |
-| **模块四：通知网络** | 站内信与邮件分发客户端集成 (`@topeetop/notification-core`) | 业务触发点透传通知事件 | 超时 30 分钟未读兜底邮件轮询 Job | 顶部未读站内信红点抽屉<br>邮件接收状态标记 |
+| **模块四：通知网络** | 站内信与邮件分发客户端集成 (`@topeetop/sse-core` + `@topeetop/delivery-client`) | 业务触发点透传通知事件 | 超时 30 分钟未读兜底邮件轮询 Job | 顶部未读站内信红点抽屉<br>邮件接收状态标记 |
 | **模块五：财务分账** | `TransferOrderMapper`<br>`SettlementMapper`<br>小班课自负盈亏公式计算器 | `TransferOrderController`<br>`SettlementController` | 凌晨 02:00 自动结课 Job<br>周末周结单跑批 Job | 班长转账交割看板<br>教师周课酬只出节数单<br>平台工具费报表 |
 
 ---

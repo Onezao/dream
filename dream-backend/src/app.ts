@@ -6,7 +6,8 @@ import cors from '@fastify/cors';
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from 'fastify-type-provider-zod';
 import { ApiError, initializeDatabase, closePool } from '@topeetop/shared-core';
 import { maskPII, telemetryContext } from '@topeetop/telemetry-core';
-import type { NotificationManager } from '@topeetop/notification-core';
+import type { SseManager } from '@topeetop/sse-core';
+import { DeliveryClient } from '@topeetop/delivery-client';
 import {
   AccountLifecycleService,
   AdminGovernanceService,
@@ -31,6 +32,7 @@ import {
   CoursewareUsagePort,
   CreditDeductionOrderSliceMapper,
   CreditDeductionService,
+  DeliveryNotificationEmailSender,
   EntityStateLogMapper,
   FileAccessGuardPort,
   FileStorageService,
@@ -42,6 +44,7 @@ import {
   MonitorHandoverWorkflow,
   MonitorService,
   NotificationCenterService,
+  NotificationMapper,
   OperationRecordMapper,
   OpsCapsulePort,
   ParentHomeFeedPort,
@@ -82,6 +85,7 @@ import { setIdentityContextService } from './middlewares/auth.middleware.js';
 import { createDefaultFileStorageService } from './controllers/FileController.js';
 import { NotificationRoleInvalidationNotifier } from './adapters/roleInvalidation.notifier.js';
 import { NotificationSseAdapter } from './adapters/notificationSse.adapter.js';
+import { AuthAccountAdapter } from './adapters/authAccount.adapter.js';
 import {
   authenticatedUserFileGuard,
   createDreamFileAccessGuard,
@@ -312,9 +316,9 @@ export async function buildApp(options?: BuildAppOptions) {
     });
   });
 
-  // 7. 挂载 @topeetop/notification-core SSE 插件与 @topeetop/auth-core 认证/JWKS 插件
+  // 7. 挂载 @topeetop/sse-core SSE 插件与 @topeetop/auth-core 认证/JWKS 插件
   const jwtProvider = createJwtProviderFromConfig(config);
-  let notificationManager: NotificationManager | null = null;
+  let sseManager: SseManager | null = null;
 
   const shouldMountNotification =
     options?.mountNotificationPlugin ??
@@ -323,7 +327,7 @@ export async function buildApp(options?: BuildAppOptions) {
     const infra = await registerNotificationPlugin(app, config, jwtProvider, {
       skipPollerInit: options?.skipDbInit || config.NODE_ENV === 'test',
     });
-    notificationManager = infra.notificationManager;
+    sseManager = infra.sseManager;
   }
 
   const shouldMountAuthPlugin =
@@ -331,19 +335,28 @@ export async function buildApp(options?: BuildAppOptions) {
     (config.MOUNT_AUTH_PLUGIN && config.NODE_ENV !== 'test' && !options?.skipDbInit);
 
   if (shouldMountAuthPlugin) {
-    await registerAuthCorePlugin(app, config, notificationManager ?? undefined);
+    await registerAuthCorePlugin(app, config, sseManager ?? undefined);
   } else if (jwtProvider) {
     decorateJwtContainer(app, jwtProvider);
   }
 
-  const roleInvalidationNotifier = new NotificationRoleInvalidationNotifier(
-    () => notificationManager
-  );
-  const notificationSseAdapter = new NotificationSseAdapter(() => notificationManager);
+  const roleInvalidationNotifier = new NotificationRoleInvalidationNotifier(() => sseManager);
+  const notificationSseAdapter = new NotificationSseAdapter(() => sseManager);
+  const deliveryClient =
+    config.DELIVERY_ENDPOINT?.trim() && config.DELIVERY_PSK?.trim()
+      ? new DeliveryClient(config.DELIVERY_ENDPOINT.trim(), config.DELIVERY_PSK.trim())
+      : null;
+  const deliveryEmailSender = new DeliveryNotificationEmailSender({
+    deliveryClient,
+    notificationMapper: new NotificationMapper(),
+    authAccountPort: options?.accountLookupPort ?? new AuthAccountAdapter(),
+    logger: console,
+  });
   const notificationCenterService =
     options?.notificationCenterService ??
     new NotificationCenterService({
       sseDispatcher: notificationSseAdapter,
+      emailSender: deliveryEmailSender,
     });
 
   // 7.1 跨模块真实适配器装配 (Composition Root Cross-Module Wiring)

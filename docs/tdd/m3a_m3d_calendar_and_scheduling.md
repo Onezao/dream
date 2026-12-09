@@ -66,7 +66,7 @@ Dream 教务排班与分账系统以**最小课次 TS (`dream.timeslots`)** 为�
 - **请假/挪位/代课/考勤异常/退回补生细则**：由独立 TDD `m3b_attendance_and_substitution.md` 管辖（M3A 仅提供动作抽屉入口及调用其 Service/API，本 TDD 仅定义 M3A 抽屉与 TS 撤排/覆盖的边界接口）。
 - **购课单创建、改单定价、确认收款与清退计算**：由已定稿 [M2 TDD](./m2_orders_and_deductions.md) 管辖。
 - **周课酬单与周转账单跑批**：由 `m5_finance_and_settlement.md` 管辖。
-- **站内信 SSE 推送底座与邮件模板渲染**：由 `m0_m4_realtime_badges_and_sse.md` 管辖（本模块仅在事务提交后通过 `@topeetop/notification-core` / `M4NotificationPort` 投递合并通知）。
+- **站内信 SSE 推送底座与邮件模板渲染**：由 `m0_m4_realtime_badges_and_sse.md` 管辖（本模块仅在事务提交后通过 `@topeetop/sse-core` / `M4NotificationPort` 投递合并通知）。
 
 ---
 

@@ -6,8 +6,8 @@ import {
   computeNotificationContentHash,
   NotificationCenterService,
   NotificationMapper,
-  type EmailTaskDispatcherPort,
   type NotificationDispatchItem,
+  type NotificationEmailSenderPort,
   type NotificationRecord,
   type SseSignalDispatcherPort,
   type TargetEntityResolutionPort,
@@ -73,7 +73,7 @@ function buildDispatchItem(
 
 function createServiceWithMocks(options?: {
   sseDispatcher?: SseSignalDispatcherPort;
-  emailDispatcher?: EmailTaskDispatcherPort;
+  emailSender?: NotificationEmailSenderPort;
   targetResolver?: TargetEntityResolutionPort;
 }) {
   const mapper = {
@@ -101,7 +101,7 @@ function createServiceWithMocks(options?: {
   const service = new NotificationCenterService({
     notificationMapper: mapper,
     sseDispatcher: options?.sseDispatcher,
-    emailDispatcher: options?.emailDispatcher,
+    emailSender: options?.emailSender,
     targetResolver: options?.targetResolver,
   });
 
@@ -199,10 +199,10 @@ describe('NotificationCenterService', () => {
     const sseDispatcher: SseSignalDispatcherPort = {
       dispatchBadgeSync: jest.fn(async () => undefined),
     };
-    const emailDispatcher: EmailTaskDispatcherPort = {
-      dispatchNotificationEmail: jest.fn(async () => undefined),
+    const emailSender: NotificationEmailSenderPort = {
+      sendNotificationEmail: jest.fn(async () => undefined),
     };
-    const { service, mapper } = createServiceWithMocks({ sseDispatcher, emailDispatcher });
+    const { service, mapper } = createServiceWithMocks({ sseDispatcher, emailSender });
     const client = createMockClient();
 
     mapper.insertNotificationInTx.mockResolvedValueOnce(
@@ -222,11 +222,10 @@ describe('NotificationCenterService', () => {
     expect(handle.flushed).toBe(true);
     expect(sseDispatcher.dispatchBadgeSync).toHaveBeenCalledTimes(1);
     expect(sseDispatcher.dispatchBadgeSync).toHaveBeenCalledWith(['acc000000001']);
-    expect(emailDispatcher.dispatchNotificationEmail).toHaveBeenCalledTimes(1);
-    expect(emailDispatcher.dispatchNotificationEmail).toHaveBeenCalledWith({
+    expect(emailSender.sendNotificationEmail).toHaveBeenCalledTimes(1);
+    expect(emailSender.sendNotificationEmail).toHaveBeenCalledWith({
       notificationId: 'ntcEmail0001',
       recipientAccountId: 'acc000000001',
-      idempotencyKey: 'notif-email-ntcEmail0001',
     });
     expect(mapper.markDispatched).toHaveBeenCalledTimes(1);
     expect(mapper.markDispatched).toHaveBeenCalledWith(['ntcEmail0001']);

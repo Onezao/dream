@@ -12,22 +12,11 @@ import type {
   JobRegistry,
   TaskRelaySyncPort,
 } from '../scheduler.js';
-import {
-  createSendNotificationEmailHandler,
-  SendNotificationEmailPayloadSchema,
-  type SendNotificationEmailPayload,
-  type SendNotificationEmailResult,
-} from '../jobs/sendNotificationEmail.job.js';
-
-export type SendNotificationEmailHandler = (
-  payload: SendNotificationEmailPayload
-) => Promise<SendNotificationEmailResult>;
 
 export interface InternalJobsRoutesDeps {
   registry: JobRegistry;
   inboundSecret: string;
   relayClient?: Pick<TaskRelaySyncPort, 'completeTask'> | null;
-  sendNotificationEmailHandler?: SendNotificationEmailHandler;
 }
 
 function readSingleHeader(raw: string | string[] | undefined): string | undefined {
@@ -47,7 +36,7 @@ async function runAsyncCallbackJob(
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     try {
-      await relayClient.completeTask(taskId, 'FAILURE', { error: message });
+      await relayClient.completeTask(taskId, 'EXHAUSTED', { error: message });
     } catch (cbErr: unknown) {
       console.error(
         `[InternalJobs] Failed to report async callback failure for task ${taskId}:`,
@@ -64,31 +53,6 @@ export async function registerInternalJobsRoutes(
   app: FastifyInstance,
   deps: InternalJobsRoutesDeps
 ): Promise<void> {
-  const emailHandler =
-    deps.sendNotificationEmailHandler ?? createSendNotificationEmailHandler();
-
-  app.post('/internal/jobs/send-notification-email', async (request, reply) => {
-    const token = readSingleHeader(request.headers[TASK_RELAY_HEADER_KEYS.TOKEN]);
-    if (!TaskRelayDispatcher.verifyTaskRelaySignature(token, deps.inboundSecret)) {
-      return reply.code(401).send({ error: 'UNAUTHORIZED_TASK_RELAY_TOKEN' });
-    }
-
-    const parsed = SendNotificationEmailPayloadSchema.safeParse(request.body ?? {});
-    if (!parsed.success) {
-      return reply.code(400).send({
-        error: 'VALIDATION_ERROR',
-        details: parsed.error.flatten(),
-      });
-    }
-
-    const result = await emailHandler(parsed.data);
-    return reply.code(200).send({
-      ok: true,
-      jobKey: 'send-notification-email',
-      result,
-    });
-  });
-
   app.post<{ Params: { jobKey: string } }>(
     '/internal/jobs/:jobKey',
     async (request, reply) => {

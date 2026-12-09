@@ -12,7 +12,7 @@
   - `GET /health` — 健康检查（返回 `{ status: "ok", service: "dream-backend", timestamp }`）
   - `/api/dream/v1/*` — 教务排班、课酬、分账与文件签名接口
   - `/api/auth/v1/*` & `/api/auth/.well-known/*` — `@topeetop/auth-core` 认证与 JWKS 插件
-  - `/api/notification/v1/*` — `@topeetop/notification-core` 站内通知与 SSE 插件
+  - `/api/notification/v1/*` — `@topeetop/sse-core` 站内通知与 SSE 插件
 
 ---
 
@@ -49,10 +49,9 @@
 | `S3_PRI_ENDPOINT` | `https://cos.ap-guangzhou.myqcloud.com` | 私有桶 COS S3 Endpoint |
 | `S3_PRI_ACCESS_KEY_ID_CIPHER` | `encrypted-pri-ak` | 私有桶 SecretId 密文 |
 | `S3_PRI_SECRET_ACCESS_KEY_CIPHER` | `encrypted-pri-sk` | 私有桶 SecretKey 密文 |
-| `EMAIL_PROVIDER` / `EMAIL_API_KEY_CIPHER` | `brevo` / `encrypted-key` | 邮件发送服务配置 |
-| `EMAIL_SENDER_EMAIL` / `EMAIL_SENDER_NAME` | `noreply@topee.top` / `Dream` | 发件人信息 |
 | `SMS_PROVIDER` / `SMS_ACCESS_KEY_ID` / `SMS_ACCESS_KEY_SECRET_CIPHER` | `aliyun` / `...` | 短信验证码服务配置 |
-| `TASK_RELAY_ENDPOINT` / `TASK_RELAY_TOKEN_CIPHER` | `https://...` / `encrypted` | 异步任务调度配置 |
+| `DELIVERY_ENDPOINT` / `DELIVERY_PSK` | `https://delivery.topee.top` / `encrypted` | delivery-server 邮件/短信发送配置（生产必填） |
+| `DELIVERY_TENANT_ID` | `dream` | delivery-server 租户标识（可选） |
 | `TELEMETRY_PROVIDER` | `TENCENT` | 云原生结构化日志输出 |
 
 ---

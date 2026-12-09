@@ -393,7 +393,7 @@ WHERE trial_contact IS NOT NULL AND contact_info = '';
   - 所有档案字段修改审计（如修改小名、年龄、性别、**联系方式**、**ClassIn 二维码**、`Student Note`、作息偏好）统一调用 `AuditHelper.computeFieldDiff(before, after)`，仅在值实际改变时随主事务写入 `dream.audit_logs`；
   - 媒体预签名直传统一委托 `FileStorageService`：学员头像使用公开 `bizType: 'student_avatar'`，**学员 ClassIn 二维码使用私有 `bizType: 'student_classin_qr'`（`private/dream/students/qr`，`allowedMimeTypes: ['image/webp']`，`maxSizeBytes: 1MB`，经 `FileAccessGuardPort` 校验所属家长/动态关联班长/管理员权限后签发短时效私有读 URL）**；
   - 超时归档天数读取 `SystemConfigService.get('trial_profile_archive_days', 30)`（整点分钟缓存）。
-- **每日试课超时归档 Cron**：在 [dream-worker/src/scheduler.ts](../../dream-worker/src/scheduler.ts) 注册 TaskRelay Cron `dream:trial-student-expiry`（**`30 2 * * *`**，`timezone: 'Asia/Shanghai'`，每日 `02:30` 紧跟 `02:00` 结课批处理之后由 TaskRelay 投递 `POST /internal/jobs/trial-student-expiry`，以 `x-relay-scheduled-time` 作为参考时间）：
+- **每日试课超时归档 Cron**：周期任务 `dream:trial-student-expiry`（**`30 2 * * *`**，`timezone: 'Asia/Shanghai'`，每日 `02:30` 紧跟 `02:00` 结课批处理之后）静态声明于 [deploy/cron-scheduler/cron-jobs.json](../../deploy/cron-scheduler/cron-jobs.json)，由 `cron-scheduler-server` 驱动；`dream-worker` 仅承载 `POST /internal/jobs/trial-student-expiry` HTTP 端点，以 `x-relay-scheduled-time` 作为参考时间，异步任务返回 `202` 后调用 `completeTask`：
   0. **Fail-Closed 守卫**：若 `!studentAssetCheckPort.isReady()`（`M2A/M3A/M1C` 真实表尚未全部接入），直接跳过本次跑批并输出警告日志，严禁空门卫放行误归档；
   1. 检索 `status = 'UNBOUND' AND deleted_at IS NULL` 的试课档案；
   2. 以平台运营时区（`Asia/Shanghai`）计算起算基准自然日（**严格对齐 `PRD AC-1A-18` 滑动基准**）：若存在新产生的 `last_trial_ts_settled_at`（且晚于 `reactivated_at`）取其自然日；否则取 `COALESCE(reactivated_at, created_at)` 所在自然日；

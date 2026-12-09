@@ -12,6 +12,7 @@ Dream 采用 **“动静分离 + EdgeOne 边缘路由收敛 + Serverless 零安�
 | **`dream-frontend`** | 腾讯云 COS + EdgeOne (`dream.engtop.top`) | [dream-frontend/DEPLOY-README.md](./dream-frontend/DEPLOY-README.md) |
 | **`dream-backend`** | 腾讯云 SCF Web Function (`PORT=9000`) | [dream-backend/DEPLOY-README.md](./dream-backend/DEPLOY-README.md) |
 | **`dream-worker`** | 腾讯云 SCF Web Function（独立函数 URL） | [dream-worker/DEPLOY-README.md](./dream-worker/DEPLOY-README.md) |
+| **`cron-scheduler-server` 配置** | TaskRelay V2 服务端静态配置 | [cron-scheduler/README.md](./cron-scheduler/README.md)（`cron-jobs.json` / `tenants.json` / `queues.json`） |
 | **工程规范审计脚本** | CI / 发布前门禁校验 | [scripts/audit-conventions.sh](./scripts/audit-conventions.sh) |
 
 ---
@@ -29,7 +30,7 @@ Dream 采用 **“动静分离 + EdgeOne 边缘路由收敛 + Serverless 零安�
 - **私有凭证桶 `dream-private-1252740990`（`ap-guangzhou`）**：
   - 存放转账凭证、清退单据等**隐私受保护文件**，**不绑定公网域名**，仅允许 `dream-backend` 签发短期预签名 URL（`S3_PRI_*`）进行授权读写。
 - **`dream-worker` 独立函数 URL (`WORKER_PUBLIC_BASE_URL`)**：
-  - **不挂载在 `dream.engtop.top` 下**，仅通过腾讯云 SCF 自带 Function URL 接收 TaskRelay 的 `/internal/jobs/:jobKey` 与 `/internal/jobs/send-notification-email` 回调（由 `TASK_RELAY_INBOUND_SECRET` 验签）。
+  - **不挂载在 `dream.engtop.top` 下**，仅通过腾讯云 SCF 自带 Function URL 接收 TaskRelay 的 `/internal/jobs/:jobKey` 回调（由 `TASK_RELAY_INBOUND_SECRET` 验签）。
   - `dream-worker` **无任何 S3 / COS 依赖**。
 
 ---

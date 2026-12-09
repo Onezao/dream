@@ -67,12 +67,12 @@ export async function fetchHomeBadges(
   return res as HomeBadgesDto;
 }
 
-export async function fetchNotificationTicket(): Promise<string> {
+export async function fetchNotificationTicket(since?: string): Promise<string> {
   const res = await request<ApiResponse<{ ticket: string }> | { ticket: string }>(
     '/api/notification/v1/ticket',
     {
       method: 'POST',
-      body: JSON.stringify({}),
+      body: JSON.stringify(since ? { since } : {}),
     }
   );
   if (res && typeof res === 'object' && 'data' in res && res.data?.ticket) {

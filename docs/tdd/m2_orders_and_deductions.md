@@ -43,7 +43,7 @@ M2 是 Dream 的**资金入口与课次资产生成层**：M2A 负责把线下�
 ### ✅ 本期必须交付 (In Scope - V1)
 1. **数据库迁移** `db-schema/migration_v010_m2_orders_and_deductions.sql` 及增量索引迁移 **`db-schema/migration_v017_m2a_student_search_verification.sql`**：见 §4.5。
 2. **`dream-core`**：`L1` Mapper（一表一 Mapper，继承 `BaseMapper` + DI，扩展 `StudentProfileMapper.searchOrderCandidatesByNickname` 与 `CourseOrderMapper.findLatestPaidOneOnOneByStudent`）、`L2 orders/` 服务（`CourseOrderService` 含学员受控检索与单学员选中核验、`AutoRenewalService`、`CreditReallocationService`、`CreditDeductionService`）、`L5` 工作流扩展（`AutoRenewalBatchWorkflow`、`ClassDissolveWorkflow` 接线）与适配器。
-3. **`dream-backend`**：`/api/dream/v1/orders/*`（含 `/orders/student-candidates` 与 `/orders/students/:studentId/verification-summary`）、`/api/dream/v1/deductions/*` 路由；**`dream-worker`**：TaskRelay Cron 注册与 `/internal/jobs/*` 执行器。
+3. **`dream-backend`**：`/api/dream/v1/orders/*`（含 `/orders/student-candidates` 与 `/orders/students/:studentId/verification-summary`）、`/api/dream/v1/deductions/*` 路由；**`dream-worker`**：周期任务静态声明于 `deploy/cron-scheduler/cron-jobs.json`（由 `cron-scheduler-server` 驱动），仅承载 `/internal/jobs/*` HTTP 执行端点并对返回 `202` 的异步任务调用 `completeTask`。
 4. **`dream-frontend`**：班长/管理员购课单列表与新建/改单/收款/划转/清退弹窗（含 1v1 学员选择器默认无兜底、≥3 字符规范英文名检索与选中核对区），家长「我的购课单」，均对位 `prototype/m2a_course_orders.html`、`prototype/m2b_refund_orders.html`。
 
 ### ❌ 本期明确不做 (Out of Scope - V1)
@@ -628,10 +628,10 @@ SELECT indexname FROM pg_indexes WHERE schemaname='dream' AND indexname IN
 
 | 任务 | 机制 | 规格 |
 |---|---|---|
-| 周一自动续费出单 | TaskRelay `saveCron`，`30 8 * * 1` | `timezone: 'Asia/Shanghai'`，`misfirePolicy: 'RUN_ONCE'`；`dream-worker` 经 `verifyTaskRelaySignature` 验签，以 `x-relay-scheduled-time` 为逻辑日期；单候选独立事务，失败不影响其余 |
-| 临期催办 / 逾期作废 / 豁免急核 | TaskRelay `saveCron`，`*/10 * * * *` | 逾期截点详见 §4.3.4a：基于 `reserveHolds` **实际返回 `reservedSlots`** 计算（有预占时 1v1 取 `min(earliestHoldStart-24h, 新轮周一 01:00 UTC+8)`、小班 `T-24h`；`reservedSlots` 为空即 `0/4` 全冲突或 Port 未就绪时均取「新轮首日前一日周日 `00:00:00 UTC+8`」，临期催办为周六 `00:00 UTC+8`）；事务内先 `FOR UPDATE` 锁单复核仍 `PENDING_CONFIRM` 且无凭证才作废，当 `ScheduleHoldPort.isReady()` 时幂等调用 `releaseHolds` |
+| 周一自动续费出单 | `cron-jobs.json`（`cron-scheduler-server`），`30 8 * * 1` | `timezone: 'Asia/Shanghai'`；`dream-worker` 经 `verifyTaskRelaySignature` 验签，以 `x-relay-scheduled-time` 为逻辑日期；单候选独立事务，失败不影响其余 |
+| 临期催办 / 逾期作废 / 豁免急核 | `cron-jobs.json`（`cron-scheduler-server`），`*/10 * * * *` | 逾期截点详见 §4.3.4a：基于 `reserveHolds` **实际返回 `reservedSlots`** 计算（有预占时 1v1 取 `min(earliestHoldStart-24h, 新轮周一 01:00 UTC+8)`、小班 `T-24h`；`reservedSlots` 为空即 `0/4` 全冲突或 Port 未就绪时均取「新轮首日前一日周日 `00:00:00 UTC+8`」，临期催办为周六 `00:00 UTC+8`）；事务内先 `FOR UPDATE` 锁单复核仍 `PENDING_CONFIRM` 且无凭证才作废，当 `ScheduleHoldPort.isReady()` 时幂等调用 `releaseHolds` |
 | 清退 `72h` 异议窗口 | 不设定时任务 | 提交异议时服务端以 `created_at + 72h` 与 `NOW()` 比较，过期返回 `DISPUTE_WINDOW_EXPIRED` |
-| 通知与 Email | `M4NotificationPort`（`enqueueInTx` + `flushPostCommit`，`NotificationManager` Brevo + TaskRelay） | M4 站内卡与主事务同事务落盘（`PENDING_DISPATCH`）；SSE 与 Email 在**事务提交成功后**经 `flushPostCommit` 异步投递（及 5m 对账扫描兜底；M4 落地前过渡期桩记录 warn 跳过）；小班单严禁向任何家长发送 |
+| 通知与 Email | `M4NotificationPort`（`enqueueInTx` + `flushPostCommit`，`DeliveryClient` fire-and-forget） | M4 站内卡与主事务同事务落盘（`PENDING_DISPATCH`）；SSE 与 Email 在**事务提交成功后**经 `flushPostCommit` 异步投递（SSE 走 `SseHub`，Email 经 `DeliveryClient` 直发 delivery-server；及 5m 对账扫描兜底；M4 落地前过渡期桩记录 warn 跳过）；小班单严禁向任何家长发送 |
 
 严禁 `node-cron`、`setInterval`、裸定时器。
 
@@ -685,7 +685,7 @@ SELECT indexname FROM pg_indexes WHERE schemaname='dream' AND indexname IN
 ### 7.2 监控、告警与回滚预案
 - **黄金指标**：确认收款耗时与失败率、`ORDER_STATE_CHANGED` / `INSUFFICIENT_UNSCHEDULED_LESSONS` 突增、自动续费 Job 候选数/出单数/跳过数/失败数、逾期扫描作废数与豁免急核数、清退 `isAdminFallback` 占比与异议数、`GUARD_NOT_READY` 频次、Σ 快照恒等式校验失败（应恒为 0）。
 - **告警**：Σ 恒等式失败或自动续费 Job 连续两次失败即时告警。
-- **回滚预案**：保留 `migration_v010` 表与流转日志（财务凭据，严禁 `DROP TABLE`）；故障时回滚 `dream-backend` / `dream-worker` / `dream-frontend` 镜像，并在 TaskRelay 暂停两个 Cron；已落盘订单与 TS 只读保留，由人工经 M2B 流程处理。
+- **回滚预案**：保留 `migration_v010` 表与流转日志（财务凭据，严禁 `DROP TABLE`）；故障时回滚 `dream-backend` / `dream-worker` / `dream-frontend` 镜像，并在 `cron-scheduler-server` 暂停两个 Cron；已落盘订单与 TS 只读保留，由人工经 M2B 流程处理。
 
 ---
 
@@ -696,7 +696,7 @@ SELECT indexname FROM pg_indexes WHERE schemaname='dream' AND indexname IN
 | **分层与 Mapper 隔离** | C-S-M；一表一 Mapper；DI；跨模块写收敛 L5 | 9 张表各有 Mapper；解散/续费/认领收敛 L5；对 M3/M4 仅依赖 Port | 通过 |
 | **ID 与 Schema** | `dream.` 前缀；`VARCHAR(12)` 短 ID；财务表不物理删 | 全部 DDL 满足；`generateShortUuid()`；无 `deleted_at` 软删（财务只读留存） | 通过 |
 | **缓存选型** | 列表 C/D 分档；写操作 L4；整点分钟缓存 | 订单 Pattern C；清退 Pattern D1；写全 L4；价位字典整点分钟缓存 | 通过 |
-| **异步与定时** | 统一 TaskRelay；禁 `node-cron`/`setInterval` | 两个 Cron 由 `dream-worker` 注册；Email 提交后异步 | 通过 |
+| **异步与定时** | 统一 TaskRelay V2 + `cron-scheduler-server`；禁 `node-cron`/`setInterval` | 两个 Cron 静态登记于 `cron-jobs.json`；Email 提交后经 `DeliveryClient` 直发 | 通过 |
 | **文件与媒体** | S3 预签名 PUT；私有凭证不走公开域名 | 复用 `order_payment_proof` / `refund_proof`；key 前缀 CHECK 约束 | 通过 |
 | **安全与语言中立** | IDOR、验活、`dream-core` 零中文 | 英文 `ApiError` + 大写错误码；家长 DTO 裁剪 | 通过 |
 | **前端规范** | 100% Tailwind；复用 `components/ui`；`audit:ui` | 见 §4.6 | 通过（待编码后以 `audit:ui` 实测） |

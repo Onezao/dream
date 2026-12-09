@@ -33,17 +33,17 @@ V1 阶段已完成 JWKS 无状态验签、`IdentityContextService`（0–60 秒�
   - 缺乏管理员名单查询、精准 Email 检索、增设/复用恢复、改名、并发安全撤销（确保剩余 $\ge 1$ 名账号正常的在任管理员）与撤销后实时降级目标在线管理端视图的 API；
   - 缺乏账号注销前的跨模块清零前置校验（M1A 正式在读数 `== 0`、M1B 无在职/交接冻结班长或待离职老师、M0A 无在任管理员身份）及静默合规留痕机制。
 - **生产级发信、媒体直传与端侧体验断点**：
-  - 既有 `authCore.plugin.ts` 的 `notificationAdapter.sendEmail` 仍为开发态 mock 占位（生产环境直接抛错），尚未接入 `@topeetop/notification-core` + `@topeetop/task-relay-client`；
+  - 既有 `authCore.plugin.ts` 的 `notificationAdapter.sendEmail` 仍为开发态 mock 占位（生产环境直接抛错），尚未接入 `@topeetop/sse-core` + `@topeetop/delivery-client`；
   - 全角色统一【修改登录密码】/【安全换绑邮箱】独立二级页、管理员 `ⓘ` 折叠应急恢复说明、L3 缓存清理与登出隔离及防遮挡外壳规范需固化为可执行前端契约。
 
 ### 2.2 为什么必须现在解决？
 - **业务驱动**：M5A/M5B/M2B/M1B 已全部对齐“唯一永久主管理员独占资金终审、老师发薪与管理员增撤”的治理模型，若 M0A 数据模型与中间件守卫不先行封板，下游财务与教务模块无法落地一致的权限门禁。
-- **技术驱动**：统一收口 `requirePermanentMasterAdmin`、`verifyActiveAccount`、`dream.audit_logs`、账号精确查验端口与 `auth-core` TaskRelay 发信，避免下游模块重复造轮子或破坏 Mapper 隔离红线。
+- **技术驱动**：统一收口 `requirePermanentMasterAdmin`、`verifyActiveAccount`、`dream.audit_logs`、账号精确查验端口与 `auth-core` DeliveryClient 发信，避免下游模块重复造轮子或破坏 Mapper 隔离红线。
 
 ### 2.3 不解决的代价 (Impact of NOT Solving)
 - 若缺乏数据库级唯一约束与并发撤销锁，多窗口并发操作可能导致全平台可用管理员归零（锁死系统）或出现多名主管理员互相撤销；
 - 若账号注销未做跨模块前置清零拦截，将产生孤儿在读学员、未交接班长资金池或无人接管的在任管理员；
-- 若 `authCore.plugin.ts` 发信未切至 Notification + TaskRelay，生产环境注册、找回密码与安全换绑验证码将全面不可用。
+- 若 `authCore.plugin.ts` 发信未切至 SSE + Delivery，生产环境注册、找回密码与安全换绑验证码将全面不可用。
 
 ---
 
@@ -58,7 +58,7 @@ V1 阶段已完成 JWKS 无状态验签、`IdentityContextService`（0–60 秒�
    - 提供 `/api/dream/v1/admin/admins`（只读名单 + Mode A 客户端检索/排序）、`POST /lookup`（精准 Email 查验防枚举）、`POST /`（增设/复用恢复）、`PATCH /:id`（改名）、`POST /:id/revoke`（并发锁防清零撤销 + 立即失效缓存 + SSE 推送降级）；
    - 明确受控运维 CLI 初始化与极端失联应急恢复机制（无前端摘除/移交入口）；
 5. **[V1.1 新增] 账号注销跨模块前置清零防线 (`POST /api/dream/v1/me/deactivate`)**：单事务校验 M1A/M1B/M0A 全清零后停用账号登录权限并长期保留历史单据与档案；
-6. **[V1.1 新增] 生产级发信、头像直传与风控参数闭环**：`authCore.plugin.ts` 对接 `NotificationManager`（TaskRelay 异步投递）；明确登录/注册/验证码/换绑参数配置；头像经 S3 预签名 `PUT` 浏览器端转 WebP 直传；
+6. **[V1.1 新增] 生产级发信、头像直传与风控参数闭环**：`authCore.plugin.ts` 对接 `DeliveryClient`（fire-and-forget 直发 delivery-server）；明确登录/注册/验证码/换绑参数配置；头像经 S3 预签名 `PUT` 浏览器端转 WebP 直传；
 7. **[V1.1 升级] 前端统一应用外壳、二级安全页与缓存隔离 (`dream-frontend`)**：HTTP `isRefreshing` + `failedQueue` 并发续期、全角色统一【修改登录密码】/【安全换绑邮箱】/【账号安全中心】独立二级页、管理员管理页（`ⓘ` 折叠说明、零审计日志外显）、L3 清理缓存不掉线与登出清空隔离、零技术词汇双语错误码映射。
 8. **[V1.2 新增] 注册昵称采集与账号昵称上下文**：
    - 注册表单在 Email / 验证码 / 密码之外新增 **昵称（Nickname）** 字段，必填，`trim` 后长度 **1–30 个 Unicode 字符**；
@@ -96,7 +96,7 @@ V1 阶段已完成 JWKS 无状态验签、`IdentityContextService`（0–60 秒�
     - 收到 SSE `ROLE_CONTEXT_INVALIDATED` 事件时立即重新拉取 `/api/dream/v1/me/context`；若当前处于 `/admin/*` 且 `effectiveRoles` 不再包含 `admin`，立即路由降级至新 `primaryRole` 首页（如 `/monitor/home`、`/teacher/home` 或 `/parent/home`）。
   - **错误码双语与去技术词红线**：前端 `apiError.ts` 按 `errors.<CODE>` 映射 `vue-i18n` 自然业务文案（严禁露出 `Break-Glass`、`冷启动`、`种子`、`令牌`、`会话`、`枚举`、`TTL`、`认证底座`、`审计日志` 等工程词）。
 - **中间件与控制器层 (`dream-backend` · Fastify + Zod Type Provider)**：
-  - **`authCore.plugin.ts`**：挂载 `createAuthFastifyPlugin`（`/api/auth/v1`，含 Zod v4 `safeParse` 适配）与 `createJwksFastifyPlugin`（`/api/auth/.well-known`）；**`notificationAdapter.sendEmail` 接入 `@topeetop/notification-core` 的 `NotificationManager`（启用 `relay` 走 `@topeetop/task-relay-client` 异步投递邮件验证码）**，消除生产发信阻塞与 mock 报错；
+  - **`authCore.plugin.ts`**：挂载 `createAuthFastifyPlugin`（`/api/auth/v1`，含 Zod v4 `safeParse` 适配）与 `createJwksFastifyPlugin`（`/api/auth/.well-known`）；**`notificationAdapter.sendEmail` 接入 `@topeetop/delivery-client` 的 `DeliveryClient`（`DELIVERY_ENDPOINT` / `DELIVERY_PSK`，fire-and-forget 直发邮件验证码）**，消除生产发信阻塞与 mock 报错；
   - **`authenticateAndResolveProfile`**：通过 `@topeetop/shared-core` `JwtAuthHook` 验签提取 `accountId`/`email`（测试占位 `LEGACY_TEST_MOCK_TOKENS` 仅限 `NODE_ENV === 'test'` 物理隔离），调用 `IdentityContextService` 注入 `request.identity`（常规走 `resolveRolesFromCache` 0 查库；携带 `X-Profile-Id` 走 `resolveContext` 校验归属）；
   - **`requireRole(allowedRoles)`**：基于 `request.identity.effectiveRoles` 拦截越权请求；
   - **`requirePermanentMasterAdmin`（V1.1 新增 · 跨模块复用）**：专用于 M0A 管理员增/改/撤、M2B `72h` 异议终审、M5A 转账单确认收款/驳回、M5B 老师周课酬单写与发薪确认；**强制绕过 60 秒内存缓存直查 `AdminAccountMapper.findActiveByAccountId` 验证 `isPermanentPrimary === true && status === 'ACTIVE'`**，并强制叠加 **`verifyActiveAccount`**（策略 B 调 `GET /api/auth/v1/user` 实时核验未被封禁/停用）；
@@ -110,8 +110,8 @@ V1 阶段已完成 JWKS 无状态验签、`IdentityContextService`（0–60 秒�
 - **数据访问层 (`dream-core/src/db/*Mapper.ts`)**：
   - 所有 SQL 100% 收敛至 `AdminAccountMapper`、`AuditLogMapper`（V1.1 新增）、`MonitorProfileMapper`、`TeacherProfileMapper`、`StudentProfileMapper`、`UserPreferenceMapper`，统一继承 `BaseMapper` 并通过构造函数 DI 注入 `DatabaseService`，显式声明 `dream.` 前缀，主键全部采用 12 位短 ID (`generateShortUuid()`)。
 - **实时推送与异步投递层（对齐 `TDD_STANDARDS.md §2.2 & §2.3`）**：
-  - 邮件验证码及安全通知经 `@topeetop/notification-core` `NotificationManager` 委托 `@topeetop/task-relay-client` 异步投递（Base64 Payload + `idempotencyKey` + `x-trace-id`）；
-  - 撤销普通管理员后通过 `@topeetop/notification-core`（`DbPollerManager` + `SseHub` + `createNotificationRouter` `/api/notification/v1`）向目标 `accountId` 推送轻量 `ROLE_CONTEXT_INVALIDATED` 事件，驱动前端立即刷新 `/me/context` 降级工作台视图。
+  - 邮件验证码及安全通知经 `@topeetop/delivery-client` `DeliveryClient` fire-and-forget 直发 delivery-server（`DELIVERY_ENDPOINT` / `DELIVERY_PSK`）；
+  - 撤销普通管理员后通过 `@topeetop/sse-core`（`DbPollerManager` + `SseHub` + `createSseFastifyPlugin` `/api/notification/v1`）向目标 `accountId` 推送轻量 `ROLE_CONTEXT_INVALIDATED` 事件，驱动前端立即刷新 `/me/context` 降级工作台视图。
 
 ### 4.2 四角色与永久主管理员权限判定矩阵 (Role & Master Admin Matrix)
 
@@ -413,7 +413,7 @@ ON dream.audit_logs (target_type, target_id, created_at DESC);
 | **Email 查验接口被滥用枚举全平台已注册用户** | 中 | 中 | `/api/dream/v1/admin/admins/lookup` 仅对唯一永久主管理员开放且叠加策略 B 验活与频控，仅接受完整精准 Email，严禁模糊搜索或返回未绑定普通用户列表，响应统一脱敏 `emailMasked` |
 | **昵称写入 auth-core 元数据失败 / 历史账号无昵称** | 低 | 中 | 注册昵称与 signup 同一次请求写入 `data.nickname`；`/me/context` 与 `GET /api/auth/v1/user` 双通道回填，缺失时依次回退 `username` 与前端默认称呼，绝不阻断登录、角色解析与工作台进入 |
 | **昵称超长或 Unicode 校验绕过导致 UI 溢出/XSS** | 低 | 低 | 注册页与个人中心编辑框统一 `trim` + 30 个 Unicode 字符上限并置 `maxlength`；后端 `authBodyPolicyHook` 在 `/signup` 与 `PUT /user` 写入前强制要求 1–30 字符且拒绝控制字符/零宽字符，`AuthAccountAdapter` 读取端再以 1–30 上限兜底（超限按 `null` 处理）；昵称仅作为纯文本字符串进入 DTO，前端使用 Vue 默认转义渲染（严禁 `v-html`），且不参与任何 SQL、鉴权或日志索引 |
-| **生产环境 `auth-core` 邮件验证码发送阻塞或失败** | 高 | 中 | 将 `authCore.plugin.ts` 的 `notificationAdapter.sendEmail` 接入 `@topeetop/notification-core` `NotificationManager`（配置 `relay` 走 TaskRelay 异步投递 + 幂等键 + 重试），严禁同步阻塞 HTTP 线程或生产留存 mock |
+| **生产环境 `auth-core` 邮件验证码发送阻塞或失败** | 高 | 中 | 将 `authCore.plugin.ts` 的 `notificationAdapter.sendEmail` 接入 `@topeetop/delivery-client` `DeliveryClient`（`DELIVERY_ENDPOINT` / `DELIVERY_PSK`，fire-and-forget 直发 delivery-server），严禁同步阻塞 HTTP 线程或生产留存 mock |
 
 ---
 
@@ -426,7 +426,7 @@ ON dream.audit_logs (target_type, target_id, created_at DESC);
 | **Phase 3: V1 鉴权与接口** | `dream-backend` | 挂载 `auth-core`、重构 `auth.middleware.ts`、`MeController`、`verifyActiveAccount` 守卫及集成测试 | @Backend | ✅ 已完成 | 1.5 天 |
 | **Phase 4: V1 前端集成** | `dream-frontend` | 登录/注册/找回/换绑基础页、并发 401 队列、`/me/context` 初始化与路由守卫及单测 | @Frontend | ✅ 已完成 | 2.5 天 |
 | **Phase 5: V1.1 治理表结构与核心服务** | `db-schema` + `dream-core` | 直接重写 `db-schema/schema.sql` 与 `seed_dev.sql`；升级 `AdminAccountMapper` / `IdentityContextService`（`isPermanentPrimary`）；新增 `AuditLogMapper`、`AdminGovernanceService`、`AccountLifecycleService` 及完整 DI 白盒单测 | @Backend | ✅ 已完成 | 2 天 |
-| **Phase 6: V1.1 路由守卫、发信与 SSE** | `dream-backend` | 新增 `requirePermanentMasterAdmin`、`AdminAccountController`（`/admin/admins/*`）、`MeController` 注销与头像预签名接口；`authCore.plugin.ts` 对接 `NotificationManager`（TaskRelay）；撤销接入 `SseHub` 降级推送；编写初始化与应急恢复 CLI 脚本及集成测试 | @Backend | ✅ 已完成 | 2 天 |
+| **Phase 6: V1.1 路由守卫、发信与 SSE** | `dream-backend` | 新增 `requirePermanentMasterAdmin`、`AdminAccountController`（`/admin/admins/*`）、`MeController` 注销与头像预签名接口；`authCore.plugin.ts` 对接 `DeliveryClient`；撤销接入 `SseHub` 降级推送；编写初始化与应急恢复 CLI 脚本及集成测试 | @Backend | ✅ 已完成 | 2 天 |
 | **Phase 7: V1.1 统一外壳与安全二级页** | `dream-frontend` | 统一全模块 `56–64px` 顶栏与 Email 顶部留白防遮挡；落地 `/account/change-password`、`/account/change-email`、`/account/security` 与 `/admin/admins`（Mode A 客户端搜索排序、普通管理员只读、`ⓘ` 应急说明浮层、零审计外显）；完善 L3 清理缓存不掉线、SSE 实时降级与零技术词双语错误码 | @Frontend | ✅ 已完成 | 2 天 |
 | **Phase 8: V1.2 注册昵称与账号上下文** | `dream-core` + `dream-backend` + `dream-frontend`（无 DB 迁移） | `AuthAccountSummary` 增加 `nickname`（适配器读 `raw_user_meta_data`）；`MeContextDto` 与 `/me/context` 输出 `nickname`；注册页新增必填昵称并随 `signup.data` 提交，`authBodyPolicyHook` 服务端强制校验并写入；个人中心改名改走 `data.nickname` 并刷新上下文；补齐 `IdentityContextService`/适配器/密码策略单测与前端注册/资料页单测 | @Backend / @Frontend | ✅ 已完成 | 0.5 天 |
 
@@ -446,7 +446,7 @@ ON dream.audit_logs (target_type, target_id, created_at DESC);
 - **核心黄金指标**：
   - `401/403` 异常突增告警（排查 JWKS 验签、并发换票误杀或越权探测）；
   - `GET /api/dream/v1/me/context` P99 延迟 `> 200ms` 或错误率 `> 1%` 告警；
-  - `verifyActiveAccount` 上游超时（`503 AUTH_SERVICE_UNAVAILABLE`）与 TaskRelay 邮件验证码投递失败率 `> 1%` 告警；
+  - `verifyActiveAccount` 上游超时（`503 AUTH_SERVICE_UNAVAILABLE`）与 `DeliveryClient` 邮件验证码投递失败率 `> 1%` 告警；
   - `ADMIN_REVOKED` / `MASTER_ADMIN_RECOVERY` / `ACCOUNT_DEACTIVATED` 触发内部运维安全通道告警（不面向前端展示）。
 - **全链路追踪**：统一经 `@topeetop/telemetry-core` 向 `stdout` 输出 JSON 结构化日志，透传 W3C `trace_id` 并同步落盘至 `dream.audit_logs.trace_id`，严禁明文输出凭据或原始邮箱。
 
@@ -470,7 +470,7 @@ ON dream.audit_logs (target_type, target_id, created_at DESC);
 | **服务端缓存选型** | 无定时器整点分钟内存缓存（`Math.floor(now() / 60_000)` + single-flight），Serverless 安全 | 角色目录缓存零 `setInterval`/`setTimeout`，含 `isPermanentPrimary` 字段，写操作后主动失效且高危守卫直查 DB | **通过** |
 | **端侧 PWA 四级缓存** | L2 存身份/偏好、L3 分区脱敏快照、L4 禁离线写、清理缓存不掉线、登出全清 | 明确 L2/L3/L4 边界，【清理缓存】仅清 L3 IndexedDB 留登录态，【退出登录】清 L2+L3 仅留 `dream_locale` | **通过** |
 | **列表排序与搜索选型** | 按 `TDD_STANDARDS.md §2.1` 四档选型 | 管理员名单总量极小，采用模式 A（服务端排好基准序、端侧 Pinia 0ms 检索筛选） | **通过** |
-| **异步任务与实时推送** | 优先 TaskRelay 异步发信；浏览器实时推送走 `@topeetop/notification-core` SSE | `authCore.plugin.ts` 接入 `NotificationManager`（TaskRelay）；撤销管理员走 `SseHub` 推送 `ROLE_CONTEXT_INVALIDATED` | **通过** |
+| **异步任务与实时推送** | 发信经 `@topeetop/delivery-client` fire-and-forget 直发；浏览器实时推送走 `@topeetop/sse-core` SSE | `authCore.plugin.ts` 接入 `DeliveryClient`；撤销管理员走 `SseHub` 推送 `ROLE_CONTEXT_INVALIDATED` | **通过** |
 | **文件与媒体直传** | S3 预签名 `PUT` + `vue-cropper` 交互裁切转 WebP 直传，公开/私密分桶 | 个人头像选图不限原图大小（JPG/PNG/WebP），前端经 `vue-cropper` 1:1 选取区域并缩放导出 `256×256` WebP（$\le 2\text{MB}$）直传公开头像前缀 | **通过** |
 | **认证解耦与安全检查** | 零 `auth-core` 角色依赖、IDOR 隔离、策略 B 实时验活、PII 双端脱敏、测试后门限定 `test` | 全部 6 项强制安全检查闭环，唯一永久主管理员受 DB 唯一索引 + 双重守卫硬保护 | **通过** |
 | **账号昵称归口** | 昵称属于 auth-core 自然人账号展示资料，Dream 本地不重复建表；`signup.data.nickname` 与 `PUT /user.data.nickname` 单一写入源 | `AuthAccountPort` 增加只读 `nickname`；`MeContextDto.nickname` 仅用于展示，不参与角色/鉴权/路由；无 DB 迁移 | **通过** |

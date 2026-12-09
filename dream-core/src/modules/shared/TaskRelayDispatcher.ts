@@ -42,35 +42,6 @@ export interface InboundCronMetadata {
   idempotencyKey: string | null;
 }
 
-export interface BuildCronScheduleEnvelopeInput {
-  name: string;
-  cronExpression: string;
-  queue: string;
-  url: string;
-  httpMethod?: 'POST' | 'PUT';
-  timezone?: string;
-  enabled?: boolean;
-  misfirePolicy?: 'SKIP' | 'RUN_ONCE';
-  payload?: unknown;
-  headers?: Record<string, string>;
-  authToken?: string;
-}
-
-export interface CronScheduleEnvelope {
-  name: string;
-  cronExpression: string;
-  timezone: string;
-  queue: string;
-  enabled: boolean;
-  misfirePolicy: 'SKIP' | 'RUN_ONCE';
-  httpRequest: {
-    url: string;
-    httpMethod: 'POST' | 'PUT';
-    headers: Record<string, string>;
-    body: string;
-  };
-}
-
 /**
  * Formats a `Date` as `YYYY-MM-DD` in `Asia/Shanghai` (UTC+8), independent of host OS timezone.
  */
@@ -122,8 +93,11 @@ function readHeaderValue(
 }
 
 /**
- * Builds Cloud Tasks / TaskRelay HTTP request envelopes with Base64-encoded JSON bodies,
- * 200KB payload enforcement, mandatory trace/idempotency headers, and timing-safe signature verification.
+ * Builds legacy Cloud Tasks-style HTTP request envelopes with Base64-encoded JSON bodies,
+ * 200KB payload enforcement, and mandatory trace/idempotency headers.
+ *
+ * NOTE: `@topeetop/task-relay-client` V2 `createTask` sends the request body as raw JSON;
+ * the Base64 body produced here is only retained for legacy Cloud Tasks dispatch callers.
  */
 export class TaskRelayDispatcher {
   /**
@@ -164,58 +138,6 @@ export class TaskRelayDispatcher {
       url,
       headers,
       body: bodyBase64,
-    };
-  }
-
-  /**
-   * Builds a recurring Cron schedule envelope compatible with `@topeetop/task-relay-client`'s `CronScheduleData`.
-   */
-  static buildCronScheduleEnvelope(input: BuildCronScheduleEnvelopeInput): CronScheduleEnvelope {
-    const name = input.name.trim();
-    const cronExpression = input.cronExpression.trim();
-    const queue = input.queue.trim();
-    const url = input.url.trim();
-
-    if (!name) {
-      throw new ApiError('Cron schedule name is required', 400, 'INVALID_CRON_NAME');
-    }
-    if (!cronExpression || cronExpression.split(/\s+/).length !== 5) {
-      throw new ApiError(
-        'Cron expression must be a standard 5-field minute expression',
-        400,
-        'INVALID_CRON_EXPRESSION'
-      );
-    }
-    if (!queue) {
-      throw new ApiError('Cron schedule queue is required', 400, 'INVALID_CRON_QUEUE');
-    }
-    if (!url) {
-      throw new ApiError('Task relay target URL is required', 400, 'INVALID_TASK_URL');
-    }
-
-    const bodyBase64 = encodeTaskPayloadBase64(input.payload ?? { source: 'cron' });
-    const headers: Record<string, string> = {
-      'content-type': 'application/json',
-      ...(input.headers ?? {}),
-    };
-
-    if (input.authToken) {
-      headers[TASK_RELAY_HEADER_KEYS.TOKEN] = input.authToken;
-    }
-
-    return {
-      name,
-      cronExpression,
-      timezone: input.timezone?.trim() || 'Asia/Shanghai',
-      queue,
-      enabled: input.enabled ?? true,
-      misfirePolicy: input.misfirePolicy ?? 'RUN_ONCE',
-      httpRequest: {
-        url,
-        httpMethod: input.httpMethod ?? 'POST',
-        headers,
-        body: bodyBase64,
-      },
     };
   }
 

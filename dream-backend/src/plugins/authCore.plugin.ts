@@ -10,13 +10,14 @@ import {
 } from '@topeetop/shared-core';
 import { CaptchaProvider, JwtTokenProvider, type JwtConfig } from '@topeetop/security-core';
 import { EnvSecureConf } from '@topeetop/env-secure-conf';
+import { DeliveryClient } from '@topeetop/delivery-client';
 import {
   DbPollerManager,
-  NotificationManager,
+  SseManager,
   SseHub,
-  createNotificationFastifyPlugin,
-  createNotificationManager,
-} from '@topeetop/notification-core';
+  createSseFastifyPlugin,
+  createSseManager,
+} from '@topeetop/sse-core';
 import {
   AuthController,
   AuthService,
@@ -62,45 +63,20 @@ function decryptSecretIfNeeded(rawValue?: string): string | undefined {
 }
 
 export interface NotificationInfrastructure {
-  notificationManager: NotificationManager;
+  sseManager: SseManager;
   pollerManager: DbPollerManager;
   sseHub: SseHub;
 }
 
 /**
- * 构建 NotificationManager（含 TaskRelay + Brevo 邮件与 notification.messages 入库能力）及 SSE 基础设施
+ * 构建仅保留 SSE / cleanup 能力的 SseManager 及 SSE 基础设施
  */
 export function createNotificationInfrastructure(
-  config: AppConfig,
-  jwtProvider: JwtTokenProvider,
-  options?: { enableEmailProvider?: boolean }
+  jwtProvider: JwtTokenProvider
 ): NotificationInfrastructure {
-  const logger = LoggerFactory.create('notification-core');
-  const relayBaseUrl = config.TASK_RELAY_ENDPOINT?.trim();
-  const relayPsk = config.TASK_RELAY_TOKEN?.trim();
-  const emailApiKey = config.EMAIL_API_KEY?.trim();
-  const shouldEnableEmail =
-    (options?.enableEmailProvider ?? true) && Boolean(relayBaseUrl && relayPsk && emailApiKey);
+  const logger = LoggerFactory.create('sse-core');
 
-  const notificationManager = createNotificationManager(
-    {
-      ...(shouldEnableEmail && relayBaseUrl && relayPsk
-        ? {
-            relay: {
-              baseUrl: relayBaseUrl,
-              psk: relayPsk,
-              enabled: true,
-            },
-            email: {
-              provider: 'brevo',
-              apiKey: emailApiKey,
-              from: config.EMAIL_SENDER_EMAIL,
-              senderEmail: config.EMAIL_SENDER_EMAIL,
-              senderName: config.EMAIL_SENDER_NAME,
-            } as any,
-          }
-        : {}),
-    },
+  const sseManager = createSseManager(
     (sql: string, params?: unknown[]) => executeQuery(sql, params as any[]),
     logger
   );
@@ -109,7 +85,7 @@ export function createNotificationInfrastructure(
   const sseHub = new SseHub(pollerManager, jwtProvider);
 
   return {
-    notificationManager,
+    sseManager,
     pollerManager,
     sseHub,
   };
@@ -124,7 +100,7 @@ export async function registerNotificationPlugin(
   jwtProvider: JwtTokenProvider,
   options?: { skipPollerInit?: boolean }
 ): Promise<NotificationInfrastructure> {
-  const infra = createNotificationInfrastructure(config, jwtProvider);
+  const infra = createNotificationInfrastructure(jwtProvider);
 
   if (!options?.skipPollerInit && config.NODE_ENV !== 'test') {
     infra.pollerManager.init(
@@ -192,7 +168,7 @@ export async function registerNotificationPlugin(
       });
 
       await notificationScope.register(
-        createNotificationFastifyPlugin({
+        createSseFastifyPlugin({
           sseHub: infra.sseHub,
           jwtProvider,
           ticketExpiresIn: '10s',
@@ -273,7 +249,7 @@ export function decorateJwtContainer(app: FastifyInstance, jwtProvider: JwtToken
 export async function registerAuthCorePlugin(
   app: FastifyInstance,
   config: AppConfig,
-  notificationManager?: NotificationManager
+  sseManager?: SseManager
 ): Promise<void> {
   const jwtProvider = createJwtProviderFromConfig(config);
   if (!jwtProvider) {
@@ -307,27 +283,23 @@ export async function registerAuthCorePlugin(
     secretAccessKey: config.S3_PUB_SECRET_ACCESS_KEY || 'placeholder',
   });
 
-  const hasTaskRelayEmail = Boolean(
-    config.TASK_RELAY_ENDPOINT && config.TASK_RELAY_TOKEN && config.EMAIL_API_KEY
-  );
-  const activeNotificationManager =
-    notificationManager ??
-    createNotificationInfrastructure(config, jwtProvider, {
-      enableEmailProvider: hasTaskRelayEmail,
-    }).notificationManager;
+  const deliveryEndpoint = config.DELIVERY_ENDPOINT?.trim();
+  const deliveryPsk = config.DELIVERY_PSK?.trim();
+  const deliveryClient =
+    deliveryEndpoint && deliveryPsk ? new DeliveryClient(deliveryEndpoint, deliveryPsk) : null;
 
   const notificationAdapter = {
     sendEmail: async (to: string, subject: string, html: string, text?: string) => {
-      if (hasTaskRelayEmail) {
-        return activeNotificationManager.sendEmail(to, subject, html, text);
+      if (!deliveryClient) {
+        if (config.NODE_ENV === 'production') {
+          throw new Error(
+            'DELIVERY_ENDPOINT and DELIVERY_PSK are required for production email delivery'
+          );
+        }
+        logger.info(`[DEV EMAIL] to=${to} subject=${subject}`);
+        return { mocked: true };
       }
-      if (config.NODE_ENV === 'production') {
-        throw new Error(
-          'TASK_RELAY_ENDPOINT, TASK_RELAY_TOKEN, and EMAIL_API_KEY are required for production email delivery'
-        );
-      }
-      logger.info(`[DEV EMAIL] to=${to} subject=${subject}`);
-      return { mocked: true };
+      return deliveryClient.sendEmail(to, subject, html, text);
     },
     sendSmsVerificationCode: async (to: string, _code: string, _validMins?: number) => {
       if (config.NODE_ENV === 'production') {

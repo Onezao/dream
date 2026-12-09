@@ -20,7 +20,6 @@ describe('env.config hardening (reference parity with topee-read user-backend)',
   beforeEach(() => {
     process.env = { ...originalEnv, NODE_ENV: 'test', CONFIG_PATH: '/dev/null' };
     delete process.env.DB_URL_CIPHER;
-    delete process.env.TASK_RELAY_TOKEN_CIPHER;
     delete process.env.S3_PUB_BUCKET;
     delete process.env.S3_PUB_REGION;
     delete process.env.S3_PUB_ENDPOINT;
@@ -40,8 +39,10 @@ describe('env.config hardening (reference parity with topee-read user-backend)',
     delete process.env.S3_PRI_SECRET_ACCESS_KEY;
     delete process.env.S3_PRI_ACCESS_KEY_ID_CIPHER;
     delete process.env.S3_PRI_SECRET_ACCESS_KEY_CIPHER;
-    delete process.env.EMAIL_API_KEY_CIPHER;
     delete process.env.SMS_ACCESS_KEY_SECRET_CIPHER;
+    delete process.env.DELIVERY_ENDPOINT;
+    delete process.env.DELIVERY_PSK;
+    delete process.env.DELIVERY_TENANT_ID;
     delete process.env.JWT_CURRENT_PRIVATE_KEY_CIPHER;
     delete process.env.PREVIEW_MODE;
     resetConfigCache();
@@ -75,26 +76,25 @@ describe('env.config hardening (reference parity with topee-read user-backend)',
     );
   });
 
-  it('loadConfigAsync decrypts cipher secrets, resolves S3_PUB_* config, and strips email quotes', async () => {
+  it('loadConfigAsync decrypts cipher secrets, resolves S3_PUB_* and DELIVERY_* config', async () => {
     const masterKey = 'unit-test-master-key-32-chars!!';
     process.env.SECRET_MASTER_KEY = masterKey;
     process.env.DB_URL_CIPHER = EnvSecureConf.encrypt(
       'postgresql://u:p@localhost:5432/dream_unit',
       masterKey
     );
-    process.env.TASK_RELAY_TOKEN_CIPHER = EnvSecureConf.encrypt('psk-decrypted-123', masterKey);
     process.env.S3_PUB_BUCKET = 'dream-pub-bucket';
     process.env.S3_PUB_FORCE_PATH_STYLE = 'true';
-    process.env.EMAIL_SENDER_EMAIL = '"noreply@topee.top"';
+    process.env.DELIVERY_ENDPOINT = 'https://delivery.topee.top';
+    process.env.DELIVERY_PSK = 'delivery-psk';
     delete process.env.DB_URL;
-    delete process.env.TASK_RELAY_TOKEN;
 
     const cfg = await loadConfigAsync();
     expect(cfg.DB_URL).toBe('postgresql://u:p@localhost:5432/dream_unit');
-    expect(cfg.TASK_RELAY_TOKEN).toBe('psk-decrypted-123');
     expect(cfg.S3_PUB_BUCKET).toBe('dream-pub-bucket');
     expect(cfg.S3_PUB_FORCE_PATH_STYLE).toBe(true);
-    expect(cfg.EMAIL_SENDER_EMAIL).toBe('noreply@topee.top');
+    expect(cfg.DELIVERY_ENDPOINT).toBe('https://delivery.topee.top');
+    expect(cfg.DELIVERY_PSK).toBe('delivery-psk');
     expect(getConfig()).toBe(cfg);
   });
 
@@ -184,9 +184,9 @@ describe('env.config hardening (reference parity with topee-read user-backend)',
       delete process.env.JWT_CURRENT_PRIVATE_KEY;
       delete process.env.S3_PUB_SECRET_ACCESS_KEY;
       delete process.env.S3_PRI_SECRET_ACCESS_KEY;
-      delete process.env.EMAIL_API_KEY;
-      delete process.env.TASK_RELAY_TOKEN;
       delete process.env.S3_PRI_BUCKET;
+      process.env.DELIVERY_ENDPOINT = 'https://delivery.topee.top';
+      process.env.DELIVERY_PSK = 'delivery-psk';
       process.env.S3_PUB_BUCKET = 'dream-pub-prod';
       process.env.S3_PUB_ACCESS_KEY_ID_CIPHER = EnvSecureConf.encrypt('pub-ak-prod', masterKey);
       process.env.S3_PUB_SECRET_ACCESS_KEY_CIPHER = EnvSecureConf.encrypt('pub-sk-prod', masterKey);

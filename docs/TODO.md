@@ -83,7 +83,7 @@
 
 | ID | 待办事项 | 影响 | 负责人 | 状态 | 备注 |
 |---|---|---|---|---|---|
-| M4-T1 | M4 极简消息提醒与关键邮件后端架构（方案 C：业务在 Dream，通信在 Topee）具体技术方案设计 | `dream.notifications` 数据模型、中英双语单列表就地手风琴展开、关键业务事件即时邮件触发与外部通信服务集成 | 待定 | 未开始 | 2026-11-08 讨论确定采用方案 C，并按 2026-11-13 PRD 精简（已移除三级分发矩阵、30 分钟未读扫描兜底与合并队列）：`dream.notifications` 表与业务 CRUD、已读核销及双语组装由 Dream 自闭环；关键触发邮件传输与重试委托 `topee-notification` / `task-relay` 服务 |
+| M4-T1 | M4 极简消息提醒与关键邮件后端架构（方案 C：业务在 Dream，通信在 Topee）具体技术方案设计 | `dream.notifications` 数据模型、中英双语单列表就地手风琴展开、关键业务事件即时邮件触发与外部通信服务集成 | 待定 | 未开始 | 2026-11-08 讨论确定采用方案 C，并按 2026-11-13 PRD 精简（已移除三级分发矩阵、30 分钟未读扫描兜底与合并队列）：`dream.notifications` 表与业务 CRUD、已读核销及双语组装由 Dream 自闭环；关键触发邮件传输与重试委托 `topee-notification` / `task-relay` 服务。**2026-12-09 依赖升级更正**：邮件改走 `@topeetop/delivery-client` → delivery-server（fire-and-forget，不经 task-relay）；浏览器实时推送改走 `@topeetop/sse-core` / `@topeetop/sse-client`；业务通知邮件由 `NotificationEmailSenderPort`（`DeliveryNotificationEmailSender`）在 `NotificationCenterService.flushPostCommit` 后直发 |
 
 ---
 
@@ -95,6 +95,20 @@
 |---|---|---|---|---|---|
 | M5A-T1 | 周一定时任务调度实现（03:30 生成草稿、08:00 推送催办提醒） | `dream-worker` 周度结算自动化、催办班长线下打款 | 待定 | 未开始 | 2026-11-09 PRD 确定：03:30 系统预生成 `DRAFT` 转账单（应转 $\le 0$ 静默跳过）；08:00 自动推送站内信与邮件提醒；周二审核，周三平台发薪兜底 |
 | M5A-D1 | M5A 原型对齐最新转账周期（草稿态、周一提醒横幅、线下打款凭证上传） | 转账单交互闭环 | 待定 | ✅ 已完成 | 2026-11-18 已完成 `prototype/m5a_transfer_collection.html`，对齐周转账单、托管资产盘点、双视角明细、驳回退回草稿与异常回退补生 |
+
+---
+
+## 异步延迟任务（TaskRelay V2 `createTask`）待落地项
+
+来源：[TDD_STANDARDS.md](./TDD_STANDARDS.md) §2.2；TaskRelay V2（`@topeetop/task-relay-client@^0.9.112`）单次延迟任务上限 **7 天**，body 为原始 JSON，必传 `idempotencyKey`，队列策略见 task-relay-server `queues.json`。
+
+> 现状：`createTask` 在代码中尚无调用点；下列单据级精确定时场景目前仅由周期 cron 近似覆盖或尚未实现。接入时须在提前付款/处理路径调用 `deleteTask` 撤销，并在回调接口做状态幂等守卫。
+
+| ID | 待办事项 | 影响 | 负责人 | 状态 | 备注 |
+|---|---|---|---|---|---|
+| ASYNC-T1 | `AUTO_RENEWAL` 续费单生成时预埋「开课前 48h 催办」延迟任务 | 家长二次紧急提醒的时点精确性（不依赖扫表周期） | 待定 | 未开始 | 2026-12-09 依赖升级后补录：与 [M2A-T1](#m2a-购课录单与自动续费) 的跑批提醒协同；若家长提前付款须 `deleteTask` 撤销 |
+| ASYNC-T2 | 「开课前 24h 逾期未付自动作废并释放 HOLD」延迟任务 | 续费单超时作废与日历 HOLD 释放的时点精确性；参数见 `SYS-T1` 第 ④ 项 | 待定 | 未开始 | 2026-12-09 补录：回调须按 `x-relay-scheduled-time` 判定逻辑时刻并幂等（已付款/已作废则跳过） |
+| ASYNC-T3 | 老师请假后「原定下课时间仍未处理自动退回待排期」延迟任务 | M3A/M3B 请假课次自动回流待排，避免人工漏处理 | 待定 | 未开始 | 2026-12-09 补录：提前代课/处理成功须 `deleteTask` 撤销；回调做请假状态幂等守卫 |
 
 ---
 

@@ -1,21 +1,21 @@
 /** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
 
-import type { NotificationManager } from '@topeetop/notification-core';
+import type { SseManager } from '@topeetop/sse-core';
 import type { SseSignalDispatcherPort } from '@topeetop/dream-core';
 
 /**
- * Publishes lightweight `BADGE_SYNC` SSE signals via `@topeetop/notification-core`
+ * Publishes lightweight `BADGE_SYNC` SSE signals via `@topeetop/sse-core`
  * after notification read-state transitions or post-commit flushes.
  */
 export class NotificationSseAdapter implements SseSignalDispatcherPort {
-  private readonly getNotificationManager: () => NotificationManager | null;
+  private readonly getSseManager: () => SseManager | null;
 
-  constructor(getNotificationManager: () => NotificationManager | null) {
-    this.getNotificationManager = getNotificationManager;
+  constructor(getSseManager: () => SseManager | null) {
+    this.getSseManager = getSseManager;
   }
 
   async dispatchBadgeSync(recipientAccountIds: string[]): Promise<void> {
-    const manager = this.getNotificationManager();
+    const manager = this.getSseManager();
     if (!manager || recipientAccountIds.length === 0) {
       return;
     }

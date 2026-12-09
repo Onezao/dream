@@ -2,7 +2,7 @@
 
 import { defineStore } from 'pinia';
 import { ref } from 'vue';
-import { NotificationClient } from '@topeetop/notification-client';
+import { NotificationClient } from '@topeetop/sse-client';
 import { registerSessionClearHook, type ApiRequestError } from '../api/auth';
 import {
   fetchHomeBadges,
@@ -172,11 +172,11 @@ export const useBadgeStore = defineStore('badge', () => {
 
     client = new NotificationClient({
       sseEndpoint: '/api/notification/v1/events',
-      autoSyncPointer: false,
+      autoSyncPointer: true,
       visibilityReconnectDelay: 500,
-      getTicketFn: async () => {
+      getTicketFn: async (lastId) => {
         try {
-          const ticket = await fetchNotificationTicket();
+          const ticket = await fetchNotificationTicket(lastId ?? undefined);
           return ticket || null;
         } catch (error: unknown) {
           const status = (error as ApiRequestError)?.response?.status;

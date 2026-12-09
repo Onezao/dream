@@ -1,6 +1,6 @@
 # Dream Worker (`dream-worker`) 部署指南
 
-本文档说明 `dream-worker`（后台批处理、Cron 调度同步与邮件异步回调 Fastify 服务）的运行架构、环境变量配置、腾讯云 SCF Web Function 部署与本地验证方式。
+本文档说明 `dream-worker`（后台批处理 Fastify 服务）的运行架构、环境变量配置、腾讯云 SCF Web Function 部署与本地验证方式。
 
 ---
 
@@ -10,8 +10,11 @@
 - **SCF 启动方式**: 通过 `scf_bootstrap` 直接执行 `/var/lang/node20/bin/node dist/index.js`（监听 `0.0.0.0:9000`，不使用 `@google-cloud/functions-framework`）。
 - **暴露路由**:
   - `GET /health` — 健康检查（返回 `{ service: "dream-worker", status: "UP", timestamp }`）
-  - `POST /internal/jobs/:jobKey` — TaskRelay 定时批处理回调入口（鉴权请求头校验 `TASK_RELAY_INBOUND_SECRET`）
-  - `POST /internal/jobs/send-notification-email` — Notification 异步邮件队列回调入口
+  - `POST /internal/jobs/:jobKey` — 周期任务回调入口（鉴权请求头 `x-task-relay-token`，由 `TASK_RELAY_INBOUND_SECRET` 常量时间校验）
+- **周期任务触发方式**:
+  - TaskRelay V2 已移除 Worker 启动期的 `saveQueue` / `saveCron` 同步；周期任务改由 `@topeetop/cron-scheduler-server` 挂载 `deploy/cron-scheduler/cron-jobs.json` 后按 cron 生成并投递。
+  - 本服务只负责接收回调、执行批处理，并在异步任务结束后调用 `completeTask(taskId, 'SUCCESS' | 'EXHAUSTED', result)`。
+  - 运维配置（占位符替换、`tenants.json`、`queues.json`）见 [deploy/cron-scheduler/README.md](../cron-scheduler/README.md)。
 - **网络拓扑说明**:
   - `dream-worker` **不挂载**在 `https://dream.engtop.top`（EdgeOne）域名下。
   - 它使用自身独立的 **腾讯云 SCF Web Function 公网 URL**（配置于 `WORKER_PUBLIC_BASE_URL`），专供 TaskRelay 发起加密回调。
@@ -21,11 +24,11 @@
 
 ## 2. 生产环境变量清单 (SCF Web Function)
 
-`dream-worker` 启动时直接校验 `process.env`（不读取本地 `.env` 文件）。在 `NODE_ENV=production` 下，`TASK_RELAY_ENDPOINT`、`TASK_RELAY_TOKEN`（或 `*_CIPHER`）、`WORKER_PUBLIC_BASE_URL` 均为强制必填项，启动即向 TaskRelay 同步 Cron 调度计划。
+`dream-worker` 启动时直接校验 `process.env`（不读取本地 `.env` 文件）。在 `NODE_ENV=production` 下，`TASK_RELAY_ENDPOINT`、`TASK_RELAY_TOKEN`（或 `*_CIPHER`）、`WORKER_PUBLIC_BASE_URL` 均为强制必填项，用于异步任务回执与入站验签。周期任务由 `cron-scheduler-server` 挂载 `deploy/cron-scheduler/cron-jobs.json` 触发，Worker 启动时不再同步调度计划。
 
 | 变量名 | 生产推荐值 / 示例 | 说明 |
 | :--- | :--- | :--- |
-| `NODE_ENV` | `production` | 开启生产校验与 TaskRelay 启动同步失败阻断 |
+| `NODE_ENV` | `production` | 控制运行模式：`development` 时开启 Fastify 请求日志；`production` 时执行入口 fail-fast 校验（TaskRelay 配置缺失或密钥解密失败即退出） |
 | `PORT` / `HOST` | `9000` / `0.0.0.0` | 已由 `scf_bootstrap` 固定注入 |
 | `SECRET_MASTER_KEY` | `your-master-key` | **必填**，用于解密 `*_CIPHER` 变量 |
 | `DB_URL_CIPHER` | `encrypted-pg-url` | **必填**，Lighthouse PostgreSQL 连接串密文 |
@@ -33,12 +36,10 @@
 | `DB_POOL_MAX` | `10` | 数据库连接池上限 |
 | `TASK_RELAY_ENDPOINT` | `https://task-relay.topee.top` | **必填**，TaskRelay 调度中心地址 |
 | `TASK_RELAY_TOKEN_CIPHER` | `encrypted-token` | **必填**，TaskRelay PSK 令牌密文 |
-| `TASK_RELAY_QUEUE_NAME` | `dream-cron-jobs` | TaskRelay 队列名称 |
-| `TASK_RELAY_INBOUND_SECRET_CIPHER` | `encrypted-inbound-secret` | 建议独立配置入站回调验签密钥（未填时回退 `TASK_RELAY_TOKEN`） |
-| `WORKER_PUBLIC_BASE_URL` | `https://xxxx.scf.ap-guangzhou.tencentcs.com` | **必填**，当前 SCF Web Function 的独立函数 URL |
-| `EMAIL_API_KEY_CIPHER` | `encrypted-brevo-key` | 邮件发送（Brevo）API Key 密文 |
-| `EMAIL_SENDER_EMAIL` | `noreply@topee.top` | 发件人邮箱 |
-| `EMAIL_SENDER_NAME` | `Dream System` | 发件人显示名称 |
+| `TASK_RELAY_INBOUND_SECRET_CIPHER` | `encrypted-inbound-secret` | 建议独立配置入站回调验签密钥（未填时回退 `TASK_RELAY_TOKEN`）；须与 `cron-jobs.json` 的 `x-task-relay-token` 一致 |
+| `WORKER_PUBLIC_BASE_URL` | `https://xxxx.scf.ap-guangzhou.tencentcs.com` | **必填**，当前 SCF Web Function 的独立函数 URL；运维需将 `deploy/cron-scheduler/cron-jobs.json` 中的整个子串 `https://<WORKER_PUBLIC_BASE_URL>` 整体替换为该变量的完整 URL（含协议） |
+| `DELIVERY_ENDPOINT` | `https://delivery.topee.top` | delivery-server 地址（缺失时跳过邮件发送） |
+| `DELIVERY_PSK` | `encrypted-psk` | delivery-server 访问令牌 |
 
 ---
 
