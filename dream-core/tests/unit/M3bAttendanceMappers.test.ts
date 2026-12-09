@@ -240,6 +240,29 @@ describe('M3B Mappers (DI White-Box)', () => {
     );
   });
 
+  it('SubstitutionTicketMapper.markFulfilledByTimeslotIds conditionally fulfills ASSIGNED tickets by timeslot', async () => {
+    const client = createMockClient([
+      { id: 'sub_a', timeslot_id: 'ts_1' },
+      { id: 'sub_b', timeslot_id: 'ts_2' },
+    ]);
+    const mapper = new SubstitutionTicketMapper();
+    const refs = await mapper.markFulfilledByTimeslotIds(['ts_1', 'ts_2'], client);
+    expect(refs).toEqual([
+      { id: 'sub_a', timeslotId: 'ts_1' },
+      { id: 'sub_b', timeslotId: 'ts_2' },
+    ]);
+    const sql = (client.query as jest.Mock).mock.calls[0][0] as string;
+    expect(sql).toContain('UPDATE dream.substitution_tickets');
+    expect(sql).toContain("status = 'ASSIGNED'");
+    expect(sql).toContain('ANY($1::text[])');
+    expect((client.query as jest.Mock).mock.calls[0][1]).toEqual([['ts_1', 'ts_2']]);
+
+    const emptyClient = createMockClient([]);
+    const emptyRefs = await mapper.markFulfilledByTimeslotIds([], emptyClient);
+    expect(emptyRefs).toEqual([]);
+    expect((emptyClient.query as jest.Mock)).not.toHaveBeenCalled();
+  });
+
   it('TimeslotMapper and TeacherSlotOccupancyMapper M3B helpers issue dream-prefixed queries', async () => {
     const mockDb = createMockDb([]);
     const tsMapper = new TimeslotMapper(mockDb);

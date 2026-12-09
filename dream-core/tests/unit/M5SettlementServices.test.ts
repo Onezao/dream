@@ -107,6 +107,60 @@ describe('M5 Settlement Services (DI Unit)', () => {
         expect.anything()
       );
     });
+
+    it('fulfills ASSIGNED substitution tickets and writes entity logs in the close transaction', async () => {
+      const { db } = createMockDbWithTx();
+      const timeslotMapper = {
+        closeCompletedLessonsForDate: jest.fn().mockResolvedValue(['ts_1', 'ts_2']),
+      } as any;
+      const markFulfilledByTimeslotIds = jest.fn().mockResolvedValue([
+        { id: 'sub_1', timeslotId: 'ts_1' },
+        { id: 'sub_2', timeslotId: 'ts_2' },
+      ]);
+      const append = jest.fn().mockResolvedValue({});
+
+      const svc = new DailyCloseLessonService({
+        db,
+        timeslotMapper,
+        substitutionTicketMapper: { markFulfilledByTimeslotIds } as any,
+        entityStateLogMapper: { append } as any,
+      });
+
+      await svc.closePreviousDayLessons(new Date('2026-11-30T18:00:00.000Z'));
+
+      expect(markFulfilledByTimeslotIds).toHaveBeenCalledWith(['ts_1', 'ts_2'], expect.anything());
+      expect(append).toHaveBeenCalledTimes(2);
+      expect(append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          entityType: 'SUBSTITUTION_TICKET',
+          entityId: 'sub_1',
+          fromStatus: 'ASSIGNED',
+          toStatus: 'FULFILLED',
+          actorAccountId: null,
+          reason: 'DAILY_CLOSE_FULFILLED',
+          contextJson: { timeslotId: 'ts_1' },
+        }),
+        expect.anything()
+      );
+    });
+
+    it('skips ticket fulfillment when no lessons are closed', async () => {
+      const { db } = createMockDbWithTx();
+      const timeslotMapper = {
+        closeCompletedLessonsForDate: jest.fn().mockResolvedValue([]),
+      } as any;
+      const markFulfilledByTimeslotIds = jest.fn();
+
+      const svc = new DailyCloseLessonService({
+        db,
+        timeslotMapper,
+        substitutionTicketMapper: { markFulfilledByTimeslotIds } as any,
+      });
+
+      const res = await svc.closePreviousDayLessons(new Date('2026-11-30T18:00:00.000Z'));
+      expect(res.closedCount).toBe(0);
+      expect(markFulfilledByTimeslotIds).not.toHaveBeenCalled();
+    });
   });
 
   describe('AnomalyRefundService', () => {

@@ -218,6 +218,50 @@ export class SubstitutionService {
   }
 
   /**
+   * Releases active `teacher_leave_slots` for the given timeslots after a substitute is
+   * assigned. Closes the corresponding `TeacherLeaveRequest` once its active slots reach
+   * zero (assignment is a non-resume disposition, so it never goes REVOKED_BY_RESUME).
+   */
+  private async releaseLeaveLocksForTimeslots(
+    timeslotIds: string[],
+    client: PoolClient
+  ): Promise<void> {
+    const leaveRequestIds = new Set<string>();
+    const activeTimeslotIds: string[] = [];
+    for (const timeslotId of timeslotIds) {
+      const activeSlot = await this.teacherLeaveSlotMapper.findActiveByTimeslotIdForUpdate(
+        timeslotId,
+        client
+      );
+      if (activeSlot) {
+        activeTimeslotIds.push(timeslotId);
+        leaveRequestIds.add(activeSlot.leaveRequestId);
+      }
+    }
+
+    if (activeTimeslotIds.length === 0) {
+      return;
+    }
+
+    // Serialize concurrent releases of the same leave request by locking its row before
+    // deactivating its slots; the count-after-deactivate check then observes a stable snapshot.
+    for (const leaveRequestId of leaveRequestIds) {
+      await this.teacherLeaveRequestMapper.findByIdForUpdate(leaveRequestId, client);
+    }
+
+    await this.teacherLeaveSlotMapper.deactivateByTimeslotIds(activeTimeslotIds, client);
+    for (const leaveRequestId of leaveRequestIds) {
+      const remaining = await this.teacherLeaveSlotMapper.countActiveByLeaveRequestId(
+        leaveRequestId,
+        client
+      );
+      if (remaining === 0) {
+        await this.teacherLeaveRequestMapper.updateStatus(leaveRequestId, 'CLOSED', client);
+      }
+    }
+  }
+
+  /**
    * Ranks available substitute teachers:
    * taught before -> tier delta (0, -1, +1, other) -> weekly load ASC.
    */
@@ -587,8 +631,69 @@ export class SubstitutionService {
             },
             client
           );
+
+          await this.releaseLeaveLocksForTimeslots([ts.id], client);
         }
       } else {
+        // LEAVE_ONLY: group affected timeslots by (originalTeacherId, lessonDate) and create
+        // one ACTIVE TeacherLeaveRequest per group for timeslots without an existing active
+        // leave slot, then bulk-insert the active teacher_leave_slots.
+        const leaveGroups = new Map<
+          string,
+          { originalTeacherId: string; lessonDate: string; timeslots: TimeslotRecord[] }
+        >();
+        for (const ts of timeslots) {
+          const key = `${ts.originalTeacherId}|${ts.lessonDate}`;
+          let group = leaveGroups.get(key);
+          if (!group) {
+            group = {
+              originalTeacherId: ts.originalTeacherId!,
+              lessonDate: ts.lessonDate!,
+              timeslots: [],
+            };
+            leaveGroups.set(key, group);
+          }
+          group.timeslots.push(ts);
+        }
+
+        const leaveRequestIdByTimeslot = new Map<string, string>();
+        for (const group of leaveGroups.values()) {
+          const newLeaveTimeslots: TimeslotRecord[] = [];
+          for (const ts of group.timeslots) {
+            const activeSlot = await this.teacherLeaveSlotMapper.findActiveByTimeslotIdForUpdate(
+              ts.id,
+              client
+            );
+            if (!activeSlot) {
+              newLeaveTimeslots.push(ts);
+            }
+          }
+          if (newLeaveTimeslots.length > 0) {
+            const request = await this.teacherLeaveRequestMapper.create(
+              {
+                teacherId: group.originalTeacherId,
+                lessonDate: group.lessonDate,
+                sourceType: 'MONITOR_PROXY',
+                status: 'ACTIVE',
+                reason: input.reason,
+                slotStarts: newLeaveTimeslots.map((ts) => ts.slotStartAt!),
+                affectedTimeslotIds: newLeaveTimeslots.map((ts) => ts.id),
+                createdBy: actor.accountId,
+                createdRole: actor.role,
+              },
+              client
+            );
+            await this.teacherLeaveSlotMapper.bulkInsertActive(
+              request.id,
+              newLeaveTimeslots.map((ts) => ts.id),
+              client
+            );
+            for (const ts of newLeaveTimeslots) {
+              leaveRequestIdByTimeslot.set(ts.id, request.id);
+            }
+          }
+        }
+
         for (const ts of timeslots) {
           const hoursBefore = computeHoursBeforeStart(ts.lessonStartAt!, now);
           const isUnder3h = hoursBefore < 3;
@@ -597,6 +702,7 @@ export class SubstitutionService {
           const ticket = await this.substitutionTicketMapper.create(
             {
               timeslotId: ts.id,
+              leaveRequestId: leaveRequestIdByTimeslot.get(ts.id) ?? null,
               slotKind: ts.slotKind,
               originalTeacherId: ts.originalTeacherId!,
               substituteTeacherId: null,
@@ -809,6 +915,8 @@ export class SubstitutionService {
         },
         client
       );
+
+      await this.releaseLeaveLocksForTimeslots([ts.id], client);
 
       await this.operationRecordMapper.append(
         {

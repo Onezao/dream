@@ -200,6 +200,12 @@ stateDiagram-v2
     CLOSED --> [*]
 ```
 
+**生命周期联动（实现约束）**：
+- **02:00 结课联动**：`DailyCloseLessonService` 在结课同事务内把对应 `ASSIGNED` 工单批量置 `FULFILLED`；详见 M5 TDD §4.3.1。
+- **派单关闭请假锁**：`assignTicket` 与一步代课 `ASSIGN` 成功后，同事务 `deactivate` 该课次对应的 `teacher_leave_slots`；当该请假单活跃槽位归零时，将 `TeacherLeaveRequest` 置 `CLOSED`（派单属于非销假处置，不走 `REVOKED_BY_RESUME`）。
+- **仅请假建单**：一步代课 `LEAVE_ONLY` 必须按受影响课次（按老师 + `lesson_date` 分组）创建 `ACTIVE` 的 `TeacherLeaveRequest`（`source_type = 'MONITOR_PROXY'`）并批量写入 `teacher_leave_slots`；已存在活跃请假槽的课次不得重复建单。
+- **撤销回退**：撤销代课时若原师仍在请假，工单回 `PENDING_ASSIGN` 且保留活跃请假槽；若原师已销假或原为调剂，工单置 `CANCELLED` 并释放请假锁。
+
 #### 4.2.3 时序图一：一步代课合并提交与 `<3h` 跨班长并发抢单
 
 ```mermaid

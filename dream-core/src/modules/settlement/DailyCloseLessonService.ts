@@ -2,12 +2,16 @@
 
 import type { PoolClient } from 'pg';
 import { DatabaseService, executeTx as defaultExecuteTx } from '@topeetop/shared-core';
+import { EntityStateLogMapper } from '../../db/EntityStateLogMapper.js';
+import { SubstitutionTicketMapper } from '../../db/SubstitutionTicketMapper.js';
 import { TimeslotMapper } from '../../db/TimeslotMapper.js';
 import { getPreviousUtc8Date } from './settlement.utils.js';
 
 export interface DailyCloseLessonServiceDeps {
   db?: DatabaseService;
   timeslotMapper?: TimeslotMapper;
+  substitutionTicketMapper?: SubstitutionTicketMapper;
+  entityStateLogMapper?: EntityStateLogMapper;
 }
 
 export interface DailyCloseLessonResult {
@@ -23,10 +27,16 @@ export interface DailyCloseLessonResult {
 export class DailyCloseLessonService {
   private readonly db?: DatabaseService;
   private readonly timeslotMapper: TimeslotMapper;
+  private readonly substitutionTicketMapper: SubstitutionTicketMapper;
+  private readonly entityStateLogMapper: EntityStateLogMapper;
 
   constructor(deps: DailyCloseLessonServiceDeps = {}) {
     this.db = deps.db;
     this.timeslotMapper = deps.timeslotMapper ?? new TimeslotMapper(deps.db);
+    this.substitutionTicketMapper =
+      deps.substitutionTicketMapper ?? new SubstitutionTicketMapper(deps.db);
+    this.entityStateLogMapper =
+      deps.entityStateLogMapper ?? new EntityStateLogMapper(deps.db);
   }
 
   private async runTx<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
@@ -39,7 +49,28 @@ export class DailyCloseLessonService {
   async closePreviousDayLessons(scheduledTimeUtc8?: Date): Promise<DailyCloseLessonResult> {
     const targetDate = getPreviousUtc8Date(scheduledTimeUtc8);
     const closedTimeslotIds = await this.runTx(async (client) => {
-      return this.timeslotMapper.closeCompletedLessonsForDate(targetDate, client);
+      const closedIds = await this.timeslotMapper.closeCompletedLessonsForDate(targetDate, client);
+      if (closedIds.length > 0) {
+        const fulfilledTickets = await this.substitutionTicketMapper.markFulfilledByTimeslotIds(
+          closedIds,
+          client
+        );
+        for (const ticket of fulfilledTickets) {
+          await this.entityStateLogMapper.append(
+            {
+              entityType: 'SUBSTITUTION_TICKET',
+              entityId: ticket.id,
+              fromStatus: 'ASSIGNED',
+              toStatus: 'FULFILLED',
+              actorAccountId: null,
+              reason: 'DAILY_CLOSE_FULFILLED',
+              contextJson: { timeslotId: ticket.timeslotId },
+            },
+            client
+          );
+        }
+      }
+      return closedIds;
     });
 
     return {

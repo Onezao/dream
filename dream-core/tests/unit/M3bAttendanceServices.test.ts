@@ -515,6 +515,348 @@ describe('M3B SubstitutionService', () => {
       expect.anything()
     );
   });
+
+  it('assignTicket releases leave locks and closes the request when active slots reach zero', async () => {
+    const db = createMockDb();
+    const ts = makeTimeslot({ originalTeacherId: 'tch_1', currentTeacherId: 'tch_1' });
+
+    const updateStatus = jest.fn();
+    const deactivateByTimeslotIds = jest.fn().mockResolvedValue([{ leaveRequestId: 'tlr_1' }]);
+    const countActiveByLeaveRequestId = jest.fn().mockResolvedValue(0);
+
+    const service = new SubstitutionService({
+      db,
+      timeslotMapper: {
+        findByIdForUpdate: jest.fn().mockResolvedValue(ts),
+        assignSubstituteTeacher: jest.fn().mockResolvedValue(ts),
+      } as unknown as TimeslotMapper,
+      occupancyMapper: {
+        findBusyTeacherIdsInSlots: jest.fn().mockResolvedValue(new Set()),
+        insertOccupanciesStrict: jest.fn().mockResolvedValue([]),
+      } as unknown as TeacherSlotOccupancyMapper,
+      substitutionTicketMapper: {
+        findByIdForUpdate: jest.fn().mockResolvedValue({
+          id: 'sub_1',
+          timeslotId: 'ts_001',
+          status: 'PENDING_ASSIGN',
+          attribution: null,
+          handledByName: null,
+        }),
+        markAssigned: jest.fn().mockResolvedValue({ id: 'sub_1', status: 'ASSIGNED' }),
+      } as unknown as SubstitutionTicketMapper,
+      teacherLeaveSlotMapper: {
+        findActiveByTimeslotIdForUpdate: jest
+          .fn()
+          .mockResolvedValue({ id: 'tls_1', leaveRequestId: 'tlr_1' }),
+        deactivateByTimeslotIds,
+        countActiveByLeaveRequestId,
+      } as unknown as TeacherLeaveSlotMapper,
+      teacherLeaveRequestMapper: {
+        findByIdForUpdate: jest.fn().mockResolvedValue({ id: 'tlr_1', status: 'ACTIVE' }),
+        updateStatus,
+      } as unknown as TeacherLeaveRequestMapper,
+      operationRecordMapper: {
+        append: jest.fn().mockResolvedValue({ id: 'opr_1' }),
+      } as unknown as OperationRecordMapper,
+      entityStateLogMapper: { append: jest.fn() } as unknown as EntityStateLogMapper,
+      now: () => new Date('2026-12-02T01:00:00.000Z'),
+    });
+
+    await service.assignTicket(
+      { ticketId: 'sub_1', subTeacherId: 'tch_2' },
+      { accountId: 'adm_1', role: 'ADMIN' }
+    );
+
+    expect(deactivateByTimeslotIds).toHaveBeenCalledWith(['ts_001'], expect.anything());
+    expect(countActiveByLeaveRequestId).toHaveBeenCalledWith('tlr_1', expect.anything());
+    expect(updateStatus).toHaveBeenCalledWith('tlr_1', 'CLOSED', expect.anything());
+  });
+
+  it('assignTicket keeps the leave request open when other active slots remain', async () => {
+    const db = createMockDb();
+    const ts = makeTimeslot({ originalTeacherId: 'tch_1', currentTeacherId: 'tch_1' });
+
+    const updateStatus = jest.fn();
+    const deactivateByTimeslotIds = jest.fn().mockResolvedValue([{ leaveRequestId: 'tlr_1' }]);
+    const countActiveByLeaveRequestId = jest.fn().mockResolvedValue(2);
+
+    const service = new SubstitutionService({
+      db,
+      timeslotMapper: {
+        findByIdForUpdate: jest.fn().mockResolvedValue(ts),
+        assignSubstituteTeacher: jest.fn().mockResolvedValue(ts),
+      } as unknown as TimeslotMapper,
+      occupancyMapper: {
+        findBusyTeacherIdsInSlots: jest.fn().mockResolvedValue(new Set()),
+        insertOccupanciesStrict: jest.fn().mockResolvedValue([]),
+      } as unknown as TeacherSlotOccupancyMapper,
+      substitutionTicketMapper: {
+        findByIdForUpdate: jest.fn().mockResolvedValue({
+          id: 'sub_1',
+          timeslotId: 'ts_001',
+          status: 'PENDING_ASSIGN',
+          attribution: null,
+          handledByName: null,
+        }),
+        markAssigned: jest.fn().mockResolvedValue({ id: 'sub_1', status: 'ASSIGNED' }),
+      } as unknown as SubstitutionTicketMapper,
+      teacherLeaveSlotMapper: {
+        findActiveByTimeslotIdForUpdate: jest
+          .fn()
+          .mockResolvedValue({ id: 'tls_1', leaveRequestId: 'tlr_1' }),
+        deactivateByTimeslotIds,
+        countActiveByLeaveRequestId,
+      } as unknown as TeacherLeaveSlotMapper,
+      teacherLeaveRequestMapper: {
+        findByIdForUpdate: jest.fn().mockResolvedValue({ id: 'tlr_1', status: 'ACTIVE' }),
+        updateStatus,
+      } as unknown as TeacherLeaveRequestMapper,
+      operationRecordMapper: {
+        append: jest.fn().mockResolvedValue({ id: 'opr_1' }),
+      } as unknown as OperationRecordMapper,
+      entityStateLogMapper: { append: jest.fn() } as unknown as EntityStateLogMapper,
+      now: () => new Date('2026-12-02T01:00:00.000Z'),
+    });
+
+    await service.assignTicket(
+      { ticketId: 'sub_1', subTeacherId: 'tch_2' },
+      { accountId: 'adm_1', role: 'ADMIN' }
+    );
+
+    expect(deactivateByTimeslotIds).toHaveBeenCalledWith(['ts_001'], expect.anything());
+    expect(countActiveByLeaveRequestId).toHaveBeenCalledWith('tlr_1', expect.anything());
+    expect(updateStatus).not.toHaveBeenCalled();
+  });
+
+  it('one-step LEAVE_ONLY creates an ACTIVE leave request, active slots, and links the ticket', async () => {
+    const db = createMockDb();
+    const ts = makeTimeslot({ originalTeacherId: 'tch_1', currentTeacherId: 'tch_1' });
+
+    const create = jest.fn().mockResolvedValue({ id: 'tlr_new' });
+    const bulkInsertActive = jest.fn().mockResolvedValue([
+      { id: 'tls_new', leaveRequestId: 'tlr_new', timeslotId: 'ts_001', isActive: true },
+    ]);
+    const ticketCreate = jest.fn().mockImplementation(async (input: any) => ({
+      id: 'sub_new',
+      leaveRequestId: input.leaveRequestId,
+      status: 'PENDING_ASSIGN',
+    }));
+
+    const service = new SubstitutionService({
+      db,
+      timeslotMapper: {
+        findByIdsForUpdate: jest.fn().mockResolvedValue([ts]),
+        updateLeaveState: jest.fn().mockResolvedValue(ts),
+      } as unknown as TimeslotMapper,
+      substitutionTicketMapper: {
+        findActiveByTimeslotIdForUpdate: jest.fn().mockResolvedValue(null),
+        create: ticketCreate,
+      } as unknown as SubstitutionTicketMapper,
+      teacherLeaveRequestMapper: { create } as unknown as TeacherLeaveRequestMapper,
+      teacherLeaveSlotMapper: {
+        findActiveByTimeslotIdForUpdate: jest.fn().mockResolvedValue(null),
+        bulkInsertActive,
+      } as unknown as TeacherLeaveSlotMapper,
+      attendanceAnomalyMapper: { create: jest.fn() } as unknown as AttendanceAnomalyMapper,
+      operationRecordMapper: {
+        append: jest.fn().mockResolvedValue({ id: 'opr_1' }),
+      } as unknown as OperationRecordMapper,
+      entityStateLogMapper: { append: jest.fn() } as unknown as EntityStateLogMapper,
+      now: () => new Date('2026-12-02T00:00:00.000Z'),
+    });
+
+    const res = await service.executeOneStep(
+      { timeslotIds: ['ts_001'], mode: 'LEAVE_ONLY', reason: 'Teacher sick' },
+      { accountId: 'adm_1', role: 'ADMIN' }
+    );
+
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        teacherId: 'tch_1',
+        lessonDate: '2026-12-02',
+        sourceType: 'MONITOR_PROXY',
+        status: 'ACTIVE',
+        reason: 'Teacher sick',
+        slotStarts: ['10:00'],
+        affectedTimeslotIds: ['ts_001'],
+        createdBy: 'adm_1',
+        createdRole: 'ADMIN',
+      }),
+      expect.anything()
+    );
+    expect(bulkInsertActive).toHaveBeenCalledWith('tlr_new', ['ts_001'], expect.anything());
+    expect(ticketCreate).toHaveBeenCalledWith(
+      expect.objectContaining({ timeslotId: 'ts_001', leaveRequestId: 'tlr_new' }),
+      expect.anything()
+    );
+    expect(res.ticketIds).toEqual(['sub_new']);
+  });
+
+  it('one-step LEAVE_ONLY reuses an existing active leave slot without creating a duplicate request', async () => {
+    const db = createMockDb();
+    const ts = makeTimeslot({ originalTeacherId: 'tch_1', currentTeacherId: 'tch_1' });
+
+    const create = jest.fn();
+    const bulkInsertActive = jest.fn();
+    const ticketCreate = jest.fn().mockImplementation(async (input: any) => ({
+      id: 'sub_existing',
+      leaveRequestId: input.leaveRequestId,
+      status: 'PENDING_ASSIGN',
+    }));
+
+    const service = new SubstitutionService({
+      db,
+      timeslotMapper: {
+        findByIdsForUpdate: jest.fn().mockResolvedValue([ts]),
+        updateLeaveState: jest.fn().mockResolvedValue(ts),
+      } as unknown as TimeslotMapper,
+      substitutionTicketMapper: {
+        findActiveByTimeslotIdForUpdate: jest.fn().mockResolvedValue(null),
+        create: ticketCreate,
+      } as unknown as SubstitutionTicketMapper,
+      teacherLeaveRequestMapper: { create } as unknown as TeacherLeaveRequestMapper,
+      teacherLeaveSlotMapper: {
+        findActiveByTimeslotIdForUpdate: jest
+          .fn()
+          .mockResolvedValue({ id: 'tls_existing', leaveRequestId: 'tlr_existing' }),
+        bulkInsertActive,
+      } as unknown as TeacherLeaveSlotMapper,
+      attendanceAnomalyMapper: { create: jest.fn() } as unknown as AttendanceAnomalyMapper,
+      operationRecordMapper: {
+        append: jest.fn().mockResolvedValue({ id: 'opr_1' }),
+      } as unknown as OperationRecordMapper,
+      entityStateLogMapper: { append: jest.fn() } as unknown as EntityStateLogMapper,
+      now: () => new Date('2026-12-02T00:00:00.000Z'),
+    });
+
+    await service.executeOneStep(
+      { timeslotIds: ['ts_001'], mode: 'LEAVE_ONLY', reason: 'Teacher sick' },
+      { accountId: 'adm_1', role: 'ADMIN' }
+    );
+
+    expect(create).not.toHaveBeenCalled();
+    expect(bulkInsertActive).not.toHaveBeenCalled();
+    expect(ticketCreate).toHaveBeenCalledWith(
+      expect.objectContaining({ timeslotId: 'ts_001', leaveRequestId: null }),
+      expect.anything()
+    );
+  });
+
+  it('one-step ASSIGN releases an existing leave slot and closes the request', async () => {
+    const db = createMockDb();
+    const ts = makeTimeslot({ originalTeacherId: 'tch_1', currentTeacherId: 'tch_1' });
+
+    const deactivateByTimeslotIds = jest.fn().mockResolvedValue([{ leaveRequestId: 'tlr_1' }]);
+    const countActiveByLeaveRequestId = jest.fn().mockResolvedValue(0);
+    const updateStatus = jest.fn();
+
+    const service = new SubstitutionService({
+      db,
+      timeslotMapper: {
+        findByIdsForUpdate: jest.fn().mockResolvedValue([ts]),
+        assignSubstituteTeacher: jest.fn().mockResolvedValue(ts),
+      } as unknown as TimeslotMapper,
+      occupancyMapper: {
+        findBusyTeacherIdsInSlots: jest.fn().mockResolvedValue(new Set()),
+        insertOccupanciesStrict: jest.fn().mockResolvedValue([]),
+      } as unknown as TeacherSlotOccupancyMapper,
+      substitutionTicketMapper: {
+        findActiveByTimeslotIdForUpdate: jest.fn().mockResolvedValue(null),
+        create: jest.fn().mockResolvedValue({ id: 'sub_1', status: 'ASSIGNED' }),
+      } as unknown as SubstitutionTicketMapper,
+      teacherLeaveRequestMapper: {
+        create: jest.fn().mockResolvedValue({ id: 'tlr_archive' }),
+        findByIdForUpdate: jest.fn().mockResolvedValue({ id: 'tlr_1', status: 'ACTIVE' }),
+        updateStatus,
+      } as unknown as TeacherLeaveRequestMapper,
+      teacherLeaveSlotMapper: {
+        findActiveByTimeslotIdForUpdate: jest
+          .fn()
+          .mockResolvedValue({ id: 'tls_1', leaveRequestId: 'tlr_1' }),
+        deactivateByTimeslotIds,
+        countActiveByLeaveRequestId,
+      } as unknown as TeacherLeaveSlotMapper,
+      attendanceAnomalyMapper: { create: jest.fn() } as unknown as AttendanceAnomalyMapper,
+      operationRecordMapper: {
+        append: jest.fn().mockResolvedValue({ id: 'opr_1' }),
+      } as unknown as OperationRecordMapper,
+      entityStateLogMapper: { append: jest.fn() } as unknown as EntityStateLogMapper,
+      now: () => new Date('2026-12-02T00:00:00.000Z'),
+    });
+
+    await service.executeOneStep(
+      { timeslotIds: ['ts_001'], mode: 'ASSIGN', subTeacherId: 'tch_2', reason: 'Cover' },
+      { accountId: 'adm_1', role: 'ADMIN' }
+    );
+
+    expect(deactivateByTimeslotIds).toHaveBeenCalledWith(['ts_001'], expect.anything());
+    expect(countActiveByLeaveRequestId).toHaveBeenCalledWith('tlr_1', expect.anything());
+    expect(updateStatus).toHaveBeenCalledWith('tlr_1', 'CLOSED', expect.anything());
+  });
+
+  it('closes a multi-slot leave request only once after its last active slot is released', async () => {
+    const db = createMockDb();
+    const ts1 = makeTimeslot({ id: 'ts_001', originalTeacherId: 'tch_1', currentTeacherId: 'tch_1' });
+    const ts2 = makeTimeslot({
+      id: 'ts_002',
+      slotStartAt: '10:30',
+      slotEndAt: '11:00',
+      originalTeacherId: 'tch_1',
+      currentTeacherId: 'tch_1',
+    });
+
+    const updateStatus = jest.fn();
+    const countActiveByLeaveRequestId = jest.fn().mockResolvedValueOnce(1).mockResolvedValueOnce(0);
+
+    const service = new SubstitutionService({
+      db,
+      timeslotMapper: {
+        findByIdsForUpdate: jest.fn().mockResolvedValue([ts1, ts2]),
+        assignSubstituteTeacher: jest.fn().mockResolvedValue(ts1),
+      } as unknown as TimeslotMapper,
+      occupancyMapper: {
+        findBusyTeacherIdsInSlots: jest.fn().mockResolvedValue(new Set()),
+        insertOccupanciesStrict: jest.fn().mockResolvedValue([]),
+      } as unknown as TeacherSlotOccupancyMapper,
+      substitutionTicketMapper: {
+        findActiveByTimeslotIdForUpdate: jest.fn().mockResolvedValue(null),
+        create: jest.fn().mockImplementation(async (input: any) => ({
+          id: `sub_${input.timeslotId}`,
+          status: 'ASSIGNED',
+        })),
+      } as unknown as SubstitutionTicketMapper,
+      teacherLeaveRequestMapper: {
+        create: jest.fn().mockResolvedValue({ id: 'tlr_archive' }),
+        findByIdForUpdate: jest.fn().mockResolvedValue({ id: 'tlr_1', status: 'ACTIVE' }),
+        updateStatus,
+      } as unknown as TeacherLeaveRequestMapper,
+      teacherLeaveSlotMapper: {
+        findActiveByTimeslotIdForUpdate: jest
+          .fn()
+          .mockImplementation(async (timeslotId: string) => ({
+            id: `tls_${timeslotId}`,
+            leaveRequestId: 'tlr_1',
+          })),
+        deactivateByTimeslotIds: jest.fn().mockResolvedValue([{ leaveRequestId: 'tlr_1' }]),
+        countActiveByLeaveRequestId,
+      } as unknown as TeacherLeaveSlotMapper,
+      attendanceAnomalyMapper: { create: jest.fn() } as unknown as AttendanceAnomalyMapper,
+      operationRecordMapper: {
+        append: jest.fn().mockResolvedValue({ id: 'opr_multi' }),
+      } as unknown as OperationRecordMapper,
+      entityStateLogMapper: { append: jest.fn() } as unknown as EntityStateLogMapper,
+      now: () => new Date('2026-12-02T00:00:00.000Z'),
+    });
+
+    await service.executeOneStep(
+      { timeslotIds: ['ts_001', 'ts_002'], mode: 'ASSIGN', subTeacherId: 'tch_2', reason: 'Cover' },
+      { accountId: 'adm_1', role: 'ADMIN' }
+    );
+
+    expect(countActiveByLeaveRequestId).toHaveBeenCalledTimes(2);
+    expect(updateStatus).toHaveBeenCalledTimes(1);
+    expect(updateStatus).toHaveBeenCalledWith('tlr_1', 'CLOSED', expect.anything());
+  });
 });
 
 describe('M3B AttendanceService & TeacherHistoryService', () => {

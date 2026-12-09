@@ -240,6 +240,7 @@ sequenceDiagram
   RETURNING id
   ```
 - **严格排除**：`leave_state = 'PENDING_REASSIGN'`（老师已请假·待重排挂起态）与 `CANCELLED`；
+- **代课工单履约联动**：同一事务内，将本次结课 TS 对应的 `dream.substitution_tickets` 中 `status = 'ASSIGNED'` 的工单批量置为 `FULFILLED`（仅限已结课 TS，幂等；写 `entity_state_logs`）。任一更新失败则整批回滚，绝不允许“课次已结课但工单仍挂 ASSIGNED”的分裂状态；
 - 记录当次结课批处理总数与时间戳日志，供 `03:00` / `03:30` 周跑批校验前置完成态。
 
 #### 4.3.2 周一 `03:30` 周转账草稿归集与「前期已入平台池」免传证算法 (`TransferCollectionService`)

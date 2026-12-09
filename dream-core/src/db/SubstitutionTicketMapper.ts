@@ -323,6 +323,34 @@ export class SubstitutionTicketMapper extends BaseMapper<SubstitutionTicketRow> 
   }
 
   /**
+   * Conditionally transitions ASSIGNED substitution tickets for the given timeslots to
+   * FULFILLED (daily 02:00 close linkage). Returns the fulfilled ticket id -> timeslot id
+   * refs; repeated calls are idempotent because only ASSIGNED rows are updated.
+   */
+  async markFulfilledByTimeslotIds(
+    timeslotIds: string[],
+    client: PoolClient
+  ): Promise<Array<{ id: string; timeslotId: string }>> {
+    if (timeslotIds.length === 0) {
+      return [];
+    }
+    const sql = `
+      UPDATE ${this.fullTableName}
+      SET status = 'FULFILLED',
+          updated_at = NOW()
+      WHERE timeslot_id = ANY($1::text[])
+        AND status = 'ASSIGNED'
+      RETURNING id, timeslot_id;
+    `;
+    const rows = await this.executeQuery<QueryResultRow & { id: string; timeslot_id: string }>(
+      sql,
+      [timeslotIds],
+      client
+    );
+    return rows.map((row) => ({ id: row.id, timeslotId: row.timeslot_id }));
+  }
+
+  /**
    * Counts ASSIGNED substitution tickets where the teacher is the substitute and the
    * underlying lesson is scheduled on or after the given UTC+8 date
    * (teacher resignation guard: unexecuted substitution).
