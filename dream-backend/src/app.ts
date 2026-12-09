@@ -55,9 +55,11 @@ import {
   SlotOverrideMapper,
   SlotOverrideService,
   StaffAccountCheckPort,
+  StaffLifecycleGuardAdapter,
   StaffLifecycleGuardPort,
   StaffRoleInvalidationPort,
   StudentArchivePropagationPort,
+  StudentAssetCheckAdapter,
   StudentAssetCheckPort,
   StudentLifecycleService,
   StudentProfileMapper,
@@ -362,6 +364,10 @@ export async function buildApp(options?: BuildAppOptions) {
   // 7.1 跨模块真实适配器装配 (Composition Root Cross-Module Wiring)
   const classLifecycleGuardPort =
     options?.classLifecycleGuardPort ?? new ClassLifecycleGuardAdapter();
+  const studentAssetCheckPort =
+    options?.studentAssetCheckPort ?? new StudentAssetCheckAdapter();
+  const staffLifecycleGuardPort =
+    options?.staffLifecycleGuardPort ?? new StaffLifecycleGuardAdapter();
   const scheduleHoldService = options?.scheduleHoldService ?? new ScheduleHoldService();
   const anomalyRefundService =
     options?.anomalyRefundService ??
@@ -467,7 +473,7 @@ export async function buildApp(options?: BuildAppOptions) {
     studentLifecycleService: options?.studentLifecycleService,
     staffAccountCheckPort: options?.staffAccountCheckPort,
     teacherStudentAccessPort: options?.teacherStudentAccessPort,
-    studentAssetCheckPort: options?.studentAssetCheckPort,
+    studentAssetCheckPort,
     studentArchivePropagationPort: options?.studentArchivePropagationPort,
   });
 
@@ -478,7 +484,7 @@ export async function buildApp(options?: BuildAppOptions) {
     monitorService: options?.monitorService,
     monitorHandoverWorkflow: options?.monitorHandoverWorkflow,
     priceTierUsageCheckPort: options?.priceTierUsageCheckPort,
-    staffLifecycleGuardPort: options?.staffLifecycleGuardPort,
+    staffLifecycleGuardPort,
     staffRoleInvalidationPort: options?.staffRoleInvalidationPort,
     accountLookupPort: options?.accountLookupPort,
     m4NotificationPort: notificationCenterService,

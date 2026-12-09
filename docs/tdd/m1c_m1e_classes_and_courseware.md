@@ -48,7 +48,7 @@
 3. **`dream-backend` 路由与控制器**：
    - 按 `PAGE_ROUTING_AND_NAVIGATION_TOPOLOGY.md` 挂载：`/monitor/classes*`、`/admin/classes*`、`/admin/coursewares*`、`/courseware*`（共享图谱/样图预览），以及 `/parent|monitor|teacher|admin/students/:id/learning-progress*`、`/monitor|admin/classes/:id/learning-progress*`、`/parent/classes/:id/learning-progress`。
 4. **`dream-worker` 定时任务 (`Asia/Shanghai`)**：
-   - 每日 `09:00 UTC+8` (`dailyUnassignedClassRemind.job.ts`)：扫描待委任老师且待排池滞留满 `14 天 (336h)` 的小班，向主理人发 M4 `[教学协同]` 浅黄卡（无 Email、14 天去重）。
+   - 2026-12-09 起不再有每日无师小班滞留提醒任务（原 `dailyUnassignedClassRemind.job.ts` 已下线）。
 5. **`dream-frontend` 端侧交互与缓存**：
    - 小班看板（Mode A + 单级分段器 + 老师胶囊筛选 + 成员绑定弹窗 + **小班归档二次确认弹窗** + 提前解散残值弹窗）、平台课件库管理（**封面与级别抽屉样图缩略图及 `DreamImagePreviewModal` 放大灯箱**）、`[ 配置课件 ]` 与 `[ 更新进度 ]` 独立双抽屉（3000 字多行输入 + 追加式英文胶囊 + 样图灯箱 + 1vN 隐私拦截提示）；全部写操作归 L4 `NetworkOnly`。
 
@@ -479,9 +479,9 @@ ON dream.learning_progress (target_type, target_id, status, sort_order ASC);
    - **M0 BFF 对接**：直接为 [m0_workspace_shell.md](./m0_workspace_shell.md#L347) 提供 `primary_teacher_profile_id`、`last_teacher_updated_at` 与 `sort_order` 支撑 4 级主课件优选；`audit_logs` 按 `target_type = 'STUDENT_PROFILE'`（1v1）或 `'GROUP_CLASS'`（1vN）单轴写入，使 M1A 与 M1C 日志查询自然聚合。
 3. **多媒体上传与复用 `FILE_BIZ_POLICY_MAP`（免限原图 · 768px WebP）**：
    - 选图阶段**不限制原始图片大小**；课件封面（`courseware_cover`）与分级样图（`courseware_sample`）在前端浏览器统一按与 `teacher_photo` 相同的管道等比例缩放至最大宽 **`768px`** 并导出 `image/webp`（`<= 1MB`），复用 [infra_shared_foundations.md](./infra_shared_foundations.md#L219-L220) 公开前缀预签名直传，数据库仅存相对 `key`。
-4. **Fail-Closed 守卫与 `dream-worker` 每日 `09:00 UTC+8` 滞留提醒**：
+4. **Fail-Closed 守卫**：
    - 在 `M2A`/`M3A`/`M5A` 真实适配器上线前，`ClassLifecycleGuardPort.isReady()` 与 `CoursewareUsagePort.isReady()` 默认注入 `FailClosedGuardStub`：触发小班归档、提前结课解散或删除课件/级别均返回 `503 GUARD_NOT_READY`；
-   - 周期任务 `dream:daily-unassigned-class-remind`（`0 9 * * *`、`Asia/Shanghai`）静态声明于 [deploy/cron-scheduler/cron-jobs.json](../../deploy/cron-scheduler/cron-jobs.json)，由 `cron-scheduler-server` 驱动；`dream-worker` 仅承载 `POST /internal/jobs/daily-unassigned-class-remind` HTTP 端点：查询 `status = 'ACTIVE' AND teacher_profile_id IS NULL` 且存在未排 `TS` 距裂变创建已满 `14 天 (336h)` 的小班，调用 M4 向该班当前 `monitor_profile_id` 对应账号（`receivePerspective: 'MONITOR'`）投递受控标签 **`[教学协同]`**（`LEARN_SYNC`）浅黄提醒卡（零 Email，不发家长/管理员，通过 `unassigned_remind:{classId}:{14d_bucket}` 去重每 14 天最多 1 次）。
+   - 2026-12-09 起不再有每日 `09:00 UTC+8` 无师小班滞留提醒任务（原 `dream:daily-unassigned-class-remind` 已从 cron 清单移除）。
 5. **前端列表、归档确认、灯箱与离线策略**：
    - 小班列表、绑定成员检索与课件库全部采用 **Mode A（端侧全量 + Pinia `computed` 0ms 筛选排序）**；全部写操作严格归 **L4 `NetworkOnly`**；日志查询（`/classes/:id/logs`）支持模式 C 分页及对接 Pattern D1 `(created_at, id)` 游标。
    - **小班归档二次确认弹窗**：点击【归档小班】先打开 `DreamModal` 二次确认，取消不发请求，确认后调用 `POST /{monitor|admin}/classes/:id/archive`；若后端返回 `409 CLASS_ARCHIVE_BLOCKED` 或 `503 GUARD_NOT_READY`，错误提示隔离在模态框内部 `:error-message`。

@@ -9,7 +9,7 @@
 | **关联底座 / 规范 TDD** | [TECHNICAL_MODULE_ARCHITECTURE.md](../TECHNICAL_MODULE_ARCHITECTURE.md) / [infra_shared_foundations.md](./infra_shared_foundations.md) / [m1a_student_profile.md](./m1a_student_profile.md) / [m1b_teacher_and_monitor.md](./m1b_teacher_and_monitor.md) / [m1c_m1e_classes_and_courseware.md](./m1c_m1e_classes_and_courseware.md) |
 | **文档状态** | 已评审定稿 (Approved - 完成两轮红队审查与全部跨模块决策闭环，2026-12-01；2026-12-07 增量同步 M2A 1v1 学员受控检索与核验方案) |
 | **适用工程规范** | [GEMINI.md](../../GEMINI.md) / [TDD_STANDARDS.md](../TDD_STANDARDS.md) / [CODING_STANDARDS.md](../CODING_STANDARDS.md) / [BUSINESS_RULES.md](../BUSINESS_RULES.md) / [GLOSSARY.md](../GLOSSARY.md) / [DESIGN.md](../../DESIGN.md) |
-| **创建与更新日期** | 2026-12-01 (Round-2 红队修复：修正 `TrialStudentService` 事务接线、锁定 `QUICK_BOOKING` 服务端派价/持有人派生、`reserveHolds` 与 `computeOverdueCancelAt` 两步倒置、消除 `holdSkipReason` 与 `timeslots.is_hold` 多真相源、修复改老师同步重算 `renewal_target_key` 与 `29` 位长度、对齐 `ClassOrderLockPort` `FOR UPDATE`、取价入参闭区间及续费/M3D 并发序列化) / 2026-12-07 (增量更新：对齐 [m2a §4.1 / AC-2A-28a](../prd/m2a_course_orders.md)，新增 1v1 购课单学员受控检索 `GET /orders/student-candidates`〔≥3 字符、上限 10 条、含他人激活试课、不含归档/软删〕与单学员选中核验 `GET /orders/students/:studentId/verification-summary`〔服务端脱敏联系方式后四位/≤4 位全显 + 最近一笔 `PAID` 1v1 单持有人 + 跨班长提醒判定〕、增量索引迁移 `migration_v017` 及 `DreamDrawerSelect` 异步检索交互) |
+| **创建与更新日期** | 2026-12-01 (Round-2 红队修复：修正 `TrialStudentService` 事务接线、锁定 `QUICK_BOOKING` 服务端派价/持有人派生、`reserveHolds` 与 `computeOverdueCancelAt` 两步倒置、消除 `holdSkipReason` 与 `timeslots.is_hold` 多真相源、修复改老师同步重算 `renewal_target_key` 与 `29` 位长度、对齐 `ClassOrderLockPort` `FOR UPDATE`、取价入参闭区间及续费/M3D 并发序列化) / 2026-12-07 (增量更新：对齐 [m2a §4.1 / AC-2A-28a](../prd/m2a_course_orders.md)，新增 1v1 购课单学员受控检索 `GET /orders/student-candidates`〔≥3 字符、上限 10 条、含他人激活试课、不含归档/软删〕与单学员选中核验 `GET /orders/students/:studentId/verification-summary`〔服务端脱敏联系方式后四位/≤4 位全显 + 最近一笔 `PAID` 1v1 单持有人 + 跨班长提醒判定〕、增量索引迁移 `migration_v017` 及 `DreamDrawerSelect` 异步检索交互) / 2026-12-09 (能力下线修订：M2B 清退异议复核整体下线，删除异议 schema/API/错误码/权限与指标；`dispute_*` 历史列与约束保留不迁移，代码不再读写) |
 
 ---
 
@@ -30,7 +30,7 @@ M2 是 Dream 的**资金入口与课次资产生成层**：M2A 负责把线下�
 1. **资金快照一致性**：多价位明细、整单备课费、强提改价与小班整班录入都要裂变成 N 节 TS，且 `Σ TS 快照 == 订单实收` 必须严格成立；任何浮点或重复裂变都会直接污染周转账单与退款核算。
 2. **并发与幂等**：确认收款、作废、改单、家长暂不续费、逾期自动作废、M3D 替代作废同时竞争同一张「待付款确认」单；FIFO 划转与清退同时竞争同一批待排 TS。必须以行锁 + 状态条件更新保证“先提交者生效、其余整体回滚”。
 3. **自动续费链路长且跨模块**：周一 `08:30` 4 周多数决提取、`HOLD/G-HOLD` 预占、`min(T-24h, 周一 01:00)` 差异化逾期释放、`已传凭证待核` 豁免，涉及 M2A/M3A/M3D/M4，需要无环的 L5 编排。
-4. **清退不可逆且涉及越权风险**：清退一经确认永久不可撤销；必须以资金持有人为边界，管理员兜底必须留凭证、双通知并支持 `72h` 只读异议审计，且严禁回改财务数值。
+4. **清退不可逆且涉及越权风险**：清退一经确认永久不可撤销；必须以资金持有人为边界，管理员兜底必须留凭证、双通知并保留审计留痕，且严禁回改财务数值；异议争议转线下处理，系统不提供异议发起/核验。
 
 ### 2.2 为什么必须现在解决？
 - **业务驱动**：M2 是 Phase 2 的资金与时间中枢入口（[TECHNICAL_MODULE_ARCHITECTURE.md](../TECHNICAL_MODULE_ARCHITECTURE.md) 阶段 2 首位），M3/M5 均依赖其 TS 快照字段。
@@ -359,10 +359,6 @@ export const CreateCreditDeductionSchema = z.object({
   proofKeys: z.array(z.string().max(512)).max(5).default([]),  // 管理员兜底必须 1–5
 });
 
-export const RaiseDeductionDisputeSchema = z.object({
-  note: z.string().trim().min(1).max(200),
-});
-
 // 1v1 学员受控检索（≥3 字符触发，硬限 10 条，禁止反搜联系方式）
 export const SearchOrderStudentCandidatesQuerySchema = z.object({
   q: z.string().trim().min(3).max(30),
@@ -385,12 +381,11 @@ export const StudentVerificationSummaryParamsSchema = z.object({
 | `POST /parent/orders/:id/renewal-action` | parent | 仅本人名下 1v1 自动续费待付款单 |
 | `POST /orders/reallocations` | monitor/admin | 同家庭划转 |
 | `GET /deductions/preview`、`POST /deductions` | monitor/admin | 清退预览 / 提交（双要素） |
-| `POST /deductions/:id/dispute`、`/dispute/resolve` | 原持有人 / 永久主管理员 | 仅限 `deductionKind === 'ONE_ON_ONE_MANUAL' && isAdminFallback === true` 在 `72h` 内发起异议（其余返回 `403 DISPUTE_NOT_ALLOWED`） / 核验完结 |
 | `GET /deductions/sync` | monitor/admin/parent | **Pattern D1** `(created_at, id)` Keyset 增量，返回 `{ items, nextCursor, hasMore, serverTime }`，冷启动 `90 天 / 2000 条` |
 | `POST /files/upload-url`（复用） | — | `bizType = order_payment_proof / refund_proof`，PDF/图片 `<=10MB` |
 
 #### 核心大写错误码字典（`dream-core` 英文 `ApiError` → 前端 `errors.<CODE>`）
-`VALIDATION_FAILED`、`STUDENT_NOT_FOUND`、`ORDER_NOT_FOUND`、`ORDER_STATE_CHANGED`、`RENEWAL_TARGET_CONFLICT`、`FORBIDDEN_NOT_HOLDER`、`PRICE_CALCULATION_MISMATCH`、`FORCE_REASON_REQUIRED`、`TRIAL_ORDER_FORCE_SUBMIT_FORBIDDEN`、`TRIAL_ORDER_LESSON_LIMIT`、`ORDER_POINTS_TOO_LOW_FOR_LESSONS`、`CLASS_NOT_ORDERABLE`、`TEACHER_RESIGN_DATE_CONFLICT`、`PROOF_LIMIT_EXCEEDED`、`PROOF_DUPLICATE_KEY`、`INSUFFICIENT_UNSCHEDULED_LESSONS`、`REALLOCATION_TARGET_INVALID`、`DEDUCTION_FUTURE_SLOTS_BLOCKING`、`DEDUCTION_CONFIRM_MISMATCH`、`DEDUCTION_PROOF_REQUIRED`、`DEDUCTION_HOLDER_FORBIDDEN`、`DISPUTE_NOT_ALLOWED`、`DISPUTE_WINDOW_EXPIRED`、`HOLD_STATE_CHANGED`、`GUARD_NOT_READY`。
+`VALIDATION_FAILED`、`STUDENT_NOT_FOUND`、`ORDER_NOT_FOUND`、`ORDER_STATE_CHANGED`、`RENEWAL_TARGET_CONFLICT`、`FORBIDDEN_NOT_HOLDER`、`PRICE_CALCULATION_MISMATCH`、`FORCE_REASON_REQUIRED`、`TRIAL_ORDER_FORCE_SUBMIT_FORBIDDEN`、`TRIAL_ORDER_LESSON_LIMIT`、`ORDER_POINTS_TOO_LOW_FOR_LESSONS`、`CLASS_NOT_ORDERABLE`、`TEACHER_RESIGN_DATE_CONFLICT`、`PROOF_LIMIT_EXCEEDED`、`PROOF_DUPLICATE_KEY`、`INSUFFICIENT_UNSCHEDULED_LESSONS`、`REALLOCATION_TARGET_INVALID`、`DEDUCTION_FUTURE_SLOTS_BLOCKING`、`DEDUCTION_CONFIRM_MISMATCH`、`DEDUCTION_PROOF_REQUIRED`、`DEDUCTION_HOLDER_FORBIDDEN`、`HOLD_STATE_CHANGED`、`GUARD_NOT_READY`。
 
 ### 4.5 数据库存储与模型设计 (Database Modeling)
 
@@ -517,6 +512,8 @@ CREATE INDEX IF NOT EXISTS idx_timeslots_order ON dream.timeslots (order_id, sta
 CREATE INDEX IF NOT EXISTS idx_timeslots_class ON dream.timeslots (class_id, status) WHERE class_id IS NOT NULL;
 
 -- 6. 课次清退主台账（唯一终态 EFFECTIVE，只读）
+-- 2026-12-09 异议功能下线：以下 dispute_* 列与 chk_deduction_dispute 为 migration_v010 历史保留列/约束；
+-- 代码不再读写，INSERT 不显式写 dispute_status（依赖 DEFAULT 'NONE'）；不新增迁移、不 DROP、不回填。
 CREATE TABLE IF NOT EXISTS dream.credit_deductions (
     id VARCHAR(12) PRIMARY KEY,
     deduction_kind VARCHAR(24) NOT NULL,                   -- ONE_ON_ONE_MANUAL | GROUP_CLASS_DISSOLVE
@@ -529,16 +526,16 @@ CREATE TABLE IF NOT EXISTS dream.credit_deductions (
     detail_json JSONB NOT NULL,                            -- 逐节被作废 TS 与按 holder 拆列
     operator_account_id VARCHAR(12) NOT NULL,
     is_admin_fallback BOOLEAN NOT NULL DEFAULT FALSE,
-    dispute_status VARCHAR(24) NOT NULL DEFAULT 'NONE',    -- NONE | PENDING_MASTER_REVIEW | RESOLVED
-    dispute_note VARCHAR(200) DEFAULT NULL,
-    dispute_raised_at TIMESTAMPTZ DEFAULT NULL,
-    dispute_resolved_by VARCHAR(12) DEFAULT NULL,
-    dispute_resolved_at TIMESTAMPTZ DEFAULT NULL,
-    dispute_deadline_at TIMESTAMPTZ DEFAULT NULL,
+    dispute_status VARCHAR(24) NOT NULL DEFAULT 'NONE',    -- 历史保留列（已废弃，代码不读写）
+    dispute_note VARCHAR(200) DEFAULT NULL,                 -- 历史保留列（已废弃）
+    dispute_raised_at TIMESTAMPTZ DEFAULT NULL,             -- 历史保留列（已废弃）
+    dispute_resolved_by VARCHAR(12) DEFAULT NULL,           -- 历史保留列（已废弃）
+    dispute_resolved_at TIMESTAMPTZ DEFAULT NULL,           -- 历史保留列（已废弃）
+    dispute_deadline_at TIMESTAMPTZ DEFAULT NULL,           -- 历史保留列（已废弃）
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     CONSTRAINT chk_deduction_kind CHECK (deduction_kind IN ('ONE_ON_ONE_MANUAL','GROUP_CLASS_DISSOLVE')),
-    CONSTRAINT chk_deduction_dispute CHECK (dispute_status IN ('NONE','PENDING_MASTER_REVIEW','RESOLVED'))
+    CONSTRAINT chk_deduction_dispute CHECK (dispute_status IN ('NONE','PENDING_MASTER_REVIEW','RESOLVED'))  -- 历史保留约束（已废弃）
 );
 CREATE INDEX IF NOT EXISTS idx_credit_deductions_keyset ON dream.credit_deductions (created_at ASC, id ASC);
 CREATE INDEX IF NOT EXISTS idx_credit_deductions_student ON dream.credit_deductions (student_profile_id, created_at ASC, id ASC);
@@ -630,7 +627,6 @@ SELECT indexname FROM pg_indexes WHERE schemaname='dream' AND indexname IN
 |---|---|---|
 | 周一自动续费出单 | `cron-jobs.json`（`cron-scheduler-server`），`30 8 * * 1` | `timezone: 'Asia/Shanghai'`；`dream-worker` 经 `verifyTaskRelaySignature` 验签，以 `x-relay-scheduled-time` 为逻辑日期；单候选独立事务，失败不影响其余 |
 | 临期催办 / 逾期作废 / 豁免急核 | `cron-jobs.json`（`cron-scheduler-server`），`*/10 * * * *` | 逾期截点详见 §4.3.4a：基于 `reserveHolds` **实际返回 `reservedSlots`** 计算（有预占时 1v1 取 `min(earliestHoldStart-24h, 新轮周一 01:00 UTC+8)`、小班 `T-24h`；`reservedSlots` 为空即 `0/4` 全冲突或 Port 未就绪时均取「新轮首日前一日周日 `00:00:00 UTC+8`」，临期催办为周六 `00:00 UTC+8`）；事务内先 `FOR UPDATE` 锁单复核仍 `PENDING_CONFIRM` 且无凭证才作废，当 `ScheduleHoldPort.isReady()` 时幂等调用 `releaseHolds` |
-| 清退 `72h` 异议窗口 | 不设定时任务 | 提交异议时服务端以 `created_at + 72h` 与 `NOW()` 比较，过期返回 `DISPUTE_WINDOW_EXPIRED` |
 | 通知与 Email | `M4NotificationPort`（`enqueueInTx` + `flushPostCommit`，`DeliveryClient` fire-and-forget） | M4 站内卡与主事务同事务落盘（`PENDING_DISPATCH`）；SSE 与 Email 在**事务提交成功后**经 `flushPostCommit` 异步投递（SSE 走 `SseHub`，Email 经 `DeliveryClient` 直发 delivery-server；及 5m 对账扫描兜底；M4 落地前过渡期桩记录 warn 跳过）；小班单严禁向任何家长发送 |
 
 严禁 `node-cron`、`setInterval`、裸定时器。
@@ -650,7 +646,7 @@ SELECT indexname FROM pg_indexes WHERE schemaname='dream' AND indexname IN
 | 下游 M3A/M4 未就绪时误放行守卫或误卡死出单 | 高 | 中 | 人工直接操作日历/预占时 `ScheduleHoldPort.isReady()===false` → `503 GUARD_NOT_READY`；自动续费依 §4.2.3 解耦跳过预占仍落单并记 `hold_skip_reason`；`M4NotificationPort.isReady()===false` 时记 `warn` 跳过通知不阻断主事务；Wave A 4 项守卫待真实表适配器接入后置 `true` |
 | 非关联班长借 1v1 搜人枚举全校联系方式后四位或提前解锁 M1A 明文 | 高 | 中 | 强制 `>= 3` 字符触发 + `LIMIT 10`；拆分 `/student-candidates`（零 PII）与 `/students/:id/verification-summary`（单学员实时脱敏 `****`+末4位，禁入 L3 缓存）；修正 M1A `hasMonitorDynamicAccess` 禁止 `PENDING_CONFIRM` 单提前解锁明文 |
 | 家长端泄露强提原因 / 小班单 / 他人凭证 | 高 | 低 | 服务端 DTO 裁剪；家长 SQL 强制 `parent_account_id = request.user.id` 且 `order_kind='ONE_ON_ONE'`；私有凭证读取经归属校验 |
-| 管理员兜底清退被滥用 | 中 | 低 | 强制 1–5 个凭证 + 双要素盲输 + 原持有人及永久主管理员双通知 + `72h` 异议审计留痕 |
+| 管理员兜底清退被滥用 | 中 | 低 | 强制 1–5 个凭证 + 双要素盲输 + 原持有人及永久主管理员双通知 + 审计留痕；异议争议转线下 |
 
 ---
 
@@ -660,7 +656,7 @@ SELECT indexname FROM pg_indexes WHERE schemaname='dream' AND indexname IN
 
 1. **Task 1 · DB + 跨模块前置 Port + Mapper**：`migration_v010`（含移除死字段 `timeslots.is_hold` 按 §9 #12 确认）、`schema.sql` 同步、9 张表的 Mapper（DI + 白盒单测 + `TimeslotMapper.countEffectiveByOrder(orderId, studentId)` 双过滤单测）、M1C 新增 `ClassOrderLockPort`/`Adapter`（`FOR UPDATE` 锁协议）、M1B 扩展 `TeacherPricingQueryPort.getEffectiveTierOnDate(teacherId, targetDateUtc8: string, client?)`（闭区间 `effective_date <= targetDateUtc8` + `effective_date` 当日 Worker 未跑分歧单测）、验证 SQL。
 2. **Task 2 · 订单核心**：`orders.types.ts`（含小班 `lessonCount % 4`）、`fissionSnapshots` / `computeExpectedPoints` 纯函数与属性测试、`CourseOrderService`（建单与 `ClassOrderLockPort`、改单切老师重算 `renewal_target_key`（29位）与 `409 RENEWAL_TARGET_CONFLICT`、确认收款、作废与回退、凭证去重、`OrderDeductionPort.createPaidTempOrderAndMintTimeslots` 服务端派价与持有人派生）。
-3. **Task 3 · 划转与清退**：`CreditReallocationService`（跨持有人 slice 记录）、`CreditDeductionService`（预览、双要素、兜底、仅限 `ONE_ON_ONE_MANUAL && isAdminFallback` 的 72h 异议守卫）、`ClassDissolveWorkflow` 伴生清退接线、**M1A [TrialStudentService](../../dream-core/src/modules/student/TrialStudentService.ts) 改造注入 `TrialClaimOrderPort` 在 `runTx` 内传递 `client` 回填 `parent_account_id`（同步更新 M1A TDD）**与 Wave A 4 个守卫的真实适配器。
+3. **Task 3 · 划转与清退**：`CreditReallocationService`（跨持有人 slice 记录）、`CreditDeductionService`（预览、双要素、兜底）、`ClassDissolveWorkflow` 伴生清退接线、**M1A [TrialStudentService](../../dream-core/src/modules/student/TrialStudentService.ts) 改造注入 `TrialClaimOrderPort` 在 `runTx` 内传递 `client` 回填 `parent_account_id`（同步更新 M1A TDD）**与 Wave A 4 个守卫的真实适配器。
 4. **Task 4 · 自动续费**：`AutoRenewalService`（多数决纯函数 + 基于 `reservedSlots` 的 `computeOverdueCancelAt` 与 `0/4` 周日 `00:00` 截点 + `getEffectiveTierOnDate`）、`AutoRenewalBatchWorkflow`（两步定界 + `ON CONFLICT DO NOTHING RETURNING id` 幂等跳过 + `FailClosedScheduleHoldStub` 下解耦出单验证）、`dream-worker` 两个 Cron（与 M3D 并发 `FOR UPDATE` 序列化）及内部任务路由；*注：真实日历 `HOLD` 预占与释放在 M3A TDD 落地接线后验收端到端*。
 5. **Task 5 · 路由与前端**：`orders.routes.ts`（含 A→B 划转后清退切片详情展示）、`dream-frontend` 页面与 i18n、Pattern D1 同步、`audit:ui`。
 6. **Task 6（增量）· 1v1 学员受控检索与选中核验闭环**：`migration_v017` 增量索引、`StudentProfileMapper.searchOrderCandidatesByNickname` 与 `CourseOrderMapper.findLatestPaidOneOnOneByStudent`、`CourseOrderService` 脱敏与上次持有人解析（含 DI 白盒单测覆盖 `<=4` 位全显、`>4` 位 `****` 脱敏、`PLATFORM` / `MONITOR` / `NONE` 三态）、`GET /orders/student-candidates` & `GET /orders/students/:studentId/verification-summary`、`DreamDrawerSelect` 异步搜索与 `OrdersView.vue` 核对区 + 跨班长温和提醒。
@@ -673,7 +669,7 @@ SELECT indexname FROM pg_indexes WHERE schemaname='dream' AND indexname IN
 
 ### 7.1 安全与合规设计（对齐 `TDD_STANDARDS.md §3` 九项）
 1. **IDOR**：所有读写以 `request.user.id` 解析的角色 + 资源归属过滤：持有人/管理员才能收款、作废、改单、划转、清退；只读面向持有人、管理员及学员关联老师的负责班长；家长仅本人名下 1v1 单；小班单仅主理人/管理员。
-2. **高危操作二次验活**：建单、确认收款、作废、划转、清退、异议核验全部叠加 `verifyActiveAccount`；永久主管理员专属动作使用 `requirePermanentMasterAdmin`。
+2. **高危操作二次验活**：建单、确认收款、作废、划转、清退全部叠加 `verifyActiveAccount`；永久主管理员专属动作使用 `requirePermanentMasterAdmin`。
 3. **事务与锁**：资金/资产写入统一 `executeTx` + `SELECT ... FOR UPDATE`，状态条件更新，幂等重复确认。
 4. **无测试后门**：不提供跳过校验的 header / env 开关。
 5. **PII 与日志**：DTO 与日志仅出现规范英文名，不含手机号/邮箱明文；`GET /orders/student-candidates` 零联系方式/持有人字段；`GET /orders/students/:studentId/verification-summary` 服务端按 `>4` 位脱敏为 `'****'+last4`、`<=4` 位全显（禁止 API 下发完整 `contact_info`），且 `PENDING_CONFIRM` 单据不提前解锁 M1A 完整明文；日志按敏感字段清单深拷贝脱敏；`trace_id` 透传至流转日志与 `audit_logs`。
@@ -683,7 +679,7 @@ SELECT indexname FROM pg_indexes WHERE schemaname='dream' AND indexname IN
 9. **前端错误隔离**：`modalError` + `fieldErrors` + `parseApiFormError`，见 §4.6。
 
 ### 7.2 监控、告警与回滚预案
-- **黄金指标**：确认收款耗时与失败率、`ORDER_STATE_CHANGED` / `INSUFFICIENT_UNSCHEDULED_LESSONS` 突增、自动续费 Job 候选数/出单数/跳过数/失败数、逾期扫描作废数与豁免急核数、清退 `isAdminFallback` 占比与异议数、`GUARD_NOT_READY` 频次、Σ 快照恒等式校验失败（应恒为 0）。
+- **黄金指标**：确认收款耗时与失败率、`ORDER_STATE_CHANGED` / `INSUFFICIENT_UNSCHEDULED_LESSONS` 突增、自动续费 Job 候选数/出单数/跳过数/失败数、逾期扫描作废数与豁免急核数、清退 `isAdminFallback` 占比、`GUARD_NOT_READY` 频次、Σ 快照恒等式校验失败（应恒为 0）。
 - **告警**：Σ 恒等式失败或自动续费 Job 连续两次失败即时告警。
 - **回滚预案**：保留 `migration_v010` 表与流转日志（财务凭据，严禁 `DROP TABLE`）；故障时回滚 `dream-backend` / `dream-worker` / `dream-frontend` 镜像，并在 `cron-scheduler-server` 暂停两个 Cron；已落盘订单与 TS 只读保留，由人工经 M2B 流程处理。
 

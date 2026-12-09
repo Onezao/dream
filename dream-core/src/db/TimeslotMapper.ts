@@ -357,6 +357,71 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
     return row ? Number(row.cnt) : 0;
   }
 
+  /**
+   * Counts UNSCHEDULED timeslots owned by a student (student asset guard: pending refunds).
+   */
+  async countUnscheduledByStudent(
+    studentProfileId: string,
+    client?: PoolClient
+  ): Promise<number> {
+    const sql = `
+      SELECT COUNT(*)::int AS cnt
+      FROM ${this.fullTableName}
+      WHERE student_profile_id = $1
+        AND status = 'UNSCHEDULED';
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow & { cnt: number | string }>(
+      sql,
+      [studentProfileId],
+      client
+    );
+    return row ? Number(row.cnt) : 0;
+  }
+
+  /**
+   * Counts SCHEDULED timeslots owned by a student on or after the given UTC+8 date
+   * (student asset guard: scheduled lessons).
+   */
+  async countScheduledFromDateByStudent(
+    studentProfileId: string,
+    fromDate: string,
+    client?: PoolClient
+  ): Promise<number> {
+    const sql = `
+      SELECT COUNT(*)::int AS cnt
+      FROM ${this.fullTableName}
+      WHERE student_profile_id = $1
+        AND status = 'SCHEDULED'
+        AND lesson_date >= $2::date;
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow & { cnt: number | string }>(
+      sql,
+      [studentProfileId, fromDate],
+      client
+    );
+    return row ? Number(row.cnt) : 0;
+  }
+
+  /**
+   * Counts all historical timeslots for a student regardless of status (including CANCELLED).
+   */
+  async countTotalByStudent(
+    studentProfileId: string,
+    client?: PoolClient
+  ): Promise<number> {
+    const sql = `
+      SELECT COUNT(*)::int AS cnt
+      FROM ${this.fullTableName}
+      WHERE student_profile_id = $1;
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow & { cnt: number | string }>(
+      sql,
+      [studentProfileId],
+      client
+    );
+    return row ? Number(row.cnt) : 0;
+  }
+
   async hasFutureScheduledByStudent(
     studentProfileId: string,
     client?: PoolClient
@@ -1254,6 +1319,60 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
     `;
     const rows = await this.executeQuery<TimeslotRow>(sql, [weekStartDate, weekEndDate], client);
     return rows.map(mapRowToTimeslotRecord);
+  }
+
+  /**
+   * Checks whether a teacher (original or current) has a SCHEDULED 1v1 lesson of the given
+   * schedule kind on or after the provided UTC+8 date.
+   */
+  async hasScheduledTeacherLessonFromDate(
+    teacherId: string,
+    scheduleKind: TimeslotScheduleKind,
+    fromDate: string,
+    client?: PoolClient
+  ): Promise<boolean> {
+    const sql = `
+      SELECT 1
+      FROM ${this.fullTableName}
+      WHERE slot_kind = 'ONE_ON_ONE'
+        AND schedule_kind = $2
+        AND status = 'SCHEDULED'
+        AND lesson_date >= $3::date
+        AND (original_teacher_id = $1 OR current_teacher_id = $1)
+      LIMIT 1;
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow>(
+      sql,
+      [teacherId, scheduleKind, fromDate],
+      client
+    );
+    return Boolean(row);
+  }
+
+  /**
+   * Checks whether a group class still has an unfinished schedule: any UNSCHEDULED GROUP
+   * timeslot, or a SCHEDULED GROUP timeslot on or after the provided UTC+8 date.
+   */
+  async hasBlockingGroupTsByClass(
+    classId: string,
+    fromDate: string,
+    client?: PoolClient
+  ): Promise<boolean> {
+    const sql = `
+      SELECT 1
+      FROM ${this.fullTableName}
+      WHERE class_id = $1
+        AND slot_kind = 'GROUP'
+        AND status IN ('UNSCHEDULED', 'SCHEDULED')
+        AND (status = 'UNSCHEDULED' OR lesson_date >= $2::date)
+      LIMIT 1;
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow>(
+      sql,
+      [classId, fromDate],
+      client
+    );
+    return Boolean(row);
   }
 
   async hasBlockingTimeslotsForMonitorResign(

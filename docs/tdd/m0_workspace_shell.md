@@ -352,7 +352,7 @@ export interface OpsTodosResponseDto {
 |---|---|---|---|
 | `dailyDispatch` | `📅 今日调度` | `📅 今日调度` | 含全校 `<3h` 紧急驰援；任一人核销后同步熄灭 |
 | `courseOrders` | `📋 购课续费` | `📋 购课续费` | 班长仅本人待确认/冲突单；管理员覆盖全校 |
-| `refundOrders` | `↩️ 退款管理`（Tab 3） | `↩️ 退款管理`（Tab 3） | 仅存在 `72h` 待处理异议/待核销时点亮 |
+| `refundOrders` | `↩️ 退款管理`（Tab 3） | `↩️ 退款管理`（Tab 3） | 仅存在待核销清退记录时点亮 |
 | `monitorTransferSubmit` | `💰 周转账单`（Tab 3） | *N/A (`false`)* | 三合一管理员 Tab 3 不因兼任班长点亮此项 |
 | `adminTransferAudit` | *N/A (`false`)* | `💸 审核转账` / `💸 周转审核` | **仅唯一「永久主管理员」点亮**，普通管理员恒 `false` |
 | `weeklySettlements` | *N/A (`false`)* | `💰 课酬发薪` | **仅唯一「永久主管理员」点亮**，普通管理员恒 `false` |

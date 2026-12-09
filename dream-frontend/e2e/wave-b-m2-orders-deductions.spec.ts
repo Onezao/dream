@@ -54,12 +54,6 @@ interface MockDeduction {
   financeRemark: string;
   operatorAccountId: string;
   isAdminFallback: boolean;
-  disputeStatus: 'NONE' | 'PENDING_MASTER_REVIEW' | 'RESOLVED';
-  disputeNote: string | null;
-  disputeRaisedAt: string | null;
-  disputeResolvedBy: string | null;
-  disputeResolvedAt: string | null;
-  disputeDeadlineAt: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -290,12 +284,6 @@ async function setupAdminOrdersAndDeductionsMocks(page: Page) {
         financeRemark: String(payload.financeRemark ?? ''),
         operatorAccountId: 'acc_adm_pri1',
         isAdminFallback: false,
-        disputeStatus: 'NONE',
-        disputeNote: null,
-        disputeRaisedAt: null,
-        disputeResolvedBy: null,
-        disputeResolvedAt: null,
-        disputeDeadlineAt: null,
         createdAt: '2026-12-01T08:10:00.000Z',
         updatedAt: '2026-12-01T08:10:00.000Z',
       };

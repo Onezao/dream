@@ -322,6 +322,32 @@ export class SubstitutionTicketMapper extends BaseMapper<SubstitutionTicketRow> 
     return row ? mapRowToSubstitutionTicketRecord(row) : null;
   }
 
+  /**
+   * Counts ASSIGNED substitution tickets where the teacher is the substitute and the
+   * underlying lesson is scheduled on or after the given UTC+8 date
+   * (teacher resignation guard: unexecuted substitution).
+   */
+  async countAssignedByTeacher(
+    teacherId: string,
+    fromDate: string,
+    client?: PoolClient
+  ): Promise<number> {
+    const sql = `
+      SELECT COUNT(*)::int AS cnt
+      FROM ${this.fullTableName} st
+      JOIN dream.timeslots t ON t.id = st.timeslot_id
+      WHERE st.status = 'ASSIGNED'
+        AND st.substitute_teacher_id = $1
+        AND t.lesson_date >= $2::date;
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow & { cnt: number | string }>(
+      sql,
+      [teacherId, fromDate],
+      client
+    );
+    return row ? Number(row.cnt) : 0;
+  }
+
   async findActivePendingTicketsForTab3(
     client?: PoolClient
   ): Promise<SubstitutionTicketRecord[]> {

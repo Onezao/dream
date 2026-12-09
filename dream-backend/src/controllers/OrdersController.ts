@@ -22,7 +22,6 @@ import {
   type OrderKind,
   type OrderStatus,
   type ParentRenewalActionInput,
-  type RaiseDeductionDisputeInput,
   type ReallocateCreditsInput,
   type UpdateAutoRenewalOrderInput,
 } from '@topeetop/dream-core';
@@ -355,30 +354,6 @@ export class OrdersController {
         studentProfileId: query.studentProfileId,
       },
       actor
-    );
-    return reply.status(200).send({ data });
-  };
-
-  raiseDispute = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
-    const actor = this.buildActor(request);
-    const { id } = request.params as { id: string };
-    const body = request.body as RaiseDeductionDisputeInput;
-    const data = await this.creditDeductionService.raiseDispute(
-      actor,
-      id,
-      body,
-      this.resolveTraceId(request)
-    );
-    return reply.status(200).send({ data });
-  };
-
-  resolveDispute = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
-    const actor = this.buildActor(request);
-    const { id } = request.params as { id: string };
-    const data = await this.creditDeductionService.resolveDispute(
-      actor,
-      id,
-      this.resolveTraceId(request)
     );
     return reply.status(200).send({ data });
   };

@@ -217,7 +217,7 @@ describe('M1C & M1E Single-Table Mappers (DI Unit Tests)', () => {
       expect(mockDb.getOne.mock.calls[1][1]).toEqual(['phonicsa', 'cls000000001']);
     });
 
-    it('listByFilter, updateClass, markArchived, markDissolvedEarly, and findUnassignedClassesForRemind should build expected SQL', async () => {
+    it('listByFilter, updateClass, markArchived, and markDissolvedEarly should build expected SQL', async () => {
       const row = buildGroupClassRow();
       mockDb.executeQuery.mockResolvedValueOnce([row]);
 
@@ -266,15 +266,6 @@ describe('M1C & M1E Single-Table Mappers (DI Unit Tests)', () => {
       expect(dissolved?.status).toBe('DISSOLVED_EARLY');
       expect(dissolved?.dissolveDisposition).toBe('REFUND_CLOSE');
       expect(mockDb.getOne.mock.calls[2][0]).toContain("SET status = 'DISSOLVED_EARLY'");
-
-      const cutoff = new Date('2026-11-17T01:00:00Z');
-      mockDb.executeQuery.mockResolvedValueOnce([row]);
-      const remindList = await mapper.findUnassignedClassesForRemind(cutoff);
-      expect(remindList).toHaveLength(1);
-      expect(mockDb.executeQuery.mock.calls[1][0]).toContain(
-        "status = 'ACTIVE'\n        AND teacher_profile_id IS NULL\n        AND created_at <= $1"
-      );
-      expect(mockDb.executeQuery.mock.calls[1][1]).toEqual([cutoff]);
     });
   });
 

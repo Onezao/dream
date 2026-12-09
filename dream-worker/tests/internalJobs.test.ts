@@ -1,7 +1,6 @@
 /** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
 
 import type { FastifyInstance } from 'fastify';
-import type { GroupClassRecord } from '@topeetop/dream-core';
 import { TASK_RELAY_HEADER_KEYS } from '@topeetop/dream-core';
 import type { GenericResponse } from '@topeetop/task-relay-client';
 import { createWorkerApp } from '../src/app.js';
@@ -12,7 +11,6 @@ import {
 import type { NotificationCleanupPort } from '../src/jobs/notificationCleanup.job.js';
 import type { TrialExpiryPort } from '../src/jobs/trialExpiry.job.js';
 import type { StaffLifecyclePort } from '../src/jobs/staffLifecycle.job.js';
-import type { UnassignedClassRemindPort } from '../src/jobs/dailyUnassignedClassRemind.job.js';
 
 const TEST_SECRET = 'task-relay-test-secret-001';
 
@@ -104,7 +102,7 @@ describe('dream-worker internal TaskRelay jobs HTTP executor', () => {
     });
   });
 
-  it('executes all 4 default sync jobs with 200 OK and forwards scheduledAt', async () => {
+  it('executes all 3 default sync jobs with 200 OK and forwards scheduledAt', async () => {
     const mockSseManager: NotificationCleanupPort = {
       cleanup: jest.fn(async () => ({ deleted: 5 })),
     };
@@ -117,15 +115,11 @@ describe('dream-worker internal TaskRelay jobs HTTP executor', () => {
         resignedTeachersCount: 1,
       })),
     };
-    const mockClassService: UnassignedClassRemindPort = {
-      findUnassignedClassesForRemind: jest.fn(async () => [] as GroupClassRecord[]),
-    };
 
     const registry = createJobRegistry({
       sseManager: mockSseManager,
       studentLifecycleService: mockLifecycleService,
       teacherService: mockTeacherService,
-      classService: mockClassService,
     });
 
     const app = await createWorkerApp({
@@ -173,19 +167,6 @@ describe('dream-worker internal TaskRelay jobs HTTP executor', () => {
     });
     expect(staffRes.statusCode).toBe(200);
     expect(mockTeacherService.runDailyResignationAndPriceBatch).toHaveBeenCalledWith('2026-12-01');
-
-    const remindRes = await app.inject({
-      method: 'POST',
-      url: '/internal/jobs/daily-unassigned-class-remind',
-      headers: {
-        [TASK_RELAY_HEADER_KEYS.TOKEN]: TEST_SECRET,
-        [TASK_RELAY_HEADER_KEYS.SCHEDULED_TIME]: '2026-12-01T09:00:00+08:00',
-      },
-    });
-    expect(remindRes.statusCode).toBe(200);
-    expect(mockClassService.findUnassignedClassesForRemind).toHaveBeenCalledWith(
-      new Date('2026-12-01T09:00:00+08:00')
-    );
   });
 
   it('returns 500 when a sync job throws an error so TaskRelay can retry', async () => {

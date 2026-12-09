@@ -32,11 +32,11 @@ TaskRelay V2 已移除 `saveQueue` / `saveCron` / `triggerCronNow` 等运行时�
 >
 > **强约定**：TaskRelay 服务端逐字使用配置，不做任何环境变量/占位符替换；渲染责任在部署流水线，未替换即阻断发布。完整约定与 preflight 校验见 `packages/docs/integration_guide_task_relay.md` §9。
 
-替换后校验 JSON 合法性与 13 条任务完整性：
+替换后校验 JSON 合法性与 12 条任务完整性：
 
 ```bash
 node -e "const c=require('./deploy/cron-scheduler/cron-jobs.json'); console.log(c.jobs.length)"
-# 预期输出 13
+# 预期输出 12
 ```
 
 ---
@@ -84,14 +84,13 @@ Dream 租户的 PSK 必须与 `dream-worker` 的 `TASK_RELAY_TOKEN` 对应；`al
 
 ---
 
-## 4. 周期任务清单（13 项）
+## 4. 周期任务清单（12 项）
 
 | name | cron (Asia/Shanghai) | 说明 |
 | :--- | :--- | :--- |
 | `dream:notification-signal-cleanup` | `0 3 * * *` | 通知信号保留期清理 |
 | `dream:trial-student-expiry` | `30 2 * * *` | 试听学生到期归档 |
 | `dream:staff-resignation-and-price-batch` | `5 0 * * *` | 员工离职与调价批处理 |
-| `dream:daily-unassigned-class-remind` | `0 9 * * *` | 未分配班级日提醒 |
 | `dream:daily-maintenance-cleanup` | `45 3 * * *` | 通知 / 时段覆盖日清理 |
 | `dream:poll-leave-and-hold` | `*/10 * * * *` | 请假与占位轮询 |
 | `dream:renewal-t24h-reminder` | `*/30 * * * *` | 续费 T-24h 提醒 |
@@ -102,7 +101,7 @@ Dream 租户的 PSK 必须与 `dream-worker` 的 `TASK_RELAY_TOKEN` 对应；`al
 | `dream:weekly-monday-pipeline` | `30 8 * * 1` | 周一结算流水线 |
 | `dream:weekly-tuesday-release` | `0 20 * * 2` | 周二薪资发放 |
 
-> 该清单与 `dream-worker/src/scheduler.ts` 的 13 个默认注册任务一一对应；`dream-worker/tests/cronConfig.test.ts` 通过读取本文件做结构一致性校验。`dream:m2b-deduction-sync` 的 `DeductionSyncPort` 与服务端 `syncDeductions(query, actor)` 签名不一致，本次迁移**不注册**该任务；待产品决策后另行接入。若新增 / 删除任务，必须同步修改 `scheduler.ts` 与本文件，否则对应 `jobKey` 会返回 404。
+> 该清单与 `dream-worker/src/scheduler.ts` 的 12 个默认注册任务一一对应；`dream-worker/tests/cronConfig.test.ts` 通过读取本文件做结构一致性校验。若新增 / 删除任务，必须同步修改 `scheduler.ts` 与本文件，否则对应 `jobKey` 会返回 404。
 
 ---
 

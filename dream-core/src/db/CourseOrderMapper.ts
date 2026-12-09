@@ -433,6 +433,66 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
     return row ? Number(row.cnt) : 0;
   }
 
+  /**
+   * Counts PENDING_CONFIRM course orders for a student (student asset guard: active orders).
+   */
+  async countPendingByStudent(
+    studentProfileId: string,
+    client?: PoolClient
+  ): Promise<number> {
+    const sql = `
+      SELECT COUNT(*)::int AS cnt
+      FROM ${this.fullTableName}
+      WHERE student_profile_id = $1
+        AND status = 'PENDING_CONFIRM';
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow & { cnt: number | string }>(
+      sql,
+      [studentProfileId],
+      client
+    );
+    return row ? Number(row.cnt) : 0;
+  }
+
+  /**
+   * Counts PENDING_CONFIRM course orders held by an account
+   * (monitor resignation guard: financial settlement).
+   */
+  async countPendingByHolder(accountId: string, client?: PoolClient): Promise<number> {
+    const sql = `
+      SELECT COUNT(*)::int AS cnt
+      FROM ${this.fullTableName}
+      WHERE holder_account_id = $1
+        AND status = 'PENDING_CONFIRM';
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow & { cnt: number | string }>(
+      sql,
+      [accountId],
+      client
+    );
+    return row ? Number(row.cnt) : 0;
+  }
+
+  /**
+   * Counts all historical course orders for a student regardless of status (including CANCELLED).
+   */
+  async countTotalByStudent(
+    studentProfileId: string,
+    client?: PoolClient
+  ): Promise<number> {
+    const sql = `
+      SELECT COUNT(*)::int AS cnt
+      FROM ${this.fullTableName}
+      WHERE student_profile_id = $1;
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow & { cnt: number | string }>(
+      sql,
+      [studentProfileId],
+      client
+    );
+    return row ? Number(row.cnt) : 0;
+  }
+
   async listPendingAutoRenewalByStudent(
     studentProfileId: string,
     client: PoolClient

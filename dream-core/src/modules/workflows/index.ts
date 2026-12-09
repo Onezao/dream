@@ -6,3 +6,5 @@ export * from './ClassLifecycleGuardAdapter.js';
 export * from './StudentArchiveClassCleanupAdapter.js';
 export * from './WaveAWorkspaceAdapters.js';
 export * from './TeacherScheduleQueryAdapter.js';
+export * from './StudentAssetCheckAdapter.js';
+export * from './StaffLifecycleGuardAdapter.js';

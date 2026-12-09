@@ -32,13 +32,12 @@ function loadCronJobsConfig(): { jobs: CronJobConfigEntry[] } {
 }
 
 describe('deploy/cron-scheduler/cron-jobs.json', () => {
-  it('declares 13 cron jobs matching the worker registry order and names', () => {
+  it('declares 12 cron jobs matching the worker registry order and names', () => {
     const config = loadCronJobsConfig();
     const registryJobs = createJobRegistry().listJobs();
 
-    expect(config.jobs).toHaveLength(13);
-    expect(registryJobs).toHaveLength(13);
-    expect(config.jobs.some((job) => job.name === 'dream:m2b-deduction-sync')).toBe(false);
+    expect(config.jobs).toHaveLength(12);
+    expect(registryJobs).toHaveLength(12);
     expect(config.jobs.map((job) => job.name)).toEqual(
       registryJobs.map((job) => job.cronName)
     );

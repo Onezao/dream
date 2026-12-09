@@ -302,20 +302,6 @@ describe('M1C & M1E L2 Services, Privacy Scanner & ClassDissolveWorkflow', () =>
         errorCode: 'GUARD_NOT_READY',
       });
     });
-
-    it('computes 336h (14-day) cutoff for findUnassignedClassesForRemind', async () => {
-      const classMapper = {
-        findUnassignedClassesForRemind: jest.fn().mockResolvedValue([]),
-      } as unknown as ClassMapper;
-      const service = new ClassService({ classMapper });
-      const now = new Date('2026-12-15T12:00:00Z');
-
-      await service.findUnassignedClassesForRemind(now);
-
-      expect(classMapper.findUnassignedClassesForRemind).toHaveBeenCalledWith(
-        new Date('2026-12-01T12:00:00Z')
-      );
-    });
   });
 
   describe('ClassStudentService', () => {

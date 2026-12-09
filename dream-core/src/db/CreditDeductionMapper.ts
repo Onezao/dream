@@ -7,7 +7,6 @@ import type {
   CreditDeductionRecord,
   CreditDeductionRow,
   DeductionDetailEntry,
-  DeductionDisputeStatus,
   DeductionKind,
   DeductionSourceTag,
 } from '../modules/orders/orders.types.js';
@@ -48,13 +47,6 @@ function parseDetailJson(val: DeductionDetailEntry[] | string): DeductionDetailE
   }
 }
 
-function toNullableDate(val: Date | string | null | undefined): Date | null {
-  if (!val) {
-    return null;
-  }
-  return val instanceof Date ? val : new Date(val);
-}
-
 export function mapRowToCreditDeductionRecord(row: CreditDeductionRow): CreditDeductionRecord {
   return {
     id: row.id,
@@ -68,12 +60,6 @@ export function mapRowToCreditDeductionRecord(row: CreditDeductionRow): CreditDe
     detailJson: parseDetailJson(row.detail_json),
     operatorAccountId: row.operator_account_id,
     isAdminFallback: Boolean(row.is_admin_fallback),
-    disputeStatus: row.dispute_status as DeductionDisputeStatus,
-    disputeNote: row.dispute_note ?? null,
-    disputeRaisedAt: toNullableDate(row.dispute_raised_at),
-    disputeResolvedBy: row.dispute_resolved_by ?? null,
-    disputeResolvedAt: toNullableDate(row.dispute_resolved_at),
-    disputeDeadlineAt: toNullableDate(row.dispute_deadline_at),
     createdAt: row.created_at instanceof Date ? row.created_at : new Date(row.created_at),
     updatedAt: row.updated_at instanceof Date ? row.updated_at : new Date(row.updated_at),
   };
@@ -107,11 +93,10 @@ export class CreditDeductionMapper extends BaseMapper<CreditDeductionRow> {
         detail_json,
         operator_account_id,
         is_admin_fallback,
-        dispute_status,
         created_at,
         updated_at
       ) VALUES (
-        $1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, 'NONE', NOW(), NOW()
+        $1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, NOW(), NOW()
       )
       RETURNING *;
     `;
@@ -145,73 +130,6 @@ export class CreditDeductionMapper extends BaseMapper<CreditDeductionRow> {
       LIMIT 1;
     `;
     const row = await this.executeQuerySingle<CreditDeductionRow>(sql, [id], client);
-    return row ? mapRowToCreditDeductionRecord(row) : null;
-  }
-
-  async findByIdForUpdate(
-    id: string,
-    client: PoolClient
-  ): Promise<CreditDeductionRecord | null> {
-    if (!client) {
-      throw new Error('findByIdForUpdate requires an active transaction client');
-    }
-    const sql = `
-      SELECT *
-      FROM ${this.fullTableName}
-      WHERE id = $1
-      FOR UPDATE;
-    `;
-    const row = await this.executeQuerySingle<CreditDeductionRow>(sql, [id], client);
-    return row ? mapRowToCreditDeductionRecord(row) : null;
-  }
-
-  async raiseDispute(
-    id: string,
-    note: string,
-    raisedAt: Date,
-    deadlineAt: Date,
-    client: PoolClient
-  ): Promise<CreditDeductionRecord | null> {
-    const sql = `
-      UPDATE ${this.fullTableName}
-      SET dispute_status = 'PENDING_MASTER_REVIEW',
-          dispute_note = $2,
-          dispute_raised_at = $3,
-          dispute_deadline_at = $4,
-          updated_at = NOW()
-      WHERE id = $1
-        AND dispute_status = 'NONE'
-      RETURNING *;
-    `;
-    const row = await this.executeQuerySingle<CreditDeductionRow>(
-      sql,
-      [id, note, raisedAt, deadlineAt],
-      client
-    );
-    return row ? mapRowToCreditDeductionRecord(row) : null;
-  }
-
-  async resolveDispute(
-    id: string,
-    resolvedBy: string,
-    resolvedAt: Date,
-    client: PoolClient
-  ): Promise<CreditDeductionRecord | null> {
-    const sql = `
-      UPDATE ${this.fullTableName}
-      SET dispute_status = 'RESOLVED',
-          dispute_resolved_by = $2,
-          dispute_resolved_at = $3,
-          updated_at = NOW()
-      WHERE id = $1
-        AND dispute_status = 'PENDING_MASTER_REVIEW'
-      RETURNING *;
-    `;
-    const row = await this.executeQuerySingle<CreditDeductionRow>(
-      sql,
-      [id, resolvedBy, resolvedAt],
-      client
-    );
     return row ? mapRowToCreditDeductionRecord(row) : null;
   }
 

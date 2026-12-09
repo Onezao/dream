@@ -1,6 +1,5 @@
 /** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
 
-import type { GroupClassRecord } from '@topeetop/dream-core';
 import {
   createJobRegistry,
   type JobExecutionContext,
@@ -27,13 +26,6 @@ import {
   type StaffLifecyclePort,
 } from '../src/jobs/staffLifecycle.job.js';
 import {
-  createDailyUnassignedClassRemindHandler,
-  UNASSIGNED_CLASS_REMIND_CRON,
-  UNASSIGNED_CLASS_REMIND_JOB_KEY,
-  UNASSIGNED_CLASS_REMIND_TIMEZONE,
-  type UnassignedClassRemindPort,
-} from '../src/jobs/dailyUnassignedClassRemind.job.js';
-import {
   createDailyMaintenanceCleanupHandler,
   DAILY_MAINTENANCE_CLEANUP_CRON,
   DAILY_MAINTENANCE_CLEANUP_JOB_KEY,
@@ -46,31 +38,6 @@ import {
   resolveInboundSecret,
 } from '../src/config/env.config.js';
 
-function createMockUnassignedClass(): GroupClassRecord {
-  return {
-    id: 'cls000000001',
-    name: 'Unassigned Class A',
-    shortName: 'UCA',
-    monitorProfileId: 'monProf00001',
-    teacherProfileId: null,
-    maxStudents: 3,
-    feePointsPerLesson: 50,
-    hasEverOrdered: false,
-    firstScheduledAt: null,
-    autoRenewalPaused: false,
-    status: 'ACTIVE',
-    dissolveReason: null,
-    dissolveDisposition: null,
-    dissolveRemark: null,
-    dissolvedAt: null,
-    archivedAt: null,
-    createdBy: 'accMonitor01',
-    deletedAt: null,
-    createdAt: new Date('2026-11-01T00:00:00Z'),
-    updatedAt: new Date('2026-11-01T00:00:00Z'),
-  };
-}
-
 describe('dream-worker TaskRelay JobRegistry & env config', () => {
   const originalEnv = { ...process.env };
 
@@ -80,11 +47,11 @@ describe('dream-worker TaskRelay JobRegistry & env config', () => {
     jest.restoreAllMocks();
   });
 
-  it('registers all 13 default jobs with 5-field minute expressions in Asia/Shanghai and RUN_ONCE policy', () => {
+  it('registers all 12 default jobs with 5-field minute expressions in Asia/Shanghai and RUN_ONCE policy', () => {
     const registry = createJobRegistry();
     const jobs = registry.listJobs();
 
-    expect(jobs).toHaveLength(13);
+    expect(jobs).toHaveLength(12);
     expect(
       jobs.map((job) => ({
         jobKey: job.jobKey,
@@ -116,14 +83,6 @@ describe('dream-worker TaskRelay JobRegistry & env config', () => {
         cronName: `dream:${STAFF_LIFECYCLE_JOB_KEY}`,
         expression: '5 0 * * *',
         timezone: STAFF_LIFECYCLE_TIMEZONE,
-        misfirePolicy: 'RUN_ONCE',
-        executionMode: 'sync',
-      },
-      {
-        jobKey: UNASSIGNED_CLASS_REMIND_JOB_KEY,
-        cronName: `dream:${UNASSIGNED_CLASS_REMIND_JOB_KEY}`,
-        expression: '0 9 * * *',
-        timezone: UNASSIGNED_CLASS_REMIND_TIMEZONE,
         misfirePolicy: 'RUN_ONCE',
         executionMode: 'sync',
       },
@@ -201,12 +160,9 @@ describe('dream-worker TaskRelay JobRegistry & env config', () => {
       },
     ]);
 
-    expect(registry.getJob('m2b-deduction-sync')).toBeUndefined();
-
     expect(NOTIFICATION_CLEANUP_CRON).toBe('0 3 * * *');
     expect(TRIAL_EXPIRY_CRON).toBe('30 2 * * *');
     expect(STAFF_LIFECYCLE_CRON).toBe('5 0 * * *');
-    expect(UNASSIGNED_CLASS_REMIND_CRON).toBe('0 9 * * *');
     expect(DAILY_MAINTENANCE_CLEANUP_CRON).toBe('45 3 * * *');
   });
 
@@ -223,7 +179,7 @@ describe('dream-worker TaskRelay JobRegistry & env config', () => {
     expect(result).toEqual({ purgedReadCount: 15, purgedExpiredCount: 3 });
   });
 
-  it('forwards scheduledAt context across all 4 default jobs including UTC+8 date boundary conversion', async () => {
+  it('forwards scheduledAt context across all 3 default jobs including UTC+8 date boundary conversion', async () => {
     const mockSseManager: NotificationCleanupPort = {
       cleanup: jest.fn(async () => 12),
     };
@@ -236,18 +192,11 @@ describe('dream-worker TaskRelay JobRegistry & env config', () => {
         resignedTeachersCount: 0,
       })),
     };
-    const mockUnassignedClass = createMockUnassignedClass();
-    const mockClassService: UnassignedClassRemindPort = {
-      findUnassignedClassesForRemind: jest.fn(async () => [mockUnassignedClass]),
-    };
-    const mockDispatcher = jest.fn(async () => {});
 
     const registry = createJobRegistry({
       sseManager: mockSseManager,
       studentLifecycleService: mockLifecycleService,
       teacherService: mockTeacherService,
-      classService: mockClassService,
-      unassignedClassRemindDispatcher: mockDispatcher,
     });
 
     const trialScheduledAt = new Date('2026-11-30T18:30:00.000Z');
@@ -278,17 +227,6 @@ describe('dream-worker TaskRelay JobRegistry & env config', () => {
     expect(mockSseManager.cleanup).toHaveBeenCalledWith(
       NOTIFICATION_CLEANUP_RETENTION_DAYS
     );
-
-    const remindScheduledAt = new Date('2026-12-01T01:00:00.000Z');
-    await registry.executeJob(UNASSIGNED_CLASS_REMIND_JOB_KEY, {
-      scheduledAt: remindScheduledAt,
-      taskId: 'tsk_remind_1',
-      cronName: `dream:${UNASSIGNED_CLASS_REMIND_JOB_KEY}`,
-      traceId: 'trace-3',
-      idempotencyKey: 'cron:remind:1',
-    });
-    expect(mockClassService.findUnassignedClassesForRemind).toHaveBeenCalledWith(remindScheduledAt);
-    expect(mockDispatcher).toHaveBeenCalledWith([mockUnassignedClass]);
   });
 
   it('rejects invalid 5-field cron expressions with INVALID_CRON_EXPRESSION and unknown job keys with 404', async () => {
@@ -328,7 +266,6 @@ describe('dream-worker TaskRelay JobRegistry & env config', () => {
 
   it('safely no-ops when optional job dependencies are null', async () => {
     const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
-    const infoSpy = jest.spyOn(console, 'info').mockImplementation(() => {});
 
     await expect(createNotificationCleanupHandler(null)()).resolves.toBeUndefined();
     expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('skipping cleanup(7)'));
@@ -341,21 +278,6 @@ describe('dream-worker TaskRelay JobRegistry & env config', () => {
     await expect(createStaffLifecycleHandler(null)()).resolves.toBeUndefined();
     expect(warnSpy).toHaveBeenCalledWith(
       expect.stringContaining('skipping daily resignation and price batch')
-    );
-
-    await expect(createDailyUnassignedClassRemindHandler(null)()).resolves.toBeUndefined();
-    expect(warnSpy).toHaveBeenCalledWith(
-      expect.stringContaining('skipping daily unassigned class reminder')
-    );
-
-    const mockClassService: UnassignedClassRemindPort = {
-      findUnassignedClassesForRemind: jest.fn(async () => [createMockUnassignedClass()]),
-    };
-    await expect(
-      createDailyUnassignedClassRemindHandler(mockClassService, null)()
-    ).resolves.toEqual({ matchedCount: 1, dispatched: false });
-    expect(infoSpy).toHaveBeenCalledWith(
-      expect.stringContaining('M4 notification dispatcher not wired yet')
     );
   });
 

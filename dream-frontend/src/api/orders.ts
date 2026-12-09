@@ -8,7 +8,6 @@ export type OrderKind = 'ONE_ON_ONE' | 'GROUP';
 export type OrderSource = 'MANUAL' | 'AUTO_RENEWAL' | 'QUICK_BOOKING';
 export type OrderStatus = 'PENDING_CONFIRM' | 'PAID' | 'CANCELLED';
 export type DeductionKind = 'ONE_ON_ONE_MANUAL' | 'GROUP_CLASS_DISSOLVE';
-export type DeductionDisputeStatus = 'NONE' | 'PENDING_MASTER_REVIEW' | 'RESOLVED';
 
 export interface CourseOrderDto {
   id: string;
@@ -133,12 +132,6 @@ export interface CreditDeductionDto {
   financeRemark: string;
   operatorAccountId: string;
   isAdminFallback: boolean;
-  disputeStatus: DeductionDisputeStatus;
-  disputeNote: string | null;
-  disputeRaisedAt: string | null;
-  disputeResolvedBy: string | null;
-  disputeResolvedAt: string | null;
-  disputeDeadlineAt: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -346,32 +339,6 @@ export async function syncDeductions(params: {
   const queryStr = qs.toString() ? `?${qs.toString()}` : '';
   const res = await request<ApiResponse<KeysetDeductionSyncResult>>(
     `${API_PREFIX}/orders/deductions${queryStr}`
-  );
-  return res.data!;
-}
-
-export async function raiseDeductionDispute(
-  deductionId: string,
-  note: string
-): Promise<CreditDeductionDto> {
-  const res = await request<ApiResponse<CreditDeductionDto>>(
-    `${API_PREFIX}/orders/deductions/${deductionId}/dispute`,
-    {
-      method: 'POST',
-      body: JSON.stringify({ note }),
-    }
-  );
-  return res.data!;
-}
-
-export async function resolveDeductionDispute(
-  deductionId: string
-): Promise<CreditDeductionDto> {
-  const res = await request<ApiResponse<CreditDeductionDto>>(
-    `${API_PREFIX}/orders/deductions/${deductionId}/resolve-dispute`,
-    {
-      method: 'POST',
-    }
   );
   return res.data!;
 }

@@ -94,12 +94,6 @@ function makeDeduction(overrides: Partial<CreditDeductionRecord> = {}): CreditDe
     detailJson: [],
     operatorAccountId: 'accMonitor01',
     isAdminFallback: false,
-    disputeStatus: 'NONE',
-    disputeNote: null,
-    disputeRaisedAt: null,
-    disputeResolvedBy: null,
-    disputeResolvedAt: null,
-    disputeDeadlineAt: null,
     createdAt: new Date('2026-12-01T00:00:00Z'),
     updatedAt: new Date('2026-12-01T00:00:00Z'),
     ...overrides,
@@ -109,11 +103,6 @@ function makeDeduction(overrides: Partial<CreditDeductionRecord> = {}): CreditDe
 const parentActor: OrderActorContext = { accountId: 'accParent001', role: 'PARENT' };
 const monitorActor: OrderActorContext = { accountId: 'accMonitor01', role: 'MONITOR' };
 const adminActor: OrderActorContext = { accountId: 'accAdmin0001', role: 'ADMIN' };
-const masterAdminActor: OrderActorContext = {
-  accountId: 'accMasterAdm',
-  role: 'ADMIN',
-  isPermanentMasterAdmin: true,
-};
 
 describe('CreditDeductionService', () => {
   it('previewDeduction returns blocking flag and unscheduled summary groups', async () => {
@@ -370,79 +359,6 @@ describe('CreditDeductionService', () => {
 
     expect(res?.deductionKind).toBe('GROUP_CLASS_DISSOLVE');
     expect(timeslotMapper.cancelByIds).toHaveBeenCalledWith(['tsG1'], 'CLASS_DISSOLVE', client);
-  });
-
-  it('enforces 72h dispute window and permanent master admin resolution', async () => {
-    const { db } = createMockDb();
-    const baseCreatedAt = new Date('2026-12-01T00:00:00Z');
-    const fallbackDeduction = makeDeduction({
-      deductionKind: 'ONE_ON_ONE_MANUAL',
-      isAdminFallback: true,
-      createdAt: baseCreatedAt,
-    });
-
-    const creditDeductionMapper = {
-      findByIdForUpdate: jest.fn().mockResolvedValue(fallbackDeduction),
-      raiseDispute: jest
-        .fn()
-        .mockResolvedValue({ ...fallbackDeduction, disputeStatus: 'PENDING_MASTER_REVIEW' }),
-      resolveDispute: jest
-        .fn()
-        .mockResolvedValue({ ...fallbackDeduction, disputeStatus: 'RESOLVED' }),
-    } as unknown as CreditDeductionMapper;
-    const sliceMapper = {
-      listByDeductionId: jest.fn().mockResolvedValue([
-        {
-          id: 'sl1',
-          deductionId: 'ded000000001',
-          orderId: 'ord1',
-          holderAccountId: 'accMonitor01',
-          lessonCount: 2,
-          points: 200,
-        },
-      ]),
-    } as unknown as CreditDeductionOrderSliceMapper;
-    const entityStateLogMapper = {
-      append: jest.fn().mockResolvedValue({}),
-    } as unknown as EntityStateLogMapper;
-
-    // 73 hours later -> expired
-    const expiredService = new CreditDeductionService({
-      db,
-      creditDeductionMapper,
-      sliceMapper,
-      entityStateLogMapper,
-      now: () => baseCreatedAt.getTime() + 73 * 3_600_000,
-    });
-    await expect(
-      expiredService.raiseDispute(monitorActor, 'ded000000001', { note: 'Dispute too late' })
-    ).rejects.toMatchObject({ statusCode: 409, errorCode: 'DISPUTE_WINDOW_EXPIRED' });
-
-    // 10 hours later -> allowed
-    const validService = new CreditDeductionService({
-      db,
-      creditDeductionMapper,
-      sliceMapper,
-      entityStateLogMapper,
-      now: () => baseCreatedAt.getTime() + 10 * 3_600_000,
-    });
-    const raised = await validService.raiseDispute(monitorActor, 'ded000000001', {
-      note: 'Dispute within 72h',
-    });
-    expect(raised.disputeStatus).toBe('PENDING_MASTER_REVIEW');
-
-    // Non-master admin cannot resolve
-    await expect(
-      validService.resolveDispute(adminActor, 'ded000000001')
-    ).rejects.toMatchObject({ statusCode: 403, errorCode: 'DISPUTE_NOT_ALLOWED' });
-
-    // Master admin resolves
-    (creditDeductionMapper.findByIdForUpdate as jest.Mock).mockResolvedValue({
-      ...fallbackDeduction,
-      disputeStatus: 'PENDING_MASTER_REVIEW',
-    });
-    const resolved = await validService.resolveDispute(masterAdminActor, 'ded000000001');
-    expect(resolved.disputeStatus).toBe('RESOLVED');
   });
 
   it('syncDeductions returns Pattern D1 keyset page and enforces role-based IDOR scoping', async () => {

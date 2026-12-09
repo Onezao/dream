@@ -24,9 +24,6 @@ import {
   UpdateGroupClassSchema,
 } from './classes.types.js';
 
-const UNASSIGNED_REMIND_HOURS = 336; // 14 days
-const MS_PER_HOUR = 3_600_000;
-
 export interface ClassServiceDeps {
   db?: DatabaseService;
   classMapper?: ClassMapper;
@@ -34,12 +31,11 @@ export interface ClassServiceDeps {
   coursewareLevelMapper?: CoursewareLevelMapper;
   auditLogMapper?: AuditLogMapper;
   classLifecycleGuardPort?: ClassLifecycleGuardPort;
-  now?: () => number;
 }
 
 /**
  * L2 domain service managing M1C 1vN group classes, short-name uniqueness,
- * optional learning progress carry-over, archival guards, and unassigned reminders.
+ * optional learning progress carry-over, and archival guards.
  */
 export class ClassService {
   private readonly db?: DatabaseService;
@@ -48,7 +44,6 @@ export class ClassService {
   private readonly coursewareLevelMapper: CoursewareLevelMapper;
   private readonly auditLogMapper: AuditLogMapper;
   private readonly classLifecycleGuardPort: ClassLifecycleGuardPort;
-  private readonly now: () => number;
 
   constructor(deps: ClassServiceDeps = {}) {
     this.db = deps.db;
@@ -60,7 +55,6 @@ export class ClassService {
     this.auditLogMapper = deps.auditLogMapper ?? new AuditLogMapper(deps.db);
     this.classLifecycleGuardPort =
       deps.classLifecycleGuardPort ?? new FailClosedClassLifecycleGuardStub();
-    this.now = deps.now ?? (() => Date.now());
   }
 
   private async runTx<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
@@ -324,15 +318,5 @@ export class ClassService {
 
       return archived;
     });
-  }
-
-  /**
-   * Finds ACTIVE unassigned classes created at least 14 days (336 hours) ago
-   * for `dailyUnassignedClassRemind.job.ts`.
-   */
-  async findUnassignedClassesForRemind(now?: Date): Promise<GroupClassRecord[]> {
-    const referenceMs = now ? now.getTime() : this.now();
-    const cutoffCreatedAt = new Date(referenceMs - UNASSIGNED_REMIND_HOURS * MS_PER_HOUR);
-    return this.classMapper.findUnassignedClassesForRemind(cutoffCreatedAt);
   }
 }

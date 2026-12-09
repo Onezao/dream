@@ -300,6 +300,46 @@ export class ClassMapper extends BaseMapper<GroupClassRow> {
   }
 
   /**
+   * Counts ACTIVE, non-deleted group classes taught by a teacher
+   * (teacher resignation guard: academic handover).
+   */
+  async countActiveByTeacher(teacherId: string, client?: PoolClient): Promise<number> {
+    const sql = `
+      SELECT COUNT(*)::int AS cnt
+      FROM ${this.fullTableName}
+      WHERE teacher_profile_id = $1
+        AND status = 'ACTIVE'
+        AND deleted_at IS NULL;
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow & { cnt: number | string }>(
+      sql,
+      [teacherId],
+      client
+    );
+    return row ? Number(row.cnt) : 0;
+  }
+
+  /**
+   * Counts ACTIVE, non-deleted group classes owned by a monitor
+   * (monitor resignation guard: academic handover).
+   */
+  async countActiveByMonitor(monitorId: string, client?: PoolClient): Promise<number> {
+    const sql = `
+      SELECT COUNT(*)::int AS cnt
+      FROM ${this.fullTableName}
+      WHERE monitor_profile_id = $1
+        AND status = 'ACTIVE'
+        AND deleted_at IS NULL;
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow & { cnt: number | string }>(
+      sql,
+      [monitorId],
+      client
+    );
+    return row ? Number(row.cnt) : 0;
+  }
+
+  /**
    * Transitions an ACTIVE group class to ARCHIVED terminal state.
    */
   async markArchived(id: string, client?: PoolClient): Promise<GroupClassRecord | null> {
@@ -345,26 +385,5 @@ export class ClassMapper extends BaseMapper<GroupClassRow> {
 
     const row = await this.executeQuerySingle<GroupClassRow>(sql, params, client);
     return row ? mapRowToGroupClassRecord(row) : null;
-  }
-
-  /**
-   * Finds ACTIVE group classes without an assigned teacher created on or before cutoffCreatedAt.
-   */
-  async findUnassignedClassesForRemind(
-    cutoffCreatedAt: Date | string,
-    client?: PoolClient
-  ): Promise<GroupClassRecord[]> {
-    const sql = `
-      SELECT *
-      FROM ${this.fullTableName}
-      WHERE status = 'ACTIVE'
-        AND teacher_profile_id IS NULL
-        AND created_at <= $1
-        AND deleted_at IS NULL
-      ORDER BY created_at ASC, id ASC;
-    `;
-
-    const rows = await this.executeQuery<GroupClassRow>(sql, [cutoffCreatedAt], client);
-    return rows.map(mapRowToGroupClassRecord);
   }
 }
