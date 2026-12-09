@@ -99,6 +99,7 @@ import {
   registerAuthCorePlugin,
   registerNotificationPlugin,
 } from './plugins/authCore.plugin.js';
+import { createM3Services } from './composition/schedulingAttendance.composition.js';
 import { meRoutes } from './routes/me.routes.js';
 import { adminRoutes } from './routes/admin.routes.js';
 import { filesRoutes } from './routes/files.routes.js';
@@ -408,12 +409,6 @@ export async function buildApp(options?: BuildAppOptions) {
     });
   const teacherScheduleQueryPort =
     options?.teacherScheduleQueryPort ?? new TeacherScheduleQueryAdapter();
-  const schedulingEngineService =
-    options?.schedulingEngineService ??
-    new SchedulingEngineService({
-      scheduleHoldPort: scheduleHoldService,
-      teacherScheduleQueryPort,
-    });
   const calendarGridService =
     options?.calendarGridService ??
     new CalendarGridService({
@@ -424,11 +419,32 @@ export async function buildApp(options?: BuildAppOptions) {
     new SlotOverrideService({
       teacherScheduleQueryPort,
     });
+
+  // 7.2 组合根装配 M3 端口与 5 个服务（生产注入全部 Port；显式覆盖优先）
+  const m3 = createM3Services({
+    notificationCenterService,
+    courseOrderService,
+    scheduleHoldService,
+    anomalyRefundService,
+    slotOverrideService,
+    teacherScheduleQueryPort,
+    teacherProfileMapper: options?.teacherProfileMapper,
+    classMapper: options?.classMapper,
+    studentProfileMapper: options?.studentProfileMapper,
+    timeslotMapper: options?.timeslotMapper,
+    teacherPriceScheduleMapper: options?.teacherPriceScheduleMapper,
+    entityStateLogMapper: options?.entityStateLogMapper,
+  });
+  const schedulingEngineService =
+    options?.schedulingEngineService ?? m3.services.schedulingEngineService;
   const attendanceService =
-    options?.attendanceService ??
-    new AttendanceService({
-      settlementFreezePort: anomalyRefundService,
-    });
+    options?.attendanceService ?? m3.services.attendanceService;
+  const leaveAndRescheduleService =
+    options?.leaveAndRescheduleService ?? m3.services.leaveAndRescheduleService;
+  const teacherHistoryService =
+    options?.teacherHistoryService ?? m3.services.teacherHistoryService;
+  const substitutionService =
+    options?.substitutionService ?? m3.services.substitutionService;
 
   const fileStorageService =
     options?.fileStorageService ?? createDefaultFileStorageService(config);
@@ -542,16 +558,16 @@ export async function buildApp(options?: BuildAppOptions) {
 
   await app.register(attendanceRoutes, {
     prefix: '/api/dream/v1',
-    leaveAndRescheduleService: options?.leaveAndRescheduleService,
+    leaveAndRescheduleService,
     attendanceService,
-    teacherHistoryService: options?.teacherHistoryService,
+    teacherHistoryService,
     operationRecordMapper: options?.operationRecordMapper,
     attendanceAnomalyMapper: options?.attendanceAnomalyMapper,
   });
 
   await app.register(substitutionRoutes, {
     prefix: '/api/dream/v1',
-    substitutionService: options?.substitutionService,
+    substitutionService,
   });
 
   await app.register(financeRoutes, {

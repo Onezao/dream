@@ -1,0 +1,219 @@
+/** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
+
+import type { DatabaseService } from '@topeetop/shared-core';
+import {
+  AnomalyRefundService,
+  AttendanceService,
+  ClassMapper,
+  ClassStudentMapper,
+  CourseOrderService,
+  EntityStateLogMapper,
+  LearningProgressMapper,
+  LeaveAndRescheduleService,
+  MonitorProfileMapper,
+  NotificationCenterService,
+  PriceTierMapper,
+  ScheduleHoldService,
+  SchedulingEngineService,
+  SlotOverrideService,
+  StudentProfileMapper,
+  SubstitutionService,
+  TeacherHistoryService,
+  TeacherPriceScheduleMapper,
+  TeacherProfileMapper,
+  TimeslotMapper,
+  type AttendanceTeacherPricingQueryPort,
+  type CandidateTeacherPoolPort,
+  type ClassOwnershipQueryPort,
+  type ClassSchedulePort,
+  type M4AttendanceNotificationPort,
+  type OrderDeductionPort,
+  type SchedulingNotificationPort,
+  type StudentOwnershipQueryPort,
+  type TeacherNotesPort,
+  type TeacherOwnershipQueryPort,
+  type TeacherScheduleQueryPort,
+} from '@topeetop/dream-core';
+import { AttendanceOwnershipAdapter } from '../adapters/attendanceOwnership.adapter.js';
+import { AttendanceTeacherPricingAdapter } from '../adapters/attendanceTeacherPricing.adapter.js';
+import { CandidateTeacherPoolAdapter } from '../adapters/candidateTeacherPool.adapter.js';
+import { ClassScheduleAdapter } from '../adapters/classSchedule.adapter.js';
+import { M4AttendanceNotificationAdapter } from '../adapters/m4AttendanceNotification.adapter.js';
+import { OrderDeductionAdapter } from '../adapters/orderDeduction.adapter.js';
+import { SchedulingNotificationAdapter } from '../adapters/schedulingNotification.adapter.js';
+import { TeacherNotesAdapter } from '../adapters/teacherNotes.adapter.js';
+
+export interface M3CompositionDeps {
+  notificationCenterService: NotificationCenterService;
+  courseOrderService: CourseOrderService;
+  scheduleHoldService: ScheduleHoldService;
+  anomalyRefundService: AnomalyRefundService;
+  slotOverrideService: SlotOverrideService;
+  teacherScheduleQueryPort: TeacherScheduleQueryPort;
+  // 可选 mapper 透传（测试用；缺省由适配器自行 new）
+  db?: DatabaseService;
+  teacherProfileMapper?: TeacherProfileMapper;
+  priceTierMapper?: PriceTierMapper;
+  teacherPriceScheduleMapper?: TeacherPriceScheduleMapper;
+  classMapper?: ClassMapper;
+  classStudentMapper?: ClassStudentMapper;
+  studentProfileMapper?: StudentProfileMapper;
+  timeslotMapper?: TimeslotMapper;
+  learningProgressMapper?: LearningProgressMapper;
+  entityStateLogMapper?: EntityStateLogMapper;
+  monitorProfileMapper?: MonitorProfileMapper;
+}
+
+export interface M3Ports {
+  candidateTeacherPoolPort: CandidateTeacherPoolPort;
+  teacherOwnershipPort: TeacherOwnershipQueryPort;
+  classOwnershipPort: ClassOwnershipQueryPort;
+  studentOwnershipPort: StudentOwnershipQueryPort;
+  attendanceTeacherPricingPort: AttendanceTeacherPricingQueryPort;
+  classSchedulePort: ClassSchedulePort;
+  m4AttendanceNotificationPort: M4AttendanceNotificationPort;
+  schedulingNotificationPort: SchedulingNotificationPort;
+  teacherNotesPort: TeacherNotesPort;
+  orderDeductionPort: OrderDeductionPort;
+}
+
+export interface M3Services {
+  schedulingEngineService: SchedulingEngineService;
+  attendanceService: AttendanceService;
+  leaveAndRescheduleService: LeaveAndRescheduleService;
+  teacherHistoryService: TeacherHistoryService;
+  substitutionService: SubstitutionService;
+}
+
+export function createM3Services(deps: M3CompositionDeps): {
+  services: M3Services;
+  ports: M3Ports;
+} {
+  const candidateTeacherPoolPort = new CandidateTeacherPoolAdapter({
+    db: deps.db,
+    teacherProfileMapper: deps.teacherProfileMapper,
+    priceTierMapper: deps.priceTierMapper,
+  });
+
+  // 同一实例同时作为 teacher/class/student 三个归属 Port。
+  const attendanceOwnershipPort = new AttendanceOwnershipAdapter({
+    db: deps.db,
+    teacherProfileMapper: deps.teacherProfileMapper,
+    classMapper: deps.classMapper,
+    studentProfileMapper: deps.studentProfileMapper,
+  });
+
+  const attendanceTeacherPricingPort = new AttendanceTeacherPricingAdapter({
+    teacherScheduleQueryPort: deps.teacherScheduleQueryPort,
+  });
+
+  const classSchedulePort = new ClassScheduleAdapter({
+    db: deps.db,
+    timeslotMapper: deps.timeslotMapper,
+    classMapper: deps.classMapper,
+  });
+
+  const m4AttendanceNotificationPort = new M4AttendanceNotificationAdapter({
+    notificationCenterService: deps.notificationCenterService,
+    db: deps.db,
+    timeslotMapper: deps.timeslotMapper,
+    teacherProfileMapper: deps.teacherProfileMapper,
+    monitorProfileMapper: deps.monitorProfileMapper,
+    studentProfileMapper: deps.studentProfileMapper,
+    classStudentMapper: deps.classStudentMapper,
+    classMapper: deps.classMapper,
+  });
+
+  const schedulingNotificationPort = new SchedulingNotificationAdapter({
+    notificationCenterService: deps.notificationCenterService,
+    db: deps.db,
+    teacherProfileMapper: deps.teacherProfileMapper,
+    monitorProfileMapper: deps.monitorProfileMapper,
+  });
+
+  const teacherNotesPort = new TeacherNotesAdapter({
+    db: deps.db,
+    studentProfileMapper: deps.studentProfileMapper,
+    learningProgressMapper: deps.learningProgressMapper,
+    entityStateLogMapper: deps.entityStateLogMapper,
+  });
+
+  const orderDeductionPort = new OrderDeductionAdapter({
+    courseOrderService: deps.courseOrderService,
+  });
+
+  const ports: M3Ports = {
+    candidateTeacherPoolPort,
+    teacherOwnershipPort: attendanceOwnershipPort,
+    classOwnershipPort: attendanceOwnershipPort,
+    studentOwnershipPort: attendanceOwnershipPort,
+    attendanceTeacherPricingPort,
+    classSchedulePort,
+    m4AttendanceNotificationPort,
+    schedulingNotificationPort,
+    teacherNotesPort,
+    orderDeductionPort,
+  };
+
+  const schedulingEngineService = new SchedulingEngineService({
+    timeslotMapper: deps.timeslotMapper,
+    classMapper: deps.classMapper,
+    classStudentMapper: deps.classStudentMapper,
+    studentProfileMapper: deps.studentProfileMapper,
+    entityStateLogMapper: deps.entityStateLogMapper,
+    scheduleHoldPort: deps.scheduleHoldService,
+    teacherScheduleQueryPort: deps.teacherScheduleQueryPort,
+    orderDeductionPort,
+    classSchedulePort,
+    notificationPort: schedulingNotificationPort,
+  });
+
+  const attendanceService = new AttendanceService({
+    timeslotMapper: deps.timeslotMapper,
+    entityStateLogMapper: deps.entityStateLogMapper,
+    settlementFreezePort: deps.anomalyRefundService,
+    teacherOwnershipPort: attendanceOwnershipPort,
+    classOwnershipPort: attendanceOwnershipPort,
+    notificationPort: m4AttendanceNotificationPort,
+  });
+
+  const leaveAndRescheduleService = new LeaveAndRescheduleService({
+    timeslotMapper: deps.timeslotMapper,
+    classMapper: deps.classMapper,
+    classStudentMapper: deps.classStudentMapper,
+    studentProfileMapper: deps.studentProfileMapper,
+    entityStateLogMapper: deps.entityStateLogMapper,
+    slotOverridePort: deps.slotOverrideService,
+    teacherOwnershipPort: attendanceOwnershipPort,
+    classOwnershipPort: attendanceOwnershipPort,
+    classSchedulePort,
+    studentOwnershipPort: attendanceOwnershipPort,
+    notificationPort: m4AttendanceNotificationPort,
+  });
+
+  const teacherHistoryService = new TeacherHistoryService({
+    timeslotMapper: deps.timeslotMapper,
+    teacherNotesPort,
+  });
+
+  const substitutionService = new SubstitutionService({
+    timeslotMapper: deps.timeslotMapper,
+    entityStateLogMapper: deps.entityStateLogMapper,
+    candidateTeacherPoolPort,
+    teacherPricingQueryPort: attendanceTeacherPricingPort,
+    teacherOwnershipPort: attendanceOwnershipPort,
+    classOwnershipPort: attendanceOwnershipPort,
+    notificationPort: m4AttendanceNotificationPort,
+  });
+
+  return {
+    services: {
+      schedulingEngineService,
+      attendanceService,
+      leaveAndRescheduleService,
+      teacherHistoryService,
+      substitutionService,
+    },
+    ports,
+  };
+}
