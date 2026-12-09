@@ -49,7 +49,7 @@ describe('deploy/cron-scheduler/cron-jobs.json', () => {
     );
   });
 
-  it('targets the worker internal job endpoint with a 5-field cron and inbound token', () => {
+  it('targets the worker internal job endpoint with a 5-field cron and JSON body', () => {
     const config = loadCronJobsConfig();
     const registryJobs = createJobRegistry().listJobs();
 
@@ -64,7 +64,8 @@ describe('deploy/cron-scheduler/cron-jobs.json', () => {
         new RegExp(`/internal/jobs/${jobKey}$`)
       );
       expect(job.httpRequest.headers['Content-Type']).toBe('application/json');
-      expect(job.httpRequest.headers['x-task-relay-token']).toBeTruthy();
+      // Inbound auth (`x-task-relay-token`) is injected by the task-relay
+      // scheduler at dispatch time; it is intentionally not declared here.
       expect(JSON.parse(job.httpRequest.body)).toEqual({ job: jobKey });
     });
   });
