@@ -22,7 +22,7 @@ interface MockClientInstance {
 
 const mockClientInstances: MockClientInstance[] = [];
 
-jest.mock('@topeetop/notification-client', () => {
+jest.mock('@topeetop/sse-client', () => {
   return {
     NotificationClient: jest.fn().mockImplementation((options: Record<string, unknown>) => {
       const handlers = new Map<string, Set<BusHandler>>();
@@ -207,9 +207,16 @@ describe('badgeStore & NotificationClient singleton', () => {
 
     expect(mockClientInstances).toHaveLength(1);
     const client = mockClientInstances[0];
-    expect(client.options.autoSyncPointer).toBe(false);
+    expect(client.options.autoSyncPointer).toBe(true);
     expect(client.options.visibilityReconnectDelay).toBe(500);
     expect(client.start).toHaveBeenCalledTimes(1);
+
+    (badgesApi.fetchNotificationTicket as jest.Mock).mockResolvedValue('ticket-1');
+    const getTicketFn = client.options.getTicketFn as (
+      lastEventId: string | null
+    ) => Promise<string | null>;
+    await expect(getTicketFn('evt-42')).resolves.toBe('ticket-1');
+    expect(badgesApi.fetchNotificationTicket).toHaveBeenCalledWith('evt-42');
 
     // notifications-only domain -> scope=notifications
     client.eventBus.emit('BADGE_SYNC', { domains: ['notifications'] });

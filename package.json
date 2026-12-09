@@ -35,7 +35,6 @@
   "dependencies": {
     "@topeetop/auth-core": "^0.9.114",
     "@topeetop/env-secure-conf": "^0.9.110",
-    "@topeetop/notification-client": "^0.9.110",
     "@topeetop/security-core": "^0.9.111",
     "@topeetop/shared-core": "^0.9.111",
     "pg": "^8.11.3",

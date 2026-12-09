@@ -1,24 +1,24 @@
 {
   "name": "@topeetop/dream-worker",
-  "version": "0.1.7",
+  "version": "0.1.9",
   "description": "Dream Worker - Background Batch Processing & Scheduling Service",
   "private": true,
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "scripts": {
     "dev": "tsx watch src/index.ts",
-    "build": "tsup",
+    "build": "tsc --noEmit && tsup",
     "start": "node dist/index.js",
     "test": "jest --passWithNoTests"
   },
   "dependencies": {
     "@fastify/cors": "^9.0.1",
-    "@topeetop/dream-core": "^0.1.7",
+    "@topeetop/delivery-client": "^0.9.0",
+    "@topeetop/dream-core": "^0.1.9",
     "@topeetop/env-secure-conf": "^0.9.110",
-    "@topeetop/notification-client": "^0.9.110",
-    "@topeetop/notification-core": "^0.9.112",
     "@topeetop/shared-core": "^0.9.111",
-    "@topeetop/task-relay-client": "^0.9.111",
+    "@topeetop/sse-core": "^0.9.112",
+    "@topeetop/task-relay-client": "^0.9.112",
     "fastify": "^4.28.1",
     "pg": "^8.11.3",
     "zod": "^3.22.4"

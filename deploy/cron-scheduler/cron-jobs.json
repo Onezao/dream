@@ -1,0 +1,212 @@
+{
+  "jobs": [
+    {
+      "name": "dream:notification-signal-cleanup",
+      "cronExpression": "0 3 * * *",
+      "timezone": "Asia/Shanghai",
+      "queue": "dream-cron-jobs",
+      "enabled": true,
+      "httpRequest": {
+        "url": "https://<WORKER_PUBLIC_BASE_URL>/internal/jobs/notification-signal-cleanup",
+        "httpMethod": "POST",
+        "headers": {
+          "Content-Type": "application/json",
+          "x-task-relay-token": "<TASK_RELAY_INBOUND_SECRET>"
+        },
+        "body": "{\"job\":\"notification-signal-cleanup\"}"
+      }
+    },
+    {
+      "name": "dream:trial-student-expiry",
+      "cronExpression": "30 2 * * *",
+      "timezone": "Asia/Shanghai",
+      "queue": "dream-cron-jobs",
+      "enabled": true,
+      "httpRequest": {
+        "url": "https://<WORKER_PUBLIC_BASE_URL>/internal/jobs/trial-student-expiry",
+        "httpMethod": "POST",
+        "headers": {
+          "Content-Type": "application/json",
+          "x-task-relay-token": "<TASK_RELAY_INBOUND_SECRET>"
+        },
+        "body": "{\"job\":\"trial-student-expiry\"}"
+      }
+    },
+    {
+      "name": "dream:staff-resignation-and-price-batch",
+      "cronExpression": "5 0 * * *",
+      "timezone": "Asia/Shanghai",
+      "queue": "dream-cron-jobs",
+      "enabled": true,
+      "httpRequest": {
+        "url": "https://<WORKER_PUBLIC_BASE_URL>/internal/jobs/staff-resignation-and-price-batch",
+        "httpMethod": "POST",
+        "headers": {
+          "Content-Type": "application/json",
+          "x-task-relay-token": "<TASK_RELAY_INBOUND_SECRET>"
+        },
+        "body": "{\"job\":\"staff-resignation-and-price-batch\"}"
+      }
+    },
+    {
+      "name": "dream:daily-unassigned-class-remind",
+      "cronExpression": "0 9 * * *",
+      "timezone": "Asia/Shanghai",
+      "queue": "dream-cron-jobs",
+      "enabled": true,
+      "httpRequest": {
+        "url": "https://<WORKER_PUBLIC_BASE_URL>/internal/jobs/daily-unassigned-class-remind",
+        "httpMethod": "POST",
+        "headers": {
+          "Content-Type": "application/json",
+          "x-task-relay-token": "<TASK_RELAY_INBOUND_SECRET>"
+        },
+        "body": "{\"job\":\"daily-unassigned-class-remind\"}"
+      }
+    },
+    {
+      "name": "dream:daily-maintenance-cleanup",
+      "cronExpression": "45 3 * * *",
+      "timezone": "Asia/Shanghai",
+      "queue": "dream-cron-jobs",
+      "enabled": true,
+      "httpRequest": {
+        "url": "https://<WORKER_PUBLIC_BASE_URL>/internal/jobs/daily-maintenance-cleanup",
+        "httpMethod": "POST",
+        "headers": {
+          "Content-Type": "application/json",
+          "x-task-relay-token": "<TASK_RELAY_INBOUND_SECRET>"
+        },
+        "body": "{\"job\":\"daily-maintenance-cleanup\"}"
+      }
+    },
+    {
+      "name": "dream:poll-leave-and-hold",
+      "cronExpression": "*/10 * * * *",
+      "timezone": "Asia/Shanghai",
+      "queue": "dream-cron-jobs",
+      "enabled": true,
+      "httpRequest": {
+        "url": "https://<WORKER_PUBLIC_BASE_URL>/internal/jobs/poll-leave-and-hold",
+        "httpMethod": "POST",
+        "headers": {
+          "Content-Type": "application/json",
+          "x-task-relay-token": "<TASK_RELAY_INBOUND_SECRET>"
+        },
+        "body": "{\"job\":\"poll-leave-and-hold\"}"
+      }
+    },
+    {
+      "name": "dream:renewal-t24h-reminder",
+      "cronExpression": "*/30 * * * *",
+      "timezone": "Asia/Shanghai",
+      "queue": "dream-cron-jobs",
+      "enabled": true,
+      "httpRequest": {
+        "url": "https://<WORKER_PUBLIC_BASE_URL>/internal/jobs/renewal-t24h-reminder",
+        "httpMethod": "POST",
+        "headers": {
+          "Content-Type": "application/json",
+          "x-task-relay-token": "<TASK_RELAY_INBOUND_SECRET>"
+        },
+        "body": "{\"job\":\"renewal-t24h-reminder\"}"
+      }
+    },
+    {
+      "name": "dream:daily-close-lessons",
+      "cronExpression": "0 2 * * *",
+      "timezone": "Asia/Shanghai",
+      "queue": "dream-cron-jobs",
+      "enabled": true,
+      "httpRequest": {
+        "url": "https://<WORKER_PUBLIC_BASE_URL>/internal/jobs/daily-close-lessons",
+        "httpMethod": "POST",
+        "headers": {
+          "Content-Type": "application/json",
+          "x-task-relay-token": "<TASK_RELAY_INBOUND_SECRET>"
+        },
+        "body": "{\"job\":\"daily-close-lessons\"}"
+      }
+    },
+    {
+      "name": "dream:weekly-monday-salary-generation",
+      "cronExpression": "0 3 * * 1",
+      "timezone": "Asia/Shanghai",
+      "queue": "dream-cron-jobs",
+      "enabled": true,
+      "httpRequest": {
+        "url": "https://<WORKER_PUBLIC_BASE_URL>/internal/jobs/weekly-monday-salary-generation",
+        "httpMethod": "POST",
+        "headers": {
+          "Content-Type": "application/json",
+          "x-task-relay-token": "<TASK_RELAY_INBOUND_SECRET>"
+        },
+        "body": "{\"job\":\"weekly-monday-salary-generation\"}"
+      }
+    },
+    {
+      "name": "dream:weekly-monday-transfer-generation",
+      "cronExpression": "30 3 * * 1",
+      "timezone": "Asia/Shanghai",
+      "queue": "dream-cron-jobs",
+      "enabled": true,
+      "httpRequest": {
+        "url": "https://<WORKER_PUBLIC_BASE_URL>/internal/jobs/weekly-monday-transfer-generation",
+        "httpMethod": "POST",
+        "headers": {
+          "Content-Type": "application/json",
+          "x-task-relay-token": "<TASK_RELAY_INBOUND_SECRET>"
+        },
+        "body": "{\"job\":\"weekly-monday-transfer-generation\"}"
+      }
+    },
+    {
+      "name": "dream:weekly-monday-transfer-remind",
+      "cronExpression": "0 8 * * 1",
+      "timezone": "Asia/Shanghai",
+      "queue": "dream-cron-jobs",
+      "enabled": true,
+      "httpRequest": {
+        "url": "https://<WORKER_PUBLIC_BASE_URL>/internal/jobs/weekly-monday-transfer-remind",
+        "httpMethod": "POST",
+        "headers": {
+          "Content-Type": "application/json",
+          "x-task-relay-token": "<TASK_RELAY_INBOUND_SECRET>"
+        },
+        "body": "{\"job\":\"weekly-monday-transfer-remind\"}"
+      }
+    },
+    {
+      "name": "dream:weekly-monday-pipeline",
+      "cronExpression": "30 8 * * 1",
+      "timezone": "Asia/Shanghai",
+      "queue": "dream-cron-jobs",
+      "enabled": true,
+      "httpRequest": {
+        "url": "https://<WORKER_PUBLIC_BASE_URL>/internal/jobs/weekly-monday-pipeline",
+        "httpMethod": "POST",
+        "headers": {
+          "Content-Type": "application/json",
+          "x-task-relay-token": "<TASK_RELAY_INBOUND_SECRET>"
+        },
+        "body": "{\"job\":\"weekly-monday-pipeline\"}"
+      }
+    },
+    {
+      "name": "dream:weekly-tuesday-release",
+      "cronExpression": "0 20 * * 2",
+      "timezone": "Asia/Shanghai",
+      "queue": "dream-cron-jobs",
+      "enabled": true,
+      "httpRequest": {
+        "url": "https://<WORKER_PUBLIC_BASE_URL>/internal/jobs/weekly-tuesday-release",
+        "httpMethod": "POST",
+        "headers": {
+          "Content-Type": "application/json",
+          "x-task-relay-token": "<TASK_RELAY_INBOUND_SECRET>"
+        },
+        "body": "{\"job\":\"weekly-tuesday-release\"}"
+      }
+    }
+  ]
+}

@@ -637,6 +637,38 @@ export class CalendarGridService {
         throw new ApiError('Student profile does not belong to current parent', 403, 'FORBIDDEN');
       }
     }
+    if (actor.role === 'MONITOR') {
+      const profile = await this.studentProfileMapper.findById(params.studentProfileId);
+      if (!profile) {
+        throw new ApiError('Student profile not found', 404, 'PROFILE_NOT_FOUND');
+      }
+
+      if (profile.status === 'UNBOUND') {
+        if (!actor.monitorProfileId || profile.trialOwnerMonitorId !== actor.monitorProfileId) {
+          throw new ApiError(
+            'Access denied to trial student profile',
+            403,
+            'PROFILE_ACCESS_DENIED'
+          );
+        }
+      } else {
+        if (!actor.monitorProfileId) {
+          throw new ApiError('Access denied to student profile', 403, 'PROFILE_ACCESS_DENIED');
+        }
+        const monitorProfile = await this.monitorProfileMapper.findById(actor.monitorProfileId);
+        if (!monitorProfile || monitorProfile.status === 'RESIGNED') {
+          throw new ApiError('Access denied to student profile', 403, 'PROFILE_ACCESS_DENIED');
+        }
+        const hasAccess = await this.studentProfileMapper.hasMonitorDynamicAccess(
+          actor.monitorProfileId,
+          monitorProfile.accountId,
+          params.studentProfileId
+        );
+        if (!hasAccess) {
+          throw new ApiError('Access denied to student profile', 403, 'PROFILE_ACCESS_DENIED');
+        }
+      }
+    }
 
     const window = this.resolveWeekWindow(params);
 

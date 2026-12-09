@@ -2,13 +2,14 @@
 <template>
   <main class="max-w-2xl mx-auto px-4 py-4 pb-10 space-y-4">
     <!-- Ops Center Quick Tiles (教务中心金刚位) -->
-    <section>
-      <div class="grid grid-cols-4 gap-2">
+    <section class="space-y-3">
+      <div v-for="row in opsQuickRows" :key="row.key" class="grid grid-cols-4 gap-2">
         <button
-          v-for="tile in opsQuickTiles"
+          v-for="tile in row.items"
           :key="tile.id"
           type="button"
-          class="flex flex-col items-center gap-1 rounded-xl border border-slate-200 bg-slate-50/70 px-0.5 py-2 transition active:scale-95"
+          :data-testid="tile.badgeKey ? `ops-${tile.badgeKey}` : undefined"
+          class="relative flex flex-col items-center gap-1 rounded-xl border border-slate-200 bg-slate-50/70 px-0.5 py-2 transition active:scale-95"
           @click="router.push(tile.to)"
         >
           <span
@@ -17,8 +18,13 @@
             <t-icon :name="tile.icon" size="16px" />
           </span>
           <span class="max-w-full truncate text-[12px] font-semibold text-slate-700">
-            {{ tile.label }}
+            {{ t(tile.labelKey) }}
           </span>
+          <OpsRedDot
+            v-if="tile.badgeKey"
+            :visible="showDot(tile.badgeKey)"
+            class="absolute right-2 top-2 ring-2 ring-white"
+          />
         </button>
       </div>
     </section>
@@ -134,28 +140,36 @@ import {
 import { Icon as TIcon } from 'tdesign-mobile-vue';
 import { DreamButton, DreamCard, DreamFilterPills, DreamFormInput, type DreamFilterOption } from '../../components/ui';
 import OpsRedDot from '../../components/workspace/OpsRedDot.vue';
+import {
+  buildOpsQuickRows,
+  type OpsQuickRole,
+} from '../../components/workspace/quickTiles';
+import { hasOpsRedDot } from '../../components/workspace/workspaceNav';
+import { useAuthStore } from '../../stores/auth';
+import { useBadgeStore } from '../../stores/badge';
+import type { OpsBadgesDto } from '../../api/badges';
 
 const { t, te } = useI18n();
 const route = useRoute();
 const router = useRouter();
+const authStore = useAuthStore();
+const badgeStore = useBadgeStore();
 
-const isAdmin = computed(() => route.path.startsWith('/admin'));
+const opsRole = computed<OpsQuickRole>(() =>
+  route.path.startsWith('/admin') ? 'admin' : 'monitor'
+);
+const isAdmin = computed(() => opsRole.value === 'admin');
 
-const opsQuickTiles = computed(() => {
-  const prefix = isAdmin.value ? '/admin' : '/monitor';
-  return [
-    { id: 'orders', icon: 'cart', label: t('home.quick.renewal'), to: `${prefix}/orders` },
-    { id: 'deductions', icon: 'rollback', label: t('deductions.title'), to: `${prefix}/deductions` },
-    { id: 'dispatch', icon: 'time', label: t('home.quick.todayDispatch'), to: '/dispatch/today' },
-    { id: 'availability', icon: 'calendar', label: t('home.quick.scheduling'), to: '/scheduling/availability' },
-    { id: 'records', icon: 'history', label: t('home.quick.operationRecords'), to: `${prefix}/operation-records` },
-    { id: 'transfers', icon: 'wallet', label: t('home.quick.transferReview'), to: '/finance/transfer-orders' },
-    { id: 'classes', icon: 'usergroup', label: t('nav.classes'), to: `${prefix}/classes` },
-    isAdmin.value
-      ? { id: 'salary', icon: 'money', label: t('home.quick.payroll'), to: '/finance/salary-reports' }
-      : { id: 'students', icon: 'user', label: t('students.pageTitle'), to: '/monitor/students' },
-  ];
-});
+const opsQuickRows = computed(() => buildOpsQuickRows(opsRole.value));
+
+function showDot(key: keyof OpsBadgesDto): boolean {
+  return hasOpsRedDot(
+    key,
+    badgeStore.opsBadges,
+    opsRole.value,
+    opsRole.value === 'admin' && authStore.isPermanentPrimary
+  );
+}
 const scopeFilter = ref<string>('ALL');
 const categoryFilter = ref<string>('ALL');
 const searchKeyword = ref<string>('');

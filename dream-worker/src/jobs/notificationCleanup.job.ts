@@ -13,18 +13,16 @@ export const NOTIFICATION_CLEANUP_RETENTION_DAYS = 7;
 
 /**
  * Creates a daily cleanup job handler that purges expired notification.messages
- * rows older than 7 days via NotificationManager.cleanup(7).
+ * rows older than 7 days via SseManager.cleanup(7).
  */
 export function createNotificationCleanupHandler(
-  notificationManager?: NotificationCleanupPort | null
+  sseManager?: NotificationCleanupPort | null
 ): (ctx?: JobExecutionContext) => Promise<unknown> {
   return async (_ctx?: JobExecutionContext) => {
-    if (!notificationManager) {
-      console.warn(
-        '[NotificationCleanup] notificationManager is not initialized; skipping cleanup(7).'
-      );
+    if (!sseManager) {
+      console.warn('[NotificationCleanup] sseManager is not initialized; skipping cleanup(7).');
       return undefined;
     }
-    return notificationManager.cleanup(NOTIFICATION_CLEANUP_RETENTION_DAYS);
+    return sseManager.cleanup(NOTIFICATION_CLEANUP_RETENTION_DAYS);
   };
 }

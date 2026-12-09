@@ -1,7 +1,7 @@
 # 技术设计文档 (TDD) — M4：极简消息提醒与关键邮件通知
 
 > **文档状态**: ✅ 已评审定稿 (Approved - 完成红队审查与全部跨模块决策闭环，2026-12-01)
-> **创建日期**: 2026-12-01（红队修复：`dream.notifications` 新增 `dispatch_state`/`send_email`/`email_subject_*` 闭合 COMMIT→flush 崩溃丢信并增设 5m 对账扫描；统一 `M4NotificationPort` + `isReady()` 契约；拆分 `notificationRetentionCleanup.job.ts` 解耦 M3A `dailyMaintenanceCleanup`；纠偏收件邮箱走 `AuthAccountPort` + `@topeetop/notification-core` Brevo 通道；钉死 `dedup_key` 锚点格式、`flushPostCommit` 幂等、小写 `sha256`、`GROUP_MASTER` 5 视角归并及 UTC+8 清理口径）
+> **创建日期**: 2026-12-01（红队修复：`dream.notifications` 新增 `dispatch_state`/`send_email`/`email_subject_*` 闭合 COMMIT→flush 崩溃丢信；统一 `M4NotificationPort` + `isReady()` 契约；`dream.notifications` 90/180 天清理归入既有 `daily-maintenance-cleanup`；纠偏收件邮箱走 `AuthAccountPort` + `@topeetop/sse-core` SSE 通道 + `@topeetop/delivery-client` 邮件直发；钉死 `dedup_key` 锚点格式、`flushPostCommit` 幂等、小写 `sha256`、`GROUP_MASTER` 5 视角归并及 UTC+8 清理口径）
 > **所属架构文档**: [docs/TECHNICAL_MODULE_ARCHITECTURE.md](../TECHNICAL_MODULE_ARCHITECTURE.md) 第 11 项（`1 : 1` 独立 TDD）
 > **覆盖范围**: [M4 极简消息提醒与关键邮件通知](../prd/m4_notification.md)
 > **关联基线规范**:
@@ -21,12 +21,12 @@ M4 是全平台各业务模块（`M0A`、`M1A`–`M1C`、`M2A`–`M2B`、`M3A`�
 1. **端内站内提醒（`dream.notifications` · SSOT）**：
    - 统一承载全站顶栏 🔔 未读计数与单页面【消息中心】，按 `接收业务视角`（`PARENT` / `TEACHER` / `MONITOR` / `GROUP_MASTER` / `ADMIN`）严格隔离视角微徽标、双语语序与脱敏口径；
    - 仅设 **三种语义卡面**（`URGENT_RED` 浅红紧急卡、`WARNING_YELLOW` 浅黄提醒卡、`NEUTRAL` 中性卡），彻底废除数字等级（Level 1/2/3）与独立二级详情页；支持原地手风琴展开 `200ms` 自动已读降噪、单卡 `[ 标为未读 ]` 回退、以及顶栏 `[ 全部标为已读 ]`（含浅红卡防误触确认）。
-2. **关键邮件即时投递（TaskRelay 异步托管 + `@topeetop/notification-core` Brevo 通道）**：
+2. **关键邮件即时投递（`DeliveryClient` fire-and-forget + `AuthAccountPort`）**：
    - 收件邮箱通过 **`AuthAccountPort`** 从 `auth-core`（`UserProvider`）实时解析目标账号当前绑定 Email（`dream` 库内无 `accounts` 表；换绑即时生效）；
    - 严格实行“业务显式触发即时投递、无 30 分钟未读自动补发、无 SMS/公众号”。
 3. **与 [M0/M4 SSE 专项](./m0_m4_realtime_badges_and_sse.md) 的清晰分工**：
-   - `m0_m4_realtime_badges_and_sse.md` 已锁定 `@topeetop/notification-core` + `notification.messages` 作为纯轻量变更信令总线（60s 短连接 + `home-badges` 权威聚合）；
-   - 本 TDD 聚焦 **`dream.notifications` 业务主表 DDL、双通道发信与防重引擎、双语脱敏与视角渲染、失效/越权降级导航、TaskRelay 异步邮件投递及 90/180 天定期物理清理**。
+   - `m0_m4_realtime_badges_and_sse.md` 已锁定 `@topeetop/sse-core` + `notification.messages` 作为纯轻量变更信令总线（60s 短连接 + `home-badges` 权威聚合）；
+   - 本 TDD 聚焦 **`dream.notifications` 业务主表 DDL、双通道发信与防重引擎、双语脱敏与视角渲染、失效/越权降级导航、`DeliveryClient` 即时邮件直发及 90/180 天定期物理清理**。
 
 ---
 
@@ -34,7 +34,7 @@ M4 是全平台各业务模块（`M0A`、`M1A`–`M1C`、`M2A`–`M2B`、`M3A`�
 
 在设计与落地 M4 时，需要解决以下 5 个关键工程问题：
 
-1. **混合原子性与“零幽灵 + At-Least-Once”通知**：业务操作若在事务末尾回滚，绝不能产生站内提醒或外发邮件。因此，**站内提醒与邮件意图快照（`dispatch_state='PENDING_DISPATCH'`）同事务落盘 `dream.notifications`**，`flushPostCommit` 在主事务 `COMMIT` 成功后立即派发 SSE 信令与 TaskRelay 邮件并推进 `DISPATCHED`；若在 `COMMIT` 与 `flushPostCommit` 之间发生进程崩溃或漏调 flush，由 `dream-worker` 每 5 分钟对账扫描兜底补发（§4.7），消除关键邮件静默丢失窗口。
+1. **混合原子性与投递语义分层（零幽灵 + SSE At-Least-Once / 邮件 best-effort）**：业务操作若在事务末尾回滚，绝不能产生站内提醒或外发邮件。因此，**站内提醒与邮件意图快照（`dispatch_state='PENDING_DISPATCH'`）同事务落盘 `dream.notifications`**，`flushPostCommit` 在主事务 `COMMIT` 成功后立即派发 SSE 信令并经 `DeliveryClient` fire-and-forget 直发邮件并推进 `DISPATCHED`。投递语义分层为：**站内提醒：事务内落库（零幽灵）+ `BADGE_SYNC` 实时信号 At-Least-Once；关键邮件：fire-and-forget best-effort（无重发 sweep，失败仅 `DELIVERY_ALERT` 告警）**；若在 `COMMIT` 与 `flushPostCommit` 之间发生进程崩溃或漏调 flush，端内 SSE 由客户端 60s 重连 / 切回前台自愈对齐。
 2. **两道独立防重机制**：① 基于显式单调 `dedup_key`（须包含事件/周期唯一锚点，180 天留存期长效幂等）；② 无 `dedup_key` 时针对同 `(recipient_account_id, business_view, controlled_tag, content_hash)` 的 `60 秒` 滑动窗口防连点（不阻塞主事务）。
 3. **同自然人多身份兼任的视角隔离与双语脱敏**：例如兼任家长与老师的账号共享唯一顶栏铃铛和唯一绑定 Email，但发往 `TEACHER` 视角的通知必须**英文在前、中文在后，且零积分/金额/中文小名**；发往 `PARENT` 视角的通知必须**中文在前、英文在后**，且小班通知严禁透出同班同学/人数/学费；M0 首页「自家信息流」仅聚合 `business_view = 'PARENT'` 未读卡。
 4. **跳转目标失效与权限变更的优雅降级**：通知记录在 90/180 天留存期内全字段只读不可篡改。当原关联课次被取消或接收方事后被撤职/离职时，点击卡片右下角快捷跳转链接不得报错或白屏，须由前端与后端共同完成温和降级或权限拦截。
@@ -55,10 +55,9 @@ M4 是全平台各业务模块（`M0A`、`M1A`–`M1C`、`M2A`–`M2B`、`M3A`�
   - `GET /api/dream/v1/notifications`（90 天窗口、全部/未读筛选、20 条/页、高优置顶）；
   - `POST /api/dream/v1/notifications/:id/read`、`POST /api/dream/v1/notifications/:id/unread`、`POST /api/dream/v1/notifications/read-all`；
   - 跳转目标有效性/权限预检降级逻辑。
-- **`dream-worker` TaskRelay 任务**：
-  - `POST /internal/jobs/send-notification-email`（由 `TaskRelayClient.createTask` `RUN_ONCE` + 幂等键 `notif-email-${notificationId}` 异步派发，复用 `@topeetop/notification-core` `NotificationManager` `brevo` 通道发送）；
-  - `notificationDispatchSweep.job.ts`（`*/5 * * * *` 扫描超过 2 分钟仍为 `PENDING_DISPATCH` 的通知补发 SSE 信令与邮件，闭合 COMMIT→flush 崩溃窗口）；
-  - `notificationCleanup.job.ts`（既有任务，每日 `03:00` 清理 `notification.messages(7d)`）+ **`notificationRetentionCleanup.job.ts`**（独立任务，每日 `03:50 UTC+8` 清理 `dream.notifications` 90/180 天过期记录，与 M3A `dailyMaintenanceCleanup.job.ts` 物理隔离）。
+- **`dream-worker` 邮件直发与定时任务**：
+  - 业务邮件由 `NotificationEmailSenderPort`（`DeliveryNotificationEmailSender`）在 `NotificationCenterService.flushPostCommit` 中经 `DeliveryClient` fire-and-forget 直发 delivery-server（无独立 Worker 邮件 Job、无 task-relay 邮件任务、无补发 sweep）；
+  - 周期任务共 13 项统一声明于 `deploy/cron-scheduler/cron-jobs.json`（queue `dream-cron-jobs`、`Asia/Shanghai`），由 `cron-scheduler-server` 驱动；其中与 M4 直接相关的为 `notification-signal-cleanup`（`0 3 * * *`，调用 `SseManager.cleanup(7)` 清理 `notification.messages`）与 `daily-maintenance-cleanup`（`45 3 * * *`，调用 `purgeExpiredNotifications` 清理 `dream.notifications` 90/180 天过期记录）；`dream-worker` 仅承载 `/internal/jobs/:jobKey` HTTP 端点。
 - **`dream-frontend` UI 页面与组件**：
   - `/notifications` 单页面【消息中心】（筛选胶囊 `[ 全部 ] | [ 未读 (N) ]`、三种卡面 + 无障碍微图形圆点、手风琴展开 200ms 已读降噪、单卡 `[ 标为未读 ]`、顶栏 `[ 全部标为已读 ]` 浅红二次确认、目标失效/无权温和提示）。
 
@@ -90,9 +89,8 @@ flowchart LR
 
     subgraph AsyncInfra["事务后异步底座 & 对账兜底"]
         SseOutbox["notification.messages (SSE 信令)"]
-        TaskRelay["TaskRelay RUN_ONCE (send-notification-email)"]
-        Sweeper["Worker 5m 对账扫描 (PENDING_DISPATCH 兜底)"]
-        MailProvider["@topeetop/notification-core (Brevo) + AuthAccountPort (auth-core Email)"]
+        Delivery["DeliveryClient → delivery-server (fire-and-forget)"]
+        MailProvider["AuthAccountPort (auth-core Email)"]
     end
 
     BizTx -- "1. 同事务写入站内提醒 (PENDING_DISPATCH)" --> Port
@@ -101,10 +99,8 @@ flowchart LR
     Svc --> Mapper
     BizTx -- "2. COMMIT 后幂等调用 flushPostCommit" --> Svc
     Svc -. "写轻信令" .-> SseOutbox
-    Svc -. "createTask (幂等键: notif-email-id)" .-> TaskRelay
-    Sweeper -. "扫描 >2m PENDING 补发" .-> SseOutbox
-    Sweeper -. "createTask 补发" .-> TaskRelay
-    TaskRelay -. "AuthAccountPort.findByIds" .-> MailProvider
+    Svc -. "DeliveryClient.sendEmail (fire-and-forget)" .-> Delivery
+    Svc -. "AuthAccountPort.findByIds" .-> MailProvider
 ```
 
 **`M4NotificationPort` 标准接口契约**：
@@ -116,7 +112,7 @@ export type CardSurface = 'URGENT_RED' | 'WARNING_YELLOW' | 'NEUTRAL';
 export interface PreparedDispatchHandle {
   readonly notificationIds: string[];
   readonly emailPayloads: Array<{ notificationId: string; recipientAccountId: string }>;
-  flushed: boolean; // 内存级防重护栏（数据库 dispatch_state + TaskRelay 幂等键提供持久化幂等）
+  flushed: boolean; // 内存级防重护栏（数据库 dispatch_state 提供持久化幂等）
 }
 
 export interface NotificationDispatchItem {
@@ -149,7 +145,7 @@ export interface M4NotificationPort {
   /** 同事务写入站内提醒（dispatch_state='PENDING_DISPATCH'，跳过防重命中项），返回待提交后异步投递的任务句柄 */
   enqueueInTx(client: PoolClient, items: NotificationDispatchItem[]): Promise<PreparedDispatchHandle>;
 
-  /** 仅在主事务 COMMIT 成功后于同一执行上下文幂等调用：触发 SSE + TaskRelay 邮件并更新 dispatch_state='DISPATCHED' */
+  /** 仅在主事务 COMMIT 成功后于同一执行上下文幂等调用：触发 SSE + DeliveryClient 邮件直发并更新 dispatch_state='DISPATCHED' */
   flushPostCommit(handle: PreparedDispatchHandle): Promise<void>;
 }
 ```
@@ -179,8 +175,7 @@ sequenceDiagram
     participant DB as PostgreSQL (executeTx)
     participant M4 as NotificationCenterService
     participant SSE as notification.messages
-    participant TR as TaskRelay (RUN_ONCE)
-    participant Worker as dream-worker Email Job
+    participant DL as DeliveryClient (fire-and-forget)
 
     Caller->>DB: BEGIN TX (执行排课/请假/确认收款等核心逻辑)
     Caller->>M4: enqueueInTx(client, items[])
@@ -192,15 +187,13 @@ sequenceDiagram
         Caller->>DB: COMMIT TX
         Caller->>M4: flushPostCommit(handle) (幂等)
         par 并行异步投递 (<=1m，失败不回滚主业务)
-            M4->>SSE: NotificationManager.createMessage(recipientAccountId, { type: 'BADGE_SYNC' })
+            M4->>SSE: SseManager.createMessage(recipientAccountId, { type: 'BADGE_SYNC' })
         and sendEmail == true
-            M4->>TR: TaskRelayClient.createTask('send-notification-email', { notificationId, idempotencyKey: 'notif-email-' + id })
-            TR->>Worker: POST /internal/jobs/send-notification-email
-            Worker->>DB: 读 dream.notifications + AuthAccountPort.findByIds([recipientAccountId]) 取绑定 Email
-            Worker->>Worker: 调用 NotificationManager.sendEmail (Brevo) 发送并由 TaskRelay 托管重试
+            M4->>DB: 读 dream.notifications + AuthAccountPort.findByIds([recipientAccountId]) 取绑定 Email
+            M4->>DL: DeliveryClient.sendEmail(to, subject, html) (fire-and-forget)
         end
         M4->>DB: UPDATE dream.notifications SET dispatch_state='DISPATCHED', dispatched_at=NOW() WHERE id = ANY($1) AND dispatch_state='PENDING_DISPATCH'
-        Note over TR,Worker: 若 COMMIT 后未走到 flushPostCommit (崩溃/漏调)，<br/>notificationDispatchSweep.job.ts (*/5) 补发并置 DISPATCHED
+        Note over M4,DL: 邮件为 fire-and-forget 直发，无补发 sweep；<br/>SSE 由客户端 60s 重连 / 切回前台自愈对齐
     end
 ```
 
@@ -220,7 +213,7 @@ sequenceDiagram
    - 命中则抑制本次重复写入与邮件触发（仅保留 60 秒内首条）。
 3. **`flushPostCommit` 幂等与生命周期约束**：
    - `PreparedDispatchHandle` 严禁跨请求/跨进程持久化，须在同一异步上下文于 `executeTx` 返回后立刻调用 `flushPostCommit(handle)`（推荐封装统一辅助 `runTxAndNotify(db, m4Port, txFn)` 防止调用方遗漏）；
-   - 重试或重复调用 `flushPostCommit(handle)` 时，先检查 `handle.flushed` 标志；再按库内 `dispatch_state = 'PENDING_DISPATCH'` 状态先发信/写信令（TaskRelay 邮件传固定幂等键 `notif-email-${notificationId}`，SSE 信令天然幂等覆盖）并条件更新 `WHERE id = ANY($1) AND dispatch_state = 'PENDING_DISPATCH'` 推进至 `'DISPATCHED'`，保证双次调用安全幂等。
+   - 重试或重复调用 `flushPostCommit(handle)` 时，先检查 `handle.flushed` 标志；再按库内 `dispatch_state = 'PENDING_DISPATCH'` 状态先发信/写信令（SSE 信令天然幂等覆盖，邮件由 `DeliveryClient` fire-and-forget 直发）并条件更新 `WHERE id = ANY($1) AND dispatch_state = 'PENDING_DISPATCH'` 推进至 `'DISPATCHED'`，保证双次调用安全幂等。
 
 #### 4.3.2 视角双语排版、多身份视角归并（`MONITOR` vs `GROUP_MASTER`）与全域脱敏守卫
 - **受控业务标签强制校验 (`ControlledTagRegistry`)**：校验 `controlledTag` 必须属于 `GLOSSARY.md §4.1` 枚举集合（如 `LESSON_CHANGE`、`RENEWAL_REMINDER`、`TRANSFER_URGENT`、`SALARY_RECONCILE`、`SUBSTITUTION_NOTICE`、`CLASS_COLLABORATION`、`SYSTEM_SECURITY`），否则抛出 `ApiError(400, 'INVALID_CONTROLLED_TAG')`。
@@ -374,18 +367,17 @@ WHERE schemaname = 'dream' AND tablename = 'notifications';
    - 仅在已读卡片展开态底栏左侧显示 `[ 标为未读 ]`，点击后 `200ms` 内自动折叠并恢复原本浅红/浅黄/中性卡面；
    - 点击右下角快捷跳转链接前先调用 `GET /notifications/:id/resolve-action`（或路由守卫校验），失效或无权时展示温和提示 Toast，绝不白屏报错。
 4. **PWA 缓存策略**：
-   - 消息列表走 **Pattern B（实时网络优先，不缓存已读/未读状态）**，结合 `@topeetop/notification-client` 60s 短连接 SSE 信令与 `BroadcastChannel` 多 Tab 同步刷新 `badgeStore`（详见 [M0/M4 SSE 专项](./m0_m4_realtime_badges_and_sse.md)）。
+   - 消息列表走 **Pattern B（实时网络优先，不缓存已读/未读状态）**，结合 `@topeetop/sse-client` 60s 短连接 SSE 信令与 `BroadcastChannel` 多 Tab 同步刷新 `badgeStore`（详见 [M0/M4 SSE 专项](./m0_m4_realtime_badges_and_sse.md)）。
 
 ---
 
-### 4.7 异步邮件投递、Durable Outbox 对账与定期清理任务 (`dream-worker` + `TaskRelay`)
+### 4.7 邮件直发与定期清理任务 (`dream-worker` + `DeliveryClient` + `cron-scheduler`)
 
-| TaskRelay 路由 / Cron | 调度方式 (`Asia/Shanghai`) | 核心执行逻辑 |
+| 执行单元 / Cron | 调度方式 (`Asia/Shanghai`) | 核心执行逻辑 |
 | :--- | :--- | :--- |
-| `POST /internal/jobs/send-notification-email` | `TaskRelayClient.createTask` (`RUN_ONCE`, 幂等键 `notif-email-${id}`) | 1. 验签 `x-task-relay-token`；<br>2. 查询 `dream.notifications`（含 `send_email`、`email_subject_*`、`body_*`），通过 **`AuthAccountPort.findByIds([recipientAccountId])`** 从 `auth-core` `UserProvider` 解析当前最新绑定 Email（`dream` 库内无 `accounts` 表；若未绑定/未确认/`DEACTIVATED` 则记录 warning 并正常返回 `200`）；<br>3. 按 `business_view` 决定中英段落顺序与主题，调用 `@topeetop/notification-core` **`NotificationManager.sendEmail`（Brevo 通道）**发送；失败抛出异常交由 TaskRelay 自动退避重试。 |
-| `notificationDispatchSweep.job.ts` | Cron `*/5 * * * *` | 扫描 `dream.notifications WHERE dispatch_state = 'PENDING_DISPATCH' AND created_at <= NOW() - INTERVAL '2 minutes' LIMIT 100`：补发 SSE `BADGE_SYNC` 信令，若 `send_email = true` 则以相同幂等键 `notif-email-${id}` 补调 `TaskRelayClient.createTask`，成功后更新 `dispatch_state = 'DISPATCHED'`，彻底兜底 `COMMIT -> flushPostCommit` 崩溃或漏调窗口。 |
-| `notificationCleanup.job.ts` (`0 3 * * *`) | 每日 `03:00`（既有文件） | 调用 `NotificationManager.cleanup(7)` 清理基础设施 `notification.messages` 超过 7 天的旧信令。 |
-| `notificationRetentionCleanup.job.ts` (`50 3 * * *`) | 每日 `03:50`（独立文件，与 M3A `dailyMaintenanceCleanup` 物理分离） | 基于 `Asia/Shanghai (UTC+8)` 零点对齐截点分批（`LIMIT 2000`）执行两段物理清理：<br>1. `read_status = 'READ' AND COALESCE(read_state_updated_at, created_at) < (((NOW() AT TIME ZONE 'Asia/Shanghai')::date - INTERVAL '90 days') AT TIME ZONE 'Asia/Shanghai')`；<br>2. `created_at < (((NOW() AT TIME ZONE 'Asia/Shanghai')::date - INTERVAL '180 days') AT TIME ZONE 'Asia/Shanghai')`。 |
+| `NotificationEmailSenderPort`（`DeliveryNotificationEmailSender`） | `flushPostCommit` 内触发 fire-and-forget | 1. 查询 `dream.notifications`（含 `send_email`、`email_subject_*`、`body_*`）；<br>2. 通过 **`AuthAccountPort.findByIds([recipientAccountId])`** 从 `auth-core` `UserProvider` 解析当前最新绑定 Email（`dream` 库内无 `accounts` 表；若未绑定/未确认/`DEACTIVATED` 则记录 warning 并跳过）；<br>3. 按 `business_view` 决定中英段落顺序与主题，调用 **`DeliveryClient.sendEmail`** 直发 delivery-server（`DELIVERY_ENDPOINT` / `DELIVERY_PSK`）；投递失败仅记录告警日志，不阻塞主流程。 |
+| `notification-signal-cleanup`（`notificationCleanup.job.ts`） | 每日 `03:00` (`0 3 * * *`) | 调用 `SseManager.cleanup(7)` 清理基础设施 `notification.messages` 超过 7 天的旧信令。 |
+| `daily-maintenance-cleanup`（`dailyMaintenanceCleanup.job.ts`） | 每日 `03:45` (`45 3 * * *`) | 调用 `NotificationCenterService.purgeExpiredNotifications()` 基于 `Asia/Shanghai (UTC+8)` 零点对齐截点分批（`LIMIT 2000`）清理 `dream.notifications`：<br>1. `read_status = 'READ' AND COALESCE(read_state_updated_at, created_at) < (((NOW() AT TIME ZONE 'Asia/Shanghai')::date - INTERVAL '90 days') AT TIME ZONE 'Asia/Shanghai')`；<br>2. `created_at < (((NOW() AT TIME ZONE 'Asia/Shanghai')::date - INTERVAL '180 days') AT TIME ZONE 'Asia/Shanghai')`；同一 Job 亦清理 M3A >90 天 `slot_overrides`。 |
 
 ---
 
@@ -393,18 +385,18 @@ WHERE schemaname = 'dream' AND tablename = 'notifications';
 
 | 风险项 | 影响等级 | 发生概率 | 缓解措施与兜底机制 |
 | :--- | :---: | :---: | :--- |
-| **主事务提交成功但未到 `flushPostCommit` 即崩溃 / 调用方漏调 / `TaskRelay` 网络抖动导致关键邮件丢失** | 高 | 中（崩溃窗口必失） | 复用 `dream.notifications.dispatch_state ('PENDING_DISPATCH' -> 'DISPATCHED')` 作为持久化事务内 Outbox：`flushPostCommit` 幂等推进状态；`notificationDispatchSweep.job.ts` 每 5 分钟捡漏 `>2m` 未置位记录补发（TaskRelay 固定幂等键 `notif-email-${id}`），配合测试断言保障调用方配对 flush。 |
+| **主事务提交成功但未到 `flushPostCommit` 即崩溃 / 调用方漏调 / delivery-server 网络抖动导致关键邮件丢失** | 高 | 中（崩溃窗口必失） | 站内提醒已同事务落盘；邮件为 fire-and-forget 直发且无补发 sweep，投递失败仅记录告警；`flushPostCommit` 幂等推进 `dispatch_state`；通过统一 `runTxAndNotify` 辅助与测试断言保障调用方配对 flush；端内 SSE 由客户端 60s 重连 / 切回前台自愈。 |
 | **同一用户兼任多角色（`MONITOR` + `GROUP_MASTER` 等）时视角文案或铃铛归并错乱** | 高 | 中 | 强制 `business_view` 必填；1v1/托管归 `MONITOR`、小班主理协作归 `GROUP_MASTER` 互斥发信；M0 首页家长卡严滤 `business_view = 'PARENT'`；顶栏 🔔 按 `recipient_account_id` 统一归并并在列表展示 5 档来源微胶囊。 |
 | **无单调锚点 `dedup_key` 被永久吞掉 或 60 秒内容防重误杀** | 中 | 中 | `dedup_key` 契约强制含唯一单调锚点（`{EVENT}:{ENTITY}:{ANCHOR}`），显式区分 180 天长效幂等与 60s 短期防连点窗口；未传 `dedupKey` 时按四元组 + 小写 64 位 `sha256` hex digest 精确匹配。 |
-| **90/180 天物理清理大表锁表或与 M3A 清理任务冲突** | 低 | 中 | 独立拆分 `notificationRetentionCleanup.job.ts`（`50 3 * * *` 错峰，严守 `UTC+8` 口径），依托 `idx_notifications_cleanup_read` 索引按 `LIMIT 2000` 分批循环删除。 |
+| **90/180 天物理清理大表锁表或与 M3A 清理任务冲突** | 低 | 中 | 归入既有 `daily-maintenance-cleanup`（`45 3 * * *`，同一 Job 内先 `purgeExpiredNotifications` 再清理 `slot_overrides`），严守 `UTC+8` 口径，依托 `idx_notifications_cleanup_read` 索引按 `LIMIT 2000` 分批循环删除。 |
 
 ---
 
 ## 6. 实施计划与测试策略 (Implementation Plan & Verification)
 
 1. **Phase 1（DB 迁移与 Mapper 层）**：执行 `migration_v013_m4_notification_center.sql`（含 `dispatch_state`、`send_email`、`email_subject_*`、`CHAR(64)` 与 `idx_notifications_pending_dispatch`）；实现 `NotificationMapper`（含带锚点 `dedup_key` 写入、60s 窗口查询、`claimPendingDispatches`、UTC+8 90/180 天分批清理）及 DI 单元测试（含「同小班两次不同变更传不同锚点不被 `DO NOTHING` 吞掉」测试）。
-2. **Phase 2（核心领域服务与 Port）**：实现 `ControlledTagRegistry` 与 `NotificationCenterService`（统一 `M4NotificationPort` 含 `isReady()`：`enqueueInTx` + 幂等 `flushPostCommit` + 运行时裸 `dedupKey` 拦截、单卡已读/未读、全部已读浅红二次确认、跳转降级预检），编写单测覆盖 **「enqueue 后不调 flush 模拟崩溃由 sweeper 补发」**、**`flushPostCommit` 双调幂等**、60s 防重、双语语序、`URGENT_RED_CONFIRM_REQUIRED` 与越权降级。
-3. **Phase 3（Backend HTTP API & Worker Jobs）**：实现 `notifications.routes.ts`；在 `dream-worker` 配置 `EMAIL_API_KEY` / `EMAIL_SENDER_EMAIL`（对齐 `dream-backend` `createNotificationManager` Brevo + TaskRelay 配置）并挂载 `AuthAccountPort`、实现 `/internal/jobs/send-notification-email`、`notificationDispatchSweep.job.ts`（`*/5`）及 `notificationRetentionCleanup.job.ts`（`50 3 * * *`）。
+2. **Phase 2（核心领域服务与 Port）**：实现 `ControlledTagRegistry` 与 `NotificationCenterService`（统一 `M4NotificationPort` 含 `isReady()`：`enqueueInTx` + 幂等 `flushPostCommit` + 运行时裸 `dedupKey` 拦截、单卡已读/未读、全部已读浅红二次确认、跳转降级预检），编写单测覆盖 **「enqueue 后不调 flush 时 `dispatch_state` 保持 `PENDING_DISPATCH` 且邮件无补发」**、**`flushPostCommit` 双调幂等**、60s 防重、双语语序、`URGENT_RED_CONFIRM_REQUIRED` 与越权降级。
+3. **Phase 3（Backend HTTP API & Worker Jobs）**：实现 `notifications.routes.ts`；在 `dream-backend` / `dream-worker` 配置 `DELIVERY_ENDPOINT` / `DELIVERY_PSK` 并注入 `DeliveryClient`，挂载 `AuthAccountPort` 与 `DeliveryNotificationEmailSender`；周期清理沿用 `cron-jobs.json` 中的 `notification-signal-cleanup` 与 `daily-maintenance-cleanup`。
 4. **Phase 4（Frontend 消息中心）**：实现 `/notifications` 单页面（三种卡面、无障碍微图形圆点、5 档视角微胶囊、200ms 展开已读降噪、`[ 标为未读 ]`、失效/无权跳转降级提示），通过 `npm run audit:ui --workspace=@topeetop/dream-frontend` 与 E2E 验证。
 
 ---
@@ -412,18 +404,18 @@ WHERE schemaname = 'dream' AND tablename = 'notifications';
 ## 7. 生产就绪性 (Production Readiness · 安全 / 监控 / 回滚)
 
 ### 7.1 安全与权限合规自检（9 项强制基线）
-1. **认证**：`/api/dream/v1/notifications/*` 强制校验 JWT；`/internal/jobs/send-notification-email` 强制验签 `x-task-relay-token`。
+1. **认证**：`/api/dream/v1/notifications/*` 强制校验 JWT；`dream-worker` 入站 `/internal/jobs/:jobKey` 强制验签 `x-task-relay-token`。
 2. **授权与防 IDOR**：所有读写通知接口严格绑定 `recipient_account_id = currentUser.id`，跨账号读写返回 `404 NOTIFICATION_NOT_FOUND`；跳转预检二次校验目标资源实时权限。
 3. **敏感信息脱敏**：邮件地址仅在 `dream-worker` 发送瞬间经 `AuthAccountPort` 从 `auth-core` 读取，不冗余落盘于 `dream.notifications`；日志脱敏不打印邮箱明文与邮件正文。
 4. **输入校验与防注入**：Controller 严格 Zod 校验分页与 ID 格式；Mapper 100% 参数化 SQL `$1, $2...`。
 5. **只读防篡改**：`dream.notifications` 无 `PATCH/DELETE` 正文修改接口，90/180 天内仅允许切换 `read_status`（与内部 `dispatch_state` 推进）。
-6. **并发与防重**：`uq_notifications_recipient_dedup`（单调锚点唯一）+ `idx_notifications_dedup_window`（60s 小写 `sha256` 窗口）+ `notif-email-${id}` TaskRelay 幂等键防止重复轰炸。
+6. **并发与防重**：`uq_notifications_recipient_dedup`（单调锚点唯一）+ `idx_notifications_dedup_window`（60s 小写 `sha256` 窗口）防止重复轰炸；邮件为 `DeliveryClient` fire-and-forget 直发，重复投递由落盘阶段防重拦截。
 7. **隐私最小化**：严格遵循老师零财务/零小名、小班零同班隐私/零学费红线。
 8. **CORS 与传输安全**：遵循 `dream-backend` 统一 HTTPS 与受控源配置。
-9. **依赖与构建安全**：复用 `@topeetop/notification-core`（Brevo + TaskRelay）、`AuthAccountPort` 与 `@topeetop/task-relay-client`，零自建邮件队列或轮询器；后端构建经 `esbuild --minify` + `javascript-obfuscator` 处理。
+9. **依赖与构建安全**：复用 `@topeetop/sse-core`、`@topeetop/delivery-client`、`AuthAccountPort` 与 `@topeetop/task-relay-client`（周期任务经 `cron-scheduler-server` 驱动），零自建邮件队列或轮询器；后端构建经 `esbuild --minify` + `javascript-obfuscator` 处理。
 
 ### 7.2 可观测性与回滚预案
-- **关键监控指标**：`enqueueInTx` 防重拦截率、`PENDING_DISPATCH` 超时滞留数（`notificationDispatchSweep` 补发命中数，正常应接近 0）、`send-notification-email` TaskRelay 成功率与重试耗时、`notificationRetentionCleanup` 每日清理行数。
+- **关键监控指标**：`enqueueInTx` 防重拦截率、`DeliveryClient` 邮件投递失败率与 `DELIVERY_ALERT` 告警数、`notification-signal-cleanup` 每日清理行数、`daily-maintenance-cleanup` 的 `purgeExpiredNotifications` 每日清理行数。
 - **回滚策略**：`migration_v013` 为纯独立新表；若邮件通道异常可临时开关 `sendEmail` 外发而不影响端内站内提醒正常落盘与阅读。
 
 ---
@@ -432,19 +424,19 @@ WHERE schemaname = 'dream' AND tablename = 'notifications';
 
 - [x] **SQL 隔离与 BaseMapper DI**：`NotificationMapper` 继承 `BaseMapper` 并支持注入 `DatabaseService`；Service/Controller 零 SQL。
 - [x] **单 Schema 与 12 位短 ID**：业务表显式使用 `dream.notifications`，主键 `VARCHAR(12)` 由 `generateShortUuid()` 生成；基础设施 `notification.messages` 仅作轻信令。
-- [x] **混合原子性 & Durable Outbox**：站内提醒与 `dispatch_state` 同事务落盘，SSE 信令与 TaskRelay 邮件在 `COMMIT` 后幂等触发，并由 5 分钟扫描兜底。
+- [x] **混合原子性 & Durable Outbox**：站内提醒与 `dispatch_state` 同事务落盘，SSE 信令与 `DeliveryClient` 邮件在 `COMMIT` 后幂等触发；邮件为 fire-and-forget，无补发 sweep。
 - [x] **`dream-core` 语言中立**：`ApiError` 仅使用标准英文诊断与大写 `ErrorCode`，前端 `vue-i18n` 映射翻译。
 - [x] **100% Tailwind CSS 与组件复用**：禁用 `<style>` 与 `fixed inset-0`；确认弹窗复用 `DreamModal`。
-- [x] **异步任务边界**：邮件外发走 TaskRelay `RUN_ONCE`（`@topeetop/notification-core` Brevo），对账与清理走 TaskRelay 5 位 Cron (`Asia/Shanghai`)，零 `node-cron`/`setInterval`。
+- [x] **异步任务边界**：邮件外发走 `DeliveryClient` fire-and-forget 直发，对账与清理走 `cron-scheduler-server` 静态 5 位 Cron (`Asia/Shanghai`)，零 `node-cron`/`setInterval`。
 
 ---
 
 ## 9. 待确认问题、假设与待拍板决策 (Open Questions & Decisions)
 
 ### 已确认前提与实现对齐 (1)
-1. **平台邮件外发通道与收件邮箱真实底座（已对照源码确认）**：`dream-backend` 已在 [authCore.plugin.ts](../../dream-backend/src/plugins/authCore.plugin.ts) 基于 `@topeetop/notification-core`（`NotificationManager` + `EMAIL_API_KEY` Brevo + TaskRelay）实现真实邮件投递，收件邮箱由 [`AuthAccountPort`](../../dream-core/src/modules/identity/identity.types.ts)（`AuthAccountAdapter` 调用 `auth-core` `UserProvider`）读取。`dream-worker` 在 Phase 3 补充读取同套 `EMAIL_*` 环境变量与 `AuthAccountAdapter` 即可使用（若未绑定或未确认邮箱，记录 `warning` 日志跳过外发并正常返回 `200`，端内提醒照常保留）。
+1. **平台邮件外发通道与收件邮箱真实底座（已对照源码确认）**：`dream-backend` 已在 [authCore.plugin.ts](../../dream-backend/src/plugins/authCore.plugin.ts) 基于 `@topeetop/delivery-client`（`DeliveryClient` + `DELIVERY_ENDPOINT` / `DELIVERY_PSK`，fire-and-forget）实现真实邮件投递，收件邮箱由 [`AuthAccountPort`](../../dream-core/src/modules/identity/identity.types.ts)（`AuthAccountAdapter` 调用 `auth-core` `UserProvider`）读取。业务通知邮件由 `DeliveryNotificationEmailSender` 在 `NotificationCenterService.flushPostCommit` 中直发；`dream-worker` 读取同套 `DELIVERY_*` 环境变量与 `AuthAccountAdapter` 即可使用（若未绑定或未确认邮箱，记录 `warning` 日志跳过外发，端内提醒照常保留）。
 
 ### 已拍板架构与跨模块决策 (2–4 · 已全部按推荐方案 A 定稿)
-2. **[红队 ①] 关键邮件 & SSE 异步半程的 Durable Outbox 落地方案（已拍板 · 方案 A）**：复用 `dream.notifications` 主表新增 `dispatch_state ('PENDING_DISPATCH' | 'DISPATCHED')`、`send_email`、`email_subject_*` 字段，并新增 `notificationDispatchSweep.job.ts`（`*/5 * * * *`）兜底捡漏超过 2 分钟未置 `DISPATCHED` 的记录（配合固定 TaskRelay 幂等键 `notif-email-${id}`），零额外建表消除 `COMMIT -> flush` 崩溃/漏调丢信。
+2. **[红队 ①] 关键邮件 & SSE 异步半程方案（已拍板 · 方案 A）**：复用 `dream.notifications` 主表新增 `dispatch_state ('PENDING_DISPATCH' | 'DISPATCHED')`、`send_email`、`email_subject_*` 字段；`flushPostCommit` 在 `COMMIT` 后经 `DeliveryClient` fire-and-forget 直发邮件并幂等推进 `DISPATCHED`；邮件无补发 sweep（失败仅告警），零额外建表。
 3. **[红队 ②] 全站通知端口统一命名与 `M4NotificationPort.isReady()` 过渡期语义（已拍板 · 方案 A）**：全仓库统一使用 **`M4NotificationPort`**（已同步替换 [M2 TDD](./m2_orders_and_deductions.md) 中的旧名 `NotificationDispatchPort`），并新增 `isReady(): boolean`；在 M4 `migration_v013` 落地前，过渡期桩返回 `false`、记录结构化 `warn` 后安全跳过发信，绝不以 `503` 阻断 M2/M3 核心业务主事务，M4 上线后 `isReady() === true` 强一致落盘。
-4. **[红队 ③] `dream.notifications` 90/180 天清理任务命名与调度归属（已拍板 · 方案 A）**：独立新增 `notificationRetentionCleanup.job.ts`（`50 3 * * *` 错峰执行），与 M3A `dailyMaintenanceCleanup.job.ts`（`45 3 * * *` 清理 `slot_overrides`）及既有 `notificationCleanup.job.ts`（`0 3 * * *` 清理 7 天 `notification.messages`）物理拆分，零文件冲突与跨模块 Mapper 耦合（已同步更新 [TECHNICAL_MODULE_ARCHITECTURE.md §5.3](../TECHNICAL_MODULE_ARCHITECTURE.md#53-dream-workersrc无状态-taskrelay-http-执行器--严格对应-business_rulesmd-5)）。
+4. **[红队 ③] `dream.notifications` 90/180 天清理任务命名与调度归属（已拍板 · 方案 A）**：归入既有 `daily-maintenance-cleanup`（`45 3 * * *`）中的 `purgeExpiredNotifications`，与 M3A `slot_overrides` 清理同一 Job、按 `UTC+8` 口径分批执行；不再新增独立清理 Job（已同步更新 [TECHNICAL_MODULE_ARCHITECTURE.md §5.3](../TECHNICAL_MODULE_ARCHITECTURE.md#53-dream-workersrc无状态-taskrelay-http-执行器--严格对应-business_rulesmd-5)）。

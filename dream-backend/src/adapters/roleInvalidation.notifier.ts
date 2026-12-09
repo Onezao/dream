@@ -1,23 +1,23 @@
 /** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
 
-import type { NotificationManager } from '@topeetop/notification-core';
+import type { SseManager } from '@topeetop/sse-core';
 import type { RoleInvalidationNotifier } from '@topeetop/dream-core';
 
 /**
- * Publishes real-time `ROLE_CONTEXT_INVALIDATED` events through `@topeetop/notification-core` SSE queue.
+ * Publishes real-time `ROLE_CONTEXT_INVALIDATED` events through `@topeetop/sse-core` SSE queue.
  */
 export class NotificationRoleInvalidationNotifier implements RoleInvalidationNotifier {
-  private readonly getNotificationManager: () => NotificationManager | null;
+  private readonly getSseManager: () => SseManager | null;
 
-  constructor(getNotificationManager: () => NotificationManager | null) {
-    this.getNotificationManager = getNotificationManager;
+  constructor(getSseManager: () => SseManager | null) {
+    this.getSseManager = getSseManager;
   }
 
   async notifyRoleContextInvalidated(
     targetAccountId: string,
     payload: { reason: string; adminId: string }
   ): Promise<void> {
-    const manager = this.getNotificationManager();
+    const manager = this.getSseManager();
     if (!manager) {
       return;
     }

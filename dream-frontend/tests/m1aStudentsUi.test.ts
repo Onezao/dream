@@ -14,6 +14,7 @@ import {
   resolveStudentContact,
   validateContactInfo,
 } from '../src/utils/studentContact';
+import i18n, { setLocale } from '../src/i18n';
 
 jest.mock('../src/api/auth', () => {
   const actual = jest.requireActual('../src/api/auth');
@@ -360,6 +361,57 @@ describe('Student Profile Frontend API, Route Guards & Visibility Rules', () => 
       expect(monitorSrc).toContain('openLocalQrPreview(selfQrPreviewUrl');
       expect(monitorSrc).toContain('openLocalQrPreview(appointQrPreviewUrl');
       expect(monitorSrc).toContain('openLocalQrPreview(editQrPreviewUrl');
+    });
+  });
+
+  describe('Student Card "View Schedule" Entry', () => {
+    const studentListSrc = fs.readFileSync(
+      path.resolve(__dirname, '../src/views/students/StudentListView.vue'),
+      'utf8'
+    );
+
+    it('renders the schedule entry only for parent ACTIVE and monitor/admin non-ARCHIVED cards', () => {
+      expect(studentListSrc).toContain('useRouter');
+      expect(studentListSrc).toContain('data-testid="card-view-schedule-btn"');
+      expect(studentListSrc).toContain("t('students.viewSchedule')");
+      expect(studentListSrc).toContain('canViewSchedule(student)');
+
+      expect(studentListSrc).toContain("if (role.value === 'parent') return student.status === 'ACTIVE';");
+      expect(studentListSrc).toContain("if (role.value === 'monitor' || role.value === 'admin') {");
+      expect(studentListSrc).toContain("return student.status !== 'ARCHIVED';");
+
+      const gateSrc = studentListSrc.slice(
+        studentListSrc.indexOf('function canViewSchedule'),
+        studentListSrc.indexOf('function openStudentSchedule')
+      );
+      expect(gateSrc).toContain('return false;');
+      expect(gateSrc).not.toContain("'teacher'");
+    });
+
+    it('navigates parent cards to the family schedule and staff cards to the management calendar', () => {
+      expect(studentListSrc).toContain("path: '/parent/schedule'");
+      expect(studentListSrc).toContain('query: { studentProfileId: student.id }');
+      expect(studentListSrc).toContain("path: '/calendar'");
+      expect(studentListSrc).toContain("query: { studentProfileId: student.id, from: 'students' }");
+    });
+
+    it('keeps the copyright header and forbidden style patterns out of StudentListView', () => {
+      expect(studentListSrc.split('\n')[0]).toContain('(c) 2024-2026 Topee');
+      expect(studentListSrc).not.toContain('<style');
+      expect(studentListSrc).not.toContain('<select');
+      expect(studentListSrc).not.toContain('fixed inset-0');
+    });
+
+    it('defines zh-CN and en-US schedule entry and access-denied labels', () => {
+      setLocale('zh-CN');
+      expect(i18n.global.t('students.viewSchedule')).toBe('查看课表');
+      expect(i18n.global.t('errors.PROFILE_ACCESS_DENIED')).toBe('无权访问该学员档案');
+
+      setLocale('en-US');
+      expect(i18n.global.t('students.viewSchedule')).toBe('View Schedule');
+      expect(i18n.global.t('errors.PROFILE_ACCESS_DENIED')).toBe(
+        'You do not have access to this student profile'
+      );
     });
   });
 });

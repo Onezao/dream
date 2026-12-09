@@ -30,7 +30,7 @@ PRD（`docs/prd/*.md`）与 TDD（`docs/tdd/*.md`）服务的视角不同，因�
 | 序号 | TDD 文件 (`docs/tdd/`) | 关联 PRD (`docs/prd/`) | 映射模式 | 核心技术管辖边界与 DDL 主表 | 当前状态 |
 |---:|---|---|---|---|---|
 | 1 | [m0a_auth_and_roles.md](./tdd/m0a_auth_and_roles.md) | [m0a_auth_and_account.md](./prd/m0a_auth_and_account.md) | `1 : 1` | `@topeetop/auth-core` 挂载、JWKS 验签、`IdentityContextService`（整点分钟角色缓存）、唯一「永久主管理员」治理、账号注销防线；主表：`admin_accounts`、`user_preferences`、`audit_logs` | ✅ 代码与单测已落地 |
-| 2 | [m0_m4_realtime_badges_and_sse.md](./tdd/m0_m4_realtime_badges_and_sse.md) | [m0_workspace_and_home.md](./prd/m0_workspace_and_home.md) + [m4_notification.md](./prd/m4_notification.md) | `N : 1` (横切) | `@topeetop/notification-core` (`SseHub` + `DbPollerManager`) 60s 轻量变更信令总线、`GET /api/dream/v1/me/home-badges` 聚合接口、`<3h` TaskRelay 跨阈唤醒 | ✅ 基线已定稿 |
+| 2 | [m0_m4_realtime_badges_and_sse.md](./tdd/m0_m4_realtime_badges_and_sse.md) | [m0_workspace_and_home.md](./prd/m0_workspace_and_home.md) + [m4_notification.md](./prd/m4_notification.md) | `N : 1` (横切) | `@topeetop/sse-core` (`SseHub` + `DbPollerManager`) 60s 轻量变更信令总线、`GET /api/dream/v1/me/home-badges` 聚合接口、`<3h` TaskRelay 跨阈唤醒 | ✅ 基线已定稿 |
 | 3 | [infra_shared_foundations.md](./tdd/infra_shared_foundations.md) | *横跨 M0–M5 公共能力* | `横切底座` | S3 预签名 PUT/GET 私有鉴权与 WebP 压缩管道、PWA Pattern D `(created_at, id)`/`(updated_at, id)` Keyset 增量同步引擎、`system_configs` 整点分钟缓存、全局 4 周轮次锚点计算器、`audit_logs` 写入器 | ✅ 方案已定稿 |
 | 4 | [m0_workspace_shell.md](./tdd/m0_workspace_shell.md) | [m0_workspace_and_home.md](./prd/m0_workspace_and_home.md) | `1 : 1` | 四角色工作台路由物理隔离与 4-Tab 骨架、首页聚合 BFF（家长信息流 / 班长紧急待办 / 老师 6+6 / 管理员总览）、ClassIn 二维码扫码灯箱、法律合规占位页 | ✅ 方案已定稿 |
 | 5 | [m1a_student_profile.md](./tdd/m1a_student_profile.md) | [m1a_student_profile.md](./prd/m1a_student_profile.md) | `1 : 1` | 多孩档案解耦与 10 上限、`NicknameHelper`（`AliceZ12` 锁定与反解析）、待认领试课双通道认领与 30 天归档、`Student Note` 乐观锁、`StudentAssetCheckPort`；表：`student_profiles`、`student_profile_status_logs`、`student_claim_guards` | ✅ 方案已定稿（含 V0 骨架） |
@@ -39,7 +39,7 @@ PRD（`docs/prd/*.md`）与 TDD（`docs/tdd/*.md`）服务的视角不同，因�
 | 8 | [m2_orders_and_deductions.md](./tdd/m2_orders_and_deductions.md) | [m2a_course_orders.md](./prd/m2a_course_orders.md) + [m2b_refund_orders.md](./prd/m2b_refund_orders.md) | `2 : 1` | **M2A**：1v1 多价位防呆校验、尾差吸收算法、TS 原子裂变、同家庭课次划转、固定位/小班周一 `08:30` 自动续费与 `已传凭证待核` 豁免、保留 `0.125` 软参考额度（零硬拦截）；**M2B**：1v1 课次清退双要素盲输、兜底 `72h` 异议复核、小班解散伴生清退；表：`course_orders`、`course_order_items`、`credit_deductions`、`credit_deduction_order_slices` | ✅ 方案已定稿 |
 | 9 | [`m3a_m3d_calendar_and_scheduling.md`](./tdd/m3a_m3d_calendar_and_scheduling.md) | [m3a_calendar_grid.md](./prd/m3a_calendar_grid.md) + [m3d_course_scheduling.md](./prd/m3d_course_scheduling.md) | `2 : 1` | `dream.timeslots` 核心状态机与 `slot_overrides`、`schedule_batch_tasks` DDL；动态时间窗裁剪、7 色 DTO 计算、小班专属周课表与今日调度双视角、M3D 空闲大盘与 4 周批量排课（模板+逐周调整）、`SELECT ... FOR UPDATE` 并发防超卖锁与 `HOLD`/`G-HOLD` 释放（含周一 `01:00 UTC+8` 清场） | ✅ 方案已定稿 |
 | 10 | [`m3b_attendance_and_substitution.md`](./tdd/m3b_attendance_and_substitution.md) | [m3b_attendance_substitution.md](./prd/m3b_attendance_substitution.md) | `1 : 1` | 家长 `24h/3h` 门槛与班长不锁、`<3h` 跨班长急救驰援、直接【更换实际上课学员】（财课分离）、一步代课/仅请假与老师请假单、考勤门禁与双视角渲染、授课历史补录；表：`teacher_leave_requests`、`substitution_tickets`、`attendance_anomalies`、`operation_records`、`entity_state_logs` | ✅ 方案已定稿 |
-| 11 | [`m4_notification_center.md`](./tdd/m4_notification_center.md) | [m4_notification.md](./prd/m4_notification.md) | `1 : 1` | `dream.notifications` 主表（90/180 天清理）、视角隔离与三种卡面（浅红/浅黄/中性）、受控标签、60s 防重与已读/未读交互、关键触发即时邮件（TaskRelay 异步投递，无 30min 未读补发）；表：`notifications` | ✅ 方案已定稿 |
+| 11 | [`m4_notification_center.md`](./tdd/m4_notification_center.md) | [m4_notification.md](./prd/m4_notification.md) | `1 : 1` | `dream.notifications` 主表（90/180 天清理）、视角隔离与三种卡面（浅红/浅黄/中性）、受控标签、60s 防重与已读/未读交互、关键触发即时邮件（`DeliveryClient` fire-and-forget 直发，无 30min 未读补发）；表：`notifications` | ✅ 方案已定稿 |
 | 12 | [`m5_settlement_and_reconciliation.md`](./tdd/m5_settlement_and_reconciliation.md) | [m5a_transfer_collection.md](./prd/m5a_transfer_collection.md) + [m5b_weekly_settlement.md](./prd/m5b_weekly_settlement.md) | `2 : 1` | **M5A**：02:00 结课跑批、双重冻结保护与异常未上课回退补生（区分老师责任/平台故障）、离职一键移交、周一 `03:30`/`08:00` 周转账单归集（永久主管理员终审）；**M5B**：周一 `03:00` 老师周课酬单（只出节数，永久主管理员双轨手工单价试算 + 差额调整项，无平台工具费单）；表：`transfer_orders`、`transfer_order_items`、`teacher_salary_reports`、`teacher_salary_items`、`salary_adjustments` | ✅ 方案已定稿 |
 
 > [!NOTE]
@@ -70,7 +70,7 @@ flowchart TB
     subgraph L1["L1 · 基础设施与横切底座"]
         S["shared/ (整点分钟缓存, 4周轮次锚点, S3预签名, Keyset游标, 审计写入)"]
         ID["identity/ (已有: 角色上下文, 永久主管理员, 账号注销)"]
-        NF["notification/ (站内提醒落盘, TaskRelay发信, SSE信令触发)"]
+        NF["notification/ (站内提醒落盘, DeliveryClient发信, SSE信令触发)"]
     end
 
     subgraph L2["L2 · 教学主数据域 (含 Port 端口反转接口)"]
@@ -143,18 +143,25 @@ dream-backend/src/
 
 ### 5.3 `dream-worker/src/`（无状态 TaskRelay HTTP 执行器 · 严格对应 `BUSINESS_RULES.md §5`）
 
-`dream-worker` 禁绝进程内 `node-cron` 与 `setTimeout` 轮询；服务启动（`bootstrap()`）自动幂等调用 `TaskRelayClient.saveQueue` + `saveCron`（**标准 5 位分钟级表达式 + `Asia/Shanghai` + 永久规则 / `<= 31 天` 相邻触发间隔**），并挂载鉴权 HTTP 路由 `POST /internal/jobs/:jobKey` 接收 `TaskRelay` 派发（验签 `x-task-relay-token`，以 `x-relay-scheduled-time` 作为逻辑日期基准）。
+`dream-worker` 禁绝进程内 `node-cron` 与 `setTimeout` 轮询；周期任务静态登记于 `deploy/cron-scheduler/cron-jobs.json`（**标准 5 位分钟级表达式 + `Asia/Shanghai`**），由外部 `cron-scheduler-server` 驱动；Worker 挂载鉴权 HTTP 路由 `POST /internal/jobs/:jobKey` 接收派发（验签 `x-task-relay-token`，以 `x-relay-scheduled-time` 作为逻辑日期基准）；单次延迟任务经 `TaskRelayClient.createTask` 派发，延迟上限 `<= 7 天`。
 
 | Job 文件 (`dream-worker/src/jobs/`) | TaskRelay Cron (`Asia/Shanghai`) | 调用 `dream-core` 模块 / 工作流 |
 |---|---|---|
 | `staffLifecycle.job.ts` | 每日 `00:05` (`5 0 * * *`) | `teacher/`：到期离职转 `RESIGNED` 与到期预约调价计划落盘（Read-Through 优先，0 误差容忍） |
 | `dailyCloseLessons.job.ts` | 每日 `02:00` (`0 2 * * *`) | `settlement/`：前日营业期完结已排 TS 批量流转为 `已结课` |
 | `trialExpiry.job.ts` (`dailyTrialArchive`) | 每日 `02:30` (`30 2 * * *`) | `student/` + `StudentAssetCheckPort`：超 30 天未认领且 5 项清零试课档自动归档 |
-| `notificationCleanup.job.ts` & `dailyMaintenanceCleanup.job.ts` & `notificationRetentionCleanup.job.ts` | 每日 `03:00` / `03:45` / `03:50` (`0 3 * * *` / `45 3 * * *` / `50 3 * * *`) | 独立分责：`notificationCleanup` 清理 7 天 `notification.messages`；`dailyMaintenanceCleanup` (M3A) 清理 >90 天 `slot_overrides`；`notificationRetentionCleanup` (M4) 清理 >90/180 天 `dream.notifications` |
-| `notificationDispatchSweep.job.ts` | 每 `5m` (`*/5 * * * *`) | `notification/` (M4)：扫描 `dream.notifications` 超过 2 分钟仍为 `PENDING_DISPATCH` 的通知并幂等补发 SSE 与 TaskRelay 邮件 |
+| `notificationCleanup.job.ts` (`notification-signal-cleanup`) | 每日 `03:00` (`0 3 * * *`) | 清理 7 天 `notification.messages` 旧信令（`SseManager.cleanup(7)`） |
+| `dailyMaintenanceCleanup.job.ts` (`daily-maintenance-cleanup`) | 每日 `03:45` (`45 3 * * *`) | M3A 清理 >90 天 `slot_overrides`；M4 通过 `purgeExpiredNotifications` 清理 `dream.notifications` 已读满 90 天与全部满 180 天记录 |
 | `dailyUnassignedClassRemind.job.ts` | 每日 `09:00` (`0 9 * * *`) | `classes/` + `notification/`：待委任老师小班待排滞留满 14 天提醒主理人 |
-| `pollLeaveAndHold.job.ts` | 每 `10m` / 每 `30m` (`*/10 * * * *`, `*/30 * * * *`) | `workflows/`：10m 扫描老师请假过点退回待排 + `HOLD` 逾期作废（含周一 `01:00` 清场，豁免 `已传凭证待核`）；30m 扫描续费临期二次提醒 |
-| `weeklyMondayPipeline.job.ts` & `autoRenewal.job.ts` | 周一 `03:00` / `03:30` / `08:00`（M5）；周一 `08:30`（M2） | 拆分归属：`weeklyMondayPipeline`（`settlement/` 唯一归属）依次生成老师周课酬单（`03:00`）、班长周转账草稿（`03:30`）与转账催办（`08:00`）；`autoRenewal`（`workflows/` M2 唯一归属，`30 8 * * 1`）执行固定位与小班自动续费扫描并调用 M3 `ScheduleHoldPort`；长耗时走 `202 + completeTask` |
+| `pollLeaveAndHold.job.ts` | 每 `10m` (`*/10 * * * *`) | `workflows/`：扫描老师请假过点退回待排 + `HOLD` 逾期作废（含周一 `01:00` 清场，豁免 `已传凭证待核`） |
+| `pollLeaveAndHold.job.ts`（续费提醒） | 每 `30m` (`*/30 * * * *`) | `workflows/`：扫描续费临期二次提醒 |
+| `weeklyMondayPipeline.job.ts`（薪资生成） | 周一 `03:00` (`0 3 * * 1`) | `settlement/`：生成老师周课酬单草稿 |
+| `weeklyMondayPipeline.job.ts`（周转账生成） | 周一 `03:30` (`30 3 * * 1`) | `settlement/`：生成班长周转账草稿 |
+| `weeklyMondayPipeline.job.ts`（转账催办） | 周一 `08:00` (`0 8 * * 1`) | `settlement/`：催办常规周转账持有人 |
+| `weeklyMondayPipeline.job.ts`（结算流水线） | 周一 `08:30` (`30 8 * * 1`) | `workflows/`：M2 自动续费扫描并调用 M3 `ScheduleHoldPort`；长耗时走 `202 + completeTask` |
+| `weeklyTuesdayRelease.job.ts` | 周二 `20:00` (`0 20 * * 2`) | `settlement/`：`DRAFT_REVIEW -> READY_TO_PAY` 薪资单自动放行 |
+
+> 邮件外发统一由 `NotificationCenterService.flushPostCommit` 经 `DeliveryClient` fire-and-forget 直发，**不存在邮件重发 sweep Job**；M4 `dream.notifications` 的 90/180 天清理并入 `daily-maintenance-cleanup` 的 `purgeExpiredNotifications`。
 
 ### 5.4 `dream-frontend/src/`（工作台物理隔离 + PWA 四级缓存）
 

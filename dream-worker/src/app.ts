@@ -9,14 +9,12 @@ import {
 } from './scheduler.js';
 import {
   registerInternalJobsRoutes,
-  type SendNotificationEmailHandler,
 } from './routes/internalJobs.routes.js';
 
 export interface CreateWorkerAppDeps {
   registry?: JobRegistry;
   inboundSecret?: string;
   relayClient?: Pick<TaskRelaySyncPort, 'completeTask'> | null;
-  sendNotificationEmailHandler?: SendNotificationEmailHandler;
   enableLogger?: boolean;
 }
 
@@ -43,7 +41,6 @@ export async function createWorkerApp(
     registry,
     inboundSecret: deps.inboundSecret ?? '',
     relayClient: deps.relayClient ?? null,
-    sendNotificationEmailHandler: deps.sendNotificationEmailHandler,
   });
 
   return app;

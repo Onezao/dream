@@ -3,7 +3,7 @@
 import { EnvSecureConf } from '@topeetop/env-secure-conf';
 import { getWorkerConfig, resetWorkerConfigCache } from '../src/config/env.config.js';
 
-describe('dream-worker env.config email, SSL, and cipher settings', () => {
+describe('dream-worker env.config delivery, SSL, and cipher settings', () => {
   const originalEnv = process.env;
 
   beforeEach(() => {
@@ -13,9 +13,8 @@ describe('dream-worker env.config email, SSL, and cipher settings', () => {
       NODE_ENV: 'test',
       DB_URL: 'postgres://postgres:postgres@localhost:5432/dream_test',
     };
-    delete process.env.EMAIL_API_KEY;
-    delete process.env.EMAIL_SENDER_EMAIL;
-    delete process.env.EMAIL_SENDER_NAME;
+    delete process.env.DELIVERY_ENDPOINT;
+    delete process.env.DELIVERY_PSK;
     delete process.env.DB_SSL;
     delete process.env.DB_USE_SSL;
     delete process.env.SECRET_MASTER_KEY;
@@ -24,7 +23,6 @@ describe('dream-worker env.config email, SSL, and cipher settings', () => {
     delete process.env.TASK_RELAY_TOKEN_CIPHER;
     delete process.env.TASK_RELAY_INBOUND_SECRET;
     delete process.env.TASK_RELAY_INBOUND_SECRET_CIPHER;
-    delete process.env.EMAIL_API_KEY_CIPHER;
   });
 
   afterAll(() => {
@@ -32,22 +30,19 @@ describe('dream-worker env.config email, SSL, and cipher settings', () => {
     process.env = originalEnv;
   });
 
-  it('provides optional EMAIL_API_KEY and default EMAIL_SENDER_EMAIL / EMAIL_SENDER_NAME', () => {
+  it('provides optional DELIVERY_ENDPOINT and DELIVERY_PSK', () => {
     const config = getWorkerConfig();
-    expect(config.EMAIL_API_KEY).toBeUndefined();
-    expect(config.EMAIL_SENDER_EMAIL).toBe('hai@topee.top');
-    expect(config.EMAIL_SENDER_NAME).toBe('Topee');
+    expect(config.DELIVERY_ENDPOINT).toBeUndefined();
+    expect(config.DELIVERY_PSK).toBeUndefined();
   });
 
-  it('parses configured EMAIL_API_KEY, quoted EMAIL_SENDER_EMAIL, and EMAIL_SENDER_NAME', () => {
-    process.env.EMAIL_API_KEY = 'xkeysib-test-key';
-    process.env.EMAIL_SENDER_EMAIL = '"noreply@topee.top"';
-    process.env.EMAIL_SENDER_NAME = 'Topee Dream';
+  it('parses configured DELIVERY_ENDPOINT and DELIVERY_PSK', () => {
+    process.env.DELIVERY_ENDPOINT = 'https://delivery.topee.top';
+    process.env.DELIVERY_PSK = 'delivery-psk';
 
     const config = getWorkerConfig();
-    expect(config.EMAIL_API_KEY).toBe('xkeysib-test-key');
-    expect(config.EMAIL_SENDER_EMAIL).toBe('noreply@topee.top');
-    expect(config.EMAIL_SENDER_NAME).toBe('Topee Dream');
+    expect(config.DELIVERY_ENDPOINT).toBe('https://delivery.topee.top');
+    expect(config.DELIVERY_PSK).toBe('delivery-psk');
   });
 
   it('resolves DB_SSL from DB_USE_SSL and preserves explicit DB_SSL', () => {
@@ -64,7 +59,7 @@ describe('dream-worker env.config email, SSL, and cipher settings', () => {
     expect(getWorkerConfig().DB_SSL).toBe(true);
   });
 
-  it('decrypts DB_URL_CIPHER, TASK_RELAY_TOKEN_CIPHER, TASK_RELAY_INBOUND_SECRET_CIPHER, and EMAIL_API_KEY_CIPHER with SECRET_MASTER_KEY', () => {
+  it('decrypts DB_URL_CIPHER, TASK_RELAY_TOKEN_CIPHER, and TASK_RELAY_INBOUND_SECRET_CIPHER with SECRET_MASTER_KEY', () => {
     const masterKey = 'worker-unit-test-master-key-32!!';
     process.env.SECRET_MASTER_KEY = masterKey;
     delete process.env.DB_URL;
@@ -77,13 +72,11 @@ describe('dream-worker env.config email, SSL, and cipher settings', () => {
       'inbound-secret-ciphered',
       masterKey
     );
-    process.env.EMAIL_API_KEY_CIPHER = EnvSecureConf.encrypt('xkeysib-ciphered-999', masterKey);
 
     const config = getWorkerConfig();
     expect(config.DB_URL).toBe('postgresql://worker:secret@db.internal:5432/dream_prod');
     expect(config.TASK_RELAY_TOKEN).toBe('relay-token-ciphered');
     expect(config.TASK_RELAY_INBOUND_SECRET).toBe('inbound-secret-ciphered');
-    expect(config.EMAIL_API_KEY).toBe('xkeysib-ciphered-999');
   });
 
   it('fails fast in production when cipher secret cannot be decrypted or SECRET_MASTER_KEY is missing', () => {

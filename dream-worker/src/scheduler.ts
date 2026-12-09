@@ -1,12 +1,7 @@
 /** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
 
 import { ApiError } from '@topeetop/shared-core';
-import { TaskRelayDispatcher } from '@topeetop/dream-core';
-import type {
-  CronScheduleData,
-  GenericResponse,
-  QueueData,
-} from '@topeetop/task-relay-client';
+import type { GenericResponse } from '@topeetop/task-relay-client';
 import {
   createNotificationCleanupHandler,
   NOTIFICATION_CLEANUP_CRON,
@@ -121,7 +116,7 @@ export interface RegisterJobInput {
 }
 
 export interface SchedulerDeps {
-  notificationManager?: NotificationCleanupPort | null;
+  sseManager?: NotificationCleanupPort | null;
   notificationCenterService?: DailyMaintenanceCleanupPort | null;
   slotOverrideService?: SlotOverrideCleanupPort | null;
   studentLifecycleService?: TrialExpiryPort | null;
@@ -143,21 +138,7 @@ export interface SchedulerDeps {
  * Minimal Dependency Inversion port compatible with `@topeetop/task-relay-client`'s `TaskRelayClient`.
  */
 export interface TaskRelaySyncPort {
-  saveQueue(queueData: QueueData): Promise<GenericResponse>;
-  saveCron(data: CronScheduleData): Promise<GenericResponse>;
   completeTask(taskId: string, finalStatus?: string, result?: unknown): Promise<GenericResponse>;
-}
-
-export interface SyncCronSchedulesOptions {
-  queueName: string;
-  workerBaseUrl: string;
-  inboundSecret: string;
-  maxAttempts?: number;
-}
-
-export interface SyncCronSchedulesResult {
-  queueName: string;
-  syncedCrons: string[];
 }
 
 export interface JobRegistry {
@@ -165,10 +146,6 @@ export interface JobRegistry {
   getJob(jobKey: string): RegisteredJob | undefined;
   listJobs(): RegisteredJob[];
   executeJob(jobKey: string, ctx?: JobExecutionContext): Promise<unknown>;
-  syncCronSchedules(
-    relay: Pick<TaskRelaySyncPort, 'saveQueue' | 'saveCron'>,
-    options: SyncCronSchedulesOptions
-  ): Promise<SyncCronSchedulesResult>;
 }
 
 const DEFAULT_TIMEZONE = 'Asia/Shanghai';
@@ -190,29 +167,28 @@ function normalizeJobDefinition(
   const misfirePolicy = input.misfirePolicy ?? 'RUN_ONCE';
   const executionMode = input.executionMode ?? 'sync';
 
-  // Delegate 5-field minute cron validation to dream-core's TaskRelayDispatcher.
-  const validated = TaskRelayDispatcher.buildCronScheduleEnvelope({
-    name: cronName,
-    cronExpression: input.expression,
-    timezone,
-    queue: 'validation-probe',
-    misfirePolicy,
-    url: `https://validation.local/internal/jobs/${jobKey}`,
-  });
+  const expression = input.expression.trim();
+  if (!expression || expression.split(/\s+/).length !== 5) {
+    throw new ApiError(
+      'Cron expression must be a standard 5-field minute expression',
+      400,
+      'INVALID_CRON_EXPRESSION'
+    );
+  }
 
   return {
     jobKey,
-    cronName: validated.name,
-    expression: validated.cronExpression,
-    timezone: validated.timezone,
-    misfirePolicy: validated.misfirePolicy,
+    cronName,
+    expression,
+    timezone,
+    misfirePolicy,
     executionMode,
     handler: input.handler,
   };
 }
 
 /**
- * Registers the 4 default Dream periodic jobs using 5-field Asia/Shanghai cron expressions.
+ * Registers the 13 default Dream periodic jobs using 5-field Asia/Shanghai cron expressions.
  */
 export function registerDefaultJobs(
   registry: Pick<JobRegistry, 'register'>,
@@ -224,7 +200,7 @@ export function registerDefaultJobs(
     timezone: NOTIFICATION_CLEANUP_TIMEZONE,
     misfirePolicy: 'RUN_ONCE',
     executionMode: 'sync',
-    handler: createNotificationCleanupHandler(deps?.notificationManager),
+    handler: createNotificationCleanupHandler(deps?.sseManager),
   });
 
   registry.register({
@@ -346,44 +322,6 @@ export function registerDefaultJobs(
 }
 
 /**
- * Idempotently provisions the TaskRelay queue (SSRF domain allowlist) and all registered Cron schedules.
- */
-export async function syncCronSchedules(
-  registry: Pick<JobRegistry, 'listJobs'>,
-  relay: Pick<TaskRelaySyncPort, 'saveQueue' | 'saveCron'>,
-  options: SyncCronSchedulesOptions
-): Promise<SyncCronSchedulesResult> {
-  const { hostname } = new URL(options.workerBaseUrl);
-  const baseUrl = options.workerBaseUrl.replace(/\/+$/, '');
-
-  await relay.saveQueue({
-    name: options.queueName,
-    max_attempts: options.maxAttempts ?? 10,
-    allowed_domains: [hostname],
-  });
-
-  const syncedCrons: string[] = [];
-  for (const job of registry.listJobs()) {
-    const envelope = TaskRelayDispatcher.buildCronScheduleEnvelope({
-      name: job.cronName,
-      cronExpression: job.expression,
-      timezone: job.timezone,
-      queue: options.queueName,
-      misfirePolicy: job.misfirePolicy,
-      url: `${baseUrl}/internal/jobs/${job.jobKey}`,
-      authToken: options.inboundSecret,
-    });
-    await relay.saveCron(envelope);
-    syncedCrons.push(job.cronName);
-  }
-
-  return {
-    queueName: options.queueName,
-    syncedCrons,
-  };
-}
-
-/**
  * Creates a stateless in-memory job registry and registers the default periodic jobs.
  */
 export function createJobRegistry(deps?: SchedulerDeps): JobRegistry {
@@ -410,13 +348,6 @@ export function createJobRegistry(deps?: SchedulerDeps): JobRegistry {
         throw new ApiError(`Unknown cron job: ${jobKey}`, 404, 'UNKNOWN_CRON_JOB');
       }
       return job.handler(ctx);
-    },
-
-    syncCronSchedules(
-      relay: Pick<TaskRelaySyncPort, 'saveQueue' | 'saveCron'>,
-      options: SyncCronSchedulesOptions
-    ): Promise<SyncCronSchedulesResult> {
-      return syncCronSchedules(registry, relay, options);
     },
   };
 

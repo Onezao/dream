@@ -12,7 +12,6 @@ export default defineConfig({
     '@topeetop/shared-core',
     '@topeetop/security-core',
     '@topeetop/auth-core',
-    '@topeetop/notification-client',
     '@topeetop/env-secure-conf',
     '@aws-sdk/client-s3',
     '@aws-sdk/s3-request-presigner',

@@ -7,12 +7,12 @@ import { NotificationMapper } from '../../db/NotificationMapper.js';
 import { assertControlledTag } from './ControlledTagRegistry.js';
 import {
   type BusinessView,
-  type EmailTaskDispatcherPort,
   type M4NotificationPort,
   type MarkAllReadInput,
   type MarkAllReadResult,
   MarkAllReadSchema,
   type NotificationDispatchItem,
+  type NotificationEmailSenderPort,
   type NotificationInboxItem,
   type NotificationInboxQueryInput,
   NotificationInboxQuerySchema,
@@ -28,7 +28,7 @@ import {
 export interface NotificationCenterServiceDeps {
   notificationMapper?: NotificationMapper;
   sseDispatcher?: SseSignalDispatcherPort;
-  emailDispatcher?: EmailTaskDispatcherPort;
+  emailSender?: NotificationEmailSenderPort;
   targetResolver?: TargetEntityResolutionPort;
 }
 
@@ -105,13 +105,13 @@ function toInboxItem(record: NotificationRecord): NotificationInboxItem {
 export class NotificationCenterService implements M4NotificationPort {
   private readonly notificationMapper: NotificationMapper;
   private readonly sseDispatcher?: SseSignalDispatcherPort;
-  private readonly emailDispatcher?: EmailTaskDispatcherPort;
+  private readonly emailSender?: NotificationEmailSenderPort;
   private readonly targetResolver?: TargetEntityResolutionPort;
 
   constructor(deps: NotificationCenterServiceDeps = {}) {
     this.notificationMapper = deps.notificationMapper ?? new NotificationMapper();
     this.sseDispatcher = deps.sseDispatcher;
-    this.emailDispatcher = deps.emailDispatcher;
+    this.emailSender = deps.emailSender;
     this.targetResolver = deps.targetResolver;
   }
 
@@ -222,7 +222,7 @@ export class NotificationCenterService implements M4NotificationPort {
   }
 
   /**
-   * Idempotently dispatches post-commit SSE badge-sync signals and TaskRelay email tasks,
+   * Idempotently dispatches post-commit SSE badge-sync signals and notification emails,
    * then transitions `dispatch_state` to `'DISPATCHED'`.
    */
   async flushPostCommit(handle: PreparedDispatchHandle): Promise<void> {
@@ -236,13 +236,12 @@ export class NotificationCenterService implements M4NotificationPort {
       tasks.push(this.sseDispatcher.dispatchBadgeSync(handle.recipientAccountIds));
     }
 
-    if (this.emailDispatcher && handle.emailPayloads.length > 0) {
+    if (this.emailSender && handle.emailPayloads.length > 0) {
       for (const payload of handle.emailPayloads) {
         tasks.push(
-          this.emailDispatcher.dispatchNotificationEmail({
+          this.emailSender.sendNotificationEmail({
             notificationId: payload.notificationId,
             recipientAccountId: payload.recipientAccountId,
-            idempotencyKey: `notif-email-${payload.notificationId}`,
           })
         );
       }

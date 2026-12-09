@@ -1,11 +1,9 @@
 /** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
 
 import type { GroupClassRecord } from '@topeetop/dream-core';
-import type { CronScheduleData, GenericResponse, QueueData } from '@topeetop/task-relay-client';
 import {
   createJobRegistry,
   type JobExecutionContext,
-  type TaskRelaySyncPort,
 } from '../src/scheduler.js';
 import {
   createNotificationCleanupHandler,
@@ -82,7 +80,7 @@ describe('dream-worker TaskRelay JobRegistry & env config', () => {
     jest.restoreAllMocks();
   });
 
-  it('registers all 8 default jobs with 5-field minute expressions in Asia/Shanghai and RUN_ONCE policy', () => {
+  it('registers all 13 default jobs with 5-field minute expressions in Asia/Shanghai and RUN_ONCE policy', () => {
     const registry = createJobRegistry();
     const jobs = registry.listJobs();
 
@@ -203,6 +201,8 @@ describe('dream-worker TaskRelay JobRegistry & env config', () => {
       },
     ]);
 
+    expect(registry.getJob('m2b-deduction-sync')).toBeUndefined();
+
     expect(NOTIFICATION_CLEANUP_CRON).toBe('0 3 * * *');
     expect(TRIAL_EXPIRY_CRON).toBe('30 2 * * *');
     expect(STAFF_LIFECYCLE_CRON).toBe('5 0 * * *');
@@ -224,7 +224,7 @@ describe('dream-worker TaskRelay JobRegistry & env config', () => {
   });
 
   it('forwards scheduledAt context across all 4 default jobs including UTC+8 date boundary conversion', async () => {
-    const mockNotificationManager: NotificationCleanupPort = {
+    const mockSseManager: NotificationCleanupPort = {
       cleanup: jest.fn(async () => 12),
     };
     const mockLifecycleService: TrialExpiryPort = {
@@ -243,7 +243,7 @@ describe('dream-worker TaskRelay JobRegistry & env config', () => {
     const mockDispatcher = jest.fn(async () => {});
 
     const registry = createJobRegistry({
-      notificationManager: mockNotificationManager,
+      sseManager: mockSseManager,
       studentLifecycleService: mockLifecycleService,
       teacherService: mockTeacherService,
       classService: mockClassService,
@@ -275,7 +275,7 @@ describe('dream-worker TaskRelay JobRegistry & env config', () => {
 
     const cleanupRes = await registry.executeJob(NOTIFICATION_CLEANUP_JOB_KEY, ctxTrial);
     expect(cleanupRes).toBe(12);
-    expect(mockNotificationManager.cleanup).toHaveBeenCalledWith(
+    expect(mockSseManager.cleanup).toHaveBeenCalledWith(
       NOTIFICATION_CLEANUP_RETENTION_DAYS
     );
 
@@ -291,67 +291,30 @@ describe('dream-worker TaskRelay JobRegistry & env config', () => {
     expect(mockDispatcher).toHaveBeenCalledWith([mockUnassignedClass]);
   });
 
-  it('syncCronSchedules calls saveQueue with extracted hostname and calls saveCron 4 times with Base64 payload and token', async () => {
+  it('rejects invalid 5-field cron expressions with INVALID_CRON_EXPRESSION and unknown job keys with 404', async () => {
     const registry = createJobRegistry();
-    const saveQueueMock = jest.fn<Promise<GenericResponse>, [QueueData]>(async () => ({
-      success: true,
-    }));
-    const saveCronMock = jest.fn<Promise<GenericResponse>, [CronScheduleData]>(async () => ({
-      success: true,
-    }));
-    const mockRelay: Pick<TaskRelaySyncPort, 'saveQueue' | 'saveCron'> = {
-      saveQueue: saveQueueMock,
-      saveCron: saveCronMock,
-    };
 
-    const result = await registry.syncCronSchedules(mockRelay, {
-      queueName: 'dream-cron-jobs',
-      workerBaseUrl: 'https://dream-worker.topee.top///',
-      inboundSecret: 'super-secret-inbound',
+    try {
+      registry.register({
+        jobKey: 'bad-cron-shape',
+        expression: '0 0 4 * * *',
+        handler: async () => {},
+      });
+      throw new Error('Expected register to throw');
+    } catch (err) {
+      expect(err).toMatchObject({
+        statusCode: 400,
+        errorCode: 'INVALID_CRON_EXPRESSION',
+      });
+    }
+
+    await expect(registry.executeJob('non-existent-job')).rejects.toMatchObject({
+      statusCode: 404,
+      errorCode: 'UNKNOWN_CRON_JOB',
     });
-
-    expect(result).toEqual({
-      queueName: 'dream-cron-jobs',
-      syncedCrons: [
-        'dream:notification-signal-cleanup',
-        'dream:trial-student-expiry',
-        'dream:staff-resignation-and-price-batch',
-        'dream:daily-unassigned-class-remind',
-        'dream:daily-maintenance-cleanup',
-        'dream:poll-leave-and-hold',
-        'dream:renewal-t24h-reminder',
-        'dream:daily-close-lessons',
-        'dream:weekly-monday-salary-generation',
-        'dream:weekly-monday-transfer-generation',
-        'dream:weekly-monday-transfer-remind',
-        'dream:weekly-monday-pipeline',
-        'dream:weekly-tuesday-release',
-      ],
-    });
-
-    expect(saveQueueMock).toHaveBeenCalledTimes(1);
-    expect(saveQueueMock).toHaveBeenCalledWith({
-      name: 'dream-cron-jobs',
-      max_attempts: 10,
-      allowed_domains: ['dream-worker.topee.top'],
-    });
-
-    expect(saveCronMock).toHaveBeenCalledTimes(13);
-    const firstCall = saveCronMock.mock.calls[0][0];
-    expect(firstCall.name).toBe('dream:notification-signal-cleanup');
-    expect(firstCall.cronExpression).toBe('0 3 * * *');
-    expect(firstCall.timezone).toBe('Asia/Shanghai');
-    expect(firstCall.misfirePolicy).toBe('RUN_ONCE');
-    expect(firstCall.httpRequest.url).toBe(
-      'https://dream-worker.topee.top/internal/jobs/notification-signal-cleanup'
-    );
-    expect(firstCall.httpRequest.headers?.['x-task-relay-token']).toBe('super-secret-inbound');
-    expect(firstCall.httpRequest.body).toBe(
-      Buffer.from(JSON.stringify({ source: 'cron' }), 'utf8').toString('base64')
-    );
   });
 
-  it('rejects duplicate jobKey and 6-field cron expressions on register', () => {
+  it('rejects duplicate jobKey on register', () => {
     const registry = createJobRegistry();
 
     expect(() =>
@@ -361,14 +324,6 @@ describe('dream-worker TaskRelay JobRegistry & env config', () => {
         handler: async () => {},
       })
     ).toThrow('Duplicate cron job key');
-
-    expect(() =>
-      registry.register({
-        jobKey: 'bad-six-field-job',
-        expression: '0 0 4 * * *',
-        handler: async () => {},
-      })
-    ).toThrow('5-field minute expression');
   });
 
   it('safely no-ops when optional job dependencies are null', async () => {
@@ -414,7 +369,6 @@ describe('dream-worker TaskRelay JobRegistry & env config', () => {
     resetWorkerConfigCache();
 
     const testCfg = getWorkerConfig();
-    expect(testCfg.TASK_RELAY_QUEUE_NAME).toBe('dream-cron-jobs');
     expect(resolveInboundSecret(testCfg)).toBe('fallback-relay-token');
 
     process.env.TASK_RELAY_INBOUND_SECRET = 'dedicated-inbound-secret';

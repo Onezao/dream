@@ -70,7 +70,7 @@
     <section class="space-y-3">
       <div v-for="group in partitionedRows" :key="group.key" class="space-y-1.5">
         <div class="px-0.5 text-[12px] font-bold text-slate-600">
-          {{ group.partitionLabel }} · {{ group.title }}
+          {{ t(group.partitionLabelKey) }} · {{ t(group.titleKey) }}
         </div>
         <div class="grid grid-cols-4 gap-2">
           <button
@@ -87,7 +87,7 @@
               <t-icon :name="item.icon" size="16px" />
             </span>
             <span class="max-w-full truncate text-[12px] font-semibold text-slate-700">
-              {{ item.label }}
+              {{ t(item.labelKey) }}
             </span>
             <OpsRedDot
               v-if="item.badgeKey"
@@ -130,22 +130,12 @@ import {
 } from '../../api/workspace';
 import { DreamButton } from '../../components/ui';
 import OpsRedDot from '../../components/workspace/OpsRedDot.vue';
+import {
+  buildFamilyQuickRow,
+  type PartitionedQuickTileRow,
+  type QuickTileItem,
+} from '../../components/workspace/quickTiles';
 import { hasOpsRedDot } from '../../components/workspace/workspaceNav';
-
-interface QuickTileItem {
-  id: string;
-  icon: string;
-  label: string;
-  to: string;
-  badgeKey?: keyof OpsBadgesDto;
-}
-
-interface PartitionedRow {
-  key: string;
-  partitionLabel: string;
-  title: string;
-  items: QuickTileItem[];
-}
 
 const { t } = useI18n();
 const router = useRouter();
@@ -163,33 +153,33 @@ const greetingTitle = computed(() => {
   return displayName ? t('home.greeting', { name: displayName }) : t('home.greetingDefault');
 });
 
-const partitionedRows = computed<PartitionedRow[]>(() => {
+const partitionedRows = computed<PartitionedQuickTileRow[]>(() => {
   const platformItems: QuickTileItem[] = [
     {
       id: 'transferReview',
       badgeKey: 'adminTransferAudit',
       icon: 'wallet',
-      label: t('home.quick.transferReview'),
+      labelKey: 'home.quick.transferReview',
       to: '/finance/transfer-orders',
     },
     {
       id: 'payroll',
       badgeKey: 'weeklySettlements',
       icon: 'money',
-      label: t('home.quick.payroll'),
+      labelKey: 'home.quick.payroll',
       to: '/finance/salary-reports',
     },
     {
       id: 'operationRecords',
       icon: 'history',
-      label: t('home.quick.operationRecords'),
+      labelKey: 'home.quick.operationRecords',
       to: '/admin/operation-records',
     },
     {
       id: 'abnormalRollback',
       badgeKey: 'abnormalRollback',
       icon: 'error-circle',
-      label: t('home.quick.abnormalRollback'),
+      labelKey: 'home.quick.abnormalRollback',
       to: '/dispatch/today?onlyAnomaly=true',
     },
   ];
@@ -197,74 +187,44 @@ const partitionedRows = computed<PartitionedRow[]>(() => {
   return [
     {
       key: 'platform-ops',
-      partitionLabel: t('home.partitions.business'),
-      title: t('home.partitions.platformOps'),
+      partitionLabelKey: 'home.partitions.business',
+      titleKey: 'home.partitions.platformOps',
       items: platformItems,
     },
     {
       key: 'academic-dispatch',
-      partitionLabel: t('home.partitions.business'),
-      title: t('home.partitions.academicDispatch'),
+      partitionLabelKey: 'home.partitions.business',
+      titleKey: 'home.partitions.academicDispatch',
       items: [
         {
           id: 'renewal',
           badgeKey: 'courseOrders',
           icon: 'cart',
-          label: t('home.quick.renewal'),
+          labelKey: 'home.quick.renewal',
           to: '/admin/orders',
         },
         {
           id: 'scheduling',
           icon: 'calendar',
-          label: t('home.quick.scheduling'),
+          labelKey: 'home.quick.scheduling',
           to: '/scheduling/availability',
         },
         {
           id: 'todayDispatch',
           badgeKey: 'dailyDispatch',
           icon: 'time',
-          label: t('home.quick.todayDispatch'),
+          labelKey: 'home.quick.todayDispatch',
           to: '/dispatch/today',
         },
         {
           id: 'teachers',
           icon: 'user-circle',
-          label: t('home.quick.teachers'),
+          labelKey: 'home.quick.teachers',
           to: '/admin/teachers',
         },
       ],
     },
-    {
-      key: 'family-children',
-      partitionLabel: t('home.partitions.family'),
-      title: t('home.partitions.myChildren'),
-      items: [
-        {
-          id: 'bookLesson',
-          icon: 'add-circle',
-          label: t('home.quick.bookLesson'),
-          to: '/parent/teachers',
-        },
-        {
-          id: 'buyCourse',
-          icon: 'wallet',
-          label: t('home.quick.buyCourse'),
-          to: '/parent/orders',
-        },
-        {
-          id: 'profileMgmt',
-          icon: 'user',
-          label: t('home.quick.profileMgmt'),
-          to: '/parent/students',
-        },
-        {
-          id: 'historyRecords',
-          icon: 'history',
-          label: t('home.quick.historyRecords'),
-          to: '/parent/assets?tab=movements',
-        },
-      ],
-    },
+    buildFamilyQuickRow(),
   ];
 });
 

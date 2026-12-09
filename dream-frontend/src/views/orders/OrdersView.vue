@@ -1,7 +1,7 @@
 <!-- (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. -->
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
-import { useRouter } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { useAuthStore } from '../../stores/auth';
 import {
@@ -55,6 +55,7 @@ import {
 } from '../../api/staff';
 
 const { t } = useI18n();
+const route = useRoute();
 const router = useRouter();
 const authStore = useAuthStore();
 
@@ -294,6 +295,9 @@ onMounted(async () => {
   window.addEventListener('online', syncOnlineStatus);
   window.addEventListener('offline', syncOnlineStatus);
   await Promise.all([fetchOrders(), fetchReferenceData()]);
+  if (route.query.create === '1' && priceTiers.value.some((pt) => pt.status === 'ACTIVE')) {
+    openCreateSheet();
+  }
 });
 
 onUnmounted(() => {
@@ -350,6 +354,13 @@ interface OrderTierRow {
 }
 
 const showCreateSheet = ref(false);
+watch(showCreateSheet, (visible) => {
+  if (!visible && 'create' in route.query) {
+    const nextQuery = { ...route.query };
+    delete nextQuery.create;
+    void router.replace({ query: nextQuery });
+  }
+});
 const createSaving = ref(false);
 const createModalError = ref('');
 const createFieldErrors = ref<Record<string, string>>({});

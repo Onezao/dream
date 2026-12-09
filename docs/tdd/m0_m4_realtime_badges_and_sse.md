@@ -25,7 +25,7 @@ Dream 工作台包含两类核心的端内准实时状态指示需求，数据�
    - 仅强待办/审单类金刚位入口在有待处理事项时亮起 `7px` 小红点（无数字），且**首页与 Tab 3 同名入口必须 100% 同步**（`AC-M0-02`、`AC-M0-07`、`AC-M0-08d`）；
    - 数据来自多个垂直模块（`M2A` 购课续费、`M2B` 退款、`M3A/M3B` 今日调度与异常考勤、`M5A` 周转账与异常回退、`M5B` 周课酬发薪），且存在权限隔离（`周转审核` 与 `课酬发薪` 红点仅对唯一「永久主管理员」点亮）及跨组 `<3h` 紧急驰援连带消红（`L-4`：`≤ 1 分钟`同步消卡消红）。
 
-本专项文档作为 M0 与 M4 正式 TDD 的**准实时触达与聚合基线**，锁定 `@topeetop/notification-core` SSE 信道接入方式、60 秒短连接重连自愈机制、TaskRelay `<3h` 时间跨阈唤醒以及 `home-badges` 聚合读模型。
+本专项文档作为 M0 与 M4 正式 TDD 的**准实时触达与聚合基线**，锁定 `@topeetop/sse-core` SSE 信道接入方式、60 秒短连接重连自愈机制、TaskRelay `<3h` 时间跨阈唤醒以及 `home-badges` 聚合读模型。
 
 ---
 
@@ -33,10 +33,10 @@ Dream 工作台包含两类核心的端内准实时状态指示需求，数据�
 
 ### 2.1 正在解决的核心痛点
 - **多模块红点与未读数口径易漂移**：若前端依赖 SSE 事件增量做 `+1 / -1` 局部推算，一旦发生并发抢单（如跨班长 `<3h` 紧急驰援已被他人接手）、断网切后台休眠、或管理员被撤销降级，前端计数极易出现“幽灵红点”或首页与 Tab 3 不一致。
-- **`@topeetop/notification-core` 与 Dream 架构存在必须显式适配的源码约束**：
-  1. `notification-core` 内置 `NotificationMapper` 固定读写 `notification.messages`（整数自增主键 `id`，`DbPollerManager` 仅对纯数字 `sinceId` `/^\d+$/` 补发历史消息），无法直接承担 `dream.*` 12 位短 ID 业务主表存储职责；
-  2. `NotificationManager.createMessage` 禁止全局广播（`userId === "global"` 抛出 `400`）；
-  3. `createNotificationFastifyPlugin` 的 `POST /ticket` 硬编码取 `request.user.role || "user"` 作为 `audience`，而 Dream 禁用 `auth-core` 单角色字段、改由本地 `effectiveRoles` 数组聚合多身份；若发信与建连 `audience` 不匹配，`DbPollerManager._broadcastToSessions` 会静默丢弃事件；
+- **`@topeetop/sse-core` 与 Dream 架构存在必须显式适配的源码约束**：
+  1. `sse-core` 内置 `MessageMapper` 固定读写 `notification.messages`（整数自增主键 `id`，`DbPollerManager` 仅对纯数字 `sinceId` `/^\d+$/` 补发历史消息），无法直接承担 `dream.*` 12 位短 ID 业务主表存储职责；
+  2. `SseManager.createMessage` 禁止全局广播（`userId === "global"` 抛出 `400`）；
+  3. `createSseFastifyPlugin` 的 `POST /ticket` 取 `request.user.role || "user"` 作为 `audience`，而 Dream 禁用 `auth-core` 单角色字段、改由本地 `effectiveRoles` 数组聚合多身份；业务侧须将 `request.user` 规范化为 `{ userId, role: 'user' }` 后再签发票据，避免发信与建连 `audience` 不匹配被 `DbPollerManager._broadcastToSessions` 静默丢弃；
   4. `DbPollerManager` 限制单用户最多 `3` 条并发 SSE 连接；`NotificationClient` 在切后台（`CLOSED_VISIBILITY`）或空闲 **3 分钟**（`CLOSED_IDLE`）后主动断连休眠，恢复时自动回调 `onSyncRequired`。
 - **服务端网关超时与时间自然跨阈盲区**：生产环境后端 HTTP 流支持 `60–90s` 保持，且 `<3h` 紧急待办可能由“纯时间推移（无任何数据库写入）”触发升级，需在不引入前端裸轮询定时器的前提下闭环。
 
@@ -52,15 +52,15 @@ Dream 工作台包含两类核心的端内准实时状态指示需求，数据�
 ## 3. 范围边界 (Scope)
 
 ### ✅ 本期锁定范围 (In Scope)
-1. 启用 `@topeetop/notification-core` SSE（`DbPollerManager` + `SseHub` + `createNotificationFastifyPlugin`）作为**轻量变更信令总线**，单连接保持 **`60s`** 并在断开后由客户端 `3s` 自动重连 + `onSyncRequired` 对齐；
+1. 启用 `@topeetop/sse-core`（`DbPollerManager` + `SseHub` + `createSseFastifyPlugin`）作为**轻量变更信令总线**，单连接保持 **`60s`** 并在断开后由客户端 `3s` 自动重连 + `onSyncRequired` 对齐；
 2. 明确基础设施边界：**不在 `db-schema` 初始化 `notification` 与 `tauth` schema**，直接复用基础设施既有 `notification.messages` 作为短生命周期信令队列（`dream-worker` 每日 `cleanup(7)` 清理）；
 3. 设计统一聚合只读接口 `GET /api/dream/v1/me/home-badges`（角色物理分流 + `?scope=notifications|all` 域裁剪 + 一表一 Mapper 部分索引 `EXISTS` 并发直查）；
 4. 锁定 `<3h` 跨班长紧急驰援广播策略及 TaskRelay `T - 3h` 时间跨阈定时唤醒机制；
-5. 锁定前端 `@topeetop/notification-client` 全局单例、`BroadcastChannel` 多 Tab 同步与静默重连 UI 规范。
+5. 锁定前端 `@topeetop/sse-client` 全局单例、`BroadcastChannel` 多 Tab 同步与静默重连 UI 规范。
 
 ### ❌ 本期明确不做 (Out of Scope · 留待 M4/M0 完整 TDD 讨论)
 - 不展开 `dream.notifications` 业务表完整 DDL、防重标识去重算法、双语视角正文模板与 90/180 天归档清理脚本；
-- 不展开 M4 关键触发邮件（TaskRelay 异步投递）的 HTML 模板与渠道重试配置；
+- 不展开 M4 关键触发邮件（`DeliveryClient` fire-and-forget 直发）的 HTML 模板与渠道重试配置；
 - 不展开各业务模块（M2A/M2B/M3A/M3B/M5A/M5B）的完整业务表结构与状态流转细节（仅约定各 Mapper 暴露标准布尔探针接口）。
 
 ---
@@ -69,7 +69,7 @@ Dream 工作台包含两类核心的端内准实时状态指示需求，数据�
 
 ### 4.1 总体结论：「轻量信令 + 60s 短周期重连自愈 + 权威快照按需聚合」
 
-启用 `@topeetop/notification-core` 的 SSE 通道，将其严格定位为**纯触发刷新用的变更信令总线 (Invalidation Signal Bus)**：
+启用 `@topeetop/sse-core` 的 SSE 通道，将其严格定位为**纯触发刷新用的变更信令总线 (Invalidation Signal Bus)**：
 - **不通过 SSE 推送业务详情，也不在前端基于事件做 `+1/-1` 累加**；
 - **收到信令、60s 周期重连、切回前台唤醒、或本端操作完成后**，前端统一向 `GET /api/dream/v1/me/home-badges` 拉取权威聚合状态，彻底保证顶栏 🔔、首页代表卡与 Tab 3 金刚位红点 100% 一致。
 
@@ -82,21 +82,21 @@ sequenceDiagram
     participant BizSvc as 业务 Service (M2/M3/M4/M5)
     participant DreamDB as PostgreSQL (dream.*)
     participant Outbox as notification.messages (既有基础设施表)
-    participant Poller as DbPollerManager (5s) + SseHub (60s)
+    participant Poller as DbPollerManager (3s) + SseHub (60s)
     actor Client as 在线端 (NotificationClient 单例 + badgeStore)
     participant BadgeAPI as GET /api/dream/v1/me/home-badges
 
     Note over Operator,DreamDB: 1. 业务写入与信令解耦（零幽灵通知）
     Operator->>BizSvc: 提交业务操作（发通知 / 标记已读 / 请假 / 代课 / 审单 / 回退）
     BizSvc->>DreamDB: BEGIN TX -> 写业务单据与 dream.notifications -> COMMIT TX
-    opt 若产生 >3h 待代课且 <= 31 天
+    opt 若产生 >3h 待代课且 <= 7 天
         BizSvc->>Operator: 预埋 TaskRelay T-3h 定时回调（提前指派则 deleteTask 撤销）
     end
     BizSvc-->>Operator: 本端返回成功（前端乐观更新 + 刷新 home-badges）
     BizSvc->>Outbox: 事务提交后写入轻量信令 (userId=目标账号, audience='user', eventType='BADGE_SYNC')
 
     Note over Outbox,Client: 2. 跨端准实时触达（≤ 5s）与 60s 周期自愈重连
-    Poller->>Outbox: 每 5000ms 轮询一次（仅当存在活跃 SSE 连接时运行）
+    Poller->>Outbox: 每 3000ms 轮询一次（仅当存在活跃 SSE 连接时运行）
     Poller-->>Client: SSE 推送 { type: 'BADGE_SYNC', payload: { domains: ['notifications' | 'ops_badges'] } }
     Note over Poller,Client: 连接保持 ~60s 后平稳关闭，Client 退避 3s 自动重连并触发 onSyncRequired
 
@@ -111,10 +111,10 @@ sequenceDiagram
 
 ### 4.3 分层职责与关键设计
 
-#### 1. 表现层 (`dream-frontend` · `@topeetop/notification-client` + `badgeStore`)
+#### 1. 表现层 (`dream-frontend` · `@topeetop/sse-client` + `badgeStore`)
 - **全局单例与防污染配置**：
-  - 安装 `@topeetop/notification-client`，仅在登录态确立且获取 `/me/context` 后于顶层 App Shell 初始化 **1 个 `NotificationClient` 实例**（防突破单账号 3 条连接上限）；
-  - 显式配置 **`autoSyncPointer: false`**（本方案靠 `onSyncRequired` 拉取权威快照，不依赖 `sinceId` 补发）与 **`visibilityReconnectDelay: 500`**（防快速切页频繁建连抖动）；
+  - 安装 `@topeetop/sse-client`，仅在登录态确立且获取 `/me/context` 后于顶层 App Shell 初始化 **1 个 `NotificationClient` 实例**（防突破单账号 3 条连接上限）；
+  - 显式配置 **`autoSyncPointer: true`**（自动维护 `last-event-id` 指针并在重连时经 `getTicketFn(lastEventId)` 续传）与 **`visibilityReconnectDelay: 500`**（防快速切页频繁建连抖动）；
   - 登出或收到 `401/403` 时立即调用 `destroy()`，并同步清理 `localStorage` 中的 `sse-last-event-id` / `topeetop-notification-last-id`，杜绝跨账号残留污染。
 - **多 Tab 协同**：同源多 Tab 通过 `BroadcastChannel('dream_badge_sync')` 同步 `badgeStore` 更新与本端已读/审单动作，避免同浏览器多窗口占满服务端连接槽。
 - **`60s` 断开重连、异常分流与静默容错**：
@@ -127,16 +127,16 @@ sequenceDiagram
   - **多孩首页筛选联动（`AC-M0-04(6)`）**：`parentUrgentCard` 携带 `studentProfileId`；若家长首页正处于单孩筛选态（如选中“大宝”），全局 `home-badges` 仅同步顶栏 🔔 未读数，若 `studentProfileId` 不匹配当前选中孩子则触发对应单孩卡片按需刷新，不以全家庭代表卡错覆单孩视图；
   - **PWA 缓存分级**：`GET /api/dream/v1/me/home-badges` 与 `/api/notification/v1/*` 严格归属 **L4 `NetworkOnly`**，严禁被 Service Worker 缓存。
 
-#### 2. 网关与 SSE 信令层 (`dream-backend` · `@topeetop/notification-core`)
-- **插件挂载与导出核对**：`dream-backend` 引入 `@topeetop/notification-core`，在 Composition Root 初始化 `DbPollerManager`（复用 `@topeetop/shared-core` `db.executeQuery.bind(db)`，`pollIntervalMs: 5000`）与 `SseHub`，并注册 **`createNotificationFastifyPlugin`**（注意源码导出名为 `createNotificationFastifyPlugin` 而非 `createNotificationRouter`）至 `/api/notification/v1`。
+#### 2. 网关与 SSE 信令层 (`dream-backend` · `@topeetop/sse-core`)
+- **插件挂载与导出核对**：`dream-backend` 引入 `@topeetop/sse-core`，在 Composition Root 通过 `createSseManager(db, logger)` 初始化 `SseManager`，并初始化 `DbPollerManager`（复用 `@topeetop/shared-core` `db.executeQuery.bind(db)`，`pollIntervalMs: 3000`）与 `SseHub`，再注册 **`createSseFastifyPlugin({ sseHub, jwtProvider, ticketExpiresIn: '10s' })`** 至 `/api/notification/v1`。
 - **路由级鉴权隔离 & `SECRET_MASTER_KEY` 强校验（源码必踩坑修复）**：
-  - `createNotificationFastifyPlugin` 内部不自带鉴权中间件，且浏览器 `EventSource` 无法携带 `Authorization` Header，因此**严禁对整个 `/api/notification/v1` 前缀统配 Bearer 鉴权**：
+  - `createSseFastifyPlugin` 内部不自带鉴权中间件，且浏览器 `EventSource` 无法携带 `Authorization` Header，因此**严禁对整个 `/api/notification/v1` 前缀统配 Bearer 鉴权**：
     - **`POST /api/notification/v1/ticket`**：单独挂载 JWT 鉴权 `preHandler`（`authenticateAndResolveProfile`），并固定将 `request.user` 规范化为 `{ userId: accountId, role: 'user' }`（不传递 Dream 多角色数组）；
     - **`GET /api/notification/v1/events`**：不走 Bearer 鉴权，放行由 `SseHub` 校验查询参数 `?ticket=`（10s 短效 HS256 票据）。
   - `security-core` 的 `generateSseTicket` 硬依赖 `process.env.SECRET_MASTER_KEY`（缺失直接抛 `CONFIG_MISSING`），须在 [env.config.ts](../../dream-backend/src/config/env.config.ts) 中于非测试环境启用 SSE 时对该配置执行启动期 Fail-Fast 强校验。
-  - **关于 `uaHash` 设备指纹说明**：`createNotificationFastifyPlugin` 默认签发 Ticket 时未传入 `uaHash`（`SseHub` 仅在 Ticket 携带 `uaHash` 时校验）；默认复用短效 `10s` 单用 Ticket 即可满足安全需求，若需强绑定 UA 指纹，后续可对 `POST /ticket` 做薄封装显式传入 `uaHash`。
+  - **关于 `uaHash` 设备指纹说明**：`createSseFastifyPlugin` 默认签发 Ticket 时未传入 `uaHash`（`SseHub` 仅在 Ticket 携带 `uaHash` 时校验）；默认复用短效 `10s` 单用 Ticket 即可满足安全需求，若需强绑定 UA 指纹，后续可对 `POST /ticket` 做薄封装显式传入 `uaHash`。
 - **统一 `audience: 'user'` 与全站唯一 SSE 事件注册表**：
-  - 所有 `notificationManager.createMessage(...)` 写入统一传 **`audience: 'user'`**，确保兼职账号（如三合一管理员）单条长连接同时接收全部业务域信令；
+  - 所有 `sseManager.createMessage(...)` 写入统一传 **`audience: 'user'`**，确保兼职账号（如三合一管理员）单条长连接同时接收全部业务域信令；
   - 全站仅挂载 1 套 `SseHub` 与 1 个前端 `NotificationClient`，统一收敛所有 SSE 事件类型：
     | `eventType` | 归属模块 | `payload` 结构（零 PII） | 前端消费动作 |
     |---|---|---|---|
@@ -147,7 +147,7 @@ sequenceDiagram
   - 在 `dream-backend` 对 `GET /api/notification/v1/events` 设置响应头 `X-Accel-Buffering: no` 与 `Cache-Control: no-cache, no-transform`，并挂载请求级收口计时（**`50_000 + Math.floor(Math.random() * 10_000)` ms**，即 `50~60s` 随机抖动后平稳调用 `reply.raw.end()`，且在 `request.raw.on('close')` 中立即 `clearTimeout`）。
 - **基础设施表零新建 & 定期清理**：
   - 复用共享数据库中既有的 `notification.messages`（`db-schema` 不新建 `notification` 或 `tauth` schema）；
-  - `dream-worker` 每日定时调用 `notificationManager.cleanup(7)` 物理清理 7 天前的过期信令行。
+  - `dream-worker` 每日定时调用 `sseManager.cleanup(7)` 物理清理 7 天前的过期信令行。
 
 #### 3. 领域聚合层 (`dream-core` · `HomeBadgeService`) — 如何高效聚合且不每 60s 盲扫多表
 遵循 [CODING_STANDARDS.md §2.1](../CODING_STANDARDS.md)「一表一 Mapper」与「禁止 Service/Controller 写 SQL」铁律，采用 **角色分流 + `scope` 信号域裁剪 + 部分索引 `EXISTS` 并发直查**：
@@ -286,14 +286,14 @@ export class HomeBadgeService {
 |---|---|---|---|
 | **A. 定向单据/通知变更** | M4 新建/已读/未读回退；M2A/M2B/M5A/M5B 单据流转；M0A 管理员撤销 | 主事务 `COMMIT` 后，向明确关联的 `accountId` 异步写入 `BADGE_SYNC`（指定 `domains`） | 在线端 **`≤ 5 秒`**刷新；目标离线则下次打开或切回自动对齐 |
 | **B. `<3h` 紧急驰援产生或被他组接手核销** (`AC-M0-07` `L-4`) | `<3h` 老师请假/考勤异常发生，或任一班长/管理员抢先核销完毕 | 从 `IdentityContextService`（0–60s 整点分钟缓存）获取全校在任 `monitor` 与 `admin` 的去重 `accountId` 列表（几十人规模），经 `Promise.allSettled` 并发写 `BADGE_SYNC`（`domains: ['ops_badges']`） | 其他在线班长端 **`≤ 5 秒`**自动消卡消红（远优于 `≤ 1 分钟` PRD 指标） |
-| **C. 无写操作的时间自然跨阈**（如请假课次从 `3h05m` 自然进入 `2h59m`） | 纯时钟推移，无用户操作 | 老师请假落盘时若距开课 `> 3h` 且 `<= 31 天`，向 **TaskRelay** 预埋 `T - 3h` 单次定时回调（带 `idempotencyKey`；若提前指派代课则 `deleteTask` 撤销）；到期核验仍未代课则向在任班长/管理员并发写 `BADGE_SYNC` | 消灭时间盲区，且**零前端轮询定时器**（严守 `TDD_STANDARDS.md §2.3`） |
+| **C. 无写操作的时间自然跨阈**（如请假课次从 `3h05m` 自然进入 `2h59m`） | 纯时钟推移，无用户操作 | 老师请假落盘时若距开课 `> 3h` 且 `<= 7 天`，向 **TaskRelay** 预埋 `T - 3h` 单次定时回调（带 `idempotencyKey`；若提前指派代课则 `deleteTask` 撤销）；到期核验仍未代课则向在任班长/管理员并发写 `BADGE_SYNC` | 消灭时间盲区，且**零前端轮询定时器**（严守 `TDD_STANDARDS.md §2.3`） |
 
 ### 4.4 核心 API 契约设计 (API Contracts)
 
 | 接口端点 (Endpoint) | HTTP 方法 | 权限守卫 | 功能描述 | 请求 Schema (Zod) | 响应数据格式 |
 |---|---|---|---|---|---|
 | `/api/dream/v1/me/home-badges` | `GET` | `authenticateAndResolveProfile` | 聚合顶栏未读数、首页代表通知卡与金刚位红点布尔集（PWA L4 `NetworkOnly`） | `HomeBadgesQuerySchema` (`?scope=notifications\|all`) | `200 OK ({ data: HomeBadgesDto })` |
-| `/api/notification/v1/ticket` | `POST` | 路由级 `authenticateAndResolveProfile`（仅本路由鉴权并注入 `role: 'user'`） | 签发 `10s` 短效 SSE 建连 Ticket（强依赖 `SECRET_MASTER_KEY`） | `{ since?: string }` | `200 OK ({ data: { ticket } })` |
+| `/api/notification/v1/ticket` | `POST` | 路由级 `authenticateAndResolveProfile`（仅本路由鉴权并注入 `role: 'user'`） | 签发 `10s` 短效 SSE 建连 Ticket（强依赖 `SECRET_MASTER_KEY`） | `{ since?: string }`（body 或 query） | `200 OK ({ data: { ticket } })` |
 | `/api/notification/v1/events` | `GET` | `SseHub` (`verifySseTicket`；不走 Bearer Header，默认不强制 `uaHash`) | 建立 `50~60s`（随机抖动）SSE 信令流并主动柔和收口 | Query `?ticket=...` | `text/event-stream` (`BADGE_SYNC` / `ROLE_CONTEXT_INVALIDATED`) |
 | `/api/dream/v1/internal/callbacks/dispatch-escalate` | `POST` | TaskRelay 内部签名 / PSK 校验 | 接收 `T - 3h` 定时回调，核验课次仍待代课后并发广播 `BADGE_SYNC` | `DispatchEscalateCallbackSchema` | `200 OK` |
 
@@ -362,7 +362,7 @@ export interface HomeBadgesDto {
 | **路由鉴权误伤 `GET /events` 或 `audience` 不匹配导致推送信令丢失** | 高 | 中 | 仅对 `POST /ticket` 挂 Bearer 鉴权并固定注入 `role: 'user'`，对 `GET /events` 放行走 Ticket 校验；所有 `createMessage` 硬编码 `audience: 'user'`；启动期强校验 `SECRET_MASTER_KEY` |
 | **`getTicketFn` 遇瞬时网络抖动被 `NotificationClient` 误判 `AUTH_EXPIRED` 永久休眠** | 中 | 中 | `getTicketFn` 复用 `httpClient`（含 M0A `isRefreshing` + `failedQueue`），区分真 `401/403` 与瞬时 `5xx`/网络超时，非鉴权错误由应用层退避重启 `start()` |
 | **并发请求乱序覆盖红点（`60s` 慢请求覆写本端刚标记已读的新态）** | 中 | 中 | `badgeStore` 使用单调递增 `reqSeq` + `AbortController` 取消在途旧请求，丢弃乱序过期响应 |
-| **同一自然人打开多个浏览器 Tab 超过每用户 3 条 SSE 上限被拒连** | 中 | 中 | `NotificationClient` 在 App Shell 单例运行，显式设 `autoSyncPointer: false` 与 `visibilityReconnectDelay: 500`，辅以 `BroadcastChannel` 同源状态共享，登出时清理 `localStorage` 残留指针 |
+| **同一自然人打开多个浏览器 Tab 超过每用户 3 条 SSE 上限被拒连** | 中 | 中 | `NotificationClient` 在 App Shell 单例运行，显式设 `autoSyncPointer: true` 与 `visibilityReconnectDelay: 500`，辅以 `BroadcastChannel` 同源状态共享，登出时清理 `localStorage` 残留指针 |
 | **请假课次在 `T - 3h` 定时回调前已被提前指派代课，到期仍误发全校通知** | 低 | 中 | 指派代课成功时调用 `taskRelayClient.deleteTask` 撤销预埋任务；同时回调接口必须先查询 DB 核实课次仍处于“待代课”才并发广播 `BADGE_SYNC`（双保险幂等） |
 
 ---
@@ -373,10 +373,10 @@ export interface HomeBadgesDto {
 
 | 阶段 | 模块 | 交付内容 |
 |---|---|---|
-| **Phase 1: SSE 底座接入** | `dream-backend` + `dream-worker` | 安装 `@topeetop/notification-core`，挂载 `/api/notification/v1`（`POST /ticket` 单独鉴权 + `role: 'user'`、`SECRET_MASTER_KEY` 强校验、`GET /events` `50~60s` 抖动柔和收口 + `X-Accel-Buffering: no`）；`dream-worker` 增加每日 `cleanup(7)` 任务 |
+| **Phase 1: SSE 底座接入** | `dream-backend` + `dream-worker` | 安装 `@topeetop/sse-core`，挂载 `/api/notification/v1`（`POST /ticket` 单独鉴权 + `role: 'user'`、`SECRET_MASTER_KEY` 强校验、`GET /events` `50~60s` 抖动柔和收口 + `X-Accel-Buffering: no`）；`dream-worker` 增加每日 `cleanup(7)` 任务 |
 | **Phase 2: 聚合接口与探针** | `dream-core` + `dream-backend` | 落地 `HomeBadgeService`（含 `OpsBadgeProbePorts` 可选注入与 `adminTransferAudit`/`monitorTransferSubmit` 显式拆分）、`GET /api/dream/v1/me/home-badges` 及各模块 Mapper 的 `hasPending*` 探针与部分索引 |
 | **Phase 3: 跨模块信令与唤醒** | `dream-core` + `dream-backend` | 在 M4/M2/M3/M5 主事务 `COMMIT` 后接入非阻塞 `BADGE_SYNC` 并发投递；M3B 请假落盘接入 TaskRelay `T - 3h` 预埋与撤销 |
-| **Phase 4: 客户端集成** | `dream-frontend` | 安装 `@topeetop/notification-client`，实现全局单例（`autoSyncPointer: false`、`visibilityReconnectDelay: 500`、登出清残留）、`getTicketFn` 瞬断自愈、`badgeStore` 乐观更新 + `reqSeq` 防乱序 + 防抖合并、多孩筛选联动、多 Tab `BroadcastChannel` 与静默重连状态处理 |
+| **Phase 4: 客户端集成** | `dream-frontend` | 安装 `@topeetop/sse-client`，实现全局单例（`autoSyncPointer: true`、`visibilityReconnectDelay: 500`、登出清残留）、`getTicketFn` 瞬断自愈、`badgeStore` 乐观更新 + `reqSeq` 防乱序 + 防抖合并、多孩筛选联动、多 Tab `BroadcastChannel` 与静默重连状态处理 |
 
 ---
 
@@ -407,7 +407,7 @@ export interface HomeBadgesDto {
 | **实体 ID 与 Schema 规约** | 业务表统一 `dream.` 单 Schema + `VARCHAR(12)` 短 ID | Dream 业务表严守 `dream.` + 12 位短 ID；`notification.messages` 仅复用既有基础设施信令表，`db-schema` 不初始化 `notification`/`tauth` | **通过** |
 | **服务端缓存与 Serverless 安全** | 不自建裸轮询/连接池 | `DbPollerManager` 复用 `db.executeQuery.bind(db)`，仅在存在活跃 SSE 连接时运行；`GET /events` 请求级 `50~60s` 抖动柔和收口兼容 60–90s 请求超时 | **通过** |
 | **端侧 PWA 缓存分级** | L4 `NetworkOnly` 强实时域严禁离线缓存 | `GET /me/home-badges` 与 `/api/notification/v1/*` 明确归属 L4 `NetworkOnly`；登出清理 `localStorage` 残留 SSE 指针 | **通过** |
-| **通知与实时推送选型** | 严禁自建 WebSocket 或前端裸轮询定时器，统一使用 `@topeetop/notification-core` | 全量复用 `DbPollerManager` + `SseHub` + `createNotificationFastifyPlugin` 与 `@topeetop/notification-client`（含 M0A `ROLE_CONTEXT_INVALIDATED` 统一注册表） | **通过** |
-| **异步与定时调度选型** | 31 天内单次延迟任务优先使用 TaskRelay | `<3h` 时间跨阈升级使用 TaskRelay `T - 3h` 定时回调（带 `idempotencyKey` 与撤销），无定时扫表 | **通过** |
+| **通知与实时推送选型** | 严禁自建 WebSocket 或前端裸轮询定时器，统一使用 `@topeetop/sse-core` | 全量复用 `createSseManager` + `DbPollerManager` + `SseHub` + `createSseFastifyPlugin` 与 `@topeetop/sse-client`（含 M0A `ROLE_CONTEXT_INVALIDATED` 统一注册表） | **通过** |
+| **异步与定时调度选型** | 7 天内单次延迟任务优先使用 TaskRelay | `<3h` 时间跨阈升级使用 TaskRelay `T - 3h` 定时回调（带 `idempotencyKey` 与撤销），无定时扫表 | **通过** |
 | **安全与脱敏** | IDOR 隔离、接口 DTO 脱敏、UI 去技术词 | `home-badges` 仅服务端鉴权聚合且拆清 `adminTransferAudit`/`monitorTransferSubmit`；SSE 载荷零 PII；前端静默重连且严禁露出“SSE”等技术名词 | **通过** |
 | **语言中立与遥测** | `dream-core` 零硬编码中文，`@topeetop/telemetry-core` stdout JSON | Zod Schema 报错与 DTO 字段保持英文中立，全链路透传 `trace_id` | **通过** |

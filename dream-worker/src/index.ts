@@ -1,11 +1,13 @@
 /** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
 
 import { initializeDatabase, closePool, executeQuery, executeTx } from '@topeetop/shared-core';
-import { createNotificationManager } from '@topeetop/notification-core';
+import { createSseManager } from '@topeetop/sse-core';
 import { TaskRelayClient } from '@topeetop/task-relay-client';
+import { DeliveryClient } from '@topeetop/delivery-client';
 import {
   ClassService,
   DailyCloseLessonService,
+  DeliveryNotificationEmailSender,
   NotificationCenterService,
   NotificationMapper,
   StudentArchiveClassCleanupAdapter,
@@ -16,9 +18,8 @@ import {
   TransferOrderMapper,
 } from '@topeetop/dream-core';
 import { getWorkerConfig, resolveInboundSecret } from './config/env.config.js';
-import { createJobRegistry, syncCronSchedules } from './scheduler.js';
+import { createJobRegistry } from './scheduler.js';
 import { createWorkerApp } from './app.js';
-import { createSendNotificationEmailHandler } from './jobs/sendNotificationEmail.job.js';
 import { WorkerAuthAccountAdapter } from './adapters/authAccount.adapter.js';
 
 async function bootstrap(): Promise<void> {
@@ -33,28 +34,8 @@ async function bootstrap(): Promise<void> {
 
   const endpoint = config.TASK_RELAY_ENDPOINT?.trim();
   const token = config.TASK_RELAY_TOKEN?.trim();
-  const emailApiKey = config.EMAIL_API_KEY?.trim();
-  const shouldEnableEmail = Boolean(endpoint && token && emailApiKey);
 
-  const notificationManager = createNotificationManager(
-    {
-      ...(shouldEnableEmail && endpoint && token
-        ? {
-            relay: {
-              baseUrl: endpoint,
-              psk: token,
-              enabled: true,
-            },
-            email: {
-              provider: 'brevo',
-              apiKey: emailApiKey,
-              from: config.EMAIL_SENDER_EMAIL,
-              senderEmail: config.EMAIL_SENDER_EMAIL,
-              senderName: config.EMAIL_SENDER_NAME,
-            } as never,
-          }
-        : {}),
-    },
+  const sseManager = createSseManager(
     (sql, params) => executeQuery(sql, params as never[]),
     console
   );
@@ -64,10 +45,20 @@ async function bootstrap(): Promise<void> {
   const teacherService = new TeacherService({});
   const classService = new ClassService({});
   const notificationMapper = new NotificationMapper();
+  const authAccountPort = new WorkerAuthAccountAdapter();
+  const deliveryEndpoint = config.DELIVERY_ENDPOINT?.trim();
+  const deliveryPsk = config.DELIVERY_PSK?.trim();
+  const deliveryClient =
+    deliveryEndpoint && deliveryPsk ? new DeliveryClient(deliveryEndpoint, deliveryPsk) : null;
   const notificationCenterService = new NotificationCenterService({
     notificationMapper,
+    emailSender: new DeliveryNotificationEmailSender({
+      deliveryClient,
+      notificationMapper,
+      authAccountPort,
+      logger: console,
+    }),
   });
-  const authAccountPort = new WorkerAuthAccountAdapter();
   const dailyCloseLessonService = new DailyCloseLessonService();
   const teacherSalaryService = new TeacherSalaryService({
     m4NotificationPort: notificationCenterService,
@@ -82,7 +73,7 @@ async function bootstrap(): Promise<void> {
   const inboundSecret = resolveInboundSecret(config);
 
   const registry = createJobRegistry({
-    notificationManager,
+    sseManager,
     notificationCenterService,
     studentLifecycleService,
     teacherService,
@@ -106,8 +97,8 @@ async function bootstrap(): Promise<void> {
               dueDrafts.map((order) => ({
                 recipientAccountId: order.holderAccountId,
                 businessView: 'MONITOR' as const,
-                controlledTag: 'AUDIT_TODO' as const,
-                cardSurface: 'WARNING_AMBER' as const,
+                controlledTag: 'TRANSFER_URGENT' as const,
+                cardSurface: 'WARNING_YELLOW' as const,
                 titleZh: '本周待上交周转账单提醒',
                 titleEn: 'Weekly Transfer Order Reminder',
                 summaryZh: `周转账单 ${order.orderNo} 尚有 ${order.cashDuePoints} 积分待上交`,
@@ -139,41 +130,11 @@ async function bootstrap(): Promise<void> {
     registry,
     inboundSecret,
     relayClient,
-    sendNotificationEmailHandler: createSendNotificationEmailHandler({
-      notificationMapper,
-      authAccountPort,
-      emailSender: notificationManager,
-    }),
     enableLogger: config.NODE_ENV === 'development',
   });
 
   const server = await app.listen({ port: config.PORT, host: config.HOST });
   console.info(`[dream-worker] Worker service listening on ${server}`);
-
-  const publicBaseUrl = config.WORKER_PUBLIC_BASE_URL?.trim();
-  if (relayClient && publicBaseUrl) {
-    try {
-      const syncResult = await syncCronSchedules(registry, relayClient, {
-        queueName: config.TASK_RELAY_QUEUE_NAME,
-        workerBaseUrl: publicBaseUrl,
-        inboundSecret,
-      });
-      console.info(
-        `[dream-worker] Synced ${syncResult.syncedCrons.length} TaskRelay crons to queue '${syncResult.queueName}'.`
-      );
-    } catch (err: unknown) {
-      if (config.NODE_ENV === 'production') {
-        console.error('[dream-worker] Fatal TaskRelay cron sync failure in production:', err);
-        await app.close();
-        await closePool();
-        throw err;
-      }
-      console.warn(
-        '[dream-worker] TaskRelay cron sync failed in non-production; continuing startup:',
-        err
-      );
-    }
-  }
 
   const shutdown = async (signal: string): Promise<void> => {
     console.info(`[dream-worker] Received ${signal}. Gracefully terminating...`);

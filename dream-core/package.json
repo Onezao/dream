@@ -1,6 +1,6 @@
 {
   "name": "@topeetop/dream-core",
-  "version": "0.1.7",
+  "version": "0.1.9",
   "description": "Dream Core - Domain and Data Shared Library",
   "main": "dist/index.js",
   "module": "dist/index.mjs",
@@ -16,7 +16,6 @@
   "dependencies": {
     "@topeetop/auth-core": "^0.9.114",
     "@topeetop/env-secure-conf": "^0.9.110",
-    "@topeetop/notification-client": "^0.9.110",
     "@topeetop/security-core": "^0.9.111",
     "@topeetop/shared-core": "^0.9.111",
     "@aws-sdk/client-s3": "^3.1161.0",

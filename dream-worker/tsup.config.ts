@@ -19,10 +19,10 @@ export default defineConfig({
     '@fastify/cors',
     'fastify',
     '@topeetop/dream-core',
+    '@topeetop/delivery-client',
     '@topeetop/shared-core',
     '@topeetop/env-secure-conf',
-    '@topeetop/notification-client',
-    '@topeetop/notification-core',
+    '@topeetop/sse-core',
     '@topeetop/task-relay-client',
   ],
   onSuccess: async () => {

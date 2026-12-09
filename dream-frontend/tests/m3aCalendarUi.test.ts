@@ -235,4 +235,29 @@ describe('M3A Calendar Tab 2 Isolation, Multi-Child Switcher & 10:00-16:00 Grid'
       "David's Schedule"
     );
   });
+
+  it('supports student schedule entry from /calendar?from=students with < Back, locked workbench tab, and same-page reload', () => {
+    expect(calendarViewSource).toContain('studentOriginReturnPath');
+    expect(calendarViewSource).toContain("qFrom !== 'students'");
+    expect(calendarViewSource).toContain("return '/admin/students';");
+    expect(calendarViewSource).toContain("return '/monitor/students';");
+    expect(calendarViewSource).toContain('studentOriginReturnPath.value,');
+    expect(calendarViewSource).toContain("activeTab: 'workbench'");
+    expect(calendarViewSource).toContain("t('calendar.studentScheduleHeaderTitle'");
+    expect(calendarViewSource).toMatch(
+      /route\.query\.teacherId,\s*route\.query\.studentProfileId,/
+    );
+    expect(calendarViewSource).not.toContain('<style');
+    expect(calendarViewSource).not.toContain('fixed inset-0');
+    expect(calendarViewSource).not.toContain('<select');
+
+    setLocale('zh-CN');
+    expect(i18n.global.t('calendar.studentScheduleHeaderTitle', { name: 'David' })).toBe(
+      'David 的课表'
+    );
+    setLocale('en-US');
+    expect(i18n.global.t('calendar.studentScheduleHeaderTitle', { name: 'David' })).toBe(
+      "David's Schedule"
+    );
+  });
 });
