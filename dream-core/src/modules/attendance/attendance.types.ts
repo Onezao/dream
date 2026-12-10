@@ -49,6 +49,7 @@ export const ChangeStudentSchema = z.object({
 export type ChangeStudentInput = z.infer<typeof ChangeStudentSchema>;
 
 export const HandoffNoteItemSchema = z.object({
+  targetType: z.enum(['STUDENT', 'CLASS']).default('STUDENT'),
   targetKey: z.string().trim().min(1).max(64),
   processNote: z.string().trim().max(3000).optional(),
   studentNote: z.string().trim().max(3000).optional(),
@@ -263,6 +264,13 @@ export interface TeacherNotesPort {
     },
     client: PoolClient
   ): Promise<void>;
+  applyHandoffNotes(
+    params: {
+      items: HandoffNoteItem[];
+      actor: AttendanceActorContext;
+    },
+    client: PoolClient
+  ): Promise<{ applied: number; skippedTargetKeys: string[] }>;
 }
 
 /**

@@ -601,4 +601,86 @@ describe('M3B Attendance, Leave & Substitution API routes', () => {
     expect(errRes.statusCode).toBe(403);
     expect(errRes.json().code).toBe('PARENT_LEAVE_UNDER_24H');
   });
+
+  it('handles teacher leave handoff-context with role scope and query validation', async () => {
+    const leaveAndRescheduleService = new LeaveAndRescheduleService();
+    const contextSpy = jest
+      .spyOn(leaveAndRescheduleService, 'getTeacherLeaveHandoffContext')
+      .mockResolvedValue({
+        targets: [
+          {
+            targetType: 'STUDENT',
+            targetId: 'stu_00000001',
+            displayName: 'Alice',
+            slotStarts: ['10:00', '10:30'],
+          },
+        ],
+      });
+
+    app = await buildApp({
+      skipDbInit: true,
+      identityService: createMockIdentityService(teacherSnapshot),
+      leaveAndRescheduleService,
+    });
+
+    const okRes = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/attendance/teacher-leave/handoff-context?teacherId=tch_00000001&lessonDate=2026-12-10',
+      headers: {
+        authorization: 'Bearer mock-access-token',
+        'x-account-id': teacherSnapshot.accountId,
+        'x-roles': 'teacher',
+      },
+    });
+    expect(okRes.statusCode).toBe(200);
+    expect(okRes.json().targets).toHaveLength(1);
+    expect(contextSpy).toHaveBeenCalledWith(
+      { teacherId: 'tch_00000001', lessonDate: '2026-12-10' },
+      expect.objectContaining({ role: 'TEACHER' })
+    );
+
+    const badDateRes = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/attendance/teacher-leave/handoff-context?teacherId=tch_00000001&lessonDate=not-a-date',
+      headers: {
+        authorization: 'Bearer mock-access-token',
+        'x-account-id': teacherSnapshot.accountId,
+        'x-roles': 'teacher',
+      },
+    });
+    expect(badDateRes.statusCode).toBe(400);
+
+    const missingTeacherRes = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/attendance/teacher-leave/handoff-context?lessonDate=2026-12-10',
+      headers: {
+        authorization: 'Bearer mock-access-token',
+        'x-account-id': teacherSnapshot.accountId,
+        'x-roles': 'teacher',
+      },
+    });
+    expect(missingTeacherRes.statusCode).toBe(400);
+
+    await app.close();
+
+    contextSpy.mockRejectedValue(
+      new ApiError('Teachers can only view their own handoff context', 403, 'FORBIDDEN')
+    );
+    app = await buildApp({
+      skipDbInit: true,
+      identityService: createMockIdentityService(teacherSnapshot),
+      leaveAndRescheduleService,
+    });
+    const otherRes = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/attendance/teacher-leave/handoff-context?teacherId=tch_00000002&lessonDate=2026-12-10',
+      headers: {
+        authorization: 'Bearer mock-access-token',
+        'x-account-id': teacherSnapshot.accountId,
+        'x-roles': 'teacher',
+      },
+    });
+    expect(otherRes.statusCode).toBe(403);
+    expect(otherRes.json().code).toBe('FORBIDDEN');
+  });
 });

@@ -24,6 +24,7 @@ import {
   FailClosedSettlementFreezeStub,
   LeaveAndRescheduleService,
   type SettlementFreezeCheckPort,
+  type TeacherNotesPort,
   SubstitutionService,
   TeacherHistoryService,
 } from '../../src/modules/attendance/index.js';
@@ -309,6 +310,318 @@ describe('M3B LeaveAndRescheduleService', () => {
     expect(res.restoredIdleSlots).toEqual(['11:00']);
     expect(ticketMapper.markCancelled).toHaveBeenCalledTimes(1);
     expect(slotOverridePort.restoreTeacherLeaveOverrides).toHaveBeenCalledTimes(1);
+  });
+
+  it('persists handoff notes in the leave transaction and retains the snapshot', async () => {
+    const db = createMockDb();
+    const ts1 = makeTimeslot({
+      id: 'ts_h1',
+      slotStartAt: '10:00',
+      originalTeacherId: 'tch_1',
+      currentTeacherId: 'tch_1',
+      actualStudentProfileId: 'stu_h1',
+    });
+    const tsGrp = makeTimeslot({
+      id: 'ts_hg',
+      slotKind: 'GROUP',
+      studentProfileId: null,
+      actualStudentProfileId: null,
+      classId: 'cls_h1',
+      slotStartAt: '11:00',
+      slotEndAt: '12:00',
+      originalTeacherId: 'tch_1',
+      currentTeacherId: 'tch_1',
+    });
+
+    const create = jest.fn().mockResolvedValue({ id: 'tlr_h1' });
+    const applyHandoffNotes = jest
+      .fn()
+      .mockResolvedValue({ applied: 2, skippedTargetKeys: [] });
+
+    const service = new LeaveAndRescheduleService({
+      db,
+      timeslotMapper: {
+        findTeacherScheduledOnDateForUpdate: jest.fn().mockResolvedValue([ts1, tsGrp]),
+        updateLeaveState: jest.fn().mockResolvedValue(ts1),
+      } as unknown as TimeslotMapper,
+      teacherLeaveRequestMapper: { create } as unknown as TeacherLeaveRequestMapper,
+      teacherLeaveSlotMapper: {
+        findActiveByTimeslotIdForUpdate: jest.fn().mockResolvedValue(null),
+        bulkInsertActive: jest.fn(),
+      } as unknown as TeacherLeaveSlotMapper,
+      substitutionTicketMapper: {
+        create: jest.fn().mockResolvedValue({ id: 'sub_h' }),
+      } as unknown as SubstitutionTicketMapper,
+      attendanceAnomalyMapper: { create: jest.fn() } as unknown as AttendanceAnomalyMapper,
+      operationRecordMapper: {
+        append: jest.fn().mockResolvedValue({ id: 'opr_h' }),
+      } as unknown as OperationRecordMapper,
+      entityStateLogMapper: { append: jest.fn() } as unknown as EntityStateLogMapper,
+      teacherNotesPort: { applyHandoffNotes } as unknown as TeacherNotesPort,
+      now: () => new Date('2026-12-02T00:00:00.000Z'),
+    });
+
+    const res = await service.submitTeacherLeave(
+      {
+        teacherId: 'tch_1',
+        lessonDate: '2026-12-02',
+        slotStartAts: ['10:00', '11:00'],
+        reason: 'Fever',
+        handoffNotes: [
+          {
+            targetType: 'STUDENT',
+            targetKey: 'stu_h1',
+            studentNote: 'Preview new words',
+            processNote: 'Unit 3 warmup',
+          },
+          { targetType: 'CLASS', targetKey: 'cls_h1', processNote: 'Group warmup' },
+        ],
+      },
+      { accountId: 'adm_1', role: 'ADMIN' }
+    );
+
+    expect(res.leaveRequestId).toBe('tlr_h1');
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        handoffSnapshot: { items: expect.any(Array) },
+      }),
+      expect.anything()
+    );
+    expect(applyHandoffNotes).toHaveBeenCalledWith(
+      { items: expect.any(Array), actor: expect.objectContaining({ role: 'ADMIN' }) },
+      expect.anything()
+    );
+    const snapshot = create.mock.calls[0][0].handoffSnapshot;
+    expect(snapshot.items).toHaveLength(2);
+    expect(snapshot.items[0]).toMatchObject({ targetType: 'STUDENT', targetKey: 'stu_h1' });
+    expect(snapshot.items[1]).toMatchObject({ targetType: 'CLASS', targetKey: 'cls_h1' });
+  });
+
+  it('rejects handoff notes for unaffected targets with 400 and creates no leave request', async () => {
+    const db = createMockDb();
+    const ts = makeTimeslot({
+      id: 'ts_aff',
+      slotStartAt: '10:00',
+      originalTeacherId: 'tch_1',
+      currentTeacherId: 'tch_1',
+      actualStudentProfileId: 'stu_aff',
+    });
+    const create = jest.fn();
+
+    const service = new LeaveAndRescheduleService({
+      db,
+      timeslotMapper: {
+        findTeacherScheduledOnDateForUpdate: jest.fn().mockResolvedValue([ts]),
+      } as unknown as TimeslotMapper,
+      teacherLeaveRequestMapper: { create } as unknown as TeacherLeaveRequestMapper,
+      now: () => new Date('2026-12-02T00:00:00.000Z'),
+    });
+
+    await expect(
+      service.submitTeacherLeave(
+        {
+          teacherId: 'tch_1',
+          lessonDate: '2026-12-02',
+          slotStartAts: ['10:00'],
+          reason: 'Fever',
+          handoffNotes: [
+            { targetType: 'STUDENT', targetKey: 'stu_other', studentNote: 'should not apply' },
+          ],
+        },
+        { accountId: 'adm_1', role: 'ADMIN' }
+      )
+    ).rejects.toMatchObject({ errorCode: 'INVALID_HANDOFF_TARGET', statusCode: 400 });
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('keeps the leave when handoff targets are skipped (archived/dissolved) but still retains the snapshot', async () => {
+    const db = createMockDb();
+    const ts = makeTimeslot({
+      id: 'ts_sk',
+      slotStartAt: '10:00',
+      originalTeacherId: 'tch_1',
+      currentTeacherId: 'tch_1',
+      actualStudentProfileId: 'stu_sk',
+    });
+    const create = jest.fn().mockResolvedValue({ id: 'tlr_sk' });
+    const applyHandoffNotes = jest
+      .fn()
+      .mockResolvedValue({ applied: 0, skippedTargetKeys: ['stu_sk'] });
+
+    const service = new LeaveAndRescheduleService({
+      db,
+      timeslotMapper: {
+        findTeacherScheduledOnDateForUpdate: jest.fn().mockResolvedValue([ts]),
+        updateLeaveState: jest.fn().mockResolvedValue(ts),
+      } as unknown as TimeslotMapper,
+      teacherLeaveRequestMapper: { create } as unknown as TeacherLeaveRequestMapper,
+      teacherLeaveSlotMapper: {
+        findActiveByTimeslotIdForUpdate: jest.fn().mockResolvedValue(null),
+        bulkInsertActive: jest.fn(),
+      } as unknown as TeacherLeaveSlotMapper,
+      substitutionTicketMapper: {
+        create: jest.fn().mockResolvedValue({ id: 'sub_sk' }),
+      } as unknown as SubstitutionTicketMapper,
+      attendanceAnomalyMapper: { create: jest.fn() } as unknown as AttendanceAnomalyMapper,
+      operationRecordMapper: {
+        append: jest.fn().mockResolvedValue({ id: 'opr_sk' }),
+      } as unknown as OperationRecordMapper,
+      entityStateLogMapper: { append: jest.fn() } as unknown as EntityStateLogMapper,
+      teacherNotesPort: { applyHandoffNotes } as unknown as TeacherNotesPort,
+      now: () => new Date('2026-12-02T00:00:00.000Z'),
+    });
+
+    const res = await service.submitTeacherLeave(
+      {
+        teacherId: 'tch_1',
+        lessonDate: '2026-12-02',
+        slotStartAts: ['10:00'],
+        reason: 'Fever',
+        handoffNotes: [{ targetType: 'STUDENT', targetKey: 'stu_sk', studentNote: 'note' }],
+      },
+      { accountId: 'adm_1', role: 'ADMIN' }
+    );
+
+    expect(res.leaveRequestId).toBe('tlr_sk');
+    expect(applyHandoffNotes).toHaveBeenCalledTimes(1);
+    expect(create.mock.calls[0][0].handoffSnapshot).toEqual({ items: expect.any(Array) });
+  });
+
+  it('rejects handoff notes longer than 3000 characters via Zod validation', async () => {
+    const db = createMockDb();
+    const create = jest.fn();
+    const service = new LeaveAndRescheduleService({
+      db,
+      timeslotMapper: {
+        findTeacherScheduledOnDateForUpdate: jest.fn().mockResolvedValue([]),
+      } as unknown as TimeslotMapper,
+      teacherLeaveRequestMapper: { create } as unknown as TeacherLeaveRequestMapper,
+      now: () => new Date('2026-12-02T00:00:00.000Z'),
+    });
+
+    const err = await service
+      .submitTeacherLeave(
+        {
+          teacherId: 'tch_1',
+          lessonDate: '2026-12-02',
+          slotStartAts: ['10:00'],
+          reason: 'Fever',
+          handoffNotes: [
+            { targetType: 'STUDENT', targetKey: 'stu_1', studentNote: 'x'.repeat(3001) },
+          ],
+        },
+        { accountId: 'adm_1', role: 'ADMIN' }
+      )
+      .catch((e) => e);
+
+    expect(err.issues).toBeDefined();
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('getTeacherLeaveHandoffContext dedupes targets, sorts slotStarts, and scopes teachers to self', async () => {
+    const db = createMockDb();
+    const tsA = makeTimeslot({
+      id: 'ts_ctx_a',
+      slotStartAt: '10:00',
+      actualStudentProfileId: 'stu_1',
+      originalTeacherId: 'tch_1',
+      currentTeacherId: 'tch_1',
+    });
+    const tsB = makeTimeslot({
+      id: 'ts_ctx_b',
+      slotStartAt: '09:30',
+      actualStudentProfileId: 'stu_1',
+      originalTeacherId: 'tch_1',
+      currentTeacherId: 'tch_1',
+    });
+    const tsOtherTeacher = makeTimeslot({
+      id: 'ts_ctx_c',
+      slotStartAt: '11:00',
+      actualStudentProfileId: 'stu_2',
+      originalTeacherId: 'tch_other',
+      currentTeacherId: 'tch_1',
+    });
+    const tsGrp = makeTimeslot({
+      id: 'ts_ctx_g',
+      slotKind: 'GROUP',
+      studentProfileId: null,
+      actualStudentProfileId: null,
+      classId: 'cls_1',
+      slotStartAt: '11:30',
+      originalTeacherId: 'tch_1',
+      currentTeacherId: 'tch_1',
+    });
+
+    const studentProfileMapper = {
+      findById: jest.fn().mockImplementation(async (id: string) => ({
+        id,
+        englishName: id === 'stu_1' ? 'Alice' : 'Bob',
+        status: 'ACTIVE',
+        deletedAt: null,
+      })),
+    } as unknown as StudentProfileMapper;
+    const classMapper = {
+      findById: jest.fn().mockResolvedValue({
+        id: 'cls_1',
+        shortName: 'Lions',
+        status: 'ACTIVE',
+        deletedAt: null,
+      }),
+    } as unknown as ClassMapper;
+
+    const service = new LeaveAndRescheduleService({
+      db,
+      timeslotMapper: {
+        findTeacherLessonsInRange: jest
+          .fn()
+          .mockResolvedValue([tsA, tsB, tsOtherTeacher, tsGrp]),
+      } as unknown as TimeslotMapper,
+      studentProfileMapper,
+      classMapper,
+    });
+
+    const res = await service.getTeacherLeaveHandoffContext(
+      { teacherId: 'tch_1', lessonDate: '2026-12-02' },
+      { accountId: 'tch_acc', role: 'TEACHER', teacherProfileId: 'tch_1' }
+    );
+
+    expect(res.targets).toHaveLength(2);
+    const stuTarget = res.targets.find((t) => t.targetType === 'STUDENT');
+    const clsTarget = res.targets.find((t) => t.targetType === 'CLASS');
+    expect(stuTarget).toMatchObject({
+      targetType: 'STUDENT',
+      targetId: 'stu_1',
+      displayName: 'Alice',
+      slotStarts: ['09:30', '10:00'],
+    });
+    expect(clsTarget).toMatchObject({
+      targetType: 'CLASS',
+      targetId: 'cls_1',
+      displayName: 'Lions',
+      slotStarts: ['11:30'],
+    });
+
+    // Teachers can only view their own context.
+    await expect(
+      service.getTeacherLeaveHandoffContext(
+        { teacherId: 'tch_2', lessonDate: '2026-12-02' },
+        { accountId: 'tch_acc', role: 'TEACHER', teacherProfileId: 'tch_1' }
+      )
+    ).rejects.toMatchObject({ errorCode: 'FORBIDDEN', statusCode: 403 });
+
+    // Monitors and admins are allowed.
+    await expect(
+      service.getTeacherLeaveHandoffContext(
+        { teacherId: 'tch_1', lessonDate: '2026-12-02' },
+        { accountId: 'mon_acc', role: 'MONITOR', monitorProfileId: 'mon_1' }
+      )
+    ).resolves.toMatchObject({ targets: expect.any(Array) });
+    await expect(
+      service.getTeacherLeaveHandoffContext(
+        { teacherId: 'tch_1', lessonDate: '2026-12-02' },
+        { accountId: 'adm_1', role: 'ADMIN' }
+      )
+    ).resolves.toMatchObject({ targets: expect.any(Array) });
   });
 });
 
@@ -1393,6 +1706,7 @@ describe('M3B AttendanceService & TeacherHistoryService', () => {
 
     const teacherNotesPort = {
       updatePostLessonNotes: jest.fn().mockResolvedValue(undefined),
+      applyHandoffNotes: jest.fn().mockResolvedValue({ applied: 0, skippedTargetKeys: [] }),
     };
 
     const historyService = new TeacherHistoryService({
@@ -1772,6 +2086,7 @@ describe('M3B TeacherHistoryService DTO contract & settlement badges', () => {
     const db = createMockDb();
     const notesPort = {
       updatePostLessonNotes: jest.fn().mockResolvedValue(undefined),
+      applyHandoffNotes: jest.fn().mockResolvedValue({ applied: 0, skippedTargetKeys: [] }),
     };
     const service = new TeacherHistoryService({
       db,

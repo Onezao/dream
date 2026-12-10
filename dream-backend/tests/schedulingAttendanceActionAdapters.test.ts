@@ -467,12 +467,20 @@ describe('M3 port action adapters', () => {
         updateProgressOptimistic: jest.fn(),
       };
       const entityStateLogMapper = { append: jest.fn().mockResolvedValue({}) };
+      const classMapper = { findByIdForUpdate: jest.fn() };
       const adapter = new TeacherNotesAdapter({
         studentProfileMapper: studentProfileMapper as unknown as StudentProfileMapper,
         learningProgressMapper: learningProgressMapper as unknown as LearningProgressMapper,
         entityStateLogMapper: entityStateLogMapper as unknown as EntityStateLogMapper,
+        classMapper: classMapper as unknown as ClassMapper,
       });
-      return { adapter, studentProfileMapper, learningProgressMapper, entityStateLogMapper };
+      return {
+        adapter,
+        studentProfileMapper,
+        learningProgressMapper,
+        entityStateLogMapper,
+        classMapper,
+      };
     }
 
     const actor = { accountId: 'acc_teacher', role: 'TEACHER' as const };
@@ -676,6 +684,306 @@ describe('M3 port action adapters', () => {
       );
 
       expect(studentProfileMapper.updateNoteOptimistic).not.toHaveBeenCalled();
+    });
+
+    it('applyHandoffNotes writes student and single-binding process notes with an entity log', async () => {
+      const { adapter, studentProfileMapper, learningProgressMapper, entityStateLogMapper } =
+        buildNotesDeps();
+      studentProfileMapper.findByIdForUpdate.mockResolvedValue({
+        id: 'stu_1',
+        studentNote: 'old note',
+        noteVersion: 2,
+        status: 'ACTIVE',
+      });
+      studentProfileMapper.updateNoteOptimistic.mockResolvedValue({
+        id: 'stu_1',
+        studentNote: 'new note',
+      });
+      learningProgressMapper.listActiveByTarget.mockResolvedValue([
+        { id: 'lp_1', currentLevelId: 'lvl_1', version: 1 },
+      ]);
+      learningProgressMapper.findByIdForUpdate.mockResolvedValue({
+        id: 'lp_1',
+        currentLevelId: 'lvl_1',
+        version: 1,
+      });
+      learningProgressMapper.updateProgressOptimistic.mockResolvedValue({ id: 'lp_1' });
+
+      const res = await adapter.applyHandoffNotes(
+        {
+          items: [
+            {
+              targetType: 'STUDENT',
+              targetKey: 'stu_1',
+              studentNote: 'new note',
+              processNote: 'process note',
+            },
+          ],
+          actor,
+        },
+        txClient
+      );
+
+      expect(res).toEqual({ applied: 1, skippedTargetKeys: [] });
+      expect(studentProfileMapper.updateNoteOptimistic).toHaveBeenCalledWith(
+        'stu_1',
+        'new note',
+        2,
+        txClient
+      );
+      expect(learningProgressMapper.updateProgressOptimistic).toHaveBeenCalledWith(
+        'lp_1',
+        'lvl_1',
+        'process note',
+        1,
+        expect.objectContaining({ lastUpdatedByAccountId: 'acc_teacher' }),
+        txClient
+      );
+      expect(entityStateLogMapper.append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          entityType: 'STUDENT_PROFILE',
+          entityId: 'stu_1',
+          reason: 'HANDOFF_NOTE_UPDATED',
+          contextJson: {
+            processNoteUpdated: true,
+            studentNoteUpdated: true,
+            learningProgressId: 'lp_1',
+          },
+        }),
+        txClient
+      );
+    });
+
+    it('applyHandoffNotes updates group class process notes and ignores student notes', async () => {
+      const { adapter, classMapper, studentProfileMapper, learningProgressMapper, entityStateLogMapper } =
+        buildNotesDeps();
+      classMapper.findByIdForUpdate.mockResolvedValue({ id: 'cls_1', status: 'ACTIVE' });
+      learningProgressMapper.listActiveByTarget.mockResolvedValue([
+        { id: 'lp_c', currentLevelId: 'lvl_c', version: 3 },
+      ]);
+      learningProgressMapper.findByIdForUpdate.mockResolvedValue({
+        id: 'lp_c',
+        currentLevelId: 'lvl_c',
+        version: 3,
+      });
+      learningProgressMapper.updateProgressOptimistic.mockResolvedValue({ id: 'lp_c' });
+
+      const res = await adapter.applyHandoffNotes(
+        {
+          items: [
+            {
+              targetType: 'CLASS',
+              targetKey: 'cls_1',
+              processNote: 'group process note',
+              studentNote: 'ignored',
+            },
+          ],
+          actor,
+        },
+        txClient
+      );
+
+      expect(res).toEqual({ applied: 1, skippedTargetKeys: [] });
+      expect(studentProfileMapper.findByIdForUpdate).not.toHaveBeenCalled();
+      expect(learningProgressMapper.listActiveByTarget).toHaveBeenCalledWith(
+        'CLASS',
+        'cls_1',
+        txClient
+      );
+      expect(entityStateLogMapper.append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          entityType: 'GROUP_CLASS',
+          entityId: 'cls_1',
+          reason: 'HANDOFF_NOTE_UPDATED',
+          contextJson: {
+            processNoteUpdated: true,
+            studentNoteUpdated: false,
+            learningProgressId: 'lp_c',
+          },
+        }),
+        txClient
+      );
+    });
+
+    it('applyHandoffNotes skips process notes with multiple bindings but keeps student notes', async () => {
+      const { adapter, studentProfileMapper, learningProgressMapper, entityStateLogMapper } =
+        buildNotesDeps();
+      studentProfileMapper.findByIdForUpdate.mockResolvedValue({
+        id: 'stu_1',
+        studentNote: 'old note',
+        noteVersion: 1,
+        status: 'ACTIVE',
+      });
+      studentProfileMapper.updateNoteOptimistic.mockResolvedValue({ id: 'stu_1' });
+      learningProgressMapper.listActiveByTarget.mockResolvedValue([
+        { id: 'lp_1', currentLevelId: 'lvl_1', version: 1 },
+        { id: 'lp_2', currentLevelId: 'lvl_2', version: 1 },
+      ]);
+
+      const res = await adapter.applyHandoffNotes(
+        {
+          items: [
+            {
+              targetType: 'STUDENT',
+              targetKey: 'stu_1',
+              studentNote: 'note',
+              processNote: 'process note',
+            },
+          ],
+          actor,
+        },
+        txClient
+      );
+
+      expect(res).toEqual({ applied: 1, skippedTargetKeys: [] });
+      expect(studentProfileMapper.updateNoteOptimistic).toHaveBeenCalled();
+      expect(learningProgressMapper.updateProgressOptimistic).not.toHaveBeenCalled();
+      expect(entityStateLogMapper.append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          contextJson: {
+            processNoteUpdated: false,
+            studentNoteUpdated: true,
+            learningProgressId: null,
+          },
+        }),
+        txClient
+      );
+    });
+
+    it('applyHandoffNotes writes skip logs for archived students and dissolved classes without blocking', async () => {
+      const { adapter, studentProfileMapper, classMapper, entityStateLogMapper } = buildNotesDeps();
+      studentProfileMapper.findByIdForUpdate.mockResolvedValue({
+        id: 'stu_arch',
+        studentNote: '',
+        noteVersion: 1,
+        status: 'ARCHIVED',
+      });
+      classMapper.findByIdForUpdate.mockResolvedValue({ id: 'cls_diss', status: 'DISSOLVED_EARLY' });
+
+      const res = await adapter.applyHandoffNotes(
+        {
+          items: [
+            { targetType: 'STUDENT', targetKey: 'stu_arch', studentNote: 'x' },
+            { targetType: 'CLASS', targetKey: 'cls_diss', processNote: 'y' },
+          ],
+          actor,
+        },
+        txClient
+      );
+
+      expect(res).toEqual({ applied: 0, skippedTargetKeys: ['stu_arch', 'cls_diss'] });
+      expect(studentProfileMapper.updateNoteOptimistic).not.toHaveBeenCalled();
+      expect(entityStateLogMapper.append).toHaveBeenCalledTimes(2);
+      expect(entityStateLogMapper.append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          entityType: 'STUDENT_PROFILE',
+          entityId: 'stu_arch',
+          fromStatus: 'ARCHIVED',
+          toStatus: 'ARCHIVED',
+          reason: 'HANDOFF_NOTE_SKIPPED',
+          contextJson: { skipReason: 'ARCHIVED' },
+        }),
+        txClient
+      );
+      expect(entityStateLogMapper.append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          entityType: 'GROUP_CLASS',
+          entityId: 'cls_diss',
+          fromStatus: 'DISSOLVED_EARLY',
+          toStatus: 'DISSOLVED_EARLY',
+          reason: 'HANDOFF_NOTE_SKIPPED',
+          contextJson: { skipReason: 'DISSOLVED' },
+        }),
+        txClient
+      );
+    });
+
+    it('applyHandoffNotes writes NOT_FOUND skip logs for missing targets', async () => {
+      const { adapter, studentProfileMapper, classMapper, entityStateLogMapper } = buildNotesDeps();
+      studentProfileMapper.findByIdForUpdate.mockResolvedValue(null);
+      classMapper.findByIdForUpdate.mockResolvedValue(null);
+
+      const res = await adapter.applyHandoffNotes(
+        {
+          items: [
+            { targetType: 'STUDENT', targetKey: 'stu_missing', studentNote: 'x' },
+            { targetType: 'CLASS', targetKey: 'cls_missing', processNote: 'y' },
+          ],
+          actor,
+        },
+        txClient
+      );
+
+      expect(res).toEqual({ applied: 0, skippedTargetKeys: ['stu_missing', 'cls_missing'] });
+      expect(entityStateLogMapper.append).toHaveBeenCalledTimes(2);
+      expect(entityStateLogMapper.append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          entityType: 'STUDENT_PROFILE',
+          entityId: 'stu_missing',
+          fromStatus: 'NOT_FOUND',
+          toStatus: 'NOT_FOUND',
+          reason: 'HANDOFF_NOTE_SKIPPED',
+          contextJson: { skipReason: 'NOT_FOUND' },
+        }),
+        txClient
+      );
+      expect(entityStateLogMapper.append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          entityType: 'GROUP_CLASS',
+          entityId: 'cls_missing',
+          fromStatus: 'NOT_FOUND',
+          toStatus: 'NOT_FOUND',
+          reason: 'HANDOFF_NOTE_SKIPPED',
+          contextJson: { skipReason: 'NOT_FOUND' },
+        }),
+        txClient
+      );
+    });
+
+    it('applyHandoffNotes ignores empty items entirely', async () => {
+      const { adapter, studentProfileMapper, classMapper, entityStateLogMapper } = buildNotesDeps();
+
+      const res = await adapter.applyHandoffNotes(
+        {
+          items: [
+            { targetType: 'STUDENT', targetKey: 'stu_1' },
+            { targetType: 'CLASS', targetKey: 'cls_1' },
+            { targetType: 'STUDENT', targetKey: 'stu_2', studentNote: '   ' },
+          ],
+          actor,
+        },
+        txClient
+      );
+
+      expect(res).toEqual({ applied: 0, skippedTargetKeys: [] });
+      expect(studentProfileMapper.findByIdForUpdate).not.toHaveBeenCalled();
+      expect(classMapper.findByIdForUpdate).not.toHaveBeenCalled();
+      expect(entityStateLogMapper.append).not.toHaveBeenCalled();
+    });
+
+    it('applyHandoffNotes throws 409 STALE_DATA_CONFLICT when the student note version is stale', async () => {
+      const { adapter, studentProfileMapper } = buildNotesDeps();
+      studentProfileMapper.findByIdForUpdate.mockResolvedValue({
+        id: 'stu_1',
+        studentNote: 'old note',
+        noteVersion: 4,
+        status: 'ACTIVE',
+      });
+      studentProfileMapper.updateNoteOptimistic.mockResolvedValue(null);
+
+      const error = await adapter
+        .applyHandoffNotes(
+          {
+            items: [{ targetType: 'STUDENT', targetKey: 'stu_1', studentNote: 'new note' }],
+            actor,
+          },
+          txClient
+        )
+        .catch((err) => err);
+
+      expect(error).toBeInstanceOf(ApiError);
+      expect((error as ApiError).statusCode).toBe(409);
+      expect((error as ApiError).errorCode).toBe('STALE_DATA_CONFLICT');
     });
   });
 

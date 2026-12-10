@@ -42,6 +42,11 @@ export interface AnomaliesQuery {
   weekStart?: string;
 }
 
+export interface TeacherLeaveHandoffContextQuery {
+  teacherId: string;
+  lessonDate: string;
+}
+
 /**
  * HTTP controller for M3B attendance, leave/reschedule, operation records, anomalies, and teacher history.
  */
@@ -161,6 +166,19 @@ export class AttendanceController {
     const actor = this.buildActor(request);
     const body = request.body as TeacherResumeInput;
     const result = await this.leaveAndRescheduleService.resumeTeacherLeave(body, actor);
+    reply.status(200).send(result);
+  };
+
+  getTeacherLeaveHandoffContext = async (
+    request: FastifyRequest,
+    reply: FastifyReply
+  ): Promise<void> => {
+    const actor = this.buildActor(request);
+    const query = (request.query ?? {}) as TeacherLeaveHandoffContextQuery;
+    const result = await this.leaveAndRescheduleService.getTeacherLeaveHandoffContext(
+      { teacherId: query.teacherId, lessonDate: query.lessonDate },
+      actor
+    );
     reply.status(200).send(result);
   };
 

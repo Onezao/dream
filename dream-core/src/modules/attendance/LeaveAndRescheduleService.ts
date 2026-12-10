@@ -45,6 +45,7 @@ import {
   type StudentOwnershipQueryPort,
   type TeacherLeaveInput,
   TeacherLeaveSchema,
+  type TeacherNotesPort,
   type TeacherOwnershipQueryPort,
   type TeacherResumeInput,
   TeacherResumeSchema,
@@ -74,6 +75,7 @@ export interface LeaveAndRescheduleServiceDeps {
   classSchedulePort?: ClassSchedulePort;
   studentOwnershipPort?: StudentOwnershipQueryPort;
   notificationPort?: M4AttendanceNotificationPort;
+  teacherNotesPort?: TeacherNotesPort;
   now?: () => Date;
 }
 
@@ -100,6 +102,7 @@ export class LeaveAndRescheduleService {
   private readonly classSchedulePort?: ClassSchedulePort;
   private readonly studentOwnershipPort?: StudentOwnershipQueryPort;
   private readonly notificationPort?: M4AttendanceNotificationPort;
+  private readonly teacherNotesPort?: TeacherNotesPort;
   private readonly now: () => Date;
 
   constructor(deps: LeaveAndRescheduleServiceDeps = {}) {
@@ -126,6 +129,7 @@ export class LeaveAndRescheduleService {
     this.classSchedulePort = deps.classSchedulePort;
     this.studentOwnershipPort = deps.studentOwnershipPort;
     this.notificationPort = deps.notificationPort;
+    this.teacherNotesPort = deps.teacherNotesPort;
     this.now = deps.now ?? (() => new Date());
   }
 
@@ -1141,6 +1145,30 @@ export class LeaveAndRescheduleService {
       );
       const idleSlotStarts = uniqueSlotStarts.filter((s) => !matchedStartSet.has(s));
 
+      const studentIds = new Set<string>();
+      const classIds = new Set<string>();
+      for (const ts of matchedTimeslots) {
+        if (ts.slotKind === 'GROUP') {
+          if (ts.classId) classIds.add(ts.classId);
+        } else {
+          const studentId = ts.actualStudentProfileId ?? ts.studentProfileId;
+          if (studentId) studentIds.add(studentId);
+        }
+      }
+
+      const handoffItems = input.handoffNotes ?? [];
+      for (const item of handoffItems) {
+        const isAffected =
+          item.targetType === 'CLASS' ? classIds.has(item.targetKey) : studentIds.has(item.targetKey);
+        if (!isAffected) {
+          throw new ApiError(
+            'Handoff note target is not affected by this leave',
+            400,
+            'INVALID_HANDOFF_TARGET'
+          );
+        }
+      }
+
       const ownerMonitorId = await this.resolveTeacherOwnerMonitorId(input.teacherId, client);
       let isCrossGroupRescue = false;
 
@@ -1206,6 +1234,10 @@ export class LeaveAndRescheduleService {
           affectedTimeslotIds,
           client
         );
+
+        if (handoffItems.length > 0 && this.teacherNotesPort) {
+          await this.teacherNotesPort.applyHandoffNotes({ items: handoffItems, actor }, client);
+        }
 
         const weekStartDate = getNaturalMondayUtc8(now);
         for (const ts of matchedTimeslots) {
@@ -1313,6 +1345,116 @@ export class LeaveAndRescheduleService {
       idleSlotStarts: txResult.idleSlotStarts,
       ticketIds: txResult.ticketIds,
     };
+  }
+
+  /**
+   * Returns the deduplicated affected students/classes for a teacher's scheduled lessons on a date,
+   * grouped by target with ascending slot starts, for the leave handoff notes form.
+   */
+  async getTeacherLeaveHandoffContext(
+    params: { teacherId: string; lessonDate: string },
+    actor: AttendanceActorContext
+  ): Promise<{
+    targets: Array<{
+      targetType: 'STUDENT' | 'CLASS';
+      targetId: string;
+      displayName: string;
+      slotStarts: string[];
+    }>;
+  }> {
+    if (actor.role === 'TEACHER') {
+      if (actor.teacherProfileId !== params.teacherId) {
+        throw new ApiError(
+          'Teachers can only view their own handoff context',
+          403,
+          'FORBIDDEN'
+        );
+      }
+    } else if (actor.role !== 'MONITOR' && actor.role !== 'ADMIN') {
+      throw new ApiError(
+        'Only teachers, monitors, and admins can view handoff context',
+        403,
+        'FORBIDDEN'
+      );
+    }
+
+    const lessons = await this.timeslotMapper.findTeacherLessonsInRange(
+      params.teacherId,
+      params.lessonDate,
+      params.lessonDate
+    );
+    const matched = lessons.filter(
+      (ts) => ts.status === 'SCHEDULED' && ts.originalTeacherId === params.teacherId
+    );
+
+    const grouped = new Map<
+      string,
+      { targetType: 'STUDENT' | 'CLASS'; targetId: string; slotStarts: Set<string> }
+    >();
+
+    for (const ts of matched) {
+      if (ts.slotKind === 'GROUP') {
+        if (!ts.classId) {
+          continue;
+        }
+        const key = `CLASS:${ts.classId}`;
+        let entry = grouped.get(key);
+        if (!entry) {
+          entry = { targetType: 'CLASS', targetId: ts.classId, slotStarts: new Set() };
+          grouped.set(key, entry);
+        }
+        if (ts.slotStartAt) {
+          entry.slotStarts.add(ts.slotStartAt);
+        }
+      } else {
+        const studentId = ts.actualStudentProfileId ?? ts.studentProfileId;
+        if (!studentId) {
+          continue;
+        }
+        const key = `STUDENT:${studentId}`;
+        let entry = grouped.get(key);
+        if (!entry) {
+          entry = { targetType: 'STUDENT', targetId: studentId, slotStarts: new Set() };
+          grouped.set(key, entry);
+        }
+        if (ts.slotStartAt) {
+          entry.slotStarts.add(ts.slotStartAt);
+        }
+      }
+    }
+
+    const targets: Array<{
+      targetType: 'STUDENT' | 'CLASS';
+      targetId: string;
+      displayName: string;
+      slotStarts: string[];
+    }> = [];
+
+    for (const entry of grouped.values()) {
+      let displayName: string;
+      if (entry.targetType === 'STUDENT') {
+        const student = await this.studentProfileMapper.findById(entry.targetId);
+        if (!student) {
+          continue;
+        }
+        displayName = student.englishName;
+      } else {
+        const cls = await this.classMapper.findById(entry.targetId);
+        if (!cls) {
+          continue;
+        }
+        displayName = cls.shortName;
+      }
+
+      targets.push({
+        targetType: entry.targetType,
+        targetId: entry.targetId,
+        displayName,
+        slotStarts: Array.from(entry.slotStarts).sort(),
+      });
+    }
+
+    return { targets };
   }
 
   /**

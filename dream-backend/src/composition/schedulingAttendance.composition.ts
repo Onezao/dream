@@ -197,6 +197,7 @@ export function createM3Services(deps: M3CompositionDeps): {
     classSchedulePort,
     studentOwnershipPort: attendanceOwnershipPort,
     notificationPort: m4AttendanceNotificationPort,
+    teacherNotesPort,
   });
 
   const teacherHistoryService = new TeacherHistoryService({
