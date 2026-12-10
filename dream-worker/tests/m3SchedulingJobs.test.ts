@@ -23,12 +23,26 @@ import { createJobRegistry } from '../src/scheduler.js';
 
 describe('M3A & M3D dream-worker jobs', () => {
   it('detects Monday 01:00 UTC+8 sweep window accurately', () => {
-    // 2026-12-07 is Monday in UTC+8. 2026-12-06T17:10:00Z == 2026-12-07 01:10 UTC+8
-    expect(isMondaySweepWindowUtc8(new Date('2026-12-06T17:10:00.000Z'))).toBe(true);
-    // 2026-12-06T16:50:00Z == 2026-12-07 00:50 UTC+8 (before 01:00)
-    expect(isMondaySweepWindowUtc8(new Date('2026-12-06T16:50:00.000Z'))).toBe(false);
-    // Tuesday 02:00 UTC+8
-    expect(isMondaySweepWindowUtc8(new Date('2026-12-07T18:00:00.000Z'))).toBe(false);
+    // 2026-12-07 is Monday in UTC+8.
+    const cases: Array<[string, boolean]> = [
+      // Monday 01:00 UTC+8 == 2026-12-06T17:00:00Z
+      ['2026-12-06T17:00:00.000Z', true],
+      // Monday 01:50 UTC+8 == 2026-12-06T17:50:00Z
+      ['2026-12-06T17:50:00.000Z', true],
+      // Monday 01:10 UTC+8 == 2026-12-06T17:10:00Z
+      ['2026-12-06T17:10:00.000Z', true],
+      // Monday 00:50 UTC+8 (before 01:00)
+      ['2026-12-06T16:50:00.000Z', false],
+      // Monday 02:00 UTC+8 == 2026-12-06T18:00:00Z
+      ['2026-12-06T18:00:00.000Z', false],
+      // Monday 23:00 UTC+8 == 2026-12-07T15:00:00Z
+      ['2026-12-07T15:00:00.000Z', false],
+      // Sunday 23:00 UTC+8 == 2026-12-06T15:00:00Z
+      ['2026-12-06T15:00:00.000Z', false],
+    ];
+    for (const [iso, expected] of cases) {
+      expect(isMondaySweepWindowUtc8(new Date(iso))).toBe(expected);
+    }
   });
 
   it('executes pollLeaveAndHold (*/10) and renewalReminder (*/30) jobs', async () => {

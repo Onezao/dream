@@ -56,13 +56,13 @@ export const RENEWAL_REMINDER_TIMEZONE = 'Asia/Shanghai';
 const UTC8_OFFSET_MS = 8 * 60 * 60 * 1000;
 
 /**
- * Determines whether the given timestamp falls in the Monday 01:00 UTC+8 sweep window.
+ * Determines whether the given timestamp falls in the Monday 01:00–01:59 UTC+8 sweep window.
  */
 export function isMondaySweepWindowUtc8(nowUtc8: Date): boolean {
   const shifted = new Date(nowUtc8.getTime() + UTC8_OFFSET_MS);
   const utcDay = shifted.getUTCDay(); // 1 = Monday
   const hour = shifted.getUTCHours();
-  return utcDay === 1 && hour >= 1;
+  return utcDay === 1 && hour === 1;
 }
 
 /**

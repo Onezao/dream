@@ -191,7 +191,7 @@ export const attendanceRoutes: FastifyPluginAsync<AttendanceRouteOptions> = asyn
   server.get(
     '/teacher/teaching-history',
     {
-      preHandler: [requireRole(['teacher'])],
+      preHandler: [requireRole(['teacher']), verifyActiveAccount],
       schema: {
         querystring: TeacherHistoryHttpQuerySchema,
       },

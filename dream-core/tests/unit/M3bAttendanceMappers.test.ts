@@ -363,6 +363,32 @@ describe('M3B Mappers (DI White-Box)', () => {
     );
   });
 
+  it('TimeslotMapper.findTeacherHistoryLessons builds teacher-scoped, past-only SQL with date-range and student filters', async () => {
+    const mockDb = createMockDb([]);
+    const mapper = new TimeslotMapper(mockDb);
+    const now = new Date('2026-12-02T00:00:00.000Z');
+    const startAt = new Date('2026-11-30T16:00:00.000Z');
+    const endAt = new Date('2026-12-31T16:00:00.000Z');
+
+    await mapper.findTeacherHistoryLessons({
+      teacherId: 'tch_1',
+      now,
+      startAt,
+      endAt,
+      studentProfileId: 'stu_1',
+    });
+
+    const [sql, params] = (mockDb.executeQuery as jest.Mock).mock.calls[0] as [string, unknown[]];
+    expect(sql).toContain('FROM dream.timeslots');
+    expect(sql).toContain('(original_teacher_id = $1 OR current_teacher_id = $1)');
+    expect(sql).toContain('lesson_start_at < $2');
+    expect(sql).toContain("status IN ('SCHEDULED', 'COMPLETED', 'CANCELLED')");
+    expect(sql).toContain('lesson_start_at >= $3');
+    expect(sql).toContain('lesson_start_at < $4');
+    expect(sql).toContain('actual_student_profile_id = $5');
+    expect(params).toEqual(['tch_1', now, startAt, endAt, 'stu_1']);
+  });
+
   it('TeacherSalaryItemMapper.listByTimeslotIds uses ANY($1::text[]) and short-circuits empty arrays', async () => {
     const now = new Date('2026-12-01T10:00:00.000Z');
     const client = createMockClient([

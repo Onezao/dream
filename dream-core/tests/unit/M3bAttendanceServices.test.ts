@@ -1878,6 +1878,72 @@ describe('M3B AttendanceService & TeacherHistoryService', () => {
     expect(noteRes.updated).toBe(true);
     expect(teacherNotesPort.updatePostLessonNotes).toHaveBeenCalledTimes(1);
   });
+
+  it('maps teaching-history ranges to UTC+8 boundary startAt/endAt', async () => {
+    const findTeacherHistoryLessons = jest.fn().mockResolvedValue([]);
+    const historyService = new TeacherHistoryService({
+      timeslotMapper: { findTeacherHistoryLessons } as unknown as TimeslotMapper,
+      now: () => new Date('2026-12-02T00:00:00.000Z'),
+    });
+
+    const actor = { accountId: 'tch_acc', role: 'TEACHER' as const, teacherProfileId: 'tch_1' };
+    const cases: Array<[string, string, string]> = [
+      // Monday 00:00 UTC+8 (2026-11-30) through Sunday 24:00 UTC+8 (2026-12-07 00:00)
+      ['THIS_WEEK', '2026-11-29T16:00:00.000Z', '2026-12-06T16:00:00.000Z'],
+      ['LAST_WEEK', '2026-11-22T16:00:00.000Z', '2026-11-29T16:00:00.000Z'],
+      // Month boundaries: 1st 00:00 UTC+8 through next-month 1st 00:00 UTC+8
+      ['THIS_MONTH', '2026-11-30T16:00:00.000Z', '2026-12-31T16:00:00.000Z'],
+      ['LAST_MONTH', '2026-10-31T16:00:00.000Z', '2026-11-30T16:00:00.000Z'],
+      ['2026-10', '2026-09-30T16:00:00.000Z', '2026-10-31T16:00:00.000Z'],
+    ];
+
+    for (const [range, startIso, endIso] of cases) {
+      findTeacherHistoryLessons.mockClear();
+      await historyService.listTeachingHistory({ range }, actor);
+      const call = findTeacherHistoryLessons.mock.calls[0][0];
+      expect(call.startAt).toEqual(new Date(startIso));
+      expect(call.endAt).toEqual(new Date(endIso));
+      expect(call.teacherId).toBe('tch_1');
+      expect(call.now).toEqual(new Date('2026-12-02T00:00:00.000Z'));
+    }
+  });
+
+  it('computes summaryStats for NORMAL, SUB_COVER, and SUBBED fulfilled lessons', async () => {
+    const db = createMockDb();
+    const normal = makeTimeslot({
+      id: 'ts_normal',
+      status: 'COMPLETED',
+      originalTeacherId: 'tch_1',
+      currentTeacherId: 'tch_1',
+    });
+    const subCover = makeTimeslot({
+      id: 'ts_cover',
+      status: 'COMPLETED',
+      originalTeacherId: 'tch_other',
+      currentTeacherId: 'tch_1',
+    });
+    const subbed = makeTimeslot({
+      id: 'ts_subbed',
+      status: 'SCHEDULED',
+      originalTeacherId: 'tch_1',
+      currentTeacherId: 'tch_other',
+    });
+
+    const historyService = new TeacherHistoryService({
+      db,
+      timeslotMapper: {
+        findTeacherHistoryLessons: jest.fn().mockResolvedValue([normal, subCover, subbed]),
+      } as unknown as TimeslotMapper,
+      now: () => new Date('2026-12-02T00:00:00.000Z'),
+    });
+
+    const res = await historyService.listTeachingHistory(
+      { range: 'THIS_MONTH' },
+      { accountId: 'tch_acc', role: 'TEACHER', teacherProfileId: 'tch_1' }
+    );
+
+    expect(res.summaryStats).toEqual({ normalCount: 1, subCoverCount: 1, subbedCount: 1 });
+  });
 });
 
 describe('M3B GROUP Double-Slot Concurrency Fixes', () => {
