@@ -20,6 +20,7 @@ import {
   DreamDrawerSelect,
   DreamFilterPills,
   DreamFormInput,
+  DreamModal,
   type DreamSelectOption,
 } from '../../components/ui';
 import {
@@ -67,6 +68,8 @@ import {
   resolveBatchEntryCycle,
   resolveCycleOffsetForDate,
   slotIndexToHm,
+  summarizeBatchConflictWarnings,
+  type BatchConflictSummary,
   type Step2WeekPlanStatus,
   type WeekPlanConflict,
 } from '../../utils/schedulingStep2';
@@ -124,6 +127,13 @@ const tempSubmitting = ref(false);
 const tempSheetError = ref('');
 const draftSubmitting = ref(false);
 const draftSubmitError = ref('');
+const batchConflictSummary = ref<BatchConflictSummary | null>(null);
+const batchConflictVisible = computed({
+  get: () => batchConflictSummary.value !== null,
+  set: (visible: boolean) => {
+    if (!visible) batchConflictSummary.value = null;
+  },
+});
 
 // Cell action sheet state (modalError scoped locally and cleared on open)
 const cellSheetVisible = ref(false);
@@ -1303,7 +1313,7 @@ async function handleSubmitDraftBatch(): Promise<void> {
   draftSubmitError.value = '';
   calendarStore.error = '';
   try {
-    await submitSchedulingBatch({
+    const result = await submitSchedulingBatch({
       mode: calendarStore.draftMode,
       teacherId: calendarStore.targetId,
       studentProfileId: calendarStore.draftStudentId || undefined,
@@ -1315,6 +1325,10 @@ async function handleSubmitDraftBatch(): Promise<void> {
       slots: allSlots,
       idempotencyKey,
     });
+    const conflictSummary = summarizeBatchConflictWarnings(result.conflictWarnings);
+    if (!isRenewalMode.value && conflictSummary.total > 0) {
+      batchConflictSummary.value = conflictSummary;
+    }
     const wasBatch = isBatchDraftMode.value;
     calendarStore.clearDraft();
     await Promise.all([
@@ -2878,5 +2892,25 @@ onMounted(() => {
       :is-parent-role="step2Role === 'parent'"
       @confirm-count="handleConfirmTempDuration"
     />
+
+    <!-- Batch submitted with student conflict warnings (informational, non-blocking) -->
+    <DreamModal
+      v-model:visible="batchConflictVisible"
+      :title="t('calendar.step2.batchConflictTitle')"
+    >
+      <p class="text-[14px] leading-relaxed text-slate-700">
+        {{
+          t('calendar.step2.batchConflictBody', {
+            oneOnOne: batchConflictSummary?.oneOnOne ?? 0,
+            hold: batchConflictSummary?.hold ?? 0,
+          })
+        }}
+      </p>
+      <template #footer>
+        <DreamButton variant="primary" @click="batchConflictVisible = false">
+          {{ t('calendar.step2.batchConflictConfirm') }}
+        </DreamButton>
+      </template>
+    </DreamModal>
   </div>
 </template>

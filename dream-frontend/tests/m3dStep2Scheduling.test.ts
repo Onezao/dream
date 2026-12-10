@@ -29,6 +29,7 @@ import {
   resolveBatchCycleOffsetFromGrid,
   resolveBatchEntryCycle,
   resolveCycleOffsetForDate,
+  summarizeBatchConflictWarnings,
 } from '../src/utils/schedulingStep2';
 
 jest.mock('../src/api/calendar', () => {
@@ -1356,6 +1357,81 @@ describe('M3D Step 2 Teacher Calendar Scheduling Draft Mode', () => {
       });
       expect(summaryEn.typeLabel).toBe('1v1 Fixed');
       expect(summaryEn.weekSummaries[0]).toContain('Week 1 Tue 18:00');
+    });
+  });
+
+  describe('summarizeBatchConflictWarnings & hold replacement prompt', () => {
+    it('counts 1V1 and HOLD warnings and ignores unknown conflict types', () => {
+      expect(
+        summarizeBatchConflictWarnings([
+          { conflictType: '1V1' },
+          { conflictType: '1V1' },
+          { conflictType: 'HOLD' },
+        ])
+      ).toEqual({ oneOnOne: 2, hold: 1, total: 3 });
+      expect(
+        summarizeBatchConflictWarnings([
+          { conflictType: '1V1' },
+          { conflictType: 'UNKNOWN' as '1V1' },
+        ])
+      ).toEqual({ oneOnOne: 1, hold: 0, total: 1 });
+    });
+
+    it('returns zeros for undefined or empty warnings', () => {
+      expect(summarizeBatchConflictWarnings(undefined)).toEqual({
+        oneOnOne: 0,
+        hold: 0,
+        total: 0,
+      });
+      expect(summarizeBatchConflictWarnings([])).toEqual({ oneOnOne: 0, hold: 0, total: 0 });
+    });
+
+    it('surfaces conflictWarnings through the API type and the CalendarView batch submit', () => {
+      const apiSource = fs.readFileSync(
+        path.resolve(__dirname, '../src/api/scheduling.ts'),
+        'utf8'
+      );
+      expect(apiSource).toContain('conflictWarnings');
+
+      const calendarViewSource = fs.readFileSync(
+        path.resolve(__dirname, '../src/views/calendar/CalendarView.vue'),
+        'utf8'
+      );
+      expect(calendarViewSource).toContain('summarizeBatchConflictWarnings');
+      expect(calendarViewSource).toContain('batchConflictSummary');
+      expect(calendarViewSource).toContain('DreamModal');
+
+      const batchStart = calendarViewSource.indexOf('async function handleSubmitDraftBatch');
+      const batchEnd = calendarViewSource.indexOf('function handleStep2Back', batchStart);
+      expect(batchStart).toBeGreaterThan(-1);
+      expect(batchEnd).toBeGreaterThan(batchStart);
+      const batchBody = calendarViewSource.slice(batchStart, batchEnd);
+      expect(batchBody).toContain('result.conflictWarnings');
+      expect(batchBody).toContain('summarizeBatchConflictWarnings');
+    });
+
+    it('provides bilingual batch conflict copy and the proof-pending HOLD notice', () => {
+      setLocale('zh-CN');
+      expect(i18n.global.t('calendar.step2.batchConflictTitle')).toBe(
+        '排课已保存，但存在学员冲突'
+      );
+      expect(
+        i18n.global.t('calendar.step2.batchConflictBody', { oneOnOne: 2, hold: 1 })
+      ).toContain('1v1 冲突 2 人 / 续费预占冲突 1 人');
+      expect(i18n.global.t('calendar.step2.batchConflictConfirm')).toBe('知道了');
+      expect(i18n.global.t('calendar.step2.holdReplacementNotice')).toContain('已传凭证待核');
+
+      setLocale('en-US');
+      expect(i18n.global.t('calendar.step2.batchConflictTitle')).toBe(
+        'Schedule saved with student conflicts'
+      );
+      expect(
+        i18n.global.t('calendar.step2.batchConflictBody', { oneOnOne: 2, hold: 1 })
+      ).toContain('1v1 conflicts: 2');
+      expect(i18n.global.t('calendar.step2.batchConflictConfirm')).toBe('Got it');
+      expect(i18n.global.t('calendar.step2.holdReplacementNotice')).toContain(
+        'proof pending review'
+      );
     });
   });
 

@@ -659,6 +659,27 @@ export function computeFourWeekPlans(params: {
   };
 }
 
+export interface BatchConflictSummary {
+  oneOnOne: number;
+  hold: number;
+  total: number;
+}
+
+export function summarizeBatchConflictWarnings(
+  warnings?: Array<{ conflictType: '1V1' | 'HOLD' }>
+): BatchConflictSummary {
+  let oneOnOne = 0;
+  let hold = 0;
+  for (const warning of warnings ?? []) {
+    if (warning.conflictType === '1V1') {
+      oneOnOne += 1;
+    } else if (warning.conflictType === 'HOLD') {
+      hold += 1;
+    }
+  }
+  return { oneOnOne, hold, total: oneOnOne + hold };
+}
+
 export interface BatchSlotSelectionCheck {
   ok: boolean;
   reasonKey?: string;

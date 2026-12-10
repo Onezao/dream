@@ -1974,7 +1974,11 @@ export const messages = {
         makeupDeductSummary: '单节补排 {count} 节 · 剩余 {before} ➔ {after} 节',
         checkPrefix: '核对：',
         holdReplacementNotice:
-          '提交后将同步释放原未付款预占位，并自动作废未传打款凭证的在途续费单；全部新选格从已付款待排池按实扣减。',
+          '提交后将同步释放原未付款预占位，并自动作废未传打款凭证的在途续费单；若该续费单已传凭证待核，提交会被拦截。全部新选格从已付款待排池按实扣减。',
+        batchConflictTitle: '排课已保存，但存在学员冲突',
+        batchConflictBody:
+          '1v1 冲突 {oneOnOne} 人 / 续费预占冲突 {hold} 人；已通知相关班长，请线下协调。',
+        batchConflictConfirm: '知道了',
         submitBatchBtn: '确认批量锁定可用周 (共扣 {count} 节)',
         submitMakeupBtn: '确认单节补排 (扣 {count} 节)',
         submitTempBtn: '临时课即时预约',
@@ -2306,6 +2310,8 @@ export const messages = {
       operationRecordsDescAdmin: '全平台人工经办 · 可按班长筛选',
       operationRecordsDescMonitor: '仅本人经办记录',
       operationRecordsAllMonitors: '全部班长',
+      operationRecordsExpandMonitors: '展开更多班长',
+      operationRecordsCollapseMonitors: '收起',
       operationRecordsEmpty: '暂无经办记录',
       operationRecordsEmptyDesc: '调整筛选条件或稍后再试。',
       operationRecordsCrossGroup: '跨组紧急驰援 · 原负责: {name}',
@@ -4341,7 +4347,11 @@ export const messages = {
         makeupDeductSummary: 'Makeup {count} · Remaining {before} ➔ {after}',
         checkPrefix: 'Check: ',
         holdReplacementNotice:
-          'Submitting will release the unpaid HOLD and void the pending draft renewal order in one transaction, deducting from paid credits.',
+          'Submitting will release the unpaid HOLD and void in-flight renewal orders without payment proof; if a renewal order already has proof pending review, submission will be blocked. All new slots are deducted from the paid unscheduled pool by actual count.',
+        batchConflictTitle: 'Schedule saved with student conflicts',
+        batchConflictBody:
+          '1v1 conflicts: {oneOnOne} / Renewal HOLD conflicts: {hold}; related monitors have been notified, please coordinate offline.',
+        batchConflictConfirm: 'Got it',
         submitBatchBtn: 'Confirm 4-Week Batch (Deduct {count})',
         submitMakeupBtn: 'Confirm Single Makeup (Deduct {count})',
         submitTempBtn: 'Book Ad-hoc Lesson',
@@ -4674,6 +4684,8 @@ export const messages = {
       operationRecordsDescAdmin: 'Platform-wide manual operations · Filter by monitor',
       operationRecordsDescMonitor: 'Your operation records',
       operationRecordsAllMonitors: 'All Monitors',
+      operationRecordsExpandMonitors: 'Show more monitors',
+      operationRecordsCollapseMonitors: 'Show less',
       operationRecordsEmpty: 'No operation records',
       operationRecordsEmptyDesc: 'Try adjusting your filters.',
       operationRecordsCrossGroup: 'Cross-group Rescue · Owner: {name}',

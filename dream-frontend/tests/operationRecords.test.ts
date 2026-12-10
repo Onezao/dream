@@ -5,10 +5,19 @@ import path from 'node:path';
 import {
   buildOperationRecordsQuery,
   resolveOperationRecordRange,
+  shouldShowMonitorExpand,
+  visibleMonitorFacets,
 } from '../src/utils/operationRecords';
 
 const readSource = (relativePath: string): string =>
   fs.readFileSync(path.resolve(__dirname, '..', relativePath), 'utf8');
+
+const makeFacets = (count: number) =>
+  Array.from({ length: count }, (_, idx) => ({
+    operatorId: `acc_${String(idx + 1).padStart(8, '0')}`,
+    operatorName: `Monitor ${idx + 1}`,
+    count: 10 - idx,
+  }));
 
 describe('operation record range resolution', () => {
   it('leaves 7d unbounded so the server applies its default window', () => {
@@ -71,6 +80,68 @@ describe('buildOperationRecordsQuery', () => {
   });
 });
 
+describe('operation record monitor facets', () => {
+  it('shows only the first three server-ordered facets when collapsed', () => {
+    const facets = makeFacets(5);
+    const visible = visibleMonitorFacets(facets, false);
+    expect(visible).toHaveLength(3);
+    expect(visible.map((f) => f.operatorId)).toEqual([
+      'acc_00000001',
+      'acc_00000002',
+      'acc_00000003',
+    ]);
+  });
+
+  it('shows every facet when expanded without mutating the input', () => {
+    const facets = makeFacets(5);
+    const visible = visibleMonitorFacets(facets, true);
+    expect(visible).toHaveLength(5);
+    expect(facets).toHaveLength(5);
+    expect(visible).not.toBe(facets);
+  });
+
+  it('pins a selected facet outside the top three to the end of the collapsed row', () => {
+    const facets = makeFacets(5);
+    const visible = visibleMonitorFacets(facets, false, 'acc_00000004');
+    expect(visible).toHaveLength(4);
+    expect(visible.map((f) => f.operatorId)).toEqual([
+      'acc_00000001',
+      'acc_00000002',
+      'acc_00000003',
+      'acc_00000004',
+    ]);
+    expect(facets).toHaveLength(5);
+  });
+
+  it('does not duplicate a selected facet already within the top three', () => {
+    const facets = makeFacets(5);
+    const visible = visibleMonitorFacets(facets, false, 'acc_00000002');
+    expect(visible).toHaveLength(3);
+    expect(visible.map((f) => f.operatorId)).toEqual([
+      'acc_00000001',
+      'acc_00000002',
+      'acc_00000003',
+    ]);
+  });
+
+  it('ignores a selected id that is not among the facets', () => {
+    const facets = makeFacets(5);
+    const visible = visibleMonitorFacets(facets, false, 'acc_missing');
+    expect(visible).toHaveLength(3);
+  });
+
+  it('returns all facets when three or fewer exist', () => {
+    expect(visibleMonitorFacets(makeFacets(2), false)).toHaveLength(2);
+    expect(visibleMonitorFacets([], false)).toEqual([]);
+  });
+
+  it('only offers the expand toggle when more than three facets exist', () => {
+    expect(shouldShowMonitorExpand(makeFacets(4))).toBe(true);
+    expect(shouldShowMonitorExpand(makeFacets(3))).toBe(false);
+    expect(shouldShowMonitorExpand([])).toBe(false);
+  });
+});
+
 describe('operation records view wiring', () => {
   const source = readSource('src/views/attendance/OperationRecordsView.vue');
 
@@ -97,5 +168,22 @@ describe('operation records view wiring', () => {
   it('advances the page cursor only after a successful load-more response', () => {
     expect(source).toContain('page.value = requestedPage');
     expect(source).not.toContain('page.value += 1');
+  });
+
+  it('renders admin monitor facets with top-3 collapse/expand controls', () => {
+    expect(source).toContain('monitorFacets');
+    expect(source).toContain('visibleMonitorFacets');
+    expect(source).toContain('shouldShowMonitorExpand');
+    expect(source).toContain('operationRecordsExpandMonitors');
+    expect(source).toContain('operationRecordsCollapseMonitors');
+    expect(source).toContain('res.monitorFacets ?? []');
+    expect(source).toContain(':aria-pressed="selectedMonitorId === \'\'"');
+    expect(source).toContain(':aria-pressed="selectedMonitorId === facet.operatorId"');
+  });
+
+  it('no longer fetches monitors through the drawer select filter', () => {
+    expect(source).not.toContain('listAdminMonitors');
+    expect(source).not.toContain('DreamDrawerSelect');
+    expect(source).not.toContain('monitorOptions');
   });
 });

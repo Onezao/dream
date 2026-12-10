@@ -263,6 +263,9 @@ describe('M3B Attendance, Leave & Substitution API routes', () => {
       sampleRecord,
     ]);
     const countRecordsSpy = jest.spyOn(operationRecordMapper, 'count').mockResolvedValue(1);
+    const monitorFacetsSpy = jest
+      .spyOn(operationRecordMapper, 'listMonitorFacets')
+      .mockResolvedValue([{ operatorId: 'acc_mon_0002', operatorName: 'Monitor Beta', count: 4 }]);
     const listAnomaliesSpy = jest.spyOn(attendanceAnomalyMapper, 'list').mockResolvedValue([]);
 
     // Monitor view: forced to own accountId even if monitorId query param is passed
@@ -283,7 +286,13 @@ describe('M3B Attendance, Leave & Substitution API routes', () => {
       },
     });
     expect(monRes.statusCode).toBe(200);
-    expect(monRes.json()).toMatchObject({ total: 1, page: 1, pageSize: 20 });
+    expect(monRes.json()).toMatchObject({
+      total: 1,
+      page: 1,
+      pageSize: 20,
+      monitorFacets: [],
+    });
+    expect(monitorFacetsSpy).not.toHaveBeenCalled();
 
     const monitorFilter = listRecordsSpy.mock.calls[0][0] as {
       operatorId?: string;
@@ -349,6 +358,8 @@ describe('M3B Attendance, Leave & Substitution API routes', () => {
     const adminFilter = listRecordsSpy.mock.calls[1][0] as {
       operatorId?: string;
       actionTypes?: string[];
+      from: Date;
+      to: Date;
       sort?: 'newest' | 'oldest';
       limit: number;
       offset: number;
@@ -358,6 +369,23 @@ describe('M3B Attendance, Leave & Substitution API routes', () => {
     expect(adminFilter.sort).toBe('oldest');
     expect(adminFilter.limit).toBe(10);
     expect(adminFilter.offset).toBe(10);
+
+    // Facets ignore the selected monitor and share the list's time/category window.
+    const admBody = admRes.json();
+    expect(admBody.monitorFacets).toEqual([
+      { operatorId: 'acc_mon_0002', operatorName: 'Monitor Beta', count: 4 },
+    ]);
+    expect(monitorFacetsSpy).toHaveBeenCalledTimes(1);
+    const facetFilter = monitorFacetsSpy.mock.calls[0][0] as {
+      actionTypes?: string[];
+      from: Date;
+      to: Date;
+      operatorId?: string;
+    };
+    expect(facetFilter).not.toHaveProperty('operatorId');
+    expect(facetFilter.actionTypes).toEqual(adminFilter.actionTypes);
+    expect(facetFilter.from.getTime()).toBe(adminFilter.from.getTime());
+    expect(facetFilter.to.getTime()).toBe(adminFilter.to.getTime());
   });
 
   it('returns total and navigation pointers from contextJson timeslots', async () => {
@@ -387,6 +415,7 @@ describe('M3B Attendance, Leave & Substitution API routes', () => {
     };
     jest.spyOn(operationRecordMapper, 'list').mockResolvedValue([studentRecord, groupRecord]);
     jest.spyOn(operationRecordMapper, 'count').mockResolvedValue(2);
+    jest.spyOn(operationRecordMapper, 'listMonitorFacets').mockResolvedValue([]);
     const findByIdsSpy = jest.spyOn(timeslotMapper, 'findByIds').mockResolvedValue([
       {
         id: 'ts_00000001',
@@ -483,6 +512,7 @@ describe('M3B Attendance, Leave & Substitution API routes', () => {
       },
     ]);
     jest.spyOn(operationRecordMapper, 'count').mockResolvedValue(3);
+    jest.spyOn(operationRecordMapper, 'listMonitorFacets').mockResolvedValue([]);
     const findByIdsSpy = jest.spyOn(timeslotMapper, 'findByIds').mockResolvedValue([
       {
         id: 'ts_assign01',
@@ -573,6 +603,7 @@ describe('M3B Attendance, Leave & Substitution API routes', () => {
       },
     ]);
     jest.spyOn(operationRecordMapper, 'count').mockResolvedValue(1);
+    jest.spyOn(operationRecordMapper, 'listMonitorFacets').mockResolvedValue([]);
     jest.spyOn(timeslotMapper, 'findByIds').mockResolvedValue([]);
 
     app = await buildApp({
@@ -600,6 +631,33 @@ describe('M3B Attendance, Leave & Substitution API routes', () => {
     const body = res.json();
     expect(body.total).toBe(1);
     expect(body.items[0]).not.toHaveProperty('contextJson');
+  });
+
+  it('degrades to empty monitorFacets when the facet aggregation fails', async () => {
+    const operationRecordMapper = new OperationRecordMapper();
+    jest.spyOn(operationRecordMapper, 'list').mockResolvedValue([]);
+    jest.spyOn(operationRecordMapper, 'count').mockResolvedValue(0);
+    jest
+      .spyOn(operationRecordMapper, 'listMonitorFacets')
+      .mockRejectedValue(new Error('facet aggregation unavailable'));
+
+    app = await buildApp({
+      skipDbInit: true,
+      identityService: createMockIdentityService(adminSnapshot),
+      operationRecordMapper,
+    });
+
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/attendance/operation-records?page=1&pageSize=20',
+      headers: {
+        authorization: 'Bearer mock-admin-token',
+        'x-account-id': adminSnapshot.accountId,
+        'x-roles': 'admin',
+      },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ items: [], total: 0, monitorFacets: [] });
   });
 
   it('rejects invalid operation-records query values with 400', async () => {
