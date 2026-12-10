@@ -105,6 +105,77 @@ export class SchedulingNotificationAdapter implements SchedulingNotificationPort
     }
   }
 
+  async notifyScheduleConflicts(params: {
+    classId: string;
+    batchId: string;
+    actorAccountId: string;
+    conflicts: Array<{ studentProfileId: string; conflictType: '1V1' | 'HOLD' }>;
+    notifyMonitorProfileIds: string[];
+  }): Promise<void> {
+    try {
+      if (!this.notificationCenterService.isReady()) {
+        this.logger.error(
+          '[scheduling-notification] notification center is not ready; skipping conflict dispatch',
+          params.batchId
+        );
+        return;
+      }
+
+      const recipients = new Map<string, SchedulingRecipient>();
+      for (const monitorProfileId of params.notifyMonitorProfileIds) {
+        const monitor = await this.monitorProfileMapper.findById(monitorProfileId);
+        if (!monitor?.accountId) {
+          continue;
+        }
+        if (monitor.accountId === params.actorAccountId) {
+          continue;
+        }
+        if (recipients.has(monitor.accountId)) {
+          continue;
+        }
+        recipients.set(monitor.accountId, {
+          accountId: monitor.accountId,
+          businessView: 'MONITOR',
+        });
+      }
+
+      if (recipients.size === 0) {
+        return;
+      }
+
+      const dedupKey = `SCHEDULE_CONFLICT:${params.classId}:${params.batchId}`;
+      const items: NotificationDispatchItem[] = Array.from(recipients.values()).map(
+        (recipient) => ({
+          recipientAccountId: recipient.accountId,
+          businessView: recipient.businessView,
+          controlledTag: 'SCHEDULE_CONFLICT',
+          cardSurface: 'NEUTRAL',
+          titleZh: '排课冲突提醒',
+          titleEn: 'Scheduling Conflict',
+          summaryZh: `小班 ${params.classId} 批次 ${params.batchId} 与 ${params.conflicts.length} 名学员的 1v1/续费预占重叠`,
+          summaryEn: `Group class ${params.classId} batch ${params.batchId} overlaps ${params.conflicts.length} student(s)`,
+          bodyZh: `小班 ${params.classId} 的批次 ${params.batchId} 已完成排课，但与部分学员的 1v1 课次或续费预占重叠。`,
+          bodyEn: `Batch ${params.batchId} of group class ${params.classId} was scheduled with 1v1/renewal-hold overlaps.`,
+          targetEntityType: 'SCHEDULE_BATCH',
+          targetEntityId: params.batchId,
+          dedupKey,
+          sendEmail: false,
+        })
+      );
+
+      const handle: PreparedDispatchHandle = await this.runTx((client) =>
+        this.notificationCenterService.enqueueInTx(client, items)
+      );
+      await this.notificationCenterService.flushPostCommit(handle);
+    } catch (error) {
+      // Post-commit notification must never fail or roll back the committed scheduling transaction.
+      this.logger.error(
+        '[scheduling-notification] failed to dispatch scheduling conflict notification',
+        error
+      );
+    }
+  }
+
   private async resolveRecipients(params: {
     teacherId: string;
     targetMonitorProfileId?: string | null;

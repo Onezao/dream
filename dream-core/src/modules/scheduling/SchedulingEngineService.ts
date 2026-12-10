@@ -23,6 +23,7 @@ import {
 import { TimeslotMapper } from '../../db/TimeslotMapper.js';
 import type { OrderDeductionPort, TimeslotRecord } from '../orders/orders.types.js';
 import type { ScheduleHoldPort } from '../orders/ScheduleHoldPort.js';
+import type { TeacherOwnershipQueryPort } from '../attendance/attendance.types.js';
 import { z } from 'zod';
 import {
   type ClassSchedulePort,
@@ -54,6 +55,7 @@ export interface SchedulingEngineServiceDeps {
   classSchedulePort?: ClassSchedulePort;
   orderDeductionPort?: OrderDeductionPort;
   scheduleHoldPort?: ScheduleHoldPort;
+  teacherOwnershipPort?: TeacherOwnershipQueryPort;
   notificationPort?: SchedulingNotificationPort;
   now?: () => number;
 }
@@ -65,6 +67,7 @@ export interface SubmitSchedulingBatchResult {
   slotIds: string[];
   replacedRenewalOrderId: string | null;
   idempotent: boolean;
+  conflictWarnings?: Array<{ studentProfileId: string; conflictType: '1V1' | 'HOLD' }>;
 }
 
 export interface QuickBookAndOrderResult {
@@ -74,6 +77,17 @@ export interface QuickBookAndOrderResult {
   priceTierPoints: number;
   crossGroup: boolean;
   idempotent: boolean;
+}
+
+type StudentOverlap =
+  | { type: '1V1'; timeslotId: string; teacherId: string | null }
+  | { type: 'HOLD'; teacherId: string | null }
+  | { type: 'GROUP'; classId: string; teacherId: string | null };
+
+interface GroupConflictWarning {
+  studentProfileId: string;
+  type: '1V1' | 'HOLD';
+  teacherId: string | null;
 }
 
 function isPgUniqueViolation(err: unknown): boolean {
@@ -102,6 +116,7 @@ export class SchedulingEngineService {
   private readonly classSchedulePort?: ClassSchedulePort;
   private readonly orderDeductionPort?: OrderDeductionPort;
   private readonly scheduleHoldPort?: ScheduleHoldPort;
+  private readonly teacherOwnershipPort?: TeacherOwnershipQueryPort;
   private readonly notificationPort?: SchedulingNotificationPort;
   private readonly now: () => number;
 
@@ -120,6 +135,7 @@ export class SchedulingEngineService {
     this.classSchedulePort = deps.classSchedulePort;
     this.orderDeductionPort = deps.orderDeductionPort;
     this.scheduleHoldPort = deps.scheduleHoldPort;
+    this.teacherOwnershipPort = deps.teacherOwnershipPort;
     this.notificationPort = deps.notificationPort;
     this.now = deps.now ?? (() => Date.now());
   }
@@ -189,19 +205,28 @@ export class SchedulingEngineService {
     minDate: string,
     maxDate: string,
     client?: PoolClient
-  ): Promise<'1V1' | 'HOLD' | 'GROUP' | null> {
-    const has1v1 = await this.timeslotMapper.hasStudent1v1Conflict(studentId, checkKeys, client);
-    if (has1v1) {
-      return '1V1';
-    }
-
-    const hasHold = await this.occupancyMapper.hasStudent1v1HoldConflict(
+  ): Promise<StudentOverlap | null> {
+    const conflicts = await this.timeslotMapper.findStudent1v1Conflicts(
       studentId,
       checkKeys,
       client
     );
-    if (hasHold) {
-      return 'HOLD';
+    if (conflicts.length > 0) {
+      const first = conflicts[0];
+      return {
+        type: '1V1',
+        timeslotId: first.id,
+        teacherId: first.currentTeacherId ?? first.originalTeacherId ?? null,
+      };
+    }
+
+    const holds = await this.occupancyMapper.findStudentHoldConflicts(
+      studentId,
+      checkKeys,
+      client
+    );
+    if (holds.length > 0) {
+      return { type: 'HOLD', teacherId: holds[0].teacherId };
     }
 
     const activeClassIds = await this.classStudentMapper.listActiveClassIdsByStudent(
@@ -224,7 +249,11 @@ export class SchedulingEngineService {
         const secondHm = TimeSlotClock.slotIndexToHm(TimeSlotClock.hmToSlotIndex(g.slotStartAt) + 1);
         const secondKey = `${g.lessonDate}|${secondHm}`;
         if (reqSet.has(firstKey) || reqSet.has(secondKey)) {
-          return 'GROUP';
+          return {
+            type: 'GROUP',
+            classId: g.classId ?? '',
+            teacherId: g.currentTeacherId ?? g.originalTeacherId ?? null,
+          };
         }
       }
     }
@@ -251,35 +280,149 @@ export class SchedulingEngineService {
     );
 
     for (const sid of studentIds) {
-      const conflict = await this.checkSingleStudentOverlap(
+      const overlap = await this.checkSingleStudentOverlap(
         sid,
         checkKeys,
         minDate,
         maxDate,
         client
       );
-      if (conflict === '1V1') {
+      if (overlap === null) {
+        continue;
+      }
+      if (overlap.type === '1V1') {
         throw new ApiError(
           'Student already has a scheduled 1v1 lesson in the requested slot',
           409,
           'SLOT_CONFLICT_DETECTED'
         );
       }
-      if (conflict === 'HOLD') {
+      if (overlap.type === 'HOLD') {
         throw new ApiError(
           'Student has an active renewal hold in the requested slot',
           409,
           'SLOT_CONFLICT_DETECTED'
         );
       }
-      if (conflict === 'GROUP') {
-        throw new ApiError(
-          'Student has an overlapping group class lesson in the requested slot',
-          409,
-          'SLOT_CONFLICT_DETECTED'
+      throw new ApiError(
+        'Student has an overlapping group class lesson in the requested slot',
+        409,
+        'SLOT_CONFLICT_DETECTED'
+      );
+    }
+  }
+
+  private async collectGroupConflictWarnings(
+    studentIds: string[],
+    expandedSlots: ExpandedSlot30m[],
+    client: PoolClient
+  ): Promise<GroupConflictWarning[]> {
+    const checkKeys = expandedSlots.map((s) => ({
+      lessonDate: s.lessonDate,
+      slotStartAt: s.slotStartAt,
+    }));
+    const minDate = expandedSlots.reduce(
+      (min, s) => (s.lessonDate < min ? s.lessonDate : min),
+      expandedSlots[0].lessonDate
+    );
+    const maxDate = expandedSlots.reduce(
+      (max, s) => (s.lessonDate > max ? s.lessonDate : max),
+      expandedSlots[0].lessonDate
+    );
+    const warnings: GroupConflictWarning[] = [];
+
+    for (const sid of studentIds) {
+      // Group-vs-group overlap must still block the whole batch.
+      const activeClassIds = await this.classStudentMapper.listActiveClassIdsByStudent(
+        sid,
+        client
+      );
+      if (activeClassIds.length > 0) {
+        const reqSet = new Set(checkKeys.map((k) => `${k.lessonDate}|${k.slotStartAt}`));
+        const groupLessons = await this.timeslotMapper.findGroupLessonsByClassIdsInRange(
+          activeClassIds,
+          minDate,
+          maxDate,
+          client
         );
+        for (const g of groupLessons) {
+          if (!g.lessonDate || !g.slotStartAt) {
+            continue;
+          }
+          const firstKey = `${g.lessonDate}|${g.slotStartAt}`;
+          const secondHm = TimeSlotClock.slotIndexToHm(
+            TimeSlotClock.hmToSlotIndex(g.slotStartAt) + 1
+          );
+          const secondKey = `${g.lessonDate}|${secondHm}`;
+          if (reqSet.has(firstKey) || reqSet.has(secondKey)) {
+            throw new ApiError(
+              'Student has an overlapping group class lesson in the requested slot',
+              409,
+              'SLOT_CONFLICT_DETECTED'
+            );
+          }
+        }
+      }
+
+      // 1v1 overlap: allowed with a SCHEDULE_CONFLICT warning.
+      const conflicts = await this.timeslotMapper.findStudent1v1Conflicts(
+        sid,
+        checkKeys,
+        client
+      );
+      if (conflicts.length > 0) {
+        const first = conflicts[0];
+        warnings.push({
+          studentProfileId: sid,
+          type: '1V1',
+          teacherId: first.currentTeacherId ?? first.originalTeacherId ?? null,
+        });
+      }
+
+      // HOLD overlap: allowed with a SCHEDULE_CONFLICT warning.
+      const holds = await this.occupancyMapper.findStudentHoldConflicts(
+        sid,
+        checkKeys,
+        client
+      );
+      if (holds.length > 0) {
+        warnings.push({
+          studentProfileId: sid,
+          type: 'HOLD',
+          teacherId: holds[0].teacherId,
+        });
       }
     }
+
+    return warnings;
+  }
+
+  private async resolveConflictMonitorIds(
+    classMonitorProfileId: string | null,
+    warnings: GroupConflictWarning[]
+  ): Promise<string[]> {
+    const monitorIds = new Set<string>();
+    if (classMonitorProfileId) {
+      monitorIds.add(classMonitorProfileId);
+    }
+    if (this.teacherOwnershipPort) {
+      for (const warning of warnings) {
+        if (!warning.teacherId) {
+          continue;
+        }
+        try {
+          const ownership = await this.teacherOwnershipPort.getTeacherOwnership(
+            warning.teacherId
+          );
+          if (ownership.monitorProfileId) {
+            monitorIds.add(ownership.monitorProfileId);
+          }
+        } catch {
+          // Ownership resolution must never fail the committed scheduling transaction.
+        }
+      }
+    }
+    return Array.from(monitorIds);
   }
 
   async submitBatch(
@@ -470,6 +613,9 @@ export class SchedulingEngineService {
       `${a.lessonDate}|${a.slotStartAt}`.localeCompare(`${b.lessonDate}|${b.slotStartAt}`)
     );
 
+    let conflictWarnings: GroupConflictWarning[] = [];
+    let classMonitorProfileId: string | null = null;
+
     const txResult = await this.runTx(async (client) => {
       if (input.idempotencyKey) {
         const existingInTx = await this.scheduleBatchTaskMapper.findByIdempotencyKey(
@@ -526,6 +672,21 @@ export class SchedulingEngineService {
         if (!cls) {
           throw new ApiError('Group class not found', 404, 'CLASS_NOT_FOUND');
         }
+        if (cls.teacherProfileId !== input.teacherId) {
+          throw new ApiError(
+            'Group class teacher does not match the assigned teacher',
+            409,
+            'INVALID_TIMESLOT_STATE'
+          );
+        }
+        if (actor.role === 'MONITOR' && cls.monitorProfileId !== actor.monitorProfileId) {
+          throw new ApiError(
+            'Monitor cannot schedule group classes outside their own class',
+            403,
+            'FORBIDDEN_CROSS_MONITOR_ACTION'
+          );
+        }
+        classMonitorProfileId = cls.monitorProfileId;
         const members = await this.classStudentMapper.listByClassId(
           input.classId,
           ['ACTIVE'],
@@ -555,7 +716,15 @@ export class SchedulingEngineService {
       this.assertTeacherAvailableForSlots(allExpanded30m, overrides, teacherCtx);
 
       // 4. Student overlap checks (under student_profiles FOR UPDATE)
-      await this.assertStudentsNoOverlap(sortedStudentIds, allExpanded30m, client);
+      if (isGroup) {
+        conflictWarnings = await this.collectGroupConflictWarnings(
+          sortedStudentIds,
+          allExpanded30m,
+          client
+        );
+      } else {
+        await this.assertStudentsNoOverlap(sortedStudentIds, allExpanded30m, client);
+      }
 
       // 5. FIFO lock UNSCHEDULED timeslots
       const lockedTimeslots: TimeslotRecord[] = isGroup
@@ -706,6 +875,10 @@ export class SchedulingEngineService {
         slotIds: snapshots.map((s) => s.timeslotId),
         replacedRenewalOrderId,
         idempotent: false,
+        conflictWarnings: conflictWarnings.map((w) => ({
+          studentProfileId: w.studentProfileId,
+          conflictType: w.type,
+        })),
       };
     });
 
@@ -719,6 +892,27 @@ export class SchedulingEngineService {
         });
       } catch {
         // Post-commit notification must not fail committed scheduling transaction
+      }
+    }
+
+    if (!txResult.idempotent && conflictWarnings.length > 0 && this.notificationPort) {
+      try {
+        const notifyMonitorProfileIds = await this.resolveConflictMonitorIds(
+          classMonitorProfileId,
+          conflictWarnings
+        );
+        await this.notificationPort.notifyScheduleConflicts({
+          classId: input.classId!,
+          batchId: txResult.batchId,
+          actorAccountId: actor.accountId,
+          conflicts: conflictWarnings.map((w) => ({
+            studentProfileId: w.studentProfileId,
+            conflictType: w.type,
+          })),
+          notifyMonitorProfileIds,
+        });
+      } catch {
+        // Post-commit conflict notification must not fail committed scheduling transaction
       }
     }
 

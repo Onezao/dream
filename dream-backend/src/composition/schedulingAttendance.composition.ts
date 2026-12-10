@@ -171,6 +171,7 @@ export function createM3Services(deps: M3CompositionDeps): {
     teacherScheduleQueryPort: deps.teacherScheduleQueryPort,
     orderDeductionPort,
     classSchedulePort,
+    teacherOwnershipPort: attendanceOwnershipPort,
     notificationPort: schedulingNotificationPort,
   });
 

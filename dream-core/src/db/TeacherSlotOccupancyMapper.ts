@@ -307,6 +307,37 @@ export class TeacherSlotOccupancyMapper extends BaseMapper<TeacherSlotOccupancyR
     return Boolean(row);
   }
 
+  /**
+   * Returns matching RENEWAL_HOLD occupancies for a student against the requested
+   * (lessonDate, slotStartAt) pairs (same predicate as hasStudent1v1HoldConflict).
+   */
+  async findStudentHoldConflicts(
+    studentProfileId: string,
+    slots: Array<{ lessonDate: string; slotStartAt: string }>,
+    client?: PoolClient
+  ): Promise<TeacherSlotOccupancyRecord[]> {
+    if (slots.length === 0) {
+      return [];
+    }
+    const dates = slots.map((s) => s.lessonDate);
+    const starts = slots.map((s) => s.slotStartAt);
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName} o
+      JOIN UNNEST($2::date[], $3::time[]) AS req(lesson_date, slot_start_at)
+        ON o.lesson_date = req.lesson_date AND o.slot_start_at = req.slot_start_at
+      WHERE o.occupancy_kind = 'RENEWAL_HOLD'
+        AND o.hold_student_profile_id = $1
+      ORDER BY o.lesson_date ASC, o.slot_start_at ASC, o.id ASC;
+    `;
+    const rows = await this.executeQuery<TeacherSlotOccupancyRow>(
+      sql,
+      [studentProfileId, dates, starts],
+      client
+    );
+    return rows.map(mapRowToTeacherSlotOccupancyRecord);
+  }
+
   async insertOccupanciesStrict(
     inputs: CreateTeacherSlotOccupancyDbInput[],
     client: PoolClient

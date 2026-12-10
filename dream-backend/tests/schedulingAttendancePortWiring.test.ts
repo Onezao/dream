@@ -151,6 +151,9 @@ describe('createM3Services composition wiring', () => {
       expect(readPrivate(services.schedulingEngineService, 'classSchedulePort')).toBe(
         ports.classSchedulePort
       );
+      expect(readPrivate(services.schedulingEngineService, 'teacherOwnershipPort')).toBe(
+        ports.teacherOwnershipPort
+      );
       expect(readPrivate(services.schedulingEngineService, 'notificationPort')).toBe(
         ports.schedulingNotificationPort
       );
