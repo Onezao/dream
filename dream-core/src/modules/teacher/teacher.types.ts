@@ -254,6 +254,18 @@ export interface TeacherPricingQueryPort {
 }
 
 /**
+ * Query port for downstream modules (e.g. M2A) to read a teacher's effective
+ * price tier on a target UTC+8 date (YYYY-MM-DD).
+ */
+export interface TeacherEffectivePricingPort {
+  getEffectiveTierOnDate(
+    teacherId: string,
+    targetDateUtc8: string,
+    client?: PoolClient
+  ): Promise<{ priceTierId: string | null; pricePoints: number | null }>;
+}
+
+/**
  * Query port for downstream modules (e.g. M3A) to read a teacher's weekly availability template.
  */
 export interface TeacherAvailabilityQueryPort {

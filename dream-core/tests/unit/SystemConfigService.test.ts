@@ -219,4 +219,61 @@ describe('SystemConfigService (Unit Tests)', () => {
     expect(await service.getConfigValue<number>('parent_leave_cutoff_hours')).toBe(12);
     expect(mockConfigMapper.findAllActive).toHaveBeenCalledTimes(2);
   });
+
+  it('should accept a valid auto_renewal_urgent_remind_hours value (24-72) and persist it', async () => {
+    const existing = makeRecord({
+      id: 'cfg_rnwl_001',
+      configKey: 'auto_renewal_urgent_remind_hours',
+      valueJson: 48,
+    });
+    const updated = makeRecord({
+      id: 'cfg_rnwl_001',
+      configKey: 'auto_renewal_urgent_remind_hours',
+      valueJson: 60,
+      updatedBy: 'adm000000001',
+    });
+
+    mockConfigMapper.findByKey.mockResolvedValueOnce(existing);
+    mockConfigMapper.updateMutableValue.mockResolvedValueOnce(updated);
+
+    const res = await service.updateMutableConfig(
+      'auto_renewal_urgent_remind_hours',
+      60,
+      'Peak season',
+      'adm000000001',
+      'trace-rnwl-1'
+    );
+
+    expect(res.valueJson).toBe(60);
+    expect(mockConfigMapper.updateMutableValue).toHaveBeenCalledWith(
+      'auto_renewal_urgent_remind_hours',
+      60,
+      'adm000000001',
+      mockClient
+    );
+  });
+
+  it('should reject an out-of-range auto_renewal_urgent_remind_hours value with 400 VALIDATION_FAILED', async () => {
+    mockConfigMapper.findByKey.mockResolvedValueOnce(
+      makeRecord({
+        id: 'cfg_rnwl_001',
+        configKey: 'auto_renewal_urgent_remind_hours',
+        valueJson: 48,
+      })
+    );
+
+    await expect(
+      service.updateMutableConfig(
+        'auto_renewal_urgent_remind_hours',
+        100,
+        'Out of range',
+        'adm000000001'
+      )
+    ).rejects.toMatchObject({
+      statusCode: 400,
+      errorCode: 'VALIDATION_FAILED',
+    });
+
+    expect(mockDb.executeTx).not.toHaveBeenCalled();
+  });
 });

@@ -50,3 +50,9 @@ VALUES
     ('prfDev000004', 'wtbBG54vYqJT', 'en-US', 'America/New_York'),
     ('prfDev000005', 'gsi7l5krHhWM', 'zh-CN', 'Asia/Shanghai')
 ON CONFLICT (account_id) DO NOTHING;
+
+-- 6. 系统运营参数 (P0 mutable): 自动续费紧急提醒提前小时数 (24-72)
+INSERT INTO dream.system_configs (id, config_key, value_json, description, is_editable, is_locked_immutable)
+VALUES
+    ('cfg_rnwl_001', 'auto_renewal_urgent_remind_hours', '48'::jsonb, 'Auto-renewal urgent reminder lead hours (24-72)', TRUE, FALSE)
+ON CONFLICT (config_key) WHERE deleted_at IS NULL DO NOTHING;

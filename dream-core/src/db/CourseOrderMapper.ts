@@ -555,4 +555,231 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
       holderAccountId: row.holder_account_id,
     };
   }
+
+  /**
+   * Finds the latest non-cancelled auto-renewal order for a (target, cycleStart) pair.
+   */
+  async findAutoRenewalNonCancelled(
+    renewalTargetKey: string,
+    cycleStart: string,
+    client?: PoolClient
+  ): Promise<CourseOrderRecord | null> {
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE source = 'AUTO_RENEWAL'
+        AND renewal_target_key = $1
+        AND renewal_cycle_start = $2::date
+        AND status <> 'CANCELLED'
+      ORDER BY created_at DESC
+      LIMIT 1;
+    `;
+    const row = await this.executeQuerySingle<CourseOrderRow>(
+      sql,
+      [renewalTargetKey, cycleStart],
+      client
+    );
+    return row ? mapRowToCourseOrderRecord(row) : null;
+  }
+
+  /**
+   * Lists overdue PENDING_CONFIRM auto-renewal orders ordered by overdue_cancel_at ASC, id ASC.
+   * Defaults to 200 rows, capped at 500. Supports offset paging so a caller can sweep through
+   * the full overdue set without skipping proof-pending rows that stay PENDING_CONFIRM.
+   */
+  async listOverdueAutoRenewalPending(
+    nowUtc8: Date,
+    limit = 200,
+    offset = 0,
+    client?: PoolClient
+  ): Promise<CourseOrderRecord[]> {
+    const safeLimit = Math.min(Math.max(1, Math.floor(limit)), 500);
+    const safeOffset = Math.max(0, Math.floor(offset));
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE source = 'AUTO_RENEWAL'
+        AND status = 'PENDING_CONFIRM'
+        AND overdue_cancel_at <= $1
+      ORDER BY overdue_cancel_at ASC, id ASC
+      LIMIT $2 OFFSET $3;
+    `;
+    const rows = await this.executeQuery<CourseOrderRow>(
+      sql,
+      [nowUtc8, safeLimit, safeOffset],
+      client
+    );
+    return rows.map(mapRowToCourseOrderRecord);
+  }
+
+  /**
+   * Lists PENDING_CONFIRM auto-renewal orders whose overdue-cancel boundary falls strictly
+   * after `nowUtc8` and on or before `untilUtc8`, ordered by overdue_cancel_at ASC, id ASC.
+   * The open lower bound keeps past-due rows from starving the reminder scan. Defaults to
+   * 200 rows, capped at 1000.
+   */
+  async listPendingAutoRenewalBetween(
+    nowUtc8: Date,
+    untilUtc8: Date,
+    limit = 200,
+    client?: PoolClient
+  ): Promise<CourseOrderRecord[]> {
+    const safeLimit = Math.min(Math.max(1, Math.floor(limit)), 1000);
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE source = 'AUTO_RENEWAL'
+        AND status = 'PENDING_CONFIRM'
+        AND overdue_cancel_at > $1
+        AND overdue_cancel_at <= $2
+      ORDER BY overdue_cancel_at ASC, id ASC
+      LIMIT $3;
+    `;
+    const rows = await this.executeQuery<CourseOrderRow>(
+      sql,
+      [nowUtc8, untilUtc8, safeLimit],
+      client
+    );
+    return rows.map(mapRowToCourseOrderRecord);
+  }
+
+  /**
+   * Lists auto-renewal orders for a renewal target key, newest cycle first, capped by limit.
+   * Used by the overdue release sweep to detect two consecutive cancelled group cycles.
+   */
+  async listAutoRenewalByTarget(
+    renewalTargetKey: string,
+    limit: number,
+    client?: PoolClient
+  ): Promise<CourseOrderRecord[]> {
+    const safeLimit = Math.min(Math.max(1, Math.floor(limit)), 500);
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE source = 'AUTO_RENEWAL'
+        AND renewal_target_key = $1
+      ORDER BY renewal_cycle_start DESC, created_at DESC
+      LIMIT $2;
+    `;
+    const rows = await this.executeQuery<CourseOrderRow>(
+      sql,
+      [renewalTargetKey, safeLimit],
+      client
+    );
+    return rows.map(mapRowToCourseOrderRecord);
+  }
+
+  /**
+   * Idempotently inserts an AUTO_RENEWAL order keyed by the partial unique index
+   * `uq_course_orders_auto_renewal (renewal_target_key, renewal_cycle_start)`.
+   * Returns null (no row) when a non-cancelled order for the same target+cycle already
+   * exists, so callers must treat null as "skip, already created".
+   */
+  async createAutoRenewalOrderIdempotent(
+    data: CreateCourseOrderDbInput,
+    client: PoolClient
+  ): Promise<CourseOrderRecord | null> {
+    if (
+      data.source !== 'AUTO_RENEWAL' ||
+      !data.renewalTargetKey ||
+      !data.renewalCycleStart ||
+      !data.overdueCancelAt
+    ) {
+      throw new Error(
+        'createAutoRenewalOrderIdempotent requires source=AUTO_RENEWAL, renewalTargetKey, renewalCycleStart and overdueCancelAt'
+      );
+    }
+
+    const id = data.id || generateShortUuid();
+    const sql = `
+      INSERT INTO ${this.fullTableName} (
+        id,
+        order_kind,
+        source,
+        status,
+        student_profile_id,
+        parent_account_id,
+        class_id,
+        holder_account_id,
+        intended_teacher_profile_id,
+        has_extra_prep_fee,
+        total_lessons,
+        expected_points,
+        received_points,
+        force_submit_reason,
+        has_proof,
+        renewal_cycle_start,
+        renewal_target_key,
+        overdue_cancel_at,
+        hold_skip_reason,
+        linked_dissolved_class_id,
+        business_remark,
+        edit_version,
+        created_by,
+        created_at,
+        updated_at
+      ) VALUES (
+        $1, $2, 'AUTO_RENEWAL', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
+        $15, $16, $17, $18, $19, $20, 0, $21, NOW(), NOW()
+      )
+      ON CONFLICT (renewal_target_key, renewal_cycle_start)
+        WHERE source = 'AUTO_RENEWAL' AND status <> 'CANCELLED'
+        DO NOTHING
+      RETURNING *;
+    `;
+
+    const params: unknown[] = [
+      id,
+      data.orderKind,
+      data.status ?? 'PENDING_CONFIRM',
+      data.studentProfileId ?? null,
+      data.parentAccountId ?? null,
+      data.classId ?? null,
+      data.holderAccountId,
+      data.intendedTeacherProfileId ?? null,
+      data.hasExtraPrepFee ?? false,
+      data.totalLessons,
+      data.expectedPoints ?? null,
+      data.receivedPoints,
+      data.forceSubmitReason ?? null,
+      data.hasProof ?? false,
+      data.renewalCycleStart ?? null,
+      data.renewalTargetKey ?? null,
+      data.overdueCancelAt ?? null,
+      data.holdSkipReason ?? null,
+      data.linkedDissolvedClassId ?? null,
+      data.businessRemark ?? null,
+      data.createdBy,
+    ];
+
+    const row = await this.executeQuerySingle<CourseOrderRow>(sql, params, client);
+    return row ? mapRowToCourseOrderRecord(row) : null;
+  }
+
+  /**
+   * Writes back the overdue-cancel boundary and hold-skip reason onto an AUTO_RENEWAL
+   * PENDING_CONFIRM order (conditional update so concurrent release cannot clobber it).
+   */
+  async updateAutoRenewalBoundary(
+    orderId: string,
+    params: { overdueCancelAt: Date; holdSkipReason: string | null },
+    client: PoolClient
+  ): Promise<CourseOrderRecord | null> {
+    const sql = `
+      UPDATE ${this.fullTableName}
+      SET overdue_cancel_at = $2,
+          hold_skip_reason = $3,
+          updated_at = NOW()
+      WHERE id = $1
+        AND source = 'AUTO_RENEWAL'
+        AND status = 'PENDING_CONFIRM'
+      RETURNING *;
+    `;
+    const row = await this.executeQuerySingle<CourseOrderRow>(
+      sql,
+      [orderId, params.overdueCancelAt, params.holdSkipReason],
+      client
+    );
+    return row ? mapRowToCourseOrderRecord(row) : null;
+  }
 }

@@ -1,0 +1,163 @@
+/** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
+
+import type { DatabaseService } from '@topeetop/shared-core';
+import { CourseOrderMapper } from '../../db/CourseOrderMapper.js';
+import { SystemConfigService } from '../shared/SystemConfigService.js';
+import type {
+  AutoRenewalNotificationEvent,
+  AutoRenewalNotificationPort,
+  CourseOrderRecord,
+} from './orders.types.js';
+
+const MS_PER_HOUR = 3_600_000;
+const SCAN_WINDOW_HOURS = 72;
+const ONE_ON_ONE_REMIND_LEAD_HOURS = 24;
+const GROUP_EARLIEST_START_OFFSET_HOURS = 24;
+
+export interface RenewalReminderLogger {
+  warn(message: string, meta?: Record<string, unknown>): void;
+}
+
+export interface RenewalReminderServiceDeps {
+  db?: DatabaseService;
+  courseOrderMapper?: CourseOrderMapper;
+  systemConfigService?: SystemConfigService;
+  notificationPort?: AutoRenewalNotificationPort;
+  logger?: RenewalReminderLogger;
+  now?: () => number;
+}
+
+export interface SendRenewalRemindersResult {
+  remindedCount: number;
+}
+
+/**
+ * Read-only renewal reminder scanner.
+ *
+ * - 1v1 orders remind the holder once the order enters the T-24h window before
+ *   `overdue_cancel_at`.
+ * - Group orders remind the primary monitor once `now` reaches
+ *   `earliest reserved lesson start - auto_renewal_urgent_remind_hours`
+ *   (default 48h), where `earliest reserved lesson start = overdue_cancel_at + 24h`.
+ * - Proof-pending orders dispatch the urgent verification event instead once within the
+ *   configured `auto_renewal_urgent_remind_hours` lead before `overdue_cancel_at`, and
+ *   never count as a reminder.
+ *
+ * The service never mutates business data. Deduplication, Email routing and recipient
+ * selection are owned by the notification adapter; dispatch failures are logged and
+ * swallowed so a reminder failure cannot abort the scan.
+ */
+export class RenewalReminderService {
+  private readonly courseOrderMapper: CourseOrderMapper;
+  private readonly systemConfigService: SystemConfigService;
+  private readonly notificationPort?: AutoRenewalNotificationPort;
+  private readonly logger: RenewalReminderLogger;
+  private readonly now: () => number;
+
+  constructor(deps: RenewalReminderServiceDeps = {}) {
+    this.courseOrderMapper = deps.courseOrderMapper ?? new CourseOrderMapper(deps.db);
+    this.systemConfigService =
+      deps.systemConfigService ?? new SystemConfigService({ db: deps.db });
+    this.notificationPort = deps.notificationPort;
+    this.logger = deps.logger ?? {
+      warn: (message: string, meta?: Record<string, unknown>) => {
+        console.warn(message, meta ?? '');
+      },
+    };
+    this.now = deps.now ?? (() => Date.now());
+  }
+
+  /**
+   * Scans orders approaching their overdue-cancel boundary and dispatches reminder events.
+   * Returns the number of T-24h / group urgent-window reminders dispatched (proof-pending
+   * urgent events are not counted).
+   */
+  async sendT24hRenewalReminders(
+    nowUtc8: Date = new Date(this.now())
+  ): Promise<SendRenewalRemindersResult> {
+    const urgentRemindHours = await this.systemConfigService.getAutoRenewalUrgentRemindHours();
+    const scanUntil = new Date(nowUtc8.getTime() + SCAN_WINDOW_HOURS * MS_PER_HOUR);
+
+    const orders = await this.courseOrderMapper.listPendingAutoRenewalBetween(
+      nowUtc8,
+      scanUntil
+    );
+
+    let remindedCount = 0;
+    for (const order of orders) {
+      const overdueCancelAt = order.overdueCancelAt;
+      if (!overdueCancelAt) {
+        continue;
+      }
+
+      if (!order.renewalTargetKey) {
+        continue;
+      }
+
+      // Past the cancellation boundary the release service owns the order.
+      if (nowUtc8.getTime() >= overdueCancelAt.getTime()) {
+        continue;
+      }
+
+      if (order.hasProof) {
+        const urgentRemindAtMs =
+          overdueCancelAt.getTime() - urgentRemindHours * MS_PER_HOUR;
+        if (nowUtc8.getTime() >= urgentRemindAtMs) {
+          await this.dispatch(this.buildEvent(order, 'PROOF_PENDING_URGENT'));
+        }
+        continue;
+      }
+
+      if (order.orderKind === 'GROUP') {
+        const earliestStartMs =
+          overdueCancelAt.getTime() + GROUP_EARLIEST_START_OFFSET_HOURS * MS_PER_HOUR;
+        const remindAtMs = earliestStartMs - urgentRemindHours * MS_PER_HOUR;
+        if (nowUtc8.getTime() >= remindAtMs) {
+          await this.dispatch(this.buildEvent(order, 'GROUP_T48H_REMINDER'));
+          remindedCount += 1;
+        }
+        continue;
+      }
+
+      const remindAtMs = overdueCancelAt.getTime() - ONE_ON_ONE_REMIND_LEAD_HOURS * MS_PER_HOUR;
+      if (nowUtc8.getTime() >= remindAtMs) {
+        await this.dispatch(this.buildEvent(order, 'T24H_REMINDER'));
+        remindedCount += 1;
+      }
+    }
+
+    return { remindedCount };
+  }
+
+  private buildEvent(
+    order: CourseOrderRecord,
+    type: 'PROOF_PENDING_URGENT' | 'T24H_REMINDER' | 'GROUP_T48H_REMINDER'
+  ): AutoRenewalNotificationEvent {
+    return {
+      type,
+      orderId: order.id,
+      targetKey: order.renewalTargetKey ?? '',
+      kind: order.orderKind,
+      holderAccountId: order.holderAccountId,
+      parentAccountId: order.parentAccountId,
+      classId: order.classId,
+      overdueCancelAt: order.overdueCancelAt,
+      cycleStart: order.renewalCycleStart,
+    };
+  }
+
+  private async dispatch(event: AutoRenewalNotificationEvent): Promise<void> {
+    if (!this.notificationPort) {
+      return;
+    }
+    try {
+      await this.notificationPort.dispatchAfterCommit(event);
+    } catch (error) {
+      this.logger.warn('[RenewalReminder] notification dispatch failed', {
+        orderId: event.orderId,
+        type: event.type,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+}

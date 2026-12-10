@@ -14,6 +14,7 @@ export const P0_MUTABLE_CONFIG_SCHEMAS = {
   parent_leave_cutoff_hours: z.number().int().min(1).max(720),
   parent_reschedule_cutoff_hours: z.number().int().min(1).max(720),
   auto_renewal_overdue_cancel_hours: z.number().int().min(1).max(720),
+  auto_renewal_urgent_remind_hours: z.number().int().min(24).max(72),
   teacher_anomaly_alert_threshold: z.object({
     rollingDays: z.number().int().min(1).max(365),
     ratioLimit: z.number().gt(0).lte(1),
