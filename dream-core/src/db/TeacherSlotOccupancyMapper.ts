@@ -264,6 +264,24 @@ export class TeacherSlotOccupancyMapper extends BaseMapper<TeacherSlotOccupancyR
     return Boolean(row);
   }
 
+  /**
+   * Lists the active RENEWAL_HOLD occupancies reserved by a renewal order, in schedule order.
+   */
+  async listActiveHoldsByOrderId(
+    orderId: string,
+    client?: PoolClient
+  ): Promise<TeacherSlotOccupancyRecord[]> {
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE renewal_order_id = $1
+        AND occupancy_kind = 'RENEWAL_HOLD'
+      ORDER BY lesson_date ASC, slot_start_at ASC;
+    `;
+    const rows = await this.executeQuery<TeacherSlotOccupancyRow>(sql, [orderId], client);
+    return rows.map(mapRowToTeacherSlotOccupancyRecord);
+  }
+
   async lockHoldsByOrderId(
     orderId: string,
     client: PoolClient

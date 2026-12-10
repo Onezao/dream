@@ -19,6 +19,7 @@ import {
 import { parseApiFormError } from '../../utils/apiError';
 import { createControlledStudentPicker } from '../../utils/controlledStudentPicker';
 import StudentVerificationCard from '../../components/orders/StudentVerificationCard.vue';
+import RenewalOrderEditSheet from '../../components/orders/RenewalOrderEditSheet.vue';
 import {
   cancelOrder,
   confirmOrderPayment,
@@ -707,6 +708,66 @@ function goDetail(orderId: string): void {
   void router.push(`/orders/${orderId}`);
 }
 
+// Auto-renewal edit drawer entry points
+const showRenewalEditSheet = ref(false);
+const renewalEditOrderId = ref<string | null>(null);
+
+function isOrderHolder(order: CourseOrderDto): boolean {
+  return order.holderAccountId === authStore.userInfo?.id;
+}
+
+function canEditRenewalOrder(order: CourseOrderDto): boolean {
+  return (
+    isStaff.value &&
+    order.source === 'AUTO_RENEWAL' &&
+    order.status === 'PENDING_CONFIRM'
+  );
+}
+
+function renewalEditActionLabel(order: CourseOrderDto): string {
+  return isAdmin.value || isOrderHolder(order)
+    ? t('orders.renewalEditBtn')
+    : t('orders.renewalAdjustScheduleBtn');
+}
+
+function isCollaboratorRenewal(order: CourseOrderDto): boolean {
+  return (
+    isMonitor.value &&
+    !isAdmin.value &&
+    !isOrderHolder(order) &&
+    order.source === 'AUTO_RENEWAL' &&
+    order.status === 'PENDING_CONFIRM'
+  );
+}
+
+function openRenewalEdit(order: CourseOrderDto): void {
+  renewalEditOrderId.value = order.id;
+  showRenewalEditSheet.value = true;
+}
+
+function handleRenewalSheetClose(): void {
+  showRenewalEditSheet.value = false;
+}
+
+function handleRenewalSaved(): void {
+  void fetchOrders();
+}
+
+watch(
+  () => route.query.editOrderId,
+  (value) => {
+    const nextId = Array.isArray(value) ? value[0] : value;
+    if (typeof nextId !== 'string' || !nextId) return;
+    renewalEditOrderId.value = nextId;
+    showRenewalEditSheet.value = true;
+    // Clean the query after opening so a manual refresh does not reopen a stale drawer.
+    const nextQuery = { ...route.query };
+    delete nextQuery.editOrderId;
+    void router.replace({ query: nextQuery });
+  },
+  { immediate: true }
+);
+
 function goDeductions(): void {
   void router.push(isAdmin.value ? '/admin/deductions' : '/monitor/deductions');
 }
@@ -831,6 +892,12 @@ function goDeductions(): void {
                       {{ sourceLabel(order.source) }}
                     </span>
                     <span
+                      v-if="isCollaboratorRenewal(order)"
+                      class="inline-flex items-center rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[11px] font-bold text-indigo-700"
+                    >
+                      {{ t('orders.renewalCollaboratorBadge') }}
+                    </span>
+                    <span
                       :class="[
                         'inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold',
                         statusBadgeClass(order.status),
@@ -881,6 +948,16 @@ function goDeductions(): void {
                 </DreamButton>
                 <template v-if="isStaff && order.status === 'PENDING_CONFIRM'">
                   <DreamButton
+                    v-if="canEditRenewalOrder(order)"
+                    variant="compact-pill"
+                    tone="indigo"
+                    :disabled="isOffline"
+                    @click="openRenewalEdit(order)"
+                  >
+                    {{ renewalEditActionLabel(order) }}
+                  </DreamButton>
+                  <DreamButton
+                    v-if="isAdmin || isOrderHolder(order)"
                     variant="compact-pill"
                     tone="rose"
                     :disabled="isOffline"
@@ -889,6 +966,7 @@ function goDeductions(): void {
                     {{ t('orders.quickVoidBtn') }}
                   </DreamButton>
                   <DreamButton
+                    v-if="isAdmin || isOrderHolder(order)"
                     variant="compact-pill"
                     tone="amber"
                     :disabled="isOffline"
@@ -1331,5 +1409,12 @@ function goDeductions(): void {
         </div>
       </template>
     </DreamBottomSheet>
+
+    <RenewalOrderEditSheet
+      :order-id="renewalEditOrderId"
+      :open="showRenewalEditSheet"
+      @close="handleRenewalSheetClose"
+      @saved="handleRenewalSaved"
+    />
   </div>
 </template>

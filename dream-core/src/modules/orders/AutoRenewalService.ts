@@ -171,7 +171,8 @@ function buildResult(
 
 /**
  * Deterministically derives the next-cycle recurring slots from the lessons of
- * the current 4-week cycle (4-week majority vote, 2v2 tie-break, week fallback).
+ * the current 4-week cycle (multi-slot retention when any slot covers 3+ weeks,
+ * 2v2 tie-break, week fallback).
  */
 export function extractNextCycleSlots(params: {
   kind: 'ONE_ON_ONE' | 'GROUP';
@@ -266,18 +267,15 @@ export function extractNextCycleSlots(params: {
   );
 
   if (regularGroups.length > 0) {
-    const multiWeekGroups = regularGroups.filter(
+    const hasMultiWeekCoverage = regularGroups.some(
       (group) => group.weeks.size >= MULTI_SLOT_WEEK_COVERAGE
     );
 
     let selectedGroups: SlotGroup[];
-    if (multiWeekGroups.length > 0) {
-      const bestCoverage = Math.max(
-        ...multiWeekGroups.map((group) => group.weeks.size)
-      );
-      selectedGroups = multiWeekGroups
-        .filter((group) => group.weeks.size === bestCoverage)
-        .sort(compareSlotGroups);
+    if (hasMultiWeekCoverage) {
+      // At least one slot covers 3+ weeks: every regular slot (2+ weeks)
+      // belongs to the recurring pattern, so retain them all.
+      selectedGroups = [...regularGroups].sort(compareSlotGroups);
     } else {
       // Every regular group covers exactly 2 weeks: explicit 2v2 tie-break on
       // the later maximum week, then slotStartAt, then weekday.

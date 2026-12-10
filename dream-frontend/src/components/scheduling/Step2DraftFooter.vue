@@ -45,7 +45,7 @@
     </div>
 
     <!-- Deduction & Pool Line (Batch Mode) -->
-    <p v-if="isBatchMode && planResult" class="mb-1 text-[11px] font-semibold text-slate-700">
+    <p v-if="isBatchMode && planResult && !renewal" class="mb-1 text-[11px] font-semibold text-slate-700">
       {{
         planResult.remainingCount > 0
           ? t('calendar.step2.deductSummaryWithRemaining', {
@@ -72,7 +72,7 @@
 
     <!-- Bold Check Box -->
     <div
-      v-if="actualTotal > 0 && mode !== 'TEMP_1V1'"
+      v-if="actualTotal > 0 && mode !== 'TEMP_1V1' && !renewal"
       data-testid="step2-confirmation-box"
       class="mb-1.5 rounded-lg border border-indigo-200 bg-indigo-50/70 px-2 py-1.5"
     >
@@ -97,9 +97,24 @@
       {{ t('calendar.step2.holdReplacementNotice') }}
     </p>
 
+    <!-- Renewal Progress Line -->
+    <p
+      v-if="renewal"
+      data-testid="step2-renewal-summary"
+      class="mb-1.5 text-[11px] font-semibold text-slate-700"
+    >
+      {{
+        t('calendar.step2.renewalSelectedSummary', {
+          selected: renewal.selectedCount,
+          total: renewal.lessonCount,
+          remaining: renewal.remainingCount,
+        })
+      }}
+    </p>
+
     <!-- Blocking Error Box -->
     <p
-      v-if="submitError || (!blocking.canSubmit && blocking.isWarning)"
+      v-if="submitError || (!blocking.canSubmit && (blocking.isWarning || renewal))"
       data-testid="step2-blocking-warning"
       role="alert"
       class="mb-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-bold text-rose-700"
@@ -107,8 +122,35 @@
       {{ submitError || blocking.reason }}
     </p>
 
+    <!-- Renewal: Back + Confirm -->
+    <div v-if="renewal" class="flex gap-2">
+      <button
+        type="button"
+        data-testid="step2-renewal-back-btn"
+        class="h-11 flex-1 rounded-xl border border-slate-300 bg-white text-[13px] font-medium text-slate-800 transition hover:bg-slate-50 active:bg-slate-100"
+        @click="emit('cancel')"
+      >
+        {{ t('calendar.step2.renewalBackBtn') }}
+      </button>
+      <button
+        type="button"
+        data-testid="step2-renewal-confirm-btn"
+        :disabled="!blocking.canSubmit || submitting"
+        :class="[
+          'h-11 flex-[1.4] rounded-xl text-[13px] font-bold transition',
+          blocking.canSubmit && !submitting
+            ? 'bg-indigo-600 text-white hover:bg-indigo-700 active:scale-[0.99]'
+            : 'cursor-not-allowed bg-slate-200 text-slate-500',
+        ]"
+        @click="emit('submit')"
+      >
+        {{ renewalSubmitButtonLabel }}
+      </button>
+    </div>
+
     <!-- Full-Width Submit Button -->
     <button
+      v-else
       type="button"
       data-testid="step2-submit-btn"
       :disabled="!blocking.canSubmit || submitting"
@@ -153,6 +195,11 @@ const props = withDefaults(
     confirmationSummary: Step2ConfirmationSummary;
     submitting: boolean;
     submitError?: string;
+    renewal?: {
+      lessonCount: number;
+      selectedCount: number;
+      remainingCount: number;
+    };
   }>(),
   {
     submitError: '',
@@ -161,6 +208,7 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   submit: [];
+  cancel: [];
   'remove-makeup-slot': [slot: DraftSlotItem];
 }>();
 
@@ -204,6 +252,11 @@ function statusToneClass(status: Step2WeekPlanStatus): string {
       return 'text-emerald-700';
   }
 }
+
+const renewalSubmitButtonLabel = computed(() => {
+  if (props.submitting) return t('common.loading');
+  return t('calendar.step2.renewalConfirmBtn');
+});
 
 const submitButtonLabel = computed(() => {
   if (!props.blocking.canSubmit) {

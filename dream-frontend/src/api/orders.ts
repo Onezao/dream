@@ -98,6 +98,22 @@ export interface CreditDeductionOrderSliceDto {
   points: number;
 }
 
+export interface RenewalHoldDto {
+  lessonDate: string;
+  slotStartAt: string;
+  slotEndAt: string;
+  weekIndex: number;
+  weekday: number;
+  startSlot: number;
+  isGroupHold: boolean;
+}
+
+export interface OrderEditPermissionsDto {
+  canEditBilling: boolean;
+  canEditSchedule: boolean;
+  canChangeTeacher: boolean;
+}
+
 export interface OrderDetailDto {
   order: CourseOrderDto;
   items: CourseOrderItemDto[];
@@ -105,6 +121,8 @@ export interface OrderDetailDto {
   timeslots: TimeslotDto[];
   stateLogs: EntityStateLogDto[];
   deductionSlices: CreditDeductionOrderSliceDto[];
+  renewalHolds: RenewalHoldDto[];
+  permissions: OrderEditPermissionsDto;
 }
 
 export interface UnscheduledTimeslotGroupDto {
@@ -245,6 +263,40 @@ export async function addOrderProofs(
     {
       method: 'POST',
       body: JSON.stringify({ proofKeys }),
+    }
+  );
+  return res.data!;
+}
+
+export async function updateAutoRenewalOrder(
+  orderId: string,
+  payload: {
+    expectedEditVersion: number;
+    lessonCount: number;
+    receivedPoints: number;
+    teacherProfileId?: string;
+    holdSlots: Array<{ weekIndex: number; weekday: number; startSlot: number }>;
+    forceReason?: string;
+  }
+): Promise<CourseOrderDto> {
+  const res = await request<ApiResponse<CourseOrderDto>>(`${API_PREFIX}/orders/${orderId}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+  return res.data!;
+}
+
+export async function submitParentRenewalAction(
+  orderId: string,
+  payload:
+    | { action: 'REQUEST_ADJUST'; tags: string[]; note: string }
+    | { action: 'DECLINE_RENEWAL' }
+): Promise<CourseOrderDto> {
+  const res = await request<ApiResponse<CourseOrderDto>>(
+    `${API_PREFIX}/orders/${orderId}/renewal-action`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }
   );
   return res.data!;

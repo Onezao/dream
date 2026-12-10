@@ -7,7 +7,13 @@ import { Icon as TIcon } from 'tdesign-mobile-vue';
 import { useAuthStore } from '../../stores/auth';
 import { useProfileStore } from '../../stores/profile';
 import { usePageHeaderStore } from '../../stores/pageHeader';
-import { useCalendarStore, type CalendarViewKind, type DraftSlotItem } from '../../stores/calendar';
+import {
+  useCalendarStore,
+  type CalendarViewKind,
+  type DraftSlotItem,
+  type RenewalEditContext,
+} from '../../stores/calendar';
+import { useRenewalDraftStore } from '../../stores/renewalDraft';
 import {
   DreamBottomSheet,
   DreamButton,
@@ -33,7 +39,7 @@ import {
   type AvailabilityContextStudentDto,
   type SchedulingBatchMode,
 } from '../../api/scheduling';
-import { getStudentOrderVerificationSummary } from '../../api/orders';
+import { getOrderDetail, getStudentOrderVerificationSummary } from '../../api/orders';
 import { getPublicTeachers, listAdminTeachers, listMonitorTeachers } from '../../api/staff';
 import { listAdminStudents, listMonitorStudents, listParentStudents } from '../../api/students';
 import { listClasses } from '../../api/classesCourseware';
@@ -59,6 +65,7 @@ import {
   locateCycleWeekByOffset,
   resolveBatchCycleOffsetFromGrid,
   resolveBatchEntryCycle,
+  resolveCycleOffsetForDate,
   slotIndexToHm,
   type Step2WeekPlanStatus,
   type WeekPlanConflict,
@@ -77,6 +84,8 @@ const authStore = useAuthStore();
 const profileStore = useProfileStore();
 const pageHeaderStore = usePageHeaderStore();
 const calendarStore = useCalendarStore();
+const renewalDraftStore = useRenewalDraftStore();
+const renewalOrderOriginalTeacherId = ref<string | null>(null);
 
 const FAMILY_TAB_PATHS = new Set(['/parent/schedule', '/monitor/schedule', '/admin/schedule']);
 
@@ -182,6 +191,8 @@ const isBatchDraftMode = computed(
   () => calendarStore.draftMode === 'FIXED_4W' || calendarStore.draftMode === 'GROUP_4W'
 );
 const isTempDraftMode = computed(() => calendarStore.draftMode === 'TEMP_1V1');
+const isRenewalMode = computed(() => calendarStore.renewalContext !== null);
+const renewalOrderId = computed(() => calendarStore.renewalContext?.orderId ?? '');
 
 const activeContextStudents = computed(
   () => remoteContextStudents.value ?? contextStudents.value
@@ -343,6 +354,7 @@ const fourWeekPlanResult = computed(() => {
     todayUtc8: todayUtc8.value,
     locale: uiLocale.value,
     studentOccupiedKeys: calendarStore.studentOccupiedKeys,
+    renewalOrderId: renewalOrderId.value || undefined,
   });
 });
 
@@ -361,6 +373,7 @@ const step2VisibleRowsResult = computed(() => {
     isTempMode: isTempDraftMode.value,
     todayUtc8: todayUtc8.value,
     expandedGaps: expandedGaps.value,
+    renewalOrderId: renewalOrderId.value || undefined,
   });
 });
 
@@ -536,7 +549,8 @@ function step2CellBookable(lessonDate: string, slotStartAt: string): { ok: boole
     isClassDraftMode.value,
     isTempDraftMode.value,
     todayUtc8.value,
-    uiLocale.value
+    uiLocale.value,
+    renewalOrderId.value || undefined
   );
 }
 
@@ -563,6 +577,7 @@ function canSelectBatchSlotOrWarn(
     groupUnscheduledCount:
       mode === 'GROUP_4W' ? (selectedContextClass.value?.unscheduledCount ?? null) : null,
     slotsToAdd,
+    renewalLessonCount: calendarStore.renewalContext?.lessonCount,
   });
 
   if (!check.ok) {
@@ -867,6 +882,17 @@ const step2TotalSelectedCount = computed(() => {
   return 0;
 });
 
+const renewalFooterInfo = computed(() => {
+  const context = calendarStore.renewalContext;
+  if (!context) return undefined;
+  const selectedCount = step2TotalSelectedCount.value;
+  return {
+    lessonCount: context.lessonCount,
+    selectedCount,
+    remainingCount: Math.max(0, context.lessonCount - selectedCount),
+  };
+});
+
 const step2Blocking = computed(() =>
   evaluateStep2BlockingReason({
     mode: calendarStore.draftMode ?? 'TEMP_1V1',
@@ -879,10 +905,13 @@ const step2Blocking = computed(() =>
     templateSlotsCount: calendarStore.templateSlots.length,
     totalSelectedCount: step2TotalSelectedCount.value,
     locale: uiLocale.value,
+    renewalLessonCount: calendarStore.renewalContext?.lessonCount,
+    renewalOrderId: renewalOrderId.value || undefined,
   })
 );
 
 const step2HasHoldReplacement = computed(() => {
+  if (isRenewalMode.value) return false;
   if (calendarStore.draftMode !== 'FIXED_4W' || !fourWeekPlanResult.value) return false;
   for (const weekPlan of fourWeekPlanResult.value.weeks) {
     const wGrid = calendarStore.cycleGridsByWeek[weekPlan.weekIndex];
@@ -1001,6 +1030,7 @@ function resolveStep2BatchCycleOffset(): number {
 }
 
 async function handleStep2ModeSwitch(nextMode: SchedulingBatchMode): Promise<void> {
+  if (isRenewalMode.value) return;
   if (step2Role.value === 'parent' && nextMode !== 'TEMP_1V1') return;
   if (nextMode === 'FIXED_4W' && isMonitorCrossGroupTeacher.value) return;
   if (
@@ -1178,6 +1208,85 @@ async function handleConfirmTempDuration(count: 1 | 2 | 3 | 4): Promise<void> {
   }
 }
 
+function renewalOrdersPath(): string {
+  return authStore.hasAnyRole(['admin']) ? '/admin/orders' : '/monitor/orders';
+}
+
+function handleRenewalSubmit(): void {
+  const context = calendarStore.renewalContext;
+  if (!context) return;
+  const selectedCount = step2TotalSelectedCount.value;
+
+  if (selectedCount === 0) {
+    draftSubmitError.value = t('calendar.step2.renewalNoSelectionError');
+    return;
+  }
+  if (selectedCount > context.lessonCount) {
+    draftSubmitError.value = t('calendar.step2.renewalCountError', {
+      selected: selectedCount,
+      total: context.lessonCount,
+    });
+    return;
+  }
+
+  const slots = [1, 2, 3, 4].flatMap((weekIndex) =>
+    (fourWeekPlanResult.value?.plansByWeek[weekIndex]?.slots ?? []).map((slot) => ({
+      weekIndex,
+      weekday: getWeekdayIso(slot.lessonDate),
+      startSlot: hmToSlotIndex(slot.slotStartAt),
+    }))
+  );
+
+  const teacherChanged =
+    context.orderKind !== 'GROUP' &&
+    calendarStore.targetId !== renewalOrderOriginalTeacherId.value;
+
+  draftSubmitError.value = '';
+  calendarStore.error = '';
+  renewalDraftStore.setDraft({
+    orderId: context.orderId,
+    teacherProfileId:
+      context.orderKind === 'GROUP'
+        ? null
+        : teacherChanged
+          ? calendarStore.targetId
+          : null,
+    slots,
+    selectedCount,
+    updatedAt: Date.now(),
+  });
+  // Keep only the in-memory renewal hand-off; drop the calendar draft/context
+  // so a later normal draft cannot inherit renewal state.
+  calendarStore.clearDraft();
+  void router.push({
+    path: renewalOrdersPath(),
+    query: { editOrderId: context.orderId },
+  });
+}
+
+function handleRenewalBack(): void {
+  const context = calendarStore.renewalContext;
+  if (context) {
+    renewalDraftStore.clearDraft(context.orderId);
+  }
+  draftSubmitError.value = '';
+  calendarStore.clearDraft();
+  if (context) {
+    void router.push({
+      path: renewalOrdersPath(),
+      query: { editOrderId: context.orderId },
+    });
+  }
+}
+
+function handleFooterSubmit(): void {
+  if (isRenewalMode.value) {
+    handleRenewalSubmit();
+    return;
+  }
+  void handleSubmitDraftBatch();
+}
+
 async function handleSubmitDraftBatch(): Promise<void> {
   if (!calendarStore.draftMode || !step2Blocking.value.canSubmit) return;
 
@@ -1272,13 +1381,23 @@ watch(
     calendarStore.targetId,
     calendarStore.grid?.teacherMeta,
     calendarStore.draftFromAvailability,
+    calendarStore.renewalContext,
     teacherOriginReturnPath.value,
     studentOriginReturnPath.value,
     step2TeacherName.value,
     locale.value,
   ],
   () => {
-    if (
+    if (!isFamilyTabMode.value && isRenewalMode.value) {
+      pageHeaderStore.setOverride({
+        title: t('calendar.step2.renewalHeaderTitle', { name: step2TeacherName.value }),
+        showBack: true,
+        backLabel: t('calendar.step2.renewalBackBtn'),
+        hideBottomTabs: true,
+        rightBadge: t('calendar.step2.renewalBadge'),
+        onBack: handleRenewalBack,
+      });
+    } else if (
       !isFamilyTabMode.value &&
       calendarStore.draftMode &&
       calendarStore.viewKind === 'TEACHER'
@@ -1491,6 +1610,70 @@ function mapRouteDraftMode(qMode: string): SchedulingBatchMode | null {
   return null;
 }
 
+async function initRenewalCalendar(orderId: string): Promise<void> {
+  suppressGridWatch.value = true;
+  try {
+    const detail = await getOrderDetail(orderId);
+    const order = detail.order;
+    if (order.source !== 'AUTO_RENEWAL' || order.status !== 'PENDING_CONFIRM') {
+      calendarStore.clearDraft();
+      calendarStore.error = t('calendar.step2.renewalInvalidOrder');
+      return;
+    }
+
+    const qTeacher = typeof route.query.teacherId === 'string' ? route.query.teacherId : '';
+    const isGroup = order.orderKind === 'GROUP';
+    let originalTeacherId: string | null = order.intendedTeacherProfileId ?? null;
+
+    if (isGroup && order.classId) {
+      const classList = await listClasses().catch(() => []);
+      originalTeacherId =
+        classList.find((item) => item.id === order.classId)?.teacherProfileId ?? null;
+    }
+
+    // GROUP orders intentionally keep intendedTeacherProfileId NULL; the class
+    // lead teacher is the calendar target, never the classId itself.
+    const targetTeacherId = qTeacher || originalTeacherId || '';
+    renewalOrderOriginalTeacherId.value = originalTeacherId;
+
+    if (!targetTeacherId) {
+      calendarStore.clearDraft();
+      calendarStore.error = t('calendar.step2.renewalInvalidOrder');
+      return;
+    }
+
+    const cycleStart = order.renewalCycleStart ?? todayUtc8.value;
+    calendarStore.cycleOffset = resolveCycleOffsetForDate(cycleStart);
+    calendarStore.weekIndex = 1;
+
+    const context: RenewalEditContext = {
+      orderId: order.id,
+      orderKind: order.orderKind,
+      lessonCount: order.totalLessons,
+      expectedEditVersion: order.editVersion,
+      teacherProfileId: targetTeacherId,
+      studentProfileId: order.studentProfileId,
+      classId: order.classId,
+      cycleStart,
+      permissions: detail.permissions,
+    };
+    calendarStore.startRenewalDraft(context);
+
+    await calendarStore.fetchAllCycleWeeks(targetTeacherId, calendarStore.cycleOffset);
+
+    const teacherChanged = Boolean(qTeacher && qTeacher !== originalTeacherId);
+    if (!teacherChanged) {
+      calendarStore.preloadRenewalHolds(detail.renewalHolds);
+    }
+  } catch (err: unknown) {
+    calendarStore.clearDraft();
+    calendarStore.error = parseApiFormError(err).summary;
+  } finally {
+    await nextTick();
+    suppressGridWatch.value = false;
+  }
+}
+
 async function initCalendarView(): Promise<void> {
   expandedGaps.value = {};
   extraSelectedStudent.value = null;
@@ -1499,6 +1682,13 @@ async function initCalendarView(): Promise<void> {
     await authStore.fetchDreamContext().catch(() => null);
   }
   await loadOptions();
+
+  const qRenewalOrderId =
+    typeof route.query.renewalOrderId === 'string' ? route.query.renewalOrderId : '';
+  if (qRenewalOrderId) {
+    await initRenewalCalendar(qRenewalOrderId);
+    return;
+  }
 
   if (isFamilyTabMode.value) {
     calendarStore.clearDraft();
@@ -1654,6 +1844,8 @@ watch(
     route.query.studentProfileId,
     route.query.mode,
     route.query.weekOffset,
+    route.query.renewalOrderId,
+    route.query.classId,
   ],
   () => {
     void initCalendarView();
@@ -1745,8 +1937,32 @@ onMounted(() => {
       <!-- Step 2 Top Area (Draft Mode Only) -->
       <div v-if="isStep2Draft" data-testid="step2-top-area" class="space-y-1.5">
         <!-- 1. Object Context Bar -->
+        <div
+          v-if="isRenewalMode"
+          data-testid="step2-renewal-banner"
+          class="flex items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50/60 px-2.5 py-1.5"
+        >
+          <span class="flex min-w-0 items-center gap-1.5">
+            <span class="shrink-0 rounded bg-indigo-600 px-1.5 py-0.5 text-[11px] font-bold text-white">
+              {{ t('calendar.step2.renewalBadge') }}
+            </span>
+            <span class="truncate text-[12px] font-semibold text-indigo-900">
+              {{
+                t('calendar.step2.renewalSelectedSummary', {
+                  selected: step2TotalSelectedCount,
+                  total: calendarStore.renewalContext?.lessonCount ?? 0,
+                  remaining: Math.max(
+                    0,
+                    (calendarStore.renewalContext?.lessonCount ?? 0) - step2TotalSelectedCount
+                  ),
+                })
+              }}
+            </span>
+          </span>
+        </div>
+
         <button
-          v-if="selectedContextStudent"
+          v-if="!isRenewalMode && selectedContextStudent"
           type="button"
           data-testid="step2-context-bar-student"
           class="flex w-full items-center justify-between gap-2 rounded-xl border border-slate-300 bg-slate-50/70 px-2.5 py-1.5 text-left transition hover:bg-slate-100"
@@ -1777,7 +1993,7 @@ onMounted(() => {
         </button>
 
         <button
-          v-else-if="selectedContextClass"
+          v-else-if="!isRenewalMode && selectedContextClass"
           type="button"
           data-testid="step2-context-bar-class"
           :class="[
@@ -1813,7 +2029,7 @@ onMounted(() => {
         </button>
 
         <button
-          v-else
+          v-else-if="!isRenewalMode"
           type="button"
           data-testid="step2-context-bar-empty"
           class="flex w-full items-center justify-between gap-2 rounded-xl border border-dashed border-amber-300 bg-amber-50/50 px-2.5 py-1.5 text-left transition hover:bg-amber-50"
@@ -1829,7 +2045,7 @@ onMounted(() => {
 
         <!-- 2. Mode Switch & Only Available Toggle & Draft Badge & Rules -->
         <div class="flex flex-wrap items-center justify-between gap-1.5">
-          <div class="inline-flex rounded-lg bg-slate-100 p-0.5">
+          <div v-if="!isRenewalMode" class="inline-flex rounded-lg bg-slate-100 p-0.5">
             <template v-if="selectedContextClass && step2Role !== 'parent'">
               <button
                 type="button"
@@ -1941,6 +2157,7 @@ onMounted(() => {
         >
           <div class="mb-1 flex items-center justify-between gap-1">
             <button
+              v-if="!isRenewalMode"
               type="button"
               data-testid="step2-prev-cycle-btn"
               class="inline-flex h-6 items-center gap-0.5 rounded-md px-1.5 text-[11px] font-semibold text-slate-600 hover:bg-white"
@@ -1953,6 +2170,7 @@ onMounted(() => {
               {{ step2CycleShortRangeText || cycleDateRangeText }}
             </span>
             <button
+              v-if="!isRenewalMode"
               type="button"
               data-testid="step2-next-cycle-btn"
               class="inline-flex h-6 items-center gap-0.5 rounded-md px-1.5 text-[11px] font-semibold text-slate-600 hover:bg-white"
@@ -2319,19 +2537,26 @@ onMounted(() => {
                         <button
                           v-else-if="
                             day.cells[slotTime].color === 'RENEWAL_HOLD' &&
-                            !day.cells[slotTime].isGroupHold &&
-                            calendarStore.draftMode === 'FIXED_4W' &&
                             step2CellBookable(day.lessonDate, slotTime).ok
                           "
                           type="button"
                           :data-testid="`step2-cell-${day.lessonDate}-${slotTime}`"
                           :class="[
-                            'flex h-[24px] w-full items-center justify-center rounded-md border border-dashed border-amber-400 bg-amber-50/70 text-[10px] font-bold text-amber-800 transition hover:bg-amber-100',
+                            'flex w-full items-center justify-center rounded-md border border-dashed border-amber-400 bg-amber-50/70 text-[10px] font-bold text-amber-800 transition hover:bg-amber-100',
+                            isClassDraftMode
+                              ? 'absolute inset-x-0.5 top-0.5 z-10 h-[54px]'
+                              : 'h-[24px]',
                             isFlashSlot(day.lessonDate, slotTime) ? 'animate-pulse ring-2 ring-emerald-500' : '',
                           ]"
                           @click="handleCellClick(day.cells[slotTime], day.weekday)"
                         >
-                          {{ t('calendar.step2.cellHoldPrefix') }}{{ resolveCellLabel(day.cells[slotTime]).slice(0, 2) }}
+                          {{
+                            isRenewalMode &&
+                            day.cells[slotTime].orderId === renewalOrderId
+                              ? t('calendar.step2.renewalHoldOwnTag')
+                              : t('calendar.step2.cellHoldPrefix') +
+                                resolveCellLabel(day.cells[slotTime]).slice(0, 2)
+                          }}
                         </button>
 
                         <div
@@ -2449,7 +2674,9 @@ onMounted(() => {
           :confirmation-summary="step2ConfirmationSummary"
           :submitting="draftSubmitting"
           :submit-error="draftSubmitError"
-          @submit="handleSubmitDraftBatch"
+          :renewal="renewalFooterInfo"
+          @submit="handleFooterSubmit"
+          @cancel="handleRenewalBack"
           @remove-makeup-slot="(s) => calendarStore.toggleMakeupSlot(s.lessonDate, s.slotStartAt)"
         />
       </div>

@@ -1469,6 +1469,338 @@ describe('ScheduleHoldService', () => {
     );
     expect(classSchedulePort.syncFirstScheduledAt).toHaveBeenCalledWith(client, 'cls_1');
   });
+
+  describe('swapHolds', () => {
+    interface SwapServiceOptions {
+      timeslotMapper?: Record<string, unknown>;
+      occupancyMapper?: Record<string, unknown>;
+      slotOverrideMapper?: Record<string, unknown>;
+      studentProfileMapper?: Record<string, unknown>;
+      classStudentMapper?: Record<string, unknown>;
+      conflictChecker?: Record<string, unknown>;
+    }
+
+    function makeSwapService(options: SwapServiceOptions = {}) {
+      const timeslotMapper = {
+        findStudent1v1Conflicts: jest.fn().mockResolvedValue([]),
+        findGroupLessonsByClassIdsInRange: jest.fn().mockResolvedValue([]),
+        ...options.timeslotMapper,
+      };
+      const occupancyMapper = {
+        deleteByOrderId: jest.fn().mockResolvedValue(2),
+        findStudentHoldConflicts: jest.fn().mockResolvedValue([]),
+        tryInsertHoldOccupancies: jest
+          .fn()
+          .mockImplementation(async (inputs: Array<{ lessonDate: string; slotStartAt: string }>) =>
+            inputs.map((input, idx) => ({
+              id: `occ_new_${idx}`,
+              lessonDate: input.lessonDate,
+              slotStartAt: input.slotStartAt,
+            }))
+          ),
+        ...options.occupancyMapper,
+      };
+      const slotOverrideMapper = {
+        lockByTeacherSlots: jest.fn().mockResolvedValue([]),
+        ...options.slotOverrideMapper,
+      };
+      const studentProfileMapper = {
+        findByIdForUpdate: jest.fn().mockImplementation(async (id: string) => ({ id })),
+        ...options.studentProfileMapper,
+      };
+      const classStudentMapper = {
+        listByClassId: jest.fn().mockResolvedValue([]),
+        listActiveClassIdsByStudent: jest.fn().mockResolvedValue([]),
+        ...options.classStudentMapper,
+      };
+      const conflictChecker = options.conflictChecker
+        ? ({
+            assertNoOverlap: jest.fn().mockResolvedValue(undefined),
+            assertNoGroupOverlap: jest.fn().mockResolvedValue(undefined),
+            ...options.conflictChecker,
+          } as never)
+        : undefined;
+
+      const service = new ScheduleHoldService({
+        timeslotMapper: timeslotMapper as never,
+        occupancyMapper: occupancyMapper as never,
+        slotOverrideMapper: slotOverrideMapper as never,
+        studentProfileMapper: studentProfileMapper as never,
+        classStudentMapper: classStudentMapper as never,
+        conflictChecker,
+      });
+      return {
+        service,
+        timeslotMapper,
+        occupancyMapper,
+        slotOverrideMapper,
+        studentProfileMapper,
+        classStudentMapper,
+        conflictChecker: conflictChecker as unknown as {
+          assertNoOverlap: jest.Mock;
+          assertNoGroupOverlap: jest.Mock;
+        },
+      };
+    }
+
+    const oneOnOneParams = {
+      orderId: 'ord_ren',
+      slotKind: 'ONE_ON_ONE' as const,
+      teacherId: 'tch_1',
+      studentProfileId: 'stu_1',
+      nextCycleStartUtc8: '2026-12-07',
+      slots: [{ weekday: 1, startSlot: 36, weekIndex: 1 }],
+      reason: 'RENEWAL_RESCHEDULE',
+    };
+
+    it('locks the student first, then releases the old 1v1 HOLD, checks, and inserts', async () => {
+      const { client } = createFakeDb();
+      const { service, occupancyMapper, studentProfileMapper, conflictChecker } = makeSwapService({
+        conflictChecker: {},
+      });
+
+      const res = await service.swapHolds(client, oneOnOneParams);
+
+      expect(res.skippedWeeks).toEqual([]);
+      expect(res.reservedSlots).toEqual([
+        {
+          weekIndex: 1,
+          weekday: 1,
+          startSlot: 36,
+          lessonStartAtUtc8: TimeSlotClock.computeSlot30m('2026-12-07', '18:00').lessonStartAt,
+        },
+      ]);
+
+      expect(occupancyMapper.deleteByOrderId).toHaveBeenCalledWith('ord_ren', client);
+      expect(studentProfileMapper.findByIdForUpdate).toHaveBeenCalledWith('stu_1', client);
+      expect(conflictChecker.assertNoOverlap).toHaveBeenCalledWith(
+        ['stu_1'],
+        [
+          expect.objectContaining({
+            lessonDate: '2026-12-07',
+            slotStartAt: '18:00',
+            slotEndAt: '18:30',
+          }),
+        ],
+        client
+      );
+      expect(occupancyMapper.tryInsertHoldOccupancies).toHaveBeenCalledWith(
+        [
+          expect.objectContaining({
+            teacherId: 'tch_1',
+            lessonDate: '2026-12-07',
+            slotStartAt: '18:00',
+            occupancyKind: 'RENEWAL_HOLD',
+            renewalOrderId: 'ord_ren',
+            holdStudentProfileId: 'stu_1',
+            holdClassId: null,
+          }),
+        ],
+        client
+      );
+
+      const releaseOrder = occupancyMapper.deleteByOrderId.mock.invocationCallOrder[0];
+      const lockOrder = studentProfileMapper.findByIdForUpdate.mock.invocationCallOrder[0];
+      const checkOrder = conflictChecker.assertNoOverlap.mock.invocationCallOrder[0];
+      const insertOrder = occupancyMapper.tryInsertHoldOccupancies.mock.invocationCallOrder[0];
+      expect(lockOrder).toBeLessThan(releaseOrder);
+      expect(releaseOrder).toBeLessThan(checkOrder);
+      expect(checkOrder).toBeLessThan(insertOrder);
+    });
+
+    it('throws SLOT_CONFLICT_DETECTED when the student already has a 1v1 lesson', async () => {
+      const { client } = createFakeDb();
+      const { service, occupancyMapper } = makeSwapService({
+        timeslotMapper: {
+          findStudent1v1Conflicts: jest
+            .fn()
+            .mockResolvedValue([makeTimeslot({ id: 'ts_busy', actualStudentProfileId: 'stu_1' })]),
+        },
+      });
+
+      await expect(service.swapHolds(client, oneOnOneParams)).rejects.toMatchObject({
+        statusCode: 409,
+        errorCode: 'SLOT_CONFLICT_DETECTED',
+      });
+      expect(occupancyMapper.deleteByOrderId).toHaveBeenCalledWith('ord_ren', client);
+      expect(occupancyMapper.tryInsertHoldOccupancies).not.toHaveBeenCalled();
+    });
+
+    it('throws SLOT_CONFLICT_DETECTED when another order holds the same student slot', async () => {
+      const { client } = createFakeDb();
+      const { service, occupancyMapper } = makeSwapService({
+        occupancyMapper: {
+          findStudentHoldConflicts: jest.fn().mockResolvedValue([{ teacherId: 'tch_2' }]),
+        },
+      });
+
+      await expect(service.swapHolds(client, oneOnOneParams)).rejects.toMatchObject({
+        statusCode: 409,
+        errorCode: 'SLOT_CONFLICT_DETECTED',
+      });
+      expect(occupancyMapper.tryInsertHoldOccupancies).not.toHaveBeenCalled();
+    });
+
+    it('throws SLOT_CONFLICT_DETECTED when the teacher slot is locked by an override', async () => {
+      const { client } = createFakeDb();
+      const { service, occupancyMapper } = makeSwapService({
+        slotOverrideMapper: {
+          lockByTeacherSlots: jest.fn().mockResolvedValue([
+            {
+              lessonDate: '2026-12-07',
+              slotStartAt: '18:00',
+              overrideType: 'LOCKED_UNAVAILABLE',
+            },
+          ]),
+        },
+        conflictChecker: {},
+      });
+
+      await expect(service.swapHolds(client, oneOnOneParams)).rejects.toMatchObject({
+        statusCode: 409,
+        errorCode: 'SLOT_CONFLICT_DETECTED',
+      });
+      expect(occupancyMapper.tryInsertHoldOccupancies).not.toHaveBeenCalled();
+    });
+
+    it('locks sorted, deduped group students and reserves both 30m halves per group slot', async () => {
+      const { client } = createFakeDb();
+      const { service, occupancyMapper, studentProfileMapper, classStudentMapper } = makeSwapService({
+        classStudentMapper: {
+          listByClassId: jest.fn().mockResolvedValue([
+            { studentProfileId: 'stu_b' },
+            { studentProfileId: 'stu_a' },
+            { studentProfileId: 'stu_b' },
+          ]),
+        },
+        conflictChecker: {},
+      });
+
+      const res = await service.swapHolds(client, {
+        orderId: 'ord_grp',
+        slotKind: 'GROUP',
+        teacherId: 'tch_1',
+        classId: 'cls_1',
+        nextCycleStartUtc8: '2026-12-07',
+        slots: [{ weekday: 1, startSlot: 36, weekIndex: 1 }],
+        reason: 'RENEWAL_RESCHEDULE',
+      });
+
+      expect(classStudentMapper.listByClassId).toHaveBeenCalledWith('cls_1', ['ACTIVE'], client);
+      expect(studentProfileMapper.findByIdForUpdate.mock.calls.map((call) => call[0])).toEqual([
+        'stu_a',
+        'stu_b',
+      ]);
+      expect(occupancyMapper.tryInsertHoldOccupancies).toHaveBeenCalledWith(
+        [
+          expect.objectContaining({ lessonDate: '2026-12-07', slotStartAt: '18:00' }),
+          expect.objectContaining({ lessonDate: '2026-12-07', slotStartAt: '18:30' }),
+        ],
+        client
+      );
+      expect(res.reservedSlots).toHaveLength(1);
+    });
+
+    it('group swap throws SLOT_CONFLICT_DETECTED on group-vs-group student overlap', async () => {
+      const { client } = createFakeDb();
+      const { service, occupancyMapper } = makeSwapService({
+        classStudentMapper: {
+          listByClassId: jest.fn().mockResolvedValue([{ studentProfileId: 'stu_a' }]),
+          listActiveClassIdsByStudent: jest.fn().mockResolvedValue(['cls_other']),
+        },
+        timeslotMapper: {
+          findGroupLessonsByClassIdsInRange: jest.fn().mockResolvedValue([
+            { lessonDate: '2026-12-07', slotStartAt: '09:00', classId: 'cls_other' },
+          ]),
+        },
+      });
+
+      await expect(
+        service.swapHolds(client, {
+          orderId: 'ord_grp',
+          slotKind: 'GROUP',
+          teacherId: 'tch_1',
+          classId: 'cls_1',
+          nextCycleStartUtc8: '2026-12-07',
+          slots: [{ weekday: 1, startSlot: 18, weekIndex: 1 }],
+          reason: 'RENEWAL_RESCHEDULE',
+        })
+      ).rejects.toMatchObject({ statusCode: 409, errorCode: 'SLOT_CONFLICT_DETECTED' });
+      expect(occupancyMapper.tryInsertHoldOccupancies).not.toHaveBeenCalled();
+    });
+
+    it('group swap allows an overlapping 1v1 lesson (M3D arbitration)', async () => {
+      const { client } = createFakeDb();
+      const { service, occupancyMapper } = makeSwapService({
+        classStudentMapper: {
+          listByClassId: jest.fn().mockResolvedValue([{ studentProfileId: 'stu_a' }]),
+        },
+        timeslotMapper: {
+          findStudent1v1Conflicts: jest
+            .fn()
+            .mockResolvedValue([makeTimeslot({ id: 'ts_1v1', actualStudentProfileId: 'stu_a' })]),
+        },
+      });
+
+      await expect(
+        service.swapHolds(client, {
+          orderId: 'ord_grp',
+          slotKind: 'GROUP',
+          teacherId: 'tch_1',
+          classId: 'cls_1',
+          nextCycleStartUtc8: '2026-12-07',
+          slots: [{ weekday: 1, startSlot: 36, weekIndex: 1 }],
+          reason: 'RENEWAL_RESCHEDULE',
+        })
+      ).resolves.toMatchObject({ skippedWeeks: [] });
+      expect(occupancyMapper.tryInsertHoldOccupancies).toHaveBeenCalledTimes(1);
+    });
+
+    it('rejects missing studentProfileId, missing classId, empty slots, and missing student profiles', async () => {
+      const { client } = createFakeDb();
+
+      const { service: emptySlotsService, occupancyMapper: emptySlotsOccupancy } =
+        makeSwapService({ conflictChecker: {} });
+      await expect(
+        emptySlotsService.swapHolds(client, { ...oneOnOneParams, slots: [] })
+      ).rejects.toMatchObject({
+        message: 'At least one slot is required for hold swap',
+        statusCode: 400,
+        errorCode: 'VALIDATION_FAILED',
+      });
+      expect(emptySlotsOccupancy.deleteByOrderId).not.toHaveBeenCalled();
+
+      const { service: oneOnOneService } = makeSwapService({ conflictChecker: {} });
+      await expect(
+        oneOnOneService.swapHolds(client, { ...oneOnOneParams, studentProfileId: null })
+      ).rejects.toMatchObject({ statusCode: 400, errorCode: 'VALIDATION_FAILED' });
+
+      const { service: groupService } = makeSwapService({ conflictChecker: {} });
+      await expect(
+        groupService.swapHolds(client, {
+          orderId: 'ord_grp',
+          slotKind: 'GROUP',
+          teacherId: 'tch_1',
+          classId: null,
+          nextCycleStartUtc8: '2026-12-07',
+          slots: [{ weekday: 1, startSlot: 36, weekIndex: 1 }],
+          reason: 'RENEWAL_RESCHEDULE',
+        })
+      ).rejects.toMatchObject({ statusCode: 400, errorCode: 'VALIDATION_FAILED' });
+
+      const { service: missingStudentService } = makeSwapService({
+        studentProfileMapper: { findByIdForUpdate: jest.fn().mockResolvedValue(null) },
+        conflictChecker: {},
+      });
+      await expect(
+        missingStudentService.swapHolds(client, oneOnOneParams)
+      ).rejects.toMatchObject({
+        message: 'Student profile not found',
+        statusCode: 404,
+        errorCode: 'STUDENT_NOT_FOUND',
+      });
+    });
+  });
 });
 
 describe('SchedulingEngineService', () => {

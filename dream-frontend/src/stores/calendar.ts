@@ -15,8 +15,13 @@ import {
   checkCellBookable,
   computeFourWeekPlans,
   getWeekdayIso,
+  slotIndexToHm,
   type TemplateSlotPattern,
 } from '../utils/schedulingStep2';
+import {
+  groupRenewalHoldsByWeek,
+  type RenewalHold,
+} from '../utils/renewalSchedule';
 
 export type CalendarViewKind = 'TEACHER' | 'STUDENT' | 'GROUP_CLASS';
 export type WeekDraftState = 'TEMPLATE' | 'FOLLOW_TEMPLATE' | 'ADJUSTED' | 'CONFLICT_PENDING';
@@ -24,6 +29,22 @@ export type WeekDraftState = 'TEMPLATE' | 'FOLLOW_TEMPLATE' | 'ADJUSTED' | 'CONF
 export interface DraftSlotItem {
   lessonDate: string;
   slotStartAt: string;
+}
+
+export interface RenewalEditContext {
+  orderId: string;
+  orderKind: 'ONE_ON_ONE' | 'GROUP';
+  lessonCount: number;
+  expectedEditVersion: number;
+  teacherProfileId: string | null;
+  studentProfileId: string | null;
+  classId: string | null;
+  cycleStart: string;
+  permissions: {
+    canEditBilling: boolean;
+    canEditSchedule: boolean;
+    canChangeTeacher: boolean;
+  };
 }
 
 // Student-week calendars emit GRAY_OFF for free slots (CalendarGridService fallback).
@@ -54,6 +75,7 @@ export const useCalendarStore = defineStore('calendar', () => {
   const draftPriceTier = ref<number | undefined>(undefined);
   const draftFromAvailability = ref(false);
   const onlyAvailable = ref(true);
+  const renewalContext = ref<RenewalEditContext | null>(null);
 
   const cycleGridsByWeek = ref<Record<number, CalendarWeekGridDto>>({});
   const templateSlots = ref<TemplateSlotPattern[]>([]);
@@ -94,6 +116,7 @@ export const useCalendarStore = defineStore('calendar', () => {
         isBatchMode: true,
         todayUtc8,
         studentOccupiedKeys: studentOccupiedKeys.value,
+        renewalOrderId: renewalContext.value?.orderId,
       });
 
       draftSlotsByWeek.value = {
@@ -290,6 +313,7 @@ export const useCalendarStore = defineStore('calendar', () => {
     priceTierPoints?: number;
     fromAvailability?: boolean;
   }): void {
+    renewalContext.value = null;
     const nextStudentId = params.studentProfileId ?? '';
     if (nextStudentId !== draftStudentId.value) {
       studentConflictLoadSeq += 1;
@@ -313,6 +337,64 @@ export const useCalendarStore = defineStore('calendar', () => {
       4: 'FOLLOW_TEMPLATE',
     };
     draftSlotsByWeek.value = { 1: [], 2: [], 3: [], 4: [] };
+  }
+
+  function startRenewalDraft(context: RenewalEditContext): void {
+    startDraft({
+      mode: context.orderKind === 'GROUP' ? 'GROUP_4W' : 'FIXED_4W',
+      studentProfileId: context.studentProfileId ?? undefined,
+      classId: context.classId ?? undefined,
+    });
+    renewalContext.value = {
+      ...context,
+      permissions: { ...context.permissions },
+    };
+    if (context.teacherProfileId) {
+      viewKind.value = 'TEACHER';
+      targetId.value = context.teacherProfileId;
+    }
+  }
+
+  /**
+   * Seeds the four-week draft from the renewal order's own HOLDs. Week 1
+   * becomes the template; a later week whose pattern differs (including an
+   * empty week) is marked adjusted with its exact HOLD slots.
+   */
+  function preloadRenewalHolds(holds: readonly RenewalHold[]): void {
+    const groups = groupRenewalHoldsByWeek(holds);
+
+    const week1 = groups[1].map((hold) => ({
+      weekday: hold.weekday,
+      slotStartAt: slotIndexToHm(hold.startSlot),
+    }));
+    const templateKeys = new Set(
+      week1.map((slot) => `${slot.weekday}|${slot.slotStartAt}`)
+    );
+
+    const nextAdjusted: Record<number, boolean> = { 2: false, 3: false, 4: false };
+    const nextManual: Record<number, DraftSlotItem[]> = { 2: [], 3: [], 4: [] };
+
+    for (const week of [2, 3, 4] as const) {
+      const weekSlots = groups[week].map((hold) => ({
+        lessonDate: hold.lessonDate,
+        slotStartAt: slotIndexToHm(hold.startSlot),
+      }));
+      const weekKeys = new Set(
+        groups[week].map((hold) => `${hold.weekday}|${slotIndexToHm(hold.startSlot)}`)
+      );
+      const matchesTemplate =
+        weekKeys.size === templateKeys.size &&
+        [...weekKeys].every((key) => templateKeys.has(key));
+      if (!matchesTemplate) {
+        nextAdjusted[week] = true;
+        nextManual[week] = weekSlots;
+      }
+    }
+
+    templateSlots.value = week1;
+    weekAdjusted.value = nextAdjusted;
+    weekManualSlots.value = nextManual;
+    syncDraftDerivedState();
   }
 
   function toggleTemplateSlot(weekday: number, slotStartAt: string): void {
@@ -462,7 +544,17 @@ export const useCalendarStore = defineStore('calendar', () => {
         const wGrid = cycleGridsByWeek.value[w];
         if (!wGrid) continue;
         cleanedManual[w] = (cleanedManual[w] ?? []).filter(
-          (s) => checkCellBookable(wGrid, s.lessonDate, s.slotStartAt, isClass, false, todayUtc8).ok
+          (s) =>
+            checkCellBookable(
+              wGrid,
+              s.lessonDate,
+              s.slotStartAt,
+              isClass,
+              false,
+              todayUtc8,
+              'zh',
+              renewalContext.value?.orderId
+            ).ok
         );
       }
       weekManualSlots.value = cleanedManual;
@@ -475,7 +567,16 @@ export const useCalendarStore = defineStore('calendar', () => {
         selectedMakeupSlots.value = selectedMakeupSlots.value.filter((s) => {
           const inGrid = activeGrid.days.some((d) => d.lessonDate === s.lessonDate);
           if (!inGrid) return true;
-          return checkCellBookable(activeGrid, s.lessonDate, s.slotStartAt, true, false, todayUtc8).ok;
+          return checkCellBookable(
+            activeGrid,
+            s.lessonDate,
+            s.slotStartAt,
+            true,
+            false,
+            todayUtc8,
+            'zh',
+            renewalContext.value?.orderId
+          ).ok;
         });
         syncDraftDerivedState(todayUtc8);
       }
@@ -490,6 +591,7 @@ export const useCalendarStore = defineStore('calendar', () => {
     draftClassId.value = '';
     draftPriceTier.value = undefined;
     draftFromAvailability.value = false;
+    renewalContext.value = null;
     templateSlots.value = [];
     weekAdjusted.value = { 2: false, 3: false, 4: false };
     weekManualSlots.value = { 2: [], 3: [], 4: [] };
@@ -524,6 +626,7 @@ export const useCalendarStore = defineStore('calendar', () => {
     draftPriceTier,
     draftFromAvailability,
     onlyAvailable,
+    renewalContext,
     cycleGridsByWeek,
     templateSlots,
     weekAdjusted,
@@ -538,6 +641,8 @@ export const useCalendarStore = defineStore('calendar', () => {
     loadStudentConflicts,
     clearStudentConflicts,
     startDraft,
+    startRenewalDraft,
+    preloadRenewalHolds,
     toggleTemplateSlot,
     toggleWeekManualSlot,
     toggleMakeupSlot,
