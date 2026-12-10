@@ -40,6 +40,8 @@ const CROSS_GROUP_RESCUE_WINDOW_MS = 3 * MS_PER_HOUR;
 const ADJACENT_CLASS_MAX_GAP_MINUTES = 30;
 const SUMMARY_PREVIEW_MAX_LENGTH = 40;
 const GLOBAL_CYCLE_ANCHOR_CONFIG_KEY = 'global_4week_anchor_monday';
+const CAN_LEAVE_MIN_SECONDS = 24 * 60 * 60;
+const CAN_RESCHEDULE_MIN_SECONDS = 3 * 60 * 60;
 
 const DEFAULT_POLICY_SUMMARY: PolicySummaryDto = {
   about: {
@@ -412,8 +414,15 @@ export class WorkspaceHomeService {
         accountHasPaidOrder: raw.accountHasPaidOrder,
         teacherClassinQrKey: raw.accountHasPaidOrder ? selected.teacherClassinQrKey : null,
         monitorWechatQrKey: selected.monitorWechatQrKey,
-        canLeave: isGroup ? false : (selected.canLeave ?? true),
-        canReschedule: isGroup ? false : (selected.canReschedule ?? true),
+        monitorProfileId: selected.monitorProfileId ?? null,
+        canLeave:
+          !isGroup &&
+          selected.countdownSeconds >= CAN_LEAVE_MIN_SECONDS &&
+          (selected.canLeave ?? true),
+        canReschedule:
+          !isGroup &&
+          selected.countdownSeconds >= CAN_RESCHEDULE_MIN_SECONDS &&
+          (selected.canReschedule ?? true),
       };
     }
 

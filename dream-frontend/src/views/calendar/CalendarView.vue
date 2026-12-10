@@ -2565,6 +2565,11 @@ onMounted(() => {
           :is-staff="isStaff && !isFamilyTabMode"
           :is-read-only="Boolean(selectedCell.isReadOnly)"
           :student-options="studentOptions"
+          :leave-state="selectedCell.leaveState ?? 'NONE'"
+          :ticket-id="selectedCell.ticketId ?? null"
+          :monitor-profile-id="selectedCell.monitorProfileId ?? null"
+          :monitor-wechat-qr-key="selectedCell.monitorWechatQrKey ?? null"
+          :monitor-name="selectedCell.monitorDisplayName ?? null"
           @done="handleM3bDone"
           @error="(msg) => (modalError = msg)"
         />

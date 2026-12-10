@@ -9,6 +9,7 @@ import {
 import { AttendanceAnomalyMapper } from '../../db/AttendanceAnomalyMapper.js';
 import { EntityStateLogMapper } from '../../db/EntityStateLogMapper.js';
 import { OperationRecordMapper } from '../../db/OperationRecordMapper.js';
+import { StudentProfileMapper } from '../../db/StudentProfileMapper.js';
 import {
   type SubstitutionAttribution,
   SubstitutionTicketMapper,
@@ -61,6 +62,7 @@ export interface SubstitutionServiceDeps {
   attendanceAnomalyMapper?: AttendanceAnomalyMapper;
   operationRecordMapper?: OperationRecordMapper;
   entityStateLogMapper?: EntityStateLogMapper;
+  studentProfileMapper?: StudentProfileMapper;
   candidateTeacherPoolPort?: CandidateTeacherPoolPort;
   teacherPricingQueryPort?: AttendanceTeacherPricingQueryPort;
   teacherOwnershipPort?: TeacherOwnershipQueryPort;
@@ -96,6 +98,7 @@ export class SubstitutionService {
   private readonly attendanceAnomalyMapper: AttendanceAnomalyMapper;
   private readonly operationRecordMapper: OperationRecordMapper;
   private readonly entityStateLogMapper: EntityStateLogMapper;
+  private readonly studentProfileMapper: StudentProfileMapper;
   private readonly candidateTeacherPoolPort?: CandidateTeacherPoolPort;
   private readonly teacherPricingQueryPort?: AttendanceTeacherPricingQueryPort;
   private readonly teacherOwnershipPort?: TeacherOwnershipQueryPort;
@@ -117,6 +120,7 @@ export class SubstitutionService {
       deps.attendanceAnomalyMapper ?? new AttendanceAnomalyMapper(this.db);
     this.operationRecordMapper = deps.operationRecordMapper ?? new OperationRecordMapper(this.db);
     this.entityStateLogMapper = deps.entityStateLogMapper ?? new EntityStateLogMapper(this.db);
+    this.studentProfileMapper = deps.studentProfileMapper ?? new StudentProfileMapper(this.db);
     this.candidateTeacherPoolPort = deps.candidateTeacherPoolPort;
     this.teacherPricingQueryPort = deps.teacherPricingQueryPort;
     this.teacherOwnershipPort = deps.teacherOwnershipPort;
@@ -302,6 +306,26 @@ export class SubstitutionService {
               'Parents cannot switch teachers within 3 hours of lesson start',
               403,
               'PARENT_MOVE_UNDER_3H'
+            );
+          }
+          const targetStudentId = ts.actualStudentProfileId ?? ts.studentProfileId;
+          if (!targetStudentId) {
+            throw new ApiError(
+              'Student profile does not belong to current parent',
+              403,
+              'FORBIDDEN'
+            );
+          }
+          const owned = await this.studentProfileMapper.isOwnedByAccount(
+            targetStudentId,
+            actor.accountId,
+            client
+          );
+          if (!owned) {
+            throw new ApiError(
+              'Student profile does not belong to current parent',
+              403,
+              'FORBIDDEN'
             );
           }
         }
@@ -1112,6 +1136,156 @@ export class SubstitutionService {
       resultingTicketStatus: txResult.resultingTicketStatus,
       resultingLeaveState: txResult.resultingLeaveState,
     };
+  }
+
+  /**
+   * Releases a teacher-leave PENDING_REASSIGN 1v1 lesson back to the unscheduled pool for
+   * parents (ownership-checked) or monitors/admins (cross-monitor rescue guard).
+   */
+  async releasePendingTimeslotForParent(
+    rawInput: { timeslotId: string; reason?: string },
+    actor: AttendanceActorContext
+  ): Promise<{ timeslotId: string; ticketId: string }> {
+    const now = this.now();
+
+    const txResult = await this.runTx(async (client) => {
+      const ts = await this.timeslotMapper.findByIdForUpdate(rawInput.timeslotId, client);
+      if (
+        !ts ||
+        ts.slotKind !== 'ONE_ON_ONE' ||
+        ts.status !== 'SCHEDULED' ||
+        ts.leaveState !== 'PENDING_REASSIGN'
+      ) {
+        throw new ApiError(
+          'Timeslot is not in a valid pending reassignment state',
+          409,
+          'INVALID_TIMESLOT_STATE'
+        );
+      }
+
+      const ownerMonitorId = await this.resolveOwnerMonitorId(ts, client);
+      let isCrossGroupRescue = false;
+
+      if (actor.role === 'PARENT') {
+        const targetStudentId = ts.actualStudentProfileId ?? ts.studentProfileId;
+        if (!targetStudentId) {
+          throw new ApiError('Student profile does not belong to current parent', 403, 'FORBIDDEN');
+        }
+        const owned = await this.studentProfileMapper.isOwnedByAccount(
+          targetStudentId,
+          actor.accountId,
+          client
+        );
+        if (!owned) {
+          throw new ApiError('Student profile does not belong to current parent', 403, 'FORBIDDEN');
+        }
+      } else if (actor.role === 'MONITOR' || actor.role === 'ADMIN') {
+        const guard = CrossMonitorRescueGuard.evaluate({
+          actor,
+          action: 'RETURN_UNSCHEDULED_UNDER_3H',
+          ownerMonitorProfileId: ownerMonitorId,
+          timeslots: [ts],
+          now,
+        });
+        isCrossGroupRescue = guard.isCrossGroupRescue;
+      } else {
+        throw new ApiError('Teachers cannot release pending lessons', 403, 'FORBIDDEN');
+      }
+
+      const activeTicket = await this.substitutionTicketMapper.findActiveByTimeslotIdForUpdate(
+        ts.id,
+        client
+      );
+      if (!activeTicket || activeTicket.status !== 'PENDING_ASSIGN') {
+        throw new ApiError(
+          'Substitution ticket is not in PENDING_ASSIGN state',
+          409,
+          'INVALID_TICKET_STATE'
+        );
+      }
+
+      await this.occupancyMapper.deleteByTimeslotId(ts.id, client);
+
+      const unscheduled = await this.timeslotMapper.unscheduleToPool(ts.id, client);
+      if (!unscheduled) {
+        throw new ApiError('Timeslot is not in a valid scheduled state', 409, 'INVALID_TIMESLOT_STATE');
+      }
+
+      await this.substitutionTicketMapper.markCancelled(
+        {
+          id: activeTicket.id,
+          cancelCode: 'RETURNED_OR_MOVED',
+          cancelReason: rawInput.reason ?? 'Parent returned pending lesson',
+          handledBy: actor.accountId,
+          handledByName: actor.accountName ?? actor.accountId,
+        },
+        client
+      );
+
+      await this.releaseLeaveLocksForTimeslots([ts.id], client);
+
+      const releaseReason = rawInput.reason ?? 'Parent returned pending lesson';
+      await this.entityStateLogMapper.append(
+        {
+          entityType: 'SUBSTITUTION_TICKET',
+          entityId: activeTicket.id,
+          fromStatus: 'PENDING_ASSIGN',
+          toStatus: 'CANCELLED',
+          actorAccountId: actor.accountId,
+          reason: releaseReason,
+          contextJson: { timeslotId: ts.id, cancelCode: 'RETURNED_OR_MOVED' },
+        },
+        client
+      );
+      await this.entityStateLogMapper.append(
+        {
+          entityType: 'TIMESLOT',
+          entityId: ts.id,
+          fromStatus: 'SCHEDULED',
+          toStatus: 'UNSCHEDULED',
+          actorAccountId: actor.accountId,
+          reason: releaseReason,
+        },
+        client
+      );
+
+      await this.operationRecordMapper.append(
+        {
+          operatorId: actor.accountId,
+          operatorName: actor.accountName ?? actor.accountId,
+          operatorRole: actor.role,
+          actionType: 'PARENT_PENDING_RELEASE',
+          targetSummary: `Timeslot ${ts.id}`,
+          detailSummary: `Released pending lesson ${ts.id} back to pool`,
+          responsibleTeacherId: ts.originalTeacherId,
+          isUnder3h: ts.lessonStartAt ? computeHoursBeforeStart(ts.lessonStartAt, now) < 3 : false,
+          isCrossGroupRescue,
+          reason: releaseReason,
+          contextJson: { timeslotId: ts.id, ticketId: activeTicket.id },
+        },
+        client
+      );
+
+      return {
+        timeslotId: ts.id,
+        ticketId: activeTicket.id,
+        isCrossGroupRescue,
+        ownerMonitorId,
+      };
+    });
+
+    if (this.notificationPort) {
+      await this.notificationPort.dispatchAfterCommit({
+        eventType: 'PARENT_PENDING_RELEASE',
+        actorAccountId: actor.accountId,
+        timeslotIds: [txResult.timeslotId],
+        isCrossGroupRescue: txResult.isCrossGroupRescue,
+        origOwnerMonitorId: txResult.ownerMonitorId,
+        payload: { ticketId: txResult.ticketId },
+      });
+    }
+
+    return { timeslotId: txResult.timeslotId, ticketId: txResult.ticketId };
   }
 
   /**

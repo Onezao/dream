@@ -161,4 +161,11 @@ export class SubstitutionController {
     );
     reply.status(200).send(result);
   };
+
+  releasePendingTimeslot = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    const actor = this.buildActor(request);
+    const body = request.body as { timeslotId: string; reason?: string };
+    const result = await this.substitutionService.releasePendingTimeslotForParent(body, actor);
+    reply.status(200).send(result);
+  };
 }

@@ -205,6 +205,9 @@ export interface CalendarGridCellDto {
   isGroupHold?: boolean;
   isReadOnly?: boolean;
   subRole?: 'ORIGINAL' | 'COVER' | null;
+  monitorProfileId?: string | null;
+  monitorWechatQrKey?: string | null;
+  ticketId?: string | null;
 }
 
 export interface FoldedGapDto {

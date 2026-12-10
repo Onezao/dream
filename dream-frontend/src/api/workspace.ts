@@ -53,6 +53,7 @@ export interface ParentHomeFeedCourseCardDto {
   accountHasPaidOrder: boolean;
   teacherClassinQrKey: string | null;
   monitorWechatQrKey: string | null;
+  monitorProfileId: string | null;
   canLeave: boolean;
   canReschedule: boolean;
   classMemberCount?: number;

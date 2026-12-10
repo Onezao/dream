@@ -13,6 +13,7 @@ import {
   changeStudent,
   markAttendanceException,
   moveSameTeacher,
+  releasePendingTimeslot,
   resumeTeacherLeave,
   submitOneOnOneLeave,
   submitTeacherLeave,
@@ -20,11 +21,14 @@ import {
   type Under3hDisposition,
 } from '../../api/attendance';
 import {
+  assignSubstitutionTicket,
   executeOneStepSubstitution,
   getSubstitutionCandidates,
   type CandidateTeacherRankedItem,
 } from '../../api/substitution';
+import MonitorContactSheet from '../workspace/MonitorContactSheet.vue';
 import { parseApiFormError } from '../../utils/apiError';
+import { resolveParentLessonActions } from '../../utils/parentLessonActions';
 
 const props = defineProps<{
   timeslotId?: string | null;
@@ -38,6 +42,11 @@ const props = defineProps<{
   isStaff?: boolean;
   isReadOnly?: boolean;
   studentOptions?: DreamSelectOption[];
+  leaveState?: 'NONE' | 'PENDING_REASSIGN' | null;
+  ticketId?: string | null;
+  monitorProfileId?: string | null;
+  monitorWechatQrKey?: string | null;
+  monitorName?: string | null;
 }>();
 
 const emit = defineEmits<{
@@ -54,7 +63,8 @@ type ActivePanel =
   | 'CHANGE_STUDENT'
   | 'TEACHER_LEAVE'
   | 'ONE_STEP_SUB'
-  | 'ATTENDANCE';
+  | 'ATTENDANCE'
+  | 'PARENT_SWITCH_TEACHER';
 
 const activePanel = ref<ActivePanel>('NONE');
 const submitting = ref(false);
@@ -81,6 +91,33 @@ const hoursToStart = computed<number | null>(() => {
 
 const isWithin3hKnown = computed(() => hoursToStart.value !== null && hoursToStart.value < 3);
 const showUnder3hRadio = computed(() => hoursToStart.value === null || hoursToStart.value < 3);
+
+// Parent self-service thresholds & monitor QR
+const parentContactVisible = ref(false);
+const parentCandidates = ref<CandidateTeacherRankedItem[]>([]);
+const parentCandidatesLoaded = ref(false);
+const parentCandidatesError = ref(false);
+const parentSelectedSubTeacherId = ref('');
+const parentLoadingCandidates = ref(false);
+const parentReturnConfirmVisible = ref(false);
+let parentCandidatesRequestToken = 0;
+
+const isPendingParentLesson = computed(
+  () => props.leaveState === 'PENDING_REASSIGN' && Boolean(props.ticketId)
+);
+
+const parentActions = computed(() =>
+  resolveParentLessonActions({
+    hoursToStart: hoursToStart.value,
+    isGroup: Boolean(props.isGroup),
+    leaveState: props.leaveState ?? 'NONE',
+    hasPendingTicket: Boolean(props.ticketId),
+  })
+);
+
+const sameTierParentCandidates = computed(() =>
+  parentCandidates.value.filter((candidate) => candidate.tierDelta === 0)
+);
 
 // Teacher batch leave
 const batchLeaveSlots = ref('');
@@ -116,6 +153,14 @@ watch(
     candidates.value = [];
     selectedSubTeacherId.value = '';
     highTierConfirmVisible.value = false;
+    parentContactVisible.value = false;
+    parentCandidates.value = [];
+    parentCandidatesLoaded.value = false;
+    parentCandidatesError.value = false;
+    parentSelectedSubTeacherId.value = '';
+    parentLoadingCandidates.value = false;
+    parentCandidatesRequestToken += 1;
+    parentReturnConfirmVisible.value = false;
   },
   { immediate: true }
 );
@@ -259,6 +304,68 @@ async function loadSubCandidates(): Promise<void> {
   }
 }
 
+async function loadParentCandidates(): Promise<void> {
+  if (!props.timeslotId) return;
+  const token = (parentCandidatesRequestToken += 1);
+  parentLoadingCandidates.value = true;
+  parentCandidatesLoaded.value = false;
+  parentCandidatesError.value = false;
+  parentSelectedSubTeacherId.value = '';
+  emit('error', '');
+  try {
+    const res = await getSubstitutionCandidates({ timeslotIds: [props.timeslotId] });
+    if (token !== parentCandidatesRequestToken) return;
+    parentCandidates.value = res.candidates;
+    parentCandidatesLoaded.value = true;
+  } catch (err: unknown) {
+    if (token !== parentCandidatesRequestToken) return;
+    parentCandidatesError.value = true;
+    emit('error', parseApiFormError(err).summary);
+  } finally {
+    if (token === parentCandidatesRequestToken) {
+      parentLoadingCandidates.value = false;
+    }
+  }
+}
+
+function openParentSwitchPanel(): void {
+  if (!parentActions.value.canSwitchTeacher) return;
+  emit('error', '');
+  activePanel.value = 'PARENT_SWITCH_TEACHER';
+  void loadParentCandidates();
+}
+
+async function handleParentSwitchTeacher(): Promise<void> {
+  if (!props.ticketId || !parentSelectedSubTeacherId.value) return;
+  submitting.value = true;
+  emit('error', '');
+  try {
+    await assignSubstitutionTicket(props.ticketId, {
+      subTeacherId: parentSelectedSubTeacherId.value,
+    });
+    emit('done');
+  } catch (err: unknown) {
+    emit('error', parseApiFormError(err).summary);
+  } finally {
+    submitting.value = false;
+  }
+}
+
+async function handleParentReturnPending(): Promise<void> {
+  if (!props.timeslotId) return;
+  submitting.value = true;
+  emit('error', '');
+  try {
+    await releasePendingTimeslot({ timeslotId: props.timeslotId });
+    parentReturnConfirmVisible.value = false;
+    emit('done');
+  } catch (err: unknown) {
+    emit('error', parseApiFormError(err).summary);
+  } finally {
+    submitting.value = false;
+  }
+}
+
 async function submitOneStepSub(skipHighTierCheck = false): Promise<void> {
   if (!props.timeslotId) return;
   if (
@@ -311,8 +418,103 @@ async function handleAttendanceMark(action: AttendanceExceptionAction): Promise<
 <template>
   <div v-if="!isReadOnly" class="space-y-2 border-t border-slate-200 pt-3">
     <div class="grid grid-cols-2 gap-2">
+      <template v-if="isParentOnly && timeslotId">
+        <template v-if="isGroup">
+          <div
+            v-if="parentActions.showMonitorContact"
+            class="col-span-2 space-y-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2"
+          >
+            <p class="text-[12px] font-medium leading-relaxed text-amber-900">
+              {{ t('m3b.drawer.groupContactHint') }}
+            </p>
+            <DreamButton
+              variant="compact-pill"
+              tone="amber"
+              @click="parentContactVisible = true"
+            >
+              {{ t('m3b.drawer.monitorContact') }}
+            </DreamButton>
+          </div>
+        </template>
+
+        <template v-else-if="isPendingParentLesson">
+          <DreamButton
+            variant="secondary"
+            size="sm"
+            :disabled="!parentActions.canSwitchTeacher"
+            @click="openParentSwitchPanel"
+          >
+            {{ t('m3b.drawer.pendingSwitchTeacher') }}
+          </DreamButton>
+
+          <DreamButton
+            variant="secondary"
+            size="sm"
+            :disabled="!parentActions.canReturnPending"
+            @click="parentReturnConfirmVisible = true"
+          >
+            {{ t('m3b.drawer.pendingReturn') }}
+          </DreamButton>
+
+          <div
+            v-if="!parentActions.canSwitchTeacher"
+            class="col-span-2 space-y-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2"
+          >
+            <p class="text-[12px] font-medium leading-relaxed text-amber-900">
+              {{ t(parentActions.blockReasonKey ?? '') }}
+            </p>
+            <DreamButton
+              variant="compact-pill"
+              tone="amber"
+              @click="parentContactVisible = true"
+            >
+              {{ t('m3b.drawer.monitorContact') }}
+            </DreamButton>
+          </div>
+        </template>
+
+        <template v-else>
+          <DreamButton
+            variant="secondary"
+            size="sm"
+            :disabled="!parentActions.canLeave"
+            @click="openPanel('LEAVE_1V1')"
+          >
+            {{ t('m3b.drawer.leave1v1') }}
+          </DreamButton>
+
+          <DreamButton
+            variant="secondary"
+            size="sm"
+            :disabled="!parentActions.canReschedule"
+            @click="openPanel('MOVE')"
+          >
+            {{ t('m3b.drawer.sameTeacherMove') }}
+          </DreamButton>
+
+          <div
+            v-if="parentActions.showMonitorContact"
+            class="col-span-2 space-y-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2"
+          >
+            <p
+              v-if="parentActions.blockReasonKey"
+              class="text-[12px] font-medium leading-relaxed text-amber-900"
+            >
+              {{ t(parentActions.blockReasonKey ?? '') }}
+            </p>
+            <DreamButton
+              variant="compact-pill"
+              tone="amber"
+              @click="parentContactVisible = true"
+            >
+              {{ t('m3b.drawer.monitorContact') }}
+            </DreamButton>
+          </div>
+        </template>
+      </template>
+
       <DreamButton
-        v-if="timeslotId && !isGroup && (isParentOnly || isStaff)"
+        v-if="timeslotId && !isGroup && isStaff"
         variant="secondary"
         size="sm"
         @click="openPanel('LEAVE_1V1')"
@@ -321,7 +523,7 @@ async function handleAttendanceMark(action: AttendanceExceptionAction): Promise<
       </DreamButton>
 
       <DreamButton
-        v-if="timeslotId && !isGroup && (isParentOnly || isStaff)"
+        v-if="timeslotId && !isGroup && isStaff"
         variant="secondary"
         size="sm"
         @click="openPanel('MOVE')"
@@ -368,10 +570,7 @@ async function handleAttendanceMark(action: AttendanceExceptionAction): Promise<
 
     <!-- 1v1 Leave Panel -->
     <div v-if="activePanel === 'LEAVE_1V1'" class="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3">
-      <div v-if="isParentOnly" class="text-[12px] text-slate-600">
-        {{ t('m3b.drawer.leaveUnder24hParent') }}
-      </div>
-      <div v-else-if="showUnder3hRadio" class="space-y-1.5">
+      <div v-if="!isParentOnly && showUnder3hRadio" class="space-y-1.5">
         <div class="text-[12px] font-bold text-slate-700">
           {{ isWithin3hKnown ? t('m3b.drawer.leaveUnder3hDisposition') : t('m3b.drawer.under3hUnknownHint') }}
         </div>
@@ -415,6 +614,66 @@ async function handleAttendanceMark(action: AttendanceExceptionAction): Promise<
       <DreamFormInput v-model="reasonDraft" :placeholder="t('m3b.drawer.reasonPlaceholder')" />
       <DreamButton variant="primary" block :loading="submitting" @click="handleSameTeacherMove">
         {{ t('m3b.drawer.submit') }}
+      </DreamButton>
+    </div>
+
+    <!-- Parent Switch Same-Tier Teacher Panel -->
+    <div
+      v-if="activePanel === 'PARENT_SWITCH_TEACHER'"
+      class="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3"
+    >
+      <div
+        v-if="parentLoadingCandidates || (!parentCandidatesLoaded && !parentCandidatesError)"
+        class="py-3 text-center text-[12px] font-medium text-slate-600"
+      >
+        {{ t('common.loading') }}
+      </div>
+
+      <div
+        v-else-if="parentCandidatesError"
+        class="space-y-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-3 text-center"
+      >
+        <p class="text-[12px] font-medium text-rose-700">{{ t('common.loadFailed') }}</p>
+        <DreamButton variant="secondary" size="sm" @click="loadParentCandidates">
+          {{ t('m3b.drawer.loadCandidates') }}
+        </DreamButton>
+      </div>
+
+      <div
+        v-else-if="sameTierParentCandidates.length === 0"
+        class="rounded-xl border border-slate-200 bg-white px-3 py-3 text-center text-[12px] font-medium text-slate-600"
+      >
+        {{ t('m3b.drawer.noSameTierTeacher') }}
+      </div>
+
+      <div v-else class="max-h-44 space-y-1.5 overflow-y-auto">
+        <button
+          v-for="cand in sameTierParentCandidates"
+          :key="cand.teacherId"
+          type="button"
+          :class="[
+            'flex w-full items-center justify-between rounded-xl border px-3 py-2 text-left text-[12px]',
+            parentSelectedSubTeacherId === cand.teacherId
+              ? 'border-purple-500 bg-purple-50 text-purple-900'
+              : 'border-slate-200 bg-white text-slate-800',
+          ]"
+          @click="parentSelectedSubTeacherId = cand.teacherId"
+        >
+          <span class="font-bold">{{ cand.displayName }}</span>
+          <span class="text-[11px] text-slate-500">
+            {{ t('m3b.drawer.weeklyLoad', { n: cand.weeklyBookedCount }) }}
+          </span>
+        </button>
+      </div>
+
+      <DreamButton
+        variant="primary"
+        block
+        :disabled="!parentSelectedSubTeacherId"
+        :loading="submitting"
+        @click="handleParentSwitchTeacher"
+      >
+        {{ t('m3b.drawer.pendingSwitchTeacher') }}
       </DreamButton>
     </div>
 
@@ -637,5 +896,41 @@ async function handleAttendanceMark(action: AttendanceExceptionAction): Promise<
         </div>
       </template>
     </DreamModal>
+
+    <!-- Parent Return-to-Pool Confirmation -->
+    <DreamModal
+      v-model:visible="parentReturnConfirmVisible"
+      :title="t('m3b.drawer.pendingReturn')"
+    >
+      <p class="text-[13px] leading-relaxed text-slate-700">
+        {{ t('m3b.drawer.pendingReturnConfirm') }}
+      </p>
+      <template #footer>
+        <div class="flex gap-2">
+          <DreamButton
+            variant="secondary"
+            class="flex-1"
+            @click="parentReturnConfirmVisible = false"
+          >
+            {{ t('common.cancel') }}
+          </DreamButton>
+          <DreamButton
+            variant="danger"
+            class="flex-1"
+            :loading="submitting"
+            @click="handleParentReturnPending"
+          >
+            {{ t('common.confirm') }}
+          </DreamButton>
+        </div>
+      </template>
+    </DreamModal>
+
+    <MonitorContactSheet
+      v-model:visible="parentContactVisible"
+      :monitor-profile-id="monitorProfileId ?? null"
+      :qr-key="monitorWechatQrKey ?? null"
+      :monitor-name="monitorName ?? null"
+    />
   </div>
 </template>

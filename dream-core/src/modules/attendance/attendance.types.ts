@@ -94,6 +94,12 @@ export const RevokeSubstitutionSchema = z.object({
 });
 export type RevokeSubstitutionInput = z.infer<typeof RevokeSubstitutionSchema>;
 
+export const PendingReleaseSchema = z.object({
+  timeslotId: ShortIdSchema,
+  reason: z.string().trim().max(200).optional(),
+});
+export type PendingReleaseInput = z.infer<typeof PendingReleaseSchema>;
+
 export const AttendanceExceptionActionSchema = z.enum([
   'STUDENT_ABSENT',
   'TEACHER_ABSENT',

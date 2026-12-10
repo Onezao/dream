@@ -190,6 +190,60 @@ describe('WorkspaceHomeService', () => {
       expect(feed.courseCard?.classmateNames).toBeUndefined();
       expect(feed.courseCard?.teacherClassinQrKey).toBe('private/qr/teacher1.webp');
     });
+
+    it('derives canLeave (>=24h) and canReschedule (>=3h) from countdownSeconds and passes monitorProfileId', async () => {
+      const makePort = (countdownSeconds: number, kind: '1v1' | 'group_class' = '1v1'): ParentHomeFeedPort => ({
+        getRawHomeFeed: jest.fn(async (): Promise<ParentHomeFeedRawData> => ({
+          filterStudentProfileId: null,
+          notificationCard: null,
+          nextLessonCandidates: [
+            {
+              kind,
+              studentProfileId: 'stu_00000001',
+              studentNickname: 'Leo',
+              lessonDate: '2026-03-12',
+              startTime: '10:00',
+              endTime: '10:30',
+              teacherDisplayName: 'Mr. Tom',
+              countdownSeconds,
+              teacherClassinQrKey: 'private/qr/teacher.webp',
+              monitorWechatQrKey: 'private/qr/monitor.webp',
+              monitorProfileId: 'mon_00000001',
+            },
+          ],
+          accountHasPaidOrder: false,
+          reminderCard: null,
+          assetCard: { totalAvailableCount: 0, tierBreakdown: [] },
+          coursewareCandidate: null,
+        })),
+        getAssetsAndBills: jest.fn(),
+      });
+
+      const at24h = await new WorkspaceHomeService({
+        parentHomeFeedPort: makePort(24 * 60 * 60),
+      }).getParentHomeFeed(makeSnapshot('parent'), {});
+      expect(at24h.courseCard?.canLeave).toBe(true);
+      expect(at24h.courseCard?.canReschedule).toBe(true);
+      expect(at24h.courseCard?.monitorProfileId).toBe('mon_00000001');
+
+      const at3h = await new WorkspaceHomeService({
+        parentHomeFeedPort: makePort(3 * 60 * 60),
+      }).getParentHomeFeed(makeSnapshot('parent'), {});
+      expect(at3h.courseCard?.canLeave).toBe(false);
+      expect(at3h.courseCard?.canReschedule).toBe(true);
+
+      const under3h = await new WorkspaceHomeService({
+        parentHomeFeedPort: makePort(3 * 60 * 60 - 1),
+      }).getParentHomeFeed(makeSnapshot('parent'), {});
+      expect(under3h.courseCard?.canLeave).toBe(false);
+      expect(under3h.courseCard?.canReschedule).toBe(false);
+
+      const group = await new WorkspaceHomeService({
+        parentHomeFeedPort: makePort(48 * 60 * 60, 'group_class'),
+      }).getParentHomeFeed(makeSnapshot('parent'), {});
+      expect(group.courseCard?.canLeave).toBe(false);
+      expect(group.courseCard?.canReschedule).toBe(false);
+    });
   });
 
   describe('getTeacherHomeDashboard', () => {

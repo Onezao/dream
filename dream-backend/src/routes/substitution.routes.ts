@@ -5,6 +5,7 @@ import { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import {
   OneStepSubstitutionSchema,
+  PendingReleaseSchema,
   ShortIdSchema,
   SubstitutionService,
 } from '@topeetop/dream-core';
@@ -96,5 +97,16 @@ export const substitutionRoutes: FastifyPluginAsync<SubstitutionRouteOptions> = 
       },
     },
     controller.revokeTicket
+  );
+
+  server.post(
+    '/attendance/pending-release',
+    {
+      preHandler: [requireRole(['parent', 'monitor', 'admin']), verifyActiveAccount],
+      schema: {
+        body: PendingReleaseSchema,
+      },
+    },
+    controller.releasePendingTimeslot
   );
 };

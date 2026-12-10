@@ -370,6 +370,8 @@ sequenceDiagram
 | `/scheduling/quick-book-and-order` | `POST` | `MONITOR` / `ADMIN` | `{ studentProfileId, teacherId, lessonDate, slotStartAt, count(1..4), idempotencyKey(必填,6..64), proofKeys? }`；**禁传 `holderAccountId`/`priceTierPoints`（均由服务端按 §7.1.5 与 M2 §4.1 派生）**，先查 `idempotencyKey` 幂等短路，再同事务建单占格（冲突整体回滚） |
 | `/scheduling/timeslots/:id/unschedule` | `POST` | `MONITOR` / `ADMIN` | 撤排退回待排池（小班需校验未开课并更新 `first_scheduled_at`）；按时间窗异步发站内信与变更 Email |
 
+**家长课格附加字段（仅 `PARENT` 视图）**：`CalendarGridCellDto` 增加可选 `monitorProfileId`、`monitorWechatQrKey`、`ticketId`；`/calendar/teacher-week` 与 `/calendar/student-week` 两条家长入口都必须对本人孩子的 1v1 课次下发（小班格仅下发班长二维码，不下发 `ticketId`），用于 `<24h/<3h` 门槛提示与老师请假后的 3h 自助换师/退回；其他角色与脱敏格不得返回。家长在 teacher-week 中本人孩子的 1v1 课格必须 `isReadOnly=false`，以便渲染家长动作区。
+
 **标准大写 `ErrorCode` 清单**：
 - `OUTSIDE_BOOKING_WINDOW`（临约超出 1-7 天或固定位选了当天）
 - `CROSS_PRICE_CYCLE_FORBIDDEN`（2-B 禁止跨调价轮次排班）
