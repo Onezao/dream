@@ -330,13 +330,13 @@ sequenceDiagram
 - 前端按受影响学员/小班分组展示：优先【进度备注】，折叠【学生备注】（仅 1v1）；3000 字上限与英文提示；未填写可直接提交。
 
 #### 4.3.4b 经办记录查询契约（AC-3B-09）
-- `GET /attendance/operation-records` 服务端过滤：`from?`、`to?`（UTC+8 自然日，含端点）、`category?`、`monitorId?`、`page`、`pageSize`；未传 `from/to` 时默认最近 **7 天**。
+- `GET /attendance/operation-records` 服务端过滤：`from?`、`to?`（UTC+8 自然日，含端点）、`category?`、`monitorId?`、`sort?`（`newest` 默认 / `oldest`）、`page`、`pageSize`；未传 `from/to` 时默认最近 **7 天**。
 - `category` 四类映射：
   - `SUBSTITUTION`：`ASSIGN_SUB`、`ONE_STEP_SUB_ASSIGN`、`REVOKE_SUB`；
   - `LEAVE_RESCHEDULE`：`ONE_ON_ONE_LEAVE`、`STUDENT_ABSENT_DEDUCT`、`SAME_TEACHER_MOVE`、`CHANGE_STUDENT`、`TEACHER_LEAVE`、`TEACHER_LEAVE_RESUME`、`ONE_STEP_LEAVE_ONLY`、`PARENT_PENDING_RELEASE`；
   - `ANOMALY`：`STUDENT_ABSENT`、`TEACHER_ABSENT`、`TEACHER_LATE`、`TEACHER_EARLY_LEAVE`、`RESTORE_NORMAL`、`ANOMALY_REFUND`、`ANOMALY_REFUND_UNATTENDED`；
   - `SCHEDULING`：预留 `SCHEDULE_BATCH`/`UNSCHEDULE_TO_POOL`（M3D 接入前可能为空）。
-- 响应：`{ items, total, page, pageSize }`；`items[]` 追加只读导航指针 `navigation: { studentProfileId?, classId?, timeslotId?, lessonDate? }`，从 `context_json` 提取，严禁由前端猜测。
+- 响应：`{ items, total, page, pageSize }`；`items[]` 追加只读导航指针 `navigation: { studentProfileId?, classId?, timeslotId?, lessonDate? }`（从 `context_json` 提取，严禁由前端猜测）与非敏感标记 `isCrossHighTier`；原始 `contextJson` 不得下发。
 - 管理员可传 `monitorId` 过滤；班长强制仅本人 `operatorId`；记录只追加，不提供编辑/删除。
 
 #### 4.3.5 家长端时间门槛、班长二维码与老师请假后自助处置
@@ -365,7 +365,7 @@ sequenceDiagram
 | `/substitution/tickets/:id/assign` | `POST` | `PARENT` / `MONITOR` / `ADMIN` | 家长 `>=3h` 同价位自助换师或班长两步指派代课；并发抢单返回先处理人姓名 |
 | `/substitution/tickets/:id/revoke` | `POST` | `MONITOR` / `ADMIN` | 撤销代课防空堂分流（原师请假未销退回 `PENDING_ASSIGN`，否则 `CANCELLED` 归还原师） |
 | `/attendance/mark-exception` | `POST` | `TEACHER` / `MONITOR` / `ADMIN` | `{ timeslotId, action: 'STUDENT_ABSENT'\|'TEACHER_ABSENT'\|'TEACHER_LATE'\|'TEACHER_EARLY_LEAVE'\|'RESTORE_NORMAL', reason? }`；强制校验 `now >= lesson_start_at`；老师禁标老师异常（注：异常未上课回退补生统一调用 M5A `POST /api/dream/v1/finance/anomaly-refund`） |
-| `/attendance/operation-records` | `GET` | `MONITOR` / `ADMIN` | `?from?&to?&category?&monitorId?&page&pageSize`；默认最近 7 天；响应 `{items,total,page,pageSize}`，items 含 `navigation` 指针；管理员按班长筛选，班长仅本人 |
+| `/attendance/operation-records` | `GET` | `MONITOR` / `ADMIN` | `?from?&to?&category?&monitorId?&sort?&page&pageSize`；默认最近 7 天；响应 `{items,total,page,pageSize}`，items 含 `navigation` 与 `isCrossHighTier`；管理员按班长筛选，班长仅本人 |
 | `/attendance/anomalies` | `GET` | `MONITOR` / `ADMIN` | `?teacherId?&domain?&weekStart?`；跨周只读检索《出勤异常记录》 |
 | `/teacher/teaching-history` | `GET` | `TEACHER` | `?range(THIS_WEEK\|LAST_WEEK\|THIS_MONTH\|LAST_MONTH\|YYYY-MM)&studentProfileId?&fulfillmentType?&offset&limit=20`；连堂合并 20 条分页流水 |
 | `/teacher/teaching-history/:timeslotId/notes` | `PATCH` | `TEACHER` | `{ studentNote?, processNote?, coursewareLevelId? }`；校验本人实际授课且 `COMPLETED`，财务零干扰 |

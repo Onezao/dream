@@ -290,11 +290,13 @@ describe('M3B Attendance, Leave & Substitution API routes', () => {
       actionTypes?: string[];
       from: Date;
       to: Date;
+      sort?: 'newest' | 'oldest';
       limit: number;
       offset: number;
     };
     expect(monitorFilter.operatorId).toBe('acc_mon_0001');
     expect(monitorFilter.actionTypes).toBeUndefined();
+    expect(monitorFilter.sort).toBe('newest');
     expect(monitorFilter.limit).toBe(20);
     expect(monitorFilter.offset).toBe(0);
     expect(monitorFilter.to).toBeInstanceOf(Date);
@@ -336,7 +338,7 @@ describe('M3B Attendance, Leave & Substitution API routes', () => {
 
     const admRes = await app.inject({
       method: 'GET',
-      url: '/api/dream/v1/attendance/operation-records?monitorId=acc_mon_0002&category=SUBSTITUTION&page=2&pageSize=10',
+      url: '/api/dream/v1/attendance/operation-records?monitorId=acc_mon_0002&category=SUBSTITUTION&sort=oldest&page=2&pageSize=10',
       headers: {
         authorization: 'Bearer mock-admin-token',
         'x-account-id': adminSnapshot.accountId,
@@ -347,11 +349,13 @@ describe('M3B Attendance, Leave & Substitution API routes', () => {
     const adminFilter = listRecordsSpy.mock.calls[1][0] as {
       operatorId?: string;
       actionTypes?: string[];
+      sort?: 'newest' | 'oldest';
       limit: number;
       offset: number;
     };
     expect(adminFilter.operatorId).toBe('acc_mon_0002');
     expect(adminFilter.actionTypes).toEqual(['ASSIGN_SUB', 'ONE_STEP_SUB_ASSIGN', 'REVOKE_SUB']);
+    expect(adminFilter.sort).toBe('oldest');
     expect(adminFilter.limit).toBe(10);
     expect(adminFilter.offset).toBe(10);
   });
@@ -373,7 +377,7 @@ describe('M3B Attendance, Leave & Substitution API routes', () => {
       isCrossGroupRescue: false,
       origOwnerName: null,
       reason: 'Emergency sub',
-      contextJson: { timeslotId: 'ts_00000001' },
+      contextJson: { timeslotId: 'ts_00000001', isCrossHighTier: true },
       createdAt: new Date('2026-12-01T10:00:00Z'),
     };
     const groupRecord = {
@@ -430,9 +434,120 @@ describe('M3B Attendance, Leave & Substitution API routes', () => {
       timeslotId: 'ts_00000002',
       lessonDate: '2026-12-11',
     });
+    // Cross-high-tier is surfaced as a first-class boolean derived from contextJson.
+    expect(body.items[0].isCrossHighTier).toBe(true);
+    expect(body.items[1].isCrossHighTier).toBe(false);
     // Raw contextJson (and any sensitive keys) must be stripped from the response.
     expect(body.items[0]).not.toHaveProperty('contextJson');
     expect(body.items[1]).not.toHaveProperty('contextJson');
+  });
+
+  it('returns navigation pointers for assign, revoke, and anomaly-refund records', async () => {
+    const operationRecordMapper = new OperationRecordMapper();
+    const timeslotMapper = new TimeslotMapper();
+
+    const baseRecord = {
+      operatorId: 'acc_adm_0001',
+      operatorName: 'Admin One',
+      operatorRole: 'ADMIN',
+      targetSummary: 'Timeslot',
+      detailSummary: 'Action',
+      responsibleTeacherId: 'tch_00000001',
+      isUnder3h: false,
+      isCrossGroupRescue: false,
+      origOwnerName: null,
+      reason: null,
+      createdAt: new Date('2026-12-01T10:00:00Z'),
+    };
+    jest.spyOn(operationRecordMapper, 'list').mockResolvedValue([
+      {
+        ...baseRecord,
+        id: 'opr_assign',
+        actionType: 'ASSIGN_SUB',
+        contextJson: { timeslotId: 'ts_assign01', isCrossHighTier: false },
+      },
+      {
+        ...baseRecord,
+        id: 'opr_revoke',
+        actionType: 'REVOKE_SUB',
+        contextJson: { timeslotId: 'ts_revoke01' },
+      },
+      {
+        ...baseRecord,
+        id: 'opr_refund',
+        actionType: 'ANOMALY_REFUND',
+        contextJson: {
+          cancelledTimeslotId: 'ts_refund01',
+          replacementTimeslotId: 'ts_repl0001',
+        },
+      },
+    ]);
+    jest.spyOn(operationRecordMapper, 'count').mockResolvedValue(3);
+    const findByIdsSpy = jest.spyOn(timeslotMapper, 'findByIds').mockResolvedValue([
+      {
+        id: 'ts_assign01',
+        studentProfileId: 'stu_00000001',
+        actualStudentProfileId: null,
+        classId: null,
+        lessonDate: '2026-12-01',
+      } as never,
+      {
+        id: 'ts_revoke01',
+        studentProfileId: null,
+        actualStudentProfileId: 'stu_00000002',
+        classId: 'cls_00000001',
+        lessonDate: '2026-12-02',
+      } as never,
+      {
+        id: 'ts_refund01',
+        studentProfileId: 'stu_00000003',
+        actualStudentProfileId: null,
+        classId: null,
+        lessonDate: '2026-12-03',
+      } as never,
+    ]);
+
+    app = await buildApp({
+      skipDbInit: true,
+      identityService: createMockIdentityService(adminSnapshot),
+      operationRecordMapper,
+      timeslotMapper,
+    });
+
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/attendance/operation-records?page=1&pageSize=20',
+      headers: {
+        authorization: 'Bearer mock-admin-token',
+        'x-account-id': adminSnapshot.accountId,
+        'x-roles': 'admin',
+      },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(findByIdsSpy).toHaveBeenCalledWith([
+      'ts_assign01',
+      'ts_revoke01',
+      'ts_refund01',
+    ]);
+    const body = res.json();
+    expect(body.items.map((item: { navigation: unknown }) => item.navigation)).toEqual([
+      {
+        studentProfileId: 'stu_00000001',
+        timeslotId: 'ts_assign01',
+        lessonDate: '2026-12-01',
+      },
+      {
+        studentProfileId: 'stu_00000002',
+        classId: 'cls_00000001',
+        timeslotId: 'ts_revoke01',
+        lessonDate: '2026-12-02',
+      },
+      {
+        studentProfileId: 'stu_00000003',
+        timeslotId: 'ts_refund01',
+        lessonDate: '2026-12-03',
+      },
+    ]);
   });
 
   it('maps explicit from/to to inclusive UTC+8 natural days and strips contextJson', async () => {

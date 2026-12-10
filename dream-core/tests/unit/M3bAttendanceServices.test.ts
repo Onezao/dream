@@ -1384,6 +1384,76 @@ describe('M3B SubstitutionService', () => {
     expect(updateStatus).toHaveBeenCalledTimes(1);
     expect(updateStatus).toHaveBeenCalledWith('tlr_1', 'CLOSED', expect.anything());
   });
+
+  it('one-step ASSIGN records the cross-high-tier flag in the operation record context', async () => {
+    const db = createMockDb();
+    const ts = makeTimeslot({
+      originalTeacherId: 'tch_1',
+      currentTeacherId: 'tch_1',
+      priceTierPoints: 100,
+    });
+    const operationRecordAppend = jest.fn().mockResolvedValue({ id: 'opr_cross' });
+
+    const service = new SubstitutionService({
+      db,
+      timeslotMapper: {
+        findByIdsForUpdate: jest.fn().mockResolvedValue([ts]),
+        assignSubstituteTeacher: jest.fn().mockResolvedValue(ts),
+      } as unknown as TimeslotMapper,
+      occupancyMapper: {
+        findBusyTeacherIdsInSlots: jest.fn().mockResolvedValue(new Set()),
+        insertOccupanciesStrict: jest.fn().mockResolvedValue([]),
+      } as unknown as TeacherSlotOccupancyMapper,
+      substitutionTicketMapper: {
+        findActiveByTimeslotIdForUpdate: jest.fn().mockResolvedValue(null),
+        create: jest.fn().mockResolvedValue({ id: 'sub_cross', status: 'ASSIGNED' }),
+      } as unknown as SubstitutionTicketMapper,
+      teacherLeaveRequestMapper: {
+        create: jest.fn().mockResolvedValue({ id: 'tlr_archive' }),
+        findByIdForUpdate: jest.fn().mockResolvedValue(null),
+      } as unknown as TeacherLeaveRequestMapper,
+      teacherLeaveSlotMapper: {
+        findActiveByTimeslotIdForUpdate: jest.fn().mockResolvedValue(null),
+      } as unknown as TeacherLeaveSlotMapper,
+      attendanceAnomalyMapper: { create: jest.fn() } as unknown as AttendanceAnomalyMapper,
+      operationRecordMapper: {
+        append: operationRecordAppend,
+      } as unknown as OperationRecordMapper,
+      entityStateLogMapper: { append: jest.fn() } as unknown as EntityStateLogMapper,
+      teacherPricingQueryPort: {
+        getEffectiveTierOnDate: jest.fn().mockResolvedValue({ pricePoints: 150 }),
+      },
+      candidateTeacherPoolPort: {
+        listActiveTeachers: jest.fn().mockResolvedValue([]),
+        listActivePriceTiers: jest
+          .fn()
+          .mockResolvedValue([
+            { id: 'tier_80', points: 80 },
+            { id: 'tier_100', points: 100 },
+            { id: 'tier_120', points: 120 },
+            { id: 'tier_150', points: 150 },
+          ]),
+      },
+      now: () => new Date('2026-12-02T00:00:00.000Z'),
+    });
+
+    const res = await service.executeOneStep(
+      { timeslotIds: ['ts_001'], mode: 'ASSIGN', subTeacherId: 'tch_high', reason: 'Cover' },
+      { accountId: 'adm_1', role: 'ADMIN' }
+    );
+
+    expect(res.crossTierMarked).toBe(true);
+    expect(operationRecordAppend).toHaveBeenCalledWith(
+      expect.objectContaining({
+        actionType: 'ONE_STEP_SUB_ASSIGN',
+        contextJson: expect.objectContaining({
+          timeslotIds: ['ts_001'],
+          isCrossHighTier: true,
+        }),
+      }),
+      expect.anything()
+    );
+  });
 });
 
 describe('M3B AttendanceService & TeacherHistoryService', () => {

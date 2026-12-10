@@ -786,7 +786,7 @@ export class SubstitutionService {
           isUnder3h: timeslots.some((ts) => computeHoursBeforeStart(ts.lessonStartAt!, now) < 3),
           isCrossGroupRescue: guard.isCrossGroupRescue,
           reason: input.reason,
-          contextJson: { timeslotIds: uniqueIds, ticketIds },
+          contextJson: { timeslotIds: uniqueIds, ticketIds, isCrossHighTier: crossTierMarked },
         },
         client
       );
@@ -954,6 +954,7 @@ export class SubstitutionService {
           isUnder3h: hoursBefore < 3,
           isCrossGroupRescue,
           reason: input.reason ?? null,
+          contextJson: { timeslotId: ts.id, isCrossHighTier: false },
         },
         client
       );
@@ -1104,6 +1105,7 @@ export class SubstitutionService {
           isUnder3h: ts.lessonStartAt ? computeHoursBeforeStart(ts.lessonStartAt, now) < 3 : false,
           isCrossGroupRescue: guard.isCrossGroupRescue,
           reason: input.reason,
+          contextJson: { timeslotId: ts.id },
         },
         client
       );

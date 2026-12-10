@@ -104,6 +104,13 @@ export interface MarkAttendanceExceptionResponse {
   operationRecordId: string;
 }
 
+export interface OperationRecordNavigation {
+  studentProfileId?: string;
+  classId?: string;
+  timeslotId?: string;
+  lessonDate?: string;
+}
+
 export interface OperationRecordItem {
   id: string;
   operatorId: string;
@@ -115,14 +122,16 @@ export interface OperationRecordItem {
   responsibleTeacherId: string | null;
   isUnder3h: boolean;
   isCrossGroupRescue: boolean;
+  isCrossHighTier: boolean;
   origOwnerName: string | null;
   reason: string | null;
-  contextJson: Record<string, unknown> | null;
   createdAt: string;
+  navigation: OperationRecordNavigation;
 }
 
 export interface OperationRecordsResponse {
   items: OperationRecordItem[];
+  total: number;
   page: number;
   pageSize: number;
 }
@@ -273,14 +282,20 @@ export async function markAttendanceException(
 }
 
 export async function listOperationRecords(params?: {
+  from?: string;
+  to?: string;
+  category?: 'SUBSTITUTION' | 'LEAVE_RESCHEDULE' | 'ANOMALY' | 'SCHEDULING';
+  sort?: 'newest' | 'oldest';
   monitorId?: string;
-  actionType?: string;
   page?: number;
   pageSize?: number;
 }): Promise<OperationRecordsResponse> {
   const sp = new URLSearchParams();
+  if (params?.from) sp.set('from', params.from);
+  if (params?.to) sp.set('to', params.to);
+  if (params?.category) sp.set('category', params.category);
+  if (params?.sort) sp.set('sort', params.sort);
   if (params?.monitorId) sp.set('monitorId', params.monitorId);
-  if (params?.actionType) sp.set('actionType', params.actionType);
   if (params?.page) sp.set('page', String(params.page));
   if (params?.pageSize) sp.set('pageSize', String(params.pageSize));
   const qs = sp.toString();

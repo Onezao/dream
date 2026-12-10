@@ -44,6 +44,7 @@ const OperationRecordsQuerySchema = z.object({
   from: IsoDateSchema.optional(),
   to: IsoDateSchema.optional(),
   category: z.enum(OPERATION_RECORD_CATEGORIES).optional(),
+  sort: z.enum(['newest', 'oldest']).default('newest'),
   monitorId: ShortIdSchema.optional(),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(50).default(20),

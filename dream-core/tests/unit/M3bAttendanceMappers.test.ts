@@ -274,6 +274,20 @@ describe('M3B Mappers (DI White-Box)', () => {
     ]);
   });
 
+  it('OperationRecordMapper.list orders newest by default and oldest when requested', async () => {
+    const newestDb = createMockDb([]);
+    const newestMapper = new OperationRecordMapper(newestDb);
+    await newestMapper.list({ limit: 20, offset: 0 });
+    const newestSql = (newestDb.executeQuery as jest.Mock).mock.calls[0][0] as string;
+    expect(newestSql).toContain('ORDER BY created_at DESC, id DESC');
+
+    const oldestDb = createMockDb([]);
+    const oldestMapper = new OperationRecordMapper(oldestDb);
+    await oldestMapper.list({ sort: 'oldest', limit: 20, offset: 0 });
+    const oldestSql = (oldestDb.executeQuery as jest.Mock).mock.calls[0][0] as string;
+    expect(oldestSql).toContain('ORDER BY created_at ASC, id ASC');
+  });
+
   it('OperationRecordMapper.count shares the same conditions and returns COUNT(*)::int', async () => {
     const from = new Date('2026-12-03T16:00:00.000Z');
     const to = new Date('2026-12-10T15:59:59.999Z');

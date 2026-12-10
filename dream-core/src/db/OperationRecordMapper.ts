@@ -61,6 +61,7 @@ export interface ListOperationRecordsFilter {
   actionType?: string;
   from?: Date;
   to?: Date;
+  sort?: 'newest' | 'oldest';
   limit: number;
   offset: number;
 }
@@ -209,11 +210,12 @@ export class OperationRecordMapper extends BaseMapper<OperationRecordRow> {
     const offsetParam = `$${params.length}`;
 
     const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const direction = filter.sort === 'oldest' ? 'ASC' : 'DESC';
     const sql = `
       SELECT *
       FROM ${this.fullTableName}
       ${whereClause}
-      ORDER BY created_at DESC, id DESC
+      ORDER BY created_at ${direction}, id ${direction}
       LIMIT ${limitParam}
       OFFSET ${offsetParam};
     `;

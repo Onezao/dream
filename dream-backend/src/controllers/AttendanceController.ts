@@ -72,6 +72,7 @@ export interface OperationRecordsQuery {
   from?: string;
   to?: string;
   category?: OperationRecordCategory;
+  sort?: 'newest' | 'oldest';
   monitorId?: string;
   page?: number;
   pageSize?: number;
@@ -128,6 +129,11 @@ function extractTimeslotIdFromContext(
   const target = contextJson.targetTimeslotId;
   if (typeof target === 'string' && target.trim()) {
     return target.trim();
+  }
+  // Anomaly refunds persist the affected slot as `cancelledTimeslotId`.
+  const cancelled = contextJson.cancelledTimeslotId;
+  if (typeof cancelled === 'string' && cancelled.trim()) {
+    return cancelled.trim();
   }
   return null;
 }
@@ -302,6 +308,7 @@ export class AttendanceController {
       actionTypes,
       from,
       to,
+      sort: query.sort ?? 'newest',
       limit: pageSize,
       offset,
     };
@@ -322,7 +329,14 @@ export class AttendanceController {
 
   private async attachNavigation(
     items: OperationRecordEntity[]
-  ): Promise<Array<Omit<OperationRecordEntity, 'contextJson'> & { navigation: OperationRecordNavigation }>> {
+  ): Promise<
+    Array<
+      Omit<OperationRecordEntity, 'contextJson'> & {
+        isCrossHighTier: boolean;
+        navigation: OperationRecordNavigation;
+      }
+    >
+  > {
     const timeslotIds = new Set<string>();
     for (const item of items) {
       const timeslotId = extractTimeslotIdFromContext(item.contextJson);
@@ -357,8 +371,13 @@ export class AttendanceController {
         }
       }
       // Strip raw contextJson so sensitive context fields never reach the client.
-      const { contextJson: _contextJson, ...rest } = item;
-      return { ...rest, navigation };
+      // Surface only the cross-high-tier flag as a first-class field.
+      const { contextJson, ...rest } = item;
+      return {
+        ...rest,
+        isCrossHighTier: contextJson?.isCrossHighTier === true,
+        navigation,
+      };
     });
   }
 
