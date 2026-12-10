@@ -2,6 +2,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { RouterLink } from 'vue-router';
 import { Icon as TIcon } from 'tdesign-mobile-vue';
 import {
   DreamBottomSheet,
@@ -19,6 +20,10 @@ import {
   type TeachingHistoryGroupedCard,
 } from '../../api/attendance';
 import { parseApiFormError } from '../../utils/apiError';
+import {
+  resolveTeachingHistoryBadge,
+  type TeachingHistoryBadgeVariant,
+} from '../../utils/teachingHistory';
 
 const { t } = useI18n();
 
@@ -103,9 +108,32 @@ const displayedCards = computed(() => {
   return cards.value;
 });
 
-function isCardCountedInPay(card: TeachingHistoryGroupedCard): boolean {
-  return card.status === 'COMPLETED' && (card.fulfillmentType === 'NORMAL' || card.fulfillmentType === 'SUB_COVER');
+const BADGE_VARIANT_CLASS: Record<TeachingHistoryBadgeVariant, string> = {
+  emerald: 'border-emerald-200 bg-emerald-50 text-emerald-700',
+  amber: 'border-amber-200 bg-amber-50 text-amber-800',
+  sky: 'border-sky-200 bg-sky-50 text-sky-800',
+  slate: 'border-slate-200 bg-slate-100 text-slate-600',
+};
+
+function settlementBadgeClass(card: TeachingHistoryGroupedCard): string {
+  const badge = resolveTeachingHistoryBadge(card);
+  const base = 'rounded-full border px-2 py-0.5 text-[11px] font-bold';
+  const interactive = badge.targetRoute
+    ? ' cursor-pointer transition hover:opacity-80 active:opacity-70'
+    : '';
+  return `${base} ${BADGE_VARIANT_CLASS[badge.variant]}${interactive}`;
 }
+
+function settlementBadgeText(card: TeachingHistoryGroupedCard): string {
+  const badge = resolveTeachingHistoryBadge(card);
+  return badge.params ? t(badge.labelKey, badge.params) : t(badge.labelKey);
+}
+
+function settlementBadgeRoute(card: TeachingHistoryGroupedCard): string {
+  return resolveTeachingHistoryBadge(card).targetRoute ?? '';
+}
+
+const editingCardIsGroup = computed(() => editingCard.value?.slotKind === 'GROUP');
 
 function formatCompletedAt(val: string | null): string {
   if (!val) return '';
@@ -179,7 +207,9 @@ async function handleSaveNotes(): Promise<void> {
   modalError.value = '';
   try {
     await updateTeacherHistoryNotes(editingCard.value.primaryTimeslotId, {
-      studentNote: studentNoteDraft.value,
+      ...(editingCard.value.slotKind === 'ONE_ON_ONE'
+        ? { studentNote: studentNoteDraft.value }
+        : {}),
       processNote: processNoteDraft.value,
     });
     notesSheetVisible.value = false;
@@ -362,37 +392,41 @@ onMounted(() => {
                       : t('m3b.teachingHistoryTypeNormal')
                 }}
               </span>
-              <span
-                :class="[
-                  'rounded-full px-2 py-0.5 text-[11px] font-semibold',
-                  isCardCountedInPay(card)
-                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                    : 'bg-slate-100 text-slate-600',
-                ]"
+              <RouterLink
+                v-if="settlementBadgeRoute(card)"
+                :to="settlementBadgeRoute(card)"
+                :class="settlementBadgeClass(card)"
               >
-                {{ isCardCountedInPay(card) ? t('m3b.teachingHistorySettlementPaid') : t('m3b.teachingHistorySettlementUnpaid') }}
+                {{ settlementBadgeText(card) }}
+              </RouterLink>
+              <span v-else :class="settlementBadgeClass(card)">
+                {{ settlementBadgeText(card) }}
               </span>
             </div>
           </div>
 
-          <!-- Clickable Student / Process Note Rows -->
+          <!-- Clickable Student (1v1 only) / Process Note Rows -->
           <button
             type="button"
             class="mt-2.5 w-full space-y-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-left transition hover:bg-slate-50"
             @click="openNotesSheet(card)"
           >
             <div class="flex items-center justify-between text-[12px]">
-              <span class="font-bold text-slate-700">{{ t('m3b.teachingHistoryStudentNote') }}</span>
+              <span class="font-bold text-slate-700">
+                {{ card.slotKind === 'GROUP' ? t('m3b.teachingHistoryProcessNote') : t('m3b.teachingHistoryStudentNote') }}
+              </span>
               <span class="font-semibold text-indigo-600">
                 {{ card.isEditable ? t('m3b.teachingHistoryEditNotes') : t('m3b.teachingHistoryViewNotes') }}
               </span>
             </div>
-            <div class="truncate text-[12px] text-slate-600">
-              {{ card.studentNote || '—' }}
-            </div>
-            <div class="pt-0.5 text-[12px] font-bold text-slate-700">
-              {{ t('m3b.teachingHistoryProcessNote') }}
-            </div>
+            <template v-if="card.slotKind === 'ONE_ON_ONE'">
+              <div class="truncate text-[12px] text-slate-600">
+                {{ card.studentNote || '—' }}
+              </div>
+              <div class="pt-0.5 text-[12px] font-bold text-slate-700">
+                {{ t('m3b.teachingHistoryProcessNote') }}
+              </div>
+            </template>
             <div class="truncate text-[12px] text-slate-600">
               {{ card.processNote || '—' }}
             </div>
@@ -452,7 +486,7 @@ onMounted(() => {
       :error-message="modalError"
     >
       <div class="space-y-3">
-        <div>
+        <div v-if="!editingCardIsGroup">
           <div class="flex items-center justify-between">
             <label class="block text-[12px] font-bold text-slate-700">
               {{ t('m3b.teachingHistoryStudentNote') }}

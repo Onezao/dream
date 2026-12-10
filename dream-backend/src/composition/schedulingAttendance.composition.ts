@@ -21,6 +21,9 @@ import {
   TeacherHistoryService,
   TeacherPriceScheduleMapper,
   TeacherProfileMapper,
+  TeacherSalaryItemMapper,
+  TeacherSalaryReportMapper,
+  TeacherSlotOccupancyMapper,
   TimeslotMapper,
   type AttendanceTeacherPricingQueryPort,
   type CandidateTeacherPoolPort,
@@ -59,7 +62,10 @@ export interface M3CompositionDeps {
   classStudentMapper?: ClassStudentMapper;
   studentProfileMapper?: StudentProfileMapper;
   timeslotMapper?: TimeslotMapper;
+  occupancyMapper?: TeacherSlotOccupancyMapper;
   learningProgressMapper?: LearningProgressMapper;
+  teacherSalaryItemMapper?: TeacherSalaryItemMapper;
+  teacherSalaryReportMapper?: TeacherSalaryReportMapper;
   entityStateLogMapper?: EntityStateLogMapper;
   monitorProfileMapper?: MonitorProfileMapper;
 }
@@ -165,12 +171,14 @@ export function createM3Services(deps: M3CompositionDeps): {
     teacherScheduleQueryPort: deps.teacherScheduleQueryPort,
     orderDeductionPort,
     classSchedulePort,
+    teacherOwnershipPort: attendanceOwnershipPort,
     notificationPort: schedulingNotificationPort,
   });
 
   const attendanceService = new AttendanceService({
     timeslotMapper: deps.timeslotMapper,
     entityStateLogMapper: deps.entityStateLogMapper,
+    occupancyMapper: deps.occupancyMapper,
     settlementFreezePort: deps.anomalyRefundService,
     teacherOwnershipPort: attendanceOwnershipPort,
     classOwnershipPort: attendanceOwnershipPort,
@@ -194,6 +202,11 @@ export function createM3Services(deps: M3CompositionDeps): {
   const teacherHistoryService = new TeacherHistoryService({
     timeslotMapper: deps.timeslotMapper,
     teacherNotesPort,
+    studentProfileMapper: deps.studentProfileMapper,
+    classMapper: deps.classMapper,
+    learningProgressMapper: deps.learningProgressMapper,
+    teacherSalaryItemMapper: deps.teacherSalaryItemMapper,
+    teacherSalaryReportMapper: deps.teacherSalaryReportMapper,
   });
 
   const substitutionService = new SubstitutionService({

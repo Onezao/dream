@@ -8,6 +8,8 @@ import {
   SubstitutionTicketMapper,
   TeacherLeaveRequestMapper,
   TeacherLeaveSlotMapper,
+  TeacherSalaryItemMapper,
+  TeacherSalaryReportMapper,
   TeacherSlotOccupancyMapper,
   TimeslotMapper,
 } from '../../src/db/index.js';
@@ -240,6 +242,29 @@ describe('M3B Mappers (DI White-Box)', () => {
     );
   });
 
+  it('SubstitutionTicketMapper.markFulfilledByTimeslotIds conditionally fulfills ASSIGNED tickets by timeslot', async () => {
+    const client = createMockClient([
+      { id: 'sub_a', timeslot_id: 'ts_1' },
+      { id: 'sub_b', timeslot_id: 'ts_2' },
+    ]);
+    const mapper = new SubstitutionTicketMapper();
+    const refs = await mapper.markFulfilledByTimeslotIds(['ts_1', 'ts_2'], client);
+    expect(refs).toEqual([
+      { id: 'sub_a', timeslotId: 'ts_1' },
+      { id: 'sub_b', timeslotId: 'ts_2' },
+    ]);
+    const sql = (client.query as jest.Mock).mock.calls[0][0] as string;
+    expect(sql).toContain('UPDATE dream.substitution_tickets');
+    expect(sql).toContain("status = 'ASSIGNED'");
+    expect(sql).toContain('ANY($1::text[])');
+    expect((client.query as jest.Mock).mock.calls[0][1]).toEqual([['ts_1', 'ts_2']]);
+
+    const emptyClient = createMockClient([]);
+    const emptyRefs = await mapper.markFulfilledByTimeslotIds([], emptyClient);
+    expect(emptyRefs).toEqual([]);
+    expect((emptyClient.query as jest.Mock)).not.toHaveBeenCalled();
+  });
+
   it('TimeslotMapper and TeacherSlotOccupancyMapper M3B helpers issue dream-prefixed queries', async () => {
     const mockDb = createMockDb([]);
     const tsMapper = new TimeslotMapper(mockDb);
@@ -259,5 +284,90 @@ describe('M3B Mappers (DI White-Box)', () => {
       expect.stringContaining('FROM dream.teacher_slot_occupancies'),
       [['tch_1'], ['2026-12-02'], ['09:00']]
     );
+  });
+
+  it('TeacherSalaryItemMapper.listByTimeslotIds uses ANY($1::text[]) and short-circuits empty arrays', async () => {
+    const now = new Date('2026-12-01T10:00:00.000Z');
+    const client = createMockClient([
+      {
+        id: 'tsi_1',
+        salary_report_id: 'rep_1',
+        timeslot_id: 'ts_1',
+        slot_kind: 'ONE_ON_ONE',
+        is_substitute: false,
+        original_teacher_id: null,
+        has_extra_prep_fee: false,
+        student_english_name: 'Alice',
+        class_name: null,
+        lesson_date: '2026-12-01',
+        slot_start_at: '10:00',
+        slot_end_at: '10:30',
+        created_at: now,
+      },
+    ]);
+    const mapper = new TeacherSalaryItemMapper();
+    const items = await mapper.listByTimeslotIds(['ts_1', 'ts_2'], client);
+    expect(items).toHaveLength(1);
+    expect(items[0].timeslotId).toBe('ts_1');
+    expect(items[0].salaryReportId).toBe('rep_1');
+    const sql = (client.query as jest.Mock).mock.calls[0][0] as string;
+    expect(sql).toContain('FROM dream.teacher_salary_items');
+    expect(sql).toContain('ANY($1::text[])');
+    expect((client.query as jest.Mock).mock.calls[0][1]).toEqual([['ts_1', 'ts_2']]);
+
+    const emptyClient = createMockClient([]);
+    const emptyItems = await mapper.listByTimeslotIds([], emptyClient);
+    expect(emptyItems).toEqual([]);
+    expect(emptyClient.query as jest.Mock).not.toHaveBeenCalled();
+  });
+
+  it('TeacherSalaryReportMapper.findByIds uses ANY($1::text[]) and short-circuits empty arrays', async () => {
+    const now = new Date('2026-12-01T10:00:00.000Z');
+    const client = createMockClient([
+      {
+        id: 'rep_1',
+        report_no: 'R-2026-W48',
+        teacher_id: 'tch_1',
+        iso_week_code: '2026-W48',
+        week_start_date: '2026-11-30',
+        week_end_date: '2026-12-06',
+        status: 'DRAFT_REVIEW',
+        one_on_one_regular_count: 1,
+        sub_cover_count: 0,
+        sub_1v1_count: 0,
+        sub_group_count: 0,
+        group_regular_count: 0,
+        extra_prep_fee_count: 0,
+        actual_attendance_total_count: 1,
+        adjustment_net_count: 0,
+        payout_settlement_total_count: 1,
+        has_irregular_warning: false,
+        manual_1v1_rate_points: null,
+        manual_group_rate_points: null,
+        trial_total_points: null,
+        proof_file_key: null,
+        payout_note: null,
+        warning_message: null,
+        paid_by: null,
+        paid_at: null,
+        created_at: now,
+        updated_at: now,
+      },
+    ]);
+    const mapper = new TeacherSalaryReportMapper();
+    const reports = await mapper.findByIds(['rep_1'], client);
+    expect(reports).toHaveLength(1);
+    expect(reports[0].id).toBe('rep_1');
+    expect(reports[0].isoWeekCode).toBe('2026-W48');
+    expect(reports[0].status).toBe('DRAFT_REVIEW');
+    const sql = (client.query as jest.Mock).mock.calls[0][0] as string;
+    expect(sql).toContain('FROM dream.teacher_salary_reports');
+    expect(sql).toContain('ANY($1::text[])');
+    expect((client.query as jest.Mock).mock.calls[0][1]).toEqual([['rep_1']]);
+
+    const emptyClient = createMockClient([]);
+    const emptyReports = await mapper.findByIds([], emptyClient);
+    expect(emptyReports).toEqual([]);
+    expect(emptyClient.query as jest.Mock).not.toHaveBeenCalled();
   });
 });

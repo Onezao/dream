@@ -178,6 +178,13 @@ export interface SchedulingNotificationPort {
     crossGroup?: boolean;
     targetMonitorProfileId?: string | null;
   }): Promise<void>;
+  notifyScheduleConflicts(params: {
+    classId: string;
+    batchId: string;
+    actorAccountId: string;
+    conflicts: Array<{ studentProfileId: string; conflictType: '1V1' | 'HOLD' }>;
+    notifyMonitorProfileIds: string[];
+  }): Promise<void>;
 }
 
 export interface CalendarGridCellDto {

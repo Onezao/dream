@@ -330,7 +330,10 @@ sequenceDiagram
 1. **幂等检查与粒度展开排序**：若携带 `idempotencyKey`（`quick-book-and-order` **强制必填**）先检查 `dream.schedule_batch_tasks`，命中则直接返回既有批次；**占位表行粒度强制为 30 分钟**——小班双格 (`1h`) 与 `G-HOLD` 必须按 `(slot_start_at, slot_start_at + 30m)`、`(slot_start_at + 30m, slot_start_at + 60m)` **展开为连续两行**，并与所有待写入的 `(teacher_id, lesson_date, slot_start_at)` 按字典序升序排列；
 2. **小班优先锁班 + 学员升序行锁串行（见 §9 #6）**：若含小班操作，先 `SELECT id, status, monitor_profile_id FROM dream.classes WHERE id = $1 FOR SHARE`（真实列名 `monitor_profile_id`）；随后收集涉及的全部学员 ID（1v1 为单学员，小班为 `class_students` 当前全部 `ACTIVE` 学员），按 **`student_profile_id` 升序执行 `SELECT id FROM dream.student_profiles WHERE id = ANY($1) ORDER BY id ASC FOR UPDATE`** 串行化同生跨模式排课并发（M1C 学员入班绑定同样需在 `student_profiles` 上加 `FOR UPDATE` 与排课互斥）；
 3. **老师时段 30 分钟物理独占插入（闭合空网格幻读、双格后半格与代课双师占格）**：按升序向 **`dream.teacher_slot_occupancies`** 插入严格 30 分钟粒度占用行（正式课 `'LESSON_PRIMARY'`，小班双格写 2 行同指同一 `timeslot_id`；代课时原师保留 `'LESSON_PRIMARY'`、代课师插入 `'LESSON_SUB_COVER'`；预占为 `'RENEWAL_HOLD'`，G-HOLD 同样拆 2 行）——依托 `UNIQUE (teacher_id, lesson_date, slot_start_at)` 触发 `23505` 即刻回滚抛 `409 SLOT_CONFLICT_DETECTED`；再对 `dream.slot_overrides FOR UPDATE` 校验目标格可约且无 `LEAVE_UNAVAILABLE` / `LOCKED_UNAVAILABLE`；
-4. **学员防撞校验（行锁串行 + DB 1v1 唯一索引双保险）**：在步骤 2 持有 `student_profiles FOR UPDATE` 的前提下，查询校验目标学员同日期半小时格无任何 `SCHEDULED` 1v1 课次（再由 `idx_timeslots_student_1v1_unique` DB 兜底）、无 1v1 `RENEWAL_HOLD`、且无已绑定小班 `[G]` 正式已排双格重叠；
+4. **学员防撞校验（行锁串行 + DB 1v1 唯一索引双保险）**：在步骤 2 持有 `student_profiles FOR UPDATE` 的前提下，按模式分流：
+   - **1v1 临约/固定位**：目标学员同日期半小时格不得存在任何 `SCHEDULED` 1v1 课次（再由 `idx_timeslots_student_1v1_unique` DB 兜底）、不得存在 1v1 `RENEWAL_HOLD`、不得与已绑定小班 `[G]` 正式已排双格重叠；命中任一即整单 `409 SLOT_CONFLICT_DETECTED`。
+   - **小班整班/单节补排**：仅当学员存在**其他小班 `[G]` 正式已排双格重叠**时整单阻断（防同一时段双小班）；若仅与学员已有 1v1 课次或 1v1 `RENEWAL_HOLD` 重叠，则**正常落盘不阻断**，在事务内记录冲突学员与课次，提交后向该 1v1 授课老师所属负责班长与小班主理人各发 1 条 M4 `SCHEDULE_CONFLICT` 中性卡（不骚扰家长）。原有 1v1 优先退让投影仍由前端按 §4.3.2 处理。
+   - **小班排课权限**：`input.teacherId` 必须等于 `classes.teacher_profile_id`（未委任主讲老师则阻断）；MONITOR 必须是该小班 `monitor_profile_id`，ADMIN 不受限；否则 `403 FORBIDDEN` / `403 FORBIDDEN_CROSS_MONITOR_ACTION`。
 5. **代课与小班双格跨表一致性收敛**：一切「代课指派 / 改派 / 撤销」写操作必须统一收敛至 M3B `SubstitutionService` 单一事务方法（`slotKind = 'GROUP'` 时同样按 `slot_start_at` 与 `slot_start_at + 30m` 展开 2 行校验空闲并写入/清理 `LESSON_SUB_COVER`，满足 `chk_occupancy_30m_grain`），同步更新 `dream.timeslots.current_teacher_id` 与 `dream.teacher_slot_occupancies` (`LESSON_SUB_COVER`)，并由 DB `DEFERRABLE INITIALLY DEFERRED` 约束触发器（§9 #8）在提交前强制校验一致，杜绝三表漂移；M3B `moveSameTeacher` 同步支持 `GROUP` 小班双格同师平移（校验目标连续 2 个 30 分钟格与绑定学员 1v1 无撞课）。
 
 #### 4.3.5 4 周轮次导航与 2-B 跨调价/离职熔断
@@ -341,6 +344,11 @@ sequenceDiagram
 
 #### 4.3.6 权威时间基准与 `UTC+8` DB 一致性防漂移
 `dream.timeslots`、`dream.teacher_slot_occupancies` 与 **`dream.slot_overrides`** 均以 `lesson_start_at` / `lesson_end_at`（`TIMESTAMPTZ`）为全局唯一权威时刻基准（受 `CHECK (lesson_end_at > lesson_start_at)` 约束，占用/覆盖表更强制 `CHECK (lesson_end_at = lesson_start_at + INTERVAL '30 minutes')`）。`lesson_date`、`slot_start_at`、`slot_end_at` 统一由 `dream-core` `TimeSlotClock` 按 `Asia/Shanghai (UTC+8)` 派生传入，并在 `migration_v011` 通过轻量 DB 校验触发器（§4.5 & §9 #8）强制断言 `(lesson_date + slot_start_at) AT TIME ZONE 'Asia/Shanghai' = lesson_start_at` 与 `(lesson_date + slot_end_at) AT TIME ZONE 'Asia/Shanghai' = lesson_end_at`（完美兼容 `23:30–24:00` 跨零点边界），任何绕过 `TimeSlotClock` 写入错位日期/时刻的操作将被 PostgreSQL 以 `23514` 物理拒绝。
+
+#### 4.3.7 Step2 学员侧冲突投影与选格上限（实现约束）
+- **学员冲突投影**：进入 Step2 且已选学员时，前端按当前 4 周轮次逐周调用 `GET /calendar/student-week`（`cycleOffset` + `weekIndex`）。学生周课表的**空闲色为 `GREEN_OPEN` 或 `GRAY_OFF`**；仅课次/预占/小班占用色（`ORANGE_FIXED`、`YELLOW_TEMP`、`BLUE_SUBBED`、`RED_LEAVE_PENDING`、`TEAL_GROUP`、`RENEWAL_HOLD`、`GRAY_GROUP_OCCUPIED`）视为学员已被占用。`computeFourWeekPlans` 的模板周、跟随周与手工调整周均须以该集合判定，冲突周标记 `冲突待补` 并置灰该格（提示「学员该时段已有其他课程」），不阻断整单。小班模式仅阻断其他小班 `[G]` 重叠，1v1/HOLD 冲突按 §4.3.3 #4 放行并由服务端告警；小班成员投影列为 P3 补齐项，当前以服务端最终校验为准。
+- **选格即时上限**：批量模式下点击新格前即校验剩余资产——1v1 固定位按老师生效价位 `tiersByPrice[teacherPriceTier]`，小班按 `unscheduledCount`；已达上限时拒绝进入已选并提示“该价位待排课次不足”，不得等到提交时才报错。
+- **服务端最终复核**：前端投影仅为体验优化，提交仍以后端单事务 `assertStudentsNoOverlap` / 小班分流校验为准。
 
 ---
 

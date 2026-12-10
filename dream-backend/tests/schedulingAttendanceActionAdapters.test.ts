@@ -374,6 +374,85 @@ describe('M3 port action adapters', () => {
       expect(items).toHaveLength(1);
       expect(items[0].controlledTag).toBe('LESSON_CHANGE');
     });
+
+    it('notifyScheduleConflicts dedupes recipients, excludes the actor, and sends SCHEDULE_CONFLICT neutral cards', async () => {
+      const notificationService = buildNotificationService(buildHandle(['ntf_1', 'ntf_2']));
+      const { db, executeTx } = buildDb();
+      const monitorProfileMapper = {
+        findById: jest.fn(async (monitorProfileId: string) => {
+          const byId: Record<string, { id: string; accountId: string }> = {
+            mon_1: { id: 'mon_1', accountId: 'acc_actor' },
+            mon_2: { id: 'mon_2', accountId: 'acc_mon_2' },
+            mon_3: { id: 'mon_3', accountId: 'acc_mon_2' },
+            mon_4: { id: 'mon_4', accountId: 'acc_mon_4' },
+          };
+          return byId[monitorProfileId] ?? null;
+        }),
+      };
+      const adapter = new SchedulingNotificationAdapter({
+        notificationCenterService:
+          notificationService as unknown as NotificationCenterService,
+        db,
+        monitorProfileMapper: monitorProfileMapper as unknown as MonitorProfileMapper,
+      });
+
+      await adapter.notifyScheduleConflicts({
+        classId: 'cls_1',
+        batchId: 'batch_1',
+        actorAccountId: 'acc_actor',
+        conflicts: [
+          { studentProfileId: 'stu_1', conflictType: '1V1' },
+          { studentProfileId: 'stu_2', conflictType: 'HOLD' },
+        ],
+        notifyMonitorProfileIds: ['mon_1', 'mon_2', 'mon_3', 'mon_4'],
+      });
+
+      const [client, items] = notificationService.enqueueInTx.mock.calls[0] as [
+        PoolClient,
+        NotificationDispatchItem[],
+      ];
+      expect(client).toBe(txClient);
+      expect(executeTx).toHaveBeenCalledTimes(1);
+      expect(items.map((item) => item.recipientAccountId).sort()).toEqual([
+        'acc_mon_2',
+        'acc_mon_4',
+      ]);
+      expect(items.every((item) => item.controlledTag === 'SCHEDULE_CONFLICT')).toBe(true);
+      expect(items.every((item) => item.cardSurface === 'NEUTRAL')).toBe(true);
+      expect(items.every((item) => item.sendEmail === false)).toBe(true);
+      expect(items.every((item) => item.businessView === 'MONITOR')).toBe(true);
+      expect(items.every((item) => item.dedupKey === 'SCHEDULE_CONFLICT:cls_1:batch_1')).toBe(
+        true
+      );
+      expect(notificationService.flushPostCommit).toHaveBeenCalledTimes(1);
+    });
+
+    it('notifyScheduleConflicts swallows resolution failures after commit and only logs them', async () => {
+      const notificationService = buildNotificationService(buildHandle());
+      const logger = { error: jest.fn() };
+      const { db } = buildDb();
+      const adapter = new SchedulingNotificationAdapter({
+        notificationCenterService:
+          notificationService as unknown as NotificationCenterService,
+        db,
+        monitorProfileMapper: {
+          findById: jest.fn().mockRejectedValue(new Error('db down')),
+        } as unknown as MonitorProfileMapper,
+        logger,
+      });
+
+      await expect(
+        adapter.notifyScheduleConflicts({
+          classId: 'cls_1',
+          batchId: 'batch_1',
+          actorAccountId: 'acc_actor',
+          conflicts: [],
+          notifyMonitorProfileIds: ['mon_1'],
+        })
+      ).resolves.toBeUndefined();
+      expect(logger.error).toHaveBeenCalled();
+      expect(notificationService.enqueueInTx).not.toHaveBeenCalled();
+    });
   });
 
   describe('TeacherNotesAdapter', () => {

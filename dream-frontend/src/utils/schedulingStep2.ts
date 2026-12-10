@@ -417,6 +417,7 @@ export function computeFourWeekPlans(params: {
   isBatchMode: boolean;
   todayUtc8: string;
   locale?: 'zh' | 'en';
+  studentOccupiedKeys?: Set<string>;
 }): FourWeekPlanResult {
   const {
     templateSlots,
@@ -427,8 +428,15 @@ export function computeFourWeekPlans(params: {
     isBatchMode,
     todayUtc8,
     locale = 'zh',
+    studentOccupiedKeys,
   } = params;
   const fallbackUnavailable = locale === 'en' ? 'Unavailable' : '不可排';
+  const studentConflictReason =
+    locale === 'en'
+      ? 'Student already has a lesson at this time'
+      : '学员该时段已有其他课程';
+  const isStudentOccupied = (lessonDate: string, slotStartAt: string): boolean =>
+    Boolean(studentOccupiedKeys?.has(`${lessonDate}|${slotStartAt}`));
 
   const plansByWeek: Record<number, WeekPlanSummary> = {};
   const weeks: WeekPlanSummary[] = [];
@@ -454,6 +462,15 @@ export function computeFourWeekPlans(params: {
       for (const tpl of templateSlots) {
         const day = grid?.days.find((d) => d.weekday === tpl.weekday);
         if (!grid || !day) continue;
+        if (isStudentOccupied(day.lessonDate, tpl.slotStartAt)) {
+          conflicts.push({
+            lessonDate: day.lessonDate,
+            weekday: tpl.weekday,
+            slotStartAt: tpl.slotStartAt,
+            reason: studentConflictReason,
+          });
+          continue;
+        }
         const check = checkCellBookable(
           grid,
           day.lessonDate,
@@ -487,11 +504,25 @@ export function computeFourWeekPlans(params: {
 
     if (weekAdjusted[weekIdx]) {
       const manual = [...(weekManualSlots[weekIdx] ?? [])];
+      const slots: Step2DraftSlotItem[] = [];
+      const conflicts: WeekPlanConflict[] = [];
+      for (const item of manual) {
+        if (isStudentOccupied(item.lessonDate, item.slotStartAt)) {
+          conflicts.push({
+            lessonDate: item.lessonDate,
+            weekday: getWeekdayIso(item.lessonDate),
+            slotStartAt: item.slotStartAt,
+            reason: studentConflictReason,
+          });
+        } else {
+          slots.push(item);
+        }
+      }
       const plan: WeekPlanSummary = {
         weekIndex: weekIdx,
-        status: 'ADJUSTED',
-        slots: manual,
-        conflicts: [],
+        status: conflicts.length > 0 ? 'CONFLICT_PENDING' : 'ADJUSTED',
+        slots,
+        conflicts,
       };
       plansByWeek[weekIdx] = plan;
       weeks.push(plan);
@@ -504,6 +535,15 @@ export function computeFourWeekPlans(params: {
     for (const tpl of templateSlots) {
       const day = grid?.days.find((d) => d.weekday === tpl.weekday);
       if (!grid || !day) continue;
+      if (isStudentOccupied(day.lessonDate, tpl.slotStartAt)) {
+        conflicts.push({
+          lessonDate: day.lessonDate,
+          weekday: tpl.weekday,
+          slotStartAt: tpl.slotStartAt,
+          reason: studentConflictReason,
+        });
+        continue;
+      }
       const check = checkCellBookable(
         grid,
         day.lessonDate,
@@ -546,6 +586,51 @@ export function computeFourWeekPlans(params: {
     potentialCount,
     remainingCount,
   };
+}
+
+export interface BatchSlotSelectionCheck {
+  ok: boolean;
+  reasonKey?: string;
+  reasonParams?: Record<string, number>;
+}
+
+export function canSelectAnotherBatchSlot(params: {
+  mode: 'FIXED_4W' | 'GROUP_4W';
+  totalSelectedCount: number;
+  teacherTierCredits: number | null;
+  groupUnscheduledCount: number | null;
+  slotsToAdd?: number;
+}): BatchSlotSelectionCheck {
+  const {
+    mode,
+    totalSelectedCount,
+    teacherTierCredits,
+    groupUnscheduledCount,
+    slotsToAdd = 1,
+  } = params;
+  const nextCount = totalSelectedCount + slotsToAdd;
+
+  if (mode === 'FIXED_4W' && teacherTierCredits !== null && nextCount > teacherTierCredits) {
+    return {
+      ok: false,
+      reasonKey: 'calendar.step2.assetLimitError',
+      reasonParams: { need: nextCount, left: teacherTierCredits },
+    };
+  }
+
+  if (
+    mode === 'GROUP_4W' &&
+    groupUnscheduledCount !== null &&
+    nextCount > groupUnscheduledCount
+  ) {
+    return {
+      ok: false,
+      reasonKey: 'calendar.step2.assetLimitError',
+      reasonParams: { need: nextCount, left: groupUnscheduledCount },
+    };
+  }
+
+  return { ok: true };
 }
 
 export interface Step2VisibleRowsResult {

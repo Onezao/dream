@@ -240,6 +240,7 @@ sequenceDiagram
   RETURNING id
   ```
 - **严格排除**：`leave_state = 'PENDING_REASSIGN'`（老师已请假·待重排挂起态）与 `CANCELLED`；
+- **代课工单履约联动**：同一事务内，将本次结课 TS 对应的 `dream.substitution_tickets` 中 `status = 'ASSIGNED'` 的工单批量置为 `FULFILLED`（仅限已结课 TS，幂等；写 `entity_state_logs`）。任一更新失败则整批回滚，绝不允许“课次已结课但工单仍挂 ASSIGNED”的分裂状态；
 - 记录当次结课批处理总数与时间戳日志，供 `03:00` / `03:30` 周跑批校验前置完成态。
 
 #### 4.3.2 周一 `03:30` 周转账草稿归集与「前期已入平台池」免传证算法 (`TransferCollectionService`)
@@ -257,6 +258,7 @@ sequenceDiagram
    - 集合 $T_1$：上周 `[weekStart, weekEnd]` 内有 `status = 'COMPLETED'` 课次的实际授课老师（`current_teacher_id`）；
    - 集合 $T_2$：上周存在 `record_domain = 'TEACHER' AND status = 'ACTIVE'` 且 `anomaly_type IN ('TEACHER_LEAVE', 'IRREGULAR_DIRECT_SUB', 'TEACHER_ABSENT', 'ANOMALY_REFUND_TEACHER')`（且 `is_irregular_counted = true` 或含老师责任异常）的老师；
    - 对 $T_1 \cup T_2$ 每位老师生成 1 张 `DRAFT_REVIEW` 周课酬单（已存在该周单据则幂等跳过；`T_2 \ T_1` 生成 `0 节` 兜底单）。
+   - **老师旷课退池课次**：`TEACHER_ABSENT` 原子处置会将原 TS 置 `UNSCHEDULED`，因此不会进入 $T_1$；原任老师仅通过 $T_2$ 生成 `0 节` 兜底单，M5A 不生成该课次周转明细。若该 TS 已入 `COMPLETED_DEPOSITED` 转账单或 `PAID` 课酬单，则禁止标记老师旷课，必须改走 M5A【异常未上课回退补生】。
 2. **4 维纯节数统计（每节 `COMPLETED` TS 严格只计 1 次，统一对齐 `slot_kind IN ('ONE_ON_ONE', 'GROUP')`）**：
    - `one_on_one_regular_count`：`slot_kind = 'ONE_ON_ONE' AND original_teacher_id = current_teacher_id`；
    - `sub_cover_count`：`original_teacher_id != current_teacher_id`（汇总 1v1 代课与小班代课；后台管理员明细区按 `slot_kind` 拆标 `sub_1v1_count` 与 `sub_group_count`）；

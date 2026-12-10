@@ -777,6 +777,38 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
     return Boolean(row);
   }
 
+  /**
+   * Returns the matching SCHEDULED 1v1 lessons (same predicate as hasStudent1v1Conflict)
+   * for a student against the requested (lessonDate, slotStartAt) pairs.
+   */
+  async findStudent1v1Conflicts(
+    studentProfileId: string,
+    slots: Array<{ lessonDate: string; slotStartAt: string }>,
+    client?: PoolClient
+  ): Promise<TimeslotRecord[]> {
+    if (slots.length === 0) {
+      return [];
+    }
+    const dates = slots.map((s) => s.lessonDate);
+    const starts = slots.map((s) => s.slotStartAt);
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName} t
+      JOIN UNNEST($2::date[], $3::time[]) AS req(lesson_date, slot_start_at)
+        ON t.lesson_date = req.lesson_date AND t.slot_start_at = req.slot_start_at
+      WHERE t.actual_student_profile_id = $1
+        AND t.slot_kind = 'ONE_ON_ONE'
+        AND t.status = 'SCHEDULED'
+      ORDER BY t.lesson_date ASC, t.slot_start_at ASC, t.id ASC;
+    `;
+    const rows = await this.executeQuery<TimeslotRow>(
+      sql,
+      [studentProfileId, dates, starts],
+      client
+    );
+    return rows.map(mapRowToTimeslotRecord);
+  }
+
   // =========================================================================
   // M3B Attendance, Leave & Substitution Methods
   // =========================================================================

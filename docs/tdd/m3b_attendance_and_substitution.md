@@ -200,6 +200,12 @@ stateDiagram-v2
     CLOSED --> [*]
 ```
 
+**生命周期联动（实现约束）**：
+- **02:00 结课联动**：`DailyCloseLessonService` 在结课同事务内把对应 `ASSIGNED` 工单批量置 `FULFILLED`；详见 M5 TDD §4.3.1。
+- **派单关闭请假锁**：`assignTicket` 与一步代课 `ASSIGN` 成功后，同事务 `deactivate` 该课次对应的 `teacher_leave_slots`；当该请假单活跃槽位归零时，将 `TeacherLeaveRequest` 置 `CLOSED`（派单属于非销假处置，不走 `REVOKED_BY_RESUME`）。
+- **仅请假建单**：一步代课 `LEAVE_ONLY` 必须按受影响课次（按老师 + `lesson_date` 分组）创建 `ACTIVE` 的 `TeacherLeaveRequest`（`source_type = 'MONITOR_PROXY'`）并批量写入 `teacher_leave_slots`；已存在活跃请假槽的课次不得重复建单。
+- **撤销回退**：撤销代课时若原师仍在请假，工单回 `PENDING_ASSIGN` 且保留活跃请假槽；若原师已销假或原为调剂，工单置 `CANCELLED` 并释放请假锁。
+
 #### 4.2.3 时序图一：一步代课合并提交与 `<3h` 跨班长并发抢单
 
 ```mermaid
@@ -299,12 +305,18 @@ sequenceDiagram
   - `>= 24h` 老师请假（含一步代课勾选「老师原因」）$\rightarrow$ `false`（仅计请假频次，不标红）；
   - 「教务/学员主动调剂」及全部 `STUDENT` 域记录 $\rightarrow$ `false`。
 - **自动撤销闭环**：老师销假恢复（且未代课/退排）或班长执行【恢复为正常出勤】时，同事务将对应 `dream.attendance_anomalies.status` 置为 `'REVOKED'`。
+- **老师旷课原子处置与退池（AC-3B-08）**：`TEACHER_ABSENT` 在常规态与 🟣 代课态共用同一原子事务——校验 `now >= lesson_start_at` 且 TS 未结课；按归属铁律写《出勤异常记录》；取消关联代课工单（代课态写 `cancel_code = 'SUBSTITUTE_ABSENT'`）；删除 `teacher_slot_occupancies` 对应占格，将原 TS 置回 `status = 'UNSCHEDULED'`、`leave_state = 'NONE'` 并清空排期字段，**保留** `price_tier_points`、`holder_account_id` 与原单实付快照；事务提交后向受影响方发 M4 中性卡（代课态同步知会 B 所属负责班长，不发 Email）。退池后的 TS 不参与次日 `02:00` 结课，也不进入 M5A 周转账或 M5B 课酬归集；若该 TS 已处于 `COMPLETED_DEPOSITED` 转账单或 `PAID` 课酬单，则禁止直接标记老师旷课，必须改走 M5A【异常未上课回退补生】。重复提交须防重：TS 已退池时以 `409 INVALID_TIMESLOT_STATE` 拒绝，不得重复退池或重复通知；前端刷新后展示既有异常记录。
 
 #### 4.3.4 老师端【授课历史】SQL 连堂聚合与分页 (`TeacherHistoryService`)
 1. 仅查询 `lesson_start_at < NOW()`（`TIMESTAMPTZ` 瞬时对比；日期范围筛选如 `THIS_WEEK` / `THIS_MONTH` / `YYYY-MM` 统一按 `NOW() AT TIME ZONE 'Asia/Shanghai'` 边界换算）且 `(current_teacher_id = :teacherId OR original_teacher_id = :teacherId)` 的历史课次（`已离职` 老师无权访问工作台；`在职` 恢复后自动恢复全部只读查阅）；
 2. 在应用层/SQL 窗口按 `lesson_date + (actual_student_profile_id | class_id) + 履约态` 对时间连续的 30 分钟格进行**连堂聚合**（如 `19:00-19:50 · 连上 2 节`），按最新开课时间倒序；
 3. 游标/偏移分页每次固定返回 **20 条合并后卡片**（支持无限 `[ 查看更多 ]` 追加，不设“全部时间”选项）；
 4. **课后补录财务隔离**：仅当本人为 `current_teacher_id` 且 `status = 'COMPLETED'`（含正常正课与 🟣 代上课，不含被代课与异常取消）时开放编辑 `Student Note` / `Process Note`（其中在营小班保存须调用 M1E 隐私检测），落盘绝不修改 `timeslots` 任何结算或状态字段。
+5. **响应 DTO 契约（前端唯一消费格式）**：`items[]` 每张卡返回
+   `groupKey`、`lessonDate`、`startSlot`、`endSlot`、`slotCount`、`timeslotIds`、`primaryTimeslotId`、`slotKind`、`studentProfileId`、`classId`、`fulfillmentType`、`status`（卡片代表课次状态）、`isEditable`、`completedAt`、`studentNote`、`processNote`、`settlement { state, isoWeekCode, salaryReportId }`。
+   - **备注读取**：1v1 `studentNote` 取学员档案；`processNote` 取目标唯一 `ACTIVE` 课件绑定的进度备注（多档时取排序第一档，作为摘要展示）。小班只返回 `processNote`，不返回 `studentNote`。
+   - **结算徽标映射**：`SUBBED` 或 `CANCELLED` → `NOT_PAYABLE`；无 M5B 课酬明细 → `PENDING_REPORT`；有明细且周单 `DRAFT_REVIEW` → `REPORT_DRAFT`；`READY_TO_PAY` → `REPORT_READY`；`PAID` → `PAID`。`isoWeekCode` / `salaryReportId` 随徽标返回，供前端穿透周单详情。
+   - **归档只读**：目标学员已归档/删除或小班已解散/归档时 `isEditable=false`，仍允许只读回看备注；`PATCH notes` 必须服务端再次拒绝写入（`409 INVALID_TIMESLOT_STATE`）。
 
 ---
 

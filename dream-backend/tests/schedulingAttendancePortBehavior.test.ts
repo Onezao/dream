@@ -492,11 +492,11 @@ describe('M3 port behavior regressions', () => {
           listActiveClassIdsByStudent: jest.fn().mockResolvedValue([]),
         },
         occupancyMapper: {
-          hasStudent1v1HoldConflict: jest.fn().mockResolvedValue(false),
+          findStudentHoldConflicts: jest.fn().mockResolvedValue([]),
           insertOccupanciesStrict: jest.fn().mockResolvedValue([]),
         },
         timeslotMapper: {
-          hasStudent1v1Conflict: jest.fn().mockResolvedValue(false),
+          findStudent1v1Conflicts: jest.fn().mockResolvedValue([]),
           lockUnscheduled1v1ForScheduling: jest.fn().mockResolvedValue([
             makeTimeslot({
               id: 'ts_pool',

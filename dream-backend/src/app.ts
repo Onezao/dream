@@ -432,6 +432,7 @@ export async function buildApp(options?: BuildAppOptions) {
     classMapper: options?.classMapper,
     studentProfileMapper: options?.studentProfileMapper,
     timeslotMapper: options?.timeslotMapper,
+    occupancyMapper: options?.teacherSlotOccupancyMapper,
     teacherPriceScheduleMapper: options?.teacherPriceScheduleMapper,
     entityStateLogMapper: options?.entityStateLogMapper,
   });
