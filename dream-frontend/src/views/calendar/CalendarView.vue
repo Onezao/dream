@@ -46,6 +46,7 @@ import {
 } from '../../utils/availabilityBoard';
 import {
   buildStep2ConfirmationSummary,
+  canSelectAnotherBatchSlot,
   checkCellBookable,
   computeFourWeekPlans,
   computeStep2VisibleRows,
@@ -341,6 +342,7 @@ const fourWeekPlanResult = computed(() => {
     isBatchMode: isBatchDraftMode.value,
     todayUtc8: todayUtc8.value,
     locale: uiLocale.value,
+    studentOccupiedKeys: calendarStore.studentOccupiedKeys,
   });
 });
 
@@ -518,7 +520,14 @@ function step2ConflictAt(lessonDate: string, slotStartAt: string): WeekPlanConfl
   return currentConflictMap.value.get(`${lessonDate}|${slotStartAt}`);
 }
 
+function isStudentOccupiedCell(lessonDate: string, slotStartAt: string): boolean {
+  return calendarStore.studentOccupiedKeys.has(`${lessonDate}|${slotStartAt}`);
+}
+
 function step2CellBookable(lessonDate: string, slotStartAt: string): { ok: boolean; reason?: string } {
+  if (isStudentOccupiedCell(lessonDate, slotStartAt)) {
+    return { ok: false, reason: t('calendar.step2.studentConflict') };
+  }
   if (!calendarStore.grid) return { ok: false };
   return checkCellBookable(
     calendarStore.grid,
@@ -529,6 +538,69 @@ function step2CellBookable(lessonDate: string, slotStartAt: string): { ok: boole
     todayUtc8.value,
     uiLocale.value
   );
+}
+
+function canSelectBatchSlotOrWarn(
+  lessonDate: string,
+  slotStartAt: string,
+  slotsToAdd = 1
+): boolean {
+  if (isDraftSelected(lessonDate, slotStartAt)) return true;
+  const mode = calendarStore.draftMode;
+  if (mode !== 'FIXED_4W' && mode !== 'GROUP_4W') return true;
+
+  const teacherTierCredits =
+    mode === 'FIXED_4W' && selectedContextStudent.value
+      ? step2TeacherPriceTier.value !== null
+        ? (selectedContextStudent.value.tiersByPrice[String(step2TeacherPriceTier.value)] ?? null)
+        : selectedContextStudent.value.totalUnscheduledCount
+      : null;
+
+  const check = canSelectAnotherBatchSlot({
+    mode,
+    totalSelectedCount: fourWeekPlanResult.value?.totalSelectedCount ?? 0,
+    teacherTierCredits,
+    groupUnscheduledCount:
+      mode === 'GROUP_4W' ? (selectedContextClass.value?.unscheduledCount ?? null) : null,
+    slotsToAdd,
+  });
+
+  if (!check.ok) {
+    if (check.reasonKey) {
+      calendarStore.error = t(check.reasonKey, check.reasonParams ?? {});
+    }
+    return false;
+  }
+  return true;
+}
+
+function willBatchClickRemove(
+  lessonDate: string,
+  slotStartAt: string,
+  weekday: number
+): boolean {
+  const week = calendarStore.weekIndex;
+  if (week <= 1) {
+    return calendarStore.templateSlots.some(
+      (s) => s.weekday === weekday && s.slotStartAt === slotStartAt
+    );
+  }
+  if (calendarStore.weekAdjusted[week]) {
+    return (calendarStore.weekManualSlots[week] ?? []).some(
+      (s) => s.lessonDate === lessonDate && s.slotStartAt === slotStartAt
+    );
+  }
+  return (calendarStore.draftSlotsByWeek[week] ?? []).some(
+    (s) => s.lessonDate === lessonDate && s.slotStartAt === slotStartAt
+  );
+}
+
+function projectTemplateSlotsToAdd(weekday: number, slotStartAt: string): number {
+  const before = fourWeekPlanResult.value?.totalSelectedCount ?? 0;
+  calendarStore.toggleTemplateSlot(weekday, slotStartAt);
+  const after = fourWeekPlanResult.value?.totalSelectedCount ?? 0;
+  calendarStore.toggleTemplateSlot(weekday, slotStartAt);
+  return Math.max(0, after - before);
 }
 
 function step2SelectedTagLabel(): string {
@@ -581,11 +653,18 @@ function handleCellClick(cell: CalendarGridCellDto, dayWeekday?: number): void {
       }
 
       if (isBatchDraftMode.value) {
-        const bookCheck = step2CellBookable(cell.lessonDate, cell.slotStartAt);
-        if (!bookCheck.ok) return;
+        const wd = dayWeekday ?? getWeekdayIso(cell.lessonDate);
+        if (!willBatchClickRemove(cell.lessonDate, cell.slotStartAt, wd)) {
+          const bookCheck = step2CellBookable(cell.lessonDate, cell.slotStartAt);
+          if (!bookCheck.ok) return;
+          const slotsToAdd =
+            calendarStore.weekIndex <= 1
+              ? projectTemplateSlotsToAdd(wd, cell.slotStartAt)
+              : 1;
+          if (!canSelectBatchSlotOrWarn(cell.lessonDate, cell.slotStartAt, slotsToAdd)) return;
+        }
         calendarStore.error = '';
         draftSubmitError.value = '';
-        const wd = dayWeekday ?? getWeekdayIso(cell.lessonDate);
         if (calendarStore.weekIndex <= 1) {
           calendarStore.toggleTemplateSlot(wd, cell.slotStartAt);
         } else {
@@ -631,11 +710,18 @@ function handleCellClick(cell: CalendarGridCellDto, dayWeekday?: number): void {
       !cell.isGroupHold &&
       calendarStore.draftMode === 'FIXED_4W'
     ) {
-      const bookCheck = step2CellBookable(cell.lessonDate, cell.slotStartAt);
-      if (!bookCheck.ok) return;
+      const wd = dayWeekday ?? getWeekdayIso(cell.lessonDate);
+      if (!willBatchClickRemove(cell.lessonDate, cell.slotStartAt, wd)) {
+        const bookCheck = step2CellBookable(cell.lessonDate, cell.slotStartAt);
+        if (!bookCheck.ok) return;
+        const slotsToAdd =
+          calendarStore.weekIndex <= 1
+            ? projectTemplateSlotsToAdd(wd, cell.slotStartAt)
+            : 1;
+        if (!canSelectBatchSlotOrWarn(cell.lessonDate, cell.slotStartAt, slotsToAdd)) return;
+      }
       calendarStore.error = '';
       draftSubmitError.value = '';
-      const wd = dayWeekday ?? getWeekdayIso(cell.lessonDate);
       if (calendarStore.weekIndex <= 1) {
         calendarStore.toggleTemplateSlot(wd, cell.slotStartAt);
       } else {
@@ -1354,6 +1440,26 @@ function handleTargetChange(nextId: string | number | undefined): void {
   if (!nextId) return;
   calendarStore.fetchGrid({ id: String(nextId) });
 }
+
+watch(
+  () =>
+    [
+      selectedContextStudent.value?.id ?? '',
+      calendarStore.cycleOffset,
+      isStep2Draft.value,
+    ] as const,
+  ([studentId, cycleOffset, step2]) => {
+    if (!step2 || !studentId) {
+      calendarStore.clearStudentConflicts();
+      return;
+    }
+    void calendarStore.loadStudentConflicts({
+      studentProfileId: studentId,
+      cycleOffset,
+    });
+  },
+  { immediate: true }
+);
 
 watch(
   () => [calendarStore.cycleOffset, calendarStore.weekIndex],
@@ -2150,6 +2256,19 @@ onMounted(() => {
                           @click="handleCellClick(day.cells[slotTime], day.weekday)"
                         >
                           {{ t('calendar.step2.cellWindowBlocked') }}
+                        </button>
+
+                        <button
+                          v-else-if="
+                            day.cells[slotTime].color === 'GREEN_OPEN' &&
+                            isStudentOccupiedCell(day.lessonDate, slotTime)
+                          "
+                          type="button"
+                          :data-testid="`step2-cell-${day.lessonDate}-${slotTime}`"
+                          class="flex h-[24px] w-full items-center justify-center rounded-md border border-rose-200 bg-rose-50 text-[10px] font-medium text-rose-600"
+                          @click="handleCellClick(day.cells[slotTime], day.weekday)"
+                        >
+                          {{ t('calendar.step2.studentConflict') }}
                         </button>
 
                         <div

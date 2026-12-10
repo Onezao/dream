@@ -6,6 +6,7 @@ import {
   getGroupClassWeekGrid,
   getStudentWeekGrid,
   getTeacherWeekGrid,
+  type CalendarCellColor,
   type CalendarWeekGridDto,
 } from '../api/calendar';
 import type { SchedulingBatchMode } from '../api/scheduling';
@@ -24,6 +25,18 @@ export interface DraftSlotItem {
   lessonDate: string;
   slotStartAt: string;
 }
+
+// Student-week calendars emit GRAY_OFF for free slots (CalendarGridService fallback).
+// Only these colors represent an actual student occupation.
+const STUDENT_OCCUPIED_CELL_COLORS = new Set<CalendarCellColor>([
+  'ORANGE_FIXED',
+  'YELLOW_TEMP',
+  'BLUE_SUBBED',
+  'RED_LEAVE_PENDING',
+  'TEAL_GROUP',
+  'RENEWAL_HOLD',
+  'GRAY_GROUP_OCCUPIED',
+]);
 
 export const useCalendarStore = defineStore('calendar', () => {
   const viewKind = ref<CalendarViewKind>('TEACHER');
@@ -47,6 +60,8 @@ export const useCalendarStore = defineStore('calendar', () => {
   const weekAdjusted = ref<Record<number, boolean>>({ 2: false, 3: false, 4: false });
   const weekManualSlots = ref<Record<number, DraftSlotItem[]>>({ 2: [], 3: [], 4: [] });
   const selectedMakeupSlots = ref<DraftSlotItem[]>([]);
+  const studentOccupiedKeys = ref<Set<string>>(new Set());
+  let studentConflictLoadSeq = 0;
 
   const weekStates = ref<Record<number, WeekDraftState>>({
     1: 'TEMPLATE',
@@ -78,6 +93,7 @@ export const useCalendarStore = defineStore('calendar', () => {
         isClass: mode === 'GROUP_4W',
         isBatchMode: true,
         todayUtc8,
+        studentOccupiedKeys: studentOccupiedKeys.value,
       });
 
       draftSlotsByWeek.value = {
@@ -221,6 +237,52 @@ export const useCalendarStore = defineStore('calendar', () => {
     }
   }
 
+  async function loadStudentConflicts(params: {
+    studentProfileId: string;
+    cycleOffset: number;
+    weekIndices?: number[];
+  }): Promise<void> {
+    const seq = ++studentConflictLoadSeq;
+    studentOccupiedKeys.value = new Set();
+    try {
+      const weekIndices = params.weekIndices ?? [1, 2, 3, 4];
+      const grids = await Promise.all(
+        weekIndices.map((weekIndex) =>
+          getStudentWeekGrid({
+            studentProfileId: params.studentProfileId,
+            cycleOffset: params.cycleOffset,
+            weekIndex,
+          })
+        )
+      );
+      if (seq !== studentConflictLoadSeq) return;
+
+      const occupied = new Set<string>();
+      for (const weekGrid of grids) {
+        for (const day of weekGrid.days) {
+          for (const cell of Object.values(day.cells)) {
+            if (STUDENT_OCCUPIED_CELL_COLORS.has(cell.color)) {
+              occupied.add(`${day.lessonDate}|${cell.slotStartAt}`);
+            }
+          }
+        }
+      }
+      studentOccupiedKeys.value = occupied;
+      syncDraftDerivedState();
+    } catch (err: unknown) {
+      if (seq !== studentConflictLoadSeq) return;
+      studentOccupiedKeys.value = new Set();
+      error.value = err instanceof Error ? err.message : 'Failed to load student conflicts';
+      syncDraftDerivedState();
+    }
+  }
+
+  function clearStudentConflicts(): void {
+    studentConflictLoadSeq += 1;
+    studentOccupiedKeys.value = new Set();
+    syncDraftDerivedState();
+  }
+
   function startDraft(params: {
     mode: SchedulingBatchMode;
     studentProfileId?: string;
@@ -228,8 +290,13 @@ export const useCalendarStore = defineStore('calendar', () => {
     priceTierPoints?: number;
     fromAvailability?: boolean;
   }): void {
+    const nextStudentId = params.studentProfileId ?? '';
+    if (nextStudentId !== draftStudentId.value) {
+      studentConflictLoadSeq += 1;
+      studentOccupiedKeys.value = new Set();
+    }
     draftMode.value = params.mode;
-    draftStudentId.value = params.studentProfileId ?? '';
+    draftStudentId.value = nextStudentId;
     draftClassId.value = params.classId ?? '';
     draftPriceTier.value = params.priceTierPoints;
     if (params.fromAvailability !== undefined) {
@@ -416,6 +483,8 @@ export const useCalendarStore = defineStore('calendar', () => {
   }
 
   function clearDraft(): void {
+    studentConflictLoadSeq += 1;
+    studentOccupiedKeys.value = new Set();
     draftMode.value = null;
     draftStudentId.value = '';
     draftClassId.value = '';
@@ -463,8 +532,11 @@ export const useCalendarStore = defineStore('calendar', () => {
     weekStates,
     draftSlotsByWeek,
     flashSlotKeys,
+    studentOccupiedKeys,
     fetchGrid,
     fetchAllCycleWeeks,
+    loadStudentConflicts,
+    clearStudentConflicts,
     startDraft,
     toggleTemplateSlot,
     toggleWeekManualSlot,

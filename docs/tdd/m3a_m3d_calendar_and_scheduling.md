@@ -346,7 +346,7 @@ sequenceDiagram
 `dream.timeslots`、`dream.teacher_slot_occupancies` 与 **`dream.slot_overrides`** 均以 `lesson_start_at` / `lesson_end_at`（`TIMESTAMPTZ`）为全局唯一权威时刻基准（受 `CHECK (lesson_end_at > lesson_start_at)` 约束，占用/覆盖表更强制 `CHECK (lesson_end_at = lesson_start_at + INTERVAL '30 minutes')`）。`lesson_date`、`slot_start_at`、`slot_end_at` 统一由 `dream-core` `TimeSlotClock` 按 `Asia/Shanghai (UTC+8)` 派生传入，并在 `migration_v011` 通过轻量 DB 校验触发器（§4.5 & §9 #8）强制断言 `(lesson_date + slot_start_at) AT TIME ZONE 'Asia/Shanghai' = lesson_start_at` 与 `(lesson_date + slot_end_at) AT TIME ZONE 'Asia/Shanghai' = lesson_end_at`（完美兼容 `23:30–24:00` 跨零点边界），任何绕过 `TimeSlotClock` 写入错位日期/时刻的操作将被 PostgreSQL 以 `23514` 物理拒绝。
 
 #### 4.3.7 Step2 学员侧冲突投影与选格上限（实现约束）
-- **学员冲突投影**：进入 Step2 且已选学员时，前端按当前 4 周轮次逐周调用 `GET /calendar/student-week`（`cycleOffset` + `weekIndex`），把每格 `color !== 'GREEN_OPEN'` 视为学员已被占用；`computeFourWeekPlans` 的模板周、跟随周与手工调整周均须以该集合判定，冲突周标记 `冲突待补` 并置灰该格（提示「学员该时段已有其他课程」），不阻断整单；小班模式同样适用（仅阻断其他小班重叠，1v1 冲突按 §4.3.3 #4 放行告警）。
+- **学员冲突投影**：进入 Step2 且已选学员时，前端按当前 4 周轮次逐周调用 `GET /calendar/student-week`（`cycleOffset` + `weekIndex`）。学生周课表的**空闲色为 `GREEN_OPEN` 或 `GRAY_OFF`**；仅课次/预占/小班占用色（`ORANGE_FIXED`、`YELLOW_TEMP`、`BLUE_SUBBED`、`RED_LEAVE_PENDING`、`TEAL_GROUP`、`RENEWAL_HOLD`、`GRAY_GROUP_OCCUPIED`）视为学员已被占用。`computeFourWeekPlans` 的模板周、跟随周与手工调整周均须以该集合判定，冲突周标记 `冲突待补` 并置灰该格（提示「学员该时段已有其他课程」），不阻断整单。小班模式仅阻断其他小班 `[G]` 重叠，1v1/HOLD 冲突按 §4.3.3 #4 放行并由服务端告警；小班成员投影列为 P3 补齐项，当前以服务端最终校验为准。
 - **选格即时上限**：批量模式下点击新格前即校验剩余资产——1v1 固定位按老师生效价位 `tiersByPrice[teacherPriceTier]`，小班按 `unscheduledCount`；已达上限时拒绝进入已选并提示“该价位待排课次不足”，不得等到提交时才报错。
 - **服务端最终复核**：前端投影仅为体验优化，提交仍以后端单事务 `assertStudentsNoOverlap` / 小班分流校验为准。
 

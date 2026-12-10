@@ -5,21 +5,24 @@ import path from 'node:path';
 import { createPinia, setActivePinia } from 'pinia';
 import i18n, { setLocale } from '../src/i18n';
 import * as calendarApi from '../src/api/calendar';
-import type { CalendarGridCellDto, CalendarWeekGridDto } from '../src/api/calendar';
+import type { CalendarCellColor, CalendarGridCellDto, CalendarWeekGridDto } from '../src/api/calendar';
 import type {
   AvailabilityContextClassDto,
   AvailabilityContextStudentDto,
 } from '../src/api/scheduling';
 import { useCalendarStore } from '../src/stores/calendar';
+import { getUtc8TodayIso } from '../src/utils/availabilityBoard';
 import {
   ALL_36_SLOTS,
   buildStep2ConfirmationSummary,
+  canSelectAnotherBatchSlot,
   checkCellBookable,
   computeFourWeekPlans,
   computeStep2VisibleRows,
   DEFAULT_CYCLE_ANCHOR,
   evaluateStep2BlockingReason,
   evaluateTempDurationOptions,
+  getWeekdayIso,
   isStudentPreferredSlot,
   isWithinTempWindowUtc8,
   locateCycleWeekByOffset,
@@ -119,6 +122,45 @@ function makeMockWeekGrid(params: {
             monitorProfileId: 'mon_001',
           }
         : params.teacherMeta,
+  };
+}
+
+function makeMockStudentWeekGrid(params: {
+  weekStartDate: string;
+  colorSlotsByWeekday?: Record<number, Record<string, CalendarCellColor>>;
+}): CalendarWeekGridDto {
+  const days = Array.from({ length: 7 }, (_, idx) => {
+    const weekday = idx + 1;
+    const lessonDate = addDays(params.weekStartDate, idx);
+    const overrides = params.colorSlotsByWeekday?.[weekday] ?? {};
+    const cells: Record<string, CalendarGridCellDto> = {};
+
+    for (const hm of ALL_36_SLOTS) {
+      cells[hm] = {
+        lessonDate,
+        slotStartAt: hm,
+        slotEndAt: hm,
+        color: overrides[hm] ?? 'GRAY_OFF',
+        spanRows: 1,
+      };
+    }
+
+    return { lessonDate, weekday, cells };
+  });
+
+  return {
+    weekStartDate: params.weekStartDate,
+    weekEndDate: addDays(params.weekStartDate, 6),
+    cycleIndex: 12,
+    weekInCycle: 1,
+    minTimeSlot: '06:00',
+    maxTimeSlot: '23:30',
+    visibleTimeSlots: ALL_36_SLOTS,
+    foldedGaps: [],
+    days,
+    resignationDate: null,
+    pendingPriceSchedule: null,
+    teacherMeta: null,
   };
 }
 
@@ -427,6 +469,330 @@ describe('M3D Step 2 Teacher Calendar Scheduling Draft Mode', () => {
       // Resignation date 2026-12-18 blocked
       expect(checkCellBookable(grid, '2026-12-18', '10:00', false, false, '2026-12-07').ok).toBe(false);
     });
+
+    it('projects student-occupied cells as conflicts in template, follow, and manual weeks', () => {
+      const g1 = makeMockWeekGrid({
+        weekStartDate: '2026-12-07',
+        openSlotsByWeekday: { 2: ['19:00'] },
+      });
+      const g2 = makeMockWeekGrid({
+        weekStartDate: '2026-12-14',
+        openSlotsByWeekday: { 2: ['19:00'], 4: ['20:00'] },
+      });
+      const g3 = makeMockWeekGrid({
+        weekStartDate: '2026-12-21',
+        openSlotsByWeekday: { 2: ['19:00'] },
+      });
+      const g4 = makeMockWeekGrid({
+        weekStartDate: '2026-12-28',
+        openSlotsByWeekday: { 2: ['19:00'] },
+      });
+
+      const studentOccupiedKeys = new Set([
+        '2026-12-08|19:00', // Week 1 template Tuesday
+        '2026-12-17|20:00', // Week 2 manual Thursday
+        '2026-12-22|19:00', // Week 3 follow-template Tuesday
+      ]);
+
+      const result = computeFourWeekPlans({
+        templateSlots: [{ weekday: 2, slotStartAt: '19:00' }],
+        cycleGridsByWeek: { 1: g1, 2: g2, 3: g3, 4: g4 },
+        weekAdjusted: { 2: true, 3: false, 4: false },
+        weekManualSlots: {
+          2: [{ lessonDate: '2026-12-17', slotStartAt: '20:00' }],
+          3: [],
+          4: [],
+        },
+        isClass: false,
+        isBatchMode: true,
+        todayUtc8: '2026-12-07',
+        studentOccupiedKeys,
+      });
+
+      // Week 1 template: occupied cell excluded and reported as conflict
+      expect(result.plansByWeek[1].status).toBe('TEMPLATE');
+      expect(result.plansByWeek[1].slots).toEqual([]);
+      expect(result.plansByWeek[1].conflicts).toEqual([
+        {
+          lessonDate: '2026-12-08',
+          weekday: 2,
+          slotStartAt: '19:00',
+          reason: '学员该时段已有其他课程',
+        },
+      ]);
+
+      // Week 2 manual: occupied manual slot becomes CONFLICT_PENDING
+      expect(result.plansByWeek[2].status).toBe('CONFLICT_PENDING');
+      expect(result.plansByWeek[2].slots).toEqual([]);
+      expect(result.plansByWeek[2].conflicts[0]).toMatchObject({
+        lessonDate: '2026-12-17',
+        weekday: 4,
+        slotStartAt: '20:00',
+        reason: '学员该时段已有其他课程',
+      });
+
+      // Week 3 follow template: occupied cell becomes CONFLICT_PENDING
+      expect(result.plansByWeek[3].status).toBe('CONFLICT_PENDING');
+      expect(result.plansByWeek[3].slots).toEqual([]);
+      expect(result.plansByWeek[3].conflicts[0]).toMatchObject({
+        lessonDate: '2026-12-22',
+        weekday: 2,
+        slotStartAt: '19:00',
+        reason: '学员该时段已有其他课程',
+      });
+
+      // Week 4 unaffected
+      expect(result.plansByWeek[4].status).toBe('FOLLOW_TEMPLATE');
+      expect(result.plansByWeek[4].slots).toEqual([
+        { lessonDate: '2026-12-29', slotStartAt: '19:00' },
+      ]);
+      expect(result.totalSelectedCount).toBe(1);
+
+      // English reason
+      const enResult = computeFourWeekPlans({
+        templateSlots: [{ weekday: 2, slotStartAt: '19:00' }],
+        cycleGridsByWeek: { 1: g1 },
+        weekAdjusted: { 2: false, 3: false, 4: false },
+        weekManualSlots: { 2: [], 3: [], 4: [] },
+        isClass: false,
+        isBatchMode: true,
+        todayUtc8: '2026-12-07',
+        locale: 'en',
+        studentOccupiedKeys,
+      });
+      expect(enResult.plansByWeek[1].conflicts[0].reason).toBe(
+        'Student already has a lesson at this time'
+      );
+    });
+
+    it('loadStudentConflicts aggregates only explicitly occupied student-week colors across four weeks', async () => {
+      const getStudentMock = calendarApi.getStudentWeekGrid as jest.MockedFunction<
+        typeof calendarApi.getStudentWeekGrid
+      >;
+      getStudentMock.mockReset();
+      getStudentMock.mockImplementation(async ({ weekIndex }) =>
+        makeMockStudentWeekGrid({
+          weekStartDate: addDays('2026-12-07', ((weekIndex ?? 1) - 1) * 7),
+          colorSlotsByWeekday: {
+            2: {
+              '18:00': 'ORANGE_FIXED',
+              '18:30': 'YELLOW_TEMP',
+              '19:00': 'GRAY_OFF',
+            },
+            3: { '18:00': 'TEAL_GROUP' },
+            4: { '18:00': 'RENEWAL_HOLD' },
+            5: { '18:00': 'BLUE_SUBBED' },
+            6: { '18:00': 'GRAY_GROUP_OCCUPIED' },
+            7: { '18:00': 'RED_LEAVE_PENDING' },
+          },
+        })
+      );
+
+      const store = useCalendarStore();
+      store.startDraft({ mode: 'FIXED_4W', studentProfileId: 'stu_001', fromAvailability: true });
+      await store.loadStudentConflicts({ studentProfileId: 'stu_001', cycleOffset: 0 });
+
+      expect(getStudentMock).toHaveBeenCalledTimes(4);
+      [1, 2, 3, 4].forEach((weekIndex) => {
+        expect(getStudentMock).toHaveBeenNthCalledWith(weekIndex, {
+          studentProfileId: 'stu_001',
+          cycleOffset: 0,
+          weekIndex,
+        });
+      });
+
+      // GRAY_OFF (free fallback) and GREEN_OPEN are not occupations
+      expect(store.studentOccupiedKeys.has('2026-12-08|19:00')).toBe(false);
+      expect(store.studentOccupiedKeys.has('2026-12-08|20:00')).toBe(false);
+      // Explicit occupied colors are occupations
+      expect(store.studentOccupiedKeys.has('2026-12-08|18:00')).toBe(true);
+      expect(store.studentOccupiedKeys.has('2026-12-08|18:30')).toBe(true);
+      expect(store.studentOccupiedKeys.has('2026-12-09|18:00')).toBe(true);
+      expect(store.studentOccupiedKeys.has('2026-12-10|18:00')).toBe(true);
+      expect(store.studentOccupiedKeys.has('2026-12-11|18:00')).toBe(true);
+      expect(store.studentOccupiedKeys.has('2026-12-12|18:00')).toBe(true);
+      expect(store.studentOccupiedKeys.has('2026-12-13|18:00')).toBe(true);
+    });
+
+    it('keeps GRAY_OFF student-week slots selectable and projects occupied colors as conflicts', async () => {
+      const getTeacherMock = calendarApi.getTeacherWeekGrid as jest.MockedFunction<
+        typeof calendarApi.getTeacherWeekGrid
+      >;
+      const getStudentMock = calendarApi.getStudentWeekGrid as jest.MockedFunction<
+        typeof calendarApi.getStudentWeekGrid
+      >;
+      getTeacherMock.mockReset();
+      getStudentMock.mockReset();
+      const today = getUtc8TodayIso();
+      const nextMonday = addDays(today, 8 - getWeekdayIso(today));
+      const tuesdayLessonDate = addDays(nextMonday, 1);
+      getTeacherMock.mockImplementation(async ({ weekIndex }) =>
+        makeMockWeekGrid({
+          weekStartDate: addDays(nextMonday, ((weekIndex ?? 1) - 1) * 7),
+          openSlotsByWeekday: { 2: ['19:00'] },
+        })
+      );
+
+      const store = useCalendarStore();
+      store.startDraft({ mode: 'FIXED_4W', studentProfileId: 'stu_001', fromAvailability: true });
+      await store.fetchAllCycleWeeks('tch_001', 0);
+      store.toggleTemplateSlot(2, '19:00');
+
+      // Free student-week cells are emitted as GRAY_OFF: no conflict, slot stays selected
+      getStudentMock.mockImplementation(async ({ weekIndex }) =>
+        makeMockStudentWeekGrid({
+          weekStartDate: addDays(nextMonday, ((weekIndex ?? 1) - 1) * 7),
+        })
+      );
+      await store.loadStudentConflicts({ studentProfileId: 'stu_001', cycleOffset: 0 });
+
+      expect(store.weekStates[1]).toBe('TEMPLATE');
+      expect(store.draftSlotsByWeek[1]).toEqual([
+        { lessonDate: tuesdayLessonDate, slotStartAt: '19:00' },
+      ]);
+      expect(store.weekStates[2]).toBe('FOLLOW_TEMPLATE');
+
+      // An explicitly occupied cell turns the slot into a conflict
+      getStudentMock.mockImplementation(async ({ weekIndex }) =>
+        makeMockStudentWeekGrid({
+          weekStartDate: addDays(nextMonday, ((weekIndex ?? 1) - 1) * 7),
+          colorSlotsByWeekday: { 2: { '19:00': 'ORANGE_FIXED' } },
+        })
+      );
+      await store.loadStudentConflicts({ studentProfileId: 'stu_001', cycleOffset: 0 });
+
+      expect(store.draftSlotsByWeek[1]).toEqual([]);
+      expect(store.weekStates[2]).toBe('CONFLICT_PENDING');
+      expect(store.draftSlotsByWeek[2]).toEqual([]);
+    });
+
+    it('clears student occupied keys and records error when student-week load fails', async () => {
+      const getStudentMock = calendarApi.getStudentWeekGrid as jest.MockedFunction<
+        typeof calendarApi.getStudentWeekGrid
+      >;
+      getStudentMock.mockReset();
+      getStudentMock.mockRejectedValue(new Error('student-week failed'));
+
+      const store = useCalendarStore();
+      store.studentOccupiedKeys = new Set(['2026-12-08|19:00']);
+      await store.loadStudentConflicts({ studentProfileId: 'stu_001', cycleOffset: 0 });
+
+      expect(store.studentOccupiedKeys.size).toBe(0);
+      expect(store.error).toBe('student-week failed');
+    });
+  });
+
+  describe('canSelectAnotherBatchSlot', () => {
+    it('allows selection below the limit and blocks when the next slot exceeds assets', () => {
+      // FIXED_4W: below limit
+      expect(
+        canSelectAnotherBatchSlot({
+          mode: 'FIXED_4W',
+          totalSelectedCount: 2,
+          teacherTierCredits: 3,
+          groupUnscheduledCount: null,
+        })
+      ).toEqual({ ok: true });
+
+      // FIXED_4W: next slot exceeds the tier credits
+      expect(
+        canSelectAnotherBatchSlot({
+          mode: 'FIXED_4W',
+          totalSelectedCount: 3,
+          teacherTierCredits: 3,
+          groupUnscheduledCount: null,
+        })
+      ).toEqual({
+        ok: false,
+        reasonKey: 'calendar.step2.assetLimitError',
+        reasonParams: { need: 4, left: 3 },
+      });
+
+      // FIXED_4W: unknown credits do not block
+      expect(
+        canSelectAnotherBatchSlot({
+          mode: 'FIXED_4W',
+          totalSelectedCount: 99,
+          teacherTierCredits: null,
+          groupUnscheduledCount: null,
+        })
+      ).toEqual({ ok: true });
+
+      // GROUP_4W: below limit
+      expect(
+        canSelectAnotherBatchSlot({
+          mode: 'GROUP_4W',
+          totalSelectedCount: 3,
+          teacherTierCredits: null,
+          groupUnscheduledCount: 4,
+        })
+      ).toEqual({ ok: true });
+
+      // GROUP_4W: next slot exceeds unscheduled count
+      expect(
+        canSelectAnotherBatchSlot({
+          mode: 'GROUP_4W',
+          totalSelectedCount: 4,
+          teacherTierCredits: null,
+          groupUnscheduledCount: 4,
+        })
+      ).toEqual({
+        ok: false,
+        reasonKey: 'calendar.step2.assetLimitError',
+        reasonParams: { need: 5, left: 4 },
+      });
+
+      // GROUP_4W: unknown count does not block
+      expect(
+        canSelectAnotherBatchSlot({
+          mode: 'GROUP_4W',
+          totalSelectedCount: 99,
+          teacherTierCredits: null,
+          groupUnscheduledCount: null,
+        })
+      ).toEqual({ ok: true });
+    });
+
+    it('accounts for a template click expanding to multiple weeks via slotsToAdd', () => {
+      expect(
+        canSelectAnotherBatchSlot({
+          mode: 'FIXED_4W',
+          totalSelectedCount: 0,
+          teacherTierCredits: 1,
+          groupUnscheduledCount: null,
+          slotsToAdd: 4,
+        })
+      ).toEqual({
+        ok: false,
+        reasonKey: 'calendar.step2.assetLimitError',
+        reasonParams: { need: 4, left: 1 },
+      });
+
+      expect(
+        canSelectAnotherBatchSlot({
+          mode: 'FIXED_4W',
+          totalSelectedCount: 0,
+          teacherTierCredits: 4,
+          groupUnscheduledCount: null,
+          slotsToAdd: 4,
+        })
+      ).toEqual({ ok: true });
+
+      // GROUP_4W honours the projected delta too
+      expect(
+        canSelectAnotherBatchSlot({
+          mode: 'GROUP_4W',
+          totalSelectedCount: 1,
+          teacherTierCredits: null,
+          groupUnscheduledCount: 3,
+          slotsToAdd: 4,
+        })
+      ).toEqual({
+        ok: false,
+        reasonKey: 'calendar.step2.assetLimitError',
+        reasonParams: { need: 5, left: 3 },
+      });
+    });
   });
 
   describe('computeStep2VisibleRows & isStudentPreferredSlot', () => {
@@ -732,6 +1098,11 @@ describe('M3D Step 2 Teacher Calendar Scheduling Draft Mode', () => {
       expect(calendarViewSource).toContain('foldedGapAtSlot');
       expect(calendarViewSource).toContain('expandedGaps');
       expect(calendarViewSource).toContain('toggleFoldGap');
+      // The student-conflict pill must stay a clickable control wired to handleCellClick
+      // so a stale raw template/manual selection can be removed.
+      expect(calendarViewSource).toMatch(
+        /<button[\s\S]{0,400}?isStudentOccupiedCell\(day\.lessonDate, slotTime\)[\s\S]{0,400}?@click="handleCellClick\(day\.cells\[slotTime\], day\.weekday\)"/
+      );
 
       for (const src of [calendarViewSource, tempSheetSource, footerSource]) {
         expect(src.split('\n')[0]).toContain(
