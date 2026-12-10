@@ -141,6 +141,19 @@ export interface AttendanceAnomalyItem {
 
 export type TeacherHistoryFulfillmentType = 'NORMAL' | 'SUB_COVER' | 'SUBBED';
 
+export type TeachingHistoryBadgeState =
+  | 'PENDING_REPORT'
+  | 'REPORT_DRAFT'
+  | 'REPORT_READY'
+  | 'PAID'
+  | 'NOT_PAYABLE';
+
+export interface TeachingHistorySettlementBadge {
+  state: TeachingHistoryBadgeState;
+  isoWeekCode: string | null;
+  salaryReportId: string | null;
+}
+
 export interface TeachingHistoryGroupedCard {
   groupKey: string;
   lessonDate: string;
@@ -156,8 +169,9 @@ export interface TeachingHistoryGroupedCard {
   status: string;
   isEditable: boolean;
   completedAt: string | null;
-  studentNote?: string | null;
-  processNote?: string | null;
+  studentNote: string | null;
+  processNote: string | null;
+  settlement: TeachingHistorySettlementBadge;
 }
 
 export interface TeachingHistoryResponse {
