@@ -10,6 +10,7 @@ import {
   HomeBadgeService,
   HomeBadgesQuerySchema,
   IdentityContextService,
+  type OpsBadgeProbePorts,
   RequestAvatarUploadUrlSchema,
   UpdatePreferencesSchema,
 } from '@topeetop/dream-core';
@@ -25,6 +26,7 @@ export interface MeRouteOptions {
   avatarUploadService?: AvatarUploadService;
   fileStorageService?: FileStorageService;
   homeBadgeService?: HomeBadgeService;
+  opsBadgeProbes?: OpsBadgeProbePorts;
 }
 
 export const meRoutes: FastifyPluginAsync<MeRouteOptions> = async (
@@ -37,6 +39,7 @@ export const meRoutes: FastifyPluginAsync<MeRouteOptions> = async (
     avatarUploadService: options?.avatarUploadService,
     fileStorageService: options?.fileStorageService,
     homeBadgeService: options?.homeBadgeService,
+    opsBadgeProbes: options?.opsBadgeProbes,
   });
   const server = fastify.withTypeProvider<ZodTypeProvider>();
 

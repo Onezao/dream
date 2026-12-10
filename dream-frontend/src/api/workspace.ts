@@ -185,6 +185,14 @@ export interface OpsTodoKeysetCursor {
   itemId: string;
 }
 
+export type OpsTodoCategory =
+  | 'ALL'
+  | 'SCHEDULING'
+  | 'RENEWAL'
+  | 'REFUND'
+  | 'TRANSFER'
+  | 'SALARY';
+
 export interface OpsTodoItemDto {
   todoId: string;
   tsId?: string;
@@ -199,10 +207,21 @@ export interface OpsTodoItemDto {
   startTime?: string;
   endTime?: string;
   rescueAllowed: boolean;
+  category?: OpsTodoCategory;
+  studentProfileId?: string;
+  classId?: string;
+  teacherId?: string;
+  orderId?: string;
+  transferOrderId?: string;
+  salaryReportId?: string;
+  overdueAt?: string;
+  badgeCode?: string;
 }
 
+export type OpsTodoCountsDto = Record<OpsTodoCategory, number>;
+
 export interface OpsTodosResponseDto {
-  counts: Record<string, number>;
+  counts: OpsTodoCountsDto;
   items: OpsTodoItemDto[];
   nextCursor: OpsTodoKeysetCursor | null;
   hasMore: boolean;

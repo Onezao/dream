@@ -6,6 +6,8 @@ import {
   type AdminOpsTodosQueryInput,
   type MonitorOpsTodosQueryInput,
   type OpsCapsulePort,
+  OpsTodoAggregateAdapter,
+  type OpsTodoAggregatePort,
   type ParentAssetsQueryInput,
   type ParentHomeFeedPort,
   type ParentHomeFeedQueryInput,
@@ -26,6 +28,7 @@ export interface WorkspaceControllerDeps {
   parentHomeFeedPort?: ParentHomeFeedPort;
   teacherDashboardPort?: TeacherDashboardPort;
   opsCapsulePort?: OpsCapsulePort;
+  opsTodoAggregatePort?: OpsTodoAggregatePort;
 }
 
 export class WorkspaceController {
@@ -43,6 +46,7 @@ export class WorkspaceController {
           deps.teacherDashboardPort ??
           new WaveATeacherDashboardAdapter({ systemConfigService: deps.systemConfigService }),
         opsCapsulePort: deps.opsCapsulePort ?? new WaveAOpsCapsuleAdapter(),
+        opsTodoAggregatePort: deps.opsTodoAggregatePort ?? new OpsTodoAggregateAdapter(),
       });
   }
 

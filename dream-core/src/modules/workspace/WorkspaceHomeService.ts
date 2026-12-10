@@ -37,6 +37,7 @@ import {
 
 const MS_PER_HOUR = 3_600_000;
 const CROSS_GROUP_RESCUE_WINDOW_MS = 3 * MS_PER_HOUR;
+const CROSS_GROUP_RESCUE_MIN_GRACE_MS = 1 * MS_PER_HOUR;
 const ADJACENT_CLASS_MAX_GAP_MINUTES = 30;
 const SUMMARY_PREVIEW_MAX_LENGTH = 40;
 const GLOBAL_CYCLE_ANCHOR_CONFIG_KEY = 'global_4week_anchor_monday';
@@ -283,6 +284,15 @@ function sanitizeOpsTodoItem(item: OpsTodoRawItem): OpsTodoItemDto {
     ...(item.lessonDate !== undefined ? { lessonDate: item.lessonDate } : {}),
     ...(item.startTime !== undefined ? { startTime: item.startTime } : {}),
     ...(item.endTime !== undefined ? { endTime: item.endTime } : {}),
+    ...(item.category !== undefined ? { category: item.category } : {}),
+    ...(item.studentProfileId !== undefined ? { studentProfileId: item.studentProfileId } : {}),
+    ...(item.classId !== undefined ? { classId: item.classId } : {}),
+    ...(item.teacherId !== undefined ? { teacherId: item.teacherId } : {}),
+    ...(item.orderId !== undefined ? { orderId: item.orderId } : {}),
+    ...(item.transferOrderId !== undefined ? { transferOrderId: item.transferOrderId } : {}),
+    ...(item.salaryReportId !== undefined ? { salaryReportId: item.salaryReportId } : {}),
+    ...(item.overdueAt !== undefined ? { overdueAt: item.overdueAt } : {}),
+    ...(item.badgeCode !== undefined ? { badgeCode: item.badgeCode } : {}),
     rescueAllowed: item.rescueAllowed,
   };
 }
@@ -538,7 +548,10 @@ export class WorkspaceHomeService {
         if (item.lessonStartAtMs === undefined) {
           return false;
         }
-        return item.lessonStartAtMs - nowMs < CROSS_GROUP_RESCUE_WINDOW_MS;
+        return (
+          item.lessonStartAtMs - nowMs < CROSS_GROUP_RESCUE_WINDOW_MS &&
+          item.lessonStartAtMs - nowMs >= -CROSS_GROUP_RESCUE_MIN_GRACE_MS
+        );
       })
       .map(sanitizeOpsTodoItem);
 

@@ -35,6 +35,7 @@
         v-model.trim="searchKeyword"
         type="text"
         clearable
+        maxlength="64"
         :placeholder="t('workspaceShell.ops.searchPlaceholder')"
       >
         <template #prefix>
@@ -42,7 +43,7 @@
         </template>
       </DreamFormInput>
       <DreamFilterPills
-        :model-value="scopeFilter"
+        :model-value="monitorScope"
         :options="scopeOptions"
         size="sm"
         @update:model-value="handleScopeChange"
@@ -53,6 +54,17 @@
         size="sm"
         @update:model-value="handleCategoryChange"
       />
+      <div v-if="isAdmin && monitorScope === 'SPECIFIC'" class="px-0.5">
+        <DreamDrawerSelect
+          v-model="selectedMonitorId"
+          :label="t('workspaceShell.ops.scopeSpecific')"
+          :placeholder="t('workspaceShell.ops.selectMonitor')"
+          :options="monitorOptions"
+          variant="field"
+          searchable
+          @change="handleMonitorChange"
+        />
+      </div>
     </section>
 
     <!-- Todo List -->
@@ -62,7 +74,7 @@
           {{ t('workspaceShell.ops.todosTitle') }}
         </h2>
         <span class="text-[12px] font-medium text-slate-600">
-          {{ filteredItems.length }}
+          {{ counts.ALL ?? 0 }}
         </span>
       </div>
 
@@ -70,12 +82,19 @@
         {{ t('common.loading') }}
       </div>
 
-      <div v-else-if="filteredItems.length > 0" class="space-y-2.5">
+      <div v-else-if="items.length > 0" class="space-y-2.5">
         <DreamCard
-          v-for="item in filteredItems"
+          v-for="item in items"
           :key="item.todoId"
           :variant="item.severity === 'urgent' ? 'rose' : 'amber'"
           padding="p-3.5 space-y-1.5"
+          :class="{ 'cursor-pointer': todoTarget(item) }"
+          :role="todoTarget(item) ? 'button' : undefined"
+          :tabindex="todoTarget(item) ? 0 : undefined"
+          :aria-label="todoTarget(item) ? t('workspaceShell.ops.openTodo') : undefined"
+          @click="openTodo(item)"
+          @keydown.enter="openTodo(item)"
+          @keydown.space.prevent="openTodo(item)"
         >
           <div class="flex items-center justify-between gap-2">
             <div class="flex items-center gap-2 min-w-0">
@@ -126,7 +145,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRoute, useRouter } from 'vue-router';
 import {
@@ -134,17 +153,29 @@ import {
   fetchMonitorOpsTodos,
   type AdminOpsTodosQuery,
   type MonitorOpsTodosQuery,
+  type OpsTodoCategory,
+  type OpsTodoCountsDto,
   type OpsTodoItemDto,
   type OpsTodoKeysetCursor,
 } from '../../api/workspace';
+import { listAdminMonitors } from '../../api/staff';
 import { Icon as TIcon } from 'tdesign-mobile-vue';
-import { DreamButton, DreamCard, DreamFilterPills, DreamFormInput, type DreamFilterOption } from '../../components/ui';
+import {
+  DreamButton,
+  DreamCard,
+  DreamDrawerSelect,
+  DreamFilterPills,
+  DreamFormInput,
+  type DreamFilterOption,
+  type DreamSelectOption,
+} from '../../components/ui';
 import OpsRedDot from '../../components/workspace/OpsRedDot.vue';
 import {
   buildOpsQuickRows,
   type OpsQuickRole,
 } from '../../components/workspace/quickTiles';
 import { hasOpsRedDot } from '../../components/workspace/workspaceNav';
+import { resolveOpsTodoTarget } from '../../utils/opsTodoNavigation';
 import { useAuthStore } from '../../stores/auth';
 import { useBadgeStore } from '../../stores/badge';
 import type { OpsBadgesDto } from '../../api/badges';
@@ -170,39 +201,59 @@ function showDot(key: keyof OpsBadgesDto): boolean {
     opsRole.value === 'admin' && authStore.isPermanentPrimary
   );
 }
-const scopeFilter = ref<string>('ALL');
+
+const monitorScope = ref<string>(isAdmin.value ? 'ALL' : 'all');
 const categoryFilter = ref<string>('ALL');
 const searchKeyword = ref<string>('');
 const items = ref<OpsTodoItemDto[]>([]);
+const counts = ref<Partial<OpsTodoCountsDto>>({});
 const nextCursor = ref<OpsTodoKeysetCursor | null>(null);
 const hasMore = ref(false);
 const loading = ref(false);
+const monitorOptions = ref<DreamSelectOption[]>([]);
+const selectedMonitorId = ref<string>('');
+
+const ADMIN_CATEGORIES: OpsTodoCategory[] = [
+  'ALL',
+  'SCHEDULING',
+  'RENEWAL',
+  'REFUND',
+  'TRANSFER',
+  'SALARY',
+];
+const MONITOR_CATEGORIES: OpsTodoCategory[] = ['ALL', 'SCHEDULING', 'RENEWAL', 'TRANSFER'];
+
+const CATEGORY_COUNT_LABEL_KEYS: Record<OpsTodoCategory, string> = {
+  ALL: 'workspaceShell.ops.catAllCount',
+  SCHEDULING: 'workspaceShell.ops.catSchedulingCount',
+  RENEWAL: 'workspaceShell.ops.catRenewalCount',
+  REFUND: 'workspaceShell.ops.catRefundCount',
+  TRANSFER: 'workspaceShell.ops.catTransferCount',
+  SALARY: 'workspaceShell.ops.catSalaryCount',
+};
 
 function formatTodoType(todoType: string): string {
   const key = `workspaceShell.ops.todoTypes.${todoType}`;
   return te(key) ? t(key) : t('workspaceShell.ops.todoTypes.SCHEDULING');
 }
 
-const filteredItems = computed(() => {
-  const kw = searchKeyword.value.trim().toLowerCase();
-  if (!kw) return items.value;
-  return items.value.filter((item) => {
-    const label = formatTodoType(item.todoType).toLowerCase();
-    return (
-      label.includes(kw) ||
-      (item.studentNickname?.toLowerCase().includes(kw) ?? false) ||
-      (item.teacherDisplayName?.toLowerCase().includes(kw) ?? false) ||
-      (item.ownerMonitorName?.toLowerCase().includes(kw) ?? false) ||
-      (item.lessonDate?.toLowerCase().includes(kw) ?? false)
-    );
-  });
-});
+function todoTarget(item: OpsTodoItemDto): string | null {
+  return resolveOpsTodoTarget(item, isAdmin.value ? 'admin' : 'monitor');
+}
+
+function openTodo(item: OpsTodoItemDto): void {
+  const target = todoTarget(item);
+  if (target) {
+    void router.push(target);
+  }
+}
 
 const scopeOptions = computed<DreamFilterOption[]>(() =>
   isAdmin.value
     ? [
         { value: 'ALL', label: t('workspaceShell.ops.scopeAll') },
         { value: 'MINE', label: t('workspaceShell.ops.scopeMine') },
+        { value: 'SPECIFIC', label: t('workspaceShell.ops.scopeSpecific') },
       ]
     : [
         { value: 'all', label: t('workspaceShell.ops.scopeAll') },
@@ -210,53 +261,101 @@ const scopeOptions = computed<DreamFilterOption[]>(() =>
       ]
 );
 
-const categoryOptions = computed<DreamFilterOption[]>(() => {
-  const base: DreamFilterOption[] = [
-    { value: 'ALL', label: t('workspaceShell.ops.catAll') },
-    { value: 'SCHEDULING', label: t('workspaceShell.ops.catScheduling') },
-    { value: 'RENEWAL', label: t('workspaceShell.ops.catRenewal') },
-    { value: 'REFUND', label: t('workspaceShell.ops.catRefund') },
-    { value: 'TRANSFER', label: t('workspaceShell.ops.catTransfer') },
-  ];
-  if (isAdmin.value) {
-    base.push({ value: 'SALARY', label: t('workspaceShell.ops.catSalary') });
+const allowedCategories = computed<OpsTodoCategory[]>(() =>
+  isAdmin.value ? ADMIN_CATEGORIES : MONITOR_CATEGORIES
+);
+
+const categoryOptions = computed<DreamFilterOption[]>(() =>
+  allowedCategories.value.map((value) => ({
+    value,
+    label: t(CATEGORY_COUNT_LABEL_KEYS[value], { n: counts.value[value] ?? 0 }),
+  }))
+);
+
+let requestSeq = 0;
+let searchTimer: ReturnType<typeof setTimeout> | null = null;
+
+async function loadMonitors(): Promise<void> {
+  try {
+    const list = await listAdminMonitors();
+    monitorOptions.value = list.map((monitor) => ({
+      value: monitor.id,
+      label: monitor.displayName,
+      description: monitor.accountId,
+    }));
+  } catch {
+    monitorOptions.value = [];
   }
-  return base;
-});
+}
 
 async function fetchTodos(append: boolean): Promise<void> {
+  const seq = ++requestSeq;
+  if (isAdmin.value && monitorScope.value === 'SPECIFIC' && !selectedMonitorId.value) {
+    loading.value = false;
+    return;
+  }
+
   loading.value = true;
   try {
     const cursor = append ? nextCursor.value : null;
+    const keyword = searchKeyword.value.trim();
+    const commonQuery = {
+      ...(keyword ? { keyword } : {}),
+      ...(cursor
+        ? { cursorTier: cursor.tierRank, cursorTs: cursor.sortTs, cursorId: cursor.itemId }
+        : {}),
+    };
+
     const res = isAdmin.value
       ? await fetchAdminOpsTodos({
-          monitorScope: (scopeFilter.value === 'MINE' ? 'MINE' : 'ALL') as AdminOpsTodosQuery['monitorScope'],
+          ...commonQuery,
+          monitorScope: monitorScope.value as AdminOpsTodosQuery['monitorScope'],
           category: categoryFilter.value as AdminOpsTodosQuery['category'],
-          ...(cursor
-            ? { cursorTier: cursor.tierRank, cursorTs: cursor.sortTs, cursorId: cursor.itemId }
+          ...(monitorScope.value === 'SPECIFIC'
+            ? { monitorProfileId: selectedMonitorId.value }
             : {}),
         })
       : await fetchMonitorOpsTodos({
-          ownership: (scopeFilter.value === 'mine' ? 'mine' : 'all') as MonitorOpsTodosQuery['ownership'],
+          ...commonQuery,
           category: categoryFilter.value as MonitorOpsTodosQuery['category'],
-          ...(cursor
-            ? { cursorTier: cursor.tierRank, cursorTs: cursor.sortTs, cursorId: cursor.itemId }
-            : {}),
+          ownership: (monitorScope.value === 'mine' ? 'mine' : 'all') as MonitorOpsTodosQuery['ownership'],
         });
 
+    if (seq !== requestSeq) return;
+
     items.value = append ? [...items.value, ...res.items] : res.items;
+    counts.value = res.counts;
     nextCursor.value = res.nextCursor;
     hasMore.value = res.hasMore;
   } catch {
     // Keep existing items on transient error
   } finally {
-    loading.value = false;
+    if (seq === requestSeq) {
+      loading.value = false;
+    }
   }
 }
 
 function handleScopeChange(val: string): void {
-  scopeFilter.value = val;
+  monitorScope.value = val;
+  if (val === 'SPECIFIC' && !selectedMonitorId.value) {
+    return;
+  }
   void fetchTodos(false);
+}
+
+function handleMonitorChange(val: string): void {
+  selectedMonitorId.value = val;
+  if (!val) {
+    if (monitorScope.value === 'SPECIFIC') {
+      monitorScope.value = 'ALL';
+      void fetchTodos(false);
+    }
+    return;
+  }
+  if (monitorScope.value === 'SPECIFIC') {
+    void fetchTodos(false);
+  }
 }
 
 function handleCategoryChange(val: string): void {
@@ -269,12 +368,33 @@ function loadMore(): void {
   void fetchTodos(true);
 }
 
+watch(searchKeyword, () => {
+  if (searchTimer) {
+    clearTimeout(searchTimer);
+  }
+  searchTimer = setTimeout(() => {
+    searchTimer = null;
+    void fetchTodos(false);
+  }, 300);
+});
+
 onMounted(() => {
-  scopeFilter.value = isAdmin.value ? 'ALL' : 'all';
+  monitorScope.value = isAdmin.value ? 'ALL' : 'all';
   const queryCategory = typeof route.query.category === 'string' ? route.query.category : '';
-  if (queryCategory) {
-    categoryFilter.value = queryCategory;
+  categoryFilter.value =
+    queryCategory && allowedCategories.value.includes(queryCategory as OpsTodoCategory)
+      ? queryCategory
+      : 'ALL';
+  if (isAdmin.value) {
+    void loadMonitors();
   }
   void fetchTodos(false);
+});
+
+onBeforeUnmount(() => {
+  if (searchTimer) {
+    clearTimeout(searchTimer);
+    searchTimer = null;
+  }
 });
 </script>

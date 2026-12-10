@@ -46,7 +46,10 @@ import {
   NotificationCenterService,
   NotificationMapper,
   OperationRecordMapper,
+  type OpsBadgeProbePorts,
   OpsCapsulePort,
+  OpsTodoAggregateAdapter,
+  type OpsTodoAggregatePort,
   ParentHomeFeedPort,
   PriceTierService,
   PriceTierUsageCheckPort,
@@ -134,6 +137,8 @@ export interface BuildAppOptions {
   parentHomeFeedPort?: ParentHomeFeedPort;
   teacherDashboardPort?: TeacherDashboardPort;
   opsCapsulePort?: OpsCapsulePort;
+  opsTodoAggregatePort?: OpsTodoAggregatePort;
+  opsBadgeProbes?: OpsBadgeProbePorts;
   studentProfileService?: StudentProfileService;
   trialStudentService?: TrialStudentService;
   studentLifecycleService?: StudentLifecycleService;
@@ -450,6 +455,15 @@ export async function buildApp(options?: BuildAppOptions) {
   const fileStorageService =
     options?.fileStorageService ?? createDefaultFileStorageService(config);
 
+  // 7.3 Ops todo aggregate + same-source red-dot probes wiring
+  const opsTodoAggregatePort =
+    options?.opsTodoAggregatePort ?? new OpsTodoAggregateAdapter();
+  const opsBadgeProbes =
+    options?.opsBadgeProbes ??
+    (opsTodoAggregatePort instanceof OpsTodoAggregateAdapter
+      ? opsTodoAggregatePort.opsBadgeProbes
+      : undefined);
+
   // 8. 挂载业务路由
   await app.register(meRoutes, {
     prefix: '/api/dream/v1',
@@ -458,6 +472,7 @@ export async function buildApp(options?: BuildAppOptions) {
     avatarUploadService: options?.avatarUploadService,
     fileStorageService,
     homeBadgeService: options?.homeBadgeService,
+    opsBadgeProbes,
   });
 
   await app.register(adminRoutes, {
@@ -481,6 +496,7 @@ export async function buildApp(options?: BuildAppOptions) {
     parentHomeFeedPort: options?.parentHomeFeedPort,
     teacherDashboardPort: options?.teacherDashboardPort,
     opsCapsulePort: options?.opsCapsulePort,
+    opsTodoAggregatePort,
   });
 
   await app.register(studentsRoutes, {
