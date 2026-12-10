@@ -925,6 +925,63 @@ describe('M3B Attendance, Leave & Substitution API routes', () => {
     expect(errRes.json().code).toBe('PARENT_LEAVE_UNDER_24H');
   });
 
+  it('guards GET teaching-history with verifyActiveAccount (banned/deleted/unavailable)', async () => {
+    const teacherHistoryService = new TeacherHistoryService();
+    jest.spyOn(teacherHistoryService, 'listTeachingHistory').mockResolvedValue({
+      items: [],
+      totalGrouped: 0,
+      hasMore: false,
+      summaryStats: { normalCount: 0, subCoverCount: 0, subbedCount: 0 },
+    });
+
+    app = await buildApp({
+      skipDbInit: true,
+      identityService: createMockIdentityService(teacherSnapshot),
+      teacherHistoryService,
+    });
+
+    const headers = {
+      authorization: 'Bearer mock-access-token',
+      'x-account-id': teacherSnapshot.accountId,
+      'x-roles': 'teacher',
+    };
+    const url = '/api/dream/v1/teacher/teaching-history?range=THIS_MONTH&offset=0&limit=20';
+
+    // Normal active user (default fetch mock from beforeEach) -> 200
+    const okRes = await app.inject({ method: 'GET', url, headers });
+    expect(okRes.statusCode).toBe(200);
+
+    // banned_until in the future -> 403 ACCOUNT_BANNED
+    (global.fetch as jest.Mock).mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        user: { id: teacherSnapshot.accountId, banned_until: '2099-01-01T00:00:00.000Z' },
+      }),
+    } as unknown as Response);
+    const bannedRes = await app.inject({ method: 'GET', url, headers });
+    expect(bannedRes.statusCode).toBe(403);
+    expect(bannedRes.json().code).toBe('ACCOUNT_BANNED');
+
+    // deleted_at present -> 403 ACCOUNT_BANNED
+    (global.fetch as jest.Mock).mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        user: { id: teacherSnapshot.accountId, deleted_at: '2026-01-01T00:00:00.000Z' },
+      }),
+    } as unknown as Response);
+    const deletedRes = await app.inject({ method: 'GET', url, headers });
+    expect(deletedRes.statusCode).toBe(403);
+    expect(deletedRes.json().code).toBe('ACCOUNT_BANNED');
+
+    // fetch throws -> 503 AUTH_SERVICE_UNAVAILABLE
+    (global.fetch as jest.Mock).mockRejectedValue(new Error('network down'));
+    const unavailableRes = await app.inject({ method: 'GET', url, headers });
+    expect(unavailableRes.statusCode).toBe(503);
+    expect(unavailableRes.json().code).toBe('AUTH_SERVICE_UNAVAILABLE');
+  });
+
   it('handles teacher leave handoff-context with role scope and query validation', async () => {
     const leaveAndRescheduleService = new LeaveAndRescheduleService();
     const contextSpy = jest

@@ -554,8 +554,15 @@ export class SubstitutionService {
         for (const ts of timeslots) {
           const hoursBefore = computeHoursBeforeStart(ts.lessonStartAt!, now);
           const isUnder3h = hoursBefore < 3;
+          if (hoursBefore >= 24 && !input.attribution) {
+            throw new ApiError(
+              'Attribution is required for substitutions 24 hours or more before the lesson',
+              400,
+              'VALIDATION_FAILED'
+            );
+          }
           const attribution: SubstitutionAttribution =
-            hoursBefore < 24 ? 'TEACHER_REASON' : input.attribution ?? 'TEACHER_REASON';
+            hoursBefore < 24 ? 'TEACHER_REASON' : input.attribution!;
 
           await this.occupancyMapper.insertOccupanciesStrict(
             this.buildSubCoverOccupanciesForTimeslot(ts, subTeacherId),
@@ -890,6 +897,14 @@ export class SubstitutionService {
         isCrossGroupRescue = guard.isCrossGroupRescue;
       } else if (actor.role !== 'ADMIN') {
         throw new ApiError('Teachers cannot assign substitution tickets', 403, 'FORBIDDEN');
+      }
+
+      if (actor.role !== 'PARENT' && hoursBefore >= 24 && !input.attribution) {
+        throw new ApiError(
+          'Attribution is required for substitutions 24 hours or more before the lesson',
+          400,
+          'VALIDATION_FAILED'
+        );
       }
 
       const busyIds = await this.occupancyMapper.findBusyTeacherIdsInSlots(
