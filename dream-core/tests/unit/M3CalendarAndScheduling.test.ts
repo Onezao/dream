@@ -1945,6 +1945,486 @@ describe('SchedulingEngineService', () => {
   });
 });
 
+describe('SchedulingEngineService.submitBatch server-side guards (P3a)', () => {
+  const fixedNow = () => new Date('2026-12-01T02:00:00.000Z').getTime(); // 2026-12-01 10:00 UTC+8
+
+  interface Build1v1Options {
+    teacherCtx?: Partial<TeacherScheduleContext>;
+    timeslotCount?: number;
+    balance?: number;
+    priceTierPoints?: number;
+    insertOccupanciesError?: unknown;
+    idempotencyResult?: {
+      id: string;
+      scheduledCount: number;
+      remainingUnscheduledCount: number;
+      slotSnapshotsJson: Array<{ timeslotId: string }>;
+      replacedRenewalOrderId: string | null;
+    } | null;
+    notificationPort?: {
+      notifyBatchScheduled: jest.Mock;
+      notifyScheduleConflicts: jest.Mock;
+    };
+  }
+
+  function build1v1Engine(opts: Build1v1Options = {}) {
+    const { db, client } = createFakeDb();
+    const scheduleBatchTaskMapper = {
+      findByIdempotencyKey: jest.fn().mockResolvedValue(opts.idempotencyResult ?? null),
+      insert: jest.fn().mockResolvedValue({ id: 'bat_new' }),
+    };
+    const timeslotMapper = {
+      findStudent1v1Conflicts: jest.fn().mockResolvedValue([]),
+      lockUnscheduled1v1ForScheduling: jest.fn().mockImplementation(
+        async (_sid: string, _tier: number | null, limit: number) =>
+          Array.from({ length: Math.min(limit, opts.timeslotCount ?? limit) }, (_, i) =>
+            makeTimeslot({ id: `ts_${i + 1}`, status: 'UNSCHEDULED' })
+          )
+      ),
+      lockUnscheduled1v1ForTempCrossTier: jest.fn().mockImplementation(
+        async (_sid: string, _tier: number | null, limit: number) =>
+          Array.from({ length: Math.min(limit, opts.timeslotCount ?? limit) }, (_, i) =>
+            makeTimeslot({ id: `ts_${i + 1}`, status: 'UNSCHEDULED' })
+          )
+      ),
+      markScheduled: jest.fn().mockResolvedValue(makeTimeslot()),
+      countEffectiveByStudent: jest.fn().mockResolvedValue(opts.balance ?? 0),
+    };
+    const occupancyMapper = {
+      findStudentHoldConflicts: jest.fn().mockResolvedValue([]),
+      insertOccupanciesStrict:
+        opts.insertOccupanciesError !== undefined
+          ? jest.fn().mockRejectedValue(opts.insertOccupanciesError)
+          : jest.fn().mockResolvedValue([]),
+    };
+    const entityStateLogMapper = { append: jest.fn() };
+    const notificationPort = opts.notificationPort ?? {
+      notifyBatchScheduled: jest.fn().mockResolvedValue(undefined),
+      notifyScheduleConflicts: jest.fn().mockResolvedValue(undefined),
+    };
+
+    const engine = new SchedulingEngineService({
+      db,
+      scheduleBatchTaskMapper: scheduleBatchTaskMapper as never,
+      studentProfileMapper: {
+        findByIdForUpdate: jest.fn().mockResolvedValue({ id: 'stu_1' }),
+        isOwnedByAccount: jest.fn().mockResolvedValue(true),
+      } as never,
+      slotOverrideMapper: {
+        lockByTeacherSlots: jest.fn().mockImplementation(
+          async (_tid: string, slots: Array<{ lessonDate: string; slotStartAt: string }>) =>
+            slots.map((s) => ({ ...s, overrideType: 'TEMP_OPEN' }))
+        ),
+      } as never,
+      classStudentMapper: {
+        listActiveClassIdsByStudent: jest.fn().mockResolvedValue([]),
+      } as never,
+      occupancyMapper: occupancyMapper as never,
+      timeslotMapper: timeslotMapper as never,
+      entityStateLogMapper: entityStateLogMapper as never,
+      teacherScheduleQueryPort: {
+        getScheduleContext: jest.fn().mockResolvedValue(makeTeacherCtx(opts.teacherCtx)),
+      },
+      notificationPort: notificationPort as never,
+      now: fixedNow,
+    });
+
+    return {
+      engine,
+      scheduleBatchTaskMapper,
+      timeslotMapper,
+      occupancyMapper,
+      entityStateLogMapper,
+      notificationPort,
+      client,
+      db,
+    };
+  }
+
+  it('blocks a non-owner MONITOR from FIXED_4W with no writes', async () => {
+    const crossMonitor = build1v1Engine({
+      teacherCtx: { monitorProfileId: 'mon_owner' },
+    });
+    await expect(
+      crossMonitor.engine.submitBatch(
+        {
+          mode: 'FIXED_4W',
+          teacherId: 'tch_1',
+          studentProfileId: 'stu_1',
+          slots: [{ lessonDate: '2026-12-07', slotStartAt: '09:00' }],
+        },
+        { accountId: 'acc_mon', role: 'MONITOR', monitorProfileId: 'mon_other' }
+      )
+    ).rejects.toMatchObject({ statusCode: 403, errorCode: 'FORBIDDEN_CROSS_MONITOR_FIXED' });
+    expect(crossMonitor.scheduleBatchTaskMapper.insert).not.toHaveBeenCalled();
+    expect(crossMonitor.timeslotMapper.markScheduled).not.toHaveBeenCalled();
+  });
+
+  it('rejects FIXED_4W when the selected price tier mismatches the teacher with no writes', async () => {
+    const priceMismatch = build1v1Engine({
+      teacherCtx: { currentPriceTierId: 'tier_18', currentPricePoints: 18 },
+      priceTierPoints: 21,
+    });
+    await expect(
+      priceMismatch.engine.submitBatch(
+        {
+          mode: 'FIXED_4W',
+          teacherId: 'tch_1',
+          studentProfileId: 'stu_1',
+          priceTierPoints: 21,
+          slots: [{ lessonDate: '2026-12-07', slotStartAt: '09:00' }],
+        },
+        { accountId: 'acc_mon', role: 'MONITOR', monitorProfileId: 'mon_1' }
+      )
+    ).rejects.toMatchObject({ statusCode: 409, errorCode: 'PRICE_TIER_MISMATCH' });
+    expect(priceMismatch.scheduleBatchTaskMapper.insert).not.toHaveBeenCalled();
+    expect(priceMismatch.timeslotMapper.markScheduled).not.toHaveBeenCalled();
+  });
+
+  it('rejects FIXED_4W when unscheduled timeslots are insufficient with no writes', async () => {
+    const insufficient = build1v1Engine({ timeslotCount: 2 });
+    await expect(
+      insufficient.engine.submitBatch(
+        {
+          mode: 'FIXED_4W',
+          teacherId: 'tch_1',
+          studentProfileId: 'stu_1',
+          slots: [
+            { lessonDate: '2026-12-07', slotStartAt: '09:00' },
+            { lessonDate: '2026-12-07', slotStartAt: '09:30' },
+            { lessonDate: '2026-12-07', slotStartAt: '10:00' },
+            { lessonDate: '2026-12-07', slotStartAt: '10:30' },
+          ],
+        },
+        { accountId: 'acc_mon', role: 'MONITOR', monitorProfileId: 'mon_1' }
+      )
+    ).rejects.toMatchObject({ statusCode: 409, errorCode: 'INSUFFICIENT_UNSCHEDULED_TS' });
+    expect(insufficient.timeslotMapper.markScheduled).not.toHaveBeenCalled();
+    expect(insufficient.scheduleBatchTaskMapper.insert).not.toHaveBeenCalled();
+  });
+
+  it('enforces TEMP_1V1 booking window and continuity with OUTSIDE_BOOKING_WINDOW', async () => {
+    const actor = { accountId: 'acc_mon', role: 'MONITOR' as const, monitorProfileId: 'mon_1' };
+    const base = { mode: 'TEMP_1V1' as const, teacherId: 'tch_1', studentProfileId: 'stu_1' };
+
+    // 5 slots exceed the 1..4 limit.
+    await expect(
+      build1v1Engine().engine.submitBatch(
+        {
+          ...base,
+          slots: [
+            { lessonDate: '2026-12-07', slotStartAt: '09:00' },
+            { lessonDate: '2026-12-07', slotStartAt: '09:30' },
+            { lessonDate: '2026-12-07', slotStartAt: '10:00' },
+            { lessonDate: '2026-12-07', slotStartAt: '10:30' },
+            { lessonDate: '2026-12-07', slotStartAt: '11:00' },
+          ],
+        },
+        actor
+      )
+    ).rejects.toMatchObject({ statusCode: 400, errorCode: 'OUTSIDE_BOOKING_WINDOW' });
+
+    // Same-day booking (diff = 0) is outside the 1..7 day window.
+    await expect(
+      build1v1Engine().engine.submitBatch(
+        { ...base, slots: [{ lessonDate: '2026-12-01', slotStartAt: '09:00' }] },
+        actor
+      )
+    ).rejects.toMatchObject({ statusCode: 400, errorCode: 'OUTSIDE_BOOKING_WINDOW' });
+
+    // +8 days is outside the 1..7 day window.
+    await expect(
+      build1v1Engine().engine.submitBatch(
+        { ...base, slots: [{ lessonDate: '2026-12-09', slotStartAt: '09:00' }] },
+        actor
+      )
+    ).rejects.toMatchObject({ statusCode: 400, errorCode: 'OUTSIDE_BOOKING_WINDOW' });
+
+    // Slots spanning two dates are not consecutive on one date.
+    await expect(
+      build1v1Engine().engine.submitBatch(
+        {
+          ...base,
+          slots: [
+            { lessonDate: '2026-12-07', slotStartAt: '09:00' },
+            { lessonDate: '2026-12-08', slotStartAt: '09:00' },
+          ],
+        },
+        actor
+      )
+    ).rejects.toMatchObject({ statusCode: 400, errorCode: 'OUTSIDE_BOOKING_WINDOW' });
+
+    // Non-adjacent slots on the same date are not consecutive.
+    await expect(
+      build1v1Engine().engine.submitBatch(
+        {
+          ...base,
+          slots: [
+            { lessonDate: '2026-12-07', slotStartAt: '09:00' },
+            { lessonDate: '2026-12-07', slotStartAt: '10:00' },
+          ],
+        },
+        actor
+      )
+    ).rejects.toMatchObject({ statusCode: 400, errorCode: 'OUTSIDE_BOOKING_WINDOW' });
+  });
+
+  it('accepts 1..4 consecutive TEMP_1V1 slots', async () => {
+    for (const count of [1, 2, 3, 4]) {
+      const { engine, timeslotMapper } = build1v1Engine();
+      const slots = Array.from({ length: count }, (_, i) => ({
+        lessonDate: '2026-12-07',
+        slotStartAt: TimeSlotClock.slotIndexToHm(18 + i),
+      }));
+      const res = await engine.submitBatch(
+        {
+          mode: 'TEMP_1V1',
+          teacherId: 'tch_1',
+          studentProfileId: 'stu_1',
+          slots,
+        },
+        { accountId: 'acc_adm', role: 'ADMIN' }
+      );
+      expect(res.idempotent).toBe(false);
+      expect(res.scheduledCount).toBe(count);
+      expect(res.slotIds).toHaveLength(count);
+      expect(timeslotMapper.markScheduled).toHaveBeenCalledTimes(count);
+    }
+  });
+
+  it('returns an existing batch idempotently without re-scheduling or notifying', async () => {
+    const existing = {
+      id: 'bat_existing',
+      scheduledCount: 2,
+      remainingUnscheduledCount: 0,
+      slotSnapshotsJson: [{ timeslotId: 'ts_a' }, { timeslotId: 'ts_b' }],
+      replacedRenewalOrderId: null,
+    };
+    const { engine, scheduleBatchTaskMapper, timeslotMapper, notificationPort } =
+      build1v1Engine();
+    // First lookup (pre-transaction) misses; the in-transaction re-check hits the existing batch.
+    scheduleBatchTaskMapper.findByIdempotencyKey = jest
+      .fn()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(existing);
+
+    const res = await engine.submitBatch(
+      {
+        mode: 'TEMP_1V1',
+        teacherId: 'tch_1',
+        studentProfileId: 'stu_1',
+        idempotencyKey: 'idem_1',
+        slots: [{ lessonDate: '2026-12-07', slotStartAt: '09:00' }],
+      },
+      { accountId: 'acc_mon', role: 'MONITOR', monitorProfileId: 'mon_1' }
+    );
+
+    expect(res.idempotent).toBe(true);
+    expect(res.batchId).toBe('bat_existing');
+    expect(res.slotIds).toEqual(['ts_a', 'ts_b']);
+    expect(scheduleBatchTaskMapper.insert).not.toHaveBeenCalled();
+    expect(timeslotMapper.markScheduled).not.toHaveBeenCalled();
+    expect(notificationPort.notifyBatchScheduled).not.toHaveBeenCalled();
+  });
+
+  it('maps 23505 to SLOT_CONFLICT_DETECTED with zero batch/entity-log/notification side effects', async () => {
+    const { engine, scheduleBatchTaskMapper, entityStateLogMapper, notificationPort } =
+      build1v1Engine({ insertOccupanciesError: { code: '23505' } });
+
+    await expect(
+      engine.submitBatch(
+        {
+          mode: 'TEMP_1V1',
+          teacherId: 'tch_1',
+          studentProfileId: 'stu_1',
+          slots: [{ lessonDate: '2026-12-07', slotStartAt: '09:00' }],
+        },
+        { accountId: 'acc_mon', role: 'MONITOR', monitorProfileId: 'mon_1' }
+      )
+    ).rejects.toMatchObject({ statusCode: 409, errorCode: 'SLOT_CONFLICT_DETECTED' });
+    expect(scheduleBatchTaskMapper.insert).not.toHaveBeenCalled();
+    expect(entityStateLogMapper.append).not.toHaveBeenCalled();
+    expect(notificationPort.notifyBatchScheduled).not.toHaveBeenCalled();
+  });
+
+  it('partially schedules a 4-week batch leaving the remaining balance unscheduled', async () => {
+    const { engine, scheduleBatchTaskMapper, timeslotMapper } = build1v1Engine({ balance: 4 });
+
+    const res = await engine.submitBatch(
+      {
+        mode: 'FIXED_4W',
+        teacherId: 'tch_1',
+        studentProfileId: 'stu_1',
+        slots: [
+          { lessonDate: '2026-12-07', slotStartAt: '09:00' },
+          { lessonDate: '2026-12-07', slotStartAt: '09:30' },
+          { lessonDate: '2026-12-07', slotStartAt: '10:00' },
+        ],
+      },
+      { accountId: 'acc_mon', role: 'MONITOR', monitorProfileId: 'mon_1' }
+    );
+
+    expect(res.scheduledCount).toBe(3);
+    expect(res.remainingUnscheduledCount).toBe(1);
+    expect(res.slotIds).toHaveLength(3);
+    expect(timeslotMapper.markScheduled).toHaveBeenCalledTimes(3);
+
+    const insertArg = scheduleBatchTaskMapper.insert.mock.calls[0][0] as {
+      scheduledCount: number;
+      slotSnapshotsJson: unknown[];
+    };
+    expect(insertArg.scheduledCount).toBe(3);
+    expect(insertArg.slotSnapshotsJson).toHaveLength(3);
+  });
+
+  it('schedules a GROUP_MAKEUP slot as one 60m lesson with two 30m occupancies and syncs first_scheduled_at', async () => {
+    const { db, client } = createFakeDb();
+    const occupancyMapper = {
+      findStudentHoldConflicts: jest.fn().mockResolvedValue([]),
+      insertOccupanciesStrict: jest.fn().mockResolvedValue([]),
+    };
+    const classSchedulePort = { syncFirstScheduledAt: jest.fn().mockResolvedValue(new Date()) };
+    const engine = new SchedulingEngineService({
+      db,
+      scheduleBatchTaskMapper: {
+        findByIdempotencyKey: jest.fn().mockResolvedValue(null),
+        insert: jest.fn().mockResolvedValue({ id: 'bat_new' }),
+      } as never,
+      classMapper: {
+        findByIdForShare: jest.fn().mockResolvedValue({
+          id: 'cls_1',
+          teacherProfileId: 'tch_1',
+          monitorProfileId: 'mon_1',
+        }),
+      } as never,
+      classStudentMapper: {
+        listByClassId: jest.fn().mockResolvedValue([{ studentProfileId: 'stu_1' }]),
+        listActiveClassIdsByStudent: jest.fn().mockResolvedValue([]),
+      } as never,
+      studentProfileMapper: {
+        findByIdForUpdate: jest.fn().mockResolvedValue({ id: 'stu_1' }),
+      } as never,
+      slotOverrideMapper: {
+        lockByTeacherSlots: jest.fn().mockImplementation(
+          async (_tid: string, slots: Array<{ lessonDate: string; slotStartAt: string }>) =>
+            slots.map((s) => ({ ...s, overrideType: 'TEMP_OPEN' }))
+        ),
+      } as never,
+      timeslotMapper: {
+        findStudent1v1Conflicts: jest.fn().mockResolvedValue([]),
+        findGroupLessonsByClassIdsInRange: jest.fn().mockResolvedValue([]),
+        lockUnscheduledGroupByClassLimit: jest.fn().mockResolvedValue([
+          makeTimeslot({ id: 'ts_g1', slotKind: 'GROUP', classId: 'cls_1', status: 'UNSCHEDULED' }),
+        ]),
+        markScheduled: jest.fn().mockResolvedValue(makeTimeslot({ id: 'ts_g1' })),
+      } as never,
+      occupancyMapper: occupancyMapper as never,
+      entityStateLogMapper: { append: jest.fn() } as never,
+      classSchedulePort,
+      teacherScheduleQueryPort: {
+        getScheduleContext: jest.fn().mockResolvedValue(makeTeacherCtx()),
+      },
+      now: fixedNow,
+    });
+
+    const res = await engine.submitBatch(
+      {
+        mode: 'GROUP_MAKEUP',
+        teacherId: 'tch_1',
+        classId: 'cls_1',
+        slots: [{ lessonDate: '2026-12-07', slotStartAt: '18:00' }],
+      },
+      { accountId: 'acc_mon', role: 'MONITOR', monitorProfileId: 'mon_1' }
+    );
+
+    expect(res.scheduledCount).toBe(1);
+    const occupancyArg = occupancyMapper.insertOccupanciesStrict.mock.calls[0][0] as unknown[];
+    expect(occupancyArg).toHaveLength(2);
+    expect(classSchedulePort.syncFirstScheduledAt).toHaveBeenCalledWith(client, 'cls_1');
+  });
+
+  it('notifies the responsible monitor of a cross-group TEMP_1V1 booking (AC-3D-24)', async () => {
+    // Cross-group: MONITOR mon_A books a teacher owned by mon_B.
+    const crossGroup = build1v1Engine({
+      teacherCtx: { monitorProfileId: 'mon_B' },
+    });
+    const crossRes = await crossGroup.engine.submitBatch(
+      {
+        mode: 'TEMP_1V1',
+        teacherId: 'tch_1',
+        studentProfileId: 'stu_1',
+        slots: [{ lessonDate: '2026-12-07', slotStartAt: '09:00' }],
+      },
+      { accountId: 'acc_mon', role: 'MONITOR', monitorProfileId: 'mon_A' }
+    );
+    expect(crossRes.idempotent).toBe(false);
+    expect(crossGroup.notificationPort.notifyBatchScheduled).toHaveBeenCalledTimes(1);
+    expect(crossGroup.notificationPort.notifyBatchScheduled.mock.calls[0][0]).toMatchObject({
+      crossGroup: true,
+      targetMonitorProfileId: 'mon_B',
+    });
+
+    // Own-group MONITOR: no cross-group flag.
+    const ownGroup = build1v1Engine({
+      teacherCtx: { monitorProfileId: 'mon_B' },
+    });
+    await ownGroup.engine.submitBatch(
+      {
+        mode: 'TEMP_1V1',
+        teacherId: 'tch_1',
+        studentProfileId: 'stu_1',
+        slots: [{ lessonDate: '2026-12-07', slotStartAt: '09:00' }],
+      },
+      { accountId: 'acc_mon', role: 'MONITOR', monitorProfileId: 'mon_B' }
+    );
+    expect(ownGroup.notificationPort.notifyBatchScheduled.mock.calls[0][0]).toMatchObject({
+      crossGroup: false,
+      targetMonitorProfileId: 'mon_B',
+    });
+
+    // ADMIN: no cross-group flag regardless of teacher ownership.
+    const admin = build1v1Engine({
+      teacherCtx: { monitorProfileId: 'mon_B' },
+    });
+    await admin.engine.submitBatch(
+      {
+        mode: 'TEMP_1V1',
+        teacherId: 'tch_1',
+        studentProfileId: 'stu_1',
+        slots: [{ lessonDate: '2026-12-07', slotStartAt: '09:00' }],
+      },
+      { accountId: 'acc_adm', role: 'ADMIN' }
+    );
+    expect(admin.notificationPort.notifyBatchScheduled.mock.calls[0][0]).toMatchObject({
+      crossGroup: false,
+      targetMonitorProfileId: 'mon_B',
+    });
+  });
+
+  it('still returns the committed result when the post-commit notification throws', async () => {
+    const { engine, notificationPort } = build1v1Engine({
+      notificationPort: {
+        notifyBatchScheduled: jest.fn().mockRejectedValue(new Error('notify down')),
+        notifyScheduleConflicts: jest.fn().mockResolvedValue(undefined),
+      },
+    });
+
+    const res = await engine.submitBatch(
+      {
+        mode: 'TEMP_1V1',
+        teacherId: 'tch_1',
+        studentProfileId: 'stu_1',
+        slots: [{ lessonDate: '2026-12-07', slotStartAt: '09:00' }],
+      },
+      { accountId: 'acc_mon', role: 'MONITOR', monitorProfileId: 'mon_1' }
+    );
+
+    expect(res.idempotent).toBe(false);
+    expect(res.scheduledCount).toBe(1);
+    expect(notificationPort.notifyBatchScheduled).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('TeacherScheduleQueryAdapter', () => {
   it('loads schedule context with currentPricePoints, pendingPriceSchedule, and weeklyTemplate', async () => {
     const teacherProfileMapper = {

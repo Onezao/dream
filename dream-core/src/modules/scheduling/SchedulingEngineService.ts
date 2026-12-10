@@ -889,6 +889,11 @@ export class SchedulingEngineService {
           batchId: txResult.batchId,
           mode: input.mode,
           scheduledCount: txResult.scheduledCount,
+          targetMonitorProfileId: teacherCtx?.monitorProfileId ?? null,
+          crossGroup:
+            actor.role === 'MONITOR' &&
+            Boolean(teacherCtx?.monitorProfileId) &&
+            teacherCtx?.monitorProfileId !== actor.monitorProfileId,
         });
       } catch {
         // Post-commit notification must not fail committed scheduling transaction
