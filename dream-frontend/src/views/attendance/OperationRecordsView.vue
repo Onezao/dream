@@ -2,6 +2,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { useRouter } from 'vue-router';
 import { Icon as TIcon } from 'tdesign-mobile-vue';
 import { useAuthStore } from '../../stores/auth';
 import {
@@ -17,14 +18,21 @@ import {
 } from '../../api/attendance';
 import { listAdminMonitors } from '../../api/staff';
 import { parseApiFormError } from '../../utils/apiError';
+import { getUtc8TodayIso } from '../../utils/availabilityBoard';
+import {
+  buildOperationRecordsQuery,
+  type OperationRecordCategory,
+  type OperationRecordRange,
+} from '../../utils/operationRecords';
 
 const { t } = useI18n();
 const authStore = useAuthStore();
+const router = useRouter();
 
 const isAdmin = computed(() => authStore.hasAnyRole(['admin']));
 
-const actionTypeFilter = ref<string>('ALL');
-const timeRangeFilter = ref<'7d' | '30d' | 'all'>('all');
+const categoryFilter = ref<string>('ALL');
+const timeRangeFilter = ref<OperationRecordRange>('7d');
 const sortOrder = ref<'newest' | 'oldest'>('newest');
 const selectedMonitorId = ref<string>('');
 const monitorOptions = ref<DreamSelectOption[]>([]);
@@ -33,16 +41,16 @@ const loading = ref(false);
 const loadingMore = ref(false);
 const pageError = ref('');
 const items = ref<OperationRecordItem[]>([]);
+const total = ref(0);
 const page = ref(1);
 const pageSize = 20;
 const hasMore = ref(false);
 
-const actionFilterOptions = computed(() => [
-  { value: 'ALL', label: t('m3b.operationRecordsFilterAll') },
-  { value: 'ONE_ON_ONE_LEAVE', label: t('m3b.operationRecordsFilterLeave') },
-  { value: 'ASSIGN_SUB', label: t('m3b.operationRecordsFilterSub') },
-  { value: 'MARK_TEACHER_ABSENT', label: t('m3b.operationRecordsFilterAttendance') },
-  { value: 'CHANGE_STUDENT', label: t('m3b.operationRecordsFilterChangeStudent') },
+const categoryFilterOptions = computed(() => [
+  { value: 'ALL', label: t('m3b.operationRecordsCategoryAll') },
+  { value: 'SUBSTITUTION', label: t('m3b.operationRecordsCategorySubstitution') },
+  { value: 'LEAVE_RESCHEDULE', label: t('m3b.operationRecordsCategoryLeave') },
+  { value: 'ANOMALY', label: t('m3b.operationRecordsCategoryAnomaly') },
 ]);
 
 async function loadMonitorOptions(): Promise<void> {
@@ -62,26 +70,38 @@ async function loadMonitorOptions(): Promise<void> {
 }
 
 async function fetchRecords(reset = true): Promise<void> {
+  const requestedPage = reset ? 1 : page.value + 1;
   if (reset) {
-    page.value = 1;
     loading.value = true;
   } else {
     loadingMore.value = true;
   }
   pageError.value = '';
   try {
-    const res = await listOperationRecords({
-      monitorId: isAdmin.value && selectedMonitorId.value ? selectedMonitorId.value : undefined,
-      actionType: actionTypeFilter.value === 'ALL' ? undefined : actionTypeFilter.value,
-      page: page.value,
-      pageSize,
-    });
+    const res = await listOperationRecords(
+      buildOperationRecordsQuery({
+        range: timeRangeFilter.value,
+        category:
+          categoryFilter.value === 'ALL'
+            ? undefined
+            : (categoryFilter.value as OperationRecordCategory),
+        sort: sortOrder.value,
+        monitorId: isAdmin.value && selectedMonitorId.value ? selectedMonitorId.value : undefined,
+        page: requestedPage,
+        pageSize,
+        todayUtc8: getUtc8TodayIso(),
+      })
+    );
     if (reset) {
       items.value = res.items;
     } else {
       items.value = [...items.value, ...res.items];
     }
-    hasMore.value = res.items.length >= pageSize;
+    // Advance the cursor only after a successful response so a retry
+    // after a failed page fetch does not skip a page.
+    page.value = requestedPage;
+    total.value = res.total;
+    hasMore.value = items.value.length < res.total;
   } catch (err: unknown) {
     pageError.value = parseApiFormError(err).summary;
   } finally {
@@ -92,12 +112,46 @@ async function fetchRecords(reset = true): Promise<void> {
 
 function loadMore(): void {
   if (loadingMore.value || !hasMore.value) return;
-  page.value += 1;
   fetchRecords(false);
 }
 
 function isCrossHighTier(rec: OperationRecordItem): boolean {
-  return Boolean(rec.contextJson && rec.contextJson.isCrossHighTier === true);
+  return rec.isCrossHighTier === true;
+}
+
+function hasScheduleTarget(rec: OperationRecordItem): boolean {
+  const nav = rec.navigation;
+  if (!nav) return false;
+  const hasTimePointer = Boolean(nav.timeslotId || nav.lessonDate);
+  return hasTimePointer && Boolean(nav.studentProfileId || nav.classId);
+}
+
+function goToStudent(rec: OperationRecordItem): void {
+  if (!rec.navigation?.studentProfileId) return;
+  router.push(isAdmin.value ? '/admin/students' : '/monitor/students');
+}
+
+function goToClass(rec: OperationRecordItem): void {
+  if (!rec.navigation?.classId) return;
+  router.push(isAdmin.value ? '/admin/classes' : '/monitor/classes');
+}
+
+function goToSchedule(rec: OperationRecordItem): void {
+  const nav = rec.navigation;
+  if (!nav || !hasScheduleTarget(rec)) return;
+  if (nav.studentProfileId) {
+    router.push({
+      path: '/calendar',
+      query: { studentProfileId: nav.studentProfileId, from: 'operation-records' },
+    });
+    return;
+  }
+  if (nav.classId) {
+    router.push({
+      path: '/calendar',
+      query: { classId: nav.classId, from: 'operation-records' },
+    });
+  }
 }
 
 const timeRangeOptions = computed(() => [
@@ -110,22 +164,6 @@ const sortOptions = computed(() => [
   { value: 'newest', label: t('m3b.operationRecordsSortNewest') },
   { value: 'oldest', label: t('m3b.operationRecordsSortOldest') },
 ]);
-
-const displayedItems = computed(() => {
-  const nowMs = Date.now();
-  const filtered = items.value.filter((rec) => {
-    if (timeRangeFilter.value === 'all') return true;
-    const createdMs = Date.parse(rec.createdAt);
-    if (Number.isNaN(createdMs)) return true;
-    const days = timeRangeFilter.value === '7d' ? 7 : 30;
-    return nowMs - createdMs <= days * 86400_000;
-  });
-  return [...filtered].sort((a, b) => {
-    const diff = Date.parse(a.createdAt) - Date.parse(b.createdAt);
-    if (Number.isNaN(diff)) return 0;
-    return sortOrder.value === 'newest' ? -diff : diff;
-  });
-});
 
 function localizeActionType(actionType: string): string {
   const key = `m3b.actionTypes.${actionType}`;
@@ -158,7 +196,7 @@ function formatCreatedAt(val: string): string {
   return `${yyyy}-${mm}-${dd} ${hh}:${min}`;
 }
 
-watch([actionTypeFilter, selectedMonitorId], () => {
+watch([categoryFilter, timeRangeFilter, sortOrder, selectedMonitorId], () => {
   fetchRecords(true);
 });
 
@@ -187,8 +225,8 @@ onMounted(() => {
         </p>
 
         <DreamFilterPills
-          v-model="actionTypeFilter"
-          :options="actionFilterOptions"
+          v-model="categoryFilter"
+          :options="categoryFilterOptions"
           size="md"
         />
 
@@ -219,7 +257,7 @@ onMounted(() => {
 
       <!-- Summary Count Bar -->
       <div class="flex items-center justify-between px-1 text-[12px] font-semibold text-slate-600">
-        <span>{{ t('m3b.operationRecordsCount', { n: displayedItems.length }) }}</span>
+        <span>{{ t('m3b.operationRecordsCount', { n: total }) }}</span>
       </div>
 
       <div
@@ -237,14 +275,14 @@ onMounted(() => {
         />
       </div>
 
-      <div v-else-if="displayedItems.length === 0" class="rounded-2xl border border-dashed border-slate-300 bg-slate-50/70 px-5 py-8 text-center">
+      <div v-else-if="items.length === 0" class="rounded-2xl border border-dashed border-slate-300 bg-slate-50/70 px-5 py-8 text-center">
         <div class="text-[14px] font-bold text-slate-900">{{ t('m3b.operationRecordsEmpty') }}</div>
         <div class="mt-1 text-[12px] text-slate-600">{{ t('m3b.operationRecordsEmptyDesc') }}</div>
       </div>
 
       <div v-else class="space-y-2.5">
         <DreamCard
-          v-for="rec in displayedItems"
+          v-for="rec in items"
           :key="rec.id"
           :variant="resolveCardVariant(rec)"
         >
@@ -288,6 +326,33 @@ onMounted(() => {
           <div class="mt-2 flex flex-wrap items-center justify-between gap-2 text-[12px] text-slate-600">
             <span>{{ rec.operatorName }} ({{ localizeOperatorRole(rec.operatorRole) }})</span>
             <span v-if="rec.reason" class="truncate max-w-[220px]">{{ rec.reason }}</span>
+          </div>
+
+          <div
+            v-if="rec.navigation && (rec.navigation.studentProfileId || rec.navigation.classId || hasScheduleTarget(rec))"
+            class="mt-2 flex flex-wrap items-center gap-1.5"
+          >
+            <DreamButton
+              v-if="rec.navigation.studentProfileId"
+              variant="secondary"
+              @click="goToStudent(rec)"
+            >
+              {{ t('m3b.operationRecordsViewStudent') }}
+            </DreamButton>
+            <DreamButton
+              v-if="rec.navigation.classId"
+              variant="secondary"
+              @click="goToClass(rec)"
+            >
+              {{ t('m3b.operationRecordsViewClass') }}
+            </DreamButton>
+            <DreamButton
+              v-if="hasScheduleTarget(rec)"
+              variant="secondary"
+              @click="goToSchedule(rec)"
+            >
+              {{ t('m3b.operationRecordsViewSchedule') }}
+            </DreamButton>
           </div>
         </DreamCard>
 

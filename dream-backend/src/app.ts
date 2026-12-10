@@ -564,6 +564,7 @@ export async function buildApp(options?: BuildAppOptions) {
     teacherHistoryService,
     operationRecordMapper: options?.operationRecordMapper,
     attendanceAnomalyMapper: options?.attendanceAnomalyMapper,
+    timeslotMapper: options?.timeslotMapper,
   });
 
   await app.register(substitutionRoutes, {

@@ -56,7 +56,12 @@ export interface AppendOperationRecordDbInput {
 
 export interface ListOperationRecordsFilter {
   operatorId?: string;
+  actionTypes?: string[];
+  /** @deprecated Normalized into `actionTypes` for single-value compatibility. */
   actionType?: string;
+  from?: Date;
+  to?: Date;
+  sort?: 'newest' | 'oldest';
   limit: number;
   offset: number;
 }
@@ -158,10 +163,10 @@ export class OperationRecordMapper extends BaseMapper<OperationRecordRow> {
     return mapRowToOperationRecordEntity(row);
   }
 
-  async list(
-    filter: ListOperationRecordsFilter,
-    client?: PoolClient
-  ): Promise<OperationRecordEntity[]> {
+  private buildConditions(filter: ListOperationRecordsFilter): {
+    conditions: string[];
+    params: unknown[];
+  } {
     const conditions: string[] = [];
     const params: unknown[] = [];
 
@@ -169,10 +174,35 @@ export class OperationRecordMapper extends BaseMapper<OperationRecordRow> {
       params.push(filter.operatorId);
       conditions.push(`operator_id = $${params.length}`);
     }
-    if (filter.actionType) {
-      params.push(filter.actionType);
-      conditions.push(`action_type = $${params.length}`);
+
+    const actionTypes =
+      filter.actionTypes && filter.actionTypes.length > 0
+        ? filter.actionTypes
+        : filter.actionType
+          ? [filter.actionType]
+          : undefined;
+    if (actionTypes && actionTypes.length > 0) {
+      params.push(actionTypes);
+      conditions.push(`action_type = ANY($${params.length}::text[])`);
     }
+
+    if (filter.from) {
+      params.push(filter.from);
+      conditions.push(`created_at >= $${params.length}`);
+    }
+    if (filter.to) {
+      params.push(filter.to);
+      conditions.push(`created_at <= $${params.length}`);
+    }
+
+    return { conditions, params };
+  }
+
+  async list(
+    filter: ListOperationRecordsFilter,
+    client?: PoolClient
+  ): Promise<OperationRecordEntity[]> {
+    const { conditions, params } = this.buildConditions(filter);
 
     params.push(filter.limit);
     const limitParam = `$${params.length}`;
@@ -180,15 +210,32 @@ export class OperationRecordMapper extends BaseMapper<OperationRecordRow> {
     const offsetParam = `$${params.length}`;
 
     const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const direction = filter.sort === 'oldest' ? 'ASC' : 'DESC';
     const sql = `
       SELECT *
       FROM ${this.fullTableName}
       ${whereClause}
-      ORDER BY created_at DESC, id DESC
+      ORDER BY created_at ${direction}, id ${direction}
       LIMIT ${limitParam}
       OFFSET ${offsetParam};
     `;
     const rows = await this.executeQuery<OperationRecordRow>(sql, params, client);
     return rows.map(mapRowToOperationRecordEntity);
+  }
+
+  async count(filter: ListOperationRecordsFilter, client?: PoolClient): Promise<number> {
+    const { conditions, params } = this.buildConditions(filter);
+    const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const sql = `
+      SELECT COUNT(*)::int AS cnt
+      FROM ${this.fullTableName}
+      ${whereClause};
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow & { cnt: number | string }>(
+      sql,
+      params,
+      client
+    );
+    return row ? Number(row.cnt) : 0;
   }
 }

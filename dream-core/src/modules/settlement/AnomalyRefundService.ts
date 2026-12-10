@@ -426,6 +426,7 @@ export class AnomalyRefundService implements SettlementFreezeCheckPort {
             data.responsibility === 'TEACHER' ? (ts.currentTeacherId ?? null) : null,
           reason: data.reason,
           contextJson: {
+            timeslotId: ts.id,
             cancelledTimeslotId: ts.id,
             replacementTimeslotId: replacementId,
             responsibility: data.responsibility,
