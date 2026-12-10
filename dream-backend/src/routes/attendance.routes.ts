@@ -18,6 +18,7 @@ import {
   TeacherHistoryService,
   TeacherLeaveSchema,
   TeacherResumeSchema,
+  TimeslotMapper,
   UpdateTeacherHistoryNotesSchema,
 } from '@topeetop/dream-core';
 import {
@@ -25,7 +26,10 @@ import {
   requireRole,
   verifyActiveAccount,
 } from '../middlewares/auth.middleware.js';
-import { AttendanceController } from '../controllers/AttendanceController.js';
+import {
+  AttendanceController,
+  OPERATION_RECORD_CATEGORIES,
+} from '../controllers/AttendanceController.js';
 
 export interface AttendanceRouteOptions {
   leaveAndRescheduleService?: LeaveAndRescheduleService;
@@ -33,13 +37,16 @@ export interface AttendanceRouteOptions {
   teacherHistoryService?: TeacherHistoryService;
   operationRecordMapper?: OperationRecordMapper;
   attendanceAnomalyMapper?: AttendanceAnomalyMapper;
+  timeslotMapper?: TimeslotMapper;
 }
 
 const OperationRecordsQuerySchema = z.object({
+  from: IsoDateSchema.optional(),
+  to: IsoDateSchema.optional(),
+  category: z.enum(OPERATION_RECORD_CATEGORIES).optional(),
   monitorId: ShortIdSchema.optional(),
-  actionType: z.string().trim().min(1).max(64).optional(),
   page: z.coerce.number().int().min(1).default(1),
-  pageSize: z.coerce.number().int().min(1).max(100).default(20),
+  pageSize: z.coerce.number().int().min(1).max(50).default(20),
 });
 
 const AnomaliesQuerySchema = z.object({
@@ -75,6 +82,7 @@ export const attendanceRoutes: FastifyPluginAsync<AttendanceRouteOptions> = asyn
     teacherHistoryService: options?.teacherHistoryService,
     operationRecordMapper: options?.operationRecordMapper,
     attendanceAnomalyMapper: options?.attendanceAnomalyMapper,
+    timeslotMapper: options?.timeslotMapper,
   });
 
   const server = fastify.withTypeProvider<ZodTypeProvider>();

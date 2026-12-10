@@ -12,6 +12,8 @@ import {
   OperationRecordMapper,
   SubstitutionService,
   TeacherHistoryService,
+  TimeSlotClock,
+  TimeslotMapper,
   type RoleResolutionSnapshot,
 } from '@topeetop/dream-core';
 import { buildApp } from '../src/app.js';
@@ -241,24 +243,26 @@ describe('M3B Attendance, Leave & Substitution API routes', () => {
     const operationRecordMapper = new OperationRecordMapper();
     const attendanceAnomalyMapper = new AttendanceAnomalyMapper();
 
+    const sampleRecord = {
+      id: 'opr_00000001',
+      operatorId: 'acc_mon_0001',
+      operatorName: 'Monitor Alpha',
+      operatorRole: 'MONITOR',
+      actionType: 'ASSIGN_SUB',
+      targetSummary: 'AliceZ12 · 19:00',
+      detailSummary: 'Assigned Daisy -> Mia',
+      responsibleTeacherId: 'tch_00000001',
+      isUnder3h: true,
+      isCrossGroupRescue: false,
+      origOwnerName: null,
+      reason: 'Emergency sub',
+      contextJson: null,
+      createdAt: new Date('2026-12-01T10:00:00Z'),
+    };
     const listRecordsSpy = jest.spyOn(operationRecordMapper, 'list').mockResolvedValue([
-      {
-        id: 'opr_00000001',
-        operatorId: 'acc_mon_0001',
-        operatorName: 'Monitor Alpha',
-        operatorRole: 'MONITOR',
-        actionType: 'ASSIGN_SUB',
-        targetSummary: 'AliceZ12 · 19:00',
-        detailSummary: 'Assigned Daisy -> Mia',
-        responsibleTeacherId: 'tch_00000001',
-        isUnder3h: true,
-        isCrossGroupRescue: false,
-        origOwnerName: null,
-        reason: 'Emergency sub',
-        contextJson: null,
-        createdAt: new Date('2026-12-01T10:00:00Z'),
-      },
+      sampleRecord,
     ]);
+    const countRecordsSpy = jest.spyOn(operationRecordMapper, 'count').mockResolvedValue(1);
     const listAnomaliesSpy = jest.spyOn(attendanceAnomalyMapper, 'list').mockResolvedValue([]);
 
     // Monitor view: forced to own accountId even if monitorId query param is passed
@@ -279,12 +283,30 @@ describe('M3B Attendance, Leave & Substitution API routes', () => {
       },
     });
     expect(monRes.statusCode).toBe(200);
-    expect(listRecordsSpy).toHaveBeenCalledWith({
-      operatorId: 'acc_mon_0001',
-      actionType: undefined,
-      limit: 20,
-      offset: 0,
-    });
+    expect(monRes.json()).toMatchObject({ total: 1, page: 1, pageSize: 20 });
+
+    const monitorFilter = listRecordsSpy.mock.calls[0][0] as {
+      operatorId?: string;
+      actionTypes?: string[];
+      from: Date;
+      to: Date;
+      limit: number;
+      offset: number;
+    };
+    expect(monitorFilter.operatorId).toBe('acc_mon_0001');
+    expect(monitorFilter.actionTypes).toBeUndefined();
+    expect(monitorFilter.limit).toBe(20);
+    expect(monitorFilter.offset).toBe(0);
+    expect(monitorFilter.to).toBeInstanceOf(Date);
+    // Default window: from = UTC+8 natural-day 00:00 of (today - 7 days), to = now.
+    const expectedFromStr = TimeSlotClock.addDaysIsoDate(
+      TimeSlotClock.getTodayDateUtc8(monitorFilter.to),
+      -7
+    );
+    const { year, month, day } = TimeSlotClock.parseIsoDate(expectedFromStr);
+    const expectedFrom = new Date(Date.UTC(year, month - 1, day, -8, 0, 0, 0));
+    expect(monitorFilter.from.getTime()).toBe(expectedFrom.getTime());
+    expect(countRecordsSpy).toHaveBeenCalledWith(monitorFilter);
 
     const anomRes = await app.inject({
       method: 'GET',
@@ -304,7 +326,7 @@ describe('M3B Attendance, Leave & Substitution API routes', () => {
 
     await app.close();
 
-    // Admin view: can filter by monitorId
+    // Admin view: can filter by monitorId and category
     app = await buildApp({
       skipDbInit: true,
       identityService: createMockIdentityService(adminSnapshot),
@@ -314,7 +336,7 @@ describe('M3B Attendance, Leave & Substitution API routes', () => {
 
     const admRes = await app.inject({
       method: 'GET',
-      url: '/api/dream/v1/attendance/operation-records?monitorId=acc_mon_0002&actionType=ASSIGN_SUB',
+      url: '/api/dream/v1/attendance/operation-records?monitorId=acc_mon_0002&category=SUBSTITUTION&page=2&pageSize=10',
       headers: {
         authorization: 'Bearer mock-admin-token',
         'x-account-id': adminSnapshot.accountId,
@@ -322,12 +344,198 @@ describe('M3B Attendance, Leave & Substitution API routes', () => {
       },
     });
     expect(admRes.statusCode).toBe(200);
-    expect(listRecordsSpy).toHaveBeenLastCalledWith({
-      operatorId: 'acc_mon_0002',
+    const adminFilter = listRecordsSpy.mock.calls[1][0] as {
+      operatorId?: string;
+      actionTypes?: string[];
+      limit: number;
+      offset: number;
+    };
+    expect(adminFilter.operatorId).toBe('acc_mon_0002');
+    expect(adminFilter.actionTypes).toEqual(['ASSIGN_SUB', 'ONE_STEP_SUB_ASSIGN', 'REVOKE_SUB']);
+    expect(adminFilter.limit).toBe(10);
+    expect(adminFilter.offset).toBe(10);
+  });
+
+  it('returns total and navigation pointers from contextJson timeslots', async () => {
+    const operationRecordMapper = new OperationRecordMapper();
+    const timeslotMapper = new TimeslotMapper();
+
+    const studentRecord = {
+      id: 'opr_00000001',
+      operatorId: 'acc_mon_0001',
+      operatorName: 'Monitor Alpha',
+      operatorRole: 'MONITOR',
       actionType: 'ASSIGN_SUB',
-      limit: 20,
-      offset: 0,
+      targetSummary: 'AliceZ12 · 19:00',
+      detailSummary: 'Assigned Daisy -> Mia',
+      responsibleTeacherId: 'tch_00000001',
+      isUnder3h: true,
+      isCrossGroupRescue: false,
+      origOwnerName: null,
+      reason: 'Emergency sub',
+      contextJson: { timeslotId: 'ts_00000001' },
+      createdAt: new Date('2026-12-01T10:00:00Z'),
+    };
+    const groupRecord = {
+      ...studentRecord,
+      id: 'opr_00000002',
+      contextJson: { timeslotIds: ['ts_00000002'], classId: 'cls_00000001' },
+    };
+    jest.spyOn(operationRecordMapper, 'list').mockResolvedValue([studentRecord, groupRecord]);
+    jest.spyOn(operationRecordMapper, 'count').mockResolvedValue(2);
+    const findByIdsSpy = jest.spyOn(timeslotMapper, 'findByIds').mockResolvedValue([
+      {
+        id: 'ts_00000001',
+        studentProfileId: 'stu_00000001',
+        actualStudentProfileId: null,
+        classId: null,
+        lessonDate: '2026-12-10',
+      } as never,
+      {
+        id: 'ts_00000002',
+        studentProfileId: null,
+        actualStudentProfileId: null,
+        classId: 'cls_00000001',
+        lessonDate: '2026-12-11',
+      } as never,
+    ]);
+
+    app = await buildApp({
+      skipDbInit: true,
+      identityService: createMockIdentityService(adminSnapshot),
+      operationRecordMapper,
+      timeslotMapper,
     });
+
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/attendance/operation-records?page=1&pageSize=20',
+      headers: {
+        authorization: 'Bearer mock-admin-token',
+        'x-account-id': adminSnapshot.accountId,
+        'x-roles': 'admin',
+      },
+    });
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body.total).toBe(2);
+    expect(findByIdsSpy).toHaveBeenCalledWith(['ts_00000001', 'ts_00000002']);
+    expect(body.items[0].navigation).toEqual({
+      studentProfileId: 'stu_00000001',
+      timeslotId: 'ts_00000001',
+      lessonDate: '2026-12-10',
+    });
+    expect(body.items[1].navigation).toEqual({
+      classId: 'cls_00000001',
+      timeslotId: 'ts_00000002',
+      lessonDate: '2026-12-11',
+    });
+    // Raw contextJson (and any sensitive keys) must be stripped from the response.
+    expect(body.items[0]).not.toHaveProperty('contextJson');
+    expect(body.items[1]).not.toHaveProperty('contextJson');
+  });
+
+  it('maps explicit from/to to inclusive UTC+8 natural days and strips contextJson', async () => {
+    const operationRecordMapper = new OperationRecordMapper();
+    const timeslotMapper = new TimeslotMapper();
+
+    const listSpy = jest.spyOn(operationRecordMapper, 'list').mockResolvedValue([
+      {
+        id: 'opr_00000001',
+        operatorId: 'acc_adm_0001',
+        operatorName: 'Admin One',
+        operatorRole: 'ADMIN',
+        actionType: 'ASSIGN_SUB',
+        targetSummary: 'AliceZ12 · 19:00',
+        detailSummary: 'Assigned Daisy -> Mia',
+        responsibleTeacherId: 'tch_00000001',
+        isUnder3h: false,
+        isCrossGroupRescue: false,
+        origOwnerName: null,
+        reason: null,
+        contextJson: { timeslotId: 'ts_00000001', subTeacherId: 'secret_teacher' },
+        createdAt: new Date('2026-12-01T10:00:00Z'),
+      },
+    ]);
+    jest.spyOn(operationRecordMapper, 'count').mockResolvedValue(1);
+    jest.spyOn(timeslotMapper, 'findByIds').mockResolvedValue([]);
+
+    app = await buildApp({
+      skipDbInit: true,
+      identityService: createMockIdentityService(adminSnapshot),
+      operationRecordMapper,
+      timeslotMapper,
+    });
+
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/attendance/operation-records?from=2026-12-01&to=2026-12-10&page=1&pageSize=20',
+      headers: {
+        authorization: 'Bearer mock-admin-token',
+        'x-account-id': adminSnapshot.accountId,
+        'x-roles': 'admin',
+      },
+    });
+    expect(res.statusCode).toBe(200);
+
+    const filter = listSpy.mock.calls[0][0] as { from: Date; to: Date };
+    expect(filter.from.getTime()).toBe(Date.UTC(2026, 11, 1, -8, 0, 0, 0));
+    expect(filter.to.getTime()).toBe(Date.UTC(2026, 11, 10, 16, 0, 0, 0) - 1);
+
+    const body = res.json();
+    expect(body.total).toBe(1);
+    expect(body.items[0]).not.toHaveProperty('contextJson');
+  });
+
+  it('rejects invalid operation-records query values with 400', async () => {
+    app = await buildApp({
+      skipDbInit: true,
+      identityService: createMockIdentityService(adminSnapshot),
+    });
+
+    const badDate = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/attendance/operation-records?from=not-a-date',
+      headers: {
+        authorization: 'Bearer mock-admin-token',
+        'x-account-id': adminSnapshot.accountId,
+        'x-roles': 'admin',
+      },
+    });
+    expect(badDate.statusCode).toBe(400);
+
+    const badPage = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/attendance/operation-records?page=0',
+      headers: {
+        authorization: 'Bearer mock-admin-token',
+        'x-account-id': adminSnapshot.accountId,
+        'x-roles': 'admin',
+      },
+    });
+    expect(badPage.statusCode).toBe(400);
+
+    const badPageSize = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/attendance/operation-records?pageSize=51',
+      headers: {
+        authorization: 'Bearer mock-admin-token',
+        'x-account-id': adminSnapshot.accountId,
+        'x-roles': 'admin',
+      },
+    });
+    expect(badPageSize.statusCode).toBe(400);
+
+    const badCategory = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/attendance/operation-records?category=NOPE',
+      headers: {
+        authorization: 'Bearer mock-admin-token',
+        'x-account-id': adminSnapshot.accountId,
+        'x-roles': 'admin',
+      },
+    });
+    expect(badCategory.statusCode).toBe(400);
   });
 
   it('handles substitution candidates, one-step, ticket assign & revoke, and parent 403 on revoke', async () => {

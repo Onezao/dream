@@ -242,6 +242,69 @@ describe('M3B Mappers (DI White-Box)', () => {
     );
   });
 
+  it('OperationRecordMapper.list builds operatorId/actionTypes/from/to conditions in order', async () => {
+    const mockDb = createMockDb([]);
+    const mapper = new OperationRecordMapper(mockDb);
+    const from = new Date('2026-12-03T16:00:00.000Z');
+    const to = new Date('2026-12-10T15:59:59.999Z');
+
+    await mapper.list({
+      operatorId: 'mon_1',
+      actionTypes: ['ASSIGN_SUB', 'REVOKE_SUB'],
+      from,
+      to,
+      limit: 20,
+      offset: 40,
+    });
+
+    const sql = (mockDb.executeQuery as jest.Mock).mock.calls[0][0] as string;
+    expect(sql).toContain('operator_id = $1');
+    expect(sql).toContain('action_type = ANY($2::text[])');
+    expect(sql).toContain('created_at >= $3');
+    expect(sql).toContain('created_at <= $4');
+    expect(sql).toContain('LIMIT $5');
+    expect(sql).toContain('OFFSET $6');
+    expect((mockDb.executeQuery as jest.Mock).mock.calls[0][1]).toEqual([
+      'mon_1',
+      ['ASSIGN_SUB', 'REVOKE_SUB'],
+      from,
+      to,
+      20,
+      40,
+    ]);
+  });
+
+  it('OperationRecordMapper.count shares the same conditions and returns COUNT(*)::int', async () => {
+    const from = new Date('2026-12-03T16:00:00.000Z');
+    const to = new Date('2026-12-10T15:59:59.999Z');
+
+    const countDb = createMockDb([{ cnt: 7 }]);
+    const countMapper = new OperationRecordMapper(countDb);
+    const total = await countMapper.count({
+      operatorId: 'mon_1',
+      actionTypes: ['ASSIGN_SUB'],
+      from,
+      to,
+      limit: 20,
+      offset: 0,
+    });
+    expect(total).toBe(7);
+    const countSql = (countDb.getOne as jest.Mock).mock.calls[0][0] as string;
+    expect(countSql).toContain('COUNT(*)::int');
+    expect(countSql).toContain('FROM dream.operation_records');
+    expect((countDb.getOne as jest.Mock).mock.calls[0][1]).toEqual([
+      'mon_1',
+      ['ASSIGN_SUB'],
+      from,
+      to,
+    ]);
+
+    const emptyDb = createMockDb([]);
+    const emptyMapper = new OperationRecordMapper(emptyDb);
+    const emptyTotal = await emptyMapper.count({ operatorId: 'nobody', limit: 20, offset: 0 });
+    expect(emptyTotal).toBe(0);
+  });
+
   it('SubstitutionTicketMapper.markFulfilledByTimeslotIds conditionally fulfills ASSIGNED tickets by timeslot', async () => {
     const client = createMockClient([
       { id: 'sub_a', timeslot_id: 'ts_1' },
