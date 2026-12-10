@@ -491,12 +491,12 @@ onMounted(() => {
             <label class="block text-[12px] font-bold text-slate-700">
               {{ t('m3b.teachingHistoryStudentNote') }}
             </label>
-            <span class="text-[11px] font-medium text-slate-600">{{ studentNoteDraft.length }} / 2000</span>
+            <span class="text-[11px] font-medium text-slate-600">{{ studentNoteDraft.length }} / 3000</span>
           </div>
           <textarea
             v-model="studentNoteDraft"
             rows="3"
-            maxlength="2000"
+            maxlength="3000"
             :readonly="!editingCard?.isEditable"
             class="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-[16px] text-slate-900 outline-none focus:border-indigo-500 focus:bg-white"
           />
@@ -506,12 +506,12 @@ onMounted(() => {
             <label class="block text-[12px] font-bold text-slate-700">
               {{ t('m3b.teachingHistoryProcessNote') }}
             </label>
-            <span class="text-[11px] font-medium text-slate-600">{{ processNoteDraft.length }} / 2000</span>
+            <span class="text-[11px] font-medium text-slate-600">{{ processNoteDraft.length }} / 3000</span>
           </div>
           <textarea
             v-model="processNoteDraft"
             rows="3"
-            maxlength="2000"
+            maxlength="3000"
             :readonly="!editingCard?.isEditable"
             class="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-[16px] text-slate-900 outline-none focus:border-indigo-500 focus:bg-white"
           />

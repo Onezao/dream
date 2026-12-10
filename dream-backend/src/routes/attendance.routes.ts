@@ -60,6 +60,11 @@ const TimeslotIdParamsSchema = z.object({
   timeslotId: ShortIdSchema,
 });
 
+const TeacherLeaveHandoffContextQuerySchema = z.object({
+  teacherId: ShortIdSchema,
+  lessonDate: IsoDateSchema,
+});
+
 export const attendanceRoutes: FastifyPluginAsync<AttendanceRouteOptions> = async (
   fastify,
   options
@@ -117,6 +122,17 @@ export const attendanceRoutes: FastifyPluginAsync<AttendanceRouteOptions> = asyn
       },
     },
     controller.submitTeacherLeave
+  );
+
+  server.get(
+    '/attendance/teacher-leave/handoff-context',
+    {
+      preHandler: [requireRole(['teacher', 'monitor', 'admin'])],
+      schema: {
+        querystring: TeacherLeaveHandoffContextQuerySchema,
+      },
+    },
+    controller.getTeacherLeaveHandoffContext
   );
 
   server.post(

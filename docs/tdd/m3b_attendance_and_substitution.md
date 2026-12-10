@@ -318,6 +318,17 @@ sequenceDiagram
    - **结算徽标映射**：`SUBBED` 或 `CANCELLED` → `NOT_PAYABLE`；无 M5B 课酬明细 → `PENDING_REPORT`；有明细且周单 `DRAFT_REVIEW` → `REPORT_DRAFT`；`READY_TO_PAY` → `REPORT_READY`；`PAID` → `PAID`。`isoWeekCode` / `salaryReportId` 随徽标返回，供前端穿透周单详情。
    - **归档只读**：目标学员已归档/删除或小班已解散/归档时 `isEditable=false`，仍允许只读回看备注；`PATCH notes` 必须服务端再次拒绝写入（`409 INVALID_TIMESLOT_STATE`）。
 
+#### 4.3.4a 老师请假交接备注落库（AC-3B-16）
+- `handoffNotes[]` 每项：`targetType: 'STUDENT' | 'CLASS'`、`targetKey`（学员档案 id 或小班 id）、`processNote?`、`studentNote?`，两者各 **≤3000 字符**；小班只接受 `processNote`，`studentNote` 被忽略（不写入）。
+- 老师请假提交时在**同一事务**内：
+  - 1v1：`StudentProfileMapper.updateNoteOptimistic` 更新学生备注并写 `entity_state_logs`（`reason='HANDOFF_NOTE_UPDATED'`）；
+  - 进度备注：目标存在**唯一** `ACTIVE` 课件绑定时 `LearningProgressMapper.updateProgressOptimistic`，多档/无档则跳过并记录，不阻断请假；
+  - 小班：仅更新进度备注；
+  - `handoff_snapshot_json` 仍保存原始入参作为归档快照。
+- 只接受本次请假受影响的目标（其已排课次与 `lessonDate + slotStartAts` 有交集）；无关 targetKey 返回 `400 INVALID_HANDOFF_TARGET`。
+- 归档/解散/不存在目标只读：仍可写快照但不更新档案；服务端写 `entity_state_logs`（`reason='HANDOFF_NOTE_SKIPPED'`，`contextJson.skipReason='ARCHIVED'|'DISSOLVED'|'NOT_FOUND'`）记录跳过原因，不阻断请假；两项备注均为空的 item 直接忽略，不写日志。
+- 前端按受影响学员/小班分组展示：优先【进度备注】，折叠【学生备注】（仅 1v1）；3000 字上限与英文提示；未填写可直接提交。
+
 #### 4.3.5 家长端时间门槛、班长二维码与老师请假后自助处置
 1. **时间门槛（前后端双保险）**：家长距开课 `<24h` 禁用【请假退回待排期】、`<3h` 禁用【同师挪位】；后端仍以 `PARENT_LEAVE_UNDER_24H` / `PARENT_MOVE_UNDER_3H` 兜底。被禁用时前端展示“联系该课授课老师所属负责班长”按钮，经 `/files/read-url`（`resourceType='monitor_wechat_qr'` + `resourceId=monitorProfileId`）鉴权读取并展示二维码；二维码 key 随日历 cell / 首页 courseCard 下发，禁止前端自算门槛。
 2. **老师请假后的 1v1 家长自助（`leave_state='PENDING_REASSIGN'`）**：
@@ -336,7 +347,8 @@ sequenceDiagram
 | `/attendance/same-teacher-move` | `POST` | `PARENT` / `MONITOR` / `ADMIN` | `{ timeslotIds[1..4], targetLessonDate, targetSlotStartAt }`；家长 `<3h` 禁用；通过 `dream.teacher_slot_occupancies` 释放旧格并抢占新格 `LESSON_PRIMARY`（含学员防撞），解除关联代课 |
 | `/attendance/pending-release` | `POST` | `PARENT` / `MONITOR` / `ADMIN` | `{ timeslotId }`；仅 `ONE_ON_ONE + SCHEDULED + leave_state='PENDING_REASSIGN'` 且活跃 `PENDING_ASSIGN` 工单；PARENT 必须为学员归属家长；同事务退池、工单 `CANCELLED(RETURNED_OR_MOVED)`、释放请假槽并收敛请假单，事务后发 M4 中性卡 |
 | `/attendance/change-student` | `POST` | `MONITOR` / `ADMIN` | `{ timeslotId, targetStudentProfileId, crossFamilyNote? }`；仅限原师负责班长/管理员（禁跨组）；跨家庭必填 `1–200 字` 备注 |
-| `/attendance/teacher-leave` | `POST` | `TEACHER` / `MONITOR` / `ADMIN` | `{ teacherId, lessonDate, slotStartAts[1..12], reason, handoffNotes? }`；空闲格经 `SlotOverridePort` 写覆盖；已排格建 `TeacherLeaveRequest` + `teacher_leave_slots` + `SubstitutionTicket` |
+| `/attendance/teacher-leave` | `POST` | `TEACHER` / `MONITOR` / `ADMIN` | `{ teacherId, lessonDate, slotStartAts[1..12], reason, handoffNotes?: Array<{ targetType:'STUDENT'\|'CLASS', targetKey, processNote?, studentNote? }> }`；备注各 ≤3000 且同事务落库；空闲格经 `SlotOverridePort` 写覆盖；已排格建 `TeacherLeaveRequest` + `teacher_leave_slots` + `SubstitutionTicket` |
+| `/attendance/teacher-leave/handoff-context` | `GET` | `TEACHER` / `MONITOR` / `ADMIN` | `?teacherId&lessonDate`；返回该老师当日 `current_teacher_id` 已排课次去重后的受影响学员/小班 `[{ targetType, targetId, displayName, slotStarts[] }]`，供请假抽屉分组填写交接备注；前端必须按本次提交的 `slotStartAts` 过滤分组，避免对未勾选课次填写备注导致 `INVALID_HANDOFF_TARGET`；老师仅本人 |
 | `/attendance/teacher-leave/resume` | `POST` | `TEACHER` / `MONITOR` / `ADMIN` | `{ teacherId, lessonDate, slotStartAts[] }`；空闲红格恢复绿/原加开态；已排未代课格销假并收敛申请单与撤销异常；**不自动取消已指派代课** |
 | `/substitution/candidates` | `GET` | `PARENT` / `MONITOR` / `ADMIN` | `?timeslotIds=...&keyword?`；智能筛师排序与灰显不可选原因；标注熟客、价位差与 `>= +2` 档预警 |
 | `/substitution/one-step` | `POST` | `MONITOR` / `ADMIN` | `{ timeslotIds[1..4], mode: 'ASSIGN'\|'LEAVE_ONLY', subTeacherId?, attribution?: 'TEACHER_REASON'\|'ADMIN_ADJUST', reason }`；事务内完成并按最终态各发 1 条合并通知 |
