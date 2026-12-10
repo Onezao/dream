@@ -470,7 +470,7 @@ export class CalendarGridService {
                 leaveState: lesson.leaveState ?? 'NONE',
                 studentProfileId: targetStudentId,
                 monitorDisplayName: null,
-                isReadOnly: true,
+                isReadOnly: false,
                 subRole,
                 monitorProfileId: parentMonitorQr?.monitorProfileId ?? null,
                 monitorWechatQrKey: parentMonitorQr?.monitorWechatQrKey ?? null,
@@ -705,6 +705,7 @@ export class CalendarGridService {
       }
     }
 
+    const isParent = actor.role === 'PARENT';
     const window = this.resolveWeekWindow(params);
 
     const [oneOnOneLessons, oneOnOneHolds, activeClassIds, rawUnscheduledSummary] =
@@ -730,6 +731,70 @@ export class CalendarGridService {
       window.weekStartDate,
       window.weekEndDate
     );
+
+    // Parent-only monitor QR contacts: current teacher's monitor for own-child 1v1
+    // cells and class owner's monitor for group cells. Never exposed to monitor/admin.
+    const parentMonitorByLessonId = new Map<
+      string,
+      { monitorProfileId: string; monitorWechatQrKey: string | null } | null
+    >();
+    const parentMonitorByClassId = new Map<
+      string,
+      { monitorProfileId: string; monitorWechatQrKey: string | null } | null
+    >();
+    const pendingTicketIdByLesson = new Map<string, string>();
+
+    if (isParent) {
+      const monitorQrCache = new Map<
+        string,
+        { monitorProfileId: string; monitorWechatQrKey: string | null } | null
+      >();
+      const resolveMonitorQr = async (
+        monitorProfileId: string | null | undefined
+      ): Promise<{ monitorProfileId: string; monitorWechatQrKey: string | null } | null> => {
+        if (!monitorProfileId) return null;
+        if (monitorQrCache.has(monitorProfileId)) {
+          return monitorQrCache.get(monitorProfileId) ?? null;
+        }
+        const monitor = await this.monitorProfileMapper.findById(monitorProfileId);
+        const resolved = monitor
+          ? { monitorProfileId: monitor.id, monitorWechatQrKey: monitor.wechatQrKey }
+          : null;
+        monitorQrCache.set(monitorProfileId, resolved);
+        return resolved;
+      };
+
+      const teacherMonitorIdCache = new Map<string, string | null>();
+      for (const lesson of oneOnOneLessons) {
+        const teacherId = lesson.currentTeacherId ?? lesson.originalTeacherId ?? null;
+        let monitorProfileId: string | null = null;
+        if (teacherId) {
+          if (teacherMonitorIdCache.has(teacherId)) {
+            monitorProfileId = teacherMonitorIdCache.get(teacherId) ?? null;
+          } else {
+            const teacher = await this.teacherProfileMapper.findById(teacherId);
+            monitorProfileId = teacher?.monitorProfileId ?? null;
+            teacherMonitorIdCache.set(teacherId, monitorProfileId);
+          }
+        }
+        parentMonitorByLessonId.set(lesson.id, await resolveMonitorQr(monitorProfileId));
+      }
+
+      for (const lesson of groupLessons) {
+        const classId = lesson.classId;
+        if (!classId || parentMonitorByClassId.has(classId)) continue;
+        const cls = await this.classMapper.findById(classId);
+        parentMonitorByClassId.set(classId, await resolveMonitorQr(cls?.monitorProfileId ?? null));
+      }
+
+      for (const lesson of oneOnOneLessons) {
+        if (lesson.leaveState !== 'PENDING_REASSIGN') continue;
+        const ticket = await this.substitutionTicketMapper.findActiveByTimeslotId(lesson.id);
+        if (ticket && ticket.status === 'PENDING_ASSIGN') {
+          pendingTicketIdByLesson.set(lesson.id, ticket.id);
+        }
+      }
+    }
 
     const s1v1Keys = new Set<string>();
     const oneOnOneByKey = new Map<string, TimeslotRecord>();
@@ -797,7 +862,7 @@ export class CalendarGridService {
           ) {
             color = 'BLUE_SUBBED';
           }
-          cells[slotStartAt] = {
+          const oneOnOneCell: CalendarGridCellDto = {
             lessonDate,
             slotStartAt,
             slotEndAt,
@@ -808,6 +873,16 @@ export class CalendarGridService {
             scheduleKind: lesson1v1.scheduleKind,
             leaveState: lesson1v1.leaveState ?? 'NONE',
           };
+          if (isParent) {
+            const monitorQr = parentMonitorByLessonId.get(lesson1v1.id) ?? null;
+            oneOnOneCell.monitorProfileId = monitorQr?.monitorProfileId ?? null;
+            oneOnOneCell.monitorWechatQrKey = monitorQr?.monitorWechatQrKey ?? null;
+            const pendingTicketId = pendingTicketIdByLesson.get(lesson1v1.id);
+            if (pendingTicketId) {
+              oneOnOneCell.ticketId = pendingTicketId;
+            }
+          }
+          cells[slotStartAt] = oneOnOneCell;
           continue;
         }
 
@@ -853,7 +928,7 @@ export class CalendarGridService {
               grp.lesson.currentTeacherId &&
               grp.lesson.originalTeacherId &&
               grp.lesson.currentTeacherId !== grp.lesson.originalTeacherId;
-            cells[slotStartAt] = {
+            const groupCell: CalendarGridCellDto = {
               lessonDate,
               slotStartAt,
               slotEndAt: grp.lesson.slotEndAt ?? slotEndAt,
@@ -862,6 +937,14 @@ export class CalendarGridService {
               timeslotId: grp.lesson.id,
               classId: grp.lesson.classId,
             };
+            if (isParent) {
+              const classQr = grp.lesson.classId
+                ? parentMonitorByClassId.get(grp.lesson.classId) ?? null
+                : null;
+              groupCell.monitorProfileId = classQr?.monitorProfileId ?? null;
+              groupCell.monitorWechatQrKey = classQr?.monitorWechatQrKey ?? null;
+            }
+            cells[slotStartAt] = groupCell;
           }
           continue;
         }

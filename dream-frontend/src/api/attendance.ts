@@ -230,6 +230,19 @@ export async function resumeTeacherLeave(
   });
 }
 
+export async function releasePendingTimeslot(payload: {
+  timeslotId: string;
+  reason?: string;
+}): Promise<{ timeslotId: string; ticketId: string }> {
+  return request<{ timeslotId: string; ticketId: string }>(
+    '/api/dream/v1/attendance/pending-release',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
 export async function markAttendanceException(
   payload: MarkAttendanceExceptionPayload
 ): Promise<MarkAttendanceExceptionResponse> {

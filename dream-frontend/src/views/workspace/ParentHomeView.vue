@@ -174,6 +174,18 @@
           >
             {{ t('workspaceShell.parent.rescheduleAction') }}
           </DreamButton>
+          <div v-if="showParentContact" class="w-full space-y-1.5 pt-1">
+            <p class="text-[12px] font-medium leading-relaxed text-amber-800">
+              {{ t(parentContactReasonKey) }}
+            </p>
+            <DreamButton
+              variant="compact-pill"
+              tone="amber"
+              @click="parentContactVisible = true"
+            >
+              {{ t('m3b.drawer.monitorContact') }}
+            </DreamButton>
+          </div>
         </div>
       </div>
 
@@ -255,6 +267,13 @@
         </p>
       </DreamCard>
     </section>
+
+    <MonitorContactSheet
+      v-if="feed?.courseCard"
+      v-model:visible="parentContactVisible"
+      :monitor-profile-id="feed?.courseCard?.monitorProfileId ?? null"
+      :qr-key="feed?.courseCard?.monitorWechatQrKey ?? null"
+    />
   </main>
 </template>
 
@@ -273,6 +292,7 @@ import {
   type TeachingCycleDto,
 } from '../../api/workspace';
 import { DreamButton, DreamCard, DreamFilterPills, type DreamFilterOption } from '../../components/ui';
+import MonitorContactSheet from '../../components/workspace/MonitorContactSheet.vue';
 import { buildFamilyQuickTiles } from '../../components/workspace/quickTiles';
 import { resolveParentNotificationCard } from '../../components/workspace/workspaceNav';
 
@@ -286,6 +306,21 @@ const loading = ref(false);
 const selectedStudentId = ref<string>('ALL');
 const feed = ref<ParentHomeFeedDto | null>(null);
 const cycle = ref<TeachingCycleDto | null>(null);
+const parentContactVisible = ref(false);
+
+const showParentContact = computed(() => {
+  const card = feed.value?.courseCard;
+  return Boolean(card && (!card.canLeave || !card.canReschedule));
+});
+
+const parentContactReasonKey = computed(() => {
+  const card = feed.value?.courseCard;
+  if (!card) return 'm3b.drawer.leaveUnder24hParent';
+  if (card.kind === 'group_class') return 'm3b.drawer.groupContactHint';
+  return card.canLeave === false
+    ? 'm3b.drawer.leaveUnder24hParent'
+    : 'm3b.drawer.moveUnder3hParent';
+});
 
 const greetingTitle = computed(() => {
   const displayName = authStore.userInfo?.nickname || authStore.userInfo?.username;
