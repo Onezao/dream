@@ -538,8 +538,8 @@ describe('M3B LeaveAndRescheduleService', () => {
       id: 'ts_ctx_c',
       slotStartAt: '11:00',
       actualStudentProfileId: 'stu_2',
-      originalTeacherId: 'tch_other',
-      currentTeacherId: 'tch_1',
+      originalTeacherId: 'tch_1',
+      currentTeacherId: 'tch_other',
     });
     const tsGrp = makeTimeslot({
       id: 'ts_ctx_g',
@@ -586,6 +586,7 @@ describe('M3B LeaveAndRescheduleService', () => {
     );
 
     expect(res.targets).toHaveLength(2);
+    expect(res.targets.map((target) => target.targetId)).not.toContain('stu_2');
     const stuTarget = res.targets.find((t) => t.targetType === 'STUDENT');
     const clsTarget = res.targets.find((t) => t.targetType === 'CLASS');
     expect(stuTarget).toMatchObject({
@@ -622,6 +623,58 @@ describe('M3B LeaveAndRescheduleService', () => {
         { accountId: 'adm_1', role: 'ADMIN' }
       )
     ).resolves.toMatchObject({ targets: expect.any(Array) });
+  });
+
+  it('getTeacherLeaveHandoffContext uses the current teacher like submit, not the original teacher', async () => {
+    const db = createMockDb();
+    const substitutedIn = makeTimeslot({
+      id: 'ts_ctx_in',
+      slotStartAt: '09:00',
+      actualStudentProfileId: 'stu_in',
+      originalTeacherId: 'tch_other',
+      currentTeacherId: 'tch_1',
+    });
+    const substitutedAway = makeTimeslot({
+      id: 'ts_ctx_away',
+      slotStartAt: '09:30',
+      actualStudentProfileId: 'stu_away',
+      originalTeacherId: 'tch_1',
+      currentTeacherId: 'tch_other',
+    });
+
+    const service = new LeaveAndRescheduleService({
+      db,
+      timeslotMapper: {
+        findTeacherLessonsInRange: jest
+          .fn()
+          .mockResolvedValue([substitutedIn, substitutedAway]),
+      } as unknown as TimeslotMapper,
+      studentProfileMapper: {
+        findById: jest.fn().mockImplementation(async (id: string) => ({
+          id,
+          englishName: id === 'stu_in' ? 'Current Student' : 'Original Student',
+          status: 'ACTIVE',
+          deletedAt: null,
+        })),
+      } as unknown as StudentProfileMapper,
+      classMapper: {
+        findById: jest.fn(),
+      } as unknown as ClassMapper,
+    });
+
+    const res = await service.getTeacherLeaveHandoffContext(
+      { teacherId: 'tch_1', lessonDate: '2026-12-02' },
+      { accountId: 'tch_acc', role: 'TEACHER', teacherProfileId: 'tch_1' }
+    );
+
+    expect(res.targets).toEqual([
+      {
+        targetType: 'STUDENT',
+        targetId: 'stu_in',
+        displayName: 'Current Student',
+        slotStarts: ['09:00'],
+      },
+    ]);
   });
 });
 

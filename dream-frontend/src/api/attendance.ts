@@ -50,9 +50,17 @@ export interface ChangeStudentResponse {
 }
 
 export interface HandoffNoteItem {
+  targetType: 'STUDENT' | 'CLASS';
   targetKey: string;
   processNote?: string;
   studentNote?: string;
+}
+
+export interface TeacherLeaveHandoffTarget {
+  targetType: 'STUDENT' | 'CLASS';
+  targetId: string;
+  displayName: string;
+  slotStarts: string[];
 }
 
 export interface TeacherLeavePayload {
@@ -219,6 +227,18 @@ export async function submitTeacherLeave(
     method: 'POST',
     body: JSON.stringify(payload),
   });
+}
+
+export async function getTeacherLeaveHandoffContext(params: {
+  teacherId: string;
+  lessonDate: string;
+}): Promise<{ targets: TeacherLeaveHandoffTarget[] }> {
+  const sp = new URLSearchParams();
+  sp.set('teacherId', params.teacherId);
+  sp.set('lessonDate', params.lessonDate);
+  return request<{ targets: TeacherLeaveHandoffTarget[] }>(
+    `/api/dream/v1/attendance/teacher-leave/handoff-context?${sp.toString()}`
+  );
 }
 
 export async function resumeTeacherLeave(

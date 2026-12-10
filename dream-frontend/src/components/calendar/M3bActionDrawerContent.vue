@@ -6,11 +6,13 @@ import {
   DreamButton,
   DreamDrawerSelect,
   DreamFormInput,
+  DreamFormTextarea,
   DreamModal,
   type DreamSelectOption,
 } from '../ui';
 import {
   changeStudent,
+  getTeacherLeaveHandoffContext,
   markAttendanceException,
   moveSameTeacher,
   releasePendingTimeslot,
@@ -18,6 +20,7 @@ import {
   submitOneOnOneLeave,
   submitTeacherLeave,
   type AttendanceExceptionAction,
+  type TeacherLeaveHandoffTarget,
   type Under3hDisposition,
 } from '../../api/attendance';
 import {
@@ -28,6 +31,13 @@ import {
 } from '../../api/substitution';
 import MonitorContactSheet from '../workspace/MonitorContactSheet.vue';
 import { parseApiFormError } from '../../utils/apiError';
+import {
+  buildHandoffNotePayload,
+  filterHandoffTargetsBySlots,
+  handoffDraftKey,
+  upsertHandoffDraft,
+  type HandoffDraftContent,
+} from '../../utils/leaveHandoff';
 import { resolveParentLessonActions } from '../../utils/parentLessonActions';
 
 const props = defineProps<{
@@ -121,8 +131,25 @@ const sameTierParentCandidates = computed(() =>
 
 // Teacher batch leave
 const batchLeaveSlots = ref('');
-const handoffProcessNote = ref('');
-const handoffStudentNote = ref('');
+const handoffTargets = ref<TeacherLeaveHandoffTarget[]>([]);
+const handoffDrafts = ref<Record<string, HandoffDraftContent>>({});
+const handoffLoading = ref(false);
+const handoffError = ref('');
+const handoffStudentNoteOpen = ref<Record<string, boolean>>({});
+let handoffRequestToken = 0;
+
+function parseBatchLeaveSlots(): string[] {
+  return batchLeaveSlots.value
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .slice(0, 12);
+}
+
+const parsedBatchLeaveSlots = computed(() => parseBatchLeaveSlots());
+const visibleHandoffTargets = computed(() =>
+  filterHandoffTargetsBySlots(handoffTargets.value, parsedBatchLeaveSlots.value)
+);
 
 // One-step substitution
 const subMode = ref<'ASSIGN' | 'LEAVE_ONLY'>('ASSIGN');
@@ -137,6 +164,63 @@ const selectedCandidate = computed(() =>
   candidates.value.find((c) => c.teacherId === selectedSubTeacherId.value) ?? null
 );
 
+function resetHandoffState(): void {
+  handoffRequestToken += 1;
+  handoffTargets.value = [];
+  handoffDrafts.value = {};
+  handoffLoading.value = false;
+  handoffError.value = '';
+  handoffStudentNoteOpen.value = {};
+}
+
+function targetDraftKey(target: TeacherLeaveHandoffTarget): string {
+  return handoffDraftKey(target.targetType, target.targetId);
+}
+
+function getHandoffDraft(key: string): HandoffDraftContent {
+  return handoffDrafts.value[key] ?? { processNote: '', studentNote: '' };
+}
+
+function updateHandoffDraft(key: string, patch: Partial<HandoffDraftContent>): void {
+  handoffDrafts.value = upsertHandoffDraft(handoffDrafts.value, key, patch);
+}
+
+function toggleStudentNote(key: string): void {
+  handoffStudentNoteOpen.value[key] = !handoffStudentNoteOpen.value[key];
+}
+
+async function loadHandoffContext(teacherId: string, lessonDate: string): Promise<void> {
+  const token = (handoffRequestToken += 1);
+  handoffLoading.value = true;
+  handoffError.value = '';
+  handoffTargets.value = [];
+  handoffDrafts.value = {};
+  handoffStudentNoteOpen.value = {};
+  try {
+    const result = await getTeacherLeaveHandoffContext({ teacherId, lessonDate });
+    if (token !== handoffRequestToken) return;
+    const drafts: Record<string, HandoffDraftContent> = {};
+    for (const target of result.targets) {
+      drafts[handoffDraftKey(target.targetType, target.targetId)] = {
+        processNote: '',
+        studentNote: '',
+      };
+    }
+    handoffTargets.value = result.targets;
+    handoffDrafts.value = drafts;
+  } catch {
+    if (token !== handoffRequestToken) return;
+    handoffTargets.value = [];
+    handoffDrafts.value = {};
+    handoffStudentNoteOpen.value = {};
+    handoffError.value = t('m3b.drawer.handoffLoadFailed');
+  } finally {
+    if (token === handoffRequestToken) {
+      handoffLoading.value = false;
+    }
+  }
+}
+
 watch(
   () => [props.timeslotId, props.lessonDate, props.slotStartAt],
   () => {
@@ -148,8 +232,7 @@ watch(
     isCrossFamily.value = false;
     crossFamilyNote.value = '';
     batchLeaveSlots.value = props.slotStartAt;
-    handoffProcessNote.value = '';
-    handoffStudentNote.value = '';
+    resetHandoffState();
     candidates.value = [];
     selectedSubTeacherId.value = '';
     highTierConfirmVisible.value = false;
@@ -163,6 +246,17 @@ watch(
     parentReturnConfirmVisible.value = false;
   },
   { immediate: true }
+);
+
+watch(
+  () => [activePanel.value, props.teacherId, props.lessonDate] as const,
+  ([panel, teacherId, lessonDate]) => {
+    if (panel !== 'TEACHER_LEAVE' || !teacherId || !lessonDate) {
+      resetHandoffState();
+      return;
+    }
+    void loadHandoffContext(teacherId, lessonDate);
+  }
 );
 
 function openPanel(panel: ActivePanel): void {
@@ -228,33 +322,31 @@ async function handleChangeStudent(): Promise<void> {
 
 async function handleTeacherBatchLeave(): Promise<void> {
   if (!props.teacherId) return;
-  const slots = batchLeaveSlots.value
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean)
-    .slice(0, 12);
+  const slots = parseBatchLeaveSlots();
   if (slots.length === 0) return;
 
   submitting.value = true;
   emit('error', '');
   try {
-    const handoffNotes =
-      props.studentProfileId && (handoffProcessNote.value.trim() || handoffStudentNote.value.trim())
-        ? [
-            {
-              targetKey: props.studentProfileId,
-              processNote: handoffProcessNote.value.trim() || undefined,
-              studentNote: handoffStudentNote.value.trim() || undefined,
-            },
-          ]
-        : undefined;
+    const handoffNotes = buildHandoffNotePayload(
+      visibleHandoffTargets.value.map((target) => {
+        const key = targetDraftKey(target);
+        const draft = getHandoffDraft(key);
+        return {
+          targetType: target.targetType,
+          targetKey: target.targetId,
+          processNote: draft.processNote,
+          studentNote: draft.studentNote,
+        };
+      })
+    );
 
     await submitTeacherLeave({
       teacherId: props.teacherId,
       lessonDate: props.lessonDate,
       slotStartAts: slots,
       reason: reasonDraft.value.trim() || 'Leave',
-      handoffNotes,
+      handoffNotes: handoffNotes.length > 0 ? handoffNotes : undefined,
     });
     emit('done');
   } catch (err: unknown) {
@@ -266,11 +358,7 @@ async function handleTeacherBatchLeave(): Promise<void> {
 
 async function handleResumeTeacherLeave(): Promise<void> {
   if (!props.teacherId) return;
-  const slots = batchLeaveSlots.value
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean)
-    .slice(0, 12);
+  const slots = parseBatchLeaveSlots();
   submitting.value = true;
   emit('error', '');
   try {
@@ -714,8 +802,70 @@ async function handleAttendanceMark(action: AttendanceExceptionAction): Promise<
     <div v-if="activePanel === 'TEACHER_LEAVE'" class="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3">
       <DreamFormInput v-model="batchLeaveSlots" :label="t('m3b.drawer.leaveSlots')" placeholder="09:00, 09:30" />
       <DreamFormInput v-model="reasonDraft" :label="t('m3b.drawer.leaveReason')" :placeholder="t('m3b.drawer.reasonPlaceholder')" />
-      <DreamFormInput v-model="handoffProcessNote" :label="t('m3b.teachingHistoryProcessNote')" />
-      <DreamFormInput v-model="handoffStudentNote" :label="t('m3b.teachingHistoryStudentNote')" />
+
+      <div
+        v-if="handoffLoading"
+        class="rounded-xl border border-slate-200 bg-white px-3 py-2 text-center text-[12px] font-medium text-slate-600"
+      >
+        {{ t('common.loading') }}
+      </div>
+      <div
+        v-else-if="handoffError"
+        class="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2"
+      >
+        <p class="text-[12px] font-medium leading-relaxed text-amber-900">{{ handoffError }}</p>
+      </div>
+      <div v-else-if="visibleHandoffTargets.length > 0" class="space-y-2">
+        <div class="space-y-0.5 px-0.5">
+          <div class="text-[12px] font-bold text-slate-700">
+            {{ t('m3b.drawer.handoffTitle') }}
+          </div>
+          <p class="text-[11px] text-slate-500">{{ t('m3b.drawer.handoffHint') }}</p>
+        </div>
+        <div
+          v-for="target in visibleHandoffTargets"
+          :key="targetDraftKey(target)"
+          class="space-y-2 rounded-xl border border-slate-200 bg-white p-3"
+        >
+          <div>
+            <div class="text-[13px] font-bold text-slate-900">{{ target.displayName }}</div>
+            <div class="text-[11px] font-medium text-slate-500">
+              {{ t('m3b.drawer.handoffTargetSlots', { slots: target.slotStarts.join(', ') }) }}
+            </div>
+          </div>
+
+          <DreamFormTextarea
+            :model-value="getHandoffDraft(targetDraftKey(target)).processNote"
+            :label="t('m3b.teachingHistoryProcessNote')"
+            :maxlength="3000"
+            :rows="3"
+            @update:model-value="updateHandoffDraft(targetDraftKey(target), { processNote: $event })"
+          />
+
+          <template v-if="target.targetType === 'STUDENT'">
+            <button
+              type="button"
+              class="text-[12px] font-semibold text-indigo-600"
+              @click="toggleStudentNote(targetDraftKey(target))"
+            >
+              {{
+                handoffStudentNoteOpen[targetDraftKey(target)]
+                  ? t('m3b.drawer.handoffStudentNoteCollapse')
+                  : t('m3b.drawer.handoffStudentNoteExpand')
+              }}
+            </button>
+            <DreamFormTextarea
+              v-if="handoffStudentNoteOpen[targetDraftKey(target)]"
+              :model-value="getHandoffDraft(targetDraftKey(target)).studentNote"
+              :label="t('m3b.teachingHistoryStudentNote')"
+              :maxlength="3000"
+              :rows="2"
+              @update:model-value="updateHandoffDraft(targetDraftKey(target), { studentNote: $event })"
+            />
+          </template>
+        </div>
+      </div>
+
       <div class="flex gap-2">
         <DreamButton variant="secondary" class="flex-1" :loading="submitting" @click="handleResumeTeacherLeave">
           {{ t('m3b.drawer.resumeLeave') }}

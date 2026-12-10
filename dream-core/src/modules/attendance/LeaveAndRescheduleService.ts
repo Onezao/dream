@@ -1384,7 +1384,7 @@ export class LeaveAndRescheduleService {
       params.lessonDate
     );
     const matched = lessons.filter(
-      (ts) => ts.status === 'SCHEDULED' && ts.originalTeacherId === params.teacherId
+      (ts) => ts.status === 'SCHEDULED' && ts.currentTeacherId === params.teacherId
     );
 
     const grouped = new Map<
