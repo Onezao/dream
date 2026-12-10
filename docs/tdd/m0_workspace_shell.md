@@ -292,6 +292,7 @@ export interface ParentHomeFeedDto {
     accountHasPaidOrder: boolean;
     teacherClassinQrKey: string | null; // 私有 Key，经 /files/read-url 鉴权
     monitorWechatQrKey: string | null;  // 私有 Key，[G]小班联系主理班长或空态引导联系班长
+    monitorProfileId: string | null;    // 班长二维码 read-url 的 resourceId
   } | null;
   reminderCard: {
     studentProfileId: string;
@@ -299,6 +300,7 @@ export interface ParentHomeFeedDto {
     remainingCount: number;
     deadlineAt: string | null;
     monitorWechatQrKey: string | null;
+    monitorProfileId: string | null;
   } | null;
   assetCard: {
     totalAvailableCount: number; // 绝对不含小班，0 资产也返回
@@ -340,6 +342,7 @@ export interface OpsTodosResponseDto {
    - 当家长处于全家庭视图时，通知卡直接消费 `m0_m4` 的 `badgeStore.homeNotices.parentUrgentCard`；当家长在 2 孩分段 Tab 或 3–10 孩抽屉选中**单个孩子**（`?studentProfileId=xxx`）时，若 `parentUrgentCard.studentProfileId !== xxx`，前端自动采用 `/parent/home-feed?studentProfileId=xxx` 返回的单孩专属 `notificationCard`，彻底杜绝全家庭代表卡错覆单孩视图；
    - 若同一孩子在同一时段同时存在 `1v1` 与已绑定 `M1C` 小班 `[G]` 课次（由小班叠排产生），`WorkspaceHomeService` 在展示层优先选出 `1v1` 作为代表课程；
    - 若代表课为 `[G]` 小班，DTO 中强制置 `canLeave = false`、`canReschedule = false`、`classMemberCount = undefined`、`classmateNames = undefined`（严禁透出同班人数或同学），并仅下发主理班长的微信二维码 `monitorWechatQrKey` 供通过 `/files/read-url` 鉴权查看；
+   - **1v1 时间门槛（服务端派生，禁止前端自算）**：`canLeave = countdownSeconds >= 24h`、`canReschedule = countdownSeconds >= 3h`；任一为 `false` 时仍下发 `monitorWechatQrKey + monitorProfileId`，前端展示“联系负责班长”二维码入口；家长超窗口仍强行调用接口时由后端 `PARENT_LEAVE_UNDER_24H` / `PARENT_MOVE_UNDER_3H` 兜底；
    - **ClassIn 二维码账号级门禁 (`accountHasPaidOrder`)**：为避免被误解为“单老师已购课”，Parent DTO 字段显式命名为 **`accountHasPaidOrder: boolean`**（严格对齐 `PRD §6.2.9` 与 `M1B AC-1B-08`：当该家长账号名下全平台存在 `>= 1` 笔已付款购课单时为 `true`，方可经 `/files/read-url` 签名查看老师私有 `teacherClassinQrKey`；否则下发 `accountHasPaidOrder: false, teacherClassinQrKey: null`）；班长联系微信二维码（`monitorWechatQrKey`）无须购课门禁，仅校验登录态与业务关联即可鉴权读取。
 2. **老师首页卡片 (`upcomingClasses` / `completedClasses`) & 课表变动条**：
    - 老师首页顶部【近期课表变动通知条】直接绑定 `m0_m4` 的 `badgeStore.homeNotices.teacherScheduleNotice`；点击查看或标已读调用 M4 已读接口并触发 `badgeStore.refresh()`；

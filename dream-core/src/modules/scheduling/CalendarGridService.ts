@@ -284,6 +284,15 @@ export class CalendarGridService {
       ? await this.teacherScheduleQueryPort.getScheduleContext(params.teacherId)
       : null;
 
+    let parentMonitorQr: { monitorProfileId: string; monitorWechatQrKey: string | null } | null =
+      null;
+    if (isParent && scheduleCtx?.monitorProfileId) {
+      const monitor = await this.monitorProfileMapper.findById(scheduleCtx.monitorProfileId);
+      parentMonitorQr = monitor
+        ? { monitorProfileId: monitor.id, monitorWechatQrKey: monitor.wechatQrKey }
+        : null;
+    }
+
     const [lessons, occupancies, overrides, parentChildren] = await Promise.all([
       this.timeslotMapper.findTeacherLessonsInRange(
         params.teacherId,
@@ -332,6 +341,25 @@ export class CalendarGridService {
     for (const lesson of lessons) {
       if (lesson.lessonDate && lesson.slotStartAt) {
         lessonMap.set(`${lesson.lessonDate}|${lesson.slotStartAt}`, lesson);
+      }
+    }
+
+    const pendingTicketIdByLesson = new Map<string, string>();
+    if (isParent && ownedChildIds) {
+      for (const lesson of lessons) {
+        const targetStudentId = lesson.actualStudentProfileId ?? lesson.studentProfileId ?? '';
+        if (
+          lesson.slotKind !== 'GROUP' &&
+          ownedChildIds.has(targetStudentId) &&
+          lesson.leaveState === 'PENDING_REASSIGN'
+        ) {
+          const pendingTicket = await this.substitutionTicketMapper.findActiveByTimeslotId(
+            lesson.id
+          );
+          if (pendingTicket) {
+            pendingTicketIdByLesson.set(lesson.id, pendingTicket.id);
+          }
+        }
       }
     }
 
@@ -431,7 +459,7 @@ export class CalendarGridService {
                 isReadOnly: true,
               };
             } else {
-              cells[slotStartAt] = {
+              const parentCell: CalendarGridCellDto = {
                 lessonDate,
                 slotStartAt,
                 slotEndAt: lesson.slotEndAt ?? slotEndAt,
@@ -444,7 +472,14 @@ export class CalendarGridService {
                 monitorDisplayName: null,
                 isReadOnly: true,
                 subRole,
+                monitorProfileId: parentMonitorQr?.monitorProfileId ?? null,
+                monitorWechatQrKey: parentMonitorQr?.monitorWechatQrKey ?? null,
               };
+              const pendingTicketId = pendingTicketIdByLesson.get(lesson.id);
+              if (pendingTicketId) {
+                parentCell.ticketId = pendingTicketId;
+              }
+              cells[slotStartAt] = parentCell;
             }
             continue;
           }

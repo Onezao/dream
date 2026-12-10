@@ -131,6 +131,7 @@ export interface ParentHomeFeedCourseCardDto {
   accountHasPaidOrder: boolean;
   teacherClassinQrKey: string | null;
   monitorWechatQrKey: string | null;
+  monitorProfileId: string | null;
   canLeave: boolean;
   canReschedule: boolean;
   classMemberCount?: number;
@@ -143,6 +144,7 @@ export interface ParentHomeFeedReminderCardDto {
   remainingCount: number;
   deadlineAt: string | null;
   monitorWechatQrKey: string | null;
+  monitorProfileId: string | null;
 }
 
 export interface ParentHomeFeedAssetCardDto {
@@ -296,6 +298,7 @@ export interface ParentRawLessonCandidate {
   monitorWechatQrKey: string | null;
   canLeave?: boolean;
   canReschedule?: boolean;
+  monitorProfileId?: string | null;
   classMemberCount?: number;
   classmateNames?: string[];
 }

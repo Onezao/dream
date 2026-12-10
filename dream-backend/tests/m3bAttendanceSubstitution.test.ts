@@ -454,6 +454,68 @@ describe('M3B Attendance, Leave & Substitution API routes', () => {
     expect(parentRevokeRes.statusCode).toBe(403);
   });
 
+  it('handles parent pending-release with role, ownership, and body validation', async () => {
+    const substitutionService = new SubstitutionService();
+    const releaseSpy = jest
+      .spyOn(substitutionService, 'releasePendingTimeslotForParent')
+      .mockResolvedValue({ timeslotId: 'ts_00000001', ticketId: 'sub_00000001' });
+
+    app = await buildApp({
+      skipDbInit: true,
+      identityService: createMockIdentityService(parentSnapshot),
+      substitutionService,
+    });
+
+    const okRes = await app.inject({
+      method: 'POST',
+      url: '/api/dream/v1/attendance/pending-release',
+      headers: {
+        authorization: 'Bearer mock-parent-token',
+        'x-account-id': parentSnapshot.accountId,
+        'x-roles': 'parent',
+      },
+      payload: { timeslotId: 'ts_00000001', reason: 'Family trip' },
+    });
+    expect(okRes.statusCode).toBe(200);
+    expect(okRes.json()).toEqual({ timeslotId: 'ts_00000001', ticketId: 'sub_00000001' });
+
+    const badRes = await app.inject({
+      method: 'POST',
+      url: '/api/dream/v1/attendance/pending-release',
+      headers: {
+        authorization: 'Bearer mock-parent-token',
+        'x-account-id': parentSnapshot.accountId,
+        'x-roles': 'parent',
+      },
+      payload: { timeslotId: '', reason: 'x'.repeat(201) },
+    });
+    expect(badRes.statusCode).toBe(400);
+
+    await app.close();
+
+    releaseSpy.mockRejectedValue(
+      new ApiError('Student profile does not belong to current parent', 403, 'FORBIDDEN')
+    );
+    app = await buildApp({
+      skipDbInit: true,
+      identityService: createMockIdentityService(parentSnapshot),
+      substitutionService,
+    });
+
+    const forbiddenRes = await app.inject({
+      method: 'POST',
+      url: '/api/dream/v1/attendance/pending-release',
+      headers: {
+        authorization: 'Bearer mock-parent-token',
+        'x-account-id': parentSnapshot.accountId,
+        'x-roles': 'parent',
+      },
+      payload: { timeslotId: 'ts_00000009' },
+    });
+    expect(forbiddenRes.statusCode).toBe(403);
+    expect(forbiddenRes.json().code).toBe('FORBIDDEN');
+  });
+
   it('handles teacher teaching-history and post-lesson notes, and propagates M3B ApiError codes', async () => {
     const teacherHistoryService = new TeacherHistoryService();
     const leaveAndRescheduleService = new LeaveAndRescheduleService();

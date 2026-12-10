@@ -12,6 +12,7 @@ import {
   TimeSlotClock,
   type TeacherScheduleContext,
 } from '../../src/modules/scheduling/index.js';
+import { SubstitutionService } from '../../src/modules/attendance/index.js';
 import { TeacherScheduleQueryAdapter } from '../../src/modules/workflows/TeacherScheduleQueryAdapter.js';
 import type { TimeslotRecord } from '../../src/modules/orders/orders.types.js';
 
@@ -244,6 +245,95 @@ describe('CalendarGridService', () => {
         { accountId: 'acc_t2', role: 'TEACHER', teacherProfileId: 'tch_2' }
       )
     ).rejects.toMatchObject({ statusCode: 403, errorCode: 'FORBIDDEN' });
+  });
+
+  it('exposes monitor QR and pending ticket only on parent-owned 1v1 PENDING_REASSIGN cells', async () => {
+    const timeslotMapper = {
+      findTeacherLessonsInRange: jest.fn().mockResolvedValue([
+        makeTimeslot({
+          id: 'ts_own',
+          lessonDate: '2026-12-01',
+          slotStartAt: '09:00',
+          actualStudentProfileId: 'stu_1',
+          leaveState: 'PENDING_REASSIGN',
+        }),
+        makeTimeslot({
+          id: 'ts_other',
+          lessonDate: '2026-12-01',
+          slotStartAt: '10:00',
+          actualStudentProfileId: 'stu_2',
+          leaveState: 'PENDING_REASSIGN',
+        }),
+        makeTimeslot({
+          id: 'ts_group',
+          slotKind: 'GROUP',
+          classId: 'cls_1',
+          studentProfileId: null,
+          actualStudentProfileId: null,
+          lessonDate: '2026-12-01',
+          slotStartAt: '18:00',
+          slotEndAt: '19:00',
+        }),
+      ]),
+    };
+    const occupancyMapper = {
+      findByTeacherInRange: jest.fn().mockResolvedValue([]),
+    };
+    const slotOverrideMapper = {
+      findByTeacherInRange: jest.fn().mockResolvedValue([]),
+    };
+    const studentProfileMapper = {
+      listByParentAccount: jest.fn().mockResolvedValue([{ id: 'stu_1' }]),
+    };
+    const monitorProfileMapper = {
+      findById: jest.fn().mockResolvedValue({
+        id: 'mon_1',
+        displayName: 'Monitor One',
+        wechatQrKey: 'private/qr/monitor1.webp',
+      }),
+    };
+    const substitutionTicketMapper = {
+      findActiveByTimeslotId: jest.fn().mockResolvedValue({
+        id: 'sub_pending',
+        timeslotId: 'ts_own',
+        status: 'PENDING_ASSIGN',
+      }),
+    };
+
+    const service = new CalendarGridService({
+      timeslotMapper: timeslotMapper as never,
+      occupancyMapper: occupancyMapper as never,
+      slotOverrideMapper: slotOverrideMapper as never,
+      studentProfileMapper: studentProfileMapper as never,
+      monitorProfileMapper: monitorProfileMapper as never,
+      substitutionTicketMapper: substitutionTicketMapper as never,
+      teacherScheduleQueryPort: {
+        getScheduleContext: jest.fn().mockResolvedValue(makeTeacherCtx({ monitorProfileId: 'mon_1' })),
+      },
+      now: fixedNow,
+    });
+
+    const grid = await service.getTeacherWeekGrid(
+      { teacherId: 'tch_1', cycleOffset: 0, weekIndex: 4, anchorDate: '2026-11-09' },
+      { accountId: 'acc_parent', role: 'PARENT' }
+    );
+
+    const owned = grid.days[1].cells['09:00'];
+    expect(owned.timeslotId).toBe('ts_own');
+    expect(owned.monitorProfileId).toBe('mon_1');
+    expect(owned.monitorWechatQrKey).toBe('private/qr/monitor1.webp');
+    expect(owned.ticketId).toBe('sub_pending');
+
+    const other = grid.days[1].cells['10:00'];
+    expect(other.color).toBe('GRAY_OFF');
+    expect(other.monitorProfileId).toBeUndefined();
+    expect(other.monitorWechatQrKey).toBeUndefined();
+    expect(other.ticketId).toBeUndefined();
+
+    const groupCell = grid.days[1].cells['18:00'];
+    expect(groupCell.color).toBe('GRAY_OFF');
+    expect(groupCell.monitorProfileId).toBeUndefined();
+    expect(groupCell.ticketId).toBeUndefined();
   });
 
   it('applies parent 1v1-over-group overlap and marks non-overlapping half GRAY_GROUP_OCCUPIED', async () => {
@@ -2805,6 +2895,13 @@ describe('M3D Availability Board Mappers, Calendar teacherMeta & AvailabilityBoa
       occupancyMapper: occupancyMapper as never,
       slotOverrideMapper: slotOverrideMapper as never,
       studentProfileMapper: studentProfileMapper as never,
+      monitorProfileMapper: {
+        findById: jest.fn().mockResolvedValue({
+          id: 'mon_1',
+          displayName: 'Monitor One',
+          wechatQrKey: null,
+        }),
+      } as never,
       teacherScheduleQueryPort: {
         getScheduleContext: jest.fn().mockResolvedValue(
           makeTeacherCtx({
@@ -2872,5 +2969,89 @@ describe('M3D Availability Board Mappers, Calendar teacherMeta & AvailabilityBoa
     expect(grpSecond.color).toBe('GRAY_OFF');
     expect(grpSecond.coveredByPrevSlot).toBeUndefined();
     expect(grpSecond.isReadOnly).toBe(true);
+  });
+});
+
+describe('SubstitutionService parent candidate IDOR', () => {
+  const now = () => new Date('2026-12-01T00:00:00.000Z');
+
+  function buildService(timeslots: TimeslotRecord[], isOwnedByAccount: jest.Mock): SubstitutionService {
+    const timeslotMapper = {
+      findByIdsForUpdate: jest.fn().mockResolvedValue(timeslots),
+      findTaughtBeforeTeacherIds: jest.fn().mockResolvedValue(new Set<string>()),
+      countWeeklyBookedByTeachers: jest.fn().mockResolvedValue(new Map<string, number>()),
+    };
+    return new SubstitutionService({
+      db: createFakeDb().db,
+      timeslotMapper: timeslotMapper as never,
+      occupancyMapper: {
+        findBusyTeacherIdsInSlots: jest.fn().mockResolvedValue(new Set<string>()),
+      } as never,
+      studentProfileMapper: {
+        isOwnedByAccount: isOwnedByAccount as never,
+      } as never,
+      candidateTeacherPoolPort: {
+        listActiveTeachers: jest.fn().mockResolvedValue([
+          {
+            teacherId: 'tch_2',
+            displayName: 'Teacher Two',
+            monitorProfileId: 'mon_1',
+            status: 'ACTIVE',
+            resignationDate: null,
+            currentPriceTierId: 'tier_100',
+            currentPricePoints: 100,
+          },
+        ]),
+        listActivePriceTiers: jest.fn().mockResolvedValue([{ id: 'tier_100', points: 100 }]),
+      },
+      now,
+    });
+  }
+
+  it('allows owned students, rejects other-parent students, and keeps <3h rejection', async () => {
+    const ownedTs = makeTimeslot({
+      id: 'ts_own',
+      actualStudentProfileId: 'stu_owned',
+      priceTierPoints: 100,
+      lessonStartAt: new Date('2026-12-01T04:00:00.000Z'), // 4h before? no: 4h AFTER now
+    });
+
+    const isOwnedByAccount = jest.fn(async (id: string) => id === 'stu_owned');
+
+    const service = buildService([ownedTs], isOwnedByAccount);
+    const ownedRes = await service.findCandidateTeachers(
+      { timeslotIds: ['ts_own'] },
+      { accountId: 'acc_parent', role: 'PARENT' }
+    );
+    expect(ownedRes.candidates).toHaveLength(1);
+    expect(isOwnedByAccount).toHaveBeenCalledWith('stu_owned', 'acc_parent', expect.anything());
+
+    const otherTs = makeTimeslot({
+      id: 'ts_other',
+      actualStudentProfileId: 'stu_other',
+      priceTierPoints: 100,
+      lessonStartAt: new Date('2026-12-01T04:00:00.000Z'),
+    });
+    const otherService = buildService([otherTs], isOwnedByAccount);
+    await expect(
+      otherService.findCandidateTeachers(
+        { timeslotIds: ['ts_other'] },
+        { accountId: 'acc_parent', role: 'PARENT' }
+      )
+    ).rejects.toMatchObject({ statusCode: 403, errorCode: 'FORBIDDEN' });
+
+    const under3hTs = makeTimeslot({
+      id: 'ts_under',
+      actualStudentProfileId: 'stu_owned',
+      priceTierPoints: 100,
+      lessonStartAt: new Date('2026-12-01T02:00:00.000Z'), // 2h after now
+    });
+    const under3hService = buildService([under3hTs], isOwnedByAccount);
+    await expect(
+      under3hService.findCandidateTeachers(
+        { timeslotIds: ['ts_under'] },
+        { accountId: 'acc_parent', role: 'PARENT' }
+      )
+    ).rejects.toMatchObject({ statusCode: 403, errorCode: 'PARENT_MOVE_UNDER_3H' });
   });
 });

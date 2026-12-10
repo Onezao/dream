@@ -212,6 +212,7 @@ export function createM3Services(deps: M3CompositionDeps): {
   const substitutionService = new SubstitutionService({
     timeslotMapper: deps.timeslotMapper,
     entityStateLogMapper: deps.entityStateLogMapper,
+    studentProfileMapper: deps.studentProfileMapper,
     candidateTeacherPoolPort,
     teacherPricingQueryPort: attendanceTeacherPricingPort,
     teacherOwnershipPort: attendanceOwnershipPort,

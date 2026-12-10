@@ -318,6 +318,14 @@ sequenceDiagram
    - **结算徽标映射**：`SUBBED` 或 `CANCELLED` → `NOT_PAYABLE`；无 M5B 课酬明细 → `PENDING_REPORT`；有明细且周单 `DRAFT_REVIEW` → `REPORT_DRAFT`；`READY_TO_PAY` → `REPORT_READY`；`PAID` → `PAID`。`isoWeekCode` / `salaryReportId` 随徽标返回，供前端穿透周单详情。
    - **归档只读**：目标学员已归档/删除或小班已解散/归档时 `isEditable=false`，仍允许只读回看备注；`PATCH notes` 必须服务端再次拒绝写入（`409 INVALID_TIMESLOT_STATE`）。
 
+#### 4.3.5 家长端时间门槛、班长二维码与老师请假后自助处置
+1. **时间门槛（前后端双保险）**：家长距开课 `<24h` 禁用【请假退回待排期】、`<3h` 禁用【同师挪位】；后端仍以 `PARENT_LEAVE_UNDER_24H` / `PARENT_MOVE_UNDER_3H` 兜底。被禁用时前端展示“联系该课授课老师所属负责班长”按钮，经 `/files/read-url`（`resourceType='monitor_wechat_qr'` + `resourceId=monitorProfileId`）鉴权读取并展示二维码；二维码 key 随日历 cell / 首页 courseCard 下发，禁止前端自算门槛。
+2. **老师请假后的 1v1 家长自助（`leave_state='PENDING_REASSIGN'`）**：
+   - 距开课 `>=3h`：开放【换同价位老师】（`/substitution/candidates` 仅返回在职、目标时段全空闲、且 `effectivePriceTierPoints === ts.priceTierPoints` 的老师）与【退回待排期】；换师走 `POST /substitution/tickets/:id/assign`，成功后原代课工单 ASSIGNED、TS 保持 SCHEDULED。
+   - 距开课 `<3h`：禁用换师，仅保留【退回待排期】+【联系班长】二维码。
+   - 退回待排期走新增 `POST /attendance/pending-release`：校验家长归属 + `PENDING_REASSIGN` + 活跃 `PENDING_ASSIGN` 工单；同事务删除占格、TS 置 `UNSCHEDULED`、工单置 `CANCELLED`（复用 `RETURNED_OR_MOVED`，不新增 DB CHECK 枚举）、释放请假槽并收敛请假单，事务后发 M4 中性卡；若直至下课仍无人处理，由 worker 超时释放兜底。
+3. **候选接口 IDOR**：`PARENT` 调用 `/substitution/candidates` 时，必须逐节校验 `student_profiles.account_id === currentUser.id`，非本人学员直接 `403`；同价位校验继续由 `assignTicket` 服务端强制。
+
 ---
 
 ### 4.4 API 契约、Zod 校验与标准 ErrorCode (`dream-backend`)
@@ -326,6 +334,7 @@ sequenceDiagram
 | :--- | :---: | :--- | :--- |
 | `/attendance/1v1-leave` | `POST` | `PARENT` / `MONITOR` / `ADMIN` | `{ timeslotIds[1..4], under3hDisposition?: 'LENIENT_RETURN'\|'STUDENT_ABSENT_DEDUCT', reason? }`；家长 `<24h` 逐节禁用；班长 `<3h` 支持二选一整节处置 |
 | `/attendance/same-teacher-move` | `POST` | `PARENT` / `MONITOR` / `ADMIN` | `{ timeslotIds[1..4], targetLessonDate, targetSlotStartAt }`；家长 `<3h` 禁用；通过 `dream.teacher_slot_occupancies` 释放旧格并抢占新格 `LESSON_PRIMARY`（含学员防撞），解除关联代课 |
+| `/attendance/pending-release` | `POST` | `PARENT` / `MONITOR` / `ADMIN` | `{ timeslotId }`；仅 `ONE_ON_ONE + SCHEDULED + leave_state='PENDING_REASSIGN'` 且活跃 `PENDING_ASSIGN` 工单；PARENT 必须为学员归属家长；同事务退池、工单 `CANCELLED(RETURNED_OR_MOVED)`、释放请假槽并收敛请假单，事务后发 M4 中性卡 |
 | `/attendance/change-student` | `POST` | `MONITOR` / `ADMIN` | `{ timeslotId, targetStudentProfileId, crossFamilyNote? }`；仅限原师负责班长/管理员（禁跨组）；跨家庭必填 `1–200 字` 备注 |
 | `/attendance/teacher-leave` | `POST` | `TEACHER` / `MONITOR` / `ADMIN` | `{ teacherId, lessonDate, slotStartAts[1..12], reason, handoffNotes? }`；空闲格经 `SlotOverridePort` 写覆盖；已排格建 `TeacherLeaveRequest` + `teacher_leave_slots` + `SubstitutionTicket` |
 | `/attendance/teacher-leave/resume` | `POST` | `TEACHER` / `MONITOR` / `ADMIN` | `{ teacherId, lessonDate, slotStartAts[] }`；空闲红格恢复绿/原加开态；已排未代课格销假并收敛申请单与撤销异常；**不自动取消已指派代课** |
