@@ -8,19 +8,20 @@ import { useAuthStore } from '../../stores/auth';
 import {
   DreamButton,
   DreamCard,
-  DreamDrawerSelect,
   DreamFilterPills,
-  type DreamSelectOption,
+  getFilterPillClasses,
 } from '../../components/ui';
 import {
   listOperationRecords,
+  type MonitorRecordFacet,
   type OperationRecordItem,
 } from '../../api/attendance';
-import { listAdminMonitors } from '../../api/staff';
 import { parseApiFormError } from '../../utils/apiError';
 import { getUtc8TodayIso } from '../../utils/availabilityBoard';
 import {
   buildOperationRecordsQuery,
+  shouldShowMonitorExpand,
+  visibleMonitorFacets,
   type OperationRecordCategory,
   type OperationRecordRange,
 } from '../../utils/operationRecords';
@@ -35,7 +36,8 @@ const categoryFilter = ref<string>('ALL');
 const timeRangeFilter = ref<OperationRecordRange>('7d');
 const sortOrder = ref<'newest' | 'oldest'>('newest');
 const selectedMonitorId = ref<string>('');
-const monitorOptions = ref<DreamSelectOption[]>([]);
+const monitorFacets = ref<MonitorRecordFacet[]>([]);
+const monitorExpanded = ref(false);
 
 const loading = ref(false);
 const loadingMore = ref(false);
@@ -52,22 +54,6 @@ const categoryFilterOptions = computed(() => [
   { value: 'LEAVE_RESCHEDULE', label: t('m3b.operationRecordsCategoryLeave') },
   { value: 'ANOMALY', label: t('m3b.operationRecordsCategoryAnomaly') },
 ]);
-
-async function loadMonitorOptions(): Promise<void> {
-  if (!isAdmin.value) return;
-  try {
-    const monitors = await listAdminMonitors();
-    monitorOptions.value = [
-      { value: '', label: t('m3b.operationRecordsAllMonitors') },
-      ...monitors.map((m) => ({
-        value: m.accountId,
-        label: m.displayName,
-      })),
-    ];
-  } catch {
-    monitorOptions.value = [];
-  }
-}
 
 async function fetchRecords(reset = true): Promise<void> {
   const requestedPage = reset ? 1 : page.value + 1;
@@ -94,6 +80,10 @@ async function fetchRecords(reset = true): Promise<void> {
     );
     if (reset) {
       items.value = res.items;
+      monitorFacets.value = res.monitorFacets ?? [];
+      if (!monitorFacets.value.some((f) => f.operatorId === selectedMonitorId.value)) {
+        selectedMonitorId.value = '';
+      }
     } else {
       items.value = [...items.value, ...res.items];
     }
@@ -196,12 +186,15 @@ function formatCreatedAt(val: string): string {
   return `${yyyy}-${mm}-${dd} ${hh}:${min}`;
 }
 
+function selectMonitor(operatorId: string): void {
+  selectedMonitorId.value = operatorId;
+}
+
 watch([categoryFilter, timeRangeFilter, sortOrder, selectedMonitorId], () => {
   fetchRecords(true);
 });
 
 onMounted(() => {
-  loadMonitorOptions();
   fetchRecords(true);
 });
 </script>
@@ -243,15 +236,42 @@ onMounted(() => {
           />
         </div>
 
-        <div v-if="isAdmin && monitorOptions.length > 0" class="pt-1">
-          <DreamDrawerSelect
-            v-model="selectedMonitorId"
-            :options="monitorOptions"
-            :placeholder="t('m3b.operationRecordsAllMonitors')"
-            :drawer-title="t('m3b.operationRecordsAllMonitors')"
-            variant="pill"
-            allow-reset
-          />
+        <div v-if="isAdmin && monitorFacets.length > 0" class="pt-1">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              :aria-pressed="selectedMonitorId === ''"
+              :class="getFilterPillClasses(selectedMonitorId === '', 'md')"
+              @click="selectMonitor('')"
+            >
+              {{ t('m3b.operationRecordsAllMonitors') }}
+            </button>
+            <button
+              v-for="facet in visibleMonitorFacets(
+                monitorFacets,
+                monitorExpanded,
+                selectedMonitorId
+              )"
+              :key="facet.operatorId"
+              type="button"
+              :aria-pressed="selectedMonitorId === facet.operatorId"
+              :class="getFilterPillClasses(selectedMonitorId === facet.operatorId, 'md')"
+              @click="selectMonitor(facet.operatorId)"
+            >
+              {{ facet.operatorName }} {{ facet.count }}
+            </button>
+            <DreamButton
+              v-if="shouldShowMonitorExpand(monitorFacets)"
+              variant="text-link"
+              @click="monitorExpanded = !monitorExpanded"
+            >
+              {{
+                monitorExpanded
+                  ? t('m3b.operationRecordsCollapseMonitors')
+                  : t('m3b.operationRecordsExpandMonitors')
+              }}
+            </DreamButton>
+          </div>
         </div>
       </div>
 

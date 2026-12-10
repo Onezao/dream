@@ -66,6 +66,18 @@ export interface ListOperationRecordsFilter {
   offset: number;
 }
 
+export interface OperationRecordFacetFilter {
+  actionTypes?: string[];
+  from?: Date;
+  to?: Date;
+}
+
+export interface OperationRecordMonitorFacet {
+  operatorId: string;
+  operatorName: string;
+  count: number;
+}
+
 function parseContextJson(
   val: Record<string, unknown> | string | null | undefined
 ): Record<string, unknown> | null {
@@ -163,7 +175,13 @@ export class OperationRecordMapper extends BaseMapper<OperationRecordRow> {
     return mapRowToOperationRecordEntity(row);
   }
 
-  private buildConditions(filter: ListOperationRecordsFilter): {
+  private buildConditions(filter: {
+    operatorId?: string;
+    actionTypes?: string[];
+    actionType?: string;
+    from?: Date;
+    to?: Date;
+  }): {
     conditions: string[];
     params: unknown[];
   } {
@@ -237,5 +255,41 @@ export class OperationRecordMapper extends BaseMapper<OperationRecordRow> {
       client
     );
     return row ? Number(row.cnt) : 0;
+  }
+
+  /**
+   * Aggregates monitors that produced records in the given window.
+   * Deliberately ignores any operator filter so the admin filter menu always
+   * shows the full candidate set for the current time/category window.
+   */
+  async listMonitorFacets(
+    filter: OperationRecordFacetFilter,
+    limit = 50,
+    client?: PoolClient
+  ): Promise<OperationRecordMonitorFacet[]> {
+    const { conditions, params } = this.buildConditions(filter);
+    conditions.unshift(`operator_role = 'MONITOR'`);
+
+    const safeLimit = Number.isFinite(limit) ? Math.min(Math.max(Math.trunc(limit), 1), 50) : 50;
+    params.push(safeLimit);
+    const limitParam = `$${params.length}`;
+
+    const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const sql = `
+      SELECT operator_id, operator_name, COUNT(*)::int AS cnt
+      FROM ${this.fullTableName}
+      ${whereClause}
+      GROUP BY operator_id, operator_name
+      ORDER BY cnt DESC, operator_name ASC
+      LIMIT ${limitParam};
+    `;
+    const rows = await this.executeQuery<
+      QueryResultRow & { operator_id: string; operator_name: string; cnt: number | string }
+    >(sql, params, client);
+    return rows.map((row) => ({
+      operatorId: row.operator_id,
+      operatorName: row.operator_name,
+      count: Number(row.cnt),
+    }));
   }
 }

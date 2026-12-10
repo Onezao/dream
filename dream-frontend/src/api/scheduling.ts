@@ -75,6 +75,10 @@ export interface SubmitSchedulingBatchResult {
   slotIds: string[];
   replacedRenewalOrderId: string | null;
   idempotent: boolean;
+  conflictWarnings?: Array<{
+    studentProfileId: string;
+    conflictType: '1V1' | 'HOLD';
+  }>;
 }
 
 export interface QuickBookAndOrderPayload {

@@ -17,6 +17,7 @@ import {
   type MarkAttendanceExceptionInput,
   type OneOnOneLeaveInput,
   type OperationRecordEntity,
+  type OperationRecordMonitorFacet,
   type SameTeacherMoveInput,
   type TeacherHistoryQueryInput,
   type TeacherLeaveInput,
@@ -313,9 +314,20 @@ export class AttendanceController {
       offset,
     };
 
-    const [items, total] = await Promise.all([
+    // Facets are admin-only and intentionally ignore `monitorId`, so selecting a
+    // monitor never shrinks the set of selectable monitors. A facet failure must
+    // not block the list, so it degrades to an empty array.
+    const monitorFacetsPromise: Promise<OperationRecordMonitorFacet[]> =
+      actor.role === 'ADMIN'
+        ? this.operationRecordMapper
+            .listMonitorFacets({ actionTypes, from, to })
+            .catch(() => [] as OperationRecordMonitorFacet[])
+        : Promise.resolve([]);
+
+    const [items, total, monitorFacets] = await Promise.all([
       this.operationRecordMapper.list(filter),
       this.operationRecordMapper.count(filter),
+      monitorFacetsPromise,
     ]);
 
     const itemsWithNavigation = await this.attachNavigation(items);
@@ -324,6 +336,7 @@ export class AttendanceController {
       total,
       page,
       pageSize,
+      monitorFacets,
     });
   };
 

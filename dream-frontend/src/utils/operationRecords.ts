@@ -1,5 +1,7 @@
 /** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
 
+import type { MonitorRecordFacet } from '../api/attendance';
+
 export type OperationRecordRange = '7d' | '30d' | 'all';
 
 export type OperationRecordCategory =
@@ -74,4 +76,28 @@ export function buildOperationRecordsQuery(
   if (input.page !== undefined) query.page = input.page;
   if (input.pageSize !== undefined) query.pageSize = input.pageSize;
   return query;
+}
+
+/**
+ * Returns the monitor facets to render. Expanded shows every facet in server
+ * order; collapsed shows the first three plus the selected facet when it falls
+ * outside the top three, so an active filter never loses its pill.
+ */
+export function visibleMonitorFacets(
+  facets: readonly MonitorRecordFacet[],
+  expanded: boolean,
+  selectedOperatorId?: string
+): MonitorRecordFacet[] {
+  if (expanded) return [...facets];
+  const top = facets.slice(0, 3);
+  if (!selectedOperatorId || top.some((f) => f.operatorId === selectedOperatorId)) {
+    return top;
+  }
+  const selected = facets.find((f) => f.operatorId === selectedOperatorId);
+  return selected ? [...top, selected] : top;
+}
+
+/** True when more than three monitor facets exist and an expand toggle is needed. */
+export function shouldShowMonitorExpand(facets: readonly MonitorRecordFacet[]): boolean {
+  return facets.length > 3;
 }

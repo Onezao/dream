@@ -319,6 +319,50 @@ describe('M3B Mappers (DI White-Box)', () => {
     expect(emptyTotal).toBe(0);
   });
 
+  it('OperationRecordMapper.listMonitorFacets aggregates monitors and ignores operatorId', async () => {
+    const from = new Date('2026-12-03T16:00:00.000Z');
+    const to = new Date('2026-12-10T15:59:59.999Z');
+    const mockDb = createMockDb([
+      { operator_id: 'mon_1', operator_name: 'Monitor A', cnt: '12' },
+      { operator_id: 'mon_2', operator_name: 'Monitor B', cnt: 3 },
+    ]);
+    const mapper = new OperationRecordMapper(mockDb);
+
+    const facets = await mapper.listMonitorFacets({
+      actionTypes: ['ASSIGN_SUB', 'REVOKE_SUB'],
+      from,
+      to,
+    });
+
+    const sql = (mockDb.executeQuery as jest.Mock).mock.calls[0][0] as string;
+    expect(sql).toContain("operator_role = 'MONITOR'");
+    expect(sql).toContain('action_type = ANY($1::text[])');
+    expect(sql).toContain('created_at >= $2');
+    expect(sql).toContain('created_at <= $3');
+    expect(sql).toContain('GROUP BY operator_id, operator_name');
+    expect(sql).toContain('ORDER BY cnt DESC, operator_name ASC');
+    expect(sql).toContain('LIMIT $4');
+    expect(sql).not.toContain('operator_id = $');
+    expect((mockDb.executeQuery as jest.Mock).mock.calls[0][1]).toEqual([
+      ['ASSIGN_SUB', 'REVOKE_SUB'],
+      from,
+      to,
+      50,
+    ]);
+    expect(facets).toEqual([
+      { operatorId: 'mon_1', operatorName: 'Monitor A', count: 12 },
+      { operatorId: 'mon_2', operatorName: 'Monitor B', count: 3 },
+    ]);
+
+    // Explicit limit is clamped to the hard cap of 50.
+    const clampedDb = createMockDb([]);
+    const clampedMapper = new OperationRecordMapper(clampedDb);
+    await clampedMapper.listMonitorFacets({}, 500);
+    const clampedSql = (clampedDb.executeQuery as jest.Mock).mock.calls[0][0] as string;
+    expect(clampedSql).toContain('LIMIT $1');
+    expect((clampedDb.executeQuery as jest.Mock).mock.calls[0][1]).toEqual([50]);
+  });
+
   it('SubstitutionTicketMapper.markFulfilledByTimeslotIds conditionally fulfills ASSIGNED tickets by timeslot', async () => {
     const client = createMockClient([
       { id: 'sub_a', timeslot_id: 'ts_1' },

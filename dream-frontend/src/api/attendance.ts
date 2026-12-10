@@ -129,11 +129,18 @@ export interface OperationRecordItem {
   navigation: OperationRecordNavigation;
 }
 
+export interface MonitorRecordFacet {
+  operatorId: string;
+  operatorName: string;
+  count: number;
+}
+
 export interface OperationRecordsResponse {
   items: OperationRecordItem[];
   total: number;
   page: number;
   pageSize: number;
+  monitorFacets: MonitorRecordFacet[];
 }
 
 export interface AttendanceAnomalyItem {
