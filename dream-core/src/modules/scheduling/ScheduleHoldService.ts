@@ -1,8 +1,10 @@
 /** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
 
 import type { PoolClient } from 'pg';
-import { DatabaseService } from '@topeetop/shared-core';
+import { ApiError, DatabaseService } from '@topeetop/shared-core';
+import { ClassStudentMapper } from '../../db/ClassStudentMapper.js';
 import { SlotOverrideMapper } from '../../db/SlotOverrideMapper.js';
+import { StudentProfileMapper } from '../../db/StudentProfileMapper.js';
 import {
   type CreateTeacherSlotOccupancyDbInput,
   TeacherSlotOccupancyMapper,
@@ -15,7 +17,8 @@ import type {
   ReserveHoldsResult,
   ScheduleHoldPort,
 } from '../orders/ScheduleHoldPort.js';
-import { type ClassSchedulePort, TimeSlotClock } from './scheduling.types.js';
+import { type ClassSchedulePort, type ExpandedSlot30m, TimeSlotClock } from './scheduling.types.js';
+import { StudentScheduleConflictChecker } from './StudentScheduleConflictChecker.js';
 
 export interface ScheduleHoldServiceDeps {
   db?: DatabaseService;
@@ -23,6 +26,9 @@ export interface ScheduleHoldServiceDeps {
   slotOverrideMapper?: SlotOverrideMapper;
   timeslotMapper?: TimeslotMapper;
   classSchedulePort?: ClassSchedulePort;
+  studentProfileMapper?: StudentProfileMapper;
+  classStudentMapper?: ClassStudentMapper;
+  conflictChecker?: StudentScheduleConflictChecker;
 }
 
 /**
@@ -34,6 +40,9 @@ export class ScheduleHoldService implements ScheduleHoldPort {
   private readonly slotOverrideMapper: SlotOverrideMapper;
   private readonly timeslotMapper: TimeslotMapper;
   private readonly classSchedulePort?: ClassSchedulePort;
+  private readonly studentProfileMapper: StudentProfileMapper;
+  private readonly classStudentMapper: ClassStudentMapper;
+  private readonly conflictChecker: StudentScheduleConflictChecker;
 
   constructor(deps: ScheduleHoldServiceDeps = {}) {
     this.db = deps.db;
@@ -41,6 +50,15 @@ export class ScheduleHoldService implements ScheduleHoldPort {
     this.slotOverrideMapper = deps.slotOverrideMapper ?? new SlotOverrideMapper(this.db);
     this.timeslotMapper = deps.timeslotMapper ?? new TimeslotMapper(this.db);
     this.classSchedulePort = deps.classSchedulePort;
+    this.studentProfileMapper = deps.studentProfileMapper ?? new StudentProfileMapper(this.db);
+    this.classStudentMapper = deps.classStudentMapper ?? new ClassStudentMapper(this.db);
+    this.conflictChecker =
+      deps.conflictChecker ??
+      new StudentScheduleConflictChecker({
+        timeslotMapper: this.timeslotMapper,
+        occupancyMapper: this.occupancyMapper,
+        classStudentMapper: this.classStudentMapper,
+      });
   }
 
   isReady(): boolean {
@@ -171,6 +189,127 @@ export class ScheduleHoldService implements ScheduleHoldPort {
       reservedSlots,
       skippedWeeks: [...skippedWeeksSet].sort((a, b) => a - b),
     };
+  }
+
+  /**
+   * Atomically replaces an auto-renewal order's HOLDs inside the caller's transaction.
+   * The caller owns commit/rollback; this method never opens its own connection.
+   * Students are locked before occupancy rows (same order as submitBatch) to avoid
+   * lock-order deadlocks between concurrent renewal swaps and scheduling batches.
+   */
+  async swapHolds(
+    client: PoolClient,
+    params: {
+      orderId: string;
+      slotKind: 'ONE_ON_ONE' | 'GROUP';
+      teacherId: string;
+      studentProfileId?: string | null;
+      classId?: string | null;
+      nextCycleStartUtc8: string;
+      slots: Array<{ weekday: number; startSlot: number; weekIndex?: number }>;
+      reason: string;
+    }
+  ): Promise<ReserveHoldsResult> {
+    if (params.slots.length === 0) {
+      throw new ApiError(
+        'At least one slot is required for hold swap',
+        400,
+        'VALIDATION_FAILED'
+      );
+    }
+
+    const studentIds = await this.resolveAndLockStudents(client, params);
+    await this.releaseHolds(client, params.orderId, params.reason);
+    const expandedSlots = this.expandRequestedSlots(params);
+
+    if (params.slotKind === 'GROUP') {
+      await this.conflictChecker.assertNoGroupOverlap(studentIds, expandedSlots, client);
+    } else {
+      await this.conflictChecker.assertNoOverlap(studentIds, expandedSlots, client);
+    }
+
+    const { reason: _reason, ...reserveParams } = params;
+    const reserved = await this.reserveHolds(client, reserveParams);
+    if (reserved.skippedWeeks.length > 0) {
+      throw new ApiError(
+        'Requested slot conflicts with an existing occupancy',
+        409,
+        'SLOT_CONFLICT_DETECTED'
+      );
+    }
+    return reserved;
+  }
+
+  private async resolveAndLockStudents(
+    client: PoolClient,
+    params: {
+      slotKind: 'ONE_ON_ONE' | 'GROUP';
+      studentProfileId?: string | null;
+      classId?: string | null;
+    }
+  ): Promise<string[]> {
+    if (params.slotKind === 'GROUP') {
+      if (!params.classId) {
+        throw new ApiError(
+          'classId is required for group hold swap',
+          400,
+          'VALIDATION_FAILED'
+        );
+      }
+      const members = await this.classStudentMapper.listByClassId(
+        params.classId,
+        ['ACTIVE'],
+        client
+      );
+      const studentIds = [...new Set(members.map((m) => m.studentProfileId))].sort((a, b) =>
+        a.localeCompare(b)
+      );
+      for (const sid of studentIds) {
+        const student = await this.studentProfileMapper.findByIdForUpdate(sid, client);
+        if (!student) {
+          throw new ApiError('Student profile not found', 404, 'STUDENT_NOT_FOUND');
+        }
+      }
+      return studentIds;
+    }
+
+    if (!params.studentProfileId) {
+      throw new ApiError(
+        'studentProfileId is required for 1v1 hold swap',
+        400,
+        'VALIDATION_FAILED'
+      );
+    }
+    const student = await this.studentProfileMapper.findByIdForUpdate(
+      params.studentProfileId,
+      client
+    );
+    if (!student) {
+      throw new ApiError('Student profile not found', 404, 'STUDENT_NOT_FOUND');
+    }
+    return [params.studentProfileId];
+  }
+
+  private expandRequestedSlots(params: {
+    slotKind: 'ONE_ON_ONE' | 'GROUP';
+    nextCycleStartUtc8: string;
+    slots: Array<{ weekday: number; startSlot: number; weekIndex?: number }>;
+  }): ExpandedSlot30m[] {
+    const expandedSlots: ExpandedSlot30m[] = [];
+    for (const slot of params.slots) {
+      const weekIndex = slot.weekIndex ?? 1;
+      const dayOffset = (weekIndex - 1) * 7 + (slot.weekday - 1);
+      const lessonDate = TimeSlotClock.addDaysIsoDate(params.nextCycleStartUtc8, dayOffset);
+      const slotStartAt = TimeSlotClock.slotIndexToHm(slot.startSlot);
+
+      if (params.slotKind === 'GROUP') {
+        const slot60 = TimeSlotClock.computeSlot60m(lessonDate, slotStartAt);
+        expandedSlots.push(slot60.first, slot60.second);
+      } else {
+        expandedSlots.push(TimeSlotClock.computeSlot30m(lessonDate, slotStartAt));
+      }
+    }
+    return expandedSlots;
   }
 
   async releaseHolds(client: PoolClient, orderId: string, _reason: string): Promise<number> {

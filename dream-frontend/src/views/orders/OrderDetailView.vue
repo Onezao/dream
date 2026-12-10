@@ -9,15 +9,18 @@ import {
   DreamButton,
   DreamCard,
   DreamFormInput,
+  DreamFormTextarea,
   DreamModal,
   type DreamCardVariant,
 } from '../../components/ui';
+import RenewalOrderEditSheet from '../../components/orders/RenewalOrderEditSheet.vue';
 import { parseApiFormError } from '../../utils/apiError';
 import {
   addOrderProofs,
   cancelOrder,
   confirmOrderPayment,
   getOrderDetail,
+  submitParentRenewalAction,
   type OrderDetailDto,
   type OrderSource,
   type OrderStatus,
@@ -44,6 +47,11 @@ const authStore = useAuthStore();
 const orderId = computed(() => String(route.params.id ?? ''));
 const isStaff = computed(() => authStore.hasAnyRole(['admin', 'monitor']));
 const isAdmin = computed(() => authStore.hasAnyRole(['admin']));
+const isParentOnly = computed(
+  () =>
+    authStore.hasAnyRole(['parent']) &&
+    !authStore.hasAnyRole(['admin', 'monitor', 'teacher'])
+);
 
 const isOffline = ref(typeof navigator !== 'undefined' ? !navigator.onLine : false);
 function syncOnlineStatus(): void {
@@ -125,6 +133,151 @@ onUnmounted(() => {
   window.removeEventListener('offline', syncOnlineStatus);
 });
 
+// Auto-renewal edit drawer entry
+const showRenewalEditSheet = ref(false);
+const renewalEditOrderId = ref<string | null>(null);
+
+const isOrderHolder = computed(
+  () =>
+    detail.value?.order.holderAccountId === authStore.userInfo?.id
+);
+
+const canManageOrderBilling = computed(
+  () => isAdmin.value || isOrderHolder.value
+);
+
+const canEditRenewalOrder = computed(() => {
+  const order = detail.value?.order;
+  return (
+    Boolean(order) &&
+    isStaff.value &&
+    order?.source === 'AUTO_RENEWAL' &&
+    order?.status === 'PENDING_CONFIRM'
+  );
+});
+
+const renewalEditActionLabel = computed(() =>
+  isAdmin.value || isOrderHolder.value
+    ? t('orders.renewalEditBtn')
+    : t('orders.renewalAdjustScheduleBtn')
+);
+
+const isCollaboratorRenewal = computed(
+  () =>
+    isStaff.value &&
+    !isAdmin.value &&
+    !isOrderHolder.value &&
+    detail.value?.order.source === 'AUTO_RENEWAL' &&
+    detail.value?.order.status === 'PENDING_CONFIRM'
+);
+
+function openRenewalEdit(): void {
+  if (!detail.value) return;
+  renewalEditOrderId.value = detail.value.order.id;
+  showRenewalEditSheet.value = true;
+}
+
+function handleRenewalSheetClose(): void {
+  showRenewalEditSheet.value = false;
+}
+
+async function handleRenewalSaved(): Promise<void> {
+  showRenewalEditSheet.value = false;
+  await fetchDetail();
+}
+
+// Parent renewal actions
+const parentRenewalTagOptions = [
+  { value: 'CHANGE_TIME', labelKey: 'orders.adjustTagChangeTime' },
+  { value: 'CHANGE_TEACHER', labelKey: 'orders.adjustTagChangeTeacher' },
+  { value: 'PAUSE_RENEWAL', labelKey: 'orders.adjustTagPauseRenewal' },
+  { value: 'CHANGE_LESSON_COUNT', labelKey: 'orders.adjustTagChangeLessonCount' },
+  { value: 'OTHER', labelKey: 'orders.adjustTagOther' },
+] as const;
+
+const canUseParentRenewalActions = computed(() => {
+  const order = detail.value?.order;
+  return (
+    isParentOnly.value &&
+    Boolean(order) &&
+    order?.orderKind === 'ONE_ON_ONE' &&
+    order?.source === 'AUTO_RENEWAL' &&
+    order?.status === 'PENDING_CONFIRM'
+  );
+});
+
+const showAdjustSheet = ref(false);
+const adjustTags = ref<string[]>([]);
+const adjustNote = ref('');
+const adjustSaving = ref(false);
+const adjustModalError = ref('');
+const adjustFieldErrors = ref<Record<string, string>>({});
+
+function openAdjustSheet(): void {
+  adjustTags.value = [];
+  adjustNote.value = '';
+  adjustModalError.value = '';
+  adjustFieldErrors.value = {};
+  showAdjustSheet.value = true;
+}
+
+async function submitAdjustRequest(): Promise<void> {
+  if (adjustTags.value.length === 0) {
+    adjustModalError.value = t('orders.parentAdjustTagsRequired');
+    return;
+  }
+  adjustSaving.value = true;
+  adjustModalError.value = '';
+  adjustFieldErrors.value = {};
+  try {
+    await submitParentRenewalAction(orderId.value, {
+      action: 'REQUEST_ADJUST',
+      tags: [...adjustTags.value],
+      note: adjustNote.value.trim(),
+    });
+    showAdjustSheet.value = false;
+    await fetchDetail();
+  } catch (err) {
+    const parsed = parseApiFormError(err);
+    adjustModalError.value =
+      parsed.code === 'ORDER_STATE_CHANGED'
+        ? t('orders.renewalErrorStateChanged')
+        : parsed.summary;
+    adjustFieldErrors.value = parsed.fieldErrors;
+  } finally {
+    adjustSaving.value = false;
+  }
+}
+
+const showDeclineModal = ref(false);
+const declineSaving = ref(false);
+const declineModalError = ref('');
+
+function openDeclineModal(): void {
+  declineModalError.value = '';
+  showDeclineModal.value = true;
+}
+
+async function submitDeclineRenewal(): Promise<void> {
+  declineSaving.value = true;
+  declineModalError.value = '';
+  try {
+    await submitParentRenewalAction(orderId.value, {
+      action: 'DECLINE_RENEWAL',
+    });
+    showDeclineModal.value = false;
+    await fetchDetail();
+  } catch (err) {
+    const parsed = parseApiFormError(err);
+    declineModalError.value =
+      parsed.code === 'ORDER_STATE_CHANGED'
+        ? t('orders.renewalErrorStateChanged')
+        : parsed.summary;
+  } finally {
+    declineSaving.value = false;
+  }
+}
+
 const summaryCardVariant = computed<DreamCardVariant>(() => {
   if (!detail.value) return 'neutral';
   const order = detail.value.order;
@@ -180,6 +333,18 @@ function sourceLabel(source: OrderSource): string {
   if (source === 'AUTO_RENEWAL') return t('orders.sourceAutoRenewal');
   if (source === 'QUICK_BOOKING') return t('orders.sourceQuickBooking');
   return t('orders.sourceManual');
+}
+
+function negotiationTagLabel(tag: string): string {
+  const keyByTag: Record<string, string> = {
+    CHANGE_TIME: 'orders.adjustTagChangeTime',
+    CHANGE_TEACHER: 'orders.adjustTagChangeTeacher',
+    PAUSE_RENEWAL: 'orders.adjustTagPauseRenewal',
+    CHANGE_LESSON_COUNT: 'orders.adjustTagChangeLessonCount',
+    OTHER: 'orders.adjustTagOther',
+  };
+  const key = keyByTag[tag];
+  return key ? t(key) : tag;
 }
 
 function tsStatusLabel(status: TimeslotDto['status']): string {
@@ -444,7 +609,7 @@ async function handleAddProof(): Promise<void> {
               :key="tag"
               class="rounded-full bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700 border border-slate-200"
             >
-              {{ tag }}
+              {{ negotiationTagLabel(tag) }}
             </span>
           </div>
           <p v-if="detail.order.negotiationNote" class="text-[12px] text-slate-700">
@@ -475,9 +640,28 @@ async function handleAddProof(): Promise<void> {
           variant="neutral"
           padding="p-4 space-y-2"
         >
-          <h3 class="text-[14px] font-bold text-slate-900">
-            {{ t('orders.renewalSectionTitle') }}
-          </h3>
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-1.5 flex-wrap">
+              <h3 class="text-[14px] font-bold text-slate-900">
+                {{ t('orders.renewalSectionTitle') }}
+              </h3>
+              <span
+                v-if="isCollaboratorRenewal"
+                class="inline-flex items-center rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[11px] font-bold text-indigo-700"
+              >
+                {{ t('orders.renewalCollaboratorBadge') }}
+              </span>
+            </div>
+            <DreamButton
+              v-if="canEditRenewalOrder"
+              variant="compact-pill"
+              tone="indigo"
+              :disabled="isOffline"
+              @click="openRenewalEdit"
+            >
+              {{ renewalEditActionLabel }}
+            </DreamButton>
+          </div>
           <div class="grid grid-cols-2 gap-2 text-[12px]">
             <div v-if="detail.order.renewalCycleStart">
               <span class="text-slate-600">{{ t('orders.renewalCycleLabel') }}:</span>
@@ -493,6 +677,52 @@ async function handleAddProof(): Promise<void> {
           <p v-if="detail.order.holdSkipReason" class="text-[12px] font-medium text-amber-900 bg-amber-50 rounded-xl px-3 py-2">
             {{ t('orders.holdSkipReasonLabel') }}: {{ detail.order.holdSkipReason }}
           </p>
+        </DreamCard>
+
+        <!-- Parent renewal actions: 1v1 auto-renewal pending confirmation only -->
+        <DreamCard
+          v-if="canUseParentRenewalActions"
+          variant="indigo-info"
+          padding="p-4 space-y-2.5"
+        >
+          <div class="flex items-center justify-between gap-2">
+            <h3 class="text-[14px] font-bold text-slate-900">
+              {{ t('orders.parentActionsTitle') }}
+            </h3>
+            <span
+              v-if="detail.order.negotiationStatus === 'PENDING_MONITOR'"
+              class="rounded-full border border-amber-300 bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-900"
+            >
+              {{ t('orders.negotiationPending') }}
+            </span>
+          </div>
+          <p class="text-[12px] font-medium leading-relaxed text-slate-700">
+            {{ t('orders.parentActionsHint') }}
+          </p>
+          <div class="grid grid-cols-2 gap-2">
+            <DreamButton
+              variant="secondary"
+              :disabled="isOffline"
+              @click="openAdjustSheet"
+            >
+              {{ t('orders.parentAdjustBtn') }}
+            </DreamButton>
+            <DreamButton
+              variant="secondary"
+              :disabled="isOffline"
+              @click="openProofSheet"
+            >
+              {{ t('orders.uploadProofBtn') }}
+            </DreamButton>
+            <DreamButton
+              variant="danger"
+              class="col-span-2"
+              :disabled="isOffline"
+              @click="openDeclineModal"
+            >
+              {{ t('orders.parentDeclineBtn') }}
+            </DreamButton>
+          </div>
         </DreamCard>
 
         <!-- Points & Lessons Breakdown -->
@@ -604,7 +834,11 @@ async function handleAddProof(): Promise<void> {
               {{ t('orders.proofsSectionTitle') }} ({{ detail.proofs.length }})
             </h3>
             <DreamButton
-              v-if="detail.order.status !== 'CANCELLED'"
+              v-if="
+                detail.order.status !== 'CANCELLED' &&
+                (isParentOnly || canManageOrderBilling) &&
+                !canUseParentRenewalActions
+              "
               variant="secondary"
               size="sm"
               :disabled="isOffline"
@@ -655,7 +889,7 @@ async function handleAddProof(): Promise<void> {
 
     <!-- Sticky Footer Actions -->
     <div
-      v-if="detail && isStaff && detail.order.status === 'PENDING_CONFIRM'"
+      v-if="detail && isStaff && detail.order.status === 'PENDING_CONFIRM' && canManageOrderBilling"
       class="fixed bottom-0 inset-x-0 border-t border-slate-200/80 bg-white/95 px-4 py-3"
     >
       <div class="mx-auto max-w-2xl flex gap-2">
@@ -774,6 +1008,7 @@ async function handleAddProof(): Promise<void> {
         </div>
 
         <button
+          v-if="isStaff"
           type="button"
           class="text-[12px] font-semibold text-indigo-600 hover:underline"
           @click="showManualKeyInput = !showManualKeyInput"
@@ -782,7 +1017,7 @@ async function handleAddProof(): Promise<void> {
         </button>
 
         <DreamFormInput
-          v-if="showManualKeyInput"
+          v-if="isStaff && showManualKeyInput"
           v-model="proofKeyInput"
           :label="t('orders.proofKeyLabel')"
           placeholder="private/dream/orders/proofs/..."
@@ -805,5 +1040,110 @@ async function handleAddProof(): Promise<void> {
         </div>
       </template>
     </DreamBottomSheet>
+
+    <!-- Parent: Request Adjustment BottomSheet -->
+    <DreamBottomSheet
+      v-model:visible="showAdjustSheet"
+      :title="t('orders.parentAdjustTitle')"
+      :subtitle="t('orders.parentAdjustSubtitle')"
+      :error-message="adjustModalError"
+    >
+      <div class="space-y-3">
+        <div>
+          <div class="mb-1.5 px-0.5 text-[13px] font-bold text-slate-700">
+            {{ t('orders.parentAdjustTagsLabel') }}
+          </div>
+          <div class="grid grid-cols-2 gap-2">
+            <label
+              v-for="tag in parentRenewalTagOptions"
+              :key="tag.value"
+              :class="[
+                'relative flex min-h-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-xl border px-2 text-center text-[13px] font-semibold transition',
+                adjustTags.includes(tag.value)
+                  ? 'border-indigo-500 bg-indigo-50/60 text-indigo-950 ring-1 ring-indigo-500'
+                  : 'border-slate-200 bg-slate-50/60 text-slate-700 hover:bg-slate-100',
+              ]"
+            >
+              <input
+                v-model="adjustTags"
+                type="checkbox"
+                :value="tag.value"
+                class="sr-only"
+              />
+              <span>{{ t(tag.labelKey) }}</span>
+              <span
+                v-if="adjustTags.includes(tag.value)"
+                aria-hidden="true"
+                class="text-indigo-600"
+              >
+                ✓
+              </span>
+            </label>
+          </div>
+        </div>
+
+        <DreamFormTextarea
+          v-model="adjustNote"
+          :label="t('orders.parentAdjustNoteLabel')"
+          :placeholder="t('orders.parentAdjustNotePlaceholder')"
+          :maxlength="200"
+          :rows="3"
+          :error="adjustFieldErrors.note"
+        />
+
+        <p class="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] font-medium leading-relaxed text-amber-900">
+          {{ t('orders.parentAdjustNotice') }}
+        </p>
+      </div>
+      <template #footer>
+        <div class="flex gap-2">
+          <DreamButton variant="secondary" class="flex-1" @click="showAdjustSheet = false">
+            {{ t('common.cancel') }}
+          </DreamButton>
+          <DreamButton
+            variant="primary"
+            class="flex-[2]"
+            :loading="adjustSaving"
+            @click="submitAdjustRequest"
+          >
+            {{ t('orders.parentAdjustSubmitBtn') }}
+          </DreamButton>
+        </div>
+      </template>
+    </DreamBottomSheet>
+
+    <!-- Parent: Decline Renewal Modal -->
+    <DreamModal
+      v-model:visible="showDeclineModal"
+      :title="t('orders.parentDeclineTitle')"
+      :error-message="declineModalError"
+    >
+      <p class="text-[13px] leading-relaxed text-slate-700">
+        {{ t('orders.parentDeclineDesc') }}
+      </p>
+      <template #footer>
+        <div class="flex gap-2">
+          <DreamButton variant="secondary" class="flex-1" @click="showDeclineModal = false">
+            {{ t('common.cancel') }}
+          </DreamButton>
+          <DreamButton
+            variant="danger"
+            class="flex-1"
+            :loading="declineSaving"
+            @click="submitDeclineRenewal"
+          >
+            {{ t('orders.parentDeclineConfirmBtn') }}
+          </DreamButton>
+        </div>
+      </template>
+    </DreamModal>
+
+    <!-- Staff: Auto-renewal Edit Drawer -->
+    <RenewalOrderEditSheet
+      :order-id="renewalEditOrderId"
+      :open="showRenewalEditSheet"
+      @close="handleRenewalSheetClose"
+      @saved="handleRenewalSaved"
+    />
   </div>
 </template>

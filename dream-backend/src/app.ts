@@ -15,6 +15,7 @@ import {
   AttendanceAnomalyMapper,
   AttendanceService,
   AuthAccountPort,
+  AutoRenewalNotificationAdapter,
   AvailabilityBoardService,
   AvatarUploadService,
   CalendarGridService,
@@ -42,6 +43,7 @@ import {
   LearningProgressService,
   LeaveAndRescheduleService,
   MonitorHandoverWorkflow,
+  MonitorProfileMapper,
   MonitorService,
   NotificationCenterService,
   NotificationMapper,
@@ -178,6 +180,7 @@ export interface BuildAppOptions {
   availabilityBoardService?: AvailabilityBoardService;
   teacherScheduleQueryPort?: TeacherScheduleQueryPort;
   teacherProfileMapper?: TeacherProfileMapper;
+  monitorProfileMapper?: MonitorProfileMapper;
   teacherPriceScheduleMapper?: TeacherPriceScheduleMapper;
   teacherWeeklyTemplateMapper?: TeacherWeeklyTemplateMapper;
   slotOverrideMapper?: SlotOverrideMapper;
@@ -368,6 +371,10 @@ export async function buildApp(options?: BuildAppOptions) {
       emailSender: deliveryEmailSender,
     });
 
+  const autoRenewalNotificationAdapter = new AutoRenewalNotificationAdapter({
+    notificationCenterService,
+  });
+
   // 7.1 跨模块真实适配器装配 (Composition Root Cross-Module Wiring)
   const classLifecycleGuardPort =
     options?.classLifecycleGuardPort ?? new ClassLifecycleGuardAdapter();
@@ -409,6 +416,7 @@ export async function buildApp(options?: BuildAppOptions) {
     new CourseOrderService({
       scheduleHoldPort: scheduleHoldService,
       m4NotificationPort: notificationCenterService,
+      autoRenewalNotificationPort: autoRenewalNotificationAdapter,
     });
   const creditDeductionService =
     options?.creditDeductionService ??
@@ -554,6 +562,9 @@ export async function buildApp(options?: BuildAppOptions) {
     timeslotMapper: options?.timeslotMapper,
     entityStateLogMapper: options?.entityStateLogMapper,
     deductionSliceMapper: options?.deductionSliceMapper,
+    teacherSlotOccupancyMapper:
+      options?.teacherSlotOccupancyMapper ?? new TeacherSlotOccupancyMapper(),
+    monitorProfileMapper: options?.monitorProfileMapper ?? new MonitorProfileMapper(),
   });
 
   await app.register(calendarRoutes, {

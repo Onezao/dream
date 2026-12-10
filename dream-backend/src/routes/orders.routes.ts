@@ -16,11 +16,13 @@ import {
   CreditDeductionOrderSliceMapper,
   CreditDeductionService,
   EntityStateLogMapper,
+  MonitorProfileMapper,
   ParentRenewalActionSchema,
   ReallocateCreditsSchema,
   SearchOrderStudentCandidatesQuerySchema,
   ShortIdSchema,
   StudentVerificationSummaryParamsSchema,
+  TeacherSlotOccupancyMapper,
   TimeslotMapper,
   UpdateAutoRenewalOrderSchema,
 } from '@topeetop/dream-core';
@@ -40,6 +42,8 @@ export interface OrdersRouteOptions {
   timeslotMapper?: TimeslotMapper;
   entityStateLogMapper?: EntityStateLogMapper;
   deductionSliceMapper?: CreditDeductionOrderSliceMapper;
+  teacherSlotOccupancyMapper?: TeacherSlotOccupancyMapper;
+  monitorProfileMapper?: MonitorProfileMapper;
 }
 
 const OrderIdParamsSchema = z.object({
@@ -81,6 +85,8 @@ export const ordersRoutes: FastifyPluginAsync<OrdersRouteOptions> = async (
     timeslotMapper: options?.timeslotMapper,
     entityStateLogMapper: options?.entityStateLogMapper,
     deductionSliceMapper: options?.deductionSliceMapper,
+    teacherSlotOccupancyMapper: options?.teacherSlotOccupancyMapper,
+    monitorProfileMapper: options?.monitorProfileMapper,
   });
 
   const server = fastify.withTypeProvider<ZodTypeProvider>();

@@ -19,6 +19,16 @@
         </span>
       </div>
 
+      <div
+        v-if="renewalModeActive"
+        data-testid="availability-renewal-banner"
+        class="mt-1.5 flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/60 px-2 py-1.5 text-[12px] font-semibold text-indigo-900"
+      >
+        <span class="shrink-0 rounded bg-indigo-600 px-1.5 py-0.5 text-[11px] font-bold text-white">
+          {{ t('scheduling.renewalBoardBadge') }}
+        </span>
+      </div>
+
       <!-- 2. Context Card -->
       <button
         v-if="selectedStudent"
@@ -458,6 +468,7 @@ import {
   type AvailabilityTeacherSummary,
 } from '../../api/scheduling';
 import { listAdminPriceTiers } from '../../api/staff';
+import { getOrderDetail } from '../../api/orders';
 import { parseApiFormError } from '../../utils/apiError';
 import {
   BOARD_MAX_SHOWN,
@@ -497,6 +508,11 @@ const shown = ref<number>(BOARD_PAGE_STEP);
 const focusTeacherId = ref<string>(
   typeof route.query.focusTeacherId === 'string' ? route.query.focusTeacherId : ''
 );
+const renewalOrderId = ref<string>(
+  typeof route.query.renewalOrderId === 'string' ? route.query.renewalOrderId : ''
+);
+const renewalStudentProfileId = ref<string>('');
+const renewalModeActive = computed(() => Boolean(renewalOrderId.value));
 const highlightDay = ref<number | null>(null);
 const highlightHour = ref<number | null>(null);
 
@@ -789,7 +805,54 @@ async function handleContextSearchQuery(query: string): Promise<void> {
   }
 }
 
+async function loadRenewalOrderContext(): Promise<void> {
+  if (!renewalOrderId.value) return;
+  try {
+    const detail = await getOrderDetail(renewalOrderId.value);
+    const order = detail.order;
+    // Group renewal goes straight to the group calendar; the board is 1v1-only.
+    if (order.orderKind !== 'ONE_ON_ONE') {
+      const foundClass =
+        contextClasses.value.find((item) => item.id === order.classId) ?? null;
+      if (foundClass) {
+        selectedClass.value = foundClass;
+        selectedStudent.value = null;
+      }
+      return;
+    }
+    renewalStudentProfileId.value = order.studentProfileId ?? '';
+    if (!renewalStudentProfileId.value) return;
+    const found =
+      baseStudents.value.find((student) => student.id === renewalStudentProfileId.value) ??
+      remoteStudents.value?.find(
+        (student) => student.id === renewalStudentProfileId.value
+      ) ??
+      null;
+    if (found) {
+      selectedStudent.value = found;
+      selectedClass.value = null;
+      priceFilter.value = pickDefaultPriceTierForStudent(found, availableTierPoints.value);
+    }
+  } catch (err: unknown) {
+    pageError.value = parseApiFormError(err).summary;
+  }
+}
+
 function openTeacherCalendar(teacher: AvailabilityTeacherSummary): void {
+  if (renewalModeActive.value) {
+    const studentId = renewalStudentProfileId.value || selectedStudent.value?.id || '';
+    void router.push({
+      path: '/calendar',
+      query: {
+        renewalOrderId: renewalOrderId.value,
+        teacherId: teacher.teacherId,
+        mode: 'FIXED',
+        ...(studentId ? { studentProfileId: studentId } : {}),
+      },
+    });
+    return;
+  }
+
   const mode = selectedClass.value
     ? selectedClass.value.unscheduledCount > 0 && selectedClass.value.unscheduledCount < 4
       ? 'GROUP_MAKEUP'
@@ -811,6 +874,7 @@ function openTeacherCalendar(teacher: AvailabilityTeacherSummary): void {
 
 onMounted(async () => {
   await loadInitialContextsAndTiers();
+  await loadRenewalOrderContext();
   await loadBoard();
 });
 </script>

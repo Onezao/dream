@@ -13,8 +13,10 @@ import { CourseOrderProofMapper } from '../../db/CourseOrderProofMapper.js';
 import { CourseOrderReallocationLogMapper } from '../../db/CourseOrderReallocationLogMapper.js';
 import { EntityStateLogMapper } from '../../db/EntityStateLogMapper.js';
 import { PriceTierMapper } from '../../db/PriceTierMapper.js';
+import { ClassMapper } from '../../db/ClassMapper.js';
 import { MonitorProfileMapper } from '../../db/MonitorProfileMapper.js';
 import { StudentProfileMapper } from '../../db/StudentProfileMapper.js';
+import { TeacherProfileMapper } from '../../db/TeacherProfileMapper.js';
 import { TimeslotMapper } from '../../db/TimeslotMapper.js';
 import type { ClassOrderLockPort } from '../classes/classes.types.js';
 import type { M4NotificationPort } from '../notification/notification.types.js';
@@ -22,6 +24,7 @@ import { AuditHelper } from '../shared/AuditHelper.js';
 import {
   AddOrderProofsSchema,
   AdminAccountPort,
+  AutoRenewalNotificationPort,
   CancelOrderInput,
   CancelOrderSchema,
   ConfirmPaymentResult,
@@ -37,6 +40,7 @@ import {
   LastPaidHolderType,
   OrderActorContext,
   OrderDeductionPort,
+  OrderEditPermissions,
   OrderSnapshotItem,
   OrderStudentCandidateDto,
   ParentRenewalActionInput,
@@ -53,12 +57,23 @@ import {
   UpdateAutoRenewalOrderInput,
   UpdateAutoRenewalOrderSchema,
 } from './orders.types.js';
+import { computeOverdueCancelAt } from './AutoRenewalService.js';
 import { FailClosedScheduleHoldStub, ScheduleHoldPort } from './ScheduleHoldPort.js';
 
 const EXTRA_PREP_FEE_POINTS = 10;
 const MAX_ORDER_PROOFS = 5;
 const TRIAL_MAX_LESSONS = 20;
 const LEAVE_QUOTA_RATIO = 0.125;
+const MS_PER_DAY = 86_400_000;
+
+/**
+ * Adds whole days to a `YYYY-MM-DD` date string using UTC arithmetic.
+ */
+function addDaysToIsoDate(dateStr: string, days: number): string {
+  const [year, month, day] = dateStr.split('-').map(Number);
+  const ms = Date.UTC(year, month - 1, day) + days * MS_PER_DAY;
+  return new Date(ms).toISOString().slice(0, 10);
+}
 
 export interface OrderTeacherPricingPort {
   getEffectiveTierOnDate(
@@ -235,6 +250,9 @@ export interface CourseOrderServiceDeps {
   teacherPricingPort?: OrderTeacherPricingPort;
   adminAccountPort?: AdminAccountPort;
   m4NotificationPort?: M4NotificationPort;
+  teacherProfileMapper?: TeacherProfileMapper;
+  classMapper?: ClassMapper;
+  autoRenewalNotificationPort?: AutoRenewalNotificationPort;
   now?: () => number;
 }
 
@@ -259,6 +277,9 @@ export class CourseOrderService implements OrderDeductionPort {
   private readonly teacherPricingPort?: OrderTeacherPricingPort;
   private readonly adminAccountPort?: AdminAccountPort;
   private readonly m4NotificationPort?: M4NotificationPort;
+  private readonly teacherProfileMapper: TeacherProfileMapper;
+  private readonly classMapper: ClassMapper;
+  private readonly autoRenewalNotificationPort?: AutoRenewalNotificationPort;
   private readonly now: () => number;
 
   constructor(deps: CourseOrderServiceDeps = {}) {
@@ -280,6 +301,9 @@ export class CourseOrderService implements OrderDeductionPort {
     this.teacherPricingPort = deps.teacherPricingPort;
     this.adminAccountPort = deps.adminAccountPort;
     this.m4NotificationPort = deps.m4NotificationPort;
+    this.teacherProfileMapper = deps.teacherProfileMapper ?? new TeacherProfileMapper(deps.db);
+    this.classMapper = deps.classMapper ?? new ClassMapper(deps.db);
+    this.autoRenewalNotificationPort = deps.autoRenewalNotificationPort;
     this.now = deps.now ?? (() => Date.now());
   }
 
@@ -312,6 +336,82 @@ export class CourseOrderService implements OrderDeductionPort {
       403,
       'FORBIDDEN_NOT_HOLDER'
     );
+  }
+
+  /**
+   * Resolves field-level edit permissions for an order from the actor's role and profile links.
+   * Shared by the public controller-facing helper and the edit transaction so the matrix has a
+   * single implementation.
+   */
+  private async resolveOrderEditPermissions(
+    actor: OrderActorContext,
+    order: CourseOrderRecord,
+    client?: PoolClient
+  ): Promise<OrderEditPermissions> {
+    const isAdmin = actor.role === 'ADMIN';
+    const isHolder = actor.role === 'MONITOR' && actor.accountId === order.holderAccountId;
+
+    if (order.orderKind === 'GROUP') {
+      return {
+        canEditBilling: isHolder || isAdmin,
+        canEditSchedule: isHolder || isAdmin,
+        canChangeTeacher: false,
+      };
+    }
+
+    const actorMonitor =
+      actor.role === 'MONITOR'
+        ? await this.monitorProfileMapper.findByAccountId(actor.accountId, client)
+        : null;
+    const teacher = order.intendedTeacherProfileId
+      ? await this.teacherProfileMapper.findById(order.intendedTeacherProfileId, client)
+      : null;
+    const isTeacherMonitor =
+      actorMonitor !== null &&
+      teacher !== null &&
+      actorMonitor.id === teacher.monitorProfileId;
+
+    return {
+      canEditBilling: isHolder || isAdmin,
+      canEditSchedule: isTeacherMonitor || isAdmin,
+      canChangeTeacher: isAdmin || actorMonitor !== null,
+    };
+  }
+
+  /**
+   * Public field-level permission snapshot for the orders controller (supports IDOR-safe UI).
+   */
+  async getOrderEditPermissions(
+    actor: OrderActorContext,
+    order: CourseOrderRecord,
+    client?: PoolClient
+  ): Promise<OrderEditPermissions> {
+    return this.resolveOrderEditPermissions(actor, order, client);
+  }
+
+  /**
+   * Resolves the account id of the monitor responsible for a teacher, if one exists.
+   */
+  private async resolveTeacherMonitorAccountId(
+    teacherProfileId: string | null,
+    client?: PoolClient
+  ): Promise<string | null> {
+    if (!teacherProfileId) {
+      return null;
+    }
+    try {
+      const teacher = await this.teacherProfileMapper.findById(teacherProfileId, client);
+      if (!teacher?.monitorProfileId) {
+        return null;
+      }
+      const monitor = await this.monitorProfileMapper.findById(
+        teacher.monitorProfileId,
+        client
+      );
+      return monitor?.accountId ?? null;
+    } catch {
+      return null;
+    }
   }
 
   private async resolvePricingLines(
@@ -765,8 +865,11 @@ export class CourseOrderService implements OrderDeductionPort {
   }
 
   /**
-   * Updates an unconfirmed auto-renewal order, recalculating `renewal_target_key`
-   * when the teacher changes and handling unique constraint collisions cleanly.
+   * Atomically edits a pending auto-renewal order with field-level permissions:
+   * billing (holder/admin), schedule (original teacher monitor/admin), and 1v1 teacher change
+   * (new teacher's monitor/admin). A schedule change releases the old HOLDs and locks the new
+   * slots through `ScheduleHoldPort.swapHolds` inside the same transaction. Negotiation is
+   * closed, and a `RENEWAL_UPDATED` notification is dispatched only after commit.
    */
   async updateAutoRenewalOrder(
     actor: OrderActorContext,
@@ -784,10 +887,13 @@ export class CourseOrderService implements OrderDeductionPort {
       throw new ApiError('Schedule hold port is not ready', 503, 'GUARD_NOT_READY');
     }
 
-    return this.runTx(async (client) => {
+    const txResult = await this.runTx(async (client) => {
       const existing = await this.courseOrderMapper.findByIdForUpdate(orderId, client);
       if (!existing) {
         throw new ApiError('Order not found', 404, 'ORDER_NOT_FOUND');
+      }
+      if (existing.source !== 'AUTO_RENEWAL') {
+        throw new ApiError('Order is not an auto-renewal order', 409, 'ORDER_STATE_CHANGED');
       }
       if (existing.status !== 'PENDING_CONFIRM') {
         throw new ApiError('Order is no longer pending confirmation', 409, 'ORDER_STATE_CHANGED');
@@ -795,37 +901,196 @@ export class CourseOrderService implements OrderDeductionPort {
       if (existing.editVersion !== data.expectedEditVersion) {
         throw new ApiError('Order has been modified concurrently', 409, 'ORDER_STATE_CHANGED');
       }
-      this.assertCanManageOrder(actor, existing);
+
+      const permissions = await this.resolveOrderEditPermissions(actor, existing, client);
+
+      const billingChanged =
+        data.lessonCount !== existing.totalLessons ||
+        data.receivedPoints !== existing.receivedPoints;
+      const teacherChanged =
+        data.teacherProfileId != null &&
+        data.teacherProfileId !== existing.intendedTeacherProfileId;
+      const scheduleChanged = data.holdSlots.length > 0 || teacherChanged;
+      const forceReasonChanged =
+        data.forceReason !== undefined && data.forceReason !== existing.forceSubmitReason;
+
+      // A no-op edit is still an authenticated write: only parties with an edit relationship.
+      if (!billingChanged && !scheduleChanged && !forceReasonChanged) {
+        if (!permissions.canEditBilling && !permissions.canEditSchedule) {
+          throw new ApiError(
+            'Only the funds holder or an administrator can manage this order',
+            403,
+            'FORBIDDEN_NOT_HOLDER'
+          );
+        }
+      }
+
+      if (!existing.renewalCycleStart) {
+        throw new ApiError('Order state changed', 409, 'ORDER_STATE_CHANGED');
+      }
 
       let nextTeacherId = existing.intendedTeacherProfileId;
+      // Groups keep intended_teacher_profile_id NULL; the class teacher is only used to
+      // write RENEWAL_HOLD occupancies for the group schedule swap.
+      let holdTeacherId = nextTeacherId;
       let nextRenewalTargetKey = existing.renewalTargetKey;
       let nextExpectedPoints = existing.expectedPoints;
+      let overdueCancelAt: Date | null = null;
 
-      if (existing.orderKind === 'ONE_ON_ONE') {
-        if (data.teacherProfileId && data.teacherProfileId !== existing.intendedTeacherProfileId) {
-          nextTeacherId = data.teacherProfileId;
-          nextRenewalTargetKey = `1v1:${existing.studentProfileId}:${data.teacherProfileId}`;
+      // --- Permission enforcement (field-level) ---
+      if (teacherChanged) {
+        if (!permissions.canChangeTeacher) {
+          throw new ApiError(
+            'Monitor can only select their own teacher',
+            403,
+            'TEACHER_NOT_MANAGED'
+          );
+        }
+      } else if (scheduleChanged) {
+        if (!permissions.canEditSchedule) {
+          throw new ApiError(
+            'Only the teacher monitor or an administrator can edit the schedule',
+            403,
+            'FORBIDDEN_NOT_HOLDER'
+          );
+        }
+      }
+      if (billingChanged || forceReasonChanged) {
+        if (!permissions.canEditBilling) {
+          throw new ApiError(
+            'Only the funds holder or an administrator can edit billing fields',
+            403,
+            'FORBIDDEN_NOT_HOLDER'
+          );
+        }
+      }
+
+      // --- Schedule change: validate, re-check holds, swap HOLDs ---
+      if (scheduleChanged) {
+        if (data.holdSlots.length === 0) {
+          throw new ApiError(
+            'At least one schedule slot is required',
+            400,
+            'SCHEDULE_SLOTS_REQUIRED'
+          );
+        }
+        if (data.holdSlots.length > data.lessonCount) {
+          throw new ApiError(
+            'Lesson count cannot be lower than selected slots',
+            409,
+            'LESSON_COUNT_TOO_LOW'
+          );
         }
 
-        const existingItems = await this.courseOrderItemMapper.listByOrderId(orderId, client);
-        let tierId = existingItems[0]?.priceTierId;
-        let tierPoints = existingItems[0]?.priceTierPoints;
+        // Original HOLD baseline: if holds were expected but are gone, the order moved on.
+        if (
+          existing.holdSkipReason === null &&
+          !(await this.scheduleHoldPort.hasActiveHolds(client, orderId))
+        ) {
+          throw new ApiError(
+            'Order holds changed concurrently',
+            409,
+            'ORDER_STATE_CHANGED'
+          );
+        }
 
-        if (nextTeacherId && this.teacherPricingPort && existing.renewalCycleStart) {
-          const effectiveTier = await this.teacherPricingPort.getEffectiveTierOnDate(
+        if (teacherChanged) {
+          const newTeacherId = data.teacherProfileId as string;
+          const newTeacher = await this.teacherProfileMapper.findById(newTeacherId, client);
+          if (!newTeacher || newTeacher.status !== 'ACTIVE') {
+            throw new ApiError('Teacher is not available', 409, 'TEACHER_UNAVAILABLE');
+          }
+          if (newTeacher.resignationDate) {
+            const requestedDates = data.holdSlots.map((slot) =>
+              addDaysToIsoDate(
+                existing.renewalCycleStart as string,
+                ((slot.weekIndex ?? 1) - 1) * 7 + (slot.weekday - 1)
+              )
+            );
+            if (requestedDates.some((date) => date >= newTeacher.resignationDate!)) {
+              throw new ApiError('Teacher is not available', 409, 'TEACHER_UNAVAILABLE');
+            }
+          }
+          if (
+            actor.role === 'MONITOR' &&
+            newTeacher.monitorProfileId !==
+              (await this.monitorProfileMapper.findByAccountId(actor.accountId, client))?.id
+          ) {
+            throw new ApiError(
+              'Monitor can only select their own teacher',
+              403,
+              'TEACHER_NOT_MANAGED'
+            );
+          }
+          nextTeacherId = newTeacherId;
+          holdTeacherId = newTeacherId;
+          nextRenewalTargetKey = `1v1:${existing.studentProfileId}:${newTeacherId}`;
+        }
+
+        // Group schedule changes must hold the class row FOR SHARE so a concurrent
+        // membership change cannot bypass the student conflict snapshot. The order-row
+        // lock always comes first (scheduling cancels renewals before locking the class).
+        if (existing.orderKind === 'GROUP') {
+          if (!existing.classId) {
+            throw new ApiError('Class not found', 404, 'CLASS_NOT_FOUND');
+          }
+          const groupClass = await this.classMapper.findByIdForShare(existing.classId, client);
+          if (!groupClass) {
+            throw new ApiError('Class not found', 404, 'CLASS_NOT_FOUND');
+          }
+          if (groupClass.status !== 'ACTIVE') {
+            throw new ApiError('Class is not active', 409, 'CLASS_NOT_ACTIVE');
+          }
+          if (!groupClass.teacherProfileId) {
+            throw new ApiError(
+              'Group class has no assigned teacher',
+              409,
+              'GROUP_TEACHER_UNASSIGNED'
+            );
+          }
+          holdTeacherId = groupClass.teacherProfileId;
+        }
+
+        const reserved = await this.scheduleHoldPort.swapHolds(client, {
+          orderId,
+          slotKind: existing.orderKind,
+          teacherId: holdTeacherId ?? '',
+          studentProfileId: existing.studentProfileId,
+          classId: existing.classId,
+          nextCycleStartUtc8: existing.renewalCycleStart,
+          slots: data.holdSlots,
+          reason: 'RENEWAL_RESCHEDULE',
+        });
+
+        overdueCancelAt = computeOverdueCancelAt({
+          kind: existing.orderKind,
+          nextCycleStartDate: existing.renewalCycleStart,
+          reservedSlots: reserved.reservedSlots.map((slot) => ({
+            lessonStartAt: slot.lessonStartAtUtc8,
+          })),
+        });
+      }
+
+      // --- Pricing: only billing or teacher changes rebuild items ---
+      if (billingChanged || teacherChanged) {
+        if (existing.orderKind === 'ONE_ON_ONE') {
+          if (!this.teacherPricingPort) {
+            throw new ApiError('Teacher pricing port is not ready', 503, 'GUARD_NOT_READY');
+          }
+          if (!nextTeacherId) {
+            throw new ApiError('Teacher pricing tier not found', 409, 'NO_EFFECTIVE_TIER');
+          }
+          const tier = await this.teacherPricingPort.getEffectiveTierOnDate(
             nextTeacherId,
             existing.renewalCycleStart,
             client
           );
-          if (effectiveTier) {
-            tierId = effectiveTier.tierId;
-            tierPoints = effectiveTier.points;
+          if (!tier) {
+            throw new ApiError('Teacher pricing tier not found', 409, 'NO_EFFECTIVE_TIER');
           }
-        }
 
-        if (tierId && tierPoints) {
           nextExpectedPoints = computeExpectedPoints(
-            [{ tierPoints, lessonCount: data.lessonCount }],
+            [{ tierPoints: tier.points, lessonCount: data.lessonCount }],
             existing.hasExtraPrepFee
           );
 
@@ -834,7 +1099,7 @@ export class CourseOrderService implements OrderDeductionPort {
           }
 
           const { rowAllocations } = fissionOneOnOneSnapshots({
-            items: [{ tierPoints, lessonCount: data.lessonCount }],
+            items: [{ tierPoints: tier.points, lessonCount: data.lessonCount }],
             hasExtraPrepFee: existing.hasExtraPrepFee,
             receivedPoints: data.receivedPoints,
           });
@@ -845,10 +1110,59 @@ export class CourseOrderService implements OrderDeductionPort {
             [
               {
                 lineNo: 1,
-                priceTierId: tierId,
-                priceTierPoints: tierPoints,
+                priceTierId: tier.tierId,
+                priceTierPoints: tier.points,
                 lessonCount: data.lessonCount,
                 allocatedPoints: rowAllocations[0],
+              },
+            ],
+            client
+          );
+        } else {
+          // Group: expected points stay NULL; resolve the class fee tier for the item row.
+          nextExpectedPoints = null;
+          if (!existing.classId) {
+            throw new ApiError('Class not found', 404, 'CLASS_NOT_FOUND');
+          }
+          const groupClass = await this.classMapper.findById(existing.classId, client);
+          if (!groupClass) {
+            throw new ApiError('Class not found', 404, 'CLASS_NOT_FOUND');
+          }
+          const feePoints = groupClass.feePointsPerLesson;
+          if (!feePoints || feePoints <= 0) {
+            throw new ApiError(
+              'Group class has no price tier',
+              409,
+              'NO_PRICE_TIER_FOR_GROUP'
+            );
+          }
+          const tier = (await this.priceTierMapper.listAll(client)).find(
+            (candidate) => candidate.points === feePoints
+          );
+          if (!tier) {
+            throw new ApiError(
+              'Group class has no price tier',
+              409,
+              'NO_PRICE_TIER_FOR_GROUP'
+            );
+          }
+
+          // Validates lesson count and points distribution before the item rebuild.
+          fissionGroupSnapshots({
+            lessonCount: data.lessonCount,
+            receivedPoints: data.receivedPoints,
+          });
+
+          await this.courseOrderItemMapper.deleteByOrderId(orderId, client);
+          await this.courseOrderItemMapper.bulkInsert(
+            orderId,
+            [
+              {
+                lineNo: 1,
+                priceTierId: tier.id,
+                priceTierPoints: feePoints,
+                lessonCount: data.lessonCount,
+                allocatedPoints: data.receivedPoints,
               },
             ],
             client
@@ -865,9 +1179,10 @@ export class CourseOrderService implements OrderDeductionPort {
             totalLessons: data.lessonCount,
             expectedPoints: nextExpectedPoints,
             receivedPoints: data.receivedPoints,
-            intendedTeacherProfileId: nextTeacherId,
+            intendedTeacherProfileId:
+              existing.orderKind === 'ONE_ON_ONE' ? nextTeacherId : null,
             renewalTargetKey: nextRenewalTargetKey,
-            forceSubmitReason: data.forceReason ?? null,
+            forceSubmitReason: data.forceReason ?? existing.forceSubmitReason,
           },
           client
         );
@@ -887,9 +1202,32 @@ export class CourseOrderService implements OrderDeductionPort {
         throw new ApiError('Order version or state changed', 409, 'ORDER_STATE_CHANGED');
       }
 
+      let latest = updated;
+
+      if (scheduleChanged && overdueCancelAt) {
+        const boundaryUpdated = await this.courseOrderMapper.updateAutoRenewalBoundary(
+          orderId,
+          { overdueCancelAt, holdSkipReason: null },
+          client
+        );
+        if (boundaryUpdated) {
+          latest = boundaryUpdated;
+        }
+      }
+
+      if (existing.negotiationStatus === 'PENDING_MONITOR') {
+        const negotiationUpdated = await this.courseOrderMapper.markNegotiationHandled(
+          orderId,
+          client
+        );
+        if (negotiationUpdated) {
+          latest = negotiationUpdated;
+        }
+      }
+
       const diff = AuditHelper.computeFieldDiff(
         existing as unknown as Record<string, unknown>,
-        updated as unknown as Record<string, unknown>
+        latest as unknown as Record<string, unknown>
       );
 
       await this.auditLogMapper.append(
@@ -906,8 +1244,23 @@ export class CourseOrderService implements OrderDeductionPort {
         client
       );
 
-      return updated;
+      return { updated: latest, existingTargetKey: existing.renewalTargetKey };
     });
+
+    const { updated, existingTargetKey } = txResult;
+    await this.autoRenewalNotificationPort?.dispatchAfterCommit({
+      type: 'RENEWAL_UPDATED',
+      orderId,
+      targetKey: updated.renewalTargetKey ?? existingTargetKey ?? '',
+      kind: updated.orderKind,
+      holderAccountId: updated.holderAccountId,
+      parentAccountId: updated.parentAccountId,
+      classId: updated.classId,
+      cycleStart: updated.renewalCycleStart,
+      editVersion: updated.editVersion,
+    });
+
+    return updated;
   }
 
   /**
@@ -938,19 +1291,19 @@ export class CourseOrderService implements OrderDeductionPort {
       return refreshed;
     }
 
-    return this.runTx(async (client) => {
-      const order = await this.courseOrderMapper.findByIdForUpdate(orderId, client);
-      if (!order || order.orderKind !== 'ONE_ON_ONE') {
-        throw new ApiError('Order not found', 404, 'ORDER_NOT_FOUND');
-      }
-      if (order.parentAccountId !== actor.accountId) {
-        throw new ApiError('Forbidden', 403, 'FORBIDDEN_NOT_HOLDER');
-      }
-      if (order.status !== 'PENDING_CONFIRM') {
-        throw new ApiError('Order is no longer pending confirmation', 409, 'ORDER_STATE_CHANGED');
-      }
+    if (actionData.action === 'REQUEST_ADJUST') {
+      const adjusted = await this.runTx(async (client) => {
+        const order = await this.courseOrderMapper.findByIdForUpdate(orderId, client);
+        if (!order || order.orderKind !== 'ONE_ON_ONE') {
+          throw new ApiError('Order not found', 404, 'ORDER_NOT_FOUND');
+        }
+        if (order.parentAccountId !== actor.accountId) {
+          throw new ApiError('Forbidden', 403, 'FORBIDDEN_NOT_HOLDER');
+        }
+        if (order.status !== 'PENDING_CONFIRM') {
+          throw new ApiError('Order is no longer pending confirmation', 409, 'ORDER_STATE_CHANGED');
+        }
 
-      if (actionData.action === 'REQUEST_ADJUST') {
         const updated = await this.courseOrderMapper.updateNegotiation(
           orderId,
           'PENDING_MONITOR',
@@ -961,7 +1314,39 @@ export class CourseOrderService implements OrderDeductionPort {
         if (!updated) {
           throw new ApiError('Order state changed', 409, 'ORDER_STATE_CHANGED');
         }
-        return updated;
+        const teacherMonitorAccountId = await this.resolveTeacherMonitorAccountId(
+          updated.intendedTeacherProfileId,
+          client
+        );
+        return { updated, teacherMonitorAccountId };
+      });
+
+      await this.autoRenewalNotificationPort?.dispatchAfterCommit({
+        type: 'PARENT_REQUEST',
+        orderId,
+        targetKey: adjusted.updated.renewalTargetKey ?? '',
+        kind: 'ONE_ON_ONE',
+        holderAccountId: adjusted.updated.holderAccountId,
+        parentAccountId: adjusted.updated.parentAccountId,
+        classId: null,
+        cycleStart: adjusted.updated.renewalCycleStart,
+        eventVersion: adjusted.updated.updatedAt.getTime(),
+        teacherMonitorAccountId: adjusted.teacherMonitorAccountId,
+      });
+
+      return adjusted.updated;
+    }
+
+    return this.runTx(async (client) => {
+      const order = await this.courseOrderMapper.findByIdForUpdate(orderId, client);
+      if (!order || order.orderKind !== 'ONE_ON_ONE') {
+        throw new ApiError('Order not found', 404, 'ORDER_NOT_FOUND');
+      }
+      if (order.parentAccountId !== actor.accountId) {
+        throw new ApiError('Forbidden', 403, 'FORBIDDEN_NOT_HOLDER');
+      }
+      if (order.status !== 'PENDING_CONFIRM') {
+        throw new ApiError('Order is no longer pending confirmation', 409, 'ORDER_STATE_CHANGED');
       }
 
       // DECLINE_RENEWAL

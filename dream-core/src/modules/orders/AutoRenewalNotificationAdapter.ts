@@ -176,6 +176,28 @@ function buildCopy(event: AutoRenewalNotificationEvent, className: string | null
         actionLabelZh: '查看待办',
         actionLabelEn: 'View todo',
       };
+    case 'RENEWAL_UPDATED':
+      return {
+        titleZh: '续费单已更新',
+        titleEn: 'Renewal order updated',
+        summaryZh: `续费单 ${orderId} 已更新`,
+        summaryEn: `Renewal order ${orderId} updated.`,
+        bodyZh: `续费单 ${orderId} 已更新，请核对新排期与金额。`,
+        bodyEn: `Renewal order ${orderId} has been updated. Please review the new schedule and amount.`,
+        actionLabelZh: '查看续费单',
+        actionLabelEn: 'View renewal order',
+      };
+    case 'PARENT_REQUEST':
+      return {
+        titleZh: '家长提交续费调整诉求',
+        titleEn: 'Parent requested renewal adjustment',
+        summaryZh: `续费单 ${orderId} 收到家长调整诉求`,
+        summaryEn: `Parent adjustment request received for renewal order ${orderId}.`,
+        bodyZh: `续费单 ${orderId} 收到家长调整诉求，请及时处理。`,
+        bodyEn: `Renewal order ${orderId} received a parent adjustment request. Please handle it in time.`,
+        actionLabelZh: '查看续费单',
+        actionLabelEn: 'View renewal order',
+      };
     default:
       return {
         titleZh: '自动续费提醒',
@@ -388,6 +410,18 @@ export class AutoRenewalNotificationAdapter implements AutoRenewalNotificationPo
       case 'GROUP_RENEWAL_PAUSED':
         add(holderAccountId, 'MONITOR', false);
         break;
+      case 'RENEWAL_UPDATED':
+        if (event.kind === 'ONE_ON_ONE') {
+          add(parentAccountId, 'PARENT', true);
+          add(holderAccountId, 'MONITOR', false);
+        } else {
+          add(holderAccountId, 'MONITOR', false);
+        }
+        break;
+      case 'PARENT_REQUEST':
+        add(holderAccountId, 'MONITOR', false);
+        add(event.teacherMonitorAccountId ?? null, 'MONITOR', false);
+        break;
       default:
         break;
     }
@@ -410,6 +444,10 @@ export class AutoRenewalNotificationAdapter implements AutoRenewalNotificationPo
         return `RENEWAL_PROOF:${event.orderId}:${cycleAnchor}`;
       case 'OVERDUE_RELEASED':
         return `RENEWAL_OVERDUE:${event.orderId}:${cycleAnchor}`;
+      case 'RENEWAL_UPDATED':
+        return `RENEWAL_UPDATED:${event.orderId}:${cycleAnchor}:${event.editVersion ?? 0}`;
+      case 'PARENT_REQUEST':
+        return `RENEWAL_REQUEST:${event.orderId}:${cycleAnchor}:${event.eventVersion ?? 0}`;
       default:
         return `RENEWAL_SKIP:${event.targetKey}:${cycleAnchor}`;
     }

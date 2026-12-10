@@ -28,6 +28,7 @@ import {
   locateCycleWeekByOffset,
   resolveBatchCycleOffsetFromGrid,
   resolveBatchEntryCycle,
+  resolveCycleOffsetForDate,
 } from '../src/utils/schedulingStep2';
 
 jest.mock('../src/api/calendar', () => {
@@ -50,7 +51,10 @@ function makeMockWeekGrid(params: {
   weekInCycle?: number;
   cycleIndex?: number;
   openSlotsByWeekday?: Record<number, string[]>;
-  holdSlotsByWeekday?: Record<number, Array<{ slot: string; isGroupHold?: boolean }>>;
+  holdSlotsByWeekday?: Record<
+    number,
+    Array<{ slot: string; isGroupHold?: boolean; orderId?: string }>
+  >;
   resignationDate?: string | null;
   pendingPriceSchedule?: CalendarWeekGridDto['pendingPriceSchedule'];
   teacherMeta?: CalendarWeekGridDto['teacherMeta'];
@@ -74,6 +78,7 @@ function makeMockWeekGrid(params: {
           color: 'RENEWAL_HOLD',
           spanRows: 1,
           isGroupHold: Boolean(holdItem.isGroupHold),
+          orderId: holdItem.orderId,
         };
       } else if (openSet.has(hm)) {
         cells[hm] = {
@@ -253,6 +258,20 @@ describe('M3D Step 2 Teacher Calendar Scheduling Draft Mode', () => {
       ).toBe(2);
       // Falls back safely when grid is null
       expect(resolveBatchCycleOffsetFromGrid(null, 1, 0, w2Ms)).toBe(1);
+    });
+
+    it('resolveCycleOffsetForDate maps a renewal cycle start to the relative 28-day cycle', () => {
+      // Today 2026-12-09 (cycle 12): same-week Monday stays in offset 0.
+      const nowMs = Date.parse('2026-12-09T02:00:00Z');
+      expect(resolveCycleOffsetForDate('2026-12-07', nowMs)).toBe(0);
+      expect(resolveCycleOffsetForDate('2026-12-28', nowMs)).toBe(0);
+      // Crossing the cycle boundary into 2027-01-04 is offset 1.
+      expect(resolveCycleOffsetForDate('2027-01-04', nowMs)).toBe(1);
+      expect(resolveCycleOffsetForDate('2027-02-01', nowMs)).toBe(2);
+      // From late in week 4, the boundary math still lands on offset 1.
+      expect(
+        resolveCycleOffsetForDate('2027-01-04', Date.parse('2026-12-30T02:00:00Z'))
+      ).toBe(1);
     });
 
     it('strictly enforces tomorrow..+7d UTC+8 window for temp bookings', () => {
@@ -468,6 +487,200 @@ describe('M3D Step 2 Teacher Calendar Scheduling Draft Mode', () => {
       expect(checkCellBookable(grid, '2026-12-16', '10:00', false, false, '2026-12-07').ok).toBe(false);
       // Resignation date 2026-12-18 blocked
       expect(checkCellBookable(grid, '2026-12-18', '10:00', false, false, '2026-12-07').ok).toBe(false);
+    });
+
+    it('permits only the renewal order own HOLDs and blocks other orders HOLDs', () => {
+      const grid = makeMockWeekGrid({
+        weekStartDate: '2026-12-07',
+        holdSlotsByWeekday: {
+          1: [{ slot: '19:00', isGroupHold: false, orderId: 'ord_own' }],
+          2: [{ slot: '19:00', isGroupHold: false, orderId: 'ord_other' }],
+          3: [
+            { slot: '19:00', isGroupHold: true, orderId: 'ord_own' },
+            { slot: '19:30', isGroupHold: true, orderId: 'ord_own' },
+          ],
+          4: [
+            { slot: '19:00', isGroupHold: true, orderId: 'ord_other' },
+            { slot: '19:30', isGroupHold: true, orderId: 'ord_other' },
+          ],
+        },
+      });
+
+      // Own 1v1 HOLD is editable.
+      expect(
+        checkCellBookable(grid, '2026-12-07', '19:00', false, false, '2026-12-01', 'zh', 'ord_own')
+      ).toEqual({ ok: true });
+      // Another order's 1v1 HOLD is blocked in renewal mode.
+      expect(
+        checkCellBookable(grid, '2026-12-08', '19:00', false, false, '2026-12-01', 'zh', 'ord_own')
+      ).toEqual({ ok: false, reason: '该时段已被其他续费单预占' });
+      // Own group double HOLD is editable, the other order's is not.
+      expect(
+        checkCellBookable(grid, '2026-12-09', '19:00', true, false, '2026-12-01', 'zh', 'ord_own')
+      ).toEqual({ ok: true });
+      expect(
+        checkCellBookable(grid, '2026-12-10', '19:00', true, false, '2026-12-01', 'zh', 'ord_own')
+      ).toEqual({ ok: false, reason: '该时段已被其他续费单预占' });
+
+      // Without a renewal order id, legacy behavior still accepts 1v1 HOLDs.
+      expect(
+        checkCellBookable(grid, '2026-12-07', '19:00', false, false, '2026-12-01').ok
+      ).toBe(true);
+    });
+
+    it('marks an adjusted-week manual slot as conflict when it becomes another order HOLD', () => {
+      const g2 = makeMockWeekGrid({
+        weekStartDate: '2026-12-14',
+        holdSlotsByWeekday: {
+          2: [{ slot: '19:00', orderId: 'ord_other' }],
+        },
+      });
+
+      const result = computeFourWeekPlans({
+        templateSlots: [],
+        cycleGridsByWeek: { 2: g2 },
+        weekAdjusted: { 2: true, 3: false, 4: false },
+        weekManualSlots: {
+          2: [{ lessonDate: '2026-12-15', slotStartAt: '19:00' }],
+          3: [],
+          4: [],
+        },
+        isClass: false,
+        isBatchMode: true,
+        todayUtc8: '2026-12-01',
+        renewalOrderId: 'ord_own',
+      });
+
+      expect(result.plansByWeek[2].status).toBe('CONFLICT_PENDING');
+      expect(result.plansByWeek[2].slots).toEqual([]);
+      expect(result.plansByWeek[2].conflicts).toEqual([
+        {
+          lessonDate: '2026-12-15',
+          weekday: 2,
+          slotStartAt: '19:00',
+          reason: '该时段已被其他续费单预占',
+        },
+      ]);
+    });
+
+    it('preloads renewal HOLDs into a Week 1 template and adjusted later weeks', () => {
+      const today = getUtc8TodayIso();
+      const w1Mon = addDays(today, 8 - getWeekdayIso(today));
+      const w2Mon = addDays(w1Mon, 7);
+      const w3Mon = addDays(w1Mon, 14);
+      const w4Mon = addDays(w1Mon, 21);
+
+      const g1 = makeMockWeekGrid({
+        weekStartDate: w1Mon,
+        holdSlotsByWeekday: {
+          1: [{ slot: '18:00', orderId: 'ord_own' }],
+        },
+      });
+      const g2 = makeMockWeekGrid({
+        weekStartDate: w2Mon,
+        holdSlotsByWeekday: {
+          1: [{ slot: '18:00', orderId: 'ord_own' }],
+          2: [{ slot: '19:00', orderId: 'ord_own' }],
+        },
+      });
+      const g3 = makeMockWeekGrid({
+        weekStartDate: w3Mon,
+        holdSlotsByWeekday: {
+          1: [{ slot: '18:00', orderId: 'ord_own' }],
+        },
+      });
+      const g4 = makeMockWeekGrid({ weekStartDate: w4Mon });
+
+      const store = useCalendarStore();
+      store.startRenewalDraft({
+        orderId: 'ord_own',
+        orderKind: 'ONE_ON_ONE',
+        lessonCount: 8,
+        expectedEditVersion: 1,
+        teacherProfileId: 'tch_001',
+        studentProfileId: 'stu_001',
+        classId: null,
+        cycleStart: w1Mon,
+        permissions: {
+          canEditBilling: true,
+          canEditSchedule: true,
+          canChangeTeacher: true,
+        },
+      });
+      store.cycleGridsByWeek = { 1: g1, 2: g2, 3: g3, 4: g4 };
+
+      store.preloadRenewalHolds([
+        {
+          lessonDate: w1Mon,
+          slotStartAt: '18:00',
+          slotEndAt: '18:30',
+          weekIndex: 1,
+          weekday: 1,
+          startSlot: 36,
+          isGroupHold: false,
+        },
+        {
+          lessonDate: w2Mon,
+          slotStartAt: '18:00',
+          slotEndAt: '18:30',
+          weekIndex: 2,
+          weekday: 1,
+          startSlot: 36,
+          isGroupHold: false,
+        },
+        {
+          lessonDate: addDays(w2Mon, 1),
+          slotStartAt: '19:00',
+          slotEndAt: '19:30',
+          weekIndex: 2,
+          weekday: 2,
+          startSlot: 38,
+          isGroupHold: false,
+        },
+        {
+          lessonDate: w3Mon,
+          slotStartAt: '18:00',
+          slotEndAt: '18:30',
+          weekIndex: 3,
+          weekday: 1,
+          startSlot: 36,
+          isGroupHold: false,
+        },
+      ]);
+
+      expect(store.templateSlots).toEqual([{ weekday: 1, slotStartAt: '18:00' }]);
+      expect(store.weekAdjusted).toEqual({ 2: true, 3: false, 4: true });
+      expect(store.weekManualSlots[2]).toEqual([
+        { lessonDate: w2Mon, slotStartAt: '18:00' },
+        { lessonDate: addDays(w2Mon, 1), slotStartAt: '19:00' },
+      ]);
+      expect(store.weekManualSlots[3]).toEqual([]);
+      expect(store.weekManualSlots[4]).toEqual([]);
+      expect(store.draftSlotsByWeek[1]).toEqual([{ lessonDate: w1Mon, slotStartAt: '18:00' }]);
+      expect(store.draftSlotsByWeek[3]).toEqual([{ lessonDate: w3Mon, slotStartAt: '18:00' }]);
+
+      // Starting any normal draft clears a stale renewal context.
+      store.startDraft({ mode: 'TEMP_1V1' });
+      expect(store.renewalContext).toBeNull();
+
+      store.startRenewalDraft({
+        orderId: 'ord_own',
+        orderKind: 'ONE_ON_ONE',
+        lessonCount: 8,
+        expectedEditVersion: 1,
+        teacherProfileId: 'tch_001',
+        studentProfileId: 'stu_001',
+        classId: null,
+        cycleStart: w1Mon,
+        permissions: {
+          canEditBilling: true,
+          canEditSchedule: true,
+          canChangeTeacher: true,
+        },
+      });
+      // clearDraft removes the renewal context as well.
+      store.clearDraft();
+      expect(store.renewalContext).toBeNull();
     });
 
     it('projects student-occupied cells as conflicts in template, follow, and manual weeks', () => {
@@ -753,6 +966,45 @@ describe('M3D Step 2 Teacher Calendar Scheduling Draft Mode', () => {
       ).toEqual({ ok: true });
     });
 
+    it('caps renewal selections at the order lesson count and bypasses credit limits', () => {
+      // X=N is allowed.
+      expect(
+        canSelectAnotherBatchSlot({
+          mode: 'FIXED_4W',
+          totalSelectedCount: 3,
+          teacherTierCredits: 0,
+          groupUnscheduledCount: null,
+          renewalLessonCount: 4,
+        })
+      ).toEqual({ ok: true });
+
+      // X=N+1 is blocked by the renewal limit, not by credits.
+      expect(
+        canSelectAnotherBatchSlot({
+          mode: 'FIXED_4W',
+          totalSelectedCount: 4,
+          teacherTierCredits: 8,
+          groupUnscheduledCount: null,
+          renewalLessonCount: 4,
+        })
+      ).toEqual({
+        ok: false,
+        reasonKey: 'calendar.step2.renewalLimitError',
+        reasonParams: { need: 5, left: 4 },
+      });
+
+      // Credits are ignored once a renewal count exists.
+      expect(
+        canSelectAnotherBatchSlot({
+          mode: 'GROUP_4W',
+          totalSelectedCount: 2,
+          teacherTierCredits: null,
+          groupUnscheduledCount: 1,
+          renewalLessonCount: 4,
+        })
+      ).toEqual({ ok: true });
+    });
+
     it('accounts for a template click expanding to multiple weeks via slotsToAdd', () => {
       expect(
         canSelectAnotherBatchSlot({
@@ -944,6 +1196,81 @@ describe('M3D Step 2 Teacher Calendar Scheduling Draft Mode', () => {
           totalSelectedCount: 4,
         })
       ).toMatchObject({ canSubmit: true, reason: '' });
+    });
+
+    it('renewal mode bypasses credits, blocks X>N, and keeps ownership/proof/template guards', () => {
+      const base = {
+        mode: 'FIXED_4W' as const,
+        role: 'admin' as const,
+        teacherPriceTier: 16,
+        selectedStudent: makeStudent({ tiersByPrice: { '16': 0 }, totalUnscheduledCount: 0 }),
+        selectedClass: null,
+        templateSlotsCount: 1,
+        renewalLessonCount: 4,
+        renewalOrderId: 'ord_own',
+      };
+
+      // Credit balance is ignored in renewal mode.
+      expect(
+        evaluateStep2BlockingReason({ ...base, totalSelectedCount: 4 })
+      ).toMatchObject({ canSubmit: true, reason: '' });
+
+      // Selecting more than the order lesson count is blocked.
+      expect(
+        evaluateStep2BlockingReason({ ...base, totalSelectedCount: 5 })
+      ).toMatchObject({
+        canSubmit: false,
+        isWarning: true,
+        reason: '已选 5 节，超过订单购买节数 4 节',
+      });
+
+      // Teacher ownership still applies to a cross-monitor 1v1 fixed grid.
+      expect(
+        evaluateStep2BlockingReason({
+          ...base,
+          role: 'monitor',
+          myMonitorId: 'mon_002',
+          teacherMonitorId: 'mon_001',
+          totalSelectedCount: 4,
+        })
+      ).toMatchObject({ canSubmit: false, isWarning: true });
+
+      // Pending renewal proof still blocks.
+      expect(
+        evaluateStep2BlockingReason({
+          ...base,
+          totalSelectedCount: 4,
+          hasRenewalProofPending: true,
+        })
+      ).toMatchObject({ canSubmit: false, isWarning: true });
+
+      // Week 1 template is still required.
+      expect(
+        evaluateStep2BlockingReason({
+          ...base,
+          totalSelectedCount: 4,
+          templateSlotsCount: 0,
+        })
+      ).toMatchObject({ canSubmit: false });
+
+      // A renewal order id lifts the "select a student/class" precondition,
+      // because the order itself carries the target.
+      expect(
+        evaluateStep2BlockingReason({
+          ...base,
+          selectedStudent: null,
+          totalSelectedCount: 4,
+        })
+      ).toMatchObject({ canSubmit: true });
+
+      // English copy.
+      expect(
+        evaluateStep2BlockingReason({
+          ...base,
+          totalSelectedCount: 5,
+          locale: 'en',
+        }).reason
+      ).toBe('Selected 5 lesson(s), exceeding the order lesson count 4');
     });
 
     it('builds structured confirmation summary for batch and makeup modes', () => {

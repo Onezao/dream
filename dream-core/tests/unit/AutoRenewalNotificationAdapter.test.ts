@@ -515,6 +515,122 @@ describe('AutoRenewalNotificationAdapter', () => {
     expect(firstItems[0].dedupKey).not.toBe(secondItems[0].dedupKey);
   });
 
+  it('dispatches a 1v1 RENEWAL_UPDATED to parent (email) + holder with editVersion dedup', async () => {
+    const h = buildAdapter();
+    h.courseOrderMapper.findById.mockResolvedValue(makeOrder());
+
+    await h.adapter.dispatchAfterCommit(
+      makeEvent({ type: 'RENEWAL_UPDATED', editVersion: 3 })
+    );
+
+    const items = enqueuedItems(h);
+    expect(items).toHaveLength(2);
+    expect(items[0]).toMatchObject({
+      recipientAccountId: 'accParent001',
+      businessView: 'PARENT',
+      cardSurface: 'WARNING_YELLOW',
+      sendEmail: true,
+      dedupKey: 'RENEWAL_UPDATED:ord1:2026-02-02:3',
+    });
+    expect(items[1]).toMatchObject({
+      recipientAccountId: 'accHolder001',
+      businessView: 'MONITOR',
+      cardSurface: 'WARNING_YELLOW',
+      sendEmail: false,
+      dedupKey: 'RENEWAL_UPDATED:ord1:2026-02-02:3',
+    });
+  });
+
+  it('dispatches a group RENEWAL_UPDATED only to the holder and never resolves parents', async () => {
+    const h = buildAdapter();
+    h.courseOrderMapper.findById.mockResolvedValue(
+      makeOrder({
+        orderKind: 'GROUP',
+        studentProfileId: null,
+        parentAccountId: 'accParent001',
+        classId: 'cls000000001',
+      })
+    );
+    h.classMapper.findById.mockResolvedValue({
+      id: 'cls000000001',
+      name: 'Group A',
+      monitorProfileId: null,
+    });
+
+    await h.adapter.dispatchAfterCommit(
+      makeEvent({
+        type: 'RENEWAL_UPDATED',
+        orderId: 'ordGrp',
+        targetKey: 'grp:cls000000001',
+        kind: 'GROUP',
+        holderAccountId: 'accMon00001',
+        parentAccountId: 'accParent001',
+        classId: 'cls000000001',
+        editVersion: 1,
+      })
+    );
+
+    const items = enqueuedItems(h);
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({
+      recipientAccountId: 'accMon00001',
+      businessView: 'MONITOR',
+      sendEmail: false,
+      dedupKey: 'RENEWAL_UPDATED:ordGrp:2026-02-02:1',
+    });
+    expect(items.some((item) => item.businessView === 'PARENT')).toBe(false);
+    expect(h.studentProfileMapper.findById).not.toHaveBeenCalled();
+  });
+
+  it('dispatches PARENT_REQUEST to holder + teacher monitor without email and eventVersion dedup', async () => {
+    const h = buildAdapter();
+    h.courseOrderMapper.findById.mockResolvedValue(makeOrder());
+
+    await h.adapter.dispatchAfterCommit(
+      makeEvent({
+        type: 'PARENT_REQUEST',
+        holderAccountId: 'accHolder001',
+        parentAccountId: null,
+        teacherMonitorAccountId: 'accTeacherMon',
+        eventVersion: 1700000000000,
+      })
+    );
+
+    const items = enqueuedItems(h);
+    expect(items).toHaveLength(2);
+    expect(items[0]).toMatchObject({
+      recipientAccountId: 'accHolder001',
+      businessView: 'MONITOR',
+      cardSurface: 'WARNING_YELLOW',
+      sendEmail: false,
+      dedupKey: 'RENEWAL_REQUEST:ord1:2026-02-02:1700000000000',
+    });
+    expect(items[1]).toMatchObject({
+      recipientAccountId: 'accTeacherMon',
+      businessView: 'MONITOR',
+      cardSurface: 'WARNING_YELLOW',
+      sendEmail: false,
+      dedupKey: 'RENEWAL_REQUEST:ord1:2026-02-02:1700000000000',
+    });
+  });
+
+  it('dedupes the teacher monitor when it equals the holder for PARENT_REQUEST', async () => {
+    const h = buildAdapter();
+
+    await h.adapter.dispatchAfterCommit(
+      makeEvent({
+        type: 'PARENT_REQUEST',
+        holderAccountId: 'accHolder001',
+        teacherMonitorAccountId: 'accHolder001',
+        eventVersion: 1,
+      })
+    );
+
+    const items = enqueuedItems(h);
+    expect(items).toHaveLength(1);
+    expect(items[0].recipientAccountId).toBe('accHolder001');
+  });
+
   it('never emails a non-1v1 T24H_REMINDER (group invariant enforced in the adapter)', async () => {
     const h = buildAdapter();
     h.courseOrderMapper.findById.mockResolvedValue(

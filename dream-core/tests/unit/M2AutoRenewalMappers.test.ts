@@ -18,6 +18,8 @@ import {
   TeacherProfileMapper,
   TeacherProfileRecord,
   TeacherService,
+  TeacherSlotOccupancyMapper,
+  TeacherSlotOccupancyRow,
   TimeslotMapper,
   TimeslotRow,
 } from '../../src/index.js';
@@ -59,6 +61,29 @@ function makeOrderRow(overrides: Partial<CourseOrderRow> = {}): CourseOrderRow {
     business_remark: null,
     edit_version: 0,
     created_by: 'adm000000001',
+    created_at: now,
+    updated_at: now,
+    ...overrides,
+  };
+}
+
+function makeOccupancyRow(
+  overrides: Partial<TeacherSlotOccupancyRow> = {}
+): TeacherSlotOccupancyRow {
+  const now = new Date('2026-12-08T01:00:00Z');
+  return {
+    id: 'occ000000001',
+    teacher_id: 'tch000000001',
+    lesson_date: '2026-12-08',
+    slot_start_at: '09:30:00',
+    slot_end_at: '10:00:00',
+    lesson_start_at: now,
+    lesson_end_at: now,
+    occupancy_kind: 'RENEWAL_HOLD',
+    timeslot_id: null,
+    renewal_order_id: 'ord000000001',
+    hold_student_profile_id: 'stu000000001',
+    hold_class_id: null,
     created_at: now,
     updated_at: now,
     ...overrides,
@@ -644,6 +669,92 @@ describe('M2A Auto-Renewal Data Layer (DI White-Box)', () => {
       expect(sql).toContain("source = 'AUTO_RENEWAL'");
       expect(sql).toContain("status = 'PENDING_CONFIRM'");
       expect(query.mock.calls[0][1]).toEqual(['ord1', boundary, 'ZERO_FREE_WEEKS']);
+    });
+  });
+
+  describe('CourseOrderMapper.listByHolderOrTeacherMonitor', () => {
+    it('scopes the collaborator branch to pending auto-renewal orders while holder rows stay visible', async () => {
+      const mockDb = createMockDb([
+        makeOrderRow({ id: 'ord000000001', source: 'MANUAL' }),
+        makeOrderRow({ id: 'ord000000002', holder_account_id: 'mon000000002' }),
+      ]);
+      const mapper = new CourseOrderMapper(mockDb);
+
+      const records = await mapper.listByHolderOrTeacherMonitor(
+        'mon000000001',
+        'mpr000000001',
+        {
+          status: 'PENDING_CONFIRM',
+          studentProfileId: 'stu000000001',
+          orderKind: 'ONE_ON_ONE',
+          limit: 20,
+          offset: 5,
+        }
+      );
+
+      expect(records.map((record) => record.id)).toEqual([
+        'ord000000001',
+        'ord000000002',
+      ]);
+      const sql = mockDb.executeQuery.mock.calls[0][0] as string;
+      expect(sql).toContain('SELECT DISTINCT o.*');
+      expect(sql).toContain(
+        'LEFT JOIN dream.teacher_profiles t ON t.id = o.intended_teacher_profile_id'
+      );
+      expect(sql).toContain(
+        "(o.holder_account_id = $1 OR ($2::varchar IS NOT NULL AND t.monitor_profile_id = $2 AND o.source = 'AUTO_RENEWAL' AND o.status = 'PENDING_CONFIRM'))"
+      );
+      expect(sql).toContain('o.status = $3');
+      expect(sql).toContain('o.student_profile_id = $4');
+      expect(sql).toContain('o.order_kind = $5');
+      expect(sql).toContain('ORDER BY o.created_at DESC, o.id DESC');
+      expect(mockDb.executeQuery.mock.calls[0][1]).toEqual([
+        'mon000000001',
+        'mpr000000001',
+        'PENDING_CONFIRM',
+        'stu000000001',
+        'ONE_ON_ONE',
+        20,
+        5,
+      ]);
+    });
+
+    it('clamps paging and disables the collaborator branch when monitor id is null', async () => {
+      const mockDb = createMockDb([]);
+      const mapper = new CourseOrderMapper(mockDb);
+
+      await mapper.listByHolderOrTeacherMonitor('mon000000001', null, {
+        limit: 999,
+        offset: -5,
+      });
+
+      const sql = mockDb.executeQuery.mock.calls[0][0] as string;
+      expect(sql).toContain('$2::varchar IS NOT NULL');
+      expect(mockDb.executeQuery.mock.calls[0][1]).toEqual(['mon000000001', null, 200, 0]);
+    });
+  });
+
+  describe('TeacherSlotOccupancyMapper.listActiveHoldsByOrderId', () => {
+    it('lists RENEWAL_HOLD rows for an order in schedule order', async () => {
+      const mockDb = createMockDb([makeOccupancyRow()]);
+      const mapper = new TeacherSlotOccupancyMapper(mockDb);
+
+      const records = await mapper.listActiveHoldsByOrderId('ord000000001');
+
+      expect(records).toHaveLength(1);
+      expect(records[0]).toMatchObject({
+        lessonDate: '2026-12-08',
+        slotStartAt: '09:30',
+        slotEndAt: '10:00',
+        occupancyKind: 'RENEWAL_HOLD',
+        renewalOrderId: 'ord000000001',
+      });
+      const sql = mockDb.executeQuery.mock.calls[0][0] as string;
+      expect(sql).toContain('FROM dream.teacher_slot_occupancies');
+      expect(sql).toContain('renewal_order_id = $1');
+      expect(sql).toContain("occupancy_kind = 'RENEWAL_HOLD'");
+      expect(sql).toContain('ORDER BY lesson_date ASC, slot_start_at ASC');
+      expect(mockDb.executeQuery.mock.calls[0][1]).toEqual(['ord000000001']);
     });
   });
 

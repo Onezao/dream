@@ -289,6 +289,54 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
     return rows.map(mapRowToCourseOrderRecord);
   }
 
+  /**
+   * Lists orders visible to a monitor acting either as the funds holder or as the current
+   * monitor of a pending auto-renewal order's intended teacher. Collaborator visibility is
+   * scoped to `AUTO_RENEWAL` + `PENDING_CONFIRM`; manual orders stay holder/admin-only.
+   * `teacherMonitorProfileId = null` disables the collaborator branch.
+   */
+  async listByHolderOrTeacherMonitor(
+    holderAccountId: string,
+    teacherMonitorProfileId: string | null,
+    filter: CourseOrderListFilter = {},
+    client?: PoolClient
+  ): Promise<CourseOrderRecord[]> {
+    const conditions: string[] = [
+      '(o.holder_account_id = $1 OR ($2::varchar IS NOT NULL AND t.monitor_profile_id = $2 AND o.source = \'AUTO_RENEWAL\' AND o.status = \'PENDING_CONFIRM\'))',
+    ];
+    const params: unknown[] = [holderAccountId, teacherMonitorProfileId];
+    let paramIndex = 3;
+
+    if (filter.status !== undefined) {
+      conditions.push(`o.status = $${paramIndex++}`);
+      params.push(filter.status);
+    }
+    if (filter.studentProfileId !== undefined) {
+      conditions.push(`o.student_profile_id = $${paramIndex++}`);
+      params.push(filter.studentProfileId);
+    }
+    if (filter.orderKind !== undefined) {
+      conditions.push(`o.order_kind = $${paramIndex++}`);
+      params.push(filter.orderKind);
+    }
+
+    const limit = Math.min(Math.max(1, filter.limit ?? 50), 200);
+    const offset = Math.max(0, filter.offset ?? 0);
+    params.push(limit, offset);
+
+    const sql = `
+      SELECT DISTINCT o.*
+      FROM ${this.fullTableName} o
+      LEFT JOIN dream.teacher_profiles t ON t.id = o.intended_teacher_profile_id
+      WHERE ${conditions.join(' AND ')}
+      ORDER BY o.created_at DESC, o.id DESC
+      LIMIT $${paramIndex++} OFFSET $${paramIndex++};
+    `;
+
+    const rows = await this.executeQuery<CourseOrderRow>(sql, params, client);
+    return rows.map(mapRowToCourseOrderRecord);
+  }
+
   async markPaid(
     id: string,
     expectedEditVersion: number,
@@ -416,6 +464,27 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
       [id, negotiationStatus, JSON.stringify(tags), note],
       client
     );
+    return row ? mapRowToCourseOrderRecord(row) : null;
+  }
+
+  /**
+   * Marks a `PENDING_MONITOR` negotiation as `HANDLED` on a pending auto-renewal order.
+   * Negotiation tags and note are intentionally left untouched.
+   */
+  async markNegotiationHandled(
+    orderId: string,
+    client: PoolClient
+  ): Promise<CourseOrderRecord | null> {
+    const sql = `
+      UPDATE ${this.fullTableName}
+      SET negotiation_status = 'HANDLED',
+          updated_at = NOW()
+      WHERE id = $1
+        AND negotiation_status = 'PENDING_MONITOR'
+        AND status = 'PENDING_CONFIRM'
+      RETURNING *;
+    `;
+    const row = await this.executeQuerySingle<CourseOrderRow>(sql, [orderId], client);
     return row ? mapRowToCourseOrderRecord(row) : null;
   }
 

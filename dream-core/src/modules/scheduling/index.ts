@@ -7,3 +7,4 @@ export * from './ClassScheduleService.js';
 export * from './SlotOverrideService.js';
 export * from './ScheduleHoldService.js';
 export * from './SchedulingEngineService.js';
+export * from './StudentScheduleConflictChecker.js';

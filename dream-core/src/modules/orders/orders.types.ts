@@ -594,7 +594,9 @@ export interface AutoRenewalNotificationEvent {
     | 'PROOF_PENDING_URGENT'
     | 'GROUP_RENEWAL_PAUSED'
     | 'T24H_REMINDER'
-    | 'GROUP_T48H_REMINDER';
+    | 'GROUP_T48H_REMINDER'
+    | 'RENEWAL_UPDATED'
+    | 'PARENT_REQUEST';
   orderId?: string;
   targetKey: string;
   kind: 'ONE_ON_ONE' | 'GROUP';
@@ -604,8 +606,17 @@ export interface AutoRenewalNotificationEvent {
   reason?: string;
   overdueCancelAt?: Date | null;
   cycleStart?: string | null;
+  editVersion?: number;
+  eventVersion?: number;
+  teacherMonitorAccountId?: string | null;
 }
 
 export interface AutoRenewalNotificationPort {
   dispatchAfterCommit(event: AutoRenewalNotificationEvent): Promise<void>;
+}
+
+export interface OrderEditPermissions {
+  canEditBilling: boolean;
+  canEditSchedule: boolean;
+  canChangeTeacher: boolean;
 }

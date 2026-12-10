@@ -11,7 +11,10 @@ import {
   CreditDeductionOrderSliceMapper,
   CreditDeductionService,
   EntityStateLogMapper,
+  MonitorProfileMapper,
+  TeacherSlotOccupancyMapper,
   TimeslotMapper,
+  TimeSlotClock,
   type AddOrderProofsInput,
   type CancelOrderInput,
   type CourseOrderRecord,
@@ -19,10 +22,12 @@ import {
   type CreateGroupOrderInput,
   type CreateOneOnOneOrderInput,
   type OrderActorContext,
+  type OrderEditPermissions,
   type OrderKind,
   type OrderStatus,
   type ParentRenewalActionInput,
   type ReallocateCreditsInput,
+  type TeacherSlotOccupancyRecord,
   type UpdateAutoRenewalOrderInput,
 } from '@topeetop/dream-core';
 import type { AuthUser } from '../middlewares/auth.middleware.js';
@@ -36,6 +41,8 @@ export interface OrdersControllerDeps {
   timeslotMapper?: TimeslotMapper;
   entityStateLogMapper?: EntityStateLogMapper;
   deductionSliceMapper?: CreditDeductionOrderSliceMapper;
+  teacherSlotOccupancyMapper?: TeacherSlotOccupancyMapper;
+  monitorProfileMapper?: MonitorProfileMapper;
 }
 
 export interface ListOrdersQuery {
@@ -52,6 +59,54 @@ export interface SyncDeductionsQuery {
   cursorId?: string;
   limit?: number;
   studentProfileId?: string;
+}
+
+export interface RenewalHoldDto {
+  lessonDate: string;
+  slotStartAt: string;
+  slotEndAt: string;
+  weekIndex: number;
+  weekday: number;
+  startSlot: number;
+  isGroupHold: boolean;
+}
+
+const MS_PER_DAY = 86_400_000;
+
+function toUtcDayMs(dateStr: string): number {
+  const [year, month, day] = dateStr.split('-').map(Number);
+  return Date.UTC(year, month - 1, day);
+}
+
+function resolveRenewalWeekIndex(
+  lessonDate: string,
+  renewalCycleStart: string | null
+): number {
+  if (!renewalCycleStart) {
+    return 0;
+  }
+  const days = Math.round((toUtcDayMs(lessonDate) - toUtcDayMs(renewalCycleStart)) / MS_PER_DAY);
+  return Math.floor(days / 7) + 1;
+}
+
+function resolveIsoWeekday(lessonDate: string): number {
+  const weekday = new Date(toUtcDayMs(lessonDate)).getUTCDay();
+  return weekday === 0 ? 7 : weekday;
+}
+
+export function mapRenewalHoldToDto(
+  hold: TeacherSlotOccupancyRecord,
+  renewalCycleStart: string | null
+): RenewalHoldDto {
+  return {
+    lessonDate: hold.lessonDate,
+    slotStartAt: hold.slotStartAt,
+    slotEndAt: hold.slotEndAt,
+    weekIndex: resolveRenewalWeekIndex(hold.lessonDate, renewalCycleStart),
+    weekday: resolveIsoWeekday(hold.lessonDate),
+    startSlot: TimeSlotClock.hmToSlotIndex(hold.slotStartAt),
+    isGroupHold: hold.holdClassId !== null,
+  };
 }
 
 function sanitizeOrderForParent(order: CourseOrderRecord): CourseOrderRecord {
@@ -73,6 +128,8 @@ export class OrdersController {
   private readonly timeslotMapper: TimeslotMapper;
   private readonly entityStateLogMapper: EntityStateLogMapper;
   private readonly deductionSliceMapper: CreditDeductionOrderSliceMapper;
+  private readonly teacherSlotOccupancyMapper: TeacherSlotOccupancyMapper;
+  private readonly monitorProfileMapper: MonitorProfileMapper;
 
   constructor(deps: OrdersControllerDeps = {}) {
     this.courseOrderService = deps.courseOrderService ?? new CourseOrderService();
@@ -84,6 +141,9 @@ export class OrdersController {
     this.entityStateLogMapper = deps.entityStateLogMapper ?? new EntityStateLogMapper();
     this.deductionSliceMapper =
       deps.deductionSliceMapper ?? new CreditDeductionOrderSliceMapper();
+    this.teacherSlotOccupancyMapper =
+      deps.teacherSlotOccupancyMapper ?? new TeacherSlotOccupancyMapper();
+    this.monitorProfileMapper = deps.monitorProfileMapper ?? new MonitorProfileMapper();
   }
 
   private getAuthenticatedAccountId(request: FastifyRequest): string {
@@ -176,14 +236,33 @@ export class OrdersController {
       });
     }
 
-    const holderFilter =
-      actor.role === 'MONITOR' ? actor.accountId : query.holderAccountId;
+    if (actor.role === 'MONITOR') {
+      const monitorProfile = await this.monitorProfileMapper.findByAccountId(actor.accountId);
+      const items = await this.courseOrderMapper.listByHolderOrTeacherMonitor(
+        actor.accountId,
+        monitorProfile?.id ?? null,
+        {
+          status: query.status,
+          orderKind: query.orderKind,
+          studentProfileId: query.studentProfileId,
+          limit,
+          offset,
+        }
+      );
+      return reply.status(200).send({
+        data: {
+          items,
+          limit,
+          offset,
+        },
+      });
+    }
 
     const items = await this.courseOrderMapper.listByFilter({
       status: query.status,
       orderKind: query.orderKind,
       studentProfileId: query.studentProfileId,
-      holderAccountId: holderFilter,
+      holderAccountId: query.holderAccountId,
       limit,
       offset,
     });
@@ -210,17 +289,30 @@ export class OrdersController {
       if (order.orderKind !== 'ONE_ON_ONE' || order.parentAccountId !== actor.accountId) {
         throw new ApiError('Order not found', 404, 'ORDER_NOT_FOUND');
       }
-    } else if (actor.role === 'MONITOR' && order.holderAccountId !== actor.accountId) {
+    }
+
+    const permissions = await this.courseOrderService.getOrderEditPermissions(actor, order);
+    if (
+      actor.role === 'MONITOR' &&
+      order.holderAccountId !== actor.accountId &&
+      !(
+        order.source === 'AUTO_RENEWAL' &&
+        order.status === 'PENDING_CONFIRM' &&
+        permissions.canEditSchedule
+      )
+    ) {
       throw new ApiError('Not authorized to view this order', 403, 'FORBIDDEN_NOT_HOLDER');
     }
 
-    const [items, proofs, timeslots, stateLogs, deductionSlices] = await Promise.all([
-      this.courseOrderItemMapper.listByOrderId(id),
-      this.courseOrderProofMapper.listByOrderId(id),
-      this.timeslotMapper.listByOrderId(id),
-      this.entityStateLogMapper.listByEntity('COURSE_ORDER', id),
-      this.deductionSliceMapper.listByOrderId(id),
-    ]);
+    const [items, proofs, timeslots, stateLogs, deductionSlices, renewalHoldRecords] =
+      await Promise.all([
+        this.courseOrderItemMapper.listByOrderId(id),
+        this.courseOrderProofMapper.listByOrderId(id),
+        this.timeslotMapper.listByOrderId(id),
+        this.entityStateLogMapper.listByEntity('COURSE_ORDER', id),
+        this.deductionSliceMapper.listByOrderId(id),
+        this.teacherSlotOccupancyMapper.listActiveHoldsByOrderId(id),
+      ]);
 
     return reply.status(200).send({
       data: {
@@ -230,6 +322,10 @@ export class OrdersController {
         timeslots,
         stateLogs,
         deductionSlices,
+        renewalHolds: renewalHoldRecords.map((hold) =>
+          mapRenewalHoldToDto(hold, order.renewalCycleStart)
+        ),
+        permissions,
       },
     });
   };

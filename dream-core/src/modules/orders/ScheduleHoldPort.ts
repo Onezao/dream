@@ -36,6 +36,19 @@ export interface ScheduleHoldPort {
   isReady(): boolean;
   hasActiveHolds(client: PoolClient, orderId: string): Promise<boolean>;
   reserveHolds(client: PoolClient, params: ReserveHoldsParams): Promise<ReserveHoldsResult>;
+  swapHolds(
+    client: PoolClient,
+    params: {
+      orderId: string;
+      slotKind: 'ONE_ON_ONE' | 'GROUP';
+      teacherId: string;
+      studentProfileId?: string | null;
+      classId?: string | null;
+      nextCycleStartUtc8: string;
+      slots: Array<{ weekday: number; startSlot: number; weekIndex?: number }>;
+      reason: string;
+    }
+  ): Promise<ReserveHoldsResult>;
   releaseHolds(client: PoolClient, orderId: string, reason: string): Promise<number>;
   convertHoldsToScheduled(
     client: PoolClient,
@@ -58,6 +71,22 @@ export class FailClosedScheduleHoldStub implements ScheduleHoldPort {
   async reserveHolds(
     _client: PoolClient,
     _params: ReserveHoldsParams
+  ): Promise<ReserveHoldsResult> {
+    throw new ApiError('Schedule hold port is not ready', 503, 'GUARD_NOT_READY');
+  }
+
+  async swapHolds(
+    _client: PoolClient,
+    _params: {
+      orderId: string;
+      slotKind: 'ONE_ON_ONE' | 'GROUP';
+      teacherId: string;
+      studentProfileId?: string | null;
+      classId?: string | null;
+      nextCycleStartUtc8: string;
+      slots: Array<{ weekday: number; startSlot: number; weekIndex?: number }>;
+      reason: string;
+    }
   ): Promise<ReserveHoldsResult> {
     throw new ApiError('Schedule hold port is not ready', 503, 'GUARD_NOT_READY');
   }

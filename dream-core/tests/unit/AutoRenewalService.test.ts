@@ -183,6 +183,84 @@ describe('AutoRenewalService (Unit Tests)', () => {
       expect(result.lessonCount).toBe(8);
     });
 
+    it.each([
+      {
+        name: 'keeps a 4/4 and a 3/4 slot together',
+        kind: 'ONE_ON_ONE' as const,
+        lessons: [
+          ...oneOnOne(['2026-01-06', '2026-01-13', '2026-01-20', '2026-01-27'], '09:00'),
+          ...oneOnOne(['2026-01-08', '2026-01-15', '2026-01-22'], '15:00'),
+        ],
+        expectedSlots: [
+          { weekday: 2, slotStartAt: '09:00', weekIndexes: [1, 2, 3, 4] },
+          { weekday: 4, slotStartAt: '15:00', weekIndexes: [1, 2, 3] },
+        ],
+        weeklySlotCount: 2,
+        lessonCount: 8,
+      },
+      {
+        name: 'keeps 4/4, 3/4 and 2/4 slots together',
+        kind: 'ONE_ON_ONE' as const,
+        lessons: [
+          ...oneOnOne(['2026-01-06', '2026-01-13', '2026-01-20', '2026-01-27'], '09:00'),
+          ...oneOnOne(['2026-01-08', '2026-01-15', '2026-01-22'], '15:00'),
+          ...oneOnOne(['2026-01-24', '2026-01-31'], '11:00'),
+        ],
+        expectedSlots: [
+          { weekday: 2, slotStartAt: '09:00', weekIndexes: [1, 2, 3, 4] },
+          { weekday: 4, slotStartAt: '15:00', weekIndexes: [1, 2, 3] },
+          { weekday: 6, slotStartAt: '11:00', weekIndexes: [3, 4] },
+        ],
+        weeklySlotCount: 3,
+        lessonCount: 12,
+      },
+      {
+        name: 'drops a one-week flake next to a 4/4 slot',
+        kind: 'ONE_ON_ONE' as const,
+        lessons: [
+          ...oneOnOne(['2026-01-06', '2026-01-13', '2026-01-20', '2026-01-27'], '09:00'),
+          lesson('2026-01-15', '15:00'),
+        ],
+        expectedSlots: [
+          { weekday: 2, slotStartAt: '09:00', weekIndexes: [1, 2, 3, 4] },
+        ],
+        weeklySlotCount: 1,
+        lessonCount: 4,
+      },
+      {
+        name: 'keeps a 4/4 and a 3/4 group slot together',
+        kind: 'GROUP' as const,
+        lessons: [
+          ...oneOnOne(
+            ['2026-01-06', '2026-01-13', '2026-01-20', '2026-01-27'],
+            '09:00',
+            { slotKind: 'GROUP' }
+          ),
+          ...oneOnOne(['2026-01-08', '2026-01-15', '2026-01-22'], '15:00', {
+            slotKind: 'GROUP',
+          }),
+        ],
+        expectedSlots: [
+          { weekday: 2, slotStartAt: '09:00', weekIndexes: [1, 2, 3, 4] },
+          { weekday: 4, slotStartAt: '15:00', weekIndexes: [1, 2, 3] },
+        ],
+        weeklySlotCount: 2,
+        lessonCount: 8,
+      },
+    ])('$name', ({ kind, lessons, expectedSlots, weeklySlotCount, lessonCount }) => {
+      const result = extractNextCycleSlots({
+        kind,
+        cycleStartDate: CYCLE_START,
+        lessons,
+      });
+
+      expect(result.stopped).toBe(false);
+      expect(result.basisWeek).toBeNull();
+      expect(result.slots).toEqual(expectedSlots);
+      expect(result.weeklySlotCount).toBe(weeklySlotCount);
+      expect(result.lessonCount).toBe(lessonCount);
+    });
+
     it('falls back to week 4 when no slot repeats, keeping distinct slots of that week', () => {
       const result = extractNextCycleSlots({
         kind: 'ONE_ON_ONE',

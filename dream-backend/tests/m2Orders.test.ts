@@ -12,10 +12,13 @@ import {
   CreditDeductionService,
   EntityStateLogMapper,
   IdentityContextService,
+  MonitorProfileMapper,
+  TeacherSlotOccupancyMapper,
   TimeslotMapper,
   type CourseOrderRecord,
   type CreditDeductionRecord,
   type RoleResolutionSnapshot,
+  type TeacherSlotOccupancyRecord,
 } from '@topeetop/dream-core';
 import { buildApp } from '../src/app.js';
 import { resetConfigCache } from '../src/config/env.config.js';
@@ -53,6 +56,29 @@ function createSampleOrder(overrides: Partial<CourseOrderRecord> = {}): CourseOr
     createdBy: 'acc_mon_1',
     createdAt: now,
     updatedAt: now,
+    ...overrides,
+  };
+}
+
+function createSampleHold(
+  overrides: Partial<TeacherSlotOccupancyRecord> = {}
+): TeacherSlotOccupancyRecord {
+  const start = new Date('2026-12-08T01:00:00.000Z');
+  return {
+    id: 'occ_00000001',
+    teacherId: 'tch_00000001',
+    lessonDate: '2026-12-08',
+    slotStartAt: '09:30',
+    slotEndAt: '10:00',
+    lessonStartAt: start,
+    lessonEndAt: new Date('2026-12-08T01:30:00.000Z'),
+    occupancyKind: 'RENEWAL_HOLD',
+    timeslotId: null,
+    renewalOrderId: 'ord_00000001',
+    holdStudentProfileId: 'stu_00000001',
+    holdClassId: null,
+    createdAt: start,
+    updatedAt: start,
     ...overrides,
   };
 }
@@ -97,6 +123,7 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
       | 'reallocateCredits'
       | 'searchStudentCandidates'
       | 'getStudentOrderVerificationSummary'
+      | 'getOrderEditPermissions'
     >
   >;
   let mockCreditDeductionService: jest.Mocked<
@@ -107,7 +134,9 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
       | 'syncDeductions'
     >
   >;
-  let mockCourseOrderMapper: jest.Mocked<Pick<CourseOrderMapper, 'listByFilter' | 'findById'>>;
+  let mockCourseOrderMapper: jest.Mocked<
+    Pick<CourseOrderMapper, 'listByFilter' | 'findById' | 'listByHolderOrTeacherMonitor'>
+  >;
   let mockCourseOrderItemMapper: jest.Mocked<Pick<CourseOrderItemMapper, 'listByOrderId'>>;
   let mockCourseOrderProofMapper: jest.Mocked<Pick<CourseOrderProofMapper, 'listByOrderId'>>;
   let mockTimeslotMapper: jest.Mocked<Pick<TimeslotMapper, 'listByOrderId'>>;
@@ -115,6 +144,10 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
   let mockDeductionSliceMapper: jest.Mocked<
     Pick<CreditDeductionOrderSliceMapper, 'listByOrderId'>
   >;
+  let mockTeacherSlotOccupancyMapper: jest.Mocked<
+    Pick<TeacherSlotOccupancyMapper, 'listActiveHoldsByOrderId'>
+  >;
+  let mockMonitorProfileMapper: jest.Mocked<Pick<MonitorProfileMapper, 'findByAccountId'>>;
 
   beforeAll(async () => {
     process.env.CONFIG_PATH = '/dev/null';
@@ -177,6 +210,7 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
       reallocateCredits: jest.fn(),
       searchStudentCandidates: jest.fn(),
       getStudentOrderVerificationSummary: jest.fn(),
+      getOrderEditPermissions: jest.fn(),
     };
 
     mockCreditDeductionService = {
@@ -188,12 +222,17 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
     mockCourseOrderMapper = {
       listByFilter: jest.fn(),
       findById: jest.fn(),
+      listByHolderOrTeacherMonitor: jest.fn(),
     };
     mockCourseOrderItemMapper = { listByOrderId: jest.fn().mockResolvedValue([]) };
     mockCourseOrderProofMapper = { listByOrderId: jest.fn().mockResolvedValue([]) };
     mockTimeslotMapper = { listByOrderId: jest.fn().mockResolvedValue([]) };
     mockEntityStateLogMapper = { listByEntity: jest.fn().mockResolvedValue([]) };
     mockDeductionSliceMapper = { listByOrderId: jest.fn().mockResolvedValue([]) };
+    mockTeacherSlotOccupancyMapper = {
+      listActiveHoldsByOrderId: jest.fn().mockResolvedValue([]),
+    };
+    mockMonitorProfileMapper = { findByAccountId: jest.fn().mockResolvedValue(null) };
 
     app = await buildApp({
       skipDbInit: true,
@@ -209,6 +248,9 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
       entityStateLogMapper: mockEntityStateLogMapper as unknown as EntityStateLogMapper,
       deductionSliceMapper:
         mockDeductionSliceMapper as unknown as CreditDeductionOrderSliceMapper,
+      teacherSlotOccupancyMapper:
+        mockTeacherSlotOccupancyMapper as unknown as TeacherSlotOccupancyMapper,
+      monitorProfileMapper: mockMonitorProfileMapper as unknown as MonitorProfileMapper,
     });
     await app.ready();
   });
@@ -225,6 +267,13 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
     mockTimeslotMapper.listByOrderId.mockResolvedValue([]);
     mockEntityStateLogMapper.listByEntity.mockResolvedValue([]);
     mockDeductionSliceMapper.listByOrderId.mockResolvedValue([]);
+    mockTeacherSlotOccupancyMapper.listActiveHoldsByOrderId.mockResolvedValue([]);
+    mockMonitorProfileMapper.findByAccountId.mockResolvedValue(null);
+    mockCourseOrderService.getOrderEditPermissions.mockResolvedValue({
+      canEditBilling: false,
+      canEditSchedule: false,
+      canChangeTeacher: false,
+    });
   });
 
   afterAll(async () => {
@@ -666,5 +715,253 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
         role: 'MONITOR',
       }
     );
+  });
+
+  it('returns renewal HOLDs and entitlements on holder order detail', async () => {
+    mockCourseOrderMapper.findById.mockResolvedValue(
+      createSampleOrder({ renewalCycleStart: '2026-12-01' })
+    );
+    mockCourseOrderService.getOrderEditPermissions.mockResolvedValue({
+      canEditBilling: true,
+      canEditSchedule: true,
+      canChangeTeacher: true,
+    });
+    mockTeacherSlotOccupancyMapper.listActiveHoldsByOrderId.mockResolvedValue([
+      createSampleHold(),
+      createSampleHold({
+        id: 'occ_00000002',
+        lessonDate: '2026-12-15',
+        slotStartAt: '10:00',
+        slotEndAt: '10:30',
+        holdClassId: 'cls_00000001',
+      }),
+    ]);
+
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/orders/ord_00000001',
+      headers: {
+        authorization: 'Bearer mock-monitor-token',
+        'x-account-id': 'acc_mon_1',
+        'x-roles': 'monitor',
+      },
+    });
+
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body.data.permissions).toEqual({
+      canEditBilling: true,
+      canEditSchedule: true,
+      canChangeTeacher: true,
+    });
+    expect(body.data.renewalHolds).toHaveLength(2);
+    expect(body.data.renewalHolds[0]).toEqual({
+      lessonDate: '2026-12-08',
+      slotStartAt: '09:30',
+      slotEndAt: '10:00',
+      weekIndex: 2,
+      weekday: 2,
+      startSlot: 19,
+      isGroupHold: false,
+    });
+    expect(body.data.renewalHolds[1]).toEqual({
+      lessonDate: '2026-12-15',
+      slotStartAt: '10:00',
+      slotEndAt: '10:30',
+      weekIndex: 3,
+      weekday: 2,
+      startSlot: 20,
+      isGroupHold: true,
+    });
+    expect(mockTeacherSlotOccupancyMapper.listActiveHoldsByOrderId).toHaveBeenCalledWith(
+      'ord_00000001'
+    );
+  });
+
+  it('lets the intended teacher current monitor view a pending auto-renewal detail with schedule-only rights', async () => {
+    mockCourseOrderMapper.findById.mockResolvedValue(
+      createSampleOrder({
+        holderAccountId: 'acc_mon_other',
+        source: 'AUTO_RENEWAL',
+        status: 'PENDING_CONFIRM',
+        intendedTeacherProfileId: 'tch_00000001',
+        renewalCycleStart: '2026-12-01',
+      })
+    );
+    mockCourseOrderService.getOrderEditPermissions.mockResolvedValue({
+      canEditBilling: false,
+      canEditSchedule: true,
+      canChangeTeacher: true,
+    });
+
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/orders/ord_00000001',
+      headers: {
+        authorization: 'Bearer mock-monitor-token',
+        'x-account-id': 'acc_mon_1',
+        'x-roles': 'monitor',
+      },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data.permissions).toEqual({
+      canEditBilling: false,
+      canEditSchedule: true,
+      canChangeTeacher: true,
+    });
+  });
+
+  it('rejects collaborator visibility on a manual order even for the intended teacher monitor', async () => {
+    mockCourseOrderMapper.findById.mockResolvedValue(
+      createSampleOrder({
+        holderAccountId: 'acc_mon_other',
+        source: 'MANUAL',
+        status: 'PENDING_CONFIRM',
+        intendedTeacherProfileId: 'tch_00000001',
+      })
+    );
+    mockCourseOrderService.getOrderEditPermissions.mockResolvedValue({
+      canEditBilling: false,
+      canEditSchedule: true,
+      canChangeTeacher: true,
+    });
+
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/orders/ord_00000001',
+      headers: {
+        authorization: 'Bearer mock-monitor-token',
+        'x-account-id': 'acc_mon_1',
+        'x-roles': 'monitor',
+      },
+    });
+
+    expect(res.statusCode).toBe(403);
+    expect(res.json().code).toBe('FORBIDDEN_NOT_HOLDER');
+  });
+
+  it('rejects an unrelated monitor even when they may change the teacher', async () => {
+    mockCourseOrderMapper.findById.mockResolvedValue(
+      createSampleOrder({
+        holderAccountId: 'acc_mon_other',
+        source: 'AUTO_RENEWAL',
+        status: 'PENDING_CONFIRM',
+      })
+    );
+    mockCourseOrderService.getOrderEditPermissions.mockResolvedValue({
+      canEditBilling: false,
+      canEditSchedule: false,
+      canChangeTeacher: true,
+    });
+
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/orders/ord_00000001',
+      headers: {
+        authorization: 'Bearer mock-monitor-token',
+        'x-account-id': 'acc_mon_1',
+        'x-roles': 'monitor',
+      },
+    });
+
+    expect(res.statusCode).toBe(403);
+    expect(res.json().code).toBe('FORBIDDEN_NOT_HOLDER');
+  });
+
+  it('lists holder and collaborator orders for a monitor without duplicates', async () => {
+    mockMonitorProfileMapper.findByAccountId.mockResolvedValue({ id: 'mon_1' } as never);
+    mockCourseOrderMapper.listByHolderOrTeacherMonitor.mockResolvedValue([
+      createSampleOrder({
+        id: 'ord_holder_manual',
+        source: 'MANUAL',
+        status: 'PENDING_CONFIRM',
+        holderAccountId: 'acc_mon_1',
+      }),
+      createSampleOrder({
+        id: 'ord_collab_renewal',
+        source: 'AUTO_RENEWAL',
+        status: 'PENDING_CONFIRM',
+        holderAccountId: 'acc_mon_other',
+      }),
+    ]);
+
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/orders?status=PENDING_CONFIRM&limit=10&offset=0',
+      headers: {
+        authorization: 'Bearer mock-monitor-token',
+        'x-account-id': 'acc_mon_1',
+        'x-roles': 'monitor',
+      },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(mockMonitorProfileMapper.findByAccountId).toHaveBeenCalledWith('acc_mon_1');
+    expect(mockCourseOrderMapper.listByHolderOrTeacherMonitor).toHaveBeenCalledWith(
+      'acc_mon_1',
+      'mon_1',
+      expect.objectContaining({
+        status: 'PENDING_CONFIRM',
+        limit: 10,
+        offset: 0,
+      })
+    );
+    const ids = res.json().data.items.map((item: { id: string }) => item.id);
+    expect(ids).toEqual(['ord_holder_manual', 'ord_collab_renewal']);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(mockCourseOrderMapper.listByFilter).not.toHaveBeenCalled();
+  });
+
+  it('keeps parent order detail restricted and sanitized', async () => {
+    mockCourseOrderMapper.findById.mockResolvedValue(
+      createSampleOrder({ forceSubmitReason: 'Secret reason' })
+    );
+
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/orders/ord_00000001',
+      headers: {
+        authorization: 'Bearer mock-parent-token',
+        'x-account-id': 'acc_parent_1',
+        'x-roles': 'parent',
+      },
+    });
+
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body.data.order.forceSubmitReason).toBeNull();
+    expect(body.data.permissions).toEqual({
+      canEditBilling: false,
+      canEditSchedule: false,
+      canChangeTeacher: false,
+    });
+    expect(mockCourseOrderMapper.listByHolderOrTeacherMonitor).not.toHaveBeenCalled();
+  });
+
+  it('grants admin order detail all permissions', async () => {
+    mockCourseOrderMapper.findById.mockResolvedValue(createSampleOrder());
+    mockCourseOrderService.getOrderEditPermissions.mockResolvedValue({
+      canEditBilling: true,
+      canEditSchedule: true,
+      canChangeTeacher: true,
+    });
+
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/orders/ord_00000001',
+      headers: {
+        authorization: 'Bearer mock-admin-token',
+        'x-account-id': 'acc_admin_master',
+        'x-roles': 'admin',
+      },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data.permissions).toEqual({
+      canEditBilling: true,
+      canEditSchedule: true,
+      canChangeTeacher: true,
+    });
   });
 });

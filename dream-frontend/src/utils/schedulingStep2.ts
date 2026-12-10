@@ -110,6 +110,20 @@ export function resolveBatchEntryCycle(
   return { cycleOffset: located.cycleOffset, weekIndex: 1 };
 }
 
+/**
+ * Resolves a target date's 28-day cycle offset relative to the cycle containing
+ * "today" in UTC+8. Renewal reschedules start from the order's renewal cycle.
+ */
+export function resolveCycleOffsetForDate(date: string, nowMs?: number): number {
+  const todayUtc8 = getUtc8TodayIso(nowMs);
+  const anchorDayIndex = parseIsoDateToDayIndex(DEFAULT_CYCLE_ANCHOR);
+  const todayDayIndex = parseIsoDateToDayIndex(todayUtc8);
+  const targetDayIndex = parseIsoDateToDayIndex(date);
+  const currentCycleIndex = Math.floor((todayDayIndex - anchorDayIndex) / 28);
+  const targetCycleIndex = Math.floor((targetDayIndex - anchorDayIndex) / 28);
+  return targetCycleIndex - currentCycleIndex;
+}
+
 export function resolveBatchCycleOffsetFromGrid(
   grid: Pick<CalendarWeekGridDto, 'weekStartDate'> | null | undefined,
   weekIndex: number,
@@ -275,9 +289,15 @@ export function checkCellBookable(
   isClass: boolean,
   isTempMode: boolean,
   todayUtc8: string,
-  locale: 'zh' | 'en' = 'zh'
+  locale: 'zh' | 'en' = 'zh',
+  renewalOrderId?: string
 ): { ok: boolean; reason?: string } {
   const isEn = locale === 'en';
+  const isOwnRenewalHold = (cell: CalendarGridCellDto | undefined): boolean =>
+    Boolean(renewalOrderId && cell?.orderId === renewalOrderId);
+  const otherRenewalHoldReason = isEn
+    ? 'This slot is held by another renewal order'
+    : '该时段已被其他续费单预占';
 
   if (grid.resignationDate && lessonDate >= grid.resignationDate) {
     return {
@@ -335,6 +355,24 @@ export function checkCellBookable(
   }
 
   if (isClass) {
+    if (cell.color === 'RENEWAL_HOLD' && cell.isGroupHold) {
+      // Renewal reschedule: only this order's own group HOLD is editable.
+      if (!renewalOrderId) {
+        return { ok: false, reason: describeNonBookableCell(cell, locale) };
+      }
+      if (!isOwnRenewalHold(cell)) {
+        return { ok: false, reason: otherRenewalHoldReason };
+      }
+      const holdStartIdx = hmToSlotIndex(slotStartAt);
+      if (holdStartIdx < GRID_MIN_SLOT_INDEX || holdStartIdx + 1 > GRID_MAX_SLOT_INDEX) {
+        return { ok: false, reason: isEn ? 'Next slot unavailable' : '下格不可用' };
+      }
+      const holdNextCell = day.cells[slotIndexToHm(holdStartIdx + 1)];
+      if (!holdNextCell || !isOwnRenewalHold(holdNextCell)) {
+        return { ok: false, reason: otherRenewalHoldReason };
+      }
+      return { ok: true };
+    }
     if (cell.color !== 'GREEN_OPEN') {
       return { ok: false, reason: describeNonBookableCell(cell, locale) };
     }
@@ -364,7 +402,13 @@ export function checkCellBookable(
     return { ok: true };
   }
   if (!isTempMode && cell.color === 'RENEWAL_HOLD' && !cell.isGroupHold) {
-    return { ok: true };
+    if (!renewalOrderId) {
+      return { ok: true };
+    }
+    if (isOwnRenewalHold(cell)) {
+      return { ok: true };
+    }
+    return { ok: false, reason: otherRenewalHoldReason };
   }
 
   return { ok: false, reason: describeNonBookableCell(cell, locale) };
@@ -418,6 +462,7 @@ export function computeFourWeekPlans(params: {
   todayUtc8: string;
   locale?: 'zh' | 'en';
   studentOccupiedKeys?: Set<string>;
+  renewalOrderId?: string;
 }): FourWeekPlanResult {
   const {
     templateSlots,
@@ -429,6 +474,7 @@ export function computeFourWeekPlans(params: {
     todayUtc8,
     locale = 'zh',
     studentOccupiedKeys,
+    renewalOrderId,
   } = params;
   const fallbackUnavailable = locale === 'en' ? 'Unavailable' : '不可排';
   const studentConflictReason =
@@ -478,7 +524,8 @@ export function computeFourWeekPlans(params: {
           isClass,
           false,
           todayUtc8,
-          locale
+          locale,
+          renewalOrderId
         );
         if (check.ok) {
           slots.push({ lessonDate: day.lessonDate, slotStartAt: tpl.slotStartAt });
@@ -514,9 +561,32 @@ export function computeFourWeekPlans(params: {
             slotStartAt: item.slotStartAt,
             reason: studentConflictReason,
           });
-        } else {
-          slots.push(item);
+          continue;
         }
+        // Renewal reschedule: a manual slot can go stale (for example it has
+        // become another order's HOLD), so re-check the grid in renewal mode.
+        if (grid && renewalOrderId) {
+          const check = checkCellBookable(
+            grid,
+            item.lessonDate,
+            item.slotStartAt,
+            isClass,
+            false,
+            todayUtc8,
+            locale,
+            renewalOrderId
+          );
+          if (!check.ok) {
+            conflicts.push({
+              lessonDate: item.lessonDate,
+              weekday: getWeekdayIso(item.lessonDate),
+              slotStartAt: item.slotStartAt,
+              reason: check.reason ?? fallbackUnavailable,
+            });
+            continue;
+          }
+        }
+        slots.push(item);
       }
       const plan: WeekPlanSummary = {
         weekIndex: weekIdx,
@@ -551,7 +621,8 @@ export function computeFourWeekPlans(params: {
         isClass,
         false,
         todayUtc8,
-        locale
+        locale,
+        renewalOrderId
       );
       if (check.ok) {
         slots.push({ lessonDate: day.lessonDate, slotStartAt: tpl.slotStartAt });
@@ -600,6 +671,7 @@ export function canSelectAnotherBatchSlot(params: {
   teacherTierCredits: number | null;
   groupUnscheduledCount: number | null;
   slotsToAdd?: number;
+  renewalLessonCount?: number;
 }): BatchSlotSelectionCheck {
   const {
     mode,
@@ -607,8 +679,20 @@ export function canSelectAnotherBatchSlot(params: {
     teacherTierCredits,
     groupUnscheduledCount,
     slotsToAdd = 1,
+    renewalLessonCount,
   } = params;
   const nextCount = totalSelectedCount + slotsToAdd;
+
+  if (renewalLessonCount !== undefined) {
+    if (nextCount > renewalLessonCount) {
+      return {
+        ok: false,
+        reasonKey: 'calendar.step2.renewalLimitError',
+        reasonParams: { need: nextCount, left: renewalLessonCount },
+      };
+    }
+    return { ok: true };
+  }
 
   if (mode === 'FIXED_4W' && teacherTierCredits !== null && nextCount > teacherTierCredits) {
     return {
@@ -648,6 +732,7 @@ export function computeStep2VisibleRows(params: {
   isTempMode: boolean;
   todayUtc8: string;
   expandedGaps?: Record<string, boolean>;
+  renewalOrderId?: string;
 }): Step2VisibleRowsResult {
   const {
     grid,
@@ -658,6 +743,7 @@ export function computeStep2VisibleRows(params: {
     isTempMode,
     todayUtc8,
     expandedGaps = {},
+    renewalOrderId,
   } = params;
 
   if (!onlyAvailable) {
@@ -682,7 +768,18 @@ export function computeStep2VisibleRows(params: {
   const rowHasAvailable = ALL_36_SLOTS.map((slotTime) => {
     for (const g of gridsToScan) {
       for (const day of g.days) {
-        if (checkCellBookable(g, day.lessonDate, slotTime, isClass, isTempMode, todayUtc8).ok) {
+        if (
+          checkCellBookable(
+            g,
+            day.lessonDate,
+            slotTime,
+            isClass,
+            isTempMode,
+            todayUtc8,
+            'zh',
+            renewalOrderId
+          ).ok
+        ) {
           return true;
         }
       }
@@ -786,6 +883,8 @@ export function evaluateStep2BlockingReason(params: {
   hasRenewalProofPending?: boolean;
   isOnline?: boolean;
   locale?: 'zh' | 'en';
+  renewalLessonCount?: number;
+  renewalOrderId?: string;
 }): Step2BlockingResult {
   const {
     mode,
@@ -800,7 +899,9 @@ export function evaluateStep2BlockingReason(params: {
     hasRenewalProofPending = false,
     isOnline = true,
     locale = 'zh',
+    renewalLessonCount,
   } = params;
+  const isRenewalMode = renewalLessonCount !== undefined;
   const isEn = locale === 'en';
 
   const isClass = mode === 'GROUP_4W' || mode === 'GROUP_MAKEUP' || Boolean(selectedClass);
@@ -814,7 +915,7 @@ export function evaluateStep2BlockingReason(params: {
     };
   }
 
-  if (!selectedStudent && !selectedClass) {
+  if (!selectedStudent && !selectedClass && !params.renewalOrderId) {
     return {
       reason: isEn ? 'Please select a student or group class' : '请先选择学员或小班',
       isWarning: false,
@@ -857,7 +958,17 @@ export function evaluateStep2BlockingReason(params: {
     };
   }
 
-  if (mode === 'FIXED_4W' && selectedStudent) {
+  if (renewalLessonCount !== undefined && totalSelectedCount > renewalLessonCount) {
+    return {
+      reason: isEn
+        ? `Selected ${totalSelectedCount} lesson(s), exceeding the order lesson count ${renewalLessonCount}`
+        : `已选 ${totalSelectedCount} 节，超过订单购买节数 ${renewalLessonCount} 节`,
+      isWarning: true,
+      canSubmit: false,
+    };
+  }
+
+  if (!isRenewalMode && mode === 'FIXED_4W' && selectedStudent) {
     const tierCredits =
       teacherPriceTier !== null
         ? (selectedStudent.tiersByPrice[String(teacherPriceTier)] ?? 0)
@@ -888,7 +999,7 @@ export function evaluateStep2BlockingReason(params: {
     }
   }
 
-  if ((mode === 'GROUP_4W' || mode === 'GROUP_MAKEUP') && selectedClass) {
+  if (!isRenewalMode && (mode === 'GROUP_4W' || mode === 'GROUP_MAKEUP') && selectedClass) {
     if (totalSelectedCount > selectedClass.unscheduledCount) {
       return {
         reason: isEn
