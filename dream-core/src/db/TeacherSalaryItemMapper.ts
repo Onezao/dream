@@ -141,6 +141,22 @@ export class TeacherSalaryItemMapper extends BaseMapper<TeacherSalaryItemRow> {
     return rows.map(mapRowToTeacherSalaryItemRecord);
   }
 
+  async listByTimeslotIds(
+    timeslotIds: string[],
+    client?: PoolClient
+  ): Promise<TeacherSalaryItemRecord[]> {
+    if (timeslotIds.length === 0) {
+      return [];
+    }
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE timeslot_id = ANY($1::text[]);
+    `;
+    const rows = await this.executeQuery<TeacherSalaryItemRow>(sql, [timeslotIds], client);
+    return rows.map(mapRowToTeacherSalaryItemRecord);
+  }
+
   async findByTimeslotId(
     timeslotId: string,
     client?: PoolClient

@@ -174,6 +174,22 @@ export class TeacherSalaryReportMapper extends BaseMapper<TeacherSalaryReportRow
     return row ? mapRowToTeacherSalaryReportRecord(row) : null;
   }
 
+  async findByIds(
+    ids: string[],
+    client?: PoolClient
+  ): Promise<TeacherSalaryReportRecord[]> {
+    if (ids.length === 0) {
+      return [];
+    }
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE id = ANY($1::text[]);
+    `;
+    const rows = await this.executeQuery<TeacherSalaryReportRow>(sql, [ids], client);
+    return rows.map(mapRowToTeacherSalaryReportRecord);
+  }
+
   async findByIdForUpdate(
     id: string,
     client: PoolClient

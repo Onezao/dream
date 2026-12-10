@@ -7,12 +7,15 @@ import {
   ClassMapper,
   ClassStudentMapper,
   EntityStateLogMapper,
+  LearningProgressMapper,
   OperationRecordMapper,
   SlotOverrideMapper,
   StudentProfileMapper,
   SubstitutionTicketMapper,
   TeacherLeaveRequestMapper,
   TeacherLeaveSlotMapper,
+  TeacherSalaryItemMapper,
+  TeacherSalaryReportMapper,
   TeacherSlotOccupancyMapper,
   TimeslotMapper,
 } from '../../src/db/index.js';
@@ -1241,6 +1244,23 @@ describe('M3B AttendanceService & TeacherHistoryService', () => {
         findByIdForUpdate: jest.fn().mockResolvedValue(s1),
       } as unknown as TimeslotMapper,
       teacherNotesPort,
+      studentProfileMapper: {
+        findById: jest
+          .fn()
+          .mockResolvedValue({ studentNote: '', status: 'ACTIVE', deletedAt: null }),
+      } as unknown as StudentProfileMapper,
+      classMapper: {
+        findById: jest.fn().mockResolvedValue(null),
+      } as unknown as ClassMapper,
+      learningProgressMapper: {
+        listActiveByTarget: jest.fn().mockResolvedValue([]),
+      } as unknown as LearningProgressMapper,
+      teacherSalaryItemMapper: {
+        listByTimeslotIds: jest.fn().mockResolvedValue([]),
+      } as unknown as TeacherSalaryItemMapper,
+      teacherSalaryReportMapper: {
+        findByIds: jest.fn().mockResolvedValue([]),
+      } as unknown as TeacherSalaryReportMapper,
       now: () => new Date('2026-12-02T00:00:00.000Z'),
     });
 
@@ -1249,9 +1269,10 @@ describe('M3B AttendanceService & TeacherHistoryService', () => {
       { accountId: 'tch_acc', role: 'TEACHER', teacherProfileId: 'tch_1' }
     );
     expect(listRes.items).toHaveLength(1);
-    expect(listRes.items[0].slotStartAt).toBe('19:00');
-    expect(listRes.items[0].slotEndAt).toBe('20:00');
-    expect(listRes.items[0].lessonCount).toBe(2);
+    expect(listRes.items[0].startSlot).toBe('19:00');
+    expect(listRes.items[0].endSlot).toBe('20:00');
+    expect(listRes.items[0].slotCount).toBe(2);
+    expect(listRes.items[0].primaryTimeslotId).toBe('ts_a');
     expect(listRes.summaryStats.normalCount).toBe(2);
 
     const noteRes = await historyService.updatePostLessonNotes(
@@ -1574,5 +1595,257 @@ describe('M3B GROUP Double-Slot Concurrency Fixes', () => {
         { accountId: 'acc_adm', role: 'ADMIN' }
       )
     ).rejects.toMatchObject({ errorCode: 'SLOT_CONFLICT_DETECTED', statusCode: 409 });
+  });
+});
+
+describe('M3B TeacherHistoryService DTO contract & settlement badges', () => {
+  interface HistoryServiceOpts {
+    lessons?: TimeslotRecord[];
+    timeslotForUpdate?: TimeslotRecord;
+    salaryItems?: Array<{ timeslotId: string; salaryReportId: string }>;
+    salaryReports?: Array<{ id: string; isoWeekCode: string; status: string }>;
+    studentProfile?: { studentNote: string; status: string; deletedAt: Date | null } | null;
+    classRecord?: { status: string } | null;
+    learningProgress?: Array<{ processNote: string }>;
+    now?: () => Date;
+  }
+
+  function makeHistoryService(opts: HistoryServiceOpts = {}) {
+    const db = createMockDb();
+    const notesPort = {
+      updatePostLessonNotes: jest.fn().mockResolvedValue(undefined),
+    };
+    const service = new TeacherHistoryService({
+      db,
+      timeslotMapper: {
+        findTeacherHistoryLessons: jest.fn().mockResolvedValue(opts.lessons ?? []),
+        findByIdForUpdate: jest.fn().mockResolvedValue(opts.timeslotForUpdate ?? null),
+      } as unknown as TimeslotMapper,
+      teacherNotesPort: notesPort,
+      studentProfileMapper: {
+        findById: jest.fn().mockResolvedValue(
+          opts.studentProfile === undefined ? null : opts.studentProfile
+        ),
+      } as unknown as StudentProfileMapper,
+      classMapper: {
+        findById: jest.fn().mockResolvedValue(opts.classRecord ?? null),
+      } as unknown as ClassMapper,
+      learningProgressMapper: {
+        listActiveByTarget: jest.fn().mockResolvedValue(opts.learningProgress ?? []),
+      } as unknown as LearningProgressMapper,
+      teacherSalaryItemMapper: {
+        listByTimeslotIds: jest.fn().mockResolvedValue(opts.salaryItems ?? []),
+      } as unknown as TeacherSalaryItemMapper,
+      teacherSalaryReportMapper: {
+        findByIds: jest.fn().mockResolvedValue(opts.salaryReports ?? []),
+      } as unknown as TeacherSalaryReportMapper,
+      now: opts.now ?? (() => new Date('2026-12-02T00:00:00.000Z')),
+    });
+    return { service, notesPort };
+  }
+
+  const teacherActor = { accountId: 'tch_acc', role: 'TEACHER' as const, teacherProfileId: 'tch_1' };
+
+  it('returns the full DTO card with groupKey/startSlot/endSlot/slotCount/primaryTimeslotId/status', async () => {
+    const s1 = makeTimeslot({
+      id: 'ts_a',
+      status: 'COMPLETED',
+      lessonDate: '2026-12-01',
+      slotStartAt: '19:00',
+      slotEndAt: '19:30',
+      lessonStartAt: new Date('2026-12-01T11:00:00.000Z'),
+      lessonEndAt: new Date('2026-12-01T11:30:00.000Z'),
+      completedAt: new Date('2026-12-01T11:30:00.000Z'),
+    });
+    const s2 = makeTimeslot({
+      id: 'ts_b',
+      status: 'COMPLETED',
+      lessonDate: '2026-12-01',
+      slotStartAt: '19:30',
+      slotEndAt: '20:00',
+      lessonStartAt: new Date('2026-12-01T11:30:00.000Z'),
+      lessonEndAt: new Date('2026-12-01T12:00:00.000Z'),
+      completedAt: new Date('2026-12-01T12:05:00.000Z'),
+    });
+
+    const { service } = makeHistoryService({ lessons: [s2, s1] });
+    const res = await service.listTeachingHistory({ range: 'THIS_MONTH' }, teacherActor);
+
+    expect(res.items).toHaveLength(1);
+    const card = res.items[0];
+    expect(card.groupKey).toBe('2026-12-01:1V1:stu_001:NORMAL:ts_a');
+    expect(card.startSlot).toBe('19:00');
+    expect(card.endSlot).toBe('20:00');
+    expect(card.slotCount).toBe(2);
+    expect(card.timeslotIds).toEqual(['ts_a', 'ts_b']);
+    expect(card.primaryTimeslotId).toBe('ts_a');
+    expect(card.slotKind).toBe('ONE_ON_ONE');
+    expect(card.studentProfileId).toBe('stu_001');
+    expect(card.status).toBe('COMPLETED');
+    expect(card.completedAt).toBe('2026-12-01T12:05:00.000Z');
+  });
+
+  it('merges consecutive 1v1 slots with null actualStudentProfileId using the resolved studentProfileId', async () => {
+    const s1 = makeTimeslot({
+      id: 'ts_res_a',
+      status: 'COMPLETED',
+      lessonDate: '2026-12-01',
+      studentProfileId: 'stu_001',
+      actualStudentProfileId: null,
+      slotStartAt: '19:00',
+      slotEndAt: '19:30',
+      lessonStartAt: new Date('2026-12-01T11:00:00.000Z'),
+      lessonEndAt: new Date('2026-12-01T11:30:00.000Z'),
+    });
+    const s2 = makeTimeslot({
+      id: 'ts_res_b',
+      status: 'COMPLETED',
+      lessonDate: '2026-12-01',
+      studentProfileId: 'stu_001',
+      actualStudentProfileId: null,
+      slotStartAt: '19:30',
+      slotEndAt: '20:00',
+      lessonStartAt: new Date('2026-12-01T11:30:00.000Z'),
+      lessonEndAt: new Date('2026-12-01T12:00:00.000Z'),
+    });
+
+    const { service } = makeHistoryService({ lessons: [s2, s1] });
+    const res = await service.listTeachingHistory({ range: 'THIS_MONTH' }, teacherActor);
+
+    expect(res.items).toHaveLength(1);
+    expect(res.items[0].slotCount).toBe(2);
+    expect(res.items[0].studentProfileId).toBe('stu_001');
+    expect(res.items[0].groupKey).toBe('2026-12-01:1V1:stu_001:NORMAL:ts_res_a');
+  });
+
+  it('reads 1v1 student note and the first ACTIVE process note, marking the card editable', async () => {
+    const ts = makeTimeslot({ status: 'COMPLETED' });
+    const { service } = makeHistoryService({
+      lessons: [ts],
+      studentProfile: { studentNote: 'Student note X', status: 'ACTIVE', deletedAt: null },
+      learningProgress: [{ processNote: 'First binding' }, { processNote: 'Second binding' }],
+    });
+
+    const res = await service.listTeachingHistory({ range: 'THIS_MONTH' }, teacherActor);
+    expect(res.items[0].studentNote).toBe('Student note X');
+    expect(res.items[0].processNote).toBe('First binding');
+    expect(res.items[0].isEditable).toBe(true);
+  });
+
+  it('returns null student note and the group process note for small classes', async () => {
+    const ts = makeTimeslot({
+      slotKind: 'GROUP',
+      studentProfileId: null,
+      actualStudentProfileId: null,
+      classId: 'cls_1',
+      status: 'COMPLETED',
+    });
+    const { service } = makeHistoryService({
+      lessons: [ts],
+      classRecord: { status: 'ACTIVE' },
+      learningProgress: [{ processNote: 'Group process note' }],
+    });
+
+    const res = await service.listTeachingHistory({ range: 'THIS_MONTH' }, teacherActor);
+    expect(res.items[0].studentNote).toBeNull();
+    expect(res.items[0].processNote).toBe('Group process note');
+    expect(res.items[0].isEditable).toBe(true);
+  });
+
+  it.each([
+    ['SUBBED', 'NOT_PAYABLE', null],
+    ['CANCELLED', 'NOT_PAYABLE', null],
+    ['NO_ITEM', 'PENDING_REPORT', null],
+    ['DRAFT_REVIEW', 'REPORT_DRAFT', '2026-W48'],
+    ['READY_TO_PAY', 'REPORT_READY', '2026-W48'],
+    ['PAID', 'PAID', '2026-W48'],
+  ] as const)('maps settlement badge for %s', async (scenario, expectedState, isoWeekCode) => {
+    const lesson =
+      scenario === 'SUBBED'
+        ? makeTimeslot({ status: 'COMPLETED', originalTeacherId: 'tch_1', currentTeacherId: 'tch_2' })
+        : makeTimeslot({ status: scenario === 'CANCELLED' ? 'CANCELLED' : 'COMPLETED' });
+
+    const salaryItems =
+      scenario === 'NO_ITEM'
+        ? []
+        : [{ timeslotId: 'ts_001', salaryReportId: 'rep_1' }];
+    const salaryReports =
+      scenario === 'DRAFT_REVIEW' || scenario === 'READY_TO_PAY' || scenario === 'PAID'
+        ? [{ id: 'rep_1', isoWeekCode: '2026-W48', status: scenario }]
+        : [];
+
+    const { service } = makeHistoryService({ lessons: [lesson], salaryItems, salaryReports });
+    const res = await service.listTeachingHistory({ range: 'THIS_MONTH' }, teacherActor);
+    expect(res.items[0].settlement.state).toBe(expectedState);
+    expect(res.items[0].settlement.isoWeekCode).toBe(isoWeekCode);
+    if (expectedState === 'PENDING_REPORT' || expectedState === 'NOT_PAYABLE') {
+      expect(res.items[0].settlement.salaryReportId).toBeNull();
+    } else {
+      expect(res.items[0].settlement.salaryReportId).toBe('rep_1');
+    }
+  });
+
+  it('disables editing for ARCHIVED students and rejects PATCH notes with 409', async () => {
+    const ts = makeTimeslot({ status: 'COMPLETED' });
+    const { service, notesPort } = makeHistoryService({
+      lessons: [ts],
+      timeslotForUpdate: ts,
+      studentProfile: { studentNote: '', status: 'ARCHIVED', deletedAt: null },
+    });
+
+    const res = await service.listTeachingHistory({ range: 'THIS_MONTH' }, teacherActor);
+    expect(res.items[0].isEditable).toBe(false);
+
+    await expect(
+      service.updatePostLessonNotes('ts_001', { studentNote: 'Should not write' }, teacherActor)
+    ).rejects.toMatchObject({ errorCode: 'INVALID_TIMESLOT_STATE', statusCode: 409 });
+    expect(notesPort.updatePostLessonNotes).not.toHaveBeenCalled();
+  });
+
+  it('disables editing for dissolved classes and rejects PATCH notes with 409', async () => {
+    const ts = makeTimeslot({
+      slotKind: 'GROUP',
+      studentProfileId: null,
+      actualStudentProfileId: null,
+      classId: 'cls_1',
+      status: 'COMPLETED',
+    });
+    const { service, notesPort } = makeHistoryService({
+      lessons: [ts],
+      timeslotForUpdate: ts,
+      classRecord: { status: 'DISSOLVED_EARLY' },
+    });
+
+    const res = await service.listTeachingHistory({ range: 'THIS_MONTH' }, teacherActor);
+    expect(res.items[0].isEditable).toBe(false);
+
+    await expect(
+      service.updatePostLessonNotes('ts_001', { processNote: 'Should not write' }, teacherActor)
+    ).rejects.toMatchObject({ errorCode: 'INVALID_TIMESLOT_STATE', statusCode: 409 });
+    expect(notesPort.updatePostLessonNotes).not.toHaveBeenCalled();
+  });
+
+  it('keeps 20-item pagination with hasMore and totalGrouped intact', async () => {
+    const lessons: TimeslotRecord[] = [];
+    for (let i = 1; i <= 25; i += 1) {
+      const day = String(i).padStart(2, '0');
+      lessons.push(
+        makeTimeslot({
+          id: `ts_pg_${i}`,
+          status: 'COMPLETED',
+          lessonDate: `2026-12-${day}`,
+          slotStartAt: '10:00',
+          slotEndAt: '10:30',
+          lessonStartAt: new Date(`2026-12-${day}T02:00:00.000Z`),
+          lessonEndAt: new Date(`2026-12-${day}T02:30:00.000Z`),
+        })
+      );
+    }
+
+    const { service } = makeHistoryService({ lessons });
+    const res = await service.listTeachingHistory({ range: 'THIS_MONTH', offset: 0 }, teacherActor);
+    expect(res.items).toHaveLength(20);
+    expect(res.hasMore).toBe(true);
+    expect(res.totalGrouped).toBe(25);
   });
 });

@@ -312,6 +312,11 @@ sequenceDiagram
 2. 在应用层/SQL 窗口按 `lesson_date + (actual_student_profile_id | class_id) + 履约态` 对时间连续的 30 分钟格进行**连堂聚合**（如 `19:00-19:50 · 连上 2 节`），按最新开课时间倒序；
 3. 游标/偏移分页每次固定返回 **20 条合并后卡片**（支持无限 `[ 查看更多 ]` 追加，不设“全部时间”选项）；
 4. **课后补录财务隔离**：仅当本人为 `current_teacher_id` 且 `status = 'COMPLETED'`（含正常正课与 🟣 代上课，不含被代课与异常取消）时开放编辑 `Student Note` / `Process Note`（其中在营小班保存须调用 M1E 隐私检测），落盘绝不修改 `timeslots` 任何结算或状态字段。
+5. **响应 DTO 契约（前端唯一消费格式）**：`items[]` 每张卡返回
+   `groupKey`、`lessonDate`、`startSlot`、`endSlot`、`slotCount`、`timeslotIds`、`primaryTimeslotId`、`slotKind`、`studentProfileId`、`classId`、`fulfillmentType`、`status`（卡片代表课次状态）、`isEditable`、`completedAt`、`studentNote`、`processNote`、`settlement { state, isoWeekCode, salaryReportId }`。
+   - **备注读取**：1v1 `studentNote` 取学员档案；`processNote` 取目标唯一 `ACTIVE` 课件绑定的进度备注（多档时取排序第一档，作为摘要展示）。小班只返回 `processNote`，不返回 `studentNote`。
+   - **结算徽标映射**：`SUBBED` 或 `CANCELLED` → `NOT_PAYABLE`；无 M5B 课酬明细 → `PENDING_REPORT`；有明细且周单 `DRAFT_REVIEW` → `REPORT_DRAFT`；`READY_TO_PAY` → `REPORT_READY`；`PAID` → `PAID`。`isoWeekCode` / `salaryReportId` 随徽标返回，供前端穿透周单详情。
+   - **归档只读**：目标学员已归档/删除或小班已解散/归档时 `isEditable=false`，仍允许只读回看备注；`PATCH notes` 必须服务端再次拒绝写入（`409 INVALID_TIMESLOT_STATE`）。
 
 ---
 

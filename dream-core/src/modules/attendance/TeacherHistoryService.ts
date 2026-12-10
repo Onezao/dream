@@ -7,6 +7,17 @@ import {
   executeTx as defaultExecuteTx,
 } from '@topeetop/shared-core';
 import { TimeslotMapper } from '../../db/TimeslotMapper.js';
+import { StudentProfileMapper } from '../../db/StudentProfileMapper.js';
+import { ClassMapper } from '../../db/ClassMapper.js';
+import { LearningProgressMapper } from '../../db/LearningProgressMapper.js';
+import { TeacherSalaryItemMapper } from '../../db/TeacherSalaryItemMapper.js';
+import { TeacherSalaryReportMapper } from '../../db/TeacherSalaryReportMapper.js';
+import type { StudentProfileRecord } from '../../types/studentProfile.types.js';
+import type { GroupClassRecord } from '../../types/classCourseware.types.js';
+import type {
+  TeacherSalaryItemRecord,
+  TeacherSalaryReportRecord,
+} from '../settlement/settlement.types.js';
 import type { TimeslotRecord } from '../orders/orders.types.js';
 import {
   type AttendanceActorContext,
@@ -24,18 +35,37 @@ const UTC8_OFFSET_MS = 8 * MS_PER_HOUR;
 
 export type TeachingFulfillmentType = 'NORMAL' | 'SUB_COVER' | 'SUBBED';
 
+export type SettlementBadgeState =
+  | 'PENDING_REPORT'
+  | 'REPORT_DRAFT'
+  | 'REPORT_READY'
+  | 'PAID'
+  | 'NOT_PAYABLE';
+
+export interface TeachingHistorySettlementBadge {
+  state: SettlementBadgeState;
+  isoWeekCode: string | null;
+  salaryReportId: string | null;
+}
+
 export interface TeachingHistoryCard {
+  groupKey: string;
   lessonDate: string;
-  slotStartAt: string;
-  slotEndAt: string;
-  lessonStartAt: Date;
-  lessonCount: number;
+  startSlot: string;
+  endSlot: string;
+  slotCount: number;
   timeslotIds: string[];
+  primaryTimeslotId: string;
   slotKind: TimeslotRecord['slotKind'];
-  actualStudentProfileId: string | null;
+  studentProfileId: string | null;
   classId: string | null;
   fulfillmentType: TeachingFulfillmentType;
-  canEditNotes: boolean;
+  status: string;
+  isEditable: boolean;
+  completedAt: string | null;
+  studentNote: string | null;
+  processNote: string | null;
+  settlement: TeachingHistorySettlementBadge;
 }
 
 export interface TeachingHistoryResult {
@@ -53,7 +83,34 @@ export interface TeacherHistoryServiceDeps {
   db?: DatabaseService;
   timeslotMapper?: TimeslotMapper;
   teacherNotesPort?: TeacherNotesPort;
+  studentProfileMapper?: StudentProfileMapper;
+  classMapper?: ClassMapper;
+  learningProgressMapper?: LearningProgressMapper;
+  teacherSalaryItemMapper?: TeacherSalaryItemMapper;
+  teacherSalaryReportMapper?: TeacherSalaryReportMapper;
   now?: () => Date;
+}
+
+/** Internal pre-enrichment grouping shape used while merging consecutive slots. */
+interface GroupedLesson {
+  lessonDate: string;
+  startSlot: string;
+  endSlot: string;
+  slotCount: number;
+  timeslotIds: string[];
+  slotKind: TimeslotRecord['slotKind'];
+  studentProfileId: string | null;
+  classId: string | null;
+  fulfillmentType: TeachingFulfillmentType;
+  canEditNotes: boolean;
+}
+
+interface EnrichmentContext {
+  itemByTimeslotId: Map<string, TeacherSalaryItemRecord>;
+  reportById: Map<string, TeacherSalaryReportRecord>;
+  studentById: Map<string, StudentProfileRecord>;
+  classById: Map<string, GroupClassRecord>;
+  processNoteByTarget: Map<string, string | null>;
 }
 
 function parseUtc8DateRange(range: string, now: Date): { startAt: Date; endAt: Date } {
@@ -108,6 +165,13 @@ function classifyFulfillmentType(
   return 'NORMAL';
 }
 
+function toIsoString(value: Date | null | undefined): string | null {
+  if (!value) {
+    return null;
+  }
+  return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
+}
+
 /**
  * M3B service for teacher teaching history (consecutive-lesson grouping + 20-item pagination)
  * and post-lesson notes update with zero settlement side effects.
@@ -116,12 +180,24 @@ export class TeacherHistoryService {
   private readonly db?: DatabaseService;
   private readonly timeslotMapper: TimeslotMapper;
   private readonly teacherNotesPort?: TeacherNotesPort;
+  private readonly studentProfileMapper: StudentProfileMapper;
+  private readonly classMapper: ClassMapper;
+  private readonly learningProgressMapper: LearningProgressMapper;
+  private readonly teacherSalaryItemMapper: TeacherSalaryItemMapper;
+  private readonly teacherSalaryReportMapper: TeacherSalaryReportMapper;
   private readonly now: () => Date;
 
   constructor(deps: TeacherHistoryServiceDeps = {}) {
     this.db = deps.db;
     this.timeslotMapper = deps.timeslotMapper ?? new TimeslotMapper(this.db);
     this.teacherNotesPort = deps.teacherNotesPort;
+    this.studentProfileMapper = deps.studentProfileMapper ?? new StudentProfileMapper(this.db);
+    this.classMapper = deps.classMapper ?? new ClassMapper(this.db);
+    this.learningProgressMapper = deps.learningProgressMapper ?? new LearningProgressMapper(this.db);
+    this.teacherSalaryItemMapper =
+      deps.teacherSalaryItemMapper ?? new TeacherSalaryItemMapper(this.db);
+    this.teacherSalaryReportMapper =
+      deps.teacherSalaryReportMapper ?? new TeacherSalaryReportMapper(this.db);
     this.now = deps.now ?? (() => new Date());
   }
 
@@ -167,6 +243,7 @@ export class TeacherHistoryService {
     };
 
     const filtered: Array<{ ts: TimeslotRecord; fulfillmentType: TeachingFulfillmentType }> = [];
+    const tsById = new Map<string, TimeslotRecord>();
     for (const ts of rawLessons) {
       if (!ts.lessonDate || !ts.slotStartAt || !ts.slotEndAt || !ts.lessonStartAt) {
         continue;
@@ -180,6 +257,7 @@ export class TeacherHistoryService {
         continue;
       }
       filtered.push({ ts, fulfillmentType: fType });
+      tsById.set(ts.id, ts);
     }
 
     // Sort ascending to merge consecutive slots cleanly, then reverse to descending
@@ -188,12 +266,13 @@ export class TeacherHistoryService {
       return timeDiff !== 0 ? timeDiff : a.ts.id.localeCompare(b.ts.id);
     });
 
-    const grouped: TeachingHistoryCard[] = [];
+    const grouped: GroupedLesson[] = [];
     for (const item of asc) {
       const { ts, fulfillmentType } = item;
+      const resolvedStudentId = ts.actualStudentProfileId ?? ts.studentProfileId ?? null;
       const targetKey =
         ts.slotKind === 'ONE_ON_ONE'
-          ? `1V1:${ts.actualStudentProfileId ?? ''}`
+          ? `1V1:${resolvedStudentId ?? ''}`
           : `GRP:${ts.classId ?? ''}`;
       const canEdit =
         ts.currentTeacherId === teacherId &&
@@ -203,7 +282,7 @@ export class TeacherHistoryService {
       const prev = grouped[grouped.length - 1];
       const prevTargetKey = prev
         ? prev.slotKind === 'ONE_ON_ONE'
-          ? `1V1:${prev.actualStudentProfileId ?? ''}`
+          ? `1V1:${prev.studentProfileId ?? ''}`
           : `GRP:${prev.classId ?? ''}`
         : null;
 
@@ -212,22 +291,21 @@ export class TeacherHistoryService {
         prev.lessonDate === ts.lessonDate &&
         prevTargetKey === targetKey &&
         prev.fulfillmentType === fulfillmentType &&
-        prev.slotEndAt === ts.slotStartAt
+        prev.endSlot === ts.slotStartAt
       ) {
-        prev.slotEndAt = ts.slotEndAt!;
-        prev.lessonCount += 1;
+        prev.endSlot = ts.slotEndAt!;
+        prev.slotCount += 1;
         prev.timeslotIds.push(ts.id);
         prev.canEditNotes = prev.canEditNotes && canEdit;
       } else {
         grouped.push({
           lessonDate: ts.lessonDate!,
-          slotStartAt: ts.slotStartAt!,
-          slotEndAt: ts.slotEndAt!,
-          lessonStartAt: ts.lessonStartAt!,
-          lessonCount: 1,
+          startSlot: ts.slotStartAt!,
+          endSlot: ts.slotEndAt!,
+          slotCount: 1,
           timeslotIds: [ts.id],
           slotKind: ts.slotKind,
-          actualStudentProfileId: ts.actualStudentProfileId ?? null,
+          studentProfileId: resolvedStudentId,
           classId: ts.classId,
           fulfillmentType,
           canEditNotes: canEdit,
@@ -238,11 +316,196 @@ export class TeacherHistoryService {
     grouped.reverse();
 
     const paged = grouped.slice(query.offset, query.offset + query.limit);
+    const items = await this.enrichCards(paged, tsById);
+
     return {
-      items: paged,
+      items,
       hasMore: query.offset + query.limit < grouped.length,
       totalGrouped: grouped.length,
       summaryStats,
+    };
+  }
+
+  private async enrichCards(
+    cards: GroupedLesson[],
+    tsById: Map<string, TimeslotRecord>
+  ): Promise<TeachingHistoryCard[]> {
+    if (cards.length === 0) {
+      return [];
+    }
+
+    // 1. Batch-load settlement items for every timeslot on the current page.
+    const allTimeslotIds = Array.from(new Set(cards.flatMap((c) => c.timeslotIds)));
+    const salaryItems = await this.teacherSalaryItemMapper.listByTimeslotIds(allTimeslotIds);
+    const itemByTimeslotId = new Map<string, TeacherSalaryItemRecord>();
+    for (const item of salaryItems) {
+      if (!itemByTimeslotId.has(item.timeslotId)) {
+        itemByTimeslotId.set(item.timeslotId, item);
+      }
+    }
+
+    // 2. Batch-load weekly reports referenced by those items.
+    const reportIds = Array.from(new Set(salaryItems.map((i) => i.salaryReportId)));
+    const reports = await this.teacherSalaryReportMapper.findByIds(reportIds);
+    const reportById = new Map<string, TeacherSalaryReportRecord>();
+    for (const report of reports) {
+      reportById.set(report.id, report);
+    }
+
+    // 3. Deduplicate unique note targets and batch-load student/class + learning progress.
+    const studentTargets = new Set<string>();
+    const classTargets = new Set<string>();
+    for (const card of cards) {
+      if (card.slotKind === 'ONE_ON_ONE' && card.studentProfileId) {
+        studentTargets.add(card.studentProfileId);
+      } else if (card.classId) {
+        classTargets.add(card.classId);
+      }
+    }
+
+    const studentById = new Map<string, StudentProfileRecord>();
+    for (const id of studentTargets) {
+      const record = await this.studentProfileMapper.findById(id);
+      if (record) {
+        studentById.set(id, record);
+      }
+    }
+    const classById = new Map<string, GroupClassRecord>();
+    for (const id of classTargets) {
+      const record = await this.classMapper.findById(id);
+      if (record) {
+        classById.set(id, record);
+      }
+    }
+    const processNoteByTarget = new Map<string, string | null>();
+    for (const id of studentTargets) {
+      const bindings = await this.learningProgressMapper.listActiveByTarget('STUDENT', id);
+      processNoteByTarget.set(`STUDENT:${id}`, bindings[0]?.processNote ?? null);
+    }
+    for (const id of classTargets) {
+      const bindings = await this.learningProgressMapper.listActiveByTarget('CLASS', id);
+      processNoteByTarget.set(`CLASS:${id}`, bindings[0]?.processNote ?? null);
+    }
+
+    const context: EnrichmentContext = {
+      itemByTimeslotId,
+      reportById,
+      studentById,
+      classById,
+      processNoteByTarget,
+    };
+
+    return cards.map((card) => this.buildCard(card, tsById, context));
+  }
+
+  private buildCard(
+    card: GroupedLesson,
+    tsById: Map<string, TimeslotRecord>,
+    context: EnrichmentContext
+  ): TeachingHistoryCard {
+    const primaryTimeslotId = card.timeslotIds[0];
+    const primaryTs = tsById.get(primaryTimeslotId);
+    const status = primaryTs?.status ?? 'COMPLETED';
+
+    let completedAt: string | null = null;
+    for (const id of card.timeslotIds) {
+      const ts = tsById.get(id);
+      if (ts?.completedAt) {
+        const iso = toIsoString(ts.completedAt);
+        if (iso && (completedAt === null || iso > completedAt)) {
+          completedAt = iso;
+        }
+      }
+    }
+
+    const targetKey =
+      card.slotKind === 'ONE_ON_ONE'
+        ? `1V1:${card.studentProfileId ?? ''}`
+        : `GRP:${card.classId ?? ''}`;
+    const groupKey = `${card.lessonDate}:${targetKey}:${card.fulfillmentType}:${primaryTimeslotId}`;
+
+    const settlement = this.resolveSettlement(
+      card.fulfillmentType,
+      status,
+      primaryTimeslotId,
+      context
+    );
+
+    let studentNote: string | null = null;
+    let archived = false;
+    let locked = false;
+    let processNote: string | null = null;
+
+    if (card.slotKind === 'ONE_ON_ONE' && card.studentProfileId) {
+      const student = context.studentById.get(card.studentProfileId);
+      studentNote = student ? student.studentNote : null;
+      archived = !student || student.status === 'ARCHIVED' || student.deletedAt != null;
+      processNote = context.processNoteByTarget.get(`STUDENT:${card.studentProfileId}`) ?? null;
+    } else if (card.classId) {
+      const cls = context.classById.get(card.classId);
+      locked = !cls || cls.status !== 'ACTIVE';
+      studentNote = null;
+      processNote = context.processNoteByTarget.get(`CLASS:${card.classId}`) ?? null;
+    }
+
+    const isEditable = card.canEditNotes && !archived && !locked;
+
+    return {
+      groupKey,
+      lessonDate: card.lessonDate,
+      startSlot: card.startSlot,
+      endSlot: card.endSlot,
+      slotCount: card.slotCount,
+      timeslotIds: card.timeslotIds,
+      primaryTimeslotId,
+      slotKind: card.slotKind,
+      studentProfileId: card.studentProfileId,
+      classId: card.classId,
+      fulfillmentType: card.fulfillmentType,
+      status,
+      isEditable,
+      completedAt,
+      studentNote,
+      processNote,
+      settlement,
+    };
+  }
+
+  private resolveSettlement(
+    fulfillmentType: TeachingFulfillmentType,
+    status: string,
+    primaryTimeslotId: string,
+    context: EnrichmentContext
+  ): TeachingHistorySettlementBadge {
+    if (fulfillmentType === 'SUBBED' || status === 'CANCELLED') {
+      return { state: 'NOT_PAYABLE', isoWeekCode: null, salaryReportId: null };
+    }
+
+    const item = context.itemByTimeslotId.get(primaryTimeslotId);
+    if (!item) {
+      return { state: 'PENDING_REPORT', isoWeekCode: null, salaryReportId: null };
+    }
+
+    const report = context.reportById.get(item.salaryReportId);
+    let state: SettlementBadgeState;
+    switch (report?.status) {
+      case 'READY_TO_PAY':
+        state = 'REPORT_READY';
+        break;
+      case 'PAID':
+        state = 'PAID';
+        break;
+      case 'DRAFT_REVIEW':
+        state = 'REPORT_DRAFT';
+        break;
+      default:
+        state = 'REPORT_DRAFT';
+    }
+
+    return {
+      state,
+      isoWeekCode: report?.isoWeekCode ?? null,
+      salaryReportId: report?.id ?? item.salaryReportId,
     };
   }
 
@@ -281,6 +544,8 @@ export class TeacherHistoryService {
         );
       }
 
+      await this.assertTargetStillEditable(ts, client);
+
       if (this.teacherNotesPort) {
         await this.teacherNotesPort.updatePostLessonNotes(
           {
@@ -296,5 +561,29 @@ export class TeacherHistoryService {
 
       return { timeslotId: ts.id, updated: true };
     });
+  }
+
+  /**
+   * Read-only enforcement: archived/deleted students and dissolved/archived classes
+   * must not receive post-lesson note writes, even though their history remains viewable.
+   */
+  private async assertTargetStillEditable(ts: TimeslotRecord, client: PoolClient): Promise<void> {
+    if (ts.slotKind === 'ONE_ON_ONE') {
+      const studentId = ts.actualStudentProfileId ?? ts.studentProfileId;
+      if (studentId) {
+        const student = await this.studentProfileMapper.findById(studentId, client);
+        if (!student || student.status === 'ARCHIVED' || student.deletedAt != null) {
+          throw new ApiError('Target student or class is archived', 409, 'INVALID_TIMESLOT_STATE');
+        }
+      }
+      return;
+    }
+
+    if (ts.classId) {
+      const cls = await this.classMapper.findById(ts.classId, client);
+      if (!cls || cls.status !== 'ACTIVE') {
+        throw new ApiError('Target student or class is archived', 409, 'INVALID_TIMESLOT_STATE');
+      }
+    }
   }
 }
