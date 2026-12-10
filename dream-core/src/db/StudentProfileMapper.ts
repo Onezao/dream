@@ -201,6 +201,33 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
   }
 
   /**
+   * Batch-loads keyword-searchable student names (english_name + nickname ONLY, never real_name).
+   */
+  async findNamesByIds(
+    ids: string[],
+    client?: PoolClient
+  ): Promise<Map<string, { englishName: string; nickname: string }>> {
+    const result = new Map<string, { englishName: string; nickname: string }>();
+    if (ids.length === 0) {
+      return result;
+    }
+
+    const sql = `
+      SELECT id, english_name, nickname
+      FROM ${this.fullTableName}
+      WHERE id = ANY($1::text[])
+        AND deleted_at IS NULL;
+    `;
+    const rows = await this.executeQuery<
+      QueryResultRow & { id: string; english_name: string; nickname: string }
+    >(sql, [ids], client);
+    for (const row of rows) {
+      result.set(row.id, { englishName: row.english_name, nickname: row.nickname });
+    }
+    return result;
+  }
+
+  /**
    * Acquires a row-level FOR UPDATE lock on a non-deleted student profile inside a transaction.
    */
   async findByIdForUpdate(id: string, client: PoolClient): Promise<StudentProfileRecord | null> {

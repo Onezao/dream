@@ -8,3 +8,4 @@ export * from './WaveAWorkspaceAdapters.js';
 export * from './TeacherScheduleQueryAdapter.js';
 export * from './StudentAssetCheckAdapter.js';
 export * from './StaffLifecycleGuardAdapter.js';
+export * from './OpsTodoAggregateAdapter.js';

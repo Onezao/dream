@@ -5,6 +5,9 @@ process.env.NODE_ENV = 'test';
 import type { FastifyInstance } from 'fastify';
 import {
   IdentityContextService,
+  type OpsBadgeProbePorts,
+  type OpsTodoAggregatePort,
+  type OpsTodoAggregateRawData,
   type RoleResolutionSnapshot,
   type SystemConfigService,
   WorkspaceHomeService,
@@ -339,5 +342,170 @@ describe('M0 Workspace Shell Endpoints', () => {
     });
     expect(adminTodos.statusCode).toBe(200);
     expect(adminTodos.json().data.items).toEqual([]);
+  });
+});
+
+describe('M0 Ops Todo Aggregate Wiring', () => {
+  const originalEnv = { ...process.env };
+  let app: FastifyInstance;
+
+  beforeAll(async () => {
+    process.env.CONFIG_PATH = '/dev/null';
+    process.env.DB_URL = 'postgresql://user:pass@localhost:5432/dream_test';
+    process.env.SECRET_MASTER_KEY = 'unit-test-master-key-32-chars!!';
+    resetConfigCache();
+
+    const snapshotsByAccount = new Map<string, RoleResolutionSnapshot>([
+      [
+        'acc_monitor1',
+        {
+          accountId: 'acc_monitor1',
+          primaryRole: 'monitor',
+          effectiveRoles: ['monitor'],
+          adminAccount: null,
+          monitorProfile: { id: 'mon_00000001', displayName: 'Monitor One', status: 'ACTIVE' },
+          teacherProfile: null,
+        },
+      ],
+      [
+        'acc_admin_01',
+        {
+          accountId: 'acc_admin_01',
+          primaryRole: 'admin',
+          effectiveRoles: ['admin'],
+          adminAccount: { id: 'adm_00000001', displayName: 'Admin One', isPermanentPrimary: true },
+          monitorProfile: null,
+          teacherProfile: null,
+        },
+      ],
+    ]);
+
+    const mockIdentityService = {
+      resolveRolesFromCache: jest.fn(async (accountId: string) => {
+        return (
+          snapshotsByAccount.get(accountId) ?? {
+            accountId,
+            primaryRole: 'parent',
+            effectiveRoles: ['parent'],
+            adminAccount: null,
+            monitorProfile: null,
+            teacherProfile: null,
+          }
+        );
+      }),
+      resolveContext: jest.fn(),
+    } as unknown as IdentityContextService;
+
+    const mockTodoPort: OpsTodoAggregatePort = {
+      getOpsTodos: jest.fn(async (): Promise<OpsTodoAggregateRawData> => ({
+        counts: { ALL: 2, SCHEDULING: 1, RENEWAL: 1, REFUND: 0, TRANSFER: 0, SALARY: 0 },
+        items: [
+          {
+            todoId: 'todo_urgent1',
+            tierRank: 1,
+            severity: 'urgent',
+            todoType: 'SUB_REQUIRED',
+            isCrossGroupRescue: false,
+            ownerMonitorName: 'Monitor One',
+            studentNickname: 'Leo',
+            rescueAllowed: true,
+            category: 'SCHEDULING',
+          },
+          {
+            todoId: 'todo_warn_01',
+            tierRank: 4,
+            severity: 'warning',
+            todoType: 'COURSE_ORDER',
+            isCrossGroupRescue: false,
+            ownerMonitorName: 'Monitor One',
+            studentNickname: 'Mia',
+            rescueAllowed: false,
+            category: 'RENEWAL',
+            orderId: 'or_000000001',
+          },
+        ],
+        nextCursor: null,
+        hasMore: false,
+      })),
+    };
+
+    const mockProbes: OpsBadgeProbePorts = {
+      dispatch: { hasPendingDispatchBadge: jest.fn(async () => true) },
+      courseOrders: { hasPendingBadge: jest.fn(async () => true) },
+      refundOrders: { hasPendingBadge: jest.fn(async () => false) },
+      transfers: {
+        hasPendingMonitorBadge: jest.fn(async () => false),
+        hasPendingAdminAuditBadge: jest.fn(async () => false),
+        hasAbnormalRollbackBadge: jest.fn(async () => false),
+      },
+      weeklySettlements: { hasPendingPayoutBadge: jest.fn(async () => false) },
+    };
+
+    app = await buildApp({
+      skipDbInit: true,
+      mountAuthPlugin: false,
+      mountNotificationPlugin: false,
+      identityService: mockIdentityService,
+      opsTodoAggregatePort: mockTodoPort,
+      opsBadgeProbes: mockProbes,
+    });
+    await app.ready();
+  });
+
+  afterAll(async () => {
+    await app.close();
+    resetIdentityContextService();
+    process.env = originalEnv;
+    resetConfigCache();
+  });
+
+  it('serves monitor ops-todos from the injected aggregate port with counts and order preserved', async () => {
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/monitor/ops-todos?ownership=all&category=ALL',
+      headers: {
+        authorization: 'Bearer mock-monitor-token',
+        'x-account-id': 'acc_monitor1',
+      },
+    });
+
+    expect(res.statusCode).toBe(200);
+    const data = res.json().data;
+    expect(data.counts).toEqual({
+      ALL: 2,
+      SCHEDULING: 1,
+      RENEWAL: 1,
+      REFUND: 0,
+      TRANSFER: 0,
+      SALARY: 0,
+    });
+    expect(data.items.map((i: { todoId: string }) => i.todoId)).toEqual([
+      'todo_urgent1',
+      'todo_warn_01',
+    ]);
+    expect(data.items[0].category).toBe('SCHEDULING');
+    expect(data.items[1].orderId).toBe('or_000000001');
+  });
+
+  it('lights the same-source dispatch/courseOrders badges via the injected probes', async () => {
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/me/home-badges?scope=all',
+      headers: {
+        authorization: 'Bearer mock-monitor-token',
+        'x-account-id': 'acc_monitor1',
+      },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data.opsBadges).toEqual({
+      dailyDispatch: true,
+      courseOrders: true,
+      refundOrders: false,
+      monitorTransferSubmit: false,
+      adminTransferAudit: false,
+      weeklySettlements: false,
+      abnormalRollback: false,
+    });
   });
 });

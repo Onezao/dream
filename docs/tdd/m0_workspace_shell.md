@@ -365,6 +365,15 @@ export interface OpsTodosResponseDto {
    - **他组 `<3h` 卡片字段白名单与搜索隔离**：非本人负责（跨班长）的 `<3h` 紧急待办在 BFF DTO 强制裁为最小白名单：`todoId`, `tsId`, `todoType`, `studentNickname`（仅规范英文名，禁返 `realName` / 家长手机号 / `trialContact`）、`teacherDisplayName`, `lessonDate`, `startTime`, `endTime`, `ownerMonitorName`, `rescueAllowed: true`；`/monitor/ops-todos` `keyword` 搜索命中他组时**严禁按家长电话/联系方式反向匹配他组 `<3h` 学员**（消除侧信道套取手机号风险）；
    - **待办可见性单源谓词 (No Shadow Table)**：M0 不维护独立待办表，完全由下游源实体实时谓词驱动——紧急代课/异常待办可见 $\iff$ `timeslots.status = 'SCHEDULED'` 且存在未处置请假/异常且未指派代课；一旦 M3B/M3A `SELECT ... FOR UPDATE` 事务提交，源行谓词即失效，配合优先元组 Keyset 游标翻页彻底消除 `offset` 漂移与幽灵卡片。
 
+**待办聚合实现契约（P2.4a · 2026-12-10 决议）**：
+- **数据源**：`SUB_REQUIRED`（`substitution_tickets.status='PENDING_ASSIGN'` + `timeslots`）、`DAILY_DISPATCH`（`attendance_anomalies.status='ACTIVE'` + `timeslots`）、`COURSE_ORDER`/`RENEWAL`（`course_orders.status='PENDING_CONFIRM'`，含 `AUTO_RENEWAL` 通用单）、`TRANSFER_SUBMIT`/`TRANSFER_AUDIT`（`transfer_orders` 待提交/待审核）、`WEEKLY_SETTLEMENT`（`teacher_salary_reports` `DRAFT_REVIEW`/`READY_TO_PAY`）。
+- **明确降级**：`REFUND` 计数恒 0、不产 item、红点恒 false（M2B 无退款审批流，禁用废弃 `dispute_status`）；`RENEWAL_HOLD` 可依赖通用 `PENDING_CONFIRM` 单，自动续费出单链属 A 类，未实现前允许为空；`PENDING_SCHEDULING`（UNSCHEDULED 待排池）本轮不纳入。
+- **异常回退**：`ABNORMAL_ROLLBACK` 仅驱动管理员金刚位红点，不进入待办列表；「已传凭证待核」保持 tier 4 浅黄 warning + `badgeCode`，不升级浅红。
+- **DTO 导航**：`OpsTodoItemDto` 追加 `category/studentProfileId/classId/teacherId/orderId/transferOrderId/salaryReportId/overdueAt/badgeCode`；`todoId` 复用源 12 位主键。
+- **计数与分页**：`counts` 受 scope + keyword 影响、不受 category 影响；keyset 统一 `(tierRank ASC, sortTs ASC, itemId ASC)`，`limit` 默认 20；tier 1/2 为 urgent，tier 3/4 为 warning。
+- **红点同源**：`OpsBadgeProbePorts` 与待办列表复用同一查询；`refundOrders` 恒 false；`weeklySettlements/adminTransferAudit` 仅永久主管理员；`monitorTransferSubmit` 按资金持有人。
+- **归属**：1v1 按原任老师 `monitor_profile_id`，小班按 `classes.monitor_profile_id`；订单/转账按 `holder_account_id`；他组 `<3h` 白名单字段与 `rescueAllowed` 不变。
+
 **BFF 核心能力 × 下游真表字段映射核对表（各业务 TDD 落地必对位）**：
 
 | M0 BFF 计算逻辑 | 依赖下游模块 | 必须落盘的源字段约束 | 若缺失的回退影响 |

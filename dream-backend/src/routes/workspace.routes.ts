@@ -6,6 +6,7 @@ import {
   AdminOpsTodosQuerySchema,
   MonitorOpsTodosQuerySchema,
   type OpsCapsulePort,
+  type OpsTodoAggregatePort,
   ParentAssetsQuerySchema,
   type ParentHomeFeedPort,
   ParentHomeFeedQuerySchema,
@@ -23,6 +24,7 @@ export interface WorkspaceRouteOptions {
   parentHomeFeedPort?: ParentHomeFeedPort;
   teacherDashboardPort?: TeacherDashboardPort;
   opsCapsulePort?: OpsCapsulePort;
+  opsTodoAggregatePort?: OpsTodoAggregatePort;
 }
 
 export const workspaceRoutes: FastifyPluginAsync<WorkspaceRouteOptions> = async (
@@ -35,6 +37,7 @@ export const workspaceRoutes: FastifyPluginAsync<WorkspaceRouteOptions> = async 
     parentHomeFeedPort: options?.parentHomeFeedPort,
     teacherDashboardPort: options?.teacherDashboardPort,
     opsCapsulePort: options?.opsCapsulePort,
+    opsTodoAggregatePort: options?.opsTodoAggregatePort,
   });
   const server = fastify.withTypeProvider<ZodTypeProvider>();
 

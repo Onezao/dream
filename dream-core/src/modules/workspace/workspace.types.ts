@@ -272,6 +272,15 @@ export interface OpsTodoItemDto {
   startTime?: string;
   endTime?: string;
   rescueAllowed: boolean;
+  category?: string;
+  studentProfileId?: string;
+  classId?: string;
+  teacherId?: string;
+  orderId?: string;
+  transferOrderId?: string;
+  salaryReportId?: string;
+  overdueAt?: string;
+  badgeCode?: string;
 }
 
 export interface OpsTodosResponseDto {

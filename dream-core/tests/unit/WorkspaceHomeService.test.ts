@@ -449,5 +449,114 @@ describe('WorkspaceHomeService', () => {
       expect(crossItem.parentPhone).toBeUndefined();
       expect(crossItem.trialContact).toBeUndefined();
     });
+
+    it('re-filters cross-group rescue with the same 1h lower grace', async () => {
+      const nowMs = Date.parse('2026-03-15T10:00:00.000Z');
+      const mockTodoPort: OpsTodoAggregatePort = {
+        getOpsTodos: jest.fn(async (): Promise<OpsTodoAggregateRawData> => ({
+          counts: { ALL: 2, SCHEDULING: 2 },
+          items: [
+            {
+              todoId: 'todo_x_recent',
+              tierRank: 2,
+              severity: 'urgent',
+              todoType: 'DAILY_DISPATCH',
+              isCrossGroupRescue: true,
+              ownerMonitorName: 'Monitor Two',
+              studentNickname: 'Mia',
+              rescueAllowed: true,
+              lessonStartAtMs: nowMs - 30 * 60 * 1000,
+            },
+            {
+              todoId: 'todo_x_stale',
+              tierRank: 2,
+              severity: 'urgent',
+              todoType: 'DAILY_DISPATCH',
+              isCrossGroupRescue: true,
+              ownerMonitorName: 'Monitor Two',
+              studentNickname: 'Noah',
+              rescueAllowed: true,
+              lessonStartAtMs: nowMs - 10 * 3_600_000,
+            },
+          ],
+          nextCursor: null,
+          hasMore: false,
+        })),
+      };
+
+      const service = new WorkspaceHomeService({
+        opsTodoAggregatePort: mockTodoPort,
+        now: () => nowMs,
+      });
+
+      const res = await service.getMonitorOpsTodos(makeSnapshot('monitor'), {
+        ownership: 'all',
+        category: 'ALL',
+        limit: 20,
+      });
+
+      expect(res.items.map((i) => i.todoId)).toEqual(['todo_x_recent']);
+    });
+
+    it('sanitizes the new navigation/badge fields while keeping PII stripped', async () => {
+      const nowMs = Date.parse('2026-03-15T10:00:00.000Z');
+      const mockTodoPort: OpsTodoAggregatePort = {
+        getOpsTodos: jest.fn(async (): Promise<OpsTodoAggregateRawData> => ({
+          counts: { ALL: 1, SCHEDULING: 1 },
+          items: [
+            {
+              todoId: 'todo_nav_001',
+              tsId: 'ts_000000001',
+              tierRank: 1,
+              severity: 'urgent',
+              todoType: 'SUB_REQUIRED',
+              isCrossGroupRescue: false,
+              ownerMonitorName: 'Monitor One',
+              studentNickname: 'Leo',
+              realName: 'Secret Real',
+              phone: '13800138000',
+              trialContact: 'wx_secret',
+              rescueAllowed: true,
+              category: 'SCHEDULING',
+              studentProfileId: 'stu_00000001',
+              classId: 'cls_00000001',
+              teacherId: 'tch_00000001',
+              orderId: 'or_000000001',
+              transferOrderId: 'tf_000000001',
+              salaryReportId: 'sr_000000001',
+              overdueAt: '2026-03-15T12:00:00.000Z',
+              badgeCode: 'RENEWAL_PROOF_PENDING_REVIEW',
+            },
+          ],
+          nextCursor: null,
+          hasMore: false,
+        })),
+      };
+
+      const service = new WorkspaceHomeService({
+        opsTodoAggregatePort: mockTodoPort,
+        now: () => nowMs,
+      });
+
+      const res = await service.getMonitorOpsTodos(makeSnapshot('monitor'), {
+        ownership: 'all',
+        category: 'ALL',
+        limit: 20,
+      });
+
+      const item = res.items[0] as unknown as Record<string, unknown>;
+      expect(item.category).toBe('SCHEDULING');
+      expect(item.studentProfileId).toBe('stu_00000001');
+      expect(item.classId).toBe('cls_00000001');
+      expect(item.teacherId).toBe('tch_00000001');
+      expect(item.orderId).toBe('or_000000001');
+      expect(item.transferOrderId).toBe('tf_000000001');
+      expect(item.salaryReportId).toBe('sr_000000001');
+      expect(item.overdueAt).toBe('2026-03-15T12:00:00.000Z');
+      expect(item.badgeCode).toBe('RENEWAL_PROOF_PENDING_REVIEW');
+      expect(item.realName).toBeUndefined();
+      expect(item.phone).toBeUndefined();
+      expect(item.trialContact).toBeUndefined();
+    });
   });
 });
