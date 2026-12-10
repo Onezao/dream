@@ -21,6 +21,7 @@ import {
   TransferOrderMapper,
 } from '@topeetop/dream-core';
 import { getWorkerConfig, resolveInboundSecret } from './config/env.config.js';
+import { createAutoRenewalRuntime } from './composition/autoRenewal.composition.js';
 import { createJobRegistry } from './scheduler.js';
 import { createWorkerApp } from './app.js';
 import { WorkerAuthAccountAdapter } from './adapters/authAccount.adapter.js';
@@ -77,16 +78,26 @@ async function bootstrap(): Promise<void> {
   const relayClient = endpoint && token ? new TaskRelayClient(endpoint, token) : null;
   const inboundSecret = resolveInboundSecret(config);
 
+  const substitutionService = new SubstitutionService();
+  const autoRenewalRuntime = createAutoRenewalRuntime({
+    notificationCenterService,
+    substitutionService,
+    logger: console,
+  });
+
   const registry = createJobRegistry({
     sseManager,
     notificationCenterService,
     studentLifecycleService,
     teacherService,
-    substitutionService: new SubstitutionService(),
+    substitutionService,
     slotOverrideService: new SlotOverrideService(),
     dailyCloseLessonService,
     teacherSalaryService,
     transferCollectionService,
+    weeklyMondayPipelinePort: autoRenewalRuntime.batchWorkflow,
+    pollLeaveAndHoldPort: autoRenewalRuntime.releaseService,
+    renewalReminderPort: autoRenewalRuntime.reminderService,
     weeklyMondayTransferRemindPort: {
       remindPendingWeeklyDrafts: async (scheduledAt: Date) => {
         const drafts = await transferOrderMapper.list({

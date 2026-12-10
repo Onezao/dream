@@ -8,6 +8,7 @@ import {
 } from '@topeetop/shared-core';
 import { AuditLogMapper } from '../../db/AuditLogMapper.js';
 import { SystemConfigMapper, SystemConfigRecord } from '../../db/SystemConfigMapper.js';
+import { CycleAnchorCalculator } from './CycleAnchorCalculator.js';
 import { MinuteBucketCache } from './MinuteBucketCache.js';
 import { P0MutableConfigKey, P0_MUTABLE_CONFIG_SCHEMAS } from './config.types.js';
 
@@ -17,6 +18,12 @@ export interface SystemConfigServiceDeps {
   auditLogMapper?: AuditLogMapper;
   now?: () => number;
 }
+
+const AUTO_RENEWAL_URGENT_REMIND_HOURS_KEY = 'auto_renewal_urgent_remind_hours';
+const AUTO_RENEWAL_URGENT_REMIND_HOURS_DEFAULT = 48;
+const AUTO_RENEWAL_URGENT_REMIND_HOURS_MIN = 24;
+const AUTO_RENEWAL_URGENT_REMIND_HOURS_MAX = 72;
+const GLOBAL_4WEEK_ANCHOR_MONDAY_KEY = 'global_4week_anchor_monday';
 
 function isP0MutableConfigKey(key: string): key is P0MutableConfigKey {
   return Object.prototype.hasOwnProperty.call(P0_MUTABLE_CONFIG_SCHEMAS, key);
@@ -78,6 +85,62 @@ export class SystemConfigService {
       throw new ApiError(`System config '${key}' not found`, 404, 'CONFIG_NOT_FOUND');
     }
     return record.valueJson as T;
+  }
+
+  /**
+   * Reads the auto-renewal urgent reminder lead hours (integer, 24-72) from the
+   * cached config map. Falls back to the default 48 only when the key is missing
+   * (CONFIG_NOT_FOUND) or the stored value is malformed/non-integer/out of range;
+   * any other infrastructure error propagates.
+   */
+  async getAutoRenewalUrgentRemindHours(): Promise<number> {
+    let raw: unknown;
+    try {
+      raw = await this.getConfigValue(AUTO_RENEWAL_URGENT_REMIND_HOURS_KEY);
+    } catch (error) {
+      if (error instanceof ApiError && error.errorCode === 'CONFIG_NOT_FOUND') {
+        return AUTO_RENEWAL_URGENT_REMIND_HOURS_DEFAULT;
+      }
+      throw error;
+    }
+
+    const value = typeof raw === 'number' ? raw : Number(raw);
+    if (
+      !Number.isInteger(value) ||
+      value < AUTO_RENEWAL_URGENT_REMIND_HOURS_MIN ||
+      value > AUTO_RENEWAL_URGENT_REMIND_HOURS_MAX
+    ) {
+      return AUTO_RENEWAL_URGENT_REMIND_HOURS_DEFAULT;
+    }
+    return value;
+  }
+
+  /**
+   * Reads the immutable global 4-week cycle anchor Monday (YYYY-MM-DD, UTC+8).
+   * A missing key surfaces CONFIG_NOT_FOUND; a malformed/non-Monday value surfaces
+   * INVALID_CONFIG_VALUE.
+   */
+  async getGlobalCycleAnchorMonday(): Promise<string> {
+    const raw = await this.getConfigValue<unknown>(GLOBAL_4WEEK_ANCHOR_MONDAY_KEY);
+    if (typeof raw !== 'string' || raw.trim() === '') {
+      throw new ApiError(
+        `System config '${GLOBAL_4WEEK_ANCHOR_MONDAY_KEY}' must be a YYYY-MM-DD Monday string`,
+        400,
+        'INVALID_CONFIG_VALUE'
+      );
+    }
+
+    const anchor = raw.trim();
+    try {
+      CycleAnchorCalculator.validateAnchorDate(anchor);
+    } catch {
+      throw new ApiError(
+        `System config '${GLOBAL_4WEEK_ANCHOR_MONDAY_KEY}' must be a YYYY-MM-DD Monday string`,
+        400,
+        'INVALID_CONFIG_VALUE'
+      );
+    }
+    return anchor;
   }
 
   /**

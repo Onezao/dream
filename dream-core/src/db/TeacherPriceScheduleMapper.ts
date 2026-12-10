@@ -121,6 +121,7 @@ export class TeacherPriceScheduleMapper extends BaseMapper<TeacherPriceScheduleR
       WHERE teacher_profile_id = $1
         AND status = 'PENDING'
         AND deleted_at IS NULL
+      ORDER BY effective_date ASC, created_at ASC
       LIMIT 1;
     `;
 

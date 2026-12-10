@@ -437,6 +437,32 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
     return Boolean(row);
   }
 
+  /**
+   * Whether the class has any SCHEDULED lesson on or after the given UTC+8 date.
+   * Used by the overdue auto-renewal release sweep to only pause auto-renewal when the
+   * class has no future schedule left (consecutive overdue cancellations).
+   */
+  async hasFutureScheduledByClass(
+    classId: string,
+    fromDateUtc8: string,
+    client?: PoolClient
+  ): Promise<boolean> {
+    const sql = `
+      SELECT 1
+      FROM ${this.fullTableName}
+      WHERE class_id = $1
+        AND status = 'SCHEDULED'
+        AND lesson_date >= $2::date
+      LIMIT 1;
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow>(
+      sql,
+      [classId, fromDateUtc8],
+      client
+    );
+    return Boolean(row);
+  }
+
   async listUnscheduledSummaryByStudent(
     studentProfileId: string,
     client?: PoolClient
@@ -562,6 +588,32 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
       ORDER BY slot_start_at ASC, id ASC;
     `;
     const rows = await this.executeQuery<TimeslotRow>(sql, [lessonDate], client);
+    return rows.map(mapRowToTimeslotRecord);
+  }
+
+  /**
+   * Lists fixed/group lessons (SCHEDULED or COMPLETED) within a cycle date range [start, end).
+   * TEMP/FIXED filtering is intentionally left to the caller's pure functions (A1).
+   */
+  async listFixedCycleLessonsForRenewal(
+    cycleStartDate: string,
+    cycleEndDate: string,
+    client?: PoolClient
+  ): Promise<TimeslotRecord[]> {
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE lesson_date >= $1::date
+        AND lesson_date < $2::date
+        AND status IN ('SCHEDULED', 'COMPLETED')
+        AND slot_kind IN ('ONE_ON_ONE', 'GROUP')
+      ORDER BY lesson_date ASC, slot_start_at ASC, id ASC;
+    `;
+    const rows = await this.executeQuery<TimeslotRow>(
+      sql,
+      [cycleStartDate, cycleEndDate],
+      client
+    );
     return rows.map(mapRowToTimeslotRecord);
   }
 

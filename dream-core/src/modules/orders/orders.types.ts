@@ -580,3 +580,32 @@ export interface DeductionPreviewResult {
   hasBlockingFutureSlots: boolean;
   groups: UnscheduledTimeslotGroupSummary[];
 }
+
+// --- Auto-Renewal Notification Port ---
+
+export interface AutoRenewalNotificationEvent {
+  type:
+    | 'FIRST_BILL'
+    | 'ZERO_FREE_WEEKS'
+    | 'SKIPPED_RESIGNATION'
+    | 'SKIPPED_HANDOVER_FROZEN'
+    | 'SKIPPED_NO_EFFECTIVE_TIER'
+    | 'OVERDUE_RELEASED'
+    | 'PROOF_PENDING_URGENT'
+    | 'GROUP_RENEWAL_PAUSED'
+    | 'T24H_REMINDER'
+    | 'GROUP_T48H_REMINDER';
+  orderId?: string;
+  targetKey: string;
+  kind: 'ONE_ON_ONE' | 'GROUP';
+  holderAccountId?: string | null;
+  parentAccountId?: string | null;
+  classId?: string | null;
+  reason?: string;
+  overdueCancelAt?: Date | null;
+  cycleStart?: string | null;
+}
+
+export interface AutoRenewalNotificationPort {
+  dispatchAfterCommit(event: AutoRenewalNotificationEvent): Promise<void>;
+}

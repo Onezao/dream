@@ -91,6 +91,7 @@ import { createDefaultFileStorageService } from './controllers/FileController.js
 import { NotificationRoleInvalidationNotifier } from './adapters/roleInvalidation.notifier.js';
 import { NotificationSseAdapter } from './adapters/notificationSse.adapter.js';
 import { AuthAccountAdapter } from './adapters/authAccount.adapter.js';
+import { ClassScheduleAdapter } from './adapters/classSchedule.adapter.js';
 import {
   authenticatedUserFileGuard,
   createDreamFileAccessGuard,
@@ -374,7 +375,9 @@ export async function buildApp(options?: BuildAppOptions) {
     options?.studentAssetCheckPort ?? new StudentAssetCheckAdapter();
   const staffLifecycleGuardPort =
     options?.staffLifecycleGuardPort ?? new StaffLifecycleGuardAdapter();
-  const scheduleHoldService = options?.scheduleHoldService ?? new ScheduleHoldService();
+  const scheduleHoldService =
+    options?.scheduleHoldService ??
+    new ScheduleHoldService({ classSchedulePort: new ClassScheduleAdapter() });
   const anomalyRefundService =
     options?.anomalyRefundService ??
     new AnomalyRefundService({

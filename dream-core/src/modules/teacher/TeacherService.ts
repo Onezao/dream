@@ -61,6 +61,7 @@ import {
   StaffLifecycleGuardPort,
   StaffRoleInvalidationPort,
   TeacherAvailabilityQueryPort,
+  TeacherEffectivePricingPort,
   TeacherPricingQueryPort,
   TeacherResignationSchema,
   TeacherSelfMonitorInfo,
@@ -145,7 +146,8 @@ function extractAnchorMonday(rawConfig: unknown): string {
 /**
  * Domain service for teacher profiles, weekly availability templates, pricing schedules, and resignation lifecycle.
  */
-export class TeacherService implements TeacherPricingQueryPort, TeacherAvailabilityQueryPort {
+export class TeacherService
+  implements TeacherPricingQueryPort, TeacherAvailabilityQueryPort, TeacherEffectivePricingPort {
   private readonly db?: DatabaseService;
   private readonly teacherProfileMapper: TeacherProfileMapper;
   private readonly monitorProfileMapper: MonitorProfileMapper;
@@ -1312,6 +1314,38 @@ export class TeacherService implements TeacherPricingQueryPort, TeacherAvailabil
     }
 
     return result;
+  }
+
+  /**
+   * TeacherEffectivePricingPort: returns the effective price tier on a target UTC+8 date.
+   * A pending price schedule wins when its effectiveDate has arrived (YYYY-MM-DD
+   * lexicographic comparison); otherwise the teacher's current tier applies.
+   */
+  async getEffectiveTierOnDate(
+    teacherId: string,
+    targetDateUtc8: string,
+    client?: PoolClient
+  ): Promise<{ priceTierId: string | null; pricePoints: number | null }> {
+    const teacher = await this.teacherProfileMapper.findById(teacherId, client);
+    if (!teacher) {
+      return { priceTierId: null, pricePoints: null };
+    }
+
+    const pending = await this.teacherPriceScheduleMapper.findPendingByTeacherId(teacherId, client);
+    const tierId =
+      pending && pending.effectiveDate <= targetDateUtc8
+        ? pending.toPriceTierId
+        : teacher.currentPriceTierId;
+
+    if (!tierId) {
+      return { priceTierId: null, pricePoints: null };
+    }
+
+    const tier = await this.priceTierMapper.findById(tierId, client);
+    return {
+      priceTierId: tierId,
+      pricePoints: tier ? tier.points : null,
+    };
   }
 
   /**
