@@ -10,8 +10,7 @@
         "url": "https://<WORKER_PUBLIC_BASE_URL>/internal/jobs/notification-signal-cleanup",
         "httpMethod": "POST",
         "headers": {
-          "Content-Type": "application/json",
-          "x-task-relay-token": "<TASK_RELAY_INBOUND_SECRET>"
+          "Content-Type": "application/json"
         },
         "body": "{\"job\":\"notification-signal-cleanup\"}"
       }
@@ -26,8 +25,7 @@
         "url": "https://<WORKER_PUBLIC_BASE_URL>/internal/jobs/trial-student-expiry",
         "httpMethod": "POST",
         "headers": {
-          "Content-Type": "application/json",
-          "x-task-relay-token": "<TASK_RELAY_INBOUND_SECRET>"
+          "Content-Type": "application/json"
         },
         "body": "{\"job\":\"trial-student-expiry\"}"
       }
@@ -42,26 +40,9 @@
         "url": "https://<WORKER_PUBLIC_BASE_URL>/internal/jobs/staff-resignation-and-price-batch",
         "httpMethod": "POST",
         "headers": {
-          "Content-Type": "application/json",
-          "x-task-relay-token": "<TASK_RELAY_INBOUND_SECRET>"
+          "Content-Type": "application/json"
         },
         "body": "{\"job\":\"staff-resignation-and-price-batch\"}"
-      }
-    },
-    {
-      "name": "dream:daily-unassigned-class-remind",
-      "cronExpression": "0 9 * * *",
-      "timezone": "Asia/Shanghai",
-      "queue": "dream-cron-jobs",
-      "enabled": true,
-      "httpRequest": {
-        "url": "https://<WORKER_PUBLIC_BASE_URL>/internal/jobs/daily-unassigned-class-remind",
-        "httpMethod": "POST",
-        "headers": {
-          "Content-Type": "application/json",
-          "x-task-relay-token": "<TASK_RELAY_INBOUND_SECRET>"
-        },
-        "body": "{\"job\":\"daily-unassigned-class-remind\"}"
       }
     },
     {
@@ -74,8 +55,7 @@
         "url": "https://<WORKER_PUBLIC_BASE_URL>/internal/jobs/daily-maintenance-cleanup",
         "httpMethod": "POST",
         "headers": {
-          "Content-Type": "application/json",
-          "x-task-relay-token": "<TASK_RELAY_INBOUND_SECRET>"
+          "Content-Type": "application/json"
         },
         "body": "{\"job\":\"daily-maintenance-cleanup\"}"
       }
@@ -90,8 +70,7 @@
         "url": "https://<WORKER_PUBLIC_BASE_URL>/internal/jobs/poll-leave-and-hold",
         "httpMethod": "POST",
         "headers": {
-          "Content-Type": "application/json",
-          "x-task-relay-token": "<TASK_RELAY_INBOUND_SECRET>"
+          "Content-Type": "application/json"
         },
         "body": "{\"job\":\"poll-leave-and-hold\"}"
       }
@@ -106,8 +85,7 @@
         "url": "https://<WORKER_PUBLIC_BASE_URL>/internal/jobs/renewal-t24h-reminder",
         "httpMethod": "POST",
         "headers": {
-          "Content-Type": "application/json",
-          "x-task-relay-token": "<TASK_RELAY_INBOUND_SECRET>"
+          "Content-Type": "application/json"
         },
         "body": "{\"job\":\"renewal-t24h-reminder\"}"
       }
@@ -122,8 +100,7 @@
         "url": "https://<WORKER_PUBLIC_BASE_URL>/internal/jobs/daily-close-lessons",
         "httpMethod": "POST",
         "headers": {
-          "Content-Type": "application/json",
-          "x-task-relay-token": "<TASK_RELAY_INBOUND_SECRET>"
+          "Content-Type": "application/json"
         },
         "body": "{\"job\":\"daily-close-lessons\"}"
       }
@@ -138,8 +115,7 @@
         "url": "https://<WORKER_PUBLIC_BASE_URL>/internal/jobs/weekly-monday-salary-generation",
         "httpMethod": "POST",
         "headers": {
-          "Content-Type": "application/json",
-          "x-task-relay-token": "<TASK_RELAY_INBOUND_SECRET>"
+          "Content-Type": "application/json"
         },
         "body": "{\"job\":\"weekly-monday-salary-generation\"}"
       }
@@ -154,8 +130,7 @@
         "url": "https://<WORKER_PUBLIC_BASE_URL>/internal/jobs/weekly-monday-transfer-generation",
         "httpMethod": "POST",
         "headers": {
-          "Content-Type": "application/json",
-          "x-task-relay-token": "<TASK_RELAY_INBOUND_SECRET>"
+          "Content-Type": "application/json"
         },
         "body": "{\"job\":\"weekly-monday-transfer-generation\"}"
       }
@@ -170,8 +145,7 @@
         "url": "https://<WORKER_PUBLIC_BASE_URL>/internal/jobs/weekly-monday-transfer-remind",
         "httpMethod": "POST",
         "headers": {
-          "Content-Type": "application/json",
-          "x-task-relay-token": "<TASK_RELAY_INBOUND_SECRET>"
+          "Content-Type": "application/json"
         },
         "body": "{\"job\":\"weekly-monday-transfer-remind\"}"
       }
@@ -186,8 +160,7 @@
         "url": "https://<WORKER_PUBLIC_BASE_URL>/internal/jobs/weekly-monday-pipeline",
         "httpMethod": "POST",
         "headers": {
-          "Content-Type": "application/json",
-          "x-task-relay-token": "<TASK_RELAY_INBOUND_SECRET>"
+          "Content-Type": "application/json"
         },
         "body": "{\"job\":\"weekly-monday-pipeline\"}"
       }
@@ -202,8 +175,7 @@
         "url": "https://<WORKER_PUBLIC_BASE_URL>/internal/jobs/weekly-tuesday-release",
         "httpMethod": "POST",
         "headers": {
-          "Content-Type": "application/json",
-          "x-task-relay-token": "<TASK_RELAY_INBOUND_SECRET>"
+          "Content-Type": "application/json"
         },
         "body": "{\"job\":\"weekly-tuesday-release\"}"
       }
