@@ -18,6 +18,7 @@ export default defineConfig({
     'zod',
     '@fastify/cors',
     'fastify',
+    '@topeetop/auth-core',
     '@topeetop/dream-core',
     '@topeetop/delivery-client',
     '@topeetop/shared-core',
