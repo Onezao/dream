@@ -287,6 +287,7 @@ const envSchema = z.object({
 
   // CORS & Network
   CORS_ORIGIN: z.string().default('*'),
+  ENABLE_COMPRESSION: envBoolean(true),
   MOUNT_AUTH_PLUGIN: envBoolean(true),
   MOUNT_NOTIFICATION_PLUGIN: envBoolean(true),
   AUTH_BASE_URL: z.string().default('http://127.0.0.1:8070'),

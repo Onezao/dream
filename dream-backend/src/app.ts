@@ -1,10 +1,10 @@
 /** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
 
 import crypto from 'node:crypto';
-import Fastify from 'fastify';
+import Fastify, { type FastifyInstance } from 'fastify';
 import cors from '@fastify/cors';
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from 'fastify-type-provider-zod';
-import { ApiError, initializeDatabase, closePool } from '@topeetop/shared-core';
+import { ApiError, configureCompression, initializeDatabase, closePool } from '@topeetop/shared-core';
 import { maskPII, telemetryContext } from '@topeetop/telemetry-core';
 import type { SseManager } from '@topeetop/sse-core';
 import { DeliveryClient } from '@topeetop/delivery-client';
@@ -206,6 +206,7 @@ export interface BuildAppOptions {
   mountAuthPlugin?: boolean;
   mountNotificationPlugin?: boolean;
   skipDbInit?: boolean;
+  enableCompression?: boolean;
 }
 
 interface FastifyValidationItem {
@@ -275,7 +276,12 @@ export async function buildApp(options?: BuildAppOptions) {
     telemetryContext.run({ traceId }, done);
   });
 
-  // 4. 注册全局插件 (CORS 等)
+  // 4. 注册全局插件 (Compression, CORS 等)
+  const enableCompression = options?.enableCompression ?? config.ENABLE_COMPRESSION;
+  if (enableCompression) {
+    await configureCompression(app as unknown as FastifyInstance);
+  }
+
   await app.register(cors, {
     origin: config.CORS_ORIGIN,
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
