@@ -289,11 +289,14 @@ export async function buildApp(options?: BuildAppOptions) {
   });
 
   // 5. 全局健康检查接口
-  app.get('/health', async () => {
+  app.get('/health', async (request) => {
+    const acceptEncoding = request.headers['accept-encoding'];
     return {
       status: 'ok',
       service: 'dream-backend',
       timestamp: new Date().toISOString(),
+      compression: enableCompression,
+      acceptEncoding: typeof acceptEncoding === 'string' ? acceptEncoding : null,
     };
   });
 
