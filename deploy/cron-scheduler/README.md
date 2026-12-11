@@ -13,7 +13,6 @@ TaskRelay V2 已移除 `saveQueue` / `saveCron` / `triggerCronNow` 等运行时�
 | `x-relay-cron-name` | `dream:<jobKey>`，用于日志与映射 |
 | `x-relay-scheduled-time` | 本期计划触发时间（ISO 8601） |
 | `x-idempotency-key` | 稳定幂等键，避免重复投递 |
-| `x-task-relay-token` | 回调验签令牌（`TASK_RELAY_INBOUND_SECRET`） |
 
 `dream-worker` 的 `POST /internal/jobs/:jobKey` 仍使用 `TaskRelayDispatcher.verifyTaskRelaySignature` 做常量时间令牌校验；异步任务完成后回调 `completeTask(taskId, 'SUCCESS' | 'EXHAUSTED', result)`。
 
@@ -29,7 +28,7 @@ TaskRelay V2 已移除 `saveQueue` / `saveCron` / `triggerCronNow` 等运行时�
 
 > 注意：
 > - JSON 中已包含 `https://` 前缀，占位符整体为 `https://<WORKER_PUBLIC_BASE_URL>`；请勿只替换尖括号部分，否则会得到 `https://https://...`。
-> - 入站验签头 `x-task-relay-token` 由 `@topeetop/cron-scheduler-server` 在派发时自动注入（须与 `dream-worker` 的 `TASK_RELAY_INBOUND_SECRET`（缺省回退 `TASK_RELAY_TOKEN`）一致），`cron-jobs.json` 的 `headers` 中不再声明该字段。
+> - 入站验签头 `x-task-relay-token` **不由 `cron-scheduler-server` 注入**。推荐在 `tenants.json` 为 dream 租户开启 `callback_token`，由 TaskRelay 在投递时统一注入（仅 https，不落库）；此时 `cron-jobs.json` 的 `headers` 中不需要声明该字段。未开启时必须在每个 job 的 `headers` 中显式声明，否则 `dream-worker` 返回 401。详见 `packages/docs/integration_guide_task_relay.md` §10。
 > - **强约定**：TaskRelay / `cron-scheduler-server` 服务端逐字使用配置，不做任何环境变量/占位符替换；渲染责任在部署流水线，未替换即阻断发布。完整约定见 `docs/TDD_STANDARDS.md` §2.2。
 
 替换后校验 JSON 合法性、12 条任务完整性及无残留占位符：
@@ -109,6 +108,6 @@ Dream 租户的 PSK 必须与 `dream-worker` 的 `TASK_RELAY_TOKEN` 对应；`al
 
 - `dream-worker` 回调必须保持 **同步任务直接返回 200**、**异步任务返回 202 后调用 `completeTask`** 的约定。
 - TaskRelay V2 `createTask` body 为原始 JSON（延迟上限 7 天）；Base64 body 仅为 Cloud Tasks 遗留调用方保留。
-- 回调验签令牌通过 `x-task-relay-token` 传递，`dream-worker` 在生产环境启动时强制校验 `TASK_RELAY_ENDPOINT`、`TASK_RELAY_TOKEN` 与 `WORKER_PUBLIC_BASE_URL`。
+- 回调验签令牌通过 `x-task-relay-token` 传递，来源二选一：租户 `callback_token`（推荐，由 TaskRelay 注入）或 job `headers` 显式声明。`dream-worker` 在生产环境启动时强制校验 `TASK_RELAY_ENDPOINT`、`TASK_RELAY_TOKEN` 与 `WORKER_PUBLIC_BASE_URL`。
 
 > *(c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential.*

@@ -36,7 +36,7 @@
 | `DB_POOL_MAX` | `10` | 数据库连接池上限 |
 | `TASK_RELAY_ENDPOINT` | `https://task-relay.topee.top` | **必填**，TaskRelay 调度中心地址 |
 | `TASK_RELAY_TOKEN_CIPHER` | `encrypted-token` | **必填**，TaskRelay PSK 令牌密文 |
-| `TASK_RELAY_INBOUND_SECRET_CIPHER` | `encrypted-inbound-secret` | 建议独立配置入站回调验签密钥（未填时回退 `TASK_RELAY_TOKEN`）；须与 `cron-jobs.json` 的 `x-task-relay-token` 一致 |
+| `TASK_RELAY_INBOUND_SECRET_CIPHER` | `encrypted-inbound-secret` | 入站回调验签密钥（未填时回退 `TASK_RELAY_TOKEN`，即租户 psk）。租户 `callback_token: true` 时必须留空或对齐为 psk；使用独立 `callback_token` 时必须设置为同一明文值。仅在租户未开启 `callback_token` 时才需要 `cron-jobs.json` 显式声明该头 |
 | `WORKER_PUBLIC_BASE_URL` | `https://xxxx.scf.ap-guangzhou.tencentcs.com` | **必填**，当前 SCF Web Function 的独立函数 URL；运维需将 `deploy/cron-scheduler/cron-jobs.json` 中的整个子串 `https://<WORKER_PUBLIC_BASE_URL>` 整体替换为该变量的完整 URL（含协议） |
 | `DELIVERY_ENDPOINT` | `https://delivery.topee.top` | delivery-server 地址（缺失时跳过邮件发送） |
 | `DELIVERY_PSK` | `encrypted-psk` | delivery-server 访问令牌 |

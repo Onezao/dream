@@ -112,7 +112,7 @@
    - **Body 编码**：单次任务 `httpRequest.body` 以原始 JSON 发送（V2 约定），单任务 Payload 上限 **200 KB**；
    - **幂等与追踪**：单次任务必传 **`idempotencyKey`**（周期任务由调度器派生 `cron:{name}:{slotIsoUtc}`）并透传 **`x-trace-id`**、`x-relay-cron-name`、`x-relay-scheduled-time`、`x-relay-task-id`；
    - **队列安全**：租户域名白名单 **`allowed_domains`** 配置于 task-relay-server 的 `tenants.json`，重试 / 退避 / 并发策略配置于 `queues.json`；
-   - **配置渲染强约定**：TaskRelay 服务端对 `cron-jobs.json` / `tenants.json` / `queues.json` **逐字使用，不做任何环境变量或占位符替换**。`httpRequest.url` 的 base、`x-task-relay-token`、`allowed_domains`、按环境区分的 `queue` 名必须在部署流水线挂载前渲染完成，渲染后不得残留 `<VAR>` 或 `${VAR}`；部署门禁须执行残留占位符与 URL 可解析性校验，未替换即阻断发布（否则回调会 401/403 静默重试至 `EXHAUSTED`）。详见 `packages/docs/integration_guide_task_relay.md` §9；
+   - **配置渲染强约定**：TaskRelay 服务端对 `cron-jobs.json` / `tenants.json` / `queues.json` **逐字使用，不做任何环境变量或占位符替换**。`httpRequest.url` 的 base、`x-task-relay-token`（仅在租户未开启 `callback_token` 时由任务头提供）、`allowed_domains`、按环境区分的 `queue` 名必须在部署流水线挂载前渲染完成，渲染后不得残留 `<VAR>` 或 `${VAR}`；部署门禁须执行残留占位符与 URL 可解析性校验，未替换即阻断发布（否则回调会 401/403 静默重试至 `EXHAUSTED`）。详见 `packages/docs/integration_guide_task_relay.md` §9；
    - **回调生命周期（SCF 全局异步执行契约）**：`dream-worker` 部署于腾讯云 SCF Web Function 并开启**全局异步执行（Async Execution）**后，SCF 网关对 Function URL 的所有 HTTP 请求都会立即向 TaskRelay 返回 `202 Accepted` + `RequestId`。因此，`dream-worker` 上**所有**由 TaskRelay 触发的端点（包括全部 12 项周期任务 `/internal/jobs/:jobKey` 与延迟异步任务 `/internal/tasks/:taskKey`）**必须**统一以 `async_callback` 模式运行，并在 **30 分钟内**显式调用 `relayClient.completeTask(taskId, 'SUCCESS' | 'EXHAUSTED', ...)` 结案；Fastify 路由处理器内部**必须 `await` 业务执行与 `await completeTask(...)` 后再向 SCF 运行时返回 HTTP `200`/`500`**——**严禁**在容器代码中使用 `queueMicrotask` + 提前返回 `202`，以防 SCF 在任务完成前冻结或回收实例。
 
 ---
