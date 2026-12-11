@@ -313,6 +313,7 @@ export async function registerAuthCorePlugin(
   const verificationCodeService = new VerificationCodeService({
     db: dbAdapter,
     cache,
+    delivery: deliveryClient ?? undefined,
     notification: notificationAdapter,
     systemConfig: systemConfigService,
     logger,
@@ -323,6 +324,7 @@ export async function registerAuthCorePlugin(
     cache,
     jwt: jwtProvider,
     captcha: captchaProvider,
+    delivery: deliveryClient ?? undefined,
     notification: notificationAdapter,
     verificationCode: verificationCodeService,
     systemConfig: systemConfigService,

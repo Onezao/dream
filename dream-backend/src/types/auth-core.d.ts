@@ -4,6 +4,7 @@ declare module '@topeetop/auth-core' {
   import type { FastifyPluginAsync } from 'fastify';
   import type { ICacheStore, ILogger } from '@topeetop/shared-core';
   import type { JwtTokenProvider, CaptchaProvider } from '@topeetop/security-core';
+  import type { DeliveryClient } from '@topeetop/delivery-client';
 
   export interface AuthDbAdapter {
     executeQuery: (query: unknown, params?: unknown[]) => Promise<any[]>;
@@ -47,7 +48,8 @@ declare module '@topeetop/auth-core' {
     constructor(deps: {
       db: AuthDbAdapter;
       cache: ICacheStore;
-      notification: any;
+      delivery?: DeliveryClient;
+      notification?: any;
       systemConfig: SystemConfigService;
       contentService?: any;
       logger?: ILogger;
@@ -60,7 +62,8 @@ declare module '@topeetop/auth-core' {
       cache: ICacheStore;
       jwt: JwtTokenProvider;
       captcha: CaptchaProvider;
-      notification: any;
+      delivery?: DeliveryClient;
+      notification?: any;
       verificationCode: VerificationCodeService;
       systemConfig: SystemConfigService;
       validation: ValidationService;
