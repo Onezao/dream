@@ -8,19 +8,8 @@ import {
   createJobRegistry,
   type TaskRelaySyncPort,
 } from '../src/scheduler.js';
-import type { NotificationCleanupPort } from '../src/jobs/notificationCleanup.job.js';
-import type { TrialExpiryPort } from '../src/jobs/trialExpiry.job.js';
-import type { StaffLifecyclePort } from '../src/jobs/staffLifecycle.job.js';
 
 const TEST_SECRET = 'task-relay-test-secret-001';
-
-function createDeferred(): { promise: Promise<void>; resolve: () => void } {
-  let resolve!: () => void;
-  const promise = new Promise<void>((res) => {
-    resolve = res;
-  });
-  return { promise, resolve };
-}
 
 describe('dream-worker internal TaskRelay jobs HTTP executor', () => {
   let appsToClose: FastifyInstance[] = [];
@@ -102,24 +91,24 @@ describe('dream-worker internal TaskRelay jobs HTTP executor', () => {
     });
   });
 
-  it('executes all 3 default sync jobs with 200 OK and forwards scheduledAt', async () => {
-    const mockSseManager: NotificationCleanupPort = {
-      cleanup: jest.fn(async () => ({ deleted: 5 })),
-    };
-    const mockLifecycleService: TrialExpiryPort = {
-      runDailyTrialExpiryBatch: jest.fn(async () => ({ archivedCount: 3 })),
-    };
-    const mockTeacherService: StaffLifecyclePort = {
-      runDailyResignationAndPriceBatch: jest.fn(async () => ({
-        appliedSchedulesCount: 2,
-        resignedTeachersCount: 1,
-      })),
-    };
+  it('executes custom sync jobs with 200 OK and forwards scheduledAt', async () => {
+    const cleanupHandler = jest.fn(async () => ({ deleted: 5 }));
+    const trialHandler = jest.fn(async (ctx) => ({
+      scheduledAt: ctx?.scheduledAt.toISOString() ?? null,
+    }));
 
-    const registry = createJobRegistry({
-      sseManager: mockSseManager,
-      studentLifecycleService: mockLifecycleService,
-      teacherService: mockTeacherService,
+    const registry = createJobRegistry();
+    registry.register({
+      jobKey: 'custom-sync-cleanup',
+      expression: '0 3 * * *',
+      executionMode: 'sync',
+      handler: cleanupHandler,
+    });
+    registry.register({
+      jobKey: 'custom-sync-trial',
+      expression: '30 2 * * *',
+      executionMode: 'sync',
+      handler: trialHandler,
     });
 
     const app = await createWorkerApp({
@@ -130,7 +119,7 @@ describe('dream-worker internal TaskRelay jobs HTTP executor', () => {
 
     const cleanupRes = await app.inject({
       method: 'POST',
-      url: '/internal/jobs/notification-signal-cleanup',
+      url: '/internal/jobs/custom-sync-cleanup',
       headers: {
         [TASK_RELAY_HEADER_KEYS.TOKEN]: TEST_SECRET,
         [TASK_RELAY_HEADER_KEYS.SCHEDULED_TIME]: '2026-12-01T03:00:00+08:00',
@@ -139,44 +128,36 @@ describe('dream-worker internal TaskRelay jobs HTTP executor', () => {
     expect(cleanupRes.statusCode).toBe(200);
     expect(cleanupRes.json()).toMatchObject({
       ok: true,
-      jobKey: 'notification-signal-cleanup',
+      jobKey: 'custom-sync-cleanup',
       executionMode: 'sync',
       result: { deleted: 5 },
     });
 
     const trialRes = await app.inject({
       method: 'POST',
-      url: '/internal/jobs/trial-student-expiry',
+      url: '/internal/jobs/custom-sync-trial',
       headers: {
         [TASK_RELAY_HEADER_KEYS.TOKEN]: TEST_SECRET,
         [TASK_RELAY_HEADER_KEYS.SCHEDULED_TIME]: '2026-12-01T02:30:00+08:00',
       },
     });
     expect(trialRes.statusCode).toBe(200);
-    expect(mockLifecycleService.runDailyTrialExpiryBatch).toHaveBeenCalledWith(
-      new Date('2026-12-01T02:30:00+08:00')
+    expect(trialHandler).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scheduledAt: new Date('2026-12-01T02:30:00+08:00'),
+      })
     );
-
-    const staffRes = await app.inject({
-      method: 'POST',
-      url: '/internal/jobs/staff-resignation-and-price-batch',
-      headers: {
-        [TASK_RELAY_HEADER_KEYS.TOKEN]: TEST_SECRET,
-        [TASK_RELAY_HEADER_KEYS.SCHEDULED_TIME]: '2026-11-30T16:05:00.000Z',
-      },
-    });
-    expect(staffRes.statusCode).toBe(200);
-    expect(mockTeacherService.runDailyResignationAndPriceBatch).toHaveBeenCalledWith('2026-12-01');
   });
 
   it('returns 500 when a sync job throws an error so TaskRelay can retry', async () => {
-    const failingService: TrialExpiryPort = {
-      runDailyTrialExpiryBatch: jest.fn(async () => {
+    const registry = createJobRegistry();
+    registry.register({
+      jobKey: 'custom-sync-failing',
+      expression: '30 2 * * *',
+      executionMode: 'sync',
+      handler: async () => {
         throw new Error('DB_TEMP_UNAVAILABLE');
-      }),
-    };
-    const registry = createJobRegistry({
-      studentLifecycleService: failingService,
+      },
     });
 
     const app = await createWorkerApp({
@@ -187,7 +168,7 @@ describe('dream-worker internal TaskRelay jobs HTTP executor', () => {
 
     const res = await app.inject({
       method: 'POST',
-      url: '/internal/jobs/trial-student-expiry',
+      url: '/internal/jobs/custom-sync-failing',
       headers: {
         [TASK_RELAY_HEADER_KEYS.TOKEN]: TEST_SECRET,
       },
@@ -196,22 +177,16 @@ describe('dream-worker internal TaskRelay jobs HTTP executor', () => {
     expect(res.statusCode).toBe(500);
   });
 
-  it('handles async_callback validation, 202 SUCCESS callback, and 202 EXHAUSTED callback', async () => {
+  it('awaits async_callback execution and completeTask before replying 200 or 500', async () => {
     const registry = createJobRegistry();
-    const callbackDoneSuccess = createDeferred();
-    const callbackDoneFailure = createDeferred();
-    let completeCallCount = 0;
+    let callbackCompletedBeforeReply = false;
 
     const completeTaskMock = jest.fn<
       Promise<GenericResponse>,
       [string, string?, unknown?]
-    >(async (_taskId, finalStatus) => {
-      completeCallCount += 1;
-      if (finalStatus === 'SUCCESS') {
-        callbackDoneSuccess.resolve();
-      } else if (finalStatus === 'EXHAUSTED') {
-        callbackDoneFailure.resolve();
-      }
+    >(async () => {
+      await Promise.resolve();
+      callbackCompletedBeforeReply = true;
       return { success: true };
     });
 
@@ -255,7 +230,8 @@ describe('dream-worker internal TaskRelay jobs HTTP executor', () => {
     expect(missingTaskIdRes.statusCode).toBe(400);
     expect(missingTaskIdRes.json()).toEqual({ error: 'MISSING_TASK_CALLBACK_CONTEXT' });
 
-    // async_callback success -> immediate 202 + completeTask('SUCCESS', ...)
+    // async_callback success -> awaits completeTask('SUCCESS', ...) before returning 200
+    callbackCompletedBeforeReply = false;
     const successRes = await app.inject({
       method: 'POST',
       url: '/internal/jobs/weekly-settlement-success',
@@ -265,20 +241,23 @@ describe('dream-worker internal TaskRelay jobs HTTP executor', () => {
         [TASK_RELAY_HEADER_KEYS.SCHEDULED_TIME]: '2026-12-07T03:00:00+08:00',
       },
     });
-    expect(successRes.statusCode).toBe(202);
+    expect(callbackCompletedBeforeReply).toBe(true);
+    expect(successRes.statusCode).toBe(200);
     expect(successRes.json()).toMatchObject({
       ok: true,
-      accepted: true,
       jobKey: 'weekly-settlement-success',
+      executionMode: 'async_callback',
       taskId: 'task_async_ok',
+      result: {
+        settledAt: '2026-12-06T19:00:00.000Z',
+      },
     });
-
-    await callbackDoneSuccess.promise;
     expect(completeTaskMock).toHaveBeenCalledWith('task_async_ok', 'SUCCESS', {
       settledAt: '2026-12-06T19:00:00.000Z',
     });
 
-    // async_callback failure -> immediate 202 + completeTask('EXHAUSTED', { error })
+    // async_callback failure -> awaits completeTask('EXHAUSTED', { error }) before returning 500
+    callbackCompletedBeforeReply = false;
     const failRes = await app.inject({
       method: 'POST',
       url: '/internal/jobs/weekly-settlement-fail',
@@ -287,18 +266,53 @@ describe('dream-worker internal TaskRelay jobs HTTP executor', () => {
         [TASK_RELAY_HEADER_KEYS.TASK_ID]: 'task_async_err',
       },
     });
-    expect(failRes.statusCode).toBe(202);
-    expect(failRes.json()).toMatchObject({
-      ok: true,
-      accepted: true,
-      jobKey: 'weekly-settlement-fail',
+    expect(callbackCompletedBeforeReply).toBe(true);
+    expect(failRes.statusCode).toBe(500);
+    expect(failRes.json()).toEqual({
+      error: 'ASYNC_TASK_EXECUTION_FAILED',
+      message: 'SETTLEMENT_BATCH_FAILED',
       taskId: 'task_async_err',
     });
-
-    await callbackDoneFailure.promise;
-    expect(completeCallCount).toBe(2);
+    expect(completeTaskMock).toHaveBeenCalledTimes(2);
     expect(completeTaskMock).toHaveBeenCalledWith('task_async_err', 'EXHAUSTED', {
       error: 'SETTLEMENT_BATCH_FAILED',
     });
+
+    // completeTask('SUCCESS') throws -> 500 TASK_CALLBACK_FAILED
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    completeTaskMock.mockRejectedValueOnce(new Error('RELAY_UNREACHABLE'));
+    const cbFailRes = await app.inject({
+      method: 'POST',
+      url: '/internal/jobs/weekly-settlement-success',
+      headers: {
+        [TASK_RELAY_HEADER_KEYS.TOKEN]: TEST_SECRET,
+        [TASK_RELAY_HEADER_KEYS.TASK_ID]: 'task_cb_err',
+      },
+    });
+    expect(cbFailRes.statusCode).toBe(500);
+    expect(cbFailRes.json()).toEqual({
+      error: 'TASK_CALLBACK_FAILED',
+      message: 'RELAY_UNREACHABLE',
+      taskId: 'task_cb_err',
+    });
+    expect(errorSpy).toHaveBeenCalled();
+
+    // Missing relayClient -> 400 MISSING_TASK_CALLBACK_CONTEXT
+    const appNoRelay = await createWorkerApp({
+      registry,
+      inboundSecret: TEST_SECRET,
+      relayClient: null,
+    });
+    appsToClose.push(appNoRelay);
+    const missingRelayRes = await appNoRelay.inject({
+      method: 'POST',
+      url: '/internal/jobs/weekly-settlement-success',
+      headers: {
+        [TASK_RELAY_HEADER_KEYS.TOKEN]: TEST_SECRET,
+        [TASK_RELAY_HEADER_KEYS.TASK_ID]: 'task_no_relay',
+      },
+    });
+    expect(missingRelayRes.statusCode).toBe(400);
+    expect(missingRelayRes.json()).toEqual({ error: 'MISSING_TASK_CALLBACK_CONTEXT' });
   });
 });

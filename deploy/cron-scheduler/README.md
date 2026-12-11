@@ -26,16 +26,16 @@ TaskRelay V2 已移除 `saveQueue` / `saveCron` / `triggerCronNow` 等运行时�
 | 占位符 | 替换为 | 来源 |
 | :--- | :--- | :--- |
 | `https://<WORKER_PUBLIC_BASE_URL>` | 将 `cron-jobs.json` 中**整个子串** `https://<WORKER_PUBLIC_BASE_URL>` 替换为 `dream-worker` 的完整公网 base URL（含协议，例如 `https://dream-worker-xxx.run.app`），与 `dream-worker` 环境变量 `WORKER_PUBLIC_BASE_URL` 一致 | `deploy/dream-worker/DEPLOY-README.md` |
-| `<TASK_RELAY_INBOUND_SECRET>` | 入站回调验签 PSK，与 `dream-worker` 的 `TASK_RELAY_INBOUND_SECRET`（缺省回退 `TASK_RELAY_TOKEN`）一致 | 密钥管理系统 |
 
-> 注意：JSON 中已包含 `https://` 前缀，旧占位符整体为 `https://<WORKER_PUBLIC_BASE_URL>`；请勿只替换尖括号部分，否则会得到 `https://https://...`。
->
-> **强约定**：TaskRelay 服务端逐字使用配置，不做任何环境变量/占位符替换；渲染责任在部署流水线，未替换即阻断发布。完整约定与 preflight 校验见 `packages/docs/integration_guide_task_relay.md` §9。
+> 注意：
+> - JSON 中已包含 `https://` 前缀，占位符整体为 `https://<WORKER_PUBLIC_BASE_URL>`；请勿只替换尖括号部分，否则会得到 `https://https://...`。
+> - 入站验签头 `x-task-relay-token` 由 `@topeetop/cron-scheduler-server` 在派发时自动注入（须与 `dream-worker` 的 `TASK_RELAY_INBOUND_SECRET`（缺省回退 `TASK_RELAY_TOKEN`）一致），`cron-jobs.json` 的 `headers` 中不再声明该字段。
+> - **强约定**：TaskRelay / `cron-scheduler-server` 服务端逐字使用配置，不做任何环境变量/占位符替换；渲染责任在部署流水线，未替换即阻断发布。完整约定见 `docs/TDD_STANDARDS.md` §2.2。
 
-替换后校验 JSON 合法性与 12 条任务完整性：
+替换后校验 JSON 合法性、12 条任务完整性及无残留占位符：
 
 ```bash
-node -e "const c=require('./deploy/cron-scheduler/cron-jobs.json'); console.log(c.jobs.length)"
+node -e "const fs=require('fs'); const raw=fs.readFileSync('./deploy/cron-scheduler/cron-jobs.json','utf8'); if (/<[A-Z0-9_]+>|\$\{/.test(raw)) throw new Error('Unresolved placeholder'); const c=JSON.parse(raw); console.log(c.jobs.length)"
 # 预期输出 12
 ```
 

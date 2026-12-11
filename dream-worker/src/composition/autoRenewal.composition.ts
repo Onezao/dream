@@ -22,6 +22,7 @@ import {
   TeacherProfileMapper,
   TeacherService,
   TimeslotMapper,
+  type TaskDelaySchedulerPort,
 } from '@topeetop/dream-core';
 
 export interface AutoRenewalRuntime {
@@ -35,6 +36,7 @@ export interface AutoRenewalRuntimeDeps {
   db?: DatabaseService;
   notificationCenterService: NotificationCenterService;
   substitutionService?: SubstitutionService;
+  taskDelaySchedulerPort?: TaskDelaySchedulerPort;
   now?: () => number;
   logger?: Pick<Console, 'error'>;
 }
@@ -102,6 +104,7 @@ export function createAutoRenewalRuntime(deps: AutoRenewalRuntimeDeps): AutoRene
     scheduleHoldPort: scheduleHoldService,
     teacherPricingPort: teacherService,
     notificationPort: notificationAdapter,
+    taskDelaySchedulerPort: deps.taskDelaySchedulerPort,
     now,
   });
 

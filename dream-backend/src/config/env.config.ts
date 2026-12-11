@@ -329,6 +329,11 @@ const envSchema = z.object({
   DELIVERY_PSK: z.string().optional(),
   DELIVERY_TENANT_ID: z.string().optional(),
 
+  // TaskRelay delayed task scheduling (optional)
+  TASK_RELAY_ENDPOINT: z.string().optional(),
+  TASK_RELAY_TOKEN: z.string().optional(),
+  WORKER_PUBLIC_BASE_URL: z.string().optional(),
+
   // Telemetry
   TELEMETRY_PROVIDER: z.enum(['GCP', 'TENCENT', 'CONSOLE', 'LOCAL']).default('CONSOLE'),
   GCP_PROJECT_ID: z.string().optional(),

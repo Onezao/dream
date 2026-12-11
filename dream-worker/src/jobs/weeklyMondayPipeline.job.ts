@@ -128,7 +128,7 @@ export function createWeeklyMondayPipelineHandler(
   port?: WeeklyMondayPipelinePort | null,
   now: () => number = () => Date.now()
 ): (ctx?: JobExecutionContext) => Promise<WeeklyMondayPipelineResult | undefined> {
-  return async (_ctx?: JobExecutionContext) => {
+  return async (ctx?: JobExecutionContext) => {
     if (!port) {
       console.warn(
         '[WeeklyMondayPipeline] weeklyMondayPipelinePort is not initialized; skipping Monday 08:30 auto-renewal scan.'
@@ -136,7 +136,7 @@ export function createWeeklyMondayPipelineHandler(
       return undefined;
     }
 
-    const nowUtc8 = new Date(now());
+    const nowUtc8 = ctx?.scheduledAt ?? new Date(now());
     const result = await port.runMondayAutoRenewalScan(nowUtc8);
     return {
       generatedOrderCount: result.generatedOrderCount,

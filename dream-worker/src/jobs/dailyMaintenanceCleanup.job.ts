@@ -27,9 +27,12 @@ export const DAILY_MAINTENANCE_CLEANUP_TIMEZONE = 'Asia/Shanghai';
  */
 export function createDailyMaintenanceCleanupHandler(
   notificationCenterService?: DailyMaintenanceCleanupPort | null,
-  slotOverrideService?: SlotOverrideCleanupPort | null
+  slotOverrideService?: SlotOverrideCleanupPort | null,
+  now: () => number = () => Date.now()
 ): (ctx?: JobExecutionContext) => Promise<DailyMaintenanceCleanupResult | PurgeExpiredResult | undefined> {
-  return async (_ctx?: JobExecutionContext) => {
+  return async (ctx?: JobExecutionContext) => {
+    const referenceNow = ctx?.scheduledAt ?? new Date(now());
+
     let notificationResult: PurgeExpiredResult | undefined;
     if (notificationCenterService) {
       notificationResult = await notificationCenterService.purgeExpiredNotifications();
@@ -42,9 +45,9 @@ export function createDailyMaintenanceCleanupHandler(
     let purgedSlotOverrides = 0;
     if (slotOverrideService) {
       if (typeof slotOverrideService.purgeExpiredOverrides === 'function') {
-        purgedSlotOverrides = await slotOverrideService.purgeExpiredOverrides();
+        purgedSlotOverrides = await slotOverrideService.purgeExpiredOverrides(referenceNow);
       } else if (typeof slotOverrideService.cleanupExpiredOverrides === 'function') {
-        purgedSlotOverrides = await slotOverrideService.cleanupExpiredOverrides();
+        purgedSlotOverrides = await slotOverrideService.cleanupExpiredOverrides(referenceNow);
       }
     }
 

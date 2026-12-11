@@ -189,7 +189,7 @@ export function registerDefaultJobs(
     expression: NOTIFICATION_CLEANUP_CRON,
     timezone: NOTIFICATION_CLEANUP_TIMEZONE,
     misfirePolicy: 'RUN_ONCE',
-    executionMode: 'sync',
+    executionMode: 'async_callback',
     handler: createNotificationCleanupHandler(deps?.sseManager),
   });
 
@@ -198,7 +198,7 @@ export function registerDefaultJobs(
     expression: TRIAL_EXPIRY_CRON,
     timezone: TRIAL_EXPIRY_TIMEZONE,
     misfirePolicy: 'RUN_ONCE',
-    executionMode: 'sync',
+    executionMode: 'async_callback',
     handler: createTrialExpiryHandler(deps?.studentLifecycleService),
   });
 
@@ -207,7 +207,7 @@ export function registerDefaultJobs(
     expression: STAFF_LIFECYCLE_CRON,
     timezone: STAFF_LIFECYCLE_TIMEZONE,
     misfirePolicy: 'RUN_ONCE',
-    executionMode: 'sync',
+    executionMode: 'async_callback',
     handler: createStaffLifecycleHandler(deps?.teacherService),
   });
 
@@ -216,7 +216,7 @@ export function registerDefaultJobs(
     expression: DAILY_MAINTENANCE_CLEANUP_CRON,
     timezone: DAILY_MAINTENANCE_CLEANUP_TIMEZONE,
     misfirePolicy: 'RUN_ONCE',
-    executionMode: 'sync',
+    executionMode: 'async_callback',
     handler: createDailyMaintenanceCleanupHandler(
       deps?.notificationCenterService,
       deps?.slotOverrideService
@@ -228,7 +228,7 @@ export function registerDefaultJobs(
     expression: POLL_LEAVE_AND_HOLD_CRON,
     timezone: POLL_LEAVE_AND_HOLD_TIMEZONE,
     misfirePolicy: 'RUN_ONCE',
-    executionMode: 'sync',
+    executionMode: 'async_callback',
     handler: createPollLeaveAndHoldHandler(
       deps?.pollLeaveAndHoldPort,
       deps?.substitutionService
@@ -240,7 +240,7 @@ export function registerDefaultJobs(
     expression: RENEWAL_REMINDER_CRON,
     timezone: RENEWAL_REMINDER_TIMEZONE,
     misfirePolicy: 'RUN_ONCE',
-    executionMode: 'sync',
+    executionMode: 'async_callback',
     handler: createRenewalReminderHandler(deps?.renewalReminderPort),
   });
 
@@ -249,7 +249,7 @@ export function registerDefaultJobs(
     expression: DAILY_CLOSE_LESSONS_CRON,
     timezone: DAILY_CLOSE_LESSONS_TIMEZONE,
     misfirePolicy: 'RUN_ONCE',
-    executionMode: 'sync',
+    executionMode: 'async_callback',
     handler: createDailyCloseLessonsHandler(deps?.dailyCloseLessonService),
   });
 
@@ -258,7 +258,7 @@ export function registerDefaultJobs(
     expression: WEEKLY_MONDAY_SALARY_GENERATION_CRON,
     timezone: WEEKLY_MONDAY_SALARY_GENERATION_TIMEZONE,
     misfirePolicy: 'RUN_ONCE',
-    executionMode: 'sync',
+    executionMode: 'async_callback',
     handler: createWeeklyMondaySalaryGenerationHandler(deps?.teacherSalaryService),
   });
 
@@ -267,7 +267,7 @@ export function registerDefaultJobs(
     expression: WEEKLY_MONDAY_TRANSFER_GENERATION_CRON,
     timezone: WEEKLY_MONDAY_TRANSFER_GENERATION_TIMEZONE,
     misfirePolicy: 'RUN_ONCE',
-    executionMode: 'sync',
+    executionMode: 'async_callback',
     handler: createWeeklyMondayTransferGenerationHandler(deps?.transferCollectionService),
   });
 
@@ -276,7 +276,7 @@ export function registerDefaultJobs(
     expression: WEEKLY_MONDAY_TRANSFER_REMIND_CRON,
     timezone: WEEKLY_MONDAY_TRANSFER_REMIND_TIMEZONE,
     misfirePolicy: 'RUN_ONCE',
-    executionMode: 'sync',
+    executionMode: 'async_callback',
     handler: createWeeklyMondayTransferRemindHandler(deps?.weeklyMondayTransferRemindPort),
   });
 
@@ -285,7 +285,7 @@ export function registerDefaultJobs(
     expression: WEEKLY_MONDAY_PIPELINE_CRON,
     timezone: WEEKLY_MONDAY_PIPELINE_TIMEZONE,
     misfirePolicy: 'RUN_ONCE',
-    executionMode: 'sync',
+    executionMode: 'async_callback',
     handler: createWeeklyMondayPipelineHandler(deps?.weeklyMondayPipelinePort),
   });
 
@@ -294,7 +294,7 @@ export function registerDefaultJobs(
     expression: WEEKLY_TUESDAY_RELEASE_CRON,
     timezone: WEEKLY_TUESDAY_RELEASE_TIMEZONE,
     misfirePolicy: 'RUN_ONCE',
-    executionMode: 'sync',
+    executionMode: 'async_callback',
     handler: createWeeklyTuesdayReleaseHandler(deps?.teacherSalaryService),
   });
 }

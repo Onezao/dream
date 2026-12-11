@@ -78,7 +78,7 @@ export function createPollLeaveAndHoldHandler(
     typeof substitutionPortOrNow === 'function' ? undefined : substitutionPortOrNow;
   const now = typeof substitutionPortOrNow === 'function' ? substitutionPortOrNow : maybeNow;
 
-  return async (_ctx?: JobExecutionContext) => {
+  return async (ctx?: JobExecutionContext) => {
     if (!port && !substitutionPort) {
       console.warn(
         '[PollLeaveAndHold] pollLeaveAndHoldPort is not initialized; skipping hold sweep.'
@@ -86,7 +86,7 @@ export function createPollLeaveAndHoldHandler(
       return undefined;
     }
 
-    const nowUtc8 = new Date(now());
+    const nowUtc8 = ctx?.scheduledAt ?? new Date(now());
     const isMondaySweep = isMondaySweepWindowUtc8(nowUtc8);
     const holdResult = port
       ? await port.releaseOverdueHolds({
@@ -123,7 +123,7 @@ export function createRenewalReminderHandler(
   port?: RenewalReminderPort | null,
   now: () => number = () => Date.now()
 ): (ctx?: JobExecutionContext) => Promise<RenewalReminderResult | undefined> {
-  return async (_ctx?: JobExecutionContext) => {
+  return async (ctx?: JobExecutionContext) => {
     if (!port) {
       console.warn(
         '[RenewalReminder] renewalReminderPort is not initialized; skipping T-24h reminders.'
@@ -131,7 +131,7 @@ export function createRenewalReminderHandler(
       return undefined;
     }
 
-    const nowUtc8 = new Date(now());
+    const nowUtc8 = ctx?.scheduledAt ?? new Date(now());
     const result = await port.sendT24hRenewalReminders(nowUtc8);
     return {
       remindedCount: result.remindedCount,

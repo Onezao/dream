@@ -104,8 +104,8 @@
    - **单据/课次级精确定时触发**：例如 `AUTO_RENEWAL` 续费单生成时直接预埋“开课前 48h 催办”与“开课前 24h 超时作废释放 `HOLD`”任务；老师请假时预埋“原定下课时间未处理自动退回待排期”任务（若提前付款/处理，可调用 `deleteTask` 撤销，并在回调接口做状态幂等守卫）；
    - **请求体**：`createTask` 的 `httpRequest.body` 直接传原始 JSON（V2 约定），不做 Base64 包装；单任务 Payload 上限 **200 KB**。
 2. **全校周期性 Cron 调度（`cron-scheduler-server` + `dream-worker` 无状态 HTTP 执行器）**：
-   - **静态配置**：所有全校级周期扫表（`00:05` 老师离职/调价落盘、`02:00` 自动结课、`02:30` 超 30 天试课归档、`03:00`/`03:45` 维护清理、`09:00` 无师提醒、每 `10m`/`30m` 请假与 `HOLD` 扫表、每周一 `03:00`/`03:30`/`08:00`/`08:30` 周结算与自动续费等）统一登记于 `deploy/cron-scheduler/cron-jobs.json`；外部 `cron-scheduler-server` 由平台侧心跳调用其 `POST /api/v1/internal/cron/tick`（Bearer `CRON_PSK`）枚举触发点并生成 TaskRelay 延迟任务（该端点归外部调度器实现，Dream 侧不实现）；业务进程（含 `dream-worker`）**不再在启动期动态注册 cron 规则**；
-   - **任务清单**：当前 Dream 的周期任务共 13 项，统一声明于 `deploy/cron-scheduler/cron-jobs.json`（queue `dream-cron-jobs`，`Asia/Shanghai`）；
+   - **静态配置**：所有全校级周期扫表（`00:05` 老师离职/调价落盘、`02:00` 自动结课、`02:30` 超 30 天试课归档、`03:00`/`03:45` 维护清理、每 `10m`/`30m` 请假与 `HOLD` 扫表、每周一 `03:00`/`03:30`/`08:00`/`08:30` 周结算与自动续费、每周二 `20:00` 排期释放等；原 `09:00` 无师提醒已按 `m1c_m1e_classes_and_courseware.md` 移除）统一登记于 `deploy/cron-scheduler/cron-jobs.json`；外部 `cron-scheduler-server` 由平台侧心跳调用其 `POST /api/v1/internal/cron/tick`（Bearer `CRON_PSK`）枚举触发点并生成 TaskRelay 延迟任务（该端点归外部调度器实现，Dream 侧不实现）；业务进程（含 `dream-worker`）**不再在启动期动态注册 cron 规则**；
+   - **任务清单**：当前 Dream 的周期任务共 **12 项**，统一声明于 `deploy/cron-scheduler/cron-jobs.json`（queue `dream-cron-jobs`，全部使用 `Asia/Shanghai`）；
    - **Cron 规则约束**：使用标准 **5 位分钟级 Cron 表达式**（禁用 6 位秒级），必须显式声明 **`timezone: 'Asia/Shanghai'`**；周期规则常驻调度器，单次任务延迟上限 **≤ 7 天**；
    - **入站执行规范**：调度器到点通过 `POST /internal/jobs/:jobKey` 投递至无状态 `dream-worker`，Worker 必须经 `TaskRelayDispatcher.verifyTaskRelaySignature` 常量时间校验 `x-task-relay-token`，并优先以 **`x-relay-scheduled-time`** 作为逻辑日期基准（避免退避重试跨日错位）。
 3. **TaskRelay V2 接入强制协议规范**：
@@ -113,7 +113,7 @@
    - **幂等与追踪**：单次任务必传 **`idempotencyKey`**（周期任务由调度器派生 `cron:{name}:{slotIsoUtc}`）并透传 **`x-trace-id`**、`x-relay-cron-name`、`x-relay-scheduled-time`、`x-relay-task-id`；
    - **队列安全**：租户域名白名单 **`allowed_domains`** 配置于 task-relay-server 的 `tenants.json`，重试 / 退避 / 并发策略配置于 `queues.json`；
    - **配置渲染强约定**：TaskRelay 服务端对 `cron-jobs.json` / `tenants.json` / `queues.json` **逐字使用，不做任何环境变量或占位符替换**。`httpRequest.url` 的 base、`x-task-relay-token`、`allowed_domains`、按环境区分的 `queue` 名必须在部署流水线挂载前渲染完成，渲染后不得残留 `<VAR>` 或 `${VAR}`；部署门禁须执行残留占位符与 URL 可解析性校验，未替换即阻断发布（否则回调会 401/403 静默重试至 `EXHAUSTED`）。详见 `packages/docs/integration_guide_task_relay.md` §9；
-   - **回调生命周期**：短耗时任务同步完成返回 `200 OK`；预计超过 10 秒的长耗时批处理返回 `202 Accepted` 并必须在 **30 分钟内**调用 `completeTask` 结案，终态为 `SUCCESS` 或 `EXHAUSTED`。
+   - **回调生命周期（SCF 全局异步执行契约）**：`dream-worker` 部署于腾讯云 SCF Web Function 并开启**全局异步执行（Async Execution）**后，SCF 网关对 Function URL 的所有 HTTP 请求都会立即向 TaskRelay 返回 `202 Accepted` + `RequestId`。因此，`dream-worker` 上**所有**由 TaskRelay 触发的端点（包括全部 12 项周期任务 `/internal/jobs/:jobKey` 与延迟异步任务 `/internal/tasks/:taskKey`）**必须**统一以 `async_callback` 模式运行，并在 **30 分钟内**显式调用 `relayClient.completeTask(taskId, 'SUCCESS' | 'EXHAUSTED', ...)` 结案；Fastify 路由处理器内部**必须 `await` 业务执行与 `await completeTask(...)` 后再向 SCF 运行时返回 HTTP `200`/`500`**——**严禁**在容器代码中使用 `queueMicrotask` + 提前返回 `202`，以防 SCF 在任务完成前冻结或回收实例。
 
 ---
 

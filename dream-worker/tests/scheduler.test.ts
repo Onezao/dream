@@ -68,7 +68,7 @@ describe('dream-worker TaskRelay JobRegistry & env config', () => {
         expression: '0 3 * * *',
         timezone: 'Asia/Shanghai',
         misfirePolicy: 'RUN_ONCE',
-        executionMode: 'sync',
+        executionMode: 'async_callback',
       },
       {
         jobKey: TRIAL_EXPIRY_JOB_KEY,
@@ -76,7 +76,7 @@ describe('dream-worker TaskRelay JobRegistry & env config', () => {
         expression: '30 2 * * *',
         timezone: TRIAL_EXPIRY_TIMEZONE,
         misfirePolicy: 'RUN_ONCE',
-        executionMode: 'sync',
+        executionMode: 'async_callback',
       },
       {
         jobKey: STAFF_LIFECYCLE_JOB_KEY,
@@ -84,7 +84,7 @@ describe('dream-worker TaskRelay JobRegistry & env config', () => {
         expression: '5 0 * * *',
         timezone: STAFF_LIFECYCLE_TIMEZONE,
         misfirePolicy: 'RUN_ONCE',
-        executionMode: 'sync',
+        executionMode: 'async_callback',
       },
       {
         jobKey: DAILY_MAINTENANCE_CLEANUP_JOB_KEY,
@@ -92,7 +92,7 @@ describe('dream-worker TaskRelay JobRegistry & env config', () => {
         expression: '45 3 * * *',
         timezone: DAILY_MAINTENANCE_CLEANUP_TIMEZONE,
         misfirePolicy: 'RUN_ONCE',
-        executionMode: 'sync',
+        executionMode: 'async_callback',
       },
       {
         jobKey: 'poll-leave-and-hold',
@@ -100,7 +100,7 @@ describe('dream-worker TaskRelay JobRegistry & env config', () => {
         expression: '*/10 * * * *',
         timezone: 'Asia/Shanghai',
         misfirePolicy: 'RUN_ONCE',
-        executionMode: 'sync',
+        executionMode: 'async_callback',
       },
       {
         jobKey: 'renewal-t24h-reminder',
@@ -108,7 +108,7 @@ describe('dream-worker TaskRelay JobRegistry & env config', () => {
         expression: '*/30 * * * *',
         timezone: 'Asia/Shanghai',
         misfirePolicy: 'RUN_ONCE',
-        executionMode: 'sync',
+        executionMode: 'async_callback',
       },
       {
         jobKey: 'daily-close-lessons',
@@ -116,7 +116,7 @@ describe('dream-worker TaskRelay JobRegistry & env config', () => {
         expression: '0 2 * * *',
         timezone: 'Asia/Shanghai',
         misfirePolicy: 'RUN_ONCE',
-        executionMode: 'sync',
+        executionMode: 'async_callback',
       },
       {
         jobKey: 'weekly-monday-salary-generation',
@@ -124,7 +124,7 @@ describe('dream-worker TaskRelay JobRegistry & env config', () => {
         expression: '0 3 * * 1',
         timezone: 'Asia/Shanghai',
         misfirePolicy: 'RUN_ONCE',
-        executionMode: 'sync',
+        executionMode: 'async_callback',
       },
       {
         jobKey: 'weekly-monday-transfer-generation',
@@ -132,7 +132,7 @@ describe('dream-worker TaskRelay JobRegistry & env config', () => {
         expression: '30 3 * * 1',
         timezone: 'Asia/Shanghai',
         misfirePolicy: 'RUN_ONCE',
-        executionMode: 'sync',
+        executionMode: 'async_callback',
       },
       {
         jobKey: 'weekly-monday-transfer-remind',
@@ -140,7 +140,7 @@ describe('dream-worker TaskRelay JobRegistry & env config', () => {
         expression: '0 8 * * 1',
         timezone: 'Asia/Shanghai',
         misfirePolicy: 'RUN_ONCE',
-        executionMode: 'sync',
+        executionMode: 'async_callback',
       },
       {
         jobKey: 'weekly-monday-pipeline',
@@ -148,7 +148,7 @@ describe('dream-worker TaskRelay JobRegistry & env config', () => {
         expression: '30 8 * * 1',
         timezone: 'Asia/Shanghai',
         misfirePolicy: 'RUN_ONCE',
-        executionMode: 'sync',
+        executionMode: 'async_callback',
       },
       {
         jobKey: 'weekly-tuesday-release',
@@ -156,7 +156,7 @@ describe('dream-worker TaskRelay JobRegistry & env config', () => {
         expression: '0 20 * * 2',
         timezone: 'Asia/Shanghai',
         misfirePolicy: 'RUN_ONCE',
-        executionMode: 'sync',
+        executionMode: 'async_callback',
       },
     ]);
 

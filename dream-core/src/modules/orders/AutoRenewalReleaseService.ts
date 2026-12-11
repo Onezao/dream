@@ -192,48 +192,88 @@ export class AutoRenewalReleaseService {
         continue;
       }
 
-      const order = outcome.order;
-      if (outcome.action === 'exempted') {
+      const action = await this.handleOutcomeNotifications(outcome);
+      if (action === 'exempted') {
         result.exemptedProofPendingCount += 1;
-        await this.notifyAfterCommit({
-          type: 'PROOF_PENDING_URGENT',
-          orderId: order.id,
-          targetKey: order.renewalTargetKey ?? '',
-          kind: order.orderKind,
-          holderAccountId: order.holderAccountId,
-          parentAccountId: order.parentAccountId,
-          classId: order.classId,
-          cycleStart: order.renewalCycleStart,
-        });
-        continue;
+      } else if (action === 'released') {
+        result.releasedCount += 1;
       }
+    }
 
-      result.releasedCount += 1;
+    return result;
+  }
+
+  /**
+   * Idempotent single-order overdue release handler for delayed task callbacks (ASYNC-T2).
+   */
+  async releaseOverdueOrderById(
+    orderId: string,
+    nowUtc8: Date = new Date(this.now())
+  ): Promise<{ action: 'skipped' | 'exempted' | 'released' }> {
+    const order = await this.courseOrderMapper.findById(orderId);
+    if (
+      !order ||
+      order.status !== 'PENDING_CONFIRM' ||
+      !order.overdueCancelAt ||
+      nowUtc8.getTime() < order.overdueCancelAt.getTime()
+    ) {
+      return { action: 'skipped' };
+    }
+
+    const outcome = await this.processOverdueOrder(orderId, {
+      nowUtc8,
+      isMondaySweep: false,
+      exemptProofPending: true,
+    });
+    const action = await this.handleOutcomeNotifications(outcome);
+    return { action };
+  }
+
+  private async handleOutcomeNotifications(
+    outcome: ProcessOutcome
+  ): Promise<'skipped' | 'exempted' | 'released'> {
+    if (outcome.action === 'skipped') {
+      return 'skipped';
+    }
+
+    const order = outcome.order;
+    if (outcome.action === 'exempted') {
       await this.notifyAfterCommit({
-        type: 'OVERDUE_RELEASED',
+        type: 'PROOF_PENDING_URGENT',
         orderId: order.id,
         targetKey: order.renewalTargetKey ?? '',
         kind: order.orderKind,
         holderAccountId: order.holderAccountId,
         parentAccountId: order.parentAccountId,
         classId: order.classId,
-        reason: outcome.reason,
         cycleStart: order.renewalCycleStart,
       });
-      if (outcome.groupPaused) {
-        await this.notifyAfterCommit({
-          type: 'GROUP_RENEWAL_PAUSED',
-          targetKey: order.renewalTargetKey ?? '',
-          kind: order.orderKind,
-          holderAccountId: order.holderAccountId,
-          parentAccountId: order.parentAccountId,
-          classId: order.classId,
-          cycleStart: order.renewalCycleStart,
-        });
-      }
+      return 'exempted';
     }
 
-    return result;
+    await this.notifyAfterCommit({
+      type: 'OVERDUE_RELEASED',
+      orderId: order.id,
+      targetKey: order.renewalTargetKey ?? '',
+      kind: order.orderKind,
+      holderAccountId: order.holderAccountId,
+      parentAccountId: order.parentAccountId,
+      classId: order.classId,
+      reason: outcome.reason,
+      cycleStart: order.renewalCycleStart,
+    });
+    if (outcome.groupPaused) {
+      await this.notifyAfterCommit({
+        type: 'GROUP_RENEWAL_PAUSED',
+        targetKey: order.renewalTargetKey ?? '',
+        kind: order.orderKind,
+        holderAccountId: order.holderAccountId,
+        parentAccountId: order.parentAccountId,
+        classId: order.classId,
+        cycleStart: order.renewalCycleStart,
+      });
+    }
+    return 'released';
   }
 
   private async processOverdueOrder(

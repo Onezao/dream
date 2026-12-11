@@ -24,6 +24,11 @@ import { TimeslotMapper } from '../../db/TimeslotMapper.js';
 import type { TimeslotRecord } from '../orders/orders.types.js';
 import { TimeSlotClock } from '../scheduling/scheduling.types.js';
 import {
+  bestEffortCancelDelayedTask,
+  buildLeaveExpireIdempotencyKey,
+  type TaskDelaySchedulerPort,
+} from '../shared/TaskDelaySchedulerPort.js';
+import {
   type AssignSubstitutionInput,
   AssignSubstitutionSchema,
   type AttendanceActorContext,
@@ -68,6 +73,7 @@ export interface SubstitutionServiceDeps {
   teacherOwnershipPort?: TeacherOwnershipQueryPort;
   classOwnershipPort?: ClassOwnershipQueryPort;
   notificationPort?: M4AttendanceNotificationPort;
+  taskDelaySchedulerPort?: TaskDelaySchedulerPort;
   now?: () => Date;
 }
 
@@ -104,6 +110,7 @@ export class SubstitutionService {
   private readonly teacherOwnershipPort?: TeacherOwnershipQueryPort;
   private readonly classOwnershipPort?: ClassOwnershipQueryPort;
   private readonly notificationPort?: M4AttendanceNotificationPort;
+  private readonly taskDelaySchedulerPort?: TaskDelaySchedulerPort;
   private readonly now: () => Date;
 
   constructor(deps: SubstitutionServiceDeps = {}) {
@@ -126,6 +133,7 @@ export class SubstitutionService {
     this.teacherOwnershipPort = deps.teacherOwnershipPort;
     this.classOwnershipPort = deps.classOwnershipPort;
     this.notificationPort = deps.notificationPort;
+    this.taskDelaySchedulerPort = deps.taskDelaySchedulerPort;
     this.now = deps.now ?? (() => new Date());
   }
 
@@ -804,6 +812,12 @@ export class SubstitutionService {
         crossTierMarked,
         isCrossGroupRescue: guard.isCrossGroupRescue,
         ownerMonitorId,
+        reassignedTimeslotIds:
+          input.mode === 'ASSIGN'
+            ? timeslots
+                .filter((ts) => ts.leaveState === 'PENDING_REASSIGN')
+                .map((ts) => ts.id)
+            : [],
       };
     });
 
@@ -816,6 +830,13 @@ export class SubstitutionService {
         origOwnerMonitorId: txResult.ownerMonitorId,
         payload: { mode: input.mode, ticketIds: txResult.ticketIds },
       });
+    }
+
+    for (const timeslotId of txResult.reassignedTimeslotIds) {
+      await bestEffortCancelDelayedTask(
+        this.taskDelaySchedulerPort,
+        buildLeaveExpireIdempotencyKey(timeslotId)
+      );
     }
 
     return {
@@ -992,6 +1013,11 @@ export class SubstitutionService {
         origOwnerMonitorId: txResult.ownerMonitorId,
       });
     }
+
+    await bestEffortCancelDelayedTask(
+      this.taskDelaySchedulerPort,
+      buildLeaveExpireIdempotencyKey(txResult.timeslotId)
+    );
 
     return {
       ticketId: txResult.ticketId,
@@ -1317,79 +1343,8 @@ export class SubstitutionService {
     const releasedTimeslotIds: string[] = [];
 
     for (const candidate of expiredCandidates) {
-      const released = await this.runTx(async (client) => {
-        const ts = await this.timeslotMapper.findByIdForUpdate(candidate.id, client);
-        if (
-          !ts ||
-          ts.slotKind !== 'ONE_ON_ONE' ||
-          ts.status !== 'SCHEDULED' ||
-          ts.leaveState !== 'PENDING_REASSIGN' ||
-          !ts.lessonEndAt ||
-          ts.lessonEndAt.getTime() > now.getTime()
-        ) {
-          return false;
-        }
-
-        await this.occupancyMapper.deleteByTimeslotIdAndKind(ts.id, 'LESSON_PRIMARY', client);
-        await this.timeslotMapper.unscheduleToPool(ts.id, client);
-
-        const activeTicket = await this.substitutionTicketMapper.findActiveByTimeslotIdForUpdate(
-          ts.id,
-          client
-        );
-        if (activeTicket) {
-          await this.substitutionTicketMapper.markCancelled(
-            {
-              id: activeTicket.id,
-              cancelCode: 'TIMEOUT_RELEASE',
-              cancelReason: 'Pending reassignment expired after lesson end',
-            },
-            client
-          );
-          await this.entityStateLogMapper.append(
-            {
-              entityType: 'SUBSTITUTION_TICKET',
-              entityId: activeTicket.id,
-              fromStatus: activeTicket.status,
-              toStatus: 'CANCELLED',
-              actorAccountId: null,
-              reason: 'TIMEOUT_RELEASE',
-            },
-            client
-          );
-        }
-
-        const deactivated = await this.teacherLeaveSlotMapper.deactivateByTimeslotIds([ts.id], client);
-        for (const slot of deactivated) {
-          const remaining = await this.teacherLeaveSlotMapper.countActiveByLeaveRequestId(
-            slot.leaveRequestId,
-            client
-          );
-          if (remaining === 0) {
-            await this.teacherLeaveRequestMapper.updateStatus(
-              slot.leaveRequestId,
-              'CLOSED',
-              client
-            );
-          }
-        }
-
-        await this.entityStateLogMapper.append(
-          {
-            entityType: 'TIMESLOT',
-            entityId: ts.id,
-            fromStatus: 'SCHEDULED',
-            toStatus: 'UNSCHEDULED',
-            actorAccountId: null,
-            reason: 'TIMEOUT_RELEASE',
-          },
-          client
-        );
-
-        return true;
-      });
-
-      if (released) {
+      const outcome = await this.releasePendingSubstitutionInTx(candidate.id, now);
+      if (outcome.released) {
         releasedTimeslotIds.push(candidate.id);
       }
     }
@@ -1403,5 +1358,108 @@ export class SubstitutionService {
     }
 
     return { releasedTimeslotIds };
+  }
+
+  /**
+   * Idempotent single-timeslot timeout release handler for delayed task callbacks (ASYNC-T3).
+   */
+  async releasePendingSubstitutionByTimeslotId(
+    timeslotId: string,
+    referenceNow?: Date
+  ): Promise<{ released: boolean; skippedReason?: string }> {
+    const now = referenceNow ?? this.now();
+    const outcome = await this.releasePendingSubstitutionInTx(timeslotId, now);
+
+    if (outcome.released && this.notificationPort) {
+      await this.notificationPort.dispatchAfterCommit({
+        eventType: 'TIMEOUT_RELEASE_PENDING_SUBSTITUTION',
+        actorAccountId: 'SYSTEM',
+        timeslotIds: [timeslotId],
+      });
+    }
+
+    return outcome;
+  }
+
+  private async releasePendingSubstitutionInTx(
+    timeslotId: string,
+    now: Date
+  ): Promise<{ released: boolean; skippedReason?: string }> {
+    return this.runTx(async (client) => {
+      const ts = await this.timeslotMapper.findByIdForUpdate(timeslotId, client);
+      if (!ts) {
+        return { released: false, skippedReason: 'TIMESLOT_NOT_FOUND' };
+      }
+      if (ts.slotKind !== 'ONE_ON_ONE') {
+        return { released: false, skippedReason: 'NOT_ONE_ON_ONE' };
+      }
+      if (ts.status !== 'SCHEDULED') {
+        return { released: false, skippedReason: 'NOT_SCHEDULED' };
+      }
+      if (ts.leaveState !== 'PENDING_REASSIGN') {
+        return { released: false, skippedReason: 'NOT_PENDING_REASSIGN' };
+      }
+      if (!ts.lessonEndAt || ts.lessonEndAt.getTime() > now.getTime()) {
+        return { released: false, skippedReason: 'NOT_EXPIRED' };
+      }
+
+      await this.occupancyMapper.deleteByTimeslotIdAndKind(ts.id, 'LESSON_PRIMARY', client);
+      await this.timeslotMapper.unscheduleToPool(ts.id, client);
+
+      const activeTicket = await this.substitutionTicketMapper.findActiveByTimeslotIdForUpdate(
+        ts.id,
+        client
+      );
+      if (activeTicket) {
+        await this.substitutionTicketMapper.markCancelled(
+          {
+            id: activeTicket.id,
+            cancelCode: 'TIMEOUT_RELEASE',
+            cancelReason: 'Pending reassignment expired after lesson end',
+          },
+          client
+        );
+        await this.entityStateLogMapper.append(
+          {
+            entityType: 'SUBSTITUTION_TICKET',
+            entityId: activeTicket.id,
+            fromStatus: activeTicket.status,
+            toStatus: 'CANCELLED',
+            actorAccountId: null,
+            reason: 'TIMEOUT_RELEASE',
+          },
+          client
+        );
+      }
+
+      const deactivated = await this.teacherLeaveSlotMapper.deactivateByTimeslotIds([ts.id], client);
+      for (const slot of deactivated) {
+        const remaining = await this.teacherLeaveSlotMapper.countActiveByLeaveRequestId(
+          slot.leaveRequestId,
+          client
+        );
+        if (remaining === 0) {
+          await this.teacherLeaveRequestMapper.updateStatus(
+            slot.leaveRequestId,
+            'CLOSED',
+            client
+          );
+        }
+      }
+
+      await this.entityStateLogMapper.append(
+        {
+          entityType: 'TIMESLOT',
+          entityId: ts.id,
+          fromStatus: 'SCHEDULED',
+          toStatus: 'UNSCHEDULED',
+          actorAccountId: null,
+          reason: 'TIMEOUT_RELEASE',
+        },
+        client
+      );
+
+      return { released: true };
+    });
   }
 }

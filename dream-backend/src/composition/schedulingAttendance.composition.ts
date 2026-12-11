@@ -33,6 +33,7 @@ import {
   type OrderDeductionPort,
   type SchedulingNotificationPort,
   type StudentOwnershipQueryPort,
+  type TaskDelaySchedulerPort,
   type TeacherNotesPort,
   type TeacherOwnershipQueryPort,
   type TeacherScheduleQueryPort,
@@ -53,6 +54,7 @@ export interface M3CompositionDeps {
   anomalyRefundService: AnomalyRefundService;
   slotOverrideService: SlotOverrideService;
   teacherScheduleQueryPort: TeacherScheduleQueryPort;
+  taskDelaySchedulerPort?: TaskDelaySchedulerPort;
   // 可选 mapper 透传（测试用；缺省由适配器自行 new）
   db?: DatabaseService;
   teacherProfileMapper?: TeacherProfileMapper;
@@ -198,6 +200,7 @@ export function createM3Services(deps: M3CompositionDeps): {
     studentOwnershipPort: attendanceOwnershipPort,
     notificationPort: m4AttendanceNotificationPort,
     teacherNotesPort,
+    taskDelaySchedulerPort: deps.taskDelaySchedulerPort,
   });
 
   const teacherHistoryService = new TeacherHistoryService({
@@ -219,6 +222,7 @@ export function createM3Services(deps: M3CompositionDeps): {
     teacherOwnershipPort: attendanceOwnershipPort,
     classOwnershipPort: attendanceOwnershipPort,
     notificationPort: m4AttendanceNotificationPort,
+    taskDelaySchedulerPort: deps.taskDelaySchedulerPort,
   });
 
   return {

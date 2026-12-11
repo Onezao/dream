@@ -8,6 +8,7 @@ import { ApiError, initializeDatabase, closePool } from '@topeetop/shared-core';
 import { maskPII, telemetryContext } from '@topeetop/telemetry-core';
 import type { SseManager } from '@topeetop/sse-core';
 import { DeliveryClient } from '@topeetop/delivery-client';
+import { TaskRelayClient } from '@topeetop/task-relay-client';
 import {
   AccountLifecycleService,
   AdminGovernanceService,
@@ -72,6 +73,7 @@ import {
   StudentProfileService,
   SubstitutionService,
   SystemConfigService,
+  type TaskDelaySchedulerPort,
   TeacherDashboardPort,
   TeacherHistoryService,
   TeacherPriceScheduleMapper,
@@ -95,6 +97,7 @@ import { NotificationRoleInvalidationNotifier } from './adapters/roleInvalidatio
 import { NotificationSseAdapter } from './adapters/notificationSse.adapter.js';
 import { AuthAccountAdapter } from './adapters/authAccount.adapter.js';
 import { ClassScheduleAdapter } from './adapters/classSchedule.adapter.js';
+import { TaskRelayDelaySchedulerAdapter } from './adapters/taskDelayScheduler.adapter.js';
 import {
   authenticatedUserFileGuard,
   createDreamFileAccessGuard,
@@ -199,6 +202,7 @@ export interface BuildAppOptions {
   anomalyRefundService?: AnomalyRefundService;
   transferCollectionService?: TransferCollectionService;
   teacherSalaryService?: TeacherSalaryService;
+  taskDelaySchedulerPort?: TaskDelaySchedulerPort;
   mountAuthPlugin?: boolean;
   mountNotificationPlugin?: boolean;
   skipDbInit?: boolean;
@@ -413,12 +417,27 @@ export async function buildApp(options?: BuildAppOptions) {
     new ClassDissolveWorkflow({
       classLifecycleGuardPort,
     });
+  const taskRelayEndpoint = config.TASK_RELAY_ENDPOINT?.trim();
+  const taskRelayToken = config.TASK_RELAY_TOKEN?.trim();
+  const taskRelayClient =
+    taskRelayEndpoint && taskRelayToken
+      ? new TaskRelayClient(taskRelayEndpoint, taskRelayToken)
+      : null;
+  const taskDelaySchedulerPort =
+    options?.taskDelaySchedulerPort ??
+    new TaskRelayDelaySchedulerAdapter({
+      relayClient: taskRelayClient,
+      workerPublicBaseUrl: config.WORKER_PUBLIC_BASE_URL,
+      logger: console,
+    });
+
   const courseOrderService =
     options?.courseOrderService ??
     new CourseOrderService({
       scheduleHoldPort: scheduleHoldService,
       m4NotificationPort: notificationCenterService,
       autoRenewalNotificationPort: autoRenewalNotificationAdapter,
+      taskDelaySchedulerPort,
     });
   const creditDeductionService =
     options?.creditDeductionService ??
@@ -446,6 +465,7 @@ export async function buildApp(options?: BuildAppOptions) {
     anomalyRefundService,
     slotOverrideService,
     teacherScheduleQueryPort,
+    taskDelaySchedulerPort,
     teacherProfileMapper: options?.teacherProfileMapper,
     classMapper: options?.classMapper,
     studentProfileMapper: options?.studentProfileMapper,

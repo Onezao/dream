@@ -9,12 +9,14 @@ import {
 } from './scheduler.js';
 import {
   registerInternalJobsRoutes,
+  type AsyncTaskHandlers,
 } from './routes/internalJobs.routes.js';
 
 export interface CreateWorkerAppDeps {
   registry?: JobRegistry;
   inboundSecret?: string;
   relayClient?: Pick<TaskRelaySyncPort, 'completeTask'> | null;
+  asyncTaskHandlers?: AsyncTaskHandlers;
   enableLogger?: boolean;
 }
 
@@ -41,6 +43,7 @@ export async function createWorkerApp(
     registry,
     inboundSecret: deps.inboundSecret ?? '',
     relayClient: deps.relayClient ?? null,
+    asyncTaskHandlers: deps.asyncTaskHandlers,
   });
 
   return app;

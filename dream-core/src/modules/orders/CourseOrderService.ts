@@ -22,6 +22,12 @@ import type { ClassOrderLockPort } from '../classes/classes.types.js';
 import type { M4NotificationPort } from '../notification/notification.types.js';
 import { AuditHelper } from '../shared/AuditHelper.js';
 import {
+  bestEffortCancelDelayedTask,
+  buildRenewalExpireIdempotencyKey,
+  buildRenewalT48hIdempotencyKey,
+  type TaskDelaySchedulerPort,
+} from '../shared/TaskDelaySchedulerPort.js';
+import {
   AddOrderProofsSchema,
   AdminAccountPort,
   AutoRenewalNotificationPort,
@@ -253,6 +259,7 @@ export interface CourseOrderServiceDeps {
   teacherProfileMapper?: TeacherProfileMapper;
   classMapper?: ClassMapper;
   autoRenewalNotificationPort?: AutoRenewalNotificationPort;
+  taskDelaySchedulerPort?: TaskDelaySchedulerPort;
   now?: () => number;
 }
 
@@ -280,6 +287,7 @@ export class CourseOrderService implements OrderDeductionPort {
   private readonly teacherProfileMapper: TeacherProfileMapper;
   private readonly classMapper: ClassMapper;
   private readonly autoRenewalNotificationPort?: AutoRenewalNotificationPort;
+  private readonly taskDelaySchedulerPort?: TaskDelaySchedulerPort;
   private readonly now: () => number;
 
   constructor(deps: CourseOrderServiceDeps = {}) {
@@ -304,6 +312,7 @@ export class CourseOrderService implements OrderDeductionPort {
     this.teacherProfileMapper = deps.teacherProfileMapper ?? new TeacherProfileMapper(deps.db);
     this.classMapper = deps.classMapper ?? new ClassMapper(deps.db);
     this.autoRenewalNotificationPort = deps.autoRenewalNotificationPort;
+    this.taskDelaySchedulerPort = deps.taskDelaySchedulerPort;
     this.now = deps.now ?? (() => Date.now());
   }
 
@@ -312,6 +321,22 @@ export class CourseOrderService implements OrderDeductionPort {
       return this.db.executeTx(fn);
     }
     return defaultExecuteTx(fn);
+  }
+
+  private async cancelAutoRenewalDelayedTasks(
+    orderId: string,
+    includeReminder: boolean
+  ): Promise<void> {
+    if (includeReminder) {
+      await bestEffortCancelDelayedTask(
+        this.taskDelaySchedulerPort,
+        buildRenewalT48hIdempotencyKey(orderId)
+      );
+    }
+    await bestEffortCancelDelayedTask(
+      this.taskDelaySchedulerPort,
+      buildRenewalExpireIdempotencyKey(orderId)
+    );
   }
 
   private assertUniqueProofKeys(proofKeys: string[]): void {
@@ -661,7 +686,7 @@ export class CourseOrderService implements OrderDeductionPort {
     }
     this.assertUniqueProofKeys(parsed.data.proofKeys);
 
-    return this.runTx(async (client) => {
+    const txResult = await this.runTx(async (client) => {
       const order = await this.courseOrderMapper.findByIdForUpdate(orderId, client);
       if (!order) {
         throw new ApiError('Order not found', 404, 'ORDER_NOT_FOUND');
@@ -704,8 +729,14 @@ export class CourseOrderService implements OrderDeductionPort {
         await this.courseOrderMapper.markHasProof(orderId, client);
       }
 
-      return inserted;
+      return { inserted, isAutoRenewal: order.source === 'AUTO_RENEWAL' };
     });
+
+    if (txResult.isAutoRenewal) {
+      await this.cancelAutoRenewalDelayedTasks(orderId, false);
+    }
+
+    return txResult.inserted;
   }
 
   /**
@@ -717,7 +748,7 @@ export class CourseOrderService implements OrderDeductionPort {
     orderId: string,
     traceId?: string
   ): Promise<ConfirmPaymentResult> {
-    return this.runTx(async (client) => {
+    const result = await this.runTx(async (client) => {
       const order = await this.courseOrderMapper.findByIdForUpdate(orderId, client);
       if (!order) {
         throw new ApiError('Order not found', 404, 'ORDER_NOT_FOUND');
@@ -802,6 +833,12 @@ export class CourseOrderService implements OrderDeductionPort {
 
       return { order: updatedOrder, timeslots, idempotent: false };
     });
+
+    if (!result.idempotent && result.order.source === 'AUTO_RENEWAL') {
+      await this.cancelAutoRenewalDelayedTasks(result.order.id, true);
+    }
+
+    return result;
   }
 
   /**
@@ -819,7 +856,7 @@ export class CourseOrderService implements OrderDeductionPort {
     }
     const data = parsed.data;
 
-    return this.runTx(async (client) => {
+    const cancelled = await this.runTx(async (client) => {
       const order = await this.courseOrderMapper.findByIdForUpdate(orderId, client);
       if (!order) {
         throw new ApiError('Order not found', 404, 'ORDER_NOT_FOUND');
@@ -862,6 +899,12 @@ export class CourseOrderService implements OrderDeductionPort {
 
       return cancelled;
     });
+
+    if (cancelled.source === 'AUTO_RENEWAL') {
+      await this.cancelAutoRenewalDelayedTasks(cancelled.id, true);
+    }
+
+    return cancelled;
   }
 
   /**
@@ -1337,7 +1380,7 @@ export class CourseOrderService implements OrderDeductionPort {
       return adjusted.updated;
     }
 
-    return this.runTx(async (client) => {
+    const cancelled = await this.runTx(async (client) => {
       const order = await this.courseOrderMapper.findByIdForUpdate(orderId, client);
       if (!order || order.orderKind !== 'ONE_ON_ONE') {
         throw new ApiError('Order not found', 404, 'ORDER_NOT_FOUND');
@@ -1350,13 +1393,13 @@ export class CourseOrderService implements OrderDeductionPort {
       }
 
       // DECLINE_RENEWAL
-      const cancelled = await this.courseOrderMapper.markCancelled(
+      const cancelledOrder = await this.courseOrderMapper.markCancelled(
         orderId,
         order.editVersion,
         'PARENT_DECLINED_RENEWAL',
         client
       );
-      if (!cancelled) {
+      if (!cancelledOrder) {
         throw new ApiError('Order state changed', 409, 'ORDER_STATE_CHANGED');
       }
 
@@ -1377,8 +1420,14 @@ export class CourseOrderService implements OrderDeductionPort {
         client
       );
 
-      return cancelled;
+      return cancelledOrder;
     });
+
+    if (cancelled.source === 'AUTO_RENEWAL') {
+      await this.cancelAutoRenewalDelayedTasks(cancelled.id, true);
+    }
+
+    return cancelled;
   }
 
   /**

@@ -141,4 +141,92 @@ describe('M3A & M3D dream-worker jobs', () => {
     expect(registry.getJob(WEEKLY_MONDAY_PIPELINE_JOB_KEY)?.expression).toBe('30 8 * * 1');
     expect(registry.getJob(DAILY_MAINTENANCE_CLEANUP_JOB_KEY)?.expression).toBe('45 3 * * *');
   });
+
+  it('prefers ctx.scheduledAt over now() across poll-leave-and-hold, renewal-t24h-reminder, weekly-monday-pipeline, and daily-maintenance-cleanup', async () => {
+    const sunday2300Utc8 = new Date('2026-12-06T15:00:00.000Z').getTime();
+    const monday0110Utc8 = new Date('2026-12-06T17:10:00.000Z');
+    const reminderScheduledAt = new Date('2026-12-07T02:00:00.000Z');
+    const pipelineScheduledAt = new Date('2026-12-07T00:30:00.000Z');
+    const cleanupScheduledAt = new Date('2026-12-07T19:45:00.000Z');
+
+    const makeCtx = (scheduledAt: Date, jobKey: string) => ({
+      scheduledAt,
+      taskId: `tsk_${jobKey}`,
+      cronName: `dream:${jobKey}`,
+      traceId: `trace_${jobKey}`,
+      idempotencyKey: `idem_${jobKey}`,
+    });
+
+    // 1. poll-leave-and-hold: now() is outside Monday 01:00 UTC+8, ctx.scheduledAt is inside
+    const releaseOverdueHolds = jest.fn().mockResolvedValue({
+      releasedCount: 1,
+      exemptedProofPendingCount: 0,
+    });
+    const releaseExpiredPendingSubstitutions = jest.fn().mockResolvedValue({
+      releasedTimeslotIds: [],
+    });
+    const pollHandler = createPollLeaveAndHoldHandler(
+      { releaseOverdueHolds },
+      { releaseExpiredPendingSubstitutions },
+      () => sunday2300Utc8
+    );
+    const pollRes = await pollHandler(makeCtx(monday0110Utc8, POLL_LEAVE_AND_HOLD_JOB_KEY));
+    expect(releaseOverdueHolds).toHaveBeenCalledWith({
+      nowUtc8: monday0110Utc8,
+      isMondaySweep: true,
+      exemptProofPending: true,
+    });
+    expect(releaseExpiredPendingSubstitutions).toHaveBeenCalledWith(monday0110Utc8);
+    expect(pollRes).toMatchObject({
+      isMondaySweep: true,
+      scannedAt: monday0110Utc8.toISOString(),
+    });
+
+    // 2. renewal-t24h-reminder
+    const sendT24hRenewalReminders = jest.fn().mockResolvedValue({ remindedCount: 4 });
+    const reminderHandler = createRenewalReminderHandler(
+      { sendT24hRenewalReminders },
+      () => sunday2300Utc8
+    );
+    const reminderRes = await reminderHandler(makeCtx(reminderScheduledAt, RENEWAL_REMINDER_JOB_KEY));
+    expect(sendT24hRenewalReminders).toHaveBeenCalledWith(reminderScheduledAt);
+    expect(reminderRes).toEqual({
+      remindedCount: 4,
+      scannedAt: reminderScheduledAt.toISOString(),
+    });
+
+    // 3. weekly-monday-pipeline
+    const runMondayAutoRenewalScan = jest.fn().mockResolvedValue({
+      generatedOrderCount: 2,
+      reservedHoldCount: 5,
+      skippedCount: 1,
+    });
+    const pipelineHandler = createWeeklyMondayPipelineHandler(
+      { runMondayAutoRenewalScan },
+      () => sunday2300Utc8
+    );
+    const pipelineRes = await pipelineHandler(
+      makeCtx(pipelineScheduledAt, WEEKLY_MONDAY_PIPELINE_JOB_KEY)
+    );
+    expect(runMondayAutoRenewalScan).toHaveBeenCalledWith(pipelineScheduledAt);
+    expect(pipelineRes).toMatchObject({
+      executedAt: pipelineScheduledAt.toISOString(),
+    });
+
+    // 4. daily-maintenance-cleanup
+    const cleanupExpiredOverrides = jest.fn().mockResolvedValue(3);
+    const cleanupHandler = createDailyMaintenanceCleanupHandler(
+      null,
+      { cleanupExpiredOverrides },
+      () => sunday2300Utc8
+    );
+    const cleanupRes = await cleanupHandler(
+      makeCtx(cleanupScheduledAt, DAILY_MAINTENANCE_CLEANUP_JOB_KEY)
+    );
+    expect(cleanupExpiredOverrides).toHaveBeenCalledWith(cleanupScheduledAt);
+    expect(cleanupRes).toEqual({
+      notifications: undefined,
+      purgedSlotOverrides: 3,
+    });
+  });
 });

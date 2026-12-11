@@ -27,6 +27,14 @@ import type {
 import { TimeSlotClock } from '../scheduling/scheduling.types.js';
 import { CycleAnchorCalculator } from '../shared/CycleAnchorCalculator.js';
 import { SystemConfigService } from '../shared/SystemConfigService.js';
+import {
+  ASYNC_TASK_KEYS,
+  MAX_TASK_RELAY_DELAY_MS,
+  bestEffortScheduleDelayedTask,
+  buildRenewalExpireIdempotencyKey,
+  buildRenewalT48hIdempotencyKey,
+  type TaskDelaySchedulerPort,
+} from '../shared/TaskDelaySchedulerPort.js';
 import type { TeacherEffectivePricingPort } from '../teacher/teacher.types.js';
 
 export interface MondayAutoRenewalScanResult {
@@ -51,6 +59,7 @@ export interface AutoRenewalBatchWorkflowDeps {
   systemConfigService?: SystemConfigService;
   notificationPort?: AutoRenewalNotificationPort;
   entityStateLogMapper?: EntityStateLogMapper;
+  taskDelaySchedulerPort?: TaskDelaySchedulerPort;
   now?: () => number;
 }
 
@@ -74,6 +83,9 @@ interface GroupCandidate {
 type Candidate = OneOnOneCandidate | GroupCandidate;
 
 const WEEKS_PER_CYCLE = 4;
+const MS_PER_HOUR = 3_600_000;
+const ONE_ON_ONE_REMIND_LEAD_HOURS = 24;
+const GROUP_EARLIEST_START_OFFSET_HOURS = 24;
 
 function toAutoRenewalLesson(timeslot: TimeslotRecord): AutoRenewalLesson {
   return {
@@ -142,6 +154,7 @@ export class AutoRenewalBatchWorkflow {
   private readonly systemConfigService: SystemConfigService;
   private readonly notificationPort?: AutoRenewalNotificationPort;
   private readonly entityStateLogMapper: EntityStateLogMapper;
+  private readonly taskDelaySchedulerPort?: TaskDelaySchedulerPort;
   private readonly now: () => number;
 
   constructor(deps: AutoRenewalBatchWorkflowDeps = {}) {
@@ -158,6 +171,7 @@ export class AutoRenewalBatchWorkflow {
     this.systemConfigService = deps.systemConfigService ?? new SystemConfigService({ db: deps.db });
     this.notificationPort = deps.notificationPort;
     this.entityStateLogMapper = deps.entityStateLogMapper ?? new EntityStateLogMapper(deps.db);
+    this.taskDelaySchedulerPort = deps.taskDelaySchedulerPort;
     this.now = deps.now ?? (() => Date.now());
     this.teacherPricingPort = deps.teacherPricingPort ?? new FailClosedTeacherPricingStub();
   }
@@ -261,6 +275,10 @@ export class AutoRenewalBatchWorkflow {
       skippedReasons: {},
     };
 
+    const urgentRemindHours =
+      typeof this.systemConfigService.getAutoRenewalUrgentRemindHours === 'function'
+        ? await this.systemConfigService.getAutoRenewalUrgentRemindHours()
+        : 48;
     const candidates: Candidate[] = [...oneOnOneCandidates.values(), ...groupCandidates.values()];
     for (const candidate of candidates) {
       try {
@@ -268,7 +286,9 @@ export class AutoRenewalBatchWorkflow {
           candidate,
           cycle.cycleStartDate,
           cycle.nextCycleStartDate,
-          summary
+          summary,
+          nowUtc8.getTime(),
+          urgentRemindHours
         );
       } catch {
         // Per-candidate isolation: one failing target must not abort the whole Monday scan.
@@ -284,7 +304,9 @@ export class AutoRenewalBatchWorkflow {
     candidate: Candidate,
     cycleStartDate: string,
     nextCycleStartDate: string,
-    summary: MondayAutoRenewalScanResult
+    summary: MondayAutoRenewalScanResult,
+    scanNowMs: number,
+    urgentRemindHours: number
   ): Promise<void> {
     const { kind, targetKey } = candidate;
     const nowMs = this.now();
@@ -596,7 +618,7 @@ export class AutoRenewalBatchWorkflow {
         client
       );
 
-      return { orderId: order.id, reservedCount, holdSkipReason };
+      return { orderId: order.id, reservedCount, holdSkipReason, overdueCancelAt };
     });
 
     if (!transactionResult) {
@@ -629,6 +651,37 @@ export class AutoRenewalBatchWorkflow {
         classId,
         cycleStart: nextCycleStartDate,
       });
+    }
+
+    if (transactionResult.overdueCancelAt) {
+      const overdueCancelAtMs = transactionResult.overdueCancelAt.getTime();
+      const remindAtMs =
+        kind === 'GROUP'
+          ? overdueCancelAtMs +
+            GROUP_EARLIEST_START_OFFSET_HOURS * MS_PER_HOUR -
+            urgentRemindHours * MS_PER_HOUR
+          : overdueCancelAtMs - ONE_ON_ONE_REMIND_LEAD_HOURS * MS_PER_HOUR;
+
+      if (remindAtMs > scanNowMs && remindAtMs - scanNowMs <= MAX_TASK_RELAY_DELAY_MS) {
+        await bestEffortScheduleDelayedTask(this.taskDelaySchedulerPort, {
+          taskKey: ASYNC_TASK_KEYS.RENEWAL_T48H_REMIND,
+          idempotencyKey: buildRenewalT48hIdempotencyKey(transactionResult.orderId),
+          scheduleAt: new Date(remindAtMs),
+          payload: { orderId: transactionResult.orderId },
+        });
+      }
+
+      if (
+        overdueCancelAtMs > scanNowMs &&
+        overdueCancelAtMs - scanNowMs <= MAX_TASK_RELAY_DELAY_MS
+      ) {
+        await bestEffortScheduleDelayedTask(this.taskDelaySchedulerPort, {
+          taskKey: ASYNC_TASK_KEYS.RENEWAL_EXPIRE_VOID,
+          idempotencyKey: buildRenewalExpireIdempotencyKey(transactionResult.orderId),
+          scheduleAt: transactionResult.overdueCancelAt,
+          payload: { orderId: transactionResult.orderId },
+        });
+      }
     }
   }
 }

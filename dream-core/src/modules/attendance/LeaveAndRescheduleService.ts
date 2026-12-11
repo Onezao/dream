@@ -28,6 +28,13 @@ import {
   TimeSlotClock,
 } from '../scheduling/scheduling.types.js';
 import {
+  ASYNC_TASK_KEYS,
+  MAX_TASK_RELAY_DELAY_MS,
+  bestEffortScheduleDelayedTask,
+  buildLeaveExpireIdempotencyKey,
+  type TaskDelaySchedulerPort,
+} from '../shared/TaskDelaySchedulerPort.js';
+import {
   type AttendanceActorContext,
   type ChangeStudentInput,
   ChangeStudentSchema,
@@ -76,6 +83,7 @@ export interface LeaveAndRescheduleServiceDeps {
   studentOwnershipPort?: StudentOwnershipQueryPort;
   notificationPort?: M4AttendanceNotificationPort;
   teacherNotesPort?: TeacherNotesPort;
+  taskDelaySchedulerPort?: TaskDelaySchedulerPort;
   now?: () => Date;
 }
 
@@ -103,6 +111,7 @@ export class LeaveAndRescheduleService {
   private readonly studentOwnershipPort?: StudentOwnershipQueryPort;
   private readonly notificationPort?: M4AttendanceNotificationPort;
   private readonly teacherNotesPort?: TeacherNotesPort;
+  private readonly taskDelaySchedulerPort?: TaskDelaySchedulerPort;
   private readonly now: () => Date;
 
   constructor(deps: LeaveAndRescheduleServiceDeps = {}) {
@@ -130,6 +139,7 @@ export class LeaveAndRescheduleService {
     this.studentOwnershipPort = deps.studentOwnershipPort;
     this.notificationPort = deps.notificationPort;
     this.teacherNotesPort = deps.teacherNotesPort;
+    this.taskDelaySchedulerPort = deps.taskDelaySchedulerPort;
     this.now = deps.now ?? (() => new Date());
   }
 
@@ -1319,6 +1329,20 @@ export class LeaveAndRescheduleService {
         client
       );
 
+      const oneOnOneExpireTargets: Array<{ timeslotId: string; lessonEndAt: Date }> = [];
+      for (const ts of matchedTimeslots) {
+        if (ts.slotKind === 'ONE_ON_ONE') {
+          const lessonEndAt =
+            ts.lessonEndAt ??
+            (ts.lessonDate && ts.slotStartAt
+              ? TimeSlotClock.computeSlot30m(ts.lessonDate, ts.slotStartAt).lessonEndAt
+              : null);
+          if (lessonEndAt) {
+            oneOnOneExpireTargets.push({ timeslotId: ts.id, lessonEndAt });
+          }
+        }
+      }
+
       return {
         leaveRequestId,
         affectedTimeslotIds,
@@ -1326,6 +1350,7 @@ export class LeaveAndRescheduleService {
         ticketIds,
         isCrossGroupRescue,
         ownerMonitorId,
+        oneOnOneExpireTargets,
       };
     });
 
@@ -1337,6 +1362,19 @@ export class LeaveAndRescheduleService {
         isCrossGroupRescue: txResult.isCrossGroupRescue,
         origOwnerMonitorId: txResult.ownerMonitorId,
       });
+    }
+
+    const nowMs = now.getTime();
+    for (const target of txResult.oneOnOneExpireTargets) {
+      const endMs = target.lessonEndAt.getTime();
+      if (endMs > nowMs && endMs - nowMs <= MAX_TASK_RELAY_DELAY_MS) {
+        await bestEffortScheduleDelayedTask(this.taskDelaySchedulerPort, {
+          taskKey: ASYNC_TASK_KEYS.LEAVE_EXPIRE_RELEASE,
+          idempotencyKey: buildLeaveExpireIdempotencyKey(target.timeslotId),
+          scheduleAt: target.lessonEndAt,
+          payload: { timeslotId: target.timeslotId },
+        });
+      }
     }
 
     return {

@@ -25,6 +25,7 @@ import { createAutoRenewalRuntime } from './composition/autoRenewal.composition.
 import { createJobRegistry } from './scheduler.js';
 import { createWorkerApp } from './app.js';
 import { WorkerAuthAccountAdapter } from './adapters/authAccount.adapter.js';
+import { TaskRelayDelaySchedulerAdapter } from './adapters/taskDelayScheduler.adapter.js';
 
 async function bootstrap(): Promise<void> {
   const config = getWorkerConfig();
@@ -77,11 +78,17 @@ async function bootstrap(): Promise<void> {
 
   const relayClient = endpoint && token ? new TaskRelayClient(endpoint, token) : null;
   const inboundSecret = resolveInboundSecret(config);
+  const taskDelaySchedulerAdapter = new TaskRelayDelaySchedulerAdapter({
+    relayClient,
+    workerPublicBaseUrl: config.WORKER_PUBLIC_BASE_URL,
+    logger: console,
+  });
 
   const substitutionService = new SubstitutionService();
   const autoRenewalRuntime = createAutoRenewalRuntime({
     notificationCenterService,
     substitutionService,
+    taskDelaySchedulerPort: taskDelaySchedulerAdapter,
     logger: console,
   });
 
@@ -146,6 +153,14 @@ async function bootstrap(): Promise<void> {
     registry,
     inboundSecret,
     relayClient,
+    asyncTaskHandlers: {
+      handleRenewalT48hRemind: (orderId, scheduledAt) =>
+        autoRenewalRuntime.reminderService.sendOrderRenewalReminderById(orderId, scheduledAt),
+      handleRenewalExpireVoid: (orderId, scheduledAt) =>
+        autoRenewalRuntime.releaseService.releaseOverdueOrderById(orderId, scheduledAt),
+      handleLeaveExpireRelease: (timeslotId, scheduledAt) =>
+        substitutionService.releasePendingSubstitutionByTimeslotId(timeslotId, scheduledAt),
+    },
     enableLogger: config.NODE_ENV === 'development',
   });
 

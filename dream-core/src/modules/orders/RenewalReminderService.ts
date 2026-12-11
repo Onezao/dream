@@ -31,6 +31,11 @@ export interface SendRenewalRemindersResult {
   remindedCount: number;
 }
 
+export interface SendOrderRenewalReminderResult {
+  reminded: boolean;
+  skippedReason?: string;
+}
+
 /**
  * Read-only renewal reminder scanner.
  *
@@ -85,48 +90,80 @@ export class RenewalReminderService {
 
     let remindedCount = 0;
     for (const order of orders) {
-      const overdueCancelAt = order.overdueCancelAt;
-      if (!overdueCancelAt) {
-        continue;
-      }
-
-      if (!order.renewalTargetKey) {
-        continue;
-      }
-
-      // Past the cancellation boundary the release service owns the order.
-      if (nowUtc8.getTime() >= overdueCancelAt.getTime()) {
-        continue;
-      }
-
-      if (order.hasProof) {
-        const urgentRemindAtMs =
-          overdueCancelAt.getTime() - urgentRemindHours * MS_PER_HOUR;
-        if (nowUtc8.getTime() >= urgentRemindAtMs) {
-          await this.dispatch(this.buildEvent(order, 'PROOF_PENDING_URGENT'));
-        }
-        continue;
-      }
-
-      if (order.orderKind === 'GROUP') {
-        const earliestStartMs =
-          overdueCancelAt.getTime() + GROUP_EARLIEST_START_OFFSET_HOURS * MS_PER_HOUR;
-        const remindAtMs = earliestStartMs - urgentRemindHours * MS_PER_HOUR;
-        if (nowUtc8.getTime() >= remindAtMs) {
-          await this.dispatch(this.buildEvent(order, 'GROUP_T48H_REMINDER'));
-          remindedCount += 1;
-        }
-        continue;
-      }
-
-      const remindAtMs = overdueCancelAt.getTime() - ONE_ON_ONE_REMIND_LEAD_HOURS * MS_PER_HOUR;
-      if (nowUtc8.getTime() >= remindAtMs) {
-        await this.dispatch(this.buildEvent(order, 'T24H_REMINDER'));
+      const outcome = await this.evaluateAndDispatchOrder(order, nowUtc8, urgentRemindHours);
+      if (outcome.reminded) {
         remindedCount += 1;
       }
     }
 
     return { remindedCount };
+  }
+
+  /**
+   * Idempotent single-order renewal reminder handler for delayed task callbacks (ASYNC-T1).
+   */
+  async sendOrderRenewalReminderById(
+    orderId: string,
+    nowUtc8: Date = new Date(this.now())
+  ): Promise<SendOrderRenewalReminderResult> {
+    const order = await this.courseOrderMapper.findById(orderId);
+    if (!order) {
+      return { reminded: false, skippedReason: 'ORDER_NOT_FOUND' };
+    }
+    if (order.status !== 'PENDING_CONFIRM') {
+      return { reminded: false, skippedReason: 'ORDER_NOT_PENDING_CONFIRM' };
+    }
+
+    const urgentRemindHours = await this.systemConfigService.getAutoRenewalUrgentRemindHours();
+    return this.evaluateAndDispatchOrder(order, nowUtc8, urgentRemindHours);
+  }
+
+  private async evaluateAndDispatchOrder(
+    order: CourseOrderRecord,
+    nowUtc8: Date,
+    urgentRemindHours: number
+  ): Promise<SendOrderRenewalReminderResult> {
+    const overdueCancelAt = order.overdueCancelAt;
+    if (!overdueCancelAt) {
+      return { reminded: false, skippedReason: 'MISSING_OVERDUE_CANCEL_AT' };
+    }
+
+    if (!order.renewalTargetKey) {
+      return { reminded: false, skippedReason: 'MISSING_RENEWAL_TARGET_KEY' };
+    }
+
+    // Past the cancellation boundary the release service owns the order.
+    if (nowUtc8.getTime() >= overdueCancelAt.getTime()) {
+      return { reminded: false, skippedReason: 'PAST_OVERDUE_CANCEL_AT' };
+    }
+
+    if (order.hasProof) {
+      const urgentRemindAtMs =
+        overdueCancelAt.getTime() - urgentRemindHours * MS_PER_HOUR;
+      if (nowUtc8.getTime() >= urgentRemindAtMs) {
+        await this.dispatch(this.buildEvent(order, 'PROOF_PENDING_URGENT'));
+      }
+      return { reminded: false, skippedReason: 'PROOF_PENDING' };
+    }
+
+    if (order.orderKind === 'GROUP') {
+      const earliestStartMs =
+        overdueCancelAt.getTime() + GROUP_EARLIEST_START_OFFSET_HOURS * MS_PER_HOUR;
+      const remindAtMs = earliestStartMs - urgentRemindHours * MS_PER_HOUR;
+      if (nowUtc8.getTime() >= remindAtMs) {
+        await this.dispatch(this.buildEvent(order, 'GROUP_T48H_REMINDER'));
+        return { reminded: true };
+      }
+      return { reminded: false, skippedReason: 'BEFORE_REMIND_WINDOW' };
+    }
+
+    const remindAtMs = overdueCancelAt.getTime() - ONE_ON_ONE_REMIND_LEAD_HOURS * MS_PER_HOUR;
+    if (nowUtc8.getTime() >= remindAtMs) {
+      await this.dispatch(this.buildEvent(order, 'T24H_REMINDER'));
+      return { reminded: true };
+    }
+
+    return { reminded: false, skippedReason: 'BEFORE_REMIND_WINDOW' };
   }
 
   private buildEvent(
