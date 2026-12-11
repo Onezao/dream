@@ -48,7 +48,10 @@ export interface ParentHomeFeedCourseCardDto {
   lessonDate: string;
   startTime: string;
   endTime: string;
+  teacherId?: string;
   teacherDisplayName: string;
+  slotCount?: number;
+  otherChildrenCount?: number;
   countdownSeconds: number;
   accountHasPaidOrder: boolean;
   teacherClassinQrKey: string | null;
@@ -65,12 +68,25 @@ export interface ParentHomeFeedReminderCardDto {
   studentNickname: string;
   remainingCount: number;
   deadlineAt: string | null;
+  monitorProfileId?: string | null;
   monitorWechatQrKey: string | null;
+  otherChildrenCount?: number;
+  packageSummary?: string;
 }
 
 export interface ParentHomeFeedAssetCardDto {
   totalAvailableCount: number;
   tierBreakdown: Array<{ priceTierPoints: number; count: number }>;
+}
+
+export interface ParentHomeFeedCoursewareItemDto {
+  coursewareId: string;
+  title: string;
+  levelLabel: string | null;
+  processNote: string;
+  isGroupReadOnly: boolean;
+  studentNickname?: string;
+  updatedAt: string | null;
 }
 
 export interface ParentHomeFeedCoursewareCardDto {
@@ -79,12 +95,18 @@ export interface ParentHomeFeedCoursewareCardDto {
   primaryTitle: string;
   summaryPreview: string;
   updatedAt: string | null;
+  items?: ParentHomeFeedCoursewareItemDto[];
 }
 
 export interface ParentHomeFeedDto {
   filterStudentProfileId: string | null;
   notificationCard: ParentHomeFeedNotificationCardDto | null;
   courseCard: ParentHomeFeedCourseCardDto | null;
+  emptyCourseMonitorContact?: {
+    monitorProfileId: string;
+    monitorWechatQrKey: string | null;
+    monitorDisplayName: string | null;
+  } | null;
   reminderCard: ParentHomeFeedReminderCardDto | null;
   assetCard: ParentHomeFeedAssetCardDto;
   coursewareCard: ParentHomeFeedCoursewareCardDto | null;
@@ -153,6 +175,7 @@ export interface TeacherLessonCardDto {
   totalMinutes: number;
   isSub: boolean;
   originalTeacherId: string | null;
+  studentNote?: string;
   courseware: TeacherCoursewareCardDto | null;
 }
 
@@ -161,6 +184,8 @@ export interface TeacherHomeDashboardDto {
     completedLessons: number;
     upcomingLessons: number;
     totalHours: number;
+    lastWeekCompletedLessons?: number;
+    lastWeekEffectiveLessons?: number;
   };
   upcomingClasses: TeacherLessonCardDto[];
   completedClasses: TeacherLessonCardDto[];

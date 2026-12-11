@@ -111,6 +111,8 @@
         </DreamButton>
       </div>
     </section>
+    <!-- Family Home Feed Section -->
+    <FamilyHomeFeedSection />
   </main>
 </template>
 
@@ -130,6 +132,7 @@ import {
 } from '../../api/workspace';
 import { DreamButton } from '../../components/ui';
 import OpsRedDot from '../../components/workspace/OpsRedDot.vue';
+import FamilyHomeFeedSection from '../../components/workspace/FamilyHomeFeedSection.vue';
 import {
   buildFamilyQuickRow,
   type PartitionedQuickTileRow,

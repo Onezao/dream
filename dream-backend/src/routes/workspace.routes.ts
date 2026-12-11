@@ -53,11 +53,11 @@ export const workspaceRoutes: FastifyPluginAsync<WorkspaceRouteOptions> = async 
     controller.getTeachingCycle
   );
 
-  // 3. Parent home feed
+  // 3. Parent home feed (also accessible by monitor/admin for view switching)
   server.get(
     '/parent/home-feed',
     {
-      preHandler: [authenticateAndResolveProfile, requireRole('parent')],
+      preHandler: [authenticateAndResolveProfile, requireRole(['parent', 'monitor', 'admin'])],
       schema: {
         querystring: ParentHomeFeedQuerySchema,
       },
@@ -65,11 +65,11 @@ export const workspaceRoutes: FastifyPluginAsync<WorkspaceRouteOptions> = async 
     controller.getParentHomeFeed
   );
 
-  // 4. Parent assets & bills
+  // 4. Parent assets & bills (also accessible by monitor/admin for view switching)
   server.get(
     '/parent/assets-and-bills',
     {
-      preHandler: [authenticateAndResolveProfile, requireRole('parent')],
+      preHandler: [authenticateAndResolveProfile, requireRole(['parent', 'monitor', 'admin'])],
       schema: {
         querystring: ParentAssetsQuerySchema,
       },

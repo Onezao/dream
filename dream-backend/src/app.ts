@@ -45,6 +45,7 @@ import {
   MonitorHandoverWorkflow,
   MonitorProfileMapper,
   MonitorService,
+  type NotificationBadgePort,
   NotificationCenterService,
   NotificationMapper,
   OperationRecordMapper,
@@ -136,6 +137,7 @@ export interface BuildAppOptions {
   fileAccessGuard?: FileAccessGuardPort;
   systemConfigService?: SystemConfigService;
   homeBadgeService?: HomeBadgeService;
+  notificationBadgePort?: NotificationBadgePort;
   workspaceHomeService?: WorkspaceHomeService;
   parentHomeFeedPort?: ParentHomeFeedPort;
   teacherDashboardPort?: TeacherDashboardPort;
@@ -483,6 +485,7 @@ export async function buildApp(options?: BuildAppOptions) {
     avatarUploadService: options?.avatarUploadService,
     fileStorageService,
     homeBadgeService: options?.homeBadgeService,
+    notificationBadgePort: options?.notificationBadgePort,
     opsBadgeProbes,
   });
 

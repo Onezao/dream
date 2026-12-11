@@ -359,4 +359,56 @@ describe('Home Badges & SSE Signaling (M0/M4)', () => {
     process.env = savedEnv;
     resetConfigCache();
   });
+
+  it('forwards notificationBadgePort through buildApp -> meRoutes -> MeController -> HomeBadgeService', async () => {
+    const forwardedPort: NotificationBadgePort = {
+      getUnreadBadgeSummary: jest.fn<Promise<NotificationBadgeSummary>, [string, string[]]>(
+        async () => ({
+          unreadCount: 7,
+          parentUrgentCard: {
+            id: 'not_00000001',
+            studentProfileId: 'stu_00000001',
+            tagCode: 'LOW_BALANCE',
+            titleZh: '课时不足提醒',
+            titleEn: 'Low Balance',
+            summaryZh: '剩余 1 课时',
+            summaryEn: '1 lesson left',
+            severity: 'urgent',
+            urgentCount: 2,
+            createdAt: '2026-01-14T10:00:00.000Z',
+          },
+          teacherRecentCard: null,
+        })
+      ),
+    };
+
+    const wiredApp = await buildApp({
+      skipDbInit: true,
+      mountAuthPlugin: false,
+      mountNotificationPlugin: false,
+      identityService: mockIdentityService,
+      notificationBadgePort: forwardedPort,
+      opsBadgeProbes: mockProbes as OpsBadgeProbePorts,
+    });
+    await wiredApp.ready();
+
+    try {
+      const res = await wiredApp.inject({
+        method: 'GET',
+        url: '/api/dream/v1/me/home-badges?scope=notifications',
+        headers: {
+          authorization: 'Bearer mock-parent-token',
+          'x-account-id': 'acc_parent_1',
+        },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(forwardedPort.getUnreadBadgeSummary).toHaveBeenCalledWith('acc_parent_1', ['parent']);
+      const data = res.json().data;
+      expect(data.notificationBell).toEqual({ unreadTotal: 7 });
+      expect(data.homeNotices?.parentUrgentCard?.id).toBe('not_00000001');
+      expect(data.opsBadges).toBeNull();
+    } finally {
+      await wiredApp.close();
+    }
+  });
 });

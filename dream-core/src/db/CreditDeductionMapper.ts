@@ -1,6 +1,6 @@
 /** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
 
-import type { PoolClient } from 'pg';
+import type { PoolClient, QueryResultRow } from 'pg';
 import { DatabaseService, generateShortUuid } from '@topeetop/shared-core';
 import { BaseMapper } from './BaseMapper.js';
 import type {
@@ -33,6 +33,17 @@ export interface SyncCreditDeductionsInput {
   deductionKind?: DeductionKind;
   parentAccountId?: string;
   holderAccountId?: string;
+}
+
+export interface ParentMovementKeysetItem {
+  movementId: string;
+  studentProfileId: string;
+  studentNickname: string;
+  deltaCount: number;
+  reasonCode: string;
+  orderId: string | null;
+  tsId: string | null;
+  createdAt: Date;
 }
 
 function parseDetailJson(val: DeductionDetailEntry[] | string): DeductionDetailEntry[] {
@@ -184,5 +195,89 @@ export class CreditDeductionMapper extends BaseMapper<CreditDeductionRow> {
 
     const rows = await this.executeQuery<CreditDeductionRow>(sql, params, client);
     return rows.map(mapRowToCreditDeductionRecord);
+  }
+
+  /**
+   * Lists credit deduction movements for the given students using keyset pagination (created_at DESC, id DESC).
+   */
+  async listParentMovementsKeyset(
+    params: {
+      studentProfileIds: string[];
+      cursorTs?: string;
+      cursorId?: string;
+      limit: number;
+    },
+    client?: PoolClient
+  ): Promise<{ items: ParentMovementKeysetItem[]; hasMore: boolean }> {
+    if (params.studentProfileIds.length === 0) {
+      return { items: [], hasMore: false };
+    }
+
+    const safeLimit = Math.min(Math.max(1, Math.floor(params.limit)), 100);
+    const limitPlusOne = safeLimit + 1;
+    const conditions: string[] = [`cd.student_profile_id = ANY($1::varchar[])`];
+    const queryParams: unknown[] = [params.studentProfileIds];
+    let paramIndex = 2;
+
+    if (params.cursorTs && params.cursorId) {
+      conditions.push(
+        `(cd.created_at, cd.id) < ($${paramIndex++}::timestamptz, $${paramIndex++})`
+      );
+      queryParams.push(params.cursorTs, params.cursorId);
+    }
+
+    queryParams.push(limitPlusOne);
+
+    const sql = `
+      SELECT
+        cd.id AS movement_id,
+        cd.student_profile_id,
+        COALESCE(sp.nickname, '') AS student_nickname,
+        cd.total_lessons,
+        COALESCE(cd.source_tag, cd.deduction_kind) AS reason_code,
+        (
+          SELECT cdo.order_id
+          FROM dream.credit_deduction_order_slices cdo
+          WHERE cdo.deduction_id = cd.id
+          LIMIT 1
+        ) AS order_id,
+        cd.created_at
+      FROM ${this.fullTableName} cd
+      LEFT JOIN dream.student_profiles sp
+        ON sp.id = cd.student_profile_id
+       AND sp.deleted_at IS NULL
+      WHERE ${conditions.join(' AND ')}
+      ORDER BY cd.created_at DESC, cd.id DESC
+      LIMIT $${paramIndex++};
+    `;
+
+    const rows = await this.executeQuery<
+      QueryResultRow & {
+        movement_id: string;
+        student_profile_id: string;
+        student_nickname: string;
+        total_lessons: number | string;
+        reason_code: string;
+        order_id: string | null;
+        created_at: Date | string;
+      }
+    >(sql, queryParams, client);
+
+    const hasMore = rows.length > safeLimit;
+    const sliced = hasMore ? rows.slice(0, safeLimit) : rows;
+
+    return {
+      hasMore,
+      items: sliced.map((row) => ({
+        movementId: row.movement_id,
+        studentProfileId: row.student_profile_id,
+        studentNickname: row.student_nickname,
+        deltaCount: -Number(row.total_lessons),
+        reasonCode: row.reason_code,
+        orderId: row.order_id ?? null,
+        tsId: null,
+        createdAt: row.created_at instanceof Date ? row.created_at : new Date(row.created_at),
+      })),
+    };
   }
 }

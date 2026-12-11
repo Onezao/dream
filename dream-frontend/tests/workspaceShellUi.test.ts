@@ -567,4 +567,113 @@ describe('Workspace Shell UI Contracts', () => {
       );
     });
   });
+
+  describe('M0 Home Feed & Teacher Dashboard UI Contracts', () => {
+    const readView = (relative: string) =>
+      fs.readFileSync(path.resolve(__dirname, relative), 'utf8');
+
+    it('enforces FamilyHomeFeedSection adaptive child switcher, 5-card order, Tailwind-only rules, and mounting across Parent/Monitor/Admin', () => {
+      const feedSource = readView('../src/components/workspace/FamilyHomeFeedSection.vue');
+      expect(feedSource).toContain('Topee (https://topee.top)');
+      expect(feedSource).not.toContain('<style');
+      expect(feedSource).not.toContain('fixed inset-0');
+
+      // Adaptive child switcher thresholds
+      expect(feedSource).toContain('profileStore.profiles.length === 0');
+      expect(feedSource).toContain('profileStore.profiles.length === 1');
+      expect(feedSource).toContain('profileStore.profiles.length === 2');
+      expect(feedSource).toContain('profileStore.profiles.length >= 3');
+
+      // 5 cards in strict order
+      const noticeIdx = feedSource.indexOf('data-testid="parent-notification-card"');
+      const courseIdx = feedSource.indexOf('data-testid="parent-course-card"');
+      const reminderIdx = feedSource.indexOf('data-testid="parent-reminder-card"');
+      const assetIdx = feedSource.indexOf('data-testid="parent-asset-card"');
+      const coursewareIdx = feedSource.indexOf('data-testid="parent-courseware-card"');
+      expect(noticeIdx).toBeGreaterThan(-1);
+      expect(courseIdx).toBeGreaterThan(noticeIdx);
+      expect(reminderIdx).toBeGreaterThan(courseIdx);
+      expect(assetIdx).toBeGreaterThan(reminderIdx);
+      expect(coursewareIdx).toBeGreaterThan(assetIdx);
+
+      // Strict card height & ClassIn QR + lessonUnit
+      expect(feedSource).toContain('h-[120px] rounded-2xl shadow-none overflow-hidden');
+      expect(feedSource).toContain("resourceType: 'teacher_classin_qr'");
+      expect(feedSource).toContain("t('workspaceShell.lessonUnit')");
+
+      // Mounted in ParentHomeView, MonitorHomeView, AdminHomeView
+      for (const rel of [
+        '../src/views/workspace/ParentHomeView.vue',
+        '../src/views/workspace/MonitorHomeView.vue',
+        '../src/views/workspace/AdminHomeView.vue',
+      ]) {
+        expect(readView(rel)).toContain('<FamilyHomeFeedSection');
+      }
+
+      // ParentAssetsView uses lessonUnit for totalAvailableCount
+      const assetsSource = readView('../src/views/workspace/ParentAssetsView.vue');
+      expect(assetsSource).toContain("t('workspaceShell.lessonUnit')");
+    });
+
+    it('enforces TeacherHomeView batching, notice mark-read, and TeacherNoteEditorSheet contracts', () => {
+      const teacherHome = readView('../src/views/workspace/TeacherHomeView.vue');
+      const noteSheet = readView('../src/components/workspace/TeacherNoteEditorSheet.vue');
+
+      for (const source of [teacherHome, noteSheet]) {
+        expect(source).toContain('Topee (https://topee.top)');
+        expect(source).not.toContain('<style');
+        expect(source).not.toContain('fixed inset-0');
+      }
+
+      expect(teacherHome).toContain('limit: 6');
+      expect(teacherHome).toContain('upcomingBatchCount < 5');
+      expect(teacherHome).toContain('completedBatchCount < 5');
+      expect(teacherHome).toContain('/teacher/schedule');
+      expect(teacherHome).toContain('markNotificationRead');
+      expect(teacherHome).toContain("badgeStore.refresh('notifications')");
+      expect(teacherHome).toContain('<TeacherNoteEditorSheet');
+
+      expect(noteSheet).toContain(':maxlength="2000"');
+      expect(noteSheet).toContain('updateStudentNote');
+      expect(noteSheet).toContain('updateLearningProgress');
+    });
+
+    it('resolves new M0 Home Feed & Teacher i18n keys in zh-CN and en-US without engineering jargon', () => {
+      const jargonPattern = /\b(M[0-5]|SSE|TaskRelay|JSON|Token|TTL)\b|一级|二级|三级/;
+      const keys = [
+        'workspaceShell.familyFeedTitle',
+        'workspaceShell.lessonUnit',
+        'workspaceShell.feed.noChildrenGuide',
+        'workspaceShell.feed.addChildAction',
+        'workspaceShell.feed.classinQrAction',
+        'workspaceShell.feed.noUpcomingCourse',
+        'workspaceShell.feed.renewNowAction',
+        'workspaceShell.feed.viewBillsAction',
+        'workspaceShell.feed.viewCoursewareAction',
+        'workspaceShell.feed.groupReadOnlyBadge',
+        'workspaceShell.teacher.weeklyStatsCapsule',
+        'workspaceShell.teacher.lastWeekStatsCapsule',
+        'workspaceShell.teacher.reconcileLink',
+        'workspaceShell.teacher.noticeView',
+        'workspaceShell.teacher.noticeMarkRead',
+        'workspaceShell.teacher.studentNoteBtn',
+        'workspaceShell.teacher.progressNoteBtn',
+        'workspaceShell.teacher.openFullScheduleBtn',
+      ];
+
+      for (const loc of ['zh-CN', 'en-US'] as const) {
+        setLocale(loc);
+        for (const key of keys) {
+          expect(i18n.global.te(key)).toBe(true);
+          const val = i18n.global.t(key, {
+            completed: 3,
+            total: 5,
+            effective: 4,
+            count: 2,
+          });
+          expect(val).not.toMatch(jargonPattern);
+        }
+      }
+    });
+  });
 });

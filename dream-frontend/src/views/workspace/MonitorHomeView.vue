@@ -98,6 +98,8 @@
         </div>
       </div>
     </section>
+    <!-- Family Home Feed Section -->
+    <FamilyHomeFeedSection />
   </main>
 </template>
 
@@ -116,6 +118,7 @@ import {
   type TeachingCycleDto,
 } from '../../api/workspace';
 import OpsRedDot from '../../components/workspace/OpsRedDot.vue';
+import FamilyHomeFeedSection from '../../components/workspace/FamilyHomeFeedSection.vue';
 import {
   buildFamilyQuickRow,
   type PartitionedQuickTileRow,

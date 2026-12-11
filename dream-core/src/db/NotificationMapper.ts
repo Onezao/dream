@@ -475,4 +475,41 @@ export class NotificationMapper extends BaseMapper<NotificationRow> {
     const rows = await this.executeQuery<IdRow>(sql, [batchSize], client);
     return rows.length;
   }
+
+  /**
+   * Lists unread notifications for M0 home badges across the given business views,
+   * ordered by card_surface urgency (URGENT_RED -> WARNING_YELLOW -> NEUTRAL) then created_at DESC.
+   */
+  async listUnreadForHomeBadges(
+    recipientAccountId: string,
+    businessViews: BusinessView[],
+    limit = 50,
+    client?: PoolClient
+  ): Promise<NotificationRecord[]> {
+    if (businessViews.length === 0) {
+      return [];
+    }
+    const safeLimit = Math.min(Math.max(1, Math.floor(limit)), 200);
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE recipient_account_id = $1
+        AND business_view = ANY($2::varchar[])
+        AND read_status = 'UNREAD'
+      ORDER BY
+        CASE card_surface
+          WHEN 'URGENT_RED' THEN 0
+          WHEN 'WARNING_YELLOW' THEN 1
+          ELSE 2
+        END ASC,
+        created_at DESC
+      LIMIT $3;
+    `;
+    const rows = await this.executeQuery<NotificationRow>(
+      sql,
+      [recipientAccountId, businessViews, safeLimit],
+      client
+    );
+    return rows.map(mapRowToNotificationRecord);
+  }
 }

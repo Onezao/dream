@@ -251,6 +251,7 @@ function mergeTeacherSlots(
       studentProfileId: first.studentProfileId,
       classId: first.classId,
       studentNickname: first.studentNickname,
+      ...(first.studentNote !== undefined ? { studentNote: first.studentNote } : {}),
       lessonDate: first.lessonDate,
       startTime: first.startTime,
       endTime: latestEndSlot.endTime,
@@ -411,6 +412,57 @@ export class WorkspaceHomeService {
         }
       }
 
+      // Merge adjacent same-day, same-student, same-teacher, same-kind lessons (gap <= 30m)
+      const sameTeacher = (a: ParentRawLessonCandidate, b: ParentRawLessonCandidate): boolean => {
+        if (a.teacherId && b.teacherId) {
+          return a.teacherId === b.teacherId;
+        }
+        return a.teacherDisplayName === b.teacherDisplayName;
+      };
+
+      const selectedStartMin = parseTimeToMinutes(selected.startTime);
+      const mergeable = sorted
+        .filter(
+          (candidate) =>
+            candidate.lessonDate === selected.lessonDate &&
+            candidate.studentProfileId === selected.studentProfileId &&
+            candidate.kind === selected.kind &&
+            sameTeacher(candidate, selected) &&
+            parseTimeToMinutes(candidate.startTime) >= selectedStartMin
+        )
+        .sort((a, b) => parseTimeToMinutes(a.startTime) - parseTimeToMinutes(b.startTime));
+
+      let mergedEndTime = selected.endTime;
+      let mergedEndMin = parseTimeToMinutes(selected.endTime);
+      let mergedSlotCount = 0;
+
+      for (const candidate of mergeable) {
+        const candStartMin = parseTimeToMinutes(candidate.startTime);
+        if (mergedSlotCount === 0) {
+          mergedSlotCount += candidate.slotCount ?? 1;
+          const candEndMin = parseTimeToMinutes(candidate.endTime);
+          if (candEndMin > mergedEndMin) {
+            mergedEndMin = candEndMin;
+            mergedEndTime = candidate.endTime;
+          }
+          continue;
+        }
+        if (candStartMin - mergedEndMin <= ADJACENT_CLASS_MAX_GAP_MINUTES) {
+          mergedSlotCount += candidate.slotCount ?? 1;
+          const candEndMin = parseTimeToMinutes(candidate.endTime);
+          if (candEndMin > mergedEndMin) {
+            mergedEndMin = candEndMin;
+            mergedEndTime = candidate.endTime;
+          }
+        } else {
+          break;
+        }
+      }
+
+      if (mergedSlotCount === 0) {
+        mergedSlotCount = selected.slotCount ?? 1;
+      }
+
       const isGroup = selected.kind === 'group_class';
       courseCard = {
         kind: selected.kind,
@@ -418,7 +470,8 @@ export class WorkspaceHomeService {
         studentNickname: selected.studentNickname,
         lessonDate: selected.lessonDate,
         startTime: selected.startTime,
-        endTime: selected.endTime,
+        endTime: mergedEndTime,
+        ...(selected.teacherId !== undefined ? { teacherId: selected.teacherId } : {}),
         teacherDisplayName: selected.teacherDisplayName,
         countdownSeconds: selected.countdownSeconds,
         accountHasPaidOrder: raw.accountHasPaidOrder,
@@ -433,6 +486,10 @@ export class WorkspaceHomeService {
           !isGroup &&
           selected.countdownSeconds >= CAN_RESCHEDULE_MIN_SECONDS &&
           (selected.canReschedule ?? true),
+        slotCount: mergedSlotCount,
+        ...(selected.otherChildrenCount !== undefined
+          ? { otherChildrenCount: selected.otherChildrenCount }
+          : {}),
       };
     }
 
@@ -443,6 +500,9 @@ export class WorkspaceHomeService {
           primaryTitle: raw.coursewareCandidate.primaryTitle,
           summaryPreview: truncateSummaryPreview(raw.coursewareCandidate.rawNote),
           updatedAt: raw.coursewareCandidate.updatedAt,
+          ...(raw.coursewareCandidate.items !== undefined
+            ? { items: raw.coursewareCandidate.items }
+            : {}),
         }
       : null;
 
@@ -453,6 +513,9 @@ export class WorkspaceHomeService {
       reminderCard: raw.reminderCard,
       assetCard: raw.assetCard,
       coursewareCard,
+      ...(raw.emptyCourseMonitorContact !== undefined
+        ? { emptyCourseMonitorContact: raw.emptyCourseMonitorContact }
+        : {}),
     };
   }
 

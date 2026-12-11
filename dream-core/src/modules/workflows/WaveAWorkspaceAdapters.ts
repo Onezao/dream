@@ -4,6 +4,7 @@ import type { DatabaseService } from '@topeetop/shared-core';
 import { ClassMapper } from '../../db/ClassMapper.js';
 import { ClassStudentMapper } from '../../db/ClassStudentMapper.js';
 import { CoursewareMapper } from '../../db/CoursewareMapper.js';
+import { MonitorProfileMapper } from '../../db/MonitorProfileMapper.js';
 import { StudentProfileMapper } from '../../db/StudentProfileMapper.js';
 import { TeacherProfileMapper } from '../../db/TeacherProfileMapper.js';
 import type { CoursewareRecord } from '../../types/classCourseware.types.js';
@@ -261,6 +262,7 @@ export interface WaveAOpsCapsuleAdapterDeps {
   studentProfileMapper?: StudentProfileMapper;
   teacherProfileMapper?: TeacherProfileMapper;
   classMapper?: ClassMapper;
+  monitorProfileMapper?: MonitorProfileMapper;
 }
 
 /**
@@ -270,11 +272,13 @@ export class WaveAOpsCapsuleAdapter implements OpsCapsulePort {
   private readonly studentProfileMapper: StudentProfileMapper;
   private readonly teacherProfileMapper: TeacherProfileMapper;
   private readonly classMapper: ClassMapper;
+  private readonly monitorProfileMapper: MonitorProfileMapper;
 
   constructor(deps: WaveAOpsCapsuleAdapterDeps = {}) {
     this.studentProfileMapper = deps.studentProfileMapper ?? new StudentProfileMapper(deps.db);
     this.teacherProfileMapper = deps.teacherProfileMapper ?? new TeacherProfileMapper(deps.db);
     this.classMapper = deps.classMapper ?? new ClassMapper(deps.db);
+    this.monitorProfileMapper = deps.monitorProfileMapper ?? new MonitorProfileMapper(deps.db);
   }
 
   async getOpsCapsule(params: {
@@ -284,8 +288,25 @@ export class WaveAOpsCapsuleAdapter implements OpsCapsulePort {
   }): Promise<OpsCapsuleDto> {
     const isScopedMonitor = params.role === 'monitor' && Boolean(params.monitorProfileId);
 
+    const resolveStudentCount = async (): Promise<number> => {
+      if (isScopedMonitor && params.monitorProfileId) {
+        if (typeof this.studentProfileMapper.listDynamicForMonitor === 'function') {
+          const monitorProfile =
+            typeof this.monitorProfileMapper.findById === 'function'
+              ? await this.monitorProfileMapper.findById(params.monitorProfileId)
+              : null;
+          const managedStudents = await this.studentProfileMapper.listDynamicForMonitor(
+            params.monitorProfileId,
+            monitorProfile?.accountId ?? params.accountId ?? null
+          );
+          return managedStudents.length;
+        }
+      }
+      return this.studentProfileMapper.countActiveProfiles();
+    };
+
     const [studentCount, teachers, classes] = await Promise.all([
-      this.studentProfileMapper.countActiveProfiles(),
+      resolveStudentCount(),
       isScopedMonitor && params.monitorProfileId
         ? this.teacherProfileMapper.findByMonitorProfileId(params.monitorProfileId)
         : this.teacherProfileMapper.findAllWithDetails(),

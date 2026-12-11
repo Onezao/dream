@@ -126,6 +126,7 @@ export interface ParentHomeFeedCourseCardDto {
   lessonDate: string;
   startTime: string;
   endTime: string;
+  teacherId?: string;
   teacherDisplayName: string;
   countdownSeconds: number;
   accountHasPaidOrder: boolean;
@@ -134,6 +135,8 @@ export interface ParentHomeFeedCourseCardDto {
   monitorProfileId: string | null;
   canLeave: boolean;
   canReschedule: boolean;
+  slotCount?: number;
+  otherChildrenCount?: number;
   classMemberCount?: number;
   classmateNames?: string[];
 }
@@ -145,11 +148,22 @@ export interface ParentHomeFeedReminderCardDto {
   deadlineAt: string | null;
   monitorWechatQrKey: string | null;
   monitorProfileId: string | null;
+  otherChildrenCount?: number;
+  packageSummary?: string;
 }
 
 export interface ParentHomeFeedAssetCardDto {
   totalAvailableCount: number;
   tierBreakdown: Array<{ priceTierPoints: number; count: number }>;
+}
+
+export interface ParentHomeFeedCoursewareItemDto {
+  coursewareId: string;
+  title: string;
+  isGroupReadOnly: boolean;
+  summaryPreview: string;
+  fullNote: string;
+  updatedAt: string | null;
 }
 
 export interface ParentHomeFeedCoursewareCardDto {
@@ -158,6 +172,13 @@ export interface ParentHomeFeedCoursewareCardDto {
   primaryTitle: string;
   summaryPreview: string;
   updatedAt: string | null;
+  items?: ParentHomeFeedCoursewareItemDto[];
+}
+
+export interface EmptyCourseMonitorContactDto {
+  monitorProfileId: string;
+  monitorWechatQrKey: string | null;
+  monitorDisplayName: string | null;
 }
 
 export interface ParentHomeFeedDto {
@@ -167,6 +188,7 @@ export interface ParentHomeFeedDto {
   reminderCard: ParentHomeFeedReminderCardDto | null;
   assetCard: ParentHomeFeedAssetCardDto;
   coursewareCard: ParentHomeFeedCoursewareCardDto | null;
+  emptyCourseMonitorContact?: EmptyCourseMonitorContactDto | null;
 }
 
 export interface ParentAssetsAndBillsDto {
@@ -225,6 +247,7 @@ export interface TeacherLessonCardDto {
   studentProfileId: string | null;
   classId: string | null;
   studentNickname: string;
+  studentNote?: string;
   lessonDate: string;
   startTime: string;
   endTime: string;
@@ -235,12 +258,16 @@ export interface TeacherLessonCardDto {
   courseware: TeacherCoursewareCardDto | null;
 }
 
+export interface TeacherWeeklySummaryDto {
+  completedLessons: number;
+  upcomingLessons: number;
+  totalHours: number;
+  lastWeekCompletedLessons?: number;
+  lastWeekEffectiveLessons?: number;
+}
+
 export interface TeacherHomeDashboardDto {
-  weeklySummary: {
-    completedLessons: number;
-    upcomingLessons: number;
-    totalHours: number;
-  };
+  weeklySummary: TeacherWeeklySummaryDto;
   upcomingClasses: TeacherLessonCardDto[];
   completedClasses: TeacherLessonCardDto[];
   upcomingTotal: number;
@@ -301,6 +328,7 @@ export interface ParentRawLessonCandidate {
   lessonDate: string;
   startTime: string;
   endTime: string;
+  teacherId?: string;
   teacherDisplayName: string;
   countdownSeconds: number;
   teacherClassinQrKey: string | null;
@@ -308,6 +336,8 @@ export interface ParentRawLessonCandidate {
   canLeave?: boolean;
   canReschedule?: boolean;
   monitorProfileId?: string | null;
+  slotCount?: number;
+  otherChildrenCount?: number;
   classMemberCount?: number;
   classmateNames?: string[];
 }
@@ -318,6 +348,7 @@ export interface ParentRawCoursewareCandidate {
   primaryTitle: string;
   rawNote: string;
   updatedAt: string | null;
+  items?: ParentHomeFeedCoursewareItemDto[];
 }
 
 export interface ParentHomeFeedRawData {
@@ -328,6 +359,7 @@ export interface ParentHomeFeedRawData {
   reminderCard: ParentHomeFeedReminderCardDto | null;
   assetCard: ParentHomeFeedAssetCardDto;
   coursewareCandidate: ParentRawCoursewareCandidate | null;
+  emptyCourseMonitorContact?: EmptyCourseMonitorContactDto | null;
 }
 
 export interface ParentHomeFeedPort {
@@ -357,6 +389,7 @@ export interface TeacherRawLessonSlot {
   classId: string | null;
   studentNickname: string;
   studentRealName?: string | null;
+  studentNote?: string;
   lessonDate: string;
   startTime: string;
   endTime: string;
@@ -366,11 +399,7 @@ export interface TeacherRawLessonSlot {
 }
 
 export interface TeacherDashboardRawData {
-  weeklySummary: {
-    completedLessons: number;
-    upcomingLessons: number;
-    totalHours: number;
-  };
+  weeklySummary: TeacherWeeklySummaryDto;
   upcomingSlots: TeacherRawLessonSlot[];
   completedSlots: TeacherRawLessonSlot[];
   upcomingTotal: number;

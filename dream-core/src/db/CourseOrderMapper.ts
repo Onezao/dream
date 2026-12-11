@@ -61,6 +61,38 @@ export interface LatestPaidHolderRecord {
   holderAccountId: string;
 }
 
+export interface PendingRenewalOrderSummary {
+  orderId: string;
+  studentProfileId: string;
+  studentNickname: string;
+  packageName: string;
+  totalLessons: number;
+  priceTierPoints: number;
+  overdueCancelAt: Date | null;
+  monitorProfileId: string | null;
+  monitorWechatQrKey: string | null;
+}
+
+export interface StudentHolderMonitorContact {
+  studentProfileId: string;
+  monitorProfileId: string;
+  monitorWechatQrKey: string | null;
+  monitorDisplayName: string | null;
+}
+
+export interface ParentOrderKeysetItem {
+  orderId: string;
+  studentProfileId: string;
+  studentNickname: string;
+  packageName: string;
+  totalCount: number;
+  remainingCount: number;
+  priceTierPoints: number;
+  isRenewalPinned: boolean;
+  status: string;
+  createdAt: Date;
+}
+
 interface LatestPaidHolderRow extends QueryResultRow {
   id: string;
   holder_account_id: string;
@@ -850,5 +882,267 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
       client
     );
     return row ? mapRowToCourseOrderRecord(row) : null;
+  }
+
+  /**
+   * Checks whether the parent account has at least one PAID course order.
+   */
+  async hasPaidOrderByParentAccount(
+    parentAccountId: string,
+    client?: PoolClient
+  ): Promise<boolean> {
+    const sql = `
+      SELECT 1
+      FROM ${this.fullTableName} co
+      WHERE co.status = 'PAID'
+        AND (
+          co.parent_account_id = $1
+          OR EXISTS (
+            SELECT 1
+            FROM dream.student_profiles sp
+            WHERE sp.id = co.student_profile_id
+              AND sp.account_id = $1
+              AND sp.deleted_at IS NULL
+          )
+        )
+      LIMIT 1;
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow>(sql, [parentAccountId], client);
+    return Boolean(row);
+  }
+
+  /**
+   * Batch finds pending AUTO_RENEWAL orders for the given students with monitor contact info.
+   */
+  async findPendingRenewalByStudents(
+    studentProfileIds: string[],
+    client?: PoolClient
+  ): Promise<PendingRenewalOrderSummary[]> {
+    if (studentProfileIds.length === 0) {
+      return [];
+    }
+
+    const sql = `
+      SELECT
+        co.id AS order_id,
+        co.student_profile_id,
+        COALESCE(sp.nickname, '') AS student_nickname,
+        COALESCE(c.name, CASE WHEN co.order_kind = 'GROUP' THEN 'Group Renewal' ELSE '1v1 Renewal' END) AS package_name,
+        co.total_lessons,
+        COALESCE(
+          (
+            SELECT coi.price_tier_points
+            FROM dream.course_order_items coi
+            WHERE coi.order_id = co.id
+            ORDER BY coi.line_no ASC
+            LIMIT 1
+          ),
+          0
+        )::int AS price_tier_points,
+        co.overdue_cancel_at,
+        COALESCE(c.monitor_profile_id, mp.id) AS monitor_profile_id,
+        COALESCE(mp_class.wechat_qr_key, mp.wechat_qr_key) AS monitor_wechat_qr_key
+      FROM ${this.fullTableName} co
+      LEFT JOIN dream.student_profiles sp
+        ON sp.id = co.student_profile_id
+       AND sp.deleted_at IS NULL
+      LEFT JOIN dream.classes c
+        ON c.id = co.class_id
+       AND c.deleted_at IS NULL
+      LEFT JOIN dream.monitor_profiles mp
+        ON mp.account_id = co.holder_account_id
+       AND mp.deleted_at IS NULL
+      LEFT JOIN dream.monitor_profiles mp_class
+        ON mp_class.id = c.monitor_profile_id
+       AND mp_class.deleted_at IS NULL
+      WHERE co.student_profile_id = ANY($1::varchar[])
+        AND co.source = 'AUTO_RENEWAL'
+        AND co.status = 'PENDING_CONFIRM'
+      ORDER BY co.overdue_cancel_at ASC NULLS LAST, co.created_at DESC;
+    `;
+
+    const rows = await this.executeQuery<
+      QueryResultRow & {
+        order_id: string;
+        student_profile_id: string;
+        student_nickname: string;
+        package_name: string;
+        total_lessons: number | string;
+        price_tier_points: number | string;
+        overdue_cancel_at: Date | string | null;
+        monitor_profile_id: string | null;
+        monitor_wechat_qr_key: string | null;
+      }
+    >(sql, [studentProfileIds], client);
+
+    return rows.map((row) => ({
+      orderId: row.order_id,
+      studentProfileId: row.student_profile_id,
+      studentNickname: row.student_nickname,
+      packageName: row.package_name,
+      totalLessons: Number(row.total_lessons),
+      priceTierPoints: Number(row.price_tier_points),
+      overdueCancelAt: toNullableDate(row.overdue_cancel_at),
+      monitorProfileId: row.monitor_profile_id ?? null,
+      monitorWechatQrKey: row.monitor_wechat_qr_key ?? null,
+    }));
+  }
+
+  /**
+   * Batch finds the latest holder monitor contact per student from PAID or PENDING_CONFIRM orders.
+   */
+  async findLatestHolderMonitorByStudents(
+    studentProfileIds: string[],
+    client?: PoolClient
+  ): Promise<StudentHolderMonitorContact[]> {
+    if (studentProfileIds.length === 0) {
+      return [];
+    }
+
+    const sql = `
+      SELECT DISTINCT ON (co.student_profile_id)
+        co.student_profile_id,
+        mp.id AS monitor_profile_id,
+        mp.wechat_qr_key AS monitor_wechat_qr_key,
+        mp.display_name AS monitor_display_name
+      FROM ${this.fullTableName} co
+      JOIN dream.monitor_profiles mp
+        ON mp.account_id = co.holder_account_id
+       AND mp.deleted_at IS NULL
+      WHERE co.student_profile_id = ANY($1::varchar[])
+        AND co.status IN ('PAID', 'PENDING_CONFIRM')
+      ORDER BY co.student_profile_id, co.created_at DESC, co.id DESC;
+    `;
+
+    const rows = await this.executeQuery<
+      QueryResultRow & {
+        student_profile_id: string;
+        monitor_profile_id: string;
+        monitor_wechat_qr_key: string | null;
+        monitor_display_name: string | null;
+      }
+    >(sql, [studentProfileIds], client);
+
+    return rows.map((row) => ({
+      studentProfileId: row.student_profile_id,
+      monitorProfileId: row.monitor_profile_id,
+      monitorWechatQrKey: row.monitor_wechat_qr_key ?? null,
+      monitorDisplayName: row.monitor_display_name ?? null,
+    }));
+  }
+
+  /**
+   * Lists parent course orders using keyset pagination (created_at DESC, id DESC).
+   */
+  async listParentOrdersKeyset(
+    params: {
+      parentAccountId: string;
+      studentProfileId?: string;
+      cursorTs?: string;
+      cursorId?: string;
+      limit: number;
+    },
+    client?: PoolClient
+  ): Promise<{ items: ParentOrderKeysetItem[]; hasMore: boolean }> {
+    const safeLimit = Math.min(Math.max(1, Math.floor(params.limit)), 100);
+    const limitPlusOne = safeLimit + 1;
+    const conditions: string[] = [
+      `(co.parent_account_id = $1 OR sp.account_id = $1)`,
+      `co.student_profile_id IS NOT NULL`,
+    ];
+    const queryParams: unknown[] = [params.parentAccountId];
+    let paramIndex = 2;
+
+    if (params.studentProfileId) {
+      conditions.push(`co.student_profile_id = $${paramIndex++}`);
+      queryParams.push(params.studentProfileId);
+    }
+
+    if (params.cursorTs && params.cursorId) {
+      conditions.push(
+        `(co.created_at, co.id) < ($${paramIndex++}::timestamptz, $${paramIndex++})`
+      );
+      queryParams.push(params.cursorTs, params.cursorId);
+    }
+
+    queryParams.push(limitPlusOne);
+
+    const sql = `
+      SELECT
+        co.id AS order_id,
+        co.student_profile_id,
+        COALESCE(sp.nickname, '') AS student_nickname,
+        COALESCE(
+          c.name,
+          CASE WHEN co.order_kind = 'GROUP' THEN 'Group Package' ELSE '1v1 Package' END
+        ) AS package_name,
+        co.total_lessons,
+        COALESCE(
+          (
+            SELECT COUNT(*)::int
+            FROM dream.timeslots ts
+            WHERE ts.order_id = co.id
+              AND ts.status IN ('UNSCHEDULED', 'SCHEDULED')
+          ),
+          0
+        ) AS remaining_count,
+        COALESCE(
+          (
+            SELECT coi.price_tier_points
+            FROM dream.course_order_items coi
+            WHERE coi.order_id = co.id
+            ORDER BY coi.line_no ASC
+            LIMIT 1
+          ),
+          0
+        )::int AS price_tier_points,
+        (co.source = 'AUTO_RENEWAL' AND co.status = 'PENDING_CONFIRM') AS is_renewal_pinned,
+        co.status,
+        co.created_at
+      FROM ${this.fullTableName} co
+      LEFT JOIN dream.student_profiles sp
+        ON sp.id = co.student_profile_id
+       AND sp.deleted_at IS NULL
+      LEFT JOIN dream.classes c
+        ON c.id = co.class_id
+       AND c.deleted_at IS NULL
+      WHERE ${conditions.join(' AND ')}
+      ORDER BY (co.source = 'AUTO_RENEWAL' AND co.status = 'PENDING_CONFIRM') DESC, co.created_at DESC, co.id DESC
+      LIMIT $${paramIndex++};
+    `;
+
+    const rows = await this.executeQuery<
+      QueryResultRow & {
+        order_id: string;
+        student_profile_id: string;
+        student_nickname: string;
+        package_name: string;
+        total_lessons: number | string;
+        remaining_count: number | string;
+        price_tier_points: number | string;
+        is_renewal_pinned: boolean;
+        status: string;
+        created_at: Date | string;
+      }
+    >(sql, queryParams, client);
+
+    const hasMore = rows.length > safeLimit;
+    const sliced = hasMore ? rows.slice(0, safeLimit) : rows;
+
+    return {
+      hasMore,
+      items: sliced.map((row) => ({
+        orderId: row.order_id,
+        studentProfileId: row.student_profile_id,
+        studentNickname: row.student_nickname,
+        packageName: row.package_name,
+        totalCount: Number(row.total_lessons),
+        remainingCount: Number(row.remaining_count),
+        priceTierPoints: Number(row.price_tier_points),
+        isRenewalPinned: Boolean(row.is_renewal_pinned),
+        status: row.status,
+        createdAt: toDate(row.created_at),
+      })),
+    };
   }
 }

@@ -11,13 +11,13 @@ import {
   type ParentAssetsQueryInput,
   type ParentHomeFeedPort,
   type ParentHomeFeedQueryInput,
+  ProductionParentHomeFeedAdapter,
+  ProductionTeacherDashboardAdapter,
   type RoleResolutionSnapshot,
   type SystemConfigService,
   type TeacherDashboardPort,
   type TeacherDashboardQueryInput,
   WaveAOpsCapsuleAdapter,
-  WaveAParentHomeFeedAdapter,
-  WaveATeacherDashboardAdapter,
   WorkspaceHomeService,
 } from '@topeetop/dream-core';
 import type { AuthUser } from '../middlewares/auth.middleware.js';
@@ -41,10 +41,10 @@ export class WorkspaceController {
         systemConfigService: deps.systemConfigService,
         parentHomeFeedPort:
           deps.parentHomeFeedPort ??
-          new WaveAParentHomeFeedAdapter({ systemConfigService: deps.systemConfigService }),
+          new ProductionParentHomeFeedAdapter({ systemConfigService: deps.systemConfigService }),
         teacherDashboardPort:
           deps.teacherDashboardPort ??
-          new WaveATeacherDashboardAdapter({ systemConfigService: deps.systemConfigService }),
+          new ProductionTeacherDashboardAdapter({ systemConfigService: deps.systemConfigService }),
         opsCapsulePort: deps.opsCapsulePort ?? new WaveAOpsCapsuleAdapter(),
         opsTodoAggregatePort: deps.opsTodoAggregatePort ?? new OpsTodoAggregateAdapter(),
       });
