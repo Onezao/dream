@@ -109,6 +109,8 @@ gcloud builds submit --config deploy/dream-core/cloudbuild.yaml .
 # --substitutions=_GAR_PROJECT_ID="your-gar-project-id",_GAR_REGION="asia-northeast1",_GAR_REPO="topee-npm-repo"
 ```
 
+> **版本预检**：`dream-backend` 与 `dream-worker` 流水线在打包前会核对 `dream-core/package.json` 的**精确版本**是否已发布到 GAR。未发布时每 15s 重试一次、最多 8 次（约 2 分钟），仍未发布则构建失败，避免把上一版 core 静默打进包。因此不要跳过本步骤；需要更长等待窗口时可用 `--substitutions=_CORE_VERSION_CHECK_MAX_SLEEPS=...` 调整。
+
 ### 第 2 步：部署 `dream-backend` 到腾讯云 SCF
 
 ```bash

@@ -23,7 +23,59 @@ steps:
         echo "//$${GAR_REGION}-npm.pkg.dev/$${TARGET_PROJECT}/$${GAR_REPO}/:always-auth=true" >> /workspace/.npmrc
         npx -y google-artifactregistry-auth --repo-config=/workspace/.npmrc --credential-config=/workspace/.npmrc
 
-  # 1. Build Backend (Workspace build + Obfuscation -> dream-backend/dist/app.js)
+  # 1. Preflight: ensure the locally built dream-core version exists in GAR.
+  # Runs in parallel with the build so the retry window is free.
+  # @topeetop/dream-core is external in the bundle, so the packaged runtime
+  # core comes from GAR; a missing version must fail the build instead of
+  # silently packaging the previous release.
+  - name: "node:20"
+    id: "Preflight-Core-Version"
+    waitFor: ["Setup-Npmrc"]
+    entrypoint: "bash"
+    args:
+      - "-c"
+      - |
+        set -euo pipefail
+
+        CORE_VERSION=$(node -p "require('./dream-core/package.json').version")
+        MAX_SLEEPS="${_CORE_VERSION_CHECK_MAX_SLEEPS}"
+        INTERVAL="${_CORE_VERSION_CHECK_INTERVAL_SECONDS}"
+        ERR_FILE=/tmp/npm-view-core.err
+
+        echo "🔎 Checking @topeetop/dream-core@$${CORE_VERSION} in GAR..."
+        sleeps=0
+        while true; do
+          if npm view "@topeetop/dream-core@$${CORE_VERSION}" version \
+              --userconfig /workspace/.npmrc --prefer-online --fetch-retries 1 \
+              >/dev/null 2>"$${ERR_FILE}"; then
+            echo "✅ @topeetop/dream-core@$${CORE_VERSION} is published."
+            echo "$${CORE_VERSION}" > /workspace/CORE_VERSION
+            exit 0
+          fi
+
+          # Only a missing version is retryable. Auth/network failures fail fast,
+          # otherwise the retries would silently mask a broken credential.
+          if ! grep -q "E404" "$${ERR_FILE}"; then
+            echo "❌ Version check failed with a non-404 error:"
+            cat "$${ERR_FILE}"
+            echo "   This is an auth/network problem, not a missing version."
+            exit 1
+          fi
+
+          if [ "$${sleeps}" -ge "$${MAX_SLEEPS}" ]; then
+            echo "❌ @topeetop/dream-core@$${CORE_VERSION} is still missing from GAR after $${MAX_SLEEPS} retries."
+            echo "   Publish it first:"
+            echo "     gcloud builds submit --config deploy/dream-core/cloudbuild.yaml ."
+            echo "   Refusing to build a package with a stale dream-core."
+            exit 1
+          fi
+
+          sleeps=$((sleeps + 1))
+          echo "⏳ Not published yet. Retry $${sleeps}/$${MAX_SLEEPS} in $${INTERVAL}s..."
+          sleep "$${INTERVAL}"
+        done
+
+  # 2. Build Backend (Workspace build + Obfuscation -> dream-backend/dist/app.js)
   - name: "node:20"
     id: "Build-Backend"
     waitFor: ["Setup-Npmrc"]
@@ -36,10 +88,10 @@ steps:
         npm run build --workspace=@topeetop/dream-core
         npm run build --workspace=@topeetop/dream-backend
 
-  # 2. Prepare Standalone SCF Deployment Package (Zero-Install / Dereferenced node_modules)
+  # 3. Prepare Standalone SCF Deployment Package (Zero-Install / Dereferenced node_modules)
   - name: "node:20"
     id: "Prepare-SCF-Package"
-    waitFor: ["Build-Backend"]
+    waitFor: ["Build-Backend", "Preflight-Core-Version"]
     entrypoint: "bash"
     args:
       - "-c"
@@ -55,6 +107,17 @@ steps:
         cd dream-backend
         rm -rf node_modules
         npm install --omit=dev --prefer-offline --no-audit --no-package-lock --no-workspaces
+
+        # The preflight guaranteed the exact core version exists, but a stale
+        # range or cache could still resolve to an older release. Assert it.
+        EXPECTED_CORE_VERSION=$(cat /workspace/CORE_VERSION)
+        INSTALLED_CORE_VERSION=$(node -p "require('./node_modules/@topeetop/dream-core/package.json').version")
+        if [ "$${INSTALLED_CORE_VERSION}" != "$${EXPECTED_CORE_VERSION}" ]; then
+          echo "❌ Installed @topeetop/dream-core@$${INSTALLED_CORE_VERSION} != expected@$${EXPECTED_CORE_VERSION}"
+          echo "   Refusing to package a mismatched dream-core."
+          exit 1
+        fi
+        echo "✅ Packaged @topeetop/dream-core@$${INSTALLED_CORE_VERSION}"
         rm -f .npmrc
 
         cd ..
@@ -68,7 +131,7 @@ steps:
         rm -rf scf_deploy/public scf_deploy/static scf_deploy/.npmrc
         chmod +x scf_deploy/scf_bootstrap
 
-  # 3. Zip Package with Version + Timestamp
+  # 4. Zip Package with Version + Timestamp
   - name: "alpine"
     id: "Zip-Package"
     waitFor: ["Prepare-SCF-Package"]
@@ -85,7 +148,7 @@ steps:
         echo "$${ZIP_NAME}" > /workspace/ZIP_NAME
         cd scf_deploy && zip -q -r "../$${ZIP_NAME}" .
 
-  # 4. Upload Zip to Tencent Cloud COS
+  # 5. Upload Zip to Tencent Cloud COS
   - name: "amazon/aws-cli"
     id: "Upload-To-COS"
     waitFor: ["Zip-Package"]
@@ -107,7 +170,7 @@ steps:
     env:
       - "AWS_ACCESS_KEY_ID=$_COS_SECRET_ID"
 
-  # 5. Update Tencent Cloud SCF Web Function Code from COS
+  # 6. Update Tencent Cloud SCF Web Function Code from COS
   - name: "python:3.10-slim"
     id: "Deploy-SCF"
     waitFor: ["Upload-To-COS"]
@@ -131,7 +194,7 @@ steps:
           --CosObjectName "dream-zip-repo/dream-backend/$${ZIP_NAME}" \
           --CosBucketRegion "${_COS_REGION}"
 
-  # 6. Final Cleanup
+  # 7. Final Cleanup
   - name: "bash"
     id: "Cleanup"
     waitFor: ["Deploy-SCF"]
@@ -141,12 +204,14 @@ steps:
         [ -f /workspace/ZIP_NAME ] && ZIP_NAME=$(cat /workspace/ZIP_NAME)
         rm -rf scf_deploy
         [ -n "$${ZIP_NAME}" ] && rm -f "$${ZIP_NAME}"
-        rm -f /workspace/ZIP_NAME /workspace/.npmrc .npmrc dream-backend/.npmrc
+        rm -f /workspace/ZIP_NAME /workspace/CORE_VERSION /workspace/.npmrc .npmrc dream-backend/.npmrc
 
 substitutions:
   _GAR_PROJECT_ID: ""
   _GAR_REGION: "asia-northeast1"
   _GAR_REPO: "topee-npm-repo"
+  _CORE_VERSION_CHECK_MAX_SLEEPS: "8"
+  _CORE_VERSION_CHECK_INTERVAL_SECONDS: "15"
   _COS_DEPLOY_BUCKET: "YOUR_SCF_DEPLOY_COS_BUCKET"
   _COS_REGION: "YOUR_COS_REGION"
   _COS_ENDPOINT: "https://cos.YOUR_COS_REGION.myqcloud.com"

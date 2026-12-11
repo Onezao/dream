@@ -63,6 +63,8 @@ _SCF_REGION="ap-guangzhou",\
 _SECRET_VERSION="projects/YOUR_PROJECT_NUMBER/secrets/TENCENT_COS_SECRET_KEY/versions/latest"
 ```
 
+> **版本预检（刻意失败）**：流水线新增 `Preflight-Core-Version` 步骤，在打包前确认本地 `dream-core/package.json` 的精确版本已存在于 GAR。缺失时每 15s 重试、最多 8 次（约 2 分钟）；仍未发布则直接红构建，并提示先执行上面的第 1 步。打包完成后还会断言 `node_modules` 中实际安装的 core 版本与预期一致，防止依赖区间被旧版本满足而静默降级。等待窗口可通过 substitutions `_CORE_VERSION_CHECK_MAX_SLEEPS`、`_CORE_VERSION_CHECK_INTERVAL_SECONDS` 调整。
+
 ### 腾讯云 SCF Web Function 关键配置
 
 - **运行环境**: Custom Runtime / Node.js 20（使用 zip 根目录 `scf_bootstrap` 启动）
