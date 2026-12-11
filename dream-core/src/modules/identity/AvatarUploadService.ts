@@ -1,6 +1,6 @@
 /** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
 
-import { S3Client } from '@aws-sdk/client-s3';
+import type { S3Client } from '@aws-sdk/client-s3';
 import { ApiError } from '@topeetop/shared-core';
 import { FileStorageService } from '../shared/FileStorageService.js';
 import { AvatarUploadUrlDto, RequestAvatarUploadUrlSchema } from './identity.types.js';

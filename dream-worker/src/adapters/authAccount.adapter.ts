@@ -2,12 +2,18 @@
 
 import type { PoolClient } from 'pg';
 import { DatabaseService, executeQuery as defaultExecuteQuery } from '@topeetop/shared-core';
-import { UserProvider } from '@topeetop/auth-core';
 import type {
   AuthAccountPort,
   AuthAccountSummary,
   ExternalAccountStatus,
 } from '@topeetop/dream-core';
+
+type AuthCoreModule = typeof import('@topeetop/auth-core');
+let authCoreModulePromise: Promise<AuthCoreModule> | null = null;
+function loadAuthCore(): Promise<AuthCoreModule> {
+  authCoreModulePromise ??= import('@topeetop/auth-core');
+  return authCoreModulePromise;
+}
 
 interface AuthCoreUserRow {
   id: string;
@@ -91,6 +97,7 @@ export class WorkerAuthAccountAdapter implements Pick<AuthAccountPort, 'findById
       return map;
     }
 
+    const { UserProvider } = await loadAuthCore();
     const userProvider = new UserProvider({
       executeQuery: (query: string, params: unknown[] = []) =>
         this.runQuery(query, params, client),

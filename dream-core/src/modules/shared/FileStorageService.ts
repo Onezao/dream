@@ -1,7 +1,6 @@
 /** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
 
-import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
-import { getSignedUrl as defaultGetSignedUrl } from '@aws-sdk/s3-request-presigner';
+import type { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { ApiError, generateShortUuid } from '@topeetop/shared-core';
 import {
   CreateFileUploadUrlSchema,
@@ -12,6 +11,13 @@ import {
   PrivateReadUrlDto,
   PrivateResourceType,
 } from './shared.types.js';
+
+type AwsS3Module = typeof import('@aws-sdk/client-s3');
+let awsS3ModulePromise: Promise<AwsS3Module> | null = null;
+function loadAwsS3Module(): Promise<AwsS3Module> {
+  awsS3ModulePromise ??= import('@aws-sdk/client-s3');
+  return awsS3ModulePromise;
+}
 
 export interface BucketStorageConfig {
   bucket: string;
@@ -180,12 +186,15 @@ export class FileStorageService {
     this.privateS3Client = deps.privateS3Client ?? deps.s3Client ?? null;
     this.getSignedUrlFn =
       deps.getSignedUrl ??
-      ((client, command, options) => defaultGetSignedUrl(client, command, options));
+      (async (client, command, options) => {
+        const { getSignedUrl } = await import('@aws-sdk/s3-request-presigner');
+        return getSignedUrl(client, command, options);
+      });
     this.fileAccessGuard = deps.fileAccessGuard;
     this.now = deps.now ?? (() => new Date());
   }
 
-  private getS3ClientFor(visibility: 'public' | 'private'): S3Client {
+  private async getS3ClientFor(visibility: 'public' | 'private'): Promise<S3Client> {
     const existing = visibility === 'private' ? this.privateS3Client : this.publicS3Client;
     if (existing) {
       return existing;
@@ -200,6 +209,7 @@ export class FileStorageService {
       );
     }
 
+    const { S3Client } = await loadAwsS3Module();
     const client = new S3Client({
       region: cfg.region || 'auto',
       endpoint: normalizeS3Endpoint(cfg.endpoint, cfg.bucket, Boolean(cfg.forcePathStyle)),
@@ -270,7 +280,8 @@ export class FileStorageService {
     }
 
     const key = this.buildObjectKey(policy.keyPrefix, contentType);
-    const client = this.getS3ClientFor(visibility);
+    const client = await this.getS3ClientFor(visibility);
+    const { PutObjectCommand } = await loadAwsS3Module();
     const command = new PutObjectCommand({
       Bucket: bucket,
       Key: key,
@@ -333,7 +344,8 @@ export class FileStorageService {
       );
     }
 
-    const client = this.getS3ClientFor('private');
+    const client = await this.getS3ClientFor('private');
+    const { GetObjectCommand } = await loadAwsS3Module();
     const command = new GetObjectCommand({
       Bucket: this.privateConfig.bucket,
       Key: parsed.data.key,
