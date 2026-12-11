@@ -10,3 +10,4 @@ export * from './StudentAssetCheckAdapter.js';
 export * from './StaffLifecycleGuardAdapter.js';
 export * from './OpsTodoAggregateAdapter.js';
 export * from './AutoRenewalBatchWorkflow.js';
+export * from './WorkspaceAggregationAdapters.js';

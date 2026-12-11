@@ -61,6 +61,61 @@ export interface MarkTimeslotScheduledDbInput {
   scheduleBatchId: string | null;
 }
 
+export interface ParentUpcomingLessonRowRecord {
+  id: string;
+  slotKind: TimeslotKind;
+  studentProfileId: string;
+  studentNickname: string;
+  classId: string | null;
+  className: string | null;
+  lessonDate: string;
+  slotStartAt: string;
+  slotEndAt: string;
+  lessonStartAt: Date;
+  lessonEndAt: Date | null;
+  teacherId: string;
+  teacherDisplayName: string;
+  teacherClassinQrKey: string | null;
+  monitorProfileId: string | null;
+  monitorWechatQrKey: string | null;
+  leaveState: TimeslotLeaveState;
+}
+
+export interface TeacherDashboardSlotRowRecord {
+  id: string;
+  slotKind: TimeslotKind;
+  status: TimeslotStatus;
+  studentProfileId: string | null;
+  classId: string | null;
+  studentNickname: string;
+  studentNote: string;
+  className: string | null;
+  lessonDate: string;
+  slotStartAt: string;
+  slotEndAt: string;
+  originalTeacherId: string | null;
+  currentTeacherId: string | null;
+}
+
+export interface TeacherWeeklySummaryCounts {
+  currentCompleted: number;
+  currentEffective: number;
+  lastCompleted: number;
+  lastEffective: number;
+}
+
+export interface ParentBookedTimeslotRecord {
+  tsId: string;
+  studentProfileId: string;
+  studentNickname: string;
+  lessonDate: string;
+  startTime: string;
+  endTime: string;
+  teacherDisplayName: string;
+  kind: '1v1' | 'group_class';
+  status: string;
+}
+
 export function mapRowToTimeslotRecord(row: TimeslotRow): TimeslotRecord {
   return {
     id: row.id,
@@ -1485,5 +1540,332 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
     `;
     const row = await this.executeQuerySingle<QueryResultRow>(sql, [holderAccountId], client);
     return Boolean(row);
+  }
+
+  /**
+   * Batch finds upcoming SCHEDULED 1v1 and group lessons for the given students and classes.
+   */
+  async findUpcomingLessonsForStudents(
+    studentProfileIds: string[],
+    classIds: string[],
+    fromUtc8Iso: string,
+    client?: PoolClient
+  ): Promise<ParentUpcomingLessonRowRecord[]> {
+    if (studentProfileIds.length === 0 && classIds.length === 0) {
+      return [];
+    }
+
+    const sql = `
+      SELECT
+        ts.id,
+        ts.slot_kind,
+        COALESCE(ts.actual_student_profile_id, cs.student_profile_id) AS resolved_student_profile_id,
+        COALESCE(sp.nickname, '') AS student_nickname,
+        ts.class_id,
+        c.name AS class_name,
+        ts.lesson_date,
+        ts.slot_start_at,
+        ts.slot_end_at,
+        ts.lesson_start_at,
+        ts.lesson_end_at,
+        COALESCE(ts.current_teacher_id, ts.original_teacher_id) AS teacher_id,
+        COALESCE(tp.display_name, '') AS teacher_display_name,
+        tp.classin_qr_key AS teacher_classin_qr_key,
+        COALESCE(c.monitor_profile_id, tp.monitor_profile_id) AS monitor_profile_id,
+        mp.wechat_qr_key AS monitor_wechat_qr_key,
+        ts.leave_state
+      FROM ${this.fullTableName} ts
+      LEFT JOIN dream.class_students cs
+        ON ts.slot_kind = 'GROUP'
+       AND cs.class_id = ts.class_id
+       AND cs.status = 'ACTIVE'
+       AND cs.student_profile_id = ANY($1::varchar[])
+      LEFT JOIN dream.student_profiles sp
+        ON sp.id = COALESCE(ts.actual_student_profile_id, cs.student_profile_id)
+       AND sp.deleted_at IS NULL
+      LEFT JOIN dream.classes c
+        ON c.id = ts.class_id
+       AND c.deleted_at IS NULL
+      LEFT JOIN dream.teacher_profiles tp
+        ON tp.id = COALESCE(ts.current_teacher_id, ts.original_teacher_id)
+       AND tp.deleted_at IS NULL
+      LEFT JOIN dream.monitor_profiles mp
+        ON mp.id = COALESCE(c.monitor_profile_id, tp.monitor_profile_id)
+       AND mp.deleted_at IS NULL
+      WHERE ts.status = 'SCHEDULED'
+        AND ts.lesson_start_at >= $3::timestamptz
+        AND (
+          (ts.slot_kind = 'ONE_ON_ONE' AND ts.actual_student_profile_id = ANY($1::varchar[]))
+          OR (ts.slot_kind = 'GROUP' AND ts.class_id = ANY($2::varchar[]) AND cs.student_profile_id IS NOT NULL)
+        )
+      ORDER BY ts.lesson_start_at ASC, ts.id ASC
+      LIMIT 50;
+    `;
+
+    const rows = await this.executeQuery<
+      QueryResultRow & {
+        id: string;
+        slot_kind: TimeslotKind;
+        resolved_student_profile_id: string;
+        student_nickname: string;
+        class_id: string | null;
+        class_name: string | null;
+        lesson_date: Date | string;
+        slot_start_at: string;
+        slot_end_at: string;
+        lesson_start_at: Date | string;
+        lesson_end_at: Date | string | null;
+        teacher_id: string;
+        teacher_display_name: string;
+        teacher_classin_qr_key: string | null;
+        monitor_profile_id: string | null;
+        monitor_wechat_qr_key: string | null;
+        leave_state: TimeslotLeaveState;
+      }
+    >(sql, [studentProfileIds, classIds, fromUtc8Iso], client);
+
+    return rows.map((row) => ({
+      id: row.id,
+      slotKind: row.slot_kind,
+      studentProfileId: row.resolved_student_profile_id,
+      studentNickname: row.student_nickname,
+      classId: row.class_id ?? null,
+      className: row.class_name ?? null,
+      lessonDate: normalizeDateOnly(row.lesson_date) ?? '',
+      slotStartAt: normalizeTimeHm(row.slot_start_at) ?? '',
+      slotEndAt: normalizeTimeHm(row.slot_end_at) ?? '',
+      lessonStartAt:
+        row.lesson_start_at instanceof Date ? row.lesson_start_at : new Date(row.lesson_start_at),
+      lessonEndAt: parseOptionalTimestamp(row.lesson_end_at),
+      teacherId: row.teacher_id ?? '',
+      teacherDisplayName: row.teacher_display_name,
+      teacherClassinQrKey: row.teacher_classin_qr_key ?? null,
+      monitorProfileId: row.monitor_profile_id ?? null,
+      monitorWechatQrKey: row.monitor_wechat_qr_key ?? null,
+      leaveState: row.leave_state ?? 'NONE',
+    }));
+  }
+
+  /**
+   * Lists teacher dashboard slots within a UTC+8 date range with total count.
+   */
+  async findTeacherDashboardSlots(
+    params: {
+      teacherProfileId: string;
+      status: 'SCHEDULED' | 'COMPLETED';
+      fromDate: string;
+      toDate: string;
+      order: 'ASC' | 'DESC';
+      limit: number;
+      offset: number;
+    },
+    client?: PoolClient
+  ): Promise<{ rows: TeacherDashboardSlotRowRecord[]; total: number }> {
+    const safeLimit = Math.min(Math.max(1, Math.floor(params.limit)), 50);
+    const safeOffset = Math.max(0, Math.floor(params.offset));
+    const orderSql = params.order === 'DESC' ? 'DESC' : 'ASC';
+
+    const countSql = `
+      SELECT COUNT(*)::int AS cnt
+      FROM ${this.fullTableName} ts
+      WHERE ts.current_teacher_id = $1
+        AND ts.status = $2
+        AND ts.lesson_date >= $3::date
+        AND ts.lesson_date <= $4::date;
+    `;
+
+    const dataSql = `
+      SELECT
+        ts.id,
+        ts.slot_kind,
+        ts.status,
+        ts.actual_student_profile_id,
+        ts.class_id,
+        COALESCE(sp.nickname, c.name, '') AS student_nickname,
+        COALESCE(sp.student_note, '') AS student_note,
+        c.name AS class_name,
+        ts.lesson_date,
+        ts.slot_start_at,
+        ts.slot_end_at,
+        ts.original_teacher_id,
+        ts.current_teacher_id
+      FROM ${this.fullTableName} ts
+      LEFT JOIN dream.student_profiles sp
+        ON sp.id = ts.actual_student_profile_id
+       AND sp.deleted_at IS NULL
+      LEFT JOIN dream.classes c
+        ON c.id = ts.class_id
+       AND c.deleted_at IS NULL
+      WHERE ts.current_teacher_id = $1
+        AND ts.status = $2
+        AND ts.lesson_date >= $3::date
+        AND ts.lesson_date <= $4::date
+      ORDER BY ts.lesson_date ${orderSql}, ts.slot_start_at ${orderSql}, ts.id ${orderSql}
+      LIMIT $5 OFFSET $6;
+    `;
+
+    const baseParams = [params.teacherProfileId, params.status, params.fromDate, params.toDate];
+    const [countRow, rows] = await Promise.all([
+      this.executeQuerySingle<QueryResultRow & { cnt: number | string }>(countSql, baseParams, client),
+      this.executeQuery<
+        QueryResultRow & {
+          id: string;
+          slot_kind: TimeslotKind;
+          status: TimeslotStatus;
+          actual_student_profile_id: string | null;
+          class_id: string | null;
+          student_nickname: string;
+          student_note: string;
+          class_name: string | null;
+          lesson_date: Date | string;
+          slot_start_at: string;
+          slot_end_at: string;
+          original_teacher_id: string | null;
+          current_teacher_id: string | null;
+        }
+      >(dataSql, [...baseParams, safeLimit, safeOffset], client),
+    ]);
+
+    return {
+      total: Number(countRow?.cnt ?? 0),
+      rows: rows.map((row) => ({
+        id: row.id,
+        slotKind: row.slot_kind,
+        status: row.status,
+        studentProfileId: row.actual_student_profile_id ?? null,
+        classId: row.class_id ?? null,
+        studentNickname: row.student_nickname,
+        studentNote: row.student_note ?? '',
+        className: row.class_name ?? null,
+        lessonDate: normalizeDateOnly(row.lesson_date) ?? '',
+        slotStartAt: normalizeTimeHm(row.slot_start_at) ?? '',
+        slotEndAt: normalizeTimeHm(row.slot_end_at) ?? '',
+        originalTeacherId: row.original_teacher_id ?? null,
+        currentTeacherId: row.current_teacher_id ?? null,
+      })),
+    };
+  }
+
+  /**
+   * Counts completed and effective (SCHEDULED + COMPLETED) slots for current and last week.
+   */
+  async countTeacherWeeklySummary(
+    teacherProfileId: string,
+    currentWeekStart: string,
+    currentWeekEnd: string,
+    lastWeekStart: string,
+    lastWeekEnd: string,
+    client?: PoolClient
+  ): Promise<TeacherWeeklySummaryCounts> {
+    const sql = `
+      SELECT
+        COUNT(*) FILTER (
+          WHERE status = 'COMPLETED' AND lesson_date >= $2::date AND lesson_date <= $3::date
+        )::int AS current_completed,
+        COUNT(*) FILTER (
+          WHERE status IN ('SCHEDULED', 'COMPLETED') AND lesson_date >= $2::date AND lesson_date <= $3::date
+        )::int AS current_effective,
+        COUNT(*) FILTER (
+          WHERE status = 'COMPLETED' AND lesson_date >= $4::date AND lesson_date <= $5::date
+        )::int AS last_completed,
+        COUNT(*) FILTER (
+          WHERE status IN ('SCHEDULED', 'COMPLETED') AND lesson_date >= $4::date AND lesson_date <= $5::date
+        )::int AS last_effective
+      FROM ${this.fullTableName}
+      WHERE current_teacher_id = $1
+        AND status IN ('SCHEDULED', 'COMPLETED')
+        AND lesson_date >= LEAST($2::date, $4::date)
+        AND lesson_date <= GREATEST($3::date, $5::date);
+    `;
+
+    const row = await this.executeQuerySingle<
+      QueryResultRow & {
+        current_completed: number | string;
+        current_effective: number | string;
+        last_completed: number | string;
+        last_effective: number | string;
+      }
+    >(sql, [teacherProfileId, currentWeekStart, currentWeekEnd, lastWeekStart, lastWeekEnd], client);
+
+    return {
+      currentCompleted: Number(row?.current_completed ?? 0),
+      currentEffective: Number(row?.current_effective ?? 0),
+      lastCompleted: Number(row?.last_completed ?? 0),
+      lastEffective: Number(row?.last_effective ?? 0),
+    };
+  }
+
+  /**
+   * Lists booked (SCHEDULED) timeslots for parent assets-and-bills view.
+   */
+  async findBookedTimeslotsByStudents(
+    studentProfileIds: string[],
+    fromDate: string,
+    limit = 50,
+    client?: PoolClient
+  ): Promise<ParentBookedTimeslotRecord[]> {
+    if (studentProfileIds.length === 0) {
+      return [];
+    }
+    const safeLimit = Math.min(Math.max(1, Math.floor(limit)), 100);
+
+    const sql = `
+      SELECT
+        ts.id AS ts_id,
+        COALESCE(ts.actual_student_profile_id, cs.student_profile_id) AS resolved_student_profile_id,
+        COALESCE(sp.nickname, '') AS student_nickname,
+        ts.lesson_date,
+        ts.slot_start_at,
+        ts.slot_end_at,
+        COALESCE(tp.display_name, '') AS teacher_display_name,
+        ts.slot_kind,
+        ts.status
+      FROM ${this.fullTableName} ts
+      LEFT JOIN dream.class_students cs
+        ON ts.slot_kind = 'GROUP'
+       AND cs.class_id = ts.class_id
+       AND cs.status = 'ACTIVE'
+       AND cs.student_profile_id = ANY($1::varchar[])
+      LEFT JOIN dream.student_profiles sp
+        ON sp.id = COALESCE(ts.actual_student_profile_id, cs.student_profile_id)
+       AND sp.deleted_at IS NULL
+      LEFT JOIN dream.teacher_profiles tp
+        ON tp.id = COALESCE(ts.current_teacher_id, ts.original_teacher_id)
+       AND tp.deleted_at IS NULL
+      WHERE ts.status = 'SCHEDULED'
+        AND ts.lesson_date >= $2::date
+        AND (
+          (ts.slot_kind = 'ONE_ON_ONE' AND ts.actual_student_profile_id = ANY($1::varchar[]))
+          OR (ts.slot_kind = 'GROUP' AND cs.student_profile_id IS NOT NULL)
+        )
+      ORDER BY ts.lesson_date ASC, ts.slot_start_at ASC, ts.id ASC
+      LIMIT $3;
+    `;
+
+    const rows = await this.executeQuery<
+      QueryResultRow & {
+        ts_id: string;
+        resolved_student_profile_id: string;
+        student_nickname: string;
+        lesson_date: Date | string;
+        slot_start_at: string;
+        slot_end_at: string;
+        teacher_display_name: string;
+        slot_kind: TimeslotKind;
+        status: string;
+      }
+    >(sql, [studentProfileIds, fromDate, safeLimit], client);
+
+    return rows.map((row) => ({
+      tsId: row.ts_id,
+      studentProfileId: row.resolved_student_profile_id,
+      studentNickname: row.student_nickname,
+      lessonDate: normalizeDateOnly(row.lesson_date) ?? '',
+      startTime: normalizeTimeHm(row.slot_start_at) ?? '',
+      endTime: normalizeTimeHm(row.slot_end_at) ?? '',
+      teacherDisplayName: row.teacher_display_name,
+      kind: row.slot_kind === 'GROUP' ? 'group_class' : '1v1',
+      status: row.status,
+    }));
   }
 }

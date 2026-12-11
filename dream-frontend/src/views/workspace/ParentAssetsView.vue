@@ -19,7 +19,7 @@
       <p class="text-[18px] font-bold text-slate-900">
         {{ data?.assetSummary.totalAvailableCount ?? 0 }}
         <span class="text-[12px] font-medium text-slate-600">
-          {{ t('orders.pointsUnit') }}
+          {{ t('workspaceShell.lessonUnit') }}
         </span>
       </p>
       <div v-if="data?.assetSummary.tierBreakdown.length" class="flex flex-wrap gap-1.5">

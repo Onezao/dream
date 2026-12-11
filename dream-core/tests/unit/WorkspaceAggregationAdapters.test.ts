@@ -1,0 +1,616 @@
+/** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
+
+import {
+  ClassMapper,
+  ClassStudentMapper,
+  CourseOrderMapper,
+  CoursewareMapper,
+  CreditDeductionMapper,
+  LearningProgressService,
+  MonitorProfileMapper,
+  NotificationMapper,
+  ProductionNotificationBadgeAdapter,
+  ProductionParentHomeFeedAdapter,
+  ProductionTeacherDashboardAdapter,
+  type RoleResolutionSnapshot,
+  StudentProfileMapper,
+  TeacherProfileMapper,
+  TimeslotMapper,
+  WaveAOpsCapsuleAdapter,
+  WorkspaceHomeService,
+} from '../../src/index.js';
+
+function makeParentIdentity(accountId = 'acc_parent_01'): RoleResolutionSnapshot {
+  return {
+    accountId,
+    primaryRole: 'parent',
+    effectiveRoles: ['parent'],
+    adminAccount: null,
+    monitorProfile: null,
+    teacherProfile: null,
+  };
+}
+
+describe('WorkspaceAggregationAdapters (M0 Home Feed Production Adapters)', () => {
+  describe('ProductionNotificationBadgeAdapter', () => {
+    it('maps effectiveRoles to businessViews, preserves urgency sort, and separates parent/teacher cards', async () => {
+      const listUnreadForHomeBadges = jest.fn(async () => [
+        {
+          id: 'ntf_p_urgent',
+          recipientAccountId: 'acc_dual_01',
+          businessView: 'PARENT' as const,
+          controlledTag: 'CLASS_LEAVE_APPROVED' as const,
+          cardSurface: 'URGENT_RED' as const,
+          readStatus: 'UNREAD' as const,
+          titleZh: '请假已通过',
+          titleEn: 'Leave Approved',
+          summaryZh: '摘要',
+          summaryEn: 'Summary',
+          bodyZh: '正文',
+          bodyEn: 'Body',
+          actionLabelZh: null,
+          actionLabelEn: null,
+          actionTargetRoute: null,
+          targetEntityType: 'STUDENT_PROFILE',
+          targetEntityId: 'stu_00000001',
+          dedupKey: null,
+          contentHash: 'h1',
+          sendEmail: false,
+          emailSubjectZh: null,
+          emailSubjectEn: null,
+          dispatchState: 'DISPATCHED' as const,
+          dispatchedAt: new Date('2026-03-01T01:00:00.000Z'),
+          readStateUpdatedAt: null,
+          createdAt: new Date('2026-03-01T01:00:00.000Z'),
+        },
+        {
+          id: 'ntf_t_warn',
+          recipientAccountId: 'acc_dual_01',
+          businessView: 'TEACHER' as const,
+          controlledTag: 'NEW_SCHEDULE' as const,
+          cardSurface: 'WARNING_YELLOW' as const,
+          readStatus: 'UNREAD' as const,
+          titleZh: '新排课',
+          titleEn: 'New Lesson Scheduled',
+          summaryZh: '摘要2',
+          summaryEn: 'Summary 2',
+          bodyZh: '正文2',
+          bodyEn: 'Body 2',
+          actionLabelZh: null,
+          actionLabelEn: null,
+          actionTargetRoute: null,
+          targetEntityType: 'TIMESLOT',
+          targetEntityId: 'ts_000000001',
+          dedupKey: null,
+          contentHash: 'h2',
+          sendEmail: false,
+          emailSubjectZh: null,
+          emailSubjectEn: null,
+          dispatchState: 'DISPATCHED' as const,
+          dispatchedAt: new Date('2026-03-01T02:00:00.000Z'),
+          readStateUpdatedAt: null,
+          createdAt: new Date('2026-03-01T02:00:00.000Z'),
+        },
+      ]);
+
+      const adapter = new ProductionNotificationBadgeAdapter({
+        notificationMapper: { listUnreadForHomeBadges } as unknown as NotificationMapper,
+      });
+
+      const summary = await adapter.getUnreadBadgeSummary('acc_dual_01', ['parent', 'teacher']);
+
+      expect(listUnreadForHomeBadges).toHaveBeenCalledWith(
+        'acc_dual_01',
+        ['PARENT', 'TEACHER'],
+        50
+      );
+      expect(summary.unreadCount).toBe(2);
+      expect(summary.parentUrgentCard).toMatchObject({
+        id: 'ntf_p_urgent',
+        studentProfileId: 'stu_00000001',
+        severity: 'urgent',
+        urgentCount: 1,
+      });
+      expect(summary.teacherRecentCard).toMatchObject({
+        id: 'ntf_t_warn',
+        severity: 'warning',
+        unreadCount: 1,
+      });
+    });
+
+    it('returns empty summary when effectiveRoles has no mapped businessViews', async () => {
+      const listUnreadForHomeBadges = jest.fn();
+      const adapter = new ProductionNotificationBadgeAdapter({
+        notificationMapper: { listUnreadForHomeBadges } as unknown as NotificationMapper,
+      });
+
+      const summary = await adapter.getUnreadBadgeSummary('acc_01', []);
+      expect(summary).toEqual({
+        unreadCount: 0,
+        parentUrgentCard: null,
+        teacherRecentCard: null,
+      });
+      expect(listUnreadForHomeBadges).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('ProductionParentHomeFeedAdapter', () => {
+    function buildParentDeps() {
+      const mockStudentProfileMapper = {
+        findActiveByAccountId: jest.fn(async () => [
+          { id: 'stu_00000001', nickname: 'Alice', accountId: 'acc_parent_01', status: 'ACTIVE' },
+          { id: 'stu_00000002', nickname: 'Bob', accountId: 'acc_parent_01', status: 'ACTIVE' },
+        ]),
+      } as unknown as StudentProfileMapper;
+
+      const mockClassStudentMapper = {
+        listActiveClassIdsByStudent: jest.fn(async (studentId: string) =>
+          studentId === 'stu_00000001' ? ['cls_00000001'] : []
+        ),
+      } as unknown as ClassStudentMapper;
+
+      const mockNotificationMapper = {
+        listUnreadForHomeBadges: jest.fn(async () => [
+          {
+            id: 'ntf_stu_1',
+            recipientAccountId: 'acc_parent_01',
+            businessView: 'PARENT',
+            controlledTag: 'RENEWAL_REMINDER',
+            cardSurface: 'URGENT_RED',
+            readStatus: 'UNREAD',
+            titleZh: '续费提醒',
+            titleEn: 'Renewal Due',
+            summaryZh: 'Alice 续费',
+            summaryEn: 'Alice renewal due',
+            bodyZh: '正文',
+            bodyEn: 'Body',
+            actionLabelZh: null,
+            actionLabelEn: null,
+            actionTargetRoute: null,
+            targetEntityType: 'STUDENT_PROFILE',
+            targetEntityId: 'stu_00000001',
+            dedupKey: null,
+            contentHash: 'h1',
+            sendEmail: false,
+            emailSubjectZh: null,
+            emailSubjectEn: null,
+            dispatchState: 'DISPATCHED',
+            dispatchedAt: new Date('2026-03-01T01:00:00.000Z'),
+            readStateUpdatedAt: null,
+            createdAt: new Date('2026-03-01T01:00:00.000Z'),
+          },
+        ]),
+      } as unknown as NotificationMapper;
+
+      const mockTimeslotMapper = {
+        findUpcomingLessonsForStudents: jest.fn(async () => [
+          {
+            id: 'ts_group_001',
+            slotKind: 'GROUP',
+            studentProfileId: 'stu_00000001',
+            studentNickname: 'Alice',
+            classId: 'cls_00000001',
+            className: 'Group A',
+            lessonDate: '2026-03-10',
+            slotStartAt: '19:00',
+            slotEndAt: '19:25',
+            lessonStartAt: new Date('2026-03-10T11:00:00.000Z'),
+            lessonEndAt: new Date('2026-03-10T11:25:00.000Z'),
+            teacherId: 'tch_group_01',
+            teacherDisplayName: 'Teacher Group',
+            teacherClassinQrKey: 'qr_grp',
+            monitorProfileId: 'mon_01',
+            monitorWechatQrKey: 'qr_mon_01',
+            leaveState: 'NONE',
+          },
+          {
+            id: 'ts_1v1_0001',
+            slotKind: 'ONE_ON_ONE',
+            studentProfileId: 'stu_00000001',
+            studentNickname: 'Alice',
+            classId: null,
+            className: null,
+            lessonDate: '2026-03-10',
+            slotStartAt: '19:00',
+            slotEndAt: '19:25',
+            lessonStartAt: new Date('2026-03-10T11:00:00.000Z'),
+            lessonEndAt: new Date('2026-03-10T11:25:00.000Z'),
+            teacherId: 'tch_1v1_001',
+            teacherDisplayName: 'Teacher 1v1',
+            teacherClassinQrKey: 'qr_1v1',
+            monitorProfileId: 'mon_01',
+            monitorWechatQrKey: 'qr_mon_01',
+            leaveState: 'NONE',
+          },
+          {
+            id: 'ts_1v1_0002',
+            slotKind: 'ONE_ON_ONE',
+            studentProfileId: 'stu_00000001',
+            studentNickname: 'Alice',
+            classId: null,
+            className: null,
+            lessonDate: '2026-03-10',
+            slotStartAt: '19:30',
+            slotEndAt: '19:55',
+            lessonStartAt: new Date('2026-03-10T11:30:00.000Z'),
+            lessonEndAt: new Date('2026-03-10T11:55:00.000Z'),
+            teacherId: 'tch_1v1_001',
+            teacherDisplayName: 'Teacher 1v1',
+            teacherClassinQrKey: 'qr_1v1',
+            monitorProfileId: 'mon_01',
+            monitorWechatQrKey: 'qr_mon_01',
+            leaveState: 'NONE',
+          },
+        ]),
+        listUnscheduledTierSummariesByStudents: jest.fn(
+          async () =>
+            new Map<string, Record<number, number>>([
+              ['stu_00000001', { 120: 4, 150: 2 }],
+              ['stu_00000002', { 120: 1 }],
+            ])
+        ),
+        findBookedTimeslotsByStudents: jest.fn(async () => [
+          {
+            tsId: 'ts_1v1_0001',
+            studentProfileId: 'stu_00000001',
+            studentNickname: 'Alice',
+            lessonDate: '2026-03-10',
+            startTime: '19:00',
+            endTime: '19:25',
+            teacherDisplayName: 'Teacher 1v1',
+            kind: '1v1',
+            status: 'SCHEDULED',
+          },
+        ]),
+      } as unknown as TimeslotMapper;
+
+      const mockCourseOrderMapper = {
+        hasPaidOrderByParentAccount: jest.fn(async () => true),
+        findPendingRenewalByStudents: jest.fn(async () => [
+          {
+            orderId: 'ord_ren_0001',
+            studentProfileId: 'stu_00000001',
+            studentNickname: 'Alice',
+            packageName: '1v1 Renewal',
+            totalLessons: 10,
+            priceTierPoints: 120,
+            overdueCancelAt: new Date('2026-03-15T15:59:59.000Z'),
+            monitorProfileId: 'mon_01',
+            monitorWechatQrKey: 'qr_mon_01',
+          },
+        ]),
+        findLatestHolderMonitorByStudents: jest.fn(async () => []),
+        listParentOrdersKeyset: jest.fn(async () => ({
+          hasMore: false,
+          items: [
+            {
+              orderId: 'ord_00000001',
+              studentProfileId: 'stu_00000001',
+              studentNickname: 'Alice',
+              packageName: '1v1 Package',
+              totalCount: 10,
+              remainingCount: 6,
+              priceTierPoints: 120,
+              isRenewalPinned: false,
+              status: 'PAID',
+              createdAt: new Date('2026-03-01T00:00:00.000Z'),
+            },
+          ],
+        })),
+      } as unknown as CourseOrderMapper;
+
+      const mockCreditDeductionMapper = {
+        listParentMovementsKeyset: jest.fn(async () => ({
+          hasMore: false,
+          items: [
+            {
+              movementId: 'ded_00000001',
+              studentProfileId: 'stu_00000001',
+              studentNickname: 'Alice',
+              deltaCount: -2,
+              reasonCode: 'ONE_ON_ONE_MANUAL',
+              orderId: 'ord_00000001',
+              tsId: null,
+              createdAt: new Date('2026-03-02T00:00:00.000Z'),
+            },
+          ],
+        })),
+      } as unknown as CreditDeductionMapper;
+
+      const mockCoursewareMapper = {
+        listAll: jest.fn(async () => [
+          {
+            id: 'cw_000000001',
+            nameZh: '牛津阅读',
+            nameEn: 'Oxford Reading',
+            introZh: '',
+            introEn: '',
+            coverKey: null,
+            status: 'ACTIVE',
+            createdBy: 'adm_1',
+            createdAt: new Date(),
+            updatedAt: new Date(),
+            deletedAt: null,
+          },
+        ]),
+      } as unknown as CoursewareMapper;
+
+      const mockLearningProgressService = {
+        listTargetProgress: jest.fn(async (targetType: string, targetId: string) => {
+          if (targetType === 'STUDENT' && targetId === 'stu_00000001') {
+            return [
+              {
+                id: 'lp_1',
+                targetType: 'STUDENT',
+                targetId: 'stu_00000001',
+                coursewareId: 'cw_000000001',
+                currentLevelId: null,
+                processNote: 'Unit 3 completed with great fluency',
+                status: 'ACTIVE',
+                sortOrder: 0,
+                version: 1,
+                lastUpdatedByAccountId: 'acc_tch_01',
+                lastUpdatedByRole: 'teacher',
+                lastUpdatedAt: new Date('2026-03-05T10:00:00.000Z'),
+                lastTeacherUpdatedAt: new Date('2026-03-05T10:00:00.000Z'),
+                primaryTeacherProfileId: 'tch_1v1_001',
+                teacherUpdateStats: {},
+                boundAt: new Date('2026-02-01T00:00:00.000Z'),
+                removedAt: null,
+                createdAt: new Date('2026-02-01T00:00:00.000Z'),
+                updatedAt: new Date('2026-03-05T10:00:00.000Z'),
+                isStale180d: false,
+              },
+            ];
+          }
+          return [];
+        }),
+      } as unknown as LearningProgressService;
+
+      return {
+        studentProfileMapper: mockStudentProfileMapper,
+        classStudentMapper: mockClassStudentMapper,
+        notificationMapper: mockNotificationMapper,
+        timeslotMapper: mockTimeslotMapper,
+        courseOrderMapper: mockCourseOrderMapper,
+        creditDeductionMapper: mockCreditDeductionMapper,
+        coursewareMapper: mockCoursewareMapper,
+        learningProgressService: mockLearningProgressService,
+        now: () => Date.parse('2026-03-08T11:00:00.000Z'),
+      };
+    }
+
+    it('aggregates parent home feed with 1v1 priority, adjacent slot merging, paid QR gating, and batch courseware items', async () => {
+      const adapter = new ProductionParentHomeFeedAdapter(buildParentDeps());
+      const service = new WorkspaceHomeService({ parentHomeFeedPort: adapter });
+
+      const feed = await service.getParentHomeFeed(makeParentIdentity(), {});
+
+      expect(feed.courseCard).toMatchObject({
+        kind: '1v1',
+        studentProfileId: 'stu_00000001',
+        teacherId: 'tch_1v1_001',
+        startTime: '19:00',
+        endTime: '19:55',
+        slotCount: 2,
+        accountHasPaidOrder: true,
+        teacherClassinQrKey: 'qr_1v1',
+      });
+      expect(feed.assetCard).toEqual({
+        totalAvailableCount: 7,
+        tierBreakdown: [
+          { priceTierPoints: 120, count: 5 },
+          { priceTierPoints: 150, count: 2 },
+        ],
+      });
+      expect(feed.coursewareCard?.items).toHaveLength(1);
+      expect(feed.coursewareCard?.items?.[0].title).toBe('Oxford Reading');
+      expect(feed.reminderCard?.packageSummary).toBe('1v1 Renewal (10 lessons)');
+    });
+
+    it('rejects unowned studentProfileId with 403 FORBIDDEN_STUDENT_PROFILE', async () => {
+      const adapter = new ProductionParentHomeFeedAdapter(buildParentDeps());
+
+      await expect(
+        adapter.getRawHomeFeed({
+          accountId: 'acc_parent_01',
+          studentProfileId: 'stu_other_99',
+        })
+      ).rejects.toMatchObject({
+        statusCode: 403,
+        errorCode: 'FORBIDDEN_STUDENT_PROFILE',
+      });
+    });
+
+    it('filters single-child notification out when targetEntityId belongs to another child', async () => {
+      const adapter = new ProductionParentHomeFeedAdapter(buildParentDeps());
+
+      const raw = await adapter.getRawHomeFeed({
+        accountId: 'acc_parent_01',
+        studentProfileId: 'stu_00000002',
+      });
+
+      expect(raw.notificationCard).toBeNull();
+    });
+
+    it('returns booked timeslots, orders, and movements for getAssetsAndBills', async () => {
+      const adapter = new ProductionParentHomeFeedAdapter(buildParentDeps());
+
+      const ordersView = await adapter.getAssetsAndBills({
+        accountId: 'acc_parent_01',
+        query: { tab: 'orders', limit: 20 },
+      });
+      expect(ordersView.assetSummary.totalAvailableCount).toBe(7);
+      expect(ordersView.bookedTimeslots).toHaveLength(1);
+      expect(ordersView.orders).toHaveLength(1);
+      expect(ordersView.movements).toEqual([]);
+
+      const movementsView = await adapter.getAssetsAndBills({
+        accountId: 'acc_parent_01',
+        query: { tab: 'movements', limit: 20 },
+      });
+      expect(movementsView.movements).toHaveLength(1);
+      expect(movementsView.movements[0].deltaCount).toBe(-2);
+    });
+  });
+
+  describe('ProductionTeacherDashboardAdapter', () => {
+    it('returns weekly summary, upcoming/completed slots with studentNote, and 1v1/group courseware', async () => {
+      const mockTimeslotMapper = {
+        countTeacherWeeklySummary: jest.fn(async () => ({
+          currentCompleted: 4,
+          currentEffective: 10,
+          lastCompleted: 8,
+          lastEffective: 8,
+        })),
+        findTeacherDashboardSlots: jest.fn(async (params: { status: string }) => {
+          if (params.status === 'SCHEDULED') {
+            return {
+              total: 1,
+              rows: [
+                {
+                  id: 'ts_up_000001',
+                  slotKind: 'ONE_ON_ONE',
+                  status: 'SCHEDULED',
+                  studentProfileId: 'stu_00000001',
+                  classId: null,
+                  studentNickname: 'Alice',
+                  studentNote: 'Focus on phonics',
+                  className: null,
+                  lessonDate: '2026-03-10',
+                  slotStartAt: '19:00',
+                  slotEndAt: '19:25',
+                  originalTeacherId: 'tch_other_01',
+                  currentTeacherId: 'tch_00000001',
+                },
+              ],
+            };
+          }
+          return { total: 0, rows: [] };
+        }),
+      } as unknown as TimeslotMapper;
+
+      const mockClassMapper = {
+        listByFilter: jest.fn(async () => []),
+      } as unknown as ClassMapper;
+
+      const mockCoursewareMapper = {
+        listAll: jest.fn(async () => [
+          {
+            id: 'cw_1',
+            nameZh: '自然拼读',
+            nameEn: 'Phonics',
+            introZh: '',
+            introEn: '',
+            coverKey: null,
+            status: 'ACTIVE',
+            createdBy: 'adm_1',
+            createdAt: new Date(),
+            updatedAt: new Date(),
+            deletedAt: null,
+          },
+        ]),
+      } as unknown as CoursewareMapper;
+
+      const mockLearningProgressService = {
+        listTargetProgress: jest.fn(async () => [
+          {
+            id: 'lp_1',
+            targetType: 'STUDENT',
+            targetId: 'stu_00000001',
+            coursewareId: 'cw_1',
+            currentLevelId: null,
+            processNote: 'Lesson 2 done',
+            status: 'ACTIVE',
+            sortOrder: 0,
+            version: 1,
+            lastUpdatedByAccountId: 'acc_tch_1',
+            lastUpdatedByRole: 'teacher',
+            lastUpdatedAt: new Date('2026-03-09T10:00:00.000Z'),
+            lastTeacherUpdatedAt: new Date('2026-03-09T10:00:00.000Z'),
+            primaryTeacherProfileId: 'tch_00000001',
+            teacherUpdateStats: {},
+            boundAt: new Date('2026-01-01T00:00:00.000Z'),
+            removedAt: null,
+            createdAt: new Date('2026-01-01T00:00:00.000Z'),
+            updatedAt: new Date('2026-03-09T10:00:00.000Z'),
+            isStale180d: false,
+          },
+        ]),
+      } as unknown as LearningProgressService;
+
+      const adapter = new ProductionTeacherDashboardAdapter({
+        timeslotMapper: mockTimeslotMapper,
+        classMapper: mockClassMapper,
+        coursewareMapper: mockCoursewareMapper,
+        learningProgressService: mockLearningProgressService,
+        now: () => Date.parse('2026-03-10T04:00:00.000Z'),
+      });
+
+      const service = new WorkspaceHomeService({ teacherDashboardPort: adapter });
+      const dashboard = await service.getTeacherHomeDashboard(
+        {
+          accountId: 'acc_tch_01',
+          primaryRole: 'teacher',
+          effectiveRoles: ['teacher'],
+          adminAccount: null,
+          monitorProfile: null,
+          teacherProfile: { id: 'tch_00000001' } as never,
+        },
+        { upcomingOffset: 0, completedOffset: 0, limit: 6 }
+      );
+
+      expect(dashboard.weeklySummary).toEqual({
+        completedLessons: 4,
+        upcomingLessons: 6,
+        totalHours: 5,
+        lastWeekCompletedLessons: 8,
+        lastWeekEffectiveLessons: 8,
+      });
+      expect(dashboard.upcomingClasses[0]).toMatchObject({
+        cardId: 'ts_up_000001',
+        studentNickname: 'Alice',
+        studentNote: 'Focus on phonics',
+        isSub: true,
+      });
+      expect(dashboard.upcomingClasses[0].courseware?.primaryTitle).toBe('Phonics');
+    });
+  });
+
+  describe('WaveAOpsCapsuleAdapter monitor scoped student count', () => {
+    it('uses listDynamicForMonitor when role is monitor with monitorProfileId', async () => {
+      const listDynamicForMonitor = jest.fn(async () => [{ id: 'stu_1' }, { id: 'stu_2' }]);
+      const countActiveProfiles = jest.fn(async () => 99);
+      const findById = jest.fn(async () => ({ id: 'mon_1', accountId: 'acc_mon_1' }));
+
+      const adapter = new WaveAOpsCapsuleAdapter({
+        studentProfileMapper: {
+          listDynamicForMonitor,
+          countActiveProfiles,
+        } as unknown as StudentProfileMapper,
+        monitorProfileMapper: { findById } as unknown as MonitorProfileMapper,
+        teacherProfileMapper: {
+          findByMonitorProfileId: jest.fn(async () => [{ id: 'tch_1', status: 'ACTIVE' }]),
+        } as unknown as TeacherProfileMapper,
+        classMapper: {
+          listByFilter: jest.fn(async () => [{ id: 'cls_1' }]),
+        } as unknown as ClassMapper,
+      });
+
+      const capsule = await adapter.getOpsCapsule({
+        accountId: 'acc_mon_1',
+        role: 'monitor',
+        monitorProfileId: 'mon_1',
+      });
+
+      expect(findById).toHaveBeenCalledWith('mon_1');
+      expect(listDynamicForMonitor).toHaveBeenCalledWith('mon_1', 'acc_mon_1');
+      expect(countActiveProfiles).not.toHaveBeenCalled();
+      expect(capsule).toEqual({
+        studentCount: 2,
+        teacherCount: 1,
+        classCount: 1,
+      });
+    });
+  });
+});

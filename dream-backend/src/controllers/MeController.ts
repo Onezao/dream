@@ -10,7 +10,9 @@ import {
   HomeBadgeService,
   HomeBadgesQueryInput,
   IdentityContextService,
+  type NotificationBadgePort,
   type OpsBadgeProbePorts,
+  ProductionNotificationBadgeAdapter,
 } from '@topeetop/dream-core';
 import { AuthUser, getIdentityContextService } from '../middlewares/auth.middleware.js';
 import { AuthAccountAdapter } from '../adapters/authAccount.adapter.js';
@@ -22,6 +24,7 @@ export interface MeControllerDeps {
   avatarUploadService?: AvatarUploadService;
   fileStorageService?: FileStorageService;
   homeBadgeService?: HomeBadgeService;
+  notificationBadgePort?: NotificationBadgePort;
   opsBadgeProbes?: OpsBadgeProbePorts;
 }
 
@@ -41,7 +44,9 @@ export class MeController {
       this.avatarUploadService = new AvatarUploadService({
         fileStorageService: createDefaultFileStorageService(),
       });
-      this.homeBadgeService = new HomeBadgeService();
+      this.homeBadgeService = new HomeBadgeService({
+        notificationBadgePort: new ProductionNotificationBadgeAdapter(),
+      });
     } else {
       const resolvedIdentity = deps.identityService ?? getIdentityContextService();
       this.identityService = resolvedIdentity;
@@ -57,7 +62,12 @@ export class MeController {
           fileStorageService: deps.fileStorageService ?? createDefaultFileStorageService(),
         });
       this.homeBadgeService =
-        deps.homeBadgeService ?? new HomeBadgeService({ opsBadgeProbes: deps.opsBadgeProbes });
+        deps.homeBadgeService ??
+        new HomeBadgeService({
+          notificationBadgePort:
+            deps.notificationBadgePort ?? new ProductionNotificationBadgeAdapter(),
+          opsBadgeProbes: deps.opsBadgeProbes,
+        });
     }
   }
 

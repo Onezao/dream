@@ -10,6 +10,7 @@ import {
   HomeBadgeService,
   HomeBadgesQuerySchema,
   IdentityContextService,
+  type NotificationBadgePort,
   type OpsBadgeProbePorts,
   RequestAvatarUploadUrlSchema,
   UpdatePreferencesSchema,
@@ -26,6 +27,7 @@ export interface MeRouteOptions {
   avatarUploadService?: AvatarUploadService;
   fileStorageService?: FileStorageService;
   homeBadgeService?: HomeBadgeService;
+  notificationBadgePort?: NotificationBadgePort;
   opsBadgeProbes?: OpsBadgeProbePorts;
 }
 
@@ -39,6 +41,7 @@ export const meRoutes: FastifyPluginAsync<MeRouteOptions> = async (
     avatarUploadService: options?.avatarUploadService,
     fileStorageService: options?.fileStorageService,
     homeBadgeService: options?.homeBadgeService,
+    notificationBadgePort: options?.notificationBadgePort,
     opsBadgeProbes: options?.opsBadgeProbes,
   });
   const server = fastify.withTypeProvider<ZodTypeProvider>();

@@ -5,6 +5,7 @@ process.env.NODE_ENV = 'test';
 import type { FastifyInstance } from 'fastify';
 import {
   IdentityContextService,
+  type NotificationBadgePort,
   type OpsBadgeProbePorts,
   type OpsTodoAggregatePort,
   type OpsTodoAggregateRawData,
@@ -209,6 +210,35 @@ describe('M0 Workspace Shell Endpoints', () => {
       },
     });
     expect(monitorToAdminTodos.statusCode).toBe(403);
+  });
+
+  it('allows monitor and admin tokens to access parent home-feed and assets-and-bills for view switching', async () => {
+    for (const [roleToken, accountId] of [
+      ['mock-monitor-token', 'acc_monitor1'],
+      ['mock-admin-token', 'acc_admin_01'],
+    ] as const) {
+      const feedRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/parent/home-feed?studentProfileId=stu_00000001',
+        headers: {
+          authorization: `Bearer ${roleToken}`,
+          'x-account-id': accountId,
+        },
+      });
+      expect(feedRes.statusCode).toBe(200);
+      expect(feedRes.json().data.filterStudentProfileId).toBe('stu_00000001');
+
+      const assetsRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/parent/assets-and-bills?tab=orders&limit=20',
+        headers: {
+          authorization: `Bearer ${roleToken}`,
+          'x-account-id': accountId,
+        },
+      });
+      expect(assetsRes.statusCode).toBe(200);
+      expect(assetsRes.json().data.tab).toBe('orders');
+    }
   });
 
   it('validates Zod query schemas (400 on invalid params)', async () => {
@@ -441,11 +471,20 @@ describe('M0 Ops Todo Aggregate Wiring', () => {
       weeklySettlements: { hasPendingPayoutBadge: jest.fn(async () => false) },
     };
 
+    const mockNotificationBadgePort: NotificationBadgePort = {
+      getUnreadBadgeSummary: jest.fn(async () => ({
+        unreadCount: 0,
+        parentUrgentCard: null,
+        teacherRecentCard: null,
+      })),
+    };
+
     app = await buildApp({
       skipDbInit: true,
       mountAuthPlugin: false,
       mountNotificationPlugin: false,
       identityService: mockIdentityService,
+      notificationBadgePort: mockNotificationBadgePort,
       opsTodoAggregatePort: mockTodoPort,
       opsBadgeProbes: mockProbes,
     });
