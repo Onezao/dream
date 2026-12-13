@@ -447,6 +447,92 @@ describe('CourseOrderService', () => {
     );
   });
 
+  it('createGroupOrder accepts non-multiple lesson counts and no assigned teacher', async () => {
+    const { db, client } = createMockDb();
+    const classOrderLockPort: ClassOrderLockPort = {
+      lockForOrder: jest.fn().mockResolvedValue({
+        feePointsPerLesson: 20,
+        monitorProfileId: 'mon000000001',
+        ownerMonitorAccountId: 'accMonitor01',
+        teacherProfileId: null,
+      }),
+      reconcilePhase1IfNoOrders: jest.fn(),
+    };
+    const courseOrderMapper = {
+      create: jest.fn().mockResolvedValue(makeOrder({ orderKind: 'GROUP', totalLessons: 5 })),
+    } as unknown as CourseOrderMapper;
+
+    const service = new CourseOrderService({
+      db,
+      classOrderLockPort,
+      courseOrderMapper,
+      entityStateLogMapper: { append: jest.fn().mockResolvedValue({}) } as unknown as EntityStateLogMapper,
+    });
+
+    await service.createGroupOrder(monitorActor, {
+      classId: 'cls000000001',
+      lessonCount: 5,
+      receivedPoints: 200,
+    });
+
+    expect(courseOrderMapper.create).toHaveBeenCalledWith(
+      expect.objectContaining({ totalLessons: 5 }),
+      client
+    );
+  });
+
+  it('createGroupOrder rejects an inactive or resigned teacher inside the 4-week window', async () => {
+    const { db } = createMockDb();
+    const classOrderLockPort: ClassOrderLockPort = {
+      lockForOrder: jest.fn().mockResolvedValue({
+        feePointsPerLesson: 20,
+        monitorProfileId: 'mon000000001',
+        ownerMonitorAccountId: 'accMonitor01',
+        teacherProfileId: 'tch000000001',
+      }),
+      reconcilePhase1IfNoOrders: jest.fn(),
+    };
+    const courseOrderMapper = {
+      create: jest.fn().mockResolvedValue(makeOrder({ orderKind: 'GROUP' })),
+    } as unknown as CourseOrderMapper;
+
+    const makeService = (teacher: Record<string, unknown> | null) =>
+      new CourseOrderService({
+        db,
+        classOrderLockPort,
+        courseOrderMapper,
+        teacherProfileMapper: {
+          findById: jest.fn().mockResolvedValue(teacher),
+        } as unknown as TeacherProfileMapper,
+        entityStateLogMapper: {
+          append: jest.fn().mockResolvedValue({}),
+        } as unknown as EntityStateLogMapper,
+        now: () => Date.UTC(2026, 11, 13, 0, 0, 0),
+      });
+
+    await expect(
+      makeService(makeTeacher({ status: 'RESIGNING' })).createGroupOrder(monitorActor, {
+        classId: 'cls000000001',
+        lessonCount: 8,
+        receivedPoints: 200,
+      })
+    ).rejects.toMatchObject({ statusCode: 409, errorCode: 'TEACHER_NOT_ACTIVE' });
+
+    await expect(
+      makeService(makeTeacher({ resignationDate: '2026-12-20' })).createGroupOrder(monitorActor, {
+        classId: 'cls000000001',
+        lessonCount: 8,
+        receivedPoints: 200,
+      })
+    ).rejects.toMatchObject({ statusCode: 409, errorCode: 'TEACHER_RESIGNATION_WINDOW' });
+
+    await makeService(makeTeacher({ resignationDate: '2027-02-01' })).createGroupOrder(
+      monitorActor,
+      { classId: 'cls000000001', lessonCount: 8, receivedPoints: 200 }
+    );
+    expect(courseOrderMapper.create).toHaveBeenCalledTimes(1);
+  });
+
   it('confirmPayment mints timeslots atomically and is idempotent when already PAID', async () => {
     const { db, client } = createMockDb();
     const pendingOrder = makeOrder({ status: 'PENDING_CONFIRM', receivedPoints: 205, totalLessons: 2 });
@@ -505,6 +591,65 @@ describe('CourseOrderService', () => {
     expect(timeslotMapper.bulkInsertUnscheduled).toHaveBeenCalledTimes(1);
   });
 
+  it('confirmPayment enforces expectedEditVersion only on the PENDING_CONFIRM path', async () => {
+    const { db } = createMockDb();
+    const pendingOrder = makeOrder({ status: 'PENDING_CONFIRM', editVersion: 3, totalLessons: 2 });
+    const paidOrder = makeOrder({ status: 'PAID', editVersion: 4, totalLessons: 2 });
+    const courseOrderMapper = {
+      findByIdForUpdate: jest.fn().mockResolvedValue(pendingOrder),
+      markPaid: jest.fn().mockResolvedValue(paidOrder),
+    } as unknown as CourseOrderMapper;
+    const service = new CourseOrderService({
+      db,
+      courseOrderMapper,
+      courseOrderItemMapper: {
+        listByOrderId: jest.fn().mockResolvedValue([
+          {
+            id: 'item1',
+            orderId: 'ord000000001',
+            lineNo: 1,
+            priceTierId: 'pt1',
+            priceTierPoints: 100,
+            lessonCount: 2,
+            allocatedPoints: 205,
+            createdAt: new Date(),
+          },
+        ]),
+      } as unknown as CourseOrderItemMapper,
+      timeslotMapper: {
+        bulkInsertUnscheduled: jest.fn().mockResolvedValue([]),
+      } as unknown as TimeslotMapper,
+      entityStateLogMapper: {
+        append: jest.fn().mockResolvedValue({}),
+      } as unknown as EntityStateLogMapper,
+    });
+
+    await expect(
+      service.confirmPayment(monitorActor, 'ord000000001', { expectedEditVersion: 2 })
+    ).rejects.toMatchObject({ statusCode: 409, errorCode: 'ORDER_EDIT_VERSION_CONFLICT' });
+    expect(courseOrderMapper.markPaid).not.toHaveBeenCalled();
+
+    const result = await service.confirmPayment(monitorActor, 'ord000000001', {
+      expectedEditVersion: 3,
+    });
+    expect(result.idempotent).toBe(false);
+    expect(courseOrderMapper.markPaid).toHaveBeenCalledWith('ord000000001', 3, expect.anything());
+
+    const paidService = new CourseOrderService({
+      db,
+      courseOrderMapper: {
+        findByIdForUpdate: jest.fn().mockResolvedValue(paidOrder),
+      } as unknown as CourseOrderMapper,
+      timeslotMapper: {
+        listByOrderId: jest.fn().mockResolvedValue([]),
+      } as unknown as TimeslotMapper,
+    });
+    const idempotent = await paidService.confirmPayment(monitorActor, 'ord000000001', {
+      expectedEditVersion: 999,
+    });
+    expect(idempotent.idempotent).toBe(true);
+  });
+
   it('cancelOrder releases holds for AUTO_RENEWAL and reconciles Phase 1 for GROUP orders', async () => {
     const { db, client } = createMockDb();
     const groupAutoOrder = makeOrder({
@@ -558,6 +703,230 @@ describe('CourseOrderService', () => {
       'cls000000001',
       client
     );
+  });
+
+  it('pauses class auto-renewal in-transaction and never notifies for a GROUP cancel with cancelFixedRenewal', async () => {
+    const { db, client } = createMockDb();
+    const groupAutoOrder = makeOrder({
+      orderKind: 'GROUP',
+      source: 'AUTO_RENEWAL',
+      studentProfileId: null,
+      parentAccountId: null,
+      classId: 'cls000000001',
+      holderAccountId: 'accMonitor01',
+      hasProof: true,
+    });
+    const cancelledOrder = { ...groupAutoOrder, status: 'CANCELLED' as const };
+
+    const courseOrderMapper = {
+      findByIdForUpdate: jest.fn().mockResolvedValue(groupAutoOrder),
+      markCancelled: jest.fn().mockResolvedValue(cancelledOrder),
+    } as unknown as CourseOrderMapper;
+    const classMapper = {
+      updateClass: jest.fn().mockResolvedValue({ id: 'cls000000001' }),
+    } as unknown as ClassMapper;
+    const entityStateLogMapper = {
+      append: jest.fn().mockResolvedValue({}),
+    } as unknown as EntityStateLogMapper;
+    const notificationPort = makeNotificationPort();
+
+    const service = new CourseOrderService({
+      db,
+      courseOrderMapper,
+      classMapper,
+      entityStateLogMapper,
+      autoRenewalNotificationPort: notificationPort,
+    });
+
+    await service.cancelOrder(monitorActor, 'ord000000001', {
+      reason: 'Pause fixed renewal',
+      expectedEditVersion: 0,
+      cancelFixedRenewal: true,
+    });
+
+    expect(classMapper.updateClass).toHaveBeenCalledWith(
+      'cls000000001',
+      { autoRenewalPaused: true },
+      client
+    );
+    expect(notificationPort.dispatchAfterCommit).not.toHaveBeenCalled();
+  });
+
+  it('does not pause the class when cancelFixedRenewal is absent', async () => {
+    const { db } = createMockDb();
+    const groupAutoOrder = makeOrder({
+      orderKind: 'GROUP',
+      source: 'AUTO_RENEWAL',
+      studentProfileId: null,
+      parentAccountId: null,
+      classId: 'cls000000001',
+      holderAccountId: 'accMonitor01',
+    });
+
+    const courseOrderMapper = {
+      findByIdForUpdate: jest.fn().mockResolvedValue(groupAutoOrder),
+      markCancelled: jest
+        .fn()
+        .mockResolvedValue({ ...groupAutoOrder, status: 'CANCELLED' }),
+    } as unknown as CourseOrderMapper;
+    const classMapper = { updateClass: jest.fn() } as unknown as ClassMapper;
+    const entityStateLogMapper = {
+      append: jest.fn().mockResolvedValue({}),
+    } as unknown as EntityStateLogMapper;
+
+    const service = new CourseOrderService({
+      db,
+      courseOrderMapper,
+      classMapper,
+      entityStateLogMapper,
+    });
+
+    await service.cancelOrder(monitorActor, 'ord000000001', {
+      reason: 'Cancel only',
+      expectedEditVersion: 0,
+    });
+
+    expect(classMapper.updateClass).not.toHaveBeenCalled();
+  });
+
+  it('dispatches PROOF_REJECTED after cancelling a 1v1 order that holds proof', async () => {
+    const { db } = createMockDb();
+    const order = makeRenewalOrder({
+      hasProof: true,
+      parentAccountId: 'accParent001',
+      holderAccountId: 'accMonitor01',
+    });
+    const cancelledOrder = { ...order, status: 'CANCELLED' as const };
+
+    const courseOrderMapper = {
+      findByIdForUpdate: jest.fn().mockResolvedValue(order),
+      markCancelled: jest.fn().mockResolvedValue(cancelledOrder),
+    } as unknown as CourseOrderMapper;
+    const entityStateLogMapper = {
+      append: jest.fn().mockResolvedValue({}),
+    } as unknown as EntityStateLogMapper;
+    const notificationPort = makeNotificationPort();
+
+    const service = new CourseOrderService({
+      db,
+      courseOrderMapper,
+      entityStateLogMapper,
+      autoRenewalNotificationPort: notificationPort,
+    });
+
+    await service.cancelOrder(monitorActor, 'ord000000001', {
+      reason: 'Reject proof',
+      expectedEditVersion: 0,
+    });
+
+    expect(notificationPort.dispatchAfterCommit).toHaveBeenCalledWith({
+      type: 'PROOF_REJECTED',
+      orderId: 'ord000000001',
+      targetKey: '1v1:stu000000001:tch000000001',
+      kind: 'ONE_ON_ONE',
+      holderAccountId: 'accMonitor01',
+      parentAccountId: 'accParent001',
+      classId: null,
+      cycleStart: '2026-12-07',
+    });
+  });
+
+  it('dispatches PARENT_PROOF_UPLOADED after a parent uploads proof on a 1v1 auto-renewal order', async () => {
+    const { db } = createMockDb();
+    const order = makeRenewalOrder({
+      parentAccountId: 'accParent001',
+      holderAccountId: 'accMonitor01',
+    });
+
+    const courseOrderMapper = {
+      findByIdForUpdate: jest.fn().mockResolvedValue(order),
+      markHasProof: jest.fn().mockResolvedValue(undefined),
+    } as unknown as CourseOrderMapper;
+    const courseOrderProofMapper = {
+      listByOrderId: jest.fn().mockResolvedValue([]),
+      bulkInsert: jest.fn().mockResolvedValue([{ id: 'proof1' }]),
+    } as unknown as CourseOrderProofMapper;
+    const teacherProfileMapper = {
+      findById: jest.fn().mockResolvedValue(makeTeacher({ monitorProfileId: 'monHolder01' })),
+    } as unknown as TeacherProfileMapper;
+    const monitorProfileMapper = {
+      findById: jest.fn().mockResolvedValue(makeMonitor({ accountId: 'accMonitor01' })),
+    } as unknown as MonitorProfileMapper;
+    const notificationPort = makeNotificationPort();
+
+    const service = new CourseOrderService({
+      db,
+      courseOrderMapper,
+      courseOrderProofMapper,
+      teacherProfileMapper,
+      monitorProfileMapper,
+      autoRenewalNotificationPort: notificationPort,
+    });
+
+    await service.addOrderProofs(parentActor, 'ord000000001', [
+      'private/dream/orders/proofs/p1.webp',
+    ]);
+
+    expect(notificationPort.dispatchAfterCommit).toHaveBeenCalledWith({
+      type: 'PARENT_PROOF_UPLOADED',
+      orderId: 'ord000000001',
+      targetKey: '1v1:stu000000001:tch000000001',
+      kind: 'ONE_ON_ONE',
+      holderAccountId: 'accMonitor01',
+      parentAccountId: 'accParent001',
+      classId: null,
+      cycleStart: '2026-12-07',
+      teacherMonitorAccountId: 'accMonitor01',
+    });
+  });
+
+  it('dispatches PARENT_DECLINED after a parent declines a 1v1 auto-renewal order', async () => {
+    const { db } = createMockDb();
+    const order = makeRenewalOrder({
+      parentAccountId: 'accParent001',
+      holderAccountId: 'accMonitor01',
+    });
+    const cancelledOrder = { ...order, status: 'CANCELLED' as const };
+
+    const courseOrderMapper = {
+      findByIdForUpdate: jest.fn().mockResolvedValue(order),
+      markCancelled: jest.fn().mockResolvedValue(cancelledOrder),
+    } as unknown as CourseOrderMapper;
+    const entityStateLogMapper = {
+      append: jest.fn().mockResolvedValue({}),
+    } as unknown as EntityStateLogMapper;
+    const teacherProfileMapper = {
+      findById: jest.fn().mockResolvedValue(makeTeacher({ monitorProfileId: 'monHolder01' })),
+    } as unknown as TeacherProfileMapper;
+    const monitorProfileMapper = {
+      findById: jest.fn().mockResolvedValue(makeMonitor({ accountId: 'accMonitor01' })),
+    } as unknown as MonitorProfileMapper;
+    const notificationPort = makeNotificationPort();
+
+    const service = new CourseOrderService({
+      db,
+      courseOrderMapper,
+      entityStateLogMapper,
+      teacherProfileMapper,
+      monitorProfileMapper,
+      autoRenewalNotificationPort: notificationPort,
+    });
+
+    const declined = await service.handleParentRenewalAction(parentActor, 'ord000000001', {
+      action: 'DECLINE_RENEWAL',
+    });
+
+    expect(declined.status).toBe('CANCELLED');
+    expect(notificationPort.dispatchAfterCommit).toHaveBeenCalledWith({
+      type: 'PARENT_DECLINED',
+      orderId: 'ord000000001',
+      targetKey: '1v1:stu000000001:tch000000001',
+      kind: 'ONE_ON_ONE',
+      holderAccountId: 'accMonitor01',
+      parentAccountId: 'accParent001',
+      classId: null,
+      cycleStart: '2026-12-07',
+    });
   });
 
   it('updateAutoRenewalOrder recalculates renewal_target_key and maps 23505 to 409 RENEWAL_TARGET_CONFLICT', async () => {
@@ -1279,6 +1648,16 @@ describe('CourseOrderService', () => {
       canEditSchedule: true,
       canChangeTeacher: false,
     });
+    await expect(
+      service.getOrderEditPermissions(
+        teacherMonitorActor,
+        makeOrder({ holderAccountId: 'accOtherHolder', source: 'MANUAL' })
+      )
+    ).resolves.toEqual({
+      canEditBilling: false,
+      canEditSchedule: false,
+      canChangeTeacher: false,
+    });
     await expect(service.getOrderEditPermissions(adminActor, oneOnOne)).resolves.toEqual({
       canEditBilling: true,
       canEditSchedule: true,
@@ -1567,6 +1946,184 @@ describe('CourseOrderService', () => {
       }),
       client
     );
+  });
+
+  it('createPaidTempOrderAndMintTimeslots enforces the 20-lesson trial cap for UNBOUND students', async () => {
+    const { db, client } = createMockDb();
+    const studentProfileMapper = {
+      findById: jest.fn().mockResolvedValue(makeStudent({ status: 'UNBOUND', accountId: null })),
+    } as unknown as StudentProfileMapper;
+    const teacherPricingPort: OrderTeacherPricingPort = {
+      getEffectiveTierOnDate: jest.fn().mockResolvedValue({ tierId: 'pt150', points: 150 }),
+    };
+    const courseOrderMapper = {
+      create: jest.fn().mockResolvedValue(makeOrder({ id: 'ordTrial0001', status: 'PAID' })),
+    } as unknown as CourseOrderMapper;
+    const timeslotMapper = {
+      bulkInsertUnscheduled: jest
+        .fn()
+        .mockImplementation(async (rows: unknown[]) =>
+          (rows as Array<Record<string, unknown>>).map((_, index) => makeTimeslot({ id: `tsT${index}` }))
+        ),
+    } as unknown as TimeslotMapper;
+    const service = new CourseOrderService({
+      db,
+      studentProfileMapper,
+      teacherPricingPort,
+      courseOrderMapper,
+      courseOrderItemMapper: {
+        bulkInsert: jest.fn().mockResolvedValue([]),
+      } as unknown as CourseOrderItemMapper,
+      courseOrderProofMapper: {
+        bulkInsert: jest.fn().mockResolvedValue([]),
+      } as unknown as CourseOrderProofMapper,
+      timeslotMapper,
+      entityStateLogMapper: {
+        append: jest.fn().mockResolvedValue({}),
+      } as unknown as EntityStateLogMapper,
+    });
+
+    await expect(
+      service.createPaidTempOrderAndMintTimeslots(client, {
+        studentProfileId: 'stu000000001',
+        teacherProfileId: 'tch000000001',
+        slotCount: 21,
+        lessonDateUtc8: '2026-12-05',
+        actorAccountId: monitorActor.accountId,
+        actorRole: 'MONITOR',
+      })
+    ).rejects.toMatchObject({ statusCode: 400, errorCode: 'TRIAL_LESSON_LIMIT_EXCEEDED' });
+    expect(courseOrderMapper.create).not.toHaveBeenCalled();
+
+    const result = await service.createPaidTempOrderAndMintTimeslots(client, {
+      studentProfileId: 'stu000000001',
+      teacherProfileId: 'tch000000001',
+      slotCount: 20,
+      lessonDateUtc8: '2026-12-05',
+      actorAccountId: monitorActor.accountId,
+      actorRole: 'MONITOR',
+    });
+    expect(result.timeslotIds).toHaveLength(20);
+  });
+
+  it('deleteOrderProof enforces state/source, 404 for missing key, and resets has_proof on empty', async () => {
+    const { db, client } = createMockDb();
+    const manualPending = makeOrder({ status: 'PENDING_CONFIRM', source: 'MANUAL' });
+    const courseOrderMapper = {
+      findByIdForUpdate: jest.fn().mockResolvedValue(manualPending),
+      setHasProof: jest.fn().mockResolvedValue({ ...manualPending, hasProof: false }),
+    } as unknown as CourseOrderMapper;
+    const courseOrderProofMapper = {
+      deleteByOrderIdAndKey: jest.fn().mockResolvedValue(true),
+      countByOrderId: jest.fn().mockResolvedValue(0),
+    } as unknown as CourseOrderProofMapper;
+    const service = new CourseOrderService({ db, courseOrderMapper, courseOrderProofMapper });
+
+    await service.deleteOrderProof(monitorActor, 'ord000000001', 'private/a.webp');
+    expect(courseOrderProofMapper.deleteByOrderIdAndKey).toHaveBeenCalledWith(
+      'ord000000001',
+      'private/a.webp',
+      client
+    );
+    expect(courseOrderMapper.setHasProof).toHaveBeenCalledWith(
+      'ord000000001',
+      false,
+      client
+    );
+
+    (courseOrderProofMapper.deleteByOrderIdAndKey as jest.Mock).mockResolvedValueOnce(false);
+    await expect(
+      service.deleteOrderProof(monitorActor, 'ord000000001', 'private/missing.webp')
+    ).rejects.toMatchObject({ statusCode: 404, errorCode: 'PROOF_NOT_FOUND' });
+
+    (courseOrderMapper.findByIdForUpdate as jest.Mock).mockResolvedValueOnce(
+      makeOrder({ status: 'PAID', source: 'MANUAL' })
+    );
+    await expect(
+      service.deleteOrderProof(monitorActor, 'ord000000001', 'private/a.webp')
+    ).rejects.toMatchObject({ statusCode: 409, errorCode: 'ORDER_STATE_CHANGED' });
+
+    (courseOrderMapper.findByIdForUpdate as jest.Mock).mockResolvedValueOnce(
+      makeOrder({ status: 'PENDING_CONFIRM', source: 'AUTO_RENEWAL' })
+    );
+    await expect(
+      service.deleteOrderProof(monitorActor, 'ord000000001', 'private/a.webp')
+    ).rejects.toMatchObject({ statusCode: 409, errorCode: 'ORDER_STATE_CHANGED' });
+  });
+
+  it('canViewOrder returns read-only collaborator access for 1v1 intended/active timeslot teachers', async () => {
+    const monitorProfileMapper = {
+      findByAccountId: jest.fn().mockResolvedValue(makeMonitor({ id: 'monCollab01' })),
+    } as unknown as MonitorProfileMapper;
+    const teacherProfileMapper = {
+      findById: jest.fn().mockResolvedValue(makeTeacher({ monitorProfileId: 'monCollab01' })),
+    } as unknown as TeacherProfileMapper;
+    const timeslotMapper = {
+      hasActiveTeacherUnderMonitor: jest.fn().mockResolvedValue(false),
+    } as unknown as TimeslotMapper;
+    const service = new CourseOrderService({
+      monitorProfileMapper,
+      teacherProfileMapper,
+      timeslotMapper,
+    });
+    const collaboratorActor: OrderActorContext = {
+      accountId: 'accCollab01',
+      role: 'MONITOR',
+    };
+
+    expect(await service.canViewOrder(adminActor, makeOrder())).toEqual({
+      canView: true,
+      isReadOnlyCollaborator: false,
+    });
+    expect(await service.canViewOrder(monitorActor, makeOrder())).toEqual({
+      canView: true,
+      isReadOnlyCollaborator: false,
+    });
+    expect(
+      await service.canViewOrder(collaboratorActor, makeOrder({ source: 'MANUAL' }))
+    ).toEqual({ canView: true, isReadOnlyCollaborator: true });
+
+    (teacherProfileMapper.findById as jest.Mock).mockResolvedValueOnce(
+      makeTeacher({ monitorProfileId: 'monOther0001' })
+    );
+    (timeslotMapper.hasActiveTeacherUnderMonitor as jest.Mock).mockResolvedValueOnce(true);
+    expect(await service.canViewOrder(collaboratorActor, makeOrder())).toEqual({
+      canView: true,
+      isReadOnlyCollaborator: true,
+    });
+    expect(timeslotMapper.hasActiveTeacherUnderMonitor).toHaveBeenCalledWith(
+      'stu000000001',
+      'monCollab01',
+      undefined
+    );
+
+    (teacherProfileMapper.findById as jest.Mock).mockResolvedValueOnce(
+      makeTeacher({ monitorProfileId: 'monOther0001' })
+    );
+    expect(await service.canViewOrder(collaboratorActor, makeOrder())).toEqual({
+      canView: false,
+      isReadOnlyCollaborator: false,
+    });
+
+    (teacherProfileMapper.findById as jest.Mock).mockResolvedValueOnce(
+      makeTeacher({ monitorProfileId: 'monCollab01' })
+    );
+    expect(
+      await service.canViewOrder(
+        collaboratorActor,
+        makeOrder({ source: 'AUTO_RENEWAL', status: 'PENDING_CONFIRM' })
+      )
+    ).toEqual({ canView: true, isReadOnlyCollaborator: false });
+
+    expect(
+      await service.canViewOrder(
+        parentActor,
+        makeOrder({ parentAccountId: 'accParent001' })
+      )
+    ).toEqual({ canView: true, isReadOnlyCollaborator: false });
+    expect(
+      await service.canViewOrder(parentActor, makeOrder({ parentAccountId: 'accOtherParent' }))
+    ).toEqual({ canView: false, isReadOnlyCollaborator: false });
   });
 
   it('getOrderReferenceLeaveQuota uses dual-filter countEffectiveByOrder(orderId, studentProfileId)', async () => {

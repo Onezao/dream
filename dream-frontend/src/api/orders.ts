@@ -114,6 +114,20 @@ export interface OrderEditPermissionsDto {
   canChangeTeacher: boolean;
 }
 
+export interface OrderReconciliationSummaryDto {
+  originalPoints: number;
+  deductedPoints: number;
+  deductedLessons: number;
+  remainingEffectivePoints: number;
+  remainingUnscheduledLessons: number;
+}
+
+export interface OrderHolderMonitorDto {
+  id: string;
+  displayName: string;
+  wechatQrKey: string | null;
+}
+
 export interface OrderDetailDto {
   order: CourseOrderDto;
   items: CourseOrderItemDto[];
@@ -123,6 +137,11 @@ export interface OrderDetailDto {
   deductionSlices: CreditDeductionOrderSliceDto[];
   renewalHolds: RenewalHoldDto[];
   permissions: OrderEditPermissionsDto;
+  referenceLeaveQuota: number;
+  reconciliationSummary: OrderReconciliationSummaryDto;
+  hasForcePriceDiff: boolean;
+  isReadOnlyCollaborator: boolean;
+  holderMonitor: OrderHolderMonitorDto | null;
 }
 
 export interface UnscheduledTimeslotGroupDto {
@@ -268,6 +287,19 @@ export async function addOrderProofs(
   return res.data!;
 }
 
+export async function deleteOrderProof(
+  orderId: string,
+  proofKey: string
+): Promise<void> {
+  await request<ApiResponse<{ deleted: boolean }>>(
+    `${API_PREFIX}/orders/${orderId}/proofs`,
+    {
+      method: 'DELETE',
+      body: JSON.stringify({ proofKey }),
+    }
+  );
+}
+
 export async function updateAutoRenewalOrder(
   orderId: string,
   payload: {
@@ -315,7 +347,11 @@ export async function confirmOrderPayment(
 
 export async function cancelOrder(
   orderId: string,
-  payload: { reason: string; expectedEditVersion: number }
+  payload: {
+    reason: string;
+    expectedEditVersion: number;
+    cancelFixedRenewal?: boolean;
+  }
 ): Promise<CourseOrderDto> {
   const res = await request<ApiResponse<CourseOrderDto>>(`${API_PREFIX}/orders/${orderId}/cancel`, {
     method: 'POST',

@@ -56,6 +56,10 @@ function cardSurfaceFor(type: AutoRenewalNotificationEvent['type']): CardSurface
     case 'SKIPPED_HANDOVER_FROZEN':
     case 'SKIPPED_NO_EFFECTIVE_TIER':
       return 'NEUTRAL';
+    case 'PARENT_PROOF_UPLOADED':
+    case 'PARENT_DECLINED':
+    case 'PROOF_REJECTED':
+      return 'WARNING_YELLOW';
     default:
       return 'WARNING_YELLOW';
   }
@@ -219,6 +223,39 @@ function buildCopy(event: AutoRenewalNotificationEvent, className: string | null
         actionLabelEn: actionLabel,
       };
     }
+    case 'PARENT_PROOF_UPLOADED':
+      return {
+        titleZh: '家长已上传付款凭证',
+        titleEn: 'Parent uploaded payment proof',
+        summaryZh: `续费单 ${orderId} 家长已上传付款凭证，待您核实`,
+        summaryEn: `Parent uploaded payment proof for renewal order ${orderId}; please verify.`,
+        bodyZh: `续费单 ${orderId} 家长已上传付款凭证，待您核实。`,
+        bodyEn: `Parent uploaded payment proof for renewal order ${orderId}. Please verify it.`,
+        actionLabelZh: '查看续费单',
+        actionLabelEn: 'View renewal order',
+      };
+    case 'PARENT_DECLINED':
+      return {
+        titleZh: '家长已放弃续费',
+        titleEn: 'Parent declined renewal',
+        summaryZh: `续费单 ${orderId} 家长已放弃续费，本单已作废`,
+        summaryEn: `Parent declined renewal for order ${orderId}; the order is cancelled.`,
+        bodyZh: `家长已放弃续费，续费单 ${orderId} 已作废。`,
+        bodyEn: `Parent declined renewal; renewal order ${orderId} has been cancelled.`,
+        actionLabelZh: '查看续费单',
+        actionLabelEn: 'View renewal order',
+      };
+    case 'PROOF_REJECTED':
+      return {
+        titleZh: '续费凭证未通过核实',
+        titleEn: 'Renewal proof rejected',
+        summaryZh: `续费单 ${orderId} 凭证未通过核实，单据已作废`,
+        summaryEn: `Proof for renewal order ${orderId} was rejected; the order is cancelled.`,
+        bodyZh: `续费凭证未通过核实，续费单 ${orderId} 已作废，原因请查看详情。`,
+        bodyEn: `The renewal proof was rejected and renewal order ${orderId} has been cancelled. See details for the reason.`,
+        actionLabelZh: '查看续费单',
+        actionLabelEn: 'View renewal order',
+      };
     default:
       return {
         titleZh: '自动续费提醒',
@@ -240,7 +277,7 @@ function buildCopy(event: AutoRenewalNotificationEvent, className: string | null
  * Hard recipient rules:
  * - GROUP events never resolve or send to parents; group email is only enabled for the
  *   ZERO_FREE_WEEKS monitor alert.
- * - Email is enabled for the 1v1 first-bill parent, the 1v1 T-24h holder, the proof-pending
+ * - Email is enabled for the 1v1 first-bill parent, the 1v1 T-24h parent, the proof-pending
  *   urgent holder + permanent master admin, and the ZERO_FREE_WEEKS holder (1v1 and group).
  * - Notification failures are logged and swallowed; they never roll back business state.
  */
@@ -405,9 +442,9 @@ export class AutoRenewalNotificationAdapter implements AutoRenewalNotificationPo
         }
         break;
       case 'T24H_REMINDER':
-        // T-24h is 1v1-only; a group must never receive (or be emailed) this reminder.
+        // T-24h is 1v1-only and addressed to the parent; a group never receives it.
         if (event.kind === 'ONE_ON_ONE') {
-          add(holderAccountId, 'MONITOR', true);
+          add(parentAccountId, 'PARENT', true);
         }
         break;
       case 'GROUP_T48H_REMINDER':
@@ -443,6 +480,15 @@ export class AutoRenewalNotificationAdapter implements AutoRenewalNotificationPo
         add(holderAccountId, 'MONITOR', false);
         add(event.teacherMonitorAccountId ?? null, 'MONITOR', false);
         break;
+      case 'PARENT_PROOF_UPLOADED':
+        add(holderAccountId, 'MONITOR', false);
+        break;
+      case 'PARENT_DECLINED':
+        add(holderAccountId, 'MONITOR', false);
+        break;
+      case 'PROOF_REJECTED':
+        add(parentAccountId, 'PARENT', false);
+        break;
       case 'PARTIAL_WEEKS_SKIPPED':
         add(event.teacherMonitorAccountId ?? null, 'MONITOR', true);
         add(holderAccountId, 'MONITOR', true);
@@ -475,6 +521,12 @@ export class AutoRenewalNotificationAdapter implements AutoRenewalNotificationPo
         return `RENEWAL_REQUEST:${event.orderId}:${cycleAnchor}:${event.eventVersion ?? 0}`;
       case 'PARTIAL_WEEKS_SKIPPED':
         return `RENEWAL_PARTIAL_SKIP:${event.orderId ?? event.targetKey}:${cycleAnchor}`;
+      case 'PARENT_PROOF_UPLOADED':
+        return `RENEWAL_PARENT_PROOF:${event.orderId}:${cycleAnchor}`;
+      case 'PARENT_DECLINED':
+        return `RENEWAL_PARENT_DECLINED:${event.orderId}:${cycleAnchor}`;
+      case 'PROOF_REJECTED':
+        return `RENEWAL_PROOF_REJECTED:${event.orderId}:${cycleAnchor}`;
       default:
         return `RENEWAL_SKIP:${event.targetKey}:${cycleAnchor}`;
     }

@@ -226,7 +226,7 @@ interface WorkflowHarness {
   systemConfigService: { getGlobalCycleAnchorMonday: jest.Mock };
   timeslotMapper: { listFixedCycleLessonsForRenewal: jest.Mock };
   teacherProfileMapper: { findById: jest.Mock };
-  monitorProfileMapper: { findById: jest.Mock };
+  monitorProfileMapper: { findById: jest.Mock; findByAccountId: jest.Mock };
   studentProfileMapper: { findById: jest.Mock };
   classMapper: { findById: jest.Mock };
   priceTierMapper: { listAll: jest.Mock };
@@ -256,7 +256,10 @@ function buildWorkflow(
     listFixedCycleLessonsForRenewal: jest.fn().mockResolvedValue([]),
   };
   const teacherProfileMapper = { findById: jest.fn() };
-  const monitorProfileMapper = { findById: jest.fn() };
+  const monitorProfileMapper = {
+    findById: jest.fn(),
+    findByAccountId: jest.fn().mockResolvedValue(null),
+  };
   const studentProfileMapper = { findById: jest.fn() };
   const classMapper = { findById: jest.fn() };
   const priceTierMapper = { listAll: jest.fn() };
@@ -665,28 +668,37 @@ describe('AutoRenewalBatchWorkflow', () => {
     });
   });
 
-  it('skips with HANDOVER_FROZEN and dispatches SKIPPED_HANDOVER_FROZEN without creating an order', async () => {
+  it('skips with HANDOVER_FROZEN against the funds holder and dispatches holder + parent', async () => {
     const h = buildWorkflow();
     h.timeslotMapper.listFixedCycleLessonsForRenewal.mockResolvedValue(oneOnOneLessons());
-    h.teacherProfileMapper.findById.mockResolvedValue(makeTeacher({ monitorProfileId: 'mon000000001' }));
-    h.monitorProfileMapper.findById.mockResolvedValue(
+    h.teacherProfileMapper.findById.mockResolvedValue(
+      makeTeacher({ monitorProfileId: 'mon000000001' })
+    );
+    // Teacher's monitor is not frozen; the funds holder's monitor is.
+    h.monitorProfileMapper.findById.mockResolvedValue(makeMonitor({ accountId: 'accMon00001' }));
+    h.monitorProfileMapper.findByAccountId.mockResolvedValue(
       makeMonitor({
-        accountId: 'accMon00001',
+        id: 'monHolder01',
+        accountId: 'accHolder001',
         handoverFrozenAt: new Date('2026-01-20T00:00:00Z'),
         handoverExpiresAt: new Date('2026-02-15T00:00:00Z'),
       })
+    );
+    h.studentProfileMapper.findById.mockResolvedValue(
+      makeStudent({ accountId: 'accParent001' })
     );
 
     const result = await h.workflow.runMondayAutoRenewalScan(WEEK4_NOW);
 
     expect(result.skippedReasons).toEqual({ HANDOVER_FROZEN: 1 });
+    expect(h.monitorProfileMapper.findByAccountId).toHaveBeenCalledWith('accHolder001');
     expect(h.courseOrderMapper.createAutoRenewalOrderIdempotent).not.toHaveBeenCalled();
     expect(h.notificationPort.dispatchAfterCommit).toHaveBeenCalledWith({
       type: 'SKIPPED_HANDOVER_FROZEN',
       targetKey: '1v1:stu000000001:tch000000001',
       kind: 'ONE_ON_ONE',
-      holderAccountId: 'accMon00001',
-      parentAccountId: null,
+      holderAccountId: 'accHolder001',
+      parentAccountId: 'accParent001',
       classId: null,
     });
   });
@@ -804,6 +816,49 @@ describe('AutoRenewalBatchWorkflow', () => {
     const result = await h.workflow.runMondayAutoRenewalScan(WEEK4_NOW);
 
     expect(result.skippedReasons).toEqual({ GROUP_TEACHER_UNASSIGNED: 1 });
+    expect(h.courseOrderMapper.createAutoRenewalOrderIdempotent).not.toHaveBeenCalled();
+    expect(h.notificationPort.dispatchAfterCommit).not.toHaveBeenCalled();
+  });
+
+  it.each(['DISSOLVED_EARLY', 'ARCHIVED'] as const)(
+    'skips GROUP with GROUP_NOT_ACTIVE when class status is %s',
+    async (status) => {
+      const h = buildWorkflow();
+      h.timeslotMapper.listFixedCycleLessonsForRenewal.mockResolvedValue(groupLessons());
+      h.classMapper.findById.mockResolvedValue(
+        makeClass({
+          id: 'cls000000001',
+          monitorProfileId: 'mon000000001',
+          teacherProfileId: 'tchGroup001',
+          status,
+        })
+      );
+
+      const result = await h.workflow.runMondayAutoRenewalScan(WEEK4_NOW);
+
+      expect(result.skippedReasons).toEqual({ GROUP_NOT_ACTIVE: 1 });
+      expect(h.teacherProfileMapper.findById).not.toHaveBeenCalled();
+      expect(h.courseOrderMapper.createAutoRenewalOrderIdempotent).not.toHaveBeenCalled();
+      expect(h.notificationPort.dispatchAfterCommit).not.toHaveBeenCalled();
+    }
+  );
+
+  it('skips GROUP with GROUP_AUTO_RENEWAL_PAUSED when the class paused fixed renewal', async () => {
+    const h = buildWorkflow();
+    h.timeslotMapper.listFixedCycleLessonsForRenewal.mockResolvedValue(groupLessons());
+    h.classMapper.findById.mockResolvedValue(
+      makeClass({
+        id: 'cls000000001',
+        monitorProfileId: 'mon000000001',
+        teacherProfileId: 'tchGroup001',
+        autoRenewalPaused: true,
+      })
+    );
+
+    const result = await h.workflow.runMondayAutoRenewalScan(WEEK4_NOW);
+
+    expect(result.skippedReasons).toEqual({ GROUP_AUTO_RENEWAL_PAUSED: 1 });
+    expect(h.teacherProfileMapper.findById).not.toHaveBeenCalled();
     expect(h.courseOrderMapper.createAutoRenewalOrderIdempotent).not.toHaveBeenCalled();
     expect(h.notificationPort.dispatchAfterCommit).not.toHaveBeenCalled();
   });

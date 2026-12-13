@@ -68,6 +68,7 @@ export class ClassOrderLockAdapter implements ClassOrderLockPort {
       feePointsPerLesson: existing.feePointsPerLesson,
       monitorProfileId: existing.monitorProfileId,
       ownerMonitorAccountId: monitor.accountId,
+      teacherProfileId: existing.teacherProfileId,
     };
   }
 

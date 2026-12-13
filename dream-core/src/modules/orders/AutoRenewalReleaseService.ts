@@ -60,7 +60,7 @@ export interface AutoRenewalReleaseServiceDeps {
 
 type ProcessOutcome =
   | { action: 'skipped' }
-  | { action: 'exempted'; order: CourseOrderRecord }
+  | { action: 'exempted'; order: CourseOrderRecord; notify: boolean }
   | { action: 'released'; order: CourseOrderRecord; reason: string; groupPaused: boolean };
 
 /**
@@ -238,30 +238,25 @@ export class AutoRenewalReleaseService {
 
     const order = outcome.order;
     if (outcome.action === 'exempted') {
-      await this.notifyAfterCommit({
-        type: 'PROOF_PENDING_URGENT',
-        orderId: order.id,
-        targetKey: order.renewalTargetKey ?? '',
-        kind: order.orderKind,
-        holderAccountId: order.holderAccountId,
-        parentAccountId: order.parentAccountId,
-        classId: order.classId,
-        cycleStart: order.renewalCycleStart,
-      });
+      // The urgent log + notification are written once per order; later sweep iterations
+      // only keep the exemption without re-dispatching.
+      if (outcome.notify) {
+        await this.notifyAfterCommit({
+          type: 'PROOF_PENDING_URGENT',
+          orderId: order.id,
+          targetKey: order.renewalTargetKey ?? '',
+          kind: order.orderKind,
+          holderAccountId: order.holderAccountId,
+          parentAccountId: order.parentAccountId,
+          classId: order.classId,
+          cycleStart: order.renewalCycleStart,
+        });
+      }
       return 'exempted';
     }
 
-    await this.notifyAfterCommit({
-      type: 'OVERDUE_RELEASED',
-      orderId: order.id,
-      targetKey: order.renewalTargetKey ?? '',
-      kind: order.orderKind,
-      holderAccountId: order.holderAccountId,
-      parentAccountId: order.parentAccountId,
-      classId: order.classId,
-      reason: outcome.reason,
-      cycleStart: order.renewalCycleStart,
-    });
+    // OVERDUE_RELEASED is a silent boundary: cancellation is logged in entity state logs
+    // and no M4 notification is dispatched. Group pause still notifies.
     if (outcome.groupPaused) {
       await this.notifyAfterCommit({
         type: 'GROUP_RENEWAL_PAUSED',
@@ -288,20 +283,29 @@ export class AutoRenewalReleaseService {
       }
 
       if (order.hasProof === true) {
-        // Proof-pending exemption: never cancel, never release future holds.
-        await this.entityStateLogMapper.append(
-          {
-            entityType: 'COURSE_ORDER',
-            entityId: order.id,
-            fromStatus: 'PENDING_CONFIRM',
-            toStatus: 'PENDING_CONFIRM',
-            actorAccountId: null,
-            reason: PROOF_PENDING_URGENT_REASON,
-            traceId: null,
-          },
+        // Proof-pending exemption: never cancel, never release future holds. Log and notify
+        // only on the first sweep; repeated scans must stay idempotent.
+        const alreadyUrgent = await this.entityStateLogMapper.hasReason(
+          'COURSE_ORDER',
+          order.id,
+          PROOF_PENDING_URGENT_REASON,
           client
         );
-        return { action: 'exempted' as const, order };
+        if (!alreadyUrgent) {
+          await this.entityStateLogMapper.append(
+            {
+              entityType: 'COURSE_ORDER',
+              entityId: order.id,
+              fromStatus: 'PENDING_CONFIRM',
+              toStatus: 'PENDING_CONFIRM',
+              actorAccountId: null,
+              reason: PROOF_PENDING_URGENT_REASON,
+              traceId: null,
+            },
+            client
+          );
+        }
+        return { action: 'exempted' as const, order, notify: !alreadyUrgent };
       }
 
       const reason = params.isMondaySweep

@@ -3,12 +3,14 @@
 import { ApiError } from '@topeetop/shared-core';
 import {
   CourseOrderMapper,
+  CourseOrderProofMapper,
   FileAccessGuardInput,
   FileAccessGuardPort,
   IdentityContextService,
   MonitorProfileMapper,
   StudentProfileMapper,
   TeacherProfileMapper,
+  TimeslotMapper,
   TransferOrderMapper,
 } from '@topeetop/dream-core';
 import { getIdentityContextService } from '../middlewares/auth.middleware.js';
@@ -29,6 +31,8 @@ export interface DreamFileAccessGuardDeps {
   monitorProfileMapper?: MonitorProfileMapper;
   teacherProfileMapper?: TeacherProfileMapper;
   courseOrderMapper?: CourseOrderMapper;
+  courseOrderProofMapper?: CourseOrderProofMapper;
+  timeslotMapper?: TimeslotMapper;
   transferOrderMapper?: TransferOrderMapper;
   fallbackGuard?: FileAccessGuardPort;
 }
@@ -43,8 +47,9 @@ function forbiddenFileAccessError(): ApiError {
 
 /**
  * Creates the production FileAccessGuardPort enforcing role & ownership checks for
- * `student_classin_qr`, `teacher_classin_qr`, `monitor_wechat_qr`, and `transfer_order`
- * (`transfer_proof`) private files while delegating other resource types to `fallbackGuard`.
+ * `student_classin_qr`, `teacher_classin_qr`, `monitor_wechat_qr`, `course_order`
+ * (order proofs), and `transfer_order` (`transfer_proof`) private files while delegating
+ * other resource types to `fallbackGuard`.
  */
 export function createDreamFileAccessGuard(
   deps: DreamFileAccessGuardDeps = {}
@@ -53,6 +58,8 @@ export function createDreamFileAccessGuard(
   const monitorProfileMapper = deps.monitorProfileMapper ?? new MonitorProfileMapper();
   const teacherProfileMapper = deps.teacherProfileMapper ?? new TeacherProfileMapper();
   const courseOrderMapper = deps.courseOrderMapper ?? new CourseOrderMapper();
+  const courseOrderProofMapper = deps.courseOrderProofMapper ?? new CourseOrderProofMapper();
+  const timeslotMapper = deps.timeslotMapper ?? new TimeslotMapper();
   const transferOrderMapper = deps.transferOrderMapper ?? new TransferOrderMapper();
   const fallbackGuard = deps.fallbackGuard ?? authenticatedUserFileGuard;
 
@@ -200,6 +207,73 @@ export function createDreamFileAccessGuard(
     throw forbiddenError();
   };
 
+  const assertCourseOrderProofAccess = async (
+    input: FileAccessGuardInput
+  ): Promise<void> => {
+    if (!input.actorAccountId || !input.resourceId) {
+      throw forbiddenFileAccessError();
+    }
+
+    if (!input.key.startsWith('private/dream/orders/proofs/')) {
+      throw forbiddenFileAccessError();
+    }
+
+    const order = await courseOrderMapper.findById(input.resourceId);
+    if (!order) {
+      throw forbiddenFileAccessError();
+    }
+
+    const proofs = await courseOrderProofMapper.listByOrderId(input.resourceId);
+    if (!proofs.some((proof) => proof.objectKey === input.key)) {
+      throw forbiddenFileAccessError();
+    }
+
+    const identityService = deps.identityService ?? getIdentityContextService();
+    const snapshot = await identityService.resolveRolesFromCache(input.actorAccountId);
+    const effectiveRoles = snapshot?.effectiveRoles ?? [];
+
+    if (effectiveRoles.includes('admin')) {
+      return undefined;
+    }
+
+    if (
+      order.orderKind === 'ONE_ON_ONE' &&
+      order.parentAccountId === input.actorAccountId
+    ) {
+      return undefined;
+    }
+
+    if (
+      effectiveRoles.includes('monitor') &&
+      order.holderAccountId === input.actorAccountId
+    ) {
+      return undefined;
+    }
+
+    const actorMonitorId = snapshot?.monitorProfile?.id ?? null;
+    if (effectiveRoles.includes('monitor') && actorMonitorId) {
+      const teacher = order.intendedTeacherProfileId
+        ? await teacherProfileMapper.findById(order.intendedTeacherProfileId)
+        : null;
+      const isIntendedTeacherMonitor = teacher?.monitorProfileId === actorMonitorId;
+      if (isIntendedTeacherMonitor) {
+        return undefined;
+      }
+
+      if (order.orderKind === 'ONE_ON_ONE' && order.studentProfileId) {
+        const hasActiveTimeslotTeacher = await timeslotMapper.hasActiveTeacherUnderMonitor(
+          order.studentProfileId,
+          actorMonitorId
+        );
+        if (hasActiveTimeslotTeacher) {
+          return undefined;
+        }
+      }
+    }
+
+    throw forbiddenFileAccessError();
+  };
+
   const assertTransferProofAccess = async (input: FileAccessGuardInput): Promise<void> => {
     if (!input.actorAccountId || !input.resourceId) {
       throw forbiddenFileAccessError();
@@ -242,6 +316,9 @@ export function createDreamFileAccessGuard(
       }
       if (input.resourceType === 'monitor_wechat_qr') {
         return assertMonitorQrAccess(input);
+      }
+      if (input.resourceType === 'course_order') {
+        return assertCourseOrderProofAccess(input);
       }
       if (input.resourceType === 'transfer_order') {
         return assertTransferProofAccess(input);

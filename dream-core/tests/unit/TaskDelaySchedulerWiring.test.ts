@@ -271,7 +271,10 @@ describe('TaskDelaySchedulerPort & Phase 3A Wiring', () => {
           listFixedCycleLessonsForRenewal: jest.fn().mockResolvedValue(lessons),
         } as unknown as never,
         teacherProfileMapper: { findById: jest.fn().mockResolvedValue(teacher) } as unknown as never,
-        monitorProfileMapper: { findById: jest.fn().mockResolvedValue(monitor) } as unknown as never,
+        monitorProfileMapper: {
+          findById: jest.fn().mockResolvedValue(monitor),
+          findByAccountId: jest.fn().mockResolvedValue(monitor),
+        } as unknown as never,
         studentProfileMapper: { findById: jest.fn().mockResolvedValue(student) } as unknown as never,
         classMapper: { findById: jest.fn().mockResolvedValue(cls) } as unknown as never,
         priceTierMapper: { listAll: jest.fn().mockResolvedValue([tier]) } as unknown as never,
@@ -616,7 +619,7 @@ describe('TaskDelaySchedulerPort & Phase 3A Wiring', () => {
       expect(dispatchAfterCommit).toHaveBeenCalledTimes(1);
     });
 
-    it('AutoRenewalReleaseService.releaseOverdueOrderById releases overdue order and skips PAID', async () => {
+    it('AutoRenewalReleaseService.releaseOverdueOrderById releases overdue order silently and skips PAID', async () => {
       const { db } = createMockDb();
       const findById = jest.fn();
       const findByIdForUpdate = jest.fn();
@@ -631,7 +634,10 @@ describe('TaskDelaySchedulerPort & Phase 3A Wiring', () => {
           markCancelled,
           listAutoRenewalByTarget: jest.fn().mockResolvedValue([]),
         } as unknown as never,
-        entityStateLogMapper: { append: jest.fn().mockResolvedValue(undefined) } as unknown as never,
+        entityStateLogMapper: {
+          append: jest.fn().mockResolvedValue(undefined),
+          hasReason: jest.fn().mockResolvedValue(false),
+        } as unknown as never,
         notificationPort: { dispatchAfterCommit },
       });
 
@@ -646,13 +652,14 @@ describe('TaskDelaySchedulerPort & Phase 3A Wiring', () => {
       await expect(service.releaseOverdueOrderById('ordRel1', now)).resolves.toEqual({
         action: 'released',
       });
-      expect(dispatchAfterCommit).toHaveBeenCalledTimes(1);
+      // OVERDUE_RELEASED is a silent boundary: cancellation never dispatches M4.
+      expect(dispatchAfterCommit).not.toHaveBeenCalled();
 
       findById.mockResolvedValueOnce(makeOrder({ id: 'ordRel1', status: 'PAID' }));
       await expect(service.releaseOverdueOrderById('ordRel1', now)).resolves.toEqual({
         action: 'skipped',
       });
-      expect(dispatchAfterCommit).toHaveBeenCalledTimes(1);
+      expect(dispatchAfterCommit).not.toHaveBeenCalled();
     });
 
     it('SubstitutionService.releasePendingSubstitutionByTimeslotId releases expired slot and skips COMPLETED', async () => {

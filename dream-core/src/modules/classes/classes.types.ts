@@ -81,6 +81,7 @@ export interface ClassOrderLockResult {
   feePointsPerLesson: number;
   monitorProfileId: string;
   ownerMonitorAccountId: string;
+  teacherProfileId: string | null;
 }
 
 /**

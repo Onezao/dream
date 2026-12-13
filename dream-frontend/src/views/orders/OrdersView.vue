@@ -380,6 +380,9 @@ const createForm = ref({
   businessRemark: '',
   proofKeys: [] as string[],
 });
+// Tracks the tier preselected when the sheet opened so intended-teacher
+// auto-fill never overwrites a tier the user has already changed.
+const defaultFirstTierId = ref('');
 
 const studentPicker = createControlledStudentPicker({
   dynamicOptions: studentOptions,
@@ -433,10 +436,13 @@ const expectedPointsPreview = computed(() => {
   return base + prep;
 });
 
-const leaveQuotaPreview = computed(() => {
-  const raw = totalCreateLessons.value * 0.125;
-  return Number.isInteger(raw) ? String(raw) : raw.toFixed(1);
-});
+const leaveQuotaPreview = computed(() =>
+  String(Math.floor(totalCreateLessons.value * 0.125))
+);
+
+const showNonMultipleOfFourWarning = computed(
+  () => totalCreateLessons.value > 0 && totalCreateLessons.value % 4 !== 0
+);
 
 const pointsDiff = computed(
   () => Number(createForm.value.receivedPoints || 0) - expectedPointsPreview.value
@@ -459,12 +465,39 @@ watch(isTrialStudent, (trial) => {
   }
 });
 
+// Auto-fill the first pricing row from the intended teacher's current tier.
+// Hero rows (empty tier or still the sheet default) are safe to overwrite;
+// rows the user has changed and rows beyond the first stay untouched.
+watch(
+  () => createForm.value.intendedTeacherProfileId,
+  (teacherId) => {
+    if (!teacherId) return;
+    const teacher = teachers.value.find((item) => item.id === teacherId);
+    const tierId = teacher?.currentPriceTierId;
+    if (!tierId) return;
+    const firstRow = createForm.value.items[0];
+    if (!firstRow) return;
+    if (!firstRow.priceTierId || firstRow.priceTierId === defaultFirstTierId.value) {
+      firstRow.priceTierId = tierId;
+    }
+  }
+);
+
+// GROUP orders never carry expected-points calibration or force submission.
+watch(createKind, (kind) => {
+  if (kind === 'GROUP') {
+    createForm.value.forceSubmit = false;
+    createForm.value.forceReason = '';
+  }
+});
+
 function openCreateSheet(): void {
   createModalError.value = '';
   createFieldErrors.value = {};
   createKind.value = 'ONE_ON_ONE';
   studentPicker.reset();
   const defaultTier = priceTiers.value.find((pt) => pt.status === 'ACTIVE');
+  defaultFirstTierId.value = defaultTier?.id ?? '';
   const defaultExpected = defaultTier ? defaultTier.points * 8 : 144;
   const firstStudentId = studentOptions.value[0]?.value ? String(studentOptions.value[0].value) : '';
   createForm.value = {
@@ -536,6 +569,10 @@ async function handleProofFileSelected(event: Event): Promise<void> {
   } finally {
     proofUploading.value = false;
   }
+}
+
+function removeProofKey(index: number): void {
+  createForm.value.proofKeys.splice(index, 1);
 }
 
 async function submitCreateOrder(): Promise<void> {
@@ -657,6 +694,18 @@ const transferForm = ref({
   extraPrepFeePoints: 0 as 0 | 10,
   lessonCount: 1,
   remark: '',
+});
+
+const transferExtraPrepOptions = computed<DreamFilterOption[]>(() => [
+  { value: '0', label: t('orders.transferExtraPrepNone') },
+  { value: '10', label: t('orders.transferExtraPrepAdd') },
+]);
+
+const transferExtraPrepValue = computed({
+  get: () => String(transferForm.value.extraPrepFeePoints),
+  set: (value: string) => {
+    transferForm.value.extraPrepFeePoints = value === '10' ? 10 : 0;
+  },
 });
 
 function openTransferSheet(): void {
@@ -1064,6 +1113,13 @@ function goDeductions(): void {
               :error="createFieldErrors.classId"
               searchable
             />
+            <p
+              v-if="selectedGroupClass && selectedGroupClass.teacherProfileId === null"
+              data-testid="group-unassigned-teacher-hint"
+              class="rounded-xl border border-indigo-200 bg-indigo-50/60 px-3 py-2 text-[12px] font-medium leading-relaxed text-indigo-900"
+            >
+              {{ t('orders.groupUnassignedTeacherHint') }}
+            </p>
           </template>
         </DreamCard>
 
@@ -1155,9 +1211,29 @@ function goDeductions(): void {
             :error="createFieldErrors.receivedPoints"
           />
 
+          <!-- Non-multiple-of-4 weak warning (non-blocking) -->
+          <div
+            v-if="showNonMultipleOfFourWarning"
+            data-testid="create-non-multiple-warning"
+            class="rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-[12px] font-medium leading-relaxed text-amber-900"
+          >
+            {{ t('orders.nonMultipleOfFourWarning', { lessons: totalCreateLessons }) }}
+          </div>
+
+          <!-- GROUP orders have no expected-points calibration -->
+          <p
+            v-if="createKind === 'GROUP'"
+            class="rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-[12px] font-medium leading-relaxed text-slate-600"
+          >
+            {{ t('orders.groupExpectedNote') }}
+          </p>
+
           <!-- Live Calculation Summary -->
           <div class="rounded-2xl border border-indigo-200/80 bg-indigo-50/50 p-3.5 space-y-1.5">
-            <div class="flex items-center justify-between text-[12px] font-semibold text-slate-700">
+            <div
+              v-if="createKind === 'ONE_ON_ONE'"
+              class="flex items-center justify-between text-[12px] font-semibold text-slate-700"
+            >
               <span>{{ t('orders.expectedSummaryLabel') }}</span>
               <span class="text-[15px] font-bold text-slate-900">
                 {{ expectedPointsPreview }} {{ t('orders.pointsUnit') }}
@@ -1167,7 +1243,10 @@ function goDeductions(): void {
               <span>{{ t('orders.leaveQuotaPreviewLabel') }}</span>
               <span>{{ leaveQuotaPreview }} {{ t('orders.lessonsUnit') }}</span>
             </div>
-            <div class="flex items-center justify-between text-[12px] font-semibold">
+            <div
+              v-if="createKind === 'ONE_ON_ONE'"
+              class="flex items-center justify-between text-[12px] font-semibold"
+            >
               <span class="text-slate-600">{{ t('orders.receivedLabel') }}</span>
               <span :class="pointsDiff === 0 ? 'text-emerald-700' : 'text-amber-800'">
                 {{
@@ -1246,6 +1325,25 @@ function goDeductions(): void {
                 {{ t('orders.uploadedProofCount', { count: createForm.proofKeys.length }) }}
               </span>
             </div>
+          </div>
+
+          <div v-if="createForm.proofKeys.length > 0" class="flex flex-wrap gap-1.5">
+            <span
+              v-for="(key, index) in createForm.proofKeys"
+              :key="`${key}-${index}`"
+              data-testid="proof-chip"
+              class="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800"
+            >
+              {{ t('orders.proofChipLabel', { index: index + 1 }) }}
+              <button
+                type="button"
+                :aria-label="t('orders.proofChipRemoveAria', { index: index + 1 })"
+                class="grid h-4 w-4 place-items-center rounded-full text-emerald-700 transition hover:bg-emerald-100"
+                @click="removeProofKey(index)"
+              >
+                ×
+              </button>
+            </span>
           </div>
 
           <DreamFormInput
@@ -1381,6 +1479,16 @@ function goDeductions(): void {
             v-model="transferForm.lessonCount"
             type="number"
             :label="t('orders.transferLessonsLabel')"
+          />
+        </div>
+        <div class="space-y-1.5">
+          <p class="px-0.5 text-[12px] font-bold text-slate-600">
+            {{ t('orders.transferExtraPrepLabel') }}
+          </p>
+          <DreamFilterPills
+            v-model="transferExtraPrepValue"
+            :options="transferExtraPrepOptions"
+            size="md"
           />
         </div>
         <DreamFormInput

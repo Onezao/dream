@@ -33,6 +33,7 @@ import {
   AutoRenewalNotificationPort,
   CancelOrderInput,
   CancelOrderSchema,
+  ConfirmPaymentInput,
   ConfirmPaymentResult,
   CourseOrderProofRecord,
   CourseOrderReallocationLogRecord,
@@ -49,6 +50,7 @@ import {
   OrderEditPermissions,
   OrderSnapshotItem,
   OrderStudentCandidateDto,
+  OrderViewAccess,
   ParentRenewalActionInput,
   ParentRenewalActionSchema,
   ProofUploaderRole,
@@ -71,6 +73,9 @@ const MAX_ORDER_PROOFS = 5;
 const TRIAL_MAX_LESSONS = 20;
 const LEAVE_QUOTA_RATIO = 0.125;
 const MS_PER_DAY = 86_400_000;
+const MS_PER_HOUR = 3_600_000;
+const UTC8_OFFSET_HOURS = 8;
+const RESIGNATION_WINDOW_DAYS = 27;
 
 /**
  * Adds whole days to a `YYYY-MM-DD` date string using UTC arithmetic.
@@ -395,10 +400,12 @@ export class CourseOrderService implements OrderDeductionPort {
       actorMonitor !== null &&
       teacher !== null &&
       actorMonitor.id === teacher.monitorProfileId;
+    const isPendingAutoRenewal =
+      order.source === 'AUTO_RENEWAL' && order.status === 'PENDING_CONFIRM';
 
     return {
       canEditBilling: isHolder || isAdmin,
-      canEditSchedule: isTeacherMonitor || isAdmin,
+      canEditSchedule: (isTeacherMonitor && isPendingAutoRenewal) || isAdmin,
       canChangeTeacher: isAdmin || isHolder,
     };
   }
@@ -412,6 +419,90 @@ export class CourseOrderService implements OrderDeductionPort {
     client?: PoolClient
   ): Promise<OrderEditPermissions> {
     return this.resolveOrderEditPermissions(actor, order, client);
+  }
+
+  /**
+   * Returns the current UTC+8 calendar date as a `YYYY-MM-DD` string, independent of host TZ.
+   */
+  private todayUtc8Date(): string {
+    return new Date(this.now() + UTC8_OFFSET_HOURS * MS_PER_HOUR).toISOString().slice(0, 10);
+  }
+
+  /**
+   * AC-2A-22: single read-visibility rule for order detail.
+   * - ADMIN: always readable.
+   * - PARENT: only own 1v1 orders (the controller still applies its 404 masking).
+   * - MONITOR holder: readable, not a collaborator.
+   * - MONITOR collaborator: `AUTO_RENEWAL` + `PENDING_CONFIRM` intended teacher monitor, or a
+   *   `ONE_ON_ONE` order whose intended teacher / active timeslot teacher belongs to the monitor.
+   */
+  async canViewOrder(
+    actor: OrderActorContext,
+    order: CourseOrderRecord,
+    client?: PoolClient
+  ): Promise<OrderViewAccess> {
+    if (actor.role === 'ADMIN') {
+      return { canView: true, isReadOnlyCollaborator: false };
+    }
+
+    if (actor.role === 'PARENT') {
+      const canView =
+        order.orderKind === 'ONE_ON_ONE' && order.parentAccountId === actor.accountId;
+      return { canView, isReadOnlyCollaborator: false };
+    }
+
+    if (actor.accountId === order.holderAccountId) {
+      return { canView: true, isReadOnlyCollaborator: false };
+    }
+
+    const actorMonitor = await this.monitorProfileMapper.findByAccountId(actor.accountId, client);
+    if (!actorMonitor) {
+      return { canView: false, isReadOnlyCollaborator: false };
+    }
+
+    const teacher = order.intendedTeacherProfileId
+      ? await this.teacherProfileMapper.findById(order.intendedTeacherProfileId, client)
+      : null;
+    const isIntendedTeacherMonitor =
+      teacher !== null && teacher.monitorProfileId === actorMonitor.id;
+
+    if (
+      order.source === 'AUTO_RENEWAL' &&
+      order.status === 'PENDING_CONFIRM' &&
+      isIntendedTeacherMonitor
+    ) {
+      const permissions = await this.resolveOrderEditPermissions(actor, order, client);
+      return {
+        canView: true,
+        isReadOnlyCollaborator:
+          !permissions.canEditBilling &&
+          !permissions.canEditSchedule &&
+          !permissions.canChangeTeacher,
+      };
+    }
+
+    if (order.orderKind === 'ONE_ON_ONE') {
+      const hasActiveTimeslotTeacher =
+        order.studentProfileId !== null
+          ? await this.timeslotMapper.hasActiveTeacherUnderMonitor(
+              order.studentProfileId,
+              actorMonitor.id,
+              client
+            )
+          : false;
+      if (isIntendedTeacherMonitor || hasActiveTimeslotTeacher) {
+        const permissions = await this.resolveOrderEditPermissions(actor, order, client);
+        return {
+          canView: true,
+          isReadOnlyCollaborator:
+            !permissions.canEditBilling &&
+            !permissions.canEditSchedule &&
+            !permissions.canChangeTeacher,
+        };
+      }
+    }
+
+    return { canView: false, isReadOnlyCollaborator: false };
   }
 
   /**
@@ -626,6 +717,24 @@ export class CourseOrderService implements OrderDeductionPort {
         throw new ApiError('Forbidden', 403, 'FORBIDDEN_NOT_HOLDER');
       }
 
+      if (lockedClass.teacherProfileId) {
+        const teacher = await this.teacherProfileMapper.findById(
+          lockedClass.teacherProfileId,
+          client
+        );
+        if (!teacher || teacher.status !== 'ACTIVE') {
+          throw new ApiError('Teacher is not active for group ordering', 409, 'TEACHER_NOT_ACTIVE');
+        }
+        const windowEnd = addDaysToIsoDate(this.todayUtc8Date(), RESIGNATION_WINDOW_DAYS);
+        if (teacher.resignationDate && teacher.resignationDate <= windowEnd) {
+          throw new ApiError(
+            'Teacher resignation falls within the group order window',
+            409,
+            'TEACHER_RESIGNATION_WINDOW'
+          );
+        }
+      }
+
       const order = await this.courseOrderMapper.create(
         {
           orderKind: 'GROUP',
@@ -739,23 +848,95 @@ export class CourseOrderService implements OrderDeductionPort {
         await this.courseOrderMapper.markHasProof(orderId, client);
       }
 
-      return { inserted, isAutoRenewal: order.source === 'AUTO_RENEWAL' };
+      const teacherMonitorAccountId = await this.resolveTeacherMonitorAccountId(
+        order.intendedTeacherProfileId,
+        client
+      );
+
+      return {
+        inserted,
+        isAutoRenewal: order.source === 'AUTO_RENEWAL',
+        order,
+        teacherMonitorAccountId,
+      };
     });
 
     if (txResult.isAutoRenewal) {
       await this.cancelAutoRenewalDelayedTasks(orderId, false);
     }
 
+    if (actor.role === 'PARENT' && txResult.isAutoRenewal) {
+      try {
+        await this.autoRenewalNotificationPort?.dispatchAfterCommit({
+          type: 'PARENT_PROOF_UPLOADED',
+          orderId,
+          targetKey: txResult.order.renewalTargetKey ?? '',
+          kind: 'ONE_ON_ONE',
+          holderAccountId: txResult.order.holderAccountId,
+          parentAccountId: txResult.order.parentAccountId,
+          classId: null,
+          cycleStart: txResult.order.renewalCycleStart,
+          teacherMonitorAccountId: txResult.teacherMonitorAccountId,
+        });
+      } catch {
+        // Notification failures never roll back the committed proof upload.
+      }
+    }
+
     return txResult.inserted;
   }
 
   /**
+   * AC-2A-20: deletes a single payment proof from a manual pending order.
+   * Only the funds holder or an administrator may delete; clearing the last proof resets
+   * `has_proof = false`.
+   */
+  async deleteOrderProof(
+    actor: OrderActorContext,
+    orderId: string,
+    proofKey: string
+  ): Promise<void> {
+    await this.runTx(async (client) => {
+      const order = await this.courseOrderMapper.findByIdForUpdate(orderId, client);
+      if (!order) {
+        throw new ApiError('Order not found', 404, 'ORDER_NOT_FOUND');
+      }
+
+      this.assertCanManageOrder(actor, order);
+
+      if (order.status !== 'PENDING_CONFIRM' || order.source !== 'MANUAL') {
+        throw new ApiError(
+          'Proofs can only be deleted from a pending manual order',
+          409,
+          'ORDER_STATE_CHANGED'
+        );
+      }
+
+      const deleted = await this.courseOrderProofMapper.deleteByOrderIdAndKey(
+        orderId,
+        proofKey,
+        client
+      );
+      if (!deleted) {
+        throw new ApiError('Proof not found', 404, 'PROOF_NOT_FOUND');
+      }
+
+      const remaining = await this.courseOrderProofMapper.countByOrderId(orderId, client);
+      if (remaining === 0) {
+        await this.courseOrderMapper.setHasProof(orderId, false, client);
+      }
+    });
+  }
+
+  /**
    * Confirms payment for a `PENDING_CONFIRM` order and atomically mints UNSCHEDULED timeslots.
-   * Idempotent when the order is already `PAID`.
+   * When `expectedEditVersion` is supplied it must match the pending order version.
+   * Idempotent when the order is already `PAID` (version is intentionally not checked).
    */
   async confirmPayment(
     actor: OrderActorContext,
     orderId: string,
+    input: ConfirmPaymentInput = {},
     traceId?: string
   ): Promise<ConfirmPaymentResult> {
     const result = await this.runTx(async (client) => {
@@ -775,6 +956,17 @@ export class CourseOrderService implements OrderDeductionPort {
       }
 
       this.assertCanManageOrder(actor, order);
+
+      if (
+        input.expectedEditVersion !== undefined &&
+        input.expectedEditVersion !== order.editVersion
+      ) {
+        throw new ApiError(
+          'Order edit version conflict',
+          409,
+          'ORDER_EDIT_VERSION_CONFLICT'
+        );
+      }
 
       let snapshots: OrderSnapshotItem[];
       if (order.orderKind === 'ONE_ON_ONE') {
@@ -890,6 +1082,16 @@ export class CourseOrderService implements OrderDeductionPort {
         await this.scheduleHoldPort.releaseHolds(client, order.id, data.reason);
       }
 
+      // Cancelling a group auto-renewal order may also pause the class's fixed renewal.
+      if (
+        data.cancelFixedRenewal === true &&
+        order.orderKind === 'GROUP' &&
+        order.source === 'AUTO_RENEWAL' &&
+        order.classId
+      ) {
+        await this.classMapper.updateClass(order.classId, { autoRenewalPaused: true }, client);
+      }
+
       if (order.orderKind === 'GROUP' && order.classId && this.classOrderLockPort) {
         await this.classOrderLockPort.reconcilePhase1IfNoOrders(order.classId, client);
       }
@@ -912,6 +1114,24 @@ export class CourseOrderService implements OrderDeductionPort {
 
     if (cancelled.source === 'AUTO_RENEWAL') {
       await this.cancelAutoRenewalDelayedTasks(cancelled.id, true);
+    }
+
+    // A cancelled 1v1 order holding payment proof rejects that proof for the parent.
+    if (cancelled.hasProof && cancelled.orderKind === 'ONE_ON_ONE') {
+      try {
+        await this.autoRenewalNotificationPort?.dispatchAfterCommit({
+          type: 'PROOF_REJECTED',
+          orderId: cancelled.id,
+          targetKey: cancelled.renewalTargetKey ?? '',
+          kind: 'ONE_ON_ONE',
+          holderAccountId: cancelled.holderAccountId,
+          parentAccountId: cancelled.parentAccountId,
+          classId: null,
+          cycleStart: cancelled.renewalCycleStart,
+        });
+      } catch {
+        // Notification failures never roll back the committed cancellation.
+      }
     }
 
     return cancelled;
@@ -1369,7 +1589,7 @@ export class CourseOrderService implements OrderDeductionPort {
       return adjusted.updated;
     }
 
-    const cancelled = await this.runTx(async (client) => {
+    const txResult = await this.runTx(async (client) => {
       const order = await this.courseOrderMapper.findByIdForUpdate(orderId, client);
       if (!order || order.orderKind !== 'ONE_ON_ONE') {
         throw new ApiError('Order not found', 404, 'ORDER_NOT_FOUND');
@@ -1416,11 +1636,28 @@ export class CourseOrderService implements OrderDeductionPort {
       return cancelledOrder;
     });
 
-    if (cancelled.source === 'AUTO_RENEWAL') {
-      await this.cancelAutoRenewalDelayedTasks(cancelled.id, true);
+    const cancelledOrder = txResult;
+
+    if (cancelledOrder.source === 'AUTO_RENEWAL') {
+      await this.cancelAutoRenewalDelayedTasks(cancelledOrder.id, true);
     }
 
-    return cancelled;
+    try {
+      await this.autoRenewalNotificationPort?.dispatchAfterCommit({
+        type: 'PARENT_DECLINED',
+        orderId,
+        targetKey: cancelledOrder.renewalTargetKey ?? '',
+        kind: 'ONE_ON_ONE',
+        holderAccountId: cancelledOrder.holderAccountId,
+        parentAccountId: cancelledOrder.parentAccountId,
+        classId: null,
+        cycleStart: cancelledOrder.renewalCycleStart,
+      });
+    } catch {
+      // Notification failures never roll back the committed cancellation.
+    }
+
+    return cancelledOrder;
   }
 
   /**
@@ -1674,6 +1911,17 @@ export class CourseOrderService implements OrderDeductionPort {
     const student = await this.studentProfileMapper.findById(params.studentProfileId, client);
     if (!student || student.status === 'ARCHIVED') {
       throw new ApiError('Student profile not found or archived', 404, 'VALIDATION_FAILED');
+    }
+
+    if (
+      student.status === 'UNBOUND' &&
+      (params.slotCount < 1 || params.slotCount > TRIAL_MAX_LESSONS)
+    ) {
+      throw new ApiError(
+        `Trial lessons must be between 1 and ${TRIAL_MAX_LESSONS}`,
+        400,
+        'TRIAL_LESSON_LIMIT_EXCEEDED'
+      );
     }
 
     const effectiveTier = await this.teacherPricingPort.getEffectiveTierOnDate(

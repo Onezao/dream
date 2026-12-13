@@ -14,13 +14,16 @@ import {
   type DreamCardVariant,
 } from '../../components/ui';
 import RenewalOrderEditSheet from '../../components/orders/RenewalOrderEditSheet.vue';
+import MonitorContactSheet from '../../components/workspace/MonitorContactSheet.vue';
 import { parseApiFormError } from '../../utils/apiError';
 import {
   addOrderProofs,
   cancelOrder,
   confirmOrderPayment,
+  deleteOrderProof,
   getOrderDetail,
   submitParentRenewalAction,
+  type CourseOrderProofDto,
   type OrderDetailDto,
   type OrderSource,
   type OrderStatus,
@@ -28,6 +31,7 @@ import {
 } from '../../api/orders';
 import {
   getPresignedUploadUrl,
+  getPrivateReadUrl,
   uploadFileToPresignedUrl,
   type AllowedFileContentType,
 } from '../../api/file';
@@ -116,6 +120,7 @@ async function fetchDetail(): Promise<void> {
   pageError.value = '';
   try {
     detail.value = await getOrderDetail(orderId.value);
+    void loadProofPreviews();
   } catch (err) {
     pageError.value = parseApiFormError(err).summary;
   } finally {
@@ -134,6 +139,155 @@ onUnmounted(() => {
   window.removeEventListener('offline', syncOnlineStatus);
 });
 
+// Private proof previews (signed 180s read URLs)
+interface ProofPreviewState {
+  url: string;
+  loading: boolean;
+  error: boolean;
+}
+
+const proofPreviewStates = ref<Record<string, ProofPreviewState>>({});
+const showProofPreviewModal = ref(false);
+const previewProofKey = ref('');
+
+function isPdfProofKey(key: string): boolean {
+  return key.trim().toLowerCase().endsWith('.pdf');
+}
+
+function ensureProofPreviewState(key: string): ProofPreviewState {
+  const existing = proofPreviewStates.value[key];
+  if (existing) return existing;
+  const created: ProofPreviewState = { url: '', loading: false, error: false };
+  proofPreviewStates.value[key] = created;
+  return created;
+}
+
+async function loadProofPreview(key: string): Promise<void> {
+  if (!key || !orderId.value) return;
+  const state = ensureProofPreviewState(key);
+  state.loading = true;
+  state.error = false;
+  try {
+    const res = await getPrivateReadUrl({
+      key,
+      resourceType: 'course_order',
+      resourceId: orderId.value,
+    });
+    state.url = res.readUrl;
+  } catch {
+    state.url = '';
+    state.error = true;
+  } finally {
+    state.loading = false;
+  }
+}
+
+async function loadProofPreviews(): Promise<void> {
+  const proofs = detail.value?.proofs ?? [];
+  const activeKeys = new Set(proofs.map((proof) => proof.objectKey));
+  for (const key of Object.keys(proofPreviewStates.value)) {
+    if (!activeKeys.has(key)) {
+      delete proofPreviewStates.value[key];
+    }
+  }
+  await Promise.all(proofs.map((proof) => loadProofPreview(proof.objectKey)));
+}
+
+function proofPreviewUrl(key: string): string {
+  return proofPreviewStates.value[key]?.url ?? '';
+}
+
+function proofPreviewError(key: string): boolean {
+  return proofPreviewStates.value[key]?.error === true;
+}
+
+function proofPreviewLoading(key: string): boolean {
+  return proofPreviewStates.value[key]?.loading === true;
+}
+
+function markProofPreviewError(key: string): void {
+  const state = ensureProofPreviewState(key);
+  state.url = '';
+  state.error = true;
+}
+
+const hasProofPreviewError = computed(() =>
+  (detail.value?.proofs ?? []).some((proof) => proofPreviewError(proof.objectKey))
+);
+
+function retryProofPreviews(): void {
+  for (const proof of detail.value?.proofs ?? []) {
+    if (proofPreviewError(proof.objectKey)) {
+      void loadProofPreview(proof.objectKey);
+    }
+  }
+}
+
+const previewProofState = computed(() =>
+  previewProofKey.value ? proofPreviewStates.value[previewProofKey.value] : undefined
+);
+const previewProofUrl = computed(() =>
+  previewProofKey.value ? proofPreviewUrl(previewProofKey.value) : ''
+);
+const previewProofIsPdf = computed(() =>
+  previewProofKey.value ? isPdfProofKey(previewProofKey.value) : false
+);
+
+function openProofPdfInNewWindow(): void {
+  const url = previewProofUrl.value;
+  if (!url || typeof window === 'undefined') return;
+  window.open(url, '_blank', 'noopener,noreferrer');
+}
+
+async function retryPreviewProof(): Promise<void> {
+  if (previewProofKey.value) {
+    await loadProofPreview(previewProofKey.value);
+  }
+}
+
+async function openProofPreview(proof: CourseOrderProofDto): Promise<void> {
+  previewProofKey.value = proof.objectKey;
+  await loadProofPreview(proof.objectKey);
+  // Always open the modal. PDFs use a direct user-gesture action inside the modal
+  // so popup blockers cannot swallow the preview after the async URL fetch.
+  showProofPreviewModal.value = true;
+}
+
+// Delete proof
+const showDeleteProofModal = ref(false);
+const deleteProofTarget = ref<CourseOrderProofDto | null>(null);
+const deleteProofSaving = ref(false);
+const deleteProofError = ref('');
+
+function openDeleteProofModal(proof: CourseOrderProofDto): void {
+  deleteProofTarget.value = proof;
+  deleteProofError.value = '';
+  showDeleteProofModal.value = true;
+}
+
+async function handleDeleteProof(): Promise<void> {
+  const target = deleteProofTarget.value;
+  if (!target) return;
+  deleteProofSaving.value = true;
+  deleteProofError.value = '';
+  try {
+    await deleteOrderProof(orderId.value, target.objectKey);
+    showDeleteProofModal.value = false;
+    deleteProofTarget.value = null;
+    await fetchDetail();
+  } catch (err) {
+    deleteProofError.value = parseApiFormError(err).summary;
+  } finally {
+    deleteProofSaving.value = false;
+  }
+}
+
+// Parent holder monitor contact QR
+const showMonitorContactSheet = ref(false);
+const canShowHolderQr = computed(
+  () => isParentOnly.value && Boolean(detail.value?.holderMonitor?.wechatQrKey)
+);
+
 // Auto-renewal edit drawer entry
 const showRenewalEditSheet = ref(false);
 const renewalEditOrderId = ref<string | null>(null);
@@ -144,8 +298,17 @@ const isOrderHolder = computed(
 );
 
 const canManageOrderBilling = computed(
-  () => isAdmin.value || isOrderHolder.value
+  () => detail.value?.permissions.canEditBilling === true
 );
+
+const canDeleteProof = computed(() => {
+  const order = detail.value?.order;
+  return (
+    order?.status === 'PENDING_CONFIRM' &&
+    order?.source === 'MANUAL' &&
+    detail.value?.permissions.canEditBilling === true
+  );
+});
 
 const canEditRenewalOrder = computed(() => {
   const order = detail.value?.order;
@@ -302,11 +465,9 @@ const subjectDisplayName = computed(() => {
   );
 });
 
-const leaveQuotaDisplay = computed(() => {
-  if (!detail.value) return '0';
-  const raw = detail.value.order.totalLessons * 0.125;
-  return Number.isInteger(raw) ? String(raw) : raw.toFixed(1);
-});
+const leaveQuotaDisplay = computed(() =>
+  String(detail.value?.referenceLeaveQuota ?? 0)
+);
 
 function resolveHolderDisplay(holderAccountId: string): string {
   if (holderAccountId === authStore.userInfo?.id) {
@@ -517,6 +678,36 @@ async function handleAddProof(): Promise<void> {
       </div>
 
       <template v-else-if="detail">
+        <!-- Asset Reconciliation Summary -->
+        <DreamCard
+          v-if="detail.reconciliationSummary.deductedLessons > 0"
+          variant="neutral"
+          padding="px-3.5 py-2.5"
+          data-testid="reconciliation-summary-bar"
+        >
+          <p class="text-[12px] font-semibold leading-relaxed text-slate-700">
+            {{
+              t('orders.reconciliationSummaryBar', {
+                originalPoints: detail.reconciliationSummary.originalPoints,
+                deductedPoints: detail.reconciliationSummary.deductedPoints,
+                deductedLessons: detail.reconciliationSummary.deductedLessons,
+                remainingEffectivePoints:
+                  detail.reconciliationSummary.remainingEffectivePoints,
+                remainingUnscheduledLessons:
+                  detail.reconciliationSummary.remainingUnscheduledLessons,
+              })
+            }}
+          </p>
+        </DreamCard>
+
+        <div
+          v-if="detail.isReadOnlyCollaborator"
+          data-testid="readonly-collaborator-hint"
+          class="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-[12px] font-medium text-slate-700"
+        >
+          {{ t('orders.readOnlyCollaboratorHint') }}
+        </div>
+
         <!-- Summary Card -->
         <DreamCard :variant="summaryCardVariant" padding="p-4 space-y-3">
           <div class="flex items-start justify-between gap-3">
@@ -579,6 +770,16 @@ async function handleAddProof(): Promise<void> {
                 {{ t('orders.leaveQuotaFormula', { quota: leaveQuotaDisplay }) }}
               </div>
             </div>
+          </div>
+          <div v-if="canShowHolderQr" class="flex justify-end">
+            <DreamButton
+              variant="secondary"
+              size="sm"
+              data-testid="holder-wechat-qr-btn"
+              @click="showMonitorContactSheet = true"
+            >
+              {{ t('orders.holderWechatQrBtn') }}
+            </DreamButton>
           </div>
         </DreamCard>
 
@@ -755,10 +956,17 @@ async function handleAddProof(): Promise<void> {
             {{ t('orders.prepFeeTag') }}
           </div>
           <div
-            v-if="detail.order.forceSubmitReason"
+            v-if="isStaff && detail.order.forceSubmitReason"
             class="rounded-xl bg-amber-50/80 px-3 py-2 text-[12px] font-medium text-amber-900"
           >
             {{ t('orders.forceReasonLabel') }}: {{ detail.order.forceSubmitReason }}
+          </div>
+          <div
+            v-if="isParentOnly && detail.hasForcePriceDiff"
+            data-testid="parent-force-price-note"
+            class="rounded-xl bg-slate-100 px-3 py-2 text-[12px] font-medium text-slate-700"
+          >
+            {{ t('orders.parentForcePriceNeutralNote') }}
           </div>
         </DreamCard>
 
@@ -847,15 +1055,84 @@ async function handleAddProof(): Promise<void> {
           <div v-if="detail.proofs.length === 0" class="text-[12px] font-medium text-slate-600">
             {{ t('orders.proofMissing') }}
           </div>
-          <ul v-else class="space-y-1.5 text-[12px] text-slate-700">
-            <li
-              v-for="p in detail.proofs"
-              :key="p.id"
-              class="rounded-xl bg-white px-3 py-2 break-all font-medium"
+          <div v-else class="space-y-2">
+            <div class="grid grid-cols-3 gap-2">
+              <div
+                v-for="p in detail.proofs"
+                :key="p.id"
+                class="relative"
+              >
+                <button
+                  type="button"
+                  data-testid="proof-thumbnail"
+                  :aria-label="t('orders.proofPreviewTitle')"
+                  class="relative aspect-square w-full overflow-hidden rounded-xl border border-slate-200 bg-slate-50 transition hover:border-indigo-300 focus:outline-none focus:ring-2 focus:ring-indigo-300"
+                  @click="openProofPreview(p)"
+                >
+                  <template v-if="isPdfProofKey(p.objectKey)">
+                    <span class="flex h-full w-full flex-col items-center justify-center gap-1 text-slate-600">
+                      <svg
+                        aria-hidden="true"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="1.8"
+                        class="h-7 w-7"
+                      >
+                        <path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" />
+                        <path d="M14 3v6h6" />
+                      </svg>
+                      <span class="text-[11px] font-bold">{{ t('orders.proofPdfLabel') }}</span>
+                    </span>
+                  </template>
+                  <template v-else-if="proofPreviewUrl(p.objectKey)">
+                    <img
+                      :src="proofPreviewUrl(p.objectKey)"
+                      :alt="t('orders.proofImageAlt')"
+                      class="h-full w-full object-cover"
+                      @error="markProofPreviewError(p.objectKey)"
+                    />
+                  </template>
+                  <span
+                    v-else-if="proofPreviewError(p.objectKey)"
+                    class="flex h-full w-full items-center justify-center px-1.5 text-center text-[11px] font-semibold text-rose-700"
+                  >
+                    {{ t('orders.proofPreviewFailed') }}
+                  </span>
+                  <span
+                    v-else
+                    class="flex h-full w-full items-center justify-center text-[11px] font-semibold text-slate-600"
+                  >
+                    {{ proofPreviewLoading(p.objectKey) ? t('common.loading') : t('orders.proofPreviewTitle') }}
+                  </span>
+                </button>
+                <DreamButton
+                  v-if="canDeleteProof"
+                  variant="compact-pill"
+                  tone="rose"
+                  class="absolute right-1 top-1"
+                  data-testid="proof-delete-btn"
+                  @click.stop="openDeleteProofModal(p)"
+                >
+                  {{ t('orders.proofDeleteBtn') }}
+                </DreamButton>
+              </div>
+            </div>
+            <p class="text-[11px] font-medium text-slate-600">
+              {{ t('orders.proofCountLimit', { count: detail.proofs.length, max: MAX_PROOF_FILES }) }}
+            </p>
+            <div
+              v-if="hasProofPreviewError"
+              class="flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2"
             >
-              {{ p.objectKey }}
-            </li>
-          </ul>
+              <span class="text-[12px] font-medium text-rose-700">
+                {{ t('orders.proofPreviewFailed') }}
+              </span>
+              <DreamButton variant="compact-pill" @click="retryProofPreviews">
+                {{ t('common.retry') }}
+              </DreamButton>
+            </div>
+          </div>
         </DreamCard>
 
         <!-- State Timeline -->
@@ -1134,6 +1411,84 @@ async function handleAddProof(): Promise<void> {
         </div>
       </template>
     </DreamModal>
+
+    <!-- Proof Preview Modal -->
+    <DreamModal
+      v-model:visible="showProofPreviewModal"
+      :title="t('orders.proofPreviewTitle')"
+    >
+      <div class="space-y-3">
+        <div v-if="previewProofState?.loading" class="py-10 text-center text-[13px] font-medium text-slate-600">
+          {{ t('common.loading') }}
+        </div>
+        <div
+          v-else-if="previewProofState?.error"
+          class="space-y-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-3 text-center"
+        >
+          <p class="text-[13px] font-medium text-rose-700">{{ t('orders.proofPreviewFailed') }}</p>
+          <DreamButton variant="secondary" size="sm" @click="retryPreviewProof">
+            {{ t('common.retry') }}
+          </DreamButton>
+        </div>
+        <img
+          v-else-if="previewProofUrl && !previewProofIsPdf"
+          :src="previewProofUrl"
+          :alt="t('orders.proofImageAlt')"
+          data-testid="proof-preview-image"
+          class="w-full rounded-xl border border-slate-200 bg-white object-contain"
+          @error="markProofPreviewError(previewProofKey)"
+        />
+        <div
+          v-else-if="previewProofUrl && previewProofIsPdf"
+          class="space-y-3 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-6 text-center"
+        >
+          <p class="text-[13px] font-semibold text-slate-700">{{ t('orders.proofPdfLabel') }}</p>
+          <DreamButton variant="secondary" block @click="openProofPdfInNewWindow">
+            {{ t('orders.proofOpenPdfBtn') }}
+          </DreamButton>
+        </div>
+      </div>
+      <template #footer>
+        <DreamButton variant="secondary" block @click="showProofPreviewModal = false">
+          {{ t('common.close') }}
+        </DreamButton>
+      </template>
+    </DreamModal>
+
+    <!-- Delete Proof Modal -->
+    <DreamModal
+      v-model:visible="showDeleteProofModal"
+      :title="t('orders.proofDeleteTitle')"
+      :error-message="deleteProofError"
+    >
+      <p class="text-[13px] leading-relaxed text-slate-700">
+        {{ t('orders.proofDeleteDesc') }}
+      </p>
+      <template #footer>
+        <div class="flex gap-2">
+          <DreamButton variant="secondary" class="flex-1" @click="showDeleteProofModal = false">
+            {{ t('common.cancel') }}
+          </DreamButton>
+          <DreamButton
+            variant="danger"
+            class="flex-1"
+            :loading="deleteProofSaving"
+            @click="handleDeleteProof"
+          >
+            {{ t('orders.proofDeleteConfirmBtn') }}
+          </DreamButton>
+        </div>
+      </template>
+    </DreamModal>
+
+    <!-- Parent: Holder Monitor Contact QR -->
+    <MonitorContactSheet
+      v-if="detail?.holderMonitor"
+      v-model:visible="showMonitorContactSheet"
+      :monitor-profile-id="detail?.holderMonitor?.id ?? null"
+      :qr-key="detail?.holderMonitor?.wechatQrKey ?? null"
+      :monitor-name="detail?.holderMonitor?.displayName ?? null"
+    />
 
     <!-- Staff: Auto-renewal Edit Drawer -->
     <RenewalOrderEditSheet

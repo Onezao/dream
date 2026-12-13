@@ -3,6 +3,7 @@
 process.env.NODE_ENV = 'test';
 
 import type { FastifyInstance } from 'fastify';
+import { ApiError } from '@topeetop/shared-core';
 import {
   CourseOrderItemMapper,
   CourseOrderMapper,
@@ -125,6 +126,8 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
       | 'searchStudentCandidates'
       | 'getStudentOrderVerificationSummary'
       | 'getOrderEditPermissions'
+      | 'canViewOrder'
+      | 'deleteOrderProof'
     >
   >;
   let mockCreditDeductionService: jest.Mocked<
@@ -212,6 +215,8 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
       searchStudentCandidates: jest.fn(),
       getStudentOrderVerificationSummary: jest.fn(),
       getOrderEditPermissions: jest.fn(),
+      canViewOrder: jest.fn(),
+      deleteOrderProof: jest.fn(),
     };
 
     mockCreditDeductionService = {
@@ -270,6 +275,11 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
     mockDeductionSliceMapper.listByOrderId.mockResolvedValue([]);
     mockTeacherSlotOccupancyMapper.listActiveHoldsByOrderId.mockResolvedValue([]);
     mockMonitorProfileMapper.findByAccountId.mockResolvedValue(null);
+    mockCourseOrderService.canViewOrder.mockResolvedValue({
+      canView: true,
+      isReadOnlyCollaborator: false,
+    });
+    mockCourseOrderService.deleteOrderProof.mockResolvedValue(undefined);
     mockCourseOrderService.getOrderEditPermissions.mockResolvedValue({
       canEditBilling: false,
       canEditSchedule: false,
@@ -398,6 +408,10 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
     mockCourseOrderMapper.findById.mockResolvedValueOnce(
       createSampleOrder({ holderAccountId: 'acc_mon_other' })
     );
+    mockCourseOrderService.canViewOrder.mockResolvedValueOnce({
+      canView: false,
+      isReadOnlyCollaborator: false,
+    });
     const resOtherMonitor = await app.inject({
       method: 'GET',
       url: '/api/dream/v1/orders/ord_00000001',
@@ -786,6 +800,91 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
     );
   });
 
+  it('returns quotas, reconciliation, price-diff and holder monitor on order detail', async () => {
+    mockCourseOrderMapper.findById.mockResolvedValue(
+      createSampleOrder({ expectedPoints: 200, receivedPoints: 144 })
+    );
+    mockCourseOrderService.getOrderEditPermissions.mockResolvedValue({
+      canEditBilling: true,
+      canEditSchedule: true,
+      canChangeTeacher: true,
+    });
+    const baseSlot = {
+      id: 'ts_1',
+      slotKind: 'ONE_ON_ONE' as const,
+      status: 'UNSCHEDULED' as const,
+      orderId: 'ord_00000001',
+      studentProfileId: 'stu_00000001',
+      classId: null,
+      holderAccountId: 'acc_mon_1',
+      priceTierPoints: 36,
+      extraPrepFeePoints: 0 as const,
+      totalPoints: 36,
+      scheduleKind: null,
+      cancelledReason: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    mockTimeslotMapper.listByOrderId.mockResolvedValue([
+      ...Array.from({ length: 7 }, (_, index) => ({ ...baseSlot, id: `ts_${index}` })),
+      { ...baseSlot, id: 'ts_sched', status: 'SCHEDULED' as const },
+      { ...baseSlot, id: 'ts_cancelled', status: 'CANCELLED' as const },
+    ]);
+    mockDeductionSliceMapper.listByOrderId.mockResolvedValue([
+      {
+        id: 'ds_1',
+        deductionId: 'ded_1',
+        orderId: 'ord_00000001',
+        holderAccountId: 'acc_mon_1',
+        lessonCount: 1,
+        points: 36,
+      },
+      {
+        id: 'ds_2',
+        deductionId: 'ded_1',
+        orderId: 'ord_00000001',
+        holderAccountId: 'acc_mon_1',
+        lessonCount: 1,
+        points: 18,
+      },
+    ]);
+    mockMonitorProfileMapper.findByAccountId.mockResolvedValue({
+      id: 'mon_1',
+      displayName: 'Leo',
+      wechatQrKey: 'private/dream/monitors/qr.webp',
+      phone: '13800000000',
+    } as never);
+
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/orders/ord_00000001',
+      headers: {
+        authorization: 'Bearer mock-monitor-token',
+        'x-account-id': 'acc_mon_1',
+        'x-roles': 'monitor',
+      },
+    });
+
+    expect(res.statusCode).toBe(200);
+    const data = res.json().data;
+    expect(data.referenceLeaveQuota).toBe(1);
+    expect(data.reconciliationSummary).toEqual({
+      originalPoints: 144,
+      deductedPoints: 54,
+      deductedLessons: 2,
+      remainingEffectivePoints: 288,
+      remainingUnscheduledLessons: 7,
+    });
+    expect(data.hasForcePriceDiff).toBe(true);
+    expect(data.isReadOnlyCollaborator).toBe(false);
+    expect(data.holderMonitor).toEqual({
+      id: 'mon_1',
+      displayName: 'Leo',
+      wechatQrKey: 'private/dream/monitors/qr.webp',
+    });
+    expect(data.holderMonitor.phone).toBeUndefined();
+  });
+
   it('lets the intended teacher current monitor view a pending auto-renewal detail with schedule-only rights', async () => {
     mockCourseOrderMapper.findById.mockResolvedValue(
       createSampleOrder({
@@ -800,6 +899,10 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
       canEditBilling: false,
       canEditSchedule: true,
       canChangeTeacher: true,
+    });
+    mockCourseOrderService.canViewOrder.mockResolvedValue({
+      canView: true,
+      isReadOnlyCollaborator: false,
     });
 
     const res = await app.inject({
@@ -818,9 +921,10 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
       canEditSchedule: true,
       canChangeTeacher: true,
     });
+    expect(res.json().data.isReadOnlyCollaborator).toBe(false);
   });
 
-  it('rejects collaborator visibility on a manual order even for the intended teacher monitor', async () => {
+  it('lets the intended teacher current monitor read a manual 1v1 detail as a read-only collaborator', async () => {
     mockCourseOrderMapper.findById.mockResolvedValue(
       createSampleOrder({
         holderAccountId: 'acc_mon_other',
@@ -829,6 +933,10 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
         intendedTeacherProfileId: 'tch_00000001',
       })
     );
+    mockCourseOrderService.canViewOrder.mockResolvedValue({
+      canView: true,
+      isReadOnlyCollaborator: true,
+    });
     mockCourseOrderService.getOrderEditPermissions.mockResolvedValue({
       canEditBilling: false,
       canEditSchedule: true,
@@ -845,8 +953,8 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
       },
     });
 
-    expect(res.statusCode).toBe(403);
-    expect(res.json().code).toBe('FORBIDDEN_NOT_HOLDER');
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data.isReadOnlyCollaborator).toBe(true);
   });
 
   it('rejects an unrelated monitor even when they may change the teacher', async () => {
@@ -857,6 +965,10 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
         status: 'PENDING_CONFIRM',
       })
     );
+    mockCourseOrderService.canViewOrder.mockResolvedValue({
+      canView: false,
+      isReadOnlyCollaborator: false,
+    });
     mockCourseOrderService.getOrderEditPermissions.mockResolvedValue({
       canEditBilling: false,
       canEditSchedule: false,
@@ -945,6 +1057,79 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
       canChangeTeacher: false,
     });
     expect(mockCourseOrderMapper.listByHolderOrTeacherMonitor).not.toHaveBeenCalled();
+  });
+
+  it('deletes an order proof for holders/admins and surfaces state conflicts', async () => {
+    const resOk = await app.inject({
+      method: 'DELETE',
+      url: '/api/dream/v1/orders/ord_00000001/proofs',
+      headers: {
+        authorization: 'Bearer mock-monitor-token',
+        'x-account-id': 'acc_mon_1',
+        'x-roles': 'monitor',
+      },
+      payload: { proofKey: 'private/dream/orders/proofs/a.webp' },
+    });
+    expect(resOk.statusCode).toBe(200);
+    expect(mockCourseOrderService.deleteOrderProof).toHaveBeenCalledWith(
+      { accountId: 'acc_mon_1', role: 'MONITOR' },
+      'ord_00000001',
+      'private/dream/orders/proofs/a.webp'
+    );
+
+    const resParent = await app.inject({
+      method: 'DELETE',
+      url: '/api/dream/v1/orders/ord_00000001/proofs',
+      headers: {
+        authorization: 'Bearer mock-parent-token',
+        'x-account-id': 'acc_parent_1',
+        'x-roles': 'parent',
+      },
+      payload: { proofKey: 'private/dream/orders/proofs/a.webp' },
+    });
+    expect(resParent.statusCode).toBe(403);
+
+    mockCourseOrderService.deleteOrderProof.mockRejectedValueOnce(
+      new ApiError('Order state cannot change', 409, 'ORDER_STATE_CHANGED')
+    );
+    const resConflict = await app.inject({
+      method: 'DELETE',
+      url: '/api/dream/v1/orders/ord_00000001/proofs',
+      headers: {
+        authorization: 'Bearer mock-monitor-token',
+        'x-account-id': 'acc_mon_1',
+        'x-roles': 'monitor',
+      },
+      payload: { proofKey: 'private/dream/orders/proofs/a.webp' },
+    });
+    expect(resConflict.statusCode).toBe(409);
+    expect(resConflict.json().code).toBe('ORDER_STATE_CHANGED');
+  });
+
+  it('forwards expectedEditVersion on confirm-payment and maps version conflicts to 409', async () => {
+    mockCourseOrderService.confirmPayment.mockRejectedValueOnce(
+      new ApiError('Order edit version conflict', 409, 'ORDER_EDIT_VERSION_CONFLICT')
+    );
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/dream/v1/orders/ord_00000001/confirm-payment',
+      headers: {
+        authorization: 'Bearer mock-monitor-token',
+        'x-account-id': 'acc_mon_1',
+        'x-roles': 'monitor',
+      },
+      payload: { expectedEditVersion: 2 },
+    });
+
+    expect(res.statusCode).toBe(409);
+    expect(res.json().code).toBe('ORDER_EDIT_VERSION_CONFLICT');
+    expect(mockCourseOrderService.confirmPayment).toHaveBeenCalledWith(
+      { accountId: 'acc_mon_1', role: 'MONITOR' },
+      'ord_00000001',
+      { expectedEditVersion: 2 },
+      expect.anything()
+    );
   });
 
   it('grants admin order detail all permissions', async () => {

@@ -431,6 +431,33 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
   }
 
   /**
+   * Returns whether a student has any active (`UNSCHEDULED`/`SCHEDULED`) timeslot whose
+   * current or original teacher belongs to the given monitor.
+   */
+  async hasActiveTeacherUnderMonitor(
+    studentProfileId: string,
+    monitorProfileId: string,
+    client?: PoolClient
+  ): Promise<boolean> {
+    const sql = `
+      SELECT 1
+      FROM ${this.fullTableName} ts
+      JOIN dream.teacher_profiles t
+        ON t.id = COALESCE(ts.current_teacher_id, ts.original_teacher_id)
+      WHERE ts.student_profile_id = $1
+        AND ts.status IN ('UNSCHEDULED', 'SCHEDULED')
+        AND t.monitor_profile_id = $2
+      LIMIT 1;
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow>(
+      sql,
+      [studentProfileId, monitorProfileId],
+      client
+    );
+    return row !== null;
+  }
+
+  /**
    * Counts all effective (non-CANCELLED) timeslots currently owned by a student.
    */
   async countEffectiveByStudent(

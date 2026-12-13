@@ -58,7 +58,7 @@ interface ReleaseHarness {
   scheduleHoldPort: { isReady: jest.Mock; releaseHolds: jest.Mock };
   classMapper: { updateClass: jest.Mock };
   timeslotMapper: { hasFutureScheduledByClass: jest.Mock };
-  entityStateLogMapper: { append: jest.Mock };
+  entityStateLogMapper: { append: jest.Mock; hasReason: jest.Mock };
   notificationPort: { dispatchAfterCommit: jest.Mock };
   substitutionService: { releaseExpiredPendingSubstitutions: jest.Mock };
 }
@@ -79,7 +79,10 @@ function buildService(
   const scheduleHoldPort = { isReady: jest.fn().mockReturnValue(false), releaseHolds: jest.fn() };
   const classMapper = { updateClass: jest.fn() };
   const timeslotMapper = { hasFutureScheduledByClass: jest.fn() };
-  const entityStateLogMapper = { append: jest.fn().mockResolvedValue({ id: 'log1' }) };
+  const entityStateLogMapper = {
+    append: jest.fn().mockResolvedValue({ id: 'log1' }),
+    hasReason: jest.fn().mockResolvedValue(false),
+  };
   const notificationPort = { dispatchAfterCommit: jest.fn().mockResolvedValue(undefined) };
   const substitutionService = { releaseExpiredPendingSubstitutions: jest.fn() };
 
@@ -126,7 +129,7 @@ function setupSingleOverdue(h: ReleaseHarness, order: CourseOrderRecord): void {
 }
 
 describe('AutoRenewalReleaseService', () => {
-  it('cancels a proof-less overdue order, releases holds, logs and notifies', async () => {
+  it('cancels a proof-less overdue order, releases holds and logs without an OVERDUE_RELEASED dispatch', async () => {
     const h = buildService();
     const order = makeOrder();
     setupSingleOverdue(h, order);
@@ -158,17 +161,7 @@ describe('AutoRenewalReleaseService', () => {
       }),
       h.client
     );
-    expect(h.notificationPort.dispatchAfterCommit).toHaveBeenCalledWith({
-      type: 'OVERDUE_RELEASED',
-      orderId: order.id,
-      targetKey: order.renewalTargetKey,
-      kind: 'ONE_ON_ONE',
-      holderAccountId: order.holderAccountId,
-      parentAccountId: order.parentAccountId,
-      classId: null,
-      reason: '已逾期自动作废',
-      cycleStart: order.renewalCycleStart,
-    });
+    expect(h.notificationPort.dispatchAfterCommit).not.toHaveBeenCalled();
   });
 
   it('uses the Monday-sweep cancel reason when isMondaySweep is true', async () => {
@@ -219,6 +212,32 @@ describe('AutoRenewalReleaseService', () => {
         reason: 'PROOF_PENDING_URGENT',
       }),
       h.client
+    );
+  });
+
+  it('writes the PROOF_PENDING_URGENT log and dispatches only once across repeated scans', async () => {
+    const h = buildService();
+    const order = makeOrder({ hasProof: true });
+    setupSingleOverdue(h, order);
+    h.entityStateLogMapper.hasReason
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true);
+
+    const first = await h.service.releaseOverdueHolds(runParams());
+    const second = await h.service.releaseOverdueHolds(runParams());
+
+    expect(first).toEqual({ releasedCount: 0, exemptedProofPendingCount: 1 });
+    expect(second).toEqual({ releasedCount: 0, exemptedProofPendingCount: 1 });
+    expect(h.entityStateLogMapper.hasReason).toHaveBeenCalledWith(
+      'COURSE_ORDER',
+      order.id,
+      'PROOF_PENDING_URGENT',
+      h.client
+    );
+    expect(h.entityStateLogMapper.append).toHaveBeenCalledTimes(1);
+    expect(h.notificationPort.dispatchAfterCommit).toHaveBeenCalledTimes(1);
+    expect(h.notificationPort.dispatchAfterCommit).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'PROOF_PENDING_URGENT', orderId: order.id })
     );
   });
 

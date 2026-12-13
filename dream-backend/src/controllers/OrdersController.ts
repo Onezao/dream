@@ -15,8 +15,11 @@ import {
   TeacherSlotOccupancyMapper,
   TimeslotMapper,
   TimeSlotClock,
+  computeReferenceLeaveQuota,
   type AddOrderProofsInput,
   type CancelOrderInput,
+  type ConfirmPaymentInput,
+  type CreditDeductionOrderSliceRecord,
   type CourseOrderRecord,
   type CreateCreditDeductionInput,
   type CreateGroupOrderInput,
@@ -24,10 +27,12 @@ import {
   type OrderActorContext,
   type OrderEditPermissions,
   type OrderKind,
+  type OrderReconciliationSummary,
   type OrderStatus,
   type ParentRenewalActionInput,
   type ReallocateCreditsInput,
   type TeacherSlotOccupancyRecord,
+  type TimeslotRecord,
   type UpdateAutoRenewalOrderInput,
 } from '@topeetop/dream-core';
 import type { AuthUser } from '../middlewares/auth.middleware.js';
@@ -114,6 +119,59 @@ function sanitizeOrderForParent(order: CourseOrderRecord): CourseOrderRecord {
     ...order,
     forceSubmitReason: null,
   };
+}
+
+/**
+ * AC-2A-26: reconciles purchased points against deduction slices and remaining timeslots.
+ */
+function buildReconciliationSummary(
+  order: CourseOrderRecord,
+  timeslots: TimeslotRecord[],
+  deductionSlices: CreditDeductionOrderSliceRecord[]
+): OrderReconciliationSummary {
+  let deductedPoints = 0;
+  let deductedLessons = 0;
+  for (const slice of deductionSlices) {
+    deductedPoints += slice.points;
+    deductedLessons += slice.lessonCount;
+  }
+
+  let remainingEffectivePoints = 0;
+  let remainingUnscheduledLessons = 0;
+  for (const slot of timeslots) {
+    if (slot.status === 'CANCELLED') {
+      continue;
+    }
+    remainingEffectivePoints += slot.totalPoints;
+    if (slot.status === 'UNSCHEDULED') {
+      remainingUnscheduledLessons += 1;
+    }
+  }
+
+  return {
+    originalPoints: order.receivedPoints,
+    deductedPoints,
+    deductedLessons,
+    remainingEffectivePoints,
+    remainingUnscheduledLessons,
+  };
+}
+
+/**
+ * AC-2A-09: 1v1 soft reference leave quota over the order's effective slots for the original
+ * student. Group orders always return 0.
+ */
+function resolveReferenceLeaveQuota(
+  order: CourseOrderRecord,
+  timeslots: TimeslotRecord[]
+): number {
+  if (order.orderKind !== 'ONE_ON_ONE' || order.studentProfileId === null) {
+    return 0;
+  }
+  const effectiveLessonCount = timeslots.filter(
+    (slot) => slot.status !== 'CANCELLED' && slot.studentProfileId === order.studentProfileId
+  ).length;
+  return computeReferenceLeaveQuota(effectiveLessonCount);
 }
 
 /**
@@ -285,26 +343,22 @@ export class OrdersController {
       throw new ApiError('Order not found', 404, 'ORDER_NOT_FOUND');
     }
 
+    let isReadOnlyCollaborator = false;
     if (actor.role === 'PARENT') {
       if (order.orderKind !== 'ONE_ON_ONE' || order.parentAccountId !== actor.accountId) {
         throw new ApiError('Order not found', 404, 'ORDER_NOT_FOUND');
       }
+    } else {
+      const access = await this.courseOrderService.canViewOrder(actor, order);
+      if (!access.canView) {
+        throw new ApiError('Not authorized to view this order', 403, 'FORBIDDEN_NOT_HOLDER');
+      }
+      isReadOnlyCollaborator = access.isReadOnlyCollaborator;
     }
 
     const permissions = await this.courseOrderService.getOrderEditPermissions(actor, order);
-    if (
-      actor.role === 'MONITOR' &&
-      order.holderAccountId !== actor.accountId &&
-      !(
-        order.source === 'AUTO_RENEWAL' &&
-        order.status === 'PENDING_CONFIRM' &&
-        permissions.canEditSchedule
-      )
-    ) {
-      throw new ApiError('Not authorized to view this order', 403, 'FORBIDDEN_NOT_HOLDER');
-    }
 
-    const [items, proofs, timeslots, stateLogs, deductionSlices, renewalHoldRecords] =
+    const [items, proofs, timeslots, stateLogs, deductionSlices, renewalHoldRecords, holderMonitor] =
       await Promise.all([
         this.courseOrderItemMapper.listByOrderId(id),
         this.courseOrderProofMapper.listByOrderId(id),
@@ -312,6 +366,7 @@ export class OrdersController {
         this.entityStateLogMapper.listByEntity('COURSE_ORDER', id),
         this.deductionSliceMapper.listByOrderId(id),
         this.teacherSlotOccupancyMapper.listActiveHoldsByOrderId(id),
+        this.monitorProfileMapper.findByAccountId(order.holderAccountId),
       ]);
 
     return reply.status(200).send({
@@ -326,6 +381,18 @@ export class OrdersController {
           mapRenewalHoldToDto(hold, order.renewalCycleStart)
         ),
         permissions,
+        referenceLeaveQuota: resolveReferenceLeaveQuota(order, timeslots),
+        reconciliationSummary: buildReconciliationSummary(order, timeslots, deductionSlices),
+        hasForcePriceDiff:
+          order.expectedPoints !== null && order.receivedPoints !== order.expectedPoints,
+        isReadOnlyCollaborator,
+        holderMonitor: holderMonitor
+          ? {
+              id: holderMonitor.id,
+              displayName: holderMonitor.displayName,
+              wechatQrKey: holderMonitor.wechatQrKey,
+            }
+          : null,
       },
     });
   };
@@ -341,12 +408,22 @@ export class OrdersController {
   confirmPayment = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
     const actor = this.buildActor(request);
     const { id } = request.params as { id: string };
+    const body = (request.body as ConfirmPaymentInput | undefined) ?? {};
     const data = await this.courseOrderService.confirmPayment(
       actor,
       id,
+      body,
       this.resolveTraceId(request)
     );
     return reply.status(200).send({ data });
+  };
+
+  deleteProof = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    const actor = this.buildActor(request);
+    const { id } = request.params as { id: string };
+    const { proofKey } = request.body as { proofKey: string };
+    await this.courseOrderService.deleteOrderProof(actor, id, proofKey);
+    return reply.status(200).send({ data: { deleted: true } });
   };
 
   updateAutoRenewalOrder = async (
