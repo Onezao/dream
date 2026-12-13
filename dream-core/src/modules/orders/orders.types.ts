@@ -162,7 +162,20 @@ export const CreateCreditDeductionSchema = z.object({
   financeRemark: z.string().trim().min(1).max(200),
   confirmNickname: z.string().trim().min(1),
   confirmTotalLessons: z.number().int().positive(),
-  proofKeys: z.array(z.string().trim().min(1).max(512)).max(5).default([]),
+  proofKeys: z
+    .array(
+      z
+        .string()
+        .trim()
+        .min(1)
+        .max(512)
+        .regex(
+          /^private\/dream\/refunds\/proofs\//,
+          'Proof key must be under private/dream/refunds/proofs/'
+        )
+    )
+    .max(5)
+    .default([]),
 });
 export type CreateCreditDeductionInput = z.input<typeof CreateCreditDeductionSchema>;
 
@@ -232,6 +245,7 @@ export interface CourseOrderRow extends QueryResultRow {
   negotiation_tags: string[] | string | null;
   negotiation_note: string | null;
   has_proof: boolean;
+  has_deduction?: boolean | string | null;
   renewal_cycle_start: Date | string | null;
   renewal_target_key: string | null;
   overdue_cancel_at: Date | string | null;
@@ -265,6 +279,7 @@ export interface CourseOrderRecord {
   negotiationTags: string[] | null;
   negotiationNote: string | null;
   hasProof: boolean;
+  hasDeduction?: boolean;
   renewalCycleStart: string | null;
   renewalTargetKey: string | null;
   overdueCancelAt: Date | null;
@@ -424,6 +439,9 @@ export interface UnscheduledTimeslotGroupSummary {
   holderAccountId: string;
   lessonCount: number;
   totalPoints: number;
+  holderDisplayName: string;
+  isOwnedByActor: boolean;
+  requiresAdminFallbackProof: boolean;
 }
 
 export interface DeductionDetailEntry {
@@ -499,6 +517,25 @@ export interface CreditDeductionProofRecord {
   deductionId: string;
   objectKey: string;
   createdAt: Date;
+}
+
+export interface CreditDeductionOrderSliceDetailRecord extends CreditDeductionOrderSliceRecord {
+  createdAt: Date;
+  operatorName: string;
+  financeRemark: string;
+}
+
+export interface CreditDeductionSliceDetailRecord extends CreditDeductionOrderSliceRecord {
+  holderDisplayName: string;
+}
+
+export interface CreditDeductionDetailResult {
+  deduction: CreditDeductionRecord;
+  operatorName: string;
+  studentNickname: string;
+  className: string;
+  slices: CreditDeductionSliceDetailRecord[];
+  proofs: CreditDeductionProofRecord[];
 }
 
 export interface EntityStateLogRow extends QueryResultRow {
@@ -591,9 +628,20 @@ export interface ReferenceLeaveQuotaResult {
   referenceLeaveQuota: number;
 }
 
+export interface BlockingFutureSlotDto {
+  timeslotId: string;
+  lessonDate: string;
+  startTime: string;
+  endTime: string;
+  teacherName: string;
+  teacherMonitorName: string;
+}
+
 export interface DeductionPreviewResult {
   studentProfileId: string;
+  studentCanonicalName: string;
   hasBlockingFutureSlots: boolean;
+  blockingFutureSlots: BlockingFutureSlotDto[];
   groups: UnscheduledTimeslotGroupSummary[];
 }
 

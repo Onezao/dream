@@ -6,6 +6,7 @@ import { BaseMapper } from './BaseMapper.js';
 import type {
   CreditDeductionRecord,
   CreditDeductionRow,
+  CreditDeductionSliceDetailRecord,
   DeductionDetailEntry,
   DeductionKind,
   DeductionSourceTag,
@@ -33,6 +34,7 @@ export interface SyncCreditDeductionsInput {
   deductionKind?: DeductionKind;
   parentAccountId?: string;
   holderAccountId?: string;
+  classMonitorProfileId?: string;
 }
 
 export interface ParentMovementKeysetItem {
@@ -43,6 +45,8 @@ export interface ParentMovementKeysetItem {
   reasonCode: string;
   orderId: string | null;
   tsId: string | null;
+  totalPoints: number;
+  financeRemark: string;
   createdAt: Date;
 }
 
@@ -144,6 +148,90 @@ export class CreditDeductionMapper extends BaseMapper<CreditDeductionRow> {
     return row ? mapRowToCreditDeductionRecord(row) : null;
   }
 
+  /**
+   * Finds a deduction with its operator display name resolved from monitor/admin profiles,
+   * falling back to the operator account ID.
+   */
+  async findDetailById(
+    id: string,
+    client?: PoolClient
+  ): Promise<{ deduction: CreditDeductionRecord; operatorName: string } | null> {
+    const sql = `
+      SELECT
+        cd.*,
+        COALESCE(mp.display_name, aa.display_name, cd.operator_account_id) AS operator_name
+      FROM ${this.fullTableName} cd
+      LEFT JOIN dream.monitor_profiles mp
+        ON mp.account_id = cd.operator_account_id
+       AND mp.deleted_at IS NULL
+      LEFT JOIN dream.admin_accounts aa
+        ON aa.account_id = cd.operator_account_id
+       AND aa.deleted_at IS NULL
+      WHERE cd.id = $1
+      LIMIT 1;
+    `;
+    const row = await this.executeQuerySingle<CreditDeductionRow & { operator_name: string }>(
+      sql,
+      [id],
+      client
+    );
+    if (!row) {
+      return null;
+    }
+    return {
+      deduction: mapRowToCreditDeductionRecord(row),
+      operatorName: row.operator_name,
+    };
+  }
+
+  /**
+   * Lists deduction slices enriched with each holder's display name.
+   */
+  async listByDeductionIdDetailed(
+    deductionId: string,
+    client?: PoolClient
+  ): Promise<CreditDeductionSliceDetailRecord[]> {
+    const sql = `
+      SELECT
+        cdo.id,
+        cdo.deduction_id,
+        cdo.order_id,
+        cdo.holder_account_id,
+        cdo.lesson_count,
+        cdo.points,
+        COALESCE(mp.display_name, aa.display_name, cdo.holder_account_id) AS holder_display_name
+      FROM dream.credit_deduction_order_slices cdo
+      LEFT JOIN dream.monitor_profiles mp
+        ON mp.account_id = cdo.holder_account_id
+       AND mp.deleted_at IS NULL
+      LEFT JOIN dream.admin_accounts aa
+        ON aa.account_id = cdo.holder_account_id
+       AND aa.deleted_at IS NULL
+      WHERE cdo.deduction_id = $1
+      ORDER BY cdo.id ASC;
+    `;
+    const rows = await this.executeQuery<
+      QueryResultRow & {
+        id: string;
+        deduction_id: string;
+        order_id: string;
+        holder_account_id: string;
+        lesson_count: number | string;
+        points: number | string;
+        holder_display_name: string;
+      }
+    >(sql, [deductionId], client);
+    return rows.map((row) => ({
+      id: row.id,
+      deductionId: row.deduction_id,
+      orderId: row.order_id,
+      holderAccountId: row.holder_account_id,
+      lessonCount: Number(row.lesson_count),
+      points: Number(row.points),
+      holderDisplayName: row.holder_display_name,
+    }));
+  }
+
   async syncKeyset(
     input: SyncCreditDeductionsInput,
     client?: PoolClient
@@ -169,12 +257,23 @@ export class CreditDeductionMapper extends BaseMapper<CreditDeductionRow> {
       params.push(input.parentAccountId);
     }
 
-    if (input.holderAccountId !== undefined) {
-      const holderParam = paramIndex++;
-      conditions.push(
-        `(cd.operator_account_id = $${holderParam} OR EXISTS (SELECT 1 FROM dream.credit_deduction_order_slices cdo WHERE cdo.deduction_id = cd.id AND cdo.holder_account_id = $${holderParam}))`
-      );
-      params.push(input.holderAccountId);
+    if (input.holderAccountId !== undefined || input.classMonitorProfileId !== undefined) {
+      const viewFragments: string[] = [];
+      if (input.holderAccountId !== undefined) {
+        const holderParam = paramIndex++;
+        params.push(input.holderAccountId);
+        viewFragments.push(
+          `(cd.operator_account_id = $${holderParam} OR EXISTS (SELECT 1 FROM dream.credit_deduction_order_slices cdo WHERE cdo.deduction_id = cd.id AND cdo.holder_account_id = $${holderParam}))`
+        );
+      }
+      if (input.classMonitorProfileId !== undefined) {
+        const monitorParam = paramIndex++;
+        params.push(input.classMonitorProfileId);
+        viewFragments.push(
+          `(cd.deduction_kind = 'GROUP_CLASS_DISSOLVE' AND cd.class_id IS NOT NULL AND EXISTS (SELECT 1 FROM dream.classes c WHERE c.id = cd.class_id AND c.monitor_profile_id = $${monitorParam}))`
+        );
+      }
+      conditions.push(`(${viewFragments.join(' OR ')})`);
     }
 
     if (input.cursorTs !== undefined && input.cursorId !== undefined) {
@@ -234,6 +333,8 @@ export class CreditDeductionMapper extends BaseMapper<CreditDeductionRow> {
         cd.student_profile_id,
         COALESCE(sp.nickname, '') AS student_nickname,
         cd.total_lessons,
+        cd.total_points,
+        cd.finance_remark,
         COALESCE(cd.source_tag, cd.deduction_kind) AS reason_code,
         (
           SELECT cdo.order_id
@@ -257,6 +358,8 @@ export class CreditDeductionMapper extends BaseMapper<CreditDeductionRow> {
         student_profile_id: string;
         student_nickname: string;
         total_lessons: number | string;
+        total_points: number | string;
+        finance_remark: string;
         reason_code: string;
         order_id: string | null;
         created_at: Date | string;
@@ -276,6 +379,8 @@ export class CreditDeductionMapper extends BaseMapper<CreditDeductionRow> {
         reasonCode: row.reason_code,
         orderId: row.order_id ?? null,
         tsId: null,
+        totalPoints: Number(row.total_points),
+        financeRemark: row.finance_remark ?? '',
         createdAt: row.created_at instanceof Date ? row.created_at : new Date(row.created_at),
       })),
     };

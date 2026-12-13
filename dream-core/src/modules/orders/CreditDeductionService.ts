@@ -6,7 +6,9 @@ import {
   DatabaseService,
   executeTx as defaultExecuteTx,
 } from '@topeetop/shared-core';
+import { AdminAccountMapper } from '../../db/AdminAccountMapper.js';
 import { AuditLogMapper } from '../../db/AuditLogMapper.js';
+import { ClassMapper } from '../../db/ClassMapper.js';
 import { CreditDeductionMapper } from '../../db/CreditDeductionMapper.js';
 import { CreditDeductionOrderSliceMapper } from '../../db/CreditDeductionOrderSliceMapper.js';
 import { CreditDeductionProofMapper } from '../../db/CreditDeductionProofMapper.js';
@@ -15,13 +17,20 @@ import { MonitorProfileMapper } from '../../db/MonitorProfileMapper.js';
 import { StudentProfileMapper } from '../../db/StudentProfileMapper.js';
 import { TeacherSlotOccupancyMapper } from '../../db/TeacherSlotOccupancyMapper.js';
 import { TimeslotMapper } from '../../db/TimeslotMapper.js';
-import type { M4NotificationPort } from '../notification/notification.types.js';
+import type {
+  M4NotificationPort,
+  NotificationDispatchItem,
+  PreparedDispatchHandle,
+} from '../notification/notification.types.js';
 import { KeysetSyncHelper } from '../shared/KeysetSyncHelper.js';
 import { KeysetSyncPage, KeysetSyncQuery, KeysetSyncQuerySchema } from '../shared/keyset.types.js';
 import {
+  type AdminAccountPort,
   CreateCreditDeductionInput,
   CreateCreditDeductionSchema,
+  CreditDeductionDetailResult,
   CreditDeductionRecord,
+  CreditDeductionSliceDetailRecord,
   DeductionDetailEntry,
   DeductionPreviewResult,
   DeductionSourceTag,
@@ -37,10 +46,13 @@ export interface CreditDeductionServiceDeps {
   timeslotMapper?: TimeslotMapper;
   studentProfileMapper?: StudentProfileMapper;
   monitorProfileMapper?: MonitorProfileMapper;
+  adminAccountMapper?: AdminAccountMapper;
+  classMapper?: ClassMapper;
   teacherSlotOccupancyMapper?: TeacherSlotOccupancyMapper;
   entityStateLogMapper?: EntityStateLogMapper;
   auditLogMapper?: AuditLogMapper;
   m4NotificationPort?: M4NotificationPort;
+  adminAccountPort?: AdminAccountPort;
   now?: () => number;
 }
 
@@ -56,10 +68,13 @@ export class CreditDeductionService {
   private readonly timeslotMapper: TimeslotMapper;
   private readonly studentProfileMapper: StudentProfileMapper;
   private readonly monitorProfileMapper: MonitorProfileMapper;
+  private readonly adminAccountMapper: AdminAccountMapper;
+  private readonly classMapper: ClassMapper;
   private readonly teacherSlotOccupancyMapper: TeacherSlotOccupancyMapper;
   private readonly entityStateLogMapper: EntityStateLogMapper;
   private readonly auditLogMapper: AuditLogMapper;
   private readonly m4NotificationPort?: M4NotificationPort;
+  private readonly adminAccountPort?: AdminAccountPort;
   private readonly now: () => number;
 
   constructor(deps: CreditDeductionServiceDeps = {}) {
@@ -71,11 +86,14 @@ export class CreditDeductionService {
     this.timeslotMapper = deps.timeslotMapper ?? new TimeslotMapper(deps.db);
     this.studentProfileMapper = deps.studentProfileMapper ?? new StudentProfileMapper(deps.db);
     this.monitorProfileMapper = deps.monitorProfileMapper ?? new MonitorProfileMapper(deps.db);
+    this.adminAccountMapper = deps.adminAccountMapper ?? new AdminAccountMapper(deps.db);
+    this.classMapper = deps.classMapper ?? new ClassMapper(deps.db);
     this.teacherSlotOccupancyMapper =
       deps.teacherSlotOccupancyMapper ?? new TeacherSlotOccupancyMapper(deps.db);
     this.entityStateLogMapper = deps.entityStateLogMapper ?? new EntityStateLogMapper(deps.db);
     this.auditLogMapper = deps.auditLogMapper ?? new AuditLogMapper(deps.db);
     this.m4NotificationPort = deps.m4NotificationPort;
+    this.adminAccountPort = deps.adminAccountPort;
     this.now = deps.now ?? (() => Date.now());
   }
 
@@ -87,8 +105,8 @@ export class CreditDeductionService {
   }
 
   /**
-   * Returns unscheduled 1v1 credit summary grouped by `(priceTierPoints, extraPrepFeePoints, holderAccountId)`
-   * and whether future scheduled lessons block deduction.
+   * Returns unscheduled 1v1 credit summary grouped by `(priceTierPoints, extraPrepFeePoints, holderAccountId)`,
+   * holder display names, admin-fallback flags, and the future scheduled lessons that block deduction.
    * Enforces monitor-student IDOR scoping (`AC-2B-05`).
    */
   async previewDeduction(
@@ -97,6 +115,11 @@ export class CreditDeductionService {
   ): Promise<DeductionPreviewResult> {
     if (actor.role !== 'MONITOR' && actor.role !== 'ADMIN') {
       throw new ApiError('Forbidden', 403, 'FORBIDDEN_STUDENT_ACCESS');
+    }
+
+    const student = await this.studentProfileMapper.findById(studentProfileId);
+    if (!student) {
+      throw new ApiError('Student profile not found', 404, 'STUDENT_NOT_FOUND');
     }
 
     if (actor.role === 'MONITOR') {
@@ -124,16 +147,57 @@ export class CreditDeductionService {
       }
     }
 
-    const [hasBlockingFutureSlots, groups] = await Promise.all([
-      this.timeslotMapper.hasFutureScheduledByStudent(studentProfileId),
-      this.timeslotMapper.listUnscheduledSummaryByStudent(studentProfileId),
+    const fromDateUtc8 = this.resolveUtc8Date();
+    const [blockingFutureSlots, rawGroups] = await Promise.all([
+      this.timeslotMapper.listFutureScheduledByStudent(student.id, fromDateUtc8),
+      this.timeslotMapper.listUnscheduledSummaryByStudent(student.id),
     ]);
+
+    const holderInfo = new Map<string, { displayName: string; hasMonitorProfile: boolean }>();
+    const distinctHolders = Array.from(new Set(rawGroups.map((g) => g.holderAccountId)));
+    await Promise.all(
+      distinctHolders.map(async (holderAccountId) => {
+        const monitorProfile = await this.monitorProfileMapper.findByAccountId(holderAccountId);
+        if (monitorProfile) {
+          holderInfo.set(holderAccountId, {
+            displayName: monitorProfile.displayName,
+            hasMonitorProfile: true,
+          });
+          return;
+        }
+        const adminProfile = await this.adminAccountMapper.findByAccountId(holderAccountId);
+        holderInfo.set(holderAccountId, {
+          displayName: adminProfile?.displayName ?? holderAccountId,
+          hasMonitorProfile: false,
+        });
+      })
+    );
+
+    const groups = rawGroups.map((group) => {
+      const info = holderInfo.get(group.holderAccountId);
+      return {
+        ...group,
+        holderDisplayName: info?.displayName ?? group.holderAccountId,
+        isOwnedByActor: group.holderAccountId === actor.accountId,
+        requiresAdminFallbackProof:
+          actor.role === 'ADMIN' &&
+          group.holderAccountId !== actor.accountId &&
+          (info?.hasMonitorProfile ?? false),
+      };
+    });
 
     return {
       studentProfileId,
-      hasBlockingFutureSlots,
+      studentCanonicalName: student.nickname,
+      hasBlockingFutureSlots: blockingFutureSlots.length > 0,
+      blockingFutureSlots,
       groups,
     };
+  }
+
+  private resolveUtc8Date(referenceMs?: number): string {
+    const shifted = new Date((referenceMs ?? this.now()) + 8 * 60 * 60 * 1000);
+    return shifted.toISOString().slice(0, 10);
   }
 
   /**
@@ -169,7 +233,21 @@ export class CreditDeductionService {
       );
     }
 
-    const isAdminFallback = actor.role === 'ADMIN' && hasOtherHolder;
+    // An admin fallback only applies to holders bound to a monitor profile; platform-held
+    // credits and the acting admin's own holdings do not require fallback proof.
+    const fallbackHolders = new Map<string, string>();
+    if (actor.role === 'ADMIN') {
+      for (const group of activeGroups) {
+        if (group.holderId === actor.accountId || fallbackHolders.has(group.holderId)) {
+          continue;
+        }
+        const holderMonitor = await this.monitorProfileMapper.findByAccountId(group.holderId);
+        if (holderMonitor) {
+          fallbackHolders.set(group.holderId, holderMonitor.displayName);
+        }
+      }
+    }
+    const isAdminFallback = fallbackHolders.size > 0;
     if (isAdminFallback && data.proofKeys.length < 1) {
       throw new ApiError(
         'Admin fallback deduction requires at least one proof attachment',
@@ -178,7 +256,9 @@ export class CreditDeductionService {
       );
     }
 
-    return this.runTx(async (client) => {
+    let preparedNotification: PreparedDispatchHandle | null = null;
+
+    const deduction = await this.runTx(async (client) => {
       const student = await this.studentProfileMapper.findByIdForUpdate(
         data.studentProfileId,
         client
@@ -198,7 +278,11 @@ export class CreditDeductionService {
         );
       }
 
-      const hasFuture = await this.timeslotMapper.hasFutureScheduledByStudent(student.id, client);
+      const hasFuture = await this.timeslotMapper.hasFutureScheduledByStudent(
+        student.id,
+        this.resolveUtc8Date(),
+        client
+      );
       if (hasFuture) {
         throw new ApiError(
           'Cannot deduct credits while future scheduled lessons exist',
@@ -320,8 +404,98 @@ export class CreditDeductionService {
         client
       );
 
+      if (isAdminFallback && this.m4NotificationPort?.isReady()) {
+        const notificationItems: NotificationDispatchItem[] = [];
+        for (const [holderAccountId, holderDisplayName] of fallbackHolders) {
+          notificationItems.push(
+            this.buildAdminFallbackNotification({
+              recipientAccountId: holderAccountId,
+              businessView: 'MONITOR',
+              holderDisplayName,
+              studentNickname: student.nickname,
+              deduction,
+              financeRemark: data.financeRemark,
+            })
+          );
+        }
+
+        if (actor.isPermanentMasterAdmin !== true && this.adminAccountPort) {
+          const masterAccountId =
+            await this.adminAccountPort.getPermanentMasterAdminAccountId(client);
+          if (masterAccountId && !fallbackHolders.has(masterAccountId)) {
+            notificationItems.push(
+              this.buildAdminFallbackNotification({
+                recipientAccountId: masterAccountId,
+                businessView: 'ADMIN',
+                holderDisplayName: Array.from(fallbackHolders.values()).join(', '),
+                studentNickname: student.nickname,
+                deduction,
+                financeRemark: data.financeRemark,
+              })
+            );
+          }
+        }
+
+        if (notificationItems.length > 0) {
+          preparedNotification = await this.m4NotificationPort.enqueueInTx(
+            client,
+            notificationItems
+          );
+        }
+      }
+
       return deduction;
     });
+
+    if (preparedNotification && this.m4NotificationPort) {
+      await this.m4NotificationPort.flushPostCommit(preparedNotification);
+    }
+
+    return deduction;
+  }
+
+  private buildAdminFallbackNotification(params: {
+    recipientAccountId: string;
+    businessView: 'MONITOR' | 'ADMIN';
+    holderDisplayName: string;
+    studentNickname: string;
+    deduction: CreditDeductionRecord;
+    financeRemark: string;
+  }): NotificationDispatchItem {
+    const {
+      recipientAccountId,
+      businessView,
+      holderDisplayName,
+      studentNickname,
+      deduction,
+      financeRemark,
+    } = params;
+    const isAdminCopy = businessView === 'ADMIN';
+    const title = isAdminCopy
+      ? 'Admin Fallback Credit Deduction Recorded'
+      : 'Admin Fallback Credit Deduction';
+    const summary = isAdminCopy
+      ? `Admin fallback deduction ${deduction.id} was recorded for student ${studentNickname}`
+      : `An administrator deducted credits you hold for student ${studentNickname}`;
+    const body = isAdminCopy
+      ? `Admin fallback deduction ${deduction.id} for student ${studentNickname} covered holder(s): ${holderDisplayName}. Lessons: ${deduction.totalLessons}, points: ${deduction.totalPoints}. Remark: ${financeRemark}`
+      : `An administrator performed an admin fallback deduction against credits held by ${holderDisplayName} for student ${studentNickname}. Deduction ${deduction.id}: ${deduction.totalLessons} lesson(s), ${deduction.totalPoints} point(s). Remark: ${financeRemark}`;
+    return {
+      recipientAccountId,
+      businessView,
+      controlledTag: 'REFUND_NOTICE',
+      cardSurface: 'WARNING_YELLOW',
+      titleZh: title,
+      titleEn: title,
+      summaryZh: summary,
+      summaryEn: summary,
+      bodyZh: body,
+      bodyEn: body,
+      targetEntityType: 'CREDIT_DEDUCTION',
+      targetEntityId: deduction.id,
+      dedupKey: `DEDUCTION_ADMIN_FALLBACK:${deduction.id}:${recipientAccountId}`,
+      sendEmail: true,
+    };
   }
 
   /**
@@ -448,6 +622,87 @@ export class CreditDeductionService {
   }
 
   /**
+   * Returns the full detail of a credit deduction (parent record, slices with holder names,
+   * proofs, student/class names) with existence-masking authorization.
+   * Denied access and missing records both return 404 `CREDIT_DEDUCTION_NOT_FOUND`.
+   */
+  async getDeductionDetail(
+    actor: OrderActorContext,
+    deductionId: string
+  ): Promise<CreditDeductionDetailResult> {
+    const detail = await this.creditDeductionMapper.findDetailById(deductionId);
+    if (!detail) {
+      throw new ApiError('Credit deduction not found', 404, 'CREDIT_DEDUCTION_NOT_FOUND');
+    }
+    const { deduction, operatorName } = detail;
+
+    const [slices, proofs] = await Promise.all([
+      this.creditDeductionMapper.listByDeductionIdDetailed(deductionId),
+      this.proofMapper.listByDeductionId(deductionId),
+    ]);
+
+    const authorized = await this.canViewDeduction(actor, deduction, slices);
+    if (!authorized) {
+      throw new ApiError('Credit deduction not found', 404, 'CREDIT_DEDUCTION_NOT_FOUND');
+    }
+
+    const [student, groupClass] = await Promise.all([
+      deduction.studentProfileId
+        ? this.studentProfileMapper.findById(deduction.studentProfileId)
+        : Promise.resolve(null),
+      deduction.classId ? this.classMapper.findById(deduction.classId) : Promise.resolve(null),
+    ]);
+
+    return {
+      deduction,
+      operatorName,
+      studentNickname: student?.nickname ?? '',
+      className: groupClass?.name ?? '',
+      slices,
+      proofs,
+    };
+  }
+
+  private async canViewDeduction(
+    actor: OrderActorContext,
+    deduction: CreditDeductionRecord,
+    slices: CreditDeductionSliceDetailRecord[]
+  ): Promise<boolean> {
+    if (actor.role === 'ADMIN') {
+      return true;
+    }
+
+    if (actor.role === 'MONITOR') {
+      if (
+        deduction.operatorAccountId === actor.accountId ||
+        slices.some((slice) => slice.holderAccountId === actor.accountId)
+      ) {
+        return true;
+      }
+      if (deduction.classId) {
+        const [monitorProfile, groupClass] = await Promise.all([
+          this.monitorProfileMapper.findByAccountId(actor.accountId),
+          this.classMapper.findById(deduction.classId),
+        ]);
+        if (monitorProfile && groupClass?.monitorProfileId === monitorProfile.id) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    if (actor.role === 'PARENT') {
+      if (deduction.deductionKind !== 'ONE_ON_ONE_MANUAL' || !deduction.studentProfileId) {
+        return false;
+      }
+      const student = await this.studentProfileMapper.findById(deduction.studentProfileId);
+      return student?.accountId === actor.accountId;
+    }
+
+    return false;
+  }
+
+  /**
    * Pattern D1 incremental keyset sync for credit deductions with role-based IDOR scoping.
    */
   async syncDeductions(
@@ -464,6 +719,7 @@ export class CreditDeductionService {
       deductionKind?: 'ONE_ON_ONE_MANUAL';
       parentAccountId?: string;
       holderAccountId?: string;
+      classMonitorProfileId?: string;
     } = {};
 
     if (actor.role === 'PARENT') {
@@ -471,6 +727,10 @@ export class CreditDeductionService {
       scopedFilter.parentAccountId = actor.accountId;
     } else if (actor.role === 'MONITOR') {
       scopedFilter.holderAccountId = actor.accountId;
+      const monitorProfile = await this.monitorProfileMapper.findByAccountId(actor.accountId);
+      if (monitorProfile) {
+        scopedFilter.classMonitorProfileId = monitorProfile.id;
+      }
     }
 
     const rowsPlusOne = await this.creditDeductionMapper.syncKeyset({

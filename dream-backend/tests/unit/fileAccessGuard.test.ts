@@ -2,10 +2,17 @@
 
 import { ApiError } from '@topeetop/shared-core';
 import {
+  ClassMapper,
   CourseOrderMapper,
   CourseOrderProofMapper,
   CourseOrderProofRecord,
   CourseOrderRecord,
+  CreditDeductionMapper,
+  CreditDeductionOrderSliceMapper,
+  CreditDeductionOrderSliceRecord,
+  CreditDeductionProofMapper,
+  CreditDeductionProofRecord,
+  CreditDeductionRecord,
   IdentityContextService,
   MonitorProfileMapper,
   RoleResolutionSnapshot,
@@ -461,5 +468,274 @@ describe('createDreamFileAccessGuard - course_order (order proofs)', () => {
       'acc_admin_1',
       'private/dream/orders/proofs/202612/10/other.webp'
     );
+  });
+});
+
+function makeDeduction(
+  overrides: Partial<CreditDeductionRecord> = {}
+): CreditDeductionRecord {
+  const now = new Date('2026-12-10T10:00:00.000Z');
+  return {
+    id: 'ded_00000001',
+    deductionKind: 'ONE_ON_ONE_MANUAL',
+    studentProfileId: 'stu_00000001',
+    classId: null,
+    sourceTag: null,
+    totalLessons: 2,
+    totalPoints: 200,
+    financeRemark: 'Offline WeChat refund',
+    detailJson: [],
+    operatorAccountId: 'acc_mon_operator',
+    isAdminFallback: true,
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  };
+}
+
+function makeDeductionSlice(
+  overrides: Partial<CreditDeductionOrderSliceRecord> = {}
+): CreditDeductionOrderSliceRecord {
+  return {
+    id: 's_000000001',
+    deductionId: 'ded_00000001',
+    orderId: 'ord_00000001',
+    holderAccountId: 'acc_mon_holder',
+    lessonCount: 2,
+    points: 200,
+    ...overrides,
+  };
+}
+
+function makeDeductionProof(objectKey: string): CreditDeductionProofRecord {
+  return {
+    id: 'pf_00000001',
+    deductionId: 'ded_00000001',
+    objectKey,
+    createdAt: new Date('2026-12-10T10:00:00.000Z'),
+  };
+}
+
+describe('createDreamFileAccessGuard - credit_deduction (refund proofs)', () => {
+  const validKey = 'private/dream/refunds/proofs/202612/10/proof.webp';
+
+  let mockIdentityService: jest.Mocked<IdentityContextService>;
+  let mockStudentProfileMapper: jest.Mocked<Pick<StudentProfileMapper, 'findById'>>;
+  let mockCreditDeductionMapper: jest.Mocked<Pick<CreditDeductionMapper, 'findById'>>;
+  let mockSliceMapper: jest.Mocked<
+    Pick<CreditDeductionOrderSliceMapper, 'listByDeductionId'>
+  >;
+  let mockProofMapper: jest.Mocked<
+    Pick<CreditDeductionProofMapper, 'listByDeductionId'>
+  >;
+  let mockClassMapper: jest.Mocked<Pick<ClassMapper, 'findById'>>;
+
+  beforeEach(() => {
+    mockIdentityService = {
+      resolveRolesFromCache: jest.fn(),
+    } as unknown as jest.Mocked<IdentityContextService>;
+    mockStudentProfileMapper = {
+      findById: jest.fn().mockResolvedValue({ accountId: 'acc_parent_owner' } as never),
+    };
+    mockCreditDeductionMapper = {
+      findById: jest.fn().mockResolvedValue(makeDeduction()),
+    };
+    mockSliceMapper = {
+      listByDeductionId: jest.fn().mockResolvedValue([makeDeductionSlice()]),
+    };
+    mockProofMapper = {
+      listByDeductionId: jest.fn().mockResolvedValue([makeDeductionProof(validKey)]),
+    };
+    mockClassMapper = {
+      findById: jest.fn().mockResolvedValue(null),
+    };
+  });
+
+  function buildGuard() {
+    return createDreamFileAccessGuard({
+      identityService: mockIdentityService,
+      studentProfileMapper: mockStudentProfileMapper as unknown as StudentProfileMapper,
+      monitorProfileMapper: {} as unknown as MonitorProfileMapper,
+      teacherProfileMapper: {} as unknown as TeacherProfileMapper,
+      courseOrderMapper: {} as unknown as CourseOrderMapper,
+      courseOrderProofMapper: {} as unknown as CourseOrderProofMapper,
+      timeslotMapper: {} as unknown as TimeslotMapper,
+      transferOrderMapper: {} as unknown as TransferOrderMapper,
+      creditDeductionMapper: mockCreditDeductionMapper as unknown as CreditDeductionMapper,
+      creditDeductionSliceMapper:
+        mockSliceMapper as unknown as CreditDeductionOrderSliceMapper,
+      creditDeductionProofMapper:
+        mockProofMapper as unknown as CreditDeductionProofMapper,
+      classMapper: mockClassMapper as unknown as ClassMapper,
+    });
+  }
+
+  async function expectCreditForbidden(
+    actorAccountId: string,
+    key = validKey,
+    resourceId = 'ded_00000001'
+  ): Promise<void> {
+    await expect(
+      buildGuard().assertCanRead({
+        actorAccountId,
+        resourceType: 'credit_deduction',
+        resourceId,
+        key,
+      })
+    ).rejects.toMatchObject<Partial<ApiError>>({
+      statusCode: 403,
+      errorCode: 'FORBIDDEN_FILE_ACCESS',
+    });
+  }
+
+  it('allows an admin when the key belongs to the deduction', async () => {
+    mockIdentityService.resolveRolesFromCache.mockResolvedValueOnce(
+      makeSnapshot('acc_admin_1', ['admin'])
+    );
+
+    await expect(
+      buildGuard().assertCanRead({
+        actorAccountId: 'acc_admin_1',
+        resourceType: 'credit_deduction',
+        resourceId: 'ded_00000001',
+        key: validKey,
+      })
+    ).resolves.toBeUndefined();
+  });
+
+  it('allows the owning parent for a 1v1 deduction', async () => {
+    mockIdentityService.resolveRolesFromCache.mockResolvedValueOnce(
+      makeSnapshot('acc_parent_owner', ['parent'])
+    );
+
+    await expect(
+      buildGuard().assertCanRead({
+        actorAccountId: 'acc_parent_owner',
+        resourceType: 'credit_deduction',
+        resourceId: 'ded_00000001',
+        key: validKey,
+      })
+    ).resolves.toBeUndefined();
+  });
+
+  it('blocks a different parent', async () => {
+    mockIdentityService.resolveRolesFromCache.mockResolvedValueOnce(
+      makeSnapshot('acc_parent_other', ['parent'])
+    );
+
+    await expectCreditForbidden('acc_parent_other');
+  });
+
+  it('blocks a parent for a group-dissolve deduction', async () => {
+    mockCreditDeductionMapper.findById.mockResolvedValueOnce(
+      makeDeduction({
+        deductionKind: 'GROUP_CLASS_DISSOLVE',
+        studentProfileId: 'stu000000001',
+        classId: 'cls000000001',
+      })
+    );
+    mockIdentityService.resolveRolesFromCache.mockResolvedValueOnce(
+      makeSnapshot('acc_parent_owner', ['parent'])
+    );
+
+    await expectCreditForbidden('acc_parent_owner');
+  });
+
+  it('allows the deduction operator monitor', async () => {
+    mockIdentityService.resolveRolesFromCache.mockResolvedValueOnce(
+      makeSnapshot('acc_mon_operator', ['monitor'])
+    );
+
+    await expect(
+      buildGuard().assertCanRead({
+        actorAccountId: 'acc_mon_operator',
+        resourceType: 'credit_deduction',
+        resourceId: 'ded_00000001',
+        key: validKey,
+      })
+    ).resolves.toBeUndefined();
+  });
+
+  it('allows a slice-holder monitor', async () => {
+    mockCreditDeductionMapper.findById.mockResolvedValueOnce(
+      makeDeduction({ operatorAccountId: 'acc_admin_1' })
+    );
+    mockIdentityService.resolveRolesFromCache.mockResolvedValueOnce(
+      makeSnapshot('acc_mon_holder', ['monitor'])
+    );
+
+    await expect(
+      buildGuard().assertCanRead({
+        actorAccountId: 'acc_mon_holder',
+        resourceType: 'credit_deduction',
+        resourceId: 'ded_00000001',
+        key: validKey,
+      })
+    ).resolves.toBeUndefined();
+  });
+
+  it('allows the monitor who currently owns the dissolved class', async () => {
+    mockCreditDeductionMapper.findById.mockResolvedValueOnce(
+      makeDeduction({
+        deductionKind: 'GROUP_CLASS_DISSOLVE',
+        studentProfileId: null,
+        classId: 'cls000000001',
+        operatorAccountId: 'acc_admin_1',
+      })
+    );
+    mockSliceMapper.listByDeductionId.mockResolvedValueOnce([
+      makeDeductionSlice({ holderAccountId: 'acc_mon_other_holder' }),
+    ]);
+    mockClassMapper.findById.mockResolvedValueOnce({
+      monitorProfileId: 'mon_1',
+    } as never);
+    mockIdentityService.resolveRolesFromCache.mockResolvedValueOnce(
+      makeSnapshot('acc_mon_class_owner', ['monitor'])
+    );
+
+    await expect(
+      buildGuard().assertCanRead({
+        actorAccountId: 'acc_mon_class_owner',
+        resourceType: 'credit_deduction',
+        resourceId: 'ded_00000001',
+        key: validKey,
+      })
+    ).resolves.toBeUndefined();
+    expect(mockClassMapper.findById).toHaveBeenCalledWith('cls000000001');
+  });
+
+  it('blocks an unrelated monitor', async () => {
+    mockCreditDeductionMapper.findById.mockResolvedValueOnce(
+      makeDeduction({ operatorAccountId: 'acc_admin_1' })
+    );
+    mockIdentityService.resolveRolesFromCache.mockResolvedValueOnce(
+      makeSnapshot('acc_mon_unrelated', ['monitor'])
+    );
+
+    await expectCreditForbidden('acc_mon_unrelated');
+  });
+
+  it('blocks a key outside private/dream/refunds/proofs/', async () => {
+    await expectCreditForbidden(
+      'acc_admin_1',
+      'private/dream/orders/proofs/202612/10/wrong-prefix.webp'
+    );
+  });
+
+  it('blocks a key that does not belong to the deduction', async () => {
+    mockProofMapper.listByDeductionId.mockResolvedValueOnce([
+      makeDeductionProof('private/dream/refunds/proofs/202612/10/other.webp'),
+    ]);
+    mockIdentityService.resolveRolesFromCache.mockResolvedValueOnce(
+      makeSnapshot('acc_admin_1', ['admin'])
+    );
+
+    await expectCreditForbidden('acc_admin_1');
+  });
+
+  it('blocks a missing deduction', async () => {
+    mockCreditDeductionMapper.findById.mockResolvedValueOnce(null);
+
+    await expectCreditForbidden('acc_admin_1', validKey, 'ded_missing_1');
   });
 });

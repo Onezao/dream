@@ -147,6 +147,8 @@ export interface ParentAssetsAndBillsDto {
     reasonCode: string;
     orderId: string | null;
     tsId: string | null;
+    totalPoints: number;
+    financeRemark: string;
     createdAt: string;
   }>;
   nextCursor: { cursorTs: string; cursorId: string } | null;

@@ -287,7 +287,10 @@ export class OrdersController {
       });
       return reply.status(200).send({
         data: {
-          items: items.map(sanitizeOrderForParent),
+          items: items.map((item) => ({
+            ...sanitizeOrderForParent(item),
+            hasDeduction: Boolean(item.hasDeduction),
+          })),
           limit,
           offset,
         },
@@ -309,7 +312,10 @@ export class OrdersController {
       );
       return reply.status(200).send({
         data: {
-          items,
+          items: items.map((item) => ({
+            ...item,
+            hasDeduction: Boolean(item.hasDeduction),
+          })),
           limit,
           offset,
         },
@@ -327,7 +333,10 @@ export class OrdersController {
 
     return reply.status(200).send({
       data: {
-        items,
+        items: items.map((item) => ({
+          ...item,
+          hasDeduction: Boolean(item.hasDeduction),
+        })),
         limit,
         offset,
       },
@@ -364,7 +373,7 @@ export class OrdersController {
         this.courseOrderProofMapper.listByOrderId(id),
         this.timeslotMapper.listByOrderId(id),
         this.entityStateLogMapper.listByEntity('COURSE_ORDER', id),
-        this.deductionSliceMapper.listByOrderId(id),
+        this.deductionSliceMapper.listDetailedByOrderId(id),
         this.teacherSlotOccupancyMapper.listActiveHoldsByOrderId(id),
         this.monitorProfileMapper.findByAccountId(order.holderAccountId),
       ]);
@@ -529,6 +538,13 @@ export class OrdersController {
       },
       actor
     );
+    return reply.status(200).send({ data });
+  };
+
+  getDeductionDetail = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    const actor = this.buildActor(request);
+    const { id } = request.params as { id: string };
+    const data = await this.creditDeductionService.getDeductionDetail(actor, id);
     return reply.status(200).send({ data });
   };
 }

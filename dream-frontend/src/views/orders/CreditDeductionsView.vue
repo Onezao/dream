@@ -2,6 +2,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { useRoute, useRouter } from 'vue-router';
 import { useAuthStore } from '../../stores/auth';
 import {
   DreamBottomSheet,
@@ -18,23 +19,37 @@ import {
 import { parseApiFormError } from '../../utils/apiError';
 import {
   createDeduction,
+  getDeductionDetail,
   previewDeduction,
   syncDeductions,
+  type BlockingFutureSlotDto,
+  type CreditDeductionDetailDto,
   type CreditDeductionDto,
   type DeductionPreviewDto,
+  type DeductionTypeFilter,
   type UnscheduledTimeslotGroupDto,
 } from '../../api/orders';
 import {
   getPresignedUploadUrl,
+  getPrivateReadUrl,
   uploadFileToPresignedUrl,
   type AllowedFileContentType,
 } from '../../api/file';
 import { MAX_PROOF_FILES, prepareProofUploadFile } from '../../utils/proofUpload';
 import {
   canOperateDeductionGroup,
+  collectDeductionHolderOptions,
   deductionGroupKey,
   fillPermittedGroupCounts,
+  isValidDeductionRemark,
+  matchesDeductionHolder,
+  matchesDeductionKeyword,
+  matchesDeductionType,
+  parseConfirmTotalLessons,
   resetAllGroupCounts,
+  sortDeductionsDesc,
+  summarizeDeductionDetailByHolder,
+  validateDeductionPreConfirm,
 } from '../../utils/creditDeduction';
 import {
   listAdminStudents,
@@ -47,9 +62,14 @@ import { listAdminMonitors, type MonitorProfileDto } from '../../api/staff';
 
 const { t } = useI18n();
 const authStore = useAuthStore();
+const route = useRoute();
+const router = useRouter();
 
 const isStaff = computed(() => authStore.hasAnyRole(['admin', 'monitor']));
 const isAdmin = computed(() => authStore.hasAnyRole(['admin']));
+const currentAccountId = computed(
+  () => authStore.userInfo?.id ?? authStore.dreamContext?.accountId ?? ''
+);
 
 const isOffline = ref(typeof navigator !== 'undefined' ? !navigator.onLine : false);
 function syncOnlineStatus(): void {
@@ -66,7 +86,8 @@ const monitors = ref<MonitorProfileDto[]>([]);
 
 const searchKeyword = ref('');
 const timeRangeFilter = ref<'30d' | '90d' | 'all'>('30d');
-const typeFilter = ref<'ALL' | 'ONE_ON_ONE_MANUAL' | 'GROUP_CLASS_DISSOLVE'>('ALL');
+const typeFilter = ref<DeductionTypeFilter>('ALL');
+const holderFilter = ref<string>('ALL');
 
 const timeRangeOptions = computed<DreamFilterOption[]>(() => [
   { value: '30d', label: t('deductions.range30d') },
@@ -78,7 +99,24 @@ const typeFilterOptions = computed<DreamFilterOption[]>(() => [
   { value: 'ALL', label: t('deductions.filterAll') },
   { value: 'ONE_ON_ONE_MANUAL', label: t('deductions.filterManual') },
   { value: 'GROUP_CLASS_DISSOLVE', label: t('deductions.filterGroupDissolve') },
+  { value: 'ADMIN_FALLBACK', label: t('deductions.filterAdminFallback') },
 ]);
+
+const holderFilterOptions = computed<DreamSelectOption[]>(() =>
+  collectDeductionHolderOptions(records.value, {
+    isAdmin: isAdmin.value,
+    allLabel: t('deductions.holderFilterAll'),
+    mineLabel: t('deductions.holderFilterMine'),
+    resolveName: (accountId) => resolveHolderName(accountId),
+  })
+);
+
+watch(holderFilterOptions, (options) => {
+  if (holderFilter.value === 'ALL') return;
+  if (!options.some((option) => option.value === holderFilter.value)) {
+    holderFilter.value = 'ALL';
+  }
+});
 
 const studentNameMap = computed(() => {
   const map = new Map<string, string>();
@@ -133,6 +171,12 @@ function resolveHolderName(holderAccountId: string): string {
   return monitorAccountNameMap.value.get(holderAccountId) ?? t('orders.holderMonitor');
 }
 
+function sourceTagLabel(tag: string | null): string {
+  if (tag === 'DISSOLVE_REFUND') return t('deductions.sourceTagDissolveRefund');
+  if (tag === 'DISSOLVE_CARRYOVER') return t('deductions.sourceTagDissolveCarryover');
+  return tag ?? '';
+}
+
 function deductionCardVariant(item: CreditDeductionDto): DreamCardVariant {
   if (item.isAdminFallback) return 'amber';
   return 'neutral';
@@ -144,7 +188,6 @@ function formatDateTime(iso: string | null): string {
 }
 
 const filteredRecords = computed(() => {
-  const kw = searchKeyword.value.trim().toLowerCase();
   const nowMs = Date.now();
   const rangeMs =
     timeRangeFilter.value === '30d'
@@ -160,22 +203,16 @@ const filteredRecords = computed(() => {
         return false;
       }
     }
-    if (typeFilter.value === 'ONE_ON_ONE_MANUAL' && item.deductionKind !== 'ONE_ON_ONE_MANUAL') {
+    if (!matchesDeductionType(item, typeFilter.value)) {
       return false;
     }
     if (
-      typeFilter.value === 'GROUP_CLASS_DISSOLVE' &&
-      item.deductionKind !== 'GROUP_CLASS_DISSOLVE'
+      isAdmin.value &&
+      !matchesDeductionHolder(item, holderFilter.value, currentAccountId.value)
     ) {
       return false;
     }
-    if (!kw) return true;
-    const subjectName = resolveSubjectName(item).toLowerCase();
-    return (
-      subjectName.includes(kw) ||
-      item.financeRemark.toLowerCase().includes(kw) ||
-      item.id.toLowerCase().includes(kw)
-    );
+    return matchesDeductionKeyword(item, resolveSubjectName(item), searchKeyword.value);
   });
 });
 
@@ -183,6 +220,7 @@ function resetFilters(): void {
   searchKeyword.value = '';
   timeRangeFilter.value = 'all';
   typeFilter.value = 'ALL';
+  holderFilter.value = 'ALL';
 }
 
 async function fetchDeductions(): Promise<void> {
@@ -190,7 +228,7 @@ async function fetchDeductions(): Promise<void> {
   pageError.value = '';
   try {
     const page = await syncDeductions({ limit: 100 });
-    records.value = page.items;
+    records.value = sortDeductionsDesc(page.items);
     serverTime.value = page.serverTime;
   } catch (err) {
     pageError.value = parseApiFormError(err).summary;
@@ -219,7 +257,18 @@ onMounted(async () => {
   window.addEventListener('online', syncOnlineStatus);
   window.addEventListener('offline', syncOnlineStatus);
   await Promise.all([fetchDeductions(), fetchReferenceData()]);
+  openCreateSheetFromRoute();
 });
+
+/**
+ * 路由 query `studentProfileId`：参考数据加载完成后自动打开创建抽屉并预览该学员。
+ */
+function openCreateSheetFromRoute(): void {
+  const queryStudentId =
+    typeof route.query.studentProfileId === 'string' ? route.query.studentProfileId : '';
+  if (!queryStudentId) return;
+  openCreateSheet(queryStudentId);
+}
 
 onUnmounted(() => {
   window.removeEventListener('online', syncOnlineStatus);
@@ -229,10 +278,135 @@ onUnmounted(() => {
 // Detail BottomSheet
 const showDetailSheet = ref(false);
 const detailTarget = ref<CreditDeductionDto | null>(null);
+const detailData = ref<CreditDeductionDetailDto | null>(null);
+const detailLoading = ref(false);
+const detailError = ref('');
+
+interface ProofPreviewState {
+  url: string;
+  loading: boolean;
+  error: boolean;
+}
+
+const proofPreviewStates = ref<Record<string, ProofPreviewState>>({});
+const showProofModal = ref(false);
+const previewProofKey = ref('');
+
+function isPdfObjectKey(key: string): boolean {
+  return key.trim().toLowerCase().endsWith('.pdf');
+}
+
+function ensureProofPreviewState(key: string): ProofPreviewState {
+  const existing = proofPreviewStates.value[key];
+  if (existing) return existing;
+  const created: ProofPreviewState = { url: '', loading: false, error: false };
+  proofPreviewStates.value[key] = created;
+  return created;
+}
+
+function proofPreviewUrl(key: string): string {
+  return proofPreviewStates.value[key]?.url ?? '';
+}
+
+function proofPreviewError(key: string): boolean {
+  return proofPreviewStates.value[key]?.error === true;
+}
+
+function proofPreviewLoading(key: string): boolean {
+  return proofPreviewStates.value[key]?.loading === true;
+}
+
+function markProofPreviewError(key: string): void {
+  const state = ensureProofPreviewState(key);
+  state.url = '';
+  state.error = true;
+}
+
+async function loadProofPreview(key: string): Promise<void> {
+  const deductionId = detailData.value?.deduction.id ?? detailTarget.value?.id;
+  if (!key || !deductionId) return;
+  const state = ensureProofPreviewState(key);
+  state.loading = true;
+  state.error = false;
+  try {
+    const res = await getPrivateReadUrl({
+      key,
+      resourceType: 'credit_deduction',
+      resourceId: deductionId,
+    });
+    state.url = res.readUrl;
+  } catch {
+    state.url = '';
+    state.error = true;
+  } finally {
+    state.loading = false;
+  }
+}
+
+async function loadProofPreviews(): Promise<void> {
+  const proofs = detailData.value?.proofs ?? [];
+  proofPreviewStates.value = {};
+  await Promise.all(proofs.map((proof) => loadProofPreview(proof.objectKey)));
+}
+
+async function loadDeductionDetail(id: string): Promise<void> {
+  detailLoading.value = true;
+  detailError.value = '';
+  try {
+    const response = await getDeductionDetail(id);
+    if (detailTarget.value?.id !== id) return;
+    detailData.value = response;
+    await loadProofPreviews();
+  } catch {
+    if (detailTarget.value?.id !== id) return;
+    detailData.value = null;
+    detailError.value = t('deductions.detailLoadFailed');
+  } finally {
+    if (detailTarget.value?.id === id) {
+      detailLoading.value = false;
+    }
+  }
+}
 
 function openDetailSheet(item: CreditDeductionDto): void {
   detailTarget.value = item;
+  detailData.value = null;
+  detailError.value = '';
+  proofPreviewStates.value = {};
+  showProofModal.value = false;
+  previewProofKey.value = '';
   showDetailSheet.value = true;
+  void loadDeductionDetail(item.id);
+}
+
+function openProofPreview(objectKey: string): void {
+  previewProofKey.value = objectKey;
+  showProofModal.value = true;
+  if (!proofPreviewStates.value[objectKey]?.url && !proofPreviewStates.value[objectKey]?.loading) {
+    void loadProofPreview(objectKey);
+  }
+}
+
+const previewProofState = computed(() =>
+  previewProofKey.value ? proofPreviewStates.value[previewProofKey.value] : undefined
+);
+const previewProofUrl = computed(() =>
+  previewProofKey.value ? proofPreviewUrl(previewProofKey.value) : ''
+);
+const previewProofIsPdf = computed(() =>
+  previewProofKey.value ? isPdfObjectKey(previewProofKey.value) : false
+);
+
+function openProofPdfInNewWindow(): void {
+  const url = previewProofUrl.value;
+  if (!url || typeof window === 'undefined') return;
+  window.open(url, '_blank', 'noopener,noreferrer');
+}
+
+async function retryPreviewProof(): Promise<void> {
+  if (previewProofKey.value) {
+    await loadProofPreview(previewProofKey.value);
+  }
 }
 
 // Create Deduction BottomSheet + Step-2 Blind Confirmation Modal
@@ -248,7 +422,7 @@ const previewData = ref<DeductionPreviewDto | null>(null);
 const groupCounts = ref<Record<string, number>>({});
 const financeRemark = ref('');
 const confirmNickname = ref('');
-const confirmTotalLessons = ref(1);
+const confirmTotalLessons = ref('');
 const uploadedProofKeys = ref<string[]>([]);
 const proofUploading = ref(false);
 const proofUploadProgress = ref(0);
@@ -265,8 +439,16 @@ function groupKey(g: {
 function canOperateGroup(g: Pick<UnscheduledTimeslotGroupDto, 'holderAccountId'>): boolean {
   return canOperateDeductionGroup(g, {
     isAdmin: isAdmin.value,
-    currentAccountId: authStore.userInfo?.id,
+    currentAccountId: currentAccountId.value,
   });
+}
+
+/**
+ * 非本人持资分组对班长置灰锁定；管理员可代为清退（走兜底凭证）。
+ */
+function isGroupLocked(g: UnscheduledTimeslotGroupDto): boolean {
+  if (isAdmin.value) return false;
+  return !g.isOwnedByActor;
 }
 
 const holderGroupedPreview = computed(() => {
@@ -279,7 +461,7 @@ const holderGroupedPreview = computed(() => {
     } else {
       map.set(g.holderAccountId, {
         holderAccountId: g.holderAccountId,
-        holderName: resolveHolderName(g.holderAccountId),
+        holderName: g.holderDisplayName || resolveHolderName(g.holderAccountId),
         groups: [g],
       });
     }
@@ -294,16 +476,16 @@ const totalAvailableLessons = computed(() => {
 
 const totalSelectedLessons = computed(() => {
   if (!previewData.value) return 0;
-  return previewData.value.groups.reduce((sum, g) => {
-    const count = Number(groupCounts.value[groupKey(g)] ?? 0);
-    return sum + Math.max(0, Math.min(g.lessonCount, count));
-  }, 0);
+  return previewData.value.groups.reduce(
+    (sum, g) => sum + clampGroupCount(g),
+    0
+  );
 });
 
 const totalSelectedPoints = computed(() => {
   if (!previewData.value) return 0;
   return previewData.value.groups.reduce((sum, g) => {
-    const count = Math.max(0, Math.min(g.lessonCount, Number(groupCounts.value[groupKey(g)] ?? 0)));
+    const count = clampGroupCount(g);
     const unit = (g.priceTierPoints ?? 0) + g.extraPrepFeePoints;
     return sum + count * unit;
   }, 0);
@@ -313,12 +495,86 @@ const remainingLessonsAfterDeduct = computed(() =>
   Math.max(0, totalAvailableLessons.value - totalSelectedLessons.value)
 );
 
+interface SelectedGroupRow {
+  group: UnscheduledTimeslotGroupDto;
+  lessonCount: number;
+  holderName: string;
+}
+
+function clampGroupCount(g: UnscheduledTimeslotGroupDto): number {
+  const count = Number(groupCounts.value[groupKey(g)] ?? 0);
+  if (!Number.isFinite(count)) return 0;
+  return Math.max(0, Math.min(g.lessonCount, Math.floor(count)));
+}
+
+const selectedGroupRows = computed<SelectedGroupRow[]>(() => {
+  if (!previewData.value) return [];
+  return previewData.value.groups
+    .map((group) => ({
+      group,
+      lessonCount: clampGroupCount(group),
+      holderName: group.holderDisplayName || resolveHolderName(group.holderAccountId),
+    }))
+    .filter((row) => row.lessonCount > 0);
+});
+
+const selectedRequiresFallbackProof = computed(() =>
+  selectedGroupRows.value.some((row) => row.group.requiresAdminFallbackProof)
+);
+
+const blockingFutureSlots = computed<BlockingFutureSlotDto[]>(
+  () => previewData.value?.blockingFutureSlots ?? []
+);
+
+const financeRemarkTooLong = computed(
+  () => financeRemark.value.trim().length > 200
+);
+
+const financeRemarkDisplayError = computed(() => {
+  if (createFieldErrors.value.financeRemark) return createFieldErrors.value.financeRemark;
+  if (financeRemarkTooLong.value) return t('deductions.financeRemarkTooLong');
+  return '';
+});
+
+const canProceedToBlindConfirm = computed(
+  () =>
+    Boolean(previewData.value) &&
+    previewData.value?.hasBlockingFutureSlots !== true &&
+    selectedGroupRows.value.length > 0 &&
+    totalSelectedLessons.value > 0 &&
+    !isOffline.value &&
+    isValidDeductionRemark(financeRemark.value)
+);
+
+function formatBlockingSlot(slot: BlockingFutureSlotDto): string {
+  const monthDay = slot.lessonDate ? slot.lessonDate.slice(5, 10) : '';
+  return `${monthDay} ${slot.startTime} · ${slot.teacherName} · ${slot.teacherMonitorName}`;
+}
+
+function goToCalendarForLeave(): void {
+  if (!selectedStudentId.value) return;
+  void router.push({
+    path: '/calendar',
+    query: { studentProfileId: selectedStudentId.value },
+  });
+}
+
+function clearGroupSelectionError(): void {
+  if (!createFieldErrors.value.groups) return;
+  const next = { ...createFieldErrors.value };
+  delete next.groups;
+  createFieldErrors.value = next;
+}
+
+watch(groupCounts, () => clearGroupSelectionError(), { deep: true });
+
 function stepGroupCount(g: UnscheduledTimeslotGroupDto, delta: number): void {
   if (!canOperateGroup(g)) return;
   const key = groupKey(g);
   const current = Number(groupCounts.value[key] ?? 0);
   const next = Math.max(0, Math.min(g.lessonCount, current + delta));
   groupCounts.value[key] = next;
+  clearGroupSelectionError();
 }
 
 function clearAllGroupCounts(): void {
@@ -328,7 +584,7 @@ function clearAllGroupCounts(): void {
     groupCounts.value,
     {
       isAdmin: isAdmin.value,
-      currentAccountId: authStore.userInfo?.id,
+      currentAccountId: currentAccountId.value,
     }
   );
 }
@@ -363,10 +619,11 @@ watch(selectedStudentId, (nextId, prevId) => {
   }
 });
 
-function openCreateSheet(): void {
+function openCreateSheet(prefillStudentId?: string): void {
   createModalError.value = '';
   blindConfirmError.value = '';
   createFieldErrors.value = {};
+  const prefill = typeof prefillStudentId === 'string' ? prefillStudentId : '';
   const defaultStudentId = studentOptions.value[0]?.value
     ? String(studentOptions.value[0].value)
     : '';
@@ -375,11 +632,12 @@ function openCreateSheet(): void {
   groupCounts.value = {};
   financeRemark.value = '';
   confirmNickname.value = '';
-  confirmTotalLessons.value = 1;
+  confirmTotalLessons.value = '';
   uploadedProofKeys.value = [];
   showCreateSheet.value = true;
-  if (defaultStudentId) {
-    selectedStudentId.value = defaultStudentId;
+  const studentId = prefill || defaultStudentId;
+  if (studentId) {
+    selectedStudentId.value = studentId;
   }
 }
 
@@ -424,23 +682,62 @@ function openBlindConfirmStep(): void {
   createModalError.value = '';
   blindConfirmError.value = '';
   createFieldErrors.value = {};
+  if (isOffline.value) {
+    createModalError.value = t('deductions.offlineUnavailableHint');
+    return;
+  }
+  const validation = validateDeductionPreConfirm({
+    financeRemark: financeRemark.value,
+    selectedGroups: selectedGroupRows.value.map((row) => ({
+      lessonCount: row.lessonCount,
+      requiresAdminFallbackProof: row.group.requiresAdminFallbackProof,
+    })),
+    proofKeyCount: uploadedProofKeys.value.length,
+  });
+  const errors: Record<string, string> = {};
+  if (!validation.hasSelection) {
+    errors.groups = t('deductions.noSelectionError');
+  }
+  if (!validation.remarkValid) {
+    errors.financeRemark = financeRemarkTooLong.value
+      ? t('deductions.financeRemarkTooLong')
+      : t('deductions.financeRemarkRequired');
+  }
+  if (!validation.proofValid) {
+    errors.proofKeys = t('deductions.proofRequiredError');
+  }
+  if (Object.keys(errors).length > 0) {
+    createFieldErrors.value = errors;
+    return;
+  }
   confirmNickname.value = '';
-  confirmTotalLessons.value = Math.max(1, totalSelectedLessons.value);
+  confirmTotalLessons.value = '';
   showBlindConfirmModal.value = true;
 }
 
 async function handleCreateDeduction(): Promise<void> {
   if (!previewData.value) return;
-  createSaving.value = true;
   blindConfirmError.value = '';
   createFieldErrors.value = {};
+  if (isOffline.value) {
+    blindConfirmError.value = t('deductions.offlineUnavailableHint');
+    return;
+  }
+  const parsedTotalLessons = parseConfirmTotalLessons(confirmTotalLessons.value);
+  if (parsedTotalLessons === null) {
+    createFieldErrors.value = {
+      confirmTotalLessons: t('deductions.confirmTotalLessonsInvalid'),
+    };
+    return;
+  }
+  createSaving.value = true;
   try {
     const groups = previewData.value.groups
       .map((g) => ({
         priceTierPoints: g.priceTierPoints ?? 0,
         extraPrepFeePoints: g.extraPrepFeePoints,
         holderId: g.holderAccountId,
-        lessonCount: Number(groupCounts.value[groupKey(g)] ?? 0),
+        lessonCount: clampGroupCount(g),
       }))
       .filter((g) => g.lessonCount > 0 && g.priceTierPoints > 0);
 
@@ -449,7 +746,7 @@ async function handleCreateDeduction(): Promise<void> {
       groups,
       financeRemark: financeRemark.value.trim(),
       confirmNickname: confirmNickname.value.trim(),
-      confirmTotalLessons: Number(confirmTotalLessons.value),
+      confirmTotalLessons: parsedTotalLessons,
       proofKeys: uploadedProofKeys.value,
     });
     showBlindConfirmModal.value = false;
@@ -483,7 +780,7 @@ async function handleCreateDeduction(): Promise<void> {
             variant="primary"
             size="sm"
             :disabled="isOffline"
-            @click="openCreateSheet"
+            @click="openCreateSheet()"
           >
             {{ t('deductions.newDeductionBtn') }}
           </DreamButton>
@@ -518,6 +815,15 @@ async function handleCreateDeduction(): Promise<void> {
           :options="timeRangeOptions"
           size="sm"
         />
+        <div v-if="isAdmin">
+          <DreamDrawerSelect
+            v-model="holderFilter"
+            variant="field"
+            :label="t('deductions.holderFilterLabel')"
+            :options="holderFilterOptions"
+            searchable
+          />
+        </div>
       </div>
 
       <div
@@ -537,7 +843,7 @@ async function handleCreateDeduction(): Promise<void> {
             {{ t('deductions.empty') }}
           </p>
           <DreamButton
-            v-if="searchKeyword || typeFilter !== 'ALL' || timeRangeFilter !== 'all'"
+            v-if="searchKeyword || typeFilter !== 'ALL' || timeRangeFilter !== 'all' || holderFilter !== 'ALL'"
             variant="secondary"
             size="sm"
             @click="resetFilters"
@@ -565,7 +871,14 @@ async function handleCreateDeduction(): Promise<void> {
                 <div class="min-w-0">
                   <div class="flex items-center gap-1.5 flex-wrap">
                     <span class="text-[14px] font-bold text-slate-900">
+                      <template v-if="item.deductionKind === 'GROUP_CLASS_DISSOLVE'">🏫 </template>
                       {{ resolveSubjectName(item) }}
+                    </span>
+                    <span
+                      v-if="item.deductionKind === 'GROUP_CLASS_DISSOLVE' && item.sourceTag"
+                      class="rounded-full bg-sky-100 px-2 py-0.5 text-[11px] font-semibold text-sky-900"
+                    >
+                      {{ sourceTagLabel(item.sourceTag) }}
                     </span>
                     <span
                       v-if="item.isAdminFallback"
@@ -587,12 +900,40 @@ async function handleCreateDeduction(): Promise<void> {
                   </p>
                 </div>
                 <div class="text-right shrink-0">
+                  <div
+                    v-if="item.deductionKind === 'GROUP_CLASS_DISSOLVE'"
+                    class="text-[11px] font-medium text-slate-600"
+                  >
+                    {{ t('deductions.groupDissolvePendingPointsLabel') }}
+                  </div>
                   <div class="text-[17px] font-bold text-slate-900">
                     {{ item.totalPoints }}
                     <span class="text-[12px] font-semibold text-slate-600">
                       {{ t('orders.pointsUnit') }}
                     </span>
                   </div>
+                </div>
+              </div>
+
+              <div
+                v-if="item.deductionKind === 'GROUP_CLASS_DISSOLVE'"
+                class="mt-2 space-y-1 rounded-xl bg-white px-3 py-2"
+              >
+                <div class="text-[11px] font-semibold text-slate-600">
+                  {{ t('deductions.groupDissolveBreakdownLabel') }}
+                </div>
+                <div
+                  v-for="holderRow in summarizeDeductionDetailByHolder(item.detailJson)"
+                  :key="holderRow.holderAccountId"
+                  class="flex items-center justify-between gap-2 text-[12px]"
+                >
+                  <span class="truncate font-medium text-slate-800">
+                    {{ resolveHolderName(holderRow.holderAccountId) }}
+                  </span>
+                  <span class="shrink-0 text-slate-700">
+                    {{ holderRow.lessonCount }} {{ t('orders.lessonsUnit') }} ·
+                    {{ holderRow.points }} {{ t('orders.pointsUnit') }}
+                  </span>
                 </div>
               </div>
 
@@ -642,6 +983,92 @@ async function handleCreateDeduction(): Promise<void> {
           <div class="font-semibold text-slate-700">{{ t('deductions.financeRemarkLabel') }}</div>
           <p class="text-slate-900">{{ detailTarget.financeRemark }}</p>
         </div>
+
+        <div
+          v-if="detailLoading"
+          class="py-3 text-center text-[12px] font-medium text-slate-600"
+        >
+          {{ t('common.loading') }}
+        </div>
+        <div
+          v-else-if="detailError"
+          class="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-[12px] font-medium text-slate-700"
+        >
+          {{ detailError }}
+        </div>
+        <template v-else-if="detailData">
+          <div class="rounded-xl border border-slate-200 bg-white p-3 space-y-2 text-[12px]">
+            <div class="font-semibold text-slate-700">
+              {{ t('deductions.slicesSectionTitle') }}
+            </div>
+            <div v-if="detailData.slices.length === 0" class="text-slate-500">—</div>
+            <div
+              v-for="slice in detailData.slices"
+              :key="slice.id"
+              class="flex items-start justify-between gap-2 rounded-lg bg-slate-50 px-2.5 py-2"
+            >
+              <div class="min-w-0">
+                <div class="truncate text-[12px] font-semibold text-slate-900">
+                  {{ slice.orderId }}
+                </div>
+                <div class="text-[12px] text-slate-600">
+                  {{ slice.holderDisplayName || resolveHolderName(slice.holderAccountId) }}
+                </div>
+              </div>
+              <div class="shrink-0 text-right text-[12px] font-medium text-slate-700">
+                {{ slice.lessonCount }} {{ t('orders.lessonsUnit') }} ·
+                {{ slice.points }} {{ t('orders.pointsUnit') }}
+              </div>
+            </div>
+          </div>
+
+          <div class="rounded-xl border border-slate-200 bg-white p-3 space-y-2 text-[12px]">
+            <div class="font-semibold text-slate-700">
+              {{ t('deductions.proofsSectionTitle') }}
+            </div>
+            <div v-if="detailData.proofs.length === 0" class="text-slate-500">
+              {{ t('deductions.noProofsLabel') }}
+            </div>
+            <div v-else class="grid grid-cols-3 gap-2">
+              <button
+                v-for="proof in detailData.proofs"
+                :key="proof.id"
+                type="button"
+                class="relative aspect-square w-full overflow-hidden rounded-xl border border-slate-200 bg-slate-50 transition hover:border-indigo-300 focus:outline-none focus:ring-2 focus:ring-indigo-300"
+                @click="openProofPreview(proof.objectKey)"
+              >
+                <template v-if="isPdfObjectKey(proof.objectKey)">
+                  <span class="flex h-full w-full flex-col items-center justify-center gap-1 text-slate-600">
+                    <span class="text-[11px] font-bold">{{ t('orders.proofPdfLabel') }}</span>
+                  </span>
+                </template>
+                <img
+                  v-else-if="proofPreviewUrl(proof.objectKey)"
+                  :src="proofPreviewUrl(proof.objectKey)"
+                  :alt="t('orders.proofImageAlt')"
+                  class="h-full w-full object-cover"
+                  @error="markProofPreviewError(proof.objectKey)"
+                />
+                <span
+                  v-else-if="proofPreviewError(proof.objectKey)"
+                  class="flex h-full w-full items-center justify-center px-1.5 text-center text-[11px] font-semibold text-rose-700"
+                >
+                  {{ t('orders.proofPreviewFailed') }}
+                </span>
+                <span
+                  v-else
+                  class="flex h-full w-full items-center justify-center text-[11px] font-semibold text-slate-600"
+                >
+                  {{
+                    proofPreviewLoading(proof.objectKey)
+                      ? t('common.loading')
+                      : t('orders.proofPreviewTitle')
+                  }}
+                </span>
+              </button>
+            </div>
+          </div>
+        </template>
       </div>
 
       <template #footer>
@@ -652,6 +1079,55 @@ async function handleCreateDeduction(): Promise<void> {
         </div>
       </template>
     </DreamBottomSheet>
+
+    <!-- Private Proof Preview Modal -->
+    <DreamModal
+      v-model:visible="showProofModal"
+      :title="t('orders.proofPreviewTitle')"
+    >
+      <div class="space-y-3">
+        <div
+          v-if="previewProofState?.loading"
+          class="py-10 text-center text-[13px] font-medium text-slate-600"
+        >
+          {{ t('common.loading') }}
+        </div>
+        <div
+          v-else-if="previewProofState?.error"
+          class="space-y-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-3 text-center"
+        >
+          <p class="text-[13px] font-medium text-rose-700">
+            {{ t('orders.proofPreviewFailed') }}
+          </p>
+          <DreamButton variant="secondary" size="sm" @click="retryPreviewProof">
+            {{ t('common.retry') }}
+          </DreamButton>
+        </div>
+        <img
+          v-else-if="previewProofUrl && !previewProofIsPdf"
+          :src="previewProofUrl"
+          :alt="t('orders.proofImageAlt')"
+          class="w-full rounded-xl border border-slate-200 bg-white object-contain"
+          @error="markProofPreviewError(previewProofKey)"
+        />
+        <div
+          v-else-if="previewProofUrl && previewProofIsPdf"
+          class="space-y-3 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-6 text-center"
+        >
+          <p class="text-[13px] font-semibold text-slate-700">
+            {{ t('orders.proofPdfLabel') }}
+          </p>
+          <DreamButton variant="secondary" block @click="openProofPdfInNewWindow">
+            {{ t('orders.proofOpenPdfBtn') }}
+          </DreamButton>
+        </div>
+      </div>
+      <template #footer>
+        <DreamButton variant="secondary" block @click="showProofModal = false">
+          {{ t('common.close') }}
+        </DreamButton>
+      </template>
+    </DreamModal>
 
     <!-- Create Deduction BottomSheet -->
     <DreamBottomSheet
@@ -677,10 +1153,29 @@ async function handleCreateDeduction(): Promise<void> {
         </div>
 
         <div
-          v-if="previewData?.hasBlockingFutureSlots"
-          class="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2.5 text-[12px] font-medium text-rose-700"
+          v-if="previewData && previewData.hasBlockingFutureSlots"
+          class="space-y-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2.5 text-[12px] font-medium text-rose-700"
         >
-          {{ t('deductions.blockingAlert') }}
+          <p>{{ t('deductions.blockingAlert') }}</p>
+          <div class="space-y-1">
+            <div class="text-[11px] font-bold">{{ t('deductions.blockingListTitle') }}</div>
+            <div
+              v-for="slot in blockingFutureSlots"
+              :key="slot.timeslotId"
+              class="rounded-lg bg-white px-2.5 py-1.5 text-[12px] font-semibold text-rose-800"
+            >
+              {{ formatBlockingSlot(slot) }}
+            </div>
+          </div>
+          <DreamButton variant="secondary" size="sm" @click="goToCalendarForLeave">
+            {{ t('deductions.goCalendarLeaveBtn') }}
+          </DreamButton>
+        </div>
+        <div
+          v-else-if="previewData && previewData.groups.length === 0"
+          class="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-[12px] font-medium text-slate-700"
+        >
+          {{ t('deductions.emptyUnscheduledAssets') }}
         </div>
 
         <div v-if="previewData && previewData.groups.length > 0" class="space-y-3">
@@ -698,6 +1193,13 @@ async function handleCreateDeduction(): Promise<void> {
             </div>
           </div>
 
+          <p
+            v-if="createFieldErrors.groups"
+            class="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[12px] font-medium text-rose-700"
+          >
+            {{ createFieldErrors.groups }}
+          </p>
+
           <div
             v-for="holderGroup in holderGroupedPreview"
             :key="holderGroup.holderAccountId"
@@ -710,7 +1212,12 @@ async function handleCreateDeduction(): Promise<void> {
             <div
               v-for="g in holderGroup.groups"
               :key="groupKey(g)"
-              class="flex items-center justify-between gap-3 rounded-xl bg-white px-3 py-2.5 border border-slate-200/80"
+              :class="[
+                'flex items-center justify-between gap-3 rounded-xl bg-white px-3 py-2.5 border border-slate-200/80',
+                isGroupLocked(g)
+                  ? 'opacity-60 bg-slate-100 border-dashed border-slate-300'
+                  : '',
+              ]"
             >
               <div class="text-[12px]">
                 <div class="font-semibold text-slate-900">
@@ -720,12 +1227,28 @@ async function handleCreateDeduction(): Promise<void> {
                 <div class="text-slate-600">
                   {{ g.lessonCount }} {{ t('orders.lessonsUnit') }} · {{ holderGroup.holderName }}
                 </div>
+                <div
+                  v-if="isGroupLocked(g)"
+                  class="mt-1 text-[11px] font-semibold text-slate-600"
+                >
+                  {{
+                    t('deductions.holderLockNotice', {
+                      holder: g.holderDisplayName || holderGroup.holderName,
+                    })
+                  }}
+                </div>
+                <div
+                  v-else-if="g.requiresAdminFallbackProof"
+                  class="mt-1 text-[11px] font-semibold text-amber-800"
+                >
+                  {{ t('deductions.fallbackProofRequiredHint') }}
+                </div>
               </div>
 
               <div class="flex items-center gap-1.5">
                 <button
                   type="button"
-                  :disabled="!canOperateGroup(g)"
+                  :disabled="isGroupLocked(g)"
                   class="grid h-8 w-8 place-items-center rounded-lg border border-slate-300 bg-white text-[14px] font-bold text-slate-800 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
                   @click="stepGroupCount(g, -1)"
                 >
@@ -735,13 +1258,13 @@ async function handleCreateDeduction(): Promise<void> {
                   <DreamFormInput
                     v-model="groupCounts[groupKey(g)]"
                     type="number"
-                    :disabled="!canOperateGroup(g)"
+                    :disabled="isGroupLocked(g)"
                     :placeholder="t('deductions.deductCountLabel')"
                   />
                 </div>
                 <button
                   type="button"
-                  :disabled="!canOperateGroup(g)"
+                  :disabled="isGroupLocked(g)"
                   class="grid h-8 w-8 place-items-center rounded-lg border border-slate-300 bg-white text-[14px] font-bold text-slate-800 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
                   @click="stepGroupCount(g, 1)"
                 >
@@ -772,13 +1295,16 @@ async function handleCreateDeduction(): Promise<void> {
               </div>
             </div>
           </div>
+          <p class="text-center text-[11px] font-medium text-slate-600">
+            {{ t('deductions.refundPointsHint') }}
+          </p>
         </div>
 
         <DreamFormInput
           v-model="financeRemark"
           :label="t('deductions.financeRemarkLabel')"
           :placeholder="t('deductions.financeRemarkPlaceholder')"
-          :error="createFieldErrors.financeRemark"
+          :error="financeRemarkDisplayError"
         />
 
         <!-- Proof File Upload -->
@@ -810,6 +1336,18 @@ async function handleCreateDeduction(): Promise<void> {
               {{ t('orders.uploadedProofCount', { count: uploadedProofKeys.length }) }}
             </span>
           </div>
+          <p
+            v-if="selectedRequiresFallbackProof"
+            class="text-[11px] font-semibold text-amber-800"
+          >
+            {{ t('deductions.fallbackProofRequiredHint') }}
+          </p>
+          <p
+            v-if="createFieldErrors.proofKeys"
+            class="text-[11px] font-medium text-rose-600"
+          >
+            {{ createFieldErrors.proofKeys }}
+          </p>
         </div>
       </div>
 
@@ -821,7 +1359,7 @@ async function handleCreateDeduction(): Promise<void> {
           <DreamButton
             variant="danger"
             class="flex-1"
-            :disabled="!previewData || previewData.hasBlockingFutureSlots || totalSelectedLessons <= 0 || isOffline"
+            :disabled="!canProceedToBlindConfirm"
             @click="openBlindConfirmStep"
           >
             {{ t('deductions.proceedConfirmBtn') }}
@@ -838,6 +1376,54 @@ async function handleCreateDeduction(): Promise<void> {
     >
       <div class="space-y-3">
         <p class="text-[12px] text-slate-700">{{ t('deductions.blindConfirmDesc') }}</p>
+
+        <div class="space-y-1.5 rounded-xl border border-slate-200 bg-slate-50 p-3 text-[12px]">
+          <div class="font-semibold text-slate-700">
+            {{ t('deductions.blindConfirmSummaryLabel') }}
+          </div>
+          <div
+            v-for="row in selectedGroupRows"
+            :key="groupKey(row.group)"
+            class="text-slate-700"
+          >
+            {{
+              t('deductions.blindConfirmGroupLine', {
+                holder: row.holderName,
+                points: (row.group.priceTierPoints ?? 0) + row.group.extraPrepFeePoints,
+                lessons: row.lessonCount,
+              })
+            }}
+          </div>
+          <div class="pt-1 font-bold text-slate-900">
+            {{
+              t('deductions.blindConfirmTotalsLine', {
+                lessons: totalSelectedLessons,
+                points: totalSelectedPoints,
+              })
+            }}
+          </div>
+          <div class="text-slate-700">
+            {{
+              t('deductions.blindConfirmRemarkLine', {
+                remark: financeRemark.trim(),
+              })
+            }}
+          </div>
+        </div>
+
+        <div
+          class="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2.5 text-[12px] font-semibold text-rose-700"
+        >
+          {{ t('deductions.irreversibleWarning') }}
+        </div>
+
+        <p
+          v-if="isOffline"
+          class="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-[12px] font-semibold text-amber-900"
+        >
+          {{ t('deductions.offlineUnavailableHint') }}
+        </p>
+
         <DreamFormInput
           v-model="confirmNickname"
           :label="t('deductions.confirmNicknameLabel')"
@@ -859,6 +1445,7 @@ async function handleCreateDeduction(): Promise<void> {
             variant="danger"
             class="flex-1"
             :loading="createSaving"
+            :disabled="isOffline"
             @click="handleCreateDeduction"
           >
             {{ t('deductions.submitDeductionBtn') }}

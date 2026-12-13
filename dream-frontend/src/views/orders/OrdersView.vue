@@ -951,6 +951,13 @@ function goDeductions(): void {
                     >
                       {{ statusLabel(order.status) }}
                     </span>
+                    <span
+                      v-if="order.status === 'PAID' && order.hasDeduction === true"
+                      data-testid="contains-deduction-badge"
+                      class="inline-flex items-center rounded-full border border-rose-200 bg-rose-50 px-2 py-0.5 text-[11px] font-bold text-rose-700"
+                    >
+                      {{ t('orders.containsDeductionBadge') }}
+                    </span>
                   </div>
                   <p class="mt-1 text-[12px] font-semibold text-slate-700">
                     {{ order.orderKind === 'GROUP' ? t('orders.kindGroup') : t('orders.kindOneOnOne') }}

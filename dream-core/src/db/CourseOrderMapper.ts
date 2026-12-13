@@ -175,6 +175,7 @@ export function mapRowToCourseOrderRecord(row: CourseOrderRow): CourseOrderRecor
     negotiationTags: parseJsonStringArray(row.negotiation_tags),
     negotiationNote: row.negotiation_note ?? null,
     hasProof: Boolean(row.has_proof),
+    hasDeduction: Boolean(row.has_deduction),
     renewalCycleStart: toNullableDateStr(row.renewal_cycle_start),
     renewalTargetKey: row.renewal_target_key ?? null,
     overdueCancelAt: toNullableDate(row.overdue_cancel_at),
@@ -306,23 +307,23 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
     let paramIndex = 1;
 
     if (filter.status !== undefined) {
-      conditions.push(`status = $${paramIndex++}`);
+      conditions.push(`o.status = $${paramIndex++}`);
       params.push(filter.status);
     }
     if (filter.holderAccountId !== undefined) {
-      conditions.push(`holder_account_id = $${paramIndex++}`);
+      conditions.push(`o.holder_account_id = $${paramIndex++}`);
       params.push(filter.holderAccountId);
     }
     if (filter.studentProfileId !== undefined) {
-      conditions.push(`student_profile_id = $${paramIndex++}`);
+      conditions.push(`o.student_profile_id = $${paramIndex++}`);
       params.push(filter.studentProfileId);
     }
     if (filter.parentAccountId !== undefined) {
-      conditions.push(`parent_account_id = $${paramIndex++}`);
+      conditions.push(`o.parent_account_id = $${paramIndex++}`);
       params.push(filter.parentAccountId);
     }
     if (filter.orderKind !== undefined) {
-      conditions.push(`order_kind = $${paramIndex++}`);
+      conditions.push(`o.order_kind = $${paramIndex++}`);
       params.push(filter.orderKind);
     }
 
@@ -333,10 +334,13 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
     params.push(limit, offset);
 
     const sql = `
-      SELECT *
-      FROM ${this.fullTableName}
+      SELECT o.*,
+        EXISTS (
+          SELECT 1 FROM dream.credit_deduction_order_slices cdo WHERE cdo.order_id = o.id
+        ) AS has_deduction
+      FROM ${this.fullTableName} o
       ${whereClause}
-      ORDER BY created_at DESC, id DESC
+      ORDER BY o.created_at DESC, o.id DESC
       LIMIT $${paramIndex++} OFFSET $${paramIndex++};
     `;
 
@@ -405,7 +409,10 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
     params.push(limit, offset);
 
     const sql = `
-      SELECT o.*
+      SELECT o.*,
+        EXISTS (
+          SELECT 1 FROM dream.credit_deduction_order_slices cdo WHERE cdo.order_id = o.id
+        ) AS has_deduction
       FROM ${this.fullTableName} o
       WHERE ${conditions.join(' AND ')}
       ORDER BY o.created_at DESC, o.id DESC

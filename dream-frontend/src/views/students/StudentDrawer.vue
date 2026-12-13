@@ -31,6 +31,15 @@
                 {{ t('calendar.availabilityBoardLink') }}
               </DreamButton>
               <DreamButton
+                v-if="canEnterDeductions"
+                variant="compact-pill"
+                tone="rose"
+                data-testid="drawer-deduction-entry-btn"
+                @click="goToDeductions"
+              >
+                {{ t('deductions.entryFromStudent') }}
+              </DreamButton>
+              <DreamButton
                 v-if="visibility.canEditContactInfo && !isArchived && !editingContact"
                 variant="compact-pill"
                 tone="indigo"
@@ -374,6 +383,9 @@ const qrLightboxError = ref('');
 
 const visibility = computed(() => getStudentRoleVisibility(props.role));
 const isArchived = computed(() => drawer.value?.profile.status === 'ARCHIVED');
+const canEnterDeductions = computed(
+  () => (props.role === 'admin' || props.role === 'monitor') && !isArchived.value
+);
 const resolvedContact = computed(() =>
   visibility.value.canSeeContactInfo ? resolveStudentContact(drawer.value?.profile) : ''
 );
@@ -391,6 +403,17 @@ function goToAvailabilityBoard(): void {
   emit('close');
   void router.push({
     path: '/scheduling/availability',
+    query: { studentProfileId },
+  });
+}
+
+function goToDeductions(): void {
+  const studentProfileId = drawer.value?.profile.id ?? props.studentId;
+  if (!studentProfileId) return;
+  const path = props.role === 'admin' ? '/admin/deductions' : '/monitor/deductions';
+  emit('close');
+  void router.push({
+    path,
     query: { studentProfileId },
   });
 }

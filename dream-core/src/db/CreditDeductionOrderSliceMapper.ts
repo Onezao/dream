@@ -4,6 +4,7 @@ import type { PoolClient } from 'pg';
 import { DatabaseService, generateShortUuid } from '@topeetop/shared-core';
 import { BaseMapper } from './BaseMapper.js';
 import type {
+  CreditDeductionOrderSliceDetailRecord,
   CreditDeductionOrderSliceRecord,
   CreditDeductionOrderSliceRow,
 } from '../modules/orders/orders.types.js';
@@ -109,5 +110,52 @@ export class CreditDeductionOrderSliceMapper extends BaseMapper<CreditDeductionO
     `;
     const rows = await this.executeQuery<CreditDeductionOrderSliceRow>(sql, [orderId], client);
     return rows.map(mapRowToDeductionSliceRecord);
+  }
+
+  /**
+   * Lists deduction slices for an order enriched with the parent deduction's creation time,
+   * operator display name, and finance remark for the order-detail read path.
+   */
+  async listDetailedByOrderId(
+    orderId: string,
+    client?: PoolClient
+  ): Promise<CreditDeductionOrderSliceDetailRecord[]> {
+    const sql = `
+      SELECT
+        cdo.id,
+        cdo.deduction_id,
+        cdo.order_id,
+        cdo.holder_account_id,
+        cdo.lesson_count,
+        cdo.points,
+        cd.created_at AS deduction_created_at,
+        COALESCE(mp.display_name, aa.display_name, cd.operator_account_id) AS operator_name,
+        cd.finance_remark
+      FROM ${this.fullTableName} cdo
+      JOIN dream.credit_deductions cd
+        ON cd.id = cdo.deduction_id
+      LEFT JOIN dream.monitor_profiles mp
+        ON mp.account_id = cd.operator_account_id
+       AND mp.deleted_at IS NULL
+      LEFT JOIN dream.admin_accounts aa
+        ON aa.account_id = cd.operator_account_id
+       AND aa.deleted_at IS NULL
+      WHERE cdo.order_id = $1
+      ORDER BY cd.created_at DESC, cdo.id ASC;
+    `;
+    const rows = await this.executeQuery<CreditDeductionOrderSliceRow & {
+      deduction_created_at: Date | string;
+      operator_name: string;
+      finance_remark: string;
+    }>(sql, [orderId], client);
+    return rows.map((row) => ({
+      ...mapRowToDeductionSliceRecord(row),
+      createdAt:
+        row.deduction_created_at instanceof Date
+          ? row.deduction_created_at
+          : new Date(row.deduction_created_at),
+      operatorName: row.operator_name,
+      financeRemark: row.finance_remark ?? '',
+    }));
   }
 }

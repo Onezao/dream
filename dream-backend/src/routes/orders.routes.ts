@@ -190,6 +190,17 @@ export const ordersRoutes: FastifyPluginAsync<OrdersRouteOptions> = async (
     controller.listDeductions
   );
 
+  server.get(
+    '/orders/deductions/:id',
+    {
+      preHandler: [requireRole(['admin', 'monitor', 'parent'])],
+      schema: {
+        params: OrderIdParamsSchema,
+      },
+    },
+    controller.getDeductionDetail
+  );
+
   // ==========================================
   // M2A Single Order Operations
   // ==========================================

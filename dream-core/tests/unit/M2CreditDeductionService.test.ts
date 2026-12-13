@@ -3,14 +3,20 @@
 import type { PoolClient } from 'pg';
 import { DatabaseService } from '@topeetop/shared-core';
 import {
+  AdminAccountMapper,
+  type AdminAccountPort,
   AuditLogMapper,
+  ClassMapper,
+  CourseOrderMapper,
   CreditDeductionMapper,
   CreditDeductionOrderSliceMapper,
   CreditDeductionProofMapper,
   CreditDeductionRecord,
   CreditDeductionService,
+  CreateCreditDeductionSchema,
   EntityStateLogMapper,
   MonitorProfileMapper,
+  type M4NotificationPort,
   OrderActorContext,
   StudentProfileMapper,
   TeacherSlotOccupancyMapper,
@@ -106,11 +112,135 @@ const parentActor: OrderActorContext = { accountId: 'accParent001', role: 'PAREN
 const monitorActor: OrderActorContext = { accountId: 'accMonitor01', role: 'MONITOR' };
 const adminActor: OrderActorContext = { accountId: 'accAdmin0001', role: 'ADMIN' };
 
+function createAdminFallbackHarness(options: { permanentMasterId?: string } = {}) {
+  const { db, client } = createMockDb();
+  const permanentMasterId = options.permanentMasterId ?? 'accMaster001';
+  const slotById = new Map<string, TimeslotRecord>();
+
+  const studentProfileMapper = {
+    findByIdForUpdate: jest.fn().mockResolvedValue(makeStudent({ nickname: 'AliceZ' })),
+  } as unknown as StudentProfileMapper;
+  const timeslotMapper = {
+    hasFutureScheduledByStudent: jest.fn().mockResolvedValue(false),
+    lockUnscheduledForFifo: jest
+      .fn()
+      .mockImplementation(async (_sid: string, _tier: number, _prep: number, holder: string) => {
+        const slot = makeTimeslot({
+          id: `ts-${holder}`,
+          holderAccountId: holder,
+          totalPoints: 100,
+        });
+        slotById.set(slot.id, slot);
+        return [slot];
+      }),
+    cancelByIds: jest
+      .fn()
+      .mockImplementation(async (ids: string[]) => ids.map((id) => slotById.get(id)!)),
+  } as unknown as TimeslotMapper;
+  const monitorProfileMapper = {
+    findByAccountId: jest.fn().mockImplementation(async (accountId: string) => ({
+      id: `mp-${accountId}`,
+      accountId,
+      displayName: `Monitor ${accountId}`,
+      status: 'ACTIVE',
+    })),
+  } as unknown as MonitorProfileMapper;
+  const creditDeductionMapper = {
+    create: jest.fn().mockImplementation(async (input) =>
+      makeDeduction({
+        id: 'ded000000001',
+        isAdminFallback: input.isAdminFallback,
+        totalLessons: input.totalLessons,
+        totalPoints: input.totalPoints,
+        operatorAccountId: adminActor.accountId,
+      })
+    ),
+  } as unknown as CreditDeductionMapper;
+  const sliceMapper = {
+    bulkInsert: jest.fn().mockResolvedValue([]),
+  } as unknown as CreditDeductionOrderSliceMapper;
+  const proofMapper = {
+    bulkInsert: jest.fn().mockResolvedValue([]),
+  } as unknown as CreditDeductionProofMapper;
+  const entityStateLogMapper = {
+    append: jest.fn().mockResolvedValue({}),
+  } as unknown as EntityStateLogMapper;
+  const auditLogMapper = {
+    append: jest.fn().mockResolvedValue({}),
+  } as unknown as AuditLogMapper;
+
+  const handle = {
+    notificationIds: ['n1', 'n2'],
+    recipientAccountIds: [],
+    emailPayloads: [],
+    flushed: false,
+  };
+  const m4NotificationPort = {
+    isReady: jest.fn().mockReturnValue(true),
+    enqueueInTx: jest.fn().mockResolvedValue(handle),
+    flushPostCommit: jest.fn().mockResolvedValue(undefined),
+  } as unknown as M4NotificationPort & {
+    enqueueInTx: jest.Mock;
+    flushPostCommit: jest.Mock;
+  };
+  const adminAccountPort = {
+    getPermanentMasterAdminAccountId: jest.fn().mockResolvedValue(permanentMasterId),
+  } as unknown as AdminAccountPort & { getPermanentMasterAdminAccountId: jest.Mock };
+
+  const service = new CreditDeductionService({
+    db,
+    studentProfileMapper,
+    timeslotMapper,
+    monitorProfileMapper,
+    creditDeductionMapper,
+    sliceMapper,
+    proofMapper,
+    entityStateLogMapper,
+    auditLogMapper,
+    m4NotificationPort,
+    adminAccountPort,
+  });
+
+  return {
+    service,
+    client,
+    handle,
+    m4NotificationPort,
+    adminAccountPort,
+  };
+}
+
+function buildAdminFallbackInput(holders: string[], totalLessons: number) {
+  return {
+    studentProfileId: 'stu000000001',
+    groups: holders.map((holderId) => ({
+      priceTierPoints: 100,
+      extraPrepFeePoints: 0 as const,
+      holderId,
+      lessonCount: 1,
+    })),
+    financeRemark: 'Admin fallback refund',
+    confirmNickname: 'AliceZ',
+    confirmTotalLessons: totalLessons,
+    proofKeys: ['private/dream/refunds/proofs/p1.webp'],
+  };
+}
+
 describe('CreditDeductionService', () => {
-  it('previewDeduction returns blocking flag and unscheduled summary groups for authorized monitor', async () => {
+  it('previewDeduction returns holder names, actor ownership, fallback flags, and blocking slots', async () => {
+    const blockingSlots = [
+      {
+        timeslotId: 'ts0000000009',
+        lessonDate: '2026-12-20',
+        startTime: '09:00',
+        endTime: '10:00',
+        teacherName: 'Teacher A',
+        teacherMonitorName: 'Leo',
+      },
+    ];
     const timeslotMapper = {
       hasHeldOneOnOneTimeslotForStudent: jest.fn().mockResolvedValue(true),
-      hasFutureScheduledByStudent: jest.fn().mockResolvedValue(false),
+      listFutureScheduledByStudent: jest.fn().mockResolvedValue(blockingSlots),
       listUnscheduledSummaryByStudent: jest.fn().mockResolvedValue([
         {
           priceTierPoints: 100,
@@ -119,27 +249,112 @@ describe('CreditDeductionService', () => {
           lessonCount: 4,
           totalPoints: 400,
         },
+        {
+          priceTierPoints: 100,
+          extraPrepFeePoints: 0,
+          holderAccountId: 'accMonitor02',
+          lessonCount: 2,
+          totalPoints: 200,
+        },
       ]),
     } as unknown as TimeslotMapper;
+    const monitorProfileMapper = {
+      findByAccountId: jest
+        .fn()
+        .mockImplementation(async (accountId: string) =>
+          accountId === 'accMonitor02'
+            ? { id: 'mp2', accountId, displayName: 'Leo Two', status: 'ACTIVE' }
+            : null
+        ),
+    } as unknown as MonitorProfileMapper;
+    const adminAccountMapper = {
+      findByAccountId: jest.fn().mockResolvedValue({ displayName: 'Super Admin' }),
+    } as unknown as AdminAccountMapper;
+    const studentProfileMapper = {
+      findById: jest.fn().mockResolvedValue(makeStudent({ nickname: 'AliceZ' })),
+    } as unknown as StudentProfileMapper;
 
-    const service = new CreditDeductionService({ timeslotMapper });
+    const service = new CreditDeductionService({
+      timeslotMapper,
+      monitorProfileMapper,
+      adminAccountMapper,
+      studentProfileMapper,
+    });
+    const preview = await service.previewDeduction('stu000000001', adminActor);
+
+    expect(preview.studentProfileId).toBe('stu000000001');
+    expect(preview.studentCanonicalName).toBe('AliceZ');
+    expect(preview.hasBlockingFutureSlots).toBe(true);
+    expect(preview.blockingFutureSlots).toEqual(blockingSlots);
+    expect(preview.groups).toHaveLength(2);
+    expect(preview.groups[0]).toMatchObject({
+      holderAccountId: 'accMonitor01',
+      holderDisplayName: 'Super Admin',
+      isOwnedByActor: false,
+      requiresAdminFallbackProof: false,
+    });
+    expect(preview.groups[1]).toMatchObject({
+      holderAccountId: 'accMonitor02',
+      holderDisplayName: 'Leo Two',
+      isOwnedByActor: false,
+      requiresAdminFallbackProof: true,
+    });
+    expect(timeslotMapper.listFutureScheduledByStudent).toHaveBeenCalledWith(
+      'stu000000001',
+      expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/)
+    );
+
+    const monitorPreview = await service.previewDeduction('stu000000001', monitorActor);
+    expect(monitorPreview.groups[0]).toMatchObject({
+      holderAccountId: 'accMonitor01',
+      isOwnedByActor: true,
+      requiresAdminFallbackProof: false,
+    });
+  });
+
+  it('previewDeduction returns empty groups and slots for a student with no assets', async () => {
+    const timeslotMapper = {
+      hasHeldOneOnOneTimeslotForStudent: jest.fn().mockResolvedValue(true),
+      listFutureScheduledByStudent: jest.fn().mockResolvedValue([]),
+      listUnscheduledSummaryByStudent: jest.fn().mockResolvedValue([]),
+    } as unknown as TimeslotMapper;
+    const studentProfileMapper = {
+      findById: jest.fn().mockResolvedValue(makeStudent({ nickname: 'AliceZ' })),
+    } as unknown as StudentProfileMapper;
+
+    const service = new CreditDeductionService({ timeslotMapper, studentProfileMapper });
     const preview = await service.previewDeduction('stu000000001', monitorActor);
 
+    expect(preview.studentCanonicalName).toBe('AliceZ');
     expect(preview.hasBlockingFutureSlots).toBe(false);
-    expect(preview.groups).toHaveLength(1);
-    expect(preview.groups[0].lessonCount).toBe(4);
+    expect(preview.blockingFutureSlots).toEqual([]);
+    expect(preview.groups).toEqual([]);
+  });
+
+  it('previewDeduction rejects unknown student profiles with STUDENT_NOT_FOUND', async () => {
+    const studentProfileMapper = {
+      findById: jest.fn().mockResolvedValue(null),
+    } as unknown as StudentProfileMapper;
+
+    const service = new CreditDeductionService({ studentProfileMapper });
+
+    await expect(service.previewDeduction('stu000000404', adminActor)).rejects.toMatchObject({
+      statusCode: 404,
+      errorCode: 'STUDENT_NOT_FOUND',
+    });
   });
 
   it('previewDeduction allows monitor with dynamic association and rejects unauthorized monitor or parent', async () => {
     const timeslotMapper = {
       hasHeldOneOnOneTimeslotForStudent: jest.fn().mockResolvedValue(false),
-      hasFutureScheduledByStudent: jest.fn().mockResolvedValue(false),
+      listFutureScheduledByStudent: jest.fn().mockResolvedValue([]),
       listUnscheduledSummaryByStudent: jest.fn().mockResolvedValue([]),
     } as unknown as TimeslotMapper;
     const monitorProfileMapper = {
       findByAccountId: jest.fn().mockResolvedValue({ id: 'mp0000000001', status: 'ACTIVE' }),
     } as unknown as MonitorProfileMapper;
     const studentProfileMapper = {
+      findById: jest.fn().mockResolvedValue(makeStudent()),
       hasMonitorDynamicAccess: jest.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false),
     } as unknown as StudentProfileMapper;
 
@@ -223,11 +438,25 @@ describe('CreditDeductionService', () => {
         confirmTotalLessons: 2,
       })
     ).rejects.toMatchObject({ statusCode: 409, errorCode: 'DEDUCTION_FUTURE_SLOTS_BLOCKING' });
+
+    expect(timeslotMapper.hasFutureScheduledByStudent).toHaveBeenCalledWith(
+      'stu000000001',
+      expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+      expect.anything()
+    );
   });
 
-  it('blocks monitor from deducting another holder and requires proof for admin fallback', async () => {
+  it('blocks monitor from deducting another holder and requires proof only when the holder has a monitor profile', async () => {
     const { db } = createMockDb();
-    const service = new CreditDeductionService({ db });
+    const monitorProfileMapper = {
+      findByAccountId: jest.fn().mockResolvedValue({
+        id: 'mp0000000002',
+        accountId: 'accMonitor02',
+        displayName: 'Leo Two',
+        status: 'ACTIVE',
+      }),
+    } as unknown as MonitorProfileMapper;
+    const service = new CreditDeductionService({ db, monitorProfileMapper });
 
     await expect(
       service.createManualDeduction(monitorActor, {
@@ -263,6 +492,121 @@ describe('CreditDeductionService', () => {
         proofKeys: [],
       })
     ).rejects.toMatchObject({ statusCode: 400, errorCode: 'DEDUCTION_PROOF_REQUIRED' });
+  });
+
+  it('does not require fallback proof for platform-held or self-held groups', async () => {
+    const { db } = createMockDb();
+    const studentProfileMapper = {
+      findByIdForUpdate: jest.fn().mockResolvedValue(makeStudent({ nickname: 'AliceZ' })),
+    } as unknown as StudentProfileMapper;
+    const timeslotMapper = {
+      hasFutureScheduledByStudent: jest.fn().mockResolvedValue(false),
+      lockUnscheduledForFifo: jest
+        .fn()
+        .mockResolvedValue([makeTimeslot({ id: 'tsPlatform', holderAccountId: 'accPlatform1' })]),
+      cancelByIds: jest
+        .fn()
+        .mockResolvedValue([makeTimeslot({ id: 'tsPlatform', holderAccountId: 'accPlatform1' })]),
+    } as unknown as TimeslotMapper;
+    const monitorProfileMapper = {
+      findByAccountId: jest.fn().mockResolvedValue(null),
+    } as unknown as MonitorProfileMapper;
+    const creditDeductionMapper = {
+      create: jest.fn().mockImplementation(async (input) =>
+        makeDeduction({
+          isAdminFallback: input.isAdminFallback,
+          totalLessons: input.totalLessons,
+          totalPoints: input.totalPoints,
+          operatorAccountId: adminActor.accountId,
+        })
+      ),
+    } as unknown as CreditDeductionMapper;
+    const sliceMapper = { bulkInsert: jest.fn().mockResolvedValue([]) } as unknown as CreditDeductionOrderSliceMapper;
+    const entityStateLogMapper = { append: jest.fn().mockResolvedValue({}) } as unknown as EntityStateLogMapper;
+    const auditLogMapper = { append: jest.fn().mockResolvedValue({}) } as unknown as AuditLogMapper;
+
+    const service = new CreditDeductionService({
+      db,
+      studentProfileMapper,
+      timeslotMapper,
+      monitorProfileMapper,
+      creditDeductionMapper,
+      sliceMapper,
+      entityStateLogMapper,
+      auditLogMapper,
+    });
+
+    const deduction = await service.createManualDeduction(adminActor, {
+      studentProfileId: 'stu000000001',
+      groups: [
+        {
+          priceTierPoints: 100,
+          extraPrepFeePoints: 0,
+          holderId: 'accPlatform1',
+          lessonCount: 1,
+        },
+      ],
+      financeRemark: 'Platform-held refund',
+      confirmNickname: 'AliceZ',
+      confirmTotalLessons: 1,
+      proofKeys: [],
+    });
+
+    expect(deduction.isAdminFallback).toBe(false);
+    expect(creditDeductionMapper.create).toHaveBeenCalledWith(
+      expect.objectContaining({ isAdminFallback: false }),
+      expect.anything()
+    );
+
+    const selfHeld = await service.createManualDeduction(adminActor, {
+      studentProfileId: 'stu000000001',
+      groups: [
+        {
+          priceTierPoints: 100,
+          extraPrepFeePoints: 0,
+          holderId: adminActor.accountId,
+          lessonCount: 1,
+        },
+      ],
+      financeRemark: 'Self-held refund',
+      confirmNickname: 'AliceZ',
+      confirmTotalLessons: 1,
+      proofKeys: [],
+    });
+    expect(selfHeld.isAdminFallback).toBe(false);
+  });
+
+  it('rejects proof keys outside private/dream/refunds/proofs/ at schema validation', async () => {
+    const base = {
+      studentProfileId: 'stu000000001',
+      groups: [
+        { priceTierPoints: 100, extraPrepFeePoints: 0 as const, holderId: 'accMonitor01', lessonCount: 1 },
+      ],
+      financeRemark: 'Refund',
+      confirmNickname: 'AliceZ',
+      confirmTotalLessons: 1,
+    };
+
+    const invalid = CreateCreditDeductionSchema.safeParse({
+      ...base,
+      proofKeys: ['uploads/p1.webp'],
+    });
+    expect(invalid.success).toBe(false);
+
+    const valid = CreateCreditDeductionSchema.safeParse({
+      ...base,
+      proofKeys: ['private/dream/refunds/proofs/p1.webp'],
+    });
+    expect(valid.success).toBe(true);
+
+    const { db } = createMockDb();
+    const service = new CreditDeductionService({ db });
+    await expect(
+      service.createManualDeduction(adminActor, {
+        ...base,
+        proofKeys: ['uploads/p1.webp'],
+      })
+    ).rejects.toMatchObject({ statusCode: 400, errorCode: 'VALIDATION_FAILED' });
   });
 
   it('executes admin fallback deduction with proof, cancelling TS and writing slices/proofs/logs', async () => {
@@ -301,11 +645,20 @@ describe('CreditDeductionService', () => {
     const auditLogMapper = {
       append: jest.fn().mockResolvedValue({}),
     } as unknown as AuditLogMapper;
+    const monitorProfileMapper = {
+      findByAccountId: jest.fn().mockResolvedValue({
+        id: 'mp0000000002',
+        accountId: 'accMonitor02',
+        displayName: 'Leo Two',
+        status: 'ACTIVE',
+      }),
+    } as unknown as MonitorProfileMapper;
 
     const service = new CreditDeductionService({
       db,
       studentProfileMapper,
       timeslotMapper,
+      monitorProfileMapper,
       creditDeductionMapper,
       sliceMapper,
       proofMapper,
@@ -349,6 +702,89 @@ describe('CreditDeductionService', () => {
       ['private/dream/refunds/proofs/p1.webp'],
       client
     );
+  });
+
+  it('enqueues WARNING_YELLOW notices to fallback holders and CCs the permanent master admin', async () => {
+    const harness = createAdminFallbackHarness();
+
+    await harness.service.createManualDeduction(adminActor, buildAdminFallbackInput(['accMonitor02'], 1));
+
+    expect(harness.m4NotificationPort.isReady).toHaveBeenCalled();
+    expect(harness.m4NotificationPort.enqueueInTx).toHaveBeenCalledTimes(1);
+    const [clientArg, items] = harness.m4NotificationPort.enqueueInTx.mock.calls[0] as [
+      PoolClient,
+      Array<Record<string, unknown>>,
+    ];
+    expect(clientArg).toBe(harness.client);
+    expect(items).toHaveLength(2);
+
+    expect(items[0]).toMatchObject({
+      recipientAccountId: 'accMonitor02',
+      businessView: 'MONITOR',
+      controlledTag: 'REFUND_NOTICE',
+      cardSurface: 'WARNING_YELLOW',
+      sendEmail: true,
+      targetEntityType: 'CREDIT_DEDUCTION',
+      targetEntityId: 'ded000000001',
+      dedupKey: 'DEDUCTION_ADMIN_FALLBACK:ded000000001:accMonitor02',
+    });
+    expect(items[0].titleZh).toBe(items[0].titleEn);
+    expect(items[0].bodyZh).toBe(items[0].bodyEn);
+
+    expect(items[1]).toMatchObject({
+      recipientAccountId: 'accMaster001',
+      businessView: 'ADMIN',
+      controlledTag: 'REFUND_NOTICE',
+      cardSurface: 'WARNING_YELLOW',
+      dedupKey: 'DEDUCTION_ADMIN_FALLBACK:ded000000001:accMaster001',
+    });
+
+    expect(harness.m4NotificationPort.flushPostCommit).toHaveBeenCalledWith(harness.handle);
+  });
+
+  it('does not CC the permanent master admin when the operator is the permanent master', async () => {
+    const harness = createAdminFallbackHarness();
+    const permanentAdminActor: OrderActorContext = {
+      accountId: 'accAdmin0001',
+      role: 'ADMIN',
+      isPermanentMasterAdmin: true,
+    };
+
+    await harness.service.createManualDeduction(
+      permanentAdminActor,
+      buildAdminFallbackInput(['accMonitor02'], 1)
+    );
+
+    expect(harness.adminAccountPort.getPermanentMasterAdminAccountId).not.toHaveBeenCalled();
+    const [, items] = harness.m4NotificationPort.enqueueInTx.mock.calls[0] as [
+      PoolClient,
+      Array<Record<string, unknown>>,
+    ];
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({
+      recipientAccountId: 'accMonitor02',
+      businessView: 'MONITOR',
+    });
+  });
+
+  it('deduplicates recipients when the permanent master is also a fallback holder', async () => {
+    const harness = createAdminFallbackHarness({ permanentMasterId: 'accMaster001' });
+
+    await harness.service.createManualDeduction(
+      adminActor,
+      buildAdminFallbackInput(['accMonitor02', 'accMaster001'], 2)
+    );
+
+    const [, items] = harness.m4NotificationPort.enqueueInTx.mock.calls[0] as [
+      PoolClient,
+      Array<Record<string, unknown>>,
+    ];
+    expect(items).toHaveLength(2);
+    expect(items.map((item) => item.recipientAccountId)).toEqual([
+      'accMonitor02',
+      'accMaster001',
+    ]);
+    expect(items.filter((item) => item.businessView === 'ADMIN')).toHaveLength(0);
   });
 
   it('deductForGroupDissolve voids UNSCHEDULED and SCHEDULED GROUP timeslots, releases occupancies, and groups detailJson by holderAccountId', async () => {
@@ -446,9 +882,18 @@ describe('CreditDeductionService', () => {
     const creditDeductionMapper = {
       syncKeyset: jest.fn().mockResolvedValue([d1, d2]),
     } as unknown as CreditDeductionMapper;
+    const monitorProfileMapper = {
+      findByAccountId: jest.fn().mockResolvedValue({
+        id: 'mp0000000001',
+        accountId: 'accMonitor01',
+        displayName: 'Leo',
+        status: 'ACTIVE',
+      }),
+    } as unknown as MonitorProfileMapper;
 
     const service = new CreditDeductionService({
       creditDeductionMapper,
+      monitorProfileMapper,
       now: () => new Date('2026-12-01T03:00:00Z').getTime(),
     });
 
@@ -475,14 +920,16 @@ describe('CreditDeductionService', () => {
       parentAccountId: 'accParent001',
     });
 
-    // MONITOR is strictly scoped to deductions where they are operator or slice holder
+    // MONITOR is scoped to deductions they operate/hold plus classes they currently own
     await service.syncDeductions({ limit: 50 }, monitorActor);
+    expect(monitorProfileMapper.findByAccountId).toHaveBeenCalledWith('accMonitor01');
     expect(creditDeductionMapper.syncKeyset).toHaveBeenLastCalledWith({
       cursorTs: undefined,
       cursorId: undefined,
       limitPlusOne: 51,
       studentProfileId: undefined,
       holderAccountId: 'accMonitor01',
+      classMonitorProfileId: 'mp0000000001',
     });
   });
 
@@ -518,5 +965,407 @@ describe('CreditDeductionService', () => {
     expect(holderSql).toContain('FROM dream.credit_deduction_order_slices cdo');
     expect(holderSql).toContain('cdo.holder_account_id = $1');
     expect(holderParams).toEqual(['accMonitor01', 51]);
+
+    executeQuery.mockClear();
+    await mapper.syncKeyset({
+      limitPlusOne: 51,
+      holderAccountId: 'accMonitor01',
+      classMonitorProfileId: 'mp0000000001',
+    });
+
+    expect(executeQuery).toHaveBeenCalledTimes(1);
+    const [monitorSql, monitorParams] = executeQuery.mock.calls[0] as [string, unknown[]];
+    expect(monitorSql).toContain(
+      "cd.deduction_kind = 'GROUP_CLASS_DISSOLVE'"
+    );
+    expect(monitorSql).toContain('cd.class_id IS NOT NULL');
+    expect(monitorSql).toContain('FROM dream.classes c');
+    expect(monitorSql).toContain('c.monitor_profile_id = $2');
+    expect(monitorSql).toContain(' OR ');
+    expect(monitorParams).toEqual(['accMonitor01', 'mp0000000001', 51]);
+  });
+
+  it('CreditDeductionMapper.listParentMovementsKeyset selects total_points/finance_remark and maps them', async () => {
+    const executeQuery = jest.fn().mockResolvedValue([
+      {
+        movement_id: 'ded000000001',
+        student_profile_id: 'stu000000001',
+        student_nickname: 'AliceZ',
+        total_lessons: 2,
+        total_points: 205,
+        finance_remark: 'Refund settled offline',
+        reason_code: 'ONE_ON_ONE_MANUAL',
+        order_id: 'ord000000001',
+        created_at: '2026-12-01T00:00:00Z',
+      },
+    ]);
+    const db = { executeQuery } as unknown as DatabaseService;
+    const mapper = new CreditDeductionMapper(db);
+
+    const page = await mapper.listParentMovementsKeyset({
+      studentProfileIds: ['stu000000001'],
+      limit: 20,
+    });
+
+    const [sql] = executeQuery.mock.calls[0] as [string, unknown[]];
+    expect(sql).toContain('cd.total_points');
+    expect(sql).toContain('cd.finance_remark');
+    expect(page.items[0]).toMatchObject({
+      movementId: 'ded000000001',
+      deltaCount: -2,
+      totalPoints: 205,
+      financeRemark: 'Refund settled offline',
+    });
+  });
+
+  it('CreditDeductionMapper.findDetailById and listByDeductionIdDetailed resolve operator/holder names', async () => {
+    const executeQuerySingle = jest.fn().mockResolvedValue({
+      id: 'ded000000001',
+      deduction_kind: 'ONE_ON_ONE_MANUAL',
+      student_profile_id: 'stu000000001',
+      class_id: null,
+      source_tag: null,
+      total_lessons: 2,
+      total_points: 200,
+      finance_remark: 'Parent requested refund',
+      detail_json: [],
+      operator_account_id: 'accAdmin0001',
+      is_admin_fallback: false,
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-01T00:00:00Z',
+      operator_name: 'Admin One',
+    });
+    const executeQuery = jest.fn().mockResolvedValue([
+      {
+        id: 's1',
+        deduction_id: 'ded000000001',
+        order_id: 'ord000000001',
+        holder_account_id: 'accMonitor02',
+        lesson_count: 2,
+        points: 200,
+        holder_display_name: 'Leo Two',
+      },
+    ]);
+    const db = {
+      getOne: executeQuerySingle,
+      executeQuery,
+    } as unknown as DatabaseService;
+    const mapper = new CreditDeductionMapper(db);
+
+    const detail = await mapper.findDetailById('ded000000001');
+    expect(detail?.operatorName).toBe('Admin One');
+    expect(detail?.deduction.id).toBe('ded000000001');
+
+    const slices = await mapper.listByDeductionIdDetailed('ded000000001');
+    expect(slices[0]).toMatchObject({
+      holderAccountId: 'accMonitor02',
+      holderDisplayName: 'Leo Two',
+      lessonCount: 2,
+    });
+
+    const [detailSql] = executeQuerySingle.mock.calls[0] as [string, unknown[]];
+    expect(detailSql).toContain(
+      'COALESCE(mp.display_name, aa.display_name, cd.operator_account_id) AS operator_name'
+    );
+    const [sliceSql] = executeQuery.mock.calls[0] as [string, unknown[]];
+    expect(sliceSql).toContain(
+      'COALESCE(mp.display_name, aa.display_name, cdo.holder_account_id) AS holder_display_name'
+    );
+  });
+
+  it('CourseOrderMapper.listByFilter adds the has_deduction EXISTS subquery and maps booleans', async () => {
+    const makeOrderRow = (overrides: Record<string, unknown> = {}) => ({
+      id: 'ord000000001',
+      order_kind: 'ONE_ON_ONE',
+      source: 'MANUAL',
+      status: 'PAID',
+      student_profile_id: 'stu000000001',
+      parent_account_id: 'accParent001',
+      class_id: null,
+      holder_account_id: 'accMonitor01',
+      intended_teacher_profile_id: null,
+      has_extra_prep_fee: false,
+      total_lessons: 8,
+      expected_points: 800,
+      received_points: 800,
+      force_submit_reason: null,
+      cancel_reason: null,
+      negotiation_status: null,
+      negotiation_tags: null,
+      negotiation_note: null,
+      has_proof: false,
+      has_deduction: false,
+      renewal_cycle_start: null,
+      renewal_target_key: null,
+      overdue_cancel_at: null,
+      hold_skip_reason: null,
+      hold_skipped_weeks: null,
+      linked_dissolved_class_id: null,
+      business_remark: null,
+      edit_version: 0,
+      created_by: 'accMonitor01',
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-01T00:00:00Z',
+      ...overrides,
+    });
+    const executeQuery = jest.fn().mockResolvedValue([
+      makeOrderRow({ id: 'ord1', has_deduction: true }),
+      makeOrderRow({ id: 'ord2', has_deduction: false }),
+      makeOrderRow({ id: 'ord3', has_deduction: null }),
+    ]);
+    const db = { executeQuery } as unknown as DatabaseService;
+    const mapper = new CourseOrderMapper(db);
+
+    const records = await mapper.listByFilter({ status: 'PAID' });
+
+    expect(records.map((record) => record.hasDeduction)).toEqual([true, false, false]);
+    const [sql] = executeQuery.mock.calls[0] as [string, unknown[]];
+    expect(sql).toContain('FROM dream.course_orders o');
+    expect(sql).toContain('AS has_deduction');
+    expect(sql).toContain('cdo.order_id = o.id');
+    expect(sql).toContain('o.status = $1');
+    expect(sql).toContain('ORDER BY o.created_at DESC, o.id DESC');
+  });
+
+  it('CreditDeductionOrderSliceMapper.listDetailedByOrderId joins parent deduction and resolves operatorName', async () => {
+    const executeQuery = jest.fn().mockResolvedValue([
+      {
+        id: 's1',
+        deduction_id: 'ded000000001',
+        order_id: 'ord000000001',
+        holder_account_id: 'accMonitor02',
+        lesson_count: 2,
+        points: 200,
+        deduction_created_at: '2026-12-02T00:00:00Z',
+        operator_name: 'Admin One',
+        finance_remark: 'Refund settled offline',
+      },
+    ]);
+    const db = { executeQuery } as unknown as DatabaseService;
+    const mapper = new CreditDeductionOrderSliceMapper(db);
+
+    const slices = await mapper.listDetailedByOrderId('ord000000001');
+
+    expect(slices[0]).toMatchObject({
+      deductionId: 'ded000000001',
+      operatorName: 'Admin One',
+      financeRemark: 'Refund settled offline',
+    });
+    expect(slices[0].createdAt.toISOString()).toBe('2026-12-02T00:00:00.000Z');
+    const [sql] = executeQuery.mock.calls[0] as [string, unknown[]];
+    expect(sql).toContain('JOIN dream.credit_deductions cd');
+    expect(sql).toContain('LEFT JOIN dream.monitor_profiles mp');
+    expect(sql).toContain('LEFT JOIN dream.admin_accounts aa');
+    expect(sql).toContain('ORDER BY cd.created_at DESC, cdo.id ASC');
+  });
+
+  function createDetailHarness(
+    overrides: {
+      deduction?: Partial<CreditDeductionRecord>;
+      slices?: Array<{
+        id: string;
+        deductionId: string;
+        orderId: string;
+        holderAccountId: string;
+        lessonCount: number;
+        points: number;
+        holderDisplayName: string;
+      }>;
+      operatorName?: string;
+      student?: Partial<StudentProfileRecord> | null;
+      groupClass?: { id: string; name: string; monitorProfileId: string } | null;
+      monitorProfile?: { id: string } | null;
+    } = {}
+  ) {
+    const deduction = makeDeduction(overrides.deduction);
+    const slices = overrides.slices ?? [
+      {
+        id: 's1',
+        deductionId: deduction.id,
+        orderId: 'ord000000001',
+        holderAccountId: 'accMonitor02',
+        lessonCount: 1,
+        points: 100,
+        holderDisplayName: 'Leo Two',
+      },
+    ];
+    const proofs = [
+      {
+        id: 'pf1',
+        deductionId: deduction.id,
+        objectKey: 'private/dream/refunds/proofs/p1.webp',
+        createdAt: new Date('2026-12-01T00:00:00Z'),
+      },
+    ];
+    const creditDeductionMapper = {
+      findDetailById: jest.fn().mockResolvedValue({
+        deduction,
+        operatorName: overrides.operatorName ?? 'Admin One',
+      }),
+      listByDeductionIdDetailed: jest.fn().mockResolvedValue(slices),
+    } as unknown as CreditDeductionMapper;
+    const proofMapper = {
+      listByDeductionId: jest.fn().mockResolvedValue(proofs),
+    } as unknown as CreditDeductionProofMapper;
+    const student =
+      overrides.student === undefined
+        ? makeStudent({ accountId: 'accParent001', nickname: 'AliceZ' })
+        : overrides.student;
+    const studentProfileMapper = {
+      findById: jest.fn().mockResolvedValue(student),
+    } as unknown as StudentProfileMapper;
+    const classMapper = {
+      findById: jest.fn().mockResolvedValue(overrides.groupClass ?? null),
+    } as unknown as ClassMapper;
+    const monitorProfileMapper = {
+      findByAccountId: jest.fn().mockResolvedValue(overrides.monitorProfile ?? null),
+    } as unknown as MonitorProfileMapper;
+
+    const service = new CreditDeductionService({
+      creditDeductionMapper,
+      proofMapper,
+      studentProfileMapper,
+      classMapper,
+      monitorProfileMapper,
+    });
+
+    return {
+      service,
+      creditDeductionMapper,
+      proofMapper,
+      studentProfileMapper,
+      classMapper,
+      monitorProfileMapper,
+    };
+  }
+
+  it('getDeductionDetail allows admins and returns operator/student/class names with slices and proofs', async () => {
+    const harness = createDetailHarness({
+      deduction: { classId: 'cls000000001' },
+      groupClass: { id: 'cls000000001', name: 'Group A', monitorProfileId: 'mp0000000001' },
+    });
+
+    const result = await harness.service.getDeductionDetail(adminActor, 'ded000000001');
+
+    expect(result).toMatchObject({
+      operatorName: 'Admin One',
+      studentNickname: 'AliceZ',
+      className: 'Group A',
+    });
+    expect(result.deduction.id).toBe('ded000000001');
+    expect(result.slices).toHaveLength(1);
+    expect(result.proofs).toHaveLength(1);
+    expect(result.proofs[0].objectKey).toBe('private/dream/refunds/proofs/p1.webp');
+  });
+
+  it('getDeductionDetail allows the operator monitor', async () => {
+    const harness = createDetailHarness({
+      deduction: { operatorAccountId: 'accMonitor01' },
+    });
+
+    const result = await harness.service.getDeductionDetail(monitorActor, 'ded000000001');
+    expect(result.deduction.id).toBe('ded000000001');
+  });
+
+  it('getDeductionDetail allows a slice-holder monitor', async () => {
+    const harness = createDetailHarness({
+      deduction: { operatorAccountId: 'accAdmin0001' },
+      slices: [
+        {
+          id: 's1',
+          deductionId: 'ded000000001',
+          orderId: 'ord000000001',
+          holderAccountId: 'accMonitor01',
+          lessonCount: 2,
+          points: 200,
+          holderDisplayName: 'Leo',
+        },
+      ],
+    });
+
+    const result = await harness.service.getDeductionDetail(monitorActor, 'ded000000001');
+    expect(result.slices[0].holderDisplayName).toBe('Leo');
+  });
+
+  it('getDeductionDetail allows the current class-owner monitor for a group dissolve', async () => {
+    const harness = createDetailHarness({
+      deduction: {
+        deductionKind: 'GROUP_CLASS_DISSOLVE',
+        studentProfileId: null,
+        classId: 'cls000000001',
+        operatorAccountId: 'accAdmin0001',
+      },
+      slices: [
+        {
+          id: 's1',
+          deductionId: 'ded000000001',
+          orderId: 'ord000000001',
+          holderAccountId: 'accMonitor02',
+          lessonCount: 2,
+          points: 200,
+          holderDisplayName: 'Leo Two',
+        },
+      ],
+      groupClass: { id: 'cls000000001', name: 'Group A', monitorProfileId: 'mp0000000001' },
+      monitorProfile: { id: 'mp0000000001' },
+    });
+
+    const result = await harness.service.getDeductionDetail(monitorActor, 'ded000000001');
+    expect(result.className).toBe('Group A');
+    expect(result.studentNickname).toBe('');
+  });
+
+  it('getDeductionDetail allows the owning parent for a 1v1 deduction', async () => {
+    const harness = createDetailHarness({
+      deduction: { deductionKind: 'ONE_ON_ONE_MANUAL', studentProfileId: 'stu000000001' },
+      student: makeStudent({ accountId: 'accParent001', nickname: 'AliceZ' }),
+    });
+
+    const result = await harness.service.getDeductionDetail(parentActor, 'ded000000001');
+    expect(result.studentNickname).toBe('AliceZ');
+  });
+
+  it('getDeductionDetail masks group-dissolve and foreign-student deductions from parents with 404', async () => {
+    const groupHarness = createDetailHarness({
+      deduction: {
+        deductionKind: 'GROUP_CLASS_DISSOLVE',
+        studentProfileId: 'stu000000001',
+        classId: 'cls000000001',
+      },
+      student: makeStudent({ accountId: 'accParent001' }),
+    });
+    await expect(
+      groupHarness.service.getDeductionDetail(parentActor, 'ded000000001')
+    ).rejects.toMatchObject({ statusCode: 404, errorCode: 'CREDIT_DEDUCTION_NOT_FOUND' });
+
+    const foreignHarness = createDetailHarness({
+      student: makeStudent({ accountId: 'accParentOther' }),
+    });
+    await expect(
+      foreignHarness.service.getDeductionDetail(parentActor, 'ded000000001')
+    ).rejects.toMatchObject({ statusCode: 404, errorCode: 'CREDIT_DEDUCTION_NOT_FOUND' });
+  });
+
+  it('getDeductionDetail masks an unrelated monitor with 404', async () => {
+    const harness = createDetailHarness({
+      deduction: { operatorAccountId: 'accAdmin0001' },
+      monitorProfile: { id: 'mp0000000099' },
+    });
+
+    await expect(
+      harness.service.getDeductionDetail(monitorActor, 'ded000000001')
+    ).rejects.toMatchObject({ statusCode: 404, errorCode: 'CREDIT_DEDUCTION_NOT_FOUND' });
+  });
+
+  it('getDeductionDetail returns 404 when the deduction does not exist', async () => {
+    const creditDeductionMapper = {
+      findDetailById: jest.fn().mockResolvedValue(null),
+    } as unknown as CreditDeductionMapper;
+    const service = new CreditDeductionService({ creditDeductionMapper });
+
+    await expect(service.getDeductionDetail(adminActor, 'ded000000404')).rejects.toMatchObject({
+      statusCode: 404,
+      errorCode: 'CREDIT_DEDUCTION_NOT_FOUND',
+    });
   });
 });
