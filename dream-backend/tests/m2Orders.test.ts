@@ -50,6 +50,7 @@ function createSampleOrder(overrides: Partial<CourseOrderRecord> = {}): CourseOr
     renewalTargetKey: null,
     overdueCancelAt: null,
     holdSkipReason: null,
+    holdSkippedWeeks: null,
     linkedDissolvedClassId: null,
     businessRemark: null,
     editVersion: 0,
@@ -540,6 +541,13 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
     });
     expect(resPreview.statusCode).toBe(200);
     expect(resPreview.json().data.groups).toHaveLength(1);
+    expect(mockCreditDeductionService.previewDeduction).toHaveBeenCalledWith(
+      'stu_00000001',
+      expect.objectContaining({
+        accountId: 'acc_mon_1',
+        role: 'MONITOR',
+      })
+    );
 
     const sampleDed = createSampleDeduction();
     mockCreditDeductionService.createManualDeduction.mockResolvedValue(sampleDed);

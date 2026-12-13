@@ -7,6 +7,7 @@ import {
   ClassMapper,
   ClassOrderLockAdapter,
   FailClosedClassLifecycleGuardStub,
+  MonitorProfileMapper,
 } from '../../src/index.js';
 import type { GroupClassRecord } from '../../src/types/classCourseware.types.js';
 
@@ -45,12 +46,20 @@ describe('ClassOrderLockAdapter', () => {
       findByIdForUpdate: jest.fn().mockResolvedValue(cls),
       updateClass: jest.fn().mockResolvedValue({ ...cls, hasEverOrdered: true }),
     } as unknown as ClassMapper;
+    const monitorProfileMapper = {
+      findById: jest.fn().mockResolvedValue({ id: 'mp0000000001', accountId: 'accMonitor01' }),
+    } as unknown as MonitorProfileMapper;
 
-    const adapter = new ClassOrderLockAdapter({ classMapper });
+    const adapter = new ClassOrderLockAdapter({ classMapper, monitorProfileMapper });
     const res = await adapter.lockForOrder('cls000000001', mockClient);
 
-    expect(res).toEqual({ feePointsPerLesson: 15 });
+    expect(res).toEqual({
+      feePointsPerLesson: 15,
+      monitorProfileId: 'mp0000000001',
+      ownerMonitorAccountId: 'accMonitor01',
+    });
     expect(classMapper.findByIdForUpdate).toHaveBeenCalledWith('cls000000001', mockClient);
+    expect(monitorProfileMapper.findById).toHaveBeenCalledWith('mp0000000001', mockClient);
     expect(classMapper.updateClass).toHaveBeenCalledWith(
       'cls000000001',
       { hasEverOrdered: true },
@@ -64,11 +73,36 @@ describe('ClassOrderLockAdapter', () => {
       findByIdForUpdate: jest.fn().mockResolvedValue(cls),
       updateClass: jest.fn(),
     } as unknown as ClassMapper;
+    const monitorProfileMapper = {
+      findById: jest.fn().mockResolvedValue({ id: 'mp0000000001', accountId: 'accMonitor01' }),
+    } as unknown as MonitorProfileMapper;
 
-    const adapter = new ClassOrderLockAdapter({ classMapper });
+    const adapter = new ClassOrderLockAdapter({ classMapper, monitorProfileMapper });
     const res = await adapter.lockForOrder('cls000000001', mockClient);
 
-    expect(res).toEqual({ feePointsPerLesson: 12 });
+    expect(res).toEqual({
+      feePointsPerLesson: 12,
+      monitorProfileId: 'mp0000000001',
+      ownerMonitorAccountId: 'accMonitor01',
+    });
+    expect(classMapper.updateClass).not.toHaveBeenCalled();
+  });
+
+  it('lockForOrder throws 404 MONITOR_NOT_FOUND when class monitor does not exist', async () => {
+    const cls = makeGroupClass({ hasEverOrdered: false });
+    const classMapper = {
+      findByIdForUpdate: jest.fn().mockResolvedValue(cls),
+      updateClass: jest.fn(),
+    } as unknown as ClassMapper;
+    const monitorProfileMapper = {
+      findById: jest.fn().mockResolvedValue(null),
+    } as unknown as MonitorProfileMapper;
+
+    const adapter = new ClassOrderLockAdapter({ classMapper, monitorProfileMapper });
+    await expect(adapter.lockForOrder('cls000000001', mockClient)).rejects.toMatchObject({
+      statusCode: 404,
+      errorCode: 'MONITOR_NOT_FOUND',
+    });
     expect(classMapper.updateClass).not.toHaveBeenCalled();
   });
 

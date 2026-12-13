@@ -17,7 +17,8 @@ export type PoolSourceTag = 'MONITOR_COLLECTED_DUE' | 'PRE_POOLED_RECONCILE';
 export type TransferReleaseReason =
   | 'ANOMALY_REFUND'
   | 'DRAFT_VOIDED'
-  | 'RESIGNATION_REPACK';
+  | 'RESIGNATION_REPACK'
+  | 'HANDOVER_REBOUND';
 
 export type TeacherSalaryReportStatus = 'DRAFT_REVIEW' | 'READY_TO_PAY' | 'PAID';
 

@@ -399,7 +399,7 @@ export class CourseOrderService implements OrderDeductionPort {
     return {
       canEditBilling: isHolder || isAdmin,
       canEditSchedule: isTeacherMonitor || isAdmin,
-      canChangeTeacher: isAdmin || actorMonitor !== null,
+      canChangeTeacher: isAdmin || isHolder,
     };
   }
 
@@ -621,7 +621,10 @@ export class CourseOrderService implements OrderDeductionPort {
     const lockPort = this.classOrderLockPort;
 
     return this.runTx(async (client) => {
-      await lockPort.lockForOrder(data.classId, client);
+      const lockedClass = await lockPort.lockForOrder(data.classId, client);
+      if (actor.role === 'MONITOR' && lockedClass.ownerMonitorAccountId !== actor.accountId) {
+        throw new ApiError('Forbidden', 403, 'FORBIDDEN_NOT_HOLDER');
+      }
 
       const order = await this.courseOrderMapper.create(
         {
@@ -629,7 +632,7 @@ export class CourseOrderService implements OrderDeductionPort {
           source: 'MANUAL',
           status: 'PENDING_CONFIRM',
           classId: data.classId,
-          holderAccountId: actor.accountId,
+          holderAccountId: lockedClass.ownerMonitorAccountId,
           hasExtraPrepFee: false,
           totalLessons: data.lessonCount,
           expectedPoints: null,
@@ -698,6 +701,13 @@ export class CourseOrderService implements OrderDeductionPort {
       if (actor.role === 'PARENT') {
         if (order.orderKind !== 'ONE_ON_ONE' || order.parentAccountId !== actor.accountId) {
           throw new ApiError('Forbidden', 403, 'FORBIDDEN_NOT_HOLDER');
+        }
+        if (order.source !== 'AUTO_RENEWAL' || order.status !== 'PENDING_CONFIRM') {
+          throw new ApiError(
+            'Parent can only mutate pending auto-renewal orders',
+            403,
+            'FORBIDDEN_ORDER_MUTATION'
+          );
         }
       } else {
         this.assertCanManageOrder(actor, order);
@@ -1162,7 +1172,7 @@ export class CourseOrderService implements OrderDeductionPort {
             client
           );
         } else {
-          // Group: expected points stay NULL; resolve the class fee tier for the item row.
+          // Group: expected points stay NULL; pricing is derived from class fee without price_tiers or order items.
           nextExpectedPoints = null;
           if (!existing.classId) {
             throw new ApiError('Class not found', 404, 'CLASS_NOT_FOUND');
@@ -1179,37 +1189,12 @@ export class CourseOrderService implements OrderDeductionPort {
               'NO_PRICE_TIER_FOR_GROUP'
             );
           }
-          const tier = (await this.priceTierMapper.listAll(client)).find(
-            (candidate) => candidate.points === feePoints
-          );
-          if (!tier) {
-            throw new ApiError(
-              'Group class has no price tier',
-              409,
-              'NO_PRICE_TIER_FOR_GROUP'
-            );
-          }
 
-          // Validates lesson count and points distribution before the item rebuild.
+          // Validates lesson count and points distribution.
           fissionGroupSnapshots({
             lessonCount: data.lessonCount,
             receivedPoints: data.receivedPoints,
           });
-
-          await this.courseOrderItemMapper.deleteByOrderId(orderId, client);
-          await this.courseOrderItemMapper.bulkInsert(
-            orderId,
-            [
-              {
-                lineNo: 1,
-                priceTierId: tier.id,
-                priceTierPoints: feePoints,
-                lessonCount: data.lessonCount,
-                allocatedPoints: data.receivedPoints,
-              },
-            ],
-            client
-          );
         }
       }
 
@@ -1343,8 +1328,12 @@ export class CourseOrderService implements OrderDeductionPort {
         if (order.parentAccountId !== actor.accountId) {
           throw new ApiError('Forbidden', 403, 'FORBIDDEN_NOT_HOLDER');
         }
-        if (order.status !== 'PENDING_CONFIRM') {
-          throw new ApiError('Order is no longer pending confirmation', 409, 'ORDER_STATE_CHANGED');
+        if (order.source !== 'AUTO_RENEWAL' || order.status !== 'PENDING_CONFIRM') {
+          throw new ApiError(
+            'Parent can only mutate pending auto-renewal orders',
+            403,
+            'FORBIDDEN_ORDER_MUTATION'
+          );
         }
 
         const updated = await this.courseOrderMapper.updateNegotiation(
@@ -1388,8 +1377,12 @@ export class CourseOrderService implements OrderDeductionPort {
       if (order.parentAccountId !== actor.accountId) {
         throw new ApiError('Forbidden', 403, 'FORBIDDEN_NOT_HOLDER');
       }
-      if (order.status !== 'PENDING_CONFIRM') {
-        throw new ApiError('Order is no longer pending confirmation', 409, 'ORDER_STATE_CHANGED');
+      if (order.source !== 'AUTO_RENEWAL' || order.status !== 'PENDING_CONFIRM') {
+        throw new ApiError(
+          'Parent can only mutate pending auto-renewal orders',
+          403,
+          'FORBIDDEN_ORDER_MUTATION'
+        );
       }
 
       // DECLINE_RENEWAL
@@ -1501,7 +1494,8 @@ export class CourseOrderService implements OrderDeductionPort {
           group.priceTierPoints,
           group.extraPrepFeePoints,
           group.lessonCount,
-          client
+          client,
+          actor.role === 'MONITOR' ? actor.accountId : undefined
         );
 
         if (lockedSlots.length < group.lessonCount) {

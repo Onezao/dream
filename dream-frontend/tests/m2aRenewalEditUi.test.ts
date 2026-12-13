@@ -187,10 +187,9 @@ describe('M2A renewal edit drawer and parent actions', () => {
     );
     expect(stickySnippet).toContain('openVoidModal');
     expect(stickySnippet).toContain('openConfirmModal');
-    expect(detailViewSource).toContain(
-      '(isParentOnly || canManageOrderBilling) &&'
-    );
+    expect(detailViewSource).toContain('canManageOrderBilling &&');
     expect(detailViewSource).toContain('!canUseParentRenewalActions');
+    expect(detailViewSource).not.toContain('(isParentOnly || canManageOrderBilling)');
     expect(detailViewSource).toContain('v-if="canEditRenewalOrder"');
   });
 

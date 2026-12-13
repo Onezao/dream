@@ -29,6 +29,7 @@ import {
   uploadFileToPresignedUrl,
   type AllowedFileContentType,
 } from '../../api/file';
+import { prepareProofUploadFile } from '../../utils/proofUpload';
 import { getPublicTeachers, type PublicTeacherCardDto } from '../../api/staff';
 
 const { t } = useI18n();
@@ -258,27 +259,19 @@ async function handlePaidProofSelected(event: Event): Promise<void> {
   input.value = '';
   if (!file) return;
 
-  const allowedTypes: AllowedFileContentType[] = [
-    'image/webp',
-    'image/jpeg',
-    'image/png',
-    'application/pdf',
-  ];
-  const contentType = allowedTypes.includes(file.type as AllowedFileContentType)
-    ? (file.type as AllowedFileContentType)
-    : 'image/png';
-
   paidUploading.value = true;
   paidUploadProgress.value = 0;
   paidModalError.value = '';
   try {
+    const preparedFile = await prepareProofUploadFile(file);
+    const contentType = preparedFile.type as AllowedFileContentType;
     const presigned = await getPresignedUploadUrl({
       bizType: 'salary_payout_proof',
       contentType,
-      fileSizeBytes: file.size,
-      fileName: file.name,
+      fileSizeBytes: preparedFile.size,
+      fileName: preparedFile.name,
     });
-    await uploadFileToPresignedUrl(presigned.uploadUrl, file, contentType, (pct) => {
+    await uploadFileToPresignedUrl(presigned.uploadUrl, preparedFile, contentType, (pct) => {
       paidUploadProgress.value = pct;
     });
     paidProofKey.value = presigned.key;

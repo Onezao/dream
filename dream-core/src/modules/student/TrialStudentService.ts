@@ -7,6 +7,7 @@ import {
   executeTx as defaultExecuteTx,
 } from '@topeetop/shared-core';
 import { AuditLogMapper } from '../../db/AuditLogMapper.js';
+import { CourseOrderMapper } from '../../db/CourseOrderMapper.js';
 import { StudentClaimGuardMapper } from '../../db/StudentClaimGuardMapper.js';
 import { StudentProfileMapper } from '../../db/StudentProfileMapper.js';
 import { StudentProfileStatusLogMapper } from '../../db/StudentProfileStatusLogMapper.js';
@@ -54,6 +55,7 @@ export interface TrialStudentServiceDeps {
   studentProfileStatusLogMapper?: StudentProfileStatusLogMapper;
   studentClaimGuardMapper?: StudentClaimGuardMapper;
   auditLogMapper?: AuditLogMapper;
+  courseOrderMapper?: CourseOrderMapper;
   staffAccountCheckPort: StaffAccountCheckPort;
 }
 
@@ -63,6 +65,7 @@ export class TrialStudentService {
   private readonly studentProfileStatusLogMapper: StudentProfileStatusLogMapper;
   private readonly studentClaimGuardMapper: StudentClaimGuardMapper;
   private readonly auditLogMapper: AuditLogMapper;
+  private readonly courseOrderMapper: CourseOrderMapper;
   private readonly staffAccountCheckPort: StaffAccountCheckPort;
 
   constructor(deps: TrialStudentServiceDeps) {
@@ -73,6 +76,7 @@ export class TrialStudentService {
     this.studentClaimGuardMapper =
       deps.studentClaimGuardMapper ?? new StudentClaimGuardMapper(deps.db);
     this.auditLogMapper = deps.auditLogMapper ?? new AuditLogMapper(deps.db);
+    this.courseOrderMapper = deps.courseOrderMapper ?? new CourseOrderMapper(deps.db);
     this.staffAccountCheckPort = deps.staffAccountCheckPort;
   }
 
@@ -278,6 +282,8 @@ export class TrialStudentService {
         );
       }
 
+      await this.courseOrderMapper.backfillParentByStudent(updated.id, targetAccountId, client);
+
       await this.studentProfileStatusLogMapper.append(
         {
           studentProfileId: updated.id,
@@ -415,6 +421,8 @@ export class TrialStudentService {
       }
 
       await this.studentClaimGuardMapper.resetOnSuccess(parentAccountId, client);
+
+      await this.courseOrderMapper.backfillParentByStudent(updated.id, parentAccountId, client);
 
       await this.studentProfileStatusLogMapper.append(
         {

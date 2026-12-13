@@ -440,6 +440,29 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
     return row ? mapRowToCourseOrderRecord(row) : null;
   }
 
+  /**
+   * Cancels all PENDING_CONFIRM GROUP course orders for a class during early dissolution.
+   */
+  async cancelPendingGroupByClass(
+    classId: string,
+    cancelReason: string,
+    client: PoolClient
+  ): Promise<CourseOrderRecord[]> {
+    const sql = `
+      UPDATE ${this.fullTableName}
+      SET status = 'CANCELLED',
+          cancel_reason = $2,
+          edit_version = edit_version + 1,
+          updated_at = NOW()
+      WHERE class_id = $1
+        AND order_kind = 'GROUP'
+        AND status = 'PENDING_CONFIRM'
+      RETURNING *;
+    `;
+    const rows = await this.executeQuery<CourseOrderRow>(sql, [classId, cancelReason], client);
+    return rows.map(mapRowToCourseOrderRecord);
+  }
+
   async markHasProof(id: string, client: PoolClient): Promise<CourseOrderRecord | null> {
     const sql = `
       UPDATE ${this.fullTableName}

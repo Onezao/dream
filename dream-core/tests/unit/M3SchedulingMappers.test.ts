@@ -378,4 +378,21 @@ describe('M3A & M3D Mappers (DI White-Box)', () => {
     });
     expect(memberships[1].unboundAt).toBeInstanceOf(Date);
   });
+
+  it('TimeslotMapper.lockUnscheduledForReallocation scopes by holder_account_id when provided', async () => {
+    const client = createMockClient([]);
+    const mapper = new TimeslotMapper(createMockDb());
+
+    await mapper.lockUnscheduledForReallocation('stu_1', 100, 0, 2, client);
+    expect(client.query).toHaveBeenLastCalledWith(
+      expect.not.stringContaining('holder_account_id ='),
+      ['stu_1', 100, 0, 2]
+    );
+
+    await mapper.lockUnscheduledForReallocation('stu_1', 100, 0, 2, client, 'acc_mon_1');
+    const [sql, params] = client.query.mock.calls[1] as [string, unknown[]];
+    expect(sql).toContain('AND holder_account_id = $4');
+    expect(sql).toContain('LIMIT $5');
+    expect(params).toEqual(['stu_1', 100, 0, 'acc_mon_1', 2]);
+  });
 });

@@ -130,6 +130,47 @@ describe('M5 Settlement Mappers (DI White-Box)', () => {
     expect(released?.isActiveBinding).toBe(false);
     expect(released?.releasedReason).toBe('ANOMALY_REFUND');
     expect(releasedClient.query.mock.calls[0][0]).toContain('is_active_binding = FALSE');
+
+    const handoverReleasedClient = createMockClient([
+      { ...itemRow, is_active_binding: false, released_reason: 'HANDOVER_REBOUND', released_at: now },
+    ]);
+    const handoverReleased = await mapper.softReleaseByOrderAndTimeslotIds(
+      'tr_001',
+      ['ts_001'],
+      'HANDOVER_REBOUND',
+      handoverReleasedClient
+    );
+    expect(handoverReleased).toHaveLength(1);
+    expect(handoverReleased[0].releasedReason).toBe('HANDOVER_REBOUND');
+    expect(handoverReleasedClient.query.mock.calls[0][0]).toContain(
+      "ts.status IN ('UNSCHEDULED', 'SCHEDULED')"
+    );
+
+    const allItemsDb = createMockDb([
+      itemRow,
+      { ...itemRow, id: 'toi_002', timeslot_id: 'ts_002', is_active_binding: false, released_reason: 'HANDOVER_REBOUND', released_at: now },
+    ]);
+    const allItemsMapper = new TransferOrderItemMapper(allItemsDb);
+    const allItems = await allItemsMapper.listAllByOrderId('tr_001');
+    expect(allItems).toHaveLength(2);
+    expect(allItems[1].releasedReason).toBe('HANDOVER_REBOUND');
+    expect(allItemsDb.executeQuery.mock.calls[0][0]).not.toContain('is_active_binding = TRUE');
+  });
+
+  it('TimeslotMapper.rebindHolderAndHandoverOrder excludes COMPLETED timeslots', async () => {
+    const client = createMockClient([{ id: 'ts_1' }]);
+    const timeslotMapper = new TimeslotMapper();
+    const count = await timeslotMapper.rebindHolderAndHandoverOrder(
+      ['ts_1', 'ts_2'],
+      'acc_super',
+      'rh_1',
+      client
+    );
+    expect(count).toBe(1);
+    const sql = client.query.mock.calls[0][0] as string;
+    expect(sql).toContain('dream.timeslots');
+    expect(sql).toContain("status IN ('UNSCHEDULED', 'SCHEDULED')");
+    expect(sql).not.toContain('COMPLETED');
   });
 
   it('TeacherSalaryReportMapper, TeacherSalaryItemMapper, and SalaryAdjustmentMapper target dream.* tables', async () => {

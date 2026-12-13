@@ -10,13 +10,16 @@ import {
   ClassService,
   ClassStudentMapper,
   ClassStudentService,
+  CourseOrderMapper,
   CoursewareLevelMapper,
   CoursewareMapper,
   CoursewareService,
   CoursewareUsagePort,
+  CreditDeductionService,
   LearningProgressMapper,
   LearningProgressService,
   ProcessNotePrivacyScanner,
+  ScheduleHoldPort,
   StudentProfileMapper,
   SystemConfigService,
 } from '../../src/index.js';
@@ -675,12 +678,26 @@ describe('M1C & M1E L2 Services, Privacy Scanner & ClassDissolveWorkflow', () =>
         hasActiveScheduledLessons: jest.fn().mockResolvedValue(false),
       };
 
+      const courseOrderMapper = {
+        cancelPendingGroupByClass: jest.fn().mockResolvedValue([]),
+      } as unknown as CourseOrderMapper;
+      const scheduleHoldPort = {
+        isReady: () => true,
+        releaseHolds: jest.fn().mockResolvedValue(0),
+      } as unknown as ScheduleHoldPort;
+      const creditDeductionService = {
+        deductForGroupDissolve: jest.fn().mockResolvedValue(null),
+      } as unknown as CreditDeductionService;
+
       const workflow = new ClassDissolveWorkflow({
         db,
         classMapper,
         classStudentMapper,
+        courseOrderMapper,
         auditLogMapper,
         classLifecycleGuardPort,
+        scheduleHoldPort,
+        creditDeductionService,
       });
 
       const result = await workflow.dissolveEarly('accAdmin01', 'cls000000001', {
@@ -700,6 +717,97 @@ describe('M1C & M1E L2 Services, Privacy Scanner & ClassDissolveWorkflow', () =>
         }),
         expect.anything()
       );
+    });
+
+    it('cancels PENDING_CONFIRM orders, releases G-HOLDs, and invokes deductForGroupDissolve inside the same tx while keeping PAID orders intact', async () => {
+      const { db, client } = createMockDb();
+      const classMapper = {
+        findByIdForUpdate: jest.fn().mockResolvedValue(makeGroupClass({ status: 'ACTIVE' })),
+        markDissolvedEarly: jest.fn().mockResolvedValue(
+          makeGroupClass({
+            status: 'DISSOLVED_EARLY',
+            dissolveReason: 'TEACHER_UNASSIGNED_CANCEL',
+            dissolveDisposition: 'REFUND_CLOSE',
+            dissolveRemark: 'Teacher resigned mid-term',
+            dissolvedAt: new Date('2026-12-06T00:00:00Z'),
+          })
+        ),
+      } as unknown as ClassMapper;
+      const classStudentMapper = {
+        archiveActiveMembersByClass: jest.fn().mockResolvedValue([]),
+      } as unknown as ClassStudentMapper;
+      const courseOrderMapper = {
+        cancelPendingGroupByClass: jest
+          .fn()
+          .mockResolvedValue([{ id: 'ordPend00001', status: 'CANCELLED' }]),
+        markCancelled: jest.fn(),
+      } as unknown as CourseOrderMapper;
+      const scheduleHoldPort = {
+        isReady: () => true,
+        releaseHolds: jest.fn().mockResolvedValue(4),
+      } as unknown as ScheduleHoldPort;
+      const creditDeductionService = {
+        deductForGroupDissolve: jest.fn().mockResolvedValue({
+          id: 'dedGrp000001',
+          deductionKind: 'GROUP_CLASS_DISSOLVE',
+          futureScheduledCount: 2,
+          unscheduledCount: 2,
+        }),
+      } as unknown as CreditDeductionService;
+      const auditLogMapper = {
+        append: jest.fn().mockResolvedValue({}),
+      } as unknown as AuditLogMapper;
+      const classLifecycleGuardPort: ClassLifecycleGuardPort = {
+        isReady: () => true,
+        assertCanArchiveOrDissolve: jest.fn().mockResolvedValue(undefined),
+        hasActiveScheduledLessons: jest.fn().mockResolvedValue(false),
+      };
+
+      const workflow = new ClassDissolveWorkflow({
+        db,
+        classMapper,
+        classStudentMapper,
+        courseOrderMapper,
+        auditLogMapper,
+        classLifecycleGuardPort,
+        scheduleHoldPort,
+        creditDeductionService,
+      });
+
+      const result = await workflow.dissolveEarly(
+        'accAdmin01',
+        'cls000000001',
+        {
+          dissolveReason: 'TEACHER_UNASSIGNED_CANCEL',
+          dissolveDisposition: 'REFUND_CLOSE',
+          dissolveRemark: 'Teacher resigned mid-term',
+        },
+        'trace-dissolve-1'
+      );
+
+      expect(result.cancelledPendingOrderIds).toEqual(['ordPend00001']);
+      expect(result.releasedHoldCount).toBe(4);
+      expect(result.deductionId).toBe('dedGrp000001');
+      expect(result.futureScheduledCount).toBe(2);
+      expect(result.unscheduledCount).toBe(2);
+      expect(courseOrderMapper.cancelPendingGroupByClass).toHaveBeenCalledWith(
+        'cls000000001',
+        'CLASS_DISSOLVE',
+        client
+      );
+      expect(courseOrderMapper.markCancelled).not.toHaveBeenCalled();
+      expect(scheduleHoldPort.releaseHolds).toHaveBeenCalledWith(
+        client,
+        'ordPend00001',
+        'CLASS_DISSOLVE'
+      );
+      expect(creditDeductionService.deductForGroupDissolve).toHaveBeenCalledWith(client, {
+        classId: 'cls000000001',
+        sourceTag: 'DISSOLVE_REFUND',
+        financeRemark: 'Teacher resigned mid-term',
+        operatorAccountId: 'accAdmin01',
+        traceId: 'trace-dissolve-1',
+      });
     });
   });
 });

@@ -300,7 +300,10 @@ export class TransferCollectionService {
     if (actor.role === 'MONITOR' && order.holderAccountId !== actor.accountId) {
       throw new ApiError('Forbidden', 403, 'FORBIDDEN');
     }
-    const items = await this.transferOrderItemMapper.listActiveByOrderId(order.id);
+    const items =
+      order.orderType === 'RESIGNATION_HANDOVER' || order.status === 'VOIDED'
+        ? await this.transferOrderItemMapper.listAllByOrderId(order.id)
+        : await this.transferOrderItemMapper.listActiveByOrderId(order.id);
     return { order, items };
   }
 
@@ -340,6 +343,21 @@ export class TransferCollectionService {
       if (!isHolder) {
         if (actor.role !== 'ADMIN') {
           throw new ApiError('Forbidden', 403, 'FORBIDDEN');
+        }
+        if (order.orderType !== 'RESIGNATION_HANDOVER') {
+          throw new ApiError(
+            'Proxy proof submission is only allowed for resignation handover orders',
+            403,
+            'PROXY_SUBMIT_ONLY_RESIGNATION'
+          );
+        }
+        const trimmedNote = data.proxyNote?.trim() ?? '';
+        if (trimmedNote.length === 0 || trimmedNote.length > 200) {
+          throw new ApiError(
+            'Proxy submission requires a non-empty proxyNote (1-200 characters)',
+            400,
+            'PROXY_NOTE_REQUIRED'
+          );
         }
         isProxyAdmin = true;
       }
@@ -517,12 +535,29 @@ export class TransferCollectionService {
           client
         );
         const timeslotIds = activeItems.map((item) => item.timeslotId);
-        await this.timeslotMapper.rebindHolderAndHandoverOrder(
-          timeslotIds,
-          targetHolderAccountId,
-          order.id,
-          client
-        );
+        let nonCompletedTsIds = timeslotIds;
+        if (timeslotIds.length > 0 && typeof this.timeslotMapper.findByIds === 'function') {
+          const slots = await this.timeslotMapper.findByIds(timeslotIds, client);
+          nonCompletedTsIds = slots
+            .filter((slot) => slot.status === 'UNSCHEDULED' || slot.status === 'SCHEDULED')
+            .map((slot) => slot.id);
+        }
+        if (nonCompletedTsIds.length > 0) {
+          await this.timeslotMapper.rebindHolderAndHandoverOrder(
+            nonCompletedTsIds,
+            targetHolderAccountId,
+            order.id,
+            client
+          );
+          if (typeof this.transferOrderItemMapper.softReleaseByOrderAndTimeslotIds === 'function') {
+            await this.transferOrderItemMapper.softReleaseByOrderAndTimeslotIds(
+              order.id,
+              nonCompletedTsIds,
+              'HANDOVER_REBOUND',
+              client
+            );
+          }
+        }
       }
 
       await this.entityStateLogMapper.append(

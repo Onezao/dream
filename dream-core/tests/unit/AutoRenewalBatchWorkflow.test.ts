@@ -744,19 +744,8 @@ describe('AutoRenewalBatchWorkflow', () => {
       h.client
     );
 
-    expect(h.courseOrderItemMapper.bulkInsert).toHaveBeenCalledWith(
-      'ordGrp',
-      [
-        {
-          lineNo: 1,
-          priceTierId: 'prt200',
-          priceTierPoints: 200,
-          lessonCount: 4,
-          allocatedPoints: 800,
-        },
-      ],
-      h.client
-    );
+    expect(h.priceTierMapper.listAll).not.toHaveBeenCalled();
+    expect(h.courseOrderItemMapper.bulkInsert).not.toHaveBeenCalled();
 
     expect(h.scheduleHoldPort.reserveHolds).toHaveBeenCalledWith(
       h.client,
@@ -781,45 +770,28 @@ describe('AutoRenewalBatchWorkflow', () => {
     );
   });
 
-  it('resolves a GROUP order from a DISABLED price tier (listAll includes disabled tiers)', async () => {
-    const h = buildWorkflow();
-    setupGroupSuccess(h, {
-      tier: makeTier({ id: 'prt200', points: 200, status: 'DISABLED' }),
-    });
-
-    const result = await h.workflow.runMondayAutoRenewalScan(WEEK4_NOW);
-
-    expect(result.generatedOrderCount).toBe(1);
-    expect(h.courseOrderItemMapper.bulkInsert).toHaveBeenCalledWith(
-      'ordGrp',
-      [
-        expect.objectContaining({ priceTierId: 'prt200', priceTierPoints: 200 }),
-      ],
-      h.client
-    );
-  });
-
-  it('skips GROUP with NO_PRICE_TIER_FOR_GROUP when no tier row matches the class fee', async () => {
+  it('creates GROUP order directly from class feePointsPerLesson even when no price_tiers row matches', async () => {
     const h = buildWorkflow();
     setupGroupSuccess(h, { tier: null });
 
     const result = await h.workflow.runMondayAutoRenewalScan(WEEK4_NOW);
 
     expect(result).toEqual({
-      generatedOrderCount: 0,
-      reservedHoldCount: 0,
-      skippedCount: 1,
-      skippedReasons: { NO_PRICE_TIER_FOR_GROUP: 1 },
+      generatedOrderCount: 1,
+      reservedHoldCount: 4,
+      skippedCount: 0,
+      skippedReasons: {},
     });
-    expect(h.courseOrderMapper.createAutoRenewalOrderIdempotent).not.toHaveBeenCalled();
-    expect(h.notificationPort.dispatchAfterCommit).toHaveBeenCalledWith({
-      type: 'SKIPPED_NO_EFFECTIVE_TIER',
-      targetKey: 'grp:cls000000001',
-      kind: 'GROUP',
-      holderAccountId: 'accMon00001',
-      parentAccountId: null,
-      classId: 'cls000000001',
-    });
+    expect(h.priceTierMapper.listAll).not.toHaveBeenCalled();
+    expect(h.courseOrderItemMapper.bulkInsert).not.toHaveBeenCalled();
+    expect(h.courseOrderMapper.createAutoRenewalOrderIdempotent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orderKind: 'GROUP',
+        expectedPoints: null,
+        receivedPoints: 800,
+      }),
+      h.client
+    );
   });
 
   it('skips GROUP with GROUP_TEACHER_UNASSIGNED when the class has no teacher', async () => {

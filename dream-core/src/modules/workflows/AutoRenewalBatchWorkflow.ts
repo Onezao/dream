@@ -471,34 +471,18 @@ export class AutoRenewalBatchWorkflow {
         tierPoints: tier.pricePoints,
       });
     } else {
-      // Group fee is class-locked; resolve the matching price_tier row (active or disabled)
-      // so the FK-valid line item can be written. A missing row is a distinct skip reason.
-      const matchingTier =
-        (await this.priceTierMapper.listAll()).find(
-          (tier) => tier.points === groupFeePointsPerLesson
-        ) ?? null;
-      if (!matchingTier) {
-        this.recordSkip(summary, 'NO_PRICE_TIER_FOR_GROUP');
-        await this.notifyAfterCommit({
-          type: 'SKIPPED_NO_EFFECTIVE_TIER',
-          targetKey,
-          kind,
-          holderAccountId: monitorAccountId,
-          parentAccountId,
-          classId,
-        });
-        return;
-      }
-      priceTierId = matchingTier.id;
-      itemTierPoints = matchingTier.points;
+      // Group fee is class-locked and unbound from 1v1 price_tiers.
       pricing = computeRenewalPricing({
         kind,
         lessonCount: pattern.lessonCount,
-        groupFeePointsPerLesson: matchingTier.points,
+        groupFeePointsPerLesson,
       });
     }
 
-    if ('error' in pricing || !priceTierId || itemTierPoints === null || itemTierPoints <= 0) {
+    if (
+      'error' in pricing ||
+      (kind === 'ONE_ON_ONE' && (!priceTierId || itemTierPoints === null || itemTierPoints <= 0))
+    ) {
       this.recordSkip(summary, 'NO_EFFECTIVE_TIER');
       await this.notifyAfterCommit({
         type: 'SKIPPED_NO_EFFECTIVE_TIER',
@@ -549,19 +533,21 @@ export class AutoRenewalBatchWorkflow {
         return null;
       }
 
-      await this.courseOrderItemMapper.bulkInsert(
-        order.id,
-        [
-          {
-            lineNo: 1,
-            priceTierId: priceTierId!,
-            priceTierPoints: itemTierPoints!,
-            lessonCount: pattern.lessonCount,
-            allocatedPoints: expectedPoints,
-          },
-        ],
-        client
-      );
+      if (kind === 'ONE_ON_ONE') {
+        await this.courseOrderItemMapper.bulkInsert(
+          order.id,
+          [
+            {
+              lineNo: 1,
+              priceTierId: priceTierId!,
+              priceTierPoints: itemTierPoints!,
+              lessonCount: pattern.lessonCount,
+              allocatedPoints: expectedPoints,
+            },
+          ],
+          client
+        );
+      }
 
       let overdueCancelAt = placeholderBoundary;
       let holdSkipReason: string | null = null;
