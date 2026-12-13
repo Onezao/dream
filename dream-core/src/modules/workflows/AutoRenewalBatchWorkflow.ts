@@ -347,6 +347,10 @@ export class AutoRenewalBatchWorkflow {
         : null;
       monitorAccountId = monitor?.accountId ?? null;
 
+      // Student is needed for both the frozen check and the eventual order's parent pointer.
+      const student = await this.studentProfileMapper.findById(studentProfileId);
+      parentAccountId = student?.accountId ?? null;
+
       if (teacher?.resignationDate) {
         const dates = nextCycleReservationDates(pattern.slots, nextCycleStartDate);
         if (dates.some((date) => date >= teacher.resignationDate!)) {
@@ -363,29 +367,39 @@ export class AutoRenewalBatchWorkflow {
         }
       }
 
+      // 1v1 handover freeze is evaluated against the funds holder, not the teacher's monitor.
+      const holderMonitor = holderAccountId
+        ? await this.monitorProfileMapper.findByAccountId(holderAccountId)
+        : null;
       if (
-        monitor?.handoverFrozenAt &&
-        (!monitor.handoverExpiresAt || monitor.handoverExpiresAt.getTime() > nowMs)
+        holderMonitor?.handoverFrozenAt &&
+        (!holderMonitor.handoverExpiresAt || holderMonitor.handoverExpiresAt.getTime() > nowMs)
       ) {
         this.recordSkip(summary, 'HANDOVER_FROZEN');
         await this.notifyAfterCommit({
           type: 'SKIPPED_HANDOVER_FROZEN',
           targetKey,
           kind,
-          holderAccountId: monitorAccountId,
-          parentAccountId: null,
+          holderAccountId,
+          parentAccountId,
           classId: null,
         });
         return;
       }
-
-      const student = await this.studentProfileMapper.findById(studentProfileId);
-      parentAccountId = student?.accountId ?? null;
     } else {
       classId = candidate.classId;
       const groupClass = await this.classMapper.findById(classId);
       if (!groupClass) {
         this.recordSkip(summary, 'CLASS_NOT_FOUND');
+        return;
+      }
+
+      if (groupClass.status !== 'ACTIVE') {
+        this.recordSkip(summary, 'GROUP_NOT_ACTIVE');
+        return;
+      }
+      if (groupClass.autoRenewalPaused) {
+        this.recordSkip(summary, 'GROUP_AUTO_RENEWAL_PAUSED');
         return;
       }
 

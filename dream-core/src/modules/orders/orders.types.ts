@@ -66,12 +66,7 @@ export type CreateOneOnOneOrderInput = z.input<typeof CreateOneOnOneOrderSchema>
 
 export const CreateGroupOrderSchema = z.object({
   classId: ShortIdSchema,
-  lessonCount: z
-    .number()
-    .int()
-    .min(4)
-    .max(200)
-    .refine((n) => n % 4 === 0, 'Group order lessonCount must be a multiple of 4'),
+  lessonCount: z.number().int().min(1).max(200),
   receivedPoints: z.number().int().positive(),
   linkedDissolvedClassId: ShortIdSchema.optional(),
   businessRemark: z.string().trim().max(200).optional(),
@@ -82,6 +77,7 @@ export type CreateGroupOrderInput = z.input<typeof CreateGroupOrderSchema>;
 export const CancelOrderSchema = z.object({
   reason: z.string().trim().min(1).max(200),
   expectedEditVersion: z.number().int().nonnegative(),
+  cancelFixedRenewal: z.boolean().optional(),
 });
 export type CancelOrderInput = z.infer<typeof CancelOrderSchema>;
 
@@ -89,6 +85,16 @@ export const AddOrderProofsSchema = z.object({
   proofKeys: z.array(z.string().trim().min(1).max(512)).min(1).max(5),
 });
 export type AddOrderProofsInput = z.infer<typeof AddOrderProofsSchema>;
+
+export const ConfirmPaymentSchema = z.object({
+  expectedEditVersion: z.number().int().nonnegative().optional(),
+});
+export type ConfirmPaymentInput = z.infer<typeof ConfirmPaymentSchema>;
+
+export const DeleteOrderProofSchema = z.object({
+  proofKey: z.string().trim().min(1).max(512),
+});
+export type DeleteOrderProofInput = z.infer<typeof DeleteOrderProofSchema>;
 
 export const HoldSlotDraftSchema = z.object({
   weekday: z.number().int().min(1).max(7),
@@ -607,7 +613,10 @@ export interface AutoRenewalNotificationEvent {
     | 'GROUP_T48H_REMINDER'
     | 'RENEWAL_UPDATED'
     | 'PARENT_REQUEST'
-    | 'PARTIAL_WEEKS_SKIPPED';
+    | 'PARTIAL_WEEKS_SKIPPED'
+    | 'PARENT_PROOF_UPLOADED'
+    | 'PARENT_DECLINED'
+    | 'PROOF_REJECTED';
   orderId?: string;
   targetKey: string;
   kind: 'ONE_ON_ONE' | 'GROUP';
@@ -631,4 +640,23 @@ export interface OrderEditPermissions {
   canEditBilling: boolean;
   canEditSchedule: boolean;
   canChangeTeacher: boolean;
+}
+
+export interface OrderViewAccess {
+  canView: boolean;
+  isReadOnlyCollaborator: boolean;
+}
+
+export interface OrderReconciliationSummary {
+  originalPoints: number;
+  deductedPoints: number;
+  deductedLessons: number;
+  remainingEffectivePoints: number;
+  remainingUnscheduledLessons: number;
+}
+
+export interface OrderHolderMonitorDto {
+  id: string;
+  displayName: string;
+  wechatQrKey: string | null;
 }

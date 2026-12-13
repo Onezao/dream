@@ -6,6 +6,7 @@ import { z } from 'zod';
 import {
   AddOrderProofsSchema,
   CancelOrderSchema,
+  ConfirmPaymentSchema,
   CourseOrderItemMapper,
   CourseOrderMapper,
   CourseOrderProofMapper,
@@ -15,6 +16,7 @@ import {
   CreateOneOnOneOrderSchema,
   CreditDeductionOrderSliceMapper,
   CreditDeductionService,
+  DeleteOrderProofSchema,
   EntityStateLogMapper,
   MonitorProfileMapper,
   ParentRenewalActionSchema,
@@ -221,9 +223,22 @@ export const ordersRoutes: FastifyPluginAsync<OrdersRouteOptions> = async (
       preHandler: [requireRole(['admin', 'monitor']), verifyActiveAccount],
       schema: {
         params: OrderIdParamsSchema,
+        body: ConfirmPaymentSchema.nullish(),
       },
     },
     controller.confirmPayment
+  );
+
+  server.delete(
+    '/orders/:id/proofs',
+    {
+      preHandler: [requireRole(['admin', 'monitor']), verifyActiveAccount],
+      schema: {
+        params: OrderIdParamsSchema,
+        body: DeleteOrderProofSchema,
+      },
+    },
+    controller.deleteProof
   );
 
   server.patch(

@@ -57,6 +57,7 @@ describe('ClassOrderLockAdapter', () => {
       feePointsPerLesson: 15,
       monitorProfileId: 'mp0000000001',
       ownerMonitorAccountId: 'accMonitor01',
+      teacherProfileId: null,
     });
     expect(classMapper.findByIdForUpdate).toHaveBeenCalledWith('cls000000001', mockClient);
     expect(monitorProfileMapper.findById).toHaveBeenCalledWith('mp0000000001', mockClient);
@@ -84,6 +85,7 @@ describe('ClassOrderLockAdapter', () => {
       feePointsPerLesson: 12,
       monitorProfileId: 'mp0000000001',
       ownerMonitorAccountId: 'accMonitor01',
+      teacherProfileId: null,
     });
     expect(classMapper.updateClass).not.toHaveBeenCalled();
   });

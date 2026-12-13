@@ -190,7 +190,7 @@
         />
 
         <p
-          v-if="isTeacherChanged"
+          v-if="!isGroup && isTeacherChanged"
           class="rounded-xl border border-indigo-200 bg-indigo-50/60 px-3 py-2 text-[12px] font-medium leading-relaxed text-indigo-900"
         >
           {{ t('orders.renewalTeacherRecalcHint') }}
@@ -199,22 +199,65 @@
     </div>
 
     <template #footer>
-      <div class="flex gap-2">
-        <DreamButton variant="secondary" class="flex-1" @click="handleClose">
-          {{ t('common.cancel') }}
-        </DreamButton>
+      <div class="w-full space-y-2">
         <DreamButton
-          variant="primary"
-          class="flex-[2]"
-          :loading="saving"
-          :disabled="loading || !detail || isOffline"
-          @click="handleSave"
+          v-if="canCancelFixedRenewal"
+          variant="danger"
+          block
+          :disabled="loading || isOffline"
+          @click="openCancelFixedModal"
         >
-          {{ t('orders.renewalSaveBtn') }}
+          {{ t('orders.renewalCancelFixedBtn') }}
         </DreamButton>
+        <div class="flex gap-2">
+          <DreamButton variant="secondary" class="flex-1" @click="handleClose">
+            {{ t('common.cancel') }}
+          </DreamButton>
+          <DreamButton
+            variant="primary"
+            class="flex-[2]"
+            :loading="saving"
+            :disabled="loading || !detail || isOffline"
+            @click="handleSave"
+          >
+            {{ t('orders.renewalSaveBtn') }}
+          </DreamButton>
+        </div>
       </div>
     </template>
   </DreamBottomSheet>
+
+  <DreamModal
+    v-model:visible="showCancelModal"
+    :title="t('orders.renewalCancelFixedTitle')"
+    :error-message="cancelModalError"
+  >
+    <div class="space-y-3">
+      <p class="text-[13px] leading-relaxed text-slate-700">
+        {{ t('orders.renewalCancelFixedDesc') }}
+      </p>
+      <DreamFormInput
+        v-model="cancelReason"
+        :label="t('orders.renewalCancelFixedReasonLabel')"
+        :placeholder="t('orders.renewalCancelFixedDefaultReason')"
+      />
+    </div>
+    <template #footer>
+      <div class="flex gap-2">
+        <DreamButton variant="secondary" class="flex-1" @click="showCancelModal = false">
+          {{ t('common.cancel') }}
+        </DreamButton>
+        <DreamButton
+          variant="danger"
+          class="flex-1"
+          :loading="cancelSaving"
+          @click="handleCancelFixedRenewal"
+        >
+          {{ t('orders.renewalCancelFixedConfirmBtn') }}
+        </DreamButton>
+      </div>
+    </template>
+  </DreamModal>
 </template>
 
 <script setup lang="ts">
@@ -222,9 +265,10 @@ import { computed, reactive, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { Toast } from 'tdesign-mobile-vue';
-import { DreamBottomSheet, DreamButton, DreamCard, DreamFormInput } from '../ui';
+import { DreamBottomSheet, DreamButton, DreamCard, DreamFormInput, DreamModal } from '../ui';
 import { parseApiFormError } from '../../utils/apiError';
 import {
+  cancelOrder,
   getOrderDetail,
   updateAutoRenewalOrder,
   type CourseOrderDto,
@@ -267,6 +311,10 @@ const loading = ref(false);
 const saving = ref(false);
 const modalError = ref('');
 const fieldErrors = ref<Record<string, string>>({});
+const cancelSaving = ref(false);
+const cancelModalError = ref('');
+const showCancelModal = ref(false);
+const cancelReason = ref('');
 const isOffline = ref(typeof navigator !== 'undefined' ? !navigator.onLine : false);
 
 const form = reactive({
@@ -406,9 +454,38 @@ const remainingLessons = computed(() =>
   formatRenewalRemaining(selectedCount.value, totalLessons.value)
 );
 
-const expectedPoints = computed<number | null>(
-  () => order.value?.expectedPoints ?? null
-);
+const expectedPoints = computed<number | null>(() => {
+  // Group classes never expose an expected-points calibration.
+  if (isGroup.value) return null;
+
+  const draftTeacherId = matchingDraft.value?.teacherProfileId;
+  const teacherChanged = Boolean(
+    draftTeacherId && draftTeacherId !== order.value?.intendedTeacherProfileId
+  );
+
+  let unitPoints: number | null;
+  const currentExpected = order.value?.expectedPoints;
+  if (teacherChanged) {
+    unitPoints = draftTeacherId
+      ? teacherMap.value.get(draftTeacherId)?.priceTierPoints ?? null
+      : null;
+  } else if (currentExpected !== null && currentExpected !== undefined && totalLessons.value > 0) {
+    unitPoints = currentExpected / totalLessons.value;
+  } else {
+    unitPoints = currentPricePoints.value;
+  }
+
+  const lessonCount = Number(form.lessonCount);
+  if (
+    unitPoints === null ||
+    !Number.isFinite(unitPoints) ||
+    unitPoints <= 0 ||
+    !(lessonCount > 0)
+  ) {
+    return null;
+  }
+  return Math.round(unitPoints * lessonCount);
+});
 
 const isMismatch = computed(
   () =>
@@ -427,10 +504,18 @@ const draftTeacherName = computed(() => {
   return teacherMap.value.get(teacherId)?.displayName ?? '';
 });
 
-const showForceReason = computed(() => isMismatch.value || isTeacherChanged.value);
+const showForceReason = computed(
+  () => !isGroup.value && (isMismatch.value || isTeacherChanged.value)
+);
+
+const canCancelFixedRenewal = computed(
+  () =>
+    order.value?.status === 'PENDING_CONFIRM' &&
+    permissions.value.canEditBilling
+);
 
 const expectedHint = computed(() => {
-  if (expectedPoints.value === null) return '';
+  if (isGroup.value || expectedPoints.value === null) return '';
   if (isMismatch.value) {
     return t('orders.renewalMismatchHint', { points: expectedPoints.value });
   }
@@ -483,6 +568,38 @@ function handleClose(): void {
     draftStore.clearDraft(props.orderId);
   }
   emit('close');
+}
+
+function openCancelFixedModal(): void {
+  cancelModalError.value = '';
+  cancelReason.value = t('orders.renewalCancelFixedDefaultReason');
+  showCancelModal.value = true;
+}
+
+async function handleCancelFixedRenewal(): Promise<void> {
+  const current = order.value;
+  if (!current) return;
+  cancelSaving.value = true;
+  cancelModalError.value = '';
+  try {
+    const reason =
+      cancelReason.value.trim() || t('orders.renewalCancelFixedDefaultReason');
+    const cancelled = await cancelOrder(current.id, {
+      reason,
+      expectedEditVersion: current.editVersion,
+      cancelFixedRenewal: true,
+    });
+    showCancelModal.value = false;
+    if (props.orderId) {
+      draftStore.clearDraft(props.orderId);
+    }
+    emit('saved', cancelled);
+    emit('close');
+  } catch (err) {
+    cancelModalError.value = parseApiFormError(err).summary;
+  } finally {
+    cancelSaving.value = false;
+  }
 }
 
 function goCalendar(): void {

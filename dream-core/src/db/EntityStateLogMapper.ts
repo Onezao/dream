@@ -118,4 +118,27 @@ export class EntityStateLogMapper extends BaseMapper<EntityStateLogRow> {
     const rows = await this.executeQuery<EntityStateLogRow>(sql, [entityType, entityId], client);
     return rows.map(mapRowToEntityStateLogRecord);
   }
+
+  /**
+   * Returns whether at least one state log exists for the entity with the given reason.
+   */
+  async hasReason(
+    entityType: string,
+    entityId: string,
+    reason: string,
+    client?: PoolClient
+  ): Promise<boolean> {
+    const sql = `
+      SELECT 1
+      FROM ${this.fullTableName}
+      WHERE entity_type = $1 AND entity_id = $2 AND reason = $3
+      LIMIT 1;
+    `;
+    const rows = await this.executeQuery<EntityStateLogRow>(
+      sql,
+      [entityType, entityId, reason],
+      client
+    );
+    return rows.length > 0;
+  }
 }

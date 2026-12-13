@@ -308,22 +308,21 @@ describe('AutoRenewalNotificationAdapter', () => {
     expect(items.some((item) => item.businessView === 'PARENT')).toBe(false);
   });
 
-  it('dispatches T24H_REMINDER to the holder with sendEmail true', async () => {
+  it('dispatches a 1v1 T24H_REMINDER to the parent with sendEmail true', async () => {
     const h = buildAdapter();
     h.courseOrderMapper.findById.mockResolvedValue(makeOrder());
 
     await h.adapter.dispatchAfterCommit(
       makeEvent({
         type: 'T24H_REMINDER',
-        parentAccountId: null,
       })
     );
 
     const items = enqueuedItems(h);
     expect(items).toHaveLength(1);
     expect(items[0]).toMatchObject({
-      recipientAccountId: 'accHolder001',
-      businessView: 'MONITOR',
+      recipientAccountId: 'accParent001',
+      businessView: 'PARENT',
       sendEmail: true,
       dedupKey: 'RENEWAL_T24H:ord1:2026-02-02',
       cardSurface: 'WARNING_YELLOW',
@@ -707,5 +706,68 @@ describe('AutoRenewalNotificationAdapter', () => {
     expect(items[0].recipientAccountId).toBe('accHolder001');
     expect(items[0].sendEmail).toBe(true);
     expect(items[0].cardSurface).toBe('URGENT_RED');
+  });
+
+  it('dispatches PARENT_PROOF_UPLOADED to the funds holder monitor without email', async () => {
+    const h = buildAdapter();
+    h.courseOrderMapper.findById.mockResolvedValue(makeOrder());
+
+    await h.adapter.dispatchAfterCommit(makeEvent({ type: 'PARENT_PROOF_UPLOADED' }));
+
+    const items = enqueuedItems(h);
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({
+      recipientAccountId: 'accHolder001',
+      businessView: 'MONITOR',
+      cardSurface: 'WARNING_YELLOW',
+      sendEmail: false,
+      dedupKey: 'RENEWAL_PARENT_PROOF:ord1:2026-02-02',
+    });
+    expect(items[0].titleZh).toBe('家长已上传付款凭证');
+    expect(items[0].titleEn).toBe('Parent uploaded payment proof');
+  });
+
+  it('dispatches PARENT_DECLINED only to the funds holder monitor without email', async () => {
+    const h = buildAdapter();
+    h.courseOrderMapper.findById.mockResolvedValue(makeOrder());
+
+    await h.adapter.dispatchAfterCommit(
+      makeEvent({
+        type: 'PARENT_DECLINED',
+        teacherMonitorAccountId: 'accTeacherMon',
+      })
+    );
+
+    const items = enqueuedItems(h);
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({
+      recipientAccountId: 'accHolder001',
+      businessView: 'MONITOR',
+      cardSurface: 'WARNING_YELLOW',
+      sendEmail: false,
+      dedupKey: 'RENEWAL_PARENT_DECLINED:ord1:2026-02-02',
+    });
+    expect(items[0].titleZh).toBe('家长已放弃续费');
+    expect(items[0].titleEn).toBe('Parent declined renewal');
+    expect(items.some((item) => item.recipientAccountId === 'accTeacherMon')).toBe(false);
+  });
+
+  it('dispatches PROOF_REJECTED to the parent without email', async () => {
+    const h = buildAdapter();
+    h.courseOrderMapper.findById.mockResolvedValue(makeOrder());
+
+    await h.adapter.dispatchAfterCommit(makeEvent({ type: 'PROOF_REJECTED' }));
+
+    const items = enqueuedItems(h);
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({
+      recipientAccountId: 'accParent001',
+      businessView: 'PARENT',
+      cardSurface: 'WARNING_YELLOW',
+      sendEmail: false,
+      dedupKey: 'RENEWAL_PROOF_REJECTED:ord1:2026-02-02',
+    });
+    expect(items[0].titleZh).toBe('续费凭证未通过核实');
+    expect(items[0].titleEn).toBe('Renewal proof rejected');
   });
 });

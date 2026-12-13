@@ -50,6 +50,22 @@ describe('M3A & M3D Mappers (DI White-Box)', () => {
     expect(emptyGroup).toEqual([]);
   });
 
+  it('TimeslotMapper.hasActiveTeacherUnderMonitor uses current/original teacher and active statuses', async () => {
+    const mockDb = createMockDb([{ '?column?': 1 }]);
+    const mapper = new TimeslotMapper(mockDb);
+
+    const found = await mapper.hasActiveTeacherUnderMonitor('stu_1', 'mon_1');
+
+    expect(found).toBe(true);
+    const sql = mockDb.getOne.mock.calls[0][0] as string;
+    expect(sql).toContain('FROM dream.timeslots ts');
+    expect(sql).toContain('JOIN dream.teacher_profiles t');
+    expect(sql).toContain('COALESCE(ts.current_teacher_id, ts.original_teacher_id)');
+    expect(sql).toContain("ts.status IN ('UNSCHEDULED', 'SCHEDULED')");
+    expect(sql).toContain('t.monitor_profile_id = $2');
+    expect(mockDb.getOne.mock.calls[0][1]).toEqual(['stu_1', 'mon_1']);
+  });
+
   it('TimeslotMapper markScheduled and unscheduleToPool update dream.timeslots atomically', async () => {
     const client = createMockClient([
       {

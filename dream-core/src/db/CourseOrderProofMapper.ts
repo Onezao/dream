@@ -98,4 +98,22 @@ export class CourseOrderProofMapper extends BaseMapper<CourseOrderProofRow> {
     );
     return row ? Number(row.cnt) : 0;
   }
+
+  /**
+   * Deletes a single proof by order and object key, returning whether a row was removed.
+   */
+  async deleteByOrderIdAndKey(
+    orderId: string,
+    objectKey: string,
+    client: PoolClient
+  ): Promise<boolean> {
+    const sql = `
+      DELETE FROM ${this.fullTableName}
+      WHERE order_id = $1
+        AND object_key = $2
+      RETURNING id;
+    `;
+    const rows = await this.executeQuery<QueryResultRow>(sql, [orderId, objectKey], client);
+    return rows.length > 0;
+  }
 }

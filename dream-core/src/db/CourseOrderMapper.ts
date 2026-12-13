@@ -345,10 +345,12 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
   }
 
   /**
-   * Lists orders visible to a monitor acting either as the funds holder or as the current
-   * monitor of a pending auto-renewal order's intended teacher. Collaborator visibility is
-   * scoped to `AUTO_RENEWAL` + `PENDING_CONFIRM`; manual orders stay holder/admin-only.
-   * `teacherMonitorProfileId = null` disables the collaborator branch.
+   * Lists orders visible to a monitor acting either as the funds holder or as a read-only
+   * collaborator:
+   * - `AUTO_RENEWAL` + `PENDING_CONFIRM` whose intended teacher belongs to the monitor, or
+   * - `ONE_ON_ONE` whose intended teacher or any active timeslot teacher belongs to the monitor.
+   * Collaborator visibility uses `EXISTS` semi-joins so the holder query never fans out rows.
+   * `teacherMonitorProfileId = null` disables every collaborator branch.
    */
   async listByHolderOrTeacherMonitor(
     holderAccountId: string,
@@ -357,7 +359,30 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
     client?: PoolClient
   ): Promise<CourseOrderRecord[]> {
     const conditions: string[] = [
-      '(o.holder_account_id = $1 OR ($2::varchar IS NOT NULL AND t.monitor_profile_id = $2 AND o.source = \'AUTO_RENEWAL\' AND o.status = \'PENDING_CONFIRM\'))',
+      `(o.holder_account_id = $1
+        OR ($2::varchar IS NOT NULL AND (
+          (o.source = 'AUTO_RENEWAL' AND o.status = 'PENDING_CONFIRM' AND EXISTS (
+            SELECT 1 FROM dream.teacher_profiles t
+            WHERE t.id = o.intended_teacher_profile_id
+              AND t.monitor_profile_id = $2
+          ))
+          OR (o.order_kind = 'ONE_ON_ONE' AND (
+            EXISTS (
+              SELECT 1 FROM dream.teacher_profiles t
+              WHERE t.id = o.intended_teacher_profile_id
+                AND t.monitor_profile_id = $2
+            )
+            OR EXISTS (
+              SELECT 1
+              FROM dream.timeslots ts
+              JOIN dream.teacher_profiles tt
+                ON tt.id = COALESCE(ts.current_teacher_id, ts.original_teacher_id)
+              WHERE ts.student_profile_id = o.student_profile_id
+                AND ts.status IN ('UNSCHEDULED', 'SCHEDULED')
+                AND tt.monitor_profile_id = $2
+            )
+          ))
+        )))`,
     ];
     const params: unknown[] = [holderAccountId, teacherMonitorProfileId];
     let paramIndex = 3;
@@ -380,9 +405,8 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
     params.push(limit, offset);
 
     const sql = `
-      SELECT DISTINCT o.*
+      SELECT o.*
       FROM ${this.fullTableName} o
-      LEFT JOIN dream.teacher_profiles t ON t.id = o.intended_teacher_profile_id
       WHERE ${conditions.join(' AND ')}
       ORDER BY o.created_at DESC, o.id DESC
       LIMIT $${paramIndex++} OFFSET $${paramIndex++};
@@ -464,14 +488,22 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
   }
 
   async markHasProof(id: string, client: PoolClient): Promise<CourseOrderRecord | null> {
+    return this.setHasProof(id, true, client);
+  }
+
+  async setHasProof(
+    id: string,
+    hasProof: boolean,
+    client: PoolClient
+  ): Promise<CourseOrderRecord | null> {
     const sql = `
       UPDATE ${this.fullTableName}
-      SET has_proof = TRUE,
+      SET has_proof = $2,
           updated_at = NOW()
       WHERE id = $1
       RETURNING *;
     `;
-    const row = await this.executeQuerySingle<CourseOrderRow>(sql, [id], client);
+    const row = await this.executeQuerySingle<CourseOrderRow>(sql, [id, hasProof], client);
     return row ? mapRowToCourseOrderRecord(row) : null;
   }
 

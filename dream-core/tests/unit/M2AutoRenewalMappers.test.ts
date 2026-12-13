@@ -847,7 +847,7 @@ describe('M2A Auto-Renewal Data Layer (DI White-Box)', () => {
   });
 
   describe('CourseOrderMapper.listByHolderOrTeacherMonitor', () => {
-    it('scopes the collaborator branch to pending auto-renewal orders while holder rows stay visible', async () => {
+    it('scopes collaborator branches to pending auto-renewal and 1v1 orders via EXISTS semi-joins', async () => {
       const mockDb = createMockDb([
         makeOrderRow({ id: 'ord000000001', source: 'MANUAL' }),
         makeOrderRow({ id: 'ord000000002', holder_account_id: 'mon000000002' }),
@@ -871,13 +871,16 @@ describe('M2A Auto-Renewal Data Layer (DI White-Box)', () => {
         'ord000000002',
       ]);
       const sql = mockDb.executeQuery.mock.calls[0][0] as string;
-      expect(sql).toContain('SELECT DISTINCT o.*');
-      expect(sql).toContain(
-        'LEFT JOIN dream.teacher_profiles t ON t.id = o.intended_teacher_profile_id'
-      );
-      expect(sql).toContain(
-        "(o.holder_account_id = $1 OR ($2::varchar IS NOT NULL AND t.monitor_profile_id = $2 AND o.source = 'AUTO_RENEWAL' AND o.status = 'PENDING_CONFIRM'))"
-      );
+      expect(sql).not.toContain('SELECT DISTINCT');
+      expect(sql).not.toContain('LEFT JOIN dream.teacher_profiles');
+      expect(sql).toContain('o.holder_account_id = $1');
+      expect(sql).toContain("o.source = 'AUTO_RENEWAL'");
+      expect(sql).toContain("o.status = 'PENDING_CONFIRM'");
+      expect(sql).toContain("o.order_kind = 'ONE_ON_ONE'");
+      expect(sql).toContain('EXISTS (');
+      expect(sql).toContain('FROM dream.teacher_profiles t');
+      expect(sql).toContain('FROM dream.timeslots ts');
+      expect(sql).toContain('COALESCE(ts.current_teacher_id, ts.original_teacher_id)');
       expect(sql).toContain('o.status = $3');
       expect(sql).toContain('o.student_profile_id = $4');
       expect(sql).toContain('o.order_kind = $5');
