@@ -31,12 +31,14 @@ export interface OrderStudentCandidateRow extends QueryResultRow {
   id: string;
   nickname: string;
   status: 'ACTIVE' | 'UNBOUND';
+  raw_contact?: string | null;
 }
 
 export interface OrderStudentCandidateRecord {
   id: string;
   nickname: string;
   status: 'ACTIVE' | 'UNBOUND';
+  contactPhoneLast4?: string | null;
 }
 
 export interface AvailabilityStudentCandidateRow extends QueryResultRow {
@@ -826,7 +828,11 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
     const safeLimit = Math.min(Math.max(1, Math.trunc(limit)), 10);
 
     const sql = `
-      SELECT id, nickname, status
+      SELECT
+        id,
+        nickname,
+        status,
+        NULLIF(TRIM(COALESCE(NULLIF(TRIM(contact_info), ''), NULLIF(TRIM(trial_contact), ''))), '') AS raw_contact
       FROM ${this.fullTableName}
       WHERE deleted_at IS NULL
         AND status IN ('ACTIVE', 'UNBOUND')
@@ -840,11 +846,16 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
       [escaped, safeLimit],
       client
     );
-    return rows.map((row) => ({
-      id: row.id,
-      nickname: row.nickname,
-      status: row.status === 'UNBOUND' ? 'UNBOUND' : 'ACTIVE',
-    }));
+    return rows.map((row) => {
+      const digits = (row.raw_contact ?? '').replace(/\D/g, '');
+      const contactPhoneLast4 = digits.length >= 4 ? digits.slice(-4) : null;
+      return {
+        id: row.id,
+        nickname: row.nickname,
+        status: row.status === 'UNBOUND' ? 'UNBOUND' : 'ACTIVE',
+        contactPhoneLast4,
+      };
+    });
   }
 
   /**

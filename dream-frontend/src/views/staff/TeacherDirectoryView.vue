@@ -4,6 +4,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { useAuthStore } from '../../stores/auth';
+import { useProfileStore } from '../../stores/profile';
 import { DreamImagePreviewModal } from '../../components/ui';
 import DreamBottomSheet from '../../components/ui/DreamBottomSheet.vue';
 import DreamButton from '../../components/ui/DreamButton.vue';
@@ -51,6 +52,24 @@ const { t, locale } = useI18n();
 const route = useRoute();
 const router = useRouter();
 const authStore = useAuthStore();
+const profileStore = useProfileStore();
+
+function openParentTeacherSchedule(teacherId: string): void {
+  const children = authStore.dreamContext?.studentProfiles ?? [];
+  const activeChildId =
+    (profileStore.currentProfileId &&
+    children.some((c) => c.id === profileStore.currentProfileId)
+      ? profileStore.currentProfileId
+      : children[0]?.id) ?? '';
+  void router.push({
+    path: '/calendar',
+    query: {
+      teacherId,
+      ...(activeChildId ? { studentProfileId: activeChildId } : {}),
+      mode: 'parent-teacher-book',
+    },
+  });
+}
 
 const TIME_SLOTS = ALL_36_SLOTS;
 const WEEKDAYS: Array<keyof SlotsByDayMap> = ['1', '2', '3', '4', '5', '6', '7'];
@@ -1404,6 +1423,17 @@ onBeforeUnmount(() => {
           <p class="line-clamp-3 text-sm text-slate-700">
             {{ locale === 'en-US' ? teacher.introEn || teacher.introZh : teacher.introZh || teacher.introEn }}
           </p>
+        </div>
+        <div class="mt-3 pt-2 border-t border-slate-100">
+          <DreamButton
+            variant="secondary"
+            size="sm"
+            class="w-full"
+            :data-testid="`parent-teacher-book-${teacher.id}`"
+            @click="openParentTeacherSchedule(teacher.id)"
+          >
+            {{ t('staff.bookTeacherSchedule') }}
+          </DreamButton>
         </div>
       </DreamCard>
 

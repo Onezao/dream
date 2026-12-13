@@ -886,6 +886,10 @@ describe('M3A & M3D Calendar & Scheduling HTTP Routes', () => {
             status: 'ACTIVE',
             availableLessonCount: 4,
             hasSlotConflict: true,
+            tiersByPrice: [{ priceTierPoints: 18, unscheduledCount: 4 }],
+            contactPhoneLast4: '1234',
+            lastPaid1v1HolderMonitorName: 'Monitor Alpha',
+            isCrossMonitorLastHolder: false,
           },
         ],
       });
@@ -975,6 +979,10 @@ describe('M3A & M3D Calendar & Scheduling HTTP Routes', () => {
           status: 'ACTIVE',
           availableLessonCount: 4,
           hasSlotConflict: true,
+          tiersByPrice: [{ priceTierPoints: 18, unscheduledCount: 4 }],
+          contactPhoneLast4: '1234',
+          lastPaid1v1HolderMonitorName: 'Monitor Alpha',
+          isCrossMonitorLastHolder: false,
         },
       ],
     });
@@ -1300,5 +1308,159 @@ describe('M3A & M3D Calendar & Scheduling HTTP Routes', () => {
       priceTierPoints: 18,
       monitorProfileId: 'mon_00000001',
     });
+  });
+
+  it('supports Step 2 M1B teacher-week penetration params, teacher access to group-class-week, and GET /calendar/monitor-teachers-load RBAC', async () => {
+    const gridService = new CalendarGridService();
+    const teacherWeekSpy = jest
+      .spyOn(gridService, 'getTeacherWeekGrid')
+      .mockResolvedValue({
+        weekStartDate: '2026-11-30',
+        weekEndDate: '2026-12-06',
+        cycleIndex: 0,
+        weekInCycle: 1,
+        minTimeSlot: '09:00',
+        maxTimeSlot: '10:00',
+        visibleTimeSlots: ['09:00', '09:30'],
+        foldedGaps: [],
+        days: [],
+      });
+    const groupWeekSpy = jest
+      .spyOn(gridService, 'getGroupClassWeekGrid')
+      .mockResolvedValue({
+        weekStartDate: '2026-11-30',
+        weekEndDate: '2026-12-06',
+        cycleIndex: 0,
+        weekInCycle: 1,
+        minTimeSlot: '09:00',
+        maxTimeSlot: '10:00',
+        visibleTimeSlots: ['09:00', '09:30'],
+        foldedGaps: [],
+        days: [],
+        isArchivedReadOnly: true,
+      });
+    const loadSpy = jest
+      .spyOn(gridService, 'getMonitorTeachersWeeklyLoad')
+      .mockResolvedValue([
+        {
+          teacherId: 'tch_00000001',
+          displayName: 'Alice',
+          priceTierPoints: 100,
+          status: 'ACTIVE',
+          resignationDate: null,
+          weeklyBookedCount: 4,
+          weeklyCapacity: 10,
+        },
+      ]);
+
+    const identityService = new IdentityContextService();
+    jest.spyOn(identityService, 'resolveRolesFromCache').mockImplementation(async (accountId) => {
+      if (accountId === 'acc_mon_1') {
+        return {
+          accountId,
+          primaryRole: 'monitor',
+          effectiveRoles: ['monitor'],
+          adminAccount: null,
+          monitorProfile: { id: 'mon_00000001', displayName: 'Monitor Alpha', status: 'ACTIVE' },
+          teacherProfile: null,
+        };
+      }
+      if (accountId === 'acc_tch_1') {
+        return {
+          accountId,
+          primaryRole: 'teacher',
+          effectiveRoles: ['teacher'],
+          adminAccount: null,
+          monitorProfile: null,
+          teacherProfile: {
+            id: 'tch_00000001',
+            displayName: 'Alice',
+            status: 'ACTIVE',
+            monitorProfileId: 'mon_00000001',
+          },
+        };
+      }
+      return {
+        accountId,
+        primaryRole: 'parent',
+        effectiveRoles: ['parent'],
+        adminAccount: null,
+        monitorProfile: null,
+        teacherProfile: null,
+      };
+    });
+
+    const app = await buildApp({
+      skipDbInit: true,
+      enableCompression: false,
+      calendarGridService: gridService,
+      identityService,
+    });
+    await app.ready();
+
+    try {
+      const penRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/calendar/teacher-week?teacherId=tch_00000001&studentProfileId=stu_00000001&bookingMode=PARENT_TEACHER_PICK',
+        headers: {
+          authorization: 'Bearer mock-access-token',
+          'x-account-id': 'acc_par_1',
+          'x-roles': 'parent',
+        },
+      });
+      expect(penRes.statusCode).toBe(200);
+      expect(teacherWeekSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          teacherId: 'tch_00000001',
+          studentProfileId: 'stu_00000001',
+          bookingMode: 'PARENT_TEACHER_PICK',
+        }),
+        expect.objectContaining({ role: 'PARENT' })
+      );
+
+      const tchGrpRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/calendar/group-class-week?classId=cls_00000001',
+        headers: {
+          authorization: 'Bearer mock-access-token',
+          'x-account-id': 'acc_tch_1',
+          'x-roles': 'teacher',
+        },
+      });
+      expect(tchGrpRes.statusCode).toBe(200);
+      expect(groupWeekSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ classId: 'cls_00000001' }),
+        expect.objectContaining({ role: 'TEACHER', teacherProfileId: 'tch_00000001' })
+      );
+
+      const tchLoadRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/calendar/monitor-teachers-load?weekStart=2026-11-30',
+        headers: {
+          authorization: 'Bearer mock-access-token',
+          'x-account-id': 'acc_tch_1',
+          'x-roles': 'teacher',
+        },
+      });
+      expect(tchLoadRes.statusCode).toBe(403);
+
+      const monLoadRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/calendar/monitor-teachers-load?weekStart=2026-11-30',
+        headers: {
+          authorization: 'Bearer mock-access-token',
+          'x-account-id': 'acc_mon_1',
+          'x-roles': 'monitor',
+        },
+      });
+      expect(monLoadRes.statusCode).toBe(200);
+      expect(loadSpy).toHaveBeenCalledWith(
+        '2026-11-30',
+        expect.objectContaining({ role: 'MONITOR', monitorProfileId: 'mon_00000001' })
+      );
+      expect(monLoadRes.json().items).toHaveLength(1);
+    } finally {
+      await app.close();
+    }
   });
 });

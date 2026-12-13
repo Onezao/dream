@@ -56,6 +56,8 @@ async function executeAndCompleteAsyncCallback(
   input: AsyncCallbackExecutionInput
 ): Promise<unknown> {
   const { reply, relayClient, taskId, scheduledAt, basePayload, execute } = input;
+  const label = 'jobKey' in basePayload ? basePayload.jobKey : basePayload.taskKey;
+  const startedAt = Date.now();
   let result: unknown;
   try {
     result = await execute();
@@ -91,6 +93,8 @@ async function executeAndCompleteAsyncCallback(
       taskId,
     });
   }
+
+  console.info(`[InternalJobs] ${label} ${taskId} -> SUCCESS in ${Date.now() - startedAt}ms`);
 
   return reply.code(200).send({
     ok: true,

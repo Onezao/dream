@@ -5,6 +5,7 @@ import type { PoolClient } from 'pg';
 import {
   AttendanceAnomalyMapper,
   ClassMapper,
+  ClassStudentMapper,
   MonitorProfileMapper,
   ScheduleBatchTaskMapper,
   SlotOverrideMapper,
@@ -335,5 +336,46 @@ describe('M3A & M3D Mappers (DI White-Box)', () => {
       status: 'ASSIGNED',
       isUnder3h: true,
     });
+  });
+
+  it('ClassStudentMapper.listStudentGroupMemberships returns ACTIVE and CLASS_ARCHIVED_READONLY rows', async () => {
+    const mockDb = createMockDb([
+      {
+        class_id: 'cls_active',
+        status: 'ACTIVE',
+        bound_at: '2026-12-01T00:00:00.000Z',
+        unbound_at: null,
+      },
+      {
+        class_id: 'cls_arch',
+        status: 'CLASS_ARCHIVED_READONLY',
+        bound_at: '2026-11-01T00:00:00.000Z',
+        unbound_at: '2026-12-05T00:00:00.000Z',
+      },
+    ]);
+
+    const mapper = new ClassStudentMapper(mockDb);
+    const memberships = await mapper.listStudentGroupMemberships('stu_1');
+
+    expect(mockDb.executeQuery).toHaveBeenCalledWith(
+      expect.stringContaining('FROM dream.class_students'),
+      ['stu_1']
+    );
+    expect(mockDb.executeQuery).toHaveBeenCalledWith(
+      expect.stringContaining("status IN ('ACTIVE', 'CLASS_ARCHIVED_READONLY')"),
+      ['stu_1']
+    );
+    expect(memberships).toHaveLength(2);
+    expect(memberships[0]).toMatchObject({
+      classId: 'cls_active',
+      status: 'ACTIVE',
+      unboundAt: null,
+    });
+    expect(memberships[0].boundAt).toBeInstanceOf(Date);
+    expect(memberships[1]).toMatchObject({
+      classId: 'cls_arch',
+      status: 'CLASS_ARCHIVED_READONLY',
+    });
+    expect(memberships[1].unboundAt).toBeInstanceOf(Date);
   });
 });

@@ -26,6 +26,12 @@ const TeacherWeekQuerySchema = z.object({
   cycleOffset: z.coerce.number().int().min(-52).max(52).optional(),
   weekIndex: z.coerce.number().int().min(1).max(4).optional(),
   anchorDate: IsoDateSchema.optional(),
+  studentProfileId: ShortIdSchema.optional(),
+  bookingMode: z.enum(['PARENT_TEACHER_PICK']).optional(),
+});
+
+const MonitorTeachersLoadQuerySchema = z.object({
+  weekStart: IsoDateSchema.optional(),
 });
 
 const StudentWeekQuerySchema = z.object({
@@ -98,12 +104,23 @@ export const calendarRoutes: FastifyPluginAsync<CalendarRouteOptions> = async (
   server.get(
     '/calendar/group-class-week',
     {
-      preHandler: [requireRole(['monitor', 'admin'])],
+      preHandler: [requireRole(['teacher', 'monitor', 'admin'])],
       schema: {
         querystring: GroupClassWeekQuerySchema,
       },
     },
     controller.getGroupClassWeek
+  );
+
+  server.get(
+    '/calendar/monitor-teachers-load',
+    {
+      preHandler: [requireRole(['monitor', 'admin'])],
+      schema: {
+        querystring: MonitorTeachersLoadQuerySchema,
+      },
+    },
+    controller.getMonitorTeachersLoad
   );
 
   server.get(

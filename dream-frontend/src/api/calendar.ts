@@ -41,6 +41,24 @@ export interface CalendarGridCellDto {
   scheduleKind?: 'FIXED' | 'TEMP' | null;
   leaveState?: 'NONE' | 'PENDING_REASSIGN';
   studentProfileId?: string | null;
+  studentEnglishName?: string | null;
+  teacherShortName?: string | null;
+  originalTeacherId?: string | null;
+  currentTeacherId?: string | null;
+  originalTeacherName?: string | null;
+  currentTeacherName?: string | null;
+  status?: string | null;
+  lessonStartAt?: string | null;
+  canAnomalyRefund?: boolean;
+  attendanceMark?: string | null;
+  isNearUnder3h?: boolean;
+  isTempOpen?: boolean;
+  isGroupArchivedReadOnly?: boolean;
+  coursewareTitle?: string | null;
+  coursewareUrl?: string | null;
+  processNote?: string | null;
+  studentNote?: string | null;
+  teacherClassinQrKey?: string | null;
   classId?: string | null;
   classShortName?: string | null;
   monitorDisplayName?: string | null;
@@ -50,6 +68,7 @@ export interface CalendarGridCellDto {
   monitorProfileId?: string | null;
   monitorWechatQrKey?: string | null;
   ticketId?: string | null;
+  conflictReason?: string | null;
 }
 
 export interface FoldedGapDto {
@@ -62,6 +81,26 @@ export interface StudentUnscheduledSummaryItem {
   priceTierPoints: number;
   extraPrepFeePoints: 0 | 10;
   count: number;
+}
+
+export interface GroupClassGridMetaDto {
+  classId: string;
+  className: string;
+  shortName: string;
+  unscheduledCount: number;
+  isArchivedReadOnly: boolean;
+  leadTeacherId: string | null;
+  leadTeacherName: string | null;
+}
+
+export interface MonitorTeacherWeeklyLoadItem {
+  teacherId: string;
+  displayName: string;
+  priceTierPoints: number | null;
+  status: string;
+  resignationDate: string | null;
+  weeklyBookedCount: number;
+  weeklyCapacity: number;
 }
 
 export interface CalendarWeekGridDto {
@@ -87,6 +126,10 @@ export interface CalendarWeekGridDto {
     priceTierPoints: number | null;
     monitorProfileId: string | null;
   } | null;
+  serverNowMs?: number;
+  isArchivedReadOnly?: boolean;
+  dateEffectivePriceMap?: Record<string, number>;
+  groupMeta?: GroupClassGridMetaDto | null;
 }
 
 export type DispatchScope = 'MANAGED' | 'ALL';
@@ -248,12 +291,27 @@ export function getTeacherWeekGrid(params: {
   cycleOffset?: number;
   weekIndex?: number;
   anchorDate?: string;
+  studentProfileId?: string;
+  bookingMode?: 'PARENT_TEACHER_PICK';
 }): Promise<CalendarWeekGridDto> {
   const qs = new URLSearchParams({ teacherId: params.teacherId });
   if (params.cycleOffset !== undefined) qs.set('cycleOffset', String(params.cycleOffset));
   if (params.weekIndex !== undefined) qs.set('weekIndex', String(params.weekIndex));
   if (params.anchorDate) qs.set('anchorDate', params.anchorDate);
+  if (params.studentProfileId) qs.set('studentProfileId', params.studentProfileId);
+  if (params.bookingMode) qs.set('bookingMode', params.bookingMode);
   return request<CalendarWeekGridDto>(`/api/dream/v1/calendar/teacher-week?${qs.toString()}`);
+}
+
+export function getMonitorTeachersLoad(
+  weekStart?: string
+): Promise<{ items: MonitorTeacherWeeklyLoadItem[] }> {
+  const qs = new URLSearchParams();
+  if (weekStart) qs.set('weekStart', weekStart);
+  const query = qs.toString();
+  return request<{ items: MonitorTeacherWeeklyLoadItem[] }>(
+    `/api/dream/v1/calendar/monitor-teachers-load${query ? `?${query}` : ''}`
+  );
 }
 
 export function getStudentWeekGrid(params: {

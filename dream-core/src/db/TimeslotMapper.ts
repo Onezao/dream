@@ -1314,6 +1314,88 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
     return counts;
   }
 
+  /**
+   * Checks whether a teacher has ever taught or covered a GROUP lesson in the given class.
+   */
+  async hasTeacherTaughtInClass(
+    classId: string,
+    teacherProfileId: string,
+    client?: PoolClient
+  ): Promise<boolean> {
+    const sql = `
+      SELECT 1 AS hit
+      FROM ${this.fullTableName}
+      WHERE class_id = $1
+        AND slot_kind = 'GROUP'
+        AND status IN ('SCHEDULED', 'COMPLETED')
+        AND (original_teacher_id = $2 OR current_teacher_id = $2)
+      LIMIT 1;
+    `;
+    const rows = await this.executeQuery<QueryResultRow>(sql, [classId, teacherProfileId], client);
+    return rows.length > 0;
+  }
+
+  /**
+   * Resolves the latest 1v1 funds-holder monitor info per student profile.
+   */
+  async findLastPaid1v1HoldersByStudents(
+    studentProfileIds: string[],
+    client?: PoolClient
+  ): Promise<
+    Map<
+      string,
+      {
+        holderAccountId: string;
+        holderMonitorProfileId: string | null;
+        holderMonitorName: string | null;
+      }
+    >
+  > {
+    const result = new Map<
+      string,
+      {
+        holderAccountId: string;
+        holderMonitorProfileId: string | null;
+        holderMonitorName: string | null;
+      }
+    >();
+    if (studentProfileIds.length === 0) {
+      return result;
+    }
+
+    const sql = `
+      SELECT DISTINCT ON (ts.student_profile_id)
+        ts.student_profile_id,
+        ts.holder_account_id,
+        mp.id AS holder_monitor_profile_id,
+        mp.display_name AS holder_monitor_name
+      FROM ${this.fullTableName} ts
+      LEFT JOIN dream.monitor_profiles mp
+        ON mp.account_id = ts.holder_account_id
+        AND mp.deleted_at IS NULL
+      WHERE ts.student_profile_id = ANY($1::text[])
+        AND ts.slot_kind = 'ONE_ON_ONE'
+      ORDER BY ts.student_profile_id, ts.created_at DESC, ts.id DESC;
+    `;
+    const rows = await this.executeQuery<
+      QueryResultRow & {
+        student_profile_id: string;
+        holder_account_id: string;
+        holder_monitor_profile_id: string | null;
+        holder_monitor_name: string | null;
+      }
+    >(sql, [studentProfileIds], client);
+
+    for (const row of rows) {
+      result.set(row.student_profile_id, {
+        holderAccountId: row.holder_account_id,
+        holderMonitorProfileId: row.holder_monitor_profile_id ?? null,
+        holderMonitorName: row.holder_monitor_name ?? null,
+      });
+    }
+    return result;
+  }
+
   async acquireSettlementTsAdvisoryLock(timeslotId: string, client: PoolClient): Promise<void> {
     const sql = "SELECT pg_advisory_xact_lock(hashtext('dream:settlement:ts:' || $1));";
     await this.executeQuery(sql, [timeslotId], client);
