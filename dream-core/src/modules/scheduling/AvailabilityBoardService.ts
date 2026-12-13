@@ -134,24 +134,46 @@ export class AvailabilityBoardService {
     }
 
     const allTeachers = await this.teacherProfileMapper.findAllWithDetails();
+    const [pendingSchedules, activeTiers] = await Promise.all([
+      this.teacherPriceScheduleMapper.findAllPending().then((res) => res ?? []),
+      typeof this.priceTierMapper?.listActive === 'function'
+        ? this.priceTierMapper.listActive().catch(() => [])
+        : Promise.resolve([]),
+    ]);
+    const tierPointsById = new Map<string, number>();
+    for (const tier of activeTiers) {
+      tierPointsById.set(tier.id, Number(tier.points));
+    }
+
+    const pendingScheduleByTeacher = new Map<
+      string,
+      { effectiveDate: string; toPricePoints: number | null }
+    >();
+    for (const schedule of pendingSchedules) {
+      if (!pendingScheduleByTeacher.has(schedule.teacherProfileId)) {
+        pendingScheduleByTeacher.set(schedule.teacherProfileId, {
+          effectiveDate: schedule.effectiveDate,
+          toPricePoints: tierPointsById.get(schedule.toPriceTierId) ?? null,
+        });
+      }
+    }
+
     const filteredTeachers = allTeachers.filter((teacher) => {
       if (teacher.status !== 'ACTIVE') {
         return false;
       }
-      if (query.priceTier !== undefined && teacher.priceTierPoints !== query.priceTier) {
-        return false;
+      if (query.priceTier !== undefined) {
+        const pending = pendingScheduleByTeacher.get(teacher.id);
+        const matchesCurrent = teacher.priceTierPoints === query.priceTier;
+        const matchesPending = pending?.toPricePoints === query.priceTier;
+        if (!matchesCurrent && !matchesPending) {
+          return false;
+        }
       }
       return true;
     });
 
     const teacherIds = filteredTeachers.map((teacher) => teacher.id);
-    const pendingSchedules = (await this.teacherPriceScheduleMapper.findAllPending()) ?? [];
-    const pendingEffectiveDateByTeacher = new Map<string, string>();
-    for (const schedule of pendingSchedules) {
-      if (!pendingEffectiveDateByTeacher.has(schedule.teacherProfileId)) {
-        pendingEffectiveDateByTeacher.set(schedule.teacherProfileId, schedule.effectiveDate);
-      }
-    }
     const [weeklyBookedMap, taughtBeforeIds] = await Promise.all([
       this.timeslotMapper.countWeeklyBookedByTeachers(teacherIds, dateFrom, dateTo),
       query.studentProfileId
@@ -190,7 +212,7 @@ export class AvailabilityBoardService {
         }
 
         const resignationDate = teacher.resignationDate ?? null;
-        const pendingEffectiveDate = pendingEffectiveDateByTeacher.get(teacher.id) ?? null;
+        const pendingSchedule = pendingScheduleByTeacher.get(teacher.id) ?? null;
         const weeklyBookedCount = weeklyBookedMap.get(teacher.id) ?? 0;
         const availableByDate: Record<string, string[]> = {};
         let openSlotCount = 0;
@@ -198,10 +220,13 @@ export class AvailabilityBoardService {
 
         for (const dateStr of dates) {
           const isResignedDate = Boolean(resignationDate && dateStr >= resignationDate);
-          const isBlockedByPendingPrice = Boolean(
-            pendingEffectiveDate && dateStr >= pendingEffectiveDate
-          );
-          if (isResignedDate || isBlockedByPendingPrice) {
+          const effectivePrice =
+            pendingSchedule && dateStr >= pendingSchedule.effectiveDate
+              ? (pendingSchedule.toPricePoints ?? teacher.priceTierPoints)
+              : teacher.priceTierPoints;
+          const isPriceTierMismatch =
+            query.priceTier !== undefined && effectivePrice !== query.priceTier;
+          if (isResignedDate || isPriceTierMismatch) {
             availableByDate[dateStr] = [];
             continue;
           }

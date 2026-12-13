@@ -23,6 +23,8 @@ export interface TeacherWeekQuery {
   cycleOffset?: number;
   weekIndex?: number;
   anchorDate?: string;
+  studentProfileId?: string;
+  bookingMode?: 'PARENT_TEACHER_PICK';
 }
 
 export interface StudentWeekQuery {
@@ -189,10 +191,22 @@ export class CalendarController {
         cycleOffset: query.cycleOffset,
         weekIndex: query.weekIndex,
         anchorDate: query.anchorDate,
+        studentProfileId: query.studentProfileId,
+        bookingMode: query.bookingMode,
       },
       actor
     );
     return reply.status(200).send(grid);
+  };
+
+  getMonitorTeachersLoad = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    const actor = this.buildActor(request);
+    const query = (request.query ?? {}) as { weekStart?: string };
+    const items = await this.calendarGridService.getMonitorTeachersWeeklyLoad(
+      query.weekStart,
+      actor
+    );
+    return reply.status(200).send({ items });
   };
 
   getStudentWeek = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {

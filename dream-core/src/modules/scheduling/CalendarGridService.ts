@@ -6,7 +6,12 @@ import {
   type AttendanceAnomalyRecord,
 } from '../../db/AttendanceAnomalyMapper.js';
 import { ClassMapper } from '../../db/ClassMapper.js';
-import { ClassStudentMapper } from '../../db/ClassStudentMapper.js';
+import {
+  ClassStudentMapper,
+  type StudentGroupMembershipSummary,
+} from '../../db/ClassStudentMapper.js';
+import { CoursewareMapper } from '../../db/CoursewareMapper.js';
+import { LearningProgressMapper } from '../../db/LearningProgressMapper.js';
 import { MonitorProfileMapper } from '../../db/MonitorProfileMapper.js';
 import { SlotOverrideMapper, type SlotOverrideRecord } from '../../db/SlotOverrideMapper.js';
 import { StudentProfileMapper } from '../../db/StudentProfileMapper.js';
@@ -35,8 +40,10 @@ import {
   type DispatchAttendanceMark,
   type DispatchScope,
   type FoldedGapDto,
+  type MonitorTeacherWeeklyLoadItem,
   type SchedulingActorContext,
   type StudentUnscheduledSummaryItem,
+  type TeacherScheduleContext,
   type TeacherScheduleQueryPort,
   TimeSlotClock,
   type TodayDispatchCellColor,
@@ -78,6 +85,8 @@ export interface CalendarGridServiceDeps {
   teacherWeeklyTemplateMapper?: TeacherWeeklyTemplateMapper;
   attendanceAnomalyMapper?: AttendanceAnomalyMapper;
   substitutionTicketMapper?: SubstitutionTicketMapper;
+  learningProgressMapper?: LearningProgressMapper;
+  coursewareMapper?: CoursewareMapper;
   teacherScheduleQueryPort?: TeacherScheduleQueryPort;
   cycleAnchorDate?: string;
   now?: () => number;
@@ -126,6 +135,8 @@ export class CalendarGridService {
   private readonly teacherWeeklyTemplateMapper: TeacherWeeklyTemplateMapper;
   private readonly attendanceAnomalyMapper: AttendanceAnomalyMapper;
   private readonly substitutionTicketMapper: SubstitutionTicketMapper;
+  private readonly learningProgressMapper: LearningProgressMapper;
+  private readonly coursewareMapper: CoursewareMapper;
   private readonly teacherScheduleQueryPort?: TeacherScheduleQueryPort;
   private readonly defaultAnchorDate: string;
   private readonly now: () => number;
@@ -146,6 +157,9 @@ export class CalendarGridService {
       deps.attendanceAnomalyMapper ?? new AttendanceAnomalyMapper(this.db);
     this.substitutionTicketMapper =
       deps.substitutionTicketMapper ?? new SubstitutionTicketMapper(this.db);
+    this.learningProgressMapper =
+      deps.learningProgressMapper ?? new LearningProgressMapper(this.db);
+    this.coursewareMapper = deps.coursewareMapper ?? new CoursewareMapper(this.db);
     this.teacherScheduleQueryPort = deps.teacherScheduleQueryPort;
     this.defaultAnchorDate = deps.cycleAnchorDate ?? '2026-01-05';
     this.now = deps.now ?? (() => Date.now());
@@ -265,32 +279,461 @@ export class CalendarGridService {
     };
   }
 
+  private async safeOptionalLoad<T>(fn: () => Promise<T>, fallback: T): Promise<T> {
+    try {
+      return await fn();
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('DatabaseService not initialized')) {
+        return fallback;
+      }
+      throw err;
+    }
+  }
+
+  private async loadTeachersMetaMap(
+    teacherIds: string[]
+  ): Promise<
+    Map<
+      string,
+      { displayName: string; monitorProfileId: string | null; classinQrKey: string | null }
+    >
+  > {
+    const result = new Map<
+      string,
+      { displayName: string; monitorProfileId: string | null; classinQrKey: string | null }
+    >();
+    const uniqueIds = [...new Set(teacherIds.filter(Boolean))];
+    if (uniqueIds.length === 0) {
+      return result;
+    }
+
+    if (typeof this.teacherProfileMapper.findAllWithDetails === 'function') {
+      const all = await this.safeOptionalLoad(
+        () => this.teacherProfileMapper.findAllWithDetails(),
+        []
+      );
+      for (const t of all) {
+        result.set(t.id, {
+          displayName: t.displayName,
+          monitorProfileId: t.monitorProfileId ?? null,
+          classinQrKey: t.classinQrKey ?? null,
+        });
+      }
+    }
+
+    if (typeof this.teacherProfileMapper.findById === 'function') {
+      for (const tid of uniqueIds) {
+        if (result.has(tid)) continue;
+        const rec = await this.safeOptionalLoad(() => this.teacherProfileMapper.findById(tid), null);
+        if (rec) {
+          result.set(rec.id, {
+            displayName: rec.displayName,
+            monitorProfileId: rec.monitorProfileId ?? null,
+            classinQrKey: rec.classinQrKey ?? null,
+          });
+        }
+      }
+    }
+
+    return result;
+  }
+
+  private async loadStudentsMetaMap(
+    studentIds: string[]
+  ): Promise<
+    Map<string, { englishName: string | null; studentNote: string | null; status?: string | null }>
+  > {
+    const result = new Map<
+      string,
+      { englishName: string | null; studentNote: string | null; status?: string | null }
+    >();
+    const uniqueIds = [...new Set(studentIds.filter(Boolean))];
+    if (uniqueIds.length === 0) {
+      return result;
+    }
+
+    if (typeof this.studentProfileMapper.findByIds === 'function') {
+      const records = await this.safeOptionalLoad(
+        () => this.studentProfileMapper.findByIds(uniqueIds),
+        new Map()
+      );
+      for (const [id, rec] of records.entries()) {
+        result.set(id, {
+          englishName: rec.englishName ?? null,
+          studentNote: rec.studentNote ?? null,
+          status: rec.status ?? null,
+        });
+      }
+    }
+
+    const missingIds = uniqueIds.filter((id) => !result.has(id));
+    if (missingIds.length > 0 && typeof this.studentProfileMapper.findNamesByIds === 'function') {
+      const names = await this.safeOptionalLoad(
+        () => this.studentProfileMapper.findNamesByIds(missingIds),
+        new Map()
+      );
+      for (const [id, rec] of names.entries()) {
+        result.set(id, {
+          englishName: rec.englishName ?? null,
+          studentNote: null,
+        });
+      }
+    }
+
+    return result;
+  }
+
+  private async loadNotesAndCourseware(params: {
+    studentIds: string[];
+    classIds: string[];
+  }): Promise<{
+    studentMaterials: Map<
+      string,
+      { processNote: string | null; coursewareTitle: string | null; coursewareUrl: string | null }
+    >;
+    classMaterials: Map<
+      string,
+      { processNote: string | null; coursewareTitle: string | null; coursewareUrl: string | null }
+    >;
+  }> {
+    const studentMaterials = new Map<
+      string,
+      { processNote: string | null; coursewareTitle: string | null; coursewareUrl: string | null }
+    >();
+    const classMaterials = new Map<
+      string,
+      { processNote: string | null; coursewareTitle: string | null; coursewareUrl: string | null }
+    >();
+
+    if (typeof this.learningProgressMapper.listActiveByTarget !== 'function') {
+      return { studentMaterials, classMaterials };
+    }
+
+    const uniqueStudents = [...new Set(params.studentIds.filter(Boolean))];
+    const uniqueClasses = [...new Set(params.classIds.filter(Boolean))];
+    const primaryByKey = new Map<string, { coursewareId: string; processNote: string | null }>();
+    const coursewareIds = new Set<string>();
+
+    await Promise.all([
+      ...uniqueStudents.map(async (sid) => {
+        const list = await this.safeOptionalLoad(
+          () => this.learningProgressMapper.listActiveByTarget('STUDENT', sid),
+          []
+        );
+        const primary = list[0];
+        if (primary) {
+          primaryByKey.set(`STUDENT:${sid}`, {
+            coursewareId: primary.coursewareId,
+            processNote: primary.processNote ?? null,
+          });
+          if (primary.coursewareId) {
+            coursewareIds.add(primary.coursewareId);
+          }
+        }
+      }),
+      ...uniqueClasses.map(async (cid) => {
+        const list = await this.safeOptionalLoad(
+          () => this.learningProgressMapper.listActiveByTarget('CLASS', cid),
+          []
+        );
+        const primary = list[0];
+        if (primary) {
+          primaryByKey.set(`CLASS:${cid}`, {
+            coursewareId: primary.coursewareId,
+            processNote: primary.processNote ?? null,
+          });
+          if (primary.coursewareId) {
+            coursewareIds.add(primary.coursewareId);
+          }
+        }
+      }),
+    ]);
+
+    const coursewareMap = new Map<string, { title: string | null; url: string | null }>();
+    if (coursewareIds.size > 0 && typeof this.coursewareMapper.findById === 'function') {
+      await Promise.all(
+        [...coursewareIds].map(async (cwId) => {
+          const cw = await this.safeOptionalLoad(() => this.coursewareMapper.findById(cwId), null);
+          if (cw) {
+            coursewareMap.set(cwId, {
+              title: cw.nameEn || cw.nameZh || null,
+              url: cw.coverKey ?? null,
+            });
+          }
+        })
+      );
+    }
+
+    for (const sid of uniqueStudents) {
+      const entry = primaryByKey.get(`STUDENT:${sid}`);
+      if (!entry) continue;
+      const cw = entry.coursewareId ? coursewareMap.get(entry.coursewareId) : undefined;
+      studentMaterials.set(sid, {
+        processNote: entry.processNote,
+        coursewareTitle: cw?.title ?? null,
+        coursewareUrl: cw?.url ?? null,
+      });
+    }
+    for (const cid of uniqueClasses) {
+      const entry = primaryByKey.get(`CLASS:${cid}`);
+      if (!entry) continue;
+      const cw = entry.coursewareId ? coursewareMap.get(entry.coursewareId) : undefined;
+      classMaterials.set(cid, {
+        processNote: entry.processNote,
+        coursewareTitle: cw?.title ?? null,
+        coursewareUrl: cw?.url ?? null,
+      });
+    }
+
+    return { studentMaterials, classMaterials };
+  }
+
+  private computeCellLessonTelemetry(params: {
+    lesson: TimeslotRecord;
+    nowMs: number;
+    actor: SchedulingActorContext;
+    ownerMonitorId: string | null;
+    anomaliesByTimeslot: Map<string, AttendanceAnomalyRecord[]>;
+    ticketsMap: Map<string, SubstitutionTicketRecord>;
+  }): {
+    lessonStartAtIso: string | null;
+    attendanceMark: DispatchAttendanceMark | null;
+    isNearUnder3h: boolean;
+    canAnomalyRefund: boolean;
+  } {
+    const { lesson, nowMs, actor, ownerMonitorId, anomaliesByTimeslot, ticketsMap } = params;
+    const startDate =
+      lesson.lessonStartAt ??
+      (lesson.lessonDate && lesson.slotStartAt
+        ? TimeSlotClock.computeSlot30m(lesson.lessonDate, lesson.slotStartAt).lessonStartAt
+        : null);
+    const startMs = startDate ? startDate.getTime() : null;
+    const lessonStartAtIso = startDate ? startDate.toISOString() : null;
+
+    const tsAnomalies = anomaliesByTimeslot.get(lesson.id) ?? [];
+    const ticket = ticketsMap.get(lesson.id) ?? null;
+
+    let attendanceMark: DispatchAttendanceMark | null = null;
+    for (const anom of tsAnomalies) {
+      if (ATTENDANCE_MARK_ANOMALIES.has(anom.anomalyType)) {
+        attendanceMark = anom.anomalyType as DispatchAttendanceMark;
+        break;
+      }
+    }
+
+    const isWindowNearUnder3h =
+      startMs !== null &&
+      startMs - nowMs <= THREE_HOURS_MS &&
+      startMs - nowMs >= -ONE_HOUR_MS;
+    const hasTicketUnder3h = ticket?.isUnder3h === true;
+    const hasAnomalyUnder3h = tsAnomalies.some((a) => a.timeWindowBucket === 'UNDER_3H');
+    const isNearUnder3h = isWindowNearUnder3h || hasTicketUnder3h || hasAnomalyUnder3h;
+
+    const canAnomalyRefund =
+      lesson.status === 'COMPLETED' &&
+      (actor.role === 'ADMIN' ||
+        actor.accountId === lesson.holderAccountId ||
+        (actor.role === 'MONITOR' &&
+          Boolean(actor.monitorProfileId) &&
+          ownerMonitorId === actor.monitorProfileId));
+
+    return {
+      lessonStartAtIso,
+      attendanceMark,
+      isNearUnder3h,
+      canAnomalyRefund,
+    };
+  }
+
+  private buildDateEffectivePriceMap(
+    dates: string[],
+    scheduleCtx: TeacherScheduleContext | null
+  ): Record<string, number> | undefined {
+    if (!scheduleCtx) {
+      return undefined;
+    }
+    const map: Record<string, number> = {};
+    let hasAny = false;
+    for (const lessonDate of dates) {
+      const effectivePrice =
+        scheduleCtx.pendingPriceSchedule &&
+        lessonDate >= scheduleCtx.pendingPriceSchedule.effectiveDate
+          ? scheduleCtx.pendingPriceSchedule.toPricePoints
+          : scheduleCtx.currentPricePoints;
+      if (effectivePrice !== null && effectivePrice !== undefined) {
+        map[lessonDate] = effectivePrice;
+        hasAny = true;
+      }
+    }
+    return hasAny ? map : undefined;
+  }
+
+  private async assertMonitorStudentScope(
+    studentProfileId: string,
+    actor: SchedulingActorContext
+  ): Promise<{ status: string }> {
+    const profile = await this.studentProfileMapper.findById(studentProfileId);
+    if (!profile) {
+      throw new ApiError('Student profile not found', 404, 'PROFILE_NOT_FOUND');
+    }
+
+    if (profile.status === 'UNBOUND') {
+      if (!actor.monitorProfileId || profile.trialOwnerMonitorId !== actor.monitorProfileId) {
+        throw new ApiError(
+          'Access denied to trial student profile',
+          403,
+          'PROFILE_ACCESS_DENIED'
+        );
+      }
+      return { status: profile.status };
+    }
+
+    if (!actor.monitorProfileId) {
+      throw new ApiError('Access denied to student profile', 403, 'PROFILE_ACCESS_DENIED');
+    }
+    const monitorProfile = await this.monitorProfileMapper.findById(actor.monitorProfileId);
+    if (!monitorProfile || monitorProfile.status === 'RESIGNED') {
+      throw new ApiError('Access denied to student profile', 403, 'PROFILE_ACCESS_DENIED');
+    }
+    const hasAccess = await this.studentProfileMapper.hasMonitorDynamicAccess(
+      actor.monitorProfileId,
+      monitorProfile.accountId,
+      studentProfileId
+    );
+    if (!hasAccess) {
+      throw new ApiError('Access denied to student profile', 403, 'PROFILE_ACCESS_DENIED');
+    }
+    return { status: profile.status };
+  }
+
+  private isGroupLessonWithinMembership(
+    lesson: TimeslotRecord,
+    membershipsByClassId: Map<string, StudentGroupMembershipSummary[]>
+  ): { included: boolean; isArchivedReadOnly: boolean } {
+    if (!lesson.classId) {
+      return { included: false, isArchivedReadOnly: false };
+    }
+    const classMemberships = membershipsByClassId.get(lesson.classId) ?? [];
+    if (classMemberships.length === 0) {
+      return { included: false, isArchivedReadOnly: false };
+    }
+    const lessonStartMs = lesson.lessonStartAt
+      ? new Date(lesson.lessonStartAt).getTime()
+      : lesson.lessonDate && lesson.slotStartAt
+        ? TimeSlotClock.computeSlot30m(lesson.lessonDate, lesson.slotStartAt).lessonStartAt.getTime()
+        : null;
+    const matched = classMemberships.find((m) => {
+      if (lessonStartMs === null || !Number.isFinite(lessonStartMs)) {
+        return true;
+      }
+      if (m.boundAt && lessonStartMs < new Date(m.boundAt).getTime()) {
+        return false;
+      }
+      if (m.unboundAt && lessonStartMs >= new Date(m.unboundAt).getTime()) {
+        return false;
+      }
+      return true;
+    });
+    if (!matched) {
+      return { included: false, isArchivedReadOnly: false };
+    }
+    return {
+      included: true,
+      isArchivedReadOnly: matched.status === 'CLASS_ARCHIVED_READONLY',
+    };
+  }
+
+  private async loadStudentConflictSlotKeys(
+    studentProfileId: string,
+    weekStartDate: string,
+    weekEndDate: string
+  ): Promise<Set<string>> {
+    const [oneOnOneLessons, memberships] = await Promise.all([
+      this.timeslotMapper.findStudent1v1LessonsInRange(
+        studentProfileId,
+        weekStartDate,
+        weekEndDate
+      ),
+      typeof this.classStudentMapper.listStudentGroupMemberships === 'function'
+        ? this.classStudentMapper.listStudentGroupMemberships(studentProfileId)
+        : this.classStudentMapper
+            .listActiveClassIdsByStudent(studentProfileId)
+            .then((ids): StudentGroupMembershipSummary[] =>
+              ids.map((classId) => ({
+                classId,
+                status: 'ACTIVE',
+                boundAt: null,
+                unboundAt: null,
+              }))
+            ),
+    ]);
+
+    const membershipsByClassId = new Map<string, StudentGroupMembershipSummary[]>();
+    for (const m of memberships) {
+      const list = membershipsByClassId.get(m.classId);
+      if (list) {
+        list.push(m);
+      } else {
+        membershipsByClassId.set(m.classId, [m]);
+      }
+    }
+    const memberClassIds = [...membershipsByClassId.keys()];
+    const rawGroupLessons =
+      memberClassIds.length > 0
+        ? await this.timeslotMapper.findGroupLessonsByClassIdsInRange(
+            memberClassIds,
+            weekStartDate,
+            weekEndDate
+          )
+        : [];
+
+    const keys = new Set<string>();
+    for (const lesson of oneOnOneLessons) {
+      if (lesson.lessonDate && lesson.slotStartAt) {
+        keys.add(`${lesson.lessonDate}|${lesson.slotStartAt}`);
+      }
+    }
+    for (const lesson of rawGroupLessons) {
+      const { included } = this.isGroupLessonWithinMembership(lesson, membershipsByClassId);
+      if (!included || !lesson.lessonDate || !lesson.slotStartAt) {
+        continue;
+      }
+      keys.add(`${lesson.lessonDate}|${lesson.slotStartAt}`);
+      const nextIdx = TimeSlotClock.hmToSlotIndex(lesson.slotStartAt) + 1;
+      if (nextIdx <= GRID_MAX_SLOT_INDEX) {
+        keys.add(`${lesson.lessonDate}|${TimeSlotClock.slotIndexToHm(nextIdx)}`);
+      }
+    }
+    return keys;
+  }
+
   async getTeacherWeekGrid(
     params: {
       teacherId: string;
       cycleOffset?: number;
       weekIndex?: number;
       anchorDate?: string;
+      studentProfileId?: string;
+      bookingMode?: 'PARENT_TEACHER_PICK';
     },
     actor: SchedulingActorContext
   ): Promise<CalendarWeekGridDto> {
     if (actor.role === 'TEACHER' && actor.teacherProfileId !== params.teacherId) {
       throw new ApiError('Teachers can only view their own calendar', 403, 'FORBIDDEN');
     }
+    if (actor.role === 'TEACHER' && params.studentProfileId) {
+      throw new ApiError('Teachers cannot query student penetration conflicts', 403, 'FORBIDDEN');
+    }
 
+    const nowMs = this.now();
     const isParent = actor.role === 'PARENT';
     const window = this.resolveWeekWindow(params);
     const scheduleCtx = this.teacherScheduleQueryPort
       ? await this.teacherScheduleQueryPort.getScheduleContext(params.teacherId)
       : null;
 
-    let parentMonitorQr: { monitorProfileId: string; monitorWechatQrKey: string | null } | null =
-      null;
-    if (isParent && scheduleCtx?.monitorProfileId) {
-      const monitor = await this.monitorProfileMapper.findById(scheduleCtx.monitorProfileId);
-      parentMonitorQr = monitor
-        ? { monitorProfileId: monitor.id, monitorWechatQrKey: monitor.wechatQrKey }
-        : null;
+    if (params.studentProfileId && actor.role === 'MONITOR') {
+      await this.assertMonitorStudentScope(params.studentProfileId, actor);
     }
 
     const [lessons, occupancies, overrides, parentChildren] = await Promise.all([
@@ -315,6 +758,17 @@ export class CalendarGridService {
     ]);
 
     const ownedChildIds = isParent ? new Set(parentChildren.map((s) => s.id)) : null;
+    if (isParent && params.studentProfileId && !ownedChildIds?.has(params.studentProfileId)) {
+      throw new ApiError('Student profile does not belong to current parent', 403, 'FORBIDDEN');
+    }
+
+    const studentConflictSlotKeys = params.studentProfileId
+      ? await this.loadStudentConflictSlotKeys(
+          params.studentProfileId,
+          window.weekStartDate,
+          window.weekEndDate
+        )
+      : new Set<string>();
 
     const classIds = isParent
       ? []
@@ -334,6 +788,103 @@ export class CalendarGridService {
             monitorNameMap.set(cls.monitorProfileId, monitor.displayName);
           }
         }
+      }
+    }
+
+    const teacherIdSet = new Set<string>([params.teacherId]);
+    const visibleStudentIdSet = new Set<string>();
+    const visibleTimeslotIds: string[] = [];
+
+    for (const lesson of lessons) {
+      visibleTimeslotIds.push(lesson.id);
+      if (lesson.originalTeacherId) teacherIdSet.add(lesson.originalTeacherId);
+      if (lesson.currentTeacherId) teacherIdSet.add(lesson.currentTeacherId);
+      if (lesson.slotKind !== 'GROUP') {
+        const sid = lesson.actualStudentProfileId ?? lesson.studentProfileId;
+        if (sid && (!isParent || ownedChildIds?.has(sid))) {
+          visibleStudentIdSet.add(sid);
+        }
+      }
+    }
+
+    const [
+      teacherMetaMap,
+      studentMetaMap,
+      materials,
+      anomaliesList,
+      ticketsMap,
+    ] = await Promise.all([
+      this.loadTeachersMetaMap([...teacherIdSet]),
+      this.loadStudentsMetaMap([...visibleStudentIdSet]),
+      this.loadNotesAndCourseware({
+        studentIds: [...visibleStudentIdSet],
+        classIds,
+      }),
+      visibleTimeslotIds.length > 0 &&
+      typeof this.attendanceAnomalyMapper.findActiveByTimeslotIds === 'function'
+        ? this.safeOptionalLoad(
+            () => this.attendanceAnomalyMapper.findActiveByTimeslotIds(visibleTimeslotIds),
+            []
+          )
+        : Promise.resolve([]),
+      visibleTimeslotIds.length > 0 &&
+      typeof this.substitutionTicketMapper.findLatestByTimeslotIds === 'function'
+        ? this.safeOptionalLoad(
+            () => this.substitutionTicketMapper.findLatestByTimeslotIds(visibleTimeslotIds),
+            new Map<string, SubstitutionTicketRecord>()
+          )
+        : Promise.resolve(new Map<string, SubstitutionTicketRecord>()),
+    ]);
+
+    const anomaliesByTimeslot = new Map<string, AttendanceAnomalyRecord[]>();
+    for (const anom of anomaliesList) {
+      const list = anomaliesByTimeslot.get(anom.timeslotId);
+      if (list) {
+        list.push(anom);
+      } else {
+        anomaliesByTimeslot.set(anom.timeslotId, [anom]);
+      }
+    }
+
+    const parentMonitorByLessonId = new Map<
+      string,
+      { monitorProfileId: string; monitorWechatQrKey: string | null } | null
+    >();
+    if (isParent && ownedChildIds) {
+      const monitorQrCache = new Map<
+        string,
+        { monitorProfileId: string; monitorWechatQrKey: string | null } | null
+      >();
+      const resolveMonitorQr = async (
+        monitorProfileId: string | null | undefined
+      ): Promise<{ monitorProfileId: string; monitorWechatQrKey: string | null } | null> => {
+        if (!monitorProfileId) return null;
+        if (monitorQrCache.has(monitorProfileId)) {
+          return monitorQrCache.get(monitorProfileId) ?? null;
+        }
+        const monitor = await this.safeOptionalLoad(
+          () => this.monitorProfileMapper.findById(monitorProfileId),
+          null
+        );
+        const resolved = monitor
+          ? { monitorProfileId: monitor.id, monitorWechatQrKey: monitor.wechatQrKey }
+          : null;
+        monitorQrCache.set(monitorProfileId, resolved);
+        return resolved;
+      };
+
+      for (const lesson of lessons) {
+        const targetStudentId = lesson.actualStudentProfileId ?? lesson.studentProfileId ?? '';
+        if (lesson.slotKind === 'GROUP' || !ownedChildIds.has(targetStudentId)) {
+          continue;
+        }
+        const lockTeacherId =
+          lesson.originalTeacherId ?? lesson.currentTeacherId ?? params.teacherId;
+        const lockTeacherMeta = teacherMetaMap.get(lockTeacherId);
+        const monitorProfileId =
+          lockTeacherMeta?.monitorProfileId ??
+          (lockTeacherId === params.teacherId ? (scheduleCtx?.monitorProfileId ?? null) : null);
+        parentMonitorByLessonId.set(lesson.id, await resolveMonitorQr(monitorProfileId));
       }
     }
 
@@ -375,6 +926,51 @@ export class CalendarGridService {
       overrideMap.set(`${ov.lessonDate}|${ov.slotStartAt}`, ov);
     }
 
+    const todayUtc8 = TimeSlotClock.getTodayDateUtc8(new Date(nowMs));
+    const buildOpenOrPenetratedCell = (
+      lessonDate: string,
+      slotStartAt: string,
+      slotEndAt: string,
+      key: string,
+      isTempOpen: boolean,
+      isWithinParentWindow: boolean
+    ): CalendarGridCellDto => {
+      if (params.bookingMode === 'PARENT_TEACHER_PICK' && !isWithinParentWindow) {
+        return {
+          lessonDate,
+          slotStartAt,
+          slotEndAt,
+          color: 'GRAY_OFF',
+          spanRows: 1,
+          isReadOnly: true,
+        };
+      }
+      if (
+        params.studentProfileId &&
+        isWithinParentWindow &&
+        studentConflictSlotKeys.has(key)
+      ) {
+        return {
+          lessonDate,
+          slotStartAt,
+          slotEndAt,
+          color: 'GRAY_OFF',
+          spanRows: 1,
+          conflictReason: 'CHILD_CONFLICT',
+          isReadOnly: true,
+        };
+      }
+      return {
+        lessonDate,
+        slotStartAt,
+        slotEndAt,
+        color: 'GREEN_OPEN',
+        spanRows: 1,
+        isTempOpen,
+        ...(isParent ? { isReadOnly: false } : {}),
+      };
+    };
+
     const days = window.dates.map((lessonDate) => {
       const weekday = TimeSlotClock.getWeekdayIso(lessonDate);
       const templateSlots = new Set(
@@ -383,6 +979,8 @@ export class CalendarGridService {
       const isResignedDate = Boolean(
         scheduleCtx?.resignationDate && lessonDate >= scheduleCtx.resignationDate
       );
+      const diffDays = TimeSlotClock.diffDaysIsoDate(todayUtc8, lessonDate);
+      const isWithinParentWindow = diffDays >= 1 && diffDays <= 7;
 
       const cells: Record<string, CalendarGridCellDto> = {};
       let skipNextSlotAsGroupSecondHalf = false;
@@ -447,6 +1045,31 @@ export class CalendarGridService {
             skipNextSlotAsGroupSecondHalf = true;
           }
 
+          const origTeacher = lesson.originalTeacherId
+            ? (teacherMetaMap.get(lesson.originalTeacherId) ?? null)
+            : null;
+          const currTeacher = lesson.currentTeacherId
+            ? (teacherMetaMap.get(lesson.currentTeacherId) ?? null)
+            : null;
+          const fallbackTeacher = teacherMetaMap.get(params.teacherId) ?? null;
+          const origTeacherName =
+            origTeacher?.displayName ??
+            (lesson.originalTeacherId === params.teacherId
+              ? (scheduleCtx?.displayName ?? null)
+              : null);
+          const currTeacherName =
+            currTeacher?.displayName ??
+            (lesson.currentTeacherId === params.teacherId
+              ? (scheduleCtx?.displayName ?? null)
+              : null);
+          const teacherShortName =
+            currTeacherName ?? origTeacherName ?? fallbackTeacher?.displayName ?? scheduleCtx?.displayName ?? null;
+          const teacherClassinQrKey =
+            currTeacher?.classinQrKey ??
+            origTeacher?.classinQrKey ??
+            fallbackTeacher?.classinQrKey ??
+            null;
+
           if (isParent) {
             const targetStudentId = lesson.actualStudentProfileId ?? lesson.studentProfileId ?? '';
             if (isGroup || !ownedChildIds?.has(targetStudentId)) {
@@ -459,6 +1082,22 @@ export class CalendarGridService {
                 isReadOnly: true,
               };
             } else {
+              const lockTeacherId =
+                lesson.originalTeacherId ?? lesson.currentTeacherId ?? params.teacherId;
+              const ownerMonitorId =
+                teacherMetaMap.get(lockTeacherId)?.monitorProfileId ??
+                (lockTeacherId === params.teacherId ? (scheduleCtx?.monitorProfileId ?? null) : null);
+              const telemetry = this.computeCellLessonTelemetry({
+                lesson,
+                nowMs,
+                actor,
+                ownerMonitorId,
+                anomaliesByTimeslot,
+                ticketsMap,
+              });
+              const studentMeta = studentMetaMap.get(targetStudentId) ?? null;
+              const material = materials.studentMaterials.get(targetStudentId) ?? null;
+              const parentMonitorQr = parentMonitorByLessonId.get(lesson.id) ?? null;
               const parentCell: CalendarGridCellDto = {
                 lessonDate,
                 slotStartAt,
@@ -469,6 +1108,22 @@ export class CalendarGridService {
                 scheduleKind: lesson.scheduleKind,
                 leaveState: lesson.leaveState ?? 'NONE',
                 studentProfileId: targetStudentId,
+                studentEnglishName: studentMeta?.englishName ?? null,
+                teacherShortName,
+                originalTeacherId: lesson.originalTeacherId ?? null,
+                currentTeacherId: lesson.currentTeacherId ?? null,
+                originalTeacherName: origTeacherName,
+                currentTeacherName: currTeacherName,
+                status: lesson.status,
+                lessonStartAt: telemetry.lessonStartAtIso,
+                canAnomalyRefund: telemetry.canAnomalyRefund,
+                attendanceMark: telemetry.attendanceMark,
+                isNearUnder3h: telemetry.isNearUnder3h,
+                coursewareTitle: material?.coursewareTitle ?? null,
+                coursewareUrl: material?.coursewareUrl ?? null,
+                processNote: material?.processNote ?? null,
+                studentNote: studentMeta?.studentNote ?? null,
+                teacherClassinQrKey,
                 monitorDisplayName: null,
                 isReadOnly: false,
                 subRole,
@@ -485,6 +1140,30 @@ export class CalendarGridService {
           }
 
           const clsInfo = lesson.classId ? classMap.get(lesson.classId) : undefined;
+          const ownerMonitorId = isGroup
+            ? (clsInfo?.monitorProfileId ?? null)
+            : (origTeacher?.monitorProfileId ??
+              (lesson.originalTeacherId === params.teacherId
+                ? (scheduleCtx?.monitorProfileId ?? null)
+                : null));
+          const telemetry = this.computeCellLessonTelemetry({
+            lesson,
+            nowMs,
+            actor,
+            ownerMonitorId,
+            anomaliesByTimeslot,
+            ticketsMap,
+          });
+          const isOwn =
+            actor.role === 'ADMIN' ||
+            (Boolean(actor.monitorProfileId) && ownerMonitorId === actor.monitorProfileId);
+          const isUnder3hOrPending =
+            telemetry.isNearUnder3h || lesson.leaveState === 'PENDING_REASSIGN';
+          const isCrossGroupRescue =
+            actor.role === 'MONITOR' && !isOwn && isUnder3hOrPending;
+          const isCrossGroupMasked =
+            actor.role === 'MONITOR' && isGroup && !isOwn && !isCrossGroupRescue;
+
           let monitorDisplayName: string | null = null;
           if (clsInfo) {
             const isSameMonitor =
@@ -496,6 +1175,13 @@ export class CalendarGridService {
             }
           }
 
+          const targetStudentId = lesson.actualStudentProfileId ?? lesson.studentProfileId;
+          const studentMeta =
+            !isGroup && targetStudentId ? (studentMetaMap.get(targetStudentId) ?? null) : null;
+          const material = isGroup
+            ? (lesson.classId ? (materials.classMaterials.get(lesson.classId) ?? null) : null)
+            : (targetStudentId ? (materials.studentMaterials.get(targetStudentId) ?? null) : null);
+
           cells[slotStartAt] = {
             lessonDate,
             slotStartAt,
@@ -506,7 +1192,25 @@ export class CalendarGridService {
             orderId: lesson.orderId,
             scheduleKind: lesson.scheduleKind,
             leaveState: lesson.leaveState ?? 'NONE',
-            studentProfileId: lesson.actualStudentProfileId ?? lesson.studentProfileId,
+            studentProfileId: targetStudentId,
+            studentEnglishName:
+              isGroup || isCrossGroupMasked ? null : (studentMeta?.englishName ?? null),
+            teacherShortName,
+            originalTeacherId: lesson.originalTeacherId ?? null,
+            currentTeacherId: lesson.currentTeacherId ?? null,
+            originalTeacherName: origTeacherName,
+            currentTeacherName: currTeacherName,
+            status: lesson.status,
+            lessonStartAt: telemetry.lessonStartAtIso,
+            canAnomalyRefund: telemetry.canAnomalyRefund,
+            attendanceMark: telemetry.attendanceMark,
+            isNearUnder3h: telemetry.isNearUnder3h,
+            coursewareTitle: isCrossGroupMasked ? null : (material?.coursewareTitle ?? null),
+            coursewareUrl: isCrossGroupMasked ? null : (material?.coursewareUrl ?? null),
+            processNote: isCrossGroupMasked ? null : (material?.processNote ?? null),
+            studentNote:
+              isGroup || isCrossGroupMasked ? null : (studentMeta?.studentNote ?? null),
+            teacherClassinQrKey,
             classId: lesson.classId,
             classShortName: clsInfo?.shortName ?? null,
             monitorDisplayName,
@@ -553,35 +1257,50 @@ export class CalendarGridService {
             };
             continue;
           }
-          let color: CalendarCellColor = 'GRAY_OFF';
-          if (override.overrideType === 'LEAVE_UNAVAILABLE') {
-            color = 'RED_LEAVE';
-          } else if (override.overrideType === 'TEMP_OPEN') {
-            color = isResignedDate ? 'GRAY_OFF' : 'GREEN_OPEN';
-          } else {
-            color = 'GRAY_OFF';
+          if (override.overrideType === 'TEMP_OPEN' && !isResignedDate) {
+            cells[slotStartAt] = buildOpenOrPenetratedCell(
+              lessonDate,
+              slotStartAt,
+              slotEndAt,
+              key,
+              true,
+              isWithinParentWindow
+            );
+            continue;
           }
+          const color: CalendarCellColor =
+            override.overrideType === 'LEAVE_UNAVAILABLE' ? 'RED_LEAVE' : 'GRAY_OFF';
           cells[slotStartAt] = {
             lessonDate,
             slotStartAt,
             slotEndAt,
             color,
             spanRows: 1,
-            ...(isParent ? { isReadOnly: color !== 'GREEN_OPEN' } : {}),
+            ...(isParent ? { isReadOnly: true } : {}),
           };
           continue;
         }
 
         const isOpenInTemplate = !isResignedDate && templateSlots.has(slotStartAt);
-        const templateColor: CalendarCellColor = isOpenInTemplate ? 'GREEN_OPEN' : 'GRAY_OFF';
-        cells[slotStartAt] = {
-          lessonDate,
-          slotStartAt,
-          slotEndAt,
-          color: templateColor,
-          spanRows: 1,
-          ...(isParent ? { isReadOnly: !isOpenInTemplate } : {}),
-        };
+        if (isOpenInTemplate) {
+          cells[slotStartAt] = buildOpenOrPenetratedCell(
+            lessonDate,
+            slotStartAt,
+            slotEndAt,
+            key,
+            false,
+            isWithinParentWindow
+          );
+        } else {
+          cells[slotStartAt] = {
+            lessonDate,
+            slotStartAt,
+            slotEndAt,
+            color: 'GRAY_OFF',
+            spanRows: 1,
+            ...(isParent ? { isReadOnly: true } : {}),
+          };
+        }
       }
 
       return { lessonDate, weekday, cells };
@@ -609,6 +1328,8 @@ export class CalendarGridService {
             monitorProfileId: scheduleCtx.monitorProfileId,
           }
         : null,
+      serverNowMs: nowMs,
+      dateEffectivePriceMap: this.buildDateEffectivePriceMap(window.dates, scheduleCtx),
     };
   }
 
@@ -660,6 +1381,8 @@ export class CalendarGridService {
     },
     actor: SchedulingActorContext
   ): Promise<CalendarWeekGridDto> {
+    const nowMs = this.now();
+    let studentArchivedReadOnly = false;
     if (actor.role === 'TEACHER') {
       throw new ApiError('Teachers cannot access student week grid', 403, 'FORBIDDEN');
     }
@@ -673,42 +1396,14 @@ export class CalendarGridService {
       }
     }
     if (actor.role === 'MONITOR') {
-      const profile = await this.studentProfileMapper.findById(params.studentProfileId);
-      if (!profile) {
-        throw new ApiError('Student profile not found', 404, 'PROFILE_NOT_FOUND');
-      }
-
-      if (profile.status === 'UNBOUND') {
-        if (!actor.monitorProfileId || profile.trialOwnerMonitorId !== actor.monitorProfileId) {
-          throw new ApiError(
-            'Access denied to trial student profile',
-            403,
-            'PROFILE_ACCESS_DENIED'
-          );
-        }
-      } else {
-        if (!actor.monitorProfileId) {
-          throw new ApiError('Access denied to student profile', 403, 'PROFILE_ACCESS_DENIED');
-        }
-        const monitorProfile = await this.monitorProfileMapper.findById(actor.monitorProfileId);
-        if (!monitorProfile || monitorProfile.status === 'RESIGNED') {
-          throw new ApiError('Access denied to student profile', 403, 'PROFILE_ACCESS_DENIED');
-        }
-        const hasAccess = await this.studentProfileMapper.hasMonitorDynamicAccess(
-          actor.monitorProfileId,
-          monitorProfile.accountId,
-          params.studentProfileId
-        );
-        if (!hasAccess) {
-          throw new ApiError('Access denied to student profile', 403, 'PROFILE_ACCESS_DENIED');
-        }
-      }
+      const scopeResult = await this.assertMonitorStudentScope(params.studentProfileId, actor);
+      studentArchivedReadOnly = scopeResult.status === 'ARCHIVED';
     }
 
     const isParent = actor.role === 'PARENT';
     const window = this.resolveWeekWindow(params);
 
-    const [oneOnOneLessons, oneOnOneHolds, activeClassIds, rawUnscheduledSummary] =
+    const [oneOnOneLessons, oneOnOneHolds, memberships, rawUnscheduledSummary] =
       await Promise.all([
         this.timeslotMapper.findStudent1v1LessonsInRange(
           params.studentProfileId,
@@ -720,19 +1415,139 @@ export class CalendarGridService {
           window.weekStartDate,
           window.weekEndDate
         ),
-        this.classStudentMapper.listActiveClassIdsByStudent(params.studentProfileId),
+        typeof this.classStudentMapper.listStudentGroupMemberships === 'function'
+          ? this.classStudentMapper.listStudentGroupMemberships(params.studentProfileId)
+          : this.classStudentMapper
+              .listActiveClassIdsByStudent(params.studentProfileId)
+              .then((ids): StudentGroupMembershipSummary[] =>
+                ids.map((classId) => ({
+                  classId,
+                  status: 'ACTIVE',
+                  boundAt: null,
+                  unboundAt: null,
+                }))
+              ),
         typeof this.timeslotMapper.listUnscheduledSummaryByStudent === 'function'
           ? this.timeslotMapper.listUnscheduledSummaryByStudent(params.studentProfileId)
           : Promise.resolve([]),
       ]);
 
-    const groupLessons = await this.timeslotMapper.findGroupLessonsByClassIdsInRange(
-      activeClassIds,
+    const membershipsByClassId = new Map<string, StudentGroupMembershipSummary[]>();
+    for (const m of memberships) {
+      const list = membershipsByClassId.get(m.classId);
+      if (list) {
+        list.push(m);
+      } else {
+        membershipsByClassId.set(m.classId, [m]);
+      }
+    }
+    const memberClassIds = [...membershipsByClassId.keys()];
+
+    const rawGroupLessons = await this.timeslotMapper.findGroupLessonsByClassIdsInRange(
+      memberClassIds,
       window.weekStartDate,
       window.weekEndDate
     );
 
-    // Parent-only monitor QR contacts: current teacher's monitor for own-child 1v1
+    const groupLessons: TimeslotRecord[] = [];
+    const archivedReadOnlyGroupLessonIds = new Set<string>();
+    for (const g of rawGroupLessons) {
+      if (!g.classId) continue;
+      const classMemberships = membershipsByClassId.get(g.classId) ?? [];
+      if (classMemberships.length === 0) continue;
+
+      const lessonStartMs = g.lessonStartAt
+        ? g.lessonStartAt.getTime()
+        : g.lessonDate && g.slotStartAt
+          ? TimeSlotClock.computeSlot30m(g.lessonDate, g.slotStartAt).lessonStartAt.getTime()
+          : null;
+
+      const matched = classMemberships.find((m) => {
+        if (lessonStartMs === null) {
+          return true;
+        }
+        if (m.boundAt && lessonStartMs < m.boundAt.getTime()) {
+          return false;
+        }
+        if (m.unboundAt && lessonStartMs >= m.unboundAt.getTime()) {
+          return false;
+        }
+        return true;
+      });
+
+      if (!matched) continue;
+      groupLessons.push(g);
+      if (matched.status === 'CLASS_ARCHIVED_READONLY') {
+        archivedReadOnlyGroupLessonIds.add(g.id);
+      }
+    }
+
+    const allLessons = [...oneOnOneLessons, ...groupLessons];
+    const teacherIdSet = new Set<string>();
+    const classIdSet = new Set<string>();
+    const timeslotIds: string[] = [];
+    for (const l of allLessons) {
+      timeslotIds.push(l.id);
+      if (l.originalTeacherId) teacherIdSet.add(l.originalTeacherId);
+      if (l.currentTeacherId) teacherIdSet.add(l.currentTeacherId);
+      if (l.classId) classIdSet.add(l.classId);
+    }
+
+    const [
+      teacherMetaMap,
+      studentMetaMap,
+      materials,
+      anomaliesList,
+      ticketsMap,
+    ] = await Promise.all([
+      this.loadTeachersMetaMap([...teacherIdSet]),
+      this.loadStudentsMetaMap([params.studentProfileId]),
+      this.loadNotesAndCourseware({
+        studentIds: [params.studentProfileId],
+        classIds: [...classIdSet],
+      }),
+      timeslotIds.length > 0 &&
+      typeof this.attendanceAnomalyMapper.findActiveByTimeslotIds === 'function'
+        ? this.safeOptionalLoad(
+            () => this.attendanceAnomalyMapper.findActiveByTimeslotIds(timeslotIds),
+            []
+          )
+        : Promise.resolve([]),
+      timeslotIds.length > 0 &&
+      typeof this.substitutionTicketMapper.findLatestByTimeslotIds === 'function'
+        ? this.safeOptionalLoad(
+            () => this.substitutionTicketMapper.findLatestByTimeslotIds(timeslotIds),
+            new Map<string, SubstitutionTicketRecord>()
+          )
+        : Promise.resolve(new Map<string, SubstitutionTicketRecord>()),
+    ]);
+
+    const studentMeta = studentMetaMap.get(params.studentProfileId) ?? null;
+    if (!studentArchivedReadOnly && studentMeta?.status === 'ARCHIVED') {
+      studentArchivedReadOnly = true;
+    }
+
+    const anomaliesByTimeslot = new Map<string, AttendanceAnomalyRecord[]>();
+    for (const anom of anomaliesList) {
+      const list = anomaliesByTimeslot.get(anom.timeslotId);
+      if (list) {
+        list.push(anom);
+      } else {
+        anomaliesByTimeslot.set(anom.timeslotId, [anom]);
+      }
+    }
+
+    const classInfoMap = new Map<string, GroupClassRecord>();
+    if (classIdSet.size > 0 && typeof this.classMapper.findById === 'function') {
+      for (const cid of classIdSet) {
+        const cls = await this.safeOptionalLoad(() => this.classMapper.findById(cid), null);
+        if (cls) {
+          classInfoMap.set(cid, cls);
+        }
+      }
+    }
+
+    // Parent-only monitor QR contacts: strictly original teacher's monitor for own-child 1v1
     // cells and class owner's monitor for group cells. Never exposed to monitor/admin.
     const parentMonitorByLessonId = new Map<
       string,
@@ -764,18 +1579,11 @@ export class CalendarGridService {
         return resolved;
       };
 
-      const teacherMonitorIdCache = new Map<string, string | null>();
       for (const lesson of oneOnOneLessons) {
-        const teacherId = lesson.currentTeacherId ?? lesson.originalTeacherId ?? null;
+        const lockTeacherId = lesson.originalTeacherId ?? lesson.currentTeacherId ?? null;
         let monitorProfileId: string | null = null;
-        if (teacherId) {
-          if (teacherMonitorIdCache.has(teacherId)) {
-            monitorProfileId = teacherMonitorIdCache.get(teacherId) ?? null;
-          } else {
-            const teacher = await this.teacherProfileMapper.findById(teacherId);
-            monitorProfileId = teacher?.monitorProfileId ?? null;
-            teacherMonitorIdCache.set(teacherId, monitorProfileId);
-          }
+        if (lockTeacherId) {
+          monitorProfileId = teacherMetaMap.get(lockTeacherId)?.monitorProfileId ?? null;
         }
         parentMonitorByLessonId.set(lesson.id, await resolveMonitorQr(monitorProfileId));
       }
@@ -783,7 +1591,7 @@ export class CalendarGridService {
       for (const lesson of groupLessons) {
         const classId = lesson.classId;
         if (!classId || parentMonitorByClassId.has(classId)) continue;
-        const cls = await this.classMapper.findById(classId);
+        const cls = classInfoMap.get(classId) ?? null;
         parentMonitorByClassId.set(classId, await resolveMonitorQr(cls?.monitorProfileId ?? null));
       }
 
@@ -862,6 +1670,23 @@ export class CalendarGridService {
           ) {
             color = 'BLUE_SUBBED';
           }
+          const origTeacher = lesson1v1.originalTeacherId
+            ? (teacherMetaMap.get(lesson1v1.originalTeacherId) ?? null)
+            : null;
+          const currTeacher = lesson1v1.currentTeacherId
+            ? (teacherMetaMap.get(lesson1v1.currentTeacherId) ?? null)
+            : null;
+          const ownerMonitorId = origTeacher?.monitorProfileId ?? null;
+          const telemetry = this.computeCellLessonTelemetry({
+            lesson: lesson1v1,
+            nowMs,
+            actor,
+            ownerMonitorId,
+            anomaliesByTimeslot,
+            ticketsMap,
+          });
+          const material = materials.studentMaterials.get(params.studentProfileId) ?? null;
+
           const oneOnOneCell: CalendarGridCellDto = {
             lessonDate,
             slotStartAt,
@@ -872,6 +1697,23 @@ export class CalendarGridService {
             orderId: lesson1v1.orderId,
             scheduleKind: lesson1v1.scheduleKind,
             leaveState: lesson1v1.leaveState ?? 'NONE',
+            studentProfileId: params.studentProfileId,
+            studentEnglishName: studentMeta?.englishName ?? null,
+            teacherShortName: currTeacher?.displayName ?? origTeacher?.displayName ?? null,
+            originalTeacherId: lesson1v1.originalTeacherId ?? null,
+            currentTeacherId: lesson1v1.currentTeacherId ?? null,
+            originalTeacherName: origTeacher?.displayName ?? null,
+            currentTeacherName: currTeacher?.displayName ?? null,
+            status: lesson1v1.status,
+            lessonStartAt: telemetry.lessonStartAtIso,
+            canAnomalyRefund: telemetry.canAnomalyRefund,
+            attendanceMark: telemetry.attendanceMark,
+            isNearUnder3h: telemetry.isNearUnder3h,
+            coursewareTitle: material?.coursewareTitle ?? null,
+            coursewareUrl: material?.coursewareUrl ?? null,
+            processNote: material?.processNote ?? null,
+            studentNote: studentMeta?.studentNote ?? null,
+            teacherClassinQrKey: currTeacher?.classinQrKey ?? origTeacher?.classinQrKey ?? null,
           };
           if (isParent) {
             const monitorQr = parentMonitorByLessonId.get(lesson1v1.id) ?? null;
@@ -914,6 +1756,7 @@ export class CalendarGridService {
 
         const grp = groupRenderMap.get(key);
         if (grp) {
+          const isArchivedGroup = archivedReadOnlyGroupLessonIds.has(grp.lesson.id);
           if (!grp.isFirstHalf) {
             cells[slotStartAt] = {
               lessonDate,
@@ -922,12 +1765,33 @@ export class CalendarGridService {
               color: 'TEAL_GROUP',
               spanRows: 1,
               coveredByPrevSlot: true,
+              ...(isArchivedGroup ? { isGroupArchivedReadOnly: true, isReadOnly: true } : {}),
             };
           } else {
             const isSubbed =
               grp.lesson.currentTeacherId &&
               grp.lesson.originalTeacherId &&
               grp.lesson.currentTeacherId !== grp.lesson.originalTeacherId;
+            const origTeacher = grp.lesson.originalTeacherId
+              ? (teacherMetaMap.get(grp.lesson.originalTeacherId) ?? null)
+              : null;
+            const currTeacher = grp.lesson.currentTeacherId
+              ? (teacherMetaMap.get(grp.lesson.currentTeacherId) ?? null)
+              : null;
+            const cls = grp.lesson.classId ? (classInfoMap.get(grp.lesson.classId) ?? null) : null;
+            const ownerMonitorId = cls?.monitorProfileId ?? null;
+            const telemetry = this.computeCellLessonTelemetry({
+              lesson: grp.lesson,
+              nowMs,
+              actor,
+              ownerMonitorId,
+              anomaliesByTimeslot,
+              ticketsMap,
+            });
+            const material = grp.lesson.classId
+              ? (materials.classMaterials.get(grp.lesson.classId) ?? null)
+              : null;
+
             const groupCell: CalendarGridCellDto = {
               lessonDate,
               slotStartAt,
@@ -936,6 +1800,23 @@ export class CalendarGridService {
               spanRows: 2,
               timeslotId: grp.lesson.id,
               classId: grp.lesson.classId,
+              classShortName: cls?.shortName ?? null,
+              teacherShortName: currTeacher?.displayName ?? origTeacher?.displayName ?? null,
+              originalTeacherId: grp.lesson.originalTeacherId ?? null,
+              currentTeacherId: grp.lesson.currentTeacherId ?? null,
+              originalTeacherName: origTeacher?.displayName ?? null,
+              currentTeacherName: currTeacher?.displayName ?? null,
+              status: grp.lesson.status,
+              lessonStartAt: telemetry.lessonStartAtIso,
+              canAnomalyRefund: telemetry.canAnomalyRefund,
+              attendanceMark: telemetry.attendanceMark,
+              isNearUnder3h: telemetry.isNearUnder3h,
+              coursewareTitle: material?.coursewareTitle ?? null,
+              coursewareUrl: material?.coursewareUrl ?? null,
+              processNote: material?.processNote ?? null,
+              studentNote: null,
+              teacherClassinQrKey: currTeacher?.classinQrKey ?? origTeacher?.classinQrKey ?? null,
+              ...(isArchivedGroup ? { isGroupArchivedReadOnly: true, isReadOnly: true } : {}),
             };
             if (isParent) {
               const classQr = grp.lesson.classId
@@ -975,6 +1856,8 @@ export class CalendarGridService {
       foldedGaps: trimmed.foldedGaps,
       days,
       unscheduledSummary,
+      serverNowMs: nowMs,
+      isArchivedReadOnly: studentArchivedReadOnly,
     };
   }
 
@@ -987,14 +1870,20 @@ export class CalendarGridService {
     },
     actor: SchedulingActorContext
   ): Promise<CalendarWeekGridDto> {
-    if (actor.role !== 'ADMIN' && actor.role !== 'MONITOR') {
-      throw new ApiError('Only monitors or administrators can view group class grid', 403, 'FORBIDDEN');
+    if (actor.role !== 'ADMIN' && actor.role !== 'MONITOR' && actor.role !== 'TEACHER') {
+      throw new ApiError(
+        'Only teachers, monitors or administrators can view group class grid',
+        403,
+        'FORBIDDEN'
+      );
     }
 
     const cls = await this.classMapper.findById(params.classId);
     if (!cls) {
       throw new ApiError('Group class not found', 404, 'CLASS_NOT_FOUND');
     }
+    const isArchivedReadOnly = cls.status === 'ARCHIVED' || cls.status === 'DISSOLVED_EARLY';
+
     if (
       actor.role === 'MONITOR' &&
       !actor.isPermanentMasterAdmin &&
@@ -1007,8 +1896,44 @@ export class CalendarGridService {
       );
     }
 
+    if (actor.role === 'TEACHER') {
+      if (!actor.teacherProfileId || !isArchivedReadOnly) {
+        throw new ApiError(
+          'Teachers can only view archived or dissolved group classes they taught',
+          403,
+          'FORBIDDEN'
+        );
+      }
+      const isLead = cls.teacherProfileId === actor.teacherProfileId;
+      const hasTaught =
+        !isLead && typeof this.timeslotMapper.hasTeacherTaughtInClass === 'function'
+          ? await this.timeslotMapper.hasTeacherTaughtInClass(cls.id, actor.teacherProfileId)
+          : false;
+      if (!isLead && !hasTaught) {
+        throw new ApiError(
+          'Teachers can only view archived or dissolved group classes they taught',
+          403,
+          'FORBIDDEN'
+        );
+      }
+    }
+
+    const nowMs = this.now();
     const window = this.resolveWeekWindow(params);
-    const [lessons, holds] = await Promise.all([
+    const leadTeacherId = cls.teacherProfileId ?? null;
+
+    const [
+      lessons,
+      holds,
+      unscheduledMap,
+      leadTeacherMetaMap,
+      leadTeacherCtx,
+      leadTemplateRecord,
+      leadTeacherProfile,
+      leadOverrides,
+      leadOccupancies,
+      leadLessons,
+    ] = await Promise.all([
       this.timeslotMapper.findGroupLessonsByClassIdsInRange(
         [params.classId],
         window.weekStartDate,
@@ -1019,7 +1944,103 @@ export class CalendarGridService {
         window.weekStartDate,
         window.weekEndDate
       ),
+      typeof this.timeslotMapper.countUnscheduledByClasses === 'function'
+        ? this.safeOptionalLoad(
+            () => this.timeslotMapper.countUnscheduledByClasses([params.classId]),
+            new Map<string, number>()
+          )
+        : Promise.resolve(new Map<string, number>()),
+      leadTeacherId ? this.loadTeachersMetaMap([leadTeacherId]) : Promise.resolve(new Map()),
+      leadTeacherId && this.teacherScheduleQueryPort
+        ? this.safeOptionalLoad(
+            () => this.teacherScheduleQueryPort!.getScheduleContext(leadTeacherId),
+            null
+          )
+        : Promise.resolve(null),
+      leadTeacherId && !isArchivedReadOnly && !this.teacherScheduleQueryPort
+        ? this.safeOptionalLoad(
+            () => this.teacherWeeklyTemplateMapper.findByTeacherId(leadTeacherId),
+            null
+          )
+        : Promise.resolve(null),
+      leadTeacherId && !isArchivedReadOnly && !this.teacherScheduleQueryPort
+        ? this.safeOptionalLoad(() => this.teacherProfileMapper.findById(leadTeacherId), null)
+        : Promise.resolve(null),
+      leadTeacherId && !isArchivedReadOnly
+        ? this.safeOptionalLoad(
+            () =>
+              this.slotOverrideMapper.findByTeacherInRange(
+                leadTeacherId,
+                window.weekStartDate,
+                window.weekEndDate
+              ),
+            []
+          )
+        : Promise.resolve([]),
+      leadTeacherId && !isArchivedReadOnly
+        ? this.safeOptionalLoad(
+            () =>
+              this.occupancyMapper.findByTeacherInRange(
+                leadTeacherId,
+                window.weekStartDate,
+                window.weekEndDate
+              ),
+            []
+          )
+        : Promise.resolve([]),
+      leadTeacherId && !isArchivedReadOnly
+        ? this.safeOptionalLoad(
+            () =>
+              this.timeslotMapper.findTeacherLessonsInRange(
+                leadTeacherId,
+                window.weekStartDate,
+                window.weekEndDate
+              ),
+            []
+          )
+        : Promise.resolve([]),
     ]);
+
+    const leadTeacherMeta = leadTeacherId ? (leadTeacherMetaMap.get(leadTeacherId) ?? null) : null;
+    const leadTeacherName =
+      leadTeacherMeta?.displayName ??
+      leadTeacherCtx?.displayName ??
+      leadTeacherProfile?.displayName ??
+      null;
+    const leadResignationDate =
+      leadTeacherCtx?.resignationDate ?? leadTeacherProfile?.resignationDate ?? null;
+    const leadWeeklyTemplate: SlotsByDayMap =
+      leadTeacherCtx?.weeklyTemplate ??
+      leadTemplateRecord?.slotsByDay ?? {
+        '1': [],
+        '2': [],
+        '3': [],
+        '4': [],
+        '5': [],
+        '6': [],
+        '7': [],
+      };
+
+    const leadOverrideMap = new Map<string, string>();
+    for (const ov of leadOverrides) {
+      leadOverrideMap.set(`${ov.lessonDate}|${ov.slotStartAt}`, ov.overrideType);
+    }
+
+    const leadBusyKeys = new Set<string>();
+    for (const occ of leadOccupancies) {
+      leadBusyKeys.add(`${occ.lessonDate}|${occ.slotStartAt}`);
+    }
+    for (const tl of leadLessons) {
+      if (tl.lessonDate && tl.slotStartAt) {
+        leadBusyKeys.add(`${tl.lessonDate}|${tl.slotStartAt}`);
+        if (tl.slotKind === 'GROUP') {
+          const nextIdx = TimeSlotClock.hmToSlotIndex(tl.slotStartAt) + 1;
+          if (nextIdx <= GRID_MAX_SLOT_INDEX) {
+            leadBusyKeys.add(`${tl.lessonDate}|${TimeSlotClock.slotIndexToHm(nextIdx)}`);
+          }
+        }
+      }
+    }
 
     const lessonByKey = new Map<string, TimeslotRecord>();
     for (const l of lessons) {
@@ -1035,31 +2056,54 @@ export class CalendarGridService {
 
     const days = window.dates.map((lessonDate) => {
       const weekday = TimeSlotClock.getWeekdayIso(lessonDate);
+      const leadTemplateSlots = new Set<string>(
+        leadWeeklyTemplate[String(weekday) as keyof SlotsByDayMap] ?? []
+      );
+      const isLeadResignedDate = Boolean(leadResignationDate && lessonDate >= leadResignationDate);
+
+      const isLeadSlotOpenAndIdle = (slotHm: string): boolean => {
+        if (!leadTeacherId || isArchivedReadOnly || isLeadResignedDate) {
+          return false;
+        }
+        const k = `${lessonDate}|${slotHm}`;
+        if (leadBusyKeys.has(k)) {
+          return false;
+        }
+        const ovType = leadOverrideMap.get(k);
+        if (ovType === 'LEAVE_UNAVAILABLE' || ovType === 'LOCKED_UNAVAILABLE') {
+          return false;
+        }
+        return ovType === 'TEMP_OPEN' || leadTemplateSlots.has(slotHm);
+      };
+
       const cells: Record<string, CalendarGridCellDto> = {};
-      let skipNext = false;
+      let skipNextColor: CalendarCellColor | null = null;
 
       for (const slotStartAt of ALL_GRID_SLOTS) {
-        const slotEndAt = TimeSlotClock.slotIndexToHm(
-          TimeSlotClock.hmToSlotIndex(slotStartAt) + 1
-        );
+        const slotIdx = TimeSlotClock.hmToSlotIndex(slotStartAt);
+        const slotEndAt = TimeSlotClock.slotIndexToHm(slotIdx + 1);
         const key = `${lessonDate}|${slotStartAt}`;
 
-        if (skipNext) {
-          skipNext = false;
+        if (skipNextColor !== null) {
+          const coveredColor = skipNextColor;
+          skipNextColor = null;
           cells[slotStartAt] = {
             lessonDate,
             slotStartAt,
             slotEndAt,
-            color: 'TEAL_GROUP',
+            color: coveredColor,
             spanRows: 1,
             coveredByPrevSlot: true,
+            ...(isArchivedReadOnly ? { isReadOnly: true } : {}),
           };
           continue;
         }
 
         const lesson = lessonByKey.get(key);
         if (lesson) {
-          skipNext = true;
+          if (slotIdx + 1 <= GRID_MAX_SLOT_INDEX) {
+            skipNextColor = 'TEAL_GROUP';
+          }
           let color: CalendarCellColor = 'TEAL_GROUP';
           if (lesson.leaveState === 'PENDING_REASSIGN') {
             color = 'RED_LEAVE_PENDING';
@@ -1069,6 +2113,9 @@ export class CalendarGridService {
             lesson.currentTeacherId !== lesson.originalTeacherId
           ) {
             color = 'BLUE_SUBBED';
+          }
+          if (skipNextColor !== null) {
+            skipNextColor = color;
           }
           cells[slotStartAt] = {
             lessonDate,
@@ -1080,24 +2127,55 @@ export class CalendarGridService {
             classId: cls.id,
             classShortName: cls.shortName,
             leaveState: lesson.leaveState ?? 'NONE',
+            status: lesson.status,
+            originalTeacherId: lesson.originalTeacherId ?? null,
+            currentTeacherId: lesson.currentTeacherId ?? null,
+            ...(isArchivedReadOnly ? { isReadOnly: true, isGroupArchivedReadOnly: true } : {}),
           };
           continue;
         }
 
         const hold = holdByKey.get(key);
         if (hold) {
+          if (slotIdx + 1 <= GRID_MAX_SLOT_INDEX) {
+            skipNextColor = 'RENEWAL_HOLD';
+          }
+          const holdEndAt =
+            slotIdx + 2 <= 48 ? TimeSlotClock.slotIndexToHm(slotIdx + 2) : slotEndAt;
           cells[slotStartAt] = {
             lessonDate,
             slotStartAt,
-            slotEndAt,
+            slotEndAt: holdEndAt,
             color: 'RENEWAL_HOLD',
-            spanRows: 1,
+            spanRows: 2,
             orderId: hold.renewalOrderId ?? undefined,
             classId: cls.id,
             classShortName: cls.shortName,
             isGroupHold: true,
+            ...(isArchivedReadOnly ? { isReadOnly: true } : {}),
           };
           continue;
+        }
+
+        if (!isArchivedReadOnly && leadTeacherId && slotIdx + 1 <= GRID_MAX_SLOT_INDEX) {
+          const nextSlotStartAt = TimeSlotClock.slotIndexToHm(slotIdx + 1);
+          const nextKey = `${lessonDate}|${nextSlotStartAt}`;
+          if (
+            !lessonByKey.has(nextKey) &&
+            !holdByKey.has(nextKey) &&
+            isLeadSlotOpenAndIdle(slotStartAt) &&
+            isLeadSlotOpenAndIdle(nextSlotStartAt)
+          ) {
+            skipNextColor = 'GREEN_OPEN';
+            cells[slotStartAt] = {
+              lessonDate,
+              slotStartAt,
+              slotEndAt: TimeSlotClock.slotIndexToHm(slotIdx + 2),
+              color: 'GREEN_OPEN',
+              spanRows: 2,
+            };
+            continue;
+          }
         }
 
         cells[slotStartAt] = {
@@ -1106,6 +2184,7 @@ export class CalendarGridService {
           slotEndAt,
           color: 'GRAY_OFF',
           spanRows: 1,
+          ...(isArchivedReadOnly ? { isReadOnly: true } : {}),
         };
       }
 
@@ -1113,6 +2192,7 @@ export class CalendarGridService {
     });
 
     const trimmed = this.applyBoundingBoxAndFold(days);
+    const unscheduledCount = unscheduledMap.get(cls.id) ?? 0;
 
     return {
       weekStartDate: window.weekStartDate,
@@ -1124,6 +2204,17 @@ export class CalendarGridService {
       visibleTimeSlots: trimmed.visibleTimeSlots,
       foldedGaps: trimmed.foldedGaps,
       days,
+      serverNowMs: nowMs,
+      isArchivedReadOnly,
+      groupMeta: {
+        classId: cls.id,
+        className: cls.name,
+        shortName: cls.shortName,
+        unscheduledCount,
+        isArchivedReadOnly,
+        leadTeacherId,
+        leadTeacherName,
+      },
     };
   }
 
@@ -2098,5 +3189,110 @@ export class CalendarGridService {
       anomalies,
       items: allItems,
     };
+  }
+
+  /**
+   * Computes weekly booked lesson counts and open-slot capacity for monitor-managed or all active teachers.
+   */
+  async getMonitorTeachersWeeklyLoad(
+    weekStartDate: string | undefined,
+    actor: SchedulingActorContext
+  ): Promise<MonitorTeacherWeeklyLoadItem[]> {
+    if (actor.role !== 'MONITOR' && actor.role !== 'ADMIN') {
+      throw new ApiError(
+        'Only monitors or administrators can view monitor teachers weekly load',
+        403,
+        'FORBIDDEN'
+      );
+    }
+
+    const window = weekStartDate
+      ? (() => {
+          TimeSlotClock.parseIsoDate(weekStartDate);
+          const dates: string[] = [];
+          for (let i = 0; i < 7; i += 1) {
+            dates.push(TimeSlotClock.addDaysIsoDate(weekStartDate, i));
+          }
+          return {
+            weekStartDate,
+            weekEndDate: dates[6],
+            dates,
+          };
+        })()
+      : this.resolveWeekWindow({});
+
+    const allTeachers = await this.teacherProfileMapper.findAllWithDetails();
+    const scopedTeachers = allTeachers.filter((teacher) => {
+      if (teacher.status === 'RESIGNED') {
+        return false;
+      }
+      if (
+        actor.role === 'MONITOR' &&
+        !actor.isPermanentMasterAdmin &&
+        teacher.monitorProfileId !== actor.monitorProfileId
+      ) {
+        return false;
+      }
+      return true;
+    });
+
+    if (scopedTeachers.length === 0) {
+      return [];
+    }
+
+    const teacherIds = scopedTeachers.map((t) => t.id);
+    const weeklyBookedMap = await this.timeslotMapper.countWeeklyBookedByTeachers(
+      teacherIds,
+      window.weekStartDate,
+      window.weekEndDate
+    );
+
+    return Promise.all(
+      scopedTeachers.map(async (teacher) => {
+        const [templateRecord, overrides] = await Promise.all([
+          this.teacherWeeklyTemplateMapper.findByTeacherId(teacher.id),
+          this.slotOverrideMapper.findByTeacherInRange(
+            teacher.id,
+            window.weekStartDate,
+            window.weekEndDate
+          ),
+        ]);
+
+        const overrideMap = new Map<string, string>();
+        for (const ov of overrides) {
+          overrideMap.set(`${ov.lessonDate}|${ov.slotStartAt}`, ov.overrideType);
+        }
+
+        const resignationDate = teacher.resignationDate ?? null;
+        let weeklyCapacityCount = 0;
+        for (const dateStr of window.dates) {
+          if (resignationDate && dateStr >= resignationDate) {
+            continue;
+          }
+          const weekdayKey = String(TimeSlotClock.getWeekdayIso(dateStr)) as keyof SlotsByDayMap;
+          const templateSlots = new Set<string>(templateRecord?.slotsByDay?.[weekdayKey] ?? []);
+          for (const hm of ALL_GRID_SLOTS) {
+            const ovType = overrideMap.get(`${dateStr}|${hm}`);
+            if (ovType === 'LEAVE_UNAVAILABLE' || ovType === 'LOCKED_UNAVAILABLE') {
+              continue;
+            }
+            if (ovType === 'TEMP_OPEN' || templateSlots.has(hm)) {
+              weeklyCapacityCount += 1;
+            }
+          }
+        }
+
+        const weeklyBookedCount = weeklyBookedMap.get(teacher.id) ?? 0;
+        return {
+          teacherId: teacher.id,
+          displayName: teacher.displayName,
+          priceTierPoints: teacher.priceTierPoints ?? null,
+          status: teacher.status,
+          resignationDate,
+          weeklyBookedCount,
+          weeklyCapacity: Math.max(weeklyCapacityCount, weeklyBookedCount),
+        };
+      })
+    );
   }
 }

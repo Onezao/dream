@@ -14,6 +14,10 @@ import {
   type RenewalEditContext,
 } from '../../stores/calendar';
 import { useRenewalDraftStore } from '../../stores/renewalDraft';
+import ParentTempBookingSheet from '../../components/calendar/ParentTempBookingSheet.vue';
+import MonitorTeachersLoadSheet from '../../components/calendar/MonitorTeachersLoadSheet.vue';
+import GroupMakeupQuickSheet from '../../components/calendar/GroupMakeupQuickSheet.vue';
+import QuickTrialStudentForm from '../../components/calendar/QuickTrialStudentForm.vue';
 import {
   DreamBottomSheet,
   DreamButton,
@@ -24,21 +28,30 @@ import {
   type DreamSelectOption,
 } from '../../components/ui';
 import {
+  getMonitorTeachersLoad,
   upsertSlotOverride,
   type CalendarCellColor,
   type CalendarGridCellDto,
+  type MonitorTeacherWeeklyLoadItem,
   type SlotOverrideAction,
   type StudentUnscheduledSummaryItem,
 } from '../../api/calendar';
+import { moveSameTeacher } from '../../api/attendance';
+import { getPrivateReadUrl } from '../../api/file';
+import {
+  findConsecutiveWeekGridCells,
+  findWeekGridMoveTargets,
+  resolveWeekCellLabel,
+} from '../../utils/calendarAlignment';
 import {
   getAvailabilityContexts,
   quickBookAndOrder,
   searchSchedulingStudentCandidates,
   submitSchedulingBatch,
-  unscheduleTimeslot,
   type AvailabilityContextClassDto,
   type AvailabilityContextStudentDto,
   type SchedulingBatchMode,
+  type SchedulingStudentCandidateDto,
 } from '../../api/scheduling';
 import { getOrderDetail, getStudentOrderVerificationSummary, listOrders } from '../../api/orders';
 import { getPublicTeachers, listAdminTeachers, listMonitorTeachers } from '../../api/staff';
@@ -113,6 +126,52 @@ const isTeacherScheduleMode = computed(
 const showStaffControls = computed(
   () => !isFamilyTabMode.value && !isTeacherScheduleMode.value && isStaff.value
 );
+const isParentTeacherPickMode = computed(
+  () => route.query.mode === 'parent-teacher-book' && isParentOnly.value
+);
+const lockedPickStudentId = computed(() => {
+  const qStudent = typeof route.query.studentProfileId === 'string' ? route.query.studentProfileId : '';
+  if (qStudent && familyChildren.value.some((c) => c.id === qStudent)) return qStudent;
+  if (
+    profileStore.currentProfileId &&
+    familyChildren.value.some((c) => c.id === profileStore.currentProfileId)
+  ) {
+    return profileStore.currentProfileId;
+  }
+  return familyChildren.value[0]?.id ?? qStudent;
+});
+const lockedPickStudentName = computed(
+  () => familyChildren.value.find((c) => c.id === lockedPickStudentId.value)?.nickname ?? ''
+);
+const parentTempSheetVisible = ref(false);
+const parentTempTarget = ref<{ lessonDate: string; slotStartAt: string } | null>(null);
+const parentTempDayCells = computed<Record<string, CalendarGridCellDto>>(() => {
+  if (!parentTempTarget.value || !calendarStore.grid) return {};
+  return (
+    calendarStore.grid.days.find((d) => d.lessonDate === parentTempTarget.value?.lessonDate)
+      ?.cells ?? {}
+  );
+});
+const parentTempLockedPriceTier = computed<number | null>(() => {
+  if (!isParentTeacherPickMode.value || !parentTempTarget.value) return null;
+  const datePrice = calendarStore.grid?.dateEffectivePriceMap?.[parentTempTarget.value.lessonDate];
+  return datePrice ?? calendarStore.grid?.teacherMeta?.priceTierPoints ?? null;
+});
+
+function isParentStudentTempBookable(cell: CalendarGridCellDto): boolean {
+  if (!(isFamilyTabMode.value || isParentOnly.value)) return false;
+  if (calendarStore.viewKind !== 'STUDENT' || isStep2Draft.value) return false;
+  if (calendarStore.grid?.isArchivedReadOnly) return false;
+  if (cell.color !== 'GRAY_OFF' || cell.timeslotId || cell.isReadOnly || cell.conflictReason) {
+    return false;
+  }
+  return isWithinTempWindowUtc8(cell.lessonDate, calendarStore.grid?.serverNowMs);
+}
+
+async function handleParentTempBooked(flashKeys: string[]): Promise<void> {
+  await calendarStore.fetchGrid();
+  calendarStore.triggerFlashSlots(flashKeys);
+}
 
 const teacherOptions = ref<DreamSelectOption[]>([]);
 const studentOptions = ref<DreamSelectOption[]>([]);
@@ -145,12 +204,41 @@ const batchConflictVisible = computed({
 // Cell action sheet state (modalError scoped locally and cleared on open)
 const cellSheetVisible = ref(false);
 const selectedCell = ref<CalendarGridCellDto | null>(null);
+const selectedConsecutiveCells = ref<CalendarGridCellDto[]>([]);
 const overrideReason = ref('');
 const quickBookMode = ref(false);
 const quickBookStudentId = ref('');
 const quickBookCount = ref('1');
+const quickBookPaymentConfirmed = ref(false);
+const quickBookCandidateMap = ref<Record<string, SchedulingStudentCandidateDto>>({});
 const modalError = ref('');
 const actionSubmitting = ref(false);
+
+// M3A-3 Group Class Makeup Sheet state
+const groupMakeupSheetVisible = ref(false);
+const groupMakeupTarget = ref<{ lessonDate: string; slotStartAt: string } | null>(null);
+
+// M3A-4 Sticky Teacher Status Card & Load Sheet state
+const teachersLoadItems = ref<MonitorTeacherWeeklyLoadItem[]>([]);
+const teachersLoadLoading = ref(false);
+const teachersLoadError = ref('');
+const teachersLoadSheetVisible = ref(false);
+
+// Grid same-teacher move mode state
+const gridMoveState = ref<{
+  timeslotIds: string[];
+  isGroup: boolean;
+  count: number;
+  targetKeys: Set<string>;
+} | null>(null);
+const pendingGridMoveTarget = ref<{ lessonDate: string; slotStartAt: string } | null>(null);
+const gridMoveSubmitting = ref(false);
+
+// Inline ClassIn QR preview modal state
+const cellClassinQrVisible = ref(false);
+const cellClassinQrUrl = ref('');
+const cellClassinQrLoading = ref(false);
+const cellClassinQrError = ref('');
 
 const quickBookStudentPicker = createControlledStudentPicker({
   dynamicOptions: studentOptions,
@@ -164,6 +252,7 @@ const quickBookStudentPicker = createControlledStudentPicker({
       count,
     });
     return res.items.slice(0, 10).map((item) => {
+      quickBookCandidateMap.value[item.id] = item;
       const parts = [
         t('calendar.quickBookAvailableLessons', { count: item.availableLessonCount }),
       ];
@@ -184,6 +273,115 @@ const quickBookStudentPicker = createControlledStudentPicker({
     noMatchText: t('orders.studentSearchNoMatch'),
   },
 });
+
+const isGroupClassArchivedReadOnly = computed(
+  () =>
+    calendarStore.viewKind === 'GROUP_CLASS' &&
+    Boolean(calendarStore.grid?.isArchivedReadOnly || calendarStore.grid?.groupMeta?.isArchivedReadOnly)
+);
+
+const isStudentArchivedReadOnly = computed(
+  () =>
+    calendarStore.viewKind === 'STUDENT' &&
+    Boolean(
+      calendarStore.grid?.isArchivedReadOnly ||
+        calendarStore.grid?.days.some((d) =>
+          Object.values(d.cells).some((c) => c.isGroupArchivedReadOnly)
+        )
+    )
+);
+
+const showStickyTeacherLoadCard = computed(
+  () =>
+    showStaffControls.value &&
+    !isParentTeacherPickMode.value &&
+    calendarStore.viewKind === 'TEACHER' &&
+    !isStep2Draft.value &&
+    Boolean(calendarStore.grid?.teacherMeta)
+);
+
+const currentTeacherLoadItem = computed(
+  () => teachersLoadItems.value.find((item) => item.teacherId === calendarStore.targetId) ?? null
+);
+
+const selectedQuickBookCandidate = computed<SchedulingStudentCandidateDto | null>(
+  () => quickBookCandidateMap.value[quickBookStudentId.value] ?? null
+);
+
+const selectedQuickBookContextStudent = computed<AvailabilityContextStudentDto | null>(
+  () => contextStudents.value.find((s) => s.id === quickBookStudentId.value) ?? null
+);
+
+const quickBookAvailableTsCount = computed(() => {
+  if (selectedQuickBookCandidate.value) {
+    return selectedQuickBookCandidate.value.availableLessonCount;
+  }
+  return selectedQuickBookContextStudent.value?.totalUnscheduledCount ?? 0;
+});
+
+const quickBookStudentTiers = computed<Array<{ priceTierPoints: number; unscheduledCount: number }>>(
+  () => {
+    if (selectedQuickBookCandidate.value) {
+      return selectedQuickBookCandidate.value.tiersByPrice;
+    }
+    const ctx = selectedQuickBookContextStudent.value;
+    if (!ctx) return [];
+    return Object.entries(ctx.tiersByPrice)
+      .map(([pts, cnt]) => ({
+        priceTierPoints: Number(pts),
+        unscheduledCount: Number(cnt),
+      }))
+      .filter((item) => item.unscheduledCount > 0);
+  }
+);
+
+const quickBookTeacherPriceTier = computed<number | null>(() => {
+  if (selectedCell.value) {
+    const datePrice = calendarStore.grid?.dateEffectivePriceMap?.[selectedCell.value.lessonDate];
+    if (typeof datePrice === 'number') return datePrice;
+  }
+  return calendarStore.grid?.teacherMeta?.priceTierPoints ?? null;
+});
+
+const quickBookShouldConsumeExistingTs = computed(
+  () => quickBookAvailableTsCount.value > 0
+);
+
+const quickBookHasCrossTierMismatch = computed(() => {
+  if (!quickBookShouldConsumeExistingTs.value) return false;
+  if (quickBookTeacherPriceTier.value === null) return false;
+  if (quickBookStudentTiers.value.length === 0) return false;
+  return !quickBookStudentTiers.value.some(
+    (tier) => tier.priceTierPoints === quickBookTeacherPriceTier.value
+  );
+});
+
+const quickBookCrossTierLabel = computed(() =>
+  quickBookStudentTiers.value
+    .map((tier) => `${tier.priceTierPoints} Pts × ${tier.unscheduledCount}`)
+    .join(' / ')
+);
+
+const quickBookContactLast4 = computed<string | null>(
+  () =>
+    selectedQuickBookCandidate.value?.contactPhoneLast4 ??
+    quickBookStudentPicker.verificationSummary.value?.contactMask ??
+    null
+);
+
+const quickBookLastHolderName = computed<string | null>(
+  () =>
+    selectedQuickBookCandidate.value?.lastPaid1v1HolderMonitorName ??
+    quickBookStudentPicker.verificationSummary.value?.lastPaidHolderName ??
+    null
+);
+
+const quickBookIsCrossMonitorHolder = computed<boolean>(() =>
+  Boolean(
+    selectedQuickBookCandidate.value?.isCrossMonitorLastHolder ??
+      quickBookStudentPicker.verificationSummary.value?.isCrossMonitor
+  )
+);
 
 const viewKindOptions = computed(() => {
   if (showStaffControls.value) {
@@ -252,9 +450,11 @@ const contextSheetRole = computed<'admin' | 'monitor' | 'parent'>(() => {
   return 'parent';
 });
 
+const isAdmin = computed(() => authStore.hasAnyRole(['admin']));
 const myMonitorProfileId = computed(
   () => authStore.dreamContext?.monitorProfile?.id ?? null
 );
+const effectiveServerNowMs = computed(() => calendarStore.grid?.serverNowMs ?? Date.now());
 
 const step2TeacherName = computed(() => {
   if (calendarStore.grid?.teacherMeta?.displayName) {
@@ -435,6 +635,17 @@ function toggleFoldGap(startAt: string): void {
 }
 
 function cellColorClasses(cell: CalendarGridCellDto): string {
+  if (isParentTeacherPickMode.value) {
+    if (cell.conflictReason === 'CHILD_CONFLICT') {
+      return 'bg-amber-50/80 border-amber-200 text-amber-800 cursor-not-allowed';
+    }
+    if (cell.color !== 'GREEN_OPEN') {
+      return 'bg-slate-100 border-slate-200 text-slate-500 cursor-not-allowed opacity-75';
+    }
+  }
+  if (isParentStudentTempBookable(cell)) {
+    return 'bg-slate-100 border-slate-200 text-slate-600 hover:border-indigo-300 hover:bg-indigo-50/60 cursor-pointer';
+  }
   const map: Record<CalendarCellColor, string> = {
     ORANGE_FIXED: 'bg-amber-50 border-amber-300 text-amber-900',
     YELLOW_TEMP: 'bg-yellow-50 border-yellow-300 text-yellow-900',
@@ -499,11 +710,21 @@ const studentNameMap = computed(() => {
 });
 
 function resolveCellLabel(cell: CalendarGridCellDto): string {
-  if (cell.classShortName) return cell.classShortName;
-  if (cell.studentProfileId && studentNameMap.value.has(cell.studentProfileId)) {
-    return studentNameMap.value.get(cell.studentProfileId)!;
+  if (isParentTeacherPickMode.value) {
+    if (cell.conflictReason === 'CHILD_CONFLICT') {
+      return t('calendar.parentBooking.childConflictCell');
+    }
+    if (cell.color !== 'GREEN_OPEN') {
+      return t('calendar.parentBooking.unavailableCell');
+    }
+    return t('calendar.colors.GREEN_OPEN');
   }
-  return t(`calendar.colors.${cell.color}`);
+  return resolveWeekCellLabel({
+    cell,
+    viewKind: calendarStore.viewKind,
+    studentNameMap: studentNameMap.value,
+    colorLabel: t(`calendar.colors.${cell.color}`),
+  });
 }
 
 function resolveCellBadge(cell: CalendarGridCellDto): string {
@@ -769,9 +990,54 @@ function handleCellClick(cell: CalendarGridCellDto, dayWeekday?: number): void {
     return;
   }
 
-  if (cell.isReadOnly || cell.color === 'GRAY_GROUP_OCCUPIED') return;
+  if (isParentTeacherPickMode.value) {
+    if (cell.color === 'GREEN_OPEN' && !cell.isReadOnly && !cell.conflictReason) {
+      parentTempTarget.value = { lessonDate: cell.lessonDate, slotStartAt: cell.slotStartAt };
+      parentTempSheetVisible.value = true;
+    }
+    return;
+  }
+
+  if (isParentStudentTempBookable(cell)) {
+    parentTempTarget.value = { lessonDate: cell.lessonDate, slotStartAt: cell.slotStartAt };
+    parentTempSheetVisible.value = true;
+    return;
+  }
+
+  if (
+    calendarStore.viewKind === 'GROUP_CLASS' &&
+    !gridMoveState.value &&
+    !isGroupClassArchivedReadOnly.value &&
+    cell.color === 'GREEN_OPEN' &&
+    cell.spanRows === 2 &&
+    (calendarStore.grid?.groupMeta?.unscheduledCount ?? 0) >= 1
+  ) {
+    groupMakeupTarget.value = {
+      lessonDate: cell.lessonDate,
+      slotStartAt: cell.slotStartAt,
+    };
+    groupMakeupSheetVisible.value = true;
+    return;
+  }
+
+  if ((cell.isReadOnly && !cell.timeslotId) || cell.color === 'GRAY_GROUP_OCCUPIED') return;
+
+  if (gridMoveState.value) {
+    const key = `${cell.lessonDate}|${cell.slotStartAt}`;
+    if (gridMoveState.value.targetKeys.has(key)) {
+      pendingGridMoveTarget.value = {
+        lessonDate: cell.lessonDate,
+        slotStartAt: cell.slotStartAt,
+      };
+    }
+    return;
+  }
 
   selectedCell.value = cell;
+  const day = calendarStore.grid?.days.find((d) => d.lessonDate === cell.lessonDate);
+  selectedConsecutiveCells.value = cell.timeslotId
+    ? findConsecutiveWeekGridCells(day?.cells, cell)
+    : [];
   overrideReason.value = '';
   quickBookMode.value = false;
   quickBookStudentPicker.reset();
@@ -783,12 +1049,82 @@ function handleCellClick(cell: CalendarGridCellDto, dayWeekday?: number): void {
 
 function enterQuickBookMode(): void {
   quickBookMode.value = true;
+  quickBookPaymentConfirmed.value = false;
   quickBookStudentPicker.reset();
   const firstId = studentOptions.value[0]?.value ? String(studentOptions.value[0].value) : '';
   quickBookStudentId.value = firstId;
   if (firstId) {
     void quickBookStudentPicker.handleSelectStudent(firstId);
   }
+}
+
+function handleQuickTrialCreated(created: {
+  id: string;
+  nickname: string;
+  contactPhoneLast4: string | null;
+}): void {
+  if (!studentOptions.value.some((opt) => String(opt.value) === created.id)) {
+    studentOptions.value = [
+      { value: created.id, label: created.nickname },
+      ...studentOptions.value,
+    ];
+  }
+  quickBookCandidateMap.value[created.id] = {
+    id: created.id,
+    nickname: created.nickname,
+    status: 'UNBOUND',
+    availableLessonCount: 0,
+    hasSlotConflict: false,
+    tiersByPrice: [],
+    contactPhoneLast4: created.contactPhoneLast4,
+    lastPaid1v1HolderMonitorName: null,
+    isCrossMonitorLastHolder: false,
+  };
+  quickBookStudentId.value = created.id;
+  quickBookPaymentConfirmed.value = false;
+  void quickBookStudentPicker.handleSelectStudent(created.id);
+}
+
+async function loadMonitorTeachersWeeklyLoad(): Promise<void> {
+  if (!showStaffControls.value || calendarStore.viewKind !== 'TEACHER') return;
+  const weekStart = calendarStore.grid?.weekStartDate;
+  if (!weekStart) return;
+  teachersLoadLoading.value = true;
+  teachersLoadError.value = '';
+  try {
+    const res = await getMonitorTeachersLoad(weekStart);
+    teachersLoadItems.value = res.items;
+  } catch (err: unknown) {
+    teachersLoadError.value = parseApiFormError(err).summary;
+  } finally {
+    teachersLoadLoading.value = false;
+  }
+}
+
+function openTeachersLoadSheet(): void {
+  teachersLoadSheetVisible.value = true;
+  void loadMonitorTeachersWeeklyLoad();
+}
+
+function handleSelectTeacherFromLoad(teacherId: string): void {
+  handleTargetChange(teacherId);
+}
+
+function openGroupClassAvailabilityOrMakeup(): void {
+  if (!calendarStore.targetId) return;
+  const leadTeacherId = calendarStore.grid?.groupMeta?.leadTeacherId;
+  void router.push({
+    path: '/scheduling/availability',
+    query: {
+      classId: calendarStore.targetId,
+      ...(leadTeacherId ? { focusTeacherId: leadTeacherId } : {}),
+    },
+  });
+}
+
+async function handleGroupMakeupDone(flashKey: string): Promise<void> {
+  await calendarStore.fetchGrid();
+  calendarStore.triggerFlashSlots([flashKey]);
 }
 
 function exitQuickBookMode(): void {
@@ -822,22 +1158,78 @@ async function handleOverrideAction(action: SlotOverrideAction): Promise<void> {
   }
 }
 
-async function handleUnschedule(): Promise<void> {
-  if (!selectedCell.value?.timeslotId) return;
-  actionSubmitting.value = true;
+function exitGridMove(): void {
+  gridMoveState.value = null;
+  pendingGridMoveTarget.value = null;
+}
+
+function handleStartGridMove(payload: {
+  timeslotIds: string[];
+  isGroup: boolean;
+  count: number;
+}): void {
+  if (!calendarStore.grid) return;
+  const targetKeys = findWeekGridMoveTargets({
+    grid: calendarStore.grid,
+    isGroup: payload.isGroup,
+    count: payload.count,
+    serverNowMs: effectiveServerNowMs.value,
+  });
+  gridMoveState.value = {
+    timeslotIds: payload.timeslotIds,
+    isGroup: payload.isGroup,
+    count: payload.count,
+    targetKeys,
+  };
+  pendingGridMoveTarget.value = null;
+  cellSheetVisible.value = false;
+}
+
+async function confirmGridMoveTarget(): Promise<void> {
+  if (!gridMoveState.value || !pendingGridMoveTarget.value) return;
+  gridMoveSubmitting.value = true;
   modalError.value = '';
   try {
-    await unscheduleTimeslot(selectedCell.value.timeslotId);
-    cellSheetVisible.value = false;
+    await moveSameTeacher({
+      timeslotIds: gridMoveState.value.timeslotIds,
+      targetLessonDate: pendingGridMoveTarget.value.lessonDate,
+      targetSlotStartAt: pendingGridMoveTarget.value.slotStartAt,
+    });
+    exitGridMove();
     await calendarStore.fetchGrid();
   } catch (err: unknown) {
-    modalError.value = parseApiFormError(err).summary;
+    calendarStore.error = parseApiFormError(err).summary;
+    pendingGridMoveTarget.value = null;
   } finally {
-    actionSubmitting.value = false;
+    gridMoveSubmitting.value = false;
+  }
+}
+
+async function openCellClassinQrModal(cell: CalendarGridCellDto): Promise<void> {
+  if (!cell.teacherClassinQrKey) return;
+  const resourceId =
+    cell.currentTeacherId || cell.originalTeacherId || calendarStore.targetId;
+  if (!resourceId) return;
+  cellClassinQrVisible.value = true;
+  cellClassinQrLoading.value = true;
+  cellClassinQrError.value = '';
+  cellClassinQrUrl.value = '';
+  try {
+    const res = await getPrivateReadUrl({
+      resourceType: 'teacher_classin_qr',
+      resourceId,
+      key: cell.teacherClassinQrKey,
+    });
+    cellClassinQrUrl.value = res.readUrl;
+  } catch {
+    cellClassinQrError.value = t('common.loadFailed');
+  } finally {
+    cellClassinQrLoading.value = false;
   }
 }
 
 async function handleM3bDone(): Promise<void> {
+  exitGridMove();
   cellSheetVisible.value = false;
   await calendarStore.fetchGrid();
 }
@@ -853,20 +1245,39 @@ async function handleQuickBookSubmit(): Promise<void> {
     modalError.value = t('calendar.quickBookCountLabel');
     return;
   }
+  if (!quickBookShouldConsumeExistingTs.value && !quickBookPaymentConfirmed.value) {
+    modalError.value = t('calendar.quickBook.paymentConfirmRequired');
+    return;
+  }
   actionSubmitting.value = true;
   modalError.value = '';
   try {
-    const idempotencyKey = `qb_${authStore.userInfo?.id ?? 'usr'}_${calendarStore.targetId}_${selectedCell.value.lessonDate}_${selectedCell.value.slotStartAt}_${count}`;
-    await quickBookAndOrder({
-      studentProfileId: quickBookStudentId.value,
-      teacherId: calendarStore.targetId,
-      lessonDate: selectedCell.value.lessonDate,
-      slotStartAt: selectedCell.value.slotStartAt,
-      count,
-      idempotencyKey,
-    });
+    if (quickBookShouldConsumeExistingTs.value) {
+      const baseIndex = hmToSlotIndex(selectedCell.value.slotStartAt);
+      const slots = Array.from({ length: count }, (_, idx) => ({
+        lessonDate: selectedCell.value!.lessonDate,
+        slotStartAt: slotIndexToHm(baseIndex + idx),
+      }));
+      await submitSchedulingBatch({
+        mode: 'TEMP_1V1',
+        teacherId: calendarStore.targetId,
+        studentProfileId: quickBookStudentId.value,
+        slots,
+      });
+    } else {
+      const idempotencyKey = `qb_${authStore.userInfo?.id ?? 'usr'}_${calendarStore.targetId}_${selectedCell.value.lessonDate}_${selectedCell.value.slotStartAt}_${count}`;
+      await quickBookAndOrder({
+        studentProfileId: quickBookStudentId.value,
+        teacherId: calendarStore.targetId,
+        lessonDate: selectedCell.value.lessonDate,
+        slotStartAt: selectedCell.value.slotStartAt,
+        count,
+        idempotencyKey,
+      });
+    }
     const flashKey = `${selectedCell.value.lessonDate}|${selectedCell.value.slotStartAt}`;
     cellSheetVisible.value = false;
+    quickBookPaymentConfirmed.value = false;
     quickBookStudentPicker.reset();
     await calendarStore.fetchGrid();
     calendarStore.triggerFlashSlots([flashKey]);
@@ -1697,6 +2108,16 @@ watch(
   }
 );
 
+watch(
+  () => [showStaffControls.value, calendarStore.viewKind, calendarStore.grid?.weekStartDate] as const,
+  ([staffControls, viewKind, weekStart]) => {
+    if (staffControls && viewKind === 'TEACHER' && weekStart) {
+      void loadMonitorTeachersWeeklyLoad();
+    }
+  },
+  { immediate: true }
+);
+
 function mapRouteDraftMode(qMode: string): SchedulingBatchMode | null {
   if (qMode === 'TEMP') return 'TEMP_1V1';
   if (qMode === 'FIXED') return 'FIXED_4W';
@@ -1775,7 +2196,7 @@ async function initCalendarView(): Promise<void> {
   extraSelectedStudent.value = null;
   draftSubmitError.value = '';
   renewalOrderHasProof.value = false;
-  if (isFamilyTabMode.value && authStore.isLoggedIn) {
+  if ((isFamilyTabMode.value || isParentOnly.value) && authStore.isLoggedIn) {
     await authStore.fetchDreamContext().catch(() => null);
   }
   await loadOptions();
@@ -1911,6 +2332,19 @@ async function initCalendarView(): Promise<void> {
       return;
     }
 
+    if (qMode === 'parent-teacher-book' && isParentOnly.value && qTeacher) {
+      if (lockedPickStudentId.value) {
+        profileStore.selectProfile(lockedPickStudentId.value);
+      }
+      await calendarStore.fetchGrid({
+        kind: 'TEACHER',
+        id: qTeacher,
+        studentProfileId: lockedPickStudentId.value || undefined,
+        bookingMode: 'PARENT_TEACHER_PICK',
+      });
+      return;
+    }
+
     if (isParentOnly.value && !qTeacher) {
       const childId =
         qStudent || profileStore.currentProfileId || String(studentOptions.value[0]?.value ?? '');
@@ -1957,9 +2391,40 @@ onMounted(() => {
 <template>
   <div class="min-h-screen bg-white pb-6">
     <div class="mx-auto max-w-4xl space-y-3 px-3 py-3">
+      <!-- M1B Single-Teacher Penetration Header -->
+      <div
+        v-if="isParentTeacherPickMode"
+        data-testid="parent-teacher-pick-header"
+        class="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-indigo-200 bg-indigo-50/70 px-3 py-2"
+      >
+        <button
+          type="button"
+          data-testid="parent-teacher-pick-back"
+          class="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-[12px] font-semibold text-indigo-800 hover:bg-indigo-100"
+          @click="router.push('/parent/teachers')"
+        >
+          &lt; {{ t('calendar.parentBooking.backToTeachers') }}
+        </button>
+        <div class="flex flex-wrap items-center gap-2 text-[12px] font-semibold text-indigo-900">
+          <span>
+            {{
+              t('calendar.parentBooking.lockedTeacherBanner', {
+                teacher: calendarStore.grid?.teacherMeta?.displayName || '',
+              })
+            }}
+          </span>
+          <span
+            v-if="lockedPickStudentName"
+            class="rounded-full bg-white px-2 py-0.5 text-[11px] font-bold text-indigo-700"
+          >
+            {{ t('calendar.parentBooking.lockedChildTag', { child: lockedPickStudentName }) }}
+          </span>
+        </div>
+      </div>
+
       <!-- Family Multi-Child Switcher (shown only when > 1 child) -->
       <div
-        v-if="(isFamilyTabMode || isParentOnly) && familyChildren.length > 1"
+        v-if="(isFamilyTabMode || isParentOnly) && !isParentTeacherPickMode && familyChildren.length > 1"
         data-testid="calendar-family-child-switcher"
         class="flex items-center gap-1.5 overflow-x-auto rounded-2xl border border-slate-200 bg-slate-50/70 px-3 py-2"
       >
@@ -2418,6 +2883,108 @@ onMounted(() => {
 
       <!-- Alerts: Resignation or Pending Price Change -->
       <div
+        v-if="showStickyTeacherLoadCard"
+        data-testid="sticky-teacher-load-card"
+        class="sticky top-2 z-10 flex cursor-pointer items-center justify-between gap-3 rounded-2xl border border-indigo-200 bg-white/95 px-3.5 py-2.5 backdrop-blur transition hover:border-indigo-300"
+        @click="openTeachersLoadSheet"
+      >
+        <div class="min-w-0 flex-1 space-y-1">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span class="truncate text-[13px] font-bold text-slate-900">
+              {{ calendarStore.grid?.teacherMeta?.displayName }}
+            </span>
+            <span
+              v-if="calendarStore.grid?.teacherMeta?.priceTierPoints !== null && calendarStore.grid?.teacherMeta?.priceTierPoints !== undefined"
+              class="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-indigo-700"
+            >
+              {{
+                t('calendar.teachersLoad.stickyTierBadge', {
+                  points: calendarStore.grid.teacherMeta.priceTierPoints,
+                })
+              }}
+            </span>
+          </div>
+          <div v-if="currentTeacherLoadItem" class="flex items-center gap-2">
+            <div class="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-200">
+              <div
+                class="h-full rounded-full bg-indigo-600 transition-all"
+                :style="{
+                  width: `${
+                    currentTeacherLoadItem.weeklyCapacity > 0
+                      ? Math.min(
+                          100,
+                          Math.round(
+                            (currentTeacherLoadItem.weeklyBookedCount /
+                              currentTeacherLoadItem.weeklyCapacity) *
+                              100
+                          )
+                        )
+                      : 0
+                  }%`,
+                }"
+              />
+            </div>
+            <span class="shrink-0 text-[11px] font-semibold text-slate-600">
+              {{
+                t('calendar.teachersLoad.stickyLoadLabel', {
+                  booked: currentTeacherLoadItem.weeklyBookedCount,
+                  capacity: currentTeacherLoadItem.weeklyCapacity,
+                })
+              }}
+            </span>
+          </div>
+        </div>
+        <span class="shrink-0 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-700">
+          {{ t('calendar.teachersLoad.switchTeacherHint') }} ▾
+        </span>
+      </div>
+
+      <!-- Group Class Pending Pool Bar & Archived Read-Only Banners -->
+      <div
+        v-if="calendarStore.viewKind === 'GROUP_CLASS' && calendarStore.grid?.groupMeta && !isStep2Draft"
+        data-testid="group-unscheduled-summary"
+        class="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-teal-200 bg-teal-50/70 px-3 py-2.5"
+      >
+        <div class="flex min-w-0 flex-wrap items-center gap-2">
+          <span class="truncate text-[13px] font-bold text-teal-950">
+            {{ calendarStore.grid.groupMeta.className }}
+          </span>
+          <span class="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-bold text-teal-800 ring-1 ring-inset ring-teal-200">
+            {{
+              t('calendar.groupClass.unscheduledBanner', {
+                count: calendarStore.grid.groupMeta.unscheduledCount,
+              })
+            }}
+          </span>
+        </div>
+        <DreamButton
+          v-if="!isGroupClassArchivedReadOnly"
+          variant="compact-pill"
+          tone="indigo"
+          data-testid="group-schedule-makeup-btn"
+          @click="openGroupClassAvailabilityOrMakeup"
+        >
+          {{ t('calendar.groupClass.scheduleOrMakeupBtn') }}
+        </DreamButton>
+      </div>
+
+      <div
+        v-if="isGroupClassArchivedReadOnly"
+        data-testid="group-archived-readonly-banner"
+        class="rounded-xl border border-slate-300 bg-slate-100 px-3 py-2 text-[12px] font-semibold text-slate-700"
+      >
+        {{ t('calendar.groupClass.archivedReadOnlyBanner') }}
+      </div>
+
+      <div
+        v-if="isStudentArchivedReadOnly"
+        data-testid="student-archived-readonly-banner"
+        class="rounded-xl border border-slate-300 bg-slate-100 px-3 py-2 text-[12px] font-semibold text-slate-700"
+      >
+        {{ t('calendar.studentArchivedReadOnlyBanner') }}
+      </div>
+
+      <div
         v-if="calendarStore.grid?.resignationDate"
         class="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[12px] font-medium text-rose-700"
       >
@@ -2478,6 +3045,23 @@ onMounted(() => {
 
       <!-- 7-Column Single-Screen Excel Grid -->
       <div v-else class="space-y-2.5">
+        <div
+          v-if="gridMoveState"
+          data-testid="calendar-grid-move-banner"
+          class="flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2"
+        >
+          <span class="min-w-0 truncate text-[12px] font-bold text-emerald-900">
+            {{ t('calendar.gridMoveBanner', { count: gridMoveState.count }) }}
+          </span>
+          <button
+            type="button"
+            class="shrink-0 rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-[12px] font-semibold text-emerald-800 hover:bg-emerald-100"
+            @click="exitGridMove"
+          >
+            {{ t('calendar.exitGridMove') }}
+          </button>
+        </div>
+
         <div class="overflow-x-auto rounded-2xl border border-slate-200 bg-white">
           <div class="min-w-[356px]">
             <!-- Sticky Weekday Header -->
@@ -2684,10 +3268,18 @@ onMounted(() => {
                     <template v-else-if="day.cells[slotTime] && !day.cells[slotTime].coveredByPrevSlot">
                       <button
                         type="button"
+                        :disabled="
+                          Boolean(gridMoveState) &&
+                          !gridMoveState?.targetKeys.has(`${day.lessonDate}|${slotTime}`)
+                        "
                         :class="[
                           'w-full rounded-md border px-1 text-left text-[10px] font-semibold leading-tight transition',
                           day.cells[slotTime].spanRows === 2 ? 'h-[54px]' : 'h-[24px]',
-                          cellColorClasses(day.cells[slotTime]),
+                          gridMoveState
+                            ? gridMoveState.targetKeys.has(`${day.lessonDate}|${slotTime}`)
+                              ? 'border-emerald-400 bg-emerald-100/90 text-emerald-900 ring-2 ring-inset ring-emerald-500 hover:bg-emerald-200'
+                              : `${cellColorClasses(day.cells[slotTime])} cursor-not-allowed opacity-40`
+                            : cellColorClasses(day.cells[slotTime]),
                           isDraftSelected(day.lessonDate, slotTime)
                             ? 'ring-2 ring-inset ring-indigo-600'
                             : '',
@@ -2798,6 +3390,39 @@ onMounted(() => {
           </div>
         </div>
 
+        <div
+          v-if="
+            selectedCell.coursewareTitle ||
+            selectedCell.processNote ||
+            (!selectedCell.classId && selectedCell.studentNote) ||
+            selectedCell.teacherClassinQrKey
+          "
+          data-testid="calendar-cell-teaching-details"
+          class="space-y-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-[12px] text-slate-700"
+        >
+          <div v-if="selectedCell.coursewareTitle" class="flex items-start justify-between gap-2">
+            <span class="shrink-0 font-semibold text-slate-500">{{ t('calendar.coursewareLabel') }}</span>
+            <span class="text-right font-medium text-slate-800">{{ selectedCell.coursewareTitle }}</span>
+          </div>
+          <div v-if="selectedCell.processNote" class="space-y-0.5">
+            <div class="font-semibold text-slate-500">{{ t('m3b.teachingHistoryProcessNote') }}</div>
+            <p class="whitespace-pre-wrap leading-relaxed text-slate-700">{{ selectedCell.processNote }}</p>
+          </div>
+          <div v-if="!selectedCell.classId && selectedCell.studentNote" class="space-y-0.5">
+            <div class="font-semibold text-slate-500">{{ t('m3b.teachingHistoryStudentNote') }}</div>
+            <p class="whitespace-pre-wrap leading-relaxed text-slate-700">{{ selectedCell.studentNote }}</p>
+          </div>
+          <div v-if="selectedCell.teacherClassinQrKey" class="pt-0.5">
+            <DreamButton
+              variant="secondary"
+              size="sm"
+              @click="openCellClassinQrModal(selectedCell)"
+            >
+              {{ t('calendar.viewClassinQr') }}
+            </DreamButton>
+          </div>
+        </div>
+
         <template v-if="!isFamilyTabMode && calendarStore.viewKind === 'TEACHER' && !quickBookMode">
           <DreamFormInput
             v-model="overrideReason"
@@ -2815,7 +3440,7 @@ onMounted(() => {
               {{ t('calendar.actions.openSlot') }}
             </DreamButton>
             <DreamButton
-              v-if="selectedCell.color === 'GREEN_OPEN'"
+              v-if="selectedCell.color === 'GREEN_OPEN' && selectedCell.isTempOpen === true"
               variant="secondary"
               :disabled="actionSubmitting"
               @click="handleOverrideAction('RESTORE_OFF')"
@@ -2862,20 +3487,13 @@ onMounted(() => {
             >
               {{ t('calendar.actions.quickBook') }}
             </DreamButton>
-            <DreamButton
-              v-if="isStaff && !isFamilyTabMode && selectedCell.timeslotId"
-              variant="danger"
-              :disabled="actionSubmitting"
-              @click="handleUnschedule"
-            >
-              {{ t('calendar.actions.unschedule') }}
-            </DreamButton>
           </div>
         </template>
 
         <M3bActionDrawerContent
           v-if="!quickBookMode && selectedCell.timeslotId"
           :timeslot-id="selectedCell.timeslotId"
+          :consecutive-cells="selectedConsecutiveCells"
           :lesson-date="selectedCell.lessonDate"
           :slot-start-at="selectedCell.slotStartAt"
           :teacher-id="calendarStore.viewKind === 'TEACHER' ? calendarStore.targetId : null"
@@ -2887,6 +3505,7 @@ onMounted(() => {
           :is-parent-only="isParentOnly || isFamilyTabMode"
           :is-teacher-only="isTeacherScheduleMode"
           :is-staff="isStaff && !isFamilyTabMode"
+          :is-admin="isAdmin"
           :is-read-only="Boolean(selectedCell.isReadOnly)"
           :student-options="studentOptions"
           :leave-state="selectedCell.leaveState ?? 'NONE'"
@@ -2894,11 +3513,26 @@ onMounted(() => {
           :monitor-profile-id="selectedCell.monitorProfileId ?? null"
           :monitor-wechat-qr-key="selectedCell.monitorWechatQrKey ?? null"
           :monitor-name="selectedCell.monitorDisplayName ?? null"
+          :status="selectedCell.status ?? 'SCHEDULED'"
+          :lesson-start-at="selectedCell.lessonStartAt ?? null"
+          :server-now-ms="effectiveServerNowMs"
+          :can-anomaly-refund="Boolean(selectedCell.canAnomalyRefund)"
+          :attendance-mark="selectedCell.attendanceMark ?? null"
+          :is-near-under-3h="Boolean(selectedCell.isNearUnder3h)"
+          :is-cross-group-rescue="Boolean(selectedCell.isNearUnder3h)"
+          :my-monitor-profile-id="myMonitorProfileId"
+          :can-grid-move="calendarStore.viewKind === 'TEACHER' || calendarStore.viewKind === 'GROUP_CLASS'"
+          :color="selectedCell.color"
           @done="handleM3bDone"
           @error="(msg) => (modalError = msg)"
+          @start-grid-move="handleStartGridMove"
         />
 
         <template v-else-if="quickBookMode">
+          <QuickTrialStudentForm
+            :is-admin="isAdmin"
+            @created="handleQuickTrialCreated"
+          />
           <DreamDrawerSelect
             v-model="quickBookStudentId"
             variant="field"
@@ -2916,27 +3550,87 @@ onMounted(() => {
             @search="quickBookStudentPicker.handleSearchChange"
             @change="(val) => quickBookStudentPicker.handleSelectStudent(val)"
           />
+          <div
+            v-if="quickBookStudentId && (quickBookContactLast4 || quickBookLastHolderName || quickBookIsCrossMonitorHolder)"
+            data-testid="quick-book-student-meta"
+            class="space-y-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[12px] text-slate-700"
+          >
+            <p v-if="quickBookContactLast4" class="font-medium">
+              {{ t('calendar.quickBook.contactPhoneLast4', { last4: quickBookContactLast4 }) }}
+            </p>
+            <p v-if="quickBookLastHolderName" class="font-medium">
+              {{ t('calendar.quickBook.lastHolderMonitor', { name: quickBookLastHolderName }) }}
+            </p>
+            <p
+              v-if="quickBookIsCrossMonitorHolder"
+              data-testid="quick-book-cross-monitor-notice"
+              class="font-semibold text-amber-800"
+            >
+              {{ t('calendar.quickBook.crossMonitorNotice') }}
+            </p>
+          </div>
           <StudentVerificationCard
             :visible="Boolean(quickBookStudentId)"
             :summary="quickBookStudentPicker.verificationSummary.value"
             :loading="quickBookStudentPicker.verificationLoading.value"
             :error="quickBookStudentPicker.verificationError.value"
           />
+          <div
+            v-if="quickBookStudentId && quickBookShouldConsumeExistingTs"
+            data-testid="quick-book-consume-ts-notice"
+            class="rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-[12px] font-semibold text-indigo-800"
+          >
+            {{ t('calendar.quickBook.consumeTsNotice', { count: quickBookAvailableTsCount }) }}
+          </div>
+          <div
+            v-if="quickBookStudentId && quickBookHasCrossTierMismatch"
+            data-testid="quick-book-cross-tier-warning"
+            class="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] font-medium text-amber-800"
+          >
+            {{
+              t('calendar.quickBook.crossTierSoftWarning', {
+                teacherTier: quickBookTeacherPriceTier ?? '-',
+                studentTiers: quickBookCrossTierLabel,
+              })
+            }}
+          </div>
           <DreamFormInput
             v-model="quickBookCount"
             type="number"
             :label="t('calendar.quickBookCountLabel')"
           />
+          <div
+            v-if="quickBookStudentId && !quickBookShouldConsumeExistingTs"
+            data-testid="quick-book-payment-warning"
+            class="space-y-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-[12px] text-amber-900"
+          >
+            <div class="font-bold">{{ t('calendar.quickBook.paymentWarningTitle') }}</div>
+            <p class="leading-relaxed">{{ t('calendar.quickBook.paymentWarningBody') }}</p>
+            <label class="flex cursor-pointer items-start gap-2 pt-0.5 font-semibold">
+              <input
+                v-model="quickBookPaymentConfirmed"
+                type="checkbox"
+                data-testid="quick-book-payment-confirm-checkbox"
+                class="mt-0.5 h-4 w-4 rounded border-amber-400 text-indigo-600 focus:ring-indigo-500"
+              />
+              <span>{{ t('calendar.quickBook.paymentConfirmCheckbox') }}</span>
+            </label>
+          </div>
           <div class="flex gap-2">
             <DreamButton variant="secondary" @click="exitQuickBookMode">
               {{ t('common.cancel') }}
             </DreamButton>
             <DreamButton
               variant="primary"
-              :disabled="actionSubmitting"
+              data-testid="quick-book-submit-btn"
+              :disabled="actionSubmitting || (!quickBookShouldConsumeExistingTs && !quickBookPaymentConfirmed)"
               @click="handleQuickBookSubmit"
             >
-              {{ t('common.confirm') }}
+              {{
+                quickBookShouldConsumeExistingTs
+                  ? t('calendar.quickBook.submitConsumeTs')
+                  : t('common.confirm')
+              }}
             </DreamButton>
           </div>
         </template>
@@ -2995,5 +3689,112 @@ onMounted(() => {
         </DreamButton>
       </template>
     </DreamModal>
+
+    <!-- Grid Same-Teacher Move Confirmation Modal -->
+    <DreamModal
+      :visible="Boolean(pendingGridMoveTarget)"
+      :title="t('calendar.gridMoveConfirmTitle')"
+      @update:visible="(v) => { if (!v) pendingGridMoveTarget = null; }"
+    >
+      <p class="text-[13px] leading-relaxed text-slate-700">
+        {{
+          t('calendar.gridMoveConfirmDesc', {
+            date: pendingGridMoveTarget?.lessonDate ?? '',
+            slot: pendingGridMoveTarget?.slotStartAt ?? '',
+          })
+        }}
+      </p>
+      <template #footer>
+        <div class="flex gap-2">
+          <DreamButton variant="secondary" class="flex-1" @click="pendingGridMoveTarget = null">
+            {{ t('common.cancel') }}
+          </DreamButton>
+          <DreamButton
+            variant="primary"
+            class="flex-1"
+            :loading="gridMoveSubmitting"
+            @click="confirmGridMoveTarget"
+          >
+            {{ t('common.confirm') }}
+          </DreamButton>
+        </div>
+      </template>
+    </DreamModal>
+
+    <!-- Inline Teacher ClassIn QR Preview Modal -->
+    <DreamModal
+      v-model:visible="cellClassinQrVisible"
+      :title="t('calendar.viewClassinQr')"
+    >
+      <div v-if="cellClassinQrLoading" class="py-6 text-center text-[13px] text-slate-500">
+        {{ t('common.loading') }}
+      </div>
+      <div
+        v-else-if="cellClassinQrError"
+        class="rounded-xl border border-rose-200 bg-rose-50 px-3 py-3 text-center text-[12px] font-medium text-rose-700"
+      >
+        {{ cellClassinQrError }}
+      </div>
+      <div v-else-if="cellClassinQrUrl" class="flex justify-center py-2">
+        <img
+          :src="cellClassinQrUrl"
+          :alt="t('calendar.viewClassinQr')"
+          class="h-56 w-56 rounded-xl border border-slate-200 object-contain"
+        />
+      </div>
+      <template #footer>
+        <DreamButton variant="secondary" block @click="cellClassinQrVisible = false">
+          {{ t('common.close') }}
+        </DreamButton>
+      </template>
+    </DreamModal>
+
+    <!-- Parent Ad-hoc Booking Drawer (Student Week Grid & M1B Single-Teacher Penetration) -->
+    <ParentTempBookingSheet
+      v-model:visible="parentTempSheetVisible"
+      :student-profile-id="isParentTeacherPickMode ? lockedPickStudentId : calendarStore.targetId"
+      :student-name="
+        isParentTeacherPickMode
+          ? lockedPickStudentName
+          : familyChildren.find((c) => c.id === calendarStore.targetId)?.nickname || ''
+      "
+      :lesson-date="parentTempTarget?.lessonDate ?? ''"
+      :slot-start-at="parentTempTarget?.slotStartAt ?? ''"
+      :day-cells="parentTempDayCells"
+      :unscheduled-summary="calendarStore.grid?.unscheduledSummary ?? []"
+      :locked-teacher-id="isParentTeacherPickMode ? calendarStore.targetId : null"
+      :locked-teacher-name="
+        isParentTeacherPickMode ? calendarStore.grid?.teacherMeta?.displayName ?? null : null
+      "
+      :locked-date-price-tier="parentTempLockedPriceTier"
+      :locked-monitor-profile-id="
+        isParentTeacherPickMode ? calendarStore.grid?.teacherMeta?.monitorProfileId ?? null : null
+      "
+      @booked="handleParentTempBooked"
+    />
+
+    <!-- M3A-4 Monitor Teachers Weekly Load Drawer -->
+    <MonitorTeachersLoadSheet
+      v-model:visible="teachersLoadSheetVisible"
+      :week-start="calendarStore.grid?.weekStartDate ?? ''"
+      :current-teacher-id="calendarStore.targetId"
+      :items="teachersLoadItems"
+      :loading="teachersLoadLoading"
+      :error-message="teachersLoadError"
+      @select="handleSelectTeacherFromLoad"
+    />
+
+    <!-- M3A-3 Group Class In-Place Single Makeup Drawer -->
+    <GroupMakeupQuickSheet
+      v-model:visible="groupMakeupSheetVisible"
+      :class-id="calendarStore.grid?.groupMeta?.classId ?? calendarStore.targetId"
+      :class-name="calendarStore.grid?.groupMeta?.className ?? ''"
+      :lead-teacher-id="calendarStore.grid?.groupMeta?.leadTeacherId ?? null"
+      :lead-teacher-name="calendarStore.grid?.groupMeta?.leadTeacherName ?? null"
+      :unscheduled-count="calendarStore.grid?.groupMeta?.unscheduledCount ?? 0"
+      :lesson-date="groupMakeupTarget?.lessonDate ?? ''"
+      :slot-start-at="groupMakeupTarget?.slotStartAt ?? ''"
+      @done="handleGroupMakeupDone"
+    />
   </div>
 </template>

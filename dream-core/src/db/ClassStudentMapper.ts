@@ -15,6 +15,20 @@ interface ClassIdRow extends QueryResultRow {
   class_id: string;
 }
 
+interface StudentGroupMembershipRow extends QueryResultRow {
+  class_id: string;
+  status: string;
+  bound_at: Date | string | null;
+  unbound_at: Date | string | null;
+}
+
+export interface StudentGroupMembershipSummary {
+  classId: string;
+  status: string;
+  boundAt: Date | null;
+  unboundAt: Date | null;
+}
+
 /**
  * Single-table mapper for `dream.class_students`.
  */
@@ -185,6 +199,38 @@ export class ClassStudentMapper extends BaseMapper<ClassStudentRow> {
 
     const rows = await this.executeQuery<ClassIdRow>(sql, [studentProfileId], client);
     return rows.map((row) => row.class_id);
+  }
+
+  /**
+   * Lists ACTIVE and CLASS_ARCHIVED_READONLY group memberships for a student with bound/unbound timestamps.
+   */
+  async listStudentGroupMemberships(
+    studentProfileId: string,
+    client?: PoolClient
+  ): Promise<StudentGroupMembershipSummary[]> {
+    const sql = `
+      SELECT class_id, status, bound_at, unbound_at
+      FROM ${this.fullTableName}
+      WHERE student_profile_id = $1
+        AND status IN ('ACTIVE', 'CLASS_ARCHIVED_READONLY')
+      ORDER BY bound_at ASC, id ASC;
+    `;
+
+    const rows = await this.executeQuery<StudentGroupMembershipRow>(
+      sql,
+      [studentProfileId],
+      client
+    );
+    return rows.map((row) => ({
+      classId: row.class_id,
+      status: row.status,
+      boundAt: row.bound_at ? (row.bound_at instanceof Date ? row.bound_at : new Date(row.bound_at)) : null,
+      unboundAt: row.unbound_at
+        ? row.unbound_at instanceof Date
+          ? row.unbound_at
+          : new Date(row.unbound_at)
+        : null,
+    }));
   }
 
   /**

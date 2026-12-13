@@ -520,25 +520,25 @@ describe('M1A Student Mappers (DI Unit Tests)', () => {
       expect(mockDb.executeQuery).not.toHaveBeenCalled();
 
       mockDb.executeQuery.mockResolvedValueOnce([
-        { id: 'stu000000001', nickname: 'Ali%ce_1\\', status: 'ACTIVE' },
-        { id: 'stu000000002', nickname: 'AliTrial', status: 'UNBOUND' },
+        { id: 'stu000000001', nickname: 'Ali%ce_1\\', status: 'ACTIVE', raw_contact: '13800138000' },
+        { id: 'stu000000002', nickname: 'AliTrial', status: 'UNBOUND', raw_contact: null },
       ]);
 
       const rows = await mapper.searchOrderCandidatesByNickname(' Ali%_\\ ', 99);
       expect(rows).toEqual([
-        { id: 'stu000000001', nickname: 'Ali%ce_1\\', status: 'ACTIVE' },
-        { id: 'stu000000002', nickname: 'AliTrial', status: 'UNBOUND' },
+        { id: 'stu000000001', nickname: 'Ali%ce_1\\', status: 'ACTIVE', contactPhoneLast4: '8000' },
+        { id: 'stu000000002', nickname: 'AliTrial', status: 'UNBOUND', contactPhoneLast4: null },
       ]);
 
       const [sql, params] = mockDb.executeQuery.mock.calls[0];
-      expect(sql).toContain('SELECT id, nickname, status');
+      expect(sql).toContain('id,');
+      expect(sql).toContain('nickname,');
+      expect(sql).toContain('status,');
       expect(sql).toContain('FROM dream.student_profiles');
       expect(sql).toContain('deleted_at IS NULL');
       expect(sql).toContain("status IN ('ACTIVE', 'UNBOUND')");
       expect(sql).toContain("LIKE LOWER($1) || '%' ESCAPE '\\'");
       expect(sql).toContain('LIMIT $2');
-      expect(sql).not.toContain('contact_info');
-      expect(sql).not.toContain('trial_contact');
       expect(sql).not.toContain('real_name');
       expect(params).toEqual(['Ali\\%\\_\\\\', 10]);
     });

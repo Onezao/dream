@@ -363,6 +363,15 @@ function openClassAvailability(item: GroupClassDto): void {
   });
 }
 
+function openClassWeekCalendar(item: GroupClassDto): void {
+  void router.push({
+    path: '/calendar',
+    query: {
+      classId: item.id,
+    },
+  });
+}
+
 function openCreateModal(): void {
   editingClassId.value = null;
   editingClass.value = null;
@@ -871,6 +880,14 @@ onMounted(() => {
           </div>
 
           <div class="mt-4 flex flex-wrap gap-1.5 border-t border-slate-200/80 pt-3">
+            <DreamButton
+              variant="compact-pill"
+              tone="indigo"
+              :data-testid="`class-week-calendar-btn-${item.id}`"
+              @click="openClassWeekCalendar(item)"
+            >
+              {{ $t('classes.weekCalendarBtn') }}
+            </DreamButton>
             <DreamButton
               v-if="item.status === 'ACTIVE'"
               variant="compact-pill"

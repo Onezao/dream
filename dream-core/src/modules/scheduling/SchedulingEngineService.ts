@@ -158,10 +158,27 @@ export class SchedulingEngineService {
     return defaultExecuteTx(fn);
   }
 
+  private resolveEffectivePriceTier(
+    teacherCtx: TeacherScheduleContext | null | undefined,
+    lessonDate: string
+  ): number | null {
+    if (!teacherCtx) {
+      return null;
+    }
+    if (
+      teacherCtx.pendingPriceSchedule &&
+      lessonDate >= teacherCtx.pendingPriceSchedule.effectiveDate
+    ) {
+      return teacherCtx.pendingPriceSchedule.toPricePoints;
+    }
+    return teacherCtx.currentPricePoints ?? null;
+  }
+
   private assertTeacherAvailableForSlots(
     expandedSlots: ExpandedSlot30m[],
     overrides: Array<{ lessonDate: string; slotStartAt: string; overrideType: string }>,
-    teacherCtx?: TeacherScheduleContext | null
+    teacherCtx?: TeacherScheduleContext | null,
+    options?: { allowCrossPriceChange?: boolean }
   ): void {
     const overrideMap = new Map(
       overrides.map((o) => [`${o.lessonDate}|${o.slotStartAt}`, o.overrideType])
@@ -176,6 +193,7 @@ export class SchedulingEngineService {
         );
       }
       if (
+        !options?.allowCrossPriceChange &&
         teacherCtx?.pendingPriceSchedule &&
         slot.lessonDate >= teacherCtx.pendingPriceSchedule.effectiveDate
       ) {
@@ -392,18 +410,33 @@ export class SchedulingEngineService {
       );
     }
 
-    if (
-      (input.mode === 'FIXED_4W' || (input.mode === 'TEMP_1V1' && actor.role === 'PARENT')) &&
-      input.priceTierPoints !== undefined &&
-      teacherCtx?.currentPricePoints !== null &&
-      teacherCtx?.currentPricePoints !== undefined &&
-      input.priceTierPoints !== teacherCtx.currentPricePoints
+    if (input.mode === 'FIXED_4W' && input.priceTierPoints !== undefined) {
+      if (
+        teacherCtx?.currentPricePoints !== null &&
+        teacherCtx?.currentPricePoints !== undefined &&
+        input.priceTierPoints !== teacherCtx.currentPricePoints
+      ) {
+        throw new ApiError(
+          'Selected price tier does not match teacher current price tier',
+          409,
+          'PRICE_TIER_MISMATCH'
+        );
+      }
+    } else if (
+      input.mode === 'TEMP_1V1' &&
+      actor.role === 'PARENT' &&
+      input.priceTierPoints !== undefined
     ) {
-      throw new ApiError(
-        'Selected price tier does not match teacher current price tier',
-        409,
-        'PRICE_TIER_MISMATCH'
-      );
+      for (const s of input.slots) {
+        const effectivePrice = this.resolveEffectivePriceTier(teacherCtx, s.lessonDate);
+        if (effectivePrice !== null && input.priceTierPoints !== effectivePrice) {
+          throw new ApiError(
+            'Selected price tier does not match teacher effective price tier for the lesson date',
+            409,
+            'PRICE_TIER_MISMATCH'
+          );
+        }
+      }
     }
 
     // Build expanded 30m slots and lesson units
@@ -547,7 +580,9 @@ export class SchedulingEngineService {
         allExpanded30m.map((s) => ({ lessonDate: s.lessonDate, slotStartAt: s.slotStartAt })),
         client
       );
-      this.assertTeacherAvailableForSlots(allExpanded30m, overrides, teacherCtx);
+      this.assertTeacherAvailableForSlots(allExpanded30m, overrides, teacherCtx, {
+        allowCrossPriceChange: input.mode === 'TEMP_1V1',
+      });
 
       // 4. Student overlap checks (under student_profiles FOR UPDATE)
       if (isGroup) {
@@ -561,25 +596,75 @@ export class SchedulingEngineService {
       }
 
       // 5. FIFO lock UNSCHEDULED timeslots
-      const lockedTimeslots: TimeslotRecord[] = isGroup
-        ? await this.timeslotMapper.lockUnscheduledGroupByClassLimit(
-            input.classId!,
-            lessonUnits.length,
+      let lockedTimeslots: TimeslotRecord[];
+      if (isGroup) {
+        lockedTimeslots = await this.timeslotMapper.lockUnscheduledGroupByClassLimit(
+          input.classId!,
+          lessonUnits.length,
+          client
+        );
+      } else if (input.mode === 'TEMP_1V1' && (actor.role === 'MONITOR' || actor.role === 'ADMIN')) {
+        const preferredTier =
+          input.priceTierPoints ??
+          this.resolveEffectivePriceTier(teacherCtx, lessonUnits[0].lessonDate) ??
+          null;
+        lockedTimeslots = await this.timeslotMapper.lockUnscheduled1v1ForTempCrossTier(
+          input.studentProfileId!,
+          preferredTier,
+          lessonUnits.length,
+          client
+        );
+      } else if (input.mode === 'TEMP_1V1' && actor.role === 'PARENT') {
+        const tierGroups = new Map<string, { tier: number | null; indices: number[] }>();
+        for (let i = 0; i < lessonUnits.length; i += 1) {
+          const tier =
+            this.resolveEffectivePriceTier(teacherCtx, lessonUnits[i].lessonDate) ??
+            input.priceTierPoints ??
+            null;
+          const key = tier === null ? 'NULL' : String(tier);
+          const group = tierGroups.get(key);
+          if (group) {
+            group.indices.push(i);
+          } else {
+            tierGroups.set(key, { tier, indices: [i] });
+          }
+        }
+        lockedTimeslots = new Array<TimeslotRecord>(lessonUnits.length);
+        let lockedTotal = 0;
+        for (const group of tierGroups.values()) {
+          const groupLocked = await this.timeslotMapper.lockUnscheduled1v1ForScheduling(
+            input.studentProfileId!,
+            group.tier,
+            group.indices.length,
             client
-          )
-        : input.mode === 'TEMP_1V1' && (actor.role === 'MONITOR' || actor.role === 'ADMIN')
-          ? await this.timeslotMapper.lockUnscheduled1v1ForTempCrossTier(
-              input.studentProfileId!,
-              input.priceTierPoints ?? teacherCtx?.currentPricePoints ?? null,
-              lessonUnits.length,
-              client
-            )
-          : await this.timeslotMapper.lockUnscheduled1v1ForScheduling(
-              input.studentProfileId!,
-              input.priceTierPoints ?? teacherCtx?.currentPricePoints ?? null,
-              lessonUnits.length,
-              client
+          );
+          if (groupLocked.length < group.indices.length) {
+            throw new ApiError(
+              'Insufficient unscheduled timeslots in pool',
+              409,
+              'INSUFFICIENT_UNSCHEDULED_TS'
             );
+          }
+          for (let j = 0; j < group.indices.length; j += 1) {
+            lockedTimeslots[group.indices[j]] = groupLocked[j];
+            lockedTotal += 1;
+          }
+        }
+        if (lockedTotal < lessonUnits.length) {
+          throw new ApiError(
+            'Insufficient unscheduled timeslots in pool',
+            409,
+            'INSUFFICIENT_UNSCHEDULED_TS'
+          );
+        }
+      } else {
+        lockedTimeslots = await this.timeslotMapper.lockUnscheduled1v1ForScheduling(
+          input.studentProfileId!,
+          input.priceTierPoints ?? teacherCtx?.currentPricePoints ?? null,
+          lessonUnits.length,
+          client
+        );
+      }
 
       if (lockedTimeslots.length < lessonUnits.length) {
         throw new ApiError(
@@ -1265,6 +1350,19 @@ export class SchedulingEngineService {
       parsed.data.q,
       10
     );
+    const candidateIds = candidates.map((candidate) => candidate.id);
+    const holdersMap =
+      candidateIds.length > 0 &&
+      typeof this.timeslotMapper.findLastPaid1v1HoldersByStudents === 'function'
+        ? await this.timeslotMapper.findLastPaid1v1HoldersByStudents(candidateIds)
+        : new Map<
+            string,
+            {
+              holderAccountId: string;
+              holderMonitorProfileId: string | null;
+              holderMonitorName: string | null;
+            }
+          >();
 
     const items: SchedulingStudentCandidateDto[] = await Promise.all(
       candidates.map(async (candidate) => {
@@ -1277,9 +1375,37 @@ export class SchedulingEngineService {
             parsed.data.lessonDate
           ),
         ]);
-        const availableLessonCount = summaryGroups.reduce(
-          (sum, group) => sum + group.lessonCount,
-          0
+        const tierCountMap = new Map<number, number>();
+        let availableLessonCount = 0;
+        for (const group of summaryGroups) {
+          availableLessonCount += group.lessonCount;
+          if (
+            group.priceTierPoints !== null &&
+            Number.isFinite(group.priceTierPoints) &&
+            group.lessonCount > 0
+          ) {
+            tierCountMap.set(
+              group.priceTierPoints,
+              (tierCountMap.get(group.priceTierPoints) ?? 0) + group.lessonCount
+            );
+          }
+        }
+        const tiersByPrice = [...tierCountMap.entries()]
+          .sort((a, b) => a[0] - b[0])
+          .map(([priceTierPoints, unscheduledCount]) => ({
+            priceTierPoints,
+            unscheduledCount,
+          }));
+        const holderInfo = holdersMap.get(candidate.id) ?? null;
+        const isCrossMonitorLastHolder = Boolean(
+          actor.role === 'MONITOR' &&
+            !actor.isPermanentMasterAdmin &&
+            holderInfo &&
+            ((holderInfo.holderMonitorProfileId &&
+              actor.monitorProfileId &&
+              holderInfo.holderMonitorProfileId !== actor.monitorProfileId) ||
+              (!holderInfo.holderMonitorProfileId &&
+                holderInfo.holderAccountId !== actor.accountId))
         );
         return {
           id: candidate.id,
@@ -1287,6 +1413,10 @@ export class SchedulingEngineService {
           status: candidate.status,
           availableLessonCount,
           hasSlotConflict: Boolean(conflict),
+          tiersByPrice,
+          contactPhoneLast4: candidate.contactPhoneLast4 ?? null,
+          lastPaid1v1HolderMonitorName: holderInfo?.holderMonitorName ?? null,
+          isCrossMonitorLastHolder,
         };
       })
     );

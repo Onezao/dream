@@ -106,6 +106,10 @@ export interface SchedulingStudentCandidateDto {
   status: 'ACTIVE' | 'UNBOUND';
   availableLessonCount: number;
   hasSlotConflict: boolean;
+  tiersByPrice: Array<{ priceTierPoints: number; unscheduledCount: number }>;
+  contactPhoneLast4: string | null;
+  lastPaid1v1HolderMonitorName: string | null;
+  isCrossMonitorLastHolder: boolean;
 }
 
 export async function searchSchedulingStudentCandidates(params: {

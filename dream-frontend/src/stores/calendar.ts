@@ -67,6 +67,8 @@ export const useCalendarStore = defineStore('calendar', () => {
   const grid = ref<CalendarWeekGridDto | null>(null);
   const loading = ref(false);
   const error = ref('');
+  const pickStudentProfileId = ref<string | undefined>(undefined);
+  const bookingMode = ref<'PARENT_TEACHER_PICK' | undefined>(undefined);
 
   // Multi-week scheduling draft state (Step 2)
   const draftMode = ref<SchedulingBatchMode | null>(null);
@@ -169,6 +171,8 @@ export const useCalendarStore = defineStore('calendar', () => {
     id?: string;
     cycleOffset?: number;
     weekIndex?: number;
+    studentProfileId?: string;
+    bookingMode?: 'PARENT_TEACHER_PICK';
   }): Promise<void> {
     const targetChanged =
       (params?.kind && params.kind !== viewKind.value) ||
@@ -179,6 +183,13 @@ export const useCalendarStore = defineStore('calendar', () => {
     if (params?.id !== undefined) targetId.value = params.id;
     if (params?.cycleOffset !== undefined) cycleOffset.value = params.cycleOffset;
     if (params?.weekIndex !== undefined) weekIndex.value = params.weekIndex;
+    if (params && 'bookingMode' in params) {
+      bookingMode.value = params.bookingMode;
+      pickStudentProfileId.value = params.studentProfileId;
+    } else if (params?.kind && params.kind !== 'TEACHER') {
+      bookingMode.value = undefined;
+      pickStudentProfileId.value = undefined;
+    }
 
     if (targetChanged) {
       cycleGridsByWeek.value = {};
@@ -197,6 +208,8 @@ export const useCalendarStore = defineStore('calendar', () => {
           teacherId: targetId.value,
           cycleOffset: cycleOffset.value,
           weekIndex: weekIndex.value,
+          studentProfileId: bookingMode.value === 'PARENT_TEACHER_PICK' ? pickStudentProfileId.value : undefined,
+          bookingMode: bookingMode.value,
         });
         grid.value = fetched;
         cycleGridsByWeek.value = {

@@ -30,6 +30,7 @@ import {
   CourseOrderMapper,
   CourseOrderProofMapper,
   CourseOrderService,
+  CoursewareMapper,
   CoursewareService,
   CoursewareUsagePort,
   CreditDeductionOrderSliceMapper,
@@ -41,6 +42,7 @@ import {
   HomeBadgeService,
   IdentityContextService,
   LearningProgressAuthPort,
+  LearningProgressMapper,
   LearningProgressService,
   LeaveAndRescheduleService,
   MonitorHandoverWorkflow,
@@ -192,6 +194,8 @@ export interface BuildAppOptions {
   teacherSlotOccupancyMapper?: TeacherSlotOccupancyMapper;
   studentProfileMapper?: StudentProfileMapper;
   classMapper?: ClassMapper;
+  learningProgressMapper?: LearningProgressMapper;
+  coursewareMapper?: CoursewareMapper;
   leaveAndRescheduleService?: LeaveAndRescheduleService;
   attendanceService?: AttendanceService;
   teacherHistoryService?: TeacherHistoryService;
@@ -459,6 +463,8 @@ export async function buildApp(options?: BuildAppOptions) {
     options?.calendarGridService ??
     new CalendarGridService({
       teacherScheduleQueryPort,
+      learningProgressMapper: options?.learningProgressMapper,
+      coursewareMapper: options?.coursewareMapper,
     });
   const slotOverrideService =
     options?.slotOverrideService ??
@@ -482,6 +488,8 @@ export async function buildApp(options?: BuildAppOptions) {
     occupancyMapper: options?.teacherSlotOccupancyMapper,
     teacherPriceScheduleMapper: options?.teacherPriceScheduleMapper,
     entityStateLogMapper: options?.entityStateLogMapper,
+    learningProgressMapper: options?.learningProgressMapper,
+    coursewareMapper: options?.coursewareMapper,
   });
   const schedulingEngineService =
     options?.schedulingEngineService ?? m3.services.schedulingEngineService;

@@ -7,6 +7,7 @@ import {
   ClassMapper,
   ClassStudentMapper,
   CourseOrderService,
+  CoursewareMapper,
   EntityStateLogMapper,
   LearningProgressMapper,
   LeaveAndRescheduleService,
@@ -72,6 +73,7 @@ export interface M3CompositionDeps {
   teacherWeeklyTemplateMapper?: TeacherWeeklyTemplateMapper;
   slotOverrideMapper?: SlotOverrideMapper;
   learningProgressMapper?: LearningProgressMapper;
+  coursewareMapper?: CoursewareMapper;
   teacherSalaryItemMapper?: TeacherSalaryItemMapper;
   teacherSalaryReportMapper?: TeacherSalaryReportMapper;
   entityStateLogMapper?: EntityStateLogMapper;

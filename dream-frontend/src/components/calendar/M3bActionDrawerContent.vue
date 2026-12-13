@@ -31,11 +31,19 @@ import {
   executeOneStepSubstitution,
   getSubstitutionCandidates,
   pauseGroupTimeslots,
+  revokeSubstitutionTicket,
   type CandidateTeacherRankedItem,
   type UnavailableCandidateTeacherItem,
 } from '../../api/substitution';
+import {
+  searchSchedulingStudentCandidates,
+  unscheduleTimeslot,
+} from '../../api/scheduling';
+import { executeAnomalyRefund, type AnomalyResponsibility } from '../../api/finance';
+import type { CalendarGridCellDto } from '../../api/calendar';
 import MonitorContactSheet from '../workspace/MonitorContactSheet.vue';
 import { parseApiFormError } from '../../utils/apiError';
+import { hasLessonStarted } from '../../utils/todayDispatch';
 import {
   buildHandoffNotePayload,
   filterHandoffTargetsBySlots,
@@ -47,6 +55,8 @@ import { resolveParentLessonActions } from '../../utils/parentLessonActions';
 
 const props = defineProps<{
   timeslotId?: string | null;
+  timeslotIds?: string[];
+  consecutiveCells?: CalendarGridCellDto[];
   lessonDate: string;
   slotStartAt: string;
   teacherId?: string | null;
@@ -55,6 +65,7 @@ const props = defineProps<{
   isParentOnly?: boolean;
   isTeacherOnly?: boolean;
   isStaff?: boolean;
+  isAdmin?: boolean;
   isReadOnly?: boolean;
   studentOptions?: DreamSelectOption[];
   leaveState?: 'NONE' | 'PENDING_REASSIGN' | null;
@@ -62,11 +73,22 @@ const props = defineProps<{
   monitorProfileId?: string | null;
   monitorWechatQrKey?: string | null;
   monitorName?: string | null;
+  status?: string | null;
+  lessonStartAt?: string | null;
+  serverNowMs?: number;
+  canAnomalyRefund?: boolean;
+  attendanceMark?: string | null;
+  isNearUnder3h?: boolean;
+  isCrossGroupRescue?: boolean;
+  myMonitorProfileId?: string | null;
+  canGridMove?: boolean;
+  color?: string | null;
 }>();
 
 const emit = defineEmits<{
   done: [];
   error: [message: string];
+  startGridMove: [payload: { timeslotIds: string[]; isGroup: boolean; count: number }];
 }>();
 
 const { t } = useI18n();
@@ -79,7 +101,9 @@ type ActivePanel =
   | 'TEACHER_LEAVE'
   | 'ONE_STEP_SUB'
   | 'ATTENDANCE'
-  | 'PARENT_SWITCH_TEACHER';
+  | 'PARENT_SWITCH_TEACHER'
+  | 'REVOKE_SUB'
+  | 'ANOMALY_REFUND';
 
 const activePanel = ref<ActivePanel>('NONE');
 const submitting = ref(false);
@@ -97,18 +121,123 @@ const targetSlot = ref('');
 
 // Change student
 const targetStudentId = ref('');
+const studentSearchQuery = ref('');
+const remoteStudentOptions = ref<DreamSelectOption[]>([]);
+const studentSearchLoading = ref(false);
 const isCrossFamily = ref(false);
 const crossFamilyNote = ref('');
+
+// Anomaly refund
+const anomalyResponsibility = ref<AnomalyResponsibility>('TEACHER');
+
+// Consecutive 2~4 slots selection
+const selectedTimeslotIds = ref<string[]>([]);
+
+const started = computed(() => {
+  const nowMs = props.serverNowMs ?? Date.now();
+  if (props.lessonStartAt) {
+    const startMs = Date.parse(props.lessonStartAt);
+    if (!Number.isNaN(startMs)) return nowMs >= startMs;
+  }
+  return hasLessonStarted(props.lessonDate, props.slotStartAt, nowMs);
+});
+
+const isScheduled = computed(() => !props.status || props.status === 'SCHEDULED');
+const isSubbed = computed(
+  () => props.color === 'BLUE_SUBBED' || props.color === 'PURPLE_SUB_COVER'
+);
+
+const isOwnOwner = computed(() => {
+  if (props.isAdmin) return true;
+  if (!props.myMonitorProfileId || !props.monitorProfileId) return true;
+  return props.monitorProfileId === props.myMonitorProfileId;
+});
+
+const isCrossOther = computed(
+  () =>
+    Boolean(props.isStaff) &&
+    !props.isAdmin &&
+    Boolean(props.myMonitorProfileId) &&
+    Boolean(props.monitorProfileId) &&
+    props.monitorProfileId !== props.myMonitorProfileId
+);
+
+const isCrossRescue = computed(
+  () => isCrossOther.value && Boolean(props.isCrossGroupRescue) && !started.value
+);
+
+const isCrossReadonly = computed(() => isCrossOther.value && !isCrossRescue.value);
+
+const selectableCells = computed<CalendarGridCellDto[]>(() => {
+  const cells = props.consecutiveCells ?? [];
+  if (cells.length === 0) return [];
+  if (isCrossRescue.value) {
+    return cells.filter((c) => c.isNearUnder3h || c.timeslotId === props.timeslotId);
+  }
+  return cells;
+});
+
+const effectiveTimeslotIds = computed<string[]>(() => {
+  if (selectedTimeslotIds.value.length > 0) return selectedTimeslotIds.value;
+  if (props.timeslotIds && props.timeslotIds.length > 0) return props.timeslotIds;
+  return props.timeslotId ? [props.timeslotId] : [];
+});
+
+watch(
+  () => [props.timeslotId, props.timeslotIds, props.consecutiveCells] as const,
+  ([tsId, tsIds]) => {
+    activePanel.value = 'NONE';
+    reasonDraft.value = '';
+    targetStudentId.value = '';
+    studentSearchQuery.value = '';
+    remoteStudentOptions.value = [];
+    if (tsIds && tsIds.length > 0) {
+      selectedTimeslotIds.value = [...tsIds];
+    } else if (tsId) {
+      selectedTimeslotIds.value = [tsId];
+    } else {
+      selectedTimeslotIds.value = [];
+    }
+  },
+  { immediate: true }
+);
+
+function selectConsecutiveCount(count: number): void {
+  const slice = selectableCells.value
+    .slice(0, count)
+    .map((c) => c.timeslotId)
+    .filter((id): id is string => Boolean(id));
+  if (slice.length > 0) {
+    selectedTimeslotIds.value = slice;
+  }
+}
+
+function toggleConsecutiveSlot(tsId: string): void {
+  if (selectedTimeslotIds.value.includes(tsId)) {
+    if (selectedTimeslotIds.value.length <= 1) return;
+    selectedTimeslotIds.value = selectedTimeslotIds.value.filter((id) => id !== tsId);
+  } else {
+    const ordered = selectableCells.value
+      .map((c) => c.timeslotId)
+      .filter((id): id is string => Boolean(id));
+    const nextSet = new Set([...selectedTimeslotIds.value, tsId]);
+    selectedTimeslotIds.value = ordered.filter((id) => nextSet.has(id));
+  }
+}
 
 const hoursToStart = computed<number | null>(() => {
   if (!props.lessonDate || !props.slotStartAt) return null;
   const ms = Date.parse(`${props.lessonDate}T${props.slotStartAt}:00+08:00`);
   if (Number.isNaN(ms)) return null;
-  return (ms - Date.now()) / 3600_000;
+  return (ms - (props.serverNowMs ?? Date.now())) / 3600_000;
 });
 
-const isWithin3hKnown = computed(() => hoursToStart.value !== null && hoursToStart.value < 3);
-const showUnder3hRadio = computed(() => hoursToStart.value === null || hoursToStart.value < 3);
+const isWithin3hKnown = computed(
+  () => Boolean(props.isNearUnder3h) || (hoursToStart.value !== null && hoursToStart.value < 3)
+);
+const showUnder3hRadio = computed(
+  () => Boolean(props.isNearUnder3h) || hoursToStart.value === null || hoursToStart.value < 3
+);
 
 // Parent self-service thresholds & monitor QR
 const parentContactVisible = ref(false);
@@ -336,12 +465,12 @@ function openPanel(panel: ActivePanel): void {
 }
 
 async function handleOneOnOneLeave(): Promise<void> {
-  if (!props.timeslotId) return;
+  if (effectiveTimeslotIds.value.length === 0) return;
   submitting.value = true;
   emit('error', '');
   try {
     await submitOneOnOneLeave({
-      timeslotIds: [props.timeslotId],
+      timeslotIds: effectiveTimeslotIds.value,
       under3hDisposition:
         props.isParentOnly || !showUnder3hRadio.value ? undefined : under3hDisposition.value,
       reason: reasonDraft.value.trim() || undefined,
@@ -354,13 +483,25 @@ async function handleOneOnOneLeave(): Promise<void> {
   }
 }
 
+function handleMoveButtonClick(): void {
+  if (props.canGridMove && effectiveTimeslotIds.value.length > 0) {
+    emit('startGridMove', {
+      timeslotIds: effectiveTimeslotIds.value,
+      isGroup: Boolean(props.isGroup),
+      count: effectiveTimeslotIds.value.length,
+    });
+    return;
+  }
+  openPanel('MOVE');
+}
+
 async function handleSameTeacherMove(): Promise<void> {
-  if (!props.timeslotId) return;
+  if (effectiveTimeslotIds.value.length === 0) return;
   submitting.value = true;
   emit('error', '');
   try {
     await moveSameTeacher({
-      timeslotIds: [props.timeslotId],
+      timeslotIds: effectiveTimeslotIds.value,
       targetLessonDate: targetDate.value.trim(),
       targetSlotStartAt: targetSlot.value.trim(),
       reason: reasonDraft.value.trim() || undefined,
@@ -370,6 +511,33 @@ async function handleSameTeacherMove(): Promise<void> {
     emit('error', parseApiFormError(err).summary);
   } finally {
     submitting.value = false;
+  }
+}
+
+async function handleStudentSearch(q: string): Promise<void> {
+  studentSearchQuery.value = q;
+  const trimmed = q.trim();
+  if (trimmed.length < 3) {
+    remoteStudentOptions.value = [];
+    return;
+  }
+  studentSearchLoading.value = true;
+  try {
+    const res = await searchSchedulingStudentCandidates({
+      q: trimmed,
+      lessonDate: props.lessonDate,
+      slotStartAt: props.slotStartAt,
+      count: 1,
+    });
+    remoteStudentOptions.value = res.items.slice(0, 10).map((item) => ({
+      value: item.id,
+      label: item.nickname,
+      description: item.hasSlotConflict ? t('calendar.quickBookSlotConflict') : undefined,
+    }));
+  } catch {
+    remoteStudentOptions.value = [];
+  } finally {
+    studentSearchLoading.value = false;
   }
 }
 
@@ -450,12 +618,12 @@ async function handleResumeTeacherLeave(): Promise<void> {
 }
 
 async function loadSubCandidates(): Promise<void> {
-  if (!props.timeslotId) return;
+  if (effectiveTimeslotIds.value.length === 0) return;
   loadingCandidates.value = true;
   emit('error', '');
   try {
     const res = await getSubstitutionCandidates({
-      timeslotIds: [props.timeslotId],
+      timeslotIds: effectiveTimeslotIds.value,
       keyword: candidateKeyword.value.trim() || undefined,
     });
     candidates.value = res.candidates;
@@ -530,7 +698,7 @@ async function handleParentReturnPending(): Promise<void> {
 }
 
 async function submitOneStepSub(skipHighTierCheck = false): Promise<void> {
-  if (!props.timeslotId) return;
+  if (effectiveTimeslotIds.value.length === 0) return;
   if (subMode.value === 'GROUP_PAUSE') {
     const reason = reasonDraft.value.trim();
     if (!reason) {
@@ -541,7 +709,7 @@ async function submitOneStepSub(skipHighTierCheck = false): Promise<void> {
     emit('error', '');
     try {
       await pauseGroupTimeslots({
-        timeslotIds: [props.timeslotId],
+        timeslotIds: effectiveTimeslotIds.value,
         reason,
       });
       emit('done');
@@ -566,11 +734,67 @@ async function submitOneStepSub(skipHighTierCheck = false): Promise<void> {
   emit('error', '');
   try {
     await executeOneStepSubstitution({
-      timeslotIds: [props.timeslotId],
+      timeslotIds: effectiveTimeslotIds.value,
       mode: subMode.value,
       subTeacherId: subMode.value === 'ASSIGN' ? selectedSubTeacherId.value : undefined,
       attribution: subAttribution.value,
       reason: reasonDraft.value.trim() || 'Substitution',
+    });
+    emit('done');
+  } catch (err: unknown) {
+    emit('error', parseApiFormError(err).summary);
+  } finally {
+    submitting.value = false;
+  }
+}
+
+async function handleUnschedule(): Promise<void> {
+  if (effectiveTimeslotIds.value.length === 0) return;
+  submitting.value = true;
+  emit('error', '');
+  try {
+    for (const tsId of effectiveTimeslotIds.value) {
+      await unscheduleTimeslot(tsId);
+    }
+    emit('done');
+  } catch (err: unknown) {
+    emit('error', parseApiFormError(err).summary);
+  } finally {
+    submitting.value = false;
+  }
+}
+
+async function handleRevokeSub(): Promise<void> {
+  if (!props.ticketId) return;
+  submitting.value = true;
+  emit('error', '');
+  try {
+    await revokeSubstitutionTicket(
+      props.ticketId,
+      reasonDraft.value.trim() || 'Revoke substitution'
+    );
+    emit('done');
+  } catch (err: unknown) {
+    emit('error', parseApiFormError(err).summary);
+  } finally {
+    submitting.value = false;
+  }
+}
+
+async function handleAnomalyRefund(): Promise<void> {
+  if (!props.timeslotId) return;
+  const reason = reasonDraft.value.trim();
+  if (!reason) {
+    emit('error', t('dispatch.sheet.anomalyReasonPlaceholder'));
+    return;
+  }
+  submitting.value = true;
+  emit('error', '');
+  try {
+    await executeAnomalyRefund({
+      timeslotId: props.timeslotId,
+      responsibility: props.isAdmin ? anomalyResponsibility.value : 'TEACHER',
+      reason,
     });
     emit('done');
   } catch (err: unknown) {
@@ -601,6 +825,77 @@ async function handleAttendanceMark(action: AttendanceExceptionAction): Promise<
 
 <template>
   <div v-if="!isReadOnly" class="space-y-2 border-t border-slate-200 pt-3">
+    <!-- Consecutive 2~4 slots quick selector -->
+    <div
+      v-if="selectableCells.length > 1 && !isParentOnly && !isCrossReadonly && isScheduled"
+      data-testid="m3b-consecutive-section"
+      class="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-2.5"
+    >
+      <div class="text-[12px] font-bold text-slate-800">
+        {{
+          t('dispatch.sheet.consecutiveLabel', {
+            selected: effectiveTimeslotIds.length,
+            total: selectableCells.length,
+          })
+        }}
+      </div>
+      <div class="flex flex-wrap gap-1.5">
+        <button
+          v-for="idx in selectableCells.length"
+          :key="`m3b-consec-pill-${idx}`"
+          type="button"
+          :class="[
+            'h-7 rounded-full px-2.5 text-[11px] font-bold transition',
+            effectiveTimeslotIds.length === idx
+              ? 'bg-slate-900 text-white'
+              : 'border border-slate-200 bg-white text-slate-700',
+          ]"
+          @click="selectConsecutiveCount(idx)"
+        >
+          {{
+            idx === 1
+              ? t('dispatch.sheet.consecutiveSingle')
+              : t('dispatch.sheet.consecutiveN', { n: idx })
+          }}
+        </button>
+      </div>
+      <div class="space-y-1">
+        <label
+          v-for="c in selectableCells"
+          :key="`m3b-consec-row-${c.timeslotId}`"
+          class="flex cursor-pointer items-center justify-between rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[12px]"
+        >
+          <span class="flex items-center gap-2 font-mono font-semibold text-slate-800">
+            <input
+              type="checkbox"
+              :checked="Boolean(c.timeslotId && effectiveTimeslotIds.includes(c.timeslotId))"
+              class="h-4 w-4 rounded border-slate-300 text-indigo-600"
+              @change="c.timeslotId && toggleConsecutiveSlot(c.timeslotId)"
+            />
+            <span>{{ c.slotStartAt }}-{{ c.slotEndAt }}</span>
+          </span>
+          <span class="text-[11px] font-medium text-slate-600">
+            {{
+              c.isNearUnder3h
+                ? '⚡ <3h'
+                : c.leaveState === 'PENDING_REASSIGN'
+                  ? t('dispatch.cellPendingSub')
+                  : t(`dispatch.statuses.${c.status || 'SCHEDULED'}`)
+            }}
+          </span>
+        </label>
+      </div>
+    </div>
+
+    <!-- Cross-group read-only notice -->
+    <div
+      v-if="isCrossReadonly && timeslotId"
+      data-testid="m3b-cross-readonly-notice"
+      class="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] font-medium text-amber-900"
+    >
+      {{ t('dispatch.sheet.crossReadonlyHint') }}
+    </div>
+
     <div class="grid grid-cols-2 gap-2">
       <template v-if="isParentOnly && timeslotId">
         <template v-if="isGroup">
@@ -697,44 +992,56 @@ async function handleAttendanceMark(action: AttendanceExceptionAction): Promise<
         </template>
       </template>
 
-      <DreamButton
-        v-if="timeslotId && !isGroup && isStaff"
-        variant="secondary"
-        size="sm"
-        @click="openPanel('LEAVE_1V1')"
-      >
-        {{ t('m3b.drawer.leave1v1') }}
-      </DreamButton>
+      <template v-if="isStaff && !isCrossReadonly">
+        <DreamButton
+          v-if="timeslotId && !isGroup && isScheduled && !started"
+          variant="secondary"
+          size="sm"
+          @click="openPanel('LEAVE_1V1')"
+        >
+          {{ t('m3b.drawer.leave1v1') }}
+        </DreamButton>
+
+        <DreamButton
+          v-if="timeslotId && (!isGroup || canGridMove) && isScheduled && !started"
+          variant="secondary"
+          size="sm"
+          @click="handleMoveButtonClick"
+        >
+          {{ t('m3b.drawer.sameTeacherMove') }}
+        </DreamButton>
+
+        <DreamButton
+          v-if="timeslotId && !isGroup && !isCrossRescue && isScheduled && !started"
+          variant="secondary"
+          size="sm"
+          @click="openPanel('CHANGE_STUDENT')"
+        >
+          {{ t('m3b.drawer.changeStudent') }}
+        </DreamButton>
+
+        <template v-if="timeslotId && isScheduled && !started">
+          <DreamButton
+            v-if="isSubbed && ticketId"
+            variant="danger"
+            size="sm"
+            @click="openPanel('REVOKE_SUB')"
+          >
+            {{ t('dispatch.sheet.btnRevokeSub') }}
+          </DreamButton>
+          <DreamButton
+            v-else
+            variant="secondary"
+            size="sm"
+            @click="openPanel('ONE_STEP_SUB')"
+          >
+            {{ t('m3b.drawer.oneStepSub') }}
+          </DreamButton>
+        </template>
+      </template>
 
       <DreamButton
-        v-if="timeslotId && !isGroup && isStaff"
-        variant="secondary"
-        size="sm"
-        @click="openPanel('MOVE')"
-      >
-        {{ t('m3b.drawer.sameTeacherMove') }}
-      </DreamButton>
-
-      <DreamButton
-        v-if="timeslotId && !isGroup && isStaff"
-        variant="secondary"
-        size="sm"
-        @click="openPanel('CHANGE_STUDENT')"
-      >
-        {{ t('m3b.drawer.changeStudent') }}
-      </DreamButton>
-
-      <DreamButton
-        v-if="timeslotId && isStaff"
-        variant="secondary"
-        size="sm"
-        @click="openPanel('ONE_STEP_SUB')"
-      >
-        {{ t('m3b.drawer.oneStepSub') }}
-      </DreamButton>
-
-      <DreamButton
-        v-if="teacherId && (isTeacherOnly || isStaff)"
+        v-if="teacherId && (isTeacherOnly || (isStaff && !isCrossReadonly)) && (!timeslotId || (isScheduled && !started))"
         variant="secondary"
         size="sm"
         @click="openPanel('TEACHER_LEAVE')"
@@ -743,13 +1050,34 @@ async function handleAttendanceMark(action: AttendanceExceptionAction): Promise<
       </DreamButton>
 
       <DreamButton
-        v-if="timeslotId && !isGroup && (isTeacherOnly || isStaff)"
+        v-if="timeslotId && !isGroup && (isTeacherOnly || (isStaff && !isCrossReadonly))"
         variant="secondary"
         size="sm"
+        :disabled="!started"
         @click="openPanel('ATTENDANCE')"
       >
-        {{ t('m3b.drawer.attendanceMark') }}
+        {{ started ? t('m3b.drawer.attendanceMark') : t('dispatch.sheet.btnAttendanceDisabled') }}
       </DreamButton>
+
+      <template v-if="timeslotId && isStaff && !isCrossReadonly">
+        <DreamButton
+          v-if="!started && isScheduled"
+          variant="danger"
+          size="sm"
+          :loading="submitting"
+          @click="handleUnschedule"
+        >
+          {{ t('calendar.actions.unschedule') }}
+        </DreamButton>
+        <DreamButton
+          v-else-if="started && canAnomalyRefund"
+          variant="danger"
+          size="sm"
+          @click="openPanel('ANOMALY_REFUND')"
+        >
+          {{ t('dispatch.sheet.btnAnomalyRefund') }}
+        </DreamButton>
+      </template>
     </div>
 
     <!-- 1v1 Leave Panel -->
@@ -876,9 +1204,16 @@ async function handleAttendanceMark(action: AttendanceExceptionAction): Promise<
     <div v-if="activePanel === 'CHANGE_STUDENT'" class="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3">
       <DreamDrawerSelect
         v-model="targetStudentId"
-        :options="studentOptions ?? []"
+        :options="remoteStudentOptions"
         :label="t('m3b.drawer.targetStudent')"
         :placeholder="t('m3b.drawer.targetStudent')"
+        :search-hint="studentSearchQuery.trim().length < 3 ? t('orders.studentSearchMinChars') : ''"
+        :search-loading="studentSearchLoading"
+        :empty-text="t('orders.studentSearchEmpty')"
+        :search-placeholder="t('orders.studentSearchPlaceholder')"
+        searchable
+        remote-search
+        @search="handleStudentSearch"
       />
       <label class="flex cursor-pointer items-center gap-2 text-[12px] font-medium text-slate-700">
         <input
@@ -1233,6 +1568,54 @@ async function handleAttendanceMark(action: AttendanceExceptionAction): Promise<
           {{ t('m3b.drawer.restoreNormal') }}
         </DreamButton>
       </div>
+    </div>
+
+    <!-- Revoke Substitution Panel -->
+    <div v-if="activePanel === 'REVOKE_SUB'" class="space-y-2 rounded-xl border border-rose-200 bg-rose-50/70 p-3">
+      <DreamFormInput v-model="reasonDraft" :placeholder="t('m3b.drawer.reasonPlaceholder')" />
+      <DreamButton variant="danger" block :loading="submitting" @click="handleRevokeSub">
+        {{ t('dispatch.sheet.btnRevokeSub') }}
+      </DreamButton>
+    </div>
+
+    <!-- Anomaly Refund Panel -->
+    <div v-if="activePanel === 'ANOMALY_REFUND'" class="space-y-2 rounded-xl border border-rose-200 bg-rose-50/70 p-3">
+      <p class="text-[12px] font-medium text-rose-800">
+        {{ t('dispatch.sheet.anomalyHint') }}
+      </p>
+      <div v-if="isAdmin" class="grid grid-cols-2 gap-1.5">
+        <button
+          type="button"
+          :class="[
+            'rounded-lg border px-2 py-1.5 text-[11px] font-semibold',
+            anomalyResponsibility === 'TEACHER'
+              ? 'border-rose-500 bg-white text-rose-900'
+              : 'border-slate-200 bg-white text-slate-700',
+          ]"
+          @click="anomalyResponsibility = 'TEACHER'"
+        >
+          {{ t('dispatch.sheet.anomalyRespTeacher') }}
+        </button>
+        <button
+          type="button"
+          :class="[
+            'rounded-lg border px-2 py-1.5 text-[11px] font-semibold',
+            anomalyResponsibility === 'PLATFORM'
+              ? 'border-indigo-500 bg-white text-indigo-900'
+              : 'border-slate-200 bg-white text-slate-700',
+          ]"
+          @click="anomalyResponsibility = 'PLATFORM'"
+        >
+          {{ t('dispatch.sheet.anomalyRespPlatform') }}
+        </button>
+      </div>
+      <DreamFormInput
+        v-model="reasonDraft"
+        :placeholder="t('dispatch.sheet.anomalyReasonPlaceholder')"
+      />
+      <DreamButton variant="danger" block :loading="submitting" @click="handleAnomalyRefund">
+        {{ t('dispatch.sheet.btnAnomalyRefund') }}
+      </DreamButton>
     </div>
 
     <!-- Cross High-Tier Warning Modal (>= +2 tiers) -->

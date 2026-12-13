@@ -102,6 +102,10 @@ export interface SchedulingStudentCandidateDto {
   status: 'ACTIVE' | 'UNBOUND';
   availableLessonCount: number;
   hasSlotConflict: boolean;
+  tiersByPrice: Array<{ priceTierPoints: number; unscheduledCount: number }>;
+  contactPhoneLast4: string | null;
+  lastPaid1v1HolderMonitorName: string | null;
+  isCrossMonitorLastHolder: boolean;
 }
 
 export interface SchedulingActorContext {
@@ -225,6 +229,24 @@ export interface CalendarGridCellDto {
   scheduleKind?: TimeslotScheduleKind | null;
   leaveState?: TimeslotLeaveState;
   studentProfileId?: string | null;
+  studentEnglishName?: string | null;
+  teacherShortName?: string | null;
+  originalTeacherId?: string | null;
+  currentTeacherId?: string | null;
+  originalTeacherName?: string | null;
+  currentTeacherName?: string | null;
+  status?: string | null;
+  lessonStartAt?: string | null;
+  canAnomalyRefund?: boolean;
+  attendanceMark?: string | null;
+  isNearUnder3h?: boolean;
+  isTempOpen?: boolean;
+  isGroupArchivedReadOnly?: boolean;
+  coursewareTitle?: string | null;
+  coursewareUrl?: string | null;
+  processNote?: string | null;
+  studentNote?: string | null;
+  teacherClassinQrKey?: string | null;
   classId?: string | null;
   classShortName?: string | null;
   monitorDisplayName?: string | null;
@@ -234,6 +256,7 @@ export interface CalendarGridCellDto {
   monitorProfileId?: string | null;
   monitorWechatQrKey?: string | null;
   ticketId?: string | null;
+  conflictReason?: string | null;
 }
 
 export interface FoldedGapDto {
@@ -246,6 +269,26 @@ export interface StudentUnscheduledSummaryItem {
   priceTierPoints: number;
   extraPrepFeePoints: 0 | 10;
   count: number;
+}
+
+export interface GroupClassGridMetaDto {
+  classId: string;
+  className: string;
+  shortName: string;
+  unscheduledCount: number;
+  isArchivedReadOnly: boolean;
+  leadTeacherId: string | null;
+  leadTeacherName: string | null;
+}
+
+export interface MonitorTeacherWeeklyLoadItem {
+  teacherId: string;
+  displayName: string;
+  priceTierPoints: number | null;
+  status: string;
+  resignationDate: string | null;
+  weeklyBookedCount: number;
+  weeklyCapacity: number;
 }
 
 export interface CalendarWeekGridDto {
@@ -271,6 +314,10 @@ export interface CalendarWeekGridDto {
     monitorProfileId: string | null;
   } | null;
   unscheduledSummary?: StudentUnscheduledSummaryItem[];
+  serverNowMs?: number;
+  isArchivedReadOnly?: boolean;
+  dateEffectivePriceMap?: Record<string, number>;
+  groupMeta?: GroupClassGridMetaDto | null;
 }
 
 export interface AvailabilityBoardQuery {
