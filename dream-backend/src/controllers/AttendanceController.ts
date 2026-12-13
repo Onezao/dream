@@ -46,7 +46,7 @@ export const OPERATION_RECORD_CATEGORIES = [
 export type OperationRecordCategory = (typeof OPERATION_RECORD_CATEGORIES)[number];
 
 export const OPERATION_RECORD_CATEGORY_ACTION_TYPES: Record<OperationRecordCategory, string[]> = {
-  SUBSTITUTION: ['ASSIGN_SUB', 'ONE_STEP_SUB_ASSIGN', 'REVOKE_SUB'],
+  SUBSTITUTION: ['ASSIGN_SUB', 'ONE_STEP_SUB_ASSIGN', 'REVOKE_SUB', 'GROUP_PAUSE'],
   LEAVE_RESCHEDULE: [
     'ONE_ON_ONE_LEAVE',
     'STUDENT_ABSENT_DEDUCT',
@@ -271,6 +271,19 @@ export class AttendanceController {
     const query = (request.query ?? {}) as TeacherLeaveHandoffContextQuery;
     const result = await this.leaveAndRescheduleService.getTeacherLeaveHandoffContext(
       { teacherId: query.teacherId, lessonDate: query.lessonDate },
+      actor
+    );
+    reply.status(200).send(result);
+  };
+
+  getStudentRecentChangeStats = async (
+    request: FastifyRequest,
+    reply: FastifyReply
+  ): Promise<void> => {
+    const actor = this.buildActor(request);
+    const params = request.params as { studentProfileId: string };
+    const result = await this.leaveAndRescheduleService.getStudentRecentChangeStats(
+      params.studentProfileId,
       actor
     );
     reply.status(200).send(result);

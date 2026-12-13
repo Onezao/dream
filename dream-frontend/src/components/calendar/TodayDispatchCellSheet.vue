@@ -15,18 +15,22 @@ import {
 import type { TodayDispatchCellDto } from '../../api/calendar';
 import {
   changeStudent,
+  getStudentRecentChangeStats,
   markAttendanceException,
   moveSameTeacher,
   submitOneOnOneLeave,
   submitTeacherLeave,
   type AttendanceExceptionAction,
+  type StudentRecentChangeStatsResponse,
   type Under3hDisposition,
 } from '../../api/attendance';
 import {
   executeOneStepSubstitution,
   getSubstitutionCandidates,
+  pauseGroupTimeslots,
   revokeSubstitutionTicket,
   type CandidateTeacherRankedItem,
+  type UnavailableCandidateTeacherItem,
 } from '../../api/substitution';
 import { searchSchedulingStudentCandidates, unscheduleTimeslot } from '../../api/scheduling';
 import { executeAnomalyRefund, type AnomalyResponsibility } from '../../api/finance';
@@ -100,9 +104,12 @@ const subMode = ref<'ASSIGN' | 'LEAVE_ONLY' | 'PAUSE'>('ASSIGN');
 const subAttribution = ref<'TEACHER_REASON' | 'ADMIN_ADJUST'>('TEACHER_REASON');
 const candidateKeyword = ref('');
 const candidates = ref<CandidateTeacherRankedItem[]>([]);
+const unavailableCandidates = ref<UnavailableCandidateTeacherItem[]>([]);
 const loadingCandidates = ref(false);
 const selectedSubTeacherId = ref('');
 const highTierConfirmVisible = ref(false);
+const studentChangeStats = ref<StudentRecentChangeStatsResponse | null>(null);
+let studentStatsRequestToken = 0;
 
 // Change student
 const targetStudentId = ref('');
@@ -303,10 +310,23 @@ async function loadSubCandidates(): Promise<void> {
       keyword: candidateKeyword.value.trim() || undefined,
     });
     candidates.value = res.candidates;
+    unavailableCandidates.value = res.unavailableCandidates ?? [];
   } catch (err: unknown) {
     modalError.value = parseApiFormError(err).summary;
   } finally {
     loadingCandidates.value = false;
+  }
+}
+
+async function loadStudentChangeStats(studentProfileId: string): Promise<void> {
+  const token = (studentStatsRequestToken += 1);
+  try {
+    const res = await getStudentRecentChangeStats(studentProfileId);
+    if (token !== studentStatsRequestToken) return;
+    studentChangeStats.value = res;
+  } catch {
+    if (token !== studentStatsRequestToken) return;
+    studentChangeStats.value = null;
   }
 }
 
@@ -325,7 +345,10 @@ watch(
     subAttribution.value = 'TEACHER_REASON';
     candidateKeyword.value = '';
     candidates.value = [];
+    unavailableCandidates.value = [];
     highTierConfirmVisible.value = false;
+    studentChangeStats.value = null;
+    studentStatsRequestToken += 1;
     targetStudentId.value = '';
     studentSearchQuery.value = '';
     remoteStudentOptions.value = [];
@@ -380,6 +403,8 @@ function openPanel(panel: ActivePanel): void {
     if (subMode.value === 'ASSIGN') {
       void loadSubCandidates();
     }
+  } else if (activePanel.value === 'LEAVE_1V1' && !isGroup.value && hasUnder3hSelected.value && props.cell?.studentProfileId) {
+    void loadStudentChangeStats(props.cell.studentProfileId);
   }
 }
 
@@ -449,12 +474,18 @@ async function submitOneStepSub(skipHighTierCheck = false, overrideSubId?: strin
   if (effectiveTimeslotIds.value.length === 0) return;
 
   if (subMode.value === 'PAUSE' && isGroup.value && !started.value) {
+    const reason = reasonDraft.value.trim();
+    if (!reason) {
+      modalError.value = t('m3b.drawer.groupPauseReasonRequired');
+      return;
+    }
     submitting.value = true;
     modalError.value = '';
     try {
-      for (const tsId of effectiveTimeslotIds.value) {
-        await unscheduleTimeslot(tsId);
-      }
+      await pauseGroupTimeslots({
+        timeslotIds: effectiveTimeslotIds.value,
+        reason,
+      });
       emit('update:visible', false);
       emit('done');
     } catch (err: unknown) {
@@ -972,6 +1003,26 @@ function goOrderDetail(): void {
               </span>
             </button>
           </div>
+          <div v-if="unavailableCandidates.length > 0" class="space-y-1 pt-1">
+            <div class="text-[11px] font-semibold text-slate-500">
+              {{ t('m3b.drawer.unavailableCandidatesTitle') }}
+            </div>
+            <div class="max-h-32 space-y-1 overflow-y-auto">
+              <div
+                v-for="cand in unavailableCandidates"
+                :key="`pending-unavail-${cand.teacherId}`"
+                class="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-100 px-2.5 py-1.5 text-[11px] text-slate-500 opacity-65 cursor-not-allowed"
+              >
+                <span class="font-semibold">{{ cand.displayName }}</span>
+                <span class="text-right">
+                  {{ t(`m3b.drawer.disabledReason.${cand.disabledReasonCode}`) }}
+                  <template v-if="cand.conflictSlots.length > 0">
+                    ({{ cand.conflictSlots.join(', ') }})
+                  </template>
+                </span>
+              </div>
+            </div>
+          </div>
         </div>
 
         <!-- ================================================================ -->
@@ -1263,9 +1314,11 @@ function goOrderDetail(): void {
             <p class="text-[12px] font-medium text-slate-600">
               {{ t('dispatch.sheet.pauseToPoolHint') }}
             </p>
+            <DreamFormInput v-model="reasonDraft" :placeholder="t('m3b.drawer.reasonPlaceholder')" />
             <DreamButton
               variant="danger"
               block
+              :disabled="!reasonDraft.trim()"
               :loading="submitting"
               @click="submitOneStepSub(false)"
             >
@@ -1357,6 +1410,27 @@ function goOrderDetail(): void {
                   </span>
                 </button>
               </div>
+
+              <div v-if="unavailableCandidates.length > 0" class="space-y-1 pt-1">
+                <div class="text-[11px] font-semibold text-slate-500">
+                  {{ t('m3b.drawer.unavailableCandidatesTitle') }}
+                </div>
+                <div class="max-h-32 space-y-1 overflow-y-auto">
+                  <div
+                    v-for="cand in unavailableCandidates"
+                    :key="`sub-unavail-${cand.teacherId}`"
+                    class="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-100 px-3 py-1.5 text-[11px] text-slate-500 opacity-65 cursor-not-allowed"
+                  >
+                    <span class="font-semibold">{{ cand.displayName }}</span>
+                    <span class="text-right">
+                      {{ t(`m3b.drawer.disabledReason.${cand.disabledReasonCode}`) }}
+                      <template v-if="cand.conflictSlots.length > 0">
+                        ({{ cand.conflictSlots.join(', ') }})
+                      </template>
+                    </span>
+                  </div>
+                </div>
+              </div>
             </div>
 
             <DreamFormInput v-model="reasonDraft" :placeholder="t('m3b.drawer.reasonPlaceholder')" />
@@ -1394,6 +1468,17 @@ function goOrderDetail(): void {
           v-if="activePanel === 'LEAVE_1V1' && !isGroup"
           class="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3"
         >
+          <div
+            v-if="hasUnder3hSelected && studentChangeStats"
+            class="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[12px] font-semibold text-amber-900"
+          >
+            {{
+              t('m3b.drawer.studentRecentChangeStats', {
+                leaveCount: studentChangeStats.leaveCount30d,
+                under3hCount: studentChangeStats.under3hCount30d,
+              })
+            }}
+          </div>
           <div v-if="hasUnder3hSelected" class="space-y-1.5">
             <div class="text-[12px] font-bold text-slate-700">
               {{ t('m3b.drawer.leaveUnder3hDisposition') }}

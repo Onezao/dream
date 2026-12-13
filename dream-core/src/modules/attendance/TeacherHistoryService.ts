@@ -9,9 +9,12 @@ import {
 import { TimeslotMapper } from '../../db/TimeslotMapper.js';
 import { StudentProfileMapper } from '../../db/StudentProfileMapper.js';
 import { ClassMapper } from '../../db/ClassMapper.js';
+import { ClassStudentMapper } from '../../db/ClassStudentMapper.js';
 import { LearningProgressMapper } from '../../db/LearningProgressMapper.js';
 import { TeacherSalaryItemMapper } from '../../db/TeacherSalaryItemMapper.js';
 import { TeacherSalaryReportMapper } from '../../db/TeacherSalaryReportMapper.js';
+import { ProcessNotePrivacyScanner } from '../courseware/ProcessNotePrivacyScanner.js';
+import type { PrivacyScanStudentIdentity } from '../courseware/courseware.types.js';
 import type { StudentProfileRecord } from '../../types/studentProfile.types.js';
 import type { GroupClassRecord } from '../../types/classCourseware.types.js';
 import type {
@@ -33,7 +36,7 @@ const MS_PER_HOUR = 3_600_000;
 const MS_PER_DAY = 86_400_000;
 const UTC8_OFFSET_MS = 8 * MS_PER_HOUR;
 
-export type TeachingFulfillmentType = 'NORMAL' | 'SUB_COVER' | 'SUBBED';
+export type TeachingFulfillmentType = 'NORMAL' | 'SUB_COVER' | 'SUBBED' | 'EXCEPTION';
 
 export type SettlementBadgeState =
   | 'PENDING_REPORT'
@@ -58,7 +61,9 @@ export interface TeachingHistoryCard {
   primaryTimeslotId: string;
   slotKind: TimeslotRecord['slotKind'];
   studentProfileId: string | null;
+  studentEnglishName: string | null;
   classId: string | null;
+  className: string | null;
   fulfillmentType: TeachingFulfillmentType;
   status: string;
   isEditable: boolean;
@@ -76,6 +81,8 @@ export interface TeachingHistoryResult {
     normalCount: number;
     subCoverCount: number;
     subbedCount: number;
+    exceptionCount: number;
+    billableCount: number;
   };
 }
 
@@ -85,9 +92,11 @@ export interface TeacherHistoryServiceDeps {
   teacherNotesPort?: TeacherNotesPort;
   studentProfileMapper?: StudentProfileMapper;
   classMapper?: ClassMapper;
+  classStudentMapper?: ClassStudentMapper;
   learningProgressMapper?: LearningProgressMapper;
   teacherSalaryItemMapper?: TeacherSalaryItemMapper;
   teacherSalaryReportMapper?: TeacherSalaryReportMapper;
+  privacyScanner?: ProcessNotePrivacyScanner;
   now?: () => Date;
 }
 
@@ -156,6 +165,9 @@ function classifyFulfillmentType(
   ts: TimeslotRecord,
   teacherId: string
 ): TeachingFulfillmentType {
+  if (ts.status === 'CANCELLED') {
+    return 'EXCEPTION';
+  }
   if (ts.currentTeacherId === teacherId && ts.originalTeacherId !== teacherId) {
     return 'SUB_COVER';
   }
@@ -182,9 +194,11 @@ export class TeacherHistoryService {
   private readonly teacherNotesPort?: TeacherNotesPort;
   private readonly studentProfileMapper: StudentProfileMapper;
   private readonly classMapper: ClassMapper;
+  private readonly classStudentMapper: ClassStudentMapper;
   private readonly learningProgressMapper: LearningProgressMapper;
   private readonly teacherSalaryItemMapper: TeacherSalaryItemMapper;
   private readonly teacherSalaryReportMapper: TeacherSalaryReportMapper;
+  private readonly privacyScanner: ProcessNotePrivacyScanner;
   private readonly now: () => Date;
 
   constructor(deps: TeacherHistoryServiceDeps = {}) {
@@ -193,11 +207,13 @@ export class TeacherHistoryService {
     this.teacherNotesPort = deps.teacherNotesPort;
     this.studentProfileMapper = deps.studentProfileMapper ?? new StudentProfileMapper(this.db);
     this.classMapper = deps.classMapper ?? new ClassMapper(this.db);
+    this.classStudentMapper = deps.classStudentMapper ?? new ClassStudentMapper(this.db);
     this.learningProgressMapper = deps.learningProgressMapper ?? new LearningProgressMapper(this.db);
     this.teacherSalaryItemMapper =
       deps.teacherSalaryItemMapper ?? new TeacherSalaryItemMapper(this.db);
     this.teacherSalaryReportMapper =
       deps.teacherSalaryReportMapper ?? new TeacherSalaryReportMapper(this.db);
+    this.privacyScanner = deps.privacyScanner ?? new ProcessNotePrivacyScanner();
     this.now = deps.now ?? (() => new Date());
   }
 
@@ -240,6 +256,8 @@ export class TeacherHistoryService {
       normalCount: 0,
       subCoverCount: 0,
       subbedCount: 0,
+      exceptionCount: 0,
+      billableCount: 0,
     };
 
     const filtered: Array<{ ts: TimeslotRecord; fulfillmentType: TeachingFulfillmentType }> = [];
@@ -252,6 +270,7 @@ export class TeacherHistoryService {
       if (fType === 'NORMAL' && ts.status === 'COMPLETED') summaryStats.normalCount += 1;
       if (fType === 'SUB_COVER' && ts.status === 'COMPLETED') summaryStats.subCoverCount += 1;
       if (fType === 'SUBBED') summaryStats.subbedCount += 1;
+      if (fType === 'EXCEPTION') summaryStats.exceptionCount += 1;
 
       if (query.fulfillmentType && fType !== query.fulfillmentType) {
         continue;
@@ -259,6 +278,7 @@ export class TeacherHistoryService {
       filtered.push({ ts, fulfillmentType: fType });
       tsById.set(ts.id, ts);
     }
+    summaryStats.billableCount = summaryStats.normalCount + summaryStats.subCoverCount;
 
     // Sort ascending to merge consecutive slots cleanly, then reverse to descending
     const asc = [...filtered].sort((a, b) => {
@@ -432,6 +452,8 @@ export class TeacherHistoryService {
     );
 
     let studentNote: string | null = null;
+    let studentEnglishName: string | null = null;
+    let className: string | null = null;
     let archived = false;
     let locked = false;
     let processNote: string | null = null;
@@ -439,10 +461,12 @@ export class TeacherHistoryService {
     if (card.slotKind === 'ONE_ON_ONE' && card.studentProfileId) {
       const student = context.studentById.get(card.studentProfileId);
       studentNote = student ? student.studentNote : null;
+      studentEnglishName = student ? student.englishName : null;
       archived = !student || student.status === 'ARCHIVED' || student.deletedAt != null;
       processNote = context.processNoteByTarget.get(`STUDENT:${card.studentProfileId}`) ?? null;
     } else if (card.classId) {
       const cls = context.classById.get(card.classId);
+      className = cls ? cls.name : null;
       locked = !cls || cls.status !== 'ACTIVE';
       studentNote = null;
       processNote = context.processNoteByTarget.get(`CLASS:${card.classId}`) ?? null;
@@ -460,7 +484,9 @@ export class TeacherHistoryService {
       primaryTimeslotId,
       slotKind: card.slotKind,
       studentProfileId: card.studentProfileId,
+      studentEnglishName,
       classId: card.classId,
+      className,
       fulfillmentType: card.fulfillmentType,
       status,
       isEditable,
@@ -477,7 +503,7 @@ export class TeacherHistoryService {
     primaryTimeslotId: string,
     context: EnrichmentContext
   ): TeachingHistorySettlementBadge {
-    if (fulfillmentType === 'SUBBED' || status === 'CANCELLED') {
+    if (fulfillmentType === 'SUBBED' || fulfillmentType === 'EXCEPTION' || status === 'CANCELLED') {
       return { state: 'NOT_PAYABLE', isoWeekCode: null, salaryReportId: null };
     }
 
@@ -545,6 +571,41 @@ export class TeacherHistoryService {
       }
 
       await this.assertTargetStillEditable(ts, client);
+
+      if (
+        ts.slotKind === 'GROUP' &&
+        ts.classId &&
+        input.processNote &&
+        input.processNote.trim().length > 0
+      ) {
+        const members = await this.classStudentMapper.listByClassId(
+          ts.classId,
+          ['ACTIVE'],
+          client
+        );
+        if (members.length > 0) {
+          const profiles = await Promise.all(
+            members.map((member) =>
+              this.studentProfileMapper.findById(member.studentProfileId, client)
+            )
+          );
+          const identities: PrivacyScanStudentIdentity[] = [];
+          for (const profile of profiles) {
+            if (profile) {
+              identities.push({
+                realName: profile.realName,
+                englishName: profile.englishName,
+                nickname: profile.nickname,
+              });
+            }
+          }
+          this.privacyScanner.scan(
+            input.processNote,
+            identities,
+            input.confirmMatchedWords
+          );
+        }
+      }
 
       if (this.teacherNotesPort) {
         await this.teacherNotesPort.updatePostLessonNotes(

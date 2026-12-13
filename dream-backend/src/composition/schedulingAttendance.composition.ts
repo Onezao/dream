@@ -16,6 +16,7 @@ import {
   PriceTierMapper,
   ScheduleHoldService,
   SchedulingEngineService,
+  SlotOverrideMapper,
   SlotOverrideService,
   StudentProfileMapper,
   SubstitutionService,
@@ -26,6 +27,7 @@ import {
   TeacherSalaryItemMapper,
   TeacherSalaryReportMapper,
   TeacherSlotOccupancyMapper,
+  TeacherWeeklyTemplateMapper,
   TimeslotMapper,
   type AttendanceTeacherPricingQueryPort,
   type CandidateTeacherPoolPort,
@@ -67,6 +69,8 @@ export interface M3CompositionDeps {
   studentProfileMapper?: StudentProfileMapper;
   timeslotMapper?: TimeslotMapper;
   occupancyMapper?: TeacherSlotOccupancyMapper;
+  teacherWeeklyTemplateMapper?: TeacherWeeklyTemplateMapper;
+  slotOverrideMapper?: SlotOverrideMapper;
   learningProgressMapper?: LearningProgressMapper;
   teacherSalaryItemMapper?: TeacherSalaryItemMapper;
   teacherSalaryReportMapper?: TeacherSalaryReportMapper;
@@ -199,6 +203,9 @@ export function createM3Services(deps: M3CompositionDeps): {
     classStudentMapper: deps.classStudentMapper,
     studentProfileMapper: deps.studentProfileMapper,
     entityStateLogMapper: deps.entityStateLogMapper,
+    slotOverrideMapper: deps.slotOverrideMapper ?? new SlotOverrideMapper(deps.db),
+    teacherWeeklyTemplateMapper:
+      deps.teacherWeeklyTemplateMapper ?? new TeacherWeeklyTemplateMapper(deps.db),
     slotOverridePort: deps.slotOverrideService,
     teacherOwnershipPort: attendanceOwnershipPort,
     classOwnershipPort: attendanceOwnershipPort,
@@ -214,13 +221,22 @@ export function createM3Services(deps: M3CompositionDeps): {
     teacherNotesPort,
     studentProfileMapper: deps.studentProfileMapper,
     classMapper: deps.classMapper,
+    classStudentMapper: deps.classStudentMapper,
     learningProgressMapper: deps.learningProgressMapper,
     teacherSalaryItemMapper: deps.teacherSalaryItemMapper,
     teacherSalaryReportMapper: deps.teacherSalaryReportMapper,
   });
 
   const substitutionService = new SubstitutionService({
+    db: deps.db,
     timeslotMapper: deps.timeslotMapper,
+    occupancyMapper: deps.occupancyMapper,
+    teacherWeeklyTemplateMapper:
+      deps.teacherWeeklyTemplateMapper ?? new TeacherWeeklyTemplateMapper(deps.db),
+    slotOverrideMapper: deps.slotOverrideMapper ?? new SlotOverrideMapper(deps.db),
+    classStudentMapper: deps.classStudentMapper,
+    substitutionTicketMapper: deps.substitutionTicketMapper,
+    operationRecordMapper: deps.operationRecordMapper,
     entityStateLogMapper: deps.entityStateLogMapper,
     studentProfileMapper: deps.studentProfileMapper,
     candidateTeacherPoolPort,

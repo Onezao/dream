@@ -59,13 +59,17 @@ const AnomaliesQuerySchema = z.object({
 const TeacherHistoryHttpQuerySchema = z.object({
   range: TeacherHistoryRangeSchema.default('THIS_MONTH'),
   studentProfileId: ShortIdSchema.optional(),
-  fulfillmentType: z.enum(['NORMAL', 'SUB_COVER', 'SUBBED']).optional(),
+  fulfillmentType: z.enum(['NORMAL', 'SUB_COVER', 'SUBBED', 'EXCEPTION']).optional(),
   offset: z.coerce.number().int().min(0).default(0),
   limit: z.coerce.number().int().min(1).max(50).default(20),
 });
 
 const TimeslotIdParamsSchema = z.object({
   timeslotId: ShortIdSchema,
+});
+
+const StudentProfileIdParamsSchema = z.object({
+  studentProfileId: ShortIdSchema,
 });
 
 const TeacherLeaveHandoffContextQuerySchema = z.object({
@@ -142,6 +146,17 @@ export const attendanceRoutes: FastifyPluginAsync<AttendanceRouteOptions> = asyn
       },
     },
     controller.getTeacherLeaveHandoffContext
+  );
+
+  server.get(
+    '/attendance/students/:studentProfileId/recent-change-stats',
+    {
+      preHandler: [requireRole(['monitor', 'admin'])],
+      schema: {
+        params: StudentProfileIdParamsSchema,
+      },
+    },
+    controller.getStudentRecentChangeStats
   );
 
   server.post(

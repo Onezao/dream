@@ -292,4 +292,58 @@ export class OperationRecordMapper extends BaseMapper<OperationRecordRow> {
       count: Number(row.cnt),
     }));
   }
+
+  /**
+   * Counts student-side leave and <3h reschedule/change operations since `sinceDate`,
+   * strictly excluding teacher-side actions and platform anomalies.
+   */
+  async countStudentRecentLeaveAndUnder3hChanges(
+    studentProfileId: string,
+    sinceDate: Date,
+    client?: PoolClient
+  ): Promise<{ leaveCount30d: number; under3hCount30d: number }> {
+    const leaveActionTypes = ['ONE_ON_ONE_LEAVE', 'STUDENT_ABSENT_DEDUCT'];
+    const studentChangeActionTypes = [
+      'ONE_ON_ONE_LEAVE',
+      'STUDENT_ABSENT_DEDUCT',
+      'SAME_TEACHER_MOVE',
+      'CHANGE_STUDENT',
+      'PARENT_PENDING_RELEASE',
+    ];
+
+    const sql = `
+      SELECT
+        COUNT(*) FILTER (WHERE action_type = ANY($3::text[]))::int AS leave_count,
+        COUNT(*) FILTER (WHERE is_under_3h = true)::int AS under_3h_count
+      FROM ${this.fullTableName}
+      WHERE created_at >= $2
+        AND action_type = ANY($4::text[])
+        AND (
+          context_json->>'studentProfileId' = $1
+          OR context_json->>'toStudentProfileId' = $1
+          OR context_json->>'fromStudentProfileId' = $1
+          OR EXISTS (
+            SELECT 1
+            FROM dream.timeslots ts
+            WHERE COALESCE(ts.actual_student_profile_id, ts.student_profile_id) = $1
+              AND (
+                ts.id = context_json->>'timeslotId'
+                OR (
+                  jsonb_typeof(context_json->'timeslotIds') = 'array'
+                  AND context_json->'timeslotIds' @> to_jsonb(ts.id::text)
+                )
+              )
+          )
+        );
+    `;
+
+    const row = await this.executeQuerySingle<
+      QueryResultRow & { leave_count: number | string; under_3h_count: number | string }
+    >(sql, [studentProfileId, sinceDate, leaveActionTypes, studentChangeActionTypes], client);
+
+    return {
+      leaveCount30d: row ? Number(row.leave_count) : 0,
+      under3hCount30d: row ? Number(row.under_3h_count) : 0,
+    };
+  }
 }

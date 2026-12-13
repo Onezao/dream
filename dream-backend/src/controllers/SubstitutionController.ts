@@ -5,6 +5,7 @@ import { ApiError } from '@topeetop/shared-core';
 import {
   SubstitutionService,
   type AttendanceActorContext,
+  type GroupPauseInput,
   type OneStepSubstitutionInput,
 } from '@topeetop/dream-core';
 import type { AuthUser } from '../middlewares/auth.middleware.js';
@@ -166,6 +167,13 @@ export class SubstitutionController {
     const actor = this.buildActor(request);
     const body = request.body as { timeslotId: string; reason?: string };
     const result = await this.substitutionService.releasePendingTimeslotForParent(body, actor);
+    reply.status(200).send(result);
+  };
+
+  pauseGroupTimeslots = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    const actor = this.buildActor(request);
+    const body = request.body as GroupPauseInput;
+    const result = await this.substitutionService.pauseGroupTimeslots(body, actor);
     reply.status(200).send(result);
   };
 }

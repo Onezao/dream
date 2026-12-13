@@ -2,7 +2,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { useRouter } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import { Icon as TIcon } from 'tdesign-mobile-vue';
 import { useAuthStore } from '../../stores/auth';
 import {
@@ -28,14 +28,27 @@ import {
 
 const { t } = useI18n();
 const authStore = useAuthStore();
+const route = useRoute();
 const router = useRouter();
 
 const isAdmin = computed(() => authStore.hasAnyRole(['admin']));
 
-const categoryFilter = ref<string>('ALL');
+const VALID_CATEGORIES = new Set(['ALL', 'SUBSTITUTION', 'LEAVE_RESCHEDULE', 'ANOMALY', 'SCHEDULING']);
+const initialCategory =
+  typeof route.query.category === 'string' && VALID_CATEGORIES.has(route.query.category)
+    ? route.query.category
+    : 'ALL';
+const initialMonitorId =
+  typeof route.query.monitorId === 'string'
+    ? route.query.monitorId
+    : typeof route.query.operatorId === 'string'
+      ? route.query.operatorId
+      : '';
+
+const categoryFilter = ref<string>(initialCategory);
 const timeRangeFilter = ref<OperationRecordRange>('7d');
 const sortOrder = ref<'newest' | 'oldest'>('newest');
-const selectedMonitorId = ref<string>('');
+const selectedMonitorId = ref<string>(initialMonitorId);
 const monitorFacets = ref<MonitorRecordFacet[]>([]);
 const monitorExpanded = ref(false);
 
@@ -53,6 +66,7 @@ const categoryFilterOptions = computed(() => [
   { value: 'SUBSTITUTION', label: t('m3b.operationRecordsCategorySubstitution') },
   { value: 'LEAVE_RESCHEDULE', label: t('m3b.operationRecordsCategoryLeave') },
   { value: 'ANOMALY', label: t('m3b.operationRecordsCategoryAnomaly') },
+  { value: 'SCHEDULING', label: t('m3b.operationRecordsCategoryScheduling') },
 ]);
 
 async function fetchRecords(reset = true): Promise<void> {
@@ -118,30 +132,29 @@ function hasScheduleTarget(rec: OperationRecordItem): boolean {
 
 function goToStudent(rec: OperationRecordItem): void {
   if (!rec.navigation?.studentProfileId) return;
-  router.push(isAdmin.value ? '/admin/students' : '/monitor/students');
+  router.push({
+    path: isAdmin.value ? '/admin/students' : '/monitor/students',
+    query: { studentProfileId: rec.navigation.studentProfileId },
+  });
 }
 
 function goToClass(rec: OperationRecordItem): void {
   if (!rec.navigation?.classId) return;
-  router.push(isAdmin.value ? '/admin/classes' : '/monitor/classes');
+  router.push({
+    path: isAdmin.value ? '/admin/classes' : '/monitor/classes',
+    query: { classId: rec.navigation.classId },
+  });
 }
 
 function goToSchedule(rec: OperationRecordItem): void {
   const nav = rec.navigation;
   if (!nav || !hasScheduleTarget(rec)) return;
-  if (nav.studentProfileId) {
-    router.push({
-      path: '/calendar',
-      query: { studentProfileId: nav.studentProfileId, from: 'operation-records' },
-    });
-    return;
-  }
-  if (nav.classId) {
-    router.push({
-      path: '/calendar',
-      query: { classId: nav.classId, from: 'operation-records' },
-    });
-  }
+  const query: Record<string, string> = { from: 'operation-records' };
+  if (nav.studentProfileId) query.studentProfileId = nav.studentProfileId;
+  if (nav.classId) query.classId = nav.classId;
+  if (nav.lessonDate) query.lessonDate = nav.lessonDate;
+  if (nav.timeslotId) query.timeslotId = nav.timeslotId;
+  router.push({ path: '/calendar', query });
 }
 
 const timeRangeOptions = computed(() => [

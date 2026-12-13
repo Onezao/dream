@@ -101,6 +101,12 @@ export const PendingReleaseSchema = z.object({
 });
 export type PendingReleaseInput = z.infer<typeof PendingReleaseSchema>;
 
+export const GroupPauseSchema = z.object({
+  timeslotIds: z.array(ShortIdSchema).min(1).max(8),
+  reason: z.string().trim().min(1).max(200),
+});
+export type GroupPauseInput = z.infer<typeof GroupPauseSchema>;
+
 export const AttendanceExceptionActionSchema = z.enum([
   'STUDENT_ABSENT',
   'TEACHER_ABSENT',
@@ -140,7 +146,7 @@ export const TeacherHistoryRangeSchema = z
 export const TeacherHistoryQuerySchema = z.object({
   range: TeacherHistoryRangeSchema.default('THIS_MONTH'),
   studentProfileId: ShortIdSchema.optional(),
-  fulfillmentType: z.enum(['NORMAL', 'SUB_COVER', 'SUBBED']).optional(),
+  fulfillmentType: z.enum(['NORMAL', 'SUB_COVER', 'SUBBED', 'EXCEPTION']).optional(),
   offset: z.number().int().min(0).default(0),
   limit: z.number().int().min(1).max(50).default(20),
 });
@@ -150,8 +156,23 @@ export const UpdateTeacherHistoryNotesSchema = z.object({
   studentNote: z.string().max(3000).optional(),
   processNote: z.string().max(3000).optional(),
   coursewareLevelId: ShortIdSchema.optional(),
+  confirmMatchedWords: z.array(z.string().min(1)).optional(),
 });
 export type UpdateTeacherHistoryNotesInput = z.infer<typeof UpdateTeacherHistoryNotesSchema>;
+
+export type TeacherLeaveDaySlotStatus = 'AVAILABLE' | 'BOOKED' | 'LEAVE' | 'LOCKED' | 'REST';
+
+export interface TeacherLeaveDaySlotItem {
+  slotStartAt: string;
+  slotEndAt: string;
+  status: TeacherLeaveDaySlotStatus;
+  targetSummary?: string;
+}
+
+export interface StudentRecentChangeStats {
+  leaveCount30d: number;
+  under3hCount30d: number;
+}
 
 export interface AttendanceActorContext {
   accountId: string;

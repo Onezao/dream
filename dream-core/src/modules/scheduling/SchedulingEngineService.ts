@@ -745,6 +745,13 @@ export class SchedulingEngineService {
       (actor.role === 'ADMIN' && targetMonitorProfileId !== null);
     const firstLessonStartAtMs =
       allExpanded30m.length > 0 ? allExpanded30m[0].lessonStartAt.getTime() : null;
+    const slotSummary =
+      allExpanded30m.length > 0
+        ? allExpanded30m
+            .slice(0, 3)
+            .map((s) => `${s.lessonDate} ${s.slotStartAt}-${s.slotEndAt}`)
+            .join('; ') + (allExpanded30m.length > 3 ? ` (+${allExpanded30m.length - 3})` : '')
+        : null;
 
     if (!txResult.idempotent && this.notificationPort) {
       try {
@@ -756,6 +763,9 @@ export class SchedulingEngineService {
           crossGroup,
           targetMonitorProfileId,
           actorAccountId: actor.accountId,
+          actorName: actor.accountName ?? actor.accountId,
+          studentProfileId: input.studentProfileId ?? null,
+          slotSummary,
           classId: input.classId ?? null,
           replacedRenewalOrderId: txResult.replacedRenewalOrderId,
           firstLessonStartAtMs,
@@ -1022,6 +1032,13 @@ export class SchedulingEngineService {
     });
 
     if (!txResult.idempotent && this.notificationPort) {
+      const quickBookSlotSummary =
+        expandedSlots.length > 0
+          ? expandedSlots
+              .slice(0, 3)
+              .map((s) => `${s.lessonDate} ${s.slotStartAt}-${s.slotEndAt}`)
+              .join('; ') + (expandedSlots.length > 3 ? ` (+${expandedSlots.length - 3})` : '')
+          : null;
       try {
         await this.notificationPort.notifyBatchScheduled({
           teacherId: input.teacherId,
@@ -1031,6 +1048,9 @@ export class SchedulingEngineService {
           crossGroup: txResult.crossGroup,
           targetMonitorProfileId,
           actorAccountId: actor.accountId,
+          actorName: actor.accountName ?? actor.accountId,
+          studentProfileId: input.studentProfileId,
+          slotSummary: quickBookSlotSummary,
           classId: null,
           replacedRenewalOrderId: null,
           firstLessonStartAtMs: expandedSlots[0]?.lessonStartAt.getTime() ?? null,
