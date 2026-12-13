@@ -17,6 +17,7 @@ import {
   TeacherSalaryItemMapper,
   TeacherSalaryReportMapper,
   TeacherSlotOccupancyMapper,
+  TeacherWeeklyTemplateMapper,
   TimeslotMapper,
 } from '../../src/db/index.js';
 import {
@@ -192,6 +193,7 @@ describe('M3B LeaveAndRescheduleService', () => {
       lessonStartAt: new Date('2026-12-02T01:00:00.000Z'), // even <3h
     });
 
+    const dispatchAfterCommit = jest.fn(async () => {});
     const service = new LeaveAndRescheduleService({
       db,
       timeslotMapper: {
@@ -218,6 +220,7 @@ describe('M3B LeaveAndRescheduleService', () => {
           monitorProfileId: 'mon_owner',
         })),
       },
+      notificationPort: { dispatchAfterCommit },
       now: () => new Date('2026-12-02T00:00:00.000Z'),
     });
 
@@ -245,6 +248,17 @@ describe('M3B LeaveAndRescheduleService', () => {
     );
     expect(ok.isCrossFamily).toBe(true);
     expect(ok.actualStudentProfileId).toBe('stu_002');
+    expect(dispatchAfterCommit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        eventType: 'CHANGE_STUDENT',
+        timeslotIds: ['ts_001'],
+        payload: expect.objectContaining({
+          previousStudentProfileId: 'stu_001',
+          actualStudentProfileId: 'stu_002',
+          isCrossFamily: true,
+        }),
+      })
+    );
   });
 
   it('resumeTeacherLeave never auto-cancels already ASSIGNED substitutions', async () => {
@@ -1942,7 +1956,13 @@ describe('M3B AttendanceService & TeacherHistoryService', () => {
       { accountId: 'tch_acc', role: 'TEACHER', teacherProfileId: 'tch_1' }
     );
 
-    expect(res.summaryStats).toEqual({ normalCount: 1, subCoverCount: 1, subbedCount: 1 });
+    expect(res.summaryStats).toEqual({
+      normalCount: 1,
+      subCoverCount: 1,
+      subbedCount: 1,
+      exceptionCount: 0,
+      billableCount: 2,
+    });
   });
 });
 
@@ -3488,5 +3508,685 @@ describe('M3B teacher leave mixed-state convergence', () => {
     expect(res.resumedTimeslotIds).toEqual(['ts_1', 'ts_2']);
     expect(res.skippedAssignedTimeslotIds).toEqual([]);
     expect(updateStatus).toHaveBeenCalledWith('tlr_1', 'REVOKED_BY_RESUME', expect.anything());
+  });
+});
+
+describe('M3B-2 Smart Teacher Filter (Weekly Template + SlotOverride + Occupancy)', () => {
+  it('validates weekly template, slot_overrides, resignation, and occupancy, returning unavailableCandidates with reasons', async () => {
+    const db = createMockDb();
+    // 2026-12-02 is Wednesday (ISO weekday '3')
+    const grpTs = makeTimeslot({
+      id: 'ts_grp_f1',
+      slotKind: 'GROUP',
+      studentProfileId: null,
+      actualStudentProfileId: null,
+      classId: 'cls_1',
+      lessonDate: '2026-12-02',
+      slotStartAt: '18:00',
+      slotEndAt: '19:00',
+      lessonStartAt: new Date('2026-12-02T10:00:00.000Z'),
+      lessonEndAt: new Date('2026-12-02T11:00:00.000Z'),
+      originalTeacherId: 'tch_orig',
+      currentTeacherId: 'tch_orig',
+      priceTierPoints: 100,
+    });
+
+    const service = new SubstitutionService({
+      db,
+      timeslotMapper: {
+        findByIdsForUpdate: jest.fn().mockResolvedValue([grpTs]),
+        findTaughtBeforeTeacherIds: jest.fn().mockResolvedValue(new Set()),
+        countWeeklyBookedByTeachers: jest.fn().mockResolvedValue(new Map([['tch_temp_open', 2]])),
+      } as unknown as TimeslotMapper,
+      teacherWeeklyTemplateMapper: {
+        findAllByTeacherIds: jest.fn().mockResolvedValue(
+          new Map([
+            ['tch_temp_open', { '1': [], '2': [], '3': ['18:00'], '4': [], '5': [], '6': [], '7': [] }],
+            ['tch_leave', { '1': [], '2': [], '3': ['18:00', '18:30'], '4': [], '5': [], '6': [], '7': [] }],
+            ['tch_rest', { '1': [], '2': [], '3': ['18:00'], '4': [], '5': [], '6': [], '7': [] }],
+            ['tch_busy', { '1': [], '2': [], '3': ['18:00', '18:30'], '4': [], '5': [], '6': [], '7': [] }],
+          ])
+        ),
+      } as unknown as TeacherWeeklyTemplateMapper,
+      slotOverrideMapper: {
+        findByDateForTeachers: jest.fn().mockResolvedValue([
+          {
+            teacherId: 'tch_temp_open',
+            lessonDate: '2026-12-02',
+            slotStartAt: '18:30',
+            overrideType: 'TEMP_OPEN',
+          },
+          {
+            teacherId: 'tch_leave',
+            lessonDate: '2026-12-02',
+            slotStartAt: '18:30',
+            overrideType: 'LEAVE_UNAVAILABLE',
+          },
+        ]),
+      } as unknown as SlotOverrideMapper,
+      occupancyMapper: {
+        findBusySlotsByTeacherIds: jest
+          .fn()
+          .mockResolvedValue(new Map([['tch_busy', ['18:30']]])),
+      } as unknown as TeacherSlotOccupancyMapper,
+      candidateTeacherPoolPort: {
+        listActiveTeachers: jest.fn().mockResolvedValue([
+          {
+            teacherId: 'tch_orig',
+            displayName: 'Original Teacher',
+            monitorProfileId: 'mon_1',
+            status: 'ACTIVE',
+            resignationDate: null,
+            currentPriceTierId: 'tier_100',
+            currentPricePoints: 100,
+          },
+          {
+            teacherId: 'tch_resigned',
+            displayName: 'Resigned Teacher',
+            monitorProfileId: 'mon_1',
+            status: 'ACTIVE',
+            resignationDate: '2026-12-02',
+            currentPriceTierId: 'tier_100',
+            currentPricePoints: 100,
+          },
+          {
+            teacherId: 'tch_leave',
+            displayName: 'Leave Teacher',
+            monitorProfileId: 'mon_1',
+            status: 'ACTIVE',
+            resignationDate: null,
+            currentPriceTierId: 'tier_100',
+            currentPricePoints: 100,
+          },
+          {
+            teacherId: 'tch_rest',
+            displayName: 'Rest Teacher',
+            monitorProfileId: 'mon_1',
+            status: 'ACTIVE',
+            resignationDate: null,
+            currentPriceTierId: 'tier_100',
+            currentPricePoints: 100,
+          },
+          {
+            teacherId: 'tch_busy',
+            displayName: 'Busy Teacher',
+            monitorProfileId: 'mon_1',
+            status: 'ACTIVE',
+            resignationDate: null,
+            currentPriceTierId: 'tier_100',
+            currentPricePoints: 100,
+          },
+          {
+            teacherId: 'tch_temp_open',
+            displayName: 'TempOpen Teacher',
+            monitorProfileId: 'mon_1',
+            status: 'ACTIVE',
+            resignationDate: null,
+            currentPriceTierId: 'tier_100',
+            currentPricePoints: 100,
+          },
+        ]),
+        listActivePriceTiers: jest.fn().mockResolvedValue([{ id: 'tier_100', points: 100 }]),
+      },
+      now: () => new Date('2026-12-01T00:00:00.000Z'),
+    });
+
+    const full = await service.findCandidateTeachers(
+      { timeslotIds: ['ts_grp_f1'] },
+      { accountId: 'mon_acc_1', role: 'MONITOR', monitorProfileId: 'mon_1' }
+    );
+
+    expect(full.candidates.map((c) => c.teacherId)).toEqual(['tch_temp_open']);
+    expect(full.unavailableCandidates).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          teacherId: 'tch_orig',
+          selectable: false,
+          disabledReasonCode: 'EXCLUDED',
+        }),
+        expect.objectContaining({
+          teacherId: 'tch_resigned',
+          selectable: false,
+          disabledReasonCode: 'RESIGNED',
+        }),
+        expect.objectContaining({
+          teacherId: 'tch_leave',
+          selectable: false,
+          disabledReasonCode: 'LEAVE_OR_LOCKED',
+          conflictSlots: ['18:30'],
+        }),
+        expect.objectContaining({
+          teacherId: 'tch_rest',
+          selectable: false,
+          disabledReasonCode: 'REST_SLOT',
+          conflictSlots: ['18:30'],
+        }),
+        expect.objectContaining({
+          teacherId: 'tch_busy',
+          selectable: false,
+          disabledReasonCode: 'SLOT_CONFLICT',
+          conflictSlots: ['18:30'],
+        }),
+      ])
+    );
+
+    const kw = await service.findCandidateTeachers(
+      { timeslotIds: ['ts_grp_f1'], keyword: 'Busy' },
+      { accountId: 'mon_acc_1', role: 'MONITOR', monitorProfileId: 'mon_1' }
+    );
+    expect(kw.candidates).toEqual([]);
+    expect(kw.unavailableCandidates).toHaveLength(1);
+    expect(kw.unavailableCandidates[0].teacherId).toBe('tch_busy');
+  });
+});
+
+describe('M3B-3 SubstitutionService.pauseGroupTimeslots', () => {
+  it('pauses scheduled GROUP timeslots atomically, cancels active ticket, logs operation, and emits GROUP_PAUSE', async () => {
+    const db = createMockDb();
+    const ts1 = makeTimeslot({
+      id: 'ts_gp_1',
+      slotKind: 'GROUP',
+      classId: 'cls_gp_1',
+      studentProfileId: null,
+      actualStudentProfileId: null,
+      lessonDate: '2026-12-05',
+      slotStartAt: '18:00',
+      slotEndAt: '19:00',
+      lessonStartAt: new Date('2026-12-05T10:00:00.000Z'),
+      lessonEndAt: new Date('2026-12-05T11:00:00.000Z'),
+      originalTeacherId: 'tch_1',
+      currentTeacherId: 'tch_2',
+    });
+    const ts2 = makeTimeslot({
+      id: 'ts_gp_2',
+      slotKind: 'GROUP',
+      classId: 'cls_gp_1',
+      studentProfileId: null,
+      actualStudentProfileId: null,
+      lessonDate: '2026-12-05',
+      slotStartAt: '19:00',
+      slotEndAt: '20:00',
+      lessonStartAt: new Date('2026-12-05T11:00:00.000Z'),
+      lessonEndAt: new Date('2026-12-05T12:00:00.000Z'),
+      originalTeacherId: 'tch_1',
+      currentTeacherId: 'tch_1',
+    });
+
+    const deleteByTimeslotId = jest.fn().mockResolvedValue(2);
+    const unscheduleToPool = jest.fn().mockImplementation(async (id: string) => (id === 'ts_gp_1' ? ts1 : ts2));
+    const markCancelled = jest.fn();
+    const appendOp = jest.fn().mockResolvedValue({ id: 'opr_gp_1' });
+    const dispatchAfterCommit = jest.fn();
+
+    const service = new SubstitutionService({
+      db,
+      timeslotMapper: {
+        findByIdsForUpdate: jest.fn().mockResolvedValue([ts1, ts2]),
+        unscheduleToPool,
+      } as unknown as TimeslotMapper,
+      occupancyMapper: { deleteByTimeslotId } as unknown as TeacherSlotOccupancyMapper,
+      classStudentMapper: {
+        listByClassId: jest.fn().mockResolvedValue([
+          { studentProfileId: 'stu_a' },
+          { studentProfileId: 'stu_b' },
+        ]),
+      } as unknown as ClassStudentMapper,
+      substitutionTicketMapper: {
+        findActiveByTimeslotIdForUpdate: jest
+          .fn()
+          .mockResolvedValueOnce({ id: 'sub_gp_1', status: 'ASSIGNED' })
+          .mockResolvedValueOnce(null),
+        markCancelled,
+      } as unknown as SubstitutionTicketMapper,
+      teacherLeaveSlotMapper: {
+        findActiveByTimeslotIdForUpdate: jest.fn().mockResolvedValue(null),
+      } as unknown as TeacherLeaveSlotMapper,
+      entityStateLogMapper: { append: jest.fn() } as unknown as EntityStateLogMapper,
+      operationRecordMapper: { append: appendOp } as unknown as OperationRecordMapper,
+      classOwnershipPort: {
+        getClassOwnership: jest.fn().mockResolvedValue({
+          classId: 'cls_gp_1',
+          monitorProfileId: 'mon_1',
+        }),
+      },
+      notificationPort: { dispatchAfterCommit },
+      now: () => new Date('2026-12-01T00:00:00.000Z'),
+    });
+
+    const res = await service.pauseGroupTimeslots(
+      { timeslotIds: ['ts_gp_1', 'ts_gp_2'], reason: 'Teacher sick leave' },
+      { accountId: 'mon_acc_1', accountName: 'Monitor One', role: 'MONITOR', monitorProfileId: 'mon_1' }
+    );
+
+    expect(res).toEqual({
+      pausedCount: 2,
+      classId: 'cls_gp_1',
+      operationRecordId: 'opr_gp_1',
+    });
+    expect(deleteByTimeslotId).toHaveBeenCalledTimes(2);
+    expect(unscheduleToPool).toHaveBeenCalledTimes(2);
+    expect(markCancelled).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'sub_gp_1', cancelCode: 'RETURNED_OR_MOVED' }),
+      expect.anything()
+    );
+    expect(appendOp).toHaveBeenCalledWith(
+      expect.objectContaining({
+        actionType: 'GROUP_PAUSE',
+        reason: 'Teacher sick leave',
+        contextJson: expect.objectContaining({
+          classId: 'cls_gp_1',
+          timeslotIds: ['ts_gp_1', 'ts_gp_2'],
+          lessonDate: '2026-12-05',
+          slotStarts: ['18:00', '19:00'],
+          affectedStudentProfileIds: ['stu_a', 'stu_b'],
+        }),
+      }),
+      expect.anything()
+    );
+    expect(dispatchAfterCommit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        eventType: 'GROUP_PAUSE',
+        timeslotIds: ['ts_gp_1', 'ts_gp_2'],
+        payload: expect.objectContaining({
+          classId: 'cls_gp_1',
+          affectedStudentProfileIds: ['stu_a', 'stu_b'],
+          originalTeacherId: 'tch_1',
+          previousTeacherId: 'tch_1',
+        }),
+      })
+    );
+  });
+
+  it('rejects non-GROUP, mixed-class, already-started, and unauthorized pauseGroupTimeslots calls', async () => {
+    const db = createMockDb();
+    const oneOnOne = makeTimeslot({ id: 'ts_1v1', slotKind: 'ONE_ON_ONE', classId: null });
+    const startedGrp = makeTimeslot({
+      id: 'ts_started',
+      slotKind: 'GROUP',
+      classId: 'cls_1',
+      lessonStartAt: new Date('2026-11-30T10:00:00.000Z'),
+    });
+
+    const service1 = new SubstitutionService({
+      db,
+      timeslotMapper: {
+        findByIdsForUpdate: jest.fn().mockResolvedValue([oneOnOne]),
+      } as unknown as TimeslotMapper,
+      now: () => new Date('2026-12-01T00:00:00.000Z'),
+    });
+    await expect(
+      service1.pauseGroupTimeslots(
+        { timeslotIds: ['ts_1v1'], reason: 'Pause' },
+        { accountId: 'adm_1', role: 'ADMIN' }
+      )
+    ).rejects.toMatchObject({ errorCode: 'INVALID_TIMESLOT_STATE' });
+
+    const service2 = new SubstitutionService({
+      db,
+      timeslotMapper: {
+        findByIdsForUpdate: jest.fn().mockResolvedValue([startedGrp]),
+      } as unknown as TimeslotMapper,
+      now: () => new Date('2026-12-01T00:00:00.000Z'),
+    });
+    await expect(
+      service2.pauseGroupTimeslots(
+        { timeslotIds: ['ts_started'], reason: 'Pause' },
+        { accountId: 'adm_1', role: 'ADMIN' }
+      )
+    ).rejects.toMatchObject({ errorCode: 'LESSON_ALREADY_STARTED' });
+
+    await expect(
+      service2.pauseGroupTimeslots(
+        { timeslotIds: ['ts_started'], reason: 'Pause' },
+        { accountId: 'par_1', role: 'PARENT' }
+      )
+    ).rejects.toMatchObject({ errorCode: 'FORBIDDEN' });
+  });
+});
+
+describe('M3B-4 & M3B-5 Backend Support', () => {
+  it('getTeacherLeaveHandoffContext returns daySlots combining weekly template, slot overrides, and booked lessons', async () => {
+    const db = createMockDb();
+    // 2026-12-02 is Wednesday (weekday '3')
+    const bookedTs = makeTimeslot({
+      id: 'ts_booked_1',
+      slotKind: 'ONE_ON_ONE',
+      status: 'SCHEDULED',
+      lessonDate: '2026-12-02',
+      slotStartAt: '10:00',
+      slotEndAt: '10:30',
+      studentProfileId: 'stu_1',
+      actualStudentProfileId: 'stu_1',
+      currentTeacherId: 'tch_1',
+      leaveState: 'NONE',
+    });
+
+    const service = new LeaveAndRescheduleService({
+      db,
+      timeslotMapper: {
+        findTeacherLessonsInRange: jest.fn().mockResolvedValue([bookedTs]),
+      } as unknown as TimeslotMapper,
+      studentProfileMapper: {
+        findById: jest.fn().mockResolvedValue({ id: 'stu_1', englishName: 'Alice' }),
+      } as unknown as StudentProfileMapper,
+      classMapper: { findById: jest.fn() } as unknown as ClassMapper,
+      teacherWeeklyTemplateMapper: {
+        findByTeacherId: jest.fn().mockResolvedValue({
+          id: 'twt_1',
+          teacherProfileId: 'tch_1',
+          slotsByDay: {
+            '1': [],
+            '2': [],
+            '3': ['09:00', '10:00', '11:00', '12:00'],
+            '4': [],
+            '5': [],
+            '6': [],
+            '7': [],
+          },
+          version: 1,
+          updatedBy: null,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        }),
+      } as unknown as TeacherWeeklyTemplateMapper,
+      slotOverrideMapper: {
+        findByTeacherInRange: jest.fn().mockResolvedValue([
+          {
+            id: 'ov_1',
+            teacherId: 'tch_1',
+            lessonDate: '2026-12-02',
+            slotStartAt: '11:00',
+            slotEndAt: '11:30',
+            lessonStartAt: new Date(),
+            lessonEndAt: new Date(),
+            overrideType: 'LEAVE_UNAVAILABLE',
+            sourceBefore: 'TEMPLATE',
+            reason: 'Doctor',
+            createdBy: 'tch_acc',
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          },
+          {
+            id: 'ov_2',
+            teacherId: 'tch_1',
+            lessonDate: '2026-12-02',
+            slotStartAt: '12:00',
+            slotEndAt: '12:30',
+            lessonStartAt: new Date(),
+            lessonEndAt: new Date(),
+            overrideType: 'LOCKED_UNAVAILABLE',
+            sourceBefore: 'TEMPLATE',
+            reason: 'Locked',
+            createdBy: 'mon_acc',
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          },
+          {
+            id: 'ov_3',
+            teacherId: 'tch_1',
+            lessonDate: '2026-12-02',
+            slotStartAt: '14:00',
+            slotEndAt: '14:30',
+            lessonStartAt: new Date(),
+            lessonEndAt: new Date(),
+            overrideType: 'TEMP_OPEN',
+            sourceBefore: null,
+            reason: null,
+            createdBy: 'tch_acc',
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          },
+        ]),
+      } as unknown as SlotOverrideMapper,
+    });
+
+    const res = await service.getTeacherLeaveHandoffContext(
+      { teacherId: 'tch_1', lessonDate: '2026-12-02' },
+      { accountId: 'tch_acc', role: 'TEACHER', teacherProfileId: 'tch_1' }
+    );
+
+    const byStart = new Map(res.daySlots.map((s) => [s.slotStartAt, s]));
+    expect(res.daySlots[0].slotStartAt).toBe('06:00');
+    expect(res.daySlots[res.daySlots.length - 1].slotStartAt).toBe('23:30');
+    expect(byStart.get('08:00')?.status).toBe('REST');
+    expect(byStart.get('09:00')?.status).toBe('AVAILABLE');
+    expect(byStart.get('10:00')).toEqual({
+      slotStartAt: '10:00',
+      slotEndAt: '10:30',
+      status: 'BOOKED',
+      targetSummary: 'Alice',
+    });
+    expect(byStart.get('11:00')?.status).toBe('LEAVE');
+    expect(byStart.get('12:00')?.status).toBe('LOCKED');
+    expect(byStart.get('14:00')?.status).toBe('AVAILABLE');
+  });
+
+  it('OperationRecordMapper.countStudentRecentLeaveAndUnder3hChanges & getStudentRecentChangeStats enforce RBAC and filter student actions', async () => {
+    const mockDb = {
+      executeQuery: jest.fn().mockResolvedValue([]),
+      executeTx: jest.fn(),
+      getOne: jest.fn().mockResolvedValue({ leave_count: 3, under_3h_count: 2 }),
+    } as unknown as DatabaseService;
+
+    const mapper = new OperationRecordMapper(mockDb);
+    const sinceDate = new Date('2026-11-02T00:00:00.000Z');
+    const counts = await mapper.countStudentRecentLeaveAndUnder3hChanges('stu_1', sinceDate);
+    expect(counts).toEqual({ leaveCount30d: 3, under3hCount30d: 2 });
+
+    const [sql, params] = (mockDb.getOne as jest.Mock).mock.calls[0];
+    expect(sql).toContain('dream.operation_records');
+    expect(sql).toContain('dream.timeslots');
+    expect(params[0]).toBe('stu_1');
+    expect(params[1]).toBe(sinceDate);
+    expect(params[2]).toEqual(['ONE_ON_ONE_LEAVE', 'STUDENT_ABSENT_DEDUCT']);
+    expect(params[3]).not.toContain('TEACHER_LEAVE');
+
+    const service = new LeaveAndRescheduleService({
+      db: mockDb,
+      operationRecordMapper: mapper,
+      studentOwnershipPort: {
+        getStudentOwnership: jest.fn().mockResolvedValue({
+          studentProfileId: 'stu_1',
+          accountId: 'par_acc_1',
+          monitorProfileId: 'mon_1',
+        }),
+      },
+      now: () => new Date('2026-12-02T00:00:00.000Z'),
+    });
+
+    await expect(
+      service.getStudentRecentChangeStats('stu_1', {
+        accountId: 'mon_acc_1',
+        role: 'MONITOR',
+        monitorProfileId: 'mon_1',
+      })
+    ).resolves.toEqual({ leaveCount30d: 3, under3hCount30d: 2 });
+
+    await expect(
+      service.getStudentRecentChangeStats('stu_1', {
+        accountId: 'mon_acc_2',
+        role: 'MONITOR',
+        monitorProfileId: 'mon_2',
+      })
+    ).rejects.toMatchObject({ errorCode: 'FORBIDDEN', statusCode: 403 });
+
+    await expect(
+      service.getStudentRecentChangeStats('stu_1', {
+        accountId: 'par_acc_1',
+        role: 'PARENT',
+      })
+    ).rejects.toMatchObject({ errorCode: 'FORBIDDEN', statusCode: 403 });
+
+    await expect(
+      service.getStudentRecentChangeStats('stu_1', {
+        accountId: 'adm_acc_1',
+        role: 'ADMIN',
+      })
+    ).resolves.toEqual({ leaveCount30d: 3, under3hCount30d: 2 });
+  });
+
+  it('TeacherHistoryService populates canonical names, billableCount, EXCEPTION filter/stats, and enforces group processNote privacy scan', async () => {
+    const db = createMockDb();
+    const normal1v1 = makeTimeslot({
+      id: 'ts_norm',
+      slotKind: 'ONE_ON_ONE',
+      status: 'COMPLETED',
+      studentProfileId: 'stu_1',
+      actualStudentProfileId: 'stu_1',
+      originalTeacherId: 'tch_1',
+      currentTeacherId: 'tch_1',
+      lessonStartAt: new Date('2026-12-01T02:00:00.000Z'),
+      lessonEndAt: new Date('2026-12-01T02:30:00.000Z'),
+    });
+    const subCoverGrp = makeTimeslot({
+      id: 'ts_cover',
+      slotKind: 'GROUP',
+      status: 'COMPLETED',
+      studentProfileId: null,
+      actualStudentProfileId: null,
+      classId: 'cls_1',
+      originalTeacherId: 'tch_other',
+      currentTeacherId: 'tch_1',
+      lessonStartAt: new Date('2026-12-01T04:00:00.000Z'),
+      lessonEndAt: new Date('2026-12-01T04:30:00.000Z'),
+      slotStartAt: '12:00',
+      slotEndAt: '12:30',
+    });
+    const cancelledEx = makeTimeslot({
+      id: 'ts_exc',
+      slotKind: 'ONE_ON_ONE',
+      status: 'CANCELLED',
+      studentProfileId: 'stu_1',
+      actualStudentProfileId: 'stu_1',
+      originalTeacherId: 'tch_1',
+      currentTeacherId: 'tch_1',
+      lessonStartAt: new Date('2026-12-01T06:00:00.000Z'),
+      lessonEndAt: new Date('2026-12-01T06:30:00.000Z'),
+      slotStartAt: '14:00',
+      slotEndAt: '14:30',
+    });
+
+    const notesPort: TeacherNotesPort = {
+      updatePostLessonNotes: jest.fn().mockResolvedValue(undefined),
+      applyHandoffNotes: jest.fn().mockResolvedValue({ applied: 0, skippedTargetKeys: [] }),
+    };
+
+    const historyService = new TeacherHistoryService({
+      db,
+      timeslotMapper: {
+        findTeacherHistoryLessons: jest
+          .fn()
+          .mockResolvedValue([normal1v1, subCoverGrp, cancelledEx]),
+        findByIdForUpdate: jest.fn().mockResolvedValue(subCoverGrp),
+      } as unknown as TimeslotMapper,
+      teacherNotesPort: notesPort,
+      studentProfileMapper: {
+        findById: jest.fn().mockImplementation(async (id: string) => {
+          if (id === 'stu_1') {
+            return {
+              id: 'stu_1',
+              englishName: 'Alice',
+              realName: 'Zhang San',
+              nickname: 'Ali',
+              status: 'ACTIVE',
+              studentNote: 'Good',
+              deletedAt: null,
+            };
+          }
+          if (id === 'stu_2') {
+            return {
+              id: 'stu_2',
+              englishName: 'Bob',
+              realName: 'Li Si',
+              nickname: 'Bobby',
+              status: 'ACTIVE',
+              studentNote: '',
+              deletedAt: null,
+            };
+          }
+          return null;
+        }),
+      } as unknown as StudentProfileMapper,
+      classMapper: {
+        findById: jest.fn().mockResolvedValue({
+          id: 'cls_1',
+          name: 'Lions Phonics A',
+          shortName: 'Lions',
+          status: 'ACTIVE',
+        }),
+      } as unknown as ClassMapper,
+      classStudentMapper: {
+        listByClassId: jest.fn().mockResolvedValue([
+          { studentProfileId: 'stu_1', status: 'ACTIVE' },
+          { studentProfileId: 'stu_2', status: 'ACTIVE' },
+        ]),
+      } as unknown as ClassStudentMapper,
+      learningProgressMapper: {
+        listActiveByTarget: jest.fn().mockResolvedValue([]),
+      } as unknown as LearningProgressMapper,
+      teacherSalaryItemMapper: {
+        listByTimeslotIds: jest.fn().mockResolvedValue([]),
+      } as unknown as TeacherSalaryItemMapper,
+      teacherSalaryReportMapper: {
+        findByIds: jest.fn().mockResolvedValue([]),
+      } as unknown as TeacherSalaryReportMapper,
+      now: () => new Date('2026-12-05T00:00:00.000Z'),
+    });
+
+    const teacherActor = {
+      accountId: 'tch_acc_1',
+      role: 'TEACHER' as const,
+      teacherProfileId: 'tch_1',
+    };
+
+    const allRes = await historyService.listTeachingHistory(
+      { range: 'THIS_MONTH' },
+      teacherActor
+    );
+    expect(allRes.summaryStats).toEqual({
+      normalCount: 1,
+      subCoverCount: 1,
+      subbedCount: 0,
+      exceptionCount: 1,
+      billableCount: 2,
+    });
+    const normCard = allRes.items.find((i) => i.primaryTimeslotId === 'ts_norm');
+    const grpCard = allRes.items.find((i) => i.primaryTimeslotId === 'ts_cover');
+    expect(normCard?.studentEnglishName).toBe('Alice');
+    expect(normCard?.className).toBeNull();
+    expect(grpCard?.className).toBe('Lions Phonics A');
+    expect(grpCard?.studentEnglishName).toBeNull();
+
+    const excOnlyRes = await historyService.listTeachingHistory(
+      { range: 'THIS_MONTH', fulfillmentType: 'EXCEPTION' },
+      teacherActor
+    );
+    expect(excOnlyRes.items).toHaveLength(1);
+    expect(excOnlyRes.items[0].fulfillmentType).toBe('EXCEPTION');
+    expect(excOnlyRes.items[0].settlement.state).toBe('NOT_PAYABLE');
+
+    // Privacy scan intercepts unconfirmed student name in active GROUP processNote
+    await expect(
+      historyService.updatePostLessonNotes(
+        'ts_cover',
+        { processNote: 'Alice did great today' },
+        teacherActor
+      )
+    ).rejects.toMatchObject({
+      statusCode: 409,
+      errorCode: 'PROCESS_NOTE_PRIVACY_CONFIRM_REQUIRED',
+      details: { matchedWords: ['Alice'] },
+    });
+    expect(notesPort.updatePostLessonNotes).not.toHaveBeenCalled();
+
+    // Confirmed matchedWords allows save
+    await expect(
+      historyService.updatePostLessonNotes(
+        'ts_cover',
+        { processNote: 'Alice did great today', confirmMatchedWords: ['Alice'] },
+        teacherActor
+      )
+    ).resolves.toEqual({ timeslotId: 'ts_cover', updated: true });
+    expect(notesPort.updatePostLessonNotes).toHaveBeenCalledTimes(1);
   });
 });

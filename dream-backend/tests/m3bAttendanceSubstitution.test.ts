@@ -365,7 +365,12 @@ describe('M3B Attendance, Leave & Substitution API routes', () => {
       offset: number;
     };
     expect(adminFilter.operatorId).toBe('acc_mon_0002');
-    expect(adminFilter.actionTypes).toEqual(['ASSIGN_SUB', 'ONE_STEP_SUB_ASSIGN', 'REVOKE_SUB']);
+    expect(adminFilter.actionTypes).toEqual([
+      'ASSIGN_SUB',
+      'ONE_STEP_SUB_ASSIGN',
+      'REVOKE_SUB',
+      'GROUP_PAUSE',
+    ]);
     expect(adminFilter.sort).toBe('oldest');
     expect(adminFilter.limit).toBe(10);
     expect(adminFilter.offset).toBe(10);
@@ -725,6 +730,7 @@ describe('M3B Attendance, Leave & Substitution API routes', () => {
           isCrossHighTier: false,
         },
       ],
+      unavailableCandidates: [],
       requiresHighTierWarning: false,
     });
     jest.spyOn(substitutionService, 'executeOneStep').mockResolvedValue({
@@ -744,6 +750,11 @@ describe('M3B Attendance, Leave & Substitution API routes', () => {
       timeslotId: 'ts_00000001',
       resultingTicketStatus: 'CANCELLED',
       resultingLeaveState: 'NONE',
+    });
+    jest.spyOn(substitutionService, 'pauseGroupTimeslots').mockResolvedValue({
+      pausedCount: 2,
+      classId: 'cls_00000001',
+      operationRecordId: 'opr_gp_001',
     });
 
     app = await buildApp({
@@ -814,9 +825,29 @@ describe('M3B Attendance, Leave & Substitution API routes', () => {
     expect(revokeRes.statusCode).toBe(200);
     expect(revokeRes.json().resultingTicketStatus).toBe('CANCELLED');
 
+    const groupPauseRes = await app.inject({
+      method: 'POST',
+      url: '/api/dream/v1/substitution/group-pause',
+      headers: {
+        authorization: 'Bearer mock-monitor-token',
+        'x-account-id': monitorSnapshot.accountId,
+        'x-roles': 'monitor',
+      },
+      payload: {
+        timeslotIds: ['ts_gp_0001', 'ts_gp_0002'],
+        reason: 'Teacher sick leave',
+      },
+    });
+    expect(groupPauseRes.statusCode).toBe(200);
+    expect(groupPauseRes.json()).toEqual({
+      pausedCount: 2,
+      classId: 'cls_00000001',
+      operationRecordId: 'opr_gp_001',
+    });
+
     await app.close();
 
-    // Parent cannot revoke
+    // Parent cannot revoke or group-pause
     app = await buildApp({
       skipDbInit: true,
       identityService: createMockIdentityService(parentSnapshot),
@@ -833,6 +864,18 @@ describe('M3B Attendance, Leave & Substitution API routes', () => {
       payload: { reason: 'Parent try' },
     });
     expect(parentRevokeRes.statusCode).toBe(403);
+
+    const parentGroupPauseRes = await app.inject({
+      method: 'POST',
+      url: '/api/dream/v1/substitution/group-pause',
+      headers: {
+        authorization: 'Bearer mock-parent-token',
+        'x-account-id': parentSnapshot.accountId,
+        'x-roles': 'parent',
+      },
+      payload: { timeslotIds: ['ts_gp_0001'], reason: 'Parent try' },
+    });
+    expect(parentGroupPauseRes.statusCode).toBe(403);
   });
 
   it('handles parent pending-release with role, ownership, and body validation', async () => {
@@ -909,6 +952,8 @@ describe('M3B Attendance, Leave & Substitution API routes', () => {
         normalCount: 8,
         subCoverCount: 2,
         subbedCount: 1,
+        exceptionCount: 0,
+        billableCount: 10,
       },
     });
     jest.spyOn(teacherHistoryService, 'updatePostLessonNotes').mockResolvedValue({
@@ -942,6 +987,8 @@ describe('M3B Attendance, Leave & Substitution API routes', () => {
       normalCount: 8,
       subCoverCount: 2,
       subbedCount: 1,
+      exceptionCount: 0,
+      billableCount: 10,
     });
 
     const notesRes = await app.inject({
@@ -989,7 +1036,13 @@ describe('M3B Attendance, Leave & Substitution API routes', () => {
       items: [],
       totalGrouped: 0,
       hasMore: false,
-      summaryStats: { normalCount: 0, subCoverCount: 0, subbedCount: 0 },
+      summaryStats: {
+        normalCount: 0,
+        subCoverCount: 0,
+        subbedCount: 0,
+        exceptionCount: 0,
+        billableCount: 0,
+      },
     });
 
     app = await buildApp({
@@ -1051,6 +1104,14 @@ describe('M3B Attendance, Leave & Substitution API routes', () => {
             targetId: 'stu_00000001',
             displayName: 'Alice',
             slotStarts: ['10:00', '10:30'],
+          },
+        ],
+        daySlots: [
+          {
+            slotStartAt: '10:00',
+            slotEndAt: '10:30',
+            status: 'BOOKED',
+            targetSummary: 'Alice',
           },
         ],
       });
@@ -1120,5 +1181,54 @@ describe('M3B Attendance, Leave & Substitution API routes', () => {
     });
     expect(otherRes.statusCode).toBe(403);
     expect(otherRes.json().code).toBe('FORBIDDEN');
+  });
+
+  it('handles GET /attendance/students/:studentProfileId/recent-change-stats with monitor/admin RBAC', async () => {
+    const leaveAndRescheduleService = new LeaveAndRescheduleService();
+    const statsSpy = jest
+      .spyOn(leaveAndRescheduleService, 'getStudentRecentChangeStats')
+      .mockResolvedValue({ leaveCount30d: 4, under3hCount30d: 2 });
+
+    app = await buildApp({
+      skipDbInit: true,
+      identityService: createMockIdentityService(monitorSnapshot),
+      leaveAndRescheduleService,
+    });
+
+    const okRes = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/attendance/students/stu_00000001/recent-change-stats',
+      headers: {
+        authorization: 'Bearer mock-access-token',
+        'x-account-id': monitorSnapshot.accountId,
+        'x-roles': 'monitor',
+      },
+    });
+    expect(okRes.statusCode).toBe(200);
+    expect(okRes.json()).toEqual({ leaveCount30d: 4, under3hCount30d: 2 });
+    expect(statsSpy).toHaveBeenCalledWith(
+      'stu_00000001',
+      expect.objectContaining({ role: 'MONITOR', monitorProfileId: 'mon_00000001' })
+    );
+
+    await app.close();
+
+    app = await buildApp({
+      skipDbInit: true,
+      identityService: createMockIdentityService(parentSnapshot),
+      leaveAndRescheduleService,
+    });
+
+    const forbiddenRes = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/attendance/students/stu_00000001/recent-change-stats',
+      headers: {
+        authorization: 'Bearer mock-access-token',
+        'x-account-id': parentSnapshot.accountId,
+        'x-roles': 'parent',
+      },
+    });
+    expect(forbiddenRes.statusCode).toBe(403);
+    expect(forbiddenRes.json().code).toBe('FORBIDDEN');
   });
 });

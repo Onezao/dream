@@ -12,9 +12,39 @@ export interface CandidateTeacherRankedItem {
   isCrossHighTier: boolean;
 }
 
+export type CandidateDisabledReasonCode =
+  | 'RESIGNED'
+  | 'LEAVE_OR_LOCKED'
+  | 'REST_SLOT'
+  | 'SLOT_CONFLICT'
+  | 'EXCLUDED';
+
+export interface UnavailableCandidateTeacherItem {
+  teacherId: string;
+  teacherName: string;
+  displayName: string;
+  tierCode: string | null;
+  priceTierPoints: number | null;
+  selectable: false;
+  disabledReasonCode: CandidateDisabledReasonCode;
+  conflictSlots: string[];
+}
+
 export interface FindCandidatesResponse {
   candidates: CandidateTeacherRankedItem[];
+  unavailableCandidates: UnavailableCandidateTeacherItem[];
   requiresHighTierWarning: boolean;
+}
+
+export interface GroupPausePayload {
+  timeslotIds: string[];
+  reason: string;
+}
+
+export interface GroupPauseResponse {
+  pausedCount: number;
+  classId: string;
+  operationRecordId: string;
 }
 
 export interface OneStepSubstitutionPayload {
@@ -97,4 +127,13 @@ export async function revokeSubstitutionTicket(
       body: JSON.stringify({ reason }),
     }
   );
+}
+
+export async function pauseGroupTimeslots(
+  payload: GroupPausePayload
+): Promise<GroupPauseResponse> {
+  return request<GroupPauseResponse>('/api/dream/v1/substitution/group-pause', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
 }

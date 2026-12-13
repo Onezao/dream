@@ -4,6 +4,7 @@ import type { FastifyPluginAsync } from 'fastify';
 import { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import {
+  GroupPauseSchema,
   OneStepSubstitutionSchema,
   PendingReleaseSchema,
   ShortIdSchema,
@@ -108,5 +109,16 @@ export const substitutionRoutes: FastifyPluginAsync<SubstitutionRouteOptions> = 
       },
     },
     controller.releasePendingTimeslot
+  );
+
+  server.post(
+    '/substitution/group-pause',
+    {
+      preHandler: [requireRole(['monitor', 'admin']), verifyActiveAccount],
+      schema: {
+        body: GroupPauseSchema,
+      },
+    },
+    controller.pauseGroupTimeslots
   );
 };

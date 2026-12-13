@@ -92,6 +92,9 @@ export class SchedulingNotificationAdapter implements SchedulingNotificationPort
     crossGroup?: boolean;
     targetMonitorProfileId?: string | null;
     actorAccountId?: string;
+    actorName?: string | null;
+    studentProfileId?: string | null;
+    slotSummary?: string | null;
     classId?: string | null;
     replacedRenewalOrderId?: string | null;
     firstLessonStartAtMs?: number | null;
@@ -140,22 +143,53 @@ export class SchedulingNotificationAdapter implements SchedulingNotificationPort
           !primaryRecipients.has(monitor.accountId)
         ) {
           primaryRecipients.add(monitor.accountId);
-          items.push({
-            recipientAccountId: monitor.accountId,
-            businessView: 'MONITOR',
-            controlledTag,
-            cardSurface: surface,
-            titleZh: '排课通知',
-            titleEn: 'Scheduling Notification',
-            summaryZh: `批次 ${params.batchId} · ${params.mode} · ${params.scheduledCount} 节`,
-            summaryEn: `Batch ${params.batchId} · ${params.mode} · ${params.scheduledCount} slots`,
-            bodyZh: `批次 ${params.batchId} 已按 ${params.mode} 完成排课，共 ${params.scheduledCount} 节。`,
-            bodyEn: `Batch ${params.batchId} was scheduled in ${params.mode} mode with ${params.scheduledCount} slots.`,
-            targetEntityType: 'SCHEDULE_BATCH',
-            targetEntityId: params.batchId,
-            dedupKey: batchDedupKey,
-            sendEmail: false,
-          });
+          if (params.crossGroup) {
+            let studentName = params.classId ? `Class ${params.classId}` : '-';
+            if (params.studentProfileId) {
+              const student = await this.studentProfileMapper.findById(params.studentProfileId);
+              studentName =
+                student?.englishName || student?.nickname || params.studentProfileId;
+            }
+            const actorDisplay = params.actorName || params.actorAccountId || 'Monitor';
+            const slotSummaryDisplay =
+              params.slotSummary ||
+              (params.firstLessonStartAtMs != null && Number.isFinite(params.firstLessonStartAtMs)
+                ? new Date(params.firstLessonStartAtMs).toISOString().slice(0, 16).replace('T', ' ')
+                : `${params.scheduledCount} slots`);
+            items.push({
+              recipientAccountId: monitor.accountId,
+              businessView: 'MONITOR',
+              controlledTag: 'SCHEDULE_CONFLICT',
+              cardSurface: 'NEUTRAL',
+              titleZh: '[跨组临时代约知会]',
+              titleEn: '[Cross-Group Temporary Booking Notice]',
+              summaryZh: `${actorDisplay} 跨组代约 · ${studentName} · ${slotSummaryDisplay}`,
+              summaryEn: `${actorDisplay} cross-group booking · ${studentName} · ${slotSummaryDisplay}`,
+              bodyZh: `班长 ${actorDisplay} 已为您组老师跨组临时代约学员 ${studentName} 的课程（${slotSummaryDisplay}，共 ${params.scheduledCount} 节，批次 ${params.batchId}）。`,
+              bodyEn: `Monitor ${actorDisplay} completed a cross-group temporary booking for student ${studentName} (${slotSummaryDisplay}, ${params.scheduledCount} slot(s), batch ${params.batchId}).`,
+              targetEntityType: 'SCHEDULE_BATCH',
+              targetEntityId: params.batchId,
+              dedupKey: `${batchDedupKey}:CROSS_GROUP_NOTICE`,
+              sendEmail: false,
+            });
+          } else {
+            items.push({
+              recipientAccountId: monitor.accountId,
+              businessView: 'MONITOR',
+              controlledTag,
+              cardSurface: surface,
+              titleZh: '排课通知',
+              titleEn: 'Scheduling Notification',
+              summaryZh: `批次 ${params.batchId} · ${params.mode} · ${params.scheduledCount} 节`,
+              summaryEn: `Batch ${params.batchId} · ${params.mode} · ${params.scheduledCount} slots`,
+              bodyZh: `批次 ${params.batchId} 已按 ${params.mode} 完成排课，共 ${params.scheduledCount} 节。`,
+              bodyEn: `Batch ${params.batchId} was scheduled in ${params.mode} mode with ${params.scheduledCount} slots.`,
+              targetEntityType: 'SCHEDULE_BATCH',
+              targetEntityId: params.batchId,
+              dedupKey: batchDedupKey,
+              sendEmail: false,
+            });
+          }
         }
       }
 

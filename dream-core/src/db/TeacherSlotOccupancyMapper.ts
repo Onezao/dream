@@ -574,4 +574,45 @@ export class TeacherSlotOccupancyMapper extends BaseMapper<TeacherSlotOccupancyR
     );
     return new Set(rows.map((r) => r.teacher_id));
   }
+
+  /**
+   * Returns a map from teacherId to sorted list of conflicting slotStartAt (HH:mm) strings
+   * across the requested (lessonDate, slotStartAt) pairs.
+   */
+  async findBusySlotsByTeacherIds(
+    teacherIds: string[],
+    slots: Array<{ lessonDate: string; slotStartAt: string }>,
+    client?: PoolClient
+  ): Promise<Map<string, string[]>> {
+    const result = new Map<string, string[]>();
+    if (teacherIds.length === 0 || slots.length === 0) {
+      return result;
+    }
+    const dates = slots.map((s) => s.lessonDate);
+    const starts = slots.map((s) => s.slotStartAt);
+    const sql = `
+      SELECT DISTINCT o.teacher_id, o.slot_start_at
+      FROM ${this.fullTableName} o
+      JOIN UNNEST($2::date[], $3::time[]) AS req(lesson_date, slot_start_at)
+        ON o.lesson_date = req.lesson_date AND o.slot_start_at = req.slot_start_at
+      WHERE o.teacher_id = ANY($1::text[])
+      ORDER BY o.teacher_id ASC, o.slot_start_at ASC;
+    `;
+    const rows = await this.executeQuery<
+      QueryResultRow & { teacher_id: string; slot_start_at: string }
+    >(sql, [teacherIds, dates, starts], client);
+
+    for (const row of rows) {
+      const hm = normalizeTimeHm(row.slot_start_at);
+      const list = result.get(row.teacher_id);
+      if (list) {
+        if (!list.includes(hm)) {
+          list.push(hm);
+        }
+      } else {
+        result.set(row.teacher_id, [hm]);
+      }
+    }
+    return result;
+  }
 }

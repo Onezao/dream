@@ -179,6 +179,9 @@ export interface SchedulingNotificationPort {
     crossGroup?: boolean;
     targetMonitorProfileId?: string | null;
     actorAccountId?: string;
+    actorName?: string | null;
+    studentProfileId?: string | null;
+    slotSummary?: string | null;
     classId?: string | null;
     replacedRenewalOrderId?: string | null;
     firstLessonStartAtMs?: number | null;

@@ -7,8 +7,10 @@ import {
   executeTx as defaultExecuteTx,
 } from '@topeetop/shared-core';
 import { AttendanceAnomalyMapper } from '../../db/AttendanceAnomalyMapper.js';
+import { ClassStudentMapper } from '../../db/ClassStudentMapper.js';
 import { EntityStateLogMapper } from '../../db/EntityStateLogMapper.js';
 import { OperationRecordMapper } from '../../db/OperationRecordMapper.js';
+import { SlotOverrideMapper, type SlotOverrideRecord } from '../../db/SlotOverrideMapper.js';
 import { StudentProfileMapper } from '../../db/StudentProfileMapper.js';
 import {
   type SubstitutionAttribution,
@@ -20,6 +22,10 @@ import {
   type CreateTeacherSlotOccupancyDbInput,
   TeacherSlotOccupancyMapper,
 } from '../../db/TeacherSlotOccupancyMapper.js';
+import {
+  TeacherWeeklyTemplateMapper,
+  type WeeklyDayKey,
+} from '../../db/TeacherWeeklyTemplateMapper.js';
 import { TimeslotMapper } from '../../db/TimeslotMapper.js';
 import type { TimeslotRecord } from '../orders/orders.types.js';
 import { TimeSlotClock } from '../scheduling/scheduling.types.js';
@@ -38,6 +44,8 @@ import {
   CrossMonitorRescueGuard,
   deriveTimeWindowBucket,
   getNaturalMondayUtc8,
+  type GroupPauseInput,
+  GroupPauseSchema,
   type M4AttendanceNotificationPort,
   type OneStepSubstitutionInput,
   OneStepSubstitutionSchema,
@@ -57,10 +65,31 @@ export interface CandidateTeacherRankedItem {
   isCrossHighTier: boolean;
 }
 
+export type CandidateDisabledReasonCode =
+  | 'RESIGNED'
+  | 'LEAVE_OR_LOCKED'
+  | 'REST_SLOT'
+  | 'SLOT_CONFLICT'
+  | 'EXCLUDED';
+
+export interface UnavailableCandidateTeacherItem {
+  teacherId: string;
+  teacherName: string;
+  displayName: string;
+  tierCode: string | null;
+  priceTierPoints: number | null;
+  selectable: false;
+  disabledReasonCode: CandidateDisabledReasonCode;
+  conflictSlots: string[];
+}
+
 export interface SubstitutionServiceDeps {
   db?: DatabaseService;
   timeslotMapper?: TimeslotMapper;
   occupancyMapper?: TeacherSlotOccupancyMapper;
+  teacherWeeklyTemplateMapper?: TeacherWeeklyTemplateMapper;
+  slotOverrideMapper?: SlotOverrideMapper;
+  classStudentMapper?: ClassStudentMapper;
   substitutionTicketMapper?: SubstitutionTicketMapper;
   teacherLeaveRequestMapper?: TeacherLeaveRequestMapper;
   teacherLeaveSlotMapper?: TeacherLeaveSlotMapper;
@@ -98,6 +127,9 @@ export class SubstitutionService {
   private readonly db?: DatabaseService;
   private readonly timeslotMapper: TimeslotMapper;
   private readonly occupancyMapper: TeacherSlotOccupancyMapper;
+  private readonly teacherWeeklyTemplateMapper?: TeacherWeeklyTemplateMapper;
+  private readonly slotOverrideMapper?: SlotOverrideMapper;
+  private readonly classStudentMapper: ClassStudentMapper;
   private readonly substitutionTicketMapper: SubstitutionTicketMapper;
   private readonly teacherLeaveRequestMapper: TeacherLeaveRequestMapper;
   private readonly teacherLeaveSlotMapper: TeacherLeaveSlotMapper;
@@ -117,6 +149,9 @@ export class SubstitutionService {
     this.db = deps.db;
     this.timeslotMapper = deps.timeslotMapper ?? new TimeslotMapper(this.db);
     this.occupancyMapper = deps.occupancyMapper ?? new TeacherSlotOccupancyMapper(this.db);
+    this.teacherWeeklyTemplateMapper = deps.teacherWeeklyTemplateMapper;
+    this.slotOverrideMapper = deps.slotOverrideMapper;
+    this.classStudentMapper = deps.classStudentMapper ?? new ClassStudentMapper(this.db);
     this.substitutionTicketMapper =
       deps.substitutionTicketMapper ?? new SubstitutionTicketMapper(this.db);
     this.teacherLeaveRequestMapper =
@@ -274,7 +309,7 @@ export class SubstitutionService {
   }
 
   /**
-   * Ranks available substitute teachers:
+   * Ranks available substitute teachers and returns unavailable candidates with reason codes:
    * taught before -> tier delta (0, -1, +1, other) -> weekly load ASC.
    */
   async findCandidateTeachers(
@@ -282,6 +317,7 @@ export class SubstitutionService {
     actor: AttendanceActorContext
   ): Promise<{
     candidates: CandidateTeacherRankedItem[];
+    unavailableCandidates: UnavailableCandidateTeacherItem[];
     requiresHighTierWarning: boolean;
   }> {
     if (!this.candidateTeacherPoolPort) {
@@ -351,22 +387,131 @@ export class SubstitutionService {
       }
 
       const keywordLower = params.keyword?.trim().toLowerCase() ?? '';
-      const eligiblePool = activeTeachers.filter((t) => {
-        if (t.status !== 'ACTIVE') return false;
-        if (excludedTeacherIds.has(t.teacherId)) return false;
-        if (t.resignationDate && lessonDate >= t.resignationDate) return false;
-        if (keywordLower && !t.displayName.toLowerCase().includes(keywordLower)) return false;
-        return true;
+      const keywordMatchedTeachers = keywordLower
+        ? activeTeachers.filter((t) => t.displayName.toLowerCase().includes(keywordLower))
+        : activeTeachers;
+
+      const unavailableCandidates: UnavailableCandidateTeacherItem[] = [];
+      const toUnavailable = (
+        t: (typeof activeTeachers)[number],
+        disabledReasonCode: CandidateDisabledReasonCode,
+        conflictSlots: string[] = []
+      ): UnavailableCandidateTeacherItem => ({
+        teacherId: t.teacherId,
+        teacherName: t.displayName,
+        displayName: t.displayName,
+        tierCode: t.currentPriceTierId,
+        priceTierPoints: t.currentPricePoints,
+        selectable: false,
+        disabledReasonCode,
+        conflictSlots,
       });
+
+      // Layer 1: active status, resignation date, and excluded (original/current) teachers
+      const layer1Teachers: typeof activeTeachers = [];
+      for (const t of keywordMatchedTeachers) {
+        if (excludedTeacherIds.has(t.teacherId)) {
+          unavailableCandidates.push(toUnavailable(t, 'EXCLUDED'));
+          continue;
+        }
+        if (t.status !== 'ACTIVE' || (t.resignationDate && lessonDate >= t.resignationDate)) {
+          unavailableCandidates.push(toUnavailable(t, 'RESIGNED'));
+          continue;
+        }
+        layer1Teachers.push(t);
+      }
 
       const slots = this.expandSlotRefsForTimeslots(timeslots);
 
-      const busyIds = await this.occupancyMapper.findBusyTeacherIdsInSlots(
-        eligiblePool.map((t) => t.teacherId),
-        slots,
-        client
-      );
-      const freeTeachers = eligiblePool.filter((t) => !busyIds.has(t.teacherId));
+      // Layer 2: weekly template + slot_overrides joint availability check
+      const layer1Ids = layer1Teachers.map((t) => t.teacherId);
+      const weeklyTemplates =
+        this.teacherWeeklyTemplateMapper && layer1Ids.length > 0
+          ? await this.teacherWeeklyTemplateMapper.findAllByTeacherIds(layer1Ids, client)
+          : null;
+
+      const overrideMap = new Map<string, SlotOverrideRecord>();
+      if (this.slotOverrideMapper && layer1Ids.length > 0 && slots.length > 0) {
+        const distinctDates = Array.from(new Set(slots.map((s) => s.lessonDate)));
+        const overrideBatches = await Promise.all(
+          distinctDates.map((d) =>
+            this.slotOverrideMapper!.findByDateForTeachers(d, layer1Ids, client)
+          )
+        );
+        for (const batch of overrideBatches) {
+          for (const ov of batch) {
+            overrideMap.set(`${ov.teacherId}|${ov.lessonDate}|${ov.slotStartAt}`, ov);
+          }
+        }
+      }
+
+      const layer2Teachers: typeof activeTeachers = [];
+      for (const t of layer1Teachers) {
+        const leaveOrLockedSlots: string[] = [];
+        const restSlots: string[] = [];
+        const teacherTemplate = weeklyTemplates?.get(t.teacherId);
+
+        for (const slot of slots) {
+          const ov = overrideMap.get(`${t.teacherId}|${slot.lessonDate}|${slot.slotStartAt}`);
+          if (
+            ov?.overrideType === 'LEAVE_UNAVAILABLE' ||
+            ov?.overrideType === 'LOCKED_UNAVAILABLE'
+          ) {
+            if (!leaveOrLockedSlots.includes(slot.slotStartAt)) {
+              leaveOrLockedSlots.push(slot.slotStartAt);
+            }
+            continue;
+          }
+          if (ov?.overrideType === 'TEMP_OPEN') {
+            continue;
+          }
+          if (weeklyTemplates) {
+            const weekdayKey = String(TimeSlotClock.getWeekdayIso(slot.lessonDate)) as WeeklyDayKey;
+            const daySlots = teacherTemplate?.[weekdayKey] ?? [];
+            if (!daySlots.includes(slot.slotStartAt) && !restSlots.includes(slot.slotStartAt)) {
+              restSlots.push(slot.slotStartAt);
+            }
+          }
+        }
+
+        if (leaveOrLockedSlots.length > 0) {
+          unavailableCandidates.push(toUnavailable(t, 'LEAVE_OR_LOCKED', leaveOrLockedSlots));
+          continue;
+        }
+        if (restSlots.length > 0) {
+          unavailableCandidates.push(toUnavailable(t, 'REST_SLOT', restSlots));
+          continue;
+        }
+        layer2Teachers.push(t);
+      }
+
+      // Layer 3: real-time slot occupancy check
+      let busySlotsByTeacher = new Map<string, string[]>();
+      let busyIds = new Set<string>();
+      if (layer2Teachers.length > 0) {
+        const layer2Ids = layer2Teachers.map((t) => t.teacherId);
+        if (typeof this.occupancyMapper.findBusySlotsByTeacherIds === 'function') {
+          busySlotsByTeacher = await this.occupancyMapper.findBusySlotsByTeacherIds(
+            layer2Ids,
+            slots,
+            client
+          );
+          busyIds = new Set(busySlotsByTeacher.keys());
+        } else {
+          busyIds = await this.occupancyMapper.findBusyTeacherIdsInSlots(layer2Ids, slots, client);
+        }
+      }
+
+      const freeTeachers: typeof activeTeachers = [];
+      for (const t of layer2Teachers) {
+        if (busyIds.has(t.teacherId)) {
+          unavailableCandidates.push(
+            toUnavailable(t, 'SLOT_CONFLICT', busySlotsByTeacher.get(t.teacherId) ?? [])
+          );
+          continue;
+        }
+        freeTeachers.push(t);
+      }
 
       const effectivePointsMap = new Map<string, number | null>();
       for (const t of freeTeachers) {
@@ -447,6 +592,7 @@ export class SubstitutionService {
 
       return {
         candidates: ranked,
+        unavailableCandidates,
         requiresHighTierWarning: ranked.some((c) => c.isCrossHighTier),
       };
     });
@@ -1154,6 +1300,7 @@ export class SubstitutionService {
       return {
         ticketId: ticket.id,
         timeslotId: ts.id,
+        previousSubTeacherId: ticket.substituteTeacherId ?? null,
         resultingTicketStatus: stillOnLeave
           ? ('PENDING_ASSIGN' as const)
           : ('CANCELLED' as const),
@@ -1170,6 +1317,12 @@ export class SubstitutionService {
         timeslotIds: [txResult.timeslotId],
         isCrossGroupRescue: txResult.isCrossGroupRescue,
         origOwnerMonitorId: txResult.ownerMonitorId,
+        payload: {
+          ticketId: txResult.ticketId,
+          previousSubTeacherId: txResult.previousSubTeacherId,
+          resultingTicketStatus: txResult.resultingTicketStatus,
+          reason: input.reason,
+        },
       });
     }
 
@@ -1178,6 +1331,220 @@ export class SubstitutionService {
       timeslotId: txResult.timeslotId,
       resultingTicketStatus: txResult.resultingTicketStatus,
       resultingLeaveState: txResult.resultingLeaveState,
+    };
+  }
+
+  /**
+   * Atomically pauses 1-8 scheduled GROUP timeslots back to the unscheduled pool (`GROUP_PAUSE`),
+   * releases teacher occupancies, cancels active substitution tickets, logs operation records,
+   * and emits an after-commit attendance notification event.
+   */
+  async pauseGroupTimeslots(
+    rawInput: GroupPauseInput,
+    actor: AttendanceActorContext
+  ): Promise<{
+    pausedCount: number;
+    classId: string;
+    operationRecordId: string;
+  }> {
+    const input = GroupPauseSchema.parse(rawInput);
+    const uniqueIds = Array.from(new Set(input.timeslotIds)).sort();
+    const now = this.now();
+
+    if (actor.role !== 'MONITOR' && actor.role !== 'ADMIN') {
+      throw new ApiError(
+        'Only monitors or administrators can pause group timeslots',
+        403,
+        'FORBIDDEN'
+      );
+    }
+
+    const txResult = await this.runTx(async (client) => {
+      const timeslots = await this.timeslotMapper.findByIdsForUpdate(uniqueIds, client);
+      if (timeslots.length !== uniqueIds.length) {
+        throw new ApiError('One or more timeslots were not found', 404, 'TIMESLOT_NOT_FOUND');
+      }
+
+      const firstTs = timeslots[0];
+      if (firstTs.slotKind !== 'GROUP' || !firstTs.classId) {
+        throw new ApiError(
+          'Only group class timeslots can be paused to pool',
+          409,
+          'INVALID_TIMESLOT_STATE'
+        );
+      }
+      const classId = firstTs.classId;
+
+      for (const ts of timeslots) {
+        if (ts.slotKind !== 'GROUP' || ts.classId !== classId) {
+          throw new ApiError(
+            'All timeslots must belong to the same group class',
+            400,
+            'INVALID_GROUP_TIMESLOT_BATCH'
+          );
+        }
+        if (ts.status !== 'SCHEDULED' || !ts.lessonStartAt || !ts.lessonDate || !ts.slotStartAt) {
+          throw new ApiError(
+            'Only scheduled group timeslots can be paused',
+            409,
+            'INVALID_TIMESLOT_STATE'
+          );
+        }
+        if (ts.lessonStartAt.getTime() <= now.getTime()) {
+          throw new ApiError(
+            'Cannot pause group timeslots that have already started',
+            409,
+            'LESSON_ALREADY_STARTED'
+          );
+        }
+      }
+
+      const ownerMonitorId = await this.resolveOwnerMonitorId(firstTs, client);
+      const guard = CrossMonitorRescueGuard.evaluate({
+        actor,
+        action: 'GROUP_PAUSE',
+        ownerMonitorProfileId: ownerMonitorId,
+        timeslots,
+        now,
+      });
+
+      const lessonDate = firstTs.lessonDate!;
+      const slotStarts = timeslots.map((ts) => ts.slotStartAt!);
+      const originalTeacherId = firstTs.originalTeacherId;
+      const isUnder3h = timeslots.some((ts) => computeHoursBeforeStart(ts.lessonStartAt!, now) < 3);
+
+      const activeMembers = await this.classStudentMapper.listByClassId(
+        classId,
+        ['ACTIVE'],
+        client
+      );
+      const affectedStudentProfileIds = activeMembers.map((m) => m.studentProfileId);
+
+      for (const ts of timeslots) {
+        await this.occupancyMapper.deleteByTimeslotId(ts.id, client);
+
+        const unscheduled = await this.timeslotMapper.unscheduleToPool(ts.id, client);
+        if (!unscheduled) {
+          throw new ApiError(
+            'Timeslot is not in a valid scheduled state',
+            409,
+            'INVALID_TIMESLOT_STATE'
+          );
+        }
+
+        const activeTicket =
+          await this.substitutionTicketMapper.findActiveByTimeslotIdForUpdate(ts.id, client);
+        if (activeTicket) {
+          await this.substitutionTicketMapper.markCancelled(
+            {
+              id: activeTicket.id,
+              cancelCode: 'RETURNED_OR_MOVED',
+              cancelReason: input.reason,
+              handledBy: actor.accountId,
+              handledByName: actor.accountName ?? actor.accountId,
+            },
+            client
+          );
+          await this.entityStateLogMapper.append(
+            {
+              entityType: 'SUBSTITUTION_TICKET',
+              entityId: activeTicket.id,
+              fromStatus: activeTicket.status,
+              toStatus: 'CANCELLED',
+              actorAccountId: actor.accountId,
+              reason: input.reason,
+              contextJson: { timeslotId: ts.id, actionType: 'GROUP_PAUSE' },
+            },
+            client
+          );
+        }
+
+        await this.releaseLeaveLocksForTimeslots([ts.id], client);
+
+        await this.entityStateLogMapper.append(
+          {
+            entityType: 'TIMESLOT',
+            entityId: ts.id,
+            fromStatus: 'SCHEDULED',
+            toStatus: 'UNSCHEDULED',
+            actorAccountId: actor.accountId,
+            reason: input.reason,
+            contextJson: { classId, actionType: 'GROUP_PAUSE' },
+          },
+          client
+        );
+      }
+
+      const op = await this.operationRecordMapper.append(
+        {
+          operatorId: actor.accountId,
+          operatorName: actor.accountName ?? actor.accountId,
+          operatorRole: actor.role,
+          actionType: 'GROUP_PAUSE',
+          targetSummary: `Class ${classId} x${timeslots.length}`,
+          detailSummary: `Paused ${timeslots.length} group timeslot(s) back to pool`,
+          responsibleTeacherId: originalTeacherId,
+          isUnder3h,
+          isCrossGroupRescue: guard.isCrossGroupRescue,
+          reason: input.reason,
+          contextJson: {
+            classId,
+            timeslotIds: uniqueIds,
+            lessonDate,
+            slotStarts,
+            affectedStudentProfileIds,
+          },
+        },
+        client
+      );
+
+      return {
+        pausedCount: uniqueIds.length,
+        classId,
+        lessonDate,
+        slotStarts,
+        lessonStartAtMs: firstTs.lessonStartAt!.getTime(),
+        originalTeacherId,
+        affectedStudentProfileIds,
+        operationRecordId: op.id,
+        isCrossGroupRescue: guard.isCrossGroupRescue,
+        ownerMonitorId,
+      };
+    });
+
+    if (this.notificationPort) {
+      await this.notificationPort.dispatchAfterCommit({
+        eventType: 'GROUP_PAUSE',
+        actorAccountId: actor.accountId,
+        timeslotIds: uniqueIds,
+        isCrossGroupRescue: txResult.isCrossGroupRescue,
+        origOwnerMonitorId: txResult.ownerMonitorId,
+        payload: {
+          classId: txResult.classId,
+          timeslotIds: uniqueIds,
+          lessonDate: txResult.lessonDate,
+          slotStarts: txResult.slotStarts,
+          lessonStartAtMs: txResult.lessonStartAtMs,
+          originalTeacherId: txResult.originalTeacherId,
+          previousTeacherId: txResult.originalTeacherId,
+          affectedStudentProfileIds: txResult.affectedStudentProfileIds,
+          reason: input.reason,
+          actorAccountId: actor.accountId,
+        },
+      });
+    }
+
+    for (const tsId of uniqueIds) {
+      await bestEffortCancelDelayedTask(
+        this.taskDelaySchedulerPort,
+        buildLeaveExpireIdempotencyKey(tsId)
+      );
+    }
+
+    return {
+      pausedCount: txResult.pausedCount,
+      classId: txResult.classId,
+      operationRecordId: txResult.operationRecordId,
     };
   }
 

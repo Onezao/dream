@@ -63,6 +63,25 @@ export interface TeacherLeaveHandoffTarget {
   slotStarts: string[];
 }
 
+export type TeacherLeaveDaySlotStatus = 'AVAILABLE' | 'BOOKED' | 'LEAVE' | 'LOCKED' | 'REST';
+
+export interface TeacherLeaveDaySlotItem {
+  slotStartAt: string;
+  slotEndAt: string;
+  status: TeacherLeaveDaySlotStatus;
+  targetSummary?: string;
+}
+
+export interface TeacherLeaveHandoffContextResponse {
+  targets: TeacherLeaveHandoffTarget[];
+  daySlots: TeacherLeaveDaySlotItem[];
+}
+
+export interface StudentRecentChangeStatsResponse {
+  leaveCount30d: number;
+  under3hCount30d: number;
+}
+
 export interface TeacherLeavePayload {
   teacherId: string;
   lessonDate: string;
@@ -163,7 +182,7 @@ export interface AttendanceAnomalyItem {
   createdAt: string;
 }
 
-export type TeacherHistoryFulfillmentType = 'NORMAL' | 'SUB_COVER' | 'SUBBED';
+export type TeacherHistoryFulfillmentType = 'NORMAL' | 'SUB_COVER' | 'SUBBED' | 'EXCEPTION';
 
 export type TeachingHistoryBadgeState =
   | 'PENDING_REPORT'
@@ -188,7 +207,9 @@ export interface TeachingHistoryGroupedCard {
   primaryTimeslotId: string;
   slotKind: 'ONE_ON_ONE' | 'GROUP';
   studentProfileId: string | null;
+  studentEnglishName: string | null;
   classId: string | null;
+  className: string | null;
   fulfillmentType: TeacherHistoryFulfillmentType;
   status: string;
   isEditable: boolean;
@@ -206,6 +227,8 @@ export interface TeachingHistoryResponse {
     normalCount: number;
     subCoverCount: number;
     subbedCount: number;
+    exceptionCount: number;
+    billableCount: number;
   };
 }
 
@@ -248,12 +271,20 @@ export async function submitTeacherLeave(
 export async function getTeacherLeaveHandoffContext(params: {
   teacherId: string;
   lessonDate: string;
-}): Promise<{ targets: TeacherLeaveHandoffTarget[] }> {
+}): Promise<TeacherLeaveHandoffContextResponse> {
   const sp = new URLSearchParams();
   sp.set('teacherId', params.teacherId);
   sp.set('lessonDate', params.lessonDate);
-  return request<{ targets: TeacherLeaveHandoffTarget[] }>(
+  return request<TeacherLeaveHandoffContextResponse>(
     `/api/dream/v1/attendance/teacher-leave/handoff-context?${sp.toString()}`
+  );
+}
+
+export async function getStudentRecentChangeStats(
+  studentProfileId: string
+): Promise<StudentRecentChangeStatsResponse> {
+  return request<StudentRecentChangeStatsResponse>(
+    `/api/dream/v1/attendance/students/${encodeURIComponent(studentProfileId)}/recent-change-stats`
   );
 }
 
@@ -351,6 +382,7 @@ export async function updateTeacherHistoryNotes(
     studentNote?: string;
     processNote?: string;
     coursewareLevelId?: string;
+    confirmMatchedWords?: string[];
   }
 ): Promise<{ timeslotId: string; updated: boolean }> {
   return request<{ timeslotId: string; updated: boolean }>(

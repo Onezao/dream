@@ -20,6 +20,10 @@ import {
   type CreateTeacherSlotOccupancyDbInput,
   TeacherSlotOccupancyMapper,
 } from '../../db/TeacherSlotOccupancyMapper.js';
+import {
+  TeacherWeeklyTemplateMapper,
+  type WeeklyDayKey,
+} from '../../db/TeacherWeeklyTemplateMapper.js';
 import { TimeslotMapper } from '../../db/TimeslotMapper.js';
 import type { TimeslotRecord } from '../orders/orders.types.js';
 import {
@@ -50,6 +54,9 @@ import {
   type SameTeacherMoveInput,
   SameTeacherMoveSchema,
   type StudentOwnershipQueryPort,
+  type StudentRecentChangeStats,
+  type TeacherLeaveDaySlotItem,
+  type TeacherLeaveDaySlotStatus,
   type TeacherLeaveInput,
   TeacherLeaveSchema,
   type TeacherNotesPort,
@@ -76,6 +83,7 @@ export interface LeaveAndRescheduleServiceDeps {
   classStudentMapper?: ClassStudentMapper;
   studentProfileMapper?: StudentProfileMapper;
   slotOverrideMapper?: SlotOverrideMapper;
+  teacherWeeklyTemplateMapper?: TeacherWeeklyTemplateMapper;
   slotOverridePort?: SlotOverridePort;
   teacherOwnershipPort?: TeacherOwnershipQueryPort;
   classOwnershipPort?: ClassOwnershipQueryPort;
@@ -104,6 +112,7 @@ export class LeaveAndRescheduleService {
   private readonly classStudentMapper: ClassStudentMapper;
   private readonly studentProfileMapper: StudentProfileMapper;
   private readonly slotOverrideMapper: SlotOverrideMapper;
+  private readonly teacherWeeklyTemplateMapper: TeacherWeeklyTemplateMapper;
   private readonly slotOverridePort?: SlotOverridePort;
   private readonly teacherOwnershipPort?: TeacherOwnershipQueryPort;
   private readonly classOwnershipPort?: ClassOwnershipQueryPort;
@@ -132,6 +141,8 @@ export class LeaveAndRescheduleService {
     this.classStudentMapper = deps.classStudentMapper ?? new ClassStudentMapper(this.db);
     this.studentProfileMapper = deps.studentProfileMapper ?? new StudentProfileMapper(this.db);
     this.slotOverrideMapper = deps.slotOverrideMapper ?? new SlotOverrideMapper(this.db);
+    this.teacherWeeklyTemplateMapper =
+      deps.teacherWeeklyTemplateMapper ?? new TeacherWeeklyTemplateMapper(this.db);
     this.slotOverridePort = deps.slotOverridePort;
     this.teacherOwnershipPort = deps.teacherOwnershipPort;
     this.classOwnershipPort = deps.classOwnershipPort;
@@ -450,14 +461,16 @@ export class LeaveAndRescheduleService {
     reason: string,
     actor: AttendanceActorContext,
     client: PoolClient
-  ): Promise<void> {
+  ): Promise<string | null> {
     const activeTicket = await this.substitutionTicketMapper.findActiveByTimeslotIdForUpdate(
       timeslotId,
       client
     );
     if (!activeTicket) {
-      return;
+      return null;
     }
+    const revokedSubTeacherId =
+      activeTicket.status === 'ASSIGNED' ? (activeTicket.substituteTeacherId ?? null) : null;
     await this.substitutionTicketMapper.markCancelled(
       {
         id: activeTicket.id,
@@ -468,6 +481,7 @@ export class LeaveAndRescheduleService {
       },
       client
     );
+    return revokedSubTeacherId;
   }
 
   private async insertPrimaryOccupanciesOrThrow(
@@ -605,6 +619,7 @@ export class LeaveAndRescheduleService {
     operationRecordId: string;
     isCrossGroupRescue: boolean;
     ownerMonitorId: string | null;
+    revokedSubTeacherIds: string[];
   }> {
     if (ts.status !== 'SCHEDULED' || !ts.lessonStartAt || !ts.originalTeacherId || !ts.classId) {
       throw new ApiError('Only scheduled group timeslots can be moved', 409, 'INVALID_TIMESLOT_STATE');
@@ -654,7 +669,7 @@ export class LeaveAndRescheduleService {
     await this.assertTeacherTargetSlotsAvailable(teacherId, targetSlotRefs, [ts.id], client);
 
     const reason = input.reason?.trim() || 'Same-teacher group reschedule';
-    await this.cancelActiveTicketOnMove(ts.id, reason, actor, client);
+    const revokedSubTeacherId = await this.cancelActiveTicketOnMove(ts.id, reason, actor, client);
 
     await this.insertPrimaryOccupanciesOrThrow(
       [
@@ -739,6 +754,7 @@ export class LeaveAndRescheduleService {
       operationRecordId: op.id,
       isCrossGroupRescue,
       ownerMonitorId,
+      revokedSubTeacherIds: revokedSubTeacherId ? [revokedSubTeacherId] : [],
     };
   }
 
@@ -846,6 +862,7 @@ export class LeaveAndRescheduleService {
       const reason = input.reason?.trim() || 'Same-teacher reschedule';
       const weekStartDate = getNaturalMondayUtc8(now);
       let hasUnder3h = false;
+      const revokedSubTeacherIdSet = new Set<string>();
 
       for (let i = 0; i < timeslots.length; i += 1) {
         const ts = timeslots[i];
@@ -855,7 +872,10 @@ export class LeaveAndRescheduleService {
           hasUnder3h = true;
         }
 
-        await this.cancelActiveTicketOnMove(ts.id, reason, actor, client);
+        const revokedSubTeacherId = await this.cancelActiveTicketOnMove(ts.id, reason, actor, client);
+        if (revokedSubTeacherId) {
+          revokedSubTeacherIdSet.add(revokedSubTeacherId);
+        }
         await this.insertPrimaryOccupanciesOrThrow(
           [
             {
@@ -945,6 +965,7 @@ export class LeaveAndRescheduleService {
         operationRecordId: op.id,
         isCrossGroupRescue,
         ownerMonitorId,
+        revokedSubTeacherIds: Array.from(revokedSubTeacherIdSet),
       };
     });
 
@@ -955,6 +976,10 @@ export class LeaveAndRescheduleService {
         timeslotIds: txResult.movedTimeslotIds,
         isCrossGroupRescue: txResult.isCrossGroupRescue,
         origOwnerMonitorId: txResult.ownerMonitorId,
+        payload:
+          txResult.revokedSubTeacherIds.length > 0
+            ? { revokedSubTeacherIds: txResult.revokedSubTeacherIds }
+            : undefined,
       });
     }
 
@@ -1088,6 +1113,7 @@ export class LeaveAndRescheduleService {
 
       return {
         timeslotId: ts.id,
+        previousStudentProfileId: currentStudentId ?? null,
         actualStudentProfileId: input.targetStudentProfileId,
         isCrossFamily,
         operationRecordId: op.id,
@@ -1102,6 +1128,7 @@ export class LeaveAndRescheduleService {
         timeslotIds: [txResult.timeslotId],
         origOwnerMonitorId: txResult.ownerMonitorId,
         payload: {
+          previousStudentProfileId: txResult.previousStudentProfileId,
           actualStudentProfileId: txResult.actualStudentProfileId,
           isCrossFamily: txResult.isCrossFamily,
         },
@@ -1387,7 +1414,7 @@ export class LeaveAndRescheduleService {
 
   /**
    * Returns the deduplicated affected students/classes for a teacher's scheduled lessons on a date,
-   * grouped by target with ascending slot starts, for the leave handoff notes form.
+   * grouped by target with ascending slot starts, along with the full teaching day slot grid.
    */
   async getTeacherLeaveHandoffContext(
     params: { teacherId: string; lessonDate: string },
@@ -1399,6 +1426,7 @@ export class LeaveAndRescheduleService {
       displayName: string;
       slotStarts: string[];
     }>;
+    daySlots: TeacherLeaveDaySlotItem[];
   }> {
     if (actor.role === 'TEACHER') {
       if (actor.teacherProfileId !== params.teacherId) {
@@ -1416,11 +1444,19 @@ export class LeaveAndRescheduleService {
       );
     }
 
-    const lessons = await this.timeslotMapper.findTeacherLessonsInRange(
-      params.teacherId,
-      params.lessonDate,
-      params.lessonDate
-    );
+    const [lessons, weeklyTemplate, overrides] = await Promise.all([
+      this.timeslotMapper.findTeacherLessonsInRange(
+        params.teacherId,
+        params.lessonDate,
+        params.lessonDate
+      ),
+      this.teacherWeeklyTemplateMapper.findByTeacherId(params.teacherId),
+      this.slotOverrideMapper.findByTeacherInRange(
+        params.teacherId,
+        params.lessonDate,
+        params.lessonDate
+      ),
+    ]);
     const matched = lessons.filter(
       (ts) => ts.status === 'SCHEDULED' && ts.currentTeacherId === params.teacherId
     );
@@ -1467,8 +1503,9 @@ export class LeaveAndRescheduleService {
       displayName: string;
       slotStarts: string[];
     }> = [];
+    const targetNameByKey = new Map<string, string>();
 
-    for (const entry of grouped.values()) {
+    for (const [key, entry] of grouped.entries()) {
       let displayName: string;
       if (entry.targetType === 'STUDENT') {
         const student = await this.studentProfileMapper.findById(entry.targetId);
@@ -1484,6 +1521,7 @@ export class LeaveAndRescheduleService {
         displayName = cls.shortName;
       }
 
+      targetNameByKey.set(key, displayName);
       targets.push({
         targetType: entry.targetType,
         targetId: entry.targetId,
@@ -1492,7 +1530,103 @@ export class LeaveAndRescheduleService {
       });
     }
 
-    return { targets };
+    const bookedBySlot = new Map<string, TimeslotRecord>();
+    for (const ts of matched) {
+      if (ts.slotStartAt) {
+        bookedBySlot.set(ts.slotStartAt, ts);
+        if (ts.slotKind === 'GROUP') {
+          const secondSlotIndex = TimeSlotClock.hmToSlotIndex(ts.slotStartAt) + 1;
+          if (secondSlotIndex < 48) {
+            bookedBySlot.set(TimeSlotClock.slotIndexToHm(secondSlotIndex), ts);
+          }
+        }
+      }
+    }
+
+    const overrideBySlot = new Map(overrides.map((ov) => [ov.slotStartAt, ov]));
+    const weekdayKey = String(TimeSlotClock.getWeekdayIso(params.lessonDate)) as WeeklyDayKey;
+    const templateSlots = new Set<string>(weeklyTemplate?.slotsByDay[weekdayKey] ?? []);
+
+    const daySlots: TeacherLeaveDaySlotItem[] = [];
+    // Standard teaching day grid: 06:00 (slot 12) .. 23:30 (slot 47)
+    for (let idx = 12; idx <= 47; idx += 1) {
+      const slotStartAt = TimeSlotClock.slotIndexToHm(idx);
+      const slotEndAt = TimeSlotClock.slotIndexToHm(idx + 1);
+      const override = overrideBySlot.get(slotStartAt);
+      const bookedTs = bookedBySlot.get(slotStartAt);
+
+      let targetSummary: string | undefined;
+      if (bookedTs) {
+        if (bookedTs.slotKind === 'GROUP' && bookedTs.classId) {
+          targetSummary = targetNameByKey.get(`CLASS:${bookedTs.classId}`);
+        } else {
+          const sid = bookedTs.actualStudentProfileId ?? bookedTs.studentProfileId;
+          if (sid) {
+            targetSummary = targetNameByKey.get(`STUDENT:${sid}`);
+          }
+        }
+      }
+
+      let status: TeacherLeaveDaySlotStatus;
+      if (override?.overrideType === 'LEAVE_UNAVAILABLE') {
+        status = 'LEAVE';
+      } else if (override?.overrideType === 'LOCKED_UNAVAILABLE') {
+        status = 'LOCKED';
+      } else if (bookedTs) {
+        status =
+          bookedTs.leaveState && bookedTs.leaveState !== 'NONE' ? 'LEAVE' : 'BOOKED';
+      } else if (override?.overrideType === 'TEMP_OPEN' || templateSlots.has(slotStartAt)) {
+        status = 'AVAILABLE';
+      } else {
+        status = 'REST';
+      }
+
+      daySlots.push(
+        targetSummary !== undefined
+          ? { slotStartAt, slotEndAt, status, targetSummary }
+          : { slotStartAt, slotEndAt, status }
+      );
+    }
+
+    return { targets, daySlots };
+  }
+
+  /**
+   * Returns 30-day student-side leave and <3h reschedule/change counts for monitor/admin decision support.
+   */
+  async getStudentRecentChangeStats(
+    studentProfileId: string,
+    actor: AttendanceActorContext
+  ): Promise<StudentRecentChangeStats> {
+    if (actor.role !== 'MONITOR' && actor.role !== 'ADMIN') {
+      throw new ApiError(
+        'Only monitors and admins can view student recent change stats',
+        403,
+        'FORBIDDEN'
+      );
+    }
+
+    if (actor.role === 'MONITOR') {
+      if (!actor.monitorProfileId) {
+        throw new ApiError('Monitor profile is required', 403, 'FORBIDDEN');
+      }
+      if (this.studentOwnershipPort) {
+        const ownership = await this.studentOwnershipPort.getStudentOwnership(studentProfileId);
+        if (ownership.monitorProfileId !== actor.monitorProfileId) {
+          throw new ApiError(
+            'Monitors can only view stats for their own students',
+            403,
+            'FORBIDDEN'
+          );
+        }
+      }
+    }
+
+    const sinceDate = new Date(this.now().getTime() - 30 * 86_400_000);
+    return this.operationRecordMapper.countStudentRecentLeaveAndUnder3hChanges(
+      studentProfileId,
+      sinceDate
+    );
   }
 
   /**

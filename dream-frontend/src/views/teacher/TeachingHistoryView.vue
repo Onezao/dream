@@ -42,6 +42,8 @@ const summaryStats = ref({
   normalCount: 0,
   subCoverCount: 0,
   subbedCount: 0,
+  exceptionCount: 0,
+  billableCount: 0,
 });
 
 const monthSheetVisible = ref(false);
@@ -54,6 +56,8 @@ const studentNoteDraft = ref('');
 const processNoteDraft = ref('');
 const modalError = ref('');
 const savingNotes = ref(false);
+const privacyConfirmVisible = ref(false);
+const privacyMatchedWords = ref<string[]>([]);
 
 const quickRangeOptions = computed(() => [
   { value: 'THIS_WEEK', label: t('m3b.teachingHistoryRangeThisWeek') },
@@ -82,31 +86,25 @@ const recent12Months = computed(() => {
 });
 
 const studentOptions = computed<DreamSelectOption[]>(() => {
-  const seen: string[] = [];
+  const nameById = new Map<string, string | null>();
   for (const card of cards.value) {
-    if (card.studentProfileId && !seen.includes(card.studentProfileId)) {
-      seen.push(card.studentProfileId);
+    if (card.studentProfileId && !nameById.has(card.studentProfileId)) {
+      nameById.set(card.studentProfileId, card.studentEnglishName ?? null);
+    } else if (card.studentProfileId && !nameById.get(card.studentProfileId) && card.studentEnglishName) {
+      nameById.set(card.studentProfileId, card.studentEnglishName);
     }
   }
+  const entries = Array.from(nameById.entries());
   return [
     { value: '', label: t('m3b.teachingHistoryAllStudents') },
-    ...seen.map((id, idx) => ({
+    ...entries.map(([id, englishName], idx) => ({
       value: id,
-      label: `${t('m3b.teachingHistoryStudentFallback')} #${idx + 1}`,
+      label: englishName || `${t('m3b.teachingHistoryStudentFallback')} #${idx + 1}`,
     })),
   ];
 });
 
-const exceptionCount = computed(
-  () => cards.value.filter((c) => c.status !== 'COMPLETED').length
-);
-
-const displayedCards = computed(() => {
-  if (fulfillmentFilter.value === 'EXCEPTION') {
-    return cards.value.filter((c) => c.status !== 'COMPLETED');
-  }
-  return cards.value;
-});
+const displayedCards = computed(() => cards.value);
 
 const BADGE_VARIANT_CLASS: Record<TeachingHistoryBadgeVariant, string> = {
   emerald: 'border-emerald-200 bg-emerald-50 text-emerald-700',
@@ -161,7 +159,7 @@ async function fetchHistory(reset = true): Promise<void> {
       range: activeRangeParam.value,
       studentProfileId: studentFilter.value || undefined,
       fulfillmentType:
-        fulfillmentFilter.value === 'ALL' || fulfillmentFilter.value === 'EXCEPTION'
+        fulfillmentFilter.value === 'ALL'
           ? undefined
           : (fulfillmentFilter.value as TeacherHistoryFulfillmentType),
       offset,
@@ -198,10 +196,12 @@ function openNotesSheet(card: TeachingHistoryGroupedCard): void {
   studentNoteDraft.value = card.studentNote ?? '';
   processNoteDraft.value = card.processNote ?? '';
   modalError.value = '';
+  privacyConfirmVisible.value = false;
+  privacyMatchedWords.value = [];
   notesSheetVisible.value = true;
 }
 
-async function handleSaveNotes(): Promise<void> {
+async function handleSaveNotes(confirmMatchedWords?: string[]): Promise<void> {
   if (!editingCard.value || !editingCard.value.isEditable) return;
   savingNotes.value = true;
   modalError.value = '';
@@ -211,10 +211,29 @@ async function handleSaveNotes(): Promise<void> {
         ? { studentNote: studentNoteDraft.value }
         : {}),
       processNote: processNoteDraft.value,
+      ...(confirmMatchedWords && confirmMatchedWords.length > 0
+        ? { confirmMatchedWords }
+        : {}),
     });
+    privacyConfirmVisible.value = false;
+    privacyMatchedWords.value = [];
     notesSheetVisible.value = false;
     await fetchHistory(true);
   } catch (err: unknown) {
+    const errData = (err as { response?: { data?: Record<string, unknown> } })?.response?.data;
+    const errCode = typeof errData?.code === 'string' ? errData.code : '';
+    const details =
+      errData?.details && typeof errData.details === 'object'
+        ? (errData.details as Record<string, unknown>)
+        : errData;
+    const words = Array.isArray(details?.matchedWords)
+      ? details.matchedWords.filter((w): w is string => typeof w === 'string')
+      : [];
+    if (errCode === 'PROCESS_NOTE_PRIVACY_CONFIRM_REQUIRED' && words.length > 0) {
+      privacyMatchedWords.value = words;
+      privacyConfirmVisible.value = true;
+      return;
+    }
     modalError.value = parseApiFormError(err).summary;
   } finally {
     savingNotes.value = false;
@@ -256,7 +275,7 @@ onMounted(() => {
             <span class="text-[11px] font-semibold">{{ t('m3b.teachingHistoryStatsNormal') }}</span>
           </div>
           <div class="mt-0.5 flex items-baseline justify-center gap-1">
-            <span class="text-[20px] font-bold text-emerald-900">{{ summaryStats.normalCount }}</span>
+            <span class="text-[20px] font-bold text-emerald-900">{{ summaryStats.billableCount }}</span>
             <span class="text-[11px] font-medium text-emerald-800">{{ t('m3b.teachingHistoryUnit') }}</span>
           </div>
         </div>
@@ -276,7 +295,7 @@ onMounted(() => {
             <span class="text-[11px] font-semibold">{{ t('m3b.teachingHistoryStatsException') }}</span>
           </div>
           <div class="mt-0.5 flex items-baseline justify-center gap-1">
-            <span class="text-[20px] font-bold text-rose-900">{{ exceptionCount }}</span>
+            <span class="text-[20px] font-bold text-rose-900">{{ summaryStats.exceptionCount }}</span>
             <span class="text-[11px] font-medium text-rose-800">{{ t('m3b.teachingHistoryUnit') }}</span>
           </div>
         </div>
@@ -360,7 +379,11 @@ onMounted(() => {
                   {{ card.slotKind === 'GROUP' ? t('m3b.teachingHistoryCourseGroup') : t('m3b.teachingHistoryCourse1v1') }}
                 </span>
                 <span>
-                  {{ card.slotKind === 'GROUP' ? t('m3b.teachingHistoryGroupFallback') : t('m3b.teachingHistoryStudentFallback') }}
+                  {{
+                    card.slotKind === 'GROUP'
+                      ? (card.className || t('m3b.teachingHistoryGroupFallback'))
+                      : (card.studentEnglishName || t('m3b.teachingHistoryStudentFallback'))
+                  }}
                 </span>
                 <span v-if="card.completedAt" class="text-[11px] text-slate-600">
                   · {{ t('m3b.teachingHistoryCompletedAt', { time: formatCompletedAt(card.completedAt) }) }}
@@ -381,7 +404,9 @@ onMounted(() => {
                     ? 'bg-purple-50 text-purple-800 border border-purple-200'
                     : card.fulfillmentType === 'SUBBED'
                       ? 'bg-blue-50 text-blue-800 border border-blue-200'
-                      : 'bg-emerald-50 text-emerald-800 border border-emerald-200',
+                      : card.fulfillmentType === 'EXCEPTION'
+                        ? 'bg-rose-50 text-rose-800 border border-rose-200'
+                        : 'bg-emerald-50 text-emerald-800 border border-emerald-200',
                 ]"
               >
                 {{
@@ -389,7 +414,9 @@ onMounted(() => {
                     ? t('m3b.teachingHistoryTypeSubCover')
                     : card.fulfillmentType === 'SUBBED'
                       ? t('m3b.teachingHistoryTypeSubbed')
-                      : t('m3b.teachingHistoryTypeNormal')
+                      : card.fulfillmentType === 'EXCEPTION'
+                        ? t('m3b.teachingHistoryTypeException')
+                        : t('m3b.teachingHistoryTypeNormal')
                 }}
               </span>
               <RouterLink
@@ -528,13 +555,39 @@ onMounted(() => {
             variant="primary"
             class="flex-[2]"
             :loading="savingNotes"
-            @click="handleSaveNotes"
+            @click="handleSaveNotes()"
           >
             {{ t('common.save') }}
           </DreamButton>
         </div>
       </template>
     </DreamBottomSheet>
+
+    <!-- Group Process Note Privacy Confirmation Modal -->
+    <DreamModal
+      v-model:visible="privacyConfirmVisible"
+      :title="t('m3b.teachingHistoryPrivacyConfirmTitle')"
+      variant="warning"
+    >
+      <p class="text-[13px] leading-relaxed text-slate-700">
+        {{ t('m3b.teachingHistoryPrivacyConfirmDesc', { words: privacyMatchedWords.join(', ') }) }}
+      </p>
+      <template #footer>
+        <div class="flex gap-2">
+          <DreamButton variant="secondary" class="flex-1" @click="privacyConfirmVisible = false">
+            {{ t('common.cancel') }}
+          </DreamButton>
+          <DreamButton
+            variant="primary"
+            class="flex-1"
+            :loading="savingNotes"
+            @click="handleSaveNotes(privacyMatchedWords)"
+          >
+            {{ t('m3b.teachingHistoryPrivacyConfirmBtn') }}
+          </DreamButton>
+        </div>
+      </template>
+    </DreamModal>
 
     <!-- Rules Modal (ⓘ) -->
     <DreamModal

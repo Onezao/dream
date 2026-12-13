@@ -12,6 +12,7 @@ import {
 } from '../ui';
 import {
   changeStudent,
+  getStudentRecentChangeStats,
   getTeacherLeaveHandoffContext,
   markAttendanceException,
   moveSameTeacher,
@@ -20,6 +21,8 @@ import {
   submitOneOnOneLeave,
   submitTeacherLeave,
   type AttendanceExceptionAction,
+  type StudentRecentChangeStatsResponse,
+  type TeacherLeaveDaySlotItem,
   type TeacherLeaveHandoffTarget,
   type Under3hDisposition,
 } from '../../api/attendance';
@@ -27,7 +30,9 @@ import {
   assignSubstitutionTicket,
   executeOneStepSubstitution,
   getSubstitutionCandidates,
+  pauseGroupTimeslots,
   type CandidateTeacherRankedItem,
+  type UnavailableCandidateTeacherItem,
 } from '../../api/substitution';
 import MonitorContactSheet from '../workspace/MonitorContactSheet.vue';
 import { parseApiFormError } from '../../utils/apiError';
@@ -82,6 +87,9 @@ const submitting = ref(false);
 // 1v1 Leave
 const under3hDisposition = ref<Under3hDisposition>('LENIENT_RETURN');
 const reasonDraft = ref('');
+const studentChangeStats = ref<StudentRecentChangeStatsResponse | null>(null);
+const studentChangeStatsLoading = ref(false);
+let studentStatsRequestToken = 0;
 
 // Same-teacher move
 const targetDate = ref('');
@@ -130,7 +138,9 @@ const sameTierParentCandidates = computed(() =>
 );
 
 // Teacher batch leave
-const batchLeaveSlots = ref('');
+const selectedLeaveSlots = ref<string[]>([]);
+const daySlots = ref<TeacherLeaveDaySlotItem[]>([]);
+const teacherLeaveSubmitted = ref(false);
 const handoffTargets = ref<TeacherLeaveHandoffTarget[]>([]);
 const handoffDrafts = ref<Record<string, HandoffDraftContent>>({});
 const handoffLoading = ref(false);
@@ -138,24 +148,46 @@ const handoffError = ref('');
 const handoffStudentNoteOpen = ref<Record<string, boolean>>({});
 let handoffRequestToken = 0;
 
-function parseBatchLeaveSlots(): string[] {
-  return batchLeaveSlots.value
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean)
-    .slice(0, 12);
+function slotTimeToMinutes(hm: string): number {
+  const [hStr, mStr] = hm.split(':');
+  const h = Number(hStr);
+  const m = Number(mStr);
+  if (Number.isNaN(h) || Number.isNaN(m)) return -1;
+  return h * 60 + m;
 }
 
-const parsedBatchLeaveSlots = computed(() => parseBatchLeaveSlots());
+function isLeaveSlotsSpanValid(slots: string[]): boolean {
+  if (slots.length === 0 || slots.length > 12) return false;
+  const mins = slots.map(slotTimeToMinutes).filter((v) => v >= 0);
+  if (mins.length !== slots.length) return false;
+  const minVal = Math.min(...mins);
+  const maxVal = Math.max(...mins);
+  return maxVal - minVal + 30 <= 360;
+}
+
+const leaveSlotsSpanError = computed(() => {
+  if (selectedLeaveSlots.value.length === 0) return false;
+  return !isLeaveSlotsSpanValid(selectedLeaveSlots.value);
+});
+
+function toggleLeaveSlot(slotStartAt: string): void {
+  if (selectedLeaveSlots.value.includes(slotStartAt)) {
+    selectedLeaveSlots.value = selectedLeaveSlots.value.filter((s) => s !== slotStartAt);
+  } else {
+    selectedLeaveSlots.value = [...selectedLeaveSlots.value, slotStartAt].sort();
+  }
+}
+
 const visibleHandoffTargets = computed(() =>
-  filterHandoffTargetsBySlots(handoffTargets.value, parsedBatchLeaveSlots.value)
+  filterHandoffTargetsBySlots(handoffTargets.value, selectedLeaveSlots.value)
 );
 
 // One-step substitution
-const subMode = ref<'ASSIGN' | 'LEAVE_ONLY'>('ASSIGN');
+const subMode = ref<'ASSIGN' | 'LEAVE_ONLY' | 'GROUP_PAUSE'>('ASSIGN');
 const subAttribution = ref<'TEACHER_REASON' | 'ADMIN_ADJUST'>('TEACHER_REASON');
 const candidateKeyword = ref('');
 const candidates = ref<CandidateTeacherRankedItem[]>([]);
+const unavailableCandidates = ref<UnavailableCandidateTeacherItem[]>([]);
 const selectedSubTeacherId = ref('');
 const loadingCandidates = ref(false);
 const highTierConfirmVisible = ref(false);
@@ -166,6 +198,8 @@ const selectedCandidate = computed(() =>
 
 function resetHandoffState(): void {
   handoffRequestToken += 1;
+  daySlots.value = [];
+  teacherLeaveSubmitted.value = false;
   handoffTargets.value = [];
   handoffDrafts.value = {};
   handoffLoading.value = false;
@@ -206,10 +240,12 @@ async function loadHandoffContext(teacherId: string, lessonDate: string): Promis
         studentNote: '',
       };
     }
+    daySlots.value = result.daySlots ?? [];
     handoffTargets.value = result.targets;
     handoffDrafts.value = drafts;
   } catch {
     if (token !== handoffRequestToken) return;
+    daySlots.value = [];
     handoffTargets.value = [];
     handoffDrafts.value = {};
     handoffStudentNoteOpen.value = {};
@@ -231,10 +267,15 @@ watch(
     targetStudentId.value = '';
     isCrossFamily.value = false;
     crossFamilyNote.value = '';
-    batchLeaveSlots.value = props.slotStartAt;
+    selectedLeaveSlots.value = props.slotStartAt ? [props.slotStartAt] : [];
     resetHandoffState();
+    subMode.value = 'ASSIGN';
     candidates.value = [];
+    unavailableCandidates.value = [];
     selectedSubTeacherId.value = '';
+    studentChangeStats.value = null;
+    studentChangeStatsLoading.value = false;
+    studentStatsRequestToken += 1;
     highTierConfirmVisible.value = false;
     parentContactVisible.value = false;
     parentCandidates.value = [];
@@ -256,6 +297,36 @@ watch(
       return;
     }
     void loadHandoffContext(teacherId, lessonDate);
+  }
+);
+
+async function loadStudentChangeStats(studentProfileId: string): Promise<void> {
+  const token = (studentStatsRequestToken += 1);
+  studentChangeStatsLoading.value = true;
+  try {
+    const res = await getStudentRecentChangeStats(studentProfileId);
+    if (token !== studentStatsRequestToken) return;
+    studentChangeStats.value = res;
+  } catch {
+    if (token !== studentStatsRequestToken) return;
+    studentChangeStats.value = null;
+  } finally {
+    if (token === studentStatsRequestToken) {
+      studentChangeStatsLoading.value = false;
+    }
+  }
+}
+
+watch(
+  () => [activePanel.value, isWithin3hKnown.value, props.studentProfileId, props.isParentOnly] as const,
+  ([panel, under3h, studentProfileId, isParentOnly]) => {
+    if (panel === 'LEAVE_1V1' && !isParentOnly && under3h && studentProfileId) {
+      void loadStudentChangeStats(studentProfileId);
+    } else {
+      studentStatsRequestToken += 1;
+      studentChangeStats.value = null;
+      studentChangeStatsLoading.value = false;
+    }
   }
 );
 
@@ -322,8 +393,11 @@ async function handleChangeStudent(): Promise<void> {
 
 async function handleTeacherBatchLeave(): Promise<void> {
   if (!props.teacherId) return;
-  const slots = parseBatchLeaveSlots();
-  if (slots.length === 0) return;
+  const slots = selectedLeaveSlots.value;
+  if (!isLeaveSlotsSpanValid(slots)) {
+    emit('error', t('m3b.drawer.batchLeaveSpanExceeded'));
+    return;
+  }
 
   submitting.value = true;
   emit('error', '');
@@ -348,7 +422,7 @@ async function handleTeacherBatchLeave(): Promise<void> {
       reason: reasonDraft.value.trim() || 'Leave',
       handoffNotes: handoffNotes.length > 0 ? handoffNotes : undefined,
     });
-    emit('done');
+    teacherLeaveSubmitted.value = true;
   } catch (err: unknown) {
     emit('error', parseApiFormError(err).summary);
   } finally {
@@ -358,7 +432,7 @@ async function handleTeacherBatchLeave(): Promise<void> {
 
 async function handleResumeTeacherLeave(): Promise<void> {
   if (!props.teacherId) return;
-  const slots = parseBatchLeaveSlots();
+  const slots = selectedLeaveSlots.value;
   submitting.value = true;
   emit('error', '');
   try {
@@ -385,6 +459,7 @@ async function loadSubCandidates(): Promise<void> {
       keyword: candidateKeyword.value.trim() || undefined,
     });
     candidates.value = res.candidates;
+    unavailableCandidates.value = res.unavailableCandidates ?? [];
   } catch (err: unknown) {
     emit('error', parseApiFormError(err).summary);
   } finally {
@@ -456,6 +531,27 @@ async function handleParentReturnPending(): Promise<void> {
 
 async function submitOneStepSub(skipHighTierCheck = false): Promise<void> {
   if (!props.timeslotId) return;
+  if (subMode.value === 'GROUP_PAUSE') {
+    const reason = reasonDraft.value.trim();
+    if (!reason) {
+      emit('error', t('m3b.drawer.groupPauseReasonRequired'));
+      return;
+    }
+    submitting.value = true;
+    emit('error', '');
+    try {
+      await pauseGroupTimeslots({
+        timeslotIds: [props.timeslotId],
+        reason,
+      });
+      emit('done');
+    } catch (err: unknown) {
+      emit('error', parseApiFormError(err).summary);
+    } finally {
+      submitting.value = false;
+    }
+    return;
+  }
   if (
     subMode.value === 'ASSIGN' &&
     !skipHighTierCheck &&
@@ -658,6 +754,17 @@ async function handleAttendanceMark(action: AttendanceExceptionAction): Promise<
 
     <!-- 1v1 Leave Panel -->
     <div v-if="activePanel === 'LEAVE_1V1'" class="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3">
+      <div
+        v-if="!isParentOnly && isWithin3hKnown && studentChangeStats"
+        class="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[12px] font-semibold text-amber-900"
+      >
+        {{
+          t('m3b.drawer.studentRecentChangeStats', {
+            leaveCount: studentChangeStats.leaveCount30d,
+            under3hCount: studentChangeStats.under3hCount30d,
+          })
+        }}
+      </div>
       <div v-if="!isParentOnly && showUnder3hRadio" class="space-y-1.5">
         <div class="text-[12px] font-bold text-slate-700">
           {{ isWithin3hKnown ? t('m3b.drawer.leaveUnder3hDisposition') : t('m3b.drawer.under3hUnknownHint') }}
@@ -800,8 +907,67 @@ async function handleAttendanceMark(action: AttendanceExceptionAction): Promise<
 
     <!-- Teacher Batch Leave Panel -->
     <div v-if="activePanel === 'TEACHER_LEAVE'" class="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3">
-      <DreamFormInput v-model="batchLeaveSlots" :label="t('m3b.drawer.leaveSlots')" placeholder="09:00, 09:30" />
-      <DreamFormInput v-model="reasonDraft" :label="t('m3b.drawer.leaveReason')" :placeholder="t('m3b.drawer.reasonPlaceholder')" />
+      <div v-if="teacherLeaveSubmitted" class="space-y-3 rounded-xl border border-emerald-200 bg-emerald-50 p-3">
+        <div class="text-[14px] font-bold text-emerald-900">
+          {{ t('m3b.drawer.batchLeaveSuccessTitle') }}
+        </div>
+        <p class="text-[12px] leading-relaxed text-emerald-800">
+          {{ t('m3b.drawer.batchLeaveSuccessDesc') }}
+        </p>
+        <div class="flex gap-2">
+          <DreamButton
+            variant="secondary"
+            class="flex-1"
+            @click="parentContactVisible = true"
+          >
+            {{ t('m3b.drawer.monitorContact') }}
+          </DreamButton>
+          <DreamButton
+            variant="primary"
+            class="flex-1"
+            @click="emit('done')"
+          >
+            {{ t('common.close') }}
+          </DreamButton>
+        </div>
+      </div>
+
+      <template v-else>
+        <div class="space-y-1.5">
+          <div class="text-[12px] font-bold text-slate-700">
+            {{ t('m3b.drawer.daySlotsHint') }}
+          </div>
+          <div v-if="daySlots.length > 0" class="grid max-h-48 grid-cols-3 gap-1.5 overflow-y-auto">
+            <button
+              v-for="slot in daySlots"
+              :key="slot.slotStartAt"
+              type="button"
+              :disabled="slot.status === 'REST' || slot.status === 'LOCKED'"
+              :class="[
+                'flex flex-col items-start rounded-lg border px-2 py-1.5 text-left text-[11px] transition',
+                slot.status === 'REST' || slot.status === 'LOCKED'
+                  ? 'cursor-not-allowed border-slate-200 bg-slate-100 text-slate-500 opacity-60'
+                  : selectedLeaveSlots.includes(slot.slotStartAt)
+                    ? 'border-indigo-500 bg-indigo-50 text-indigo-900'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50',
+              ]"
+              @click="toggleLeaveSlot(slot.slotStartAt)"
+            >
+              <span class="font-bold">{{ slot.slotStartAt }}</span>
+              <span class="text-[10px]">{{ t(`m3b.drawer.daySlotStatus.${slot.status}`) }}</span>
+              <span v-if="slot.targetSummary" class="w-full truncate text-[10px] text-slate-500">
+                {{ slot.targetSummary }}
+              </span>
+            </button>
+          </div>
+          <div
+            v-if="leaveSlotsSpanError"
+            class="text-[11px] font-semibold text-rose-600"
+          >
+            {{ t('m3b.drawer.batchLeaveSpanExceeded') }}
+          </div>
+        </div>
+        <DreamFormInput v-model="reasonDraft" :label="t('m3b.drawer.leaveReason')" :placeholder="t('m3b.drawer.reasonPlaceholder')" />
 
       <div
         v-if="handoffLoading"
@@ -870,15 +1036,22 @@ async function handleAttendanceMark(action: AttendanceExceptionAction): Promise<
         <DreamButton variant="secondary" class="flex-1" :loading="submitting" @click="handleResumeTeacherLeave">
           {{ t('m3b.drawer.resumeLeave') }}
         </DreamButton>
-        <DreamButton variant="danger" class="flex-1" :loading="submitting" @click="handleTeacherBatchLeave">
+        <DreamButton
+          variant="danger"
+          class="flex-1"
+          :disabled="selectedLeaveSlots.length === 0 || leaveSlotsSpanError"
+          :loading="submitting"
+          @click="handleTeacherBatchLeave"
+        >
           {{ t('m3b.drawer.submit') }}
         </DreamButton>
       </div>
+      </template>
     </div>
 
     <!-- One-Step Substitution Panel -->
     <div v-if="activePanel === 'ONE_STEP_SUB'" class="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3">
-      <div class="grid grid-cols-2 gap-1.5">
+      <div :class="['grid gap-1.5', isGroup ? 'grid-cols-3' : 'grid-cols-2']">
         <button
           type="button"
           :class="[
@@ -899,9 +1072,24 @@ async function handleAttendanceMark(action: AttendanceExceptionAction): Promise<
         >
           {{ t('m3b.drawer.subModeLeaveOnly') }}
         </button>
+        <button
+          v-if="isGroup"
+          type="button"
+          :class="[
+            'rounded-lg border px-2.5 py-2 text-[12px] font-semibold',
+            subMode === 'GROUP_PAUSE' ? 'border-amber-500 bg-amber-50 text-amber-900' : 'border-slate-200 bg-white text-slate-700',
+          ]"
+          @click="subMode = 'GROUP_PAUSE'"
+        >
+          {{ t('m3b.drawer.subModeGroupPause') }}
+        </button>
       </div>
 
-      <div class="grid grid-cols-2 gap-1.5">
+      <p v-if="subMode === 'GROUP_PAUSE'" class="text-[12px] font-medium text-slate-600">
+        {{ t('m3b.drawer.groupPauseHint') }}
+      </p>
+
+      <div v-else class="grid grid-cols-2 gap-1.5">
         <button
           type="button"
           :class="[
@@ -965,13 +1153,34 @@ async function handleAttendanceMark(action: AttendanceExceptionAction): Promise<
             </span>
           </button>
         </div>
+
+        <div v-if="unavailableCandidates.length > 0" class="space-y-1 pt-1">
+          <div class="text-[11px] font-semibold text-slate-500">
+            {{ t('m3b.drawer.unavailableCandidatesTitle') }}
+          </div>
+          <div class="max-h-36 space-y-1 overflow-y-auto">
+            <div
+              v-for="cand in unavailableCandidates"
+              :key="`unavail-${cand.teacherId}`"
+              class="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-100 px-3 py-1.5 text-[11px] text-slate-500 opacity-65 cursor-not-allowed"
+            >
+              <span class="font-semibold">{{ cand.displayName }}</span>
+              <span class="text-right">
+                {{ t(`m3b.drawer.disabledReason.${cand.disabledReasonCode}`) }}
+                <template v-if="cand.conflictSlots.length > 0">
+                  ({{ cand.conflictSlots.join(', ') }})
+                </template>
+              </span>
+            </div>
+          </div>
+        </div>
       </div>
 
       <DreamFormInput v-model="reasonDraft" :placeholder="t('m3b.drawer.reasonPlaceholder')" />
       <DreamButton
         variant="primary"
         block
-        :disabled="subMode === 'ASSIGN' && !selectedSubTeacherId"
+        :disabled="(subMode === 'ASSIGN' && !selectedSubTeacherId) || (subMode === 'GROUP_PAUSE' && !reasonDraft.trim())"
         :loading="submitting"
         @click="submitOneStepSub(false)"
       >
