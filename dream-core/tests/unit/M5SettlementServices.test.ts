@@ -388,6 +388,124 @@ describe('M5 Settlement Services (DI Unit)', () => {
 
       expect(attendanceAnomalyMapper.create).not.toHaveBeenCalled();
     });
+
+    function buildRefundService(options: {
+      remainingItems: { pointsSnapshot: number; poolSourceTag: string }[];
+      markVoidedResult: { id: string; status: string } | null;
+    }) {
+      const { db } = createMockDbWithTx();
+      const ts = makeTimeslot();
+      const transferOrderMapper = {
+        findByIdForUpdate: jest.fn().mockResolvedValue({ id: 'tr_1', status: 'DRAFT_PENDING_PAY' }),
+        markVoided: jest.fn().mockResolvedValue(options.markVoidedResult),
+        updateTotals: jest.fn().mockResolvedValue({}),
+      } as any;
+      const entityStateLogMapper = { append: jest.fn().mockResolvedValue({}) } as any;
+
+      const svc = new AnomalyRefundService({
+        db,
+        timeslotMapper: {
+          lockTimeslotForSettlement: jest.fn().mockResolvedValue(ts),
+          acquireSettlementTsAdvisoryLock: jest.fn().mockResolvedValue(undefined),
+          markCancelledAnomalyRollback: jest
+            .fn()
+            .mockResolvedValue({ ...ts, status: 'CANCELLED' }),
+          bulkInsertUnscheduled: jest.fn().mockResolvedValue([]),
+        } as any,
+        transferOrderMapper,
+        transferOrderItemMapper: {
+          findActiveByTimeslotId: jest.fn().mockResolvedValue({
+            item: { transferOrderId: 'tr_1' },
+            orderStatus: 'DRAFT_PENDING_PAY',
+          }),
+          softReleaseByTimeslotId: jest.fn().mockResolvedValue({}),
+          listActiveByOrderId: jest.fn().mockResolvedValue(options.remainingItems),
+        } as any,
+        teacherSalaryItemMapper: {
+          findByTimeslotId: jest.fn().mockResolvedValue(null),
+        } as any,
+        substitutionTicketMapper: {
+          findLatestByTimeslotIdForUpdate: jest.fn().mockResolvedValue(null),
+        } as any,
+        operationRecordMapper: { append: jest.fn().mockResolvedValue({}) } as any,
+        entityStateLogMapper,
+        teacherProfileMapper: { findById: jest.fn().mockResolvedValue(null) } as any,
+      });
+
+      const transferOrderLogs = () =>
+        (entityStateLogMapper.append.mock.calls as any[])
+          .map((call) => call[0])
+          .filter((log) => log.entityType === 'TRANSFER_ORDER');
+
+      return { svc, transferOrderMapper, transferOrderLogs };
+    }
+
+    it('appends exactly one TRANSFER_ORDER VOIDED log when anomaly refund auto-voids the draft', async () => {
+      const { svc, transferOrderMapper, transferOrderLogs } = buildRefundService({
+        remainingItems: [],
+        markVoidedResult: { id: 'tr_1', status: 'VOIDED' },
+      });
+
+      const res = await svc.executeAnomalyRefund(
+        { timeslotId: 'ts_001', responsibility: 'PLATFORM', reason: 'Platform video outage' },
+        REGULAR_ADMIN
+      );
+
+      expect(res.draftTransferOrderVoided).toBe(true);
+      expect(transferOrderMapper.markVoided).toHaveBeenCalledWith(
+        'tr_1',
+        'ALL_ITEMS_RELEASED_BY_ANOMALY_REFUND',
+        expect.anything()
+      );
+      const logs = transferOrderLogs();
+      expect(logs).toHaveLength(1);
+      expect(logs[0]).toEqual(
+        expect.objectContaining({
+          entityType: 'TRANSFER_ORDER',
+          entityId: 'tr_1',
+          fromStatus: 'DRAFT_PENDING_PAY',
+          toStatus: 'VOIDED',
+          reason: 'ALL_ITEMS_RELEASED_BY_ANOMALY_REFUND',
+          contextJson: {
+            draftTransferOrderId: 'tr_1',
+            timeslotId: 'ts_001',
+            remainingItems: 0,
+          },
+        })
+      );
+    });
+
+    it('keeps the draft active and writes no TRANSFER_ORDER log when remaining items exist', async () => {
+      const { svc, transferOrderMapper, transferOrderLogs } = buildRefundService({
+        remainingItems: [{ pointsSnapshot: 40, poolSourceTag: 'MONITOR_COLLECTED_DUE' }],
+        markVoidedResult: { id: 'tr_1', status: 'VOIDED' },
+      });
+
+      const res = await svc.executeAnomalyRefund(
+        { timeslotId: 'ts_001', responsibility: 'PLATFORM', reason: 'Platform video outage' },
+        REGULAR_ADMIN
+      );
+
+      expect(res.draftTransferOrderVoided).toBe(false);
+      expect(transferOrderMapper.markVoided).not.toHaveBeenCalled();
+      expect(transferOrderMapper.updateTotals).toHaveBeenCalled();
+      expect(transferOrderLogs()).toHaveLength(0);
+    });
+
+    it('does not mark voided or log when markVoided returns null for a concurrent state change', async () => {
+      const { svc, transferOrderLogs } = buildRefundService({
+        remainingItems: [],
+        markVoidedResult: null,
+      });
+
+      const res = await svc.executeAnomalyRefund(
+        { timeslotId: 'ts_001', responsibility: 'PLATFORM', reason: 'Platform video outage' },
+        REGULAR_ADMIN
+      );
+
+      expect(res.draftTransferOrderVoided).toBe(false);
+      expect(transferOrderLogs()).toHaveLength(0);
+    });
   });
 
   describe('TransferCollectionService', () => {
@@ -468,6 +586,231 @@ describe('M5 Settlement Services (DI Unit)', () => {
       );
     });
 
+    it('attributes weekly draft items to original funding students and resolves pre-pooled sourceRefNo', async () => {
+      const { db } = createMockDbWithTx();
+      const tsSwapped = makeTimeslot({
+        id: 'ts_swapped',
+        holderAccountId: 'acc_mon1',
+        orderId: 'ord_swapped',
+        studentProfileId: 'stu_original',
+        actualStudentProfileId: 'stu_actual',
+        totalPoints: 40,
+      });
+      const tsHandover = makeTimeslot({
+        id: 'ts_handover',
+        holderAccountId: 'acc_super',
+        orderId: 'ord_handover',
+        studentProfileId: 'stu_handover_original',
+        actualStudentProfileId: 'stu_handover_actual',
+        handoverTransferOrderId: 'rh_prev',
+        totalPoints: 50,
+      });
+      const tsPermAdmin = makeTimeslot({
+        id: 'ts_perm_admin',
+        holderAccountId: 'acc_super',
+        orderId: 'ord_admin',
+        studentProfileId: 'stu_admin_original',
+        actualStudentProfileId: 'stu_admin_actual',
+        handoverTransferOrderId: null,
+        totalPoints: 60,
+      });
+      const candidates = [tsSwapped, tsHandover, tsPermAdmin];
+      const byId = new Map(candidates.map((slot) => [slot.id, slot]));
+      const transferOrderItemMapper = {
+        findActiveByTimeslotId: jest.fn().mockResolvedValue(null),
+        bulkInsert: jest.fn().mockResolvedValue([]),
+      } as any;
+
+      const svc = new TransferCollectionService({
+        db,
+        adminAccountMapper: {
+          findPermanentPrimaryActive: jest.fn().mockResolvedValue({ accountId: 'acc_super' }),
+        } as any,
+        timeslotMapper: {
+          findCompletedUnpackedForTransfer: jest.fn().mockResolvedValue(candidates),
+          lockTimeslotForSettlement: jest
+            .fn()
+            .mockImplementation(async (id: string) => byId.get(id)),
+        } as any,
+        monitorProfileMapper: { findByAccountId: jest.fn().mockResolvedValue(null) } as any,
+        transferOrderMapper: {
+          findActiveResignationByHolder: jest.fn().mockResolvedValue(null),
+          findActiveDraftByHolderAndWeek: jest.fn().mockResolvedValue(null),
+          create: jest.fn().mockImplementation(async (input) => ({
+            ...input,
+            status: 'DRAFT_PENDING_PAY',
+            proofFileKeys: [],
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          })),
+        } as any,
+        transferOrderItemMapper,
+        entityStateLogMapper: { append: jest.fn().mockResolvedValue({}) } as any,
+      });
+
+      await svc.generateWeeklyDrafts(new Date('2026-11-30T19:30:00.000Z'));
+
+      const insertedItems = (transferOrderItemMapper.bulkInsert.mock.calls as any[]).flatMap(
+        (call) => call[0]
+      );
+
+      const swappedItem = insertedItems.find((item) => item.timeslotId === 'ts_swapped');
+      expect(swappedItem.studentProfileId).toBe('stu_original');
+      expect(swappedItem.studentProfileId).not.toBe('stu_actual');
+      expect(swappedItem.poolSourceTag).toBe('MONITOR_COLLECTED_DUE');
+      expect(swappedItem.sourceRefNo).toBeNull();
+
+      const handoverItem = insertedItems.find((item) => item.timeslotId === 'ts_handover');
+      expect(handoverItem.studentProfileId).toBe('stu_handover_original');
+      expect(handoverItem.poolSourceTag).toBe('PRE_POOLED_RECONCILE');
+      expect(handoverItem.sourceRefNo).toBe('rh_prev');
+
+      const permAdminItem = insertedItems.find((item) => item.timeslotId === 'ts_perm_admin');
+      expect(permAdminItem.studentProfileId).toBe('stu_admin_original');
+      expect(permAdminItem.poolSourceTag).toBe('PRE_POOLED_RECONCILE');
+      expect(permAdminItem.sourceRefNo).toBe('ORD-ord_admin');
+    });
+
+    it('attributes resignation handover items to original funding students', async () => {
+      const { db } = createMockDbWithTx();
+      const ts = makeTimeslot({
+        id: 'ts_resign',
+        holderAccountId: 'acc_mon1',
+        studentProfileId: 'stu_original',
+        actualStudentProfileId: 'stu_actual',
+        totalPoints: 40,
+      });
+      const bulkInsert = jest.fn().mockResolvedValue([]);
+
+      const svc = new TransferCollectionService({
+        db,
+        monitorProfileMapper: {
+          findByIdForUpdate: jest.fn().mockResolvedValue({ id: 'mp_1', accountId: 'acc_mon1' }),
+        } as any,
+        transferOrderMapper: {
+          hasPendingConfirmByHolder: jest.fn().mockResolvedValue(false),
+          listActiveDraftsByHolder: jest.fn().mockResolvedValue([]),
+          create: jest.fn().mockImplementation(async (input) => ({
+            ...input,
+            status: 'DRAFT_PENDING_PAY',
+            proofFileKeys: [],
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          })),
+        } as any,
+        timeslotMapper: {
+          findResignationPackableByHolder: jest.fn().mockResolvedValue([ts]),
+          lockTimeslotForSettlement: jest.fn().mockResolvedValue(ts),
+        } as any,
+        transferOrderItemMapper: { bulkInsert } as any,
+        entityStateLogMapper: { append: jest.fn().mockResolvedValue({}) } as any,
+      });
+
+      await svc.createResignationHandover({ monitorId: 'mp_1' }, MONITOR_ACTOR);
+
+      expect(bulkInsert).toHaveBeenCalledWith(
+        [expect.objectContaining({ timeslotId: 'ts_resign', studentProfileId: 'stu_original' })],
+        expect.anything()
+      );
+      const insertedItem = (bulkInsert.mock.calls[0] as any[])[0][0];
+      expect(insertedItem.studentProfileId).not.toBe('stu_actual');
+    });
+
+    it('blocks resignation handover creation on pending course orders and active renewal holds', async () => {
+      const { db } = createMockDbWithTx();
+      const monitorProfileMapper = {
+        findByIdForUpdate: jest.fn().mockResolvedValue({ id: 'mp_1', accountId: 'acc_mon1' }),
+      } as any;
+      const baseDeps = {
+        db,
+        monitorProfileMapper,
+        transferOrderMapper: {
+          hasPendingConfirmByHolder: jest.fn().mockResolvedValue(false),
+        } as any,
+      };
+
+      const pendingCourseSvc = new TransferCollectionService({
+        ...baseDeps,
+        courseOrderMapper: { countPendingByHolder: jest.fn().mockResolvedValue(2) } as any,
+      });
+      await expect(
+        pendingCourseSvc.createResignationHandover({ monitorId: 'mp_1' }, MONITOR_ACTOR)
+      ).rejects.toMatchObject({ errorCode: 'RESIGNATION_PENDING_COURSE_ORDER' });
+
+      const renewalHoldSvc = new TransferCollectionService({
+        ...baseDeps,
+        courseOrderMapper: { countPendingByHolder: jest.fn().mockResolvedValue(0) } as any,
+        teacherSlotOccupancyMapper: {
+          hasHoldsByHolderAccount: jest.fn().mockResolvedValue(true),
+        } as any,
+      });
+      await expect(
+        renewalHoldSvc.createResignationHandover({ monitorId: 'mp_1' }, MONITOR_ACTOR)
+      ).rejects.toMatchObject({ errorCode: 'RESIGNATION_ACTIVE_RENEWAL_HOLD' });
+
+      const pendingTransferSvc = new TransferCollectionService({
+        db,
+        monitorProfileMapper,
+        transferOrderMapper: {
+          hasPendingConfirmByHolder: jest.fn().mockResolvedValue(true),
+        } as any,
+      });
+      await expect(
+        pendingTransferSvc.createResignationHandover({ monitorId: 'mp_1' }, MONITOR_ACTOR)
+      ).rejects.toMatchObject({ errorCode: 'RESIGNATION_PENDING_ORDER_EXISTS' });
+    });
+
+    it('aggregates resignation handover preview counts, points, and blockers for admins', async () => {
+      const { db } = createMockDbWithTx();
+      const monitorProfileMapper = {
+        findByAccountId: jest.fn().mockResolvedValue({ id: 'mp_1', accountId: 'acc_mon1' }),
+      } as any;
+      const svc = new TransferCollectionService({
+        db,
+        monitorProfileMapper,
+        timeslotMapper: {
+          findResignationPackableByHolder: jest.fn().mockResolvedValue([
+            makeTimeslot({ id: 'ts_u1', status: 'UNSCHEDULED', totalPoints: 20 }),
+            makeTimeslot({ id: 'ts_u2', status: 'UNSCHEDULED', totalPoints: 30 }),
+            makeTimeslot({ id: 'ts_s1', status: 'SCHEDULED', totalPoints: 40 }),
+            makeTimeslot({ id: 'ts_c1', status: 'COMPLETED', totalPoints: 50 }),
+          ]),
+        } as any,
+        transferOrderMapper: {
+          countPendingConfirmByHolder: jest.fn().mockResolvedValue(1),
+        } as any,
+        courseOrderMapper: { countPendingByHolder: jest.fn().mockResolvedValue(2) } as any,
+      });
+
+      const preview = await svc.getResignationHandoverPreview('acc_mon1', PERMANENT_ADMIN);
+      expect(preview).toEqual({
+        unscheduledCount: 2,
+        unscheduledPoints: 50,
+        scheduledCount: 1,
+        scheduledPoints: 40,
+        completedUnpackedCount: 1,
+        completedUnpackedPoints: 50,
+        blockingPendingTransferCount: 1,
+        blockingPendingOrderCount: 2,
+      });
+    });
+
+    it('rejects non-admin preview with 403 and unknown monitors with 404', async () => {
+      const { db } = createMockDbWithTx();
+      const monitorProfileMapper = {
+        findByAccountId: jest.fn().mockResolvedValue(null),
+      } as any;
+      const svc = new TransferCollectionService({ db, monitorProfileMapper });
+
+      await expect(
+        svc.getResignationHandoverPreview('acc_mon1', MONITOR_ACTOR)
+      ).rejects.toMatchObject({ statusCode: 403, errorCode: 'FORBIDDEN' });
+
+      await expect(
+        svc.getResignationHandoverPreview('acc_missing', PERMANENT_ADMIN)
+      ).rejects.toMatchObject({ statusCode: 404, errorCode: 'MONITOR_NOT_FOUND' });
+    });
+
     it('approves RESIGNATION_HANDOVER and rebinds holder_account_id + handover_transfer_order_id', async () => {
       const { db } = createMockDbWithTx();
       const order: TransferOrderRecord = {
@@ -541,7 +884,7 @@ describe('M5 Settlement Services (DI Unit)', () => {
       );
     });
 
-    it('uses listAllByOrderId for RESIGNATION_HANDOVER and VOIDED detail views', async () => {
+    it('uses includeInactive detail view for RESIGNATION_HANDOVER and VOIDED orders', async () => {
       const { db } = createMockDbWithTx();
       const handoverOrder = {
         id: 'rh_1',
@@ -549,27 +892,113 @@ describe('M5 Settlement Services (DI Unit)', () => {
         orderType: 'RESIGNATION_HANDOVER',
         holderAccountId: 'acc_mon1',
         status: 'COMPLETED_DEPOSITED',
+        approvedBy: null,
       };
       const transferOrderItemMapper = {
-        listAllByOrderId: jest.fn().mockResolvedValue([
-          { timeslotId: 'ts_1', isActiveBinding: false, releasedReason: 'HANDOVER_REBOUND' },
-          { timeslotId: 'ts_3', isActiveBinding: true, releasedReason: null },
+        listDetailedByOrderId: jest.fn(async (_orderId: string, includeInactive: boolean) =>
+          includeInactive
+            ? [
+                { timeslotId: 'ts_1', isActiveBinding: false, releasedReason: 'HANDOVER_REBOUND', parentAccountId: null },
+                { timeslotId: 'ts_3', isActiveBinding: true, releasedReason: null, parentAccountId: null },
+              ]
+            : [{ timeslotId: 'ts_3', isActiveBinding: true, releasedReason: null, parentAccountId: null }]
+        ),
+      } as any;
+      const systemConfigService = { getCorporateBankInfo: jest.fn().mockResolvedValue(null) } as any;
+      const findById = jest.fn().mockResolvedValue(handoverOrder);
+
+      const svc = new TransferCollectionService({
+        db,
+        transferOrderMapper: { findById } as any,
+        transferOrderItemMapper,
+        systemConfigService,
+      });
+
+      const detail = await svc.getTransferOrderDetail('rh_1', PERMANENT_ADMIN);
+      expect(transferOrderItemMapper.listDetailedByOrderId).toHaveBeenCalledWith('rh_1', true);
+      expect(detail.items).toHaveLength(2);
+      expect(detail.corporateBankInfo).toBeNull();
+
+      findById.mockResolvedValueOnce({
+        ...handoverOrder,
+        id: 'tr_void',
+        orderType: 'WEEKLY',
+        status: 'VOIDED',
+      });
+      await svc.getTransferOrderDetail('tr_void', PERMANENT_ADMIN);
+      expect(transferOrderItemMapper.listDetailedByOrderId).toHaveBeenLastCalledWith('tr_void', true);
+    });
+
+    it('returns active-only detail items with parent, approver, and corporate bank enrichment', async () => {
+      const { db } = createMockDbWithTx();
+      const weeklyOrder = {
+        id: 'tr_weekly',
+        orderNo: 'TR-1',
+        orderType: 'WEEKLY',
+        holderAccountId: 'acc_mon1',
+        status: 'COMPLETED_DEPOSITED',
+        approvedBy: 'acc_admin2',
+      };
+      const transferOrderItemMapper = {
+        listDetailedByOrderId: jest.fn().mockResolvedValue([
+          {
+            timeslotId: 'ts_1',
+            isActiveBinding: true,
+            releasedReason: null,
+            parentAccountId: 'acc_parent1',
+            studentCanonicalName: 'Alice',
+            actualStudentCanonicalName: 'Bob',
+            teacherPriceTierPoints: 40,
+            isSubstitute: true,
+            originalTeacherName: 'Teacher Orig',
+            className: 'Group A',
+            classDissolved: false,
+          },
         ]),
-        listActiveByOrderId: jest.fn().mockResolvedValue([]),
+      } as any;
+      const systemConfigService = {
+        getCorporateBankInfo: jest.fn().mockResolvedValue({
+          accountName: 'Dream Education',
+          bankName: 'Bank of China',
+          accountNumber: '0000000000000000',
+          remark: 'Dev seed',
+        }),
       } as any;
 
       const svc = new TransferCollectionService({
         db,
-        transferOrderMapper: {
-          findById: jest.fn().mockResolvedValue(handoverOrder),
-        } as any,
+        transferOrderMapper: { findById: jest.fn().mockResolvedValue(weeklyOrder) } as any,
         transferOrderItemMapper,
+        adminAccountMapper: {
+          findByAccountId: jest.fn().mockResolvedValue({ displayName: 'Admin Two' }),
+        } as any,
+        authAccountPort: {
+          findByIds: jest.fn().mockResolvedValue(
+            new Map([['acc_parent1', { id: 'acc_parent1', nickname: 'Parent Nick' }]])
+          ),
+        } as any,
+        systemConfigService,
       });
 
-      const detail = await svc.getTransferOrderDetail('rh_1', PERMANENT_ADMIN);
-      expect(transferOrderItemMapper.listAllByOrderId).toHaveBeenCalledWith('rh_1');
-      expect(transferOrderItemMapper.listActiveByOrderId).not.toHaveBeenCalled();
-      expect(detail.items).toHaveLength(2);
+      const detail = await svc.getTransferOrderDetail('tr_weekly', PERMANENT_ADMIN);
+      expect(transferOrderItemMapper.listDetailedByOrderId).toHaveBeenCalledWith('tr_weekly', false);
+      expect(detail.items[0].payingParentName).toBe('Parent Nick');
+      expect(detail.items[0]).not.toHaveProperty('parentAccountId');
+      expect(detail.items[0].studentCanonicalName).toBe('Alice');
+      expect(detail.items[0].actualStudentCanonicalName).toBe('Bob');
+      expect(detail.items[0].teacherPriceTierPoints).toBe(40);
+      expect(detail.items[0].isSubstitute).toBe(true);
+      expect(detail.items[0].originalTeacherName).toBe('Teacher Orig');
+      expect(detail.items[0].className).toBe('Group A');
+      expect(detail.items[0].classDissolved).toBe(false);
+      expect(detail.approvedByName).toBe('Admin Two');
+      expect(detail.corporateBankInfo).toEqual({
+        accountName: 'Dream Education',
+        bankName: 'Bank of China',
+        accountNumber: '0000000000000000',
+        remark: 'Dev seed',
+      });
+      expect(detail.order.status).toBe('COMPLETED_DEPOSITED');
     });
 
     it('rejects non-holder proxy submit on regular WEEKLY orders and requires proxyNote for RESIGNATION_HANDOVER', async () => {

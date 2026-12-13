@@ -47,6 +47,10 @@ const ListTransferOrdersQuerySchema = z.object({
     .optional(),
 });
 
+const ResignationHandoverPreviewQuerySchema = z.object({
+  monitorAccountId: z.string().trim().min(1).max(12),
+});
+
 const ListSalaryReportsQuerySchema = z.object({
   weekStart: IsoDateSchema.optional(),
   onlyIrregular: z
@@ -89,6 +93,17 @@ export const financeRoutes: FastifyPluginAsync<FinanceRouteOptions> = async (
       },
     },
     controller.listTransferOrders
+  );
+
+  server.get(
+    '/finance/resignation-handover/preview',
+    {
+      preHandler: [requireRole(['admin'])],
+      schema: {
+        querystring: ResignationHandoverPreviewQuerySchema,
+      },
+    },
+    controller.getResignationHandoverPreview
   );
 
   server.get(

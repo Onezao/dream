@@ -8,8 +8,10 @@ import {
   generateShortUuid,
 } from '@topeetop/shared-core';
 import { AdminAccountMapper } from '../../db/AdminAccountMapper.js';
+import { CourseOrderMapper } from '../../db/CourseOrderMapper.js';
 import { EntityStateLogMapper } from '../../db/EntityStateLogMapper.js';
 import { MonitorProfileMapper } from '../../db/MonitorProfileMapper.js';
+import { TeacherSlotOccupancyMapper } from '../../db/TeacherSlotOccupancyMapper.js';
 import { TimeslotMapper } from '../../db/TimeslotMapper.js';
 import {
   type CreateTransferOrderItemDbInput,
@@ -24,16 +26,20 @@ import type {
   PreparedDispatchHandle,
 } from '../notification/notification.types.js';
 import type { TimeslotRecord } from '../orders/orders.types.js';
+import type { AuthAccountPort } from '../identity/identity.types.js';
+import { SystemConfigService } from '../shared/SystemConfigService.js';
 import {
   type CreateResignationHandoverInput,
   CreateResignationHandoverSchema,
   type PoolSourceTag,
   type RejectTransferOrderInput,
   RejectTransferOrderSchema,
+  type ResignationHandoverPreviewDto,
   type SettlementActorContext,
   type SubmitTransferProofInput,
   SubmitTransferProofSchema,
-  type TransferOrderItemRecord,
+  type TransferOrderDetailResult,
+  type TransferOrderItemDetailRecord,
   type TransferOrderRecord,
   type VoidTransferOrderInput,
   VoidTransferOrderSchema,
@@ -48,6 +54,10 @@ export interface TransferCollectionServiceDeps {
   monitorProfileMapper?: MonitorProfileMapper;
   adminAccountMapper?: AdminAccountMapper;
   entityStateLogMapper?: EntityStateLogMapper;
+  courseOrderMapper?: CourseOrderMapper;
+  teacherSlotOccupancyMapper?: TeacherSlotOccupancyMapper;
+  authAccountPort?: AuthAccountPort;
+  systemConfigService?: SystemConfigService;
   m4NotificationPort?: M4NotificationPort;
 }
 
@@ -56,11 +66,6 @@ export interface WeeklyTransferGenerationResult {
   weekEndDate: string;
   createdOrders: TransferOrderRecord[];
   skippedHolders: string[];
-}
-
-export interface TransferOrderDetailResult {
-  order: TransferOrderRecord;
-  items: TransferOrderItemRecord[];
 }
 
 /**
@@ -79,6 +84,10 @@ export class TransferCollectionService {
   private readonly monitorProfileMapper: MonitorProfileMapper;
   private readonly adminAccountMapper: AdminAccountMapper;
   private readonly entityStateLogMapper: EntityStateLogMapper;
+  private readonly courseOrderMapper: CourseOrderMapper;
+  private readonly teacherSlotOccupancyMapper: TeacherSlotOccupancyMapper;
+  private readonly authAccountPort?: AuthAccountPort;
+  private readonly systemConfigService: SystemConfigService;
   private readonly m4NotificationPort?: M4NotificationPort;
 
   constructor(deps: TransferCollectionServiceDeps = {}) {
@@ -90,6 +99,12 @@ export class TransferCollectionService {
     this.monitorProfileMapper = deps.monitorProfileMapper ?? new MonitorProfileMapper(deps.db);
     this.adminAccountMapper = deps.adminAccountMapper ?? new AdminAccountMapper(deps.db);
     this.entityStateLogMapper = deps.entityStateLogMapper ?? new EntityStateLogMapper(deps.db);
+    this.courseOrderMapper = deps.courseOrderMapper ?? new CourseOrderMapper(deps.db);
+    this.teacherSlotOccupancyMapper =
+      deps.teacherSlotOccupancyMapper ?? new TeacherSlotOccupancyMapper(deps.db);
+    this.authAccountPort = deps.authAccountPort;
+    this.systemConfigService =
+      deps.systemConfigService ?? new SystemConfigService(deps.db ? { db: deps.db } : {});
     this.m4NotificationPort = deps.m4NotificationPort;
   }
 
@@ -198,9 +213,10 @@ export class TransferCollectionService {
           itemInputs.push({
             timeslotId: ts.id,
             poolSourceTag,
-            sourceRefNo: ts.handoverTransferOrderId ?? null,
+            sourceRefNo:
+              ts.handoverTransferOrderId ?? (isPrePooled ? `ORD-${ts.orderId}` : null),
             slotKind: ts.slotKind,
-            studentProfileId: ts.actualStudentProfileId ?? ts.studentProfileId ?? null,
+            studentProfileId: ts.studentProfileId ?? null,
             classId: ts.classId ?? null,
             teacherId: ts.currentTeacherId ?? null,
             lessonDate: ts.lessonDate ?? null,
@@ -300,11 +316,110 @@ export class TransferCollectionService {
     if (actor.role === 'MONITOR' && order.holderAccountId !== actor.accountId) {
       throw new ApiError('Forbidden', 403, 'FORBIDDEN');
     }
-    const items =
-      order.orderType === 'RESIGNATION_HANDOVER' || order.status === 'VOIDED'
-        ? await this.transferOrderItemMapper.listAllByOrderId(order.id)
-        : await this.transferOrderItemMapper.listActiveByOrderId(order.id);
-    return { order, items };
+    const includeInactive =
+      order.orderType === 'RESIGNATION_HANDOVER' || order.status === 'VOIDED';
+    const items = await this.transferOrderItemMapper.listDetailedByOrderId(
+      order.id,
+      includeInactive
+    );
+
+    const parentAccountIds = Array.from(
+      new Set(
+        items
+          .map((item) => item.parentAccountId)
+          .filter((value): value is string => Boolean(value))
+      )
+    );
+    let parentNames = new Map<string, string>();
+    if (this.authAccountPort && parentAccountIds.length > 0) {
+      const accounts = await this.authAccountPort.findByIds(parentAccountIds);
+      parentNames = new Map(
+        Array.from(accounts.entries()).map(([accountId, account]) => [
+          accountId,
+          account.nickname ?? accountId,
+        ])
+      );
+    }
+    const detailedItems: TransferOrderItemDetailRecord[] = items.map(
+      ({ parentAccountId, ...item }) => ({
+        ...item,
+        payingParentName:
+          (parentAccountId ? parentNames.get(parentAccountId) : undefined) ?? parentAccountId ?? '',
+      })
+    );
+
+    let approvedByName: string | null = null;
+    if (order.approvedBy) {
+      const admin = await this.adminAccountMapper.findByAccountId(order.approvedBy);
+      approvedByName = admin?.displayName ?? order.approvedBy;
+    }
+
+    const corporateBankInfo = await this.systemConfigService.getCorporateBankInfo();
+
+    return {
+      order,
+      items: detailedItems,
+      approvedByName,
+      corporateBankInfo,
+    };
+  }
+
+  /**
+   * Aggregates the forthcoming resignation handover pack for admin review before creation.
+   */
+  async getResignationHandoverPreview(
+    monitorAccountId: string,
+    actor: SettlementActorContext
+  ): Promise<ResignationHandoverPreviewDto> {
+    if (actor.role !== 'ADMIN') {
+      throw new ApiError('Forbidden', 403, 'FORBIDDEN');
+    }
+    return this.runTx(async (client) => {
+      const monitor = await this.monitorProfileMapper.findByAccountId(monitorAccountId, client);
+      if (!monitor) {
+        throw new ApiError('Monitor profile not found', 404, 'MONITOR_NOT_FOUND');
+      }
+
+      const packableSlots = await this.timeslotMapper.findResignationPackableByHolder(
+        monitor.accountId,
+        client
+      );
+
+      let unscheduledCount = 0;
+      let unscheduledPoints = 0;
+      let scheduledCount = 0;
+      let scheduledPoints = 0;
+      let completedUnpackedCount = 0;
+      let completedUnpackedPoints = 0;
+      for (const slot of packableSlots) {
+        if (slot.status === 'UNSCHEDULED') {
+          unscheduledCount += 1;
+          unscheduledPoints += slot.totalPoints;
+        } else if (slot.status === 'SCHEDULED') {
+          scheduledCount += 1;
+          scheduledPoints += slot.totalPoints;
+        } else if (slot.status === 'COMPLETED') {
+          completedUnpackedCount += 1;
+          completedUnpackedPoints += slot.totalPoints;
+        }
+      }
+
+      const [blockingPendingTransferCount, blockingPendingOrderCount] = await Promise.all([
+        this.transferOrderMapper.countPendingConfirmByHolder(monitor.accountId, client),
+        this.courseOrderMapper.countPendingByHolder(monitor.accountId, client),
+      ]);
+
+      return {
+        unscheduledCount,
+        unscheduledPoints,
+        scheduledCount,
+        scheduledPoints,
+        completedUnpackedCount,
+        completedUnpackedPoints,
+        blockingPendingTransferCount,
+        blockingPendingOrderCount,
+      };
+    });
   }
 
   async submitProof(
@@ -753,6 +868,30 @@ export class TransferCollectionService {
         );
       }
 
+      const pendingCourseOrders = await this.courseOrderMapper.countPendingByHolder(
+        monitor.accountId,
+        client
+      );
+      if (pendingCourseOrders > 0) {
+        throw new ApiError(
+          'Cannot create resignation handover while a course order is pending confirmation',
+          409,
+          'RESIGNATION_PENDING_COURSE_ORDER'
+        );
+      }
+
+      const hasActiveRenewalHold = await this.teacherSlotOccupancyMapper.hasHoldsByHolderAccount(
+        monitor.accountId,
+        client
+      );
+      if (hasActiveRenewalHold) {
+        throw new ApiError(
+          'Cannot create resignation handover while an active renewal hold exists',
+          409,
+          'RESIGNATION_ACTIVE_RENEWAL_HOLD'
+        );
+      }
+
       const existingDrafts = await this.transferOrderMapper.listActiveDraftsByHolder(
         monitor.accountId,
         client
@@ -791,7 +930,7 @@ export class TransferCollectionService {
           poolSourceTag: 'MONITOR_COLLECTED_DUE',
           sourceRefNo: null,
           slotKind: ts.slotKind,
-          studentProfileId: ts.actualStudentProfileId ?? ts.studentProfileId ?? null,
+          studentProfileId: ts.studentProfileId ?? null,
           classId: ts.classId ?? null,
           teacherId: ts.currentTeacherId ?? null,
           lessonDate: ts.lessonDate ?? null,

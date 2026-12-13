@@ -423,6 +423,8 @@ export async function buildApp(options?: BuildAppOptions) {
   const transferCollectionService =
     options?.transferCollectionService ??
     new TransferCollectionService({
+      authAccountPort: options?.accountLookupPort ?? new AuthAccountAdapter(),
+      systemConfigService: options?.systemConfigService,
       m4NotificationPort: notificationCenterService,
     });
   const teacherSalaryService =

@@ -266,12 +266,31 @@ export class AnomalyRefundService implements SettlementFreezeCheckPort {
           client
         );
         if (remainingItems.length === 0) {
-          await this.transferOrderMapper.markVoided(
+          const voided = await this.transferOrderMapper.markVoided(
             draftTransferOrderId,
             'ALL_ITEMS_RELEASED_BY_ANOMALY_REFUND',
             client
           );
-          draftTransferOrderVoided = true;
+          if (voided) {
+            draftTransferOrderVoided = true;
+            await this.entityStateLogMapper.append(
+              {
+                entityType: 'TRANSFER_ORDER',
+                entityId: draftTransferOrderId,
+                fromStatus: 'DRAFT_PENDING_PAY',
+                toStatus: 'VOIDED',
+                actorAccountId: actor.accountId,
+                reason: 'ALL_ITEMS_RELEASED_BY_ANOMALY_REFUND',
+                contextJson: {
+                  draftTransferOrderId,
+                  timeslotId: ts.id,
+                  remainingItems: 0,
+                },
+                traceId: traceId ?? null,
+              },
+              client
+            );
+          }
         } else {
           let totalPoints = 0;
           let prePooledPoints = 0;
