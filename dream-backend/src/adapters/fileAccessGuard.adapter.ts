@@ -9,6 +9,7 @@ import {
   MonitorProfileMapper,
   StudentProfileMapper,
   TeacherProfileMapper,
+  TransferOrderMapper,
 } from '@topeetop/dream-core';
 import { getIdentityContextService } from '../middlewares/auth.middleware.js';
 
@@ -28,6 +29,7 @@ export interface DreamFileAccessGuardDeps {
   monitorProfileMapper?: MonitorProfileMapper;
   teacherProfileMapper?: TeacherProfileMapper;
   courseOrderMapper?: CourseOrderMapper;
+  transferOrderMapper?: TransferOrderMapper;
   fallbackGuard?: FileAccessGuardPort;
 }
 
@@ -35,10 +37,14 @@ function forbiddenError(): ApiError {
   return new ApiError('Access to private file is forbidden', 403, 'FORBIDDEN');
 }
 
+function forbiddenFileAccessError(): ApiError {
+  return new ApiError('Access to private file is forbidden', 403, 'FORBIDDEN_FILE_ACCESS');
+}
+
 /**
  * Creates the production FileAccessGuardPort enforcing role & ownership checks for
- * `student_classin_qr`, `teacher_classin_qr`, and `monitor_wechat_qr` private files
- * while delegating other resource types to `fallbackGuard`.
+ * `student_classin_qr`, `teacher_classin_qr`, `monitor_wechat_qr`, and `transfer_order`
+ * (`transfer_proof`) private files while delegating other resource types to `fallbackGuard`.
  */
 export function createDreamFileAccessGuard(
   deps: DreamFileAccessGuardDeps = {}
@@ -47,6 +53,7 @@ export function createDreamFileAccessGuard(
   const monitorProfileMapper = deps.monitorProfileMapper ?? new MonitorProfileMapper();
   const teacherProfileMapper = deps.teacherProfileMapper ?? new TeacherProfileMapper();
   const courseOrderMapper = deps.courseOrderMapper ?? new CourseOrderMapper();
+  const transferOrderMapper = deps.transferOrderMapper ?? new TransferOrderMapper();
   const fallbackGuard = deps.fallbackGuard ?? authenticatedUserFileGuard;
 
   const assertStudentQrAccess = async (input: FileAccessGuardInput): Promise<void> => {
@@ -193,6 +200,38 @@ export function createDreamFileAccessGuard(
     throw forbiddenError();
   };
 
+  const assertTransferProofAccess = async (input: FileAccessGuardInput): Promise<void> => {
+    if (!input.actorAccountId || !input.resourceId) {
+      throw forbiddenFileAccessError();
+    }
+
+    if (!input.key.startsWith('private/dream/transfers/proofs/')) {
+      throw forbiddenFileAccessError();
+    }
+
+    const order = await transferOrderMapper.findById(input.resourceId);
+    if (!order || !order.proofFileKeys.includes(input.key)) {
+      throw forbiddenFileAccessError();
+    }
+
+    const identityService = deps.identityService ?? getIdentityContextService();
+    const snapshot = await identityService.resolveRolesFromCache(input.actorAccountId);
+    const effectiveRoles = snapshot?.effectiveRoles ?? [];
+
+    if (effectiveRoles.includes('admin')) {
+      return undefined;
+    }
+
+    if (
+      effectiveRoles.includes('monitor') &&
+      order.holderAccountId === input.actorAccountId
+    ) {
+      return undefined;
+    }
+
+    throw forbiddenFileAccessError();
+  };
+
   return {
     async assertCanRead(input: FileAccessGuardInput): Promise<void> {
       if (input.resourceType === 'student_classin_qr') {
@@ -203,6 +242,9 @@ export function createDreamFileAccessGuard(
       }
       if (input.resourceType === 'monitor_wechat_qr') {
         return assertMonitorQrAccess(input);
+      }
+      if (input.resourceType === 'transfer_order') {
+        return assertTransferProofAccess(input);
       }
       return fallbackGuard.assertCanRead(input);
     },

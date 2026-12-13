@@ -457,6 +457,8 @@ export interface CreditDeductionRecord {
   detailJson: DeductionDetailEntry[];
   operatorAccountId: string;
   isAdminFallback: boolean;
+  futureScheduledCount?: number;
+  unscheduledCount?: number;
   createdAt: Date;
   updatedAt: Date;
 }

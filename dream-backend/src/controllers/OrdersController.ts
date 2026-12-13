@@ -423,8 +423,9 @@ export class OrdersController {
   };
 
   previewDeduction = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    const actor = this.buildActor(request);
     const body = request.body as { studentProfileId: string };
-    const data = await this.creditDeductionService.previewDeduction(body.studentProfileId);
+    const data = await this.creditDeductionService.previewDeduction(body.studentProfileId, actor);
     return reply.status(200).send({ data });
   };
 

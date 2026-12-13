@@ -100,6 +100,7 @@ function makeOrder(overrides: Partial<CourseOrderRecord> = {}): CourseOrderRecor
     renewalTargetKey: null,
     overdueCancelAt: null,
     holdSkipReason: null,
+    holdSkippedWeeks: null,
     linkedDissolvedClassId: null,
     businessRemark: null,
     editVersion: 0,
@@ -355,16 +356,21 @@ describe('CourseOrderService', () => {
     ).rejects.toMatchObject({ errorCode: 'TRIAL_ORDER_FORCE_SUBMIT_FORBIDDEN' });
   });
 
-  it('createGroupOrder acquires ClassOrderLockPort lock and creates GROUP order', async () => {
+  it('createGroupOrder acquires ClassOrderLockPort lock and creates GROUP order with owner holder', async () => {
     const { db, client } = createMockDb();
     const classOrderLockPort: ClassOrderLockPort = {
-      lockForOrder: jest.fn().mockResolvedValue({ feePointsPerLesson: 20 }),
+      lockForOrder: jest.fn().mockResolvedValue({
+        feePointsPerLesson: 20,
+        monitorProfileId: 'mon000000001',
+        ownerMonitorAccountId: 'accMonitor01',
+      }),
       reconcilePhase1IfNoOrders: jest.fn(),
     };
     const created = makeOrder({
       orderKind: 'GROUP',
       studentProfileId: null,
       classId: 'cls000000001',
+      holderAccountId: 'accMonitor01',
       expectedPoints: null,
       receivedPoints: 200,
       totalLessons: 8,
@@ -391,6 +397,54 @@ describe('CourseOrderService', () => {
 
     expect(res.orderKind).toBe('GROUP');
     expect(classOrderLockPort.lockForOrder).toHaveBeenCalledWith('cls000000001', client);
+    expect(courseOrderMapper.create).toHaveBeenCalledWith(
+      expect.objectContaining({ holderAccountId: 'accMonitor01' }),
+      client
+    );
+  });
+
+  it('createGroupOrder rejects non-owner monitor with 403 FORBIDDEN_NOT_HOLDER and locks admin order to class owner', async () => {
+    const { db, client } = createMockDb();
+    const classOrderLockPort: ClassOrderLockPort = {
+      lockForOrder: jest.fn().mockResolvedValue({
+        feePointsPerLesson: 20,
+        monitorProfileId: 'monOwner0001',
+        ownerMonitorAccountId: 'accOwnerMon1',
+      }),
+      reconcilePhase1IfNoOrders: jest.fn(),
+    };
+    const courseOrderMapper = {
+      create: jest.fn().mockResolvedValue(makeOrder({ orderKind: 'GROUP', holderAccountId: 'accOwnerMon1' })),
+    } as unknown as CourseOrderMapper;
+    const entityStateLogMapper = {
+      append: jest.fn().mockResolvedValue({}),
+    } as unknown as EntityStateLogMapper;
+
+    const service = new CourseOrderService({
+      db,
+      classOrderLockPort,
+      courseOrderMapper,
+      entityStateLogMapper,
+    });
+
+    await expect(
+      service.createGroupOrder(monitorActor, {
+        classId: 'cls000000001',
+        lessonCount: 8,
+        receivedPoints: 200,
+      })
+    ).rejects.toMatchObject({ statusCode: 403, errorCode: 'FORBIDDEN_NOT_HOLDER' });
+    expect(courseOrderMapper.create).not.toHaveBeenCalled();
+
+    await service.createGroupOrder(adminActor, {
+      classId: 'cls000000001',
+      lessonCount: 8,
+      receivedPoints: 200,
+    });
+    expect(courseOrderMapper.create).toHaveBeenCalledWith(
+      expect.objectContaining({ holderAccountId: 'accOwnerMon1' }),
+      client
+    );
   });
 
   it('confirmPayment mints timeslots atomically and is idempotent when already PAID', async () => {
@@ -1043,19 +1097,9 @@ describe('CourseOrderService', () => {
     });
 
     expect(result.expectedPoints).toBeNull();
-    expect(courseOrderItemMapper.bulkInsert).toHaveBeenCalledWith(
-      'ord000000001',
-      [
-        {
-          lineNo: 1,
-          priceTierId: 'pt30',
-          priceTierPoints: 30,
-          lessonCount: 8,
-          allocatedPoints: 300,
-        },
-      ],
-      expect.anything()
-    );
+    expect(priceTierMapper.listAll).not.toHaveBeenCalled();
+    expect(courseOrderItemMapper.deleteByOrderId).not.toHaveBeenCalled();
+    expect(courseOrderItemMapper.bulkInsert).not.toHaveBeenCalled();
     expect(notificationPort.dispatchAfterCommit).toHaveBeenCalledWith(
       expect.objectContaining({
         type: 'RENEWAL_UPDATED',
@@ -1233,7 +1277,7 @@ describe('CourseOrderService', () => {
     ).resolves.toEqual({
       canEditBilling: false,
       canEditSchedule: true,
-      canChangeTeacher: true,
+      canChangeTeacher: false,
     });
     await expect(service.getOrderEditPermissions(adminActor, oneOnOne)).resolves.toEqual({
       canEditBilling: true,
@@ -1244,6 +1288,16 @@ describe('CourseOrderService', () => {
       service.getOrderEditPermissions(monitorActor, oneOnOne)
     ).resolves.toEqual({
       canEditBilling: false,
+      canEditSchedule: false,
+      canChangeTeacher: false,
+    });
+    await expect(
+      service.getOrderEditPermissions(
+        { accountId: 'accOtherHolder', role: 'MONITOR' },
+        oneOnOne
+      )
+    ).resolves.toEqual({
+      canEditBilling: true,
       canEditSchedule: false,
       canChangeTeacher: true,
     });
@@ -1293,6 +1347,86 @@ describe('CourseOrderService', () => {
     expect(declined.status).toBe('CANCELLED');
   });
 
+  it('handleParentRenewalAction and addOrderProofs reject MANUAL or non-PENDING_CONFIRM orders for PARENT with 403 FORBIDDEN_ORDER_MUTATION', async () => {
+    const { db } = createMockDb();
+    const manualOrder = makeOrder({
+      source: 'MANUAL',
+      status: 'PENDING_CONFIRM',
+      parentAccountId: 'accParent001',
+    });
+    const paidRenewalOrder = makeOrder({
+      source: 'AUTO_RENEWAL',
+      status: 'PAID',
+      parentAccountId: 'accParent001',
+    });
+
+    const courseOrderMapper = {
+      findByIdForUpdate: jest
+        .fn()
+        .mockResolvedValueOnce(manualOrder)
+        .mockResolvedValueOnce(paidRenewalOrder)
+        .mockResolvedValueOnce(manualOrder)
+        .mockResolvedValueOnce(paidRenewalOrder),
+    } as unknown as CourseOrderMapper;
+
+    const service = new CourseOrderService({ db, courseOrderMapper });
+
+    await expect(
+      service.addOrderProofs(parentActor, 'ord000000001', ['private/dream/orders/proofs/p1.webp'])
+    ).rejects.toMatchObject({ statusCode: 403, errorCode: 'FORBIDDEN_ORDER_MUTATION' });
+
+    await expect(
+      service.addOrderProofs(parentActor, 'ord000000001', ['private/dream/orders/proofs/p1.webp'])
+    ).rejects.toMatchObject({ statusCode: 403, errorCode: 'FORBIDDEN_ORDER_MUTATION' });
+
+    await expect(
+      service.handleParentRenewalAction(parentActor, 'ord000000001', {
+        action: 'REQUEST_ADJUST',
+        tags: ['CHANGE_TIME'],
+        note: 'Adjust please',
+      })
+    ).rejects.toMatchObject({ statusCode: 403, errorCode: 'FORBIDDEN_ORDER_MUTATION' });
+
+    await expect(
+      service.handleParentRenewalAction(parentActor, 'ord000000001', {
+        action: 'DECLINE_RENEWAL',
+      })
+    ).rejects.toMatchObject({ statusCode: 403, errorCode: 'FORBIDDEN_ORDER_MUTATION' });
+  });
+
+  it('updateAutoRenewalOrder rejects teacher change by non-holder monitor with 403 TEACHER_NOT_MANAGED', async () => {
+    const { db } = createMockDb();
+    const renewalOrder = makeRenewalOrder({ holderAccountId: 'accOtherHolder' });
+    const courseOrderMapper = {
+      findByIdForUpdate: jest.fn().mockResolvedValue(renewalOrder),
+    } as unknown as CourseOrderMapper;
+    const teacherProfileMapper = {
+      findById: jest.fn().mockResolvedValue(makeTeacher({ monitorProfileId: 'mon000000001' })),
+    } as unknown as TeacherProfileMapper;
+    const monitorProfileMapper = {
+      findByAccountId: jest.fn().mockResolvedValue(makeMonitor({ id: 'mon000000001' })),
+    } as unknown as MonitorProfileMapper;
+    const scheduleHoldPort = makeHoldPort();
+
+    const service = new CourseOrderService({
+      db,
+      courseOrderMapper,
+      teacherProfileMapper,
+      monitorProfileMapper,
+      scheduleHoldPort,
+    });
+
+    await expect(
+      service.updateAutoRenewalOrder(monitorActor, 'ord000000001', {
+        expectedEditVersion: 0,
+        teacherProfileId: 'tch000000002',
+        lessonCount: 4,
+        receivedPoints: 400,
+        holdSlots: [{ weekday: 2, startSlot: 4 }],
+      })
+    ).rejects.toMatchObject({ statusCode: 403, errorCode: 'TEACHER_NOT_MANAGED' });
+  });
+
   it('reallocateCredits locks profiles in ascending order, transfers TS, and sets primaryHolderAccountId=null for multi-holder', async () => {
     const { db, client } = createMockDb();
     const stuA = makeStudent({ id: 'stu000000002', accountId: 'accParent001' });
@@ -1340,6 +1474,14 @@ describe('CourseOrderService', () => {
     });
 
     expect(lockCalls).toEqual(['stu000000001', 'stu000000002']);
+    expect(timeslotMapper.lockUnscheduledForReallocation).toHaveBeenCalledWith(
+      'stu000000002',
+      100,
+      0,
+      2,
+      client,
+      'accMonitor01'
+    );
     expect(timeslotMapper.transferStudentByIds).toHaveBeenCalledWith(
       ['ts1', 'ts2'],
       'stu000000001',
@@ -1347,6 +1489,21 @@ describe('CourseOrderService', () => {
     );
     expect(log.primaryHolderAccountId).toBeNull();
     expect(log.detailJson).toHaveLength(2);
+
+    await service.reallocateCredits(adminActor, {
+      fromStudentProfileId: 'stu000000002',
+      toStudentProfileId: 'stu000000001',
+      groups: [{ priceTierPoints: 100, extraPrepFeePoints: 0, lessonCount: 2 }],
+      remark: 'Admin transfer',
+    });
+    expect(timeslotMapper.lockUnscheduledForReallocation).toHaveBeenLastCalledWith(
+      'stu000000002',
+      100,
+      0,
+      2,
+      client,
+      undefined
+    );
   });
 
   it('OrderDeductionPort.createPaidTempOrderAndMintTimeslots derives server pricing and master admin holder', async () => {

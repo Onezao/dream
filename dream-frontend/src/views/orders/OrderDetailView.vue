@@ -31,6 +31,7 @@ import {
   uploadFileToPresignedUrl,
   type AllowedFileContentType,
 } from '../../api/file';
+import { MAX_PROOF_FILES, prepareProofUploadFile } from '../../utils/proofUpload';
 import {
   listAdminStudents,
   listMonitorStudents,
@@ -443,28 +444,24 @@ async function handleProofFileSelected(event: Event): Promise<void> {
   const file = input.files?.[0];
   input.value = '';
   if (!file) return;
-
-  const allowedTypes: AllowedFileContentType[] = [
-    'image/webp',
-    'image/jpeg',
-    'image/png',
-    'application/pdf',
-  ];
-  const contentType = allowedTypes.includes(file.type as AllowedFileContentType)
-    ? (file.type as AllowedFileContentType)
-    : 'image/png';
+  if (uploadedProofKeys.value.length >= MAX_PROOF_FILES) {
+    proofModalError.value = t('m5.proofMaxFiveError');
+    return;
+  }
 
   proofUploading.value = true;
   proofUploadProgress.value = 0;
   proofModalError.value = '';
   try {
+    const preparedFile = await prepareProofUploadFile(file);
+    const contentType = preparedFile.type as AllowedFileContentType;
     const presigned = await getPresignedUploadUrl({
       bizType: 'order_payment_proof',
       contentType,
-      fileSizeBytes: file.size,
-      fileName: file.name,
+      fileSizeBytes: preparedFile.size,
+      fileName: preparedFile.name,
     });
-    await uploadFileToPresignedUrl(presigned.uploadUrl, file, contentType, (pct) => {
+    await uploadFileToPresignedUrl(presigned.uploadUrl, preparedFile, contentType, (pct) => {
       proofUploadProgress.value = pct;
     });
     uploadedProofKeys.value.push(presigned.key);
@@ -836,7 +833,7 @@ async function handleAddProof(): Promise<void> {
             <DreamButton
               v-if="
                 detail.order.status !== 'CANCELLED' &&
-                (isParentOnly || canManageOrderBilling) &&
+                canManageOrderBilling &&
                 !canUseParentRenewalActions
               "
               variant="secondary"

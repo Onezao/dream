@@ -10,8 +10,10 @@ import {
   CreditDeductionRecord,
   CreditDeductionService,
   EntityStateLogMapper,
+  MonitorProfileMapper,
   OrderActorContext,
   StudentProfileMapper,
+  TeacherSlotOccupancyMapper,
   TimeslotMapper,
   TimeslotRecord,
 } from '../../src/index.js';
@@ -105,8 +107,9 @@ const monitorActor: OrderActorContext = { accountId: 'accMonitor01', role: 'MONI
 const adminActor: OrderActorContext = { accountId: 'accAdmin0001', role: 'ADMIN' };
 
 describe('CreditDeductionService', () => {
-  it('previewDeduction returns blocking flag and unscheduled summary groups', async () => {
+  it('previewDeduction returns blocking flag and unscheduled summary groups for authorized monitor', async () => {
     const timeslotMapper = {
+      hasHeldOneOnOneTimeslotForStudent: jest.fn().mockResolvedValue(true),
       hasFutureScheduledByStudent: jest.fn().mockResolvedValue(false),
       listUnscheduledSummaryByStudent: jest.fn().mockResolvedValue([
         {
@@ -120,11 +123,51 @@ describe('CreditDeductionService', () => {
     } as unknown as TimeslotMapper;
 
     const service = new CreditDeductionService({ timeslotMapper });
-    const preview = await service.previewDeduction('stu000000001');
+    const preview = await service.previewDeduction('stu000000001', monitorActor);
 
     expect(preview.hasBlockingFutureSlots).toBe(false);
     expect(preview.groups).toHaveLength(1);
     expect(preview.groups[0].lessonCount).toBe(4);
+  });
+
+  it('previewDeduction allows monitor with dynamic association and rejects unauthorized monitor or parent', async () => {
+    const timeslotMapper = {
+      hasHeldOneOnOneTimeslotForStudent: jest.fn().mockResolvedValue(false),
+      hasFutureScheduledByStudent: jest.fn().mockResolvedValue(false),
+      listUnscheduledSummaryByStudent: jest.fn().mockResolvedValue([]),
+    } as unknown as TimeslotMapper;
+    const monitorProfileMapper = {
+      findByAccountId: jest.fn().mockResolvedValue({ id: 'mp0000000001', status: 'ACTIVE' }),
+    } as unknown as MonitorProfileMapper;
+    const studentProfileMapper = {
+      hasMonitorDynamicAccess: jest.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false),
+    } as unknown as StudentProfileMapper;
+
+    const service = new CreditDeductionService({
+      timeslotMapper,
+      monitorProfileMapper,
+      studentProfileMapper,
+    });
+
+    // Authorized via dynamic association
+    const dynamicOk = await service.previewDeduction('stu000000001', monitorActor);
+    expect(dynamicOk.studentProfileId).toBe('stu000000001');
+
+    // Unauthorized monitor -> 403 FORBIDDEN_STUDENT_ACCESS
+    await expect(service.previewDeduction('stu000000001', monitorActor)).rejects.toMatchObject({
+      statusCode: 403,
+      errorCode: 'FORBIDDEN_STUDENT_ACCESS',
+    });
+
+    // Parent -> 403 FORBIDDEN_STUDENT_ACCESS
+    await expect(service.previewDeduction('stu000000001', parentActor)).rejects.toMatchObject({
+      statusCode: 403,
+      errorCode: 'FORBIDDEN_STUDENT_ACCESS',
+    });
+
+    // Admin -> always allowed without monitor checks
+    const adminOk = await service.previewDeduction('stu000000001', adminActor);
+    expect(adminOk.studentProfileId).toBe('stu000000001');
   });
 
   it('rejects manual deduction when blind two-factor confirmation fails', async () => {
@@ -308,31 +351,46 @@ describe('CreditDeductionService', () => {
     );
   });
 
-  it('deductForGroupDissolve cancels remaining UNSCHEDULED GROUP timeslots', async () => {
+  it('deductForGroupDissolve voids UNSCHEDULED and SCHEDULED GROUP timeslots, releases occupancies, and groups detailJson by holderAccountId', async () => {
     const { client } = createMockDb();
-    const groupSlots = [
-      makeTimeslot({
-        id: 'tsG1',
-        slotKind: 'GROUP',
-        studentProfileId: null,
-        classId: 'cls000000001',
-        priceTierPoints: null,
-        totalPoints: 50,
-      }),
-    ];
+    const unscheduledSlot = makeTimeslot({
+      id: 'tsG1',
+      slotKind: 'GROUP',
+      status: 'UNSCHEDULED',
+      studentProfileId: null,
+      classId: 'cls000000001',
+      holderAccountId: 'accMonitor02',
+      priceTierPoints: null,
+      totalPoints: 50,
+    });
+    const scheduledSlot = makeTimeslot({
+      id: 'tsG2',
+      slotKind: 'GROUP',
+      status: 'SCHEDULED',
+      studentProfileId: null,
+      classId: 'cls000000001',
+      holderAccountId: 'accMonitor01',
+      priceTierPoints: null,
+      totalPoints: 50,
+    });
     const timeslotMapper = {
-      lockUnscheduledGroupByClass: jest.fn().mockResolvedValue(groupSlots),
-      cancelByIds: jest.fn().mockResolvedValue(groupSlots),
+      lockUncompletedGroupByClass: jest.fn().mockResolvedValue([unscheduledSlot, scheduledSlot]),
+      cancelByIds: jest.fn().mockResolvedValue([{ ...unscheduledSlot, status: 'CANCELLED' }]),
+      cancelScheduledByIds: jest.fn().mockResolvedValue([{ ...scheduledSlot, status: 'CANCELLED' }]),
     } as unknown as TimeslotMapper;
+    const teacherSlotOccupancyMapper = {
+      deleteByTimeslotIds: jest.fn().mockResolvedValue(1),
+    } as unknown as TeacherSlotOccupancyMapper;
     const creditDeductionMapper = {
-      create: jest.fn().mockResolvedValue(
+      create: jest.fn().mockImplementation(async (input) =>
         makeDeduction({
-          deductionKind: 'GROUP_CLASS_DISSOLVE',
+          deductionKind: input.deductionKind,
           studentProfileId: null,
-          classId: 'cls000000001',
-          sourceTag: 'DISSOLVE_REFUND',
-          totalLessons: 1,
-          totalPoints: 50,
+          classId: input.classId,
+          sourceTag: input.sourceTag,
+          totalLessons: input.totalLessons,
+          totalPoints: input.totalPoints,
+          detailJson: input.detailJson,
         })
       ),
     } as unknown as CreditDeductionMapper;
@@ -345,6 +403,7 @@ describe('CreditDeductionService', () => {
 
     const service = new CreditDeductionService({
       timeslotMapper,
+      teacherSlotOccupancyMapper,
       creditDeductionMapper,
       sliceMapper,
       entityStateLogMapper,
@@ -358,7 +417,27 @@ describe('CreditDeductionService', () => {
     });
 
     expect(res?.deductionKind).toBe('GROUP_CLASS_DISSOLVE');
+    expect(res?.futureScheduledCount).toBe(1);
+    expect(res?.unscheduledCount).toBe(1);
+    expect(res?.totalLessons).toBe(2);
+    expect(res?.totalPoints).toBe(100);
+    expect(res?.detailJson.map((d) => d.holderAccountId)).toEqual(['accMonitor01', 'accMonitor02']);
     expect(timeslotMapper.cancelByIds).toHaveBeenCalledWith(['tsG1'], 'CLASS_DISSOLVE', client);
+    expect(teacherSlotOccupancyMapper.deleteByTimeslotIds).toHaveBeenCalledWith(['tsG2'], client);
+    expect(timeslotMapper.cancelScheduledByIds).toHaveBeenCalledWith(
+      ['tsG2'],
+      'CLASS_DISSOLVE',
+      client
+    );
+    expect(entityStateLogMapper.append).toHaveBeenCalledWith(
+      expect.objectContaining({
+        contextJson: expect.objectContaining({
+          futureScheduledCount: 1,
+          unscheduledCount: 1,
+        }),
+      }),
+      client
+    );
   });
 
   it('syncDeductions returns Pattern D1 keyset page and enforces role-based IDOR scoping', async () => {

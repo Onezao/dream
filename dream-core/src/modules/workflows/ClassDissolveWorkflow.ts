@@ -9,6 +9,7 @@ import {
 import { AuditLogMapper } from '../../db/AuditLogMapper.js';
 import { ClassMapper } from '../../db/ClassMapper.js';
 import { ClassStudentMapper } from '../../db/ClassStudentMapper.js';
+import { CourseOrderMapper } from '../../db/CourseOrderMapper.js';
 import {
   ClassDissolveResult,
   ClassLifecycleGuardPort,
@@ -16,34 +17,49 @@ import {
   DissolveGroupClassSchema,
   FailClosedClassLifecycleGuardStub,
 } from '../classes/classes.types.js';
+import { CreditDeductionService } from '../orders/CreditDeductionService.js';
+import type { ScheduleHoldPort } from '../orders/ScheduleHoldPort.js';
+import { ScheduleHoldService } from '../scheduling/ScheduleHoldService.js';
 
 export interface ClassDissolveWorkflowDeps {
   db?: DatabaseService;
   classMapper?: ClassMapper;
   classStudentMapper?: ClassStudentMapper;
+  courseOrderMapper?: CourseOrderMapper;
   auditLogMapper?: AuditLogMapper;
   classLifecycleGuardPort?: ClassLifecycleGuardPort;
+  scheduleHoldPort?: ScheduleHoldPort;
+  creditDeductionService?: CreditDeductionService;
 }
 
 /**
  * L5 Workflow orchestrating atomic early dissolution of an M1C group class:
  * checks fail-closed lifecycle guard, locks class, transitions `ACTIVE -> DISSOLVED_EARLY`,
- * archives active student memberships (`CLASS_ARCHIVED_READONLY`), and appends audit logs.
+ * archives active student memberships (`CLASS_ARCHIVED_READONLY`), cancels `PENDING_CONFIRM`
+ * group orders and releases their `G-HOLD` occupancies, voids uncompleted group timeslots via
+ * `CreditDeductionService.deductForGroupDissolve` (preserving `PAID` order status), and appends audit logs.
  */
 export class ClassDissolveWorkflow {
   private readonly db?: DatabaseService;
   private readonly classMapper: ClassMapper;
   private readonly classStudentMapper: ClassStudentMapper;
+  private readonly courseOrderMapper: CourseOrderMapper;
   private readonly auditLogMapper: AuditLogMapper;
   private readonly classLifecycleGuardPort: ClassLifecycleGuardPort;
+  private readonly scheduleHoldPort: ScheduleHoldPort;
+  private readonly creditDeductionService: CreditDeductionService;
 
   constructor(deps: ClassDissolveWorkflowDeps = {}) {
     this.db = deps.db;
     this.classMapper = deps.classMapper ?? new ClassMapper(deps.db);
     this.classStudentMapper = deps.classStudentMapper ?? new ClassStudentMapper(deps.db);
+    this.courseOrderMapper = deps.courseOrderMapper ?? new CourseOrderMapper(deps.db);
     this.auditLogMapper = deps.auditLogMapper ?? new AuditLogMapper(deps.db);
     this.classLifecycleGuardPort =
       deps.classLifecycleGuardPort ?? new FailClosedClassLifecycleGuardStub();
+    this.scheduleHoldPort = deps.scheduleHoldPort ?? new ScheduleHoldService({ db: deps.db });
+    this.creditDeductionService =
+      deps.creditDeductionService ?? new CreditDeductionService({ db: deps.db });
   }
 
   private async runTx<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
@@ -87,8 +103,6 @@ export class ClassDissolveWorkflow {
         );
       }
 
-      await this.classLifecycleGuardPort.assertCanArchiveOrDissolve(classId, client);
-
       const dissolved = await this.classMapper.markDissolvedEarly(classId, data, client);
       if (!dissolved) {
         throw new ApiError('Failed to dissolve class early', 409, 'CLASS_NOT_ACTIVE');
@@ -99,6 +113,35 @@ export class ClassDissolveWorkflow {
         actorAccountId,
         client
       );
+
+      const cancelledPendingOrders = await this.courseOrderMapper.cancelPendingGroupByClass(
+        classId,
+        'CLASS_DISSOLVE',
+        client
+      );
+      let releasedHoldCount = 0;
+      for (const order of cancelledPendingOrders) {
+        releasedHoldCount += await this.scheduleHoldPort.releaseHolds(
+          client,
+          order.id,
+          'CLASS_DISSOLVE'
+        );
+      }
+
+      const deduction = await this.creditDeductionService.deductForGroupDissolve(client, {
+        classId,
+        sourceTag:
+          data.dissolveDisposition === 'TRANSFER_NEW_CLASS'
+            ? 'DISSOLVE_CARRYOVER'
+            : 'DISSOLVE_REFUND',
+        financeRemark: data.dissolveRemark,
+        operatorAccountId: actorAccountId,
+        traceId,
+      });
+
+      await this.classLifecycleGuardPort.assertCanArchiveOrDissolve(classId, client);
+
+      const cancelledPendingOrderIds = cancelledPendingOrders.map((o) => o.id);
 
       await this.auditLogMapper.append(
         {
@@ -114,6 +157,11 @@ export class ClassDissolveWorkflow {
             dissolveDisposition: dissolved.dissolveDisposition,
             dissolveRemark: dissolved.dissolveRemark,
             archivedMemberCount: archivedMembers.length,
+            cancelledPendingOrderIds,
+            releasedHoldCount,
+            deductionId: deduction?.id ?? null,
+            futureScheduledCount: deduction?.futureScheduledCount ?? 0,
+            unscheduledCount: deduction?.unscheduledCount ?? 0,
           },
           traceId: traceId ?? null,
         },
@@ -123,6 +171,11 @@ export class ClassDissolveWorkflow {
       return {
         groupClass: dissolved,
         archivedMembers,
+        cancelledPendingOrderIds,
+        releasedHoldCount,
+        deductionId: deduction?.id ?? null,
+        futureScheduledCount: deduction?.futureScheduledCount ?? 0,
+        unscheduledCount: deduction?.unscheduledCount ?? 0,
       };
     });
   }

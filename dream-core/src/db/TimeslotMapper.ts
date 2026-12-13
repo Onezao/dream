@@ -232,8 +232,18 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
     priceTierPoints: number,
     extraPrepFeePoints: 0 | 10,
     limit: number,
-    client: PoolClient
+    client: PoolClient,
+    holderAccountId?: string
   ): Promise<TimeslotRecord[]> {
+    const params: unknown[] = [studentProfileId, priceTierPoints, extraPrepFeePoints];
+    let holderFilter = '';
+    if (holderAccountId !== undefined) {
+      params.push(holderAccountId);
+      holderFilter = `\n        AND holder_account_id = $${params.length}`;
+    }
+    params.push(limit);
+    const limitParamIndex = params.length;
+
     const sql = `
       SELECT *
       FROM ${this.fullTableName}
@@ -241,16 +251,12 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
         AND status = 'UNSCHEDULED'
         AND slot_kind = 'ONE_ON_ONE'
         AND price_tier_points = $2
-        AND extra_prep_fee_points = $3
+        AND extra_prep_fee_points = $3${holderFilter}
       ORDER BY created_at ASC, id ASC
-      LIMIT $4
+      LIMIT $${limitParamIndex}
       FOR UPDATE;
     `;
-    const rows = await this.executeQuery<TimeslotRow>(
-      sql,
-      [studentProfileId, priceTierPoints, extraPrepFeePoints, limit],
-      client
-    );
+    const rows = await this.executeQuery<TimeslotRow>(sql, params, client);
     return rows.map(mapRowToTimeslotRecord);
   }
 
@@ -287,7 +293,7 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
   }
 
   /**
-   * Locks all UNSCHEDULED GROUP timeslots for a class (used during early dissolution).
+   * Locks all UNSCHEDULED GROUP timeslots for a class.
    */
   async lockUnscheduledGroupByClass(
     classId: string,
@@ -304,6 +310,53 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
     `;
     const rows = await this.executeQuery<TimeslotRow>(sql, [classId], client);
     return rows.map(mapRowToTimeslotRecord);
+  }
+
+  /**
+   * Locks all uncompleted (UNSCHEDULED or SCHEDULED) GROUP timeslots for a class
+   * during early dissolution.
+   */
+  async lockUncompletedGroupByClass(
+    classId: string,
+    client: PoolClient
+  ): Promise<TimeslotRecord[]> {
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE class_id = $1
+        AND status IN ('UNSCHEDULED', 'SCHEDULED')
+        AND slot_kind = 'GROUP'
+      ORDER BY created_at ASC, id ASC
+      FOR UPDATE;
+    `;
+    const rows = await this.executeQuery<TimeslotRow>(sql, [classId], client);
+    return rows.map(mapRowToTimeslotRecord);
+  }
+
+  /**
+   * Checks whether a funds-holder account holds at least one non-cancelled (valid or historical)
+   * 1v1 timeslot for the given student profile.
+   */
+  async hasHeldOneOnOneTimeslotForStudent(
+    holderAccountId: string,
+    studentProfileId: string,
+    client?: PoolClient
+  ): Promise<boolean> {
+    const sql = `
+      SELECT 1
+      FROM ${this.fullTableName}
+      WHERE slot_kind = 'ONE_ON_ONE'
+        AND holder_account_id = $1
+        AND (student_profile_id = $2 OR actual_student_profile_id = $2)
+        AND status <> 'CANCELLED'
+      LIMIT 1;
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow>(
+      sql,
+      [holderAccountId, studentProfileId],
+      client
+    );
+    return Boolean(row);
   }
 
   /**
@@ -1513,7 +1566,7 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
           handover_transfer_order_id = $3,
           updated_at = NOW()
       WHERE id = ANY($1::text[])
-        AND status IN ('UNSCHEDULED', 'SCHEDULED', 'COMPLETED')
+        AND status IN ('UNSCHEDULED', 'SCHEDULED')
       RETURNING id;
     `;
     const rows = await this.executeQuery<QueryResultRow & { id: string }>(

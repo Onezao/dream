@@ -495,7 +495,18 @@ describe('M5 Settlement Services (DI Unit)', () => {
       };
 
       const timeslotMapper = {
+        findByIds: jest.fn().mockResolvedValue([
+          makeTimeslot({ id: 'ts_1', status: 'UNSCHEDULED' }),
+          makeTimeslot({ id: 'ts_2', status: 'SCHEDULED' }),
+          makeTimeslot({ id: 'ts_3', status: 'COMPLETED' }),
+        ]),
         rebindHolderAndHandoverOrder: jest.fn().mockResolvedValue(2),
+      } as any;
+      const transferOrderItemMapper = {
+        listActiveByOrderId: jest
+          .fn()
+          .mockResolvedValue([{ timeslotId: 'ts_1' }, { timeslotId: 'ts_2' }, { timeslotId: 'ts_3' }]),
+        softReleaseByOrderAndTimeslotIds: jest.fn().mockResolvedValue([]),
       } as any;
 
       const svc = new TransferCollectionService({
@@ -506,11 +517,7 @@ describe('M5 Settlement Services (DI Unit)', () => {
             .fn()
             .mockResolvedValue({ ...order, status: 'COMPLETED_DEPOSITED' }),
         } as any,
-        transferOrderItemMapper: {
-          listActiveByOrderId: jest
-            .fn()
-            .mockResolvedValue([{ timeslotId: 'ts_1' }, { timeslotId: 'ts_2' }]),
-        } as any,
+        transferOrderItemMapper,
         adminAccountMapper: {
           findPermanentPrimaryActive: jest.fn().mockResolvedValue({ accountId: 'acc_super' }),
         } as any,
@@ -526,6 +533,91 @@ describe('M5 Settlement Services (DI Unit)', () => {
         'rh_1',
         expect.anything()
       );
+      expect(transferOrderItemMapper.softReleaseByOrderAndTimeslotIds).toHaveBeenCalledWith(
+        'rh_1',
+        ['ts_1', 'ts_2'],
+        'HANDOVER_REBOUND',
+        expect.anything()
+      );
+    });
+
+    it('uses listAllByOrderId for RESIGNATION_HANDOVER and VOIDED detail views', async () => {
+      const { db } = createMockDbWithTx();
+      const handoverOrder = {
+        id: 'rh_1',
+        orderNo: 'RH-1',
+        orderType: 'RESIGNATION_HANDOVER',
+        holderAccountId: 'acc_mon1',
+        status: 'COMPLETED_DEPOSITED',
+      };
+      const transferOrderItemMapper = {
+        listAllByOrderId: jest.fn().mockResolvedValue([
+          { timeslotId: 'ts_1', isActiveBinding: false, releasedReason: 'HANDOVER_REBOUND' },
+          { timeslotId: 'ts_3', isActiveBinding: true, releasedReason: null },
+        ]),
+        listActiveByOrderId: jest.fn().mockResolvedValue([]),
+      } as any;
+
+      const svc = new TransferCollectionService({
+        db,
+        transferOrderMapper: {
+          findById: jest.fn().mockResolvedValue(handoverOrder),
+        } as any,
+        transferOrderItemMapper,
+      });
+
+      const detail = await svc.getTransferOrderDetail('rh_1', PERMANENT_ADMIN);
+      expect(transferOrderItemMapper.listAllByOrderId).toHaveBeenCalledWith('rh_1');
+      expect(transferOrderItemMapper.listActiveByOrderId).not.toHaveBeenCalled();
+      expect(detail.items).toHaveLength(2);
+    });
+
+    it('rejects non-holder proxy submit on regular WEEKLY orders and requires proxyNote for RESIGNATION_HANDOVER', async () => {
+      const { db } = createMockDbWithTx();
+      const weeklyOrder = {
+        id: 'tr_weekly',
+        orderNo: 'TR-1',
+        orderType: 'WEEKLY',
+        holderAccountId: 'acc_mon1',
+        status: 'DRAFT_PENDING_PAY',
+        cashDuePoints: 50,
+      };
+      const handoverOrder = {
+        ...weeklyOrder,
+        id: 'rh_1',
+        orderNo: 'RH-1',
+        orderType: 'RESIGNATION_HANDOVER',
+      };
+      const findByIdForUpdate = jest.fn();
+      const submitProof = jest.fn().mockResolvedValue({ ...handoverOrder, status: 'PENDING_CONFIRM' });
+
+      const svc = new TransferCollectionService({
+        db,
+        transferOrderMapper: {
+          findByIdForUpdate,
+          submitProof,
+        } as any,
+        entityStateLogMapper: { append: jest.fn().mockResolvedValue({}) } as any,
+      });
+
+      findByIdForUpdate.mockResolvedValueOnce(weeklyOrder);
+      await expect(
+        svc.submitProof('tr_weekly', { proofFileKeys: ['k1'], proxyNote: 'Admin proxy' }, REGULAR_ADMIN)
+      ).rejects.toMatchObject({ statusCode: 403, errorCode: 'PROXY_SUBMIT_ONLY_RESIGNATION' });
+
+      findByIdForUpdate.mockResolvedValueOnce(handoverOrder);
+      await expect(
+        svc.submitProof('rh_1', { proofFileKeys: ['k1'], proxyNote: '   ' }, REGULAR_ADMIN)
+      ).rejects.toMatchObject({ statusCode: 400, errorCode: 'PROXY_NOTE_REQUIRED' });
+
+      findByIdForUpdate.mockResolvedValueOnce(handoverOrder);
+      const res = await svc.submitProof(
+        'rh_1',
+        { proofFileKeys: ['k1'], proxyNote: 'Monitor resigned, admin proxy submit' },
+        REGULAR_ADMIN
+      );
+      expect(res.status).toBe('PENDING_CONFIRM');
+      expect(submitProof).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -566,6 +658,11 @@ describe('M5 Settlement Services (DI Unit)', () => {
         })),
       } as any;
 
+      const teacherSalaryItemMapper = {
+        findByTimeslotId: jest.fn().mockResolvedValue(null),
+        bulkInsert: jest.fn().mockResolvedValue([]),
+      } as any;
+
       const svc = new TeacherSalaryService({
         db,
         timeslotMapper: {
@@ -574,9 +671,12 @@ describe('M5 Settlement Services (DI Unit)', () => {
             .fn()
             .mockImplementation(async (id: string) => (id === 'ts_grp1' ? groupSlot : subGroupSlot)),
         } as any,
-        teacherSalaryItemMapper: {
-          findByTimeslotId: jest.fn().mockResolvedValue(null),
-          bulkInsert: jest.fn().mockResolvedValue([]),
+        teacherSalaryItemMapper,
+        studentProfileMapper: {
+          findNamesByIds: jest.fn().mockResolvedValue(new Map()),
+        } as any,
+        classMapper: {
+          findByIds: jest.fn().mockResolvedValue(new Map([['cls_1', { id: 'cls_1', name: 'Phonics A' }]])),
         } as any,
         attendanceAnomalyMapper: {
           list: jest.fn().mockResolvedValue([
@@ -594,6 +694,16 @@ describe('M5 Settlement Services (DI Unit)', () => {
 
       const res = await svc.generateWeeklyReports(new Date('2026-11-30T19:00:00.000Z')); // Mon Dec 1 03:00 UTC+8
       expect(res.createdReports).toHaveLength(2);
+      expect(teacherSalaryItemMapper.bulkInsert).toHaveBeenCalledWith(
+        expect.arrayContaining([
+          expect.objectContaining({
+            timeslotId: 'ts_grp1',
+            className: 'Phonics A',
+            studentEnglishName: null,
+          }),
+        ]),
+        expect.anything()
+      );
 
       const tch1Report = res.createdReports.find((r) => r.teacherId === 'tch_1')!;
       expect(tch1Report.groupRegularCount).toBe(1);
@@ -661,18 +771,87 @@ describe('M5 Settlement Services (DI Unit)', () => {
       expect(superView.manual1v1RatePoints).toBe(20);
       expect(superView.trialTotalPoints).toBe(150);
       expect(superView.lastRefRates).toBeDefined();
+      expect(superView.warningMessage).toBe('Internal late warning');
 
       const regularView = svc.toReportViewDto(report, REGULAR_ADMIN);
       expect('manual1v1RatePoints' in regularView).toBe(false);
       expect('manualGroupRatePoints' in regularView).toBe(false);
       expect('trialTotalPoints' in regularView).toBe(false);
       expect('lastRefRates' in regularView).toBe(false);
-      expect(regularView.warningMessage).toBe('Internal late warning');
+      expect(regularView.warningMessage).toBeNull();
 
       const teacherView = svc.toReportViewDto(report, TEACHER_ACTOR);
       expect('manual1v1RatePoints' in teacherView).toBe(false);
       expect('trialTotalPoints' in teacherView).toBe(false);
-      expect('warningMessage' in teacherView).toBe(false);
+      expect(teacherView.warningMessage).toBeNull();
+    });
+
+    it('markPaid sends notification to teacherProfile.accountId instead of report.teacherId', async () => {
+      const { db } = createMockDbWithTx();
+      const report: TeacherSalaryReportRecord = {
+        id: 'sr_paid_1',
+        reportNo: 'SR-2026W48-001',
+        teacherId: 'tch_profile_1',
+        isoWeekCode: '2026-W48',
+        weekStartDate: '2026-11-23',
+        weekEndDate: '2026-11-29',
+        status: 'READY_TO_PAY',
+        oneOnOneRegularCount: 1,
+        subCoverCount: 0,
+        sub1v1Count: 0,
+        subGroupCount: 0,
+        groupRegularCount: 0,
+        extraPrepFeeCount: 0,
+        actualAttendanceTotalCount: 1,
+        adjustmentNetCount: 0,
+        payoutSettlementTotalCount: 1,
+        hasIrregularWarning: false,
+        manual1v1RatePoints: 20,
+        manualGroupRatePoints: null,
+        trialTotalPoints: 20,
+        proofFileKey: null,
+        payoutNote: null,
+        warningMessage: null,
+        paidBy: null,
+        paidAt: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      };
+      const enqueueInTx = jest.fn().mockResolvedValue({ id: 'handle_1' });
+      const flushPostCommit = jest.fn().mockResolvedValue(undefined);
+      const teacherProfileMapper = {
+        findById: jest.fn().mockResolvedValue({
+          id: 'tch_profile_1',
+          accountId: 'acc_teacher_real',
+        }),
+      } as any;
+
+      const svc = new TeacherSalaryService({
+        db,
+        teacherSalaryReportMapper: {
+          findByIdForUpdate: jest.fn().mockResolvedValue(report),
+          markPaid: jest.fn().mockResolvedValue({ ...report, status: 'PAID', paidBy: 'acc_super' }),
+        } as any,
+        teacherProfileMapper,
+        entityStateLogMapper: { append: jest.fn().mockResolvedValue({}) } as any,
+        m4NotificationPort: {
+          isReady: () => true,
+          enqueueInTx,
+          flushPostCommit,
+        } as any,
+      });
+
+      await svc.markPaid('sr_paid_1', { payoutNote: 'Paid' }, PERMANENT_ADMIN);
+      expect(teacherProfileMapper.findById).toHaveBeenCalledWith('tch_profile_1', expect.anything());
+      expect(enqueueInTx).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.arrayContaining([
+          expect.objectContaining({
+            recipientAccountId: 'acc_teacher_real',
+          }),
+        ])
+      );
+      expect(flushPostCommit).toHaveBeenCalledTimes(1);
     });
 
     it('enforces PERMANENT_SUPER_ADMIN_ONLY on updateRates, addAdjustment, batchRelease, and markPaid', async () => {

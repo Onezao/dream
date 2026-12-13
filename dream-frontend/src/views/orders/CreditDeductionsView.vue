@@ -29,6 +29,13 @@ import {
   uploadFileToPresignedUrl,
   type AllowedFileContentType,
 } from '../../api/file';
+import { MAX_PROOF_FILES, prepareProofUploadFile } from '../../utils/proofUpload';
+import {
+  canOperateDeductionGroup,
+  deductionGroupKey,
+  fillPermittedGroupCounts,
+  resetAllGroupCounts,
+} from '../../utils/creditDeduction';
 import {
   listAdminStudents,
   listMonitorStudents,
@@ -252,7 +259,14 @@ function groupKey(g: {
   extraPrepFeePoints: number;
   holderAccountId: string;
 }): string {
-  return `${g.priceTierPoints ?? 0}_${g.extraPrepFeePoints}_${g.holderAccountId}`;
+  return deductionGroupKey(g);
+}
+
+function canOperateGroup(g: Pick<UnscheduledTimeslotGroupDto, 'holderAccountId'>): boolean {
+  return canOperateDeductionGroup(g, {
+    isAdmin: isAdmin.value,
+    currentAccountId: authStore.userInfo?.id,
+  });
 }
 
 const holderGroupedPreview = computed(() => {
@@ -300,6 +314,7 @@ const remainingLessonsAfterDeduct = computed(() =>
 );
 
 function stepGroupCount(g: UnscheduledTimeslotGroupDto, delta: number): void {
+  if (!canOperateGroup(g)) return;
   const key = groupKey(g);
   const current = Number(groupCounts.value[key] ?? 0);
   const next = Math.max(0, Math.min(g.lessonCount, current + delta));
@@ -308,9 +323,19 @@ function stepGroupCount(g: UnscheduledTimeslotGroupDto, delta: number): void {
 
 function clearAllGroupCounts(): void {
   if (!previewData.value) return;
-  for (const g of previewData.value.groups) {
-    groupCounts.value[groupKey(g)] = 0;
-  }
+  groupCounts.value = fillPermittedGroupCounts(
+    previewData.value.groups,
+    groupCounts.value,
+    {
+      isAdmin: isAdmin.value,
+      currentAccountId: authStore.userInfo?.id,
+    }
+  );
+}
+
+function resetGroupCounts(): void {
+  if (!previewData.value) return;
+  groupCounts.value = resetAllGroupCounts(previewData.value.groups);
 }
 
 async function handlePreview(): Promise<void> {
@@ -367,28 +392,24 @@ async function handleProofFileSelected(event: Event): Promise<void> {
   const file = input.files?.[0];
   input.value = '';
   if (!file) return;
-
-  const allowedTypes: AllowedFileContentType[] = [
-    'image/webp',
-    'image/jpeg',
-    'image/png',
-    'application/pdf',
-  ];
-  const contentType = allowedTypes.includes(file.type as AllowedFileContentType)
-    ? (file.type as AllowedFileContentType)
-    : 'image/png';
+  if (uploadedProofKeys.value.length >= MAX_PROOF_FILES) {
+    createModalError.value = t('m5.proofMaxFiveError');
+    return;
+  }
 
   proofUploading.value = true;
   proofUploadProgress.value = 0;
   createModalError.value = '';
   try {
+    const preparedFile = await prepareProofUploadFile(file);
+    const contentType = preparedFile.type as AllowedFileContentType;
     const presigned = await getPresignedUploadUrl({
       bizType: 'refund_proof',
       contentType,
-      fileSizeBytes: file.size,
-      fileName: file.name,
+      fileSizeBytes: preparedFile.size,
+      fileName: preparedFile.name,
     });
-    await uploadFileToPresignedUrl(presigned.uploadUrl, file, contentType, (pct) => {
+    await uploadFileToPresignedUrl(presigned.uploadUrl, preparedFile, contentType, (pct) => {
       proofUploadProgress.value = pct;
     });
     uploadedProofKeys.value.push(presigned.key);
@@ -667,9 +688,14 @@ async function handleCreateDeduction(): Promise<void> {
             <label class="block text-[12px] font-semibold text-slate-700">
               {{ t('deductions.groupTierLabel') }}
             </label>
-            <DreamButton variant="text-link" @click="clearAllGroupCounts">
-              {{ t('deductions.clearAllBtn') }}
-            </DreamButton>
+            <div class="flex items-center gap-3">
+              <DreamButton variant="text-link" @click="resetGroupCounts">
+                {{ t('deductions.resetInputsBtn') }}
+              </DreamButton>
+              <DreamButton variant="text-link" @click="clearAllGroupCounts">
+                {{ t('deductions.clearAllBtn') }}
+              </DreamButton>
+            </div>
           </div>
 
           <div
@@ -699,7 +725,8 @@ async function handleCreateDeduction(): Promise<void> {
               <div class="flex items-center gap-1.5">
                 <button
                   type="button"
-                  class="grid h-8 w-8 place-items-center rounded-lg border border-slate-300 bg-white text-[14px] font-bold text-slate-800 hover:bg-slate-50"
+                  :disabled="!canOperateGroup(g)"
+                  class="grid h-8 w-8 place-items-center rounded-lg border border-slate-300 bg-white text-[14px] font-bold text-slate-800 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
                   @click="stepGroupCount(g, -1)"
                 >
                   −
@@ -708,12 +735,14 @@ async function handleCreateDeduction(): Promise<void> {
                   <DreamFormInput
                     v-model="groupCounts[groupKey(g)]"
                     type="number"
+                    :disabled="!canOperateGroup(g)"
                     :placeholder="t('deductions.deductCountLabel')"
                   />
                 </div>
                 <button
                   type="button"
-                  class="grid h-8 w-8 place-items-center rounded-lg border border-slate-300 bg-white text-[14px] font-bold text-slate-800 hover:bg-slate-50"
+                  :disabled="!canOperateGroup(g)"
+                  class="grid h-8 w-8 place-items-center rounded-lg border border-slate-300 bg-white text-[14px] font-bold text-slate-800 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
                   @click="stepGroupCount(g, 1)"
                 >
                   +

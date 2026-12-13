@@ -531,6 +531,19 @@ export class TeacherSlotOccupancyMapper extends BaseMapper<TeacherSlotOccupancyR
     return rows.length;
   }
 
+  async deleteByTimeslotIds(timeslotIds: string[], client: PoolClient): Promise<number> {
+    if (timeslotIds.length === 0) {
+      return 0;
+    }
+    const sql = `
+      DELETE FROM ${this.fullTableName}
+      WHERE timeslot_id = ANY($1::text[])
+      RETURNING id;
+    `;
+    const rows = await this.executeQuery<QueryResultRow>(sql, [timeslotIds], client);
+    return rows.length;
+  }
+
   async deleteByTimeslotIdAndKind(
     timeslotId: string,
     occupancyKind: OccupancyKind,

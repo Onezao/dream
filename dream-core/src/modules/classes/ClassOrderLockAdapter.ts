@@ -3,15 +3,18 @@
 import type { PoolClient } from 'pg';
 import { ApiError, DatabaseService } from '@topeetop/shared-core';
 import { ClassMapper } from '../../db/ClassMapper.js';
+import { MonitorProfileMapper } from '../../db/MonitorProfileMapper.js';
 import {
   ClassLifecycleGuardPort,
   ClassOrderLockPort,
+  ClassOrderLockResult,
   FailClosedClassLifecycleGuardStub,
 } from './classes.types.js';
 
 export interface ClassOrderLockAdapterDeps {
   db?: DatabaseService;
   classMapper?: ClassMapper;
+  monitorProfileMapper?: MonitorProfileMapper;
   classLifecycleGuardPort?: ClassLifecycleGuardPort;
 }
 
@@ -21,22 +24,21 @@ export interface ClassOrderLockAdapterDeps {
  */
 export class ClassOrderLockAdapter implements ClassOrderLockPort {
   private readonly classMapper: ClassMapper;
+  private readonly monitorProfileMapper: MonitorProfileMapper;
   private readonly classLifecycleGuardPort: ClassLifecycleGuardPort;
 
   constructor(deps: ClassOrderLockAdapterDeps = {}) {
     this.classMapper = deps.classMapper ?? new ClassMapper(deps.db);
+    this.monitorProfileMapper = deps.monitorProfileMapper ?? new MonitorProfileMapper(deps.db);
     this.classLifecycleGuardPort =
       deps.classLifecycleGuardPort ?? new FailClosedClassLifecycleGuardStub();
   }
 
   /**
    * Acquires a `FOR UPDATE` row lock on `dream.classes`, validates `status === 'ACTIVE'`,
-   * and atomically sets `has_ever_ordered = TRUE` on first order.
+   * resolves the owning monitor account, and atomically sets `has_ever_ordered = TRUE` on first order.
    */
-  async lockForOrder(
-    classId: string,
-    client: PoolClient
-  ): Promise<{ feePointsPerLesson: number }> {
+  async lockForOrder(classId: string, client: PoolClient): Promise<ClassOrderLockResult> {
     const existing = await this.classMapper.findByIdForUpdate(classId, client);
     if (!existing) {
       throw new ApiError('Class not found', 404, 'CLASS_NOT_FOUND');
@@ -44,6 +46,11 @@ export class ClassOrderLockAdapter implements ClassOrderLockPort {
 
     if (existing.status !== 'ACTIVE') {
       throw new ApiError('Class is not active for ordering', 409, 'CLASS_NOT_ORDERABLE');
+    }
+
+    const monitor = await this.monitorProfileMapper.findById(existing.monitorProfileId, client);
+    if (!monitor) {
+      throw new ApiError('Class monitor not found', 404, 'MONITOR_NOT_FOUND');
     }
 
     if (!existing.hasEverOrdered) {
@@ -57,7 +64,11 @@ export class ClassOrderLockAdapter implements ClassOrderLockPort {
       }
     }
 
-    return { feePointsPerLesson: existing.feePointsPerLesson };
+    return {
+      feePointsPerLesson: existing.feePointsPerLesson,
+      monitorProfileId: existing.monitorProfileId,
+      ownerMonitorAccountId: monitor.accountId,
+    };
   }
 
   /**

@@ -77,12 +77,18 @@ export interface ClassLifecycleGuardPort {
   hasOrdersOrTimeslots?(classId: string, client?: PoolClient): Promise<boolean>;
 }
 
+export interface ClassOrderLockResult {
+  feePointsPerLesson: number;
+  monitorProfileId: string;
+  ownerMonitorAccountId: string;
+}
+
 /**
  * Writable port exposed by M1C classes for M2A course orders to atomically lock
  * a group class on first order and reconcile back to Phase 1 when all orders are cancelled.
  */
 export interface ClassOrderLockPort {
-  lockForOrder(classId: string, client: PoolClient): Promise<{ feePointsPerLesson: number }>;
+  lockForOrder(classId: string, client: PoolClient): Promise<ClassOrderLockResult>;
   reconcilePhase1IfNoOrders(classId: string, client: PoolClient): Promise<boolean>;
 }
 
@@ -110,4 +116,9 @@ export class FailClosedClassLifecycleGuardStub implements ClassLifecycleGuardPor
 export interface ClassDissolveResult {
   groupClass: GroupClassRecord;
   archivedMembers: ClassStudentRecord[];
+  cancelledPendingOrderIds?: string[];
+  releasedHoldCount?: number;
+  deductionId?: string | null;
+  futureScheduledCount?: number;
+  unscheduledCount?: number;
 }

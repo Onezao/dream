@@ -11,7 +11,9 @@ import { CreditDeductionMapper } from '../../db/CreditDeductionMapper.js';
 import { CreditDeductionOrderSliceMapper } from '../../db/CreditDeductionOrderSliceMapper.js';
 import { CreditDeductionProofMapper } from '../../db/CreditDeductionProofMapper.js';
 import { EntityStateLogMapper } from '../../db/EntityStateLogMapper.js';
+import { MonitorProfileMapper } from '../../db/MonitorProfileMapper.js';
 import { StudentProfileMapper } from '../../db/StudentProfileMapper.js';
+import { TeacherSlotOccupancyMapper } from '../../db/TeacherSlotOccupancyMapper.js';
 import { TimeslotMapper } from '../../db/TimeslotMapper.js';
 import type { M4NotificationPort } from '../notification/notification.types.js';
 import { KeysetSyncHelper } from '../shared/KeysetSyncHelper.js';
@@ -34,6 +36,8 @@ export interface CreditDeductionServiceDeps {
   proofMapper?: CreditDeductionProofMapper;
   timeslotMapper?: TimeslotMapper;
   studentProfileMapper?: StudentProfileMapper;
+  monitorProfileMapper?: MonitorProfileMapper;
+  teacherSlotOccupancyMapper?: TeacherSlotOccupancyMapper;
   entityStateLogMapper?: EntityStateLogMapper;
   auditLogMapper?: AuditLogMapper;
   m4NotificationPort?: M4NotificationPort;
@@ -51,6 +55,8 @@ export class CreditDeductionService {
   private readonly proofMapper: CreditDeductionProofMapper;
   private readonly timeslotMapper: TimeslotMapper;
   private readonly studentProfileMapper: StudentProfileMapper;
+  private readonly monitorProfileMapper: MonitorProfileMapper;
+  private readonly teacherSlotOccupancyMapper: TeacherSlotOccupancyMapper;
   private readonly entityStateLogMapper: EntityStateLogMapper;
   private readonly auditLogMapper: AuditLogMapper;
   private readonly m4NotificationPort?: M4NotificationPort;
@@ -64,6 +70,9 @@ export class CreditDeductionService {
     this.proofMapper = deps.proofMapper ?? new CreditDeductionProofMapper(deps.db);
     this.timeslotMapper = deps.timeslotMapper ?? new TimeslotMapper(deps.db);
     this.studentProfileMapper = deps.studentProfileMapper ?? new StudentProfileMapper(deps.db);
+    this.monitorProfileMapper = deps.monitorProfileMapper ?? new MonitorProfileMapper(deps.db);
+    this.teacherSlotOccupancyMapper =
+      deps.teacherSlotOccupancyMapper ?? new TeacherSlotOccupancyMapper(deps.db);
     this.entityStateLogMapper = deps.entityStateLogMapper ?? new EntityStateLogMapper(deps.db);
     this.auditLogMapper = deps.auditLogMapper ?? new AuditLogMapper(deps.db);
     this.m4NotificationPort = deps.m4NotificationPort;
@@ -80,8 +89,41 @@ export class CreditDeductionService {
   /**
    * Returns unscheduled 1v1 credit summary grouped by `(priceTierPoints, extraPrepFeePoints, holderAccountId)`
    * and whether future scheduled lessons block deduction.
+   * Enforces monitor-student IDOR scoping (`AC-2B-05`).
    */
-  async previewDeduction(studentProfileId: string): Promise<DeductionPreviewResult> {
+  async previewDeduction(
+    studentProfileId: string,
+    actor: OrderActorContext
+  ): Promise<DeductionPreviewResult> {
+    if (actor.role !== 'MONITOR' && actor.role !== 'ADMIN') {
+      throw new ApiError('Forbidden', 403, 'FORBIDDEN_STUDENT_ACCESS');
+    }
+
+    if (actor.role === 'MONITOR') {
+      const holdsTimeslot = await this.timeslotMapper.hasHeldOneOnOneTimeslotForStudent(
+        actor.accountId,
+        studentProfileId
+      );
+      if (!holdsTimeslot) {
+        const monitorProfile = await this.monitorProfileMapper.findByAccountId(actor.accountId);
+        const hasDynamicAccess =
+          monitorProfile && monitorProfile.status !== 'RESIGNED'
+            ? await this.studentProfileMapper.hasMonitorDynamicAccess(
+                monitorProfile.id,
+                actor.accountId,
+                studentProfileId
+              )
+            : false;
+        if (!hasDynamicAccess) {
+          throw new ApiError(
+            'Monitor is not authorized to access this student profile',
+            403,
+            'FORBIDDEN_STUDENT_ACCESS'
+          );
+        }
+      }
+    }
+
     const [hasBlockingFutureSlots, groups] = await Promise.all([
       this.timeslotMapper.hasFutureScheduledByStudent(studentProfileId),
       this.timeslotMapper.listUnscheduledSummaryByStudent(studentProfileId),
@@ -283,8 +325,10 @@ export class CreditDeductionService {
   }
 
   /**
-   * Cancels all remaining UNSCHEDULED group timeslots and records a `GROUP_CLASS_DISSOLVE`
+   * Cancels all remaining uncompleted (UNSCHEDULED and SCHEDULED) group timeslots,
+   * releases teacher slot occupancies for scheduled slots, and records a `GROUP_CLASS_DISSOLVE`
    * deduction ledger entry inside the caller's `ClassDissolveWorkflow` transaction.
+   * Original PAID group course orders retain status `PAID`.
    */
   async deductForGroupDissolve(
     client: PoolClient,
@@ -296,16 +340,38 @@ export class CreditDeductionService {
       traceId?: string;
     }
   ): Promise<CreditDeductionRecord | null> {
-    const locked = await this.timeslotMapper.lockUnscheduledGroupByClass(params.classId, client);
+    const locked = await this.timeslotMapper.lockUncompletedGroupByClass(params.classId, client);
     if (locked.length === 0) {
       return null;
     }
 
-    const cancelled = await this.timeslotMapper.cancelByIds(
-      locked.map((s) => s.id),
-      'CLASS_DISSOLVE',
-      client
+    const unscheduledIds = locked.filter((s) => s.status === 'UNSCHEDULED').map((s) => s.id);
+    const scheduledIds = locked.filter((s) => s.status === 'SCHEDULED').map((s) => s.id);
+
+    const cancelledUnscheduled =
+      unscheduledIds.length > 0
+        ? await this.timeslotMapper.cancelByIds(unscheduledIds, 'CLASS_DISSOLVE', client)
+        : [];
+
+    let cancelledScheduled: TimeslotRecord[] = [];
+    if (scheduledIds.length > 0) {
+      await this.teacherSlotOccupancyMapper.deleteByTimeslotIds(scheduledIds, client);
+      cancelledScheduled = await this.timeslotMapper.cancelScheduledByIds(
+        scheduledIds,
+        'CLASS_DISSOLVE',
+        client
+      );
+    }
+
+    const cancelled = [...cancelledUnscheduled, ...cancelledScheduled].sort((a, b) =>
+      a.holderAccountId.localeCompare(b.holderAccountId)
     );
+    if (cancelled.length === 0) {
+      return null;
+    }
+
+    const futureScheduledCount = cancelledScheduled.length;
+    const unscheduledCount = cancelledUnscheduled.length;
 
     const totalPoints = cancelled.reduce((sum, s) => sum + s.totalPoints, 0);
     const detailJson: DeductionDetailEntry[] = cancelled.map((s) => ({
@@ -362,13 +428,23 @@ export class CreditDeductionService {
         toStatus: 'EFFECTIVE',
         actorAccountId: params.operatorAccountId,
         reason: 'GROUP_CLASS_DISSOLVE',
-        contextJson: { classId: params.classId, sourceTag: params.sourceTag, totalPoints },
+        contextJson: {
+          classId: params.classId,
+          sourceTag: params.sourceTag,
+          totalPoints,
+          futureScheduledCount,
+          unscheduledCount,
+        },
         traceId: params.traceId ?? null,
       },
       client
     );
 
-    return deduction;
+    return {
+      ...deduction,
+      futureScheduledCount,
+      unscheduledCount,
+    };
   }
 
   /**

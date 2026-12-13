@@ -11,6 +11,8 @@ import { DeliveryClient } from '@topeetop/delivery-client';
 import { TaskRelayClient } from '@topeetop/task-relay-client';
 import {
   AccountLifecycleService,
+  AdminAccountMapper,
+  type AdminAccountPort,
   AdminGovernanceService,
   AnomalyRefundService,
   AttendanceAnomalyMapper,
@@ -24,6 +26,8 @@ import {
   ClassLifecycleGuardAdapter,
   ClassLifecycleGuardPort,
   ClassMapper,
+  ClassOrderLockAdapter,
+  type ClassOrderLockPort,
   ClassService,
   ClassStudentService,
   CourseOrderItemMapper,
@@ -56,6 +60,7 @@ import {
   OpsCapsulePort,
   OpsTodoAggregateAdapter,
   type OpsTodoAggregatePort,
+  type OrderTeacherPricingPort,
   ParentHomeFeedPort,
   PriceTierService,
   PriceTierUsageCheckPort,
@@ -99,6 +104,8 @@ import { NotificationRoleInvalidationNotifier } from './adapters/roleInvalidatio
 import { NotificationSseAdapter } from './adapters/notificationSse.adapter.js';
 import { AuthAccountAdapter } from './adapters/authAccount.adapter.js';
 import { ClassScheduleAdapter } from './adapters/classSchedule.adapter.js';
+import { AdminAccountPortAdapter } from './adapters/adminAccount.adapter.js';
+import { OrderTeacherPricingAdapter } from './adapters/orderTeacherPricing.adapter.js';
 import { TaskRelayDelaySchedulerAdapter } from './adapters/taskDelayScheduler.adapter.js';
 import {
   authenticatedUserFileGuard,
@@ -175,6 +182,10 @@ export interface BuildAppOptions {
   notificationCenterService?: NotificationCenterService;
   courseOrderService?: CourseOrderService;
   creditDeductionService?: CreditDeductionService;
+  classOrderLockPort?: ClassOrderLockPort;
+  orderTeacherPricingPort?: OrderTeacherPricingPort;
+  adminAccountPort?: AdminAccountPort;
+  adminAccountMapper?: AdminAccountMapper;
   courseOrderMapper?: CourseOrderMapper;
   courseOrderItemMapper?: CourseOrderItemMapper;
   courseOrderProofMapper?: CourseOrderProofMapper;
@@ -420,6 +431,11 @@ export async function buildApp(options?: BuildAppOptions) {
       m4NotificationPort: notificationCenterService,
     });
 
+  const creditDeductionService =
+    options?.creditDeductionService ??
+    new CreditDeductionService({
+      m4NotificationPort: notificationCenterService,
+    });
   const classService =
     options?.classService ??
     new ClassService({
@@ -429,6 +445,10 @@ export async function buildApp(options?: BuildAppOptions) {
     options?.classDissolveWorkflow ??
     new ClassDissolveWorkflow({
       classLifecycleGuardPort,
+      classMapper: options?.classMapper,
+      courseOrderMapper: options?.courseOrderMapper,
+      scheduleHoldPort: scheduleHoldService,
+      creditDeductionService,
     });
   const taskRelayEndpoint = config.TASK_RELAY_ENDPOINT?.trim();
   const taskRelayToken = config.TASK_RELAY_TOKEN?.trim();
@@ -444,6 +464,26 @@ export async function buildApp(options?: BuildAppOptions) {
       logger: console,
     });
 
+  const teacherScheduleQueryPort =
+    options?.teacherScheduleQueryPort ?? new TeacherScheduleQueryAdapter();
+  const classOrderLockPort =
+    options?.classOrderLockPort ??
+    new ClassOrderLockAdapter({
+      classMapper: options?.classMapper,
+      monitorProfileMapper: options?.monitorProfileMapper,
+      classLifecycleGuardPort,
+    });
+  const orderTeacherPricingPort =
+    options?.orderTeacherPricingPort ??
+    new OrderTeacherPricingAdapter({
+      teacherScheduleQueryPort,
+    });
+  const adminAccountPort =
+    options?.adminAccountPort ??
+    new AdminAccountPortAdapter({
+      adminAccountMapper: options?.adminAccountMapper,
+    });
+
   const courseOrderService =
     options?.courseOrderService ??
     new CourseOrderService({
@@ -451,14 +491,10 @@ export async function buildApp(options?: BuildAppOptions) {
       m4NotificationPort: notificationCenterService,
       autoRenewalNotificationPort: autoRenewalNotificationAdapter,
       taskDelaySchedulerPort,
+      classOrderLockPort,
+      teacherPricingPort: orderTeacherPricingPort,
+      adminAccountPort,
     });
-  const creditDeductionService =
-    options?.creditDeductionService ??
-    new CreditDeductionService({
-      m4NotificationPort: notificationCenterService,
-    });
-  const teacherScheduleQueryPort =
-    options?.teacherScheduleQueryPort ?? new TeacherScheduleQueryAdapter();
   const calendarGridService =
     options?.calendarGridService ??
     new CalendarGridService({

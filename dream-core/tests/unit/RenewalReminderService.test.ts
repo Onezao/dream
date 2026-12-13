@@ -37,6 +37,7 @@ function makeOrder(overrides: Partial<CourseOrderRecord> = {}): CourseOrderRecor
     hasProof: false,
     renewalCycleStart: '2026-02-02',
     renewalTargetKey: '1v1:stu000000001:tch000000001',
+    holdSkippedWeeks: null,
     overdueCancelAt: hoursAfterNow(23),
     holdSkipReason: null,
     linkedDissolvedClassId: null,

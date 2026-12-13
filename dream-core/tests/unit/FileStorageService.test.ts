@@ -396,4 +396,37 @@ describe('FileStorageService (Unit Tests)', () => {
 
     expect(getSignedUrlMock).toHaveBeenCalledTimes(3);
   });
+
+  it('proof policies should accept image/webp, image/jpeg, image/png, and application/pdf up to 10MB', async () => {
+    const getSignedUrlMock = jest.fn().mockResolvedValue('https://signed.example.com/proof');
+    const service = new FileStorageService({
+      storageConfig,
+      publicS3Client: mockPublicS3Client,
+      privateS3Client: mockPrivateS3Client,
+      getSignedUrl: getSignedUrlMock,
+      now: () => new Date('2026-12-06T08:00:00Z'),
+    });
+
+    const proofBizTypes: FileBizType[] = [
+      'order_payment_proof',
+      'refund_proof',
+      'transfer_proof',
+      'salary_payout_proof',
+    ];
+    const allowedMimes = ['image/webp', 'image/jpeg', 'image/png', 'application/pdf'] as const;
+
+    for (const bizType of proofBizTypes) {
+      expect(FILE_BIZ_POLICY_MAP[bizType].maxSizeBytes).toBe(10 * 1024 * 1024);
+      for (const contentType of allowedMimes) {
+        const dto = await service.createUploadUrl('accAdmin001', {
+          bizType,
+          contentType,
+          fileSizeBytes: 10 * 1024 * 1024,
+        });
+        expect(dto.isPrivate).toBe(true);
+      }
+    }
+
+    expect(getSignedUrlMock).toHaveBeenCalledTimes(proofBizTypes.length * allowedMimes.length);
+  });
 });

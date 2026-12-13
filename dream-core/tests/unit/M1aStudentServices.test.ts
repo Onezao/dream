@@ -4,6 +4,7 @@ import type { PoolClient } from 'pg';
 import { ApiError, DatabaseService } from '@topeetop/shared-core';
 import {
   AuditLogMapper,
+  CourseOrderMapper,
   FailClosedStudentAssetCheckStub,
   MonitorProfileMapper,
   MonitorProfileRecord,
@@ -821,18 +822,23 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
   // ===========================================================================
   describe('TrialStudentService', () => {
     let staffCheckPort: jest.Mocked<StaffAccountCheckPort>;
+    let courseOrderMapper: jest.Mocked<CourseOrderMapper>;
     let trialService: TrialStudentService;
 
     beforeEach(() => {
       staffCheckPort = {
         checkEmailForTrialClaim: jest.fn(),
       };
+      courseOrderMapper = {
+        backfillParentByStudent: jest.fn().mockResolvedValue(0),
+      } as unknown as jest.Mocked<CourseOrderMapper>;
       trialService = new TrialStudentService({
         db: mockDb,
         studentProfileMapper,
         studentProfileStatusLogMapper: statusLogMapper,
         studentClaimGuardMapper: claimGuardMapper,
         auditLogMapper,
+        courseOrderMapper,
         staffAccountCheckPort: staffCheckPort,
       });
     });
@@ -951,6 +957,11 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
       expect(result.accountId).toBe('acc_parent_2');
       expect(result.contactInfo).toBe('wx_trial_8899');
       expect(result.classinQrKey).toBe('private/dream/students/qr/202612/06/qr_trial.webp');
+      expect(courseOrderMapper.backfillParentByStudent).toHaveBeenCalledWith(
+        'sp_trial_1',
+        'acc_parent_2',
+        mockClient
+      );
       expect(statusLogMapper.append).toHaveBeenCalledWith(
         expect.objectContaining({
           triggerSource: 'CLAIM_EMAIL',
@@ -1024,6 +1035,11 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
       expect(claimed.status).toBe('ACTIVE');
       expect(claimed.contactInfo).toBe('13912345678');
       expect(claimed.classinQrKey).toBe('private/dream/students/qr/202612/06/self_qr.webp');
+      expect(courseOrderMapper.backfillParentByStudent).toHaveBeenCalledWith(
+        'sp_trial_1',
+        'acc_parent_1',
+        mockClient
+      );
       expect(claimGuardMapper.resetOnSuccess).toHaveBeenCalledWith('acc_parent_1', mockClient);
       expect(statusLogMapper.append).toHaveBeenCalledWith(
         expect.objectContaining({

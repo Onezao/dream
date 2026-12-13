@@ -11,11 +11,14 @@ import {
   AttendanceAnomalyMapper,
   type AnomalyType,
 } from '../../db/AttendanceAnomalyMapper.js';
+import { ClassMapper } from '../../db/ClassMapper.js';
 import { EntityStateLogMapper } from '../../db/EntityStateLogMapper.js';
 import {
   SalaryAdjustmentMapper,
   type SalaryAdjustmentSummary,
 } from '../../db/SalaryAdjustmentMapper.js';
+import { StudentProfileMapper } from '../../db/StudentProfileMapper.js';
+import { TeacherProfileMapper } from '../../db/TeacherProfileMapper.js';
 import {
   type CreateTeacherSalaryItemDbInput,
   TeacherSalaryItemMapper,
@@ -65,6 +68,9 @@ export interface TeacherSalaryServiceDeps {
   attendanceAnomalyMapper?: AttendanceAnomalyMapper;
   transferOrderItemMapper?: TransferOrderItemMapper;
   entityStateLogMapper?: EntityStateLogMapper;
+  teacherProfileMapper?: TeacherProfileMapper;
+  studentProfileMapper?: StudentProfileMapper;
+  classMapper?: ClassMapper;
   m4NotificationPort?: M4NotificationPort;
 }
 
@@ -130,6 +136,9 @@ export class TeacherSalaryService {
   private readonly attendanceAnomalyMapper: AttendanceAnomalyMapper;
   private readonly transferOrderItemMapper: TransferOrderItemMapper;
   private readonly entityStateLogMapper: EntityStateLogMapper;
+  private readonly teacherProfileMapper: TeacherProfileMapper;
+  private readonly studentProfileMapper: StudentProfileMapper;
+  private readonly classMapper: ClassMapper;
   private readonly m4NotificationPort?: M4NotificationPort;
 
   constructor(deps: TeacherSalaryServiceDeps = {}) {
@@ -146,6 +155,9 @@ export class TeacherSalaryService {
     this.transferOrderItemMapper =
       deps.transferOrderItemMapper ?? new TransferOrderItemMapper(deps.db);
     this.entityStateLogMapper = deps.entityStateLogMapper ?? new EntityStateLogMapper(deps.db);
+    this.teacherProfileMapper = deps.teacherProfileMapper ?? new TeacherProfileMapper(deps.db);
+    this.studentProfileMapper = deps.studentProfileMapper ?? new StudentProfileMapper(deps.db);
+    this.classMapper = deps.classMapper ?? new ClassMapper(deps.db);
     this.m4NotificationPort = deps.m4NotificationPort;
   }
 
@@ -197,16 +209,16 @@ export class TeacherSalaryService {
       updatedAt: report.updatedAt,
     };
 
-    if (actor.role === 'ADMIN') {
+    if (actor.role === 'ADMIN' && actor.isPermanentSuperAdmin === true) {
       base.warningMessage = report.warningMessage;
-      if (actor.isPermanentSuperAdmin) {
-        base.manual1v1RatePoints = report.manual1v1RatePoints;
-        base.manualGroupRatePoints = report.manualGroupRatePoints;
-        base.trialTotalPoints = report.trialTotalPoints;
-        if (lastRefRates !== undefined) {
-          base.lastRefRates = lastRefRates;
-        }
+      base.manual1v1RatePoints = report.manual1v1RatePoints;
+      base.manualGroupRatePoints = report.manualGroupRatePoints;
+      base.trialTotalPoints = report.trialTotalPoints;
+      if (lastRefRates !== undefined) {
+        base.lastRefRates = lastRefRates;
       }
+    } else {
+      base.warningMessage = null;
     }
 
     return base;
@@ -265,6 +277,20 @@ export class TeacherSalaryService {
         }
       }
 
+      const allSlots = Array.from(slotsByTeacher.values()).flat();
+      const studentIds = Array.from(
+        new Set(allSlots.map((s) => s.studentProfileId).filter((id): id is string => Boolean(id)))
+      );
+      const classIds = Array.from(
+        new Set(allSlots.map((s) => s.classId).filter((id): id is string => Boolean(id)))
+      );
+      const studentNamesMap =
+        studentIds.length > 0
+          ? await this.studentProfileMapper.findNamesByIds(studentIds, client)
+          : new Map<string, { englishName: string; nickname: string }>();
+      const classesMap =
+        classIds.length > 0 ? await this.classMapper.findByIds(classIds, client) : new Map();
+
       const targetTeacherIds = new Set<string>([
         ...slotsByTeacher.keys(),
         ...irregularTeacherIds,
@@ -312,14 +338,19 @@ export class TeacherSalaryService {
             groupRegularCount += 1;
           }
 
+          const studentEnglishName = ts.studentProfileId
+            ? (studentNamesMap.get(ts.studentProfileId)?.englishName ?? null)
+            : null;
+          const className = ts.classId ? (classesMap.get(ts.classId)?.name ?? null) : null;
+
           itemInputs.push({
             timeslotId: ts.id,
             slotKind: ts.slotKind,
             isSubstitute,
             originalTeacherId: ts.originalTeacherId ?? null,
             hasExtraPrepFee,
-            studentEnglishName: null,
-            className: null,
+            studentEnglishName,
+            className,
             lessonDate: ts.lessonDate ?? weekStartDate,
             slotStartAt: ts.slotStartAt ?? '00:00',
             slotEndAt: ts.slotEndAt ?? '00:00',
@@ -763,26 +794,29 @@ export class TeacherSalaryService {
       );
 
       if (this.m4NotificationPort?.isReady()) {
-        preparedNotification = await this.m4NotificationPort.enqueueInTx(client, [
-          {
-            recipientAccountId: report.teacherId,
-            businessView: 'TEACHER',
-            controlledTag: 'SALARY_RECONCILE',
-            cardSurface: 'NEUTRAL',
-            titleZh: 'Weekly Salary Paid',
-            titleEn: 'Weekly Salary Paid',
-            summaryZh: `Salary report ${report.reportNo} has been marked as paid`,
-            summaryEn: `Salary report ${report.reportNo} has been marked as paid`,
-            bodyZh: `Salary report ${report.reportNo} for ${report.isoWeekCode} has been marked as paid.`,
-            bodyEn: `Salary report ${report.reportNo} for ${report.isoWeekCode} has been marked as paid.`,
-            targetEntityType: 'TEACHER_SALARY_REPORT',
-            targetEntityId: report.id,
-            dedupKey: `SALARY_PAID:${report.id}:${report.isoWeekCode}`,
-            sendEmail: true,
-            emailSubjectEn: `Weekly Salary Paid (${report.isoWeekCode})`,
-            emailSubjectZh: `Weekly Salary Paid (${report.isoWeekCode})`,
-          },
-        ]);
+        const teacherProfile = await this.teacherProfileMapper.findById(report.teacherId, client);
+        if (teacherProfile?.accountId) {
+          preparedNotification = await this.m4NotificationPort.enqueueInTx(client, [
+            {
+              recipientAccountId: teacherProfile.accountId,
+              businessView: 'TEACHER',
+              controlledTag: 'SALARY_RECONCILE',
+              cardSurface: 'NEUTRAL',
+              titleZh: 'Weekly Salary Paid',
+              titleEn: 'Weekly Salary Paid',
+              summaryZh: `Salary report ${report.reportNo} has been marked as paid`,
+              summaryEn: `Salary report ${report.reportNo} has been marked as paid`,
+              bodyZh: `Salary report ${report.reportNo} for ${report.isoWeekCode} has been marked as paid.`,
+              bodyEn: `Salary report ${report.reportNo} for ${report.isoWeekCode} has been marked as paid.`,
+              targetEntityType: 'TEACHER_SALARY_REPORT',
+              targetEntityId: report.id,
+              dedupKey: `SALARY_PAID:${report.id}:${report.isoWeekCode}`,
+              sendEmail: true,
+              emailSubjectEn: `Weekly Salary Paid (${report.isoWeekCode})`,
+              emailSubjectZh: `Weekly Salary Paid (${report.isoWeekCode})`,
+            },
+          ]);
+        }
       }
 
       return next;

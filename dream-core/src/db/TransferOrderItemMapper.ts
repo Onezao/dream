@@ -288,6 +288,36 @@ export class TransferOrderItemMapper extends BaseMapper<TransferOrderItemRow> {
     return rows.map(mapRowToTransferOrderItemRecord);
   }
 
+  async softReleaseByOrderAndTimeslotIds(
+    transferOrderId: string,
+    timeslotIds: string[],
+    releasedReason: TransferReleaseReason,
+    client: PoolClient
+  ): Promise<TransferOrderItemRecord[]> {
+    if (timeslotIds.length === 0) {
+      return [];
+    }
+    const sql = `
+      UPDATE ${this.fullTableName} toi
+      SET is_active_binding = FALSE,
+          released_reason = $3,
+          released_at = NOW()
+      FROM dream.timeslots ts
+      WHERE toi.transfer_order_id = $1
+        AND toi.timeslot_id = ANY($2::text[])
+        AND toi.is_active_binding = TRUE
+        AND ts.id = toi.timeslot_id
+        AND ts.status IN ('UNSCHEDULED', 'SCHEDULED')
+      RETURNING toi.*;
+    `;
+    const rows = await this.executeQuery<TransferOrderItemRow>(
+      sql,
+      [transferOrderId, timeslotIds, releasedReason],
+      client
+    );
+    return rows.map(mapRowToTransferOrderItemRecord);
+  }
+
   async hasPendingOrCompletedByTimeslotId(
     timeslotId: string,
     client?: PoolClient

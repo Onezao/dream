@@ -32,6 +32,7 @@ import {
   uploadFileToPresignedUrl,
   type AllowedFileContentType,
 } from '../../api/file';
+import { MAX_PROOF_FILES, prepareProofUploadFile } from '../../utils/proofUpload';
 import { listAdminMonitors, getPublicTeachers, type MonitorProfileDto, type PublicTeacherCardDto } from '../../api/staff';
 import { listAdminStudents, listMonitorStudents, type AdminStudentDto } from '../../api/students';
 import { listClasses, type GroupClassDto } from '../../api/classesCourseware';
@@ -205,32 +206,24 @@ async function handleProofFileSelected(event: Event): Promise<void> {
   const file = input.files?.[0];
   input.value = '';
   if (!file) return;
-  if (uploadedProofKeys.value.length >= 5) {
+  if (uploadedProofKeys.value.length >= MAX_PROOF_FILES) {
     proofModalError.value = t('m5.proofMaxFiveError');
     return;
   }
-
-  const allowedTypes: AllowedFileContentType[] = [
-    'image/webp',
-    'image/jpeg',
-    'image/png',
-    'application/pdf',
-  ];
-  const contentType = allowedTypes.includes(file.type as AllowedFileContentType)
-    ? (file.type as AllowedFileContentType)
-    : 'image/png';
 
   proofUploading.value = true;
   proofUploadProgress.value = 0;
   proofModalError.value = '';
   try {
+    const preparedFile = await prepareProofUploadFile(file);
+    const contentType = preparedFile.type as AllowedFileContentType;
     const presigned = await getPresignedUploadUrl({
       bizType: 'transfer_proof',
       contentType,
-      fileSizeBytes: file.size,
-      fileName: file.name,
+      fileSizeBytes: preparedFile.size,
+      fileName: preparedFile.name,
     });
-    await uploadFileToPresignedUrl(presigned.uploadUrl, file, contentType, (pct) => {
+    await uploadFileToPresignedUrl(presigned.uploadUrl, preparedFile, contentType, (pct) => {
       proofUploadProgress.value = pct;
     });
     uploadedProofKeys.value.push(presigned.key);
