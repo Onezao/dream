@@ -24,6 +24,22 @@ const AUTO_RENEWAL_URGENT_REMIND_HOURS_DEFAULT = 48;
 const AUTO_RENEWAL_URGENT_REMIND_HOURS_MIN = 24;
 const AUTO_RENEWAL_URGENT_REMIND_HOURS_MAX = 72;
 const GLOBAL_4WEEK_ANCHOR_MONDAY_KEY = 'global_4week_anchor_monday';
+const CORPORATE_COLLECTION_ACCOUNT_KEY = 'corporate_collection_account';
+
+export interface CorporateBankInfoValue {
+  accountName: string;
+  bankName: string;
+  accountNumber: string;
+  remark: string | null;
+}
+
+function nonEmptyString(value: unknown): string | null {
+  if (typeof value !== 'string') {
+    return null;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
 
 function isP0MutableConfigKey(key: string): key is P0MutableConfigKey {
   return Object.prototype.hasOwnProperty.call(P0_MUTABLE_CONFIG_SCHEMAS, key);
@@ -113,6 +129,40 @@ export class SystemConfigService {
       return AUTO_RENEWAL_URGENT_REMIND_HOURS_DEFAULT;
     }
     return value;
+  }
+
+  /**
+   * Reads the optional corporate collection account from the minute-bucket cache.
+   * Returns null (never throws) when the key is missing or the stored JSON is malformed,
+   * so unconfigured environments simply hide the bank info card.
+   */
+  async getCorporateBankInfo(): Promise<CorporateBankInfoValue | null> {
+    let raw: unknown;
+    try {
+      raw = await this.getConfigValue<unknown>(CORPORATE_COLLECTION_ACCOUNT_KEY);
+    } catch (error) {
+      if (error instanceof ApiError && error.errorCode === 'CONFIG_NOT_FOUND') {
+        return null;
+      }
+      throw error;
+    }
+
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+      return null;
+    }
+    const record = raw as Record<string, unknown>;
+    const accountName = nonEmptyString(record.accountName);
+    const bankName = nonEmptyString(record.bankName);
+    const accountNumber = nonEmptyString(record.accountNumber);
+    if (!accountName || !bankName || !accountNumber) {
+      return null;
+    }
+    return {
+      accountName,
+      bankName,
+      accountNumber,
+      remark: nonEmptyString(record.remark),
+    };
   }
 
   /**

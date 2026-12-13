@@ -154,7 +154,6 @@ export function buildOpsQuickRows(role: OpsQuickRole): QuickTileRow[] {
             id: 'abnormalRollback',
             icon: 'error-circle',
             labelKey: 'home.quick.abnormalRollback',
-            // TODO: replace with the all-school anomaly dashboard.
             to: '/dispatch/today?onlyAnomaly=true',
             badgeKey: 'abnormalRollback',
           },

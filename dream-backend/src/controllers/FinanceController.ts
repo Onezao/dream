@@ -124,6 +124,19 @@ export class FinanceController {
     return typeof header === 'string' && header.trim() ? header.trim() : undefined;
   }
 
+  getResignationHandoverPreview = async (
+    request: FastifyRequest,
+    reply: FastifyReply
+  ): Promise<void> => {
+    const actor = this.buildActor(request, ['ADMIN']);
+    const query = request.query as { monitorAccountId: string };
+    const preview = await this.transferCollectionService.getResignationHandoverPreview(
+      query.monitorAccountId,
+      actor
+    );
+    reply.status(200).send(preview);
+  };
+
   executeAnomalyRefund = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
     const actor = this.buildActor(request, ['ADMIN', 'MONITOR']);
     const body = request.body as AnomalyRefundInput;

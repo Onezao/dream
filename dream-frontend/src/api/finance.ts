@@ -55,11 +55,39 @@ export interface TransferOrderItemDto {
   lessonDate: string | null;
   pointsSnapshot: number;
   createdAt: string;
+  studentCanonicalName: string;
+  actualStudentCanonicalName: string;
+  payingParentName: string;
+  teacherPriceTierPoints: number | null;
+  isSubstitute: boolean;
+  originalTeacherName: string | null;
+  className: string | null;
+  classDissolved: boolean;
+}
+
+export interface CorporateBankInfoDto {
+  accountName: string;
+  bankName: string;
+  accountNumber: string;
+  remark: string | null;
 }
 
 export interface TransferOrderDetailDto {
   order: TransferOrderDto;
   items: TransferOrderItemDto[];
+  approvedByName: string | null;
+  corporateBankInfo: CorporateBankInfoDto | null;
+}
+
+export interface ResignationHandoverPreviewDto {
+  unscheduledCount: number;
+  unscheduledPoints: number;
+  scheduledCount: number;
+  scheduledPoints: number;
+  completedUnpackedCount: number;
+  completedUnpackedPoints: number;
+  blockingPendingTransferCount: number;
+  blockingPendingOrderCount: number;
 }
 
 export interface LastRefRatesDto {
@@ -234,6 +262,15 @@ export async function createResignationHandover(monitorId: string): Promise<Tran
     { method: 'POST', body: JSON.stringify({ monitorId }) }
   );
   return res.order;
+}
+
+export async function getResignationHandoverPreview(
+  monitorAccountId: string
+): Promise<ResignationHandoverPreviewDto> {
+  const qs = new URLSearchParams({ monitorAccountId });
+  return request<ResignationHandoverPreviewDto>(
+    `${API_PREFIX}/finance/resignation-handover/preview?${qs.toString()}`
+  );
 }
 
 export async function listSalaryReports(params?: {

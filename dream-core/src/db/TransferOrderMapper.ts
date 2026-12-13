@@ -1,6 +1,6 @@
 /** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
 
-import type { PoolClient } from 'pg';
+import type { PoolClient, QueryResultRow } from 'pg';
 import { DatabaseService, generateShortUuid } from '@topeetop/shared-core';
 import { BaseMapper } from './BaseMapper.js';
 import type {
@@ -227,6 +227,27 @@ export class TransferOrderMapper extends BaseMapper<TransferOrderRow> {
     `;
     const row = await this.executeQuerySingle<TransferOrderRow>(sql, [holderAccountId], client);
     return Boolean(row);
+  }
+
+  /**
+   * Counts PENDING_CONFIRM transfer orders held by an account (resignation preview blocker).
+   */
+  async countPendingConfirmByHolder(
+    holderAccountId: string,
+    client?: PoolClient
+  ): Promise<number> {
+    const sql = `
+      SELECT COUNT(*)::int AS cnt
+      FROM ${this.fullTableName}
+      WHERE holder_account_id = $1
+        AND status = 'PENDING_CONFIRM';
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow & { cnt: number | string }>(
+      sql,
+      [holderAccountId],
+      client
+    );
+    return row ? Number(row.cnt) : 0;
   }
 
   async listActiveDraftsByHolder(

@@ -51,7 +51,7 @@ const TRANSFER_ORDER_PENDING = {
   prePooledPoints: 400,
   cashDuePoints: 1200,
   totalSlotCount: 10,
-  proofFileKeys: ['receipts/2026w49-01.jpg'],
+  proofFileKeys: ['private/dream/transfers/proofs/2026w49-01.jpg'],
   proxySubmittedBy: null,
   proxyNote: null,
   rejectReason: null,
@@ -141,14 +141,26 @@ async function setupFinanceMocks(
             lessonDate: '2026-12-01',
             pointsSnapshot: 160,
             createdAt: '2026-12-01T00:00:00.000Z',
+            studentCanonicalName: 'Alice Chen',
+            actualStudentCanonicalName: 'Alice Chen',
+            payingParentName: 'Parent Chen',
+            teacherPriceTierPoints: 160,
+            isSubstitute: false,
+            originalTeacherName: null,
+            className: null,
+            classDissolved: false,
           },
         ],
+        approvedByName: null,
+        corporateBankInfo: null,
       });
     }
     if (path.endsWith('/to_zero_01')) {
       return fulfillJson(route, 200, {
         order: TRANSFER_ORDER_ZERO_CASH,
         items: [],
+        approvedByName: null,
+        corporateBankInfo: null,
       });
     }
     return fulfillJson(route, 200, {
@@ -259,7 +271,7 @@ test.describe('Wave B M5 Finance & Settlement E2E', () => {
     await expect(page.getByRole('button', { name: /驳回退回草稿|Reject to Draft/i })).toBeVisible();
 
     await page.goto('/finance/transfer-orders/to_zero_01');
-    await expect(page.getByRole('button', { name: /免传凭证直核入账|Direct Reconcile/i })).toBeVisible();
+    await expect(page.getByRole('button', { name: /核对并确认核销入账|Verify & Confirm Write-off/i })).toBeVisible();
 
     expect(pageErrors).toEqual([]);
   });
@@ -279,7 +291,7 @@ test.describe('Wave B M5 Finance & Settlement E2E', () => {
 
     await page.goto('/finance/transfer-orders/to_zero_01');
     await expect(page.getByText('TO-2026W49-002', { exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: /免传凭证直核入账|Direct Reconcile/i })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /核对并确认核销入账|Verify & Confirm Write-off/i })).toHaveCount(0);
 
     expect(pageErrors).toEqual([]);
   });

@@ -56,3 +56,9 @@ INSERT INTO dream.system_configs (id, config_key, value_json, description, is_ed
 VALUES
     ('cfg_rnwl_001', 'auto_renewal_urgent_remind_hours', '48'::jsonb, 'Auto-renewal urgent reminder lead hours (24-72)', TRUE, FALSE)
 ON CONFLICT (config_key) WHERE deleted_at IS NULL DO NOTHING;
+
+-- 6b. 系统运营参数: 对公收款账号 (可选；未配置时详情页隐藏收款卡)
+INSERT INTO dream.system_configs (id, config_key, value_json, description, is_editable, is_locked_immutable)
+VALUES
+    ('cfg_corp_001', 'corporate_collection_account', '{"accountName":"Dream Education","bankName":"Bank of China","accountNumber":"0000000000000000","remark":"Dev seed"}'::jsonb, 'Corporate collection bank account shown on transfer order detail', TRUE, FALSE)
+ON CONFLICT (config_key) WHERE deleted_at IS NULL DO NOTHING;

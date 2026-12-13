@@ -120,6 +120,47 @@ export interface TransferOrderItemRecord {
   createdAt: Date;
 }
 
+/**
+ * Detail view item enriched from the live `dream.timeslots` / `dream.student_profiles` /
+ * `dream.teacher_profiles` / `dream.classes` join. Points and binding stay the transfer-order-item
+ * snapshot; only display metadata follows the live lesson asset.
+ */
+export interface TransferOrderItemDetailRecord extends TransferOrderItemRecord {
+  studentCanonicalName: string;
+  actualStudentCanonicalName: string;
+  payingParentName: string;
+  teacherPriceTierPoints: number | null;
+  isSubstitute: boolean;
+  originalTeacherName: string | null;
+  className: string | null;
+  classDissolved: boolean;
+}
+
+export interface CorporateBankInfoDto {
+  accountName: string;
+  bankName: string;
+  accountNumber: string;
+  remark: string | null;
+}
+
+export interface TransferOrderDetailResult {
+  order: TransferOrderRecord;
+  items: TransferOrderItemDetailRecord[];
+  approvedByName: string | null;
+  corporateBankInfo: CorporateBankInfoDto | null;
+}
+
+export interface ResignationHandoverPreviewDto {
+  unscheduledCount: number;
+  unscheduledPoints: number;
+  scheduledCount: number;
+  scheduledPoints: number;
+  completedUnpackedCount: number;
+  completedUnpackedPoints: number;
+  blockingPendingTransferCount: number;
+  blockingPendingOrderCount: number;
+}
+
 export interface TeacherSalaryReportRow extends QueryResultRow {
   id: string;
   report_no: string;

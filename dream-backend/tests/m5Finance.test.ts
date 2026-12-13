@@ -194,6 +194,8 @@ describe('M5 Finance Settlement & Reconciliation API routes', () => {
     jest.spyOn(transferCollectionService, 'getTransferOrderDetail').mockResolvedValue({
       order: sampleTransferOrder,
       items: [],
+      approvedByName: null,
+      corporateBankInfo: null,
     });
     jest.spyOn(transferCollectionService, 'approveTransferOrder').mockImplementation(
       async (_id, actor) => {
@@ -244,6 +246,53 @@ describe('M5 Finance Settlement & Reconciliation API routes', () => {
     });
     expect(approveOkRes.statusCode).toBe(200);
     expect(approveOkRes.json().order.status).toBe('COMPLETED_DEPOSITED');
+  });
+
+  it('exposes GET /finance/resignation-handover/preview to admins and rejects monitors', async () => {
+    const transferCollectionService = new TransferCollectionService();
+    const preview = {
+      unscheduledCount: 2,
+      unscheduledPoints: 50,
+      scheduledCount: 1,
+      scheduledPoints: 40,
+      completedUnpackedCount: 1,
+      completedUnpackedPoints: 50,
+      blockingPendingTransferCount: 1,
+      blockingPendingOrderCount: 2,
+    };
+    jest
+      .spyOn(transferCollectionService, 'getResignationHandoverPreview')
+      .mockResolvedValue(preview);
+
+    app = await buildApp({
+      skipDbInit: true,
+      identityService: createMockIdentityService(regularAdminSnapshot),
+      transferCollectionService,
+    });
+    const okRes = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/finance/resignation-handover/preview?monitorAccountId=acc_mon_0001',
+      headers: { authorization: 'Bearer mock-admin-token' },
+    });
+    expect(okRes.statusCode).toBe(200);
+    expect(okRes.json()).toEqual(preview);
+    expect(transferCollectionService.getResignationHandoverPreview).toHaveBeenCalledWith(
+      'acc_mon_0001',
+      expect.objectContaining({ role: 'ADMIN' })
+    );
+    await app.close();
+
+    app = await buildApp({
+      skipDbInit: true,
+      identityService: createMockIdentityService(monitorSnapshot),
+      transferCollectionService,
+    });
+    const forbiddenRes = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/finance/resignation-handover/preview?monitorAccountId=acc_mon_0001',
+      headers: { authorization: 'Bearer mock-monitor-token' },
+    });
+    expect(forbiddenRes.statusCode).toBe(403);
   });
 
   it('strips rate/trial fields for regular admin & teacher on salary-reports and enforces PERMANENT_SUPER_ADMIN_ONLY on mutations', async () => {

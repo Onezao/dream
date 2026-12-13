@@ -91,6 +91,56 @@ describe('SystemConfigService (Unit Tests)', () => {
     });
   });
 
+  it('should read corporate bank info from cache and return null for missing or malformed values', async () => {
+    mockConfigMapper.findAllActive.mockResolvedValueOnce([
+      makeRecord({
+        id: 'cfg_corp_001',
+        configKey: 'corporate_collection_account',
+        valueJson: {
+          accountName: 'Dream Education',
+          bankName: 'Bank of China',
+          accountNumber: '0000000000000000',
+          remark: 'Dev seed',
+        },
+      }),
+    ]);
+    await expect(service.getCorporateBankInfo()).resolves.toEqual({
+      accountName: 'Dream Education',
+      bankName: 'Bank of China',
+      accountNumber: '0000000000000000',
+      remark: 'Dev seed',
+    });
+
+    // Fresh service (new minute cache) with no corporate key -> null, not CONFIG_NOT_FOUND.
+    const missingService = new SystemConfigService({
+      db: mockDb,
+      systemConfigMapper: {
+        ...mockConfigMapper,
+        findAllActive: jest.fn().mockResolvedValue([]),
+      } as unknown as SystemConfigMapper,
+      auditLogMapper: mockAuditMapper as unknown as AuditLogMapper,
+      now: () => nowMs,
+    });
+    await expect(missingService.getCorporateBankInfo()).resolves.toBeNull();
+
+    const malformedService = new SystemConfigService({
+      db: mockDb,
+      systemConfigMapper: {
+        ...mockConfigMapper,
+        findAllActive: jest.fn().mockResolvedValue([
+          makeRecord({
+            id: 'cfg_corp_001',
+            configKey: 'corporate_collection_account',
+            valueJson: { accountName: 123, bankName: 'Bank of China' },
+          }),
+        ]),
+      } as unknown as SystemConfigMapper,
+      auditLogMapper: mockAuditMapper as unknown as AuditLogMapper,
+      now: () => nowMs,
+    });
+    await expect(malformedService.getCorporateBankInfo()).resolves.toBeNull();
+  });
+
   it('should reject updates to immutable or non-editable configs with 403 CONFIG_IMMUTABLE', async () => {
     mockConfigMapper.findByKey.mockResolvedValueOnce(
       makeRecord({

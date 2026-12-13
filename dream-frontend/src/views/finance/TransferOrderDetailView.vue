@@ -29,10 +29,12 @@ import {
 } from '../../api/finance';
 import {
   getPresignedUploadUrl,
+  getPrivateReadUrl,
   uploadFileToPresignedUrl,
   type AllowedFileContentType,
 } from '../../api/file';
 import { MAX_PROOF_FILES, prepareProofUploadFile } from '../../utils/proofUpload';
+import { isImageProofKey, proofFileName } from '../../utils/transferOrder';
 import { listAdminMonitors, getPublicTeachers, type MonitorProfileDto, type PublicTeacherCardDto } from '../../api/staff';
 import { listAdminStudents, listMonitorStudents, type AdminStudentDto } from '../../api/students';
 import { listClasses, type GroupClassDto } from '../../api/classesCourseware';
@@ -114,34 +116,110 @@ const groupViewOptions = computed<DreamFilterOption[]>(() => [
   { value: 'TEACHER', label: t('m5.groupByTeacher') },
 ]);
 
-const groupedItems = computed(() => {
+interface TransferItemGroup {
+  key: string;
+  label: string;
+  totalPoints: number;
+  items: TransferOrderItemDto[];
+  teacherPriceTierPoints: number | null;
+}
+
+function resolveTeacherName(item: TransferOrderItemDto): string {
+  if (!item.teacherId) return t('m5.teacherFallback');
+  return teacherNameMap.value.get(item.teacherId) || t('m5.teacherFallback');
+}
+
+const groupedItems = computed<TransferItemGroup[]>(() => {
   const items = detail.value?.items ?? [];
-  const map = new Map<
-    string,
-    { key: string; label: string; totalPoints: number; items: TransferOrderItemDto[] }
-  >();
+  const map = new Map<string, TransferItemGroup>();
   for (const item of items) {
     let key = 'UNASSIGNED';
     let label = t('m5.unassignedFallback');
     if (groupView.value === 'STUDENT') {
       if (item.studentProfileId) {
         key = `stu:${item.studentProfileId}`;
-        label = studentNameMap.value.get(item.studentProfileId) || t('m5.studentFallback');
+        label =
+          item.studentCanonicalName ||
+          studentNameMap.value.get(item.studentProfileId) ||
+          t('m5.studentFallback');
       } else if (item.classId) {
         key = `cls:${item.classId}`;
-        label = classNameMap.value.get(item.classId) || t('m5.groupClassFallback');
+        label =
+          item.className ||
+          classNameMap.value.get(item.classId) ||
+          t('m5.groupClassFallback');
       }
     } else if (item.teacherId) {
       key = `tch:${item.teacherId}`;
       label = teacherNameMap.value.get(item.teacherId) || t('m5.teacherFallback');
     }
-    const existing = map.get(key) ?? { key, label, totalPoints: 0, items: [] };
+    const existing = map.get(key) ?? {
+      key,
+      label,
+      totalPoints: 0,
+      items: [],
+      teacherPriceTierPoints: null,
+    };
     existing.totalPoints += item.pointsSnapshot;
     existing.items.push(item);
+    if (
+      groupView.value === 'TEACHER' &&
+      existing.teacherPriceTierPoints === null &&
+      item.teacherPriceTierPoints !== null
+    ) {
+      existing.teacherPriceTierPoints = item.teacherPriceTierPoints;
+    }
     map.set(key, existing);
   }
   return Array.from(map.values());
 });
+
+function formatArchiveTime(value: string | null): string {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  const pad = (num: number): string => String(num).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(
+    date.getHours()
+  )}:${pad(date.getMinutes())}`;
+}
+
+// Private proof preview: presigned read URLs keyed by object key. Failures stay non-fatal.
+const proofReadUrls = ref<Record<string, string>>({});
+const proofPreviewKey = ref<string | null>(null);
+const proofPreviewUrl = computed(() =>
+  proofPreviewKey.value ? proofReadUrls.value[proofPreviewKey.value] ?? '' : ''
+);
+const proofPreviewModalVisible = computed({
+  get: () => proofPreviewKey.value !== null,
+  set: (visible: boolean) => {
+    if (!visible) proofPreviewKey.value = null;
+  },
+});
+
+async function loadProofReadUrls(keys: string[]): Promise<void> {
+  const resolved: Record<string, string> = {};
+  await Promise.all(
+    keys.map(async (key) => {
+      try {
+        const result = await getPrivateReadUrl({
+          key,
+          resourceType: 'transfer_order',
+          resourceId: orderId.value,
+        });
+        if (result?.readUrl) resolved[key] = result.readUrl;
+      } catch {
+        // Keep the item visible with a neutral placeholder when the signature fails.
+      }
+    })
+  );
+  proofReadUrls.value = resolved;
+}
+
+function openProofPreview(key: string): void {
+  if (!proofReadUrls.value[key]) return;
+  proofPreviewKey.value = key;
+}
 
 async function fetchDetail(): Promise<void> {
   if (!orderId.value) return;
@@ -160,6 +238,7 @@ async function fetchDetail(): Promise<void> {
     teachers.value = teacherList;
     students.value = studentList;
     classes.value = classList;
+    await loadProofReadUrls(res.order.proofFileKeys);
   } catch (err) {
     pageError.value = parseApiFormError(err).summary;
   } finally {
@@ -334,11 +413,19 @@ async function handleVoid(): Promise<void> {
   }
 }
 
+// Direct Reconcile Confirmation Modal (Permanent Master Admin Only)
+const showDirectReconcileModal = ref(false);
+
+function openDirectReconcileModal(): void {
+  showDirectReconcileModal.value = true;
+}
+
 async function handleDirectReconcile(): Promise<void> {
   actionSaving.value = true;
   pageError.value = '';
   try {
     await directReconcileTransferOrder(orderId.value);
+    showDirectReconcileModal.value = false;
     await fetchDetail();
   } catch (err) {
     pageError.value = parseApiFormError(err).summary;
@@ -436,21 +523,132 @@ async function handleDirectReconcile(): Promise<void> {
           </div>
         </DreamCard>
 
-        <!-- Proof Keys -->
+        <!-- Proof Receipts (private presigned preview) -->
         <DreamCard v-if="detail.order.proofFileKeys.length > 0" variant="neutral">
           <h3 class="text-[13px] font-bold text-slate-900">{{ t('m5.proofListTitle') }}</h3>
           <ul class="mt-2 space-y-1.5">
             <li
               v-for="(key, idx) in detail.order.proofFileKeys"
               :key="key"
-              class="flex items-center justify-between rounded-lg bg-white px-3 py-2 text-[12px] font-medium text-slate-700 border border-slate-200"
+              class="flex items-center gap-3 rounded-lg border border-slate-200 bg-white px-3 py-2 text-[12px]"
             >
-              <span>{{ t('m5.proofItemLabel', { index: idx + 1 }) }}</span>
-              <span class="font-mono text-[12px] text-slate-600 truncate max-w-[60%]">
-                {{ key.split('/').pop() || key }}
+              <button
+                v-if="isImageProofKey(key)"
+                type="button"
+                class="shrink-0 overflow-hidden rounded-lg border border-slate-200"
+                :disabled="!proofReadUrls[key]"
+                :aria-label="t('m5.proofPreviewTitle')"
+                @click="openProofPreview(key)"
+              >
+                <img
+                  v-if="proofReadUrls[key]"
+                  :src="proofReadUrls[key]"
+                  :alt="proofFileName(key)"
+                  class="h-14 w-14 object-cover"
+                />
+                <span
+                  v-else
+                  class="grid h-14 w-14 place-items-center bg-slate-50 px-1 text-center text-[11px] font-medium text-slate-600"
+                >
+                  {{ t('m5.proofPreviewUnavailable') }}
+                </span>
+              </button>
+              <span
+                v-else
+                class="grid h-14 w-14 shrink-0 place-items-center rounded-lg border border-slate-200 bg-slate-50 text-slate-600"
+              >
+                <t-icon name="file-pdf" size="22px" />
               </span>
+
+              <div class="min-w-0 flex-1">
+                <div class="font-medium text-slate-800">
+                  {{ t('m5.proofItemLabel', { index: idx + 1 }) }}
+                </div>
+                <div class="truncate text-slate-600">{{ proofFileName(key) }}</div>
+              </div>
+
+              <template v-if="!isImageProofKey(key)">
+                <a
+                  v-if="proofReadUrls[key]"
+                  :href="proofReadUrls[key]"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="shrink-0 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[12px] font-semibold text-indigo-700"
+                >
+                  {{ t('m5.openPdf') }}
+                </a>
+                <span v-else class="shrink-0 text-[11px] font-medium text-slate-600">
+                  {{ t('m5.proofPreviewUnavailable') }}
+                </span>
+              </template>
             </li>
           </ul>
+        </DreamCard>
+
+        <!-- Archive Info (approved / voided) -->
+        <DreamCard
+          v-if="
+            detail.order.status === 'COMPLETED_DEPOSITED' || detail.order.status === 'VOIDED'
+          "
+          variant="archived"
+        >
+          <h3 class="text-[13px] font-bold text-slate-900">{{ t('m5.archiveInfoTitle') }}</h3>
+          <div
+            v-if="detail.order.status === 'COMPLETED_DEPOSITED'"
+            class="mt-2 space-y-1 text-[12px] text-slate-700"
+          >
+            <div class="flex items-center justify-between gap-3">
+              <span class="font-medium text-slate-600">{{ t('m5.approvedByLabel') }}</span>
+              <span class="font-semibold text-slate-900">
+                {{ detail.approvedByName || detail.order.approvedBy || t('m5.unknownAdmin') }}
+              </span>
+            </div>
+            <div class="flex items-center justify-between gap-3">
+              <span class="font-medium text-slate-600">{{ t('m5.approvedAtLabel') }}</span>
+              <span class="font-semibold tabular-nums text-slate-900">
+                {{ formatArchiveTime(detail.order.approvedAt) || t('m5.unknownAdmin') }}
+              </span>
+            </div>
+          </div>
+          <p v-else class="mt-2 text-[12px] font-medium text-rose-700">
+            {{ t('m5.voidReasonArchive', { reason: detail.order.voidReason || '-' }) }}
+          </p>
+        </DreamCard>
+
+        <!-- Corporate Collection Account -->
+        <DreamCard v-if="detail.corporateBankInfo" variant="neutral">
+          <h3 class="text-[13px] font-bold text-slate-900">{{ t('m5.corporateBankTitle') }}</h3>
+          <dl class="mt-2 space-y-1 text-[12px]">
+            <div class="flex items-start justify-between gap-3">
+              <dt class="font-medium text-slate-600">{{ t('m5.corporateBankAccountName') }}</dt>
+              <dd class="text-right font-semibold text-slate-900">
+                {{ detail.corporateBankInfo.accountName }}
+              </dd>
+            </div>
+            <div class="flex items-start justify-between gap-3">
+              <dt class="font-medium text-slate-600">{{ t('m5.corporateBankBankName') }}</dt>
+              <dd class="text-right font-semibold text-slate-900">
+                {{ detail.corporateBankInfo.bankName }}
+              </dd>
+            </div>
+            <div class="flex items-start justify-between gap-3">
+              <dt class="font-medium text-slate-600">
+                {{ t('m5.corporateBankAccountNumber') }}
+              </dt>
+              <dd class="text-right font-semibold tabular-nums text-slate-900">
+                {{ detail.corporateBankInfo.accountNumber }}
+              </dd>
+            </div>
+            <div
+              v-if="detail.corporateBankInfo.remark"
+              class="flex items-start justify-between gap-3"
+            >
+              <dt class="font-medium text-slate-600">{{ t('m5.corporateBankRemark') }}</dt>
+              <dd class="text-right font-medium text-slate-700">
+                {{ detail.corporateBankInfo.remark }}
+              </dd>
+            </div>
+          </dl>
         </DreamCard>
 
         <!-- Dual-View Ledger (Collapsible Groups) -->
@@ -463,11 +661,19 @@ async function handleDirectReconcile(): Promise<void> {
           <DreamCard v-for="group in groupedItems" :key="group.key" variant="neutral">
             <details open>
               <summary class="flex cursor-pointer list-none items-center justify-between gap-2">
-                <div class="flex items-center gap-1.5 min-w-0">
+                <div class="flex min-w-0 flex-wrap items-center gap-1.5">
                   <span class="truncate text-[13px] font-bold text-slate-900">
                     {{ group.label }}
                   </span>
-                  <span class="rounded-full bg-white px-2 py-0.5 text-[12px] font-semibold text-slate-600 border border-slate-200">
+                  <span
+                    v-if="groupView === 'TEACHER' && group.teacherPriceTierPoints !== null"
+                    class="rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[12px] font-semibold text-indigo-700"
+                  >
+                    {{ t('m5.teacherPriceTierLabel', { points: group.teacherPriceTierPoints }) }}
+                  </span>
+                  <span
+                    class="rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[12px] font-semibold text-slate-600"
+                  >
                     {{ t('m5.slotCountUnit', { count: group.items.length }) }}
                   </span>
                 </div>
@@ -475,26 +681,75 @@ async function handleDirectReconcile(): Promise<void> {
                   {{ t('m5.pointsUnit', { points: group.totalPoints }) }}
                 </span>
               </summary>
+              <p
+                v-if="groupView === 'STUDENT' && group.items[0].payingParentName"
+                class="mt-1.5 text-[12px] font-medium text-slate-600"
+              >
+                {{ t('m5.payingParentLabel', { name: group.items[0].payingParentName }) }}
+              </p>
               <div class="mt-2.5 divide-y divide-slate-200/70 border-t border-slate-200/70 pt-1">
                 <div
                   v-for="item in group.items"
                   :key="item.id"
-                  class="flex items-center justify-between py-2 text-[12px]"
+                  class="flex items-start justify-between gap-3 py-2 text-[12px]"
                 >
-                  <div>
+                  <div class="min-w-0">
                     <div class="font-medium text-slate-800">
                       {{ item.lessonDate || t('m5.unscheduledLabel') }} ·
                       {{ slotKindLabel(item.slotKind) }}
                     </div>
-                    <div class="text-[12px] text-slate-600">
+                    <div
+                      v-if="groupView === 'STUDENT'"
+                      class="text-[12px] text-slate-600"
+                    >
+                      {{ t('m5.currentTeacherLabel', { name: resolveTeacherName(item) }) }}
+                    </div>
+                    <div
+                      v-if="item.actualStudentCanonicalName !== item.studentCanonicalName"
+                      class="mt-0.5 text-[12px] font-medium text-amber-800"
+                    >
                       {{
-                        item.poolSourceTag === 'PRE_POOLED_RECONCILE'
-                          ? t('m5.poolPrePooled')
-                          : t('m5.poolMonitorDue')
+                        t('m5.studentOriginalActualNote', {
+                          original: item.studentCanonicalName,
+                          actual: item.actualStudentCanonicalName,
+                        })
                       }}
                     </div>
+                    <div class="mt-1 flex flex-wrap items-center gap-1">
+                      <span
+                        v-if="item.className"
+                        class="rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-slate-700"
+                      >
+                        {{ item.className }}
+                      </span>
+                      <span
+                        v-if="item.classDissolved"
+                        class="rounded-full border border-rose-200 bg-rose-50 px-2 py-0.5 text-[11px] font-semibold text-rose-700"
+                      >
+                        {{ t('m5.classDissolvedBadge') }}
+                      </span>
+                      <span
+                        v-if="item.isSubstitute"
+                        class="rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700"
+                      >
+                        {{ t('m5.substituteBadge') }}
+                      </span>
+                      <span
+                        v-if="item.isSubstitute && item.originalTeacherName"
+                        class="text-[11px] font-medium text-slate-600"
+                      >
+                        {{ t('m5.originalTeacherLabel', { name: item.originalTeacherName }) }}
+                      </span>
+                      <span class="text-[11px] text-slate-600">
+                        {{
+                          item.poolSourceTag === 'PRE_POOLED_RECONCILE'
+                            ? t('m5.poolPrePooled')
+                            : t('m5.poolMonitorDue')
+                        }}
+                      </span>
+                    </div>
                   </div>
-                  <span class="font-semibold tabular-nums text-slate-900">
+                  <span class="shrink-0 font-semibold tabular-nums text-slate-900">
                     {{ t('m5.pointsUnit', { points: item.pointsSnapshot }) }}
                   </span>
                 </div>
@@ -520,13 +775,13 @@ async function handleDirectReconcile(): Promise<void> {
           </DreamButton>
           <DreamButton
             v-if="isPermanentSuperAdmin && detail.order.cashDuePoints === 0"
-            variant="secondary"
+            variant="primary"
             :loading="actionSaving"
-            @click="handleDirectReconcile"
+            @click="openDirectReconcileModal"
           >
-            {{ t('m5.directReconcile') }}
+            {{ t('m5.directReconcileConfirm') }}
           </DreamButton>
-          <DreamButton variant="primary" @click="openProofSheet">
+          <DreamButton v-else variant="primary" @click="openProofSheet">
             {{ t('m5.submitProof') }}
           </DreamButton>
         </template>
@@ -588,7 +843,7 @@ async function handleDirectReconcile(): Promise<void> {
               class="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[12px]"
             >
               <span class="truncate font-medium text-slate-800">
-                {{ t('m5.proofItemLabel', { index: idx + 1 }) }} · {{ key.split('/').pop() || key }}
+                {{ t('m5.proofItemLabel', { index: idx + 1 }) }} · {{ proofFileName(key) }}
               </span>
               <button
                 type="button"
@@ -608,12 +863,55 @@ async function handleDirectReconcile(): Promise<void> {
           <DreamButton variant="secondary" @click="showProofSheet = false">
             {{ t('m5.cancel') }}
           </DreamButton>
-          <DreamButton variant="primary" :loading="proofSaving" @click="handleSubmitProof">
+          <DreamButton
+            variant="primary"
+            :loading="proofSaving"
+            :disabled="(detail?.order.cashDuePoints ?? 0) > 0 && uploadedProofKeys.length === 0"
+            @click="handleSubmitProof"
+          >
             {{ proofSaving ? t('m5.submitting') : t('m5.confirm') }}
           </DreamButton>
         </div>
       </template>
     </DreamBottomSheet>
+
+    <!-- Proof Image Preview Modal -->
+    <DreamModal
+      v-model:visible="proofPreviewModalVisible"
+      :title="t('m5.proofPreviewTitle')"
+    >
+      <img
+        v-if="proofPreviewUrl"
+        :src="proofPreviewUrl"
+        :alt="proofPreviewKey ? proofFileName(proofPreviewKey) : t('m5.proofPreviewTitle')"
+        class="mx-auto max-h-[60vh] w-full rounded-xl object-contain"
+      />
+      <p v-else class="py-6 text-center text-[13px] font-medium text-slate-600">
+        {{ t('m5.proofPreviewUnavailable') }}
+      </p>
+    </DreamModal>
+
+    <!-- Direct Reconcile Confirmation Modal -->
+    <DreamModal
+      v-model:visible="showDirectReconcileModal"
+      :title="t('m5.directReconcileConfirmTitle')"
+    >
+      <p v-if="detail" class="text-[14px] font-medium leading-relaxed text-slate-700">
+        {{
+          t('m5.directReconcileConfirmDesc', {
+            orderNo: detail.order.orderNo,
+          })
+        }}
+      </p>
+      <template #footer>
+        <DreamButton variant="secondary" @click="showDirectReconcileModal = false">
+          {{ t('m5.cancel') }}
+        </DreamButton>
+        <DreamButton variant="primary" :loading="actionSaving" @click="handleDirectReconcile">
+          {{ actionSaving ? t('m5.submitting') : t('m5.confirm') }}
+        </DreamButton>
+      </template>
+    </DreamModal>
 
     <!-- Approve Confirmation Modal -->
     <DreamModal

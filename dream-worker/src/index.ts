@@ -5,6 +5,7 @@ import { createSseManager } from '@topeetop/sse-core';
 import { TaskRelayClient } from '@topeetop/task-relay-client';
 import { DeliveryClient } from '@topeetop/delivery-client';
 import {
+  AdminAccountMapper,
   DailyCloseLessonService,
   DeliveryNotificationEmailSender,
   NotificationCenterService,
@@ -26,6 +27,7 @@ import { createJobRegistry } from './scheduler.js';
 import { createWorkerApp } from './app.js';
 import { WorkerAuthAccountAdapter } from './adapters/authAccount.adapter.js';
 import { TaskRelayDelaySchedulerAdapter } from './adapters/taskDelayScheduler.adapter.js';
+import { remindPendingWeeklyDrafts } from './jobs/weeklyTransferRemind.js';
 
 async function bootstrap(): Promise<void> {
   const config = getWorkerConfig();
@@ -71,6 +73,7 @@ async function bootstrap(): Promise<void> {
     m4NotificationPort: notificationCenterService,
   });
   const transferOrderMapper = new TransferOrderMapper();
+  const adminAccountMapper = new AdminAccountMapper();
   const transferCollectionService = new TransferCollectionService({
     transferOrderMapper,
     m4NotificationPort: notificationCenterService,
@@ -106,45 +109,21 @@ async function bootstrap(): Promise<void> {
     pollLeaveAndHoldPort: autoRenewalRuntime.releaseService,
     renewalReminderPort: autoRenewalRuntime.reminderService,
     weeklyMondayTransferRemindPort: {
-      remindPendingWeeklyDrafts: async (scheduledAt: Date) => {
-        const drafts = await transferOrderMapper.list({
-          orderType: 'WEEKLY',
-          status: 'DRAFT_PENDING_PAY',
-        });
-        const dueDrafts = drafts.filter((o) => o.cashDuePoints > 0);
-        if (dueDrafts.length > 0 && notificationCenterService.isReady()) {
-          const anchor = scheduledAt.toISOString().slice(0, 10);
-          const handle = await executeTx((client) =>
-            notificationCenterService.enqueueInTx(
-              client,
-              dueDrafts.map((order) => ({
-                recipientAccountId: order.holderAccountId,
-                businessView: 'MONITOR' as const,
-                controlledTag: 'TRANSFER_URGENT' as const,
-                cardSurface: 'WARNING_YELLOW' as const,
-                titleZh: '本周待上交周转账单提醒',
-                titleEn: 'Weekly Transfer Order Reminder',
-                summaryZh: `周转账单 ${order.orderNo} 尚有 ${order.cashDuePoints} 积分待上交`,
-                summaryEn: `Transfer order ${order.orderNo} has ${order.cashDuePoints} pts pending.`,
-                bodyZh: `周转账单 ${order.orderNo} 尚有 ${order.cashDuePoints} 积分待上交，请及时上传转账凭证。`,
-                bodyEn: `Please upload transfer proof for ${order.orderNo} (${order.cashDuePoints} pts).`,
-                actionLabelZh: '查看转账单',
-                actionLabelEn: 'View Transfer Order',
-                actionTargetRoute: `/finance/transfer-orders/${order.id}`,
-                targetEntityType: 'TRANSFER_ORDER',
-                targetEntityId: order.id,
-                dedupKey: `M5A_WEEKLY_REMIND:${order.id}:${anchor}`,
-                sendEmail: true,
-              }))
-            )
-          );
-          await notificationCenterService.flushPostCommit(handle);
-        }
-        return {
-          remindedCount: dueDrafts.length,
-          orderIds: dueDrafts.map((o) => o.id),
-        };
-      },
+      remindPendingWeeklyDrafts: (scheduledAt: Date) =>
+        remindPendingWeeklyDrafts(
+          {
+            listWeeklyDrafts: () => transferOrderMapper.listWeeklyDraftsForMondayReminder(),
+            getPermanentMasterAccountId: async () =>
+              (await adminAccountMapper.findPermanentPrimaryActive())?.accountId ?? null,
+            isNotificationReady: () => notificationCenterService.isReady(),
+            enqueueInTx: (client, items) =>
+              notificationCenterService.enqueueInTx(client, items),
+            flushPostCommit: (handle) =>
+              notificationCenterService.flushPostCommit(handle),
+            runTx: (run) => executeTx(run),
+          },
+          scheduledAt
+        ),
     },
     m4NotificationPort: notificationCenterService,
   });

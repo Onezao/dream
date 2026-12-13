@@ -1,9 +1,8 @@
 <!-- (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. -->
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
-import { Toast } from 'tdesign-mobile-vue';
 import { useAuthStore } from '../../stores/auth';
 import {
   DreamBottomSheet,
@@ -11,18 +10,23 @@ import {
   DreamCard,
   DreamDrawerSelect,
   DreamFilterPills,
-  DreamModal,
-  type DreamCardVariant,
+  DreamFormInput,
   type DreamFilterOption,
 } from '../../components/ui';
 import { parseApiFormError } from '../../utils/apiError';
 import {
-  approveTransferOrder,
   createResignationHandover,
+  getResignationHandoverPreview,
   listTransferOrders,
+  type ResignationHandoverPreviewDto,
   type TransferOrderDto,
   type TransferOrderStatus,
 } from '../../api/finance';
+import {
+  matchesTransferOrderKeyword,
+  resolveTransferCardVariant,
+  sortTransferOrdersByPriority,
+} from '../../utils/transferOrder';
 import { listAdminMonitors, type MonitorProfileDto } from '../../api/staff';
 
 const { t } = useI18n();
@@ -39,6 +43,23 @@ const monitors = ref<MonitorProfileDto[]>([]);
 const statusFilter = ref<string>('ALL');
 const typeFilter = ref<string>('ALL');
 const overdueOnly = ref(false);
+
+const SEARCH_DEBOUNCE_MS = 300;
+const searchKeyword = ref('');
+const debouncedKeyword = ref('');
+let searchTimer: ReturnType<typeof setTimeout> | null = null;
+
+watch(searchKeyword, (value) => {
+  if (searchTimer) clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => {
+    debouncedKeyword.value = value;
+    searchTimer = null;
+  }, SEARCH_DEBOUNCE_MS);
+});
+
+onBeforeUnmount(() => {
+  if (searchTimer) clearTimeout(searchTimer);
+});
 
 const statusOptions = computed<DreamFilterOption[]>(() => [
   { value: 'ALL', label: t('m5.filterAll') },
@@ -90,12 +111,22 @@ function isOrderOverdue(order: TransferOrderDto): boolean {
 }
 
 const filteredOrders = computed(() => {
+  let list = orders.value;
   if (statusFilter.value === 'PENDING_WRITE_OFF') {
-    return orders.value.filter(
+    list = list.filter(
       (o) => o.status === 'DRAFT_PENDING_PAY' && o.cashDuePoints === 0 && o.prePooledPoints > 0
     );
   }
-  return orders.value;
+  if (isAdmin.value && debouncedKeyword.value.trim()) {
+    list = list.filter((o) =>
+      matchesTransferOrderKeyword(
+        o,
+        resolveHolderName(o.holderAccountId),
+        debouncedKeyword.value
+      )
+    );
+  }
+  return sortTransferOrdersByPriority(list);
 });
 
 const pendingConfirmOrders = computed(() =>
@@ -111,13 +142,6 @@ const totalOverduePoints = computed(() =>
     .filter((o) => isOrderOverdue(o))
     .reduce((sum, o) => sum + o.cashDuePoints, 0)
 );
-
-function cardVariantForOrder(order: TransferOrderDto): DreamCardVariant {
-  if (order.status === 'VOIDED') return 'archived';
-  if (isOrderOverdue(order) || Boolean(order.rejectReason)) return 'rose';
-  if (order.status === 'PENDING_CONFIRM' || order.status === 'DRAFT_PENDING_PAY') return 'amber';
-  return 'neutral';
-}
 
 function statusBadgeLabel(status: TransferOrderStatus): string {
   switch (status) {
@@ -165,39 +189,15 @@ async function fetchOrders(): Promise<void> {
 onMounted(fetchOrders);
 watch([statusFilter, typeFilter, overdueOnly], fetchOrders);
 
-// Quick Approve Modal (Permanent Master Admin Only)
-const showQuickApproveModal = ref(false);
-const quickApproveOrder = ref<TransferOrderDto | null>(null);
-const quickApproveSaving = ref(false);
-const quickApproveError = ref('');
-
-function openQuickApproveModal(order: TransferOrderDto): void {
-  quickApproveOrder.value = order;
-  quickApproveError.value = '';
-  showQuickApproveModal.value = true;
-}
-
-async function handleQuickApprove(): Promise<void> {
-  if (!quickApproveOrder.value || !isPermanentSuperAdmin.value) return;
-  quickApproveSaving.value = true;
-  quickApproveError.value = '';
-  try {
-    await approveTransferOrder(quickApproveOrder.value.id);
-    showQuickApproveModal.value = false;
-    Toast({ message: t('m5.approveSuccessToast') });
-    await fetchOrders();
-  } catch (err) {
-    quickApproveError.value = parseApiFormError(err).summary;
-  } finally {
-    quickApproveSaving.value = false;
-  }
-}
-
 // Resignation Handover Sheet
 const showHandoverSheet = ref(false);
 const handoverSaving = ref(false);
 const handoverModalError = ref('');
 const selectedMonitorId = ref('');
+const handoverPreview = ref<ResignationHandoverPreviewDto | null>(null);
+const handoverPreviewLoading = ref(false);
+const handoverPreviewError = ref('');
+let handoverPreviewRequestId = 0;
 
 function monitorStatusLabel(status: MonitorProfileDto['status']): string {
   const map: Record<MonitorProfileDto['status'], string> = {
@@ -216,8 +216,52 @@ const monitorOptions = computed(() =>
   }))
 );
 
+const selectedMonitor = computed(
+  () => monitors.value.find((m) => m.id === selectedMonitorId.value) ?? null
+);
+
+function resetHandoverPreview(): void {
+  handoverPreviewRequestId += 1;
+  handoverPreview.value = null;
+  handoverPreviewError.value = '';
+  handoverPreviewLoading.value = false;
+}
+
+async function loadHandoverPreview(monitorAccountId: string): Promise<void> {
+  const requestId = ++handoverPreviewRequestId;
+  handoverPreview.value = null;
+  handoverPreviewError.value = '';
+  handoverPreviewLoading.value = true;
+  try {
+    const preview = await getResignationHandoverPreview(monitorAccountId);
+    if (requestId === handoverPreviewRequestId) {
+      handoverPreview.value = preview;
+    }
+  } catch {
+    if (requestId === handoverPreviewRequestId) {
+      // Neutral, non-blocking: creation is still allowed without a preview.
+      handoverPreviewError.value = t('m5.handoverPreviewUnavailable');
+    }
+  } finally {
+    if (requestId === handoverPreviewRequestId) {
+      handoverPreviewLoading.value = false;
+    }
+  }
+}
+
+watch(selectedMonitorId, (monitorId) => {
+  if (!isAdmin.value || !showHandoverSheet.value) return;
+  resetHandoverPreview();
+  if (!monitorId) return;
+  const accountId = selectedMonitor.value?.accountId;
+  if (accountId) {
+    void loadHandoverPreview(accountId);
+  }
+});
+
 async function openHandoverSheet(): Promise<void> {
   handoverModalError.value = '';
+  resetHandoverPreview();
   if (isAdmin.value) {
     selectedMonitorId.value = '';
     if (monitors.value.length === 0) {
@@ -289,6 +333,15 @@ function goDetail(id: string): void {
         {{ t('m5.transferReadonlyAdminNotice') }}
       </div>
 
+      <!-- Monitor Pending Confirmation Hint -->
+      <div
+        v-if="!isAdmin"
+        data-testid="monitor-pending-hint"
+        class="rounded-xl border border-amber-200 bg-amber-50/80 px-3.5 py-2.5 text-[12px] font-semibold leading-relaxed text-amber-900"
+      >
+        {{ t('m5.monitorPendingHint', { count: pendingConfirmOrders.length }) }}
+      </div>
+
       <!-- Admin Overdue Summary Banner -->
       <DreamCard v-if="isAdmin && totalOverduePoints > 0" variant="rose">
         <div class="flex items-center justify-between gap-3">
@@ -317,6 +370,15 @@ function goDetail(id: string): void {
 
       <!-- Filters & Actions -->
       <div class="space-y-2">
+        <DreamFormInput
+          v-if="isAdmin"
+          v-model="searchKeyword"
+          data-testid="transfer-search-input"
+          type="search"
+          inputmode="search"
+          clearable
+          :placeholder="t('m5.searchTransferPlaceholder')"
+        />
         <div class="flex flex-wrap items-center justify-between gap-2">
           <DreamFilterPills v-model="typeFilter" :options="typeOptions" size="sm" />
           <DreamButton variant="secondary" @click="openHandoverSheet">
@@ -349,7 +411,7 @@ function goDetail(id: string): void {
         <DreamCard
           v-for="order in filteredOrders"
           :key="order.id"
-          :variant="cardVariantForOrder(order)"
+          :variant="resolveTransferCardVariant(order)"
           class="cursor-pointer transition hover:border-slate-400"
           @click="goDetail(order.id)"
         >
@@ -373,6 +435,12 @@ function goDetail(id: string): void {
                   class="rounded-full bg-rose-100 px-2 py-0.5 text-[12px] font-bold text-rose-700"
                 >
                   {{ t('m5.overdueTag') }}
+                </span>
+                <span
+                  v-if="order.rejectReason"
+                  class="rounded-full bg-rose-100 px-2 py-0.5 text-[12px] font-bold text-rose-700"
+                >
+                  {{ t('m5.rejectReasonTag') }}
                 </span>
               </div>
               <p class="mt-1 text-[12px] font-semibold text-slate-700">
@@ -446,16 +514,12 @@ function goDetail(id: string): void {
             </div>
           </div>
 
-          <!-- Inline Quick-Action Pills -->
+          <!-- Detail-page entry (single action, no inline approval) -->
           <div
-            v-if="
-              order.status === 'DRAFT_PENDING_PAY' ||
-              (order.status === 'PENDING_CONFIRM' && isPermanentSuperAdmin)
-            "
-            class="mt-2.5 flex items-center justify-end gap-2 border-t border-slate-200/60 pt-2"
+            v-if="order.status === 'DRAFT_PENDING_PAY'"
+            class="mt-2.5 flex items-center justify-end border-t border-slate-200/60 pt-2"
           >
             <DreamButton
-              v-if="order.status === 'DRAFT_PENDING_PAY'"
               variant="compact-pill"
               tone="amber"
               @click.stop="goDetail(order.id)"
@@ -466,46 +530,10 @@ function goDetail(id: string): void {
                   : t('m5.submitProofShort')
               }}
             </DreamButton>
-            <DreamButton
-              v-else-if="order.status === 'PENDING_CONFIRM' && isPermanentSuperAdmin"
-              variant="compact-pill"
-              tone="amber"
-              @click.stop="openQuickApproveModal(order)"
-            >
-              {{ t('m5.approveShort') }}
-            </DreamButton>
           </div>
         </DreamCard>
       </div>
     </div>
-
-    <!-- Quick Approve Confirmation Modal -->
-    <DreamModal
-      v-model:visible="showQuickApproveModal"
-      :title="t('m5.approveConfirmTitle')"
-      :error-message="quickApproveError"
-    >
-      <p v-if="quickApproveOrder" class="text-[14px] font-medium leading-relaxed text-slate-700">
-        {{
-          t('m5.approveConfirmDesc', {
-            orderNo: quickApproveOrder.orderNo,
-            points: quickApproveOrder.cashDuePoints,
-          })
-        }}
-      </p>
-      <template #footer>
-        <DreamButton variant="secondary" @click="showQuickApproveModal = false">
-          {{ t('m5.cancel') }}
-        </DreamButton>
-        <DreamButton
-          variant="primary"
-          :loading="quickApproveSaving"
-          @click="handleQuickApprove"
-        >
-          {{ quickApproveSaving ? t('m5.submitting') : t('m5.approveTransfer') }}
-        </DreamButton>
-      </template>
-    </DreamModal>
 
     <!-- Resignation Handover Bottom Sheet -->
     <DreamBottomSheet
@@ -524,6 +552,89 @@ function goDetail(id: string): void {
         <p v-else class="text-[13px] font-medium text-slate-700">
           {{ authStore.dreamContext?.monitorProfile?.displayName }}
         </p>
+
+        <!-- Admin asset preview for the selected monitor -->
+        <div v-if="isAdmin && selectedMonitorId" class="space-y-2" data-testid="handover-preview">
+          <div
+            v-if="handoverPreviewLoading"
+            class="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[12px] font-medium text-slate-600"
+          >
+            {{ t('m5.handoverPreviewLoading') }}
+          </div>
+          <div
+            v-else-if="handoverPreviewError"
+            data-testid="handover-preview-error"
+            class="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[12px] font-medium text-slate-600"
+          >
+            {{ handoverPreviewError }}
+          </div>
+          <template v-else-if="handoverPreview">
+            <div class="grid grid-cols-3 gap-2" data-testid="handover-preview-cards">
+              <DreamCard variant="neutral" padding="p-2.5">
+                <p class="text-[11px] font-semibold text-slate-600">
+                  {{ t('m5.handoverUnscheduled') }}
+                </p>
+                <p class="mt-0.5 text-[13px] font-bold tabular-nums text-slate-900">
+                  {{
+                    t('m5.handoverCountPoints', {
+                      count: handoverPreview.unscheduledCount,
+                      points: handoverPreview.unscheduledPoints,
+                    })
+                  }}
+                </p>
+              </DreamCard>
+              <DreamCard variant="neutral" padding="p-2.5">
+                <p class="text-[11px] font-semibold text-slate-600">
+                  {{ t('m5.handoverScheduled') }}
+                </p>
+                <p class="mt-0.5 text-[13px] font-bold tabular-nums text-slate-900">
+                  {{
+                    t('m5.handoverCountPoints', {
+                      count: handoverPreview.scheduledCount,
+                      points: handoverPreview.scheduledPoints,
+                    })
+                  }}
+                </p>
+              </DreamCard>
+              <DreamCard variant="neutral" padding="p-2.5">
+                <p class="text-[11px] font-semibold text-slate-600">
+                  {{ t('m5.handoverCompletedUnpacked') }}
+                </p>
+                <p class="mt-0.5 text-[13px] font-bold tabular-nums text-slate-900">
+                  {{
+                    t('m5.handoverCountPoints', {
+                      count: handoverPreview.completedUnpackedCount,
+                      points: handoverPreview.completedUnpackedPoints,
+                    })
+                  }}
+                </p>
+              </DreamCard>
+            </div>
+            <div
+              v-if="
+                handoverPreview.blockingPendingTransferCount > 0 ||
+                handoverPreview.blockingPendingOrderCount > 0
+              "
+              data-testid="handover-blocking-warning"
+              class="space-y-1 rounded-xl border border-amber-200 bg-amber-50/80 px-3 py-2 text-[12px] font-semibold text-amber-900"
+            >
+              <p v-if="handoverPreview.blockingPendingTransferCount > 0">
+                {{
+                  t('m5.handoverBlockingTransfer', {
+                    count: handoverPreview.blockingPendingTransferCount,
+                  })
+                }}
+              </p>
+              <p v-if="handoverPreview.blockingPendingOrderCount > 0">
+                {{
+                  t('m5.handoverBlockingOrder', {
+                    count: handoverPreview.blockingPendingOrderCount,
+                  })
+                }}
+              </p>
+            </div>
+          </template>
+        </div>
       </div>
       <template #footer>
         <div class="flex items-center justify-end gap-2.5">
