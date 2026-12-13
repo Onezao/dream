@@ -79,22 +79,33 @@
           <div
             v-for="mov in data.movements"
             :key="mov.movementId"
-            class="py-3 first:pt-0 last:pb-0 flex items-center justify-between gap-2"
+            data-testid="parent-movement-row"
+            class="py-3 first:pt-0 last:pb-0 space-y-1"
           >
-            <div class="min-w-0">
-              <div class="text-[14px] font-bold text-slate-900 truncate">
-                {{ formatMovementReason(mov.reasonCode) }}
+            <div class="flex items-center justify-between gap-2">
+              <div class="min-w-0">
+                <div class="text-[14px] font-bold text-slate-900 truncate">
+                  {{ formatMovementReason(mov.reasonCode) }}
+                </div>
+                <div class="text-[12px] text-slate-600">{{ mov.studentNickname }}</div>
               </div>
-              <div class="text-[12px] text-slate-600">{{ mov.studentNickname }}</div>
+              <span
+                :class="[
+                  'text-[13px] font-bold shrink-0 text-right',
+                  mov.deltaCount >= 0 ? 'text-emerald-700' : 'text-rose-700',
+                ]"
+              >
+                {{ mov.deltaCount >= 0 ? `+${mov.deltaCount}` : mov.deltaCount }}
+                {{ t('orders.lessonsUnit') }} · {{ mov.totalPoints }} {{ t('orders.pointsUnit') }}
+              </span>
             </div>
-            <span
-              :class="[
-                'text-[14px] font-bold shrink-0',
-                mov.deltaCount >= 0 ? 'text-emerald-700' : 'text-rose-700',
-              ]"
+            <p
+              v-if="mov.financeRemark"
+              data-testid="parent-movement-finance-remark"
+              class="text-[12px] font-medium text-slate-600 break-words"
             >
-              {{ mov.deltaCount >= 0 ? `+${mov.deltaCount}` : mov.deltaCount }}
-            </span>
+              {{ mov.financeRemark }}
+            </p>
           </div>
         </div>
         <div

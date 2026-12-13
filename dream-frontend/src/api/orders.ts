@@ -8,6 +8,12 @@ export type OrderKind = 'ONE_ON_ONE' | 'GROUP';
 export type OrderSource = 'MANUAL' | 'AUTO_RENEWAL' | 'QUICK_BOOKING';
 export type OrderStatus = 'PENDING_CONFIRM' | 'PAID' | 'CANCELLED';
 export type DeductionKind = 'ONE_ON_ONE_MANUAL' | 'GROUP_CLASS_DISSOLVE';
+export type DeductionSourceTag = 'DISSOLVE_REFUND' | 'DISSOLVE_CARRYOVER';
+export type DeductionTypeFilter =
+  | 'ALL'
+  | 'ONE_ON_ONE_MANUAL'
+  | 'GROUP_CLASS_DISSOLVE'
+  | 'ADMIN_FALLBACK';
 
 export interface CourseOrderDto {
   id: string;
@@ -35,6 +41,7 @@ export interface CourseOrderDto {
   holdSkipReason: string | null;
   linkedDissolvedClassId: string | null;
   businessRemark: string | null;
+  hasDeduction?: boolean;
   editVersion: number;
   createdBy: string;
   createdAt: string;
@@ -96,6 +103,9 @@ export interface CreditDeductionOrderSliceDto {
   holderAccountId: string;
   lessonCount: number;
   points: number;
+  createdAt: string;
+  operatorName: string;
+  financeRemark: string;
 }
 
 export interface RenewalHoldDto {
@@ -148,14 +158,37 @@ export interface UnscheduledTimeslotGroupDto {
   priceTierPoints: number | null;
   extraPrepFeePoints: 0 | 10;
   holderAccountId: string;
+  holderDisplayName: string;
+  isOwnedByActor: boolean;
+  requiresAdminFallbackProof: boolean;
   lessonCount: number;
   totalPoints: number;
 }
 
+export interface BlockingFutureSlotDto {
+  timeslotId: string;
+  lessonDate: string;
+  startTime: string;
+  endTime: string;
+  teacherName: string;
+  teacherMonitorName: string;
+}
+
 export interface DeductionPreviewDto {
   studentProfileId: string;
+  studentCanonicalName: string;
   hasBlockingFutureSlots: boolean;
+  blockingFutureSlots: BlockingFutureSlotDto[];
   groups: UnscheduledTimeslotGroupDto[];
+}
+
+export interface DeductionDetailEntryDto {
+  timeslotId: string;
+  orderId: string;
+  holderAccountId: string;
+  priceTierPoints: number | null;
+  extraPrepFeePoints: 0 | 10;
+  totalPoints: number;
 }
 
 export interface CreditDeductionDto {
@@ -163,14 +196,41 @@ export interface CreditDeductionDto {
   deductionKind: DeductionKind;
   studentProfileId: string | null;
   classId: string | null;
-  sourceTag: string | null;
+  sourceTag: DeductionSourceTag | null;
   totalLessons: number;
   totalPoints: number;
   financeRemark: string;
+  detailJson: DeductionDetailEntryDto[];
   operatorAccountId: string;
   isAdminFallback: boolean;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface CreditDeductionSliceDetailDto {
+  id: string;
+  deductionId: string;
+  orderId: string;
+  holderAccountId: string;
+  lessonCount: number;
+  points: number;
+  holderDisplayName: string;
+}
+
+export interface CreditDeductionProofDto {
+  id: string;
+  deductionId: string;
+  objectKey: string;
+  createdAt: string;
+}
+
+export interface CreditDeductionDetailDto {
+  deduction: CreditDeductionDto;
+  operatorName: string;
+  studentNickname: string;
+  className: string;
+  slices: CreditDeductionSliceDetailDto[];
+  proofs: CreditDeductionProofDto[];
 }
 
 export interface KeysetDeductionSyncResult {
@@ -413,8 +473,7 @@ export async function createDeduction(payload: {
   return res.data!;
 }
 
-export async function syncDeductions(params: {
-  cursorTs?: string;
+export async function syncDeductions(params: {  cursorTs?: string;
   cursorId?: string;
   limit?: number;
   studentProfileId?: string;
@@ -427,6 +486,13 @@ export async function syncDeductions(params: {
   const queryStr = qs.toString() ? `?${qs.toString()}` : '';
   const res = await request<ApiResponse<KeysetDeductionSyncResult>>(
     `${API_PREFIX}/orders/deductions${queryStr}`
+  );
+  return res.data!;
+}
+
+export async function getDeductionDetail(id: string): Promise<CreditDeductionDetailDto> {
+  const res = await request<ApiResponse<CreditDeductionDetailDto>>(
+    `${API_PREFIX}/orders/deductions/${id}`
   );
   return res.data!;
 }

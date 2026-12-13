@@ -2,8 +2,12 @@
 
 import { ApiError } from '@topeetop/shared-core';
 import {
+  ClassMapper,
   CourseOrderMapper,
   CourseOrderProofMapper,
+  CreditDeductionMapper,
+  CreditDeductionOrderSliceMapper,
+  CreditDeductionProofMapper,
   FileAccessGuardInput,
   FileAccessGuardPort,
   IdentityContextService,
@@ -34,6 +38,10 @@ export interface DreamFileAccessGuardDeps {
   courseOrderProofMapper?: CourseOrderProofMapper;
   timeslotMapper?: TimeslotMapper;
   transferOrderMapper?: TransferOrderMapper;
+  creditDeductionMapper?: CreditDeductionMapper;
+  creditDeductionSliceMapper?: CreditDeductionOrderSliceMapper;
+  creditDeductionProofMapper?: CreditDeductionProofMapper;
+  classMapper?: ClassMapper;
   fallbackGuard?: FileAccessGuardPort;
 }
 
@@ -48,8 +56,8 @@ function forbiddenFileAccessError(): ApiError {
 /**
  * Creates the production FileAccessGuardPort enforcing role & ownership checks for
  * `student_classin_qr`, `teacher_classin_qr`, `monitor_wechat_qr`, `course_order`
- * (order proofs), and `transfer_order` (`transfer_proof`) private files while delegating
- * other resource types to `fallbackGuard`.
+ * (order proofs), `credit_deduction` (refund proofs), and `transfer_order`
+ * (`transfer_proof`) private files while delegating other resource types to `fallbackGuard`.
  */
 export function createDreamFileAccessGuard(
   deps: DreamFileAccessGuardDeps = {}
@@ -61,6 +69,12 @@ export function createDreamFileAccessGuard(
   const courseOrderProofMapper = deps.courseOrderProofMapper ?? new CourseOrderProofMapper();
   const timeslotMapper = deps.timeslotMapper ?? new TimeslotMapper();
   const transferOrderMapper = deps.transferOrderMapper ?? new TransferOrderMapper();
+  const creditDeductionMapper = deps.creditDeductionMapper ?? new CreditDeductionMapper();
+  const creditDeductionSliceMapper =
+    deps.creditDeductionSliceMapper ?? new CreditDeductionOrderSliceMapper();
+  const creditDeductionProofMapper =
+    deps.creditDeductionProofMapper ?? new CreditDeductionProofMapper();
+  const classMapper = deps.classMapper ?? new ClassMapper();
   const fallbackGuard = deps.fallbackGuard ?? authenticatedUserFileGuard;
 
   const assertStudentQrAccess = async (input: FileAccessGuardInput): Promise<void> => {
@@ -306,6 +320,67 @@ export function createDreamFileAccessGuard(
     throw forbiddenFileAccessError();
   };
 
+  /**
+   * Credit-deduction proof files live under `private/dream/refunds/proofs/`. Access is
+   * allowed only to admins, the owning 1v1 parent, the deduction operator, a slice holder,
+   * or the monitor who currently owns the dissolved class. Everything else fails closed.
+   */
+  const assertCreditDeductionProofAccess = async (
+    input: FileAccessGuardInput
+  ): Promise<void> => {
+    if (!input.actorAccountId || !input.resourceId) {
+      throw forbiddenFileAccessError();
+    }
+
+    if (!input.key.startsWith('private/dream/refunds/proofs/')) {
+      throw forbiddenFileAccessError();
+    }
+
+    const deduction = await creditDeductionMapper.findById(input.resourceId);
+    if (!deduction) {
+      throw forbiddenFileAccessError();
+    }
+
+    const proofs = await creditDeductionProofMapper.listByDeductionId(input.resourceId);
+    if (!proofs.some((proof) => proof.objectKey === input.key)) {
+      throw forbiddenFileAccessError();
+    }
+
+    const identityService = deps.identityService ?? getIdentityContextService();
+    const snapshot = await identityService.resolveRolesFromCache(input.actorAccountId);
+    const effectiveRoles = snapshot?.effectiveRoles ?? [];
+
+    if (effectiveRoles.includes('admin')) {
+      return undefined;
+    }
+
+    if (deduction.deductionKind === 'ONE_ON_ONE_MANUAL' && deduction.studentProfileId) {
+      const student = await studentProfileMapper.findById(deduction.studentProfileId);
+      if (student?.accountId === input.actorAccountId) {
+        return undefined;
+      }
+    }
+
+    if (deduction.operatorAccountId === input.actorAccountId) {
+      return undefined;
+    }
+
+    const slices = await creditDeductionSliceMapper.listByDeductionId(input.resourceId);
+    if (slices.some((slice) => slice.holderAccountId === input.actorAccountId)) {
+      return undefined;
+    }
+
+    const actorMonitorId = snapshot?.monitorProfile?.id ?? null;
+    if (actorMonitorId && deduction.classId) {
+      const groupClass = await classMapper.findById(deduction.classId);
+      if (groupClass?.monitorProfileId === actorMonitorId) {
+        return undefined;
+      }
+    }
+
+    throw forbiddenFileAccessError();
+  };
+
   return {
     async assertCanRead(input: FileAccessGuardInput): Promise<void> {
       if (input.resourceType === 'student_classin_qr') {
@@ -322,6 +397,9 @@ export function createDreamFileAccessGuard(
       }
       if (input.resourceType === 'transfer_order') {
         return assertTransferProofAccess(input);
+      }
+      if (input.resourceType === 'credit_deduction') {
+        return assertCreditDeductionProofAccess(input);
       }
       return fallbackGuard.assertCanRead(input);
     },

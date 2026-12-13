@@ -136,6 +136,7 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
       | 'previewDeduction'
       | 'createManualDeduction'
       | 'syncDeductions'
+      | 'getDeductionDetail'
     >
   >;
   let mockCourseOrderMapper: jest.Mocked<
@@ -146,7 +147,7 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
   let mockTimeslotMapper: jest.Mocked<Pick<TimeslotMapper, 'listByOrderId'>>;
   let mockEntityStateLogMapper: jest.Mocked<Pick<EntityStateLogMapper, 'listByEntity'>>;
   let mockDeductionSliceMapper: jest.Mocked<
-    Pick<CreditDeductionOrderSliceMapper, 'listByOrderId'>
+    Pick<CreditDeductionOrderSliceMapper, 'listDetailedByOrderId'>
   >;
   let mockTeacherSlotOccupancyMapper: jest.Mocked<
     Pick<TeacherSlotOccupancyMapper, 'listActiveHoldsByOrderId'>
@@ -223,6 +224,7 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
       previewDeduction: jest.fn(),
       createManualDeduction: jest.fn(),
       syncDeductions: jest.fn(),
+      getDeductionDetail: jest.fn(),
     };
 
     mockCourseOrderMapper = {
@@ -234,7 +236,7 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
     mockCourseOrderProofMapper = { listByOrderId: jest.fn().mockResolvedValue([]) };
     mockTimeslotMapper = { listByOrderId: jest.fn().mockResolvedValue([]) };
     mockEntityStateLogMapper = { listByEntity: jest.fn().mockResolvedValue([]) };
-    mockDeductionSliceMapper = { listByOrderId: jest.fn().mockResolvedValue([]) };
+    mockDeductionSliceMapper = { listDetailedByOrderId: jest.fn().mockResolvedValue([]) };
     mockTeacherSlotOccupancyMapper = {
       listActiveHoldsByOrderId: jest.fn().mockResolvedValue([]),
     };
@@ -272,7 +274,7 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
     mockCourseOrderProofMapper.listByOrderId.mockResolvedValue([]);
     mockTimeslotMapper.listByOrderId.mockResolvedValue([]);
     mockEntityStateLogMapper.listByEntity.mockResolvedValue([]);
-    mockDeductionSliceMapper.listByOrderId.mockResolvedValue([]);
+    mockDeductionSliceMapper.listDetailedByOrderId.mockResolvedValue([]);
     mockTeacherSlotOccupancyMapper.listActiveHoldsByOrderId.mockResolvedValue([]);
     mockMonitorProfileMapper.findByAccountId.mockResolvedValue(null);
     mockCourseOrderService.canViewOrder.mockResolvedValue({
@@ -531,7 +533,9 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
   it('handles M2B deduction preview, create, and sync', async () => {
     mockCreditDeductionService.previewDeduction.mockResolvedValue({
       studentProfileId: 'stu_00000001',
+      studentCanonicalName: 'AliceZ12',
       hasBlockingFutureSlots: false,
+      blockingFutureSlots: [],
       groups: [
         {
           priceTierPoints: 18,
@@ -539,6 +543,9 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
           holderAccountId: 'acc_mon_1',
           lessonCount: 4,
           totalPoints: 72,
+          holderDisplayName: 'Leo',
+          isOwnedByActor: true,
+          requiresAdminFallbackProof: false,
         },
       ],
     });
@@ -637,6 +644,127 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
       expect.objectContaining({ limit: 10 }),
       { accountId: 'acc_admin_master', role: 'ADMIN', isPermanentMasterAdmin: true }
     );
+  });
+
+  it('emits a boolean hasDeduction on every order list item', async () => {
+    mockCourseOrderMapper.listByFilter.mockResolvedValue([
+      createSampleOrder({ id: 'ord_has_ded', hasDeduction: true }),
+      createSampleOrder({ id: 'ord_no_ded', hasDeduction: false }),
+      createSampleOrder({ id: 'ord_undefined_ded' }),
+    ]);
+
+    const adminRes = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/orders?limit=10',
+      headers: {
+        authorization: 'Bearer mock-admin-token',
+        'x-account-id': 'acc_admin_master',
+        'x-roles': 'admin',
+      },
+    });
+    expect(adminRes.statusCode).toBe(200);
+    expect(
+      adminRes.json().data.items.map((item: { hasDeduction: unknown }) => item.hasDeduction)
+    ).toEqual([true, false, false]);
+
+    mockCourseOrderMapper.listByHolderOrTeacherMonitor.mockResolvedValue([
+      createSampleOrder({ id: 'ord_mon_has_ded', hasDeduction: true }),
+      createSampleOrder({ id: 'ord_mon_no_ded', hasDeduction: false }),
+    ]);
+    mockMonitorProfileMapper.findByAccountId.mockResolvedValue({ id: 'mon_1' } as never);
+
+    const monitorRes = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/orders?limit=10',
+      headers: {
+        authorization: 'Bearer mock-monitor-token',
+        'x-account-id': 'acc_mon_1',
+        'x-roles': 'monitor',
+      },
+    });
+    expect(monitorRes.statusCode).toBe(200);
+    expect(
+      monitorRes.json().data.items.map((item: { hasDeduction: unknown }) => item.hasDeduction)
+    ).toEqual([true, false]);
+  });
+
+  it('serves GET /orders/deductions/:id for admin, monitor, and parent while masking 404s', async () => {
+    const detail = {
+      deduction: createSampleDeduction(),
+      operatorName: 'Master',
+      studentNickname: 'Alice',
+      className: '',
+      slices: [
+        {
+          id: 'ds_1',
+          deductionId: 'ded_00000001',
+          orderId: 'ord_00000001',
+          holderAccountId: 'acc_mon_1',
+          lessonCount: 2,
+          points: 36,
+          holderDisplayName: 'Leo',
+        },
+      ],
+      proofs: [
+        {
+          id: 'pf_1',
+          deductionId: 'ded_00000001',
+          objectKey: 'private/dream/refunds/proofs/p1.webp',
+          createdAt: new Date('2026-12-01T10:00:00.000Z'),
+        },
+      ],
+    };
+    mockCreditDeductionService.getDeductionDetail.mockResolvedValue(detail);
+
+    for (const [accountId, role] of [
+      ['acc_admin_master', 'admin'],
+      ['acc_mon_1', 'monitor'],
+      ['acc_parent_1', 'parent'],
+    ] as const) {
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/orders/deductions/ded_00000001',
+        headers: {
+          authorization: 'Bearer mock-access-token',
+          'x-account-id': accountId,
+          'x-roles': role,
+        },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(res.json().data.slices[0].holderDisplayName).toBe('Leo');
+      expect(res.json().data.proofs[0].objectKey).toBe('private/dream/refunds/proofs/p1.webp');
+    }
+    expect(mockCreditDeductionService.getDeductionDetail).toHaveBeenCalledWith(
+      { accountId: 'acc_mon_1', role: 'MONITOR' },
+      'ded_00000001'
+    );
+    expect(mockCourseOrderMapper.findById).not.toHaveBeenCalled();
+
+    const teacherRes = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/orders/deductions/ded_00000001',
+      headers: {
+        authorization: 'Bearer mock-access-token',
+        'x-account-id': 'acc_tch_1',
+        'x-roles': 'teacher',
+      },
+    });
+    expect(teacherRes.statusCode).toBe(403);
+
+    mockCreditDeductionService.getDeductionDetail.mockRejectedValueOnce(
+      new ApiError('Credit deduction not found', 404, 'CREDIT_DEDUCTION_NOT_FOUND')
+    );
+    const missingRes = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/orders/deductions/ded_00000404',
+      headers: {
+        authorization: 'Bearer mock-access-token',
+        'x-account-id': 'acc_parent_1',
+        'x-roles': 'parent',
+      },
+    });
+    expect(missingRes.statusCode).toBe(404);
+    expect(missingRes.json().code).toBe('CREDIT_DEDUCTION_NOT_FOUND');
   });
 
   it('serves controlled order student candidate search and verification summary without colliding with /orders/:id', async () => {
@@ -830,7 +958,7 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
       { ...baseSlot, id: 'ts_sched', status: 'SCHEDULED' as const },
       { ...baseSlot, id: 'ts_cancelled', status: 'CANCELLED' as const },
     ]);
-    mockDeductionSliceMapper.listByOrderId.mockResolvedValue([
+    mockDeductionSliceMapper.listDetailedByOrderId.mockResolvedValue([
       {
         id: 'ds_1',
         deductionId: 'ded_1',
@@ -838,6 +966,9 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
         holderAccountId: 'acc_mon_1',
         lessonCount: 1,
         points: 36,
+        createdAt: new Date('2026-12-01T10:00:00.000Z'),
+        operatorName: 'Master',
+        financeRemark: 'Offline WeChat refund',
       },
       {
         id: 'ds_2',
@@ -846,6 +977,9 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
         holderAccountId: 'acc_mon_1',
         lessonCount: 1,
         points: 18,
+        createdAt: new Date('2026-12-01T10:00:00.000Z'),
+        operatorName: 'Master',
+        financeRemark: 'Offline WeChat refund',
       },
     ]);
     mockMonitorProfileMapper.findByAccountId.mockResolvedValue({
@@ -875,6 +1009,13 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
       remainingEffectivePoints: 288,
       remainingUnscheduledLessons: 7,
     });
+    expect(data.deductionSlices[0]).toMatchObject({
+      deductionId: 'ded_1',
+      operatorName: 'Master',
+      financeRemark: 'Offline WeChat refund',
+    });
+    expect(typeof data.deductionSlices[0].createdAt).toBe('string');
+    expect(mockDeductionSliceMapper.listDetailedByOrderId).toHaveBeenCalledWith('ord_00000001');
     expect(data.hasForcePriceDiff).toBe(true);
     expect(data.isReadOnlyCollaborator).toBe(false);
     expect(data.holderMonitor).toEqual({

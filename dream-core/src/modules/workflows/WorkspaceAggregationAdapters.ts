@@ -642,6 +642,8 @@ export class ProductionParentHomeFeedAdapter implements ParentHomeFeedPort {
       reasonCode: m.reasonCode,
       orderId: m.orderId,
       tsId: m.tsId,
+      totalPoints: m.totalPoints,
+      financeRemark: m.financeRemark,
       createdAt: m.createdAt.toISOString(),
     }));
 

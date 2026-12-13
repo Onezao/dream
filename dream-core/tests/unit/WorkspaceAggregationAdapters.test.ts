@@ -311,6 +311,8 @@ describe('WorkspaceAggregationAdapters (M0 Home Feed Production Adapters)', () =
               reasonCode: 'ONE_ON_ONE_MANUAL',
               orderId: 'ord_00000001',
               tsId: null,
+              totalPoints: 205,
+              financeRemark: 'Offline WeChat refund',
               createdAt: new Date('2026-03-02T00:00:00.000Z'),
             },
           ],
@@ -450,7 +452,11 @@ describe('WorkspaceAggregationAdapters (M0 Home Feed Production Adapters)', () =
         query: { tab: 'movements', limit: 20 },
       });
       expect(movementsView.movements).toHaveLength(1);
-      expect(movementsView.movements[0].deltaCount).toBe(-2);
+      expect(movementsView.movements[0]).toMatchObject({
+        deltaCount: -2,
+        totalPoints: 205,
+        financeRemark: 'Offline WeChat refund',
+      });
     });
   });
 

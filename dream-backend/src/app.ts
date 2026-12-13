@@ -431,10 +431,17 @@ export async function buildApp(options?: BuildAppOptions) {
       m4NotificationPort: notificationCenterService,
     });
 
+  const adminAccountPort =
+    options?.adminAccountPort ??
+    new AdminAccountPortAdapter({
+      adminAccountMapper: options?.adminAccountMapper,
+    });
+
   const creditDeductionService =
     options?.creditDeductionService ??
     new CreditDeductionService({
       m4NotificationPort: notificationCenterService,
+      adminAccountPort,
     });
   const classService =
     options?.classService ??
@@ -477,11 +484,6 @@ export async function buildApp(options?: BuildAppOptions) {
     options?.orderTeacherPricingPort ??
     new OrderTeacherPricingAdapter({
       teacherScheduleQueryPort,
-    });
-  const adminAccountPort =
-    options?.adminAccountPort ??
-    new AdminAccountPortAdapter({
-      adminAccountMapper: options?.adminAccountMapper,
     });
 
   const courseOrderService =

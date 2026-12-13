@@ -5,6 +5,7 @@ import { DatabaseService, generateShortUuid } from '@topeetop/shared-core';
 import { BaseMapper } from './BaseMapper.js';
 import { formatDateOnly } from '../types/teacherProfile.types.js';
 import type {
+  BlockingFutureSlotDto,
   TimeslotCancelledReason,
   TimeslotKind,
   TimeslotLeaveState,
@@ -559,6 +560,7 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
 
   async hasFutureScheduledByStudent(
     studentProfileId: string,
+    fromDateUtc8: string,
     client?: PoolClient
   ): Promise<boolean> {
     const sql = `
@@ -566,9 +568,14 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
       FROM ${this.fullTableName}
       WHERE student_profile_id = $1
         AND status = 'SCHEDULED'
+        AND lesson_date >= $2::date
       LIMIT 1;
     `;
-    const row = await this.executeQuerySingle<QueryResultRow>(sql, [studentProfileId], client);
+    const row = await this.executeQuerySingle<QueryResultRow>(
+      sql,
+      [studentProfileId, fromDateUtc8],
+      client
+    );
     return Boolean(row);
   }
 
@@ -627,6 +634,60 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
       holderAccountId: row.holder_account_id,
       lessonCount: Number(row.lesson_count),
       totalPoints: Number(row.total_points),
+      // Actor-dependent fields are resolved by the service layer; the mapper stays actor-free.
+      holderDisplayName: '',
+      isOwnedByActor: false,
+      requiresAdminFallbackProof: false,
+    }));
+  }
+
+  /**
+   * Lists future SCHEDULED lessons for a student on or after the given UTC+8 date,
+   * including teacher and supervising monitor display names, to explain deduction blocking.
+   */
+  async listFutureScheduledByStudent(
+    studentProfileId: string,
+    fromDateUtc8: string,
+    client?: PoolClient
+  ): Promise<BlockingFutureSlotDto[]> {
+    const sql = `
+      SELECT
+        ts.id AS timeslot_id,
+        ts.lesson_date,
+        TO_CHAR(ts.slot_start_at, 'HH24:MI') AS start_time,
+        TO_CHAR(ts.slot_end_at, 'HH24:MI') AS end_time,
+        COALESCE(tp.display_name, '') AS teacher_name,
+        COALESCE(mp.display_name, '') AS teacher_monitor_name
+      FROM ${this.fullTableName} ts
+      LEFT JOIN dream.teacher_profiles tp
+        ON tp.id = COALESCE(ts.current_teacher_id, ts.original_teacher_id)
+       AND tp.deleted_at IS NULL
+      LEFT JOIN dream.monitor_profiles mp
+        ON mp.id = tp.monitor_profile_id
+       AND mp.deleted_at IS NULL
+      WHERE ts.student_profile_id = $1
+        AND ts.status = 'SCHEDULED'
+        AND ts.lesson_date >= $2::date
+      ORDER BY ts.lesson_date ASC, ts.slot_start_at ASC, ts.id ASC;
+    `;
+    const rows = await this.executeQuery<
+      QueryResultRow & {
+        timeslot_id: string;
+        lesson_date: Date | string;
+        start_time: string | null;
+        end_time: string | null;
+        teacher_name: string;
+        teacher_monitor_name: string;
+      }
+    >(sql, [studentProfileId, fromDateUtc8], client);
+
+    return rows.map((row) => ({
+      timeslotId: row.timeslot_id,
+      lessonDate: normalizeDateOnly(row.lesson_date) ?? '',
+      startTime: normalizeTimeHm(row.start_time) ?? '',
+      endTime: normalizeTimeHm(row.end_time) ?? '',
+      teacherName: row.teacher_name ?? '',
+      teacherMonitorName: row.teacher_monitor_name ?? '',
     }));
   }
 

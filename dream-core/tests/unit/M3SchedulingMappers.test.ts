@@ -50,8 +50,84 @@ describe('M3A & M3D Mappers (DI White-Box)', () => {
     expect(emptyGroup).toEqual([]);
   });
 
-  it('TimeslotMapper.hasActiveTeacherUnderMonitor uses current/original teacher and active statuses', async () => {
-    const mockDb = createMockDb([{ '?column?': 1 }]);
+  it('TimeslotMapper.listFutureScheduledByStudent joins teachers/monitors and maps blocking slots', async () => {
+    const mockDb = createMockDb([
+      {
+        timeslot_id: 'ts_9',
+        lesson_date: '2026-12-20',
+        start_time: '09:00',
+        end_time: '10:00',
+        teacher_name: 'Teacher A',
+        teacher_monitor_name: 'Leo',
+      },
+    ]);
+    const mapper = new TimeslotMapper(mockDb);
+
+    const result = await mapper.listFutureScheduledByStudent('stu_1', '2026-12-13');
+
+    expect(result).toEqual([
+      {
+        timeslotId: 'ts_9',
+        lessonDate: '2026-12-20',
+        startTime: '09:00',
+        endTime: '10:00',
+        teacherName: 'Teacher A',
+        teacherMonitorName: 'Leo',
+      },
+    ]);
+    const [sql, params] = mockDb.executeQuery.mock.calls[0] as [string, unknown[]];
+    expect(sql).toContain('FROM dream.timeslots ts');
+    expect(sql).toContain("ts.status = 'SCHEDULED'");
+    expect(sql).toContain('ts.lesson_date >= $2::date');
+    expect(sql).toContain('COALESCE(ts.current_teacher_id, ts.original_teacher_id)');
+    expect(sql).toContain("TO_CHAR(ts.slot_start_at, 'HH24:MI')");
+    expect(sql).toContain('LEFT JOIN dream.monitor_profiles mp');
+    expect(params).toEqual(['stu_1', '2026-12-13']);
+  });
+
+  it('TimeslotMapper.hasFutureScheduledByStudent scopes the blocker to the UTC+8 date', async () => {
+    const mockDb = createMockDb([{ blocked: 1 }]);
+    const mapper = new TimeslotMapper(mockDb);
+
+    const result = await mapper.hasFutureScheduledByStudent('stu_1', '2026-12-13');
+
+    expect(result).toBe(true);
+    const [sql, params] = mockDb.getOne.mock.calls[0] as [string, unknown[]];
+    expect(sql).toContain('FROM dream.timeslots');
+    expect(sql).toContain("status = 'SCHEDULED'");
+    expect(sql).toContain('lesson_date >= $2::date');
+    expect(params).toEqual(['stu_1', '2026-12-13']);
+  });
+
+  it('TimeslotMapper.listUnscheduledSummaryByStudent fills actor-neutral placeholders', async () => {
+    const mockDb = createMockDb([
+      {
+        price_tier_points: 100,
+        extra_prep_fee_points: 0,
+        holder_account_id: 'acc_1',
+        lesson_count: 2,
+        total_points: 200,
+      },
+    ]);
+    const mapper = new TimeslotMapper(mockDb);
+
+    const result = await mapper.listUnscheduledSummaryByStudent('stu_1');
+
+    expect(result).toEqual([
+      {
+        priceTierPoints: 100,
+        extraPrepFeePoints: 0,
+        holderAccountId: 'acc_1',
+        lessonCount: 2,
+        totalPoints: 200,
+        holderDisplayName: '',
+        isOwnedByActor: false,
+        requiresAdminFallbackProof: false,
+      },
+    ]);
+  });
+
+  it('TimeslotMapper.hasActiveTeacherUnderMonitor uses current/original teacher and active statuses', async () => {    const mockDb = createMockDb([{ '?column?': 1 }]);
     const mapper = new TimeslotMapper(mockDb);
 
     const found = await mapper.hasActiveTeacherUnderMonitor('stu_1', 'mon_1');

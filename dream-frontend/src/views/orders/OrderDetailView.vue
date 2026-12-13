@@ -1,7 +1,7 @@
 <!-- (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. -->
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue';
-import { useRoute } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { useAuthStore } from '../../stores/auth';
 import {
@@ -47,6 +47,7 @@ import { listAdminMonitors, type MonitorProfileDto } from '../../api/staff';
 
 const { t } = useI18n();
 const route = useRoute();
+const router = useRouter();
 const authStore = useAuthStore();
 
 const orderId = computed(() => String(route.params.id ?? ''));
@@ -287,6 +288,23 @@ const showMonitorContactSheet = ref(false);
 const canShowHolderQr = computed(
   () => isParentOnly.value && Boolean(detail.value?.holderMonitor?.wechatQrKey)
 );
+
+const canEnterDeduction = computed(() => {
+  const order = detail.value?.order;
+  return (
+    isStaff.value &&
+    order?.orderKind === 'ONE_ON_ONE' &&
+    order?.status === 'PAID' &&
+    Boolean(order?.studentProfileId)
+  );
+});
+
+function goDeductionEntry(): void {
+  const studentProfileId = detail.value?.order.studentProfileId;
+  if (!studentProfileId) return;
+  const path = isAdmin.value ? '/admin/deductions' : '/monitor/deductions';
+  void router.push({ path, query: { studentProfileId } });
+}
 
 // Auto-renewal edit drawer entry
 const showRenewalEditSheet = ref(false);
@@ -771,8 +789,18 @@ async function handleAddProof(): Promise<void> {
               </div>
             </div>
           </div>
-          <div v-if="canShowHolderQr" class="flex justify-end">
+          <div v-if="canShowHolderQr || canEnterDeduction" class="flex flex-wrap justify-end gap-2">
             <DreamButton
+              v-if="canEnterDeduction"
+              variant="secondary"
+              size="sm"
+              data-testid="deduction-entry-btn"
+              @click="goDeductionEntry"
+            >
+              {{ t('orders.deductionEntryBtn') }}
+            </DreamButton>
+            <DreamButton
+              v-if="canShowHolderQr"
               variant="secondary"
               size="sm"
               data-testid="holder-wechat-qr-btn"
@@ -983,14 +1011,28 @@ async function handleAddProof(): Promise<void> {
             <div
               v-for="slice in detail.deductionSlices"
               :key="slice.id"
-              class="flex items-center justify-between rounded-xl bg-white px-3 py-2 text-[12px]"
+              data-testid="deduction-slice-row"
+              class="rounded-xl bg-white px-3 py-2 text-[12px] space-y-1"
             >
-              <span class="font-semibold text-slate-800">
-                {{ t('orders.reconciliationItemLabel') }} · {{ resolveHolderDisplay(slice.holderAccountId) }}
-              </span>
-              <span class="font-bold text-rose-700">
-                -{{ slice.lessonCount }} {{ t('orders.lessonsUnit') }} / -{{ slice.points }} {{ t('orders.pointsUnit') }}
-              </span>
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-semibold text-slate-800">
+                  {{ t('orders.reconciliationItemLabel') }} · {{ resolveHolderDisplay(slice.holderAccountId) }}
+                </span>
+                <span class="font-bold text-rose-700 shrink-0">
+                  -{{ slice.lessonCount }} {{ t('orders.lessonsUnit') }} / -{{ slice.points }} {{ t('orders.pointsUnit') }}
+                </span>
+              </div>
+              <p class="text-[11px] font-medium text-slate-600">
+                {{ formatDateTime(slice.createdAt) }}
+                · {{ t('orders.sliceOperatorLabel') }}: {{ slice.operatorName }}
+              </p>
+              <p
+                v-if="slice.financeRemark"
+                data-testid="deduction-slice-finance-remark"
+                class="text-[11px] font-medium text-slate-700"
+              >
+                {{ t('orders.sliceFinanceRemarkLabel') }}: {{ slice.financeRemark }}
+              </p>
             </div>
           </div>
         </DreamCard>
