@@ -172,6 +172,32 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
   }
 
   /**
+   * Batch-loads active (non-deleted) student profiles by IDs.
+   */
+  async findByIds(
+    ids: string[],
+    client?: PoolClient
+  ): Promise<Map<string, StudentProfileRecord>> {
+    const result = new Map<string, StudentProfileRecord>();
+    if (ids.length === 0) {
+      return result;
+    }
+
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE id = ANY($1::text[])
+        AND deleted_at IS NULL;
+    `;
+    const rows = await this.executeQuery<StudentProfileRow>(sql, [ids], client);
+    for (const row of rows) {
+      const record = mapRowToStudentProfileRecord(row);
+      result.set(record.id, record);
+    }
+    return result;
+  }
+
+  /**
    * Batch-loads minimal student profile summaries (id and nickname ONLY, never real_name).
    */
   async findMinimalByIds(

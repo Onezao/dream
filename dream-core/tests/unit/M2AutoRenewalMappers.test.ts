@@ -8,6 +8,7 @@ import type { DatabaseService } from '@topeetop/shared-core';
 import {
   CourseOrderMapper,
   CourseOrderRow,
+  mapRowToCourseOrderRecord,
   PriceTierMapper,
   PriceTierRecord,
   SystemConfigMapper,
@@ -57,6 +58,7 @@ function makeOrderRow(overrides: Partial<CourseOrderRow> = {}): CourseOrderRow {
     renewal_target_key: '1v1:stu000000001:tch000000001',
     overdue_cancel_at: now,
     hold_skip_reason: null,
+    hold_skipped_weeks: null,
     linked_dissolved_class_id: null,
     business_remark: null,
     edit_version: 0,
@@ -602,6 +604,38 @@ describe('M2A Auto-Renewal Data Layer (DI White-Box)', () => {
     });
   });
 
+  describe('CourseOrderMapper.create (holdSkippedWeeks)', () => {
+    it('serializes holdSkippedWeeks on insert and maps it on the returned record', async () => {
+      const skippedWeeks = [
+        { weekIndex: 1, lessonDate: '2026-02-02', reason: 'HOLD_CONFLICT' },
+      ];
+      const mockDb = createMockDb([
+        makeOrderRow({
+          hold_skip_reason: 'PARTIAL_CONFLICT_SKIPPED',
+          hold_skipped_weeks: skippedWeeks,
+        }),
+      ]);
+      const mapper = new CourseOrderMapper(mockDb);
+
+      const record = await mapper.create({
+        orderKind: 'ONE_ON_ONE',
+        source: 'AUTO_RENEWAL',
+        studentProfileId: 'stu000000001',
+        holderAccountId: 'mon000000001',
+        totalLessons: 4,
+        receivedPoints: 480,
+        holdSkipReason: 'PARTIAL_CONFLICT_SKIPPED',
+        holdSkippedWeeks: skippedWeeks,
+        createdBy: 'SYSTEM',
+      });
+
+      expect(record.holdSkippedWeeks).toEqual(skippedWeeks);
+      const [sql, params] = mockDb.getOne.mock.calls[0] as [string, unknown[]];
+      expect(sql).toContain('hold_skipped_weeks');
+      expect(params).toContain(JSON.stringify(skippedWeeks));
+    });
+  });
+
   describe('CourseOrderMapper.createAutoRenewalOrderIdempotent', () => {
     function autoRenewalData() {
       return {
@@ -644,6 +678,108 @@ describe('M2A Auto-Renewal Data Layer (DI White-Box)', () => {
 
       expect(record).toBeNull();
     });
+
+    it('serializes non-null holdSkippedWeeks to JSON and passes null when omitted/null', async () => {
+      const skippedWeeks = [
+        { weekIndex: 3, lessonDate: '2026-02-16', reason: 'HOLD_CONFLICT' },
+      ];
+      const queryNonNull = jest.fn().mockResolvedValue({
+        rows: [makeOrderRow({ id: 'ordNew000002', hold_skipped_weeks: skippedWeeks })],
+      });
+      const mapper = new CourseOrderMapper(undefined);
+
+      const nonNullRecord = await mapper.createAutoRenewalOrderIdempotent(
+        { ...autoRenewalData(), holdSkippedWeeks: skippedWeeks },
+        { query: queryNonNull } as unknown as PoolClient
+      );
+      expect(nonNullRecord?.holdSkippedWeeks).toEqual(skippedWeeks);
+      expect(queryNonNull.mock.calls[0][1]).toContain(JSON.stringify(skippedWeeks));
+
+      const queryNull = jest.fn().mockResolvedValue({
+        rows: [makeOrderRow({ id: 'ordNew000003', hold_skipped_weeks: null })],
+      });
+      const nullRecord = await mapper.createAutoRenewalOrderIdempotent(
+        { ...autoRenewalData(), holdSkippedWeeks: null },
+        { query: queryNull } as unknown as PoolClient
+      );
+      expect(nullRecord?.holdSkippedWeeks).toBeNull();
+      const nullSql = queryNull.mock.calls[0][0] as string;
+      expect(nullSql).toContain('hold_skipped_weeks');
+      expect(queryNull.mock.calls[0][1]).not.toContain(JSON.stringify(skippedWeeks));
+    });
+  });
+
+  describe('mapRowToCourseOrderRecord (parseHoldSkippedWeeks)', () => {
+    it('parses a valid JSON string into HoldSkippedWeekInfo[]', () => {
+      const skippedWeeks = [
+        { weekIndex: 1, lessonDate: '2026-02-02', reason: '1V1_CONFLICT' },
+      ];
+      const record = mapRowToCourseOrderRecord(
+        makeOrderRow({ hold_skipped_weeks: JSON.stringify(skippedWeeks) })
+      );
+      expect(record.holdSkippedWeeks).toEqual(skippedWeeks);
+    });
+
+    it('returns null for malformed JSON string', () => {
+      const record = mapRowToCourseOrderRecord(
+        makeOrderRow({ hold_skipped_weeks: '{not-valid-json' })
+      );
+      expect(record.holdSkippedWeeks).toBeNull();
+    });
+
+    it('returns null for non-array JSON string', () => {
+      const record = mapRowToCourseOrderRecord(
+        makeOrderRow({ hold_skipped_weeks: '{"weekIndex":1}' })
+      );
+      expect(record.holdSkippedWeeks).toBeNull();
+    });
+  });
+
+  describe('CourseOrderMapper.updateAutoRenewalOrder (holdSkippedWeeks)', () => {
+    it('includes hold_skipped_weeks in SET clause when holdSkippedWeeks is provided', async () => {
+      const skippedWeeks = [
+        { weekIndex: 2, lessonDate: '2026-02-09', reason: 'HOLD_CONFLICT' },
+      ];
+      const query = jest.fn().mockResolvedValue({
+        rows: [makeOrderRow({ edit_version: 1, hold_skipped_weeks: skippedWeeks })],
+      });
+      const client = { query } as unknown as PoolClient;
+      const mapper = new CourseOrderMapper(undefined);
+
+      const record = await mapper.updateAutoRenewalOrder(
+        'ord1',
+        0,
+        {
+          totalLessons: 4,
+          expectedPoints: 480,
+          receivedPoints: 480,
+          holdSkippedWeeks: skippedWeeks,
+        },
+        client
+      );
+
+      expect(record?.holdSkippedWeeks).toEqual(skippedWeeks);
+      const [sql, params] = query.mock.calls[0] as [string, unknown[]];
+      expect(sql).toContain('hold_skipped_weeks = $7');
+      expect(params[6]).toBe(JSON.stringify(skippedWeeks));
+
+      const queryClear = jest.fn().mockResolvedValue({
+        rows: [makeOrderRow({ edit_version: 2, hold_skipped_weeks: null })],
+      });
+      const cleared = await mapper.updateAutoRenewalOrder(
+        'ord1',
+        1,
+        {
+          totalLessons: 4,
+          expectedPoints: 480,
+          receivedPoints: 480,
+          holdSkippedWeeks: null,
+        },
+        { query: queryClear } as unknown as PoolClient
+      );
+      expect(cleared?.holdSkippedWeeks).toBeNull();
+      expect((queryClear.mock.calls[0][1] as unknown[])[6]).toBeNull();
+    });
   });
 
   describe('CourseOrderMapper.updateAutoRenewalBoundary', () => {
@@ -665,10 +801,48 @@ describe('M2A Auto-Renewal Data Layer (DI White-Box)', () => {
       const sql = query.mock.calls[0][0] as string;
       expect(sql).toContain('SET overdue_cancel_at = $2');
       expect(sql).toContain('hold_skip_reason = $3');
+      expect(sql).toContain('hold_skipped_weeks = $4');
       expect(sql).toContain('WHERE id = $1');
       expect(sql).toContain("source = 'AUTO_RENEWAL'");
       expect(sql).toContain("status = 'PENDING_CONFIRM'");
-      expect(query.mock.calls[0][1]).toEqual(['ord1', boundary, 'ZERO_FREE_WEEKS']);
+      expect(query.mock.calls[0][1]).toEqual(['ord1', boundary, 'ZERO_FREE_WEEKS', null]);
+    });
+
+    it('serializes non-null holdSkippedWeeks to JSON and maps holdSkippedWeeks on the returned record', async () => {
+      const boundary = new Date('2026-02-01T01:00:00Z');
+      const skippedWeeks = [
+        { weekIndex: 2, lessonDate: '2026-02-09', reason: '1V1_CONFLICT' },
+      ];
+      const query = jest.fn().mockResolvedValue({
+        rows: [
+          makeOrderRow({
+            overdue_cancel_at: boundary,
+            hold_skip_reason: 'PARTIAL_CONFLICT_SKIPPED',
+            hold_skipped_weeks: skippedWeeks,
+          }),
+        ],
+      });
+      const client = { query } as unknown as PoolClient;
+      const mapper = new CourseOrderMapper(undefined);
+
+      const record = await mapper.updateAutoRenewalBoundary(
+        'ord1',
+        {
+          overdueCancelAt: boundary,
+          holdSkipReason: 'PARTIAL_CONFLICT_SKIPPED',
+          holdSkippedWeeks: skippedWeeks,
+        },
+        client
+      );
+
+      expect(record?.holdSkipReason).toBe('PARTIAL_CONFLICT_SKIPPED');
+      expect(record?.holdSkippedWeeks).toEqual(skippedWeeks);
+      expect(query.mock.calls[0][1]).toEqual([
+        'ord1',
+        boundary,
+        'PARTIAL_CONFLICT_SKIPPED',
+        JSON.stringify(skippedWeeks),
+      ]);
     });
   });
 

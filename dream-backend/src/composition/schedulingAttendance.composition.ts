@@ -12,12 +12,14 @@ import {
   LeaveAndRescheduleService,
   MonitorProfileMapper,
   NotificationCenterService,
+  OperationRecordMapper,
   PriceTierMapper,
   ScheduleHoldService,
   SchedulingEngineService,
   SlotOverrideService,
   StudentProfileMapper,
   SubstitutionService,
+  SubstitutionTicketMapper,
   TeacherHistoryService,
   TeacherPriceScheduleMapper,
   TeacherProfileMapper,
@@ -69,6 +71,8 @@ export interface M3CompositionDeps {
   teacherSalaryItemMapper?: TeacherSalaryItemMapper;
   teacherSalaryReportMapper?: TeacherSalaryReportMapper;
   entityStateLogMapper?: EntityStateLogMapper;
+  substitutionTicketMapper?: SubstitutionTicketMapper;
+  operationRecordMapper?: OperationRecordMapper;
   monitorProfileMapper?: MonitorProfileMapper;
 }
 
@@ -169,6 +173,8 @@ export function createM3Services(deps: M3CompositionDeps): {
     classStudentMapper: deps.classStudentMapper,
     studentProfileMapper: deps.studentProfileMapper,
     entityStateLogMapper: deps.entityStateLogMapper,
+    substitutionTicketMapper: deps.substitutionTicketMapper,
+    operationRecordMapper: deps.operationRecordMapper,
     scheduleHoldPort: deps.scheduleHoldService,
     teacherScheduleQueryPort: deps.teacherScheduleQueryPort,
     orderDeductionPort,

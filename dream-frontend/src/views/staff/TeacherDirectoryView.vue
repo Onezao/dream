@@ -842,6 +842,16 @@ function openTeacherWeekSchedule(teacher: TeacherProfileDto, event?: MouseEvent)
   });
 }
 
+function openTeacherAvailability(teacher: TeacherProfileDto, event?: MouseEvent): void {
+  event?.stopPropagation();
+  void router.push({
+    path: '/scheduling/availability',
+    query: {
+      focusTeacherId: teacher.id,
+    },
+  });
+}
+
 async function openTeacherTemplate(teacherId: string): Promise<void> {
   loading.value = true;
   errorMessage.value = '';
@@ -1531,6 +1541,15 @@ onBeforeUnmount(() => {
               @click="openTeacherWeekSchedule(teacher, $event)"
             >
               {{ t('staff.weekScheduleBtn') }}
+            </DreamButton>
+            <DreamButton
+              v-if="(viewMode === 'admin' || viewMode === 'monitor') && teacher.status !== 'RESIGNED'"
+              variant="compact-pill"
+              tone="indigo"
+              :data-testid="`teacher-availability-${teacher.id}`"
+              @click="openTeacherAvailability(teacher, $event)"
+            >
+              {{ t('calendar.availabilityBoardLink') }}
             </DreamButton>
             <DreamButton
               v-if="(viewMode === 'admin' || viewMode === 'monitor') && teacher.status !== 'RESIGNED'"

@@ -16,6 +16,8 @@ export interface GroupConflictWarning {
   studentProfileId: string;
   type: '1V1' | 'HOLD';
   teacherId: string | null;
+  lessonDate?: string;
+  slotStartAt?: string;
 }
 
 export interface StudentScheduleConflictCheckerDeps {
@@ -176,6 +178,8 @@ export class StudentScheduleConflictChecker {
           studentProfileId: sid,
           type: '1V1',
           teacherId: first.currentTeacherId ?? first.originalTeacherId ?? null,
+          lessonDate: first.lessonDate ?? undefined,
+          slotStartAt: first.slotStartAt ?? undefined,
         });
       }
 
@@ -190,6 +194,8 @@ export class StudentScheduleConflictChecker {
           studentProfileId: sid,
           type: 'HOLD',
           teacherId: holds[0].teacherId,
+          lessonDate: holds[0].lessonDate,
+          slotStartAt: holds[0].slotStartAt,
         });
       }
     }

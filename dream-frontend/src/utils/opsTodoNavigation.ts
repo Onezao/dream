@@ -46,6 +46,12 @@ export function resolveOpsTodoTarget(
       return item.salaryReportId
         ? `/finance/salary-reports/${encodeURIComponent(item.salaryReportId)}`
         : null;
+    case 'GROUP_MAKEUP':
+      return item.classId
+        ? `/scheduling/availability?classId=${encodeURIComponent(item.classId)}&mode=GROUP_MAKEUP${
+            item.teacherId ? `&focusTeacherId=${encodeURIComponent(item.teacherId)}` : ''
+          }`
+        : null;
     default:
       return null;
   }

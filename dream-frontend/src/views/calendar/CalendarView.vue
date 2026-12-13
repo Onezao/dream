@@ -40,7 +40,7 @@ import {
   type AvailabilityContextStudentDto,
   type SchedulingBatchMode,
 } from '../../api/scheduling';
-import { getOrderDetail, getStudentOrderVerificationSummary } from '../../api/orders';
+import { getOrderDetail, getStudentOrderVerificationSummary, listOrders } from '../../api/orders';
 import { getPublicTeachers, listAdminTeachers, listMonitorTeachers } from '../../api/staff';
 import { listAdminStudents, listMonitorStudents, listParentStudents } from '../../api/students';
 import { listClasses } from '../../api/classesCourseware';
@@ -89,6 +89,13 @@ const pageHeaderStore = usePageHeaderStore();
 const calendarStore = useCalendarStore();
 const renewalDraftStore = useRenewalDraftStore();
 const renewalOrderOriginalTeacherId = ref<string | null>(null);
+const renewalOrderHasProof = ref(false);
+const studentPendingRenewalState = ref<{
+  studentId: string;
+  hasProofPending: boolean;
+  hasUnpaid1v1AutoRenewal: boolean;
+} | null>(null);
+let pendingRenewalFetchSeq = 0;
 
 const FAMILY_TAB_PATHS = new Set(['/parent/schedule', '/monitor/schedule', '/admin/schedule']);
 
@@ -903,6 +910,56 @@ const renewalFooterInfo = computed(() => {
   };
 });
 
+async function refreshStudentPendingRenewalState(studentId: string): Promise<void> {
+  const seq = ++pendingRenewalFetchSeq;
+  if (!studentId || isRenewalMode.value) {
+    studentPendingRenewalState.value = null;
+    return;
+  }
+  try {
+    const res = await listOrders({
+      status: 'PENDING_CONFIRM',
+      studentProfileId: studentId,
+      limit: 20,
+    });
+    if (seq !== pendingRenewalFetchSeq || calendarStore.draftStudentId !== studentId) return;
+    const activeAuto1v1 = res.items.filter(
+      (order) =>
+        order.source === 'AUTO_RENEWAL' &&
+        order.status === 'PENDING_CONFIRM' &&
+        order.orderKind === 'ONE_ON_ONE'
+    );
+    studentPendingRenewalState.value = {
+      studentId,
+      hasProofPending: activeAuto1v1.some((order) => order.hasProof),
+      hasUnpaid1v1AutoRenewal: activeAuto1v1.some((order) => !order.hasProof),
+    };
+  } catch {
+    if (seq !== pendingRenewalFetchSeq) return;
+    studentPendingRenewalState.value = null;
+  }
+}
+
+watch(
+  () => [calendarStore.draftStudentId, calendarStore.draftMode, isRenewalMode.value] as const,
+  ([studentId, draftMode, renewal]) => {
+    if (!studentId || renewal || (draftMode !== 'FIXED_4W' && draftMode !== 'GROUP_4W')) {
+      pendingRenewalFetchSeq += 1;
+      studentPendingRenewalState.value = null;
+      return;
+    }
+    void refreshStudentPendingRenewalState(studentId);
+  },
+  { immediate: true }
+);
+
+const step2HasRenewalProofPending = computed(() => {
+  if (isRenewalMode.value) return renewalOrderHasProof.value;
+  const studentId = calendarStore.draftStudentId;
+  if (!studentId || studentPendingRenewalState.value?.studentId !== studentId) return false;
+  return studentPendingRenewalState.value.hasProofPending;
+});
+
 const step2Blocking = computed(() =>
   evaluateStep2BlockingReason({
     mode: calendarStore.draftMode ?? 'TEMP_1V1',
@@ -914,6 +971,7 @@ const step2Blocking = computed(() =>
     selectedClass: selectedContextClass.value,
     templateSlotsCount: calendarStore.templateSlots.length,
     totalSelectedCount: step2TotalSelectedCount.value,
+    hasRenewalProofPending: step2HasRenewalProofPending.value,
     locale: uiLocale.value,
     renewalLessonCount: calendarStore.renewalContext?.lessonCount,
     renewalOrderId: renewalOrderId.value || undefined,
@@ -931,6 +989,29 @@ const step2HasHoldReplacement = computed(() => {
       const cell = day?.cells[slot.slotStartAt];
       if (cell?.color === 'RENEWAL_HOLD' && !cell.isGroupHold) {
         return true;
+      }
+    }
+  }
+  const studentId = calendarStore.draftStudentId;
+  if (!studentId) return false;
+  if (
+    studentPendingRenewalState.value?.studentId === studentId &&
+    studentPendingRenewalState.value.hasUnpaid1v1AutoRenewal
+  ) {
+    return true;
+  }
+  for (const weekIndex of [1, 2, 3, 4]) {
+    const wGrid = calendarStore.cycleGridsByWeek[weekIndex];
+    if (!wGrid) continue;
+    for (const day of wGrid.days) {
+      for (const cell of Object.values(day.cells)) {
+        if (
+          cell.color === 'RENEWAL_HOLD' &&
+          !cell.isGroupHold &&
+          cell.studentProfileId === studentId
+        ) {
+          return true;
+        }
       }
     }
   }
@@ -1649,6 +1730,7 @@ async function initRenewalCalendar(orderId: string): Promise<void> {
     // lead teacher is the calendar target, never the classId itself.
     const targetTeacherId = qTeacher || originalTeacherId || '';
     renewalOrderOriginalTeacherId.value = originalTeacherId;
+    renewalOrderHasProof.value = Boolean(order.hasProof || detail.proofs.length > 0);
 
     if (!targetTeacherId) {
       calendarStore.clearDraft();
@@ -1692,6 +1774,7 @@ async function initCalendarView(): Promise<void> {
   expandedGaps.value = {};
   extraSelectedStudent.value = null;
   draftSubmitError.value = '';
+  renewalOrderHasProof.value = false;
   if (isFamilyTabMode.value && authStore.isLoggedIn) {
     await authStore.fetchDreamContext().catch(() => null);
   }

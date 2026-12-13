@@ -64,6 +64,19 @@ describe('resolveOpsTodoTarget', () => {
     ).toBe('/finance/salary-reports/sal_00000001');
   });
 
+  it('routes GROUP_MAKEUP to the availability board with classId, mode, and optional focusTeacherId', () => {
+    expect(
+      resolveOpsTodoTarget(makeItem({ todoType: 'GROUP_MAKEUP', classId: 'cls_00000001' }), 'monitor')
+    ).toBe('/scheduling/availability?classId=cls_00000001&mode=GROUP_MAKEUP');
+    expect(
+      resolveOpsTodoTarget(
+        makeItem({ todoType: 'GROUP_MAKEUP', classId: 'cls_00000001', teacherId: 'tch_00000002' }),
+        'admin'
+      )
+    ).toBe('/scheduling/availability?classId=cls_00000001&mode=GROUP_MAKEUP&focusTeacherId=tch_00000002');
+    expect(resolveOpsTodoTarget(makeItem({ todoType: 'GROUP_MAKEUP' }), 'admin')).toBeNull();
+  });
+
   it('returns null when the required navigation id is missing', () => {
     expect(resolveOpsTodoTarget(makeItem({ todoType: 'COURSE_ORDER' }), 'admin')).toBeNull();
     expect(resolveOpsTodoTarget(makeItem({ todoType: 'RENEWAL' }), 'monitor')).toBeNull();

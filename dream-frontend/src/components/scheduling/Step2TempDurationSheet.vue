@@ -90,7 +90,7 @@
               ? t('calendar.step2.selectStudentShort')
               : opt.available
                 ? t('calendar.step2.tempOptionCost', {
-                    minutes: opt.count * 30,
+                    minutes: opt.count * 25,
                     count: opt.count,
                   })
                 : opt.disabledReason

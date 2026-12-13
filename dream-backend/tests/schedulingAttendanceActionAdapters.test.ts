@@ -328,7 +328,8 @@ describe('M3 port action adapters', () => {
       ]);
       expect(items.every((item) => item.controlledTag === 'SCHEDULE_CONFLICT')).toBe(true);
       expect(items.every((item) => item.cardSurface === 'NEUTRAL')).toBe(true);
-      expect(items.every((item) => item.sendEmail === false)).toBe(true);
+      expect(items.find((item) => item.businessView === 'TEACHER')?.sendEmail).toBe(true);
+      expect(items.find((item) => item.businessView === 'MONITOR')?.sendEmail).toBe(false);
       expect(items.every((item) => item.dedupKey === 'SCHEDULING_BATCH:batch_1:QUICK_BOOK_ORDER')).toBe(
         true
       );
@@ -394,6 +395,9 @@ describe('M3 port action adapters', () => {
           notificationService as unknown as NotificationCenterService,
         db,
         monitorProfileMapper: monitorProfileMapper as unknown as MonitorProfileMapper,
+        studentProfileMapper: {
+          findByIds: jest.fn().mockResolvedValue(new Map()),
+        } as unknown as StudentProfileMapper,
       });
 
       await adapter.notifyScheduleConflicts({

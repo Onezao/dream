@@ -22,6 +22,7 @@ import { FailClosedScheduleHoldStub, type ScheduleHoldPort } from '../orders/Sch
 import type {
   AutoRenewalNotificationEvent,
   AutoRenewalNotificationPort,
+  HoldSkippedWeekInfo,
   TimeslotRecord,
 } from '../orders/orders.types.js';
 import { TimeSlotClock } from '../scheduling/scheduling.types.js';
@@ -564,6 +565,7 @@ export class AutoRenewalBatchWorkflow {
 
       let overdueCancelAt = placeholderBoundary;
       let holdSkipReason: string | null = null;
+      let holdSkippedWeeks: HoldSkippedWeekInfo[] | null = null;
       let reservedCount = 0;
 
       if (!this.scheduleHoldPort.isReady()) {
@@ -586,9 +588,25 @@ export class AutoRenewalBatchWorkflow {
         });
 
         reservedCount = reserveResult.reservedSlots.length;
+        const skippedWeeks = reserveResult.skippedWeeks ?? [];
         if (reserveResult.reservedSlots.length === 0) {
           holdSkipReason = 'ZERO_FREE_WEEKS';
         } else {
+          if (skippedWeeks.length > 0) {
+            holdSkipReason = 'PARTIAL_CONFLICT_SKIPPED';
+            const firstWeekday =
+              pattern.slots.length > 0
+                ? Math.min(...pattern.slots.map((slot) => slot.weekday))
+                : 1;
+            holdSkippedWeeks = skippedWeeks.map((weekIndex) => ({
+              weekIndex,
+              lessonDate: TimeSlotClock.addDaysIsoDate(
+                nextCycleStartDate,
+                (weekIndex - 1) * 7 + (firstWeekday - 1)
+              ),
+              reason: 'CONFLICT_OR_UNAVAILABLE',
+            }));
+          }
           overdueCancelAt = computeOverdueCancelAt({
             kind,
             nextCycleStartDate,
@@ -601,7 +619,7 @@ export class AutoRenewalBatchWorkflow {
 
       await this.courseOrderMapper.updateAutoRenewalBoundary(
         order.id,
-        { overdueCancelAt, holdSkipReason },
+        { overdueCancelAt, holdSkipReason, holdSkippedWeeks },
         client
       );
 
@@ -618,7 +636,7 @@ export class AutoRenewalBatchWorkflow {
         client
       );
 
-      return { orderId: order.id, reservedCount, holdSkipReason, overdueCancelAt };
+      return { orderId: order.id, reservedCount, holdSkipReason, holdSkippedWeeks, overdueCancelAt };
     });
 
     if (!transactionResult) {
@@ -650,6 +668,22 @@ export class AutoRenewalBatchWorkflow {
         parentAccountId,
         classId,
         cycleStart: nextCycleStartDate,
+      });
+    } else if (
+      transactionResult.holdSkipReason === 'PARTIAL_CONFLICT_SKIPPED' &&
+      transactionResult.holdSkippedWeeks &&
+      transactionResult.holdSkippedWeeks.length > 0
+    ) {
+      await this.notifyAfterCommit({
+        type: 'PARTIAL_WEEKS_SKIPPED',
+        orderId: transactionResult.orderId,
+        targetKey,
+        kind,
+        holderAccountId,
+        parentAccountId,
+        classId,
+        skippedWeeks: transactionResult.holdSkippedWeeks,
+        teacherMonitorAccountId: monitorAccountId,
       });
     }
 

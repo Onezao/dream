@@ -652,4 +652,60 @@ describe('AutoRenewalNotificationAdapter', () => {
     expect(h.notificationCenterService.enqueueInTx).not.toHaveBeenCalled();
     expect(h.notificationCenterService.flushPostCommit).not.toHaveBeenCalled();
   });
+
+  it('dispatches PARTIAL_WEEKS_SKIPPED as URGENT_RED with sendEmail true to responsible monitors and includes skipped weeks in English', async () => {
+    const h = buildAdapter();
+    h.courseOrderMapper.findById.mockResolvedValue(makeOrder());
+
+    await h.adapter.dispatchAfterCommit(
+      makeEvent({
+        type: 'PARTIAL_WEEKS_SKIPPED',
+        orderId: 'ordPartial1',
+        holderAccountId: 'accHolder001',
+        teacherMonitorAccountId: 'accTeacherMon1',
+        skippedWeeks: [
+          { weekIndex: 2, lessonDate: '2026-03-09', reason: 'TEACHER_BUSY' },
+          { weekIndex: 4, lessonDate: '2026-03-23', reason: 'STUDENT_CONFLICT' },
+        ],
+      })
+    );
+
+    const items = enqueuedItems(h);
+    expect(items).toHaveLength(2);
+    expect(items.map((item) => item.recipientAccountId)).toEqual([
+      'accTeacherMon1',
+      'accHolder001',
+    ]);
+    for (const item of items) {
+      expect(item.businessView).toBe('MONITOR');
+      expect(item.cardSurface).toBe('URGENT_RED');
+      expect(item.sendEmail).toBe(true);
+      expect(item.controlledTag).toBe('RENEWAL_REMINDER');
+      expect(item.summaryEn).toContain('W2(2026-03-09), W4(2026-03-23)');
+      expect(item.bodyEn).toContain('W2(2026-03-09), W4(2026-03-23)');
+      expect(item.dedupKey).toBe('RENEWAL_PARTIAL_SKIP:ordPartial1:2026-02-02');
+    }
+    expect(h.notificationCenterService.flushPostCommit).toHaveBeenCalledTimes(1);
+  });
+
+  it('dedupes PARTIAL_WEEKS_SKIPPED when teacherMonitorAccountId equals holderAccountId', async () => {
+    const h = buildAdapter();
+    h.courseOrderMapper.findById.mockResolvedValue(makeOrder());
+
+    await h.adapter.dispatchAfterCommit(
+      makeEvent({
+        type: 'PARTIAL_WEEKS_SKIPPED',
+        orderId: 'ordPartial2',
+        holderAccountId: 'accHolder001',
+        teacherMonitorAccountId: 'accHolder001',
+        skippedWeeks: [{ weekIndex: 1, lessonDate: '2026-03-02', reason: 'CONFLICT' }],
+      })
+    );
+
+    const items = enqueuedItems(h);
+    expect(items).toHaveLength(1);
+    expect(items[0].recipientAccountId).toBe('accHolder001');
+    expect(items[0].sendEmail).toBe(true);
+    expect(items[0].cardSurface).toBe('URGENT_RED');
+  });
 });

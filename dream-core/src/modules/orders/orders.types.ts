@@ -200,6 +200,12 @@ export interface OrderActorContext {
 
 // --- DB Row & Domain Record Types ---
 
+export interface HoldSkippedWeekInfo {
+  weekIndex: number;
+  lessonDate: string;
+  reason: string;
+}
+
 export interface CourseOrderRow extends QueryResultRow {
   id: string;
   order_kind: string;
@@ -224,6 +230,7 @@ export interface CourseOrderRow extends QueryResultRow {
   renewal_target_key: string | null;
   overdue_cancel_at: Date | string | null;
   hold_skip_reason: string | null;
+  hold_skipped_weeks: HoldSkippedWeekInfo[] | string | null;
   linked_dissolved_class_id: string | null;
   business_remark: string | null;
   edit_version: number;
@@ -256,6 +263,7 @@ export interface CourseOrderRecord {
   renewalTargetKey: string | null;
   overdueCancelAt: Date | null;
   holdSkipReason: string | null;
+  holdSkippedWeeks: HoldSkippedWeekInfo[] | null;
   linkedDissolvedClassId: string | null;
   businessRemark: string | null;
   editVersion: number;
@@ -596,7 +604,8 @@ export interface AutoRenewalNotificationEvent {
     | 'T24H_REMINDER'
     | 'GROUP_T48H_REMINDER'
     | 'RENEWAL_UPDATED'
-    | 'PARENT_REQUEST';
+    | 'PARENT_REQUEST'
+    | 'PARTIAL_WEEKS_SKIPPED';
   orderId?: string;
   targetKey: string;
   kind: 'ONE_ON_ONE' | 'GROUP';
@@ -604,6 +613,7 @@ export interface AutoRenewalNotificationEvent {
   parentAccountId?: string | null;
   classId?: string | null;
   reason?: string;
+  skippedWeeks?: HoldSkippedWeekInfo[];
   overdueCancelAt?: Date | null;
   cycleStart?: string | null;
   editVersion?: number;

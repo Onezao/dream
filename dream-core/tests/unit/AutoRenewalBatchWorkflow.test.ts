@@ -458,7 +458,7 @@ describe('AutoRenewalBatchWorkflow', () => {
 
     expect(h.courseOrderMapper.updateAutoRenewalBoundary).toHaveBeenCalledWith(
       'ord1',
-      { overdueCancelAt: new Date('2026-02-01T01:00:00Z'), holdSkipReason: null },
+      { overdueCancelAt: new Date('2026-02-01T01:00:00Z'), holdSkipReason: null, holdSkippedWeeks: null },
       h.client
     );
 
@@ -542,7 +542,11 @@ describe('AutoRenewalBatchWorkflow', () => {
     });
     expect(h.courseOrderMapper.updateAutoRenewalBoundary).toHaveBeenCalledWith(
       'ord1',
-      { overdueCancelAt: new Date('2026-01-31T16:00:00Z'), holdSkipReason: 'ZERO_FREE_WEEKS' },
+      {
+        overdueCancelAt: new Date('2026-01-31T16:00:00Z'),
+        holdSkipReason: 'ZERO_FREE_WEEKS',
+        holdSkippedWeeks: null,
+      },
       h.client
     );
     expect(h.notificationPort.dispatchAfterCommit).toHaveBeenCalledTimes(2);
@@ -594,7 +598,11 @@ describe('AutoRenewalBatchWorkflow', () => {
     expect(h.scheduleHoldPort.reserveHolds).not.toHaveBeenCalled();
     expect(h.courseOrderMapper.updateAutoRenewalBoundary).toHaveBeenCalledWith(
       'ord1',
-      { overdueCancelAt: new Date('2026-01-31T16:00:00Z'), holdSkipReason: 'HOLD_PORT_NOT_READY' },
+      {
+        overdueCancelAt: new Date('2026-01-31T16:00:00Z'),
+        holdSkipReason: 'HOLD_PORT_NOT_READY',
+        holdSkippedWeeks: null,
+      },
       h.client
     );
   });
@@ -939,5 +947,56 @@ describe('AutoRenewalBatchWorkflow', () => {
     expect(h.courseOrderMapper.updateAutoRenewalBoundary).not.toHaveBeenCalled();
     expect(h.entityStateLogMapper.append).not.toHaveBeenCalled();
     expect(h.notificationPort.dispatchAfterCommit).not.toHaveBeenCalled();
+  });
+
+  it('persists PARTIAL_CONFLICT_SKIPPED with holdSkippedWeeks and dispatches PARTIAL_WEEKS_SKIPPED', async () => {
+    const h = buildWorkflow();
+    setupOneOnOneSuccess(h);
+    h.scheduleHoldPort.reserveHolds.mockResolvedValue({
+      reservedSlots: [
+        { weekIndex: 1, weekday: 1, startSlot: 18, lessonStartAtUtc8: new Date('2026-02-02T01:00:00Z') },
+        { weekIndex: 3, weekday: 1, startSlot: 18, lessonStartAtUtc8: new Date('2026-02-16T01:00:00Z') },
+      ],
+      skippedWeeks: [2, 4],
+    });
+
+    const result = await h.workflow.runMondayAutoRenewalScan(WEEK4_NOW);
+
+    expect(result).toEqual({
+      generatedOrderCount: 1,
+      reservedHoldCount: 2,
+      skippedCount: 0,
+      skippedReasons: {},
+    });
+
+    const expectedSkippedWeeks = [
+      { weekIndex: 2, lessonDate: '2026-02-09', reason: 'CONFLICT_OR_UNAVAILABLE' },
+      { weekIndex: 4, lessonDate: '2026-02-23', reason: 'CONFLICT_OR_UNAVAILABLE' },
+    ];
+    expect(h.courseOrderMapper.updateAutoRenewalBoundary).toHaveBeenCalledWith(
+      'ord1',
+      {
+        overdueCancelAt: new Date('2026-02-01T01:00:00Z'),
+        holdSkipReason: 'PARTIAL_CONFLICT_SKIPPED',
+        holdSkippedWeeks: expectedSkippedWeeks,
+      },
+      h.client
+    );
+
+    expect(h.notificationPort.dispatchAfterCommit).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ type: 'FIRST_BILL', orderId: 'ord1' })
+    );
+    expect(h.notificationPort.dispatchAfterCommit).toHaveBeenNthCalledWith(2, {
+      type: 'PARTIAL_WEEKS_SKIPPED',
+      orderId: 'ord1',
+      targetKey: '1v1:stu000000001:tch000000001',
+      kind: 'ONE_ON_ONE',
+      holderAccountId: 'accHolder001',
+      parentAccountId: 'accParent001',
+      classId: null,
+      skippedWeeks: expectedSkippedWeeks,
+      teacherMonitorAccountId: 'accMon00001',
+    });
   });
 });

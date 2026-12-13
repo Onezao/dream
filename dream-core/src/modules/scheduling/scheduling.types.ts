@@ -106,6 +106,7 @@ export interface SchedulingStudentCandidateDto {
 
 export interface SchedulingActorContext {
   accountId: string;
+  accountName?: string;
   role: 'ADMIN' | 'MONITOR' | 'PARENT' | 'TEACHER';
   isPermanentMasterAdmin?: boolean;
   monitorProfileId?: string | null;
@@ -177,13 +178,35 @@ export interface SchedulingNotificationPort {
     scheduledCount: number;
     crossGroup?: boolean;
     targetMonitorProfileId?: string | null;
+    actorAccountId?: string;
+    classId?: string | null;
+    replacedRenewalOrderId?: string | null;
+    firstLessonStartAtMs?: number | null;
   }): Promise<void>;
   notifyScheduleConflicts(params: {
     classId: string;
     batchId: string;
     actorAccountId: string;
-    conflicts: Array<{ studentProfileId: string; conflictType: '1V1' | 'HOLD' }>;
+    conflicts: Array<{
+      studentProfileId: string;
+      conflictType: '1V1' | 'HOLD';
+      lessonDate?: string;
+      slotStartAt?: string;
+    }>;
     notifyMonitorProfileIds: string[];
+    firstLessonStartAtMs?: number | null;
+  }): Promise<void>;
+  notifyTimeslotUnscheduled?(params: {
+    timeslotId: string;
+    slotKind: string;
+    lessonDate: string | null;
+    slotStartAt: string | null;
+    originalTeacherId: string | null;
+    currentTeacherId: string | null;
+    studentProfileId: string | null;
+    classId: string | null;
+    actorAccountId: string;
+    cancelledTicketId: string | null;
   }): Promise<void>;
 }
 
