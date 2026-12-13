@@ -10,12 +10,14 @@ import {
 import { ClassMapper } from '../../db/ClassMapper.js';
 import { ClassStudentMapper } from '../../db/ClassStudentMapper.js';
 import { EntityStateLogMapper } from '../../db/EntityStateLogMapper.js';
+import { OperationRecordMapper } from '../../db/OperationRecordMapper.js';
 import {
   ScheduleBatchTaskMapper,
   type ScheduleBatchSlotSnapshot,
 } from '../../db/ScheduleBatchTaskMapper.js';
 import { SlotOverrideMapper } from '../../db/SlotOverrideMapper.js';
 import { StudentProfileMapper } from '../../db/StudentProfileMapper.js';
+import { SubstitutionTicketMapper } from '../../db/SubstitutionTicketMapper.js';
 import {
   type CreateTeacherSlotOccupancyDbInput,
   TeacherSlotOccupancyMapper,
@@ -55,6 +57,8 @@ export interface SchedulingEngineServiceDeps {
   classMapper?: ClassMapper;
   classStudentMapper?: ClassStudentMapper;
   entityStateLogMapper?: EntityStateLogMapper;
+  substitutionTicketMapper?: SubstitutionTicketMapper;
+  operationRecordMapper?: OperationRecordMapper;
   teacherScheduleQueryPort?: TeacherScheduleQueryPort;
   classSchedulePort?: ClassSchedulePort;
   orderDeductionPort?: OrderDeductionPort;
@@ -106,6 +110,8 @@ export class SchedulingEngineService {
   private readonly classMapper: ClassMapper;
   private readonly classStudentMapper: ClassStudentMapper;
   private readonly entityStateLogMapper: EntityStateLogMapper;
+  private readonly substitutionTicketMapper: SubstitutionTicketMapper;
+  private readonly operationRecordMapper: OperationRecordMapper;
   private readonly teacherScheduleQueryPort?: TeacherScheduleQueryPort;
   private readonly classSchedulePort?: ClassSchedulePort;
   private readonly orderDeductionPort?: OrderDeductionPort;
@@ -126,6 +132,9 @@ export class SchedulingEngineService {
     this.classMapper = deps.classMapper ?? new ClassMapper(this.db);
     this.classStudentMapper = deps.classStudentMapper ?? new ClassStudentMapper(this.db);
     this.entityStateLogMapper = deps.entityStateLogMapper ?? new EntityStateLogMapper(this.db);
+    this.substitutionTicketMapper =
+      deps.substitutionTicketMapper ?? new SubstitutionTicketMapper(this.db);
+    this.operationRecordMapper = deps.operationRecordMapper ?? new OperationRecordMapper(this.db);
     this.teacherScheduleQueryPort = deps.teacherScheduleQueryPort;
     this.classSchedulePort = deps.classSchedulePort;
     this.orderDeductionPort = deps.orderDeductionPort;
@@ -279,9 +288,17 @@ export class SchedulingEngineService {
       }
       const baseDate = input.slots[0].lessonDate;
       const diff = TimeSlotClock.diffDaysIsoDate(todayUtc8, baseDate);
-      if (diff < 1 || diff > 7) {
+      if (actor.role === 'PARENT') {
+        if (diff < 1 || diff > 7) {
+          throw new ApiError(
+            'Temporary 1v1 booking must be within 1 to 7 days from today',
+            400,
+            'OUTSIDE_BOOKING_WINDOW'
+          );
+        }
+      } else if (diff < 0 || diff > 7) {
         throw new ApiError(
-          'Temporary 1v1 booking must be within 1 to 7 days from today',
+          'Temporary 1v1 booking must be within 0 to 7 days from today',
           400,
           'OUTSIDE_BOOKING_WINDOW'
         );
@@ -302,6 +319,19 @@ export class SchedulingEngineService {
         if (sortedIndices[i] !== sortedIndices[i - 1] + 1) {
           throw new ApiError(
             'Temporary 1v1 booking slots must be consecutive',
+            400,
+            'OUTSIDE_BOOKING_WINDOW'
+          );
+        }
+      }
+      if (diff === 0) {
+        const sortedFirstSlotStartAt = TimeSlotClock.slotIndexToHm(sortedIndices[0]);
+        if (
+          TimeSlotClock.computeSlot30m(baseDate, sortedFirstSlotStartAt).lessonStartAt.getTime() <=
+          this.now()
+        ) {
+          throw new ApiError(
+            'Cannot book a past or already started slot today',
             400,
             'OUTSIDE_BOOKING_WINDOW'
           );
@@ -672,6 +702,27 @@ export class SchedulingEngineService {
         client
       );
 
+      if (input.mode === 'GROUP_MAKEUP' && input.classId) {
+        await this.entityStateLogMapper.append(
+          {
+            entityType: 'CLASS',
+            entityId: input.classId,
+            fromStatus: null,
+            toStatus: 'GROUP_MAKEUP_SCHEDULED',
+            actorAccountId: actor.accountId,
+            reason: 'GROUP_MAKEUP_SCHEDULED',
+            contextJson: {
+              action: 'GROUP_MAKEUP_SCHEDULED',
+              batchId,
+              timeslotIds: snapshots.map((s) => s.timeslotId),
+              scheduledCount: lessonUnits.length,
+              remainingUnscheduledCount,
+            },
+          },
+          client
+        );
+      }
+
       return {
         batchId,
         scheduledCount: lessonUnits.length,
@@ -686,6 +737,15 @@ export class SchedulingEngineService {
       };
     });
 
+    const targetMonitorProfileId = teacherCtx?.monitorProfileId ?? null;
+    const crossGroup =
+      (actor.role === 'MONITOR' &&
+        targetMonitorProfileId !== null &&
+        targetMonitorProfileId !== actor.monitorProfileId) ||
+      (actor.role === 'ADMIN' && targetMonitorProfileId !== null);
+    const firstLessonStartAtMs =
+      allExpanded30m.length > 0 ? allExpanded30m[0].lessonStartAt.getTime() : null;
+
     if (!txResult.idempotent && this.notificationPort) {
       try {
         await this.notificationPort.notifyBatchScheduled({
@@ -693,11 +753,12 @@ export class SchedulingEngineService {
           batchId: txResult.batchId,
           mode: input.mode,
           scheduledCount: txResult.scheduledCount,
-          targetMonitorProfileId: teacherCtx?.monitorProfileId ?? null,
-          crossGroup:
-            actor.role === 'MONITOR' &&
-            Boolean(teacherCtx?.monitorProfileId) &&
-            teacherCtx?.monitorProfileId !== actor.monitorProfileId,
+          crossGroup,
+          targetMonitorProfileId,
+          actorAccountId: actor.accountId,
+          classId: input.classId ?? null,
+          replacedRenewalOrderId: txResult.replacedRenewalOrderId,
+          firstLessonStartAtMs,
         });
       } catch {
         // Post-commit notification must not fail committed scheduling transaction
@@ -717,8 +778,11 @@ export class SchedulingEngineService {
           conflicts: conflictWarnings.map((w) => ({
             studentProfileId: w.studentProfileId,
             conflictType: w.type,
+            lessonDate: w.lessonDate,
+            slotStartAt: w.slotStartAt,
           })),
           notifyMonitorProfileIds,
+          firstLessonStartAtMs,
         });
       } catch {
         // Post-commit conflict notification must not fail committed scheduling transaction
@@ -758,11 +822,12 @@ export class SchedulingEngineService {
       };
     }
 
-    const todayUtc8 = TimeSlotClock.getTodayDateUtc8(new Date(this.now()));
+    const nowMs = this.now();
+    const todayUtc8 = TimeSlotClock.getTodayDateUtc8(new Date(nowMs));
     const diff = TimeSlotClock.diffDaysIsoDate(todayUtc8, input.lessonDate);
-    if (diff < 1 || diff > 7) {
+    if (diff < 0 || diff > 7) {
       throw new ApiError(
-        'Quick booking must be within 1 to 7 days from today',
+        'Quick booking must be within 0 to 7 days from today',
         400,
         'OUTSIDE_BOOKING_WINDOW'
       );
@@ -780,14 +845,24 @@ export class SchedulingEngineService {
       );
     }
 
+    if (diff === 0 && expandedSlots[0].lessonStartAt.getTime() <= nowMs) {
+      throw new ApiError(
+        'Cannot book a past or already started slot today',
+        400,
+        'OUTSIDE_BOOKING_WINDOW'
+      );
+    }
+
     const teacherCtx = this.teacherScheduleQueryPort
       ? await this.teacherScheduleQueryPort.getScheduleContext(input.teacherId)
       : null;
 
+    const targetMonitorProfileId = teacherCtx?.monitorProfileId ?? null;
     const crossGroup =
-      actor.role === 'MONITOR' &&
-      Boolean(teacherCtx?.monitorProfileId) &&
-      teacherCtx?.monitorProfileId !== actor.monitorProfileId;
+      (actor.role === 'MONITOR' &&
+        targetMonitorProfileId !== null &&
+        targetMonitorProfileId !== actor.monitorProfileId) ||
+      (actor.role === 'ADMIN' && targetMonitorProfileId !== null);
 
     const txResult = await this.runTx(async (client) => {
       const existingInTx = await this.scheduleBatchTaskMapper.findByIdempotencyKey(
@@ -954,7 +1029,11 @@ export class SchedulingEngineService {
           mode: 'QUICK_BOOK_ORDER',
           scheduledCount: txResult.slotIds.length,
           crossGroup: txResult.crossGroup,
-          targetMonitorProfileId: teacherCtx?.monitorProfileId ?? null,
+          targetMonitorProfileId,
+          actorAccountId: actor.accountId,
+          classId: null,
+          replacedRenewalOrderId: null,
+          firstLessonStartAtMs: expandedSlots[0]?.lessonStartAt.getTime() ?? null,
         });
       } catch {
         // Post-commit notification must not fail committed scheduling transaction
@@ -972,7 +1051,7 @@ export class SchedulingEngineService {
       throw new ApiError('Only monitors or administrators can unschedule timeslots', 403, 'FORBIDDEN');
     }
 
-    return this.runTx(async (client) => {
+    const txResult = await this.runTx(async (client) => {
       const ts = await this.timeslotMapper.findByIdForUpdate(timeslotId, client);
       if (!ts) {
         throw new ApiError('Timeslot not found', 404, 'TIMESLOT_NOT_FOUND');
@@ -986,7 +1065,67 @@ export class SchedulingEngineService {
       }
 
       if (ts.slotKind === 'GROUP' && ts.classId) {
-        await this.classMapper.findByIdForShare(ts.classId, client);
+        const cls = await this.classMapper.findByIdForShare(ts.classId, client);
+        if (actor.role === 'MONITOR' && (!cls || cls.monitorProfileId !== actor.monitorProfileId)) {
+          throw new ApiError(
+            'Monitor cannot unschedule another monitor group class timeslot',
+            403,
+            'FORBIDDEN_CROSS_MONITOR_ACTION'
+          );
+        }
+      } else if (ts.slotKind === 'ONE_ON_ONE' && actor.role === 'MONITOR') {
+        let teacherMonitorProfileId: string | null = null;
+        if (this.teacherOwnershipPort && ts.originalTeacherId) {
+          const ownership = await this.teacherOwnershipPort.getTeacherOwnership(
+            ts.originalTeacherId,
+            client
+          );
+          teacherMonitorProfileId = ownership.monitorProfileId;
+        } else if (this.teacherScheduleQueryPort && ts.originalTeacherId) {
+          const ctx = await this.teacherScheduleQueryPort.getScheduleContext(
+            ts.originalTeacherId,
+            client
+          );
+          teacherMonitorProfileId = ctx.monitorProfileId;
+        } else {
+          throw new ApiError('Teacher ownership port is not configured', 503, 'GUARD_NOT_READY');
+        }
+
+        if (teacherMonitorProfileId !== actor.monitorProfileId) {
+          throw new ApiError(
+            'Monitor cannot unschedule another monitor teacher timeslot',
+            403,
+            'FORBIDDEN_CROSS_MONITOR_ACTION'
+          );
+        }
+      }
+
+      const activeTicket = await this.substitutionTicketMapper.findActiveByTimeslotIdForUpdate(
+        ts.id,
+        client
+      );
+      if (activeTicket) {
+        await this.substitutionTicketMapper.markCancelled(
+          {
+            id: activeTicket.id,
+            cancelCode: 'RETURNED_OR_MOVED',
+            cancelReason: 'UNSCHEDULE_TO_POOL',
+            handledBy: actor.accountId,
+            handledByName: actor.accountName ?? actor.accountId,
+          },
+          client
+        );
+        await this.entityStateLogMapper.append(
+          {
+            entityType: 'SUBSTITUTION_TICKET',
+            entityId: activeTicket.id,
+            fromStatus: activeTicket.status,
+            toStatus: 'CANCELLED',
+            actorAccountId: actor.accountId,
+            reason: 'UNSCHEDULE_TO_POOL',
+          },
+          client
+        );
       }
 
       await this.occupancyMapper.deleteByTimeslotId(timeslotId, client);
@@ -1011,8 +1150,56 @@ export class SchedulingEngineService {
         client
       );
 
-      return updated;
+      await this.operationRecordMapper.append(
+        {
+          operatorId: actor.accountId,
+          operatorName: actor.accountName ?? actor.accountId,
+          operatorRole: actor.role,
+          actionType: 'UNSCHEDULE_TO_POOL',
+          targetSummary: `Timeslot ${ts.id}`,
+          detailSummary: `Unscheduled ${ts.slotKind} timeslot ${ts.lessonDate ?? ''} ${ts.slotStartAt ?? ''}`.trim(),
+          responsibleTeacherId: ts.originalTeacherId ?? null,
+          isUnder3h: ts.lessonStartAt
+            ? ts.lessonStartAt.getTime() - this.now() < 3 * 3_600_000
+            : false,
+          isCrossGroupRescue: false,
+          reason: 'UNSCHEDULE_TO_POOL',
+          contextJson: {
+            timeslotId: ts.id,
+            hadActiveSubstitution: Boolean(activeTicket),
+            cancelledTicketId: activeTicket?.id ?? null,
+          },
+        },
+        client
+      );
+
+      return {
+        updated,
+        ts,
+        cancelledTicketId: activeTicket?.id ?? null,
+      };
     });
+
+    if (this.notificationPort?.notifyTimeslotUnscheduled) {
+      try {
+        await this.notificationPort.notifyTimeslotUnscheduled({
+          timeslotId: txResult.ts.id,
+          slotKind: txResult.ts.slotKind,
+          lessonDate: txResult.ts.lessonDate ?? null,
+          slotStartAt: txResult.ts.slotStartAt ?? null,
+          originalTeacherId: txResult.ts.originalTeacherId ?? null,
+          currentTeacherId: txResult.ts.currentTeacherId ?? null,
+          studentProfileId: txResult.ts.studentProfileId ?? null,
+          classId: txResult.ts.classId ?? null,
+          actorAccountId: actor.accountId,
+          cancelledTicketId: txResult.cancelledTicketId,
+        });
+      } catch {
+        // Post-commit notification must not fail committed scheduling transaction
+      }
+    }
+
+    return txResult.updated;
   }
 
   /**

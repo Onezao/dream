@@ -1460,7 +1460,7 @@ describe('M3D Step 2 Teacher Calendar Scheduling Draft Mode', () => {
             points: 16,
             count: 4,
             range: '19:00~19:30',
-            minutes: 30,
+            minutes: 25,
             teacherTier: 16,
             studentTiers: '18 Pts×4',
           });
@@ -1524,7 +1524,24 @@ describe('M3D Step 2 Teacher Calendar Scheduling Draft Mode', () => {
       expect(calendarViewSource).toContain('calendarStore.clearDraft()');
       expect(calendarViewSource).toContain(':is-parent-role="step2Role === \'parent\'"');
       expect(calendarViewSource).toContain("v-if=\"step2Role !== 'parent'\"");
+      expect(calendarViewSource).toContain('hasRenewalProofPending: step2HasRenewalProofPending.value');
+      expect(calendarViewSource).toContain('hasUnpaid1v1AutoRenewal');
       expect(tempSheetSource).toContain('showParentCrossTierBlocked');
+      expect(tempSheetSource).toContain('minutes: opt.count * 25');
+      expect(tempSheetSource).not.toContain('minutes: opt.count * 30');
+    });
+
+    it('formats 25/50/75/100 min temp duration labels for counts 1..4 in zh-CN and en-US', () => {
+      for (const loc of ['zh-CN', 'en-US'] as const) {
+        setLocale(loc);
+        for (const count of [1, 2, 3, 4] as const) {
+          const text = i18n.global.t('calendar.step2.tempOptionCost', {
+            minutes: count * 25,
+            count,
+          });
+          expect(text).toContain(String(count * 25));
+        }
+      }
     });
   });
 });

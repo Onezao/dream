@@ -1,6 +1,7 @@
 <!-- (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. -->
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
+import { useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { Icon as TIcon, Switch as TSwitch } from 'tdesign-mobile-vue';
 import { useAuthStore } from '../../stores/auth';
@@ -56,6 +57,7 @@ import {
 } from '../../api/classesCourseware';
 
 const { t, locale } = useI18n();
+const router = useRouter();
 const authStore = useAuthStore();
 
 const loading = ref(false);
@@ -349,6 +351,16 @@ async function loadStudentOptions(): Promise<void> {
   } catch {
     studentOptionsSource.value = [];
   }
+}
+
+function openClassAvailability(item: GroupClassDto): void {
+  void router.push({
+    path: '/scheduling/availability',
+    query: {
+      classId: item.id,
+      ...(item.teacherProfileId ? { focusTeacherId: item.teacherProfileId } : {}),
+    },
+  });
 }
 
 function openCreateModal(): void {
@@ -859,6 +871,15 @@ onMounted(() => {
           </div>
 
           <div class="mt-4 flex flex-wrap gap-1.5 border-t border-slate-200/80 pt-3">
+            <DreamButton
+              v-if="item.status === 'ACTIVE'"
+              variant="compact-pill"
+              tone="indigo"
+              :data-testid="`class-availability-btn-${item.id}`"
+              @click="openClassAvailability(item)"
+            >
+              {{ $t('calendar.availabilityBoardLink') }}
+            </DreamButton>
             <DreamButton variant="compact-pill" tone="neutral" @click="openMembersDrawer(item)">
               {{ $t('classes.membersBtn') }}
             </DreamButton>

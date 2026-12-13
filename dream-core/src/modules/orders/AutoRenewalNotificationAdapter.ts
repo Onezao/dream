@@ -50,6 +50,7 @@ interface CopyTexts {
 function cardSurfaceFor(type: AutoRenewalNotificationEvent['type']): CardSurface {
   switch (type) {
     case 'PROOF_PENDING_URGENT':
+    case 'PARTIAL_WEEKS_SKIPPED':
       return 'URGENT_RED';
     case 'SKIPPED_RESIGNATION':
     case 'SKIPPED_HANDOVER_FROZEN':
@@ -198,6 +199,26 @@ function buildCopy(event: AutoRenewalNotificationEvent, className: string | null
         actionLabelZh: '查看续费单',
         actionLabelEn: 'View renewal order',
       };
+    case 'PARTIAL_WEEKS_SKIPPED': {
+      const skippedLabel =
+        event.skippedWeeks && event.skippedWeeks.length > 0
+          ? event.skippedWeeks.map((w) => `W${w.weekIndex}(${w.lessonDate})`).join(', ')
+          : 'some weeks';
+      const title = 'Auto-renewal partial weeks skipped';
+      const summary = `Renewal order ${orderId} skipped conflicted weeks: ${skippedLabel}`;
+      const body = `Renewal order ${orderId} skipped conflicted weeks (${skippedLabel}) during reservation. Please review and arrange make-up lessons.`;
+      const actionLabel = 'View renewal order';
+      return {
+        titleZh: title,
+        titleEn: title,
+        summaryZh: summary,
+        summaryEn: summary,
+        bodyZh: body,
+        bodyEn: body,
+        actionLabelZh: actionLabel,
+        actionLabelEn: actionLabel,
+      };
+    }
     default:
       return {
         titleZh: '自动续费提醒',
@@ -422,6 +443,10 @@ export class AutoRenewalNotificationAdapter implements AutoRenewalNotificationPo
         add(holderAccountId, 'MONITOR', false);
         add(event.teacherMonitorAccountId ?? null, 'MONITOR', false);
         break;
+      case 'PARTIAL_WEEKS_SKIPPED':
+        add(event.teacherMonitorAccountId ?? null, 'MONITOR', true);
+        add(holderAccountId, 'MONITOR', true);
+        break;
       default:
         break;
     }
@@ -448,6 +473,8 @@ export class AutoRenewalNotificationAdapter implements AutoRenewalNotificationPo
         return `RENEWAL_UPDATED:${event.orderId}:${cycleAnchor}:${event.editVersion ?? 0}`;
       case 'PARENT_REQUEST':
         return `RENEWAL_REQUEST:${event.orderId}:${cycleAnchor}:${event.eventVersion ?? 0}`;
+      case 'PARTIAL_WEEKS_SKIPPED':
+        return `RENEWAL_PARTIAL_SKIP:${event.orderId ?? event.targetKey}:${cycleAnchor}`;
       default:
         return `RENEWAL_SKIP:${event.targetKey}:${cycleAnchor}`;
     }

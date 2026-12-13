@@ -20,15 +20,26 @@
             <h3 class="text-[13px] font-bold text-slate-900">
               {{ t('students.profileSummary') }}
             </h3>
-            <DreamButton
-              v-if="visibility.canEditContactInfo && !isArchived && !editingContact"
-              variant="compact-pill"
-              tone="indigo"
-              data-testid="drawer-edit-contact-btn"
-              @click="startContactEdit"
-            >
-              {{ t('students.quickEditContactBtn') }}
-            </DreamButton>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <DreamButton
+                v-if="props.role !== 'teacher' && !isArchived"
+                variant="compact-pill"
+                tone="indigo"
+                data-testid="drawer-availability-board-btn"
+                @click="goToAvailabilityBoard"
+              >
+                {{ t('calendar.availabilityBoardLink') }}
+              </DreamButton>
+              <DreamButton
+                v-if="visibility.canEditContactInfo && !isArchived && !editingContact"
+                variant="compact-pill"
+                tone="indigo"
+                data-testid="drawer-edit-contact-btn"
+                @click="startContactEdit"
+              >
+                {{ t('students.quickEditContactBtn') }}
+              </DreamButton>
+            </div>
           </div>
 
           <dl class="grid grid-cols-2 gap-y-2 gap-x-3 text-[12px]">
@@ -300,6 +311,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue';
+import { useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { DreamBottomSheet, DreamButton, DreamCard, DreamFormInput, DreamModal } from '../../components/ui';
 import { parseApiFormError } from '../../utils/apiError';
@@ -334,6 +346,7 @@ const emit = defineEmits<{
 }>();
 
 const { t, te } = useI18n();
+const router = useRouter();
 const loading = ref(false);
 const savingNote = ref(false);
 const drawerError = ref('');
@@ -371,6 +384,16 @@ const currentClassinQrKey = computed<string | null>(() => {
   }
   return profile.classinQrKey ?? null;
 });
+
+function goToAvailabilityBoard(): void {
+  const studentProfileId = drawer.value?.profile.id;
+  if (!studentProfileId) return;
+  emit('close');
+  void router.push({
+    path: '/scheduling/availability',
+    query: { studentProfileId },
+  });
+}
 
 function formatStatusLabel(status: StudentProfileStatus): string {
   const key = `students.status.${status}`;

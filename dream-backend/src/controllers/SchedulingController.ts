@@ -83,10 +83,16 @@ export class SchedulingController {
     const roles = this.getEffectiveRoles(request);
     const monitorProfileId = request.identity?.monitorProfile?.id ?? null;
     const teacherProfileId = request.identity?.teacherProfile?.id ?? null;
+    const accountName =
+      request.identity?.adminAccount?.displayName ??
+      request.identity?.monitorProfile?.displayName ??
+      request.identity?.teacherProfile?.displayName ??
+      accountId;
 
     if (roles.includes('admin')) {
       return {
         accountId,
+        accountName,
         role: 'ADMIN',
         isPermanentMasterAdmin: Boolean(request.identity?.adminAccount?.isPermanentPrimary),
         monitorProfileId,
@@ -96,6 +102,7 @@ export class SchedulingController {
     if (roles.includes('monitor')) {
       return {
         accountId,
+        accountName,
         role: 'MONITOR',
         isPermanentMasterAdmin: false,
         monitorProfileId,
@@ -105,6 +112,7 @@ export class SchedulingController {
     if (roles.includes('teacher')) {
       return {
         accountId,
+        accountName,
         role: 'TEACHER',
         isPermanentMasterAdmin: false,
         monitorProfileId,
@@ -113,6 +121,7 @@ export class SchedulingController {
     }
     return {
       accountId,
+      accountName,
       role: 'PARENT',
       isPermanentMasterAdmin: false,
       monitorProfileId: null,

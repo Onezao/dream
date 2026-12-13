@@ -11,7 +11,9 @@ import {
   SubstitutionService,
   type AnomalyRefundService,
   type CourseOrderService,
+  type MonitorProfileMapper,
   type NotificationCenterService,
+  type NotificationDispatchItem,
   type OrderDeductionPort,
   type PriceTierMapper,
   type ScheduleHoldService,
@@ -26,6 +28,7 @@ import {
   type M3CompositionDeps,
   type M3Ports,
 } from '../src/composition/schedulingAttendance.composition.js';
+import { SchedulingNotificationAdapter } from '../src/adapters/schedulingNotification.adapter.js';
 
 /**
  * Behavior-level regression coverage for Phase 0 port wiring. Unlike the structural
@@ -580,6 +583,76 @@ describe('M3 port behavior regressions', () => {
       expect(fake.courseOrderService.checkActiveAutoRenewalOrders).not.toHaveBeenCalled();
       expect(fake.courseOrderService.cancelOrderWithClient).not.toHaveBeenCalled();
       expect(fake.scheduleHoldService.releaseHolds).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('D. SchedulingNotificationAdapter.notifyTimeslotUnscheduled', () => {
+    it('notifies original and substitute teachers (excluding actor) with ATTENDANCE_ALERT when ticket cancelled, else LESSON_CHANGE', async () => {
+      const { db, executeTx } = createMockDb();
+      const enqueueInTx = jest.fn().mockResolvedValue({ notificationIds: ['ntf_1'] });
+      const flushPostCommit = jest.fn().mockResolvedValue(undefined);
+      const notificationCenterService = {
+        isReady: jest.fn().mockReturnValue(true),
+        enqueueInTx,
+        flushPostCommit,
+      } as unknown as NotificationCenterService;
+
+      const teacherProfileMapper = {
+        findById: jest.fn().mockImplementation(async (id: string) => {
+          if (id === 'tch_orig') {
+            return { id: 'tch_orig', accountId: 'acc_orig_teacher' };
+          }
+          if (id === 'tch_cover') {
+            return { id: 'tch_cover', accountId: 'acc_cover_teacher' };
+          }
+          return null;
+        }),
+      } as unknown as TeacherProfileMapper;
+
+      const adapter = new SchedulingNotificationAdapter({
+        notificationCenterService,
+        db,
+        teacherProfileMapper,
+        monitorProfileMapper: {} as MonitorProfileMapper,
+      });
+
+      await adapter.notifyTimeslotUnscheduled({
+        timeslotId: 'ts_1',
+        slotKind: 'ONE_ON_ONE',
+        lessonDate: '2026-12-01',
+        slotStartAt: '11:00',
+        originalTeacherId: 'tch_orig',
+        currentTeacherId: 'tch_cover',
+        studentProfileId: 'stu_1',
+        classId: null,
+        actorAccountId: 'acc_orig_teacher',
+        cancelledTicketId: 'tkt_1',
+      });
+
+      expect(executeTx).toHaveBeenCalledTimes(1);
+      expect(enqueueInTx).toHaveBeenCalledTimes(1);
+      const [, alertItems] = enqueueInTx.mock.calls[0] as [PoolClient, NotificationDispatchItem[]];
+      expect(alertItems.map((i) => i.recipientAccountId)).toEqual(['acc_cover_teacher']);
+      expect(alertItems[0].controlledTag).toBe('ATTENDANCE_ALERT');
+      expect(flushPostCommit).toHaveBeenCalledTimes(1);
+
+      enqueueInTx.mockClear();
+      await adapter.notifyTimeslotUnscheduled({
+        timeslotId: 'ts_2',
+        slotKind: 'ONE_ON_ONE',
+        lessonDate: '2026-12-01',
+        slotStartAt: '14:00',
+        originalTeacherId: 'tch_orig',
+        currentTeacherId: 'tch_orig',
+        studentProfileId: 'stu_1',
+        classId: null,
+        actorAccountId: 'acc_mon1',
+        cancelledTicketId: null,
+      });
+
+      const [, changeItems] = enqueueInTx.mock.calls[0] as [PoolClient, NotificationDispatchItem[]];
+      expect(changeItems.map((i) => i.recipientAccountId)).toEqual(['acc_orig_teacher']);
+      expect(changeItems[0].controlledTag).toBe('LESSON_CHANGE');
     });
   });
 });

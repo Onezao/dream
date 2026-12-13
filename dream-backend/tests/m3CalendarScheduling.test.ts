@@ -987,6 +987,7 @@ describe('M3A & M3D Calendar & Scheduling HTTP Routes', () => {
       },
       {
         accountId: 'acc_mon_1',
+        accountName: 'Monitor Alpha',
         role: 'MONITOR',
         isPermanentMasterAdmin: false,
         monitorProfileId: 'mon_00000001',

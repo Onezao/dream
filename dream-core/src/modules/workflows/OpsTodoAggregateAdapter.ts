@@ -49,6 +49,7 @@ interface OpsTodoCandidate {
   ownerMonitorId: string | null;
   ownerAccountId: string | null;
   isScheduling: boolean;
+  isUrgent?: boolean;
   sortTsMs: number;
   searchText: string;
   isCrossGroup: boolean;
@@ -203,6 +204,7 @@ export class OpsTodoAggregateAdapter implements OpsTodoAggregatePort {
       salaryReports,
       teachers,
       monitors,
+      groupMakeupData,
     ] = await Promise.all([
       this.substitutionTicketMapper.findActivePendingTicketsForTab3(),
       this.attendanceAnomalyMapper.list({ status: 'ACTIVE' }),
@@ -211,6 +213,7 @@ export class OpsTodoAggregateAdapter implements OpsTodoAggregatePort {
       role === 'admin' ? this.loadSalaryReports() : Promise.resolve([]),
       this.teacherProfileMapper.findAllWithDetails(),
       this.monitorProfileMapper.findAllActiveMinimal(),
+      this.loadGroupMakeupClasses(role, scope),
     ]);
 
     const teacherById = new Map(teachers.map((t) => [t.id, t]));
@@ -255,6 +258,13 @@ export class OpsTodoAggregateAdapter implements OpsTodoAggregatePort {
       monitorById,
       studentNames,
       nowMs
+    );
+    this.collectGroupMakeup(
+      candidates,
+      groupMakeupData.classes,
+      groupMakeupData.unscheduledCounts,
+      teacherById,
+      monitorById
     );
     this.collectCourseOrders(
       candidates,
@@ -403,6 +413,31 @@ export class OpsTodoAggregateAdapter implements OpsTodoAggregatePort {
       this.teacherSalaryReportMapper.list({ status: 'READY_TO_PAY' }),
     ]);
     return [...drafts, ...ready];
+  }
+
+  private async loadGroupMakeupClasses(
+    role: 'monitor' | 'admin',
+    scope: ResolvedScope
+  ): Promise<{ classes: GroupClassRecord[]; unscheduledCounts: Map<string, number> }> {
+    if (
+      typeof this.classMapper.listByFilter !== 'function' ||
+      typeof this.timeslotMapper.countUnscheduledByClasses !== 'function'
+    ) {
+      return { classes: [], unscheduledCounts: new Map() };
+    }
+    const monitorProfileId =
+      role === 'monitor' ? scope.monitorProfileId : scope.targetMonitorProfileId;
+    const classes = await this.classMapper.listByFilter({
+      status: 'ACTIVE',
+      ...(monitorProfileId ? { monitorProfileId } : {}),
+    });
+    if (classes.length === 0) {
+      return { classes: [], unscheduledCounts: new Map() };
+    }
+    const unscheduledCounts = await this.timeslotMapper.countUnscheduledByClasses(
+      classes.map((c) => c.id)
+    );
+    return { classes, unscheduledCounts };
   }
 
   // =========================================================================
@@ -556,6 +591,55 @@ export class OpsTodoAggregateAdapter implements OpsTodoAggregatePort {
     }
   }
 
+  private collectGroupMakeup(
+    out: OpsTodoCandidate[],
+    classes: GroupClassRecord[],
+    unscheduledCounts: Map<string, number>,
+    teacherById: Map<string, TeacherProfileWithDetailsRecord>,
+    monitorById: Map<string, MonitorProfileMinimal>
+  ): void {
+    for (const cls of classes) {
+      const unscheduledCount = unscheduledCounts.get(cls.id) ?? 0;
+      if (unscheduledCount <= 0) {
+        continue;
+      }
+      const ownerMonitor = monitorById.get(cls.monitorProfileId) ?? null;
+      const teacher = cls.teacherProfileId ? teacherById.get(cls.teacherProfileId) : undefined;
+      const classLabel = cls.shortName || cls.name;
+
+      const raw: OpsTodoRawItem = {
+        todoId: cls.id,
+        tierRank: 1,
+        severity: 'urgent',
+        todoType: 'GROUP_MAKEUP',
+        isCrossGroupRescue: false,
+        ownerMonitorName: ownerMonitor?.displayName ?? null,
+        studentNickname: classLabel,
+        teacherDisplayName: teacher?.displayName,
+        rescueAllowed: false,
+        category: 'SCHEDULING',
+        classId: cls.id,
+        ...(cls.teacherProfileId ? { teacherId: cls.teacherProfileId } : {}),
+        ownerMonitorId: cls.monitorProfileId,
+      };
+
+      out.push({
+        raw,
+        category: 'SCHEDULING',
+        ownerMonitorId: cls.monitorProfileId,
+        ownerAccountId: ownerMonitor?.accountId ?? null,
+        isScheduling: true,
+        isUrgent: true,
+        sortTsMs: cls.createdAt.getTime(),
+        searchText: [cls.shortName, cls.name, teacher?.displayName, ownerMonitor?.displayName, cls.id]
+          .filter((part): part is string => Boolean(part))
+          .join(' ')
+          .toLowerCase(),
+        isCrossGroup: false,
+      });
+    }
+  }
+
   private collectCourseOrders(
     out: OpsTodoCandidate[],
     orders: CourseOrderRecord[],
@@ -572,11 +656,15 @@ export class OpsTodoAggregateAdapter implements OpsTodoAggregatePort {
         ? teacherById.get(order.intendedTeacherProfileId)?.displayName
         : undefined;
       const todoType = order.source === 'AUTO_RENEWAL' ? 'RENEWAL' : 'COURSE_ORDER';
+      const isUrgentRenewal =
+        order.source === 'AUTO_RENEWAL' &&
+        (order.holdSkipReason === 'ZERO_FREE_WEEKS' ||
+          order.holdSkipReason === 'PARTIAL_CONFLICT_SKIPPED');
 
       const raw: OpsTodoRawItem = {
         todoId: order.id,
-        tierRank: 4,
-        severity: 'warning',
+        tierRank: isUrgentRenewal ? 1 : 4,
+        severity: isUrgentRenewal ? 'urgent' : 'warning',
         todoType,
         isCrossGroupRescue: false,
         ownerMonitorName: owner?.displayName ?? null,
@@ -601,6 +689,7 @@ export class OpsTodoAggregateAdapter implements OpsTodoAggregatePort {
         ownerMonitorId: owner?.id ?? null,
         ownerAccountId: order.holderAccountId,
         isScheduling: false,
+        ...(isUrgentRenewal ? { isUrgent: true } : {}),
         sortTsMs: order.createdAt.getTime(),
         searchText: [
           student?.nickname,
@@ -771,6 +860,11 @@ export class OpsTodoAggregateAdapter implements OpsTodoAggregatePort {
   }
 
   private assignTier(candidate: OpsTodoCandidate, nowMs: number, own: boolean): void {
+    if (candidate.isUrgent) {
+      candidate.raw.tierRank = 1;
+      candidate.raw.severity = 'urgent';
+      return;
+    }
     if (!candidate.isScheduling) {
       candidate.raw.tierRank = 4;
       candidate.raw.severity = 'warning';

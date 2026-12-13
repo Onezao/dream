@@ -892,4 +892,126 @@ describe('OpsTodoAggregateAdapter', () => {
     await expect(adapter.opsBadgeProbes.courseOrders!.hasPendingBadge(MON_ID)).resolves.toBe(true);
     await expect(adapter.opsBadgeProbes.refundOrders!.hasPendingBadge(MON_ID)).resolves.toBe(false);
   });
+
+  it('emits GROUP_MAKEUP urgent todo when active group classes have unscheduled timeslots and urgent RENEWAL todo for PARTIAL_CONFLICT_SKIPPED', async () => {
+    const partialRenewalOrder = {
+      id: 'ord_partial_1',
+      orderKind: 'ONE_ON_ONE' as const,
+      source: 'AUTO_RENEWAL' as const,
+      status: 'PENDING_CONFIRM' as const,
+      studentProfileId: STU_ID,
+      parentAccountId: 'acc_par_1',
+      classId: null,
+      holderAccountId: MON_ACCOUNT,
+      intendedTeacherProfileId: TCH_ID,
+      hasExtraPrepFee: false,
+      totalLessons: 4,
+      expectedPoints: 400,
+      receivedPoints: 400,
+      forceSubmitReason: null,
+      cancelReason: null,
+      negotiationStatus: null,
+      negotiationTags: null,
+      negotiationNote: null,
+      hasProof: false,
+      renewalCycleStart: null,
+      renewalTargetKey: '1v1:stu_1:tch_1',
+      overdueCancelAt: new Date(NOW_MS + 24 * MS_PER_HOUR),
+      holdSkipReason: 'PARTIAL_CONFLICT_SKIPPED',
+      holdSkippedWeeks: [
+        { weekIndex: 2, lessonDate: '2026-12-14', reason: 'CONFLICT_OR_UNAVAILABLE' },
+      ],
+      linkedDissolvedClassId: null,
+      businessRemark: null,
+      editVersion: 0,
+      createdBy: 'SYSTEM',
+      createdAt: new Date(NOW_MS - 1 * MS_PER_HOUR),
+      updatedAt: new Date(NOW_MS - 1 * MS_PER_HOUR),
+    };
+
+    const countUnscheduledByClasses = jest.fn(async () => new Map([[CLS_ID, 2]]));
+
+    const { adapter } = buildAdapter({
+      courseOrderMapper: {
+        listByFilter: jest.fn(async () => [partialRenewalOrder]),
+      },
+      classMapper: {
+        findByIds: jest.fn(async () => new Map()),
+        findById: jest.fn(async () => null),
+        listByFilter: jest.fn(async () => [
+          {
+            id: CLS_ID,
+            name: 'Group Class Alpha',
+            shortName: 'Alpha-G1',
+            coursewareId: 'cw_1',
+            teacherProfileId: TCH_ID,
+            monitorProfileId: MON_ID,
+            feePointsPerLesson: 50,
+            status: 'ACTIVE',
+            firstScheduledAt: null,
+            createdAt: new Date(NOW_MS - 2 * MS_PER_HOUR),
+            updatedAt: new Date(NOW_MS - 2 * MS_PER_HOUR),
+            deletedAt: null,
+          },
+        ]),
+      } as never,
+      timeslotMapper: {
+        findByIds: jest.fn(async () => []),
+        countUnscheduledByClasses,
+      } as never,
+      teacherProfileMapper: {
+        findAllWithDetails: jest.fn(async () => [makeTeacher(TCH_ID, MON_ID, 'Teacher One')]),
+        findById: jest.fn(async () => null),
+      },
+      monitorProfileMapper: {
+        findAllActiveMinimal: jest.fn(async () => [makeMonitor()]),
+        findById: jest.fn(async () => makeMonitor()),
+      },
+      studentProfileMapper: {
+        findNamesByIds: jest.fn(async () => new Map([[STU_ID, { englishName: 'Leo', nickname: 'Leo' }]])),
+      },
+    });
+
+    const firstRes = await adapter.getOpsTodos({
+      role: 'monitor',
+      accountId: MON_ACCOUNT,
+      monitorProfileId: MON_ID,
+      nowMs: NOW_MS,
+      query: { ownership: 'mine', category: 'ALL', limit: 20 },
+    });
+
+    expect(firstRes.counts).toMatchObject({ ALL: 2, SCHEDULING: 1, RENEWAL: 1 });
+
+    const makeupItem = firstRes.items.find((i) => i.todoType === 'GROUP_MAKEUP');
+    expect(makeupItem).toMatchObject({
+      todoId: CLS_ID,
+      todoType: 'GROUP_MAKEUP',
+      category: 'SCHEDULING',
+      severity: 'urgent',
+      tierRank: 1,
+      classId: CLS_ID,
+      teacherId: TCH_ID,
+      studentNickname: 'Alpha-G1',
+    });
+
+    const renewalItem = firstRes.items.find((i) => i.todoType === 'RENEWAL');
+    expect(renewalItem).toMatchObject({
+      todoType: 'RENEWAL',
+      category: 'RENEWAL',
+      severity: 'urgent',
+      tierRank: 1,
+      orderId: 'ord_partial_1',
+    });
+
+    // Once unscheduled group timeslots are consumed (count becomes 0), GROUP_MAKEUP disappears.
+    countUnscheduledByClasses.mockResolvedValueOnce(new Map([[CLS_ID, 0]]));
+    const secondRes = await adapter.getOpsTodos({
+      role: 'monitor',
+      accountId: MON_ACCOUNT,
+      monitorProfileId: MON_ID,
+      nowMs: NOW_MS,
+      query: { ownership: 'mine', category: 'SCHEDULING', limit: 20 },
+    });
+    expect(secondRes.items).toHaveLength(0);
+  });
 });

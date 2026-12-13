@@ -6,6 +6,7 @@ import { BaseMapper } from './BaseMapper.js';
 import type {
   CourseOrderRecord,
   CourseOrderRow,
+  HoldSkippedWeekInfo,
   NegotiationStatus,
   OrderKind,
   OrderSource,
@@ -32,6 +33,7 @@ export interface CreateCourseOrderDbInput {
   renewalTargetKey?: string | null;
   overdueCancelAt?: Date | string | null;
   holdSkipReason?: string | null;
+  holdSkippedWeeks?: HoldSkippedWeekInfo[] | null;
   linkedDissolvedClassId?: string | null;
   businessRemark?: string | null;
   createdBy: string;
@@ -54,6 +56,7 @@ export interface UpdateAutoRenewalOrderDbInput {
   intendedTeacherProfileId?: string | null;
   renewalTargetKey?: string | null;
   forceSubmitReason?: string | null;
+  holdSkippedWeeks?: HoldSkippedWeekInfo[] | null;
 }
 
 export interface LatestPaidHolderRecord {
@@ -134,6 +137,23 @@ function parseJsonStringArray(val: string[] | string | null | undefined): string
   }
 }
 
+function parseHoldSkippedWeeks(
+  val: HoldSkippedWeekInfo[] | string | null | undefined
+): HoldSkippedWeekInfo[] | null {
+  if (val === null || val === undefined) {
+    return null;
+  }
+  if (Array.isArray(val)) {
+    return val;
+  }
+  try {
+    const parsed = JSON.parse(val);
+    return Array.isArray(parsed) ? (parsed as HoldSkippedWeekInfo[]) : null;
+  } catch {
+    return null;
+  }
+}
+
 export function mapRowToCourseOrderRecord(row: CourseOrderRow): CourseOrderRecord {
   return {
     id: row.id,
@@ -159,6 +179,7 @@ export function mapRowToCourseOrderRecord(row: CourseOrderRow): CourseOrderRecor
     renewalTargetKey: row.renewal_target_key ?? null,
     overdueCancelAt: toNullableDate(row.overdue_cancel_at),
     holdSkipReason: row.hold_skip_reason ?? null,
+    holdSkippedWeeks: parseHoldSkippedWeeks(row.hold_skipped_weeks),
     linkedDissolvedClassId: row.linked_dissolved_class_id ?? null,
     businessRemark: row.business_remark ?? null,
     editVersion: Number(row.edit_version),
@@ -204,6 +225,7 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
         renewal_target_key,
         overdue_cancel_at,
         hold_skip_reason,
+        hold_skipped_weeks,
         linked_dissolved_class_id,
         business_remark,
         edit_version,
@@ -212,7 +234,7 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
         updated_at
       ) VALUES (
         $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
-        $16, $17, $18, $19, $20, $21, 0, $22, NOW(), NOW()
+        $16, $17, $18, $19, $20, $21, $22, 0, $23, NOW(), NOW()
       )
       RETURNING *;
     `;
@@ -237,6 +259,7 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
       data.renewalTargetKey ?? null,
       data.overdueCancelAt ?? null,
       data.holdSkipReason ?? null,
+      data.holdSkippedWeeks ? JSON.stringify(data.holdSkippedWeeks) : null,
       data.linkedDissolvedClassId ?? null,
       data.businessRemark ?? null,
       data.createdBy,
@@ -460,6 +483,10 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
     if (data.renewalTargetKey !== undefined) {
       setClauses.push(`renewal_target_key = $${paramIndex++}`);
       params.push(data.renewalTargetKey);
+    }
+    if (data.holdSkippedWeeks !== undefined) {
+      setClauses.push(`hold_skipped_weeks = $${paramIndex++}`);
+      params.push(data.holdSkippedWeeks ? JSON.stringify(data.holdSkippedWeeks) : null);
     }
 
     const sql = `
@@ -813,6 +840,7 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
         renewal_target_key,
         overdue_cancel_at,
         hold_skip_reason,
+        hold_skipped_weeks,
         linked_dissolved_class_id,
         business_remark,
         edit_version,
@@ -821,7 +849,7 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
         updated_at
       ) VALUES (
         $1, $2, 'AUTO_RENEWAL', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-        $15, $16, $17, $18, $19, $20, 0, $21, NOW(), NOW()
+        $15, $16, $17, $18, $19, $20, $21, 0, $22, NOW(), NOW()
       )
       ON CONFLICT (renewal_target_key, renewal_cycle_start)
         WHERE source = 'AUTO_RENEWAL' AND status <> 'CANCELLED'
@@ -848,6 +876,7 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
       data.renewalTargetKey ?? null,
       data.overdueCancelAt ?? null,
       data.holdSkipReason ?? null,
+      data.holdSkippedWeeks ? JSON.stringify(data.holdSkippedWeeks) : null,
       data.linkedDissolvedClassId ?? null,
       data.businessRemark ?? null,
       data.createdBy,
@@ -863,13 +892,18 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
    */
   async updateAutoRenewalBoundary(
     orderId: string,
-    params: { overdueCancelAt: Date; holdSkipReason: string | null },
+    params: {
+      overdueCancelAt: Date;
+      holdSkipReason: string | null;
+      holdSkippedWeeks?: HoldSkippedWeekInfo[] | null;
+    },
     client: PoolClient
   ): Promise<CourseOrderRecord | null> {
     const sql = `
       UPDATE ${this.fullTableName}
       SET overdue_cancel_at = $2,
           hold_skip_reason = $3,
+          hold_skipped_weeks = $4,
           updated_at = NOW()
       WHERE id = $1
         AND source = 'AUTO_RENEWAL'
@@ -878,7 +912,12 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
     `;
     const row = await this.executeQuerySingle<CourseOrderRow>(
       sql,
-      [orderId, params.overdueCancelAt, params.holdSkipReason],
+      [
+        orderId,
+        params.overdueCancelAt,
+        params.holdSkipReason,
+        params.holdSkippedWeeks ? JSON.stringify(params.holdSkippedWeeks) : null,
+      ],
       client
     );
     return row ? mapRowToCourseOrderRecord(row) : null;

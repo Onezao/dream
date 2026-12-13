@@ -7,6 +7,9 @@ import {
   executeTx as defaultExecuteTx,
 } from '@topeetop/shared-core';
 import {
+  OperationRecordMapper,
+} from '../../db/OperationRecordMapper.js';
+import {
   SlotOverrideMapper,
   type SlotOverrideRecord,
 } from '../../db/SlotOverrideMapper.js';
@@ -15,6 +18,7 @@ import {
 } from '../../db/TeacherSlotOccupancyMapper.js';
 import {
   type SchedulingActorContext,
+  type SlotOverrideAction,
   type SlotOverridePort,
   type TeacherScheduleQueryPort,
   TimeSlotClock,
@@ -22,10 +26,20 @@ import {
   UpsertSlotOverrideSchema,
 } from './scheduling.types.js';
 
+const THREE_HOURS_MS = 3 * 3_600_000;
+
+const AUDITED_SLOT_ACTION_TYPE: Partial<Record<SlotOverrideAction, string>> = {
+  LOCK: 'SLOT_LOCK',
+  UNLOCK: 'SLOT_UNLOCK',
+  LEAVE: 'TEACHER_LEAVE_PROXY',
+  CANCEL_LEAVE: 'TEACHER_LEAVE_RESUME',
+};
+
 export interface SlotOverrideServiceDeps {
   db?: DatabaseService;
   slotOverrideMapper?: SlotOverrideMapper;
   occupancyMapper?: TeacherSlotOccupancyMapper;
+  operationRecordMapper?: OperationRecordMapper;
   teacherScheduleQueryPort?: TeacherScheduleQueryPort;
   now?: () => number;
 }
@@ -37,6 +51,7 @@ export class SlotOverrideService implements SlotOverridePort {
   private readonly db?: DatabaseService;
   private readonly slotOverrideMapper: SlotOverrideMapper;
   private readonly occupancyMapper: TeacherSlotOccupancyMapper;
+  private readonly operationRecordMapper: OperationRecordMapper;
   private readonly teacherScheduleQueryPort?: TeacherScheduleQueryPort;
   private readonly now: () => number;
 
@@ -44,6 +59,7 @@ export class SlotOverrideService implements SlotOverridePort {
     this.db = deps.db;
     this.slotOverrideMapper = deps.slotOverrideMapper ?? new SlotOverrideMapper(this.db);
     this.occupancyMapper = deps.occupancyMapper ?? new TeacherSlotOccupancyMapper(this.db);
+    this.operationRecordMapper = deps.operationRecordMapper ?? new OperationRecordMapper(this.db);
     this.teacherScheduleQueryPort = deps.teacherScheduleQueryPort;
     this.now = deps.now ?? (() => Date.now());
   }
@@ -53,6 +69,46 @@ export class SlotOverrideService implements SlotOverridePort {
       return this.db.executeTx(fn);
     }
     return defaultExecuteTx(fn);
+  }
+
+  private async appendAuditRecord(
+    client: PoolClient,
+    params: {
+      actor: SchedulingActorContext;
+      input: UpsertSlotOverrideInput;
+      slot30m: { lessonDate: string; slotStartAt: string };
+      isUnder3h: boolean;
+      isCrossGroupRescue: boolean;
+    }
+  ): Promise<void> {
+    if (params.actor.role !== 'MONITOR' && params.actor.role !== 'ADMIN') {
+      return;
+    }
+    const actionType = AUDITED_SLOT_ACTION_TYPE[params.input.action];
+    if (!actionType) {
+      return;
+    }
+    await this.operationRecordMapper.append(
+      {
+        operatorId: params.actor.accountId,
+        operatorName: params.actor.accountName ?? params.actor.accountId,
+        operatorRole: params.actor.role,
+        actionType,
+        targetSummary: `Teacher ${params.input.teacherId} ${params.slot30m.lessonDate} ${params.slot30m.slotStartAt}`,
+        detailSummary: `Slot ${params.input.action} on ${params.slot30m.lessonDate} ${params.slot30m.slotStartAt}`,
+        responsibleTeacherId: params.input.teacherId,
+        isUnder3h: params.isUnder3h,
+        isCrossGroupRescue: params.isCrossGroupRescue,
+        reason: params.input.reason ?? null,
+        contextJson: {
+          teacherId: params.input.teacherId,
+          lessonDate: params.slot30m.lessonDate,
+          slotStartAt: params.slot30m.slotStartAt,
+          action: params.input.action,
+        },
+      },
+      client
+    );
   }
 
   async applyAction(
@@ -82,6 +138,14 @@ export class SlotOverrideService implements SlotOverridePort {
       }
     }
 
+    if (actor.role === 'MONITOR' && !this.teacherScheduleQueryPort) {
+      throw new ApiError(
+        'Teacher schedule query port is not configured',
+        503,
+        'GUARD_NOT_READY'
+      );
+    }
+
     const todayUtc8 = TimeSlotClock.getTodayDateUtc8(new Date(this.now()));
     if (input.lessonDate < todayUtc8) {
       throw new ApiError(
@@ -91,18 +155,37 @@ export class SlotOverrideService implements SlotOverridePort {
       );
     }
 
+    const slot30m = TimeSlotClock.computeSlot30m(input.lessonDate, input.slotStartAt);
+    const isUnder3h = slot30m.lessonStartAt.getTime() - this.now() < THREE_HOURS_MS;
+    let isCrossGroupRescue = false;
+
     if (this.teacherScheduleQueryPort) {
-      const ctx = await this.teacherScheduleQueryPort.getScheduleContext(input.teacherId);
-      if (ctx.resignationDate && input.lessonDate >= ctx.resignationDate) {
+      const teacherCtx = await this.teacherScheduleQueryPort.getScheduleContext(input.teacherId);
+      if (teacherCtx.resignationDate && input.lessonDate >= teacherCtx.resignationDate) {
         throw new ApiError(
           'Slot is on or after teacher resignation date',
           409,
           'TEACHER_RESIGNATION_BLOCKED'
         );
       }
+      if (actor.role === 'MONITOR' && (!actor.monitorProfileId || teacherCtx.monitorProfileId !== actor.monitorProfileId)) {
+        if (input.action !== 'LEAVE') {
+          throw new ApiError(
+            'Monitors cannot modify slots of teachers outside their group',
+            403,
+            'FORBIDDEN_CROSS_MONITOR_ACTION'
+          );
+        }
+        if (!isUnder3h) {
+          throw new ApiError(
+            'Cross-group teacher leave proxy is only allowed within 3 hours before lesson start',
+            403,
+            'FORBIDDEN_CROSS_MONITOR_ACTION'
+          );
+        }
+        isCrossGroupRescue = true;
+      }
     }
-
-    const slot30m = TimeSlotClock.computeSlot30m(input.lessonDate, input.slotStartAt);
 
     return this.runTx(async (client) => {
       const existing = await this.slotOverrideMapper.findOneForUpdate(
@@ -158,7 +241,7 @@ export class SlotOverrideService implements SlotOverridePort {
           );
         }
 
-        return this.slotOverrideMapper.upsertOverride(
+        const saved = await this.slotOverrideMapper.upsertOverride(
           {
             teacherId: input.teacherId,
             lessonDate: slot30m.lessonDate,
@@ -173,6 +256,14 @@ export class SlotOverrideService implements SlotOverridePort {
           },
           client
         );
+        await this.appendAuditRecord(client, {
+          actor,
+          input,
+          slot30m,
+          isUnder3h,
+          isCrossGroupRescue,
+        });
+        return saved;
       }
 
       if (input.action === 'UNLOCK') {
@@ -183,13 +274,37 @@ export class SlotOverrideService implements SlotOverridePort {
             slot30m.slotStartAt,
             client
           );
+          await this.appendAuditRecord(client, {
+            actor,
+            input,
+            slot30m,
+            isUnder3h,
+            isCrossGroupRescue,
+          });
         }
         return null;
       }
 
       if (input.action === 'LEAVE') {
+        const occupancies = await this.occupancyMapper.findByTeacherInRange(
+          input.teacherId,
+          slot30m.lessonDate,
+          slot30m.lessonDate,
+          client
+        );
+        const hasHoldConflict = occupancies.some(
+          (o) => o.slotStartAt === slot30m.slotStartAt && o.occupancyKind === 'RENEWAL_HOLD'
+        );
+        if (hasHoldConflict) {
+          throw new ApiError(
+            'Cannot mark leave on a slot with an active renewal hold',
+            409,
+            'SLOT_CONFLICT_DETECTED'
+          );
+        }
+
         const sourceBefore = existing?.overrideType === 'TEMP_OPEN' ? 'TEMP_OPEN' : 'TEMPLATE';
-        return this.slotOverrideMapper.upsertOverride(
+        const saved = await this.slotOverrideMapper.upsertOverride(
           {
             teacherId: input.teacherId,
             lessonDate: slot30m.lessonDate,
@@ -204,12 +319,20 @@ export class SlotOverrideService implements SlotOverridePort {
           },
           client
         );
+        await this.appendAuditRecord(client, {
+          actor,
+          input,
+          slot30m,
+          isUnder3h,
+          isCrossGroupRescue,
+        });
+        return saved;
       }
 
       // CANCEL_LEAVE
       if (existing?.overrideType === 'LEAVE_UNAVAILABLE') {
         if (existing.sourceBefore === 'TEMP_OPEN') {
-          return this.slotOverrideMapper.upsertOverride(
+          const saved = await this.slotOverrideMapper.upsertOverride(
             {
               teacherId: input.teacherId,
               lessonDate: slot30m.lessonDate,
@@ -224,6 +347,14 @@ export class SlotOverrideService implements SlotOverridePort {
             },
             client
           );
+          await this.appendAuditRecord(client, {
+            actor,
+            input,
+            slot30m,
+            isUnder3h,
+            isCrossGroupRescue,
+          });
+          return saved;
         }
         await this.slotOverrideMapper.deleteOverride(
           input.teacherId,
@@ -231,6 +362,13 @@ export class SlotOverrideService implements SlotOverridePort {
           slot30m.slotStartAt,
           client
         );
+        await this.appendAuditRecord(client, {
+          actor,
+          input,
+          slot30m,
+          isUnder3h,
+          isCrossGroupRescue,
+        });
       }
       return null;
     });
