@@ -118,6 +118,11 @@ export interface LearningProgressDto {
   boundAt: string;
   updatedAt: string;
   isStale180d?: boolean;
+  coursewareNameZh?: string | null;
+  coursewareNameEn?: string | null;
+  coursewareStatus?: CoursewareStatus | null;
+  currentLevelNameEn?: string | null;
+  currentLevelStatus?: CoursewareStatus | null;
 }
 
 export interface CreateGroupClassPayload {
@@ -447,6 +452,16 @@ export async function updateLearningProgress(
     {
       method: 'PATCH',
       body: JSON.stringify(payload),
+    }
+  );
+  return res.data as LearningProgressDto;
+}
+
+export async function removeLearningProgress(id: string): Promise<LearningProgressDto> {
+  const res = await request<ApiResponse<LearningProgressDto>>(
+    `/api/dream/v1/learning-progress/${encodeURIComponent(id)}`,
+    {
+      method: 'DELETE',
     }
   );
   return res.data as LearningProgressDto;

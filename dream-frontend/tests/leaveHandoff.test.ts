@@ -7,6 +7,7 @@ import {
   buildHandoffNotePayload,
   filterHandoffTargetsBySlots,
   handoffDraftKey,
+  mergeConfirmMatchedWords,
   upsertHandoffDraft,
   type HandoffDraft,
 } from '../src/utils/leaveHandoff';
@@ -102,6 +103,64 @@ describe('teacher leave handoff drafts', () => {
     ).toEqual([]);
   });
 
+  it('attaches confirmed privacy words to CLASS handoff items only', () => {
+    const drafts: HandoffDraft[] = [
+      {
+        targetType: 'CLASS',
+        targetKey: 'class-1',
+        processNote: 'Covered Leo worksheet',
+        studentNote: '',
+        confirmMatchedWords: ['Leo', '  ', 'Mia'],
+      },
+      {
+        targetType: 'STUDENT',
+        targetKey: 'stu-1',
+        processNote: 'Leo needs review',
+        studentNote: '',
+        confirmMatchedWords: ['Leo'],
+      },
+    ];
+
+    expect(buildHandoffNotePayload(drafts)).toEqual([
+      {
+        targetType: 'CLASS',
+        targetKey: 'class-1',
+        processNote: 'Covered Leo worksheet',
+        confirmMatchedWords: ['Leo', 'Mia'],
+      },
+      {
+        targetType: 'STUDENT',
+        targetKey: 'stu-1',
+        processNote: 'Leo needs review',
+      },
+    ]);
+  });
+
+  it('omits confirmMatchedWords when the CLASS draft has no confirmed words', () => {
+    expect(
+      buildHandoffNotePayload([
+        {
+          targetType: 'CLASS',
+          targetKey: 'class-1',
+          processNote: 'Covered page 12',
+          studentNote: '',
+          confirmMatchedWords: ['  '],
+        },
+      ])
+    ).toEqual([
+      {
+        targetType: 'CLASS',
+        targetKey: 'class-1',
+        processNote: 'Covered page 12',
+      },
+    ]);
+  });
+
+  it('merges confirmed privacy words across retries without duplicates', () => {
+    expect(mergeConfirmMatchedWords(['Leo'], ['Mia', 'Leo'])).toEqual(['Leo', 'Mia']);
+    expect(mergeConfirmMatchedWords([], ['Leo'])).toEqual(['Leo']);
+  });
+
   it('builds stable draft keys and upserts without dropping siblings', () => {
     expect(handoffDraftKey('STUDENT', 'stu-1')).toBe('STUDENT:stu-1');
     expect(handoffDraftKey('CLASS', 'class-1')).toBe('CLASS:class-1');
@@ -190,9 +249,22 @@ describe('grouped teacher leave handoff UI', () => {
   it('sends targetType, targetKey and notes through the API client', () => {
     expect(apiSource).toContain("targetType: 'STUDENT' | 'CLASS'");
     expect(apiSource).toContain('TeacherLeaveHandoffTarget');
+    expect(apiSource).toContain('confirmMatchedWords?: string[]');
     expect(apiSource).toContain('/api/dream/v1/attendance/teacher-leave/handoff-context');
     expect(apiSource).toContain('sp.set(\'teacherId\'');
     expect(apiSource).toContain('sp.set(\'lessonDate\'');
+  });
+
+  it('handles class handoff privacy confirmation and retries with matched words', () => {
+    expect(drawerSource).toContain('extractPrivacyConfirmWords');
+    expect(drawerSource).toContain('handoffPrivacyConfirmVisible');
+    expect(drawerSource).toContain('handoffPrivacyMatchedWords');
+    expect(drawerSource).toContain('mergeConfirmMatchedWords');
+    expect(drawerSource).toContain('handleHandoffPrivacyConfirm');
+    expect(drawerSource).toContain('submitTeacherLeaveRequest');
+    expect(drawerSource).toContain('confirmMatchedWords: confirmWords');
+    expect(drawerSource).toContain("t('m3b.drawer.handoffClassPrivacyHint')");
+    expect(drawerSource).toContain('v-model:visible="handoffPrivacyConfirmVisible"');
   });
 
   it('exposes a multiline textarea with a 3000 default limit and live counter', () => {
@@ -219,6 +291,12 @@ describe('teacher leave handoff i18n', () => {
     expect(i18n.global.t('m3b.drawer.handoffLoadFailed')).toBe(
       '交接信息加载失败，仍可直接提交请假'
     );
+    expect(i18n.global.t('m3b.drawer.handoffClassPrivacyHint')).toContain('家长只读可见');
+    expect(i18n.global.t('m3b.drawer.handoffPrivacyConfirmTitle')).toBe('他生隐私词确认');
+    expect(
+      i18n.global.t('m3b.drawer.handoffPrivacyConfirmDesc', { words: 'Leo' })
+    ).toContain('Leo');
+    expect(i18n.global.t('m3b.drawer.handoffPrivacyConfirmBtn')).toBe('确认无误并提交');
   });
 
   it('defines the handoff copy in English', () => {
@@ -233,5 +311,11 @@ describe('teacher leave handoff i18n', () => {
     expect(i18n.global.t('m3b.drawer.handoffLoadFailed')).toBe(
       'Failed to load handoff info; you can still submit the leave.'
     );
+    expect(i18n.global.t('m3b.drawer.handoffClassPrivacyHint')).toContain('read-only');
+    expect(i18n.global.t('m3b.drawer.handoffPrivacyConfirmTitle')).toBe('Privacy Confirmation');
+    expect(
+      i18n.global.t('m3b.drawer.handoffPrivacyConfirmDesc', { words: 'Leo' })
+    ).toContain('Leo');
+    expect(i18n.global.t('m3b.drawer.handoffPrivacyConfirmBtn')).toBe('Confirm & Submit');
   });
 });

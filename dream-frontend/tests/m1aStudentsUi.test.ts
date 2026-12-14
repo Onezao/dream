@@ -494,17 +494,145 @@ describe('Student Profile Frontend API, Route Guards & Visibility Rules', () => 
       expect(drawerSrc).toContain('v-if="noteExpandable"');
     });
 
-    it('keeps the courseware section read-only with no mutation controls', () => {
+    it('wires editable courseware controls gated by canEditCourseware for admin/monitor/parent on ACTIVE students', () => {
       const sectionStart = drawerSrc.indexOf('drawer-courseware-section');
       const sectionEnd = drawerSrc.indexOf('Optimistic-Locked Student Note');
       expect(sectionStart).toBeGreaterThan(-1);
       expect(sectionEnd).toBeGreaterThan(sectionStart);
       const sectionSrc = drawerSrc.slice(sectionStart, sectionEnd);
-      expect(sectionSrc).not.toContain('配置课件');
-      expect(sectionSrc).not.toContain('更新进度');
-      expect(sectionSrc).not.toContain('createLearningProgress');
-      expect(sectionSrc).not.toContain('updateLearningProgress');
-      expect(sectionSrc).not.toContain('removeLearningProgress');
+
+      expect(drawerSrc).toContain('const canEditCourseware = computed(');
+      expect(drawerSrc).toContain("drawer.value?.profile.status === 'ACTIVE'");
+      expect(drawerSrc).toContain(
+        "props.role === 'admin' || props.role === 'monitor' || props.role === 'parent'"
+      );
+      expect(drawerSrc).toContain("!isArchived.value &&");
+      expect(sectionSrc).toContain('v-if="canEditCourseware"');
+      expect(sectionSrc).toContain('data-testid="drawer-courseware-config-btn"');
+      expect(sectionSrc).toContain(':data-testid="`drawer-courseware-progress-btn-${item.id}`"');
+      expect(sectionSrc).toContain('openProgressSheet(item)');
+      expect(sectionSrc).toContain("t('students.courseware.readOnly')");
+      expect(drawerSrc).toContain('v-if="!canEditCourseware"');
+      expect(drawerSrc).toContain("t('students.courseware.readOnlyHint')");
+      expect(sectionSrc).toContain('isCoursewareDisabled(item)');
+      expect(sectionSrc).toContain('isLevelDisabled(item)');
+      expect(sectionSrc).toContain("t('students.courseware.disabledTag')");
+      expect(sectionSrc).toContain("t('students.courseware.configBtn')");
+      expect(sectionSrc).toContain("t('students.courseware.progressBtn')");
+      expect(drawerSrc).not.toContain('createLearningProgress');
+      expect(drawerSrc).toContain('bindLearningProgress');
+      expect(drawerSrc).toContain('updateLearningProgress');
+      expect(drawerSrc).toContain('removeLearningProgress');
+    });
+
+    it('wires the courseware config sheet with active bindings, 6-limit, optional initial level, refresh and parent remove confirmation', () => {
+      expect(drawerSrc).toContain('configSheetVisible');
+      expect(drawerSrc).toContain("bindLearningProgress('STUDENT', requestedStudentId");
+      expect(drawerSrc).toContain('coursewareId: configCoursewareId.value');
+      expect(drawerSrc).toContain('currentLevelId: configLevelId.value || null');
+      expect(drawerSrc).toContain("processNote: ''");
+      expect(drawerSrc).toContain('sortOrder: activeLearningProgress.value.length');
+      expect(drawerSrc).toContain('boundCoursewareIdSet');
+      expect(drawerSrc).toContain('!boundCoursewareIdSet.value.has(courseware.id)');
+      expect(drawerSrc).toContain('canAddCourseware');
+      expect(drawerSrc).toContain('activeLearningProgress.value.length < 6');
+      expect(drawerSrc).toContain("t('students.courseware.limitHint')");
+      expect(drawerSrc).toContain('listCoursewareLevels(coursewareId, true)');
+      expect(drawerSrc).toContain('configCoursewareSelectOptions');
+      expect(drawerSrc).toContain('configLevelSelectOptions');
+      expect(drawerSrc).toContain('DreamDrawerSelect');
+      expect(drawerSrc).toContain("props.role === 'parent'");
+      expect(drawerSrc).toContain('removeConfirmVisible');
+      expect(drawerSrc).toContain("t('students.courseware.removeConfirmDesc')");
+      expect(drawerSrc).toContain('removeLearningProgress(item.id)');
+      expect(drawerSrc).toContain('configError');
+      expect(drawerSrc).toContain('await loadCoursewareSection(requestedStudentId, generation)');
+    });
+
+    it('wires the progress sheet with 3000-char note, disabled-level fallback, parent level confirmation and stale conflict handling', () => {
+      expect(drawerSrc).toContain('progressSheetVisible');
+      expect(drawerSrc).toContain('updateLearningProgress(item.id');
+      expect(drawerSrc).toContain('currentLevelId: progressLevelId.value || null');
+      expect(drawerSrc).toContain('processNote: progressNoteDraft.value');
+      expect(drawerSrc).toContain('version: item.version');
+      expect(drawerSrc).toContain('buildProgressLevelOptions');
+      expect(drawerSrc).toContain('progressLevelOptions');
+      expect(drawerSrc).toContain("t('students.courseware.noActiveLevelHint')");
+      expect(drawerSrc).toContain('listCoursewareLevels(item.coursewareId, true)');
+      expect(drawerSrc).toContain(':maxlength="3000"');
+      expect(drawerSrc).toContain('show-count');
+      expect(drawerSrc).toContain('progressNoteDraft.value.length > 3000');
+      expect(drawerSrc).toContain('progressNoteEnglishHint');
+      expect(drawerSrc).toContain('levelConfirmVisible');
+      expect(drawerSrc).toContain('const levelChanged = nextLevelId !== (item.currentLevelId ?? null)');
+      expect(drawerSrc).toContain("props.role === 'parent' && levelChanged");
+      expect(drawerSrc).toContain('levelChangeConfirmDesc');
+      expect(drawerSrc).toContain("extractApiErrorCode(err) === 'STALE_DATA_CONFLICT'");
+      expect(drawerSrc).toContain("t('errors.STALE_DATA_CONFLICT')");
+      expect(drawerSrc).toContain('formatRelativeTime');
+      expect(drawerSrc).toContain('progressLastUpdatedText');
+      expect(drawerSrc).toContain('primaryTeacherProfileId');
+      expect(drawerSrc).toContain('isStale180d');
+      expect(drawerSrc).toContain('loadCoursewareSection(requestedStudentId, generation)');
+      expect(drawerSrc).toContain('role.trim().toLowerCase()');
+    });
+
+    it('defines Phase 4 courseware edit, confirmation, disabled-tag and progress-hint labels in both locales', () => {
+      setLocale('zh-CN');
+      expect(i18n.global.t('students.courseware.configBtn')).toBe('配置课件');
+      expect(i18n.global.t('students.courseware.progressBtn')).toBe('更新进度');
+      expect(i18n.global.t('students.courseware.addBtn')).toBe('+ 添加在学课件');
+      expect(i18n.global.t('students.courseware.limitHint')).toContain('6');
+      expect(i18n.global.t('students.courseware.disabledTag')).toBe('[已停用]');
+      expect(i18n.global.t('students.courseware.removeConfirmDesc')).toBe(
+        '移除后将同步通知负责授课的老师与班长，确认移除吗？'
+      );
+      expect(
+        i18n.global.t('students.courseware.levelChangeConfirmDesc', {
+          courseware: '自然拼读',
+          newLevel: 'Stage 2',
+        })
+      ).toBe('修改级别将同步通知授课老师按新级别备课，确认将《自然拼读》调整为《Stage 2》吗？');
+      expect(i18n.global.t('students.courseware.noActiveLevelHint')).toBe('暂无可用新级别可切');
+      expect(i18n.global.t('students.courseware.progressNoteEnglishHint')).toBe(
+        '请尽量填写英文，便于老师看懂'
+      );
+      expect(i18n.global.t('students.courseware.progressNoteFieldLabel')).toContain('3000');
+      expect(i18n.global.t('students.courseware.staleWarning')).toContain('180');
+      expect(i18n.global.t('students.courseware.roleLabels.parent')).toBe('家长');
+      expect(
+        i18n.global.t('students.courseware.primaryTeacherUpdatedAt', { time: '5 分钟前' })
+      ).toBe('最近老师更新：5 分钟前');
+      expect(i18n.global.t('students.courseware.primaryTeacherRecorded')).toBe(
+        '已有授课老师更新记录'
+      );
+
+      setLocale('en-US');
+      expect(i18n.global.t('students.courseware.configBtn')).toBe('Configure Courseware');
+      expect(i18n.global.t('students.courseware.progressBtn')).toBe('Update Progress');
+      expect(i18n.global.t('students.courseware.addBtn')).toBe('+ Add Courseware');
+      expect(i18n.global.t('students.courseware.limitHint')).toContain('6');
+      expect(i18n.global.t('students.courseware.disabledTag')).toBe('[Disabled]');
+      expect(i18n.global.t('students.courseware.removeConfirmDesc')).toBeTruthy();
+      const enLevelChangeDesc = i18n.global.t('students.courseware.levelChangeConfirmDesc', {
+        courseware: 'Phonics',
+        newLevel: 'Stage 2',
+      });
+      expect(enLevelChangeDesc).toContain('Phonics');
+      expect(enLevelChangeDesc).toContain('Stage 2');
+      expect(enLevelChangeDesc).not.toContain('《');
+      expect(i18n.global.t('students.courseware.noActiveLevelHint')).toBeTruthy();
+      expect(i18n.global.t('students.courseware.progressNoteEnglishHint')).toBeTruthy();
+      expect(i18n.global.t('students.courseware.progressNoteFieldLabel')).toContain('3000');
+      expect(i18n.global.t('students.courseware.staleWarning')).toContain('180');
+      expect(i18n.global.t('students.courseware.roleLabels.parent')).toBe('Parent');
+      expect(
+        i18n.global.t('students.courseware.primaryTeacherUpdatedAt', { time: '5m ago' })
+      ).toBe('Last teacher update: 5m ago');
+      expect(i18n.global.t('students.courseware.primaryTeacherRecorded')).toBe(
+        'Teacher update recorded'
+      );
+      setLocale('zh-CN');
     });
 
     it('defines zh-CN and en-US note and courseware labels', () => {

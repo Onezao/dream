@@ -5138,6 +5138,17 @@ describe('Step 1 M3A-1 & M3A-5 CalendarGridService DTO enrichment & projection',
       coursewareTitle: 'Phonics L1',
       coursewareUrl: 'cw/phonics.png',
       processNote: 'Unit 3 done',
+      coursewares: [
+        {
+          coursewareId: 'cw_1',
+          title: 'Phonics L1',
+          coverKey: 'cw/phonics.png',
+          levelId: null,
+          levelNameEn: null,
+          sampleImageKeys: [],
+          processNote: 'Unit 3 done',
+        },
+      ],
       studentNote: 'Keep calm',
       teacherClassinQrKey: 'qr_classin_cover',
     });
@@ -5150,6 +5161,7 @@ describe('Step 1 M3A-1 & M3A-5 CalendarGridService DTO enrichment & projection',
     expect(crossGrp.processNote).toBeNull();
     expect(crossGrp.coursewareTitle).toBeNull();
     expect(crossGrp.coursewareUrl).toBeNull();
+    expect(crossGrp.coursewares).toEqual([]);
 
     // Parent view: monitor QR locks to originalTeacherId (mon_orig), not currentTeacherId (mon_cover)
     const parentGrid = await service.getTeacherWeekGrid(
@@ -5161,6 +5173,419 @@ describe('Step 1 M3A-1 & M3A-5 CalendarGridService DTO enrichment & projection',
     expect(parentOwnCell.monitorWechatQrKey).toBe('qr_orig_mon');
     expect(parentOwnCell.studentEnglishName).toBe('Leo');
     expect(parentOwnCell.monitorDisplayName).toBeNull();
+  });
+
+  it('returns ordered multi-courseware lists with levels, sample keys, notes, and legacy primary fields for teacher cells', async () => {
+    const timeslotMapper = {
+      findTeacherLessonsInRange: jest.fn().mockResolvedValue([
+        makeTimeslot({
+          id: 'ts_multi_1v1',
+          slotKind: 'ONE_ON_ONE',
+          scheduleKind: 'FIXED',
+          status: 'SCHEDULED',
+          lessonDate: '2026-11-30',
+          slotStartAt: '09:00',
+          slotEndAt: '09:30',
+          lessonStartAt: new Date('2026-11-30T01:00:00.000Z'),
+          originalTeacherId: 'tch_1',
+          currentTeacherId: 'tch_1',
+          studentProfileId: 'stu_multi',
+          actualStudentProfileId: 'stu_multi',
+        }),
+        makeTimeslot({
+          id: 'ts_multi_group',
+          slotKind: 'GROUP',
+          scheduleKind: 'FIXED',
+          status: 'SCHEDULED',
+          lessonDate: '2026-11-30',
+          slotStartAt: '18:00',
+          slotEndAt: '19:00',
+          lessonStartAt: new Date('2026-11-30T10:00:00.000Z'),
+          originalTeacherId: 'tch_1',
+          currentTeacherId: 'tch_1',
+          classId: 'cls_own',
+        }),
+      ]),
+    };
+    const learningProgressMapper = {
+      listActiveByTarget: jest.fn(async (targetType: string, targetId: string) => {
+        if (targetType === 'STUDENT' && targetId === 'stu_multi') {
+          return [
+            { coursewareId: 'cw_a', currentLevelId: 'lvl_a', processNote: 'First note' },
+            { coursewareId: 'cw_b', currentLevelId: null, processNote: 'Second note' },
+            { coursewareId: 'cw_c', currentLevelId: 'lvl_missing', processNote: '' },
+          ];
+        }
+        if (targetType === 'CLASS' && targetId === 'cls_own') {
+          return [{ coursewareId: 'cw_b', currentLevelId: 'lvl_b', processNote: 'Class note' }];
+        }
+        return [];
+      }),
+    };
+    const coursewareMapper = {
+      findById: jest.fn(async (id: string) => {
+        if (id === 'cw_a') {
+          return { id: 'cw_a', nameEn: 'Algebra A', nameZh: '代数A', coverKey: 'cw/a.png' };
+        }
+        if (id === 'cw_b') {
+          return { id: 'cw_b', nameEn: '', nameZh: '几何B', coverKey: null };
+        }
+        if (id === 'cw_c') {
+          return { id: 'cw_c', nameEn: 'English C', nameZh: '英语C', coverKey: 'cw/c.png' };
+        }
+        return null;
+      }),
+    };
+    const coursewareLevelMapper = {
+      findById: jest.fn(async (id: string) => {
+        if (id === 'lvl_a') {
+          return { id: 'lvl_a', nameEn: 'Level A1', sampleImageKeys: ['s1', 's2', 's3'] };
+        }
+        if (id === 'lvl_b') {
+          return { id: 'lvl_b', nameEn: 'Level B1', sampleImageKeys: ['b1'] };
+        }
+        return null;
+      }),
+    };
+    const service = new CalendarGridService({
+      timeslotMapper: timeslotMapper as never,
+      occupancyMapper: { findByTeacherInRange: jest.fn().mockResolvedValue([]) } as never,
+      slotOverrideMapper: { findByTeacherInRange: jest.fn().mockResolvedValue([]) } as never,
+      classMapper: {
+        findById: jest.fn().mockResolvedValue({
+          id: 'cls_own',
+          shortName: 'Own',
+          monitorProfileId: 'mon_own',
+        }),
+      } as never,
+      monitorProfileMapper: {
+        findById: jest.fn().mockResolvedValue({ id: 'mon_own', displayName: 'Owner' }),
+      } as never,
+      teacherProfileMapper: {
+        findAllWithDetails: jest.fn().mockResolvedValue([]),
+        findById: jest.fn().mockResolvedValue(null),
+      } as never,
+      studentProfileMapper: {
+        findByIds: jest.fn().mockResolvedValue(new Map()),
+      } as never,
+      learningProgressMapper: learningProgressMapper as never,
+      coursewareMapper: coursewareMapper as never,
+      coursewareLevelMapper: coursewareLevelMapper as never,
+      now: fixedNow,
+    });
+
+    const grid = await service.getTeacherWeekGrid(
+      { teacherId: 'tch_1', cycleOffset: 0, weekIndex: 4, anchorDate: '2026-11-09' },
+      { accountId: 'acc_admin', role: 'ADMIN' }
+    );
+
+    const studentCell = grid.days[0].cells['09:00'];
+    expect(studentCell.coursewares).toEqual([
+      {
+        coursewareId: 'cw_a',
+        title: 'Algebra A',
+        coverKey: 'cw/a.png',
+        levelId: 'lvl_a',
+        levelNameEn: 'Level A1',
+        sampleImageKeys: ['s1', 's2', 's3'],
+        processNote: 'First note',
+      },
+      {
+        coursewareId: 'cw_b',
+        title: '几何B',
+        coverKey: null,
+        levelId: null,
+        levelNameEn: null,
+        sampleImageKeys: [],
+        processNote: 'Second note',
+      },
+      {
+        coursewareId: 'cw_c',
+        title: 'English C',
+        coverKey: 'cw/c.png',
+        levelId: 'lvl_missing',
+        levelNameEn: null,
+        sampleImageKeys: [],
+        processNote: '',
+      },
+    ]);
+    // Legacy primary fields derive from the first binding
+    expect(studentCell.coursewareTitle).toBe('Algebra A');
+    expect(studentCell.coursewareUrl).toBe('cw/a.png');
+    expect(studentCell.processNote).toBe('First note');
+
+    const groupCell = grid.days[0].cells['18:00'];
+    expect(groupCell.coursewares).toEqual([
+      {
+        coursewareId: 'cw_b',
+        title: '几何B',
+        coverKey: null,
+        levelId: 'lvl_b',
+        levelNameEn: 'Level B1',
+        sampleImageKeys: ['b1'],
+        processNote: 'Class note',
+      },
+    ]);
+    expect(groupCell.coursewareTitle).toBe('几何B');
+    expect(groupCell.coursewareUrl).toBeNull();
+    expect(groupCell.processNote).toBe('Class note');
+
+    expect(learningProgressMapper.listActiveByTarget).toHaveBeenCalledWith(
+      'STUDENT',
+      'stu_multi'
+    );
+    expect(learningProgressMapper.listActiveByTarget).toHaveBeenCalledWith('CLASS', 'cls_own');
+    // Unique courseware IDs and level IDs are each fetched once across students/classes
+    expect(coursewareMapper.findById).toHaveBeenCalledTimes(3);
+    expect(coursewareLevelMapper.findById).toHaveBeenCalledTimes(3);
+  });
+
+  it('populates coursewares on student grid 1v1 and group cells and returns empty lists when no material exists', async () => {
+    const timeslotMapper = {
+      findStudent1v1LessonsInRange: jest.fn().mockResolvedValue([
+        makeTimeslot({
+          id: 'ts_stu_1v1',
+          slotKind: 'ONE_ON_ONE',
+          scheduleKind: 'TEMP',
+          status: 'SCHEDULED',
+          lessonDate: '2026-11-30',
+          slotStartAt: '09:00',
+          slotEndAt: '09:30',
+          lessonStartAt: new Date('2026-11-30T01:00:00.000Z'),
+          originalTeacherId: 'tch_1',
+          currentTeacherId: 'tch_1',
+          studentProfileId: 'stu_1',
+          actualStudentProfileId: 'stu_1',
+        }),
+      ]),
+      findGroupLessonsByClassIdsInRange: jest.fn().mockResolvedValue([
+        makeTimeslot({
+          id: 'ts_stu_group',
+          slotKind: 'GROUP',
+          scheduleKind: 'FIXED',
+          status: 'SCHEDULED',
+          lessonDate: '2026-12-02',
+          slotStartAt: '18:00',
+          slotEndAt: '19:00',
+          lessonStartAt: new Date('2026-12-02T10:00:00.000Z'),
+          originalTeacherId: 'tch_1',
+          currentTeacherId: 'tch_1',
+          classId: 'cls_1',
+        }),
+      ]),
+    };
+    const classStudentMapper = {
+      listStudentGroupMemberships: jest.fn().mockResolvedValue([
+        { classId: 'cls_1', status: 'ACTIVE', boundAt: null, unboundAt: null },
+      ]),
+    };
+    const learningProgressMapper = {
+      listActiveByTarget: jest.fn(async (targetType: string, targetId: string) => {
+        if (targetType === 'STUDENT' && targetId === 'stu_1') {
+          return [
+            { coursewareId: 'cw_stu', currentLevelId: 'lvl_stu', processNote: 'Student note' },
+          ];
+        }
+        if (targetType === 'CLASS' && targetId === 'cls_1') {
+          return [{ coursewareId: 'cw_cls', currentLevelId: 'lvl_cls', processNote: 'Class note' }];
+        }
+        return [];
+      }),
+    };
+    const coursewareMapper = {
+      findById: jest.fn(async (id: string) =>
+        id === 'cw_stu'
+          ? { id, nameEn: 'Student CW', nameZh: '', coverKey: 'cw/stu.png' }
+          : { id, nameEn: 'Class CW', nameZh: '', coverKey: 'cw/cls.png' }
+      ),
+    };
+    const coursewareLevelMapper = {
+      findById: jest.fn(async (id: string) =>
+        id === 'lvl_stu'
+          ? { id, nameEn: 'Stu Level', sampleImageKeys: ['st1'] }
+          : { id, nameEn: 'Cls Level', sampleImageKeys: ['cl1', 'cl2'] }
+      ),
+    };
+    const service = new CalendarGridService({
+      timeslotMapper: timeslotMapper as never,
+      occupancyMapper: { findHoldsByStudentInRange: jest.fn().mockResolvedValue([]) } as never,
+      classStudentMapper: classStudentMapper as never,
+      classMapper: {
+        findById: jest.fn().mockResolvedValue({
+          id: 'cls_1',
+          shortName: 'G1',
+          monitorProfileId: 'mon_1',
+        }),
+      } as never,
+      monitorProfileMapper: {
+        findById: jest.fn().mockResolvedValue({ id: 'mon_1', displayName: 'Mon' }),
+      } as never,
+      teacherProfileMapper: {
+        findAllWithDetails: jest.fn().mockResolvedValue([]),
+        findById: jest.fn().mockResolvedValue(null),
+      } as never,
+      studentProfileMapper: {
+        findByIds: jest.fn().mockResolvedValue(
+          new Map([['stu_1', { id: 'stu_1', englishName: 'Mia', studentNote: null }]])
+        ),
+      } as never,
+      learningProgressMapper: learningProgressMapper as never,
+      coursewareMapper: coursewareMapper as never,
+      coursewareLevelMapper: coursewareLevelMapper as never,
+      now: fixedNow,
+    });
+
+    const grid = await service.getStudentWeekGrid(
+      { studentProfileId: 'stu_1', cycleOffset: 0, weekIndex: 4, anchorDate: '2026-11-09' },
+      { accountId: 'acc_admin', role: 'ADMIN' }
+    );
+
+    const oneOnOneCell = grid.days[0].cells['09:00'];
+    expect(oneOnOneCell.coursewares).toEqual([
+      {
+        coursewareId: 'cw_stu',
+        title: 'Student CW',
+        coverKey: 'cw/stu.png',
+        levelId: 'lvl_stu',
+        levelNameEn: 'Stu Level',
+        sampleImageKeys: ['st1'],
+        processNote: 'Student note',
+      },
+    ]);
+    expect(oneOnOneCell.coursewareTitle).toBe('Student CW');
+    expect(oneOnOneCell.processNote).toBe('Student note');
+
+    const groupCell = grid.days[2].cells['18:00'];
+    expect(groupCell.coursewares).toEqual([
+      {
+        coursewareId: 'cw_cls',
+        title: 'Class CW',
+        coverKey: 'cw/cls.png',
+        levelId: 'lvl_cls',
+        levelNameEn: 'Cls Level',
+        sampleImageKeys: ['cl1', 'cl2'],
+        processNote: 'Class note',
+      },
+    ]);
+    expect(groupCell.coursewareTitle).toBe('Class CW');
+    expect(groupCell.processNote).toBe('Class note');
+
+    // Empty material => empty coursewares list and null legacy fields
+    const emptyService = new CalendarGridService({
+      timeslotMapper: timeslotMapper as never,
+      occupancyMapper: { findHoldsByStudentInRange: jest.fn().mockResolvedValue([]) } as never,
+      classStudentMapper: {
+        listStudentGroupMemberships: jest.fn().mockResolvedValue([]),
+      } as never,
+      classMapper: { findById: jest.fn().mockResolvedValue(null) } as never,
+      teacherProfileMapper: {
+        findAllWithDetails: jest.fn().mockResolvedValue([]),
+        findById: jest.fn().mockResolvedValue(null),
+      } as never,
+      studentProfileMapper: {
+        findByIds: jest.fn().mockResolvedValue(
+          new Map([['stu_1', { id: 'stu_1', englishName: 'Mia', studentNote: null }]])
+        ),
+      } as never,
+      learningProgressMapper: {
+        listActiveByTarget: jest.fn().mockResolvedValue([]),
+      } as never,
+      coursewareMapper: { findById: jest.fn() } as never,
+      coursewareLevelMapper: { findById: jest.fn() } as never,
+      now: fixedNow,
+    });
+    const emptyGrid = await emptyService.getStudentWeekGrid(
+      { studentProfileId: 'stu_1', cycleOffset: 0, weekIndex: 4, anchorDate: '2026-11-09' },
+      { accountId: 'acc_admin', role: 'ADMIN' }
+    );
+    const emptyCell = emptyGrid.days[0].cells['09:00'];
+    expect(emptyCell.coursewares).toEqual([]);
+    expect(emptyCell.coursewareTitle).toBeNull();
+    expect(emptyCell.coursewareUrl).toBeNull();
+    expect(emptyCell.processNote).toBeNull();
+  });
+
+  it('populates group class week grid lesson cells with class coursewares', async () => {
+    const classMapper = {
+      findById: jest.fn().mockResolvedValue({
+        id: 'cls_1',
+        name: 'Alpha Group',
+        shortName: 'ALP',
+        monitorProfileId: 'mon_1',
+        teacherProfileId: null,
+        status: 'ACTIVE',
+      }),
+    };
+    const timeslotMapper = {
+      findGroupLessonsByClassIdsInRange: jest.fn().mockResolvedValue([
+        makeTimeslot({
+          id: 'ts_group_grid',
+          slotKind: 'GROUP',
+          scheduleKind: 'FIXED',
+          status: 'SCHEDULED',
+          lessonDate: '2026-11-30',
+          slotStartAt: '10:00',
+          slotEndAt: '11:00',
+          lessonStartAt: new Date('2026-11-30T02:00:00.000Z'),
+          originalTeacherId: 'tch_1',
+          currentTeacherId: 'tch_1',
+          classId: 'cls_1',
+        }),
+      ]),
+      countUnscheduledByClasses: jest.fn().mockResolvedValue(new Map([['cls_1', 0]])),
+    };
+    const service = new CalendarGridService({
+      classMapper: classMapper as never,
+      timeslotMapper: timeslotMapper as never,
+      occupancyMapper: {
+        findHoldsByClassIdsInRange: jest.fn().mockResolvedValue([]),
+      } as never,
+      slotOverrideMapper: { findByTeacherInRange: jest.fn().mockResolvedValue([]) } as never,
+      teacherProfileMapper: {
+        findByIds: jest.fn().mockResolvedValue([]),
+        findById: jest.fn().mockResolvedValue(null),
+      } as never,
+      learningProgressMapper: {
+        listActiveByTarget: jest.fn().mockResolvedValue([
+          { coursewareId: 'cw_grp', currentLevelId: 'lvl_grp', processNote: 'Group note' },
+        ]),
+      } as never,
+      coursewareMapper: {
+        findById: jest
+          .fn()
+          .mockResolvedValue({ id: 'cw_grp', nameEn: 'Group CW', nameZh: '', coverKey: 'cw/g.png' }),
+      } as never,
+      coursewareLevelMapper: {
+        findById: jest.fn().mockResolvedValue({
+          id: 'lvl_grp',
+          nameEn: 'Group Level',
+          sampleImageKeys: ['g1', 'g2'],
+        }),
+      } as never,
+      now: fixedNow,
+    });
+
+    const grid = await service.getGroupClassWeekGrid(
+      { classId: 'cls_1', anchorDate: '2026-11-30' },
+      { accountId: 'acc_mon', role: 'MONITOR', monitorProfileId: 'mon_1' }
+    );
+
+    const cell = grid.days[0].cells['10:00'];
+    expect(cell.color).toBe('TEAL_GROUP');
+    expect(cell.coursewares).toEqual([
+      {
+        coursewareId: 'cw_grp',
+        title: 'Group CW',
+        coverKey: 'cw/g.png',
+        levelId: 'lvl_grp',
+        levelNameEn: 'Group Level',
+        sampleImageKeys: ['g1', 'g2'],
+        processNote: 'Group note',
+      },
+    ]);
+    expect(cell.coursewareTitle).toBe('Group CW');
+    expect(cell.coursewareUrl).toBe('cw/g.png');
+    expect(cell.processNote).toBe('Group note');
   });
 
   it('truncates student group lessons before bound_at, marks CLASS_ARCHIVED_READONLY, and locks parent QR to originalTeacherId', async () => {

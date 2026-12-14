@@ -290,6 +290,34 @@ export class ClassStudentMapper extends BaseMapper<ClassStudentRow> {
   }
 
   /**
+   * Checks whether a class has a readable member (ACTIVE or archived read-only) whose parent
+   * account is the given account. Archived members retain read-only history access.
+   */
+  async hasReadableMemberForParentAccount(
+    classId: string,
+    parentAccountId: string,
+    client?: PoolClient
+  ): Promise<boolean> {
+    const sql = `
+      SELECT 1
+      FROM ${this.fullTableName} cs
+      JOIN dream.student_profiles sp ON sp.id = cs.student_profile_id
+      WHERE cs.class_id = $1
+        AND cs.status IN ('ACTIVE', 'CLASS_ARCHIVED_READONLY')
+        AND sp.account_id = $2
+        AND sp.deleted_at IS NULL
+      LIMIT 1;
+    `;
+
+    const row = await this.executeQuerySingle<QueryResultRow>(
+      sql,
+      [classId, parentAccountId],
+      client
+    );
+    return Boolean(row);
+  }
+
+  /**
    * Checks whether a student is an ACTIVE member of a non-deleted ACTIVE group class
    * whose owning monitor profile is the given monitor.
    */

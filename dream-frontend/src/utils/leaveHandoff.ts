@@ -24,6 +24,7 @@ export interface HandoffDraft {
   targetKey: string;
   processNote: string;
   studentNote: string;
+  confirmMatchedWords?: string[];
 }
 
 export interface HandoffDraftContent {
@@ -57,9 +58,20 @@ export function upsertHandoffDraft(
 }
 
 /**
+ * Merges already-confirmed words with newly matched privacy words without duplicates.
+ */
+export function mergeConfirmMatchedWords(
+  alreadyConfirmed: string[],
+  newlyMatched: string[]
+): string[] {
+  return Array.from(new Set([...alreadyConfirmed, ...newlyMatched]));
+}
+
+/**
  * Converts local drafts into API handoff items:
  * - trims every note and drops empty notes;
  * - drops student notes for CLASS targets;
+ * - attaches confirmed privacy words to CLASS targets when provided;
  * - drops drafts with no meaningful content.
  */
 export function buildHandoffNotePayload(drafts: HandoffDraft[]): HandoffNoteItem[] {
@@ -82,6 +94,14 @@ export function buildHandoffNotePayload(drafts: HandoffDraft[]): HandoffNoteItem
     }
     if (studentNote) {
       item.studentNote = studentNote;
+    }
+    if (draft.targetType === 'CLASS') {
+      const confirmMatchedWords = (draft.confirmMatchedWords ?? []).filter(
+        (word) => word.trim().length > 0
+      );
+      if (confirmMatchedWords.length > 0) {
+        item.confirmMatchedWords = confirmMatchedWords;
+      }
     }
     items.push(item);
   }

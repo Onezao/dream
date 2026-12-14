@@ -35,7 +35,8 @@ export interface LearningProgressAuthAdapterDeps {
  *   monitor of an active class the student belongs to. Teachers never manage bindings.
  * - STUDENT update: manage permission, or a teacher holding an uncompleted SCHEDULED 1v1
  *   lesson for the student / teaching the student's active group class.
- * - CLASS read: admin, the owning monitor, the primary teacher, or the parent of an ACTIVE
+ * - CLASS read: admin, the owning monitor, the primary teacher, a scheduled or former
+ *   substitute teacher who taught the class, or the parent of an ACTIVE/archived-read-only
  *   class member.
  * - CLASS manage: admin, the owning monitor only while the monitor profile is ACTIVE
  *   (HANDOVER_FROZEN/RESIGNED denied). Teachers never manage bindings.
@@ -142,10 +143,20 @@ export class LearningProgressAuthAdapter implements LearningProgressAuthPort {
 
     if (actor.role === 'monitor') {
       const monitor = await this.resolveMonitorProfile(actor, client);
-      if (!monitor) {
+      if (!monitor || monitor.status === 'RESIGNED') {
         return false;
       }
       if (student.trialOwnerMonitorId === monitor.id) {
+        return true;
+      }
+      if (
+        await this.studentProfileMapper.hasMonitorDynamicAccess(
+          monitor.id,
+          monitor.accountId ?? actor.accountId,
+          studentProfileId,
+          client
+        )
+      ) {
         return true;
       }
       if (
@@ -220,17 +231,26 @@ export class LearningProgressAuthAdapter implements LearningProgressAuthPort {
       // may read the class progress they are expected to update.
       const hasScheduledLesson =
         (await this.timeslotMapper.countScheduledByClass(classId, client)) > 0;
-      if (!hasScheduledLesson) {
-        return false;
+      if (
+        hasScheduledLesson &&
+        (await this.timeslotMapper.hasScheduledClassForTeacher(
+          classId,
+          teacherProfileId,
+          client
+        ))
+      ) {
+        return true;
       }
-      return this.timeslotMapper.hasScheduledClassForTeacher(
+      // Former substitute/cover teachers who actually taught a class retain read-only
+      // history access after the class is archived or dissolved.
+      return this.timeslotMapper.hasTeacherTaughtInClass(
         classId,
         teacherProfileId,
         client
       );
     }
 
-    return this.classStudentMapper.hasActiveMemberForParentAccount(
+    return this.classStudentMapper.hasReadableMemberForParentAccount(
       classId,
       actor.accountId,
       client
@@ -256,10 +276,20 @@ export class LearningProgressAuthAdapter implements LearningProgressAuthPort {
         return false;
       }
       const monitor = await this.resolveMonitorProfile(actor, client);
-      if (!monitor) {
+      if (!monitor || monitor.status === 'RESIGNED') {
         return false;
       }
       if (student.trialOwnerMonitorId === monitor.id) {
+        return true;
+      }
+      if (
+        await this.studentProfileMapper.hasMonitorDynamicAccess(
+          monitor.id,
+          monitor.accountId ?? actor.accountId,
+          studentProfileId,
+          client
+        )
+      ) {
         return true;
       }
       return this.classStudentMapper.hasActiveMembershipUnderMonitor(

@@ -32,6 +32,7 @@ function makeMappers() {
   const studentProfileMapper = {
     findById: jest.fn(),
     isOwnedByAccount: jest.fn(),
+    hasMonitorDynamicAccess: jest.fn(),
   } as unknown as jest.Mocked<StudentProfileMapper>;
 
   const classMapper = {
@@ -43,6 +44,7 @@ function makeMappers() {
     hasActiveMembershipUnderTeacher: jest.fn(),
     hasActiveMembershipInScheduledClassForTeacher: jest.fn(),
     hasActiveMemberForParentAccount: jest.fn(),
+    hasReadableMemberForParentAccount: jest.fn(),
   } as unknown as jest.Mocked<ClassStudentMapper>;
 
   const timeslotMapper = {
@@ -51,18 +53,22 @@ function makeMappers() {
     hasScheduledOneOnOneForTeacher: jest.fn(),
     countScheduledByClass: jest.fn(),
     hasScheduledClassForTeacher: jest.fn(),
+    hasTeacherTaughtInClass: jest.fn(),
   } as unknown as jest.Mocked<TimeslotMapper>;
 
   for (const fn of [
     studentProfileMapper.isOwnedByAccount,
+    studentProfileMapper.hasMonitorDynamicAccess,
     classStudentMapper.hasActiveMembershipUnderMonitor,
     classStudentMapper.hasActiveMembershipUnderTeacher,
     classStudentMapper.hasActiveMembershipInScheduledClassForTeacher,
     classStudentMapper.hasActiveMemberForParentAccount,
+    classStudentMapper.hasReadableMemberForParentAccount,
     timeslotMapper.hasNonCancelledLessonUnderMonitor,
     timeslotMapper.hasActiveStudentAccessForTeacher,
     timeslotMapper.hasScheduledOneOnOneForTeacher,
     timeslotMapper.hasScheduledClassForTeacher,
+    timeslotMapper.hasTeacherTaughtInClass,
   ]) {
     fn.mockResolvedValue(false);
   }
@@ -179,6 +185,37 @@ describe('LearningProgressAuthAdapter', () => {
       expect(mocks.timeslotMapper.hasNonCancelledLessonUnderMonitor).not.toHaveBeenCalled();
     });
 
+    it('allows a monitor with dynamic access to read', async () => {
+      mocks.studentProfileMapper.findById.mockResolvedValueOnce(makeStudent());
+      mocks.studentProfileMapper.hasMonitorDynamicAccess.mockResolvedValueOnce(true);
+
+      await expect(
+        mocks.adapter.assertCanReadProgress(monitor, 'STUDENT', 'stu000000001', client)
+      ).resolves.toBe(true);
+      expect(mocks.studentProfileMapper.hasMonitorDynamicAccess).toHaveBeenCalledWith(
+        'mp0000000001',
+        'accMonitor01',
+        'stu000000001',
+        client
+      );
+      expect(mocks.timeslotMapper.hasNonCancelledLessonUnderMonitor).not.toHaveBeenCalled();
+    });
+
+    it('denies a RESIGNED monitor even when trial owner or dynamic access would match', async () => {
+      mocks.studentProfileMapper.findById.mockResolvedValueOnce(
+        makeStudent({ trialOwnerMonitorId: 'mp0000000001' })
+      );
+      mocks.monitorProfileMapper.findById.mockResolvedValueOnce(
+        makeMonitor({ status: 'RESIGNED' })
+      );
+      mocks.studentProfileMapper.hasMonitorDynamicAccess.mockResolvedValue(true);
+
+      await expect(
+        mocks.adapter.assertCanReadProgress(monitor, 'STUDENT', 'stu000000001', client)
+      ).resolves.toBe(false);
+      expect(mocks.studentProfileMapper.hasMonitorDynamicAccess).not.toHaveBeenCalled();
+    });
+
     it('allows a teacher with a matching non-cancelled lesson and denies other teachers', async () => {
       mocks.studentProfileMapper.findById.mockResolvedValue(makeStudent());
       mocks.timeslotMapper.hasActiveStudentAccessForTeacher.mockResolvedValueOnce(true);
@@ -228,6 +265,56 @@ describe('LearningProgressAuthAdapter', () => {
       await expect(
         mocks.adapter.assertCanManageBindings(teacher, 'STUDENT', 'stu000000001', client)
       ).resolves.toBe(false);
+    });
+
+    it('allows a non-resigned monitor to manage bindings via dynamic access', async () => {
+      mocks.studentProfileMapper.findById.mockResolvedValueOnce(makeStudent());
+      mocks.studentProfileMapper.hasMonitorDynamicAccess.mockResolvedValueOnce(true);
+
+      await expect(
+        mocks.adapter.assertCanManageBindings(monitor, 'STUDENT', 'stu000000001', client)
+      ).resolves.toBe(true);
+      expect(mocks.studentProfileMapper.hasMonitorDynamicAccess).toHaveBeenCalledWith(
+        'mp0000000001',
+        'accMonitor01',
+        'stu000000001',
+        client
+      );
+      expect(mocks.classStudentMapper.hasActiveMembershipUnderMonitor).not.toHaveBeenCalled();
+    });
+
+    it('allows a monitor to manage bindings via existing class membership', async () => {
+      mocks.studentProfileMapper.findById.mockResolvedValueOnce(makeStudent());
+      mocks.classStudentMapper.hasActiveMembershipUnderMonitor.mockResolvedValueOnce(true);
+
+      await expect(
+        mocks.adapter.assertCanManageBindings(monitor, 'STUDENT', 'stu000000001', client)
+      ).resolves.toBe(true);
+    });
+
+    it('denies a RESIGNED monitor manage bindings even with dynamic access', async () => {
+      mocks.studentProfileMapper.findById.mockResolvedValueOnce(makeStudent());
+      mocks.monitorProfileMapper.findById.mockResolvedValueOnce(
+        makeMonitor({ status: 'RESIGNED' })
+      );
+      mocks.studentProfileMapper.hasMonitorDynamicAccess.mockResolvedValue(true);
+
+      await expect(
+        mocks.adapter.assertCanManageBindings(monitor, 'STUDENT', 'stu000000001', client)
+      ).resolves.toBe(false);
+      expect(mocks.studentProfileMapper.hasMonitorDynamicAccess).not.toHaveBeenCalled();
+    });
+
+    it('denies monitor manage bindings for a non-ACTIVE student even with dynamic access', async () => {
+      mocks.studentProfileMapper.findById.mockResolvedValueOnce(
+        makeStudent({ status: 'ARCHIVED' })
+      );
+      mocks.studentProfileMapper.hasMonitorDynamicAccess.mockResolvedValue(true);
+
+      await expect(
+        mocks.adapter.assertCanManageBindings(monitor, 'STUDENT', 'stu000000001', client)
+      ).resolves.toBe(false);
+      expect(mocks.studentProfileMapper.hasMonitorDynamicAccess).not.toHaveBeenCalled();
     });
 
     it('allows a teacher with a SCHEDULED 1v1 lesson to update progress', async () => {
@@ -347,11 +434,68 @@ describe('LearningProgressAuthAdapter', () => {
 
     it('allows the parent of an ACTIVE class member', async () => {
       mocks.classMapper.findById.mockResolvedValueOnce(makeClass());
-      mocks.classStudentMapper.hasActiveMemberForParentAccount.mockResolvedValueOnce(true);
+      mocks.classStudentMapper.hasReadableMemberForParentAccount.mockResolvedValueOnce(true);
 
       await expect(
         mocks.adapter.assertCanReadProgress(parent, 'CLASS', 'cls000000001', client)
       ).resolves.toBe(true);
+      expect(
+        mocks.classStudentMapper.hasReadableMemberForParentAccount
+      ).toHaveBeenCalledWith('cls000000001', 'accParent001', client);
+    });
+
+    it('allows the parent of an archived class member (read-only history)', async () => {
+      mocks.classMapper.findById.mockResolvedValueOnce(makeClass({ status: 'ARCHIVED' }));
+      mocks.classStudentMapper.hasReadableMemberForParentAccount.mockResolvedValueOnce(true);
+
+      await expect(
+        mocks.adapter.assertCanReadProgress(parent, 'CLASS', 'cls000000001', client)
+      ).resolves.toBe(true);
+      expect(mocks.classStudentMapper.hasActiveMemberForParentAccount).not.toHaveBeenCalled();
+    });
+
+    it('denies a parent without a readable class membership', async () => {
+      mocks.classMapper.findById.mockResolvedValueOnce(makeClass());
+      mocks.classStudentMapper.hasReadableMemberForParentAccount.mockResolvedValueOnce(false);
+
+      await expect(
+        mocks.adapter.assertCanReadProgress(
+          { accountId: 'accOther001', role: 'parent' },
+          'CLASS',
+          'cls000000001',
+          client
+        )
+      ).resolves.toBe(false);
+    });
+
+    it('allows a former substitute teacher who taught an archived class to read history', async () => {
+      mocks.classMapper.findById.mockResolvedValueOnce(
+        makeClass({ status: 'ARCHIVED', teacherProfileId: 'tpPrimary0001' })
+      );
+      mocks.timeslotMapper.countScheduledByClass.mockResolvedValueOnce(0);
+      mocks.timeslotMapper.hasTeacherTaughtInClass.mockResolvedValueOnce(true);
+
+      await expect(
+        mocks.adapter.assertCanReadProgress(teacher, 'CLASS', 'cls000000001', client)
+      ).resolves.toBe(true);
+      expect(mocks.timeslotMapper.hasTeacherTaughtInClass).toHaveBeenCalledWith(
+        'cls000000001',
+        'tp0000000001',
+        client
+      );
+      expect(mocks.timeslotMapper.hasScheduledClassForTeacher).not.toHaveBeenCalled();
+    });
+
+    it('denies a teacher who neither teaches nor taught a dissolved class', async () => {
+      mocks.classMapper.findById.mockResolvedValueOnce(
+        makeClass({ status: 'DISSOLVED_EARLY', teacherProfileId: 'tpPrimary0001' })
+      );
+      mocks.timeslotMapper.countScheduledByClass.mockResolvedValueOnce(0);
+      mocks.timeslotMapper.hasTeacherTaughtInClass.mockResolvedValueOnce(false);
+
+      await expect(
+        mocks.adapter.assertCanReadProgress(teacher, 'CLASS', 'cls000000001', client)
+      ).resolves.toBe(false);
     });
   });
 

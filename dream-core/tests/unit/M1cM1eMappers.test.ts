@@ -464,6 +464,27 @@ describe('M1C & M1E Single-Table Mappers (DI Unit Tests)', () => {
       expect(empty.size).toBe(0);
       expect(mockDb.executeQuery).not.toHaveBeenCalled();
     });
+
+    it('hasReadableMemberForParentAccount includes ACTIVE and CLASS_ARCHIVED_READONLY members', async () => {
+      mockDb.getOne.mockResolvedValueOnce({ '?column?': 1 });
+
+      const readable = await mapper.hasReadableMemberForParentAccount(
+        'cls000000001',
+        'accParent001'
+      );
+
+      expect(readable).toBe(true);
+      const [sql, params] = mockDb.getOne.mock.calls[0];
+      expect(sql).toContain('FROM dream.class_students');
+      expect(sql).toContain("cs.status IN ('ACTIVE', 'CLASS_ARCHIVED_READONLY')");
+      expect(sql).toContain('sp.deleted_at IS NULL');
+      expect(params).toEqual(['cls000000001', 'accParent001']);
+
+      mockDb.getOne.mockResolvedValueOnce(null);
+      await expect(
+        mapper.hasReadableMemberForParentAccount('cls000000001', 'accOther001')
+      ).resolves.toBe(false);
+    });
   });
 
   // ===========================================================================

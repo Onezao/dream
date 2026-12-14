@@ -6,6 +6,7 @@ import type { PoolClient } from 'pg';
 import type {
   AnomalyRefundService,
   CourseOrderService,
+  LearningProgressService,
   NotificationCenterService,
   ScheduleHoldService,
   SlotOverrideService,
@@ -195,6 +196,18 @@ describe('createM3Services composition wiring', () => {
     it('wires TeacherHistoryService notes port', () => {
       expect(readPrivate(services.teacherHistoryService, 'teacherNotesPort')).toBe(
         ports.teacherNotesPort
+      );
+    });
+
+    it('passes the injected LearningProgressService into TeacherNotesAdapter', () => {
+      const fake = buildFakeDeps();
+      const learningProgressService = { updateProgress: jest.fn() };
+      const wiring = createM3Services({
+        ...toCompositionDeps(fake),
+        learningProgressService: learningProgressService as unknown as LearningProgressService,
+      });
+      expect(readPrivate(wiring.ports.teacherNotesPort, 'learningProgressService')).toBe(
+        learningProgressService
       );
     });
 

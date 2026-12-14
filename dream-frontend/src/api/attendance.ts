@@ -54,6 +54,7 @@ export interface HandoffNoteItem {
   targetKey: string;
   processNote?: string;
   studentNote?: string;
+  confirmMatchedWords?: string[];
 }
 
 export interface TeacherLeaveHandoffTarget {

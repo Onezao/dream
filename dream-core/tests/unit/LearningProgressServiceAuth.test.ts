@@ -123,9 +123,12 @@ function makeService(deps: {
   } as unknown as CoursewareMapper;
 
   const coursewareLevelMapper = {
-    findById: jest
-      .fn()
-      .mockResolvedValue({ id: 'cwl000000001', coursewareId: 'cw0000000001' }),
+    findById: jest.fn().mockResolvedValue({
+      id: 'cwl000000001',
+      coursewareId: 'cw0000000001',
+      nameEn: 'Level 1',
+      status: 'ACTIVE',
+    }),
   } as unknown as CoursewareLevelMapper;
 
   const auditLogMapper = {
@@ -133,8 +136,10 @@ function makeService(deps: {
     ...deps.audit,
   } as unknown as AuditLogMapper;
 
+  const db = createMockDb();
+
   const service = new LearningProgressService({
-    db: createMockDb(),
+    db,
     learningProgressMapper,
     studentProfileMapper,
     classMapper,
@@ -146,7 +151,14 @@ function makeService(deps: {
     now: () => Date.parse('2026-12-14T10:00:00Z'),
   });
 
-  return { service, learningProgressMapper, studentProfileMapper, classMapper, auditLogMapper };
+  return {
+    service,
+    db,
+    learningProgressMapper,
+    studentProfileMapper,
+    classMapper,
+    auditLogMapper,
+  };
 }
 
 describe('LearningProgressService ownership and read-only lock', () => {
@@ -397,6 +409,75 @@ describe('LearningProgressService ownership and read-only lock', () => {
     ).rejects.toMatchObject({
       statusCode: 403,
       errorCode: 'LEARNING_PROGRESS_READ_ONLY',
+    });
+  });
+  describe('updateProgress internal options', () => {
+    it('reuses a provided client without opening a new transaction', async () => {
+      const authPort = makeAuthPort({ update: true });
+      const { service, db, learningProgressMapper } = makeService({ authPort });
+      const externalClient = { query: jest.fn() } as unknown as PoolClient;
+
+      await service.updateProgress(
+        { accountId: 'accParent001', role: 'parent' },
+        'lp0000000001',
+        { processNote: 'Updated', version: 1 },
+        undefined,
+        { client: externalClient }
+      );
+
+      expect(db.executeTx).not.toHaveBeenCalled();
+      expect(learningProgressMapper.findByIdForUpdate).toHaveBeenCalledWith(
+        'lp0000000001',
+        externalClient
+      );
+      expect(learningProgressMapper.updateProgressOptimistic).toHaveBeenCalledWith(
+        'lp0000000001',
+        'cwl000000001',
+        'Updated',
+        1,
+        expect.anything(),
+        externalClient
+      );
+    });
+
+    it('skips the auth port when trustedInternal is true for an ACTIVE student', async () => {
+      const authPort = makeAuthPort({ update: false });
+      const { service, learningProgressMapper } = makeService({ authPort });
+
+      await expect(
+        service.updateProgress(
+          { accountId: 'accSystem0001', role: 'parent' },
+          'lp0000000001',
+          { processNote: 'Updated', version: 1 },
+          undefined,
+          { trustedInternal: true }
+        )
+      ).resolves.toMatchObject({ id: 'lp0000000001' });
+      expect(authPort.assertCanUpdateProgress).not.toHaveBeenCalled();
+      expect(learningProgressMapper.updateProgressOptimistic).toHaveBeenCalled();
+    });
+
+    it('still enforces assertWritableTarget when trustedInternal is true', async () => {
+      const authPort = makeAuthPort({ update: true });
+      const { service, learningProgressMapper } = makeService({
+        authPort,
+        student: { findById: jest.fn().mockResolvedValue(makeStudent({ status: 'ARCHIVED' })) },
+      });
+
+      await expect(
+        service.updateProgress(
+          { accountId: 'accSystem0001', role: 'parent' },
+          'lp0000000001',
+          { processNote: 'Updated', version: 1 },
+          undefined,
+          { trustedInternal: true }
+        )
+      ).rejects.toMatchObject({
+        statusCode: 403,
+        errorCode: 'LEARNING_PROGRESS_READ_ONLY',
+      });
+      expect(authPort.assertCanUpdateProgress).not.toHaveBeenCalled();
+      expect(learningProgressMapper.updateProgressOptimistic).not.toHaveBeenCalled();
     });
   });
 });

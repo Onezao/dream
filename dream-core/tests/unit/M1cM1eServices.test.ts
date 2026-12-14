@@ -1157,6 +1157,152 @@ describe('M1C & M1E L2 Services, Privacy Scanner & ClassDissolveWorkflow', () =>
         errorCode: 'COURSEWARE_IN_USE',
       });
     });
+
+    it('enforces courseware name max 64 characters and level name max 32 characters', async () => {
+      const { db } = createMockDb();
+      const createdCourseware = makeCourseware({ nameZh: 'a'.repeat(64), nameEn: 'b'.repeat(64) });
+      const coursewareMapper = {
+        existsNameCaseInsensitive: jest.fn().mockResolvedValue(false),
+        create: jest.fn().mockResolvedValue(createdCourseware),
+        findById: jest.fn().mockResolvedValue(makeCourseware({ status: 'ACTIVE' })),
+        updateCourseware: jest.fn().mockResolvedValue(createdCourseware),
+      } as unknown as CoursewareMapper;
+      const coursewareLevelMapper = {
+        countByCoursewareId: jest.fn().mockResolvedValue(0),
+        create: jest.fn().mockResolvedValue(makeLevel({ nameEn: 'c'.repeat(32) })),
+        findById: jest.fn().mockResolvedValue(makeLevel({ nameEn: 'c'.repeat(32) })),
+        updateLevel: jest.fn().mockResolvedValue(makeLevel({ nameEn: 'c'.repeat(32) })),
+      } as unknown as CoursewareLevelMapper;
+      const auditLogMapper = {
+        append: jest.fn().mockResolvedValue({}),
+      } as unknown as AuditLogMapper;
+      const service = new CoursewareService({
+        db,
+        coursewareMapper,
+        coursewareLevelMapper,
+        auditLogMapper,
+      });
+
+      await expect(
+        service.createCourseware('accAdmin01', {
+          nameZh: 'a'.repeat(65),
+          nameEn: 'Oxford',
+          introZh: '',
+          introEn: '',
+        })
+      ).rejects.toMatchObject({ statusCode: 400, errorCode: 'VALIDATION_FAILED' });
+      await expect(
+        service.createCourseware('accAdmin01', {
+          nameZh: 'Oxford',
+          nameEn: 'b'.repeat(65),
+          introZh: '',
+          introEn: '',
+        })
+      ).rejects.toMatchObject({ statusCode: 400, errorCode: 'VALIDATION_FAILED' });
+      await expect(
+        service.createCourseware('accAdmin01', {
+          nameZh: 'a'.repeat(64),
+          nameEn: 'b'.repeat(64),
+          introZh: '',
+          introEn: '',
+        })
+      ).resolves.toMatchObject({ nameZh: 'a'.repeat(64), nameEn: 'b'.repeat(64) });
+      await expect(
+        service.updateCourseware('accAdmin01', 'cw0000000001', { nameZh: 'a'.repeat(65) })
+      ).rejects.toMatchObject({ statusCode: 400, errorCode: 'VALIDATION_FAILED' });
+      await expect(
+        service.updateCourseware('accAdmin01', 'cw0000000001', { nameEn: 'b'.repeat(65) })
+      ).rejects.toMatchObject({ statusCode: 400, errorCode: 'VALIDATION_FAILED' });
+      await expect(
+        service.updateCourseware('accAdmin01', 'cw0000000001', {
+          nameZh: 'a'.repeat(64),
+          nameEn: 'b'.repeat(64),
+        })
+      ).resolves.toMatchObject({ nameZh: 'a'.repeat(64), nameEn: 'b'.repeat(64) });
+
+      await expect(
+        service.createLevel('accAdmin01', 'cw0000000001', {
+          nameEn: 'c'.repeat(33),
+          sortOrder: 0,
+          sampleImageKeys: [],
+          status: 'ACTIVE',
+        })
+      ).rejects.toMatchObject({ statusCode: 400, errorCode: 'VALIDATION_FAILED' });
+      await expect(
+        service.updateLevel('accAdmin01', 'cwl000000001', { nameEn: 'c'.repeat(33) })
+      ).rejects.toMatchObject({ statusCode: 400, errorCode: 'VALIDATION_FAILED' });
+      await expect(
+        service.updateLevel('accAdmin01', 'cwl000000001', { nameEn: 'c'.repeat(32) })
+      ).resolves.toMatchObject({ nameEn: 'c'.repeat(32) });
+      await expect(
+        service.createLevel('accAdmin01', 'cw0000000001', {
+          nameEn: 'c'.repeat(32),
+          sortOrder: 0,
+          sampleImageKeys: [],
+          status: 'ACTIVE',
+        })
+      ).resolves.toMatchObject({ nameEn: 'c'.repeat(32) });
+    });
+
+    it('enforces the 30-level limit per courseware with zero create/audit calls', async () => {
+      const { db } = createMockDb();
+      const coursewareMapper = {
+        findById: jest.fn().mockResolvedValue(makeCourseware({ status: 'ACTIVE' })),
+      } as unknown as CoursewareMapper;
+      const auditLogMapper = {
+        append: jest.fn().mockResolvedValue({}),
+      } as unknown as AuditLogMapper;
+
+      const allowedLevelMapper = {
+        countByCoursewareId: jest.fn().mockResolvedValue(29),
+        create: jest.fn().mockResolvedValue(makeLevel({ nameEn: 'Level 30' })),
+      } as unknown as CoursewareLevelMapper;
+      const allowedService = new CoursewareService({
+        db,
+        coursewareMapper,
+        coursewareLevelMapper: allowedLevelMapper,
+        auditLogMapper,
+      });
+
+      await expect(
+        allowedService.createLevel('accAdmin01', 'cw0000000001', {
+          nameEn: 'Level 30',
+          sortOrder: 30,
+          sampleImageKeys: [],
+          status: 'ACTIVE',
+        })
+      ).resolves.toMatchObject({ nameEn: 'Level 30' });
+      expect(allowedLevelMapper.create).toHaveBeenCalledTimes(1);
+
+      const blockedLevelMapper = {
+        countByCoursewareId: jest.fn().mockResolvedValue(30),
+        create: jest.fn(),
+      } as unknown as CoursewareLevelMapper;
+      const blockedAudit = {
+        append: jest.fn(),
+      } as unknown as AuditLogMapper;
+      const blockedService = new CoursewareService({
+        db,
+        coursewareMapper,
+        coursewareLevelMapper: blockedLevelMapper,
+        auditLogMapper: blockedAudit,
+      });
+
+      await expect(
+        blockedService.createLevel('accAdmin01', 'cw0000000001', {
+          nameEn: 'Level 31',
+          sortOrder: 31,
+          sampleImageKeys: [],
+          status: 'ACTIVE',
+        })
+      ).rejects.toMatchObject({
+        statusCode: 409,
+        errorCode: 'COURSEWARE_LEVEL_LIMIT_EXCEEDED',
+        details: { coursewareId: 'cw0000000001', maxLevels: 30 },
+      });
+      expect(blockedLevelMapper.create).not.toHaveBeenCalled();
+      expect(blockedAudit.append).not.toHaveBeenCalled();
+    });
   });
 
   describe('ProcessNotePrivacyScanner', () => {
@@ -1398,8 +1544,21 @@ describe('M1C & M1E L2 Services, Privacy Scanner & ClassDissolveWorkflow', () =>
           .mockRejectedValue(new ApiError('Not found', 404, 'CONFIG_NOT_FOUND')),
       } as unknown as SystemConfigService;
 
+      const coursewareMapper = {
+        findById: jest.fn().mockResolvedValue(
+          makeCourseware({ nameZh: 'Oxford Phonics', nameEn: 'Oxford Phonics World', status: 'ACTIVE' })
+        ),
+      } as unknown as CoursewareMapper;
+      const coursewareLevelMapper = {
+        findById: jest
+          .fn()
+          .mockResolvedValue(makeLevel({ nameEn: 'Level 1', status: 'ACTIVE' })),
+      } as unknown as CoursewareLevelMapper;
+
       const service = new LearningProgressService({
         learningProgressMapper,
+        coursewareMapper,
+        coursewareLevelMapper,
         now: () => nowMs,
       });
 
@@ -1414,6 +1573,397 @@ describe('M1C & M1E L2 Services, Privacy Scanner & ClassDissolveWorkflow', () =>
       expect(result).toHaveLength(2);
       expect(result[0].isStale180d).toBe(true);
       expect(result[1].isStale180d).toBe(false);
+      expect(result[0]).toMatchObject({
+        coursewareNameZh: 'Oxford Phonics',
+        coursewareNameEn: 'Oxford Phonics World',
+        coursewareStatus: 'ACTIVE',
+        currentLevelNameEn: 'Level 1',
+        currentLevelStatus: 'ACTIVE',
+      });
+      expect(coursewareMapper.findById).toHaveBeenCalledTimes(1);
+      expect(coursewareLevelMapper.findById).toHaveBeenCalledTimes(1);
+    });
+
+    it('enriches progress views with nullable courseware/level metadata and caches lookups', async () => {
+      const nowMs = Date.parse('2026-12-30T00:00:00Z');
+      const first = makeLearningProgress({
+        id: 'lp0000000001',
+        coursewareId: 'cw0000000001',
+        currentLevelId: 'cwl000000001',
+      });
+      const second = makeLearningProgress({
+        id: 'lp0000000002',
+        coursewareId: 'cwMissing001',
+        currentLevelId: null,
+      });
+
+      const learningProgressMapper = {
+        listActiveByTarget: jest.fn().mockResolvedValue([first, second]),
+      } as unknown as LearningProgressMapper;
+      const coursewareMapper = {
+        findById: jest.fn().mockImplementation(async (id: string) =>
+          id === 'cw0000000001'
+            ? makeCourseware({ id, nameZh: 'Oxford Phonics', nameEn: 'Oxford', status: 'DISABLED' })
+            : null
+        ),
+      } as unknown as CoursewareMapper;
+      const coursewareLevelMapper = {
+        findById: jest.fn().mockResolvedValue(
+          makeLevel({ id: 'cwl000000001', nameEn: 'Level 1', status: 'DISABLED' })
+        ),
+      } as unknown as CoursewareLevelMapper;
+
+      const service = new LearningProgressService({
+        learningProgressMapper,
+        coursewareMapper,
+        coursewareLevelMapper,
+        now: () => nowMs,
+      });
+
+      const result = await service.listTargetProgress(
+        { accountId: 'accAdmin0001', role: 'admin' },
+        'STUDENT',
+        'stu000000001'
+      );
+
+      expect(result[0]).toMatchObject({
+        coursewareNameZh: 'Oxford Phonics',
+        coursewareNameEn: 'Oxford',
+        coursewareStatus: 'DISABLED',
+        currentLevelNameEn: 'Level 1',
+        currentLevelStatus: 'DISABLED',
+      });
+      expect(result[1]).toMatchObject({
+        coursewareNameZh: null,
+        coursewareNameEn: null,
+        coursewareStatus: null,
+        currentLevelNameEn: null,
+        currentLevelStatus: null,
+      });
+      expect(coursewareMapper.findById).toHaveBeenCalledTimes(2);
+      expect(coursewareLevelMapper.findById).toHaveBeenCalledTimes(1);
+    });
+
+    it('validates bind courseware/level status and binding limits with zero writes', async () => {
+      const { db } = createMockDb();
+      const makeDeps = (overrides: {
+        courseware?: CoursewareRecord | null;
+        level?: CoursewareLevelRecord | null;
+        activeBindings?: LearningProgressRecord[];
+      } = {}) => {
+        const learningProgressMapper = {
+          listActiveByTarget: jest.fn().mockResolvedValue(overrides.activeBindings ?? []),
+          bindCourseware: jest.fn(),
+        } as unknown as LearningProgressMapper;
+        const coursewareMapper = {
+          findById: jest
+            .fn()
+            .mockResolvedValue(
+              overrides.courseware === undefined ? makeCourseware({ status: 'ACTIVE' }) : overrides.courseware
+            ),
+        } as unknown as CoursewareMapper;
+        const coursewareLevelMapper = {
+          findById: jest
+            .fn()
+            .mockResolvedValue(
+              overrides.level === undefined ? makeLevel({ status: 'ACTIVE' }) : overrides.level
+            ),
+        } as unknown as CoursewareLevelMapper;
+        const auditLogMapper = {
+          append: jest.fn(),
+        } as unknown as AuditLogMapper;
+        const service = new LearningProgressService({
+          db,
+          learningProgressMapper,
+          coursewareMapper,
+          coursewareLevelMapper,
+          auditLogMapper,
+        });
+        return { service, learningProgressMapper, auditLogMapper };
+      };
+
+      const disabledCourseware = makeDeps({
+        courseware: makeCourseware({ status: 'DISABLED' }),
+      });
+      await expect(
+        disabledCourseware.service.bindCourseware(
+          { accountId: 'accAdmin0001', role: 'admin' },
+          'STUDENT',
+          'stu000000001',
+          { coursewareId: 'cw0000000001', processNote: '', sortOrder: 0 }
+        )
+      ).rejects.toMatchObject({
+        statusCode: 409,
+        errorCode: 'COURSEWARE_DISABLED',
+        details: { coursewareId: 'cw0000000001' },
+      });
+      expect(disabledCourseware.learningProgressMapper.bindCourseware).not.toHaveBeenCalled();
+      expect(disabledCourseware.auditLogMapper.append).not.toHaveBeenCalled();
+
+      const disabledLevel = makeDeps({ level: makeLevel({ status: 'DISABLED' }) });
+      await expect(
+        disabledLevel.service.bindCourseware(
+          { accountId: 'accAdmin0001', role: 'admin' },
+          'STUDENT',
+          'stu000000001',
+          {
+            coursewareId: 'cw0000000001',
+            currentLevelId: 'cwl000000001',
+            processNote: '',
+            sortOrder: 0,
+          }
+        )
+      ).rejects.toMatchObject({
+        statusCode: 409,
+        errorCode: 'COURSEWARE_LEVEL_DISABLED',
+        details: { levelId: 'cwl000000001' },
+      });
+      expect(disabledLevel.learningProgressMapper.bindCourseware).not.toHaveBeenCalled();
+
+      const alreadyBound = makeDeps({
+        activeBindings: [makeLearningProgress({ coursewareId: 'cw0000000001' })],
+      });
+      await expect(
+        alreadyBound.service.bindCourseware(
+          { accountId: 'accAdmin0001', role: 'admin' },
+          'STUDENT',
+          'stu000000001',
+          { coursewareId: 'cw0000000001', processNote: '', sortOrder: 0 }
+        )
+      ).rejects.toMatchObject({
+        statusCode: 409,
+        errorCode: 'COURSEWARE_ALREADY_BOUND',
+        details: { coursewareId: 'cw0000000001' },
+      });
+      expect(alreadyBound.learningProgressMapper.bindCourseware).not.toHaveBeenCalled();
+
+      const atLimit = makeDeps({
+        activeBindings: Array.from({ length: 6 }, (_, index) =>
+          makeLearningProgress({ id: `lp${index}00000001`, coursewareId: `cwOther000${index}` })
+        ),
+      });
+      await expect(
+        atLimit.service.bindCourseware(
+          { accountId: 'accAdmin0001', role: 'admin' },
+          'STUDENT',
+          'stu000000001',
+          { coursewareId: 'cw0000000001', processNote: '', sortOrder: 0 }
+        )
+      ).rejects.toMatchObject({
+        statusCode: 409,
+        errorCode: 'COURSEWARE_LIMIT_EXCEEDED',
+        details: { maxBindings: 6 },
+      });
+      expect(atLimit.learningProgressMapper.bindCourseware).not.toHaveBeenCalled();
+    });
+
+    it('scans historical REMOVED class members on bind and CLASS_ARCHIVED_READONLY members on update', async () => {
+      const { db, client } = createMockDb();
+      const classStudentMapper = {
+        listByClassId: jest.fn().mockResolvedValue([
+          {
+            id: 'cst1',
+            classId: 'cls000000001',
+            studentProfileId: 'stuRemoved01',
+            status: 'REMOVED',
+          } as ClassStudentRecord,
+        ]),
+      } as unknown as ClassStudentMapper;
+      const studentProfileMapper = {
+        findById: jest.fn().mockResolvedValue(
+          makeStudentProfile({
+            id: 'stuRemoved01',
+            realName: '王小红',
+            englishName: 'Remy',
+            nickname: 'Remy01',
+          })
+        ),
+      } as unknown as StudentProfileMapper;
+      const learningProgressMapper = {
+        listActiveByTarget: jest.fn().mockResolvedValue([]),
+        bindCourseware: jest.fn(),
+        findByIdForUpdate: jest
+          .fn()
+          .mockResolvedValue(
+            makeLearningProgress({
+              targetType: 'CLASS',
+              targetId: 'cls000000001',
+              processNote: 'Old note',
+              version: 1,
+            })
+          ),
+        updateProgressOptimistic: jest.fn(),
+      } as unknown as LearningProgressMapper;
+      const auditLogMapper = { append: jest.fn() } as unknown as AuditLogMapper;
+      const service = new LearningProgressService({
+        db,
+        learningProgressMapper,
+        coursewareMapper: {
+          findById: jest.fn().mockResolvedValue(makeCourseware({ status: 'ACTIVE' })),
+        } as unknown as CoursewareMapper,
+        classStudentMapper,
+        studentProfileMapper,
+        auditLogMapper,
+      });
+
+      await expect(
+        service.bindCourseware(
+          { accountId: 'accAdmin0001', role: 'admin' },
+          'CLASS',
+          'cls000000001',
+          { coursewareId: 'cw0000000001', processNote: 'Great work Remy', sortOrder: 0 }
+        )
+      ).rejects.toMatchObject({
+        statusCode: 409,
+        errorCode: 'PROCESS_NOTE_PRIVACY_CONFIRM_REQUIRED',
+        details: { matchedWords: expect.arrayContaining(['Remy']) },
+      });
+      expect(classStudentMapper.listByClassId).toHaveBeenCalledWith(
+        'cls000000001',
+        ['ACTIVE', 'REMOVED', 'CLASS_ARCHIVED_READONLY'],
+        client
+      );
+      expect(learningProgressMapper.bindCourseware).not.toHaveBeenCalled();
+
+      (classStudentMapper.listByClassId as jest.Mock).mockResolvedValue([
+        {
+          id: 'cst2',
+          classId: 'cls000000001',
+          studentProfileId: 'stuRemoved01',
+          status: 'CLASS_ARCHIVED_READONLY',
+        } as ClassStudentRecord,
+      ]);
+
+      await expect(
+        service.updateProgress(
+          { accountId: 'accAdmin0001', role: 'admin' },
+          'lp0000000001',
+          { processNote: 'Great work Remy', version: 1 }
+        )
+      ).rejects.toMatchObject({
+        statusCode: 409,
+        errorCode: 'PROCESS_NOTE_PRIVACY_CONFIRM_REQUIRED',
+        details: { matchedWords: expect.arrayContaining(['Remy']) },
+      });
+      expect(classStudentMapper.listByClassId).toHaveBeenLastCalledWith(
+        'cls000000001',
+        ['ACTIVE', 'REMOVED', 'CLASS_ARCHIVED_READONLY'],
+        client
+      );
+      expect(learningProgressMapper.updateProgressOptimistic).not.toHaveBeenCalled();
+    });
+
+    it('validates level switches on update while allowing resubmission and disabled-courseware switching', async () => {
+      const { db } = createMockDb();
+      const existing = makeLearningProgress({
+        targetType: 'STUDENT',
+        targetId: 'stu000000001',
+        coursewareId: 'cwDisabled1',
+        currentLevelId: 'cwlDisabled1',
+        processNote: 'Old note',
+        version: 1,
+      });
+
+      const makeService = (level: CoursewareLevelRecord | null) => {
+        const learningProgressMapper = {
+          findByIdForUpdate: jest.fn().mockResolvedValue(existing),
+          updateProgressOptimistic: jest.fn().mockImplementation(
+            async (_id, levelId, note, _ver) =>
+              makeLearningProgress({
+                ...existing,
+                currentLevelId: levelId,
+                processNote: note,
+                version: 2,
+              })
+          ),
+        } as unknown as LearningProgressMapper;
+        const coursewareLevelMapper = {
+          findById: jest.fn().mockResolvedValue(level),
+        } as unknown as CoursewareLevelMapper;
+        const coursewareMapper = {
+          findById: jest
+            .fn()
+            .mockResolvedValue(makeCourseware({ id: 'cwDisabled1', status: 'DISABLED' })),
+        } as unknown as CoursewareMapper;
+        const auditLogMapper = { append: jest.fn().mockResolvedValue({}) } as unknown as AuditLogMapper;
+        const service = new LearningProgressService({
+          db,
+          learningProgressMapper,
+          coursewareMapper,
+          coursewareLevelMapper,
+          auditLogMapper,
+        });
+        return { service, learningProgressMapper, coursewareLevelMapper };
+      };
+
+      const disabledTarget = makeService(
+        makeLevel({ id: 'cwl000000002', coursewareId: 'cwDisabled1', status: 'DISABLED' })
+      );
+      await expect(
+        disabledTarget.service.updateProgress(
+          { accountId: 'accAdmin0001', role: 'admin' },
+          'lp0000000001',
+          { currentLevelId: 'cwl000000002', version: 1 }
+        )
+      ).rejects.toMatchObject({
+        statusCode: 409,
+        errorCode: 'COURSEWARE_LEVEL_DISABLED',
+        details: { levelId: 'cwl000000002' },
+      });
+      expect(disabledTarget.learningProgressMapper.updateProgressOptimistic).not.toHaveBeenCalled();
+
+      const mismatchTarget = makeService(
+        makeLevel({ id: 'cwl000000002', coursewareId: 'cwOther00001', status: 'ACTIVE' })
+      );
+      await expect(
+        mismatchTarget.service.updateProgress(
+          { accountId: 'accAdmin0001', role: 'admin' },
+          'lp0000000001',
+          { currentLevelId: 'cwl000000002', version: 1 }
+        )
+      ).rejects.toMatchObject({
+        statusCode: 400,
+        errorCode: 'INVALID_COURSEWARE_LEVEL_MISMATCH',
+      });
+      expect(mismatchTarget.learningProgressMapper.updateProgressOptimistic).not.toHaveBeenCalled();
+
+      const missingTarget = makeService(null);
+      await expect(
+        missingTarget.service.updateProgress(
+          { accountId: 'accAdmin0001', role: 'admin' },
+          'lp0000000001',
+          { currentLevelId: 'cwlMissing01', version: 1 }
+        )
+      ).rejects.toMatchObject({
+        statusCode: 400,
+        errorCode: 'INVALID_COURSEWARE_LEVEL_MISMATCH',
+      });
+      expect(missingTarget.learningProgressMapper.updateProgressOptimistic).not.toHaveBeenCalled();
+
+      const resubmitDisabled = makeService(
+        makeLevel({ id: 'cwlDisabled1', coursewareId: 'cwDisabled1', status: 'DISABLED' })
+      );
+      await expect(
+        resubmitDisabled.service.updateProgress(
+          { accountId: 'accAdmin0001', role: 'admin' },
+          'lp0000000001',
+          { currentLevelId: 'cwlDisabled1', version: 1 }
+        )
+      ).resolves.toMatchObject({ currentLevelId: 'cwlDisabled1' });
+      expect(resubmitDisabled.coursewareLevelMapper.findById).not.toHaveBeenCalled();
+      expect(resubmitDisabled.learningProgressMapper.updateProgressOptimistic).toHaveBeenCalled();
+
+      const disabledCoursewareSwitch = makeService(
+        makeLevel({ id: 'cwlActive01', coursewareId: 'cwDisabled1', status: 'ACTIVE' })
+      );
+      await expect(
+        disabledCoursewareSwitch.service.updateProgress(
+          { accountId: 'accAdmin0001', role: 'admin' },
+          'lp0000000001',
+          { currentLevelId: 'cwlActive01', version: 1 }
+        )
+      ).resolves.toMatchObject({ currentLevelId: 'cwlActive01' });
+      expect(disabledCoursewareSwitch.learningProgressMapper.updateProgressOptimistic).toHaveBeenCalled();
     });
   });
 

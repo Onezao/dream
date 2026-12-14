@@ -646,9 +646,11 @@ describe('Workspace Shell UI Contracts', () => {
       expect(teacherHome).toContain("badgeStore.refresh('notifications')");
       expect(teacherHome).toContain('<TeacherNoteEditorSheet');
 
-      expect(noteSheet).toContain(':maxlength="2000"');
+      expect(noteSheet).toContain(':maxlength="3000"');
       expect(noteSheet).toContain('updateStudentNote');
       expect(noteSheet).toContain('updateLearningProgress');
+      expect(noteSheet).toContain('extractPrivacyConfirmWords');
+      expect(noteSheet).toContain('confirmMatchedWords');
     });
 
     it('resolves new M0 Home Feed & Teacher i18n keys in zh-CN and en-US without engineering jargon', () => {

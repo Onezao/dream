@@ -34,6 +34,7 @@ import {
   CourseOrderMapper,
   CourseOrderProofMapper,
   CourseOrderService,
+  CoursewareLevelMapper,
   CoursewareMapper,
   CoursewareService,
   CoursewareUsagePort,
@@ -213,6 +214,7 @@ export interface BuildAppOptions {
   classMapper?: ClassMapper;
   learningProgressMapper?: LearningProgressMapper;
   coursewareMapper?: CoursewareMapper;
+  coursewareLevelMapper?: CoursewareLevelMapper;
   leaveAndRescheduleService?: LeaveAndRescheduleService;
   attendanceService?: AttendanceService;
   teacherHistoryService?: TeacherHistoryService;
@@ -421,6 +423,9 @@ export async function buildApp(options?: BuildAppOptions) {
     options?.coursewareUsagePort ?? new CoursewareUsageAdapter();
   const learningProgressAuthPort =
     options?.learningProgressAuthPort ?? new LearningProgressAuthAdapter();
+  const learningProgressService =
+    options?.learningProgressService ??
+    new LearningProgressService({ learningProgressAuthPort });
   const staffRoleInvalidationPort =
     options?.staffRoleInvalidationPort ??
     new StaffRoleInvalidationAdapter({
@@ -534,6 +539,7 @@ export async function buildApp(options?: BuildAppOptions) {
       teacherScheduleQueryPort,
       learningProgressMapper: options?.learningProgressMapper,
       coursewareMapper: options?.coursewareMapper,
+      coursewareLevelMapper: options?.coursewareLevelMapper,
     });
   const slotOverrideService =
     options?.slotOverrideService ??
@@ -559,6 +565,7 @@ export async function buildApp(options?: BuildAppOptions) {
     entityStateLogMapper: options?.entityStateLogMapper,
     learningProgressMapper: options?.learningProgressMapper,
     coursewareMapper: options?.coursewareMapper,
+    learningProgressService,
   });
   const schedulingEngineService =
     options?.schedulingEngineService ?? m3.services.schedulingEngineService;
@@ -649,7 +656,7 @@ export async function buildApp(options?: BuildAppOptions) {
     classService,
     classStudentService: options?.classStudentService,
     coursewareService: options?.coursewareService,
-    learningProgressService: options?.learningProgressService,
+    learningProgressService,
     classDissolveWorkflow,
     classLifecycleGuardPort,
     coursewareUsagePort,

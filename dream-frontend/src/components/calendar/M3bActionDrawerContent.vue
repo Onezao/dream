@@ -43,11 +43,13 @@ import { executeAnomalyRefund, type AnomalyResponsibility } from '../../api/fina
 import type { CalendarGridCellDto } from '../../api/calendar';
 import MonitorContactSheet from '../workspace/MonitorContactSheet.vue';
 import { parseApiFormError } from '../../utils/apiError';
+import { extractPrivacyConfirmWords } from '../../api/classesCourseware';
 import { hasLessonStarted } from '../../utils/todayDispatch';
 import {
   buildHandoffNotePayload,
   filterHandoffTargetsBySlots,
   handoffDraftKey,
+  mergeConfirmMatchedWords,
   upsertHandoffDraft,
   type HandoffDraftContent,
 } from '../../utils/leaveHandoff';
@@ -275,6 +277,8 @@ const handoffDrafts = ref<Record<string, HandoffDraftContent>>({});
 const handoffLoading = ref(false);
 const handoffError = ref('');
 const handoffStudentNoteOpen = ref<Record<string, boolean>>({});
+const handoffPrivacyConfirmVisible = ref(false);
+const handoffPrivacyMatchedWords = ref<string[]>([]);
 let handoffRequestToken = 0;
 
 function slotTimeToMinutes(hm: string): number {
@@ -334,6 +338,8 @@ function resetHandoffState(): void {
   handoffLoading.value = false;
   handoffError.value = '';
   handoffStudentNoteOpen.value = {};
+  handoffPrivacyConfirmVisible.value = false;
+  handoffPrivacyMatchedWords.value = [];
 }
 
 function targetDraftKey(target: TeacherLeaveHandoffTarget): string {
@@ -559,7 +565,7 @@ async function handleChangeStudent(): Promise<void> {
   }
 }
 
-async function handleTeacherBatchLeave(): Promise<void> {
+async function submitTeacherLeaveRequest(confirmWords: string[] = []): Promise<void> {
   if (!props.teacherId) return;
   const slots = selectedLeaveSlots.value;
   if (!isLeaveSlotsSpanValid(slots)) {
@@ -579,6 +585,9 @@ async function handleTeacherBatchLeave(): Promise<void> {
           targetKey: target.targetId,
           processNote: draft.processNote,
           studentNote: draft.studentNote,
+          ...(target.targetType === 'CLASS' && confirmWords.length > 0
+            ? { confirmMatchedWords: confirmWords }
+            : {}),
         };
       })
     );
@@ -590,12 +599,31 @@ async function handleTeacherBatchLeave(): Promise<void> {
       reason: reasonDraft.value.trim() || 'Leave',
       handoffNotes: handoffNotes.length > 0 ? handoffNotes : undefined,
     });
+    handoffPrivacyConfirmVisible.value = false;
+    handoffPrivacyMatchedWords.value = [];
     teacherLeaveSubmitted.value = true;
   } catch (err: unknown) {
+    const matchedWords = extractPrivacyConfirmWords(err);
+    if (matchedWords !== null) {
+      handoffPrivacyMatchedWords.value = mergeConfirmMatchedWords(
+        confirmWords,
+        matchedWords
+      );
+      handoffPrivacyConfirmVisible.value = true;
+      return;
+    }
     emit('error', parseApiFormError(err).summary);
   } finally {
     submitting.value = false;
   }
+}
+
+async function handleTeacherBatchLeave(): Promise<void> {
+  await submitTeacherLeaveRequest();
+}
+
+async function handleHandoffPrivacyConfirm(): Promise<void> {
+  await submitTeacherLeaveRequest([...handoffPrivacyMatchedWords.value]);
 }
 
 async function handleResumeTeacherLeave(): Promise<void> {
@@ -1343,6 +1371,13 @@ async function handleAttendanceMark(action: AttendanceExceptionAction): Promise<
             @update:model-value="updateHandoffDraft(targetDraftKey(target), { processNote: $event })"
           />
 
+          <p
+            v-if="target.targetType === 'CLASS'"
+            class="text-[11px] leading-relaxed text-slate-500"
+          >
+            {{ t('m3b.drawer.handoffClassPrivacyHint') }}
+          </p>
+
           <template v-if="target.targetType === 'STUDENT'">
             <button
               type="button"
@@ -1663,6 +1698,53 @@ async function handleAttendanceMark(action: AttendanceExceptionAction): Promise<
             @click="handleParentReturnPending"
           >
             {{ t('common.confirm') }}
+          </DreamButton>
+        </div>
+      </template>
+    </DreamModal>
+
+    <!-- Handoff Class Note Privacy Confirmation -->
+    <DreamModal
+      v-model:visible="handoffPrivacyConfirmVisible"
+      :title="t('m3b.drawer.handoffPrivacyConfirmTitle')"
+    >
+      <div class="space-y-2.5">
+        <p class="text-[13px] leading-relaxed text-slate-700">
+          {{
+            t('m3b.drawer.handoffPrivacyConfirmDesc', {
+              words: handoffPrivacyMatchedWords.join(', '),
+            })
+          }}
+        </p>
+        <div
+          v-if="handoffPrivacyMatchedWords.length > 0"
+          class="flex flex-wrap gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2"
+        >
+          <span
+            v-for="word in handoffPrivacyMatchedWords"
+            :key="word"
+            class="rounded-full border border-amber-300 bg-white px-2 py-0.5 text-[12px] font-bold text-amber-900"
+          >
+            {{ word }}
+          </span>
+        </div>
+      </div>
+      <template #footer>
+        <div class="flex gap-2">
+          <DreamButton
+            variant="secondary"
+            class="flex-1"
+            @click="handoffPrivacyConfirmVisible = false"
+          >
+            {{ t('common.cancel') }}
+          </DreamButton>
+          <DreamButton
+            variant="primary"
+            class="flex-1"
+            :loading="submitting"
+            @click="handleHandoffPrivacyConfirm"
+          >
+            {{ t('m3b.drawer.handoffPrivacyConfirmBtn') }}
           </DreamButton>
         </div>
       </template>

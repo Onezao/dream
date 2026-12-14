@@ -6,9 +6,11 @@ import type { PoolClient } from 'pg';
 import { ApiError, type DatabaseService } from '@topeetop/shared-core';
 import type {
   AttendanceNotificationEvent,
+  AuditLogMapper,
   ClassMapper,
   ClassStudentMapper,
   CourseOrderService,
+  CoursewareLevelMapper,
   EntityStateLogMapper,
   LearningProgressMapper,
   MonitorProfileMapper,
@@ -20,6 +22,7 @@ import type {
   TimeslotMapper,
   TimeslotRecord,
 } from '@topeetop/dream-core';
+import { LearningProgressService } from '@topeetop/dream-core';
 import { M4AttendanceNotificationAdapter } from '../src/adapters/m4AttendanceNotification.adapter.js';
 import { SchedulingNotificationAdapter } from '../src/adapters/schedulingNotification.adapter.js';
 import { TeacherNotesAdapter } from '../src/adapters/teacherNotes.adapter.js';
@@ -467,31 +470,47 @@ describe('M3 port action adapters', () => {
       };
       const learningProgressMapper = {
         listActiveByTarget: jest.fn(),
-        findByIdForUpdate: jest.fn(),
-        updateProgressOptimistic: jest.fn(),
       };
       const entityStateLogMapper = { append: jest.fn().mockResolvedValue({}) };
       const classMapper = { findByIdForUpdate: jest.fn() };
+      const coursewareLevelMapper = { findById: jest.fn() };
+      const learningProgressService = {
+        updateProgress: jest.fn().mockResolvedValue({}),
+      };
       const adapter = new TeacherNotesAdapter({
         studentProfileMapper: studentProfileMapper as unknown as StudentProfileMapper,
         learningProgressMapper: learningProgressMapper as unknown as LearningProgressMapper,
+        coursewareLevelMapper: coursewareLevelMapper as unknown as CoursewareLevelMapper,
         entityStateLogMapper: entityStateLogMapper as unknown as EntityStateLogMapper,
         classMapper: classMapper as unknown as ClassMapper,
+        learningProgressService: learningProgressService as unknown as LearningProgressService,
       });
       return {
         adapter,
         studentProfileMapper,
         learningProgressMapper,
+        coursewareLevelMapper,
         entityStateLogMapper,
         classMapper,
+        learningProgressService,
       };
     }
 
-    const actor = { accountId: 'acc_teacher', role: 'TEACHER' as const };
+    const actor = {
+      accountId: 'acc_teacher',
+      role: 'TEACHER' as const,
+      teacherProfileId: 'tch_1',
+      monitorProfileId: 'mon_1',
+    };
 
-    it('updates student and single-binding process notes with optimistic versions', async () => {
-      const { adapter, studentProfileMapper, learningProgressMapper, entityStateLogMapper } =
-        buildNotesDeps();
+    it('updates student and single-binding process notes via LearningProgressService', async () => {
+      const {
+        adapter,
+        studentProfileMapper,
+        learningProgressMapper,
+        learningProgressService,
+        entityStateLogMapper,
+      } = buildNotesDeps();
       studentProfileMapper.findByIdForUpdate.mockResolvedValue({
         id: 'stu_1',
         studentNote: 'old note',
@@ -502,14 +521,8 @@ describe('M3 port action adapters', () => {
         studentNote: 'new note',
       });
       learningProgressMapper.listActiveByTarget.mockResolvedValue([
-        { id: 'lp_1', currentLevelId: 'lvl_current', version: 2 },
+        { id: 'lp_1', coursewareId: 'cw_1', currentLevelId: 'lvl_current', version: 2 },
       ]);
-      learningProgressMapper.findByIdForUpdate.mockResolvedValue({
-        id: 'lp_1',
-        currentLevelId: 'lvl_current',
-        version: 2,
-      });
-      learningProgressMapper.updateProgressOptimistic.mockResolvedValue({ id: 'lp_1' });
 
       await adapter.updatePostLessonNotes(
         {
@@ -517,6 +530,7 @@ describe('M3 port action adapters', () => {
           studentNote: 'new note',
           processNote: 'process note',
           coursewareLevelId: 'lvl_new',
+          confirmMatchedWords: ['Alice'],
           actor,
         },
         txClient
@@ -534,17 +548,22 @@ describe('M3 port action adapters', () => {
         'stu_1',
         txClient
       );
-      expect(learningProgressMapper.updateProgressOptimistic).toHaveBeenCalledWith(
+      expect(learningProgressService.updateProgress).toHaveBeenCalledWith(
+        {
+          accountId: 'acc_teacher',
+          role: 'teacher',
+          teacherProfileId: 'tch_1',
+          monitorProfileId: 'mon_1',
+        },
         'lp_1',
-        'lvl_new',
-        'process note',
-        2,
-        expect.objectContaining({
-          lastUpdatedByAccountId: 'acc_teacher',
-          lastUpdatedByRole: 'TEACHER',
-          lastUpdatedAt: expect.any(Date),
-        }),
-        txClient
+        {
+          currentLevelId: 'lvl_new',
+          processNote: 'process note',
+          version: 2,
+          confirmMatchedWords: ['Alice'],
+        },
+        undefined,
+        { client: txClient, trustedInternal: true }
       );
       expect(entityStateLogMapper.append).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -564,20 +583,17 @@ describe('M3 port action adapters', () => {
       );
     });
 
-    it('skips process notes when multiple active bindings exist and still appends the log', async () => {
-      const { adapter, learningProgressMapper, entityStateLogMapper } = buildNotesDeps();
-      learningProgressMapper.listActiveByTarget.mockResolvedValue([
-        { id: 'lp_1', currentLevelId: 'lvl_1', version: 1 },
-        { id: 'lp_2', currentLevelId: 'lvl_2', version: 1 },
-      ]);
+    it('skips process notes when zero active bindings exist and still appends the log', async () => {
+      const { adapter, learningProgressMapper, learningProgressService, entityStateLogMapper } =
+        buildNotesDeps();
+      learningProgressMapper.listActiveByTarget.mockResolvedValue([]);
 
       await adapter.updatePostLessonNotes(
         { timeslot: buildTimeslot(), processNote: 'process note', actor },
         txClient
       );
 
-      expect(learningProgressMapper.findByIdForUpdate).not.toHaveBeenCalled();
-      expect(learningProgressMapper.updateProgressOptimistic).not.toHaveBeenCalled();
+      expect(learningProgressService.updateProgress).not.toHaveBeenCalled();
       expect(entityStateLogMapper.append).toHaveBeenCalledWith(
         expect.objectContaining({
           contextJson: {
@@ -591,16 +607,11 @@ describe('M3 port action adapters', () => {
     });
 
     it('targets the class for group slots and ignores student notes', async () => {
-      const { adapter, studentProfileMapper, learningProgressMapper } = buildNotesDeps();
+      const { adapter, studentProfileMapper, learningProgressMapper, learningProgressService } =
+        buildNotesDeps();
       learningProgressMapper.listActiveByTarget.mockResolvedValue([
-        { id: 'lp_grp', currentLevelId: 'lvl_grp', version: 3 },
+        { id: 'lp_grp', coursewareId: 'cw_grp', currentLevelId: 'lvl_grp', version: 3 },
       ]);
-      learningProgressMapper.findByIdForUpdate.mockResolvedValue({
-        id: 'lp_grp',
-        currentLevelId: 'lvl_grp',
-        version: 3,
-      });
-      learningProgressMapper.updateProgressOptimistic.mockResolvedValue({ id: 'lp_grp' });
 
       await adapter.updatePostLessonNotes(
         {
@@ -619,13 +630,158 @@ describe('M3 port action adapters', () => {
         'cls_1',
         txClient
       );
-      expect(learningProgressMapper.updateProgressOptimistic).toHaveBeenCalledWith(
+      expect(learningProgressService.updateProgress).toHaveBeenCalledWith(
+        expect.objectContaining({ accountId: 'acc_teacher', role: 'teacher' }),
         'lp_grp',
-        'lvl_grp',
-        'group process note',
-        3,
-        expect.any(Object),
+        { processNote: 'group process note', version: 3 },
+        undefined,
+        { client: txClient, trustedInternal: true }
+      );
+    });
+
+    it('updates the first active binding when multiple bindings exist', async () => {
+      const { adapter, learningProgressMapper, learningProgressService, entityStateLogMapper } =
+        buildNotesDeps();
+      learningProgressMapper.listActiveByTarget.mockResolvedValue([
+        { id: 'lp_1', coursewareId: 'cw_1', currentLevelId: 'lvl_1', version: 5 },
+        { id: 'lp_2', coursewareId: 'cw_2', currentLevelId: 'lvl_2', version: 7 },
+      ]);
+
+      await adapter.updatePostLessonNotes(
+        { timeslot: buildTimeslot(), processNote: 'process note', actor },
         txClient
+      );
+
+      expect(learningProgressService.updateProgress).toHaveBeenCalledWith(
+        expect.objectContaining({ role: 'teacher', teacherProfileId: 'tch_1' }),
+        'lp_1',
+        { processNote: 'process note', version: 5 },
+        undefined,
+        { client: txClient, trustedInternal: true }
+      );
+      expect(entityStateLogMapper.append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          contextJson: {
+            studentNoteUpdated: false,
+            processNoteUpdated: true,
+            learningProgressId: 'lp_1',
+          },
+        }),
+        txClient
+      );
+    });
+
+    it('selects the matching active binding when explicit progressId is provided', async () => {
+      const { adapter, learningProgressMapper, learningProgressService } = buildNotesDeps();
+      learningProgressMapper.listActiveByTarget.mockResolvedValue([
+        { id: 'lp_1', coursewareId: 'cw_1', currentLevelId: 'lvl_1', version: 1 },
+        { id: 'lp_2', coursewareId: 'cw_2', currentLevelId: 'lvl_2', version: 8 },
+      ]);
+
+      await adapter.updatePostLessonNotes(
+        { timeslot: buildTimeslot(), processNote: 'process note', progressId: 'lp_2', actor },
+        txClient
+      );
+
+      expect(learningProgressService.updateProgress).toHaveBeenCalledWith(
+        expect.objectContaining({ accountId: 'acc_teacher' }),
+        'lp_2',
+        { processNote: 'process note', version: 8 },
+        undefined,
+        { client: txClient, trustedInternal: true }
+      );
+    });
+
+    it('throws 404 LEARNING_PROGRESS_NOT_FOUND for a progressId that is not an active binding of the target', async () => {
+      const { adapter, learningProgressMapper, learningProgressService } = buildNotesDeps();
+      learningProgressMapper.listActiveByTarget.mockResolvedValue([
+        { id: 'lp_1', coursewareId: 'cw_1', currentLevelId: 'lvl_1', version: 1 },
+      ]);
+
+      const error = await adapter
+        .updatePostLessonNotes(
+          { timeslot: buildTimeslot(), processNote: 'process note', progressId: 'lp_other', actor },
+          txClient
+        )
+        .catch((err) => err);
+
+      expect(error).toBeInstanceOf(ApiError);
+      expect((error as ApiError).statusCode).toBe(404);
+      expect((error as ApiError).errorCode).toBe('LEARNING_PROGRESS_NOT_FOUND');
+      expect(learningProgressService.updateProgress).not.toHaveBeenCalled();
+    });
+
+    it('throws 404 LEARNING_PROGRESS_NOT_FOUND for explicit progressId when zero bindings exist', async () => {
+      const { adapter, learningProgressMapper, learningProgressService } = buildNotesDeps();
+      learningProgressMapper.listActiveByTarget.mockResolvedValue([]);
+
+      const error = await adapter
+        .updatePostLessonNotes(
+          { timeslot: buildTimeslot(), processNote: 'process note', progressId: 'lp_missing', actor },
+          txClient
+        )
+        .catch((err) => err);
+
+      expect(error).toBeInstanceOf(ApiError);
+      expect((error as ApiError).statusCode).toBe(404);
+      expect((error as ApiError).errorCode).toBe('LEARNING_PROGRESS_NOT_FOUND');
+      expect(learningProgressService.updateProgress).not.toHaveBeenCalled();
+    });
+
+    it('selects the active binding whose courseware matches coursewareLevelId', async () => {
+      const { adapter, learningProgressMapper, coursewareLevelMapper, learningProgressService } =
+        buildNotesDeps();
+      learningProgressMapper.listActiveByTarget.mockResolvedValue([
+        { id: 'lp_a', coursewareId: 'cw_a', currentLevelId: 'lvl_a', version: 1 },
+        { id: 'lp_b', coursewareId: 'cw_b', currentLevelId: 'lvl_b', version: 4 },
+      ]);
+      coursewareLevelMapper.findById.mockResolvedValue({ id: 'lvl_b2', coursewareId: 'cw_b' });
+
+      await adapter.updatePostLessonNotes(
+        {
+          timeslot: buildTimeslot(),
+          processNote: 'process note',
+          coursewareLevelId: 'lvl_b2',
+          actor,
+        },
+        txClient
+      );
+
+      expect(coursewareLevelMapper.findById).toHaveBeenCalledWith('lvl_b2', txClient);
+      expect(learningProgressService.updateProgress).toHaveBeenCalledWith(
+        expect.objectContaining({ accountId: 'acc_teacher' }),
+        'lp_b',
+        { currentLevelId: 'lvl_b2', processNote: 'process note', version: 4 },
+        undefined,
+        { client: txClient, trustedInternal: true }
+      );
+    });
+
+    it('falls back to the first active binding when coursewareLevelId matches no bound courseware', async () => {
+      const { adapter, learningProgressMapper, coursewareLevelMapper, learningProgressService } =
+        buildNotesDeps();
+      learningProgressMapper.listActiveByTarget.mockResolvedValue([
+        { id: 'lp_a', coursewareId: 'cw_a', currentLevelId: 'lvl_a', version: 2 },
+        { id: 'lp_b', coursewareId: 'cw_b', currentLevelId: 'lvl_b', version: 4 },
+      ]);
+      coursewareLevelMapper.findById.mockResolvedValue({ id: 'lvl_x', coursewareId: 'cw_x' });
+
+      await adapter.updatePostLessonNotes(
+        {
+          timeslot: buildTimeslot(),
+          processNote: 'process note',
+          coursewareLevelId: 'lvl_x',
+          actor,
+        },
+        txClient
+      );
+
+      expect(learningProgressService.updateProgress).toHaveBeenCalledWith(
+        expect.objectContaining({ accountId: 'acc_teacher' }),
+        'lp_a',
+        { currentLevelId: 'lvl_x', processNote: 'process note', version: 2 },
+        undefined,
+        { client: txClient, trustedInternal: true }
       );
     });
 
@@ -650,17 +806,14 @@ describe('M3 port action adapters', () => {
       expect((error as ApiError).errorCode).toBe('STALE_DATA_CONFLICT');
     });
 
-    it('throws 409 STALE_DATA_CONFLICT when the learning progress version is stale', async () => {
-      const { adapter, learningProgressMapper } = buildNotesDeps();
+    it('propagates stale conflicts raised by LearningProgressService', async () => {
+      const { adapter, learningProgressMapper, learningProgressService } = buildNotesDeps();
       learningProgressMapper.listActiveByTarget.mockResolvedValue([
-        { id: 'lp_1', currentLevelId: 'lvl_current', version: 2 },
+        { id: 'lp_1', coursewareId: 'cw_1', currentLevelId: 'lvl_current', version: 2 },
       ]);
-      learningProgressMapper.findByIdForUpdate.mockResolvedValue({
-        id: 'lp_1',
-        currentLevelId: 'lvl_current',
-        version: 2,
-      });
-      learningProgressMapper.updateProgressOptimistic.mockResolvedValue(null);
+      learningProgressService.updateProgress.mockRejectedValue(
+        new ApiError('Learning progress was modified concurrently', 409, 'STALE_DATA_CONFLICT')
+      );
 
       const error = await adapter
         .updatePostLessonNotes(
@@ -675,7 +828,7 @@ describe('M3 port action adapters', () => {
     });
 
     it('does not update the student note when the content is unchanged', async () => {
-      const { adapter, studentProfileMapper } = buildNotesDeps();
+      const { adapter, studentProfileMapper, learningProgressService } = buildNotesDeps();
       studentProfileMapper.findByIdForUpdate.mockResolvedValue({
         id: 'stu_1',
         studentNote: 'same note',
@@ -688,11 +841,131 @@ describe('M3 port action adapters', () => {
       );
 
       expect(studentProfileMapper.updateNoteOptimistic).not.toHaveBeenCalled();
+      expect(learningProgressService.updateProgress).not.toHaveBeenCalled();
     });
 
-    it('applyHandoffNotes writes student and single-binding process notes with an entity log', async () => {
-      const { adapter, studentProfileMapper, learningProgressMapper, entityStateLogMapper } =
-        buildNotesDeps();
+    it('maintains teacher stats, lastTeacherUpdatedAt, and primaryTeacherProfileId through the real LearningProgressService', async () => {
+      const entityStateLogMapper = { append: jest.fn().mockResolvedValue({}) };
+      const studentProfileMapper = {
+        findByIdForUpdate: jest.fn(),
+        updateNoteOptimistic: jest.fn(),
+        findById: jest.fn().mockResolvedValue({ id: 'stu_1', status: 'ACTIVE' }),
+      };
+      const existingRecord = {
+        id: 'lp_1',
+        targetType: 'STUDENT',
+        targetId: 'stu_1',
+        coursewareId: 'cw_1',
+        currentLevelId: null,
+        processNote: 'old note',
+        status: 'ACTIVE',
+        sortOrder: 1,
+        version: 2,
+        lastUpdatedByAccountId: null,
+        lastUpdatedByRole: null,
+        lastUpdatedAt: null,
+        lastTeacherUpdatedAt: new Date('2026-01-01T00:00:00.000Z'),
+        primaryTeacherProfileId: 'tch_1',
+        teacherUpdateStats: {
+          tch_1: { count: 2, lastAt: '2026-06-01T00:00:00.000Z' },
+          tch_2: { count: 1, lastAt: '2026-03-01T00:00:00.000Z' },
+        },
+        boundAt: new Date('2026-01-01T00:00:00.000Z'),
+        removedAt: null,
+        createdAt: new Date('2026-01-01T00:00:00.000Z'),
+        updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+      };
+      const learningProgressMapper = {
+        listActiveByTarget: jest.fn().mockResolvedValue([
+          { id: 'lp_1', coursewareId: 'cw_1', currentLevelId: null, version: 2 },
+        ]),
+        findByIdForUpdate: jest.fn().mockResolvedValue(existingRecord),
+        updateProgressOptimistic: jest
+          .fn()
+          .mockImplementation(
+            async (
+              id: string,
+              currentLevelId: string | null,
+              processNote: string,
+              expectedVersion: number,
+              auditMeta: Record<string, unknown>
+            ) => ({
+              ...existingRecord,
+              id,
+              currentLevelId,
+              processNote,
+              version: expectedVersion + 1,
+              ...auditMeta,
+            })
+          ),
+      };
+      const auditLogMapper = { append: jest.fn().mockResolvedValue({}) };
+      const learningProgressService = new LearningProgressService({
+        learningProgressMapper: learningProgressMapper as unknown as LearningProgressMapper,
+        coursewareLevelMapper: { findById: jest.fn() } as unknown as CoursewareLevelMapper,
+        studentProfileMapper: studentProfileMapper as unknown as StudentProfileMapper,
+        classMapper: {} as unknown as ClassMapper,
+        auditLogMapper: auditLogMapper as unknown as AuditLogMapper,
+        now: () => Date.parse('2026-12-14T00:00:00.000Z'),
+      });
+      const adapter = new TeacherNotesAdapter({
+        studentProfileMapper: studentProfileMapper as unknown as StudentProfileMapper,
+        learningProgressMapper: learningProgressMapper as unknown as LearningProgressMapper,
+        entityStateLogMapper: entityStateLogMapper as unknown as EntityStateLogMapper,
+        learningProgressService,
+      });
+
+      await adapter.updatePostLessonNotes(
+        {
+          timeslot: buildTimeslot(),
+          processNote: 'process note',
+          actor: {
+            accountId: 'acc_teacher',
+            role: 'TEACHER',
+            teacherProfileId: 'tch_2',
+          },
+        },
+        txClient
+      );
+
+      const statsPayload = {
+        tch_1: { count: 2, lastAt: '2026-06-01T00:00:00.000Z' },
+        tch_2: { count: 2, lastAt: '2026-12-14T00:00:00.000Z' },
+      };
+      expect(learningProgressMapper.updateProgressOptimistic).toHaveBeenCalledWith(
+        'lp_1',
+        null,
+        'process note',
+        2,
+        expect.objectContaining({
+          lastUpdatedByAccountId: 'acc_teacher',
+          lastUpdatedByRole: 'teacher',
+          lastUpdatedAt: new Date('2026-12-14T00:00:00.000Z'),
+          lastTeacherUpdatedAt: new Date('2026-12-14T00:00:00.000Z'),
+          primaryTeacherProfileId: 'tch_2',
+          teacherUpdateStats: statsPayload,
+        }),
+        txClient
+      );
+      expect(auditLogMapper.append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          actorAccountId: 'acc_teacher',
+          action: 'UPDATE_LEARNING_PROGRESS',
+          targetType: 'LEARNING_PROGRESS',
+          targetId: 'lp_1',
+        }),
+        txClient
+      );
+    });
+
+    it('applyHandoffNotes writes student and single-binding process notes via LearningProgressService', async () => {
+      const {
+        adapter,
+        studentProfileMapper,
+        learningProgressMapper,
+        learningProgressService,
+        entityStateLogMapper,
+      } = buildNotesDeps();
       studentProfileMapper.findByIdForUpdate.mockResolvedValue({
         id: 'stu_1',
         studentNote: 'old note',
@@ -704,14 +977,8 @@ describe('M3 port action adapters', () => {
         studentNote: 'new note',
       });
       learningProgressMapper.listActiveByTarget.mockResolvedValue([
-        { id: 'lp_1', currentLevelId: 'lvl_1', version: 1 },
+        { id: 'lp_1', coursewareId: 'cw_1', currentLevelId: 'lvl_1', version: 1 },
       ]);
-      learningProgressMapper.findByIdForUpdate.mockResolvedValue({
-        id: 'lp_1',
-        currentLevelId: 'lvl_1',
-        version: 1,
-      });
-      learningProgressMapper.updateProgressOptimistic.mockResolvedValue({ id: 'lp_1' });
 
       const res = await adapter.applyHandoffNotes(
         {
@@ -721,6 +988,7 @@ describe('M3 port action adapters', () => {
               targetKey: 'stu_1',
               studentNote: 'new note',
               processNote: 'process note',
+              confirmMatchedWords: ['Alice'],
             },
           ],
           actor,
@@ -735,13 +1003,17 @@ describe('M3 port action adapters', () => {
         2,
         txClient
       );
-      expect(learningProgressMapper.updateProgressOptimistic).toHaveBeenCalledWith(
+      expect(learningProgressService.updateProgress).toHaveBeenCalledWith(
+        {
+          accountId: 'acc_teacher',
+          role: 'teacher',
+          teacherProfileId: 'tch_1',
+          monitorProfileId: 'mon_1',
+        },
         'lp_1',
-        'lvl_1',
-        'process note',
-        1,
-        expect.objectContaining({ lastUpdatedByAccountId: 'acc_teacher' }),
-        txClient
+        { processNote: 'process note', version: 1, confirmMatchedWords: ['Alice'] },
+        undefined,
+        { client: txClient, trustedInternal: true }
       );
       expect(entityStateLogMapper.append).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -759,18 +1031,18 @@ describe('M3 port action adapters', () => {
     });
 
     it('applyHandoffNotes updates group class process notes and ignores student notes', async () => {
-      const { adapter, classMapper, studentProfileMapper, learningProgressMapper, entityStateLogMapper } =
-        buildNotesDeps();
+      const {
+        adapter,
+        classMapper,
+        studentProfileMapper,
+        learningProgressMapper,
+        learningProgressService,
+        entityStateLogMapper,
+      } = buildNotesDeps();
       classMapper.findByIdForUpdate.mockResolvedValue({ id: 'cls_1', status: 'ACTIVE' });
       learningProgressMapper.listActiveByTarget.mockResolvedValue([
-        { id: 'lp_c', currentLevelId: 'lvl_c', version: 3 },
+        { id: 'lp_c', coursewareId: 'cw_c', currentLevelId: 'lvl_c', version: 3 },
       ]);
-      learningProgressMapper.findByIdForUpdate.mockResolvedValue({
-        id: 'lp_c',
-        currentLevelId: 'lvl_c',
-        version: 3,
-      });
-      learningProgressMapper.updateProgressOptimistic.mockResolvedValue({ id: 'lp_c' });
 
       const res = await adapter.applyHandoffNotes(
         {
@@ -794,6 +1066,13 @@ describe('M3 port action adapters', () => {
         'cls_1',
         txClient
       );
+      expect(learningProgressService.updateProgress).toHaveBeenCalledWith(
+        expect.objectContaining({ accountId: 'acc_teacher', role: 'teacher' }),
+        'lp_c',
+        { processNote: 'group process note', version: 3 },
+        undefined,
+        { client: txClient, trustedInternal: true }
+      );
       expect(entityStateLogMapper.append).toHaveBeenCalledWith(
         expect.objectContaining({
           entityType: 'GROUP_CLASS',
@@ -809,9 +1088,14 @@ describe('M3 port action adapters', () => {
       );
     });
 
-    it('applyHandoffNotes skips process notes with multiple bindings but keeps student notes', async () => {
-      const { adapter, studentProfileMapper, learningProgressMapper, entityStateLogMapper } =
-        buildNotesDeps();
+    it('applyHandoffNotes updates the first active binding when multiple bindings exist', async () => {
+      const {
+        adapter,
+        studentProfileMapper,
+        learningProgressMapper,
+        learningProgressService,
+        entityStateLogMapper,
+      } = buildNotesDeps();
       studentProfileMapper.findByIdForUpdate.mockResolvedValue({
         id: 'stu_1',
         studentNote: 'old note',
@@ -820,8 +1104,8 @@ describe('M3 port action adapters', () => {
       });
       studentProfileMapper.updateNoteOptimistic.mockResolvedValue({ id: 'stu_1' });
       learningProgressMapper.listActiveByTarget.mockResolvedValue([
-        { id: 'lp_1', currentLevelId: 'lvl_1', version: 1 },
-        { id: 'lp_2', currentLevelId: 'lvl_2', version: 1 },
+        { id: 'lp_1', coursewareId: 'cw_1', currentLevelId: 'lvl_1', version: 1 },
+        { id: 'lp_2', coursewareId: 'cw_2', currentLevelId: 'lvl_2', version: 1 },
       ]);
 
       const res = await adapter.applyHandoffNotes(
@@ -841,7 +1125,55 @@ describe('M3 port action adapters', () => {
 
       expect(res).toEqual({ applied: 1, skippedTargetKeys: [] });
       expect(studentProfileMapper.updateNoteOptimistic).toHaveBeenCalled();
-      expect(learningProgressMapper.updateProgressOptimistic).not.toHaveBeenCalled();
+      expect(learningProgressService.updateProgress).toHaveBeenCalledWith(
+        expect.objectContaining({ accountId: 'acc_teacher', role: 'teacher' }),
+        'lp_1',
+        { processNote: 'process note', version: 1 },
+        undefined,
+        { client: txClient, trustedInternal: true }
+      );
+      expect(entityStateLogMapper.append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          contextJson: {
+            processNoteUpdated: true,
+            studentNoteUpdated: true,
+            learningProgressId: 'lp_1',
+          },
+        }),
+        txClient
+      );
+    });
+
+    it('applyHandoffNotes skips process notes with zero bindings but keeps student notes', async () => {
+      const { adapter, studentProfileMapper, learningProgressMapper, learningProgressService, entityStateLogMapper } =
+        buildNotesDeps();
+      studentProfileMapper.findByIdForUpdate.mockResolvedValue({
+        id: 'stu_1',
+        studentNote: 'old note',
+        noteVersion: 1,
+        status: 'ACTIVE',
+      });
+      studentProfileMapper.updateNoteOptimistic.mockResolvedValue({ id: 'stu_1' });
+      learningProgressMapper.listActiveByTarget.mockResolvedValue([]);
+
+      const res = await adapter.applyHandoffNotes(
+        {
+          items: [
+            {
+              targetType: 'STUDENT',
+              targetKey: 'stu_1',
+              studentNote: 'note',
+              processNote: 'process note',
+            },
+          ],
+          actor,
+        },
+        txClient
+      );
+
+      expect(res).toEqual({ applied: 1, skippedTargetKeys: [] });
+      expect(studentProfileMapper.updateNoteOptimistic).toHaveBeenCalled();
+      expect(learningProgressService.updateProgress).not.toHaveBeenCalled();
       expect(entityStateLogMapper.append).toHaveBeenCalledWith(
         expect.objectContaining({
           contextJson: {
@@ -988,6 +1320,229 @@ describe('M3 port action adapters', () => {
       expect(error).toBeInstanceOf(ApiError);
       expect((error as ApiError).statusCode).toBe(409);
       expect((error as ApiError).errorCode).toBe('STALE_DATA_CONFLICT');
+    });
+
+    it('applyHandoffNotes rejects class process notes naming a historical member without confirmation', async () => {
+      const entityStateLogMapper = { append: jest.fn().mockResolvedValue({}) };
+      const classMapper = {
+        findByIdForUpdate: jest.fn().mockResolvedValue({ id: 'cls_1', status: 'ACTIVE' }),
+        findById: jest.fn().mockResolvedValue({ id: 'cls_1', status: 'ACTIVE' }),
+      };
+      const studentProfileMapper = {
+        findByIdForUpdate: jest.fn(),
+        updateNoteOptimistic: jest.fn(),
+        findById: jest.fn().mockResolvedValue({
+          id: 'stu_1',
+          realName: 'Zhang San',
+          englishName: 'Alice',
+          nickname: 'Ali',
+          status: 'ACTIVE',
+        }),
+      };
+      const learningProgressMapper = {
+        listActiveByTarget: jest.fn().mockResolvedValue([
+          { id: 'lp_c', coursewareId: 'cw_c', currentLevelId: null, version: 1 },
+          { id: 'lp_other', coursewareId: 'cw_other', currentLevelId: null, version: 2 },
+        ]),
+        findByIdForUpdate: jest.fn().mockResolvedValue({
+          id: 'lp_c',
+          targetType: 'CLASS',
+          targetId: 'cls_1',
+          coursewareId: 'cw_c',
+          currentLevelId: null,
+          processNote: 'old note',
+          status: 'ACTIVE',
+          sortOrder: 1,
+          version: 1,
+          lastUpdatedByAccountId: null,
+          lastUpdatedByRole: null,
+          lastUpdatedAt: null,
+          lastTeacherUpdatedAt: null,
+          primaryTeacherProfileId: null,
+          teacherUpdateStats: {},
+          boundAt: new Date('2026-01-01T00:00:00.000Z'),
+          removedAt: null,
+          createdAt: new Date('2026-01-01T00:00:00.000Z'),
+          updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+        }),
+        updateProgressOptimistic: jest.fn(),
+      };
+      const classStudentMapper = {
+        listByClassId: jest.fn().mockResolvedValue([
+          { studentProfileId: 'stu_1', status: 'REMOVED' },
+        ]),
+      };
+      const auditLogMapper = { append: jest.fn().mockResolvedValue({}) };
+      const learningProgressService = new LearningProgressService({
+        learningProgressMapper: learningProgressMapper as unknown as LearningProgressMapper,
+        coursewareLevelMapper: { findById: jest.fn() } as unknown as CoursewareLevelMapper,
+        studentProfileMapper: studentProfileMapper as unknown as StudentProfileMapper,
+        classMapper: classMapper as unknown as ClassMapper,
+        classStudentMapper: classStudentMapper as unknown as ClassStudentMapper,
+        auditLogMapper: auditLogMapper as unknown as AuditLogMapper,
+        now: () => Date.parse('2026-12-14T00:00:00.000Z'),
+      });
+      const adapter = new TeacherNotesAdapter({
+        studentProfileMapper: studentProfileMapper as unknown as StudentProfileMapper,
+        learningProgressMapper: learningProgressMapper as unknown as LearningProgressMapper,
+        entityStateLogMapper: entityStateLogMapper as unknown as EntityStateLogMapper,
+        classMapper: classMapper as unknown as ClassMapper,
+        learningProgressService,
+      });
+
+      const error = await adapter
+        .applyHandoffNotes(
+          {
+            items: [
+              {
+                targetType: 'CLASS',
+                targetKey: 'cls_1',
+                processNote: 'Alice did great today',
+              },
+            ],
+            actor,
+          },
+          txClient
+        )
+        .catch((err) => err);
+
+      expect(error).toBeInstanceOf(ApiError);
+      expect((error as ApiError).statusCode).toBe(409);
+      expect((error as ApiError).errorCode).toBe('PROCESS_NOTE_PRIVACY_CONFIRM_REQUIRED');
+      expect(learningProgressMapper.updateProgressOptimistic).not.toHaveBeenCalled();
+      expect(entityStateLogMapper.append).not.toHaveBeenCalledWith(
+        expect.objectContaining({ reason: 'HANDOFF_NOTE_UPDATED' }),
+        txClient
+      );
+    });
+
+    it('applyHandoffNotes applies confirmed class process notes to the first active binding', async () => {
+      const entityStateLogMapper = { append: jest.fn().mockResolvedValue({}) };
+      const classMapper = {
+        findByIdForUpdate: jest.fn().mockResolvedValue({ id: 'cls_1', status: 'ACTIVE' }),
+        findById: jest.fn().mockResolvedValue({ id: 'cls_1', status: 'ACTIVE' }),
+      };
+      const studentProfileMapper = {
+        findByIdForUpdate: jest.fn(),
+        updateNoteOptimistic: jest.fn(),
+        findById: jest.fn().mockResolvedValue({
+          id: 'stu_1',
+          realName: 'Zhang San',
+          englishName: 'Alice',
+          nickname: 'Ali',
+          status: 'ACTIVE',
+        }),
+      };
+      const existingRecord = {
+        id: 'lp_c',
+        targetType: 'CLASS',
+        targetId: 'cls_1',
+        coursewareId: 'cw_c',
+        currentLevelId: null,
+        processNote: 'old note',
+        status: 'ACTIVE',
+        sortOrder: 1,
+        version: 1,
+        lastUpdatedByAccountId: null,
+        lastUpdatedByRole: null,
+        lastUpdatedAt: null,
+        lastTeacherUpdatedAt: null,
+        primaryTeacherProfileId: null,
+        teacherUpdateStats: {},
+        boundAt: new Date('2026-01-01T00:00:00.000Z'),
+        removedAt: null,
+        createdAt: new Date('2026-01-01T00:00:00.000Z'),
+        updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+      };
+      const learningProgressMapper = {
+        listActiveByTarget: jest.fn().mockResolvedValue([
+          { id: 'lp_c', coursewareId: 'cw_c', currentLevelId: null, version: 1 },
+          { id: 'lp_other', coursewareId: 'cw_other', currentLevelId: null, version: 2 },
+        ]),
+        findByIdForUpdate: jest.fn().mockResolvedValue(existingRecord),
+        updateProgressOptimistic: jest
+          .fn()
+          .mockImplementation(
+            async (
+              id: string,
+              currentLevelId: string | null,
+              processNote: string,
+              expectedVersion: number,
+              auditMeta: Record<string, unknown>
+            ) => ({
+              ...existingRecord,
+              id,
+              currentLevelId,
+              processNote,
+              version: expectedVersion + 1,
+              ...auditMeta,
+            })
+          ),
+      };
+      const classStudentMapper = {
+        listByClassId: jest.fn().mockResolvedValue([
+          { studentProfileId: 'stu_1', status: 'REMOVED' },
+        ]),
+      };
+      const auditLogMapper = { append: jest.fn().mockResolvedValue({}) };
+      const learningProgressService = new LearningProgressService({
+        learningProgressMapper: learningProgressMapper as unknown as LearningProgressMapper,
+        coursewareLevelMapper: { findById: jest.fn() } as unknown as CoursewareLevelMapper,
+        studentProfileMapper: studentProfileMapper as unknown as StudentProfileMapper,
+        classMapper: classMapper as unknown as ClassMapper,
+        classStudentMapper: classStudentMapper as unknown as ClassStudentMapper,
+        auditLogMapper: auditLogMapper as unknown as AuditLogMapper,
+        now: () => Date.parse('2026-12-14T00:00:00.000Z'),
+      });
+      const adapter = new TeacherNotesAdapter({
+        studentProfileMapper: studentProfileMapper as unknown as StudentProfileMapper,
+        learningProgressMapper: learningProgressMapper as unknown as LearningProgressMapper,
+        entityStateLogMapper: entityStateLogMapper as unknown as EntityStateLogMapper,
+        classMapper: classMapper as unknown as ClassMapper,
+        learningProgressService,
+      });
+
+      const res = await adapter.applyHandoffNotes(
+        {
+          items: [
+            {
+              targetType: 'CLASS',
+              targetKey: 'cls_1',
+              processNote: 'Alice did great today',
+              confirmMatchedWords: ['Alice'],
+            },
+          ],
+          actor,
+        },
+        txClient
+      );
+
+      expect(res).toEqual({ applied: 1, skippedTargetKeys: [] });
+      expect(learningProgressMapper.updateProgressOptimistic).toHaveBeenCalledWith(
+        'lp_c',
+        null,
+        'Alice did great today',
+        1,
+        expect.objectContaining({
+          lastUpdatedByAccountId: 'acc_teacher',
+          lastUpdatedByRole: 'teacher',
+          lastUpdatedAt: new Date('2026-12-14T00:00:00.000Z'),
+        }),
+        txClient
+      );
+      expect(entityStateLogMapper.append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          entityType: 'GROUP_CLASS',
+          entityId: 'cls_1',
+          reason: 'HANDOFF_NOTE_UPDATED',
+          contextJson: {
+            processNoteUpdated: true,
+            studentNoteUpdated: false,
+            learningProgressId: 'lp_c',
+          },
+        }),
+        txClient
+      );
     });
   });
 

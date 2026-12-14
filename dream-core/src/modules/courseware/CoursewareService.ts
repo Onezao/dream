@@ -276,6 +276,19 @@ export class CoursewareService {
         throw new ApiError('Courseware not found', 404, 'COURSEWARE_NOT_FOUND');
       }
 
+      const levelCount = await this.coursewareLevelMapper.countByCoursewareId(
+        coursewareId,
+        client
+      );
+      if (levelCount >= 30) {
+        throw new ApiError(
+          'Courseware level limit exceeded',
+          409,
+          'COURSEWARE_LEVEL_LIMIT_EXCEEDED',
+          { coursewareId, maxLevels: 30 }
+        );
+      }
+
       const created = await this.coursewareLevelMapper.create(
         {
           coursewareId,

@@ -19,6 +19,12 @@ import {
   isTeacherInService,
   type ClassBoardSortable,
 } from '../src/utils/classBoard';
+import {
+  buildLevelReorderPlan,
+  buildProgressLevelOptions,
+  moveItemByDirection,
+  resolveLocalizedCoursewareName,
+} from '../src/utils/coursewareUi';
 
 jest.mock('../src/api/auth', () => {
   const actual = jest.requireActual('../src/api/auth');
@@ -143,6 +149,20 @@ describe('M1C/M1E Classes, Courseware & Learning Progress Frontend UI', () => {
           }),
         })
       );
+    });
+
+    it('calls DELETE learning-progress endpoint from removeLearningProgress', async () => {
+      const reqMock = authApi.request as jest.MockedFunction<typeof authApi.request>;
+      reqMock.mockResolvedValueOnce({
+        data: { id: 'lp0000000001', status: 'REMOVED' },
+      });
+
+      const removed = await classesCoursewareApi.removeLearningProgress('lp0000000001');
+      expect(reqMock).toHaveBeenCalledWith(
+        '/api/dream/v1/learning-progress/lp0000000001',
+        expect.objectContaining({ method: 'DELETE' })
+      );
+      expect(removed).toEqual({ id: 'lp0000000001', status: 'REMOVED' });
     });
 
     it('extracts matchedWords from PROCESS_NOTE_PRIVACY_CONFIRM_REQUIRED errors', () => {
@@ -768,6 +788,308 @@ describe('M1C/M1E Classes, Courseware & Learning Progress Frontend UI', () => {
       expect(i18n.global.t('courseware.removeSampleBtn')).toBe('移除');
       setLocale('en-US');
       expect(i18n.global.t('courseware.removeSampleBtn')).toBe('Remove');
+    });
+  });
+
+  describe('M1E Courseware ordering + TeacherNoteEditorSheet upgrade', () => {
+    const cwSrc = fs.readFileSync(
+      path.resolve(__dirname, '../src/views/courseware/CoursewareLibraryView.vue'),
+      'utf8'
+    );
+    const noteSheetSrc = fs.readFileSync(
+      path.resolve(__dirname, '../src/components/workspace/TeacherNoteEditorSheet.vue'),
+      'utf8'
+    );
+
+    it('swaps arrays immutably and returns an unchanged copy for out-of-range moves', () => {
+      const source = ['a', 'b', 'c'];
+      expect(moveItemByDirection(source, 1, 'up')).toEqual(['b', 'a', 'c']);
+      expect(moveItemByDirection(source, 1, 'down')).toEqual(['a', 'c', 'b']);
+      expect(source).toEqual(['a', 'b', 'c']);
+      const edgeUp = moveItemByDirection(source, 0, 'up');
+      expect(edgeUp).toEqual(['a', 'b', 'c']);
+      expect(edgeUp).not.toBe(source);
+      expect(moveItemByDirection(source, 2, 'down')).toEqual(['a', 'b', 'c']);
+      expect(moveItemByDirection(source, 9, 'up')).toEqual(['a', 'b', 'c']);
+    });
+
+    it('builds explicit sequential sortOrder updates for moved levels and ignores end moves', () => {
+      const levels = [
+        { id: 'lvl1', sortOrder: 0 },
+        { id: 'lvl2', sortOrder: 1 },
+        { id: 'lvl3', sortOrder: 2 },
+      ];
+
+      const downPlan = buildLevelReorderPlan(levels, 0, 'down');
+      expect(downPlan.reordered.map((l) => l.id)).toEqual(['lvl2', 'lvl1', 'lvl3']);
+      expect(downPlan.updates).toEqual([
+        { levelId: 'lvl2', sortOrder: 0 },
+        { levelId: 'lvl1', sortOrder: 1 },
+      ]);
+      const persisted = new Map(levels.map((l) => [l.id, l.sortOrder]));
+      for (const update of downPlan.updates) {
+        persisted.set(update.levelId, update.sortOrder);
+      }
+      expect(
+        levels
+          .slice()
+          .sort((a, b) => (persisted.get(a.id) ?? 0) - (persisted.get(b.id) ?? 0))
+          .map((l) => l.id)
+      ).toEqual(['lvl2', 'lvl1', 'lvl3']);
+
+      expect(buildLevelReorderPlan(levels, 0, 'up').updates).toEqual([]);
+      expect(buildLevelReorderPlan(levels, levels.length - 1, 'down').updates).toEqual([]);
+
+      const sparse = [
+        { id: 'a', sortOrder: 0 },
+        { id: 'b', sortOrder: 5 },
+        { id: 'c', sortOrder: 10 },
+      ];
+      const sparsePlan = buildLevelReorderPlan(sparse, 2, 'up');
+      expect(sparsePlan.reordered.map((l) => l.id)).toEqual(['a', 'c', 'b']);
+      expect(sparsePlan.updates).toEqual([
+        { levelId: 'c', sortOrder: 1 },
+        { levelId: 'b', sortOrder: 2 },
+      ]);
+    });
+
+    it('resolves localized courseware names with cross-locale and unknown fallback', () => {
+      expect(
+        resolveLocalizedCoursewareName(
+          { coursewareNameZh: '自然拼读', coursewareNameEn: 'Phonics' },
+          'zh-CN',
+          '未知课件'
+        )
+      ).toBe('自然拼读');
+      expect(
+        resolveLocalizedCoursewareName(
+          { coursewareNameZh: '自然拼读', coursewareNameEn: 'Phonics' },
+          'en-US',
+          'Unknown Courseware'
+        )
+      ).toBe('Phonics');
+      expect(
+        resolveLocalizedCoursewareName(
+          { coursewareNameZh: null, coursewareNameEn: 'Phonics' },
+          'zh-CN',
+          '未知课件'
+        )
+      ).toBe('Phonics');
+      expect(
+        resolveLocalizedCoursewareName(
+          { coursewareNameZh: '自然拼读', coursewareNameEn: '  ' },
+          'en-US',
+          'Unknown Courseware'
+        )
+      ).toBe('自然拼读');
+      expect(
+        resolveLocalizedCoursewareName(
+          { coursewareNameZh: null, coursewareNameEn: null },
+          'zh-CN',
+          '未知课件'
+        )
+      ).toBe('未知课件');
+    });
+
+    it('builds level options from active levels with disabled current-level fallback', () => {
+      const active = [
+        { id: 'lvl1', nameEn: 'Stage 1' },
+        { id: 'lvl2', nameEn: 'Stage 2' },
+      ];
+      expect(
+        buildProgressLevelOptions(
+          active,
+          { currentLevelId: 'lvl1', currentLevelNameEn: 'Stage 1', currentLevelStatus: 'ACTIVE' },
+          '[已停用]'
+        )
+      ).toEqual([
+        { value: 'lvl1', label: 'Stage 1' },
+        { value: 'lvl2', label: 'Stage 2' },
+      ]);
+
+      const withDisabledCurrent = buildProgressLevelOptions(
+        active,
+        { currentLevelId: 'lvl3', currentLevelNameEn: 'Stage 3', currentLevelStatus: 'DISABLED' },
+        '[已停用]'
+      );
+      expect(withDisabledCurrent).toEqual([
+        { value: 'lvl1', label: 'Stage 1' },
+        { value: 'lvl2', label: 'Stage 2' },
+        { value: 'lvl3', label: 'Stage 3 [已停用]' },
+      ]);
+
+      expect(
+        buildProgressLevelOptions(
+          [],
+          { currentLevelId: 'lvl3', currentLevelNameEn: 'Stage 3', currentLevelStatus: 'DISABLED' },
+          '[已停用]'
+        )
+      ).toEqual([{ value: 'lvl3', label: 'Stage 3 [已停用]' }]);
+
+      expect(
+        buildProgressLevelOptions(
+          active,
+          { currentLevelId: 'lvl3', currentLevelNameEn: null, currentLevelStatus: 'DISABLED' },
+          '[已停用]'
+        ).at(-1)
+      ).toEqual({ value: 'lvl3', label: '[已停用]' });
+
+      expect(
+        buildProgressLevelOptions(
+          active,
+          { currentLevelId: null, currentLevelNameEn: null, currentLevelStatus: null },
+          '[已停用]'
+        )
+      ).toHaveLength(2);
+    });
+
+    it('CoursewareLibraryView wires level up/down persistence and sample reorder controls', () => {
+      expect(cwSrc).toContain('buildLevelReorderPlan');
+      expect(cwSrc).toContain('async function moveLevel');
+      expect(cwSrc).toContain("moveLevel(lvl, 'up')");
+      expect(cwSrc).toContain("moveLevel(lvl, 'down')");
+      expect(cwSrc).toContain('updateCoursewareLevel(activeCourseware.value.id, update.levelId');
+      expect(cwSrc).toContain('sortOrder: update.sortOrder');
+      expect(cwSrc).toContain('listCoursewareLevels(activeCourseware.value.id, !isAdmin.value)');
+      expect(cwSrc).toContain('reorderingLevels');
+      expect(cwSrc).toContain('levelsModalError.value =');
+      expect(cwSrc).toContain(':data-testid="`level-move-up-${lvl.id}`"');
+      expect(cwSrc).toContain(':data-testid="`level-move-down-${lvl.id}`"');
+      expect(cwSrc).toContain('idx === 0');
+      expect(cwSrc).toContain('idx === sortedLevels.length - 1');
+
+      expect(cwSrc).toContain('function moveSampleKey');
+      expect(cwSrc).toContain('moveItemByDirection');
+      expect(cwSrc).toContain(':data-testid="`sample-move-up-${idx}`"');
+      expect(cwSrc).toContain(':data-testid="`sample-move-down-${idx}`"');
+      expect(cwSrc).toContain('idx === levelForm.sampleImageKeys.length - 1');
+      expect(cwSrc).toContain('sampleImageKeys: levelForm.value.sampleImageKeys');
+
+      setLocale('zh-CN');
+      expect(i18n.global.t('courseware.moveUp')).toBe('上移');
+      expect(i18n.global.t('courseware.moveDown')).toBe('下移');
+      setLocale('en-US');
+      expect(i18n.global.t('courseware.moveUp')).toBe('Move Up');
+      expect(i18n.global.t('courseware.moveDown')).toBe('Move Down');
+      setLocale('zh-CN');
+    });
+
+    it('TeacherNoteEditorSheet enforces 3000 limit, enriched courseware names, level selector, and privacy gate', () => {
+      expect(noteSheetSrc).toContain(':maxlength="3000"');
+      expect(noteSheetSrc).toContain('draft.value.length > 3000');
+      expect(noteSheetSrc).toContain('noteMaxLengthError');
+      expect(noteSheetSrc).not.toContain(':maxlength="2000"');
+
+      expect(noteSheetSrc).toContain('resolveLocalizedCoursewareName');
+      expect(noteSheetSrc).toContain('coursewareNameZh');
+      expect(noteSheetSrc).toContain('coursewareNameEn');
+      expect(noteSheetSrc).toContain("coursewareStatus === 'DISABLED'");
+      expect(noteSheetSrc).not.toContain('{{ item.coursewareId }}');
+
+      expect(noteSheetSrc).toContain('listCoursewareLevels(item.coursewareId, true)');
+      expect(noteSheetSrc).toContain('buildProgressLevelOptions');
+      expect(noteSheetSrc).toContain('currentLevelNameEn');
+      expect(noteSheetSrc).toContain('currentLevelStatus');
+      expect(noteSheetSrc).toContain('DreamDrawerSelect');
+      expect(noteSheetSrc).toContain('selectedLevelId.value');
+      expect(noteSheetSrc).toContain('currentLevelId: selectedLevelId.value');
+      expect(noteSheetSrc).toContain('processNote: draft.value');
+      expect(noteSheetSrc).toContain('version: selectedProgressVersion.value');
+      expect(noteSheetSrc).toContain('noActiveLevelHint');
+      expect(noteSheetSrc).toContain('levelLoadSeq');
+
+      expect(noteSheetSrc).toContain("props.kind === 'group_class'");
+      expect(noteSheetSrc).toContain('draft.value.trim().length > 0');
+      expect(noteSheetSrc).toContain('privacyConfirmLabel');
+      expect(noteSheetSrc).toContain('v-model="privacyConfirmed"');
+      expect(noteSheetSrc).toContain('requiresPrivacyConfirm.value && !privacyConfirmed.value');
+      expect(noteSheetSrc).toContain('extractPrivacyConfirmWords');
+      expect(noteSheetSrc).toContain('confirmMatchedWords');
+      expect(noteSheetSrc).toContain('privacyConfirmVisible');
+      expect(noteSheetSrc).toContain('privacyConfirmTitle');
+      expect(noteSheetSrc).toContain('privacyConfirmDesc');
+      expect(noteSheetSrc).toContain('privacyConfirmBtn');
+      expect(noteSheetSrc).toContain("props.mode === 'progress'");
+    });
+
+    it('defines M1E note, privacy, disabled-tag & error-code i18n keys in both locales', () => {
+      setLocale('zh-CN');
+      expect(i18n.global.t('workspaceShell.teacher.noteMaxLengthError')).toContain('3000');
+      expect(i18n.global.t('workspaceShell.teacher.studentNotePlaceholder')).toContain('3000');
+      expect(i18n.global.t('workspaceShell.teacher.progressNotePlaceholder')).toContain('3000');
+      expect(i18n.global.t('workspaceShell.teacher.noActiveLevelHint')).toBe('暂无可用新级别可切');
+      expect(i18n.global.t('workspaceShell.teacher.coursewareDisabledTag')).toBe('[已停用]');
+      expect(i18n.global.t('workspaceShell.teacher.privacyConfirmLabel')).toBe(
+        '我已确认：本进度备注对已绑定学员家长只读可见，未填写任何其他学员个人姓名、联系方式或隐私信息'
+      );
+      expect(i18n.global.t('workspaceShell.teacher.privacyConfirmHint')).toBeTruthy();
+      expect(i18n.global.t('workspaceShell.teacher.privacyConfirmTitle')).toBeTruthy();
+      expect(
+        i18n.global.t('workspaceShell.teacher.privacyConfirmDesc', { words: 'Leo' })
+      ).toContain('Leo');
+      expect(i18n.global.t('workspaceShell.teacher.privacyConfirmBtn')).toBeTruthy();
+
+      for (const code of [
+        'COURSEWARE_DISABLED',
+        'COURSEWARE_LEVEL_DISABLED',
+        'COURSEWARE_ALREADY_BOUND',
+        'COURSEWARE_LIMIT_EXCEEDED',
+        'COURSEWARE_LEVEL_LIMIT_EXCEEDED',
+        'LEARNING_PROGRESS_READ_ONLY',
+        'LEARNING_PROGRESS_NOT_FOUND',
+        'STALE_DATA_CONFLICT',
+      ]) {
+        expect(i18n.global.t(`errors.${code}`)).toBeTruthy();
+      }
+
+      setLocale('en-US');
+      expect(i18n.global.t('workspaceShell.teacher.noteMaxLengthError')).toContain('3000');
+      expect(i18n.global.t('workspaceShell.teacher.studentNotePlaceholder')).toContain('3000');
+      expect(i18n.global.t('workspaceShell.teacher.progressNotePlaceholder')).toContain('3000');
+      expect(i18n.global.t('workspaceShell.teacher.noActiveLevelHint')).toBeTruthy();
+      expect(i18n.global.t('workspaceShell.teacher.coursewareDisabledTag')).toBe('[Disabled]');
+      expect(i18n.global.t('workspaceShell.teacher.privacyConfirmLabel')).toContain('I confirm');
+      expect(i18n.global.t('workspaceShell.teacher.privacyConfirmHint')).toBeTruthy();
+      expect(i18n.global.t('workspaceShell.teacher.privacyConfirmTitle')).toBeTruthy();
+      expect(
+        i18n.global.t('workspaceShell.teacher.privacyConfirmDesc', { words: 'Leo' })
+      ).toContain('Leo');
+      expect(i18n.global.t('workspaceShell.teacher.privacyConfirmBtn')).toBeTruthy();
+
+      for (const code of [
+        'COURSEWARE_DISABLED',
+        'COURSEWARE_LEVEL_DISABLED',
+        'COURSEWARE_ALREADY_BOUND',
+        'COURSEWARE_LIMIT_EXCEEDED',
+        'COURSEWARE_LEVEL_LIMIT_EXCEEDED',
+        'LEARNING_PROGRESS_READ_ONLY',
+        'LEARNING_PROGRESS_NOT_FOUND',
+        'STALE_DATA_CONFLICT',
+      ]) {
+        expect(i18n.global.t(`errors.${code}`)).toBeTruthy();
+      }
+      setLocale('zh-CN');
+    });
+
+    it('lists active levels only and patches level sortOrder through the API client', async () => {
+      const reqMock = authApi.request as jest.MockedFunction<typeof authApi.request>;
+      reqMock.mockResolvedValue({ data: [] });
+
+      await classesCoursewareApi.listCoursewareLevels('cw0000000001', true);
+      expect(reqMock).toHaveBeenCalledWith(
+        '/api/dream/v1/coursewares/cw0000000001/levels?activeOnly=true'
+      );
+
+      await classesCoursewareApi.updateCoursewareLevel('cw0000000001', 'lvl000000001', {
+        sortOrder: 2,
+      });
+      expect(reqMock).toHaveBeenCalledWith(
+        '/api/dream/v1/coursewares/cw0000000001/levels/lvl000000001',
+        expect.objectContaining({
+          method: 'PATCH',
+          body: JSON.stringify({ sortOrder: 2 }),
+        })
+      );
     });
   });
 

@@ -53,6 +53,7 @@ export const HandoffNoteItemSchema = z.object({
   targetKey: z.string().trim().min(1).max(64),
   processNote: z.string().trim().max(3000).optional(),
   studentNote: z.string().trim().max(3000).optional(),
+  confirmMatchedWords: z.array(z.string().min(1)).optional(),
 });
 export type HandoffNoteItem = z.infer<typeof HandoffNoteItemSchema>;
 
@@ -156,6 +157,7 @@ export const UpdateTeacherHistoryNotesSchema = z.object({
   studentNote: z.string().max(3000).optional(),
   processNote: z.string().max(3000).optional(),
   coursewareLevelId: ShortIdSchema.optional(),
+  progressId: ShortIdSchema.optional(),
   confirmMatchedWords: z.array(z.string().min(1)).optional(),
 });
 export type UpdateTeacherHistoryNotesInput = z.infer<typeof UpdateTeacherHistoryNotesSchema>;
@@ -281,6 +283,8 @@ export interface TeacherNotesPort {
       studentNote?: string;
       processNote?: string;
       coursewareLevelId?: string;
+      progressId?: string;
+      confirmMatchedWords?: string[];
       actor: AttendanceActorContext;
     },
     client: PoolClient

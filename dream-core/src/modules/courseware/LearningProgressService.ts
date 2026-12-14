@@ -14,6 +14,8 @@ import { CoursewareMapper } from '../../db/CoursewareMapper.js';
 import { LearningProgressMapper } from '../../db/LearningProgressMapper.js';
 import { StudentProfileMapper } from '../../db/StudentProfileMapper.js';
 import type {
+  CoursewareLevelRecord,
+  CoursewareRecord,
   LearningProgressRecord,
   LearningProgressTargetType,
   LearningProgressUpdateAuditMeta,
@@ -192,7 +194,11 @@ export class LearningProgressService {
     classId: string,
     client: PoolClient
   ): Promise<PrivacyScanStudentIdentity[]> {
-    const members = await this.classStudentMapper.listByClassId(classId, ['ACTIVE'], client);
+    const members = await this.classStudentMapper.listByClassId(
+      classId,
+      ['ACTIVE', 'REMOVED', 'CLASS_ARCHIVED_READONLY'],
+      client
+    );
     if (members.length === 0) {
       return [];
     }
@@ -239,6 +245,11 @@ export class LearningProgressService {
       if (!courseware) {
         throw new ApiError('Courseware not found', 404, 'COURSEWARE_NOT_FOUND');
       }
+      if (courseware.status !== 'ACTIVE') {
+        throw new ApiError('Courseware is disabled', 409, 'COURSEWARE_DISABLED', {
+          coursewareId: data.coursewareId,
+        });
+      }
 
       if (data.currentLevelId) {
         const level = await this.coursewareLevelMapper.findById(data.currentLevelId, client);
@@ -249,6 +260,33 @@ export class LearningProgressService {
             'INVALID_COURSEWARE_LEVEL_MISMATCH'
           );
         }
+        if (level.status !== 'ACTIVE') {
+          throw new ApiError('Courseware level is disabled', 409, 'COURSEWARE_LEVEL_DISABLED', {
+            levelId: level.id,
+          });
+        }
+      }
+
+      const activeBindings = await this.learningProgressMapper.listActiveByTarget(
+        targetType,
+        targetId,
+        client
+      );
+      if (activeBindings.some((binding) => binding.coursewareId === data.coursewareId)) {
+        throw new ApiError(
+          'Courseware is already bound to this target',
+          409,
+          'COURSEWARE_ALREADY_BOUND',
+          { coursewareId: data.coursewareId }
+        );
+      }
+      if (activeBindings.length >= 6) {
+        throw new ApiError(
+          'Learning progress binding limit exceeded',
+          409,
+          'COURSEWARE_LIMIT_EXCEEDED',
+          { maxBindings: 6 }
+        );
       }
 
       let privacyResult: PrivacyScanResult = { matchedWords: [], privacyConfirmOverride: false };
@@ -328,7 +366,8 @@ export class LearningProgressService {
     actor: LearningProgressActor,
     progressId: string,
     input: UpdateLearningProgressNoteInput,
-    traceId?: string
+    traceId?: string,
+    options?: { client?: PoolClient; trustedInternal?: boolean }
   ): Promise<LearningProgressRecord> {
     const parsed = UpdateLearningProgressNoteSchema.safeParse(input);
     if (!parsed.success) {
@@ -337,20 +376,22 @@ export class LearningProgressService {
 
     const data = parsed.data;
 
-    return this.runTx(async (client) => {
+    const execute = async (client: PoolClient): Promise<LearningProgressRecord> => {
       const existing = await this.learningProgressMapper.findByIdForUpdate(progressId, client);
       if (!existing || existing.status !== 'ACTIVE') {
         throw new ApiError('Learning progress not found', 404, 'LEARNING_PROGRESS_NOT_FOUND');
       }
 
       await this.assertWritableTarget(actor, existing.targetType, existing.targetId, client);
-      await this.assertTargetAccess(
-        actor,
-        existing.targetType,
-        existing.targetId,
-        'update',
-        client
-      );
+      if (options?.trustedInternal !== true) {
+        await this.assertTargetAccess(
+          actor,
+          existing.targetType,
+          existing.targetId,
+          'update',
+          client
+        );
+      }
 
       if (existing.version !== data.version) {
         throw new ApiError(
@@ -365,7 +406,11 @@ export class LearningProgressService {
       const nextProcessNote =
         data.processNote !== undefined ? data.processNote : existing.processNote;
 
-      if (data.currentLevelId !== undefined && data.currentLevelId !== null) {
+      if (
+        data.currentLevelId !== undefined &&
+        data.currentLevelId !== null &&
+        data.currentLevelId !== existing.currentLevelId
+      ) {
         const level = await this.coursewareLevelMapper.findById(data.currentLevelId, client);
         if (!level || level.coursewareId !== existing.coursewareId) {
           throw new ApiError(
@@ -373,6 +418,11 @@ export class LearningProgressService {
             400,
             'INVALID_COURSEWARE_LEVEL_MISMATCH'
           );
+        }
+        if (level.status !== 'ACTIVE') {
+          throw new ApiError('Courseware level is disabled', 409, 'COURSEWARE_LEVEL_DISABLED', {
+            levelId: level.id,
+          });
         }
       }
 
@@ -455,7 +505,12 @@ export class LearningProgressService {
       );
 
       return updated;
-    });
+    };
+
+    if (options?.client) {
+      return execute(options.client);
+    }
+    return this.runTx(execute);
   }
 
   /**
@@ -546,13 +601,43 @@ export class LearningProgressService {
     const nowMs = this.now();
     const thresholdMs = staleWarningDays * MS_PER_DAY;
 
-    return records.map((record) => {
-      const refDate = record.lastTeacherUpdatedAt ?? record.boundAt;
-      const isStale180d = nowMs - refDate.getTime() >= thresholdMs;
-      return {
-        ...record,
-        isStale180d,
-      };
-    });
+    const coursewareCache = new Map<string, Promise<CoursewareRecord | null>>();
+    const levelCache = new Map<string, Promise<CoursewareLevelRecord | null>>();
+    const loadCourseware = (coursewareId: string): Promise<CoursewareRecord | null> => {
+      let cached = coursewareCache.get(coursewareId);
+      if (!cached) {
+        cached = this.coursewareMapper.findById(coursewareId);
+        coursewareCache.set(coursewareId, cached);
+      }
+      return cached;
+    };
+    const loadLevel = (levelId: string): Promise<CoursewareLevelRecord | null> => {
+      let cached = levelCache.get(levelId);
+      if (!cached) {
+        cached = this.coursewareLevelMapper.findById(levelId);
+        levelCache.set(levelId, cached);
+      }
+      return cached;
+    };
+
+    return Promise.all(
+      records.map(async (record) => {
+        const refDate = record.lastTeacherUpdatedAt ?? record.boundAt;
+        const isStale180d = nowMs - refDate.getTime() >= thresholdMs;
+        const [courseware, level] = await Promise.all([
+          loadCourseware(record.coursewareId),
+          record.currentLevelId ? loadLevel(record.currentLevelId) : Promise.resolve(null),
+        ]);
+        return {
+          ...record,
+          isStale180d,
+          coursewareNameZh: courseware?.nameZh ?? null,
+          coursewareNameEn: courseware?.nameEn ?? null,
+          coursewareStatus: courseware?.status ?? null,
+          currentLevelNameEn: level?.nameEn ?? null,
+          currentLevelStatus: level?.status ?? null,
+        };
+      })
+    );
   }
 }
