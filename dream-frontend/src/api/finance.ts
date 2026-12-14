@@ -90,10 +90,15 @@ export interface ResignationHandoverPreviewDto {
   blockingPendingOrderCount: number;
 }
 
-export interface LastRefRatesDto {
-  manual1v1RatePoints: number | null;
-  manualGroupRatePoints: number | null;
+export interface LastRefRateEntryDto {
+  rate: number;
+  isoWeekCode: string;
   weekStartDate: string;
+}
+
+export interface LastRefRatesDto {
+  oneOnOne: LastRefRateEntryDto | null;
+  group: LastRefRateEntryDto | null;
 }
 
 export interface TeacherSalaryReportDto {
@@ -143,7 +148,9 @@ export interface TeacherSalaryItemDto {
   slotStartAt: string;
   slotEndAt: string;
   createdAt: string;
+  originalTeacherName?: string | null;
   transferOrderNo?: string | null;
+  transferOrderId?: string | null;
   transferPointsSnapshot?: number | null;
 }
 

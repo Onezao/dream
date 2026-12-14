@@ -21,15 +21,18 @@ import {
   markSalaryPaid,
   updateSalaryRates,
   type AdjustmentCategory,
+  type LastRefRateEntryDto,
   type TeacherSalaryReportDetailDto,
   type TeacherSalaryReportStatus,
 } from '../../api/finance';
 import {
   getPresignedUploadUrl,
+  getPrivateReadUrl,
   uploadFileToPresignedUrl,
   type AllowedFileContentType,
 } from '../../api/file';
 import { prepareProofUploadFile } from '../../utils/proofUpload';
+import { getPreviousWeekStartDate } from '../../utils/salaryWeek';
 import { getPublicTeachers, type PublicTeacherCardDto } from '../../api/staff';
 
 const { t } = useI18n();
@@ -77,6 +80,62 @@ function slotKindLabel(slotKind: 'ONE_ON_ONE' | 'GROUP'): string {
   return slotKind === 'GROUP' ? t('m5.slotKindGroup') : t('m5.slotKind1v1');
 }
 
+const previousWeekStartDate = computed(() =>
+  detail.value ? getPreviousWeekStartDate(detail.value.report.weekStartDate) : ''
+);
+
+function refRateText(entry: LastRefRateEntryDto | null | undefined): string {
+  if (!entry) return t('m5.refRateNone');
+  if (entry.weekStartDate === previousWeekStartDate.value) {
+    return t('m5.refRateLastWeek', { rate: entry.rate, week: entry.isoWeekCode });
+  }
+  return t('m5.refRateNoLastWeek', { rate: entry.rate, week: entry.isoWeekCode });
+}
+
+// Permanent Master Admin payout-proof private preview (non-fatal when unavailable)
+const proofReadUrl = ref('');
+const proofReadLoading = ref(false);
+const proofReadError = ref(false);
+const showProofPreviewModal = ref(false);
+
+const proofIsPdf = computed(() => {
+  const key = detail.value?.report.proofFileKey ?? '';
+  return /\.pdf(?:[?#]|$)/i.test(key);
+});
+
+async function loadPaidProofPreview(): Promise<void> {
+  proofReadUrl.value = '';
+  proofReadError.value = false;
+  const report = detail.value?.report;
+  if (
+    !isPermanentSuperAdmin.value ||
+    !report ||
+    report.status !== 'PAID' ||
+    !report.proofFileKey
+  ) {
+    return;
+  }
+  proofReadLoading.value = true;
+  try {
+    const res = await getPrivateReadUrl({
+      key: report.proofFileKey,
+      resourceType: 'salary_report',
+      resourceId: reportId.value,
+    });
+    proofReadUrl.value = res.readUrl;
+  } catch {
+    proofReadUrl.value = '';
+    proofReadError.value = true;
+  } finally {
+    proofReadLoading.value = false;
+  }
+}
+
+function handleProofImageError(): void {
+  proofReadUrl.value = '';
+  proofReadError.value = true;
+}
+
 const summaryCardVariant = computed<DreamCardVariant>(() => {
   const report = detail.value?.report;
   if (!report) return 'neutral';
@@ -102,6 +161,7 @@ async function fetchDetail(): Promise<void> {
     ]);
     detail.value = res;
     teachers.value = teacherList;
+    void loadPaidProofPreview();
     if (isPermanentSuperAdmin.value) {
       rate1v1Input.value =
         res.report.manual1v1RatePoints !== null && res.report.manual1v1RatePoints !== undefined
@@ -328,6 +388,64 @@ async function handleMarkPaid(): Promise<void> {
           <span>{{ t('m5.paidFrozenBanner') }}</span>
         </div>
 
+        <!-- Payout Receipt (Permanent Master Admin only) -->
+        <DreamCard
+          v-if="isPermanentSuperAdmin && detail.report.status === 'PAID' && detail.report.proofFileKey"
+          data-testid="salary-payout-proof"
+          variant="neutral"
+        >
+          <div class="flex items-center justify-between gap-2">
+            <h3 class="text-[13px] font-bold text-slate-900">{{ t('m5.payoutProofTitle') }}</h3>
+            <span class="text-[12px] font-medium text-slate-600">
+              {{ t('m5.payoutProofView') }}
+            </span>
+          </div>
+
+          <div class="mt-1.5 space-y-0.5 text-[12px] text-slate-600">
+            <p v-if="detail.report.paidAt">
+              {{ t('m5.paidAtLabel', { time: detail.report.paidAt }) }}
+            </p>
+            <p v-if="detail.report.paidBy">
+              {{ t('m5.paidByLabel', { name: detail.report.paidBy }) }}
+            </p>
+          </div>
+
+          <div v-if="proofReadLoading" class="mt-2 py-6 text-center text-[12px] font-medium text-slate-600">
+            {{ t('common.loading') }}
+          </div>
+          <div
+            v-else-if="proofReadError || !proofReadUrl"
+            data-testid="salary-payout-proof-unavailable"
+            class="mt-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 text-[12px] font-medium text-slate-600"
+          >
+            {{ t('m5.payoutProofUnavailable') }}
+          </div>
+          <template v-else>
+            <button
+              v-if="!proofIsPdf"
+              type="button"
+              class="mt-2 block w-full overflow-hidden rounded-xl border border-slate-200 bg-slate-50 transition hover:border-indigo-300"
+              @click="showProofPreviewModal = true"
+            >
+              <img
+                :src="proofReadUrl"
+                :alt="t('m5.payoutProofTitle')"
+                class="h-40 w-full object-cover"
+                @error="handleProofImageError"
+              />
+            </button>
+            <a
+              v-else
+              :href="proofReadUrl"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="mt-2 flex items-center justify-center rounded-xl border border-slate-200 bg-slate-50 px-3 py-6 text-[13px] font-semibold text-indigo-700 hover:underline"
+            >
+              {{ t('m5.payoutProofView') }}
+            </a>
+          </template>
+        </DreamCard>
+
         <!-- Pure Count Summary Card -->
         <DreamCard :variant="summaryCardVariant">
           <div class="flex items-start justify-between gap-2">
@@ -390,14 +508,19 @@ async function handleMarkPaid(): Promise<void> {
             </div>
           </div>
 
-          <div class="mt-3 grid grid-cols-3 gap-2 border-t border-slate-200/70 pt-3 text-[12px]">
+          <div
+            :class="[
+              'mt-3 grid gap-2 border-t border-slate-200/70 pt-3 text-[12px]',
+              detail.report.adjustmentNetCount === 0 ? 'grid-cols-2' : 'grid-cols-3',
+            ]"
+          >
             <div>
               <div class="font-semibold text-slate-600">{{ t('m5.actualAttendanceTotal') }}</div>
               <div class="text-[16px] font-bold tabular-nums text-slate-900">
                 {{ t('m5.slotCountUnit', { count: detail.report.actualAttendanceTotalCount }) }}
               </div>
             </div>
-            <div>
+            <div v-if="detail.report.adjustmentNetCount !== 0">
               <div class="font-semibold text-slate-600">{{ t('m5.adjustmentNet') }}</div>
               <div class="text-[16px] font-bold tabular-nums text-slate-900">
                 {{ detail.report.adjustmentNetCount }}
@@ -437,15 +560,39 @@ async function handleMarkPaid(): Promise<void> {
         <!-- Permanent Master Admin Exclusive Rate Calculator & Trial Total -->
         <DreamCard v-if="isPermanentSuperAdmin" variant="neutral">
           <h3 class="text-[13px] font-bold text-slate-900">{{ t('m5.internalRatesTitle') }}</h3>
-          <p v-if="detail.report.lastRefRates" class="mt-1 text-[12px] text-slate-600">
-            {{
-              t('m5.lastRefRatesHint', {
-                r1: detail.report.lastRefRates.manual1v1RatePoints ?? '—',
-                r2: detail.report.lastRefRates.manualGroupRatePoints ?? '—',
-                week: detail.report.lastRefRates.weekStartDate,
-              })
-            }}
-          </p>
+
+          <div class="mt-2 grid grid-cols-2 gap-2 text-[12px]">
+            <div class="rounded-xl border border-slate-200 bg-slate-50/70 px-2.5 py-2">
+              <div class="font-semibold leading-snug text-slate-600">
+                {{ t('m5.splitSub1v1') }}
+              </div>
+              <div class="mt-0.5 text-[16px] font-bold tabular-nums text-slate-900">
+                {{ detail.report.sub1v1Count }}
+              </div>
+            </div>
+            <div class="rounded-xl border border-slate-200 bg-slate-50/70 px-2.5 py-2">
+              <div class="font-semibold leading-snug text-slate-600">
+                {{ t('m5.splitSubGroup') }}
+              </div>
+              <div class="mt-0.5 text-[16px] font-bold tabular-nums text-slate-900">
+                {{ detail.report.subGroupCount }}
+              </div>
+            </div>
+          </div>
+
+          <div
+            data-testid="salary-ref-rates"
+            class="mt-2 space-y-1 rounded-xl border border-slate-200 bg-slate-50/70 px-2.5 py-2 text-[12px] text-slate-700"
+          >
+            <p>
+              <span class="font-semibold">{{ t('m5.refRate1v1Label') }}：</span>
+              <span>{{ refRateText(detail.report.lastRefRates?.oneOnOne) }}</span>
+            </p>
+            <p>
+              <span class="font-semibold">{{ t('m5.refRateGroupLabel') }}：</span>
+              <span>{{ refRateText(detail.report.lastRefRates?.group) }}</span>
+            </p>
+          </div>
 
           <div class="mt-3 grid grid-cols-2 gap-3">
             <DreamFormInput
@@ -534,21 +681,51 @@ async function handleMarkPaid(): Promise<void> {
               :key="item.id"
               class="flex items-center justify-between py-2 text-[12px]"
             >
-              <div>
+              <div class="min-w-0">
                 <div class="font-medium text-slate-800">
                   {{ item.lessonDate }} {{ item.slotStartAt }} ·
                   {{ item.studentEnglishName || item.className || slotKindLabel(item.slotKind) }}
                 </div>
-                <div
-                  v-if="isAdmin && item.transferOrderNo"
-                  class="text-[12px] text-slate-600"
-                >
-                  {{
-                    t('m5.linkedTransferLabel', {
-                      orderNo: item.transferOrderNo,
-                      points: item.transferPointsSnapshot ?? 0,
-                    })
-                  }}
+                <div class="mt-1 flex flex-wrap items-center gap-1">
+                  <span
+                    v-if="item.isSubstitute"
+                    class="inline-flex items-center rounded-full border border-purple-300 bg-purple-50 text-purple-800 px-1.5 py-0.5 text-[12px] font-semibold leading-none"
+                  >
+                    🟣
+                    {{
+                      t('m5.substituteBadgeWithOriginal', {
+                        name: item.originalTeacherName || t('m5.unknownTeacher'),
+                      })
+                    }}
+                  </span>
+                  <span
+                    v-if="item.hasExtraPrepFee"
+                    class="inline-flex items-center rounded-full border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[12px] font-semibold leading-none text-amber-800"
+                  >
+                    {{ t('m5.prepFeeBadge') }}
+                  </span>
+                </div>
+                <div v-if="isAdmin && item.transferOrderNo" class="mt-1 text-[12px] text-slate-600">
+                  <router-link
+                    v-if="item.transferOrderId"
+                    :to="`/finance/transfer-orders/${item.transferOrderId}`"
+                    class="font-semibold text-indigo-700 hover:underline"
+                  >
+                    {{
+                      t('m5.linkedTransferLabel', {
+                        orderNo: item.transferOrderNo,
+                        points: item.transferPointsSnapshot ?? 0,
+                      })
+                    }}
+                  </router-link>
+                  <span v-else>
+                    {{
+                      t('m5.linkedTransferLabel', {
+                        orderNo: item.transferOrderNo,
+                        points: item.transferPointsSnapshot ?? 0,
+                      })
+                    }}
+                  </span>
                 </div>
               </div>
               <span class="rounded-full bg-white border border-slate-200 px-2 py-0.5 text-[12px] font-semibold text-slate-700">
@@ -594,6 +771,31 @@ async function handleMarkPaid(): Promise<void> {
         </DreamButton>
       </div>
     </div>
+
+    <!-- Payout Receipt Preview Modal -->
+    <DreamModal
+      v-model:visible="showProofPreviewModal"
+      :title="t('m5.payoutProofTitle')"
+    >
+      <img
+        v-if="proofReadUrl"
+        :src="proofReadUrl"
+        :alt="t('m5.payoutProofTitle')"
+        class="w-full rounded-xl border border-slate-200 bg-white object-contain"
+        @error="handleProofImageError"
+      />
+      <div
+        v-else
+        class="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3 text-center text-[13px] font-medium text-slate-600"
+      >
+        {{ t('m5.payoutProofUnavailable') }}
+      </div>
+      <template #footer>
+        <DreamButton variant="secondary" block @click="showProofPreviewModal = false">
+          {{ t('common.close') }}
+        </DreamButton>
+      </template>
+    </DreamModal>
 
     <!-- Archive Zero Confirmation Modal -->
     <DreamModal

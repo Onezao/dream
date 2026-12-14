@@ -18,22 +18,26 @@ import {
   RoleResolutionSnapshot,
   StudentProfileMapper,
   TeacherProfileMapper,
+  TeacherSalaryReportMapper,
+  TeacherSalaryReportRecord,
   TimeslotMapper,
   TransferOrderMapper,
   TransferOrderRecord,
+  FileAccessGuardPort,
 } from '@topeetop/dream-core';
 import { createDreamFileAccessGuard } from '../../src/adapters/fileAccessGuard.adapter.js';
 
 function makeSnapshot(
   accountId: string,
-  effectiveRoles: RoleResolutionSnapshot['effectiveRoles']
+  effectiveRoles: RoleResolutionSnapshot['effectiveRoles'],
+  isPermanentPrimary = false
 ): RoleResolutionSnapshot {
   return {
     accountId,
     primaryRole: effectiveRoles[0] ?? 'parent',
     effectiveRoles,
     adminAccount: effectiveRoles.includes('admin')
-      ? { id: 'adm_1', displayName: 'Admin', isPermanentPrimary: false }
+      ? { id: 'adm_1', displayName: 'Admin', isPermanentPrimary }
       : null,
     monitorProfile: effectiveRoles.includes('monitor')
       ? { id: 'mon_1', displayName: 'Monitor', status: 'ACTIVE' }
@@ -737,5 +741,152 @@ describe('createDreamFileAccessGuard - credit_deduction (refund proofs)', () => 
     mockCreditDeductionMapper.findById.mockResolvedValueOnce(null);
 
     await expectCreditForbidden('acc_admin_1', validKey, 'ded_missing_1');
+  });
+});
+
+function makeSalaryReport(
+  overrides: Partial<TeacherSalaryReportRecord> = {}
+): TeacherSalaryReportRecord {
+  const now = new Date('2026-12-10T10:00:00.000Z');
+  return {
+    id: 'sr_000000001',
+    reportNo: 'tch_00000001-2026-W48',
+    teacherId: 'tch_00000001',
+    isoWeekCode: '2026-W48',
+    weekStartDate: '2026-11-23',
+    weekEndDate: '2026-11-29',
+    status: 'PAID',
+    oneOnOneRegularCount: 1,
+    subCoverCount: 0,
+    sub1v1Count: 0,
+    subGroupCount: 0,
+    groupRegularCount: 0,
+    extraPrepFeeCount: 0,
+    actualAttendanceTotalCount: 1,
+    adjustmentNetCount: 0,
+    payoutSettlementTotalCount: 1,
+    hasIrregularWarning: false,
+    manual1v1RatePoints: null,
+    manualGroupRatePoints: null,
+    trialTotalPoints: null,
+    proofFileKey: 'private/dream/salaries/proofs/202612/10/proof.webp',
+    payoutNote: null,
+    warningMessage: null,
+    paidBy: 'acc_perm_1',
+    paidAt: now,
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  };
+}
+
+describe('createDreamFileAccessGuard - salary_report (salary payout proof)', () => {
+  const validKey = 'private/dream/salaries/proofs/202612/10/proof.webp';
+
+  let mockIdentityService: jest.Mocked<IdentityContextService>;
+  let mockSalaryReportMapper: jest.Mocked<Pick<TeacherSalaryReportMapper, 'findById'>>;
+  let fallbackGuard: jest.Mocked<FileAccessGuardPort>;
+
+  beforeEach(() => {
+    mockIdentityService = {
+      resolveRolesFromCache: jest.fn(),
+    } as unknown as jest.Mocked<IdentityContextService>;
+    mockSalaryReportMapper = {
+      findById: jest.fn().mockResolvedValue(makeSalaryReport()),
+    };
+    fallbackGuard = {
+      assertCanRead: jest.fn().mockResolvedValue(undefined),
+    };
+  });
+
+  function buildGuard() {
+    return createDreamFileAccessGuard({
+      identityService: mockIdentityService,
+      teacherSalaryReportMapper:
+        mockSalaryReportMapper as unknown as TeacherSalaryReportMapper,
+      fallbackGuard: fallbackGuard as unknown as FileAccessGuardPort,
+    });
+  }
+
+  async function expectForbidden(
+    actorAccountId: string,
+    key = validKey,
+    resourceId = 'sr_000000001'
+  ): Promise<void> {
+    await expect(
+      buildGuard().assertCanRead({
+        actorAccountId,
+        resourceType: 'salary_report',
+        resourceId,
+        key,
+      })
+    ).rejects.toMatchObject<Partial<ApiError>>({
+      statusCode: 403,
+      errorCode: 'FORBIDDEN_FILE_ACCESS',
+    });
+  }
+
+  it('allows the permanent primary admin when the key equals the report proofFileKey', async () => {
+    mockIdentityService.resolveRolesFromCache.mockResolvedValueOnce(
+      makeSnapshot('acc_perm_1', ['admin'], true)
+    );
+
+    await expect(
+      buildGuard().assertCanRead({
+        actorAccountId: 'acc_perm_1',
+        resourceType: 'salary_report',
+        resourceId: 'sr_000000001',
+        key: validKey,
+      })
+    ).resolves.toBeUndefined();
+    expect(mockSalaryReportMapper.findById).toHaveBeenCalledWith('sr_000000001');
+    expect(fallbackGuard.assertCanRead).not.toHaveBeenCalled();
+  });
+
+  it('blocks a regular admin, teacher, and monitor with 403 FORBIDDEN_FILE_ACCESS', async () => {
+    mockIdentityService.resolveRolesFromCache.mockResolvedValue(
+      makeSnapshot('acc_regular_admin', ['admin'], false)
+    );
+    await expectForbidden('acc_regular_admin');
+
+    mockIdentityService.resolveRolesFromCache.mockResolvedValue(
+      makeSnapshot('acc_teacher_1', ['teacher'])
+    );
+    await expectForbidden('acc_teacher_1');
+
+    mockIdentityService.resolveRolesFromCache.mockResolvedValue(
+      makeSnapshot('acc_mon_1', ['monitor'])
+    );
+    await expectForbidden('acc_mon_1');
+
+    expect(fallbackGuard.assertCanRead).not.toHaveBeenCalled();
+  });
+
+  it('blocks a permanent admin when the key does not match the report proofFileKey', async () => {
+    mockSalaryReportMapper.findById.mockResolvedValueOnce(
+      makeSalaryReport({ proofFileKey: 'private/dream/salaries/proofs/202612/10/other.webp' })
+    );
+
+    await expectForbidden('acc_perm_1');
+
+    mockSalaryReportMapper.findById.mockResolvedValueOnce(makeSalaryReport({ proofFileKey: null }));
+    await expectForbidden('acc_perm_1');
+  });
+
+  it('blocks a key outside private/dream/salaries/proofs/ without consulting the report', async () => {
+    await expectForbidden(
+      'acc_perm_1',
+      'private/dream/orders/proofs/202612/10/wrong-prefix.webp'
+    );
+
+    expect(mockSalaryReportMapper.findById).not.toHaveBeenCalled();
+  });
+
+  it('blocks a missing report and never falls back to the any-authenticated guard', async () => {
+    mockSalaryReportMapper.findById.mockResolvedValueOnce(null);
+
+    await expectForbidden('acc_perm_1', validKey, 'sr_missing_1');
+
+    expect(fallbackGuard.assertCanRead).not.toHaveBeenCalled();
   });
 });

@@ -353,6 +353,165 @@ describe('M5 Settlement Services (DI Unit)', () => {
       );
     });
 
+    function buildSalaryRefundService(options: {
+      salaryBinding: { item: { salaryReportId: string }; reportStatus: string } | null;
+      report?: Record<string, unknown> | null;
+      updateCountsResult?: Record<string, unknown> | null;
+      remainingSalaryItems?: Record<string, unknown>[];
+    }) {
+      const { db } = createMockDbWithTx();
+      const ts = makeTimeslot();
+      const entityStateLogMapper = { append: jest.fn().mockResolvedValue({}) } as any;
+      const teacherSalaryReportMapper = {
+        findByIdForUpdate: jest.fn().mockResolvedValue(options.report ?? null),
+        updateCounts: jest
+          .fn()
+          .mockResolvedValue(
+            options.updateCountsResult === undefined ? {} : options.updateCountsResult
+          ),
+      } as any;
+      const teacherSalaryItemMapper = {
+        findByTimeslotId: jest.fn().mockResolvedValue(options.salaryBinding),
+        deleteByTimeslotId: jest.fn().mockResolvedValue({}),
+        listByReportId: jest.fn().mockResolvedValue(options.remainingSalaryItems ?? []),
+      } as any;
+
+      const svc = new AnomalyRefundService({
+        db,
+        timeslotMapper: {
+          lockTimeslotForSettlement: jest.fn().mockResolvedValue(ts),
+          acquireSettlementTsAdvisoryLock: jest.fn().mockResolvedValue(undefined),
+          markCancelledAnomalyRollback: jest.fn().mockResolvedValue({ ...ts, status: 'CANCELLED' }),
+          bulkInsertUnscheduled: jest.fn().mockResolvedValue([]),
+        } as any,
+        transferOrderItemMapper: {
+          findActiveByTimeslotId: jest.fn().mockResolvedValue(null),
+        } as any,
+        teacherSalaryReportMapper,
+        teacherSalaryItemMapper,
+        salaryAdjustmentMapper: {
+          sumByReportId: jest.fn().mockResolvedValue({ adj1v1: 0, adjGroup: 0, netCount: 0 }),
+        } as any,
+        substitutionTicketMapper: {
+          findLatestByTimeslotIdForUpdate: jest.fn().mockResolvedValue(null),
+        } as any,
+        operationRecordMapper: { append: jest.fn().mockResolvedValue({}) } as any,
+        entityStateLogMapper,
+        teacherProfileMapper: { findById: jest.fn().mockResolvedValue(null) } as any,
+      });
+
+      const salaryLogs = () =>
+        (entityStateLogMapper.append.mock.calls as any[])
+          .map((call) => call[0])
+          .filter((log) => log.entityType === 'TEACHER_SALARY_REPORT');
+
+      return { svc, salaryLogs, teacherSalaryReportMapper };
+    }
+
+    it('recalculates a draft with the shared partial trial formula when only one rate is entered', async () => {
+      const { svc, teacherSalaryReportMapper } = buildSalaryRefundService({
+        salaryBinding: { item: { salaryReportId: 'sr_1' }, reportStatus: 'DRAFT_REVIEW' },
+        report: {
+          id: 'sr_1',
+          status: 'DRAFT_REVIEW',
+          manual1v1RatePoints: 20,
+          manualGroupRatePoints: null,
+        },
+        remainingSalaryItems: [
+          { hasExtraPrepFee: false, isSubstitute: false, slotKind: 'ONE_ON_ONE' },
+          { hasExtraPrepFee: false, isSubstitute: false, slotKind: 'GROUP' },
+        ],
+      });
+
+      await svc.executeAnomalyRefund(
+        { timeslotId: 'ts_001', responsibility: 'PLATFORM', reason: 'Platform video outage' },
+        REGULAR_ADMIN
+      );
+
+      expect(teacherSalaryReportMapper.updateCounts).toHaveBeenCalledWith(
+        'sr_1',
+        expect.objectContaining({
+          oneOnOneRegularCount: 1,
+          groupRegularCount: 1,
+          // 1v1 is priced (20), group is not -> partial total 20, not null.
+          trialTotalPoints: 20,
+        }),
+        expect.anything()
+      );
+    });
+
+    it('appends a TEACHER_SALARY_REPORT trail after removing a lesson from an unpaid draft', async () => {
+      const { svc, salaryLogs } = buildSalaryRefundService({
+        salaryBinding: { item: { salaryReportId: 'sr_1' }, reportStatus: 'DRAFT_REVIEW' },
+        report: { id: 'sr_1', status: 'DRAFT_REVIEW' },
+      });
+
+      await svc.executeAnomalyRefund(
+        { timeslotId: 'ts_001', responsibility: 'PLATFORM', reason: 'Platform video outage' },
+        REGULAR_ADMIN
+      );
+
+      const logs = salaryLogs();
+      expect(logs).toHaveLength(1);
+      expect(logs[0]).toEqual(
+        expect.objectContaining({
+          entityType: 'TEACHER_SALARY_REPORT',
+          entityId: 'sr_1',
+          fromStatus: 'DRAFT_REVIEW',
+          toStatus: 'DRAFT_REVIEW',
+          actorAccountId: 'acc_admin2',
+          reason: 'ANOMALY_REFUND_LESSON_REMOVED',
+          contextJson: {
+            timeslotId: 'ts_001',
+            remainingLessonCount: 0,
+            actualAttendanceTotalCount: 0,
+            payoutSettlementTotalCount: 0,
+          },
+        })
+      );
+    });
+
+    it('writes no TEACHER_SALARY_REPORT trail when updateCounts does not succeed', async () => {
+      const { svc, salaryLogs } = buildSalaryRefundService({
+        salaryBinding: { item: { salaryReportId: 'sr_1' }, reportStatus: 'READY_TO_PAY' },
+        report: { id: 'sr_1', status: 'READY_TO_PAY' },
+        updateCountsResult: null,
+      });
+
+      await svc.executeAnomalyRefund(
+        { timeslotId: 'ts_001', responsibility: 'PLATFORM', reason: 'Platform video outage' },
+        REGULAR_ADMIN
+      );
+
+      expect(salaryLogs()).toHaveLength(0);
+    });
+
+    it('writes no TEACHER_SALARY_REPORT trail when the timeslot has no salary binding', async () => {
+      const { svc, salaryLogs } = buildSalaryRefundService({ salaryBinding: null });
+
+      await svc.executeAnomalyRefund(
+        { timeslotId: 'ts_001', responsibility: 'PLATFORM', reason: 'Platform video outage' },
+        REGULAR_ADMIN
+      );
+
+      expect(salaryLogs()).toHaveLength(0);
+    });
+
+    it('does not remove lessons or write a trail when the salary report is already paid', async () => {
+      const { svc, salaryLogs } = buildSalaryRefundService({
+        salaryBinding: { item: { salaryReportId: 'sr_1' }, reportStatus: 'PAID' },
+        report: { id: 'sr_1', status: 'PAID' },
+      });
+
+      await expect(
+        svc.executeAnomalyRefund(
+          { timeslotId: 'ts_001', responsibility: 'PLATFORM', reason: 'Platform video outage' },
+          REGULAR_ADMIN
+        )
+      ).rejects.toMatchObject({ errorCode: 'SETTLEMENT_ALREADY_FROZEN' });
+      expect(salaryLogs()).toHaveLength(0);
+    });
+
     it('executes PLATFORM refund without creating attendance anomaly', async () => {
       const { db } = createMockDbWithTx();
       const ts = makeTimeslot();
@@ -1140,10 +1299,205 @@ describe('M5 Settlement Services (DI Unit)', () => {
       expect(tch1Report.subCoverCount).toBe(1);
       expect(tch1Report.extraPrepFeeCount).toBe(1);
       expect(tch1Report.actualAttendanceTotalCount).toBe(2);
+      expect(tch1Report.reportNo).toBe('tch_1-2026-W48');
 
       const tchZeroReport = res.createdReports.find((r) => r.teacherId === 'tch_zero')!;
       expect(tchZeroReport.actualAttendanceTotalCount).toBe(0);
       expect(tchZeroReport.hasIrregularWarning).toBe(true);
+      expect(tchZeroReport.reportNo).toBe('tch_zero-2026-W48');
+    });
+
+    function buildGenerationService(options: {
+      slots: TimeslotRecord[];
+      anomalies: Record<string, unknown>[];
+      teacherAccounts: Record<string, string | null>;
+      notificationReady?: boolean;
+    }) {
+      const { db } = createMockDbWithTx();
+      const teacherSalaryReportMapper = {
+        findByTeacherAndWeek: jest.fn().mockResolvedValue(null),
+        create: jest.fn().mockImplementation(async (input: Record<string, unknown>) => ({
+          ...input,
+          status: 'DRAFT_REVIEW',
+          manual1v1RatePoints: null,
+          manualGroupRatePoints: null,
+          trialTotalPoints: null,
+          proofFileKey: null,
+          payoutNote: null,
+          warningMessage: null,
+          paidBy: null,
+          paidAt: null,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        })),
+      } as any;
+      const teacherSalaryItemMapper = {
+        findByTimeslotId: jest.fn().mockResolvedValue(null),
+        bulkInsert: jest.fn().mockResolvedValue([]),
+      } as any;
+      const enqueueInTx = jest.fn().mockResolvedValue({
+        notificationIds: [],
+        recipientAccountIds: [],
+        emailPayloads: [],
+        flushed: false,
+      });
+      const flushPostCommit = jest.fn().mockResolvedValue(undefined);
+      const teacherProfileMapper = {
+        findById: jest.fn().mockImplementation(async (teacherId: string) => {
+          if (!(teacherId in options.teacherAccounts)) {
+            return null;
+          }
+          return { id: teacherId, accountId: options.teacherAccounts[teacherId] };
+        }),
+      } as any;
+
+      const svc = new TeacherSalaryService({
+        db,
+        timeslotMapper: {
+          findCompletedForSalaryWeek: jest.fn().mockResolvedValue(options.slots),
+          lockTimeslotForSettlement: jest
+            .fn()
+            .mockImplementation(
+              async (id: string) => options.slots.find((slot) => slot.id === id) ?? null
+            ),
+        } as any,
+        teacherSalaryItemMapper,
+        studentProfileMapper: { findNamesByIds: jest.fn().mockResolvedValue(new Map()) } as any,
+        classMapper: { findByIds: jest.fn().mockResolvedValue(new Map()) } as any,
+        attendanceAnomalyMapper: { list: jest.fn().mockResolvedValue(options.anomalies) } as any,
+        teacherSalaryReportMapper,
+        entityStateLogMapper: { append: jest.fn().mockResolvedValue({}) } as any,
+        teacherProfileMapper,
+        m4NotificationPort: {
+          isReady: () => options.notificationReady === true,
+          enqueueInTx,
+          flushPostCommit,
+        } as any,
+      });
+
+      return { svc, enqueueInTx, flushPostCommit, teacherProfileMapper };
+    }
+
+    it('queues one neutral M4 draft reminder per generated report without points or rates', async () => {
+      const normalSlot = makeTimeslot({
+        id: 'ts_notify_1',
+        currentTeacherId: 'tch_notify',
+        originalTeacherId: 'tch_notify',
+        lessonDate: '2026-11-28',
+      });
+      const { svc, enqueueInTx, flushPostCommit, teacherProfileMapper } = buildGenerationService({
+        slots: [normalSlot],
+        anomalies: [
+          {
+            id: 'anom_zero',
+            teacherId: 'tch_zero',
+            anomalyType: 'TEACHER_ABSENT',
+            isIrregularCounted: true,
+          },
+          {
+            id: 'anom_unbound',
+            teacherId: 'tch_unbound',
+            anomalyType: 'TEACHER_LEAVE',
+            isIrregularCounted: true,
+          },
+        ],
+        teacherAccounts: {
+          tch_notify: 'acc_notify',
+          tch_zero: 'acc_zero',
+          tch_unbound: null,
+        },
+        notificationReady: true,
+      });
+
+      const res = await svc.generateWeeklyReports(new Date('2026-11-30T19:00:00.000Z'));
+      expect(res.createdReports).toHaveLength(3);
+      expect(teacherProfileMapper.findById).toHaveBeenCalledWith('tch_notify', expect.anything());
+      expect(teacherProfileMapper.findById).toHaveBeenCalledWith('tch_zero', expect.anything());
+      expect(enqueueInTx).toHaveBeenCalledTimes(1);
+
+      const items = enqueueInTx.mock.calls[0][1] as Array<Record<string, any>>;
+      expect(items).toHaveLength(2);
+      expect(items.map((item) => item.recipientAccountId).sort()).toEqual([
+        'acc_notify',
+        'acc_zero',
+      ]);
+
+      for (const item of items) {
+        expect(item).toEqual(
+          expect.objectContaining({
+            businessView: 'TEACHER',
+            controlledTag: 'SALARY_RECONCILE',
+            cardSurface: 'NEUTRAL',
+            titleZh: 'Weekly Pay Statement Ready',
+            titleEn: 'Weekly Pay Statement Ready',
+            sendEmail: false,
+            targetEntityType: 'TEACHER_SALARY_REPORT',
+          })
+        );
+        expect(item.actionTargetRoute).toBe(`/finance/salary-reports/${item.targetEntityId}`);
+        expect(item.dedupKey).toBe(`SALARY_DRAFT_READY:${item.targetEntityId}:2026-W48`);
+        const copy = `${item.titleZh} ${item.titleEn} ${item.summaryZh} ${item.summaryEn} ${item.bodyZh} ${item.bodyEn}`;
+        expect(copy).not.toMatch(/[\u4e00-\u9fff]/);
+        expect(copy).not.toMatch(/\u79ef\u5206|rate|Points/);
+      }
+
+      const normal = items.find((item) => item.recipientAccountId === 'acc_notify')!;
+      const zero = items.find((item) => item.recipientAccountId === 'acc_zero')!;
+      expect(normal.bodyZh).toContain('with 1 lessons');
+      expect(normal.bodyZh).not.toContain('irregular anomaly');
+      expect(zero.bodyZh).toContain('with 0 lessons');
+      expect(zero.bodyZh).toContain('irregular anomaly');
+      expect(zero.bodyEn).toContain('0 lessons');
+      expect(flushPostCommit).toHaveBeenCalledTimes(1);
+    });
+
+    it('skips M4 draft reminders when the notification port is not ready', async () => {
+      const normalSlot = makeTimeslot({
+        id: 'ts_notify_2',
+        currentTeacherId: 'tch_notify',
+        originalTeacherId: 'tch_notify',
+        lessonDate: '2026-11-28',
+      });
+      const { svc, enqueueInTx, flushPostCommit, teacherProfileMapper } = buildGenerationService({
+        slots: [normalSlot],
+        anomalies: [],
+        teacherAccounts: { tch_notify: 'acc_notify' },
+        notificationReady: false,
+      });
+
+      await svc.generateWeeklyReports(new Date('2026-11-30T19:00:00.000Z'));
+
+      expect(teacherProfileMapper.findById).not.toHaveBeenCalled();
+      expect(enqueueInTx).not.toHaveBeenCalled();
+      expect(flushPostCommit).not.toHaveBeenCalled();
+    });
+
+    it('treats TEACHER_LATE and TEACHER_EARLY_LEAVE as irregular and creates 0-lesson fallbacks', async () => {
+      const { svc } = buildGenerationService({
+        slots: [],
+        anomalies: [
+          { id: 'anom_late', teacherId: 'tch_late', anomalyType: 'TEACHER_LATE', isIrregularCounted: true },
+          {
+            id: 'anom_early',
+            teacherId: 'tch_early',
+            anomalyType: 'TEACHER_EARLY_LEAVE',
+            isIrregularCounted: true,
+          },
+        ],
+        teacherAccounts: {},
+      });
+
+      const res = await svc.generateWeeklyReports(new Date('2026-11-30T19:00:00.000Z'));
+      expect(res.createdReports).toHaveLength(2);
+      expect(res.createdReports.map((report) => report.teacherId).sort()).toEqual([
+        'tch_early',
+        'tch_late',
+      ]);
+      for (const report of res.createdReports) {
+        expect(report.actualAttendanceTotalCount).toBe(0);
+        expect(report.hasIrregularWarning).toBe(true);
+        expect(report.reportNo).toBe(`${report.teacherId}-2026-W48`);
+      }
     });
 
     it('computes pure-integer trialTotalPoints and physically strips sensitive fields for regular admin & teacher', () => {
@@ -1183,7 +1537,7 @@ describe('M5 Settlement Services (DI Unit)', () => {
         manual1v1RatePoints: 20,
         manualGroupRatePoints: 30,
         trialTotalPoints: 150,
-        proofFileKey: null,
+        proofFileKey: 'private/dream/salaries/proofs/2026/48/proof.webp',
         payoutNote: null,
         warningMessage: 'Internal late warning',
         paidBy: null,
@@ -1193,38 +1547,116 @@ describe('M5 Settlement Services (DI Unit)', () => {
       };
 
       const superView = svc.toReportViewDto(report, PERMANENT_ADMIN, {
-        manual1v1RatePoints: 20,
-        manualGroupRatePoints: 30,
-        weekStartDate: '2026-11-16',
+        oneOnOne: { rate: 20, isoWeekCode: '2026-W45', weekStartDate: '2026-11-09' },
+        group: { rate: 30, isoWeekCode: '2026-W45', weekStartDate: '2026-11-09' },
       });
       expect(superView.manual1v1RatePoints).toBe(20);
       expect(superView.trialTotalPoints).toBe(150);
       expect(superView.lastRefRates).toBeDefined();
       expect(superView.warningMessage).toBe('Internal late warning');
+      expect(superView.proofFileKey).toBe('private/dream/salaries/proofs/2026/48/proof.webp');
 
       const regularView = svc.toReportViewDto(report, REGULAR_ADMIN);
       expect('manual1v1RatePoints' in regularView).toBe(false);
       expect('manualGroupRatePoints' in regularView).toBe(false);
       expect('trialTotalPoints' in regularView).toBe(false);
       expect('lastRefRates' in regularView).toBe(false);
-      expect(regularView.warningMessage).toBeNull();
+      expect('warningMessage' in regularView).toBe(false);
+      expect(regularView.proofFileKey).toBeNull();
 
       const teacherView = svc.toReportViewDto(report, TEACHER_ACTOR);
       expect('manual1v1RatePoints' in teacherView).toBe(false);
       expect('trialTotalPoints' in teacherView).toBe(false);
-      expect(teacherView.warningMessage).toBeNull();
+      expect('warningMessage' in teacherView).toBe(false);
+      expect(teacherView.proofFileKey).toBeNull();
     });
 
-    it('markPaid sends notification to teacherProfile.accountId instead of report.teacherId', async () => {
-      const { db } = createMockDbWithTx();
-      const report: TeacherSalaryReportRecord = {
-        id: 'sr_paid_1',
-        reportNo: 'SR-2026W48-001',
-        teacherId: 'tch_profile_1',
+    describe('computeTrialTotalPoints partial pricing', () => {
+      it('prices one category independently and warns only for the unpriced category', () => {
+        const partial = computeTrialTotalPoints({
+          oneOnOneRegularCount: 2,
+          sub1v1Count: 0,
+          groupRegularCount: 3,
+          subGroupCount: 0,
+          extraPrepFeeCount: 1,
+          adj1v1: 0,
+          adjGroup: 0,
+          manual1v1RatePoints: 20,
+          manualGroupRatePoints: null,
+        });
+        // 2 * 20 + 10 * 1 = 50; group lessons have no rate -> warning.
+        expect(partial).toEqual({ trialTotalPoints: 50, missingRateWarning: true });
+      });
+
+      it('subtracts negative adjustments and does not warn when a category net count is <= 0', () => {
+        const negative = computeTrialTotalPoints({
+          oneOnOneRegularCount: 3,
+          sub1v1Count: 1,
+          groupRegularCount: 0,
+          subGroupCount: 0,
+          extraPrepFeeCount: 0,
+          adj1v1: -2,
+          adjGroup: 0,
+          manual1v1RatePoints: 20,
+          manualGroupRatePoints: null,
+        });
+        // net1v1 = 3 + 1 - 2 = 2 -> 40; netGroup = 0 -> no missing-rate warning.
+        expect(negative).toEqual({ trialTotalPoints: 40, missingRateWarning: false });
+      });
+
+      it('returns null only when neither category has a rate and no prep fee exists', () => {
+        const noRatesNoPrep = computeTrialTotalPoints({
+          oneOnOneRegularCount: 1,
+          sub1v1Count: 0,
+          groupRegularCount: 1,
+          subGroupCount: 0,
+          extraPrepFeeCount: 0,
+          adj1v1: 0,
+          adjGroup: 0,
+          manual1v1RatePoints: null,
+          manualGroupRatePoints: null,
+        });
+        expect(noRatesNoPrep).toEqual({ trialTotalPoints: null, missingRateWarning: true });
+
+        const prepOnly = computeTrialTotalPoints({
+          oneOnOneRegularCount: 1,
+          sub1v1Count: 0,
+          groupRegularCount: 1,
+          subGroupCount: 0,
+          extraPrepFeeCount: 2,
+          adj1v1: 0,
+          adjGroup: 0,
+          manual1v1RatePoints: null,
+          manualGroupRatePoints: null,
+        });
+        expect(prepOnly).toEqual({ trialTotalPoints: 20, missingRateWarning: true });
+
+        const empty = computeTrialTotalPoints({
+          oneOnOneRegularCount: 0,
+          sub1v1Count: 0,
+          groupRegularCount: 0,
+          subGroupCount: 0,
+          extraPrepFeeCount: 0,
+          adj1v1: 0,
+          adjGroup: 0,
+          manual1v1RatePoints: null,
+          manualGroupRatePoints: null,
+        });
+        expect(empty).toEqual({ trialTotalPoints: null, missingRateWarning: false });
+      });
+    });
+
+    function makeSalaryReportRecord(
+      overrides: Partial<TeacherSalaryReportRecord> = {}
+    ): TeacherSalaryReportRecord {
+      return {
+        id: 'sr_1',
+        reportNo: 'tch_001-2026-W48',
+        teacherId: 'tch_001',
         isoWeekCode: '2026-W48',
         weekStartDate: '2026-11-23',
         weekEndDate: '2026-11-29',
-        status: 'READY_TO_PAY',
+        status: 'DRAFT_REVIEW',
         oneOnOneRegularCount: 1,
         subCoverCount: 0,
         sub1v1Count: 0,
@@ -1235,52 +1667,414 @@ describe('M5 Settlement Services (DI Unit)', () => {
         adjustmentNetCount: 0,
         payoutSettlementTotalCount: 1,
         hasIrregularWarning: false,
-        manual1v1RatePoints: 20,
+        manual1v1RatePoints: null,
         manualGroupRatePoints: null,
-        trialTotalPoints: 20,
+        trialTotalPoints: null,
         proofFileKey: null,
         payoutNote: null,
         warningMessage: null,
         paidBy: null,
         paidAt: null,
-        createdAt: new Date(),
-        updatedAt: new Date(),
+        createdAt: new Date('2026-11-30T03:00:00.000Z'),
+        updatedAt: new Date('2026-11-30T03:00:00.000Z'),
+        ...overrides,
       };
+    }
+
+    it('listSalaryReports returns per-report lastRefRates only to the permanent super admin', async () => {
+      const reports = [
+        makeSalaryReportRecord({ id: 'sr_1', teacherId: 'tch_1', weekStartDate: '2026-11-23' }),
+        makeSalaryReportRecord({ id: 'sr_2', teacherId: 'tch_2', weekStartDate: '2026-11-30' }),
+      ];
+      const lastRefMap = new Map([
+        [
+          'sr_1',
+          {
+            oneOnOne: { rate: 20, isoWeekCode: '2026-W44', weekStartDate: '2026-10-26' },
+            group: { rate: 30, isoWeekCode: '2026-W42', weekStartDate: '2026-10-12' },
+          },
+        ],
+      ]);
+      const findLastNonNullRatesForReports = jest.fn().mockResolvedValue(lastRefMap);
+      const svc = new TeacherSalaryService({
+        teacherSalaryReportMapper: {
+          list: jest.fn().mockResolvedValue(reports),
+          findLastNonNullRatesForReports,
+        } as any,
+      });
+
+      const views = await svc.listSalaryReports({}, PERMANENT_ADMIN);
+
+      expect(findLastNonNullRatesForReports).toHaveBeenCalledWith([
+        { key: 'sr_1', teacherId: 'tch_1', beforeWeekStartDate: '2026-11-23' },
+        { key: 'sr_2', teacherId: 'tch_2', beforeWeekStartDate: '2026-11-30' },
+      ]);
+      expect(views[0].lastRefRates).toEqual({
+        oneOnOne: { rate: 20, isoWeekCode: '2026-W44', weekStartDate: '2026-10-26' },
+        group: { rate: 30, isoWeekCode: '2026-W42', weekStartDate: '2026-10-12' },
+      });
+      expect(views[1].lastRefRates).toEqual({ oneOnOne: null, group: null });
+
+      const regularFind = jest.fn();
+      const regularSvc = new TeacherSalaryService({
+        teacherSalaryReportMapper: {
+          list: jest.fn().mockResolvedValue(reports),
+          findLastNonNullRatesForReports: regularFind,
+        } as any,
+      });
+      const regularViews = await regularSvc.listSalaryReports({}, REGULAR_ADMIN);
+      expect(regularFind).not.toHaveBeenCalled();
+      expect('lastRefRates' in regularViews[0]).toBe(false);
+
+      const teacherFind = jest.fn();
+      const teacherSvc = new TeacherSalaryService({
+        teacherSalaryReportMapper: {
+          list: jest.fn().mockResolvedValue(reports),
+          findLastNonNullRatesForReports: teacherFind,
+        } as any,
+      });
+      const teacherViews = await teacherSvc.listSalaryReports({}, TEACHER_ACTOR);
+      expect(teacherFind).not.toHaveBeenCalled();
+      expect('lastRefRates' in teacherViews[0]).toBe(false);
+    });
+
+    it('getSalaryReportDetail returns substitute names to all roles and transfer ids to admins only', async () => {
+      const report = makeSalaryReportRecord({ id: 'sr_1', teacherId: 'tch_001' });
+      const salaryItems = [
+        {
+          id: 'tsi_1',
+          salaryReportId: 'sr_1',
+          timeslotId: 'ts_1',
+          slotKind: 'ONE_ON_ONE',
+          isSubstitute: true,
+          originalTeacherId: 'tch_orig',
+          hasExtraPrepFee: false,
+          studentEnglishName: 'Alice',
+          className: null,
+          lessonDate: '2026-11-28',
+          slotStartAt: '10:00',
+          slotEndAt: '10:30',
+          createdAt: new Date('2026-11-30T03:00:00.000Z'),
+        },
+        {
+          id: 'tsi_2',
+          salaryReportId: 'sr_1',
+          timeslotId: 'ts_2',
+          slotKind: 'ONE_ON_ONE',
+          isSubstitute: false,
+          originalTeacherId: 'tch_001',
+          hasExtraPrepFee: false,
+          studentEnglishName: 'Bob',
+          className: null,
+          lessonDate: '2026-11-28',
+          slotStartAt: '11:00',
+          slotEndAt: '11:30',
+          createdAt: new Date('2026-11-30T03:00:00.000Z'),
+        },
+      ];
+      const findDisplayNamesByIds = jest.fn().mockResolvedValue(
+        new Map([['tch_orig', 'Teacher Original']])
+      );
+      const findActiveByTimeslotIds = jest.fn().mockResolvedValue(
+        new Map([
+          [
+            'ts_1',
+            {
+              item: { transferOrderId: 'tr_1', pointsSnapshot: 40 },
+              orderNo: 'TR-2026W48-001',
+              orderType: 'WEEKLY',
+              orderStatus: 'COMPLETED_DEPOSITED',
+            },
+          ],
+        ])
+      );
+      const findLastNonNullRatesByTeacher = jest.fn().mockResolvedValue({
+        oneOnOne: { rate: 20, isoWeekCode: '2026-W44', weekStartDate: '2026-10-26' },
+        group: null,
+      });
+      const svc = new TeacherSalaryService({
+        teacherSalaryReportMapper: {
+          findById: jest.fn().mockResolvedValue(report),
+          findLastNonNullRatesByTeacher,
+        } as any,
+        teacherSalaryItemMapper: {
+          listByReportId: jest.fn().mockResolvedValue(salaryItems),
+        } as any,
+        salaryAdjustmentMapper: { listByReportId: jest.fn().mockResolvedValue([]) } as any,
+        transferOrderItemMapper: { findActiveByTimeslotIds } as any,
+        teacherProfileMapper: { findDisplayNamesByIds } as any,
+      });
+
+      const teacherDetail = await svc.getSalaryReportDetail('sr_1', TEACHER_ACTOR);
+      expect(findDisplayNamesByIds).toHaveBeenCalledWith(['tch_orig']);
+      expect(teacherDetail.items[0].originalTeacherName).toBe('Teacher Original');
+      expect(teacherDetail.items[1].originalTeacherName).toBeNull();
+      expect('transferOrderId' in teacherDetail.items[0]).toBe(false);
+      expect('transferOrderNo' in teacherDetail.items[0]).toBe(false);
+      expect('lastRefRates' in teacherDetail.report).toBe(false);
+      expect(findActiveByTimeslotIds).not.toHaveBeenCalled();
+      expect(findLastNonNullRatesByTeacher).not.toHaveBeenCalled();
+
+      const adminDetail = await svc.getSalaryReportDetail('sr_1', PERMANENT_ADMIN);
+      expect(adminDetail.items[0].originalTeacherName).toBe('Teacher Original');
+      expect(adminDetail.items[0].transferOrderId).toBe('tr_1');
+      expect(adminDetail.items[0].transferOrderNo).toBe('TR-2026W48-001');
+      expect(adminDetail.items[0].transferPointsSnapshot).toBe(40);
+      expect(findLastNonNullRatesByTeacher).toHaveBeenCalledWith('tch_001', '2026-11-23');
+      expect(adminDetail.report.lastRefRates).toEqual({
+        oneOnOne: { rate: 20, isoWeekCode: '2026-W44', weekStartDate: '2026-10-26' },
+        group: null,
+      });
+
+      const regularDetail = await svc.getSalaryReportDetail('sr_1', REGULAR_ADMIN);
+      expect('lastRefRates' in regularDetail.report).toBe(false);
+      expect(regularDetail.items[0].transferOrderId).toBe('tr_1');
+    });
+
+    function buildMarkPaidService(options: {
+      report: Partial<TeacherSalaryReportRecord>;
+      adjustments?: Record<string, unknown>[];
+      notificationReady?: boolean;
+      accountId?: string | null;
+    }) {
+      const { db } = createMockDbWithTx();
+      const report = makeSalaryReportRecord({
+        status: 'READY_TO_PAY',
+        ...options.report,
+      });
       const enqueueInTx = jest.fn().mockResolvedValue({ id: 'handle_1' });
       const flushPostCommit = jest.fn().mockResolvedValue(undefined);
+      const listByReportId = jest.fn().mockResolvedValue(options.adjustments ?? []);
+      const append = jest.fn().mockResolvedValue({});
       const teacherProfileMapper = {
-        findById: jest.fn().mockResolvedValue({
-          id: 'tch_profile_1',
-          accountId: 'acc_teacher_real',
-        }),
+        findById: jest.fn().mockResolvedValue(
+          options.accountId === null
+            ? null
+            : {
+                id: report.teacherId,
+                accountId: options.accountId ?? 'acc_teacher_real',
+              }
+        ),
       } as any;
+      const markPaid = jest.fn().mockImplementation(
+        async (
+          _id: string,
+          input: { payoutNote?: string | null; warningMessage?: string | null; paidBy: string }
+        ) => ({
+          ...report,
+          status: 'PAID',
+          payoutNote: input.payoutNote ?? null,
+          warningMessage: input.warningMessage ?? null,
+          paidBy: input.paidBy,
+        })
+      );
 
       const svc = new TeacherSalaryService({
         db,
         teacherSalaryReportMapper: {
           findByIdForUpdate: jest.fn().mockResolvedValue(report),
-          markPaid: jest.fn().mockResolvedValue({ ...report, status: 'PAID', paidBy: 'acc_super' }),
+          markPaid,
         } as any,
+        salaryAdjustmentMapper: { listByReportId } as any,
         teacherProfileMapper,
-        entityStateLogMapper: { append: jest.fn().mockResolvedValue({}) } as any,
+        entityStateLogMapper: { append } as any,
         m4NotificationPort: {
-          isReady: () => true,
+          isReady: () => options.notificationReady !== false,
           enqueueInTx,
           flushPostCommit,
         } as any,
       });
 
+      return {
+        svc,
+        report,
+        enqueueInTx,
+        flushPostCommit,
+        listByReportId,
+        teacherProfileMapper,
+        append,
+        markPaid,
+      };
+    }
+
+    it('markPaid sends notification to teacherProfile.accountId instead of report.teacherId', async () => {
+      const { svc, enqueueInTx, flushPostCommit, teacherProfileMapper, append } =
+        buildMarkPaidService({
+          report: {
+            id: 'sr_paid_1',
+            reportNo: 'SR-2026W48-001',
+            teacherId: 'tch_profile_1',
+            actualAttendanceTotalCount: 1,
+            adjustmentNetCount: 0,
+            payoutSettlementTotalCount: 1,
+          },
+        });
+
       await svc.markPaid('sr_paid_1', { payoutNote: 'Paid' }, PERMANENT_ADMIN);
+
       expect(teacherProfileMapper.findById).toHaveBeenCalledWith('tch_profile_1', expect.anything());
-      expect(enqueueInTx).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.arrayContaining([
-          expect.objectContaining({
-            recipientAccountId: 'acc_teacher_real',
-          }),
-        ])
+      expect(append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          entityType: 'TEACHER_SALARY_REPORT',
+          entityId: 'sr_paid_1',
+          fromStatus: 'READY_TO_PAY',
+          toStatus: 'PAID',
+        }),
+        expect.anything()
+      );
+      expect(enqueueInTx).toHaveBeenCalledTimes(1);
+      const items = enqueueInTx.mock.calls[0][1] as Array<Record<string, any>>;
+      expect(items).toHaveLength(1);
+      expect(items[0]).toEqual(
+        expect.objectContaining({
+          recipientAccountId: 'acc_teacher_real',
+          businessView: 'TEACHER',
+          controlledTag: 'SALARY_RECONCILE',
+          cardSurface: 'NEUTRAL',
+          titleZh: 'Weekly Salary Paid',
+          titleEn: 'Weekly Salary Paid',
+          sendEmail: true,
+          actionTargetRoute: '/finance/salary-reports/sr_paid_1',
+          dedupKey: 'SALARY_PAID:sr_paid_1:2026-W48',
+        })
+      );
+      expect(items[0].bodyZh).toContain('Actual attendance: 1 lessons');
+      expect(items[0].bodyZh).toContain('Settlement: 1 lessons');
+      expect(items[0].bodyZh).toContain('2026-W48');
+      expect(items[0].bodyZh).toContain('Payout note: Paid');
+      expect(items[0].bodyZh).not.toMatch(/rate|points|trial|manual/i);
+      expect(items[0].bodyZh).not.toContain('Adjustment');
+      expect(flushPostCommit).toHaveBeenCalledTimes(1);
+    });
+
+    it('markPaid uses a neutral non-email card when payoutSettlementTotalCount is 0', async () => {
+      const { svc, enqueueInTx } = buildMarkPaidService({
+        report: {
+          id: 'sr_zero',
+          actualAttendanceTotalCount: 0,
+          adjustmentNetCount: 0,
+          payoutSettlementTotalCount: 0,
+        },
+      });
+
+      await svc.markPaid('sr_zero', {}, PERMANENT_ADMIN);
+
+      const items = enqueueInTx.mock.calls[0][1] as Array<Record<string, any>>;
+      expect(items).toHaveLength(1);
+      expect(items[0]).toEqual(
+        expect.objectContaining({
+          cardSurface: 'NEUTRAL',
+          sendEmail: false,
+          dedupKey: 'SALARY_PAID:sr_zero:2026-W48',
+        })
+      );
+      expect(items[0].emailSubjectEn).toBeUndefined();
+      expect(items[0].bodyZh).toContain('Actual attendance: 0 lessons');
+      expect(items[0].bodyZh).toContain('Settlement: 0 lessons');
+      expect(items[0].bodyZh).not.toContain('Adjustment');
+    });
+
+    it('markPaid splits attendance and adjustment counts with DB reasons and no rate figures', async () => {
+      const { svc, enqueueInTx, listByReportId } = buildMarkPaidService({
+        report: {
+          id: 'sr_adjusted',
+          actualAttendanceTotalCount: 5,
+          adjustmentNetCount: 1,
+          payoutSettlementTotalCount: 6,
+          manual1v1RatePoints: 80,
+          manualGroupRatePoints: 120,
+          trialTotalPoints: 999,
+        },
+        adjustments: [
+          { id: 'adj_1', reason: 'Extra lesson on Saturday', deltaCount: 2 },
+          { id: 'adj_2', reason: 'Rain make-up', deltaCount: -1 },
+        ],
+      });
+
+      await svc.markPaid('sr_adjusted', {}, PERMANENT_ADMIN);
+
+      expect(listByReportId).toHaveBeenCalledWith('sr_adjusted', expect.anything());
+      const items = enqueueInTx.mock.calls[0][1] as Array<Record<string, any>>;
+      expect(items).toHaveLength(1);
+      expect(items[0].sendEmail).toBe(true);
+      expect(items[0].bodyZh).toContain('Actual attendance: 5 lessons');
+      expect(items[0].bodyZh).toContain('Settlement: 6 lessons');
+      expect(items[0].bodyZh).toContain('Adjustment: 1 lessons');
+      expect(items[0].bodyZh).toContain(
+        'Adjustment reasons: Extra lesson on Saturday; Rain make-up'
+      );
+      expect(items[0].bodyZh).not.toMatch(/rate|points|trial|manual/i);
+      expect(items[0].bodyZh).not.toContain('80');
+      expect(items[0].bodyZh).not.toContain('999');
+    });
+
+    it('markPaid enqueues one yellow warning card when requested with a non-empty message', async () => {
+      const { svc, enqueueInTx, flushPostCommit } = buildMarkPaidService({
+        report: { id: 'sr_warn', actualAttendanceTotalCount: 2, payoutSettlementTotalCount: 2 },
+      });
+
+      await svc.markPaid(
+        'sr_warn',
+        {
+          sendWarningNotification: true,
+          warningMessage: 'Please confirm the payout receipt at your earliest convenience.',
+        },
+        PERMANENT_ADMIN
+      );
+
+      expect(enqueueInTx).toHaveBeenCalledTimes(1);
+      const items = enqueueInTx.mock.calls[0][1] as Array<Record<string, any>>;
+      expect(items).toHaveLength(2);
+      expect(items[0].cardSurface).toBe('NEUTRAL');
+      expect(items[1]).toEqual(
+        expect.objectContaining({
+          recipientAccountId: 'acc_teacher_real',
+          businessView: 'TEACHER',
+          cardSurface: 'WARNING_YELLOW',
+          titleZh: 'Payout Note',
+          titleEn: 'Payout Note',
+          summaryZh: 'Please confirm the payout receipt at your earliest convenience.',
+          summaryEn: 'Please confirm the payout receipt at your earliest convenience.',
+          bodyZh: 'Please confirm the payout receipt at your earliest convenience.',
+          bodyEn: 'Please confirm the payout receipt at your earliest convenience.',
+          actionTargetRoute: '/finance/salary-reports/sr_warn',
+          dedupKey: 'SALARY_WARNING:sr_warn:2026-W48',
+          sendEmail: false,
+        })
       );
       expect(flushPostCommit).toHaveBeenCalledTimes(1);
+    });
+
+    it('markPaid skips the warning card when unchecked or the message is blank', async () => {
+      const unchecked = buildMarkPaidService({ report: { id: 'sr_w1' } });
+      await unchecked.svc.markPaid('sr_w1', { warningMessage: 'FYI' }, PERMANENT_ADMIN);
+      expect(
+        (unchecked.enqueueInTx.mock.calls[0][1] as Array<Record<string, any>>)
+      ).toHaveLength(1);
+
+      const blank = buildMarkPaidService({ report: { id: 'sr_w2' } });
+      await blank.svc.markPaid(
+        'sr_w2',
+        { sendWarningNotification: true, warningMessage: '   ' },
+        PERMANENT_ADMIN
+      );
+      expect((blank.enqueueInTx.mock.calls[0][1] as Array<Record<string, any>>)).toHaveLength(1);
+    });
+
+    it('markPaid skips notifications when the notification port is not ready', async () => {
+      const { svc, enqueueInTx, flushPostCommit, listByReportId, markPaid } =
+        buildMarkPaidService({
+          report: { id: 'sr_quiet' },
+          notificationReady: false,
+        });
+
+      const res = await svc.markPaid('sr_quiet', {}, PERMANENT_ADMIN);
+
+      expect(res.status).toBe('PAID');
+      expect(markPaid).toHaveBeenCalledTimes(1);
+      expect(enqueueInTx).not.toHaveBeenCalled();
+      expect(flushPostCommit).not.toHaveBeenCalled();
+      expect(listByReportId).not.toHaveBeenCalled();
     });
 
     it('enforces PERMANENT_SUPER_ADMIN_ONLY on updateRates, addAdjustment, batchRelease, and markPaid', async () => {

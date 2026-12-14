@@ -31,6 +31,7 @@ import { TimeslotMapper } from '../../db/TimeslotMapper.js';
 import { TransferOrderItemMapper } from '../../db/TransferOrderItemMapper.js';
 import type {
   M4NotificationPort,
+  NotificationDispatchItem,
   PreparedDispatchHandle,
 } from '../notification/notification.types.js';
 import type { TimeslotRecord } from '../orders/orders.types.js';
@@ -42,6 +43,7 @@ import {
   type LastRefRatesDto,
   type MarkSalaryPaidInput,
   MarkSalaryPaidSchema,
+  type SalaryAdjustmentRecord,
   type SettlementActorContext,
   type TeacherSalaryItemViewDto,
   type TeacherSalaryReportDetailDto,
@@ -56,6 +58,8 @@ const IRREGULAR_TEACHER_ANOMALY_TYPES: Set<AnomalyType> = new Set([
   'TEACHER_LEAVE',
   'IRREGULAR_DIRECT_SUB',
   'TEACHER_ABSENT',
+  'TEACHER_LATE',
+  'TEACHER_EARLY_LEAVE',
   'ANOMALY_REFUND_TEACHER',
 ]);
 
@@ -98,25 +102,22 @@ export function computeTrialTotalPoints(params: {
 
   const missing1v1 = net1v1 > 0 && params.manual1v1RatePoints === null;
   const missingGroup = netGroup > 0 && params.manualGroupRatePoints === null;
+  const hasAnyRate =
+    params.manual1v1RatePoints !== null || params.manualGroupRatePoints !== null;
 
-  if (missing1v1 || missingGroup) {
-    return { trialTotalPoints: null, missingRateWarning: true };
+  // Partial trial calculation: each category is priced independently, so a report with
+  // only one category entered still yields a useful partial total plus a warning.
+  let total = 10 * params.extraPrepFeeCount;
+  if (params.manual1v1RatePoints !== null) {
+    total += params.manual1v1RatePoints * net1v1;
+  }
+  if (params.manualGroupRatePoints !== null) {
+    total += params.manualGroupRatePoints * netGroup;
   }
 
-  if (
-    params.manual1v1RatePoints === null &&
-    params.manualGroupRatePoints === null &&
-    params.extraPrepFeeCount === 0
-  ) {
-    return { trialTotalPoints: null, missingRateWarning: false };
-  }
+  const trialTotalPoints = !hasAnyRate && params.extraPrepFeeCount === 0 ? null : total;
 
-  const total =
-    (net1v1 > 0 && params.manual1v1RatePoints ? params.manual1v1RatePoints * net1v1 : 0) +
-    10 * params.extraPrepFeeCount +
-    (netGroup > 0 && params.manualGroupRatePoints ? params.manualGroupRatePoints * netGroup : 0);
-
-  return { trialTotalPoints: total, missingRateWarning: false };
+  return { trialTotalPoints, missingRateWarning: missing1v1 || missingGroup };
 }
 
 /**
@@ -201,7 +202,11 @@ export class TeacherSalaryService {
       adjustmentNetCount: report.adjustmentNetCount,
       payoutSettlementTotalCount: report.payoutSettlementTotalCount,
       hasIrregularWarning: report.hasIrregularWarning,
-      proofFileKey: report.proofFileKey,
+      // Payout proofs are physically readable only by the permanent primary admin.
+      proofFileKey:
+        actor.role === 'ADMIN' && actor.isPermanentSuperAdmin === true
+          ? report.proofFileKey
+          : null,
       payoutNote: report.payoutNote,
       paidBy: report.paidBy,
       paidAt: report.paidAt,
@@ -217,8 +222,6 @@ export class TeacherSalaryService {
       if (lastRefRates !== undefined) {
         base.lastRefRates = lastRefRates;
       }
-    } else {
-      base.warningMessage = null;
     }
 
     return base;
@@ -228,8 +231,12 @@ export class TeacherSalaryService {
     const { weekStartDate, weekEndDate, isoWeekCode } = getPreviousIsoWeekBounds(referenceDate);
     const createdReports: TeacherSalaryReportRecord[] = [];
     const skippedTeacherIds: string[] = [];
+    const notificationPort = this.m4NotificationPort;
+    const notificationEnabled = notificationPort?.isReady() === true;
+    let preparedNotification: PreparedDispatchHandle | null = null;
 
     await this.runTx(async (client) => {
+      const notificationItems: NotificationDispatchItem[] = [];
       const completedSlots = await this.timeslotMapper.findCompletedForSalaryWeek(
         weekStartDate,
         weekEndDate,
@@ -362,7 +369,7 @@ export class TeacherSalaryService {
           oneOnOneRegularCount + subCoverCount + groupRegularCount;
 
         const reportId = generateShortUuid();
-        const reportNo = `SR-${isoWeekCode.replace('-', '')}-${reportId.slice(0, 6).toUpperCase()}`;
+        const reportNo = `${teacherId}-${isoWeekCode}`;
         const report = await this.teacherSalaryReportMapper.create(
           {
             id: reportId,
@@ -413,8 +420,45 @@ export class TeacherSalaryService {
         );
 
         createdReports.push(report);
+
+        if (notificationEnabled) {
+          const teacherProfile = await this.teacherProfileMapper.findById(teacherId, client);
+          if (teacherProfile?.accountId) {
+            const zeroLessonFallback =
+              actualAttendanceTotalCount === 0 && report.hasIrregularWarning;
+            notificationItems.push({
+              recipientAccountId: teacherProfile.accountId,
+              businessView: 'TEACHER',
+              controlledTag: 'SALARY_RECONCILE',
+              cardSurface: 'NEUTRAL',
+              titleZh: 'Weekly Pay Statement Ready',
+              titleEn: 'Weekly Pay Statement Ready',
+              summaryZh: `${isoWeekCode} weekly pay statement is ready: ${actualAttendanceTotalCount} lessons`,
+              summaryEn: `${isoWeekCode} weekly pay statement is ready: ${actualAttendanceTotalCount} lessons`,
+              bodyZh: zeroLessonFallback
+                ? `${isoWeekCode} weekly pay statement is ready with 0 lessons. A draft was kept because of an irregular anomaly this week.`
+                : `${isoWeekCode} weekly pay statement is ready with ${actualAttendanceTotalCount} lessons. Please review.`,
+              bodyEn: zeroLessonFallback
+                ? `${isoWeekCode} weekly pay statement is ready with 0 lessons. A draft was kept because of an irregular anomaly this week.`
+                : `${isoWeekCode} weekly pay statement is ready with ${actualAttendanceTotalCount} lessons. Please review.`,
+              actionTargetRoute: `/finance/salary-reports/${report.id}`,
+              targetEntityType: 'TEACHER_SALARY_REPORT',
+              targetEntityId: report.id,
+              dedupKey: `SALARY_DRAFT_READY:${report.id}:${isoWeekCode}`,
+              sendEmail: false,
+            });
+          }
+        }
+      }
+
+      if (notificationItems.length > 0 && notificationPort) {
+        preparedNotification = await notificationPort.enqueueInTx(client, notificationItems);
       }
     });
+
+    if (preparedNotification && notificationPort) {
+      await notificationPort.flushPostCommit(preparedNotification);
+    }
 
     return {
       weekStartDate,
@@ -463,6 +507,24 @@ export class TeacherSalaryService {
       actor.role === 'TEACHER' ? { ...filter, teacherId: actor.teacherId } : filter;
 
     const reports = await this.teacherSalaryReportMapper.list(effectiveFilter);
+
+    if (actor.role === 'ADMIN' && actor.isPermanentSuperAdmin === true && reports.length > 0) {
+      const lastRefRateMap = await this.teacherSalaryReportMapper.findLastNonNullRatesForReports(
+        reports.map((report) => ({
+          key: report.id,
+          teacherId: report.teacherId,
+          beforeWeekStartDate: report.weekStartDate,
+        }))
+      );
+      return reports.map((report) =>
+        this.toReportViewDto(
+          report,
+          actor,
+          lastRefRateMap.get(report.id) ?? { oneOnOne: null, group: null }
+        )
+      );
+    }
+
     return reports.map((report) => this.toReportViewDto(report, actor));
   }
 
@@ -487,29 +549,49 @@ export class TeacherSalaryService {
       this.salaryAdjustmentMapper.listByReportId(report.id),
     ]);
 
+    const substituteTeacherIds = Array.from(
+      new Set(
+        items
+          .filter((item) => item.isSubstitute && item.originalTeacherId)
+          .map((item) => item.originalTeacherId as string)
+      )
+    );
+
+    const [originalTeacherNames, transferMap] = await Promise.all([
+      substituteTeacherIds.length > 0
+        ? this.teacherProfileMapper.findDisplayNamesByIds(substituteTeacherIds)
+        : Promise.resolve(new Map<string, string>()),
+      actor.role === 'ADMIN'
+        ? this.transferOrderItemMapper.findActiveByTimeslotIds(
+            items.map((item) => item.timeslotId)
+          )
+        : Promise.resolve(null),
+    ] as const);
+
     let lastRefRates: LastRefRatesDto | null | undefined;
-    let itemViews: TeacherSalaryItemViewDto[] = items;
-
-    if (actor.role === 'ADMIN') {
-      const transferMap = await this.transferOrderItemMapper.findActiveByTimeslotIds(
-        items.map((item) => item.timeslotId)
+    if (actor.role === 'ADMIN' && actor.isPermanentSuperAdmin === true) {
+      lastRefRates = await this.teacherSalaryReportMapper.findLastNonNullRatesByTeacher(
+        report.teacherId,
+        report.weekStartDate
       );
-      itemViews = items.map((item) => {
-        const binding = transferMap.get(item.timeslotId);
-        return {
-          ...item,
-          transferOrderNo: binding?.orderNo ?? null,
-          transferPointsSnapshot: binding?.item.pointsSnapshot ?? null,
-        };
-      });
-
-      if (actor.isPermanentSuperAdmin) {
-        lastRefRates = await this.teacherSalaryReportMapper.findLastNonNullRatesByTeacher(
-          report.teacherId,
-          report.id
-        );
-      }
     }
+
+    const itemViews: TeacherSalaryItemViewDto[] = items.map((item) => {
+      const view: TeacherSalaryItemViewDto = {
+        ...item,
+        originalTeacherName:
+          item.isSubstitute && item.originalTeacherId
+            ? (originalTeacherNames.get(item.originalTeacherId) ?? null)
+            : null,
+      };
+      if (transferMap) {
+        const binding = transferMap.get(item.timeslotId);
+        view.transferOrderNo = binding?.orderNo ?? null;
+        view.transferOrderId = binding?.item.transferOrderId ?? null;
+        view.transferPointsSnapshot = binding?.item.pointsSnapshot ?? null;
+      }
+      return view;
+    });
 
     const adjSummary = adjustments.reduce<SalaryAdjustmentSummary>(
       (acc, adj) => {
@@ -734,6 +816,38 @@ export class TeacherSalaryService {
     return released.map((r) => this.toReportViewDto(r, actor));
   }
 
+  /**
+   * Builds the paid-reminder body from pure lesson counts only. Adjustment reasons are
+   * stored data and are concatenated verbatim; no rate, points, or trial figures leak in.
+   */
+  private buildPaidNotificationBody(
+    report: TeacherSalaryReportRecord,
+    adjustments: SalaryAdjustmentRecord[]
+  ): string {
+    const parts = [
+      `Actual attendance: ${report.actualAttendanceTotalCount} lessons`,
+      `Settlement: ${report.payoutSettlementTotalCount} lessons`,
+      report.isoWeekCode,
+    ];
+
+    if (report.adjustmentNetCount !== 0) {
+      parts.push(`Adjustment: ${report.adjustmentNetCount} lessons`);
+      const reasons = adjustments
+        .map((adjustment) => adjustment.reason.trim())
+        .filter((reason) => reason.length > 0);
+      if (reasons.length > 0) {
+        parts.push(`Adjustment reasons: ${reasons.join('; ')}`);
+      }
+    }
+
+    const payoutNote = report.payoutNote?.trim();
+    if (payoutNote) {
+      parts.push(`Payout note: ${payoutNote}`);
+    }
+
+    return `${parts.join('. ')}.`;
+  }
+
   async markPaid(
     reportId: string,
     input: MarkSalaryPaidInput,
@@ -793,10 +907,14 @@ export class TeacherSalaryService {
         client
       );
 
+      const sendEmail = next.payoutSettlementTotalCount > 0;
+
       if (this.m4NotificationPort?.isReady()) {
+        const adjustments = await this.salaryAdjustmentMapper.listByReportId(report.id, client);
+        const bodyCopy = this.buildPaidNotificationBody(next, adjustments);
         const teacherProfile = await this.teacherProfileMapper.findById(report.teacherId, client);
         if (teacherProfile?.accountId) {
-          preparedNotification = await this.m4NotificationPort.enqueueInTx(client, [
+          const items: NotificationDispatchItem[] = [
             {
               recipientAccountId: teacherProfile.accountId,
               businessView: 'TEACHER',
@@ -806,16 +924,47 @@ export class TeacherSalaryService {
               titleEn: 'Weekly Salary Paid',
               summaryZh: `Salary report ${report.reportNo} has been marked as paid`,
               summaryEn: `Salary report ${report.reportNo} has been marked as paid`,
-              bodyZh: `Salary report ${report.reportNo} for ${report.isoWeekCode} has been marked as paid.`,
-              bodyEn: `Salary report ${report.reportNo} for ${report.isoWeekCode} has been marked as paid.`,
+              bodyZh: bodyCopy,
+              bodyEn: bodyCopy,
+              actionTargetRoute: `/finance/salary-reports/${report.id}`,
               targetEntityType: 'TEACHER_SALARY_REPORT',
               targetEntityId: report.id,
               dedupKey: `SALARY_PAID:${report.id}:${report.isoWeekCode}`,
-              sendEmail: true,
-              emailSubjectEn: `Weekly Salary Paid (${report.isoWeekCode})`,
-              emailSubjectZh: `Weekly Salary Paid (${report.isoWeekCode})`,
+              sendEmail,
+              ...(sendEmail
+                ? {
+                    emailSubjectEn: `Weekly Salary Paid (${report.isoWeekCode})`,
+                    emailSubjectZh: `Weekly Salary Paid (${report.isoWeekCode})`,
+                  }
+                : {}),
             },
-          ]);
+          ];
+
+          const warningMessage = data.warningMessage?.trim();
+          if (data.sendWarningNotification === true && warningMessage) {
+            // `warning_message` allows 300 chars, while notification summaries are capped
+            // at 200 by the M4 schema; the full text still lands in the body columns.
+            const warningSummary = warningMessage.slice(0, 200);
+            items.push({
+              recipientAccountId: teacherProfile.accountId,
+              businessView: 'TEACHER',
+              controlledTag: 'SALARY_RECONCILE',
+              cardSurface: 'WARNING_YELLOW',
+              titleZh: 'Payout Note',
+              titleEn: 'Payout Note',
+              summaryZh: warningSummary,
+              summaryEn: warningSummary,
+              bodyZh: warningMessage,
+              bodyEn: warningMessage,
+              actionTargetRoute: `/finance/salary-reports/${report.id}`,
+              targetEntityType: 'TEACHER_SALARY_REPORT',
+              targetEntityId: report.id,
+              dedupKey: `SALARY_WARNING:${report.id}:${report.isoWeekCode}`,
+              sendEmail: false,
+            });
+          }
+
+          preparedNotification = await this.m4NotificationPort.enqueueInTx(client, items);
         }
       }
 

@@ -4,6 +4,7 @@ import type { DatabaseService } from '@topeetop/shared-core';
 import type { PoolClient } from 'pg';
 import {
   SalaryAdjustmentMapper,
+  TeacherProfileMapper,
   TeacherSalaryItemMapper,
   TeacherSalaryReportMapper,
   TimeslotMapper,
@@ -365,6 +366,126 @@ describe('M5 Settlement Mappers (DI White-Box)', () => {
     );
     expect(adj.deltaCount).toBe(1);
     expect(adjClient.query.mock.calls[0][0]).toContain('dream.salary_adjustments');
+  });
+
+  it('TeacherSalaryReportMapper.list orders by irregular warning, status rank, then recency', async () => {
+    const db = createMockDb([]);
+    const mapper = new TeacherSalaryReportMapper(db);
+
+    await mapper.list({});
+
+    const sql = db.executeQuery.mock.calls[0][0] as string;
+    expect(sql).toContain('has_irregular_warning DESC');
+    expect(sql).toContain("WHEN 'DRAFT_REVIEW' THEN 1");
+    expect(sql).toContain("WHEN 'READY_TO_PAY' THEN 2");
+    expect(sql).toContain("WHEN 'PAID' THEN 3");
+    expect(sql).toContain('week_start_date DESC');
+    expect(sql).toContain('created_at DESC');
+    expect(sql).toContain('id DESC');
+
+    const orderBy = sql.slice(sql.indexOf('ORDER BY'));
+    expect(orderBy.indexOf('has_irregular_warning DESC')).toBeLessThan(
+      orderBy.indexOf('CASE status')
+    );
+    expect(orderBy.indexOf('CASE status')).toBeLessThan(
+      orderBy.indexOf('week_start_date DESC')
+    );
+  });
+
+  it('TeacherSalaryReportMapper.findLastNonNullRatesForReports resolves 1v1 and group rates independently', async () => {
+    const db = createMockDb([
+      {
+        lookup_key: 'sr_1',
+        one_on_one_rate: 25,
+        one_on_one_iso_week_code: '2026-W44',
+        one_on_one_week_start_date: '2026-10-26',
+        group_rate: 30,
+        group_iso_week_code: '2026-W42',
+        group_week_start_date: '2026-10-12',
+      },
+      {
+        lookup_key: 'sr_2',
+        one_on_one_rate: null,
+        one_on_one_iso_week_code: null,
+        one_on_one_week_start_date: null,
+        group_rate: null,
+        group_iso_week_code: null,
+        group_week_start_date: null,
+      },
+    ]);
+    const mapper = new TeacherSalaryReportMapper(db);
+
+    const result = await mapper.findLastNonNullRatesForReports([
+      { key: 'sr_1', teacherId: 'tch_1', beforeWeekStartDate: '2026-11-02' },
+      { key: 'sr_2', teacherId: 'tch_2', beforeWeekStartDate: '2026-11-02' },
+    ]);
+
+    expect(result.get('sr_1')).toEqual({
+      oneOnOne: { rate: 25, isoWeekCode: '2026-W44', weekStartDate: '2026-10-26' },
+      group: { rate: 30, isoWeekCode: '2026-W42', weekStartDate: '2026-10-12' },
+    });
+    expect(result.get('sr_2')).toEqual({ oneOnOne: null, group: null });
+
+    const sql = db.executeQuery.mock.calls[0][0] as string;
+    expect(sql).toContain('dream.teacher_salary_reports');
+    expect(sql).toContain('unnest($1::text[], $2::text[], $3::date[])');
+    expect(sql.match(/LEFT JOIN LATERAL/g)).toHaveLength(2);
+    expect(sql).toContain('manual_1v1_rate_points IS NOT NULL');
+    expect(sql).toContain('manual_group_rate_points IS NOT NULL');
+    expect(sql).toContain('week_start_date < req.before_date');
+    expect(sql).toContain('ORDER BY r.week_start_date DESC, r.id DESC');
+    expect(sql.match(/LIMIT 1/g)).toHaveLength(2);
+    expect(db.executeQuery.mock.calls[0][1]).toEqual([
+      ['sr_1', 'sr_2'],
+      ['tch_1', 'tch_2'],
+      ['2026-11-02', '2026-11-02'],
+    ]);
+
+    const empty = await mapper.findLastNonNullRatesForReports([]);
+    expect(empty.size).toBe(0);
+    expect(db.executeQuery).toHaveBeenCalledTimes(1);
+
+    const singleDb = createMockDb([
+      {
+        lookup_key: 'tch_1',
+        one_on_one_rate: null,
+        one_on_one_iso_week_code: null,
+        one_on_one_week_start_date: null,
+        group_rate: 30,
+        group_iso_week_code: '2026-W42',
+        group_week_start_date: '2026-10-12',
+      },
+    ]);
+    const singleMapper = new TeacherSalaryReportMapper(singleDb);
+    const single = await singleMapper.findLastNonNullRatesByTeacher('tch_1', '2026-11-02');
+    expect(single).toEqual({
+      oneOnOne: null,
+      group: { rate: 30, isoWeekCode: '2026-W42', weekStartDate: '2026-10-12' },
+    });
+    const singleSql = singleDb.executeQuery.mock.calls[0][0] as string;
+    expect(singleSql).toContain('unnest($1::text[], $2::text[], $3::date[])');
+  });
+
+  it('TeacherProfileMapper.findDisplayNamesByIds returns non-deleted display names', async () => {
+    const db = createMockDb([
+      { id: 'tch_1', display_name: 'Teacher One' },
+      { id: 'tch_2', display_name: 'Teacher Two' },
+    ]);
+    const mapper = new TeacherProfileMapper(db);
+
+    const names = await mapper.findDisplayNamesByIds(['tch_1', 'tch_2', 'tch_missing']);
+
+    expect(names.get('tch_1')).toBe('Teacher One');
+    expect(names.get('tch_2')).toBe('Teacher Two');
+    expect(names.has('tch_missing')).toBe(false);
+    const sql = db.executeQuery.mock.calls[0][0] as string;
+    expect(sql).toContain('dream.teacher_profiles');
+    expect(sql).toContain('id = ANY($1::text[])');
+    expect(sql).toContain('deleted_at IS NULL');
+
+    const emptyNames = await mapper.findDisplayNamesByIds([]);
+    expect(emptyNames.size).toBe(0);
+    expect(db.executeQuery).toHaveBeenCalledTimes(1);
   });
 
   it('TimeslotMapper M5 helpers execute advisory lock, daily close, and holder rebind', async () => {

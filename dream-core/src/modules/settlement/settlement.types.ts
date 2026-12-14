@@ -341,10 +341,15 @@ export const MarkSalaryPaidSchema = z.object({
 });
 export type MarkSalaryPaidInput = z.infer<typeof MarkSalaryPaidSchema>;
 
-export interface LastRefRatesDto {
-  manual1v1RatePoints: number | null;
-  manualGroupRatePoints: number | null;
+export interface LastRefRateEntryDto {
+  rate: number;
+  isoWeekCode: string;
   weekStartDate: string;
+}
+
+export interface LastRefRatesDto {
+  oneOnOne: LastRefRateEntryDto | null;
+  group: LastRefRateEntryDto | null;
 }
 
 export interface TeacherSalaryReportViewDto {
@@ -376,12 +381,14 @@ export interface TeacherSalaryReportViewDto {
   manualGroupRatePoints?: number | null;
   trialTotalPoints?: number | null;
   lastRefRates?: LastRefRatesDto | null;
-  // Admin only field (physically omitted for teacher):
+  // Permanent super admin only field (physically omitted for regular admin & teacher):
   warningMessage?: string | null;
 }
 
 export interface TeacherSalaryItemViewDto extends TeacherSalaryItemRecord {
+  originalTeacherName?: string | null;
   transferOrderNo?: string | null;
+  transferOrderId?: string | null;
   transferPointsSnapshot?: number | null;
 }
 
