@@ -166,6 +166,8 @@ export interface UpdateMonitorProfileDbInput {
   displayName?: string;
   phone?: string | null;
   wechatQrKey?: string | null;
+  appointedBy?: string | null;
+  appointedAt?: Date | string | null;
   handoverFrozenAt?: Date | string | null;
   handoverExpiresAt?: Date | string | null;
   resignedAt?: Date | string | null;

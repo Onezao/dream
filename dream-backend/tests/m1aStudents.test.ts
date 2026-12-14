@@ -108,6 +108,7 @@ describe('M1A Student Profile Routes & Role Isolation', () => {
     trialOwnerMonitorId: 'monProf00001',
     trialContact: 'wxid_12345678',
     lastTrialTsSettledAt: null,
+    monitorAssociations: [],
   };
 
   const sampleTeacherDto = {

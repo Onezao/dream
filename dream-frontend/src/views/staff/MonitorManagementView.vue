@@ -24,7 +24,8 @@ import {
   resignMonitor,
   updateMonitorProfile,
   updateMyMonitorQr,
-  uploadProportionalWebpAsset,
+  ImageUploadValidationError,
+  uploadOriginalImageAsset,
   type MonitorProfileDto,
   type StaffAccountLookupResult,
 } from '../../api/staff';
@@ -191,6 +192,16 @@ function revokeUrl(url: string): void {
   }
 }
 
+function resolveQrUploadErrorMessage(err: unknown): string {
+  if (err instanceof ImageUploadValidationError) {
+    return err.code === 'IMAGE_TOO_LARGE'
+      ? t('staff.qrUploadTooLarge')
+      : t('staff.qrUploadInvalid');
+  }
+  const parsed = parseApiFormError(err);
+  return parsed.summary || (err instanceof Error ? err.message : t('common.saveFailed'));
+}
+
 function openAppointModal(): void {
   revokeUrl(appointQrPreviewUrl.value);
   appointQrPreviewUrl.value = '';
@@ -210,12 +221,12 @@ async function handleAppointQrUpload(event: Event): Promise<void> {
   uploadingAppointQr.value = true;
   appointModalError.value = '';
   try {
-    const key = await uploadProportionalWebpAsset(file, 'monitor_wechat_qr', `${file.name}.webp`);
+    const key = await uploadOriginalImageAsset(file, 'monitor_wechat_qr', file.name);
     revokeUrl(appointQrPreviewUrl.value);
     appointQrPreviewUrl.value = URL.createObjectURL(file);
     appointForm.value.wechatQrKey = key;
   } catch (err) {
-    appointModalError.value = err instanceof Error ? err.message : t('common.saveFailed');
+    appointModalError.value = resolveQrUploadErrorMessage(err);
   } finally {
     uploadingAppointQr.value = false;
     input.value = '';
@@ -355,14 +366,12 @@ async function handleEditQrUpload(event: Event): Promise<void> {
   uploadingEditQr.value = true;
   editModalError.value = '';
   try {
-    const key = await uploadProportionalWebpAsset(file, 'monitor_wechat_qr', `${file.name}.webp`);
+    const key = await uploadOriginalImageAsset(file, 'monitor_wechat_qr', file.name);
     revokeUrl(editQrPreviewUrl.value);
     editQrPreviewUrl.value = URL.createObjectURL(file);
     editForm.value.wechatQrKey = key;
   } catch (err) {
-    const parsed = parseApiFormError(err);
-    editModalError.value =
-      parsed.summary || (err instanceof Error ? err.message : t('common.saveFailed'));
+    editModalError.value = resolveQrUploadErrorMessage(err);
   } finally {
     uploadingEditQr.value = false;
     input.value = '';
@@ -536,14 +545,14 @@ async function handleQrUpload(event: Event): Promise<void> {
   errorMessage.value = '';
   successMessage.value = '';
   try {
-    const key = await uploadProportionalWebpAsset(file, 'monitor_wechat_qr', `${file.name}.webp`);
+    const key = await uploadOriginalImageAsset(file, 'monitor_wechat_qr', file.name);
     await updateMyMonitorQr(key);
     revokeUrl(selfQrPreviewUrl.value);
     selfQrPreviewUrl.value = URL.createObjectURL(file);
     selfQrKey.value = key;
     successMessage.value = t('staff.qrUploaded');
   } catch (err) {
-    errorMessage.value = err instanceof Error ? err.message : t('common.saveFailed');
+    errorMessage.value = resolveQrUploadErrorMessage(err);
   } finally {
     uploadingQr.value = false;
     input.value = '';
@@ -649,7 +658,7 @@ onBeforeUnmount(() => {
             >
               <input
                 type="file"
-                accept="image/jpeg,image/png,image/webp,image/*"
+                accept="image/jpeg,image/png,image/webp"
                 :disabled="uploadingQr"
                 class="hidden"
                 @change="handleQrUpload"
@@ -911,7 +920,7 @@ onBeforeUnmount(() => {
               >
                 <input
                   type="file"
-                  accept="image/jpeg,image/png,image/webp,image/*"
+                  accept="image/jpeg,image/png,image/webp"
                   :disabled="uploadingAppointQr"
                   class="hidden"
                   @change="handleAppointQrUpload"
@@ -1012,7 +1021,7 @@ onBeforeUnmount(() => {
               >
                 <input
                   type="file"
-                  accept="image/jpeg,image/png,image/webp,image/*"
+                  accept="image/jpeg,image/png,image/webp"
                   :disabled="uploadingEditQr"
                   class="hidden"
                   @change="handleEditQrUpload"

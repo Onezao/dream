@@ -2163,6 +2163,35 @@ describe('CourseOrderService', () => {
     expect(params).toEqual(['stu000000001']);
   });
 
+  it('CourseOrderMapper.hasPaidOneOnOneOrderByParentAccount filters PAID ONE_ON_ONE while hasPaidOrderByParentAccount keeps any-PAID semantics', async () => {
+    const getOne = jest
+      .fn()
+      .mockResolvedValueOnce({ exists: 1 })
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ exists: 1 });
+    const db = { getOne } as unknown as DatabaseService;
+    const mapper = new CourseOrderMapper(db);
+
+    await expect(mapper.hasPaidOneOnOneOrderByParentAccount('accParent001')).resolves.toBe(true);
+    const [sql1, params1] = getOne.mock.calls[0] as [string, unknown[]];
+    expect(sql1).toContain('FROM dream.course_orders co');
+    expect(sql1).toContain("co.status = 'PAID'");
+    expect(sql1).toContain('co.order_kind = $2');
+    expect(sql1).toContain('FROM dream.student_profiles sp');
+    expect(params1).toEqual(['accParent001', 'ONE_ON_ONE']);
+
+    await expect(mapper.hasPaidOrderByParentAccount('accParent002')).resolves.toBe(false);
+    const [sql2, params2] = getOne.mock.calls[1] as [string, unknown[]];
+    expect(sql2).not.toContain('co.order_kind =');
+    expect(params2).toEqual(['accParent002']);
+
+    await expect(mapper.hasPaidOrderByParentAccount('accParent003')).resolves.toBe(true);
+    const [sql3, params3] = getOne.mock.calls[2] as [string, unknown[]];
+    expect(sql3).toContain("co.status = 'PAID'");
+    expect(sql3).not.toContain('co.order_kind =');
+    expect(params3).toEqual(['accParent003']);
+  });
+
   it('searchStudentCandidates validates >=3 chars, forbids non-monitor/admin, and returns up to 10 candidates without PII', async () => {
     const studentProfileMapper = {
       searchOrderCandidatesByNickname: jest.fn().mockResolvedValue([

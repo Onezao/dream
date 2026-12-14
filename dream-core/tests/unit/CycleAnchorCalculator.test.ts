@@ -102,4 +102,55 @@ describe('CycleAnchorCalculator (Unit Tests)', () => {
       }
     }
   });
+
+  describe('next-cycle price cutoff', () => {
+    it('resolves the current cycle week-4 Monday 08:30 UTC+8 as 00:30Z', () => {
+      const cutoff = CycleAnchorCalculator.getNextCyclePriceCutoff(ANCHOR, '2026-01-26');
+      expect(cutoff).toEqual({
+        cycleStartDate: '2026-01-05',
+        cycleEndDate: '2026-02-01',
+        nextCycleStartDate: '2026-02-02',
+        cutoffAt: new Date('2026-01-26T00:30:00.000Z'),
+      });
+    });
+
+    it('is open on week-1 Monday and week-4 Monday 08:29 UTC+8', () => {
+      expect(
+        CycleAnchorCalculator.isNextCyclePriceScheduleOpen(
+          ANCHOR,
+          Date.UTC(2026, 0, 5, 0, 0, 0)
+        )
+      ).toBe(true);
+
+      expect(
+        CycleAnchorCalculator.isNextCyclePriceScheduleOpen(
+          ANCHOR,
+          Date.UTC(2026, 0, 19, 0, 0, 0)
+        )
+      ).toBe(true);
+
+      expect(
+        CycleAnchorCalculator.isNextCyclePriceScheduleOpen(
+          ANCHOR,
+          Date.UTC(2026, 0, 26, 0, 29, 59)
+        )
+      ).toBe(true);
+    });
+
+    it('is closed at exactly week-4 Monday 08:30 UTC+8 and afterwards', () => {
+      expect(
+        CycleAnchorCalculator.isNextCyclePriceScheduleOpen(
+          ANCHOR,
+          Date.UTC(2026, 0, 26, 0, 30, 0)
+        )
+      ).toBe(false);
+
+      expect(
+        CycleAnchorCalculator.isNextCyclePriceScheduleOpen(
+          ANCHOR,
+          Date.UTC(2026, 0, 26, 0, 30, 1)
+        )
+      ).toBe(false);
+    });
+  });
 });

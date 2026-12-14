@@ -11,6 +11,7 @@ import {
   type StudentGroupMembershipSummary,
 } from '../../db/ClassStudentMapper.js';
 import { CoursewareMapper } from '../../db/CoursewareMapper.js';
+import { CourseOrderMapper } from '../../db/CourseOrderMapper.js';
 import { LearningProgressMapper } from '../../db/LearningProgressMapper.js';
 import { MonitorProfileMapper } from '../../db/MonitorProfileMapper.js';
 import { SlotOverrideMapper, type SlotOverrideRecord } from '../../db/SlotOverrideMapper.js';
@@ -87,6 +88,7 @@ export interface CalendarGridServiceDeps {
   substitutionTicketMapper?: SubstitutionTicketMapper;
   learningProgressMapper?: LearningProgressMapper;
   coursewareMapper?: CoursewareMapper;
+  courseOrderMapper?: CourseOrderMapper;
   teacherScheduleQueryPort?: TeacherScheduleQueryPort;
   cycleAnchorDate?: string;
   now?: () => number;
@@ -137,6 +139,7 @@ export class CalendarGridService {
   private readonly substitutionTicketMapper: SubstitutionTicketMapper;
   private readonly learningProgressMapper: LearningProgressMapper;
   private readonly coursewareMapper: CoursewareMapper;
+  private readonly courseOrderMapper: CourseOrderMapper;
   private readonly teacherScheduleQueryPort?: TeacherScheduleQueryPort;
   private readonly defaultAnchorDate: string;
   private readonly now: () => number;
@@ -160,6 +163,7 @@ export class CalendarGridService {
     this.learningProgressMapper =
       deps.learningProgressMapper ?? new LearningProgressMapper(this.db);
     this.coursewareMapper = deps.coursewareMapper ?? new CoursewareMapper(this.db);
+    this.courseOrderMapper = deps.courseOrderMapper ?? new CourseOrderMapper(this.db);
     this.teacherScheduleQueryPort = deps.teacherScheduleQueryPort;
     this.defaultAnchorDate = deps.cycleAnchorDate ?? '2026-01-05';
     this.now = deps.now ?? (() => Date.now());
@@ -277,6 +281,18 @@ export class CalendarGridService {
       visibleTimeSlots,
       foldedGaps,
     };
+  }
+
+  private async resolveCanViewParentTeacherQr(
+    actor: SchedulingActorContext
+  ): Promise<boolean> {
+    if (actor.role !== 'PARENT') {
+      return true;
+    }
+    return this.safeOptionalLoad(
+      () => this.courseOrderMapper.hasPaidOneOnOneOrderByParentAccount(actor.accountId),
+      false
+    );
   }
 
   private async safeOptionalLoad<T>(fn: () => Promise<T>, fallback: T): Promise<T> {
@@ -736,26 +752,28 @@ export class CalendarGridService {
       await this.assertMonitorStudentScope(params.studentProfileId, actor);
     }
 
-    const [lessons, occupancies, overrides, parentChildren] = await Promise.all([
-      this.timeslotMapper.findTeacherLessonsInRange(
-        params.teacherId,
-        window.weekStartDate,
-        window.weekEndDate
-      ),
-      this.occupancyMapper.findByTeacherInRange(
-        params.teacherId,
-        window.weekStartDate,
-        window.weekEndDate
-      ),
-      this.slotOverrideMapper.findByTeacherInRange(
-        params.teacherId,
-        window.weekStartDate,
-        window.weekEndDate
-      ),
-      isParent
-        ? this.studentProfileMapper.listByParentAccount(actor.accountId, false)
-        : Promise.resolve([]),
-    ]);
+    const [lessons, occupancies, overrides, parentChildren, canViewParentTeacherQr] =
+      await Promise.all([
+        this.timeslotMapper.findTeacherLessonsInRange(
+          params.teacherId,
+          window.weekStartDate,
+          window.weekEndDate
+        ),
+        this.occupancyMapper.findByTeacherInRange(
+          params.teacherId,
+          window.weekStartDate,
+          window.weekEndDate
+        ),
+        this.slotOverrideMapper.findByTeacherInRange(
+          params.teacherId,
+          window.weekStartDate,
+          window.weekEndDate
+        ),
+        isParent
+          ? this.studentProfileMapper.listByParentAccount(actor.accountId, false)
+          : Promise.resolve([]),
+        this.resolveCanViewParentTeacherQr(actor),
+      ]);
 
     const ownedChildIds = isParent ? new Set(parentChildren.map((s) => s.id)) : null;
     if (isParent && params.studentProfileId && !ownedChildIds?.has(params.studentProfileId)) {
@@ -1123,7 +1141,7 @@ export class CalendarGridService {
                 coursewareUrl: material?.coursewareUrl ?? null,
                 processNote: material?.processNote ?? null,
                 studentNote: studentMeta?.studentNote ?? null,
-                teacherClassinQrKey,
+                teacherClassinQrKey: canViewParentTeacherQr ? teacherClassinQrKey : null,
                 monitorDisplayName: null,
                 isReadOnly: false,
                 subRole,
@@ -1403,34 +1421,40 @@ export class CalendarGridService {
     const isParent = actor.role === 'PARENT';
     const window = this.resolveWeekWindow(params);
 
-    const [oneOnOneLessons, oneOnOneHolds, memberships, rawUnscheduledSummary] =
-      await Promise.all([
-        this.timeslotMapper.findStudent1v1LessonsInRange(
-          params.studentProfileId,
-          window.weekStartDate,
-          window.weekEndDate
-        ),
-        this.occupancyMapper.findHoldsByStudentInRange(
-          params.studentProfileId,
-          window.weekStartDate,
-          window.weekEndDate
-        ),
-        typeof this.classStudentMapper.listStudentGroupMemberships === 'function'
-          ? this.classStudentMapper.listStudentGroupMemberships(params.studentProfileId)
-          : this.classStudentMapper
-              .listActiveClassIdsByStudent(params.studentProfileId)
-              .then((ids): StudentGroupMembershipSummary[] =>
-                ids.map((classId) => ({
-                  classId,
-                  status: 'ACTIVE',
-                  boundAt: null,
-                  unboundAt: null,
-                }))
-              ),
-        typeof this.timeslotMapper.listUnscheduledSummaryByStudent === 'function'
-          ? this.timeslotMapper.listUnscheduledSummaryByStudent(params.studentProfileId)
-          : Promise.resolve([]),
-      ]);
+    const [
+      oneOnOneLessons,
+      oneOnOneHolds,
+      memberships,
+      rawUnscheduledSummary,
+      canViewParentTeacherQr,
+    ] = await Promise.all([
+      this.timeslotMapper.findStudent1v1LessonsInRange(
+        params.studentProfileId,
+        window.weekStartDate,
+        window.weekEndDate
+      ),
+      this.occupancyMapper.findHoldsByStudentInRange(
+        params.studentProfileId,
+        window.weekStartDate,
+        window.weekEndDate
+      ),
+      typeof this.classStudentMapper.listStudentGroupMemberships === 'function'
+        ? this.classStudentMapper.listStudentGroupMemberships(params.studentProfileId)
+        : this.classStudentMapper
+            .listActiveClassIdsByStudent(params.studentProfileId)
+            .then((ids): StudentGroupMembershipSummary[] =>
+              ids.map((classId) => ({
+                classId,
+                status: 'ACTIVE',
+                boundAt: null,
+                unboundAt: null,
+              }))
+            ),
+      typeof this.timeslotMapper.listUnscheduledSummaryByStudent === 'function'
+        ? this.timeslotMapper.listUnscheduledSummaryByStudent(params.studentProfileId)
+        : Promise.resolve([]),
+      this.resolveCanViewParentTeacherQr(actor),
+    ]);
 
     const membershipsByClassId = new Map<string, StudentGroupMembershipSummary[]>();
     for (const m of memberships) {
@@ -1713,7 +1737,9 @@ export class CalendarGridService {
             coursewareUrl: material?.coursewareUrl ?? null,
             processNote: material?.processNote ?? null,
             studentNote: studentMeta?.studentNote ?? null,
-            teacherClassinQrKey: currTeacher?.classinQrKey ?? origTeacher?.classinQrKey ?? null,
+            teacherClassinQrKey: canViewParentTeacherQr
+              ? (currTeacher?.classinQrKey ?? origTeacher?.classinQrKey ?? null)
+              : null,
           };
           if (isParent) {
             const monitorQr = parentMonitorByLessonId.get(lesson1v1.id) ?? null;
@@ -1815,7 +1841,9 @@ export class CalendarGridService {
               coursewareUrl: material?.coursewareUrl ?? null,
               processNote: material?.processNote ?? null,
               studentNote: null,
-              teacherClassinQrKey: currTeacher?.classinQrKey ?? origTeacher?.classinQrKey ?? null,
+              teacherClassinQrKey: canViewParentTeacherQr
+                ? (currTeacher?.classinQrKey ?? origTeacher?.classinQrKey ?? null)
+                : null,
               ...(isArchivedGroup ? { isGroupArchivedReadOnly: true, isReadOnly: true } : {}),
             };
             if (isParent) {

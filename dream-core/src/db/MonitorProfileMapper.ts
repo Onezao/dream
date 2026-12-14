@@ -250,6 +250,14 @@ export class MonitorProfileMapper extends BaseMapper<MonitorProfileRow> {
       setClauses.push(`wechat_qr_key = $${paramIndex++}`);
       params.push(data.wechatQrKey);
     }
+    if (data.appointedBy !== undefined) {
+      setClauses.push(`appointed_by = $${paramIndex++}`);
+      params.push(data.appointedBy);
+    }
+    if (data.appointedAt !== undefined) {
+      setClauses.push(`appointed_at = $${paramIndex++}`);
+      params.push(data.appointedAt);
+    }
     if (data.handoverFrozenAt !== undefined) {
       setClauses.push(`handover_frozen_at = $${paramIndex++}`);
       params.push(data.handoverFrozenAt);

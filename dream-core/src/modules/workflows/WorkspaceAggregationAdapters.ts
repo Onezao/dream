@@ -309,9 +309,8 @@ export class ProductionParentHomeFeedAdapter implements ParentHomeFeedPort {
     const targetStudentIds = targetStudents.map((s) => s.id);
 
     if (targetStudentIds.length === 0) {
-      const accountHasPaidOrder = await this.courseOrderMapper.hasPaidOrderByParentAccount(
-        params.accountId
-      );
+      const accountHasPaidOrder =
+        await this.courseOrderMapper.hasPaidOneOnOneOrderByParentAccount(params.accountId);
       return {
         filterStudentProfileId: params.studentProfileId ?? null,
         notificationCard: null,
@@ -349,7 +348,7 @@ export class ProductionParentHomeFeedAdapter implements ParentHomeFeedPort {
         uniqueClassIds,
         nowIso
       ),
-      this.courseOrderMapper.hasPaidOrderByParentAccount(params.accountId),
+      this.courseOrderMapper.hasPaidOneOnOneOrderByParentAccount(params.accountId),
       this.courseOrderMapper.findPendingRenewalByStudents(targetStudentIds),
       this.timeslotMapper.listUnscheduledTierSummariesByStudents(targetStudentIds),
       this.courseOrderMapper.findLatestHolderMonitorByStudents(targetStudentIds),

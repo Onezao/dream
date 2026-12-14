@@ -341,7 +341,8 @@ describe('M1B Staff Frontend API, Route Guards & 768px WebP Upload', () => {
       expect(monitorSource).toContain(':error-message="editModalError"');
       expect(monitorSource).toContain(':error="editFieldErrors.displayName"');
       expect(monitorSource).toContain("parseApiFormError(err, {");
-      expect(monitorSource).toContain("uploadProportionalWebpAsset(file, 'monitor_wechat_qr'");
+      expect(monitorSource).toContain("uploadOriginalImageAsset(file, 'monitor_wechat_qr'");
+      expect(monitorSource).not.toContain("uploadProportionalWebpAsset(file, 'monitor_wechat_qr'");
       expect(monitorSource).not.toMatch(/accountId/);
     });
 
@@ -430,6 +431,151 @@ describe('M1B Staff Frontend API, Route Guards & 768px WebP Upload', () => {
         'image/webp'
       );
       expect(resultKey).toBe('teachers/tch001/photo.webp');
+    });
+  });
+
+  describe('Lossless Original QR Upload & Gated Parent ClassIn QR', () => {
+    it('public teacher card type exposes hasClassinQr and never classinQrKey', () => {
+      const staffApiSource = fs.readFileSync(
+        path.resolve(__dirname, '../src/api/staff.ts'),
+        'utf8'
+      );
+      const dtoStart = staffApiSource.indexOf('export interface PublicTeacherCardDto');
+      const dtoEnd = staffApiSource.indexOf('export interface TeacherProfileDto');
+      expect(dtoStart).toBeGreaterThan(-1);
+      expect(dtoEnd).toBeGreaterThan(dtoStart);
+      const publicDto = staffApiSource.slice(dtoStart, dtoEnd);
+      expect(publicDto).toContain('hasClassinQr: boolean;');
+      expect(publicDto).not.toContain('classinQrKey');
+
+      const teacherSource = fs.readFileSync(
+        path.resolve(__dirname, '../src/views/staff/TeacherDirectoryView.vue'),
+        'utf8'
+      );
+      const publicStart = teacherSource.indexOf('v-for="teacher in publicTeachers"');
+      const staffStart = teacherSource.indexOf('v-for="teacher in filteredStaffTeachers"');
+      const publicCard = teacherSource.slice(publicStart, staffStart);
+      expect(publicCard).toContain('teacher.hasClassinQr');
+      expect(publicCard).not.toContain('classinQrKey');
+      expect(teacherSource).toContain('getTeacherClassinQrKey(');
+      expect(teacherSource).toContain("resourceType: 'teacher_classin_qr'");
+      expect(teacherSource).toContain('CLASSIN_QR_REQUIRES_PURCHASE');
+      expect(teacherSource).toContain("t('staff.classinQrRequiresPurchase')");
+    });
+
+    it('declares ClassIn purchase-gate and QR validation copy in both locales', () => {
+      const i18nSource = fs.readFileSync(
+        path.resolve(__dirname, '../src/i18n/index.ts'),
+        'utf8'
+      );
+      const [zhPart, enPart] = i18nSource.split("  'en-US': {");
+      const zhStaff = zhPart.slice(
+        zhPart.indexOf('    staff: {'),
+        zhPart.indexOf('\n    courseware: {')
+      );
+      const enStaff = enPart.slice(
+        enPart.indexOf('    staff: {'),
+        enPart.indexOf('\n    courseware: {')
+      );
+      for (const key of ['classinQrButton', 'classinQrRequiresPurchase', 'qrUploadInvalid', 'qrUploadTooLarge']) {
+        expect(zhStaff).toContain(`${key}:`);
+        expect(enStaff).toContain(`${key}:`);
+      }
+      expect(zhStaff).toContain("classinQrRequiresPurchase: '购课后即可查看老师 ClassIn 联系方式'");
+      expect(enStaff).toContain("classinQrRequiresPurchase: 'ClassIn contact unlocks after purchase'");
+    });
+
+    it('rejects non-image and >1MB files before presign without invocation', async () => {
+      const presignMock = fileApi.getPresignedUploadUrl as jest.MockedFunction<
+        typeof fileApi.getPresignedUploadUrl
+      >;
+      const compressMock = avatarCrop.compressImageToWebpMaxWidth as jest.MockedFunction<
+        typeof avatarCrop.compressImageToWebpMaxWidth
+      >;
+
+      const gifBlob = new Blob([new Uint8Array(100)], { type: 'image/gif' });
+      await expect(
+        staffApi.uploadOriginalImageAsset(gifBlob, 'teacher_classin_qr', 'qr.gif')
+      ).rejects.toMatchObject({ code: 'INVALID_IMAGE_TYPE' });
+
+      const oversized = new Blob([new Uint8Array(1024 * 1024 + 1)], { type: 'image/png' });
+      await expect(
+        staffApi.uploadOriginalImageAsset(oversized, 'teacher_classin_qr', 'qr.png')
+      ).rejects.toMatchObject({ code: 'IMAGE_TOO_LARGE' });
+
+      expect(presignMock).not.toHaveBeenCalled();
+      expect(compressMock).not.toHaveBeenCalled();
+    });
+
+    it('uploads the original blob with its real content type and size without compression', async () => {
+      const presignMock = fileApi.getPresignedUploadUrl as jest.MockedFunction<
+        typeof fileApi.getPresignedUploadUrl
+      >;
+      presignMock.mockResolvedValueOnce({
+        key: 'private/dream/teachers/qr/original.png',
+        uploadUrl: 'https://s3.example.com/upload-qr',
+        method: 'PUT',
+        expiresInSeconds: 300,
+      });
+      const uploadMock = fileApi.uploadFileToPresignedUrl as jest.MockedFunction<
+        typeof fileApi.uploadFileToPresignedUrl
+      >;
+      uploadMock.mockResolvedValueOnce(undefined);
+      const compressMock = avatarCrop.compressImageToWebpMaxWidth as jest.MockedFunction<
+        typeof avatarCrop.compressImageToWebpMaxWidth
+      >;
+
+      const original = new File([new Uint8Array(2048)], 'classin.png', { type: 'image/png' });
+      const key = await staffApi.uploadOriginalImageAsset(
+        original,
+        'teacher_classin_qr',
+        'classin.png'
+      );
+
+      expect(presignMock).toHaveBeenCalledWith({
+        bizType: 'teacher_classin_qr',
+        contentType: 'image/png',
+        fileSizeBytes: original.size,
+        fileName: 'classin.png',
+      });
+      expect(uploadMock).toHaveBeenCalledWith(
+        'https://s3.example.com/upload-qr',
+        original,
+        'image/png'
+      );
+      expect(compressMock).not.toHaveBeenCalled();
+      expect(key).toBe('private/dream/teachers/qr/original.png');
+    });
+
+    it('uses the lossless helper for teacher ClassIn QR while photos stay on the 768px WebP path', () => {
+      const teacherSource = fs.readFileSync(
+        path.resolve(__dirname, '../src/views/staff/TeacherDirectoryView.vue'),
+        'utf8'
+      );
+      expect(teacherSource).toContain("uploadOriginalImageAsset(file, 'teacher_classin_qr', file.name)");
+      expect(teacherSource).toContain("uploadProportionalWebpAsset(file, 'teacher_photo'");
+      expect(teacherSource).not.toContain("uploadProportionalWebpAsset(\n      file,\n      'teacher_classin_qr'");
+      expect(teacherSource).toContain('accept="image/jpeg,image/png,image/webp"');
+    });
+
+    it('uses the lossless helper and maps validation errors at the ProfileView monitor QR site', () => {
+      const profileSource = fs.readFileSync(
+        path.resolve(__dirname, '../src/views/ProfileView.vue'),
+        'utf8'
+      );
+      expect(profileSource).toContain("uploadOriginalImageAsset(file, 'monitor_wechat_qr', file.name)");
+      expect(profileSource).not.toContain("uploadProportionalWebpAsset(file, 'monitor_wechat_qr'");
+      expect(profileSource).toContain('ImageUploadValidationError');
+      expect(profileSource).toContain("t('staff.qrUploadInvalid')");
+      expect(profileSource).toContain("t('staff.qrUploadTooLarge')");
+      expect(profileSource).not.toContain('accept="image/*"');
+
+      const monitorSource = fs.readFileSync(
+        path.resolve(__dirname, '../src/views/staff/MonitorManagementView.vue'),
+        'utf8'
+      );
+      expect(monitorSource).not.toContain('accept="image/jpeg,image/png,image/webp,image/*"');
+      expect(monitorSource.match(/accept="image\/jpeg,image\/png,image\/webp"/g) ?? []).toHaveLength(3);
     });
   });
 
@@ -753,6 +899,507 @@ describe('M1B Staff Frontend API, Route Guards & 768px WebP Upload', () => {
       expect(teacherViewSource).toContain("path: '/calendar'");
       expect(teacherViewSource).toContain("viewMode.value === 'admin' ? 'admin-teachers' : 'monitor-teachers'");
       expect(teacherViewSource).toContain('event?.stopPropagation()');
+    });
+  });
+
+  describe('Parent Media Parity — Teacher Video Upload, Playback & Bilingual Intro', () => {
+    const teacherViewSource = fs.readFileSync(
+      path.resolve(__dirname, '../src/views/staff/TeacherDirectoryView.vue'),
+      'utf8'
+    );
+    const staffApiSource = fs.readFileSync(
+      path.resolve(__dirname, '../src/api/staff.ts'),
+      'utf8'
+    );
+    const i18nSource = fs.readFileSync(
+      path.resolve(__dirname, '../src/i18n/index.ts'),
+      'utf8'
+    );
+
+    it('declares videoUrl on both public and staff teacher DTOs', () => {
+      const publicStart = staffApiSource.indexOf('export interface PublicTeacherCardDto');
+      const teacherStart = staffApiSource.indexOf('export interface TeacherProfileDto');
+      const selfStart = staffApiSource.indexOf('export interface TeacherSelfMonitorInfo');
+      expect(publicStart).toBeGreaterThan(-1);
+      expect(teacherStart).toBeGreaterThan(publicStart);
+      expect(selfStart).toBeGreaterThan(teacherStart);
+
+      const publicDto = staffApiSource.slice(publicStart, teacherStart);
+      const teacherDto = staffApiSource.slice(teacherStart, selfStart);
+      expect(publicDto).toContain('videoUrl?: string | null;');
+      expect(teacherDto).toContain('videoUrl?: string | null;');
+    });
+
+    it('rejects WebM and non-MP4 files and >50MB files before presign', async () => {
+      const presignMock = fileApi.getPresignedUploadUrl as jest.MockedFunction<
+        typeof fileApi.getPresignedUploadUrl
+      >;
+      const uploadMock = fileApi.uploadFileToPresignedUrl as jest.MockedFunction<
+        typeof fileApi.uploadFileToPresignedUrl
+      >;
+
+      const webm = new File([new Uint8Array(64)], 'intro.webm', { type: 'video/webm' });
+      await expect(staffApi.uploadTeacherVideoAsset(webm, 'intro.webm')).rejects.toMatchObject({
+        code: 'INVALID_VIDEO_TYPE',
+      });
+
+      const emptyMimeWebm = new File([new Uint8Array(64)], 'intro.webm', { type: '' });
+      await expect(
+        staffApi.uploadTeacherVideoAsset(emptyMimeWebm, 'intro.webm')
+      ).rejects.toMatchObject({ code: 'INVALID_VIDEO_TYPE' });
+
+      const mp4MimeWebmName = new File([new Uint8Array(64)], 'disguised.webm', {
+        type: 'video/mp4',
+      });
+      await expect(
+        staffApi.uploadTeacherVideoAsset(mp4MimeWebmName, 'disguised.webm')
+      ).rejects.toMatchObject({ code: 'INVALID_VIDEO_TYPE' });
+
+      const mov = new File([new Uint8Array(64)], 'intro.mov', { type: 'video/quicktime' });
+      await expect(staffApi.uploadTeacherVideoAsset(mov, 'intro.mov')).rejects.toMatchObject({
+        code: 'INVALID_VIDEO_TYPE',
+      });
+
+      const oversized = {
+        type: 'video/mp4',
+        size: staffApi.TEACHER_VIDEO_MAX_BYTES + 1,
+      } as Blob;
+      await expect(
+        staffApi.uploadTeacherVideoAsset(oversized, 'huge.mp4')
+      ).rejects.toMatchObject({ code: 'VIDEO_TOO_LARGE' });
+
+      expect(presignMock).not.toHaveBeenCalled();
+      expect(uploadMock).not.toHaveBeenCalled();
+    });
+
+    it('presigns teacher_video as video/mp4 with real size and uploads the original file', async () => {
+      const presignMock = fileApi.getPresignedUploadUrl as jest.MockedFunction<
+        typeof fileApi.getPresignedUploadUrl
+      >;
+      presignMock.mockResolvedValueOnce({
+        key: 'private/dream/teachers/video/intro.mp4',
+        uploadUrl: 'https://s3.example.com/upload-video',
+        method: 'PUT',
+        expiresInSeconds: 300,
+      });
+      const uploadMock = fileApi.uploadFileToPresignedUrl as jest.MockedFunction<
+        typeof fileApi.uploadFileToPresignedUrl
+      >;
+      uploadMock.mockResolvedValueOnce(undefined);
+
+      const mp4 = new File([new Uint8Array(4096)], 'intro.mp4', { type: 'video/mp4' });
+      const key = await staffApi.uploadTeacherVideoAsset(mp4, 'intro.mp4');
+
+      expect(presignMock).toHaveBeenCalledWith({
+        bizType: 'teacher_video',
+        contentType: 'video/mp4',
+        fileSizeBytes: mp4.size,
+        fileName: 'intro.mp4',
+      });
+      expect(uploadMock).toHaveBeenCalledWith(
+        'https://s3.example.com/upload-video',
+        mp4,
+        'video/mp4'
+      );
+      expect(key).toBe('private/dream/teachers/video/intro.mp4');
+
+      presignMock.mockResolvedValueOnce({
+        key: 'private/dream/teachers/video/no-mime.mp4',
+        uploadUrl: 'https://s3.example.com/upload-video-2',
+        method: 'PUT',
+        expiresInSeconds: 300,
+      });
+      uploadMock.mockResolvedValueOnce(undefined);
+      const noMimeMp4 = new File([new Uint8Array(1024)], 'no-mime.mp4', { type: '' });
+      await expect(staffApi.uploadTeacherVideoAsset(noMimeMp4, 'no-mime.mp4')).resolves.toBe(
+        'private/dream/teachers/video/no-mime.mp4'
+      );
+    });
+
+    it('wires the edit form video upload control, 50MB/WebM validation, hint and payload persistence', () => {
+      expect(teacherViewSource).toContain('videoKey: null as string | null');
+      expect(teacherViewSource).toContain('accept="video/mp4"');
+      expect(teacherViewSource).toContain('@change="handleVideoSelected"');
+      expect(teacherViewSource).toContain('uploadTeacherVideoAsset(');
+      expect(teacherViewSource).toContain('VideoUploadValidationError');
+      expect(teacherViewSource).toContain("t('staff.videoUploadInvalid')");
+      expect(teacherViewSource).toContain("t('staff.videoUploadTooLarge')");
+      expect(teacherViewSource).toContain("t('staff.videoIphoneHint')");
+      expect(teacherViewSource).toContain('function removeVideo');
+      expect(teacherViewSource).toContain('removeVideo');
+      expect(teacherViewSource).toContain('videoPreviewUrl');
+      expect(teacherViewSource).toContain('function openEditTeacher');
+      expect(teacherViewSource).toContain('videoKey: teacher.videoKey ?? null');
+
+      const saveStart = teacherViewSource.indexOf('async function saveTeacher');
+      const saveEnd = teacherViewSource.indexOf('function openTeacherWeekSchedule');
+      const saveSection = teacherViewSource.slice(saveStart, saveEnd);
+      expect(saveSection).toContain('updateMonitorTeacher(');
+      expect(saveSection).toContain('updateAdminTeacher(');
+      expect(saveSection).toContain('createMonitorTeacher(');
+      expect(saveSection).toContain('createAdminTeacher(');
+      expect(saveSection.match(/videoKey: teacherForm\.value\.videoKey/g) ?? []).toHaveLength(3);
+    });
+
+    it('declares MP4 validation, iPhone compatibility hint and parent fallback copy in both locales', () => {
+      const localeParts = i18nSource.split("  'en-US': {");
+      expect(localeParts).toHaveLength(2);
+      const [zhPart, enPart] = localeParts;
+      const zhStaff = zhPart.slice(
+        zhPart.indexOf('    staff: {'),
+        zhPart.indexOf('\n    courseware: {')
+      );
+      const enStaff = enPart.slice(
+        enPart.indexOf('    staff: {'),
+        enPart.indexOf('\n    courseware: {')
+      );
+      for (const key of [
+        'videoLabel',
+        'clickToUploadVideo',
+        'videoUploaded',
+        'videoUploadInvalid',
+        'videoUploadTooLarge',
+        'videoIphoneHint',
+        'parentVideoPlay',
+        'parentVideoFallback',
+        'parentIntroZhTab',
+        'parentIntroEnTab',
+      ]) {
+        expect(zhStaff).toContain(`${key}:`);
+        expect(enStaff).toContain(`${key}:`);
+      }
+      expect(zhStaff).toContain(
+        "videoIphoneHint: '为避免部分安卓设备黑屏，iPhone 录制/导出视频请选择‘兼容性最佳’格式（勿使用默认 HEVC 高效率编码）'"
+      );
+      expect(enStaff).toContain('Most Compatible');
+      expect(enStaff).toContain('HEVC');
+      expect(zhStaff).toContain(
+        "parentVideoFallback: '当前设备暂无法播放该视频格式，请联系负责班长重新上传兼容版视频'"
+      );
+      expect(enStaff).toContain(
+        "parentVideoFallback: 'This device cannot play this video format; please ask the responsible monitor to upload a compatible version'"
+      );
+    });
+
+    it('renders the parent card play affordance, inline video element and error fallback', () => {
+      const publicStart = teacherViewSource.indexOf('v-for="teacher in publicTeachers"');
+      const staffStart = teacherViewSource.indexOf('v-for="teacher in filteredStaffTeachers"');
+      expect(publicStart).toBeGreaterThan(-1);
+      expect(staffStart).toBeGreaterThan(publicStart);
+      const publicCard = teacherViewSource.slice(publicStart, staffStart);
+
+      const introSwitchIdx = publicCard.indexOf('resolveParentIntroLang(teacher)');
+      const introTextIdx = publicCard.indexOf('resolveParentIntroText(teacher)');
+      const videoIdx = publicCard.indexOf('resolveTeacherVideoUrl(teacher)');
+      expect(introSwitchIdx).toBeGreaterThan(-1);
+      expect(introTextIdx).toBeGreaterThan(introSwitchIdx);
+      expect(videoIdx).toBeGreaterThan(introTextIdx);
+
+      expect(publicCard).toContain('resolveTeacherVideoUrl(teacher)');
+      expect(publicCard).toContain('parentVideoPlaying[teacher.id]');
+      expect(publicCard).toContain('@click="startParentVideo(teacher)"');
+      expect(publicCard).toContain('@error="handleParentVideoError(teacher.id)"');
+      expect(publicCard).toContain("<video");
+      expect(publicCard).toContain('controls');
+      expect(publicCard).toContain('playsinline');
+      expect(publicCard).toContain('autoplay');
+      expect(publicCard).toContain('class="aspect-video w-full"');
+      expect(publicCard).toContain("t('staff.parentVideoFallback')");
+      expect(publicCard).toContain("t('staff.parentVideoPlay')");
+      expect(publicCard).toContain("t('staff.introVideoTitle')");
+
+      expect(teacherViewSource).toContain('function resolveTeacherVideoUrl');
+      expect(teacherViewSource).toContain('videoUrl');
+      expect(teacherViewSource).toContain('videoKey');
+      expect(teacherViewSource).toContain('function startParentVideo');
+      expect(teacherViewSource).toContain('function handleParentVideoError');
+      expect(teacherViewSource).toContain('parentVideoPlaying.value = { [teacher.id]: true }');
+      expect(teacherViewSource).toContain('parentVideoPlaying.value = { ...parentVideoPlaying.value, [teacherId]: false }');
+      expect(teacherViewSource).toContain('parentVideoError.value = { ...parentVideoError.value, [teacherId]: true }');
+    });
+
+    it('renders a per-card bilingual intro switch defaulting to locale and disabling empty languages', () => {
+      const publicStart = teacherViewSource.indexOf('v-for="teacher in publicTeachers"');
+      const staffStart = teacherViewSource.indexOf('v-for="teacher in filteredStaffTeachers"');
+      const publicCard = teacherViewSource.slice(publicStart, staffStart);
+
+      expect(publicCard).toContain('<DreamFilterPills');
+      expect(publicCard).toContain(':model-value="resolveParentIntroLang(teacher)"');
+      expect(publicCard).toContain(':options="resolveParentIntroOptions(teacher)"');
+      expect(publicCard).toContain('@update:model-value="(value: string) => setParentIntroLang(teacher, value)"');
+      expect(publicCard).toContain('{{ resolveParentIntroText(teacher) }}');
+
+      expect(teacherViewSource).toContain('function defaultParentIntroLang');
+      expect(teacherViewSource).toContain("const preferred: ParentIntroLang = locale.value === 'en-US' ? 'en' : 'zh';");
+      expect(teacherViewSource).toContain('disabled: !hasTeacherIntroZh(teacher)');
+      expect(teacherViewSource).toContain('disabled: !hasTeacherIntroEn(teacher)');
+      expect(teacherViewSource).toContain("if (lang === 'zh' && !hasTeacherIntroZh(teacher)) return;");
+      expect(teacherViewSource).toContain("if (lang === 'en' && !hasTeacherIntroEn(teacher)) return;");
+      expect(teacherViewSource).toContain('parentIntroLangByTeacher.value = {');
+      expect(teacherViewSource).toContain("if (lang === 'en') return (teacher.introEn || teacher.introZh || '').trim();");
+      expect(teacherViewSource).toContain("return (teacher.introZh || teacher.introEn || '').trim();");
+
+      const setterStart = teacherViewSource.indexOf('function setParentIntroLang');
+      const setterEnd = teacherViewSource.indexOf('function resolveParentIntroText');
+      const setterSection = teacherViewSource.slice(setterStart, setterEnd);
+      expect(setterSection).not.toContain('loadData');
+      expect(setterSection).not.toContain('router.push');
+
+      const pillsSource = fs.readFileSync(
+        path.resolve(__dirname, '../src/components/ui/DreamFilterPills.vue'),
+        'utf8'
+      );
+      expect(pillsSource).toContain(':disabled="option.disabled"');
+      expect(pillsSource).toContain('getFilterPillClasses(modelValue === option.value, size, option.disabled)');
+    });
+
+    it('serializes parent video playback, resets state on reload, and guards stale video uploads', () => {
+      const startSection = teacherViewSource.slice(
+        teacherViewSource.indexOf('function startParentVideo'),
+        teacherViewSource.indexOf('function handleParentVideoError')
+      );
+      expect(startSection).toContain('parentVideoPlaying.value = { [teacher.id]: true }');
+      expect(startSection).not.toContain('...parentVideoPlaying.value');
+
+      const loadSection = teacherViewSource.slice(
+        teacherViewSource.indexOf('async function loadData'),
+        teacherViewSource.indexOf('function openCreateTeacher')
+      );
+      const resetPlayingIdx = loadSection.indexOf('parentVideoPlaying.value = {};');
+      const resetErrorIdx = loadSection.indexOf('parentVideoError.value = {};');
+      const assignIdx = loadSection.indexOf('publicTeachers.value = await getPublicTeachers');
+      expect(resetPlayingIdx).toBeGreaterThan(-1);
+      expect(resetErrorIdx).toBeGreaterThan(-1);
+      expect(assignIdx).toBeGreaterThan(resetPlayingIdx);
+      expect(assignIdx).toBeGreaterThan(resetErrorIdx);
+
+      const videoHandler = teacherViewSource.slice(
+        teacherViewSource.indexOf('async function handleVideoSelected'),
+        teacherViewSource.indexOf('function removeVideo')
+      );
+      expect(videoHandler).toContain('videoUploadToken += 1');
+      expect(videoHandler).toContain('const currentToken = videoUploadToken');
+      expect(videoHandler).toContain('const expectedTeacherId = editingTeacherId.value');
+      expect(videoHandler).toContain('currentToken !== videoUploadToken');
+      expect(videoHandler).toContain('!showTeacherModal.value');
+      expect(videoHandler).toContain('editingTeacherId.value !== expectedTeacherId');
+      expect(videoHandler).toContain('revokeIfBlobUrl(previewUrl)');
+
+      const closeWatch = teacherViewSource.slice(
+        teacherViewSource.indexOf('watch(showTeacherModal'),
+        teacherViewSource.indexOf('onMounted(')
+      );
+      expect(closeWatch).toContain('videoUploadToken += 1');
+    });
+  });
+
+  describe('Album Controls, Weekly Template Copy, Default Sorting & MINE Filter', () => {
+    const teacherViewSource = fs.readFileSync(
+      path.resolve(__dirname, '../src/views/staff/TeacherDirectoryView.vue'),
+      'utf8'
+    );
+    const i18nSource = fs.readFileSync(
+      path.resolve(__dirname, '../src/i18n/index.ts'),
+      'utf8'
+    );
+    const [zhPart, enPart] = i18nSource.split("  'en-US': {");
+    const zhStaff = zhPart.slice(
+      zhPart.indexOf('    staff: {'),
+      zhPart.indexOf('\n    courseware: {')
+    );
+    const enStaff = enPart.slice(
+      enPart.indexOf('    staff: {'),
+      enPart.indexOf('\n    courseware: {')
+    );
+
+    it('sets a primary avatar from thumbnail or set-primary control and shows the primary badge', () => {
+      const setterSection = teacherViewSource.slice(
+        teacherViewSource.indexOf('function setPrimaryGalleryPhoto'),
+        teacherViewSource.indexOf('function moveGalleryPhoto')
+      );
+      expect(setterSection).toContain('galleryPhotosDraft.value.some((item) => item.key === key)');
+      expect(setterSection).toContain('teacherForm.value.photoKey = key;');
+
+      expect(teacherViewSource).toContain('function isPrimaryGalleryPhoto');
+      expect(teacherViewSource).toContain('isPrimaryGalleryPhoto(photo.key)');
+      expect(teacherViewSource).toContain("t('staff.primaryPhotoBadge')");
+      expect(teacherViewSource).toContain("t('staff.setPrimaryPhoto')");
+      expect(teacherViewSource.match(/setPrimaryGalleryPhoto\(photo\.key\)/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
+
+      const openEditSection = teacherViewSource.slice(
+        teacherViewSource.indexOf('function openEditTeacher'),
+        teacherViewSource.indexOf('async function handleLookupTeacherEmail')
+      );
+      expect(openEditSection).toContain('teacher.photoKey &&');
+      expect(openEditSection).toContain('galleryPhotosDraft.value.some((item) => item.key === teacher.photoKey)');
+      expect(openEditSection).toContain('photoKey: initialPrimaryPhotoKey');
+
+      for (const key of ['primaryPhotoBadge', 'setPrimaryPhoto', 'previewPhoto']) {
+        expect(zhStaff).toContain(`${key}:`);
+        expect(enStaff).toContain(`${key}:`);
+      }
+      expect(zhStaff).toContain("primaryPhotoBadge: '主头像'");
+      expect(enStaff).toContain("primaryPhotoBadge: 'Avatar'");
+      expect(zhStaff).toContain("setPrimaryPhoto: '设为主头像'");
+    });
+
+    it('reorders gallery photos with end-disabled move controls and persists sortOrder', () => {
+      const moveSection = teacherViewSource.slice(
+        teacherViewSource.indexOf('function moveGalleryPhoto'),
+        teacherViewSource.indexOf('function removeGalleryPhoto')
+      );
+      expect(moveSection).toContain('const next = [...galleryPhotosDraft.value];');
+      expect(moveSection).toContain('const [moved] = next.splice(index, 1);');
+      expect(moveSection).toContain('next.splice(targetIndex, 0, moved);');
+      expect(moveSection).toContain('galleryPhotosDraft.value = next;');
+      expect(moveSection).not.toContain('teacherForm.value.photoKey');
+
+      expect(teacherViewSource).toContain('@click="moveGalleryPhoto(idx, -1)"');
+      expect(teacherViewSource).toContain('@click="moveGalleryPhoto(idx, 1)"');
+      expect(teacherViewSource).toContain(':disabled="idx === 0"');
+      expect(teacherViewSource).toContain(':disabled="idx === galleryPhotosDraft.length - 1"');
+
+      const saveSection = teacherViewSource.slice(
+        teacherViewSource.indexOf('async function saveTeacher'),
+        teacherViewSource.indexOf('function openTeacherWeekSchedule')
+      );
+      expect(saveSection).toContain('teacherForm.value.photoKey &&');
+      expect(saveSection).toContain(
+        'galleryPhotosDraft.value.some((item) => item.key === teacherForm.value.photoKey)'
+      );
+      expect(saveSection).toContain('sortOrder: idx');
+      expect(saveSection).toContain('galleryPhotos: galleryPhotosPayload');
+      expect(saveSection).toContain('photoKey: primaryPhotoKey');
+
+      expect(zhStaff).toContain("movePhotoLeft: '左移'");
+      expect(zhStaff).toContain("movePhotoRight: '右移'");
+      expect(enStaff).toContain('movePhotoLeft:');
+      expect(enStaff).toContain('movePhotoRight:');
+    });
+
+    it('promotes the first remaining photo only when deleting the current primary', () => {
+      const removeSection = teacherViewSource.slice(
+        teacherViewSource.indexOf('function removeGalleryPhoto'),
+        teacherViewSource.indexOf('async function handlePhotoSelected')
+      );
+      expect(removeSection).toContain(
+        'const wasPrimary = teacherForm.value.photoKey === target.key;'
+      );
+      expect(removeSection.match(/teacherForm\.value\.photoKey = [^=]/g) ?? []).toHaveLength(1);
+      expect(removeSection).toMatch(
+        /if \(wasPrimary\) \{\s*teacherForm\.value\.photoKey = galleryPhotosDraft\.value\[0\]\?\.key \?\? null;\s*\}/
+      );
+    });
+
+    it('retains an explicitly chosen primary when adding photos and defaults only when missing', () => {
+      const addSection = teacherViewSource.slice(
+        teacherViewSource.indexOf('async function handlePhotoSelected'),
+        teacherViewSource.indexOf('async function handleClassinQrSelected')
+      );
+      expect(addSection).toContain(
+        'galleryPhotosDraft.value = [...galleryPhotosDraft.value, { key, previewUrl }];'
+      );
+      expect(addSection).toContain('const currentPrimary = teacherForm.value.photoKey;');
+      expect(addSection).toContain('const primaryStillPresent = Boolean(');
+      expect(addSection).toContain(
+        'galleryPhotosDraft.value.some((item) => item.key === currentPrimary)'
+      );
+      expect(addSection.match(/teacherForm\.value\.photoKey = [^=]/g) ?? []).toHaveLength(1);
+      expect(addSection).toMatch(
+        /if \(!primaryStillPresent\) \{\s*teacherForm\.value\.photoKey = galleryPhotosDraft\.value\[0\]\?\.key \?\? null;\s*\}/
+      );
+      expect(addSection).toContain('Math.max(0, 6 - galleryPhotosDraft.value.length)');
+      expect(addSection).toContain("uploadProportionalWebpAsset(file, 'teacher_photo'");
+    });
+
+    it('copies one day slots to weekdays or full week locally with cloned arrays', () => {
+      expect(teacherViewSource).toContain(
+        "const WEEKDAY_KEYS: Array<keyof SlotsByDayMap> = ['1', '2', '3', '4', '5'];"
+      );
+      const copySection = teacherViewSource.slice(
+        teacherViewSource.indexOf('function copyDaySlotsTo'),
+        teacherViewSource.indexOf('async function fetchCurrentWeeklyTemplate')
+      );
+      expect(copySection).toContain('const source = slotsByDay.value[sourceDay] ?? [];');
+      expect(copySection).toContain('for (const day of targetDays) {');
+      expect(copySection).toContain('next[day] = [...source];');
+      expect(copySection).toContain('slotsByDay.value = next;');
+      expect(copySection).toContain('copyDaySlotsTo(day, WEEKDAY_KEYS);');
+      expect(copySection).toContain('copyDaySlotsTo(day, WEEKDAYS);');
+      expect(copySection).not.toContain('await');
+      expect(copySection).not.toContain('WeeklyTemplate(');
+
+      expect(teacherViewSource).toContain('@click="copyDayToWeekdays(day)"');
+      expect(teacherViewSource).toContain('@click="copyDayToFullWeek(day)"');
+      expect(teacherViewSource).toContain("t('staff.copyToWeekdays')");
+      expect(teacherViewSource).toContain("t('staff.copyToFullWeek')");
+      expect(zhStaff).toContain("copyToWeekdays: '复制到工作日'");
+      expect(zhStaff).toContain("copyToFullWeek: '复制到全周'");
+      expect(enStaff).toContain('copyToWeekdays:');
+      expect(enStaff).toContain('copyToFullWeek:');
+    });
+
+    it('sorts the filtered list active-first, own/direct-first, then displayName A-Z without mutating source', () => {
+      const comparatorSection = teacherViewSource.slice(
+        teacherViewSource.indexOf('function compareStaffTeachers'),
+        teacherViewSource.indexOf('const monitorFilterOptions')
+      );
+      expect(comparatorSection).toContain("const aResigned = a.status === 'RESIGNED' ? 1 : 0;");
+      expect(comparatorSection).toContain("const bResigned = b.status === 'RESIGNED' ? 1 : 0;");
+      expect(comparatorSection).toContain('if (aResigned !== bResigned) return aResigned - bResigned;');
+      expect(comparatorSection).toContain('const aOwn = isOwnMonitorTeacher(a) ? 0 : 1;');
+      expect(comparatorSection).toContain('const bOwn = isOwnMonitorTeacher(b) ? 0 : 1;');
+      expect(comparatorSection).toContain('if (aOwn !== bOwn) return aOwn - bOwn;');
+      expect(comparatorSection).toContain(
+        "(a.displayName || '').localeCompare(b.displayName || '', 'en', {"
+      );
+      expect(comparatorSection).toContain("sensitivity: 'base',");
+      expect(comparatorSection).toContain('return a.id.localeCompare(b.id);');
+
+      const filteredSection = teacherViewSource.slice(
+        teacherViewSource.indexOf('const filteredStaffTeachers'),
+        teacherViewSource.indexOf('// Teacher form modal')
+      );
+      expect(filteredSection).toContain('return filtered.slice().sort(compareStaffTeachers);');
+      expect(filteredSection).not.toContain('staffTeachers.value.sort(');
+    });
+
+    it('adds the admin-only MINE filter before ALL and matches own or platform-direct teachers', () => {
+      const ownSection = teacherViewSource.slice(
+        teacherViewSource.indexOf('const ownMonitorProfileId'),
+        teacherViewSource.indexOf('const monitorFilterOptions')
+      );
+      expect(ownSection).toContain('authStore.dreamContext?.monitorProfile?.id ?? null');
+      expect(ownSection).toContain(
+        'teacher.monitorProfileId === ownMonitorProfileId.value || teacher.monitorProfileId === null'
+      );
+
+      const optionsSection = teacherViewSource.slice(
+        teacherViewSource.indexOf('const monitorFilterOptions'),
+        teacherViewSource.indexOf('const statusFilterOptions')
+      );
+      expect(optionsSection).toContain("if (viewMode.value === 'admin') {");
+      expect(optionsSection).toContain("{ value: 'MINE', label: t('staff.mineManagedTeachers') }");
+      const mineIdx = optionsSection.indexOf("value: 'MINE'");
+      const allIdx = optionsSection.indexOf("value: 'ALL'");
+      expect(mineIdx).toBeGreaterThan(-1);
+      expect(allIdx).toBeGreaterThan(mineIdx);
+      expect(optionsSection).toContain("{ value: 'PLATFORM', label: t('staff.platformDirect') }");
+
+      const filteredSection = teacherViewSource.slice(
+        teacherViewSource.indexOf('const filteredStaffTeachers'),
+        teacherViewSource.indexOf('// Teacher form modal')
+      );
+      expect(filteredSection).toContain(
+        "selectedMonitorFilter.value === 'MINE' && !isOwnMonitorTeacher(teacher)"
+      );
+      expect(filteredSection).toContain(
+        "selectedMonitorFilter.value === 'PLATFORM' && teacher.monitorProfileId"
+      );
+      expect(filteredSection).toContain('teacher.monitorProfileId !== selectedMonitorFilter.value');
+
+      expect(zhStaff).toContain("mineManagedTeachers: '⭐ 我亲自管的'");
+      expect(enStaff).toContain('mineManagedTeachers:');
     });
   });
 });

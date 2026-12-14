@@ -459,6 +459,134 @@ describe('CalendarGridService', () => {
     expect(adminGrid.days[5].cells['18:00'].monitorWechatQrKey).toBeUndefined();
   });
 
+  it('gates parent calendar teacherClassinQrKey on PAID ONE_ON_ONE orders while keeping staff keys', async () => {
+    const studentProfileMapper = {
+      isOwnedByAccount: jest.fn().mockResolvedValue(true),
+      findByIds: jest.fn().mockResolvedValue(new Map()),
+      listByParentAccount: jest.fn().mockResolvedValue([{ id: 'stu_1' }]),
+    };
+    const classStudentMapper = {
+      listActiveClassIdsByStudent: jest.fn().mockResolvedValue(['cls_1']),
+    };
+    const oneOnOneLesson = makeTimeslot({
+      id: 'ts_parent_1v1',
+      lessonDate: '2026-12-01',
+      slotStartAt: '09:00',
+      slotKind: 'ONE_ON_ONE',
+      originalTeacherId: 'tch_1',
+      currentTeacherId: 'tch_1',
+      studentProfileId: 'stu_1',
+      actualStudentProfileId: 'stu_1',
+    });
+    const groupLesson = makeTimeslot({
+      id: 'ts_parent_group',
+      lessonDate: '2026-12-05',
+      slotStartAt: '18:00',
+      slotEndAt: '19:00',
+      slotKind: 'GROUP',
+      classId: 'cls_1',
+      originalTeacherId: 'tch_1',
+      currentTeacherId: 'tch_1',
+      studentProfileId: null,
+      actualStudentProfileId: null,
+    });
+    const timeslotMapper = {
+      findTeacherLessonsInRange: jest.fn().mockResolvedValue([oneOnOneLesson]),
+      findStudent1v1LessonsInRange: jest.fn().mockResolvedValue([oneOnOneLesson]),
+      findGroupLessonsByClassIdsInRange: jest.fn().mockResolvedValue([groupLesson]),
+    };
+    const occupancyMapper = {
+      findByTeacherInRange: jest.fn().mockResolvedValue([]),
+      findHoldsByStudentInRange: jest.fn().mockResolvedValue([]),
+    };
+    const slotOverrideMapper = {
+      findByTeacherInRange: jest.fn().mockResolvedValue([]),
+    };
+    const classMapper = {
+      findById: jest.fn().mockResolvedValue({
+        id: 'cls_1',
+        shortName: 'G1',
+        monitorProfileId: 'mon_1',
+      }),
+    };
+    const monitorProfileMapper = {
+      findById: jest.fn().mockResolvedValue({
+        id: 'mon_1',
+        displayName: 'Monitor One',
+        wechatQrKey: null,
+      }),
+    };
+    const teacherProfileMapper = {
+      findAllWithDetails: jest.fn().mockResolvedValue([
+        {
+          id: 'tch_1',
+          displayName: 'Teacher One',
+          monitorProfileId: 'mon_1',
+          classinQrKey: 'qr_teacher_1',
+        },
+      ]),
+    };
+    const courseOrderMapper = {
+      hasPaidOneOnOneOrderByParentAccount: jest
+        .fn()
+        .mockResolvedValueOnce(false)
+        .mockResolvedValueOnce(true)
+        .mockResolvedValueOnce(false),
+    };
+
+    const service = new CalendarGridService({
+      timeslotMapper: timeslotMapper as never,
+      occupancyMapper: occupancyMapper as never,
+      slotOverrideMapper: slotOverrideMapper as never,
+      classMapper: classMapper as never,
+      monitorProfileMapper: monitorProfileMapper as never,
+      teacherProfileMapper: teacherProfileMapper as never,
+      studentProfileMapper: studentProfileMapper as never,
+      classStudentMapper: classStudentMapper as never,
+      courseOrderMapper: courseOrderMapper as never,
+      now: fixedNow,
+    });
+
+    const teacherWeekParams = {
+      teacherId: 'tch_1',
+      cycleOffset: 0,
+      weekIndex: 4,
+      anchorDate: '2026-11-09',
+    };
+    const studentWeekParams = {
+      studentProfileId: 'stu_1',
+      cycleOffset: 0,
+      weekIndex: 4,
+      anchorDate: '2026-11-09',
+    };
+    const parentActor = { accountId: 'acc_parent', role: 'PARENT' as const };
+
+    const unpaidTeacherGrid = await service.getTeacherWeekGrid(teacherWeekParams, parentActor);
+    expect(unpaidTeacherGrid.days[1].cells['09:00'].teacherClassinQrKey).toBeNull();
+
+    const paidTeacherGrid = await service.getTeacherWeekGrid(teacherWeekParams, parentActor);
+    expect(paidTeacherGrid.days[1].cells['09:00'].teacherClassinQrKey).toBe('qr_teacher_1');
+
+    const groupOnlyStudentGrid = await service.getStudentWeekGrid(
+      studentWeekParams,
+      parentActor
+    );
+    expect(groupOnlyStudentGrid.days[1].cells['09:00'].teacherClassinQrKey).toBeNull();
+    expect(groupOnlyStudentGrid.days[5].cells['18:00'].teacherClassinQrKey).toBeNull();
+
+    const adminStudentGrid = await service.getStudentWeekGrid(studentWeekParams, {
+      accountId: 'acc_admin',
+      role: 'ADMIN',
+    });
+    expect(adminStudentGrid.days[1].cells['09:00'].teacherClassinQrKey).toBe('qr_teacher_1');
+
+    expect(courseOrderMapper.hasPaidOneOnOneOrderByParentAccount).toHaveBeenCalledTimes(3);
+    expect(courseOrderMapper.hasPaidOneOnOneOrderByParentAccount).toHaveBeenNthCalledWith(
+      1,
+      'acc_parent'
+    );
+  });
+
   it('applies parent 1v1-over-group overlap and marks non-overlapping half GRAY_GROUP_OCCUPIED', async () => {
     const studentProfileMapper = {
       isOwnedByAccount: jest.fn().mockResolvedValue(true),

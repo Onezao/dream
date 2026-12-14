@@ -135,7 +135,7 @@ describe('WorkspaceAggregationAdapters (M0 Home Feed Production Adapters)', () =
   });
 
   describe('ProductionParentHomeFeedAdapter', () => {
-    function buildParentDeps() {
+    function buildParentDeps(options: { hasPaidOneOnOneOrder?: boolean } = {}) {
       const mockStudentProfileMapper = {
         findActiveByAccountId: jest.fn(async () => [
           { id: 'stu_00000001', nickname: 'Alice', accountId: 'acc_parent_01', status: 'ACTIVE' },
@@ -265,7 +265,9 @@ describe('WorkspaceAggregationAdapters (M0 Home Feed Production Adapters)', () =
       } as unknown as TimeslotMapper;
 
       const mockCourseOrderMapper = {
-        hasPaidOrderByParentAccount: jest.fn(async () => true),
+        hasPaidOneOnOneOrderByParentAccount: jest.fn(
+          async () => options.hasPaidOneOnOneOrder ?? true
+        ),
         findPendingRenewalByStudents: jest.fn(async () => [
           {
             orderId: 'ord_ren_0001',
@@ -408,6 +410,39 @@ describe('WorkspaceAggregationAdapters (M0 Home Feed Production Adapters)', () =
       expect(feed.coursewareCard?.items).toHaveLength(1);
       expect(feed.coursewareCard?.items?.[0].title).toBe('Oxford Reading');
       expect(feed.reminderCard?.packageSummary).toBe('1v1 Renewal (10 lessons)');
+    });
+
+    it('treats group-only paid parents as not paid for QR gating and returns null teacherClassinQrKey', async () => {
+      const deps = buildParentDeps({ hasPaidOneOnOneOrder: false });
+      const adapter = new ProductionParentHomeFeedAdapter(deps);
+      const service = new WorkspaceHomeService({ parentHomeFeedPort: adapter });
+
+      const raw = await adapter.getRawHomeFeed({ accountId: 'acc_parent_01' });
+      expect(raw.accountHasPaidOrder).toBe(false);
+
+      const feed = await service.getParentHomeFeed(makeParentIdentity(), {});
+      expect(feed.courseCard?.accountHasPaidOrder).toBe(false);
+      expect(feed.courseCard?.teacherClassinQrKey).toBeNull();
+      expect(
+        (deps.courseOrderMapper as unknown as {
+          hasPaidOneOnOneOrderByParentAccount: jest.Mock;
+        }).hasPaidOneOnOneOrderByParentAccount
+      ).toHaveBeenCalledWith('acc_parent_01');
+    });
+
+    it('exposes teacherClassinQrKey when the parent has a PAID ONE_ON_ONE order', async () => {
+      const deps = buildParentDeps({ hasPaidOneOnOneOrder: true });
+      const adapter = new ProductionParentHomeFeedAdapter(deps);
+      const service = new WorkspaceHomeService({ parentHomeFeedPort: adapter });
+
+      const feed = await service.getParentHomeFeed(makeParentIdentity(), {});
+      expect(feed.courseCard?.accountHasPaidOrder).toBe(true);
+      expect(feed.courseCard?.teacherClassinQrKey).toBe('qr_1v1');
+      expect(
+        (deps.courseOrderMapper as unknown as {
+          hasPaidOneOnOneOrderByParentAccount: jest.Mock;
+        }).hasPaidOneOnOneOrderByParentAccount
+      ).toHaveBeenCalledWith('acc_parent_01');
     });
 
     it('rejects unowned studentProfileId with 403 FORBIDDEN_STUDENT_PROFILE', async () => {

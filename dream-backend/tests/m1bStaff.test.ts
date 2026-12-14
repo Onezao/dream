@@ -108,6 +108,7 @@ describe('M1B Teacher & Monitor Routes & Role Guards', () => {
 
     mockTeacherService = {
       getPublicList: jest.fn(),
+      getClassinQrKeyForParent: jest.fn(),
       getSelfProfile: jest.fn(),
       listAdminTeachers: jest.fn(),
       listMonitorTeachers: jest.fn(),
@@ -121,10 +122,13 @@ describe('M1B Teacher & Monitor Routes & Role Guards', () => {
       updateProfile: jest.fn(),
       updateImmediatePrice: jest.fn(),
       scheduleNextCyclePrice: jest.fn(),
+      cancelScheduledPrice: jest.fn(),
       scheduleResignation: jest.fn(async () => {
         await failClosedLifecycle.hasBlockingAssetsForTeacherResign('tchProf00001');
         return {} as never;
       }),
+      rescheduleResignation: jest.fn(),
+      cancelResignation: jest.fn(),
       updateWeeklyTemplate: jest.fn(),
     } as unknown as jest.Mocked<TeacherService>;
 
@@ -142,6 +146,7 @@ describe('M1B Teacher & Monitor Routes & Role Guards', () => {
 
     mockHandoverWorkflow = {
       executeHandover: jest.fn(),
+      cancelHandover: jest.fn(),
     } as unknown as jest.Mocked<MonitorHandoverWorkflow>;
 
     app = await buildApp({
@@ -196,7 +201,7 @@ describe('M1B Teacher & Monitor Routes & Role Guards', () => {
           avatarCropKey: 'teachers/alice/avatar.webp',
           galleryPhotos: [{ key: 'teachers/alice/g1.webp', sortOrder: 0 }],
           videoKey: null,
-          classinQrKey: null,
+          hasClassinQr: true,
           monitorDisplayName: 'Monitor A',
           resignationDate: null,
         },
@@ -214,6 +219,8 @@ describe('M1B Teacher & Monitor Routes & Role Guards', () => {
       expect(body.data[0].id).toBe('tchProf00001');
       expect(body.data[0].status).not.toBe('RESIGNED');
       expect(body.data[0].accountId).toBeUndefined();
+      expect(body.data[0].classinQrKey).toBeUndefined();
+      expect(body.data[0].hasClassinQr).toBe(true);
       expect(mockTeacherService.getPublicList).toHaveBeenCalledWith({
         priceTierId: 'tier00000001',
       });
@@ -225,6 +232,77 @@ describe('M1B Teacher & Monitor Routes & Role Guards', () => {
         url: '/api/dream/v1/teachers/public',
       });
       expect(res.statusCode).toBe(401);
+    });
+
+    it('GET /teachers/:id/classin-qr-key returns 200 with key for a paid parent', async () => {
+      mockTeacherService.getClassinQrKeyForParent.mockResolvedValueOnce({
+        key: 'private/dream/teachers/qr/alice.webp',
+      });
+
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/teachers/tchProf00001/classin-qr-key',
+        headers: authHeaders('accParent001'),
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.json().data).toEqual({ key: 'private/dream/teachers/qr/alice.webp' });
+      expect(mockTeacherService.getClassinQrKeyForParent).toHaveBeenCalledWith(
+        'accParent001',
+        'tchProf00001'
+      );
+    });
+
+    it('GET /teachers/:id/classin-qr-key returns 403 when parent has no paid 1v1 order', async () => {
+      mockTeacherService.getClassinQrKeyForParent.mockRejectedValueOnce(
+        new ApiError(
+          'ClassIn contact unlocks after purchase',
+          403,
+          'CLASSIN_QR_REQUIRES_PURCHASE'
+        )
+      );
+
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/teachers/tchProf00001/classin-qr-key',
+        headers: authHeaders('accParent001'),
+      });
+
+      expect(res.statusCode).toBe(403);
+      expect(res.json().code).toBe('CLASSIN_QR_REQUIRES_PURCHASE');
+    });
+
+    it('GET /teachers/:id/classin-qr-key returns 404 when QR is missing or teacher is resigned', async () => {
+      mockTeacherService.getClassinQrKeyForParent.mockRejectedValueOnce(
+        new ApiError('ClassIn QR code is not set', 404, 'CLASSIN_QR_NOT_SET')
+      );
+      const missingQrRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/teachers/tchProf00001/classin-qr-key',
+        headers: authHeaders('accParent001'),
+      });
+      expect(missingQrRes.statusCode).toBe(404);
+      expect(missingQrRes.json().code).toBe('CLASSIN_QR_NOT_SET');
+
+      mockTeacherService.getClassinQrKeyForParent.mockRejectedValueOnce(
+        new ApiError('Teacher profile not found', 404, 'TEACHER_NOT_FOUND')
+      );
+      const resignedRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/teachers/tchResigned/classin-qr-key',
+        headers: authHeaders('accParent001'),
+      });
+      expect(resignedRes.statusCode).toBe(404);
+      expect(resignedRes.json().code).toBe('TEACHER_NOT_FOUND');
+    });
+
+    it('GET /teachers/:id/classin-qr-key rejects unauthenticated access with 401', async () => {
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/teachers/tchProf00001/classin-qr-key',
+      });
+      expect(res.statusCode).toBe(401);
+      expect(mockTeacherService.getClassinQrKeyForParent).not.toHaveBeenCalled();
     });
   });
 
@@ -427,6 +505,51 @@ describe('M1B Teacher & Monitor Routes & Role Guards', () => {
       );
     });
 
+    it('cancels a scheduled price change via DELETE /admin/teachers/:id/price/schedule (204)', async () => {
+      mockTeacherService.cancelScheduledPrice.mockResolvedValueOnce({
+        id: 'sch000000003',
+        teacherProfileId: 'tchProf00001',
+        fromPriceTierId: 'tier00000001',
+        toPriceTierId: 'tier00000002',
+        effectiveDate: '2026-12-28',
+        status: 'CANCELLED_MANUAL',
+        createdBy: 'accAdmin0001',
+        cancelledBy: 'accAdmin0001',
+        cancelledAt: new Date('2026-12-14T00:00:00.000Z'),
+        appliedAt: null,
+        createdAt: new Date('2026-12-01T00:00:00.000Z'),
+        updatedAt: new Date('2026-12-14T00:00:00.000Z'),
+        deletedAt: null,
+      });
+
+      const res = await app.inject({
+        method: 'DELETE',
+        url: '/api/dream/v1/admin/teachers/tchProf00001/price/schedule',
+        headers: authHeaders('accAdmin0001'),
+        payload: { reason: 'Price review withdrawn' },
+      });
+
+      expect(res.statusCode).toBe(204);
+      expect(res.body).toBe('');
+      expect(mockTeacherService.cancelScheduledPrice).toHaveBeenCalledWith(
+        'accAdmin0001',
+        'tchProf00001',
+        'Price review withdrawn',
+        expect.any(String)
+      );
+    });
+
+    it('rejects scheduled price cancellation for non-admin roles with 403', async () => {
+      const res = await app.inject({
+        method: 'DELETE',
+        url: '/api/dream/v1/admin/teachers/tchProf00001/price/schedule',
+        headers: authHeaders('accTeacher01'),
+      });
+
+      expect(res.statusCode).toBe(403);
+      expect(mockTeacherService.cancelScheduledPrice).not.toHaveBeenCalled();
+    });
+
     it('returns 503 GUARD_NOT_READY on POST /admin/teachers/:id/resign while stubbed', async () => {
       const res = await app.inject({
         method: 'POST',
@@ -437,6 +560,97 @@ describe('M1B Teacher & Monitor Routes & Role Guards', () => {
 
       expect(res.statusCode).toBe(503);
       expect(res.json().code).toBe('GUARD_NOT_READY');
+    });
+
+    it('wires PATCH /admin/teachers/:id/resign to rescheduleResignation', async () => {
+      mockTeacherService.rescheduleResignation.mockResolvedValueOnce({} as never);
+
+      const res = await app.inject({
+        method: 'PATCH',
+        url: '/api/dream/v1/admin/teachers/tchProf00001/resign',
+        headers: authHeaders('accAdmin0001'),
+        payload: { resignationDate: '2026-12-20', reason: 'Postponed' },
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(mockTeacherService.rescheduleResignation).toHaveBeenCalledWith(
+        'accAdmin0001',
+        'tchProf00001',
+        { resignationDate: '2026-12-20', reason: 'Postponed' },
+        expect.any(String)
+      );
+    });
+
+    it('rejects a PATCH resignation date in the wrong format with 400 before the service', async () => {
+      const res = await app.inject({
+        method: 'PATCH',
+        url: '/api/dream/v1/admin/teachers/tchProf00001/resign',
+        headers: authHeaders('accAdmin0001'),
+        payload: { resignationDate: '20-12-2026' },
+      });
+
+      expect(res.statusCode).toBe(400);
+      expect(mockTeacherService.rescheduleResignation).not.toHaveBeenCalled();
+    });
+
+    it('enforces admin role on PATCH /admin/teachers/:id/resign', async () => {
+      const res = await app.inject({
+        method: 'PATCH',
+        url: '/api/dream/v1/admin/teachers/tchProf00001/resign',
+        headers: authHeaders('accParent001'),
+        payload: { resignationDate: '2026-12-20' },
+      });
+
+      expect(res.statusCode).toBe(403);
+      expect(mockTeacherService.rescheduleResignation).not.toHaveBeenCalled();
+    });
+
+    it('enforces admin role on DELETE /admin/teachers/:id/resign', async () => {
+      const res = await app.inject({
+        method: 'DELETE',
+        url: '/api/dream/v1/admin/teachers/tchProf00001/resign',
+        headers: authHeaders('accParent001'),
+      });
+
+      expect(res.statusCode).toBe(403);
+      expect(mockTeacherService.cancelResignation).not.toHaveBeenCalled();
+    });
+
+    it('wires DELETE /admin/teachers/:id/resign to cancelResignation with a trimmed reason', async () => {
+      mockTeacherService.cancelResignation.mockResolvedValueOnce({} as never);
+
+      const res = await app.inject({
+        method: 'DELETE',
+        url: '/api/dream/v1/admin/teachers/tchProf00001/resign',
+        headers: authHeaders('accAdmin0001'),
+        payload: { reason: '  Plans changed  ' },
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(mockTeacherService.cancelResignation).toHaveBeenCalledWith(
+        'accAdmin0001',
+        'tchProf00001',
+        'Plans changed',
+        expect.any(String)
+      );
+    });
+
+    it('accepts DELETE /admin/teachers/:id/resign without a body and passes an undefined reason', async () => {
+      mockTeacherService.cancelResignation.mockResolvedValueOnce({} as never);
+
+      const res = await app.inject({
+        method: 'DELETE',
+        url: '/api/dream/v1/admin/teachers/tchProf00001/resign',
+        headers: authHeaders('accAdmin0001'),
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(mockTeacherService.cancelResignation).toHaveBeenCalledWith(
+        'accAdmin0001',
+        'tchProf00001',
+        undefined,
+        expect.any(String)
+      );
     });
   });
 
@@ -479,8 +693,10 @@ describe('M1B Teacher & Monitor Routes & Role Guards', () => {
         },
         reassignedTeacherCount: 3,
         reassignedTrialStudentCount: 5,
+        reassignedClassCount: 2,
         reassignedTeachers: [],
         reassignedTrialStudents: [],
+        reassignedClasses: [],
       });
 
       const res = await app.inject({
@@ -501,6 +717,111 @@ describe('M1B Teacher & Monitor Routes & Role Guards', () => {
       );
     });
 
+    it('wires POST /admin/monitors/:id/handover/cancel to cancelHandover for admins', async () => {
+      mockHandoverWorkflow.cancelHandover.mockResolvedValueOnce({
+        id: 'monProf00001',
+        accountId: 'accMonitor01',
+        status: 'ACTIVE',
+        displayName: 'Monitor A',
+        phone: null,
+        wechatQrKey: null,
+        handoverFrozenAt: null,
+        handoverExpiresAt: null,
+        appointedBy: 'accAdmin0001',
+        appointedAt: new Date('2026-11-01T00:00:00.000Z'),
+        resignedAt: null,
+        resignedBy: null,
+        createdAt: new Date('2026-12-01T00:00:00.000Z'),
+        updatedAt: new Date('2026-12-14T00:00:00.000Z'),
+        deletedAt: null,
+      });
+
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/dream/v1/admin/monitors/monProf00001/handover/cancel',
+        headers: authHeaders('accAdmin0001'),
+        payload: { reason: '  Situation resolved  ' },
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.json().data.status).toBe('ACTIVE');
+      expect(mockHandoverWorkflow.cancelHandover).toHaveBeenCalledWith(
+        'accAdmin0001',
+        'monProf00001',
+        'Situation resolved',
+        expect.any(String)
+      );
+    });
+
+    it('accepts a bodyless cancel request and rejects non-admin callers with 403', async () => {
+      mockHandoverWorkflow.cancelHandover.mockResolvedValueOnce({
+        id: 'monProf00001',
+        status: 'ACTIVE',
+      } as never);
+
+      const okRes = await app.inject({
+        method: 'POST',
+        url: '/api/dream/v1/admin/monitors/monProf00001/handover/cancel',
+        headers: authHeaders('accAdmin0001'),
+      });
+      expect(okRes.statusCode).toBe(200);
+      expect(mockHandoverWorkflow.cancelHandover).toHaveBeenCalledWith(
+        'accAdmin0001',
+        'monProf00001',
+        undefined,
+        expect.any(String)
+      );
+
+      const forbiddenRes = await app.inject({
+        method: 'POST',
+        url: '/api/dream/v1/admin/monitors/monProf00001/handover/cancel',
+        headers: authHeaders('accMonitor01'),
+        payload: { reason: 'Nope' },
+      });
+      expect(forbiddenRes.statusCode).toBe(403);
+    });
+
+    it('propagates 409 MONITOR_NOT_FROZEN from the cancel workflow', async () => {
+      mockHandoverWorkflow.cancelHandover.mockRejectedValueOnce(
+        new ApiError('Monitor is not in a frozen handover state', 409, 'MONITOR_NOT_FROZEN')
+      );
+
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/dream/v1/admin/monitors/monProf00001/handover/cancel',
+        headers: authHeaders('accAdmin0001'),
+        payload: {},
+      });
+
+      expect(res.statusCode).toBe(409);
+      expect(res.json().code).toBe('MONITOR_NOT_FROZEN');
+    });
+
+    it('rejects a cancel reason longer than 500 characters with 400 before the workflow', async () => {
+      const tooLong = await app.inject({
+        method: 'POST',
+        url: '/api/dream/v1/admin/monitors/monProf00001/handover/cancel',
+        headers: authHeaders('accAdmin0001'),
+        payload: { reason: 'x'.repeat(501) },
+      });
+
+      expect(tooLong.statusCode).toBe(400);
+      expect(tooLong.json().code).toBe('VALIDATION_ERROR');
+      expect(mockHandoverWorkflow.cancelHandover).not.toHaveBeenCalled();
+
+      mockHandoverWorkflow.cancelHandover.mockResolvedValueOnce({
+        id: 'monProf00001',
+        status: 'ACTIVE',
+      } as never);
+      const emptyObject = await app.inject({
+        method: 'POST',
+        url: '/api/dream/v1/admin/monitors/monProf00001/handover/cancel',
+        headers: authHeaders('accAdmin0001'),
+        payload: {},
+      });
+      expect(emptyObject.statusCode).toBe(200);
+    });
+
     it('returns 503 GUARD_NOT_READY on POST /admin/monitors/:id/resign while stubbed', async () => {
       const res = await app.inject({
         method: 'POST',
@@ -510,6 +831,78 @@ describe('M1B Teacher & Monitor Routes & Role Guards', () => {
 
       expect(res.statusCode).toBe(503);
       expect(res.json().code).toBe('GUARD_NOT_READY');
+    });
+
+    it('forwards a trimmed resign reason to the service', async () => {
+      mockMonitorService.startOrCompleteResignation.mockResolvedValueOnce({
+        id: 'monProf00001',
+        accountId: 'accMonitor01',
+        status: 'RESIGNED',
+        displayName: 'Monitor A',
+        phone: null,
+        wechatQrKey: null,
+        handoverFrozenAt: null,
+        handoverExpiresAt: null,
+        appointedBy: 'accAdmin0001',
+        appointedAt: new Date('2026-11-01T00:00:00.000Z'),
+        resignedAt: new Date('2026-12-14T00:00:00.000Z'),
+        resignedBy: 'accAdmin0001',
+        createdAt: new Date('2026-12-01T00:00:00.000Z'),
+        updatedAt: new Date('2026-12-14T00:00:00.000Z'),
+        deletedAt: null,
+      } as never);
+
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/dream/v1/admin/monitors/monProf00001/resign',
+        headers: authHeaders('accAdmin0001'),
+        payload: { reason: '  Relocating abroad  ' },
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.json().data.status).toBe('RESIGNED');
+      expect(mockMonitorService.startOrCompleteResignation).toHaveBeenCalledWith(
+        'accAdmin0001',
+        'monProf00001',
+        'Relocating abroad',
+        expect.any(String)
+      );
+    });
+
+    it('accepts a resign request with no body and passes an undefined reason', async () => {
+      mockMonitorService.startOrCompleteResignation.mockResolvedValueOnce({
+        id: 'monProf00001',
+        accountId: 'accMonitor01',
+        status: 'RESIGNED',
+        displayName: 'Monitor A',
+      } as never);
+
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/dream/v1/admin/monitors/monProf00001/resign',
+        headers: authHeaders('accAdmin0001'),
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(mockMonitorService.startOrCompleteResignation).toHaveBeenCalledWith(
+        'accAdmin0001',
+        'monProf00001',
+        undefined,
+        expect.any(String)
+      );
+    });
+
+    it('rejects a resign reason longer than 500 characters with 400 before the service', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/dream/v1/admin/monitors/monProf00001/resign',
+        headers: authHeaders('accAdmin0001'),
+        payload: { reason: 'x'.repeat(501) },
+      });
+
+      expect(res.statusCode).toBe(400);
+      expect(res.json().code).toBe('VALIDATION_ERROR');
+      expect(mockMonitorService.startOrCompleteResignation).not.toHaveBeenCalled();
     });
   });
 
@@ -963,7 +1356,7 @@ describe('M1B Teacher & Monitor Routes & Role Guards', () => {
             avatarCropKey: null,
             galleryPhotos: [{ key: 'dream/teachers/photos/g1.webp', sortOrder: 0 }],
             videoKey: null,
-            classinQrKey: null,
+            hasClassinQr: false,
             monitorDisplayName: 'Monitor A',
             resignationDate: null,
           },
@@ -977,6 +1370,8 @@ describe('M1B Teacher & Monitor Routes & Role Guards', () => {
 
         expect(publicRes.statusCode).toBe(200);
         const publicData = publicRes.json().data;
+        expect(publicData[0].classinQrKey).toBeUndefined();
+        expect(publicData[0].hasClassinQr).toBe(false);
         expect(publicData[0].photoKey).toBe('dream/teachers/photos/alice.webp');
         expect(publicData[0].photoUrl).toBe('https://st.engtop.top/dream/teachers/photos/alice.webp');
         expect(publicData[0].galleryPhotos[0].url).toBe(

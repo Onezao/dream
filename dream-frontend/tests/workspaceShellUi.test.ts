@@ -615,6 +615,19 @@ describe('Workspace Shell UI Contracts', () => {
       expect(assetsSource).toContain("t('workspaceShell.lessonUnit')");
     });
 
+    it('hides FamilyHomeFeedSection ClassIn QR entry when key is null and shows existing guidance instead', () => {
+      const feedSource = readView('../src/components/workspace/FamilyHomeFeedSection.vue');
+
+      expect(feedSource).toContain('feed.courseCard.accountHasPaidOrder &&');
+      expect(feedSource).toContain('feed.courseCard.teacherClassinQrKey &&');
+      expect(feedSource).toContain('data-testid="classin-qr-entry"');
+      expect(feedSource).toContain('data-testid="classin-paid-guidance-inline"');
+      expect(feedSource).toContain('data-testid="classin-unavailable-inline"');
+      expect(feedSource).toContain(
+        'if (!card?.accountHasPaidOrder || !card.teacherClassinQrKey || !card.teacherId)'
+      );
+    });
+
     it('enforces TeacherHomeView batching, notice mark-read, and TeacherNoteEditorSheet contracts', () => {
       const teacherHome = readView('../src/views/workspace/TeacherHomeView.vue');
       const noteSheet = readView('../src/components/workspace/TeacherNoteEditorSheet.vue');

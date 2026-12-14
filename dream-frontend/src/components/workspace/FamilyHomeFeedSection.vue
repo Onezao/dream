@@ -168,12 +168,34 @@
 
             <div class="flex items-center justify-end gap-1.5 pt-0.5">
               <DreamButton
+                v-if="
+                  feed.courseCard.accountHasPaidOrder &&
+                  feed.courseCard.teacherClassinQrKey &&
+                  feed.courseCard.teacherId
+                "
                 variant="compact-pill"
                 tone="indigo"
+                data-testid="classin-qr-entry"
                 @click="openClassinSheet"
               >
                 {{ t('workspaceShell.feed.classinQrAction') }}
               </DreamButton>
+              <p
+                v-else-if="!feed.courseCard.accountHasPaidOrder"
+                data-testid="classin-paid-guidance-inline"
+                class="max-w-[170px] truncate text-right text-[11px] font-medium leading-tight text-amber-700"
+                :title="t('workspaceShell.feed.classinPaidOrderHint')"
+              >
+                {{ t('workspaceShell.feed.classinPaidOrderHint') }}
+              </p>
+              <p
+                v-else-if="!feed.courseCard.teacherClassinQrKey || !feed.courseCard.teacherId"
+                data-testid="classin-unavailable-inline"
+                class="max-w-[170px] truncate text-right text-[11px] font-medium leading-tight text-slate-500"
+                :title="t('workspaceShell.feed.classinQrUnavailable')"
+              >
+                {{ t('workspaceShell.feed.classinQrUnavailable') }}
+              </p>
               <DreamButton
                 v-if="feed.courseCard.canLeave"
                 variant="compact-pill"
@@ -731,6 +753,10 @@ async function loadClassinQr(): Promise<void> {
 }
 
 function openClassinSheet(): void {
+  const card = feed.value?.courseCard;
+  if (!card?.accountHasPaidOrder || !card.teacherClassinQrKey || !card.teacherId) {
+    return;
+  }
   classinSheetVisible.value = true;
   void loadClassinQr();
 }

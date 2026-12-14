@@ -1012,10 +1012,36 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
     parentAccountId: string,
     client?: PoolClient
   ): Promise<boolean> {
+    return this.hasPaidOrderByParentAccountWithKind(parentAccountId, null, client);
+  }
+
+  /**
+   * Checks whether the parent account has at least one PAID ONE_ON_ONE course order.
+   * Shared predicate for parent-facing ClassIn QR exposure.
+   */
+  async hasPaidOneOnOneOrderByParentAccount(
+    parentAccountId: string,
+    client?: PoolClient
+  ): Promise<boolean> {
+    return this.hasPaidOrderByParentAccountWithKind(parentAccountId, 'ONE_ON_ONE', client);
+  }
+
+  private async hasPaidOrderByParentAccountWithKind(
+    parentAccountId: string,
+    orderKind: OrderKind | null,
+    client?: PoolClient
+  ): Promise<boolean> {
+    const params: unknown[] = [parentAccountId];
+    let orderKindFilter = '';
+    if (orderKind) {
+      params.push(orderKind);
+      orderKindFilter = `
+        AND co.order_kind = $2`;
+    }
     const sql = `
       SELECT 1
       FROM ${this.fullTableName} co
-      WHERE co.status = 'PAID'
+      WHERE co.status = 'PAID'${orderKindFilter}
         AND (
           co.parent_account_id = $1
           OR EXISTS (
@@ -1028,7 +1054,7 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
         )
       LIMIT 1;
     `;
-    const row = await this.executeQuerySingle<QueryResultRow>(sql, [parentAccountId], client);
+    const row = await this.executeQuerySingle<QueryResultRow>(sql, params, client);
     return Boolean(row);
   }
 

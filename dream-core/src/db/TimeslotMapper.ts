@@ -926,6 +926,38 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
     return rows.map(mapRowToTimeslotRecord);
   }
 
+  /**
+   * Lists distinct parent account IDs with a fixed 1v1 lesson under the teacher within
+   * `[fromDate, toDateExclusive)`. Used to notify affected parents of price changes.
+   */
+  async listFixedLessonParentAccountIdsByTeacher(
+    teacherId: string,
+    fromDate: string,
+    toDateExclusive: string,
+    client?: PoolClient
+  ): Promise<string[]> {
+    const sql = `
+      SELECT DISTINCT sp.account_id
+      FROM ${this.fullTableName} ts
+      JOIN dream.student_profiles sp
+        ON sp.id = ts.student_profile_id
+      WHERE ts.slot_kind = 'ONE_ON_ONE'
+        AND ts.schedule_kind = 'FIXED'
+        AND ts.status IN ('SCHEDULED', 'COMPLETED')
+        AND (ts.original_teacher_id = $1 OR ts.current_teacher_id = $1)
+        AND ts.lesson_date >= $2::date
+        AND ts.lesson_date < $3::date
+        AND sp.account_id IS NOT NULL
+      ORDER BY sp.account_id ASC;
+    `;
+    const rows = await this.executeQuery<QueryResultRow & { account_id: string }>(
+      sql,
+      [teacherId, fromDate, toDateExclusive],
+      client
+    );
+    return rows.map((row) => row.account_id);
+  }
+
   async lockUnscheduled1v1ForScheduling(
     studentProfileId: string,
     priceTierPoints: number | null,

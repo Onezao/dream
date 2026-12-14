@@ -273,6 +273,75 @@ describe('M1C & M1E Single-Table Mappers (DI Unit Tests)', () => {
       expect(dissolved?.dissolveDisposition).toBe('REFUND_CLOSE');
       expect(mockDb.getOne.mock.calls[2][0]).toContain("SET status = 'DISSOLVED_EARLY'");
     });
+
+    it('listActiveByMonitorForUpdate locks ACTIVE classes of the monitor inside the transaction', async () => {
+      const { client, queryMock } = createMockClient();
+      queryMock.mockResolvedValueOnce({
+        rows: [
+          buildGroupClassRow({ id: 'cls000000001' }),
+          buildGroupClassRow({ id: 'cls000000002' }),
+        ],
+      });
+
+      const classes = await mapper.listActiveByMonitorForUpdate('mp0000000001', client);
+
+      expect(classes).toHaveLength(2);
+      const [sql, params] = queryMock.mock.calls[0];
+      expect(sql).toContain('FROM dream.classes');
+      expect(sql).toContain("status = 'ACTIVE'");
+      expect(sql).toContain('deleted_at IS NULL');
+      expect(sql).toContain('FOR UPDATE');
+      expect(params).toEqual(['mp0000000001']);
+    });
+
+    it('reassignActiveClassesToMonitor bulk-updates only the locked class IDs and returns them sorted', async () => {
+      const { client, queryMock } = createMockClient();
+      queryMock.mockResolvedValueOnce({
+        rows: [
+          buildGroupClassRow({ id: 'cls000000003', monitor_profile_id: 'mp0000000002' }),
+          buildGroupClassRow({ id: 'cls000000001', monitor_profile_id: 'mp0000000002' }),
+        ],
+      });
+
+      const classes = await mapper.reassignActiveClassesToMonitor(
+        'mp0000000001',
+        'mp0000000002',
+        ['cls000000003', 'cls000000001'],
+        client
+      );
+
+      expect(classes.map((groupClass) => groupClass.id)).toEqual([
+        'cls000000001',
+        'cls000000003',
+      ]);
+      expect(classes[0].monitorProfileId).toBe('mp0000000002');
+      const [sql, params] = queryMock.mock.calls[0];
+      expect(sql).toContain('UPDATE dream.classes');
+      expect(sql).toContain('monitor_profile_id = $2');
+      expect(sql).toContain('id = ANY($3::text[])');
+      expect(sql).not.toContain('WHERE monitor_profile_id = $1');
+      expect(sql).toContain("status = 'ACTIVE'");
+      expect(sql).toContain('deleted_at IS NULL');
+      expect(params).toEqual([
+        'mp0000000001',
+        'mp0000000002',
+        ['cls000000003', 'cls000000001'],
+      ]);
+    });
+
+    it('reassignActiveClassesToMonitor short-circuits an empty locked set without querying', async () => {
+      const { client, queryMock } = createMockClient();
+
+      const classes = await mapper.reassignActiveClassesToMonitor(
+        'mp0000000001',
+        'mp0000000002',
+        [],
+        client
+      );
+
+      expect(classes).toEqual([]);
+      expect(queryMock).not.toHaveBeenCalled();
+    });
   });
 
   // ===========================================================================
