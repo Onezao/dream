@@ -6,6 +6,7 @@ import { z } from 'zod';
 import {
   AppointMonitorSchema,
   AuthAccountPort,
+  BindTeacherAccountSchema,
   CreateMonitorTeacherSchema,
   CreatePriceTierSchema,
   CreateTeacherSchema,
@@ -173,6 +174,15 @@ export const staffRoutes: FastifyPluginAsync<StaffRouteOptions> = async (
       schema: { params: IdParamsSchema, body: UpdateTeacherProfileSchema },
     },
     controller.updateAdminTeacher
+  );
+
+  server.post(
+    '/admin/teachers/:id/bind-account',
+    {
+      preHandler: [requireRole('admin'), verifyActiveAccount],
+      schema: { params: IdParamsSchema, body: BindTeacherAccountSchema },
+    },
+    controller.bindTeacherAccount
   );
 
   server.put(

@@ -243,11 +243,17 @@ describe('M1C & M1E Single-Table Mappers (DI Unit Tests)', () => {
       expect(mockDb.getOne.mock.calls[0][0]).toContain('UPDATE dream.classes');
 
       mockDb.getOne.mockResolvedValueOnce(
-        buildGroupClassRow({ status: 'ARCHIVED', archived_at: '2026-12-10T00:00:00Z' })
+        buildGroupClassRow({
+          status: 'ARCHIVED',
+          archived_at: '2026-12-10T00:00:00Z',
+          auto_renewal_paused: true,
+        })
       );
       const archived = await mapper.markArchived('cls000000001');
       expect(archived?.status).toBe('ARCHIVED');
+      expect(archived?.autoRenewalPaused).toBe(true);
       expect(mockDb.getOne.mock.calls[1][0]).toContain("SET status = 'ARCHIVED'");
+      expect(mockDb.getOne.mock.calls[1][0]).toContain('auto_renewal_paused = TRUE');
 
       mockDb.getOne.mockResolvedValueOnce(
         buildGroupClassRow({

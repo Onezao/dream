@@ -16,9 +16,38 @@ import {
   LearningProgressService,
   RoleResolutionSnapshot,
 } from '@topeetop/dream-core';
+import type { GroupClassRecord } from '@topeetop/dream-core';
 import { buildApp } from '../src/app.js';
 import { resetConfigCache } from '../src/config/env.config.js';
 import { resetIdentityContextService } from '../src/middlewares/auth.middleware.js';
+
+function makeClassRecord(
+  overrides: Partial<GroupClassRecord> = {}
+): GroupClassRecord {
+  return {
+    id: 'cls000000001',
+    name: 'Starter A',
+    shortName: 'ST-A',
+    monitorProfileId: 'monProf00001',
+    teacherProfileId: null,
+    maxStudents: 3,
+    feePointsPerLesson: 50,
+    status: 'ACTIVE',
+    hasEverOrdered: false,
+    firstScheduledAt: null,
+    autoRenewalPaused: false,
+    dissolveReason: null,
+    dissolveDisposition: null,
+    dissolveRemark: null,
+    dissolvedAt: null,
+    archivedAt: null,
+    createdBy: 'accMonitor01',
+    createdAt: new Date('2026-12-01T00:00:00Z'),
+    updatedAt: new Date('2026-12-01T00:00:00Z'),
+    deletedAt: null,
+    ...overrides,
+  };
+}
 
 describe('M1C/M1E Group Classes, Courseware & Learning Progress Routes', () => {
   let app: FastifyInstance;
@@ -69,6 +98,24 @@ describe('M1C/M1E Group Classes, Courseware & Learning Progress Routes', () => {
     teacherProfile: null,
   };
 
+  const monitorBSnapshot: RoleResolutionSnapshot = {
+    accountId: 'accMonitor02',
+    primaryRole: 'monitor',
+    effectiveRoles: ['monitor'],
+    adminAccount: null,
+    monitorProfile: { id: 'monProf00002', displayName: 'Monitor B', status: 'ACTIVE' },
+    teacherProfile: null,
+  };
+
+  const monitorWithoutProfileSnapshot: RoleResolutionSnapshot = {
+    accountId: 'accMonitor03',
+    primaryRole: 'monitor',
+    effectiveRoles: ['monitor'],
+    adminAccount: null,
+    monitorProfile: null,
+    teacherProfile: null,
+  };
+
   beforeAll(async () => {
     resetConfigCache();
     resetIdentityContextService();
@@ -77,6 +124,8 @@ describe('M1C/M1E Group Classes, Courseware & Learning Progress Routes', () => {
       resolveRolesFromCache: jest.fn(async (accountId: string) => {
         if (accountId === 'accParent001') return parentSnapshot;
         if (accountId === 'accMonitor01') return monitorSnapshot;
+        if (accountId === 'accMonitor02') return monitorBSnapshot;
+        if (accountId === 'accMonitor03') return monitorWithoutProfileSnapshot;
         if (accountId === 'accTeacher01') return teacherSnapshot;
         if (accountId === 'accAdmin0001') return adminSnapshot;
         return parentSnapshot;
@@ -95,8 +144,9 @@ describe('M1C/M1E Group Classes, Courseware & Learning Progress Routes', () => {
 
     mockClassService = {
       listClasses: jest.fn(async () => []),
-      createClass: jest.fn(),
-      updateClass: jest.fn(),
+      getClassById: jest.fn(async (classId: string) => makeClassRecord({ id: classId })),
+      createClass: jest.fn(async () => makeClassRecord({ id: 'cls000000001' })),
+      updateClass: jest.fn(async (_actor, classId) => makeClassRecord({ id: classId })),
       archiveClass: jest.fn((actorAccountId, classId, traceId) =>
         realFailClosedClassService.archiveClass(actorAccountId, classId, traceId)
       ),
@@ -134,6 +184,7 @@ describe('M1C/M1E Group Classes, Courseware & Learning Progress Routes', () => {
       listTargetProgress: jest.fn(async () => []),
       bindCourseware: jest.fn(),
       updateProgress: jest.fn(),
+      removeProgress: jest.fn(),
     } as unknown as jest.Mocked<LearningProgressService>;
 
     app = await buildApp({
@@ -425,5 +476,362 @@ describe('M1C/M1E Group Classes, Courseware & Learning Progress Routes', () => {
       },
     });
     expect(monitorWrite.statusCode).toBe(403);
+  });
+
+  it('returns 401 for learning-progress reads without authentication', async () => {
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/learning-progress/STUDENT/stu000000001',
+    });
+
+    expect(res.statusCode).toBe(401);
+    expect(mockLearningProgressService.listTargetProgress).not.toHaveBeenCalled();
+  });
+
+  it('passes the resolved actor to GET and allows the owning parent', async () => {
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/learning-progress/STUDENT/stu000000001',
+      headers: {
+        authorization: 'Bearer mock-parent-token',
+        'x-account-id': 'accParent001',
+        'x-roles': 'parent',
+      },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(mockLearningProgressService.listTargetProgress).toHaveBeenCalledWith(
+      expect.objectContaining({ accountId: 'accParent001', role: 'parent' }),
+      'STUDENT',
+      'stu000000001',
+      undefined
+    );
+  });
+
+  it('returns 403 when the service rejects an unrelated parent', async () => {
+    mockLearningProgressService.listTargetProgress.mockRejectedValueOnce(
+      new ApiError('Forbidden to access learning progress', 403, 'FORBIDDEN')
+    );
+
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/learning-progress/STUDENT/stu000000002',
+      headers: {
+        authorization: 'Bearer mock-parent-token',
+        'x-account-id': 'accParent001',
+        'x-roles': 'parent',
+      },
+    });
+
+    expect(res.statusCode).toBe(403);
+    expect(res.json()).toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  it('allows a parent to DELETE a learning progress binding and returns REMOVED', async () => {
+    mockLearningProgressService.removeProgress.mockResolvedValueOnce({
+      id: 'lp0000000001',
+      targetType: 'STUDENT',
+      targetId: 'stu000000001',
+      coursewareId: 'cw0000000001',
+      currentLevelId: null,
+      processNote: '',
+      sortOrder: 0,
+      status: 'REMOVED',
+      version: 2,
+      lastUpdatedByAccountId: 'accParent001',
+      lastUpdatedByRole: 'parent',
+      lastUpdatedAt: new Date('2026-12-14T00:00:00Z'),
+      lastTeacherUpdatedAt: null,
+      primaryTeacherProfileId: null,
+      teacherUpdateStats: {},
+      boundAt: new Date('2026-11-01T00:00:00Z'),
+      removedAt: new Date('2026-12-14T00:00:00Z'),
+      createdAt: new Date('2026-11-01T00:00:00Z'),
+      updatedAt: new Date('2026-12-14T00:00:00Z'),
+    });
+
+    const res = await app.inject({
+      method: 'DELETE',
+      url: '/api/dream/v1/learning-progress/lp0000000001',
+      headers: {
+        authorization: 'Bearer mock-parent-token',
+        'x-account-id': 'accParent001',
+        'x-roles': 'parent',
+      },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data).toMatchObject({ id: 'lp0000000001', status: 'REMOVED' });
+    expect(mockLearningProgressService.removeProgress).toHaveBeenCalledWith(
+      expect.objectContaining({ accountId: 'accParent001', role: 'parent' }),
+      'lp0000000001',
+      expect.anything()
+    );
+  });
+
+  it('allows parents to bind/create progress through the route before the service gate', async () => {
+    mockLearningProgressService.bindCourseware.mockResolvedValueOnce({
+      id: 'lp0000000001',
+      targetType: 'STUDENT',
+      targetId: 'stu000000001',
+      coursewareId: 'cw0000000001',
+      currentLevelId: null,
+      processNote: '',
+      sortOrder: 0,
+      status: 'ACTIVE',
+      version: 1,
+      lastUpdatedByAccountId: 'accParent001',
+      lastUpdatedByRole: 'parent',
+      lastUpdatedAt: new Date('2026-12-14T00:00:00Z'),
+      lastTeacherUpdatedAt: null,
+      primaryTeacherProfileId: null,
+      teacherUpdateStats: {},
+      boundAt: new Date('2026-12-14T00:00:00Z'),
+      removedAt: null,
+      createdAt: new Date('2026-12-14T00:00:00Z'),
+      updatedAt: new Date('2026-12-14T00:00:00Z'),
+    });
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/dream/v1/learning-progress/STUDENT/stu000000001/bind',
+      headers: {
+        authorization: 'Bearer mock-parent-token',
+        'x-account-id': 'accParent001',
+        'x-roles': 'parent',
+      },
+      payload: { coursewareId: 'cw0000000001' },
+    });
+
+    expect(res.statusCode).toBe(201);
+    expect(mockLearningProgressService.bindCourseware).toHaveBeenCalledWith(
+      expect.objectContaining({ accountId: 'accParent001', role: 'parent' }),
+      'STUDENT',
+      'stu000000001',
+      expect.objectContaining({ coursewareId: 'cw0000000001' }),
+      expect.anything()
+    );
+  });
+
+  describe('M1C class ownership (IDOR)', () => {
+    const monitorAHeaders = {
+      authorization: 'Bearer mock-monitor-token',
+      'x-account-id': 'accMonitor01',
+      'x-roles': 'monitor',
+    };
+    const adminHeaders = {
+      authorization: 'Bearer mock-admin-token',
+      'x-account-id': 'accAdmin0001',
+      'x-roles': 'admin',
+    };
+
+    it('forces a monitor GET /classes filter to their own profile id', async () => {
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/classes?monitorProfileId=monProf00002',
+        headers: monitorAHeaders,
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(mockClassService.listClasses).toHaveBeenCalledWith(
+        expect.objectContaining({ monitorProfileId: 'monProf00001' })
+      );
+    });
+
+    it('lets an admin GET /classes filter by an arbitrary monitor id', async () => {
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/classes?monitorProfileId=monProf00002',
+        headers: adminHeaders,
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(mockClassService.listClasses).toHaveBeenCalledWith(
+        expect.objectContaining({ monitorProfileId: 'monProf00002' })
+      );
+    });
+
+    it('forces monitor create ownership and ignores a forged body monitorProfileId', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/dream/v1/classes',
+        headers: monitorAHeaders,
+        payload: {
+          name: 'Forged Owner Class',
+          shortName: 'ForgedA',
+          monitorProfileId: 'monProf00002',
+          feePointsPerLesson: 50,
+        },
+      });
+
+      expect(res.statusCode).toBe(201);
+      expect(mockClassService.createClass).toHaveBeenCalledWith(
+        'accMonitor01',
+        expect.objectContaining({ monitorProfileId: 'monProf00001' }),
+        expect.anything()
+      );
+    });
+
+    it('lets an admin create a class for an explicit monitor', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/dream/v1/classes',
+        headers: adminHeaders,
+        payload: {
+          name: 'Admin Class',
+          shortName: 'AdminA',
+          monitorProfileId: 'monProf00002',
+          feePointsPerLesson: 50,
+        },
+      });
+
+      expect(res.statusCode).toBe(201);
+      expect(mockClassService.createClass).toHaveBeenCalledWith(
+        'accAdmin0001',
+        expect.objectContaining({ monitorProfileId: 'monProf00002' }),
+        expect.anything()
+      );
+    });
+
+    it('blocks a monitor from updating another monitor class with 403 FORBIDDEN', async () => {
+      mockClassService.getClassById.mockResolvedValueOnce(
+        makeClassRecord({ monitorProfileId: 'monProf00002' })
+      );
+
+      const res = await app.inject({
+        method: 'PATCH',
+        url: '/api/dream/v1/classes/cls000000002',
+        headers: monitorAHeaders,
+        payload: { name: 'Hijacked' },
+      });
+
+      expect(res.statusCode).toBe(403);
+      expect(res.json()).toMatchObject({ code: 'FORBIDDEN' });
+      expect(mockClassService.updateClass).not.toHaveBeenCalled();
+    });
+
+    it('allows a monitor to update their own class', async () => {
+      mockClassService.getClassById.mockResolvedValueOnce(
+        makeClassRecord({ monitorProfileId: 'monProf00001' })
+      );
+
+      const res = await app.inject({
+        method: 'PATCH',
+        url: '/api/dream/v1/classes/cls000000001',
+        headers: monitorAHeaders,
+        payload: { name: 'Renamed' },
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(mockClassService.updateClass).toHaveBeenCalledWith(
+        'accMonitor01',
+        'cls000000001',
+        { name: 'Renamed' },
+        expect.anything()
+      );
+    });
+
+    it('blocks cross-monitor archive, dissolve, list, bind, and remove operations', async () => {
+      const foreignClass = makeClassRecord({ monitorProfileId: 'monProf00002' });
+
+      mockClassService.getClassById.mockResolvedValueOnce(foreignClass);
+      const archiveRes = await app.inject({
+        method: 'POST',
+        url: '/api/dream/v1/classes/cls000000002/archive',
+        headers: monitorAHeaders,
+      });
+
+      mockClassService.getClassById.mockResolvedValueOnce(foreignClass);
+      const dissolveRes = await app.inject({
+        method: 'POST',
+        url: '/api/dream/v1/classes/cls000000002/dissolve',
+        headers: monitorAHeaders,
+        payload: {
+          dissolveReason: 'SCHEDULE_CONFLICT',
+          dissolveDisposition: 'TRANSFER_NEW_CLASS',
+          dissolveRemark: 'Not mine',
+        },
+      });
+      mockClassService.getClassById.mockResolvedValueOnce(foreignClass);
+
+      const listRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/classes/cls000000002/students',
+        headers: monitorAHeaders,
+      });
+      mockClassService.getClassById.mockResolvedValueOnce(foreignClass);
+
+      const bindRes = await app.inject({
+        method: 'POST',
+        url: '/api/dream/v1/classes/cls000000002/students',
+        headers: monitorAHeaders,
+        payload: { studentProfileId: 'stu000000001' },
+      });
+      mockClassService.getClassById.mockResolvedValueOnce(foreignClass);
+
+      const removeRes = await app.inject({
+        method: 'DELETE',
+        url: '/api/dream/v1/classes/cls000000002/students/stu000000001',
+        headers: monitorAHeaders,
+      });
+
+      for (const res of [archiveRes, dissolveRes, listRes, bindRes, removeRes]) {
+        expect(res.statusCode).toBe(403);
+        expect(res.json()).toMatchObject({ code: 'FORBIDDEN' });
+      }
+      expect(mockClassService.archiveClass).not.toHaveBeenCalled();
+      expect(mockClassStudentService.listMembers).not.toHaveBeenCalled();
+      expect(mockClassStudentService.bindStudent).not.toHaveBeenCalled();
+      expect(mockClassStudentService.removeStudent).not.toHaveBeenCalled();
+    });
+
+    it('lets an admin operate on any class regardless of ownership', async () => {
+      mockClassService.getClassById.mockResolvedValueOnce(
+        makeClassRecord({ monitorProfileId: 'monProf00002' })
+      );
+
+      const res = await app.inject({
+        method: 'PATCH',
+        url: '/api/dream/v1/classes/cls000000002',
+        headers: adminHeaders,
+        payload: { name: 'Admin Rename' },
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(mockClassService.updateClass).toHaveBeenCalled();
+    });
+
+    it('returns 404 CLASS_NOT_FOUND before any ownership check for a missing class', async () => {
+      mockClassService.getClassById.mockRejectedValueOnce(
+        new ApiError('Class not found', 404, 'CLASS_NOT_FOUND')
+      );
+
+      const res = await app.inject({
+        method: 'PATCH',
+        url: '/api/dream/v1/classes/clsDoesNot01',
+        headers: monitorAHeaders,
+        payload: { name: 'Renamed' },
+      });
+
+      expect(res.statusCode).toBe(404);
+      expect(res.json()).toMatchObject({ code: 'CLASS_NOT_FOUND' });
+      expect(mockClassService.updateClass).not.toHaveBeenCalled();
+    });
+
+    it('returns 403 FORBIDDEN when a monitor identity has no monitor profile', async () => {
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/classes',
+        headers: {
+          authorization: 'Bearer mock-monitor-token',
+          'x-account-id': 'accMonitor03',
+          'x-roles': 'monitor',
+        },
+      });
+
+      expect(res.statusCode).toBe(403);
+      expect(res.json()).toMatchObject({ code: 'FORBIDDEN' });
+      expect(mockClassService.listClasses).not.toHaveBeenCalled();
+    });
   });
 });

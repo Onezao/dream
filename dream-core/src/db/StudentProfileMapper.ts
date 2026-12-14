@@ -21,6 +21,17 @@ export interface StudentProfileMinimal {
   avatarKey: string | null;
 }
 
+export type AdminTrialSegment = 'inTrial' | 'pendingClaim' | 'converted' | 'archived';
+
+export interface AdminTrialSegmentEntry {
+  segment: AdminTrialSegment;
+  record: StudentProfileRecord;
+}
+
+interface AdminTrialSegmentRow extends StudentProfileRow {
+  segment: AdminTrialSegment;
+}
+
 interface StudentProfileMinimalRow extends QueryResultRow {
   id: string;
   nickname: string;
@@ -480,6 +491,137 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
 
     const rows = await this.executeQuery<StudentProfileRow>(sql, [], client);
     return rows.map(mapRowToStudentProfileRecord);
+  }
+
+  /**
+   * Lists non-deleted students linked to a teacher, de-duplicated across both link paths:
+   * 1) any non-CANCELLED 1v1 lesson where the teacher is the original or current teacher;
+   * 2) ACTIVE membership in an ACTIVE, non-deleted group class taught by the teacher.
+   * Ordered by most recently updated profile.
+   */
+  async listByTeacher(
+    teacherProfileId: string,
+    client?: PoolClient
+  ): Promise<StudentProfileRecord[]> {
+    const sql = `
+      SELECT DISTINCT sp.*
+      FROM ${this.fullTableName} sp
+      WHERE sp.deleted_at IS NULL
+        AND (
+          EXISTS (
+            SELECT 1
+            FROM dream.timeslots ts
+            WHERE ts.slot_kind = 'ONE_ON_ONE'
+              AND ts.status <> 'CANCELLED'
+              AND (ts.original_teacher_id = $1 OR ts.current_teacher_id = $1)
+              AND (ts.student_profile_id = sp.id OR ts.actual_student_profile_id = sp.id)
+          )
+          OR EXISTS (
+            SELECT 1
+            FROM dream.class_students cs
+            JOIN dream.classes c ON c.id = cs.class_id
+            WHERE cs.student_profile_id = sp.id
+              AND cs.status = 'ACTIVE'
+              AND c.status = 'ACTIVE'
+              AND c.deleted_at IS NULL
+              AND c.teacher_profile_id = $1
+          )
+        )
+      ORDER BY sp.updated_at DESC, sp.id ASC;
+    `;
+
+    const rows = await this.executeQuery<StudentProfileRow>(sql, [teacherProfileId], client);
+    return rows.map(mapRowToStudentProfileRecord);
+  }
+
+  /**
+   * Resolves all four admin trial segments in a single statement/snapshot with a `segment`
+   * discriminator. The segment predicates are pairwise disjoint by status:
+   * - UNBOUND is split into EXISTS / NOT EXISTS uncompleted timeslots (inTrial / pendingClaim);
+   * - ACTIVE (claimed in the last 30 days) and ARCHIVED (TRIAL_EXPIRED only) are distinct statuses.
+   * Therefore no student can be returned in two segments, even if another transaction claims a
+   * profile or mutates a timeslot mid-request.
+   */
+  async listAdminTrialSegments(
+    client?: PoolClient
+  ): Promise<AdminTrialSegmentEntry[]> {
+    const sql = `
+      SELECT sp.*, 'inTrial'::text AS segment
+      FROM ${this.fullTableName} sp
+      WHERE sp.status = 'UNBOUND'
+        AND sp.deleted_at IS NULL
+        AND EXISTS (
+          SELECT 1
+          FROM dream.timeslots ts
+          WHERE (ts.student_profile_id = sp.id OR ts.actual_student_profile_id = sp.id)
+            AND ts.status IN ('UNSCHEDULED', 'SCHEDULED')
+        )
+
+      UNION ALL
+
+      SELECT sp.*, 'pendingClaim'::text AS segment
+      FROM ${this.fullTableName} sp
+      WHERE sp.status = 'UNBOUND'
+        AND sp.deleted_at IS NULL
+        AND NOT EXISTS (
+          SELECT 1
+          FROM dream.timeslots ts
+          WHERE (ts.student_profile_id = sp.id OR ts.actual_student_profile_id = sp.id)
+            AND ts.status IN ('UNSCHEDULED', 'SCHEDULED')
+        )
+
+      UNION ALL
+
+      SELECT sp.*, 'converted'::text AS segment
+      FROM ${this.fullTableName} sp
+      WHERE sp.status = 'ACTIVE'
+        AND sp.claimed_at IS NOT NULL
+        AND sp.claimed_at >= NOW() - INTERVAL '30 days'
+        AND sp.deleted_at IS NULL
+
+      UNION ALL
+
+      SELECT sp.*, 'archived'::text AS segment
+      FROM ${this.fullTableName} sp
+      WHERE sp.status = 'ARCHIVED'
+        AND sp.archive_reason_type = 'TRIAL_EXPIRED'
+        AND sp.deleted_at IS NULL
+
+      ORDER BY created_at DESC, id DESC;
+    `;
+
+    const rows = await this.executeQuery<AdminTrialSegmentRow>(sql, [], client);
+    return rows.map((row) => ({
+      segment: row.segment,
+      record: mapRowToStudentProfileRecord(row),
+    }));
+  }
+
+  /**
+   * Stamps the trial settlement timestamp for the given UNBOUND trial students.
+   * Uses GREATEST so the marker is monotonic and never moves backwards.
+   * Official (ACTIVE) and archived profiles are never touched.
+   */
+  async touchLastTrialTsSettledAt(
+    studentProfileIds: string[],
+    settledAt: Date,
+    client?: PoolClient
+  ): Promise<number> {
+    if (studentProfileIds.length === 0) {
+      return 0;
+    }
+
+    const sql = `
+      UPDATE ${this.fullTableName}
+      SET last_trial_ts_settled_at = GREATEST(COALESCE(last_trial_ts_settled_at, $2), $2)
+      WHERE id = ANY($1::text[])
+        AND status = 'UNBOUND'
+        AND deleted_at IS NULL
+      RETURNING id;
+    `;
+
+    const rows = await this.executeQuery<QueryResultRow>(sql, [studentProfileIds, settledAt], client);
+    return rows.length;
   }
 
   /**

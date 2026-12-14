@@ -41,7 +41,6 @@ export type CreateGroupClassInput = z.infer<typeof CreateGroupClassSchema>;
 export const UpdateGroupClassSchema = z.object({
   name: z.string().trim().min(1).max(64).optional(),
   shortName: z.string().trim().min(2).max(12).optional(),
-  monitorProfileId: z.string().trim().min(1).max(12).optional(),
   teacherProfileId: z.string().trim().min(1).max(12).nullable().optional(),
   maxStudents: z.number().int().min(2).max(20).optional(),
   feePointsPerLesson: z.number().int().min(1).optional(),
@@ -72,6 +71,7 @@ export type DissolveGroupClassInput = z.infer<typeof DissolveGroupClassSchema>;
  */
 export interface ClassLifecycleGuardPort {
   isReady(): boolean;
+  assertCanArchive(classId: string, client?: PoolClient): Promise<void>;
   assertCanArchiveOrDissolve(classId: string, client?: PoolClient): Promise<void>;
   hasActiveScheduledLessons(classId: string, client?: PoolClient): Promise<boolean>;
   hasOrdersOrTimeslots?(classId: string, client?: PoolClient): Promise<boolean>;
@@ -99,6 +99,10 @@ export interface ClassOrderLockPort {
 export class FailClosedClassLifecycleGuardStub implements ClassLifecycleGuardPort {
   isReady(): boolean {
     return false;
+  }
+
+  async assertCanArchive(_classId: string, _client?: PoolClient): Promise<void> {
+    throw new ApiError('Class lifecycle guard is not ready', 503, 'GUARD_NOT_READY');
   }
 
   async assertCanArchiveOrDissolve(_classId: string, _client?: PoolClient): Promise<void> {

@@ -32,6 +32,7 @@ import { TimeslotMapper } from '../../db/TimeslotMapper.js';
 import type {
   MonitorProfileRecord,
   TeacherProfileRecord,
+  TeacherProfileStatus,
   TeacherProfileWithDetailsRecord,
   UpdateTeacherProfileDbInput,
 } from '../../types/teacherProfile.types.js';
@@ -50,6 +51,8 @@ import type {
   PreparedDispatchHandle,
 } from '../notification/notification.types.js';
 import {
+  BindTeacherAccountInput,
+  BindTeacherAccountSchema,
   CreateMonitorTeacherSchema,
   CreateTeacherSchema,
   FailClosedStaffLifecycleGuardStub,
@@ -448,6 +451,195 @@ export class TeacherService
 
       return created;
     });
+  }
+
+  /**
+   * Resolves and validates an M0A account for teacher binding.
+   * Missing accounts fail 404 ACCOUNT_NOT_FOUND; anything not normally active
+   * (unverified/banned/locked/deleted) fails 409 ACCOUNT_NOT_ACTIVE.
+   */
+  private async resolveBindableAccount(
+    input: BindTeacherAccountInput
+  ): Promise<AuthAccountSummary> {
+    if (!this.accountLookupPort) {
+      throw new ApiError('Account lookup port is not ready', 503, 'GUARD_NOT_READY');
+    }
+
+    let account: AuthAccountSummary | null;
+    if (input.accountId) {
+      const accounts = await this.accountLookupPort.findByIds([input.accountId]);
+      account = accounts.get(input.accountId) ?? null;
+    } else {
+      account = await this.accountLookupPort.findByEmail(input.email as string);
+    }
+
+    if (!account) {
+      throw new ApiError(
+        'Account not found for the specified account',
+        404,
+        'ACCOUNT_NOT_FOUND'
+      );
+    }
+
+    const nowMs = this.now();
+    const bannedActive =
+      account.bannedUntil instanceof Date && account.bannedUntil.getTime() > nowMs;
+    const lockedActive =
+      account.lockedUntil instanceof Date && account.lockedUntil.getTime() > nowMs;
+
+    if (
+      account.accountStatus !== 'ACTIVE' ||
+      Boolean(account.deletedAt) ||
+      bannedActive ||
+      lockedActive
+    ) {
+      throw new ApiError('Target account is not active', 409, 'ACCOUNT_NOT_ACTIVE');
+    }
+
+    return account;
+  }
+
+  /**
+   * Applies the account binding update, translating the unique partial index conflict
+   * into the documented 409 so a concurrent bind cannot surface a raw DB error.
+   */
+  private async applyTeacherAccountBinding(
+    client: PoolClient,
+    teacherId: string,
+    data: UpdateTeacherProfileDbInput
+  ): Promise<TeacherProfileRecord | null> {
+    try {
+      return await this.teacherProfileMapper.update(teacherId, data, client);
+    } catch (err: unknown) {
+      if ((err as { code?: string })?.code === '23505') {
+        throw new ApiError(
+          'Account is already bound to another teacher profile',
+          409,
+          'TEACHER_ACCOUNT_ALREADY_BOUND'
+        );
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Binds an M0A account to a PENDING_BIND teacher draft or rebinds an already-bound,
+   * non-resigned teacher. The teacher row is locked, the target account must be normally
+   * active and not bound to another non-deleted teacher.
+   *
+   * A PENDING_BIND teacher transitions to ACTIVE; rebinding preserves the current status.
+   * Repeated binding of the same account to the same teacher is idempotent (no new logs).
+   */
+  async bindAccount(
+    actorAccountId: string,
+    teacherId: string,
+    rawInput: unknown,
+    traceId?: string
+  ): Promise<TeacherProfileRecord> {
+    const parsed = BindTeacherAccountSchema.safeParse(rawInput);
+    if (!parsed.success) {
+      throw new ApiError('Validation failed', 400, 'VALIDATION_FAILED', parsed.error.flatten());
+    }
+
+    const result = await this.runTx(async (client) => {
+      const teacher = await this.teacherProfileMapper.findByIdForUpdate(teacherId, client);
+      if (!teacher) {
+        throw new ApiError('Teacher profile not found', 404, 'TEACHER_NOT_FOUND');
+      }
+      if (teacher.status === 'RESIGNED') {
+        throw new ApiError(
+          'Resigned teacher profile cannot be bound to an account',
+          409,
+          'TEACHER_NOT_BINDABLE'
+        );
+      }
+
+      const account = await this.resolveBindableAccount(parsed.data);
+
+      const existingBinding = await this.teacherProfileMapper.findByAccountId(account.id, client);
+      if (existingBinding && existingBinding.id !== teacherId) {
+        throw new ApiError(
+          'Account is already bound to another teacher profile',
+          409,
+          'TEACHER_ACCOUNT_ALREADY_BOUND'
+        );
+      }
+
+      const nextStatus: TeacherProfileStatus =
+        teacher.status === 'PENDING_BIND' ? 'ACTIVE' : teacher.status;
+      const isIdempotent = teacher.accountId === account.id && nextStatus === teacher.status;
+      if (isIdempotent) {
+        return { record: teacher, accountId: account.id, changed: false };
+      }
+
+      const updated = await this.applyTeacherAccountBinding(client, teacherId, {
+        accountId: account.id,
+        ...(nextStatus !== teacher.status ? { status: nextStatus } : {}),
+      });
+      if (!updated) {
+        throw new ApiError('Teacher profile not found', 404, 'TEACHER_NOT_FOUND');
+      }
+
+      await this.staffStatusLogMapper.append(
+        {
+          entityType: 'TEACHER',
+          entityId: teacherId,
+          fromStatus: teacher.status,
+          toStatus: nextStatus,
+          triggerSource: 'ADMIN_BIND_ACCOUNT',
+          actorAccountId,
+          metadata: {
+            accountId: account.id,
+            previousAccountId: teacher.accountId,
+          },
+          traceId: traceId ?? null,
+        },
+        client
+      );
+
+      await this.auditLogMapper.append(
+        {
+          actorAccountId,
+          module: 'M1B',
+          action: 'TEACHER_ACCOUNT_BOUND',
+          targetType: 'teacher_profile',
+          targetId: teacherId,
+          beforeState: {
+            accountId: teacher.accountId,
+            status: teacher.status,
+          },
+          afterState: {
+            accountId: account.id,
+            status: nextStatus,
+          },
+          traceId: traceId ?? null,
+        },
+        client
+      );
+
+      return { record: updated, accountId: account.id, changed: true };
+    });
+
+    if (result.changed) {
+      if (this.staffRoleInvalidationPort) {
+        try {
+          await this.staffRoleInvalidationPort.invalidateAccounts([result.accountId]);
+        } catch (err: unknown) {
+          console.warn({
+            event: 'STAFF_ROLE_INVALIDATION_FAILED',
+            accountId: result.accountId,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      } else {
+        console.warn({
+          event: 'STAFF_ROLE_INVALIDATION_PORT_MISSING',
+          accountId: result.accountId,
+        });
+      }
+    }
+
+    return result.record;
   }
 
   /**

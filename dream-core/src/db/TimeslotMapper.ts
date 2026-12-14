@@ -105,6 +105,11 @@ export interface TeacherWeeklySummaryCounts {
   lastEffective: number;
 }
 
+export interface TeacherStudentCycleCounts {
+  completedCount: number;
+  totalCount: number;
+}
+
 export interface ParentBookedTimeslotRecord {
   tsId: string;
   studentProfileId: string;
@@ -355,6 +360,114 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
     const row = await this.executeQuerySingle<QueryResultRow>(
       sql,
       [holderAccountId, studentProfileId],
+      client
+    );
+    return Boolean(row);
+  }
+
+  /**
+   * Checks whether a teacher currently has access to a student through a non-CANCELLED 1v1 lesson.
+   * Matches either the assigned student or the actual (transferred) student, and either the
+   * original or current teacher so substitute lessons and historical non-cancelled lessons count.
+   */
+  async hasActiveStudentAccessForTeacher(
+    teacherProfileId: string,
+    studentProfileId: string,
+    client?: PoolClient
+  ): Promise<boolean> {
+    const sql = `
+      SELECT 1
+      FROM ${this.fullTableName}
+      WHERE slot_kind = 'ONE_ON_ONE'
+        AND status <> 'CANCELLED'
+        AND (student_profile_id = $2 OR actual_student_profile_id = $2)
+        AND (original_teacher_id = $1 OR current_teacher_id = $1)
+      LIMIT 1;
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow>(
+      sql,
+      [teacherProfileId, studentProfileId],
+      client
+    );
+    return Boolean(row);
+  }
+
+  /**
+   * Checks whether a student has an uncompleted SCHEDULED 1v1 lesson currently held by the
+   * given teacher. `current_teacher_id` is authoritative once a substitute takes over, so a
+   * replaced original teacher no longer matches.
+   */
+  async hasScheduledOneOnOneForTeacher(
+    studentProfileId: string,
+    teacherProfileId: string,
+    client?: PoolClient
+  ): Promise<boolean> {
+    const sql = `
+      SELECT 1
+      FROM ${this.fullTableName}
+      WHERE slot_kind = 'ONE_ON_ONE'
+        AND status = 'SCHEDULED'
+        AND (student_profile_id = $1 OR actual_student_profile_id = $1)
+        AND COALESCE(current_teacher_id, original_teacher_id) = $2
+      LIMIT 1;
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow>(
+      sql,
+      [studentProfileId, teacherProfileId],
+      client
+    );
+    return Boolean(row);
+  }
+
+  /**
+   * Checks whether a class has an uncompleted SCHEDULED lesson currently held by the given
+   * teacher. Only the current holder (substitute after reassignment) matches.
+   */
+  async hasScheduledClassForTeacher(
+    classId: string,
+    teacherProfileId: string,
+    client?: PoolClient
+  ): Promise<boolean> {
+    const sql = `
+      SELECT 1
+      FROM ${this.fullTableName}
+      WHERE class_id = $1
+        AND status = 'SCHEDULED'
+        AND COALESCE(current_teacher_id, original_teacher_id) = $2
+      LIMIT 1;
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow>(
+      sql,
+      [classId, teacherProfileId],
+      client
+    );
+    return Boolean(row);
+  }
+
+  /**
+   * Checks whether a student has any non-CANCELLED 1v1 lesson whose current or original
+   * teacher belongs to the given monitor.
+   */
+  async hasNonCancelledLessonUnderMonitor(
+    studentProfileId: string,
+    monitorProfileId: string,
+    client?: PoolClient
+  ): Promise<boolean> {
+    const sql = `
+      SELECT 1
+      FROM ${this.fullTableName} ts
+      JOIN dream.teacher_profiles tp
+        ON (tp.id = ts.current_teacher_id OR tp.id = ts.original_teacher_id)
+      WHERE ts.slot_kind = 'ONE_ON_ONE'
+        AND ts.status <> 'CANCELLED'
+        AND (ts.student_profile_id = $1 OR ts.actual_student_profile_id = $1)
+        AND tp.monitor_profile_id = $2
+        AND tp.deleted_at IS NULL
+      LIMIT 1;
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow>(
+      sql,
+      [studentProfileId, monitorProfileId],
       client
     );
     return Boolean(row);
@@ -1384,6 +1497,186 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
   }
 
   /**
+   * Counts future `SCHEDULED` timeslots for a class (`lesson_start_at > NOW()`).
+   * Archive guard: future scheduled lessons must be settled first.
+   */
+  async countFutureScheduledByClass(classId: string, client?: PoolClient): Promise<number> {
+    const sql = `
+      SELECT COUNT(*)::int AS cnt
+      FROM ${this.fullTableName}
+      WHERE class_id = $1
+        AND status = 'SCHEDULED'
+        AND lesson_start_at > NOW();
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow & { cnt: number | string }>(
+      sql,
+      [classId],
+      client
+    );
+    return row ? Number(row.cnt) : 0;
+  }
+
+  /**
+   * Counts started but uncompleted `SCHEDULED` timeslots for a class
+   * (`lesson_start_at <= NOW()`). Archive/dissolve guard: started lessons must be settled.
+   */
+  async countStartedUnsettledByClass(classId: string, client?: PoolClient): Promise<number> {
+    const sql = `
+      SELECT COUNT(*)::int AS cnt
+      FROM ${this.fullTableName}
+      WHERE class_id = $1
+        AND status = 'SCHEDULED'
+        AND lesson_start_at <= NOW();
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow & { cnt: number | string }>(
+      sql,
+      [classId],
+      client
+    );
+    return row ? Number(row.cnt) : 0;
+  }
+
+  /**
+   * Counts `UNSCHEDULED` pool timeslots for a class. Archive guard: no unscheduled pool may remain.
+   */
+  async countUnscheduledByClass(classId: string, client?: PoolClient): Promise<number> {
+    const sql = `
+      SELECT COUNT(*)::int AS cnt
+      FROM ${this.fullTableName}
+      WHERE class_id = $1
+        AND status = 'UNSCHEDULED';
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow & { cnt: number | string }>(
+      sql,
+      [classId],
+      client
+    );
+    return row ? Number(row.cnt) : 0;
+  }
+
+  /**
+   * Lists up to `limit` future `SCHEDULED` timeslot IDs for a class, oldest lesson first.
+   */
+  async listFutureScheduledIdsByClass(
+    classId: string,
+    limit: number,
+    client?: PoolClient
+  ): Promise<string[]> {
+    const sql = `
+      SELECT id
+      FROM ${this.fullTableName}
+      WHERE class_id = $1
+        AND status = 'SCHEDULED'
+        AND lesson_start_at > NOW()
+      ORDER BY lesson_start_at ASC, id ASC
+      LIMIT $2;
+    `;
+    const rows = await this.executeQuery<QueryResultRow & { id: string }>(
+      sql,
+      [classId, limit],
+      client
+    );
+    return rows.map((row) => row.id);
+  }
+
+  /**
+   * Lists up to `limit` started-but-uncompleted `SCHEDULED` timeslot IDs for a class.
+   */
+  async listStartedScheduledIdsByClass(
+    classId: string,
+    limit: number,
+    client?: PoolClient
+  ): Promise<string[]> {
+    const sql = `
+      SELECT id
+      FROM ${this.fullTableName}
+      WHERE class_id = $1
+        AND status = 'SCHEDULED'
+        AND lesson_start_at <= NOW()
+      ORDER BY lesson_start_at ASC, id ASC
+      LIMIT $2;
+    `;
+    const rows = await this.executeQuery<QueryResultRow & { id: string }>(
+      sql,
+      [classId, limit],
+      client
+    );
+    return rows.map((row) => row.id);
+  }
+
+  /**
+   * Counts `SCHEDULED` timeslots for a class whose `lesson_start_at` is NULL.
+   * Archive guard catch-all: such rows evade both the future and started partitions.
+   */
+  async countScheduledWithNullStartByClass(
+    classId: string,
+    client?: PoolClient
+  ): Promise<number> {
+    const sql = `
+      SELECT COUNT(*)::int AS cnt
+      FROM ${this.fullTableName}
+      WHERE class_id = $1
+        AND status = 'SCHEDULED'
+        AND lesson_start_at IS NULL;
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow & { cnt: number | string }>(
+      sql,
+      [classId],
+      client
+    );
+    return row ? Number(row.cnt) : 0;
+  }
+
+  /**
+   * Lists up to `limit` `SCHEDULED` timeslot IDs with NULL `lesson_start_at` for a class.
+   */
+  async listScheduledWithNullStartIdsByClass(
+    classId: string,
+    limit: number,
+    client?: PoolClient
+  ): Promise<string[]> {
+    const sql = `
+      SELECT id
+      FROM ${this.fullTableName}
+      WHERE class_id = $1
+        AND status = 'SCHEDULED'
+        AND lesson_start_at IS NULL
+      ORDER BY created_at ASC, id ASC
+      LIMIT $2;
+    `;
+    const rows = await this.executeQuery<QueryResultRow & { id: string }>(
+      sql,
+      [classId, limit],
+      client
+    );
+    return rows.map((row) => row.id);
+  }
+
+  /**
+   * Lists up to `limit` `UNSCHEDULED` pool timeslot IDs for a class.
+   */
+  async listUnscheduledIdsByClass(
+    classId: string,
+    limit: number,
+    client?: PoolClient
+  ): Promise<string[]> {
+    const sql = `
+      SELECT id
+      FROM ${this.fullTableName}
+      WHERE class_id = $1
+        AND status = 'UNSCHEDULED'
+      ORDER BY created_at ASC, id ASC
+      LIMIT $2;
+    `;
+    const rows = await this.executeQuery<QueryResultRow & { id: string }>(
+      sql,
+      [classId, limit],
+      client
+    );
+    return rows.map((row) => row.id);
+  }
+
+  /**
    * Batch aggregates UNSCHEDULED 1v1 timeslots per student grouped by orthogonal price_tier_points.
    */
   async listUnscheduledTierSummariesByStudents(
@@ -1548,6 +1841,137 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
   ): Promise<TimeslotRecord | null> {
     await this.acquireSettlementTsAdvisoryLock(timeslotId, client);
     return this.findByIdForUpdate(timeslotId, client);
+  }
+
+  /**
+   * Batch-counts the teacher's cycle lessons per linked student across both association paths:
+   * 1) 1v1 lessons where the teacher is the original or current teacher;
+   * 2) GROUP lessons of an ACTIVE class taught by the teacher, attributed to its ACTIVE members.
+   * Only `SCHEDULED`/`COMPLETED` lessons inside `[cycleStartDate, cycleEndDateExclusive)` count.
+   * Returns one aggregate row per student, so callers never issue per-student queries (no N+1).
+   */
+  async countTeacherStudentCycleLessons(
+    teacherProfileId: string,
+    cycleStartDate: string,
+    cycleEndDateExclusive: string,
+    client?: PoolClient
+  ): Promise<Map<string, TeacherStudentCycleCounts>> {
+    const counts = new Map<string, TeacherStudentCycleCounts>();
+
+    const sql = `
+      WITH teacher_cycle_lessons AS (
+        SELECT
+          ts.id,
+          ts.status,
+          ts.slot_kind,
+          ts.student_profile_id,
+          ts.actual_student_profile_id,
+          ts.class_id
+        FROM ${this.fullTableName} ts
+        WHERE ts.lesson_date >= $2::date
+          AND ts.lesson_date < $3::date
+          AND ts.status IN ('SCHEDULED', 'COMPLETED')
+          AND (
+            (
+              ts.slot_kind = 'ONE_ON_ONE'
+              AND (ts.original_teacher_id = $1 OR ts.current_teacher_id = $1)
+            )
+            OR (
+              ts.slot_kind = 'GROUP'
+              AND EXISTS (
+                SELECT 1
+                FROM dream.classes c
+                WHERE c.id = ts.class_id
+                  AND c.teacher_profile_id = $1
+                  AND c.status = 'ACTIVE'
+                  AND c.deleted_at IS NULL
+              )
+            )
+          )
+      ),
+      attributed AS (
+        SELECT DISTINCT timeslot_id, student_profile_id, status
+        FROM (
+          SELECT
+            tcl.id AS timeslot_id,
+            linked.student_profile_id AS student_profile_id,
+            tcl.status AS status
+          FROM teacher_cycle_lessons tcl
+          CROSS JOIN LATERAL (
+            VALUES (tcl.student_profile_id), (tcl.actual_student_profile_id)
+          ) AS linked(student_profile_id)
+          WHERE tcl.slot_kind = 'ONE_ON_ONE'
+            AND linked.student_profile_id IS NOT NULL
+
+          UNION ALL
+
+          SELECT
+            tcl.id AS timeslot_id,
+            cs.student_profile_id AS student_profile_id,
+            tcl.status AS status
+          FROM teacher_cycle_lessons tcl
+          JOIN dream.class_students cs
+            ON cs.class_id = tcl.class_id
+           AND cs.status = 'ACTIVE'
+          WHERE tcl.slot_kind = 'GROUP'
+        ) attributed_rows
+      )
+      SELECT
+        student_profile_id,
+        COUNT(*) FILTER (WHERE status = 'COMPLETED')::int AS completed_count,
+        COUNT(*) FILTER (WHERE status IN ('SCHEDULED', 'COMPLETED'))::int AS total_count
+      FROM attributed
+      GROUP BY student_profile_id;
+    `;
+
+    const rows = await this.executeQuery<
+      QueryResultRow & {
+        student_profile_id: string;
+        completed_count: number | string;
+        total_count: number | string;
+      }
+    >(sql, [teacherProfileId, cycleStartDate, cycleEndDateExclusive], client);
+
+    for (const row of rows) {
+      counts.set(row.student_profile_id, {
+        completedCount: Number(row.completed_count),
+        totalCount: Number(row.total_count),
+      });
+    }
+    return counts;
+  }
+
+  /**
+   * Resolves the distinct UNBOUND (trial-unclaimed) actual attendees of the given
+   * just-closed timeslots. Used by the daily close batch to stamp trial settlement.
+   * `COALESCE(actual_student_profile_id, student_profile_id)` is deliberate: when a 1v1 lesson
+   * was reassigned, only the actual attendee is settled; the original non-attending student must
+   * not have its 30-day trial expiry postponed.
+   */
+  async findTrialStudentProfileIdsByTimeslotIds(
+    timeslotIds: string[],
+    client?: PoolClient
+  ): Promise<string[]> {
+    if (timeslotIds.length === 0) {
+      return [];
+    }
+
+    const sql = `
+      SELECT DISTINCT sp.id AS student_profile_id
+      FROM ${this.fullTableName} ts
+      JOIN dream.student_profiles sp
+        ON sp.id = COALESCE(ts.actual_student_profile_id, ts.student_profile_id)
+       AND sp.status = 'UNBOUND'
+       AND sp.deleted_at IS NULL
+      WHERE ts.id = ANY($1::text[]);
+    `;
+
+    const rows = await this.executeQuery<QueryResultRow & { student_profile_id: string }>(
+      sql,
+      [timeslotIds],
+      client
+    );
+    return rows.map((row) => row.student_profile_id);
   }
 
   async closeCompletedLessonsForDate(lessonDate: string, client: PoolClient): Promise<string[]> {

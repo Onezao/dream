@@ -252,6 +252,24 @@ export class TeacherProfileMapper extends BaseMapper<TeacherProfileRow> {
   }
 
   /**
+   * Checks whether any non-deleted active staff teacher currently uses the price tier.
+   * RESIGNED and soft-deleted rows are excluded because they no longer block tier removal.
+   */
+  async existsByCurrentPriceTier(tierId: string, client?: PoolClient): Promise<boolean> {
+    const sql = `
+      SELECT 1
+      FROM ${this.fullTableName}
+      WHERE current_price_tier_id = $1
+        AND status IN ('ACTIVE', 'ON_LEAVE', 'RESIGNING')
+        AND deleted_at IS NULL
+      LIMIT 1;
+    `;
+
+    const row = await this.executeQuerySingle<QueryResultRow>(sql, [tierId], client);
+    return Boolean(row);
+  }
+
+  /**
    * Lists non-deleted teacher profiles assigned to a given monitor.
    */
   async findByMonitorProfileId(

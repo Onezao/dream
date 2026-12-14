@@ -5,6 +5,7 @@ import { ApiError } from '@topeetop/shared-core';
 import { telemetryContext } from '@topeetop/telemetry-core';
 import {
   AuthAccountPort,
+  BindTeacherAccountInput,
   M4NotificationPort,
   MonitorHandoverWorkflow,
   MonitorService,
@@ -264,6 +265,20 @@ export class StaffController {
     );
     const data = this.hydrateTeacherMediaUrls(created);
     return reply.status(201).send({ data });
+  };
+
+  bindTeacherAccount = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    const user = this.getAuthenticatedUser(request);
+    const { id } = request.params as { id: string };
+    const body = request.body as BindTeacherAccountInput;
+    const updated = await this.teacherService.bindAccount(
+      user.id,
+      id,
+      body,
+      this.resolveTraceId(request)
+    );
+    const data = this.hydrateTeacherMediaUrls(updated);
+    return reply.status(200).send({ data });
   };
 
   updateAdminTeacher = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {

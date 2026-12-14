@@ -118,6 +118,25 @@ export const UpdateTeacherPricingSchema = z.object({
 });
 export type UpdateTeacherPricingInput = z.infer<typeof UpdateTeacherPricingSchema>;
 
+/**
+ * Admin account binding input. Exactly one of `accountId` or `email` must be supplied.
+ * Emails are trimmed and lower-cased before account lookup.
+ */
+export const BindTeacherAccountSchema = z
+  .object({
+    accountId: z.string().trim().min(1, 'Account ID is required').max(12).optional(),
+    email: z
+      .string()
+      .trim()
+      .email('Invalid email format')
+      .transform((v) => v.toLowerCase())
+      .optional(),
+  })
+  .refine((v) => Boolean(v.accountId) !== Boolean(v.email), {
+    message: 'Exactly one of accountId or email is required',
+  });
+export type BindTeacherAccountInput = z.infer<typeof BindTeacherAccountSchema>;
+
 const TimeSlotStringSchema = z
   .string()
   .trim()

@@ -92,7 +92,6 @@ export interface CreateGroupClassDbInput {
 export interface UpdateGroupClassDbInput {
   name?: string;
   shortName?: string;
-  monitorProfileId?: string;
   teacherProfileId?: string | null;
   maxStudents?: number;
   feePointsPerLesson?: number;

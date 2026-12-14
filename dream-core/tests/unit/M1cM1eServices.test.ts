@@ -16,12 +16,15 @@ import {
   CoursewareService,
   CoursewareUsagePort,
   CreditDeductionService,
+  EntityStateLogMapper,
   LearningProgressMapper,
   LearningProgressService,
+  MonitorProfileMapper,
   ProcessNotePrivacyScanner,
   ScheduleHoldPort,
   StudentProfileMapper,
   SystemConfigService,
+  TimeslotMapper,
 } from '../../src/index.js';
 import type {
   ClassStudentRecord,
@@ -224,6 +227,9 @@ describe('M1C & M1E L2 Services, Privacy Scanner & ClassDissolveWorkflow', () =>
         classMapper,
         learningProgressMapper,
         coursewareLevelMapper,
+        monitorProfileMapper: {
+          findById: jest.fn().mockResolvedValue({ id: 'mp0000000001', status: 'ACTIVE' }),
+        } as unknown as MonitorProfileMapper,
       });
 
       await expect(
@@ -273,6 +279,9 @@ describe('M1C & M1E L2 Services, Privacy Scanner & ClassDissolveWorkflow', () =>
         learningProgressMapper,
         coursewareLevelMapper,
         auditLogMapper,
+        monitorProfileMapper: {
+          findById: jest.fn().mockResolvedValue({ id: 'mp0000000001', status: 'ACTIVE' }),
+        } as unknown as MonitorProfileMapper,
       });
 
       const created = await service.createClass('accMonitor01', {
@@ -304,6 +313,106 @@ describe('M1C & M1E L2 Services, Privacy Scanner & ClassDissolveWorkflow', () =>
         statusCode: 503,
         errorCode: 'GUARD_NOT_READY',
       });
+    });
+
+    it('archives class, transitions active members to readonly, pauses auto renewal, and audits counts', async () => {
+      const { db } = createMockDb();
+      const classMapper = {
+        findByIdForUpdate: jest.fn().mockResolvedValue(makeGroupClass({ status: 'ACTIVE' })),
+        markArchived: jest.fn().mockResolvedValue(
+          makeGroupClass({
+            status: 'ARCHIVED',
+            autoRenewalPaused: true,
+            archivedAt: new Date('2026-12-10T00:00:00Z'),
+          })
+        ),
+      } as unknown as ClassMapper;
+      const classStudentMapper = {
+        archiveActiveMembersByClass: jest.fn().mockResolvedValue([
+          { id: 'cst000000001', status: 'CLASS_ARCHIVED_READONLY' },
+          { id: 'cst000000002', status: 'CLASS_ARCHIVED_READONLY' },
+        ]),
+      } as unknown as ClassStudentMapper;
+      const auditLogMapper = {
+        append: jest.fn().mockResolvedValue({}),
+      } as unknown as AuditLogMapper;
+      const classLifecycleGuardPort: ClassLifecycleGuardPort = {
+        isReady: () => true,
+        assertCanArchive: jest.fn().mockResolvedValue(undefined),
+        assertCanArchiveOrDissolve: jest.fn().mockResolvedValue(undefined),
+        hasActiveScheduledLessons: jest.fn().mockResolvedValue(false),
+      };
+
+      const service = new ClassService({
+        db,
+        classMapper,
+        classStudentMapper,
+        auditLogMapper,
+        classLifecycleGuardPort,
+      });
+
+      const archived = await service.archiveClass('accAdmin01', 'cls000000001', 'trace-archive-1');
+
+      expect(archived.status).toBe('ARCHIVED');
+      expect(classLifecycleGuardPort.assertCanArchive).toHaveBeenCalledWith(
+        'cls000000001',
+        expect.anything()
+      );
+      expect(classStudentMapper.archiveActiveMembersByClass).toHaveBeenCalledWith(
+        'cls000000001',
+        'accAdmin01',
+        expect.anything()
+      );
+      expect(auditLogMapper.append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'ARCHIVE_CLASS',
+          targetId: 'cls000000001',
+          afterState: expect.objectContaining({
+            status: 'ARCHIVED',
+            autoRenewalPaused: true,
+            archivedMemberCount: 2,
+          }),
+          traceId: 'trace-archive-1',
+        }),
+        expect.anything()
+      );
+    });
+
+    it('does not archive when assertCanArchive rejects', async () => {
+      const { db } = createMockDb();
+      const classMapper = {
+        findByIdForUpdate: jest.fn().mockResolvedValue(makeGroupClass({ status: 'ACTIVE' })),
+        markArchived: jest.fn(),
+      } as unknown as ClassMapper;
+      const classStudentMapper = {
+        archiveActiveMembersByClass: jest.fn(),
+      } as unknown as ClassStudentMapper;
+      const classLifecycleGuardPort: ClassLifecycleGuardPort = {
+        isReady: () => true,
+        assertCanArchive: jest.fn().mockRejectedValue(
+          new ApiError('Blocked', 409, 'CLASS_ARCHIVE_HAS_SCHEDULED_LESSONS', {
+            scheduledLessonCount: 1,
+          })
+        ),
+        assertCanArchiveOrDissolve: jest.fn(),
+        hasActiveScheduledLessons: jest.fn(),
+      };
+
+      const service = new ClassService({
+        db,
+        classMapper,
+        classStudentMapper,
+        classLifecycleGuardPort,
+      });
+
+      await expect(
+        service.archiveClass('accAdmin01', 'cls000000001')
+      ).rejects.toMatchObject({
+        statusCode: 409,
+        errorCode: 'CLASS_ARCHIVE_HAS_SCHEDULED_LESSONS',
+      });
+      expect(classMapper.markArchived).not.toHaveBeenCalled();
+      expect(classStudentMapper.archiveActiveMembersByClass).not.toHaveBeenCalled();
     });
   });
 
@@ -527,13 +636,25 @@ describe('M1C & M1E L2 Services, Privacy Scanner & ClassDissolveWorkflow', () =>
         append: jest.fn().mockResolvedValue({}),
       } as unknown as AuditLogMapper;
 
+      const classMapper = {
+        findById: jest.fn().mockResolvedValue(makeGroupClass()),
+      } as unknown as ClassMapper;
+
+      const learningProgressAuthPort = {
+        assertCanReadProgress: jest.fn().mockResolvedValue(true),
+        assertCanManageBindings: jest.fn().mockResolvedValue(true),
+        assertCanUpdateProgress: jest.fn().mockResolvedValue(true),
+      };
+
       const service = new LearningProgressService({
         db,
         learningProgressMapper,
         coursewareLevelMapper,
+        classMapper,
         classStudentMapper,
         studentProfileMapper,
         auditLogMapper,
+        learningProgressAuthPort,
         now: () => nowMs,
       });
 
@@ -576,7 +697,22 @@ describe('M1C & M1E L2 Services, Privacy Scanner & ClassDissolveWorkflow', () =>
           .mockResolvedValue(makeLearningProgress({ version: 5 })),
       } as unknown as LearningProgressMapper;
 
-      const service = new LearningProgressService({ db, learningProgressMapper });
+      const classMapper = {
+        findById: jest.fn().mockResolvedValue(makeGroupClass()),
+      } as unknown as ClassMapper;
+
+      const learningProgressAuthPort = {
+        assertCanReadProgress: jest.fn().mockResolvedValue(true),
+        assertCanManageBindings: jest.fn().mockResolvedValue(true),
+        assertCanUpdateProgress: jest.fn().mockResolvedValue(true),
+      };
+
+      const service = new LearningProgressService({
+        db,
+        learningProgressMapper,
+        classMapper,
+        learningProgressAuthPort,
+      });
 
       await expect(
         service.updateProgress(
@@ -617,9 +753,11 @@ describe('M1C & M1E L2 Services, Privacy Scanner & ClassDissolveWorkflow', () =>
       });
 
       const result = await service.listTargetProgress(
+        { accountId: 'accParent001', role: 'parent' },
         'CLASS',
         'cls000000001',
-        systemConfigService
+        systemConfigService,
+        { trustedInternal: true }
       );
 
       expect(result).toHaveLength(2);
@@ -672,8 +810,16 @@ describe('M1C & M1E L2 Services, Privacy Scanner & ClassDissolveWorkflow', () =>
       const auditLogMapper = {
         append: jest.fn().mockResolvedValue({}),
       } as unknown as AuditLogMapper;
+      const entityStateLogMapper = {
+        append: jest.fn().mockResolvedValue({}),
+      } as unknown as EntityStateLogMapper;
+      const timeslotMapper = {
+        countStartedUnsettledByClass: jest.fn().mockResolvedValue(0),
+        listStartedScheduledIdsByClass: jest.fn().mockResolvedValue([]),
+      } as unknown as TimeslotMapper;
       const classLifecycleGuardPort: ClassLifecycleGuardPort = {
         isReady: () => true,
+        assertCanArchive: jest.fn().mockResolvedValue(undefined),
         assertCanArchiveOrDissolve: jest.fn().mockResolvedValue(undefined),
         hasActiveScheduledLessons: jest.fn().mockResolvedValue(false),
       };
@@ -694,7 +840,9 @@ describe('M1C & M1E L2 Services, Privacy Scanner & ClassDissolveWorkflow', () =>
         classMapper,
         classStudentMapper,
         courseOrderMapper,
+        timeslotMapper,
         auditLogMapper,
+        entityStateLogMapper,
         classLifecycleGuardPort,
         scheduleHoldPort,
         creditDeductionService,
@@ -717,6 +865,87 @@ describe('M1C & M1E L2 Services, Privacy Scanner & ClassDissolveWorkflow', () =>
         }),
         expect.anything()
       );
+      expect(entityStateLogMapper.append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          entityType: 'CLASS',
+          entityId: 'cls000000001',
+          fromStatus: 'ACTIVE',
+          toStatus: 'DISSOLVED_EARLY',
+          reason: 'CLASS_DISSOLVE_EARLY',
+          contextJson: { triggerSource: 'CLASS_DISSOLVE_EARLY' },
+        }),
+        expect.anything()
+      );
+    });
+
+    it('blocks dissolution with 409 when started lessons exist and performs zero writes', async () => {
+      const { db } = createMockDb();
+      const classMapper = {
+        findByIdForUpdate: jest.fn().mockResolvedValue(makeGroupClass({ status: 'ACTIVE' })),
+        markDissolvedEarly: jest.fn(),
+      } as unknown as ClassMapper;
+      const classStudentMapper = {
+        archiveActiveMembersByClass: jest.fn(),
+      } as unknown as ClassStudentMapper;
+      const courseOrderMapper = {
+        cancelPendingGroupByClass: jest.fn(),
+      } as unknown as CourseOrderMapper;
+      const scheduleHoldPort = {
+        isReady: () => true,
+        releaseHolds: jest.fn(),
+      } as unknown as ScheduleHoldPort;
+      const creditDeductionService = {
+        deductForGroupDissolve: jest.fn(),
+      } as unknown as CreditDeductionService;
+      const auditLogMapper = {
+        append: jest.fn(),
+      } as unknown as AuditLogMapper;
+      const entityStateLogMapper = {
+        append: jest.fn(),
+      } as unknown as EntityStateLogMapper;
+      const timeslotMapper = {
+        countStartedUnsettledByClass: jest.fn().mockResolvedValue(2),
+        listStartedScheduledIdsByClass: jest.fn().mockResolvedValue(['ts1', 'ts2']),
+      } as unknown as TimeslotMapper;
+      const classLifecycleGuardPort: ClassLifecycleGuardPort = {
+        isReady: () => true,
+        assertCanArchive: jest.fn(),
+        assertCanArchiveOrDissolve: jest.fn(),
+        hasActiveScheduledLessons: jest.fn(),
+      };
+
+      const workflow = new ClassDissolveWorkflow({
+        db,
+        classMapper,
+        classStudentMapper,
+        courseOrderMapper,
+        timeslotMapper,
+        auditLogMapper,
+        entityStateLogMapper,
+        classLifecycleGuardPort,
+        scheduleHoldPort,
+        creditDeductionService,
+      });
+
+      await expect(
+        workflow.dissolveEarly('accAdmin01', 'cls000000001', {
+          dissolveReason: 'SCHEDULE_CONFLICT',
+          dissolveDisposition: 'REFUND_CLOSE',
+          dissolveRemark: 'Started lessons exist',
+        })
+      ).rejects.toMatchObject({
+        statusCode: 409,
+        errorCode: 'CLASS_DISSOLVE_HAS_STARTED_LESSONS',
+        details: { startedLessonCount: 2, timeslotIds: ['ts1', 'ts2'] },
+      });
+
+      expect(classMapper.markDissolvedEarly).not.toHaveBeenCalled();
+      expect(classStudentMapper.archiveActiveMembersByClass).not.toHaveBeenCalled();
+      expect(courseOrderMapper.cancelPendingGroupByClass).not.toHaveBeenCalled();
+      expect(scheduleHoldPort.releaseHolds).not.toHaveBeenCalled();
+      expect(creditDeductionService.deductForGroupDissolve).not.toHaveBeenCalled();
+      expect(auditLogMapper.append).not.toHaveBeenCalled();
+      expect(entityStateLogMapper.append).not.toHaveBeenCalled();
     });
 
     it('cancels PENDING_CONFIRM orders, releases G-HOLDs, and invokes deductForGroupDissolve inside the same tx while keeping PAID orders intact', async () => {
@@ -757,8 +986,16 @@ describe('M1C & M1E L2 Services, Privacy Scanner & ClassDissolveWorkflow', () =>
       const auditLogMapper = {
         append: jest.fn().mockResolvedValue({}),
       } as unknown as AuditLogMapper;
+      const entityStateLogMapper = {
+        append: jest.fn().mockResolvedValue({}),
+      } as unknown as EntityStateLogMapper;
+      const timeslotMapper = {
+        countStartedUnsettledByClass: jest.fn().mockResolvedValue(0),
+        listStartedScheduledIdsByClass: jest.fn().mockResolvedValue([]),
+      } as unknown as TimeslotMapper;
       const classLifecycleGuardPort: ClassLifecycleGuardPort = {
         isReady: () => true,
+        assertCanArchive: jest.fn().mockResolvedValue(undefined),
         assertCanArchiveOrDissolve: jest.fn().mockResolvedValue(undefined),
         hasActiveScheduledLessons: jest.fn().mockResolvedValue(false),
       };
@@ -768,7 +1005,9 @@ describe('M1C & M1E L2 Services, Privacy Scanner & ClassDissolveWorkflow', () =>
         classMapper,
         classStudentMapper,
         courseOrderMapper,
+        timeslotMapper,
         auditLogMapper,
+        entityStateLogMapper,
         classLifecycleGuardPort,
         scheduleHoldPort,
         creditDeductionService,

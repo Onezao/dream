@@ -117,6 +117,7 @@ describe('M1B Teacher & Monitor Routes & Role Guards', () => {
       getWeeklyTemplateRecord: jest.fn(),
       createTeacher: jest.fn(),
       createMonitorTeacher: jest.fn(),
+      bindAccount: jest.fn(),
       updateProfile: jest.fn(),
       updateImmediatePrice: jest.fn(),
       scheduleNextCyclePrice: jest.fn(),
@@ -253,6 +254,104 @@ describe('M1B Teacher & Monitor Routes & Role Guards', () => {
 
       expect(res.statusCode).toBe(503);
       expect(res.json().code).toBe('GUARD_NOT_READY');
+    });
+  });
+
+  describe('Admin Teacher Account Binding', () => {
+    it('rejects a non-admin caller with 403', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/dream/v1/admin/teachers/tchProf00001/bind-account',
+        headers: authHeaders('accParent001'),
+        payload: { accountId: 'accTeacher02' },
+      });
+
+      expect(res.statusCode).toBe(403);
+      expect(mockTeacherService.bindAccount).not.toHaveBeenCalled();
+    });
+
+    it('binds an account and returns the updated teacher for admins', async () => {
+      mockTeacherService.bindAccount.mockResolvedValueOnce({
+        id: 'tchProf00001',
+        accountId: 'accTeacher02',
+        status: 'ACTIVE',
+      } as never);
+
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/dream/v1/admin/teachers/tchProf00001/bind-account',
+        headers: authHeaders('accAdmin0001'),
+        payload: { accountId: 'accTeacher02' },
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.json().data).toMatchObject({
+        id: 'tchProf00001',
+        accountId: 'accTeacher02',
+        status: 'ACTIVE',
+      });
+      expect(mockTeacherService.bindAccount).toHaveBeenCalledWith(
+        'accAdmin0001',
+        'tchProf00001',
+        { accountId: 'accTeacher02' },
+        expect.anything()
+      );
+    });
+
+    it('propagates 404 ACCOUNT_NOT_FOUND', async () => {
+      mockTeacherService.bindAccount.mockRejectedValueOnce(
+        new ApiError('Account not found for the specified account', 404, 'ACCOUNT_NOT_FOUND')
+      );
+
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/dream/v1/admin/teachers/tchProf00001/bind-account',
+        headers: authHeaders('accAdmin0001'),
+        payload: { email: 'ghost@example.com' },
+      });
+
+      expect(res.statusCode).toBe(404);
+      expect(res.json().code).toBe('ACCOUNT_NOT_FOUND');
+    });
+
+    it('propagates 409 ACCOUNT_NOT_ACTIVE and TEACHER_NOT_BINDABLE', async () => {
+      mockTeacherService.bindAccount.mockRejectedValueOnce(
+        new ApiError('Target account is not active', 409, 'ACCOUNT_NOT_ACTIVE')
+      );
+
+      const inactive = await app.inject({
+        method: 'POST',
+        url: '/api/dream/v1/admin/teachers/tchProf00001/bind-account',
+        headers: authHeaders('accAdmin0001'),
+        payload: { accountId: 'accTeacher02' },
+      });
+      expect(inactive.statusCode).toBe(409);
+      expect(inactive.json().code).toBe('ACCOUNT_NOT_ACTIVE');
+
+      mockTeacherService.bindAccount.mockRejectedValueOnce(
+        new ApiError('Resigned teacher profile cannot be bound', 409, 'TEACHER_NOT_BINDABLE')
+      );
+
+      const resigned = await app.inject({
+        method: 'POST',
+        url: '/api/dream/v1/admin/teachers/tchProf00001/bind-account',
+        headers: authHeaders('accAdmin0001'),
+        payload: { accountId: 'accTeacher02' },
+      });
+      expect(resigned.statusCode).toBe(409);
+      expect(resigned.json().code).toBe('TEACHER_NOT_BINDABLE');
+    });
+
+    it('rejects payloads supplying both accountId and email with 400', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/dream/v1/admin/teachers/tchProf00001/bind-account',
+        headers: authHeaders('accAdmin0001'),
+        payload: { accountId: 'accTeacher02', email: 'teacher@example.com' },
+      });
+
+      expect(res.statusCode).toBe(400);
+      expect(mockTeacherService.bindAccount).not.toHaveBeenCalled();
     });
   });
 

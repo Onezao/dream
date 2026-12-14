@@ -14,6 +14,7 @@ import {
   StudentLifecycleService,
   StudentProfileService,
   StaffAccountCheckPort,
+  SystemConfigService,
   TeacherStudentAccessPort,
   TrialStudentService,
 } from '@topeetop/dream-core';
@@ -26,6 +27,7 @@ export interface StudentControllerDeps {
   studentLifecycleService?: StudentLifecycleService;
   staffAccountCheckPort?: StaffAccountCheckPort;
   teacherStudentAccessPort?: TeacherStudentAccessPort;
+  systemConfigService?: SystemConfigService;
   studentAssetCheckPort?: StudentAssetCheckPort;
   studentArchivePropagationPort?: StudentArchivePropagationPort;
 }
@@ -40,6 +42,7 @@ export class StudentController {
       deps.studentProfileService ??
       new StudentProfileService({
         teacherStudentAccessPort: deps.teacherStudentAccessPort,
+        systemConfigService: deps.systemConfigService,
       });
 
     this.trialService =

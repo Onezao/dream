@@ -152,6 +152,7 @@ describe('ClassOrderLockAdapter', () => {
     } as unknown as ClassMapper;
     const guard: ClassLifecycleGuardPort = {
       isReady: () => true,
+      assertCanArchive: jest.fn(),
       assertCanArchiveOrDissolve: jest.fn(),
       hasActiveScheduledLessons: jest.fn(),
       hasOrdersOrTimeslots: jest.fn().mockResolvedValue(true),
@@ -172,6 +173,7 @@ describe('ClassOrderLockAdapter', () => {
     } as unknown as ClassMapper;
     const guard: ClassLifecycleGuardPort = {
       isReady: () => true,
+      assertCanArchive: jest.fn(),
       assertCanArchiveOrDissolve: jest.fn(),
       hasActiveScheduledLessons: jest.fn(),
       hasOrdersOrTimeslots: jest.fn().mockResolvedValue(false),
@@ -196,6 +198,7 @@ describe('ClassOrderLockAdapter', () => {
     } as unknown as ClassMapper;
     const guard: ClassLifecycleGuardPort = {
       isReady: () => true,
+      assertCanArchive: jest.fn(),
       assertCanArchiveOrDissolve: jest
         .fn()
         .mockRejectedValue(new ApiError('Blocked', 409, 'CLASS_HAS_ORDERS')),

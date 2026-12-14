@@ -338,7 +338,7 @@ describe('WorkspaceAggregationAdapters (M0 Home Feed Production Adapters)', () =
       } as unknown as CoursewareMapper;
 
       const mockLearningProgressService = {
-        listTargetProgress: jest.fn(async (targetType: string, targetId: string) => {
+        listTargetProgress: jest.fn(async (_actor: unknown, targetType: string, targetId: string) => {
           if (targetType === 'STUDENT' && targetId === 'stu_00000001') {
             return [
               {

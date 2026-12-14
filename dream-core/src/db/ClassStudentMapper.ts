@@ -234,6 +234,124 @@ export class ClassStudentMapper extends BaseMapper<ClassStudentRow> {
   }
 
   /**
+   * Checks whether a student is an ACTIVE member of a non-deleted ACTIVE group class
+   * whose primary teacher is the given teacher profile.
+   */
+  async hasActiveMembershipUnderTeacher(
+    studentProfileId: string,
+    teacherProfileId: string,
+    client?: PoolClient
+  ): Promise<boolean> {
+    const sql = `
+      SELECT 1
+      FROM ${this.fullTableName} cs
+      JOIN dream.classes c ON c.id = cs.class_id
+      WHERE cs.student_profile_id = $1
+        AND cs.status = 'ACTIVE'
+        AND c.teacher_profile_id = $2
+        AND c.status = 'ACTIVE'
+        AND c.deleted_at IS NULL
+      LIMIT 1;
+    `;
+
+    const row = await this.executeQuerySingle<QueryResultRow>(
+      sql,
+      [studentProfileId, teacherProfileId],
+      client
+    );
+    return Boolean(row);
+  }
+
+  /**
+   * Checks whether a class has at least one ACTIVE member whose parent account is the given account.
+   */
+  async hasActiveMemberForParentAccount(
+    classId: string,
+    parentAccountId: string,
+    client?: PoolClient
+  ): Promise<boolean> {
+    const sql = `
+      SELECT 1
+      FROM ${this.fullTableName} cs
+      JOIN dream.student_profiles sp ON sp.id = cs.student_profile_id
+      WHERE cs.class_id = $1
+        AND cs.status = 'ACTIVE'
+        AND sp.account_id = $2
+        AND sp.deleted_at IS NULL
+      LIMIT 1;
+    `;
+
+    const row = await this.executeQuerySingle<QueryResultRow>(
+      sql,
+      [classId, parentAccountId],
+      client
+    );
+    return Boolean(row);
+  }
+
+  /**
+   * Checks whether a student is an ACTIVE member of a non-deleted ACTIVE group class
+   * whose owning monitor profile is the given monitor.
+   */
+  async hasActiveMembershipUnderMonitor(
+    studentProfileId: string,
+    monitorProfileId: string,
+    client?: PoolClient
+  ): Promise<boolean> {
+    const sql = `
+      SELECT 1
+      FROM ${this.fullTableName} cs
+      JOIN dream.classes c ON c.id = cs.class_id
+      WHERE cs.student_profile_id = $1
+        AND cs.status = 'ACTIVE'
+        AND c.monitor_profile_id = $2
+        AND c.status = 'ACTIVE'
+        AND c.deleted_at IS NULL
+      LIMIT 1;
+    `;
+
+    const row = await this.executeQuerySingle<QueryResultRow>(
+      sql,
+      [studentProfileId, monitorProfileId],
+      client
+    );
+    return Boolean(row);
+  }
+
+  /**
+   * Checks whether a student is an ACTIVE member of a non-deleted ACTIVE group class that
+   * has an uncompleted SCHEDULED lesson held by the given teacher. `current_teacher_id`
+   * is authoritative once a substitute takes over, falling back to the original teacher.
+   */
+  async hasActiveMembershipInScheduledClassForTeacher(
+    studentProfileId: string,
+    teacherProfileId: string,
+    client?: PoolClient
+  ): Promise<boolean> {
+    const sql = `
+      SELECT 1
+      FROM ${this.fullTableName} cs
+      JOIN dream.classes c ON c.id = cs.class_id
+      JOIN dream.timeslots ts ON ts.class_id = c.id
+      WHERE cs.student_profile_id = $1
+        AND cs.status = 'ACTIVE'
+        AND c.status = 'ACTIVE'
+        AND c.deleted_at IS NULL
+        AND ts.slot_kind = 'GROUP'
+        AND ts.status = 'SCHEDULED'
+        AND COALESCE(ts.current_teacher_id, ts.original_teacher_id) = $2
+      LIMIT 1;
+    `;
+
+    const row = await this.executeQuerySingle<QueryResultRow>(
+      sql,
+      [studentProfileId, teacherProfileId],
+      client
+    );
+    return Boolean(row);
+  }
+
+  /**
    * Counts currently ACTIVE student memberships in a class.
    */
   async countActiveByClassId(classId: string, client?: PoolClient): Promise<number> {

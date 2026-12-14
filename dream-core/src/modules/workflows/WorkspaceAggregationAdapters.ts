@@ -357,18 +357,24 @@ export class ProductionParentHomeFeedAdapter implements ParentHomeFeedPort {
       Promise.all(
         targetStudentIds.map((studentId) =>
           this.learningProgressService.listTargetProgress(
+            { accountId: params.accountId, role: 'parent' },
             'STUDENT',
             studentId,
-            this.systemConfigService
+            this.systemConfigService,
+            // Trusted internal aggregation: student IDs are scoped to this parent account.
+            { trustedInternal: true }
           )
         )
       ),
       Promise.all(
         uniqueClassIds.map((classId) =>
           this.learningProgressService.listTargetProgress(
+            { accountId: params.accountId, role: 'parent' },
             'CLASS',
             classId,
-            this.systemConfigService
+            this.systemConfigService,
+            // Trusted internal aggregation: class IDs belong to this parent's active students.
+            { trustedInternal: true }
           )
         )
       ),
@@ -796,9 +802,16 @@ export class ProductionTeacherDashboardAdapter implements TeacherDashboardPort {
         uniqueStudents.map(async (studentId) => ({
           targetId: studentId,
           progress: await this.learningProgressService.listTargetProgress(
+            {
+              accountId: params.accountId,
+              role: 'teacher',
+              teacherProfileId: params.teacherProfileId,
+            },
             'STUDENT',
             studentId,
-            this.systemConfigService
+            this.systemConfigService,
+            // Trusted internal aggregation: students come from this teacher's own lessons.
+            { trustedInternal: true }
           ),
         }))
       ),
@@ -806,9 +819,16 @@ export class ProductionTeacherDashboardAdapter implements TeacherDashboardPort {
         uniqueClasses.map(async (classId) => ({
           targetId: classId,
           progress: await this.learningProgressService.listTargetProgress(
+            {
+              accountId: params.accountId,
+              role: 'teacher',
+              teacherProfileId: params.teacherProfileId,
+            },
             'CLASS',
             classId,
-            this.systemConfigService
+            this.systemConfigService,
+            // Trusted internal aggregation: classes come from this teacher's own lessons.
+            { trustedInternal: true }
           ),
         }))
       ),

@@ -159,6 +159,19 @@ export class PriceTierService {
             'LAST_ACTIVE_PRICE_TIER_REQUIRED'
           );
         }
+
+        if (!this.priceTierUsageCheckPort.isReady()) {
+          throw new ApiError('Price tier usage guard is not ready', 503, 'GUARD_NOT_READY');
+        }
+
+        const inUse = await this.priceTierUsageCheckPort.isPriceTierUsed(tierId, client);
+        if (inUse) {
+          throw new ApiError(
+            'Price tier is currently in use and cannot be disabled',
+            409,
+            'PRICE_TIER_IN_USE'
+          );
+        }
       }
 
       if (existing.status === parsed.data.status) {

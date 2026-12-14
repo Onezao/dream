@@ -94,6 +94,7 @@ describe('M5 Settlement Services (DI Unit)', () => {
       const { db } = createMockDbWithTx();
       const timeslotMapper = {
         closeCompletedLessonsForDate: jest.fn().mockResolvedValue(['ts_1', 'ts_2']),
+        findTrialStudentProfileIdsByTimeslotIds: jest.fn().mockResolvedValue([]),
       } as any;
 
       const svc = new DailyCloseLessonService({ db, timeslotMapper });
@@ -112,6 +113,7 @@ describe('M5 Settlement Services (DI Unit)', () => {
       const { db } = createMockDbWithTx();
       const timeslotMapper = {
         closeCompletedLessonsForDate: jest.fn().mockResolvedValue(['ts_1', 'ts_2']),
+        findTrialStudentProfileIdsByTimeslotIds: jest.fn().mockResolvedValue([]),
       } as any;
       const markFulfilledByTimeslotIds = jest.fn().mockResolvedValue([
         { id: 'sub_1', timeslotId: 'ts_1' },
@@ -148,6 +150,7 @@ describe('M5 Settlement Services (DI Unit)', () => {
       const { db } = createMockDbWithTx();
       const timeslotMapper = {
         closeCompletedLessonsForDate: jest.fn().mockResolvedValue([]),
+        findTrialStudentProfileIdsByTimeslotIds: jest.fn().mockResolvedValue([]),
       } as any;
       const markFulfilledByTimeslotIds = jest.fn();
 
@@ -160,6 +163,86 @@ describe('M5 Settlement Services (DI Unit)', () => {
       const res = await svc.closePreviousDayLessons(new Date('2026-11-30T18:00:00.000Z'));
       expect(res.closedCount).toBe(0);
       expect(markFulfilledByTimeslotIds).not.toHaveBeenCalled();
+    });
+
+    it('stamps trial students last_trial_ts_settled_at inside the close transaction/client', async () => {
+      const { db, mockClient } = createMockDbWithTx();
+      const closedAt = new Date('2026-11-30T18:00:00.000Z');
+      const timeslotMapper = {
+        closeCompletedLessonsForDate: jest.fn().mockResolvedValue(['ts_1', 'ts_2']),
+        findTrialStudentProfileIdsByTimeslotIds: jest
+          .fn()
+          .mockResolvedValue(['sp_trial_1', 'sp_trial_2']),
+      } as any;
+      const touchLastTrialTsSettledAt = jest.fn().mockResolvedValue(2);
+      const markFulfilledByTimeslotIds = jest.fn().mockResolvedValue([]);
+
+      const svc = new DailyCloseLessonService({
+        db,
+        timeslotMapper,
+        studentProfileMapper: { touchLastTrialTsSettledAt } as any,
+        substitutionTicketMapper: { markFulfilledByTimeslotIds } as any,
+      });
+
+      await svc.closePreviousDayLessons(closedAt);
+
+      expect(timeslotMapper.findTrialStudentProfileIdsByTimeslotIds).toHaveBeenCalledWith(
+        ['ts_1', 'ts_2'],
+        mockClient
+      );
+      expect(touchLastTrialTsSettledAt).toHaveBeenCalledWith(
+        ['sp_trial_1', 'sp_trial_2'],
+        closedAt,
+        mockClient
+      );
+      // The close and the trial marker must share the exact same transaction client.
+      expect(timeslotMapper.closeCompletedLessonsForDate.mock.calls[0][1]).toBe(mockClient);
+      expect(touchLastTrialTsSettledAt.mock.calls[0][2]).toBe(mockClient);
+    });
+
+    it('falls back to new Date() as settledAt when no batch time is provided', async () => {
+      jest.useFakeTimers().setSystemTime(new Date('2026-12-02T18:00:00.000Z'));
+      try {
+        const { db } = createMockDbWithTx();
+        const timeslotMapper = {
+          closeCompletedLessonsForDate: jest.fn().mockResolvedValue(['ts_1']),
+          findTrialStudentProfileIdsByTimeslotIds: jest.fn().mockResolvedValue(['sp_trial_1']),
+        } as any;
+        const touchLastTrialTsSettledAt = jest.fn().mockResolvedValue(1);
+
+        const svc = new DailyCloseLessonService({
+          db,
+          timeslotMapper,
+          studentProfileMapper: { touchLastTrialTsSettledAt } as any,
+        });
+
+        await svc.closePreviousDayLessons();
+
+        const settledAt = touchLastTrialTsSettledAt.mock.calls[0][1] as Date;
+        expect(settledAt).toBeInstanceOf(Date);
+        expect(settledAt.toISOString()).toBe('2026-12-02T18:00:00.000Z');
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('does not touch trial timestamps when no trial students were closed', async () => {
+      const { db } = createMockDbWithTx();
+      const timeslotMapper = {
+        closeCompletedLessonsForDate: jest.fn().mockResolvedValue(['ts_official_1']),
+        findTrialStudentProfileIdsByTimeslotIds: jest.fn().mockResolvedValue([]),
+      } as any;
+      const touchLastTrialTsSettledAt = jest.fn();
+
+      const svc = new DailyCloseLessonService({
+        db,
+        timeslotMapper,
+        studentProfileMapper: { touchLastTrialTsSettledAt } as any,
+      });
+
+      await svc.closePreviousDayLessons(new Date('2026-11-30T18:00:00.000Z'));
+
+      expect(touchLastTrialTsSettledAt).not.toHaveBeenCalled();
     });
   });
 

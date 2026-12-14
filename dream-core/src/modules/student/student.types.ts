@@ -304,6 +304,8 @@ export interface TeacherStudentDto {
   preferredCourseTypeIds: string[];
   studentNote: string;
   noteVersion: number;
+  completedCount: number;
+  totalCount: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -363,7 +365,15 @@ export function mapRecordToMonitorDto(record: StudentProfileRecord): MonitorStud
   };
 }
 
-export function mapRecordToTeacherDto(record: StudentProfileRecord): TeacherStudentDto {
+export interface TeacherStudentCycleStats {
+  completedCount: number;
+  totalCount: number;
+}
+
+export function mapRecordToTeacherDto(
+  record: StudentProfileRecord,
+  stats?: TeacherStudentCycleStats
+): TeacherStudentDto {
   return {
     id: record.id,
     status: record.status,
@@ -376,6 +386,8 @@ export function mapRecordToTeacherDto(record: StudentProfileRecord): TeacherStud
     preferredCourseTypeIds: record.preferredCourseTypeIds,
     studentNote: record.studentNote,
     noteVersion: record.noteVersion,
+    completedCount: stats?.completedCount ?? 0,
+    totalCount: stats?.totalCount ?? 0,
     createdAt: record.createdAt.toISOString(),
     updatedAt: record.updatedAt.toISOString(),
   };

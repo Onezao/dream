@@ -173,7 +173,7 @@ describe('Wave A Cross-Module Port Wiring', () => {
       } as unknown as CoursewareMapper;
 
       const mockLearningProgressService = {
-        listTargetProgress: jest.fn(async (targetType: string) => {
+        listTargetProgress: jest.fn(async (_actor: unknown, targetType: string) => {
           if (targetType === 'STUDENT') {
             return [
               {

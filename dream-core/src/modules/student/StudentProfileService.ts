@@ -10,12 +10,15 @@ import { AuditLogMapper } from '../../db/AuditLogMapper.js';
 import { MonitorProfileMapper } from '../../db/MonitorProfileMapper.js';
 import { StudentProfileMapper } from '../../db/StudentProfileMapper.js';
 import { StudentProfileStatusLogMapper } from '../../db/StudentProfileStatusLogMapper.js';
+import { TimeslotMapper } from '../../db/TimeslotMapper.js';
 import type {
   PreferredScheduleSlot,
   StudentProfileRecord,
   UpdateStudentProfileDbInput,
 } from '../../types/studentProfile.types.js';
 import { AuditHelper } from '../shared/AuditHelper.js';
+import { CycleAnchorCalculator } from '../shared/CycleAnchorCalculator.js';
+import { SystemConfigService } from '../shared/SystemConfigService.js';
 import {
   AdminStudentDto,
   CANONICAL_NICKNAME_REGEX,
@@ -40,6 +43,31 @@ import {
 } from './student.types.js';
 
 export const MAX_OFFICIAL_PROFILES_PER_ACCOUNT = 10;
+const GLOBAL_CYCLE_ANCHOR_CONFIG_KEY = 'global_4week_anchor_monday';
+
+function extractAnchorMonday(rawConfig: unknown): string {
+  let anchorMonday: string | undefined;
+  if (typeof rawConfig === 'string') {
+    anchorMonday = rawConfig;
+  } else if (rawConfig && typeof rawConfig === 'object') {
+    const record = rawConfig as Record<string, unknown>;
+    if (typeof record.anchorMonday === 'string') {
+      anchorMonday = record.anchorMonday;
+    } else if (typeof record.date === 'string') {
+      anchorMonday = record.date;
+    }
+  }
+
+  if (!anchorMonday) {
+    throw new ApiError(
+      'Invalid global_4week_anchor_monday system config value',
+      500,
+      'INVALID_SYSTEM_CONFIG'
+    );
+  }
+
+  return anchorMonday;
+}
 
 export interface ParsedCanonicalNickname {
   englishName: string;
@@ -65,7 +93,10 @@ export interface StudentProfileServiceDeps {
   studentProfileStatusLogMapper?: StudentProfileStatusLogMapper;
   auditLogMapper?: AuditLogMapper;
   monitorProfileMapper?: MonitorProfileMapper;
+  timeslotMapper?: TimeslotMapper;
+  systemConfigService?: SystemConfigService;
   teacherStudentAccessPort?: TeacherStudentAccessPort;
+  now?: () => number;
 }
 
 /**
@@ -120,7 +151,10 @@ export class StudentProfileService {
   private readonly studentProfileStatusLogMapper: StudentProfileStatusLogMapper;
   private readonly auditLogMapper: AuditLogMapper;
   private readonly monitorProfileMapper: MonitorProfileMapper;
+  private readonly timeslotMapper: TimeslotMapper;
+  private readonly systemConfigService: SystemConfigService;
   private readonly teacherStudentAccessPort?: TeacherStudentAccessPort;
+  private readonly now: () => number;
 
   constructor(deps: StudentProfileServiceDeps = {}) {
     this.db = deps.db;
@@ -129,7 +163,52 @@ export class StudentProfileService {
       deps.studentProfileStatusLogMapper ?? new StudentProfileStatusLogMapper(deps.db);
     this.auditLogMapper = deps.auditLogMapper ?? new AuditLogMapper(deps.db);
     this.monitorProfileMapper = deps.monitorProfileMapper ?? new MonitorProfileMapper(deps.db);
+    this.timeslotMapper = deps.timeslotMapper ?? new TimeslotMapper(deps.db);
+    this.systemConfigService =
+      deps.systemConfigService ?? new SystemConfigService({ db: deps.db });
     this.teacherStudentAccessPort = deps.teacherStudentAccessPort;
+    this.now = deps.now ?? (() => Date.now());
+  }
+
+  /**
+   * Resolves the current global 4-week cycle `[start, nextStart)` in UTC+8.
+   * Missing or invalid `global_4week_anchor_monday` fails closed with 500 INVALID_SYSTEM_CONFIG
+   * instead of silently returning 0/0 cycle statistics.
+   */
+  private async resolveCurrentCycleRange(): Promise<{
+    startDate: string;
+    endDateExclusive: string;
+  }> {
+    let rawAnchorConfig: unknown;
+    try {
+      rawAnchorConfig = await this.systemConfigService.getConfigValue(
+        GLOBAL_CYCLE_ANCHOR_CONFIG_KEY
+      );
+    } catch (error) {
+      if (ApiError.isApiError(error) && error.errorCode === 'CONFIG_NOT_FOUND') {
+        throw new ApiError(
+          'Invalid global_4week_anchor_monday system config value',
+          500,
+          'INVALID_SYSTEM_CONFIG'
+        );
+      }
+      throw error;
+    }
+
+    const anchorMonday = extractAnchorMonday(rawAnchorConfig);
+    try {
+      const cycle = CycleAnchorCalculator.calculateCycle(anchorMonday, this.now());
+      return {
+        startDate: cycle.cycleStartDate,
+        endDateExclusive: cycle.nextCycleStartDate,
+      };
+    } catch {
+      throw new ApiError(
+        'Invalid global_4week_anchor_monday system config value',
+        500,
+        'INVALID_SYSTEM_CONFIG'
+      );
+    }
   }
 
   private async runTx<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
@@ -185,19 +264,24 @@ export class StudentProfileService {
     }
 
     if (actor.role === 'teacher') {
-      if (this.teacherStudentAccessPort) {
-        const hasAccess = await this.teacherStudentAccessPort.hasActiveStudentAccess(
-          actor.accountId,
-          profile.id,
-          client
+      if (!this.teacherStudentAccessPort) {
+        throw new ApiError(
+          'Teacher student access guard is not configured',
+          403,
+          'FORBIDDEN'
         );
-        if (!hasAccess) {
-          throw new ApiError(
-            'Teacher does not have active scheduled access to this student',
-            403,
-            'TEACHER_NOTE_ACCESS_REVOKED'
-          );
-        }
+      }
+      const hasAccess = await this.teacherStudentAccessPort.hasActiveStudentAccess(
+        actor.accountId,
+        profile.id,
+        client
+      );
+      if (!hasAccess) {
+        throw new ApiError(
+          'Teacher does not have active scheduled access to this student',
+          403,
+          'TEACHER_NOTE_ACCESS_REVOKED'
+        );
       }
       return;
     }
@@ -849,6 +933,26 @@ export class StudentProfileService {
         ? await this.studentProfileMapper.listAllTrial()
         : await this.studentProfileMapper.listAllNonDeleted();
       return records.map(mapRecordToAdminDto);
+    }
+
+    if (actor.role === 'teacher') {
+      if (!actor.teacherProfileId) {
+        return [];
+      }
+
+      const cycleRange = await this.resolveCurrentCycleRange();
+      const records = await this.studentProfileMapper.listByTeacher(actor.teacherProfileId);
+      if (records.length === 0) {
+        return [];
+      }
+
+      const cycleStats = await this.timeslotMapper.countTeacherStudentCycleLessons(
+        actor.teacherProfileId,
+        cycleRange.startDate,
+        cycleRange.endDateExclusive
+      );
+
+      return records.map((record) => mapRecordToTeacherDto(record, cycleStats.get(record.id)));
     }
 
     return [];

@@ -624,6 +624,26 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
   }
 
   /**
+   * Counts `PENDING_CONFIRM` GROUP course orders for a class.
+   * Archive guard: pending orders must be confirmed or cancelled first.
+   */
+  async countPendingGroupByClass(classId: string, client?: PoolClient): Promise<number> {
+    const sql = `
+      SELECT COUNT(*)::int AS cnt
+      FROM ${this.fullTableName}
+      WHERE class_id = $1
+        AND order_kind = 'GROUP'
+        AND status = 'PENDING_CONFIRM';
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow & { cnt: number | string }>(
+      sql,
+      [classId],
+      client
+    );
+    return row ? Number(row.cnt) : 0;
+  }
+
+  /**
    * Counts PENDING_CONFIRM course orders for a student (student asset guard: active orders).
    */
   async countPendingByStudent(

@@ -253,10 +253,6 @@ export class ClassMapper extends BaseMapper<GroupClassRow> {
       setClauses.push(`short_name = $${paramIndex++}`);
       params.push(data.shortName);
     }
-    if (data.monitorProfileId !== undefined) {
-      setClauses.push(`monitor_profile_id = $${paramIndex++}`);
-      params.push(data.monitorProfileId);
-    }
     if (data.teacherProfileId !== undefined) {
       setClauses.push(`teacher_profile_id = $${paramIndex++}`);
       params.push(data.teacherProfileId);
@@ -347,6 +343,7 @@ export class ClassMapper extends BaseMapper<GroupClassRow> {
       UPDATE ${this.fullTableName}
       SET status = 'ARCHIVED',
           archived_at = NOW(),
+          auto_renewal_paused = TRUE,
           updated_at = NOW()
       WHERE id = $1 AND status = 'ACTIVE' AND deleted_at IS NULL
       RETURNING *;

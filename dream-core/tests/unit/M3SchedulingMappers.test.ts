@@ -142,6 +142,50 @@ describe('M3A & M3D Mappers (DI White-Box)', () => {
     expect(mockDb.getOne.mock.calls[0][1]).toEqual(['stu_1', 'mon_1']);
   });
 
+  it('TimeslotMapper.updateHelper only matches the current holder, not a replaced original teacher', async () => {
+    const mockDb = createMockDb([{ '?column?': 1 }]);
+    const mapper = new TimeslotMapper(mockDb);
+
+    await expect(
+      mapper.hasScheduledOneOnOneForTeacher('stu_1', 'tch_sub')
+    ).resolves.toBe(true);
+    const oneOnOneSql = mockDb.getOne.mock.calls[0][0] as string;
+    expect(oneOnOneSql).toContain(
+      'COALESCE(current_teacher_id, original_teacher_id) = $2'
+    );
+    expect(oneOnOneSql).not.toContain('original_teacher_id = $2 OR');
+    expect(mockDb.getOne.mock.calls[0][1]).toEqual(['stu_1', 'tch_sub']);
+
+    await expect(mapper.hasScheduledClassForTeacher('cls_1', 'tch_sub')).resolves.toBe(true);
+    const classSql = mockDb.getOne.mock.calls[1][0] as string;
+    expect(classSql).toContain(
+      'COALESCE(current_teacher_id, original_teacher_id) = $2'
+    );
+    expect(classSql).not.toContain('original_teacher_id = $2 OR');
+    expect(mockDb.getOne.mock.calls[1][1]).toEqual(['cls_1', 'tch_sub']);
+  });
+
+  it('ClassStudentMapper finds student membership under a SCHEDULED class lesson held by the teacher', async () => {
+    const mockDb = createMockDb([{ '?column?': 1 }]);
+    const mapper = new ClassStudentMapper(mockDb);
+
+    await expect(
+      mapper.hasActiveMembershipInScheduledClassForTeacher('stu_1', 'tch_sub')
+    ).resolves.toBe(true);
+
+    const sql = mockDb.getOne.mock.calls[0][0] as string;
+    expect(sql).toContain('FROM dream.class_students cs');
+    expect(sql).toContain('JOIN dream.classes c');
+    expect(sql).toContain('JOIN dream.timeslots ts ON ts.class_id = c.id');
+    expect(sql).toContain("cs.status = 'ACTIVE'");
+    expect(sql).toContain("c.status = 'ACTIVE'");
+    expect(sql).toContain("ts.status = 'SCHEDULED'");
+    expect(sql).toContain(
+      'COALESCE(ts.current_teacher_id, ts.original_teacher_id) = $2'
+    );
+    expect(mockDb.getOne.mock.calls[0][1]).toEqual(['stu_1', 'tch_sub']);
+  });
+
   it('TimeslotMapper markScheduled and unscheduleToPool update dream.timeslots atomically', async () => {
     const client = createMockClient([
       {

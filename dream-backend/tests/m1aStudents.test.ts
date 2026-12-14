@@ -116,6 +116,8 @@ describe('M1A Student Profile Routes & Role Isolation', () => {
     preferredCourseTypeIds: ['ct001'],
     studentNote: 'Prefers phonics games',
     noteVersion: 1,
+    completedCount: 2,
+    totalCount: 4,
     createdAt: '2026-12-01T00:00:00.000Z',
     updatedAt: '2026-12-01T00:00:00.000Z',
   };

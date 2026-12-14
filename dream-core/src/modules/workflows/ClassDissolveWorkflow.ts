@@ -10,6 +10,8 @@ import { AuditLogMapper } from '../../db/AuditLogMapper.js';
 import { ClassMapper } from '../../db/ClassMapper.js';
 import { ClassStudentMapper } from '../../db/ClassStudentMapper.js';
 import { CourseOrderMapper } from '../../db/CourseOrderMapper.js';
+import { EntityStateLogMapper } from '../../db/EntityStateLogMapper.js';
+import { TimeslotMapper } from '../../db/TimeslotMapper.js';
 import {
   ClassDissolveResult,
   ClassLifecycleGuardPort,
@@ -26,11 +28,16 @@ export interface ClassDissolveWorkflowDeps {
   classMapper?: ClassMapper;
   classStudentMapper?: ClassStudentMapper;
   courseOrderMapper?: CourseOrderMapper;
+  timeslotMapper?: TimeslotMapper;
   auditLogMapper?: AuditLogMapper;
+  entityStateLogMapper?: EntityStateLogMapper;
   classLifecycleGuardPort?: ClassLifecycleGuardPort;
   scheduleHoldPort?: ScheduleHoldPort;
   creditDeductionService?: CreditDeductionService;
 }
+
+/** Maximum started-lesson IDs embedded in the dissolve guard error details. */
+const STARTED_LESSON_ID_LIMIT = 20;
 
 /**
  * L5 Workflow orchestrating atomic early dissolution of an M1C group class:
@@ -44,7 +51,9 @@ export class ClassDissolveWorkflow {
   private readonly classMapper: ClassMapper;
   private readonly classStudentMapper: ClassStudentMapper;
   private readonly courseOrderMapper: CourseOrderMapper;
+  private readonly timeslotMapper: TimeslotMapper;
   private readonly auditLogMapper: AuditLogMapper;
+  private readonly entityStateLogMapper: EntityStateLogMapper;
   private readonly classLifecycleGuardPort: ClassLifecycleGuardPort;
   private readonly scheduleHoldPort: ScheduleHoldPort;
   private readonly creditDeductionService: CreditDeductionService;
@@ -54,7 +63,10 @@ export class ClassDissolveWorkflow {
     this.classMapper = deps.classMapper ?? new ClassMapper(deps.db);
     this.classStudentMapper = deps.classStudentMapper ?? new ClassStudentMapper(deps.db);
     this.courseOrderMapper = deps.courseOrderMapper ?? new CourseOrderMapper(deps.db);
+    this.timeslotMapper = deps.timeslotMapper ?? new TimeslotMapper(deps.db);
     this.auditLogMapper = deps.auditLogMapper ?? new AuditLogMapper(deps.db);
+    this.entityStateLogMapper =
+      deps.entityStateLogMapper ?? new EntityStateLogMapper(deps.db);
     this.classLifecycleGuardPort =
       deps.classLifecycleGuardPort ?? new FailClosedClassLifecycleGuardStub();
     this.scheduleHoldPort = deps.scheduleHoldPort ?? new ScheduleHoldService({ db: deps.db });
@@ -100,6 +112,26 @@ export class ClassDissolveWorkflow {
           'Only ACTIVE classes can be dissolved early',
           409,
           'CLASS_NOT_ACTIVE'
+        );
+      }
+
+      // Fail-closed guard: early dissolution must never wipe lessons that already started
+      // but have not settled. Checked after the row lock and before any write.
+      const startedLessonCount = await this.timeslotMapper.countStartedUnsettledByClass(
+        classId,
+        client
+      );
+      if (startedLessonCount > 0) {
+        const timeslotIds = await this.timeslotMapper.listStartedScheduledIdsByClass(
+          classId,
+          STARTED_LESSON_ID_LIMIT,
+          client
+        );
+        throw new ApiError(
+          'Cannot dissolve class early while started lessons remain unsettled',
+          409,
+          'CLASS_DISSOLVE_HAS_STARTED_LESSONS',
+          { startedLessonCount, timeslotIds }
         );
       }
 
@@ -163,6 +195,20 @@ export class ClassDissolveWorkflow {
             futureScheduledCount: deduction?.futureScheduledCount ?? 0,
             unscheduledCount: deduction?.unscheduledCount ?? 0,
           },
+          traceId: traceId ?? null,
+        },
+        client
+      );
+
+      await this.entityStateLogMapper.append(
+        {
+          entityType: 'CLASS',
+          entityId: classId,
+          fromStatus: existing.status,
+          toStatus: dissolved.status,
+          actorAccountId,
+          reason: 'CLASS_DISSOLVE_EARLY',
+          contextJson: { triggerSource: 'CLASS_DISSOLVE_EARLY' },
           traceId: traceId ?? null,
         },
         client

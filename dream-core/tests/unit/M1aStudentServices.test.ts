@@ -20,6 +20,7 @@ import {
   StudentProfileStatusLogMapper,
   SystemConfigService,
   TeacherStudentAccessPort,
+  TimeslotMapper,
   TrialStudentService,
   generateCanonicalNickname,
   parseCanonicalNickname,
@@ -145,6 +146,9 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
       listDynamicForMonitor: jest.fn().mockResolvedValue([]),
       listAllTrial: jest.fn().mockResolvedValue([]),
       listAllNonDeleted: jest.fn().mockResolvedValue([]),
+      listByTeacher: jest.fn().mockResolvedValue([]),
+      listAdminTrialSegments: jest.fn().mockResolvedValue([]),
+      touchLastTrialTsSettledAt: jest.fn().mockResolvedValue(0),
       update: jest.fn(),
       updateById: jest.fn(),
       updateNoteOptimistic: jest.fn(),
@@ -183,19 +187,34 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
   // ===========================================================================
   describe('StudentProfileService', () => {
     let teacherAccessPort: jest.Mocked<TeacherStudentAccessPort>;
+    let systemConfigService: jest.Mocked<SystemConfigService>;
+    let timeslotMapper: jest.Mocked<TimeslotMapper>;
+    let nowMs: number;
+    let now: () => number;
     let service: StudentProfileService;
 
     beforeEach(() => {
       teacherAccessPort = {
         hasActiveStudentAccess: jest.fn().mockResolvedValue(true),
       };
+      systemConfigService = {
+        getConfigValue: jest.fn().mockResolvedValue('2026-11-02'),
+      } as unknown as jest.Mocked<SystemConfigService>;
+      timeslotMapper = {
+        countTeacherStudentCycleLessons: jest.fn().mockResolvedValue(new Map()),
+      } as unknown as jest.Mocked<TimeslotMapper>;
+      nowMs = Date.parse('2026-11-20T00:00:00.000Z');
+      now = () => nowMs;
       service = new StudentProfileService({
         db: mockDb,
         studentProfileMapper,
         studentProfileStatusLogMapper: statusLogMapper,
         auditLogMapper,
         monitorProfileMapper,
+        timeslotMapper,
+        systemConfigService,
         teacherStudentAccessPort: teacherAccessPort,
+        now,
       });
     });
 
@@ -580,6 +599,33 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
       expect(studentProfileMapper.hasMonitorDynamicAccess).not.toHaveBeenCalled();
     });
 
+    it('fails closed with 403 FORBIDDEN when a teacher actor reads a profile without the access port', async () => {
+      const serviceWithoutPort = new StudentProfileService({
+        db: mockDb,
+        studentProfileMapper,
+        studentProfileStatusLogMapper: statusLogMapper,
+        auditLogMapper,
+        monitorProfileMapper,
+        timeslotMapper,
+        systemConfigService,
+        now,
+      });
+      const record = buildProfileRecord();
+      studentProfileMapper.findById.mockResolvedValueOnce(record);
+
+      const apiError = await expectApiError(
+        serviceWithoutPort.getDrawerDto(
+          { accountId: 'acc_teacher_1', role: 'teacher' },
+          record.id
+        ),
+        403,
+        'FORBIDDEN'
+      );
+      expect(apiError.message).toBe('Teacher student access guard is not configured');
+      expect(teacherAccessPort.hasActiveStudentAccess).not.toHaveBeenCalled();
+      expect(statusLogMapper.listByStudentProfileId).not.toHaveBeenCalled();
+    });
+
     it('updateProfileByStaff enforces role, ARCHIVED rejection, monitor vs admin field/IDOR permissions, and audit diffs', async () => {
       await expectApiError(
         service.updateProfileByStaff(
@@ -814,6 +860,148 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
       expect(studentProfileMapper.listAllTrial).toHaveBeenCalledTimes(1);
       expect(adminTrialRes).toHaveLength(1);
       expect(adminTrialRes[0].id).toBe('sp_trial_1');
+    });
+
+    it('listByRole teacher returns [] without touching mappers when teacherProfileId is missing', async () => {
+      const result = await service.listByRole({ accountId: 'acc_teacher_1', role: 'teacher' });
+
+      expect(result).toEqual([]);
+      expect(systemConfigService.getConfigValue).not.toHaveBeenCalled();
+      expect(studentProfileMapper.listByTeacher).not.toHaveBeenCalled();
+      expect(timeslotMapper.countTeacherStudentCycleLessons).not.toHaveBeenCalled();
+    });
+
+    it('listByRole teacher merges current-cycle stats per student and keeps the DTO PII-stripped', async () => {
+      nowMs = Date.parse('2026-11-20T00:00:00.000Z');
+      const alice = buildProfileRecord({ id: 'sp_alice_1' });
+      const bob = buildProfileRecord({ id: 'sp_bob_1' });
+      studentProfileMapper.listByTeacher.mockResolvedValueOnce([alice, bob]);
+      timeslotMapper.countTeacherStudentCycleLessons.mockResolvedValueOnce(
+        new Map([
+          ['sp_alice_1', { completedCount: 2, totalCount: 3 }],
+          ['sp_bob_1', { completedCount: 0, totalCount: 4 }],
+        ])
+      );
+
+      const result = await service.listByRole({
+        accountId: 'acc_teacher_1',
+        role: 'teacher',
+        teacherProfileId: 'tch_1',
+      });
+
+      expect(studentProfileMapper.listByTeacher).toHaveBeenCalledWith('tch_1');
+      // Anchor 2026-11-02 (Monday) + 28-day cycle = [2026-11-02, 2026-11-30).
+      expect(timeslotMapper.countTeacherStudentCycleLessons).toHaveBeenCalledWith(
+        'tch_1',
+        '2026-11-02',
+        '2026-11-30'
+      );
+      expect(result).toHaveLength(2);
+      expect(result[0]).toMatchObject({
+        id: 'sp_alice_1',
+        completedCount: 2,
+        totalCount: 3,
+      });
+      expect(result[1]).toMatchObject({
+        id: 'sp_bob_1',
+        completedCount: 0,
+        totalCount: 4,
+      });
+      // Teacher DTO must never expose PII fields.
+      expect(result[0]).not.toHaveProperty('realName');
+      expect(result[0]).not.toHaveProperty('contactInfo');
+      expect(result[0]).not.toHaveProperty('classinQrKey');
+    });
+
+    it('listByRole teacher defaults to 0/0 when a linked student has no lessons in the cycle', async () => {
+      studentProfileMapper.listByTeacher.mockResolvedValueOnce([
+        buildProfileRecord({ id: 'sp_no_lessons' }),
+      ]);
+      timeslotMapper.countTeacherStudentCycleLessons.mockResolvedValueOnce(new Map());
+
+      const result = await service.listByRole({
+        accountId: 'acc_teacher_1',
+        role: 'teacher',
+        teacherProfileId: 'tch_1',
+      });
+
+      expect(result[0]).toMatchObject({ completedCount: 0, totalCount: 0 });
+    });
+
+    it('listByRole teacher computes cycle boundaries (first and last day) from the anchor', async () => {
+      studentProfileMapper.listByTeacher.mockResolvedValue([
+        buildProfileRecord({ id: 'sp_1' }),
+      ]);
+      timeslotMapper.countTeacherStudentCycleLessons.mockResolvedValue(new Map());
+
+      nowMs = Date.parse('2026-11-02T00:00:00.000Z'); // cycle first day
+      await service.listByRole({
+        accountId: 'acc_teacher_1',
+        role: 'teacher',
+        teacherProfileId: 'tch_1',
+      });
+      expect(timeslotMapper.countTeacherStudentCycleLessons).toHaveBeenLastCalledWith(
+        'tch_1',
+        '2026-11-02',
+        '2026-11-30'
+      );
+
+      nowMs = Date.parse('2026-11-29T00:00:00.000Z'); // cycle last day
+      await service.listByRole({
+        accountId: 'acc_teacher_1',
+        role: 'teacher',
+        teacherProfileId: 'tch_1',
+      });
+      expect(timeslotMapper.countTeacherStudentCycleLessons).toHaveBeenLastCalledWith(
+        'tch_1',
+        '2026-11-02',
+        '2026-11-30'
+      );
+
+      nowMs = Date.parse('2026-11-30T00:00:00.000Z'); // next cycle first day
+      await service.listByRole({
+        accountId: 'acc_teacher_1',
+        role: 'teacher',
+        teacherProfileId: 'tch_1',
+      });
+      expect(timeslotMapper.countTeacherStudentCycleLessons).toHaveBeenLastCalledWith(
+        'tch_1',
+        '2026-11-30',
+        '2026-12-28'
+      );
+    });
+
+    it('listByRole teacher fails closed with 500 INVALID_SYSTEM_CONFIG when the anchor is missing', async () => {
+      systemConfigService.getConfigValue.mockRejectedValueOnce(
+        new ApiError('System config not found', 404, 'CONFIG_NOT_FOUND')
+      );
+
+      await expectApiError(
+        service.listByRole({
+          accountId: 'acc_teacher_1',
+          role: 'teacher',
+          teacherProfileId: 'tch_1',
+        }),
+        500,
+        'INVALID_SYSTEM_CONFIG'
+      );
+      expect(studentProfileMapper.listByTeacher).not.toHaveBeenCalled();
+      expect(timeslotMapper.countTeacherStudentCycleLessons).not.toHaveBeenCalled();
+    });
+
+    it('listByRole teacher fails closed with 500 INVALID_SYSTEM_CONFIG when the anchor is not a Monday', async () => {
+      systemConfigService.getConfigValue.mockResolvedValueOnce('2026-11-03');
+
+      await expectApiError(
+        service.listByRole({
+          accountId: 'acc_teacher_1',
+          role: 'teacher',
+          teacherProfileId: 'tch_1',
+        }),
+        500,
+        'INVALID_SYSTEM_CONFIG'
+      );
+      expect(studentProfileMapper.listByTeacher).not.toHaveBeenCalled();
     });
   });
 
@@ -1077,22 +1265,47 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
         mockClient
       );
 
-      studentProfileMapper.listAllTrial.mockResolvedValueOnce([
-        buildProfileRecord({ id: 's1', status: 'UNBOUND', lastTrialTsSettledAt: null }),
-        buildProfileRecord({
-          id: 's2',
-          status: 'UNBOUND',
-          lastTrialTsSettledAt: new Date('2026-11-01T00:00:00Z'),
-        }),
-        buildProfileRecord({ id: 's3', status: 'ACTIVE', trialOwnerMonitorId: 'mon_1' }),
-        buildProfileRecord({ id: 's4', status: 'ARCHIVED', archiveReasonType: 'TRIAL_EXPIRED' }),
+      // One UNION ALL statement resolves all four segments from a single snapshot; the service
+      // only groups the rows by the SQL `segment` discriminator.
+      studentProfileMapper.listAdminTrialSegments.mockResolvedValueOnce([
+        {
+          segment: 'pendingClaim',
+          record: buildProfileRecord({ id: 's1', status: 'UNBOUND', lastTrialTsSettledAt: null }),
+        },
+        {
+          segment: 'inTrial',
+          record: buildProfileRecord({ id: 's2', status: 'UNBOUND', lastTrialTsSettledAt: null }),
+        },
+        {
+          segment: 'converted',
+          record: buildProfileRecord({ id: 's3', status: 'ACTIVE', trialOwnerMonitorId: 'mon_1' }),
+        },
+        {
+          segment: 'archived',
+          record: buildProfileRecord({
+            id: 's4',
+            status: 'ARCHIVED',
+            archiveReasonType: 'TRIAL_EXPIRED',
+          }),
+        },
       ]);
 
       const segments = await trialService.listAdminTrialSegments();
+      expect(studentProfileMapper.listAdminTrialSegments).toHaveBeenCalledTimes(1);
+      expect(studentProfileMapper.listAllTrial).not.toHaveBeenCalled();
       expect(segments.pendingClaim.map((s) => s.id)).toEqual(['s1']);
       expect(segments.inTrial.map((s) => s.id)).toEqual(['s2']);
       expect(segments.converted.map((s) => s.id)).toEqual(['s3']);
       expect(segments.archived.map((s) => s.id)).toEqual(['s4']);
+
+      // Mutual exclusivity / non-duplicated union across the four segments.
+      const allSegmentIds = [
+        ...segments.pendingClaim,
+        ...segments.inTrial,
+        ...segments.converted,
+        ...segments.archived,
+      ].map((s) => s.id);
+      expect(new Set(allSegmentIds).size).toBe(allSegmentIds.length);
     });
   });
 

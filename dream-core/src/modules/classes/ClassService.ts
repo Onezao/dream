@@ -8,8 +8,11 @@ import {
 } from '@topeetop/shared-core';
 import { AuditLogMapper } from '../../db/AuditLogMapper.js';
 import { ClassMapper } from '../../db/ClassMapper.js';
+import { ClassStudentMapper } from '../../db/ClassStudentMapper.js';
 import { CoursewareLevelMapper } from '../../db/CoursewareLevelMapper.js';
 import { LearningProgressMapper } from '../../db/LearningProgressMapper.js';
+import { MonitorProfileMapper } from '../../db/MonitorProfileMapper.js';
+import { TeacherProfileMapper } from '../../db/TeacherProfileMapper.js';
 import type {
   GroupClassListFilter,
   GroupClassRecord,
@@ -27,8 +30,11 @@ import {
 export interface ClassServiceDeps {
   db?: DatabaseService;
   classMapper?: ClassMapper;
+  classStudentMapper?: ClassStudentMapper;
   learningProgressMapper?: LearningProgressMapper;
   coursewareLevelMapper?: CoursewareLevelMapper;
+  monitorProfileMapper?: MonitorProfileMapper;
+  teacherProfileMapper?: TeacherProfileMapper;
   auditLogMapper?: AuditLogMapper;
   classLifecycleGuardPort?: ClassLifecycleGuardPort;
 }
@@ -40,18 +46,26 @@ export interface ClassServiceDeps {
 export class ClassService {
   private readonly db?: DatabaseService;
   private readonly classMapper: ClassMapper;
+  private readonly classStudentMapper: ClassStudentMapper;
   private readonly learningProgressMapper: LearningProgressMapper;
   private readonly coursewareLevelMapper: CoursewareLevelMapper;
+  private readonly monitorProfileMapper: MonitorProfileMapper;
+  private readonly teacherProfileMapper: TeacherProfileMapper;
   private readonly auditLogMapper: AuditLogMapper;
   private readonly classLifecycleGuardPort: ClassLifecycleGuardPort;
 
   constructor(deps: ClassServiceDeps = {}) {
     this.db = deps.db;
     this.classMapper = deps.classMapper ?? new ClassMapper(deps.db);
+    this.classStudentMapper = deps.classStudentMapper ?? new ClassStudentMapper(deps.db);
     this.learningProgressMapper =
       deps.learningProgressMapper ?? new LearningProgressMapper(deps.db);
     this.coursewareLevelMapper =
       deps.coursewareLevelMapper ?? new CoursewareLevelMapper(deps.db);
+    this.monitorProfileMapper =
+      deps.monitorProfileMapper ?? new MonitorProfileMapper(deps.db);
+    this.teacherProfileMapper =
+      deps.teacherProfileMapper ?? new TeacherProfileMapper(deps.db);
     this.auditLogMapper = deps.auditLogMapper ?? new AuditLogMapper(deps.db);
     this.classLifecycleGuardPort =
       deps.classLifecycleGuardPort ?? new FailClosedClassLifecycleGuardStub();
@@ -62,6 +76,44 @@ export class ClassService {
       return this.db.executeTx(fn);
     }
     return defaultExecuteTx(fn);
+  }
+
+  /**
+   * A selected teacher must exist, be ACTIVE, and have no scheduled resignation date.
+   */
+  private async assertTeacherAssignable(
+    teacherProfileId: string | null | undefined,
+    client: PoolClient
+  ): Promise<void> {
+    if (teacherProfileId === undefined || teacherProfileId === null) {
+      return;
+    }
+
+    const teacher = await this.teacherProfileMapper.findById(teacherProfileId, client);
+    if (!teacher || teacher.status !== 'ACTIVE' || teacher.resignationDate !== null) {
+      throw new ApiError(
+        'Selected teacher must exist, be ACTIVE, and have no resignation date',
+        409,
+        'CLASS_TEACHER_NOT_ACTIVE'
+      );
+    }
+  }
+
+  /**
+   * The owning monitor profile must exist and be ACTIVE at class creation time.
+   */
+  private async assertMonitorActive(
+    monitorProfileId: string,
+    client: PoolClient
+  ): Promise<void> {
+    const monitor = await this.monitorProfileMapper.findById(monitorProfileId, client);
+    if (!monitor || monitor.status !== 'ACTIVE') {
+      throw new ApiError(
+        'Selected monitor must exist and be ACTIVE',
+        409,
+        'CLASS_MONITOR_NOT_ACTIVE'
+      );
+    }
   }
 
   /**
@@ -93,6 +145,9 @@ export class ClassService {
           'CLASS_SHORT_NAME_TAKEN'
         );
       }
+
+      await this.assertMonitorActive(data.monitorProfileId, client);
+      await this.assertTeacherAssignable(data.teacherProfileId, client);
 
       const created = await this.classMapper.create(
         {
@@ -212,6 +267,74 @@ export class ClassService {
         throw new ApiError('Only ACTIVE classes can be updated', 409, 'CLASS_NOT_ACTIVE');
       }
 
+      // Phase 2 (first order placed, never scheduled) locks capacity and price.
+      // Phase 3 (first lesson scheduled) additionally locks the assigned teacher.
+      // Only actual value changes are rejected; echoing the persisted value is a no-op.
+      const scheduleLocked = existing.firstScheduledAt !== null;
+      const orderLocked = existing.hasEverOrdered || scheduleLocked;
+
+      if (orderLocked) {
+        if (
+          data.maxStudents !== undefined &&
+          data.maxStudents !== existing.maxStudents
+        ) {
+          throw new ApiError(
+            'Max students is locked after the first order',
+            409,
+            'CLASS_FIELD_LOCKED_AFTER_ORDER'
+          );
+        }
+        if (
+          data.feePointsPerLesson !== undefined &&
+          data.feePointsPerLesson !== existing.feePointsPerLesson
+        ) {
+          throw new ApiError(
+            'Fee points per lesson is locked after the first order',
+            409,
+            'CLASS_FIELD_LOCKED_AFTER_ORDER'
+          );
+        }
+      }
+
+      if (
+        scheduleLocked &&
+        data.teacherProfileId !== undefined &&
+        data.teacherProfileId !== existing.teacherProfileId
+      ) {
+        throw new ApiError(
+          'Teacher is locked after the first scheduled lesson',
+          409,
+          'CLASS_FIELD_LOCKED_AFTER_SCHEDULE'
+        );
+      }
+
+      // Eligibility applies only when the caller actually selects or changes the
+      // teacher. Resubmitting the persisted teacher must not block unrelated edits
+      // (e.g. rename or auto-renewal pause) while that teacher is resigning.
+      const teacherChanged =
+        data.teacherProfileId !== undefined &&
+        data.teacherProfileId !== existing.teacherProfileId;
+      if (teacherChanged) {
+        await this.assertTeacherAssignable(data.teacherProfileId, client);
+      }
+
+      if (
+        data.maxStudents !== undefined &&
+        data.maxStudents !== existing.maxStudents
+      ) {
+        const activeMemberCount = await this.classStudentMapper.countActiveByClassId(
+          classId,
+          client
+        );
+        if (data.maxStudents < activeMemberCount) {
+          throw new ApiError(
+            'Max students cannot be below the current active member count',
+            409,
+            'CLASS_MAX_STUDENTS_BELOW_ACTIVE_COUNT'
+          );
+        }
+      }
+
       if (data.shortName !== undefined) {
         const shortNameTaken = await this.classMapper.existsShortNameCaseInsensitive(
           data.shortName,
@@ -295,12 +418,18 @@ export class ClassService {
         throw new ApiError('Only ACTIVE classes can be archived', 409, 'CLASS_NOT_ACTIVE');
       }
 
-      await this.classLifecycleGuardPort.assertCanArchiveOrDissolve(classId, client);
+      await this.classLifecycleGuardPort.assertCanArchive(classId, client);
 
       const archived = await this.classMapper.markArchived(classId, client);
       if (!archived) {
         throw new ApiError('Failed to archive class', 409, 'CLASS_NOT_ACTIVE');
       }
+
+      const archivedMembers = await this.classStudentMapper.archiveActiveMembersByClass(
+        classId,
+        actorAccountId,
+        client
+      );
 
       await this.auditLogMapper.append(
         {
@@ -310,7 +439,12 @@ export class ClassService {
           targetType: 'CLASS',
           targetId: classId,
           beforeState: { status: existing.status },
-          afterState: { status: archived.status, archivedAt: archived.archivedAt },
+          afterState: {
+            status: archived.status,
+            archivedAt: archived.archivedAt,
+            archivedMemberCount: archivedMembers.length,
+            autoRenewalPaused: archived.autoRenewalPaused,
+          },
           traceId: traceId ?? null,
         },
         client

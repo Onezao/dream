@@ -13,6 +13,7 @@ import {
   StudentAssetCheckPort,
   StudentLifecycleService,
   StudentProfileService,
+  SystemConfigService,
   TeacherStudentAccessPort,
   TrialStudentService,
   UpdateOfficialStudentSchema,
@@ -32,6 +33,7 @@ export interface StudentRouteOptions {
   studentLifecycleService?: StudentLifecycleService;
   staffAccountCheckPort?: StaffAccountCheckPort;
   teacherStudentAccessPort?: TeacherStudentAccessPort;
+  systemConfigService?: SystemConfigService;
   studentAssetCheckPort?: StudentAssetCheckPort;
   studentArchivePropagationPort?: StudentArchivePropagationPort;
 }
@@ -58,6 +60,7 @@ export const studentsRoutes: FastifyPluginAsync<StudentRouteOptions> = async (
     studentLifecycleService: options?.studentLifecycleService,
     staffAccountCheckPort: options?.staffAccountCheckPort,
     teacherStudentAccessPort: options?.teacherStudentAccessPort,
+    systemConfigService: options?.systemConfigService,
     studentAssetCheckPort: options?.studentAssetCheckPort,
     studentArchivePropagationPort: options?.studentArchivePropagationPort,
   });

@@ -17,6 +17,7 @@ import {
   CreateCoursewareLevelInput,
   CreateGroupClassInput,
   DissolveGroupClassInput,
+  GroupClassRecord,
   GroupClassStatus,
   LearningProgressActor,
   LearningProgressActorRole,
@@ -107,7 +108,9 @@ export class ClassCoursewareController {
   private buildLearningProgressActor(request: FastifyRequest): LearningProgressActor {
     const user = this.getAuthenticatedUser(request);
     const identity = request.identity;
-    const primaryRole = identity?.primaryRole ?? user.roles[0] ?? 'parent';
+    const primaryRole = this.isAdmin(request)
+      ? 'admin'
+      : identity?.primaryRole ?? user.roles[0] ?? 'parent';
     const role: LearningProgressActorRole =
       primaryRole === 'admin' || primaryRole === 'monitor' || primaryRole === 'teacher'
         ? primaryRole
@@ -119,6 +122,32 @@ export class ClassCoursewareController {
       teacherProfileId: identity?.teacherProfile?.id,
       monitorProfileId: identity?.monitorProfile?.id,
     };
+  }
+
+  private requireMonitorProfileId(request: FastifyRequest): string {
+    const monitorProfileId = request.identity?.monitorProfile?.id;
+    if (!monitorProfileId) {
+      throw new ApiError('Monitor profile is required', 403, 'FORBIDDEN');
+    }
+    return monitorProfileId;
+  }
+
+  /**
+   * Loads the class and enforces monitor ownership for non-admin callers.
+   * A missing class always yields 404 before any ownership information is exposed.
+   */
+  private async assertClassAccess(
+    request: FastifyRequest,
+    classId: string
+  ): Promise<GroupClassRecord> {
+    const found = await this.classService.getClassById(classId);
+    if (
+      !this.isAdmin(request) &&
+      found.monitorProfileId !== this.requireMonitorProfileId(request)
+    ) {
+      throw new ApiError('Forbidden to access this class', 403, 'FORBIDDEN');
+    }
+    return found;
   }
 
   // ==========================================
@@ -133,9 +162,14 @@ export class ClassCoursewareController {
       unassignedOnly?: boolean;
     };
 
+    // Monitors can only ever see their own classes; admins may filter freely.
+    const monitorProfileId = this.isAdmin(request)
+      ? query.monitorProfileId
+      : this.requireMonitorProfileId(request);
+
     const data = await this.classService.listClasses({
       status: query.status,
-      monitorProfileId: query.monitorProfileId,
+      monitorProfileId,
       teacherProfileId: query.teacherProfileId,
       unassignedOnly: query.unassignedOnly,
     });
@@ -145,9 +179,13 @@ export class ClassCoursewareController {
   createClass = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
     const user = this.getAuthenticatedUser(request);
     const body = request.body as CreateGroupClassInput;
+    // Monitors may never create a class under another monitor's ownership.
+    const input: CreateGroupClassInput = this.isAdmin(request)
+      ? body
+      : { ...body, monitorProfileId: this.requireMonitorProfileId(request) };
     const data = await this.classService.createClass(
       user.id,
-      body,
+      input,
       this.resolveTraceId(request)
     );
     return reply.status(201).send({ data });
@@ -156,6 +194,7 @@ export class ClassCoursewareController {
   updateClass = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
     const user = this.getAuthenticatedUser(request);
     const { id } = request.params as { id: string };
+    await this.assertClassAccess(request, id);
     const body = request.body as UpdateGroupClassInput;
     const data = await this.classService.updateClass(
       user.id,
@@ -169,6 +208,7 @@ export class ClassCoursewareController {
   archiveClass = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
     const user = this.getAuthenticatedUser(request);
     const { id } = request.params as { id: string };
+    await this.assertClassAccess(request, id);
     const data = await this.classService.archiveClass(
       user.id,
       id,
@@ -180,6 +220,7 @@ export class ClassCoursewareController {
   dissolveClass = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
     const user = this.getAuthenticatedUser(request);
     const { id } = request.params as { id: string };
+    await this.assertClassAccess(request, id);
     const body = request.body as DissolveGroupClassInput;
     const data = await this.classDissolveWorkflow.dissolveEarly(
       user.id,
@@ -192,6 +233,7 @@ export class ClassCoursewareController {
 
   listClassStudents = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
     const { id } = request.params as { id: string };
+    await this.assertClassAccess(request, id);
     const query = (request.query ?? {}) as { status?: ClassStudentStatus };
     const statuses = query.status ? [query.status] : undefined;
     const data = await this.classStudentService.listMembers(id, statuses);
@@ -201,6 +243,7 @@ export class ClassCoursewareController {
   bindClassStudent = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
     const user = this.getAuthenticatedUser(request);
     const { id } = request.params as { id: string };
+    await this.assertClassAccess(request, id);
     const body = request.body as BindClassStudentInput;
     const data = await this.classStudentService.bindStudent(
       user.id,
@@ -214,6 +257,7 @@ export class ClassCoursewareController {
   removeClassStudent = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
     const user = this.getAuthenticatedUser(request);
     const { id, studentId } = request.params as { id: string; studentId: string };
+    await this.assertClassAccess(request, id);
     const data = await this.classStudentService.removeStudent(
       user.id,
       id,
@@ -334,11 +378,13 @@ export class ClassCoursewareController {
   // ==========================================
 
   listLearningProgress = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    const actor = this.buildLearningProgressActor(request);
     const { targetType, targetId } = request.params as {
       targetType: LearningProgressTargetType;
       targetId: string;
     };
     const data = await this.learningProgressService.listTargetProgress(
+      actor,
       targetType,
       targetId,
       this.systemConfigService
@@ -371,6 +417,17 @@ export class ClassCoursewareController {
       actor,
       id,
       body,
+      this.resolveTraceId(request)
+    );
+    return reply.status(200).send({ data });
+  };
+
+  removeLearningProgress = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    const actor = this.buildLearningProgressActor(request);
+    const { id } = request.params as { id: string };
+    const data = await this.learningProgressService.removeProgress(
+      actor,
+      id,
       this.resolveTraceId(request)
     );
     return reply.status(200).send({ data });

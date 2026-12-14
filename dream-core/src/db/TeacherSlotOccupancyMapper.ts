@@ -185,6 +185,28 @@ export class TeacherSlotOccupancyMapper extends BaseMapper<TeacherSlotOccupancyR
   }
 
   /**
+   * Counts active RENEWAL_HOLD (G-HOLD) occupancies reserved for a class.
+   * Archive guard: pending class renewal holds must be released first.
+   */
+  async countActiveRenewalHoldsByClass(
+    classId: string,
+    client?: PoolClient
+  ): Promise<number> {
+    const sql = `
+      SELECT COUNT(*)::int AS cnt
+      FROM ${this.fullTableName}
+      WHERE hold_class_id = $1
+        AND occupancy_kind = 'RENEWAL_HOLD';
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow & { cnt: number | string }>(
+      sql,
+      [classId],
+      client
+    );
+    return row ? Number(row.cnt) : 0;
+  }
+
+  /**
    * Counts active RENEWAL_HOLD occupancies for a student on or after the given UTC+8 date
    * (student asset guard: pending refunds).
    */

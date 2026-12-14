@@ -7,6 +7,7 @@ import {
   executeTx as defaultExecuteTx,
 } from '@topeetop/shared-core';
 import { AuditLogMapper } from '../../db/AuditLogMapper.js';
+import { ClassMapper } from '../../db/ClassMapper.js';
 import { ClassStudentMapper } from '../../db/ClassStudentMapper.js';
 import { CoursewareLevelMapper } from '../../db/CoursewareLevelMapper.js';
 import { CoursewareMapper } from '../../db/CoursewareMapper.js';
@@ -40,6 +41,7 @@ export interface LearningProgressServiceDeps {
   learningProgressMapper?: LearningProgressMapper;
   coursewareMapper?: CoursewareMapper;
   coursewareLevelMapper?: CoursewareLevelMapper;
+  classMapper?: ClassMapper;
   classStudentMapper?: ClassStudentMapper;
   studentProfileMapper?: StudentProfileMapper;
   auditLogMapper?: AuditLogMapper;
@@ -78,6 +80,7 @@ export class LearningProgressService {
   private readonly learningProgressMapper: LearningProgressMapper;
   private readonly coursewareMapper: CoursewareMapper;
   private readonly coursewareLevelMapper: CoursewareLevelMapper;
+  private readonly classMapper: ClassMapper;
   private readonly classStudentMapper: ClassStudentMapper;
   private readonly studentProfileMapper: StudentProfileMapper;
   private readonly auditLogMapper: AuditLogMapper;
@@ -92,6 +95,7 @@ export class LearningProgressService {
     this.coursewareMapper = deps.coursewareMapper ?? new CoursewareMapper(deps.db);
     this.coursewareLevelMapper =
       deps.coursewareLevelMapper ?? new CoursewareLevelMapper(deps.db);
+    this.classMapper = deps.classMapper ?? new ClassMapper(deps.db);
     this.classStudentMapper = deps.classStudentMapper ?? new ClassStudentMapper(deps.db);
     this.studentProfileMapper = deps.studentProfileMapper ?? new StudentProfileMapper(deps.db);
     this.auditLogMapper = deps.auditLogMapper ?? new AuditLogMapper(deps.db);
@@ -107,25 +111,80 @@ export class LearningProgressService {
     return defaultExecuteTx(fn);
   }
 
-  private async assertCanEditClassProgress(
+  /**
+   * Enforces the terminal-state read-only lock for non-admin actors. Reads remain allowed;
+   * every write path calls this before the ownership port so the caller receives the precise
+   * `LEARNING_PROGRESS_READ_ONLY` code rather than a generic 403.
+   */
+  private async assertWritableTarget(
     actor: LearningProgressActor,
-    classId: string,
+    targetType: LearningProgressTargetType,
+    targetId: string,
     client: PoolClient
   ): Promise<void> {
-    if (this.learningProgressAuthPort) {
-      const allowed = await this.learningProgressAuthPort.canEditClassProgress(
-        actor,
-        classId,
-        client
-      );
-      if (!allowed) {
-        throw new ApiError('Forbidden to edit class learning progress', 403, 'FORBIDDEN');
+    if (actor.role === 'admin') {
+      return;
+    }
+
+    if (targetType === 'CLASS') {
+      const groupClass = await this.classMapper.findById(targetId, client);
+      if (
+        groupClass &&
+        (groupClass.status === 'ARCHIVED' || groupClass.status === 'DISSOLVED_EARLY')
+      ) {
+        throw new ApiError(
+          'Learning progress is read-only for archived or dissolved classes',
+          403,
+          'LEARNING_PROGRESS_READ_ONLY'
+        );
       }
       return;
     }
 
-    if (actor.role === 'parent') {
-      throw new ApiError('Parents cannot edit class learning progress', 403, 'FORBIDDEN');
+    const student = await this.studentProfileMapper.findById(targetId, client);
+    if (student && student.status !== 'ACTIVE') {
+      throw new ApiError(
+        'Learning progress is read-only for non-active students',
+        403,
+        'LEARNING_PROGRESS_READ_ONLY'
+      );
+    }
+  }
+
+  /**
+   * Delegates ownership checks to the DI auth port. Writes fail closed when the port is
+   * absent (admin-only). Reads also fail closed unless the caller is an internal
+   * aggregation that explicitly opts into `trustedInternal`.
+   */
+  private async assertTargetAccess(
+    actor: LearningProgressActor,
+    targetType: LearningProgressTargetType,
+    targetId: string,
+    action: 'read' | 'manage' | 'update',
+    client?: PoolClient,
+    options?: { trustedInternal?: boolean }
+  ): Promise<void> {
+    if (actor.role === 'admin') {
+      return;
+    }
+
+    const port = this.learningProgressAuthPort;
+    if (!port) {
+      if (action === 'read' && options?.trustedInternal === true) {
+        return;
+      }
+      throw new ApiError('Forbidden to access learning progress', 403, 'FORBIDDEN');
+    }
+
+    const allowed =
+      action === 'read'
+        ? await port.assertCanReadProgress(actor, targetType, targetId, client)
+        : action === 'manage'
+          ? await port.assertCanManageBindings(actor, targetType, targetId, client)
+          : await port.assertCanUpdateProgress(actor, targetType, targetId, client);
+
+    if (!allowed) {
+      throw new ApiError('Forbidden to access learning progress', 403, 'FORBIDDEN');
     }
   }
 
@@ -173,9 +232,8 @@ export class LearningProgressService {
     const data = parsed.data;
 
     return this.runTx(async (client) => {
-      if (targetType === 'CLASS') {
-        await this.assertCanEditClassProgress(actor, targetId, client);
-      }
+      await this.assertWritableTarget(actor, targetType, targetId, client);
+      await this.assertTargetAccess(actor, targetType, targetId, 'manage', client);
 
       const courseware = await this.coursewareMapper.findById(data.coursewareId, client);
       if (!courseware) {
@@ -285,9 +343,14 @@ export class LearningProgressService {
         throw new ApiError('Learning progress not found', 404, 'LEARNING_PROGRESS_NOT_FOUND');
       }
 
-      if (existing.targetType === 'CLASS') {
-        await this.assertCanEditClassProgress(actor, existing.targetId, client);
-      }
+      await this.assertWritableTarget(actor, existing.targetType, existing.targetId, client);
+      await this.assertTargetAccess(
+        actor,
+        existing.targetType,
+        existing.targetId,
+        'update',
+        client
+      );
 
       if (existing.version !== data.version) {
         throw new ApiError(
@@ -396,9 +459,10 @@ export class LearningProgressService {
   }
 
   /**
-   * Transitions an ACTIVE learning progress binding to REMOVED.
+   * Soft-removes an ACTIVE learning progress binding (target inferred from the record),
+   * enforcing the terminal-state read-only lock and binding-management ownership.
    */
-  async removeBinding(
+  async removeProgress(
     actor: LearningProgressActor,
     progressId: string,
     traceId?: string
@@ -409,9 +473,14 @@ export class LearningProgressService {
         throw new ApiError('Learning progress not found', 404, 'LEARNING_PROGRESS_NOT_FOUND');
       }
 
-      if (existing.targetType === 'CLASS') {
-        await this.assertCanEditClassProgress(actor, existing.targetId, client);
-      }
+      await this.assertWritableTarget(actor, existing.targetType, existing.targetId, client);
+      await this.assertTargetAccess(
+        actor,
+        existing.targetType,
+        existing.targetId,
+        'manage',
+        client
+      );
 
       const removed = await this.learningProgressMapper.removeBinding(progressId, client);
       if (!removed) {
@@ -441,10 +510,21 @@ export class LearningProgressService {
    * from `courseware_stale_warning_days` (default 180).
    */
   async listTargetProgress(
+    actor: LearningProgressActor,
     targetType: LearningProgressTargetType,
     targetId: string,
-    systemConfigService?: SystemConfigService
+    systemConfigService?: SystemConfigService,
+    options?: { trustedInternal?: boolean }
   ): Promise<LearningProgressViewDto[]> {
+    await this.assertTargetAccess(
+      actor,
+      targetType,
+      targetId,
+      'read',
+      undefined,
+      options
+    );
+
     const records = await this.learningProgressMapper.listActiveByTarget(targetType, targetId);
 
     let staleWarningDays = DEFAULT_STALE_WARNING_DAYS;

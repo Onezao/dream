@@ -224,6 +224,107 @@ describe('M1A Student Mappers (DI Unit Tests)', () => {
       expect(allParams).toEqual([]);
     });
 
+    it('listByTeacher links non-cancelled 1v1 lessons and ACTIVE class memberships with DISTINCT', async () => {
+      mockDb.executeQuery.mockResolvedValueOnce([
+        buildStudentRow({ id: 'sp_teacher_1' }),
+      ]);
+
+      const records = await mapper.listByTeacher('tchProf00001');
+
+      expect(records).toHaveLength(1);
+      const [sql, params] = mockDb.executeQuery.mock.calls[0];
+      expect(sql).toContain('SELECT DISTINCT sp.*');
+      expect(sql).toContain('FROM dream.student_profiles sp');
+      expect(sql).toContain("ts.slot_kind = 'ONE_ON_ONE'");
+      expect(sql).toContain("ts.status <> 'CANCELLED'");
+      expect(sql).toContain('ts.original_teacher_id = $1 OR ts.current_teacher_id = $1');
+      expect(sql).toContain('ts.student_profile_id = sp.id OR ts.actual_student_profile_id = sp.id');
+      expect(sql).toContain('FROM dream.class_students cs');
+      expect(sql).toContain('JOIN dream.classes c ON c.id = cs.class_id');
+      expect(sql).toContain("cs.status = 'ACTIVE'");
+      expect(sql).toContain("c.status = 'ACTIVE'");
+      expect(sql).toContain('c.teacher_profile_id = $1');
+      expect(sql).toContain('ORDER BY sp.updated_at DESC, sp.id ASC');
+      expect(params).toEqual(['tchProf00001']);
+    });
+
+    it('resolves all four trial segments in one UNION ALL snapshot with pushed-down filters', async () => {
+      mockDb.executeQuery.mockResolvedValueOnce([
+        { ...buildStudentRow({ id: 'sp_in_1', status: 'UNBOUND' }), segment: 'inTrial' },
+        {
+          ...buildStudentRow({ id: 'sp_pending_1', status: 'UNBOUND' }),
+          segment: 'pendingClaim',
+        },
+        { ...buildStudentRow({ id: 'sp_conv_1', status: 'ACTIVE' }), segment: 'converted' },
+        {
+          ...buildStudentRow({ id: 'sp_arch_1', status: 'ARCHIVED' }),
+          segment: 'archived',
+        },
+      ]);
+
+      const entries = await mapper.listAdminTrialSegments();
+
+      expect(entries.map((entry) => [entry.segment, entry.record.id])).toEqual([
+        ['inTrial', 'sp_in_1'],
+        ['pendingClaim', 'sp_pending_1'],
+        ['converted', 'sp_conv_1'],
+        ['archived', 'sp_arch_1'],
+      ]);
+      expect(mockDb.executeQuery).toHaveBeenCalledTimes(1);
+
+      const [sql, params] = mockDb.executeQuery.mock.calls[0];
+      expect(sql).toContain("'inTrial'::text AS segment");
+      expect(sql).toContain("'pendingClaim'::text AS segment");
+      expect(sql).toContain("'converted'::text AS segment");
+      expect(sql).toContain("'archived'::text AS segment");
+      expect((String(sql).match(/UNION ALL/g) ?? []).length).toBe(3);
+
+      expect(sql).toContain("sp.status = 'UNBOUND'");
+      expect(sql).toContain('EXISTS (');
+      expect(sql).toContain('NOT EXISTS (');
+      expect(sql).toContain("ts.status IN ('UNSCHEDULED', 'SCHEDULED')");
+      expect(sql).toContain("sp.status = 'ACTIVE'");
+      expect(sql).toContain('sp.claimed_at IS NOT NULL');
+      expect(sql).toContain("sp.claimed_at >= NOW() - INTERVAL '30 days'");
+      expect(sql).toContain("sp.status = 'ARCHIVED'");
+      expect(sql).toContain("sp.archive_reason_type = 'TRIAL_EXPIRED'");
+      // OFFICIAL_PAUSED and every other archive reason must never enter the trial pool.
+      expect(sql).not.toContain('OFFICIAL_PAUSED');
+      expect(params).toEqual([]);
+    });
+
+    it('touchLastTrialTsSettledAt uses GREATEST and only updates UNBOUND profiles on the same client', async () => {
+      const { client, queryMock } = createMockClient();
+      const settledAt = new Date('2026-12-01T18:00:00.000Z');
+      queryMock.mockResolvedValueOnce({ rows: [{ id: 'sp_trial_1' }] });
+
+      const updated = await mapper.touchLastTrialTsSettledAt(
+        ['sp_trial_1', 'sp_trial_2'],
+        settledAt,
+        client
+      );
+
+      expect(updated).toBe(1);
+      expect(queryMock).toHaveBeenCalledWith(
+        expect.stringContaining(
+          'last_trial_ts_settled_at = GREATEST(COALESCE(last_trial_ts_settled_at, $2), $2)'
+        ),
+        [['sp_trial_1', 'sp_trial_2'], settledAt]
+      );
+      const [sql] = queryMock.mock.calls[0];
+      expect(sql).toContain("status = 'UNBOUND'");
+      expect(sql).toContain('deleted_at IS NULL');
+    });
+
+    it('touchLastTrialTsSettledAt skips the query for an empty student list', async () => {
+      const { client, queryMock } = createMockClient();
+
+      const updated = await mapper.touchLastTrialTsSettledAt([], new Date(), client);
+
+      expect(updated).toBe(0);
+      expect(queryMock).not.toHaveBeenCalled();
+    });
+
     it('atomicClaimToParent should atomically update UNBOUND profile to ACTIVE and return null if raced', async () => {
       const { client, queryMock } = createMockClient();
       const claimedAt = new Date('2026-11-10T10:00:00Z');

@@ -3,7 +3,10 @@
 import type { PoolClient } from 'pg';
 import { ApiError } from '@topeetop/shared-core';
 import { z } from 'zod';
-import type { LearningProgressRecord } from '../../types/classCourseware.types.js';
+import type {
+  LearningProgressRecord,
+  LearningProgressTargetType,
+} from '../../types/classCourseware.types.js';
 
 export const CreateCoursewareSchema = z.object({
   nameZh: z.string().trim().min(1, 'Chinese name is required').max(100),
@@ -113,17 +116,28 @@ export interface LearningProgressActor {
 }
 
 /**
- * Optional DI port for fine-grained class learning progress authorization.
+ * Optional DI port for ownership-aware learning progress authorization.
+ *
+ * Each method returns `true` only when the actor is allowed to perform the action on the
+ * given STUDENT or CLASS target. The service throws 403 when a method returns `false`.
  */
 export interface LearningProgressAuthPort {
-  canEditClassProgress(
+  assertCanReadProgress(
     actor: LearningProgressActor,
-    classId: string,
+    targetType: LearningProgressTargetType,
+    targetId: string,
     client?: PoolClient
   ): Promise<boolean>;
-  canReadClassProgress(
+  assertCanManageBindings(
     actor: LearningProgressActor,
-    classId: string,
+    targetType: LearningProgressTargetType,
+    targetId: string,
+    client?: PoolClient
+  ): Promise<boolean>;
+  assertCanUpdateProgress(
+    actor: LearningProgressActor,
+    targetType: LearningProgressTargetType,
+    targetId: string,
     client?: PoolClient
   ): Promise<boolean>;
 }
