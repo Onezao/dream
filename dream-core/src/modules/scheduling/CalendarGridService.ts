@@ -10,7 +10,9 @@ import {
   ClassStudentMapper,
   type StudentGroupMembershipSummary,
 } from '../../db/ClassStudentMapper.js';
+import { CoursewareLevelMapper } from '../../db/CoursewareLevelMapper.js';
 import { CoursewareMapper } from '../../db/CoursewareMapper.js';
+import { CourseOrderMapper } from '../../db/CourseOrderMapper.js';
 import { LearningProgressMapper } from '../../db/LearningProgressMapper.js';
 import { MonitorProfileMapper } from '../../db/MonitorProfileMapper.js';
 import { SlotOverrideMapper, type SlotOverrideRecord } from '../../db/SlotOverrideMapper.js';
@@ -29,11 +31,15 @@ import {
   TeacherWeeklyTemplateMapper,
 } from '../../db/TeacherWeeklyTemplateMapper.js';
 import { TimeslotMapper } from '../../db/TimeslotMapper.js';
-import type { GroupClassRecord } from '../../types/classCourseware.types.js';
+import type {
+  GroupClassRecord,
+  LearningProgressRecord,
+} from '../../types/classCourseware.types.js';
 import type { TimeslotRecord } from '../orders/orders.types.js';
 import { CycleAnchorCalculator } from '../shared/CycleAnchorCalculator.js';
 import {
   type CalendarCellColor,
+  type CalendarCellCoursewareDto,
   type CalendarGridCellDto,
   type CalendarWeekGridDto,
   type DispatchAnomalyType,
@@ -87,6 +93,8 @@ export interface CalendarGridServiceDeps {
   substitutionTicketMapper?: SubstitutionTicketMapper;
   learningProgressMapper?: LearningProgressMapper;
   coursewareMapper?: CoursewareMapper;
+  coursewareLevelMapper?: CoursewareLevelMapper;
+  courseOrderMapper?: CourseOrderMapper;
   teacherScheduleQueryPort?: TeacherScheduleQueryPort;
   cycleAnchorDate?: string;
   now?: () => number;
@@ -119,6 +127,13 @@ interface EnrichedDispatchLesson {
   isOwn: boolean;
 }
 
+interface CellMaterial {
+  processNote: string | null;
+  coursewareTitle: string | null;
+  coursewareUrl: string | null;
+  coursewares: CalendarCellCoursewareDto[];
+}
+
 /**
  * Computes 7-color weekly calendar grids (Teacher, Student, Group Class) and Today Dispatch views.
  */
@@ -137,6 +152,8 @@ export class CalendarGridService {
   private readonly substitutionTicketMapper: SubstitutionTicketMapper;
   private readonly learningProgressMapper: LearningProgressMapper;
   private readonly coursewareMapper: CoursewareMapper;
+  private readonly coursewareLevelMapper: CoursewareLevelMapper;
+  private readonly courseOrderMapper: CourseOrderMapper;
   private readonly teacherScheduleQueryPort?: TeacherScheduleQueryPort;
   private readonly defaultAnchorDate: string;
   private readonly now: () => number;
@@ -160,6 +177,9 @@ export class CalendarGridService {
     this.learningProgressMapper =
       deps.learningProgressMapper ?? new LearningProgressMapper(this.db);
     this.coursewareMapper = deps.coursewareMapper ?? new CoursewareMapper(this.db);
+    this.coursewareLevelMapper =
+      deps.coursewareLevelMapper ?? new CoursewareLevelMapper(this.db);
+    this.courseOrderMapper = deps.courseOrderMapper ?? new CourseOrderMapper(this.db);
     this.teacherScheduleQueryPort = deps.teacherScheduleQueryPort;
     this.defaultAnchorDate = deps.cycleAnchorDate ?? '2026-01-05';
     this.now = deps.now ?? (() => Date.now());
@@ -279,6 +299,18 @@ export class CalendarGridService {
     };
   }
 
+  private async resolveCanViewParentTeacherQr(
+    actor: SchedulingActorContext
+  ): Promise<boolean> {
+    if (actor.role !== 'PARENT') {
+      return true;
+    }
+    return this.safeOptionalLoad(
+      () => this.courseOrderMapper.hasPaidOneOnOneOrderByParentAccount(actor.accountId),
+      false
+    );
+  }
+
   private async safeOptionalLoad<T>(fn: () => Promise<T>, fallback: T): Promise<T> {
     try {
       return await fn();
@@ -387,23 +419,11 @@ export class CalendarGridService {
     studentIds: string[];
     classIds: string[];
   }): Promise<{
-    studentMaterials: Map<
-      string,
-      { processNote: string | null; coursewareTitle: string | null; coursewareUrl: string | null }
-    >;
-    classMaterials: Map<
-      string,
-      { processNote: string | null; coursewareTitle: string | null; coursewareUrl: string | null }
-    >;
+    studentMaterials: Map<string, CellMaterial>;
+    classMaterials: Map<string, CellMaterial>;
   }> {
-    const studentMaterials = new Map<
-      string,
-      { processNote: string | null; coursewareTitle: string | null; coursewareUrl: string | null }
-    >();
-    const classMaterials = new Map<
-      string,
-      { processNote: string | null; coursewareTitle: string | null; coursewareUrl: string | null }
-    >();
+    const studentMaterials = new Map<string, CellMaterial>();
+    const classMaterials = new Map<string, CellMaterial>();
 
     if (typeof this.learningProgressMapper.listActiveByTarget !== 'function') {
       return { studentMaterials, classMaterials };
@@ -411,8 +431,24 @@ export class CalendarGridService {
 
     const uniqueStudents = [...new Set(params.studentIds.filter(Boolean))];
     const uniqueClasses = [...new Set(params.classIds.filter(Boolean))];
-    const primaryByKey = new Map<string, { coursewareId: string; processNote: string | null }>();
+    const bindingsByKey = new Map<string, LearningProgressRecord[]>();
     const coursewareIds = new Set<string>();
+    const levelIds = new Set<string>();
+
+    const recordBindings = (key: string, list: LearningProgressRecord[]): void => {
+      if (list.length === 0) {
+        return;
+      }
+      bindingsByKey.set(key, list);
+      for (const binding of list) {
+        if (binding.coursewareId) {
+          coursewareIds.add(binding.coursewareId);
+        }
+        if (binding.currentLevelId) {
+          levelIds.add(binding.currentLevelId);
+        }
+      }
+    };
 
     await Promise.all([
       ...uniqueStudents.map(async (sid) => {
@@ -420,36 +456,18 @@ export class CalendarGridService {
           () => this.learningProgressMapper.listActiveByTarget('STUDENT', sid),
           []
         );
-        const primary = list[0];
-        if (primary) {
-          primaryByKey.set(`STUDENT:${sid}`, {
-            coursewareId: primary.coursewareId,
-            processNote: primary.processNote ?? null,
-          });
-          if (primary.coursewareId) {
-            coursewareIds.add(primary.coursewareId);
-          }
-        }
+        recordBindings(`STUDENT:${sid}`, list);
       }),
       ...uniqueClasses.map(async (cid) => {
         const list = await this.safeOptionalLoad(
           () => this.learningProgressMapper.listActiveByTarget('CLASS', cid),
           []
         );
-        const primary = list[0];
-        if (primary) {
-          primaryByKey.set(`CLASS:${cid}`, {
-            coursewareId: primary.coursewareId,
-            processNote: primary.processNote ?? null,
-          });
-          if (primary.coursewareId) {
-            coursewareIds.add(primary.coursewareId);
-          }
-        }
+        recordBindings(`CLASS:${cid}`, list);
       }),
     ]);
 
-    const coursewareMap = new Map<string, { title: string | null; url: string | null }>();
+    const coursewareMap = new Map<string, { title: string | null; coverKey: string | null }>();
     if (coursewareIds.size > 0 && typeof this.coursewareMapper.findById === 'function') {
       await Promise.all(
         [...coursewareIds].map(async (cwId) => {
@@ -457,32 +475,75 @@ export class CalendarGridService {
           if (cw) {
             coursewareMap.set(cwId, {
               title: cw.nameEn || cw.nameZh || null,
-              url: cw.coverKey ?? null,
+              coverKey: cw.coverKey ?? null,
             });
           }
         })
       );
     }
 
-    for (const sid of uniqueStudents) {
-      const entry = primaryByKey.get(`STUDENT:${sid}`);
-      if (!entry) continue;
-      const cw = entry.coursewareId ? coursewareMap.get(entry.coursewareId) : undefined;
-      studentMaterials.set(sid, {
-        processNote: entry.processNote,
-        coursewareTitle: cw?.title ?? null,
-        coursewareUrl: cw?.url ?? null,
+    const levelMap = new Map<string, { nameEn: string | null; sampleImageKeys: string[] }>();
+    if (
+      levelIds.size > 0 &&
+      this.coursewareLevelMapper &&
+      typeof this.coursewareLevelMapper.findById === 'function'
+    ) {
+      await Promise.all(
+        [...levelIds].map(async (levelId) => {
+          const level = await this.safeOptionalLoad(
+            () => this.coursewareLevelMapper.findById(levelId),
+            null
+          );
+          if (level) {
+            levelMap.set(levelId, {
+              nameEn: level.nameEn ?? null,
+              sampleImageKeys: Array.isArray(level.sampleImageKeys) ? level.sampleImageKeys : [],
+            });
+          }
+        })
+      );
+    }
+
+    const buildMaterial = (key: string): CellMaterial | null => {
+      const list = bindingsByKey.get(key);
+      if (!list || list.length === 0) {
+        return null;
+      }
+      const coursewares: CalendarCellCoursewareDto[] = list.map((binding) => {
+        const cw = coursewareMap.get(binding.coursewareId);
+        const levelId = binding.currentLevelId ?? null;
+        const level = levelId ? levelMap.get(levelId) : undefined;
+        return {
+          coursewareId: binding.coursewareId,
+          title: cw?.title ?? null,
+          coverKey: cw?.coverKey ?? null,
+          levelId,
+          levelNameEn: level?.nameEn ?? null,
+          sampleImageKeys: level?.sampleImageKeys ?? [],
+          processNote: binding.processNote ?? '',
+        };
       });
+      const primary = list[0];
+      const firstCourseware = coursewares[0];
+      return {
+        processNote: primary.processNote ?? null,
+        coursewareTitle: firstCourseware.title,
+        coursewareUrl: firstCourseware.coverKey,
+        coursewares,
+      };
+    };
+
+    for (const sid of uniqueStudents) {
+      const material = buildMaterial(`STUDENT:${sid}`);
+      if (material) {
+        studentMaterials.set(sid, material);
+      }
     }
     for (const cid of uniqueClasses) {
-      const entry = primaryByKey.get(`CLASS:${cid}`);
-      if (!entry) continue;
-      const cw = entry.coursewareId ? coursewareMap.get(entry.coursewareId) : undefined;
-      classMaterials.set(cid, {
-        processNote: entry.processNote,
-        coursewareTitle: cw?.title ?? null,
-        coursewareUrl: cw?.url ?? null,
-      });
+      const material = buildMaterial(`CLASS:${cid}`);
+      if (material) {
+        classMaterials.set(cid, material);
+      }
     }
 
     return { studentMaterials, classMaterials };
@@ -736,26 +797,28 @@ export class CalendarGridService {
       await this.assertMonitorStudentScope(params.studentProfileId, actor);
     }
 
-    const [lessons, occupancies, overrides, parentChildren] = await Promise.all([
-      this.timeslotMapper.findTeacherLessonsInRange(
-        params.teacherId,
-        window.weekStartDate,
-        window.weekEndDate
-      ),
-      this.occupancyMapper.findByTeacherInRange(
-        params.teacherId,
-        window.weekStartDate,
-        window.weekEndDate
-      ),
-      this.slotOverrideMapper.findByTeacherInRange(
-        params.teacherId,
-        window.weekStartDate,
-        window.weekEndDate
-      ),
-      isParent
-        ? this.studentProfileMapper.listByParentAccount(actor.accountId, false)
-        : Promise.resolve([]),
-    ]);
+    const [lessons, occupancies, overrides, parentChildren, canViewParentTeacherQr] =
+      await Promise.all([
+        this.timeslotMapper.findTeacherLessonsInRange(
+          params.teacherId,
+          window.weekStartDate,
+          window.weekEndDate
+        ),
+        this.occupancyMapper.findByTeacherInRange(
+          params.teacherId,
+          window.weekStartDate,
+          window.weekEndDate
+        ),
+        this.slotOverrideMapper.findByTeacherInRange(
+          params.teacherId,
+          window.weekStartDate,
+          window.weekEndDate
+        ),
+        isParent
+          ? this.studentProfileMapper.listByParentAccount(actor.accountId, false)
+          : Promise.resolve([]),
+        this.resolveCanViewParentTeacherQr(actor),
+      ]);
 
     const ownedChildIds = isParent ? new Set(parentChildren.map((s) => s.id)) : null;
     if (isParent && params.studentProfileId && !ownedChildIds?.has(params.studentProfileId)) {
@@ -1122,8 +1185,9 @@ export class CalendarGridService {
                 coursewareTitle: material?.coursewareTitle ?? null,
                 coursewareUrl: material?.coursewareUrl ?? null,
                 processNote: material?.processNote ?? null,
+                coursewares: material?.coursewares ?? [],
                 studentNote: studentMeta?.studentNote ?? null,
-                teacherClassinQrKey,
+                teacherClassinQrKey: canViewParentTeacherQr ? teacherClassinQrKey : null,
                 monitorDisplayName: null,
                 isReadOnly: false,
                 subRole,
@@ -1208,6 +1272,7 @@ export class CalendarGridService {
             coursewareTitle: isCrossGroupMasked ? null : (material?.coursewareTitle ?? null),
             coursewareUrl: isCrossGroupMasked ? null : (material?.coursewareUrl ?? null),
             processNote: isCrossGroupMasked ? null : (material?.processNote ?? null),
+            coursewares: isCrossGroupMasked ? [] : (material?.coursewares ?? []),
             studentNote:
               isGroup || isCrossGroupMasked ? null : (studentMeta?.studentNote ?? null),
             teacherClassinQrKey,
@@ -1403,34 +1468,40 @@ export class CalendarGridService {
     const isParent = actor.role === 'PARENT';
     const window = this.resolveWeekWindow(params);
 
-    const [oneOnOneLessons, oneOnOneHolds, memberships, rawUnscheduledSummary] =
-      await Promise.all([
-        this.timeslotMapper.findStudent1v1LessonsInRange(
-          params.studentProfileId,
-          window.weekStartDate,
-          window.weekEndDate
-        ),
-        this.occupancyMapper.findHoldsByStudentInRange(
-          params.studentProfileId,
-          window.weekStartDate,
-          window.weekEndDate
-        ),
-        typeof this.classStudentMapper.listStudentGroupMemberships === 'function'
-          ? this.classStudentMapper.listStudentGroupMemberships(params.studentProfileId)
-          : this.classStudentMapper
-              .listActiveClassIdsByStudent(params.studentProfileId)
-              .then((ids): StudentGroupMembershipSummary[] =>
-                ids.map((classId) => ({
-                  classId,
-                  status: 'ACTIVE',
-                  boundAt: null,
-                  unboundAt: null,
-                }))
-              ),
-        typeof this.timeslotMapper.listUnscheduledSummaryByStudent === 'function'
-          ? this.timeslotMapper.listUnscheduledSummaryByStudent(params.studentProfileId)
-          : Promise.resolve([]),
-      ]);
+    const [
+      oneOnOneLessons,
+      oneOnOneHolds,
+      memberships,
+      rawUnscheduledSummary,
+      canViewParentTeacherQr,
+    ] = await Promise.all([
+      this.timeslotMapper.findStudent1v1LessonsInRange(
+        params.studentProfileId,
+        window.weekStartDate,
+        window.weekEndDate
+      ),
+      this.occupancyMapper.findHoldsByStudentInRange(
+        params.studentProfileId,
+        window.weekStartDate,
+        window.weekEndDate
+      ),
+      typeof this.classStudentMapper.listStudentGroupMemberships === 'function'
+        ? this.classStudentMapper.listStudentGroupMemberships(params.studentProfileId)
+        : this.classStudentMapper
+            .listActiveClassIdsByStudent(params.studentProfileId)
+            .then((ids): StudentGroupMembershipSummary[] =>
+              ids.map((classId) => ({
+                classId,
+                status: 'ACTIVE',
+                boundAt: null,
+                unboundAt: null,
+              }))
+            ),
+      typeof this.timeslotMapper.listUnscheduledSummaryByStudent === 'function'
+        ? this.timeslotMapper.listUnscheduledSummaryByStudent(params.studentProfileId)
+        : Promise.resolve([]),
+      this.resolveCanViewParentTeacherQr(actor),
+    ]);
 
     const membershipsByClassId = new Map<string, StudentGroupMembershipSummary[]>();
     for (const m of memberships) {
@@ -1712,8 +1783,11 @@ export class CalendarGridService {
             coursewareTitle: material?.coursewareTitle ?? null,
             coursewareUrl: material?.coursewareUrl ?? null,
             processNote: material?.processNote ?? null,
+            coursewares: material?.coursewares ?? [],
             studentNote: studentMeta?.studentNote ?? null,
-            teacherClassinQrKey: currTeacher?.classinQrKey ?? origTeacher?.classinQrKey ?? null,
+            teacherClassinQrKey: canViewParentTeacherQr
+              ? (currTeacher?.classinQrKey ?? origTeacher?.classinQrKey ?? null)
+              : null,
           };
           if (isParent) {
             const monitorQr = parentMonitorByLessonId.get(lesson1v1.id) ?? null;
@@ -1814,8 +1888,11 @@ export class CalendarGridService {
               coursewareTitle: material?.coursewareTitle ?? null,
               coursewareUrl: material?.coursewareUrl ?? null,
               processNote: material?.processNote ?? null,
+              coursewares: material?.coursewares ?? [],
               studentNote: null,
-              teacherClassinQrKey: currTeacher?.classinQrKey ?? origTeacher?.classinQrKey ?? null,
+              teacherClassinQrKey: canViewParentTeacherQr
+                ? (currTeacher?.classinQrKey ?? origTeacher?.classinQrKey ?? null)
+                : null,
               ...(isArchivedGroup ? { isGroupArchivedReadOnly: true, isReadOnly: true } : {}),
             };
             if (isParent) {
@@ -2001,6 +2078,12 @@ export class CalendarGridService {
         : Promise.resolve([]),
     ]);
 
+    const groupMaterials = await this.loadNotesAndCourseware({
+      studentIds: [],
+      classIds: [params.classId],
+    });
+    const classMaterial = groupMaterials.classMaterials.get(params.classId) ?? null;
+
     const leadTeacherMeta = leadTeacherId ? (leadTeacherMetaMap.get(leadTeacherId) ?? null) : null;
     const leadTeacherName =
       leadTeacherMeta?.displayName ??
@@ -2130,6 +2213,10 @@ export class CalendarGridService {
             status: lesson.status,
             originalTeacherId: lesson.originalTeacherId ?? null,
             currentTeacherId: lesson.currentTeacherId ?? null,
+            coursewareTitle: classMaterial?.coursewareTitle ?? null,
+            coursewareUrl: classMaterial?.coursewareUrl ?? null,
+            processNote: classMaterial?.processNote ?? null,
+            coursewares: classMaterial?.coursewares ?? [],
             ...(isArchivedReadOnly ? { isReadOnly: true, isGroupArchivedReadOnly: true } : {}),
           };
           continue;

@@ -117,10 +117,10 @@ describe('Wave A Cross-Module Port Wiring', () => {
         studentAssetCheckPort: {
           isReady: () => true,
           getBlockingAssetCounts: jest.fn(async () => ({
-            activeOrders: 0,
+            unscheduledLessons: 0,
             scheduledLessons: 0,
-            pendingRefunds: 0,
-            activeGroupMemberships: 0,
+            renewalHolds: 0,
+            activeOrders: 0,
             unsettledSettlements: 0,
           })),
           hasAnyHistory: jest.fn(async () => false),
@@ -173,7 +173,7 @@ describe('Wave A Cross-Module Port Wiring', () => {
       } as unknown as CoursewareMapper;
 
       const mockLearningProgressService = {
-        listTargetProgress: jest.fn(async (targetType: string) => {
+        listTargetProgress: jest.fn(async (_actor: unknown, targetType: string) => {
           if (targetType === 'STUDENT') {
             return [
               {

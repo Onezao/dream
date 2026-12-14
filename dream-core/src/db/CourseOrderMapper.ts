@@ -624,6 +624,26 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
   }
 
   /**
+   * Counts `PENDING_CONFIRM` GROUP course orders for a class.
+   * Archive guard: pending orders must be confirmed or cancelled first.
+   */
+  async countPendingGroupByClass(classId: string, client?: PoolClient): Promise<number> {
+    const sql = `
+      SELECT COUNT(*)::int AS cnt
+      FROM ${this.fullTableName}
+      WHERE class_id = $1
+        AND order_kind = 'GROUP'
+        AND status = 'PENDING_CONFIRM';
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow & { cnt: number | string }>(
+      sql,
+      [classId],
+      client
+    );
+    return row ? Number(row.cnt) : 0;
+  }
+
+  /**
    * Counts PENDING_CONFIRM course orders for a student (student asset guard: active orders).
    */
   async countPendingByStudent(
@@ -992,10 +1012,36 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
     parentAccountId: string,
     client?: PoolClient
   ): Promise<boolean> {
+    return this.hasPaidOrderByParentAccountWithKind(parentAccountId, null, client);
+  }
+
+  /**
+   * Checks whether the parent account has at least one PAID ONE_ON_ONE course order.
+   * Shared predicate for parent-facing ClassIn QR exposure.
+   */
+  async hasPaidOneOnOneOrderByParentAccount(
+    parentAccountId: string,
+    client?: PoolClient
+  ): Promise<boolean> {
+    return this.hasPaidOrderByParentAccountWithKind(parentAccountId, 'ONE_ON_ONE', client);
+  }
+
+  private async hasPaidOrderByParentAccountWithKind(
+    parentAccountId: string,
+    orderKind: OrderKind | null,
+    client?: PoolClient
+  ): Promise<boolean> {
+    const params: unknown[] = [parentAccountId];
+    let orderKindFilter = '';
+    if (orderKind) {
+      params.push(orderKind);
+      orderKindFilter = `
+        AND co.order_kind = $2`;
+    }
     const sql = `
       SELECT 1
       FROM ${this.fullTableName} co
-      WHERE co.status = 'PAID'
+      WHERE co.status = 'PAID'${orderKindFilter}
         AND (
           co.parent_account_id = $1
           OR EXISTS (
@@ -1008,7 +1054,7 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
         )
       LIMIT 1;
     `;
-    const row = await this.executeQuerySingle<QueryResultRow>(sql, [parentAccountId], client);
+    const row = await this.executeQuerySingle<QueryResultRow>(sql, params, client);
     return Boolean(row);
   }
 

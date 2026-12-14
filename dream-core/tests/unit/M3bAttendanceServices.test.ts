@@ -4071,6 +4071,13 @@ describe('M3B-4 & M3B-5 Backend Support', () => {
       applyHandoffNotes: jest.fn().mockResolvedValue({ applied: 0, skippedTargetKeys: [] }),
     };
 
+    const classStudentMapper = {
+      listByClassId: jest.fn().mockResolvedValue([
+        { studentProfileId: 'stu_1', status: 'ACTIVE' },
+        { studentProfileId: 'stu_2', status: 'ACTIVE' },
+      ]),
+    };
+
     const historyService = new TeacherHistoryService({
       db,
       timeslotMapper: {
@@ -4115,12 +4122,8 @@ describe('M3B-4 & M3B-5 Backend Support', () => {
           status: 'ACTIVE',
         }),
       } as unknown as ClassMapper,
-      classStudentMapper: {
-        listByClassId: jest.fn().mockResolvedValue([
-          { studentProfileId: 'stu_1', status: 'ACTIVE' },
-          { studentProfileId: 'stu_2', status: 'ACTIVE' },
-        ]),
-      } as unknown as ClassStudentMapper,
+      classStudentMapper: classStudentMapper as unknown as ClassStudentMapper,
+
       learningProgressMapper: {
         listActiveByTarget: jest.fn().mockResolvedValue([]),
       } as unknown as LearningProgressMapper,
@@ -4183,10 +4186,27 @@ describe('M3B-4 & M3B-5 Backend Support', () => {
     await expect(
       historyService.updatePostLessonNotes(
         'ts_cover',
-        { processNote: 'Alice did great today', confirmMatchedWords: ['Alice'] },
+        {
+          processNote: 'Alice did great today',
+          confirmMatchedWords: ['Alice'],
+          progressId: 'lp_1',
+        },
         teacherActor
       )
     ).resolves.toEqual({ timeslotId: 'ts_cover', updated: true });
     expect(notesPort.updatePostLessonNotes).toHaveBeenCalledTimes(1);
+    expect(notesPort.updatePostLessonNotes).toHaveBeenCalledWith(
+      expect.objectContaining({
+        processNote: 'Alice did great today',
+        confirmMatchedWords: ['Alice'],
+        progressId: 'lp_1',
+      }),
+      expect.anything()
+    );
+    expect(classStudentMapper.listByClassId).toHaveBeenCalledWith(
+      'cls_1',
+      ['ACTIVE', 'REMOVED', 'CLASS_ARCHIVED_READONLY'],
+      expect.anything()
+    );
   });
 });

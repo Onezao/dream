@@ -7,7 +7,9 @@ import {
   AuthAccountPort,
   AuthAccountSummary,
   ClassMapper,
+  CourseOrderMapper,
   FailClosedPriceTierUsageCheckStub,
+  GroupClassRecord,
   FailClosedStaffLifecycleGuardStub,
   M4NotificationPort,
   MonitorHandoverWorkflow,
@@ -155,6 +157,34 @@ function buildMonitorRecord(overrides: Partial<MonitorProfileRecord> = {}): Moni
   };
 }
 
+function buildGroupClassRecord(
+  overrides: Partial<GroupClassRecord> = {}
+): GroupClassRecord {
+  return {
+    id: 'cls000000001',
+    name: 'Phonics Group A',
+    shortName: 'PGA',
+    monitorProfileId: 'mp0000000001',
+    teacherProfileId: 'tp0000000001',
+    maxStudents: 3,
+    feePointsPerLesson: 10,
+    status: 'ACTIVE',
+    hasEverOrdered: true,
+    firstScheduledAt: null,
+    autoRenewalPaused: false,
+    dissolveReason: null,
+    dissolveDisposition: null,
+    dissolveRemark: null,
+    dissolvedAt: null,
+    archivedAt: null,
+    createdBy: 'accMonitor01',
+    createdAt: new Date('2026-12-01T00:00:00Z'),
+    updatedAt: new Date('2026-12-01T00:00:00Z'),
+    deletedAt: null,
+    ...overrides,
+  };
+}
+
 describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
   let mockClient: PoolClient;
   let mockDb: jest.Mocked<DatabaseService>;
@@ -284,6 +314,7 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
   // =========================================================================
   describe('TeacherService', () => {
     let teacherProfileMapper: jest.Mocked<TeacherProfileMapper>;
+    let courseOrderMapper: jest.Mocked<CourseOrderMapper>;
     let priceTierMapper: jest.Mocked<PriceTierMapper>;
     let teacherPriceScheduleMapper: jest.Mocked<TeacherPriceScheduleMapper>;
     let teacherWeeklyTemplateMapper: jest.Mocked<TeacherWeeklyTemplateMapper>;
@@ -309,6 +340,10 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
         findById: jest.fn(),
         listAll: jest.fn(),
       } as unknown as jest.Mocked<PriceTierMapper>;
+
+      courseOrderMapper = {
+        listByFilter: jest.fn(),
+      } as unknown as jest.Mocked<CourseOrderMapper>;
 
       teacherPriceScheduleMapper = {
         findPendingByTeacherId: jest.fn(),
@@ -428,10 +463,15 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
       );
     });
 
-    it('getPublicList filters out RESIGNED and strips PII/internal fields', async () => {
+    it('getPublicList filters out RESIGNED, hides classinQrKey, and exposes hasClassinQr', async () => {
       teacherProfileMapper.findPublicList.mockResolvedValue([
-        buildTeacherDetailsRecord({ id: 'tp01', status: 'ACTIVE' }),
+        buildTeacherDetailsRecord({
+          id: 'tp01',
+          status: 'ACTIVE',
+          classinQrKey: 'private/dream/teachers/qr/tp01.webp',
+        }),
         buildTeacherDetailsRecord({ id: 'tp02', status: 'RESIGNED' }),
+        buildTeacherDetailsRecord({ id: 'tp03', status: 'ACTIVE', classinQrKey: null }),
       ]);
 
       const service = new TeacherService({
@@ -443,15 +483,146 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
         staffStatusLogMapper,
         auditLogMapper,
         systemConfigService,
+        now: () => Date.UTC(2026, 11, 14, 4, 0, 0),
       });
 
       const list = await service.getPublicList();
-      expect(list).toHaveLength(1);
+      expect(teacherProfileMapper.findPublicList).toHaveBeenCalledWith('2026-12-14', undefined);
+      expect(list).toHaveLength(2);
       expect(list[0].id).toBe('tp01');
+      expect(list[0].hasClassinQr).toBe(true);
+      expect('classinQrKey' in (list[0] as unknown as Record<string, unknown>)).toBe(false);
+      expect(list[1].id).toBe('tp03');
+      expect(list[1].hasClassinQr).toBe(false);
       expect((list[0] as unknown as Record<string, unknown>).accountId).toBeUndefined();
       expect((list[0] as unknown as Record<string, unknown>).avatarCropSourceKey).toBeUndefined();
       expect((list[0] as unknown as Record<string, unknown>).resignationSetBy).toBeUndefined();
       expect((list[0] as unknown as Record<string, unknown>).emailMasked).toBeUndefined();
+    });
+
+    it('getClassinQrKeyForParent returns key for a parent with a PAID ONE_ON_ONE order', async () => {
+      teacherProfileMapper.findById.mockResolvedValue(
+        buildTeacherRecord({
+          status: 'ACTIVE',
+          classinQrKey: 'private/dream/teachers/qr/tp01.webp',
+        })
+      );
+      courseOrderMapper.listByFilter.mockResolvedValue([{ id: 'ord000000001' } as never]);
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        courseOrderMapper,
+        priceTierMapper,
+        teacherPriceScheduleMapper,
+        teacherWeeklyTemplateMapper,
+        staffStatusLogMapper,
+        auditLogMapper,
+        systemConfigService,
+      });
+
+      await expect(service.getClassinQrKeyForParent('accParent001', 'tp0000000001')).resolves.toEqual({
+        key: 'private/dream/teachers/qr/tp01.webp',
+      });
+      expect(courseOrderMapper.listByFilter).toHaveBeenCalledWith({
+        parentAccountId: 'accParent001',
+        status: 'PAID',
+        orderKind: 'ONE_ON_ONE',
+        limit: 1,
+      });
+    });
+
+    it('getClassinQrKeyForParent rejects no order / group-only / non-PAID with 403 CLASSIN_QR_REQUIRES_PURCHASE', async () => {
+      teacherProfileMapper.findById.mockResolvedValue(
+        buildTeacherRecord({
+          status: 'ACTIVE',
+          classinQrKey: 'private/dream/teachers/qr/tp01.webp',
+        })
+      );
+      courseOrderMapper.listByFilter.mockResolvedValue([]);
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        courseOrderMapper,
+        priceTierMapper,
+        teacherPriceScheduleMapper,
+        teacherWeeklyTemplateMapper,
+        staffStatusLogMapper,
+        auditLogMapper,
+        systemConfigService,
+      });
+
+      await expectApiError(
+        service.getClassinQrKeyForParent('accParent001', 'tp0000000001'),
+        403,
+        'CLASSIN_QR_REQUIRES_PURCHASE'
+      );
+      expect(courseOrderMapper.listByFilter).toHaveBeenCalledWith({
+        parentAccountId: 'accParent001',
+        status: 'PAID',
+        orderKind: 'ONE_ON_ONE',
+        limit: 1,
+      });
+    });
+
+    it('getClassinQrKeyForParent returns 404 TEACHER_NOT_FOUND for missing or RESIGNED teacher', async () => {
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        courseOrderMapper,
+        priceTierMapper,
+        teacherPriceScheduleMapper,
+        teacherWeeklyTemplateMapper,
+        staffStatusLogMapper,
+        auditLogMapper,
+        systemConfigService,
+      });
+
+      teacherProfileMapper.findById.mockResolvedValueOnce(null);
+      await expectApiError(
+        service.getClassinQrKeyForParent('accParent001', 'tpMissing'),
+        404,
+        'TEACHER_NOT_FOUND'
+      );
+
+      teacherProfileMapper.findById.mockResolvedValueOnce(
+        buildTeacherRecord({
+          status: 'RESIGNED',
+          classinQrKey: 'private/dream/teachers/qr/tp01.webp',
+        })
+      );
+      await expectApiError(
+        service.getClassinQrKeyForParent('accParent001', 'tpResigned'),
+        404,
+        'TEACHER_NOT_FOUND'
+      );
+      expect(courseOrderMapper.listByFilter).not.toHaveBeenCalled();
+    });
+
+    it('getClassinQrKeyForParent returns 404 CLASSIN_QR_NOT_SET when teacher has no QR', async () => {
+      teacherProfileMapper.findById.mockResolvedValue(
+        buildTeacherRecord({ status: 'ACTIVE', classinQrKey: null })
+      );
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        courseOrderMapper,
+        priceTierMapper,
+        teacherPriceScheduleMapper,
+        teacherWeeklyTemplateMapper,
+        staffStatusLogMapper,
+        auditLogMapper,
+        systemConfigService,
+      });
+
+      await expectApiError(
+        service.getClassinQrKeyForParent('accParent001', 'tp0000000001'),
+        404,
+        'CLASSIN_QR_NOT_SET'
+      );
+      expect(courseOrderMapper.listByFilter).not.toHaveBeenCalled();
     });
 
     it('enforces optimistic locking (409 STALE_DATA_CONFLICT) on updateWeeklyTemplate', async () => {
@@ -645,6 +816,428 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
       );
     });
 
+    it('rejects same-price schedule and immediate changes with 409 PRICE_UNCHANGED and no writes/notifications', async () => {
+      teacherProfileMapper.findByIdForUpdate.mockResolvedValue(
+        buildTeacherRecord({ currentPriceTierId: 'prt000000001' })
+      );
+      const timeslotMapper = {
+        listFixedLessonParentAccountIdsByTeacher: jest.fn(),
+      } as unknown as jest.Mocked<TimeslotMapper>;
+      const m4NotificationPort = {
+        isReady: jest.fn().mockReturnValue(true),
+        enqueueInTx: jest.fn(),
+        flushPostCommit: jest.fn(),
+      } as unknown as jest.Mocked<M4NotificationPort>;
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        priceTierMapper,
+        teacherPriceScheduleMapper,
+        teacherWeeklyTemplateMapper,
+        staffStatusLogMapper,
+        auditLogMapper,
+        systemConfigService,
+        timeslotMapper,
+        m4NotificationPort,
+        now: () => Date.UTC(2026, 11, 5, 4, 0, 0),
+      });
+
+      await expectApiError(
+        service.scheduleNextCyclePrice('adm01', 'tp0000000001', 'prt000000001'),
+        409,
+        'PRICE_UNCHANGED'
+      );
+      await expectApiError(
+        service.updateImmediatePrice('adm01', 'tp0000000001', 'prt000000001'),
+        409,
+        'PRICE_UNCHANGED'
+      );
+
+      expect(teacherPriceScheduleMapper.createPending).not.toHaveBeenCalled();
+      expect(teacherPriceScheduleMapper.cancelPending).not.toHaveBeenCalled();
+      expect(teacherProfileMapper.update).not.toHaveBeenCalled();
+      expect(auditLogMapper.append).not.toHaveBeenCalled();
+      expect(m4NotificationPort.enqueueInTx).not.toHaveBeenCalled();
+      expect(m4NotificationPort.flushPostCommit).not.toHaveBeenCalled();
+      expect(timeslotMapper.listFixedLessonParentAccountIdsByTeacher).not.toHaveBeenCalled();
+    });
+
+    it('rejects confirmOverwrite when the pending schedule already targets the requested tier', async () => {
+      const teacher = buildTeacherRecord({ currentPriceTierId: 'prt000000001' });
+      const pending: TeacherPriceScheduleRecord = {
+        id: 'tps000000001',
+        teacherProfileId: teacher.id,
+        fromPriceTierId: 'prt000000001',
+        toPriceTierId: 'prt000000002',
+        effectiveDate: '2026-12-28',
+        status: 'PENDING',
+        createdBy: 'adm01',
+        appliedAt: null,
+        cancelledAt: null,
+        cancelledBy: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        deletedAt: null,
+      };
+      teacherProfileMapper.findByIdForUpdate.mockResolvedValue(teacher);
+      priceTierMapper.findById.mockResolvedValue(
+        buildPriceTierRecord({ id: 'prt000000002', points: 24 })
+      );
+      teacherPriceScheduleMapper.findPendingByTeacherId.mockResolvedValueOnce(pending);
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        priceTierMapper,
+        teacherPriceScheduleMapper,
+        teacherWeeklyTemplateMapper,
+        staffStatusLogMapper,
+        auditLogMapper,
+        systemConfigService,
+        now: () => Date.UTC(2026, 11, 5, 4, 0, 0),
+      });
+
+      await expectApiError(
+        service.scheduleNextCyclePrice(
+          'adm01',
+          teacher.id,
+          'prt000000002',
+          undefined,
+          undefined,
+          true
+        ),
+        409,
+        'PRICE_UNCHANGED'
+      );
+      expect(teacherPriceScheduleMapper.cancelPending).not.toHaveBeenCalled();
+      expect(teacherPriceScheduleMapper.createPending).not.toHaveBeenCalled();
+      expect(auditLogMapper.append).not.toHaveBeenCalled();
+    });
+
+    it('rejects next-cycle scheduling after the week-4 Monday 08:30 UTC+8 cutoff with details', async () => {
+      teacherProfileMapper.findByIdForUpdate.mockResolvedValue(
+        buildTeacherRecord({ currentPriceTierId: 'prt000000001' })
+      );
+      priceTierMapper.findById.mockResolvedValue(
+        buildPriceTierRecord({ id: 'prt000000002', points: 24 })
+      );
+      teacherPriceScheduleMapper.findPendingByTeacherId.mockResolvedValueOnce(null);
+      const timeslotMapper = {
+        listFixedLessonParentAccountIdsByTeacher: jest.fn(),
+      } as unknown as jest.Mocked<TimeslotMapper>;
+      const m4NotificationPort = {
+        isReady: jest.fn().mockReturnValue(true),
+        enqueueInTx: jest.fn(),
+        flushPostCommit: jest.fn(),
+      } as unknown as jest.Mocked<M4NotificationPort>;
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        priceTierMapper,
+        teacherPriceScheduleMapper,
+        teacherWeeklyTemplateMapper,
+        staffStatusLogMapper,
+        auditLogMapper,
+        systemConfigService,
+        timeslotMapper,
+        m4NotificationPort,
+        // 2026-12-21T00:30:00Z = week-4 Monday 08:30:00 UTC+8 for anchor 2026-11-30
+        now: () => Date.UTC(2026, 11, 21, 0, 30, 0),
+      });
+
+      const err = await expectApiError(
+        service.scheduleNextCyclePrice('adm01', 'tp0000000001', 'prt000000002'),
+        409,
+        'PRICE_SCHEDULE_CUTOFF_PASSED'
+      );
+      expect((err as ApiError & { details?: unknown }).details).toEqual({
+        cutoffAt: '2026-12-21T00:30:00.000Z',
+        nextCycleStartDate: '2026-12-28',
+      });
+      expect(teacherPriceScheduleMapper.cancelPending).not.toHaveBeenCalled();
+      expect(teacherPriceScheduleMapper.createPending).not.toHaveBeenCalled();
+      expect(auditLogMapper.append).not.toHaveBeenCalled();
+      expect(m4NotificationPort.enqueueInTx).not.toHaveBeenCalled();
+      expect(m4NotificationPort.flushPostCommit).not.toHaveBeenCalled();
+      expect(timeslotMapper.listFixedLessonParentAccountIdsByTeacher).not.toHaveBeenCalled();
+    });
+
+    it('manually cancels a pending schedule with CANCELLED_MANUAL and audits without notifications', async () => {
+      const pending: TeacherPriceScheduleRecord = {
+        id: 'tps000000001',
+        teacherProfileId: 'tp0000000001',
+        fromPriceTierId: 'prt000000001',
+        toPriceTierId: 'prt000000002',
+        effectiveDate: '2026-12-28',
+        status: 'PENDING',
+        createdBy: 'adm01',
+        appliedAt: null,
+        cancelledAt: null,
+        cancelledBy: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        deletedAt: null,
+      };
+      teacherProfileMapper.findByIdForUpdate.mockResolvedValue(buildTeacherRecord());
+      teacherPriceScheduleMapper.findPendingByTeacherId.mockResolvedValueOnce(pending);
+      teacherPriceScheduleMapper.cancelPending.mockResolvedValueOnce({
+        ...pending,
+        status: 'CANCELLED_MANUAL',
+        cancelledBy: 'adm01',
+      });
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        priceTierMapper,
+        teacherPriceScheduleMapper,
+        teacherWeeklyTemplateMapper,
+        staffStatusLogMapper,
+        auditLogMapper,
+        systemConfigService,
+      });
+
+      const cancelled = await service.cancelScheduledPrice(
+        'adm01',
+        'tp0000000001',
+        'No longer needed',
+        'trace-cancel'
+      );
+
+      expect(cancelled.status).toBe('CANCELLED_MANUAL');
+      expect(teacherPriceScheduleMapper.cancelPending).toHaveBeenCalledWith(
+        'tp0000000001',
+        'CANCELLED_MANUAL',
+        'adm01',
+        mockClient
+      );
+      expect(auditLogMapper.append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'TEACHER_PRICE_SCHEDULE_CANCELLED',
+          targetType: 'teacher_price_schedule',
+          targetId: 'tps000000001',
+          afterState: { status: 'CANCELLED_MANUAL', reason: 'No longer needed' },
+          traceId: 'trace-cancel',
+        }),
+        mockClient
+      );
+    });
+
+    it('returns 404 NO_PENDING_PRICE_SCHEDULE when cancelling without a pending schedule', async () => {
+      teacherProfileMapper.findByIdForUpdate.mockResolvedValue(buildTeacherRecord());
+      teacherPriceScheduleMapper.findPendingByTeacherId.mockResolvedValueOnce(null);
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        priceTierMapper,
+        teacherPriceScheduleMapper,
+        teacherWeeklyTemplateMapper,
+        staffStatusLogMapper,
+        auditLogMapper,
+        systemConfigService,
+      });
+
+      await expectApiError(
+        service.cancelScheduledPrice('adm01', 'tp0000000001'),
+        404,
+        'NO_PENDING_PRICE_SCHEDULE'
+      );
+      expect(teacherPriceScheduleMapper.cancelPending).not.toHaveBeenCalled();
+      expect(auditLogMapper.append).not.toHaveBeenCalled();
+    });
+
+    it('rejects cancelling a schedule for a resigned teacher with 409 TEACHER_RESIGNED', async () => {
+      teacherProfileMapper.findByIdForUpdate.mockResolvedValue(
+        buildTeacherRecord({ status: 'RESIGNED' })
+      );
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        priceTierMapper,
+        teacherPriceScheduleMapper,
+        teacherWeeklyTemplateMapper,
+        staffStatusLogMapper,
+        auditLogMapper,
+        systemConfigService,
+      });
+
+      await expectApiError(
+        service.cancelScheduledPrice('adm01', 'tp0000000001'),
+        409,
+        'TEACHER_RESIGNED'
+      );
+      expect(teacherPriceScheduleMapper.cancelPending).not.toHaveBeenCalled();
+    });
+
+    it('notifies fixed-lesson parents on scheduled price change and flushes once post-commit', async () => {
+      const teacher = buildTeacherRecord({ currentPriceTierId: 'prt000000001' });
+      const createdSchedule: TeacherPriceScheduleRecord = {
+        id: 'tps000000001',
+        teacherProfileId: teacher.id,
+        fromPriceTierId: 'prt000000001',
+        toPriceTierId: 'prt000000002',
+        effectiveDate: '2026-12-28',
+        status: 'PENDING',
+        createdBy: 'adm01',
+        appliedAt: null,
+        cancelledAt: null,
+        cancelledBy: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        deletedAt: null,
+      };
+      const mockDispatchHandle = {
+        notificationIds: ['ntf1', 'ntf2'],
+        recipientAccountIds: ['accParent001', 'accParent002'],
+        emailPayloads: [],
+        flushed: false,
+      };
+      const timeslotMapper = {
+        listFixedLessonParentAccountIdsByTeacher: jest
+          .fn()
+          .mockResolvedValue(['accParent001', 'accParent002', 'adm01', 'accParent001']),
+      } as unknown as jest.Mocked<TimeslotMapper>;
+      const m4NotificationPort = {
+        isReady: jest.fn().mockReturnValue(true),
+        enqueueInTx: jest.fn().mockResolvedValue(mockDispatchHandle),
+        flushPostCommit: jest.fn().mockResolvedValue(undefined),
+      } as unknown as jest.Mocked<M4NotificationPort>;
+
+      teacherProfileMapper.findByIdForUpdate.mockResolvedValue(teacher);
+      priceTierMapper.findById.mockResolvedValue(
+        buildPriceTierRecord({ id: 'prt000000002', points: 24 })
+      );
+      teacherPriceScheduleMapper.findPendingByTeacherId.mockResolvedValueOnce(null);
+      teacherPriceScheduleMapper.createPending.mockResolvedValueOnce(createdSchedule);
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        priceTierMapper,
+        teacherPriceScheduleMapper,
+        teacherWeeklyTemplateMapper,
+        staffStatusLogMapper,
+        auditLogMapper,
+        systemConfigService,
+        timeslotMapper,
+        m4NotificationPort,
+        now: () => Date.UTC(2026, 11, 5, 4, 0, 0),
+      });
+
+      await service.scheduleNextCyclePrice('adm01', teacher.id, 'prt000000002');
+
+      expect(timeslotMapper.listFixedLessonParentAccountIdsByTeacher).toHaveBeenCalledWith(
+        teacher.id,
+        '2026-11-30',
+        '2026-12-28',
+        mockClient
+      );
+      expect(m4NotificationPort.enqueueInTx).toHaveBeenCalledTimes(1);
+      const items = m4NotificationPort.enqueueInTx.mock.calls[0][1];
+      expect(items).toHaveLength(2);
+      expect(items).toEqual(
+        expect.arrayContaining(
+          ['accParent001', 'accParent002'].map((accountId) =>
+            expect.objectContaining({
+              recipientAccountId: accountId,
+              businessView: 'PARENT',
+              controlledTag: 'RENEWAL_REMINDER',
+              cardSurface: 'NEUTRAL',
+              sendEmail: false,
+              targetEntityType: 'TEACHER_PROFILE',
+              targetEntityId: teacher.id,
+              dedupKey: `TEACHER_PRICE_SCHEDULED:${teacher.id}:${createdSchedule.id}`,
+            })
+          )
+        )
+      );
+      for (const item of items) {
+        expect(item.bodyEn).toContain('24');
+        expect(item.bodyEn).toContain('2026-12-28');
+        expect(item.bodyEn).toContain('next renewal');
+      }
+      expect(m4NotificationPort.flushPostCommit).toHaveBeenCalledTimes(1);
+      expect(m4NotificationPort.flushPostCommit).toHaveBeenCalledWith(mockDispatchHandle);
+    });
+
+    it('notifies fixed-lesson parents on immediate price change and flushes once post-commit', async () => {
+      const teacher = buildTeacherRecord({ currentPriceTierId: 'prt000000001' });
+      const updated = buildTeacherRecord({
+        currentPriceTierId: 'prt000000002',
+        updatedAt: new Date('2026-12-14T05:00:00.000Z'),
+      });
+      const mockDispatchHandle = {
+        notificationIds: ['ntf1'],
+        recipientAccountIds: ['accParent001'],
+        emailPayloads: [],
+        flushed: false,
+      };
+      const timeslotMapper = {
+        listFixedLessonParentAccountIdsByTeacher: jest
+          .fn()
+          .mockResolvedValue(['accParent001', 'adm01']),
+      } as unknown as jest.Mocked<TimeslotMapper>;
+      const m4NotificationPort = {
+        isReady: jest.fn().mockReturnValue(true),
+        enqueueInTx: jest.fn().mockResolvedValue(mockDispatchHandle),
+        flushPostCommit: jest.fn().mockResolvedValue(undefined),
+      } as unknown as jest.Mocked<M4NotificationPort>;
+
+      teacherProfileMapper.findByIdForUpdate.mockResolvedValue(teacher);
+      priceTierMapper.findById.mockResolvedValue(
+        buildPriceTierRecord({ id: 'prt000000002', points: 24 })
+      );
+      teacherPriceScheduleMapper.cancelPending.mockResolvedValueOnce(null);
+      teacherProfileMapper.update.mockResolvedValue(updated);
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        priceTierMapper,
+        teacherPriceScheduleMapper,
+        teacherWeeklyTemplateMapper,
+        staffStatusLogMapper,
+        auditLogMapper,
+        systemConfigService,
+        timeslotMapper,
+        m4NotificationPort,
+        now: () => Date.UTC(2026, 11, 14, 4, 0, 0),
+      });
+
+      await service.updateImmediatePrice('adm01', teacher.id, 'prt000000002');
+
+      expect(timeslotMapper.listFixedLessonParentAccountIdsByTeacher).toHaveBeenCalledWith(
+        teacher.id,
+        '2026-11-30',
+        '2026-12-28',
+        mockClient
+      );
+      expect(m4NotificationPort.enqueueInTx).toHaveBeenCalledTimes(1);
+      const items = m4NotificationPort.enqueueInTx.mock.calls[0][1];
+      expect(items).toHaveLength(1);
+      expect(items[0]).toEqual(
+        expect.objectContaining({
+          recipientAccountId: 'accParent001',
+          businessView: 'PARENT',
+          controlledTag: 'RENEWAL_REMINDER',
+          cardSurface: 'NEUTRAL',
+          sendEmail: false,
+          targetEntityType: 'TEACHER_PROFILE',
+          targetEntityId: teacher.id,
+          dedupKey: `TEACHER_PRICE_IMMEDIATE:${teacher.id}:${updated.updatedAt.getTime()}`,
+        })
+      );
+      expect(items[0].bodyEn).toContain('24');
+      expect(items[0].bodyEn).toContain('2026-12-14');
+      expect(items[0].bodyEn).toContain('next renewal');
+      expect(m4NotificationPort.flushPostCommit).toHaveBeenCalledTimes(1);
+      expect(m4NotificationPort.flushPostCommit).toHaveBeenCalledWith(mockDispatchHandle);
+    });
+
     it('enforces 0-6 galleryPhotos limit on createTeacher and updateProfile', async () => {
       const sixPhotos = Array.from({ length: 6 }, (_, index) => ({
         key: `dream/teachers/photos/g${index + 1}.webp`,
@@ -744,6 +1337,7 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
         auditLogMapper,
         systemConfigService,
         staffLifecycleGuardPort: new FailClosedStaffLifecycleGuardStub(),
+        now: () => Date.UTC(2026, 11, 14, 4, 0, 0),
       });
 
       await expectApiError(
@@ -774,6 +1368,7 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
         auditLogMapper,
         systemConfigService,
         staffLifecycleGuardPort: guardPort,
+        now: () => Date.UTC(2026, 11, 14, 4, 0, 0),
       });
 
       const res = await service.scheduleResignation('adm01', 'tp0000000001', {
@@ -781,6 +1376,14 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
         reason: 'Relocating',
       });
       expect(res.status).toBe('RESIGNING');
+      expect(teacherProfileMapper.update).toHaveBeenCalledWith(
+        'tp0000000001',
+        expect.objectContaining({
+          status: 'RESIGNING',
+          resignationDate: '2026-12-31',
+        }),
+        mockClient
+      );
       expect(teacherPriceScheduleMapper.cancelPending).toHaveBeenCalledWith(
         'tp0000000001',
         'CANCELLED_BY_RESIGN',
@@ -793,9 +1396,700 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
           entityId: 'tp0000000001',
           fromStatus: 'ACTIVE',
           toStatus: 'RESIGNING',
+          triggerSource: 'TEACHER_RESIGNATION_SCHEDULED',
         }),
         mockClient
       );
+    });
+
+    it('scheduleResignation with D = today transitions to RESIGNED immediately and invalidates the account once', async () => {
+      const nowMs = Date.UTC(2026, 11, 14, 4, 0, 0);
+      const guardPort: StaffLifecycleGuardPort = {
+        isReady: () => true,
+        hasBlockingAssetsForTeacherResign: jest.fn().mockResolvedValue(false),
+        hasBlockingAssetsForMonitorResign: jest.fn().mockResolvedValue(false),
+      };
+      const invalidationPort: StaffRoleInvalidationPort = {
+        invalidateAccounts: jest.fn().mockResolvedValue(undefined),
+      };
+      teacherProfileMapper.findByIdForUpdate.mockResolvedValue(buildTeacherRecord());
+      teacherProfileMapper.update.mockResolvedValue(
+        buildTeacherRecord({
+          status: 'RESIGNED',
+          resignationDate: '2026-12-14',
+          resignationSetBy: 'adm01',
+          resignationSetAt: new Date(nowMs),
+          resignedAt: new Date(nowMs),
+        })
+      );
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        priceTierMapper,
+        teacherPriceScheduleMapper,
+        teacherWeeklyTemplateMapper,
+        staffStatusLogMapper,
+        auditLogMapper,
+        systemConfigService,
+        staffLifecycleGuardPort: guardPort,
+        staffRoleInvalidationPort: invalidationPort,
+        now: () => nowMs,
+      });
+
+      const res = await service.scheduleResignation('adm01', 'tp0000000001', {
+        resignationDate: '2026-12-14',
+        reason: 'Immediate departure',
+      });
+
+      expect(res.status).toBe('RESIGNED');
+      expect(teacherProfileMapper.update).toHaveBeenCalledWith(
+        'tp0000000001',
+        expect.objectContaining({
+          status: 'RESIGNED',
+          resignedAt: new Date(nowMs),
+          resignationDate: '2026-12-14',
+          resignationSetBy: 'adm01',
+          resignationSetAt: new Date(nowMs),
+        }),
+        mockClient
+      );
+      expect(teacherPriceScheduleMapper.cancelPending).toHaveBeenCalledWith(
+        'tp0000000001',
+        'CANCELLED_BY_RESIGN',
+        'adm01',
+        mockClient
+      );
+      expect(staffStatusLogMapper.append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          entityType: 'TEACHER',
+          fromStatus: 'ACTIVE',
+          toStatus: 'RESIGNED',
+          triggerSource: 'TEACHER_RESIGNATION_IMMEDIATE',
+          reason: 'Immediate departure',
+        }),
+        mockClient
+      );
+      expect(auditLogMapper.append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'TEACHER_RESIGNATION_IMMEDIATE',
+          afterState: expect.objectContaining({
+            status: 'RESIGNED',
+            resignationDate: '2026-12-14',
+            resignedBy: 'adm01',
+          }),
+        }),
+        mockClient
+      );
+      expect(invalidationPort.invalidateAccounts).toHaveBeenCalledTimes(1);
+      expect(invalidationPort.invalidateAccounts).toHaveBeenCalledWith(['accTeacher01']);
+    });
+
+    it('still returns RESIGNED when the post-commit role invalidation adapter fails', async () => {
+      const nowMs = Date.UTC(2026, 11, 14, 4, 0, 0);
+      const guardPort: StaffLifecycleGuardPort = {
+        isReady: () => true,
+        hasBlockingAssetsForTeacherResign: jest.fn().mockResolvedValue(false),
+        hasBlockingAssetsForMonitorResign: jest.fn().mockResolvedValue(false),
+      };
+      const invalidationPort: StaffRoleInvalidationPort = {
+        invalidateAccounts: jest.fn().mockRejectedValue(new Error('auth adapter unavailable')),
+      };
+      teacherProfileMapper.findByIdForUpdate.mockResolvedValue(buildTeacherRecord());
+      teacherProfileMapper.update.mockResolvedValue(
+        buildTeacherRecord({ status: 'RESIGNED', resignationDate: '2026-12-14' })
+      );
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        priceTierMapper,
+        teacherPriceScheduleMapper,
+        teacherWeeklyTemplateMapper,
+        staffStatusLogMapper,
+        auditLogMapper,
+        systemConfigService,
+        staffLifecycleGuardPort: guardPort,
+        staffRoleInvalidationPort: invalidationPort,
+        now: () => nowMs,
+      });
+
+      await expect(
+        service.scheduleResignation('adm01', 'tp0000000001', {
+          resignationDate: '2026-12-14',
+        })
+      ).resolves.toEqual(expect.objectContaining({ status: 'RESIGNED' }));
+      expect(invalidationPort.invalidateAccounts).toHaveBeenCalledTimes(1);
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ event: 'STAFF_ROLE_INVALIDATION_FAILED' })
+      );
+      warnSpy.mockRestore();
+    });
+
+    it('rejects a resignation date before today with 400 INVALID_RESIGNATION_DATE', async () => {
+      const guardPort: StaffLifecycleGuardPort = {
+        isReady: () => true,
+        hasBlockingAssetsForTeacherResign: jest.fn().mockResolvedValue(false),
+        hasBlockingAssetsForMonitorResign: jest.fn().mockResolvedValue(false),
+      };
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        priceTierMapper,
+        teacherPriceScheduleMapper,
+        teacherWeeklyTemplateMapper,
+        staffStatusLogMapper,
+        auditLogMapper,
+        systemConfigService,
+        staffLifecycleGuardPort: guardPort,
+        now: () => Date.UTC(2026, 11, 14, 4, 0, 0),
+      });
+
+      const error = await expectApiError(
+        service.scheduleResignation('adm01', 'tp0000000001', {
+          resignationDate: '2026-12-13',
+        }),
+        400,
+        'INVALID_RESIGNATION_DATE'
+      );
+      expect(error.details).toEqual({
+        resignationDate: '2026-12-13',
+        minDate: '2026-12-14',
+        maxDate: '2027-02-12',
+      });
+      expect(teacherProfileMapper.findByIdForUpdate).not.toHaveBeenCalled();
+    });
+
+    it('rejects a resignation date beyond 60 days with 400 INVALID_RESIGNATION_DATE', async () => {
+      const guardPort: StaffLifecycleGuardPort = {
+        isReady: () => true,
+        hasBlockingAssetsForTeacherResign: jest.fn().mockResolvedValue(false),
+        hasBlockingAssetsForMonitorResign: jest.fn().mockResolvedValue(false),
+      };
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        priceTierMapper,
+        teacherPriceScheduleMapper,
+        teacherWeeklyTemplateMapper,
+        staffStatusLogMapper,
+        auditLogMapper,
+        systemConfigService,
+        staffLifecycleGuardPort: guardPort,
+        now: () => Date.UTC(2026, 11, 14, 4, 0, 0),
+      });
+
+      const error = await expectApiError(
+        service.scheduleResignation('adm01', 'tp0000000001', {
+          resignationDate: '2027-02-13',
+        }),
+        400,
+        'INVALID_RESIGNATION_DATE'
+      );
+      expect(error.details).toEqual({
+        resignationDate: '2027-02-13',
+        minDate: '2026-12-14',
+        maxDate: '2027-02-12',
+      });
+      expect(teacherProfileMapper.findByIdForUpdate).not.toHaveBeenCalled();
+    });
+
+    it('rejects an impossible calendar date with 400 INVALID_RESIGNATION_DATE', async () => {
+      const guardPort: StaffLifecycleGuardPort = {
+        isReady: () => true,
+        hasBlockingAssetsForTeacherResign: jest.fn().mockResolvedValue(false),
+        hasBlockingAssetsForMonitorResign: jest.fn().mockResolvedValue(false),
+      };
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        priceTierMapper,
+        teacherPriceScheduleMapper,
+        teacherWeeklyTemplateMapper,
+        staffStatusLogMapper,
+        auditLogMapper,
+        systemConfigService,
+        staffLifecycleGuardPort: guardPort,
+        now: () => Date.UTC(2026, 11, 14, 4, 0, 0),
+      });
+
+      const error = await expectApiError(
+        service.scheduleResignation('adm01', 'tp0000000001', {
+          resignationDate: '2026-12-32',
+        }),
+        400,
+        'INVALID_RESIGNATION_DATE'
+      );
+      expect(error.details).toEqual({
+        resignationDate: '2026-12-32',
+        minDate: '2026-12-14',
+        maxDate: '2027-02-12',
+      });
+      expect(teacherProfileMapper.findByIdForUpdate).not.toHaveBeenCalled();
+    });
+
+    it('accepts the inclusive 60-day maximum boundary', async () => {
+      const guardPort: StaffLifecycleGuardPort = {
+        isReady: () => true,
+        hasBlockingAssetsForTeacherResign: jest.fn().mockResolvedValue(false),
+        hasBlockingAssetsForMonitorResign: jest.fn().mockResolvedValue(false),
+      };
+      teacherProfileMapper.findByIdForUpdate.mockResolvedValue(buildTeacherRecord());
+      teacherProfileMapper.update.mockResolvedValue(
+        buildTeacherRecord({ status: 'RESIGNING', resignationDate: '2027-02-12' })
+      );
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        priceTierMapper,
+        teacherPriceScheduleMapper,
+        teacherWeeklyTemplateMapper,
+        staffStatusLogMapper,
+        auditLogMapper,
+        systemConfigService,
+        staffLifecycleGuardPort: guardPort,
+        now: () => Date.UTC(2026, 11, 14, 4, 0, 0),
+      });
+
+      const res = await service.scheduleResignation('adm01', 'tp0000000001', {
+        resignationDate: '2027-02-12',
+      });
+      expect(res.status).toBe('RESIGNING');
+      expect(teacherProfileMapper.update).toHaveBeenCalledWith(
+        'tp0000000001',
+        expect.objectContaining({ resignationDate: '2027-02-12' }),
+        mockClient
+      );
+    });
+
+    it('truncates the status-log reason to 200 chars while keeping the full reason in the audit log', async () => {
+      const guardPort: StaffLifecycleGuardPort = {
+        isReady: () => true,
+        hasBlockingAssetsForTeacherResign: jest.fn().mockResolvedValue(false),
+        hasBlockingAssetsForMonitorResign: jest.fn().mockResolvedValue(false),
+      };
+      const longReason = 'r'.repeat(300);
+      teacherProfileMapper.findByIdForUpdate.mockResolvedValue(buildTeacherRecord());
+      teacherProfileMapper.update.mockResolvedValue(
+        buildTeacherRecord({ status: 'RESIGNING', resignationDate: '2026-12-31' })
+      );
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        priceTierMapper,
+        teacherPriceScheduleMapper,
+        teacherWeeklyTemplateMapper,
+        staffStatusLogMapper,
+        auditLogMapper,
+        systemConfigService,
+        staffLifecycleGuardPort: guardPort,
+        now: () => Date.UTC(2026, 11, 14, 4, 0, 0),
+      });
+
+      await service.scheduleResignation('adm01', 'tp0000000001', {
+        resignationDate: '2026-12-31',
+        reason: longReason,
+      });
+
+      const statusLogCall = staffStatusLogMapper.append.mock.calls[0][0] as {
+        reason: string | null;
+      };
+      expect(statusLogCall.reason).toHaveLength(200);
+      expect(statusLogCall.reason).toBe(longReason.slice(0, 200));
+
+      const auditCall = auditLogMapper.append.mock.calls[0][0] as {
+        afterState: { reason?: string };
+      };
+      expect(auditCall.afterState.reason).toHaveLength(300);
+      expect(auditCall.afterState.reason).toBe(longReason);
+    });
+
+    it('rescheduleResignation re-runs the guard with the new date and completes immediately when D = today', async () => {
+      const nowMs = Date.UTC(2026, 11, 14, 4, 0, 0);
+      const guardPort: StaffLifecycleGuardPort = {
+        isReady: () => true,
+        hasBlockingAssetsForTeacherResign: jest.fn().mockResolvedValue(false),
+        hasBlockingAssetsForMonitorResign: jest.fn().mockResolvedValue(false),
+      };
+      const invalidationPort: StaffRoleInvalidationPort = {
+        invalidateAccounts: jest.fn().mockResolvedValue(undefined),
+      };
+      teacherProfileMapper.findByIdForUpdate.mockResolvedValue(
+        buildTeacherRecord({ status: 'RESIGNING', resignationDate: '2026-12-20' })
+      );
+      teacherProfileMapper.update.mockResolvedValue(
+        buildTeacherRecord({
+          status: 'RESIGNED',
+          resignationDate: '2026-12-14',
+          resignedAt: new Date(nowMs),
+        })
+      );
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        priceTierMapper,
+        teacherPriceScheduleMapper,
+        teacherWeeklyTemplateMapper,
+        staffStatusLogMapper,
+        auditLogMapper,
+        systemConfigService,
+        staffLifecycleGuardPort: guardPort,
+        staffRoleInvalidationPort: invalidationPort,
+        now: () => nowMs,
+      });
+
+      const res = await service.rescheduleResignation('adm01', 'tp0000000001', {
+        resignationDate: '2026-12-14',
+        reason: 'Move up',
+      });
+
+      expect(res.status).toBe('RESIGNED');
+      expect(guardPort.hasBlockingAssetsForTeacherResign).toHaveBeenCalledWith(
+        'tp0000000001',
+        mockClient,
+        '2026-12-14'
+      );
+      expect(teacherPriceScheduleMapper.cancelPending).toHaveBeenCalledWith(
+        'tp0000000001',
+        'CANCELLED_BY_RESIGN',
+        'adm01',
+        mockClient
+      );
+      expect(teacherProfileMapper.update).toHaveBeenCalledWith(
+        'tp0000000001',
+        expect.objectContaining({
+          status: 'RESIGNED',
+          resignationDate: '2026-12-14',
+          resignedAt: new Date(nowMs),
+        }),
+        mockClient
+      );
+      expect(staffStatusLogMapper.append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          fromStatus: 'RESIGNING',
+          toStatus: 'RESIGNED',
+          triggerSource: 'TEACHER_RESIGNATION_RESCHEDULED',
+        }),
+        mockClient
+      );
+      expect(auditLogMapper.append).toHaveBeenCalledWith(
+        expect.objectContaining({ action: 'TEACHER_RESIGNATION_RESCHEDULED' }),
+        mockClient
+      );
+      expect(staffStatusLogMapper.append).toHaveBeenCalledTimes(1);
+      expect(auditLogMapper.append).toHaveBeenCalledTimes(1);
+      expect(invalidationPort.invalidateAccounts).toHaveBeenCalledTimes(1);
+      expect(invalidationPort.invalidateAccounts).toHaveBeenCalledWith(['accTeacher01']);
+    });
+
+    it('rescheduleResignation with a future date keeps RESIGNING and updates the scheduled date', async () => {
+      const guardPort: StaffLifecycleGuardPort = {
+        isReady: () => true,
+        hasBlockingAssetsForTeacherResign: jest.fn().mockResolvedValue(false),
+        hasBlockingAssetsForMonitorResign: jest.fn().mockResolvedValue(false),
+      };
+      teacherProfileMapper.findByIdForUpdate.mockResolvedValue(
+        buildTeacherRecord({ status: 'RESIGNING', resignationDate: '2026-12-20' })
+      );
+      teacherProfileMapper.update.mockResolvedValue(
+        buildTeacherRecord({ status: 'RESIGNING', resignationDate: '2026-12-30' })
+      );
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        priceTierMapper,
+        teacherPriceScheduleMapper,
+        teacherWeeklyTemplateMapper,
+        staffStatusLogMapper,
+        auditLogMapper,
+        systemConfigService,
+        staffLifecycleGuardPort: guardPort,
+        now: () => Date.UTC(2026, 11, 14, 4, 0, 0),
+      });
+
+      await service.rescheduleResignation('adm01', 'tp0000000001', {
+        resignationDate: '2026-12-30',
+      });
+
+      expect(teacherPriceScheduleMapper.cancelPending).toHaveBeenCalledWith(
+        'tp0000000001',
+        'CANCELLED_BY_RESIGN',
+        'adm01',
+        mockClient
+      );
+      expect(teacherProfileMapper.update).toHaveBeenCalledWith(
+        'tp0000000001',
+        expect.objectContaining({
+          status: 'RESIGNING',
+          resignationDate: '2026-12-30',
+          resignationSetBy: 'adm01',
+        }),
+        mockClient
+      );
+      expect(staffStatusLogMapper.append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          fromStatus: 'RESIGNING',
+          toStatus: 'RESIGNING',
+          triggerSource: 'TEACHER_RESIGNATION_RESCHEDULED',
+        }),
+        mockClient
+      );
+      expect(staffStatusLogMapper.append).toHaveBeenCalledTimes(1);
+      expect(auditLogMapper.append).toHaveBeenCalledTimes(1);
+    });
+
+    it('rescheduleResignation blocks with 409 TEACHER_HAS_BLOCKING_ASSETS and writes nothing', async () => {
+      const guardPort: StaffLifecycleGuardPort = {
+        isReady: () => true,
+        hasBlockingAssetsForTeacherResign: jest.fn().mockResolvedValue(true),
+        hasBlockingAssetsForMonitorResign: jest.fn().mockResolvedValue(false),
+      };
+      const invalidationPort: StaffRoleInvalidationPort = {
+        invalidateAccounts: jest.fn().mockResolvedValue(undefined),
+      };
+      teacherProfileMapper.findByIdForUpdate.mockResolvedValue(
+        buildTeacherRecord({ status: 'RESIGNING', resignationDate: '2026-12-20' })
+      );
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        priceTierMapper,
+        teacherPriceScheduleMapper,
+        teacherWeeklyTemplateMapper,
+        staffStatusLogMapper,
+        auditLogMapper,
+        systemConfigService,
+        staffLifecycleGuardPort: guardPort,
+        staffRoleInvalidationPort: invalidationPort,
+        now: () => Date.UTC(2026, 11, 14, 4, 0, 0),
+      });
+
+      await expectApiError(
+        service.rescheduleResignation('adm01', 'tp0000000001', {
+          resignationDate: '2026-12-14',
+        }),
+        409,
+        'TEACHER_HAS_BLOCKING_ASSETS'
+      );
+      expect(guardPort.hasBlockingAssetsForTeacherResign).toHaveBeenCalledWith(
+        'tp0000000001',
+        mockClient,
+        '2026-12-14'
+      );
+      expect(teacherPriceScheduleMapper.cancelPending).not.toHaveBeenCalled();
+      expect(teacherProfileMapper.update).not.toHaveBeenCalled();
+      expect(staffStatusLogMapper.append).not.toHaveBeenCalled();
+      expect(auditLogMapper.append).not.toHaveBeenCalled();
+      expect(invalidationPort.invalidateAccounts).not.toHaveBeenCalled();
+    });
+
+    it('rescheduleResignation rejects a non-RESIGNING teacher with 409 TEACHER_NOT_RESIGNING', async () => {
+      const guardPort: StaffLifecycleGuardPort = {
+        isReady: () => true,
+        hasBlockingAssetsForTeacherResign: jest.fn().mockResolvedValue(false),
+        hasBlockingAssetsForMonitorResign: jest.fn().mockResolvedValue(false),
+      };
+      const invalidationPort: StaffRoleInvalidationPort = {
+        invalidateAccounts: jest.fn().mockResolvedValue(undefined),
+      };
+      teacherProfileMapper.findByIdForUpdate.mockResolvedValue(buildTeacherRecord());
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        priceTierMapper,
+        teacherPriceScheduleMapper,
+        teacherWeeklyTemplateMapper,
+        staffStatusLogMapper,
+        auditLogMapper,
+        systemConfigService,
+        staffLifecycleGuardPort: guardPort,
+        staffRoleInvalidationPort: invalidationPort,
+        now: () => Date.UTC(2026, 11, 14, 4, 0, 0),
+      });
+
+      await expectApiError(
+        service.rescheduleResignation('adm01', 'tp0000000001', {
+          resignationDate: '2026-12-20',
+        }),
+        409,
+        'TEACHER_NOT_RESIGNING'
+      );
+      expect(teacherProfileMapper.update).not.toHaveBeenCalled();
+      expect(invalidationPort.invalidateAccounts).not.toHaveBeenCalled();
+    });
+
+    it('rescheduleResignation rejects a RESIGNED teacher with 409 TEACHER_ALREADY_RESIGNED', async () => {
+      const guardPort: StaffLifecycleGuardPort = {
+        isReady: () => true,
+        hasBlockingAssetsForTeacherResign: jest.fn().mockResolvedValue(false),
+        hasBlockingAssetsForMonitorResign: jest.fn().mockResolvedValue(false),
+      };
+      const invalidationPort: StaffRoleInvalidationPort = {
+        invalidateAccounts: jest.fn().mockResolvedValue(undefined),
+      };
+      teacherProfileMapper.findByIdForUpdate.mockResolvedValue(
+        buildTeacherRecord({ status: 'RESIGNED', resignedAt: new Date() })
+      );
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        priceTierMapper,
+        teacherPriceScheduleMapper,
+        teacherWeeklyTemplateMapper,
+        staffStatusLogMapper,
+        auditLogMapper,
+        systemConfigService,
+        staffLifecycleGuardPort: guardPort,
+        staffRoleInvalidationPort: invalidationPort,
+        now: () => Date.UTC(2026, 11, 14, 4, 0, 0),
+      });
+
+      await expectApiError(
+        service.rescheduleResignation('adm01', 'tp0000000001', {
+          resignationDate: '2026-12-20',
+        }),
+        409,
+        'TEACHER_ALREADY_RESIGNED'
+      );
+      expect(teacherProfileMapper.update).not.toHaveBeenCalled();
+      expect(invalidationPort.invalidateAccounts).not.toHaveBeenCalled();
+    });
+
+    it('cancelResignation restores ACTIVE, clears the scheduled date, and logs the cancellation', async () => {
+      teacherProfileMapper.findByIdForUpdate.mockResolvedValue(
+        buildTeacherRecord({
+          status: 'RESIGNING',
+          resignationDate: '2026-12-20',
+          resignationSetBy: 'adm01',
+          resignationSetAt: new Date('2026-12-10T00:00:00Z'),
+        })
+      );
+      teacherProfileMapper.update.mockResolvedValue(
+        buildTeacherRecord({
+          status: 'ACTIVE',
+          resignationDate: null,
+          resignationSetBy: null,
+          resignationSetAt: null,
+        })
+      );
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        priceTierMapper,
+        teacherPriceScheduleMapper,
+        teacherWeeklyTemplateMapper,
+        staffStatusLogMapper,
+        auditLogMapper,
+        systemConfigService,
+        now: () => Date.UTC(2026, 11, 14, 4, 0, 0),
+      });
+
+      const res = await service.cancelResignation(
+        'adm01',
+        'tp0000000001',
+        'Teacher changed plans'
+      );
+
+      expect(res.status).toBe('ACTIVE');
+      expect(teacherProfileMapper.update).toHaveBeenCalledWith(
+        'tp0000000001',
+        {
+          status: 'ACTIVE',
+          resignationDate: null,
+          resignationSetBy: null,
+          resignationSetAt: null,
+        },
+        mockClient
+      );
+      expect(staffStatusLogMapper.append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          fromStatus: 'RESIGNING',
+          toStatus: 'ACTIVE',
+          triggerSource: 'TEACHER_RESIGNATION_CANCELLED',
+          reason: 'Teacher changed plans',
+        }),
+        mockClient
+      );
+      expect(auditLogMapper.append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'TEACHER_RESIGNATION_CANCELLED',
+          afterState: expect.objectContaining({
+            status: 'ACTIVE',
+            resignationDate: null,
+            reason: 'Teacher changed plans',
+          }),
+        }),
+        mockClient
+      );
+    });
+
+    it('cancelResignation rejects a non-RESIGNING teacher with 409 TEACHER_NOT_RESIGNING', async () => {
+      const invalidationPort: StaffRoleInvalidationPort = {
+        invalidateAccounts: jest.fn().mockResolvedValue(undefined),
+      };
+      teacherProfileMapper.findByIdForUpdate.mockResolvedValue(buildTeacherRecord());
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        priceTierMapper,
+        teacherPriceScheduleMapper,
+        teacherWeeklyTemplateMapper,
+        staffStatusLogMapper,
+        auditLogMapper,
+        systemConfigService,
+        staffRoleInvalidationPort: invalidationPort,
+        now: () => Date.UTC(2026, 11, 14, 4, 0, 0),
+      });
+
+      await expectApiError(
+        service.cancelResignation('adm01', 'tp0000000001'),
+        409,
+        'TEACHER_NOT_RESIGNING'
+      );
+      expect(teacherProfileMapper.update).not.toHaveBeenCalled();
+      expect(invalidationPort.invalidateAccounts).not.toHaveBeenCalled();
+    });
+
+    it('cancelResignation rejects a RESIGNED teacher with 409 TEACHER_NOT_RESIGNING', async () => {
+      const invalidationPort: StaffRoleInvalidationPort = {
+        invalidateAccounts: jest.fn().mockResolvedValue(undefined),
+      };
+      teacherProfileMapper.findByIdForUpdate.mockResolvedValue(
+        buildTeacherRecord({ status: 'RESIGNED', resignedAt: new Date() })
+      );
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        priceTierMapper,
+        teacherPriceScheduleMapper,
+        teacherWeeklyTemplateMapper,
+        staffStatusLogMapper,
+        auditLogMapper,
+        systemConfigService,
+        staffRoleInvalidationPort: invalidationPort,
+        now: () => Date.UTC(2026, 11, 14, 4, 0, 0),
+      });
+
+      await expectApiError(
+        service.cancelResignation('adm01', 'tp0000000001'),
+        409,
+        'TEACHER_NOT_RESIGNING'
+      );
+      expect(teacherProfileMapper.update).not.toHaveBeenCalled();
+      expect(staffStatusLogMapper.append).not.toHaveBeenCalled();
+      expect(auditLogMapper.append).not.toHaveBeenCalled();
+      expect(invalidationPort.invalidateAccounts).not.toHaveBeenCalled();
     });
 
     it('runDailyResignationAndPriceBatch applies due schedules and transitions due resignations when guard ready', async () => {
@@ -861,6 +2155,117 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
       expect(batchResult.resignedTeachersCount).toBe(1);
       expect(batchResult.skippedResignationsDueToGuard).toBe(false);
       expect(invalidationPort.invalidateAccounts).toHaveBeenCalledWith(['accTeacher02']);
+    });
+
+    it('runDailyResignationAndPriceBatch cancels a PENDING price schedule when RESIGNING -> RESIGNED', async () => {
+      teacherPriceScheduleMapper.findDuePendingSchedules.mockResolvedValue([]);
+
+      const pendingSchedule: TeacherPriceScheduleRecord = {
+        id: 'tps000000002',
+        teacherProfileId: 'tp0000000002',
+        fromPriceTierId: 'prt000000001',
+        toPriceTierId: 'prt000000002',
+        effectiveDate: '2027-01-04',
+        status: 'PENDING',
+        createdBy: 'adm01',
+        appliedAt: null,
+        cancelledAt: null,
+        cancelledBy: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        deletedAt: null,
+      };
+      let pendingStatus: string = pendingSchedule.status;
+      teacherPriceScheduleMapper.cancelPending.mockImplementation(
+        async (teacherId: string, cancelStatus: string, cancelledBy: string | null) => {
+          if (teacherId !== pendingSchedule.teacherProfileId || pendingStatus !== 'PENDING') {
+            return null;
+          }
+          pendingStatus = cancelStatus;
+          return {
+            ...pendingSchedule,
+            status: cancelStatus as TeacherPriceScheduleRecord['status'],
+            cancelledAt: new Date(),
+            cancelledBy,
+          };
+        }
+      );
+
+      const resigningTeacher = buildTeacherRecord({
+        id: 'tp0000000002',
+        accountId: 'accTeacher02',
+        status: 'RESIGNING',
+        resignationDate: '2026-12-28',
+      });
+      teacherProfileMapper.findResigningDueByDate.mockResolvedValue([resigningTeacher]);
+      teacherProfileMapper.findByIdForUpdate.mockResolvedValueOnce(resigningTeacher);
+      teacherProfileMapper.update.mockResolvedValue(
+        buildTeacherRecord({ id: 'tp0000000002', status: 'RESIGNED' })
+      );
+
+      const guardPort: StaffLifecycleGuardPort = {
+        isReady: () => true,
+        hasBlockingAssetsForTeacherResign: jest.fn().mockResolvedValue(false),
+        hasBlockingAssetsForMonitorResign: jest.fn().mockResolvedValue(false),
+      };
+      const invalidationPort: StaffRoleInvalidationPort = {
+        invalidateAccounts: jest.fn().mockResolvedValue(undefined),
+      };
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        priceTierMapper,
+        teacherPriceScheduleMapper,
+        teacherWeeklyTemplateMapper,
+        staffStatusLogMapper,
+        auditLogMapper,
+        systemConfigService,
+        staffLifecycleGuardPort: guardPort,
+        staffRoleInvalidationPort: invalidationPort,
+      });
+
+      const batchResult = await service.runDailyResignationAndPriceBatch('2026-12-28');
+
+      expect(batchResult.resignedTeachersCount).toBe(1);
+      expect(teacherPriceScheduleMapper.cancelPending).toHaveBeenCalledWith(
+        'tp0000000002',
+        'CANCELLED_BY_RESIGN',
+        'system',
+        mockClient
+      );
+      expect(pendingStatus).toBe('CANCELLED_BY_RESIGN');
+      expect(pendingStatus).not.toBe('PENDING');
+      expect(staffStatusLogMapper.append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          entityType: 'TEACHER',
+          entityId: 'tp0000000002',
+          fromStatus: 'RESIGNING',
+          toStatus: 'RESIGNED',
+          triggerSource: 'DAILY_RESIGNATION_BATCH',
+          actorAccountId: 'system',
+          metadata: {
+            targetDate: '2026-12-28',
+            cancelledPriceScheduleId: 'tps000000002',
+            cancelledPriceScheduleStatus: 'CANCELLED_BY_RESIGN',
+          },
+        }),
+        mockClient
+      );
+      expect(auditLogMapper.append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'TEACHER_RESIGNATION_COMPLETED',
+          targetType: 'teacher_profile',
+          targetId: 'tp0000000002',
+          afterState: {
+            status: 'RESIGNED',
+            targetDate: '2026-12-28',
+            cancelledPriceScheduleId: 'tps000000002',
+            cancelledPriceScheduleStatus: 'CANCELLED_BY_RESIGN',
+          },
+        }),
+        mockClient
+      );
     });
 
     it('implements TeacherPricingQueryPort and TeacherAvailabilityQueryPort', async () => {
@@ -1618,8 +3023,12 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
   // =========================================================================
   describe('MonitorService', () => {
     it('throws 503 GUARD_NOT_READY on resignation when FailClosed stub is active', async () => {
+      const monitorProfileMapper = {
+        findByIdForUpdate: jest.fn().mockResolvedValue(buildMonitorRecord()),
+      } as unknown as jest.Mocked<MonitorProfileMapper>;
       const service = new MonitorService({
         db: mockDb,
+        monitorProfileMapper,
         staffLifecycleGuardPort: new FailClosedStaffLifecycleGuardStub(),
       });
 
@@ -1706,6 +3115,260 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
 
       const list = await service.listMonitors();
       expect(list[0].emailMasked).toBeNull();
+    });
+  });
+
+  // =========================================================================
+  // MonitorService resignation, self-resign ban & re-appointment (M1B closure)
+  // =========================================================================
+  describe('MonitorService resignation & re-appointment', () => {
+    let monitorProfileMapper: jest.Mocked<MonitorProfileMapper>;
+    let staffStatusLogMapper: jest.Mocked<StaffStatusLogMapper>;
+    let auditLogMapper: jest.Mocked<AuditLogMapper>;
+    let guardPort: jest.Mocked<StaffLifecycleGuardPort>;
+    let invalidationPort: jest.Mocked<StaffRoleInvalidationPort>;
+
+    beforeEach(() => {
+      monitorProfileMapper = {
+        findByIdForUpdate: jest.fn(),
+        findByAccountId: jest.fn(),
+        update: jest.fn(),
+        create: jest.fn(),
+      } as unknown as jest.Mocked<MonitorProfileMapper>;
+      staffStatusLogMapper = {
+        append: jest.fn().mockResolvedValue({}),
+      } as unknown as jest.Mocked<StaffStatusLogMapper>;
+      auditLogMapper = {
+        append: jest.fn().mockResolvedValue({}),
+      } as unknown as jest.Mocked<AuditLogMapper>;
+      guardPort = {
+        isReady: jest.fn().mockReturnValue(true),
+        hasBlockingAssetsForTeacherResign: jest.fn().mockResolvedValue(false),
+        hasBlockingAssetsForMonitorResign: jest.fn().mockResolvedValue(false),
+      };
+      invalidationPort = {
+        invalidateAccounts: jest.fn().mockResolvedValue(undefined),
+      };
+    });
+
+    function buildService(
+      staffLifecycleGuardPort: StaffLifecycleGuardPort = guardPort
+    ): MonitorService {
+      return new MonitorService({
+        db: mockDb,
+        monitorProfileMapper,
+        staffStatusLogMapper,
+        auditLogMapper,
+        staffLifecycleGuardPort,
+        staffRoleInvalidationPort: invalidationPort,
+      });
+    }
+
+    it('rejects admin self-resignation with 409 before the fail-closed guard and writes nothing', async () => {
+      monitorProfileMapper.findByIdForUpdate.mockResolvedValue(
+        buildMonitorRecord({ accountId: 'adm000000001' })
+      );
+
+      // FailClosed stub reports isReady() === false; the self-resign ban must still win.
+      const service = buildService(new FailClosedStaffLifecycleGuardStub());
+
+      await expectApiError(
+        service.startOrCompleteResignation(
+          'adm000000001',
+          'mp0000000001',
+          'Stepping down',
+          'trace-self-1'
+        ),
+        409,
+        'MONITOR_SELF_RESIGN_FORBIDDEN'
+      );
+
+      expect(monitorProfileMapper.update).not.toHaveBeenCalled();
+      expect(staffStatusLogMapper.append).not.toHaveBeenCalled();
+      expect(auditLogMapper.append).not.toHaveBeenCalled();
+      expect(invalidationPort.invalidateAccounts).not.toHaveBeenCalled();
+    });
+
+    it('passes the reason and traceId through to resignation logs', async () => {
+      const existing = buildMonitorRecord();
+      const resigned = buildMonitorRecord({
+        status: 'RESIGNED',
+        resignedAt: new Date('2026-12-14T00:00:00Z'),
+        resignedBy: 'adm000000001',
+      });
+      monitorProfileMapper.findByIdForUpdate.mockResolvedValue(existing);
+      monitorProfileMapper.update.mockResolvedValue(resigned);
+
+      const service = buildService();
+      const result = await service.startOrCompleteResignation(
+        'adm000000001',
+        'mp0000000001',
+        'Relocating',
+        'trace-resign-1'
+      );
+
+      expect(result).toBe(resigned);
+      expect(monitorProfileMapper.update).toHaveBeenCalledWith(
+        'mp0000000001',
+        {
+          status: 'RESIGNED',
+          resignedAt: expect.any(Date),
+          resignedBy: 'adm000000001',
+        },
+        mockClient
+      );
+      expect(staffStatusLogMapper.append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          entityType: 'MONITOR',
+          entityId: 'mp0000000001',
+          fromStatus: 'ACTIVE',
+          toStatus: 'RESIGNED',
+          triggerSource: 'MONITOR_RESIGNED',
+          actorAccountId: 'adm000000001',
+          reason: 'Relocating',
+          traceId: 'trace-resign-1',
+        }),
+        mockClient
+      );
+      expect(auditLogMapper.append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'MONITOR_RESIGNED',
+          targetId: 'mp0000000001',
+          beforeState: { status: 'ACTIVE' },
+          afterState: { status: 'RESIGNED', reason: 'Relocating' },
+          traceId: 'trace-resign-1',
+        }),
+        mockClient
+      );
+      expect(invalidationPort.invalidateAccounts).toHaveBeenCalledWith(['accMonitor01']);
+    });
+
+    it('truncates the status log reason to 200 chars while keeping the full reason in audit state', async () => {
+      const existing = buildMonitorRecord();
+      const resigned = buildMonitorRecord({ status: 'RESIGNED' });
+      monitorProfileMapper.findByIdForUpdate.mockResolvedValue(existing);
+      monitorProfileMapper.update.mockResolvedValue(resigned);
+
+      const longReason = 'R'.repeat(300);
+
+      await buildService().startOrCompleteResignation(
+        'adm000000001',
+        'mp0000000001',
+        longReason,
+        'trace-long-reason'
+      );
+
+      const statusLogInput = staffStatusLogMapper.append.mock.calls[0][0];
+      expect(statusLogInput.reason).toHaveLength(200);
+      expect(statusLogInput.reason).toBe(longReason.slice(0, 200));
+
+      const auditInput = auditLogMapper.append.mock.calls[0][0];
+      expect(auditInput.afterState).toEqual({
+        status: 'RESIGNED',
+        reason: longReason,
+      });
+    });
+
+    it('re-appoints a RESIGNED profile in place without create, clearing resignation fields', async () => {
+      const resigned = buildMonitorRecord({
+        status: 'RESIGNED',
+        displayName: 'Old Name',
+        phone: '+8613800000001',
+        wechatQrKey: 'dream/monitors/qr/old.png',
+        resignedAt: new Date('2026-11-01T00:00:00Z'),
+        resignedBy: 'admOld000001',
+        handoverFrozenAt: new Date('2026-11-01T00:00:00Z'),
+        handoverExpiresAt: new Date('2026-11-08T00:00:00Z'),
+      });
+      const reactivated = buildMonitorRecord({
+        status: 'ACTIVE',
+        displayName: 'New Name',
+        phone: '+8613900000009',
+        wechatQrKey: 'dream/monitors/qr/new.png',
+        appointedBy: 'adm000000002',
+        appointedAt: new Date('2026-12-14T00:00:00Z'),
+      });
+      monitorProfileMapper.findByAccountId.mockResolvedValue(resigned);
+      monitorProfileMapper.update.mockResolvedValue(reactivated);
+      // Simulate the unique-account violation any accidental re-insert would hit.
+      monitorProfileMapper.create.mockRejectedValue(
+        new Error('duplicate key value violates unique constraint "monitor_profiles_account_id_key"')
+      );
+
+      const service = buildService();
+      const result = await service.appointMonitor(
+        'adm000000002',
+        {
+          accountId: 'accMonitor01',
+          displayName: 'New Name',
+          phone: '+8613900000009',
+          wechatQrKey: 'dream/monitors/qr/new.png',
+        },
+        'trace-reappoint-1'
+      );
+
+      expect(result).toBe(reactivated);
+      expect(monitorProfileMapper.create).not.toHaveBeenCalled();
+      expect(monitorProfileMapper.update).toHaveBeenCalledWith(
+        'mp0000000001',
+        {
+          status: 'ACTIVE',
+          displayName: 'New Name',
+          phone: '+8613900000009',
+          wechatQrKey: 'dream/monitors/qr/new.png',
+          appointedBy: 'adm000000002',
+          appointedAt: expect.any(Date),
+          resignedAt: null,
+          resignedBy: null,
+          handoverFrozenAt: null,
+          handoverExpiresAt: null,
+        },
+        mockClient
+      );
+      expect(staffStatusLogMapper.append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          entityType: 'MONITOR',
+          entityId: 'mp0000000001',
+          fromStatus: 'RESIGNED',
+          toStatus: 'ACTIVE',
+          triggerSource: 'MONITOR_REAPPOINTED',
+          actorAccountId: 'adm000000002',
+          traceId: 'trace-reappoint-1',
+        }),
+        mockClient
+      );
+      expect(auditLogMapper.append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'MONITOR_REAPPOINTED',
+          targetId: 'mp0000000001',
+          beforeState: { status: 'RESIGNED', displayName: 'Old Name' },
+          afterState: { status: 'ACTIVE', displayName: 'New Name' },
+          traceId: 'trace-reappoint-1',
+        }),
+        mockClient
+      );
+    });
+
+    it('still blocks HANDOVER_FROZEN profiles as already existing', async () => {
+      monitorProfileMapper.findByAccountId.mockResolvedValue(
+        buildMonitorRecord({ status: 'HANDOVER_FROZEN' })
+      );
+
+      const service = buildService();
+
+      await expectApiError(
+        service.appointMonitor('adm000000002', {
+          accountId: 'accMonitor01',
+          displayName: 'New Name',
+        }),
+        409,
+        'MONITOR_ACCOUNT_ALREADY_EXISTS'
+      );
+
+      expect(monitorProfileMapper.update).not.toHaveBeenCalled();
+      expect(monitorProfileMapper.create).not.toHaveBeenCalled();
+      expect(staffStatusLogMapper.append).not.toHaveBeenCalled();
+      expect(auditLogMapper.append).not.toHaveBeenCalled();
     });
   });
 
@@ -1918,102 +3581,168 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
   // MonitorHandoverWorkflow
   // =========================================================================
   describe('MonitorHandoverWorkflow', () => {
-    it('atomically freezes departing monitor, reassigns teachers and M1A trial students, and writes logs', async () => {
-      const fromMonitor = buildMonitorRecord({ id: 'mp0000000001', accountId: 'accMonitor01' });
-      const toMonitor = buildMonitorRecord({ id: 'mp0000000002', accountId: 'accMonitor02' });
-      const frozenMonitor = buildMonitorRecord({
-        id: 'mp0000000001',
-        accountId: 'accMonitor01',
-        status: 'HANDOVER_FROZEN',
-      });
+    const NOW = Date.UTC(2026, 11, 14, 4, 0, 0);
+    const MS_PER_DAY = 86_400_000;
 
-      const monitorProfileMapper = {
-        findByIdForUpdate: jest
-          .fn()
-          .mockResolvedValueOnce(fromMonitor)
-          .mockResolvedValueOnce(toMonitor),
-        update: jest.fn().mockResolvedValue(frozenMonitor),
-      } as unknown as jest.Mocked<MonitorProfileMapper>;
+    let fromMonitor: MonitorProfileRecord;
+    let toMonitor: MonitorProfileRecord;
+    let monitorProfileMapper: {
+      findByIdForUpdate: jest.Mock;
+      update: jest.Mock;
+    };
+    let teacherProfileMapper: {
+      reassignTeachersToMonitor: jest.Mock;
+    };
+    let classMapper: {
+      listActiveByMonitorForUpdate: jest.Mock;
+      reassignActiveClassesToMonitor: jest.Mock;
+    };
+    let courseOrderMapper: {
+      countPendingGroupByClass: jest.Mock;
+    };
+    let studentProfileMapper: {
+      reassignTrialOwner: jest.Mock;
+    };
+    let staffStatusLogMapper: {
+      append: jest.Mock;
+    };
+    let auditLogMapper: {
+      append: jest.Mock;
+    };
+    let invalidationPort: jest.Mocked<StaffRoleInvalidationPort>;
 
-      const teacherProfileMapper = {
-        reassignTeachersToMonitor: jest
-          .fn()
-          .mockResolvedValue([buildTeacherRecord({ monitorProfileId: 'mp0000000002' })]),
-      } as unknown as jest.Mocked<TeacherProfileMapper>;
+    const trialProfile: StudentProfileRecord = {
+      id: 'sp0000000001',
+      accountId: null,
+      status: 'UNBOUND',
+      realName: '',
+      englishName: 'Leo',
+      surnameInitial: 'W',
+      age: 7,
+      nickname: 'LeoW07',
+      nicknameSuffix: '',
+      gender: 'male',
+      birthDate: null,
+      avatarKey: null,
+      preferredCourseTypeIds: [],
+      archiveReasonType: null,
+      preferredScheduleSlots: [],
+      studentNote: '',
+      noteVersion: 1,
+      schedulePrefVersion: 1,
+      trialOwnerMonitorId: 'mp0000000002',
+      trialContact: '13800001111',
+      contactInfo: '13800001111',
+      classinQrKey: null,
+      claimedAt: null,
+      archivedAt: null,
+      reactivatedAt: null,
+      reactivateCount: 0,
+      lastTrialTsSettledAt: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      deletedAt: null,
+    };
 
-      const trialProfile: StudentProfileRecord = {
-        id: 'sp0000000001',
-        accountId: null,
-        status: 'UNBOUND',
-        realName: '',
-        englishName: 'Leo',
-        surnameInitial: 'W',
-        age: 7,
-        nickname: 'LeoW07',
-        nicknameSuffix: '',
-        gender: 'male',
-        birthDate: null,
-        avatarKey: null,
-        preferredCourseTypeIds: [],
-        archiveReasonType: null,
-        preferredScheduleSlots: [],
-        studentNote: '',
-        noteVersion: 1,
-        schedulePrefVersion: 1,
-        trialOwnerMonitorId: 'mp0000000002',
-        trialContact: '13800001111',
-        contactInfo: '13800001111',
-        classinQrKey: null,
-        claimedAt: null,
-        archivedAt: null,
-        reactivatedAt: null,
-        reactivateCount: 0,
-        lastTrialTsSettledAt: null,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-        deletedAt: null,
-      };
-
-      const studentProfileMapper = {
-        reassignTrialOwner: jest.fn().mockResolvedValue([trialProfile]),
-      } as unknown as jest.Mocked<StudentProfileMapper>;
-
+    function buildWorkflow(): MonitorHandoverWorkflow {
       const studentProfileStatusLogMapper = {
         append: jest.fn().mockResolvedValue({}),
       } as unknown as jest.Mocked<StudentProfileStatusLogMapper>;
 
-      const staffStatusLogMapper = {
-        append: jest.fn().mockResolvedValue({}),
-      } as unknown as jest.Mocked<StaffStatusLogMapper>;
-
-      const auditLogMapper = {
-        append: jest.fn().mockResolvedValue({}),
-      } as unknown as jest.Mocked<AuditLogMapper>;
-
       const trialStudentService = new TrialStudentService({
         db: mockDb,
-        studentProfileMapper,
+        studentProfileMapper: studentProfileMapper as unknown as jest.Mocked<StudentProfileMapper>,
         studentProfileStatusLogMapper,
-        auditLogMapper,
+        auditLogMapper: auditLogMapper as unknown as jest.Mocked<AuditLogMapper>,
         staffAccountCheckPort: {
           checkEmailForTrialClaim: jest.fn(),
         },
       });
 
-      const invalidationPort: StaffRoleInvalidationPort = {
-        invalidateAccounts: jest.fn().mockResolvedValue(undefined),
+      return new MonitorHandoverWorkflow({
+        db: mockDb,
+        monitorProfileMapper:
+          monitorProfileMapper as unknown as jest.Mocked<MonitorProfileMapper>,
+        teacherProfileMapper:
+          teacherProfileMapper as unknown as jest.Mocked<TeacherProfileMapper>,
+        classMapper: classMapper as unknown as jest.Mocked<ClassMapper>,
+        courseOrderMapper: courseOrderMapper as unknown as jest.Mocked<CourseOrderMapper>,
+        trialStudentService,
+        staffStatusLogMapper:
+          staffStatusLogMapper as unknown as jest.Mocked<StaffStatusLogMapper>,
+        auditLogMapper: auditLogMapper as unknown as jest.Mocked<AuditLogMapper>,
+        staffRoleInvalidationPort: invalidationPort,
+        now: () => NOW,
+      });
+    }
+
+    beforeEach(() => {
+      fromMonitor = buildMonitorRecord({ id: 'mp0000000001', accountId: 'accMonitor01' });
+      toMonitor = buildMonitorRecord({ id: 'mp0000000002', accountId: 'accMonitor02' });
+
+      monitorProfileMapper = {
+        findByIdForUpdate: jest
+          .fn()
+          .mockResolvedValueOnce(fromMonitor)
+          .mockResolvedValueOnce(toMonitor),
+        update: jest.fn(),
       };
 
-      const workflow = new MonitorHandoverWorkflow({
-        db: mockDb,
-        monitorProfileMapper,
-        teacherProfileMapper,
-        trialStudentService,
-        staffStatusLogMapper,
-        auditLogMapper,
-        staffRoleInvalidationPort: invalidationPort,
-      });
+      teacherProfileMapper = {
+        reassignTeachersToMonitor: jest
+          .fn()
+          .mockResolvedValue([buildTeacherRecord({ monitorProfileId: 'mp0000000002' })]),
+      };
 
+      classMapper = {
+        listActiveByMonitorForUpdate: jest.fn().mockResolvedValue([]),
+        reassignActiveClassesToMonitor: jest.fn().mockResolvedValue([]),
+      };
+
+      courseOrderMapper = {
+        countPendingGroupByClass: jest.fn().mockResolvedValue(0),
+      };
+
+      studentProfileMapper = {
+        reassignTrialOwner: jest.fn().mockResolvedValue([trialProfile]),
+      };
+
+      staffStatusLogMapper = {
+        append: jest.fn().mockResolvedValue({}),
+      };
+
+      auditLogMapper = {
+        append: jest.fn().mockResolvedValue({}),
+      };
+
+      invalidationPort = {
+        invalidateAccounts: jest.fn().mockResolvedValue(undefined),
+      };
+    });
+
+    it('freezes an ACTIVE source and reassigns teachers, trial students and active classes', async () => {
+      const activeClasses = [
+        buildGroupClassRecord({ id: 'cls000000001', name: 'Phonics Group A' }),
+        buildGroupClassRecord({ id: 'cls000000002', name: 'Math Group B' }),
+      ];
+      classMapper.listActiveByMonitorForUpdate.mockResolvedValueOnce(activeClasses);
+      classMapper.reassignActiveClassesToMonitor.mockResolvedValueOnce(
+        activeClasses.map((groupClass) => ({
+          ...groupClass,
+          monitorProfileId: 'mp0000000002',
+        }))
+      );
+      monitorProfileMapper.update.mockResolvedValueOnce(
+        buildMonitorRecord({
+          id: 'mp0000000001',
+          accountId: 'accMonitor01',
+          status: 'HANDOVER_FROZEN',
+          handoverFrozenAt: new Date(NOW),
+          handoverExpiresAt: new Date(NOW + 7 * MS_PER_DAY),
+        })
+      );
+
+      const workflow = buildWorkflow();
       const result = await workflow.executeHandover(
         'adm01',
         'mp0000000001',
@@ -2026,6 +3755,25 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
       expect(result.fromMonitor.status).toBe('HANDOVER_FROZEN');
       expect(result.reassignedTeacherCount).toBe(1);
       expect(result.reassignedTrialStudentCount).toBe(1);
+      expect(result.reassignedClassCount).toBe(2);
+      expect(result.reassignedClasses).toEqual([
+        { id: 'cls000000001', name: 'Phonics Group A' },
+        { id: 'cls000000002', name: 'Math Group B' },
+      ]);
+      expect(classMapper.listActiveByMonitorForUpdate).toHaveBeenCalledWith(
+        'mp0000000001',
+        mockClient
+      );
+      expect(courseOrderMapper.countPendingGroupByClass).toHaveBeenCalledTimes(2);
+      expect(
+        classMapper.listActiveByMonitorForUpdate.mock.invocationCallOrder[0]
+      ).toBeLessThan(monitorProfileMapper.update.mock.invocationCallOrder[0]);
+      expect(classMapper.reassignActiveClassesToMonitor).toHaveBeenCalledWith(
+        'mp0000000001',
+        'mp0000000002',
+        ['cls000000001', 'cls000000002'],
+        mockClient
+      );
       expect(teacherProfileMapper.reassignTeachersToMonitor).toHaveBeenCalledWith(
         'mp0000000001',
         'mp0000000002',
@@ -2036,6 +3784,15 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
         'mp0000000002',
         mockClient
       );
+      expect(monitorProfileMapper.update).toHaveBeenCalledWith(
+        'mp0000000001',
+        {
+          status: 'HANDOVER_FROZEN',
+          handoverFrozenAt: new Date(NOW),
+          handoverExpiresAt: new Date(NOW + 7 * MS_PER_DAY),
+        },
+        mockClient
+      );
       expect(staffStatusLogMapper.append).toHaveBeenCalledWith(
         expect.objectContaining({
           entityType: 'MONITOR',
@@ -2043,10 +3800,311 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
           fromStatus: 'ACTIVE',
           toStatus: 'HANDOVER_FROZEN',
           triggerSource: 'MONITOR_HANDOVER',
+          metadata: expect.objectContaining({
+            toMonitorId: 'mp0000000002',
+            reassignedClassCount: 2,
+          }),
+        }),
+        mockClient
+      );
+      expect(auditLogMapper.append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'MONITOR_HANDOVER_EXECUTED',
+          beforeState: { status: 'ACTIVE', monitorProfileId: 'mp0000000001' },
+          afterState: expect.objectContaining({
+            status: 'HANDOVER_FROZEN',
+            reassignedClassCount: 2,
+          }),
         }),
         mockClient
       );
       expect(invalidationPort.invalidateAccounts).toHaveBeenCalledWith(['accMonitor01']);
+    });
+
+    it('re-runs handover for a HANDOVER_FROZEN source, refreshing the freeze window and using the actual fromStatus', async () => {
+      fromMonitor = buildMonitorRecord({
+        id: 'mp0000000001',
+        accountId: 'accMonitor01',
+        status: 'HANDOVER_FROZEN',
+        handoverFrozenAt: new Date(NOW - 2 * MS_PER_DAY),
+        handoverExpiresAt: new Date(NOW + 5 * MS_PER_DAY),
+      });
+      monitorProfileMapper.findByIdForUpdate = jest
+        .fn()
+        .mockResolvedValueOnce(fromMonitor)
+        .mockResolvedValueOnce(toMonitor);
+      monitorProfileMapper.update.mockResolvedValueOnce(
+        buildMonitorRecord({
+          id: 'mp0000000001',
+          accountId: 'accMonitor01',
+          status: 'HANDOVER_FROZEN',
+          handoverFrozenAt: new Date(NOW),
+          handoverExpiresAt: new Date(NOW + 7 * MS_PER_DAY),
+        })
+      );
+
+      const workflow = buildWorkflow();
+      await workflow.executeHandover('adm01', 'mp0000000001', 'mp0000000002', 'Retry', 'trace-2');
+
+      expect(monitorProfileMapper.update).toHaveBeenCalledWith(
+        'mp0000000001',
+        {
+          status: 'HANDOVER_FROZEN',
+          handoverFrozenAt: new Date(NOW),
+          handoverExpiresAt: new Date(NOW + 7 * MS_PER_DAY),
+        },
+        mockClient
+      );
+      expect(staffStatusLogMapper.append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          entityType: 'MONITOR',
+          entityId: 'mp0000000001',
+          fromStatus: 'HANDOVER_FROZEN',
+          toStatus: 'HANDOVER_FROZEN',
+          triggerSource: 'MONITOR_HANDOVER',
+        }),
+        mockClient
+      );
+      expect(auditLogMapper.append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'MONITOR_HANDOVER_EXECUTED',
+          beforeState: { status: 'HANDOVER_FROZEN', monitorProfileId: 'mp0000000001' },
+        }),
+        mockClient
+      );
+    });
+
+    it('rejects a RESIGNED source or non-ACTIVE target with 409 MONITOR_NOT_ACTIVE and writes nothing', async () => {
+      const resignedSource = buildMonitorRecord({
+        id: 'mp0000000001',
+        accountId: 'accMonitor01',
+        status: 'RESIGNED',
+      });
+      monitorProfileMapper.findByIdForUpdate = jest
+        .fn()
+        .mockResolvedValueOnce(resignedSource)
+        .mockResolvedValueOnce(toMonitor);
+
+      await expectApiError(
+        buildWorkflow().executeHandover('adm01', 'mp0000000001', 'mp0000000002', 'Invalid'),
+        409,
+        'MONITOR_NOT_ACTIVE'
+      );
+      expect(monitorProfileMapper.update).not.toHaveBeenCalled();
+      expect(teacherProfileMapper.reassignTeachersToMonitor).not.toHaveBeenCalled();
+      expect(classMapper.reassignActiveClassesToMonitor).not.toHaveBeenCalled();
+      expect(studentProfileMapper.reassignTrialOwner).not.toHaveBeenCalled();
+      expect(staffStatusLogMapper.append).not.toHaveBeenCalled();
+      expect(auditLogMapper.append).not.toHaveBeenCalled();
+
+      const frozenTarget = buildMonitorRecord({
+        id: 'mp0000000002',
+        accountId: 'accMonitor02',
+        status: 'HANDOVER_FROZEN',
+      });
+      monitorProfileMapper.findByIdForUpdate = jest
+        .fn()
+        .mockResolvedValueOnce(fromMonitor)
+        .mockResolvedValueOnce(frozenTarget);
+
+      await expectApiError(
+        buildWorkflow().executeHandover('adm01', 'mp0000000001', 'mp0000000002', 'Invalid'),
+        409,
+        'MONITOR_NOT_ACTIVE'
+      );
+      expect(monitorProfileMapper.update).not.toHaveBeenCalled();
+    });
+
+    it('throws 409 MONITOR_HANDOVER_CLASS_HAS_PENDING_ORDERS with blockedClasses and writes nothing', async () => {
+      classMapper.listActiveByMonitorForUpdate.mockResolvedValueOnce([
+        buildGroupClassRecord({ id: 'cls000000001', name: 'Phonics Group A' }),
+        buildGroupClassRecord({ id: 'cls000000002', name: 'Math Group B' }),
+      ]);
+      courseOrderMapper.countPendingGroupByClass
+        .mockResolvedValueOnce(0)
+        .mockResolvedValueOnce(2);
+
+      const error = await expectApiError(
+        buildWorkflow().executeHandover('adm01', 'mp0000000001', 'mp0000000002', 'Blocked'),
+        409,
+        'MONITOR_HANDOVER_CLASS_HAS_PENDING_ORDERS'
+      );
+
+      expect((error as ApiError & { details?: unknown }).details).toEqual({
+        blockedClasses: [
+          {
+            classId: 'cls000000002',
+            className: 'Math Group B',
+            pendingOrderCount: 2,
+          },
+        ],
+      });
+      expect(monitorProfileMapper.update).not.toHaveBeenCalled();
+      expect(classMapper.reassignActiveClassesToMonitor).not.toHaveBeenCalled();
+      expect(teacherProfileMapper.reassignTeachersToMonitor).not.toHaveBeenCalled();
+      expect(studentProfileMapper.reassignTrialOwner).not.toHaveBeenCalled();
+      expect(staffStatusLogMapper.append).not.toHaveBeenCalled();
+      expect(auditLogMapper.append).not.toHaveBeenCalled();
+      expect(invalidationPort.invalidateAccounts).not.toHaveBeenCalled();
+    });
+
+    it('cancelHandover requires HANDOVER_FROZEN status and writes nothing otherwise', async () => {
+      monitorProfileMapper.findByIdForUpdate = jest
+        .fn()
+        .mockResolvedValueOnce(buildMonitorRecord({ status: 'ACTIVE' }));
+
+      await expectApiError(
+        buildWorkflow().cancelHandover('adm01', 'mp0000000001', 'No longer needed'),
+        409,
+        'MONITOR_NOT_FROZEN'
+      );
+      expect(monitorProfileMapper.update).not.toHaveBeenCalled();
+      expect(staffStatusLogMapper.append).not.toHaveBeenCalled();
+      expect(auditLogMapper.append).not.toHaveBeenCalled();
+      expect(invalidationPort.invalidateAccounts).not.toHaveBeenCalled();
+    });
+
+    it('cancelHandover returns 404 MONITOR_NOT_FOUND for a missing monitor', async () => {
+      monitorProfileMapper.findByIdForUpdate = jest.fn().mockResolvedValueOnce(null);
+
+      await expectApiError(
+        buildWorkflow().cancelHandover('adm01', 'mp0000000009'),
+        404,
+        'MONITOR_NOT_FOUND'
+      );
+      expect(monitorProfileMapper.update).not.toHaveBeenCalled();
+    });
+
+    it('cancelHandover clears freeze fields, logs HANDOVER_FROZEN -> ACTIVE, and invalidates the account', async () => {
+      const frozenMonitor = buildMonitorRecord({
+        id: 'mp0000000001',
+        accountId: 'accMonitor01',
+        status: 'HANDOVER_FROZEN',
+        handoverFrozenAt: new Date(NOW - MS_PER_DAY),
+        handoverExpiresAt: new Date(NOW + 6 * MS_PER_DAY),
+      });
+      const unfrozen = buildMonitorRecord({
+        id: 'mp0000000001',
+        accountId: 'accMonitor01',
+        status: 'ACTIVE',
+      });
+      monitorProfileMapper.findByIdForUpdate = jest.fn().mockResolvedValueOnce(frozenMonitor);
+      monitorProfileMapper.update.mockResolvedValueOnce(unfrozen);
+
+      const result = await buildWorkflow().cancelHandover(
+        'adm01',
+        'mp0000000001',
+        'Situation resolved',
+        'trace-cancel-1'
+      );
+
+      expect(result).toBe(unfrozen);
+      expect(monitorProfileMapper.update).toHaveBeenCalledWith(
+        'mp0000000001',
+        {
+          status: 'ACTIVE',
+          handoverFrozenAt: null,
+          handoverExpiresAt: null,
+        },
+        mockClient
+      );
+      expect(staffStatusLogMapper.append).toHaveBeenCalledTimes(1);
+      expect(staffStatusLogMapper.append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          entityType: 'MONITOR',
+          entityId: 'mp0000000001',
+          fromStatus: 'HANDOVER_FROZEN',
+          toStatus: 'ACTIVE',
+          triggerSource: 'MONITOR_HANDOVER_CANCELLED',
+          actorAccountId: 'adm01',
+          reason: 'Situation resolved',
+          metadata: { assetsReverted: false },
+          traceId: 'trace-cancel-1',
+        }),
+        mockClient
+      );
+      expect(auditLogMapper.append).toHaveBeenCalledTimes(1);
+      expect(auditLogMapper.append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'MONITOR_HANDOVER_CANCELLED',
+          targetType: 'monitor_profile',
+          targetId: 'mp0000000001',
+          beforeState: expect.objectContaining({ status: 'HANDOVER_FROZEN' }),
+          afterState: {
+            status: 'ACTIVE',
+            reason: 'Situation resolved',
+            assetsReverted: false,
+          },
+          traceId: 'trace-cancel-1',
+        }),
+        mockClient
+      );
+      expect(invalidationPort.invalidateAccounts).toHaveBeenCalledWith(['accMonitor01']);
+    });
+
+    it('truncates status-log reason to 200 chars while keeping full reason in audit for executeHandover and cancelHandover', async () => {
+      const longReason = 'R'.repeat(250);
+      const expectedTruncated = longReason.slice(0, 200);
+
+      monitorProfileMapper.update.mockResolvedValueOnce(
+        buildMonitorRecord({
+          id: 'mp0000000001',
+          accountId: 'accMonitor01',
+          status: 'HANDOVER_FROZEN',
+          handoverFrozenAt: new Date(NOW),
+          handoverExpiresAt: new Date(NOW + 7 * MS_PER_DAY),
+        })
+      );
+
+      await buildWorkflow().executeHandover(
+        'adm01',
+        'mp0000000001',
+        'mp0000000002',
+        longReason,
+        'trace-long-exec'
+      );
+
+      const execLogArg = staffStatusLogMapper.append.mock.calls[0][0];
+      expect(execLogArg.reason).toHaveLength(200);
+      expect(execLogArg.reason).toBe(expectedTruncated);
+      const execAuditArg = auditLogMapper.append.mock.calls
+        .map((call) => call[0] as { action?: string; afterState?: { reason?: string } })
+        .find((entry) => entry.action === 'MONITOR_HANDOVER_EXECUTED');
+      expect(execAuditArg?.afterState?.reason).toBe(longReason);
+
+      staffStatusLogMapper.append.mockClear();
+      auditLogMapper.append.mockClear();
+
+      const frozenMonitor = buildMonitorRecord({
+        id: 'mp0000000001',
+        accountId: 'accMonitor01',
+        status: 'HANDOVER_FROZEN',
+        handoverFrozenAt: new Date(NOW - MS_PER_DAY),
+        handoverExpiresAt: new Date(NOW + 6 * MS_PER_DAY),
+      });
+      monitorProfileMapper.findByIdForUpdate = jest.fn().mockResolvedValueOnce(frozenMonitor);
+      monitorProfileMapper.update.mockResolvedValueOnce(
+        buildMonitorRecord({
+          id: 'mp0000000001',
+          accountId: 'accMonitor01',
+          status: 'ACTIVE',
+        })
+      );
+
+      await buildWorkflow().cancelHandover(
+        'adm01',
+        'mp0000000001',
+        longReason,
+        'trace-long-cancel'
+      );
+
+      const cancelLogArg = staffStatusLogMapper.append.mock.calls[0][0];
+      expect(cancelLogArg.reason).toHaveLength(200);
+      expect(cancelLogArg.reason).toBe(expectedTruncated);
+      const cancelAuditArg = auditLogMapper.append.mock.calls
+        .map((call) => call[0] as { action?: string; afterState?: { reason?: string } })
+        .find((entry) => entry.action === 'MONITOR_HANDOVER_CANCELLED');
+      expect(cancelAuditArg?.afterState?.reason).toBe(longReason);
     });
   });
 

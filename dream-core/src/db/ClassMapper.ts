@@ -253,10 +253,6 @@ export class ClassMapper extends BaseMapper<GroupClassRow> {
       setClauses.push(`short_name = $${paramIndex++}`);
       params.push(data.shortName);
     }
-    if (data.monitorProfileId !== undefined) {
-      setClauses.push(`monitor_profile_id = $${paramIndex++}`);
-      params.push(data.monitorProfileId);
-    }
     if (data.teacherProfileId !== undefined) {
       setClauses.push(`teacher_profile_id = $${paramIndex++}`);
       params.push(data.teacherProfileId);
@@ -340,6 +336,72 @@ export class ClassMapper extends BaseMapper<GroupClassRow> {
   }
 
   /**
+   * Lists ACTIVE, non-deleted group classes owned by a monitor with row-level FOR UPDATE locks.
+   * Used by the monitor handover workflow to freeze class ownership before reassignment.
+   */
+  async listActiveByMonitorForUpdate(
+    monitorId: string,
+    client: PoolClient
+  ): Promise<GroupClassRecord[]> {
+    if (!client) {
+      throw new Error('listActiveByMonitorForUpdate requires an active transaction client');
+    }
+
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE monitor_profile_id = $1
+        AND status = 'ACTIVE'
+        AND deleted_at IS NULL
+      ORDER BY id ASC
+      FOR UPDATE;
+    `;
+
+    const rows = await this.executeQuery<GroupClassRow>(sql, [monitorId], client);
+    return rows.map(mapRowToGroupClassRecord);
+  }
+
+  /**
+   * Reassigns the specified ACTIVE, non-deleted group classes from one monitor to another.
+   * Callers must pass the IDs already locked by `listActiveByMonitorForUpdate` so a class
+   * committed after that lock is not migrated without its pending-order pre-check.
+   * Returned records are sorted deterministically by class ID.
+   */
+  async reassignActiveClassesToMonitor(
+    fromMonitorId: string,
+    toMonitorId: string,
+    classIds: string[],
+    client: PoolClient
+  ): Promise<GroupClassRecord[]> {
+    if (!client) {
+      throw new Error('reassignActiveClassesToMonitor requires an active transaction client');
+    }
+    if (classIds.length === 0) {
+      return [];
+    }
+
+    const sql = `
+      UPDATE ${this.fullTableName}
+      SET monitor_profile_id = $2,
+          updated_at = NOW()
+      WHERE id = ANY($3::text[])
+        AND monitor_profile_id = $1
+        AND status = 'ACTIVE'
+        AND deleted_at IS NULL
+      RETURNING *;
+    `;
+
+    const rows = await this.executeQuery<GroupClassRow>(
+      sql,
+      [fromMonitorId, toMonitorId, classIds],
+      client
+    );
+    return rows
+      .map(mapRowToGroupClassRecord)
+      .sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
+  }
+
+  /**
    * Transitions an ACTIVE group class to ARCHIVED terminal state.
    */
   async markArchived(id: string, client?: PoolClient): Promise<GroupClassRecord | null> {
@@ -347,6 +409,7 @@ export class ClassMapper extends BaseMapper<GroupClassRow> {
       UPDATE ${this.fullTableName}
       SET status = 'ARCHIVED',
           archived_at = NOW(),
+          auto_renewal_paused = TRUE,
           updated_at = NOW()
       WHERE id = $1 AND status = 'ACTIVE' AND deleted_at IS NULL
       RETURNING *;

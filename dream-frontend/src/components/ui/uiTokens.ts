@@ -32,6 +32,7 @@ export interface DreamNavItem {
 export interface DreamFilterOption {
   value: string;
   label: string;
+  disabled?: boolean;
 }
 
 export interface DreamSelectOption {
@@ -109,9 +110,14 @@ export function getButtonClasses(
 }
 
 /** Resolve segmented filter pill classes aligned to DESIGN.md §8.1.2. */
-export function getFilterPillClasses(active: boolean, size: DreamFilterSize = 'md'): string {
+export function getFilterPillClasses(
+  active: boolean,
+  size: DreamFilterSize = 'md',
+  disabled = false
+): string {
   const stateClasses = active
     ? 'bg-slate-900 text-white font-semibold'
     : 'bg-slate-100 hover:bg-slate-200/80 text-slate-600 font-medium';
-  return `${FILTER_PILL_BASE} ${FILTER_PILL_SIZE_MAP[size]} ${stateClasses}`;
+  const disabledClasses = disabled ? 'cursor-not-allowed opacity-40' : '';
+  return `${FILTER_PILL_BASE} ${FILTER_PILL_SIZE_MAP[size]} ${stateClasses} ${disabledClasses}`.trim();
 }

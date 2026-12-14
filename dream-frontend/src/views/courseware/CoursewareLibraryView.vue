@@ -16,6 +16,11 @@ import {
 } from '../../components/ui';
 import { parseApiFormError } from '../../utils/apiError';
 import {
+  buildLevelReorderPlan,
+  moveItemByDirection,
+  type CoursewareMoveDirection,
+} from '../../utils/coursewareUi';
+import {
   createCourseware,
   createCoursewareLevel,
   deleteCourseware,
@@ -155,6 +160,14 @@ function removeLevelSampleKey(idx: number): void {
   levelForm.value.sampleImageKeys = levelForm.value.sampleImageKeys.filter((_, i) => i !== idx);
 }
 
+function moveSampleKey(idx: number, direction: CoursewareMoveDirection): void {
+  levelForm.value.sampleImageKeys = moveItemByDirection(
+    levelForm.value.sampleImageKeys,
+    idx,
+    direction
+  );
+}
+
 function revokeCoverPreview(): void {
   if (coverPreviewObjectUrl.value) {
     URL.revokeObjectURL(coverPreviewObjectUrl.value);
@@ -187,6 +200,7 @@ const activeCourseware = ref<CoursewareDto | null>(null);
 const levels = ref<CoursewareLevelDto[]>([]);
 const levelsModalError = ref('');
 const levelFieldErrors = ref<Record<string, string>>({});
+const reorderingLevels = ref(false);
 const sortedLevels = computed(() =>
   [...levels.value].sort((a, b) => a.sortOrder - b.sortOrder)
 );
@@ -414,6 +428,7 @@ async function openLevelsDrawer(item: CoursewareDto): Promise<void> {
   activeCourseware.value = item;
   levelsModalError.value = '';
   levelFieldErrors.value = {};
+  reorderingLevels.value = false;
   levelForm.value = { id: '', nameEn: '', sortOrder: 0, sampleImageKeys: [], status: 'ACTIVE' };
   showLevelsDrawer.value = true;
   try {
@@ -421,6 +436,36 @@ async function openLevelsDrawer(item: CoursewareDto): Promise<void> {
   } catch (err) {
     const parsed = parseApiFormError(err);
     levelsModalError.value = parsed.summary || (err instanceof Error ? err.message : t('common.loadFailed'));
+  }
+}
+
+async function moveLevel(lvl: CoursewareLevelDto, direction: CoursewareMoveDirection): Promise<void> {
+  if (!activeCourseware.value || reorderingLevels.value || saving.value) return;
+  const sorted = sortedLevels.value;
+  const index = sorted.findIndex((item) => item.id === lvl.id);
+  if (index === -1) return;
+  const plan = buildLevelReorderPlan(sorted, index, direction);
+  if (plan.updates.length === 0) return;
+  reorderingLevels.value = true;
+  levelsModalError.value = '';
+  try {
+    for (const update of plan.updates) {
+      await updateCoursewareLevel(activeCourseware.value.id, update.levelId, {
+        sortOrder: update.sortOrder,
+      });
+    }
+    levels.value = await listCoursewareLevels(activeCourseware.value.id, !isAdmin.value);
+  } catch (err) {
+    const parsed = parseApiFormError(err);
+    levelsModalError.value =
+      parsed.summary || (err instanceof Error ? err.message : t('common.saveFailed'));
+    try {
+      levels.value = await listCoursewareLevels(activeCourseware.value.id, !isAdmin.value);
+    } catch {
+      // Keep the current list when the recovery reload also fails.
+    }
+  } finally {
+    reorderingLevels.value = false;
   }
 }
 
@@ -877,6 +922,30 @@ onMounted(() => {
               >
                 ×
               </button>
+              <div class="absolute inset-x-0 bottom-0 flex items-center justify-between gap-0.5 rounded-b-lg bg-white/90 px-0.5 py-0.5">
+                <button
+                  type="button"
+                  :data-testid="`sample-move-up-${idx}`"
+                  class="grid h-4 w-4 place-items-center rounded bg-white text-slate-700 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-30"
+                  :disabled="idx === 0"
+                  :aria-label="$t('courseware.moveUp')"
+                  :title="$t('courseware.moveUp')"
+                  @click="moveSampleKey(idx, 'up')"
+                >
+                  <t-icon name="chevron-up" size="10px" />
+                </button>
+                <button
+                  type="button"
+                  :data-testid="`sample-move-down-${idx}`"
+                  class="grid h-4 w-4 place-items-center rounded bg-white text-slate-700 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-30"
+                  :disabled="idx === levelForm.sampleImageKeys.length - 1"
+                  :aria-label="$t('courseware.moveDown')"
+                  :title="$t('courseware.moveDown')"
+                  @click="moveSampleKey(idx, 'down')"
+                >
+                  <t-icon name="chevron-down" size="10px" />
+                </button>
+              </div>
             </div>
           </div>
           <div class="flex flex-wrap items-center justify-between gap-2">
@@ -906,7 +975,7 @@ onMounted(() => {
             {{ $t('courseware.noLevels') }}
           </div>
           <div
-            v-for="lvl in sortedLevels"
+            v-for="(lvl, idx) in sortedLevels"
             :key="lvl.id"
             class="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-[14px]"
           >
@@ -919,6 +988,28 @@ onMounted(() => {
                 <span class="ml-2 text-[12px] font-medium text-slate-600">({{ lvl.sampleImageKeys.length }}/9)</span>
               </div>
               <div v-if="isAdmin" class="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  :data-testid="`level-move-up-${lvl.id}`"
+                  class="grid h-7 w-7 place-items-center rounded-lg border border-slate-200 bg-white text-slate-600 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-30"
+                  :disabled="reorderingLevels || saving || idx === 0"
+                  :aria-label="$t('courseware.moveUp')"
+                  :title="$t('courseware.moveUp')"
+                  @click="moveLevel(lvl, 'up')"
+                >
+                  <t-icon name="chevron-up" size="14px" />
+                </button>
+                <button
+                  type="button"
+                  :data-testid="`level-move-down-${lvl.id}`"
+                  class="grid h-7 w-7 place-items-center rounded-lg border border-slate-200 bg-white text-slate-600 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-30"
+                  :disabled="reorderingLevels || saving || idx === sortedLevels.length - 1"
+                  :aria-label="$t('courseware.moveDown')"
+                  :title="$t('courseware.moveDown')"
+                  @click="moveLevel(lvl, 'down')"
+                >
+                  <t-icon name="chevron-down" size="14px" />
+                </button>
                 <DreamButton variant="compact-pill" tone="neutral" @click="editLevel(lvl)">
                   {{ $t('courseware.editBtn') }}
                 </DreamButton>

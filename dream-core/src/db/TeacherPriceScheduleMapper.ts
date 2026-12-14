@@ -134,6 +134,24 @@ export class TeacherPriceScheduleMapper extends BaseMapper<TeacherPriceScheduleR
   }
 
   /**
+   * Checks whether a PENDING (not cancelled, not applied) price schedule references the tier
+   * as either its source or target tier.
+   */
+  async existsPendingByPriceTier(tierId: string, client?: PoolClient): Promise<boolean> {
+    const sql = `
+      SELECT 1
+      FROM ${this.fullTableName}
+      WHERE status = 'PENDING'
+        AND (from_price_tier_id = $1 OR to_price_tier_id = $1)
+        AND deleted_at IS NULL
+      LIMIT 1;
+    `;
+
+    const row = await this.executeQuerySingle<QueryResultRow>(sql, [tierId], client);
+    return Boolean(row);
+  }
+
+  /**
    * Lists all active PENDING price schedules across all teachers.
    */
   async findAllPending(client?: PoolClient): Promise<TeacherPriceScheduleRecord[]> {

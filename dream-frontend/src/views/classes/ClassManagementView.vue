@@ -1,6 +1,6 @@
 <!-- (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. -->
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { Icon as TIcon, Switch as TSwitch } from 'tdesign-mobile-vue';
@@ -18,11 +18,11 @@ import {
 } from '../../components/ui';
 import { parseApiFormError } from '../../utils/apiError';
 import {
-  listAdminStudents,
-  listMonitorStudents,
-  type AdminStudentDto,
-  type MonitorStudentDto,
-} from '../../api/students';
+  buildTeacherFilterOptions,
+  compareGroupClasses,
+  formatClassCoursewareSummary,
+  isTeacherInService,
+} from '../../utils/classBoard';
 import {
   getPublicTeachers,
   listAdminMonitors,
@@ -44,6 +44,7 @@ import {
   listCoursewares,
   listLearningProgress,
   removeClassStudent,
+  searchClassStudentCandidates,
   updateClass,
   updateLearningProgress,
   type ClassStudentDto,
@@ -80,26 +81,29 @@ const statusFilterOptions = computed<DreamFilterOption[]>(() => [
 
 const filteredClasses = computed(() => {
   const kw = searchKeyword.value.trim().toLowerCase();
-  return classes.value.filter((item) => {
-    if (statusFilter.value !== 'ALL' && item.status !== statusFilter.value) {
-      return false;
-    }
-    if (monitorFilter.value && item.monitorProfileId !== monitorFilter.value) {
-      return false;
-    }
-    if (teacherFilter.value && item.teacherProfileId !== teacherFilter.value) {
-      return false;
-    }
-    if (!kw) return true;
-    const teacherName = resolveTeacherName(item.teacherProfileId).toLowerCase();
-    const monitorName = resolveMonitorName(item.monitorProfileId).toLowerCase();
-    return (
-      item.name.toLowerCase().includes(kw) ||
-      item.shortName.toLowerCase().includes(kw) ||
-      teacherName.includes(kw) ||
-      monitorName.includes(kw)
-    );
-  });
+  return classes.value
+    .filter((item) => {
+      if (statusFilter.value !== 'ALL' && item.status !== statusFilter.value) {
+        return false;
+      }
+      if (monitorFilter.value && item.monitorProfileId !== monitorFilter.value) {
+        return false;
+      }
+      if (teacherFilter.value && item.teacherProfileId !== teacherFilter.value) {
+        return false;
+      }
+      if (!kw) return true;
+      const teacherName = resolveTeacherName(item.teacherProfileId).toLowerCase();
+      const monitorName = resolveMonitorName(item.monitorProfileId).toLowerCase();
+      return (
+        item.name.toLowerCase().includes(kw) ||
+        item.shortName.toLowerCase().includes(kw) ||
+        teacherName.includes(kw) ||
+        monitorName.includes(kw)
+      );
+    })
+    .slice()
+    .sort(compareGroupClasses);
 });
 
 // Create / Edit Class Modal
@@ -116,7 +120,66 @@ const classForm = ref({
   maxStudents: 3,
   feePointsPerLesson: 50,
   autoRenewalPaused: false,
+  carryOverSourceClassId: '',
 });
+
+const carryOverCount = ref<number | null>(null);
+let carryOverPreviewSeq = 0;
+
+const carryOverSourceOptions = computed<DreamSelectOption[]>(() => {
+  const monitorId = classForm.value.monitorProfileId;
+  if (!monitorId) return [];
+  return classes.value
+    .filter(
+      (c) => c.status === 'DISSOLVED_EARLY' && c.monitorProfileId === monitorId
+    )
+    .map((c) => ({
+      value: c.id,
+      label: `${c.name} (${c.shortName})`,
+    }));
+});
+
+const carryOverSelectHint = computed(() => {
+  if (!classForm.value.carryOverSourceClassId) return '';
+  const base = t('classes.carryOverHint');
+  if (carryOverCount.value && carryOverCount.value > 0) {
+    return `${base} · ${t('classes.carryOverCount', { count: carryOverCount.value })}`;
+  }
+  return base;
+});
+
+function resetCarryOverPreview(): void {
+  carryOverPreviewSeq += 1;
+  carryOverCount.value = null;
+}
+
+async function handleCarryOverSourceChange(sourceClassId: string): Promise<void> {
+  carryOverPreviewSeq += 1;
+  const seq = carryOverPreviewSeq;
+  carryOverCount.value = null;
+  if (!sourceClassId) return;
+  try {
+    const progress = await listLearningProgress('CLASS', sourceClassId);
+    if (seq !== carryOverPreviewSeq) return;
+    carryOverCount.value = progress.length;
+  } catch {
+    if (seq !== carryOverPreviewSeq) return;
+    carryOverCount.value = null;
+  }
+}
+
+watch(
+  () => classForm.value.monitorProfileId,
+  (monitorId) => {
+    const selectedId = classForm.value.carryOverSourceClassId;
+    if (!selectedId) return;
+    const selected = classes.value.find((c) => c.id === selectedId);
+    if (!selected || selected.monitorProfileId !== monitorId) {
+      classForm.value.carryOverSourceClassId = '';
+      resetCarryOverPreview();
+    }
+  }
+);
 
 const isMonitorAndFeeLocked = computed(() =>
   Boolean(editingClass.value?.hasEverOrdered)
@@ -128,7 +191,6 @@ const isCapacityAndTeacherLocked = computed(() =>
 const isAdmin = computed(() => authStore.hasAnyRole(['admin']));
 const teacherOptionsSource = ref<Array<TeacherProfileDto | PublicTeacherCardDto>>([]);
 const monitorOptionsSource = ref<MonitorProfileDto[]>([]);
-const studentOptionsSource = ref<Array<AdminStudentDto | MonitorStudentDto>>([]);
 
 const monitorFilterOptions = computed<DreamSelectOption[]>(() => [
   { value: '', label: t('classes.allMonitorsFilter') },
@@ -139,13 +201,27 @@ const monitorFilterOptions = computed<DreamSelectOption[]>(() => [
   })),
 ]);
 
-const teacherFilterOptions = computed<DreamSelectOption[]>(() => [
-  { value: '', label: t('classes.allTeachersFilter') },
-  ...teacherOptionsSource.value.map((teacher) => ({
-    value: teacher.id,
-    label: teacher.displayName,
-  })),
-]);
+function isTeacherEligibleForFilter(teacherProfileId: string): boolean {
+  const found = teacherOptionsSource.value.find((item) => item.id === teacherProfileId);
+  return found ? isTeacherInService(found) : false;
+}
+
+const teacherFilterOptions = computed<DreamFilterOption[]>(() =>
+  buildTeacherFilterOptions(
+    classes.value,
+    isAdmin.value ? monitorFilter.value : '',
+    resolveTeacherName,
+    t('classes.allTeachersFilter'),
+    isTeacherEligibleForFilter
+  )
+);
+
+watch([monitorFilter, teacherFilterOptions], () => {
+  const values = teacherFilterOptions.value.map((option) => option.value);
+  if (teacherFilter.value && !values.includes(teacherFilter.value)) {
+    teacherFilter.value = '';
+  }
+});
 
 const teacherSelectOptions = computed<DreamSelectOption[]>(() => {
   const unassigned: DreamSelectOption = {
@@ -214,22 +290,90 @@ const activeClass = ref<GroupClassDto | null>(null);
 const members = ref<ClassStudentDto[]>([]);
 const newStudentId = ref('');
 const membersModalError = ref('');
+const studentCandidateOptions = ref<DreamSelectOption[]>([]);
+const selectedStudentLabel = ref('');
+const studentSearchLoading = ref(false);
+const studentSearchHint = ref('');
+let studentSearchTimer: ReturnType<typeof setTimeout> | null = null;
+let studentSearchSeq = 0;
 
 const studentSelectOptions = computed<DreamSelectOption[]>(() => {
   const enrolledIds = new Set(members.value.map((m) => m.studentProfileId));
-  return studentOptionsSource.value
-    .filter((s) => s.status === 'ACTIVE')
-    .map((s) => ({
-      value: s.id,
-      label: s.nickname,
-      description: `${s.age}`,
-      disabled: enrolledIds.has(s.id),
-    }));
+  return studentCandidateOptions.value.map((opt) => ({
+    ...opt,
+    disabled: enrolledIds.has(opt.value),
+  }));
 });
 
-function resolveStudentNickname(studentProfileId: string): string {
-  const found = studentOptionsSource.value.find((s) => s.id === studentProfileId);
-  return found?.nickname || t('classes.selectStudentPlaceholder');
+function clearStudentSearchTimer(): void {
+  if (studentSearchTimer !== null) {
+    clearTimeout(studentSearchTimer);
+    studentSearchTimer = null;
+  }
+}
+
+function resetStudentSearch(): void {
+  clearStudentSearchTimer();
+  studentSearchSeq += 1;
+  studentCandidateOptions.value = [];
+  selectedStudentLabel.value = '';
+  studentSearchLoading.value = false;
+  studentSearchHint.value = '';
+}
+
+function handleStudentSelectionChange(studentId: string): void {
+  if (!studentId) {
+    selectedStudentLabel.value = '';
+    return;
+  }
+  const found = studentCandidateOptions.value.find((opt) => opt.value === studentId);
+  if (found?.label) {
+    selectedStudentLabel.value = found.label;
+  }
+}
+
+function handleStudentSearch(q: string): void {
+  clearStudentSearchTimer();
+  studentSearchSeq += 1;
+  const seq = studentSearchSeq;
+  const trimmed = q.trim();
+  if (trimmed.length < 3) {
+    studentCandidateOptions.value = [];
+    studentSearchLoading.value = false;
+    studentSearchHint.value = t('classes.studentSearchMinLength');
+    return;
+  }
+  studentSearchHint.value = '';
+  studentSearchLoading.value = true;
+  studentSearchTimer = setTimeout(async () => {
+    studentSearchTimer = null;
+    try {
+      const res = await searchClassStudentCandidates(trimmed);
+      if (seq !== studentSearchSeq) return;
+      studentCandidateOptions.value = res.items.map((item) => ({
+        value: item.id,
+        label: item.nickname,
+        description: t('classes.studentAgeLabel', { age: item.age }),
+      }));
+    } catch {
+      if (seq !== studentSearchSeq) return;
+      studentCandidateOptions.value = [];
+    } finally {
+      if (seq === studentSearchSeq) {
+        studentSearchLoading.value = false;
+      }
+    }
+  }, 300);
+}
+
+function openStudentSchedule(m: ClassStudentDto): void {
+  void router.push({
+    path: '/calendar',
+    query: {
+      studentProfileId: m.studentProfileId,
+      from: 'students',
+    },
+  });
 }
 
 // Dissolve Modal
@@ -319,6 +463,11 @@ async function loadClasses(): Promise<void> {
   }
 }
 
+async function refreshClassesAfterMutation(): Promise<void> {
+  // Card refresh failure must not break the completed mutation flow.
+  await loadClasses().catch(() => undefined);
+}
+
 async function loadStaffOptions(): Promise<void> {
   try {
     teacherOptionsSource.value = isAdmin.value
@@ -343,24 +492,30 @@ async function loadStaffOptions(): Promise<void> {
   }
 }
 
-async function loadStudentOptions(): Promise<void> {
-  try {
-    studentOptionsSource.value = isAdmin.value
-      ? await listAdminStudents()
-      : await listMonitorStudents();
-  } catch {
-    studentOptionsSource.value = [];
-  }
-}
-
 function openClassAvailability(item: GroupClassDto): void {
+  if (!item.teacherProfileId) return;
   void router.push({
     path: '/scheduling/availability',
     query: {
       classId: item.id,
-      ...(item.teacherProfileId ? { focusTeacherId: item.teacherProfileId } : {}),
+      focusTeacherId: item.teacherProfileId,
     },
   });
+}
+
+function openClassPurchase(item: GroupClassDto): void {
+  void router.push({
+    path: isAdmin.value ? '/admin/orders' : '/monitor/orders',
+    query: {
+      create: '1',
+      kind: 'GROUP',
+      classId: item.id,
+    },
+  });
+}
+
+function classCoursewareSummary(item: GroupClassDto): string {
+  return formatClassCoursewareSummary(item, locale.value);
 }
 
 function openClassWeekCalendar(item: GroupClassDto): void {
@@ -385,7 +540,9 @@ function openCreateModal(): void {
     maxStudents: 3,
     feePointsPerLesson: 50,
     autoRenewalPaused: false,
+    carryOverSourceClassId: '',
   };
+  resetCarryOverPreview();
   showClassModal.value = true;
   if (teacherOptionsSource.value.length === 0 || (isAdmin.value && monitorOptionsSource.value.length === 0)) {
     void loadStaffOptions();
@@ -405,7 +562,9 @@ function openEditModal(item: GroupClassDto): void {
     maxStudents: item.maxStudents,
     feePointsPerLesson: item.feePointsPerLesson,
     autoRenewalPaused: Boolean(item.autoRenewalPaused),
+    carryOverSourceClassId: '',
   };
+  resetCarryOverPreview();
   showClassModal.value = true;
   if (teacherOptionsSource.value.length === 0 || (isAdmin.value && monitorOptionsSource.value.length === 0)) {
     void loadStaffOptions();
@@ -479,6 +638,13 @@ async function submitClassForm(): Promise<void> {
         teacherProfileId,
         maxStudents: Number(classForm.value.maxStudents),
         feePointsPerLesson: Number(classForm.value.feePointsPerLesson),
+        ...(classForm.value.carryOverSourceClassId
+          ? {
+              carryOverLearningProgress: {
+                sourceClassId: classForm.value.carryOverSourceClassId,
+              },
+            }
+          : {}),
       });
     }
     showClassModal.value = false;
@@ -492,8 +658,18 @@ async function submitClassForm(): Promise<void> {
       teacherProfileId: t('classes.teacherLabel'),
       maxStudents: t('classes.maxStudentsLabel'),
       feePointsPerLesson: t('classes.feePointsLabel'),
+      carryOverLearningProgress: t('classes.carryOverSourceLabel'),
+      'carryOverLearningProgress.sourceClassId': t('classes.carryOverSourceLabel'),
     });
-    classFieldErrors.value = parsed.fieldErrors;
+    const fieldErrors = { ...parsed.fieldErrors };
+    if (
+      fieldErrors['carryOverLearningProgress.sourceClassId'] &&
+      !fieldErrors.carryOverLearningProgress
+    ) {
+      fieldErrors.carryOverLearningProgress =
+        fieldErrors['carryOverLearningProgress.sourceClassId'];
+    }
+    classFieldErrors.value = fieldErrors;
     classModalError.value = parsed.summary || (err instanceof Error ? err.message : t('common.saveFailed'));
   } finally {
     saving.value = false;
@@ -570,17 +746,21 @@ async function submitDissolve(): Promise<void> {
   }
 }
 
+watch(showMembersDrawer, (visible) => {
+  if (!visible) {
+    newStudentId.value = '';
+    resetStudentSearch();
+  }
+});
+
 async function openMembersDrawer(item: GroupClassDto): Promise<void> {
   activeClass.value = item;
   newStudentId.value = '';
   membersModalError.value = '';
+  resetStudentSearch();
   showMembersDrawer.value = true;
   try {
-    const [roster] = await Promise.all([
-      listClassStudents(item.id, 'ACTIVE'),
-      studentOptionsSource.value.length === 0 ? loadStudentOptions() : Promise.resolve(),
-    ]);
-    members.value = roster;
+    members.value = await listClassStudents(item.id, 'ACTIVE');
   } catch (err) {
     const parsed = parseApiFormError(err);
     membersModalError.value = parsed.summary || (err instanceof Error ? err.message : t('common.loadFailed'));
@@ -594,7 +774,9 @@ async function submitBindStudent(): Promise<void> {
   try {
     await bindClassStudent(activeClass.value.id, newStudentId.value.trim());
     newStudentId.value = '';
+    resetStudentSearch();
     members.value = await listClassStudents(activeClass.value.id, 'ACTIVE');
+    await refreshClassesAfterMutation();
   } catch (err) {
     const parsed = parseApiFormError(err);
     membersModalError.value = parsed.summary || (err instanceof Error ? err.message : t('common.saveFailed'));
@@ -610,6 +792,7 @@ async function handleRemoveStudent(studentProfileId: string): Promise<void> {
   try {
     await removeClassStudent(activeClass.value.id, studentProfileId);
     members.value = await listClassStudents(activeClass.value.id, 'ACTIVE');
+    await refreshClassesAfterMutation();
   } catch (err) {
     const parsed = parseApiFormError(err);
     membersModalError.value = parsed.summary || (err instanceof Error ? err.message : t('common.saveFailed'));
@@ -667,6 +850,7 @@ async function submitBindProgress(confirmWords?: string[]): Promise<void> {
     showPrivacyModal.value = false;
     pendingPrivacyAction.value = null;
     await openProgressDrawer(activeClass.value);
+    await refreshClassesAfterMutation();
   } catch (err) {
     const matched = extractPrivacyConfirmWords(err);
     if (matched) {
@@ -704,6 +888,7 @@ async function submitUpdateProgress(progressId: string, confirmWords?: string[])
     pendingPrivacyAction.value = null;
     successMessage.value = t('common.saveSuccess');
     await openProgressDrawer(activeClass.value);
+    await refreshClassesAfterMutation();
   } catch (err) {
     const matched = extractPrivacyConfirmWords(err);
     if (matched) {
@@ -744,6 +929,10 @@ onMounted(() => {
   void loadClasses();
   void loadStaffOptions();
 });
+
+onBeforeUnmount(() => {
+  clearStudentSearchTimer();
+});
 </script>
 
 <template>
@@ -777,7 +966,7 @@ onMounted(() => {
         {{ successMessage }}
       </div>
 
-      <!-- Search + Filter Pills + Admin Owner/Teacher Drawer Filters -->
+      <!-- Search + Filter Pills + Admin Owner Drawer Filter -->
       <div class="space-y-2.5">
         <DreamFormInput
           v-model="searchKeyword"
@@ -802,17 +991,10 @@ onMounted(() => {
               :placeholder="$t('classes.allMonitorsFilter')"
               :options="monitorFilterOptions"
             />
-            <DreamDrawerSelect
-              v-if="teacherOptionsSource.length > 0"
-              v-model="teacherFilter"
-              variant="pill"
-              searchable
-              allow-reset
-              :placeholder="$t('classes.allTeachersFilter')"
-              :options="teacherFilterOptions"
-            />
           </div>
         </div>
+
+        <DreamFilterPills v-model="teacherFilter" :options="teacherFilterOptions" />
       </div>
 
       <div
@@ -854,6 +1036,18 @@ onMounted(() => {
                   {{ $t('classes.maxStudentsLabel') }}: {{ item.maxStudents }} ·
                   {{ $t('classes.feePointsLabel') }}: {{ item.feePointsPerLesson }} {{ $t('classes.pointsUnit') }}
                 </p>
+                <p
+                  class="mt-0.5 text-[12px] font-medium text-slate-600"
+                  :data-testid="`class-enrolled-count-${item.id}`"
+                >
+                  {{ $t('classes.enrolledCountLabel', { current: item.activeStudentCount ?? 0, max: item.maxStudents }) }}
+                </p>
+                <p
+                  class="mt-0.5 truncate text-[12px] font-medium text-slate-500"
+                  :data-testid="`class-courseware-summary-${item.id}`"
+                >
+                  {{ classCoursewareSummary(item) || $t('classes.coursewareSummaryEmpty') }}
+                </p>
               </div>
               <span
                 class="shrink-0 rounded-full border px-2.5 py-0.5 text-[12px] font-bold"
@@ -879,6 +1073,14 @@ onMounted(() => {
             </div>
           </div>
 
+          <p
+            v-if="item.status === 'ACTIVE' && !item.teacherProfileId"
+            class="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[12px] font-medium text-amber-900"
+            :data-testid="`class-unassigned-hint-${item.id}`"
+          >
+            {{ $t('classes.unassignedScheduleHint') }}
+          </p>
+
           <div class="mt-4 flex flex-wrap gap-1.5 border-t border-slate-200/80 pt-3">
             <DreamButton
               variant="compact-pill"
@@ -892,10 +1094,20 @@ onMounted(() => {
               v-if="item.status === 'ACTIVE'"
               variant="compact-pill"
               tone="indigo"
+              :disabled="!item.teacherProfileId"
               :data-testid="`class-availability-btn-${item.id}`"
               @click="openClassAvailability(item)"
             >
-              {{ $t('calendar.availabilityBoardLink') }}
+              {{ $t('classes.scheduleBtn') }}
+            </DreamButton>
+            <DreamButton
+              v-if="item.status === 'ACTIVE'"
+              variant="compact-pill"
+              tone="amber"
+              :data-testid="`class-purchase-btn-${item.id}`"
+              @click="openClassPurchase(item)"
+            >
+              {{ $t('classes.purchaseBtn') }}
             </DreamButton>
             <DreamButton variant="compact-pill" tone="neutral" @click="openMembersDrawer(item)">
               {{ $t('classes.membersBtn') }}
@@ -1002,6 +1214,22 @@ onMounted(() => {
                 {{ classFieldErrors.monitorProfileId }}
               </p>
             </div>
+            <DreamDrawerSelect
+              v-if="!editingClassId"
+              v-model="classForm.carryOverSourceClassId"
+              variant="field"
+              searchable
+              allow-reset
+              :label="$t('classes.carryOverSourceLabel')"
+              :placeholder="$t('classes.carryOverSourcePlaceholder')"
+              :hint="carryOverSelectHint"
+              :options="carryOverSourceOptions"
+              :error="
+                classFieldErrors.carryOverLearningProgress ||
+                classFieldErrors['carryOverLearningProgress.sourceClassId']
+              "
+              @change="handleCarryOverSourceChange"
+            />
           </div>
         </section>
 
@@ -1088,9 +1316,16 @@ onMounted(() => {
               v-model="newStudentId"
               variant="field"
               searchable
+              remote-search
+              :search-loading="studentSearchLoading"
+              :search-hint="studentSearchHint"
+              :selected-label-fallback="selectedStudentLabel"
               :placeholder="$t('classes.selectStudentPlaceholder')"
-              :empty-label="$t('classes.noAvailableStudents')"
+              :search-placeholder="$t('classes.studentSearchPlaceholder')"
+              :empty-text="$t('classes.noAvailableStudents')"
               :options="studentSelectOptions"
+              @search="handleStudentSearch"
+              @change="handleStudentSelectionChange"
             />
           </div>
           <DreamButton
@@ -1110,17 +1345,37 @@ onMounted(() => {
           <div
             v-for="m in members"
             :key="m.id"
-            class="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2.5 text-[14px]"
+            class="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2.5 text-[14px]"
           >
-            <span class="font-semibold text-slate-900">{{ resolveStudentNickname(m.studentProfileId) }}</span>
-            <DreamButton
-              variant="compact-pill"
-              tone="rose"
-              :disabled="saving"
-              @click="handleRemoveStudent(m.studentProfileId)"
-            >
-              {{ $t('classes.removeStudentBtn') }}
-            </DreamButton>
+            <div class="min-w-0">
+              <div class="truncate font-semibold text-slate-900">
+                {{ m.studentNickname || $t('classes.unknownStudent') }}
+              </div>
+              <div
+                v-if="m.studentAge !== null && m.studentAge !== undefined"
+                class="text-[12px] font-medium text-slate-600"
+              >
+                {{ $t('classes.studentAgeLabel', { age: m.studentAge }) }}
+              </div>
+            </div>
+            <div class="flex shrink-0 items-center gap-1.5">
+              <DreamButton
+                variant="compact-pill"
+                tone="indigo"
+                :data-testid="`class-member-schedule-btn-${m.studentProfileId}`"
+                @click="openStudentSchedule(m)"
+              >
+                {{ $t('classes.viewScheduleBtn') }}
+              </DreamButton>
+              <DreamButton
+                variant="compact-pill"
+                tone="rose"
+                :disabled="saving"
+                @click="handleRemoveStudent(m.studentProfileId)"
+              >
+                {{ $t('classes.removeStudentBtn') }}
+              </DreamButton>
+            </div>
           </div>
         </div>
       </div>

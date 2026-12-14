@@ -34,6 +34,7 @@ import {
   CourseOrderMapper,
   CourseOrderProofMapper,
   CourseOrderService,
+  CoursewareLevelMapper,
   CoursewareMapper,
   CoursewareService,
   CoursewareUsagePort,
@@ -79,6 +80,7 @@ import {
   StudentProfileMapper,
   StudentProfileService,
   SubstitutionService,
+  SubstitutionTicketMapper,
   SystemConfigService,
   type TaskDelaySchedulerPort,
   TeacherDashboardPort,
@@ -102,6 +104,11 @@ import { setIdentityContextService } from './middlewares/auth.middleware.js';
 import { createDefaultFileStorageService } from './controllers/FileController.js';
 import { NotificationRoleInvalidationNotifier } from './adapters/roleInvalidation.notifier.js';
 import { NotificationSseAdapter } from './adapters/notificationSse.adapter.js';
+import { TeacherStudentAccessAdapter } from './adapters/teacherStudentAccess.adapter.js';
+import { PriceTierUsageAdapter } from './adapters/priceTierUsage.adapter.js';
+import { CoursewareUsageAdapter } from './adapters/coursewareUsage.adapter.js';
+import { LearningProgressAuthAdapter } from './adapters/learningProgressAuth.adapter.js';
+import { StaffRoleInvalidationAdapter } from './adapters/staffRoleInvalidation.adapter.js';
 import { AuthAccountAdapter } from './adapters/authAccount.adapter.js';
 import { ClassScheduleAdapter } from './adapters/classSchedule.adapter.js';
 import { AdminAccountPortAdapter } from './adapters/adminAccount.adapter.js';
@@ -207,12 +214,14 @@ export interface BuildAppOptions {
   classMapper?: ClassMapper;
   learningProgressMapper?: LearningProgressMapper;
   coursewareMapper?: CoursewareMapper;
+  coursewareLevelMapper?: CoursewareLevelMapper;
   leaveAndRescheduleService?: LeaveAndRescheduleService;
   attendanceService?: AttendanceService;
   teacherHistoryService?: TeacherHistoryService;
   operationRecordMapper?: OperationRecordMapper;
   attendanceAnomalyMapper?: AttendanceAnomalyMapper;
   substitutionService?: SubstitutionService;
+  substitutionTicketMapper?: SubstitutionTicketMapper;
   scheduleHoldService?: ScheduleHoldService;
   anomalyRefundService?: AnomalyRefundService;
   transferCollectionService?: TransferCollectionService;
@@ -406,6 +415,23 @@ export async function buildApp(options?: BuildAppOptions) {
   });
 
   // 7.1 跨模块真实适配器装配 (Composition Root Cross-Module Wiring)
+  const teacherStudentAccessPort =
+    options?.teacherStudentAccessPort ?? new TeacherStudentAccessAdapter();
+  const priceTierUsageCheckPort =
+    options?.priceTierUsageCheckPort ?? new PriceTierUsageAdapter();
+  const coursewareUsagePort =
+    options?.coursewareUsagePort ?? new CoursewareUsageAdapter();
+  const learningProgressAuthPort =
+    options?.learningProgressAuthPort ?? new LearningProgressAuthAdapter();
+  const learningProgressService =
+    options?.learningProgressService ??
+    new LearningProgressService({ learningProgressAuthPort });
+  const staffRoleInvalidationPort =
+    options?.staffRoleInvalidationPort ??
+    new StaffRoleInvalidationAdapter({
+      roleInvalidationNotifier,
+      logger: console,
+    });
   const classLifecycleGuardPort =
     options?.classLifecycleGuardPort ?? new ClassLifecycleGuardAdapter();
   const studentAssetCheckPort =
@@ -448,6 +474,7 @@ export async function buildApp(options?: BuildAppOptions) {
   const classService =
     options?.classService ??
     new ClassService({
+      classMapper: options?.classMapper,
       classLifecycleGuardPort,
     });
   const classDissolveWorkflow =
@@ -456,8 +483,15 @@ export async function buildApp(options?: BuildAppOptions) {
       classLifecycleGuardPort,
       classMapper: options?.classMapper,
       courseOrderMapper: options?.courseOrderMapper,
+      timeslotMapper: options?.timeslotMapper,
+      substitutionTicketMapper: options?.substitutionTicketMapper,
+      monitorProfileMapper: options?.monitorProfileMapper,
+      teacherProfileMapper: options?.teacherProfileMapper,
+      studentProfileMapper: options?.studentProfileMapper,
       scheduleHoldPort: scheduleHoldService,
       creditDeductionService,
+      adminAccountPort,
+      m4NotificationPort: notificationCenterService,
     });
   const taskRelayEndpoint = config.TASK_RELAY_ENDPOINT?.trim();
   const taskRelayToken = config.TASK_RELAY_TOKEN?.trim();
@@ -505,6 +539,7 @@ export async function buildApp(options?: BuildAppOptions) {
       teacherScheduleQueryPort,
       learningProgressMapper: options?.learningProgressMapper,
       coursewareMapper: options?.coursewareMapper,
+      coursewareLevelMapper: options?.coursewareLevelMapper,
     });
   const slotOverrideService =
     options?.slotOverrideService ??
@@ -530,6 +565,7 @@ export async function buildApp(options?: BuildAppOptions) {
     entityStateLogMapper: options?.entityStateLogMapper,
     learningProgressMapper: options?.learningProgressMapper,
     coursewareMapper: options?.coursewareMapper,
+    learningProgressService,
   });
   const schedulingEngineService =
     options?.schedulingEngineService ?? m3.services.schedulingEngineService;
@@ -596,7 +632,8 @@ export async function buildApp(options?: BuildAppOptions) {
     trialStudentService: options?.trialStudentService,
     studentLifecycleService: options?.studentLifecycleService,
     staffAccountCheckPort: options?.staffAccountCheckPort,
-    teacherStudentAccessPort: options?.teacherStudentAccessPort,
+    teacherStudentAccessPort,
+    systemConfigService: options?.systemConfigService,
     studentAssetCheckPort,
     studentArchivePropagationPort: options?.studentArchivePropagationPort,
   });
@@ -607,9 +644,9 @@ export async function buildApp(options?: BuildAppOptions) {
     teacherService: options?.teacherService,
     monitorService: options?.monitorService,
     monitorHandoverWorkflow: options?.monitorHandoverWorkflow,
-    priceTierUsageCheckPort: options?.priceTierUsageCheckPort,
+    priceTierUsageCheckPort,
     staffLifecycleGuardPort,
-    staffRoleInvalidationPort: options?.staffRoleInvalidationPort,
+    staffRoleInvalidationPort,
     accountLookupPort: options?.accountLookupPort,
     m4NotificationPort: notificationCenterService,
   });
@@ -619,11 +656,11 @@ export async function buildApp(options?: BuildAppOptions) {
     classService,
     classStudentService: options?.classStudentService,
     coursewareService: options?.coursewareService,
-    learningProgressService: options?.learningProgressService,
+    learningProgressService,
     classDissolveWorkflow,
     classLifecycleGuardPort,
-    coursewareUsagePort: options?.coursewareUsagePort,
-    learningProgressAuthPort: options?.learningProgressAuthPort,
+    coursewareUsagePort,
+    learningProgressAuthPort,
     systemConfigService: options?.systemConfigService,
   });
 

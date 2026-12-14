@@ -18,6 +18,14 @@ export interface CycleMetadata {
   nextCycleStartDate: string;
 }
 
+export interface NextCyclePriceCutoff {
+  cycleStartDate: string;
+  cycleEndDate: string;
+  nextCycleStartDate: string;
+  /** UTC instant of the current cycle's week-4 Monday 08:30:00 UTC+8. */
+  cutoffAt: Date;
+}
+
 function parseIsoDateToDayIndex(dateStr: string): number | null {
   const match = DATE_PATTERN.exec(dateStr);
   if (!match) {
@@ -151,6 +159,48 @@ export class CycleAnchorCalculator {
    */
   calculate(target: Date | number | string): CycleMetadata {
     return CycleAnchorCalculator.calculateCycle(this.anchorDate, target);
+  }
+
+  /**
+   * Resolves the current cycle's price-schedule cutoff: week-4 Monday 08:30:00 UTC+8,
+   * expressed as the UTC instant `cycleStartDate + 21 days` at `00:30:00Z`.
+   */
+  static getNextCyclePriceCutoff(
+    anchorDate: string,
+    target: Date | number | string
+  ): NextCyclePriceCutoff {
+    const meta = CycleAnchorCalculator.calculateCycle(anchorDate, target);
+    const cycleStartDayIndex = parseIsoDateToDayIndex(meta.cycleStartDate);
+    if (cycleStartDayIndex === null) {
+      throw new ApiError(
+        `Invalid cycle start date '${meta.cycleStartDate}'`,
+        400,
+        'INVALID_CYCLE_ANCHOR_DATE'
+      );
+    }
+
+    const cutoffAt = new Date(
+      (cycleStartDayIndex + 21) * MS_PER_DAY + 30 * 60_000
+    );
+
+    return {
+      cycleStartDate: meta.cycleStartDate,
+      cycleEndDate: meta.cycleEndDate,
+      nextCycleStartDate: meta.nextCycleStartDate,
+      cutoffAt,
+    };
+  }
+
+  /**
+   * Whether a next-cycle price schedule may still be written at `nowMs`.
+   * The window closes at the current cycle's week-4 Monday 08:30:00 UTC+8.
+   */
+  static isNextCyclePriceScheduleOpen(
+    anchorDate: string,
+    nowMs: number
+  ): boolean {
+    const { cutoffAt } = CycleAnchorCalculator.getNextCyclePriceCutoff(anchorDate, nowMs);
+    return nowMs < cutoffAt.getTime();
   }
 
   /**

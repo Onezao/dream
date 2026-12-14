@@ -181,6 +181,23 @@ export class SubstitutionTicketMapper extends BaseMapper<SubstitutionTicketRow> 
     return row ? mapRowToSubstitutionTicketRecord(row) : null;
   }
 
+  async listActiveByClassForUpdate(
+    classId: string,
+    client: PoolClient
+  ): Promise<SubstitutionTicketRecord[]> {
+    const sql = `
+      SELECT st.*
+      FROM ${this.fullTableName} st
+      JOIN dream.timeslots t ON t.id = st.timeslot_id
+      WHERE t.class_id = $1
+        AND st.status IN ('PENDING_ASSIGN', 'ASSIGNED')
+      ORDER BY st.created_at ASC, st.id ASC
+      FOR UPDATE OF st;
+    `;
+    const rows = await this.executeQuery<SubstitutionTicketRow>(sql, [classId], client);
+    return rows.map(mapRowToSubstitutionTicketRecord);
+  }
+
   async findActiveByTimeslotIdForUpdate(
     timeslotId: string,
     client: PoolClient

@@ -24,6 +24,7 @@ import {
   DreamDrawerSelect,
   DreamFilterPills,
   DreamFormInput,
+  DreamImagePreviewModal,
   DreamModal,
   type DreamSelectOption,
 } from '../../components/ui';
@@ -31,6 +32,7 @@ import {
   getMonitorTeachersLoad,
   upsertSlotOverride,
   type CalendarCellColor,
+  type CalendarCellCoursewareDto,
   type CalendarGridCellDto,
   type MonitorTeacherWeeklyLoadItem,
   type SlotOverrideAction,
@@ -239,6 +241,22 @@ const cellClassinQrVisible = ref(false);
 const cellClassinQrUrl = ref('');
 const cellClassinQrLoading = ref(false);
 const cellClassinQrError = ref('');
+
+// Cell multi-courseware note expansion & sample image lightbox state
+const coursewareNoteExpanded = ref<Record<string, boolean>>({});
+const coursewareImagePreview = ref<{
+  visible: boolean;
+  images: string[];
+  initialIndex: number;
+  title: string;
+  subtitle: string;
+}>({
+  visible: false,
+  images: [],
+  initialIndex: 0,
+  title: '',
+  subtitle: '',
+});
 
 const quickBookStudentPicker = createControlledStudentPicker({
   dynamicOptions: studentOptions,
@@ -1044,6 +1062,7 @@ function handleCellClick(cell: CalendarGridCellDto, dayWeekday?: number): void {
   quickBookStudentId.value = studentOptions.value[0]?.value ? String(studentOptions.value[0].value) : '';
   quickBookCount.value = '1';
   modalError.value = '';
+  coursewareNoteExpanded.value = {};
   cellSheetVisible.value = true;
 }
 
@@ -1203,6 +1222,89 @@ async function confirmGridMoveTarget(): Promise<void> {
   } finally {
     gridMoveSubmitting.value = false;
   }
+}
+
+const COURSEWARE_NOTE_PREVIEW_MAX_CHARS = 40;
+
+function resolveCoursewareImageUrl(keyOrUrl: string | null | undefined): string | null {
+  if (!keyOrUrl) return null;
+  if (
+    keyOrUrl.startsWith('http://') ||
+    keyOrUrl.startsWith('https://') ||
+    keyOrUrl.startsWith('data:') ||
+    keyOrUrl.startsWith('/')
+  ) {
+    return keyOrUrl;
+  }
+  return null;
+}
+
+function resolveCoursewarePreviewImages(item: CalendarCellCoursewareDto): string[] {
+  const sampleUrls = (item.sampleImageKeys ?? [])
+    .map((key) => resolveCoursewareImageUrl(key))
+    .filter((url): url is string => Boolean(url));
+  if (sampleUrls.length > 0) return sampleUrls;
+  const coverUrl = resolveCoursewareImageUrl(item.coverKey);
+  return coverUrl ? [coverUrl] : [];
+}
+
+function coursewarePreviewThumbnails(item: CalendarCellCoursewareDto): string[] {
+  return resolveCoursewarePreviewImages(item).slice(0, 3);
+}
+
+function coursewareDisplayTitle(item: CalendarCellCoursewareDto): string {
+  return item.title?.trim() || t('calendar.coursewares.unknownTitle');
+}
+
+function isCoursewareNoteExpandable(note: string): boolean {
+  return (
+    Array.from(note).length > COURSEWARE_NOTE_PREVIEW_MAX_CHARS ||
+    note.includes('\n') ||
+    note.includes('\r')
+  );
+}
+
+function displayCoursewareNote(item: CalendarCellCoursewareDto): string {
+  const note = item.processNote ?? '';
+  if (coursewareNoteExpanded.value[item.coursewareId]) return note;
+  if (!isCoursewareNoteExpandable(note)) return note;
+  const collapsed = Array.from(note)
+    .slice(0, COURSEWARE_NOTE_PREVIEW_MAX_CHARS)
+    .join('')
+    .replace(/[\r\n]+/g, ' ')
+    .trimEnd();
+  return `${collapsed}…`;
+}
+
+const selectedCellCoursewareThumbnails = computed<Record<string, string[]>>(() => {
+  const result: Record<string, string[]> = {};
+  for (const cw of selectedCell.value?.coursewares ?? []) {
+    result[cw.coursewareId] = coursewarePreviewThumbnails(cw);
+  }
+  return result;
+});
+
+function toggleCoursewareNote(coursewareId: string): void {
+  coursewareNoteExpanded.value = {
+    ...coursewareNoteExpanded.value,
+    [coursewareId]: !coursewareNoteExpanded.value[coursewareId],
+  };
+}
+
+function openCoursewareSamplePreview(
+  item: CalendarCellCoursewareDto,
+  initialIndex = 0
+): void {
+  const urls = resolveCoursewarePreviewImages(item);
+  if (urls.length === 0) return;
+  const safeIndex = Math.min(Math.max(0, initialIndex), urls.length - 1);
+  coursewareImagePreview.value = {
+    visible: true,
+    images: urls,
+    initialIndex: safeIndex,
+    title: coursewareDisplayTitle(item),
+    subtitle: item.levelNameEn ?? '',
+  };
 }
 
 async function openCellClassinQrModal(cell: CalendarGridCellDto): Promise<void> {
@@ -3392,6 +3494,7 @@ onMounted(() => {
 
         <div
           v-if="
+            selectedCell.coursewares?.length ||
             selectedCell.coursewareTitle ||
             selectedCell.processNote ||
             (!selectedCell.classId && selectedCell.studentNote) ||
@@ -3400,14 +3503,90 @@ onMounted(() => {
           data-testid="calendar-cell-teaching-details"
           class="space-y-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-[12px] text-slate-700"
         >
-          <div v-if="selectedCell.coursewareTitle" class="flex items-start justify-between gap-2">
-            <span class="shrink-0 font-semibold text-slate-500">{{ t('calendar.coursewareLabel') }}</span>
-            <span class="text-right font-medium text-slate-800">{{ selectedCell.coursewareTitle }}</span>
-          </div>
-          <div v-if="selectedCell.processNote" class="space-y-0.5">
-            <div class="font-semibold text-slate-500">{{ t('m3b.teachingHistoryProcessNote') }}</div>
-            <p class="whitespace-pre-wrap leading-relaxed text-slate-700">{{ selectedCell.processNote }}</p>
-          </div>
+          <template v-if="selectedCell.coursewares?.length">
+            <div class="font-semibold text-slate-500">{{ t('calendar.coursewares.title') }}</div>
+            <div
+              v-for="(cw, cwIdx) in selectedCell.coursewares"
+              :key="cw.coursewareId || cwIdx"
+              data-testid="calendar-cell-courseware-card"
+              class="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2.5"
+            >
+              <div class="flex items-start justify-between gap-2">
+                <span class="min-w-0 font-bold text-slate-900">{{ coursewareDisplayTitle(cw) }}</span>
+                <span
+                  v-if="cw.levelNameEn"
+                  class="shrink-0 rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[12px] font-semibold text-slate-700"
+                >
+                  {{ t('calendar.coursewares.levelLabel') }}: {{ cw.levelNameEn }}
+                </span>
+              </div>
+              <div v-if="cw.processNote" class="space-y-0.5">
+                <div class="font-semibold text-slate-500">{{ t('m3b.teachingHistoryProcessNote') }}</div>
+                <p
+                  class="leading-relaxed text-slate-700"
+                  :class="coursewareNoteExpanded[cw.coursewareId] ? 'whitespace-pre-wrap' : 'line-clamp-2'"
+                >
+                  {{ displayCoursewareNote(cw) }}
+                </p>
+                <button
+                  v-if="isCoursewareNoteExpandable(cw.processNote)"
+                  type="button"
+                  data-testid="calendar-courseware-note-toggle"
+                  class="text-[12px] font-semibold text-indigo-600"
+                  @click="toggleCoursewareNote(cw.coursewareId)"
+                >
+                  {{
+                    coursewareNoteExpanded[cw.coursewareId]
+                      ? t('calendar.coursewares.collapseNote')
+                      : t('calendar.coursewares.expandNote')
+                  }}
+                </button>
+              </div>
+              <div class="space-y-1.5">
+                <template v-if="selectedCellCoursewareThumbnails[cw.coursewareId]?.length">
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <button
+                      v-for="(imgUrl, thumbIdx) in selectedCellCoursewareThumbnails[cw.coursewareId]"
+                      :key="`${imgUrl}-${thumbIdx}`"
+                      type="button"
+                      data-testid="calendar-courseware-sample-thumb"
+                      class="h-12 w-12 shrink-0 cursor-pointer overflow-hidden rounded-lg border border-slate-200 bg-white transition hover:border-indigo-400"
+                      :title="t('common.clickToZoom')"
+                      :aria-label="`${t('common.clickToZoom')} ${coursewareDisplayTitle(cw)} #${thumbIdx + 1}`"
+                      @click="openCoursewareSamplePreview(cw, thumbIdx)"
+                    >
+                      <img
+                        :src="imgUrl"
+                        :alt="`${coursewareDisplayTitle(cw)} #${thumbIdx + 1}`"
+                        class="h-full w-full object-cover"
+                      />
+                    </button>
+                  </div>
+                  <DreamButton
+                    variant="compact-pill"
+                    tone="indigo"
+                    data-testid="calendar-courseware-view-samples"
+                    @click="openCoursewareSamplePreview(cw, 0)"
+                  >
+                    [ {{ t('calendar.coursewares.viewSamples') }} ]
+                  </DreamButton>
+                </template>
+                <p v-else class="text-[12px] font-medium text-slate-600">
+                  {{ t('calendar.coursewares.noSamples') }}
+                </p>
+              </div>
+            </div>
+          </template>
+          <template v-else>
+            <div v-if="selectedCell.coursewareTitle" class="flex items-start justify-between gap-2">
+              <span class="shrink-0 font-semibold text-slate-500">{{ t('calendar.coursewareLabel') }}</span>
+              <span class="text-right font-medium text-slate-800">{{ selectedCell.coursewareTitle }}</span>
+            </div>
+            <div v-if="selectedCell.processNote" class="space-y-0.5">
+              <div class="font-semibold text-slate-500">{{ t('m3b.teachingHistoryProcessNote') }}</div>
+              <p class="whitespace-pre-wrap leading-relaxed text-slate-700">{{ selectedCell.processNote }}</p>
+            </div>
+          </template>
           <div v-if="!selectedCell.classId && selectedCell.studentNote" class="space-y-0.5">
             <div class="font-semibold text-slate-500">{{ t('m3b.teachingHistoryStudentNote') }}</div>
             <p class="whitespace-pre-wrap leading-relaxed text-slate-700">{{ selectedCell.studentNote }}</p>
@@ -3748,6 +3927,15 @@ onMounted(() => {
         </DreamButton>
       </template>
     </DreamModal>
+
+    <!-- Cell Courseware Sample Images Preview Lightbox -->
+    <DreamImagePreviewModal
+      v-model:visible="coursewareImagePreview.visible"
+      :images="coursewareImagePreview.images"
+      :initial-index="coursewareImagePreview.initialIndex"
+      :title="coursewareImagePreview.title"
+      :subtitle="coursewareImagePreview.subtitle"
+    />
 
     <!-- Parent Ad-hoc Booking Drawer (Student Week Grid & M1B Single-Teacher Penetration) -->
     <ParentTempBookingSheet

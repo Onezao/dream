@@ -27,6 +27,7 @@ import { createJobRegistry } from './scheduler.js';
 import { createWorkerApp } from './app.js';
 import { WorkerAuthAccountAdapter } from './adapters/authAccount.adapter.js';
 import { TaskRelayDelaySchedulerAdapter } from './adapters/taskDelayScheduler.adapter.js';
+import { WorkerStaffRoleInvalidationAdapter } from './adapters/staffRoleInvalidation.adapter.js';
 import { remindPendingWeeklyDrafts } from './jobs/weeklyTransferRemind.js';
 
 async function bootstrap(): Promise<void> {
@@ -50,8 +51,13 @@ async function bootstrap(): Promise<void> {
     studentArchivePropagationPort: new StudentArchiveClassCleanupAdapter(),
     studentAssetCheckPort: new StudentAssetCheckAdapter(),
   });
+  const staffRoleInvalidationPort = new WorkerStaffRoleInvalidationAdapter({
+    sink: sseManager,
+    logger: console,
+  });
   const teacherService = new TeacherService({
     staffLifecycleGuardPort: new StaffLifecycleGuardAdapter(),
+    staffRoleInvalidationPort,
   });
   const notificationMapper = new NotificationMapper();
   const authAccountPort = new WorkerAuthAccountAdapter();

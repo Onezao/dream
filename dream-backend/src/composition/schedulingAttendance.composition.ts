@@ -7,9 +7,11 @@ import {
   ClassMapper,
   ClassStudentMapper,
   CourseOrderService,
+  CoursewareLevelMapper,
   CoursewareMapper,
   EntityStateLogMapper,
   LearningProgressMapper,
+  LearningProgressService,
   LeaveAndRescheduleService,
   MonitorProfileMapper,
   NotificationCenterService,
@@ -73,7 +75,9 @@ export interface M3CompositionDeps {
   teacherWeeklyTemplateMapper?: TeacherWeeklyTemplateMapper;
   slotOverrideMapper?: SlotOverrideMapper;
   learningProgressMapper?: LearningProgressMapper;
+  coursewareLevelMapper?: CoursewareLevelMapper;
   coursewareMapper?: CoursewareMapper;
+  learningProgressService?: LearningProgressService;
   teacherSalaryItemMapper?: TeacherSalaryItemMapper;
   teacherSalaryReportMapper?: TeacherSalaryReportMapper;
   entityStateLogMapper?: EntityStateLogMapper;
@@ -153,7 +157,10 @@ export function createM3Services(deps: M3CompositionDeps): {
     db: deps.db,
     studentProfileMapper: deps.studentProfileMapper,
     learningProgressMapper: deps.learningProgressMapper,
+    coursewareLevelMapper: deps.coursewareLevelMapper,
     entityStateLogMapper: deps.entityStateLogMapper,
+    classMapper: deps.classMapper,
+    learningProgressService: deps.learningProgressService,
   });
 
   const orderDeductionPort = new OrderDeductionAdapter({

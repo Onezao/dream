@@ -152,26 +152,53 @@ export class MonitorService {
         );
       }
 
-      const created = await this.monitorProfileMapper.create(
-        {
-          accountId: targetAccountId,
-          status: 'ACTIVE',
-          displayName: input.displayName,
-          phone: input.phone ?? null,
-          wechatQrKey: input.wechatQrKey ?? null,
-          appointedBy: actorAccountId,
-          appointedAt: new Date(this.now()),
-        },
-        client
-      );
+      // Re-appointment reuses the existing RESIGNED row in place. Inserting a new row
+      // would violate the one-profile-per-account constraint (23505) and lose history.
+      const reappointmentSource =
+        existing && existing.status === 'RESIGNED' ? existing : null;
+      const now = new Date(this.now());
+
+      const saved = reappointmentSource
+        ? await this.monitorProfileMapper.update(
+            reappointmentSource.id,
+            {
+              status: 'ACTIVE',
+              displayName: input.displayName,
+              phone: input.phone ?? null,
+              wechatQrKey: input.wechatQrKey ?? null,
+              appointedBy: actorAccountId,
+              appointedAt: now,
+              resignedAt: null,
+              resignedBy: null,
+              handoverFrozenAt: null,
+              handoverExpiresAt: null,
+            },
+            client
+          )
+        : await this.monitorProfileMapper.create(
+            {
+              accountId: targetAccountId,
+              status: 'ACTIVE',
+              displayName: input.displayName,
+              phone: input.phone ?? null,
+              wechatQrKey: input.wechatQrKey ?? null,
+              appointedBy: actorAccountId,
+              appointedAt: now,
+            },
+            client
+          );
+
+      if (!saved) {
+        throw new ApiError('Monitor profile not found', 404, 'MONITOR_NOT_FOUND');
+      }
 
       await this.staffStatusLogMapper.append(
         {
           entityType: 'MONITOR',
-          entityId: created.id,
-          fromStatus: null,
+          entityId: saved.id,
+          fromStatus: reappointmentSource ? 'RESIGNED' : null,
           toStatus: 'ACTIVE',
-          triggerSource: 'MONITOR_APPOINTED',
+          triggerSource: reappointmentSource ? 'MONITOR_REAPPOINTED' : 'MONITOR_APPOINTED',
           actorAccountId,
           traceId: traceId ?? null,
         },
@@ -182,21 +209,28 @@ export class MonitorService {
         {
           actorAccountId,
           module: 'M1B',
-          action: 'MONITOR_APPOINTED',
+          action: reappointmentSource ? 'MONITOR_REAPPOINTED' : 'MONITOR_APPOINTED',
           targetType: 'monitor_profile',
-          targetId: created.id,
-          beforeState: null,
-          afterState: {
-            accountId: created.accountId,
-            displayName: created.displayName,
-            status: created.status,
-          },
+          targetId: saved.id,
+          beforeState: reappointmentSource
+            ? {
+                status: reappointmentSource.status,
+                displayName: reappointmentSource.displayName,
+              }
+            : null,
+          afterState: reappointmentSource
+            ? { status: saved.status, displayName: saved.displayName }
+            : {
+                accountId: saved.accountId,
+                displayName: saved.displayName,
+                status: saved.status,
+              },
           traceId: traceId ?? null,
         },
         client
       );
 
-      return created;
+      return saved;
     });
   }
 
@@ -350,17 +384,26 @@ export class MonitorService {
     reason?: string,
     traceId?: string
   ): Promise<MonitorProfileRecord> {
-    if (!this.staffLifecycleGuardPort.isReady()) {
-      throw new ApiError('Staff lifecycle guard is not ready', 503, 'GUARD_NOT_READY');
-    }
-
     const updated = await this.runTx(async (client) => {
       const existing = await this.monitorProfileMapper.findByIdForUpdate(monitorId, client);
       if (!existing) {
         throw new ApiError('Monitor profile not found', 404, 'MONITOR_NOT_FOUND');
       }
+      // PRD AC-1B-24: an administrator may not resign their own monitor profile.
+      // Runs before the fail-closed guard so the ban holds even while guards are unwired.
+      if (existing.accountId === actorAccountId) {
+        throw new ApiError(
+          'Administrators cannot resign their own monitor profile',
+          409,
+          'MONITOR_SELF_RESIGN_FORBIDDEN'
+        );
+      }
       if (existing.status === 'RESIGNED') {
         throw new ApiError('Monitor is already resigned', 409, 'MONITOR_ALREADY_RESIGNED');
+      }
+
+      if (!this.staffLifecycleGuardPort.isReady()) {
+        throw new ApiError('Staff lifecycle guard is not ready', 503, 'GUARD_NOT_READY');
       }
 
       const hasBlocking = await this.staffLifecycleGuardPort.hasBlockingAssetsForMonitorResign(
@@ -396,7 +439,9 @@ export class MonitorService {
           toStatus: 'RESIGNED',
           triggerSource: 'MONITOR_RESIGNED',
           actorAccountId,
-          reason: reason ?? null,
+          // staff_status_logs.reason is VARCHAR(200); the full reason is retained in
+          // audit_logs.afterState.reason below.
+          reason: reason !== undefined ? reason.slice(0, 200) : null,
           traceId: traceId ?? null,
         },
         client

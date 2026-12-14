@@ -89,9 +89,12 @@ export class WaveAParentHomeFeedAdapter implements ParentHomeFeedPort {
 
     for (const student of targetStudents) {
       const studentProgress = await this.learningProgressService.listTargetProgress(
+        { accountId: params.accountId, role: 'parent' },
         'STUDENT',
         student.id,
-        this.systemConfigService
+        this.systemConfigService,
+        // Trusted internal aggregation: target students are already scoped to this parent account.
+        { trustedInternal: true }
       );
       for (const progress of studentProgress) {
         collected.push({ progress, isGroupReadOnly: false });
@@ -105,9 +108,12 @@ export class WaveAParentHomeFeedAdapter implements ParentHomeFeedPort {
         seenClassIds.add(classId);
 
         const classProgress = await this.learningProgressService.listTargetProgress(
+          { accountId: params.accountId, role: 'parent' },
           'CLASS',
           classId,
-          this.systemConfigService
+          this.systemConfigService,
+          // Trusted internal aggregation: class IDs come from the parent's own active students.
+          { trustedInternal: true }
         );
         for (const progress of classProgress) {
           collected.push({ progress, isGroupReadOnly: true });
@@ -217,9 +223,16 @@ export class WaveATeacherDashboardAdapter implements TeacherDashboardPort {
 
       for (const groupClass of activeClasses) {
         const progressList = await this.learningProgressService.listTargetProgress(
+          {
+            accountId: params.accountId,
+            role: 'teacher',
+            teacherProfileId: params.teacherProfileId,
+          },
           'CLASS',
           groupClass.id,
-          this.systemConfigService
+          this.systemConfigService,
+          // Trusted internal aggregation: classes are already filtered by teacherProfileId.
+          { trustedInternal: true }
         );
         if (progressList.length === 0) {
           continue;

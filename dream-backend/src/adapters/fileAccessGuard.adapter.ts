@@ -175,6 +175,7 @@ export function createDreamFileAccessGuard(
       const paidOrders = await courseOrderMapper.listByFilter({
         parentAccountId: input.actorAccountId,
         status: 'PAID',
+        orderKind: 'ONE_ON_ONE',
         limit: 1,
       });
       if (paidOrders.length > 0) {

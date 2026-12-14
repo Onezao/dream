@@ -8,10 +8,18 @@ import {
 } from '@topeetop/shared-core';
 import { AuditLogMapper } from '../../db/AuditLogMapper.js';
 import { ClassMapper } from '../../db/ClassMapper.js';
+import { ClassStudentMapper } from '../../db/ClassStudentMapper.js';
+import { CoursewareMapper } from '../../db/CoursewareMapper.js';
 import { CoursewareLevelMapper } from '../../db/CoursewareLevelMapper.js';
 import { LearningProgressMapper } from '../../db/LearningProgressMapper.js';
+import { MonitorProfileMapper } from '../../db/MonitorProfileMapper.js';
+import { TeacherProfileMapper } from '../../db/TeacherProfileMapper.js';
+import { TimeslotMapper } from '../../db/TimeslotMapper.js';
 import type {
+  CoursewareLevelRecord,
+  GroupClassCoursewareSummary,
   GroupClassListFilter,
+  GroupClassListItemRecord,
   GroupClassRecord,
 } from '../../types/classCourseware.types.js';
 import { AuditHelper } from '../shared/AuditHelper.js';
@@ -27,10 +35,25 @@ import {
 export interface ClassServiceDeps {
   db?: DatabaseService;
   classMapper?: ClassMapper;
+  classStudentMapper?: ClassStudentMapper;
   learningProgressMapper?: LearningProgressMapper;
   coursewareLevelMapper?: CoursewareLevelMapper;
+  coursewareMapper?: CoursewareMapper;
+  timeslotMapper?: TimeslotMapper;
+  monitorProfileMapper?: MonitorProfileMapper;
+  teacherProfileMapper?: TeacherProfileMapper;
   auditLogMapper?: AuditLogMapper;
   classLifecycleGuardPort?: ClassLifecycleGuardPort;
+}
+
+const PROCESS_NOTE_EXCERPT_MAX_LENGTH = 60;
+
+function buildProcessNoteExcerpt(processNote: string): string {
+  const collapsed = processNote.replace(/\s+/g, ' ').trim();
+  if (collapsed.length <= PROCESS_NOTE_EXCERPT_MAX_LENGTH) {
+    return collapsed;
+  }
+  return `${collapsed.slice(0, PROCESS_NOTE_EXCERPT_MAX_LENGTH - 1)}…`;
 }
 
 /**
@@ -40,18 +63,30 @@ export interface ClassServiceDeps {
 export class ClassService {
   private readonly db?: DatabaseService;
   private readonly classMapper: ClassMapper;
+  private readonly classStudentMapper: ClassStudentMapper;
   private readonly learningProgressMapper: LearningProgressMapper;
   private readonly coursewareLevelMapper: CoursewareLevelMapper;
+  private readonly coursewareMapper: CoursewareMapper;
+  private readonly timeslotMapper: TimeslotMapper;
+  private readonly monitorProfileMapper: MonitorProfileMapper;
+  private readonly teacherProfileMapper: TeacherProfileMapper;
   private readonly auditLogMapper: AuditLogMapper;
   private readonly classLifecycleGuardPort: ClassLifecycleGuardPort;
 
   constructor(deps: ClassServiceDeps = {}) {
     this.db = deps.db;
     this.classMapper = deps.classMapper ?? new ClassMapper(deps.db);
+    this.classStudentMapper = deps.classStudentMapper ?? new ClassStudentMapper(deps.db);
     this.learningProgressMapper =
       deps.learningProgressMapper ?? new LearningProgressMapper(deps.db);
     this.coursewareLevelMapper =
       deps.coursewareLevelMapper ?? new CoursewareLevelMapper(deps.db);
+    this.coursewareMapper = deps.coursewareMapper ?? new CoursewareMapper(deps.db);
+    this.timeslotMapper = deps.timeslotMapper ?? new TimeslotMapper(deps.db);
+    this.monitorProfileMapper =
+      deps.monitorProfileMapper ?? new MonitorProfileMapper(deps.db);
+    this.teacherProfileMapper =
+      deps.teacherProfileMapper ?? new TeacherProfileMapper(deps.db);
     this.auditLogMapper = deps.auditLogMapper ?? new AuditLogMapper(deps.db);
     this.classLifecycleGuardPort =
       deps.classLifecycleGuardPort ?? new FailClosedClassLifecycleGuardStub();
@@ -62,6 +97,44 @@ export class ClassService {
       return this.db.executeTx(fn);
     }
     return defaultExecuteTx(fn);
+  }
+
+  /**
+   * A selected teacher must exist, be ACTIVE, and have no scheduled resignation date.
+   */
+  private async assertTeacherAssignable(
+    teacherProfileId: string | null | undefined,
+    client: PoolClient
+  ): Promise<void> {
+    if (teacherProfileId === undefined || teacherProfileId === null) {
+      return;
+    }
+
+    const teacher = await this.teacherProfileMapper.findById(teacherProfileId, client);
+    if (!teacher || teacher.status !== 'ACTIVE' || teacher.resignationDate !== null) {
+      throw new ApiError(
+        'Selected teacher must exist, be ACTIVE, and have no resignation date',
+        409,
+        'CLASS_TEACHER_NOT_ACTIVE'
+      );
+    }
+  }
+
+  /**
+   * The owning monitor profile must exist and be ACTIVE at class creation time.
+   */
+  private async assertMonitorActive(
+    monitorProfileId: string,
+    client: PoolClient
+  ): Promise<void> {
+    const monitor = await this.monitorProfileMapper.findById(monitorProfileId, client);
+    if (!monitor || monitor.status !== 'ACTIVE') {
+      throw new ApiError(
+        'Selected monitor must exist and be ACTIVE',
+        409,
+        'CLASS_MONITOR_NOT_ACTIVE'
+      );
+    }
   }
 
   /**
@@ -94,6 +167,28 @@ export class ClassService {
         );
       }
 
+      await this.assertMonitorActive(data.monitorProfileId, client);
+      await this.assertTeacherAssignable(data.teacherProfileId, client);
+
+      if (data.carryOverLearningProgress) {
+        const { sourceClassId } = data.carryOverLearningProgress;
+        const sourceClass = await this.classMapper.findById(sourceClassId, client);
+        if (!sourceClass) {
+          throw new ApiError('Source class not found', 404, 'CLASS_NOT_FOUND');
+        }
+        if (
+          sourceClass.status !== 'DISSOLVED_EARLY' ||
+          sourceClass.monitorProfileId !== data.monitorProfileId
+        ) {
+          throw new ApiError(
+            'Carry-over source class must be a dissolved class owned by this monitor',
+            409,
+            'CLASS_CARRYOVER_SOURCE_INVALID',
+            { sourceClassId }
+          );
+        }
+      }
+
       const created = await this.classMapper.create(
         {
           name: data.name,
@@ -110,10 +205,6 @@ export class ClassService {
       let carriedCount = 0;
       if (data.carryOverLearningProgress) {
         const { sourceClassId, progressIds } = data.carryOverLearningProgress;
-        const sourceClass = await this.classMapper.findById(sourceClassId, client);
-        if (!sourceClass) {
-          throw new ApiError('Source class not found', 404, 'CLASS_NOT_FOUND');
-        }
 
         const sourceBindings = await this.learningProgressMapper.listActiveByTarget(
           'CLASS',
@@ -146,14 +237,14 @@ export class ClassService {
               targetId: created.id,
               coursewareId: binding.coursewareId,
               currentLevelId: binding.currentLevelId,
-              processNote: binding.processNote,
               sortOrder: binding.sortOrder,
-              lastUpdatedByAccountId: binding.lastUpdatedByAccountId,
-              lastUpdatedByRole: binding.lastUpdatedByRole,
-              lastUpdatedAt: binding.lastUpdatedAt,
-              lastTeacherUpdatedAt: binding.lastTeacherUpdatedAt,
-              primaryTeacherProfileId: binding.primaryTeacherProfileId,
-              teacherUpdateStats: binding.teacherUpdateStats,
+              processNote: '',
+              lastUpdatedByAccountId: null,
+              lastUpdatedByRole: null,
+              lastUpdatedAt: null,
+              lastTeacherUpdatedAt: null,
+              primaryTeacherProfileId: null,
+              teacherUpdateStats: {},
             },
             client
           );
@@ -212,6 +303,74 @@ export class ClassService {
         throw new ApiError('Only ACTIVE classes can be updated', 409, 'CLASS_NOT_ACTIVE');
       }
 
+      // Phase 2 (first order placed, never scheduled) locks capacity and price.
+      // Phase 3 (first lesson scheduled) additionally locks the assigned teacher.
+      // Only actual value changes are rejected; echoing the persisted value is a no-op.
+      const scheduleLocked = existing.firstScheduledAt !== null;
+      const orderLocked = existing.hasEverOrdered || scheduleLocked;
+
+      if (orderLocked) {
+        if (
+          data.maxStudents !== undefined &&
+          data.maxStudents !== existing.maxStudents
+        ) {
+          throw new ApiError(
+            'Max students is locked after the first order',
+            409,
+            'CLASS_FIELD_LOCKED_AFTER_ORDER'
+          );
+        }
+        if (
+          data.feePointsPerLesson !== undefined &&
+          data.feePointsPerLesson !== existing.feePointsPerLesson
+        ) {
+          throw new ApiError(
+            'Fee points per lesson is locked after the first order',
+            409,
+            'CLASS_FIELD_LOCKED_AFTER_ORDER'
+          );
+        }
+      }
+
+      if (
+        scheduleLocked &&
+        data.teacherProfileId !== undefined &&
+        data.teacherProfileId !== existing.teacherProfileId
+      ) {
+        throw new ApiError(
+          'Teacher is locked after the first scheduled lesson',
+          409,
+          'CLASS_FIELD_LOCKED_AFTER_SCHEDULE'
+        );
+      }
+
+      // Eligibility applies only when the caller actually selects or changes the
+      // teacher. Resubmitting the persisted teacher must not block unrelated edits
+      // (e.g. rename or auto-renewal pause) while that teacher is resigning.
+      const teacherChanged =
+        data.teacherProfileId !== undefined &&
+        data.teacherProfileId !== existing.teacherProfileId;
+      if (teacherChanged) {
+        await this.assertTeacherAssignable(data.teacherProfileId, client);
+      }
+
+      if (
+        data.maxStudents !== undefined &&
+        data.maxStudents !== existing.maxStudents
+      ) {
+        const activeMemberCount = await this.classStudentMapper.countActiveByClassId(
+          classId,
+          client
+        );
+        if (data.maxStudents < activeMemberCount) {
+          throw new ApiError(
+            'Max students cannot be below the current active member count',
+            409,
+            'CLASS_MAX_STUDENTS_BELOW_ACTIVE_COUNT'
+          );
+        }
+      }
+
       if (data.shortName !== undefined) {
         const shortNameTaken = await this.classMapper.existsShortNameCaseInsensitive(
           data.shortName,
@@ -256,10 +415,84 @@ export class ClassService {
   }
 
   /**
-   * Lists group classes matching optional filter criteria.
+   * Lists group classes matching optional filter criteria, enriched with active student
+   * counts, remaining lesson counts, and active courseware summaries.
    */
-  async listClasses(filter: GroupClassListFilter = {}): Promise<GroupClassRecord[]> {
-    return this.classMapper.listByFilter(filter);
+  async listClasses(
+    filter: GroupClassListFilter = {}
+  ): Promise<GroupClassListItemRecord[]> {
+    const records = await this.classMapper.listByFilter(filter);
+    if (records.length === 0) {
+      return [];
+    }
+
+    const classIds = records.map((record) => record.id);
+    const [activeStudentCounts, progressRows, lessonSummaries, coursewares] =
+      await Promise.all([
+        this.classStudentMapper.countActiveByClassIds(classIds),
+        this.learningProgressMapper.listActiveByTargets('CLASS', classIds),
+        this.timeslotMapper.countLessonSummaryByClasses(classIds),
+        this.coursewareMapper.listAll(null),
+      ]);
+
+    const coursewareNames = new Map<string, { nameZh: string; nameEn: string }>();
+    for (const courseware of coursewares) {
+      coursewareNames.set(courseware.id, {
+        nameZh: courseware.nameZh,
+        nameEn: courseware.nameEn,
+      });
+    }
+
+    const uniqueLevelIds = Array.from(
+      new Set(
+        progressRows
+          .map((progress) => progress.currentLevelId)
+          .filter((levelId): levelId is string => Boolean(levelId))
+      )
+    );
+    const levels: Map<string, CoursewareLevelRecord> =
+      uniqueLevelIds.length > 0
+        ? await this.coursewareLevelMapper.findByIds(uniqueLevelIds)
+        : new Map<string, CoursewareLevelRecord>();
+
+    const progressByClass = new Map<string, typeof progressRows>();
+    for (const progress of progressRows) {
+      const list = progressByClass.get(progress.targetId) ?? [];
+      list.push(progress);
+      progressByClass.set(progress.targetId, list);
+    }
+
+    return records.map((record) => {
+      const lessonSummary = lessonSummaries.get(record.id);
+      const unscheduledCount = lessonSummary?.unscheduledCount ?? 0;
+      const scheduledCount = lessonSummary?.scheduledCount ?? 0;
+
+      const activeCoursewares: GroupClassCoursewareSummary[] = (
+        progressByClass.get(record.id) ?? []
+      ).map((progress) => {
+        const courseware = coursewareNames.get(progress.coursewareId);
+        const level = progress.currentLevelId
+          ? levels.get(progress.currentLevelId)
+          : undefined;
+        return {
+          coursewareId: progress.coursewareId,
+          nameZh: courseware?.nameZh ?? '',
+          nameEn: courseware?.nameEn ?? '',
+          currentLevelId: progress.currentLevelId ?? null,
+          levelNameEn: level?.nameEn ?? null,
+          processNoteExcerpt: buildProcessNoteExcerpt(progress.processNote),
+        };
+      });
+
+      return {
+        ...record,
+        activeStudentCount: activeStudentCounts.get(record.id) ?? 0,
+        unscheduledCount,
+        scheduledCount,
+        remainingLessonCount: unscheduledCount + scheduledCount,
+        activeCoursewares,
+      };
+    });
   }
 
   /**
@@ -295,12 +528,18 @@ export class ClassService {
         throw new ApiError('Only ACTIVE classes can be archived', 409, 'CLASS_NOT_ACTIVE');
       }
 
-      await this.classLifecycleGuardPort.assertCanArchiveOrDissolve(classId, client);
+      await this.classLifecycleGuardPort.assertCanArchive(classId, client);
 
       const archived = await this.classMapper.markArchived(classId, client);
       if (!archived) {
         throw new ApiError('Failed to archive class', 409, 'CLASS_NOT_ACTIVE');
       }
+
+      const archivedMembers = await this.classStudentMapper.archiveActiveMembersByClass(
+        classId,
+        actorAccountId,
+        client
+      );
 
       await this.auditLogMapper.append(
         {
@@ -310,7 +549,12 @@ export class ClassService {
           targetType: 'CLASS',
           targetId: classId,
           beforeState: { status: existing.status },
-          afterState: { status: archived.status, archivedAt: archived.archivedAt },
+          afterState: {
+            status: archived.status,
+            archivedAt: archived.archivedAt,
+            archivedMemberCount: archivedMembers.length,
+            autoRenewalPaused: archived.autoRenewalPaused,
+          },
           traceId: traceId ?? null,
         },
         client

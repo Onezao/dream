@@ -580,7 +580,7 @@ export class TeacherHistoryService {
       ) {
         const members = await this.classStudentMapper.listByClassId(
           ts.classId,
-          ['ACTIVE'],
+          ['ACTIVE', 'REMOVED', 'CLASS_ARCHIVED_READONLY'],
           client
         );
         if (members.length > 0) {
@@ -614,6 +614,8 @@ export class TeacherHistoryService {
             studentNote: input.studentNote,
             processNote: input.processNote,
             coursewareLevelId: input.coursewareLevelId,
+            progressId: input.progressId,
+            confirmMatchedWords: input.confirmMatchedWords,
             actor,
           },
           client

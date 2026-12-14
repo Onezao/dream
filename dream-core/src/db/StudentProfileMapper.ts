@@ -6,6 +6,7 @@ import { BaseMapper } from './BaseMapper.js';
 import {
   StudentProfileRow,
   StudentProfileRecord,
+  StudentMonitorAssociationRecord,
   StudentArchiveReasonType,
   PreferredScheduleSlot,
   CreateStudentProfileDbInput,
@@ -21,10 +22,28 @@ export interface StudentProfileMinimal {
   avatarKey: string | null;
 }
 
+export type AdminTrialSegment = 'inTrial' | 'pendingClaim' | 'converted' | 'archived';
+
+export interface AdminTrialSegmentEntry {
+  segment: AdminTrialSegment;
+  record: StudentProfileRecord;
+}
+
+interface AdminTrialSegmentRow extends StudentProfileRow {
+  segment: AdminTrialSegment;
+}
+
 interface StudentProfileMinimalRow extends QueryResultRow {
   id: string;
   nickname: string;
   avatar_key: string | null;
+}
+
+interface StudentMonitorAssociationRow extends QueryResultRow {
+  student_profile_id: string;
+  monitor_profile_id: string;
+  display_name: string;
+  relation: StudentMonitorAssociationRecord['relation'];
 }
 
 export interface OrderStudentCandidateRow extends QueryResultRow {
@@ -483,6 +502,253 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
   }
 
   /**
+   * Batch-loads the monitor associations for a set of non-deleted student profiles in a
+   * single UNION ALL snapshot. Relation sources (one row per monitor/student/relation):
+   * - TRIAL_OWNER: UNBOUND profile's trial_owner_monitor_id.
+   * - TEACHER: ACTIVE profile's non-CANCELLED 1v1 timeslot whose current/original teacher belongs
+   *   to the monitor, within the dynamic-access recency window (lesson within the last 90 days OR
+   *   still SCHEDULED/UNSCHEDULED); mirrors buildMonitorDynamicAccessPredicate().
+   * - HOLDER: ACTIVE profile's UNSCHEDULED/SCHEDULED 1v1 timeslot held by the monitor's account.
+   * - OWN_CHILD: ACTIVE profile whose parent account is the monitor's account.
+   * Deleted/resigned monitor profiles are excluded. Returns [] for an empty id list
+   * without issuing a query.
+   */
+  async listMonitorAssociationsByStudentIds(
+    studentIds: string[],
+    client?: PoolClient
+  ): Promise<StudentMonitorAssociationRecord[]> {
+    if (studentIds.length === 0) {
+      return [];
+    }
+
+    const sql = `
+      SELECT DISTINCT
+        assoc.student_profile_id,
+        assoc.monitor_profile_id,
+        assoc.display_name,
+        assoc.relation
+      FROM (
+        SELECT
+          sp.id AS student_profile_id,
+          mp.id AS monitor_profile_id,
+          mp.display_name AS display_name,
+          'TRIAL_OWNER'::text AS relation
+        FROM ${this.fullTableName} sp
+        JOIN dream.monitor_profiles mp ON mp.id = sp.trial_owner_monitor_id
+        WHERE sp.id = ANY($1::text[])
+          AND sp.deleted_at IS NULL
+          AND sp.status = 'UNBOUND'
+          AND mp.deleted_at IS NULL
+          AND mp.status <> 'RESIGNED'
+
+        UNION ALL
+
+        SELECT
+          sp.id,
+          mp.id,
+          mp.display_name,
+          'TEACHER'::text
+        FROM ${this.fullTableName} sp
+        JOIN dream.timeslots ts
+          ON (ts.student_profile_id = sp.id OR ts.actual_student_profile_id = sp.id)
+        JOIN dream.teacher_profiles tp
+          ON (tp.id = ts.current_teacher_id OR tp.id = ts.original_teacher_id)
+        JOIN dream.monitor_profiles mp ON mp.id = tp.monitor_profile_id
+        WHERE sp.id = ANY($1::text[])
+          AND sp.deleted_at IS NULL
+          AND sp.status = 'ACTIVE'
+          AND ts.slot_kind = 'ONE_ON_ONE'
+          AND ts.status <> 'CANCELLED'
+          AND tp.deleted_at IS NULL
+          AND (
+            ts.lesson_date >= CURRENT_DATE - INTERVAL '90 days'
+            OR ts.status IN ('SCHEDULED', 'UNSCHEDULED')
+          )
+          AND mp.deleted_at IS NULL
+          AND mp.status <> 'RESIGNED'
+
+        UNION ALL
+
+        SELECT
+          sp.id,
+          mp.id,
+          mp.display_name,
+          'HOLDER'::text
+        FROM ${this.fullTableName} sp
+        JOIN dream.timeslots ts
+          ON (ts.student_profile_id = sp.id OR ts.actual_student_profile_id = sp.id)
+        JOIN dream.monitor_profiles mp ON mp.account_id = ts.holder_account_id
+        WHERE sp.id = ANY($1::text[])
+          AND sp.deleted_at IS NULL
+          AND sp.status = 'ACTIVE'
+          AND ts.slot_kind = 'ONE_ON_ONE'
+          AND ts.status IN ('UNSCHEDULED', 'SCHEDULED')
+          AND mp.deleted_at IS NULL
+          AND mp.status <> 'RESIGNED'
+
+        UNION ALL
+
+        SELECT
+          sp.id,
+          mp.id,
+          mp.display_name,
+          'OWN_CHILD'::text
+        FROM ${this.fullTableName} sp
+        JOIN dream.monitor_profiles mp ON mp.account_id = sp.account_id
+        WHERE sp.id = ANY($1::text[])
+          AND sp.deleted_at IS NULL
+          AND sp.status = 'ACTIVE'
+          AND mp.deleted_at IS NULL
+          AND mp.status <> 'RESIGNED'
+      ) assoc
+      ORDER BY assoc.student_profile_id, assoc.relation, assoc.monitor_profile_id;
+    `;
+
+    const rows = await this.executeQuery<StudentMonitorAssociationRow>(
+      sql,
+      [studentIds],
+      client
+    );
+    return rows.map((row) => ({
+      studentProfileId: row.student_profile_id,
+      monitorProfileId: row.monitor_profile_id,
+      displayName: row.display_name,
+      relation: row.relation,
+    }));
+  }
+
+  /**
+   * Lists non-deleted students linked to a teacher, de-duplicated across both link paths:
+   * 1) any non-CANCELLED 1v1 lesson where the teacher is the original or current teacher;
+   * 2) ACTIVE membership in an ACTIVE, non-deleted group class taught by the teacher.
+   * Ordered by most recently updated profile.
+   */
+  async listByTeacher(
+    teacherProfileId: string,
+    client?: PoolClient
+  ): Promise<StudentProfileRecord[]> {
+    const sql = `
+      SELECT DISTINCT sp.*
+      FROM ${this.fullTableName} sp
+      WHERE sp.deleted_at IS NULL
+        AND (
+          EXISTS (
+            SELECT 1
+            FROM dream.timeslots ts
+            WHERE ts.slot_kind = 'ONE_ON_ONE'
+              AND ts.status <> 'CANCELLED'
+              AND (ts.original_teacher_id = $1 OR ts.current_teacher_id = $1)
+              AND (ts.student_profile_id = sp.id OR ts.actual_student_profile_id = sp.id)
+          )
+          OR EXISTS (
+            SELECT 1
+            FROM dream.class_students cs
+            JOIN dream.classes c ON c.id = cs.class_id
+            WHERE cs.student_profile_id = sp.id
+              AND cs.status = 'ACTIVE'
+              AND c.status = 'ACTIVE'
+              AND c.deleted_at IS NULL
+              AND c.teacher_profile_id = $1
+          )
+        )
+      ORDER BY sp.updated_at DESC, sp.id ASC;
+    `;
+
+    const rows = await this.executeQuery<StudentProfileRow>(sql, [teacherProfileId], client);
+    return rows.map(mapRowToStudentProfileRecord);
+  }
+
+  /**
+   * Resolves all four admin trial segments in a single statement/snapshot with a `segment`
+   * discriminator. The segment predicates are pairwise disjoint by status:
+   * - UNBOUND is split into EXISTS / NOT EXISTS uncompleted timeslots (inTrial / pendingClaim);
+   * - ACTIVE (claimed in the last 30 days) and ARCHIVED (TRIAL_EXPIRED only) are distinct statuses.
+   * Therefore no student can be returned in two segments, even if another transaction claims a
+   * profile or mutates a timeslot mid-request.
+   */
+  async listAdminTrialSegments(
+    client?: PoolClient
+  ): Promise<AdminTrialSegmentEntry[]> {
+    const sql = `
+      SELECT sp.*, 'inTrial'::text AS segment
+      FROM ${this.fullTableName} sp
+      WHERE sp.status = 'UNBOUND'
+        AND sp.deleted_at IS NULL
+        AND EXISTS (
+          SELECT 1
+          FROM dream.timeslots ts
+          WHERE (ts.student_profile_id = sp.id OR ts.actual_student_profile_id = sp.id)
+            AND ts.status IN ('UNSCHEDULED', 'SCHEDULED')
+        )
+
+      UNION ALL
+
+      SELECT sp.*, 'pendingClaim'::text AS segment
+      FROM ${this.fullTableName} sp
+      WHERE sp.status = 'UNBOUND'
+        AND sp.deleted_at IS NULL
+        AND NOT EXISTS (
+          SELECT 1
+          FROM dream.timeslots ts
+          WHERE (ts.student_profile_id = sp.id OR ts.actual_student_profile_id = sp.id)
+            AND ts.status IN ('UNSCHEDULED', 'SCHEDULED')
+        )
+
+      UNION ALL
+
+      SELECT sp.*, 'converted'::text AS segment
+      FROM ${this.fullTableName} sp
+      WHERE sp.status = 'ACTIVE'
+        AND sp.claimed_at IS NOT NULL
+        AND sp.claimed_at >= NOW() - INTERVAL '30 days'
+        AND sp.deleted_at IS NULL
+
+      UNION ALL
+
+      SELECT sp.*, 'archived'::text AS segment
+      FROM ${this.fullTableName} sp
+      WHERE sp.status = 'ARCHIVED'
+        AND sp.archive_reason_type = 'TRIAL_EXPIRED'
+        AND sp.deleted_at IS NULL
+
+      ORDER BY created_at DESC, id DESC;
+    `;
+
+    const rows = await this.executeQuery<AdminTrialSegmentRow>(sql, [], client);
+    return rows.map((row) => ({
+      segment: row.segment,
+      record: mapRowToStudentProfileRecord(row),
+    }));
+  }
+
+  /**
+   * Stamps the trial settlement timestamp for the given UNBOUND trial students.
+   * Uses GREATEST so the marker is monotonic and never moves backwards.
+   * Official (ACTIVE) and archived profiles are never touched.
+   */
+  async touchLastTrialTsSettledAt(
+    studentProfileIds: string[],
+    settledAt: Date,
+    client?: PoolClient
+  ): Promise<number> {
+    if (studentProfileIds.length === 0) {
+      return 0;
+    }
+
+    const sql = `
+      UPDATE ${this.fullTableName}
+      SET last_trial_ts_settled_at = GREATEST(COALESCE(last_trial_ts_settled_at, $2), $2)
+      WHERE id = ANY($1::text[])
+        AND status = 'UNBOUND'
+        AND deleted_at IS NULL
+      RETURNING id;
+    `;
+
+    const rows = await this.executeQuery<QueryResultRow>(sql, [studentProfileIds, settledAt], client);
+    return rows.length;
+  }
+
+  /**
    * Lists all non-deleted student profiles ordered by creation timestamp descending.
    */
   async listAllNonDeleted(client?: PoolClient): Promise<StudentProfileRecord[]> {
@@ -856,6 +1122,43 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
         contactPhoneLast4,
       };
     });
+  }
+
+  /**
+   * Searches ACTIVE, non-deleted formal student profiles by canonical nickname prefix
+   * (>= 3 chars, limit clamped to 1..10). Projects only id, nickname, and age (zero PII).
+   */
+  async searchClassBindingCandidatesByNickname(
+    prefix: string,
+    limit: number = 10,
+    client?: PoolClient
+  ): Promise<Array<{ id: string; nickname: string; age: number }>> {
+    const trimmed = prefix.trim();
+    if (trimmed.length < 3) {
+      return [];
+    }
+
+    const escaped = trimmed.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_');
+    const safeLimit = Math.min(Math.max(1, Math.trunc(limit)), 10);
+
+    const sql = `
+      SELECT id, nickname, age
+      FROM ${this.fullTableName}
+      WHERE deleted_at IS NULL
+        AND status = 'ACTIVE'
+        AND LOWER(nickname) LIKE LOWER($1) || '%' ESCAPE '\\'
+      ORDER BY LOWER(nickname) ASC, id ASC
+      LIMIT $2;
+    `;
+
+    const rows = await this.executeQuery<
+      QueryResultRow & { id: string; nickname: string; age: number }
+    >(sql, [escaped, safeLimit], client);
+    return rows.map((row) => ({
+      id: row.id,
+      nickname: row.nickname,
+      age: Number(row.age),
+    }));
   }
 
   /**

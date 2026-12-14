@@ -76,8 +76,18 @@
           size="md"
         />
 
+        <DreamDrawerSelect
+          v-if="role === 'admin'"
+          v-model="selectedMonitorFilter"
+          :options="monitorFilterOptions"
+          variant="pill"
+          :placeholder="t('students.monitorFilterAll')"
+          :title="t('students.monitorFilterLabel')"
+          data-testid="admin-monitor-filter"
+        />
+
         <DreamFilterPills
-          v-else-if="role === 'monitor'"
+          v-if="role === 'monitor'"
           v-model="activeMonitorTab"
           :options="monitorRelationTabs"
           size="md"
@@ -106,7 +116,15 @@
           <p v-if="role === 'parent'" class="mt-1 text-[12px] font-medium text-slate-600">
             {{ t('students.emptyParentDesc') }}
           </p>
-          <div v-else-if="searchQuery || activeAdminTab !== 'all' || activeMonitorTab !== 'all'" class="mt-3">
+          <div
+            v-else-if="
+              searchQuery ||
+              activeAdminTab !== 'all' ||
+              activeMonitorTab !== 'all' ||
+              selectedMonitorFilter !== 'all'
+            "
+            class="mt-3"
+          >
             <DreamButton variant="secondary" @click="resetStaffFilters">
               {{ t('students.resetFilter') }}
             </DreamButton>
@@ -213,7 +231,37 @@
                 >
                   {{ t('students.schedulePrefs') }}: {{ student.preferredScheduleSlots.length }}
                 </p>
+
+                <p
+                  v-if="role === 'teacher' && teacherCycleText(student)"
+                  data-testid="card-teacher-cycle"
+                  class="truncate text-[12px] font-semibold text-indigo-700"
+                >
+                  {{ teacherCycleText(student) }}
+                </p>
               </div>
+            </div>
+
+            <!-- Admin: associated monitor tags (deduped, first 2 + overflow) -->
+            <div
+              v-if="role === 'admin' && getMonitorTagView(student).visible.length > 0"
+              class="flex flex-wrap items-center gap-1.5"
+            >
+              <span
+                v-for="(tag, tagIndex) in getMonitorTagView(student).visible"
+                :key="`${tag}-${tagIndex}`"
+                data-testid="card-monitor-tag"
+                class="rounded-full border border-indigo-200 bg-indigo-50/60 px-2 py-0.5 text-[11px] font-bold text-indigo-700"
+              >
+                {{ tag }}
+              </span>
+              <span
+                v-if="getMonitorTagView(student).overflow > 0"
+                data-testid="card-monitor-tag-overflow"
+                class="rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-bold text-slate-600"
+              >
+                +{{ getMonitorTagView(student).overflow }}
+              </span>
             </div>
 
             <!-- Compact Student Note Preview -->
@@ -291,6 +339,16 @@
                   v-if="role === 'parent'"
                   variant="compact-pill"
                   tone="rose"
+                  @click="openConfirmAction('delete', student)"
+                >
+                  {{ t('common.delete') }}
+                </DreamButton>
+
+                <DreamButton
+                  v-if="canDeleteStudent(student)"
+                  variant="compact-pill"
+                  tone="rose"
+                  data-testid="card-staff-delete-btn"
                   @click="openConfirmAction('delete', student)"
                 >
                   {{ t('common.delete') }}
@@ -464,7 +522,6 @@
           <!-- Pet Name (realName) -->
           <DreamFormInput
             v-model="officialForm.realName"
-            required
             :maxlength="32"
             :label="t('students.fields.realName')"
             :error="officialFieldErrors.realName"
@@ -1062,6 +1119,27 @@
         {{ confirmModalDesc }}
       </p>
 
+      <div
+        v-if="archiveBlockedDetails"
+        data-testid="archive-blocked-details"
+        class="mt-3 space-y-2 rounded-xl border border-amber-200 bg-amber-50/70 p-3"
+      >
+        <p class="text-[13px] font-bold text-amber-900">
+          {{ t('students.archiveBlocked.title') }}
+        </p>
+        <div
+          v-for="itemKey in ARCHIVE_BLOCKED_ITEM_KEYS"
+          :key="itemKey"
+          class="flex items-center justify-between gap-3 text-[12px] font-medium text-amber-900"
+        >
+          <span>{{ t(`students.archiveBlocked.items.${itemKey}`) }}</span>
+          <span class="font-mono font-bold">{{ archiveBlockedDetails[itemKey] }}</span>
+        </div>
+        <p class="pt-1 text-[12px] font-medium leading-relaxed text-amber-800">
+          {{ t('students.archiveBlocked.hint') }}
+        </p>
+      </div>
+
       <template #footer>
         <DreamButton variant="secondary" @click="confirmModalVisible = false">
           {{ t('common.cancel') }}
@@ -1104,14 +1182,19 @@ import {
   DreamBottomSheet,
   DreamButton,
   DreamCard,
+  DreamDrawerSelect,
   DreamFilterPills,
   DreamFormInput,
   DreamImagePreviewModal,
   DreamModal,
 } from '../../components/ui';
 import { getPrivateReadUrl } from '../../api/file';
-import { uploadProportionalWebpAsset } from '../../api/staff';
-import { parseApiFormError } from '../../utils/apiError';
+import {
+  listAdminMonitors,
+  uploadProportionalWebpAsset,
+  type MonitorProfileDto,
+} from '../../api/staff';
+import { extractApiErrorCode, parseApiFormError } from '../../utils/apiError';
 import {
   copyTextToClipboard,
   fetchStudentClassinQrReadUrl,
@@ -1129,6 +1212,7 @@ import {
   createMonitorTrialStudent,
   createParentStudent,
   deleteParentStudent,
+  deleteStaffStudent,
   getStudentRoleVisibility,
   listAdminStudents,
   listAdminTrialSegments,
@@ -1155,6 +1239,7 @@ import {
   type StudentGender,
   type StudentProfileStatus,
   type StudentRole,
+  type TeacherStudentDto,
   type UpdateStaffStudentPayload,
 } from '../../api/students';
 
@@ -1204,6 +1289,8 @@ const adminSegments = ref<AdminTrialSegmentsDto>({
 });
 const activeAdminTab = ref<AdminTabKey>('all');
 const activeMonitorTab = ref<MonitorTabKey>('all');
+const adminMonitors = ref<MonitorProfileDto[]>([]);
+const selectedMonitorFilter = ref<string>('all');
 const searchQuery = ref('');
 const selectedChildId = ref<string>('all');
 const avatarUrlMap = reactive<Record<string, string>>({});
@@ -1311,6 +1398,24 @@ const executingConfirm = ref(false);
 const confirmModalError = ref('');
 const confirmTarget = ref<{ action: ConfirmActionType; student: RoleScopedStudentDto } | null>(null);
 
+interface ArchiveBlockedDetails {
+  unscheduledLessons: number;
+  scheduledLessons: number;
+  renewalHolds: number;
+  activeOrders: number;
+  unsettledSettlements: number;
+}
+
+const ARCHIVE_BLOCKED_ITEM_KEYS = [
+  'unscheduledLessons',
+  'scheduledLessons',
+  'renewalHolds',
+  'activeOrders',
+  'unsettledSettlements',
+] as const;
+
+const archiveBlockedDetails = ref<ArchiveBlockedDetails | null>(null);
+
 let nicknameDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
 const previewCanonicalNickname = computed(() => {
@@ -1383,10 +1488,76 @@ const canStaffEditIdentity = computed(
   () => role.value === 'admin' || (role.value === 'monitor' && staffEditTargetStatus.value === 'UNBOUND')
 );
 
+const monitorFilterOptions = computed(() => [
+  { value: 'all', label: t('students.monitorFilterAll') },
+  ...adminMonitors.value
+    .filter((monitor) => monitor.status !== 'RESIGNED')
+    .map((monitor) => ({ value: monitor.id, label: monitor.displayName })),
+]);
+
+function isTeacherCycleStudent(
+  student: RoleScopedStudentDto
+): student is TeacherStudentDto & { completedCount: number; totalCount: number } {
+  return (
+    'completedCount' in student &&
+    typeof (student as { completedCount?: unknown }).completedCount === 'number' &&
+    'totalCount' in student &&
+    typeof (student as { totalCount?: unknown }).totalCount === 'number'
+  );
+}
+
+function teacherCycleText(student: RoleScopedStudentDto): string {
+  if (!isTeacherCycleStudent(student)) return '';
+  if (student.totalCount === 0) return t('students.teacherCycleEmpty');
+  return t('students.teacherCycleProgress', {
+    completed: student.completedCount,
+    total: student.totalCount,
+  });
+}
+
+function getMonitorTagView(student: RoleScopedStudentDto): { visible: string[]; overflow: number } {
+  if (role.value !== 'admin' || !('monitorAssociations' in student)) {
+    return { visible: [], overflow: 0 };
+  }
+  const associations = student.monitorAssociations ?? [];
+  const seen = new Set<string>();
+  const names: string[] = [];
+  for (const association of associations) {
+    if (!association?.monitorProfileId || seen.has(association.monitorProfileId)) continue;
+    const displayName = association.displayName.trim();
+    if (!displayName) continue;
+    seen.add(association.monitorProfileId);
+    names.push(displayName);
+  }
+  return {
+    visible: names.slice(0, 2),
+    overflow: Math.max(0, names.length - 2),
+  };
+}
+
+function canDeleteStudent(student: RoleScopedStudentDto): boolean {
+  if (role.value === 'monitor') return student.status === 'UNBOUND';
+  if (role.value === 'admin') return student.status !== 'ARCHIVED';
+  return false;
+}
+
+function compareStudentEnglishName(a: RoleScopedStudentDto, b: RoleScopedStudentDto): number {
+  const primaryA = (a.englishName || a.nickname || '').trim();
+  const primaryB = (b.englishName || b.nickname || '').trim();
+  const primaryCompare = primaryA.localeCompare(primaryB, undefined, { sensitivity: 'base' });
+  if (primaryCompare !== 0) return primaryCompare;
+  const nicknameCompare = (a.nickname || '').localeCompare(b.nickname || '', undefined, {
+    sensitivity: 'base',
+  });
+  if (nicknameCompare !== 0) return nicknameCompare;
+  return a.id.localeCompare(b.id);
+}
+
 function matchesSearchQuery(student: RoleScopedStudentDto, query: string): boolean {
   const q = query.trim().toLowerCase();
   if (!q) return true;
   if (student.nickname.toLowerCase().includes(q)) return true;
+  if (student.englishName && student.englishName.toLowerCase().includes(q)) return true;
   if (
     visibility.value.canSeeRealName &&
     'realName' in student &&
@@ -1433,7 +1604,17 @@ const displayedStudents = computed<RoleScopedStudentDto[]>(() => {
     base = students.value;
   }
 
-  return base.filter((student) => matchesSearchQuery(student, searchQuery.value));
+  if (role.value === 'admin' && selectedMonitorFilter.value !== 'all') {
+    base = (base as AdminStudentDto[]).filter((student) =>
+      (student.monitorAssociations ?? []).some(
+        (association) => association.monitorProfileId === selectedMonitorFilter.value
+      )
+    );
+  }
+
+  return base
+    .filter((student) => matchesSearchQuery(student, searchQuery.value))
+    .sort(compareStudentEnglishName);
 });
 
 const confirmModalTitle = computed(() => {
@@ -1452,7 +1633,10 @@ const confirmModalDesc = computed(() => {
   if (confirmTarget.value.action === 'reactivate') {
     return t('students.confirmReactivateDesc', { name });
   }
-  return t('students.confirmDeleteDesc', { name });
+  if (role.value === 'parent') {
+    return t('students.confirmDeleteDesc', { name });
+  }
+  return t('students.staffDeleteConfirmDesc', { name });
 });
 
 function getAvatarInitial(student: RoleScopedStudentDto): string {
@@ -1507,11 +1691,13 @@ async function loadStudents() {
       students.value = await listTeacherStudents();
       await resolveAvatarUrls(students.value);
     } else {
-      const [allList, segments] = await Promise.all([
+      const [allList, segments, monitors] = await Promise.all([
         listAdminStudents().catch(() => [] as AdminStudentDto[]),
         listAdminTrialSegments(),
+        listAdminMonitors().catch(() => [] as MonitorProfileDto[]),
       ]);
       adminSegments.value = segments;
+      adminMonitors.value = monitors;
       const merged = new Map<string, AdminStudentDto>();
       for (const item of [
         ...allList,
@@ -1536,6 +1722,7 @@ function resetStaffFilters() {
   searchQuery.value = '';
   activeAdminTab.value = 'all';
   activeMonitorTab.value = 'all';
+  selectedMonitorFilter.value = 'all';
 }
 
 function openDrawer(id: string) {
@@ -1693,9 +1880,6 @@ watch(previewCanonicalNickname, (nextNick) => {
 
 function validateOfficialForm(): boolean {
   const errors: Record<string, string> = {};
-  if (!officialForm.realName.trim()) {
-    errors.realName = t('common.fieldRequired', { field: t('students.fields.realName') });
-  }
   if (!editingStudentId.value) {
     if (!officialForm.englishName.trim()) {
       errors.englishName = t('common.fieldRequired', { field: t('students.fields.englishName') });
@@ -2124,8 +2308,15 @@ async function submitClaimByEmail() {
 
 function openConfirmAction(action: ConfirmActionType, student: RoleScopedStudentDto) {
   confirmModalError.value = '';
+  archiveBlockedDetails.value = null;
   confirmTarget.value = { action, student };
   confirmModalVisible.value = true;
+}
+
+function isArchiveBlockedDetails(value: unknown): value is ArchiveBlockedDetails {
+  if (!value || typeof value !== 'object') return false;
+  const record = value as Record<string, unknown>;
+  return ARCHIVE_BLOCKED_ITEM_KEYS.every((key) => typeof record[key] === 'number');
 }
 
 async function executeConfirmAction() {
@@ -2133,6 +2324,7 @@ async function executeConfirmAction() {
   const { action, student } = confirmTarget.value;
   executingConfirm.value = true;
   confirmModalError.value = '';
+  archiveBlockedDetails.value = null;
   try {
     if (action === 'archive') {
       if (role.value === 'teacher') return;
@@ -2140,16 +2332,31 @@ async function executeConfirmAction() {
     } else if (action === 'reactivate') {
       if (role.value === 'teacher') return;
       await reactivateStudent(role.value, student.id);
-    } else {
+    } else if (role.value === 'parent') {
       await deleteParentStudent(student.id);
+    } else if (role.value === 'monitor' || role.value === 'admin') {
+      await deleteStaffStudent(role.value, student.id);
+    } else {
+      return;
     }
     confirmModalVisible.value = false;
+    archiveBlockedDetails.value = null;
     await loadStudents();
     if (role.value === 'parent' || action === 'delete') {
       await authStore.fetchDreamContext().catch(() => null);
     }
   } catch (err) {
-    confirmModalError.value = err instanceof Error ? err.message : t('common.saveFailed');
+    if (action === 'archive' && extractApiErrorCode(err) === 'ARCHIVE_BLOCKED_ACTIVE_ASSETS') {
+      const details = (err as { response?: { data?: { details?: unknown } } }).response?.data
+        ?.details;
+      if (isArchiveBlockedDetails(details)) {
+        archiveBlockedDetails.value = details as ArchiveBlockedDetails;
+      } else {
+        confirmModalError.value = err instanceof Error ? err.message : t('common.saveFailed');
+      }
+    } else {
+      confirmModalError.value = err instanceof Error ? err.message : t('common.saveFailed');
+    }
   } finally {
     executingConfirm.value = false;
   }
@@ -2173,6 +2380,7 @@ watch(role, () => {
   selectedChildId.value = 'all';
   activeAdminTab.value = 'all';
   activeMonitorTab.value = 'all';
+  selectedMonitorFilter.value = 'all';
   void loadStudents();
 });
 </script>

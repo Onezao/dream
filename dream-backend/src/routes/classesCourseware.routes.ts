@@ -18,6 +18,7 @@ import {
   LearningProgressAuthPort,
   LearningProgressService,
   SaveLearningProgressConfigSchema,
+  SearchClassStudentCandidatesQuerySchema,
   SystemConfigService,
   ToggleCoursewareStatusSchema,
   UpdateCoursewareLevelSchema,
@@ -157,6 +158,15 @@ export const classesCoursewareRoutes: FastifyPluginAsync<ClassesCoursewareRouteO
   );
 
   server.get(
+    '/classes/student-candidates',
+    {
+      preHandler: [requireRole(['monitor', 'admin'])],
+      schema: { querystring: SearchClassStudentCandidatesQuerySchema },
+    },
+    controller.searchClassStudentCandidates
+  );
+
+  server.get(
     '/classes/:id/students',
     {
       preHandler: [requireRole(['monitor', 'admin'])],
@@ -281,7 +291,7 @@ export const classesCoursewareRoutes: FastifyPluginAsync<ClassesCoursewareRouteO
   server.post(
     '/learning-progress/:targetType/:targetId/bind',
     {
-      preHandler: [requireRole(['admin', 'monitor', 'teacher']), verifyActiveAccount],
+      preHandler: [requireRole(['admin', 'monitor', 'teacher', 'parent']), verifyActiveAccount],
       schema: { params: LearningProgressTargetParamsSchema, body: SaveLearningProgressConfigSchema },
     },
     controller.bindLearningProgress
@@ -290,9 +300,18 @@ export const classesCoursewareRoutes: FastifyPluginAsync<ClassesCoursewareRouteO
   server.patch(
     '/learning-progress/:id',
     {
-      preHandler: [requireRole(['admin', 'monitor', 'teacher']), verifyActiveAccount],
+      preHandler: [requireRole(['admin', 'monitor', 'teacher', 'parent']), verifyActiveAccount],
       schema: { params: IdParamsSchema, body: UpdateLearningProgressNoteSchema },
     },
     controller.updateLearningProgress
+  );
+
+  server.delete(
+    '/learning-progress/:id',
+    {
+      preHandler: [requireRole(['admin', 'monitor', 'teacher', 'parent']), verifyActiveAccount],
+      schema: { params: IdParamsSchema },
+    },
+    controller.removeLearningProgress
   );
 };

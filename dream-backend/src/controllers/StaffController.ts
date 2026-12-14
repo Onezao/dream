@@ -5,6 +5,7 @@ import { ApiError } from '@topeetop/shared-core';
 import { telemetryContext } from '@topeetop/telemetry-core';
 import {
   AuthAccountPort,
+  BindTeacherAccountInput,
   M4NotificationPort,
   MonitorHandoverWorkflow,
   MonitorService,
@@ -197,6 +198,16 @@ export class StaffController {
     return reply.status(200).send({ data });
   };
 
+  getTeacherClassinQrKey = async (
+    request: FastifyRequest,
+    reply: FastifyReply
+  ): Promise<void> => {
+    const user = this.getAuthenticatedUser(request);
+    const { id } = request.params as { id: string };
+    const data = await this.teacherService.getClassinQrKeyForParent(user.id, id);
+    return reply.status(200).send({ data });
+  };
+
   // ==========================================
   // Admin Price Tiers
   // ==========================================
@@ -266,6 +277,20 @@ export class StaffController {
     return reply.status(201).send({ data });
   };
 
+  bindTeacherAccount = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    const user = this.getAuthenticatedUser(request);
+    const { id } = request.params as { id: string };
+    const body = request.body as BindTeacherAccountInput;
+    const updated = await this.teacherService.bindAccount(
+      user.id,
+      id,
+      body,
+      this.resolveTraceId(request)
+    );
+    const data = this.hydrateTeacherMediaUrls(updated);
+    return reply.status(200).send({ data });
+  };
+
   updateAdminTeacher = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
     const user = this.getAuthenticatedUser(request);
     const { id } = request.params as { id: string };
@@ -326,6 +351,22 @@ export class StaffController {
     return reply.status(201).send({ data });
   };
 
+  cancelScheduledTeacherPrice = async (
+    request: FastifyRequest,
+    reply: FastifyReply
+  ): Promise<void> => {
+    const user = this.getAuthenticatedUser(request);
+    const { id } = request.params as { id: string };
+    const body = (request.body ?? {}) as { reason?: string };
+    await this.teacherService.cancelScheduledPrice(
+      user.id,
+      id,
+      body.reason,
+      this.resolveTraceId(request)
+    );
+    return reply.status(204).send();
+  };
+
   resignTeacher = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
     const user = this.getAuthenticatedUser(request);
     const { id } = request.params as { id: string };
@@ -333,6 +374,39 @@ export class StaffController {
       user.id,
       id,
       request.body,
+      this.resolveTraceId(request)
+    );
+    const data = this.hydrateTeacherMediaUrls(updated);
+    return reply.status(200).send({ data });
+  };
+
+  rescheduleTeacherResignation = async (
+    request: FastifyRequest,
+    reply: FastifyReply
+  ): Promise<void> => {
+    const user = this.getAuthenticatedUser(request);
+    const { id } = request.params as { id: string };
+    const updated = await this.teacherService.rescheduleResignation(
+      user.id,
+      id,
+      request.body,
+      this.resolveTraceId(request)
+    );
+    const data = this.hydrateTeacherMediaUrls(updated);
+    return reply.status(200).send({ data });
+  };
+
+  cancelTeacherResignation = async (
+    request: FastifyRequest,
+    reply: FastifyReply
+  ): Promise<void> => {
+    const user = this.getAuthenticatedUser(request);
+    const { id } = request.params as { id: string };
+    const body = (request.body ?? {}) as { reason?: string };
+    const updated = await this.teacherService.cancelResignation(
+      user.id,
+      id,
+      body.reason,
       this.resolveTraceId(request)
     );
     const data = this.hydrateTeacherMediaUrls(updated);
@@ -562,12 +636,30 @@ export class StaffController {
     return reply.status(200).send({ data });
   };
 
+  cancelMonitorHandover = async (
+    request: FastifyRequest,
+    reply: FastifyReply
+  ): Promise<void> => {
+    const user = this.getAuthenticatedUser(request);
+    const { id } = request.params as { id: string };
+    const body = (request.body ?? {}) as { reason?: string };
+    const data = await this.monitorHandoverWorkflow.cancelHandover(
+      user.id,
+      id,
+      body.reason,
+      this.resolveTraceId(request)
+    );
+    return reply.status(200).send({ data });
+  };
+
   resignMonitor = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
     const user = this.getAuthenticatedUser(request);
     const { id } = request.params as { id: string };
+    const body = (request.body ?? {}) as { reason?: string };
     const data = await this.monitorService.startOrCompleteResignation(
       user.id,
       id,
+      body.reason,
       this.resolveTraceId(request)
     );
     return reply.status(200).send({ data });

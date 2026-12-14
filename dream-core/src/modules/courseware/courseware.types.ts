@@ -3,11 +3,15 @@
 import type { PoolClient } from 'pg';
 import { ApiError } from '@topeetop/shared-core';
 import { z } from 'zod';
-import type { LearningProgressRecord } from '../../types/classCourseware.types.js';
+import type {
+  CoursewareStatus,
+  LearningProgressRecord,
+  LearningProgressTargetType,
+} from '../../types/classCourseware.types.js';
 
 export const CreateCoursewareSchema = z.object({
-  nameZh: z.string().trim().min(1, 'Chinese name is required').max(100),
-  nameEn: z.string().trim().min(1, 'English name is required').max(100),
+  nameZh: z.string().trim().min(1, 'Chinese name is required').max(64),
+  nameEn: z.string().trim().min(1, 'English name is required').max(64),
   introZh: z.string().trim().max(2000).optional().default(''),
   introEn: z.string().trim().max(2000).optional().default(''),
   coverKey: z.string().trim().max(255).nullable().optional(),
@@ -15,8 +19,8 @@ export const CreateCoursewareSchema = z.object({
 export type CreateCoursewareInput = z.infer<typeof CreateCoursewareSchema>;
 
 export const UpdateCoursewareSchema = z.object({
-  nameZh: z.string().trim().min(1).max(100).optional(),
-  nameEn: z.string().trim().min(1).max(100).optional(),
+  nameZh: z.string().trim().min(1).max(64).optional(),
+  nameEn: z.string().trim().min(1).max(64).optional(),
   introZh: z.string().trim().max(2000).optional(),
   introEn: z.string().trim().max(2000).optional(),
   coverKey: z.string().trim().max(255).nullable().optional(),
@@ -29,7 +33,7 @@ export const ToggleCoursewareStatusSchema = z.object({
 export type ToggleCoursewareStatusInput = z.infer<typeof ToggleCoursewareStatusSchema>;
 
 export const CreateCoursewareLevelSchema = z.object({
-  nameEn: z.string().trim().min(1, 'Level English name is required').max(100),
+  nameEn: z.string().trim().min(1, 'Level English name is required').max(32),
   sortOrder: z.number().int().min(0).optional().default(0),
   sampleImageKeys: z
     .array(z.string().trim().min(1).max(255))
@@ -42,7 +46,7 @@ export const CreateCoursewareLevelSchema = z.object({
 export type CreateCoursewareLevelInput = z.infer<typeof CreateCoursewareLevelSchema>;
 
 export const UpdateCoursewareLevelSchema = z.object({
-  nameEn: z.string().trim().min(1).max(100).optional(),
+  nameEn: z.string().trim().min(1).max(32).optional(),
   sortOrder: z.number().int().min(0).optional(),
   sampleImageKeys: z
     .array(z.string().trim().min(1).max(255))
@@ -113,17 +117,28 @@ export interface LearningProgressActor {
 }
 
 /**
- * Optional DI port for fine-grained class learning progress authorization.
+ * Optional DI port for ownership-aware learning progress authorization.
+ *
+ * Each method returns `true` only when the actor is allowed to perform the action on the
+ * given STUDENT or CLASS target. The service throws 403 when a method returns `false`.
  */
 export interface LearningProgressAuthPort {
-  canEditClassProgress(
+  assertCanReadProgress(
     actor: LearningProgressActor,
-    classId: string,
+    targetType: LearningProgressTargetType,
+    targetId: string,
     client?: PoolClient
   ): Promise<boolean>;
-  canReadClassProgress(
+  assertCanManageBindings(
     actor: LearningProgressActor,
-    classId: string,
+    targetType: LearningProgressTargetType,
+    targetId: string,
+    client?: PoolClient
+  ): Promise<boolean>;
+  assertCanUpdateProgress(
+    actor: LearningProgressActor,
+    targetType: LearningProgressTargetType,
+    targetId: string,
     client?: PoolClient
   ): Promise<boolean>;
 }
@@ -141,4 +156,9 @@ export interface PrivacyScanResult {
 
 export interface LearningProgressViewDto extends LearningProgressRecord {
   isStale180d: boolean;
+  coursewareNameZh: string | null;
+  coursewareNameEn: string | null;
+  coursewareStatus: CoursewareStatus | null;
+  currentLevelNameEn: string | null;
+  currentLevelStatus: CoursewareStatus | null;
 }

@@ -14,6 +14,23 @@ export interface PreferredScheduleSlot {
 }
 
 /**
+ * Relation kinds through which a monitor profile is associated with a student profile.
+ * Kept as a leaf type so mappers can return it without importing module-level DTOs.
+ */
+export type StudentMonitorRelationKind = 'TRIAL_OWNER' | 'TEACHER' | 'HOLDER' | 'OWN_CHILD';
+
+/**
+ * Domain record for a monitor-student association (camelCase), as returned by
+ * StudentProfileMapper.listMonitorAssociationsByStudentIds.
+ */
+export interface StudentMonitorAssociationRecord {
+  studentProfileId: string;
+  monitorProfileId: string;
+  displayName: string;
+  relation: StudentMonitorRelationKind;
+}
+
+/**
  * Raw PostgreSQL row structure for dream.student_profiles (snake_case).
  */
 export interface StudentProfileRow extends QueryResultRow {

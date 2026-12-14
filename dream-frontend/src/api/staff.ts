@@ -70,7 +70,8 @@ export interface PublicTeacherCardDto {
   avatarCropKey: string | null;
   galleryPhotos: TeacherGalleryPhotoDto[];
   videoKey: string | null;
-  classinQrKey: string | null;
+  videoUrl?: string | null;
+  hasClassinQr: boolean;
   monitorDisplayName: string | null;
   resignationDate: string | null;
 }
@@ -91,6 +92,7 @@ export interface TeacherProfileDto {
   avatarCropSourceKey: string | null;
   galleryPhotos: TeacherGalleryPhotoDto[];
   videoKey: string | null;
+  videoUrl?: string | null;
   classinQrKey: string | null;
   resignationDate: string | null;
   emailMasked?: string | null;
@@ -244,6 +246,13 @@ export async function getPublicTeachers(priceTierId?: string): Promise<PublicTea
   const query = priceTierId ? `?priceTierId=${encodeURIComponent(priceTierId)}` : '';
   const res = await request<ApiResponse<PublicTeacherCardDto[]>>(
     `${API_PREFIX}/teachers/public${query}`
+  );
+  return unwrapData(res);
+}
+
+export async function getTeacherClassinQrKey(teacherId: string): Promise<{ key: string }> {
+  const res = await request<ApiResponse<{ key: string }>>(
+    `${API_PREFIX}/teachers/${encodeURIComponent(teacherId)}/classin-qr-key`
   );
   return unwrapData(res);
 }
@@ -625,5 +634,131 @@ export async function uploadProportionalWebpAsset(
     fileName,
   });
   await uploadFileToPresignedUrl(presigned.uploadUrl, webpBlob, 'image/webp');
+  return presigned.key;
+}
+
+// ==========================================
+// Lossless Original Image Upload Helper (QR codes)
+// ==========================================
+
+export const ORIGINAL_IMAGE_MAX_BYTES = 1024 * 1024;
+
+export const ORIGINAL_IMAGE_CONTENT_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const;
+export type OriginalImageContentType = (typeof ORIGINAL_IMAGE_CONTENT_TYPES)[number];
+
+export type ImageUploadValidationErrorCode = 'INVALID_IMAGE_TYPE' | 'IMAGE_TOO_LARGE';
+
+export class ImageUploadValidationError extends Error {
+  readonly code: ImageUploadValidationErrorCode;
+
+  constructor(code: ImageUploadValidationErrorCode, message: string) {
+    super(message);
+    this.name = 'ImageUploadValidationError';
+    this.code = code;
+  }
+}
+
+/**
+ * Uploads an original image without any compression, cropping, or format conversion.
+ * Only JPG/PNG/WebP up to 1MB are accepted; validation happens before requesting a presigned URL.
+ */
+export async function uploadOriginalImageAsset(
+  file: Blob,
+  bizType: FileBizType,
+  fileName: string
+): Promise<string> {
+  const contentType = (file.type || '').toLowerCase();
+  if (!(ORIGINAL_IMAGE_CONTENT_TYPES as readonly string[]).includes(contentType)) {
+    throw new ImageUploadValidationError(
+      'INVALID_IMAGE_TYPE',
+      'Only image/jpeg, image/png, and image/webp are supported'
+    );
+  }
+  if (file.size > ORIGINAL_IMAGE_MAX_BYTES) {
+    throw new ImageUploadValidationError(
+      'IMAGE_TOO_LARGE',
+      'Image must be 1MB or smaller'
+    );
+  }
+  const presigned = await getPresignedUploadUrl({
+    bizType,
+    contentType: contentType as OriginalImageContentType,
+    fileSizeBytes: file.size,
+    fileName,
+  });
+  await uploadFileToPresignedUrl(presigned.uploadUrl, file, contentType);
+  return presigned.key;
+}
+
+// ==========================================
+// Teacher Intro Video Upload Helper (MP4 only, <= 50 MiB)
+// ==========================================
+
+export const TEACHER_VIDEO_MAX_BYTES = 50 * 1024 * 1024;
+export const TEACHER_VIDEO_CONTENT_TYPE = 'video/mp4' as const;
+
+export type VideoUploadValidationErrorCode = 'INVALID_VIDEO_TYPE' | 'VIDEO_TOO_LARGE';
+
+export class VideoUploadValidationError extends Error {
+  readonly code: VideoUploadValidationErrorCode;
+
+  constructor(code: VideoUploadValidationErrorCode, message: string) {
+    super(message);
+    this.name = 'VideoUploadValidationError';
+    this.code = code;
+  }
+}
+
+function resolveVideoFileName(file: Blob, fileName?: string): string {
+  return (
+    fileName ||
+    (typeof File !== 'undefined' && file instanceof File ? file.name : '') ||
+    ''
+  ).toLowerCase();
+}
+
+function isCompatibleMp4Video(file: Blob, fileName?: string): boolean {
+  const resolvedName = resolveVideoFileName(file, fileName);
+  if (resolvedName.endsWith('.webm')) {
+    return false;
+  }
+  const contentType = (file.type || '').toLowerCase();
+  if (contentType) {
+    return contentType === TEACHER_VIDEO_CONTENT_TYPE;
+  }
+  return resolvedName.endsWith('.mp4');
+}
+
+/**
+ * Uploads an original MP4 teacher intro video without transcoding.
+ * Rejects non-MP4 (including WebM) and files over 50 MiB before requesting a presigned URL.
+ */
+export async function uploadTeacherVideoAsset(
+  file: Blob,
+  fileName?: string
+): Promise<string> {
+  if (!isCompatibleMp4Video(file, fileName)) {
+    throw new VideoUploadValidationError(
+      'INVALID_VIDEO_TYPE',
+      'Only video/mp4 is supported'
+    );
+  }
+  if (file.size > TEACHER_VIDEO_MAX_BYTES) {
+    throw new VideoUploadValidationError(
+      'VIDEO_TOO_LARGE',
+      'Video must be 50MB or smaller'
+    );
+  }
+  const resolvedFileName =
+    fileName ||
+    (typeof File !== 'undefined' && file instanceof File ? file.name : '') ||
+    undefined;
+  const presigned = await getPresignedUploadUrl({
+    bizType: 'teacher_video',
+    contentType: TEACHER_VIDEO_CONTENT_TYPE,
+    fileSizeBytes: file.size,
+    ...(resolvedFileName ? { fileName: resolvedFileName } : {}),
+  });
+  await uploadFileToPresignedUrl(presigned.uploadUrl, file, TEACHER_VIDEO_CONTENT_TYPE);
   return presigned.key;
 }

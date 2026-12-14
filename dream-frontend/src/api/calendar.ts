@@ -29,6 +29,16 @@ export interface PendingPriceScheduleSummary {
   toPricePoints: number;
 }
 
+export interface CalendarCellCoursewareDto {
+  coursewareId: string;
+  title: string | null;
+  coverKey: string | null;
+  levelId: string | null;
+  levelNameEn: string | null;
+  sampleImageKeys: string[];
+  processNote: string;
+}
+
 export interface CalendarGridCellDto {
   lessonDate: string;
   slotStartAt: string;
@@ -57,6 +67,7 @@ export interface CalendarGridCellDto {
   coursewareTitle?: string | null;
   coursewareUrl?: string | null;
   processNote?: string | null;
+  coursewares?: CalendarCellCoursewareDto[];
   studentNote?: string | null;
   teacherClassinQrKey?: string | null;
   classId?: string | null;

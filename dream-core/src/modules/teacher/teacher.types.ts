@@ -118,6 +118,25 @@ export const UpdateTeacherPricingSchema = z.object({
 });
 export type UpdateTeacherPricingInput = z.infer<typeof UpdateTeacherPricingSchema>;
 
+/**
+ * Admin account binding input. Exactly one of `accountId` or `email` must be supplied.
+ * Emails are trimmed and lower-cased before account lookup.
+ */
+export const BindTeacherAccountSchema = z
+  .object({
+    accountId: z.string().trim().min(1, 'Account ID is required').max(12).optional(),
+    email: z
+      .string()
+      .trim()
+      .email('Invalid email format')
+      .transform((v) => v.toLowerCase())
+      .optional(),
+  })
+  .refine((v) => Boolean(v.accountId) !== Boolean(v.email), {
+    message: 'Exactly one of accountId or email is required',
+  });
+export type BindTeacherAccountInput = z.infer<typeof BindTeacherAccountSchema>;
+
 const TimeSlotStringSchema = z
   .string()
   .trim()
@@ -177,12 +196,22 @@ export const UpdateMonitorProfileSchema = z.object({
 });
 export type UpdateMonitorProfileInput = z.infer<typeof UpdateMonitorProfileSchema>;
 
+export const MonitorResignBodySchema = z.object({
+  reason: z.string().trim().max(500).optional(),
+});
+export type MonitorResignBodyInput = z.infer<typeof MonitorResignBodySchema>;
+
 export const MonitorHandoverSchema = z.object({
   fromMonitorId: z.string().trim().min(1, 'Source monitor ID is required').max(12),
   toMonitorId: z.string().trim().min(1, 'Target monitor ID is required').max(12),
   reason: z.string().trim().min(1, 'Handover reason is required').max(500),
 });
 export type MonitorHandoverInput = z.infer<typeof MonitorHandoverSchema>;
+
+export const MonitorHandoverCancelSchema = z.object({
+  reason: z.string().trim().max(500).optional(),
+});
+export type MonitorHandoverCancelInput = z.infer<typeof MonitorHandoverCancelSchema>;
 
 /**
  * Port to check whether a price tier is currently referenced by any teacher or order.
@@ -343,7 +372,7 @@ export interface PublicTeacherCardDto {
   avatarCropKey: string | null;
   galleryPhotos: TeacherGalleryPhoto[];
   videoKey: string | null;
-  classinQrKey: string | null;
+  hasClassinQr: boolean;
   monitorDisplayName: string | null;
   resignationDate: string | null;
 }
@@ -366,7 +395,7 @@ export function mapRecordToPublicTeacherCardDto(
     avatarCropKey: record.avatarCropKey,
     galleryPhotos: record.galleryPhotos,
     videoKey: record.videoKey,
-    classinQrKey: record.classinQrKey,
+    hasClassinQr: Boolean(record.classinQrKey),
     monitorDisplayName: record.monitorDisplayName,
     resignationDate: record.resignationDate,
   };

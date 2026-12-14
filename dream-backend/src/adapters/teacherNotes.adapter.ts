@@ -4,11 +4,15 @@ import type { PoolClient } from 'pg';
 import { ApiError, type DatabaseService } from '@topeetop/shared-core';
 import {
   ClassMapper,
+  CoursewareLevelMapper,
   EntityStateLogMapper,
   LearningProgressMapper,
+  LearningProgressService,
   StudentProfileMapper,
   type AttendanceActorContext,
   type HandoffNoteItem,
+  type LearningProgressActor,
+  type LearningProgressActorRole,
   type LearningProgressTargetType,
   type TeacherNotesPort,
   type TimeslotRecord,
@@ -20,6 +24,8 @@ export interface TeacherNotesAdapterDeps {
   learningProgressMapper?: LearningProgressMapper;
   entityStateLogMapper?: EntityStateLogMapper;
   classMapper?: ClassMapper;
+  learningProgressService?: LearningProgressService;
+  coursewareLevelMapper?: CoursewareLevelMapper;
 }
 
 function hasNoteValue(note: string | undefined): note is string {
@@ -33,14 +39,41 @@ function hasNoteValue(note: string | undefined): note is string {
 export class TeacherNotesAdapter implements TeacherNotesPort {
   private readonly studentProfileMapper: StudentProfileMapper;
   private readonly learningProgressMapper: LearningProgressMapper;
+  private readonly coursewareLevelMapper: CoursewareLevelMapper;
   private readonly entityStateLogMapper: EntityStateLogMapper;
   private readonly classMapper: ClassMapper;
+  private readonly learningProgressService: LearningProgressService;
 
   constructor(deps: TeacherNotesAdapterDeps = {}) {
     this.studentProfileMapper = deps.studentProfileMapper ?? new StudentProfileMapper(deps.db);
     this.learningProgressMapper = deps.learningProgressMapper ?? new LearningProgressMapper(deps.db);
+    this.coursewareLevelMapper =
+      deps.coursewareLevelMapper ?? new CoursewareLevelMapper(deps.db);
     this.entityStateLogMapper = deps.entityStateLogMapper ?? new EntityStateLogMapper(deps.db);
     this.classMapper = deps.classMapper ?? new ClassMapper(deps.db);
+    this.learningProgressService =
+      deps.learningProgressService ??
+      new LearningProgressService({
+        db: deps.db,
+        learningProgressMapper: this.learningProgressMapper,
+        coursewareLevelMapper: this.coursewareLevelMapper,
+        studentProfileMapper: this.studentProfileMapper,
+        classMapper: this.classMapper,
+      });
+  }
+
+  private toLearningProgressActor(actor: AttendanceActorContext): LearningProgressActor {
+    const mapped: LearningProgressActor = {
+      accountId: actor.accountId,
+      role: actor.role.toLowerCase() as LearningProgressActorRole,
+    };
+    if (actor.teacherProfileId) {
+      mapped.teacherProfileId = actor.teacherProfileId;
+    }
+    if (actor.monitorProfileId) {
+      mapped.monitorProfileId = actor.monitorProfileId;
+    }
+    return mapped;
   }
 
   async updatePostLessonNotes(
@@ -49,6 +82,8 @@ export class TeacherNotesAdapter implements TeacherNotesPort {
       studentNote?: string;
       processNote?: string;
       coursewareLevelId?: string;
+      progressId?: string;
+      confirmMatchedWords?: string[];
       actor: AttendanceActorContext;
     },
     client: PoolClient
@@ -95,42 +130,47 @@ export class TeacherNotesAdapter implements TeacherNotesPort {
         client
       );
 
-      if (activeBindings.length === 1) {
-        const current = await this.learningProgressMapper.findByIdForUpdate(
-          activeBindings[0].id,
-          client
-        );
-        if (!current) {
-          throw new ApiError(
-            'Learning progress was modified concurrently',
-            409,
-            'STALE_DATA_CONFLICT'
-          );
+      if (params.progressId !== undefined) {
+        const matched = activeBindings.find((binding) => binding.id === params.progressId);
+        if (!matched) {
+          throw new ApiError('Learning progress not found', 404, 'LEARNING_PROGRESS_NOT_FOUND');
         }
-
-        const updated = await this.learningProgressMapper.updateProgressOptimistic(
-          current.id,
-          params.coursewareLevelId ?? current.currentLevelId,
+        await this.delegateProcessNoteUpdate(
+          matched,
           params.processNote,
-          current.version,
-          {
-            lastUpdatedByAccountId: actor.accountId,
-            lastUpdatedByRole: actor.role,
-            lastUpdatedAt: new Date(),
-          },
+          params.coursewareLevelId,
+          params.confirmMatchedWords,
+          actor,
           client
         );
-        if (!updated) {
-          throw new ApiError(
-            'Learning progress was modified concurrently',
-            409,
-            'STALE_DATA_CONFLICT'
+        learningProgressId = matched.id;
+        processNoteUpdated = true;
+      } else if (activeBindings.length > 0) {
+        let targetBinding = activeBindings[0];
+        if (params.coursewareLevelId !== undefined) {
+          const level = await this.coursewareLevelMapper.findById(
+            params.coursewareLevelId,
+            client
           );
+          const matched = level
+            ? activeBindings.find((binding) => binding.coursewareId === level.coursewareId)
+            : undefined;
+          if (matched) {
+            targetBinding = matched;
+          }
         }
-        learningProgressId = current.id;
+        await this.delegateProcessNoteUpdate(
+          targetBinding,
+          params.processNote,
+          params.coursewareLevelId,
+          params.confirmMatchedWords,
+          actor,
+          client
+        );
+        learningProgressId = targetBinding.id;
         processNoteUpdated = true;
       }
-      // Zero or multiple active bindings are ambiguous: skip process note without
+      // Zero active bindings without an explicit progressId: skip process note without
       // blocking the student note update or the audit log below.
     }
 
@@ -149,6 +189,39 @@ export class TeacherNotesAdapter implements TeacherNotesPort {
         },
       },
       client
+    );
+  }
+
+  private async delegateProcessNoteUpdate(
+    targetBinding: { id: string; version: number },
+    processNote: string,
+    coursewareLevelId: string | undefined,
+    confirmMatchedWords: string[] | undefined,
+    actor: AttendanceActorContext,
+    client: PoolClient
+  ): Promise<void> {
+    const updateInput: {
+      currentLevelId?: string | null;
+      processNote: string;
+      version: number;
+      confirmMatchedWords?: string[];
+    } = {
+      processNote,
+      version: targetBinding.version,
+    };
+    if (coursewareLevelId !== undefined) {
+      updateInput.currentLevelId = coursewareLevelId;
+    }
+    if (confirmMatchedWords?.length) {
+      updateInput.confirmMatchedWords = confirmMatchedWords;
+    }
+
+    await this.learningProgressService.updateProgress(
+      this.toLearningProgressActor(actor),
+      targetBinding.id,
+      updateInput,
+      undefined,
+      { client, trustedInternal: true }
     );
   }
 
@@ -195,10 +268,11 @@ export class TeacherNotesAdapter implements TeacherNotesPort {
         let learningProgressId: string | null = null;
 
         if (hasProcess) {
-          const updatedBinding = await this.updateUniqueProcessNote(
+          const updatedBinding = await this.updateProcessNote(
             'CLASS',
             item.targetKey,
             item.processNote!,
+            item.confirmMatchedWords,
             actor,
             client
           );
@@ -266,10 +340,11 @@ export class TeacherNotesAdapter implements TeacherNotesPort {
       }
 
       if (hasProcess) {
-        const updatedBinding = await this.updateUniqueProcessNote(
+        const updatedBinding = await this.updateProcessNote(
           'STUDENT',
           item.targetKey,
           item.processNote!,
+          item.confirmMatchedWords,
           actor,
           client
         );
@@ -316,13 +391,15 @@ export class TeacherNotesAdapter implements TeacherNotesPort {
   }
 
   /**
-   * Updates the process note only when the target has exactly one ACTIVE courseware binding.
-   * Zero or multiple bindings are ambiguous and are skipped without blocking other writes.
+   * Delegates the process note update to LearningProgressService against the first
+   * ACTIVE courseware binding. Zero bindings skip the process note without blocking
+   * other writes; multiple bindings update the first active binding.
    */
-  private async updateUniqueProcessNote(
+  private async updateProcessNote(
     targetType: LearningProgressTargetType,
     targetId: string,
     processNote: string,
+    confirmMatchedWords: string[] | undefined,
     actor: AttendanceActorContext,
     client: PoolClient
   ): Promise<{ processNoteUpdated: boolean; learningProgressId: string | null }> {
@@ -332,42 +409,28 @@ export class TeacherNotesAdapter implements TeacherNotesPort {
       client
     );
 
-    if (activeBindings.length !== 1) {
+    if (activeBindings.length === 0) {
       return { processNoteUpdated: false, learningProgressId: null };
     }
 
-    const current = await this.learningProgressMapper.findByIdForUpdate(
-      activeBindings[0].id,
-      client
-    );
-    if (!current) {
-      throw new ApiError(
-        'Learning progress was modified concurrently',
-        409,
-        'STALE_DATA_CONFLICT'
-      );
+    const targetBinding = activeBindings[0];
+    const updateInput: {
+      processNote: string;
+      version: number;
+      confirmMatchedWords?: string[];
+    } = { processNote, version: targetBinding.version };
+    if (confirmMatchedWords?.length) {
+      updateInput.confirmMatchedWords = confirmMatchedWords;
     }
 
-    const updated = await this.learningProgressMapper.updateProgressOptimistic(
-      current.id,
-      current.currentLevelId,
-      processNote,
-      current.version,
-      {
-        lastUpdatedByAccountId: actor.accountId,
-        lastUpdatedByRole: actor.role,
-        lastUpdatedAt: new Date(),
-      },
-      client
+    await this.learningProgressService.updateProgress(
+      this.toLearningProgressActor(actor),
+      targetBinding.id,
+      updateInput,
+      undefined,
+      { client, trustedInternal: true }
     );
-    if (!updated) {
-      throw new ApiError(
-        'Learning progress was modified concurrently',
-        409,
-        'STALE_DATA_CONFLICT'
-      );
-    }
 
-    return { processNoteUpdated: true, learningProgressId: current.id };
+    return { processNoteUpdated: true, learningProgressId: targetBinding.id };
   }
 }

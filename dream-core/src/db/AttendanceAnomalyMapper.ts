@@ -300,6 +300,57 @@ export class AttendanceAnomalyMapper extends BaseMapper<AttendanceAnomalyRow> {
     return row ? Number(row.cnt) : 0;
   }
 
+  /**
+   * Counts ACTIVE teacher anomaly-refund records whose timeslot belongs to a class.
+   * Archive guard: in-flight anomaly refunds must settle before the class is archived.
+   */
+  async countActiveRefundAnomaliesByClass(
+    classId: string,
+    client?: PoolClient
+  ): Promise<number> {
+    const sql = `
+      SELECT COUNT(*)::int AS cnt
+      FROM ${this.fullTableName} a
+      JOIN dream.timeslots t ON t.id = a.timeslot_id
+      WHERE t.class_id = $1
+        AND a.status = 'ACTIVE'
+        AND a.anomaly_type = 'ANOMALY_REFUND_TEACHER';
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow & { cnt: number | string }>(
+      sql,
+      [classId],
+      client
+    );
+    return row ? Number(row.cnt) : 0;
+  }
+
+  /**
+   * Lists up to `limit` distinct timeslot IDs with ACTIVE teacher anomaly refunds for a class.
+   */
+  async listActiveRefundTimeslotIdsByClass(
+    classId: string,
+    limit: number,
+    client?: PoolClient
+  ): Promise<string[]> {
+    const sql = `
+      SELECT a.timeslot_id
+      FROM ${this.fullTableName} a
+      JOIN dream.timeslots t ON t.id = a.timeslot_id
+      WHERE t.class_id = $1
+        AND a.status = 'ACTIVE'
+        AND a.anomaly_type = 'ANOMALY_REFUND_TEACHER'
+      GROUP BY a.timeslot_id
+      ORDER BY MIN(a.created_at) ASC, a.timeslot_id ASC
+      LIMIT $2;
+    `;
+    const rows = await this.executeQuery<QueryResultRow & { timeslot_id: string }>(
+      sql,
+      [classId, limit],
+      client
+    );
+    return rows.map((row) => row.timeslot_id);
+  }
+
   async findActiveByTimeslotIds(
     timeslotIds: string[],
     client?: PoolClient

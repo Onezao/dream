@@ -7,10 +7,12 @@ import type {
   PreferredScheduleSlot,
   StudentArchiveReasonType,
   StudentGender,
+  StudentMonitorAssociationRecord,
   StudentProfileRecord,
   StudentProfileStatus,
 } from '../../types/studentProfile.types.js';
 import type { StudentProfileStatusLogRecord } from '../../db/StudentProfileStatusLogMapper.js';
+import type { ExternalAccountStatus } from '../identity/identity.types.js';
 
 export const CANONICAL_NICKNAME_REGEX = /^[A-Za-z]{1,24}[A-Z][a-z]{0,2}\d{1,2}$/;
 
@@ -146,10 +148,10 @@ export const SelfClaimSchema = z.object({
 export type SelfClaimInput = z.infer<typeof SelfClaimSchema>;
 
 export interface StudentBlockingAssetCounts {
-  activeOrders: number;
+  unscheduledLessons: number;
   scheduledLessons: number;
-  pendingRefunds: number;
-  activeGroupMemberships: number;
+  renewalHolds: number;
+  activeOrders: number;
   unsettledSettlements: number;
 }
 
@@ -214,6 +216,7 @@ export interface StaffAccountCheckResult {
   accountId: string | null;
   isForbiddenStaff: boolean;
   reason?: string;
+  accountStatus?: ExternalAccountStatus;
 }
 
 /**
@@ -304,11 +307,23 @@ export interface TeacherStudentDto {
   preferredCourseTypeIds: string[];
   studentNote: string;
   noteVersion: number;
+  completedCount: number;
+  totalCount: number;
   createdAt: string;
   updatedAt: string;
 }
 
-export interface AdminStudentDto extends MonitorStudentDto {}
+export type StudentMonitorRelation = StudentMonitorAssociationRecord['relation'];
+
+export interface StudentMonitorAssociationDto {
+  monitorProfileId: string;
+  displayName: string;
+  relation: StudentMonitorRelation;
+}
+
+export interface AdminStudentDto extends MonitorStudentDto {
+  monitorAssociations: StudentMonitorAssociationDto[];
+}
 
 export type RoleScopedStudentDto =
   | ParentStudentDto
@@ -363,7 +378,15 @@ export function mapRecordToMonitorDto(record: StudentProfileRecord): MonitorStud
   };
 }
 
-export function mapRecordToTeacherDto(record: StudentProfileRecord): TeacherStudentDto {
+export interface TeacherStudentCycleStats {
+  completedCount: number;
+  totalCount: number;
+}
+
+export function mapRecordToTeacherDto(
+  record: StudentProfileRecord,
+  stats?: TeacherStudentCycleStats
+): TeacherStudentDto {
   return {
     id: record.id,
     status: record.status,
@@ -376,13 +399,21 @@ export function mapRecordToTeacherDto(record: StudentProfileRecord): TeacherStud
     preferredCourseTypeIds: record.preferredCourseTypeIds,
     studentNote: record.studentNote,
     noteVersion: record.noteVersion,
+    completedCount: stats?.completedCount ?? 0,
+    totalCount: stats?.totalCount ?? 0,
     createdAt: record.createdAt.toISOString(),
     updatedAt: record.updatedAt.toISOString(),
   };
 }
 
-export function mapRecordToAdminDto(record: StudentProfileRecord): AdminStudentDto {
-  return mapRecordToMonitorDto(record);
+export function mapRecordToAdminDto(
+  record: StudentProfileRecord,
+  monitorAssociations: StudentMonitorAssociationDto[] = []
+): AdminStudentDto {
+  return {
+    ...mapRecordToMonitorDto(record),
+    monitorAssociations,
+  };
 }
 
 export function mapStatusLogToDto(log: StudentProfileStatusLogRecord): StudentStatusLogDto {

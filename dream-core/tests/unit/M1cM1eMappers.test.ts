@@ -8,6 +8,7 @@ import {
   CoursewareMapper,
   CoursewareLevelMapper,
   LearningProgressMapper,
+  StudentProfileMapper,
 } from '../../src/db/index.js';
 import type {
   ClassStudentRow,
@@ -243,11 +244,17 @@ describe('M1C & M1E Single-Table Mappers (DI Unit Tests)', () => {
       expect(mockDb.getOne.mock.calls[0][0]).toContain('UPDATE dream.classes');
 
       mockDb.getOne.mockResolvedValueOnce(
-        buildGroupClassRow({ status: 'ARCHIVED', archived_at: '2026-12-10T00:00:00Z' })
+        buildGroupClassRow({
+          status: 'ARCHIVED',
+          archived_at: '2026-12-10T00:00:00Z',
+          auto_renewal_paused: true,
+        })
       );
       const archived = await mapper.markArchived('cls000000001');
       expect(archived?.status).toBe('ARCHIVED');
+      expect(archived?.autoRenewalPaused).toBe(true);
       expect(mockDb.getOne.mock.calls[1][0]).toContain("SET status = 'ARCHIVED'");
+      expect(mockDb.getOne.mock.calls[1][0]).toContain('auto_renewal_paused = TRUE');
 
       mockDb.getOne.mockResolvedValueOnce(
         buildGroupClassRow({
@@ -266,6 +273,75 @@ describe('M1C & M1E Single-Table Mappers (DI Unit Tests)', () => {
       expect(dissolved?.status).toBe('DISSOLVED_EARLY');
       expect(dissolved?.dissolveDisposition).toBe('REFUND_CLOSE');
       expect(mockDb.getOne.mock.calls[2][0]).toContain("SET status = 'DISSOLVED_EARLY'");
+    });
+
+    it('listActiveByMonitorForUpdate locks ACTIVE classes of the monitor inside the transaction', async () => {
+      const { client, queryMock } = createMockClient();
+      queryMock.mockResolvedValueOnce({
+        rows: [
+          buildGroupClassRow({ id: 'cls000000001' }),
+          buildGroupClassRow({ id: 'cls000000002' }),
+        ],
+      });
+
+      const classes = await mapper.listActiveByMonitorForUpdate('mp0000000001', client);
+
+      expect(classes).toHaveLength(2);
+      const [sql, params] = queryMock.mock.calls[0];
+      expect(sql).toContain('FROM dream.classes');
+      expect(sql).toContain("status = 'ACTIVE'");
+      expect(sql).toContain('deleted_at IS NULL');
+      expect(sql).toContain('FOR UPDATE');
+      expect(params).toEqual(['mp0000000001']);
+    });
+
+    it('reassignActiveClassesToMonitor bulk-updates only the locked class IDs and returns them sorted', async () => {
+      const { client, queryMock } = createMockClient();
+      queryMock.mockResolvedValueOnce({
+        rows: [
+          buildGroupClassRow({ id: 'cls000000003', monitor_profile_id: 'mp0000000002' }),
+          buildGroupClassRow({ id: 'cls000000001', monitor_profile_id: 'mp0000000002' }),
+        ],
+      });
+
+      const classes = await mapper.reassignActiveClassesToMonitor(
+        'mp0000000001',
+        'mp0000000002',
+        ['cls000000003', 'cls000000001'],
+        client
+      );
+
+      expect(classes.map((groupClass) => groupClass.id)).toEqual([
+        'cls000000001',
+        'cls000000003',
+      ]);
+      expect(classes[0].monitorProfileId).toBe('mp0000000002');
+      const [sql, params] = queryMock.mock.calls[0];
+      expect(sql).toContain('UPDATE dream.classes');
+      expect(sql).toContain('monitor_profile_id = $2');
+      expect(sql).toContain('id = ANY($3::text[])');
+      expect(sql).not.toContain('WHERE monitor_profile_id = $1');
+      expect(sql).toContain("status = 'ACTIVE'");
+      expect(sql).toContain('deleted_at IS NULL');
+      expect(params).toEqual([
+        'mp0000000001',
+        'mp0000000002',
+        ['cls000000003', 'cls000000001'],
+      ]);
+    });
+
+    it('reassignActiveClassesToMonitor short-circuits an empty locked set without querying', async () => {
+      const { client, queryMock } = createMockClient();
+
+      const classes = await mapper.reassignActiveClassesToMonitor(
+        'mp0000000001',
+        'mp0000000002',
+        [],
+        client
+      );
+
+      expect(classes).toEqual([]);
+      expect(queryMock).not.toHaveBeenCalled();
     });
   });
 
@@ -362,6 +438,52 @@ describe('M1C & M1E Single-Table Mappers (DI Unit Tests)', () => {
       mockDb.getOne.mockResolvedValueOnce({ cnt: 2 });
       const activeCount = await mapper.countActiveByClassId('cls000000001');
       expect(activeCount).toBe(2);
+    });
+
+    it('countActiveByClassIds batch counts ACTIVE members and short-circuits empty input', async () => {
+      mockDb.executeQuery.mockResolvedValueOnce([
+        { class_id: 'cls000000001', cnt: 2 },
+        { class_id: 'cls000000002', cnt: '1' },
+      ]);
+      const counts = await mapper.countActiveByClassIds([
+        'cls000000001',
+        'cls000000002',
+      ]);
+      expect(counts.get('cls000000001')).toBe(2);
+      expect(counts.get('cls000000002')).toBe(1);
+
+      const [sql, params] = mockDb.executeQuery.mock.calls[0];
+      expect(sql).toContain('FROM dream.class_students');
+      expect(sql).toContain('class_id = ANY($1::text[])');
+      expect(sql).toContain("status = 'ACTIVE'");
+      expect(sql).toContain('GROUP BY class_id');
+      expect(params).toEqual([['cls000000001', 'cls000000002']]);
+
+      mockDb.executeQuery.mockClear();
+      const empty = await mapper.countActiveByClassIds([]);
+      expect(empty.size).toBe(0);
+      expect(mockDb.executeQuery).not.toHaveBeenCalled();
+    });
+
+    it('hasReadableMemberForParentAccount includes ACTIVE and CLASS_ARCHIVED_READONLY members', async () => {
+      mockDb.getOne.mockResolvedValueOnce({ '?column?': 1 });
+
+      const readable = await mapper.hasReadableMemberForParentAccount(
+        'cls000000001',
+        'accParent001'
+      );
+
+      expect(readable).toBe(true);
+      const [sql, params] = mockDb.getOne.mock.calls[0];
+      expect(sql).toContain('FROM dream.class_students');
+      expect(sql).toContain("cs.status IN ('ACTIVE', 'CLASS_ARCHIVED_READONLY')");
+      expect(sql).toContain('sp.deleted_at IS NULL');
+      expect(params).toEqual(['cls000000001', 'accParent001']);
+
+      mockDb.getOne.mockResolvedValueOnce(null);
+      await expect(
+        mapper.hasReadableMemberForParentAccount('cls000000001', 'accOther001')
+      ).resolves.toBe(false);
     });
   });
 
@@ -473,6 +595,27 @@ describe('M1C & M1E Single-Table Mappers (DI Unit Tests)', () => {
       expect(deleted).toBe(true);
       expect(mockDb.executeQuery.mock.calls[1][0]).toContain('UPDATE dream.courseware_levels');
     });
+
+    it('findByIds batch loads non-deleted levels and short-circuits empty input', async () => {
+      mockDb.executeQuery.mockResolvedValueOnce([
+        buildCoursewareLevelRow(),
+        buildCoursewareLevelRow({ id: 'cwl000000002', name_en: 'Level 2', sort_order: 2 }),
+      ]);
+      const levels = await mapper.findByIds(['cwl000000001', 'cwl000000002']);
+      expect(levels.get('cwl000000001')?.nameEn).toBe('Level 1');
+      expect(levels.get('cwl000000002')?.sortOrder).toBe(2);
+
+      const [sql, params] = mockDb.executeQuery.mock.calls[0];
+      expect(sql).toContain('FROM dream.courseware_levels');
+      expect(sql).toContain('id = ANY($1::text[])');
+      expect(sql).toContain('deleted_at IS NULL');
+      expect(params).toEqual([['cwl000000001', 'cwl000000002']]);
+
+      mockDb.executeQuery.mockClear();
+      const empty = await mapper.findByIds([]);
+      expect(empty.size).toBe(0);
+      expect(mockDb.executeQuery).not.toHaveBeenCalled();
+    });
   });
 
   // ===========================================================================
@@ -520,6 +663,36 @@ describe('M1C & M1E Single-Table Mappers (DI Unit Tests)', () => {
       const removed = await mapper.removeBinding('lp0000000001');
       expect(removed?.status).toBe('REMOVED');
       expect(mockDb.getOne.mock.calls[1][0]).toContain("SET status = 'REMOVED'");
+    });
+
+    it('listActiveByTargets filters multiple targets and short-circuits empty input', async () => {
+      mockDb.executeQuery.mockResolvedValueOnce([
+        buildLearningProgressRow({ target_type: 'CLASS', target_id: 'cls000000001' }),
+        buildLearningProgressRow({
+          id: 'lp0000000002',
+          target_type: 'CLASS',
+          target_id: 'cls000000002',
+        }),
+      ]);
+      const progress = await mapper.listActiveByTargets('CLASS', [
+        'cls000000001',
+        'cls000000002',
+      ]);
+      expect(progress).toHaveLength(2);
+      expect(progress[0].targetId).toBe('cls000000001');
+      expect(progress[1].targetId).toBe('cls000000002');
+
+      const [sql, params] = mockDb.executeQuery.mock.calls[0];
+      expect(sql).toContain('FROM dream.learning_progress');
+      expect(sql).toContain('target_type = $1');
+      expect(sql).toContain('target_id = ANY($2::text[])');
+      expect(sql).toContain("status = 'ACTIVE'");
+      expect(sql).toContain('ORDER BY target_id ASC, sort_order ASC, bound_at ASC, id ASC');
+      expect(params).toEqual(['CLASS', ['cls000000001', 'cls000000002']]);
+
+      mockDb.executeQuery.mockClear();
+      expect(await mapper.listActiveByTargets('CLASS', [])).toEqual([]);
+      expect(mockDb.executeQuery).not.toHaveBeenCalled();
     });
 
     it('updateProgressOptimistic should increment version on match and return null on version conflict', async () => {
@@ -576,6 +749,44 @@ describe('M1C & M1E Single-Table Mappers (DI Unit Tests)', () => {
       expect(conflicted).toBeNull();
       expect(queryMock.mock.calls[1][0]).toContain('AND version = $7');
       expect(queryMock.mock.calls[1][0]).not.toContain('last_teacher_updated_at');
+    });
+  });
+
+  // ===========================================================================
+  // 6. StudentProfileMapper — class binding candidate search
+  // ===========================================================================
+  describe('StudentProfileMapper', () => {
+    let mapper: StudentProfileMapper;
+
+    beforeEach(() => {
+      mapper = new StudentProfileMapper(mockDb);
+    });
+
+    it('searchClassBindingCandidatesByNickname returns [] for short prefix without querying', async () => {
+      const result = await mapper.searchClassBindingCandidatesByNickname('  ab  ');
+
+      expect(result).toEqual([]);
+      expect(mockDb.executeQuery).not.toHaveBeenCalled();
+    });
+
+    it('searchClassBindingCandidatesByNickname escapes wildcards, clamps limit, filters ACTIVE, and returns minimum fields', async () => {
+      mockDb.executeQuery.mockResolvedValueOnce([
+        { id: 'stu000000001', nickname: 'AliceZ12', age: 9 },
+      ]);
+
+      const result = await mapper.searchClassBindingCandidatesByNickname('A%_', 50);
+
+      expect(result).toEqual([{ id: 'stu000000001', nickname: 'AliceZ12', age: 9 }]);
+      expect(Object.keys(result[0]).sort()).toEqual(['age', 'id', 'nickname']);
+      const [sql, params] = mockDb.executeQuery.mock.calls[0];
+      expect(sql).toContain('SELECT id, nickname, age');
+      expect(sql).toContain('FROM dream.student_profiles');
+      expect(sql).toContain('deleted_at IS NULL');
+      expect(sql).toContain("status = 'ACTIVE'");
+      expect(sql).toContain("LOWER(nickname) LIKE LOWER($1) || '%' ESCAPE '\\'");
+      expect(sql).toContain('ORDER BY LOWER(nickname) ASC, id ASC');
+      expect(sql).toContain('LIMIT $2');
+      expect(params).toEqual(['A\\%\\_', 10]);
     });
   });
 });

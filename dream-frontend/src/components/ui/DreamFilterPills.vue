@@ -7,8 +7,10 @@
       type="button"
       role="tab"
       :aria-selected="modelValue === option.value"
-      :class="getFilterPillClasses(modelValue === option.value, size)"
-      @click="emit('update:modelValue', option.value)"
+      :disabled="option.disabled"
+      :aria-disabled="option.disabled"
+      :class="getFilterPillClasses(modelValue === option.value, size, option.disabled)"
+      @click="!option.disabled && emit('update:modelValue', option.value)"
     >
       {{ option.label }}
     </button>

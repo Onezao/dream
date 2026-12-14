@@ -26,6 +26,7 @@ import {
   SelfClaimSchema,
   StaffAccountCheckPort,
   StudentActor,
+  StudentMonitorAssociationDto,
   mapRecordToAdminDto,
   mapRecordToMonitorDto,
   mapRecordToParentDto,
@@ -232,6 +233,9 @@ export class TrialStudentService {
     if (!staffCheck.accountId) {
       throw new ApiError('Target parent account not found', 404, 'ACCOUNT_NOT_FOUND');
     }
+    if (staffCheck.accountStatus && staffCheck.accountStatus !== 'ACTIVE') {
+      throw new ApiError('Target account is not active', 400, 'CLAIM_TARGET_ACCOUNT_INACTIVE');
+    }
 
     const targetAccountId = staffCheck.accountId;
 
@@ -244,8 +248,7 @@ export class TrialStudentService {
       }
       if (
         actor.role === 'monitor' &&
-        actor.monitorProfileId &&
-        profile.trialOwnerMonitorId !== actor.monitorProfileId
+        (!actor.monitorProfileId || profile.trialOwnerMonitorId !== actor.monitorProfileId)
       ) {
         throw new ApiError('Access denied to trial student profile', 403, 'PROFILE_ACCESS_DENIED');
       }
@@ -506,32 +509,52 @@ export class TrialStudentService {
   }
 
   /**
-   * Partitions all trial-origin or UNBOUND student profiles into 4 mutually exclusive admin segments:
-   * pendingClaim (UNBOUND, no settled trial), inTrial (UNBOUND, settled trial >= 1), converted (ACTIVE), archived (ARCHIVED).
+   * Partitions the admin trial pool into 4 mutually exclusive, SQL-filtered segments:
+   * - inTrial: UNBOUND with at least one uncompleted (UNSCHEDULED or SCHEDULED) timeslot;
+   * - pendingClaim: UNBOUND with no uncompleted timeslot;
+   * - converted: ACTIVE profiles claimed within the last 30 days (archived excluded);
+   * - archived: ARCHIVED with archive_reason_type = TRIAL_EXPIRED only
+   *   (OFFICIAL_PAUSED and every other archive reason never leak into the trial pool).
+   * All four segments are resolved by a single UNION ALL mapper statement with a `segment`
+   * discriminator, so they always come from one database snapshot and their union is disjoint:
+   * a concurrent claim or schedule change cannot make the same student appear in two segments
+   * of the same response. Filtering stays in SQL; the service only groups the projected rows.
    */
   async listAdminTrialSegments(): Promise<AdminTrialSegmentsDto> {
-    const records = await this.studentProfileMapper.listAllTrial();
+    const entries = await this.studentProfileMapper.listAdminTrialSegments();
+    const segments: AdminTrialSegmentsDto = {
+      pendingClaim: [],
+      inTrial: [],
+      converted: [],
+      archived: [],
+    };
 
-    const pendingClaim: AdminStudentDto[] = [];
-    const inTrial: AdminStudentDto[] = [];
-    const converted: AdminStudentDto[] = [];
-    const archived: AdminStudentDto[] = [];
-
-    for (const record of records) {
-      const dto = mapRecordToAdminDto(record);
-      if (record.status === 'UNBOUND') {
-        if (record.lastTrialTsSettledAt === null) {
-          pendingClaim.push(dto);
-        } else {
-          inTrial.push(dto);
-        }
-      } else if (record.status === 'ACTIVE') {
-        converted.push(dto);
-      } else if (record.status === 'ARCHIVED') {
-        archived.push(dto);
-      }
+    if (entries.length === 0) {
+      return segments;
     }
 
-    return { pendingClaim, inTrial, converted, archived };
+    // One batch association query across all four segments so the frontend admin merge never
+    // overwrites trial students' associations with an empty array (no N+1).
+    const associationRows = await this.studentProfileMapper.listMonitorAssociationsByStudentIds(
+      entries.map(({ record }) => record.id)
+    );
+    const associationsByStudent = new Map<string, StudentMonitorAssociationDto[]>();
+    for (const association of associationRows) {
+      const list = associationsByStudent.get(association.studentProfileId) ?? [];
+      list.push({
+        monitorProfileId: association.monitorProfileId,
+        displayName: association.displayName,
+        relation: association.relation,
+      });
+      associationsByStudent.set(association.studentProfileId, list);
+    }
+
+    for (const { segment, record } of entries) {
+      segments[segment].push(
+        mapRecordToAdminDto(record, associationsByStudent.get(record.id) ?? [])
+      );
+    }
+
+    return segments;
   }
 }

@@ -691,6 +691,7 @@ describe('Infra Files & System Configs Routes Tests', () => {
         expect(mockOrderMapper.listByFilter).toHaveBeenCalledWith({
           parentAccountId: 'accParent001',
           status: 'PAID',
+          orderKind: 'ONE_ON_ONE',
           limit: 1,
         });
 

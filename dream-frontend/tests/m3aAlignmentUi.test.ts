@@ -165,6 +165,12 @@ describe('M3A-1 Weekly/Daily Alignment', () => {
       expect(src).toContain('findConsecutiveWeekGridCells');
     });
 
+    it('hides CalendarView ClassIn QR action when teacherClassinQrKey is null', () => {
+      const src = readSource('src/views/calendar/CalendarView.vue');
+      expect(src).toContain('if (!cell.teacherClassinQrKey) return;');
+      expect(src).toContain('v-if="selectedCell.teacherClassinQrKey"');
+    });
+
     it('wires consecutive selector, remote student search, attendance gate, layer-3 mutex, and <3h cross-group trimming in M3bActionDrawerContent.vue', () => {
       const src = readSource('src/components/calendar/M3bActionDrawerContent.vue');
       expect(src).toContain('data-testid="m3b-consecutive-section"');

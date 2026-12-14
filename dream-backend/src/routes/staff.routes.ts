@@ -6,12 +6,15 @@ import { z } from 'zod';
 import {
   AppointMonitorSchema,
   AuthAccountPort,
+  BindTeacherAccountSchema,
   CreateMonitorTeacherSchema,
   CreatePriceTierSchema,
   CreateTeacherSchema,
   LookupStaffAccountByEmailSchema,
   M4NotificationPort,
+  MonitorHandoverCancelSchema,
   MonitorHandoverWorkflow,
+  MonitorResignBodySchema,
   MonitorService,
   PriceTierService,
   PriceTierUsageCheckPort,
@@ -66,6 +69,14 @@ const UpdateMonitorQrBodySchema = z.object({
   wechatQrKey: z.string().trim().max(255).nullable(),
 });
 
+const CancelTeacherResignationBodySchema = z.object({
+  reason: z.string().trim().max(500).optional(),
+});
+
+const CancelPriceScheduleBodySchema = z.object({
+  reason: z.string().trim().max(500).optional(),
+});
+
 export const staffRoutes: FastifyPluginAsync<StaffRouteOptions> = async (
   fastify,
   options
@@ -95,6 +106,14 @@ export const staffRoutes: FastifyPluginAsync<StaffRouteOptions> = async (
       schema: { querystring: PublicTeacherQuerySchema },
     },
     controller.getPublicTeachers
+  );
+
+  server.get(
+    '/teachers/:id/classin-qr-key',
+    {
+      schema: { params: IdParamsSchema },
+    },
+    controller.getTeacherClassinQrKey
   );
 
   // ==========================================
@@ -175,6 +194,15 @@ export const staffRoutes: FastifyPluginAsync<StaffRouteOptions> = async (
     controller.updateAdminTeacher
   );
 
+  server.post(
+    '/admin/teachers/:id/bind-account',
+    {
+      preHandler: [requireRole('admin'), verifyActiveAccount],
+      schema: { params: IdParamsSchema, body: BindTeacherAccountSchema },
+    },
+    controller.bindTeacherAccount
+  );
+
   server.put(
     '/admin/teachers/:id/price/immediate',
     {
@@ -193,6 +221,15 @@ export const staffRoutes: FastifyPluginAsync<StaffRouteOptions> = async (
     controller.scheduleTeacherPrice
   );
 
+  server.delete(
+    '/admin/teachers/:id/price/schedule',
+    {
+      preHandler: [requireRole('admin'), verifyActiveAccount],
+      schema: { params: IdParamsSchema, body: CancelPriceScheduleBodySchema.nullish() },
+    },
+    controller.cancelScheduledTeacherPrice
+  );
+
   server.post(
     '/admin/teachers/:id/resign',
     {
@@ -200,6 +237,24 @@ export const staffRoutes: FastifyPluginAsync<StaffRouteOptions> = async (
       schema: { params: IdParamsSchema, body: TeacherResignationSchema },
     },
     controller.resignTeacher
+  );
+
+  server.patch(
+    '/admin/teachers/:id/resign',
+    {
+      preHandler: [requireRole('admin'), verifyActiveAccount],
+      schema: { params: IdParamsSchema, body: TeacherResignationSchema },
+    },
+    controller.rescheduleTeacherResignation
+  );
+
+  server.delete(
+    '/admin/teachers/:id/resign',
+    {
+      preHandler: [requireRole('admin'), verifyActiveAccount],
+      schema: { params: IdParamsSchema, body: CancelTeacherResignationBodySchema.nullish() },
+    },
+    controller.cancelTeacherResignation
   );
 
   server.get(
@@ -363,10 +418,19 @@ export const staffRoutes: FastifyPluginAsync<StaffRouteOptions> = async (
   );
 
   server.post(
+    '/admin/monitors/:id/handover/cancel',
+    {
+      preHandler: [requireRole('admin'), verifyActiveAccount],
+      schema: { params: IdParamsSchema, body: MonitorHandoverCancelSchema.nullish() },
+    },
+    controller.cancelMonitorHandover
+  );
+
+  server.post(
     '/admin/monitors/:id/resign',
     {
       preHandler: [requireRole('admin'), verifyActiveAccount],
-      schema: { params: IdParamsSchema },
+      schema: { params: IdParamsSchema, body: MonitorResignBodySchema.nullish() },
     },
     controller.resignMonitor
   );

@@ -252,6 +252,24 @@ export class TeacherProfileMapper extends BaseMapper<TeacherProfileRow> {
   }
 
   /**
+   * Checks whether any non-deleted active staff teacher currently uses the price tier.
+   * RESIGNED and soft-deleted rows are excluded because they no longer block tier removal.
+   */
+  async existsByCurrentPriceTier(tierId: string, client?: PoolClient): Promise<boolean> {
+    const sql = `
+      SELECT 1
+      FROM ${this.fullTableName}
+      WHERE current_price_tier_id = $1
+        AND status IN ('ACTIVE', 'ON_LEAVE', 'RESIGNING')
+        AND deleted_at IS NULL
+      LIMIT 1;
+    `;
+
+    const row = await this.executeQuerySingle<QueryResultRow>(sql, [tierId], client);
+    return Boolean(row);
+  }
+
+  /**
    * Lists non-deleted teacher profiles assigned to a given monitor.
    */
   async findByMonitorProfileId(
@@ -485,9 +503,11 @@ export class TeacherProfileMapper extends BaseMapper<TeacherProfileRow> {
   }
 
   /**
-   * Lists public-facing teacher cards (only ACTIVE or RESIGNING teachers, never RESIGNED or deleted).
+   * Lists public-facing teacher cards (ACTIVE teachers plus RESIGNING teachers whose effective
+   * resignation date has not arrived in UTC+8 yet). Never returns RESIGNED or deleted records.
    */
   async findPublicList(
+    todayUtc8: string,
     filters?: PublicTeacherFilters,
     client?: PoolClient
   ): Promise<TeacherProfileWithDetailsRecord[]> {
@@ -497,6 +517,11 @@ export class TeacherProfileMapper extends BaseMapper<TeacherProfileRow> {
     ];
     const params: unknown[] = [];
     let paramIndex = 1;
+
+    conditions.push(
+      `NOT (tp.status = 'RESIGNING' AND tp.resignation_date IS NOT NULL AND tp.resignation_date <= $${paramIndex++}::date)`
+    );
+    params.push(todayUtc8);
 
     if (filters?.priceTierId) {
       conditions.push(`tp.current_price_tier_id = $${paramIndex++}`);
@@ -518,7 +543,16 @@ export class TeacherProfileMapper extends BaseMapper<TeacherProfileRow> {
     `;
 
     const rows = await this.executeQuery<TeacherProfileWithDetailsRow>(sql, params, client);
-    return rows.map(mapRowToTeacherProfileWithDetailsRecord);
+    return rows
+      .map(mapRowToTeacherProfileWithDetailsRecord)
+      .filter(
+        (record) =>
+          !(
+            record.status === 'RESIGNING' &&
+            record.resignationDate !== null &&
+            record.resignationDate <= todayUtc8
+          )
+      );
   }
 
   /**

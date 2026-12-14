@@ -297,8 +297,12 @@ onMounted(async () => {
   window.addEventListener('online', syncOnlineStatus);
   window.addEventListener('offline', syncOnlineStatus);
   await Promise.all([fetchOrders(), fetchReferenceData()]);
-  if (route.query.create === '1' && priceTiers.value.some((pt) => pt.status === 'ACTIVE')) {
-    openCreateSheet();
+  if (route.query.create === '1') {
+    const kind: OrderKind = route.query.kind === 'GROUP' ? 'GROUP' : 'ONE_ON_ONE';
+    const classId = typeof route.query.classId === 'string' ? route.query.classId : '';
+    if (kind === 'GROUP' || priceTiers.value.some((pt) => pt.status === 'ACTIVE')) {
+      openCreateSheet({ kind, classId });
+    }
   }
 });
 
@@ -491,18 +495,19 @@ watch(createKind, (kind) => {
   }
 });
 
-function openCreateSheet(): void {
+function openCreateSheet(options?: { kind?: OrderKind; classId?: string }): void {
   createModalError.value = '';
   createFieldErrors.value = {};
-  createKind.value = 'ONE_ON_ONE';
+  createKind.value = options?.kind ?? 'ONE_ON_ONE';
   studentPicker.reset();
   const defaultTier = priceTiers.value.find((pt) => pt.status === 'ACTIVE');
   defaultFirstTierId.value = defaultTier?.id ?? '';
   const defaultExpected = defaultTier ? defaultTier.points * 8 : 144;
   const firstStudentId = studentOptions.value[0]?.value ? String(studentOptions.value[0].value) : '';
+  const defaultClassId = classOptions.value[0]?.value ? String(classOptions.value[0].value) : '';
   createForm.value = {
     studentProfileId: firstStudentId,
-    classId: classOptions.value[0]?.value ? String(classOptions.value[0].value) : '',
+    classId: options?.classId || defaultClassId,
     intendedTeacherProfileId: '',
     items: [{ priceTierId: defaultTier?.id ?? '', lessonCount: 8 }],
     lessonCount: 8,
@@ -851,7 +856,7 @@ function goDeductions(): void {
           <DreamButton variant="secondary" size="sm" :disabled="isOffline" @click="openTransferSheet">
             {{ t('orders.transferBtn') }}
           </DreamButton>
-          <DreamButton variant="primary" size="sm" :disabled="isOffline" @click="openCreateSheet">
+          <DreamButton variant="primary" size="sm" :disabled="isOffline" @click="openCreateSheet()">
             {{ t('orders.newOrderBtn') }}
           </DreamButton>
         </div>

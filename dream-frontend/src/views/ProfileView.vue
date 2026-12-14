@@ -470,7 +470,7 @@
           <input
             id="monitor-wechat-qr-input"
             type="file"
-            accept="image/*"
+            accept="image/jpeg,image/png,image/webp"
             class="hidden"
             :disabled="uploadingWechatQr || clearingWechatQr"
             @change="handleWechatQrUpload"
@@ -551,8 +551,9 @@ import { updateMePreferences, requestAvatarUploadUrl } from '../api/auth';
 import { getPrivateReadUrl, uploadFileToPresignedUrl } from '../api/file';
 import {
   getMyTeacherProfile,
+  ImageUploadValidationError,
   updateMyMonitorQr,
-  uploadProportionalWebpAsset,
+  uploadOriginalImageAsset,
   type TeacherSelfMonitorInfo,
   type TeacherSelfProfileDto,
 } from '../api/staff';
@@ -1099,6 +1100,20 @@ function revokeQrPreviewUrl() {
   }
 }
 
+function resolveWechatQrUploadErrorMessage(error: unknown): string {
+  if (error instanceof ImageUploadValidationError) {
+    return error.code === 'IMAGE_TOO_LARGE'
+      ? t('staff.qrUploadTooLarge')
+      : t('staff.qrUploadInvalid');
+  }
+  const errData = (error as { response?: { data?: unknown } })?.response?.data;
+  return resolveApiErrorMessage(
+    errData,
+    undefined,
+    error instanceof Error ? error.message : t('common.failed')
+  );
+}
+
 async function handleWechatQrUpload(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
@@ -1106,7 +1121,7 @@ async function handleWechatQrUpload(event: Event): Promise<void> {
   if (!file || uploadingWechatQr.value) return;
   uploadingWechatQr.value = true;
   try {
-    const key = await uploadProportionalWebpAsset(file, 'monitor_wechat_qr', `${file.name}.webp`);
+    const key = await uploadOriginalImageAsset(file, 'monitor_wechat_qr', file.name);
     const updated = await updateMyMonitorQr(key);
     revokeQrPreviewUrl();
     if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
@@ -1122,13 +1137,8 @@ async function handleWechatQrUpload(event: Event): Promise<void> {
     wechatQrUploaded.value = true;
     Toast({ message: t('profileMenu.wechatQrUploadedSuccess'), theme: 'success' });
   } catch (error: unknown) {
-    const errData = (error as { response?: { data?: unknown } })?.response?.data;
     Toast({
-      message: resolveApiErrorMessage(
-        errData,
-        undefined,
-        error instanceof Error ? error.message : t('common.failed')
-      ),
+      message: resolveWechatQrUploadErrorMessage(error),
       theme: 'error',
     });
   } finally {

@@ -14,6 +14,7 @@ import {
   StudentLifecycleService,
   StudentProfileService,
   StaffAccountCheckPort,
+  SystemConfigService,
   TeacherStudentAccessPort,
   TrialStudentService,
 } from '@topeetop/dream-core';
@@ -26,6 +27,7 @@ export interface StudentControllerDeps {
   studentLifecycleService?: StudentLifecycleService;
   staffAccountCheckPort?: StaffAccountCheckPort;
   teacherStudentAccessPort?: TeacherStudentAccessPort;
+  systemConfigService?: SystemConfigService;
   studentAssetCheckPort?: StudentAssetCheckPort;
   studentArchivePropagationPort?: StudentArchivePropagationPort;
 }
@@ -40,6 +42,7 @@ export class StudentController {
       deps.studentProfileService ??
       new StudentProfileService({
         teacherStudentAccessPort: deps.teacherStudentAccessPort,
+        systemConfigService: deps.systemConfigService,
       });
 
     this.trialService =
@@ -300,6 +303,33 @@ export class StudentController {
         this.resolveTraceId(request)
       );
       return reply.status(200).send({ data });
+    };
+  };
+
+  updateSchedulePrefsForRole = (role: 'parent' | 'monitor' | 'admin') => {
+    return async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+      const actor = this.buildActor(request, role);
+      const params = request.params as { id: string };
+      const data = await this.profileService.updateSchedulePrefs(
+        actor,
+        params.id,
+        request.body,
+        this.resolveTraceId(request)
+      );
+      return reply.status(200).send({ data });
+    };
+  };
+
+  deleteStudentForRole = (role: 'monitor' | 'admin') => {
+    return async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+      const actor = this.buildActor(request, role);
+      const params = request.params as { id: string };
+      await this.lifecycleService.softDeleteEmptyProfileForActor(
+        actor,
+        params.id,
+        this.resolveTraceId(request)
+      );
+      return reply.status(204).send();
     };
   };
 }

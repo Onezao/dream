@@ -7,9 +7,12 @@ import {
   executeTx as defaultExecuteTx,
 } from '@topeetop/shared-core';
 import { AuditLogMapper } from '../../db/AuditLogMapper.js';
+import { ClassMapper } from '../../db/ClassMapper.js';
+import { CourseOrderMapper } from '../../db/CourseOrderMapper.js';
 import { MonitorProfileMapper } from '../../db/MonitorProfileMapper.js';
 import { StaffStatusLogMapper } from '../../db/StaffStatusLogMapper.js';
 import { TeacherProfileMapper } from '../../db/TeacherProfileMapper.js';
+import type { GroupClassRecord } from '../../types/classCourseware.types.js';
 import type {
   MonitorProfileRecord,
   TeacherProfileRecord,
@@ -20,6 +23,14 @@ import { MonitorHandoverSchema, StaffRoleInvalidationPort } from '../teacher/tea
 
 const HANDOVER_FROZEN_DAYS = 7;
 const MS_PER_DAY = 86_400_000;
+const STAFF_STATUS_LOG_REASON_MAX_LENGTH = 200;
+
+function truncateStatusLogReason(reason: string | undefined): string | null {
+  if (!reason) {
+    return null;
+  }
+  return reason.slice(0, STAFF_STATUS_LOG_REASON_MAX_LENGTH);
+}
 
 const FAIL_CLOSED_STAFF_ACCOUNT_CHECK: StaffAccountCheckPort = {
   async checkEmailForTrialClaim() {
@@ -31,6 +42,8 @@ export interface MonitorHandoverWorkflowDeps {
   db?: DatabaseService;
   monitorProfileMapper?: MonitorProfileMapper;
   teacherProfileMapper?: TeacherProfileMapper;
+  classMapper?: ClassMapper;
+  courseOrderMapper?: CourseOrderMapper;
   trialStudentService?: TrialStudentService;
   staffStatusLogMapper?: StaffStatusLogMapper;
   auditLogMapper?: AuditLogMapper;
@@ -38,13 +51,20 @@ export interface MonitorHandoverWorkflowDeps {
   now?: () => number;
 }
 
+export interface ReassignedClassSummary {
+  id: string;
+  name: string;
+}
+
 export interface MonitorHandoverResult {
   fromMonitor: MonitorProfileRecord;
   toMonitor: MonitorProfileRecord;
   reassignedTeacherCount: number;
   reassignedTrialStudentCount: number;
+  reassignedClassCount: number;
   reassignedTeachers: TeacherProfileRecord[];
   reassignedTrialStudents: MonitorStudentDto[];
+  reassignedClasses: ReassignedClassSummary[];
 }
 
 /**
@@ -56,6 +76,8 @@ export class MonitorHandoverWorkflow {
   private readonly db?: DatabaseService;
   private readonly monitorProfileMapper: MonitorProfileMapper;
   private readonly teacherProfileMapper: TeacherProfileMapper;
+  private readonly classMapper: ClassMapper;
+  private readonly courseOrderMapper: CourseOrderMapper;
   private readonly trialStudentService: TrialStudentService;
   private readonly staffStatusLogMapper: StaffStatusLogMapper;
   private readonly auditLogMapper: AuditLogMapper;
@@ -66,6 +88,8 @@ export class MonitorHandoverWorkflow {
     this.db = deps.db;
     this.monitorProfileMapper = deps.monitorProfileMapper ?? new MonitorProfileMapper(deps.db);
     this.teacherProfileMapper = deps.teacherProfileMapper ?? new TeacherProfileMapper(deps.db);
+    this.classMapper = deps.classMapper ?? new ClassMapper(deps.db);
+    this.courseOrderMapper = deps.courseOrderMapper ?? new CourseOrderMapper(deps.db);
     this.trialStudentService =
       deps.trialStudentService ??
       new TrialStudentService({
@@ -136,11 +160,44 @@ export class MonitorHandoverWorkflow {
         throw new ApiError('Monitor profile not found', 404, 'MONITOR_NOT_FOUND');
       }
 
-      if (fromMonitor.status !== 'ACTIVE' || toMonitor.status !== 'ACTIVE') {
+      const sourceIsHandoverEligible =
+        fromMonitor.status === 'ACTIVE' || fromMonitor.status === 'HANDOVER_FROZEN';
+      if (!sourceIsHandoverEligible || toMonitor.status !== 'ACTIVE') {
         throw new ApiError(
-          'Both source and target monitors must be ACTIVE for handover',
+          'Source monitor must be ACTIVE or HANDOVER_FROZEN and target monitor must be ACTIVE for handover',
           409,
           'MONITOR_NOT_ACTIVE'
+        );
+      }
+
+      // Collect and lock the source monitor's active classes before mutating the monitor row.
+      const activeClasses: GroupClassRecord[] =
+        await this.classMapper.listActiveByMonitorForUpdate(fromMonitor.id, client);
+
+      const blockedClasses: Array<{
+        classId: string;
+        className: string;
+        pendingOrderCount: number;
+      }> = [];
+      for (const groupClass of activeClasses) {
+        const pendingOrderCount = await this.courseOrderMapper.countPendingGroupByClass(
+          groupClass.id,
+          client
+        );
+        if (pendingOrderCount > 0) {
+          blockedClasses.push({
+            classId: groupClass.id,
+            className: groupClass.name,
+            pendingOrderCount,
+          });
+        }
+      }
+      if (blockedClasses.length > 0) {
+        throw new ApiError(
+          'Classes with pending orders must be settled before handover',
+          409,
+          'MONITOR_HANDOVER_CLASS_HAS_PENDING_ORDERS',
+          { blockedClasses }
         );
       }
 
@@ -160,6 +217,21 @@ export class MonitorHandoverWorkflow {
         throw new ApiError('Monitor profile not found', 404, 'MONITOR_NOT_FOUND');
       }
 
+      // Only the classes locked above are migrated. A class inserted after the lock keeps
+      // the frozen source monitor and is intentionally not reassigned.
+      const reassignedClassRecords = await this.classMapper.reassignActiveClassesToMonitor(
+        fromMonitor.id,
+        toMonitor.id,
+        activeClasses.map((groupClass) => groupClass.id),
+        client
+      );
+      const reassignedClasses: ReassignedClassSummary[] = reassignedClassRecords.map(
+        (groupClass) => ({
+          id: groupClass.id,
+          name: groupClass.name,
+        })
+      );
+
       const reassignedTeachers = await this.teacherProfileMapper.reassignTeachersToMonitor(
         fromMonitor.id,
         toMonitor.id,
@@ -178,15 +250,16 @@ export class MonitorHandoverWorkflow {
         {
           entityType: 'MONITOR',
           entityId: fromMonitor.id,
-          fromStatus: 'ACTIVE',
+          fromStatus: fromMonitor.status,
           toStatus: 'HANDOVER_FROZEN',
           triggerSource: 'MONITOR_HANDOVER',
           actorAccountId,
-          reason: parsed.data.reason,
+          reason: truncateStatusLogReason(parsed.data.reason),
           metadata: {
             toMonitorId: toMonitor.id,
             reassignedTeacherCount: reassignedTeachers.length,
             reassignedTrialStudentCount: reassignedTrialStudents.length,
+            reassignedClassCount: reassignedClasses.length,
           },
           traceId: traceId ?? null,
         },
@@ -201,7 +274,7 @@ export class MonitorHandoverWorkflow {
           targetType: 'monitor_profile',
           targetId: fromMonitor.id,
           beforeState: {
-            status: 'ACTIVE',
+            status: fromMonitor.status,
             monitorProfileId: fromMonitor.id,
           },
           afterState: {
@@ -209,6 +282,7 @@ export class MonitorHandoverWorkflow {
             toMonitorId: toMonitor.id,
             reassignedTeacherCount: reassignedTeachers.length,
             reassignedTrialStudentCount: reassignedTrialStudents.length,
+            reassignedClassCount: reassignedClasses.length,
             reason: parsed.data.reason,
           },
           traceId: traceId ?? null,
@@ -221,13 +295,103 @@ export class MonitorHandoverWorkflow {
         toMonitor,
         reassignedTeacherCount: reassignedTeachers.length,
         reassignedTrialStudentCount: reassignedTrialStudents.length,
+        reassignedClassCount: reassignedClasses.length,
         reassignedTeachers,
         reassignedTrialStudents,
+        reassignedClasses,
       };
     });
 
     if (result.fromMonitor.accountId && this.staffRoleInvalidationPort) {
       await this.staffRoleInvalidationPort.invalidateAccounts([result.fromMonitor.accountId]);
+    }
+
+    return result;
+  }
+
+  /**
+   * Cancels a pending handover by unfreezing a HANDOVER_FROZEN monitor.
+   *
+   * Assets already reassigned by the handover are intentionally not reverted: there is no
+   * reliable provenance to distinguish handover moves from later admin reassignments, so
+   * reverting could clobber legitimate changes. This ruling is recorded in the audit metadata.
+   */
+  async cancelHandover(
+    actorAccountId: string,
+    monitorId: string,
+    reason?: string,
+    traceId?: string
+  ): Promise<MonitorProfileRecord> {
+    const result = await this.runTx(async (client) => {
+      const monitor = await this.monitorProfileMapper.findByIdForUpdate(monitorId, client);
+      if (!monitor) {
+        throw new ApiError('Monitor profile not found', 404, 'MONITOR_NOT_FOUND');
+      }
+      if (monitor.status !== 'HANDOVER_FROZEN') {
+        throw new ApiError(
+          'Monitor is not in a frozen handover state',
+          409,
+          'MONITOR_NOT_FROZEN'
+        );
+      }
+
+      const unfrozen = await this.monitorProfileMapper.update(
+        monitor.id,
+        {
+          status: 'ACTIVE',
+          handoverFrozenAt: null,
+          handoverExpiresAt: null,
+        },
+        client
+      );
+      if (!unfrozen) {
+        throw new ApiError('Monitor profile not found', 404, 'MONITOR_NOT_FOUND');
+      }
+
+      await this.staffStatusLogMapper.append(
+        {
+          entityType: 'MONITOR',
+          entityId: monitor.id,
+          fromStatus: 'HANDOVER_FROZEN',
+          toStatus: 'ACTIVE',
+          triggerSource: 'MONITOR_HANDOVER_CANCELLED',
+          actorAccountId,
+          reason: truncateStatusLogReason(reason),
+          metadata: {
+            assetsReverted: false,
+          },
+          traceId: traceId ?? null,
+        },
+        client
+      );
+
+      await this.auditLogMapper.append(
+        {
+          actorAccountId,
+          module: 'M1B',
+          action: 'MONITOR_HANDOVER_CANCELLED',
+          targetType: 'monitor_profile',
+          targetId: monitor.id,
+          beforeState: {
+            status: 'HANDOVER_FROZEN',
+            handoverFrozenAt: monitor.handoverFrozenAt,
+            handoverExpiresAt: monitor.handoverExpiresAt,
+          },
+          afterState: {
+            status: 'ACTIVE',
+            reason: reason ?? null,
+            assetsReverted: false,
+          },
+          traceId: traceId ?? null,
+        },
+        client
+      );
+
+      return unfrozen;
+    });
+
+    if (result.accountId && this.staffRoleInvalidationPort) {
+      await this.staffRoleInvalidationPort.invalidateAccounts([result.accountId]);
     }
 
     return result;

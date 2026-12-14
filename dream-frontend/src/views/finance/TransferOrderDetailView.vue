@@ -36,7 +36,7 @@ import {
 import { MAX_PROOF_FILES, prepareProofUploadFile } from '../../utils/proofUpload';
 import { isImageProofKey, proofFileName } from '../../utils/transferOrder';
 import { listAdminMonitors, getPublicTeachers, type MonitorProfileDto, type PublicTeacherCardDto } from '../../api/staff';
-import { listAdminStudents, listMonitorStudents, type AdminStudentDto } from '../../api/students';
+import { listAdminStudents, listMonitorStudents, type MonitorStudentDto } from '../../api/students';
 import { listClasses, type GroupClassDto } from '../../api/classesCourseware';
 
 const { t } = useI18n();
@@ -55,7 +55,7 @@ const groupView = ref<string>('STUDENT');
 // Lookup maps for human-readable group headers & holder names
 const monitors = ref<MonitorProfileDto[]>([]);
 const teachers = ref<PublicTeacherCardDto[]>([]);
-const students = ref<AdminStudentDto[]>([]);
+const students = ref<MonitorStudentDto[]>([]);
 const classes = ref<GroupClassDto[]>([]);
 
 const studentNameMap = computed(() => new Map(students.value.map((s) => [s.id, s.nickname])));

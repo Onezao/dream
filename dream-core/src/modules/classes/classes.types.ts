@@ -41,7 +41,6 @@ export type CreateGroupClassInput = z.infer<typeof CreateGroupClassSchema>;
 export const UpdateGroupClassSchema = z.object({
   name: z.string().trim().min(1).max(64).optional(),
   shortName: z.string().trim().min(2).max(12).optional(),
-  monitorProfileId: z.string().trim().min(1).max(12).optional(),
   teacherProfileId: z.string().trim().min(1).max(12).nullable().optional(),
   maxStudents: z.number().int().min(2).max(20).optional(),
   feePointsPerLesson: z.number().int().min(1).optional(),
@@ -63,15 +62,29 @@ export const DissolveGroupClassSchema = z.object({
     'OTHER_OBJECTIVE_REASON',
   ]),
   dissolveDisposition: z.enum(['TRANSFER_NEW_CLASS', 'REFUND_CLOSE']),
-  dissolveRemark: z.string().trim().min(1, 'Dissolve remark is required').max(1000),
+  dissolveRemark: z.string().trim().min(1, 'Dissolve remark is required').max(200),
 });
 export type DissolveGroupClassInput = z.infer<typeof DissolveGroupClassSchema>;
+
+export const SearchClassStudentCandidatesQuerySchema = z.object({
+  q: z.string().trim().min(3).max(30),
+});
+export type SearchClassStudentCandidatesQueryInput = z.infer<
+  typeof SearchClassStudentCandidatesQuerySchema
+>;
+
+export interface ClassStudentCandidateDto {
+  id: string;
+  nickname: string;
+  age: number;
+}
 
 /**
  * Port for downstream schedule/order lifecycle guards before archiving or dissolving a group class.
  */
 export interface ClassLifecycleGuardPort {
   isReady(): boolean;
+  assertCanArchive(classId: string, client?: PoolClient): Promise<void>;
   assertCanArchiveOrDissolve(classId: string, client?: PoolClient): Promise<void>;
   hasActiveScheduledLessons(classId: string, client?: PoolClient): Promise<boolean>;
   hasOrdersOrTimeslots?(classId: string, client?: PoolClient): Promise<boolean>;
@@ -101,6 +114,10 @@ export class FailClosedClassLifecycleGuardStub implements ClassLifecycleGuardPor
     return false;
   }
 
+  async assertCanArchive(_classId: string, _client?: PoolClient): Promise<void> {
+    throw new ApiError('Class lifecycle guard is not ready', 503, 'GUARD_NOT_READY');
+  }
+
   async assertCanArchiveOrDissolve(_classId: string, _client?: PoolClient): Promise<void> {
     throw new ApiError('Class lifecycle guard is not ready', 503, 'GUARD_NOT_READY');
   }
@@ -118,6 +135,7 @@ export interface ClassDissolveResult {
   groupClass: GroupClassRecord;
   archivedMembers: ClassStudentRecord[];
   cancelledPendingOrderIds?: string[];
+  cancelledSubstitutionTicketIds?: string[];
   releasedHoldCount?: number;
   deductionId?: string | null;
   futureScheduledCount?: number;

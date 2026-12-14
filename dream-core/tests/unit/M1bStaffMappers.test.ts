@@ -9,6 +9,7 @@ import {
   StaffStatusLogMapper,
   TeacherProfileMapper,
   MonitorProfileMapper,
+  TimeslotMapper,
 } from '../../src/db/index.js';
 import type {
   MonitorProfileRow,
@@ -263,7 +264,39 @@ describe('M1B Staff Mappers (DI Unit Tests)', () => {
   });
 
   // ===========================================================================
-  // 3. TeacherWeeklyTemplateMapper
+  // 3. TimeslotMapper fixed-price recipient query
+  // ===========================================================================
+  describe('TimeslotMapper (price-change recipients)', () => {
+    it('lists distinct parent account IDs for fixed 1v1 lessons in [from, toExclusive)', async () => {
+      const mapper = new TimeslotMapper(mockDb);
+      mockDb.executeQuery.mockResolvedValueOnce([
+        { account_id: 'accParent001' },
+        { account_id: 'accParent002' },
+      ]);
+
+      const accountIds = await mapper.listFixedLessonParentAccountIdsByTeacher(
+        'tp0000000001',
+        '2026-11-30',
+        '2026-12-28'
+      );
+
+      expect(accountIds).toEqual(['accParent001', 'accParent002']);
+      const [sql, params] = mockDb.executeQuery.mock.calls[0];
+      expect(sql).toContain('SELECT DISTINCT sp.account_id');
+      expect(sql).toContain('JOIN dream.student_profiles sp');
+      expect(sql).toContain("ts.slot_kind = 'ONE_ON_ONE'");
+      expect(sql).toContain("ts.schedule_kind = 'FIXED'");
+      expect(sql).toContain("ts.status IN ('SCHEDULED', 'COMPLETED')");
+      expect(sql).toContain('ts.original_teacher_id = $1 OR ts.current_teacher_id = $1');
+      expect(sql).toContain('ts.lesson_date >= $2::date');
+      expect(sql).toContain('ts.lesson_date < $3::date');
+      expect(sql).toContain('sp.account_id IS NOT NULL');
+      expect(params).toEqual(['tp0000000001', '2026-11-30', '2026-12-28']);
+    });
+  });
+
+  // ===========================================================================
+  // 4. TeacherWeeklyTemplateMapper
   // ===========================================================================
   describe('TeacherWeeklyTemplateMapper', () => {
     let mapper: TeacherWeeklyTemplateMapper;
@@ -403,7 +436,7 @@ describe('M1B Staff Mappers (DI Unit Tests)', () => {
       };
       mockDb.executeQuery.mockResolvedValueOnce([publicRow]);
 
-      const list = await mapper.findPublicList({ priceTierId: 'prtDev000018' });
+      const list = await mapper.findPublicList('2026-12-14', { priceTierId: 'prtDev000018' });
       expect(list).toHaveLength(1);
       expect(list[0].status).toBe('RESIGNING');
       expect(list[0].currentPriceTierId).toBe('prtDev000018');
@@ -412,10 +445,32 @@ describe('M1B Staff Mappers (DI Unit Tests)', () => {
 
       const [sql, params] = mockDb.executeQuery.mock.calls[0];
       expect(sql).toContain("tp.status IN ('ACTIVE', 'RESIGNING')");
-      expect(sql).toContain('tp.current_price_tier_id = $1');
+      expect(sql).toContain(
+        "NOT (tp.status = 'RESIGNING' AND tp.resignation_date IS NOT NULL AND tp.resignation_date <= $1::date)"
+      );
+      expect(sql).toContain('tp.current_price_tier_id = $2');
       expect(sql).not.toContain('teacher_levels');
       expect(sql).not.toContain('skill_course_type_ids');
-      expect(params).toEqual(['prtDev000018']);
+      expect(params).toEqual(['2026-12-14', 'prtDev000018']);
+    });
+
+    it('findPublicList excludes RESIGNING teachers whose resignation date is today (UTC+8)', async () => {
+      const dueTodayRow: TeacherProfileWithDetailsRow = {
+        ...buildTeacherRow({ status: 'RESIGNING', resignation_date: '2026-12-14' }),
+        monitor_display_name: 'Sarah Monitor',
+        price_tier_points: 18,
+        price_tier_label_zh: '18积分',
+        price_tier_label_en: '18 Pts',
+      };
+      mockDb.executeQuery.mockResolvedValueOnce([dueTodayRow]);
+
+      const list = await mapper.findPublicList('2026-12-14');
+      expect(list).toHaveLength(0);
+      const [sql, params] = mockDb.executeQuery.mock.calls[0];
+      expect(sql).toContain(
+        "NOT (tp.status = 'RESIGNING' AND tp.resignation_date IS NOT NULL AND tp.resignation_date <= $1::date)"
+      );
+      expect(params).toEqual(['2026-12-14']);
     });
 
     it('findResigningDueByDate should query RESIGNING teachers with resignation_date <= todayUtc8Date', async () => {
@@ -496,6 +551,51 @@ describe('M1B Staff Mappers (DI Unit Tests)', () => {
       expect(frozen?.status).toBe('HANDOVER_FROZEN');
       expect(frozen?.handoverFrozenAt).toBeInstanceOf(Date);
       expect(frozen?.handoverExpiresAt).toBeInstanceOf(Date);
+    });
+
+    it('update persists re-appointment columns appointedBy and appointedAt', async () => {
+      const { client, queryMock } = createMockClient();
+      queryMock.mockResolvedValueOnce({
+        rows: [
+          buildMonitorRow({
+            status: 'ACTIVE',
+            display_name: 'Sarah Rehired',
+            appointed_by: 'adm000000002',
+            appointed_at: '2026-12-14T00:00:00Z',
+            resigned_at: null,
+            resigned_by: null,
+          }),
+        ],
+      });
+
+      const updated = await mapper.update(
+        'mp0000000001',
+        {
+          status: 'ACTIVE',
+          displayName: 'Sarah Rehired',
+          appointedBy: 'adm000000002',
+          appointedAt: '2026-12-14T00:00:00Z',
+          resignedAt: null,
+          resignedBy: null,
+        },
+        client
+      );
+
+      const [sql, params] = queryMock.mock.calls[0];
+      expect(sql).toContain('appointed_by = $');
+      expect(sql).toContain('appointed_at = $');
+      expect(params).toEqual([
+        'mp0000000001',
+        'ACTIVE',
+        'Sarah Rehired',
+        'adm000000002',
+        '2026-12-14T00:00:00Z',
+        null,
+        null,
+      ]);
+      expect(updated?.appointedBy).toBe('adm000000002');
+      expect(updated?.appointedAt).toBeInstanceOf(Date);
+      expect(updated?.displayName).toBe('Sarah Rehired');
     });
   });
 });

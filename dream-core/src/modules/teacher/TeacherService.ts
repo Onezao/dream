@@ -8,6 +8,7 @@ import {
 } from '@topeetop/shared-core';
 import { AuditLogMapper } from '../../db/AuditLogMapper.js';
 import { ClassMapper } from '../../db/ClassMapper.js';
+import { CourseOrderMapper } from '../../db/CourseOrderMapper.js';
 import { MonitorProfileMapper } from '../../db/MonitorProfileMapper.js';
 import { PriceTierMapper } from '../../db/PriceTierMapper.js';
 import { StaffStatusLogMapper } from '../../db/StaffStatusLogMapper.js';
@@ -32,9 +33,11 @@ import { TimeslotMapper } from '../../db/TimeslotMapper.js';
 import type {
   MonitorProfileRecord,
   TeacherProfileRecord,
+  TeacherProfileStatus,
   TeacherProfileWithDetailsRecord,
   UpdateTeacherProfileDbInput,
 } from '../../types/teacherProfile.types.js';
+import { TimeSlotClock } from '../scheduling/scheduling.types.js';
 import { AuditHelper } from '../shared/AuditHelper.js';
 import { CycleAnchorCalculator } from '../shared/CycleAnchorCalculator.js';
 import { SystemConfigService } from '../shared/SystemConfigService.js';
@@ -50,6 +53,8 @@ import type {
   PreparedDispatchHandle,
 } from '../notification/notification.types.js';
 import {
+  BindTeacherAccountInput,
+  BindTeacherAccountSchema,
   CreateMonitorTeacherSchema,
   CreateTeacherSchema,
   FailClosedStaffLifecycleGuardStub,
@@ -88,6 +93,7 @@ export interface TeacherServiceDeps {
   timeslotMapper?: TimeslotMapper;
   studentProfileMapper?: StudentProfileMapper;
   classMapper?: ClassMapper;
+  courseOrderMapper?: CourseOrderMapper;
   staffStatusLogMapper?: StaffStatusLogMapper;
   auditLogMapper?: AuditLogMapper;
   systemConfigService?: SystemConfigService;
@@ -108,6 +114,67 @@ export interface DailyTeacherBatchResult {
 
 function formatUtc8Date(utcMs: number): string {
   return new Date(utcMs + UTC8_OFFSET_MS).toISOString().slice(0, 10);
+}
+
+const RESIGNATION_MAX_DAYS_AHEAD = 60;
+const STAFF_STATUS_LOG_REASON_MAX_LENGTH = 200;
+
+interface ResignationDateWindow {
+  todayUtc8: string;
+  maxDate: string;
+}
+
+function resolveResignationDateWindow(utcMs: number): ResignationDateWindow {
+  const todayUtc8 = formatUtc8Date(utcMs);
+  return {
+    todayUtc8,
+    maxDate: TimeSlotClock.addDaysIsoDate(todayUtc8, RESIGNATION_MAX_DAYS_AHEAD),
+  };
+}
+
+function assertResignationDateWithinWindow(
+  resignationDate: string,
+  window: ResignationDateWindow
+): void {
+  const details = {
+    resignationDate,
+    minDate: window.todayUtc8,
+    maxDate: window.maxDate,
+  };
+
+  if (!isValidIsoCalendarDate(resignationDate)) {
+    throw new ApiError(
+      'Resignation date is not a valid calendar date',
+      400,
+      'INVALID_RESIGNATION_DATE',
+      details
+    );
+  }
+
+  if (resignationDate < window.todayUtc8 || resignationDate > window.maxDate) {
+    throw new ApiError(
+      'Resignation date is outside the allowed window',
+      400,
+      'INVALID_RESIGNATION_DATE',
+      details
+    );
+  }
+}
+
+function isValidIsoCalendarDate(dateStr: string): boolean {
+  try {
+    TimeSlotClock.parseIsoDate(dateStr);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function truncateStatusLogReason(reason: string | undefined): string | null {
+  if (!reason) {
+    return null;
+  }
+  return reason.slice(0, STAFF_STATUS_LOG_REASON_MAX_LENGTH);
 }
 
 function getIsoWeekdayFromDateOnly(dateStr: string): WeeklyDayKey | null {
@@ -158,6 +225,7 @@ export class TeacherService
   private readonly timeslotMapper: TimeslotMapper;
   private readonly studentProfileMapper: StudentProfileMapper;
   private readonly classMapper: ClassMapper;
+  private readonly courseOrderMapper: CourseOrderMapper;
   private readonly staffStatusLogMapper: StaffStatusLogMapper;
   private readonly auditLogMapper: AuditLogMapper;
   private readonly systemConfigService: SystemConfigService;
@@ -181,6 +249,7 @@ export class TeacherService
     this.timeslotMapper = deps.timeslotMapper ?? new TimeslotMapper(deps.db);
     this.studentProfileMapper = deps.studentProfileMapper ?? new StudentProfileMapper(deps.db);
     this.classMapper = deps.classMapper ?? new ClassMapper(deps.db);
+    this.courseOrderMapper = deps.courseOrderMapper ?? new CourseOrderMapper(deps.db);
     this.staffStatusLogMapper = deps.staffStatusLogMapper ?? new StaffStatusLogMapper(deps.db);
     this.auditLogMapper = deps.auditLogMapper ?? new AuditLogMapper(deps.db);
     this.systemConfigService =
@@ -451,6 +520,195 @@ export class TeacherService
   }
 
   /**
+   * Resolves and validates an M0A account for teacher binding.
+   * Missing accounts fail 404 ACCOUNT_NOT_FOUND; anything not normally active
+   * (unverified/banned/locked/deleted) fails 409 ACCOUNT_NOT_ACTIVE.
+   */
+  private async resolveBindableAccount(
+    input: BindTeacherAccountInput
+  ): Promise<AuthAccountSummary> {
+    if (!this.accountLookupPort) {
+      throw new ApiError('Account lookup port is not ready', 503, 'GUARD_NOT_READY');
+    }
+
+    let account: AuthAccountSummary | null;
+    if (input.accountId) {
+      const accounts = await this.accountLookupPort.findByIds([input.accountId]);
+      account = accounts.get(input.accountId) ?? null;
+    } else {
+      account = await this.accountLookupPort.findByEmail(input.email as string);
+    }
+
+    if (!account) {
+      throw new ApiError(
+        'Account not found for the specified account',
+        404,
+        'ACCOUNT_NOT_FOUND'
+      );
+    }
+
+    const nowMs = this.now();
+    const bannedActive =
+      account.bannedUntil instanceof Date && account.bannedUntil.getTime() > nowMs;
+    const lockedActive =
+      account.lockedUntil instanceof Date && account.lockedUntil.getTime() > nowMs;
+
+    if (
+      account.accountStatus !== 'ACTIVE' ||
+      Boolean(account.deletedAt) ||
+      bannedActive ||
+      lockedActive
+    ) {
+      throw new ApiError('Target account is not active', 409, 'ACCOUNT_NOT_ACTIVE');
+    }
+
+    return account;
+  }
+
+  /**
+   * Applies the account binding update, translating the unique partial index conflict
+   * into the documented 409 so a concurrent bind cannot surface a raw DB error.
+   */
+  private async applyTeacherAccountBinding(
+    client: PoolClient,
+    teacherId: string,
+    data: UpdateTeacherProfileDbInput
+  ): Promise<TeacherProfileRecord | null> {
+    try {
+      return await this.teacherProfileMapper.update(teacherId, data, client);
+    } catch (err: unknown) {
+      if ((err as { code?: string })?.code === '23505') {
+        throw new ApiError(
+          'Account is already bound to another teacher profile',
+          409,
+          'TEACHER_ACCOUNT_ALREADY_BOUND'
+        );
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Binds an M0A account to a PENDING_BIND teacher draft or rebinds an already-bound,
+   * non-resigned teacher. The teacher row is locked, the target account must be normally
+   * active and not bound to another non-deleted teacher.
+   *
+   * A PENDING_BIND teacher transitions to ACTIVE; rebinding preserves the current status.
+   * Repeated binding of the same account to the same teacher is idempotent (no new logs).
+   */
+  async bindAccount(
+    actorAccountId: string,
+    teacherId: string,
+    rawInput: unknown,
+    traceId?: string
+  ): Promise<TeacherProfileRecord> {
+    const parsed = BindTeacherAccountSchema.safeParse(rawInput);
+    if (!parsed.success) {
+      throw new ApiError('Validation failed', 400, 'VALIDATION_FAILED', parsed.error.flatten());
+    }
+
+    const result = await this.runTx(async (client) => {
+      const teacher = await this.teacherProfileMapper.findByIdForUpdate(teacherId, client);
+      if (!teacher) {
+        throw new ApiError('Teacher profile not found', 404, 'TEACHER_NOT_FOUND');
+      }
+      if (teacher.status === 'RESIGNED') {
+        throw new ApiError(
+          'Resigned teacher profile cannot be bound to an account',
+          409,
+          'TEACHER_NOT_BINDABLE'
+        );
+      }
+
+      const account = await this.resolveBindableAccount(parsed.data);
+
+      const existingBinding = await this.teacherProfileMapper.findByAccountId(account.id, client);
+      if (existingBinding && existingBinding.id !== teacherId) {
+        throw new ApiError(
+          'Account is already bound to another teacher profile',
+          409,
+          'TEACHER_ACCOUNT_ALREADY_BOUND'
+        );
+      }
+
+      const nextStatus: TeacherProfileStatus =
+        teacher.status === 'PENDING_BIND' ? 'ACTIVE' : teacher.status;
+      const isIdempotent = teacher.accountId === account.id && nextStatus === teacher.status;
+      if (isIdempotent) {
+        return { record: teacher, accountId: account.id, changed: false };
+      }
+
+      const updated = await this.applyTeacherAccountBinding(client, teacherId, {
+        accountId: account.id,
+        ...(nextStatus !== teacher.status ? { status: nextStatus } : {}),
+      });
+      if (!updated) {
+        throw new ApiError('Teacher profile not found', 404, 'TEACHER_NOT_FOUND');
+      }
+
+      await this.staffStatusLogMapper.append(
+        {
+          entityType: 'TEACHER',
+          entityId: teacherId,
+          fromStatus: teacher.status,
+          toStatus: nextStatus,
+          triggerSource: 'ADMIN_BIND_ACCOUNT',
+          actorAccountId,
+          metadata: {
+            accountId: account.id,
+            previousAccountId: teacher.accountId,
+          },
+          traceId: traceId ?? null,
+        },
+        client
+      );
+
+      await this.auditLogMapper.append(
+        {
+          actorAccountId,
+          module: 'M1B',
+          action: 'TEACHER_ACCOUNT_BOUND',
+          targetType: 'teacher_profile',
+          targetId: teacherId,
+          beforeState: {
+            accountId: teacher.accountId,
+            status: teacher.status,
+          },
+          afterState: {
+            accountId: account.id,
+            status: nextStatus,
+          },
+          traceId: traceId ?? null,
+        },
+        client
+      );
+
+      return { record: updated, accountId: account.id, changed: true };
+    });
+
+    if (result.changed) {
+      if (this.staffRoleInvalidationPort) {
+        try {
+          await this.staffRoleInvalidationPort.invalidateAccounts([result.accountId]);
+        } catch (err: unknown) {
+          console.warn({
+            event: 'STAFF_ROLE_INVALIDATION_FAILED',
+            accountId: result.accountId,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      } else {
+        console.warn({
+          event: 'STAFF_ROLE_INVALIDATION_PORT_MISSING',
+          accountId: result.accountId,
+        });
+      }
+    }
+
+    return result.record;
+  }
+
+  /**
    * Updates teacher profile attributes and writes field-level audit diffs via AuditHelper.
    */
   async updateProfile(
@@ -555,10 +813,42 @@ export class TeacherService
    * Returns public-facing teacher cards (never RESIGNED, strips PII and internal audit fields).
    */
   async getPublicList(filters?: PublicTeacherFilters): Promise<PublicTeacherCardDto[]> {
-    const records = await this.teacherProfileMapper.findPublicList(filters);
+    const todayUtc8 = formatUtc8Date(this.now());
+    const records = await this.teacherProfileMapper.findPublicList(todayUtc8, filters);
     return records
       .filter((record) => record.status !== 'RESIGNED')
       .map(mapRecordToPublicTeacherCardDto);
+  }
+
+  /**
+   * Returns the teacher's private ClassIn QR storage key only to a parent who has at least
+   * one PAID ONE_ON_ONE course order. The read URL itself stays guarded by getPrivateReadUrl.
+   */
+  async getClassinQrKeyForParent(
+    actorAccountId: string,
+    teacherId: string
+  ): Promise<{ key: string }> {
+    const teacher = await this.teacherProfileMapper.findById(teacherId);
+    if (!teacher || teacher.status === 'RESIGNED') {
+      throw new ApiError('Teacher profile not found', 404, 'TEACHER_NOT_FOUND');
+    }
+    if (!teacher.classinQrKey) {
+      throw new ApiError('ClassIn QR code is not set', 404, 'CLASSIN_QR_NOT_SET');
+    }
+    const paidOrders = await this.courseOrderMapper.listByFilter({
+      parentAccountId: actorAccountId,
+      status: 'PAID',
+      orderKind: 'ONE_ON_ONE',
+      limit: 1,
+    });
+    if (paidOrders.length === 0) {
+      throw new ApiError(
+        'ClassIn contact unlocks after purchase',
+        403,
+        'CLASSIN_QR_REQUIRES_PURCHASE'
+      );
+    }
+    return { key: teacher.classinQrKey };
   }
 
   private computeClosedWeeklySlotKeys(
@@ -701,6 +991,65 @@ export class TeacherService
   }
 
   /**
+   * Builds neutral M4 renewal cards for parents holding a fixed 1v1 slot under the teacher
+   * within the current cycle. Recipients are deduplicated and the acting account is excluded.
+   * Bilingual fields intentionally use the same English copy, matching existing core precedent.
+   */
+  private async buildPriceChangeNotifications(params: {
+    actorAccountId: string;
+    teacher: TeacherProfileRecord;
+    tierPoints: number;
+    effectiveDate: string;
+    scheduled: boolean;
+    cycleStartDate: string;
+    nextCycleStartDate: string;
+    dedupKey: string;
+    client: PoolClient;
+  }): Promise<NotificationDispatchItem[]> {
+    const accountIds = await this.timeslotMapper.listFixedLessonParentAccountIdsByTeacher(
+      params.teacher.id,
+      params.cycleStartDate,
+      params.nextCycleStartDate,
+      params.client
+    );
+
+    const title = params.scheduled
+      ? 'Teacher Price Change Scheduled'
+      : 'Teacher Price Updated';
+    const summary = `New price tier: ${params.tierPoints} points from ${params.effectiveDate}.`;
+    const body = params.scheduled
+      ? `The price tier for teacher ${params.teacher.displayName} will change to ${params.tierPoints} points per lesson effective ${params.effectiveDate}. Your next renewal will use the new tier.`
+      : `The price tier for teacher ${params.teacher.displayName} is now ${params.tierPoints} points per lesson effective ${params.effectiveDate}. Your next renewal will use the new tier.`;
+
+    const seen = new Set<string>();
+    const items: NotificationDispatchItem[] = [];
+    for (const accountId of accountIds) {
+      if (!accountId || accountId === params.actorAccountId || seen.has(accountId)) {
+        continue;
+      }
+      seen.add(accountId);
+      items.push({
+        recipientAccountId: accountId,
+        businessView: 'PARENT',
+        controlledTag: 'RENEWAL_REMINDER',
+        cardSurface: 'NEUTRAL',
+        titleZh: title,
+        titleEn: title,
+        summaryZh: summary,
+        summaryEn: summary,
+        bodyZh: body,
+        bodyEn: body,
+        targetEntityType: 'TEACHER_PROFILE',
+        targetEntityId: params.teacher.id,
+        dedupKey: params.dedupKey.slice(0, 96),
+        sendEmail: false,
+      });
+    }
+
+    return items;
+  }
+
+  /**
    * Updates a teacher's weekly availability template using optimistic locking (`409 STALE_DATA_CONFLICT`),
    * future occupancy conflict detection (`409 WEEKLY_TEMPLATE_CONFLICTS`), and M4 notifications.
    */
@@ -838,6 +1187,7 @@ export class TeacherService
 
   /**
    * Immediately updates a teacher's price tier and cancels any PENDING scheduled price change.
+   * Parent renewal notifications are enqueued in-transaction and flushed post-commit.
    */
   async updateImmediatePrice(
     actorAccountId: string,
@@ -846,13 +1196,20 @@ export class TeacherService
     reason?: string,
     traceId?: string
   ): Promise<TeacherProfileRecord> {
-    return this.runTx(async (client) => {
+    const txResult = await this.runTx(async (client) => {
       const teacher = await this.teacherProfileMapper.findByIdForUpdate(teacherId, client);
       if (!teacher) {
         throw new ApiError('Teacher profile not found', 404, 'TEACHER_NOT_FOUND');
       }
       if (teacher.status === 'RESIGNED') {
         throw new ApiError('Cannot update price for a resigned teacher', 409, 'TEACHER_RESIGNED');
+      }
+      if (toPriceTierId === teacher.currentPriceTierId) {
+        throw new ApiError(
+          'Requested price tier is already the teacher current price tier',
+          409,
+          'PRICE_UNCHANGED'
+        );
       }
 
       const tier = await this.priceTierMapper.findById(toPriceTierId, client);
@@ -899,13 +1256,44 @@ export class TeacherService
         client
       );
 
-      return updated;
+      let dispatchHandle: PreparedDispatchHandle | null = null;
+      if (this.m4NotificationPort?.isReady()) {
+        const nowMs = this.now();
+        const rawAnchorConfig = await this.systemConfigService.getConfigValue(
+          GLOBAL_CYCLE_ANCHOR_CONFIG_KEY
+        );
+        const anchorMonday = extractAnchorMonday(rawAnchorConfig);
+        const cycleMeta = CycleAnchorCalculator.calculateCycle(anchorMonday, nowMs);
+        const items = await this.buildPriceChangeNotifications({
+          actorAccountId,
+          teacher,
+          tierPoints: tier.points,
+          effectiveDate: formatUtc8Date(nowMs),
+          scheduled: false,
+          cycleStartDate: cycleMeta.cycleStartDate,
+          nextCycleStartDate: cycleMeta.nextCycleStartDate,
+          dedupKey: `TEACHER_PRICE_IMMEDIATE:${teacherId}:${updated.updatedAt.getTime()}`,
+          client,
+        });
+        if (items.length > 0) {
+          dispatchHandle = await this.m4NotificationPort.enqueueInTx(client, items);
+        }
+      }
+
+      return { updated, dispatchHandle };
     });
+
+    if (txResult.dispatchHandle && this.m4NotificationPort?.isReady()) {
+      await this.m4NotificationPort.flushPostCommit(txResult.dispatchHandle);
+    }
+
+    return txResult.updated;
   }
 
   /**
    * Schedules a price tier change for the next 4-week cycle start Monday.
-   * Enforces at most 1 PENDING schedule per teacher.
+   * Enforces at most 1 PENDING schedule per teacher and closes writes after the current
+   * cycle's week-4 Monday 08:30:00 UTC+8 cutoff. Parent notices are flushed post-commit.
    */
   async scheduleNextCyclePrice(
     actorAccountId: string,
@@ -915,13 +1303,15 @@ export class TeacherService
     traceId?: string,
     confirmOverwrite?: boolean
   ): Promise<TeacherPriceScheduleRecord> {
+    const nowMs = this.now();
     const rawAnchorConfig = await this.systemConfigService.getConfigValue(
       GLOBAL_CYCLE_ANCHOR_CONFIG_KEY
     );
     const anchorMonday = extractAnchorMonday(rawAnchorConfig);
-    const cycleMeta = CycleAnchorCalculator.calculateCycle(anchorMonday, this.now());
+    const cycleMeta = CycleAnchorCalculator.calculateCycle(anchorMonday, nowMs);
+    const cutoff = CycleAnchorCalculator.getNextCyclePriceCutoff(anchorMonday, nowMs);
 
-    return this.runTx(async (client) => {
+    const txResult = await this.runTx(async (client) => {
       const teacher = await this.teacherProfileMapper.findByIdForUpdate(teacherId, client);
       if (!teacher) {
         throw new ApiError('Teacher profile not found', 404, 'TEACHER_NOT_FOUND');
@@ -934,6 +1324,13 @@ export class TeacherService
           'Teacher does not have a current price tier set',
           400,
           'TEACHER_NO_CURRENT_PRICE_TIER'
+        );
+      }
+      if (toPriceTierId === teacher.currentPriceTierId) {
+        throw new ApiError(
+          'Requested price tier is already the teacher current price tier',
+          409,
+          'PRICE_UNCHANGED'
         );
       }
 
@@ -954,6 +1351,30 @@ export class TeacherService
           'A pending price schedule already exists for this teacher',
           409,
           'PENDING_PRICE_SCHEDULE_EXISTS'
+        );
+      }
+
+      if (
+        existingPending &&
+        confirmOverwrite === true &&
+        existingPending.toPriceTierId === toPriceTierId
+      ) {
+        throw new ApiError(
+          'Requested price tier already matches the pending price schedule',
+          409,
+          'PRICE_UNCHANGED'
+        );
+      }
+
+      if (!CycleAnchorCalculator.isNextCyclePriceScheduleOpen(anchorMonday, nowMs)) {
+        throw new ApiError(
+          'The next-cycle price schedule window has closed',
+          409,
+          'PRICE_SCHEDULE_CUTOFF_PASSED',
+          {
+            cutoffAt: cutoff.cutoffAt.toISOString(),
+            nextCycleStartDate: cycleMeta.nextCycleStartDate,
+          }
         );
       }
 
@@ -1003,13 +1424,109 @@ export class TeacherService
         client
       );
 
-      return schedule;
+      let dispatchHandle: PreparedDispatchHandle | null = null;
+      if (this.m4NotificationPort?.isReady()) {
+        const items = await this.buildPriceChangeNotifications({
+          actorAccountId,
+          teacher,
+          tierPoints: tier.points,
+          effectiveDate: schedule.effectiveDate,
+          scheduled: true,
+          cycleStartDate: cycleMeta.cycleStartDate,
+          nextCycleStartDate: cycleMeta.nextCycleStartDate,
+          dedupKey: `TEACHER_PRICE_SCHEDULED:${teacherId}:${schedule.id}`,
+          client,
+        });
+        if (items.length > 0) {
+          dispatchHandle = await this.m4NotificationPort.enqueueInTx(client, items);
+        }
+      }
+
+      return { schedule, dispatchHandle };
+    });
+
+    if (txResult.dispatchHandle && this.m4NotificationPort?.isReady()) {
+      await this.m4NotificationPort.flushPostCommit(txResult.dispatchHandle);
+    }
+
+    return txResult.schedule;
+  }
+
+  /**
+   * Manually cancels a teacher's PENDING next-cycle price schedule (`CANCELLED_MANUAL`).
+   * Resigned teachers cannot have schedules cancelled; audit only, no notification.
+   */
+  async cancelScheduledPrice(
+    actorAccountId: string,
+    teacherId: string,
+    reason?: string,
+    traceId?: string
+  ): Promise<TeacherPriceScheduleRecord> {
+    const normalizedReason = reason?.trim() ? reason.trim() : undefined;
+
+    return this.runTx(async (client) => {
+      const teacher = await this.teacherProfileMapper.findByIdForUpdate(teacherId, client);
+      if (!teacher) {
+        throw new ApiError('Teacher profile not found', 404, 'TEACHER_NOT_FOUND');
+      }
+      if (teacher.status === 'RESIGNED') {
+        throw new ApiError('Cannot cancel price schedule for a resigned teacher', 409, 'TEACHER_RESIGNED');
+      }
+
+      const pending = await this.teacherPriceScheduleMapper.findPendingByTeacherId(
+        teacherId,
+        client
+      );
+      if (!pending) {
+        throw new ApiError(
+          'No pending price schedule exists for this teacher',
+          404,
+          'NO_PENDING_PRICE_SCHEDULE'
+        );
+      }
+
+      const cancelled = await this.teacherPriceScheduleMapper.cancelPending(
+        teacherId,
+        'CANCELLED_MANUAL',
+        actorAccountId,
+        client
+      );
+      if (!cancelled) {
+        throw new ApiError(
+          'No pending price schedule exists for this teacher',
+          404,
+          'NO_PENDING_PRICE_SCHEDULE'
+        );
+      }
+
+      await this.auditLogMapper.append(
+        {
+          actorAccountId,
+          module: 'M1B',
+          action: 'TEACHER_PRICE_SCHEDULE_CANCELLED',
+          targetType: 'teacher_price_schedule',
+          targetId: cancelled.id,
+          beforeState: {
+            status: pending.status,
+            toPriceTierId: pending.toPriceTierId,
+            effectiveDate: pending.effectiveDate,
+          },
+          afterState: {
+            status: 'CANCELLED_MANUAL',
+            ...(normalizedReason ? { reason: normalizedReason } : {}),
+          },
+          traceId: traceId ?? null,
+        },
+        client
+      );
+
+      return cancelled;
     });
   }
 
   /**
-   * Schedules a teacher's resignation (RESIGNING + resignationDate), cancelling any PENDING price schedule.
-   * Fail-Closed if StaffLifecycleGuardPort is not ready.
+   * Schedules a teacher's resignation (immediate RESIGNED when D = today, otherwise RESIGNING),
+   * cancelling any PENDING price schedule. Fail-Closed if StaffLifecycleGuardPort is not ready.
    */
   async scheduleResignation(
     actorAccountId: string,
@@ -1022,11 +1539,18 @@ export class TeacherService
       throw new ApiError('Validation failed', 400, 'VALIDATION_FAILED', parsed.error.flatten());
     }
 
+    const nowMs = this.now();
+    const dateWindow = resolveResignationDateWindow(nowMs);
+    assertResignationDateWithinWindow(parsed.data.resignationDate, dateWindow);
+
     if (!this.staffLifecycleGuardPort.isReady()) {
       throw new ApiError('Staff lifecycle guard is not ready', 503, 'GUARD_NOT_READY');
     }
 
-    return this.runTx(async (client) => {
+    const resignationDate = parsed.data.resignationDate;
+    const immediate = resignationDate === dateWindow.todayUtc8;
+
+    const result = await this.runTx(async (client) => {
       const teacher = await this.teacherProfileMapper.findByIdForUpdate(teacherId, client);
       if (!teacher) {
         throw new ApiError('Teacher profile not found', 404, 'TEACHER_NOT_FOUND');
@@ -1038,7 +1562,7 @@ export class TeacherService
       const hasBlocking = await this.staffLifecycleGuardPort.hasBlockingAssetsForTeacherResign(
         teacherId,
         client,
-        parsed.data.resignationDate
+        resignationDate
       );
       if (hasBlocking) {
         throw new ApiError(
@@ -1055,13 +1579,15 @@ export class TeacherService
         client
       );
 
+      const resignedAt = immediate ? new Date(nowMs) : undefined;
       const updated = await this.teacherProfileMapper.update(
         teacherId,
         {
-          status: 'RESIGNING',
-          resignationDate: parsed.data.resignationDate,
+          status: immediate ? 'RESIGNED' : 'RESIGNING',
+          ...(resignedAt ? { resignedAt } : {}),
+          resignationDate,
           resignationSetBy: actorAccountId,
-          resignationSetAt: new Date(this.now()),
+          resignationSetAt: new Date(nowMs),
         },
         client
       );
@@ -1069,18 +1595,24 @@ export class TeacherService
         throw new ApiError('Teacher profile not found', 404, 'TEACHER_NOT_FOUND');
       }
 
+      const triggerSource = immediate
+        ? 'TEACHER_RESIGNATION_IMMEDIATE'
+        : 'TEACHER_RESIGNATION_SCHEDULED';
+      const toStatus = immediate ? 'RESIGNED' : 'RESIGNING';
+
       await this.staffStatusLogMapper.append(
         {
           entityType: 'TEACHER',
           entityId: teacherId,
           fromStatus: teacher.status,
-          toStatus: 'RESIGNING',
-          triggerSource: 'TEACHER_RESIGNATION_SCHEDULED',
+          toStatus,
+          triggerSource,
           actorAccountId,
-          reason: parsed.data.reason ?? null,
+          reason: truncateStatusLogReason(parsed.data.reason),
           metadata: {
-            resignationDate: parsed.data.resignationDate,
+            resignationDate,
             cancelledPriceScheduleId: cancelledSchedule?.id ?? null,
+            ...(immediate ? { resignedBy: actorAccountId } : {}),
           },
           traceId: traceId ?? null,
         },
@@ -1091,7 +1623,7 @@ export class TeacherService
         {
           actorAccountId,
           module: 'M1B',
-          action: 'TEACHER_RESIGNATION_SCHEDULED',
+          action: triggerSource,
           targetType: 'teacher_profile',
           targetId: teacherId,
           beforeState: {
@@ -1101,7 +1633,243 @@ export class TeacherService
           afterState: {
             status: updated.status,
             resignationDate: updated.resignationDate,
+            ...(resignedAt ? { resignedAt, resignedBy: actorAccountId } : {}),
             ...(parsed.data.reason ? { reason: parsed.data.reason } : {}),
+          },
+          traceId: traceId ?? null,
+        },
+        client
+      );
+
+      return { updated, accountId: teacher.accountId };
+    });
+
+    if (immediate && result.accountId && this.staffRoleInvalidationPort) {
+      try {
+        await this.staffRoleInvalidationPort.invalidateAccounts([result.accountId]);
+      } catch (err: unknown) {
+        console.warn({
+          event: 'STAFF_ROLE_INVALIDATION_FAILED',
+          accountId: result.accountId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
+    return result.updated;
+  }
+
+  /**
+   * Modifies a RESIGNING teacher's effective resignation date after re-running the asset guard.
+   * A new date of today completes the resignation immediately.
+   */
+  async rescheduleResignation(
+    actorAccountId: string,
+    teacherId: string,
+    rawInput: unknown,
+    traceId?: string
+  ): Promise<TeacherProfileRecord> {
+    const parsed = TeacherResignationSchema.safeParse(rawInput);
+    if (!parsed.success) {
+      throw new ApiError('Validation failed', 400, 'VALIDATION_FAILED', parsed.error.flatten());
+    }
+
+    const nowMs = this.now();
+    const dateWindow = resolveResignationDateWindow(nowMs);
+    assertResignationDateWithinWindow(parsed.data.resignationDate, dateWindow);
+
+    if (!this.staffLifecycleGuardPort.isReady()) {
+      throw new ApiError('Staff lifecycle guard is not ready', 503, 'GUARD_NOT_READY');
+    }
+
+    const resignationDate = parsed.data.resignationDate;
+    const immediate = resignationDate === dateWindow.todayUtc8;
+
+    const result = await this.runTx(async (client) => {
+      const teacher = await this.teacherProfileMapper.findByIdForUpdate(teacherId, client);
+      if (!teacher) {
+        throw new ApiError('Teacher profile not found', 404, 'TEACHER_NOT_FOUND');
+      }
+      if (teacher.status === 'RESIGNED') {
+        throw new ApiError('Teacher is already resigned', 409, 'TEACHER_ALREADY_RESIGNED');
+      }
+      if (teacher.status !== 'RESIGNING') {
+        throw new ApiError(
+          'Teacher is not in a resigning state',
+          409,
+          'TEACHER_NOT_RESIGNING'
+        );
+      }
+
+      const hasBlocking = await this.staffLifecycleGuardPort.hasBlockingAssetsForTeacherResign(
+        teacherId,
+        client,
+        resignationDate
+      );
+      if (hasBlocking) {
+        throw new ApiError(
+          'Teacher has blocking active classes or settlements',
+          409,
+          'TEACHER_HAS_BLOCKING_ASSETS'
+        );
+      }
+
+      const cancelledSchedule = await this.teacherPriceScheduleMapper.cancelPending(
+        teacherId,
+        'CANCELLED_BY_RESIGN',
+        actorAccountId,
+        client
+      );
+
+      const resignedAt = immediate ? new Date(nowMs) : undefined;
+      const updated = await this.teacherProfileMapper.update(
+        teacherId,
+        {
+          status: immediate ? 'RESIGNED' : 'RESIGNING',
+          ...(resignedAt ? { resignedAt } : {}),
+          resignationDate,
+          resignationSetBy: actorAccountId,
+          resignationSetAt: new Date(nowMs),
+        },
+        client
+      );
+      if (!updated) {
+        throw new ApiError('Teacher profile not found', 404, 'TEACHER_NOT_FOUND');
+      }
+
+      const toStatus = immediate ? 'RESIGNED' : 'RESIGNING';
+      const triggerSource = 'TEACHER_RESIGNATION_RESCHEDULED';
+
+      await this.staffStatusLogMapper.append(
+        {
+          entityType: 'TEACHER',
+          entityId: teacherId,
+          fromStatus: 'RESIGNING',
+          toStatus,
+          triggerSource,
+          actorAccountId,
+          reason: truncateStatusLogReason(parsed.data.reason),
+          metadata: {
+            previousResignationDate: teacher.resignationDate,
+            resignationDate,
+            cancelledPriceScheduleId: cancelledSchedule?.id ?? null,
+            ...(immediate ? { resignedBy: actorAccountId } : {}),
+          },
+          traceId: traceId ?? null,
+        },
+        client
+      );
+
+      await this.auditLogMapper.append(
+        {
+          actorAccountId,
+          module: 'M1B',
+          action: triggerSource,
+          targetType: 'teacher_profile',
+          targetId: teacherId,
+          beforeState: {
+            status: teacher.status,
+            resignationDate: teacher.resignationDate,
+          },
+          afterState: {
+            status: updated.status,
+            resignationDate: updated.resignationDate,
+            ...(resignedAt ? { resignedAt, resignedBy: actorAccountId } : {}),
+            ...(parsed.data.reason ? { reason: parsed.data.reason } : {}),
+          },
+          traceId: traceId ?? null,
+        },
+        client
+      );
+
+      return { updated, accountId: teacher.accountId };
+    });
+
+    if (immediate && result.accountId && this.staffRoleInvalidationPort) {
+      try {
+        await this.staffRoleInvalidationPort.invalidateAccounts([result.accountId]);
+      } catch (err: unknown) {
+        console.warn({
+          event: 'STAFF_ROLE_INVALIDATION_FAILED',
+          accountId: result.accountId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
+    return result.updated;
+  }
+
+  /**
+   * Cancels a pending resignation, returning the teacher to ACTIVE and clearing the scheduled date.
+   */
+  async cancelResignation(
+    actorAccountId: string,
+    teacherId: string,
+    reason?: string,
+    traceId?: string
+  ): Promise<TeacherProfileRecord> {
+    const normalizedReason = reason?.trim() ? reason.trim() : undefined;
+
+    return this.runTx(async (client) => {
+      const teacher = await this.teacherProfileMapper.findByIdForUpdate(teacherId, client);
+      if (!teacher) {
+        throw new ApiError('Teacher profile not found', 404, 'TEACHER_NOT_FOUND');
+      }
+      if (teacher.status !== 'RESIGNING') {
+        throw new ApiError(
+          'Teacher is not in a resigning state',
+          409,
+          'TEACHER_NOT_RESIGNING'
+        );
+      }
+
+      const updated = await this.teacherProfileMapper.update(
+        teacherId,
+        {
+          status: 'ACTIVE',
+          resignationDate: null,
+          resignationSetBy: null,
+          resignationSetAt: null,
+        },
+        client
+      );
+      if (!updated) {
+        throw new ApiError('Teacher profile not found', 404, 'TEACHER_NOT_FOUND');
+      }
+
+      const triggerSource = 'TEACHER_RESIGNATION_CANCELLED';
+
+      await this.staffStatusLogMapper.append(
+        {
+          entityType: 'TEACHER',
+          entityId: teacherId,
+          fromStatus: 'RESIGNING',
+          toStatus: 'ACTIVE',
+          triggerSource,
+          actorAccountId,
+          reason: truncateStatusLogReason(normalizedReason),
+          metadata: { previousResignationDate: teacher.resignationDate },
+          traceId: traceId ?? null,
+        },
+        client
+      );
+
+      await this.auditLogMapper.append(
+        {
+          actorAccountId,
+          module: 'M1B',
+          action: triggerSource,
+          targetType: 'teacher_profile',
+          targetId: teacherId,
+          beforeState: {
+            status: teacher.status,
+            resignationDate: teacher.resignationDate,
+          },
+          afterState: {
+            status: updated.status,
+            resignationDate: updated.resignationDate,
+            ...(normalizedReason ? { reason: normalizedReason } : {}),
           },
           traceId: traceId ?? null,
         },
@@ -1214,6 +1982,13 @@ export class TeacherService
           return null;
         }
 
+        const cancelledSchedule = await this.teacherPriceScheduleMapper.cancelPending(
+          locked.id,
+          'CANCELLED_BY_RESIGN',
+          'system',
+          client
+        );
+
         await this.staffStatusLogMapper.append(
           {
             entityType: 'TEACHER',
@@ -1222,7 +1997,15 @@ export class TeacherService
             toStatus: 'RESIGNED',
             triggerSource: 'DAILY_RESIGNATION_BATCH',
             actorAccountId: 'system',
-            metadata: { targetDate },
+            metadata: {
+              targetDate,
+              ...(cancelledSchedule
+                ? {
+                    cancelledPriceScheduleId: cancelledSchedule.id,
+                    cancelledPriceScheduleStatus: cancelledSchedule.status,
+                  }
+                : {}),
+            },
             traceId: null,
           },
           client
@@ -1236,7 +2019,16 @@ export class TeacherService
             targetType: 'teacher_profile',
             targetId: locked.id,
             beforeState: { status: 'RESIGNING' },
-            afterState: { status: 'RESIGNED', targetDate },
+            afterState: {
+              status: 'RESIGNED',
+              targetDate,
+              ...(cancelledSchedule
+                ? {
+                    cancelledPriceScheduleId: cancelledSchedule.id,
+                    cancelledPriceScheduleStatus: cancelledSchedule.status,
+                  }
+                : {}),
+            },
             traceId: null,
           },
           client

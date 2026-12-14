@@ -16,10 +16,14 @@ import {
   CourseOrderMapper,
   CourseOrderService,
   CreditDeductionService,
+  EntityStateLogMapper,
   IdentityContextService,
   MonitorProfileMapper,
+  NotificationCenterService,
   RoleResolutionSnapshot,
+  SubstitutionTicketMapper,
   TeacherScheduleQueryPort,
+  TimeslotMapper,
 } from '@topeetop/dream-core';
 import { buildApp } from '../../src/app.js';
 import { AdminAccountPortAdapter } from '../../src/adapters/adminAccount.adapter.js';
@@ -137,6 +141,11 @@ describe('Composition Root Wiring & Order/Workflow Adapters', () => {
     mockIdentityService.resolveRolesFromCache.mockResolvedValue(adminSnapshot);
 
     const mockClassMapper = {
+      findById: jest.fn().mockResolvedValue({
+        id: 'cls_00000001',
+        monitorProfileId: 'mon_00000001',
+        status: 'ACTIVE',
+      }),
       findByIdForUpdate: jest
         .fn()
         .mockResolvedValueOnce(null)
@@ -161,6 +170,7 @@ describe('Composition Root Wiring & Order/Workflow Adapters', () => {
     const mockMonitorMapper = {} as unknown as MonitorProfileMapper;
     const mockClassLifecycleGuardPort: ClassLifecycleGuardPort = {
       isReady: () => true,
+      assertCanArchive: jest.fn().mockResolvedValue(undefined),
       assertCanArchiveOrDissolve: jest.fn().mockResolvedValue(undefined),
       hasActiveScheduledLessons: jest.fn().mockResolvedValue(false),
     };
@@ -169,6 +179,15 @@ describe('Composition Root Wiring & Order/Workflow Adapters', () => {
       .spyOn(ClassStudentMapper.prototype, 'archiveActiveMembersByClass')
       .mockResolvedValueOnce([]);
     jest.spyOn(AuditLogMapper.prototype, 'append').mockResolvedValueOnce({} as never);
+    jest
+      .spyOn(TimeslotMapper.prototype, 'countStartedUnsettledByClass')
+      .mockResolvedValueOnce(0);
+    jest.spyOn(TimeslotMapper.prototype, 'listScheduledByClass').mockResolvedValueOnce([]);
+    jest
+      .spyOn(SubstitutionTicketMapper.prototype, 'listActiveByClassForUpdate')
+      .mockResolvedValueOnce([]);
+    jest.spyOn(NotificationCenterService.prototype, 'isReady').mockReturnValue(false);
+    jest.spyOn(EntityStateLogMapper.prototype, 'append').mockResolvedValueOnce({} as never);
 
     const app = await buildApp({
       skipDbInit: true,

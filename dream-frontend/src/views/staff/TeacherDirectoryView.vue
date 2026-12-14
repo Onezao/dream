@@ -1,6 +1,6 @@
 <!-- (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. -->
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { useAuthStore } from '../../stores/auth';
@@ -24,6 +24,8 @@ import {
   getMonitorTeacherWeeklyTemplate,
   getMyWeeklyTemplate,
   getPublicTeachers,
+  getTeacherClassinQrKey,
+  ImageUploadValidationError,
   listAdminMonitors,
   listAdminPriceTiers,
   listAdminTeachers,
@@ -38,7 +40,10 @@ import {
   updateMonitorTeacherWeeklyTemplate,
   updateMyWeeklyTemplate,
   updateTeacherImmediatePrice,
+  uploadOriginalImageAsset,
   uploadProportionalWebpAsset,
+  uploadTeacherVideoAsset,
+  VideoUploadValidationError,
   type MonitorProfileDto,
   type PendingTeacherPriceScheduleSummary,
   type PriceTierDto,
@@ -73,6 +78,7 @@ function openParentTeacherSchedule(teacherId: string): void {
 
 const TIME_SLOTS = ALL_36_SLOTS;
 const WEEKDAYS: Array<keyof SlotsByDayMap> = ['1', '2', '3', '4', '5', '6', '7'];
+const WEEKDAY_KEYS: Array<keyof SlotsByDayMap> = ['1', '2', '3', '4', '5'];
 
 const viewMode = computed<'admin' | 'monitor' | 'teacher' | 'parent'>(() => {
   if (route.path.startsWith('/admin/')) return 'admin';
@@ -95,6 +101,7 @@ const errorMessage = ref('');
 const successMessage = ref('');
 
 const publicTeachers = ref<PublicTeacherCardDto[]>([]);
+const parentClassinQrNotice = ref('');
 const staffTeachers = ref<TeacherProfileDto[]>([]);
 const priceTiers = ref<PriceTierDto[]>([]);
 const monitors = ref<MonitorProfileDto[]>([]);
@@ -122,14 +129,47 @@ function resolveTeacherMonitorName(teacher: TeacherProfileDto): string {
   );
 }
 
-const monitorFilterOptions = computed<DreamFilterOption[]>(() => [
-  { value: 'ALL', label: t('staff.allTeachers') },
-  { value: 'PLATFORM', label: t('staff.platformDirect') },
-  ...monitors.value.map((monitor) => ({
-    value: monitor.id,
-    label: monitor.displayName,
-  })),
-]);
+const ownMonitorProfileId = computed<string | null>(
+  () => authStore.dreamContext?.monitorProfile?.id ?? null
+);
+
+function isOwnMonitorTeacher(teacher: Pick<TeacherProfileDto, 'monitorProfileId'>): boolean {
+  return (
+    teacher.monitorProfileId === ownMonitorProfileId.value || teacher.monitorProfileId === null
+  );
+}
+
+function compareStaffTeachers(a: TeacherProfileDto, b: TeacherProfileDto): number {
+  const aResigned = a.status === 'RESIGNED' ? 1 : 0;
+  const bResigned = b.status === 'RESIGNED' ? 1 : 0;
+  if (aResigned !== bResigned) return aResigned - bResigned;
+
+  const aOwn = isOwnMonitorTeacher(a) ? 0 : 1;
+  const bOwn = isOwnMonitorTeacher(b) ? 0 : 1;
+  if (aOwn !== bOwn) return aOwn - bOwn;
+
+  const byName = (a.displayName || '').localeCompare(b.displayName || '', 'en', {
+    sensitivity: 'base',
+  });
+  if (byName !== 0) return byName;
+  return a.id.localeCompare(b.id);
+}
+
+const monitorFilterOptions = computed<DreamFilterOption[]>(() => {
+  const options: DreamFilterOption[] = [];
+  if (viewMode.value === 'admin') {
+    options.push({ value: 'MINE', label: t('staff.mineManagedTeachers') });
+  }
+  return [
+    ...options,
+    { value: 'ALL', label: t('staff.allTeachers') },
+    { value: 'PLATFORM', label: t('staff.platformDirect') },
+    ...monitors.value.map((monitor) => ({
+      value: monitor.id,
+      label: monitor.displayName,
+    })),
+  ];
+});
 
 const statusFilterOptions = computed<DreamFilterOption[]>(() => [
   { value: 'ALL', label: t('staff.allStatuses') },
@@ -150,14 +190,18 @@ const monitorSelectOptions = computed(() => [
 
 const filteredStaffTeachers = computed(() => {
   const query = searchQuery.value.trim().toLowerCase();
-  return staffTeachers.value.filter((teacher) => {
+  const filtered = staffTeachers.value.filter((teacher) => {
     if (viewMode.value === 'admin') {
+      if (selectedMonitorFilter.value === 'MINE' && !isOwnMonitorTeacher(teacher)) {
+        return false;
+      }
       if (selectedMonitorFilter.value === 'PLATFORM' && teacher.monitorProfileId) {
         return false;
       }
       if (
         selectedMonitorFilter.value !== 'ALL' &&
         selectedMonitorFilter.value !== 'PLATFORM' &&
+        selectedMonitorFilter.value !== 'MINE' &&
         teacher.monitorProfileId !== selectedMonitorFilter.value
       ) {
         return false;
@@ -189,6 +233,7 @@ const filteredStaffTeachers = computed(() => {
       email.includes(query)
     );
   });
+  return filtered.slice().sort(compareStaffTeachers);
 });
 
 // Teacher form modal
@@ -206,13 +251,20 @@ const teacherForm = ref({
   introEn: '',
   photoKey: null as string | null,
   classinQrKey: null as string | null,
+  videoKey: null as string | null,
 });
 const uploadingPhoto = ref(false);
 const uploadingQr = ref(false);
+const uploadingVideo = ref(false);
 const galleryPhotosDraft = ref<Array<{ key: string; previewUrl: string }>>([]);
 const classinQrPreviewUrl = ref<string | null>(null);
+const videoPreviewUrl = ref<string | null>(null);
+const parentVideoPlaying = ref<Record<string, boolean>>({});
+const parentVideoError = ref<Record<string, boolean>>({});
+const parentIntroLangByTeacher = ref<Record<string, string>>({});
 let qrRestoreToken = 0;
 let qrPreviewModalToken = 0;
+let videoUploadToken = 0;
 const imagePreview = ref({
   visible: false,
   src: '',
@@ -370,6 +422,8 @@ function revokePreviewUrls(): void {
   galleryPhotosDraft.value = [];
   revokeIfBlobUrl(classinQrPreviewUrl.value);
   classinQrPreviewUrl.value = null;
+  revokeIfBlobUrl(videoPreviewUrl.value);
+  videoPreviewUrl.value = null;
 }
 
 function resolveHttpUrl(candidate?: string | null): string {
@@ -385,11 +439,11 @@ function resolveTeacherGalleryItems(
     const sorted = [...list].sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
     return sorted
       .slice(0, 6)
-      .map((item, idx) => ({
+      .map((item) => ({
         key: item.key,
         previewUrl:
           item.url ||
-          (idx === 0 ? teacher.photoUrl || '' : '') ||
+          (item.key === teacher.photoKey ? teacher.photoUrl || '' : '') ||
           resolveHttpUrl(item.key),
       }))
       .filter((item) => Boolean(item.key));
@@ -417,6 +471,92 @@ function resolveTeacherPrimaryPhotoUrl(
   teacher: Pick<TeacherProfileDto | PublicTeacherCardDto, 'galleryPhotos' | 'photoKey' | 'photoUrl'>
 ): string {
   return teacher.photoUrl || resolveTeacherGalleryUrls(teacher)[0] || '';
+}
+
+function resolveTeacherVideoUrl(
+  teacher: Pick<TeacherProfileDto | PublicTeacherCardDto, 'videoKey' | 'videoUrl'>
+): string {
+  return resolveHttpUrl(teacher.videoUrl) || resolveHttpUrl(teacher.videoKey);
+}
+
+type ParentIntroLang = 'zh' | 'en';
+
+function hasTeacherIntroZh(teacher: Pick<PublicTeacherCardDto, 'introZh'>): boolean {
+  return Boolean(teacher.introZh && teacher.introZh.trim());
+}
+
+function hasTeacherIntroEn(teacher: Pick<PublicTeacherCardDto, 'introEn'>): boolean {
+  return Boolean(teacher.introEn && teacher.introEn.trim());
+}
+
+function defaultParentIntroLang(
+  teacher: Pick<PublicTeacherCardDto, 'introZh' | 'introEn'>
+): ParentIntroLang {
+  const preferred: ParentIntroLang = locale.value === 'en-US' ? 'en' : 'zh';
+  if (preferred === 'en') {
+    if (hasTeacherIntroEn(teacher)) return 'en';
+    return hasTeacherIntroZh(teacher) ? 'zh' : 'en';
+  }
+  if (hasTeacherIntroZh(teacher)) return 'zh';
+  return hasTeacherIntroEn(teacher) ? 'en' : 'zh';
+}
+
+function resolveParentIntroLang(
+  teacher: Pick<PublicTeacherCardDto, 'id' | 'introZh' | 'introEn'>
+): ParentIntroLang {
+  const picked = parentIntroLangByTeacher.value[teacher.id];
+  if (picked === 'zh' && hasTeacherIntroZh(teacher)) return 'zh';
+  if (picked === 'en' && hasTeacherIntroEn(teacher)) return 'en';
+  return defaultParentIntroLang(teacher);
+}
+
+function resolveParentIntroOptions(
+  teacher: Pick<PublicTeacherCardDto, 'introZh' | 'introEn'>
+): DreamFilterOption[] {
+  return [
+    {
+      value: 'zh',
+      label: t('staff.parentIntroZhTab'),
+      disabled: !hasTeacherIntroZh(teacher),
+    },
+    {
+      value: 'en',
+      label: t('staff.parentIntroEnTab'),
+      disabled: !hasTeacherIntroEn(teacher),
+    },
+  ];
+}
+
+function setParentIntroLang(
+  teacher: Pick<PublicTeacherCardDto, 'id' | 'introZh' | 'introEn'>,
+  lang: string
+): void {
+  if (lang !== 'zh' && lang !== 'en') return;
+  if (lang === 'zh' && !hasTeacherIntroZh(teacher)) return;
+  if (lang === 'en' && !hasTeacherIntroEn(teacher)) return;
+  parentIntroLangByTeacher.value = {
+    ...parentIntroLangByTeacher.value,
+    [teacher.id]: lang,
+  };
+}
+
+function resolveParentIntroText(
+  teacher: Pick<PublicTeacherCardDto, 'id' | 'introZh' | 'introEn'>
+): string {
+  const lang = resolveParentIntroLang(teacher);
+  if (lang === 'en') return (teacher.introEn || teacher.introZh || '').trim();
+  return (teacher.introZh || teacher.introEn || '').trim();
+}
+
+function startParentVideo(teacher: PublicTeacherCardDto): void {
+  if (!resolveTeacherVideoUrl(teacher)) return;
+  parentVideoPlaying.value = { [teacher.id]: true };
+  parentVideoError.value = { ...parentVideoError.value, [teacher.id]: false };
+}
+
+function handleParentVideoError(teacherId: string): void {
+  parentVideoPlaying.value = { ...parentVideoPlaying.value, [teacherId]: false };
+  parentVideoError.value = { ...parentVideoError.value, [teacherId]: true };
 }
 
 function openGalleryPreview(
@@ -510,6 +650,75 @@ async function openClassinQrPreview(teacher: TeacherProfileDto): Promise<void> {
   }
 }
 
+async function openParentClassinQrPreview(teacher: PublicTeacherCardDto): Promise<void> {
+  if (!teacher.hasClassinQr) return;
+  parentClassinQrNotice.value = '';
+  qrPreviewModalToken += 1;
+  const currentToken = qrPreviewModalToken;
+  imagePreview.value = {
+    visible: true,
+    src: '',
+    images: [],
+    initialIndex: 0,
+    title: t('staff.viewClassinQr'),
+    subtitle: teacher.displayName,
+    alt: t('staff.classinQrLabel'),
+    loading: true,
+    errorMessage: '',
+  };
+  try {
+    const { key } = await getTeacherClassinQrKey(teacher.id);
+    if (currentToken !== qrPreviewModalToken || !imagePreview.value.visible) return;
+    const res = await getPrivateReadUrl({
+      key,
+      resourceType: 'teacher_classin_qr',
+      resourceId: teacher.id,
+    });
+    if (currentToken !== qrPreviewModalToken || !imagePreview.value.visible) return;
+    imagePreview.value.src = res.readUrl;
+  } catch (err) {
+    if (currentToken !== qrPreviewModalToken || !imagePreview.value.visible) return;
+    const code = extractApiErrorCode(err);
+    if (code === 'CLASSIN_QR_REQUIRES_PURCHASE') {
+      imagePreview.value.visible = false;
+      imagePreview.value.loading = false;
+      parentClassinQrNotice.value = t('staff.classinQrRequiresPurchase');
+      return;
+    }
+    if (code === 'CLASSIN_QR_NOT_SET' || code === 'TEACHER_NOT_FOUND') {
+      imagePreview.value.visible = false;
+      imagePreview.value.loading = false;
+      parentClassinQrNotice.value = t('staff.classinQrUnavailable');
+      return;
+    }
+    imagePreview.value.errorMessage = err instanceof Error ? err.message : t('common.loadFailed');
+  } finally {
+    if (currentToken === qrPreviewModalToken) {
+      imagePreview.value.loading = false;
+    }
+  }
+}
+
+function resolveQrUploadErrorMessage(err: unknown): string {
+  if (err instanceof ImageUploadValidationError) {
+    return err.code === 'IMAGE_TOO_LARGE'
+      ? t('staff.qrUploadTooLarge')
+      : t('staff.qrUploadInvalid');
+  }
+  const parsed = parseApiFormError(err);
+  return parsed.summary || (err instanceof Error ? err.message : t('common.saveFailed'));
+}
+
+function resolveVideoUploadErrorMessage(err: unknown): string {
+  if (err instanceof VideoUploadValidationError) {
+    return err.code === 'VIDEO_TOO_LARGE'
+      ? t('staff.videoUploadTooLarge')
+      : t('staff.videoUploadInvalid');
+  }
+  const parsed = parseApiFormError(err);
+  return parsed.summary || (err instanceof Error ? err.message : t('common.saveFailed'));
+}
+
 async function loadData(): Promise<void> {
   loading.value = true;
   errorMessage.value = '';
@@ -542,6 +751,9 @@ async function loadData(): Promise<void> {
       staffTeachers.value = teachers;
       priceTiers.value = tiers;
     } else {
+      parentClassinQrNotice.value = '';
+      parentVideoPlaying.value = {};
+      parentVideoError.value = {};
       publicTeachers.value = await getPublicTeachers(selectedTierFilter.value || undefined);
     }
   } catch (err) {
@@ -556,6 +768,8 @@ function openCreateTeacher(): void {
   teacherModalError.value = '';
   teacherFieldErrors.value = {};
   qrRestoreToken += 1;
+  videoUploadToken += 1;
+  uploadingVideo.value = false;
   revokePreviewUrls();
   teacherForm.value = {
     accountEmail: '',
@@ -567,6 +781,7 @@ function openCreateTeacher(): void {
     introEn: '',
     photoKey: null,
     classinQrKey: null,
+    videoKey: null,
   };
   teacherLookupResult.value = null;
   teacherVerifiedEmail.value = '';
@@ -579,8 +794,14 @@ function openEditTeacher(teacher: TeacherProfileDto): void {
   teacherFieldErrors.value = {};
   qrRestoreToken += 1;
   const currentToken = qrRestoreToken;
+  videoUploadToken += 1;
+  uploadingVideo.value = false;
   revokePreviewUrls();
   galleryPhotosDraft.value = resolveTeacherGalleryItems(teacher);
+  const initialPrimaryPhotoKey =
+    teacher.photoKey && galleryPhotosDraft.value.some((item) => item.key === teacher.photoKey)
+      ? teacher.photoKey
+      : galleryPhotosDraft.value[0]?.key ?? null;
   teacherForm.value = {
     accountEmail: '',
     displayName: teacher.displayName,
@@ -589,9 +810,11 @@ function openEditTeacher(teacher: TeacherProfileDto): void {
     currentPriceTierId: teacher.currentPriceTierId ?? '',
     introZh: teacher.introZh,
     introEn: teacher.introEn,
-    photoKey: galleryPhotosDraft.value[0]?.key ?? null,
+    photoKey: initialPrimaryPhotoKey,
     classinQrKey: teacher.classinQrKey ?? null,
+    videoKey: teacher.videoKey ?? null,
   };
+  videoPreviewUrl.value = resolveTeacherVideoUrl(teacher) || null;
   teacherLookupResult.value = null;
   teacherVerifiedEmail.value = '';
   showTeacherModal.value = true;
@@ -668,12 +891,34 @@ async function handleLookupTeacherEmail(): Promise<void> {
   }
 }
 
+function isPrimaryGalleryPhoto(key: string): boolean {
+  return teacherForm.value.photoKey === key;
+}
+
+function setPrimaryGalleryPhoto(key: string): void {
+  if (!galleryPhotosDraft.value.some((item) => item.key === key)) return;
+  teacherForm.value.photoKey = key;
+}
+
+function moveGalleryPhoto(index: number, delta: -1 | 1): void {
+  const targetIndex = index + delta;
+  if (index < 0 || index >= galleryPhotosDraft.value.length) return;
+  if (targetIndex < 0 || targetIndex >= galleryPhotosDraft.value.length) return;
+  const next = [...galleryPhotosDraft.value];
+  const [moved] = next.splice(index, 1);
+  next.splice(targetIndex, 0, moved);
+  galleryPhotosDraft.value = next;
+}
+
 function removeGalleryPhoto(index: number): void {
   const target = galleryPhotosDraft.value[index];
   if (!target) return;
+  const wasPrimary = teacherForm.value.photoKey === target.key;
   revokeIfBlobUrl(target.previewUrl);
   galleryPhotosDraft.value = galleryPhotosDraft.value.filter((_, idx) => idx !== index);
-  teacherForm.value.photoKey = galleryPhotosDraft.value[0]?.key ?? null;
+  if (wasPrimary) {
+    teacherForm.value.photoKey = galleryPhotosDraft.value[0]?.key ?? null;
+  }
 }
 
 async function handlePhotoSelected(event: Event): Promise<void> {
@@ -694,7 +939,13 @@ async function handlePhotoSelected(event: Event): Promise<void> {
       const key = await uploadProportionalWebpAsset(file, 'teacher_photo', `${file.name}.webp`);
       const previewUrl = URL.createObjectURL(file);
       galleryPhotosDraft.value = [...galleryPhotosDraft.value, { key, previewUrl }];
-      teacherForm.value.photoKey = galleryPhotosDraft.value[0]?.key ?? null;
+      const currentPrimary = teacherForm.value.photoKey;
+      const primaryStillPresent = Boolean(
+        currentPrimary && galleryPhotosDraft.value.some((item) => item.key === currentPrimary)
+      );
+      if (!primaryStillPresent) {
+        teacherForm.value.photoKey = galleryPhotosDraft.value[0]?.key ?? null;
+      }
     }
     successMessage.value = t('staff.photoUploaded');
   } catch (err) {
@@ -716,23 +967,60 @@ async function handleClassinQrSelected(event: Event): Promise<void> {
   teacherModalError.value = '';
   qrRestoreToken += 1;
   try {
-    const key = await uploadProportionalWebpAsset(
-      file,
-      'teacher_classin_qr',
-      `${file.name}.webp`
-    );
+    const key = await uploadOriginalImageAsset(file, 'teacher_classin_qr', file.name);
     teacherForm.value.classinQrKey = key;
     revokeIfBlobUrl(classinQrPreviewUrl.value);
     classinQrPreviewUrl.value = URL.createObjectURL(file);
     successMessage.value = t('staff.classinQrUploaded');
   } catch (err) {
-    const parsed = parseApiFormError(err);
-    teacherModalError.value =
-      parsed.summary || (err instanceof Error ? err.message : t('common.saveFailed'));
+    teacherModalError.value = resolveQrUploadErrorMessage(err);
   } finally {
     uploadingQr.value = false;
     input.value = '';
   }
+}
+
+async function handleVideoSelected(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  if (!file) return;
+
+  videoUploadToken += 1;
+  const currentToken = videoUploadToken;
+  const expectedTeacherId = editingTeacherId.value;
+  uploadingVideo.value = true;
+  teacherModalError.value = '';
+  try {
+    const key = await uploadTeacherVideoAsset(file);
+    const previewUrl = URL.createObjectURL(file);
+    if (
+      currentToken !== videoUploadToken ||
+      !showTeacherModal.value ||
+      editingTeacherId.value !== expectedTeacherId
+    ) {
+      revokeIfBlobUrl(previewUrl);
+      return;
+    }
+    teacherForm.value.videoKey = key;
+    revokeIfBlobUrl(videoPreviewUrl.value);
+    videoPreviewUrl.value = previewUrl;
+    successMessage.value = t('staff.videoUploaded');
+  } catch (err) {
+    if (currentToken === videoUploadToken && showTeacherModal.value) {
+      teacherModalError.value = resolveVideoUploadErrorMessage(err);
+    }
+  } finally {
+    if (currentToken === videoUploadToken) {
+      uploadingVideo.value = false;
+    }
+    input.value = '';
+  }
+}
+
+function removeVideo(): void {
+  revokeIfBlobUrl(videoPreviewUrl.value);
+  videoPreviewUrl.value = null;
+  teacherForm.value.videoKey = null;
 }
 
 function openPricingFromEdit(): void {
@@ -773,7 +1061,11 @@ async function saveTeacher(): Promise<void> {
   teacherFieldErrors.value = {};
   successMessage.value = '';
   try {
-    const primaryPhotoKey = galleryPhotosDraft.value[0]?.key ?? null;
+    const primaryPhotoKey =
+      teacherForm.value.photoKey &&
+      galleryPhotosDraft.value.some((item) => item.key === teacherForm.value.photoKey)
+        ? teacherForm.value.photoKey
+        : galleryPhotosDraft.value[0]?.key ?? null;
     const galleryPhotosPayload = galleryPhotosDraft.value.map((item, idx) => ({
       key: item.key,
       sortOrder: idx,
@@ -789,6 +1081,7 @@ async function saveTeacher(): Promise<void> {
         photoKey: primaryPhotoKey,
         galleryPhotos: galleryPhotosPayload,
         classinQrKey: teacherForm.value.classinQrKey,
+        videoKey: teacherForm.value.videoKey,
       };
       if (viewMode.value === 'monitor') {
         await updateMonitorTeacher(editingTeacherId.value, basePayload);
@@ -808,6 +1101,7 @@ async function saveTeacher(): Promise<void> {
         photoKey: primaryPhotoKey,
         galleryPhotos: galleryPhotosPayload,
         classinQrKey: teacherForm.value.classinQrKey,
+        videoKey: teacherForm.value.videoKey,
       });
     } else {
       await createAdminTeacher({
@@ -824,6 +1118,7 @@ async function saveTeacher(): Promise<void> {
         photoKey: primaryPhotoKey,
         galleryPhotos: galleryPhotosPayload,
         classinQrKey: teacherForm.value.classinQrKey,
+        videoKey: teacherForm.value.videoKey,
       });
     }
     showTeacherModal.value = false;
@@ -840,6 +1135,7 @@ async function saveTeacher(): Promise<void> {
       introEn: t('staff.introEn'),
       photoKey: t('staff.uploadPhoto'),
       classinQrKey: t('staff.classinQrLabel'),
+      videoKey: t('staff.videoLabel'),
     });
     teacherFieldErrors.value = parsed.fieldErrors;
     teacherModalError.value =
@@ -914,6 +1210,26 @@ function toggleSlot(day: keyof SlotsByDayMap, slot: string): void {
       [day]: [...current, slot].sort(),
     };
   }
+}
+
+function copyDaySlotsTo(
+  sourceDay: keyof SlotsByDayMap,
+  targetDays: Array<keyof SlotsByDayMap>
+): void {
+  const source = slotsByDay.value[sourceDay] ?? [];
+  const next: SlotsByDayMap = { ...slotsByDay.value };
+  for (const day of targetDays) {
+    next[day] = [...source];
+  }
+  slotsByDay.value = next;
+}
+
+function copyDayToWeekdays(day: keyof SlotsByDayMap): void {
+  copyDaySlotsTo(day, WEEKDAY_KEYS);
+}
+
+function copyDayToFullWeek(day: keyof SlotsByDayMap): void {
+  copyDaySlotsTo(day, WEEKDAYS);
 }
 
 async function fetchCurrentWeeklyTemplate() {
@@ -1192,6 +1508,15 @@ async function submitResign(): Promise<void> {
   }
 }
 
+watch(showTeacherModal, (visible) => {
+  if (!visible) {
+    videoUploadToken += 1;
+    uploadingVideo.value = false;
+    revokeIfBlobUrl(videoPreviewUrl.value);
+    videoPreviewUrl.value = null;
+  }
+});
+
 onMounted(() => {
   void loadData();
 });
@@ -1329,7 +1654,25 @@ onBeforeUnmount(() => {
                 :key="day"
                 class="border border-slate-200 bg-slate-50 px-2 py-2 text-center font-medium text-slate-700"
               >
-                {{ t(`staff.weekdays.${day}`) }}
+                <div class="space-y-1">
+                  <div>{{ t(`staff.weekdays.${day}`) }}</div>
+                  <div class="flex flex-wrap items-center justify-center gap-1">
+                    <button
+                      type="button"
+                      class="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-medium text-slate-600 hover:bg-indigo-50 hover:text-indigo-700"
+                      @click="copyDayToWeekdays(day)"
+                    >
+                      {{ t('staff.copyToWeekdays') }}
+                    </button>
+                    <button
+                      type="button"
+                      class="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-medium text-slate-600 hover:bg-indigo-50 hover:text-indigo-700"
+                      @click="copyDayToFullWeek(day)"
+                    >
+                      {{ t('staff.copyToFullWeek') }}
+                    </button>
+                  </div>
+                </div>
               </th>
             </tr>
           </thead>
@@ -1360,6 +1703,13 @@ onBeforeUnmount(() => {
 
     <!-- Public Directory (Parent) -->
     <div v-if="!loading && viewMode === 'parent'" class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+      <div
+        v-if="parentClassinQrNotice"
+        class="col-span-full rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800"
+        data-testid="parent-classin-qr-notice"
+      >
+        {{ parentClassinQrNotice }}
+      </div>
       <DreamCard
         v-for="teacher in publicTeachers"
         :key="teacher.id"
@@ -1420,15 +1770,91 @@ onBeforeUnmount(() => {
               <img :src="photoUrl" :alt="teacher.displayName" class="h-full w-full object-cover" />
             </button>
           </div>
-          <p class="line-clamp-3 text-sm text-slate-700">
-            {{ locale === 'en-US' ? teacher.introEn || teacher.introZh : teacher.introZh || teacher.introEn }}
-          </p>
+          <div class="space-y-1.5">
+            <DreamFilterPills
+              :model-value="resolveParentIntroLang(teacher)"
+              :options="resolveParentIntroOptions(teacher)"
+              size="sm"
+              :data-testid="`parent-teacher-intro-lang-${teacher.id}`"
+              @update:model-value="(value: string) => setParentIntroLang(teacher, value)"
+            />
+            <p
+              v-if="resolveParentIntroText(teacher)"
+              class="line-clamp-3 text-sm text-slate-700"
+              :data-testid="`parent-teacher-intro-${teacher.id}`"
+            >
+              {{ resolveParentIntroText(teacher) }}
+            </p>
+          </div>
+          <div v-if="resolveTeacherVideoUrl(teacher)" class="space-y-1.5">
+            <div
+              v-if="parentVideoError[teacher.id]"
+              class="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-[12px] font-medium text-amber-800"
+              :data-testid="`parent-teacher-video-fallback-${teacher.id}`"
+            >
+              {{ t('staff.parentVideoFallback') }}
+            </div>
+            <div
+              v-else-if="parentVideoPlaying[teacher.id]"
+              class="overflow-hidden rounded-xl border border-slate-200 bg-black"
+            >
+              <video
+                controls
+                playsinline
+                autoplay
+                preload="metadata"
+                class="aspect-video w-full"
+                :src="resolveTeacherVideoUrl(teacher)"
+                :data-testid="`parent-teacher-video-${teacher.id}`"
+                @error="handleParentVideoError(teacher.id)"
+              />
+            </div>
+            <button
+              v-else
+              type="button"
+              class="relative block aspect-video w-full overflow-hidden rounded-xl border border-slate-200 bg-slate-900"
+              :aria-label="t('staff.parentVideoPlay')"
+              :data-testid="`parent-teacher-video-play-${teacher.id}`"
+              @click="startParentVideo(teacher)"
+            >
+              <img
+                v-if="resolveTeacherPrimaryPhotoUrl(teacher)"
+                :src="resolveTeacherPrimaryPhotoUrl(teacher)"
+                :alt="teacher.displayName"
+                class="h-full w-full object-cover opacity-80"
+              />
+              <span class="absolute inset-0 grid place-items-center">
+                <span
+                  class="grid h-12 w-12 place-items-center rounded-full bg-black/60 text-white"
+                >
+                  <svg viewBox="0 0 24 24" fill="currentColor" class="h-7 w-7 translate-x-0.5">
+                    <path d="M8 5v14l11-7z" />
+                  </svg>
+                </span>
+              </span>
+              <span
+                class="absolute bottom-2 left-2 rounded-full bg-black/60 px-2 py-0.5 text-[11px] font-semibold text-white"
+              >
+                {{ t('staff.introVideoTitle') }}
+              </span>
+            </button>
+          </div>
         </div>
-        <div class="mt-3 pt-2 border-t border-slate-100">
+        <div class="mt-3 flex items-center gap-2 border-t border-slate-100 pt-2">
+          <DreamButton
+            v-if="teacher.hasClassinQr"
+            variant="compact-pill"
+            tone="neutral"
+            class="shrink-0"
+            :data-testid="`parent-teacher-classin-qr-${teacher.id}`"
+            @click="openParentClassinQrPreview(teacher)"
+          >
+            {{ t('staff.classinQrButton') }}
+          </DreamButton>
           <DreamButton
             variant="secondary"
             size="sm"
-            class="w-full"
+            class="flex-1"
             :data-testid="`parent-teacher-book-${teacher.id}`"
             @click="openParentTeacherSchedule(teacher.id)"
           >
@@ -1877,35 +2303,85 @@ onBeforeUnmount(() => {
             <p class="text-[12px] text-slate-600">
               {{ t('staff.galleryLimitHint') }}
             </p>
-            <div v-if="galleryPhotosDraft.length > 0" class="flex flex-wrap gap-2.5">
+            <div v-if="galleryPhotosDraft.length > 0" class="flex flex-wrap gap-3">
               <div
                 v-for="(photo, idx) in galleryPhotosDraft"
                 :key="`${photo.key}-${idx}`"
-                class="relative h-16 w-16 shrink-0"
+                class="relative w-20 shrink-0 space-y-1"
               >
-                <button
-                  type="button"
-                  :disabled="!photo.previewUrl"
-                  class="h-16 w-16 overflow-hidden rounded-xl border border-slate-200 bg-white disabled:cursor-default"
-                  @click="openEditGalleryPreview(idx)"
-                >
-                  <img
-                    v-if="photo.previewUrl"
-                    :src="photo.previewUrl"
-                    :alt="t('staff.photoPreviewAlt')"
-                    class="h-full w-full object-cover"
-                  />
-                  <span v-else class="grid h-full w-full place-items-center text-[11px] text-slate-500">
-                    #{{ idx + 1 }}
+                <div class="relative h-20 w-20">
+                  <button
+                    type="button"
+                    :disabled="!photo.previewUrl"
+                    :aria-label="t('staff.setPrimaryPhoto')"
+                    :class="
+                      isPrimaryGalleryPhoto(photo.key)
+                        ? 'border-indigo-500 ring-2 ring-indigo-500/20'
+                        : 'border-slate-200'
+                    "
+                    class="h-20 w-20 overflow-hidden rounded-xl border-2 bg-white disabled:cursor-default"
+                    @click="setPrimaryGalleryPhoto(photo.key)"
+                  >
+                    <img
+                      v-if="photo.previewUrl"
+                      :src="photo.previewUrl"
+                      :alt="t('staff.photoPreviewAlt')"
+                      class="h-full w-full object-cover"
+                    />
+                    <span v-else class="grid h-full w-full place-items-center text-[11px] text-slate-500">
+                      #{{ idx + 1 }}
+                    </span>
+                  </button>
+                  <span
+                    v-if="isPrimaryGalleryPhoto(photo.key)"
+                    class="absolute left-1 top-1 rounded-md bg-indigo-600 px-1.5 py-0.5 text-[10px] font-bold leading-none text-white shadow-sm"
+                  >
+                    {{ t('staff.primaryPhotoBadge') }}
                   </span>
-                </button>
+                  <button
+                    type="button"
+                    :aria-label="t('common.delete')"
+                    class="absolute -right-1.5 -top-1.5 grid h-5 w-5 place-items-center rounded-full border border-white bg-slate-800 text-[12px] font-bold leading-none text-white shadow-sm hover:bg-rose-600"
+                    @click.stop="removeGalleryPhoto(idx)"
+                  >
+                    ×
+                  </button>
+                </div>
+                <div class="flex items-center justify-between gap-1">
+                  <button
+                    type="button"
+                    :disabled="idx === 0"
+                    :aria-label="t('staff.movePhotoLeft')"
+                    class="grid h-6 w-6 place-items-center rounded-md border border-slate-200 bg-white text-[12px] font-semibold text-slate-600 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                    @click="moveGalleryPhoto(idx, -1)"
+                  >
+                    ←
+                  </button>
+                  <button
+                    type="button"
+                    :aria-label="t('staff.previewPhoto')"
+                    class="grid h-6 w-6 place-items-center rounded-md border border-slate-200 bg-white text-[12px] font-semibold text-slate-600 hover:bg-slate-50"
+                    @click="openEditGalleryPreview(idx)"
+                  >
+                    ⤢
+                  </button>
+                  <button
+                    type="button"
+                    :disabled="idx === galleryPhotosDraft.length - 1"
+                    :aria-label="t('staff.movePhotoRight')"
+                    class="grid h-6 w-6 place-items-center rounded-md border border-slate-200 bg-white text-[12px] font-semibold text-slate-600 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                    @click="moveGalleryPhoto(idx, 1)"
+                  >
+                    →
+                  </button>
+                </div>
                 <button
+                  v-if="!isPrimaryGalleryPhoto(photo.key)"
                   type="button"
-                  :aria-label="t('common.delete')"
-                  class="absolute -right-1.5 -top-1.5 grid h-5 w-5 place-items-center rounded-full border border-white bg-slate-800 text-[12px] font-bold leading-none text-white shadow-sm hover:bg-rose-600"
-                  @click.stop="removeGalleryPhoto(idx)"
+                  class="w-full rounded-md border border-indigo-200 bg-indigo-50 px-1 py-0.5 text-[10px] font-semibold text-indigo-700 hover:bg-indigo-100"
+                  @click="setPrimaryGalleryPhoto(photo.key)"
                 >
-                  ×
+                  {{ t('staff.setPrimaryPhoto') }}
                 </button>
               </div>
             </div>
@@ -1931,6 +2407,63 @@ onBeforeUnmount(() => {
             </div>
             <p v-if="teacherFieldErrors.photoKey" class="text-[12px] font-medium text-rose-600">
               {{ teacherFieldErrors.photoKey }}
+            </p>
+          </div>
+
+          <div class="space-y-2 rounded-xl border border-slate-200 bg-slate-50/60 p-3">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-[13px] font-semibold text-slate-800">
+                {{ t('staff.videoLabel') }}
+              </span>
+              <span
+                :class="teacherForm.videoKey ? 'text-emerald-700' : 'text-amber-700'"
+                class="text-[12px] font-semibold"
+              >
+                {{ teacherForm.videoKey ? t('staff.videoReady') : t('staff.videoPending') }}
+              </span>
+            </div>
+            <div v-if="videoPreviewUrl" class="overflow-hidden rounded-xl border border-slate-200 bg-black">
+              <video
+                controls
+                playsinline
+                preload="metadata"
+                class="aspect-video w-full"
+                :src="videoPreviewUrl"
+              />
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <label
+                :class="[
+                  'inline-flex h-10 items-center justify-center rounded-xl border px-3.5 text-[13px] font-semibold transition',
+                  uploadingVideo
+                    ? 'cursor-not-allowed border-slate-200 bg-slate-100 text-slate-500'
+                    : 'cursor-pointer border-slate-300 bg-white text-slate-800 hover:bg-slate-50',
+                ]"
+              >
+                <input
+                  type="file"
+                  accept="video/mp4"
+                  :disabled="uploadingVideo"
+                  class="hidden"
+                  @change="handleVideoSelected"
+                />
+                {{ uploadingVideo ? t('common.saving') : t('staff.clickToUploadVideo') }}
+              </label>
+              <DreamButton
+                v-if="teacherForm.videoKey"
+                variant="compact-pill"
+                tone="rose"
+                :disabled="uploadingVideo"
+                @click="removeVideo"
+              >
+                {{ t('staff.removeVideo') }}
+              </DreamButton>
+            </div>
+            <p class="text-[12px] text-slate-600" data-testid="teacher-video-iphone-hint">
+              {{ t('staff.videoIphoneHint') }}
+            </p>
+            <p v-if="teacherFieldErrors.videoKey" class="text-[12px] font-medium text-rose-600">
+              {{ teacherFieldErrors.videoKey }}
             </p>
           </div>
 
@@ -1973,7 +2506,7 @@ onBeforeUnmount(() => {
               >
                 <input
                   type="file"
-                  accept="image/*"
+                  accept="image/jpeg,image/png,image/webp"
                   :disabled="uploadingQr"
                   class="hidden"
                   @change="handleClassinQrSelected"
@@ -2001,7 +2534,7 @@ onBeforeUnmount(() => {
           </DreamButton>
           <DreamButton
             variant="primary"
-            :disabled="saving || uploadingPhoto || uploadingQr"
+            :disabled="saving || uploadingPhoto || uploadingQr || uploadingVideo"
             :loading="saving"
             @click="saveTeacher"
           >

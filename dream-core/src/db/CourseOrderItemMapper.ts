@@ -1,6 +1,6 @@
 /** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
 
-import type { PoolClient } from 'pg';
+import type { PoolClient, QueryResultRow } from 'pg';
 import { DatabaseService, generateShortUuid } from '@topeetop/shared-core';
 import { BaseMapper } from './BaseMapper.js';
 import type {
@@ -104,5 +104,25 @@ export class CourseOrderItemMapper extends BaseMapper<CourseOrderItemRow> {
       WHERE order_id = $1;
     `;
     await this.executeQuery(sql, [orderId], client);
+  }
+
+  /**
+   * Checks whether a price tier is referenced by any order item whose parent order is not CANCELLED.
+   */
+  async existsByPriceTierInNonCancelledOrder(
+    tierId: string,
+    client?: PoolClient
+  ): Promise<boolean> {
+    const sql = `
+      SELECT 1
+      FROM ${this.fullTableName} coi
+      JOIN dream.course_orders co ON co.id = coi.order_id
+      WHERE coi.price_tier_id = $1
+        AND co.status <> 'CANCELLED'
+      LIMIT 1;
+    `;
+
+    const row = await this.executeQuerySingle<QueryResultRow>(sql, [tierId], client);
+    return Boolean(row);
   }
 }
