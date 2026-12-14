@@ -77,7 +77,7 @@ const TRANSFER_ORDER_ZERO_CASH = {
 
 const SALARY_REPORT_DRAFT = {
   id: 'sr_draft_01',
-  reportNo: 'SR-2026W49-001',
+  reportNo: 'tch_00000001-2026-W49',
   teacherId: 'tch_00000001',
   isoWeekCode: '2026-W49',
   weekStartDate: '2026-11-30',
@@ -104,7 +104,8 @@ const SALARY_REPORT_DRAFT = {
 const SALARY_REPORT_READY = {
   ...SALARY_REPORT_DRAFT,
   id: 'sr_ready_01',
-  reportNo: 'SR-2026W49-002',
+  reportNo: 'tch_00000002-2026-W49',
+  teacherId: 'tch_00000002',
   status: 'READY_TO_PAY',
 };
 
@@ -185,9 +186,16 @@ async function setupFinanceMocks(
             manualGroupRatePoints: 150,
             trialTotalPoints: 1200,
             lastRefRates: {
-              manual1v1RatePoints: 100,
-              manualGroupRatePoints: 150,
-              weekStartDate: '2026-11-23',
+              oneOnOne: {
+                rate: 100,
+                isoWeekCode: '2026-W48',
+                weekStartDate: '2026-11-23',
+              },
+              group: {
+                rate: 150,
+                isoWeekCode: '2026-W48',
+                weekStartDate: '2026-11-23',
+              },
             },
           }
         : {}),
@@ -215,6 +223,7 @@ async function setupFinanceMocks(
             ...(isAdmin
               ? {
                   transferOrderNo: 'TO-2026W49-001',
+                  transferOrderId: 'to_pending_01',
                   transferPointsSnapshot: 160,
                 }
               : {}),
@@ -305,7 +314,7 @@ test.describe('Wave B M5 Finance & Settlement E2E', () => {
     await setupFinanceMocks(page, 'permanentAdmin');
 
     await page.goto('/finance/salary-reports');
-    await expect(page.getByText(/SR-2026W49-001/)).toBeVisible();
+    await expect(page.getByText(/tch_00000001-2026-W49/)).toBeVisible();
     await expect(page.getByText(/试算参考总积分|Trial Reference Total/i).first()).toBeVisible();
     await expect(page.getByRole('button', { name: /批量|Batch/i })).toBeVisible();
 
@@ -327,11 +336,11 @@ test.describe('Wave B M5 Finance & Settlement E2E', () => {
     await setupFinanceMocks(page, 'ordinaryAdmin');
 
     await page.goto('/finance/salary-reports');
-    await expect(page.getByText(/SR-2026W49-002/)).toBeVisible();
+    await expect(page.getByText(/tch_00000002-2026-W49/)).toBeVisible();
     await expect(page.getByText(/试算参考总积分|Trial Reference Total/i)).toHaveCount(0);
 
     await page.goto('/finance/salary-reports/sr_ready_01');
-    await expect(page.getByText('SR-2026W49-002')).toBeVisible();
+    await expect(page.getByText('tch_00000002-2026-W49')).toBeVisible();
     await expect(page.getByText(/当期 1v1 内部课酬单价|1v1 Internal Unit Price/i)).toHaveCount(0);
     await expect(page.getByRole('button', { name: /新增差额调整|Add Adjustment/i })).toHaveCount(0);
     await expect(page.getByRole('button', { name: /标记为已打款发薪|Mark as Paid/i })).toHaveCount(0);
@@ -348,12 +357,12 @@ test.describe('Wave B M5 Finance & Settlement E2E', () => {
     await setupFinanceMocks(page, 'teacher');
 
     await page.goto('/finance/salary-reports');
-    await expect(page.getByText(/SR-2026W49-002/)).toBeVisible();
+    await expect(page.getByText(/tch_00000002-2026-W49/)).toBeVisible();
     const listText = await page.locator('body').innerText();
     expect(listText).not.toMatch(/¥|\$|单价|试算|积分|Pts/);
 
     await page.goto('/finance/salary-reports/sr_ready_01');
-    await expect(page.getByText('SR-2026W49-002')).toBeVisible();
+    await expect(page.getByText('tch_00000002-2026-W49')).toBeVisible();
     await expect(page.getByText(/11\s*(节|lessons)/i)).toBeVisible();
     await expect(page.getByText(/12\s*(节|lessons)/i)).toBeVisible();
 

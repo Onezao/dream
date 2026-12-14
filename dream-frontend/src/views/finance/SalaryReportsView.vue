@@ -8,11 +8,14 @@ import { useAuthStore } from '../../stores/auth';
 import {
   DreamButton,
   DreamCard,
+  DreamDrawerSelect,
   DreamFilterPills,
   type DreamCardVariant,
   type DreamFilterOption,
+  type DreamSelectOption,
 } from '../../components/ui';
 import { parseApiFormError } from '../../utils/apiError';
+import { buildRecentIsoWeekOptions, getPreviousIsoWeekBounds } from '../../utils/salaryWeek';
 import {
   batchReleaseSalaryReports,
   listSalaryReports,
@@ -39,6 +42,19 @@ const searchQuery = ref('');
 const releasing = ref(false);
 const actionBusyId = ref<string | null>(null);
 
+const weekAnchor = new Date();
+const weekOptions = computed<DreamSelectOption[]>(() =>
+  buildRecentIsoWeekOptions(weekAnchor, 16).map((option) => ({
+    value: option.value,
+    label: option.label,
+    description: t('m5.weekOptionLabel', {
+      start: option.weekStartDate,
+      end: option.weekEndDate,
+    }),
+  }))
+);
+const selectedWeekStart = ref(getPreviousIsoWeekBounds(weekAnchor).weekStartDate);
+
 const teacherNameMap = computed(() => {
   const map = new Map<string, string>();
   for (const tch of teachers.value) {
@@ -63,9 +79,15 @@ const statusOptions = computed<DreamFilterOption[]>(() => [
 ]);
 
 const filteredReports = computed(() => {
+  // Status is filtered client-side so the teacher compact summary (reports[0])
+  // always reflects the selected week regardless of the active status pill.
+  const statusScoped =
+    statusFilter.value === 'ALL'
+      ? reports.value
+      : reports.value.filter((r) => r.status === statusFilter.value);
   const q = searchQuery.value.trim().toLowerCase();
-  if (!q) return reports.value;
-  return reports.value.filter((r) => {
+  if (!q) return statusScoped;
+  return statusScoped.filter((r) => {
     const teacherName = resolveTeacherName(r.teacherId).toLowerCase();
     return (
       teacherName.includes(q) ||
@@ -77,6 +99,10 @@ const filteredReports = computed(() => {
 
 const draftReportIds = computed(() =>
   filteredReports.value.filter((r) => r.status === 'DRAFT_REVIEW').map((r) => r.id)
+);
+
+const teacherCompactReport = computed<TeacherSalaryReportDto | null>(
+  () => reports.value[0] ?? null
 );
 
 const aggregateKpis = computed(() => {
@@ -109,33 +135,39 @@ function statusLabel(status: TeacherSalaryReportStatus): string {
   }
 }
 
+let fetchSeq = 0;
+
 async function fetchReports(): Promise<void> {
+  const seq = ++fetchSeq;
   loading.value = true;
   pageError.value = '';
   try {
     const [reportList, teacherList] = await Promise.all([
       listSalaryReports({
-        status:
-          statusFilter.value === 'ALL'
-            ? undefined
-            : (statusFilter.value as TeacherSalaryReportStatus),
+        weekStart: selectedWeekStart.value || undefined,
         onlyIrregular: onlyIrregular.value || undefined,
       }),
       getPublicTeachers().catch(() => []),
     ]);
+    // Discard stale responses so a slow older week can never overwrite the
+    // displayed reports (or the draft IDs used by batch release).
+    if (seq !== fetchSeq) return;
     reports.value = reportList;
     if (teacherList.length > 0) {
       teachers.value = teacherList;
     }
   } catch (err) {
+    if (seq !== fetchSeq) return;
     pageError.value = parseApiFormError(err).summary;
   } finally {
-    loading.value = false;
+    if (seq === fetchSeq) {
+      loading.value = false;
+    }
   }
 }
 
 onMounted(fetchReports);
-watch([statusFilter, onlyIrregular], fetchReports);
+watch([onlyIrregular, selectedWeekStart], fetchReports);
 
 async function handleBatchRelease(): Promise<void> {
   if (!isPermanentSuperAdmin.value || draftReportIds.value.length === 0) return;
@@ -214,8 +246,11 @@ function goDetail(id: string): void {
           </span>
         </div>
 
-        <!-- Aggregate KPI Summary Bar -->
-        <div class="mt-3 grid grid-cols-3 gap-2 border-t border-slate-200/70 pt-2.5 text-[12px]">
+        <!-- Aggregate KPI Summary Bar (Admin) -->
+        <div
+          v-if="isAdmin"
+          class="mt-3 grid grid-cols-3 gap-2 border-t border-slate-200/70 pt-2.5 text-[12px]"
+        >
           <div>
             <div class="font-semibold text-slate-600">{{ t('m5.kpiReportCountLabel') }}</div>
             <div class="text-[16px] font-bold tabular-nums text-slate-900">
@@ -241,6 +276,61 @@ function goDetail(id: string): void {
             </div>
           </div>
         </div>
+
+        <!-- Teacher Compact Attendance Summary (single row, no admin KPI block) -->
+        <div
+          v-else
+          data-testid="teacher-compact-summary"
+          class="mt-3 border-t border-slate-200/70 pt-2.5"
+        >
+          <p class="text-[12px] font-semibold text-slate-600">
+            {{ t('m5.teacherCompactSummaryTitle') }}
+          </p>
+          <p v-if="loading" class="mt-1 text-[12px] font-medium text-slate-600">
+            {{ t('common.loading') }}
+          </p>
+          <div
+            v-else-if="teacherCompactReport"
+            class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px]"
+          >
+            <span class="font-semibold text-slate-800">
+              {{ t('m5.compactActualAttendance') }}
+              <span class="font-bold tabular-nums text-slate-900">
+                {{ t('m5.slotCountUnit', { count: teacherCompactReport.actualAttendanceTotalCount }) }}
+              </span>
+            </span>
+            <template v-if="teacherCompactReport.adjustmentNetCount !== 0">
+              <span class="font-semibold text-slate-800">
+                {{ t('m5.compactAdjustment') }}
+                <span class="font-bold tabular-nums text-slate-900">
+                  {{ teacherCompactReport.adjustmentNetCount > 0 ? '+' : ''
+                  }}{{ t('m5.slotCountUnit', { count: teacherCompactReport.adjustmentNetCount }) }}
+                </span>
+              </span>
+              <span class="font-semibold text-slate-800">
+                {{ t('m5.compactSettlement') }}
+                <span class="font-bold tabular-nums text-indigo-700">
+                  {{ t('m5.slotCountUnit', { count: teacherCompactReport.payoutSettlementTotalCount }) }}
+                </span>
+              </span>
+            </template>
+            <span class="inline-flex items-center rounded-md border border-slate-200 bg-white px-1.5 py-0.5 font-medium text-slate-700">
+              1v1 {{ teacherCompactReport.oneOnOneRegularCount }}
+            </span>
+            <span class="inline-flex items-center rounded-md border border-slate-200 bg-white px-1.5 py-0.5 font-medium text-slate-700">
+              {{ t('m5.catSubShort') }} {{ teacherCompactReport.subCoverCount }}
+            </span>
+            <span class="inline-flex items-center rounded-md border border-slate-200 bg-white px-1.5 py-0.5 font-medium text-slate-700">
+              {{ t('m5.catPrepShort') }} {{ teacherCompactReport.extraPrepFeeCount }}
+            </span>
+            <span class="inline-flex items-center rounded-md border border-slate-200 bg-white px-1.5 py-0.5 font-medium text-slate-700">
+              {{ t('m5.catGroupShort') }} {{ teacherCompactReport.groupRegularCount }}
+            </span>
+          </div>
+          <p v-else class="mt-1 text-[12px] font-medium text-slate-600">
+            {{ t('m5.emptySalaryReports') }}
+          </p>
+        </div>
       </DreamCard>
 
       <!-- Ordinary Admin Read-Only Notice -->
@@ -265,6 +355,18 @@ function goDetail(id: string): void {
             type="search"
             :placeholder="t('m5.searchTeacherPlaceholder')"
             class="h-10 w-full rounded-xl border border-slate-200 bg-slate-50/70 pl-9 pr-3.5 text-[14px] text-slate-900 outline-none transition focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-500/15"
+          />
+        </div>
+
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <span class="text-[12px] font-semibold text-slate-600">
+            {{ t('m5.weekSelectLabel') }}
+          </span>
+          <DreamDrawerSelect
+            v-model="selectedWeekStart"
+            variant="pill"
+            :title="t('m5.weekSelectLabel')"
+            :options="weekOptions"
           />
         </div>
 

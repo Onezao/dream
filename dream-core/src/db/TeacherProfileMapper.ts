@@ -32,6 +32,11 @@ interface TeacherProfileMinimalRow extends QueryResultRow {
   status: string;
 }
 
+interface TeacherDisplayNameRow extends QueryResultRow {
+  id: string;
+  display_name: string;
+}
+
 export class TeacherProfileMapper extends BaseMapper<TeacherProfileRow> {
   protected readonly tableName = 'teacher_profiles';
 
@@ -163,6 +168,30 @@ export class TeacherProfileMapper extends BaseMapper<TeacherProfileRow> {
 
     const row = await this.executeQuerySingle<TeacherProfileRow>(sql, [id], client);
     return row ? mapRowToTeacherProfileRecord(row) : null;
+  }
+
+  /**
+   * Batch-resolves non-deleted teacher display names by profile ID.
+   */
+  async findDisplayNamesByIds(
+    ids: string[],
+    client?: PoolClient
+  ): Promise<Map<string, string>> {
+    const map = new Map<string, string>();
+    if (ids.length === 0) {
+      return map;
+    }
+    const sql = `
+      SELECT id, display_name
+      FROM ${this.fullTableName}
+      WHERE id = ANY($1::text[])
+        AND deleted_at IS NULL;
+    `;
+    const rows = await this.executeQuery<TeacherDisplayNameRow>(sql, [ids], client);
+    for (const row of rows) {
+      map.set(row.id, row.display_name);
+    }
+    return map;
   }
 
   /**

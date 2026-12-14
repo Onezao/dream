@@ -14,6 +14,7 @@ import {
   MonitorProfileMapper,
   StudentProfileMapper,
   TeacherProfileMapper,
+  TeacherSalaryReportMapper,
   TimeslotMapper,
   TransferOrderMapper,
 } from '@topeetop/dream-core';
@@ -42,6 +43,7 @@ export interface DreamFileAccessGuardDeps {
   creditDeductionSliceMapper?: CreditDeductionOrderSliceMapper;
   creditDeductionProofMapper?: CreditDeductionProofMapper;
   classMapper?: ClassMapper;
+  teacherSalaryReportMapper?: TeacherSalaryReportMapper;
   fallbackGuard?: FileAccessGuardPort;
 }
 
@@ -56,8 +58,9 @@ function forbiddenFileAccessError(): ApiError {
 /**
  * Creates the production FileAccessGuardPort enforcing role & ownership checks for
  * `student_classin_qr`, `teacher_classin_qr`, `monitor_wechat_qr`, `course_order`
- * (order proofs), `credit_deduction` (refund proofs), and `transfer_order`
- * (`transfer_proof`) private files while delegating other resource types to `fallbackGuard`.
+ * (order proofs), `credit_deduction` (refund proofs), `transfer_order`
+ * (`transfer_proof`), and `salary_report` (`salary_payout_proof`) private files while
+ * delegating other resource types to `fallbackGuard`.
  */
 export function createDreamFileAccessGuard(
   deps: DreamFileAccessGuardDeps = {}
@@ -75,6 +78,8 @@ export function createDreamFileAccessGuard(
   const creditDeductionProofMapper =
     deps.creditDeductionProofMapper ?? new CreditDeductionProofMapper();
   const classMapper = deps.classMapper ?? new ClassMapper();
+  const teacherSalaryReportMapper =
+    deps.teacherSalaryReportMapper ?? new TeacherSalaryReportMapper();
   const fallbackGuard = deps.fallbackGuard ?? authenticatedUserFileGuard;
 
   const assertStudentQrAccess = async (input: FileAccessGuardInput): Promise<void> => {
@@ -381,6 +386,41 @@ export function createDreamFileAccessGuard(
     throw forbiddenFileAccessError();
   };
 
+  /**
+   * Salary payout proofs live under `private/dream/salaries/proofs/`. Only the permanent
+   * primary administrator may read the proof bound to a salary report; every other actor
+   * fails closed so `salary_report` never reaches the any-authenticated fallback.
+   */
+  const assertSalaryReportProofAccess = async (
+    input: FileAccessGuardInput
+  ): Promise<void> => {
+    if (!input.actorAccountId || !input.resourceId) {
+      throw forbiddenFileAccessError();
+    }
+
+    if (!input.key.startsWith('private/dream/salaries/proofs/')) {
+      throw forbiddenFileAccessError();
+    }
+
+    const report = await teacherSalaryReportMapper.findById(input.resourceId);
+    if (!report || !report.proofFileKey || report.proofFileKey !== input.key) {
+      throw forbiddenFileAccessError();
+    }
+
+    const identityService = deps.identityService ?? getIdentityContextService();
+    const snapshot = await identityService.resolveRolesFromCache(input.actorAccountId);
+    const effectiveRoles = snapshot?.effectiveRoles ?? [];
+
+    if (
+      effectiveRoles.includes('admin') &&
+      snapshot?.adminAccount?.isPermanentPrimary === true
+    ) {
+      return undefined;
+    }
+
+    throw forbiddenFileAccessError();
+  };
+
   return {
     async assertCanRead(input: FileAccessGuardInput): Promise<void> {
       if (input.resourceType === 'student_classin_qr') {
@@ -400,6 +440,9 @@ export function createDreamFileAccessGuard(
       }
       if (input.resourceType === 'credit_deduction') {
         return assertCreditDeductionProofAccess(input);
+      }
+      if (input.resourceType === 'salary_report') {
+        return assertSalaryReportProofAccess(input);
       }
       return fallbackGuard.assertCanRead(input);
     },

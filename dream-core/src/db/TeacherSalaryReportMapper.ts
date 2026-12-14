@@ -1,6 +1,6 @@
 /** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
 
-import type { PoolClient } from 'pg';
+import type { PoolClient, QueryResultRow } from 'pg';
 import { DatabaseService, generateShortUuid } from '@topeetop/shared-core';
 import { BaseMapper } from './BaseMapper.js';
 import type {
@@ -36,11 +36,49 @@ export interface ListTeacherSalaryReportsFilter {
   status?: TeacherSalaryReportStatus;
 }
 
+export interface LastNonNullRateLookupPair {
+  key: string;
+  teacherId: string;
+  beforeWeekStartDate: string;
+}
+
+interface LastNonNullRatesRow extends QueryResultRow {
+  lookup_key: string;
+  one_on_one_rate: number | null;
+  one_on_one_iso_week_code: string | null;
+  one_on_one_week_start_date: Date | string | null;
+  group_rate: number | null;
+  group_iso_week_code: string | null;
+  group_week_start_date: Date | string | null;
+}
+
 function normalizeDateOnly(val: Date | string): string {
   if (val instanceof Date) {
     return val.toISOString().slice(0, 10);
   }
   return String(val).trim().slice(0, 10);
+}
+
+function normalizeOptionalDateOnly(val: Date | string | null | undefined): string {
+  if (val === null || val === undefined) {
+    return '';
+  }
+  return normalizeDateOnly(val);
+}
+
+function mapLastRateEntry(
+  rate: number | null | undefined,
+  isoWeekCode: string | null | undefined,
+  weekStartDate: Date | string | null | undefined
+): { rate: number; isoWeekCode: string; weekStartDate: string } | null {
+  if (rate === null || rate === undefined) {
+    return null;
+  }
+  return {
+    rate: Number(rate),
+    isoWeekCode: isoWeekCode ?? '',
+    weekStartDate: normalizeOptionalDateOnly(weekStartDate),
+  };
 }
 
 function parseOptionalTimestamp(val: Date | string | null | undefined): Date | null {
@@ -252,7 +290,16 @@ export class TeacherSalaryReportMapper extends BaseMapper<TeacherSalaryReportRow
       SELECT *
       FROM ${this.fullTableName}
       ${whereClause}
-      ORDER BY week_start_date DESC, created_at DESC, id DESC;
+      ORDER BY has_irregular_warning DESC,
+        CASE status
+          WHEN 'DRAFT_REVIEW' THEN 1
+          WHEN 'READY_TO_PAY' THEN 2
+          WHEN 'PAID' THEN 3
+          ELSE 4
+        END ASC,
+        week_start_date DESC,
+        created_at DESC,
+        id DESC;
     `;
     const rows = await this.executeQuery<TeacherSalaryReportRow>(sql, params, client);
     return rows.map(mapRowToTeacherSalaryReportRecord);
@@ -338,37 +385,96 @@ export class TeacherSalaryReportMapper extends BaseMapper<TeacherSalaryReportRow
     return row ? mapRowToTeacherSalaryReportRecord(row) : null;
   }
 
+  /**
+   * Resolves the most recent non-null 1v1 and group manual rates for many
+   * (key, teacherId, beforeWeekStartDate) lookups in a single SQL round-trip.
+   *
+   * Each category is resolved independently and strictly before `before_date`
+   * (`week_start_date < before_date`), so a report can reference W44 for 1v1 and
+   * W42 for group rates at the same time.
+   */
+  async findLastNonNullRatesForReports(
+    pairs: LastNonNullRateLookupPair[],
+    client?: PoolClient
+  ): Promise<Map<string, LastRefRatesDto>> {
+    const result = new Map<string, LastRefRatesDto>();
+    if (pairs.length === 0) {
+      return result;
+    }
+
+    const sql = `
+      SELECT
+        req.lookup_key,
+        o.rate AS one_on_one_rate,
+        o.iso_week_code AS one_on_one_iso_week_code,
+        o.week_start_date AS one_on_one_week_start_date,
+        g.rate AS group_rate,
+        g.iso_week_code AS group_iso_week_code,
+        g.week_start_date AS group_week_start_date
+      FROM unnest($1::text[], $2::text[], $3::date[])
+        AS req(lookup_key, teacher_id, before_date)
+      LEFT JOIN LATERAL (
+        SELECT r.manual_1v1_rate_points AS rate,
+               r.iso_week_code,
+               r.week_start_date
+        FROM ${this.fullTableName} r
+        WHERE r.teacher_id = req.teacher_id
+          AND r.manual_1v1_rate_points IS NOT NULL
+          AND r.week_start_date < req.before_date
+        ORDER BY r.week_start_date DESC, r.id DESC
+        LIMIT 1
+      ) o ON TRUE
+      LEFT JOIN LATERAL (
+        SELECT r.manual_group_rate_points AS rate,
+               r.iso_week_code,
+               r.week_start_date
+        FROM ${this.fullTableName} r
+        WHERE r.teacher_id = req.teacher_id
+          AND r.manual_group_rate_points IS NOT NULL
+          AND r.week_start_date < req.before_date
+        ORDER BY r.week_start_date DESC, r.id DESC
+        LIMIT 1
+      ) g ON TRUE;
+    `;
+
+    const rows = await this.executeQuery<LastNonNullRatesRow>(
+      sql,
+      [
+        pairs.map((pair) => pair.key),
+        pairs.map((pair) => pair.teacherId),
+        pairs.map((pair) => pair.beforeWeekStartDate),
+      ],
+      client
+    );
+
+    for (const row of rows) {
+      result.set(row.lookup_key, {
+        oneOnOne: mapLastRateEntry(
+          row.one_on_one_rate,
+          row.one_on_one_iso_week_code,
+          row.one_on_one_week_start_date
+        ),
+        group: mapLastRateEntry(
+          row.group_rate,
+          row.group_iso_week_code,
+          row.group_week_start_date
+        ),
+      });
+    }
+
+    return result;
+  }
+
   async findLastNonNullRatesByTeacher(
     teacherId: string,
-    excludeReportId?: string,
+    beforeWeekStartDate: string,
     client?: PoolClient
   ): Promise<LastRefRatesDto | null> {
-    const params: unknown[] = [teacherId];
-    let excludeClause = '';
-    if (excludeReportId) {
-      params.push(excludeReportId);
-      excludeClause = `AND id <> $2`;
-    }
-    const sql = `
-      SELECT manual_1v1_rate_points, manual_group_rate_points, week_start_date
-      FROM ${this.fullTableName}
-      WHERE teacher_id = $1
-        ${excludeClause}
-        AND (manual_1v1_rate_points IS NOT NULL OR manual_group_rate_points IS NOT NULL)
-      ORDER BY week_start_date DESC
-      LIMIT 1;
-    `;
-    const row = await this.executeQuerySingle<TeacherSalaryReportRow>(sql, params, client);
-    if (!row) {
-      return null;
-    }
-    return {
-      manual1v1RatePoints:
-        row.manual_1v1_rate_points !== null ? Number(row.manual_1v1_rate_points) : null,
-      manualGroupRatePoints:
-        row.manual_group_rate_points !== null ? Number(row.manual_group_rate_points) : null,
-      weekStartDate: normalizeDateOnly(row.week_start_date),
-    };
+    const result = await this.findLastNonNullRatesForReports(
+      [{ key: teacherId, teacherId, beforeWeekStartDate }],
+      client
+    );
+    return result.get(teacherId) ?? null;
   }
 
   async batchReleaseDrafts(

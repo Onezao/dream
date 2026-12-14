@@ -33,6 +33,7 @@ import {
   type AnomalyRefundResult,
   type SettlementActorContext,
 } from './settlement.types.js';
+import { computeTrialTotalPoints } from './TeacherSalaryService.js';
 import { getIsoWeekBoundsForDate } from './settlement.utils.js';
 
 export interface AnomalyRefundServiceDeps {
@@ -361,20 +362,20 @@ export class AnomalyRefundService implements SettlementFreezeCheckPort {
             oneOnOneRegularCount + subCoverCount + groupRegularCount;
           const payoutSettlementTotalCount = actualAttendanceTotalCount + adjSummary.netCount;
 
-          const net1v1 = oneOnOneRegularCount + sub1v1Count + adjSummary.adj1v1;
-          const netGroup = groupRegularCount + subGroupCount + adjSummary.adjGroup;
-          const hasAllNeededRates =
-            (net1v1 <= 0 || report.manual1v1RatePoints !== null) &&
-            (netGroup <= 0 || report.manualGroupRatePoints !== null);
-          const trialTotalPoints = hasAllNeededRates
-            ? (net1v1 > 0 && report.manual1v1RatePoints ? report.manual1v1RatePoints * net1v1 : 0) +
-              10 * extraPrepFeeCount +
-              (netGroup > 0 && report.manualGroupRatePoints
-                ? report.manualGroupRatePoints * netGroup
-                : 0)
-            : null;
+          const trialEval = computeTrialTotalPoints({
+            oneOnOneRegularCount,
+            sub1v1Count,
+            groupRegularCount,
+            subGroupCount,
+            extraPrepFeeCount,
+            adj1v1: adjSummary.adj1v1,
+            adjGroup: adjSummary.adjGroup,
+            manual1v1RatePoints: report.manual1v1RatePoints,
+            manualGroupRatePoints: report.manualGroupRatePoints,
+          });
+          const trialTotalPoints = trialEval.trialTotalPoints;
 
-          await this.teacherSalaryReportMapper.updateCounts(
+          const updatedReport = await this.teacherSalaryReportMapper.updateCounts(
             draftSalaryReportId,
             {
               oneOnOneRegularCount,
@@ -390,6 +391,27 @@ export class AnomalyRefundService implements SettlementFreezeCheckPort {
             },
             client
           );
+
+          if (updatedReport) {
+            await this.entityStateLogMapper.append(
+              {
+                entityType: 'TEACHER_SALARY_REPORT',
+                entityId: draftSalaryReportId,
+                fromStatus: report.status,
+                toStatus: report.status,
+                actorAccountId: actor.accountId,
+                reason: 'ANOMALY_REFUND_LESSON_REMOVED',
+                contextJson: {
+                  timeslotId: ts.id,
+                  remainingLessonCount: remainingSalaryItems.length,
+                  actualAttendanceTotalCount,
+                  payoutSettlementTotalCount,
+                },
+                traceId: traceId ?? null,
+              },
+              client
+            );
+          }
         }
       }
 

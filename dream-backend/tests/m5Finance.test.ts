@@ -10,6 +10,7 @@ import {
   TeacherSalaryService,
   TransferCollectionService,
   type RoleResolutionSnapshot,
+  type SettlementActorContext,
   type TeacherSalaryReportDetailDto,
   type TeacherSalaryReportRecord,
   type TeacherSalaryReportViewDto,
@@ -106,7 +107,7 @@ const fullSalaryReport: TeacherSalaryReportRecord = {
   manual1v1RatePoints: 60,
   manualGroupRatePoints: 90,
   trialTotalPoints: 550,
-  proofFileKey: null,
+  proofFileKey: 'private/dream/salaries/proofs/2026/14/proof.webp',
   payoutNote: null,
   warningMessage: 'Internal note',
   paidBy: null,
@@ -298,45 +299,28 @@ describe('M5 Finance Settlement & Reconciliation API routes', () => {
   it('strips rate/trial fields for regular admin & teacher on salary-reports and enforces PERMANENT_SUPER_ADMIN_ONLY on mutations', async () => {
     const teacherSalaryService = new TeacherSalaryService();
 
-    const stripForActor = (
-      report: TeacherSalaryReportRecord,
-      isPerm: boolean,
-      isTeacher: boolean
-    ): TeacherSalaryReportViewDto => {
-      if (isPerm) {
-        return {
-          ...report,
-          lastRefRates: {
-            manual1v1RatePoints: 60,
-            manualGroupRatePoints: 90,
-            weekStartDate: '2026-03-23',
-          },
-        };
-      }
-      const {
-        manual1v1RatePoints: _r1,
-        manualGroupRatePoints: _r2,
-        trialTotalPoints: _t,
-        warningMessage: _w,
-        ...base
-      } = report;
-      return isTeacher ? base : { ...base, warningMessage: report.warningMessage };
+    const lastRefRates = {
+      oneOnOne: { rate: 60, isoWeekCode: '2026-W12', weekStartDate: '2026-03-16' },
+      group: { rate: 90, isoWeekCode: '2026-W11', weekStartDate: '2026-03-09' },
     };
+
+    // Exercise the real DTO mapper (DB-free) instead of re-implementing its
+    // field stripping, so proof-file and warning-message removal are covered.
+    const buildReportView = (actor: SettlementActorContext): TeacherSalaryReportViewDto =>
+      teacherSalaryService.toReportViewDto(
+        fullSalaryReport,
+        actor,
+        actor.isPermanentSuperAdmin ? lastRefRates : undefined
+      );
 
     jest
       .spyOn(teacherSalaryService, 'listSalaryReports')
-      .mockImplementation(async (_filter, actor) => [
-        stripForActor(fullSalaryReport, actor.isPermanentSuperAdmin, actor.role === 'TEACHER'),
-      ]);
+      .mockImplementation(async (_filter, actor) => [buildReportView(actor)]);
 
     jest
       .spyOn(teacherSalaryService, 'getSalaryReportDetail')
       .mockImplementation(async (_id, actor): Promise<TeacherSalaryReportDetailDto> => ({
-        report: stripForActor(
-          fullSalaryReport,
-          actor.isPermanentSuperAdmin,
-          actor.role === 'TEACHER'
-        ),
+        report: buildReportView(actor),
         items: [],
         adjustments: [],
         missingRateWarning: false,
@@ -371,6 +355,8 @@ describe('M5 Finance Settlement & Reconciliation API routes', () => {
     expect(regReport.manual1v1RatePoints).toBeUndefined();
     expect(regReport.manualGroupRatePoints).toBeUndefined();
     expect(regReport.trialTotalPoints).toBeUndefined();
+    expect(regReport.proofFileKey).toBeNull();
+    expect('warningMessage' in regReport).toBe(false);
 
     const rateFailRes = await app.inject({
       method: 'PATCH',
@@ -394,9 +380,11 @@ describe('M5 Finance Settlement & Reconciliation API routes', () => {
       headers: { authorization: 'Bearer mock-access-token' },
     });
     expect(tchDetailRes.statusCode).toBe(200);
-    expect(tchDetailRes.json().report.manual1v1RatePoints).toBeUndefined();
-    expect(tchDetailRes.json().report.trialTotalPoints).toBeUndefined();
-    expect(tchDetailRes.json().report.warningMessage).toBeUndefined();
+    const tchReport = tchDetailRes.json().report;
+    expect(tchReport.manual1v1RatePoints).toBeUndefined();
+    expect(tchReport.trialTotalPoints).toBeUndefined();
+    expect('warningMessage' in tchReport).toBe(false);
+    expect(tchReport.proofFileKey).toBeNull();
     await app.close();
 
     // 3. Permanent super admin: sees rates & trialTotalPoints, PATCH /rates -> 200
@@ -411,8 +399,11 @@ describe('M5 Finance Settlement & Reconciliation API routes', () => {
       headers: { authorization: 'Bearer mock-admin-token' },
     });
     expect(permListRes.statusCode).toBe(200);
-    expect(permListRes.json().reports[0].manual1v1RatePoints).toBe(60);
-    expect(permListRes.json().reports[0].trialTotalPoints).toBe(550);
+    const permReport = permListRes.json().reports[0];
+    expect(permReport.manual1v1RatePoints).toBe(60);
+    expect(permReport.trialTotalPoints).toBe(550);
+    expect(permReport.warningMessage).toBe('Internal note');
+    expect(permReport.proofFileKey).toBe('private/dream/salaries/proofs/2026/14/proof.webp');
 
     const rateOkRes = await app.inject({
       method: 'PATCH',
