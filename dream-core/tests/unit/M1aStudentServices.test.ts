@@ -3,6 +3,7 @@
 import type { PoolClient } from 'pg';
 import { ApiError, DatabaseService } from '@topeetop/shared-core';
 import {
+  AdminStudentDto,
   AuditLogMapper,
   CourseOrderMapper,
   FailClosedStudentAssetCheckStub,
@@ -146,6 +147,7 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
       listDynamicForMonitor: jest.fn().mockResolvedValue([]),
       listAllTrial: jest.fn().mockResolvedValue([]),
       listAllNonDeleted: jest.fn().mockResolvedValue([]),
+      listMonitorAssociationsByStudentIds: jest.fn().mockResolvedValue([]),
       listByTeacher: jest.fn().mockResolvedValue([]),
       listAdminTrialSegments: jest.fn().mockResolvedValue([]),
       touchLastTrialTsSettledAt: jest.fn().mockResolvedValue(0),
@@ -488,6 +490,63 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
         409,
         'STALE_DATA_CONFLICT'
       );
+    });
+
+    it('updates schedule preferences with optimistic locking and maps period slots to DB ranges', async () => {
+      const existing = buildProfileRecord({ schedulePrefVersion: 1 });
+      studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(existing);
+      studentProfileMapper.updateSchedulePrefsOptimistic.mockResolvedValueOnce(
+        buildProfileRecord({
+          schedulePrefVersion: 2,
+          preferredScheduleSlots: [
+            { weekday: 7, startTime: '18:00', endTime: '24:00' },
+          ],
+        })
+      );
+
+      const dto = await service.updateSchedulePrefs(
+        { accountId: 'acc_parent_1', role: 'parent' },
+        'sp0000000001',
+        {
+          preferredScheduleSlots: [{ dayOfWeek: 7, period: 'EVENING_18_24' }],
+          schedulePrefVersion: 1,
+        },
+        'trace-sched-1'
+      );
+
+      expect(dto).toMatchObject({
+        schedulePrefVersion: 2,
+        preferredScheduleSlots: [{ weekday: 7, startTime: '18:00', endTime: '24:00' }],
+      });
+      expect(studentProfileMapper.updateSchedulePrefsOptimistic).toHaveBeenCalledWith(
+        'sp0000000001',
+        [{ weekday: 7, startTime: '18:00', endTime: '24:00' }],
+        1,
+        mockClient
+      );
+      expect(auditLogMapper.append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'STUDENT_SCHEDULE_PREFS_UPDATED',
+          targetId: 'sp0000000001',
+        }),
+        mockClient
+      );
+
+      // Teachers are rejected before any DB lookup.
+      studentProfileMapper.findByIdForUpdate.mockClear();
+      await expectApiError(
+        service.updateSchedulePrefs(
+          { accountId: 'acc_teacher_1', role: 'teacher' },
+          'sp0000000001',
+          {
+            preferredScheduleSlots: [{ dayOfWeek: 7, period: 'EVENING_18_24' }],
+            schedulePrefVersion: 1,
+          }
+        ),
+        403,
+        'PROFILE_ACCESS_DENIED'
+      );
+      expect(studentProfileMapper.findByIdForUpdate).not.toHaveBeenCalled();
     });
 
     it('sanitizes drawer DTOs by role (strips sensitive fields from teacher and enforces monitor access guard)', async () => {
@@ -862,6 +921,102 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
       expect(adminTrialRes[0].id).toBe('sp_trial_1');
     });
 
+    it('listByRole admin batches monitor associations per student in one query (no N+1)', async () => {
+      const alice = buildProfileRecord({ id: 'sp_alice_1', status: 'ACTIVE' });
+      const trial = buildProfileRecord({
+        id: 'sp_trial_1',
+        accountId: null,
+        status: 'UNBOUND',
+        trialOwnerMonitorId: 'mon_1',
+      });
+      studentProfileMapper.listAllNonDeleted.mockResolvedValueOnce([alice, trial]);
+      studentProfileMapper.listMonitorAssociationsByStudentIds.mockResolvedValueOnce([
+        {
+          studentProfileId: 'sp_alice_1',
+          monitorProfileId: 'mon_1',
+          displayName: 'Monitor One',
+          relation: 'TEACHER',
+        },
+        {
+          studentProfileId: 'sp_alice_1',
+          monitorProfileId: 'mon_2',
+          displayName: 'Monitor Two',
+          relation: 'HOLDER',
+        },
+        {
+          studentProfileId: 'sp_trial_1',
+          monitorProfileId: 'mon_3',
+          displayName: 'Monitor Three',
+          relation: 'TRIAL_OWNER',
+        },
+      ]);
+
+      const result = (await service.listByRole({
+        accountId: 'acc_admin_1',
+        role: 'admin',
+      })) as AdminStudentDto[];
+
+      expect(studentProfileMapper.listMonitorAssociationsByStudentIds).toHaveBeenCalledTimes(1);
+      expect(studentProfileMapper.listMonitorAssociationsByStudentIds).toHaveBeenCalledWith([
+        'sp_alice_1',
+        'sp_trial_1',
+      ]);
+      expect(result[0].monitorAssociations).toEqual([
+        { monitorProfileId: 'mon_1', displayName: 'Monitor One', relation: 'TEACHER' },
+        { monitorProfileId: 'mon_2', displayName: 'Monitor Two', relation: 'HOLDER' },
+      ]);
+      expect(result[1].monitorAssociations).toEqual([
+        { monitorProfileId: 'mon_3', displayName: 'Monitor Three', relation: 'TRIAL_OWNER' },
+      ]);
+    });
+
+    it('listByRole admin (trialOnly) batches associations and defaults to [] when none exist', async () => {
+      const trial = buildProfileRecord({
+        id: 'sp_trial_1',
+        accountId: null,
+        status: 'UNBOUND',
+        trialOwnerMonitorId: 'mon_1',
+      });
+      studentProfileMapper.listAllTrial.mockResolvedValueOnce([trial]);
+      studentProfileMapper.listMonitorAssociationsByStudentIds.mockResolvedValueOnce([]);
+
+      const result = (await service.listByRole(
+        { accountId: 'acc_admin_1', role: 'admin' },
+        { trialOnly: true }
+      )) as AdminStudentDto[];
+
+      expect(studentProfileMapper.listAllTrial).toHaveBeenCalledTimes(1);
+      expect(studentProfileMapper.listMonitorAssociationsByStudentIds).toHaveBeenCalledTimes(1);
+      expect(studentProfileMapper.listMonitorAssociationsByStudentIds).toHaveBeenCalledWith([
+        'sp_trial_1',
+      ]);
+      expect(result[0].monitorAssociations).toEqual([]);
+    });
+
+    it('listByRole admin skips the association query for an empty student list', async () => {
+      studentProfileMapper.listAllNonDeleted.mockResolvedValueOnce([]);
+
+      const result = await service.listByRole({ accountId: 'acc_admin_1', role: 'admin' });
+
+      expect(result).toEqual([]);
+      expect(studentProfileMapper.listMonitorAssociationsByStudentIds).not.toHaveBeenCalled();
+    });
+
+    it('listByRole non-admin roles never query monitor associations', async () => {
+      studentProfileMapper.listByParentAccount.mockResolvedValueOnce([buildProfileRecord()]);
+      await service.listByRole({ accountId: 'acc_parent_1', role: 'parent' });
+
+      studentProfileMapper.listTrialByMonitor.mockResolvedValueOnce([
+        buildProfileRecord({ id: 'sp_trial_1', accountId: null, status: 'UNBOUND' }),
+      ]);
+      await service.listByRole(
+        { accountId: 'acc_mon_1', role: 'monitor', monitorProfileId: 'mon_1' },
+        { trialOnly: true }
+      );
+
+      expect(studentProfileMapper.listMonitorAssociationsByStudentIds).not.toHaveBeenCalled();
+    });
+
     it('listByRole teacher returns [] without touching mappers when teacherProfileId is missing', async () => {
       const result = await service.listByRole({ accountId: 'acc_teacher_1', role: 'teacher' });
 
@@ -1113,6 +1268,7 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
       staffCheckPort.checkEmailForTrialClaim.mockResolvedValueOnce({
         accountId: 'acc_parent_2',
         isForbiddenStaff: false,
+        accountStatus: 'ACTIVE',
       });
       const unbound = buildProfileRecord({
         id: 'sp_trial_1',
@@ -1155,6 +1311,182 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
           triggerSource: 'CLAIM_EMAIL',
           toStatus: 'ACTIVE',
         }),
+        mockClient
+      );
+    });
+
+    it('Channel A claimByEmail blocks UNVERIFIED, LOCKED, and BANNED target accounts with 400', async () => {
+      for (const accountStatus of ['UNVERIFIED', 'LOCKED', 'BANNED'] as const) {
+        staffCheckPort.checkEmailForTrialClaim.mockResolvedValueOnce({
+          accountId: 'acc_inactive_1',
+          isForbiddenStaff: false,
+          accountStatus,
+        });
+
+        const apiError = await expectApiError(
+          trialService.claimByEmail(
+            { accountId: 'acc_mon_1', role: 'monitor', monitorProfileId: 'mon_1' },
+            'sp_trial_1',
+            'inactive@example.com'
+          ),
+          400,
+          'CLAIM_TARGET_ACCOUNT_INACTIVE'
+        );
+        expect(apiError.message).toBe('Target account is not active');
+      }
+
+      expect(studentProfileMapper.findByIdForUpdate).not.toHaveBeenCalled();
+      expect(studentProfileMapper.atomicClaimToParent).not.toHaveBeenCalled();
+    });
+
+    it('Channel A claimByEmail keeps 404 ACCOUNT_NOT_FOUND for missing and DEACTIVATED target accounts', async () => {
+      staffCheckPort.checkEmailForTrialClaim.mockResolvedValueOnce({
+        accountId: null,
+        isForbiddenStaff: false,
+        accountStatus: 'DEACTIVATED',
+      });
+
+      await expectApiError(
+        trialService.claimByEmail(
+          { accountId: 'acc_mon_1', role: 'monitor', monitorProfileId: 'mon_1' },
+          'sp_trial_1',
+          'deactivated@example.com'
+        ),
+        404,
+        'ACCOUNT_NOT_FOUND'
+      );
+
+      // Legacy adapters without accountStatus still resolve a null account to 404.
+      staffCheckPort.checkEmailForTrialClaim.mockResolvedValueOnce({
+        accountId: null,
+        isForbiddenStaff: false,
+      });
+      await expectApiError(
+        trialService.claimByEmail(
+          { accountId: 'acc_mon_1', role: 'monitor', monitorProfileId: 'mon_1' },
+          'sp_trial_1',
+          'missing@example.com'
+        ),
+        404,
+        'ACCOUNT_NOT_FOUND'
+      );
+      expect(studentProfileMapper.findByIdForUpdate).not.toHaveBeenCalled();
+    });
+
+    it('Channel A claimByEmail fails closed with 403 when a monitor lacks monitorProfileId or does not own the trial profile', async () => {
+      const unbound = buildProfileRecord({
+        id: 'sp_trial_1',
+        accountId: null,
+        status: 'UNBOUND',
+        trialOwnerMonitorId: 'mon_1',
+      });
+
+      staffCheckPort.checkEmailForTrialClaim.mockResolvedValueOnce({
+        accountId: 'acc_parent_2',
+        isForbiddenStaff: false,
+        accountStatus: 'ACTIVE',
+      });
+      studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(unbound);
+
+      await expectApiError(
+        trialService.claimByEmail(
+          { accountId: 'acc_mon_missing', role: 'monitor' },
+          'sp_trial_1',
+          'parent@example.com'
+        ),
+        403,
+        'PROFILE_ACCESS_DENIED'
+      );
+
+      staffCheckPort.checkEmailForTrialClaim.mockResolvedValueOnce({
+        accountId: 'acc_parent_2',
+        isForbiddenStaff: false,
+        accountStatus: 'ACTIVE',
+      });
+      studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(unbound);
+
+      await expectApiError(
+        trialService.claimByEmail(
+          { accountId: 'acc_mon_other', role: 'monitor', monitorProfileId: 'mon_other' },
+          'sp_trial_1',
+          'parent@example.com'
+        ),
+        403,
+        'PROFILE_ACCESS_DENIED'
+      );
+
+      expect(studentProfileMapper.atomicClaimToParent).not.toHaveBeenCalled();
+      expect(courseOrderMapper.backfillParentByStudent).not.toHaveBeenCalled();
+    });
+
+    it('Channel A claimByEmail lets an admin claim a trial profile owned by another monitor', async () => {
+      staffCheckPort.checkEmailForTrialClaim.mockResolvedValueOnce({
+        accountId: 'acc_parent_2',
+        isForbiddenStaff: false,
+        accountStatus: 'ACTIVE',
+      });
+      studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(
+        buildProfileRecord({
+          id: 'sp_trial_1',
+          accountId: null,
+          status: 'UNBOUND',
+          trialOwnerMonitorId: 'mon_1',
+        })
+      );
+      studentProfileMapper.atomicClaimToParent.mockResolvedValueOnce(
+        buildProfileRecord({
+          id: 'sp_trial_1',
+          accountId: 'acc_parent_2',
+          status: 'ACTIVE',
+          trialOwnerMonitorId: 'mon_1',
+        })
+      );
+
+      const result = await trialService.claimByEmail(
+        { accountId: 'acc_admin_1', role: 'admin' },
+        'sp_trial_1',
+        'parent@example.com'
+      );
+
+      expect(result.status).toBe('ACTIVE');
+      expect(result.accountId).toBe('acc_parent_2');
+    });
+
+    it('Channel A claimByEmail allows a RESIGNED monitor account to be claimed as a parent target', async () => {
+      // Adapter output for a monitor profile with RESIGNED status: eligible as a parent account.
+      staffCheckPort.checkEmailForTrialClaim.mockResolvedValueOnce({
+        accountId: 'acc_resigned_mon',
+        isForbiddenStaff: false,
+        accountStatus: 'ACTIVE',
+      });
+      studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(
+        buildProfileRecord({
+          id: 'sp_trial_1',
+          accountId: null,
+          status: 'UNBOUND',
+          trialOwnerMonitorId: 'mon_1',
+        })
+      );
+      studentProfileMapper.atomicClaimToParent.mockResolvedValueOnce(
+        buildProfileRecord({
+          id: 'sp_trial_1',
+          accountId: 'acc_resigned_mon',
+          status: 'ACTIVE',
+          trialOwnerMonitorId: 'mon_1',
+        })
+      );
+
+      const result = await trialService.claimByEmail(
+        { accountId: 'acc_mon_1', role: 'monitor', monitorProfileId: 'mon_1' },
+        'sp_trial_1',
+        'resigned-monitor@example.com'
+      );
+
+      expect(result.status).toBe('ACTIVE');
+      expect(result.accountId).toBe('acc_resigned_mon');
+      expect(courseOrderMapper.backfillParentByStudent).toHaveBeenCalledWith(
+        'sp_trial_1',
+        'acc_resigned_mon',
         mockClient
       );
     });
@@ -1236,6 +1568,48 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
         }),
         mockClient
       );
+    });
+
+    it('listAdminTrialSegments enriches every segment DTO with one batched association query', async () => {
+      studentProfileMapper.listAdminTrialSegments.mockResolvedValueOnce([
+        {
+          segment: 'inTrial',
+          record: buildProfileRecord({
+            id: 'sp_in_1',
+            accountId: null,
+            status: 'UNBOUND',
+            trialOwnerMonitorId: 'mon_1',
+          }),
+        },
+        {
+          segment: 'pendingClaim',
+          record: buildProfileRecord({ id: 'sp_pending_1', accountId: null, status: 'UNBOUND' }),
+        },
+      ]);
+      studentProfileMapper.listMonitorAssociationsByStudentIds.mockResolvedValueOnce([
+        {
+          studentProfileId: 'sp_in_1',
+          monitorProfileId: 'mon_1',
+          displayName: 'Monitor One',
+          relation: 'TRIAL_OWNER',
+        },
+      ]);
+
+      const segments = await trialService.listAdminTrialSegments();
+
+      expect(studentProfileMapper.listMonitorAssociationsByStudentIds).toHaveBeenCalledTimes(1);
+      expect(studentProfileMapper.listMonitorAssociationsByStudentIds).toHaveBeenCalledWith([
+        'sp_in_1',
+        'sp_pending_1',
+      ]);
+      expect(segments.inTrial[0].monitorAssociations).toEqual([
+        {
+          monitorProfileId: 'mon_1',
+          displayName: 'Monitor One',
+          relation: 'TRIAL_OWNER',
+        },
+      ]);
+      expect(segments.pendingClaim[0].monitorAssociations).toEqual([]);
     });
 
     it('reassignTrialOwner logs MONITOR_HANDOVER_REBIND and partitions admin trial segments', async () => {
@@ -1327,10 +1701,10 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
       assetCheckPort = {
         isReady: jest.fn().mockReturnValue(true),
         getBlockingAssetCounts: jest.fn().mockResolvedValue({
-          activeOrders: 0,
+          unscheduledLessons: 0,
           scheduledLessons: 0,
-          pendingRefunds: 0,
-          activeGroupMemberships: 0,
+          renewalHolds: 0,
+          activeOrders: 0,
           unsettledSettlements: 0,
         }),
         hasAnyHistory: jest.fn().mockResolvedValue(false),
@@ -1388,24 +1762,39 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
       expect(warnMock).toHaveBeenCalledTimes(1);
     });
 
-    it('blocks archiving when any of the 5 blocking asset counts > 0 and archives when all are 0', async () => {
+    it.each([
+      'unscheduledLessons',
+      'scheduledLessons',
+      'renewalHolds',
+      'activeOrders',
+      'unsettledSettlements',
+    ] as const)(
+      'blocks archiving when %s > 0 and exposes the exact field in details',
+      async (field) => {
+        const activeProfile = buildProfileRecord({ id: 'sp_1', status: 'ACTIVE' });
+        studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(activeProfile);
+        const counts = {
+          unscheduledLessons: 0,
+          scheduledLessons: 0,
+          renewalHolds: 0,
+          activeOrders: 0,
+          unsettledSettlements: 0,
+        };
+        counts[field] = 1;
+        assetCheckPort.getBlockingAssetCounts.mockResolvedValueOnce(counts);
+
+        const err = await expectApiError(
+          lifecycleService.archiveProfile({ accountId: 'acc_parent_1', role: 'parent' }, 'sp_1'),
+          409,
+          'ARCHIVE_BLOCKED_ACTIVE_ASSETS'
+        );
+        expect(err.details).toEqual(expect.objectContaining({ [field]: 1 }));
+        expect(studentProfileMapper.archiveProfile).not.toHaveBeenCalled();
+      }
+    );
+
+    it('archives an official profile when all five blocking asset counts are zero', async () => {
       const activeProfile = buildProfileRecord({ id: 'sp_1', status: 'ACTIVE' });
-      studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(activeProfile);
-      assetCheckPort.getBlockingAssetCounts.mockResolvedValueOnce({
-        activeOrders: 1,
-        scheduledLessons: 0,
-        pendingRefunds: 0,
-        activeGroupMemberships: 0,
-        unsettledSettlements: 0,
-      });
-
-      const err = await expectApiError(
-        lifecycleService.archiveProfile({ accountId: 'acc_parent_1', role: 'parent' }, 'sp_1'),
-        409,
-        'ARCHIVE_BLOCKED_ACTIVE_ASSETS'
-      );
-      expect(err.details).toEqual(expect.objectContaining({ activeOrders: 1 }));
-
       studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(activeProfile);
       studentProfileMapper.archiveProfile.mockResolvedValueOnce(
         buildProfileRecord({
@@ -1426,6 +1815,145 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
         'acc_parent_1',
         mockClient
       );
+    });
+
+    describe('monitor trial-profile ownership guard', () => {
+      it('archiveProfile rejects a monitor without monitorProfileId with 403', async () => {
+        studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(
+          buildProfileRecord({
+            id: 'sp_trial',
+            accountId: null,
+            status: 'UNBOUND',
+            trialOwnerMonitorId: 'mon_1',
+          })
+        );
+
+        await expectApiError(
+          lifecycleService.archiveProfile(
+            { accountId: 'acc_mon_1', role: 'monitor' },
+            'sp_trial'
+          ),
+          403,
+          'PROFILE_ACCESS_DENIED'
+        );
+        expect(assetCheckPort.getBlockingAssetCounts).not.toHaveBeenCalled();
+      });
+
+      it('archiveProfile rejects a monitor that does not own the trial profile with 403', async () => {
+        studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(
+          buildProfileRecord({
+            id: 'sp_trial',
+            accountId: null,
+            status: 'UNBOUND',
+            trialOwnerMonitorId: 'mon_1',
+          })
+        );
+
+        await expectApiError(
+          lifecycleService.archiveProfile(
+            { accountId: 'acc_mon_other', role: 'monitor', monitorProfileId: 'mon_other' },
+            'sp_trial'
+          ),
+          403,
+          'PROFILE_ACCESS_DENIED'
+        );
+        expect(assetCheckPort.getBlockingAssetCounts).not.toHaveBeenCalled();
+      });
+
+      it('archiveProfile allows the owning monitor to archive the trial profile', async () => {
+        studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(
+          buildProfileRecord({
+            id: 'sp_trial',
+            accountId: null,
+            status: 'UNBOUND',
+            trialOwnerMonitorId: 'mon_1',
+          })
+        );
+        studentProfileMapper.archiveProfile.mockResolvedValueOnce(
+          buildProfileRecord({
+            id: 'sp_trial',
+            accountId: null,
+            status: 'ARCHIVED',
+            archiveReasonType: 'TRIAL_EXPIRED',
+          })
+        );
+
+        const archived = await lifecycleService.archiveProfile(
+          { accountId: 'acc_mon_1', role: 'monitor', monitorProfileId: 'mon_1' },
+          'sp_trial'
+        );
+        expect(archived.status).toBe('ARCHIVED');
+      });
+
+      it('reactivateProfile rejects a monitor without monitorProfileId with 403', async () => {
+        studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(
+          buildProfileRecord({
+            id: 'sp_trial_arch',
+            accountId: null,
+            status: 'ARCHIVED',
+            archiveReasonType: 'TRIAL_EXPIRED',
+            trialOwnerMonitorId: 'mon_1',
+          })
+        );
+
+        await expectApiError(
+          lifecycleService.reactivateProfile(
+            { accountId: 'acc_mon_1', role: 'monitor' },
+            'sp_trial_arch'
+          ),
+          403,
+          'PROFILE_ACCESS_DENIED'
+        );
+        expect(studentProfileMapper.reactivateProfile).not.toHaveBeenCalled();
+      });
+
+      it('reactivateProfile rejects a monitor that does not own the trial profile with 403', async () => {
+        studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(
+          buildProfileRecord({
+            id: 'sp_trial_arch',
+            accountId: null,
+            status: 'ARCHIVED',
+            archiveReasonType: 'TRIAL_EXPIRED',
+            trialOwnerMonitorId: 'mon_1',
+          })
+        );
+
+        await expectApiError(
+          lifecycleService.reactivateProfile(
+            { accountId: 'acc_mon_other', role: 'monitor', monitorProfileId: 'mon_other' },
+            'sp_trial_arch'
+          ),
+          403,
+          'PROFILE_ACCESS_DENIED'
+        );
+        expect(studentProfileMapper.reactivateProfile).not.toHaveBeenCalled();
+      });
+
+      it('reactivateProfile allows the owning monitor to reactivate the trial profile', async () => {
+        studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(
+          buildProfileRecord({
+            id: 'sp_trial_arch',
+            accountId: null,
+            status: 'ARCHIVED',
+            archiveReasonType: 'TRIAL_EXPIRED',
+            trialOwnerMonitorId: 'mon_1',
+          })
+        );
+        studentProfileMapper.reactivateProfile.mockResolvedValueOnce(
+          buildProfileRecord({
+            id: 'sp_trial_arch',
+            accountId: null,
+            status: 'UNBOUND',
+            reactivateCount: 1,
+          })
+        );
+
+        const reactivated = await lifecycleService.reactivateProfile(
+          { accountId: 'acc_mon_1', role: 'monitor', monitorProfileId: 'mon_1' },
+          'sp_trial_arch'
+        );
+        expect(reactivated.status).toBe('UNBOUND');
+      });
     });
 
     it('validates archive type and 10-profile limit on reactivateProfile', async () => {
@@ -1514,6 +2042,309 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
         'acc_parent_1',
         mockClient
       );
+    });
+
+    it('rejects an ARCHIVED profile on the legacy parent delete path with 409 DELETE_BLOCKED_ARCHIVED', async () => {
+      studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(
+        buildProfileRecord({
+          id: 'sp_arch_legacy',
+          accountId: 'acc_parent_1',
+          status: 'ARCHIVED',
+          archiveReasonType: 'OFFICIAL_PAUSED',
+        })
+      );
+
+      await expectApiError(
+        lifecycleService.softDeleteEmptyProfile('acc_parent_1', 'sp_arch_legacy'),
+        409,
+        'DELETE_BLOCKED_ARCHIVED'
+      );
+
+      // The archived guard runs before the history check and any delete side effects.
+      expect(assetCheckPort.hasAnyHistory).not.toHaveBeenCalled();
+      expect(studentProfileMapper.softDelete).not.toHaveBeenCalled();
+      expect(propagationPort.onStudentArchivedOrDeleted).not.toHaveBeenCalled();
+    });
+
+    describe('softDeleteEmptyProfileForActor authorization matrix', () => {
+      const ownOfficial = () =>
+        buildProfileRecord({ id: 'sp_del_1', accountId: 'acc_parent_1', status: 'ACTIVE' });
+      const ownTrial = () =>
+        buildProfileRecord({
+          id: 'sp_del_trial',
+          accountId: null,
+          status: 'UNBOUND',
+          trialOwnerMonitorId: 'mon_1',
+        });
+
+      it('allows a parent to delete their own empty profile with unscoped soft delete + audit trail', async () => {
+        studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(ownOfficial());
+
+        const result = await lifecycleService.softDeleteEmptyProfileForActor(
+          { accountId: 'acc_parent_1', role: 'parent' },
+          'sp_del_1',
+          'trace-del-parent'
+        );
+
+        expect(result).toEqual({ deleted: true });
+        // Actor-aware path is authorized explicitly, so the delete is not account-scoped.
+        expect(studentProfileMapper.softDelete).toHaveBeenCalledWith('sp_del_1', mockClient);
+        expect(propagationPort.onStudentArchivedOrDeleted).toHaveBeenCalledWith(
+          'sp_del_1',
+          'acc_parent_1',
+          mockClient
+        );
+        expect(statusLogMapper.append).toHaveBeenCalledWith(
+          expect.objectContaining({
+            studentProfileId: 'sp_del_1',
+            triggerSource: 'SOFT_DELETE',
+            actorAccountId: 'acc_parent_1',
+          }),
+          mockClient
+        );
+        expect(auditLogMapper.append).toHaveBeenCalledWith(
+          expect.objectContaining({
+            action: 'STUDENT_PROFILE_SOFT_DELETED',
+            targetId: 'sp_del_1',
+            actorAccountId: 'acc_parent_1',
+          }),
+          mockClient
+        );
+      });
+
+      it('denies a parent deleting a foreign profile without side effects', async () => {
+        studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(
+          buildProfileRecord({ id: 'sp_foreign', accountId: 'acc_other_parent' })
+        );
+
+        await expectApiError(
+          lifecycleService.softDeleteEmptyProfileForActor(
+            { accountId: 'acc_parent_1', role: 'parent' },
+            'sp_foreign'
+          ),
+          403,
+          'PROFILE_ACCESS_DENIED'
+        );
+
+        expect(studentProfileMapper.softDelete).not.toHaveBeenCalled();
+        expect(statusLogMapper.append).not.toHaveBeenCalled();
+        expect(auditLogMapper.append).not.toHaveBeenCalled();
+        expect(propagationPort.onStudentArchivedOrDeleted).not.toHaveBeenCalled();
+      });
+
+      it('allows the owning monitor to delete their own UNBOUND trial profile', async () => {
+        studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(ownTrial());
+
+        const result = await lifecycleService.softDeleteEmptyProfileForActor(
+          { accountId: 'acc_mon_1', role: 'monitor', monitorProfileId: 'mon_1' },
+          'sp_del_trial'
+        );
+
+        expect(result).toEqual({ deleted: true });
+        expect(studentProfileMapper.softDelete).toHaveBeenCalledWith('sp_del_trial', mockClient);
+        expect(auditLogMapper.append).toHaveBeenCalledWith(
+          expect.objectContaining({ action: 'STUDENT_PROFILE_SOFT_DELETED' }),
+          mockClient
+        );
+      });
+
+      it('denies a monitor on a foreign trial, without monitorProfileId, or on an official profile', async () => {
+        studentProfileMapper.findByIdForUpdate
+          .mockResolvedValueOnce(
+            buildProfileRecord({
+              id: 'sp_trial_foreign',
+              accountId: null,
+              status: 'UNBOUND',
+              trialOwnerMonitorId: 'mon_2',
+            })
+          )
+          .mockResolvedValueOnce(ownTrial())
+          .mockResolvedValueOnce(
+            buildProfileRecord({
+              id: 'sp_official',
+              accountId: 'acc_parent_1',
+              status: 'ACTIVE',
+              trialOwnerMonitorId: 'mon_1',
+            })
+          );
+
+        await expectApiError(
+          lifecycleService.softDeleteEmptyProfileForActor(
+            { accountId: 'acc_mon_1', role: 'monitor', monitorProfileId: 'mon_1' },
+            'sp_trial_foreign'
+          ),
+          403,
+          'PROFILE_ACCESS_DENIED'
+        );
+
+        await expectApiError(
+          lifecycleService.softDeleteEmptyProfileForActor(
+            { accountId: 'acc_mon_1', role: 'monitor' },
+            'sp_del_trial'
+          ),
+          403,
+          'PROFILE_ACCESS_DENIED'
+        );
+
+        await expectApiError(
+          lifecycleService.softDeleteEmptyProfileForActor(
+            { accountId: 'acc_mon_1', role: 'monitor', monitorProfileId: 'mon_1' },
+            'sp_official'
+          ),
+          403,
+          'PROFILE_ACCESS_DENIED'
+        );
+
+        expect(studentProfileMapper.softDelete).not.toHaveBeenCalled();
+        expect(statusLogMapper.append).not.toHaveBeenCalled();
+        expect(auditLogMapper.append).not.toHaveBeenCalled();
+        expect(propagationPort.onStudentArchivedOrDeleted).not.toHaveBeenCalled();
+      });
+
+      it('allows an admin to delete any non-archived profile but rejects archived profiles with 409', async () => {
+        studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(
+          buildProfileRecord({ id: 'sp_admin_del', accountId: 'acc_parent_1', status: 'ACTIVE' })
+        );
+        const result = await lifecycleService.softDeleteEmptyProfileForActor(
+          { accountId: 'acc_admin_1', role: 'admin' },
+          'sp_admin_del'
+        );
+        expect(result).toEqual({ deleted: true });
+        expect(studentProfileMapper.softDelete).toHaveBeenCalledWith('sp_admin_del', mockClient);
+
+        studentProfileMapper.softDelete.mockClear();
+        statusLogMapper.append.mockClear();
+        auditLogMapper.append.mockClear();
+        propagationPort.onStudentArchivedOrDeleted.mockClear();
+
+        studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(
+          buildProfileRecord({
+            id: 'sp_archived',
+            accountId: 'acc_parent_1',
+            status: 'ARCHIVED',
+            archiveReasonType: 'OFFICIAL_PAUSED',
+          })
+        );
+        await expectApiError(
+          lifecycleService.softDeleteEmptyProfileForActor(
+            { accountId: 'acc_admin_1', role: 'admin' },
+            'sp_archived'
+          ),
+          409,
+          'DELETE_BLOCKED_ARCHIVED'
+        );
+        expect(studentProfileMapper.softDelete).not.toHaveBeenCalled();
+        expect(statusLogMapper.append).not.toHaveBeenCalled();
+        expect(auditLogMapper.append).not.toHaveBeenCalled();
+        expect(propagationPort.onStudentArchivedOrDeleted).not.toHaveBeenCalled();
+      });
+
+      it('denies teachers before touching the DB', async () => {
+        await expectApiError(
+          lifecycleService.softDeleteEmptyProfileForActor(
+            { accountId: 'acc_teacher_1', role: 'teacher' },
+            'sp_del_1'
+          ),
+          403,
+          'PROFILE_ACCESS_DENIED'
+        );
+        expect(studentProfileMapper.findByIdForUpdate).not.toHaveBeenCalled();
+        expect(studentProfileMapper.softDelete).not.toHaveBeenCalled();
+      });
+
+      it('denies teachers with 403 before the fail-closed guard check', async () => {
+        const failClosedService = new StudentLifecycleService({
+          db: mockDb,
+          studentProfileMapper,
+          studentProfileStatusLogMapper: statusLogMapper,
+          auditLogMapper,
+          systemConfigService,
+          studentAssetCheckPort: new FailClosedStudentAssetCheckStub(),
+          studentArchivePropagationPort: propagationPort,
+          logger: { warn: warnMock },
+        });
+
+        await expectApiError(
+          failClosedService.softDeleteEmptyProfileForActor(
+            { accountId: 'acc_teacher_1', role: 'teacher' },
+            'sp_del_1'
+          ),
+          403,
+          'PROFILE_ACCESS_DENIED'
+        );
+        expect(studentProfileMapper.findByIdForUpdate).not.toHaveBeenCalled();
+        expect(studentProfileMapper.softDelete).not.toHaveBeenCalled();
+      });
+
+      it('rejects a parent-owned ARCHIVED profile with 409 DELETE_BLOCKED_ARCHIVED', async () => {
+        studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(
+          buildProfileRecord({
+            id: 'sp_parent_archived',
+            accountId: 'acc_parent_1',
+            status: 'ARCHIVED',
+            archiveReasonType: 'OFFICIAL_PAUSED',
+          })
+        );
+
+        await expectApiError(
+          lifecycleService.softDeleteEmptyProfileForActor(
+            { accountId: 'acc_parent_1', role: 'parent' },
+            'sp_parent_archived'
+          ),
+          409,
+          'DELETE_BLOCKED_ARCHIVED'
+        );
+
+        expect(studentProfileMapper.softDelete).not.toHaveBeenCalled();
+        expect(statusLogMapper.append).not.toHaveBeenCalled();
+        expect(auditLogMapper.append).not.toHaveBeenCalled();
+        expect(propagationPort.onStudentArchivedOrDeleted).not.toHaveBeenCalled();
+      });
+
+      it('rejects an ARCHIVED trial profile for its monitor with 403 (UNBOUND ownership precedes archived check)', async () => {
+        studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(
+          buildProfileRecord({
+            id: 'sp_mon_archived',
+            accountId: null,
+            status: 'ARCHIVED',
+            archiveReasonType: 'TRIAL_EXPIRED',
+            trialOwnerMonitorId: 'mon_1',
+          })
+        );
+
+        await expectApiError(
+          lifecycleService.softDeleteEmptyProfileForActor(
+            { accountId: 'acc_mon_1', role: 'monitor', monitorProfileId: 'mon_1' },
+            'sp_mon_archived'
+          ),
+          403,
+          'PROFILE_ACCESS_DENIED'
+        );
+
+        expect(studentProfileMapper.softDelete).not.toHaveBeenCalled();
+        expect(statusLogMapper.append).not.toHaveBeenCalled();
+        expect(auditLogMapper.append).not.toHaveBeenCalled();
+        expect(propagationPort.onStudentArchivedOrDeleted).not.toHaveBeenCalled();
+      });
+
+      it('blocks deletion with 409 DELETE_BLOCKED_HAS_HISTORY without side effects', async () => {
+        studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(ownTrial());
+        assetCheckPort.hasAnyHistory.mockResolvedValueOnce(true);
+
+        await expectApiError(
+          lifecycleService.softDeleteEmptyProfileForActor(
+            { accountId: 'acc_mon_1', role: 'monitor', monitorProfileId: 'mon_1' },
+            'sp_del_trial'
+          ),
+          409,
+          'DELETE_BLOCKED_HAS_HISTORY'
+        );
+
+        expect(studentProfileMapper.softDelete).not.toHaveBeenCalled();
+        expect(statusLogMapper.append).not.toHaveBeenCalled();
+        expect(auditLogMapper.append).not.toHaveBeenCalled();
+        expect(propagationPort.onStudentArchivedOrDeleted).not.toHaveBeenCalled();
+      });
     });
 
     it('runs daily trial expiry batch using Asia/Shanghai day diff and trial_profile_archive_days', async () => {

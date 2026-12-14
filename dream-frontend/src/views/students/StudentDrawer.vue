@@ -206,54 +206,213 @@
           </p>
         </DreamCard>
 
-        <!-- Optimistic-Locked Student Note Editor -->
+        <!-- M1E Courseware & Learning Progress (Read-only in Phase 4) -->
+        <DreamCard
+          variant="neutral"
+          padding="p-4 space-y-2.5"
+          data-testid="drawer-courseware-section"
+        >
+          <div class="flex items-center justify-between gap-2">
+            <h3 class="text-[13px] font-bold text-slate-900">
+              {{ t('students.courseware.title') }}
+            </h3>
+            <div class="flex items-center gap-1.5">
+              <span
+                v-if="!coursewareLoadFailed"
+                class="shrink-0 rounded-full bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] font-bold text-slate-500"
+                data-testid="drawer-courseware-count"
+              >
+                {{ t('students.courseware.count', { count: activeLearningProgress.length }) }}
+              </span>
+              <span
+                class="inline-flex shrink-0 items-center rounded-full border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-bold text-slate-500"
+              >
+                {{ t('students.courseware.readOnly') }}
+              </span>
+            </div>
+          </div>
+          <p class="text-[11px] font-medium text-slate-600">
+            {{ t('students.courseware.readOnlyHint') }}
+          </p>
+
+          <div v-if="coursewareLoading" class="py-3 text-center text-[12px] text-slate-500">
+            {{ t('common.loading') }}
+          </div>
+          <template v-else>
+            <p
+              v-if="coursewareLoadFailed"
+              class="rounded-xl border border-dashed border-slate-200 bg-slate-50 px-3 py-3 text-center text-[12px] font-medium text-slate-500"
+            >
+              {{ t('students.courseware.loadFailed') }}
+            </p>
+            <div
+              v-else-if="activeLearningProgress.length === 0"
+              data-testid="drawer-courseware-empty"
+              class="rounded-xl border border-dashed border-slate-200 bg-slate-50 px-3 py-3 text-center text-[12px] font-medium text-slate-500"
+            >
+              {{ t('students.courseware.empty') }}
+            </div>
+            <div v-else class="space-y-2">
+              <div
+                v-for="item in activeLearningProgress"
+                :key="item.id"
+                data-testid="drawer-courseware-row"
+                class="rounded-xl border border-slate-200/80 bg-white px-3 py-2.5"
+              >
+                <div class="flex items-start justify-between gap-2">
+                  <p class="min-w-0 truncate text-[14px] font-bold text-slate-900">
+                    {{ coursewareName(item.coursewareId) }}
+                  </p>
+                  <span
+                    v-if="coursewareLevelName(item.currentLevelId)"
+                    class="shrink-0 rounded-md border border-indigo-100 bg-indigo-50 px-1.5 py-0.5 text-[11px] font-bold text-indigo-700"
+                  >
+                    {{ coursewareLevelName(item.currentLevelId) }}
+                  </span>
+                </div>
+                <div class="mt-2 rounded-lg bg-slate-50/80 px-2.5 py-1.5 text-[12px] leading-relaxed">
+                  <span class="font-semibold text-slate-500">
+                    {{ t('students.courseware.processNoteLabel') }}
+                  </span>
+                  <span
+                    v-if="flattenNoteText(item.processNote) === ''"
+                    class="font-medium text-slate-500"
+                  >
+                    {{ t('students.courseware.noProcessNote') }}
+                  </span>
+                  <template v-else>
+                    <p
+                      class="font-medium text-slate-800"
+                      :class="
+                        expandedProcessNotes[item.id]
+                          ? 'whitespace-pre-line break-words'
+                          : 'line-clamp-2 break-words'
+                      "
+                    >
+                      {{
+                        expandedProcessNotes[item.id]
+                          ? item.processNote.trim()
+                          : buildNotePreview(item.processNote)
+                      }}
+                    </p>
+                    <button
+                      v-if="isProcessNoteExpandable(item.processNote)"
+                      type="button"
+                      class="mt-1 inline-flex items-center gap-0.5 text-[12px] font-bold text-indigo-600 transition hover:text-indigo-700"
+                      :data-testid="`drawer-courseware-note-toggle-${item.id}`"
+                      @click="toggleProcessNote(item.id)"
+                    >
+                      {{
+                        expandedProcessNotes[item.id]
+                          ? t('students.collapseNote')
+                          : t('students.expandNote')
+                      }}
+                    </button>
+                  </template>
+                </div>
+              </div>
+            </div>
+          </template>
+        </DreamCard>
+
+        <!-- Optimistic-Locked Student Note (folded read-only + inline edit) -->
         <DreamCard variant="neutral" padding="p-4 space-y-2.5">
           <div class="flex items-center justify-between gap-2">
             <h3 class="text-[13px] font-bold text-slate-900">
               {{ t('students.studentNote') }}
             </h3>
-            <span class="text-[11px] font-semibold text-slate-600">
-              {{ noteDraft.length }} / 2000
-            </span>
+            <div class="flex items-center gap-2">
+              <span
+                v-if="editingNote"
+                data-testid="drawer-note-counter"
+                class="text-[11px] font-semibold text-slate-600"
+              >
+                {{ t('students.noteCount', { count: noteDraft.length }) }}
+              </span>
+              <DreamButton
+                v-if="!editingNote && !isArchived"
+                variant="compact-pill"
+                tone="indigo"
+                data-testid="drawer-edit-note-btn"
+                @click="startNoteEdit"
+              >
+                {{ t('students.editNote') }}
+              </DreamButton>
+              <span
+                v-else-if="isArchived"
+                class="inline-flex shrink-0 items-center rounded-full border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-bold text-slate-500"
+              >
+                {{ t('students.readOnly') }}
+              </span>
+            </div>
           </div>
           <p class="text-[11px] font-medium text-slate-600">
             {{ isArchived ? t('students.archivedReadonlyHint') : t('students.noteEnglishHint') }}
           </p>
-          <textarea
-            v-model="noteDraft"
-            maxlength="2000"
-            rows="4"
-            :disabled="isArchived"
-            :placeholder="t('students.notePlaceholder')"
-            :class="[
-              'w-full rounded-xl border bg-white px-3.5 py-2.5 text-[16px] text-slate-900 outline-none transition focus:ring-2 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-600',
-              noteFieldErrors.studentNote || noteFieldErrors.note
-                ? 'border-rose-400 bg-rose-50/40 focus:border-rose-500 focus:ring-rose-500/15'
-                : 'border-slate-200 focus:border-indigo-500 focus:ring-indigo-500/15',
-            ]"
-          />
-          <p
-            v-if="noteFieldErrors.studentNote || noteFieldErrors.note"
-            class="px-0.5 text-[12px] font-medium text-rose-600"
-          >
-            {{ noteFieldErrors.studentNote || noteFieldErrors.note }}
-          </p>
-          <div class="flex items-center justify-between gap-2">
-            <span v-if="noteFeedback" class="text-[12px] font-semibold text-emerald-700">
-              {{ noteFeedback }}
-            </span>
-            <span v-else class="text-[11px] font-medium text-slate-600">
-              v{{ drawer.profile.noteVersion }}
-            </span>
-            <DreamButton
-              variant="primary"
-              :disabled="isArchived"
-              :loading="savingNote"
-              @click="handleSaveNote"
-            >
-              {{ savingNote ? t('common.saving') : t('students.saveNote') }}
-            </DreamButton>
-          </div>
+
+          <template v-if="editingNote && !isArchived">
+            <DreamFormTextarea
+              v-model="noteDraft"
+              :label="t('students.studentNote')"
+              :maxlength="3000"
+              :rows="5"
+              :show-count="false"
+              :error="noteFieldErrors.studentNote || noteFieldErrors.note || ''"
+              :placeholder="t('students.notePlaceholder')"
+              data-testid="drawer-note-textarea"
+            />
+            <div class="flex items-center justify-end gap-2">
+              <DreamButton variant="secondary" :disabled="savingNote" @click="cancelNoteEdit">
+                {{ t('students.cancelEditNote') }}
+              </DreamButton>
+              <DreamButton
+                variant="primary"
+                :loading="savingNote"
+                data-testid="drawer-save-note-btn"
+                @click="handleSaveNote"
+              >
+                {{ savingNote ? t('common.saving') : t('common.save') }}
+              </DreamButton>
+            </div>
+          </template>
+
+          <template v-else>
+            <div class="rounded-xl border border-slate-200/80 bg-white px-3 py-2.5">
+              <p
+                v-if="savedNote === ''"
+                class="text-[14px] font-medium text-slate-500"
+                data-testid="drawer-note-empty"
+              >
+                {{ t('students.noteEmpty') }}
+              </p>
+              <template v-else>
+                <p
+                  data-testid="drawer-note-preview"
+                  class="break-words text-[14px] font-medium text-slate-800"
+                  :class="noteExpanded ? 'whitespace-pre-line' : 'line-clamp-2'"
+                >
+                  {{ noteExpanded ? savedNote : notePreview }}
+                </p>
+                <button
+                  v-if="noteExpandable"
+                  type="button"
+                  data-testid="drawer-note-toggle"
+                  class="mt-1 inline-flex items-center gap-0.5 text-[12px] font-bold text-indigo-600 transition hover:text-indigo-700"
+                  @click="noteExpanded = !noteExpanded"
+                >
+                  {{ noteExpanded ? t('students.collapseNote') : t('students.expandNote') }}
+                </button>
+              </template>
+            </div>
+            <div class="flex items-center justify-between gap-2">
+              <span v-if="noteFeedback" class="text-[12px] font-semibold text-emerald-700">
+                {{ noteFeedback }}
+              </span>
+              <span v-else class="text-[11px] font-medium text-slate-600">
+                v{{ drawer.profile.noteVersion }}
+              </span>
+            </div>
+          </template>
         </DreamCard>
 
         <!-- Lifecycle Logs (Monitor & Admin only) -->
@@ -322,7 +481,14 @@
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
-import { DreamBottomSheet, DreamButton, DreamCard, DreamFormInput, DreamModal } from '../../components/ui';
+import {
+  DreamBottomSheet,
+  DreamButton,
+  DreamCard,
+  DreamFormInput,
+  DreamFormTextarea,
+  DreamModal,
+} from '../../components/ui';
 import { parseApiFormError } from '../../utils/apiError';
 import {
   copyTextToClipboard,
@@ -331,6 +497,13 @@ import {
   validateContactInfo,
 } from '../../utils/studentContact';
 import StudentClassinQrField from './StudentClassinQrField.vue';
+import {
+  listCoursewareLevels,
+  listCoursewares,
+  listLearningProgress,
+  type CoursewareDto,
+  type LearningProgressDto,
+} from '../../api/classesCourseware';
 import {
   getStudentDrawer,
   getStudentRoleVisibility,
@@ -354,7 +527,7 @@ const emit = defineEmits<{
   (e: 'updated'): void;
 }>();
 
-const { t, te } = useI18n();
+const { t, te, locale } = useI18n();
 const router = useRouter();
 const loading = ref(false);
 const savingNote = ref(false);
@@ -363,6 +536,16 @@ const noteFieldErrors = ref<Record<string, string>>({});
 const noteFeedback = ref('');
 const drawer = ref<StudentDrawerDto | null>(null);
 const noteDraft = ref('');
+const editingNote = ref(false);
+const noteExpanded = ref(false);
+
+const learningProgress = ref<LearningProgressDto[]>([]);
+const coursewareCatalog = ref<CoursewareDto[]>([]);
+const coursewareLevelNames = ref<Record<string, string>>({});
+const coursewareLoading = ref(false);
+const coursewareLoadFailed = ref(false);
+const expandedProcessNotes = ref<Record<string, boolean>>({});
+let loadGeneration = 0;
 
 const contactCopied = ref(false);
 let copyResetTimer: ReturnType<typeof setTimeout> | null = null;
@@ -396,6 +579,125 @@ const currentClassinQrKey = computed<string | null>(() => {
   }
   return profile.classinQrKey ?? null;
 });
+
+const savedNote = computed(() => (drawer.value?.profile.studentNote ?? '').trim());
+const notePreview = computed(() => buildNotePreview(savedNote.value));
+const noteExpandable = computed(() => isTextExpandable(savedNote.value));
+const activeLearningProgress = computed(() =>
+  learningProgress.value.filter((item) => item.status !== 'REMOVED').slice(0, 6)
+);
+
+function flattenNoteText(text: string | null | undefined): string {
+  return String(text ?? '')
+    .replace(/\r?\n/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/* Drawer/file previews: flatten line breaks first, then cap at 64 chars. */
+function buildNotePreview(text: string | null | undefined, max = 64): string {
+  const flat = flattenNoteText(text);
+  return flat.length > max ? `${flat.slice(0, max).trim()}…` : flat;
+}
+
+function isTextExpandable(text: string | null | undefined, max = 64): boolean {
+  const raw = String(text ?? '').trim();
+  return raw.length > max || /[\r\n]/.test(raw);
+}
+
+/* Process notes may wrap past two lines well below 64 CJK chars, so expand earlier. */
+function isProcessNoteExpandable(text: string | null | undefined): boolean {
+  const raw = String(text ?? '').trim();
+  return raw.length > 32 || /[\r\n]/.test(raw);
+}
+
+function coursewareName(coursewareId: string): string {
+  const courseware = coursewareCatalog.value.find((item) => item.id === coursewareId);
+  if (!courseware) {
+    return t('students.courseware.unknownCourseware');
+  }
+  const isZh = locale.value.toLowerCase().startsWith('zh');
+  const preferred = isZh ? courseware.nameZh : courseware.nameEn;
+  const fallback = isZh ? courseware.nameEn : courseware.nameZh;
+  return (
+    preferred?.trim() ||
+    fallback?.trim() ||
+    t('students.courseware.unknownCourseware')
+  );
+}
+
+function coursewareLevelName(levelId: string | null): string {
+  if (!levelId) return '';
+  return coursewareLevelNames.value[levelId] ?? '';
+}
+
+function toggleProcessNote(progressId: string): void {
+  expandedProcessNotes.value = {
+    ...expandedProcessNotes.value,
+    [progressId]: !expandedProcessNotes.value[progressId],
+  };
+}
+
+function resetCoursewareState(): void {
+  learningProgress.value = [];
+  coursewareCatalog.value = [];
+  coursewareLevelNames.value = {};
+  coursewareLoadFailed.value = false;
+  coursewareLoading.value = false;
+  expandedProcessNotes.value = {};
+}
+
+function isCurrentLoad(generation: number, studentId: string): boolean {
+  return generation === loadGeneration && props.studentId === studentId;
+}
+
+async function loadCoursewareSection(studentId: string, generation = loadGeneration): Promise<void> {
+  if (!isCurrentLoad(generation, studentId)) return;
+  coursewareLoading.value = true;
+  coursewareLoadFailed.value = false;
+  expandedProcessNotes.value = {};
+  try {
+    const [progress, catalog] = await Promise.all([
+      listLearningProgress('STUDENT', studentId),
+      listCoursewares('ACTIVE'),
+    ]);
+    if (!isCurrentLoad(generation, studentId)) return;
+    learningProgress.value = progress.filter((item) => item.status !== 'REMOVED').slice(0, 6);
+    coursewareCatalog.value = catalog;
+
+    const boundCoursewareIds = Array.from(
+      new Set(learningProgress.value.map((item) => item.coursewareId))
+    ).slice(0, 6);
+    if (boundCoursewareIds.length === 0) {
+      coursewareLevelNames.value = {};
+      return;
+    }
+
+    const levelLists = await Promise.all(
+      boundCoursewareIds.map((coursewareId) =>
+        listCoursewareLevels(coursewareId, false).catch(() => [])
+      )
+    );
+    if (!isCurrentLoad(generation, studentId)) return;
+    const levelNameMap: Record<string, string> = {};
+    for (const levels of levelLists) {
+      for (const level of levels) {
+        levelNameMap[level.id] = level.nameEn;
+      }
+    }
+    coursewareLevelNames.value = levelNameMap;
+  } catch {
+    if (!isCurrentLoad(generation, studentId)) return;
+    learningProgress.value = [];
+    coursewareCatalog.value = [];
+    coursewareLevelNames.value = {};
+    coursewareLoadFailed.value = true;
+  } finally {
+    if (isCurrentLoad(generation, studentId)) {
+      coursewareLoading.value = false;
+    }
+  }
+}
 
 function goToAvailabilityBoard(): void {
   const studentProfileId = drawer.value?.profile.id;
@@ -438,16 +740,21 @@ function formatTriggerSource(source: string): string {
   return te(key) ? t(key) : source;
 }
 
-async function refreshQrPreview() {
+async function refreshQrPreview(generation = loadGeneration) {
   const profile = drawer.value?.profile;
   const key = currentClassinQrKey.value;
   if (!profile || !key) {
-    qrPreviewUrl.value = '';
+    if (generation === loadGeneration) {
+      qrPreviewUrl.value = '';
+    }
     return;
   }
   try {
-    qrPreviewUrl.value = await fetchStudentClassinQrReadUrl(key, profile.id);
+    const url = await fetchStudentClassinQrReadUrl(key, profile.id);
+    if (generation !== loadGeneration) return;
+    qrPreviewUrl.value = url;
   } catch {
+    if (generation !== loadGeneration) return;
     qrPreviewUrl.value = '';
   }
 }
@@ -552,32 +859,62 @@ async function loadDrawer() {
   if (!props.visible || !props.studentId) {
     return;
   }
+  const requestedStudentId: string = props.studentId;
+  const generation = ++loadGeneration;
   loading.value = true;
+  savingNote.value = false;
   drawerError.value = '';
   noteFieldErrors.value = {};
   noteFeedback.value = '';
   contactFieldErrors.value = {};
   contactFeedback.value = '';
   editingContact.value = false;
+  editingNote.value = false;
+  noteExpanded.value = false;
+  resetCoursewareState();
   qrPreviewUrl.value = '';
   try {
-    const data = await getStudentDrawer(props.role, props.studentId);
+    const data = await getStudentDrawer(props.role, requestedStudentId);
+    if (!isCurrentLoad(generation, requestedStudentId)) return;
     drawer.value = data;
     noteDraft.value = data.profile.studentNote ?? '';
-    await refreshQrPreview();
+    // Courseware is an async enhancement; never block the drawer bootstrap on it.
+    void loadCoursewareSection(requestedStudentId, generation);
+    await refreshQrPreview(generation);
   } catch (err) {
+    if (!isCurrentLoad(generation, requestedStudentId)) return;
     const parsed = parseApiFormError(err);
     drawerError.value = parsed.summary || (err instanceof Error ? err.message : t('common.loadFailed'));
   } finally {
-    loading.value = false;
+    if (generation === loadGeneration) {
+      loading.value = false;
+    }
   }
+}
+
+function startNoteEdit(): void {
+  if (!drawer.value || isArchived.value) return;
+  noteFieldErrors.value = {};
+  noteFeedback.value = '';
+  drawerError.value = '';
+  noteDraft.value = drawer.value.profile.studentNote ?? '';
+  editingNote.value = true;
+}
+
+function cancelNoteEdit(): void {
+  editingNote.value = false;
+  noteExpanded.value = false;
+  noteFieldErrors.value = {};
+  noteDraft.value = drawer.value?.profile.studentNote ?? '';
 }
 
 async function handleSaveNote() {
   if (!drawer.value || !props.studentId || isArchived.value) {
     return;
   }
-  if (noteDraft.value.length > 2000) {
+  const requestedStudentId: string = props.studentId;
+  const generation = loadGeneration;
+  if (noteDraft.value.length > 3000) {
     const msg = t('students.validation.noteMaxLength');
     noteFieldErrors.value = { studentNote: msg };
     drawerError.value = msg;
@@ -590,17 +927,22 @@ async function handleSaveNote() {
   try {
     const updated = await updateStudentNote(
       props.role,
-      props.studentId,
+      requestedStudentId,
       noteDraft.value,
       drawer.value.profile.noteVersion
     );
+    if (!isCurrentLoad(generation, requestedStudentId)) return;
     drawer.value = {
       ...drawer.value,
       profile: updated,
     };
+    editingNote.value = false;
+    noteExpanded.value = false;
+    noteDraft.value = savedNote.value;
     noteFeedback.value = t('students.noteSaved');
     emit('updated');
   } catch (err) {
+    if (!isCurrentLoad(generation, requestedStudentId)) return;
     const parsed = parseApiFormError(err, {
       studentNote: t('students.studentNote'),
       note: t('students.studentNote'),
@@ -608,7 +950,9 @@ async function handleSaveNote() {
     noteFieldErrors.value = parsed.fieldErrors;
     drawerError.value = parsed.summary || (err instanceof Error ? err.message : t('common.saveFailed'));
   } finally {
-    savingNote.value = false;
+    if (isCurrentLoad(generation, requestedStudentId)) {
+      savingNote.value = false;
+    }
   }
 }
 

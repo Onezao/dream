@@ -6,6 +6,7 @@ import { BaseMapper } from './BaseMapper.js';
 import {
   StudentProfileRow,
   StudentProfileRecord,
+  StudentMonitorAssociationRecord,
   StudentArchiveReasonType,
   PreferredScheduleSlot,
   CreateStudentProfileDbInput,
@@ -36,6 +37,13 @@ interface StudentProfileMinimalRow extends QueryResultRow {
   id: string;
   nickname: string;
   avatar_key: string | null;
+}
+
+interface StudentMonitorAssociationRow extends QueryResultRow {
+  student_profile_id: string;
+  monitor_profile_id: string;
+  display_name: string;
+  relation: StudentMonitorAssociationRecord['relation'];
 }
 
 export interface OrderStudentCandidateRow extends QueryResultRow {
@@ -491,6 +499,122 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
 
     const rows = await this.executeQuery<StudentProfileRow>(sql, [], client);
     return rows.map(mapRowToStudentProfileRecord);
+  }
+
+  /**
+   * Batch-loads the monitor associations for a set of non-deleted student profiles in a
+   * single UNION ALL snapshot. Relation sources (one row per monitor/student/relation):
+   * - TRIAL_OWNER: UNBOUND profile's trial_owner_monitor_id.
+   * - TEACHER: ACTIVE profile's non-CANCELLED 1v1 timeslot whose current/original teacher belongs
+   *   to the monitor, within the dynamic-access recency window (lesson within the last 90 days OR
+   *   still SCHEDULED/UNSCHEDULED); mirrors buildMonitorDynamicAccessPredicate().
+   * - HOLDER: ACTIVE profile's UNSCHEDULED/SCHEDULED 1v1 timeslot held by the monitor's account.
+   * - OWN_CHILD: ACTIVE profile whose parent account is the monitor's account.
+   * Deleted/resigned monitor profiles are excluded. Returns [] for an empty id list
+   * without issuing a query.
+   */
+  async listMonitorAssociationsByStudentIds(
+    studentIds: string[],
+    client?: PoolClient
+  ): Promise<StudentMonitorAssociationRecord[]> {
+    if (studentIds.length === 0) {
+      return [];
+    }
+
+    const sql = `
+      SELECT DISTINCT
+        assoc.student_profile_id,
+        assoc.monitor_profile_id,
+        assoc.display_name,
+        assoc.relation
+      FROM (
+        SELECT
+          sp.id AS student_profile_id,
+          mp.id AS monitor_profile_id,
+          mp.display_name AS display_name,
+          'TRIAL_OWNER'::text AS relation
+        FROM ${this.fullTableName} sp
+        JOIN dream.monitor_profiles mp ON mp.id = sp.trial_owner_monitor_id
+        WHERE sp.id = ANY($1::text[])
+          AND sp.deleted_at IS NULL
+          AND sp.status = 'UNBOUND'
+          AND mp.deleted_at IS NULL
+          AND mp.status <> 'RESIGNED'
+
+        UNION ALL
+
+        SELECT
+          sp.id,
+          mp.id,
+          mp.display_name,
+          'TEACHER'::text
+        FROM ${this.fullTableName} sp
+        JOIN dream.timeslots ts
+          ON (ts.student_profile_id = sp.id OR ts.actual_student_profile_id = sp.id)
+        JOIN dream.teacher_profiles tp
+          ON (tp.id = ts.current_teacher_id OR tp.id = ts.original_teacher_id)
+        JOIN dream.monitor_profiles mp ON mp.id = tp.monitor_profile_id
+        WHERE sp.id = ANY($1::text[])
+          AND sp.deleted_at IS NULL
+          AND sp.status = 'ACTIVE'
+          AND ts.slot_kind = 'ONE_ON_ONE'
+          AND ts.status <> 'CANCELLED'
+          AND tp.deleted_at IS NULL
+          AND (
+            ts.lesson_date >= CURRENT_DATE - INTERVAL '90 days'
+            OR ts.status IN ('SCHEDULED', 'UNSCHEDULED')
+          )
+          AND mp.deleted_at IS NULL
+          AND mp.status <> 'RESIGNED'
+
+        UNION ALL
+
+        SELECT
+          sp.id,
+          mp.id,
+          mp.display_name,
+          'HOLDER'::text
+        FROM ${this.fullTableName} sp
+        JOIN dream.timeslots ts
+          ON (ts.student_profile_id = sp.id OR ts.actual_student_profile_id = sp.id)
+        JOIN dream.monitor_profiles mp ON mp.account_id = ts.holder_account_id
+        WHERE sp.id = ANY($1::text[])
+          AND sp.deleted_at IS NULL
+          AND sp.status = 'ACTIVE'
+          AND ts.slot_kind = 'ONE_ON_ONE'
+          AND ts.status IN ('UNSCHEDULED', 'SCHEDULED')
+          AND mp.deleted_at IS NULL
+          AND mp.status <> 'RESIGNED'
+
+        UNION ALL
+
+        SELECT
+          sp.id,
+          mp.id,
+          mp.display_name,
+          'OWN_CHILD'::text
+        FROM ${this.fullTableName} sp
+        JOIN dream.monitor_profiles mp ON mp.account_id = sp.account_id
+        WHERE sp.id = ANY($1::text[])
+          AND sp.deleted_at IS NULL
+          AND sp.status = 'ACTIVE'
+          AND mp.deleted_at IS NULL
+          AND mp.status <> 'RESIGNED'
+      ) assoc
+      ORDER BY assoc.student_profile_id, assoc.relation, assoc.monitor_profile_id;
+    `;
+
+    const rows = await this.executeQuery<StudentMonitorAssociationRow>(
+      sql,
+      [studentIds],
+      client
+    );
+    return rows.map((row) => ({
+      studentProfileId: row.student_profile_id,
+      monitorProfileId: row.monitor_profile_id,
+      displayName: row.display_name,
+      relation: row.relation,
+    }));
   }
 
   /**

@@ -227,7 +227,15 @@ export class AuthStaffAccountCheckAdapter implements StaffAccountCheckPort {
   ): Promise<StaffAccountCheckResult> {
     const account = await this.authAccountAdapter.findByEmail(email);
     if (!account || account.accountStatus === 'DEACTIVATED') {
-      return { accountId: null, isForbiddenStaff: false };
+      return { accountId: null, isForbiddenStaff: false, accountStatus: 'DEACTIVATED' };
+    }
+
+    if (account.accountStatus !== 'ACTIVE') {
+      return {
+        accountId: account.id,
+        isForbiddenStaff: false,
+        accountStatus: account.accountStatus,
+      };
     }
 
     const [admin, monitor, teacher] = await Promise.all([
@@ -237,7 +245,8 @@ export class AuthStaffAccountCheckAdapter implements StaffAccountCheckPort {
     ]);
 
     const hasActiveAdmin = admin !== null && admin.status === 'ACTIVE';
-    const hasStaffMonitor = monitor !== null && monitor.deletedAt === null;
+    const hasStaffMonitor =
+      monitor !== null && monitor.deletedAt === null && monitor.status !== 'RESIGNED';
     const hasStaffTeacher =
       teacher !== null && teacher.deletedAt === null && teacher.resignedAt === null;
 
@@ -246,9 +255,14 @@ export class AuthStaffAccountCheckAdapter implements StaffAccountCheckPort {
         accountId: account.id,
         isForbiddenStaff: true,
         reason: 'Cannot claim trial profile to an active or frozen staff/admin account',
+        accountStatus: account.accountStatus,
       };
     }
 
-    return { accountId: account.id, isForbiddenStaff: false };
+    return {
+      accountId: account.id,
+      isForbiddenStaff: false,
+      accountStatus: account.accountStatus,
+    };
   }
 }

@@ -17,6 +17,7 @@ import {
   TeacherStudentAccessPort,
   TrialStudentService,
   UpdateOfficialStudentSchema,
+  UpdateSchedulePrefsSchema,
   UpdateStaffStudentProfileSchema,
   UpdateStudentNoteSchema,
 } from '@topeetop/dream-core';
@@ -261,6 +262,33 @@ export const studentsRoutes: FastifyPluginAsync<StudentRouteOptions> = async (
         },
       },
       controller.updateStaffStudent(role)
+    );
+
+    server.delete(
+      `/${role}/student-profiles/:id`,
+      {
+        preHandler: [requireRole(role), verifyActiveAccount],
+        schema: { params: StudentIdParamsSchema },
+      },
+      controller.deleteStudentForRole(role)
+    );
+  }
+
+  // ==========================================
+  // Parent / Monitor / Admin Schedule Preferences
+  // ==========================================
+
+  for (const role of ['parent', 'monitor', 'admin'] as const) {
+    server.patch(
+      `/${role}/student-profiles/:id/schedule-preferences`,
+      {
+        preHandler: [requireRole(role), verifyActiveAccount],
+        schema: {
+          params: StudentIdParamsSchema,
+          body: UpdateSchedulePrefsSchema,
+        },
+      },
+      controller.updateSchedulePrefsForRole(role)
     );
   }
 

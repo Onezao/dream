@@ -414,4 +414,291 @@ describe('Student Profile Frontend API, Route Guards & Visibility Rules', () => 
       );
     });
   });
+
+  describe('StudentDrawer M1A Note Folding & M1E Courseware Read-only Entry', () => {
+    const drawerSrc = fs.readFileSync(
+      path.resolve(__dirname, '../src/views/students/StudentDrawer.vue'),
+      'utf8'
+    );
+
+    it('enforces the 3000-character note limit with the shared textarea primitive', () => {
+      expect(drawerSrc).toContain('DreamFormTextarea');
+      expect(drawerSrc).toContain(':maxlength="3000"');
+      expect(drawerSrc).not.toContain('<textarea');
+      expect(drawerSrc).toContain(':show-count="false"');
+      expect(drawerSrc).toContain('noteDraft.value.length > 3000');
+      expect(drawerSrc).toContain("t('students.validation.noteMaxLength')");
+      expect(drawerSrc).toContain('data-testid="drawer-edit-note-btn"');
+      expect(drawerSrc).toContain('data-testid="drawer-note-counter"');
+      expect(drawerSrc).toContain("t('students.noteCount'");
+      expect(drawerSrc).toContain('function startNoteEdit');
+      expect(drawerSrc).toContain('function cancelNoteEdit');
+      expect(drawerSrc).toContain('editingNote');
+    });
+
+    it('renders a 64-character flattened preview with line-clamp-2 and expand/collapse', () => {
+      expect(drawerSrc).toContain('line-clamp-2');
+      expect(drawerSrc).toContain('function buildNotePreview');
+      expect(drawerSrc).toContain('max = 64');
+      expect(drawerSrc).toContain('slice(0, max)');
+      expect(drawerSrc).toContain("replace(/\\r?\\n/g, ' ')");
+      expect(drawerSrc).toContain('whitespace-pre-line');
+      expect(drawerSrc).toContain('noteExpandable');
+      expect(drawerSrc).toContain("t('students.expandNote')");
+      expect(drawerSrc).toContain("t('students.collapseNote')");
+    });
+
+    it('loads active progress, active coursewares and bound levels for the read-only section', () => {
+      expect(drawerSrc).toContain("listLearningProgress('STUDENT', studentId)");
+      expect(drawerSrc).toContain("listCoursewares('ACTIVE')");
+      expect(drawerSrc).toContain('listCoursewareLevels(coursewareId, false)');
+      expect(drawerSrc).toContain('Promise.all');
+      expect(drawerSrc).toContain('data-testid="drawer-courseware-section"');
+      expect(drawerSrc).toContain("t('students.courseware.title')");
+      expect(drawerSrc).toContain("t('students.courseware.empty')");
+      expect(drawerSrc).toContain("t('students.courseware.readOnlyHint')");
+      expect(drawerSrc).toContain("t('students.courseware.count'");
+      expect(drawerSrc).toContain('v-if="!coursewareLoadFailed"');
+      expect(drawerSrc).toContain('coursewareName(item.coursewareId)');
+      expect(drawerSrc).toContain('coursewareLevelName(item.currentLevelId)');
+    });
+
+    it('guards drawer and courseware loads with a generation token', () => {
+      expect(drawerSrc).toContain('loadGeneration');
+      expect(drawerSrc).toContain('++loadGeneration');
+      expect(drawerSrc).toContain('isCurrentLoad(generation, requestedStudentId)');
+      expect(drawerSrc).toContain('void loadCoursewareSection(requestedStudentId, generation)');
+      expect(drawerSrc).toContain('await refreshQrPreview(generation)');
+      expect(drawerSrc).toContain('isCurrentLoad(generation, studentId)');
+    });
+
+    it('guards the note save path against stale responses from a previous student', () => {
+      const start = drawerSrc.indexOf('async function handleSaveNote');
+      const end = drawerSrc.indexOf('\nfunction formatDate', start);
+      const saveSrc = drawerSrc.slice(start, end);
+      expect(start).toBeGreaterThan(-1);
+      expect(saveSrc).toContain('const requestedStudentId: string = props.studentId');
+      expect(saveSrc).toContain('const generation = loadGeneration');
+      // Success, error, and savingNote reset assignments are all generation-guarded.
+      expect(
+        (saveSrc.match(/isCurrentLoad\(generation, requestedStudentId\)/g) ?? []).length
+      ).toBeGreaterThanOrEqual(3);
+    });
+
+    it('expands courseware process notes earlier than the 64-char student-note preview', () => {
+      expect(drawerSrc).toContain('function isProcessNoteExpandable');
+      expect(drawerSrc).toContain('raw.length > 32');
+      expect(drawerSrc).toContain('v-if="isProcessNoteExpandable(item.processNote)"');
+      // The folded student-note preview keeps its own 64-character rule.
+      expect(drawerSrc).toContain('const noteExpandable = computed(() => isTextExpandable(savedNote.value))');
+      expect(drawerSrc).toContain('v-if="noteExpandable"');
+    });
+
+    it('keeps the courseware section read-only with no mutation controls', () => {
+      const sectionStart = drawerSrc.indexOf('drawer-courseware-section');
+      const sectionEnd = drawerSrc.indexOf('Optimistic-Locked Student Note');
+      expect(sectionStart).toBeGreaterThan(-1);
+      expect(sectionEnd).toBeGreaterThan(sectionStart);
+      const sectionSrc = drawerSrc.slice(sectionStart, sectionEnd);
+      expect(sectionSrc).not.toContain('配置课件');
+      expect(sectionSrc).not.toContain('更新进度');
+      expect(sectionSrc).not.toContain('createLearningProgress');
+      expect(sectionSrc).not.toContain('updateLearningProgress');
+      expect(sectionSrc).not.toContain('removeLearningProgress');
+    });
+
+    it('defines zh-CN and en-US note and courseware labels', () => {
+      setLocale('zh-CN');
+      expect(i18n.global.t('students.editNote')).toBe('编辑备注');
+      expect(i18n.global.t('students.cancelEditNote')).toBe('取消编辑');
+      expect(i18n.global.t('students.expandNote')).toBe('展开全文');
+      expect(i18n.global.t('students.collapseNote')).toBe('收起');
+      expect(i18n.global.t('students.validation.noteMaxLength')).toContain('3000');
+      expect(i18n.global.t('students.courseware.title')).toBe('在学课件');
+      expect(i18n.global.t('students.courseware.empty')).toBe('尚未配置在学课件');
+      expect(i18n.global.t('students.courseware.readOnlyHint')).toContain('仅供查看');
+      expect(i18n.global.t('students.courseware.count', { count: 2 })).toBe('2 / 6');
+      expect(i18n.global.t('students.courseware.unknownCourseware')).toBe('未知课件');
+      expect(i18n.global.t('students.courseware.loadFailed')).toContain('加载失败');
+      expect(i18n.global.t('students.courseware.readOnly')).toBe('只读');
+      expect(i18n.global.t('students.courseware.noProcessNote')).toBe('暂未记录进度备注');
+      expect(i18n.global.t('students.noteEmpty')).toBe('暂无学生备注');
+      expect(i18n.global.t('students.archivedReadonlyHint')).toContain('只读');
+      expect(i18n.global.t('students.readOnly')).toBe('只读');
+
+      setLocale('en-US');
+      expect(i18n.global.t('students.editNote')).toBe('Edit Note');
+      expect(i18n.global.t('students.cancelEditNote')).toBe('Cancel Edit');
+      expect(i18n.global.t('students.expandNote')).toBe('Expand');
+      expect(i18n.global.t('students.collapseNote')).toBe('Collapse');
+      expect(i18n.global.t('students.validation.noteMaxLength')).toContain('3000');
+      expect(i18n.global.t('students.courseware.title')).toBe('Courseware');
+      expect(i18n.global.t('students.courseware.empty')).toBe('No courseware configured');
+      expect(i18n.global.t('students.courseware.readOnlyHint')).toContain('view-only');
+      expect(i18n.global.t('students.courseware.count', { count: 2 })).toBe('2 / 6');
+      expect(i18n.global.t('students.courseware.unknownCourseware')).toBe(
+        'Unknown Courseware'
+      );
+      expect(i18n.global.t('students.courseware.loadFailed')).toContain(
+        'Failed to load courseware'
+      );
+      expect(i18n.global.t('students.courseware.readOnly')).toBe('Read-only');
+      expect(i18n.global.t('students.courseware.noProcessNote')).toBe('No process note yet');
+      expect(i18n.global.t('students.noteEmpty')).toBe('No student note');
+      expect(i18n.global.t('students.archivedReadonlyHint')).toContain('read-only');
+      expect(i18n.global.t('students.readOnly')).toBe('Read-only');
+    });
+
+    it('keeps the copyright header, no <style> block, and no raw overlay', () => {
+      expect(drawerSrc.split('\n')[0]).toContain('(c) 2024-2026 Topee');
+      expect(drawerSrc).not.toContain('<style');
+      expect(drawerSrc).not.toContain('fixed inset-0');
+    });
+  });
+
+  describe('M1A Student List Closure Contracts', () => {
+    const viewSrc = fs.readFileSync(
+      path.resolve(__dirname, '../src/views/students/StudentListView.vue'),
+      'utf8'
+    );
+    const apiSrc = fs.readFileSync(path.resolve(__dirname, '../src/api/students.ts'), 'utf8');
+
+    it('keeps realName optional on the official form while retaining the 32-character cap', () => {
+      expect(viewSrc).toContain(':maxlength="32"');
+      expect(viewSrc).toContain('v-model="officialForm.realName"');
+      expect(viewSrc).not.toContain('errors.realName =');
+      expect(viewSrc).toContain('if (!editingStudentId.value) {');
+    });
+
+    it('exposes staff delete, admin monitor associations, and teacher cycle count API types', () => {
+      expect(apiSrc).toContain('deleteStaffStudent');
+      expect(apiSrc).toContain('StudentMonitorAssociationDto');
+      expect(apiSrc).toContain('monitorAssociations: StudentMonitorAssociationDto[]');
+      expect(apiSrc).toContain('completedCount: number;');
+      expect(apiSrc).toContain('totalCount: number;');
+      expect(apiSrc).toContain(
+        "`/api/dream/v1/${role}/student-profiles/${encodeURIComponent(id)}`"
+      );
+    });
+
+    it('loads admin monitors and filters admin cards by monitor association', () => {
+      expect(viewSrc).toContain('listAdminMonitors');
+      expect(viewSrc).toContain('selectedMonitorFilter');
+      expect(viewSrc).toContain('monitorFilterOptions');
+      expect(viewSrc).toContain("t('students.monitorFilterAll')");
+      expect(viewSrc).toContain('DreamDrawerSelect');
+      expect(viewSrc).toContain('monitorAssociations');
+      expect(viewSrc).toContain('data-testid="card-monitor-tag"');
+      expect(viewSrc).toContain('deleteStaffStudent');
+      expect(viewSrc).toContain('data-testid="card-staff-delete-btn"');
+      expect(viewSrc).toContain("if (role.value === 'monitor') return student.status === 'UNBOUND';");
+      expect(viewSrc).toContain(
+        "if (role.value === 'admin') return student.status !== 'ARCHIVED';"
+      );
+    });
+
+    it('skips blank monitor display names so no empty tag chip renders', () => {
+      const start = viewSrc.indexOf('function getMonitorTagView');
+      const end = viewSrc.indexOf('\nfunction canDeleteStudent', start);
+      const tagSrc = viewSrc.slice(start, end);
+      expect(start).toBeGreaterThan(-1);
+      expect(tagSrc).toContain('const displayName = association.displayName.trim()');
+      expect(tagSrc).toContain('if (!displayName) continue;');
+      expect(tagSrc).toContain('names.push(displayName)');
+    });
+
+    it('renders the five archive-blocked asset details in the required order', () => {
+      expect(viewSrc).toContain('ARCHIVE_BLOCKED_ACTIVE_ASSETS');
+      expect(viewSrc).toContain('archiveBlockedDetails');
+      expect(viewSrc).toContain('data-testid="archive-blocked-details"');
+
+      const orderedKeys = [
+        'unscheduledLessons',
+        'scheduledLessons',
+        'renewalHolds',
+        'activeOrders',
+        'unsettledSettlements',
+      ];
+      const start = viewSrc.indexOf('const ARCHIVE_BLOCKED_ITEM_KEYS');
+      const block = viewSrc.slice(start, viewSrc.indexOf('] as const', start));
+      let previousIndex = -1;
+      for (const key of orderedKeys) {
+        const keyIndex = block.indexOf(`'${key}'`);
+        expect(keyIndex).toBeGreaterThan(previousIndex);
+        previousIndex = keyIndex;
+      }
+      expect(viewSrc).toContain('t(`students.archiveBlocked.items.${itemKey}`)');
+      expect(viewSrc).toContain("t('students.archiveBlocked.hint')");
+    });
+
+    it('shows teacher cycle progress with a completed/total type guard', () => {
+      expect(viewSrc).toContain('isTeacherCycleStudent');
+      expect(viewSrc).toContain('teacherCycleText');
+      expect(viewSrc).toContain("t('students.teacherCycleProgress'");
+      expect(viewSrc).toContain("t('students.teacherCycleEmpty')");
+      expect(viewSrc).toContain('data-testid="card-teacher-cycle"');
+    });
+
+    it('matches englishName in search and sorts non-parent lists A-Z with localeCompare', () => {
+      expect(viewSrc).toContain('student.englishName.toLowerCase().includes(q)');
+      expect(viewSrc).toContain('compareStudentEnglishName');
+      expect(viewSrc).toContain('.sort(compareStudentEnglishName)');
+      expect(viewSrc).toContain("sensitivity: 'base'");
+      expect(viewSrc).toContain('a.id.localeCompare(b.id)');
+    });
+
+    it('preserves the students-origin schedule entry and never hand-writes styles', () => {
+      expect(viewSrc).toContain("query: { studentProfileId: student.id, from: 'students' }");
+      expect(viewSrc.split('\n')[0]).toContain('(c) 2024-2026 Topee');
+      expect(viewSrc).not.toContain('<style');
+      expect(viewSrc).not.toContain('fixed inset-0');
+    });
+
+    it('defines zh-CN and en-US labels for archive details, teacher cycle, monitor filter, and staff delete', () => {
+      setLocale('zh-CN');
+      expect(i18n.global.t('students.teacherCycleProgress', { completed: 3, total: 5 })).toBe(
+        '本轮 已上3次/共5次'
+      );
+      expect(i18n.global.t('students.teacherCycleEmpty')).toBe('暂无本轮排课');
+      expect(i18n.global.t('students.archiveBlocked.title')).toContain('未清零');
+      expect(i18n.global.t('students.archiveBlocked.items.unscheduledLessons')).toContain('未排期');
+      expect(i18n.global.t('students.archiveBlocked.items.scheduledLessons')).toContain('未结课');
+      expect(i18n.global.t('students.archiveBlocked.items.renewalHolds')).toContain('续费');
+      expect(i18n.global.t('students.archiveBlocked.items.activeOrders')).toContain('购课单');
+      expect(i18n.global.t('students.archiveBlocked.items.unsettledSettlements')).toContain('异常');
+      expect(i18n.global.t('students.archiveBlocked.hint')).toContain('清空');
+      expect(i18n.global.t('students.monitorFilterAll')).toBe('全部班长');
+      expect(i18n.global.t('students.monitorFilterLabel')).toBe('按班长筛选');
+      expect(i18n.global.t('students.staffDeleteConfirmDesc', { name: 'AliceZ8' })).toContain(
+        'AliceZ8'
+      );
+
+      setLocale('en-US');
+      expect(i18n.global.t('students.teacherCycleProgress', { completed: 3, total: 5 })).toBe(
+        'This cycle: 3/5 lessons completed'
+      );
+      expect(i18n.global.t('students.teacherCycleEmpty')).toBe(
+        'No lessons scheduled this cycle'
+      );
+      expect(i18n.global.t('students.archiveBlocked.title')).toContain('active assets remain');
+      expect(i18n.global.t('students.archiveBlocked.items.unscheduledLessons')).toContain(
+        'Unscheduled'
+      );
+      expect(i18n.global.t('students.archiveBlocked.items.scheduledLessons')).toContain(
+        'not yet completed'
+      );
+      expect(i18n.global.t('students.archiveBlocked.items.renewalHolds')).toContain('Renewal');
+      expect(i18n.global.t('students.archiveBlocked.items.activeOrders')).toContain('Orders');
+      expect(i18n.global.t('students.archiveBlocked.items.unsettledSettlements')).toContain(
+        'Unsettled'
+      );
+      expect(i18n.global.t('students.archiveBlocked.hint')).toContain('Clear the above');
+      expect(i18n.global.t('students.monitorFilterAll')).toBe('All Monitors');
+      expect(i18n.global.t('students.monitorFilterLabel')).toBe('Filter by Monitor');
+      expect(i18n.global.t('students.staffDeleteConfirmDesc', { name: 'AliceZ8' })).toContain(
+        'AliceZ8'
+      );
+      setLocale('zh-CN');
+    });
+  });
 });

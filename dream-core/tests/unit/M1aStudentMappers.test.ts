@@ -224,6 +224,128 @@ describe('M1A Student Mappers (DI Unit Tests)', () => {
       expect(allParams).toEqual([]);
     });
 
+    it('listMonitorAssociationsByStudentIds issues one UNION ALL query across four relations', async () => {
+      mockDb.executeQuery.mockResolvedValueOnce([
+        {
+          student_profile_id: 'sp_alice_1',
+          monitor_profile_id: 'mon_1',
+          display_name: 'Monitor One',
+          relation: 'TRIAL_OWNER',
+        },
+        {
+          student_profile_id: 'sp_alice_1',
+          monitor_profile_id: 'mon_2',
+          display_name: 'Monitor Two',
+          relation: 'TEACHER',
+        },
+        {
+          student_profile_id: 'sp_bob_1',
+          monitor_profile_id: 'mon_3',
+          display_name: 'Monitor Three',
+          relation: 'HOLDER',
+        },
+        {
+          student_profile_id: 'sp_bob_1',
+          monitor_profile_id: 'mon_4',
+          display_name: 'Monitor Four',
+          relation: 'OWN_CHILD',
+        },
+      ]);
+
+      const records = await mapper.listMonitorAssociationsByStudentIds([
+        'sp_alice_1',
+        'sp_bob_1',
+      ]);
+
+      expect(records).toEqual([
+        {
+          studentProfileId: 'sp_alice_1',
+          monitorProfileId: 'mon_1',
+          displayName: 'Monitor One',
+          relation: 'TRIAL_OWNER',
+        },
+        {
+          studentProfileId: 'sp_alice_1',
+          monitorProfileId: 'mon_2',
+          displayName: 'Monitor Two',
+          relation: 'TEACHER',
+        },
+        {
+          studentProfileId: 'sp_bob_1',
+          monitorProfileId: 'mon_3',
+          displayName: 'Monitor Three',
+          relation: 'HOLDER',
+        },
+        {
+          studentProfileId: 'sp_bob_1',
+          monitorProfileId: 'mon_4',
+          displayName: 'Monitor Four',
+          relation: 'OWN_CHILD',
+        },
+      ]);
+
+      expect(mockDb.executeQuery).toHaveBeenCalledTimes(1);
+      const [sql, params] = mockDb.executeQuery.mock.calls[0];
+
+      // One UNION ALL snapshot over four relation sources, de-duplicated.
+      expect(sql).toContain('SELECT DISTINCT');
+      expect((String(sql).match(/UNION ALL/g) ?? []).length).toBe(3);
+      expect(sql).toContain("'TRIAL_OWNER'::text");
+      expect(sql).toContain("'TEACHER'::text");
+      expect(sql).toContain("'HOLDER'::text");
+      expect(sql).toContain("'OWN_CHILD'::text");
+      expect(sql).toContain('ANY($1::text[])');
+      expect(sql).toContain('FROM dream.student_profiles sp');
+      expect(sql).toContain('JOIN dream.timeslots ts');
+      expect(sql).toContain('JOIN dream.teacher_profiles tp');
+      expect(sql).toContain('JOIN dream.monitor_profiles mp');
+
+      // Relation predicates.
+      expect(sql).toContain("sp.status = 'UNBOUND'");
+      expect(sql).toContain('mp.id = sp.trial_owner_monitor_id');
+      expect(sql).toContain("ts.slot_kind = 'ONE_ON_ONE'");
+      expect(sql).toContain("ts.status <> 'CANCELLED'");
+      expect(sql).toContain('tp.id = ts.current_teacher_id');
+      expect(sql).toContain('tp.id = ts.original_teacher_id');
+      expect(sql).toContain('mp.id = tp.monitor_profile_id');
+      // TEACHER branch mirrors the dynamic-access recency window (future/held or last 90 days).
+      expect(sql).toContain(
+        "ts.lesson_date >= CURRENT_DATE - INTERVAL '90 days'\n            OR ts.status IN ('SCHEDULED', 'UNSCHEDULED')"
+      );
+      expect(sql).toContain("ts.status IN ('UNSCHEDULED', 'SCHEDULED')");
+      expect(sql).toContain('mp.account_id = ts.holder_account_id');
+      expect(sql).toContain("sp.status = 'ACTIVE'");
+      expect(sql).toContain('mp.account_id = sp.account_id');
+
+      // Formal-student relations (TEACHER/HOLDER) are ACTIVE-only, matching the PRD "正式学员"
+      // semantics and buildMonitorDynamicAccessPredicate.
+      const teacherBranch = String(sql).slice(
+        String(sql).indexOf("'TEACHER'::text"),
+        String(sql).indexOf("'HOLDER'::text")
+      );
+      const holderBranch = String(sql).slice(
+        String(sql).indexOf("'HOLDER'::text"),
+        String(sql).indexOf("'OWN_CHILD'::text")
+      );
+      expect(teacherBranch).toContain("sp.status = 'ACTIVE'");
+      expect(holderBranch).toContain("sp.status = 'ACTIVE'");
+
+      // Student and monitor lifecycle filters must be pushed into all four branches.
+      expect((String(sql).match(/sp\.deleted_at IS NULL/g) ?? []).length).toBe(4);
+      expect((String(sql).match(/mp\.deleted_at IS NULL/g) ?? []).length).toBe(4);
+      expect((String(sql).match(/mp\.status <> 'RESIGNED'/g) ?? []).length).toBe(4);
+      expect(sql).toContain('tp.deleted_at IS NULL');
+
+      expect(params).toEqual([['sp_alice_1', 'sp_bob_1']]);
+    });
+
+    it('listMonitorAssociationsByStudentIds returns [] without querying for an empty id list', async () => {
+      const records = await mapper.listMonitorAssociationsByStudentIds([]);
+
+      expect(records).toEqual([]);
+      expect(mockDb.executeQuery).not.toHaveBeenCalled();
+    });
+
     it('listByTeacher links non-cancelled 1v1 lessons and ACTIVE class memberships with DISTINCT', async () => {
       mockDb.executeQuery.mockResolvedValueOnce([
         buildStudentRow({ id: 'sp_teacher_1' }),

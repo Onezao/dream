@@ -56,7 +56,7 @@ describe('StudentAssetCheckAdapter', () => {
     expect(adapter.isReady()).toBe(true);
   });
 
-  it('maps the 5 blocking asset fields and sums unscheduled slots with renewal holds', async () => {
+  it('maps the 5 blocking asset fields one-to-one', async () => {
     const todaySpy = jest
       .spyOn(TimeSlotClock, 'getTodayDateUtc8')
       .mockReturnValue('2026-12-09');
@@ -75,10 +75,10 @@ describe('StudentAssetCheckAdapter', () => {
     const counts = await adapter.getBlockingAssetCounts('stu000000001', mockClient);
 
     expect(counts).toEqual({
-      activeOrders: 2,
+      unscheduledLessons: 4,
       scheduledLessons: 3,
-      pendingRefunds: 9,
-      activeGroupMemberships: 0,
+      renewalHolds: 5,
+      activeOrders: 2,
       unsettledSettlements: 6,
     });
     expect(todaySpy).toHaveBeenCalledTimes(1);
@@ -106,22 +106,28 @@ describe('StudentAssetCheckAdapter', () => {
     ).toHaveBeenCalledWith('stu000000001', mockClient);
   });
 
-  it('returns zero activeGroupMemberships even when other counters are non-zero', async () => {
+  it('keeps each counter in its own field without summing unscheduled lessons and renewal holds', async () => {
     const adapter = new StudentAssetCheckAdapter(
       buildMocks({
         courseOrderMapper: { countPendingByStudent: jest.fn().mockResolvedValue(1) },
         timeslotMapper: {
-          countScheduledFromDateByStudent: jest.fn().mockResolvedValue(1),
-          countUnscheduledByStudent: jest.fn().mockResolvedValue(1),
+          countScheduledFromDateByStudent: jest.fn().mockResolvedValue(2),
+          countUnscheduledByStudent: jest.fn().mockResolvedValue(3),
         },
-        occupancyMapper: { countActiveHoldsByStudent: jest.fn().mockResolvedValue(1) },
-        anomalyMapper: { countActiveByStudent: jest.fn().mockResolvedValue(1) },
+        occupancyMapper: { countActiveHoldsByStudent: jest.fn().mockResolvedValue(4) },
+        anomalyMapper: { countActiveByStudent: jest.fn().mockResolvedValue(5) },
       })
     );
 
     const counts = await adapter.getBlockingAssetCounts('stu000000001');
 
-    expect(counts.activeGroupMemberships).toBe(0);
+    expect(counts).toEqual({
+      unscheduledLessons: 3,
+      scheduledLessons: 2,
+      renewalHolds: 4,
+      activeOrders: 1,
+      unsettledSettlements: 5,
+    });
   });
 
   describe('hasAnyHistory', () => {

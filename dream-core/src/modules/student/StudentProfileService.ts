@@ -13,6 +13,7 @@ import { StudentProfileStatusLogMapper } from '../../db/StudentProfileStatusLogM
 import { TimeslotMapper } from '../../db/TimeslotMapper.js';
 import type {
   PreferredScheduleSlot,
+  StudentMonitorAssociationRecord,
   StudentProfileRecord,
   UpdateStudentProfileDbInput,
 } from '../../types/studentProfile.types.js';
@@ -28,6 +29,7 @@ import {
   RoleScopedStudentDto,
   StudentActor,
   StudentDrawerDto,
+  StudentMonitorAssociationDto,
   TeacherStudentAccessPort,
   TeacherStudentDto,
   UpdateOfficialStudentSchema,
@@ -232,6 +234,26 @@ export class StudentProfileService {
       case 'admin':
         return mapRecordToAdminDto(record);
     }
+  }
+
+  /**
+   * Groups flat monitor association records by student profile id, projecting each row into
+   * the admin DTO shape (dropping the internal studentProfileId key).
+   */
+  private groupMonitorAssociations(
+    records: StudentMonitorAssociationRecord[]
+  ): Map<string, StudentMonitorAssociationDto[]> {
+    const grouped = new Map<string, StudentMonitorAssociationDto[]>();
+    for (const record of records) {
+      const list = grouped.get(record.studentProfileId) ?? [];
+      list.push({
+        monitorProfileId: record.monitorProfileId,
+        displayName: record.displayName,
+        relation: record.relation,
+      });
+      grouped.set(record.studentProfileId, list);
+    }
+    return grouped;
   }
 
   private async hasMonitorStudentAccess(
@@ -932,7 +954,17 @@ export class StudentProfileService {
       const records = options.trialOnly
         ? await this.studentProfileMapper.listAllTrial()
         : await this.studentProfileMapper.listAllNonDeleted();
-      return records.map(mapRecordToAdminDto);
+      if (records.length === 0) {
+        return [];
+      }
+      const associationsByStudent = this.groupMonitorAssociations(
+        await this.studentProfileMapper.listMonitorAssociationsByStudentIds(
+          records.map((record) => record.id)
+        )
+      );
+      return records.map((record) =>
+        mapRecordToAdminDto(record, associationsByStudent.get(record.id) ?? [])
+      );
     }
 
     if (actor.role === 'teacher') {

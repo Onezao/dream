@@ -59,11 +59,23 @@ export interface TeacherStudentDto {
   preferredCourseTypeIds: string[];
   studentNote: string;
   noteVersion: number;
+  completedCount: number;
+  totalCount: number;
   createdAt: string;
   updatedAt: string;
 }
 
-export type AdminStudentDto = MonitorStudentDto;
+export type StudentMonitorRelation = 'TRIAL_OWNER' | 'TEACHER' | 'HOLDER' | 'OWN_CHILD';
+
+export interface StudentMonitorAssociationDto {
+  monitorProfileId: string;
+  displayName: string;
+  relation: StudentMonitorRelation;
+}
+
+export interface AdminStudentDto extends MonitorStudentDto {
+  monitorAssociations: StudentMonitorAssociationDto[];
+}
 export type RoleScopedStudentDto =
   | ParentStudentDto
   | MonitorStudentDto
@@ -276,6 +288,15 @@ export async function deleteParentStudent(id: string): Promise<void> {
   await request<unknown>(`/api/dream/v1/parent/student-profiles/${encodeURIComponent(id)}`, {
     method: 'DELETE',
   });
+}
+
+export async function deleteStaffStudent(role: 'monitor' | 'admin', id: string): Promise<void> {
+  await request<unknown>(
+    `/api/dream/v1/${role}/student-profiles/${encodeURIComponent(id)}`,
+    {
+      method: 'DELETE',
+    }
+  );
 }
 
 export async function listMonitorStudents(): Promise<MonitorStudentDto[]> {

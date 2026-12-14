@@ -28,15 +28,12 @@ export interface StudentAssetCheckAdapterDeps {
  * `FailClosedStudentAssetCheckStub`.
  *
  * Field-to-SQL mapping (per PRD m1a "5 项清零" ruling):
- * - `activeOrders`: `dream.course_orders` where `status = 'PENDING_CONFIRM'`.
+ * - `unscheduledLessons`: `dream.timeslots` where `status = 'UNSCHEDULED'`.
  * - `scheduledLessons`: `dream.timeslots` where `status = 'SCHEDULED'` and
  *   `lesson_date >= todayUtc8`.
- * - `pendingRefunds`: `dream.timeslots` where `status = 'UNSCHEDULED'` plus
- *   `dream.teacher_slot_occupancies` where `occupancy_kind = 'RENEWAL_HOLD'` and
- *   `lesson_date >= todayUtc8` (sum of both).
- * - `activeGroupMemberships`: always `0` — PRD m1a §4.6.1 states group-class membership
- *   binds no online asset and does not block archiving; memberships are removed by
- *   `StudentArchivePropagationPort`.
+ * - `renewalHolds`: `dream.teacher_slot_occupancies` where `occupancy_kind = 'RENEWAL_HOLD'`
+ *   and `lesson_date >= todayUtc8`.
+ * - `activeOrders`: `dream.course_orders` where `status = 'PENDING_CONFIRM'`.
  * - `unsettledSettlements`: `dream.attendance_anomalies` where `status = 'ACTIVE'`.
  *
  * `hasAnyHistory` ORs the total (any status, including CANCELLED) timeslot and course-order
@@ -81,10 +78,10 @@ export class StudentAssetCheckAdapter implements StudentAssetCheckPort {
       ]);
 
     return {
-      activeOrders,
+      unscheduledLessons: unscheduledSlots,
       scheduledLessons,
-      pendingRefunds: unscheduledSlots + renewalHolds,
-      activeGroupMemberships: 0,
+      renewalHolds,
+      activeOrders,
       unsettledSettlements,
     };
   }

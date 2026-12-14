@@ -351,6 +351,11 @@ export class AutoRenewalBatchWorkflow {
       const student = await this.studentProfileMapper.findById(studentProfileId);
       parentAccountId = student?.accountId ?? null;
 
+      if (!student || student.status !== 'ACTIVE') {
+        this.recordSkip(summary, 'STUDENT_NOT_ACTIVE');
+        return;
+      }
+
       if (teacher?.resignationDate) {
         const dates = nextCycleReservationDates(pattern.slots, nextCycleStartDate);
         if (dates.some((date) => date >= teacher.resignationDate!)) {

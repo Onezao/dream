@@ -49,10 +49,10 @@ export interface StudentLifecycleServiceDeps {
 
 function hasBlockingAssets(counts: StudentBlockingAssetCounts): boolean {
   return (
-    counts.activeOrders > 0 ||
+    counts.unscheduledLessons > 0 ||
     counts.scheduledLessons > 0 ||
-    counts.pendingRefunds > 0 ||
-    counts.activeGroupMemberships > 0 ||
+    counts.renewalHolds > 0 ||
+    counts.activeOrders > 0 ||
     counts.unsettledSettlements > 0
   );
 }
@@ -159,7 +159,8 @@ export class StudentLifecycleService {
       } else if (actor.role === 'monitor') {
         if (
           profile.status !== 'UNBOUND' ||
-          (actor.monitorProfileId && profile.trialOwnerMonitorId !== actor.monitorProfileId)
+          !actor.monitorProfileId ||
+          profile.trialOwnerMonitorId !== actor.monitorProfileId
         ) {
           throw new ApiError('Access denied to trial student profile', 403, 'PROFILE_ACCESS_DENIED');
         }
@@ -298,8 +299,7 @@ export class StudentLifecycleService {
         }
         if (
           actor.role === 'monitor' &&
-          actor.monitorProfileId &&
-          profile.trialOwnerMonitorId !== actor.monitorProfileId
+          (!actor.monitorProfileId || profile.trialOwnerMonitorId !== actor.monitorProfileId)
         ) {
           throw new ApiError('Access denied to trial student profile', 403, 'PROFILE_ACCESS_DENIED');
         }
@@ -377,59 +377,150 @@ export class StudentLifecycleService {
       if (profile.accountId !== parentAccountId) {
         throw new ApiError('Access denied to student profile', 403, 'PROFILE_ACCESS_DENIED');
       }
-
-      const hasHistory = await this.studentAssetCheckPort.hasAnyHistory(profileId, client);
-      if (hasHistory) {
+      if (profile.status === 'ARCHIVED') {
         throw new ApiError(
-          'Cannot delete student profile with historical records',
+          'Cannot delete an archived student profile',
           409,
-          'DELETE_BLOCKED_HAS_HISTORY'
+          'DELETE_BLOCKED_ARCHIVED'
         );
       }
 
-      const deleted = await this.studentProfileMapper.softDelete(
-        profileId,
-        parentAccountId,
-        client
-      );
-      if (!deleted) {
-        throw new ApiError('Student profile not found', 404, 'PROFILE_NOT_FOUND');
-      }
-
-      await this.studentArchivePropagationPort.onStudentArchivedOrDeleted(
-        profileId,
-        parentAccountId,
-        client
-      );
-
-      await this.studentProfileStatusLogMapper.append(
-        {
-          studentProfileId: profileId,
-          fromStatus: profile.status,
-          toStatus: profile.status,
-          triggerSource: 'SOFT_DELETE',
-          actorAccountId: parentAccountId,
-          traceId: traceId ?? null,
-        },
-        client
-      );
-
-      await this.auditLogMapper.append(
-        {
-          actorAccountId: parentAccountId,
-          module: 'M1A',
-          action: 'STUDENT_PROFILE_SOFT_DELETED',
-          targetType: 'student_profile',
-          targetId: profileId,
-          beforeState: { status: profile.status, deletedAt: null },
-          afterState: { deleted: true },
-          traceId: traceId ?? null,
-        },
-        client
-      );
+      await this.performEmptyProfileSoftDelete(profile, parentAccountId, traceId, client, {
+        accountScopeId: parentAccountId,
+      });
     });
 
     return { deleted: true };
+  }
+
+  /**
+   * Soft-deletes an empty student profile on behalf of the authenticated actor.
+   * - parent: only the profile owned by the actor's account.
+   * - monitor: only an UNBOUND trial profile owned by the actor's monitor profile.
+   * - admin: any non-ARCHIVED profile.
+   * - teacher: always denied.
+   * The underlying delete is not account-scoped because authorization already ran.
+   */
+  async softDeleteEmptyProfileForActor(
+    actor: StudentActor,
+    profileId: string,
+    traceId?: string
+  ): Promise<{ deleted: true }> {
+    if (actor.role === 'teacher') {
+      throw new ApiError(
+        'Teachers cannot delete student profiles',
+        403,
+        'PROFILE_ACCESS_DENIED'
+      );
+    }
+
+    this.assertGuardReady();
+
+    await this.runTx(async (client) => {
+      const profile = await this.studentProfileMapper.findByIdForUpdate(profileId, client);
+      if (!profile) {
+        throw new ApiError('Student profile not found', 404, 'PROFILE_NOT_FOUND');
+      }
+
+      this.assertActorCanSoftDelete(actor, profile);
+
+      await this.performEmptyProfileSoftDelete(profile, actor.accountId, traceId, client);
+    });
+
+    return { deleted: true };
+  }
+
+  private assertActorCanSoftDelete(actor: StudentActor, profile: StudentProfileRecord): void {
+    if (actor.role === 'teacher') {
+      throw new ApiError(
+        'Teachers cannot delete student profiles',
+        403,
+        'PROFILE_ACCESS_DENIED'
+      );
+    }
+
+    if (actor.role === 'parent') {
+      if (profile.accountId !== actor.accountId) {
+        throw new ApiError('Access denied to student profile', 403, 'PROFILE_ACCESS_DENIED');
+      }
+    } else if (actor.role === 'monitor') {
+      if (
+        !actor.monitorProfileId ||
+        profile.status !== 'UNBOUND' ||
+        profile.trialOwnerMonitorId !== actor.monitorProfileId
+      ) {
+        throw new ApiError('Access denied to trial student profile', 403, 'PROFILE_ACCESS_DENIED');
+      }
+    } else if (actor.role !== 'admin') {
+      // Defensive default-deny for any role outside the known union.
+      throw new ApiError('Access denied to student profile', 403, 'PROFILE_ACCESS_DENIED');
+    }
+
+    // Archived profiles are never deletable by any role. This runs after role/ownership
+    // checks, so a monitor on an ARCHIVED profile still fails the UNBOUND ownership guard (403).
+    if (profile.status === 'ARCHIVED') {
+      throw new ApiError(
+        'Cannot delete an archived student profile',
+        409,
+        'DELETE_BLOCKED_ARCHIVED'
+      );
+    }
+  }
+
+  private async performEmptyProfileSoftDelete(
+    profile: StudentProfileRecord,
+    actorAccountId: string,
+    traceId: string | undefined,
+    client: PoolClient,
+    options: { accountScopeId?: string } = {}
+  ): Promise<void> {
+    const hasHistory = await this.studentAssetCheckPort.hasAnyHistory(profile.id, client);
+    if (hasHistory) {
+      throw new ApiError(
+        'Cannot delete student profile with historical records',
+        409,
+        'DELETE_BLOCKED_HAS_HISTORY'
+      );
+    }
+
+    const deleted = options.accountScopeId
+      ? await this.studentProfileMapper.softDelete(profile.id, options.accountScopeId, client)
+      : await this.studentProfileMapper.softDelete(profile.id, client);
+    if (!deleted) {
+      throw new ApiError('Student profile not found', 404, 'PROFILE_NOT_FOUND');
+    }
+
+    await this.studentArchivePropagationPort.onStudentArchivedOrDeleted(
+      profile.id,
+      actorAccountId,
+      client
+    );
+
+    await this.studentProfileStatusLogMapper.append(
+      {
+        studentProfileId: profile.id,
+        fromStatus: profile.status,
+        toStatus: profile.status,
+        triggerSource: 'SOFT_DELETE',
+        actorAccountId,
+        traceId: traceId ?? null,
+      },
+      client
+    );
+
+    await this.auditLogMapper.append(
+      {
+        actorAccountId,
+        module: 'M1A',
+        action: 'STUDENT_PROFILE_SOFT_DELETED',
+        targetType: 'student_profile',
+        targetId: profile.id,
+        beforeState: { status: profile.status, deletedAt: null },
+        afterState: { deleted: true },
+        traceId: traceId ?? null,
+      },
+      client
+    );
   }
 
   private async resolveTrialArchiveDays(): Promise<number> {

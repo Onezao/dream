@@ -4,15 +4,21 @@ process.env.NODE_ENV = 'test';
 process.env.DB_URL = process.env.DB_URL || 'postgresql://localhost:5432/dream_test';
 
 import type { FastifyInstance } from 'fastify';
+import type { PoolClient } from 'pg';
 import { ApiError } from '@topeetop/shared-core';
+import type { DatabaseService } from '@topeetop/shared-core';
 import {
+  AuditLogMapper,
   FailClosedStudentAssetCheckStub,
   IdentityContextService,
   RoleResolutionSnapshot,
+  StudentAssetCheckPort,
+  StudentArchivePropagationPort,
   StudentLifecycleService,
   StudentProfileMapper,
   StudentProfileRecord,
   StudentProfileService,
+  StudentProfileStatusLogMapper,
   TrialStudentService,
 } from '@topeetop/dream-core';
 import { buildApp } from '../src/app.js';
@@ -717,6 +723,401 @@ describe('M1A Student Profile Routes & Role Isolation', () => {
       } finally {
         await wiredApp.close();
       }
+    });
+  });
+
+  describe('Schedule Preferences & Actor-Aware Soft Delete', () => {
+    function buildProfileRecord(
+      overrides: Partial<StudentProfileRecord> = {}
+    ): StudentProfileRecord {
+      return {
+        id: 'stuProf00001',
+        accountId: 'accParent001',
+        status: 'ACTIVE',
+        realName: 'Zhang Xiaoming',
+        englishName: 'Lucas',
+        surnameInitial: 'Z',
+        nicknameSuffix: '',
+        age: 8,
+        nickname: 'LucasZ8',
+        gender: 'male',
+        birthDate: '2018-05-01',
+        avatarKey: null,
+        preferredCourseTypeIds: ['ct001'],
+        archiveReasonType: null,
+        preferredScheduleSlots: [{ weekday: 6, startTime: '10:00', endTime: '15:00' }],
+        studentNote: 'Prefers phonics games',
+        noteVersion: 1,
+        schedulePrefVersion: 1,
+        trialOwnerMonitorId: null,
+        trialContact: null,
+        contactInfo: '13800138000',
+        classinQrKey: null,
+        claimedAt: null,
+        archivedAt: null,
+        reactivatedAt: null,
+        reactivateCount: 0,
+        lastTrialTsSettledAt: null,
+        createdAt: new Date('2026-12-01T00:00:00.000Z'),
+        updatedAt: new Date('2026-12-01T00:00:00.000Z'),
+        deletedAt: null,
+        ...overrides,
+      };
+    }
+
+    function createWiredLifecycleHarness() {
+      const mockClient = {
+        query: jest.fn(),
+        release: jest.fn(),
+      } as unknown as PoolClient;
+      const mockDb = {
+        executeTx: jest.fn(async (fn: (client: PoolClient) => Promise<unknown>) =>
+          fn(mockClient)
+        ),
+      } as unknown as jest.Mocked<DatabaseService>;
+      const studentProfileMapper = {
+        findByIdForUpdate: jest.fn(),
+        softDelete: jest.fn().mockResolvedValue(true),
+      } as unknown as jest.Mocked<StudentProfileMapper>;
+      const statusLogMapper = {
+        append: jest.fn().mockResolvedValue({ id: 'slog_001' }),
+      } as unknown as jest.Mocked<StudentProfileStatusLogMapper>;
+      const auditLogMapper = {
+        append: jest.fn().mockResolvedValue({ id: 'alog_001' }),
+      } as unknown as jest.Mocked<AuditLogMapper>;
+      const assetCheckPort = {
+        isReady: jest.fn().mockReturnValue(true),
+        getBlockingAssetCounts: jest.fn(),
+        hasAnyHistory: jest.fn().mockResolvedValue(false),
+      } as unknown as jest.Mocked<StudentAssetCheckPort>;
+      const propagationPort: jest.Mocked<StudentArchivePropagationPort> = {
+        onStudentArchivedOrDeleted: jest.fn().mockResolvedValue(undefined),
+      };
+
+      const lifecycle = new StudentLifecycleService({
+        db: mockDb,
+        studentProfileMapper,
+        studentProfileStatusLogMapper: statusLogMapper,
+        auditLogMapper,
+        studentAssetCheckPort: assetCheckPort,
+        studentArchivePropagationPort: propagationPort,
+        logger: { warn: jest.fn() },
+      });
+
+      return {
+        lifecycle,
+        mockClient,
+        studentProfileMapper,
+        statusLogMapper,
+        auditLogMapper,
+        assetCheckPort,
+        propagationPort,
+      };
+    }
+
+    async function buildLifecycleApp(lifecycle: StudentLifecycleService) {
+      return buildApp({
+        identityService: mockIdentityService,
+        studentProfileService: mockProfileService,
+        trialStudentService: mockTrialService,
+        studentLifecycleService: lifecycle,
+        skipDbInit: true,
+        mountAuthPlugin: false,
+        mountNotificationPlugin: false,
+      });
+    }
+
+    it('PATCH /parent/student-profiles/:id/schedule-preferences returns 200 { data } and forwards actor/body', async () => {
+      mockProfileService.updateSchedulePrefs.mockResolvedValueOnce({
+        ...sampleParentDto,
+        schedulePrefVersion: 2,
+        preferredScheduleSlots: [{ weekday: 7, startTime: '18:00', endTime: '24:00' }],
+      });
+
+      const payload = {
+        preferredScheduleSlots: [{ dayOfWeek: 7, period: 'EVENING_18_24' }],
+        schedulePrefVersion: 1,
+      };
+      const res = await app.inject({
+        method: 'PATCH',
+        url: '/api/dream/v1/parent/student-profiles/stuProf00001/schedule-preferences',
+        headers: authHeaders('accParent001'),
+        payload,
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.json().data.schedulePrefVersion).toBe(2);
+      expect(res.json().data.preferredScheduleSlots).toEqual([
+        { weekday: 7, startTime: '18:00', endTime: '24:00' },
+      ]);
+      expect(mockProfileService.updateSchedulePrefs).toHaveBeenCalledWith(
+        expect.objectContaining({ accountId: 'accParent001', role: 'parent' }),
+        'stuProf00001',
+        payload,
+        expect.any(String)
+      );
+    });
+
+    it('mounts PATCH schedule-preferences for monitor and admin but not teacher', async () => {
+      mockProfileService.updateSchedulePrefs.mockResolvedValue({
+        ...sampleMonitorDto,
+        schedulePrefVersion: 2,
+      });
+
+      const payload = {
+        preferredScheduleSlots: [{ dayOfWeek: 6, period: 'MORNING_06_11' }],
+        schedulePrefVersion: 1,
+      };
+
+      const monitorRes = await app.inject({
+        method: 'PATCH',
+        url: '/api/dream/v1/monitor/student-profiles/stuTrial0001/schedule-preferences',
+        headers: authHeaders('accMonitor01'),
+        payload,
+      });
+      expect(monitorRes.statusCode).toBe(200);
+      expect(mockProfileService.updateSchedulePrefs).toHaveBeenCalledWith(
+        expect.objectContaining({
+          accountId: 'accMonitor01',
+          role: 'monitor',
+          monitorProfileId: 'monProf00001',
+        }),
+        'stuTrial0001',
+        payload,
+        expect.any(String)
+      );
+
+      const adminRes = await app.inject({
+        method: 'PATCH',
+        url: '/api/dream/v1/admin/student-profiles/stuProf00001/schedule-preferences',
+        headers: authHeaders('accAdmin0001'),
+        payload,
+      });
+      expect(adminRes.statusCode).toBe(200);
+
+      const teacherRes = await app.inject({
+        method: 'PATCH',
+        url: '/api/dream/v1/teacher/student-profiles/stuProf00001/schedule-preferences',
+        headers: authHeaders('accTeacher01'),
+        payload,
+      });
+      expect(teacherRes.statusCode).toBe(404);
+    });
+
+    it('rejects a parent from monitor/admin schedule-preferences paths with 403 FORBIDDEN', async () => {
+      mockProfileService.updateSchedulePrefs.mockClear();
+
+      const payload = {
+        preferredScheduleSlots: [{ dayOfWeek: 6, period: 'MORNING_06_11' }],
+        schedulePrefVersion: 1,
+      };
+
+      const monitorRes = await app.inject({
+        method: 'PATCH',
+        url: '/api/dream/v1/monitor/student-profiles/stuTrial0001/schedule-preferences',
+        headers: authHeaders('accParent001'),
+        payload,
+      });
+      expect(monitorRes.statusCode).toBe(403);
+      expect(monitorRes.json().code).toBe('FORBIDDEN');
+
+      const adminRes = await app.inject({
+        method: 'PATCH',
+        url: '/api/dream/v1/admin/student-profiles/stuProf00001/schedule-preferences',
+        headers: authHeaders('accParent001'),
+        payload,
+      });
+      expect(adminRes.statusCode).toBe(403);
+      expect(adminRes.json().code).toBe('FORBIDDEN');
+      expect(mockProfileService.updateSchedulePrefs).not.toHaveBeenCalled();
+    });
+
+    it('returns 400 VALIDATION_ERROR for malformed schedule preferences and does not call the service', async () => {
+      mockProfileService.updateSchedulePrefs.mockClear();
+
+      const res = await app.inject({
+        method: 'PATCH',
+        url: '/api/dream/v1/parent/student-profiles/stuProf00001/schedule-preferences',
+        headers: authHeaders('accParent001'),
+        payload: { preferredScheduleSlots: [] },
+      });
+
+      expect(res.statusCode).toBe(400);
+      expect(res.json().code).toBe('VALIDATION_ERROR');
+      expect(mockProfileService.updateSchedulePrefs).not.toHaveBeenCalled();
+    });
+
+    it('surfaces 409 STALE_DATA_CONFLICT from the schedule preferences service', async () => {
+      mockProfileService.updateSchedulePrefs.mockRejectedValueOnce(
+        new ApiError('Stale schedule preferences', 409, 'STALE_DATA_CONFLICT')
+      );
+
+      const res = await app.inject({
+        method: 'PATCH',
+        url: '/api/dream/v1/parent/student-profiles/stuProf00001/schedule-preferences',
+        headers: authHeaders('accParent001'),
+        payload: {
+          preferredScheduleSlots: [{ dayOfWeek: 7, period: 'EVENING_18_24' }],
+          schedulePrefVersion: 3,
+        },
+      });
+
+      expect(res.statusCode).toBe(409);
+      expect(res.json().code).toBe('STALE_DATA_CONFLICT');
+    });
+
+    it('DELETE /monitor/student-profiles/:id returns 204 for the owning monitor and writes the audit trail', async () => {
+      const harness = createWiredLifecycleHarness();
+      harness.studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(
+        buildProfileRecord({
+          id: 'stuTrial0001',
+          accountId: null,
+          status: 'UNBOUND',
+          trialOwnerMonitorId: 'monProf00001',
+        })
+      );
+      const wiredApp = await buildLifecycleApp(harness.lifecycle);
+
+      try {
+        const res = await wiredApp.inject({
+          method: 'DELETE',
+          url: '/api/dream/v1/monitor/student-profiles/stuTrial0001',
+          headers: authHeaders('accMonitor01'),
+        });
+
+        expect(res.statusCode).toBe(204);
+        expect(harness.studentProfileMapper.softDelete).toHaveBeenCalledWith(
+          'stuTrial0001',
+          harness.mockClient
+        );
+        expect(harness.statusLogMapper.append).toHaveBeenCalledWith(
+          expect.objectContaining({ triggerSource: 'SOFT_DELETE' }),
+          harness.mockClient
+        );
+        expect(harness.auditLogMapper.append).toHaveBeenCalledWith(
+          expect.objectContaining({ action: 'STUDENT_PROFILE_SOFT_DELETED' }),
+          harness.mockClient
+        );
+      } finally {
+        await wiredApp.close();
+      }
+    });
+
+    it('DELETE /monitor/student-profiles/:id returns 403 for a foreign trial profile with no side effects', async () => {
+      const harness = createWiredLifecycleHarness();
+      harness.studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(
+        buildProfileRecord({
+          id: 'stuTrialForeign',
+          accountId: null,
+          status: 'UNBOUND',
+          trialOwnerMonitorId: 'monProfOther',
+        })
+      );
+      const wiredApp = await buildLifecycleApp(harness.lifecycle);
+
+      try {
+        const res = await wiredApp.inject({
+          method: 'DELETE',
+          url: '/api/dream/v1/monitor/student-profiles/stuTrialForeign',
+          headers: authHeaders('accMonitor01'),
+        });
+
+        expect(res.statusCode).toBe(403);
+        expect(res.json().code).toBe('PROFILE_ACCESS_DENIED');
+        expect(harness.studentProfileMapper.softDelete).not.toHaveBeenCalled();
+        expect(harness.statusLogMapper.append).not.toHaveBeenCalled();
+        expect(harness.auditLogMapper.append).not.toHaveBeenCalled();
+        expect(harness.propagationPort.onStudentArchivedOrDeleted).not.toHaveBeenCalled();
+      } finally {
+        await wiredApp.close();
+      }
+    });
+
+    it('DELETE /admin/student-profiles/:id returns 204 for a non-archived profile and 409 for archived', async () => {
+      const harness = createWiredLifecycleHarness();
+      harness.studentProfileMapper.findByIdForUpdate
+        .mockResolvedValueOnce(
+          buildProfileRecord({ id: 'stuAdminDel', status: 'ACTIVE', accountId: 'accParent001' })
+        )
+        .mockResolvedValueOnce(
+          buildProfileRecord({
+            id: 'stuArchived',
+            status: 'ARCHIVED',
+            accountId: 'accParent001',
+            archiveReasonType: 'OFFICIAL_PAUSED',
+          })
+        );
+      const wiredApp = await buildLifecycleApp(harness.lifecycle);
+
+      try {
+        const okRes = await wiredApp.inject({
+          method: 'DELETE',
+          url: '/api/dream/v1/admin/student-profiles/stuAdminDel',
+          headers: authHeaders('accAdmin0001'),
+        });
+        expect(okRes.statusCode).toBe(204);
+        expect(harness.studentProfileMapper.softDelete).toHaveBeenCalledWith(
+          'stuAdminDel',
+          harness.mockClient
+        );
+
+        const archivedRes = await wiredApp.inject({
+          method: 'DELETE',
+          url: '/api/dream/v1/admin/student-profiles/stuArchived',
+          headers: authHeaders('accAdmin0001'),
+        });
+        expect(archivedRes.statusCode).toBe(409);
+        expect(archivedRes.json().code).toBe('DELETE_BLOCKED_ARCHIVED');
+      } finally {
+        await wiredApp.close();
+      }
+    });
+
+    it('DELETE /monitor/student-profiles/:id returns 409 DELETE_BLOCKED_HAS_HISTORY without side effects', async () => {
+      const harness = createWiredLifecycleHarness();
+      harness.studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(
+        buildProfileRecord({
+          id: 'stuTrialHistory',
+          accountId: null,
+          status: 'UNBOUND',
+          trialOwnerMonitorId: 'monProf00001',
+        })
+      );
+      harness.assetCheckPort.hasAnyHistory.mockResolvedValueOnce(true);
+      const wiredApp = await buildLifecycleApp(harness.lifecycle);
+
+      try {
+        const res = await wiredApp.inject({
+          method: 'DELETE',
+          url: '/api/dream/v1/monitor/student-profiles/stuTrialHistory',
+          headers: authHeaders('accMonitor01'),
+        });
+
+        expect(res.statusCode).toBe(409);
+        expect(res.json().code).toBe('DELETE_BLOCKED_HAS_HISTORY');
+        expect(harness.studentProfileMapper.softDelete).not.toHaveBeenCalled();
+        expect(harness.statusLogMapper.append).not.toHaveBeenCalled();
+        expect(harness.auditLogMapper.append).not.toHaveBeenCalled();
+      } finally {
+        await wiredApp.close();
+      }
+    });
+
+    it('does not mount DELETE for teacher and returns 503 GUARD_NOT_READY when the asset guard is fail-closed', async () => {
+      const teacherRes = await app.inject({
+        method: 'DELETE',
+        url: '/api/dream/v1/teacher/student-profiles/stuProf00001',
+        headers: authHeaders('accTeacher01'),
+      });
+      expect(teacherRes.statusCode).toBe(404);
+
+      const monitorRes = await app.inject({
+        method: 'DELETE',
+        url: '/api/dream/v1/monitor/student-profiles/stuTrial0001',
+        headers: authHeaders('accMonitor01'),
+      });
+      expect(monitorRes.statusCode).toBe(503);
+      expect(monitorRes.json().code).toBe('GUARD_NOT_READY');
     });
   });
 });

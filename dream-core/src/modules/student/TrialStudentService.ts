@@ -26,6 +26,7 @@ import {
   SelfClaimSchema,
   StaffAccountCheckPort,
   StudentActor,
+  StudentMonitorAssociationDto,
   mapRecordToAdminDto,
   mapRecordToMonitorDto,
   mapRecordToParentDto,
@@ -232,6 +233,9 @@ export class TrialStudentService {
     if (!staffCheck.accountId) {
       throw new ApiError('Target parent account not found', 404, 'ACCOUNT_NOT_FOUND');
     }
+    if (staffCheck.accountStatus && staffCheck.accountStatus !== 'ACTIVE') {
+      throw new ApiError('Target account is not active', 400, 'CLAIM_TARGET_ACCOUNT_INACTIVE');
+    }
 
     const targetAccountId = staffCheck.accountId;
 
@@ -244,8 +248,7 @@ export class TrialStudentService {
       }
       if (
         actor.role === 'monitor' &&
-        actor.monitorProfileId &&
-        profile.trialOwnerMonitorId !== actor.monitorProfileId
+        (!actor.monitorProfileId || profile.trialOwnerMonitorId !== actor.monitorProfileId)
       ) {
         throw new ApiError('Access denied to trial student profile', 403, 'PROFILE_ACCESS_DENIED');
       }
@@ -526,8 +529,30 @@ export class TrialStudentService {
       archived: [],
     };
 
+    if (entries.length === 0) {
+      return segments;
+    }
+
+    // One batch association query across all four segments so the frontend admin merge never
+    // overwrites trial students' associations with an empty array (no N+1).
+    const associationRows = await this.studentProfileMapper.listMonitorAssociationsByStudentIds(
+      entries.map(({ record }) => record.id)
+    );
+    const associationsByStudent = new Map<string, StudentMonitorAssociationDto[]>();
+    for (const association of associationRows) {
+      const list = associationsByStudent.get(association.studentProfileId) ?? [];
+      list.push({
+        monitorProfileId: association.monitorProfileId,
+        displayName: association.displayName,
+        relation: association.relation,
+      });
+      associationsByStudent.set(association.studentProfileId, list);
+    }
+
     for (const { segment, record } of entries) {
-      segments[segment].push(mapRecordToAdminDto(record));
+      segments[segment].push(
+        mapRecordToAdminDto(record, associationsByStudent.get(record.id) ?? [])
+      );
     }
 
     return segments;
