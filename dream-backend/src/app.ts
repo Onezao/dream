@@ -79,6 +79,7 @@ import {
   StudentProfileMapper,
   StudentProfileService,
   SubstitutionService,
+  SubstitutionTicketMapper,
   SystemConfigService,
   type TaskDelaySchedulerPort,
   TeacherDashboardPort,
@@ -218,6 +219,7 @@ export interface BuildAppOptions {
   operationRecordMapper?: OperationRecordMapper;
   attendanceAnomalyMapper?: AttendanceAnomalyMapper;
   substitutionService?: SubstitutionService;
+  substitutionTicketMapper?: SubstitutionTicketMapper;
   scheduleHoldService?: ScheduleHoldService;
   anomalyRefundService?: AnomalyRefundService;
   transferCollectionService?: TransferCollectionService;
@@ -476,8 +478,15 @@ export async function buildApp(options?: BuildAppOptions) {
       classLifecycleGuardPort,
       classMapper: options?.classMapper,
       courseOrderMapper: options?.courseOrderMapper,
+      timeslotMapper: options?.timeslotMapper,
+      substitutionTicketMapper: options?.substitutionTicketMapper,
+      monitorProfileMapper: options?.monitorProfileMapper,
+      teacherProfileMapper: options?.teacherProfileMapper,
+      studentProfileMapper: options?.studentProfileMapper,
       scheduleHoldPort: scheduleHoldService,
       creditDeductionService,
+      adminAccountPort,
+      m4NotificationPort: notificationCenterService,
     });
   const taskRelayEndpoint = config.TASK_RELAY_ENDPOINT?.trim();
   const taskRelayToken = config.TASK_RELAY_TOKEN?.trim();

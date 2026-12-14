@@ -81,6 +81,33 @@ export class CoursewareLevelMapper extends BaseMapper<CoursewareLevelRow> {
   }
 
   /**
+   * Batch-loads non-deleted courseware levels by ID.
+   */
+  async findByIds(
+    ids: string[],
+    client?: PoolClient
+  ): Promise<Map<string, CoursewareLevelRecord>> {
+    const result = new Map<string, CoursewareLevelRecord>();
+    if (ids.length === 0) {
+      return result;
+    }
+
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE id = ANY($1::text[])
+        AND deleted_at IS NULL;
+    `;
+
+    const rows = await this.executeQuery<CoursewareLevelRow>(sql, [ids], client);
+    for (const row of rows) {
+      const record = mapRowToCoursewareLevelRecord(row);
+      result.set(record.id, record);
+    }
+    return result;
+  }
+
+  /**
    * Lists non-deleted levels for a courseware ordered by sort_order ASC, id ASC.
    */
   async listByCoursewareId(

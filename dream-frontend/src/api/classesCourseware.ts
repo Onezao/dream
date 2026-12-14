@@ -21,6 +21,15 @@ export type DissolveReason =
   | 'OTHER_OBJECTIVE_REASON';
 export type DissolveDisposition = 'TRANSFER_NEW_CLASS' | 'REFUND_CLOSE';
 
+export interface GroupClassCoursewareSummaryDto {
+  coursewareId: string;
+  nameZh: string;
+  nameEn: string;
+  currentLevelId: string | null;
+  levelNameEn: string | null;
+  processNoteExcerpt: string;
+}
+
 export interface GroupClassDto {
   id: string;
   name: string;
@@ -41,6 +50,11 @@ export interface GroupClassDto {
   createdBy: string;
   createdAt: string;
   updatedAt: string;
+  activeStudentCount?: number;
+  unscheduledCount?: number;
+  scheduledCount?: number;
+  remainingLessonCount?: number;
+  activeCoursewares?: GroupClassCoursewareSummaryDto[];
 }
 
 export interface ClassStudentDto {
@@ -52,6 +66,14 @@ export interface ClassStudentDto {
   boundAt: string;
   removedAt: string | null;
   removedBy: string | null;
+  studentNickname?: string | null;
+  studentAge?: number | null;
+}
+
+export interface ClassStudentCandidateDto {
+  id: string;
+  nickname: string;
+  age: number;
 }
 
 export interface CoursewareDto {
@@ -105,6 +127,10 @@ export interface CreateGroupClassPayload {
   teacherProfileId?: string | null;
   maxStudents?: number;
   feePointsPerLesson: number;
+  carryOverLearningProgress?: {
+    sourceClassId: string;
+    progressIds?: string[];
+  };
 }
 
 export interface UpdateGroupClassPayload {
@@ -242,6 +268,15 @@ export async function listClassStudents(
     `/api/dream/v1/classes/${encodeURIComponent(classId)}/students${qs}`
   );
   return res.data ?? [];
+}
+
+export async function searchClassStudentCandidates(
+  q: string
+): Promise<{ items: ClassStudentCandidateDto[] }> {
+  const res = await request<ApiResponse<{ items: ClassStudentCandidateDto[] }>>(
+    `/api/dream/v1/classes/student-candidates?q=${encodeURIComponent(q)}`
+  );
+  return res.data!;
 }
 
 export async function bindClassStudent(

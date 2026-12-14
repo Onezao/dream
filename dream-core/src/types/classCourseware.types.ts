@@ -74,6 +74,23 @@ export interface GroupClassRecord {
   deletedAt: Date | null;
 }
 
+export interface GroupClassCoursewareSummary {
+  coursewareId: string;
+  nameZh: string;
+  nameEn: string;
+  currentLevelId: string | null;
+  levelNameEn: string | null;
+  processNoteExcerpt: string;
+}
+
+export interface GroupClassListItemRecord extends GroupClassRecord {
+  activeStudentCount: number;
+  unscheduledCount: number;
+  scheduledCount: number;
+  remainingLessonCount: number;
+  activeCoursewares: GroupClassCoursewareSummary[];
+}
+
 export interface CreateGroupClassDbInput {
   id?: string;
   name: string;
@@ -175,6 +192,11 @@ export interface ClassStudentRecord {
   unboundAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
+}
+
+export interface ClassStudentMemberRecord extends ClassStudentRecord {
+  studentNickname: string | null;
+  studentAge: number | null;
 }
 
 export interface BindClassStudentDbInput {

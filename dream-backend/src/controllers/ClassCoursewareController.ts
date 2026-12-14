@@ -231,6 +231,15 @@ export class ClassCoursewareController {
     return reply.status(200).send({ data });
   };
 
+  searchClassStudentCandidates = async (
+    request: FastifyRequest,
+    reply: FastifyReply
+  ): Promise<void> => {
+    const query = request.query as { q: string };
+    const data = await this.classStudentService.searchBindableStudents(query.q);
+    return reply.status(200).send({ data });
+  };
+
   listClassStudents = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
     const { id } = request.params as { id: string };
     await this.assertClassAccess(request, id);

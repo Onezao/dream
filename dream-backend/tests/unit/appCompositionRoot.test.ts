@@ -19,7 +19,9 @@ import {
   EntityStateLogMapper,
   IdentityContextService,
   MonitorProfileMapper,
+  NotificationCenterService,
   RoleResolutionSnapshot,
+  SubstitutionTicketMapper,
   TeacherScheduleQueryPort,
   TimeslotMapper,
 } from '@topeetop/dream-core';
@@ -180,6 +182,11 @@ describe('Composition Root Wiring & Order/Workflow Adapters', () => {
     jest
       .spyOn(TimeslotMapper.prototype, 'countStartedUnsettledByClass')
       .mockResolvedValueOnce(0);
+    jest.spyOn(TimeslotMapper.prototype, 'listScheduledByClass').mockResolvedValueOnce([]);
+    jest
+      .spyOn(SubstitutionTicketMapper.prototype, 'listActiveByClassForUpdate')
+      .mockResolvedValueOnce([]);
+    jest.spyOn(NotificationCenterService.prototype, 'isReady').mockReturnValue(false);
     jest.spyOn(EntityStateLogMapper.prototype, 'append').mockResolvedValueOnce({} as never);
 
     const app = await buildApp({

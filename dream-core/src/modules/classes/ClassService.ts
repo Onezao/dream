@@ -9,12 +9,17 @@ import {
 import { AuditLogMapper } from '../../db/AuditLogMapper.js';
 import { ClassMapper } from '../../db/ClassMapper.js';
 import { ClassStudentMapper } from '../../db/ClassStudentMapper.js';
+import { CoursewareMapper } from '../../db/CoursewareMapper.js';
 import { CoursewareLevelMapper } from '../../db/CoursewareLevelMapper.js';
 import { LearningProgressMapper } from '../../db/LearningProgressMapper.js';
 import { MonitorProfileMapper } from '../../db/MonitorProfileMapper.js';
 import { TeacherProfileMapper } from '../../db/TeacherProfileMapper.js';
+import { TimeslotMapper } from '../../db/TimeslotMapper.js';
 import type {
+  CoursewareLevelRecord,
+  GroupClassCoursewareSummary,
   GroupClassListFilter,
+  GroupClassListItemRecord,
   GroupClassRecord,
 } from '../../types/classCourseware.types.js';
 import { AuditHelper } from '../shared/AuditHelper.js';
@@ -33,10 +38,22 @@ export interface ClassServiceDeps {
   classStudentMapper?: ClassStudentMapper;
   learningProgressMapper?: LearningProgressMapper;
   coursewareLevelMapper?: CoursewareLevelMapper;
+  coursewareMapper?: CoursewareMapper;
+  timeslotMapper?: TimeslotMapper;
   monitorProfileMapper?: MonitorProfileMapper;
   teacherProfileMapper?: TeacherProfileMapper;
   auditLogMapper?: AuditLogMapper;
   classLifecycleGuardPort?: ClassLifecycleGuardPort;
+}
+
+const PROCESS_NOTE_EXCERPT_MAX_LENGTH = 60;
+
+function buildProcessNoteExcerpt(processNote: string): string {
+  const collapsed = processNote.replace(/\s+/g, ' ').trim();
+  if (collapsed.length <= PROCESS_NOTE_EXCERPT_MAX_LENGTH) {
+    return collapsed;
+  }
+  return `${collapsed.slice(0, PROCESS_NOTE_EXCERPT_MAX_LENGTH - 1)}…`;
 }
 
 /**
@@ -49,6 +66,8 @@ export class ClassService {
   private readonly classStudentMapper: ClassStudentMapper;
   private readonly learningProgressMapper: LearningProgressMapper;
   private readonly coursewareLevelMapper: CoursewareLevelMapper;
+  private readonly coursewareMapper: CoursewareMapper;
+  private readonly timeslotMapper: TimeslotMapper;
   private readonly monitorProfileMapper: MonitorProfileMapper;
   private readonly teacherProfileMapper: TeacherProfileMapper;
   private readonly auditLogMapper: AuditLogMapper;
@@ -62,6 +81,8 @@ export class ClassService {
       deps.learningProgressMapper ?? new LearningProgressMapper(deps.db);
     this.coursewareLevelMapper =
       deps.coursewareLevelMapper ?? new CoursewareLevelMapper(deps.db);
+    this.coursewareMapper = deps.coursewareMapper ?? new CoursewareMapper(deps.db);
+    this.timeslotMapper = deps.timeslotMapper ?? new TimeslotMapper(deps.db);
     this.monitorProfileMapper =
       deps.monitorProfileMapper ?? new MonitorProfileMapper(deps.db);
     this.teacherProfileMapper =
@@ -149,6 +170,25 @@ export class ClassService {
       await this.assertMonitorActive(data.monitorProfileId, client);
       await this.assertTeacherAssignable(data.teacherProfileId, client);
 
+      if (data.carryOverLearningProgress) {
+        const { sourceClassId } = data.carryOverLearningProgress;
+        const sourceClass = await this.classMapper.findById(sourceClassId, client);
+        if (!sourceClass) {
+          throw new ApiError('Source class not found', 404, 'CLASS_NOT_FOUND');
+        }
+        if (
+          sourceClass.status !== 'DISSOLVED_EARLY' ||
+          sourceClass.monitorProfileId !== data.monitorProfileId
+        ) {
+          throw new ApiError(
+            'Carry-over source class must be a dissolved class owned by this monitor',
+            409,
+            'CLASS_CARRYOVER_SOURCE_INVALID',
+            { sourceClassId }
+          );
+        }
+      }
+
       const created = await this.classMapper.create(
         {
           name: data.name,
@@ -165,10 +205,6 @@ export class ClassService {
       let carriedCount = 0;
       if (data.carryOverLearningProgress) {
         const { sourceClassId, progressIds } = data.carryOverLearningProgress;
-        const sourceClass = await this.classMapper.findById(sourceClassId, client);
-        if (!sourceClass) {
-          throw new ApiError('Source class not found', 404, 'CLASS_NOT_FOUND');
-        }
 
         const sourceBindings = await this.learningProgressMapper.listActiveByTarget(
           'CLASS',
@@ -201,14 +237,14 @@ export class ClassService {
               targetId: created.id,
               coursewareId: binding.coursewareId,
               currentLevelId: binding.currentLevelId,
-              processNote: binding.processNote,
               sortOrder: binding.sortOrder,
-              lastUpdatedByAccountId: binding.lastUpdatedByAccountId,
-              lastUpdatedByRole: binding.lastUpdatedByRole,
-              lastUpdatedAt: binding.lastUpdatedAt,
-              lastTeacherUpdatedAt: binding.lastTeacherUpdatedAt,
-              primaryTeacherProfileId: binding.primaryTeacherProfileId,
-              teacherUpdateStats: binding.teacherUpdateStats,
+              processNote: '',
+              lastUpdatedByAccountId: null,
+              lastUpdatedByRole: null,
+              lastUpdatedAt: null,
+              lastTeacherUpdatedAt: null,
+              primaryTeacherProfileId: null,
+              teacherUpdateStats: {},
             },
             client
           );
@@ -379,10 +415,84 @@ export class ClassService {
   }
 
   /**
-   * Lists group classes matching optional filter criteria.
+   * Lists group classes matching optional filter criteria, enriched with active student
+   * counts, remaining lesson counts, and active courseware summaries.
    */
-  async listClasses(filter: GroupClassListFilter = {}): Promise<GroupClassRecord[]> {
-    return this.classMapper.listByFilter(filter);
+  async listClasses(
+    filter: GroupClassListFilter = {}
+  ): Promise<GroupClassListItemRecord[]> {
+    const records = await this.classMapper.listByFilter(filter);
+    if (records.length === 0) {
+      return [];
+    }
+
+    const classIds = records.map((record) => record.id);
+    const [activeStudentCounts, progressRows, lessonSummaries, coursewares] =
+      await Promise.all([
+        this.classStudentMapper.countActiveByClassIds(classIds),
+        this.learningProgressMapper.listActiveByTargets('CLASS', classIds),
+        this.timeslotMapper.countLessonSummaryByClasses(classIds),
+        this.coursewareMapper.listAll(null),
+      ]);
+
+    const coursewareNames = new Map<string, { nameZh: string; nameEn: string }>();
+    for (const courseware of coursewares) {
+      coursewareNames.set(courseware.id, {
+        nameZh: courseware.nameZh,
+        nameEn: courseware.nameEn,
+      });
+    }
+
+    const uniqueLevelIds = Array.from(
+      new Set(
+        progressRows
+          .map((progress) => progress.currentLevelId)
+          .filter((levelId): levelId is string => Boolean(levelId))
+      )
+    );
+    const levels: Map<string, CoursewareLevelRecord> =
+      uniqueLevelIds.length > 0
+        ? await this.coursewareLevelMapper.findByIds(uniqueLevelIds)
+        : new Map<string, CoursewareLevelRecord>();
+
+    const progressByClass = new Map<string, typeof progressRows>();
+    for (const progress of progressRows) {
+      const list = progressByClass.get(progress.targetId) ?? [];
+      list.push(progress);
+      progressByClass.set(progress.targetId, list);
+    }
+
+    return records.map((record) => {
+      const lessonSummary = lessonSummaries.get(record.id);
+      const unscheduledCount = lessonSummary?.unscheduledCount ?? 0;
+      const scheduledCount = lessonSummary?.scheduledCount ?? 0;
+
+      const activeCoursewares: GroupClassCoursewareSummary[] = (
+        progressByClass.get(record.id) ?? []
+      ).map((progress) => {
+        const courseware = coursewareNames.get(progress.coursewareId);
+        const level = progress.currentLevelId
+          ? levels.get(progress.currentLevelId)
+          : undefined;
+        return {
+          coursewareId: progress.coursewareId,
+          nameZh: courseware?.nameZh ?? '',
+          nameEn: courseware?.nameEn ?? '',
+          currentLevelId: progress.currentLevelId ?? null,
+          levelNameEn: level?.nameEn ?? null,
+          processNoteExcerpt: buildProcessNoteExcerpt(progress.processNote),
+        };
+      });
+
+      return {
+        ...record,
+        activeStudentCount: activeStudentCounts.get(record.id) ?? 0,
+        unscheduledCount,
+        scheduledCount,
+        remainingLessonCount: unscheduledCount + scheduledCount,
+        activeCoursewares,
+      };
+    });
   }
 
   /**

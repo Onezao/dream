@@ -136,6 +136,50 @@ describe('M3B Mappers (DI White-Box)', () => {
     expect(client.query.mock.calls[1][1]).toContain('SUBSTITUTE_ABSENT');
   });
 
+  it('SubstitutionTicketMapper.listActiveByClassForUpdate locks active tickets joined through class timeslots', async () => {
+    const now = new Date('2026-12-01T10:00:00.000Z');
+    const client = createMockClient([
+      {
+        id: 'sub_002',
+        timeslot_id: 'ts_group_1',
+        leave_request_id: null,
+        slot_kind: 'GROUP',
+        original_teacher_id: 'tch_1',
+        substitute_teacher_id: 'tch_sub',
+        status: 'ASSIGNED',
+        attribution: 'ADMIN_ADJUST',
+        cancel_code: null,
+        is_under_3h: false,
+        is_cross_group_rescue: false,
+        is_cross_high_tier: false,
+        cancel_reason: null,
+        handled_by: 'mon_1',
+        handled_by_name: 'Monitor A',
+        created_at: now,
+        updated_at: now,
+      },
+    ]);
+    const mapper = new SubstitutionTicketMapper();
+
+    const tickets = await mapper.listActiveByClassForUpdate('cls_group_1', client);
+
+    expect(tickets).toHaveLength(1);
+    expect(tickets[0]).toMatchObject({
+      id: 'sub_002',
+      timeslotId: 'ts_group_1',
+      status: 'ASSIGNED',
+      substituteTeacherId: 'tch_sub',
+    });
+    const [sql, params] = client.query.mock.calls[0] as [string, unknown[]];
+    expect(sql).toContain('FROM dream.substitution_tickets st');
+    expect(sql).toContain('JOIN dream.timeslots t ON t.id = st.timeslot_id');
+    expect(sql).toContain('t.class_id = $1');
+    expect(sql).toContain("st.status IN ('PENDING_ASSIGN', 'ASSIGNED')");
+    expect(sql).toContain('ORDER BY st.created_at ASC, st.id ASC');
+    expect(sql).toContain('FOR UPDATE OF st');
+    expect(params).toEqual(['cls_group_1']);
+  });
+
   it('AttendanceAnomalyMapper enforces STUDENT domain is_irregular_counted = false and supports salary query', async () => {
     const now = new Date('2026-12-01T10:00:00.000Z');
     const client = createMockClient([

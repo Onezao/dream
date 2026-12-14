@@ -9,16 +9,24 @@ import {
 import { AuditLogMapper } from '../../db/AuditLogMapper.js';
 import { ClassMapper } from '../../db/ClassMapper.js';
 import { ClassStudentMapper } from '../../db/ClassStudentMapper.js';
+import { StudentProfileMapper } from '../../db/StudentProfileMapper.js';
 import type {
+  ClassStudentMemberRecord,
   ClassStudentRecord,
   ClassStudentStatus,
 } from '../../types/classCourseware.types.js';
-import { BindClassStudentInput, BindClassStudentSchema } from './classes.types.js';
+import {
+  BindClassStudentInput,
+  BindClassStudentSchema,
+  ClassStudentCandidateDto,
+  SearchClassStudentCandidatesQuerySchema,
+} from './classes.types.js';
 
 export interface ClassStudentServiceDeps {
   db?: DatabaseService;
   classMapper?: ClassMapper;
   classStudentMapper?: ClassStudentMapper;
+  studentProfileMapper?: StudentProfileMapper;
   auditLogMapper?: AuditLogMapper;
 }
 
@@ -29,12 +37,14 @@ export class ClassStudentService {
   private readonly db?: DatabaseService;
   private readonly classMapper: ClassMapper;
   private readonly classStudentMapper: ClassStudentMapper;
+  private readonly studentProfileMapper: StudentProfileMapper;
   private readonly auditLogMapper: AuditLogMapper;
 
   constructor(deps: ClassStudentServiceDeps = {}) {
     this.db = deps.db;
     this.classMapper = deps.classMapper ?? new ClassMapper(deps.db);
     this.classStudentMapper = deps.classStudentMapper ?? new ClassStudentMapper(deps.db);
+    this.studentProfileMapper = deps.studentProfileMapper ?? new StudentProfileMapper(deps.db);
     this.auditLogMapper = deps.auditLogMapper ?? new AuditLogMapper(deps.db);
   }
 
@@ -70,6 +80,19 @@ export class ClassStudentService {
 
       if (groupClass.status !== 'ACTIVE') {
         throw new ApiError('Class is not active', 409, 'CLASS_NOT_ACTIVE');
+      }
+
+      const student = await this.studentProfileMapper.findById(studentProfileId, client);
+      if (!student) {
+        throw new ApiError('Student profile not found', 404, 'STUDENT_NOT_FOUND');
+      }
+      if (student.status !== 'ACTIVE') {
+        throw new ApiError(
+          'Only ACTIVE formal students can be bound to a class',
+          400,
+          'CLASS_BIND_UNBOUND_STUDENT_FORBIDDEN',
+          { studentProfileId, status: student.status }
+        );
       }
 
       const activeMembers = await this.classStudentMapper.listByClassId(
@@ -168,12 +191,52 @@ export class ClassStudentService {
   }
 
   /**
-   * Lists student memberships for a class, optionally filtered by status.
+   * Lists student memberships for a class, optionally filtered by status,
+   * enriched with canonical nickname and age from a single batch profile lookup.
    */
   async listMembers(
     classId: string,
     statuses?: ClassStudentStatus[]
-  ): Promise<ClassStudentRecord[]> {
-    return this.classStudentMapper.listByClassId(classId, statuses);
+  ): Promise<ClassStudentMemberRecord[]> {
+    const members = await this.classStudentMapper.listByClassId(classId, statuses);
+    if (members.length === 0) {
+      return [];
+    }
+
+    const uniqueStudentIds = Array.from(
+      new Set(members.map((member) => member.studentProfileId))
+    );
+    const profiles = await this.studentProfileMapper.findByIds(uniqueStudentIds);
+
+    return members.map((member) => {
+      const profile = profiles.get(member.studentProfileId);
+      return {
+        ...member,
+        studentNickname: profile ? profile.nickname : null,
+        studentAge: profile ? profile.age : null,
+      };
+    });
+  }
+
+  /**
+   * Searches platform-wide ACTIVE student binding candidates by canonical nickname prefix.
+   */
+  async searchBindableStudents(
+    rawQuery: string
+  ): Promise<{ items: ClassStudentCandidateDto[] }> {
+    const parsed = SearchClassStudentCandidatesQuerySchema.safeParse({ q: rawQuery });
+    if (!parsed.success) {
+      throw new ApiError(
+        parsed.error.issues[0]?.message || 'Validation failed',
+        400,
+        'VALIDATION_FAILED'
+      );
+    }
+
+    const items = await this.studentProfileMapper.searchClassBindingCandidatesByNickname(
+      parsed.data.q,
+      10
+    );
+    return { items };
   }
 }

@@ -131,6 +131,36 @@ export class LearningProgressMapper extends BaseMapper<LearningProgressRow> {
   }
 
   /**
+   * Batch-lists ACTIVE learning progress bindings for multiple targets of the same type,
+   * ordered by target_id ASC, sort_order ASC, bound_at ASC, id ASC.
+   */
+  async listActiveByTargets(
+    targetType: LearningProgressTargetType,
+    targetIds: string[],
+    client?: PoolClient
+  ): Promise<LearningProgressRecord[]> {
+    if (targetIds.length === 0) {
+      return [];
+    }
+
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE target_type = $1
+        AND target_id = ANY($2::text[])
+        AND status = 'ACTIVE'
+      ORDER BY target_id ASC, sort_order ASC, bound_at ASC, id ASC;
+    `;
+
+    const rows = await this.executeQuery<LearningProgressRow>(
+      sql,
+      [targetType, targetIds],
+      client
+    );
+    return rows.map(mapRowToLearningProgressRecord);
+  }
+
+  /**
    * Finds a learning progress record by ID.
    */
   async findById(id: string, client?: PoolClient): Promise<LearningProgressRecord | null> {

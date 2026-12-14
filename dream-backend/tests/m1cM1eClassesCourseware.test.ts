@@ -16,7 +16,7 @@ import {
   LearningProgressService,
   RoleResolutionSnapshot,
 } from '@topeetop/dream-core';
-import type { GroupClassRecord } from '@topeetop/dream-core';
+import type { GroupClassListItemRecord, GroupClassRecord } from '@topeetop/dream-core';
 import { buildApp } from '../src/app.js';
 import { resetConfigCache } from '../src/config/env.config.js';
 import { resetIdentityContextService } from '../src/middlewares/auth.middleware.js';
@@ -45,6 +45,20 @@ function makeClassRecord(
     createdAt: new Date('2026-12-01T00:00:00Z'),
     updatedAt: new Date('2026-12-01T00:00:00Z'),
     deletedAt: null,
+    ...overrides,
+  };
+}
+
+function makeClassListItem(
+  overrides: Partial<GroupClassListItemRecord> = {}
+): GroupClassListItemRecord {
+  return {
+    ...makeClassRecord(),
+    activeStudentCount: 0,
+    unscheduledCount: 0,
+    scheduledCount: 0,
+    remainingLessonCount: 0,
+    activeCoursewares: [],
     ...overrides,
   };
 }
@@ -162,6 +176,7 @@ describe('M1C/M1E Group Classes, Courseware & Learning Progress Routes', () => {
       listMembers: jest.fn(async () => []),
       bindStudent: jest.fn(),
       removeStudent: jest.fn(),
+      searchBindableStudents: jest.fn(async () => ({ items: [] })),
     } as unknown as jest.Mocked<ClassStudentService>;
 
     mockCoursewareService = {
@@ -638,6 +653,54 @@ describe('M1C/M1E Group Classes, Courseware & Learning Progress Routes', () => {
       );
     });
 
+    it('passes enriched class list fields through GET /classes', async () => {
+      mockClassService.listClasses.mockResolvedValueOnce([
+        makeClassListItem({
+          activeStudentCount: 2,
+          unscheduledCount: 3,
+          scheduledCount: 1,
+          remainingLessonCount: 4,
+          activeCoursewares: [
+            {
+              coursewareId: 'cw0000000001',
+              nameZh: 'Oxford Phonics',
+              nameEn: 'Oxford Phonics World',
+              currentLevelId: 'cwl000000001',
+              levelNameEn: 'Level 1',
+              processNoteExcerpt: 'Unit 1',
+            },
+          ],
+        }),
+      ]);
+
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/classes',
+        headers: monitorAHeaders,
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.json().data).toEqual([
+        expect.objectContaining({
+          id: 'cls000000001',
+          activeStudentCount: 2,
+          unscheduledCount: 3,
+          scheduledCount: 1,
+          remainingLessonCount: 4,
+          activeCoursewares: [
+            {
+              coursewareId: 'cw0000000001',
+              nameZh: 'Oxford Phonics',
+              nameEn: 'Oxford Phonics World',
+              currentLevelId: 'cwl000000001',
+              levelNameEn: 'Level 1',
+              processNoteExcerpt: 'Unit 1',
+            },
+          ],
+        }),
+      ]);
+    });
+
     it('lets an admin GET /classes filter by an arbitrary monitor id', async () => {
       const res = await app.inject({
         method: 'GET',
@@ -832,6 +895,54 @@ describe('M1C/M1E Group Classes, Courseware & Learning Progress Routes', () => {
       expect(res.statusCode).toBe(403);
       expect(res.json()).toMatchObject({ code: 'FORBIDDEN' });
       expect(mockClassService.listClasses).not.toHaveBeenCalled();
+    });
+
+    it('lets monitor and admin search class student candidates with 200 items', async () => {
+      const items = [{ id: 'stu000000001', nickname: 'AliceZ12', age: 9 }];
+      mockClassStudentService.searchBindableStudents
+        .mockResolvedValueOnce({ items })
+        .mockResolvedValueOnce({ items });
+
+      const monitorRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/classes/student-candidates?q=Ali',
+        headers: monitorAHeaders,
+      });
+      expect(monitorRes.statusCode).toBe(200);
+      expect(monitorRes.json()).toEqual({ data: { items } });
+
+      const adminRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/classes/student-candidates?q=Ali',
+        headers: adminHeaders,
+      });
+      expect(adminRes.statusCode).toBe(200);
+      expect(adminRes.json()).toEqual({ data: { items } });
+      expect(mockClassStudentService.searchBindableStudents).toHaveBeenCalledWith('Ali');
+      expect(mockClassStudentService.searchBindableStudents).toHaveBeenCalledTimes(2);
+    });
+
+    it('rejects parent access with 403 and invalid candidate query with 400', async () => {
+      const parentRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/classes/student-candidates?q=Ali',
+        headers: {
+          authorization: 'Bearer mock-parent-token',
+          'x-account-id': 'accParent001',
+          'x-roles': 'parent',
+        },
+      });
+      expect(parentRes.statusCode).toBe(403);
+      expect(parentRes.json()).toMatchObject({ code: 'FORBIDDEN' });
+      expect(mockClassStudentService.searchBindableStudents).not.toHaveBeenCalled();
+
+      const invalidRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/classes/student-candidates?q=ab',
+        headers: monitorAHeaders,
+      });
+      expect(invalidRes.statusCode).toBe(400);
+      expect(mockClassStudentService.searchBindableStudents).not.toHaveBeenCalled();
     });
   });
 });

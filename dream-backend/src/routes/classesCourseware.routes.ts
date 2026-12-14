@@ -18,6 +18,7 @@ import {
   LearningProgressAuthPort,
   LearningProgressService,
   SaveLearningProgressConfigSchema,
+  SearchClassStudentCandidatesQuerySchema,
   SystemConfigService,
   ToggleCoursewareStatusSchema,
   UpdateCoursewareLevelSchema,
@@ -154,6 +155,15 @@ export const classesCoursewareRoutes: FastifyPluginAsync<ClassesCoursewareRouteO
       schema: { params: IdParamsSchema, body: DissolveGroupClassSchema },
     },
     controller.dissolveClass
+  );
+
+  server.get(
+    '/classes/student-candidates',
+    {
+      preHandler: [requireRole(['monitor', 'admin'])],
+      schema: { querystring: SearchClassStudentCandidatesQuerySchema },
+    },
+    controller.searchClassStudentCandidates
   );
 
   server.get(

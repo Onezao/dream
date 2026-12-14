@@ -30,6 +30,38 @@ function createMockDb(rows: unknown[] = []) {
 }
 
 describe('M3A & M3D Mappers (DI White-Box)', () => {
+  it('TimeslotMapper.countLessonSummaryByClasses aggregates FILTER counts and short-circuits empty input', async () => {
+    const mockDb = createMockDb([
+      { class_id: 'cls000000001', unscheduled_count: 3, scheduled_count: '2' },
+    ]);
+    const mapper = new TimeslotMapper(mockDb);
+
+    const summary = await mapper.countLessonSummaryByClasses([
+      'cls000000001',
+      'cls000000002',
+    ]);
+    expect(summary.get('cls000000001')).toEqual({
+      unscheduledCount: 3,
+      scheduledCount: 2,
+    });
+    expect(summary.has('cls000000002')).toBe(false);
+
+    const [sql, params] = mockDb.executeQuery.mock.calls[0];
+    expect(sql).toContain('FROM dream.timeslots');
+    expect(sql).toContain('class_id = ANY($1::text[])');
+    expect(sql).toContain("slot_kind = 'GROUP'");
+    expect(sql).toContain("status IN ('UNSCHEDULED', 'SCHEDULED')");
+    expect(sql).toContain("COUNT(*) FILTER (WHERE status = 'UNSCHEDULED')::int");
+    expect(sql).toContain("COUNT(*) FILTER (WHERE status = 'SCHEDULED')::int");
+    expect(sql).toContain('GROUP BY class_id');
+    expect(params).toEqual([['cls000000001', 'cls000000002']]);
+
+    mockDb.executeQuery.mockClear();
+    const empty = await mapper.countLessonSummaryByClasses([]);
+    expect(empty.size).toBe(0);
+    expect(mockDb.executeQuery).not.toHaveBeenCalled();
+  });
+
   it('TimeslotMapper queries dream.timeslots for teacher week, student 1v1, and group lessons', async () => {
     const mockDb = createMockDb([]);
     const mapper = new TimeslotMapper(mockDb);
@@ -48,6 +80,57 @@ describe('M3A & M3D Mappers (DI White-Box)', () => {
 
     const emptyGroup = await mapper.findGroupLessonsByClassIdsInRange([], '2026-12-01', '2026-12-07');
     expect(emptyGroup).toEqual([]);
+  });
+
+  it('TimeslotMapper.listScheduledByClass selects SCHEDULED group lessons ordered by start then id', async () => {
+    const now = new Date('2026-12-01T00:00:00.000Z');
+    const lessonStartAt = new Date('2026-12-20T01:00:00.000Z');
+    const mockDb = createMockDb([
+      {
+        id: 'ts_group_1',
+        slot_kind: 'GROUP',
+        status: 'SCHEDULED',
+        order_id: 'ord_1',
+        student_profile_id: null,
+        class_id: 'cls_group_1',
+        holder_account_id: 'acc_1',
+        price_tier_points: 100,
+        extra_prep_fee_points: 0,
+        total_points: 100,
+        schedule_kind: 'FIXED',
+        cancelled_reason: null,
+        lesson_date: '2026-12-20',
+        slot_start_at: '09:00:00',
+        slot_end_at: '10:00:00',
+        lesson_start_at: lessonStartAt,
+        lesson_end_at: new Date('2026-12-20T02:00:00.000Z'),
+        original_teacher_id: 'tch_1',
+        current_teacher_id: 'tch_1',
+        actual_student_profile_id: null,
+        leave_state: 'NONE',
+        schedule_batch_id: null,
+        completed_at: null,
+        transfer_note: null,
+        handover_transfer_order_id: null,
+        created_at: now,
+        updated_at: now,
+      },
+    ]);
+    const mapper = new TimeslotMapper(mockDb);
+
+    const result = await mapper.listScheduledByClass('cls_group_1');
+
+    expect(result).toHaveLength(1);
+    expect(result[0].id).toBe('ts_group_1');
+    expect(result[0].lessonStartAt).toEqual(lessonStartAt);
+    expect(result[0].lessonStartAt).toBeInstanceOf(Date);
+    const [sql, params] = mockDb.executeQuery.mock.calls[0] as [string, unknown[]];
+    expect(sql).toContain('FROM dream.timeslots');
+    expect(sql).toContain('WHERE class_id = $1');
+    expect(sql).toContain("slot_kind = 'GROUP'");
+    expect(sql).toContain("status = 'SCHEDULED'");
+    expect(sql).toContain('ORDER BY lesson_start_at ASC NULLS LAST, id ASC');
+    expect(params).toEqual(['cls_group_1']);
   });
 
   it('TimeslotMapper.listFutureScheduledByStudent joins teachers/monitors and maps blocking slots', async () => {

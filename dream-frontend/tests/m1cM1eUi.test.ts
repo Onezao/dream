@@ -12,6 +12,13 @@ import * as authApi from '../src/api/auth';
 import * as fileApi from '../src/api/file';
 import * as avatarCrop from '../src/utils/avatarCrop';
 import * as classesCoursewareApi from '../src/api/classesCourseware';
+import {
+  buildTeacherFilterOptions,
+  compareGroupClasses,
+  formatClassCoursewareSummary,
+  isTeacherInService,
+  type ClassBoardSortable,
+} from '../src/utils/classBoard';
 
 jest.mock('../src/api/auth', () => {
   const actual = jest.requireActual('../src/api/auth');
@@ -394,6 +401,345 @@ describe('M1C/M1E Classes, Courseware & Learning Progress Frontend UI', () => {
     });
   });
 
+  describe('M1C Class Board helpers, teacher pills, card info & schedule/purchase actions', () => {
+    const baseSortable: ClassBoardSortable = {
+      id: 'cls000000001',
+      name: 'Class',
+      status: 'ACTIVE',
+      teacherProfileId: 'tch000000001',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      unscheduledCount: 0,
+      remainingLessonCount: 0,
+    };
+    const mk = (overrides: Partial<ClassBoardSortable>): ClassBoardSortable => ({
+      ...baseSortable,
+      ...overrides,
+    });
+
+    it('sorts unassigned active first, then active assigned by unscheduled flag and remaining lessons, then dissolved/archived, without mutating input', () => {
+      const items: ClassBoardSortable[] = [
+        mk({ id: 'arch', name: 'A-archived', status: 'ARCHIVED' }),
+        mk({ id: 'assigned-b', name: 'Beta', unscheduledCount: 0, remainingLessonCount: 2 }),
+        mk({ id: 'dissolved', name: 'A-dissolved', status: 'DISSOLVED_EARLY' }),
+        mk({ id: 'assigned-c', name: 'Alpha', unscheduledCount: 1, remainingLessonCount: 5 }),
+        mk({ id: 'assigned-d', name: 'Gamma', unscheduledCount: 0, remainingLessonCount: 1 }),
+        mk({ id: 'unassigned', name: 'Zeta', teacherProfileId: null }),
+      ];
+      const originalIds = items.map((item) => item.id);
+
+      const sorted = items.slice().sort(compareGroupClasses);
+      expect(sorted.map((item) => item.id)).toEqual([
+        'unassigned',
+        'assigned-c',
+        'assigned-d',
+        'assigned-b',
+        'dissolved',
+        'arch',
+      ]);
+      expect(items.map((item) => item.id)).toEqual(originalIds);
+    });
+
+    it('orders active assigned classes by unscheduled>0 first then remaining lessons ascending', () => {
+      const items: ClassBoardSortable[] = [
+        mk({ id: 'sched-rem1', name: 'B', unscheduledCount: 0, remainingLessonCount: 1 }),
+        mk({ id: 'unsched-rem5', name: 'C', unscheduledCount: 2, remainingLessonCount: 5 }),
+        mk({ id: 'sched-rem3', name: 'D', unscheduledCount: 0, remainingLessonCount: 3 }),
+        mk({ id: 'unsched-rem2', name: 'A', unscheduledCount: 1, remainingLessonCount: 2 }),
+      ];
+      const sorted = items.slice().sort(compareGroupClasses);
+      expect(sorted.map((item) => item.id)).toEqual([
+        'unsched-rem2',
+        'unsched-rem5',
+        'sched-rem1',
+        'sched-rem3',
+      ]);
+    });
+
+    it('breaks ties by name A→Z case-insensitively, then createdAt desc, then id asc', () => {
+      const byName = [
+        mk({ id: 'b', name: 'banana' }),
+        mk({ id: 'a', name: 'Apple' }),
+      ].sort(compareGroupClasses);
+      expect(byName.map((item) => item.id)).toEqual(['a', 'b']);
+
+      const byCreated = [
+        mk({ id: 'old', name: 'Same', createdAt: '2026-01-01T00:00:00.000Z' }),
+        mk({ id: 'new', name: 'Same', createdAt: '2026-02-01T00:00:00.000Z' }),
+      ].sort(compareGroupClasses);
+      expect(byCreated.map((item) => item.id)).toEqual(['new', 'old']);
+
+      const byId = [
+        mk({ id: 'cls000000002', name: 'Same', createdAt: '2026-01-01T00:00:00.000Z' }),
+        mk({ id: 'cls000000001', name: 'Same', createdAt: '2026-01-01T00:00:00.000Z' }),
+      ].sort(compareGroupClasses);
+      expect(byId.map((item) => item.id)).toEqual(['cls000000001', 'cls000000002']);
+    });
+
+    it('formats localized one-line courseware summaries with level, excerpt, +N and empty fallback', () => {
+      const cw = {
+        coursewareId: 'cw0000000001',
+        nameZh: '自然拼读',
+        nameEn: 'Phonics',
+        currentLevelId: 'lvl000000001',
+        levelNameEn: 'L1',
+        processNoteExcerpt: 'Unit 3',
+      };
+      expect(formatClassCoursewareSummary({}, 'zh-CN')).toBe('');
+      expect(formatClassCoursewareSummary({ activeCoursewares: [] }, 'en-US')).toBe('');
+      expect(formatClassCoursewareSummary({ activeCoursewares: [cw] }, 'zh-CN')).toBe(
+        '自然拼读 · L1 · Unit 3'
+      );
+      expect(formatClassCoursewareSummary({ activeCoursewares: [cw] }, 'en-US')).toBe(
+        'Phonics · L1 · Unit 3'
+      );
+
+      const multi = [cw, { ...cw, coursewareId: 'cw0000000002', nameZh: '阅读', nameEn: 'Reading' }];
+      expect(formatClassCoursewareSummary({ activeCoursewares: multi }, 'zh-CN')).toBe(
+        '自然拼读 · L1 · Unit 3 (+1门)'
+      );
+      expect(formatClassCoursewareSummary({ activeCoursewares: multi }, 'en-US')).toBe(
+        'Phonics · L1 · Unit 3 (+1)'
+      );
+
+      const minimal = {
+        ...cw,
+        levelNameEn: null,
+        processNoteExcerpt: '   ',
+      };
+      expect(formatClassCoursewareSummary({ activeCoursewares: [minimal] }, 'en-US')).toBe('Phonics');
+
+      const missingEnName = { ...cw, nameEn: '', levelNameEn: null, processNoteExcerpt: '' };
+      expect(formatClassCoursewareSummary({ activeCoursewares: [missingEnName] }, 'en-US')).toBe(
+        '自然拼读'
+      );
+      const bothNamesEmpty = { ...cw, nameZh: '', nameEn: '', processNoteExcerpt: '' };
+      expect(formatClassCoursewareSummary({ activeCoursewares: [bothNamesEmpty] }, 'en-US')).toBe(
+        'L1'
+      );
+      expect(formatClassCoursewareSummary({ activeCoursewares: [bothNamesEmpty] }, 'zh-CN')).toBe(
+        'L1'
+      );
+      const bothNamesEmptyNoExtras = {
+        ...cw,
+        nameZh: '',
+        nameEn: '',
+        levelNameEn: null,
+        processNoteExcerpt: '',
+      };
+      expect(
+        formatClassCoursewareSummary({ activeCoursewares: [bothNamesEmptyNoExtras] }, 'en-US')
+      ).toBe('');
+    });
+
+    it('restricts teacher filter options to eligible in-service teachers', () => {
+      const classes = [
+        { monitorProfileId: 'mon1', teacherProfileId: 'tch1' },
+        { monitorProfileId: 'mon1', teacherProfileId: 'tch1' },
+        { monitorProfileId: 'mon1', teacherProfileId: 'tch2' },
+        { monitorProfileId: 'mon2', teacherProfileId: 'tch2' },
+        { monitorProfileId: 'mon2', teacherProfileId: 'tchFormer' },
+        { monitorProfileId: 'mon2', teacherProfileId: null },
+        { monitorProfileId: 'mon1', teacherProfileId: null },
+      ];
+      const names: Record<string, string> = { tch1: 'Zoe', tch2: 'Amy', tchFormer: 'Former' };
+      const resolveName = (id: string): string => names[id] ?? id;
+      const eligible = new Set(['tch1', 'tch2']);
+      const isEligible = (id: string): boolean => eligible.has(id);
+
+      expect(buildTeacherFilterOptions(classes, '', resolveName, 'All Teachers', isEligible)).toEqual([
+        { value: '', label: 'All Teachers' },
+        { value: 'tch2', label: 'Amy (2)' },
+        { value: 'tch1', label: 'Zoe (2)' },
+      ]);
+      expect(buildTeacherFilterOptions(classes, 'mon1', resolveName, '全部老师', isEligible)).toEqual([
+        { value: '', label: '全部老师' },
+        { value: 'tch2', label: 'Amy (1)' },
+        { value: 'tch1', label: 'Zoe (2)' },
+      ]);
+      expect(
+        buildTeacherFilterOptions(classes, 'mon2', resolveName, 'All Teachers', isEligible)
+      ).toEqual([
+        { value: '', label: 'All Teachers' },
+        { value: 'tch2', label: 'Amy (1)' },
+      ]);
+    });
+
+    it('treats only ACTIVE and future RESIGNING teachers as in service (UTC+8 calendar day)', () => {
+      const nowUtc8Midnight = new Date('2026-06-15T16:30:00Z'); // 2026-06-16 in UTC+8
+      expect(isTeacherInService({ status: 'ACTIVE' }, nowUtc8Midnight)).toBe(true);
+      expect(isTeacherInService({ status: 'PENDING_BIND' }, nowUtc8Midnight)).toBe(false);
+      expect(isTeacherInService({ status: 'ON_LEAVE' }, nowUtc8Midnight)).toBe(false);
+      expect(isTeacherInService({ status: 'RESIGNED' }, nowUtc8Midnight)).toBe(false);
+      expect(
+        isTeacherInService(
+          { status: 'RESIGNING', resignationDate: '2026-06-17' },
+          nowUtc8Midnight
+        )
+      ).toBe(true);
+      expect(
+        isTeacherInService(
+          { status: 'RESIGNING', resignationDate: '2026-06-16' },
+          nowUtc8Midnight
+        )
+      ).toBe(false);
+      expect(
+        isTeacherInService(
+          { status: 'RESIGNING', resignationDate: '2026-06-15' },
+          nowUtc8Midnight
+        )
+      ).toBe(false);
+    });
+
+    it('builds teacher filter options from scoped classes with counts and A→Z sorted names', () => {
+      const classes = [
+        { monitorProfileId: 'mon1', teacherProfileId: 'tch1' },
+        { monitorProfileId: 'mon1', teacherProfileId: 'tch1' },
+        { monitorProfileId: 'mon1', teacherProfileId: 'tch2' },
+        { monitorProfileId: 'mon2', teacherProfileId: 'tch2' },
+        { monitorProfileId: 'mon2', teacherProfileId: null },
+        { monitorProfileId: 'mon1', teacherProfileId: null },
+      ];
+      const names: Record<string, string> = { tch1: 'Zoe', tch2: 'Amy' };
+      const resolveName = (id: string): string => names[id] ?? id;
+      const allEligible = (): boolean => true;
+
+      expect(buildTeacherFilterOptions(classes, '', resolveName, 'All Teachers', allEligible)).toEqual([
+        { value: '', label: 'All Teachers' },
+        { value: 'tch2', label: 'Amy (2)' },
+        { value: 'tch1', label: 'Zoe (2)' },
+      ]);
+      expect(buildTeacherFilterOptions(classes, 'mon1', resolveName, '全部老师', allEligible)).toEqual([
+        { value: '', label: '全部老师' },
+        { value: 'tch2', label: 'Amy (1)' },
+        { value: 'tch1', label: 'Zoe (2)' },
+      ]);
+    });
+
+    it('ClassManagementView renders teacher pills for monitor and admin, removes teacher drawer select, and resets stale selection', () => {
+      const viewSrc = fs.readFileSync(
+        path.resolve(__dirname, '../src/views/classes/ClassManagementView.vue'),
+        'utf8'
+      );
+      expect(viewSrc).toContain('buildTeacherFilterOptions');
+      expect(viewSrc).toContain('isTeacherInService');
+      expect(viewSrc).toContain('isTeacherEligibleForFilter');
+      expect(viewSrc).toContain(
+        '<DreamFilterPills v-model="teacherFilter" :options="teacherFilterOptions" />'
+      );
+      expect(viewSrc).toContain("isAdmin.value ? monitorFilter.value : ''");
+      expect(viewSrc).toContain('watch([monitorFilter, teacherFilterOptions]');
+      expect(viewSrc).toContain("teacherFilter.value = ''");
+      expect(viewSrc).not.toMatch(/<DreamDrawerSelect[^>]*v-model="teacherFilter"/);
+      expect(viewSrc).toContain('v-model="monitorFilter"');
+      expect(viewSrc).toContain('.sort(compareGroupClasses)');
+    });
+
+    it('ClassManagementView card shows enrolled count and courseware summary, and schedule/purchase actions follow contract', () => {
+      const viewSrc = fs.readFileSync(
+        path.resolve(__dirname, '../src/views/classes/ClassManagementView.vue'),
+        'utf8'
+      );
+      expect(viewSrc).toContain('item.activeStudentCount ?? 0');
+      expect(viewSrc).toContain('classes.enrolledCountLabel');
+      expect(viewSrc).toContain('formatClassCoursewareSummary(item, locale.value)');
+      expect(viewSrc).toContain('classes.coursewareSummaryEmpty');
+      expect(viewSrc).toContain('class-courseware-summary-');
+      expect(viewSrc).toContain('truncate');
+
+      expect(viewSrc).toContain('classes.scheduleBtn');
+      expect(viewSrc).toContain(':disabled="!item.teacherProfileId"');
+      expect(viewSrc).toContain('if (!item.teacherProfileId) return;');
+      expect(viewSrc).toContain('focusTeacherId: item.teacherProfileId');
+      expect(viewSrc).toContain('classes.unassignedScheduleHint');
+      expect(viewSrc).toContain('class-availability-btn-');
+
+      expect(viewSrc).toContain('classes.purchaseBtn');
+      expect(viewSrc).toContain('class-purchase-btn-');
+      expect(viewSrc).toContain('@click="openClassPurchase(item)"');
+      expect(viewSrc).toContain("path: isAdmin.value ? '/admin/orders' : '/monitor/orders'");
+      expect(viewSrc).toContain("create: '1'");
+      expect(viewSrc).toContain("kind: 'GROUP'");
+      expect(viewSrc).toContain('classId: item.id');
+    });
+
+    it('ClassManagementView reloads classes after roster and progress mutations', () => {
+      const viewSrc = fs.readFileSync(
+        path.resolve(__dirname, '../src/views/classes/ClassManagementView.vue'),
+        'utf8'
+      );
+      const fnBody = (name: string): string => {
+        const start = viewSrc.indexOf(`async function ${name}`);
+        expect(start).toBeGreaterThan(-1);
+        const next = viewSrc.indexOf('\nasync function ', start + 1);
+        return viewSrc.slice(start, next === -1 ? undefined : next);
+      };
+
+      const refreshBody = fnBody('refreshClassesAfterMutation');
+      expect(refreshBody).toContain('await loadClasses()');
+
+      for (const mutation of [
+        'submitBindStudent',
+        'handleRemoveStudent',
+        'submitBindProgress',
+        'submitUpdateProgress',
+      ]) {
+        expect(fnBody(mutation)).toContain('await refreshClassesAfterMutation()');
+      }
+      expect((viewSrc.match(/await refreshClassesAfterMutation\(\)/g) ?? []).length).toBeGreaterThanOrEqual(4);
+    });
+
+    it('OrdersView openCreateSheet accepts deep-link kind/classId and mount reads route query', () => {
+      const ordersViewSrc = fs.readFileSync(
+        path.resolve(__dirname, '../src/views/orders/OrdersView.vue'),
+        'utf8'
+      );
+      expect(ordersViewSrc).toContain(
+        'function openCreateSheet(options?: { kind?: OrderKind; classId?: string }): void'
+      );
+      expect(ordersViewSrc).toContain("route.query.kind === 'GROUP' ? 'GROUP' : 'ONE_ON_ONE'");
+      expect(ordersViewSrc).toContain("typeof route.query.classId === 'string'");
+      expect(ordersViewSrc).toContain('openCreateSheet({ kind, classId })');
+      expect(ordersViewSrc).toContain("kind === 'GROUP' || priceTiers.value.some((pt) => pt.status === 'ACTIVE')");
+      expect(ordersViewSrc).toContain("createKind.value = options?.kind ?? 'ONE_ON_ONE'");
+      expect(ordersViewSrc).toContain('classId: options?.classId || defaultClassId');
+      expect(ordersViewSrc).not.toContain('fixed inset-0');
+      expect(ordersViewSrc).not.toMatch(/<style[\s>]/i);
+      expect(ordersViewSrc).not.toMatch(/:\s*any\b|\bas\s+any\b|<any>/);
+    });
+
+    it('classBoard helper has copyright header, no raw any, and new i18n keys exist in both locales', () => {
+      const helperSrc = fs.readFileSync(
+        path.resolve(__dirname, '../src/utils/classBoard.ts'),
+        'utf8'
+      );
+      expect(helperSrc.startsWith('/** (c) 2024-2026 Topee')).toBe(true);
+      expect(helperSrc).not.toMatch(/:\s*any\b|\bas\s+any\b|<any>/);
+
+      setLocale('zh-CN');
+      expect(i18n.global.t('classes.scheduleBtn')).toBe('小班排课');
+      expect(i18n.global.t('classes.purchaseBtn')).toBe('为本班购课');
+      expect(i18n.global.t('classes.unassignedScheduleHint')).toBe(
+        '该小班尚未委任授课老师，请先点击【委任老师】选定主讲老师后再排课'
+      );
+      expect(
+        i18n.global.t('classes.enrolledCountLabel', { current: 2, max: 3 })
+      ).toBe('已绑定在读学员: 2/3 人');
+      expect(i18n.global.t('classes.coursewareSummaryEmpty')).toBeTruthy();
+      expect(i18n.global.t('classes.weekCalendarBtn')).toBe('周课表');
+
+      setLocale('en-US');
+      expect(i18n.global.t('classes.scheduleBtn')).toBe('Class Scheduling');
+      expect(i18n.global.t('classes.purchaseBtn')).toBe('Buy Lessons');
+      expect(i18n.global.t('classes.unassignedScheduleHint')).toBeTruthy();
+      expect(
+        i18n.global.t('classes.enrolledCountLabel', { current: 2, max: 3 })
+      ).toBe('Enrolled Students: 2/3');
+      expect(i18n.global.t('classes.coursewareSummaryEmpty')).toBeTruthy();
+      expect(i18n.global.t('classes.weekCalendarBtn')).toBe('Weekly Schedule');
+      setLocale('zh-CN');
+    });
+  });
+
   describe('CoursewareLibraryView Cover & Level Sample Lightbox Contracts', () => {
     const cwPath = path.resolve(__dirname, '../src/views/courseware/CoursewareLibraryView.vue');
     const cwSrc = fs.readFileSync(cwPath, 'utf8');
@@ -422,6 +768,158 @@ describe('M1C/M1E Classes, Courseware & Learning Progress Frontend UI', () => {
       expect(i18n.global.t('courseware.removeSampleBtn')).toBe('移除');
       setLocale('en-US');
       expect(i18n.global.t('courseware.removeSampleBtn')).toBe('Remove');
+    });
+  });
+
+  describe('M1C roster search, view schedule & carry-over create UI contracts', () => {
+    const viewPath = path.resolve(__dirname, '../src/views/classes/ClassManagementView.vue');
+    const viewSrc = fs.readFileSync(viewPath, 'utf8');
+    const apiSrc = fs.readFileSync(
+      path.resolve(__dirname, '../src/api/classesCourseware.ts'),
+      'utf8'
+    );
+
+    it('searchClassStudentCandidates calls the student-candidates endpoint and returns items', async () => {
+      const reqMock = authApi.request as jest.MockedFunction<typeof authApi.request>;
+      const items = [
+        { id: 'stuProf00001', nickname: 'Leo Chen', age: 8 },
+        { id: 'stuProf00002', nickname: 'Leo Wang', age: 7 },
+      ];
+      reqMock.mockResolvedValue({ data: { items } });
+
+      const result = await classesCoursewareApi.searchClassStudentCandidates('Leo Chen');
+      expect(reqMock).toHaveBeenCalledWith(
+        '/api/dream/v1/classes/student-candidates?q=Leo%20Chen'
+      );
+      expect(result).toEqual({ items });
+
+      await classesCoursewareApi.searchClassStudentCandidates('Le&o');
+      expect(reqMock).toHaveBeenLastCalledWith(
+        '/api/dream/v1/classes/student-candidates?q=Le%26o'
+      );
+      expect(apiSrc).toContain('searchClassStudentCandidates');
+      expect(apiSrc).toContain('studentNickname?: string | null');
+      expect(apiSrc).toContain('studentAge?: number | null');
+      expect(apiSrc).toContain('age: number');
+    });
+
+    it('uses platform-wide remote roster search with 300ms debounce, min-length hint and stale-response guard', () => {
+      expect(viewSrc).not.toContain('listAdminStudents');
+      expect(viewSrc).not.toContain('listMonitorStudents');
+      expect(viewSrc).not.toContain('studentOptionsSource');
+      expect(viewSrc).not.toContain('loadStudentOptions');
+      expect(viewSrc).not.toContain('resolveStudentNickname');
+      expect(viewSrc).toContain('searchClassStudentCandidates');
+      expect(viewSrc).toContain('remote-search');
+      expect(viewSrc).toContain(':search-loading="studentSearchLoading"');
+      expect(viewSrc).toContain(':search-hint="studentSearchHint"');
+      expect(viewSrc).toContain(':options="studentSelectOptions"');
+      expect(viewSrc).toContain('@search="handleStudentSearch"');
+      expect(viewSrc).toContain('trimmed.length < 3');
+      expect(viewSrc).toContain("t('classes.studentSearchMinLength')");
+      expect(viewSrc).toContain('}, 300);');
+      expect(viewSrc).toContain('seq !== studentSearchSeq');
+      expect(viewSrc).toContain('value: item.id');
+      expect(viewSrc).toContain('label: item.nickname');
+      expect(viewSrc).toContain("t('classes.studentAgeLabel', { age: item.age })");
+      expect(viewSrc).toContain('resetStudentSearch()');
+    });
+
+    it('preserves selected candidate label via selected-label-fallback and resets roster state on close/unmount', () => {
+      expect(viewSrc).toContain(':selected-label-fallback="selectedStudentLabel"');
+      expect(viewSrc).toContain('@change="handleStudentSelectionChange"');
+      expect(viewSrc).toContain('function handleStudentSelectionChange(studentId: string): void');
+      expect(viewSrc).toContain('selectedStudentLabel.value = found.label');
+      expect(viewSrc).toContain(':empty-text="$t(\'classes.noAvailableStudents\')"');
+      expect(viewSrc).not.toContain(':empty-label=');
+      expect(viewSrc).toContain('onBeforeUnmount(() => {');
+      expect(viewSrc).toContain('clearStudentSearchTimer();');
+
+      const resetMatch = viewSrc.match(
+        /function resetStudentSearch\(\): void \{[\s\S]*?\n\}/
+      );
+      expect(resetMatch?.[0]).toContain('studentCandidateOptions.value = []');
+      expect(resetMatch?.[0]).toContain("selectedStudentLabel.value = ''");
+      expect(resetMatch?.[0]).toContain("studentSearchHint.value = ''");
+
+      const closeWatchMatch = viewSrc.match(
+        /watch\(showMembersDrawer, \(visible\) => \{[\s\S]*?\}\);/
+      );
+      expect(closeWatchMatch?.[0]).toContain('if (!visible)');
+      expect(closeWatchMatch?.[0]).toContain("newStudentId.value = ''");
+      expect(closeWatchMatch?.[0]).toContain('resetStudentSearch()');
+    });
+
+    it('renders member canonical nickname/age and a view-schedule action to /calendar', () => {
+      expect(viewSrc).toContain('m.studentNickname');
+      expect(viewSrc).toContain("$t('classes.unknownStudent')");
+      expect(viewSrc).toContain('m.studentAge');
+      expect(viewSrc).toContain("classes.viewScheduleBtn");
+      expect(viewSrc).toContain('selectedStudentLabel');
+      expect(viewSrc).toContain('openStudentSchedule(m)');
+      expect(viewSrc).toContain("path: '/calendar'");
+      expect(viewSrc).toContain('studentProfileId: m.studentProfileId');
+      expect(viewSrc).toContain("from: 'students'");
+    });
+
+    it('provides create-only carry-over source select filtered by dissolved status and monitor, with preview and payload', () => {
+      expect(viewSrc).toContain('carryOverSourceClassId');
+      expect(viewSrc).toContain('v-if="!editingClassId"');
+      expect(viewSrc).toContain("classes.carryOverSourceLabel");
+      expect(viewSrc).toContain('classes.carryOverSourcePlaceholder');
+      expect(viewSrc).toContain("c.status === 'DISSOLVED_EARLY'");
+      expect(viewSrc).toContain('c.monitorProfileId === monitorId');
+      expect(viewSrc).toContain('label: `${c.name} (${c.shortName})`');
+      expect(viewSrc).toContain("listLearningProgress('CLASS', sourceClassId)");
+      expect(viewSrc).toContain("t('classes.carryOverHint')");
+      expect(viewSrc).toContain("t('classes.carryOverCount', { count: carryOverCount.value })");
+      expect(viewSrc).toContain('selected.monitorProfileId !== monitorId');
+      expect(viewSrc).toContain("classForm.value.carryOverSourceClassId = ''");
+      expect(viewSrc).toContain('classFieldErrors.carryOverLearningProgress');
+      expect(viewSrc).toContain("classFieldErrors['carryOverLearningProgress.sourceClassId']");
+
+      const updateBlock = viewSrc.match(/await updateClass\(editingClassId\.value, \{[\s\S]*?\}\);/);
+      const createBlock = viewSrc.match(/await createClass\(\{[\s\S]*?\}\);/);
+      expect(updateBlock?.[0]).toBeTruthy();
+      expect(updateBlock?.[0]).not.toContain('carryOverLearningProgress');
+      expect(createBlock?.[0]).toBeTruthy();
+      expect(createBlock?.[0]).toContain('carryOverLearningProgress');
+      expect(createBlock?.[0]).toContain('sourceClassId: classForm.value.carryOverSourceClassId');
+    });
+
+    it('defines roster search and carry-over i18n keys and error codes in both locales', () => {
+      setLocale('zh-CN');
+      expect(i18n.global.t('classes.studentSearchMinLength')).toBe(
+        '输入至少 3 个字符的规范英文名搜索'
+      );
+      expect(i18n.global.t('classes.studentAgeLabel', { age: 5 })).toBe('5 岁');
+      expect(i18n.global.t('classes.unknownStudent')).toBe('未知学员');
+      expect(i18n.global.t('classes.viewScheduleBtn')).toBe('📅 看课表');
+      expect(i18n.global.t('classes.carryOverSourceLabel')).toBe('关联结转原小班（选填）');
+      expect(i18n.global.t('classes.carryOverSourcePlaceholder')).toBe('不结转');
+      expect(i18n.global.t('classes.carryOverHint')).toContain('进度备注');
+      expect(i18n.global.t('classes.carryOverHint')).toContain('清空');
+      expect(i18n.global.t('classes.carryOverCount', { count: 2 })).toBe(
+        '将结转 2 门课件及当前级别'
+      );
+      expect(i18n.global.t('errors.CLASS_CARRYOVER_SOURCE_INVALID')).toBeTruthy();
+      expect(i18n.global.t('errors.CLASS_BIND_UNBOUND_STUDENT_FORBIDDEN')).toBeTruthy();
+
+      setLocale('en-US');
+      expect(i18n.global.t('classes.studentSearchMinLength')).toContain('3');
+      expect(i18n.global.t('classes.studentAgeLabel', { age: 5 })).toContain('5');
+      expect(i18n.global.t('classes.unknownStudent')).toBeTruthy();
+      expect(i18n.global.t('classes.viewScheduleBtn')).toContain('Schedule');
+      expect(i18n.global.t('classes.carryOverSourceLabel')).toBe(
+        'Carry over from dissolved class (optional)'
+      );
+      expect(i18n.global.t('classes.carryOverSourcePlaceholder')).toBe('None');
+      expect(i18n.global.t('classes.carryOverHint').toLowerCase()).toContain('process notes');
+      expect(i18n.global.t('classes.carryOverHint').toLowerCase()).toContain('cleared');
+      expect(i18n.global.t('classes.carryOverCount', { count: 2 })).toContain('2');
+      expect(i18n.global.t('errors.CLASS_CARRYOVER_SOURCE_INVALID')).toBeTruthy();
+      expect(i18n.global.t('errors.CLASS_BIND_UNBOUND_STUDENT_FORBIDDEN')).toBeTruthy();
+      setLocale('zh-CN');
     });
   });
 });

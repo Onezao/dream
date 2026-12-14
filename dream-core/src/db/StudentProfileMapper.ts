@@ -1125,6 +1125,43 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
   }
 
   /**
+   * Searches ACTIVE, non-deleted formal student profiles by canonical nickname prefix
+   * (>= 3 chars, limit clamped to 1..10). Projects only id, nickname, and age (zero PII).
+   */
+  async searchClassBindingCandidatesByNickname(
+    prefix: string,
+    limit: number = 10,
+    client?: PoolClient
+  ): Promise<Array<{ id: string; nickname: string; age: number }>> {
+    const trimmed = prefix.trim();
+    if (trimmed.length < 3) {
+      return [];
+    }
+
+    const escaped = trimmed.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_');
+    const safeLimit = Math.min(Math.max(1, Math.trunc(limit)), 10);
+
+    const sql = `
+      SELECT id, nickname, age
+      FROM ${this.fullTableName}
+      WHERE deleted_at IS NULL
+        AND status = 'ACTIVE'
+        AND LOWER(nickname) LIKE LOWER($1) || '%' ESCAPE '\\'
+      ORDER BY LOWER(nickname) ASC, id ASC
+      LIMIT $2;
+    `;
+
+    const rows = await this.executeQuery<
+      QueryResultRow & { id: string; nickname: string; age: number }
+    >(sql, [escaped, safeLimit], client);
+    return rows.map((row) => ({
+      id: row.id,
+      nickname: row.nickname,
+      age: Number(row.age),
+    }));
+  }
+
+  /**
    * Builds the shared SQL predicate (referencing table alias `sp`, $1 = monitorProfileId,
    * $2 = monitorAccountId) for dynamic monitor student access across 4 conditions:
    * 1) UNBOUND trial student owned by monitorProfileId (sp.trial_owner_monitor_id = $1), OR

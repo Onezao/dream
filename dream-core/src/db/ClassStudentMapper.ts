@@ -368,4 +368,32 @@ export class ClassStudentMapper extends BaseMapper<ClassStudentRow> {
     );
     return row ? Number(row.cnt) : 0;
   }
+
+  /**
+   * Batch-counts ACTIVE student memberships for the given class IDs.
+   */
+  async countActiveByClassIds(
+    classIds: string[],
+    client?: PoolClient
+  ): Promise<Map<string, number>> {
+    const counts = new Map<string, number>();
+    if (classIds.length === 0) {
+      return counts;
+    }
+
+    const sql = `
+      SELECT class_id, COUNT(*)::int AS cnt
+      FROM ${this.fullTableName}
+      WHERE class_id = ANY($1::text[]) AND status = 'ACTIVE'
+      GROUP BY class_id;
+    `;
+
+    const rows = await this.executeQuery<
+      QueryResultRow & { class_id: string; cnt: number | string }
+    >(sql, [classIds], client);
+    for (const row of rows) {
+      counts.set(row.class_id, Number(row.cnt));
+    }
+    return counts;
+  }
 }

@@ -1513,6 +1513,25 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
     return counts;
   }
 
+  /**
+   * Lists the class's remaining SCHEDULED group lessons, earliest lesson start first.
+   */
+  async listScheduledByClass(
+    classId: string,
+    client?: PoolClient
+  ): Promise<TimeslotRecord[]> {
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE class_id = $1
+        AND slot_kind = 'GROUP'
+        AND status = 'SCHEDULED'
+      ORDER BY lesson_start_at ASC NULLS LAST, id ASC;
+    `;
+    const rows = await this.executeQuery<TimeslotRow>(sql, [classId], client);
+    return rows.map(mapRowToTimeslotRecord);
+  }
+
   async countScheduledByClass(classId: string, client?: PoolClient): Promise<number> {
     const sql = `
       SELECT COUNT(*)::int AS cnt
@@ -1747,6 +1766,50 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
     }
 
     return summaries;
+  }
+
+  /**
+   * Batch aggregates remaining GROUP lesson counts per class ID:
+   * UNSCHEDULED pool slots and SCHEDULED lessons.
+   */
+  async countLessonSummaryByClasses(
+    classIds: string[],
+    client?: PoolClient
+  ): Promise<Map<string, { unscheduledCount: number; scheduledCount: number }>> {
+    const summary = new Map<
+      string,
+      { unscheduledCount: number; scheduledCount: number }
+    >();
+    if (classIds.length === 0) {
+      return summary;
+    }
+
+    const sql = `
+      SELECT
+        class_id,
+        COUNT(*) FILTER (WHERE status = 'UNSCHEDULED')::int AS unscheduled_count,
+        COUNT(*) FILTER (WHERE status = 'SCHEDULED')::int AS scheduled_count
+      FROM ${this.fullTableName}
+      WHERE class_id = ANY($1::text[])
+        AND slot_kind = 'GROUP'
+        AND status IN ('UNSCHEDULED', 'SCHEDULED')
+      GROUP BY class_id;
+    `;
+    const rows = await this.executeQuery<
+      QueryResultRow & {
+        class_id: string;
+        unscheduled_count: number | string;
+        scheduled_count: number | string;
+      }
+    >(sql, [classIds], client);
+
+    for (const row of rows) {
+      summary.set(row.class_id, {
+        unscheduledCount: Number(row.unscheduled_count),
+        scheduledCount: Number(row.scheduled_count),
+      });
+    }
+    return summary;
   }
 
   /**

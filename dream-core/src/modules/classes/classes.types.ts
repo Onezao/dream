@@ -62,9 +62,22 @@ export const DissolveGroupClassSchema = z.object({
     'OTHER_OBJECTIVE_REASON',
   ]),
   dissolveDisposition: z.enum(['TRANSFER_NEW_CLASS', 'REFUND_CLOSE']),
-  dissolveRemark: z.string().trim().min(1, 'Dissolve remark is required').max(1000),
+  dissolveRemark: z.string().trim().min(1, 'Dissolve remark is required').max(200),
 });
 export type DissolveGroupClassInput = z.infer<typeof DissolveGroupClassSchema>;
+
+export const SearchClassStudentCandidatesQuerySchema = z.object({
+  q: z.string().trim().min(3).max(30),
+});
+export type SearchClassStudentCandidatesQueryInput = z.infer<
+  typeof SearchClassStudentCandidatesQuerySchema
+>;
+
+export interface ClassStudentCandidateDto {
+  id: string;
+  nickname: string;
+  age: number;
+}
 
 /**
  * Port for downstream schedule/order lifecycle guards before archiving or dissolving a group class.
@@ -122,6 +135,7 @@ export interface ClassDissolveResult {
   groupClass: GroupClassRecord;
   archivedMembers: ClassStudentRecord[];
   cancelledPendingOrderIds?: string[];
+  cancelledSubstitutionTicketIds?: string[];
   releasedHoldCount?: number;
   deductionId?: string | null;
   futureScheduledCount?: number;
