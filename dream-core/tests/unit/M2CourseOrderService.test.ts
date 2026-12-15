@@ -2373,4 +2373,95 @@ describe('CourseOrderService', () => {
       svcMissing.getStudentOrderVerificationSummary('stu000000001', monitorActor)
     ).rejects.toMatchObject({ statusCode: 404, errorCode: 'STUDENT_NOT_FOUND' });
   });
+
+  it('computes 12.5% reference leave quota via getStudentReferenceLeaveQuota', async () => {
+    const timeslotMapper = {
+      countEffectiveByStudent: jest.fn().mockResolvedValue(16),
+    } as unknown as TimeslotMapper;
+    const svc = new CourseOrderService({ timeslotMapper });
+
+    const res = await svc.getStudentReferenceLeaveQuota('stu000000001');
+    expect(res).toEqual({
+      effectiveLessonCount: 16,
+      referenceLeaveQuota: 2,
+    });
+  });
+
+  it('checks active auto-renewal orders and cancels unproofed order in caller tx', async () => {
+    const client = { query: jest.fn() } as unknown as PoolClient;
+    const listPendingAutoRenewalByStudent = jest.fn().mockResolvedValue([
+      { id: 'ord_ar_1', hasProof: false },
+      { id: 'ord_ar_2', hasProof: true },
+    ]);
+    const findByIdForUpdate = jest.fn();
+    const markCancelled = jest.fn();
+    const appendLog = jest.fn().mockResolvedValue({});
+
+    const svc = new CourseOrderService({
+      courseOrderMapper: {
+        listPendingAutoRenewalByStudent,
+        findByIdForUpdate,
+        markCancelled,
+      } as unknown as CourseOrderMapper,
+      entityStateLogMapper: { append: appendLog } as unknown as EntityStateLogMapper,
+    });
+
+    const checkRes = await svc.checkActiveAutoRenewalOrders(client, 'stu000000001');
+    expect(checkRes).toEqual({
+      pendingOrderIds: ['ord_ar_1', 'ord_ar_2'],
+      hasProofPendingOrder: true,
+    });
+
+    findByIdForUpdate.mockResolvedValueOnce(null);
+    await expect(
+      svc.cancelOrderWithClient(client, 'ord_missing', 'acc_mon1', 'Replaced')
+    ).rejects.toMatchObject({ statusCode: 404, errorCode: 'ORDER_NOT_FOUND' });
+
+    findByIdForUpdate.mockResolvedValueOnce({
+      id: 'ord_proof',
+      status: 'PENDING_CONFIRM',
+      hasProof: true,
+      editVersion: 0,
+    });
+    await expect(
+      svc.cancelOrderWithClient(client, 'ord_proof', 'acc_mon1', 'Replaced')
+    ).rejects.toMatchObject({ statusCode: 409, errorCode: 'ORDER_STATE_CHANGED' });
+
+    findByIdForUpdate.mockResolvedValueOnce({
+      id: 'ord_ok',
+      status: 'PENDING_CONFIRM',
+      hasProof: false,
+      editVersion: 2,
+    });
+    markCancelled.mockResolvedValueOnce(null);
+    await expect(
+      svc.cancelOrderWithClient(client, 'ord_ok', 'acc_mon1', 'Replaced')
+    ).rejects.toMatchObject({ statusCode: 409, errorCode: 'ORDER_STATE_CHANGED' });
+
+    findByIdForUpdate.mockResolvedValueOnce({
+      id: 'ord_ok',
+      status: 'PENDING_CONFIRM',
+      hasProof: false,
+      editVersion: 2,
+    });
+    markCancelled.mockResolvedValueOnce({ id: 'ord_ok', status: 'CANCELLED' });
+    const cancelled = await svc.cancelOrderWithClient(
+      client,
+      'ord_ok',
+      'acc_mon1',
+      'Replaced by FIXED_4W',
+      'trc_cancel'
+    );
+    expect(cancelled.status).toBe('CANCELLED');
+    expect(appendLog).toHaveBeenCalledWith(
+      expect.objectContaining({
+        entityType: 'COURSE_ORDER',
+        entityId: 'ord_ok',
+        fromStatus: 'PENDING_CONFIRM',
+        toStatus: 'CANCELLED',
+        reason: 'Replaced by FIXED_4W',
+      }),
+      client
+    );
+  });
 });

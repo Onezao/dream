@@ -1290,6 +1290,185 @@ describe('M5 Settlement Services (DI Unit)', () => {
       expect(res.status).toBe('PENDING_CONFIRM');
       expect(submitProof).toHaveBeenCalledTimes(1);
     });
+
+    it('directReconcile succeeds for zero-cash draft and rejects non-zero cash or invalid state', async () => {
+      const { db } = createMockDbWithTx();
+      const findByIdForUpdate = jest.fn();
+      const markCompletedDeposited = jest.fn().mockResolvedValue({
+        id: 'tr_zero',
+        status: 'COMPLETED_DEPOSITED',
+      });
+      const appendLog = jest.fn().mockResolvedValue({});
+
+      const svc = new TransferCollectionService({
+        db,
+        transferOrderMapper: { findByIdForUpdate, markCompletedDeposited } as any,
+        entityStateLogMapper: { append: appendLog } as any,
+      });
+
+      await expect(
+        svc.directReconcile('tr_zero', REGULAR_ADMIN)
+      ).rejects.toMatchObject({ statusCode: 403 });
+
+      findByIdForUpdate.mockResolvedValueOnce(null);
+      await expect(
+        svc.directReconcile('tr_missing', PERMANENT_ADMIN)
+      ).rejects.toMatchObject({ statusCode: 404, errorCode: 'TRANSFER_ORDER_NOT_FOUND' });
+
+      findByIdForUpdate.mockResolvedValueOnce({
+        id: 'tr_paid',
+        status: 'COMPLETED_DEPOSITED',
+        cashDuePoints: 0,
+      });
+      await expect(
+        svc.directReconcile('tr_paid', PERMANENT_ADMIN)
+      ).rejects.toMatchObject({ statusCode: 409, errorCode: 'INVALID_TRANSFER_ORDER_STATE' });
+
+      findByIdForUpdate.mockResolvedValueOnce({
+        id: 'tr_cash',
+        status: 'DRAFT_PENDING_PAY',
+        cashDuePoints: 30,
+      });
+      await expect(
+        svc.directReconcile('tr_cash', PERMANENT_ADMIN)
+      ).rejects.toMatchObject({ statusCode: 409, errorCode: 'TRANSFER_PROOF_REQUIRED' });
+
+      findByIdForUpdate.mockResolvedValueOnce({
+        id: 'tr_zero',
+        status: 'DRAFT_PENDING_PAY',
+        cashDuePoints: 0,
+      });
+      const res = await svc.directReconcile('tr_zero', PERMANENT_ADMIN, 'trc_1');
+      expect(res.status).toBe('COMPLETED_DEPOSITED');
+      expect(markCompletedDeposited).toHaveBeenCalledWith(
+        'tr_zero',
+        PERMANENT_ADMIN.accountId,
+        ['DRAFT_PENDING_PAY'],
+        expect.anything()
+      );
+      expect(appendLog).toHaveBeenCalledWith(
+        expect.objectContaining({
+          entityType: 'TRANSFER_ORDER',
+          toStatus: 'COMPLETED_DEPOSITED',
+          reason: 'DIRECT_RECONCILE_PRE_POOLED',
+        }),
+        expect.anything()
+      );
+    });
+
+    it('rejectTransferOrder reverts PENDING_CONFIRM to DRAFT_PENDING_PAY and enqueues M4 notification', async () => {
+      const { db } = createMockDbWithTx();
+      const findByIdForUpdate = jest.fn();
+      const rejectToDraft = jest.fn().mockResolvedValue({
+        id: 'tr_pend',
+        orderNo: 'TR-99',
+        holderAccountId: 'acc_mon1',
+        status: 'DRAFT_PENDING_PAY',
+      });
+      const appendLog = jest.fn().mockResolvedValue({});
+      const enqueueInTx = jest.fn().mockResolvedValue({ handle: 'h_rej' });
+      const flushPostCommit = jest.fn().mockResolvedValue(undefined);
+
+      const svc = new TransferCollectionService({
+        db,
+        transferOrderMapper: { findByIdForUpdate, rejectToDraft } as any,
+        entityStateLogMapper: { append: appendLog } as any,
+        m4NotificationPort: {
+          isReady: () => true,
+          enqueueInTx,
+          flushPostCommit,
+        } as any,
+      });
+
+      findByIdForUpdate.mockResolvedValueOnce({
+        id: 'tr_draft',
+        status: 'DRAFT_PENDING_PAY',
+      });
+      await expect(
+        svc.rejectTransferOrder('tr_draft', { reason: 'Wrong amount' }, PERMANENT_ADMIN)
+      ).rejects.toMatchObject({ statusCode: 409, errorCode: 'INVALID_TRANSFER_ORDER_STATE' });
+
+      findByIdForUpdate.mockResolvedValueOnce({
+        id: 'tr_pend',
+        orderNo: 'TR-99',
+        holderAccountId: 'acc_mon1',
+        status: 'PENDING_CONFIRM',
+      });
+      const updated = await svc.rejectTransferOrder(
+        'tr_pend',
+        { reason: 'Blurry receipt' },
+        PERMANENT_ADMIN,
+        'trc_rej'
+      );
+      expect(updated.status).toBe('DRAFT_PENDING_PAY');
+      expect(rejectToDraft).toHaveBeenCalledWith('tr_pend', 'Blurry receipt', expect.anything());
+      expect(enqueueInTx).toHaveBeenCalledTimes(1);
+      expect(flushPostCommit).toHaveBeenCalledWith({ handle: 'h_rej' });
+    });
+
+    it('voidDraft enforces holder/role ownership, releases active items, and rejects non-draft states', async () => {
+      const { db } = createMockDbWithTx();
+      const findByIdForUpdate = jest.fn();
+      const markVoided = jest.fn().mockResolvedValue({
+        id: 'tr_v1',
+        status: 'VOIDED',
+      });
+      const softReleaseByOrderId = jest.fn().mockResolvedValue(2);
+      const appendLog = jest.fn().mockResolvedValue({});
+
+      const svc = new TransferCollectionService({
+        db,
+        transferOrderMapper: { findByIdForUpdate, markVoided } as any,
+        transferOrderItemMapper: { softReleaseByOrderId } as any,
+        entityStateLogMapper: { append: appendLog } as any,
+      });
+
+      await expect(
+        svc.voidDraft('tr_v1', { reason: 'Duplicate' }, TEACHER_ACTOR)
+      ).rejects.toMatchObject({ statusCode: 403, errorCode: 'FORBIDDEN' });
+
+      findByIdForUpdate.mockResolvedValueOnce({
+        id: 'tr_v1',
+        holderAccountId: 'acc_other_mon',
+        status: 'DRAFT_PENDING_PAY',
+      });
+      await expect(
+        svc.voidDraft('tr_v1', { reason: 'Duplicate' }, {
+          accountId: 'acc_mon1',
+          role: 'MONITOR',
+          isPermanentSuperAdmin: false,
+        })
+      ).rejects.toMatchObject({ statusCode: 403, errorCode: 'FORBIDDEN' });
+
+      findByIdForUpdate.mockResolvedValueOnce({
+        id: 'tr_v1',
+        holderAccountId: 'acc_mon1',
+        status: 'PENDING_CONFIRM',
+      });
+      await expect(
+        svc.voidDraft('tr_v1', { reason: 'Duplicate' }, PERMANENT_ADMIN)
+      ).rejects.toMatchObject({ statusCode: 409, errorCode: 'INVALID_TRANSFER_ORDER_STATE' });
+
+      findByIdForUpdate.mockResolvedValueOnce({
+        id: 'tr_v1',
+        holderAccountId: 'acc_mon1',
+        status: 'DRAFT_PENDING_PAY',
+      });
+      const res = await svc.voidDraft(
+        'tr_v1',
+        { reason: 'Manual rebuild' },
+        { accountId: 'acc_mon1', role: 'MONITOR', isPermanentSuperAdmin: false }
+      );
+      expect(res.status).toBe('VOIDED');
+      expect(softReleaseByOrderId).toHaveBeenCalledWith('tr_v1', 'DRAFT_VOIDED', expect.anything());
+      expect(appendLog).toHaveBeenCalledWith(
+        expect.objectContaining({
+          toStatus: 'VOIDED',
+          reason: 'Manual rebuild',
+        }),
+        expect.anything()
+      );
+    });
   });
 
   describe('TeacherSalaryService', () => {
@@ -1652,6 +1831,217 @@ describe('M5 Settlement Services (DI Unit)', () => {
       expect('trialTotalPoints' in teacherView).toBe(false);
       expect('warningMessage' in teacherView).toBe(false);
       expect(teacherView.proofFileKey).toBeNull();
+    });
+
+    it('autoReleaseTuesdayDrafts transitions DRAFT_REVIEW to READY_TO_PAY with null actorAccountId', async () => {
+      const { db } = createMockDbWithTx();
+      const batchReleaseDrafts = jest.fn().mockResolvedValue([
+        { id: 'sr_auto_1', status: 'READY_TO_PAY' },
+      ]);
+      const appendLog = jest.fn().mockResolvedValue({});
+
+      const svc = new TeacherSalaryService({
+        db,
+        teacherSalaryReportMapper: { batchReleaseDrafts } as any,
+        entityStateLogMapper: { append: appendLog } as any,
+      });
+
+      const released = await svc.autoReleaseTuesdayDrafts('2026-12-07');
+      expect(released).toHaveLength(1);
+      expect(batchReleaseDrafts).toHaveBeenCalledWith(
+        { weekStartDate: '2026-12-07' },
+        expect.anything()
+      );
+      expect(appendLog).toHaveBeenCalledWith(
+        expect.objectContaining({
+          entityType: 'TEACHER_SALARY_REPORT',
+          entityId: 'sr_auto_1',
+          fromStatus: 'DRAFT_REVIEW',
+          toStatus: 'READY_TO_PAY',
+          actorAccountId: null,
+          reason: 'TUESDAY_AUTO_RELEASE',
+        }),
+        expect.anything()
+      );
+    });
+
+    it('updateRates & addAdjustment recompute trialTotalPoints and reject PAID reports', async () => {
+      const { db } = createMockDbWithTx();
+      const findByIdForUpdate = jest.fn();
+      const sumByReportId = jest.fn().mockResolvedValue({ adj1v1: 1, adjGroup: 0, netCount: 1 });
+      const updateManualRates = jest.fn().mockImplementation(async (_id, payload) => ({
+        id: 'sr_edit',
+        reportNo: 'SR-E1',
+        teacherId: 'tch_001',
+        isoWeekCode: '2026-W48',
+        weekStartDate: '2026-11-23',
+        weekEndDate: '2026-11-29',
+        status: 'DRAFT_REVIEW',
+        oneOnOneRegularCount: 2,
+        subCoverCount: 0,
+        sub1v1Count: 0,
+        subGroupCount: 0,
+        groupRegularCount: 1,
+        extraPrepFeeCount: 0,
+        actualAttendanceTotalCount: 3,
+        adjustmentNetCount: 1,
+        payoutSettlementTotalCount: 4,
+        hasIrregularWarning: false,
+        manual1v1RatePoints: payload.manual1v1RatePoints,
+        manualGroupRatePoints: payload.manualGroupRatePoints,
+        trialTotalPoints: payload.trialTotalPoints,
+        proofFileKey: null,
+        payoutNote: null,
+        warningMessage: null,
+        paidBy: null,
+        paidAt: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      }));
+      const createAdj = jest.fn().mockResolvedValue({ id: 'adj_1' });
+      const updateCounts = jest.fn().mockImplementation(async (_id, payload) => ({
+        id: 'sr_edit',
+        reportNo: 'SR-E1',
+        teacherId: 'tch_001',
+        isoWeekCode: '2026-W48',
+        weekStartDate: '2026-11-23',
+        weekEndDate: '2026-11-29',
+        status: 'DRAFT_REVIEW',
+        ...payload,
+        subCoverCount: 0,
+        hasIrregularWarning: false,
+        manual1v1RatePoints: 20,
+        manualGroupRatePoints: 30,
+        proofFileKey: null,
+        payoutNote: null,
+        warningMessage: null,
+        paidBy: null,
+        paidAt: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      }));
+
+      const svc = new TeacherSalaryService({
+        db,
+        teacherSalaryReportMapper: {
+          findByIdForUpdate,
+          updateManualRates,
+          updateCounts,
+        } as any,
+        salaryAdjustmentMapper: {
+          sumByReportId,
+          create: createAdj,
+        } as any,
+      });
+
+      await expect(
+        svc.updateRates('sr_edit', { manual1v1RatePoints: 20 }, REGULAR_ADMIN)
+      ).rejects.toMatchObject({ statusCode: 403 });
+
+      findByIdForUpdate.mockResolvedValueOnce({ id: 'sr_paid', status: 'PAID' });
+      await expect(
+        svc.updateRates('sr_paid', { manual1v1RatePoints: 20 }, PERMANENT_ADMIN)
+      ).rejects.toMatchObject({ statusCode: 409, errorCode: 'SETTLEMENT_ALREADY_FROZEN' });
+
+      findByIdForUpdate.mockResolvedValueOnce({
+        id: 'sr_edit',
+        status: 'DRAFT_REVIEW',
+        oneOnOneRegularCount: 2,
+        sub1v1Count: 0,
+        groupRegularCount: 1,
+        subGroupCount: 0,
+        extraPrepFeeCount: 0,
+        actualAttendanceTotalCount: 3,
+        manual1v1RatePoints: null,
+        manualGroupRatePoints: null,
+      });
+      const rateView = await svc.updateRates(
+        'sr_edit',
+        { manual1v1RatePoints: 20, manualGroupRatePoints: 30 },
+        PERMANENT_ADMIN
+      );
+      // (2 + adj1v1=1) * 20 + 1 * 30 = 90
+      expect(rateView.trialTotalPoints).toBe(90);
+
+      findByIdForUpdate.mockResolvedValueOnce({
+        id: 'sr_edit',
+        status: 'DRAFT_REVIEW',
+        oneOnOneRegularCount: 2,
+        subCoverCount: 0,
+        sub1v1Count: 0,
+        subGroupCount: 0,
+        groupRegularCount: 1,
+        extraPrepFeeCount: 0,
+        actualAttendanceTotalCount: 3,
+        manual1v1RatePoints: 20,
+        manualGroupRatePoints: 30,
+      });
+      const adjView = await svc.addAdjustment(
+        'sr_edit',
+        { adjustmentCategory: '1V1', deltaCount: 1, reason: 'Makeup bonus' },
+        PERMANENT_ADMIN
+      );
+      expect(createAdj).toHaveBeenCalledTimes(1);
+      expect(adjView.adjustmentNetCount).toBe(1);
+      expect(adjView.payoutSettlementTotalCount).toBe(4);
+      expect(adjView.trialTotalPoints).toBe(90);
+    });
+
+    it('batchRelease requires permanent super admin and transitions selected drafts', async () => {
+      const { db } = createMockDbWithTx();
+      const batchReleaseDrafts = jest.fn().mockResolvedValue([
+        {
+          id: 'sr_b1',
+          reportNo: 'SR-B1',
+          teacherId: 'tch_001',
+          isoWeekCode: '2026-W48',
+          weekStartDate: '2026-11-23',
+          weekEndDate: '2026-11-29',
+          status: 'READY_TO_PAY',
+          oneOnOneRegularCount: 1,
+          subCoverCount: 0,
+          sub1v1Count: 0,
+          subGroupCount: 0,
+          groupRegularCount: 0,
+          extraPrepFeeCount: 0,
+          actualAttendanceTotalCount: 1,
+          adjustmentNetCount: 0,
+          payoutSettlementTotalCount: 1,
+          hasIrregularWarning: false,
+          manual1v1RatePoints: null,
+          manualGroupRatePoints: null,
+          trialTotalPoints: null,
+          proofFileKey: null,
+          payoutNote: null,
+          warningMessage: null,
+          paidBy: null,
+          paidAt: null,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      ]);
+      const appendLog = jest.fn().mockResolvedValue({});
+
+      const svc = new TeacherSalaryService({
+        db,
+        teacherSalaryReportMapper: { batchReleaseDrafts } as any,
+        entityStateLogMapper: { append: appendLog } as any,
+      });
+
+      await expect(
+        svc.batchRelease({ reportIds: ['sr_b1'] }, REGULAR_ADMIN)
+      ).rejects.toMatchObject({ statusCode: 403 });
+
+      const released = await svc.batchRelease({ reportIds: ['sr_b1'] }, PERMANENT_ADMIN, 'trc_rel');
+      expect(released).toHaveLength(1);
+      expect(released[0].status).toBe('READY_TO_PAY');
+      expect(appendLog).toHaveBeenCalledWith(
+        expect.objectContaining({
+          actorAccountId: PERMANENT_ADMIN.accountId,
+          reason: 'MANUAL_BATCH_RELEASE',
+        }),
+        expect.anything()
+      );
     });
 
     describe('computeTrialTotalPoints partial pricing', () => {

@@ -235,6 +235,54 @@ describe('M1B price tier disable guard & teacher account binding', () => {
       expect(priceTierMapper.updateStatus).not.toHaveBeenCalled();
       expect(auditLogMapper.append).not.toHaveBeenCalled();
     });
+
+    it('listAll, listActive, and createTier enforce uniqueness and log audit', async () => {
+      const existing = buildPriceTierRecord({ points: 25 });
+      priceTierMapper.listAll = jest.fn().mockResolvedValue([existing]);
+      priceTierMapper.listActive = jest.fn().mockResolvedValue([existing]);
+      priceTierMapper.create = jest.fn().mockResolvedValue(
+        buildPriceTierRecord({ id: 'pt_new_30', points: 30, labelZh: '30点', labelEn: '30 pts' })
+      );
+
+      const svc = buildService();
+      await expect(svc.listAll()).resolves.toEqual([existing]);
+      await expect(svc.listActive()).resolves.toEqual([existing]);
+
+      await expectApiError(
+        svc.createTier('adm01', { points: -1, labelZh: '', labelEn: '' }),
+        400,
+        'VALIDATION_FAILED'
+      );
+
+      await expectApiError(
+        svc.createTier('adm01', { points: 25, labelZh: '25点', labelEn: '25 pts' }),
+        409,
+        'PRICE_TIER_POINTS_EXISTS'
+      );
+
+      (priceTierMapper.create as jest.Mock).mockRejectedValueOnce(
+        Object.assign(new Error('duplicate key'), { code: '23505' })
+      );
+      await expectApiError(
+        svc.createTier('adm01', { points: 30, labelZh: '30点', labelEn: '30 pts' }),
+        409,
+        'PRICE_TIER_POINTS_EXISTS'
+      );
+
+      const created = await svc.createTier(
+        'adm01',
+        { points: 30, labelZh: '30点', labelEn: '30 pts' },
+        'trc_pt_new'
+      );
+      expect(created.points).toBe(30);
+      expect(auditLogMapper.append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'PRICE_TIER_CREATED',
+          targetId: 'pt_new_30',
+        }),
+        mockClient
+      );
+    });
   });
 
   // =========================================================================

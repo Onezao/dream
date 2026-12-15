@@ -3948,6 +3948,34 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
       expect(invalidationPort.invalidateAccounts).not.toHaveBeenCalled();
     });
 
+    it('rejects same-monitor handover, locks reverse ID order, and handles 404 monitor', async () => {
+      await expectApiError(
+        buildWorkflow().executeHandover('adm01', 'mp0000000001', 'mp0000000001', 'Same'),
+        400,
+        'SAME_MONITOR_HANDOVER'
+      );
+
+      monitorProfileMapper.findByIdForUpdate = jest
+        .fn()
+        .mockResolvedValueOnce(buildMonitorRecord({ id: 'mp0000000002', status: 'ACTIVE' }))
+        .mockResolvedValueOnce(null);
+      await expectApiError(
+        buildWorkflow().executeHandover('adm01', 'mp0000000009', 'mp0000000002', 'Missing'),
+        404,
+        'MONITOR_NOT_FOUND'
+      );
+      expect(monitorProfileMapper.findByIdForUpdate).toHaveBeenNthCalledWith(
+        1,
+        'mp0000000002',
+        mockClient
+      );
+      expect(monitorProfileMapper.findByIdForUpdate).toHaveBeenNthCalledWith(
+        2,
+        'mp0000000009',
+        mockClient
+      );
+    });
+
     it('cancelHandover requires HANDOVER_FROZEN status and writes nothing otherwise', async () => {
       monitorProfileMapper.findByIdForUpdate = jest
         .fn()

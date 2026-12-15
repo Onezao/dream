@@ -6,6 +6,7 @@ import { StudentProfileMapper, TeacherSlotOccupancyMapper, TimeslotMapper } from
 import {
   AvailabilityBoardService,
   CalendarGridService,
+  ClassScheduleService,
   ScheduleHoldService,
   SchedulingEngineService,
   SlotOverrideService,
@@ -6141,5 +6142,145 @@ describe('Step 2 M3A-2/3/4 Cross-Price-Change, M1B Penetration, Group Grid & Mon
         isCrossMonitorLastHolder: true,
       },
     ]);
+  });
+});
+
+describe('ClassScheduleService & SlotOverrideService leave override lifecycle', () => {
+  it('syncFirstScheduledAt backfills null firstScheduledAt and avoids overwriting existing date', async () => {
+    const { client } = createFakeDb();
+    const earliest = new Date('2026-12-10T01:00:00.000Z');
+    const findEarliestScheduledAtByClass = jest.fn();
+    const findById = jest.fn();
+    const updateClass = jest.fn().mockResolvedValue(undefined);
+
+    const svc = new ClassScheduleService({
+      timeslotMapper: { findEarliestScheduledAtByClass } as unknown as TimeslotMapper,
+      classMapper: { findById, updateClass } as never,
+    });
+
+    findEarliestScheduledAtByClass.mockResolvedValueOnce(null);
+    await expect(svc.syncFirstScheduledAt(client, 'cls_empty')).resolves.toBeNull();
+    expect(findById).not.toHaveBeenCalled();
+
+    findEarliestScheduledAtByClass.mockResolvedValueOnce(earliest);
+    findById.mockResolvedValueOnce(null);
+    await expect(svc.syncFirstScheduledAt(client, 'cls_missing')).rejects.toMatchObject({
+      statusCode: 404,
+      errorCode: 'CLASS_NOT_FOUND',
+    });
+
+    findEarliestScheduledAtByClass.mockResolvedValueOnce(earliest);
+    findById.mockResolvedValueOnce({ id: 'cls_1', firstScheduledAt: null });
+    await expect(svc.syncFirstScheduledAt(client, 'cls_1')).resolves.toEqual(earliest);
+    expect(updateClass).toHaveBeenCalledWith('cls_1', { firstScheduledAt: earliest }, client);
+
+    updateClass.mockClear();
+    findEarliestScheduledAtByClass.mockResolvedValueOnce(earliest);
+    findById.mockResolvedValueOnce({ id: 'cls_2', firstScheduledAt: earliest });
+    await expect(svc.syncFirstScheduledAt(client, 'cls_2')).resolves.toEqual(earliest);
+    expect(updateClass).not.toHaveBeenCalled();
+  });
+
+  it('applyTeacherLeaveOverrides & restoreTeacherLeaveOverrides preserve TEMP_OPEN and clean TEMPLATE', async () => {
+    const { client } = createFakeDb();
+    const lockByTeacherSlots = jest.fn();
+    const upsertOverride = jest.fn().mockResolvedValue({});
+    const deleteOverride = jest.fn().mockResolvedValue(1);
+
+    const svc = new SlotOverrideService({
+      slotOverrideMapper: {
+        lockByTeacherSlots,
+        upsertOverride,
+        deleteOverride,
+      } as never,
+    });
+
+    await svc.applyTeacherLeaveOverrides(client, {
+      teacherId: 'tch_1',
+      slots: [],
+      actorAccountId: 'acc_adm',
+    });
+    expect(lockByTeacherSlots).not.toHaveBeenCalled();
+
+    lockByTeacherSlots.mockResolvedValueOnce([
+      {
+        lessonDate: '2026-12-20',
+        slotStartAt: '09:00',
+        overrideType: 'TEMP_OPEN',
+      },
+    ]);
+    await svc.applyTeacherLeaveOverrides(client, {
+      teacherId: 'tch_1',
+      slots: [
+        { lessonDate: '2026-12-20', slotStartAt: '10:00' },
+        { lessonDate: '2026-12-20', slotStartAt: '09:00' },
+      ],
+      reason: 'Sick leave',
+      actorAccountId: 'acc_adm',
+    });
+    expect(upsertOverride).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        slotStartAt: '09:00',
+        overrideType: 'LEAVE_UNAVAILABLE',
+        sourceBefore: 'TEMP_OPEN',
+      }),
+      client
+    );
+    expect(upsertOverride).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        slotStartAt: '10:00',
+        overrideType: 'LEAVE_UNAVAILABLE',
+        sourceBefore: 'TEMPLATE',
+      }),
+      client
+    );
+
+    upsertOverride.mockClear();
+    await svc.restoreTeacherLeaveOverrides(client, { teacherId: 'tch_1', slots: [] });
+
+    lockByTeacherSlots.mockResolvedValueOnce([
+      {
+        lessonDate: '2026-12-20',
+        slotStartAt: '09:00',
+        overrideType: 'LEAVE_UNAVAILABLE',
+        sourceBefore: 'TEMP_OPEN',
+        reason: 'Extra',
+        createdBy: 'acc_tch',
+      },
+      {
+        lessonDate: '2026-12-20',
+        slotStartAt: '10:00',
+        overrideType: 'LEAVE_UNAVAILABLE',
+        sourceBefore: 'TEMPLATE',
+      },
+      {
+        lessonDate: '2026-12-20',
+        slotStartAt: '11:00',
+        overrideType: 'LOCKED_UNAVAILABLE',
+        sourceBefore: 'TEMPLATE',
+      },
+    ]);
+
+    await svc.restoreTeacherLeaveOverrides(client, {
+      teacherId: 'tch_1',
+      slots: [
+        { lessonDate: '2026-12-20', slotStartAt: '09:00' },
+        { lessonDate: '2026-12-20', slotStartAt: '10:00' },
+        { lessonDate: '2026-12-20', slotStartAt: '11:00' },
+      ],
+    });
+    expect(upsertOverride).toHaveBeenCalledTimes(1);
+    expect(upsertOverride).toHaveBeenCalledWith(
+      expect.objectContaining({
+        slotStartAt: '09:00',
+        overrideType: 'TEMP_OPEN',
+        sourceBefore: null,
+      }),
+      client
+    );
+    expect(deleteOverride).toHaveBeenCalledTimes(1);
+    expect(deleteOverride).toHaveBeenCalledWith('tch_1', '2026-12-20', '10:00', client);
   });
 });

@@ -1089,6 +1089,53 @@ describe('M1C & M1E L2 Services, Privacy Scanner & ClassDissolveWorkflow', () =>
         items: [{ id: 'stu000000001', nickname: 'AliceZ12', age: 9 }],
       });
     });
+
+    it('removeStudent enforces 404 guards and logs audit on successful removal', async () => {
+      const { db } = createMockDb();
+      const findByIdForUpdate = jest.fn();
+      const removeStudent = jest.fn();
+      const appendAudit = jest.fn().mockResolvedValue({});
+
+      const service = new ClassStudentService({
+        db,
+        classMapper: { findByIdForUpdate } as unknown as ClassMapper,
+        classStudentMapper: { removeStudent } as unknown as ClassStudentMapper,
+        auditLogMapper: { append: appendAudit } as unknown as AuditLogMapper,
+      });
+
+      findByIdForUpdate.mockResolvedValueOnce(null);
+      await expect(
+        service.removeStudent('accMonitor01', 'cls_missing', 'stu_1')
+      ).rejects.toMatchObject({ statusCode: 404, errorCode: 'CLASS_NOT_FOUND' });
+
+      findByIdForUpdate.mockResolvedValueOnce(makeGroupClass());
+      removeStudent.mockResolvedValueOnce(null);
+      await expect(
+        service.removeStudent('accMonitor01', 'cls000000001', 'stu_missing')
+      ).rejects.toMatchObject({ statusCode: 404, errorCode: 'CLASS_STUDENT_NOT_FOUND' });
+
+      findByIdForUpdate.mockResolvedValueOnce(makeGroupClass());
+      removeStudent.mockResolvedValueOnce({
+        id: 'cst_removed_1',
+        classId: 'cls000000001',
+        studentProfileId: 'stu000000001',
+        status: 'REMOVED',
+      });
+      const res = await service.removeStudent(
+        'accMonitor01',
+        'cls000000001',
+        'stu000000001',
+        'trc_rm'
+      );
+      expect(res.status).toBe('REMOVED');
+      expect(appendAudit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'REMOVE_CLASS_STUDENT',
+          targetId: 'cst_removed_1',
+        }),
+        expect.anything()
+      );
+    });
   });
 
   describe('CoursewareService', () => {
@@ -1302,6 +1349,81 @@ describe('M1C & M1E L2 Services, Privacy Scanner & ClassDissolveWorkflow', () =>
       });
       expect(blockedLevelMapper.create).not.toHaveBeenCalled();
       expect(blockedAudit.append).not.toHaveBeenCalled();
+    });
+
+    it('toggleStatus, listCoursewares, and deleteLevel enforce guards and write audit logs', async () => {
+      const { db } = createMockDb();
+      const cwMapper = {
+        findById: jest.fn(),
+        updateCourseware: jest.fn(),
+        listAll: jest.fn().mockResolvedValue([makeCourseware({ status: 'ACTIVE' })]),
+      } as unknown as CoursewareMapper;
+      const lvlMapper = {
+        findById: jest.fn(),
+        softDelete: jest.fn().mockResolvedValue(true),
+      } as unknown as CoursewareLevelMapper;
+      const lpMapper = {
+        existsAnyByLevelId: jest.fn(),
+      } as unknown as LearningProgressMapper;
+      const auditMapper = { append: jest.fn().mockResolvedValue({}) } as unknown as AuditLogMapper;
+      const usagePort: CoursewareUsagePort = {
+        isReady: jest.fn().mockReturnValue(true),
+        isCoursewareOrLevelInUse: jest.fn().mockResolvedValue(false),
+      };
+
+      const svc = new CoursewareService({
+        db,
+        coursewareMapper: cwMapper,
+        coursewareLevelMapper: lvlMapper,
+        learningProgressMapper: lpMapper,
+        auditLogMapper: auditMapper,
+        coursewareUsagePort: usagePort,
+      });
+
+      const listed = await svc.listCoursewares('ACTIVE');
+      expect(listed).toHaveLength(1);
+      expect(cwMapper.listAll).toHaveBeenCalledWith('ACTIVE');
+
+      await expect(
+        svc.toggleStatus('accAdmin01', 'cw0000000001', 'INVALID' as never)
+      ).rejects.toMatchObject({ statusCode: 400, errorCode: 'VALIDATION_FAILED' });
+
+      (cwMapper.findById as jest.Mock).mockResolvedValueOnce(null);
+      await expect(
+        svc.toggleStatus('accAdmin01', 'cw_missing', 'ACTIVE')
+      ).rejects.toMatchObject({ statusCode: 404, errorCode: 'COURSEWARE_NOT_FOUND' });
+
+      (cwMapper.findById as jest.Mock).mockResolvedValueOnce(makeCourseware({ status: 'DISABLED' }));
+      (cwMapper.updateCourseware as jest.Mock).mockResolvedValueOnce(
+        makeCourseware({ status: 'ACTIVE' })
+      );
+      const toggled = await svc.toggleStatus('accAdmin01', 'cw0000000001', 'ACTIVE', 'trc_tog');
+      expect(toggled.status).toBe('ACTIVE');
+
+      (usagePort.isReady as jest.Mock).mockReturnValueOnce(false);
+      await expect(svc.deleteLevel('accAdmin01', 'cwl000000001')).rejects.toMatchObject({
+        statusCode: 503,
+        errorCode: 'GUARD_NOT_READY',
+      });
+
+      (lvlMapper.findById as jest.Mock).mockResolvedValueOnce(null);
+      await expect(svc.deleteLevel('accAdmin01', 'cwl_missing')).rejects.toMatchObject({
+        statusCode: 404,
+        errorCode: 'COURSEWARE_LEVEL_NOT_FOUND',
+      });
+
+      (lvlMapper.findById as jest.Mock).mockResolvedValueOnce(makeLevel());
+      (lpMapper.existsAnyByLevelId as jest.Mock).mockResolvedValueOnce(true);
+      await expect(svc.deleteLevel('accAdmin01', 'cwl000000001')).rejects.toMatchObject({
+        statusCode: 409,
+        errorCode: 'COURSEWARE_IN_USE',
+      });
+
+      (lvlMapper.findById as jest.Mock).mockResolvedValueOnce(makeLevel());
+      (lpMapper.existsAnyByLevelId as jest.Mock).mockResolvedValueOnce(false);
+      (usagePort.isCoursewareOrLevelInUse as jest.Mock).mockResolvedValueOnce(false);
+      await svc.deleteLevel('accAdmin01', 'cwl000000001', 'trc_del_lvl');
+      expect(lvlMapper.softDelete).toHaveBeenCalledWith('cwl000000001', expect.anything());
     });
   });
 

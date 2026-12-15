@@ -4210,3 +4210,179 @@ describe('M3B-4 & M3B-5 Backend Support', () => {
     );
   });
 });
+
+describe('M3B AttendanceService.refundAnomalyUnattended & guards', () => {
+  const buildRefundService = (overrides?: {
+    isReady?: boolean;
+    isFrozen?: boolean;
+    ts?: ReturnType<typeof makeTimeslot> | null;
+    latestTicket?: { id: string; status: string } | null;
+    notificationPort?: { dispatchAfterCommit: jest.Mock };
+    monitorPort?: { getTeacherOwnership: jest.Mock };
+  }) => {
+    const db = createMockDb();
+    const markCancelled = jest.fn().mockResolvedValue(undefined);
+    const appendStateLog = jest.fn().mockResolvedValue(undefined);
+    const createAnomaly = jest.fn().mockResolvedValue({ id: 'ano_refund_1' });
+    const appendOp = jest.fn().mockResolvedValue({ id: 'opr_refund_1' });
+
+    const settlementFreezePort = {
+      isReady: jest.fn().mockReturnValue(overrides?.isReady ?? true),
+      checkAndLockUnfrozenForAnomalyRefund: jest.fn().mockResolvedValue({
+        isFrozen: overrides?.isFrozen ?? false,
+      }),
+    };
+
+    const service = new AttendanceService({
+      db,
+      timeslotMapper: {
+        findByIdForUpdate: jest.fn().mockResolvedValue(
+          overrides?.ts === undefined ? makeTimeslot({ status: 'COMPLETED' }) : overrides.ts
+        ),
+      } as unknown as TimeslotMapper,
+      substitutionTicketMapper: {
+        findLatestByTimeslotIdForUpdate: jest
+          .fn()
+          .mockResolvedValue(overrides?.latestTicket ?? null),
+        markCancelled,
+      } as unknown as SubstitutionTicketMapper,
+      attendanceAnomalyMapper: {
+        create: createAnomaly,
+      } as unknown as AttendanceAnomalyMapper,
+      operationRecordMapper: {
+        append: appendOp,
+      } as unknown as OperationRecordMapper,
+      entityStateLogMapper: {
+        append: appendStateLog,
+      } as unknown as EntityStateLogMapper,
+      teacherOwnershipPort: (overrides?.monitorPort ?? {
+        getTeacherOwnership: jest.fn().mockResolvedValue({ monitorProfileId: 'mon_1' }),
+      }) as any,
+      settlementFreezePort: settlementFreezePort as any,
+      notificationPort: overrides?.notificationPort as any,
+      now: () => new Date('2026-12-02T03:00:00.000Z'),
+    });
+
+    return {
+      service,
+      markCancelled,
+      appendStateLog,
+      createAnomaly,
+      appendOp,
+    };
+  };
+
+  it('rejects with 503 when settlement freeze guard is not ready and 409 when timeslot is frozen', async () => {
+    const notReady = buildRefundService({ isReady: false });
+    await expect(
+      notReady.service.refundAnomalyUnattended(
+        { timeslotId: 'ts_001', responsibility: 'TEACHER', reason: 'Unattended' },
+        { accountId: 'adm_1', role: 'ADMIN' }
+      )
+    ).rejects.toMatchObject({ statusCode: 503, errorCode: 'SETTLEMENT_GUARD_NOT_READY' });
+
+    const frozen = buildRefundService({ isFrozen: true });
+    await expect(
+      frozen.service.refundAnomalyUnattended(
+        { timeslotId: 'ts_001', responsibility: 'TEACHER', reason: 'Unattended' },
+        { accountId: 'adm_1', role: 'ADMIN' }
+      )
+    ).rejects.toMatchObject({ statusCode: 409, errorCode: 'SETTLEMENT_ALREADY_FROZEN' });
+  });
+
+  it('rejects 404 when timeslot is missing and 409 when status is not COMPLETED', async () => {
+    const missing = buildRefundService({ ts: null });
+    await expect(
+      missing.service.refundAnomalyUnattended(
+        { timeslotId: 'ts_001', responsibility: 'PLATFORM', reason: 'Missing' },
+        { accountId: 'adm_1', role: 'ADMIN' }
+      )
+    ).rejects.toMatchObject({ statusCode: 404, errorCode: 'TIMESLOT_NOT_FOUND' });
+
+    const notCompleted = buildRefundService({ ts: makeTimeslot({ status: 'SCHEDULED' }) });
+    await expect(
+      notCompleted.service.refundAnomalyUnattended(
+        { timeslotId: 'ts_001', responsibility: 'PLATFORM', reason: 'Not completed' },
+        { accountId: 'adm_1', role: 'ADMIN' }
+      )
+    ).rejects.toMatchObject({ statusCode: 409, errorCode: 'INVALID_TIMESLOT_STATE' });
+  });
+
+  it('cancels FULFILLED substitution ticket, records TEACHER anomaly, and dispatches notification', async () => {
+    const dispatchAfterCommit = jest.fn().mockResolvedValue(undefined);
+    const { service, markCancelled, appendStateLog, createAnomaly, appendOp } = buildRefundService({
+      ts: makeTimeslot({
+        id: 'ts_comp_1',
+        status: 'COMPLETED',
+        originalTeacherId: 'tch_1',
+        currentTeacherId: 'tch_sub_B',
+        lessonStartAt: new Date('2026-12-02T01:00:00.000Z'),
+      }),
+      latestTicket: { id: 'sub_tkt_1', status: 'FULFILLED' },
+      notificationPort: { dispatchAfterCommit },
+    });
+
+    const result = await service.refundAnomalyUnattended(
+      { timeslotId: 'ts_comp_1', responsibility: 'TEACHER', reason: 'Teacher absent after close' },
+      { accountId: 'adm_1', accountName: 'Admin One', role: 'ADMIN' }
+    );
+
+    expect(result).toEqual({
+      timeslotId: 'ts_comp_1',
+      cancelledTicketId: 'sub_tkt_1',
+      anomalyId: 'ano_refund_1',
+      operationRecordId: 'opr_refund_1',
+    });
+    expect(markCancelled).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'sub_tkt_1',
+        cancelCode: 'ANOMALY_REFUND',
+      }),
+      expect.anything()
+    );
+    expect(appendStateLog).toHaveBeenCalledWith(
+      expect.objectContaining({
+        entityType: 'SUBSTITUTION_TICKET',
+        fromStatus: 'FULFILLED',
+        toStatus: 'CANCELLED',
+      }),
+      expect.anything()
+    );
+    expect(createAnomaly).toHaveBeenCalledWith(
+      expect.objectContaining({
+        anomalyType: 'ANOMALY_REFUND_TEACHER',
+        teacherId: 'tch_sub_B',
+      }),
+      expect.anything()
+    );
+    expect(appendOp).toHaveBeenCalledTimes(1);
+    expect(dispatchAfterCommit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        eventType: 'ANOMALY_REFUND_UNATTENDED',
+        timeslotIds: ['ts_comp_1'],
+      })
+    );
+  });
+
+  it('skips teacher anomaly creation when responsibility is PLATFORM', async () => {
+    const { service, markCancelled, createAnomaly, appendOp } = buildRefundService({
+      ts: makeTimeslot({
+        id: 'ts_comp_2',
+        status: 'COMPLETED',
+        lessonStartAt: new Date('2026-12-02T01:00:00.000Z'),
+      }),
+      latestTicket: null,
+    });
+
+    const result = await service.refundAnomalyUnattended(
+      { timeslotId: 'ts_comp_2', responsibility: 'PLATFORM', reason: 'Platform waiver' },
+      { accountId: 'adm_1', role: 'ADMIN' }
+    );
+
+    expect(result.cancelledTicketId).toBeNull();
+    expect(result.anomalyId).toBeNull();
+    expect(markCancelled).not.toHaveBeenCalled();
+    expect(createAnomaly).not.toHaveBeenCalled();
+    expect(appendOp).toHaveBeenCalledTimes(1);
+  });
+});

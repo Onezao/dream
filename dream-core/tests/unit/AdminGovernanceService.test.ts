@@ -485,4 +485,70 @@ describe('AdminGovernanceService (Unit Tests)', () => {
       adminId: 'admOrd000001',
     });
   });
+
+  it('updateAdminDisplayName enforces validation, permanent-primary guard, 404, and logs audit', async () => {
+    await expect(
+      service.updateAdminDisplayName('accMaster001', 'admOrd000001', { displayName: '' })
+    ).rejects.toMatchObject({ statusCode: 400, errorCode: 'VALIDATION_FAILED' });
+
+    mockAdminMapper.findActiveByAccountId.mockResolvedValueOnce(
+      createAdminRecord({ isPermanentPrimary: false })
+    );
+    await expect(
+      service.updateAdminDisplayName('accOrd000001', 'admOrd000001', { displayName: 'New Name' })
+    ).rejects.toMatchObject({ statusCode: 403, errorCode: 'PERMANENT_MASTER_ADMIN_REQUIRED' });
+
+    mockAdminMapper.findActiveByAccountId.mockResolvedValueOnce(createAdminRecord());
+    mockAdminMapper.findById.mockResolvedValueOnce(
+      createAdminRecord({ id: 'admOrd000001', status: 'REVOKED' })
+    );
+    await expect(
+      service.updateAdminDisplayName('accMaster001', 'admOrd000001', { displayName: 'New Name' })
+    ).rejects.toMatchObject({ statusCode: 404, errorCode: 'ADMIN_NOT_FOUND' });
+
+    const target = createAdminRecord({
+      id: 'admOrd000001',
+      accountId: 'accOrd000001',
+      displayName: 'Old Ops',
+      isPermanentPrimary: false,
+    });
+    const renamed = createAdminRecord({ ...target, displayName: 'New Ops' });
+    mockAdminMapper.findActiveByAccountId.mockResolvedValueOnce(createAdminRecord());
+    mockAdminMapper.findById.mockResolvedValueOnce(target);
+    mockAdminMapper.updateDisplayName.mockResolvedValueOnce(renamed);
+    mockAuthPort.findByIds.mockResolvedValueOnce(
+      new Map([
+        [
+          'accOrd000001',
+          {
+            id: 'accOrd000001',
+            email: 'leo@topee.top',
+            nickname: 'Leo',
+            emailConfirmedAt: new Date('2026-01-01T00:00:00Z'),
+            accountStatus: 'ACTIVE',
+            deletedAt: null,
+            bannedUntil: null,
+            lockedUntil: null,
+          },
+        ],
+      ])
+    );
+
+    const dto = await service.updateAdminDisplayName(
+      'accMaster001',
+      'admOrd000001',
+      { displayName: 'New Ops' },
+      'trace-rename-1'
+    );
+    expect(dto.displayName).toBe('New Ops');
+    expect(mockAuditMapper.append).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'ADMIN_RENAMED',
+        beforeState: { displayName: 'Old Ops' },
+        afterState: { displayName: 'New Ops' },
+      }),
+      expect.anything()
+    );
+    expect(mockIdentityService.invalidateRoleDirectoryCache).toHaveBeenCalled();
+  });
 });

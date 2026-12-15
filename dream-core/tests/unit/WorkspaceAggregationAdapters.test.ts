@@ -470,6 +470,76 @@ describe('WorkspaceAggregationAdapters (M0 Home Feed Production Adapters)', () =
       expect(raw.notificationCard).toBeNull();
     });
 
+    it('sorts student and group progress by latest update time, 1v1 before group, then sortOrder', async () => {
+      const olderStudentDate = new Date('2026-12-01T00:00:00Z');
+      const newerGroupDate = new Date('2026-12-05T00:00:00Z');
+      const tieDate = new Date('2026-12-03T00:00:00Z');
+
+      const deps = buildParentDeps();
+      deps.classStudentMapper = {
+        listActiveClassIdsByStudent: jest.fn(async () => ['cls_1']),
+      } as unknown as typeof deps.classStudentMapper;
+      deps.learningProgressService = {
+        listTargetProgress: jest.fn(async (_actor, targetType) => {
+          if (targetType === 'STUDENT') {
+            return [
+              {
+                id: 'lp_s_old',
+                coursewareId: 'cw_000000001',
+                currentLevelId: null,
+                processNote: 'Old student',
+                sortOrder: 1,
+                lastTeacherUpdatedAt: olderStudentDate,
+                lastUpdatedAt: olderStudentDate,
+              },
+              {
+                id: 'lp_s_tie',
+                coursewareId: 'cw_000000001',
+                currentLevelId: null,
+                processNote: 'Tie student',
+                sortOrder: 2,
+                lastTeacherUpdatedAt: null,
+                lastUpdatedAt: tieDate,
+              },
+            ];
+          }
+          return [
+            {
+              id: 'lp_g_new',
+              coursewareId: 'cw_000000001',
+              currentLevelId: null,
+              processNote: 'New group',
+              sortOrder: 1,
+              lastTeacherUpdatedAt: newerGroupDate,
+              lastUpdatedAt: newerGroupDate,
+            },
+            {
+              id: 'lp_g_tie',
+              coursewareId: 'cw_000000001',
+              currentLevelId: null,
+              processNote: 'Tie group',
+              sortOrder: 1,
+              lastTeacherUpdatedAt: tieDate,
+              lastUpdatedAt: tieDate,
+            },
+          ];
+        }),
+      } as unknown as typeof deps.learningProgressService;
+
+      const adapter = new ProductionParentHomeFeedAdapter(deps);
+      const raw = await adapter.getRawHomeFeed({
+        accountId: 'acc_parent_01',
+        studentProfileId: 'stu_00000001',
+      });
+
+      expect(raw.coursewareCandidate?.items?.map((item) => item.fullNote)).toEqual([
+        'New group',
+        'Tie student',
+        'Tie group',
+        'Old student',
+      ]);
+    });
+
     it('returns booked timeslots, orders, and movements for getAssetsAndBills', async () => {
       const adapter = new ProductionParentHomeFeedAdapter(buildParentDeps());
 
@@ -652,6 +722,76 @@ describe('WorkspaceAggregationAdapters (M0 Home Feed Production Adapters)', () =
         teacherCount: 1,
         classCount: 1,
       });
+    });
+  });
+
+  describe('ProductionTeacherDashboardAdapter class candidates', () => {
+    it('aggregates CLASS target progress alongside STUDENT target progress', async () => {
+      const adapter = new ProductionTeacherDashboardAdapter({
+        timeslotMapper: {
+          countTeacherWeeklySummary: jest.fn(async () => ({
+            currentCompletedCount: 0,
+            currentScheduledCount: 1,
+            lastCompletedCount: 0,
+          })),
+          findTeacherDashboardSlots: jest.fn(async ({ status }: { status: string }) =>
+            status === 'SCHEDULED'
+              ? {
+                  total: 1,
+                  rows: [
+                    {
+                      id: 'ts_grp_1',
+                      slotKind: 'GROUP',
+                      status: 'SCHEDULED',
+                      studentProfileId: null,
+                      actualStudentProfileId: null,
+                      classId: 'cls_1',
+                      originalTeacherId: 'tch_1',
+                      currentTeacherId: 'tch_1',
+                      lessonDate: '2026-03-11',
+                      slotStartAt: '10:00',
+                      slotEndAt: '10:30',
+                      lessonStartAt: new Date('2026-03-11T02:00:00.000Z'),
+                      lessonEndAt: new Date('2026-03-11T02:30:00.000Z'),
+                    },
+                  ],
+                }
+              : { total: 0, rows: [] }
+          ),
+        } as never,
+        classMapper: {
+          listByFilter: jest.fn(async () => [
+            { id: 'cls_1', name: 'Group A', shortName: 'GA' },
+          ]),
+        } as never,
+        coursewareMapper: {
+          listAll: jest.fn(async () => [{ id: 'cw_1', nameZh: 'CW1', nameEn: 'CW1' }]),
+        } as never,
+        learningProgressService: {
+          listTargetProgress: jest.fn(async () => [
+            {
+              id: 'lp_cls_1',
+              coursewareId: 'cw_1',
+              currentLevelId: null,
+              processNote: 'Group Note',
+              sortOrder: 1,
+              lastTeacherUpdatedAt: new Date('2026-03-09T10:00:00.000Z'),
+              lastUpdatedAt: new Date('2026-03-09T10:00:00.000Z'),
+            },
+          ]),
+        } as never,
+        now: () => Date.parse('2026-03-10T04:00:00.000Z'),
+      });
+
+      const raw = await adapter.getRawDashboard({
+        accountId: 'acc_t1',
+        teacherProfileId: 'tch_1',
+        upcomingOffset: 0,
+        completedOffset: 0,
+        limit: 6,
+      });
+
+      expect(raw.coursewareCandidatesByTarget?.cls_1).toHaveLength(1);
     });
   });
 });
