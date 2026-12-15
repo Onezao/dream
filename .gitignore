@@ -38,7 +38,10 @@ dream-backend-image-*.tar.gz
 coverage/
 .nyc_output/
 playwright-report/
+playwright-report-live/
 test-results/
+test-results-live/
+e2e-live/.auth/
 *.lcov
 
 # OS & Editor
