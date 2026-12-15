@@ -26,7 +26,11 @@
     "build:core": "npm run build --workspace=@topeetop/dream-core",
     "core:check": "node scripts/sync-core-version.mjs --check",
     "core:sync": "node scripts/sync-core-version.mjs --sync",
-    "docs:check": "node scripts/check-context-map.mjs"
+    "docs:check": "node scripts/check-context-map.mjs",
+    "db:audit": "node scripts/audit-db-invariants.mjs",
+    "db:check-migrations": "node scripts/check-db-migrations.mjs --with-schema-baseline --strict-idempotent",
+    "db:check-migrations:cold": "node scripts/check-db-migrations.mjs",
+    "db:check-schema-drift": "node scripts/check-db-migrations.mjs --with-schema-baseline --compare-live"
   },
   "keywords": [
     "scheduling",
