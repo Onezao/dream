@@ -408,7 +408,7 @@ export class TeacherSalaryService {
             entityId: report.id,
             fromStatus: null,
             toStatus: 'DRAFT_REVIEW',
-            actorAccountId: 'SYSTEM_WORKER',
+            actorAccountId: null,
             reason: 'WEEKLY_SALARY_DRAFT_GENERATED',
             contextJson: {
               isoWeekCode,
@@ -482,7 +482,7 @@ export class TeacherSalaryService {
             entityId: report.id,
             fromStatus: 'DRAFT_REVIEW',
             toStatus: 'READY_TO_PAY',
-            actorAccountId: 'SYSTEM_WORKER',
+            actorAccountId: null,
             reason: 'TUESDAY_AUTO_RELEASE',
           },
           client

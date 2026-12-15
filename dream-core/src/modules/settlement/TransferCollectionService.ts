@@ -263,7 +263,7 @@ export class TransferCollectionService {
             entityId: order.id,
             fromStatus: null,
             toStatus: 'DRAFT_PENDING_PAY',
-            actorAccountId: 'SYSTEM_WORKER',
+            actorAccountId: null,
             reason: 'WEEKLY_TRANSFER_DRAFT_GENERATED',
             contextJson: {
               weekStartDate,

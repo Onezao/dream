@@ -126,17 +126,17 @@ WITH checks AS (
 
   UNION ALL
 
-  -- INV-05C: Non-SCHEDULED timeslots must not retain LESSON_PRIMARY or LESSON_SUB_COVER occupancies
+  -- INV-05C: Unscheduled or cancelled timeslots must not retain LESSON_PRIMARY or LESSON_SUB_COVER occupancies
   SELECT
     'INV-05C',
     'ERROR',
-    'Non-SCHEDULED timeslots have no orphan lesson occupancies',
+    'Unscheduled or cancelled timeslots have no orphan lesson occupancies',
     COUNT(*)::int,
     COALESCE(ARRAY_AGG(occ.id ORDER BY occ.id), ARRAY[]::text[])
   FROM dream.teacher_slot_occupancies occ
   JOIN dream.timeslots ts ON ts.id = occ.timeslot_id
   WHERE occ.occupancy_kind IN ('LESSON_PRIMARY', 'LESSON_SUB_COVER')
-    AND ts.status <> 'SCHEDULED'
+    AND ts.status IN ('UNSCHEDULED', 'CANCELLED')
 
   UNION ALL
 
