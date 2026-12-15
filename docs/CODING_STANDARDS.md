@@ -83,6 +83,9 @@ dream/
   - **跨表事务编排**：Service 层跨表事务统一通过 `@topeetop/shared-core` 的 `DatabaseService.executeTx(client => ...)` 编排，并在回调内将同一 `client: PoolClient` 透传给相关 Mapper；严禁在事务内调用外部 HTTP/邮件。
   - **独立查询分流**：优先通过注入的 `this.db.executeQuery` 执行；若未注入实例则平滑回退至 `@topeetop/shared-core` 全局单例。
 - **白盒单测标准**：单元测试必须通过构造函数直接传入 `mockDb: jest.Mocked<DatabaseService>`，严禁使用模块级劫持（Monkey Patching）。
+- **Mapper 测试覆盖分级**：
+  - **无需机械覆盖**：简单单表 `INSERT` / `findById` 等直白 CRUD 不强制补写 `mockDb` 单测（避免制造虚假覆盖率）。
+  - **强制覆盖范围**：凡涉及 **动态 `WHERE` 拼接、游标分页（Keyset）、`UNNEST` 批量绑定、多表 `JOIN` 聚合** 的核心 Mapper 方法，必须确保有对应测试覆盖——在 `dream-core/tests/unit/*Mappers.test.ts` 验证入参拼装与行映射，并优先在 `dream-core/tests/integration/*.int.test.ts` 真实 PostgreSQL 中验证 SQL 语法、字段类型强转与索引约束。
 
 ### 2.3 Service 职责
 - 负责复杂业务编排、状态机流转与计算器调度；
