@@ -582,4 +582,159 @@ test.describe('Wave B M3A/M3D Calendar, Scheduling & M3B Attendance E2E', () => 
 
     expect(pageErrors).toEqual([]);
   });
+
+  test('P0: M3B one-step substitute handles 409 conflict error UI, resets loading, and succeeds on retry', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.clock.install({ time: new Date('2026-11-30T08:00:00+08:00') });
+    await setupM3AdminMocks(page);
+
+    await page.route('**/api/dream/v1/substitution/candidates**', (route) =>
+      fulfillJson(route, 200, {
+        candidates: [
+          {
+            teacherId: 'tch_00000002',
+            displayName: 'Teacher Leo',
+            hasTaughtBefore: false,
+            weeklyBookedCount: 3,
+            tierDelta: 0,
+            isCrossHighTier: false,
+          },
+        ],
+        unavailableCandidates: [],
+      })
+    );
+
+    let subAttempts = 0;
+    const submittedPayloads: Array<Record<string, unknown>> = [];
+    await page.route('**/api/dream/v1/substitution/one-step', async (route) => {
+      subAttempts += 1;
+      submittedPayloads.push(route.request().postDataJSON() as Record<string, unknown>);
+      if (subAttempts === 1) {
+        return fulfillJson(route, 409, {
+          success: false,
+          error: {
+            code: 'TEACHER_BUSY',
+            message: 'Substitute teacher already booked at this slot',
+          },
+        });
+      }
+      return fulfillJson(route, 200, {
+        success: true,
+        data: { ticketId: 'sub_ticket_01', status: 'ASSIGNED' },
+      });
+    });
+
+    await page.goto('/calendar');
+    await page.getByRole('button', { name: 'AliceL8' }).click();
+
+    await page.getByRole('button', { name: /一步指派代课|One-Step Substitute/i }).click();
+    await page.getByRole('button', { name: /智能筛师|Find Candidates/i }).click();
+    await page.getByRole('button', { name: /Teacher Leo/i }).click();
+    await page.getByPlaceholder(/请填写原因说明|Enter reason/i).fill('原老师临时请假');
+
+    const submitBtn = page.getByRole('button', { name: /^(提交|Submit)$/ });
+
+    // First submit -> 409 conflict
+    const firstSubPromise = page.waitForResponse(
+      (res) =>
+        new URL(res.url()).pathname === '/api/dream/v1/substitution/one-step' &&
+        res.request().method() === 'POST'
+    );
+    await submitBtn.click();
+    const firstSubRes = await firstSubPromise;
+    expect(firstSubRes.status()).toBe(409);
+
+    await expect(page.getByText('Substitute teacher already booked at this slot')).toBeVisible();
+    await expect(submitBtn).toBeEnabled();
+
+    // Retry submit -> 200 success
+    const retrySubPromise = page.waitForResponse(
+      (res) =>
+        new URL(res.url()).pathname === '/api/dream/v1/substitution/one-step' &&
+        res.request().method() === 'POST'
+    );
+    await submitBtn.click();
+    const retrySubRes = await retrySubPromise;
+    expect(retrySubRes.status()).toBe(200);
+    expect(submittedPayloads).toHaveLength(2);
+    expect(submittedPayloads[1]).toMatchObject({
+      subTeacherId: 'tch_00000002',
+      reason: '原老师临时请假',
+    });
+
+    await expect(page.getByText('Substitute teacher already booked at this slot')).toHaveCount(0);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('P0: M3B 1v1 leave handles 500 server error, preserves drawer state, and succeeds on retry', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.clock.install({ time: new Date('2026-11-30T08:00:00+08:00') });
+    await setupM3AdminMocks(page);
+
+    let leaveAttempts = 0;
+    const leavePayloads: Array<Record<string, unknown>> = [];
+    await page.route('**/api/dream/v1/attendance/1v1-leave', async (route) => {
+      leaveAttempts += 1;
+      leavePayloads.push(route.request().postDataJSON() as Record<string, unknown>);
+      if (leaveAttempts === 1) {
+        return fulfillJson(route, 500, {
+          success: false,
+          error: {
+            code: 'INTERNAL_ERROR',
+            message: 'Temporary attendance service failure',
+          },
+        });
+      }
+      return fulfillJson(route, 200, {
+        success: true,
+        data: { releasedCount: 1 },
+      });
+    });
+
+    await page.goto('/calendar');
+    await page.getByRole('button', { name: 'AliceL8' }).click();
+
+    await page.getByRole('button', { name: /1v1 请假退期待排|1v1 Leave/i }).click();
+    await page.getByPlaceholder(/请填写原因说明|Enter reason/i).fill('学员生病请假');
+
+    const submitBtn = page.getByRole('button', { name: /^(提交|Submit)$/ });
+
+    // First submit -> 500
+    const firstLeavePromise = page.waitForResponse(
+      (res) =>
+        new URL(res.url()).pathname === '/api/dream/v1/attendance/1v1-leave' &&
+        res.request().method() === 'POST'
+    );
+    await submitBtn.click();
+    const firstLeaveRes = await firstLeavePromise;
+    expect(firstLeaveRes.status()).toBe(500);
+
+    await expect(page.getByText('Temporary attendance service failure')).toBeVisible();
+    await expect(submitBtn).toBeEnabled();
+
+    // Retry submit -> 200
+    const retryLeavePromise = page.waitForResponse(
+      (res) =>
+        new URL(res.url()).pathname === '/api/dream/v1/attendance/1v1-leave' &&
+        res.request().method() === 'POST'
+    );
+    await submitBtn.click();
+    const retryLeaveRes = await retryLeavePromise;
+    expect(retryLeaveRes.status()).toBe(200);
+    expect(leavePayloads).toHaveLength(2);
+    expect(leavePayloads[1]).toMatchObject({
+      reason: '学员生病请假',
+    });
+
+    await expect(page.getByText('Temporary attendance service failure')).toHaveCount(0);
+    expect(pageErrors).toEqual([]);
+  });
 });

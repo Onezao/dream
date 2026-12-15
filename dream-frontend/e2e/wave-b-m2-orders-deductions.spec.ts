@@ -580,4 +580,133 @@ test.describe('Wave B M2 Orders & Deductions E2E', () => {
     await expect(page.getByRole('button', { name: '退款与核销明细' })).toHaveCount(0);
     expect(pageErrors).toEqual([]);
   });
+
+  test('P0: Create order handles 400 validation error and network abort, resets loading, and succeeds on retry', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    const tracker = await setupAdminOrdersAndDeductionsMocks(page);
+
+    let postAttempts = 0;
+    await page.route('**/api/dream/v1/orders', async (route) => {
+      if (route.request().method() !== 'POST') {
+        return route.fallback();
+      }
+      postAttempts += 1;
+      if (postAttempts === 1) {
+        return fulfillJson(route, 400, {
+          success: false,
+          error: {
+            code: 'INVALID_RECEIVED_POINTS',
+            message: 'Received points mismatch expected total',
+          },
+        });
+      }
+      if (postAttempts === 2) {
+        return route.abort('failed');
+      }
+      return route.fallback();
+    });
+
+    await page.goto('/admin/orders');
+    await page.getByRole('button', { name: '新建购课单' }).click();
+    await expect(page.getByText('购课类型')).toBeVisible();
+
+    const submitBtn = page.getByRole('button', { name: '提交购课单' });
+
+    // Attempt 1: 400 error
+    await submitBtn.click();
+    await expect(page.getByText('Received points mismatch expected total')).toBeVisible();
+    await expect(submitBtn).toBeEnabled();
+    expect(tracker.createdOrderPayloads).toHaveLength(0);
+
+    // Attempt 2: network abort
+    await submitBtn.click();
+    await expect(submitBtn).toBeEnabled();
+    expect(tracker.createdOrderPayloads).toHaveLength(0);
+
+    // Attempt 3: fallback to mock 200 success
+    const okPromise = page.waitForResponse(
+      (res) =>
+        new URL(res.url()).pathname === '/api/dream/v1/orders' && res.request().method() === 'POST'
+    );
+    await submitBtn.click();
+    const okRes = await okPromise;
+    expect(okRes.status()).toBe(200);
+    expect(tracker.createdOrderPayloads).toHaveLength(1);
+    await expect(page.getByRole('button', { name: /ord_created_1v1/ })).toBeVisible();
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('P0: Deduction blind confirmation handles 400 error UI, keeps modal open, and succeeds on retry', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    const tracker = await setupAdminOrdersAndDeductionsMocks(page);
+
+    let deductionAttempts = 0;
+    await page.route('**/api/dream/v1/orders/deductions', async (route) => {
+      if (route.request().method() !== 'POST') {
+        return route.fallback();
+      }
+      deductionAttempts += 1;
+      if (deductionAttempts === 1) {
+        return fulfillJson(route, 400, {
+          success: false,
+          error: {
+            code: 'BLIND_CONFIRM_MISMATCH',
+            message: 'Blind confirmation mismatch or insufficient unscheduled slots',
+          },
+        });
+      }
+      return route.fallback();
+    });
+
+    await page.goto('/admin/deductions');
+    await page.getByRole('button', { name: '发起课次核销' }).click();
+    await expect(page.getByText('发起 1v1 课次核销')).toBeVisible();
+
+    await page.getByPlaceholder('本次核销节数').fill('2');
+    await page.getByPlaceholder('请填写线下退款方式与核对说明').fill('测试核销异常恢复');
+    await page.getByRole('button', { name: '下一步：双要素确认' }).click();
+    await expect(page.getByText('双要素盲输确认')).toBeVisible();
+
+    await page
+      .locator('label', { hasText: '二次确认：请输入学员规范英文名' })
+      .locator('..')
+      .locator('input')
+      .fill('AliceL8');
+    await page
+      .locator('label', { hasText: '二次确认：请输入核销总节数' })
+      .locator('..')
+      .locator('input')
+      .fill('2');
+
+    const confirmBtn = page.getByRole('button', { name: '确认核销（不可撤销）' });
+
+    // Attempt 1: 400 error
+    await confirmBtn.click();
+    await expect(
+      page.getByText('Blind confirmation mismatch or insufficient unscheduled slots')
+    ).toBeVisible();
+    await expect(confirmBtn).toBeEnabled();
+    expect(tracker.createdDeductionPayloads).toHaveLength(0);
+
+    // Attempt 2: retry -> 200 success
+    const okPromise = page.waitForResponse(
+      (res) =>
+        new URL(res.url()).pathname === '/api/dream/v1/orders/deductions' &&
+        res.request().method() === 'POST'
+    );
+    await confirmBtn.click();
+    const okRes = await okPromise;
+    expect(okRes.status()).toBe(200);
+    expect(tracker.createdDeductionPayloads).toHaveLength(1);
+    await expect(page.getByText('ded_00000001')).toBeVisible();
+    expect(pageErrors).toEqual([]);
+  });
 });

@@ -370,4 +370,156 @@ test.describe('Wave B M5 Finance & Settlement E2E', () => {
     expect(detailText).not.toMatch(/¥|\$|单价|试算|积分|Pts/);
     expect(pageErrors).toEqual([]);
   });
+
+  test('P0: Transfer order reject modal handles 409 conflict UI, resets loading, and succeeds on retry', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await setupFinanceMocks(page, 'permanentAdmin');
+
+    let rejectAttempts = 0;
+    const rejectPayloads: Array<Record<string, unknown>> = [];
+    await page.route('**/api/dream/v1/finance/transfer-orders/to_pending_01/reject', async (route) => {
+      rejectAttempts += 1;
+      rejectPayloads.push(route.request().postDataJSON() as Record<string, unknown>);
+      if (rejectAttempts === 1) {
+        return fulfillJson(route, 409, {
+          success: false,
+          error: {
+            code: 'VERSION_CONFLICT',
+            message: 'Transfer order status changed concurrently',
+          },
+        });
+      }
+      return fulfillJson(route, 200, {
+        success: true,
+        data: {
+          order: {
+            ...TRANSFER_ORDER_PENDING,
+            status: 'DRAFT',
+            rejectReason: '凭证金额模糊',
+          },
+        },
+      });
+    });
+
+    await page.goto('/finance/transfer-orders/to_pending_01');
+    await page.getByRole('button', { name: /驳回退回草稿|Reject to Draft/i }).click();
+
+    await page.locator('#rejectReasonTextarea').fill('凭证金额模糊');
+    const confirmBtn = page.getByRole('button', { name: /^(确认|Confirm)$/ });
+
+    // Attempt 1 -> 409
+    const firstRejectPromise = page.waitForResponse(
+      (res) =>
+        new URL(res.url()).pathname === '/api/dream/v1/finance/transfer-orders/to_pending_01/reject' &&
+        res.request().method() === 'POST'
+    );
+    await confirmBtn.click();
+    const firstRes = await firstRejectPromise;
+    expect(firstRes.status()).toBe(409);
+
+    await expect(page.getByText('Transfer order status changed concurrently')).toBeVisible();
+    await expect(confirmBtn).toBeEnabled();
+
+    // Attempt 2 -> 200
+    const retryPromise = page.waitForResponse(
+      (res) =>
+        new URL(res.url()).pathname === '/api/dream/v1/finance/transfer-orders/to_pending_01/reject' &&
+        res.request().method() === 'POST'
+    );
+    await confirmBtn.click();
+    const retryRes = await retryPromise;
+    expect(retryRes.status()).toBe(200);
+    expect(rejectPayloads).toHaveLength(2);
+    expect(rejectPayloads[1]).toEqual({ reason: '凭证金额模糊' });
+
+    await expect(page.getByText('Transfer order status changed concurrently')).toHaveCount(0);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('P0: Salary report adjustment and mark-paid handle 400 error UI and submit successfully', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await setupFinanceMocks(page, 'permanentAdmin');
+
+    let adjustAttempts = 0;
+    const adjustPayloads: Array<Record<string, unknown>> = [];
+    await page.route('**/api/dream/v1/finance/salary-reports/sr_ready_01/adjustments', async (route) => {
+      adjustAttempts += 1;
+      adjustPayloads.push(route.request().postDataJSON() as Record<string, unknown>);
+      if (adjustAttempts === 1) {
+        return fulfillJson(route, 400, {
+          success: false,
+          error: {
+            code: 'INVALID_ADJUSTMENT',
+            message: 'Adjustment exceeds allowed cap',
+          },
+        });
+      }
+      return fulfillJson(route, 200, {
+        success: true,
+        data: { report: SALARY_REPORT_READY },
+      });
+    });
+
+    const markPaidPayloads: Array<Record<string, unknown>> = [];
+    await page.route('**/api/dream/v1/finance/salary-reports/sr_ready_01/mark-paid', async (route) => {
+      markPaidPayloads.push(route.request().postDataJSON() as Record<string, unknown>);
+      return fulfillJson(route, 200, {
+        success: true,
+        data: {
+          report: {
+            ...SALARY_REPORT_READY,
+            status: 'PAID',
+          },
+        },
+      });
+    });
+
+    await page.goto('/finance/salary-reports/sr_ready_01');
+
+    // Adjustment form: 400 error -> retry 200
+    await page.getByRole('button', { name: /新增差额调整|Add Adjustment/i }).click();
+    await page.locator('#adjustReasonTextarea').fill('补录试听课差额');
+    const confirmAdjustBtn = page.getByRole('button', { name: /^(确认|Confirm)$/ });
+
+    await confirmAdjustBtn.click();
+    await expect(page.getByText('Adjustment exceeds allowed cap')).toBeVisible();
+    await expect(confirmAdjustBtn).toBeEnabled();
+
+    const adjustOkPromise = page.waitForResponse(
+      (res) =>
+        new URL(res.url()).pathname === '/api/dream/v1/finance/salary-reports/sr_ready_01/adjustments' &&
+        res.request().method() === 'POST'
+    );
+    await confirmAdjustBtn.click();
+    const adjustOkRes = await adjustOkPromise;
+    expect(adjustOkRes.status()).toBe(200);
+    expect(adjustPayloads).toHaveLength(2);
+    expect(adjustPayloads[1]).toMatchObject({
+      adjustmentCategory: '1V1',
+      deltaCount: 1,
+      reason: '补录试听课差额',
+    });
+    await expect(page.getByText('Adjustment exceeds allowed cap')).toHaveCount(0);
+
+    // Mark paid form submission
+    await page.getByRole('button', { name: /标记为已打款发薪|Mark as Paid/i }).click();
+    const markPaidPromise = page.waitForResponse(
+      (res) =>
+        new URL(res.url()).pathname === '/api/dream/v1/finance/salary-reports/sr_ready_01/mark-paid' &&
+        res.request().method() === 'POST'
+    );
+    await page.getByRole('button', { name: /^(确认|Confirm)$/ }).last().click();
+    const markPaidRes = await markPaidPromise;
+    expect(markPaidRes.status()).toBe(200);
+    expect(markPaidPayloads).toHaveLength(1);
+    expect(pageErrors).toEqual([]);
+  });
 });
