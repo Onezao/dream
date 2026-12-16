@@ -69,7 +69,7 @@ export async function fetchHomeBadges(
 
 export async function fetchNotificationTicket(since?: string): Promise<string> {
   const res = await request<ApiResponse<{ ticket: string }> | { ticket: string }>(
-    '/api/notification/v1/ticket',
+    '/api/sse/v1/ticket',
     {
       method: 'POST',
       body: JSON.stringify(since ? { since } : {}),

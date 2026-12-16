@@ -2,8 +2,8 @@
 
 process.env.NODE_ENV = 'test';
 
-import { generateKeyPairSync } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
+import type { SseManager } from '@topeetop/sse-core';
 import {
   HomeBadgeService,
   IdentityContextService,
@@ -13,7 +13,9 @@ import {
   type RoleResolutionSnapshot,
 } from '@topeetop/dream-core';
 import { buildApp } from '../src/app.js';
-import { loadConfig, resetConfigCache } from '../src/config/env.config.js';
+import { NotificationSseAdapter } from '../src/adapters/notificationSse.adapter.js';
+import { NotificationRoleInvalidationNotifier } from '../src/adapters/roleInvalidation.notifier.js';
+import { resetConfigCache } from '../src/config/env.config.js';
 import { resetIdentityContextService } from '../src/middlewares/auth.middleware.js';
 
 describe('Home Badges & SSE Signaling (M0/M4)', () => {
@@ -240,124 +242,49 @@ describe('Home Badges & SSE Signaling (M0/M4)', () => {
     });
   });
 
-  it('normalizes POST /api/notification/v1/ticket user to audience=user and serves GET /events without Bearer header', async () => {
-    const { publicKey, privateKey } = generateKeyPairSync('rsa', {
-      modulusLength: 2048,
-      publicKeyEncoding: { type: 'spki', format: 'pem' },
-      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
-    });
+  it('does not mount legacy /api/notification/v1/* or /api/sse/v1/* SSE gateway routes on dream-backend', async () => {
+    const [legacyTicketRes, legacyEventsRes, sseTicketRes] = await Promise.all([
+      app.inject({ method: 'POST', url: '/api/notification/v1/ticket', payload: {} }),
+      app.inject({ method: 'GET', url: '/api/notification/v1/events' }),
+      app.inject({ method: 'POST', url: '/api/sse/v1/ticket', payload: {} }),
+    ]);
 
-    const savedEnv = { ...process.env };
-    process.env.JWT_CURRENT_PUBLIC_KEY = publicKey;
-    process.env.JWT_CURRENT_PRIVATE_KEY_CIPHER = privateKey;
-    process.env.JWT_CURRENT_VERSION = 'v1';
-    process.env.SECRET_MASTER_KEY = 'unit-test-master-key-32-chars!!';
-    resetConfigCache();
-
-    const { JwtTokenProvider } = await import('@topeetop/security-core');
-    const jwtProvider = new JwtTokenProvider({
-      mode: 'two-slot',
-      current: { version: 'v1', publicKey, privateKey },
-    });
-
-    const sseApp = await buildApp({
-      skipDbInit: true,
-      identityService: mockIdentityService,
-      mountAuthPlugin: false,
-      mountNotificationPlugin: true,
-    });
-    await sseApp.ready();
-
-    // 1. POST /ticket without auth -> 401
-    const unauthTicketRes = await sseApp.inject({
-      method: 'POST',
-      url: '/api/notification/v1/ticket',
-      payload: {},
-    });
-    expect(unauthTicketRes.statusCode).toBe(401);
-
-    // 2. POST /ticket with multi-role account -> ticket has audience: 'user'
-    const { accessToken } = jwtProvider.signTokens({
-      userId: 'acc_ord_adm1',
-      email: 'ord@topee.top',
-      sessionId: 'sess_sse_1',
-    });
-
-    const ticketRes = await sseApp.inject({
-      method: 'POST',
-      url: '/api/notification/v1/ticket',
-      headers: {
-        authorization: `Bearer ${accessToken}`,
-      },
-      payload: {},
-    });
-    expect(ticketRes.statusCode).toBe(200);
-    const ticket = ticketRes.json().data.ticket as string;
-    const verified = jwtProvider.verifySseTicket(ticket);
-    expect(verified.userId).toBe('acc_ord_adm1');
-    expect(verified.audience).toBe('user');
-
-    // 3. GET /events without ticket -> 401 from SseHub (NOT Bearer middleware)
-    const missingTicketRes = await sseApp.inject({
-      method: 'GET',
-      url: '/api/notification/v1/events',
-    });
-    expect(missingTicketRes.statusCode).toBe(401);
-
-    // 4. GET /events with ?ticket= (no Bearer header) -> passes ticket auth, sets anti-buffering headers, and schedules 50-60s soft-close timer
-    const setTimeoutSpy = jest.spyOn(global, 'setTimeout');
-    const clearTimeoutSpy = jest.spyOn(global, 'clearTimeout');
-    try {
-      const eventsRes = await sseApp.inject({
-        method: 'GET',
-        url: `/api/notification/v1/events?ticket=${encodeURIComponent(ticket)}`,
-      });
-      // light-my-request uses mock IncomingMessage/ServerResponse rejected by better-sse,
-      // but preHandler + SseHub ticket verification succeed (not 401) and headers/timer are applied.
-      expect(eventsRes.statusCode).not.toBe(401);
-      expect(eventsRes.headers['x-accel-buffering']).toBe('no');
-      expect(eventsRes.headers['cache-control']).toBe('no-cache, no-transform');
-      const softCloseCall = setTimeoutSpy.mock.calls.find(
-        ([, delay]) => typeof delay === 'number' && delay >= 50_000 && delay < 60_000
-      );
-      expect(softCloseCall).toBeDefined();
-      expect(clearTimeoutSpy).toHaveBeenCalled();
-    } finally {
-      setTimeoutSpy.mockRestore();
-      clearTimeoutSpy.mockRestore();
-    }
-
-    await sseApp.close();
-    process.env = savedEnv;
-    resetConfigCache();
+    expect(legacyTicketRes.statusCode).toBe(404);
+    expect(legacyEventsRes.statusCode).toBe(404);
+    expect(sseTicketRes.statusCode).toBe(404);
   });
 
-  it('fails fast when SECRET_MASTER_KEY is missing in non-test env with notification plugin enabled', () => {
-    const savedEnv = { ...process.env };
-    process.env.NODE_ENV = 'development';
-    process.env.CONFIG_PATH = '/dev/null';
-    process.env.DB_URL = 'postgresql://u:p@localhost:5432/dream_dev';
-    process.env.MOUNT_NOTIFICATION_PLUGIN = 'true';
-    delete process.env.SECRET_MASTER_KEY;
-    resetConfigCache();
+  it('publishes BADGE_SYNC and ROLE_CONTEXT_INVALIDATED via sse-core createMessage without audience', async () => {
+    const createMessage = jest.fn().mockResolvedValue({ id: 1 });
+    const mockSseManager = { createMessage } as unknown as SseManager;
 
-    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
-    const exitSpy = jest
-      .spyOn(process, 'exit')
-      .mockImplementation((() => {
-        throw new Error('PROCESS_EXIT_1');
-      }) as never);
+    const sseAdapter = new NotificationSseAdapter(() => mockSseManager);
+    await sseAdapter.dispatchBadgeSync(['acc_parent_1', 'acc_parent_1', 'acc_master_1']);
 
-    expect(() => loadConfig()).toThrow('PROCESS_EXIT_1');
-    expect(exitSpy).toHaveBeenCalledWith(1);
-    expect(errorSpy).toHaveBeenCalledWith(
-      expect.stringContaining('SECRET_MASTER_KEY is required')
-    );
+    expect(createMessage).toHaveBeenCalledTimes(2);
+    expect(createMessage).toHaveBeenNthCalledWith(1, {
+      userId: 'acc_parent_1',
+      eventType: 'BADGE_SYNC',
+      payload: { domains: ['notifications'] },
+    });
+    expect(createMessage).toHaveBeenNthCalledWith(2, {
+      userId: 'acc_master_1',
+      eventType: 'BADGE_SYNC',
+      payload: { domains: ['notifications'] },
+    });
 
-    exitSpy.mockRestore();
-    errorSpy.mockRestore();
-    process.env = savedEnv;
-    resetConfigCache();
+    const roleNotifier = new NotificationRoleInvalidationNotifier(() => mockSseManager);
+    await roleNotifier.notifyRoleContextInvalidated('acc_ord_adm1', {
+      reason: 'ADMIN_REVOKED',
+      adminId: 'adm_ord_1',
+    });
+
+    expect(createMessage).toHaveBeenNthCalledWith(3, {
+      userId: 'acc_ord_adm1',
+      eventType: 'ROLE_CONTEXT_INVALIDATED',
+      entityId: 'adm_ord_1',
+      payload: { reason: 'ADMIN_REVOKED', adminId: 'adm_ord_1' },
+    });
   });
 
   it('forwards notificationBadgePort through buildApp -> meRoutes -> MeController -> HomeBadgeService', async () => {

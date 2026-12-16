@@ -289,7 +289,6 @@ const envSchema = z.object({
   CORS_ORIGIN: z.string().default('*'),
   ENABLE_COMPRESSION: envBoolean(true),
   MOUNT_AUTH_PLUGIN: envBoolean(true),
-  MOUNT_NOTIFICATION_PLUGIN: envBoolean(true),
   AUTH_BASE_URL: z.string().default('http://127.0.0.1:8070'),
 
   // Cache
@@ -435,17 +434,6 @@ function finalizeConfig(rawEnv: Record<string, unknown>): AppConfig {
     for (const issue of result.error.issues) {
       console.error(`   - ${issue.path.join('.')}: ${issue.message}`);
     }
-    process.exit(1);
-  }
-
-  if (
-    result.data.NODE_ENV !== 'test' &&
-    result.data.MOUNT_NOTIFICATION_PLUGIN &&
-    !result.data.SECRET_MASTER_KEY?.trim()
-  ) {
-    console.error(
-      '[Config] FATAL: SECRET_MASTER_KEY is required in non-test environments when SSE/notification plugin is enabled.'
-    );
     process.exit(1);
   }
 

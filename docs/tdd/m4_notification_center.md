@@ -25,7 +25,7 @@ M4 是全平台各业务模块（`M0A`、`M1A`–`M1C`、`M2A`–`M2B`、`M3A`�
    - 收件邮箱通过 **`AuthAccountPort`** 从 `auth-core`（`UserProvider`）实时解析目标账号当前绑定 Email（`dream` 库内无 `accounts` 表；换绑即时生效）；
    - 严格实行“业务显式触发即时投递、无 30 分钟未读自动补发、无 SMS/公众号”。
 3. **与 [M0/M4 SSE 专项](./m0_m4_realtime_badges_and_sse.md) 的清晰分工**：
-   - `m0_m4_realtime_badges_and_sse.md` 已锁定 `@topeetop/sse-core` + `notification.messages` 作为纯轻量变更信令总线（60s 短连接 + `home-badges` 权威聚合）；
+   - `m0_m4_realtime_badges_and_sse.md` 已锁定 `@topeetop/sse-core` + 独立 `sse-server` + `sse.messages` 作为纯轻量变更信令总线（`/api/sse/v1` + `home-badges` 权威聚合）；
    - 本 TDD 聚焦 **`dream.notifications` 业务主表 DDL、双通道发信与防重引擎、双语脱敏与视角渲染、失效/越权降级导航、`DeliveryClient` 即时邮件直发及 90/180 天定期物理清理**。
 
 ---
@@ -57,12 +57,12 @@ M4 是全平台各业务模块（`M0A`、`M1A`–`M1C`、`M2A`–`M2B`、`M3A`�
   - 跳转目标有效性/权限预检降级逻辑。
 - **`dream-worker` 邮件直发与定时任务**：
   - 业务邮件由 `NotificationEmailSenderPort`（`DeliveryNotificationEmailSender`）在 `NotificationCenterService.flushPostCommit` 中经 `DeliveryClient` fire-and-forget 直发 delivery-server（无独立 Worker 邮件 Job、无 task-relay 邮件任务、无补发 sweep）；
-  - 周期任务共 13 项统一声明于 `deploy/cron-scheduler/cron-jobs.json`（queue `dream-cron-jobs`、`Asia/Shanghai`），由 `cron-scheduler-server` 驱动；其中与 M4 直接相关的为 `notification-signal-cleanup`（`0 3 * * *`，调用 `SseManager.cleanup(7)` 清理 `notification.messages`）与 `daily-maintenance-cleanup`（`45 3 * * *`，调用 `purgeExpiredNotifications` 清理 `dream.notifications` 90/180 天过期记录）；`dream-worker` 仅承载 `/internal/jobs/:jobKey` HTTP 端点。
+  - 周期任务共 13 项统一声明于 `deploy/cron-scheduler/cron-jobs.json`（queue `dream-cron-jobs`、`Asia/Shanghai`），由 `cron-scheduler-server` 驱动；其中与 M4 直接相关的为 `notification-signal-cleanup`（`0 3 * * *`，调用 `SseManager.cleanup(7)` 清理 `sse.messages`）与 `daily-maintenance-cleanup`（`45 3 * * *`，调用 `purgeExpiredNotifications` 清理 `dream.notifications` 90/180 天过期记录）；`dream-worker` 仅承载 `/internal/jobs/:jobKey` HTTP 端点。
 - **`dream-frontend` UI 页面与组件**：
   - `/notifications` 单页面【消息中心】（筛选胶囊 `[ 全部 ] | [ 未读 (N) ]`、三种卡面 + 无障碍微图形圆点、手风琴展开 200ms 已读降噪、单卡 `[ 标为未读 ]`、顶栏 `[ 全部标为已读 ]` 浅红二次确认、目标失效/无权温和提示）。
 
 ### 3.2 范围外 (Out of Scope)
-- SSE 长/短连接握手、`notification.messages` 队列机制及 `GET /api/dream/v1/me/home-badges` 聚合接口（已归口 [M0/M4 SSE 专项](./m0_m4_realtime_badges_and_sse.md)）。
+- SSE 长连接握手、`sse.messages` 队列机制及 `GET /api/dream/v1/me/home-badges` 聚合接口（已归口 [M0/M4 SSE 专项](./m0_m4_realtime_badges_and_sse.md)）。
 - 手机短信（SMS）、微信公众号模板消息、30 分钟未读补发邮件及跨模块延迟合并队列（PRD 明确不做）。
 - 各业务模块具体文案拼装逻辑（由各触发方在调用 `M4NotificationPort` 前按双语脱敏规范完成摘要合并与传入）。
 
@@ -88,7 +88,7 @@ flowchart LR
     end
 
     subgraph AsyncInfra["事务后异步底座 & 对账兜底"]
-        SseOutbox["notification.messages (SSE 信令)"]
+        SseOutbox["sse.messages (SSE 信令)"]
         Delivery["DeliveryClient → delivery-server (fire-and-forget)"]
         MailProvider["AuthAccountPort (auth-core Email)"]
     end
@@ -174,7 +174,7 @@ sequenceDiagram
     actor Caller as 上游业务 Service
     participant DB as PostgreSQL (executeTx)
     participant M4 as NotificationCenterService
-    participant SSE as notification.messages
+    participant SSE as sse.messages
     participant DL as DeliveryClient (fire-and-forget)
 
     Caller->>DB: BEGIN TX (执行排课/请假/确认收款等核心逻辑)
@@ -376,7 +376,7 @@ WHERE schemaname = 'dream' AND tablename = 'notifications';
 | 执行单元 / Cron | 调度方式 (`Asia/Shanghai`) | 核心执行逻辑 |
 | :--- | :--- | :--- |
 | `NotificationEmailSenderPort`（`DeliveryNotificationEmailSender`） | `flushPostCommit` 内触发 fire-and-forget | 1. 查询 `dream.notifications`（含 `send_email`、`email_subject_*`、`body_*`）；<br>2. 通过 **`AuthAccountPort.findByIds([recipientAccountId])`** 从 `auth-core` `UserProvider` 解析当前最新绑定 Email（`dream` 库内无 `accounts` 表；若未绑定/未确认/`DEACTIVATED` 则记录 warning 并跳过）；<br>3. 按 `business_view` 决定中英段落顺序与主题，调用 **`DeliveryClient.sendEmail`** 直发 delivery-server（`DELIVERY_ENDPOINT` / `DELIVERY_PSK`）；投递失败仅记录告警日志，不阻塞主流程。 |
-| `notification-signal-cleanup`（`notificationCleanup.job.ts`） | 每日 `03:00` (`0 3 * * *`) | 调用 `SseManager.cleanup(7)` 清理基础设施 `notification.messages` 超过 7 天的旧信令。 |
+| `notification-signal-cleanup`（`notificationCleanup.job.ts`） | 每日 `03:00` (`0 3 * * *`) | 调用 `SseManager.cleanup(7)` 清理基础设施 `sse.messages` 超过 7 天的旧信令。 |
 | `daily-maintenance-cleanup`（`dailyMaintenanceCleanup.job.ts`） | 每日 `03:45` (`45 3 * * *`) | 调用 `NotificationCenterService.purgeExpiredNotifications()` 基于 `Asia/Shanghai (UTC+8)` 零点对齐截点分批（`LIMIT 2000`）清理 `dream.notifications`：<br>1. `read_status = 'READ' AND COALESCE(read_state_updated_at, created_at) < (((NOW() AT TIME ZONE 'Asia/Shanghai')::date - INTERVAL '90 days') AT TIME ZONE 'Asia/Shanghai')`；<br>2. `created_at < (((NOW() AT TIME ZONE 'Asia/Shanghai')::date - INTERVAL '180 days') AT TIME ZONE 'Asia/Shanghai')`；同一 Job 亦清理 M3A >90 天 `slot_overrides`。 |
 
 ---
@@ -423,7 +423,7 @@ WHERE schemaname = 'dream' AND tablename = 'notifications';
 ## 8. 本地架构规范自检表 (Local Compliance Checklist)
 
 - [x] **SQL 隔离与 BaseMapper DI**：`NotificationMapper` 继承 `BaseMapper` 并支持注入 `DatabaseService`；Service/Controller 零 SQL。
-- [x] **单 Schema 与 12 位短 ID**：业务表显式使用 `dream.notifications`，主键 `VARCHAR(12)` 由 `generateShortUuid()` 生成；基础设施 `notification.messages` 仅作轻信令。
+- [x] **单 Schema 与 12 位短 ID**：业务表显式使用 `dream.notifications`，主键 `VARCHAR(12)` 由 `generateShortUuid()` 生成；基础设施 `sse.messages` 仅作轻信令。
 - [x] **混合原子性 & Durable Outbox**：站内提醒与 `dispatch_state` 同事务落盘，SSE 信令与 `DeliveryClient` 邮件在 `COMMIT` 后幂等触发；邮件为 fire-and-forget，无补发 sweep。
 - [x] **`dream-core` 语言中立**：`ApiError` 仅使用标准英文诊断与大写 `ErrorCode`，前端 `vue-i18n` 映射翻译。
 - [x] **100% Tailwind CSS 与组件复用**：禁用 `<style>` 与 `fixed inset-0`；确认弹窗复用 `DreamModal`。

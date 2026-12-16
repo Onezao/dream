@@ -12,7 +12,7 @@ export const NOTIFICATION_CLEANUP_TIMEZONE = 'Asia/Shanghai';
 export const NOTIFICATION_CLEANUP_RETENTION_DAYS = 7;
 
 /**
- * Creates a daily cleanup job handler that purges expired notification.messages
+ * Creates a daily cleanup job handler that purges expired sse.messages
  * rows older than 7 days via SseManager.cleanup(7).
  */
 export function createNotificationCleanupHandler(

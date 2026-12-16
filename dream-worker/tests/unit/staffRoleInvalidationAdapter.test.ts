@@ -30,14 +30,12 @@ describe('WorkerStaffRoleInvalidationAdapter', () => {
     expect(sink.createMessage).toHaveBeenCalledTimes(2);
     expect(sink.createMessage).toHaveBeenNthCalledWith(1, {
       userId: 'acc000000001',
-      audience: 'user',
       eventType: 'ROLE_CONTEXT_INVALIDATED',
       entityId: 'system',
       payload: { reason: 'STAFF_ROLE_CHANGED', adminId: 'system' },
     });
     expect(sink.createMessage).toHaveBeenNthCalledWith(2, {
       userId: 'acc000000002',
-      audience: 'user',
       eventType: 'ROLE_CONTEXT_INVALIDATED',
       entityId: 'system',
       payload: { reason: 'STAFF_ROLE_CHANGED', adminId: 'system' },
@@ -46,7 +44,7 @@ describe('WorkerStaffRoleInvalidationAdapter', () => {
 
   it('continues invalidating remaining accounts and logs a structured warning on failure', async () => {
     sink.createMessage
-      .mockRejectedValueOnce(new Error('notification.messages insert failed'))
+      .mockRejectedValueOnce(new Error('sse.messages insert failed'))
       .mockResolvedValueOnce(undefined);
 
     await adapter.invalidateAccounts(['acc000000001', 'acc000000002']);
@@ -57,7 +55,7 @@ describe('WorkerStaffRoleInvalidationAdapter', () => {
       source: 'dream-worker',
       accountId: 'acc000000001',
       reason: 'STAFF_ROLE_CHANGED',
-      error: 'notification.messages insert failed',
+      error: 'sse.messages insert failed',
     });
   });
 });

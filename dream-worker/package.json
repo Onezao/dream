@@ -18,7 +18,7 @@
     "@topeetop/dream-core": "^0.1.44",
     "@topeetop/env-secure-conf": "^0.9.110",
     "@topeetop/shared-core": "^0.9.112",
-    "@topeetop/sse-core": "^0.9.112",
+    "@topeetop/sse-core": "^0.9.113",
     "@topeetop/task-relay-client": "^0.9.112",
     "fastify": "^4.28.1",
     "pg": "^8.11.3",

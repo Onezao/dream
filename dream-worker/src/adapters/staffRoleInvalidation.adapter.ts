@@ -14,8 +14,8 @@ export interface WorkerStaffRoleInvalidationAdapterDeps {
  * Worker-side `StaffRoleInvalidationPort`.
  *
  * `dream-worker` has no in-process SSE hub, but it does own an `SseManager` whose
- * `createMessage` writes a durable row into `notification.messages`. The backend
- * `DbPollerManager` polls that shared table and delivers `ROLE_CONTEXT_INVALIDATED` to any
+ * `createMessage` writes a durable row into `sse.messages`. The standalone
+ * `sse-server` gateway polls that shared table and delivers `ROLE_CONTEXT_INVALIDATED` to any
  * connected session, so the worker gets a deterministic cross-process invalidation channel
  * without new DDL or a second transport.
  *
@@ -40,7 +40,6 @@ export class WorkerStaffRoleInvalidationAdapter implements StaffRoleInvalidation
       try {
         await this.sink.createMessage({
           userId: accountId,
-          audience: 'user',
           eventType: 'ROLE_CONTEXT_INVALIDATED',
           entityId: 'system',
           payload: {

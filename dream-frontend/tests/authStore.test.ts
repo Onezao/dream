@@ -22,7 +22,6 @@ jest.mock('../src/api/auth', () => {
     verifyCurrentEmail: jest.fn(),
     changeEmail: jest.fn(),
     deactivateAccount: jest.fn(),
-    issueSseTicket: jest.fn(),
     clearAuthStorage: actual.clearAuthStorage,
     clearAuthAndRedirect: actual.clearAuthAndRedirect,
   };

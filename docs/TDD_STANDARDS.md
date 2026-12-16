@@ -123,10 +123,10 @@
 
 1. **邮件与外部通知**：在应用 Composition Root 通过 `new DeliveryClient(config.DELIVERY_ENDPOINT, config.DELIVERY_PSK)` 注入 `DeliveryClient`，经 `NotificationEmailSenderPort`（`DeliveryNotificationEmailSender`）在 `NotificationCenterService.flushPostCommit` 中 fire-and-forget 直发 delivery-server；失败仅记录结构化告警（delivery-server 侧 `DELIVERY_ALERT`），禁止在请求链路内同步阻塞等待第三方邮件网关，也不经 task-relay 中转。
 2. **浏览器实时推送（SSE）**：
-   - 需要向浏览器实时推送信标红点、新待办或课表变动提醒时，统一通过 `createSseManager(db, logger)` 初始化 `SseManager`，配合 `DbPollerManager` + `SseHub` + `createSseFastifyPlugin({ sseHub, jwtProvider, ticketExpiresIn: '10s' })` 挂载至 Fastify（路径 `/api/notification/v1`）；
+   - 生产端（`dream-backend` / `dream-worker`）统一通过 `@topeetop/sse-core` 的 `createSseManager(db, logger)` 写入与清理 `sse.messages`，不在业务后端挂载 `/ticket` 或 `/events` 路由；
+   - 推送网关由独立 `sse-server` 服务承担（`SSE_ROUTE_PREFIX=/api/sse/v1`），对外提供 `POST /api/sse/v1/ticket` 与 `GET /api/sse/v1/events`；
    - 前端统一使用 `@topeetop/sse-client` 的 `NotificationClient`（`getTicketFn(lastEventId)`、自动 last-event-id 指针、指数退避与可见性休眠）；
-   - `DbPollerManager` 复用 `@topeetop/shared-core` 的 `db.executeQuery.bind(db)`，默认 `pollIntervalMs: 3000`，严禁额外新建数据库连接池；
-   - `POST /ticket` 由业务侧 JWT 鉴权读取 `request.user.userId` 与 `role`，并同时接受 body/query 中的 `since`；`GET /events` 仅凭一次性 `10s` 票据建连，须防止未授权订阅或跨账号事件泄露。
+   - `POST /api/sse/v1/ticket` 由 `sse-server` 校验 Bearer Access Token 并签发一次性 `10s` 短效票据；`GET /api/sse/v1/events` 仅凭票据与 UA 指纹建连，按 `userId` 精确投递（禁止 `global` 广播）。
 
 ---
 

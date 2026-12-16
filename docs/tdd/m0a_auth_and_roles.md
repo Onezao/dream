@@ -111,7 +111,7 @@ V1 阶段已完成 JWKS 无状态验签、`IdentityContextService`（0–60 秒�
   - 所有 SQL 100% 收敛至 `AdminAccountMapper`、`AuditLogMapper`（V1.1 新增）、`MonitorProfileMapper`、`TeacherProfileMapper`、`StudentProfileMapper`、`UserPreferenceMapper`，统一继承 `BaseMapper` 并通过构造函数 DI 注入 `DatabaseService`，显式声明 `dream.` 前缀，主键全部采用 12 位短 ID (`generateShortUuid()`)。
 - **实时推送与异步投递层（对齐 `TDD_STANDARDS.md §2.2 & §2.3`）**：
   - 邮件验证码及安全通知经 `@topeetop/delivery-client` `DeliveryClient` fire-and-forget 直发 delivery-server（`DELIVERY_ENDPOINT` / `DELIVERY_PSK`）；
-  - 撤销普通管理员后通过 `@topeetop/sse-core`（`DbPollerManager` + `SseHub` + `createSseFastifyPlugin` `/api/notification/v1`）向目标 `accountId` 推送轻量 `ROLE_CONTEXT_INVALIDATED` 事件，驱动前端立即刷新 `/me/context` 降级工作台视图。
+  - 撤销普通管理员后通过 `@topeetop/sse-core`（`createSseManager` 写入 `sse.messages`，由独立 `sse-server` `/api/sse/v1` 推送）向目标 `accountId` 推送轻量 `ROLE_CONTEXT_INVALIDATED` 事件，驱动前端立即刷新 `/me/context` 降级工作台视图。
 
 ### 4.2 四角色与永久主管理员权限判定矩阵 (Role & Master Admin Matrix)
 
@@ -162,7 +162,7 @@ sequenceDiagram
     participant Svc as AdminGovernanceService
     participant DB as PostgreSQL (dream.*)
     participant AuthPort as AuthAccountPort (auth-core)
-    participant SSE as SseHub (/api/notification/v1)
+    participant SSE as sse-server (/api/sse/v1)
     actor Target as 目标普通管理员在线端
 
     Master->>Ctrl: POST /api/dream/v1/admin/admins/:id/revoke { confirmText }

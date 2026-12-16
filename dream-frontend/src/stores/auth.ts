@@ -12,7 +12,6 @@ import {
   logout as apiLogout,
   getMeContext as apiGetMeContext,
   deactivateAccount as apiDeactivateAccount,
-  issueSseTicket as apiIssueSseTicket,
   clearAuthStorage,
   type BusinessRole,
   type DreamContext,
@@ -92,8 +91,6 @@ export const useAuthStore = defineStore('auth', () => {
       userInfo.value?.username ||
       ''
   );
-
-  let sseSource: EventSource | null = null;
 
   function hasAnyRole(roles: BusinessRole[]): boolean {
     return roles.some((role) => effectiveRoles.value.includes(role));
@@ -288,53 +285,9 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  function disconnectRoleInvalidationStream() {
-    if (sseSource) {
-      sseSource.close();
-      sseSource = null;
-    }
-  }
-
-  async function connectRoleInvalidationStream(
-    onRoleDowngraded?: (nextPrimaryRole: BusinessRole) => void
-  ) {
-    if (
-      !token.value ||
-      typeof EventSource === 'undefined' ||
-      typeof apiIssueSseTicket !== 'function'
-    ) {
-      return;
-    }
-    disconnectRoleInvalidationStream();
-    try {
-      const res = await apiIssueSseTicket();
-      const ticket = res.data?.ticket;
-      if (!ticket) return;
-
-      const source = new EventSource(`/api/notification/v1/events?ticket=${encodeURIComponent(ticket)}`);
-      source.addEventListener('message', async (evt) => {
-        try {
-          const parsed = JSON.parse((evt as MessageEvent<string>).data) as { type?: string };
-          if (parsed.type === 'ROLE_CONTEXT_INVALIDATED') {
-            const nextCtx = await fetchDreamContext();
-            if (nextCtx && onRoleDowngraded) {
-              onRoleDowngraded(nextCtx.primaryRole);
-            }
-          }
-        } catch {
-          // ignore non-json keepalive messages
-        }
-      });
-      sseSource = source;
-    } catch {
-      // ignore non-fatal SSE connection failures
-    }
-  }
-
   async function deactivateAccount(confirmEmail: string) {
     await apiDeactivateAccount({ confirmEmail });
     const accountId = dreamContext.value?.accountId || userInfo.value?.id;
-    disconnectRoleInvalidationStream();
     useBadgeStore().destroyRealtimeBadges();
     token.value = '';
     userInfo.value = null;
@@ -345,7 +298,6 @@ export const useAuthStore = defineStore('auth', () => {
 
   async function logout() {
     const accountId = dreamContext.value?.accountId || userInfo.value?.id;
-    disconnectRoleInvalidationStream();
     useBadgeStore().destroyRealtimeBadges();
     try {
       await apiLogout().catch(() => {});
@@ -378,8 +330,6 @@ export const useAuthStore = defineStore('auth', () => {
     fetchDreamContext,
     updateProfile,
     deactivateAccount,
-    connectRoleInvalidationStream,
-    disconnectRoleInvalidationStream,
     logout,
   };
 });

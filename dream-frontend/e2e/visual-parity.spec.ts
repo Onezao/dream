@@ -276,7 +276,7 @@ async function seedAuthenticatedSessionAndMocks(page: Page): Promise<void> {
       },
     })
   );
-  await page.route('**/api/notification/v1/ticket', (route) =>
+  await page.route('**/api/sse/v1/ticket', (route) =>
     fulfillJson(route, { code: 'OK', data: { ticket: '' } })
   );
 }

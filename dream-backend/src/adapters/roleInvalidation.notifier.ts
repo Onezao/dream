@@ -24,7 +24,6 @@ export class NotificationRoleInvalidationNotifier implements RoleInvalidationNot
 
     await manager.createMessage({
       userId: targetAccountId,
-      audience: 'user',
       eventType: 'ROLE_CONTEXT_INVALIDATED',
       entityId: payload.adminId,
       payload,

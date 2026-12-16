@@ -25,7 +25,6 @@ export class NotificationSseAdapter implements SseSignalDispatcherPort {
       uniqueIds.map((userId) =>
         manager.createMessage({
           userId,
-          audience: 'user',
           eventType: 'BADGE_SYNC',
           payload: { domains: ['notifications'] },
         })

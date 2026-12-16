@@ -18,7 +18,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, watch } from 'vue';
+import { computed, onMounted, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { Toast } from 'tdesign-mobile-vue';
 import { useI18n } from 'vue-i18n';
@@ -54,18 +54,15 @@ watch(
     if (loggedIn) {
       badgeStore.initRealtimeBadges(async () => {
         await authStore.fetchDreamContext();
-      });
-      void badgeStore.refresh('all');
-      void authStore.connectRoleInvalidationStream(() => {
         const currentPath = router.currentRoute.value.path;
         if (currentPath.startsWith('/admin') && !authStore.hasAnyRole(['admin'])) {
           Toast({ message: t('errors.FORBIDDEN'), theme: 'warning' });
           void router.replace('/');
         }
       });
+      void badgeStore.refresh('all');
     } else {
       badgeStore.destroyRealtimeBadges();
-      authStore.disconnectRoleInvalidationStream();
     }
   },
   { immediate: true }
@@ -82,9 +79,5 @@ onMounted(() => {
   } catch {
     // A blocked session store must not break the app shell.
   }
-});
-
-onUnmounted(() => {
-  authStore.disconnectRoleInvalidationStream();
 });
 </script>

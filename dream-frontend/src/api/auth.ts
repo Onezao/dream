@@ -559,11 +559,3 @@ export function revokeAdmin(
     body: JSON.stringify({ confirmText }),
   });
 }
-
-// 17. Issue SSE Notification Ticket
-export function issueSseTicket(): Promise<ApiResponse<{ ticket: string }>> {
-  return request('/api/notification/v1/ticket', {
-    method: 'POST',
-    body: JSON.stringify({}),
-  });
-}

@@ -166,7 +166,7 @@ export async function setupWaveABaseRoutes(
   context: MockDreamContext,
   badges: MockBadgePayload
 ): Promise<void> {
-  await page.route('**/api/notification/v1/**', async (route) => {
+  await page.route('**/api/sse/v1/**', async (route) => {
     const url = route.request().url();
     if (url.includes('/ticket')) {
       return fulfillJson(route, 200, { ticket: 'mock-sse-ticket-10s' });

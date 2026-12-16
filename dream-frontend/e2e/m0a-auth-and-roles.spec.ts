@@ -268,7 +268,7 @@ async function mockBaselineRoutes(
       },
     })
   );
-  await page.route('**/api/notification/v1/**', (route) => {
+  await page.route('**/api/sse/v1/**', (route) => {
     const url = route.request().url();
     if (url.includes('/events')) {
       return route.fulfill({
@@ -347,7 +347,7 @@ test.describe('1. Login Security & Error Guidance (AC-M0A-01, AC-M0A-05, AC-M0A-
     await page.route('**/api/dream/v1/parent/student-profiles', (route) =>
       fulfillJson(route, { code: 'OK', data: [], meta: { total: 0, limit: 10 } })
     );
-    await page.route('**/api/notification/v1/ticket', (route) =>
+    await page.route('**/api/sse/v1/ticket', (route) =>
       fulfillJson(route, { code: 'OK', data: { ticket: '' } })
     );
 
@@ -611,7 +611,7 @@ test.describe('3. Router Guard Isolation & Concurrent 401 Refresh (AC-M0A-07, AC
     const parentUser = buildMockUser();
 
     // Omit dream_context so router guard calls GET /api/dream/v1/me/context concurrently
-    // with App.vue calling POST /api/notification/v1/ticket on startup.
+    // with App.vue calling POST /api/sse/v1/ticket on startup.
     await seedSession(page, {
       accessToken: 'expired-access-token',
       refreshToken: 'valid-refresh-token',
@@ -640,7 +640,7 @@ test.describe('3. Router Guard Isolation & Concurrent 401 Refresh (AC-M0A-07, AC
       await fulfillJson(route, { code: 'OK', data: parentCtx });
     });
 
-    await page.route('**/api/notification/v1/ticket', async (route) => {
+    await page.route('**/api/sse/v1/ticket', async (route) => {
       if (!isFreshToken(route)) {
         await fulfillJson(route, { code: 'UNAUTHORIZED', message: 'Access token expired' }, 401);
         return;

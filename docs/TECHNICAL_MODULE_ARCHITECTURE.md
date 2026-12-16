@@ -30,7 +30,7 @@ PRD（`docs/prd/*.md`）与 TDD（`docs/tdd/*.md`）服务的视角不同，因�
 | 序号 | TDD 文件 (`docs/tdd/`) | 关联 PRD (`docs/prd/`) | 映射模式 | 核心技术管辖边界与 DDL 主表 | 当前状态 |
 |---:|---|---|---|---|---|
 | 1 | [m0a_auth_and_roles.md](./tdd/m0a_auth_and_roles.md) | [m0a_auth_and_account.md](./prd/m0a_auth_and_account.md) | `1 : 1` | `@topeetop/auth-core` 挂载、JWKS 验签、`IdentityContextService`（整点分钟角色缓存）、唯一「永久主管理员」治理、账号注销防线；主表：`admin_accounts`、`user_preferences`、`audit_logs` | ✅ 代码与单测已落地 |
-| 2 | [m0_m4_realtime_badges_and_sse.md](./tdd/m0_m4_realtime_badges_and_sse.md) | [m0_workspace_and_home.md](./prd/m0_workspace_and_home.md) + [m4_notification.md](./prd/m4_notification.md) | `N : 1` (横切) | `@topeetop/sse-core` (`SseHub` + `DbPollerManager`) 60s 轻量变更信令总线、`GET /api/dream/v1/me/home-badges` 聚合接口、`<3h` TaskRelay 跨阈唤醒 | ✅ 基线已定稿 |
+| 2 | [m0_m4_realtime_badges_and_sse.md](./tdd/m0_m4_realtime_badges_and_sse.md) | [m0_workspace_and_home.md](./prd/m0_workspace_and_home.md) + [m4_notification.md](./prd/m4_notification.md) | `N : 1` (横切) | `@topeetop/sse-core` 生产者 + 独立 `sse-server`（`/api/sse/v1`）轻量变更信令总线、`GET /api/dream/v1/me/home-badges` 聚合接口、`<3h` TaskRelay 跨阈唤醒 | ✅ 基线已定稿 |
 | 3 | [infra_shared_foundations.md](./tdd/infra_shared_foundations.md) | *横跨 M0–M5 公共能力* | `横切底座` | S3 预签名 PUT/GET 私有鉴权与 WebP 压缩管道、PWA Pattern D `(created_at, id)`/`(updated_at, id)` Keyset 增量同步引擎、`system_configs` 整点分钟缓存、全局 4 周轮次锚点计算器、`audit_logs` 写入器 | ✅ 方案已定稿 |
 | 4 | [m0_workspace_shell.md](./tdd/m0_workspace_shell.md) | [m0_workspace_and_home.md](./prd/m0_workspace_and_home.md) | `1 : 1` | 四角色工作台路由物理隔离与 4-Tab 骨架、首页聚合 BFF（家长信息流 / 班长紧急待办 / 老师 6+6 / 管理员总览）、ClassIn 二维码扫码灯箱、法律合规占位页 | ✅ 方案已定稿 |
 | 5 | [m1a_student_profile.md](./tdd/m1a_student_profile.md) | [m1a_student_profile.md](./prd/m1a_student_profile.md) | `1 : 1` | 多孩档案解耦与 10 上限、`NicknameHelper`（`AliceZ12` 锁定与反解析）、待认领试课双通道认领与 30 天归档、`Student Note` 乐观锁、`StudentAssetCheckPort`；表：`student_profiles`、`student_profile_status_logs`、`student_claim_guards` | ✅ 方案已定稿（含 V0 骨架） |
@@ -135,7 +135,7 @@ dream-backend/src/
 │   ├── calendar.routes.ts       # /api/dream/v1/calendar/*    (7色日历看板与动作抽屉、空闲大盘)
 │   ├── orders.routes.ts         # /api/dream/v1/orders/*      (购课单 & 课次清退通用详情与流水)
 │   ├── courseware.routes.ts     # /api/dream/v1/courseware/*  (公共课件库与样图预览)
-│   ├── notifications.routes.ts  # /api/dream/v1/notifications/* & /api/notification/v1 (消息中心 + SSE)
+│   ├── notifications.routes.ts  # /api/dream/v1/notifications/* (站内通知中心)
 │   ├── finance.routes.ts        # /api/dream/v1/finance/*     (周转账单与周课酬单详情穿透)
 │   └── files.routes.ts          # /api/dream/v1/files/*       (S3 预签名 PUT 与私有凭证 GetObject 鉴权签发)
 └── controllers/                 # 按资源域拆分的薄控制器（Zod Fail-Fast + 鉴权，零 SQL 零业务逻辑）
@@ -150,7 +150,7 @@ dream-backend/src/
 | `staffLifecycle.job.ts` | 每日 `00:05` (`5 0 * * *`) | `teacher/`：到期离职转 `RESIGNED` 与到期预约调价计划落盘（Read-Through 优先，0 误差容忍） |
 | `dailyCloseLessons.job.ts` | 每日 `02:00` (`0 2 * * *`) | `settlement/`：前日营业期完结已排 TS 批量流转为 `已结课` |
 | `trialExpiry.job.ts` (`dailyTrialArchive`) | 每日 `02:30` (`30 2 * * *`) | `student/` + `StudentAssetCheckPort`：超 30 天未认领且 5 项清零试课档自动归档 |
-| `notificationCleanup.job.ts` (`notification-signal-cleanup`) | 每日 `03:00` (`0 3 * * *`) | 清理 7 天 `notification.messages` 旧信令（`SseManager.cleanup(7)`） |
+| `notificationCleanup.job.ts` (`notification-signal-cleanup`) | 每日 `03:00` (`0 3 * * *`) | 清理 7 天 `sse.messages` 旧信令（`SseManager.cleanup(7)`） |
 | `dailyMaintenanceCleanup.job.ts` (`daily-maintenance-cleanup`) | 每日 `03:45` (`45 3 * * *`) | M3A 清理 >90 天 `slot_overrides`；M4 通过 `purgeExpiredNotifications` 清理 `dream.notifications` 已读满 90 天与全部满 180 天记录 |
 | `pollLeaveAndHold.job.ts` | 每 `10m` (`*/10 * * * *`) | `workflows/`：扫描老师请假过点退回待排 + `HOLD` 逾期作废（含周一 `01:00` 清场，豁免 `已传凭证待核`） |
 | `pollLeaveAndHold.job.ts`（续费提醒） | 每 `30m` (`*/30 * * * *`) | `workflows/`：扫描续费临期二次提醒 |

@@ -152,6 +152,10 @@ export default defineConfig(({ command }) => {
       port: 5173,
       host: '0.0.0.0',
       proxy: {
+        '/api/sse/v1': {
+          target: process.env.VITE_SSE_PROXY_TARGET || 'http://localhost:8080',
+          changeOrigin: true,
+        },
         '/api': {
           target: 'http://localhost:8070',
           changeOrigin: true,

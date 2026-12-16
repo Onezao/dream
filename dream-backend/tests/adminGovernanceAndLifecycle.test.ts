@@ -3,7 +3,6 @@
 process.env.NODE_ENV = 'test';
 process.env.DB_URL = process.env.DB_URL || 'postgresql://localhost:5432/dream_test';
 
-import { generateKeyPairSync } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import type { PoolClient } from 'pg';
 import { ApiError, DatabaseService } from '@topeetop/shared-core';
@@ -476,55 +475,6 @@ describe('Admin Governance, Account Lifecycle, Avatar Upload & SSE Ticket Tests'
       const adapter = new AuthAccountAdapter(mockDb);
       const found = await adapter.findByEmail('ops@topee.top');
       expect(found?.nickname).toBeNull();
-    });
-
-    it('POST /api/notification/v1/ticket should issue an SSE ticket for valid RS256 Bearer JWT', async () => {
-      const { publicKey, privateKey } = generateKeyPairSync('rsa', {
-        modulusLength: 2048,
-        publicKeyEncoding: { type: 'spki', format: 'pem' },
-        privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
-      });
-      const savedEnv = { ...process.env };
-      process.env.JWT_CURRENT_PUBLIC_KEY = publicKey;
-      process.env.JWT_CURRENT_PRIVATE_KEY_CIPHER = privateKey;
-      process.env.JWT_CURRENT_VERSION = 'v1';
-      resetConfigCache();
-
-      const { JwtTokenProvider } = await import('@topeetop/security-core');
-      const jwtProvider = new JwtTokenProvider({
-        mode: 'two-slot',
-        current: { version: 'v1', publicKey, privateKey },
-      });
-
-      const sseApp = await buildApp({
-        skipDbInit: true,
-        identityService: mockIdentityService,
-        mountAuthPlugin: false,
-        mountNotificationPlugin: true,
-      });
-      await sseApp.ready();
-
-      const { accessToken } = jwtProvider.signTokens({
-        userId: 'accOrdinary1',
-        email: 'ops@topee.top',
-        sessionId: 'sess001',
-      });
-
-      const res = await sseApp.inject({
-        method: 'POST',
-        url: '/api/notification/v1/ticket',
-        headers: {
-          authorization: `Bearer ${accessToken}`,
-        },
-        payload: {},
-      });
-
-      expect(res.statusCode).toBe(200);
-      expect(typeof res.json().data.ticket).toBe('string');
-
-      await sseApp.close();
-      process.env = savedEnv;
-      resetConfigCache();
     });
   });
 });

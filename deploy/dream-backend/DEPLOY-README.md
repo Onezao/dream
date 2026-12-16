@@ -12,7 +12,7 @@
   - `GET /health` — 健康检查（返回 `{ status: "ok", service: "dream-backend", timestamp }`）
   - `/api/dream/v1/*` — 教务排班、课酬、分账与文件签名接口
   - `/api/auth/v1/*` & `/api/auth/.well-known/*` — `@topeetop/auth-core` 认证与 JWKS 插件
-  - `/api/notification/v1/*` — `@topeetop/sse-core` 站内通知与 SSE 插件
+  - 注：`@topeetop/sse-core` 仅作为消息生产者写入 `sse.messages`；`/api/sse/v1/*` 推送路由由独立 `sse-server` 网关承担。
 
 ---
 
@@ -32,7 +32,6 @@
 | `CACHE_DRIVER` | `memory` | 初期采用内存整点分钟缓存，无需 Redis |
 | `CORS_ORIGIN` | `https://dream.engtop.top` | 允许的前端来源（同域部署时亦建议锁定） |
 | `MOUNT_AUTH_PLUGIN` | `true` | 挂载 `/api/auth/v1/*` 与 JWKS |
-| `MOUNT_NOTIFICATION_PLUGIN` | `true` | 挂载 `/api/notification/v1/*` 与 SSE |
 | `AUTH_BASE_URL` | `https://dream.engtop.top` | 认证中心对外基地址 |
 | `JWT_CURRENT_VERSION` | `v2` | 当前签名密钥版本 |
 | `JWT_CURRENT_PUBLIC_KEY` | `-----BEGIN PUBLIC KEY-----\n...` | 当前 JWT 公钥（支持 `\n` 转义） |
@@ -82,7 +81,7 @@ _SECRET_VERSION="projects/YOUR_PROJECT_NUMBER/secrets/TENCENT_COS_SECRET_KEY/ver
 
 - **运行环境**: Custom Runtime / Node.js 20（使用 zip 根目录 `scf_bootstrap` 启动）
 - **监听端口**: `9000`
-- **执行超时**: 建议 `300s`（兼容 `/api/notification/v1` SSE 长连接，避免过早断开）
+- **执行超时**: 建议 `60s`（SSE 长连接已剥离至独立 `sse-server` 网关）
 - **内存**: 建议 `512MB - 1024MB`
 - **公网/回源 URL**: 开启 Function URL 供 EdgeOne 规则引擎回源（`dream.engtop.top/api/*`）
 

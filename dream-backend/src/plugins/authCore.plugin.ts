@@ -11,13 +11,7 @@ import {
 import { CaptchaProvider, JwtTokenProvider, type JwtConfig } from '@topeetop/security-core';
 import { EnvSecureConf } from '@topeetop/env-secure-conf';
 import { DeliveryClient } from '@topeetop/delivery-client';
-import {
-  DbPollerManager,
-  SseManager,
-  SseHub,
-  createSseFastifyPlugin,
-  createSseManager,
-} from '@topeetop/sse-core';
+import { SseManager, createSseManager } from '@topeetop/sse-core';
 import {
   AuthController,
   AuthService,
@@ -30,7 +24,6 @@ import {
   createJwksFastifyPlugin,
 } from '@topeetop/auth-core';
 import type { AppConfig } from '../config/env.config.js';
-import { authenticateAndResolveProfile } from '../middlewares/auth.middleware.js';
 import { DreamValidationService } from './dreamValidation.service.js';
 import { authBodyPolicyHook } from './authBodyPolicy.js';
 import crypto from 'crypto';
@@ -62,123 +55,15 @@ function decryptSecretIfNeeded(rawValue?: string): string | undefined {
   return normalizePem(EnvSecureConf.decrypt(trimmed, masterKey));
 }
 
-export interface NotificationInfrastructure {
-  sseManager: SseManager;
-  pollerManager: DbPollerManager;
-  sseHub: SseHub;
-}
-
 /**
- * 构建仅保留 SSE / cleanup 能力的 SseManager 及 SSE 基础设施
+ * 构建仅保留 SSE 消息写入/清理能力的 SseManager 生产者实例（推送网关由独立 sse-server 承担）
  */
-export function createNotificationInfrastructure(
-  jwtProvider: JwtTokenProvider
-): NotificationInfrastructure {
+export function createSseProducer(): SseManager {
   const logger = LoggerFactory.create('sse-core');
-
-  const sseManager = createSseManager(
+  return createSseManager(
     (sql: string, params?: unknown[]) => executeQuery(sql, params as any[]),
     logger
   );
-
-  const pollerManager = new DbPollerManager();
-  const sseHub = new SseHub(pollerManager, jwtProvider);
-
-  return {
-    sseManager,
-    pollerManager,
-    sseHub,
-  };
-}
-
-/**
- * 注册 /api/notification/v1 SSE 推送与 Ticket 签发路由（POST /ticket 走 JwtAuthHook，GET /events 走 ticket 查询参数验签）
- */
-export async function registerNotificationPlugin(
-  app: FastifyInstance,
-  config: AppConfig,
-  jwtProvider: JwtTokenProvider,
-  options?: { skipPollerInit?: boolean }
-): Promise<NotificationInfrastructure> {
-  const infra = createNotificationInfrastructure(jwtProvider);
-
-  if (!options?.skipPollerInit && config.NODE_ENV !== 'test') {
-    infra.pollerManager.init(
-      (sql: string, params?: unknown[]) => executeQuery(sql, params as any[]),
-      { pollIntervalMs: 3000 }
-    );
-    app.addHook('onClose', async () => {
-      infra.pollerManager.stopPolling();
-    });
-  }
-
-  await app.register(
-    async (notificationScope) => {
-      notificationScope.addHook('preHandler', async (request, reply) => {
-        if (request.method === 'POST' && request.url.includes('/ticket')) {
-          await authenticateAndResolveProfile(request, reply);
-          const userObj = request.user as Record<string, unknown> | undefined;
-          const accountId =
-            (typeof userObj?.id === 'string' && userObj.id) ||
-            (typeof userObj?.userId === 'string' && userObj.userId) ||
-            request.identity?.accountId;
-          if (accountId) {
-            request.user = {
-              ...(userObj ?? {}),
-              id: accountId,
-              userId: accountId,
-              role: 'user',
-            };
-          }
-          return;
-        }
-
-        if (request.method === 'GET' && request.url.includes('/events')) {
-          reply.header('X-Accel-Buffering', 'no');
-          reply.header('Cache-Control', 'no-cache, no-transform');
-          reply.raw.setHeader('X-Accel-Buffering', 'no');
-          reply.raw.setHeader('Cache-Control', 'no-cache, no-transform');
-
-          const origWriteHead = reply.raw.writeHead.bind(reply.raw);
-          reply.raw.writeHead = ((statusCode: number, ...args: unknown[]) => {
-            const headerBag = args.find(
-              (arg): arg is Record<string, unknown> => typeof arg === 'object' && arg !== null
-            );
-            if (headerBag) {
-              headerBag['X-Accel-Buffering'] = 'no';
-              headerBag['Cache-Control'] = 'no-cache, no-transform';
-            }
-            return (origWriteHead as (...params: unknown[]) => unknown)(statusCode, ...args);
-          }) as typeof reply.raw.writeHead;
-
-          const softCloseDelayMs = 50_000 + Math.floor(Math.random() * 10_000);
-          const softCloseTimer = setTimeout(() => {
-            if (!reply.raw.writableEnded) {
-              reply.raw.end();
-            }
-          }, softCloseDelayMs);
-          softCloseTimer.unref?.();
-
-          const clearSoftClose = () => {
-            clearTimeout(softCloseTimer);
-          };
-          request.raw.on('close', clearSoftClose);
-          reply.raw.on('close', clearSoftClose);
-        }
-      });
-
-      await notificationScope.register(
-        createSseFastifyPlugin({
-          sseHub: infra.sseHub,
-          jwtProvider,
-          ticketExpiresIn: '10s',
-        })
-      );
-    },
-    { prefix: '/api/notification/v1' }
-  );
-
-  return infra;
 }
 
 /**
@@ -248,8 +133,7 @@ export function decorateJwtContainer(app: FastifyInstance, jwtProvider: JwtToken
  */
 export async function registerAuthCorePlugin(
   app: FastifyInstance,
-  config: AppConfig,
-  sseManager?: SseManager
+  config: AppConfig
 ): Promise<void> {
   const jwtProvider = createJwtProviderFromConfig(config);
   if (!jwtProvider) {

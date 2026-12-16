@@ -207,6 +207,7 @@ describe('badgeStore & NotificationClient singleton', () => {
 
     expect(mockClientInstances).toHaveLength(1);
     const client = mockClientInstances[0];
+    expect(client.options.sseEndpoint).toBe('/api/sse/v1/events');
     expect(client.options.autoSyncPointer).toBe(true);
     expect(client.options.visibilityReconnectDelay).toBe(500);
     expect(client.start).toHaveBeenCalledTimes(1);

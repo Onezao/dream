@@ -24,7 +24,7 @@ Dream 采用 **“动静分离 + EdgeOne 边缘路由收敛 + Serverless 零安�
 - **`https://dream.engtop.top`**（EdgeOne **NS 接入模式**）：
   - 全站唯一前端入口与同域 API 网关，消除前端跨域与 PWA 作用域割裂。
   - 静态 SPA 壳层（`dream-frontend/dist/`）回源至前端专用 COS 桶。
-  - API 流量（`/api/dream/v1/*`、`/api/auth/v1/*`、`/api/notification/v1/*`）回源至 `dream-backend` SCF Function URL。
+  - API 流量（`/api/dream/v1/*`、`/api/auth/v1/*`）回源至 `dream-backend` SCF Function URL；SSE 实时推送流量（`/api/sse/v1/*`）回源至独立 `sse-server` 网关。
 - **`https://st.engtop.top`**（复用公共媒体桶 `engtop-st-1252740990`，`ap-beijing`）：
   - 存放课件、头像等**公开只读媒体**，由 EdgeOne 边缘长缓存加速。
 - **私有凭证桶 `dream-private-1252740990`（`ap-guangzhou`）**：
@@ -44,11 +44,12 @@ EdgeOne 规则遵循 **“下方优先级更高 / 按命中顺序生效”**（�
 | 优先级 | 规则名称 | 匹配条件 (Match) | 源站与响应行为 |
 | :--- | :--- | :--- | :--- |
 | **1 (最高)** | `rule-block-sensitive` | URI 正则命中 `/(\.env\|\.git\|\.vscode\|\.npmrc\|wp-login\.php)` | 直接应答 **403**，阻止敏感路径扫描 |
-| **2** | `rule-dream-api` | Host = `dream.engtop.top` 且 URI 正则 `^/api/(dream\|auth\|notification)(/\|$)` | 修改源站为 **`dream-backend` SCF Function URL**；**不缓存**；回源超时设 **60s - 300s**（兼容 `/api/notification/v1` SSE 长连接） |
-| **3** | `rule-invalid-api` | Host = `dream.engtop.top` 且 URI 匹配 `^/api/`（未命中白名单） | 直接应答 **404**，防止穿透到 COS 返回 `index.html` |
-| **4** | `rule-dream-assets` | Host = `dream.engtop.top` 且 URI 匹配 `^/(assets\|libs\|icons)/` | 源站为前端 COS 桶；节点 & 浏览器 **100 天强缓存**（带 Hash 资产） |
-| **5** | `rule-dream-shell` | Host = `dream.engtop.top` 且 URI 匹配 `^/(index\.html\|sw\.js\|manifest\.webmanifest\|vite\.svg\|workbox-[A-Za-z0-9_-]+\.js)$` | 源站为前端 COS 桶；**节点不缓存 (`no-cache`)**；覆盖构建产出的根 `workbox-<hash>.js`，禁止新旧 SW 与旧 helper 混用 |
-| **6** | `rule-dream-spa` | Host = `dream.engtop.top` 且路径**不含后缀点号** (`^(/.*)?$` 且排除静态后缀) | URL 重写为 `/index.html`，回源前端 COS 桶；节点 **不缓存** |
+| **2** | `rule-dream-sse` | Host = `dream.engtop.top` 且 URI 正则 `^/api/sse/v1(/\|$)` | 修改源站为 **独立 `sse-server` 网关地址**；**不缓存**；禁用缓冲并配置长回源超时（`SSE_ROUTE_PREFIX=/api/sse/v1`） |
+| **3** | `rule-dream-api` | Host = `dream.engtop.top` 且 URI 正则 `^/api/(dream\|auth)(/\|$)` | 修改源站为 **`dream-backend` SCF Function URL**；**不缓存**；回源超时设 **60s** |
+| **4** | `rule-invalid-api` | Host = `dream.engtop.top` 且 URI 匹配 `^/api/`（未命中白名单） | 直接应答 **404**，防止穿透到 COS 返回 `index.html` |
+| **5** | `rule-dream-assets` | Host = `dream.engtop.top` 且 URI 匹配 `^/(assets\|libs\|icons)/` | 源站为前端 COS 桶；节点 & 浏览器 **100 天强缓存**（带 Hash 资产） |
+| **6** | `rule-dream-shell` | Host = `dream.engtop.top` 且 URI 匹配 `^/(index\.html\|sw\.js\|manifest\.webmanifest\|vite\.svg\|workbox-[A-Za-z0-9_-]+\.js)$` | 源站为前端 COS 桶；**节点不缓存 (`no-cache`)**；覆盖构建产出的根 `workbox-<hash>.js`，禁止新旧 SW 与旧 helper 混用 |
+| **7** | `rule-dream-spa` | Host = `dream.engtop.top` 且路径**不含后缀点号** (`^(/.*)?$` 且排除静态后缀) | URL 重写为 `/index.html`，回源前端 COS 桶；节点 **不缓存** |
 
 ### 跨域治理铁律 (Origin-First CORS)
 

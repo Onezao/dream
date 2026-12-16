@@ -121,9 +121,9 @@ import {
 } from './adapters/fileAccessGuard.adapter.js';
 import {
   createJwtProviderFromConfig,
+  createSseProducer,
   decorateJwtContainer,
   registerAuthCorePlugin,
-  registerNotificationPlugin,
 } from './plugins/authCore.plugin.js';
 import { createM3Services } from './composition/schedulingAttendance.composition.js';
 import { meRoutes } from './routes/me.routes.js';
@@ -228,6 +228,7 @@ export interface BuildAppOptions {
   teacherSalaryService?: TeacherSalaryService;
   taskDelaySchedulerPort?: TaskDelaySchedulerPort;
   mountAuthPlugin?: boolean;
+  /** @deprecated SSE gateway moved to standalone sse-server; kept for test option compatibility. */
   mountNotificationPlugin?: boolean;
   skipDbInit?: boolean;
   enableCompression?: boolean;
@@ -367,26 +368,16 @@ export async function buildApp(options?: BuildAppOptions) {
     });
   });
 
-  // 7. 挂载 @topeetop/sse-core SSE 插件与 @topeetop/auth-core 认证/JWKS 插件
+  // 7. 初始化 @topeetop/sse-core 生产者并挂载 @topeetop/auth-core 认证/JWKS 插件
   const jwtProvider = createJwtProviderFromConfig(config);
-  let sseManager: SseManager | null = null;
-
-  const shouldMountNotification =
-    options?.mountNotificationPlugin ??
-    (config.MOUNT_NOTIFICATION_PLUGIN && Boolean(jwtProvider) && !options?.skipDbInit);
-  if (shouldMountNotification && jwtProvider) {
-    const infra = await registerNotificationPlugin(app, config, jwtProvider, {
-      skipPollerInit: options?.skipDbInit || config.NODE_ENV === 'test',
-    });
-    sseManager = infra.sseManager;
-  }
+  const sseManager: SseManager | null = options?.skipDbInit ? null : createSseProducer();
 
   const shouldMountAuthPlugin =
     options?.mountAuthPlugin ??
     (config.MOUNT_AUTH_PLUGIN && config.NODE_ENV !== 'test' && !options?.skipDbInit);
 
   if (shouldMountAuthPlugin) {
-    await registerAuthCorePlugin(app, config, sseManager ?? undefined);
+    await registerAuthCorePlugin(app, config);
   } else if (jwtProvider) {
     decorateJwtContainer(app, jwtProvider);
   }

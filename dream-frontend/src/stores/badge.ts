@@ -171,7 +171,7 @@ export const useBadgeStore = defineStore('badge', () => {
     }
 
     client = new NotificationClient({
-      sseEndpoint: '/api/notification/v1/events',
+      sseEndpoint: '/api/sse/v1/events',
       autoSyncPointer: true,
       visibilityReconnectDelay: 500,
       getTicketFn: async (lastId) => {
