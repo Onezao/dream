@@ -327,7 +327,7 @@ describe('Workspace Shell UI Contracts', () => {
         'scheduling',
         'platformDirect',
         'payroll',
-        'abnormalRollback',
+        'coursewares',
       ]);
       expect(rows.flatMap((row) => row.items.map((item) => item.to))).toEqual([
         '/admin/students',
@@ -341,7 +341,7 @@ describe('Workspace Shell UI Contracts', () => {
         '/scheduling/availability',
         '/admin/orders?create=1',
         '/finance/salary-reports',
-        '/dispatch/today?onlyAnomaly=true',
+        '/admin/coursewares',
       ]);
       expect(rows.flatMap((row) => row.items.map((item) => item.icon))).toEqual([
         'user',
@@ -355,7 +355,7 @@ describe('Workspace Shell UI Contracts', () => {
         'calendar',
         'creditcard',
         'money',
-        'error-circle',
+        'book',
       ]);
       expect(
         rows
@@ -368,7 +368,6 @@ describe('Workspace Shell UI Contracts', () => {
         'courseOrders',
         'refundOrders',
         'weeklySettlements',
-        'abnormalRollback',
       ]);
     });
 
@@ -455,7 +454,7 @@ describe('Workspace Shell UI Contracts', () => {
         '教务排课',
         '平台直收',
         '课酬发薪',
-        '异常回退',
+        '课件管理',
       ]);
       expect(
         buildOpsQuickRows('monitor')

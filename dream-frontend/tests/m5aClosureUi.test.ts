@@ -269,12 +269,14 @@ describe('M5A closure — TransferOrderDetailView dual-view and private preview'
     expect(detailSource).not.toContain('JSON.stringify(detail.corporateBankInfo');
   });
 
-  it('removes the all-school anomaly dashboard TODO while keeping the unified route', () => {
+  it('retires the all-school anomaly dashboard quick tile in favor of courseware management', () => {
     expect(quickTilesSource).not.toContain(
       'TODO: replace with the all-school anomaly dashboard'
     );
-    expect(quickTilesSource).toContain("to: '/dispatch/today?onlyAnomaly=true'");
-    expect(quickTilesSource).toContain("badgeKey: 'abnormalRollback'");
+    expect(quickTilesSource).not.toContain("to: '/dispatch/today?onlyAnomaly=true'");
+    expect(quickTilesSource).not.toContain("badgeKey: 'abnormalRollback'");
+    expect(quickTilesSource).toContain("to: '/admin/coursewares'");
+    expect(quickTilesSource).toContain("labelKey: 'home.quick.coursewareManage'");
   });
 
   it('provides bilingual copy for the detail view additions', () => {

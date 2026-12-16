@@ -17,8 +17,8 @@
 | M0-T1 | 法律文本由谁提供与审核、预计何时定稿 | 用户服务协议、隐私政策上线 | 待定 | 未开始 | 2026-11-18 决议：复用 `auth-core` `/policies/:key` 托管协议文本与版本号，并在注册时提交 `agreements` 留痕；待法务/产品定稿后录入具体文本 |
 | M0-T2 | 多角色兼任家长时的角色映射口径（`roles` 是否包含 `user`） | 工作台切换器与家长档案切换器的可见性 | 待定 | ✅ 已完成 | 2026-11-08 架构决议：Dream 彻底解耦 `auth-core` 角色体系，仅依赖 `auth-core` 认证身份。Dream 本地通过 `teachers`/`monitors`/`student_profiles` 进行业务鉴权，兼任多角色通过本地业务数据天然支持；2026-11-18 已写入 [m0a_auth_and_account.md](./prd/m0a_auth_and_account.md) 并同步清理 `M0`/`M1B` |
 | M0-T3 | 试点班级/用户范围、样本量与 KR 基线 | KR 验收与试点复盘 | 待定 | 未开始 | 当前 KR 目标值为提议值，无历史基线 |
-| M0-T4 | 账号头像上传与回写 `auth-core` 闭环 | 用户头像统一、S3直传安全 | 待定 | 未开始 | 2026-11-08 讨论确定：Dream 后端提供 S3 预签名直传，前端上传获取 `publicUrl` 后，调用 `PUT /api/auth/v1/user` 回写 `avatar`，确保全生态头像单一可信源 |
-| M0-T5 | Dream 语言偏好体系与持久化方案设计 | 教师/家长多语言首屏零闪烁、跨端同步 | 待定 | 未开始 | 2026-11-08 讨论确定：语言偏好收敛于 Dream 本地。前端 LocalStorage `dream_locale` 离线极速渲染，后端新增 `dream.user_preferences` 表存储；外教默认 `en-US`，家长/班长默认 `zh-CN` |
+| M0-T4 | 账号头像上传与回写 `auth-core` 闭环 | 用户头像统一、S3直传安全 | 待定 | ✅ 已完成 | 2026-11-08 讨论确定：Dream 后端提供 S3 预签名直传，前端上传获取 `publicUrl` 后，调用 `PUT /api/auth/v1/user` 回写 `avatar`，确保全生态头像单一可信源；2026-12-16 盘点确认：`AvatarUploadService` + `/me/avatar/upload-url` 与前端 `src/api/auth.ts` 均已落地 |
+| M0-T5 | Dream 语言偏好体系与持久化方案设计 | 教师/家长多语言首屏零闪烁、跨端同步 | 待定 | ✅ 已完成 | 2026-11-08 讨论确定：语言偏好收敛于 Dream 本地。前端 LocalStorage `dream_locale` 离线极速渲染，后端新增 `dream.user_preferences` 表存储；外教默认 `en-US`，家长/班长默认 `zh-CN`；2026-12-16 盘点确认：`migration_v005` + `UserPreferenceMapper` + 前端 `dream_locale` 已落地 |
 
 ### M0 后续交付项
 
@@ -26,7 +26,7 @@
 |---|---|---|---|---|
 | M0-D1 | 将 M0 补入 [system_modules_overview.md](./system_modules_overview.md) 的模块总览 | 待定 | ✅ 已完成 | 2026-11-06 已补入总览、架构图、Monorepo 映射与落地现状 |
 | M0-D2 | 产出 M0 交互原型（`prototype/`） | 待定 | ✅ 已完成 | 2026-11-07 已产出 `prototype/m0_workspace_home.html`，覆盖四角色主页、工作台切换、个人中心、法律合规与 ClassIn 扫码 |
-| M0-D3 | 编写 M0 技术方案 | 待定 | 未开始 | 包含工作台路由隔离、待办计数、账号偏好存储、ClassIn 唤醒 |
+| M0-D3 | 编写 M0 技术方案 | 待定 | ✅ 已完成 | 包含工作台路由隔离、待办计数、账号偏好存储、ClassIn 唤醒；已落地 `docs/tdd/m0_workspace_shell.md` 与 `docs/tdd/m0a_auth_and_roles.md` |
 | M0A-D1 | 账号认证、安全中心与业务身份解耦 PRD（[m0a_auth_and_account.md](./prd/m0a_auth_and_account.md)） | 待定 | ✅ 已完成 PRD | 2026-11-18 已定稿：仅开放 Email 注册与密码登录、纯自助注册后按 Email 绑定、复用协议版本留痕、零 `auth-core` 角色依赖；待后续技术方案与原型对齐 |
 
 ---
@@ -37,7 +37,7 @@
 
 | ID | 待办事项 | 影响 | 负责人 | 状态 | 备注 |
 |---|---|---|---|---|---|
-| M1A-T1 | 学生试课档案认领与注销归档写入 `dream.audit_logs` 审计规范 | 试课家长转正资产交接合规、注销档案历史快照留痕 | 待定 | 未开始 | 2026-11-08 讨论确定：补齐试课档案代建（`UNBOUND`）到家长认领（`ACTIVE`）的身份交接审计（`student_profile_claimed`，记录原代建人与认领家长），以及档案注销时的资产清零与快照审计（`student_profile_archived`） |
+| M1A-T1 | 学生试课档案认领与注销归档写入 `dream.audit_logs` 审计规范 | 试课家长转正资产交接合规、注销档案历史快照留痕 | 待定 | ✅ 已完成 | 2026-11-08 讨论确定；2026-12-16 盘点确认：`TrialStudentService`（`TRIAL_STUDENT_CLAIMED_BY_EMAIL` / `TRIAL_STUDENT_SELF_CLAIMED` / `TRIAL_OWNER_REASSIGNED`）与 `StudentLifecycleService`（`STUDENT_PROFILE_ARCHIVED` / `STUDENT_PROFILE_SOFT_DELETED` / `TRIAL_PROFILE_AUTO_ARCHIVED`）均已同事务写 `dream.audit_logs` |
 
 ---
 
@@ -47,7 +47,7 @@
 
 | ID | 待办事项 | 影响 | 负责人 | 状态 | 备注 |
 |---|---|---|---|---|---|
-| M1B-T1 | 教师价位调整与关键档案变更写入 `dream.audit_logs` 审计规范 | 教师课酬发薪标准追溯、杜绝调价财务审计盲区 | 待定 | 未开始 | 2026-11-08 讨论确定：教师价位（`price_tier_id` / `level_id`）直接决定购课计费与课酬发薪，调整时必须在事务内记录变动前后的价位快照（`action: 'teacher_price_tier_changed'`, `changes: { before, after }`） |
+| M1B-T1 | 教师价位调整与关键档案变更写入 `dream.audit_logs` 审计规范 | 教师课酬发薪标准追溯、杜绝调价财务审计盲区 | 待定 | ✅ 已完成 | 2026-11-08 讨论确定；2026-12-16 盘点确认：`TeacherService`（`TEACHER_PRICE_UPDATED_IMMEDIATE` / `TEACHER_PRICE_SCHEDULED` / `TEACHER_PRICE_SCHEDULE_CANCELLED` / `TEACHER_PRICE_SCHEDULE_APPLIED` 等）、`PriceTierService` 与 `MonitorService` 均已同事务写 `dream.audit_logs` 含 `beforeState/afterState` 快照 |
 | M1B-T2 | 教师级别（定级）体系重构为“价位”（价格档位） | 全站术语（[GLOSSARY.md](./GLOSSARY.md)）、M1B 教师档案与价位字典、M2A 购课计价、M3D 空闲大盘筛选、M5B 课酬结算及探索页原型 | 中 | 已完成 | 2026-11-15 已完成 PRD 与术语收敛：统一为 `价位`（`Price Tier`，`16积分`/`18积分`/`21积分`，英文 `16 Pts`/`18 Pts`/`21 Pts`），全端老师可见；管理员管价位字典、小班课单独填积分；调价不影响已生成购课单、跨价位不线上补退差价（由班长线下协调） |
 | M1B-T3 | 老师出勤异常数联动影响排课量机制 | `M1B` 老师档案/接单上限、`M3D` 空闲大盘筛选与排序、`M5B` 出勤异常预警 | 待定 | 已取消 | 2026-11-18 产品决策取消：一期不做排课联动限流，已由 `M5B` 近 30 天异常标红预警（`>12.5%` 或 `>=4节`）、发薪差额扣减/警告及班长线下调度闭环覆盖 |
 
@@ -59,8 +59,8 @@
 
 | ID | 待办事项 | 影响 | 负责人 | 状态 | 备注 |
 |---|---|---|---|---|---|
-| M1E-T1 | 课件主数据与级别字典表设计（`dream.coursewares`, `dream.courseware_levels`）及数据库迁移脚本 | 课件中英文多级目录、封面图与内页展示 | 待定 | 未开始 | 2026-11-09 PRD 完成：包含中英文名/简介、课程类型关联、分级层级与 0-N 级图 |
-| M1E-T2 | 学员在学课件关联与审计表设计（`dream.student_coursewares`, `dream.audit_logs`） | 学员档案在学课件展示、外教备课日历穿透、代课教材对齐 | 待定 | 未开始 | 2026-11-09 PRD 完成：单学员最多 6 门，支持粗调/细调，变动必记审计日志 |
+| M1E-T1 | 课件主数据与级别字典表设计（`dream.coursewares`, `dream.courseware_levels`）及数据库迁移脚本 | 课件中英文多级目录、封面图与内页展示 | 待定 | ✅ 已完成 | 2026-11-09 PRD 完成；2026-12-16 盘点确认：`migration_v009_m1c_m1e_classes_courseware.sql` + `CoursewareMapper` 已落地 |
+| M1E-T2 | 学员在学课件关联与审计表设计（`dream.student_coursewares`, `dream.audit_logs`） | 学员档案在学课件展示、外教备课日历穿透、代课教材对齐 | 待定 | ✅ 已完成 | 2026-11-09 PRD 完成；2026-12-16 盘点确认：`migration_v009` `dream.learning_progress` + `LearningProgressService` + 审计日志已落地 |
 | M1E-D1 | 产出 M1E 课件管理与学员绑定原型 | 交互视觉对齐 | 待定 | ✅ 已完成 | 2026-11-18 已完成 `prototype/m1e_courseware.html`，包含课件库管理（默认停用）、学员在学课件配置、独立轻量学习进度更新抽屉与移除确认弹窗 |
 
 ---
@@ -71,7 +71,7 @@
 
 | ID | 待办事项 | 影响 | 负责人 | 状态 | 备注 |
 |---|---|---|---|---|---|
-| M2A-T1 | 固定位提前 7 天（最后一周周一 08:30）自动续费跑批与阶梯提醒实现 | `dream-worker` 自动预排、家长首封账单与开课前 48h 临期催办 | 待定 | 未开始 | 2026-11-09 决策确定：每周一 08:30 扫描本周是否为最后一周，提前 7 天生成 `AUTO_RENEWAL` 待付款单，派发首封提醒并联动 M3A 锁定日历 HOLD 网格；开课前 48h 派发二次紧急提醒；开课前 24h 逾期未付自动作废单据并释放日历网格 |
+| M2A-T1 | 固定位提前 7 天（最后一周周一 08:30）自动续费跑批与阶梯提醒实现 | `dream-worker` 自动预排、家长首封账单与开课前 48h 临期催办 | 待定 | ✅ 已完成 | 2026-11-09 决策确定；2026-12-16 盘点确认：`AutoRenewalBatchWorkflow` + `dream-worker/src/composition/autoRenewal.composition.ts` + `weeklyMondayPipeline.job.ts` 已落地 |
 
 ---
 
@@ -83,7 +83,7 @@
 
 | ID | 待办事项 | 影响 | 负责人 | 状态 | 备注 |
 |---|---|---|---|---|---|
-| M4-T1 | M4 极简消息提醒与关键邮件后端架构（方案 C：业务在 Dream，通信在 Topee）具体技术方案设计 | `dream.notifications` 数据模型、中英双语单列表就地手风琴展开、关键业务事件即时邮件触发与外部通信服务集成 | 待定 | 未开始 | 2026-11-08 讨论确定采用方案 C，并按 2026-11-13 PRD 精简（已移除三级分发矩阵、30 分钟未读扫描兜底与合并队列）：`dream.notifications` 表与业务 CRUD、已读核销及双语组装由 Dream 自闭环；关键触发邮件传输与重试委托 `topee-notification` / `task-relay` 服务。**2026-12-09 依赖升级更正**：邮件改走 `@topeetop/delivery-client` → delivery-server（fire-and-forget，不经 task-relay）；浏览器实时推送改走 `@topeetop/sse-core` / `@topeetop/sse-client`；业务通知邮件由 `NotificationEmailSenderPort`（`DeliveryNotificationEmailSender`）在 `NotificationCenterService.flushPostCommit` 后直发 |
+| M4-T1 | M4 极简消息提醒与关键邮件后端架构（方案 C：业务在 Dream，通信在 Topee）具体技术方案设计 | `dream.notifications` 数据模型、中英双语单列表就地手风琴展开、关键业务事件即时邮件触发与外部通信服务集成 | 待定 | ✅ 已完成 | 2026-11-08 讨论确定采用方案 C；2026-12-09 依赖升级更正：邮件改走 `@topeetop/delivery-client`（`DeliveryNotificationEmailSender`）直发，浏览器实时推送改走 `@topeetop/sse-core`；已落地 `docs/tdd/m4_notification_center.md` 及前后端实现 |
 
 ---
 
@@ -93,7 +93,7 @@
 
 | ID | 待办事项 | 影响 | 负责人 | 状态 | 备注 |
 |---|---|---|---|---|---|
-| M5A-T1 | 周一定时任务调度实现（03:30 生成草稿、08:00 推送催办提醒） | `dream-worker` 周度结算自动化、催办班长线下打款 | 待定 | 未开始 | 2026-11-09 PRD 确定：03:30 系统预生成 `DRAFT` 转账单（应转 $\le 0$ 静默跳过）；08:00 自动推送站内信与邮件提醒；周二审核，周三平台发薪兜底 |
+| M5A-T1 | 周一定时任务调度实现（03:30 生成草稿、08:00 推送催办提醒） | `dream-worker` 周度结算自动化、催办班长线下打款 | 待定 | ✅ 已完成 | 2026-11-09 PRD 确定；2026-12-16 盘点确认：`dream-worker/src/jobs/weeklyMondayPipeline.job.ts` + `weeklyTransferRemind.ts` 已落地 |
 | M5A-D1 | M5A 原型对齐最新转账周期（草稿态、周一提醒横幅、线下打款凭证上传） | 转账单交互闭环 | 待定 | ✅ 已完成 | 2026-11-18 已完成 `prototype/m5a_transfer_collection.html`，对齐周转账单、托管资产盘点、双视角明细、驳回退回草稿与异常回退补生 |
 
 ---
@@ -106,9 +106,9 @@
 
 | ID | 待办事项 | 影响 | 负责人 | 状态 | 备注 |
 |---|---|---|---|---|---|
-| ASYNC-T1 | `AUTO_RENEWAL` 续费单生成时预埋「开课前 48h 催办」延迟任务 | 家长二次紧急提醒的时点精确性（不依赖扫表周期） | 待定 | 未开始 | 2026-12-09 依赖升级后补录：与 [M2A-T1](#m2a-购课录单与自动续费) 的跑批提醒协同；若家长提前付款须 `deleteTask` 撤销 |
-| ASYNC-T2 | 「开课前 24h 逾期未付自动作废并释放 HOLD」延迟任务 | 续费单超时作废与日历 HOLD 释放的时点精确性；参数见 `SYS-T1` 第 ④ 项 | 待定 | 未开始 | 2026-12-09 补录：回调须按 `x-relay-scheduled-time` 判定逻辑时刻并幂等（已付款/已作废则跳过） |
-| ASYNC-T3 | 老师请假后「原定下课时间仍未处理自动退回待排期」延迟任务 | M3A/M3B 请假课次自动回流待排，避免人工漏处理 | 待定 | 未开始 | 2026-12-09 补录：提前代课/处理成功须 `deleteTask` 撤销；回调做请假状态幂等守卫 |
+| ASYNC-T1 | `AUTO_RENEWAL` 续费单生成时预埋「开课前 48h 催办」延迟任务 | 家长二次紧急提醒的时点精确性（不依赖扫表周期） | 待定 | ✅ 已完成 | 2026-12-16 盘点确认：`dream-backend` & `dream-worker` `TaskRelayDelaySchedulerAdapter`（`createTask`/`deleteTask`）与 `pollLeaveAndHold.job.ts` 已落地 |
+| ASYNC-T2 | 「开课前 24h 逾期未付自动作废并释放 HOLD」延迟任务 | 续费单超时作废与日历 HOLD 释放的时点精确性；参数见 `SYS-T1` 第 ④ 项 | 待定 | ✅ 已完成 | 2026-12-16 盘点确认：同上，`TaskRelayDelaySchedulerAdapter` + `pollLeaveAndHold.job.ts` 幂等兜底已落地 |
+| ASYNC-T3 | 老师请假后「原定下课时间仍未处理自动退回待排期」延迟任务 | M3A/M3B 请假课次自动回流待排，避免人工漏处理 | 待定 | ✅ 已完成 | 2026-12-16 盘点确认：同上，`TaskRelayDelaySchedulerAdapter` + `pollLeaveAndHold.job.ts` 已落地 |
 
 ---
 
@@ -118,7 +118,7 @@
 
 | ID | 待办事项 | 影响 | 负责人 | 状态 | 备注 |
 |---|---|---|---|---|---|
-| SYS-T1 | 系统运营动态参数配置中心规约与管理后台落地 | 支持管理员在 Tab 4 `/admin/settings` 动态调整 P0 核心运营参数，实现高频运营策略免发版微调 | 待定 | 未开始 | 2026-11-18 已按最新 PRD 完成 [SYSTEM_CONFIG_PARAMETERS_CANDIDATES.md](./SYSTEM_CONFIG_PARAMETERS_CANDIDATES.md) 清理并拍板 **P0 首批 5 项**：① 临时课可约时间窗 `[1,7]` 天；② 家长自助请假截止 `24h`；③ 家长自助挪位/换代课截止 `3h`；④ 续费逾期自动作废提前 `24h`；⑤ M5B 非常规出勤标红阈值（`>12.5%` 或 `>=4节`）；其余参数一期默认内置，待技术方案与后台落地 |
+| SYS-T1 | 系统运营动态参数配置中心规约与管理后台落地 | 支持管理员在 Tab 4 `/admin/settings` 动态调整 P0 核心运营参数，实现高频运营策略免发版微调 | 待定 | 进行中 | 2026-11-18 已拍板 **P0 首批 5 项**；2026-12-16 盘点确认：后端 `SystemConfigService` + `/admin/configs` 已落地，**仅待补前端 `/admin/settings` 配置页面** |
 
 ---
 
@@ -128,7 +128,7 @@
 
 | ID | 待办事项 | 影响 | 负责人 | 状态 | 备注 |
 |---|---|---|---|---|---|
-| M3A-T1 | 日维度多实体应急调度网格（Daily Dispatch Grid）实现 | 管理员/班长快速处理当天突发请假、同屏找当天代课 | 待定 | 未开始 | 2026-11-14 已升格至 [m3a_calendar_grid.md](./prd/m3a_calendar_grid.md) §4.11（`AC-3A-15~17`）：仅保留前 1 后 3 共 5 天胶囊（`[-1d, +3d]`）、极速搜人、2 类纯粹调度异常与同屏对照空闲代课，入口归属首页金刚位与 Tab 3 顶栏 |
+| M3A-T1 | 日维度多实体应急调度网格（Daily Dispatch Grid）实现 | 管理员/班长快速处理当天突发请假、同屏找当天代课 | 待定 | ✅ 已完成 | 2026-12-16 盘点确认：「今日大盘」`/dispatch/today`（`TodayDispatchView.vue` + `GET /calendar/today-dispatch`）已完整实现前 1 后 3 共 5 天胶囊、极速搜人、2 类异常与同屏对照代课 |
 
 ---
 
@@ -138,8 +138,8 @@
 
 | ID | 待办事项 | 影响 | 负责人 | 状态 | 备注 |
 |---|---|---|---|---|---|
-| M3B-T1 | 【高优先级】老师请假时顺便更新学生课件与级别、补录学生备注（非必填），同步传递代课老师 | `M3B` / `M3A` 老师请假抽屉、`M1E` 在学课件进度、`M1A` 学员备注与代课课格直览 | 待定 | 已完成 PRD | 2026-11-15 已写入 [m3b_attendance_substitution.md](./prd/m3b_attendance_substitution.md)（§4.4/§4.5/`AC-3B-16`）、[m3a_calendar_grid.md](./prd/m3a_calendar_grid.md)（§4.8.2 课格抽屉内联直览）、[m1a_student_profile.md](./prd/m1a_student_profile.md) 与 [m1e_courseware.md](./prd/m1e_courseware.md)：按去重受影响学员展示选填交接区，放开授课老师编辑在学课件/级别（记入变动日志），并在紫色代上课抽屉内直接内联展示最新课件与备注 |
-| M3B-T2 | 统一时段覆盖模型（`SlotOverride`）设计与持久化落地（合并原 `RenewalHoldLease`） | `M3A` 加开时段/锁定时段/销假/续费 `HOLD`、`M3B` 纯空闲格请假与小班老师原因暂停待排 | 待定 | 已完成 PRD | 2026-11-16 已写入 [m3a_calendar_grid.md](./prd/m3a_calendar_grid.md)（§4.8.2 & §4.10 & `AC-3A-20`）、[m3b_attendance_substitution.md](./prd/m3b_attendance_substitution.md)（§4.8）与 [BUSINESS_RULES.md](./BUSINESS_RULES.md)：按「老师 + 日期 + 30min 时段」统一承接 `OPEN`（支持同日批量加开、`[恢复为休息]`、被约后保留）、`LOCKED`、`LEAVE`、`HOLD`（合并原 `RenewalHoldLease`，跟随购课单生灭），仅底层建模不对终端用户显露；持久化表结构留待技术设计阶段落地 |
+| M3B-T1 | 【高优先级】老师请假时顺便更新学生课件与级别、补录学生备注（非必填），同步传递代课老师 | `M3B` / `M3A` 老师请假抽屉、`M1E` 在学课件进度、`M1A` 学员备注与代课课格直览 | 待定 | ✅ 已完成 | 2026-11-15 PRD 完成；2026-12-16 盘点确认：`M3bActionDrawerContent.vue`（`handoffDrafts` 交接 `processNote`/`studentNote`）与后端联动已落地 |
+| M3B-T2 | 统一时段覆盖模型（`SlotOverride`）设计与持久化落地（合并原 `RenewalHoldLease`） | `M3A` 加开时段/锁定时段/销假/续费 `HOLD`、`M3B` 纯空闲格请假与小班老师原因暂停待排 | 待定 | ✅ 已完成 | 2026-11-16 PRD 完成；2026-12-16 盘点确认：`migration_v011` `dream.slot_overrides` + `SlotOverrideMapper` + `SlotOverrideService` 已落地 |
 
 ---
 
@@ -163,7 +163,7 @@
 | ARCH-T1 | 系统核心术语（名词/动词）全量盘点与统一规范方案 | 消除文档、UI 文案与接口间同义多词混用（如约课/排课、课节/课时/TS、结课/完课等） | 待定 | 已完成文档对齐 | 2026-11-14 已落地 [GLOSSARY.md](./GLOSSARY.md) 并完成 `BUSINESS_RULES.md`、13 份子 PRD、`DESIGN.md` 与路由文档对齐；HTML 原型与前端 i18n 将随 `M0-D4` 及后续开发同步应用 |
 | ARCH-T2 | PRD 减法：放宽排课/请假硬限制，数据异常透出至课酬单 | 降低排课现场拦截率，提升运营灵活性，同时保证课酬与出勤透明可审计 | 待定 | 已完成 PRD | 2026-11-13 已落地至 `BUSINESS_RULES.md` 及各子 PRD：① 取消 12.5% 请假配额与 3h/24h 硬熔断，改为操作时次数软提示；② 在 M5B 课酬单透出出勤统计与异常请假/爽约提示；③ 放开班长全局约课权限（移除班长-老师隔离） |
 | ARCH-T3 | PRD 减法：移除/合并附加模块（M1D/M3C/M2B/M4/动态流，保留 M1E） | 显著降低系统复杂度与开发维护成本，聚焦排课与课酬核心闭环 | 待定 | 已完成 PRD | 2026-11-13 已落地至全套 PRD 并删除 `m1d`/`m3c` 原型：① 移除 M1D 留言板，合并为 M1A「学员备注」（保留 M1E 课件库）；② 移除 M3C 课程转让单，简化为排课/课节直接「更换实际上课学员」；③ 简化 M2B 为「核销剩余课时 + 退款备注」；④ 简化 M4（取消邮件兜底与三级矩阵）并移除 `dream.activities` 动态流 |
-| ARCH-T4 | 中文 UI 去「TS」缩写改造：前端统一用「课次 / 节」并附带 30 分钟时长锚点 | 消除家长端与新班长首次使用时的术语理解门槛（避免直接露 `TS` 引起困惑） | 待定 | 未开始 | 2026-11-14 讨论暂存：① 家长端与班长日常界面 100% 用「课次 / 节」替代 `TS`，并在购课/资产/约课首次出现处附带「1 节 = 30 分钟」说明；② 老师英文端用 `Lesson / Slot (30min)`；③ 仅管理员底层对账流水编号或研发/PRD 文档保留 `TS`（后续需同步收口 [GLOSSARY.md](./GLOSSARY.md)、全站 PRD、HTML 原型与 `vue-i18n`） |
+| ARCH-T4 | 中文 UI 去「TS」缩写改造：前端统一用「课次 / 节」并附带时长锚点 | 消除家长端与新班长首次使用时的术语理解门槛（避免直接露 `TS` 引起困惑） | 待定 | ✅ 已完成 | 2026-12-16 已完成收口：`docs/GLOSSARY.md` + `dream-frontend` (`src/i18n/index.ts` 中英文去裸露 `TS`，购课/资产/约课统一附带「每节 25 分钟（30 分钟时段）」/ `1 lesson = 25 min (30-min slot)` 时长锚点)；历史 PRD 与原型保留 `TS` 作为内部规格术语 |
 | ARCH-T5 | 全局减法评估：移除“课程类型（Course Type / 课程字典 / 技能标签）”体系 | `M0`、`M1A`、`M1B`、`M1C`、`M1E`、`M2A`、`M3B` PRD/TDD 及对应 HTML 原型 | 待定 | ✅ 已完成 | 2026-11-18 已完成全量 PRD 与对应 HTML 原型清理（含 `M0`/`M1A`/`M1B`/`M1C`/`M1E`/`M2A`/`M3A`/`M3B`/`M3D`/`M5A`/`M5B` 及 `entity_state_machines.html`/`index.html`） |
 
 ---
@@ -175,7 +175,7 @@
 | ID | 待办事项 | 影响 | 负责人 | 状态 | 备注 |
 |---|---|---|---|---|---|
 | FLT-T1 | 排课与找老师智能筛选 PRD 落地（1v1/1vN 代课空闲筛师、固定位 4 周全通反选、临时课时间窗反查、挪位防撞课） | 消除盲翻老师课表，实现“按条件直接出人” | 待定 | 已完成 PRD | 已于 2026-11-13 写入 [m3b_attendance_substitution.md](./prd/m3b_attendance_substitution.md)、[m3d_course_scheduling.md](./prd/m3d_course_scheduling.md) 与 [m3a_calendar_grid.md](./prd/m3a_calendar_grid.md)，待前后端排期实现 |
-| FLT-T2 | 日维度应急调度异常聚焦、同屏找代课与快搜代请假（`M3A-T1` 增强） | 班长/管理员 1 秒定位今日异常与目标师生，同屏对照空闲老师指派当天代课 | 待定 | 已完成 PRD | 2026-11-14 已写入 [m3a_calendar_grid.md](./prd/m3a_calendar_grid.md) §4.11 与 `AC-3A-15~17`（聚焦 2 类异常：`请假待代课` + `<3h 临期变动`、28px 三层展示、同屏对照当天空闲代课、快搜老师/学员办临时请假；已移除低频抓学员补课） |
+| FLT-T2 | 日维度应急调度异常聚焦、同屏找代课与快搜代请假（`M3A-T1` 增强） | 班长/管理员 1 秒定位今日异常与目标师生，同屏对照空闲老师指派当天代课 | 待定 | ✅ 已完成 | 2026-12-16 盘点确认：已随「今日大盘」`/dispatch/today`（`TodayDispatchView.vue`）完整落地 |
 | FLT-T3 | 学员续费、沉睡资产、试课临期与在学课件智能筛选（`M1A`/`M2A`/`M1E`） | 提升续费转化与课时消化率，支持小班凑伴招生 | 待定 | 未开始 | 包含：① 固定位最后一周待续费 / 48h 临期未付筛选；② 有待排 TS（$\ge 2$ 节）但 7–14 天未约课的沉睡学员筛选；③ 试课未认领及距 30 天归档 $\le 5$ 天筛选；④ 按在学课件/级别筛学员 |
 | FLT-T4 | 小班课即将结轮与待排池归零筛选（`M1C`） | 防止小班断档停课 | 待定 | 未开始 | 自动筛出处于当前 4 周轮次最后 1 周或待排期 TS 已归零的小班，提示主理人及时录新一轮购课单 |
 | FLT-T5 | 财务对账出勤异常与转账逾期预警筛选（`M5A`/`M5B`） | 配合前端宽进宽出，后端算账 1 秒定位高风险流水 | 待定 | 未开始 | 包含：① `M5B` 按“含 `<3h` 临期变更 / 学员或外教旷课 / 异常回退补生”筛选课酬单流水；② `M5A` 筛选周二前未传凭证或已触发平台垫付发薪的班长欠款单 |
@@ -198,7 +198,7 @@
 
 | ID | 待办事项 | 影响 | 负责人 | 状态 | 备注 |
 |---|---|---|---|---|---|
-| SEC-T1 | 实现真实 `FileAccessGuardPort`：按 `resourceType + resourceId + key` 校验登录账号对私有对象的归属/角色权限 | 私有二维码、凭证等对象读取的越权防线；生产环境从「登录即可读」升级为按归属放行 | 待定 | 未开始 | 2026-12-03 决议：鉴权方案尚未拍板，先由 `dream-backend/src/app.ts` 的 `authenticatedUserFileGuard` 临时放行所有已登录账号（路由已挂 `authenticateAndResolveProfile`），`buildApp` 默认仍保持 Fail-Closed 以供测试与后续替换；正式上线前必须实现归属校验并移除该临时守卫，同步更新相关 TDD 验收口径 |
+| SEC-T1 | 实现真实 `FileAccessGuardPort`：按 `resourceType + resourceId + key` 校验登录账号对私有对象的归属/角色权限 | 私有二维码、凭证等对象读取的越权防线；生产环境从「登录即可读」升级为按归属放行 | 待定 | 进行中 | 2026-12-16 盘点确认：`createDreamFileAccessGuard()` 已在 `dream-backend/src/app.ts` 接入并覆盖 7 类核心私有资源（`student_classin_qr`/`teacher_classin_qr`/`monitor_wechat_qr`/`course_order`/`credit_deduction`/`transfer_order`/`salary_report`）；待确认无其他资源后将 `fallbackGuard` 由 `authenticatedUserFileGuard` 切为 Fail-Closed 即可关闭 |
 
 ---
 

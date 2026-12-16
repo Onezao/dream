@@ -22,6 +22,9 @@
           {{ t('workspaceShell.lessonUnit') }}
         </span>
       </p>
+      <p class="text-[12px] text-slate-500">
+        {{ t('workspaceShell.parent.lessonDurationAnchor') }}
+      </p>
       <div v-if="data?.assetSummary.tierBreakdown.length" class="flex flex-wrap gap-1.5">
         <span
           v-for="tier in data.assetSummary.tierBreakdown"

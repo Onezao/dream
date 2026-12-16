@@ -1215,6 +1215,10 @@ function goDeductions(): void {
             />
           </template>
 
+          <p class="text-[12px] text-slate-500">
+            {{ t('orders.lessonDurationAnchor') }}
+          </p>
+
           <DreamFormInput
             v-model="createForm.receivedPoints"
             type="number"

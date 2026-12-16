@@ -179,11 +179,10 @@ const partitionedRows = computed<PartitionedQuickTileRow[]>(() => {
       to: '/admin/operation-records',
     },
     {
-      id: 'abnormalRollback',
-      badgeKey: 'abnormalRollback',
-      icon: 'error-circle',
-      labelKey: 'home.quick.abnormalRollback',
-      to: '/dispatch/today?onlyAnomaly=true',
+      id: 'coursewares',
+      icon: 'book',
+      labelKey: 'home.quick.coursewareManage',
+      to: '/admin/coursewares',
     },
   ];
 
