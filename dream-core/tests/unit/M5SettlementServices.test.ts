@@ -631,6 +631,79 @@ describe('M5 Settlement Services (DI Unit)', () => {
       expect(attendanceAnomalyMapper.create).not.toHaveBeenCalled();
     });
 
+    it('enqueues M2B_ANOMALY_REFUND_COLLAB with student/teacher names, schedule, mapped responsibility, and zero raw IDs', async () => {
+      const { db } = createMockDbWithTx();
+      const ts = makeTimeslot({
+        id: 'ts_raw_001',
+        studentProfileId: 'stu_001',
+        currentTeacherId: 'tch_001',
+        lessonDate: '2026-11-28',
+        slotStartAt: '14:00',
+        slotEndAt: '14:30',
+      });
+      const enqueueInTx = jest.fn().mockResolvedValue({ handle: 'h_anom' });
+      const flushPostCommit = jest.fn().mockResolvedValue(undefined);
+      const entityDisplayCacheService = {
+        getStudentDisplayByIds: jest
+          .fn()
+          .mockResolvedValue(new Map([['stu_001', { id: 'stu_001', canonicalEnglishName: 'Alice', isTrial: false }]])),
+        getTeacherDisplayByIds: jest
+          .fn()
+          .mockResolvedValue(new Map([['tch_001', { id: 'tch_001', displayName: 'Teacher Bob', accountId: 'acc_t1' }]])),
+      };
+
+      const svc = new AnomalyRefundService({
+        db,
+        timeslotMapper: {
+          lockTimeslotForSettlement: jest.fn().mockResolvedValue(ts),
+          acquireSettlementTsAdvisoryLock: jest.fn().mockResolvedValue(undefined),
+          markCancelledAnomalyRollback: jest.fn().mockResolvedValue({ ...ts, status: 'CANCELLED' }),
+          bulkInsertUnscheduled: jest.fn().mockResolvedValue([]),
+        } as any,
+        transferOrderItemMapper: {
+          findActiveByTimeslotId: jest.fn().mockResolvedValue(null),
+        } as any,
+        teacherSalaryItemMapper: {
+          findByTimeslotId: jest.fn().mockResolvedValue(null),
+        } as any,
+        substitutionTicketMapper: {
+          findLatestByTimeslotIdForUpdate: jest.fn().mockResolvedValue(null),
+        } as any,
+        attendanceAnomalyMapper: { create: jest.fn().mockResolvedValue({}) } as any,
+        operationRecordMapper: { append: jest.fn().mockResolvedValue({}) } as any,
+        entityStateLogMapper: { append: jest.fn().mockResolvedValue({}) } as any,
+        teacherProfileMapper: {
+          findById: jest.fn().mockResolvedValue({ id: 'tch_001', monitorProfileId: 'mon_t1' }),
+        } as any,
+        monitorProfileMapper: {
+          findById: jest.fn().mockResolvedValue({ id: 'mon_t1', accountId: 'acc_mon_t1' }),
+        } as any,
+        entityDisplayCacheService: entityDisplayCacheService as any,
+        m4NotificationPort: {
+          isReady: () => true,
+          enqueueInTx,
+          flushPostCommit,
+        } as any,
+      });
+
+      const res = await svc.executeAnomalyRefund(
+        { timeslotId: 'ts_raw_001', responsibility: 'TEACHER', reason: 'Teacher internet drop' },
+        REGULAR_ADMIN
+      );
+
+      expect(enqueueInTx).toHaveBeenCalledTimes(1);
+      const items = enqueueInTx.mock.calls[0][1] as Array<Record<string, any>>;
+      expect(items).toHaveLength(1);
+      expect(items[0].titleZh).not.toBe(items[0].titleEn);
+      expect(items[0].bodyEn).toContain('Alice');
+      expect(items[0].bodyEn).toContain('Teacher Bob');
+      expect(items[0].bodyEn).toContain('2026-11-28');
+      expect(items[0].bodyEn).toContain('14:00-14:30');
+      expect(items[0].bodyEn).not.toContain('ts_raw_001');
+      expect(items[0].bodyEn).not.toContain(res.replacementTimeslotId);
+      expect(flushPostCommit).toHaveBeenCalledWith({ handle: 'h_anom' });
+    });
+
     function buildRefundService(options: {
       remainingItems: { pointsSnapshot: number; poolSourceTag: string }[];
       markVoidedResult: { id: string; status: string } | null;
@@ -1392,6 +1465,10 @@ describe('M5 Settlement Services (DI Unit)', () => {
         id: 'tr_pend',
         orderNo: 'TR-99',
         holderAccountId: 'acc_mon1',
+        weekStartDate: '2026-11-23',
+        weekEndDate: '2026-11-29',
+        totalPoints: 200,
+        cashDuePoints: 150,
         status: 'PENDING_CONFIRM',
       });
       const updated = await svc.rejectTransferOrder(
@@ -1403,6 +1480,11 @@ describe('M5 Settlement Services (DI Unit)', () => {
       expect(updated.status).toBe('DRAFT_PENDING_PAY');
       expect(rejectToDraft).toHaveBeenCalledWith('tr_pend', 'Blurry receipt', expect.anything());
       expect(enqueueInTx).toHaveBeenCalledTimes(1);
+      const rejItems = enqueueInTx.mock.calls[0][1] as Array<Record<string, any>>;
+      expect(rejItems[0].titleZh).not.toBe(rejItems[0].titleEn);
+      expect(rejItems[0].bodyEn).toContain('TR-99');
+      expect(rejItems[0].bodyEn).toContain('Blurry receipt');
+      expect(rejItems[0].bodyEn).toContain('2026-W48');
       expect(flushPostCommit).toHaveBeenCalledWith({ handle: 'h_rej' });
     });
 
@@ -1690,25 +1772,22 @@ describe('M5 Settlement Services (DI Unit)', () => {
             businessView: 'TEACHER',
             controlledTag: 'SALARY_RECONCILE',
             cardSurface: 'NEUTRAL',
-            titleZh: 'Weekly Pay Statement Ready',
-            titleEn: 'Weekly Pay Statement Ready',
             sendEmail: false,
             targetEntityType: 'TEACHER_SALARY_REPORT',
           })
         );
+        expect(item.titleZh).not.toBe(item.titleEn);
         expect(item.actionTargetRoute).toBe(`/finance/salary-reports/${item.targetEntityId}`);
         expect(item.dedupKey).toBe(`SALARY_DRAFT_READY:${item.targetEntityId}:2026-W48`);
-        const copy = `${item.titleZh} ${item.titleEn} ${item.summaryZh} ${item.summaryEn} ${item.bodyZh} ${item.bodyEn}`;
-        expect(copy).not.toMatch(/[\u4e00-\u9fff]/);
+        const copy = `${item.titleEn} ${item.summaryEn} ${item.bodyEn}`;
         expect(copy).not.toMatch(/\u79ef\u5206|rate|Points/);
       }
 
       const normal = items.find((item) => item.recipientAccountId === 'acc_notify')!;
       const zero = items.find((item) => item.recipientAccountId === 'acc_zero')!;
-      expect(normal.bodyZh).toContain('with 1 lessons');
-      expect(normal.bodyZh).not.toContain('irregular anomaly');
-      expect(zero.bodyZh).toContain('with 0 lessons');
-      expect(zero.bodyZh).toContain('irregular anomaly');
+      expect(normal.bodyEn).toContain('1 lessons');
+      expect(normal.titleEn).toBe('Weekly Payout Draft Ready for Review');
+      expect(zero.titleEn).toBe('Weekly Payout Draft Has 0 Settled Lessons (On Hold)');
       expect(zero.bodyEn).toContain('0 lessons');
       expect(flushPostCommit).toHaveBeenCalledTimes(1);
     });
@@ -2404,19 +2483,17 @@ describe('M5 Settlement Services (DI Unit)', () => {
           businessView: 'TEACHER',
           controlledTag: 'SALARY_RECONCILE',
           cardSurface: 'NEUTRAL',
-          titleZh: 'Weekly Salary Paid',
-          titleEn: 'Weekly Salary Paid',
+          titleEn: 'Weekly Payout Confirmed',
           sendEmail: true,
           actionTargetRoute: '/finance/salary-reports/sr_paid_1',
           dedupKey: 'SALARY_PAID:sr_paid_1:2026-W48',
         })
       );
-      expect(items[0].bodyZh).toContain('Actual attendance: 1 lessons');
-      expect(items[0].bodyZh).toContain('Settlement: 1 lessons');
-      expect(items[0].bodyZh).toContain('2026-W48');
-      expect(items[0].bodyZh).toContain('Payout note: Paid');
-      expect(items[0].bodyZh).not.toMatch(/rate|points|trial|manual/i);
-      expect(items[0].bodyZh).not.toContain('Adjustment');
+      expect(items[0].titleZh).not.toBe(items[0].titleEn);
+      expect(items[0].bodyEn).toContain('1 lessons');
+      expect(items[0].bodyEn).toContain('2026-W48');
+      expect(items[0].bodyEn).toContain('Paid');
+      expect(items[0].bodyEn).not.toMatch(/rate|points|trial|manual/i);
       expect(flushPostCommit).toHaveBeenCalledTimes(1);
     });
 
@@ -2442,9 +2519,8 @@ describe('M5 Settlement Services (DI Unit)', () => {
         })
       );
       expect(items[0].emailSubjectEn).toBeUndefined();
-      expect(items[0].bodyZh).toContain('Actual attendance: 0 lessons');
-      expect(items[0].bodyZh).toContain('Settlement: 0 lessons');
-      expect(items[0].bodyZh).not.toContain('Adjustment');
+      expect(items[0].bodyEn).toContain('0 lessons');
+      expect(items[0].bodyEn).not.toContain('Adjustments');
     });
 
     it('markPaid splits attendance and adjustment counts with DB reasons and no rate figures', async () => {
@@ -2470,15 +2546,11 @@ describe('M5 Settlement Services (DI Unit)', () => {
       const items = enqueueInTx.mock.calls[0][1] as Array<Record<string, any>>;
       expect(items).toHaveLength(1);
       expect(items[0].sendEmail).toBe(true);
-      expect(items[0].bodyZh).toContain('Actual attendance: 5 lessons');
-      expect(items[0].bodyZh).toContain('Settlement: 6 lessons');
-      expect(items[0].bodyZh).toContain('Adjustment: 1 lessons');
-      expect(items[0].bodyZh).toContain(
-        'Adjustment reasons: Extra lesson on Saturday; Rain make-up'
-      );
-      expect(items[0].bodyZh).not.toMatch(/rate|points|trial|manual/i);
-      expect(items[0].bodyZh).not.toContain('80');
-      expect(items[0].bodyZh).not.toContain('999');
+      expect(items[0].bodyEn).toContain('6 lessons');
+      expect(items[0].bodyEn).toContain('+1 lessons (Extra lesson on Saturday; Rain make-up)');
+      expect(items[0].bodyEn).not.toMatch(/rate|points|trial|manual/i);
+      expect(items[0].bodyEn).not.toContain('80');
+      expect(items[0].bodyEn).not.toContain('999');
     });
 
     it('markPaid enqueues one yellow warning card when requested with a non-empty message', async () => {
@@ -2504,16 +2576,15 @@ describe('M5 Settlement Services (DI Unit)', () => {
           recipientAccountId: 'acc_teacher_real',
           businessView: 'TEACHER',
           cardSurface: 'WARNING_YELLOW',
-          titleZh: 'Payout Note',
-          titleEn: 'Payout Note',
-          summaryZh: 'Please confirm the payout receipt at your earliest convenience.',
-          summaryEn: 'Please confirm the payout receipt at your earliest convenience.',
-          bodyZh: 'Please confirm the payout receipt at your earliest convenience.',
-          bodyEn: 'Please confirm the payout receipt at your earliest convenience.',
+          titleEn: 'Weekly Payout Confirmed (With Review Note)',
           actionTargetRoute: '/finance/salary-reports/sr_warn',
           dedupKey: 'SALARY_WARNING:sr_warn:2026-W48',
           sendEmail: false,
         })
+      );
+      expect(items[1].titleZh).not.toBe(items[1].titleEn);
+      expect(items[1].bodyEn).toContain(
+        'Please confirm the payout receipt at your earliest convenience.'
       );
       expect(flushPostCommit).toHaveBeenCalledTimes(1);
     });

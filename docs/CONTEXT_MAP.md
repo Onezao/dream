@@ -12,7 +12,7 @@
 | **DB / Migration** | `docs/CODING_STANDARDS.md` §3.1–§3.5；`db-schema/migration_vxxx.sql`；对应模块 TDD §4.4；`docs/BUSINESS_RULES.md` §1.5 | `docs/CODING_STANDARDS.md` §2.1（一表一 Mapper）；启动服务前确认迁移已执行 |
 | **Auth / 账号 / 权限** | `docs/BUSINESS_RULES.md` §1.4（IDOR）、§2.1–§2.2（账号/档案）；`docs/CODING_STANDARDS.md` §3.3、§4.4；`docs/prd/m0a_auth_and_account.md` §4 + §6；`docs/tdd/m0a_auth_and_roles.md` | `DESIGN.md` §1；`docs/GLOSSARY.md` §1；反查接口必须 `requireRole('admin')`；禁止自建 accounts/密码表 |
 | **Bug-fix / Debug** | **先读失败测试/堆栈与相关源码**；`docs/CODING_STANDARDS.md` §2、§4、§6；仅当规则不清时查对应 `docs/BUSINESS_RULES.md` / `docs/tdd/*.md` 小节 | `bug-hunter` / `test-fixer`；必须补/改测试并跑 `npm test --workspace=...`；改源码走 `subagent-driven-development` |
-| **Docs / PRD** | `write-prd` 规范；对应 `docs/prd/m*.md` §4（流程）、§5（用户故事）、§6（AC）；`docs/GLOSSARY.md` §1–§5 | 财务相关加 `docs/BUSINESS_RULES.md` §1.2–§1.5/§3；修改 `docs/prd/` 必须声明【已激活 write-prd 规范】 |
+| **Docs / PRD** | `write-prd` 规范；对应 `docs/prd/m*.md` §4（流程）、§5（用户故事）、§6（AC）；`docs/GLOSSARY.md` §1–§5 | 财务相关加 `docs/BUSINESS_RULES.md` §1.2–§1.5/§3；通知文案/字段相关查 `docs/prd/m4b_notification_templates.md` §4；修改 `docs/prd/` 必须声明【已激活 write-prd 规范】 |
 | **Prototype** | `prototype` 技能；`DESIGN.md` §4/§7/§8；对应模块 PRD 的页面章节；现有 `prototype/*.html` 模式 | 必须 `invoke_subagent` 派发 `Prototype-Designer`；100% Tailwind、390×812、Node.js VM 语法校验 |
 | **TDD 文档** | `docs/TDD_STANDARDS.md` §2（技术选型）、§3（安全清单）、§4（关联文档）；对应模块 PRD §4 + §6；对应 `docs/CODING_STANDARDS.md` 章节 | `technical-design-doc-creator`；禁止私自替换选型；文末附本地架构自检表 |
 | **用户手册** | `docs/USER_GUIDE_STANDARDS.md` §1–§4；`docs/GLOSSARY.md` §1–§5；对应模块 PRD §4 + §6 | `write-guide`（`writing-documentation-with-diataxis`）；生成 `.html` 时同步 `frontend-design` |

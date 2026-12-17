@@ -4,19 +4,20 @@ process.env.NODE_ENV = 'test';
 
 import type { PoolClient } from 'pg';
 import type { DatabaseService } from '@topeetop/shared-core';
-import type {
-  ClassMapper,
-  ClassStudentMapper,
-  CourseOrderMapper,
-  LearningProgressMapper,
-  MonitorProfileMapper,
-  NotificationCenterService,
-  NotificationDispatchItem,
-  PreparedDispatchHandle,
-  StudentProfileMapper,
-  TeacherProfileMapper,
-  TimeslotMapper,
-  TimeslotRecord,
+import {
+  EntityDisplayCacheService,
+  type ClassMapper,
+  type ClassStudentMapper,
+  type CourseOrderMapper,
+  type LearningProgressMapper,
+  type MonitorProfileMapper,
+  type NotificationCenterService,
+  type NotificationDispatchItem,
+  type PreparedDispatchHandle,
+  type StudentProfileMapper,
+  type TeacherProfileMapper,
+  type TimeslotMapper,
+  type TimeslotRecord,
 } from '@topeetop/dream-core';
 import {
   M4AttendanceNotificationAdapter,
@@ -361,7 +362,9 @@ describe('M3B-1 M4AttendanceNotificationAdapter & SchedulingNotificationAdapter'
     expect(teacherItem?.businessView).toBe('TEACHER');
     expect(teacherItem?.sendEmail).toBe(false);
     expect(teacherItem?.cardSurface).toBe('URGENT_RED');
-    expect(teacherItem?.titleZh).toContain('小班暂停待排');
+    expect(teacherItem?.titleZh).toContain('小班课程已暂停并退回待排');
+    expect(teacherItem?.bodyZh).not.toContain('GROUP_PAUSE');
+    expect(teacherItem?.bodyEn).not.toContain('GROUP_PAUSE');
 
     const parentA = nc.enqueued.find((i) => i.recipientAccountId === 'acc_stu_a');
     const parentB = nc.enqueued.find((i) => i.recipientAccountId === 'acc_stu_b');
@@ -433,6 +436,103 @@ describe('M3B-1 M4AttendanceNotificationAdapter & SchedulingNotificationAdapter'
     expect(rescueMonitor?.titleZh).toContain('[跨组紧急驰援]');
   });
 
+  it('SAME_TEACHER_MOVE with EntityDisplayCacheService resolves old/new slots, strips petName from teacher/monitor, and preserves petName for 1v1 parent', async () => {
+    const nc = createMockNotificationCenter();
+    const ts = makeTimeslot({
+      id: 'ts_move_1',
+      slotKind: 'ONE_ON_ONE',
+      originalTeacherId: 'tch_1',
+      currentTeacherId: 'tch_1',
+      studentProfileId: 'stu_1',
+      lessonDate: '2026-12-21',
+      slotStartAt: '15:00',
+      slotEndAt: '15:30',
+      lessonStartAt: new Date(NOW.getTime() + 48 * HOUR_MS),
+    });
+
+    const teacherProfileMapper = {
+      findById: jest.fn(async (id: string) => ({
+        id,
+        accountId: 'acc_tch_1',
+        displayName: 'Teacher Mia',
+        monitorProfileId: 'mon_1',
+      })),
+      findByIds: jest.fn(async () =>
+        new Map([['tch_1', { id: 'tch_1', accountId: 'acc_tch_1', displayName: 'Teacher Mia' }]])
+      ),
+    } as unknown as TeacherProfileMapper;
+
+    const studentProfileMapper = {
+      findById: jest.fn(async (id: string) => ({
+        id,
+        accountId: 'acc_parent_1',
+        englishName: 'Leo',
+        nickname: 'Leo',
+        realName: '小狮子',
+      })),
+      findByIds: jest.fn(async () =>
+        new Map([
+          [
+            'stu_1',
+            {
+              id: 'stu_1',
+              accountId: 'acc_parent_1',
+              nickname: 'Leo',
+              realName: '小狮子',
+              status: 'ACTIVE',
+              archiveReasonType: null,
+            },
+          ],
+        ])
+      ),
+    } as unknown as StudentProfileMapper;
+
+    const entityDisplayCacheService = new EntityDisplayCacheService({
+      teacherProfileMapper,
+      studentProfileMapper,
+    });
+
+    const adapter = new M4AttendanceNotificationAdapter({
+      notificationCenterService: nc.service,
+      db: createMockDb(),
+      now: () => NOW,
+      entityDisplayCacheService,
+      timeslotMapper: { findByIds: jest.fn(async () => [ts]) } as unknown as TimeslotMapper,
+      teacherProfileMapper,
+      monitorProfileMapper: {
+        findById: jest.fn(async () => ({ id: 'mon_1', accountId: 'acc_mon_1' })),
+      } as unknown as MonitorProfileMapper,
+      studentProfileMapper,
+      classStudentMapper: { listByClassId: jest.fn(async () => []) } as unknown as ClassStudentMapper,
+      classMapper: { findById: jest.fn(async () => null) } as unknown as ClassMapper,
+      learningProgressMapper: {
+        listActiveByTarget: jest.fn(async () => []),
+      } as unknown as LearningProgressMapper,
+    });
+
+    await adapter.dispatchAfterCommit({
+      eventType: 'SAME_TEACHER_MOVE',
+      actorAccountId: 'acc_admin',
+      timeslotIds: ['ts_move_1'],
+      payload: {
+        oldSlot: { lessonDate: '2026-12-20', startAt: '14:00', endAt: '14:30' },
+        newSlot: { lessonDate: '2026-12-21', startAt: '15:00', endAt: '15:30' },
+      },
+    });
+
+    const teacherItem = nc.enqueued.find((i) => i.businessView === 'TEACHER');
+    const monitorItem = nc.enqueued.find((i) => i.businessView === 'MONITOR');
+    const parentItem = nc.enqueued.find((i) => i.businessView === 'PARENT');
+
+    expect(teacherItem?.bodyZh).toContain('Teacher Mia');
+    expect(teacherItem?.bodyZh).toContain('2026-12-20');
+    expect(teacherItem?.bodyZh).toContain('2026-12-21');
+    expect(teacherItem?.bodyZh).not.toContain('SAME_TEACHER_MOVE');
+    expect(teacherItem?.bodyZh).not.toContain('小狮子');
+    expect(monitorItem?.bodyZh).not.toContain('小狮子');
+    expect(parentItem?.bodyZh).toContain('小狮子');
+  });
+
   it('SchedulingNotificationAdapter (AC-3D-24) sends [跨组临时代约知会] NEUTRAL card with actor name, student English name, and slot summary when crossGroup=true', async () => {
     const nc = createMockNotificationCenter();
     const adapter = new SchedulingNotificationAdapter({
@@ -477,9 +577,12 @@ describe('M3B-1 M4AttendanceNotificationAdapter & SchedulingNotificationAdapter'
     const monitorItem = nc.enqueued.find((i) => i.recipientAccountId === 'acc_mon_target');
     expect(monitorItem?.cardSurface).toBe('NEUTRAL');
     expect(monitorItem?.sendEmail).toBe(false);
-    expect(monitorItem?.titleZh).toBe('[跨组临时代约知会]');
+    expect(monitorItem?.titleZh).toBe('跨组临时代约知会');
     expect(monitorItem?.bodyZh).toContain('MonitorBob');
     expect(monitorItem?.bodyZh).toContain('AliceZ12');
-    expect(monitorItem?.bodyZh).toContain('2026-12-13 14:00-15:00');
+    expect(monitorItem?.bodyZh).toContain('2026-12-13');
+    expect(monitorItem?.bodyZh).toContain('14:00-15:00');
+    expect(monitorItem?.bodyZh).not.toContain('batch_cg');
+    expect(monitorItem?.bodyEn).not.toContain('TEMP_1V1');
   });
 });

@@ -1,0 +1,820 @@
+{
+  "tags": {
+    "LESSON_CHANGE": "[Course Change]",
+    "SCHEDULE_CONFLICT": "[Schedule Conflict]",
+    "CLASS_REMINDER": "[Class Reminder]",
+    "ATTENDANCE_ALERT": "[Attendance Alert]",
+    "RENEWAL_REMINDER": "[Renewal Notice]",
+    "REFUND_NOTICE": "[Refund Notice]",
+    "TRANSFER_URGENT": "[Transfer Notice]",
+    "SALARY_RECONCILE": "[Payout Notice]",
+    "CLASS_COLLABORATION": "[Learning Sync]",
+    "SYSTEM_SECURITY": "[Account Security]"
+  },
+  "weekdays": ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
+  "scheduleFormats": {
+    "weeklyRecurring": "Every {{weekday}} {{timeRange}} (First lesson {{firstDate}}, {{totalLessons}} lessons total)",
+    "weeklyRecurringNoFirst": "Every {{weekday}} {{timeRange}} ({{totalLessons}} lessons total)",
+    "weeklyRecurringNoCount": "Every {{weekday}} {{timeRange}} (First lesson {{firstDate}})",
+    "weeklyRecurringTimeOnly": "Every {{weekday}} {{timeRange}}",
+    "singleSlot": "{{weekday}} {{lessonDate}} {{timeRange}}",
+    "singleSlotJoiner": ", ",
+    "irregularMulti": "{{firstDate}} {{timeRange}} etc. (Last {{lastDate}}, {{totalLessons}} lessons total)",
+    "irregularMultiNoLast": "{{firstDate}} {{timeRange}} etc. ({{totalLessons}} lessons total)"
+  },
+  "priceFormats": {
+    "perLessonAndTotal": "{{tierPoints}} pts/lesson × {{totalLessons}} lessons, {{totalPoints}} pts total",
+    "totalOnly": "{{totalPoints}} pts total",
+    "perLessonOnly": "{{tierPoints}} pts/lesson",
+    "transferDue": "{{totalPoints}} pts total, {{cashDuePoints}} pts due",
+    "transferPrePooled": "{{totalPoints}} pts total, 0 pts due (fully pre-pooled)"
+  },
+  "weekRangeFormat": "{{year}}-W{{week}} ({{start}} - {{end}})",
+  "studentNameWithPetFormat": "{{name}} ({{petName}})",
+  "emailFooter": {
+    "appGuidance": "Please open the Dream app to view and handle this.",
+    "teamSignOff": "The Dream Team"
+  },
+  "enums": {
+    "responsibility": {
+      "TEACHER": "Teacher Responsibility",
+      "PARENT": "Parent Responsibility",
+      "PLATFORM": "Platform Coordination",
+      "MONITOR": "Monitor Coordination",
+      "NONE": "No Assigned Fault"
+    },
+    "scheduleMode": {
+      "FIXED": "Fixed-Slot Scheduling",
+      "TEMP": "Temporary Booking",
+      "TRIAL": "Trial Lesson",
+      "MAKEUP": "Group Make-up Lesson"
+    },
+    "conflictType": {
+      "EXISTING_1V1": "Overlaps existing 1v1 schedule",
+      "RENEWAL_HOLD": "Overlaps renewal hold slot"
+    },
+    "attendanceException": {
+      "TEACHER_NO_SHOW": "Teacher No-Show",
+      "ANOMALY_PENDING": "Attendance Exception Pending Review",
+      "PARENT_COMPLAINT": "Parent Feedback Pending Review"
+    },
+    "dissolveReason": {
+      "MANUAL": "Early dissolution by Group Master",
+      "CONSECUTIVE_OVERDUE": "Auto-dissolved after consecutive overdue cycles"
+    },
+    "booleanYesNo": {
+      "YES": "Yes (associated substitution cancelled)",
+      "NO": "No"
+    }
+  },
+  "templates": {
+    "M1B_WEEKLY_TEMPLATE_CONFLICT": {
+      "title": "Weekly Availability Change Overlaps Scheduled Lessons",
+      "summary": "{{teacherName}} · {{scheduleText}}, {{affectedLessonCount}} lessons affected",
+      "lead": "{{teacherName}} updated their regular availability, which overlaps with existing scheduled or held slots.",
+      "bullets": [
+        { "key": "teacher", "label": "Teacher", "value": "**{{teacherName}}**" },
+        { "key": "student", "label": "Student", "value": "**{{studentName}}**" },
+        { "key": "className", "label": "Group Class", "value": "**{{className}}**" },
+        { "key": "schedule", "label": "Affected Time", "value": "**{{scheduleText}}**" },
+        { "key": "count", "label": "Affected Lessons", "value": "**{{affectedLessonCount}} lessons**" }
+      ],
+      "actionLabel": "Resolve Schedule Conflict",
+      "emailSubject": "Weekly Availability Conflict Notice"
+    },
+    "M1B_PRICE_CHANGE_SCHEDULED": {
+      "title": "Scheduled Lesson Rate Update Notice",
+      "summary": "{{teacherName}} · {{studentName}} · New rate {{priceText}} (effective {{effectiveDate}})",
+      "lead": "{{teacherName}}'s lesson rate has a scheduled update. Renewals starting from the effective date will use the new rate.",
+      "bullets": [
+        { "key": "teacher", "label": "Teacher", "value": "**{{teacherName}}**" },
+        { "key": "student", "label": "Student", "value": "**{{studentName}}**" },
+        { "key": "schedule", "label": "Fixed Slot", "value": "**{{scheduleText}}**" },
+        { "key": "price", "label": "New Rate", "value": "**{{priceText}}**" },
+        { "key": "effectiveDate", "label": "Effective Date", "value": "**{{effectiveDate}}**" }
+      ],
+      "actionLabel": "View Fixed Slot",
+      "emailSubject": "Scheduled Lesson Rate Update"
+    },
+    "M1B_PRICE_CHANGE_APPLIED": {
+      "title": "Lesson Rate Update Now Effective",
+      "summary": "{{teacherName}} · {{studentName}} · Rate {{priceText}} (effective {{effectiveDate}})",
+      "lead": "{{teacherName}}'s lesson rate update is now in effect for upcoming renewal bills.",
+      "bullets": [
+        { "key": "teacher", "label": "Teacher", "value": "**{{teacherName}}**" },
+        { "key": "student", "label": "Student", "value": "**{{studentName}}**" },
+        { "key": "schedule", "label": "Fixed Slot", "value": "**{{scheduleText}}**" },
+        { "key": "price", "label": "Current Rate", "value": "**{{priceText}}**" },
+        { "key": "effectiveDate", "label": "Effective Date", "value": "**{{effectiveDate}}**" }
+      ],
+      "actionLabel": "View Fixed Slot",
+      "emailSubject": "Lesson Rate Update Effective"
+    },
+    "M1C_CLASS_DISSOLVED_ADMIN": {
+      "title": "Group Class Dissolved Early (Admin Notice)",
+      "summary": "{{className}} · Host {{groupMasterName}} · {{voidedLessonCount}} lessons voided",
+      "lead": "Group class {{className}} has been dissolved early and its remaining lessons have been voided.",
+      "bullets": [
+        { "key": "className", "label": "Group Class", "value": "**{{className}}**" },
+        { "key": "groupMaster", "label": "Group Master", "value": "**{{groupMasterName}}**" },
+        { "key": "reason", "label": "Dissolution Method", "value": "{{dissolveReasonText}}" },
+        { "key": "voidedCount", "label": "Voided Lessons", "value": "**{{voidedLessonCount}} lessons**" },
+        { "key": "price", "label": "Total Points", "value": "**{{priceText}}**" }
+      ],
+      "actionLabel": "View Class Record",
+      "emailSubject": "Group Class Dissolved Early: {{className}}"
+    },
+    "M1C_CLASS_DISSOLVED_TEACHER": {
+      "title": "Group Class Dissolved, Schedule Released",
+      "summary": "{{className}} · {{scheduleText}} · {{releasedLessonCount}} lessons released",
+      "lead": "Your group class {{className}} has been dissolved early, and its upcoming lessons have been released from your schedule.",
+      "bullets": [
+        { "key": "className", "label": "Group Class", "value": "**{{className}}**" },
+        { "key": "schedule", "label": "Original Slot", "value": "**{{scheduleText}}**" },
+        { "key": "releasedCount", "label": "Released Lessons", "value": "**{{releasedLessonCount}} lessons**" },
+        { "key": "firstDate", "label": "First Scheduled Date", "value": "**{{firstLessonDate}}**" }
+      ],
+      "actionLabel": "View My Schedule",
+      "emailSubject": "Group Class Dissolved & Schedule Released: {{className}}"
+    },
+    "M1C_CLASS_DISSOLVED_SUB": {
+      "title": "Group Class Dissolved, Substitution Cancelled",
+      "summary": "{{className}} · {{scheduleText}} · {{releasedLessonCount}} lessons cancelled",
+      "lead": "Group class {{className}} has been dissolved early, and your substitute assignment has been cancelled and released.",
+      "bullets": [
+        { "key": "className", "label": "Group Class", "value": "**{{className}}**" },
+        { "key": "schedule", "label": "Original Slot", "value": "**{{scheduleText}}**" },
+        { "key": "releasedCount", "label": "Cancelled Lessons", "value": "**{{releasedLessonCount}} lessons**" },
+        { "key": "firstDate", "label": "First Scheduled Date", "value": "**{{firstLessonDate}}**" }
+      ],
+      "actionLabel": "View My Schedule",
+      "emailSubject": "Group Class Dissolved & Substitution Cancelled: {{className}}"
+    },
+    "M1C_CLASS_DISSOLVED_PARENT": {
+      "title": "Your Child's Group Class Was Dissolved",
+      "summary": "{{className}} · {{scheduleText}} · {{cancelledLessonCount}} lessons cancelled",
+      "lead": "Your child's group class {{className}} has been dissolved early, and upcoming lessons have been cancelled.",
+      "bullets": [
+        { "key": "className", "label": "Group Class", "value": "**{{className}}**" },
+        { "key": "schedule", "label": "Original Slot", "value": "**{{scheduleText}}**" },
+        { "key": "cancelledCount", "label": "Cancelled Future Lessons", "value": "**{{cancelledLessonCount}} lessons**" }
+      ],
+      "actionLabel": "View Family Schedule",
+      "emailSubject": "Group Class Dissolved Notice: {{className}}"
+    },
+    "M2A_RENEWAL_FIRST_BILL": {
+      "title": "New Auto-Renewal Bill Ready for Confirmation",
+      "summary": "{{targetName}} · {{scheduleText}} · {{priceText}}",
+      "lead": "A new auto-renewal bill has been generated. Please review and confirm payment before the deadline.",
+      "bullets": [
+        { "key": "orderNo", "label": "Renewal Order", "value": "**{{orderNo}}**" },
+        { "key": "target", "label": "Student / Class", "value": "**{{targetName}}**" },
+        { "key": "teacher", "label": "Teacher", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "Lesson Time", "value": "**{{scheduleText}}**" },
+        { "key": "price", "label": "Rate & Total", "value": "**{{priceText}}**" },
+        { "key": "deadline", "label": "Confirm By", "value": "**{{deadlineAt}}**" }
+      ],
+      "actionLabel": "Confirm Renewal",
+      "emailSubject": "New Auto-Renewal Bill Ready"
+    },
+    "M2A_ZERO_FREE_WEEKS": {
+      "title": "All Renewal Slots Conflicted (Make-up Needed)",
+      "summary": "{{targetName}} · {{scheduleText}} · {{conflictCount}} conflicts",
+      "lead": "All fixed slots in this renewal cycle have conflicts. After payment confirmation, lessons will return to pending for make-up scheduling.",
+      "bullets": [
+        { "key": "orderNo", "label": "Renewal Order", "value": "**{{orderNo}}**" },
+        { "key": "target", "label": "Student / Class", "value": "**{{targetName}}**" },
+        { "key": "teacher", "label": "Teacher", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "Original Slot", "value": "**{{scheduleText}}**" },
+        { "key": "conflicts", "label": "Conflicting Lessons", "value": "**{{conflictCount}} lessons**" },
+        { "key": "price", "label": "Rate & Total", "value": "**{{priceText}}**" }
+      ],
+      "actionLabel": "View Renewal Details",
+      "emailSubject": "Renewal Fixed-Slot Conflict Notice"
+    },
+    "M2A_T24H_REMINDER": {
+      "title": "Renewal Confirmation Due Soon (24h Reminder)",
+      "summary": "{{targetName}} · {{scheduleText}} · Due {{deadlineAt}}",
+      "lead": "Renewal confirmation is due soon. Please complete it promptly so the held slots are not released.",
+      "bullets": [
+        { "key": "orderNo", "label": "Renewal Order", "value": "**{{orderNo}}**" },
+        { "key": "target", "label": "Student / Class", "value": "**{{targetName}}**" },
+        { "key": "teacher", "label": "Teacher", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "Lesson Time", "value": "**{{scheduleText}}**" },
+        { "key": "price", "label": "Rate & Total", "value": "**{{priceText}}**" },
+        { "key": "deadline", "label": "Confirm By", "value": "**{{deadlineAt}}**" }
+      ],
+      "actionLabel": "Handle Renewal Now",
+      "emailSubject": "Renewal Confirmation Due Soon"
+    },
+    "M2A_GROUP_T48H_REMINDER": {
+      "title": "Group Class Renewal Due Soon (48h Reminder)",
+      "summary": "{{className}} · {{scheduleText}} · Due {{deadlineAt}}",
+      "lead": "Your group class renewal confirmation is due soon. Please handle it promptly to keep the held slots.",
+      "bullets": [
+        { "key": "orderNo", "label": "Renewal Order", "value": "**{{orderNo}}**" },
+        { "key": "className", "label": "Group Class", "value": "**{{className}}**" },
+        { "key": "teacher", "label": "Teacher", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "Lesson Time", "value": "**{{scheduleText}}**" },
+        { "key": "deadline", "label": "Confirm By", "value": "**{{deadlineAt}}**" }
+      ],
+      "actionLabel": "View Group Renewal",
+      "emailSubject": "Group Renewal Due Soon: {{className}}"
+    },
+    "M2A_PROOF_PENDING_URGENT": {
+      "title": "Renewal Payment Proof Needs Urgent Verification",
+      "summary": "{{targetName}} · {{orderNo}} · {{priceText}}",
+      "lead": "The parent has uploaded a renewal payment proof. Please verify it promptly before the held slots expire.",
+      "bullets": [
+        { "key": "orderNo", "label": "Renewal Order", "value": "**{{orderNo}}**" },
+        { "key": "target", "label": "Student / Class", "value": "**{{targetName}}**" },
+        { "key": "teacher", "label": "Teacher", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "Lesson Time", "value": "**{{scheduleText}}**" },
+        { "key": "price", "label": "Rate & Total", "value": "**{{priceText}}**" },
+        { "key": "uploadedAt", "label": "Uploaded At", "value": "**{{uploadedAt}}**" }
+      ],
+      "actionLabel": "Verify Proof Now",
+      "emailSubject": "Urgent: Renewal Proof Pending Verification"
+    },
+    "M2A_OVERDUE_RELEASED": {
+      "title": "Renewal Expired & Held Slots Released",
+      "summary": "{{targetName}} · {{scheduleText}} · Slots released",
+      "lead": "The renewal order expired without confirmation and was voided. Its held slots have been released.",
+      "bullets": [
+        { "key": "orderNo", "label": "Renewal Order", "value": "**{{orderNo}}**" },
+        { "key": "target", "label": "Student / Class", "value": "**{{targetName}}**" },
+        { "key": "teacher", "label": "Teacher", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "Released Time", "value": "**{{scheduleText}}**" }
+      ],
+      "actionLabel": "View Renewal History",
+      "emailSubject": "Renewal Expired & Slots Released"
+    },
+    "M2A_SKIPPED_RESIGNATION": {
+      "title": "Auto-Renewal Skipped (Teacher Resignation Scheduled)",
+      "summary": "{{targetName}} · {{teacherName}} · {{scheduleText}}",
+      "lead": "Auto-renewal was skipped for this cycle because the teacher has a scheduled resignation. Please follow up manually.",
+      "bullets": [
+        { "key": "target", "label": "Student / Class", "value": "**{{targetName}}**" },
+        { "key": "teacher", "label": "Teacher", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "Original Slot", "value": "**{{scheduleText}}**" }
+      ],
+      "actionLabel": "Follow Up Student",
+      "emailSubject": "Auto-Renewal Skipped (Teacher Resignation)"
+    },
+    "M2A_SKIPPED_HANDOVER_FROZEN": {
+      "title": "Auto-Renewal Skipped (Handover Frozen)",
+      "summary": "{{targetName}} · {{teacherName}} · Handover frozen",
+      "lead": "Auto-renewal was skipped for this cycle because the account is currently in handover freeze. Please follow up manually.",
+      "bullets": [
+        { "key": "target", "label": "Student / Class", "value": "**{{targetName}}**" },
+        { "key": "teacher", "label": "Teacher", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "Original Slot", "value": "**{{scheduleText}}**" }
+      ],
+      "actionLabel": "Check Handover Status",
+      "emailSubject": "Auto-Renewal Skipped (Handover Frozen)"
+    },
+    "M2A_SKIPPED_NO_EFFECTIVE_TIER": {
+      "title": "Auto-Renewal Skipped (No Effective Price Tier)",
+      "summary": "{{targetName}} · {{teacherName}} · No effective tier",
+      "lead": "Auto-renewal was skipped for this cycle because no effective price tier is configured. Please confirm the rate and arrange manually.",
+      "bullets": [
+        { "key": "target", "label": "Student / Class", "value": "**{{targetName}}**" },
+        { "key": "teacher", "label": "Teacher", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "Original Slot", "value": "**{{scheduleText}}**" }
+      ],
+      "actionLabel": "Check Price Tier",
+      "emailSubject": "Auto-Renewal Skipped (No Effective Tier)"
+    },
+    "M2A_GROUP_RENEWAL_PAUSED": {
+      "title": "Group Class Auto-Renewal Paused After Consecutive Overdue Cycles",
+      "summary": "{{className}} · {{teacherName}} · {{consecutiveOverdueRounds}} overdue rounds",
+      "lead": "The group class has been overdue for two consecutive cycles and auto-renewal is now paused. Please archive or dissolve it promptly.",
+      "bullets": [
+        { "key": "className", "label": "Group Class", "value": "**{{className}}**" },
+        { "key": "teacher", "label": "Teacher", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "Original Slot", "value": "**{{scheduleText}}**" },
+        { "key": "rounds", "label": "Consecutive Overdue", "value": "**{{consecutiveOverdueRounds}} rounds**" }
+      ],
+      "actionLabel": "Manage Group Class",
+      "emailSubject": "Group Auto-Renewal Paused: {{className}}"
+    },
+    "M2A_RENEWAL_UPDATED": {
+      "title": "Renewal Schedule & Details Updated",
+      "summary": "{{targetName}} · {{scheduleText}} · {{priceText}}",
+      "lead": "The schedule and details for this renewal order have been updated. Please review and confirm.",
+      "bullets": [
+        { "key": "orderNo", "label": "Renewal Order", "value": "**{{orderNo}}**" },
+        { "key": "target", "label": "Student / Class", "value": "**{{targetName}}**" },
+        { "key": "teacher", "label": "Teacher", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "Updated Time", "value": "**{{scheduleText}}**" },
+        { "key": "price", "label": "Updated Rate", "value": "**{{priceText}}**" }
+      ],
+      "actionLabel": "View Updated Bill",
+      "emailSubject": "Renewal Order Updated"
+    },
+    "M2A_PARENT_REQUEST": {
+      "title": "Parent Submitted a Renewal Adjustment Request",
+      "summary": "{{targetName}} · {{orderNo}} · Action needed",
+      "lead": "The parent submitted an adjustment request for this renewal cycle. Please follow up and update the renewal order.",
+      "bullets": [
+        { "key": "orderNo", "label": "Renewal Order", "value": "**{{orderNo}}**" },
+        { "key": "target", "label": "Student / Class", "value": "**{{targetName}}**" },
+        { "key": "teacher", "label": "Teacher", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "Original Slot", "value": "**{{scheduleText}}**" }
+      ],
+      "actionLabel": "Handle Request",
+      "emailSubject": "Parent Renewal Adjustment Request"
+    },
+    "M2A_PARTIAL_WEEKS_SKIPPED": {
+      "title": "Conflicting Weeks Automatically Skipped in Renewal",
+      "summary": "{{targetName}} · {{scheduleText}} · {{priceText}}",
+      "lead": "Conflicting weeks were automatically skipped and an updated renewal bill has been generated.",
+      "bullets": [
+        { "key": "orderNo", "label": "Renewal Order", "value": "**{{orderNo}}**" },
+        { "key": "target", "label": "Student / Class", "value": "**{{targetName}}**" },
+        { "key": "teacher", "label": "Teacher", "value": "**{{teacherName}}**" },
+        { "key": "skipped", "label": "Skipped Weeks", "value": "**{{skippedWeeksText}}**" },
+        { "key": "schedule", "label": "Updated Time", "value": "**{{scheduleText}}**" },
+        { "key": "price", "label": "Updated Rate", "value": "**{{priceText}}**" }
+      ],
+      "actionLabel": "View Updated Renewal",
+      "emailSubject": "Renewal Conflicting Weeks Skipped"
+    },
+    "M2A_PARENT_PROOF_UPLOADED": {
+      "title": "Parent Uploaded Renewal Payment Proof",
+      "summary": "{{targetName}} · {{orderNo}} · {{priceText}}",
+      "lead": "The parent has uploaded a renewal payment proof. Please verify and confirm receipt promptly.",
+      "bullets": [
+        { "key": "orderNo", "label": "Renewal Order", "value": "**{{orderNo}}**" },
+        { "key": "target", "label": "Student / Class", "value": "**{{targetName}}**" },
+        { "key": "teacher", "label": "Teacher", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "Lesson Time", "value": "**{{scheduleText}}**" },
+        { "key": "price", "label": "Rate & Total", "value": "**{{priceText}}**" }
+      ],
+      "actionLabel": "Verify Payment Proof",
+      "emailSubject": "Renewal Payment Proof Uploaded"
+    },
+    "M2A_PARENT_DECLINED": {
+      "title": "Parent Declined This Renewal Cycle",
+      "summary": "{{targetName}} · {{orderNo}} · Slots released",
+      "lead": "The parent declined this renewal cycle. The renewal order has been closed and held slots released.",
+      "bullets": [
+        { "key": "orderNo", "label": "Renewal Order", "value": "**{{orderNo}}**" },
+        { "key": "target", "label": "Student / Class", "value": "**{{targetName}}**" },
+        { "key": "teacher", "label": "Teacher", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "Released Time", "value": "**{{scheduleText}}**" }
+      ],
+      "actionLabel": "View Renewal History",
+      "emailSubject": "Parent Declined Renewal Cycle"
+    },
+    "M2A_PROOF_REJECTED": {
+      "title": "Renewal Payment Proof Rejected",
+      "summary": "{{targetName}} · {{orderNo}} · {{rejectReason}}",
+      "lead": "The submitted renewal payment proof did not pass verification. Please review the reason below.",
+      "bullets": [
+        { "key": "orderNo", "label": "Renewal Order", "value": "**{{orderNo}}**" },
+        { "key": "target", "label": "Student / Class", "value": "**{{targetName}}**" },
+        { "key": "teacher", "label": "Teacher", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "Lesson Time", "value": "**{{scheduleText}}**" },
+        { "key": "price", "label": "Rate & Total", "value": "**{{priceText}}**" },
+        { "key": "reason", "label": "Rejection Reason", "value": "**{{rejectReason}}**" }
+      ],
+      "actionLabel": "View Rejection Details",
+      "emailSubject": "Renewal Payment Proof Rejected"
+    },
+    "M2A_ADMIN_FALLBACK_DEDUCTION_ADMIN": {
+      "title": "Admin Fallback Credit Deduction Recorded (Audit Notice)",
+      "summary": "{{studentName}} · Holder {{holderDisplayName}} · {{deductedLessonCount}} lessons",
+      "lead": "An admin has recorded a fallback credit deduction. Summary details are below:",
+      "bullets": [
+        { "key": "orderNo", "label": "Deduction Order", "value": "**{{orderNo}}**" },
+        { "key": "student", "label": "Student", "value": "**{{studentName}}**" },
+        { "key": "holder", "label": "Funds Holder", "value": "**{{holderDisplayName}}**" },
+        { "key": "count", "label": "Deducted Lessons", "value": "**{{deductedLessonCount}} lessons**" },
+        { "key": "price", "label": "Deducted Points", "value": "**{{priceText}}**" },
+        { "key": "remark", "label": "Finance Remark", "value": "{{financeRemark}}" }
+      ],
+      "actionLabel": "View Deduction Record",
+      "emailSubject": "Admin Fallback Deduction Notice: {{orderNo}}"
+    },
+    "M2A_ADMIN_FALLBACK_DEDUCTION_MONITOR": {
+      "title": "Admin Recorded Fallback Credit Deduction",
+      "summary": "{{studentName}} · {{deductedLessonCount}} lessons · {{priceText}}",
+      "lead": "An admin has recorded a fallback credit deduction on your behalf for the student below.",
+      "bullets": [
+        { "key": "orderNo", "label": "Deduction Order", "value": "**{{orderNo}}**" },
+        { "key": "student", "label": "Student", "value": "**{{studentName}}**" },
+        { "key": "holder", "label": "Funds Holder", "value": "**{{holderDisplayName}}**" },
+        { "key": "count", "label": "Deducted Lessons", "value": "**{{deductedLessonCount}} lessons**" },
+        { "key": "price", "label": "Deducted Points", "value": "**{{priceText}}**" },
+        { "key": "remark", "label": "Finance Remark", "value": "{{financeRemark}}" }
+      ],
+      "actionLabel": "View Deduction Record",
+      "emailSubject": "Admin Fallback Deduction Notice: {{orderNo}}"
+    },
+    "M2B_ANOMALY_REFUND_COLLAB": {
+      "title": "Anomaly Refund Notice (Lesson Returned to Pending)",
+      "summary": "{{studentName}} · {{teacherName}} · {{scheduleText}}",
+      "lead": "The scheduled lesson was processed as an anomaly refund and returned to the pending pool for follow-up.",
+      "bullets": [
+        { "key": "student", "label": "Student", "value": "**{{studentName}}**" },
+        { "key": "teacher", "label": "Teacher", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "Original Time", "value": "**{{scheduleText}}**" },
+        { "key": "operator", "label": "Processed By", "value": "**{{operatorName}}**" },
+        { "key": "responsibility", "label": "Responsibility", "value": "**{{responsibilityText}}**" },
+        { "key": "returnedCount", "label": "Returned Lessons", "value": "**{{returnedLessonCount}} lessons**" }
+      ],
+      "actionLabel": "View Pending Credits",
+      "emailSubject": "Anomaly Refund Notice: {{studentName}}"
+    },
+    "M3B_ATTENDANCE_EXCEPTION": {
+      "title": "Attendance Exception Pending Review",
+      "summary": "{{targetName}} · {{teacherName}} · {{scheduleText}}",
+      "lead": "An attendance exception was reported for this lesson and requires review.",
+      "bullets": [
+        { "key": "target", "label": "Student / Class", "value": "**{{targetName}}**" },
+        { "key": "teacher", "label": "Teacher", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "Lesson Time", "value": "**{{scheduleText}}**" },
+        { "key": "count", "label": "Lessons", "value": "**{{lessonCount}} lessons**" },
+        { "key": "exceptionType", "label": "Exception Type", "value": "**{{exceptionTypeText}}**" },
+        { "key": "note", "label": "Note Excerpt", "value": "{{noteExcerpt}}" }
+      ],
+      "actionLabel": "Review Attendance",
+      "emailSubject": "Attendance Exception Pending Review"
+    },
+    "M3B_ANOMALY_REFUND_UNATTENDED": {
+      "title": "Unattended Lesson Exception Returned to Pending",
+      "summary": "{{targetName}} · {{teacherName}} · {{scheduleText}}",
+      "lead": "The unattended lesson exception has been resolved and the lesson has been returned to the pending pool.",
+      "bullets": [
+        { "key": "target", "label": "Student / Class", "value": "**{{targetName}}**" },
+        { "key": "teacher", "label": "Teacher", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "Original Time", "value": "**{{scheduleText}}**" },
+        { "key": "count", "label": "Lessons", "value": "**{{lessonCount}} lessons**" },
+        { "key": "note", "label": "Resolution Note", "value": "{{noteExcerpt}}" }
+      ],
+      "actionLabel": "View Pending Records",
+      "emailSubject": "Unattended Lesson Returned to Pending"
+    },
+    "M3B_ONE_STEP_SUBSTITUTION": {
+      "title": "Substitute Teacher Assigned",
+      "summary": "{{targetName}} · Sub {{substituteTeacherName}} · {{scheduleText}}",
+      "lead": "A substitute teacher has been assigned to this lesson. Please review the details below:",
+      "bullets": [
+        { "key": "target", "label": "Student / Class", "value": "**{{targetName}}**" },
+        { "key": "originalTeacher", "label": "Original Teacher", "value": "**{{originalTeacherName}}**" },
+        { "key": "substituteTeacher", "label": "Substitute Teacher", "value": "**{{substituteTeacherName}}**" },
+        { "key": "schedule", "label": "Lesson Time", "value": "**{{scheduleText}}**" },
+        { "key": "note", "label": "Note Excerpt", "value": "{{noteExcerpt}}" }
+      ],
+      "actionLabel": "View Lesson Details",
+      "emailSubject": "Substitute Teacher Assigned"
+    },
+    "M3B_ONE_STEP_LEAVE_ONLY": {
+      "title": "Teacher Leave Recorded, Pending Substitution",
+      "summary": "{{targetName}} · Original {{originalTeacherName}} · {{scheduleText}}",
+      "lead": "The original teacher's leave has been recorded and this lesson is now pending substitution.",
+      "bullets": [
+        { "key": "target", "label": "Student / Class", "value": "**{{targetName}}**" },
+        { "key": "originalTeacher", "label": "Original Teacher", "value": "**{{originalTeacherName}}**" },
+        { "key": "schedule", "label": "Lesson Time", "value": "**{{scheduleText}}**" },
+        { "key": "note", "label": "Note Excerpt", "value": "{{noteExcerpt}}" }
+      ],
+      "actionLabel": "Assign Substitute",
+      "emailSubject": "Lesson Pending Substitution"
+    },
+    "M3B_ASSIGN_SUBSTITUTION": {
+      "title": "Substitute Teacher Confirmed",
+      "summary": "{{targetName}} · Sub {{substituteTeacherName}} · {{scheduleText}}",
+      "lead": "A substitute teacher has been confirmed for this lesson. Please review the schedule details:",
+      "bullets": [
+        { "key": "target", "label": "Student / Class", "value": "**{{targetName}}**" },
+        { "key": "originalTeacher", "label": "Original Teacher", "value": "**{{originalTeacherName}}**" },
+        { "key": "substituteTeacher", "label": "Substitute Teacher", "value": "**{{substituteTeacherName}}**" },
+        { "key": "schedule", "label": "Lesson Time", "value": "**{{scheduleText}}**" },
+        { "key": "note", "label": "Note Excerpt", "value": "{{noteExcerpt}}" }
+      ],
+      "actionLabel": "View Lesson Details",
+      "emailSubject": "Substitute Teacher Confirmed"
+    },
+    "M3B_REVOKE_SUBSTITUTION": {
+      "title": "Substitution Assignment Revoked",
+      "summary": "{{targetName}} · {{scheduleText}}",
+      "lead": "The substitute assignment for this lesson has been revoked. Please check the updated schedule.",
+      "bullets": [
+        { "key": "target", "label": "Student / Class", "value": "**{{targetName}}**" },
+        { "key": "originalTeacher", "label": "Original Teacher", "value": "**{{originalTeacherName}}**" },
+        { "key": "substituteTeacher", "label": "Previous Substitute", "value": "**{{substituteTeacherName}}**" },
+        { "key": "schedule", "label": "Lesson Time", "value": "**{{scheduleText}}**" }
+      ],
+      "actionLabel": "View Lesson Details",
+      "emailSubject": "Substitution Assignment Revoked"
+    },
+    "M3B_TIMEOUT_RELEASE": {
+      "title": "Pending Substitution Timed Out & Released",
+      "summary": "{{targetName}} · {{scheduleText}}",
+      "lead": "This lesson timed out without a substitute assignment and has been automatically released to the pending pool.",
+      "bullets": [
+        { "key": "target", "label": "Student / Class", "value": "**{{targetName}}**" },
+        { "key": "originalTeacher", "label": "Original Teacher", "value": "**{{originalTeacherName}}**" },
+        { "key": "schedule", "label": "Original Time", "value": "**{{scheduleText}}**" },
+        { "key": "count", "label": "Returned Lessons", "value": "**{{lessonCount}} lessons**" }
+      ],
+      "actionLabel": "View Pending Records",
+      "emailSubject": "Pending Substitution Timed Out"
+    },
+    "M3B_PARENT_PENDING_RELEASE": {
+      "title": "Pending-Substitution Lesson Released to Pending",
+      "summary": "{{targetName}} · {{scheduleText}}",
+      "lead": "The lesson pending substitution has been released back to the pending pool for rescheduling.",
+      "bullets": [
+        { "key": "target", "label": "Student / Class", "value": "**{{targetName}}**" },
+        { "key": "originalTeacher", "label": "Original Teacher", "value": "**{{originalTeacherName}}**" },
+        { "key": "schedule", "label": "Original Time", "value": "**{{scheduleText}}**" },
+        { "key": "count", "label": "Returned Lessons", "value": "**{{lessonCount}} lessons**" }
+      ],
+      "actionLabel": "View Schedule",
+      "emailSubject": "Pending-Substitution Lesson Released"
+    },
+    "M3B_ONE_ON_ONE_LEAVE": {
+      "title": "1v1 Lesson Leave Processed (Returned to Pending)",
+      "summary": "{{targetName}} · {{teacherName}} · {{scheduleText}}",
+      "lead": "The 1v1 lesson leave has been processed and the lesson has been returned to the pending pool.",
+      "bullets": [
+        { "key": "student", "label": "Student", "value": "**{{studentName}}**" },
+        { "key": "teacher", "label": "Teacher", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "Original Time", "value": "**{{scheduleText}}**" },
+        { "key": "count", "label": "Returned Lessons", "value": "**{{lessonCount}} lessons**" },
+        { "key": "reason", "label": "Leave Note", "value": "{{reason}}" }
+      ],
+      "actionLabel": "View Schedule",
+      "emailSubject": "1v1 Lesson Leave Processed"
+    },
+    "M3B_SAME_TEACHER_MOVE": {
+      "title": "Lesson Rescheduled with Same Teacher",
+      "summary": "{{targetName}} · {{teacherName}} · New time {{newScheduleText}}",
+      "lead": "This lesson has been moved to a new time with the same teacher. Please review the updated time.",
+      "bullets": [
+        { "key": "target", "label": "Student / Class", "value": "**{{targetName}}**" },
+        { "key": "teacher", "label": "Teacher", "value": "**{{teacherName}}**" },
+        { "key": "oldSchedule", "label": "Previous Time", "value": "{{oldScheduleText}}" },
+        { "key": "newSchedule", "label": "New Time", "value": "**{{newScheduleText}}**" }
+      ],
+      "actionLabel": "View Updated Schedule",
+      "emailSubject": "Lesson Rescheduled (Same Teacher)"
+    },
+    "M3B_CHANGE_STUDENT": {
+      "title": "Lesson Student Updated",
+      "summary": "{{oldStudentName}} → {{newStudentName}} · {{scheduleText}}",
+      "lead": "The assigned student for this lesson has been updated. Please review the latest student details.",
+      "bullets": [
+        { "key": "oldStudent", "label": "Previous Student", "value": "{{oldStudentName}}" },
+        { "key": "newStudent", "label": "New Student", "value": "**{{newStudentName}}**" },
+        { "key": "teacher", "label": "Teacher", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "Lesson Time", "value": "**{{scheduleText}}**" }
+      ],
+      "actionLabel": "View Lesson Details",
+      "emailSubject": "Lesson Student Updated"
+    },
+    "M3B_TEACHER_LEAVE": {
+      "title": "Teacher Leave Impacting Scheduled Lessons",
+      "summary": "{{teacherName}} · {{targetName}} · {{scheduleText}}",
+      "lead": "Due to teacher leave, the following scheduled lessons are affected. Please watch for substitution or make-up updates.",
+      "bullets": [
+        { "key": "teacher", "label": "Teacher on Leave", "value": "**{{teacherName}}**" },
+        { "key": "target", "label": "Affected Student / Class", "value": "**{{targetName}}**" },
+        { "key": "schedule", "label": "Affected Time", "value": "**{{scheduleText}}**" },
+        { "key": "count", "label": "Affected Lessons", "value": "**{{lessonCount}} lessons**" },
+        { "key": "reason", "label": "Leave Note", "value": "{{reason}}" }
+      ],
+      "actionLabel": "View Affected Lessons",
+      "emailSubject": "Teacher Leave Impact Notice"
+    },
+    "M3B_TEACHER_LEAVE_RESUME": {
+      "title": "Teacher Leave Ended, Teaching Resumed",
+      "summary": "{{teacherName}} · {{targetName}} · {{scheduleText}}",
+      "lead": "The teacher's leave has ended and regular lessons have resumed.",
+      "bullets": [
+        { "key": "teacher", "label": "Teacher", "value": "**{{teacherName}}**" },
+        { "key": "target", "label": "Student / Class", "value": "**{{targetName}}**" },
+        { "key": "schedule", "label": "Resumed Time", "value": "**{{scheduleText}}**" }
+      ],
+      "actionLabel": "View My Schedule",
+      "emailSubject": "Teacher Resumed Teaching"
+    },
+    "M3B_GROUP_PAUSE": {
+      "title": "Group Class Paused & Returned to Pending",
+      "summary": "{{className}} · {{teacherName}} · {{scheduleText}}",
+      "lead": "This group class schedule has been paused and its lessons have been returned to the pending pool.",
+      "bullets": [
+        { "key": "className", "label": "Group Class", "value": "**{{className}}**" },
+        { "key": "teacher", "label": "Teacher", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "Affected Time", "value": "**{{scheduleText}}**" },
+        { "key": "count", "label": "Lessons", "value": "**{{lessonCount}} lessons**" }
+      ],
+      "actionLabel": "View Class Schedule",
+      "emailSubject": "Group Class Paused Notice"
+    },
+    "M3D_SCHEDULE_COMPLETED": {
+      "title": "New Lessons Scheduled",
+      "summary": "{{scheduleModeText}} · {{targetName}} · {{scheduleText}}",
+      "lead": "New lessons have been scheduled. Please review the lesson type, time slots, and total count.",
+      "bullets": [
+        { "key": "mode", "label": "Lesson Type", "value": "**{{scheduleModeText}}**" },
+        { "key": "target", "label": "Student / Class", "value": "**{{targetName}}**" },
+        { "key": "teacher", "label": "Teacher", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "Lesson Time", "value": "**{{scheduleText}}**" },
+        { "key": "count", "label": "Scheduled Lessons", "value": "**{{lessonCount}} lessons**" }
+      ],
+      "actionLabel": "View Schedule",
+      "emailSubject": "New Lessons Scheduled"
+    },
+    "M3D_CROSS_GROUP_NOTICE": {
+      "title": "Cross-Group Temporary Booking Notice",
+      "summary": "{{requesterMonitorName}} booked {{teacherName}} · {{targetName}} · {{scheduleText}}",
+      "lead": "Another monitor has placed a cross-group temporary booking with your teacher. Details are below:",
+      "bullets": [
+        { "key": "requester", "label": "Booking Monitor", "value": "**{{requesterMonitorName}}**" },
+        { "key": "teacher", "label": "Teacher", "value": "**{{teacherName}}**" },
+        { "key": "target", "label": "Student / Class", "value": "**{{targetName}}**" },
+        { "key": "schedule", "label": "Lesson Time", "value": "**{{scheduleText}}**" },
+        { "key": "count", "label": "Booked Lessons", "value": "**{{lessonCount}} lessons**" }
+      ],
+      "actionLabel": "View Teacher Schedule",
+      "emailSubject": "Cross-Group Temporary Booking Notice"
+    },
+    "M3D_GROUP_MAKEUP_PARENT": {
+      "title": "Group Class Make-up Lesson Scheduled",
+      "summary": "{{className}} · {{teacherName}} · {{scheduleText}}",
+      "lead": "A make-up lesson has been scheduled for your child's group class. Please note the lesson time below:",
+      "bullets": [
+        { "key": "className", "label": "Group Class", "value": "**{{className}}**" },
+        { "key": "teacher", "label": "Teacher", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "Make-up Time", "value": "**{{scheduleText}}**" },
+        { "key": "count", "label": "Make-up Lessons", "value": "**{{lessonCount}} lessons**" }
+      ],
+      "actionLabel": "View Family Schedule",
+      "emailSubject": "Group Make-up Lesson Scheduled: {{className}}"
+    },
+    "M3D_RENEWAL_REPLACED": {
+      "title": "Renewal Order Replaced by New Schedule",
+      "summary": "{{targetName}} · Order {{orderNo}} · New time {{newScheduleText}}",
+      "lead": "The previous renewal order has been replaced by a new schedule and automatically voided.",
+      "bullets": [
+        { "key": "orderNo", "label": "Previous Order", "value": "**{{orderNo}}**" },
+        { "key": "target", "label": "Student / Class", "value": "**{{targetName}}**" },
+        { "key": "teacher", "label": "Teacher", "value": "**{{teacherName}}**" },
+        { "key": "oldSchedule", "label": "Previous Slot", "value": "{{oldScheduleText}}" },
+        { "key": "newSchedule", "label": "New Schedule", "value": "**{{newScheduleText}}**" },
+        { "key": "count", "label": "New Lessons", "value": "**{{lessonCount}} lessons**" }
+      ],
+      "actionLabel": "View New Schedule",
+      "emailSubject": "Renewal Order Replaced by New Schedule"
+    },
+    "M3D_SCHEDULE_CONFLICT_MONITOR": {
+      "title": "Group Class Schedule Conflict Alert",
+      "summary": "{{className}} · {{studentName}} · {{scheduleText}}",
+      "lead": "The group class schedule overlaps with an existing 1v1 lesson or renewal hold. Please coordinate.",
+      "bullets": [
+        { "key": "className", "label": "Group Class", "value": "**{{className}}**" },
+        { "key": "student", "label": "Conflicting Student", "value": "**{{studentName}}**" },
+        { "key": "schedule", "label": "Overlapping Time", "value": "**{{scheduleText}}**" },
+        { "key": "conflictType", "label": "Conflict Type", "value": "**{{conflictTypeText}}**" }
+      ],
+      "actionLabel": "Resolve Conflict",
+      "emailSubject": "Group Class Schedule Conflict: {{className}}"
+    },
+    "M3D_SCHEDULE_CONFLICT_PARENT": {
+      "title": "Schedule Conflict Notice for Your Child",
+      "summary": "{{className}} · {{studentName}} · {{scheduleText}}",
+      "lead": "Your child's group class schedule overlaps with an existing 1v1 lesson or renewal hold. Please contact your monitor to coordinate.",
+      "bullets": [
+        { "key": "className", "label": "Group Class", "value": "**{{className}}**" },
+        { "key": "student", "label": "Your Child", "value": "**{{studentName}}**" },
+        { "key": "schedule", "label": "Overlapping Time", "value": "**{{scheduleText}}**" },
+        { "key": "conflictType", "label": "Conflict Type", "value": "**{{conflictTypeText}}**" }
+      ],
+      "actionLabel": "View Family Schedule",
+      "emailSubject": "Schedule Conflict Notice"
+    },
+    "M3D_TIMESLOT_UNSCHEDULED": {
+      "title": "Scheduled Lesson Returned to Pending Pool",
+      "summary": "{{targetName}} · {{scheduleText}}",
+      "lead": "A previously scheduled lesson has been unscheduled and returned to the pending pool.",
+      "bullets": [
+        { "key": "target", "label": "Student / Class", "value": "**{{targetName}}**" },
+        { "key": "schedule", "label": "Original Time", "value": "**{{scheduleText}}**" },
+        { "key": "subCancelled", "label": "Substitution Cancelled", "value": "{{subCancelledText}}" }
+      ],
+      "actionLabel": "View My Schedule",
+      "emailSubject": "Lesson Unscheduled Notice"
+    },
+    "M5A_WEEKLY_TRANSFER_REMIND": {
+      "title": "Weekly Transfer Payment Proof Due",
+      "summary": "{{weekRangeText}} · {{orderNo}} · {{priceText}}",
+      "lead": "This week's transfer order is ready. Please verify the total points and upload your payment proof promptly.",
+      "bullets": [
+        { "key": "weekRange", "label": "Settlement Week", "value": "**{{weekRangeText}}**" },
+        { "key": "orderNo", "label": "Transfer Order", "value": "**{{orderNo}}**" },
+        { "key": "price", "label": "Points Summary", "value": "**{{priceText}}**" },
+        { "key": "deadlineHint", "label": "Action Note", "value": "{{deadlineHint}}" }
+      ],
+      "actionLabel": "Upload Payment Proof",
+      "emailSubject": "Weekly Transfer Proof Due: {{orderNo}}"
+    },
+    "M5A_WEEKLY_TRANSFER_PREPOOLED": {
+      "title": "Weekly Transfer Fully Pre-Pooled (Pending Confirmation)",
+      "summary": "{{weekRangeText}} · {{orderNo}} · {{priceText}}",
+      "lead": "This week's transfer order is fully pre-pooled with 0 points due. Please sign in to review and confirm.",
+      "bullets": [
+        { "key": "weekRange", "label": "Settlement Week", "value": "**{{weekRangeText}}**" },
+        { "key": "orderNo", "label": "Transfer Order", "value": "**{{orderNo}}**" },
+        { "key": "price", "label": "Points Summary", "value": "**{{priceText}}**" },
+        { "key": "deadlineHint", "label": "Action Note", "value": "{{deadlineHint}}" }
+      ],
+      "actionLabel": "Review & Confirm",
+      "emailSubject": "Weekly Transfer Pre-Pooled Confirmation: {{orderNo}}"
+    },
+    "M5A_TRANSFER_PROXY_SUBMITTED": {
+      "title": "Proxy Transfer Proof Submitted (Pending Primary Admin Review)",
+      "summary": "{{orderNo}} · {{weekRangeText}} · Holder {{holderDisplayName}}",
+      "lead": "An admin submitted a proxy payment proof for this weekly transfer order. Primary admin review is required.",
+      "bullets": [
+        { "key": "orderNo", "label": "Transfer Order", "value": "**{{orderNo}}**" },
+        { "key": "weekRange", "label": "Settlement Week", "value": "**{{weekRangeText}}**" },
+        { "key": "holder", "label": "Funds Holder", "value": "**{{holderDisplayName}}**" },
+        { "key": "proxyAdmin", "label": "Submitted By", "value": "**{{proxyAdminName}}**" },
+        { "key": "price", "label": "Points Summary", "value": "**{{priceText}}**" }
+      ],
+      "actionLabel": "Review Submission",
+      "emailSubject": "Proxy Transfer Proof Pending Review: {{orderNo}}"
+    },
+    "M5A_TRANSFER_REJECTED": {
+      "title": "Transfer Payment Proof Rejected (Resubmission Needed)",
+      "summary": "{{orderNo}} · {{weekRangeText}} · {{rejectReason}}",
+      "lead": "Your submitted transfer payment proof did not pass verification. Please update and resubmit based on the reason below.",
+      "bullets": [
+        { "key": "orderNo", "label": "Transfer Order", "value": "**{{orderNo}}**" },
+        { "key": "weekRange", "label": "Settlement Week", "value": "**{{weekRangeText}}**" },
+        { "key": "price", "label": "Points Due", "value": "**{{priceText}}**" },
+        { "key": "reason", "label": "Rejection Reason", "value": "**{{rejectReason}}**" }
+      ],
+      "actionLabel": "Resubmit Proof",
+      "emailSubject": "Transfer Proof Rejected: {{orderNo}}"
+    },
+    "M5B_SALARY_DRAFT_READY": {
+      "title": "Weekly Payout Draft Ready for Review",
+      "summary": "{{weekRangeText}} · {{reportNo}} · {{payoutSettlementTotalCount}} lessons settled",
+      "lead": "Your weekly payout draft is ready. Please review your settled lesson count.",
+      "bullets": [
+        { "key": "weekRange", "label": "Settlement Week", "value": "**{{weekRangeText}}**" },
+        { "key": "reportNo", "label": "Payout Report", "value": "**{{reportNo}}**" },
+        { "key": "actualCount", "label": "Attended Lessons", "value": "**{{actualAttendanceTotalCount}} lessons**" },
+        { "key": "payoutCount", "label": "Settled Lessons", "value": "**{{payoutSettlementTotalCount}} lessons**" },
+        { "key": "adjustments", "label": "Adjustments", "value": "{{adjustmentsSummary}}" }
+      ],
+      "actionLabel": "Review Payout Draft",
+      "emailSubject": "Weekly Payout Draft Ready: {{reportNo}}"
+    },
+    "M5B_SALARY_DRAFT_ZERO_ANOMALY": {
+      "title": "Weekly Payout Draft Has 0 Settled Lessons (On Hold)",
+      "summary": "{{weekRangeText}} · {{reportNo}} · 0 lessons (on hold)",
+      "lead": "Your weekly payout draft shows 0 settled lessons and is on hold for review. Please check attendance records or contact an admin.",
+      "bullets": [
+        { "key": "weekRange", "label": "Settlement Week", "value": "**{{weekRangeText}}**" },
+        { "key": "reportNo", "label": "Payout Report", "value": "**{{reportNo}}**" },
+        { "key": "actualCount", "label": "Attended Lessons", "value": "**{{actualAttendanceTotalCount}} lessons**" },
+        { "key": "payoutCount", "label": "Settled Lessons", "value": "**{{payoutSettlementTotalCount}} lessons**" }
+      ],
+      "actionLabel": "Check Payout Details",
+      "emailSubject": "Weekly Payout Draft On Hold (0 Lessons): {{reportNo}}"
+    },
+    "M5B_SALARY_PAID": {
+      "title": "Weekly Payout Confirmed",
+      "summary": "{{weekRangeText}} · {{reportNo}} · {{payoutSettlementTotalCount}} lessons settled",
+      "lead": "Your weekly payout has been confirmed. Please review your settled lesson summary below.",
+      "bullets": [
+        { "key": "weekRange", "label": "Settlement Week", "value": "**{{weekRangeText}}**" },
+        { "key": "reportNo", "label": "Payout Report", "value": "**{{reportNo}}**" },
+        { "key": "payoutCount", "label": "Settled Lessons", "value": "**{{payoutSettlementTotalCount}} lessons**" },
+        { "key": "adjustments", "label": "Adjustments", "value": "{{adjustmentsSummary}}" }
+      ],
+      "actionLabel": "View Payout Details",
+      "emailSubject": "Weekly Payout Confirmed: {{reportNo}}"
+    },
+    "M5B_SALARY_PAYOUT_WARNING": {
+      "title": "Weekly Payout Confirmed (With Review Note)",
+      "summary": "{{weekRangeText}} · {{reportNo}} · {{payoutSettlementTotalCount}} lessons settled",
+      "lead": "Your weekly payout has been confirmed with an accompanying review note. Please check the details below.",
+      "bullets": [
+        { "key": "weekRange", "label": "Settlement Week", "value": "**{{weekRangeText}}**" },
+        { "key": "reportNo", "label": "Payout Report", "value": "**{{reportNo}}**" },
+        { "key": "payoutCount", "label": "Settled Lessons", "value": "**{{payoutSettlementTotalCount}} lessons**" },
+        { "key": "adjustments", "label": "Adjustments", "value": "{{adjustmentsSummary}}" },
+        { "key": "warning", "label": "Payout Notice", "value": "**{{warningMessage}}**" }
+      ],
+      "actionLabel": "View Payout Details",
+      "emailSubject": "Weekly Payout Confirmed With Notice: {{reportNo}}"
+    }
+  }
+}

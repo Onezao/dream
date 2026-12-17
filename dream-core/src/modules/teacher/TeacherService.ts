@@ -40,7 +40,13 @@ import type {
 import { TimeSlotClock } from '../scheduling/scheduling.types.js';
 import { AuditHelper } from '../shared/AuditHelper.js';
 import { CycleAnchorCalculator } from '../shared/CycleAnchorCalculator.js';
+import { EntityDisplayCacheService } from '../shared/EntityDisplayCacheService.js';
 import { SystemConfigService } from '../shared/SystemConfigService.js';
+import {
+  renderNotificationTemplate,
+  type ScheduleDisplayInput,
+  type StudentDisplayInput,
+} from '../notification/templates/index.js';
 import {
   AuthAccountPort,
   AuthAccountSummary,
@@ -101,6 +107,7 @@ export interface TeacherServiceDeps {
   staffRoleInvalidationPort?: StaffRoleInvalidationPort;
   accountLookupPort?: AuthAccountPort;
   m4NotificationPort?: M4NotificationPort;
+  entityDisplayCacheService?: EntityDisplayCacheService;
   now?: () => number;
 }
 
@@ -233,6 +240,7 @@ export class TeacherService
   private readonly staffRoleInvalidationPort?: StaffRoleInvalidationPort;
   private readonly accountLookupPort?: AuthAccountPort;
   private readonly m4NotificationPort?: M4NotificationPort;
+  private readonly entityDisplayCacheService?: EntityDisplayCacheService;
   private readonly now: () => number;
 
   constructor(deps: TeacherServiceDeps = {}) {
@@ -259,6 +267,7 @@ export class TeacherService
     this.staffRoleInvalidationPort = deps.staffRoleInvalidationPort;
     this.accountLookupPort = deps.accountLookupPort;
     this.m4NotificationPort = deps.m4NotificationPort;
+    this.entityDisplayCacheService = deps.entityDisplayCacheService;
     this.now = deps.now ?? (() => Date.now());
   }
 
@@ -870,11 +879,49 @@ export class TeacherService
     return closed;
   }
 
+  private buildScheduleFromOccupancies(
+    occupancies: TeacherSlotOccupancyRecord[]
+  ): ScheduleDisplayInput | undefined {
+    if (occupancies.length === 0) {
+      return undefined;
+    }
+    const sorted = [...occupancies].sort((a, b) => {
+      const dateCmp = a.lessonDate.localeCompare(b.lessonDate);
+      return dateCmp !== 0 ? dateCmp : a.slotStartAt.localeCompare(b.slotStartAt);
+    });
+    const uniqueSlots: Array<{ lessonDate: string; startAt: string; endAt?: string }> = [];
+    const seen = new Set<string>();
+    for (const occ of sorted) {
+      const key = `${occ.lessonDate}|${occ.slotStartAt}|${occ.slotEndAt}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        uniqueSlots.push({
+          lessonDate: occ.lessonDate,
+          startAt: occ.slotStartAt,
+          endAt: occ.slotEndAt,
+        });
+      }
+    }
+    if (uniqueSlots.length <= 3) {
+      return {
+        mode: 'SINGLE_OR_FEW',
+        slots: uniqueSlots,
+      };
+    }
+    return {
+      mode: 'IRREGULAR_MULTI',
+      slots: uniqueSlots,
+      firstLessonDate: uniqueSlots[0].lessonDate,
+      lastLessonDate: uniqueSlots[uniqueSlots.length - 1].lessonDate,
+      totalLessons: occupancies.length,
+    };
+  }
+
   private async buildWeeklyTemplateCloseNotifications(
     actorAccountId: string,
     teacher: TeacherProfileRecord,
     templateVersion: number,
-    closedSlotCount: number,
+    _closedSlotCount: number,
     matchingOccupancies: TeacherSlotOccupancyRecord[],
     client: PoolClient
   ): Promise<NotificationDispatchItem[]> {
@@ -898,7 +945,12 @@ export class TeacherService
 
     const addRecipientItem = (
       accountId: string | null | undefined,
-      businessView: BusinessView
+      businessView: BusinessView,
+      context: {
+        occupancies: TeacherSlotOccupancyRecord[];
+        className?: string;
+        student?: StudentDisplayInput;
+      }
     ): void => {
       if (!accountId || accountId === actorAccountId) {
         return;
@@ -911,17 +963,29 @@ export class TeacherService
         0,
         96
       );
+      const rendered = renderNotificationTemplate({
+        templateKey: 'M1B_WEEKLY_TEMPLATE_CONFLICT',
+        businessView,
+        isGroupClass: Boolean(context.className),
+        payload: {
+          teacherName: teacher.displayName,
+          schedule: this.buildScheduleFromOccupancies(context.occupancies),
+          affectedLessonCount: context.occupancies.length,
+          className: context.className,
+          student: context.student,
+        },
+      });
       itemsByRecipientKey.set(recipientKey, {
         recipientAccountId: accountId,
         businessView,
         controlledTag: 'CLASS_COLLABORATION',
         cardSurface: 'WARNING_YELLOW',
-        titleZh: 'Teacher Weekly Template Updated',
-        titleEn: 'Teacher Weekly Template Updated',
-        summaryZh: 'Closed weekly availability slots overlap existing lessons or holds',
-        summaryEn: 'Closed weekly availability slots overlap existing lessons or holds',
-        bodyZh: `Teacher ${teacher.displayName} closed ${closedSlotCount} weekly slot(s) overlapping ${matchingOccupancies.length} future lesson(s) or hold(s). Please coordinate scheduling.`,
-        bodyEn: `Teacher ${teacher.displayName} closed ${closedSlotCount} weekly slot(s) overlapping ${matchingOccupancies.length} future lesson(s) or hold(s). Please coordinate scheduling.`,
+        titleZh: rendered.titleZh,
+        titleEn: rendered.titleEn,
+        summaryZh: rendered.summaryZh,
+        summaryEn: rendered.summaryEn,
+        bodyZh: rendered.bodyZh,
+        bodyEn: rendered.bodyEn,
         targetEntityType: 'TEACHER_PROFILE',
         targetEntityId: teacher.id,
         dedupKey,
@@ -929,11 +993,15 @@ export class TeacherService
       });
     };
 
-    addRecipientItem(teacher.accountId, 'TEACHER');
+    addRecipientItem(teacher.accountId, 'TEACHER', {
+      occupancies: matchingOccupancies,
+    });
 
     if (teacher.monitorProfileId) {
       const monitorAccountId = await resolveMonitorAccountId(teacher.monitorProfileId);
-      addRecipientItem(monitorAccountId, 'MONITOR');
+      addRecipientItem(monitorAccountId, 'MONITOR', {
+        occupancies: matchingOccupancies,
+      });
     }
 
     const timeslotIds = Array.from(
@@ -949,42 +1017,78 @@ export class TeacherService
         : [];
     const timeslotById = new Map(timeslots.map((ts) => [ts.id, ts]));
 
-    const affectedClassIds = new Set<string>();
-    const affected1v1StudentIds = new Set<string>();
+    const occupanciesByClassId = new Map<string, TeacherSlotOccupancyRecord[]>();
+    const occupanciesByStudentId = new Map<string, TeacherSlotOccupancyRecord[]>();
 
     for (const occ of matchingOccupancies) {
       if (occ.holdClassId) {
-        affectedClassIds.add(occ.holdClassId);
+        const list = occupanciesByClassId.get(occ.holdClassId) ?? [];
+        list.push(occ);
+        occupanciesByClassId.set(occ.holdClassId, list);
       } else if (occ.holdStudentProfileId) {
-        affected1v1StudentIds.add(occ.holdStudentProfileId);
+        const list = occupanciesByStudentId.get(occ.holdStudentProfileId) ?? [];
+        list.push(occ);
+        occupanciesByStudentId.set(occ.holdStudentProfileId, list);
       }
 
       if (occ.timeslotId) {
         const ts = timeslotById.get(occ.timeslotId);
         if (ts) {
           if (ts.classId) {
-            affectedClassIds.add(ts.classId);
+            const list = occupanciesByClassId.get(ts.classId) ?? [];
+            list.push(occ);
+            occupanciesByClassId.set(ts.classId, list);
           } else {
             const studentId = ts.actualStudentProfileId ?? ts.studentProfileId;
             if (studentId) {
-              affected1v1StudentIds.add(studentId);
+              const list = occupanciesByStudentId.get(studentId) ?? [];
+              list.push(occ);
+              occupanciesByStudentId.set(studentId, list);
             }
           }
         }
       }
     }
 
-    for (const classId of affectedClassIds) {
+    const classDisplayMap =
+      this.entityDisplayCacheService && occupanciesByClassId.size > 0
+        ? await this.entityDisplayCacheService.getClassDisplayByIds(
+            Array.from(occupanciesByClassId.keys())
+          )
+        : undefined;
+
+    for (const [classId, classOccupancies] of occupanciesByClassId.entries()) {
       const groupClass = await this.classMapper.findById(classId, client);
       if (groupClass?.monitorProfileId) {
         const groupOwnerAccountId = await resolveMonitorAccountId(groupClass.monitorProfileId);
-        addRecipientItem(groupOwnerAccountId, 'GROUP_MASTER');
+        const className = classDisplayMap?.get(classId)?.className ?? groupClass.name;
+        addRecipientItem(groupOwnerAccountId, 'GROUP_MASTER', {
+          occupancies: classOccupancies,
+          className,
+        });
       }
     }
 
-    for (const studentId of affected1v1StudentIds) {
+    const studentDisplayMap =
+      this.entityDisplayCacheService && occupanciesByStudentId.size > 0
+        ? await this.entityDisplayCacheService.getStudentParentDisplayByIds(
+            Array.from(occupanciesByStudentId.keys())
+          )
+        : undefined;
+
+    for (const [studentId, studentOccupancies] of occupanciesByStudentId.entries()) {
       const student = await this.studentProfileMapper.findById(studentId, client);
-      addRecipientItem(student?.accountId, 'PARENT');
+      if (student?.accountId) {
+        const cached = studentDisplayMap?.get(studentId);
+        const canonicalEnglishName = cached?.canonicalEnglishName ?? student.nickname;
+        const petName = cached?.petName ?? student.realName ?? null;
+        addRecipientItem(student.accountId, 'PARENT', {
+          occupancies: studentOccupancies,
+          student: canonicalEnglishName
+            ? { canonicalEnglishName, petName }
+            : undefined,
+        });
+      }
     }
 
     return Array.from(itemsByRecipientKey.values());
@@ -993,7 +1097,6 @@ export class TeacherService
   /**
    * Builds neutral M4 renewal cards for parents holding a fixed 1v1 slot under the teacher
    * within the current cycle. Recipients are deduplicated and the acting account is excluded.
-   * Bilingual fields intentionally use the same English copy, matching existing core precedent.
    */
   private async buildPriceChangeNotifications(params: {
     actorAccountId: string;
@@ -1013,13 +1116,18 @@ export class TeacherService
       params.client
     );
 
-    const title = params.scheduled
-      ? 'Teacher Price Change Scheduled'
-      : 'Teacher Price Updated';
-    const summary = `New price tier: ${params.tierPoints} points from ${params.effectiveDate}.`;
-    const body = params.scheduled
-      ? `The price tier for teacher ${params.teacher.displayName} will change to ${params.tierPoints} points per lesson effective ${params.effectiveDate}. Your next renewal will use the new tier.`
-      : `The price tier for teacher ${params.teacher.displayName} is now ${params.tierPoints} points per lesson effective ${params.effectiveDate}. Your next renewal will use the new tier.`;
+    const rendered = renderNotificationTemplate({
+      templateKey: params.scheduled
+        ? 'M1B_PRICE_CHANGE_SCHEDULED'
+        : 'M1B_PRICE_CHANGE_APPLIED',
+      businessView: 'PARENT',
+      isGroupClass: false,
+      payload: {
+        teacherName: params.teacher.displayName,
+        price: { tierPoints: params.tierPoints },
+        effectiveDate: params.effectiveDate,
+      },
+    });
 
     const seen = new Set<string>();
     const items: NotificationDispatchItem[] = [];
@@ -1033,12 +1141,12 @@ export class TeacherService
         businessView: 'PARENT',
         controlledTag: 'RENEWAL_REMINDER',
         cardSurface: 'NEUTRAL',
-        titleZh: title,
-        titleEn: title,
-        summaryZh: summary,
-        summaryEn: summary,
-        bodyZh: body,
-        bodyEn: body,
+        titleZh: rendered.titleZh,
+        titleEn: rendered.titleEn,
+        summaryZh: rendered.summaryZh,
+        summaryEn: rendered.summaryEn,
+        bodyZh: rendered.bodyZh,
+        bodyEn: rendered.bodyEn,
         targetEntityType: 'TEACHER_PROFILE',
         targetEntityId: params.teacher.id,
         dedupKey: params.dedupKey.slice(0, 96),

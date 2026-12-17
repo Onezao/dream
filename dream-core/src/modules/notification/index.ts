@@ -3,5 +3,7 @@
 export * from './ControlledTagRegistry.js';
 export * from './notification.types.js';
 export * from './NotificationCenterService.js';
+export * from './parseNotificationBody.js';
 export * from './buildNotificationEmailContent.js';
 export * from './DeliveryNotificationEmailSender.js';
+export * from './templates/index.js';

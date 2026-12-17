@@ -117,11 +117,16 @@ describe('M5A weekly transfer remind job', () => {
     expect(items).toHaveLength(2);
     const zeroCash = items.find((item) => item.targetEntityId === 'tr_zero_cash');
     expect(zeroCash).toBeDefined();
-    expect(zeroCash?.summaryZh).toContain('已全额预入池');
-    expect(zeroCash?.bodyEn).toContain('reconcile');
+    expect(zeroCash?.titleZh).toContain('全额预入池');
+    expect(zeroCash?.summaryZh).toContain('TO-ZERO');
+    expect(zeroCash?.summaryZh).toContain('2026年第14周');
+    expect(zeroCash?.bodyEn).toContain('fully pre-pooled');
+    expect(zeroCash?.bodyZh).toContain('全额预入池');
     const cashDue = items.find((item) => item.targetEntityId === 'tr_cash_due');
-    expect(cashDue?.summaryZh).toContain('待上交');
-    expect(cashDue?.bodyEn).toContain('upload transfer proof');
+    expect(cashDue?.titleZh).toContain('打款凭证');
+    expect(cashDue?.summaryZh).toContain('TO-CASH');
+    expect(cashDue?.summaryZh).toContain('120');
+    expect(cashDue?.bodyEn).toContain('upload your payment proof');
   });
 
   it('routes the permanent master admin holder to ADMIN and everyone else to MONITOR', async () => {

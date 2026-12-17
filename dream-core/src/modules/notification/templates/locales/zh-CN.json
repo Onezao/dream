@@ -1,0 +1,820 @@
+{
+  "tags": {
+    "LESSON_CHANGE": "[课程变动]",
+    "SCHEDULE_CONFLICT": "[课表协调]",
+    "CLASS_REMINDER": "[上课提醒]",
+    "ATTENDANCE_ALERT": "[考勤异常]",
+    "RENEWAL_REMINDER": "[续费提醒]",
+    "REFUND_NOTICE": "[课次清退]",
+    "TRANSFER_URGENT": "[转账催办]",
+    "SALARY_RECONCILE": "[课酬对账]",
+    "CLASS_COLLABORATION": "[教学协同]",
+    "SYSTEM_SECURITY": "[账号安全]"
+  },
+  "weekdays": ["周日", "周一", "周二", "周三", "周四", "周五", "周六"],
+  "scheduleFormats": {
+    "weeklyRecurring": "每{{weekday}} {{timeRange}}（首节 {{firstDate}}，共 {{totalLessons}} 节）",
+    "weeklyRecurringNoFirst": "每{{weekday}} {{timeRange}}（共 {{totalLessons}} 节）",
+    "weeklyRecurringNoCount": "每{{weekday}} {{timeRange}}（首节 {{firstDate}}）",
+    "weeklyRecurringTimeOnly": "每{{weekday}} {{timeRange}}",
+    "singleSlot": "{{lessonDate}} {{weekday}} {{timeRange}}",
+    "singleSlotJoiner": "、",
+    "irregularMulti": "{{firstDate}} {{timeRange}} 等（末节 {{lastDate}}，共 {{totalLessons}} 节）",
+    "irregularMultiNoLast": "{{firstDate}} {{timeRange}} 等（共 {{totalLessons}} 节）"
+  },
+  "priceFormats": {
+    "perLessonAndTotal": "{{tierPoints}} 积分/节 × {{totalLessons}} 节，共 {{totalPoints}} 积分",
+    "totalOnly": "共 {{totalPoints}} 积分",
+    "perLessonOnly": "{{tierPoints}} 积分/节",
+    "transferDue": "总计 {{totalPoints}} 积分，待上交 {{cashDuePoints}} 积分",
+    "transferPrePooled": "总计 {{totalPoints}} 积分，待上交 0 积分（已全额预入池）"
+  },
+  "weekRangeFormat": "{{year}}年第{{week}}周（{{start}} - {{end}}）",
+  "studentNameWithPetFormat": "{{name}}（{{petName}}）",
+  "emailFooter": {
+    "appGuidance": "请打开 Dream 应用查看并处理。",
+    "teamSignOff": "Dream 团队"
+  },
+  "enums": {
+    "responsibility": {
+      "TEACHER": "老师责任",
+      "PARENT": "家长责任",
+      "PLATFORM": "平台统筹",
+      "MONITOR": "班长协调",
+      "NONE": "无责任归属"
+    },
+    "scheduleMode": {
+      "FIXED": "固定位排课",
+      "TEMP": "临时约课",
+      "TRIAL": "试课",
+      "MAKEUP": "小班补课"
+    },
+    "conflictType": {
+      "EXISTING_1V1": "现有 1v1 排课重叠",
+      "RENEWAL_HOLD": "续费预占档期重叠"
+    },
+    "attendanceException": {
+      "TEACHER_NO_SHOW": "老师未出席",
+      "ANOMALY_PENDING": "考勤异常待核查",
+      "PARENT_COMPLAINT": "家长反馈待核查"
+    },
+    "dissolveReason": {
+      "MANUAL": "小班主理人发起提前解散",
+      "CONSECUTIVE_OVERDUE": "连续逾期自动解散"
+    },
+    "booleanYesNo": {
+      "YES": "是（已同步取消关联代课指派）",
+      "NO": "否"
+    }
+  },
+  "templates": {
+    "M1B_WEEKLY_TEMPLATE_CONFLICT": {
+      "title": "常规可约时段调整存在撞课影响",
+      "summary": "{{teacherName}} · {{scheduleText}}，受影响 {{affectedLessonCount}} 节",
+      "lead": "{{teacherName}} 调整了常规可约时段，与现有排课或预占档期存在重叠，请及时协调处理。",
+      "bullets": [
+        { "key": "teacher", "label": "授课老师", "value": "**{{teacherName}}**" },
+        { "key": "student", "label": "相关学员", "value": "**{{studentName}}**" },
+        { "key": "className", "label": "相关小班", "value": "**{{className}}**" },
+        { "key": "schedule", "label": "受影响时段", "value": "**{{scheduleText}}**" },
+        { "key": "count", "label": "受影响节数", "value": "**{{affectedLessonCount}} 节**" }
+      ],
+      "actionLabel": "前往课表协调",
+      "emailSubject": "常规可约时段调整撞课提醒"
+    },
+    "M1B_PRICE_CHANGE_SCHEDULED": {
+      "title": "老师课次价位预约调整通知",
+      "summary": "{{teacherName}} · {{studentName}} · 新价位 {{priceText}}（{{effectiveDate}} 生效）",
+      "lead": "{{teacherName}} 的课次价位已预约调整，自生效日期起的下周期自动续费将按新价位计费。",
+      "bullets": [
+        { "key": "teacher", "label": "授课老师", "value": "**{{teacherName}}**" },
+        { "key": "student", "label": "学员档案", "value": "**{{studentName}}**" },
+        { "key": "schedule", "label": "固定时段", "value": "**{{scheduleText}}**" },
+        { "key": "price", "label": "调整后价位", "value": "**{{priceText}}**" },
+        { "key": "effectiveDate", "label": "生效日期", "value": "**{{effectiveDate}}**" }
+      ],
+      "actionLabel": "查看固定位详情",
+      "emailSubject": "老师课次价位预约调整通知"
+    },
+    "M1B_PRICE_CHANGE_APPLIED": {
+      "title": "老师课次价位已生效调整",
+      "summary": "{{teacherName}} · {{studentName}} · 新价位 {{priceText}}（{{effectiveDate}} 起生效）",
+      "lead": "{{teacherName}} 的课次价位调整已正式生效，后续续费账单将按新价位计算。",
+      "bullets": [
+        { "key": "teacher", "label": "授课老师", "value": "**{{teacherName}}**" },
+        { "key": "student", "label": "学员档案", "value": "**{{studentName}}**" },
+        { "key": "schedule", "label": "固定时段", "value": "**{{scheduleText}}**" },
+        { "key": "price", "label": "当前生效价位", "value": "**{{priceText}}**" },
+        { "key": "effectiveDate", "label": "生效日期", "value": "**{{effectiveDate}}**" }
+      ],
+      "actionLabel": "查看固定位详情",
+      "emailSubject": "老师课次价位已生效通知"
+    },
+    "M1C_CLASS_DISSOLVED_ADMIN": {
+      "title": "小班已提前解散（管理员知会）",
+      "summary": "{{className}} · 主理人 {{groupMasterName}} · 作废 {{voidedLessonCount}} 节",
+      "lead": "小班 {{className}} 已完成提前解散处理，相关剩余课次已作废。",
+      "bullets": [
+        { "key": "className", "label": "小班名称", "value": "**{{className}}**" },
+        { "key": "groupMaster", "label": "小班主理人", "value": "**{{groupMasterName}}**" },
+        { "key": "reason", "label": "处理方式", "value": "{{dissolveReasonText}}" },
+        { "key": "voidedCount", "label": "作废总节数", "value": "**{{voidedLessonCount}} 节**" },
+        { "key": "price", "label": "涉及总积分", "value": "**{{priceText}}**" }
+      ],
+      "actionLabel": "查看小班记录",
+      "emailSubject": "小班提前解散知会：{{className}}"
+    },
+    "M1C_CLASS_DISSOLVED_TEACHER": {
+      "title": "小班已提前解散，课表已释放",
+      "summary": "{{className}} · {{scheduleText}} · 已释放 {{releasedLessonCount}} 节",
+      "lead": "您主讲的小班 {{className}} 已提前解散，后续课次已从您的课表中释放。",
+      "bullets": [
+        { "key": "className", "label": "小班名称", "value": "**{{className}}**" },
+        { "key": "schedule", "label": "原固定时段", "value": "**{{scheduleText}}**" },
+        { "key": "releasedCount", "label": "已释放节数", "value": "**{{releasedLessonCount}} 节**" },
+        { "key": "firstDate", "label": "首节原定日期", "value": "**{{firstLessonDate}}**" }
+      ],
+      "actionLabel": "查看我的课表",
+      "emailSubject": "小班提前解散与课表释放：{{className}}"
+    },
+    "M1C_CLASS_DISSOLVED_SUB": {
+      "title": "小班已提前解散，代课指派已取消",
+      "summary": "{{className}} · {{scheduleText}} · 已释放 {{releasedLessonCount}} 节",
+      "lead": "小班 {{className}} 已提前解散，关联的代课指派已同步取消并从您的课表释放。",
+      "bullets": [
+        { "key": "className", "label": "小班名称", "value": "**{{className}}**" },
+        { "key": "schedule", "label": "原固定时段", "value": "**{{scheduleText}}**" },
+        { "key": "releasedCount", "label": "已取消节数", "value": "**{{releasedLessonCount}} 节**" },
+        { "key": "firstDate", "label": "首节原定日期", "value": "**{{firstLessonDate}}**" }
+      ],
+      "actionLabel": "查看我的课表",
+      "emailSubject": "小班解散与代课取消通知：{{className}}"
+    },
+    "M1C_CLASS_DISSOLVED_PARENT": {
+      "title": "孩子所在小班已提前解散",
+      "summary": "{{className}} · {{scheduleText}} · 已取消 {{cancelledLessonCount}} 节",
+      "lead": "您好，您家孩子所在的小班 {{className}} 已提前解散，后续未开课课次已取消。",
+      "bullets": [
+        { "key": "className", "label": "小班名称", "value": "**{{className}}**" },
+        { "key": "schedule", "label": "原固定时段", "value": "**{{scheduleText}}**" },
+        { "key": "cancelledCount", "label": "已取消未来节数", "value": "**{{cancelledLessonCount}} 节**" }
+      ],
+      "actionLabel": "查看自家课表",
+      "emailSubject": "小班提前解散通知：{{className}}"
+    },
+    "M2A_RENEWAL_FIRST_BILL": {
+      "title": "新一期自动续费账单已生成",
+      "summary": "{{targetName}} · {{scheduleText}} · {{priceText}}",
+      "lead": "新一期自动续费账单已生成，请在截止时间前核对并确认付款。",
+      "bullets": [
+        { "key": "orderNo", "label": "续费单号", "value": "**{{orderNo}}**" },
+        { "key": "target", "label": "学员/小班", "value": "**{{targetName}}**" },
+        { "key": "teacher", "label": "授课老师", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "上课时间", "value": "**{{scheduleText}}**" },
+        { "key": "price", "label": "价位与金额", "value": "**{{priceText}}**" },
+        { "key": "deadline", "label": "确认截止", "value": "**{{deadlineAt}}**" }
+      ],
+      "actionLabel": "前往确认续费",
+      "emailSubject": "新一期自动续费账单待确认"
+    },
+    "M2A_ZERO_FREE_WEEKS": {
+      "title": "续费周期档期全冲突，确认后需另约补课",
+      "summary": "{{targetName}} · {{scheduleText}} · 冲突 {{conflictCount}} 节",
+      "lead": "本周期固定时段均存在档期冲突，确认付款后系统将自动退回待排池，需另行安排补课。",
+      "bullets": [
+        { "key": "orderNo", "label": "续费单号", "value": "**{{orderNo}}**" },
+        { "key": "target", "label": "学员/小班", "value": "**{{targetName}}**" },
+        { "key": "teacher", "label": "授课老师", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "原固定时段", "value": "**{{scheduleText}}**" },
+        { "key": "conflicts", "label": "冲突节数", "value": "**{{conflictCount}} 节**" },
+        { "key": "price", "label": "价位与金额", "value": "**{{priceText}}**" }
+      ],
+      "actionLabel": "查看续费单详情",
+      "emailSubject": "续费固定时段冲突提醒"
+    },
+    "M2A_T24H_REMINDER": {
+      "title": "续费确认即将截止（24 小时提醒）",
+      "summary": "{{targetName}} · {{scheduleText}} · 截止 {{deadlineAt}}",
+      "lead": "续费账单确认即将截止，请尽快处理以免释放预占档期。",
+      "bullets": [
+        { "key": "orderNo", "label": "续费单号", "value": "**{{orderNo}}**" },
+        { "key": "target", "label": "学员/小班", "value": "**{{targetName}}**" },
+        { "key": "teacher", "label": "授课老师", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "上课时间", "value": "**{{scheduleText}}**" },
+        { "key": "price", "label": "价位与金额", "value": "**{{priceText}}**" },
+        { "key": "deadline", "label": "确认截止", "value": "**{{deadlineAt}}**" }
+      ],
+      "actionLabel": "立即处理续费",
+      "emailSubject": "续费确认即将截止提醒"
+    },
+    "M2A_GROUP_T48H_REMINDER": {
+      "title": "小班续费确认即将截止（48 小时提醒）",
+      "summary": "{{className}} · {{scheduleText}} · 截止 {{deadlineAt}}",
+      "lead": "小班新一期续费确认即将截止，请尽快处理以免释放小班预占档期。",
+      "bullets": [
+        { "key": "orderNo", "label": "续费单号", "value": "**{{orderNo}}**" },
+        { "key": "className", "label": "小班名称", "value": "**{{className}}**" },
+        { "key": "teacher", "label": "授课老师", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "上课时间", "value": "**{{scheduleText}}**" },
+        { "key": "deadline", "label": "确认截止", "value": "**{{deadlineAt}}**" }
+      ],
+      "actionLabel": "查看小班续费",
+      "emailSubject": "小班续费即将截止提醒：{{className}}"
+    },
+    "M2A_PROOF_PENDING_URGENT": {
+      "title": "续费打款凭证待加急核实",
+      "summary": "{{targetName}} · {{orderNo}} · {{priceText}}",
+      "lead": "家长已上传续费打款凭证，请尽快核实以免预占档期逾期释放。",
+      "bullets": [
+        { "key": "orderNo", "label": "续费单号", "value": "**{{orderNo}}**" },
+        { "key": "target", "label": "学员/小班", "value": "**{{targetName}}**" },
+        { "key": "teacher", "label": "授课老师", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "上课时间", "value": "**{{scheduleText}}**" },
+        { "key": "price", "label": "价位与金额", "value": "**{{priceText}}**" },
+        { "key": "uploadedAt", "label": "上传时间", "value": "**{{uploadedAt}}**" }
+      ],
+      "actionLabel": "立即核实凭证",
+      "emailSubject": "续费打款凭证待加急核实"
+    },
+    "M2A_OVERDUE_RELEASED": {
+      "title": "续费单已逾期作废，预占档期已释放",
+      "summary": "{{targetName}} · {{scheduleText}} · 预占档期已释放",
+      "lead": "续费单因逾期未完成确认已自动作废，对应的预占档期已释放。",
+      "bullets": [
+        { "key": "orderNo", "label": "续费单号", "value": "**{{orderNo}}**" },
+        { "key": "target", "label": "学员/小班", "value": "**{{targetName}}**" },
+        { "key": "teacher", "label": "授课老师", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "已释放时段", "value": "**{{scheduleText}}**" }
+      ],
+      "actionLabel": "查看续费记录",
+      "emailSubject": "续费单逾期作废与档期释放通知"
+    },
+    "M2A_SKIPPED_RESIGNATION": {
+      "title": "老师预约离职，本周期自动续费已跳过",
+      "summary": "{{targetName}} · {{teacherName}} · {{scheduleText}}",
+      "lead": "因授课老师已预约离职，系统已跳过本周期自动续费，请人工跟进后续安排。",
+      "bullets": [
+        { "key": "target", "label": "学员/小班", "value": "**{{targetName}}**" },
+        { "key": "teacher", "label": "授课老师", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "原固定时段", "value": "**{{scheduleText}}**" }
+      ],
+      "actionLabel": "跟进学员安排",
+      "emailSubject": "老师预约离职跳过自动续费通知"
+    },
+    "M2A_SKIPPED_HANDOVER_FROZEN": {
+      "title": "交接冻结中，本周期自动续费已跳过",
+      "summary": "{{targetName}} · {{teacherName}} · 交接冻结",
+      "lead": "因当前处于交接冻结状态，系统已跳过本周期自动续费，请人工跟进处理。",
+      "bullets": [
+        { "key": "target", "label": "学员/小班", "value": "**{{targetName}}**" },
+        { "key": "teacher", "label": "授课老师", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "原固定时段", "value": "**{{scheduleText}}**" }
+      ],
+      "actionLabel": "查看交接状态",
+      "emailSubject": "交接冻结跳过自动续费通知"
+    },
+    "M2A_SKIPPED_NO_EFFECTIVE_TIER": {
+      "title": "缺少生效价位，本周期自动续费已跳过",
+      "summary": "{{targetName}} · {{teacherName}} · 无生效价位",
+      "lead": "因暂未配置生效价位，系统已跳过本周期自动续费，请确认价位后另行安排。",
+      "bullets": [
+        { "key": "target", "label": "学员/小班", "value": "**{{targetName}}**" },
+        { "key": "teacher", "label": "授课老师", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "原固定时段", "value": "**{{scheduleText}}**" }
+      ],
+      "actionLabel": "前往核对价位",
+      "emailSubject": "缺少生效价位跳过自动续费通知"
+    },
+    "M2A_GROUP_RENEWAL_PAUSED": {
+      "title": "小班连续逾期，自动续费已暂停",
+      "summary": "{{className}} · {{teacherName}} · 已连续逾期 {{consecutiveOverdueRounds}} 轮",
+      "lead": "小班已连续两轮逾期未续费，自动续费已暂停，请及时归档或解散小班。",
+      "bullets": [
+        { "key": "className", "label": "小班名称", "value": "**{{className}}**" },
+        { "key": "teacher", "label": "授课老师", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "原固定时段", "value": "**{{scheduleText}}**" },
+        { "key": "rounds", "label": "连续逾期轮次", "value": "**{{consecutiveOverdueRounds}} 轮**" }
+      ],
+      "actionLabel": "管理小班状态",
+      "emailSubject": "小班连续逾期暂停自动续费：{{className}}"
+    },
+    "M2A_RENEWAL_UPDATED": {
+      "title": "续费单排期与金额已更新",
+      "summary": "{{targetName}} · {{scheduleText}} · {{priceText}}",
+      "lead": "续费单的最新排期与明细已更新，请查看确认。",
+      "bullets": [
+        { "key": "orderNo", "label": "续费单号", "value": "**{{orderNo}}**" },
+        { "key": "target", "label": "学员/小班", "value": "**{{targetName}}**" },
+        { "key": "teacher", "label": "授课老师", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "最新时段", "value": "**{{scheduleText}}**" },
+        { "key": "price", "label": "最新价位", "value": "**{{priceText}}**" }
+      ],
+      "actionLabel": "查看更新后账单",
+      "emailSubject": "续费单更新通知"
+    },
+    "M2A_PARENT_REQUEST": {
+      "title": "家长已提交续费调整诉求",
+      "summary": "{{targetName}} · {{orderNo}} · 请及时处理",
+      "lead": "家长已提交本周期续费调整诉求，请班长尽快联系沟通并更新续费单。",
+      "bullets": [
+        { "key": "orderNo", "label": "续费单号", "value": "**{{orderNo}}**" },
+        { "key": "target", "label": "学员/小班", "value": "**{{targetName}}**" },
+        { "key": "teacher", "label": "授课老师", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "原固定时段", "value": "**{{scheduleText}}**" }
+      ],
+      "actionLabel": "处理续费诉求",
+      "emailSubject": "家长提交续费调整诉求"
+    },
+    "M2A_PARTIAL_WEEKS_SKIPPED": {
+      "title": "续费单部分冲突周次已自动跳过",
+      "summary": "{{targetName}} · {{scheduleText}} · {{priceText}}",
+      "lead": "因部分周次存在档期冲突，系统已自动跳过冲突周次并生成最新续费账单。",
+      "bullets": [
+        { "key": "orderNo", "label": "续费单号", "value": "**{{orderNo}}**" },
+        { "key": "target", "label": "学员/小班", "value": "**{{targetName}}**" },
+        { "key": "teacher", "label": "授课老师", "value": "**{{teacherName}}**" },
+        { "key": "skipped", "label": "已跳过周次", "value": "**{{skippedWeeksText}}**" },
+        { "key": "schedule", "label": "最新时段", "value": "**{{scheduleText}}**" },
+        { "key": "price", "label": "最新价位", "value": "**{{priceText}}**" }
+      ],
+      "actionLabel": "查看最新续费单",
+      "emailSubject": "续费单部分周次跳过通知"
+    },
+    "M2A_PARENT_PROOF_UPLOADED": {
+      "title": "家长已上传续费打款凭证",
+      "summary": "{{targetName}} · {{orderNo}} · {{priceText}}",
+      "lead": "家长已上传续费打款凭证，请及时核实并确认入账。",
+      "bullets": [
+        { "key": "orderNo", "label": "续费单号", "value": "**{{orderNo}}**" },
+        { "key": "target", "label": "学员/小班", "value": "**{{targetName}}**" },
+        { "key": "teacher", "label": "授课老师", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "上课时间", "value": "**{{scheduleText}}**" },
+        { "key": "price", "label": "价位与金额", "value": "**{{priceText}}**" }
+      ],
+      "actionLabel": "核实打款凭证",
+      "emailSubject": "家长已上传续费打款凭证"
+    },
+    "M2A_PARENT_DECLINED": {
+      "title": "家长已放弃本周期续费",
+      "summary": "{{targetName}} · {{orderNo}} · 预占档期已释放",
+      "lead": "家长已选择放弃本周期续费，对应续费单已关闭，预占档期已释放。",
+      "bullets": [
+        { "key": "orderNo", "label": "续费单号", "value": "**{{orderNo}}**" },
+        { "key": "target", "label": "学员/小班", "value": "**{{targetName}}**" },
+        { "key": "teacher", "label": "授课老师", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "已释放时段", "value": "**{{scheduleText}}**" }
+      ],
+      "actionLabel": "查看续费记录",
+      "emailSubject": "家长放弃本周期续费通知"
+    },
+    "M2A_PROOF_REJECTED": {
+      "title": "续费打款凭证未通过核实",
+      "summary": "{{targetName}} · {{orderNo}} · {{rejectReason}}",
+      "lead": "您提交的续费打款凭证未通过核实，请核对原因后处理。",
+      "bullets": [
+        { "key": "orderNo", "label": "续费单号", "value": "**{{orderNo}}**" },
+        { "key": "target", "label": "学员/小班", "value": "**{{targetName}}**" },
+        { "key": "teacher", "label": "授课老师", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "上课时间", "value": "**{{scheduleText}}**" },
+        { "key": "price", "label": "价位与金额", "value": "**{{priceText}}**" },
+        { "key": "reason", "label": "驳回原因", "value": "**{{rejectReason}}**" }
+      ],
+      "actionLabel": "查看驳回详情",
+      "emailSubject": "续费打款凭证未通过核实"
+    },
+    "M2A_ADMIN_FALLBACK_DEDUCTION_ADMIN": {
+      "title": "管理员兜底代清退已完成（审计知会）",
+      "summary": "{{studentName}} · 持有人 {{holderDisplayName}} · 核销 {{deductedLessonCount}} 节",
+      "lead": "管理员已记录一笔兜底代清退核销，相关明细如下：",
+      "bullets": [
+        { "key": "orderNo", "label": "扣减单号", "value": "**{{orderNo}}**" },
+        { "key": "student", "label": "学员档案", "value": "**{{studentName}}**" },
+        { "key": "holder", "label": "资金持有人", "value": "**{{holderDisplayName}}**" },
+        { "key": "count", "label": "核销节数", "value": "**{{deductedLessonCount}} 节**" },
+        { "key": "price", "label": "核销积分", "value": "**{{priceText}}**" },
+        { "key": "remark", "label": "财务备注", "value": "{{financeRemark}}" }
+      ],
+      "actionLabel": "查看清退记录",
+      "emailSubject": "管理员兜底代清退知会：{{orderNo}}"
+    },
+    "M2A_ADMIN_FALLBACK_DEDUCTION_MONITOR": {
+      "title": "管理员已代为完成课次清退",
+      "summary": "{{studentName}} · 核销 {{deductedLessonCount}} 节 · {{priceText}}",
+      "lead": "管理员已替您名下学员记录一笔兜底代清退核销，请知悉。",
+      "bullets": [
+        { "key": "orderNo", "label": "扣减单号", "value": "**{{orderNo}}**" },
+        { "key": "student", "label": "学员档案", "value": "**{{studentName}}**" },
+        { "key": "holder", "label": "资金持有人", "value": "**{{holderDisplayName}}**" },
+        { "key": "count", "label": "核销节数", "value": "**{{deductedLessonCount}} 节**" },
+        { "key": "price", "label": "核销积分", "value": "**{{priceText}}**" },
+        { "key": "remark", "label": "财务备注", "value": "{{financeRemark}}" }
+      ],
+      "actionLabel": "查看清退记录",
+      "emailSubject": "管理员代清退通知：{{orderNo}}"
+    },
+    "M2B_ANOMALY_REFUND_COLLAB": {
+      "title": "异常退款协同知会（课次已退回待排）",
+      "summary": "{{studentName}} · {{teacherName}} · {{scheduleText}}",
+      "lead": "原定课次已按异常退款处理并退回待排池，请班长协同后续排课或退款跟进。",
+      "bullets": [
+        { "key": "student", "label": "学员档案", "value": "**{{studentName}}**" },
+        { "key": "teacher", "label": "授课老师", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "原上课时间", "value": "**{{scheduleText}}**" },
+        { "key": "operator", "label": "操作人", "value": "**{{operatorName}}**" },
+        { "key": "responsibility", "label": "责任归属", "value": "**{{responsibilityText}}**" },
+        { "key": "returnedCount", "label": "退回待排节数", "value": "**{{returnedLessonCount}} 节**" }
+      ],
+      "actionLabel": "查看学员待排",
+      "emailSubject": "异常退款协同知会：{{studentName}}"
+    },
+    "M3B_ATTENDANCE_EXCEPTION": {
+      "title": "课程考勤异常待核查",
+      "summary": "{{targetName}} · {{teacherName}} · {{scheduleText}}",
+      "lead": "该节课程出现考勤异常待核查，请相关人员及时确认处理。",
+      "bullets": [
+        { "key": "target", "label": "学员/小班", "value": "**{{targetName}}**" },
+        { "key": "teacher", "label": "授课老师", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "上课时间", "value": "**{{scheduleText}}**" },
+        { "key": "count", "label": "涉及节数", "value": "**{{lessonCount}} 节**" },
+        { "key": "exceptionType", "label": "异常类型", "value": "**{{exceptionTypeText}}**" },
+        { "key": "note", "label": "课次备注摘要", "value": "{{noteExcerpt}}" }
+      ],
+      "actionLabel": "前往考勤核查",
+      "emailSubject": "课程考勤异常待核查"
+    },
+    "M3B_ANOMALY_REFUND_UNATTENDED": {
+      "title": "未开课异常已处理并退回待排",
+      "summary": "{{targetName}} · {{teacherName}} · {{scheduleText}}",
+      "lead": "该节未开课异常已完成核查处理，对应课次已退回待排池。",
+      "bullets": [
+        { "key": "target", "label": "学员/小班", "value": "**{{targetName}}**" },
+        { "key": "teacher", "label": "授课老师", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "原上课时间", "value": "**{{scheduleText}}**" },
+        { "key": "count", "label": "涉及节数", "value": "**{{lessonCount}} 节**" },
+        { "key": "note", "label": "处理说明", "value": "{{noteExcerpt}}" }
+      ],
+      "actionLabel": "查看待排记录",
+      "emailSubject": "未开课异常退回待排通知"
+    },
+    "M3B_ONE_STEP_SUBSTITUTION": {
+      "title": "课程已安排代课老师",
+      "summary": "{{targetName}} · {{substituteTeacherName}} 代课 · {{scheduleText}}",
+      "lead": "该节课程已完成代课老师指派，请相关各方留意授课与上课时间。",
+      "bullets": [
+        { "key": "target", "label": "学员/小班", "value": "**{{targetName}}**" },
+        { "key": "originalTeacher", "label": "原定老师", "value": "**{{originalTeacherName}}**" },
+        { "key": "substituteTeacher", "label": "代课老师", "value": "**{{substituteTeacherName}}**" },
+        { "key": "schedule", "label": "上课时间", "value": "**{{scheduleText}}**" },
+        { "key": "note", "label": "课次备注摘要", "value": "{{noteExcerpt}}" }
+      ],
+      "actionLabel": "查看课程详情",
+      "emailSubject": "代课指派通知"
+    },
+    "M3B_ONE_STEP_LEAVE_ONLY": {
+      "title": "老师请假已登记，课程进入待代课",
+      "summary": "{{targetName}} · 原定 {{originalTeacherName}} · {{scheduleText}}",
+      "lead": "原定老师请假已登记，当前课程已进入待代课状态，请及时安排代课老师。",
+      "bullets": [
+        { "key": "target", "label": "学员/小班", "value": "**{{targetName}}**" },
+        { "key": "originalTeacher", "label": "原定老师", "value": "**{{originalTeacherName}}**" },
+        { "key": "schedule", "label": "上课时间", "value": "**{{scheduleText}}**" },
+        { "key": "note", "label": "课次备注摘要", "value": "{{noteExcerpt}}" }
+      ],
+      "actionLabel": "前往指派代课",
+      "emailSubject": "课程进入待代课通知"
+    },
+    "M3B_ASSIGN_SUBSTITUTION": {
+      "title": "代课老师已指派确认",
+      "summary": "{{targetName}} · {{substituteTeacherName}} 代课 · {{scheduleText}}",
+      "lead": "已为该节课程指派代课老师，请核对以下上课安排。",
+      "bullets": [
+        { "key": "target", "label": "学员/小班", "value": "**{{targetName}}**" },
+        { "key": "originalTeacher", "label": "原定老师", "value": "**{{originalTeacherName}}**" },
+        { "key": "substituteTeacher", "label": "代课老师", "value": "**{{substituteTeacherName}}**" },
+        { "key": "schedule", "label": "上课时间", "value": "**{{scheduleText}}**" },
+        { "key": "note", "label": "课次备注摘要", "value": "{{noteExcerpt}}" }
+      ],
+      "actionLabel": "查看课程详情",
+      "emailSubject": "代课指派确认通知"
+    },
+    "M3B_REVOKE_SUBSTITUTION": {
+      "title": "代课指派已撤销",
+      "summary": "{{targetName}} · {{scheduleText}}",
+      "lead": "该节课程的代课指派已撤销，请留意最新授课安排。",
+      "bullets": [
+        { "key": "target", "label": "学员/小班", "value": "**{{targetName}}**" },
+        { "key": "originalTeacher", "label": "原定老师", "value": "**{{originalTeacherName}}**" },
+        { "key": "substituteTeacher", "label": "原代课老师", "value": "**{{substituteTeacherName}}**" },
+        { "key": "schedule", "label": "上课时间", "value": "**{{scheduleText}}**" }
+      ],
+      "actionLabel": "查看课程详情",
+      "emailSubject": "代课指派撤销通知"
+    },
+    "M3B_TIMEOUT_RELEASE": {
+      "title": "待代课超时未指派，已自动释放",
+      "summary": "{{targetName}} · {{scheduleText}}",
+      "lead": "该节课程因超时未完成代课指派，已自动释放并退回待排池。",
+      "bullets": [
+        { "key": "target", "label": "学员/小班", "value": "**{{targetName}}**" },
+        { "key": "originalTeacher", "label": "原定老师", "value": "**{{originalTeacherName}}**" },
+        { "key": "schedule", "label": "原上课时间", "value": "**{{scheduleText}}**" },
+        { "key": "count", "label": "退回节数", "value": "**{{lessonCount}} 节**" }
+      ],
+      "actionLabel": "查看待排记录",
+      "emailSubject": "待代课超时释放通知"
+    },
+    "M3B_PARENT_PENDING_RELEASE": {
+      "title": "待代课课程已释放退回待排",
+      "summary": "{{targetName}} · {{scheduleText}}",
+      "lead": "原待代课课程已释放并退回待排池，后续可重新协调安排上课时间。",
+      "bullets": [
+        { "key": "target", "label": "学员/小班", "value": "**{{targetName}}**" },
+        { "key": "originalTeacher", "label": "原定老师", "value": "**{{originalTeacherName}}**" },
+        { "key": "schedule", "label": "原上课时间", "value": "**{{scheduleText}}**" },
+        { "key": "count", "label": "退回节数", "value": "**{{lessonCount}} 节**" }
+      ],
+      "actionLabel": "查看课表详情",
+      "emailSubject": "待代课课程释放通知"
+    },
+    "M3B_ONE_ON_ONE_LEAVE": {
+      "title": "1v1 课程请假已退回待排",
+      "summary": "{{targetName}} · {{teacherName}} · {{scheduleText}}",
+      "lead": "该节 1v1 课程已完成请假处理，对应课次已退回待排池。",
+      "bullets": [
+        { "key": "student", "label": "学员档案", "value": "**{{studentName}}**" },
+        { "key": "teacher", "label": "授课老师", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "原上课时间", "value": "**{{scheduleText}}**" },
+        { "key": "count", "label": "退回节数", "value": "**{{lessonCount}} 节**" },
+        { "key": "reason", "label": "请假说明", "value": "{{reason}}" }
+      ],
+      "actionLabel": "查看课表详情",
+      "emailSubject": "1v1 课程请假通知"
+    },
+    "M3B_SAME_TEACHER_MOVE": {
+      "title": "课程已同师挪位至新时间",
+      "summary": "{{targetName}} · {{teacherName}} · 新时间 {{newScheduleText}}",
+      "lead": "该节课程已完成同师挪位调整，请核对原定时间与最新上课时间。",
+      "bullets": [
+        { "key": "target", "label": "学员/小班", "value": "**{{targetName}}**" },
+        { "key": "teacher", "label": "授课老师", "value": "**{{teacherName}}**" },
+        { "key": "oldSchedule", "label": "原定时间", "value": "{{oldScheduleText}}" },
+        { "key": "newSchedule", "label": "新上课时间", "value": "**{{newScheduleText}}**" }
+      ],
+      "actionLabel": "查看最新课表",
+      "emailSubject": "课程同师挪位通知"
+    },
+    "M3B_CHANGE_STUDENT": {
+      "title": "课程上课学员已更换",
+      "summary": "{{oldStudentName}} → {{newStudentName}} · {{scheduleText}}",
+      "lead": "该节课程的上课学员已更换，请老师和班长核对最新学员信息。",
+      "bullets": [
+        { "key": "oldStudent", "label": "原学员", "value": "{{oldStudentName}}" },
+        { "key": "newStudent", "label": "新学员", "value": "**{{newStudentName}}**" },
+        { "key": "teacher", "label": "授课老师", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "上课时间", "value": "**{{scheduleText}}**" }
+      ],
+      "actionLabel": "查看课程详情",
+      "emailSubject": "课程更换学员通知"
+    },
+    "M3B_TEACHER_LEAVE": {
+      "title": "老师请假影响当期课次提醒",
+      "summary": "{{teacherName}} · {{targetName}} · {{scheduleText}}",
+      "lead": "因授课老师请假，以下时段课次受到影响，请留意后续代课或补课安排。",
+      "bullets": [
+        { "key": "teacher", "label": "请假老师", "value": "**{{teacherName}}**" },
+        { "key": "target", "label": "受影响对象", "value": "**{{targetName}}**" },
+        { "key": "schedule", "label": "受影响时段", "value": "**{{scheduleText}}**" },
+        { "key": "count", "label": "受影响节数", "value": "**{{lessonCount}} 节**" },
+        { "key": "reason", "label": "请假说明", "value": "{{reason}}" }
+      ],
+      "actionLabel": "查看受影响课次",
+      "emailSubject": "老师请假课程影响通知"
+    },
+    "M3B_TEACHER_LEAVE_RESUME": {
+      "title": "老师请假已结束并恢复授课",
+      "summary": "{{teacherName}} · {{targetName}} · {{scheduleText}}",
+      "lead": "授课老师请假状态已结束，后续课程已恢复正常授课安排。",
+      "bullets": [
+        { "key": "teacher", "label": "授课老师", "value": "**{{teacherName}}**" },
+        { "key": "target", "label": "学员/小班", "value": "**{{targetName}}**" },
+        { "key": "schedule", "label": "恢复时段", "value": "**{{scheduleText}}**" }
+      ],
+      "actionLabel": "查看我的课表",
+      "emailSubject": "老师恢复授课通知"
+    },
+    "M3B_GROUP_PAUSE": {
+      "title": "小班课程已暂停并退回待排",
+      "summary": "{{className}} · {{teacherName}} · {{scheduleText}}",
+      "lead": "小班当期排课已暂停处理，相关课次已退回待排。",
+      "bullets": [
+        { "key": "className", "label": "小班名称", "value": "**{{className}}**" },
+        { "key": "teacher", "label": "授课老师", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "受影响时段", "value": "**{{scheduleText}}**" },
+        { "key": "count", "label": "涉及节数", "value": "**{{lessonCount}} 节**" }
+      ],
+      "actionLabel": "查看小班课表",
+      "emailSubject": "小班课程暂停待排通知"
+    },
+    "M3D_SCHEDULE_COMPLETED": {
+      "title": "新排课落位已完成",
+      "summary": "{{scheduleModeText}} · {{targetName}} · {{scheduleText}}",
+      "lead": "已完成新排课落位，请核对以下课型、时间段与总节数。",
+      "bullets": [
+        { "key": "mode", "label": "排课类型", "value": "**{{scheduleModeText}}**" },
+        { "key": "target", "label": "学员/小班", "value": "**{{targetName}}**" },
+        { "key": "teacher", "label": "授课老师", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "上课时间", "value": "**{{scheduleText}}**" },
+        { "key": "count", "label": "排课节数", "value": "**{{lessonCount}} 节**" }
+      ],
+      "actionLabel": "查看课表安排",
+      "emailSubject": "新排课落位通知"
+    },
+    "M3D_CROSS_GROUP_NOTICE": {
+      "title": "跨组临时代约知会",
+      "summary": "{{requesterMonitorName}} 代约 {{teacherName}} · {{targetName}} · {{scheduleText}}",
+      "lead": "其他班长已为您所属老师完成跨组临时代约，请知悉以下排课明细。",
+      "bullets": [
+        { "key": "requester", "label": "代约班长", "value": "**{{requesterMonitorName}}**" },
+        { "key": "teacher", "label": "授课老师", "value": "**{{teacherName}}**" },
+        { "key": "target", "label": "学员/小班", "value": "**{{targetName}}**" },
+        { "key": "schedule", "label": "上课时间", "value": "**{{scheduleText}}**" },
+        { "key": "count", "label": "代约节数", "value": "**{{lessonCount}} 节**" }
+      ],
+      "actionLabel": "查看老师课表",
+      "emailSubject": "跨组临时代约知会"
+    },
+    "M3D_GROUP_MAKEUP_PARENT": {
+      "title": "小班补课排课提醒",
+      "summary": "{{className}} · {{teacherName}} · {{scheduleText}}",
+      "lead": "您好，孩子所在的小班已安排补课，请留意以下补课时间。",
+      "bullets": [
+        { "key": "className", "label": "小班名称", "value": "**{{className}}**" },
+        { "key": "teacher", "label": "授课老师", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "补课时间", "value": "**{{scheduleText}}**" },
+        { "key": "count", "label": "补课节数", "value": "**{{lessonCount}} 节**" }
+      ],
+      "actionLabel": "查看自家课表",
+      "emailSubject": "小班补课时间提醒：{{className}}"
+    },
+    "M3D_RENEWAL_REPLACED": {
+      "title": "原续费单已由新排课替代",
+      "summary": "{{targetName}} · 原单号 {{orderNo}} · 新时段 {{newScheduleText}}",
+      "lead": "原续费单已由新排课替代并自动作废，请以最新排课时间段为准。",
+      "bullets": [
+        { "key": "orderNo", "label": "原续费单号", "value": "**{{orderNo}}**" },
+        { "key": "target", "label": "学员/小班", "value": "**{{targetName}}**" },
+        { "key": "teacher", "label": "授课老师", "value": "**{{teacherName}}**" },
+        { "key": "oldSchedule", "label": "原续费时段", "value": "{{oldScheduleText}}" },
+        { "key": "newSchedule", "label": "新排课时段", "value": "**{{newScheduleText}}**" },
+        { "key": "count", "label": "新排课节数", "value": "**{{lessonCount}} 节**" }
+      ],
+      "actionLabel": "查看最新排课",
+      "emailSubject": "续费单已被新排课替代通知"
+    },
+    "M3D_SCHEDULE_CONFLICT_MONITOR": {
+      "title": "小班排课存在时间冲突提醒",
+      "summary": "{{className}} · {{studentName}} · {{scheduleText}}",
+      "lead": "小班排期与现有 1v1 排课或续费预占档期存在时间重叠，请及时协调处理。",
+      "bullets": [
+        { "key": "className", "label": "小班名称", "value": "**{{className}}**" },
+        { "key": "student", "label": "撞课学员", "value": "**{{studentName}}**" },
+        { "key": "schedule", "label": "重叠时段", "value": "**{{scheduleText}}**" },
+        { "key": "conflictType", "label": "冲突类型", "value": "**{{conflictTypeText}}**" }
+      ],
+      "actionLabel": "前往协调冲突",
+      "emailSubject": "小班排课时间冲突提醒：{{className}}"
+    },
+    "M3D_SCHEDULE_CONFLICT_PARENT": {
+      "title": "孩子排课时间冲突提醒",
+      "summary": "{{className}} · {{studentName}} · {{scheduleText}}",
+      "lead": "您好，孩子所在小班的排期与现有 1v1 或续费预占时间存在重叠，请联系班长协调。",
+      "bullets": [
+        { "key": "className", "label": "小班名称", "value": "**{{className}}**" },
+        { "key": "student", "label": "自家孩子", "value": "**{{studentName}}**" },
+        { "key": "schedule", "label": "重叠时段", "value": "**{{scheduleText}}**" },
+        { "key": "conflictType", "label": "冲突类型", "value": "**{{conflictTypeText}}**" }
+      ],
+      "actionLabel": "查看自家课表",
+      "emailSubject": "课程时间冲突提醒"
+    },
+    "M3D_TIMESLOT_UNSCHEDULED": {
+      "title": "原定课次已撤排退回待排池",
+      "summary": "{{targetName}} · {{scheduleText}}",
+      "lead": "原定课次已撤排并退回待排池，请留意您的课表变化。",
+      "bullets": [
+        { "key": "target", "label": "学员/小班", "value": "**{{targetName}}**" },
+        { "key": "schedule", "label": "原定时间", "value": "**{{scheduleText}}**" },
+        { "key": "subCancelled", "label": "关联代课取消", "value": "{{subCancelledText}}" }
+      ],
+      "actionLabel": "查看我的课表",
+      "emailSubject": "课次撤排通知"
+    },
+    "M5A_WEEKLY_TRANSFER_REMIND": {
+      "title": "本周周转账单待上交打款凭证",
+      "summary": "{{weekRangeText}} · {{orderNo}} · {{priceText}}",
+      "lead": "本周周转账单已生成，请核对汇总积分并及时上传打款凭证。",
+      "bullets": [
+        { "key": "weekRange", "label": "结算周次", "value": "**{{weekRangeText}}**" },
+        { "key": "orderNo", "label": "转账单号", "value": "**{{orderNo}}**" },
+        { "key": "price", "label": "积分明细", "value": "**{{priceText}}**" },
+        { "key": "deadlineHint", "label": "处理提示", "value": "{{deadlineHint}}" }
+      ],
+      "actionLabel": "前往上传打款凭证",
+      "emailSubject": "周转账单待上交打款凭证：{{orderNo}}"
+    },
+    "M5A_WEEKLY_TRANSFER_PREPOOLED": {
+      "title": "本周周转账单已全额预入池，待核对确认",
+      "summary": "{{weekRangeText}} · {{orderNo}} · {{priceText}}",
+      "lead": "本周周转账单已全额预入池，待上交积分为 0，请登录核对并确认。",
+      "bullets": [
+        { "key": "weekRange", "label": "结算周次", "value": "**{{weekRangeText}}**" },
+        { "key": "orderNo", "label": "转账单号", "value": "**{{orderNo}}**" },
+        { "key": "price", "label": "积分明细", "value": "**{{priceText}}**" },
+        { "key": "deadlineHint", "label": "处理提示", "value": "{{deadlineHint}}" }
+      ],
+      "actionLabel": "前往核对确认",
+      "emailSubject": "周转账单全额预入池待确认：{{orderNo}}"
+    },
+    "M5A_TRANSFER_PROXY_SUBMITTED": {
+      "title": "管理员已代交打款凭证，待永久主管理员复核",
+      "summary": "{{orderNo}} · {{weekRangeText}} · 持有人 {{holderDisplayName}}",
+      "lead": "管理员已代提交该周转账单的打款凭证，请永久主管理员及时复核确认。",
+      "bullets": [
+        { "key": "orderNo", "label": "转账单号", "value": "**{{orderNo}}**" },
+        { "key": "weekRange", "label": "结算周次", "value": "**{{weekRangeText}}**" },
+        { "key": "holder", "label": "资金持有人", "value": "**{{holderDisplayName}}**" },
+        { "key": "proxyAdmin", "label": "代交管理员", "value": "**{{proxyAdminName}}**" },
+        { "key": "price", "label": "核销积分", "value": "**{{priceText}}**" }
+      ],
+      "actionLabel": "前往复核确认",
+      "emailSubject": "代交打款凭证待复核：{{orderNo}}"
+    },
+    "M5A_TRANSFER_REJECTED": {
+      "title": "打款凭证未通过核验，请修改后重交",
+      "summary": "{{orderNo}} · {{weekRangeText}} · {{rejectReason}}",
+      "lead": "您提交的周转账单打款凭证未通过核验，请根据驳回原因修改后重新提交。",
+      "bullets": [
+        { "key": "orderNo", "label": "转账单号", "value": "**{{orderNo}}**" },
+        { "key": "weekRange", "label": "结算周次", "value": "**{{weekRangeText}}**" },
+        { "key": "price", "label": "待上交积分", "value": "**{{priceText}}**" },
+        { "key": "reason", "label": "驳回原因", "value": "**{{rejectReason}}**" }
+      ],
+      "actionLabel": "重新提交凭证",
+      "emailSubject": "打款凭证被驳回重交提醒：{{orderNo}}"
+    },
+    "M5B_SALARY_DRAFT_READY": {
+      "title": "本周课酬单草稿已生成，请核对结课节数",
+      "summary": "{{weekRangeText}} · {{reportNo}} · 实结 {{payoutSettlementTotalCount}} 节",
+      "lead": "本周课酬单草稿已生成，请及时核对您的实结授课节数。",
+      "bullets": [
+        { "key": "weekRange", "label": "结算周次", "value": "**{{weekRangeText}}**" },
+        { "key": "reportNo", "label": "课酬单号", "value": "**{{reportNo}}**" },
+        { "key": "actualCount", "label": "出勤结课节数", "value": "**{{actualAttendanceTotalCount}} 节**" },
+        { "key": "payoutCount", "label": "实结总节数", "value": "**{{payoutSettlementTotalCount}} 节**" },
+        { "key": "adjustments", "label": "调整说明", "value": "{{adjustmentsSummary}}" }
+      ],
+      "actionLabel": "查看课酬单草稿",
+      "emailSubject": "本周课酬单草稿待核对：{{reportNo}}"
+    },
+    "M5B_SALARY_DRAFT_ZERO_ANOMALY": {
+      "title": "本周课酬单草稿实结为 0 节（异常保留）",
+      "summary": "{{weekRangeText}} · {{reportNo}} · 实结 0 节待核",
+      "lead": "本周课酬单草稿实结节数为 0 节，已进入异常保留状态，请核对出勤记录或联系管理员。",
+      "bullets": [
+        { "key": "weekRange", "label": "结算周次", "value": "**{{weekRangeText}}**" },
+        { "key": "reportNo", "label": "课酬单号", "value": "**{{reportNo}}**" },
+        { "key": "actualCount", "label": "出勤结课节数", "value": "**{{actualAttendanceTotalCount}} 节**" },
+        { "key": "payoutCount", "label": "实结总节数", "value": "**{{payoutSettlementTotalCount}} 节**" }
+      ],
+      "actionLabel": "核对课酬单详情",
+      "emailSubject": "本周课酬单零课次异常保留：{{reportNo}}"
+    },
+    "M5B_SALARY_PAID": {
+      "title": "本周课酬已确认发放",
+      "summary": "{{weekRangeText}} · {{reportNo}} · 实结 {{payoutSettlementTotalCount}} 节",
+      "lead": "本周课酬已确认发放，请查收您的结课节数明细。",
+      "bullets": [
+        { "key": "weekRange", "label": "结算周次", "value": "**{{weekRangeText}}**" },
+        { "key": "reportNo", "label": "课酬单号", "value": "**{{reportNo}}**" },
+        { "key": "payoutCount", "label": "实结总节数", "value": "**{{payoutSettlementTotalCount}} 节**" },
+        { "key": "adjustments", "label": "调整说明", "value": "{{adjustmentsSummary}}" }
+      ],
+      "actionLabel": "查看发薪明细",
+      "emailSubject": "本周课酬发放确认：{{reportNo}}"
+    },
+    "M5B_SALARY_PAYOUT_WARNING": {
+      "title": "本周课酬已确认发放（附带核对提醒）",
+      "summary": "{{weekRangeText}} · {{reportNo}} · 实结 {{payoutSettlementTotalCount}} 节",
+      "lead": "本周课酬已确认发放，同时附带一条核对提醒，请留意下方说明。",
+      "bullets": [
+        { "key": "weekRange", "label": "结算周次", "value": "**{{weekRangeText}}**" },
+        { "key": "reportNo", "label": "课酬单号", "value": "**{{reportNo}}**" },
+        { "key": "payoutCount", "label": "实结总节数", "value": "**{{payoutSettlementTotalCount}} 节**" },
+        { "key": "adjustments", "label": "调整说明", "value": "{{adjustmentsSummary}}" },
+        { "key": "warning", "label": "发薪提醒", "value": "**{{warningMessage}}**" }
+      ],
+      "actionLabel": "查看发薪明细",
+      "emailSubject": "本周课酬发放与核对提醒：{{reportNo}}"
+    }
+  }
+}

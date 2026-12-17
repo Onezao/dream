@@ -22,6 +22,10 @@ import type {
   NotificationDispatchItem,
   PreparedDispatchHandle,
 } from '../notification/notification.types.js';
+import {
+  renderNotificationTemplate,
+  type PriceDisplayInput,
+} from '../notification/templates/index.js';
 import { KeysetSyncHelper } from '../shared/KeysetSyncHelper.js';
 import { KeysetSyncPage, KeysetSyncQuery, KeysetSyncQuerySchema } from '../shared/keyset.types.js';
 import {
@@ -470,27 +474,44 @@ export class CreditDeductionService {
       deduction,
       financeRemark,
     } = params;
-    const isAdminCopy = businessView === 'ADMIN';
-    const title = isAdminCopy
-      ? 'Admin Fallback Credit Deduction Recorded'
-      : 'Admin Fallback Credit Deduction';
-    const summary = isAdminCopy
-      ? `Admin fallback deduction ${deduction.id} was recorded for student ${studentNickname}`
-      : `An administrator deducted credits you hold for student ${studentNickname}`;
-    const body = isAdminCopy
-      ? `Admin fallback deduction ${deduction.id} for student ${studentNickname} covered holder(s): ${holderDisplayName}. Lessons: ${deduction.totalLessons}, points: ${deduction.totalPoints}. Remark: ${financeRemark}`
-      : `An administrator performed an admin fallback deduction against credits held by ${holderDisplayName} for student ${studentNickname}. Deduction ${deduction.id}: ${deduction.totalLessons} lesson(s), ${deduction.totalPoints} point(s). Remark: ${financeRemark}`;
+    const tierPoints =
+      deduction.totalLessons > 0 && deduction.totalPoints % deduction.totalLessons === 0
+        ? deduction.totalPoints / deduction.totalLessons
+        : null;
+    const price: PriceDisplayInput = {
+      tierPoints,
+      totalLessons: deduction.totalLessons,
+      totalPoints: deduction.totalPoints,
+    };
+    const rendered = renderNotificationTemplate({
+      templateKey:
+        businessView === 'ADMIN'
+          ? 'M2A_ADMIN_FALLBACK_DEDUCTION_ADMIN'
+          : 'M2A_ADMIN_FALLBACK_DEDUCTION_MONITOR',
+      businessView,
+      isGroupClass: false,
+      payload: {
+        orderNo: deduction.id,
+        student: { canonicalEnglishName: studentNickname },
+        holderDisplayName,
+        deductedLessonCount: deduction.totalLessons,
+        price,
+        financeRemark,
+      },
+    });
     return {
       recipientAccountId,
       businessView,
       controlledTag: 'REFUND_NOTICE',
       cardSurface: 'WARNING_YELLOW',
-      titleZh: title,
-      titleEn: title,
-      summaryZh: summary,
-      summaryEn: summary,
-      bodyZh: body,
-      bodyEn: body,
+      titleZh: rendered.titleZh,
+      titleEn: rendered.titleEn,
+      summaryZh: rendered.summaryZh,
+      summaryEn: rendered.summaryEn,
+      bodyZh: rendered.bodyZh,
+      bodyEn: rendered.bodyEn,
+      actionLabelZh: rendered.actionLabelZh,
+      actionLabelEn: rendered.actionLabelEn,
       targetEntityType: 'CREDIT_DEDUCTION',
       targetEntityId: deduction.id,
       dedupKey: `DEDUCTION_ADMIN_FALLBACK:${deduction.id}:${recipientAccountId}`,

@@ -1,7 +1,7 @@
 <!-- (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. -->
 <template>
   <WorkspaceTopBar
-    v-if="!route.meta.public"
+    v-if="showHeader"
     :role="activeWorkspace"
     :title="resolvedTitle"
     :subtitle="resolvedSubtitle"
@@ -17,7 +17,7 @@
     @help-click="handleHelpClick"
   />
   <PageHelpSheet
-    v-if="!route.meta.public"
+    v-if="showHeader"
     v-model:visible="helpSheetVisible"
     :loading="helpLoading"
     :help-result="activeHelpResult"
@@ -48,6 +48,10 @@ const helpSheetVisible = ref(false);
 const helpLoading = ref(false);
 const activeHelpResult = ref<ResolvedHelpResult | null>(null);
 const helpReadTick = ref(0);
+
+const showHeader = computed(
+  () => !route.meta.public || Boolean(route.meta.titleKey)
+);
 
 const activeWorkspace = computed<WorkspaceRole>(() => {
   const candidate = authStore.dreamContext

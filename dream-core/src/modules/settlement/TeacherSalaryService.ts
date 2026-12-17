@@ -34,6 +34,7 @@ import type {
   NotificationDispatchItem,
   PreparedDispatchHandle,
 } from '../notification/notification.types.js';
+import { renderNotificationTemplate } from '../notification/templates/index.js';
 import type { TimeslotRecord } from '../orders/orders.types.js';
 import {
   type AddSalaryAdjustmentInput,
@@ -426,21 +427,32 @@ export class TeacherSalaryService {
           if (teacherProfile?.accountId) {
             const zeroLessonFallback =
               actualAttendanceTotalCount === 0 && report.hasIrregularWarning;
+            const rendered = renderNotificationTemplate({
+              templateKey: zeroLessonFallback
+                ? 'M5B_SALARY_DRAFT_ZERO_ANOMALY'
+                : 'M5B_SALARY_DRAFT_READY',
+              businessView: 'TEACHER',
+              isGroupClass: false,
+              payload: {
+                reportNo: report.reportNo,
+                isoWeekCode,
+                actualAttendanceTotalCount,
+                payoutSettlementTotalCount: report.payoutSettlementTotalCount,
+              },
+            });
             notificationItems.push({
               recipientAccountId: teacherProfile.accountId,
               businessView: 'TEACHER',
               controlledTag: 'SALARY_RECONCILE',
               cardSurface: 'NEUTRAL',
-              titleZh: 'Weekly Pay Statement Ready',
-              titleEn: 'Weekly Pay Statement Ready',
-              summaryZh: `${isoWeekCode} weekly pay statement is ready: ${actualAttendanceTotalCount} lessons`,
-              summaryEn: `${isoWeekCode} weekly pay statement is ready: ${actualAttendanceTotalCount} lessons`,
-              bodyZh: zeroLessonFallback
-                ? `${isoWeekCode} weekly pay statement is ready with 0 lessons. A draft was kept because of an irregular anomaly this week.`
-                : `${isoWeekCode} weekly pay statement is ready with ${actualAttendanceTotalCount} lessons. Please review.`,
-              bodyEn: zeroLessonFallback
-                ? `${isoWeekCode} weekly pay statement is ready with 0 lessons. A draft was kept because of an irregular anomaly this week.`
-                : `${isoWeekCode} weekly pay statement is ready with ${actualAttendanceTotalCount} lessons. Please review.`,
+              titleZh: rendered.titleZh,
+              titleEn: rendered.titleEn,
+              summaryZh: rendered.summaryZh,
+              summaryEn: rendered.summaryEn,
+              bodyZh: rendered.bodyZh,
+              bodyEn: rendered.bodyEn,
+              actionLabelZh: rendered.actionLabelZh,
+              actionLabelEn: rendered.actionLabelEn,
               actionTargetRoute: `/finance/salary-reports/${report.id}`,
               targetEntityType: 'TEACHER_SALARY_REPORT',
               targetEntityId: report.id,
@@ -820,32 +832,26 @@ export class TeacherSalaryService {
    * Builds the paid-reminder body from pure lesson counts only. Adjustment reasons are
    * stored data and are concatenated verbatim; no rate, points, or trial figures leak in.
    */
-  private buildPaidNotificationBody(
+  private buildAdjustmentsSummary(
     report: TeacherSalaryReportRecord,
     adjustments: SalaryAdjustmentRecord[]
-  ): string {
-    const parts = [
-      `Actual attendance: ${report.actualAttendanceTotalCount} lessons`,
-      `Settlement: ${report.payoutSettlementTotalCount} lessons`,
-      report.isoWeekCode,
-    ];
+  ): string | undefined {
+    const parts: string[] = [];
 
     if (report.adjustmentNetCount !== 0) {
-      parts.push(`Adjustment: ${report.adjustmentNetCount} lessons`);
       const reasons = adjustments
         .map((adjustment) => adjustment.reason.trim())
         .filter((reason) => reason.length > 0);
-      if (reasons.length > 0) {
-        parts.push(`Adjustment reasons: ${reasons.join('; ')}`);
-      }
+      const countText = `${report.adjustmentNetCount > 0 ? '+' : ''}${report.adjustmentNetCount} lessons`;
+      parts.push(reasons.length > 0 ? `${countText} (${reasons.join('; ')})` : countText);
     }
 
     const payoutNote = report.payoutNote?.trim();
     if (payoutNote) {
-      parts.push(`Payout note: ${payoutNote}`);
+      parts.push(payoutNote);
     }
 
-    return `${parts.join('. ')}.`;
+    return parts.length > 0 ? parts.join(' · ') : undefined;
   }
 
   async markPaid(
@@ -911,21 +917,35 @@ export class TeacherSalaryService {
 
       if (this.m4NotificationPort?.isReady()) {
         const adjustments = await this.salaryAdjustmentMapper.listByReportId(report.id, client);
-        const bodyCopy = this.buildPaidNotificationBody(next, adjustments);
+        const adjustmentsSummary = this.buildAdjustmentsSummary(next, adjustments);
         const teacherProfile = await this.teacherProfileMapper.findById(report.teacherId, client);
         if (teacherProfile?.accountId) {
+          const paidRendered = renderNotificationTemplate({
+            templateKey: 'M5B_SALARY_PAID',
+            businessView: 'TEACHER',
+            isGroupClass: false,
+            payload: {
+              reportNo: report.reportNo,
+              isoWeekCode: report.isoWeekCode,
+              actualAttendanceTotalCount: next.actualAttendanceTotalCount,
+              payoutSettlementTotalCount: next.payoutSettlementTotalCount,
+              adjustmentsSummary,
+            },
+          });
           const items: NotificationDispatchItem[] = [
             {
               recipientAccountId: teacherProfile.accountId,
               businessView: 'TEACHER',
               controlledTag: 'SALARY_RECONCILE',
               cardSurface: 'NEUTRAL',
-              titleZh: 'Weekly Salary Paid',
-              titleEn: 'Weekly Salary Paid',
-              summaryZh: `Salary report ${report.reportNo} has been marked as paid`,
-              summaryEn: `Salary report ${report.reportNo} has been marked as paid`,
-              bodyZh: bodyCopy,
-              bodyEn: bodyCopy,
+              titleZh: paidRendered.titleZh,
+              titleEn: paidRendered.titleEn,
+              summaryZh: paidRendered.summaryZh,
+              summaryEn: paidRendered.summaryEn,
+              bodyZh: paidRendered.bodyZh,
+              bodyEn: paidRendered.bodyEn,
+              actionLabelZh: paidRendered.actionLabelZh,
+              actionLabelEn: paidRendered.actionLabelEn,
               actionTargetRoute: `/finance/salary-reports/${report.id}`,
               targetEntityType: 'TEACHER_SALARY_REPORT',
               targetEntityId: report.id,
@@ -933,8 +953,8 @@ export class TeacherSalaryService {
               sendEmail,
               ...(sendEmail
                 ? {
-                    emailSubjectEn: `Weekly Salary Paid (${report.isoWeekCode})`,
-                    emailSubjectZh: `Weekly Salary Paid (${report.isoWeekCode})`,
+                    emailSubjectEn: paidRendered.emailSubjectEn,
+                    emailSubjectZh: paidRendered.emailSubjectZh,
                   }
                 : {}),
             },
@@ -942,20 +962,32 @@ export class TeacherSalaryService {
 
           const warningMessage = data.warningMessage?.trim();
           if (data.sendWarningNotification === true && warningMessage) {
-            // `warning_message` allows 300 chars, while notification summaries are capped
-            // at 200 by the M4 schema; the full text still lands in the body columns.
-            const warningSummary = warningMessage.slice(0, 200);
+            const warningRendered = renderNotificationTemplate({
+              templateKey: 'M5B_SALARY_PAYOUT_WARNING',
+              businessView: 'TEACHER',
+              isGroupClass: false,
+              payload: {
+                reportNo: report.reportNo,
+                isoWeekCode: report.isoWeekCode,
+                actualAttendanceTotalCount: next.actualAttendanceTotalCount,
+                payoutSettlementTotalCount: next.payoutSettlementTotalCount,
+                adjustmentsSummary,
+                warningMessage,
+              },
+            });
             items.push({
               recipientAccountId: teacherProfile.accountId,
               businessView: 'TEACHER',
               controlledTag: 'SALARY_RECONCILE',
               cardSurface: 'WARNING_YELLOW',
-              titleZh: 'Payout Note',
-              titleEn: 'Payout Note',
-              summaryZh: warningSummary,
-              summaryEn: warningSummary,
-              bodyZh: warningMessage,
-              bodyEn: warningMessage,
+              titleZh: warningRendered.titleZh,
+              titleEn: warningRendered.titleEn,
+              summaryZh: warningRendered.summaryZh,
+              summaryEn: warningRendered.summaryEn,
+              bodyZh: warningRendered.bodyZh,
+              bodyEn: warningRendered.bodyEn,
+              actionLabelZh: warningRendered.actionLabelZh,
+              actionLabelEn: warningRendered.actionLabelEn,
               actionTargetRoute: `/finance/salary-reports/${report.id}`,
               targetEntityType: 'TEACHER_SALARY_REPORT',
               targetEntityId: report.id,

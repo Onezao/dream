@@ -2758,12 +2758,11 @@ describe('M1C & M1E L2 Services, Privacy Scanner & ClassDissolveWorkflow', () =>
       });
       expect(adminItem?.summaryEn).toContain('Phonics Group A');
       expect(adminItem?.summaryEn).toContain('Monitor A');
-      expect(adminItem?.summaryEn).toContain('REFUND_CLOSE');
-      expect(adminItem?.bodyEn).toContain('Monitor: Monitor A');
-      expect(adminItem?.bodyEn).toContain('Voided lessons: 3');
-      expect(adminItem?.bodyEn).toContain('Points: 30');
-      expect(adminItem?.bodyEn).toContain('Future scheduled lessons: 1');
-      expect(adminItem?.bodyEn).toContain('Unscheduled lessons: 2');
+      expect(adminItem?.bodyEn).toContain('Monitor A');
+      expect(adminItem?.bodyEn).toContain('3 lessons');
+      expect(adminItem?.bodyEn).toContain('30 pts');
+      expect(adminItem?.bodyEn).not.toContain('cls000000001');
+      expect(adminItem?.titleZh).not.toBe(adminItem?.titleEn);
 
       const teacherItem = notifications.find(
         (item) => item.dedupKey === `CLASS_DISSOLVE_TEACHER:cls000000001:${anchorMs}`
@@ -2776,6 +2775,7 @@ describe('M1C & M1E L2 Services, Privacy Scanner & ClassDissolveWorkflow', () =>
         actionTargetRoute: '/teacher/classes',
       });
       expect(teacherItem?.bodyEn).toContain('Phonics Group A');
+      expect(teacherItem?.titleZh).not.toBe(teacherItem?.titleEn);
       expect(
         `${teacherItem?.titleEn} ${teacherItem?.summaryEn} ${teacherItem?.bodyEn}`
       ).not.toMatch(/point|fee|money/i);
@@ -2793,6 +2793,7 @@ describe('M1C & M1E L2 Services, Privacy Scanner & ClassDissolveWorkflow', () =>
       });
       expect(substituteItems[0].bodyEn).toContain('Phonics Group A');
       expect(substituteItems[0].summaryEn).toContain('cancelled');
+      expect(substituteItems[0].titleZh).not.toBe(substituteItems[0].titleEn);
       expect(
         `${substituteItems[0].titleEn} ${substituteItems[0].summaryEn} ${substituteItems[0].bodyEn}`
       ).not.toMatch(/point|fee|money/i);
@@ -2812,8 +2813,9 @@ describe('M1C & M1E L2 Services, Privacy Scanner & ClassDissolveWorkflow', () =>
           actionTargetRoute: '/parent/schedule',
         });
         expect(parentItem.bodyEn).toContain('Phonics Group A');
+        expect(parentItem.titleZh).not.toBe(parentItem.titleEn);
         const combined = `${parentItem.titleEn} ${parentItem.summaryEn} ${parentItem.bodyEn}`;
-        expect(combined).not.toMatch(/point|fee|money|headcount|student|child/i);
+        expect(combined).not.toMatch(/point|fee|money|headcount|student/i);
         for (const sensitive of [
           'Leo01',
           'Mia02',

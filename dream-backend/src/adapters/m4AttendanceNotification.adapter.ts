@@ -5,9 +5,11 @@ import { executeTx as defaultExecuteTx, type DatabaseService } from '@topeetop/s
 import {
   ClassMapper,
   ClassStudentMapper,
+  EntityDisplayCacheService,
   LearningProgressMapper,
   MonitorProfileMapper,
   NotificationCenterService,
+  renderNotificationTemplate,
   StudentProfileMapper,
   TeacherProfileMapper,
   TimeslotMapper,
@@ -17,7 +19,10 @@ import {
   type ControlledNotificationTag,
   type M4AttendanceNotificationPort,
   type NotificationDispatchItem,
+  type NotificationTemplateKey,
   type PreparedDispatchHandle,
+  type ScheduleDisplayInput,
+  type StudentDisplayInput,
   type TeacherProfileRecord,
   type TimeslotRecord,
 } from '@topeetop/dream-core';
@@ -52,6 +57,7 @@ export interface M4AttendanceNotificationAdapterDeps {
   classStudentMapper?: ClassStudentMapper;
   classMapper?: ClassMapper;
   learningProgressMapper?: LearningProgressMapper;
+  entityDisplayCacheService?: EntityDisplayCacheService;
   now?: () => Date;
   logger?: Pick<Console, 'error'>;
 }
@@ -69,29 +75,102 @@ interface NotificationRecipientItem {
   bodyZhOverride?: string;
   bodyEnOverride?: string;
   includeNoteExcerpt?: boolean;
+  isCrossGroupRescueNotice?: boolean;
+}
+
+interface AttendanceDisplayContext {
+  teacherNames: Map<string, string>;
+  classNames: Map<string, string>;
+  studentDisplays: Map<string, StudentDisplayInput>;
+  studentParentDisplays: Map<string, StudentDisplayInput>;
+}
+
+const ATTENDANCE_TEMPLATE_KEY_MAP: Record<string, NotificationTemplateKey> = {
+  ATTENDANCE_EXCEPTION: 'M3B_ATTENDANCE_EXCEPTION',
+  ANOMALY_REFUND_UNATTENDED: 'M3B_ANOMALY_REFUND_UNATTENDED',
+  ONE_STEP_SUBSTITUTION: 'M3B_ONE_STEP_SUBSTITUTION',
+  ONE_STEP_LEAVE_ONLY: 'M3B_ONE_STEP_LEAVE_ONLY',
+  ASSIGN_SUBSTITUTION: 'M3B_ASSIGN_SUBSTITUTION',
+  REVOKE_SUBSTITUTION: 'M3B_REVOKE_SUBSTITUTION',
+  TIMEOUT_RELEASE_PENDING_SUBSTITUTION: 'M3B_TIMEOUT_RELEASE',
+  PARENT_PENDING_RELEASE: 'M3B_PARENT_PENDING_RELEASE',
+  ONE_ON_ONE_LEAVE: 'M3B_ONE_ON_ONE_LEAVE',
+  SAME_TEACHER_MOVE: 'M3B_SAME_TEACHER_MOVE',
+  CHANGE_STUDENT: 'M3B_CHANGE_STUDENT',
+  TEACHER_LEAVE: 'M3B_TEACHER_LEAVE',
+  TEACHER_LEAVE_RESUME: 'M3B_TEACHER_LEAVE_RESUME',
+  GROUP_PAUSE: 'M3B_GROUP_PAUSE',
+};
+
+function resolveAttendanceTemplateKey(eventType: string): NotificationTemplateKey {
+  return ATTENDANCE_TEMPLATE_KEY_MAP[eventType] ?? 'M3B_ATTENDANCE_EXCEPTION';
+}
+
+function parseSlotValue(raw: unknown): ScheduleDisplayInput | undefined {
+  if (!raw) {
+    return undefined;
+  }
+  if (typeof raw === 'string') {
+    const match = /(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})(?:-(\d{2}:\d{2}))?/.exec(raw);
+    if (match) {
+      return {
+        mode: 'SINGLE_OR_FEW',
+        slots: [{ lessonDate: match[1], startAt: match[2], endAt: match[3] }],
+      };
+    }
+    return undefined;
+  }
+  if (typeof raw === 'object') {
+    const obj = raw as Record<string, unknown>;
+    const lessonDate = typeof obj.lessonDate === 'string' ? obj.lessonDate.trim() : '';
+    const startAt =
+      typeof obj.startAt === 'string'
+        ? obj.startAt.trim()
+        : typeof obj.slotStartAt === 'string'
+          ? obj.slotStartAt.trim()
+          : '';
+    const endAt =
+      typeof obj.endAt === 'string'
+        ? obj.endAt.trim()
+        : typeof obj.slotEndAt === 'string'
+          ? obj.slotEndAt.trim()
+          : undefined;
+    if (lessonDate && startAt) {
+      return {
+        mode: 'SINGLE_OR_FEW',
+        slots: [{ lessonDate, startAt, endAt }],
+      };
+    }
+  }
+  return undefined;
+}
+
+function buildScheduleFromTimeslots(
+  timeslots: TimeslotRecord[],
+  payloadLessonDate: string | null,
+  payloadSlotStarts: string[]
+): ScheduleDisplayInput | undefined {
+  const slots = timeslots
+    .filter((ts) => Boolean(ts.lessonDate && ts.slotStartAt))
+    .map((ts) => ({
+      lessonDate: ts.lessonDate!,
+      startAt: ts.slotStartAt!,
+      endAt: ts.slotEndAt ?? undefined,
+    }));
+  if (slots.length > 0) {
+    return { mode: 'SINGLE_OR_FEW', slots, totalLessons: timeslots.length };
+  }
+  if (payloadLessonDate && payloadSlotStarts.length > 0) {
+    return {
+      mode: 'SINGLE_OR_FEW',
+      slots: payloadSlotStarts.map((startAt) => ({ lessonDate: payloadLessonDate, startAt })),
+      totalLessons: timeslots.length,
+    };
+  }
+  return undefined;
 }
 
 const ATTENDANCE_ALERT_EVENT_MARKERS = ['SUBSTITUTION', 'LEAVE', 'RELEASE', 'ATTENDANCE', 'PAUSE'] as const;
-
-const EVENT_LABELS: Record<string, { zh: string; en: string }> = {
-  ATTENDANCE_EXCEPTION: { zh: '考勤异常', en: 'Attendance exception' },
-  ANOMALY_REFUND_UNATTENDED: { zh: '异常退费（未上课）', en: 'Anomaly refund (unattended)' },
-  ONE_STEP_SUBSTITUTION: { zh: '一步代课', en: 'One-step substitution' },
-  ONE_STEP_LEAVE_ONLY: { zh: '一步请假（待代课）', en: 'One-step leave (pending substitution)' },
-  ASSIGN_SUBSTITUTION: { zh: '指派代课', en: 'Substitution assigned' },
-  REVOKE_SUBSTITUTION: { zh: '撤销代课', en: 'Substitution revoked' },
-  TIMEOUT_RELEASE_PENDING_SUBSTITUTION: {
-    zh: '超时释放待代课',
-    en: 'Timed-out substitution released',
-  },
-  PARENT_PENDING_RELEASE: { zh: '家长释放待代课课次', en: 'Parent released pending lesson' },
-  ONE_ON_ONE_LEAVE: { zh: '1v1 请假', en: 'One-on-one leave' },
-  SAME_TEACHER_MOVE: { zh: '同老师调课', en: 'Same-teacher reschedule' },
-  CHANGE_STUDENT: { zh: '更换学员', en: 'Student changed' },
-  TEACHER_LEAVE: { zh: '老师请假', en: 'Teacher leave' },
-  TEACHER_LEAVE_RESUME: { zh: '老师请假恢复', en: 'Teacher leave resumed' },
-  GROUP_PAUSE: { zh: '小班暂停待排', en: 'Group lesson paused' },
-};
 
 function uniqueIds(values: Array<string | null | undefined>): string[] {
   return Array.from(new Set(values.filter((value): value is string => Boolean(value))));
@@ -143,15 +222,6 @@ function readStringPayload(
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
 }
 
-function resolveEventLabel(eventType: string): { zh: string; en: string } {
-  return (
-    EVENT_LABELS[eventType] ?? {
-      zh: `课次事件（${eventType}）`,
-      en: `Lesson event (${eventType})`,
-    }
-  );
-}
-
 function compareTimeslots(left: TimeslotRecord, right: TimeslotRecord): number {
   const leftKey = `${left.lessonDate ?? ''}T${left.slotStartAt ?? ''}:${left.id}`;
   const rightKey = `${right.lessonDate ?? ''}T${right.slotStartAt ?? ''}:${right.id}`;
@@ -173,6 +243,7 @@ export class M4AttendanceNotificationAdapter implements M4AttendanceNotification
   private readonly classStudentMapper: ClassStudentMapper;
   private readonly classMapper: ClassMapper;
   private readonly learningProgressMapper: LearningProgressMapper;
+  private readonly entityDisplayCacheService?: EntityDisplayCacheService;
   private readonly now: () => Date;
   private readonly logger: Pick<Console, 'error'>;
 
@@ -187,6 +258,7 @@ export class M4AttendanceNotificationAdapter implements M4AttendanceNotification
     this.classMapper = deps.classMapper ?? new ClassMapper(deps.db);
     this.learningProgressMapper =
       deps.learningProgressMapper ?? new LearningProgressMapper(deps.db);
+    this.entityDisplayCacheService = deps.entityDisplayCacheService;
     this.now = deps.now ?? (() => new Date());
     this.logger = deps.logger ?? console;
   }
@@ -221,7 +293,7 @@ export class M4AttendanceNotificationAdapter implements M4AttendanceNotification
       const sortedTimeslots = [...timeslots].sort(compareTimeslots);
       const timeWindowSurface = this.resolveEventTimeWindowSurface(event, sortedTimeslots);
       const noteExcerpt = await this.resolveNoteExcerpt(event, sortedTimeslots);
-      const recipients = await this.resolveRecipients(
+      const { recipients, displayContext } = await this.resolveRecipientsAndDisplay(
         event,
         sortedTimeslots,
         timeWindowSurface
@@ -230,7 +302,13 @@ export class M4AttendanceNotificationAdapter implements M4AttendanceNotification
         return;
       }
 
-      const items = this.buildDispatchItems(event, sortedTimeslots, recipients, noteExcerpt);
+      const items = this.buildDispatchItems(
+        event,
+        sortedTimeslots,
+        recipients,
+        noteExcerpt,
+        displayContext
+      );
       const handle: PreparedDispatchHandle = await this.runTx((client) =>
         this.notificationCenterService.enqueueInTx(client, items)
       );
@@ -324,11 +402,14 @@ export class M4AttendanceNotificationAdapter implements M4AttendanceNotification
       .join(' | ');
   }
 
-  private async resolveRecipients(
+  private async resolveRecipientsAndDisplay(
     event: AttendanceNotificationEvent,
     timeslots: TimeslotRecord[],
     timeWindowSurface: CardSurface
-  ): Promise<NotificationRecipientItem[]> {
+  ): Promise<{
+    recipients: NotificationRecipientItem[];
+    displayContext: AttendanceDisplayContext;
+  }> {
     const actorAccountId = event.actorAccountId;
     const isSubstitutionAssign =
       event.eventType === 'ONE_STEP_SUBSTITUTION' ||
@@ -382,12 +463,15 @@ export class M4AttendanceNotificationAdapter implements M4AttendanceNotification
         .map((timeslot) => timeslot.classId),
       payloadClassId,
     ]);
-    const classes = new Map<string, { monitorProfileId: string | null }>();
+    const classes = new Map<string, { monitorProfileId: string | null; name?: string }>();
     await Promise.all(
       classIds.map(async (classId) => {
         const groupClass = await this.classMapper.findById(classId);
         if (groupClass) {
-          classes.set(classId, { monitorProfileId: groupClass.monitorProfileId });
+          classes.set(classId, {
+            monitorProfileId: groupClass.monitorProfileId,
+            name: groupClass.name,
+          });
         }
       })
     );
@@ -437,12 +521,21 @@ export class M4AttendanceNotificationAdapter implements M4AttendanceNotification
       payloadPrevStudentId,
       payloadActualStudentId,
     ]);
-    const students = new Map<string, { accountId: string | null }>();
+    const students = new Map<
+      string,
+      { accountId: string | null; canonicalEnglishName: string; petName: string | null }
+    >();
     await Promise.all(
       studentProfileIds.map(async (studentProfileId) => {
         const student = await this.studentProfileMapper.findById(studentProfileId);
         if (student) {
-          students.set(studentProfileId, { accountId: student.accountId ?? null });
+          const canonicalEnglishName = student.englishName || student.nickname || '';
+          const trimmedPetName = student.realName?.trim();
+          students.set(studentProfileId, {
+            accountId: student.accountId ?? null,
+            canonicalEnglishName,
+            petName: trimmedPetName && trimmedPetName.length > 0 ? trimmedPetName : null,
+          });
         }
       })
     );
@@ -576,7 +669,6 @@ export class M4AttendanceNotificationAdapter implements M4AttendanceNotification
     if (event.isCrossGroupRescue && event.origOwnerMonitorId) {
       const origMonitor = monitors.get(event.origOwnerMonitorId);
       if (origMonitor?.accountId) {
-        const label = resolveEventLabel(event.eventType);
         upsertRecipient(
           {
             accountId: origMonitor.accountId,
@@ -584,8 +676,7 @@ export class M4AttendanceNotificationAdapter implements M4AttendanceNotification
             cardSurface: 'NEUTRAL',
             sendEmail: false,
             dedupKeySuffix: 'CROSS_GROUP_RESCUE',
-            titleZhOverride: `[跨组紧急驰援] ${label.zh}通知`,
-            titleEnOverride: `[Cross-Group Rescue] ${label.en} Notification`,
+            isCrossGroupRescueNotice: true,
           },
           true
         );
@@ -680,62 +771,213 @@ export class M4AttendanceNotificationAdapter implements M4AttendanceNotification
       }
     }
 
-    return Array.from(recipients.values());
+    const recipientList = Array.from(recipients.values());
+    const teacherNames = new Map<string, string>();
+    const classNames = new Map<string, string>();
+    const studentDisplays = new Map<string, StudentDisplayInput>();
+    const studentParentDisplays = new Map<string, StudentDisplayInput>();
+
+    const isGroupClass =
+      timeslots[0]?.slotKind === 'GROUP' || Boolean(timeslots[0]?.classId || payloadClassId);
+    const hasOneOnOneParentRecipient =
+      !isGroupClass && recipientList.some((r) => r.businessView === 'PARENT');
+
+    if (this.entityDisplayCacheService) {
+      const [cachedTeachers, cachedClasses, cachedStudents, cachedParentStudents] =
+        await Promise.all([
+          teacherIds.length > 0
+            ? this.entityDisplayCacheService.getTeacherDisplayByIds(teacherIds)
+            : Promise.resolve(new Map()),
+          classIds.length > 0
+            ? this.entityDisplayCacheService.getClassDisplayByIds(classIds)
+            : Promise.resolve(new Map()),
+          studentProfileIds.length > 0
+            ? this.entityDisplayCacheService.getStudentDisplayByIds(studentProfileIds)
+            : Promise.resolve(new Map()),
+          hasOneOnOneParentRecipient && studentProfileIds.length > 0
+            ? this.entityDisplayCacheService.getStudentParentDisplayByIds(studentProfileIds)
+            : Promise.resolve(new Map()),
+        ]);
+
+      for (const [id, t] of cachedTeachers.entries()) {
+        if (t.displayName) {
+          teacherNames.set(id, t.displayName);
+        }
+      }
+      for (const [id, c] of cachedClasses.entries()) {
+        if (c.className) {
+          classNames.set(id, c.className);
+        }
+      }
+      for (const [id, s] of cachedStudents.entries()) {
+        if (s.canonicalEnglishName) {
+          studentDisplays.set(id, { canonicalEnglishName: s.canonicalEnglishName });
+        }
+      }
+      for (const [id, s] of cachedParentStudents.entries()) {
+        if (s.canonicalEnglishName) {
+          studentParentDisplays.set(id, {
+            canonicalEnglishName: s.canonicalEnglishName,
+            petName: s.petName,
+          });
+        }
+      }
+    }
+
+    for (const [id, t] of teachers.entries()) {
+      if (!teacherNames.has(id) && t.displayName) {
+        teacherNames.set(id, t.displayName);
+      }
+    }
+    for (const [id, c] of classes.entries()) {
+      if (!classNames.has(id) && c.name) {
+        classNames.set(id, c.name);
+      }
+    }
+    for (const [id, s] of students.entries()) {
+      if (!studentDisplays.has(id) && s.canonicalEnglishName) {
+        studentDisplays.set(id, { canonicalEnglishName: s.canonicalEnglishName });
+      }
+      if (hasOneOnOneParentRecipient && !studentParentDisplays.has(id) && s.canonicalEnglishName) {
+        studentParentDisplays.set(id, {
+          canonicalEnglishName: s.canonicalEnglishName,
+          petName: s.petName,
+        });
+      }
+    }
+
+    return {
+      recipients: recipientList,
+      displayContext: {
+        teacherNames,
+        classNames,
+        studentDisplays,
+        studentParentDisplays,
+      },
+    };
   }
 
   private buildDispatchItems(
     event: AttendanceNotificationEvent,
     timeslots: TimeslotRecord[],
     recipients: NotificationRecipientItem[],
-    noteExcerpt: string | null
+    noteExcerpt: string | null,
+    displayContext: AttendanceDisplayContext
   ): NotificationDispatchItem[] {
     const anchorTimeslot = timeslots[0];
     const payloadLessonDate = readStringPayload(event.payload, 'lessonDate');
     const payloadSlotStarts = readStringArrayPayload(event.payload, 'slotStarts');
+    const payloadClassId = readStringPayload(event.payload, 'classId');
+    const payloadPrevTeacherId =
+      readStringPayload(event.payload, 'previousTeacherId') ??
+      readStringPayload(event.payload, 'originalTeacherId');
+    const payloadPrevSubTeacherId = readStringPayload(event.payload, 'previousSubTeacherId');
+    const payloadRevokedSubTeacherIds = readStringArrayPayload(
+      event.payload,
+      'revokedSubTeacherIds'
+    );
+    const payloadPrevStudentId = readStringPayload(event.payload, 'previousStudentProfileId');
+    const payloadActualStudentId = readStringPayload(event.payload, 'actualStudentProfileId');
+
     const anchor = anchorTimeslot.lessonDate ?? payloadLessonDate ?? anchorTimeslot.id;
     const baseDedupKey = `${event.eventType}:${anchorTimeslot.id}:${anchor}`;
     const controlledTag = resolveControlledTag(event.eventType);
-    const label = resolveEventLabel(event.eventType);
+    const templateKey = resolveAttendanceTemplateKey(event.eventType);
 
-    const lessonDates = uniqueIds([
-      ...timeslots.map((timeslot) => timeslot.lessonDate),
-      payloadLessonDate,
-    ]);
-    const dateSummary = lessonDates.length > 0 ? lessonDates.join(' / ') : '-';
-    const tsSlotSummary = timeslots
-      .map((timeslot) =>
-        `${timeslot.lessonDate ?? ''} ${timeslot.slotStartAt ?? ''}-${timeslot.slotEndAt ?? ''}`.trim()
-      )
-      .filter((entry) => entry.length > 0)
-      .join('; ');
-    const slotSummary =
-      tsSlotSummary ||
-      (payloadLessonDate && payloadSlotStarts.length > 0
-        ? `${payloadLessonDate} ${payloadSlotStarts.join(', ')}`
-        : anchorTimeslot.id);
+    const isGroupClass =
+      anchorTimeslot.slotKind === 'GROUP' || Boolean(anchorTimeslot.classId || payloadClassId);
+    const classId = anchorTimeslot.classId ?? payloadClassId;
+    const className = classId ? displayContext.classNames.get(classId) : undefined;
+
+    const originalTeacherId =
+      anchorTimeslot.originalTeacherId ?? payloadPrevTeacherId ?? undefined;
+    const substituteTeacherId =
+      (anchorTimeslot.currentTeacherId &&
+      anchorTimeslot.currentTeacherId !== anchorTimeslot.originalTeacherId
+        ? anchorTimeslot.currentTeacherId
+        : null) ??
+      payloadPrevSubTeacherId ??
+      payloadRevokedSubTeacherIds[0] ??
+      undefined;
+    const currentTeacherId = anchorTimeslot.currentTeacherId ?? originalTeacherId;
+
+    const originalTeacherName = originalTeacherId
+      ? displayContext.teacherNames.get(originalTeacherId)
+      : undefined;
+    const substituteTeacherName = substituteTeacherId
+      ? displayContext.teacherNames.get(substituteTeacherId)
+      : undefined;
+    const teacherName =
+      (currentTeacherId ? displayContext.teacherNames.get(currentTeacherId) : undefined) ??
+      originalTeacherName;
+
+    const studentId =
+      anchorTimeslot.actualStudentProfileId ??
+      anchorTimeslot.studentProfileId ??
+      payloadActualStudentId;
+    const oldStudent = payloadPrevStudentId
+      ? displayContext.studentDisplays.get(payloadPrevStudentId)
+      : undefined;
+    const newStudent = studentId ? displayContext.studentDisplays.get(studentId) : undefined;
+
+    const schedule = buildScheduleFromTimeslots(timeslots, payloadLessonDate, payloadSlotStarts);
+    const oldSchedule = parseSlotValue(event.payload?.oldSlot);
+    const newSchedule = parseSlotValue(event.payload?.newSlot) ?? schedule;
+    const exceptionType =
+      readStringPayload(event.payload, 'exceptionType') ??
+      (event.eventType === 'ATTENDANCE_EXCEPTION' ? 'ANOMALY_PENDING' : undefined);
+    const reason = readStringPayload(event.payload, 'reason') ?? undefined;
 
     return recipients.map((recipient) => {
-      const noteSuffixZh =
-        recipient.includeNoteExcerpt && noteExcerpt ? ` 课堂备注摘要：${noteExcerpt}` : '';
-      const noteSuffixEn =
-        recipient.includeNoteExcerpt && noteExcerpt ? ` Note excerpt: ${noteExcerpt}` : '';
+      const student = studentId
+        ? recipient.businessView === 'PARENT' && !isGroupClass
+          ? (displayContext.studentParentDisplays.get(studentId) ??
+            displayContext.studentDisplays.get(studentId))
+          : displayContext.studentDisplays.get(studentId)
+        : undefined;
+
+      const rendered = renderNotificationTemplate({
+        templateKey,
+        businessView: recipient.businessView,
+        isGroupClass,
+        payload: {
+          student,
+          oldStudent,
+          newStudent,
+          className,
+          teacherName,
+          originalTeacherName,
+          substituteTeacherName,
+          schedule,
+          oldSchedule,
+          newSchedule,
+          lessonCount: timeslots.length,
+          exceptionType,
+          noteExcerpt: recipient.includeNoteExcerpt && noteExcerpt ? noteExcerpt : undefined,
+          reason,
+        },
+      });
+
+      const titleZh = recipient.isCrossGroupRescueNotice
+        ? `[跨组紧急驰援] ${rendered.titleZh}`
+        : (recipient.titleZhOverride ?? rendered.titleZh);
+      const titleEn = recipient.isCrossGroupRescueNotice
+        ? `[Cross-Group Rescue] ${rendered.titleEn}`
+        : (recipient.titleEnOverride ?? rendered.titleEn);
 
       return {
         recipientAccountId: recipient.accountId,
         businessView: recipient.businessView,
         controlledTag,
         cardSurface: recipient.cardSurface,
-        titleZh: recipient.titleZhOverride ?? `${label.zh}通知`,
-        titleEn: recipient.titleEnOverride ?? `${label.en} Notification`,
-        summaryZh: recipient.summaryZhOverride ?? `课次：${dateSummary}（${timeslots.length} 节）`,
-        summaryEn:
-          recipient.summaryEnOverride ?? `Lessons: ${dateSummary} (${timeslots.length} slots)`,
-        bodyZh:
-          recipient.bodyZhOverride ??
-          `事件：${label.zh}（${event.eventType}）。课次：${slotSummary}。${noteSuffixZh}`.trim(),
-        bodyEn:
-          recipient.bodyEnOverride ??
-          `Event: ${label.en} (${event.eventType}). Lessons: ${slotSummary}.${noteSuffixEn}`.trim(),
+        titleZh,
+        titleEn,
+        summaryZh: recipient.summaryZhOverride ?? rendered.summaryZh,
+        summaryEn: recipient.summaryEnOverride ?? rendered.summaryEn,
+        bodyZh: recipient.bodyZhOverride ?? rendered.bodyZh,
+        bodyEn: recipient.bodyEnOverride ?? rendered.bodyEn,
+        actionLabelZh: rendered.actionLabelZh,
+        actionLabelEn: rendered.actionLabelEn,
         targetEntityType: 'TIMESLOT',
         targetEntityId: anchorTimeslot.id,
         dedupKey: recipient.dedupKeySuffix
