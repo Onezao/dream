@@ -21,6 +21,11 @@ export interface CalendarRouteOptions {
   slotOverrideService?: SlotOverrideService;
 }
 
+const CompactQueryParamSchema = z
+  .union([z.boolean(), z.enum(['1', '0', 'true', 'false'])])
+  .transform((val) => val === true || val === 'true' || val === '1')
+  .optional();
+
 const TeacherWeekQuerySchema = z.object({
   teacherId: ShortIdSchema,
   cycleOffset: z.coerce.number().int().min(-52).max(52).optional(),
@@ -28,6 +33,7 @@ const TeacherWeekQuerySchema = z.object({
   anchorDate: IsoDateSchema.optional(),
   studentProfileId: ShortIdSchema.optional(),
   bookingMode: z.enum(['PARENT_TEACHER_PICK']).optional(),
+  compact: CompactQueryParamSchema,
 });
 
 const MonitorTeachersLoadQuerySchema = z.object({
@@ -39,6 +45,7 @@ const StudentWeekQuerySchema = z.object({
   cycleOffset: z.coerce.number().int().min(-52).max(52).optional(),
   weekIndex: z.coerce.number().int().min(1).max(4).optional(),
   anchorDate: IsoDateSchema.optional(),
+  compact: CompactQueryParamSchema,
 });
 
 const GroupClassWeekQuerySchema = z.object({
@@ -46,6 +53,7 @@ const GroupClassWeekQuerySchema = z.object({
   cycleOffset: z.coerce.number().int().min(-52).max(52).optional(),
   weekIndex: z.coerce.number().int().min(1).max(4).optional(),
   anchorDate: IsoDateSchema.optional(),
+  compact: CompactQueryParamSchema,
 });
 
 const TodayDispatchQuerySchema = z.object({
@@ -57,6 +65,7 @@ const TodayDispatchQuerySchema = z.object({
     .union([z.boolean(), z.enum(['true', 'false'])])
     .transform((val) => val === true || val === 'true')
     .optional(),
+  compact: CompactQueryParamSchema,
 });
 
 const UpsertSlotOverrideBodySchema = z.object({

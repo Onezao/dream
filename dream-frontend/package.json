@@ -1,6 +1,6 @@
 {
   "name": "@topeetop/dream-frontend",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Dream - Multi-Workspace Educational & Settlement Frontend",
   "private": true,
   "type": "module",

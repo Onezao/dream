@@ -4,6 +4,8 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import { ApiError } from '@topeetop/shared-core';
 import {
   CalendarGridService,
+  compactCalendarWeekGrid,
+  compactTodayDispatch,
   SlotOverrideService,
   type DispatchScope,
   type SchedulingActorContext,
@@ -25,6 +27,7 @@ export interface TeacherWeekQuery {
   anchorDate?: string;
   studentProfileId?: string;
   bookingMode?: 'PARENT_TEACHER_PICK';
+  compact?: boolean;
 }
 
 export interface StudentWeekQuery {
@@ -32,6 +35,7 @@ export interface StudentWeekQuery {
   cycleOffset?: number;
   weekIndex?: number;
   anchorDate?: string;
+  compact?: boolean;
 }
 
 export interface GroupClassWeekQuery {
@@ -39,6 +43,7 @@ export interface GroupClassWeekQuery {
   cycleOffset?: number;
   weekIndex?: number;
   anchorDate?: string;
+  compact?: boolean;
 }
 
 export interface TodayDispatchQuery {
@@ -47,6 +52,7 @@ export interface TodayDispatchQuery {
   scope?: DispatchScope;
   keyword?: string;
   onlyAnomaly?: boolean;
+  compact?: boolean;
 }
 
 function matchesAnyField(needle: string, fields: Array<string | null | undefined>): boolean {
@@ -196,7 +202,7 @@ export class CalendarController {
       },
       actor
     );
-    return reply.status(200).send(grid);
+    return reply.status(200).send(query.compact ? compactCalendarWeekGrid(grid) : grid);
   };
 
   getMonitorTeachersLoad = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
@@ -221,7 +227,7 @@ export class CalendarController {
       },
       actor
     );
-    return reply.status(200).send(grid);
+    return reply.status(200).send(query.compact ? compactCalendarWeekGrid(grid) : grid);
   };
 
   getGroupClassWeek = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
@@ -236,7 +242,7 @@ export class CalendarController {
       },
       actor
     );
-    return reply.status(200).send(grid);
+    return reply.status(200).send(query.compact ? compactCalendarWeekGrid(grid) : grid);
   };
 
   getTodayDispatch = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
@@ -254,11 +260,11 @@ export class CalendarController {
 
     const keyword = query.keyword?.trim();
     if (!keyword) {
-      return reply.status(200).send(result);
+      return reply.status(200).send(query.compact ? compactTodayDispatch(result) : result);
     }
 
     const needle = keyword.toLowerCase();
-    return reply.status(200).send({
+    const filtered = {
       ...result,
       teachers: (result.teachers ?? []).filter(
         (col) =>
@@ -288,7 +294,8 @@ export class CalendarController {
       ),
       anomalies: result.anomalies.filter((item) => matchesDispatchKeyword(item, keyword)),
       items: result.items.filter((item) => matchesDispatchKeyword(item, keyword)),
-    });
+    };
+    return reply.status(200).send(query.compact ? compactTodayDispatch(filtered) : filtered);
   };
 
   upsertOverride = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {

@@ -1463,4 +1463,133 @@ describe('M3A & M3D Calendar & Scheduling HTTP Routes', () => {
       await app.close();
     }
   });
+
+  it('supports compact=1 on all 4 calendar endpoints, keeps default non-compact, and filters today-dispatch before compacting', async () => {
+    const mockCalendarGridService = {
+      getTeacherWeekGrid: jest.fn(),
+      getStudentWeekGrid: jest.fn(),
+      getGroupClassWeekGrid: jest.fn(),
+      getTodayDispatch: jest.fn(),
+      getMonitorTeachersWeeklyLoad: jest.fn(),
+    } as unknown as CalendarGridService;
+
+    const weekGridWithEmptyAndLesson: CalendarWeekGridDto = {
+      ...makeSampleGrid(),
+      days: [
+        {
+          lessonDate: '2026-12-07',
+          weekday: 1,
+          cells: {
+            '06:00': {
+              lessonDate: '2026-12-07',
+              slotStartAt: '06:00',
+              slotEndAt: '06:30',
+              color: 'GRAY_OFF',
+              spanRows: 1,
+            },
+            '10:00': {
+              lessonDate: '2026-12-07',
+              slotStartAt: '10:00',
+              slotEndAt: '10:30',
+              color: 'ORANGE_FIXED',
+              spanRows: 1,
+              timeslotId: 'ts0000000001',
+              leaveState: 'NONE',
+              coursewares: [],
+            },
+          },
+        },
+      ],
+    };
+
+    jest.spyOn(mockCalendarGridService, 'getTeacherWeekGrid').mockResolvedValue(weekGridWithEmptyAndLesson);
+    jest.spyOn(mockCalendarGridService, 'getStudentWeekGrid').mockResolvedValue(weekGridWithEmptyAndLesson);
+    jest.spyOn(mockCalendarGridService, 'getGroupClassWeekGrid').mockResolvedValue(weekGridWithEmptyAndLesson);
+    jest.spyOn(mockCalendarGridService, 'getTodayDispatch').mockResolvedValue(makeSampleDispatch());
+
+    const identityService = createMockIdentityService({
+      accountId: 'acc_mon_compact',
+      primaryRole: 'monitor',
+      effectiveRoles: ['monitor'],
+      adminAccount: null,
+      monitorProfile: { id: 'mon_00000001', displayName: 'Mon1', status: 'ACTIVE' },
+      teacherProfile: null,
+    });
+
+    const app = await buildApp({
+      skipDbInit: true,
+      enableCompression: false,
+      calendarGridService: mockCalendarGridService,
+      identityService,
+    });
+    await app.ready();
+
+    const headers = {
+      authorization: 'Bearer mock-access-token',
+      'x-account-id': 'acc_mon_compact',
+      'x-roles': 'monitor',
+    };
+
+    try {
+      const plainRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/calendar/student-week?studentProfileId=stu_00000001',
+        headers,
+      });
+      expect(plainRes.statusCode).toBe(200);
+      const plainJson = plainRes.json();
+      expect(plainJson.compactVersion).toBeUndefined();
+      expect(plainJson.days[0].cells['06:00']).toBeDefined();
+
+      const compactStudentRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/calendar/student-week?studentProfileId=stu_00000001&compact=1',
+        headers,
+      });
+      expect(compactStudentRes.statusCode).toBe(200);
+      const compactStudentJson = compactStudentRes.json();
+      expect(compactStudentJson.compactVersion).toBe(1);
+      expect(compactStudentJson.days[0].cells['06:00']).toBeUndefined();
+      expect(compactStudentJson.days[0].cells['10:00']).toEqual({
+        color: 'ORANGE_FIXED',
+        timeslotId: 'ts0000000001',
+      });
+
+      const compactTeacherRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/calendar/teacher-week?teacherId=tch_00000001&compact=true',
+        headers,
+      });
+      expect(compactTeacherRes.statusCode).toBe(200);
+      expect(compactTeacherRes.json().compactVersion).toBe(1);
+
+      const compactGroupRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/calendar/group-class-week?classId=cls_00000001&compact=1',
+        headers,
+      });
+      expect(compactGroupRes.statusCode).toBe(200);
+      expect(compactGroupRes.json().compactVersion).toBe(1);
+
+      const compactDispatchRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/calendar/today-dispatch?keyword=Alice&compact=1',
+        headers,
+      });
+      expect(compactDispatchRes.statusCode).toBe(200);
+      const compactDispatchJson = compactDispatchRes.json();
+      expect(compactDispatchJson.compactVersion).toBe(1);
+      expect(compactDispatchJson.items).toBeUndefined();
+      expect(compactDispatchJson.teachers).toHaveLength(1);
+
+      const invalidCompactRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/calendar/student-week?studentProfileId=stu_00000001&compact=abc',
+        headers,
+      });
+      expect(invalidCompactRes.statusCode).toBe(400);
+    } finally {
+      await app.close();
+    }
+  });
 });

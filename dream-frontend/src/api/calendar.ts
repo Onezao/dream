@@ -1,6 +1,12 @@
 /** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
 
 import { request } from './auth';
+import {
+  hydrateCalendarWeekGrid,
+  hydrateTodayDispatch,
+  type CompactCalendarWeekGridPayload,
+  type CompactTodayDispatchPayload,
+} from '../utils/calendarHydration';
 
 export type CalendarCellColor =
   | 'ORANGE_FIXED'
@@ -297,7 +303,7 @@ export interface SlotOverrideDto {
   reason: string | null;
 }
 
-export function getTeacherWeekGrid(params: {
+export async function getTeacherWeekGrid(params: {
   teacherId: string;
   cycleOffset?: number;
   weekIndex?: number;
@@ -305,13 +311,16 @@ export function getTeacherWeekGrid(params: {
   studentProfileId?: string;
   bookingMode?: 'PARENT_TEACHER_PICK';
 }): Promise<CalendarWeekGridDto> {
-  const qs = new URLSearchParams({ teacherId: params.teacherId });
+  const qs = new URLSearchParams({ teacherId: params.teacherId, compact: '1' });
   if (params.cycleOffset !== undefined) qs.set('cycleOffset', String(params.cycleOffset));
   if (params.weekIndex !== undefined) qs.set('weekIndex', String(params.weekIndex));
   if (params.anchorDate) qs.set('anchorDate', params.anchorDate);
   if (params.studentProfileId) qs.set('studentProfileId', params.studentProfileId);
   if (params.bookingMode) qs.set('bookingMode', params.bookingMode);
-  return request<CalendarWeekGridDto>(`/api/dream/v1/calendar/teacher-week?${qs.toString()}`);
+  const payload = await request<CalendarWeekGridDto | CompactCalendarWeekGridPayload>(
+    `/api/dream/v1/calendar/teacher-week?${qs.toString()}`
+  );
+  return hydrateCalendarWeekGrid(payload);
 }
 
 export function getMonitorTeachersLoad(
@@ -325,49 +334,56 @@ export function getMonitorTeachersLoad(
   );
 }
 
-export function getStudentWeekGrid(params: {
+export async function getStudentWeekGrid(params: {
   studentProfileId: string;
   cycleOffset?: number;
   weekIndex?: number;
   anchorDate?: string;
 }): Promise<CalendarWeekGridDto> {
-  const qs = new URLSearchParams({ studentProfileId: params.studentProfileId });
+  const qs = new URLSearchParams({ studentProfileId: params.studentProfileId, compact: '1' });
   if (params.cycleOffset !== undefined) qs.set('cycleOffset', String(params.cycleOffset));
   if (params.weekIndex !== undefined) qs.set('weekIndex', String(params.weekIndex));
   if (params.anchorDate) qs.set('anchorDate', params.anchorDate);
-  return request<CalendarWeekGridDto>(`/api/dream/v1/calendar/student-week?${qs.toString()}`);
+  const payload = await request<CalendarWeekGridDto | CompactCalendarWeekGridPayload>(
+    `/api/dream/v1/calendar/student-week?${qs.toString()}`
+  );
+  return hydrateCalendarWeekGrid(payload);
 }
 
-export function getGroupClassWeekGrid(params: {
+export async function getGroupClassWeekGrid(params: {
   classId: string;
   cycleOffset?: number;
   weekIndex?: number;
   anchorDate?: string;
 }): Promise<CalendarWeekGridDto> {
-  const qs = new URLSearchParams({ classId: params.classId });
+  const qs = new URLSearchParams({ classId: params.classId, compact: '1' });
   if (params.cycleOffset !== undefined) qs.set('cycleOffset', String(params.cycleOffset));
   if (params.weekIndex !== undefined) qs.set('weekIndex', String(params.weekIndex));
   if (params.anchorDate) qs.set('anchorDate', params.anchorDate);
-  return request<CalendarWeekGridDto>(`/api/dream/v1/calendar/group-class-week?${qs.toString()}`);
+  const payload = await request<CalendarWeekGridDto | CompactCalendarWeekGridPayload>(
+    `/api/dream/v1/calendar/group-class-week?${qs.toString()}`
+  );
+  return hydrateCalendarWeekGrid(payload);
 }
 
-export function getTodayDispatch(params: {
+export async function getTodayDispatch(params: {
   dayOffset?: number;
   viewMode?: 'TEACHER' | 'STUDENT_CLASS';
   scope?: DispatchScope;
   keyword?: string;
   onlyAnomaly?: boolean;
 }): Promise<TodayDispatchDto> {
-  const qs = new URLSearchParams();
+  const qs = new URLSearchParams({ compact: '1' });
   if (params.dayOffset !== undefined) qs.set('dayOffset', String(params.dayOffset));
   if (params.viewMode) qs.set('viewMode', params.viewMode);
   if (params.scope) qs.set('scope', params.scope);
   if (params.keyword?.trim()) qs.set('keyword', params.keyword.trim());
   if (params.onlyAnomaly !== undefined) qs.set('onlyAnomaly', String(params.onlyAnomaly));
   const query = qs.toString();
-  return request<TodayDispatchDto>(
+  const payload = await request<TodayDispatchDto | CompactTodayDispatchPayload>(
     `/api/dream/v1/calendar/today-dispatch${query ? `?${query}` : ''}`
   );
+  return hydrateTodayDispatch(payload);
 }
 
 export function upsertSlotOverride(payload: {
