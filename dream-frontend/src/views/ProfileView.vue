@@ -319,7 +319,7 @@
         <router-link
           v-for="legal in legalItems"
           :key="legal.key"
-          to="/policies"
+          :to="`/policies/${legal.key}`"
           class="flex min-h-[52px] w-full items-center justify-between gap-2 px-3.5 py-3 text-left transition hover:bg-white/80"
         >
           <div class="flex min-w-0 items-center gap-3">

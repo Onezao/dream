@@ -202,21 +202,21 @@
           <t-checkbox v-model="formData.agreement" class="!bg-transparent !p-0">
             <span class="text-[12px] text-slate-700 leading-relaxed">
               {{ t('auth.register.agreementPrefix') }}
-              <button
-                type="button"
+              <router-link
+                to="/policies/terms"
                 class="text-indigo-600 hover:text-indigo-700 underline font-semibold"
-                @click.stop.prevent="openPolicyModal('user_agreement')"
+                @click.stop
               >
                 {{ t('auth.register.userAgreement') }}
-              </button>
+              </router-link>
               <span> {{ t('auth.register.and') }} </span>
-              <button
-                type="button"
+              <router-link
+                to="/policies/privacy"
                 class="text-indigo-600 hover:text-indigo-700 underline font-semibold"
-                @click.stop.prevent="openPolicyModal('privacy_policy')"
+                @click.stop
               >
                 {{ t('auth.register.privacyPolicy') }}
-              </button>
+              </router-link>
             </span>
           </t-checkbox>
         </div>
@@ -229,17 +229,6 @@
           {{ loading ? t('auth.register.submitting') : t('auth.register.submit') }}
         </button>
       </form>
-
-      <!-- Policy Bottom Sheet -->
-      <DreamBottomSheet
-        v-model:visible="showPolicyModal"
-        :title="activePolicyTitle"
-        :subtitle="`${t('auth.register.policyVersion', { version: activePolicyVersion })}${activePolicyEffectiveDate ? ' · ' + t('auth.register.policyEffective', { date: activePolicyEffectiveDate }) : ''}`"
-      >
-        <div class="text-[12px] text-slate-700 leading-relaxed whitespace-pre-wrap">
-          {{ activePolicyContent }}
-        </div>
-      </DreamBottomSheet>
 
       <!-- Back to Login -->
       <div class="mt-auto pt-8 text-center max-w-md w-full mx-auto">
@@ -261,7 +250,7 @@ import {
   Checkbox as TCheckbox,
   Icon as TIcon,
 } from 'tdesign-mobile-vue';
-import { DreamBottomSheet, DreamButton } from '../components/ui';
+import { DreamButton } from '../components/ui';
 import { useAuthStore } from '../stores/auth';
 import { getCaptcha, getPolicy, sendCode } from '../api/auth';
 import { setLocale } from '../i18n';
@@ -310,11 +299,6 @@ const policies = reactive<Record<PolicyKey, PolicyRecord>>({
   privacy_policy: { title: '', content: '', version: 1, effectiveDate: '' },
 });
 
-const showPolicyModal = ref(false);
-const activePolicyKey = ref<PolicyKey>('user_agreement');
-const policyLoading = ref(false);
-const policyLoadFailed = ref(false);
-
 const passwordStrength = computed(() => validatePasswordStrength(formData.password));
 
 const isSvgCaptcha = computed(() => captchaImage.value.trim().startsWith('<svg'));
@@ -323,23 +307,6 @@ const captchaImageSrc = computed(() => {
   if (!val || isSvgCaptcha.value) return '';
   if (val.startsWith('data:')) return val;
   return `data:image/png;base64,${val}`;
-});
-
-const activePolicyTitle = computed(() => {
-  const policy = policies[activePolicyKey.value];
-  if (policy.title) return policy.title;
-  return activePolicyKey.value === 'user_agreement'
-    ? t('auth.register.userAgreement')
-    : t('auth.register.privacyPolicy');
-});
-
-const activePolicyVersion = computed(() => policies[activePolicyKey.value].version);
-const activePolicyEffectiveDate = computed(() => policies[activePolicyKey.value].effectiveDate || '');
-
-const activePolicyContent = computed(() => {
-  if (policyLoading.value) return t('auth.register.policyLoading');
-  if (policyLoadFailed.value) return t('auth.register.policyLoadFailed');
-  return policies[activePolicyKey.value].content || t('auth.register.policyEmpty');
 });
 
 function toggleLanguage() {
@@ -406,20 +373,6 @@ async function loadPolicy(key: PolicyKey) {
     return true;
   } catch {
     return false;
-  }
-}
-
-async function openPolicyModal(key: PolicyKey) {
-  activePolicyKey.value = key;
-  policyLoadFailed.value = false;
-  showPolicyModal.value = true;
-  if (!policies[key].content) {
-    policyLoading.value = true;
-    const ok = await loadPolicy(key);
-    policyLoading.value = false;
-    if (!ok) {
-      policyLoadFailed.value = true;
-    }
   }
 }
 

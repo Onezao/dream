@@ -17,6 +17,7 @@ import AdminHomeView from '../views/workspace/AdminHomeView.vue';
 import OpsTodosView from '../views/workspace/OpsTodosView.vue';
 import ParentAssetsView from '../views/workspace/ParentAssetsView.vue';
 import PoliciesView from '../views/workspace/PoliciesView.vue';
+import PolicyDetailView from '../views/workspace/PolicyDetailView.vue';
 import WorkspaceScheduleView from '../views/workspace/WorkspaceScheduleView.vue';
 import StudentListView from '../views/students/StudentListView.vue';
 import TeacherDirectoryView from '../views/staff/TeacherDirectoryView.vue';
@@ -663,6 +664,16 @@ const router = createRouter({
         public: true,
         titleKey: 'policies.pageTitle',
         backTo: '/',
+      },
+    },
+    {
+      path: '/policies/:key',
+      name: 'policy-detail',
+      component: PolicyDetailView,
+      meta: {
+        public: true,
+        titleKey: 'policies.pageTitle',
+        backTo: '/policies',
       },
     },
   ],

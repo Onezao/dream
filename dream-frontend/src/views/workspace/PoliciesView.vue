@@ -9,12 +9,10 @@
         {{ t('common.loading') }}
       </div>
       <div v-else class="divide-y divide-slate-200">
-        <a
+        <router-link
           v-for="item in policyItems"
           :key="item.key"
-          :href="item.doc.url"
-          target="_blank"
-          rel="noopener noreferrer"
+          :to="`/policies/${item.key}`"
           class="flex items-center justify-between gap-3 py-3 first:pt-1 last:pb-1 transition hover:opacity-80"
         >
           <div class="min-w-0">
@@ -29,7 +27,7 @@
             </div>
           </div>
           <t-icon name="chevron-right" size="18px" class="text-slate-500 shrink-0" />
-        </a>
+        </router-link>
       </div>
     </DreamCard>
   </main>
