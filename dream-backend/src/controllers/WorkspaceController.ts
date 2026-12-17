@@ -4,6 +4,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import { ApiError } from '@topeetop/shared-core';
 import {
   type AdminOpsTodosQueryInput,
+  EntityDisplayCacheService,
   type MonitorOpsTodosQueryInput,
   type OpsCapsulePort,
   OpsTodoAggregateAdapter,
@@ -29,6 +30,7 @@ export interface WorkspaceControllerDeps {
   teacherDashboardPort?: TeacherDashboardPort;
   opsCapsulePort?: OpsCapsulePort;
   opsTodoAggregatePort?: OpsTodoAggregatePort;
+  entityDisplayCacheService?: EntityDisplayCacheService;
 }
 
 export class WorkspaceController {
@@ -41,12 +43,22 @@ export class WorkspaceController {
         systemConfigService: deps.systemConfigService,
         parentHomeFeedPort:
           deps.parentHomeFeedPort ??
-          new ProductionParentHomeFeedAdapter({ systemConfigService: deps.systemConfigService }),
+          new ProductionParentHomeFeedAdapter({
+            systemConfigService: deps.systemConfigService,
+            entityDisplayCacheService: deps.entityDisplayCacheService,
+          }),
         teacherDashboardPort:
           deps.teacherDashboardPort ??
-          new ProductionTeacherDashboardAdapter({ systemConfigService: deps.systemConfigService }),
+          new ProductionTeacherDashboardAdapter({
+            systemConfigService: deps.systemConfigService,
+            entityDisplayCacheService: deps.entityDisplayCacheService,
+          }),
         opsCapsulePort: deps.opsCapsulePort ?? new WaveAOpsCapsuleAdapter(),
-        opsTodoAggregatePort: deps.opsTodoAggregatePort ?? new OpsTodoAggregateAdapter(),
+        opsTodoAggregatePort:
+          deps.opsTodoAggregatePort ??
+          new OpsTodoAggregateAdapter({
+            entityDisplayCacheService: deps.entityDisplayCacheService,
+          }),
       });
   }
 

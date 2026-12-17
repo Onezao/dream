@@ -133,15 +133,14 @@ describe('M3A & M3D Mappers (DI White-Box)', () => {
     expect(params).toEqual(['cls_group_1']);
   });
 
-  it('TimeslotMapper.listFutureScheduledByStudent joins teachers/monitors and maps blocking slots', async () => {
+  it('TimeslotMapper.listFutureScheduledByStudent maps blocking slots with teacherId and no teacher/monitor joins', async () => {
     const mockDb = createMockDb([
       {
         timeslot_id: 'ts_9',
         lesson_date: '2026-12-20',
         start_time: '09:00',
         end_time: '10:00',
-        teacher_name: 'Teacher A',
-        teacher_monitor_name: 'Leo',
+        teacher_id: 'tp_1',
       },
     ]);
     const mapper = new TimeslotMapper(mockDb);
@@ -154,17 +153,17 @@ describe('M3A & M3D Mappers (DI White-Box)', () => {
         lessonDate: '2026-12-20',
         startTime: '09:00',
         endTime: '10:00',
-        teacherName: 'Teacher A',
-        teacherMonitorName: 'Leo',
+        teacherId: 'tp_1',
       },
     ]);
     const [sql, params] = mockDb.executeQuery.mock.calls[0] as [string, unknown[]];
     expect(sql).toContain('FROM dream.timeslots ts');
     expect(sql).toContain("ts.status = 'SCHEDULED'");
     expect(sql).toContain('ts.lesson_date >= $2::date');
-    expect(sql).toContain('COALESCE(ts.current_teacher_id, ts.original_teacher_id)');
+    expect(sql).toContain('COALESCE(ts.current_teacher_id, ts.original_teacher_id) AS teacher_id');
     expect(sql).toContain("TO_CHAR(ts.slot_start_at, 'HH24:MI')");
-    expect(sql).toContain('LEFT JOIN dream.monitor_profiles mp');
+    expect(sql).not.toContain('dream.teacher_profiles');
+    expect(sql).not.toContain('dream.monitor_profiles');
     expect(params).toEqual(['stu_1', '2026-12-13']);
   });
 
@@ -613,5 +612,126 @@ describe('M3A & M3D Mappers (DI White-Box)', () => {
     expect(sql).toContain('AND holder_account_id = $4');
     expect(sql).toContain('LIMIT $5');
     expect(params).toEqual(['stu_1', 100, 0, 'acc_mon_1', 2]);
+  });
+
+  it('TimeslotMapper.findBookedTimeslotsByStudents omits student/teacher JOINs while keeping class_students', async () => {
+    const mockDb = createMockDb([
+      {
+        ts_id: 'ts_001',
+        resolved_student_profile_id: 'stu_001',
+        lesson_date: '2026-04-01',
+        slot_start_at: '19:00',
+        slot_end_at: '19:25',
+        teacher_id: 'tch_001',
+        slot_kind: 'ONE_ON_ONE',
+        status: 'SCHEDULED',
+      },
+    ]);
+    const mapper = new TimeslotMapper(mockDb);
+
+    const rows = await mapper.findBookedTimeslotsByStudents(['stu_001'], '2026-04-01', 20);
+    const [sql] = (mockDb.executeQuery as jest.Mock).mock.calls[0] as [string, unknown[]];
+
+    expect(sql).toContain('LEFT JOIN dream.class_students cs');
+    expect(sql).not.toContain('LEFT JOIN dream.student_profiles');
+    expect(sql).not.toContain('LEFT JOIN dream.teacher_profiles');
+    expect(sql).not.toContain('student_nickname');
+    expect(sql).not.toContain('teacher_display_name');
+    expect(rows[0]).toEqual({
+      tsId: 'ts_001',
+      studentProfileId: 'stu_001',
+      studentNickname: '',
+      lessonDate: '2026-04-01',
+      startTime: '19:00',
+      endTime: '19:25',
+      teacherId: 'tch_001',
+      teacherDisplayName: '',
+      kind: '1v1',
+      status: 'SCHEDULED',
+    });
+  });
+
+  it('TimeslotMapper.findUpcomingLessonsForStudents omits student_profiles JOIN while keeping cs/c/tp/mp', async () => {
+    const mockDb = createMockDb([
+      {
+        id: 'ts_up_01',
+        slot_kind: 'GROUP',
+        resolved_student_profile_id: 'stu_001',
+        class_id: 'cls_001',
+        class_name: 'Group A',
+        lesson_date: '2026-04-01',
+        slot_start_at: '19:00',
+        slot_end_at: '19:25',
+        lesson_start_at: '2026-04-01T11:00:00.000Z',
+        lesson_end_at: '2026-04-01T11:25:00.000Z',
+        teacher_id: 'tch_001',
+        teacher_display_name: 'Teacher A',
+        teacher_classin_qr_key: 'qr_tch',
+        monitor_profile_id: 'mon_001',
+        monitor_wechat_qr_key: 'qr_mon',
+        leave_state: 'NONE',
+      },
+    ]);
+    const mapper = new TimeslotMapper(mockDb);
+
+    const rows = await mapper.findUpcomingLessonsForStudents(
+      ['stu_001'],
+      ['cls_001'],
+      '2026-04-01T00:00:00.000Z'
+    );
+    const [sql] = (mockDb.executeQuery as jest.Mock).mock.calls[0] as [string, unknown[]];
+
+    expect(sql).not.toContain('LEFT JOIN dream.student_profiles');
+    expect(sql).not.toContain('student_nickname');
+    expect(sql).toContain('LEFT JOIN dream.class_students cs');
+    expect(sql).toContain('LEFT JOIN dream.classes c');
+    expect(sql).toContain('LEFT JOIN dream.teacher_profiles tp');
+    expect(sql).toContain('LEFT JOIN dream.monitor_profiles mp');
+    expect(sql).toContain('tp.classin_qr_key');
+    expect(sql).toContain('mp.wechat_qr_key');
+    expect(rows[0].studentNickname).toBe('');
+    expect(rows[0].teacherClassinQrKey).toBe('qr_tch');
+    expect(rows[0].monitorWechatQrKey).toBe('qr_mon');
+  });
+
+  it('TimeslotMapper.findTeacherDashboardSlots omits classes JOIN while keeping student_profiles for student_note', async () => {
+    const mockDb = {
+      getOne: jest.fn().mockResolvedValue({ cnt: 1 }),
+      executeQuery: jest.fn().mockResolvedValue([
+        {
+          id: 'ts_td_01',
+          slot_kind: 'ONE_ON_ONE',
+          status: 'SCHEDULED',
+          actual_student_profile_id: 'stu_001',
+          class_id: null,
+          student_nickname: 'Alice',
+          student_note: 'Needs phonics review',
+          lesson_date: '2026-04-01',
+          slot_start_at: '19:00',
+          slot_end_at: '19:25',
+          original_teacher_id: 'tch_001',
+          current_teacher_id: 'tch_001',
+        },
+      ]),
+    } as unknown as DatabaseService;
+    const mapper = new TimeslotMapper(mockDb);
+
+    const res = await mapper.findTeacherDashboardSlots({
+      teacherProfileId: 'tch_001',
+      status: 'SCHEDULED',
+      fromDate: '2026-04-01',
+      toDate: '2026-04-07',
+      order: 'ASC',
+      limit: 10,
+      offset: 0,
+    });
+    const [dataSql] = (mockDb.executeQuery as jest.Mock).mock.calls[0] as [string, unknown[]];
+
+    expect(dataSql).not.toContain('LEFT JOIN dream.classes');
+    expect(dataSql).not.toContain('class_name');
+    expect(dataSql).toContain('LEFT JOIN dream.student_profiles sp');
+    expect(dataSql).toContain('sp.student_note');
+    expect(res.rows[0].studentNote).toBe('Needs phonics review');
+    expect(res.rows[0].className).toBeNull();
   });
 });

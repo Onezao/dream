@@ -26,7 +26,11 @@ import type {
   PreparedDispatchHandle,
 } from '../notification/notification.types.js';
 import { renderNotificationTemplate } from '../notification/templates/index.js';
-import { EntityDisplayCacheService } from '../shared/EntityDisplayCacheService.js';
+import {
+  EntityDisplayCacheService,
+  type StudentDisplayProjection,
+  type TeacherDisplayProjection,
+} from '../shared/EntityDisplayCacheService.js';
 import type { TimeslotRecord } from '../orders/orders.types.js';
 import type { AuthAccountPort } from '../identity/identity.types.js';
 import { SystemConfigService } from '../shared/SystemConfigService.js';
@@ -335,22 +339,84 @@ export class TransferCollectionService {
           .filter((value): value is string => Boolean(value))
       )
     );
-    let parentNames = new Map<string, string>();
-    if (this.authAccountPort && parentAccountIds.length > 0) {
-      const accounts = await this.authAccountPort.findByIds(parentAccountIds);
-      parentNames = new Map(
-        Array.from(accounts.entries()).map(([accountId, account]) => [
-          accountId,
-          account.nickname ?? accountId,
-        ])
-      );
-    }
+    const studentIds = Array.from(
+      new Set(
+        items
+          .flatMap((item) => [
+            item.originalStudentProfileId ?? item.studentProfileId,
+            item.actualStudentProfileId ?? item.originalStudentProfileId ?? item.studentProfileId,
+          ])
+          .filter((value): value is string => Boolean(value))
+      )
+    );
+    const teacherIds = Array.from(
+      new Set(
+        items
+          .map((item) => item.originalTeacherId)
+          .filter((value): value is string => Boolean(value))
+      )
+    );
+
+    const [parentNames, studentDisplayMap, teacherDisplayMap] = await Promise.all([
+      (async () => {
+        if (!this.authAccountPort || parentAccountIds.length === 0) {
+          return new Map<string, string>();
+        }
+        const accounts = await this.authAccountPort.findByIds(parentAccountIds);
+        return new Map(
+          Array.from(accounts.entries()).map(([accountId, account]) => [
+            accountId,
+            account.nickname ?? accountId,
+          ])
+        );
+      })(),
+      this.entityDisplayCacheService && studentIds.length > 0
+        ? this.entityDisplayCacheService.getStudentDisplayByIds(studentIds)
+        : Promise.resolve(new Map<string, StudentDisplayProjection>()),
+      this.entityDisplayCacheService && teacherIds.length > 0
+        ? this.entityDisplayCacheService.getTeacherDisplayByIds(teacherIds)
+        : Promise.resolve(new Map<string, TeacherDisplayProjection>()),
+    ]);
+
     const detailedItems: TransferOrderItemDetailRecord[] = items.map(
-      ({ parentAccountId, ...item }) => ({
-        ...item,
-        payingParentName:
-          (parentAccountId ? parentNames.get(parentAccountId) : undefined) ?? parentAccountId ?? '',
-      })
+      ({
+        parentAccountId,
+        originalStudentProfileId,
+        actualStudentProfileId,
+        originalTeacherId,
+        ...item
+      }) => {
+        const effectiveOrigStudentId = originalStudentProfileId ?? item.studentProfileId ?? null;
+        const effectiveActStudentId = actualStudentProfileId ?? effectiveOrigStudentId;
+        const studentCanonicalName =
+          (effectiveOrigStudentId
+            ? studentDisplayMap.get(effectiveOrigStudentId)?.canonicalEnglishName
+            : undefined) ??
+          item.studentCanonicalName ??
+          '';
+        const actualStudentCanonicalName =
+          (effectiveActStudentId
+            ? studentDisplayMap.get(effectiveActStudentId)?.canonicalEnglishName
+            : undefined) ??
+          (item.actualStudentCanonicalName || studentCanonicalName);
+        const originalTeacherName =
+          (originalTeacherId
+            ? teacherDisplayMap.get(originalTeacherId)?.displayName
+            : undefined) ??
+          item.originalTeacherName ??
+          null;
+
+        return {
+          ...item,
+          studentCanonicalName,
+          actualStudentCanonicalName,
+          originalTeacherName,
+          payingParentName:
+            (parentAccountId ? parentNames.get(parentAccountId) : undefined) ??
+            parentAccountId ??
+            '',
+        };
+      }
     );
 
     let approvedByName: string | null = null;

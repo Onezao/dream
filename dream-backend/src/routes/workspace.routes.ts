@@ -4,6 +4,7 @@ import type { FastifyPluginAsync } from 'fastify';
 import { ZodTypeProvider } from 'fastify-type-provider-zod';
 import {
   AdminOpsTodosQuerySchema,
+  EntityDisplayCacheService,
   MonitorOpsTodosQuerySchema,
   type OpsCapsulePort,
   type OpsTodoAggregatePort,
@@ -25,6 +26,7 @@ export interface WorkspaceRouteOptions {
   teacherDashboardPort?: TeacherDashboardPort;
   opsCapsulePort?: OpsCapsulePort;
   opsTodoAggregatePort?: OpsTodoAggregatePort;
+  entityDisplayCacheService?: EntityDisplayCacheService;
 }
 
 export const workspaceRoutes: FastifyPluginAsync<WorkspaceRouteOptions> = async (
@@ -38,6 +40,7 @@ export const workspaceRoutes: FastifyPluginAsync<WorkspaceRouteOptions> = async 
     teacherDashboardPort: options?.teacherDashboardPort,
     opsCapsulePort: options?.opsCapsulePort,
     opsTodoAggregatePort: options?.opsTodoAggregatePort,
+    entityDisplayCacheService: options?.entityDisplayCacheService,
   });
   const server = fastify.withTypeProvider<ZodTypeProvider>();
 

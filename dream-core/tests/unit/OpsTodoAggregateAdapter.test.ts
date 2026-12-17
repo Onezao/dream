@@ -1,6 +1,6 @@
 /** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
 
-import { OpsTodoAggregateAdapter } from '../../src/index.js';
+import { EntityDisplayCacheService, OpsTodoAggregateAdapter } from '../../src/index.js';
 
 const NOW_MS = Date.parse('2026-03-15T10:00:00.000Z');
 const MS_PER_HOUR = 3_600_000;
@@ -1013,5 +1013,83 @@ describe('OpsTodoAggregateAdapter', () => {
       query: { ownership: 'mine', category: 'SCHEDULING', limit: 20 },
     });
     expect(secondRes.items).toHaveLength(0);
+  });
+
+  it('uses EntityDisplayCacheService.getStudentDisplayByIds (zero petName) when injected and skips studentProfileMapper.findNamesByIds', async () => {
+    const cache = new EntityDisplayCacheService({
+      studentProfileMapper: {
+        findByIds: jest.fn(async () =>
+          new Map([
+            [
+              STU_ID,
+              {
+                id: STU_ID,
+                nickname: 'LeoCached',
+                realName: 'SecretPetName',
+                status: 'ACTIVE',
+              },
+            ],
+          ])
+        ) as never,
+      },
+    });
+    const getStudentDisplaySpy = jest.spyOn(cache, 'getStudentDisplayByIds');
+    const getStudentParentDisplaySpy = jest.spyOn(cache, 'getStudentParentDisplayByIds');
+    const findNamesByIds = jest.fn(async () => new Map());
+
+    const ts = makeTs('ts_cache_01', {
+      studentProfileId: STU_ID,
+      leaveState: 'PENDING_REASSIGN',
+      lessonStartAt: new Date(NOW_MS + 1 * MS_PER_HOUR),
+    });
+
+    const { mappers } = buildAdapter({
+      substitutionTicketMapper: {
+        findActivePendingTicketsForTab3: jest.fn(async () => [
+          {
+            id: 'sub_cache_01',
+            timeslotId: 'ts_cache_01',
+            originalTeacherId: TCH_ID,
+            status: 'OPEN',
+            createdAt: new Date(NOW_MS),
+          },
+        ]),
+      },
+      timeslotMapper: {
+        findByIds: jest.fn(async () => [ts]),
+      },
+      teacherProfileMapper: {
+        findAllWithDetails: jest.fn(async () => [makeTeacher(TCH_ID, MON_ID, 'Teacher One')]),
+        findById: jest.fn(async () => null),
+      },
+      monitorProfileMapper: {
+        findAllActiveMinimal: jest.fn(async () => [makeMonitor()]),
+        findById: jest.fn(async () => makeMonitor()),
+      },
+      studentProfileMapper: {
+        findNamesByIds,
+      },
+    });
+
+    const adapter = new OpsTodoAggregateAdapter({
+      ...mappers,
+      now: () => NOW_MS,
+      entityDisplayCacheService: cache,
+    } as never);
+
+    const result = await adapter.getOpsTodos({
+      role: 'monitor',
+      accountId: MON_ACCOUNT,
+      monitorProfileId: MON_ID,
+      nowMs: NOW_MS,
+      query: { ownership: 'mine', category: 'ALL', limit: 20 },
+    });
+
+    expect(getStudentDisplaySpy).toHaveBeenCalledWith([STU_ID]);
+    expect(getStudentParentDisplaySpy).not.toHaveBeenCalled();
+    expect(findNamesByIds).not.toHaveBeenCalled();
+    expect(result.items).toHaveLength(1);
+    expect(result.items[0].studentNickname).toBe('LeoCached');
+    expect(JSON.stringify(result)).not.toContain('SecretPetName');
   });
 });

@@ -2464,4 +2464,73 @@ describe('CourseOrderService', () => {
       client
     );
   });
+
+  it('CourseOrderMapper.listParentOrdersKeyset omits student_profiles/classes JOINs and returns classId', async () => {
+    const executeQuery = jest.fn().mockResolvedValue([
+      {
+        order_id: 'ord_001',
+        student_profile_id: 'stu_001',
+        class_id: 'cls_001',
+        order_kind: 'GROUP',
+        total_lessons: 10,
+        remaining_count: 6,
+        price_tier_points: 120,
+        is_renewal_pinned: false,
+        status: 'PAID',
+        created_at: '2026-04-01T00:00:00.000Z',
+      },
+    ]);
+    const db = { executeQuery } as unknown as DatabaseService;
+    const mapper = new CourseOrderMapper(db);
+
+    const page = await mapper.listParentOrdersKeyset({
+      parentAccountId: 'acc_parent_01',
+      limit: 10,
+    });
+    const [sql] = executeQuery.mock.calls[0] as [string, unknown[]];
+
+    expect(sql).not.toContain('LEFT JOIN dream.student_profiles');
+    expect(sql).not.toContain('LEFT JOIN dream.classes');
+    expect(sql).not.toContain('student_nickname');
+    expect(sql).not.toContain('package_name');
+    expect(sql).toContain('EXISTS (SELECT 1 FROM dream.student_profiles sp');
+    expect(sql).toContain('co.class_id');
+    expect(page.items[0]).toMatchObject({
+      orderId: 'ord_001',
+      studentProfileId: 'stu_001',
+      studentNickname: '',
+      classId: 'cls_001',
+      orderKind: 'GROUP',
+      packageName: 'Group Package',
+    });
+  });
+
+  it('CourseOrderMapper.findPendingRenewalByStudents omits student_profiles JOIN while keeping c/mp/mp_class', async () => {
+    const executeQuery = jest.fn().mockResolvedValue([
+      {
+        order_id: 'ord_ren_01',
+        student_profile_id: 'stu_001',
+        package_name: '1v1 Renewal',
+        total_lessons: 8,
+        price_tier_points: 100,
+        overdue_cancel_at: '2026-04-10T00:00:00.000Z',
+        monitor_profile_id: 'mon_001',
+        monitor_wechat_qr_key: 'qr_mon',
+      },
+    ]);
+    const db = { executeQuery } as unknown as DatabaseService;
+    const mapper = new CourseOrderMapper(db);
+
+    const rows = await mapper.findPendingRenewalByStudents(['stu_001']);
+    const [sql] = executeQuery.mock.calls[0] as [string, unknown[]];
+
+    expect(sql).not.toContain('LEFT JOIN dream.student_profiles');
+    expect(sql).not.toContain('student_nickname');
+    expect(sql).toContain('LEFT JOIN dream.classes c');
+    expect(sql).toContain('LEFT JOIN dream.monitor_profiles mp');
+    expect(sql).toContain('LEFT JOIN dream.monitor_profiles mp_class');
+    expect(rows[0].studentNickname).toBe('');
+    expect(rows[0].monitorProfileId).toBe('mon_001');
+    expect(rows[0].monitorWechatQrKey).toBe('qr_mon');
+  });
 });

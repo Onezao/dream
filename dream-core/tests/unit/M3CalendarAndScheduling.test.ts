@@ -14,6 +14,7 @@ import {
   type TeacherScheduleContext,
 } from '../../src/modules/scheduling/index.js';
 import { SubstitutionService } from '../../src/modules/attendance/index.js';
+import { EntityDisplayCacheService } from '../../src/modules/shared/EntityDisplayCacheService.js';
 import { TeacherScheduleQueryAdapter } from '../../src/modules/workflows/TeacherScheduleQueryAdapter.js';
 import type { TimeslotRecord } from '../../src/modules/orders/orders.types.js';
 
@@ -6282,5 +6283,319 @@ describe('ClassScheduleService & SlotOverrideService leave override lifecycle', 
     );
     expect(deleteOverride).toHaveBeenCalledTimes(1);
     expect(deleteOverride).toHaveBeenCalledWith('tch_1', '2026-12-20', '10:00', client);
+  });
+
+  it('CalendarGridService.getTodayDispatch uses EntityDisplayCacheService (zero petName) and preserves live studentNote/status boundary', async () => {
+    const fixedNow = () => new Date('2026-03-16T01:00:00.000Z').getTime(); // 2026-03-16 09:00 UTC+8
+
+    const findMinimalByIds = jest.fn();
+    const findMonitorByIds = jest.fn();
+    const findStudentByIds = jest.fn().mockResolvedValue(
+      new Map([
+        [
+          'stu_1',
+          {
+            id: 'stu_1',
+            nickname: 'Leo01',
+            englishName: 'Leo01',
+            realName: 'SecretPetName',
+            studentNote: 'Live DB Note',
+            status: 'ACTIVE',
+          },
+        ],
+      ])
+    );
+
+    const cache = new EntityDisplayCacheService({
+      studentProfileMapper: {
+        findByIds: jest.fn().mockResolvedValue(
+          new Map([
+            [
+              'stu_1',
+              {
+                id: 'stu_1',
+                nickname: 'LeoCached',
+                realName: 'SecretPetName',
+                status: 'ACTIVE',
+              },
+            ],
+          ])
+        ) as never,
+      },
+      classMapper: {
+        findByIds: jest.fn().mockResolvedValue(
+          new Map([
+            [
+              'cls_1',
+              {
+                id: 'cls_1',
+                name: 'GroupAlphaCached',
+                shortName: 'GA',
+                monitorProfileId: 'mon_2',
+              },
+            ],
+          ])
+        ) as never,
+      },
+      monitorProfileMapper: {
+        findByIds: jest.fn().mockResolvedValue(
+          new Map([['mon_2', { id: 'mon_2', displayName: 'MonitorTwoCached' }]])
+        ) as never,
+      },
+    });
+
+    const getStudentDisplaySpy = jest.spyOn(cache, 'getStudentDisplayByIds');
+    const getStudentParentDisplaySpy = jest.spyOn(cache, 'getStudentParentDisplayByIds');
+    const getClassDisplaySpy = jest.spyOn(cache, 'getClassDisplayByIds');
+    const getMonitorDisplaySpy = jest.spyOn(cache, 'getMonitorDisplayByIds');
+
+    const service = new CalendarGridService({
+      teacherProfileMapper: {
+        findAllWithDetails: jest.fn().mockResolvedValue([
+          {
+            id: 'tch_1',
+            displayName: 'TeacherOne',
+            monitorProfileId: 'mon_2',
+            monitorDisplayName: null,
+            priceTierPoints: 40,
+            resignationDate: null,
+          },
+        ]),
+      } as never,
+      timeslotMapper: {
+        findLessonsByDateForDispatch: jest.fn().mockResolvedValue([
+          {
+            id: 'ts_1',
+            slotKind: 'ONE_ON_ONE',
+            lessonDate: '2026-03-16',
+            slotStartAt: '10:00',
+            slotEndAt: '10:30',
+            lessonStartAt: new Date('2026-03-16T02:00:00.000Z'),
+            status: 'SCHEDULED',
+            leaveState: 'NONE',
+            originalTeacherId: 'tch_1',
+            currentTeacherId: 'tch_1',
+            studentProfileId: 'stu_1',
+            actualStudentProfileId: 'stu_1',
+            classId: null,
+            holderAccountId: 'acc_mon_2',
+          },
+          {
+            id: 'ts_2',
+            slotKind: 'GROUP',
+            lessonDate: '2026-03-16',
+            slotStartAt: '11:00',
+            slotEndAt: '12:00',
+            lessonStartAt: new Date('2026-03-16T03:00:00.000Z'),
+            status: 'SCHEDULED',
+            leaveState: 'NONE',
+            originalTeacherId: 'tch_1',
+            currentTeacherId: 'tch_1',
+            studentProfileId: null,
+            actualStudentProfileId: null,
+            classId: 'cls_1',
+            holderAccountId: 'acc_mon_2',
+          },
+        ]),
+        countWeeklyBookedByTeachers: jest.fn().mockResolvedValue(new Map()),
+        findTeacherLessonsInRange: jest.fn().mockResolvedValue([
+          {
+            id: 'ts_1',
+            slotKind: 'ONE_ON_ONE',
+            lessonDate: '2026-03-16',
+            slotStartAt: '10:00',
+            slotEndAt: '10:30',
+            lessonStartAt: new Date('2026-03-16T02:00:00.000Z'),
+            status: 'SCHEDULED',
+            leaveState: 'NONE',
+            originalTeacherId: 'tch_1',
+            currentTeacherId: 'tch_1',
+            studentProfileId: 'stu_1',
+            actualStudentProfileId: 'stu_1',
+            classId: null,
+            holderAccountId: 'acc_mon_2',
+          },
+        ]),
+      } as never,
+      occupancyMapper: {
+        findByDateForTeachers: jest.fn().mockResolvedValue([]),
+        findByTeacherInRange: jest.fn().mockResolvedValue([]),
+      } as never,
+      teacherWeeklyTemplateMapper: {
+        findAllByTeacherIds: jest.fn().mockResolvedValue(new Map()),
+        findAllByTeacherId: jest.fn().mockResolvedValue({}),
+      } as never,
+      slotOverrideMapper: {
+        findByDateForTeachers: jest.fn().mockResolvedValue([]),
+        findByTeacherInRange: jest.fn().mockResolvedValue([]),
+      } as never,
+      studentProfileMapper: {
+        findMinimalByIds,
+        findByIds: findStudentByIds,
+        findNamesByIds: jest.fn().mockResolvedValue(new Map()),
+      } as never,
+      classMapper: {
+        findByIds: jest.fn().mockResolvedValue(
+          new Map([
+            [
+              'cls_1',
+              {
+                id: 'cls_1',
+                name: 'GroupAlphaStale',
+                shortName: 'GA',
+                monitorProfileId: 'mon_2',
+              },
+            ],
+          ])
+        ),
+      } as never,
+      monitorProfileMapper: {
+        findByIds: findMonitorByIds,
+      } as never,
+      attendanceAnomalyMapper: {
+        findActiveByTimeslotIds: jest.fn().mockResolvedValue([]),
+      } as never,
+      substitutionTicketMapper: {
+        findLatestByTimeslotIds: jest.fn().mockResolvedValue(new Map()),
+      } as never,
+      now: fixedNow,
+      entityDisplayCacheService: cache,
+    });
+
+    const dispatch = await service.getTodayDispatch(
+      { dayOffset: 0, viewMode: 'TEACHER', scope: 'ALL' },
+      { role: 'ADMIN', accountId: 'acc_admin' }
+    );
+
+    expect(getStudentDisplaySpy).toHaveBeenCalledWith(['stu_1']);
+    expect(getStudentParentDisplaySpy).not.toHaveBeenCalled();
+    expect(getClassDisplaySpy).toHaveBeenCalledWith(['cls_1']);
+    expect(getMonitorDisplaySpy).toHaveBeenCalledWith(['mon_2']);
+    expect(findMinimalByIds).not.toHaveBeenCalled();
+    expect(findMonitorByIds).not.toHaveBeenCalled();
+
+    const serialized = JSON.stringify(dispatch);
+    expect(serialized).not.toContain('SecretPetName');
+    expect(serialized).toContain('LeoCached');
+    expect(serialized).toContain('GroupAlphaCached');
+    expect(serialized).toContain('MonitorTwoCached');
+
+    // Live studentNote/status boundary in getTeacherWeekGrid still queries studentProfileMapper.findByIds directly.
+    await service.getTeacherWeekGrid(
+      { teacherId: 'tch_1', cycleOffset: 0 },
+      { role: 'ADMIN', accountId: 'acc_admin' }
+    );
+    expect(findStudentByIds).toHaveBeenCalledWith(['stu_1']);
+  });
+
+  it('CalendarGridService.getTeacherWeekGrid resolves coursewares and levels via EntityDisplayCacheService without N+1 findById calls', async () => {
+    const fixedNow = () => new Date('2026-12-01T02:00:00.000Z').getTime();
+    const cwFindById = jest.fn();
+    const lvlFindById = jest.fn();
+    const cwFindByIds = jest.fn().mockResolvedValue(
+      new Map([
+        [
+          'cw_1',
+          {
+            id: 'cw_1',
+            nameEn: 'Cached Phonics',
+            nameZh: 'Cached Phonics ZH',
+            coverKey: 'cw/cached.webp',
+          },
+        ],
+      ])
+    );
+    const lvlFindByIds = jest.fn().mockResolvedValue(
+      new Map([
+        [
+          'lvl_1',
+          {
+            id: 'lvl_1',
+            coursewareId: 'cw_1',
+            nameEn: 'Level 1 Cached',
+            sampleImageKeys: ['lvl/1.webp'],
+          },
+        ],
+      ])
+    );
+
+    const cache = new EntityDisplayCacheService({
+      coursewareMapper: { findByIds: cwFindByIds } as never,
+      coursewareLevelMapper: { findByIds: lvlFindByIds } as never,
+    });
+    const getCwSpy = jest.spyOn(cache, 'getCoursewareDisplayByIds');
+    const getLvlSpy = jest.spyOn(cache, 'getCoursewareLevelDisplayByIds');
+
+    const service = new CalendarGridService({
+      timeslotMapper: {
+        findTeacherLessonsInRange: jest.fn().mockResolvedValue([
+          makeTimeslot({
+            id: 'ts_cw_cache',
+            slotKind: 'ONE_ON_ONE',
+            scheduleKind: 'FIXED',
+            status: 'SCHEDULED',
+            lessonDate: '2026-12-01',
+            slotStartAt: '10:00',
+            slotEndAt: '10:30',
+            lessonStartAt: new Date('2026-12-01T02:00:00.000Z'),
+            originalTeacherId: 'tch_1',
+            currentTeacherId: 'tch_1',
+            studentProfileId: 'stu_1',
+            actualStudentProfileId: 'stu_1',
+          }),
+        ]),
+      } as never,
+      occupancyMapper: { findByTeacherInRange: jest.fn().mockResolvedValue([]) } as never,
+      slotOverrideMapper: { findByTeacherInRange: jest.fn().mockResolvedValue([]) } as never,
+      teacherProfileMapper: {
+        findAllWithDetails: jest.fn().mockResolvedValue([
+          { id: 'tch_1', displayName: 'TeacherOne', monitorProfileId: null },
+        ]),
+      } as never,
+      studentProfileMapper: {
+        findByIds: jest.fn().mockResolvedValue(
+          new Map([
+            ['stu_1', { id: 'stu_1', englishName: 'Leo', studentNote: '', status: 'ACTIVE' }],
+          ])
+        ),
+      } as never,
+      learningProgressMapper: {
+        listActiveByTarget: jest.fn().mockResolvedValue([
+          {
+            coursewareId: 'cw_1',
+            currentLevelId: 'lvl_1',
+            processNote: 'Unit 1',
+          },
+        ]),
+      } as never,
+      coursewareMapper: { findById: cwFindById } as never,
+      coursewareLevelMapper: { findById: lvlFindById } as never,
+      attendanceAnomalyMapper: { findActiveByTimeslotIds: jest.fn().mockResolvedValue([]) } as never,
+      substitutionTicketMapper: { findLatestByTimeslotIds: jest.fn().mockResolvedValue(new Map()) } as never,
+      entityDisplayCacheService: cache,
+      now: fixedNow,
+    });
+
+    const grid = await service.getTeacherWeekGrid(
+      { teacherId: 'tch_1', cycleOffset: 0 },
+      { role: 'ADMIN', accountId: 'acc_admin' }
+    );
+
+    expect(getCwSpy).toHaveBeenCalledWith(['cw_1']);
+    expect(getLvlSpy).toHaveBeenCalledWith(['lvl_1']);
+    expect(cwFindById).not.toHaveBeenCalled();
+    expect(lvlFindById).not.toHaveBeenCalled();
+
+    const cell = grid.days.find((d) => d.lessonDate === '2026-12-01')?.cells['10:00'];
+    expect(cell?.coursewareTitle).toBe('Cached Phonics');
+    expect(cell?.coursewareUrl).toBe('cw/cached.webp');
+    expect(cell?.coursewares?.[0]).toMatchObject({
+      coursewareId: 'cw_1',
+      title: 'Cached Phonics',
+      coverKey: 'cw/cached.webp',
+      levelId: 'lvl_1',
+      levelNameEn: 'Level 1 Cached',
+      sampleImageKeys: ['lvl/1.webp'],
+    });
   });
 });

@@ -84,6 +84,30 @@ export class CoursewareMapper extends BaseMapper<CoursewareRow> {
   }
 
   /**
+   * Batch-loads non-deleted coursewares by ID.
+   */
+  async findByIds(ids: string[], client?: PoolClient): Promise<Map<string, CoursewareRecord>> {
+    const result = new Map<string, CoursewareRecord>();
+    if (ids.length === 0) {
+      return result;
+    }
+
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE id = ANY($1::text[])
+        AND deleted_at IS NULL;
+    `;
+
+    const rows = await this.executeQuery<CoursewareRow>(sql, [ids], client);
+    for (const row of rows) {
+      const record = mapRowToCoursewareRecord(row);
+      result.set(record.id, record);
+    }
+    return result;
+  }
+
+  /**
    * Checks whether name_zh or name_en already exists (trimmed, case-insensitive) among non-deleted coursewares.
    */
   async existsNameCaseInsensitive(

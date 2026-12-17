@@ -22,6 +22,13 @@ import type {
   UrgentNoticeCard,
 } from '../m0/homeBadge.types.js';
 import type { BusinessView, CardSurface, NotificationRecord } from '../notification/notification.types.js';
+import type {
+  ClassDisplayProjection,
+  CoursewareDisplayProjection,
+  EntityDisplayCacheService,
+  StudentDisplayProjection,
+  TeacherDisplayProjection,
+} from '../shared/EntityDisplayCacheService.js';
 import type { SystemConfigService } from '../shared/SystemConfigService.js';
 import type {
   EmptyCourseMonitorContactDto,
@@ -43,6 +50,24 @@ import type {
 const UTC8_OFFSET_MS = 8 * 60 * 60 * 1000;
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 const COURSEWARE_PREVIEW_MAX_LENGTH = 40;
+
+async function resolveCoursewareDisplayMap(
+  coursewareIds: readonly string[],
+  entityDisplayCacheService: EntityDisplayCacheService | undefined,
+  coursewareMapper: CoursewareMapper
+): Promise<Map<string, CoursewareDisplayProjection | CoursewareRecord>> {
+  if (coursewareIds.length === 0) {
+    return new Map();
+  }
+  if (entityDisplayCacheService) {
+    return entityDisplayCacheService.getCoursewareDisplayByIds(coursewareIds);
+  }
+  if (typeof coursewareMapper.findByIds === 'function') {
+    return coursewareMapper.findByIds([...coursewareIds]);
+  }
+  const all = await coursewareMapper.listAll();
+  return new Map(all.map((cw) => [cw.id, cw]));
+}
 
 function formatUtc8Date(ms: number): string {
   const shifted = new Date(ms + UTC8_OFFSET_MS);
@@ -200,6 +225,7 @@ export interface ProductionParentHomeFeedAdapterDeps {
   courseOrderMapper?: CourseOrderMapper;
   creditDeductionMapper?: CreditDeductionMapper;
   now?: () => number;
+  entityDisplayCacheService?: EntityDisplayCacheService;
 }
 
 interface TaggedProgressItem {
@@ -237,6 +263,7 @@ export class ProductionParentHomeFeedAdapter implements ParentHomeFeedPort {
   private readonly courseOrderMapper: CourseOrderMapper;
   private readonly creditDeductionMapper: CreditDeductionMapper;
   private readonly now: () => number;
+  private readonly entityDisplayCacheService?: EntityDisplayCacheService;
 
   constructor(deps: ProductionParentHomeFeedAdapterDeps = {}) {
     this.studentProfileMapper = deps.studentProfileMapper ?? new StudentProfileMapper(deps.db);
@@ -250,6 +277,7 @@ export class ProductionParentHomeFeedAdapter implements ParentHomeFeedPort {
     this.courseOrderMapper = deps.courseOrderMapper ?? new CourseOrderMapper(deps.db);
     this.creditDeductionMapper = deps.creditDeductionMapper ?? new CreditDeductionMapper(deps.db);
     this.now = deps.now ?? (() => Date.now());
+    this.entityDisplayCacheService = deps.entityDisplayCacheService;
   }
 
   private filterNotificationsForStudent(
@@ -338,7 +366,6 @@ export class ProductionParentHomeFeedAdapter implements ParentHomeFeedPort {
       pendingRenewals,
       tierSummaryByStudent,
       holderMonitors,
-      coursewares,
       studentProgressLists,
       classProgressLists,
     ] = await Promise.all([
@@ -352,7 +379,6 @@ export class ProductionParentHomeFeedAdapter implements ParentHomeFeedPort {
       this.courseOrderMapper.findPendingRenewalByStudents(targetStudentIds),
       this.timeslotMapper.listUnscheduledTierSummariesByStudents(targetStudentIds),
       this.courseOrderMapper.findLatestHolderMonitorByStudents(targetStudentIds),
-      this.coursewareMapper.listAll(),
       Promise.all(
         targetStudentIds.map((studentId) =>
           this.learningProgressService.listTargetProgress(
@@ -378,6 +404,34 @@ export class ProductionParentHomeFeedAdapter implements ParentHomeFeedPort {
         )
       ),
     ]);
+
+    const activeStudentNameMap = new Map<string, string>(
+      activeStudents.map((s) => [s.id, s.nickname])
+    );
+
+    const displayStudentIds = Array.from(
+      new Set([
+        ...upcomingLessons.map((l) => l.studentProfileId),
+        ...pendingRenewals.map((r) => r.studentProfileId),
+      ].filter((id) => id.length > 0))
+    );
+    const displayTeacherIds = Array.from(
+      new Set(upcomingLessons.map((l) => l.teacherId).filter((id) => id.length > 0))
+    );
+
+    const [studentDisplayMap, teacherDisplayMap] = this.entityDisplayCacheService
+      ? await Promise.all([
+          displayStudentIds.length > 0
+            ? this.entityDisplayCacheService.getStudentDisplayByIds(displayStudentIds)
+            : Promise.resolve(new Map<string, StudentDisplayProjection>()),
+          displayTeacherIds.length > 0
+            ? this.entityDisplayCacheService.getTeacherDisplayByIds(displayTeacherIds)
+            : Promise.resolve(new Map<string, TeacherDisplayProjection>()),
+        ])
+      : [
+          new Map<string, StudentDisplayProjection>(),
+          new Map<string, TeacherDisplayProjection>(),
+        ];
 
     // 1. Notification card
     const knownOrderIds = new Set(pendingRenewals.map((r) => r.orderId));
@@ -429,12 +483,16 @@ export class ProductionParentHomeFeedAdapter implements ParentHomeFeedPort {
       return {
         kind: lesson.slotKind === 'GROUP' ? 'group_class' : '1v1',
         studentProfileId: lesson.studentProfileId,
-        studentNickname: lesson.studentNickname,
+        studentNickname:
+          studentDisplayMap.get(lesson.studentProfileId)?.canonicalEnglishName ??
+          (lesson.studentNickname || activeStudentNameMap.get(lesson.studentProfileId) || ''),
         lessonDate: lesson.lessonDate,
         startTime: lesson.slotStartAt,
         endTime: lesson.slotEndAt,
         teacherId: lesson.teacherId,
-        teacherDisplayName: lesson.teacherDisplayName,
+        teacherDisplayName:
+          teacherDisplayMap.get(lesson.teacherId)?.displayName ??
+          (lesson.teacherDisplayName || ''),
         countdownSeconds: Math.max(0, Math.floor((lesson.lessonStartAt.getTime() - nowMs) / 1000)),
         teacherClassinQrKey: lesson.teacherClassinQrKey,
         monitorWechatQrKey: lesson.monitorWechatQrKey,
@@ -466,7 +524,11 @@ export class ProductionParentHomeFeedAdapter implements ParentHomeFeedPort {
         : Math.max(0, distinctRenewalStudents.size - 1);
       reminderCard = {
         studentProfileId: firstRenewal.studentProfileId,
-        studentNickname: firstRenewal.studentNickname,
+        studentNickname:
+          studentDisplayMap.get(firstRenewal.studentProfileId)?.canonicalEnglishName ??
+          (firstRenewal.studentNickname ||
+            activeStudentNameMap.get(firstRenewal.studentProfileId) ||
+            ''),
         remainingCount: firstRenewal.totalLessons,
         deadlineAt: firstRenewal.overdueCancelAt
           ? firstRenewal.overdueCancelAt.toISOString()
@@ -507,12 +569,17 @@ export class ProductionParentHomeFeedAdapter implements ParentHomeFeedPort {
 
     let coursewareCandidate: ParentRawCoursewareCandidate | null = null;
     if (collected.length > 0) {
-      const coursewareMap = new Map<string, CoursewareRecord>(
-        coursewares.map((cw) => [cw.id, cw])
+      const coursewareIds = Array.from(
+        new Set(collected.map((entry) => entry.progress.coursewareId))
+      );
+      const coursewareDisplayMap = await resolveCoursewareDisplayMap(
+        coursewareIds,
+        this.entityDisplayCacheService,
+        this.coursewareMapper
       );
       const sorted = [...collected].sort(compareTaggedProgress);
       const items: ParentHomeFeedCoursewareItemDto[] = sorted.map((entry) => {
-        const cw = coursewareMap.get(entry.progress.coursewareId);
+        const cw = coursewareDisplayMap.get(entry.progress.coursewareId);
         const title = cw
           ? cw.nameEn || cw.nameZh || entry.progress.coursewareId
           : entry.progress.coursewareId;
@@ -613,6 +680,66 @@ export class ProductionParentHomeFeedAdapter implements ParentHomeFeedPort {
         : Promise.resolve({ items: [], hasMore: false }),
     ]);
 
+    const activeStudentNameMap = new Map<string, string>(
+      activeStudents.map((s) => [s.id, s.nickname])
+    );
+
+    const displayStudentIds = Array.from(
+      new Set([
+        ...bookedTimeslots.map((b) => b.studentProfileId),
+        ...ordersPage.items.map((o) => o.studentProfileId),
+        ...movementsPage.items.map((m) => m.studentProfileId),
+      ].filter((id) => id.length > 0))
+    );
+    const displayTeacherIds = Array.from(
+      new Set(
+        bookedTimeslots
+          .map((b) => b.teacherId ?? '')
+          .filter((id) => id.length > 0)
+      )
+    );
+    const displayClassIds = Array.from(
+      new Set(
+        ordersPage.items
+          .map((o) => o.classId ?? '')
+          .filter((id) => id.length > 0)
+      )
+    );
+
+    const [studentDisplayMap, teacherDisplayMap, classDisplayMap] = this.entityDisplayCacheService
+      ? await Promise.all([
+          displayStudentIds.length > 0
+            ? this.entityDisplayCacheService.getStudentDisplayByIds(displayStudentIds)
+            : Promise.resolve(new Map<string, StudentDisplayProjection>()),
+          displayTeacherIds.length > 0
+            ? this.entityDisplayCacheService.getTeacherDisplayByIds(displayTeacherIds)
+            : Promise.resolve(new Map<string, TeacherDisplayProjection>()),
+          displayClassIds.length > 0
+            ? this.entityDisplayCacheService.getClassDisplayByIds(displayClassIds)
+            : Promise.resolve(new Map<string, ClassDisplayProjection>()),
+        ])
+      : [
+          new Map<string, StudentDisplayProjection>(),
+          new Map<string, TeacherDisplayProjection>(),
+          new Map<string, ClassDisplayProjection>(),
+        ];
+
+    const enrichedBookedTimeslots = bookedTimeslots.map((slot) => ({
+      tsId: slot.tsId,
+      studentProfileId: slot.studentProfileId,
+      studentNickname:
+        studentDisplayMap.get(slot.studentProfileId)?.canonicalEnglishName ??
+        (slot.studentNickname || activeStudentNameMap.get(slot.studentProfileId) || ''),
+      lessonDate: slot.lessonDate,
+      startTime: slot.startTime,
+      endTime: slot.endTime,
+      teacherDisplayName:
+        (slot.teacherId ? teacherDisplayMap.get(slot.teacherId)?.displayName : undefined) ??
+        (slot.teacherDisplayName || ''),
+      kind: slot.kind,
+      status: slot.status,
+    }));
+
     const aggregatedTiers = new Map<number, number>();
     for (const studentId of targetStudentIds) {
       const studentTiers = tierSummaryByStudent.get(studentId) ?? {};
@@ -626,23 +753,34 @@ export class ProductionParentHomeFeedAdapter implements ParentHomeFeedPort {
       .map(([priceTierPoints, count]) => ({ priceTierPoints, count }));
     const totalAvailableCount = tierBreakdown.reduce((sum, item) => sum + item.count, 0);
 
-    const orders = ordersPage.items.map((o) => ({
-      orderId: o.orderId,
-      studentProfileId: o.studentProfileId,
-      studentNickname: o.studentNickname,
-      packageName: o.packageName,
-      totalCount: o.totalCount,
-      remainingCount: o.remainingCount,
-      priceTierPoints: o.priceTierPoints,
-      isRenewalPinned: o.isRenewalPinned,
-      status: o.status,
-      createdAt: o.createdAt.toISOString(),
-    }));
+    const orders = ordersPage.items.map((o) => {
+      const fallbackPackageName =
+        o.packageName || (o.orderKind === 'GROUP' ? 'Group Package' : '1v1 Package');
+      const resolvedPackageName =
+        (o.classId ? classDisplayMap.get(o.classId)?.className : undefined) ??
+        fallbackPackageName;
+      return {
+        orderId: o.orderId,
+        studentProfileId: o.studentProfileId,
+        studentNickname:
+          studentDisplayMap.get(o.studentProfileId)?.canonicalEnglishName ??
+          (o.studentNickname || activeStudentNameMap.get(o.studentProfileId) || ''),
+        packageName: resolvedPackageName,
+        totalCount: o.totalCount,
+        remainingCount: o.remainingCount,
+        priceTierPoints: o.priceTierPoints,
+        isRenewalPinned: o.isRenewalPinned,
+        status: o.status,
+        createdAt: o.createdAt.toISOString(),
+      };
+    });
 
     const movements = movementsPage.items.map((m) => ({
       movementId: m.movementId,
       studentProfileId: m.studentProfileId,
-      studentNickname: m.studentNickname,
+      studentNickname:
+        studentDisplayMap.get(m.studentProfileId)?.canonicalEnglishName ??
+        (m.studentNickname || activeStudentNameMap.get(m.studentProfileId) || ''),
       deltaCount: m.deltaCount,
       reasonCode: m.reasonCode,
       orderId: m.orderId,
@@ -671,7 +809,7 @@ export class ProductionParentHomeFeedAdapter implements ParentHomeFeedPort {
         totalAvailableCount,
         tierBreakdown,
       },
-      bookedTimeslots,
+      bookedTimeslots: enrichedBookedTimeslots,
       orders,
       movements,
       nextCursor,
@@ -692,18 +830,32 @@ export interface ProductionTeacherDashboardAdapterDeps {
   learningProgressService?: LearningProgressService;
   systemConfigService?: SystemConfigService;
   now?: () => number;
+  entityDisplayCacheService?: EntityDisplayCacheService;
 }
 
 function mapSlotRowToTeacherRawSlot(
   row: TeacherDashboardSlotRowRecord,
-  teacherProfileId: string
+  teacherProfileId: string,
+  classDisplayMap: ReadonlyMap<string, ClassDisplayProjection>,
+  activeClassNameMap: ReadonlyMap<string, string>
 ): TeacherRawLessonSlot {
+  const resolvedClassName = row.classId
+    ? (classDisplayMap.get(row.classId)?.className ??
+      row.className ??
+      activeClassNameMap.get(row.classId) ??
+      null)
+    : null;
+  const studentNickname =
+    row.slotKind === 'GROUP'
+      ? row.studentNickname || resolvedClassName || ''
+      : row.studentNickname;
+
   return {
     tsId: row.id,
     kind: row.slotKind === 'GROUP' ? 'group_class' : '1v1',
     studentProfileId: row.studentProfileId,
     classId: row.classId,
-    studentNickname: row.studentNickname,
+    studentNickname,
     studentNote: row.studentNote,
     lessonDate: row.lessonDate,
     startTime: row.slotStartAt,
@@ -723,6 +875,7 @@ export class ProductionTeacherDashboardAdapter implements TeacherDashboardPort {
   private readonly learningProgressService: LearningProgressService;
   private readonly systemConfigService?: SystemConfigService;
   private readonly now: () => number;
+  private readonly entityDisplayCacheService?: EntityDisplayCacheService;
 
   constructor(deps: ProductionTeacherDashboardAdapterDeps = {}) {
     this.timeslotMapper = deps.timeslotMapper ?? new TimeslotMapper(deps.db);
@@ -732,6 +885,7 @@ export class ProductionTeacherDashboardAdapter implements TeacherDashboardPort {
       deps.learningProgressService ?? new LearningProgressService({ db: deps.db });
     this.systemConfigService = deps.systemConfigService;
     this.now = deps.now ?? (() => Date.now());
+    this.entityDisplayCacheService = deps.entityDisplayCacheService;
   }
 
   async getRawDashboard(params: {
@@ -748,7 +902,7 @@ export class ProductionTeacherDashboardAdapter implements TeacherDashboardPort {
     const currentWeek = getUtc8WeekRange(nowMs, 0);
     const lastWeek = getUtc8WeekRange(nowMs, -1);
 
-    const [weeklyCounts, upcomingResult, completedResult, activeClasses, coursewares] =
+    const [weeklyCounts, upcomingResult, completedResult, activeClasses] =
       await Promise.all([
         this.timeslotMapper.countTeacherWeeklySummary(
           params.teacherProfileId,
@@ -779,7 +933,6 @@ export class ProductionTeacherDashboardAdapter implements TeacherDashboardPort {
           teacherProfileId: params.teacherProfileId,
           status: 'ACTIVE',
         }),
-        this.coursewareMapper.listAll(),
       ]);
 
     const studentTargetIds = new Set<string>();
@@ -833,17 +986,27 @@ export class ProductionTeacherDashboardAdapter implements TeacherDashboardPort {
       ),
     ]);
 
-    const coursewareMap = new Map<string, CoursewareRecord>(
-      coursewares.map((cw) => [cw.id, cw])
+    const allProgressEntries = [...studentProgressEntries, ...classProgressEntries];
+    const coursewareIds = Array.from(
+      new Set(
+        allProgressEntries.flatMap((entry) =>
+          entry.progress.map((progress) => progress.coursewareId)
+        )
+      )
+    );
+    const coursewareDisplayMap = await resolveCoursewareDisplayMap(
+      coursewareIds,
+      this.entityDisplayCacheService,
+      this.coursewareMapper
     );
     const coursewareCandidatesByTarget: Record<string, TeacherRawCoursewareCandidate[]> = {};
 
-    for (const entry of [...studentProgressEntries, ...classProgressEntries]) {
+    for (const entry of allProgressEntries) {
       if (entry.progress.length === 0) {
         continue;
       }
       coursewareCandidatesByTarget[entry.targetId] = entry.progress.map((progress) => {
-        const cw = coursewareMap.get(progress.coursewareId);
+        const cw = coursewareDisplayMap.get(progress.coursewareId);
         const updatedDate = progress.lastTeacherUpdatedAt ?? progress.lastUpdatedAt;
         return {
           coursewareId: progress.coursewareId,
@@ -856,11 +1019,26 @@ export class ProductionTeacherDashboardAdapter implements TeacherDashboardPort {
       });
     }
 
+    const activeClassNameMap = new Map<string, string>(
+      activeClasses.map((c) => [c.id, c.name])
+    );
+    const slotClassIds = Array.from(
+      new Set(
+        [...upcomingResult.rows, ...completedResult.rows]
+          .map((row) => row.classId ?? '')
+          .filter((id) => id.length > 0)
+      )
+    );
+    const classDisplayMap =
+      this.entityDisplayCacheService && slotClassIds.length > 0
+        ? await this.entityDisplayCacheService.getClassDisplayByIds(slotClassIds)
+        : new Map<string, ClassDisplayProjection>();
+
     const upcomingSlots = upcomingResult.rows.map((row) =>
-      mapSlotRowToTeacherRawSlot(row, params.teacherProfileId)
+      mapSlotRowToTeacherRawSlot(row, params.teacherProfileId, classDisplayMap, activeClassNameMap)
     );
     const completedSlots = completedResult.rows.map((row) =>
-      mapSlotRowToTeacherRawSlot(row, params.teacherProfileId)
+      mapSlotRowToTeacherRawSlot(row, params.teacherProfileId, classDisplayMap, activeClassNameMap)
     );
 
     const upcomingLessonsCount = Math.max(

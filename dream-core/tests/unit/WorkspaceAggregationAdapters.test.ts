@@ -6,6 +6,7 @@ import {
   CourseOrderMapper,
   CoursewareMapper,
   CreditDeductionMapper,
+  EntityDisplayCacheService,
   LearningProgressService,
   MonitorProfileMapper,
   NotificationMapper,
@@ -792,6 +793,440 @@ describe('WorkspaceAggregationAdapters (M0 Home Feed Production Adapters)', () =
       });
 
       expect(raw.coursewareCandidatesByTarget?.cls_1).toHaveLength(1);
+    });
+  });
+
+  describe('EntityDisplayCacheService enrichment in WorkspaceAggregationAdapters', () => {
+    it('ProductionParentHomeFeedAdapter enriches student/teacher/class names via EntityDisplayCacheService and falls back cleanly when omitted', async () => {
+      const entityDisplayCacheService = new EntityDisplayCacheService({
+        studentProfileMapper: {
+          findByIds: jest.fn(async () => new Map([
+            ['stu_01', { id: 'stu_01', nickname: 'AliceCache', realName: 'SecretPet', status: 'ACTIVE', archiveReasonType: null }],
+          ])) as never,
+        },
+        teacherProfileMapper: {
+          findByIds: jest.fn(async () => new Map([
+            ['tch_01', { id: 'tch_01', displayName: 'TeacherCache', accountId: 'acc_t1', monitorProfileId: null }],
+          ])) as never,
+        },
+        classMapper: {
+          findByIds: jest.fn(async () => new Map([
+            ['cls_01', { id: 'cls_01', name: 'Phonics Group Cache' }],
+          ])) as never,
+        },
+        monitorProfileMapper: { findByIds: jest.fn(async () => new Map()) },
+      });
+
+      const baseDeps = {
+        studentProfileMapper: {
+          findActiveByAccountId: jest.fn(async () => [
+            { id: 'stu_01', nickname: 'AliceFallback', accountId: 'acc_p1', status: 'ACTIVE' },
+          ]),
+        } as unknown as StudentProfileMapper,
+        classStudentMapper: {
+          listActiveClassIdsByStudent: jest.fn(async () => ['cls_01']),
+        } as unknown as ClassStudentMapper,
+        notificationMapper: {
+          listUnreadForHomeBadges: jest.fn(async () => []),
+        } as unknown as NotificationMapper,
+        timeslotMapper: {
+          findUpcomingLessonsForStudents: jest.fn(async () => [
+            {
+              id: 'ts_up_1',
+              slotKind: 'ONE_ON_ONE' as const,
+              studentProfileId: 'stu_01',
+              studentNickname: '',
+              classId: null,
+              className: null,
+              lessonDate: '2026-04-01',
+              slotStartAt: '19:00',
+              slotEndAt: '19:25',
+              lessonStartAt: new Date('2026-04-01T11:00:00.000Z'),
+              lessonEndAt: new Date('2026-04-01T11:25:00.000Z'),
+              teacherId: 'tch_01',
+              teacherDisplayName: 'TeacherCache',
+              teacherClassinQrKey: null,
+              monitorProfileId: null,
+              monitorWechatQrKey: null,
+              leaveState: 'NONE' as const,
+            },
+          ]),
+          listUnscheduledTierSummariesByStudents: jest.fn(async () => new Map()),
+          findBookedTimeslotsByStudents: jest.fn(async () => [
+            {
+              tsId: 'ts_bk_1',
+              studentProfileId: 'stu_01',
+              studentNickname: '',
+              lessonDate: '2026-04-01',
+              startTime: '19:00',
+              endTime: '19:25',
+              teacherId: 'tch_01',
+              teacherDisplayName: '',
+              kind: '1v1' as const,
+              status: 'SCHEDULED',
+            },
+          ]),
+        } as unknown as TimeslotMapper,
+        courseOrderMapper: {
+          hasPaidOneOnOneOrderByParentAccount: jest.fn(async () => true),
+          findPendingRenewalByStudents: jest.fn(async () => [
+            {
+              orderId: 'ord_ren_1',
+              studentProfileId: 'stu_01',
+              studentNickname: '',
+              packageName: '1v1 Renewal',
+              totalLessons: 8,
+              priceTierPoints: 100,
+              overdueCancelAt: null,
+              monitorProfileId: null,
+              monitorWechatQrKey: null,
+            },
+          ]),
+          findLatestHolderMonitorByStudents: jest.fn(async () => []),
+          listParentOrdersKeyset: jest.fn(async () => ({
+            hasMore: false,
+            items: [
+              {
+                orderId: 'ord_grp_1',
+                studentProfileId: 'stu_01',
+                studentNickname: '',
+                classId: 'cls_01',
+                orderKind: 'GROUP' as const,
+                packageName: '',
+                totalCount: 10,
+                remainingCount: 5,
+                priceTierPoints: 100,
+                isRenewalPinned: false,
+                status: 'PAID',
+                createdAt: new Date('2026-04-01T00:00:00.000Z'),
+              },
+            ],
+          })),
+        } as unknown as CourseOrderMapper,
+        creditDeductionMapper: {
+          listParentMovementsKeyset: jest.fn(async () => ({
+            hasMore: false,
+            items: [
+              {
+                movementId: 'ded_1',
+                studentProfileId: 'stu_01',
+                studentNickname: '',
+                deltaCount: -1,
+                reasonCode: 'ONE_ON_ONE_MANUAL',
+                orderId: 'ord_grp_1',
+                tsId: null,
+                totalPoints: 100,
+                financeRemark: '',
+                createdAt: new Date('2026-04-01T00:00:00.000Z'),
+              },
+            ],
+          })),
+        } as unknown as CreditDeductionMapper,
+        coursewareMapper: { listAll: jest.fn(async () => []) } as unknown as CoursewareMapper,
+        learningProgressService: { listTargetProgress: jest.fn(async () => []) } as unknown as LearningProgressService,
+        now: () => Date.parse('2026-04-01T00:00:00.000Z'),
+      };
+
+      const cachedAdapter = new ProductionParentHomeFeedAdapter({
+        ...baseDeps,
+        entityDisplayCacheService,
+      });
+
+      const rawFeed = await cachedAdapter.getRawHomeFeed({ accountId: 'acc_p1' });
+      expect(rawFeed.nextLessonCandidates[0].studentNickname).toBe('AliceCache');
+      expect(rawFeed.nextLessonCandidates[0].teacherDisplayName).toBe('TeacherCache');
+      expect(rawFeed.reminderCard?.studentNickname).toBe('AliceCache');
+
+      const ordersAssets = await cachedAdapter.getAssetsAndBills({
+        accountId: 'acc_p1',
+        query: { tab: 'orders', limit: 10 },
+      });
+      expect(ordersAssets.bookedTimeslots[0]).toMatchObject({
+        studentNickname: 'AliceCache',
+        teacherDisplayName: 'TeacherCache',
+      });
+      expect(ordersAssets.orders[0]).toMatchObject({
+        studentNickname: 'AliceCache',
+        packageName: 'Phonics Group Cache',
+      });
+
+      const movementsAssets = await cachedAdapter.getAssetsAndBills({
+        accountId: 'acc_p1',
+        query: { tab: 'movements', limit: 10 },
+      });
+      expect(movementsAssets.movements[0].studentNickname).toBe('AliceCache');
+
+      // Fallback when entityDisplayCacheService is omitted
+      const fallbackAdapter = new ProductionParentHomeFeedAdapter(baseDeps);
+      const fallbackFeed = await fallbackAdapter.getRawHomeFeed({ accountId: 'acc_p1' });
+      expect(fallbackFeed.nextLessonCandidates[0].studentNickname).toBe('AliceFallback');
+      const fallbackOrders = await fallbackAdapter.getAssetsAndBills({
+        accountId: 'acc_p1',
+        query: { tab: 'orders', limit: 10 },
+      });
+      expect(fallbackOrders.orders[0].studentNickname).toBe('AliceFallback');
+      expect(fallbackOrders.orders[0].packageName).toBe('Group Package');
+      expect(fallbackOrders.bookedTimeslots[0].teacherDisplayName).toBe('');
+    });
+
+    it('ProductionTeacherDashboardAdapter resolves GROUP className via EntityDisplayCacheService and falls back to activeClasses', async () => {
+      const entityDisplayCacheService = new EntityDisplayCacheService({
+        studentProfileMapper: { findByIds: jest.fn(async () => new Map()) },
+        teacherProfileMapper: { findByIds: jest.fn(async () => new Map()) },
+        classMapper: {
+          findByIds: jest.fn(async () => new Map([
+            ['cls_sub', { id: 'cls_sub', name: 'Sub Group Cache' }],
+          ])) as never,
+        },
+        monitorProfileMapper: { findByIds: jest.fn(async () => new Map()) },
+      });
+
+      const baseDeps = {
+        timeslotMapper: {
+          countTeacherWeeklySummary: jest.fn(async () => ({
+            currentCompleted: 0,
+            currentEffective: 1,
+            lastCompleted: 0,
+            lastEffective: 0,
+          })),
+          findTeacherDashboardSlots: jest.fn(async ({ status }: { status: string }) =>
+            status === 'SCHEDULED'
+              ? {
+                  total: 1,
+                  rows: [
+                    {
+                      id: 'ts_grp_sub',
+                      slotKind: 'GROUP' as const,
+                      status: 'SCHEDULED' as const,
+                      studentProfileId: null,
+                      classId: 'cls_sub',
+                      studentNickname: '',
+                      studentNote: '',
+                      className: null,
+                      lessonDate: '2026-04-01',
+                      slotStartAt: '10:00',
+                      slotEndAt: '10:30',
+                      originalTeacherId: 'tch_other',
+                      currentTeacherId: 'tch_1',
+                    },
+                  ],
+                }
+              : { total: 0, rows: [] }
+          ),
+        } as unknown as TimeslotMapper,
+        classMapper: {
+          listByFilter: jest.fn(async () => [
+            { id: 'cls_sub', name: 'Active Class Fallback' },
+          ]),
+        } as unknown as ClassMapper,
+        coursewareMapper: { listAll: jest.fn(async () => []) } as unknown as CoursewareMapper,
+        learningProgressService: { listTargetProgress: jest.fn(async () => []) } as unknown as LearningProgressService,
+        now: () => Date.parse('2026-04-01T00:00:00.000Z'),
+      };
+
+      const cachedAdapter = new ProductionTeacherDashboardAdapter({
+        ...baseDeps,
+        entityDisplayCacheService,
+      });
+      const cachedRaw = await cachedAdapter.getRawDashboard({
+        accountId: 'acc_t1',
+        teacherProfileId: 'tch_1',
+        upcomingOffset: 0,
+        completedOffset: 0,
+        limit: 6,
+      });
+      expect(cachedRaw.upcomingSlots[0].studentNickname).toBe('Sub Group Cache');
+
+      const fallbackAdapter = new ProductionTeacherDashboardAdapter(baseDeps);
+      const fallbackRaw = await fallbackAdapter.getRawDashboard({
+        accountId: 'acc_t1',
+        teacherProfileId: 'tch_1',
+        upcomingOffset: 0,
+        completedOffset: 0,
+        limit: 6,
+      });
+      expect(fallbackRaw.upcomingSlots[0].studentNickname).toBe('Active Class Fallback');
+    });
+
+    it('ProductionParentHomeFeedAdapter and ProductionTeacherDashboardAdapter avoid coursewareMapper.listAll(), skip cache when no progress exists, and use getCoursewareDisplayByIds when bindings exist', async () => {
+      const cwFindByIds = jest.fn(async (ids: string[]) => {
+        const map = new Map();
+        for (const id of ids) {
+          map.set(id, {
+            id,
+            nameEn: `Cached Courseware ${id}`,
+            nameZh: `Cached ZH ${id}`,
+            coverKey: null,
+          });
+        }
+        return map;
+      });
+      const entityDisplayCacheService = new EntityDisplayCacheService({
+        studentProfileMapper: { findByIds: jest.fn(async () => new Map()) },
+        teacherProfileMapper: { findByIds: jest.fn(async () => new Map()) },
+        classMapper: { findByIds: jest.fn(async () => new Map()) },
+        monitorProfileMapper: { findByIds: jest.fn(async () => new Map()) },
+        coursewareMapper: { findByIds: cwFindByIds } as never,
+      });
+      const getCwSpy = jest.spyOn(entityDisplayCacheService, 'getCoursewareDisplayByIds');
+      const parentListAllSpy = jest.fn(async () => []);
+
+      const parentEmptyAdapter = new ProductionParentHomeFeedAdapter({
+        studentProfileMapper: {
+          findActiveByAccountId: jest.fn(async () => [{ id: 'stu_1', nickname: 'Leo' }]),
+        } as unknown as StudentProfileMapper,
+        classStudentMapper: { listActiveClassIdsByStudent: jest.fn(async () => []) } as unknown as ClassStudentMapper,
+        notificationMapper: { listUnreadForHomeBadges: jest.fn(async () => []) } as unknown as NotificationMapper,
+        timeslotMapper: {
+          findUpcomingLessonsForStudents: jest.fn(async () => []),
+          listUnscheduledTierSummariesByStudents: jest.fn(async () => new Map()),
+        } as unknown as TimeslotMapper,
+        courseOrderMapper: {
+          hasPaidOneOnOneOrderByParentAccount: jest.fn(async () => true),
+          findPendingRenewalByStudents: jest.fn(async () => []),
+          findLatestHolderMonitorByStudents: jest.fn(async () => new Map()),
+        } as unknown as CourseOrderMapper,
+        creditDeductionMapper: {} as unknown as CreditDeductionMapper,
+        coursewareMapper: { listAll: parentListAllSpy } as unknown as CoursewareMapper,
+        learningProgressService: { listTargetProgress: jest.fn(async () => []) } as unknown as LearningProgressService,
+        entityDisplayCacheService,
+        now: () => Date.parse('2026-04-01T00:00:00.000Z'),
+      });
+
+      const emptyFeed = await parentEmptyAdapter.getRawHomeFeed({ accountId: 'acc_p1' });
+      expect(emptyFeed.coursewareCandidate).toBeNull();
+      expect(parentListAllSpy).not.toHaveBeenCalled();
+      expect(getCwSpy).not.toHaveBeenCalled();
+
+      const parentWithProgressAdapter = new ProductionParentHomeFeedAdapter({
+        studentProfileMapper: {
+          findActiveByAccountId: jest.fn(async () => [{ id: 'stu_1', nickname: 'Leo' }]),
+        } as unknown as StudentProfileMapper,
+        classStudentMapper: { listActiveClassIdsByStudent: jest.fn(async () => []) } as unknown as ClassStudentMapper,
+        notificationMapper: { listUnreadForHomeBadges: jest.fn(async () => []) } as unknown as NotificationMapper,
+        timeslotMapper: {
+          findUpcomingLessonsForStudents: jest.fn(async () => []),
+          listUnscheduledTierSummariesByStudents: jest.fn(async () => new Map()),
+        } as unknown as TimeslotMapper,
+        courseOrderMapper: {
+          hasPaidOneOnOneOrderByParentAccount: jest.fn(async () => true),
+          findPendingRenewalByStudents: jest.fn(async () => []),
+          findLatestHolderMonitorByStudents: jest.fn(async () => new Map()),
+        } as unknown as CourseOrderMapper,
+        creditDeductionMapper: {} as unknown as CreditDeductionMapper,
+        coursewareMapper: { listAll: parentListAllSpy } as unknown as CoursewareMapper,
+        learningProgressService: {
+          listTargetProgress: jest.fn(async () => [
+            {
+              coursewareId: 'cw_p1',
+              processNote: 'Unit 2',
+              sortOrder: 1,
+              lastTeacherUpdatedAt: new Date('2026-04-01T00:00:00.000Z'),
+              lastUpdatedAt: new Date('2026-04-01T00:00:00.000Z'),
+            },
+          ]),
+        } as unknown as LearningProgressService,
+        entityDisplayCacheService,
+        now: () => Date.parse('2026-04-01T00:00:00.000Z'),
+      });
+
+      const populatedFeed = await parentWithProgressAdapter.getRawHomeFeed({ accountId: 'acc_p1' });
+      expect(populatedFeed.coursewareCandidate?.primaryTitle).toBe('Cached Courseware cw_p1');
+      expect(parentListAllSpy).not.toHaveBeenCalled();
+      expect(getCwSpy).toHaveBeenCalledWith(['cw_p1']);
+
+      getCwSpy.mockClear();
+      const teacherListAllSpy = jest.fn(async () => []);
+      const teacherEmptyAdapter = new ProductionTeacherDashboardAdapter({
+        timeslotMapper: {
+          countTeacherWeeklySummary: jest.fn(async () => ({
+            currentCompleted: 0,
+            currentEffective: 0,
+            lastCompleted: 0,
+            lastEffective: 0,
+          })),
+          findTeacherDashboardSlots: jest.fn(async () => ({ total: 0, rows: [] })),
+        } as unknown as TimeslotMapper,
+        classMapper: { listByFilter: jest.fn(async () => []) } as unknown as ClassMapper,
+        coursewareMapper: { listAll: teacherListAllSpy } as unknown as CoursewareMapper,
+        learningProgressService: { listTargetProgress: jest.fn(async () => []) } as unknown as LearningProgressService,
+        entityDisplayCacheService,
+        now: () => Date.parse('2026-04-01T00:00:00.000Z'),
+      });
+
+      await teacherEmptyAdapter.getRawDashboard({
+        accountId: 'acc_t1',
+        teacherProfileId: 'tch_1',
+        upcomingOffset: 0,
+        completedOffset: 0,
+        limit: 6,
+      });
+      expect(teacherListAllSpy).not.toHaveBeenCalled();
+      expect(getCwSpy).not.toHaveBeenCalled();
+
+      const teacherWithProgressAdapter = new ProductionTeacherDashboardAdapter({
+        timeslotMapper: {
+          countTeacherWeeklySummary: jest.fn(async () => ({
+            currentCompleted: 0,
+            currentEffective: 0,
+            lastCompleted: 0,
+            lastEffective: 0,
+          })),
+          findTeacherDashboardSlots: jest.fn(async ({ status }: { status: string }) =>
+            status === 'SCHEDULED'
+              ? {
+                  total: 1,
+                  rows: [
+                    {
+                      id: 'ts_1',
+                      slotKind: 'ONE_ON_ONE' as const,
+                      status: 'SCHEDULED' as const,
+                      studentProfileId: 'stu_1',
+                      classId: null,
+                      studentNickname: 'Leo',
+                      studentNote: '',
+                      className: null,
+                      lessonDate: '2026-04-01',
+                      slotStartAt: '10:00',
+                      slotEndAt: '10:30',
+                      originalTeacherId: 'tch_1',
+                      currentTeacherId: 'tch_1',
+                    },
+                  ],
+                }
+              : { total: 0, rows: [] }
+          ),
+        } as unknown as TimeslotMapper,
+        classMapper: { listByFilter: jest.fn(async () => []) } as unknown as ClassMapper,
+        coursewareMapper: { listAll: teacherListAllSpy } as unknown as CoursewareMapper,
+        learningProgressService: {
+          listTargetProgress: jest.fn(async () => [
+            {
+              coursewareId: 'cw_t1',
+              processNote: 'Unit 5',
+              primaryTeacherProfileId: 'tch_1',
+              sortOrder: 1,
+              lastTeacherUpdatedAt: new Date('2026-04-01T00:00:00.000Z'),
+              lastUpdatedAt: new Date('2026-04-01T00:00:00.000Z'),
+            },
+          ]),
+        } as unknown as LearningProgressService,
+        entityDisplayCacheService,
+        now: () => Date.parse('2026-04-01T00:00:00.000Z'),
+      });
+
+      const teacherRaw = await teacherWithProgressAdapter.getRawDashboard({
+        accountId: 'acc_t1',
+        teacherProfileId: 'tch_1',
+        upcomingOffset: 0,
+        completedOffset: 0,
+        limit: 6,
+      });
+      expect(teacherRaw.coursewareCandidatesByTarget?.['stu_1']?.[0].title).toBe(
+        'Cached Courseware cw_t1'
+      );
+      expect(teacherListAllSpy).not.toHaveBeenCalled();
+      expect(getCwSpy).toHaveBeenCalledWith(['cw_t1']);
     });
   });
 });

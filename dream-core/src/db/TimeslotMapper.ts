@@ -5,7 +5,7 @@ import { DatabaseService, generateShortUuid } from '@topeetop/shared-core';
 import { BaseMapper } from './BaseMapper.js';
 import { formatDateOnly } from '../types/teacherProfile.types.js';
 import type {
-  BlockingFutureSlotDto,
+  FutureScheduledLessonItem,
   TimeslotCancelledReason,
   TimeslotKind,
   TimeslotLeaveState,
@@ -117,6 +117,7 @@ export interface ParentBookedTimeslotRecord {
   lessonDate: string;
   startTime: string;
   endTime: string;
+  teacherId?: string;
   teacherDisplayName: string;
   kind: '1v1' | 'group_class';
   status: string;
@@ -755,29 +756,22 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
   }
 
   /**
-   * Lists future SCHEDULED lessons for a student on or after the given UTC+8 date,
-   * including teacher and supervising monitor display names, to explain deduction blocking.
+   * Lists future SCHEDULED lessons for a student on or after the given UTC+8 date
+   * with the assigned teacher ID to explain deduction blocking.
    */
   async listFutureScheduledByStudent(
     studentProfileId: string,
     fromDateUtc8: string,
     client?: PoolClient
-  ): Promise<BlockingFutureSlotDto[]> {
+  ): Promise<FutureScheduledLessonItem[]> {
     const sql = `
       SELECT
         ts.id AS timeslot_id,
         ts.lesson_date,
         TO_CHAR(ts.slot_start_at, 'HH24:MI') AS start_time,
         TO_CHAR(ts.slot_end_at, 'HH24:MI') AS end_time,
-        COALESCE(tp.display_name, '') AS teacher_name,
-        COALESCE(mp.display_name, '') AS teacher_monitor_name
+        COALESCE(ts.current_teacher_id, ts.original_teacher_id) AS teacher_id
       FROM ${this.fullTableName} ts
-      LEFT JOIN dream.teacher_profiles tp
-        ON tp.id = COALESCE(ts.current_teacher_id, ts.original_teacher_id)
-       AND tp.deleted_at IS NULL
-      LEFT JOIN dream.monitor_profiles mp
-        ON mp.id = tp.monitor_profile_id
-       AND mp.deleted_at IS NULL
       WHERE ts.student_profile_id = $1
         AND ts.status = 'SCHEDULED'
         AND ts.lesson_date >= $2::date
@@ -789,8 +783,7 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
         lesson_date: Date | string;
         start_time: string | null;
         end_time: string | null;
-        teacher_name: string;
-        teacher_monitor_name: string;
+        teacher_id: string | null;
       }
     >(sql, [studentProfileId, fromDateUtc8], client);
 
@@ -799,8 +792,7 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
       lessonDate: normalizeDateOnly(row.lesson_date) ?? '',
       startTime: normalizeTimeHm(row.start_time) ?? '',
       endTime: normalizeTimeHm(row.end_time) ?? '',
-      teacherName: row.teacher_name ?? '',
-      teacherMonitorName: row.teacher_monitor_name ?? '',
+      teacherId: row.teacher_id ?? null,
     }));
   }
 
@@ -2302,7 +2294,6 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
         ts.id,
         ts.slot_kind,
         COALESCE(ts.actual_student_profile_id, cs.student_profile_id) AS resolved_student_profile_id,
-        COALESCE(sp.nickname, '') AS student_nickname,
         ts.class_id,
         c.name AS class_name,
         ts.lesson_date,
@@ -2322,9 +2313,6 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
        AND cs.class_id = ts.class_id
        AND cs.status = 'ACTIVE'
        AND cs.student_profile_id = ANY($1::varchar[])
-      LEFT JOIN dream.student_profiles sp
-        ON sp.id = COALESCE(ts.actual_student_profile_id, cs.student_profile_id)
-       AND sp.deleted_at IS NULL
       LEFT JOIN dream.classes c
         ON c.id = ts.class_id
        AND c.deleted_at IS NULL
@@ -2349,7 +2337,6 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
         id: string;
         slot_kind: TimeslotKind;
         resolved_student_profile_id: string;
-        student_nickname: string;
         class_id: string | null;
         class_name: string | null;
         lesson_date: Date | string;
@@ -2370,7 +2357,7 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
       id: row.id,
       slotKind: row.slot_kind,
       studentProfileId: row.resolved_student_profile_id,
-      studentNickname: row.student_nickname,
+      studentNickname: '',
       classId: row.class_id ?? null,
       className: row.class_name ?? null,
       lessonDate: normalizeDateOnly(row.lesson_date) ?? '',
@@ -2423,9 +2410,8 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
         ts.status,
         ts.actual_student_profile_id,
         ts.class_id,
-        COALESCE(sp.nickname, c.name, '') AS student_nickname,
+        COALESCE(sp.nickname, '') AS student_nickname,
         COALESCE(sp.student_note, '') AS student_note,
-        c.name AS class_name,
         ts.lesson_date,
         ts.slot_start_at,
         ts.slot_end_at,
@@ -2435,9 +2421,6 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
       LEFT JOIN dream.student_profiles sp
         ON sp.id = ts.actual_student_profile_id
        AND sp.deleted_at IS NULL
-      LEFT JOIN dream.classes c
-        ON c.id = ts.class_id
-       AND c.deleted_at IS NULL
       WHERE ts.current_teacher_id = $1
         AND ts.status = $2
         AND ts.lesson_date >= $3::date
@@ -2458,7 +2441,6 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
           class_id: string | null;
           student_nickname: string;
           student_note: string;
-          class_name: string | null;
           lesson_date: Date | string;
           slot_start_at: string;
           slot_end_at: string;
@@ -2478,7 +2460,7 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
         classId: row.class_id ?? null,
         studentNickname: row.student_nickname,
         studentNote: row.student_note ?? '',
-        className: row.class_name ?? null,
+        className: null,
         lessonDate: normalizeDateOnly(row.lesson_date) ?? '',
         slotStartAt: normalizeTimeHm(row.slot_start_at) ?? '',
         slotEndAt: normalizeTimeHm(row.slot_end_at) ?? '',
@@ -2555,11 +2537,10 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
       SELECT
         ts.id AS ts_id,
         COALESCE(ts.actual_student_profile_id, cs.student_profile_id) AS resolved_student_profile_id,
-        COALESCE(sp.nickname, '') AS student_nickname,
         ts.lesson_date,
         ts.slot_start_at,
         ts.slot_end_at,
-        COALESCE(tp.display_name, '') AS teacher_display_name,
+        COALESCE(ts.current_teacher_id, ts.original_teacher_id) AS teacher_id,
         ts.slot_kind,
         ts.status
       FROM ${this.fullTableName} ts
@@ -2568,12 +2549,6 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
        AND cs.class_id = ts.class_id
        AND cs.status = 'ACTIVE'
        AND cs.student_profile_id = ANY($1::varchar[])
-      LEFT JOIN dream.student_profiles sp
-        ON sp.id = COALESCE(ts.actual_student_profile_id, cs.student_profile_id)
-       AND sp.deleted_at IS NULL
-      LEFT JOIN dream.teacher_profiles tp
-        ON tp.id = COALESCE(ts.current_teacher_id, ts.original_teacher_id)
-       AND tp.deleted_at IS NULL
       WHERE ts.status = 'SCHEDULED'
         AND ts.lesson_date >= $2::date
         AND (
@@ -2588,11 +2563,10 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
       QueryResultRow & {
         ts_id: string;
         resolved_student_profile_id: string;
-        student_nickname: string;
         lesson_date: Date | string;
         slot_start_at: string;
         slot_end_at: string;
-        teacher_display_name: string;
+        teacher_id: string;
         slot_kind: TimeslotKind;
         status: string;
       }
@@ -2601,11 +2575,12 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
     return rows.map((row) => ({
       tsId: row.ts_id,
       studentProfileId: row.resolved_student_profile_id,
-      studentNickname: row.student_nickname,
+      studentNickname: '',
       lessonDate: normalizeDateOnly(row.lesson_date) ?? '',
       startTime: normalizeTimeHm(row.slot_start_at) ?? '',
       endTime: normalizeTimeHm(row.slot_end_at) ?? '',
-      teacherDisplayName: row.teacher_display_name,
+      teacherId: row.teacher_id ?? '',
+      teacherDisplayName: '',
       kind: row.slot_kind === 'GROUP' ? 'group_class' : '1v1',
       status: row.status,
     }));

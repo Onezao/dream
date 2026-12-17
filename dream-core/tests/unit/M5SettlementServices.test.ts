@@ -6,6 +6,7 @@ import type { PoolClient } from 'pg';
 import {
   AnomalyRefundService,
   DailyCloseLessonService,
+  EntityDisplayCacheService,
   TeacherSalaryService,
   TransferCollectionService,
   computeTrialTotalPoints,
@@ -1314,6 +1315,154 @@ describe('M5 Settlement Services (DI Unit)', () => {
         remark: 'Dev seed',
       });
       expect(detail.order.status).toBe('COMPLETED_DEPOSITED');
+    });
+
+    it('batch-resolves studentCanonicalName, actualStudentCanonicalName, and originalTeacherName via EntityDisplayCacheService without petName', async () => {
+      const { db } = createMockDbWithTx();
+      const weeklyOrder = {
+        id: 'tr_cache',
+        orderNo: 'TR-CACHE',
+        orderType: 'WEEKLY',
+        holderAccountId: 'acc_mon1',
+        status: 'PENDING_CONFIRM',
+        approvedBy: null,
+      };
+      const transferOrderItemMapper = {
+        listDetailedByOrderId: jest.fn().mockResolvedValue([
+          {
+            timeslotId: 'ts_1',
+            isActiveBinding: true,
+            releasedReason: null,
+            studentProfileId: 'stu_1',
+            parentAccountId: 'acc_parent1',
+            originalStudentProfileId: 'stu_1',
+            actualStudentProfileId: 'stu_2',
+            originalTeacherId: 'tch_orig',
+            studentCanonicalName: '',
+            actualStudentCanonicalName: '',
+            teacherPriceTierPoints: 40,
+            isSubstitute: true,
+            originalTeacherName: null,
+            className: null,
+            classDissolved: false,
+          },
+          {
+            timeslotId: 'ts_2',
+            isActiveBinding: true,
+            releasedReason: null,
+            studentProfileId: 'stu_1',
+            parentAccountId: null,
+            originalStudentProfileId: 'stu_1',
+            actualStudentProfileId: 'stu_missing',
+            originalTeacherId: null,
+            studentCanonicalName: '',
+            actualStudentCanonicalName: '',
+            teacherPriceTierPoints: 40,
+            isSubstitute: false,
+            originalTeacherName: null,
+            className: null,
+            classDissolved: false,
+          },
+        ]),
+      } as any;
+      const getStudentDisplayByIds = jest.fn().mockResolvedValue(
+        new Map([
+          ['stu_1', { id: 'stu_1', canonicalEnglishName: 'Alice', isTrial: false }],
+          ['stu_2', { id: 'stu_2', canonicalEnglishName: 'Bob', isTrial: false }],
+        ])
+      );
+      const getStudentParentDisplayByIds = jest.fn();
+      const getTeacherDisplayByIds = jest.fn().mockResolvedValue(
+        new Map([
+          [
+            'tch_orig',
+            {
+              id: 'tch_orig',
+              displayName: 'Teacher Orig',
+              accountId: 'acc_tch_orig',
+              monitorProfileId: 'mon_1',
+            },
+          ],
+        ])
+      );
+      const entityDisplayCacheService = {
+        getStudentDisplayByIds,
+        getStudentParentDisplayByIds,
+        getTeacherDisplayByIds,
+      } as any;
+
+      const svc = new TransferCollectionService({
+        db,
+        transferOrderMapper: { findById: jest.fn().mockResolvedValue(weeklyOrder) } as any,
+        transferOrderItemMapper,
+        entityDisplayCacheService,
+        systemConfigService: { getCorporateBankInfo: jest.fn().mockResolvedValue(null) } as any,
+      });
+
+      const detail = await svc.getTransferOrderDetail('tr_cache', PERMANENT_ADMIN);
+      expect(getStudentDisplayByIds).toHaveBeenCalledWith(['stu_1', 'stu_2', 'stu_missing']);
+      expect(getStudentParentDisplayByIds).not.toHaveBeenCalled();
+      expect(getTeacherDisplayByIds).toHaveBeenCalledWith(['tch_orig']);
+
+      expect(detail.items[0].studentCanonicalName).toBe('Alice');
+      expect(detail.items[0].actualStudentCanonicalName).toBe('Bob');
+      expect(detail.items[0].originalTeacherName).toBe('Teacher Orig');
+      expect(detail.items[0]).not.toHaveProperty('parentAccountId');
+      expect(detail.items[0]).not.toHaveProperty('originalStudentProfileId');
+      expect(detail.items[0]).not.toHaveProperty('actualStudentProfileId');
+      expect(detail.items[0]).not.toHaveProperty('originalTeacherId');
+
+      expect(detail.items[1].studentCanonicalName).toBe('Alice');
+      expect(detail.items[1].actualStudentCanonicalName).toBe('Alice');
+      expect(detail.items[1].originalTeacherName).toBeNull();
+    });
+
+    it('falls back cleanly to empty strings and null when EntityDisplayCacheService is omitted', async () => {
+      const { db } = createMockDbWithTx();
+      const weeklyOrder = {
+        id: 'tr_nocache',
+        orderNo: 'TR-NOCACHE',
+        orderType: 'WEEKLY',
+        holderAccountId: 'acc_mon1',
+        status: 'DRAFT_WAIT_PROOF',
+        approvedBy: null,
+      };
+      const transferOrderItemMapper = {
+        listDetailedByOrderId: jest.fn().mockResolvedValue([
+          {
+            timeslotId: 'ts_1',
+            isActiveBinding: true,
+            releasedReason: null,
+            studentProfileId: 'stu_1',
+            parentAccountId: null,
+            originalStudentProfileId: 'stu_1',
+            actualStudentProfileId: 'stu_2',
+            originalTeacherId: 'tch_orig',
+            studentCanonicalName: '',
+            actualStudentCanonicalName: '',
+            teacherPriceTierPoints: 40,
+            isSubstitute: false,
+            originalTeacherName: null,
+            className: null,
+            classDissolved: false,
+          },
+        ]),
+      } as any;
+
+      const svc = new TransferCollectionService({
+        db,
+        transferOrderMapper: { findById: jest.fn().mockResolvedValue(weeklyOrder) } as any,
+        transferOrderItemMapper,
+        systemConfigService: { getCorporateBankInfo: jest.fn().mockResolvedValue(null) } as any,
+      });
+
+      const detail = await svc.getTransferOrderDetail('tr_nocache', PERMANENT_ADMIN);
+      expect(detail.items[0].studentCanonicalName).toBe('');
+      expect(detail.items[0].actualStudentCanonicalName).toBe('');
+      expect(detail.items[0].originalTeacherName).toBeNull();
+      expect(detail.items[0]).not.toHaveProperty('originalStudentProfileId');
+      expect(detail.items[0]).not.toHaveProperty('actualStudentProfileId');
+      expect(detail.items[0]).not.toHaveProperty('originalTeacherId');
     });
 
     it('rejects non-holder proxy submit on regular WEEKLY orders and requires proxyNote for RESIGNATION_HANDOVER', async () => {
@@ -2637,6 +2786,189 @@ describe('M5 Settlement Services (DI Unit)', () => {
       await expect(
         svc.markPaid('sr_1', {}, REGULAR_ADMIN)
       ).rejects.toMatchObject({ errorCode: 'PERMANENT_SUPER_ADMIN_ONLY' });
+    });
+
+    it('uses EntityDisplayCacheService (zero petName) for generateWeeklyReports and getReportDetail when injected', async () => {
+      const { db } = createMockDbWithTx();
+      const oneOnOneSlot = makeTimeslot({
+        id: 'ts_1v1_cache',
+        slotKind: 'ONE_ON_ONE',
+        originalTeacherId: 'tch_1',
+        currentTeacherId: 'tch_1',
+        studentProfileId: 'stu_1',
+        classId: null,
+        lessonDate: '2026-11-26',
+      });
+      const groupSlot = makeTimeslot({
+        id: 'ts_grp_cache',
+        slotKind: 'GROUP',
+        originalTeacherId: 'tch_orig',
+        currentTeacherId: 'tch_1',
+        studentProfileId: null,
+        classId: 'cls_1',
+        lessonDate: '2026-11-27',
+      });
+
+      const cache = new EntityDisplayCacheService({
+        studentProfileMapper: {
+          findByIds: jest.fn().mockResolvedValue(
+            new Map([
+              [
+                'stu_1',
+                {
+                  id: 'stu_1',
+                  nickname: 'LeoCached',
+                  realName: 'SecretPetName',
+                  status: 'ACTIVE',
+                },
+              ],
+            ])
+          ) as never,
+        },
+        classMapper: {
+          findByIds: jest.fn().mockResolvedValue(
+            new Map([['cls_1', { id: 'cls_1', name: 'PhonicsCached' }]])
+          ) as never,
+        },
+        teacherProfileMapper: {
+          findByIds: jest.fn().mockResolvedValue(
+            new Map([
+              [
+                'tch_orig',
+                {
+                  id: 'tch_orig',
+                  displayName: 'OriginalTeacherCached',
+                  accountId: 'acc_orig',
+                  monitorProfileId: 'mon_1',
+                },
+              ],
+            ])
+          ) as never,
+        },
+      });
+
+      const getStudentDisplaySpy = jest.spyOn(cache, 'getStudentDisplayByIds');
+      const getStudentParentDisplaySpy = jest.spyOn(cache, 'getStudentParentDisplayByIds');
+      const getClassDisplaySpy = jest.spyOn(cache, 'getClassDisplayByIds');
+      const getTeacherDisplaySpy = jest.spyOn(cache, 'getTeacherDisplayByIds');
+
+      const findStudentNamesByIds = jest.fn();
+      const findClassByIds = jest.fn();
+      const findTeacherDisplayNamesByIds = jest.fn();
+      const bulkInsert = jest.fn().mockResolvedValue([]);
+
+      const createdReport: TeacherSalaryReportRecord = makeSalaryReportRecord({
+        id: 'sr_cache_1',
+        reportNo: 'tch_1-2026-W48',
+        teacherId: 'tch_1',
+        isoWeekCode: '2026-W48',
+        weekStartDate: '2026-11-23',
+        weekEndDate: '2026-11-29',
+        status: 'DRAFT_REVIEW',
+        oneOnOneRegularCount: 1,
+        sub1v1Count: 0,
+        groupRegularCount: 0,
+        subGroupCount: 1,
+        subCoverCount: 1,
+        extraPrepFeeCount: 0,
+        actualAttendanceTotalCount: 2,
+      });
+
+      const svc = new TeacherSalaryService({
+        db,
+        timeslotMapper: {
+          findCompletedForSalaryWeek: jest.fn().mockResolvedValue([oneOnOneSlot, groupSlot]),
+          lockTimeslotForSettlement: jest
+            .fn()
+            .mockImplementation(async (id: string) =>
+              id === 'ts_1v1_cache' ? oneOnOneSlot : groupSlot
+            ),
+        } as never,
+        teacherSalaryReportMapper: {
+          findByTeacherAndWeek: jest.fn().mockResolvedValue(null),
+          create: jest.fn().mockResolvedValue(createdReport),
+          findById: jest.fn().mockResolvedValue(createdReport),
+          findLastNonNullRatesByTeacher: jest.fn().mockResolvedValue(null),
+        } as never,
+        teacherSalaryItemMapper: {
+          findByTimeslotId: jest.fn().mockResolvedValue(null),
+          bulkInsert,
+          listByReportId: jest.fn().mockResolvedValue([
+            {
+              id: 'sri_1',
+              salaryReportId: 'sr_cache_1',
+              timeslotId: 'ts_1v1_cache',
+              slotKind: 'ONE_ON_ONE',
+              isSubstitute: false,
+              originalTeacherId: null,
+              hasExtraPrepFee: false,
+              studentEnglishName: 'LeoCached',
+              className: null,
+              lessonDate: '2026-11-26',
+              slotStartAt: '09:00',
+              slotEndAt: '09:30',
+              createdAt: new Date('2026-11-30T00:00:00.000Z'),
+            },
+            {
+              id: 'sri_2',
+              salaryReportId: 'sr_cache_1',
+              timeslotId: 'ts_grp_cache',
+              slotKind: 'GROUP',
+              isSubstitute: true,
+              originalTeacherId: 'tch_orig',
+              hasExtraPrepFee: false,
+              studentEnglishName: null,
+              className: 'PhonicsCached',
+              lessonDate: '2026-11-27',
+              slotStartAt: '10:00',
+              slotEndAt: '11:00',
+              createdAt: new Date('2026-11-30T00:00:00.000Z'),
+            },
+          ]),
+        } as never,
+        salaryAdjustmentMapper: {
+          listByReportId: jest.fn().mockResolvedValue([]),
+        } as never,
+        transferOrderItemMapper: {
+          findActiveByTimeslotIds: jest.fn().mockResolvedValue(new Map()),
+        } as never,
+        studentProfileMapper: {
+          findNamesByIds: findStudentNamesByIds,
+        } as never,
+        classMapper: {
+          findByIds: findClassByIds,
+        } as never,
+        teacherProfileMapper: {
+          findDisplayNamesByIds: findTeacherDisplayNamesByIds,
+        } as never,
+        attendanceAnomalyMapper: {
+          list: jest.fn().mockResolvedValue([]),
+        } as never,
+        entityStateLogMapper: { append: jest.fn().mockResolvedValue({}) } as never,
+        entityDisplayCacheService: cache,
+      });
+
+      await svc.generateWeeklyReports(new Date('2026-11-30T19:00:00.000Z'));
+
+      expect(getStudentDisplaySpy).toHaveBeenCalledWith(['stu_1']);
+      expect(getStudentParentDisplaySpy).not.toHaveBeenCalled();
+      expect(getClassDisplaySpy).toHaveBeenCalledWith(['cls_1']);
+      expect(findStudentNamesByIds).not.toHaveBeenCalled();
+      expect(findClassByIds).not.toHaveBeenCalled();
+      expect(bulkInsert).toHaveBeenCalledWith(
+        expect.arrayContaining([
+          expect.objectContaining({ timeslotId: 'ts_1v1_cache', studentEnglishName: 'LeoCached' }),
+          expect.objectContaining({ timeslotId: 'ts_grp_cache', className: 'PhonicsCached' }),
+        ]),
+        expect.anything()
+      );
+      expect(JSON.stringify(bulkInsert.mock.calls)).not.toContain('SecretPetName');
+
+      const detail = await svc.getSalaryReportDetail('sr_cache_1', PERMANENT_ADMIN);
+      expect(getTeacherDisplaySpy).toHaveBeenCalledWith(['tch_orig']);
+      expect(findTeacherDisplayNamesByIds).not.toHaveBeenCalled();
+      const subItem = detail.items.find((i) => i.timeslotId === 'ts_grp_cache');
+      expect(subItem?.originalTeacherName).toBe('OriginalTeacherCached');
     });
   });
 });

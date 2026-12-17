@@ -37,6 +37,7 @@ import type {
 } from '../../types/classCourseware.types.js';
 import type { TimeslotRecord } from '../orders/orders.types.js';
 import { CycleAnchorCalculator } from '../shared/CycleAnchorCalculator.js';
+import type { EntityDisplayCacheService } from '../shared/EntityDisplayCacheService.js';
 import {
   type CalendarCellColor,
   type CalendarCellCoursewareDto,
@@ -98,6 +99,7 @@ export interface CalendarGridServiceDeps {
   teacherScheduleQueryPort?: TeacherScheduleQueryPort;
   cycleAnchorDate?: string;
   now?: () => number;
+  entityDisplayCacheService?: EntityDisplayCacheService;
 }
 
 function buildAllGridSlotTimes(): string[] {
@@ -157,6 +159,7 @@ export class CalendarGridService {
   private readonly teacherScheduleQueryPort?: TeacherScheduleQueryPort;
   private readonly defaultAnchorDate: string;
   private readonly now: () => number;
+  private readonly entityDisplayCacheService?: EntityDisplayCacheService;
 
   constructor(deps: CalendarGridServiceDeps = {}) {
     this.db = deps.db;
@@ -183,6 +186,7 @@ export class CalendarGridService {
     this.teacherScheduleQueryPort = deps.teacherScheduleQueryPort;
     this.defaultAnchorDate = deps.cycleAnchorDate ?? '2026-01-05';
     this.now = deps.now ?? (() => Date.now());
+    this.entityDisplayCacheService = deps.entityDisplayCacheService;
   }
 
   private resolveWeekWindow(params: {
@@ -468,40 +472,95 @@ export class CalendarGridService {
     ]);
 
     const coursewareMap = new Map<string, { title: string | null; coverKey: string | null }>();
-    if (coursewareIds.size > 0 && typeof this.coursewareMapper.findById === 'function') {
-      await Promise.all(
-        [...coursewareIds].map(async (cwId) => {
-          const cw = await this.safeOptionalLoad(() => this.coursewareMapper.findById(cwId), null);
-          if (cw) {
-            coursewareMap.set(cwId, {
-              title: cw.nameEn || cw.nameZh || null,
-              coverKey: cw.coverKey ?? null,
-            });
-          }
-        })
-      );
+    if (coursewareIds.size > 0) {
+      const coursewareIdList = [...coursewareIds];
+      if (this.entityDisplayCacheService) {
+        const cachedCoursewares = await this.safeOptionalLoad(
+          () => this.entityDisplayCacheService!.getCoursewareDisplayByIds(coursewareIdList),
+          new Map()
+        );
+        for (const [cwId, cw] of cachedCoursewares.entries()) {
+          coursewareMap.set(cwId, {
+            title: cw.nameEn || cw.nameZh || null,
+            coverKey: cw.coverKey ?? null,
+          });
+        }
+      } else if (typeof this.coursewareMapper.findByIds === 'function') {
+        const batchCoursewares = await this.safeOptionalLoad(
+          () => this.coursewareMapper.findByIds(coursewareIdList),
+          new Map()
+        );
+        for (const [cwId, cw] of batchCoursewares.entries()) {
+          coursewareMap.set(cwId, {
+            title: cw.nameEn || cw.nameZh || null,
+            coverKey: cw.coverKey ?? null,
+          });
+        }
+      } else if (typeof this.coursewareMapper.findById === 'function') {
+        await Promise.all(
+          coursewareIdList.map(async (cwId) => {
+            const cw = await this.safeOptionalLoad(
+              () => this.coursewareMapper.findById(cwId),
+              null
+            );
+            if (cw) {
+              coursewareMap.set(cwId, {
+                title: cw.nameEn || cw.nameZh || null,
+                coverKey: cw.coverKey ?? null,
+              });
+            }
+          })
+        );
+      }
     }
 
     const levelMap = new Map<string, { nameEn: string | null; sampleImageKeys: string[] }>();
-    if (
-      levelIds.size > 0 &&
-      this.coursewareLevelMapper &&
-      typeof this.coursewareLevelMapper.findById === 'function'
-    ) {
-      await Promise.all(
-        [...levelIds].map(async (levelId) => {
-          const level = await this.safeOptionalLoad(
-            () => this.coursewareLevelMapper.findById(levelId),
-            null
-          );
-          if (level) {
-            levelMap.set(levelId, {
-              nameEn: level.nameEn ?? null,
-              sampleImageKeys: Array.isArray(level.sampleImageKeys) ? level.sampleImageKeys : [],
-            });
-          }
-        })
-      );
+    if (levelIds.size > 0) {
+      const levelIdList = [...levelIds];
+      if (this.entityDisplayCacheService) {
+        const cachedLevels = await this.safeOptionalLoad(
+          () => this.entityDisplayCacheService!.getCoursewareLevelDisplayByIds(levelIdList),
+          new Map()
+        );
+        for (const [levelId, level] of cachedLevels.entries()) {
+          levelMap.set(levelId, {
+            nameEn: level.nameEn ?? null,
+            sampleImageKeys: Array.isArray(level.sampleImageKeys) ? level.sampleImageKeys : [],
+          });
+        }
+      } else if (
+        this.coursewareLevelMapper &&
+        typeof this.coursewareLevelMapper.findByIds === 'function'
+      ) {
+        const batchLevels = await this.safeOptionalLoad(
+          () => this.coursewareLevelMapper.findByIds(levelIdList),
+          new Map()
+        );
+        for (const [levelId, level] of batchLevels.entries()) {
+          levelMap.set(levelId, {
+            nameEn: level.nameEn ?? null,
+            sampleImageKeys: Array.isArray(level.sampleImageKeys) ? level.sampleImageKeys : [],
+          });
+        }
+      } else if (
+        this.coursewareLevelMapper &&
+        typeof this.coursewareLevelMapper.findById === 'function'
+      ) {
+        await Promise.all(
+          levelIdList.map(async (levelId) => {
+            const level = await this.safeOptionalLoad(
+              () => this.coursewareLevelMapper.findById(levelId),
+              null
+            );
+            if (level) {
+              levelMap.set(levelId, {
+                nameEn: level.nameEn ?? null,
+                sampleImageKeys: Array.isArray(level.sampleImageKeys) ? level.sampleImageKeys : [],
+              });
+            }
+          })
+        );
+      }
     }
 
     const buildMaterial = (key: string): CellMaterial | null => {
@@ -3080,9 +3139,21 @@ export class CalendarGridService {
       typeof this.timeslotMapper.countWeeklyBookedByTeachers === 'function'
         ? this.timeslotMapper.countWeeklyBookedByTeachers(teacherIds, weekStartDate, weekEndDate)
         : Promise.resolve(new Map<string, number>()),
-      typeof this.studentProfileMapper.findMinimalByIds === 'function'
-        ? this.studentProfileMapper.findMinimalByIds([...studentIdSet])
-        : Promise.resolve(new Map<string, { id: string; nickname: string }>()),
+      this.entityDisplayCacheService
+        ? studentIdSet.size > 0
+          ? this.entityDisplayCacheService
+              .getStudentDisplayByIds([...studentIdSet])
+              .then((cached) => {
+                const mapped = new Map<string, { id: string; nickname: string }>();
+                for (const [id, entry] of cached.entries()) {
+                  mapped.set(id, { id: entry.id, nickname: entry.canonicalEnglishName });
+                }
+                return mapped;
+              })
+          : Promise.resolve(new Map<string, { id: string; nickname: string }>())
+        : typeof this.studentProfileMapper.findMinimalByIds === 'function'
+          ? this.studentProfileMapper.findMinimalByIds([...studentIdSet])
+          : Promise.resolve(new Map<string, { id: string; nickname: string }>()),
       typeof this.classMapper.findByIds === 'function'
         ? this.classMapper.findByIds([...classIdSet])
         : Promise.resolve(new Map<string, GroupClassRecord>()),
@@ -3093,6 +3164,18 @@ export class CalendarGridService {
         ? this.substitutionTicketMapper.findLatestByTimeslotIds(timeslotIds)
         : Promise.resolve(new Map<string, SubstitutionTicketRecord>()),
     ]);
+
+    if (this.entityDisplayCacheService && classIdSet.size > 0) {
+      const cachedClasses = await this.entityDisplayCacheService.getClassDisplayByIds([
+        ...classIdSet,
+      ]);
+      for (const [cid, cached] of cachedClasses.entries()) {
+        const existing = classesMap.get(cid);
+        if (existing) {
+          existing.name = cached.className;
+        }
+      }
+    }
 
     const monitorNameMap = new Map<string, string>();
     const monitorIdSet = new Set<string>();
@@ -3110,10 +3193,18 @@ export class CalendarGridService {
       }
     }
     const missingMonitorIds = [...monitorIdSet].filter((mid) => !monitorNameMap.has(mid));
-    if (missingMonitorIds.length > 0 && typeof this.monitorProfileMapper.findByIds === 'function') {
-      const loadedMonitors = await this.monitorProfileMapper.findByIds(missingMonitorIds);
-      for (const [mid, rec] of loadedMonitors.entries()) {
-        monitorNameMap.set(mid, rec.displayName);
+    if (missingMonitorIds.length > 0) {
+      if (this.entityDisplayCacheService) {
+        const loadedMonitors =
+          await this.entityDisplayCacheService.getMonitorDisplayByIds(missingMonitorIds);
+        for (const [mid, rec] of loadedMonitors.entries()) {
+          monitorNameMap.set(mid, rec.displayName);
+        }
+      } else if (typeof this.monitorProfileMapper.findByIds === 'function') {
+        const loadedMonitors = await this.monitorProfileMapper.findByIds(missingMonitorIds);
+        for (const [mid, rec] of loadedMonitors.entries()) {
+          monitorNameMap.set(mid, rec.displayName);
+        }
       }
     }
 

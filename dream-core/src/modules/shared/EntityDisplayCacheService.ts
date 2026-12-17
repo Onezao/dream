@@ -1,17 +1,26 @@
 /** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
 
 import { ClassMapper } from '../../db/ClassMapper.js';
+import { CoursewareLevelMapper } from '../../db/CoursewareLevelMapper.js';
+import { CoursewareMapper } from '../../db/CoursewareMapper.js';
 import { MonitorProfileMapper } from '../../db/MonitorProfileMapper.js';
 import { StudentProfileMapper } from '../../db/StudentProfileMapper.js';
 import { TeacherProfileMapper } from '../../db/TeacherProfileMapper.js';
 import { KeyedClockBucketCache } from './KeyedClockBucketCache.js';
 
-export type EntityDisplayCacheKind = 'teacher' | 'student' | 'class' | 'monitor';
+export type EntityDisplayCacheKind =
+  | 'teacher'
+  | 'student'
+  | 'class'
+  | 'monitor'
+  | 'courseware'
+  | 'coursewareLevel';
 
 export interface TeacherDisplayProjection {
   id: string;
   displayName: string;
   accountId: string | null;
+  monitorProfileId: string | null;
 }
 
 export interface StudentDisplayProjection {
@@ -34,6 +43,20 @@ export interface MonitorDisplayProjection {
   displayName: string;
 }
 
+export interface CoursewareDisplayProjection {
+  id: string;
+  nameZh: string;
+  nameEn: string;
+  coverKey: string | null;
+}
+
+export interface CoursewareLevelDisplayProjection {
+  id: string;
+  coursewareId: string;
+  nameEn: string;
+  sampleImageKeys: string[];
+}
+
 interface InternalStudentCacheEntry {
   id: string;
   canonicalEnglishName: string;
@@ -46,6 +69,8 @@ export interface EntityDisplayCacheServiceDeps {
   studentProfileMapper?: Pick<StudentProfileMapper, 'findByIds'>;
   classMapper?: Pick<ClassMapper, 'findByIds'>;
   monitorProfileMapper?: Pick<MonitorProfileMapper, 'findByIds'>;
+  coursewareMapper?: Pick<CoursewareMapper, 'findByIds'>;
+  coursewareLevelMapper?: Pick<CoursewareLevelMapper, 'findByIds'>;
   /** Clock bucket duration in milliseconds (default: 30_000ms). */
   bucketMs?: number;
   /** Maximum cached entries per entity bucket (default: 2_000). */
@@ -72,12 +97,19 @@ export class EntityDisplayCacheService {
   private readonly studentCache: KeyedClockBucketCache<string, InternalStudentCacheEntry>;
   private readonly classCache: KeyedClockBucketCache<string, ClassDisplayProjection>;
   private readonly monitorCache: KeyedClockBucketCache<string, MonitorDisplayProjection>;
+  private readonly coursewareCache: KeyedClockBucketCache<string, CoursewareDisplayProjection>;
+  private readonly coursewareLevelCache: KeyedClockBucketCache<
+    string,
+    CoursewareLevelDisplayProjection
+  >;
 
   constructor(deps: EntityDisplayCacheServiceDeps = {}) {
     const teacherMapper = deps.teacherProfileMapper ?? new TeacherProfileMapper();
     const studentMapper = deps.studentProfileMapper ?? new StudentProfileMapper();
     const classMapper = deps.classMapper ?? new ClassMapper();
     const monitorMapper = deps.monitorProfileMapper ?? new MonitorProfileMapper();
+    const coursewareMapper = deps.coursewareMapper ?? new CoursewareMapper();
+    const coursewareLevelMapper = deps.coursewareLevelMapper ?? new CoursewareLevelMapper();
 
     const cacheOptions = {
       bucketMs: deps.bucketMs ?? 30_000,
@@ -94,6 +126,7 @@ export class EntityDisplayCacheService {
             id: record.id,
             displayName: record.displayName,
             accountId: record.accountId,
+            monitorProfileId: record.monitorProfileId ?? null,
           });
         }
         return mapped;
@@ -144,6 +177,45 @@ export class EntityDisplayCacheService {
           mapped.set(id, {
             id: record.id,
             displayName: record.displayName,
+          });
+        }
+        return mapped;
+      },
+      cacheOptions
+    );
+
+    this.coursewareCache = new KeyedClockBucketCache<string, CoursewareDisplayProjection>(
+      async (missingIds) => {
+        const records = await coursewareMapper.findByIds(missingIds);
+        const mapped = new Map<string, CoursewareDisplayProjection>();
+        for (const [id, record] of records.entries()) {
+          mapped.set(id, {
+            id: record.id,
+            nameZh: record.nameZh,
+            nameEn: record.nameEn,
+            coverKey: record.coverKey ?? null,
+          });
+        }
+        return mapped;
+      },
+      cacheOptions
+    );
+
+    this.coursewareLevelCache = new KeyedClockBucketCache<
+      string,
+      CoursewareLevelDisplayProjection
+    >(
+      async (missingIds) => {
+        const records = await coursewareLevelMapper.findByIds(missingIds);
+        const mapped = new Map<string, CoursewareLevelDisplayProjection>();
+        for (const [id, record] of records.entries()) {
+          mapped.set(id, {
+            id: record.id,
+            coursewareId: record.coursewareId,
+            nameEn: record.nameEn,
+            sampleImageKeys: Array.isArray(record.sampleImageKeys)
+              ? [...record.sampleImageKeys]
+              : [],
           });
         }
         return mapped;
@@ -207,6 +279,18 @@ export class EntityDisplayCacheService {
     return this.monitorCache.getMany(normalizeIds(ids));
   }
 
+  async getCoursewareDisplayByIds(
+    ids: readonly string[]
+  ): Promise<Map<string, CoursewareDisplayProjection>> {
+    return this.coursewareCache.getMany(normalizeIds(ids));
+  }
+
+  async getCoursewareLevelDisplayByIds(
+    ids: readonly string[]
+  ): Promise<Map<string, CoursewareLevelDisplayProjection>> {
+    return this.coursewareLevelCache.getMany(normalizeIds(ids));
+  }
+
   /**
    * Invalidates specific IDs or the entire bucket for an entity type.
    */
@@ -224,6 +308,12 @@ export class EntityDisplayCacheService {
         break;
       case 'monitor':
         this.monitorCache.invalidate(normalized);
+        break;
+      case 'courseware':
+        this.coursewareCache.invalidate(normalized);
+        break;
+      case 'coursewareLevel':
+        this.coursewareLevelCache.invalidate(normalized);
         break;
     }
   }

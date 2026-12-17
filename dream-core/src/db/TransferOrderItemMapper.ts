@@ -29,20 +29,24 @@ export interface CreateTransferOrderItemDbInput {
 }
 
 /**
- * Mapper-level detail record. `parentAccountId` is an internal join field consumed by the
- * service to resolve `payingParentName`; it is stripped from the public detail DTO.
+ * Mapper-level detail record. `parentAccountId`, `originalStudentProfileId`,
+ * `actualStudentProfileId`, and `originalTeacherId` are internal join fields consumed by the
+ * service to resolve display names; they are stripped from the public detail DTO.
  */
 export interface TransferOrderItemDetailJoinRecord extends TransferOrderItemDetailRecord {
   parentAccountId: string | null;
+  originalStudentProfileId: string | null;
+  actualStudentProfileId: string | null;
+  originalTeacherId: string | null;
 }
 
 export interface TransferOrderItemDetailRow extends TransferOrderItemRow {
   parent_account_id: string | null;
-  student_canonical_name: string | null;
-  actual_student_canonical_name: string | null;
+  original_student_profile_id: string | null;
+  actual_student_profile_id: string | null;
+  original_teacher_id: string | null;
   teacher_price_tier_points: number | null;
   is_substitute: boolean;
-  original_teacher_name: string | null;
   class_name: string | null;
   class_dissolved: boolean;
 }
@@ -99,18 +103,25 @@ export function mapRowToTransferOrderItemDetailRecord(
 ): TransferOrderItemDetailJoinRecord {
   return {
     ...mapRowToTransferOrderItemRecord(row),
-    studentCanonicalName: row.student_canonical_name ?? '',
-    actualStudentCanonicalName: row.actual_student_canonical_name ?? '',
+    studentCanonicalName: '',
+    actualStudentCanonicalName: '',
     payingParentName: '',
     teacherPriceTierPoints:
       row.teacher_price_tier_points === null || row.teacher_price_tier_points === undefined
         ? null
         : Number(row.teacher_price_tier_points),
     isSubstitute: Boolean(row.is_substitute),
-    originalTeacherName: row.original_teacher_name ?? null,
+    originalTeacherName: null,
     className: row.class_name ?? null,
     classDissolved: Boolean(row.class_dissolved),
     parentAccountId: row.parent_account_id ?? null,
+    originalStudentProfileId: row.original_student_profile_id ?? row.student_profile_id ?? null,
+    actualStudentProfileId:
+      row.actual_student_profile_id ??
+      row.original_student_profile_id ??
+      row.student_profile_id ??
+      null,
+    originalTeacherId: row.original_teacher_id ?? null,
   };
 }
 
@@ -208,10 +219,10 @@ export class TransferOrderItemMapper extends BaseMapper<TransferOrderItemRow> {
   }
 
   /**
-   * Lists order items enriched with live lesson asset display metadata for the detail view.
-   * Points and binding remain the transfer-order-item snapshot; only display fields follow
-   * the live `dream.timeslots` / `dream.student_profiles` / `dream.teacher_profiles` /
-   * `dream.classes` rows. Historical orders are never rewritten.
+   * Lists order items enriched with live lesson asset metadata for the detail view.
+   * Points and binding remain the transfer-order-item snapshot; only live asset references
+   * and class metadata follow `dream.timeslots` / `dream.classes` / `dream.course_orders`.
+   * Student and teacher display names are resolved in the service via EntityDisplayCacheService.
    */
   async listDetailedByOrderId(
     transferOrderId: string,
@@ -223,24 +234,19 @@ export class TransferOrderItemMapper extends BaseMapper<TransferOrderItemRow> {
       SELECT
         toi.*,
         co.parent_account_id AS parent_account_id,
-        COALESCE(sp_orig.nickname, '') AS student_canonical_name,
-        COALESCE(sp_act.nickname, sp_orig.nickname, '') AS actual_student_canonical_name,
+        COALESCE(ts.student_profile_id, toi.student_profile_id) AS original_student_profile_id,
+        COALESCE(ts.actual_student_profile_id, ts.student_profile_id, toi.student_profile_id) AS actual_student_profile_id,
+        ts.original_teacher_id AS original_teacher_id,
         ts.price_tier_points AS teacher_price_tier_points,
         (
           ts.original_teacher_id IS NOT NULL
           AND ts.current_teacher_id IS NOT NULL
           AND ts.original_teacher_id <> ts.current_teacher_id
         ) AS is_substitute,
-        tp_orig.display_name AS original_teacher_name,
         c.name AS class_name,
         COALESCE(c.status = 'DISSOLVED_EARLY', FALSE) AS class_dissolved
       FROM ${this.fullTableName} toi
       LEFT JOIN dream.timeslots ts ON ts.id = toi.timeslot_id
-      LEFT JOIN dream.student_profiles sp_orig
-        ON sp_orig.id = COALESCE(ts.student_profile_id, toi.student_profile_id)
-      LEFT JOIN dream.student_profiles sp_act
-        ON sp_act.id = COALESCE(ts.actual_student_profile_id, ts.student_profile_id, toi.student_profile_id)
-      LEFT JOIN dream.teacher_profiles tp_orig ON tp_orig.id = ts.original_teacher_id
       LEFT JOIN dream.classes c ON c.id = COALESCE(ts.class_id, toi.class_id)
       LEFT JOIN dream.course_orders co ON co.id = ts.order_id
       WHERE toi.transfer_order_id = $1

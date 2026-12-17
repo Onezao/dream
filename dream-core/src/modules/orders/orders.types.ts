@@ -628,6 +628,14 @@ export interface ReferenceLeaveQuotaResult {
   referenceLeaveQuota: number;
 }
 
+export interface FutureScheduledLessonItem {
+  timeslotId: string;
+  lessonDate: string;
+  startTime: string;
+  endTime: string;
+  teacherId: string | null;
+}
+
 export interface BlockingFutureSlotDto {
   timeslotId: string;
   lessonDate: string;

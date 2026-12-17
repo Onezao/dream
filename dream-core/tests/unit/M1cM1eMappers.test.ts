@@ -543,6 +543,27 @@ describe('M1C & M1E Single-Table Mappers (DI Unit Tests)', () => {
       expect(mockDb.executeQuery.mock.calls[1][0]).toContain('UPDATE dream.coursewares');
       expect(mockDb.executeQuery.mock.calls[1][0]).toContain('SET deleted_at = NOW()');
     });
+
+    it('findByIds batch loads non-deleted coursewares and short-circuits empty input', async () => {
+      mockDb.executeQuery.mockResolvedValueOnce([
+        buildCoursewareRow(),
+        buildCoursewareRow({ id: 'cw0000000002', name_en: 'RAZ Level A', name_zh: 'RAZ A' }),
+      ]);
+      const coursewares = await mapper.findByIds(['cw0000000001', 'cw0000000002']);
+      expect(coursewares.get('cw0000000001')?.nameEn).toBe('Oxford Phonics World');
+      expect(coursewares.get('cw0000000002')?.nameZh).toBe('RAZ A');
+
+      const [sql, params] = mockDb.executeQuery.mock.calls[0];
+      expect(sql).toContain('FROM dream.coursewares');
+      expect(sql).toContain('id = ANY($1::text[])');
+      expect(sql).toContain('deleted_at IS NULL');
+      expect(params).toEqual([['cw0000000001', 'cw0000000002']]);
+
+      mockDb.executeQuery.mockClear();
+      const empty = await mapper.findByIds([]);
+      expect(empty.size).toBe(0);
+      expect(mockDb.executeQuery).not.toHaveBeenCalled();
+    });
   });
 
   // ===========================================================================
