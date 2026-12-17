@@ -171,6 +171,32 @@ export class TeacherProfileMapper extends BaseMapper<TeacherProfileRow> {
   }
 
   /**
+   * Batch-loads non-deleted teacher profiles by IDs.
+   */
+  async findByIds(
+    ids: string[],
+    client?: PoolClient
+  ): Promise<Map<string, TeacherProfileRecord>> {
+    const result = new Map<string, TeacherProfileRecord>();
+    if (ids.length === 0) {
+      return result;
+    }
+
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE id = ANY($1::text[])
+        AND deleted_at IS NULL;
+    `;
+    const rows = await this.executeQuery<TeacherProfileRow>(sql, [ids], client);
+    for (const row of rows) {
+      const record = mapRowToTeacherProfileRecord(row);
+      result.set(record.id, record);
+    }
+    return result;
+  }
+
+  /**
    * Batch-resolves non-deleted teacher display names by profile ID.
    */
   async findDisplayNamesByIds(

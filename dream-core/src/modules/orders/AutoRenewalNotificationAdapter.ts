@@ -7,16 +7,28 @@ import { ClassMapper } from '../../db/ClassMapper.js';
 import { CourseOrderMapper } from '../../db/CourseOrderMapper.js';
 import { MonitorProfileMapper } from '../../db/MonitorProfileMapper.js';
 import { StudentProfileMapper } from '../../db/StudentProfileMapper.js';
+import { TeacherProfileMapper } from '../../db/TeacherProfileMapper.js';
+import { TimeslotMapper } from '../../db/TimeslotMapper.js';
 import type {
   BusinessView,
   CardSurface,
   M4NotificationPort,
   NotificationDispatchItem,
 } from '../notification/notification.types.js';
+import {
+  renderNotificationTemplate,
+  type M2aRenewalPayload,
+  type NotificationTemplateKey,
+  type PriceDisplayInput,
+  type ScheduleDisplayInput,
+  type StudentDisplayInput,
+} from '../notification/templates/index.js';
+import { EntityDisplayCacheService } from '../shared/EntityDisplayCacheService.js';
 import type {
   AutoRenewalNotificationEvent,
   AutoRenewalNotificationPort,
   CourseOrderRecord,
+  TimeslotRecord,
 } from './orders.types.js';
 
 export interface AutoRenewalNotificationAdapterDeps {
@@ -24,9 +36,12 @@ export interface AutoRenewalNotificationAdapterDeps {
   notificationCenterService: M4NotificationPort;
   courseOrderMapper?: CourseOrderMapper;
   studentProfileMapper?: StudentProfileMapper;
+  teacherProfileMapper?: TeacherProfileMapper;
   classMapper?: ClassMapper;
+  timeslotMapper?: TimeslotMapper;
   monitorProfileMapper?: MonitorProfileMapper;
   adminAccountMapper?: AdminAccountMapper;
+  entityDisplayCacheService?: EntityDisplayCacheService;
   logger?: Pick<Console, 'error'>;
 }
 
@@ -36,15 +51,122 @@ interface Recipient {
   sendEmail: boolean;
 }
 
-interface CopyTexts {
-  titleZh: string;
-  titleEn: string;
-  summaryZh: string;
-  summaryEn: string;
-  bodyZh: string;
-  bodyEn: string;
-  actionLabelZh: string;
-  actionLabelEn: string;
+const UTC8_OFFSET_MS = 8 * 3_600_000;
+
+function formatUtc8DateTime(date: Date | null | undefined): string | undefined {
+  if (!date || Number.isNaN(date.getTime())) {
+    return undefined;
+  }
+  return new Date(date.getTime() + UTC8_OFFSET_MS)
+    .toISOString()
+    .slice(0, 16)
+    .replace('T', ' ');
+}
+
+function buildScheduleFromTimeslots(
+  timeslots: TimeslotRecord[],
+  orderTotalLessons?: number | null
+): ScheduleDisplayInput | undefined {
+  const dated = timeslots
+    .filter((ts) => Boolean(ts.lessonDate && ts.slotStartAt))
+    .sort((a, b) => {
+      const dateCmp = (a.lessonDate ?? '').localeCompare(b.lessonDate ?? '');
+      return dateCmp !== 0
+        ? dateCmp
+        : (a.slotStartAt ?? '').localeCompare(b.slotStartAt ?? '');
+    });
+  if (dated.length === 0) {
+    return undefined;
+  }
+  const first = dated[0];
+  const getWeekday = (isoDate: string): number | undefined => {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate.trim());
+    if (!match) {
+      return undefined;
+    }
+    return new Date(
+      Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
+    ).getUTCDay();
+  };
+  const firstWeekday = first.lessonDate ? getWeekday(first.lessonDate) : undefined;
+  const allSameSlot =
+    dated.length >= 2 &&
+    firstWeekday !== undefined &&
+    dated.every(
+      (ts) =>
+        ts.slotStartAt === first.slotStartAt &&
+        ts.slotEndAt === first.slotEndAt &&
+        typeof ts.lessonDate === 'string' &&
+        getWeekday(ts.lessonDate) === firstWeekday
+    );
+  if (allSameSlot) {
+    return {
+      mode: 'WEEKLY_RECURRING',
+      weekday: firstWeekday,
+      slotStartAt: first.slotStartAt ?? undefined,
+      slotEndAt: first.slotEndAt ?? undefined,
+      firstLessonDate: first.lessonDate ?? undefined,
+      totalLessons: orderTotalLessons ?? dated.length,
+    };
+  }
+  if (dated.length <= 3) {
+    return {
+      mode: 'SINGLE_OR_FEW',
+      slots: dated.map((ts) => ({
+        lessonDate: ts.lessonDate as string,
+        startAt: ts.slotStartAt as string,
+        endAt: ts.slotEndAt ?? undefined,
+      })),
+    };
+  }
+  return {
+    mode: 'IRREGULAR_MULTI',
+    slots: dated.map((ts) => ({
+      lessonDate: ts.lessonDate as string,
+      startAt: ts.slotStartAt as string,
+      endAt: ts.slotEndAt ?? undefined,
+    })),
+    firstLessonDate: first.lessonDate ?? undefined,
+    lastLessonDate: dated[dated.length - 1].lessonDate ?? undefined,
+    totalLessons: orderTotalLessons ?? dated.length,
+  };
+}
+
+function resolveTemplateKey(type: AutoRenewalNotificationEvent['type']): NotificationTemplateKey {
+  switch (type) {
+    case 'FIRST_BILL':
+      return 'M2A_RENEWAL_FIRST_BILL';
+    case 'ZERO_FREE_WEEKS':
+      return 'M2A_ZERO_FREE_WEEKS';
+    case 'T24H_REMINDER':
+      return 'M2A_T24H_REMINDER';
+    case 'GROUP_T48H_REMINDER':
+      return 'M2A_GROUP_T48H_REMINDER';
+    case 'PROOF_PENDING_URGENT':
+      return 'M2A_PROOF_PENDING_URGENT';
+    case 'OVERDUE_RELEASED':
+      return 'M2A_OVERDUE_RELEASED';
+    case 'SKIPPED_RESIGNATION':
+      return 'M2A_SKIPPED_RESIGNATION';
+    case 'SKIPPED_HANDOVER_FROZEN':
+      return 'M2A_SKIPPED_HANDOVER_FROZEN';
+    case 'SKIPPED_NO_EFFECTIVE_TIER':
+      return 'M2A_SKIPPED_NO_EFFECTIVE_TIER';
+    case 'GROUP_RENEWAL_PAUSED':
+      return 'M2A_GROUP_RENEWAL_PAUSED';
+    case 'RENEWAL_UPDATED':
+      return 'M2A_RENEWAL_UPDATED';
+    case 'PARENT_REQUEST':
+      return 'M2A_PARENT_REQUEST';
+    case 'PARTIAL_WEEKS_SKIPPED':
+      return 'M2A_PARTIAL_WEEKS_SKIPPED';
+    case 'PARENT_PROOF_UPLOADED':
+      return 'M2A_PARENT_PROOF_UPLOADED';
+    case 'PARENT_DECLINED':
+      return 'M2A_PARENT_DECLINED';
+    case 'PROOF_REJECTED':
+      return 'M2A_PROOF_REJECTED';
+  }
 }
 
 function cardSurfaceFor(type: AutoRenewalNotificationEvent['type']): CardSurface {
@@ -65,211 +187,6 @@ function cardSurfaceFor(type: AutoRenewalNotificationEvent['type']): CardSurface
   }
 }
 
-function buildCopy(event: AutoRenewalNotificationEvent, className: string | null): CopyTexts {
-  const orderId = event.orderId ?? '';
-  const classLabel = className ? `班级 ${className}` : '';
-  const classLabelEn = className ?? '';
-
-  switch (event.type) {
-    case 'FIRST_BILL':
-      return {
-        titleZh: '自动续费账单已生成',
-        titleEn: 'Auto-renewal bill generated',
-        summaryZh: `续费账单 ${orderId} 已生成，请及时确认`,
-        summaryEn: `Renewal bill ${orderId} generated. Please confirm.`,
-        bodyZh: `续费账单 ${orderId} 已生成，请在截止时间前确认续费。`,
-        bodyEn: `Renewal bill ${orderId} has been generated. Please confirm before the deadline.`,
-        actionLabelZh: '查看续费单',
-        actionLabelEn: 'View renewal order',
-      };
-    case 'ZERO_FREE_WEEKS':
-      return {
-        titleZh: '续费四周档期均冲突',
-        titleEn: 'All renewal weeks conflicted',
-        summaryZh: `续费单 ${orderId} 四周档期均冲突，请确认付款后另行补课`,
-        summaryEn: `All four weeks conflict for renewal order ${orderId}. Confirm payment and arrange make-up lessons.`,
-        bodyZh: `续费单 ${orderId} 四周档期均冲突，请确认付款后另行安排补课。`,
-        bodyEn: `All four weeks conflict for renewal order ${orderId}. Please confirm payment and then arrange make-up lessons.`,
-        actionLabelZh: '查看续费单',
-        actionLabelEn: 'View renewal order',
-      };
-    case 'T24H_REMINDER':
-      return {
-        titleZh: '续费确认即将截止',
-        titleEn: 'Renewal confirmation deadline approaching',
-        summaryZh: `续费单 ${orderId} 将在 24 小时内截止，请及时确认`,
-        summaryEn: `Renewal order ${orderId} expires within 24h. Please confirm.`,
-        bodyZh: `续费单 ${orderId} 即将在 24 小时内截止，请及时确认续费。`,
-        bodyEn: `Renewal order ${orderId} expires within 24 hours. Please confirm in time.`,
-        actionLabelZh: '查看续费单',
-        actionLabelEn: 'View renewal order',
-      };
-    case 'GROUP_T48H_REMINDER':
-      return {
-        titleZh: '小班续费待确认',
-        titleEn: 'Group renewal pending',
-        summaryZh: `${classLabel}续费单 ${orderId} 待确认`,
-        summaryEn: `Renewal order ${orderId} for ${classLabelEn} pending.`,
-        bodyZh: `小班${classLabel}续费单 ${orderId} 待确认，请及时处理。`,
-        bodyEn: `Group renewal order ${orderId} is pending. Please handle it in time.`,
-        actionLabelZh: '查看续费单',
-        actionLabelEn: 'View renewal order',
-      };
-    case 'PROOF_PENDING_URGENT':
-      return {
-        titleZh: '续费凭证待急核',
-        titleEn: 'Renewal proof pending urgent verification',
-        summaryZh: `续费单 ${orderId} 已传凭证待急核`,
-        summaryEn: `Renewal order ${orderId} has proof pending urgent verification.`,
-        bodyZh: `续费单 ${orderId} 已上传凭证待核，请尽快核验。`,
-        bodyEn: `Renewal order ${orderId} has uploaded proof awaiting verification. Please verify urgently.`,
-        actionLabelZh: '查看续费单',
-        actionLabelEn: 'View renewal order',
-      };
-    case 'OVERDUE_RELEASED':
-      return {
-        titleZh: '续费单已逾期作废',
-        titleEn: 'Renewal order overdue and cancelled',
-        summaryZh: `续费单 ${orderId} 已逾期自动作废`,
-        summaryEn: `Renewal order ${orderId} overdue and cancelled.`,
-        bodyZh: `续费单 ${orderId} 已逾期自动作废，已释放对应预占档期。`,
-        bodyEn: `Renewal order ${orderId} was cancelled due to overdue payment; reserved slots released.`,
-        actionLabelZh: '查看续费单',
-        actionLabelEn: 'View renewal order',
-      };
-    case 'SKIPPED_RESIGNATION':
-      return {
-        titleZh: '续费已跳过（老师离职）',
-        titleEn: 'Renewal skipped (teacher resignation)',
-        summaryZh: '本周期续费已跳过：老师预约离职',
-        summaryEn: 'Renewal skipped: teacher scheduled to resign.',
-        bodyZh: '本周期自动续费已跳过，原因：老师预约离职。',
-        bodyEn: 'This cycle auto-renewal was skipped: teacher resignation scheduled.',
-        actionLabelZh: '查看待办',
-        actionLabelEn: 'View todo',
-      };
-    case 'SKIPPED_HANDOVER_FROZEN':
-      return {
-        titleZh: '续费已跳过（交接冻结）',
-        titleEn: 'Renewal skipped (handover frozen)',
-        summaryZh: '本周期续费已跳过：交接冻结',
-        summaryEn: 'Renewal skipped: handover frozen.',
-        bodyZh: '本周期自动续费已跳过，原因：交接冻结。',
-        bodyEn: 'This cycle auto-renewal was skipped: handover frozen.',
-        actionLabelZh: '查看待办',
-        actionLabelEn: 'View todo',
-      };
-    case 'SKIPPED_NO_EFFECTIVE_TIER':
-      return {
-        titleZh: '续费已跳过（无生效价位）',
-        titleEn: 'Renewal skipped (no effective price tier)',
-        summaryZh: '本周期续费已跳过：无生效价位',
-        summaryEn: 'Renewal skipped: no effective price tier.',
-        bodyZh: '本周期自动续费已跳过，原因：无生效价位。',
-        bodyEn: 'This cycle auto-renewal was skipped: no effective price tier.',
-        actionLabelZh: '查看待办',
-        actionLabelEn: 'View todo',
-      };
-    case 'GROUP_RENEWAL_PAUSED':
-      return {
-        titleZh: '小班自动续费已暂停',
-        titleEn: 'Group auto-renewal paused',
-        summaryZh: `${classLabel}连续逾期，自动续费已暂停`,
-        summaryEn: `Auto-renewal paused for ${classLabelEn} after consecutive overdue.`,
-        bodyZh: `${classLabel}连续两轮逾期，自动续费已暂停，请及时处理归档或解散。`,
-        bodyEn: `Auto-renewal paused for ${classLabelEn} after two consecutive overdue cycles. Please handle archiving or dissolution.`,
-        actionLabelZh: '查看待办',
-        actionLabelEn: 'View todo',
-      };
-    case 'RENEWAL_UPDATED':
-      return {
-        titleZh: '续费单已更新',
-        titleEn: 'Renewal order updated',
-        summaryZh: `续费单 ${orderId} 已更新`,
-        summaryEn: `Renewal order ${orderId} updated.`,
-        bodyZh: `续费单 ${orderId} 已更新，请核对新排期与金额。`,
-        bodyEn: `Renewal order ${orderId} has been updated. Please review the new schedule and amount.`,
-        actionLabelZh: '查看续费单',
-        actionLabelEn: 'View renewal order',
-      };
-    case 'PARENT_REQUEST':
-      return {
-        titleZh: '家长提交续费调整诉求',
-        titleEn: 'Parent requested renewal adjustment',
-        summaryZh: `续费单 ${orderId} 收到家长调整诉求`,
-        summaryEn: `Parent adjustment request received for renewal order ${orderId}.`,
-        bodyZh: `续费单 ${orderId} 收到家长调整诉求，请及时处理。`,
-        bodyEn: `Renewal order ${orderId} received a parent adjustment request. Please handle it in time.`,
-        actionLabelZh: '查看续费单',
-        actionLabelEn: 'View renewal order',
-      };
-    case 'PARTIAL_WEEKS_SKIPPED': {
-      const skippedLabel =
-        event.skippedWeeks && event.skippedWeeks.length > 0
-          ? event.skippedWeeks.map((w) => `W${w.weekIndex}(${w.lessonDate})`).join(', ')
-          : 'some weeks';
-      const title = 'Auto-renewal partial weeks skipped';
-      const summary = `Renewal order ${orderId} skipped conflicted weeks: ${skippedLabel}`;
-      const body = `Renewal order ${orderId} skipped conflicted weeks (${skippedLabel}) during reservation. Please review and arrange make-up lessons.`;
-      const actionLabel = 'View renewal order';
-      return {
-        titleZh: title,
-        titleEn: title,
-        summaryZh: summary,
-        summaryEn: summary,
-        bodyZh: body,
-        bodyEn: body,
-        actionLabelZh: actionLabel,
-        actionLabelEn: actionLabel,
-      };
-    }
-    case 'PARENT_PROOF_UPLOADED':
-      return {
-        titleZh: '家长已上传付款凭证',
-        titleEn: 'Parent uploaded payment proof',
-        summaryZh: `续费单 ${orderId} 家长已上传付款凭证，待您核实`,
-        summaryEn: `Parent uploaded payment proof for renewal order ${orderId}; please verify.`,
-        bodyZh: `续费单 ${orderId} 家长已上传付款凭证，待您核实。`,
-        bodyEn: `Parent uploaded payment proof for renewal order ${orderId}. Please verify it.`,
-        actionLabelZh: '查看续费单',
-        actionLabelEn: 'View renewal order',
-      };
-    case 'PARENT_DECLINED':
-      return {
-        titleZh: '家长已放弃续费',
-        titleEn: 'Parent declined renewal',
-        summaryZh: `续费单 ${orderId} 家长已放弃续费，本单已作废`,
-        summaryEn: `Parent declined renewal for order ${orderId}; the order is cancelled.`,
-        bodyZh: `家长已放弃续费，续费单 ${orderId} 已作废。`,
-        bodyEn: `Parent declined renewal; renewal order ${orderId} has been cancelled.`,
-        actionLabelZh: '查看续费单',
-        actionLabelEn: 'View renewal order',
-      };
-    case 'PROOF_REJECTED':
-      return {
-        titleZh: '续费凭证未通过核实',
-        titleEn: 'Renewal proof rejected',
-        summaryZh: `续费单 ${orderId} 凭证未通过核实，单据已作废`,
-        summaryEn: `Proof for renewal order ${orderId} was rejected; the order is cancelled.`,
-        bodyZh: `续费凭证未通过核实，续费单 ${orderId} 已作废，原因请查看详情。`,
-        bodyEn: `The renewal proof was rejected and renewal order ${orderId} has been cancelled. See details for the reason.`,
-        actionLabelZh: '查看续费单',
-        actionLabelEn: 'View renewal order',
-      };
-    default:
-      return {
-        titleZh: '自动续费提醒',
-        titleEn: 'Auto-renewal reminder',
-        summaryZh: '自动续费状态更新',
-        summaryEn: 'Auto-renewal status updated.',
-        bodyZh: '自动续费状态更新，请查看详情。',
-        bodyEn: 'Auto-renewal status updated. Please review.',
-        actionLabelZh: '查看待办',
-        actionLabelEn: 'View todo',
-      };
-  }
-}
-
 /**
  * M4 notification adapter for the auto-renewal chain. Zero SQL of its own: it only reads
  * through mappers and enqueues through {@link NotificationCenterService}.
@@ -286,9 +203,12 @@ export class AutoRenewalNotificationAdapter implements AutoRenewalNotificationPo
   private readonly notificationCenterService: M4NotificationPort;
   private readonly courseOrderMapper: CourseOrderMapper;
   private readonly studentProfileMapper: StudentProfileMapper;
+  private readonly teacherProfileMapper: TeacherProfileMapper;
   private readonly classMapper: ClassMapper;
+  private readonly timeslotMapper: TimeslotMapper;
   private readonly monitorProfileMapper: MonitorProfileMapper;
   private readonly adminAccountMapper: AdminAccountMapper;
+  private readonly entityDisplayCacheService?: EntityDisplayCacheService;
   private readonly logger: Pick<Console, 'error'>;
 
   constructor(deps: AutoRenewalNotificationAdapterDeps) {
@@ -296,9 +216,12 @@ export class AutoRenewalNotificationAdapter implements AutoRenewalNotificationPo
     this.notificationCenterService = deps.notificationCenterService;
     this.courseOrderMapper = deps.courseOrderMapper ?? new CourseOrderMapper(deps.db);
     this.studentProfileMapper = deps.studentProfileMapper ?? new StudentProfileMapper(deps.db);
+    this.teacherProfileMapper = deps.teacherProfileMapper ?? new TeacherProfileMapper(deps.db);
     this.classMapper = deps.classMapper ?? new ClassMapper(deps.db);
+    this.timeslotMapper = deps.timeslotMapper ?? new TimeslotMapper(deps.db);
     this.monitorProfileMapper = deps.monitorProfileMapper ?? new MonitorProfileMapper(deps.db);
     this.adminAccountMapper = deps.adminAccountMapper ?? new AdminAccountMapper(deps.db);
+    this.entityDisplayCacheService = deps.entityDisplayCacheService;
     this.logger = deps.logger ?? console;
   }
 
@@ -351,9 +274,17 @@ export class AutoRenewalNotificationAdapter implements AutoRenewalNotificationPo
     const classId = event.classId ?? order?.classId ?? null;
     let className: string | null = null;
     let groupMonitorAccountId: string | null = null;
+    let classTeacherProfileId: string | null = null;
     if (event.kind === 'GROUP' && classId) {
       const groupClass = await this.classMapper.findById(classId);
       className = groupClass?.name ?? null;
+      classTeacherProfileId = groupClass?.teacherProfileId ?? null;
+      if (!className && this.entityDisplayCacheService) {
+        const cached = (await this.entityDisplayCacheService.getClassDisplayByIds([classId])).get(
+          classId
+        );
+        className = cached?.className ?? null;
+      }
       if (groupClass?.monitorProfileId) {
         const monitor = await this.monitorProfileMapper.findById(groupClass.monitorProfileId);
         groupMonitorAccountId = monitor?.accountId ?? null;
@@ -364,9 +295,32 @@ export class AutoRenewalNotificationAdapter implements AutoRenewalNotificationPo
       event.holderAccountId ?? order?.holderAccountId ?? groupMonitorAccountId ?? null;
 
     let parentAccountId = event.parentAccountId ?? order?.parentAccountId ?? null;
-    if (event.kind === 'ONE_ON_ONE' && !parentAccountId && order?.studentProfileId) {
-      const student = await this.studentProfileMapper.findById(order.studentProfileId);
-      parentAccountId = student?.accountId ?? null;
+    let studentDisplay: StudentDisplayInput | undefined;
+    const studentId = event.kind === 'ONE_ON_ONE' ? (order?.studentProfileId ?? null) : null;
+    if (event.kind === 'ONE_ON_ONE' && studentId) {
+      if (this.entityDisplayCacheService && parentAccountId) {
+        const cached = (
+          await this.entityDisplayCacheService.getStudentParentDisplayByIds([studentId])
+        ).get(studentId);
+        if (cached) {
+          studentDisplay = {
+            canonicalEnglishName: cached.canonicalEnglishName,
+            petName: cached.petName,
+          };
+        }
+      }
+      if (!parentAccountId || !studentDisplay) {
+        const student = await this.studentProfileMapper.findById(studentId);
+        if (student) {
+          parentAccountId = parentAccountId ?? student.accountId ?? null;
+          if (!studentDisplay && student.nickname) {
+            studentDisplay = {
+              canonicalEnglishName: student.nickname,
+              petName: student.realName ?? null,
+            };
+          }
+        }
+      }
     }
 
     let adminAccountId: string | null = null;
@@ -375,11 +329,82 @@ export class AutoRenewalNotificationAdapter implements AutoRenewalNotificationPo
       adminAccountId = admin?.accountId ?? null;
     }
 
+    let orderTimeslots: TimeslotRecord[] = [];
+    if (event.orderId) {
+      try {
+        orderTimeslots = (await this.timeslotMapper.listByOrderId(event.orderId)) ?? [];
+      } catch {
+        orderTimeslots = [];
+      }
+    }
+
+    const teacherProfileId =
+      order?.intendedTeacherProfileId ??
+      classTeacherProfileId ??
+      orderTimeslots[0]?.originalTeacherId ??
+      orderTimeslots[0]?.currentTeacherId ??
+      null;
+    let teacherName: string | undefined;
+    if (teacherProfileId) {
+      try {
+        if (this.entityDisplayCacheService) {
+          const cached = (
+            await this.entityDisplayCacheService.getTeacherDisplayByIds([teacherProfileId])
+          ).get(teacherProfileId);
+          teacherName = cached?.displayName;
+        }
+        if (!teacherName) {
+          const teacher = await this.teacherProfileMapper.findById(teacherProfileId);
+          teacherName = teacher?.displayName;
+        }
+      } catch {
+        teacherName = undefined;
+      }
+    }
+
+    const schedule = buildScheduleFromTimeslots(orderTimeslots, order?.totalLessons ?? null);
+    let price: PriceDisplayInput | undefined;
+    if (order) {
+      const totalLessons = order.totalLessons;
+      const totalPoints = order.expectedPoints;
+      const tierPoints =
+        totalPoints !== null && totalLessons > 0 && totalPoints % totalLessons === 0
+          ? totalPoints / totalLessons
+          : null;
+      price = {
+        tierPoints,
+        totalLessons,
+        totalPoints,
+      };
+    }
+
+    const skippedWeeks = event.skippedWeeks ?? order?.holdSkippedWeeks ?? [];
+    const skippedWeeksText =
+      skippedWeeks.length > 0
+        ? skippedWeeks.map((w) => `W${w.weekIndex}(${w.lessonDate})`).join(', ')
+        : undefined;
+
+    const payload: M2aRenewalPayload = {
+      orderNo: event.orderId,
+      student: studentDisplay,
+      className: className ?? undefined,
+      teacherName,
+      schedule,
+      price,
+      deadlineAt: formatUtc8DateTime(event.overdueCancelAt ?? order?.overdueCancelAt),
+      conflictCount:
+        event.type === 'ZERO_FREE_WEEKS'
+          ? (skippedWeeks.length > 0 ? skippedWeeks.length : 4)
+          : undefined,
+      rejectReason: event.reason ?? order?.cancelReason ?? undefined,
+      skippedWeeksText,
+    };
+
+    const templateKey = resolveTemplateKey(event.type);
     const cycleStart = order?.renewalCycleStart ?? event.cycleStart ?? null;
     const dedupKey = this.buildDedupKey(event, cycleStart);
     const cardSurface = cardSurfaceFor(event.type);
     const route = event.orderId ? `/orders/${event.orderId}` : '/workspace/ops-todos';
-    const copy = buildCopy(event, className);
 
     const recipients = this.buildRecipients(
       event,
@@ -388,25 +413,33 @@ export class AutoRenewalNotificationAdapter implements AutoRenewalNotificationPo
       adminAccountId
     );
 
-    return recipients.map((recipient) => ({
-      recipientAccountId: recipient.accountId,
-      businessView: recipient.businessView,
-      controlledTag: 'RENEWAL_REMINDER' as const,
-      cardSurface,
-      titleZh: copy.titleZh,
-      titleEn: copy.titleEn,
-      summaryZh: copy.summaryZh,
-      summaryEn: copy.summaryEn,
-      bodyZh: copy.bodyZh,
-      bodyEn: copy.bodyEn,
-      actionLabelZh: copy.actionLabelZh,
-      actionLabelEn: copy.actionLabelEn,
-      actionTargetRoute: route,
-      targetEntityType: event.orderId ? 'COURSE_ORDER' : undefined,
-      targetEntityId: event.orderId,
-      dedupKey,
-      sendEmail: recipient.sendEmail,
-    }));
+    return recipients.map((recipient) => {
+      const rendered = renderNotificationTemplate({
+        templateKey,
+        businessView: recipient.businessView,
+        isGroupClass: event.kind === 'GROUP',
+        payload,
+      });
+      return {
+        recipientAccountId: recipient.accountId,
+        businessView: recipient.businessView,
+        controlledTag: 'RENEWAL_REMINDER' as const,
+        cardSurface,
+        titleZh: rendered.titleZh,
+        titleEn: rendered.titleEn,
+        summaryZh: rendered.summaryZh,
+        summaryEn: rendered.summaryEn,
+        bodyZh: rendered.bodyZh,
+        bodyEn: rendered.bodyEn,
+        actionLabelZh: rendered.actionLabelZh,
+        actionLabelEn: rendered.actionLabelEn,
+        actionTargetRoute: route,
+        targetEntityType: event.orderId ? 'COURSE_ORDER' : undefined,
+        targetEntityId: event.orderId,
+        dedupKey,
+        sendEmail: recipient.sendEmail,
+      };
+    });
   }
 
   private buildRecipients(

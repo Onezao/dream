@@ -12,6 +12,7 @@ import { EntityStateLogMapper } from '../../db/EntityStateLogMapper.js';
 import { MonitorProfileMapper } from '../../db/MonitorProfileMapper.js';
 import { OperationRecordMapper } from '../../db/OperationRecordMapper.js';
 import { SalaryAdjustmentMapper } from '../../db/SalaryAdjustmentMapper.js';
+import { StudentProfileMapper } from '../../db/StudentProfileMapper.js';
 import { SubstitutionTicketMapper } from '../../db/SubstitutionTicketMapper.js';
 import { TeacherProfileMapper } from '../../db/TeacherProfileMapper.js';
 import { TeacherSalaryItemMapper } from '../../db/TeacherSalaryItemMapper.js';
@@ -27,6 +28,11 @@ import type {
   M4NotificationPort,
   PreparedDispatchHandle,
 } from '../notification/notification.types.js';
+import {
+  renderNotificationTemplate,
+  type ScheduleDisplayInput,
+} from '../notification/templates/index.js';
+import { EntityDisplayCacheService } from '../shared/EntityDisplayCacheService.js';
 import {
   type AnomalyRefundInput,
   AnomalyRefundSchema,
@@ -50,6 +56,8 @@ export interface AnomalyRefundServiceDeps {
   entityStateLogMapper?: EntityStateLogMapper;
   teacherProfileMapper?: TeacherProfileMapper;
   monitorProfileMapper?: MonitorProfileMapper;
+  studentProfileMapper?: StudentProfileMapper;
+  entityDisplayCacheService?: EntityDisplayCacheService;
   m4NotificationPort?: M4NotificationPort;
 }
 
@@ -73,6 +81,8 @@ export class AnomalyRefundService implements SettlementFreezeCheckPort {
   private readonly entityStateLogMapper: EntityStateLogMapper;
   private readonly teacherProfileMapper: TeacherProfileMapper;
   private readonly monitorProfileMapper: MonitorProfileMapper;
+  private readonly studentProfileMapper: StudentProfileMapper;
+  private readonly entityDisplayCacheService?: EntityDisplayCacheService;
   private readonly m4NotificationPort?: M4NotificationPort;
 
   constructor(deps: AnomalyRefundServiceDeps = {}) {
@@ -96,6 +106,8 @@ export class AnomalyRefundService implements SettlementFreezeCheckPort {
     this.entityStateLogMapper = deps.entityStateLogMapper ?? new EntityStateLogMapper(deps.db);
     this.teacherProfileMapper = deps.teacherProfileMapper ?? new TeacherProfileMapper(deps.db);
     this.monitorProfileMapper = deps.monitorProfileMapper ?? new MonitorProfileMapper(deps.db);
+    this.studentProfileMapper = deps.studentProfileMapper ?? new StudentProfileMapper(deps.db);
+    this.entityDisplayCacheService = deps.entityDisplayCacheService;
     this.m4NotificationPort = deps.m4NotificationPort;
   }
 
@@ -506,18 +518,95 @@ export class AnomalyRefundService implements SettlementFreezeCheckPort {
           actor.accountId === ts.holderAccountId
             ? responsibleMonitorAccountId
             : ts.holderAccountId;
+
+        const studentId = ts.actualStudentProfileId ?? ts.studentProfileId ?? null;
+        let studentCanonicalName = 'Student';
+        if (studentId) {
+          try {
+            if (this.entityDisplayCacheService) {
+              const cached = (
+                await this.entityDisplayCacheService.getStudentDisplayByIds([studentId])
+              ).get(studentId);
+              if (cached?.canonicalEnglishName) {
+                studentCanonicalName = cached.canonicalEnglishName;
+              }
+            }
+            if (studentCanonicalName === 'Student') {
+              const student = await this.studentProfileMapper.findById(studentId, client);
+              if (student?.nickname) {
+                studentCanonicalName = student.nickname;
+              }
+            }
+          } catch {
+            studentCanonicalName = 'Student';
+          }
+        }
+
+        const teacherId = ts.currentTeacherId ?? ts.originalTeacherId ?? null;
+        let teacherName = 'Teacher';
+        if (teacherId) {
+          try {
+            if (this.entityDisplayCacheService) {
+              const cached = (
+                await this.entityDisplayCacheService.getTeacherDisplayByIds([teacherId])
+              ).get(teacherId);
+              if (cached?.displayName) {
+                teacherName = cached.displayName;
+              }
+            }
+            if (teacherName === 'Teacher') {
+              const teacher = await this.teacherProfileMapper.findById(teacherId, client);
+              if (teacher?.displayName) {
+                teacherName = teacher.displayName;
+              }
+            }
+          } catch {
+            teacherName = 'Teacher';
+          }
+        }
+
+        const schedule: ScheduleDisplayInput | undefined =
+          ts.lessonDate && ts.slotStartAt
+            ? {
+                mode: 'SINGLE_OR_FEW',
+                slots: [
+                  {
+                    lessonDate: ts.lessonDate,
+                    startAt: ts.slotStartAt,
+                    endAt: ts.slotEndAt ?? undefined,
+                  },
+                ],
+              }
+            : undefined;
+
+        const rendered = renderNotificationTemplate({
+          templateKey: 'M2B_ANOMALY_REFUND_COLLAB',
+          businessView: 'MONITOR',
+          isGroupClass: Boolean(ts.classId),
+          payload: {
+            student: { canonicalEnglishName: studentCanonicalName },
+            teacherName,
+            schedule,
+            operatorName: actor.displayName ?? undefined,
+            responsibility: data.responsibility,
+            returnedLessonCount: 1,
+          },
+        });
+
         preparedNotification = await this.m4NotificationPort.enqueueInTx(client, [
           {
             recipientAccountId: notifyTargetAccountId,
             businessView: 'MONITOR',
             controlledTag: 'REFUND_NOTICE',
             cardSurface: 'NEUTRAL',
-            titleZh: 'Anomaly Refund Collaborative Notice',
-            titleEn: 'Anomaly Refund Collaborative Notice',
-            summaryZh: `Timeslot ${ts.id} has been refunded as an unscheduled replacement`,
-            summaryEn: `Timeslot ${ts.id} has been refunded as an unscheduled replacement`,
-            bodyZh: `Timeslot ${ts.id} was refunded by ${actor.displayName ?? actor.accountId} with replacement ${replacementId} (${data.responsibility}).`,
-            bodyEn: `Timeslot ${ts.id} was refunded by ${actor.displayName ?? actor.accountId} with replacement ${replacementId} (${data.responsibility}).`,
+            titleZh: rendered.titleZh,
+            titleEn: rendered.titleEn,
+            summaryZh: rendered.summaryZh,
+            summaryEn: rendered.summaryEn,
+            bodyZh: rendered.bodyZh,
+            bodyEn: rendered.bodyEn,
+            actionLabelZh: rendered.actionLabelZh,
+            actionLabelEn: rendered.actionLabelEn,
             targetEntityType: 'TIMESLOT',
             targetEntityId: replacementId,
             dedupKey: `ANOMALY_REFUND_NOTICE:${ts.id}:${replacementId}`,

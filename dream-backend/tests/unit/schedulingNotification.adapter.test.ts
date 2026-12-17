@@ -5,6 +5,7 @@ process.env.NODE_ENV = 'test';
 import type { PoolClient } from 'pg';
 import type { DatabaseService } from '@topeetop/shared-core';
 import type {
+  ClassMapper,
   ClassStudentMapper,
   CourseOrderMapper,
   MonitorProfileMapper,
@@ -243,8 +244,14 @@ describe('SchedulingNotificationAdapter (M3D-3)', () => {
       cardSurface: 'WARNING_YELLOW',
       sendEmail: false,
     });
-    expect(monitorItem?.bodyEn).toContain('Alice (2026-12-20 19:00, 1V1)');
-    expect(monitorItem?.bodyEn).toContain('Bobby (2026-12-27 19:00, HOLD)');
+    expect(monitorItem?.bodyEn).toContain('Alice');
+    expect(monitorItem?.bodyEn).toContain('Bobby');
+    expect(monitorItem?.bodyEn).toContain('2026-12-20 19:00');
+    expect(monitorItem?.bodyEn).toContain('2026-12-27 19:00');
+    expect(monitorItem?.bodyEn).not.toContain('batch_conf_1');
+    expect(monitorItem?.bodyEn).not.toContain('cls_1');
+    expect(monitorItem?.bodyZh).not.toContain('batch_conf_1');
+    expect(monitorItem?.bodyZh).not.toContain('cls_1');
 
     // Parent notice deduplicated by parentAccountId
     const parentItems = items.filter((item) => item.businessView === 'PARENT');
@@ -255,6 +262,57 @@ describe('SchedulingNotificationAdapter (M3D-3)', () => {
       cardSurface: 'NEUTRAL',
       sendEmail: false,
     });
-    expect(parentItems[0].bodyEn).toContain('Alice (2026-12-20 19:00, 1V1)');
+    expect(parentItems[0].bodyEn).toContain('Alice');
+    expect(parentItems[0].bodyEn).toContain('2026-12-20 19:00');
+    expect(parentItems[0].bodyEn).not.toContain('batch_conf_1');
+    expect(parentItems[0].bodyEn).not.toContain('cls_1');
+  });
+
+  it('notifyScheduleConflicts: isolates each parent to only their own child conflict details', async () => {
+    const notificationService = buildNotificationService();
+    const { db } = buildDb();
+    const studentProfileMapper = {
+      findByIds: jest.fn().mockResolvedValue(
+        new Map([
+          ['stu_1', { id: 'stu_1', accountId: 'acc_p1', englishName: 'Alice', nickname: 'Ali' }],
+          ['stu_2', { id: 'stu_2', accountId: 'acc_p2', englishName: 'Bobby', nickname: 'Bob' }],
+        ])
+      ),
+    };
+    const classMapper = {
+      findById: jest.fn().mockResolvedValue({ id: 'cls_1', name: 'Phonics Starters' }),
+    };
+
+    const adapter = new SchedulingNotificationAdapter({
+      notificationCenterService: notificationService as unknown as NotificationCenterService,
+      db,
+      studentProfileMapper: studentProfileMapper as unknown as StudentProfileMapper,
+      classMapper: classMapper as unknown as ClassMapper,
+    });
+
+    await adapter.notifyScheduleConflicts({
+      classId: 'cls_1',
+      batchId: 'batch_conf_iso',
+      actorAccountId: 'acc_actor',
+      conflicts: [
+        { studentProfileId: 'stu_1', conflictType: '1V1', lessonDate: '2026-12-20', slotStartAt: '19:00' },
+        { studentProfileId: 'stu_2', conflictType: 'HOLD', lessonDate: '2026-12-27', slotStartAt: '20:00' },
+      ],
+      notifyMonitorProfileIds: [],
+    });
+
+    const [, items] = notificationService.enqueueInTx.mock.calls[0] as [
+      PoolClient,
+      NotificationDispatchItem[],
+    ];
+    const p1 = items.find((item) => item.recipientAccountId === 'acc_p1');
+    const p2 = items.find((item) => item.recipientAccountId === 'acc_p2');
+    expect(p1?.bodyEn).toContain('Alice');
+    expect(p1?.bodyEn).toContain('Phonics Starters');
+    expect(p1?.bodyEn).not.toContain('Bobby');
+    expect(p1?.bodyEn).not.toContain('2026-12-27');
+    expect(p2?.bodyEn).toContain('Bobby');
+    expect(p2?.bodyEn).not.toContain('Alice');
+    expect(p2?.bodyEn).not.toContain('2026-12-20');
   });
 });

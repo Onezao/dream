@@ -179,25 +179,47 @@
                 v-if="isExpanded(item.id)"
                 class="mt-2 border-t border-slate-200/70 pt-2"
               >
-                <p class="whitespace-pre-line text-[14px] font-medium leading-relaxed text-slate-700">
-                  {{ item.orderedParagraphs[0] }}
-                </p>
-                <div
-                  v-if="item.orderedParagraphs[1]"
-                  class="my-2 flex items-center gap-2"
+                <template
+                  v-for="(body, bodyIdx) in getParsedBodies(item)"
+                  :key="bodyIdx"
                 >
-                  <span class="h-px flex-1 bg-slate-200" />
-                  <span class="whitespace-nowrap text-[12px] font-bold text-slate-600">
-                    {{ item.primaryLanguage === 'en' ? '中文' : 'EN' }}
-                  </span>
-                  <span class="h-px flex-1 bg-slate-200" />
-                </div>
-                <p
-                  v-if="item.orderedParagraphs[1]"
-                  class="whitespace-pre-line text-[14px] font-medium leading-relaxed text-slate-700"
-                >
-                  {{ item.orderedParagraphs[1] }}
-                </p>
+                  <div
+                    v-if="bodyIdx > 0"
+                    class="my-2 flex items-center gap-2"
+                  >
+                    <span class="h-px flex-1 bg-slate-200" />
+                    <span class="whitespace-nowrap text-[12px] font-bold text-slate-600">
+                      {{ item.primaryLanguage === 'en' ? '中文' : 'EN' }}
+                    </span>
+                    <span class="h-px flex-1 bg-slate-200" />
+                  </div>
+                  <div class="space-y-1.5">
+                    <p
+                      v-for="(spans, pIdx) in body.paragraphs"
+                      :key="`p-${pIdx}`"
+                      class="text-[14px] font-medium leading-relaxed text-slate-700"
+                    >
+                      <template v-for="(span, sIdx) in spans" :key="sIdx">
+                        <strong v-if="span.bold" class="font-bold text-slate-900">{{ span.text }}</strong>
+                        <template v-else>{{ span.text }}</template>
+                      </template>
+                    </p>
+                    <ul
+                      v-if="body.bullets.length > 0"
+                      class="mt-2 space-y-1.5 pl-4 list-disc text-[13px] leading-relaxed text-slate-700"
+                    >
+                      <li
+                        v-for="(spans, bIdx) in body.bullets"
+                        :key="`b-${bIdx}`"
+                      >
+                        <template v-for="(span, sIdx) in spans" :key="sIdx">
+                          <strong v-if="span.bold" class="font-bold text-slate-900">{{ span.text }}</strong>
+                          <template v-else>{{ span.text }}</template>
+                        </template>
+                      </li>
+                    </ul>
+                  </div>
+                </template>
 
                 <p class="mt-2 text-[12px] font-medium text-slate-600">
                   {{ t('notificationsCenter.readonlyNote') }}
@@ -340,6 +362,10 @@ import {
   extractUrgentRedCountFromError,
   resolveApiErrorMessage,
 } from '../../utils/apiError';
+import {
+  parseNotificationBody,
+  type ParsedNotificationBody,
+} from '../../utils/parseNotificationBody';
 import { useAuthStore } from '../../stores/auth';
 import { useBadgeStore } from '../../stores/badge';
 
@@ -427,6 +453,17 @@ function secondaryTitle(item: NotificationInboxItemDto): string {
 
 function primarySummary(item: NotificationInboxItemDto): string {
   return item.primaryLanguage === 'en' ? item.summaryEn : item.summaryZh;
+}
+
+function getParsedBodies(item: NotificationInboxItemDto): ParsedNotificationBody[] {
+  const bodies: ParsedNotificationBody[] = [];
+  if (item.orderedParagraphs[0]) {
+    bodies.push(parseNotificationBody(item.orderedParagraphs[0]));
+  }
+  if (item.orderedParagraphs[1]) {
+    bodies.push(parseNotificationBody(item.orderedParagraphs[1]));
+  }
+  return bodies;
 }
 
 function actionLabel(item: NotificationInboxItemDto): string {

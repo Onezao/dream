@@ -25,6 +25,8 @@ import type {
   M4NotificationPort,
   PreparedDispatchHandle,
 } from '../notification/notification.types.js';
+import { renderNotificationTemplate } from '../notification/templates/index.js';
+import { EntityDisplayCacheService } from '../shared/EntityDisplayCacheService.js';
 import type { TimeslotRecord } from '../orders/orders.types.js';
 import type { AuthAccountPort } from '../identity/identity.types.js';
 import { SystemConfigService } from '../shared/SystemConfigService.js';
@@ -44,7 +46,7 @@ import {
   type VoidTransferOrderInput,
   VoidTransferOrderSchema,
 } from './settlement.types.js';
-import { getPreviousIsoWeekBounds } from './settlement.utils.js';
+import { getIsoWeekBoundsForDate, getPreviousIsoWeekBounds } from './settlement.utils.js';
 
 export interface TransferCollectionServiceDeps {
   db?: DatabaseService;
@@ -58,6 +60,7 @@ export interface TransferCollectionServiceDeps {
   teacherSlotOccupancyMapper?: TeacherSlotOccupancyMapper;
   authAccountPort?: AuthAccountPort;
   systemConfigService?: SystemConfigService;
+  entityDisplayCacheService?: EntityDisplayCacheService;
   m4NotificationPort?: M4NotificationPort;
 }
 
@@ -88,6 +91,7 @@ export class TransferCollectionService {
   private readonly teacherSlotOccupancyMapper: TeacherSlotOccupancyMapper;
   private readonly authAccountPort?: AuthAccountPort;
   private readonly systemConfigService: SystemConfigService;
+  private readonly entityDisplayCacheService?: EntityDisplayCacheService;
   private readonly m4NotificationPort?: M4NotificationPort;
 
   constructor(deps: TransferCollectionServiceDeps = {}) {
@@ -105,6 +109,7 @@ export class TransferCollectionService {
     this.authAccountPort = deps.authAccountPort;
     this.systemConfigService =
       deps.systemConfigService ?? new SystemConfigService(deps.db ? { db: deps.db } : {});
+    this.entityDisplayCacheService = deps.entityDisplayCacheService;
     this.m4NotificationPort = deps.m4NotificationPort;
   }
 
@@ -519,18 +524,60 @@ export class TransferCollectionService {
       if (isProxyAdmin && this.m4NotificationPort?.isReady()) {
         const permanentAdmin = await this.adminAccountMapper.findPermanentPrimaryActive(client);
         if (permanentAdmin) {
+          let holderDisplayName: string | undefined;
+          try {
+            const holderMonitor = await this.monitorProfileMapper.findByAccountId(
+              order.holderAccountId,
+              client
+            );
+            if (holderMonitor?.id && this.entityDisplayCacheService) {
+              const cached = (
+                await this.entityDisplayCacheService.getMonitorDisplayByIds([holderMonitor.id])
+              ).get(holderMonitor.id);
+              holderDisplayName = cached?.displayName;
+            }
+            if (!holderDisplayName) {
+              holderDisplayName = holderMonitor?.displayName;
+            }
+          } catch {
+            holderDisplayName = undefined;
+          }
+          const isoWeekCode = order.weekStartDate
+            ? getIsoWeekBoundsForDate(order.weekStartDate).isoWeekCode
+            : '';
+          const rendered = renderNotificationTemplate({
+            templateKey: 'M5A_TRANSFER_PROXY_SUBMITTED',
+            businessView: 'ADMIN',
+            isGroupClass: false,
+            payload: {
+              orderNo: order.orderNo,
+              isoWeekCode,
+              holderDisplayName,
+              proxyAdminName: actor.displayName ?? actor.accountId,
+              price:
+                typeof order.totalPoints === 'number' || typeof order.cashDuePoints === 'number'
+                  ? {
+                      totalPoints: order.totalPoints,
+                      cashDuePoints: order.cashDuePoints,
+                      isFullyPrePooled: order.cashDuePoints === 0,
+                    }
+                  : undefined,
+            },
+          });
           preparedNotification = await this.m4NotificationPort.enqueueInTx(client, [
             {
               recipientAccountId: permanentAdmin.accountId,
               businessView: 'ADMIN',
               controlledTag: 'TRANSFER_URGENT',
               cardSurface: 'WARNING_YELLOW',
-              titleZh: 'Proxy Transfer Proof Submitted',
-              titleEn: 'Proxy Transfer Proof Submitted',
-              summaryZh: `Transfer order ${order.orderNo} submitted for confirmation`,
-              summaryEn: `Transfer order ${order.orderNo} submitted for confirmation`,
-              bodyZh: `Proxy submission for ${order.orderNo} requires permanent super admin review.`,
-              bodyEn: `Proxy submission for ${order.orderNo} requires permanent super admin review.`,
+              titleZh: rendered.titleZh,
+              titleEn: rendered.titleEn,
+              summaryZh: rendered.summaryZh,
+              summaryEn: rendered.summaryEn,
+              bodyZh: rendered.bodyZh,
+              bodyEn: rendered.bodyEn,
+              actionLabelZh: rendered.actionLabelZh,
+              actionLabelEn: rendered.actionLabelEn,
               targetEntityType: 'TRANSFER_ORDER',
               targetEntityId: order.id,
               dedupKey: `TRANSFER_PROXY:${order.id}:${Date.now()}`,
@@ -744,18 +791,41 @@ export class TransferCollectionService {
       );
 
       if (this.m4NotificationPort?.isReady()) {
+        const isoWeekCode = order.weekStartDate
+          ? getIsoWeekBoundsForDate(order.weekStartDate).isoWeekCode
+          : '';
+        const rendered = renderNotificationTemplate({
+          templateKey: 'M5A_TRANSFER_REJECTED',
+          businessView: 'MONITOR',
+          isGroupClass: false,
+          payload: {
+            orderNo: order.orderNo,
+            isoWeekCode,
+            price:
+              typeof order.totalPoints === 'number' || typeof order.cashDuePoints === 'number'
+                ? {
+                    totalPoints: order.totalPoints,
+                    cashDuePoints: order.cashDuePoints,
+                    isFullyPrePooled: order.cashDuePoints === 0,
+                  }
+                : undefined,
+            rejectReason: data.reason,
+          },
+        });
         preparedNotification = await this.m4NotificationPort.enqueueInTx(client, [
           {
             recipientAccountId: order.holderAccountId,
             businessView: 'MONITOR',
             controlledTag: 'TRANSFER_URGENT',
             cardSurface: 'WARNING_YELLOW',
-            titleZh: 'Transfer Order Rejected',
-            titleEn: 'Transfer Order Rejected',
-            summaryZh: `Transfer order ${order.orderNo} was rejected`,
-            summaryEn: `Transfer order ${order.orderNo} was rejected`,
-            bodyZh: `Transfer order ${order.orderNo} was rejected: ${data.reason}`,
-            bodyEn: `Transfer order ${order.orderNo} was rejected: ${data.reason}`,
+            titleZh: rendered.titleZh,
+            titleEn: rendered.titleEn,
+            summaryZh: rendered.summaryZh,
+            summaryEn: rendered.summaryEn,
+            bodyZh: rendered.bodyZh,
+            bodyEn: rendered.bodyEn,
+            actionLabelZh: rendered.actionLabelZh,
+            actionLabelEn: rendered.actionLabelEn,
             targetEntityType: 'TRANSFER_ORDER',
             targetEntityId: order.id,
             dedupKey: `TRANSFER_REJECT:${order.id}:${Date.now()}`,

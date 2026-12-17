@@ -728,8 +728,12 @@ describe('CreditDeductionService', () => {
       targetEntityId: 'ded000000001',
       dedupKey: 'DEDUCTION_ADMIN_FALLBACK:ded000000001:accMonitor02',
     });
-    expect(items[0].titleZh).toBe(items[0].titleEn);
-    expect(items[0].bodyZh).toBe(items[0].bodyEn);
+    expect(items[0].titleZh).not.toBe(items[0].titleEn);
+    expect(items[0].bodyZh).not.toBe(items[0].bodyEn);
+    expect(items[0].bodyEn).toContain('ded000000001');
+    expect(items[0].bodyEn).toContain('100 pts/lesson');
+    expect(items[0].bodyEn).toContain('100 pts total');
+    expect(items[1].titleZh).not.toBe(items[1].titleEn);
 
     expect(items[1]).toMatchObject({
       recipientAccountId: 'accMaster001',

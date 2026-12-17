@@ -9,6 +9,7 @@ import {
   CourseOrderService,
   CoursewareLevelMapper,
   CoursewareMapper,
+  EntityDisplayCacheService,
   EntityStateLogMapper,
   LearningProgressMapper,
   LearningProgressService,
@@ -84,6 +85,7 @@ export interface M3CompositionDeps {
   substitutionTicketMapper?: SubstitutionTicketMapper;
   operationRecordMapper?: OperationRecordMapper;
   monitorProfileMapper?: MonitorProfileMapper;
+  entityDisplayCacheService?: EntityDisplayCacheService;
 }
 
 export interface M3Ports {
@@ -144,6 +146,7 @@ export function createM3Services(deps: M3CompositionDeps): {
     studentProfileMapper: deps.studentProfileMapper,
     classStudentMapper: deps.classStudentMapper,
     classMapper: deps.classMapper,
+    entityDisplayCacheService: deps.entityDisplayCacheService,
   });
 
   const schedulingNotificationPort = new SchedulingNotificationAdapter({
@@ -151,6 +154,9 @@ export function createM3Services(deps: M3CompositionDeps): {
     db: deps.db,
     teacherProfileMapper: deps.teacherProfileMapper,
     monitorProfileMapper: deps.monitorProfileMapper,
+    studentProfileMapper: deps.studentProfileMapper,
+    classMapper: deps.classMapper,
+    entityDisplayCacheService: deps.entityDisplayCacheService,
   });
 
   const teacherNotesPort = new TeacherNotesAdapter({

@@ -41,6 +41,7 @@ import {
   CreditDeductionOrderSliceMapper,
   CreditDeductionService,
   DeliveryNotificationEmailSender,
+  EntityDisplayCacheService,
   EntityStateLogMapper,
   FileAccessGuardPort,
   FileStorageService,
@@ -226,6 +227,7 @@ export interface BuildAppOptions {
   anomalyRefundService?: AnomalyRefundService;
   transferCollectionService?: TransferCollectionService;
   teacherSalaryService?: TeacherSalaryService;
+  entityDisplayCacheService?: EntityDisplayCacheService;
   taskDelaySchedulerPort?: TaskDelaySchedulerPort;
   mountAuthPlugin?: boolean;
   /** @deprecated SSE gateway moved to standalone sse-server; kept for test option compatibility. */
@@ -401,8 +403,18 @@ export async function buildApp(options?: BuildAppOptions) {
       emailSender: deliveryEmailSender,
     });
 
+  const entityDisplayCacheService =
+    options?.entityDisplayCacheService ??
+    new EntityDisplayCacheService({
+      teacherProfileMapper: options?.teacherProfileMapper,
+      studentProfileMapper: options?.studentProfileMapper,
+      classMapper: options?.classMapper,
+      monitorProfileMapper: options?.monitorProfileMapper,
+    });
+
   const autoRenewalNotificationAdapter = new AutoRenewalNotificationAdapter({
     notificationCenterService,
+    entityDisplayCacheService,
   });
 
   // 7.1 跨模块真实适配器装配 (Composition Root Cross-Module Wiring)
@@ -436,6 +448,7 @@ export async function buildApp(options?: BuildAppOptions) {
     options?.anomalyRefundService ??
     new AnomalyRefundService({
       m4NotificationPort: notificationCenterService,
+      entityDisplayCacheService,
     });
   const transferCollectionService =
     options?.transferCollectionService ??
@@ -443,6 +456,7 @@ export async function buildApp(options?: BuildAppOptions) {
       authAccountPort: options?.accountLookupPort ?? new AuthAccountAdapter(),
       systemConfigService: options?.systemConfigService,
       m4NotificationPort: notificationCenterService,
+      entityDisplayCacheService,
     });
   const teacherSalaryService =
     options?.teacherSalaryService ??
@@ -483,6 +497,7 @@ export async function buildApp(options?: BuildAppOptions) {
       creditDeductionService,
       adminAccountPort,
       m4NotificationPort: notificationCenterService,
+      entityDisplayCacheService,
     });
   const taskRelayEndpoint = config.TASK_RELAY_ENDPOINT?.trim();
   const taskRelayToken = config.TASK_RELAY_TOKEN?.trim();
@@ -557,6 +572,7 @@ export async function buildApp(options?: BuildAppOptions) {
     learningProgressMapper: options?.learningProgressMapper,
     coursewareMapper: options?.coursewareMapper,
     learningProgressService,
+    entityDisplayCacheService,
   });
   const schedulingEngineService =
     options?.schedulingEngineService ?? m3.services.schedulingEngineService;

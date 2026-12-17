@@ -3,17 +3,22 @@
 import type { PoolClient } from 'pg';
 import { executeTx as defaultExecuteTx, type DatabaseService } from '@topeetop/shared-core';
 import {
+  ClassMapper,
   ClassStudentMapper,
   CourseOrderMapper,
+  EntityDisplayCacheService,
   MonitorProfileMapper,
   NotificationCenterService,
+  renderNotificationTemplate,
   StudentProfileMapper,
   TeacherProfileMapper,
   type BusinessView,
   type CardSurface,
   type NotificationDispatchItem,
   type PreparedDispatchHandle,
+  type ScheduleDisplayInput,
   type SchedulingNotificationPort,
+  type StudentDisplayInput,
 } from '@topeetop/dream-core';
 
 const THREE_HOURS_MS = 3 * 60 * 60 * 1000;
@@ -42,14 +47,69 @@ export interface SchedulingNotificationAdapterDeps {
   teacherProfileMapper?: TeacherProfileMapper;
   monitorProfileMapper?: MonitorProfileMapper;
   studentProfileMapper?: StudentProfileMapper;
+  classMapper?: ClassMapper;
   classStudentMapper?: ClassStudentMapper;
   courseOrderMapper?: CourseOrderMapper;
+  entityDisplayCacheService?: EntityDisplayCacheService;
   logger?: Pick<Console, 'error'>;
 }
 
 interface SchedulingRecipient {
   accountId: string;
   businessView: BusinessView;
+}
+
+function mapScheduleMode(rawMode: string): 'FIXED' | 'TEMP' | 'TRIAL' | 'MAKEUP' {
+  switch (rawMode) {
+    case 'GROUP_MAKEUP':
+      return 'MAKEUP';
+    case 'FIXED_4W':
+    case 'GROUP_4W':
+    case 'FIXED':
+      return 'FIXED';
+    case 'TRIAL':
+      return 'TRIAL';
+    case 'TEMP_1V1':
+    case 'QUICK_BOOK_ORDER':
+    case 'TEMP':
+    default:
+      return 'TEMP';
+  }
+}
+
+function mapConflictType(rawType: '1V1' | 'HOLD'): 'EXISTING_1V1' | 'RENEWAL_HOLD' {
+  return rawType === 'HOLD' ? 'RENEWAL_HOLD' : 'EXISTING_1V1';
+}
+
+function parseSlotSummaryToSchedule(
+  slotSummary?: string | null,
+  firstLessonStartAtMs?: number | null,
+  totalLessons?: number
+): ScheduleDisplayInput | undefined {
+  const slots: Array<{ lessonDate: string; startAt: string; endAt?: string }> = [];
+  if (slotSummary) {
+    const regex = /(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})(?:-(\d{2}:\d{2}))?/g;
+    let match: RegExpExecArray | null;
+    while ((match = regex.exec(slotSummary)) !== null) {
+      slots.push({
+        lessonDate: match[1],
+        startAt: match[2],
+        endAt: match[3],
+      });
+    }
+  }
+  if (slots.length > 0) {
+    return { mode: 'SINGLE_OR_FEW', slots, totalLessons };
+  }
+  if (firstLessonStartAtMs != null && Number.isFinite(firstLessonStartAtMs)) {
+    const utc8 = new Date(firstLessonStartAtMs + 8 * 60 * 60 * 1000).toISOString();
+    return {
+      mode: 'SINGLE_OR_FEW',
+      slots: [{ lessonDate: utc8.slice(0, 10), startAt: utc8.slice(11, 16) }],
+      totalLessons,
+    };
+  }
+  return undefined;
 }
 
 /**
@@ -62,8 +122,10 @@ export class SchedulingNotificationAdapter implements SchedulingNotificationPort
   private readonly teacherProfileMapper: TeacherProfileMapper;
   private readonly monitorProfileMapper: MonitorProfileMapper;
   private readonly studentProfileMapper: StudentProfileMapper;
+  private readonly classMapper: ClassMapper;
   private readonly classStudentMapper: ClassStudentMapper;
   private readonly courseOrderMapper: CourseOrderMapper;
+  private readonly entityDisplayCacheService?: EntityDisplayCacheService;
   private readonly logger: Pick<Console, 'error'>;
 
   constructor(deps: SchedulingNotificationAdapterDeps) {
@@ -72,9 +134,63 @@ export class SchedulingNotificationAdapter implements SchedulingNotificationPort
     this.teacherProfileMapper = deps.teacherProfileMapper ?? new TeacherProfileMapper(deps.db);
     this.monitorProfileMapper = deps.monitorProfileMapper ?? new MonitorProfileMapper(deps.db);
     this.studentProfileMapper = deps.studentProfileMapper ?? new StudentProfileMapper(deps.db);
+    this.classMapper = deps.classMapper ?? new ClassMapper(deps.db);
     this.classStudentMapper = deps.classStudentMapper ?? new ClassStudentMapper(deps.db);
     this.courseOrderMapper = deps.courseOrderMapper ?? new CourseOrderMapper(deps.db);
+    this.entityDisplayCacheService = deps.entityDisplayCacheService;
     this.logger = deps.logger ?? console;
+  }
+
+  private async resolveTeacherDisplayName(teacherId?: string | null): Promise<string | undefined> {
+    if (!teacherId) {
+      return undefined;
+    }
+    try {
+      if (this.entityDisplayCacheService) {
+        const map = await this.entityDisplayCacheService.getTeacherDisplayByIds([teacherId]);
+        return map.get(teacherId)?.displayName;
+      }
+      const teacher = await this.teacherProfileMapper.findById(teacherId);
+      return teacher?.displayName;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private async resolveClassDisplayName(classId?: string | null): Promise<string | undefined> {
+    if (!classId) {
+      return undefined;
+    }
+    try {
+      if (this.entityDisplayCacheService) {
+        const map = await this.entityDisplayCacheService.getClassDisplayByIds([classId]);
+        return map.get(classId)?.className;
+      }
+      const groupClass = await this.classMapper.findById(classId);
+      return groupClass?.name;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private async resolveStudentDisplay(
+    studentProfileId?: string | null
+  ): Promise<StudentDisplayInput | undefined> {
+    if (!studentProfileId) {
+      return undefined;
+    }
+    try {
+      if (this.entityDisplayCacheService) {
+        const map = await this.entityDisplayCacheService.getStudentDisplayByIds([studentProfileId]);
+        const entry = map.get(studentProfileId);
+        return entry ? { canonicalEnglishName: entry.canonicalEnglishName } : undefined;
+      }
+      const student = await this.studentProfileMapper.findById(studentProfileId);
+      const name = student?.englishName || student?.nickname;
+      return name ? { canonicalEnglishName: name } : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   private async runTx<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
@@ -114,20 +230,54 @@ export class SchedulingNotificationAdapter implements SchedulingNotificationPort
       const batchDedupKey = `SCHEDULING_BATCH:${params.batchId}:${params.mode}`;
       const primaryRecipients = new Set<string>();
 
+      const isGroupClass =
+        Boolean(params.classId) ||
+        params.mode === 'GROUP_4W' ||
+        params.mode === 'GROUP_MAKEUP';
+      const scheduleMode = mapScheduleMode(params.mode);
+      const schedule = parseSlotSummaryToSchedule(
+        params.slotSummary,
+        params.firstLessonStartAtMs,
+        params.scheduledCount
+      );
+
       const teacher = await this.teacherProfileMapper.findById(params.teacherId);
+      const [teacherName, className, student] = await Promise.all([
+        teacher?.displayName
+          ? Promise.resolve(teacher.displayName)
+          : this.resolveTeacherDisplayName(params.teacherId),
+        this.resolveClassDisplayName(params.classId),
+        this.resolveStudentDisplay(params.studentProfileId),
+      ]);
+
       if (teacher?.accountId) {
         primaryRecipients.add(teacher.accountId);
+        const rendered = renderNotificationTemplate({
+          templateKey: 'M3D_SCHEDULE_COMPLETED',
+          businessView: 'TEACHER',
+          isGroupClass,
+          payload: {
+            scheduleMode,
+            student,
+            className,
+            teacherName,
+            schedule,
+            lessonCount: params.scheduledCount,
+          },
+        });
         items.push({
           recipientAccountId: teacher.accountId,
           businessView: 'TEACHER',
           controlledTag,
           cardSurface: surface,
-          titleZh: '排课通知',
-          titleEn: 'Scheduling Notification',
-          summaryZh: `批次 ${params.batchId} · ${params.mode} · ${params.scheduledCount} 节`,
-          summaryEn: `Batch ${params.batchId} · ${params.mode} · ${params.scheduledCount} slots`,
-          bodyZh: `批次 ${params.batchId} 已按 ${params.mode} 完成排课，共 ${params.scheduledCount} 节。`,
-          bodyEn: `Batch ${params.batchId} was scheduled in ${params.mode} mode with ${params.scheduledCount} slots.`,
+          titleZh: rendered.titleZh,
+          titleEn: rendered.titleEn,
+          summaryZh: rendered.summaryZh,
+          summaryEn: rendered.summaryEn,
+          bodyZh: rendered.bodyZh,
+          bodyEn: rendered.bodyEn,
+          actionLabelZh: rendered.actionLabelZh,
+          actionLabelEn: rendered.actionLabelEn,
           targetEntityType: 'SCHEDULE_BATCH',
           targetEntityId: params.batchId,
           dedupKey: batchDedupKey,
@@ -144,46 +294,65 @@ export class SchedulingNotificationAdapter implements SchedulingNotificationPort
         ) {
           primaryRecipients.add(monitor.accountId);
           if (params.crossGroup) {
-            let studentName = params.classId ? `Class ${params.classId}` : '-';
-            if (params.studentProfileId) {
-              const student = await this.studentProfileMapper.findById(params.studentProfileId);
-              studentName =
-                student?.englishName || student?.nickname || params.studentProfileId;
-            }
-            const actorDisplay = params.actorName || params.actorAccountId || 'Monitor';
-            const slotSummaryDisplay =
-              params.slotSummary ||
-              (params.firstLessonStartAtMs != null && Number.isFinite(params.firstLessonStartAtMs)
-                ? new Date(params.firstLessonStartAtMs).toISOString().slice(0, 16).replace('T', ' ')
-                : `${params.scheduledCount} slots`);
+            const rendered = renderNotificationTemplate({
+              templateKey: 'M3D_CROSS_GROUP_NOTICE',
+              businessView: 'MONITOR',
+              isGroupClass,
+              payload: {
+                scheduleMode,
+                student,
+                className,
+                teacherName,
+                requesterMonitorName: params.actorName || undefined,
+                schedule,
+                lessonCount: params.scheduledCount,
+              },
+            });
             items.push({
               recipientAccountId: monitor.accountId,
               businessView: 'MONITOR',
               controlledTag: 'SCHEDULE_CONFLICT',
               cardSurface: 'NEUTRAL',
-              titleZh: '[跨组临时代约知会]',
-              titleEn: '[Cross-Group Temporary Booking Notice]',
-              summaryZh: `${actorDisplay} 跨组代约 · ${studentName} · ${slotSummaryDisplay}`,
-              summaryEn: `${actorDisplay} cross-group booking · ${studentName} · ${slotSummaryDisplay}`,
-              bodyZh: `班长 ${actorDisplay} 已为您组老师跨组临时代约学员 ${studentName} 的课程（${slotSummaryDisplay}，共 ${params.scheduledCount} 节，批次 ${params.batchId}）。`,
-              bodyEn: `Monitor ${actorDisplay} completed a cross-group temporary booking for student ${studentName} (${slotSummaryDisplay}, ${params.scheduledCount} slot(s), batch ${params.batchId}).`,
+              titleZh: rendered.titleZh,
+              titleEn: rendered.titleEn,
+              summaryZh: rendered.summaryZh,
+              summaryEn: rendered.summaryEn,
+              bodyZh: rendered.bodyZh,
+              bodyEn: rendered.bodyEn,
+              actionLabelZh: rendered.actionLabelZh,
+              actionLabelEn: rendered.actionLabelEn,
               targetEntityType: 'SCHEDULE_BATCH',
               targetEntityId: params.batchId,
               dedupKey: `${batchDedupKey}:CROSS_GROUP_NOTICE`,
               sendEmail: false,
             });
           } else {
+            const rendered = renderNotificationTemplate({
+              templateKey: 'M3D_SCHEDULE_COMPLETED',
+              businessView: 'MONITOR',
+              isGroupClass,
+              payload: {
+                scheduleMode,
+                student,
+                className,
+                teacherName,
+                schedule,
+                lessonCount: params.scheduledCount,
+              },
+            });
             items.push({
               recipientAccountId: monitor.accountId,
               businessView: 'MONITOR',
               controlledTag,
               cardSurface: surface,
-              titleZh: '排课通知',
-              titleEn: 'Scheduling Notification',
-              summaryZh: `批次 ${params.batchId} · ${params.mode} · ${params.scheduledCount} 节`,
-              summaryEn: `Batch ${params.batchId} · ${params.mode} · ${params.scheduledCount} slots`,
-              bodyZh: `批次 ${params.batchId} 已按 ${params.mode} 完成排课，共 ${params.scheduledCount} 节。`,
-              bodyEn: `Batch ${params.batchId} was scheduled in ${params.mode} mode with ${params.scheduledCount} slots.`,
+              titleZh: rendered.titleZh,
+              titleEn: rendered.titleEn,
+              summaryZh: rendered.summaryZh,
+              summaryEn: rendered.summaryEn,
+              bodyZh: rendered.bodyZh,
+              bodyEn: rendered.bodyEn,
+              actionLabelZh: rendered.actionLabelZh,
+              actionLabelEn: rendered.actionLabelEn,
               targetEntityType: 'SCHEDULE_BATCH',
               targetEntityId: params.batchId,
               dedupKey: batchDedupKey,
@@ -201,23 +370,36 @@ export class SchedulingNotificationAdapter implements SchedulingNotificationPort
         if (studentIds.length > 0) {
           const studentsById = await this.studentProfileMapper.findByIds(studentIds);
           const parentAccountIds = new Set<string>();
-          for (const student of studentsById.values()) {
-            if (student.accountId) {
-              parentAccountIds.add(student.accountId);
+          for (const memberStudent of studentsById.values()) {
+            if (memberStudent.accountId) {
+              parentAccountIds.add(memberStudent.accountId);
             }
           }
+          const renderedMakeup = renderNotificationTemplate({
+            templateKey: 'M3D_GROUP_MAKEUP_PARENT',
+            businessView: 'PARENT',
+            isGroupClass: true,
+            payload: {
+              className,
+              teacherName,
+              schedule,
+              lessonCount: params.scheduledCount,
+            },
+          });
           for (const parentAccountId of parentAccountIds) {
             items.push({
               recipientAccountId: parentAccountId,
               businessView: 'PARENT',
               controlledTag: 'LESSON_CHANGE',
               cardSurface: 'NEUTRAL',
-              titleZh: '小班补课排课提醒',
-              titleEn: 'Group Make-up Lesson Scheduled',
-              summaryZh: `小班 ${params.classId} 已安排补课，共 ${params.scheduledCount} 节`,
-              summaryEn: `Group class ${params.classId} scheduled ${params.scheduledCount} make-up lesson(s)`,
-              bodyZh: `您孩子所在的小班 ${params.classId} 已完成补课排课（批次 ${params.batchId}），共 ${params.scheduledCount} 节，请留意上课时间。`,
-              bodyEn: `Make-up lessons (${params.scheduledCount} slot(s), batch ${params.batchId}) have been scheduled for group class ${params.classId}. Please check the schedule.`,
+              titleZh: renderedMakeup.titleZh,
+              titleEn: renderedMakeup.titleEn,
+              summaryZh: renderedMakeup.summaryZh,
+              summaryEn: renderedMakeup.summaryEn,
+              bodyZh: renderedMakeup.bodyZh,
+              bodyEn: renderedMakeup.bodyEn,
+              actionLabelZh: renderedMakeup.actionLabelZh,
+              actionLabelEn: renderedMakeup.actionLabelEn,
               targetEntityType: 'SCHEDULE_BATCH',
               targetEntityId: params.batchId,
               dedupKey: `SCHEDULING_BATCH_MAKEUP:${params.batchId}:${params.classId}`,
@@ -233,18 +415,44 @@ export class SchedulingNotificationAdapter implements SchedulingNotificationPort
         );
         if (replacedOrder) {
           const replacementDedupKey = `SCHEDULING_REPLACED_RENEWAL:${params.batchId}:${replacedOrder.id}`;
+          const orderIsGroup = Boolean(replacedOrder.classId) || isGroupClass;
+          const orderClassName =
+            replacedOrder.classId && replacedOrder.classId !== params.classId
+              ? await this.resolveClassDisplayName(replacedOrder.classId)
+              : className;
+          const orderStudent =
+            replacedOrder.studentProfileId &&
+            replacedOrder.studentProfileId !== params.studentProfileId
+              ? await this.resolveStudentDisplay(replacedOrder.studentProfileId)
+              : student;
+
           if (replacedOrder.parentAccountId) {
+            const rendered = renderNotificationTemplate({
+              templateKey: 'M3D_RENEWAL_REPLACED',
+              businessView: 'PARENT',
+              isGroupClass: orderIsGroup,
+              payload: {
+                orderNo: replacedOrder.id,
+                student: orderStudent,
+                className: orderClassName,
+                teacherName,
+                newSchedule: schedule,
+                lessonCount: params.scheduledCount,
+              },
+            });
             items.push({
               recipientAccountId: replacedOrder.parentAccountId,
               businessView: 'PARENT',
               controlledTag: 'RENEWAL_REMINDER',
               cardSurface: 'WARNING_YELLOW',
-              titleZh: '续费单已被新排课替代',
-              titleEn: 'Renewal Order Replaced by New Schedule',
-              summaryZh: `续费单 ${replacedOrder.id} 已被新排课批次 ${params.batchId} 替代`,
-              summaryEn: `Renewal order ${replacedOrder.id} was replaced by schedule batch ${params.batchId}`,
-              bodyZh: `原续费单 ${replacedOrder.id} 已被新排课批次 ${params.batchId} 替代，请留意课表与订单变更。`,
-              bodyEn: `Your renewal order ${replacedOrder.id} has been replaced by new schedule batch ${params.batchId}. Please check your schedule and order details.`,
+              titleZh: rendered.titleZh,
+              titleEn: rendered.titleEn,
+              summaryZh: rendered.summaryZh,
+              summaryEn: rendered.summaryEn,
+              bodyZh: rendered.bodyZh,
+              bodyEn: rendered.bodyEn,
+              actionLabelZh: rendered.actionLabelZh,
+              actionLabelEn: rendered.actionLabelEn,
               targetEntityType: 'COURSE_ORDER',
               targetEntityId: replacedOrder.id,
               dedupKey: replacementDedupKey,
@@ -255,17 +463,32 @@ export class SchedulingNotificationAdapter implements SchedulingNotificationPort
             replacedOrder.holderAccountId &&
             replacedOrder.holderAccountId !== params.actorAccountId
           ) {
+            const rendered = renderNotificationTemplate({
+              templateKey: 'M3D_RENEWAL_REPLACED',
+              businessView: 'MONITOR',
+              isGroupClass: orderIsGroup,
+              payload: {
+                orderNo: replacedOrder.id,
+                student: orderStudent,
+                className: orderClassName,
+                teacherName,
+                newSchedule: schedule,
+                lessonCount: params.scheduledCount,
+              },
+            });
             items.push({
               recipientAccountId: replacedOrder.holderAccountId,
               businessView: 'MONITOR',
               controlledTag: 'RENEWAL_REMINDER',
               cardSurface: 'WARNING_YELLOW',
-              titleZh: '续费单已被新排课替代',
-              titleEn: 'Renewal Order Replaced by New Schedule',
-              summaryZh: `续费单 ${replacedOrder.id} 已被新排课批次 ${params.batchId} 替代`,
-              summaryEn: `Renewal order ${replacedOrder.id} was replaced by schedule batch ${params.batchId}`,
-              bodyZh: `您持有的原续费单 ${replacedOrder.id} 已被新排课批次 ${params.batchId} 替代，请及时核对。`,
-              bodyEn: `Renewal order ${replacedOrder.id} held by you was replaced by new schedule batch ${params.batchId}. Please review.`,
+              titleZh: rendered.titleZh,
+              titleEn: rendered.titleEn,
+              summaryZh: rendered.summaryZh,
+              summaryEn: rendered.summaryEn,
+              bodyZh: rendered.bodyZh,
+              bodyEn: rendered.bodyEn,
+              actionLabelZh: rendered.actionLabelZh,
+              actionLabelEn: rendered.actionLabelEn,
               targetEntityType: 'COURSE_ORDER',
               targetEntityId: replacedOrder.id,
               dedupKey: replacementDedupKey,
@@ -317,28 +540,55 @@ export class SchedulingNotificationAdapter implements SchedulingNotificationPort
       const uniqueStudentIds = Array.from(
         new Set(params.conflicts.map((conflict) => conflict.studentProfileId))
       );
-      const studentsById =
+      const [studentsById, cachedStudents, className] = await Promise.all([
         uniqueStudentIds.length > 0
-          ? await this.studentProfileMapper.findByIds(uniqueStudentIds)
-          : new Map();
+          ? this.studentProfileMapper.findByIds(uniqueStudentIds)
+          : Promise.resolve(new Map()),
+        uniqueStudentIds.length > 0 && this.entityDisplayCacheService
+          ? this.entityDisplayCacheService.getStudentDisplayByIds(uniqueStudentIds)
+          : Promise.resolve(new Map()),
+        this.resolveClassDisplayName(params.classId),
+      ]);
 
-      const detailLabels: string[] = [];
-      const parentDetailsMap = new Map<string, string[]>();
+      const monitorStudentNames: string[] = [];
+      const monitorSlots: Array<{ lessonDate: string; startAt: string }> = [];
+      const parentConflictsMap = new Map<
+        string,
+        Array<{
+          studentName: string;
+          conflictType: '1V1' | 'HOLD';
+          lessonDate?: string;
+          slotStartAt?: string;
+        }>
+      >();
 
       for (const conflict of params.conflicts) {
         const student = studentsById.get(conflict.studentProfileId);
+        const cachedStudent = cachedStudents.get(conflict.studentProfileId);
         const studentName =
-          student?.englishName || student?.nickname || conflict.studentProfileId;
-        const slotInfo = [conflict.lessonDate, conflict.slotStartAt].filter(Boolean).join(' ');
-        const detailLabel = slotInfo
-          ? `${studentName} (${slotInfo}, ${conflict.conflictType})`
-          : `${studentName} (${conflict.conflictType})`;
-        detailLabels.push(detailLabel);
+          cachedStudent?.canonicalEnglishName ||
+          student?.englishName ||
+          student?.nickname ||
+          '';
+        if (studentName && !monitorStudentNames.includes(studentName)) {
+          monitorStudentNames.push(studentName);
+        }
+        if (conflict.lessonDate && conflict.slotStartAt) {
+          monitorSlots.push({
+            lessonDate: conflict.lessonDate,
+            startAt: conflict.slotStartAt,
+          });
+        }
 
         if (student?.accountId) {
-          const existing = parentDetailsMap.get(student.accountId) ?? [];
-          existing.push(detailLabel);
-          parentDetailsMap.set(student.accountId, existing);
+          const existing = parentConflictsMap.get(student.accountId) ?? [];
+          existing.push({
+            studentName,
+            conflictType: conflict.conflictType,
+            lessonDate: conflict.lessonDate,
+            slotStartAt: conflict.slotStartAt,
+          });
+          parentConflictsMap.set(student.accountId, existing);
         }
       }
 
@@ -362,42 +612,87 @@ export class SchedulingNotificationAdapter implements SchedulingNotificationPort
 
       const items: NotificationDispatchItem[] = [];
       const monitorSurface = resolveTimeWindowCardSurface(params.firstLessonStartAtMs);
-      const detailSummary = detailLabels.join(', ');
       const monitorDedupKey = `SCHEDULE_CONFLICT:${params.classId}:${params.batchId}`;
 
-      for (const recipient of monitorRecipients.values()) {
-        items.push({
-          recipientAccountId: recipient.accountId,
-          businessView: recipient.businessView,
-          controlledTag: 'SCHEDULE_CONFLICT',
-          cardSurface: monitorSurface,
-          titleZh: '排课冲突提醒',
-          titleEn: 'Scheduling Conflict',
-          summaryZh: `小班 ${params.classId} 批次 ${params.batchId} 与 ${params.conflicts.length} 名学员的 1v1/续费预占重叠`,
-          summaryEn: `Group class ${params.classId} batch ${params.batchId} overlaps ${params.conflicts.length} student(s)`,
-          bodyZh: `小班 ${params.classId} 的批次 ${params.batchId} 已完成排课，但与以下学员的 1v1 课次或续费预占重叠：${detailSummary || '无明细'}。`,
-          bodyEn: `Batch ${params.batchId} of group class ${params.classId} was scheduled with 1v1/renewal-hold overlaps: ${detailSummary || 'none'}.`,
-          targetEntityType: 'SCHEDULE_BATCH',
-          targetEntityId: params.batchId,
-          dedupKey: monitorDedupKey,
-          sendEmail: false,
+      if (monitorRecipients.size > 0) {
+        const monitorRendered = renderNotificationTemplate({
+          templateKey: 'M3D_SCHEDULE_CONFLICT_MONITOR',
+          businessView: 'MONITOR',
+          isGroupClass: true,
+          payload: {
+            className,
+            student:
+              monitorStudentNames.length > 0
+                ? { canonicalEnglishName: monitorStudentNames.join(', ') }
+                : undefined,
+            schedule:
+              monitorSlots.length > 0
+                ? { mode: 'SINGLE_OR_FEW', slots: monitorSlots }
+                : undefined,
+            conflictType: mapConflictType(params.conflicts[0]?.conflictType ?? '1V1'),
+          },
         });
+
+        for (const recipient of monitorRecipients.values()) {
+          items.push({
+            recipientAccountId: recipient.accountId,
+            businessView: recipient.businessView,
+            controlledTag: 'SCHEDULE_CONFLICT',
+            cardSurface: monitorSurface,
+            titleZh: monitorRendered.titleZh,
+            titleEn: monitorRendered.titleEn,
+            summaryZh: monitorRendered.summaryZh,
+            summaryEn: monitorRendered.summaryEn,
+            bodyZh: monitorRendered.bodyZh,
+            bodyEn: monitorRendered.bodyEn,
+            actionLabelZh: monitorRendered.actionLabelZh,
+            actionLabelEn: monitorRendered.actionLabelEn,
+            targetEntityType: 'SCHEDULE_BATCH',
+            targetEntityId: params.batchId,
+            dedupKey: monitorDedupKey,
+            sendEmail: false,
+          });
+        }
       }
 
       const parentDedupKey = `SCHEDULE_CONFLICT_PARENT:${params.classId}:${params.batchId}`;
-      for (const [parentAccountId, details] of parentDetailsMap.entries()) {
-        const parentDetailText = details.join(', ');
+      for (const [parentAccountId, parentConflicts] of parentConflictsMap.entries()) {
+        const ownStudentNames = Array.from(
+          new Set(parentConflicts.map((c) => c.studentName).filter(Boolean))
+        );
+        const ownSlots = parentConflicts
+          .filter((c): c is { studentName: string; conflictType: '1V1' | 'HOLD'; lessonDate: string; slotStartAt: string } =>
+            Boolean(c.lessonDate && c.slotStartAt)
+          )
+          .map((c) => ({ lessonDate: c.lessonDate, startAt: c.slotStartAt }));
+        const parentRendered = renderNotificationTemplate({
+          templateKey: 'M3D_SCHEDULE_CONFLICT_PARENT',
+          businessView: 'PARENT',
+          isGroupClass: true,
+          payload: {
+            className,
+            student:
+              ownStudentNames.length > 0
+                ? { canonicalEnglishName: ownStudentNames.join(', ') }
+                : undefined,
+            schedule:
+              ownSlots.length > 0 ? { mode: 'SINGLE_OR_FEW', slots: ownSlots } : undefined,
+            conflictType: mapConflictType(parentConflicts[0]?.conflictType ?? '1V1'),
+          },
+        });
         items.push({
           recipientAccountId: parentAccountId,
           businessView: 'PARENT',
           controlledTag: 'SCHEDULE_CONFLICT',
           cardSurface: 'NEUTRAL',
-          titleZh: '排课时间冲突提醒',
-          titleEn: 'Schedule Conflict Notice',
-          summaryZh: `小班 ${params.classId} 排课与您孩子的 1v1/续费预占存在时间重叠`,
-          summaryEn: `Group class ${params.classId} schedule overlaps with existing 1v1/hold slots`,
-          bodyZh: `小班 ${params.classId} 批次 ${params.batchId} 的排课与以下课次存在时间重叠：${parentDetailText}，请联系班长协调处理。`,
-          bodyEn: `Schedule batch ${params.batchId} for group class ${params.classId} overlaps with: ${parentDetailText}. Please contact your monitor to coordinate.`,
+          titleZh: parentRendered.titleZh,
+          titleEn: parentRendered.titleEn,
+          summaryZh: parentRendered.summaryZh,
+          summaryEn: parentRendered.summaryEn,
+          bodyZh: parentRendered.bodyZh,
+          bodyEn: parentRendered.bodyEn,
+          actionLabelZh: parentRendered.actionLabelZh,
+          actionLabelEn: parentRendered.actionLabelEn,
           targetEntityType: 'SCHEDULE_BATCH',
           targetEntityId: params.batchId,
           dedupKey: parentDedupKey,
@@ -473,25 +768,52 @@ export class SchedulingNotificationAdapter implements SchedulingNotificationPort
       }
 
       const controlledTag = params.cancelledTicketId ? 'ATTENDANCE_ALERT' : 'LESSON_CHANGE';
-      const slotLabel = `${params.lessonDate ?? ''} ${params.slotStartAt ?? ''}`.trim() || params.timeslotId;
       const dedupKey = `TIMESLOT_UNSCHEDULED:${params.timeslotId}:${params.lessonDate ?? 'NONE'}:${params.slotStartAt ?? 'NONE'}`;
+      const isGroupClass = params.slotKind === 'GROUP' || Boolean(params.classId);
+      const [className, student] = await Promise.all([
+        this.resolveClassDisplayName(params.classId),
+        this.resolveStudentDisplay(params.studentProfileId),
+      ]);
+      const schedule: ScheduleDisplayInput | undefined =
+        params.lessonDate && params.slotStartAt
+          ? {
+              mode: 'SINGLE_OR_FEW',
+              slots: [{ lessonDate: params.lessonDate, startAt: params.slotStartAt }],
+            }
+          : undefined;
+
       const items: NotificationDispatchItem[] = Array.from(recipients.values()).map(
-        (recipient) => ({
-          recipientAccountId: recipient.accountId,
-          businessView: recipient.businessView,
-          controlledTag,
-          cardSurface: 'NEUTRAL',
-          titleZh: '撤排退回通知',
-          titleEn: 'Lesson Unscheduled',
-          summaryZh: `课次 ${slotLabel} 已撤回未排池${params.cancelledTicketId ? '（关联代课工单已取消）' : ''}`,
-          summaryEn: `Timeslot ${slotLabel} was unscheduled back to pool${params.cancelledTicketId ? ' (substitution ticket cancelled)' : ''}`,
-          bodyZh: `课次 ${params.timeslotId}（${slotLabel}）已被撤回未排池${params.cancelledTicketId ? `，关联代课工单 ${params.cancelledTicketId} 已同步取消` : ''}。`,
-          bodyEn: `Timeslot ${params.timeslotId} (${slotLabel}) was unscheduled back to pool${params.cancelledTicketId ? ` and substitution ticket ${params.cancelledTicketId} was cancelled` : ''}.`,
-          targetEntityType: 'TIMESLOT',
-          targetEntityId: params.timeslotId,
-          dedupKey,
-          sendEmail: false,
-        })
+        (recipient) => {
+          const rendered = renderNotificationTemplate({
+            templateKey: 'M3D_TIMESLOT_UNSCHEDULED',
+            businessView: recipient.businessView,
+            isGroupClass,
+            payload: {
+              student,
+              className,
+              schedule,
+              subCancelled: Boolean(params.cancelledTicketId),
+            },
+          });
+          return {
+            recipientAccountId: recipient.accountId,
+            businessView: recipient.businessView,
+            controlledTag,
+            cardSurface: 'NEUTRAL',
+            titleZh: rendered.titleZh,
+            titleEn: rendered.titleEn,
+            summaryZh: rendered.summaryZh,
+            summaryEn: rendered.summaryEn,
+            bodyZh: rendered.bodyZh,
+            bodyEn: rendered.bodyEn,
+            actionLabelZh: rendered.actionLabelZh,
+            actionLabelEn: rendered.actionLabelEn,
+            targetEntityType: 'TIMESLOT',
+            targetEntityId: params.timeslotId,
+            dedupKey,
+            sendEmail: false,
+          };
+        }
       );
 
       const handle: PreparedDispatchHandle = await this.runTx((client) =>

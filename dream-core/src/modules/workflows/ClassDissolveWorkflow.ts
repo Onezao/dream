@@ -42,6 +42,11 @@ import type {
 } from '../orders/orders.types.js';
 import type { ScheduleHoldPort } from '../orders/ScheduleHoldPort.js';
 import { ScheduleHoldService } from '../scheduling/ScheduleHoldService.js';
+import { EntityDisplayCacheService } from '../shared/EntityDisplayCacheService.js';
+import {
+  renderNotificationTemplate,
+  type ScheduleDisplayInput,
+} from '../notification/templates/index.js';
 
 export interface ClassDissolveWorkflowDeps {
   db?: DatabaseService;
@@ -60,6 +65,7 @@ export interface ClassDissolveWorkflowDeps {
   creditDeductionService?: CreditDeductionService;
   adminAccountPort?: AdminAccountPort;
   m4NotificationPort?: M4NotificationPort;
+  entityDisplayCacheService?: EntityDisplayCacheService;
   now?: () => number;
 }
 
@@ -120,6 +126,7 @@ export class ClassDissolveWorkflow {
   private readonly creditDeductionService: CreditDeductionService;
   private readonly adminAccountPort?: AdminAccountPort;
   private readonly m4NotificationPort?: M4NotificationPort;
+  private readonly entityDisplayCacheService?: EntityDisplayCacheService;
   private readonly now: () => number;
 
   constructor(deps: ClassDissolveWorkflowDeps = {}) {
@@ -146,6 +153,7 @@ export class ClassDissolveWorkflow {
       deps.creditDeductionService ?? new CreditDeductionService({ db: deps.db });
     this.adminAccountPort = deps.adminAccountPort;
     this.m4NotificationPort = deps.m4NotificationPort;
+    this.entityDisplayCacheService = deps.entityDisplayCacheService;
     this.now = deps.now ?? Date.now;
   }
 
@@ -392,6 +400,32 @@ export class ClassDissolveWorkflow {
     const unscheduledCount = deduction?.unscheduledCount ?? 0;
     const cardSurface = resolveDissolveCardSurface(scheduledBefore, nowMs);
 
+    const sortedScheduled = [...scheduledBefore].sort((a, b) => {
+      const dateCmp = (a.lessonDate ?? '').localeCompare(b.lessonDate ?? '');
+      return dateCmp !== 0
+        ? dateCmp
+        : (a.slotStartAt ?? '').localeCompare(b.slotStartAt ?? '');
+    });
+    const firstScheduled = sortedScheduled[0];
+    const firstLessonDate = firstScheduled?.lessonDate ?? undefined;
+    let originalSchedule: ScheduleDisplayInput | undefined;
+    if (firstScheduled && firstLessonDate) {
+      const dateParts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(firstLessonDate.trim());
+      const weekday = dateParts
+        ? new Date(
+            Date.UTC(Number(dateParts[1]), Number(dateParts[2]) - 1, Number(dateParts[3]))
+          ).getUTCDay()
+        : undefined;
+      originalSchedule = {
+        mode: 'WEEKLY_RECURRING',
+        weekday,
+        slotStartAt: firstScheduled.slotStartAt ?? undefined,
+        slotEndAt: firstScheduled.slotEndAt ?? undefined,
+        firstLessonDate,
+        totalLessons: scheduledBefore.length,
+      };
+    }
+
     const items: NotificationDispatchItem[] = [];
 
     // Admin neutral card.
@@ -406,27 +440,47 @@ export class ClassDissolveWorkflow {
       if (adminAccountId) {
         let monitorDisplayName = existing.monitorProfileId || classId;
         if (existing.monitorProfileId) {
-          const monitor = await this.monitorProfileMapper.findById(existing.monitorProfileId);
-          if (monitor?.displayName?.trim()) {
-            monitorDisplayName = monitor.displayName.trim();
+          const cachedMonitor = this.entityDisplayCacheService
+            ? (await this.entityDisplayCacheService.getMonitorDisplayByIds([
+                existing.monitorProfileId,
+              ])).get(existing.monitorProfileId)
+            : undefined;
+          if (cachedMonitor?.displayName?.trim()) {
+            monitorDisplayName = cachedMonitor.displayName.trim();
+          } else {
+            const monitor = await this.monitorProfileMapper.findById(existing.monitorProfileId);
+            if (monitor?.displayName?.trim()) {
+              monitorDisplayName = monitor.displayName.trim();
+            }
           }
         }
-        const adminTitle = `Class Dissolved Early: ${className}`;
-        const adminSummary = `Class ${className} dissolved early (${disposition}); monitor ${monitorDisplayName}; lessons ${totalLessons}; points ${totalPoints}; future scheduled ${futureScheduledCount}; unscheduled ${unscheduledCount}.`;
-        const adminBody = `Class ${className} (ID: ${classId}) was dissolved early. Monitor: ${monitorDisplayName}. Disposition: ${disposition}. Voided lessons: ${totalLessons}. Points: ${totalPoints}. Future scheduled lessons: ${futureScheduledCount}. Unscheduled lessons: ${unscheduledCount}.`;
+        const rendered = renderNotificationTemplate({
+          templateKey: 'M1C_CLASS_DISSOLVED_ADMIN',
+          businessView: 'ADMIN',
+          isGroupClass: true,
+          payload: {
+            className,
+            groupMasterName: monitorDisplayName,
+            dissolveReason: disposition,
+            voidedLessonCount: totalLessons,
+            scheduledVoidedCount: futureScheduledCount,
+            pendingVoidedCount: unscheduledCount,
+            price: { totalPoints },
+          },
+        });
         items.push({
           recipientAccountId: adminAccountId,
           businessView: 'ADMIN',
           controlledTag: 'LESSON_CHANGE',
           cardSurface: 'NEUTRAL',
-          titleZh: adminTitle,
-          titleEn: adminTitle,
-          summaryZh: adminSummary.slice(0, 200),
-          summaryEn: adminSummary.slice(0, 200),
-          bodyZh: adminBody,
-          bodyEn: adminBody,
-          actionLabelZh: 'View classes',
-          actionLabelEn: 'View classes',
+          titleZh: rendered.titleZh,
+          titleEn: rendered.titleEn,
+          summaryZh: rendered.summaryZh,
+          summaryEn: rendered.summaryEn,
+          bodyZh: rendered.bodyZh,
+          bodyEn: rendered.bodyEn,
+          actionLabelZh: rendered.actionLabelZh,
+          actionLabelEn: rendered.actionLabelEn,
           actionTargetRoute: '/admin/classes',
           targetEntityType: 'CLASS',
           targetEntityId: classId,
@@ -444,22 +498,30 @@ export class ClassDissolveWorkflow {
       );
       const leadAccountId = leadTeacher?.accountId ?? null;
       if (leadAccountId && leadAccountId !== actorAccountId) {
-        const title = `Class Dissolved Early: ${className}`;
-        const summary = `Class ${className} was dissolved early; remaining lessons are released from your schedule.`;
-        const body = `Class ${className} has been dissolved early. All remaining lessons have been released from your schedule.`;
+        const rendered = renderNotificationTemplate({
+          templateKey: 'M1C_CLASS_DISSOLVED_TEACHER',
+          businessView: 'TEACHER',
+          isGroupClass: true,
+          payload: {
+            className,
+            schedule: originalSchedule,
+            releasedLessonCount: scheduledBefore.length || futureScheduledCount,
+            firstLessonDate,
+          },
+        });
         items.push({
           recipientAccountId: leadAccountId,
           businessView: 'TEACHER',
           controlledTag: 'LESSON_CHANGE',
           cardSurface,
-          titleZh: title,
-          titleEn: title,
-          summaryZh: summary,
-          summaryEn: summary,
-          bodyZh: body,
-          bodyEn: body,
-          actionLabelZh: 'View classes',
-          actionLabelEn: 'View classes',
+          titleZh: rendered.titleZh,
+          titleEn: rendered.titleEn,
+          summaryZh: rendered.summaryZh,
+          summaryEn: rendered.summaryEn,
+          bodyZh: rendered.bodyZh,
+          bodyEn: rendered.bodyEn,
+          actionLabelZh: rendered.actionLabelZh,
+          actionLabelEn: rendered.actionLabelEn,
           actionTargetRoute: '/teacher/classes',
           targetEntityType: 'CLASS',
           targetEntityId: classId,
@@ -495,22 +557,30 @@ export class ClassDissolveWorkflow {
         continue;
       }
       notifiedSubstituteAccounts.add(substituteAccountId);
-      const title = `Substitute Assignment Cancelled: ${className}`;
-      const summary = `Your substitute assignment for class ${className} was cancelled because the class was dissolved early.`;
-      const body = `Your substitute assignment for class ${className} has been cancelled because the class was dissolved early.`;
+      const rendered = renderNotificationTemplate({
+        templateKey: 'M1C_CLASS_DISSOLVED_SUB',
+        businessView: 'TEACHER',
+        isGroupClass: true,
+        payload: {
+          className,
+          schedule: originalSchedule,
+          releasedLessonCount: scheduledBefore.length || futureScheduledCount,
+          firstLessonDate,
+        },
+      });
       items.push({
         recipientAccountId: substituteAccountId,
         businessView: 'TEACHER',
         controlledTag: 'LESSON_CHANGE',
         cardSurface,
-        titleZh: title,
-        titleEn: title,
-        summaryZh: summary,
-        summaryEn: summary,
-        bodyZh: body,
-        bodyEn: body,
-        actionLabelZh: 'View classes',
-        actionLabelEn: 'View classes',
+        titleZh: rendered.titleZh,
+        titleEn: rendered.titleEn,
+        summaryZh: rendered.summaryZh,
+        summaryEn: rendered.summaryEn,
+        bodyZh: rendered.bodyZh,
+        bodyEn: rendered.bodyEn,
+        actionLabelZh: rendered.actionLabelZh,
+        actionLabelEn: rendered.actionLabelEn,
         actionTargetRoute: '/teacher/classes',
         targetEntityType: 'CLASS',
         targetEntityId: classId,
@@ -540,22 +610,29 @@ export class ClassDissolveWorkflow {
         }
       }
       for (const parentAccountId of parentAccountIds) {
-        const title = `Class Schedule Update: ${className}`;
-        const summary = `Upcoming lessons for class ${className} have been cancelled because the class was dissolved early.`;
-        const body = `Class ${className} has been dissolved early. All upcoming lessons for this class have been released from the schedule.`;
+        const rendered = renderNotificationTemplate({
+          templateKey: 'M1C_CLASS_DISSOLVED_PARENT',
+          businessView: 'PARENT',
+          isGroupClass: true,
+          payload: {
+            className,
+            schedule: originalSchedule,
+            cancelledLessonCount: scheduledBefore.length || futureScheduledCount,
+          },
+        });
         items.push({
           recipientAccountId: parentAccountId,
           businessView: 'PARENT',
           controlledTag: 'LESSON_CHANGE',
           cardSurface,
-          titleZh: title,
-          titleEn: title,
-          summaryZh: summary,
-          summaryEn: summary,
-          bodyZh: body,
-          bodyEn: body,
-          actionLabelZh: 'View schedule',
-          actionLabelEn: 'View schedule',
+          titleZh: rendered.titleZh,
+          titleEn: rendered.titleEn,
+          summaryZh: rendered.summaryZh,
+          summaryEn: rendered.summaryEn,
+          bodyZh: rendered.bodyZh,
+          bodyEn: rendered.bodyEn,
+          actionLabelZh: rendered.actionLabelZh,
+          actionLabelEn: rendered.actionLabelEn,
           actionTargetRoute: '/parent/schedule',
           targetEntityType: 'CLASS',
           targetEntityId: classId,

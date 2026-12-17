@@ -4,6 +4,8 @@ export * from './shared.types.js';
 export * from './keyset.types.js';
 export * from './config.types.js';
 export * from './MinuteBucketCache.js';
+export * from './KeyedClockBucketCache.js';
+export * from './EntityDisplayCacheService.js';
 export * from './CycleAnchorCalculator.js';
 export * from './SystemConfigService.js';
 export * from './FileStorageService.js';

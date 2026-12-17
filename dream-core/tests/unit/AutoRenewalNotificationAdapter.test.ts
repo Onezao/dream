@@ -680,8 +680,10 @@ describe('AutoRenewalNotificationAdapter', () => {
       expect(item.cardSurface).toBe('URGENT_RED');
       expect(item.sendEmail).toBe(true);
       expect(item.controlledTag).toBe('RENEWAL_REMINDER');
-      expect(item.summaryEn).toContain('W2(2026-03-09), W4(2026-03-23)');
+      expect(item.summaryEn).toContain('Conflicting Weeks Automatically Skipped in Renewal');
       expect(item.bodyEn).toContain('W2(2026-03-09), W4(2026-03-23)');
+      expect(item.bodyZh).toContain('W2(2026-03-09), W4(2026-03-23)');
+      expect(item.titleZh).not.toBe(item.titleEn);
       expect(item.dedupKey).toBe('RENEWAL_PARTIAL_SKIP:ordPartial1:2026-02-02');
     }
     expect(h.notificationCenterService.flushPostCommit).toHaveBeenCalledTimes(1);
@@ -723,8 +725,8 @@ describe('AutoRenewalNotificationAdapter', () => {
       sendEmail: false,
       dedupKey: 'RENEWAL_PARENT_PROOF:ord1:2026-02-02',
     });
-    expect(items[0].titleZh).toBe('家长已上传付款凭证');
-    expect(items[0].titleEn).toBe('Parent uploaded payment proof');
+    expect(items[0].titleZh).toBe('家长已上传续费打款凭证');
+    expect(items[0].titleEn).toBe('Parent Uploaded Renewal Payment Proof');
   });
 
   it('dispatches PARENT_DECLINED only to the funds holder monitor without email', async () => {
@@ -747,8 +749,8 @@ describe('AutoRenewalNotificationAdapter', () => {
       sendEmail: false,
       dedupKey: 'RENEWAL_PARENT_DECLINED:ord1:2026-02-02',
     });
-    expect(items[0].titleZh).toBe('家长已放弃续费');
-    expect(items[0].titleEn).toBe('Parent declined renewal');
+    expect(items[0].titleZh).toBe('家长已放弃本周期续费');
+    expect(items[0].titleEn).toBe('Parent Declined This Renewal Cycle');
     expect(items.some((item) => item.recipientAccountId === 'accTeacherMon')).toBe(false);
   });
 
@@ -767,7 +769,61 @@ describe('AutoRenewalNotificationAdapter', () => {
       sendEmail: false,
       dedupKey: 'RENEWAL_PROOF_REJECTED:ord1:2026-02-02',
     });
-    expect(items[0].titleZh).toBe('续费凭证未通过核实');
-    expect(items[0].titleEn).toBe('Renewal proof rejected');
+    expect(items[0].titleZh).toBe('续费打款凭证未通过核实');
+    expect(items[0].titleEn).toBe('Renewal Payment Proof Rejected');
+  });
+
+  it('enriches 1v1 FIRST_BILL via EntityDisplayCacheService and timeslotMapper while stripping petName for MONITOR', async () => {
+    const entityDisplayCacheService = {
+      getStudentParentDisplayByIds: jest.fn().mockResolvedValue(
+        new Map([
+          [
+            'stu000000001',
+            { id: 'stu000000001', canonicalEnglishName: 'Leo', petName: 'XiaoBao', isTrial: false },
+          ],
+        ])
+      ),
+      getTeacherDisplayByIds: jest
+        .fn()
+        .mockResolvedValue(new Map([['tch000000001', { id: 'tch000000001', displayName: 'Teacher Emma', accountId: 'accT1' }]])),
+      getClassDisplayByIds: jest.fn().mockResolvedValue(new Map()),
+    };
+    const timeslotMapper = {
+      listByOrderId: jest.fn().mockResolvedValue([
+        { lessonDate: '2026-02-02', slotStartAt: '19:00', slotEndAt: '19:30' },
+        { lessonDate: '2026-02-09', slotStartAt: '19:00', slotEndAt: '19:30' },
+      ]),
+    };
+
+    const h = buildAdapter({
+      entityDisplayCacheService,
+      timeslotMapper,
+    });
+    h.courseOrderMapper.findById.mockResolvedValue(
+      makeOrder({
+        intendedTeacherProfileId: 'tch000000001',
+        totalLessons: 4,
+        expectedPoints: 72,
+        overdueCancelAt: new Date('2026-02-01T12:00:00Z'),
+      })
+    );
+
+    await h.adapter.dispatchAfterCommit(makeEvent({ type: 'FIRST_BILL' }));
+
+    const items = enqueuedItems(h);
+    expect(items).toHaveLength(2);
+    const parentItem = items.find((i) => i.businessView === 'PARENT')!;
+    const monitorItem = items.find((i) => i.businessView === 'MONITOR')!;
+
+    expect(parentItem.bodyEn).toContain('Leo (XiaoBao)');
+    expect(parentItem.bodyEn).toContain('Teacher Emma');
+    expect(parentItem.bodyEn).toContain('19:00-19:30');
+    expect(parentItem.bodyEn).toContain('72 pts');
+    expect(parentItem.bodyEn).toContain('18 pts/lesson');
+    expect(parentItem.bodyEn).toContain('2026-02-01 20:00');
+
+    expect(monitorItem.bodyEn).toContain('Leo');
+    expect(monitorItem.bodyEn).not.toContain('XiaoBao');
+    expect(monitorItem.bodyZh).not.toContain('XiaoBao');
   });
 });

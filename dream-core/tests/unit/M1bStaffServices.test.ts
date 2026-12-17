@@ -1158,7 +1158,9 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
       for (const item of items) {
         expect(item.bodyEn).toContain('24');
         expect(item.bodyEn).toContain('2026-12-28');
-        expect(item.bodyEn).toContain('next renewal');
+        expect(item.bodyEn).toContain('new rate');
+        expect(item.bodyZh).toContain('24');
+        expect(item.titleZh).not.toBe(item.titleEn);
       }
       expect(m4NotificationPort.flushPostCommit).toHaveBeenCalledTimes(1);
       expect(m4NotificationPort.flushPostCommit).toHaveBeenCalledWith(mockDispatchHandle);
@@ -1233,7 +1235,9 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
       );
       expect(items[0].bodyEn).toContain('24');
       expect(items[0].bodyEn).toContain('2026-12-14');
-      expect(items[0].bodyEn).toContain('next renewal');
+      expect(items[0].bodyEn).toContain('upcoming renewal bills');
+      expect(items[0].bodyZh).toContain('24');
+      expect(items[0].titleZh).not.toBe(items[0].titleEn);
       expect(m4NotificationPort.flushPostCommit).toHaveBeenCalledTimes(1);
       expect(m4NotificationPort.flushPostCommit).toHaveBeenCalledWith(mockDispatchHandle);
     });
@@ -3011,8 +3015,18 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
         ])
       );
       for (const item of enqueuedItems) {
-        expect(item.bodyEn).not.toContain('SecretStudentNick');
-        expect(item.bodyZh).not.toContain('SecretStudentNick');
+        expect(item.titleZh).not.toBe(item.titleEn);
+        expect(item.bodyEn).toContain('2026-12-07');
+        if (item.businessView === 'PARENT') {
+          expect(item.bodyEn).toContain('SecretStudentNick');
+          expect(item.bodyZh).toContain('SecretStudentNick');
+        } else {
+          expect(item.bodyEn).not.toContain('SecretStudentNick');
+          expect(item.bodyZh).not.toContain('SecretStudentNick');
+        }
+        if (item.businessView === 'GROUP_MASTER') {
+          expect(item.bodyEn).toContain('Phonics Group');
+        }
       }
       expect(m4NotificationPort.flushPostCommit).toHaveBeenCalledWith(mockDispatchHandle);
     });

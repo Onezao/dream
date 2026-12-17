@@ -1,9 +1,11 @@
 /** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
 
-import type {
-  NotificationDispatchItem,
-  PreparedDispatchHandle,
-  TransferOrderRecord,
+import {
+  getIsoWeekBoundsForDate,
+  renderNotificationTemplate,
+  type NotificationDispatchItem,
+  type PreparedDispatchHandle,
+  type TransferOrderRecord,
 } from '@topeetop/dream-core';
 import type { PoolClient } from 'pg';
 
@@ -36,30 +38,37 @@ function buildRemindItem(
   anchor: string
 ): NotificationDispatchItem {
   const isFullyPrePooled = order.cashDuePoints === 0;
+  const isoWeekCode = order.weekStartDate
+    ? getIsoWeekBoundsForDate(order.weekStartDate).isoWeekCode
+    : '';
+  const rendered = renderNotificationTemplate({
+    templateKey: isFullyPrePooled ? 'M5A_WEEKLY_TRANSFER_PREPOOLED' : 'M5A_WEEKLY_TRANSFER_REMIND',
+    businessView,
+    isGroupClass: false,
+    payload: {
+      orderNo: order.orderNo,
+      isoWeekCode,
+      price: {
+        totalPoints: order.totalPoints,
+        cashDuePoints: order.cashDuePoints,
+        isFullyPrePooled,
+      },
+    },
+  });
 
   return {
     recipientAccountId: order.holderAccountId,
     businessView,
     controlledTag: 'TRANSFER_URGENT',
     cardSurface: 'WARNING_YELLOW',
-    titleZh: isFullyPrePooled ? '本周周转账单预入池核销提醒' : '本周待上交周转账单提醒',
-    titleEn: isFullyPrePooled
-      ? 'Weekly Transfer Order Reconcile Reminder'
-      : 'Weekly Transfer Order Reminder',
-    summaryZh: isFullyPrePooled
-      ? `周转账单 ${order.orderNo} 本周已全额预入池，请核对并确认核销入账`
-      : `周转账单 ${order.orderNo} 尚有 ${order.cashDuePoints} 积分待上交`,
-    summaryEn: isFullyPrePooled
-      ? `Transfer order ${order.orderNo} is fully pre-pooled this week; reconcile and confirm.`
-      : `Transfer order ${order.orderNo} has ${order.cashDuePoints} pts pending.`,
-    bodyZh: isFullyPrePooled
-      ? `周转账单 ${order.orderNo}（共 ${order.totalPoints} 积分）本周已全额预入池，无需转账打款，请核对明细并确认核销入账。`
-      : `周转账单 ${order.orderNo} 尚有 ${order.cashDuePoints} 积分待上交，请及时上传转账凭证。`,
-    bodyEn: isFullyPrePooled
-      ? `Transfer order ${order.orderNo} (${order.totalPoints} pts) is fully pre-pooled this week; no cash transfer is needed. Please reconcile the details and confirm the write-off.`
-      : `Please upload transfer proof for ${order.orderNo} (${order.cashDuePoints} pts).`,
-    actionLabelZh: '查看转账单',
-    actionLabelEn: 'View Transfer Order',
+    titleZh: rendered.titleZh,
+    titleEn: rendered.titleEn,
+    summaryZh: rendered.summaryZh,
+    summaryEn: rendered.summaryEn,
+    bodyZh: rendered.bodyZh,
+    bodyEn: rendered.bodyEn,
+    actionLabelZh: rendered.actionLabelZh,
+    actionLabelEn: rendered.actionLabelEn,
     actionTargetRoute: `/finance/transfer-orders/${order.id}`,
     targetEntityType: 'TRANSFER_ORDER',
     targetEntityId: order.id,

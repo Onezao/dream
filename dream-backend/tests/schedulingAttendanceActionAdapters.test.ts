@@ -333,12 +333,15 @@ describe('M3 port action adapters', () => {
       expect(items.every((item) => item.cardSurface === 'NEUTRAL')).toBe(true);
       expect(items.find((item) => item.businessView === 'TEACHER')?.sendEmail).toBe(true);
       expect(items.find((item) => item.businessView === 'MONITOR')?.sendEmail).toBe(false);
-      expect(items.every((item) => item.dedupKey === 'SCHEDULING_BATCH:batch_1:QUICK_BOOK_ORDER')).toBe(
-        true
-      );
-      expect(items.some((item) => item.summaryZh.includes('batch_1'))).toBe(true);
-      expect(items.some((item) => item.summaryEn.includes('QUICK_BOOK_ORDER'))).toBe(true);
-      expect(items.every((item) => item.summaryEn.includes('3 slots'))).toBe(true);
+      expect(
+        items.find((item) => item.businessView === 'TEACHER')?.dedupKey
+      ).toBe('SCHEDULING_BATCH:batch_1:QUICK_BOOK_ORDER');
+      expect(
+        items.find((item) => item.businessView === 'MONITOR')?.dedupKey
+      ).toBe('SCHEDULING_BATCH:batch_1:QUICK_BOOK_ORDER:CROSS_GROUP_NOTICE');
+      expect(items.every((item) => !item.summaryZh.includes('batch_1'))).toBe(true);
+      expect(items.every((item) => !item.summaryEn.includes('QUICK_BOOK_ORDER'))).toBe(true);
+      expect(items.some((item) => item.bodyZh.includes('3 节'))).toBe(true);
       expect(notificationService.flushPostCommit).toHaveBeenCalledTimes(1);
     });
 
