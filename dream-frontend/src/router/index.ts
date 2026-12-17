@@ -133,6 +133,7 @@ const router = createRouter({
         allowedRoles: ['parent'],
         activeTab: 'home',
         titleKey: 'workspace.parent',
+        helpKey: 'workspace-home',
       },
     },
     {
@@ -144,6 +145,7 @@ const router = createRouter({
         allowedRoles: ['parent'],
         activeTab: 'schedule',
         titleKey: 'nav.parentSchedule',
+        helpKey: 'calendar',
       },
     },
     {
@@ -155,6 +157,7 @@ const router = createRouter({
         allowedRoles: ['parent'],
         activeTab: 'assets',
         titleKey: 'nav.parentAssets',
+        helpKey: 'orders',
       },
     },
     {
@@ -166,6 +169,7 @@ const router = createRouter({
         allowedRoles: ['parent'],
         activeTab: 'profile',
         titleKey: 'students.pageTitle',
+        helpKey: 'students',
       },
     },
     {
@@ -177,6 +181,7 @@ const router = createRouter({
         allowedRoles: ['teacher'],
         activeTab: 'home',
         titleKey: 'workspace.teacher',
+        helpKey: 'workspace-home',
       },
     },
     {
@@ -188,6 +193,7 @@ const router = createRouter({
         allowedRoles: ['teacher'],
         activeTab: 'schedule',
         titleKey: 'nav.teacherSchedule',
+        helpKey: 'calendar',
       },
     },
     {
@@ -199,6 +205,7 @@ const router = createRouter({
         allowedRoles: ['teacher'],
         activeTab: 'workbench',
         titleKey: 'nav.teacherClasses',
+        helpKey: 'classes',
       },
     },
     {
@@ -210,6 +217,7 @@ const router = createRouter({
         allowedRoles: ['teacher'],
         activeTab: 'workbench',
         titleKey: 'students.pageTitle',
+        helpKey: 'students',
       },
     },
     {
@@ -221,6 +229,7 @@ const router = createRouter({
         allowedRoles: ['monitor'],
         activeTab: 'home',
         titleKey: 'workspace.monitor',
+        helpKey: 'workspace-home',
       },
     },
     {
@@ -232,6 +241,7 @@ const router = createRouter({
         allowedRoles: ['monitor'],
         activeTab: 'ops',
         titleKey: 'nav.opsSchedule',
+        helpKey: 'calendar',
       },
     },
     {
@@ -243,6 +253,7 @@ const router = createRouter({
         allowedRoles: ['monitor'],
         activeTab: 'workbench',
         titleKey: 'nav.opsTodos',
+        helpKey: 'ops-todos',
       },
     },
     {
@@ -254,6 +265,7 @@ const router = createRouter({
         allowedRoles: ['monitor'],
         activeTab: 'workbench',
         titleKey: 'students.pageTitle',
+        helpKey: 'students',
       },
     },
     {
@@ -265,6 +277,7 @@ const router = createRouter({
         allowedRoles: ['admin'],
         activeTab: 'home',
         titleKey: 'workspace.admin',
+        helpKey: 'workspace-home',
       },
     },
     {
@@ -276,6 +289,7 @@ const router = createRouter({
         allowedRoles: ['admin'],
         activeTab: 'ops',
         titleKey: 'nav.opsSchedule',
+        helpKey: 'calendar',
       },
     },
     {
@@ -287,6 +301,7 @@ const router = createRouter({
         allowedRoles: ['admin'],
         activeTab: 'workbench',
         titleKey: 'nav.opsTodos',
+        helpKey: 'ops-todos',
       },
     },
     {
@@ -298,6 +313,7 @@ const router = createRouter({
         allowedRoles: ['admin'],
         activeTab: 'workbench',
         titleKey: 'students.pageTitle',
+        helpKey: 'students',
       },
     },
     {
@@ -309,6 +325,7 @@ const router = createRouter({
         allowedRoles: ['admin'],
         activeTab: 'workbench',
         titleKey: 'staff.teacherManagementTitle',
+        helpKey: 'teachers',
       },
     },
     {
@@ -320,6 +337,7 @@ const router = createRouter({
         allowedRoles: ['admin'],
         activeTab: 'workbench',
         titleKey: 'staff.monitorManagementTitle',
+        helpKey: 'monitors',
       },
     },
     {
@@ -332,6 +350,7 @@ const router = createRouter({
         activeTab: 'profile',
         titleKey: 'staff.priceTierTitle',
         backTo: '/profile',
+        helpKey: 'teachers',
       },
     },
     {
@@ -343,6 +362,7 @@ const router = createRouter({
         allowedRoles: ['monitor'],
         activeTab: 'workbench',
         titleKey: 'staff.teacherManagementTitle',
+        helpKey: 'teachers',
       },
     },
     {
@@ -354,6 +374,7 @@ const router = createRouter({
         allowedRoles: ['admin'],
         activeTab: 'workbench',
         titleKey: 'classes.pageTitle',
+        helpKey: 'classes',
       },
     },
     {
@@ -365,6 +386,7 @@ const router = createRouter({
         allowedRoles: ['monitor'],
         activeTab: 'workbench',
         titleKey: 'classes.pageTitle',
+        helpKey: 'classes',
       },
     },
     {
@@ -376,6 +398,7 @@ const router = createRouter({
         allowedRoles: ['admin'],
         activeTab: 'workbench',
         titleKey: 'courseware.pageTitle',
+        helpKey: 'coursewares',
       },
     },
     {
@@ -387,6 +410,7 @@ const router = createRouter({
         allowedRoles: ['teacher'],
         activeTab: 'workbench',
         titleKey: 'courseware.pageTitle',
+        helpKey: 'coursewares',
       },
     },
     {
@@ -398,6 +422,7 @@ const router = createRouter({
         allowedRoles: ['teacher'],
         activeTab: 'workbench',
         titleKey: 'staff.teacherAvailabilityTitle',
+        helpKey: 'scheduling-availability',
       },
     },
     {
@@ -409,6 +434,7 @@ const router = createRouter({
         allowedRoles: ['teacher'],
         titleKey: 'staff.teacherCardTitle',
         backTo: '/teacher/home',
+        helpKey: 'teachers',
       },
     },
     {
@@ -420,6 +446,7 @@ const router = createRouter({
         allowedRoles: ['parent'],
         activeTab: 'assets',
         titleKey: 'staff.teacherDirectoryTitle',
+        helpKey: 'teachers',
       },
     },
     {
@@ -441,6 +468,7 @@ const router = createRouter({
         allowedRoles: ['admin'],
         activeTab: 'workbench',
         titleKey: 'orders.pageTitle',
+        helpKey: 'orders',
       },
     },
     {
@@ -452,6 +480,7 @@ const router = createRouter({
         allowedRoles: ['monitor'],
         activeTab: 'workbench',
         titleKey: 'orders.pageTitle',
+        helpKey: 'orders',
       },
     },
     {
@@ -463,6 +492,7 @@ const router = createRouter({
         allowedRoles: ['parent'],
         activeTab: 'profile',
         titleKey: 'orders.pageTitle',
+        helpKey: 'orders',
       },
     },
     {
@@ -475,6 +505,7 @@ const router = createRouter({
         activeTab: 'workbench',
         titleKey: 'orders.detailTitle',
         backTo: '/',
+        helpKey: 'orders',
       },
     },
     {
@@ -486,6 +517,7 @@ const router = createRouter({
         allowedRoles: ['admin'],
         activeTab: 'workbench',
         titleKey: 'deductions.pageTitle',
+        helpKey: 'orders',
       },
     },
     {
@@ -497,6 +529,7 @@ const router = createRouter({
         allowedRoles: ['monitor'],
         activeTab: 'workbench',
         titleKey: 'deductions.pageTitle',
+        helpKey: 'orders',
       },
     },
     {
@@ -508,6 +541,7 @@ const router = createRouter({
         allowedRoles: ['admin', 'monitor', 'teacher', 'parent'],
         activeTab: 'schedule',
         titleKey: 'calendar.pageTitle',
+        helpKey: 'calendar',
       },
     },
     {
@@ -519,6 +553,7 @@ const router = createRouter({
         allowedRoles: ['admin', 'monitor'],
         activeTab: 'workbench',
         titleKey: 'dispatch.pageTitle',
+        helpKey: 'attendance-dispatch',
       },
     },
     {
@@ -531,6 +566,7 @@ const router = createRouter({
         activeTab: 'workbench',
         titleKey: 'scheduling.boardTitle',
         backTo: '/',
+        helpKey: 'scheduling-availability',
       },
     },
     {
@@ -542,6 +578,7 @@ const router = createRouter({
         allowedRoles: ['admin'],
         activeTab: 'workbench',
         titleKey: 'm3b.operationRecordsTitle',
+        helpKey: 'attendance-dispatch',
       },
     },
     {
@@ -553,6 +590,7 @@ const router = createRouter({
         allowedRoles: ['monitor'],
         activeTab: 'workbench',
         titleKey: 'm3b.operationRecordsTitle',
+        helpKey: 'attendance-dispatch',
       },
     },
     {
@@ -564,6 +602,7 @@ const router = createRouter({
         allowedRoles: ['teacher'],
         activeTab: 'home',
         titleKey: 'm3b.teachingHistoryTitle',
+        helpKey: 'attendance-dispatch',
       },
     },
     {
@@ -575,6 +614,7 @@ const router = createRouter({
         allowedRoles: ['admin', 'monitor'],
         activeTab: 'workbench',
         titleKey: 'm5.transferOrdersTitle',
+        helpKey: 'transfer-orders',
       },
     },
     {
@@ -587,6 +627,7 @@ const router = createRouter({
         activeTab: 'workbench',
         titleKey: 'm5.transferOrderDetailTitle',
         backTo: '/finance/transfer-orders',
+        helpKey: 'transfer-orders',
       },
     },
     {
@@ -598,6 +639,7 @@ const router = createRouter({
         allowedRoles: ['admin', 'teacher'],
         activeTab: 'workbench',
         titleKey: 'm5.salaryReportsTitle',
+        helpKey: 'salary-reports',
       },
     },
     {
@@ -610,6 +652,7 @@ const router = createRouter({
         activeTab: 'workbench',
         titleKey: 'm5.salaryReportDetailTitle',
         backTo: '/finance/salary-reports',
+        helpKey: 'salary-reports',
       },
     },
     {

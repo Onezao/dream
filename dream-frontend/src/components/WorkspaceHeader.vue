@@ -10,27 +10,44 @@
     :show-back="resolvedShowBack"
     :right-badge="resolvedRightBadge"
     :right-action="resolvedRightAction"
+    :show-help="resolvedShowHelp"
+    :help-has-unread="resolvedHelpUnread"
     @back="handleBack"
     @bell-click="handleBellClick"
+    @help-click="handleHelpClick"
+  />
+  <PageHelpSheet
+    v-if="!route.meta.public"
+    v-model:visible="helpSheetVisible"
+    :loading="helpLoading"
+    :help-result="activeHelpResult"
   />
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRoute, useRouter } from 'vue-router';
 import { useAuthStore } from '../stores/auth';
 import { usePageHeaderStore } from '../stores/pageHeader';
 import { useWorkspaceStore } from '../stores/workspace';
+import type { ResolvedHelpResult } from '../types/help';
+import { hasHelpDocument, isHelpUnread, loadHelpDocument, markHelpRead } from '../utils/helpLoader';
 import { type WorkspaceRole } from './ui';
+import PageHelpSheet from './help/PageHelpSheet.vue';
 import WorkspaceTopBar from './workspace/WorkspaceTopBar.vue';
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
 const route = useRoute();
 const router = useRouter();
 const authStore = useAuthStore();
 const pageHeaderStore = usePageHeaderStore();
 const workspaceStore = useWorkspaceStore();
+
+const helpSheetVisible = ref(false);
+const helpLoading = ref(false);
+const activeHelpResult = ref<ResolvedHelpResult | null>(null);
+const helpReadTick = ref(0);
 
 const activeWorkspace = computed<WorkspaceRole>(() => {
   const candidate = authStore.dreamContext
@@ -76,6 +93,31 @@ const resolvedShowBack = computed(
 const resolvedRightBadge = computed(() => pageHeaderStore.override?.rightBadge ?? '');
 const resolvedRightAction = computed(() => pageHeaderStore.override?.rightAction ?? null);
 
+const effectiveHelpKey = computed<string | null>(() => {
+  if (pageHeaderStore.override?.helpKey !== undefined) {
+    return pageHeaderStore.override.helpKey;
+  }
+  const metaKey = route.meta.helpKey;
+  return typeof metaKey === 'string' && metaKey.trim() ? metaKey.trim() : null;
+});
+
+const resolvedShowHelp = computed(() =>
+  hasHelpDocument(effectiveHelpKey.value, activeWorkspace.value)
+);
+
+const resolvedHelpUnread = computed(() => {
+  // Touch tick so clicking immediately clears the unread indicator.
+  void helpReadTick.value;
+  return isHelpUnread(effectiveHelpKey.value, activeWorkspace.value);
+});
+
+watch(
+  () => route.fullPath,
+  () => {
+    helpSheetVisible.value = false;
+  }
+);
+
 const userInitial = computed(() => {
   const raw =
     authStore.userInfo?.nickname ||
@@ -99,5 +141,24 @@ function handleBack() {
 
 function handleBellClick() {
   void router.push('/notifications');
+}
+
+async function handleHelpClick() {
+  const key = effectiveHelpKey.value;
+  if (!key) return;
+  markHelpRead(key, activeWorkspace.value);
+  helpReadTick.value += 1;
+  helpSheetVisible.value = true;
+  helpLoading.value = true;
+  try {
+    activeHelpResult.value = await loadHelpDocument(
+      key,
+      activeWorkspace.value,
+      locale.value,
+      { isPermanentPrimary: authStore.isPermanentPrimary }
+    );
+  } finally {
+    helpLoading.value = false;
+  }
 }
 </script>

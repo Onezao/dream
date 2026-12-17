@@ -19,6 +19,7 @@ export interface PageHeaderOverride {
   activeTab?: WorkspaceTabKey;
   rightBadge?: string;
   rightAction?: PageHeaderRightAction | null;
+  helpKey?: string | null;
   onBack?: () => void;
 }
 

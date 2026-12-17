@@ -233,6 +233,22 @@ const enPwaUpdate = {
 
 export const messages = {
   'zh-CN': {
+    help: {
+      buttonAriaLabel: '页面使用帮助',
+      defaultTitle: '使用说明',
+      emptyState: '暂无当前角色的使用说明',
+      fallbackLocaleNotice: '当前页面帮助暂未提供英文版，已为您显示中文说明。',
+      gotIt: '我知道了',
+      selfStepBadge: '你来操作',
+      returnToStep: '返回「{target}」',
+      flowchartUnavailable: '流程图暂无法展示',
+      rolePerspective: {
+        parent: '家长视角',
+        teacher: '老师视角',
+        monitor: '班长视角',
+        admin: '管理员视角',
+      },
+    },
     common: {
       appName: 'Dream 教务系统',
       confirm: '确认',
@@ -3042,6 +3058,22 @@ export const messages = {
     },
   },
   'en-US': {
+    help: {
+      buttonAriaLabel: 'Page Help',
+      defaultTitle: 'Help Guide',
+      emptyState: 'No help guide available for your current role.',
+      fallbackLocaleNotice: 'English guide is not yet available for this page; showing Chinese version.',
+      gotIt: 'Got it',
+      selfStepBadge: 'Your Action',
+      returnToStep: 'Return to "{target}"',
+      flowchartUnavailable: 'Flowchart unavailable',
+      rolePerspective: {
+        parent: 'Parent View',
+        teacher: 'Teacher View',
+        monitor: 'Monitor View',
+        admin: 'Admin View',
+      },
+    },
     common: {
       appName: 'Dream Edu System',
       confirm: 'Confirm',
