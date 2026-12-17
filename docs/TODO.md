@@ -14,7 +14,7 @@
 
 | ID | 待办事项 | 影响 | 负责人 | 状态 | 备注 |
 |---|---|---|---|---|---|
-| M0-T1 | 法律文本由谁提供与审核、预计何时定稿 | 用户服务协议、隐私政策上线 | 待定 | 未开始 | 2026-11-18 决议：复用 `auth-core` `/policies/:key` 托管协议文本与版本号，并在注册时提交 `agreements` 留痕；待法务/产品定稿后录入具体文本 |
+| M0-T1 | 法律文本由谁提供与审核、预计何时定稿 | 用户服务协议、隐私政策上线 | 待定 | ✅ 已完成 | 2026-12-17 已落地首版中英双语文本（`DreamVIP` / `dreamvip.vip`，`v1.0.0`，`2026-01-01` 生效），存放于 `dream-frontend/src/content/policies/{zh-CN,en-US}/{terms,privacy,about}.md`；个人中心「法律与关于」、`/policies` 及注册页协议链接均已直达 `/policies/:key`（`PolicyDetailView.vue`），注册提交仍保留 `agreements` 版本留痕 |
 | M0-T2 | 多角色兼任家长时的角色映射口径（`roles` 是否包含 `user`） | 工作台切换器与家长档案切换器的可见性 | 待定 | ✅ 已完成 | 2026-11-08 架构决议：Dream 彻底解耦 `auth-core` 角色体系，仅依赖 `auth-core` 认证身份。Dream 本地通过 `teachers`/`monitors`/`student_profiles` 进行业务鉴权，兼任多角色通过本地业务数据天然支持；2026-11-18 已写入 [m0a_auth_and_account.md](./prd/m0a_auth_and_account.md) 并同步清理 `M0`/`M1B` |
 | M0-T3 | 试点班级/用户范围、样本量与 KR 基线 | KR 验收与试点复盘 | 待定 | 未开始 | 当前 KR 目标值为提议值，无历史基线 |
 | M0-T4 | 账号头像上传与回写 `auth-core` 闭环 | 用户头像统一、S3直传安全 | 待定 | ✅ 已完成 | 2026-11-08 讨论确定：Dream 后端提供 S3 预签名直传，前端上传获取 `publicUrl` 后，调用 `PUT /api/auth/v1/user` 回写 `avatar`，确保全生态头像单一可信源；2026-12-16 盘点确认：`AvatarUploadService` + `/me/avatar/upload-url` 与前端 `src/api/auth.ts` 均已落地 |
