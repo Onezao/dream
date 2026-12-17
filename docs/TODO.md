@@ -19,6 +19,7 @@
 | M0-T3 | 试点班级/用户范围、样本量与 KR 基线 | KR 验收与试点复盘 | 待定 | 未开始 | 当前 KR 目标值为提议值，无历史基线 |
 | M0-T4 | 账号头像上传与回写 `auth-core` 闭环 | 用户头像统一、S3直传安全 | 待定 | ✅ 已完成 | 2026-11-08 讨论确定：Dream 后端提供 S3 预签名直传，前端上传获取 `publicUrl` 后，调用 `PUT /api/auth/v1/user` 回写 `avatar`，确保全生态头像单一可信源；2026-12-16 盘点确认：`AvatarUploadService` + `/me/avatar/upload-url` 与前端 `src/api/auth.ts` 均已落地 |
 | M0-T5 | Dream 语言偏好体系与持久化方案设计 | 教师/家长多语言首屏零闪烁、跨端同步 | 待定 | ✅ 已完成 | 2026-11-08 讨论确定：语言偏好收敛于 Dream 本地。前端 LocalStorage `dream_locale` 离线极速渲染，后端新增 `dream.user_preferences` 表存储；外教默认 `en-US`，家长/班长默认 `zh-CN`；2026-12-16 盘点确认：`migration_v005` + `UserPreferenceMapper` + 前端 `dream_locale` 已落地 |
+| M0-T6 | `/api/dream/v1/me/home-badges?scope=all`（Admin/Monitor 红点聚合）接口查询性能优化 | 降低 256MB 云函数在 Admin `scope=all` 下的响应耗时（当前约 385ms–406ms）与数据库并发压力 | 待定 | 未开始 | 2026-12-16 线上日志排查记录：`OpsTodoAggregateAdapter` 中 `hasPendingAdminTransferAuditBadge` / `hasPendingSalaryPayoutBadge` / `hasAbnormalRollbackBadge` 全量 `list` 后判断 `length > 0`，且 `attendance_anomalies (status=ACTIVE)` 被重复查询。后续优化方向：① 布尔探针改为 `LIMIT 1` / `EXISTS`；② 合并重复查表及薪资双状态查询；③ 为全局管理端红点增加短时效缓存（10s–30s） |
 
 ### M0 后续交付项
 

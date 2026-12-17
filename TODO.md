@@ -60,3 +60,38 @@
 - 缺一条断言：backend `buildApp()` / worker `bootstrap()` 默认构造真实 adapter（防止未来回归成 stub）。
 - `StudentAssetCheckMappers.test.ts` 中 `countActiveHoldsByStudent` / `CourseOrderMapper.countTotalByStudent` 的 client/空行断言可不齐。
 
+---
+
+## B 类：腾讯云 SES 模板化邮件发送迁移（方案 A · 未实施）
+
+> 状态：待立项（2026-12-17 规划）。当前邮件经 `deliveryClient.sendEmail(to, subject, html, text)` 直发完整 HTML；切换至腾讯云 SES 需改为 `TemplateID` + `TemplateData` 模板发送，倾向采用 **方案 A（精细拆分：一场景一模板，预计 17～19 个模板）**，以保障腾讯云模板审核一次性通过。
+
+### 模板清单（预计 17～19 个）
+
+1. **认证与账号安全（`@topeetop/auth-core` · 1 个）**
+   - 邮箱验证码（`auth.email.code`）：覆盖注册、找回密码、绑定/换绑邮箱全场景（变量：`code`、`expiration`、`appName`）。
+2. **M2A 自动续费（6 个）**
+   - 家长端（3 个）：`FIRST_BILL`（续费账单生成）、`T24H_REMINDER`（24h 截止提醒）、`RENEWAL_UPDATED`（续费单调整更新）。
+   - 班长/管理员端（3 个）：`ZERO_FREE_WEEKS`（四周全冲突）、`PARTIAL_WEEKS_SKIPPED`（部分周次冲突跳过）、`PROOF_PENDING_URGENT`（凭证待急核）。
+3. **M3B 考勤、请假与代课（5 个）**
+   - 老师端（2 个）：`ASSIGN_SUBSTITUTION`（指派代课，含交接备忘）、`REVOKE_SUBSTITUTION`（撤销代课）。
+   - 班长端（1 个）：`TEACHER_LEAVE`（`<24h` 老师紧急请假）。
+   - 家长端（2 个）：`ASSIGN_SUBSTITUTION`（`<3h` 紧急代课通知）、`GROUP_PAUSE`（小班暂停待排）。
+4. **M1C 小班提前解散（2～3 个）**
+   - 主讲老师停课通知、原代课老师代课取消通知、在读学员家长停课通知（按角色视角与中英顺序/脱敏红线拆分）。
+5. **M3A / M3D 排课（1 个）**
+   - 老师排课批次完成通知（`SCHEDULING_BATCH`）。
+6. **M5A 周转账单（1 个）**
+   - 班长/持有人周一 `08:00` 待上交/预入池核销提醒（`M5A_WEEKLY_REMIND`）。
+7. **M5B 老师周薪（1 个）**
+   - 老师周课酬已发薪通知（`SALARY_PAID`，仅发薪人数 `> 0` 时触发）。
+8. **M2B 管理员兜底扣减（1 个）**
+   - 管理员兜底扣减积分通知（`DEDUCTION_ADMIN_FALLBACK`，通知资金持有人与管理员）。
+
+### 后续改造要点
+
+- **腾讯云控制台**：按上述清单提交中英双语邮件模板并完成变量审核（获取对应 `TemplateID`）。
+- **核心与适配层**：在 `NotificationDispatchItem` / `dream.notifications`（或 `DeliveryNotificationEmailSender`）补充 `templateCode` 与结构化变量载荷；`authCore.plugin.ts` 同步适配验证码模板参数。
+- **投递网关**：`delivery-server` 与 `@topeetop/delivery-client` 扩展腾讯云 SES `TemplateID + TemplateData` 发送接口。
+
+
