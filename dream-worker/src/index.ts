@@ -8,6 +8,7 @@ import {
   AdminAccountMapper,
   DailyCloseLessonService,
   DeliveryNotificationEmailSender,
+  EntityDisplayCacheService,
   NotificationCenterService,
   NotificationMapper,
   SlotOverrideService,
@@ -74,9 +75,11 @@ async function bootstrap(): Promise<void> {
       logger: console,
     }),
   });
+  const entityDisplayCacheService = new EntityDisplayCacheService();
   const dailyCloseLessonService = new DailyCloseLessonService();
   const teacherSalaryService = new TeacherSalaryService({
     m4NotificationPort: notificationCenterService,
+    entityDisplayCacheService,
   });
   const transferOrderMapper = new TransferOrderMapper();
   const adminAccountMapper = new AdminAccountMapper();

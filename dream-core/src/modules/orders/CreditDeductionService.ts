@@ -15,6 +15,7 @@ import { CreditDeductionProofMapper } from '../../db/CreditDeductionProofMapper.
 import { EntityStateLogMapper } from '../../db/EntityStateLogMapper.js';
 import { MonitorProfileMapper } from '../../db/MonitorProfileMapper.js';
 import { StudentProfileMapper } from '../../db/StudentProfileMapper.js';
+import { TeacherProfileMapper } from '../../db/TeacherProfileMapper.js';
 import { TeacherSlotOccupancyMapper } from '../../db/TeacherSlotOccupancyMapper.js';
 import { TimeslotMapper } from '../../db/TimeslotMapper.js';
 import type {
@@ -26,10 +27,12 @@ import {
   renderNotificationTemplate,
   type PriceDisplayInput,
 } from '../notification/templates/index.js';
+import { EntityDisplayCacheService } from '../shared/EntityDisplayCacheService.js';
 import { KeysetSyncHelper } from '../shared/KeysetSyncHelper.js';
 import { KeysetSyncPage, KeysetSyncQuery, KeysetSyncQuerySchema } from '../shared/keyset.types.js';
 import {
   type AdminAccountPort,
+  BlockingFutureSlotDto,
   CreateCreditDeductionInput,
   CreateCreditDeductionSchema,
   CreditDeductionDetailResult,
@@ -38,6 +41,7 @@ import {
   DeductionDetailEntry,
   DeductionPreviewResult,
   DeductionSourceTag,
+  FutureScheduledLessonItem,
   OrderActorContext,
   TimeslotRecord,
 } from './orders.types.js';
@@ -49,6 +53,7 @@ export interface CreditDeductionServiceDeps {
   proofMapper?: CreditDeductionProofMapper;
   timeslotMapper?: TimeslotMapper;
   studentProfileMapper?: StudentProfileMapper;
+  teacherProfileMapper?: TeacherProfileMapper;
   monitorProfileMapper?: MonitorProfileMapper;
   adminAccountMapper?: AdminAccountMapper;
   classMapper?: ClassMapper;
@@ -58,6 +63,7 @@ export interface CreditDeductionServiceDeps {
   m4NotificationPort?: M4NotificationPort;
   adminAccountPort?: AdminAccountPort;
   now?: () => number;
+  entityDisplayCacheService?: EntityDisplayCacheService;
 }
 
 /**
@@ -71,6 +77,7 @@ export class CreditDeductionService {
   private readonly proofMapper: CreditDeductionProofMapper;
   private readonly timeslotMapper: TimeslotMapper;
   private readonly studentProfileMapper: StudentProfileMapper;
+  private readonly teacherProfileMapper: TeacherProfileMapper;
   private readonly monitorProfileMapper: MonitorProfileMapper;
   private readonly adminAccountMapper: AdminAccountMapper;
   private readonly classMapper: ClassMapper;
@@ -80,6 +87,7 @@ export class CreditDeductionService {
   private readonly m4NotificationPort?: M4NotificationPort;
   private readonly adminAccountPort?: AdminAccountPort;
   private readonly now: () => number;
+  private readonly entityDisplayCacheService?: EntityDisplayCacheService;
 
   constructor(deps: CreditDeductionServiceDeps = {}) {
     this.db = deps.db;
@@ -89,6 +97,7 @@ export class CreditDeductionService {
     this.proofMapper = deps.proofMapper ?? new CreditDeductionProofMapper(deps.db);
     this.timeslotMapper = deps.timeslotMapper ?? new TimeslotMapper(deps.db);
     this.studentProfileMapper = deps.studentProfileMapper ?? new StudentProfileMapper(deps.db);
+    this.teacherProfileMapper = deps.teacherProfileMapper ?? new TeacherProfileMapper(deps.db);
     this.monitorProfileMapper = deps.monitorProfileMapper ?? new MonitorProfileMapper(deps.db);
     this.adminAccountMapper = deps.adminAccountMapper ?? new AdminAccountMapper(deps.db);
     this.classMapper = deps.classMapper ?? new ClassMapper(deps.db);
@@ -99,6 +108,7 @@ export class CreditDeductionService {
     this.m4NotificationPort = deps.m4NotificationPort;
     this.adminAccountPort = deps.adminAccountPort;
     this.now = deps.now ?? (() => Date.now());
+    this.entityDisplayCacheService = deps.entityDisplayCacheService;
   }
 
   private async runTx<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
@@ -152,10 +162,11 @@ export class CreditDeductionService {
     }
 
     const fromDateUtc8 = this.resolveUtc8Date();
-    const [blockingFutureSlots, rawGroups] = await Promise.all([
+    const [rawBlockingFutureSlots, rawGroups] = await Promise.all([
       this.timeslotMapper.listFutureScheduledByStudent(student.id, fromDateUtc8),
       this.timeslotMapper.listUnscheduledSummaryByStudent(student.id),
     ]);
+    const blockingFutureSlots = await this.resolveBlockingFutureSlots(rawBlockingFutureSlots);
 
     const holderInfo = new Map<string, { displayName: string; hasMonitorProfile: boolean }>();
     const distinctHolders = Array.from(new Set(rawGroups.map((g) => g.holderAccountId)));
@@ -202,6 +213,79 @@ export class CreditDeductionService {
   private resolveUtc8Date(referenceMs?: number): string {
     const shifted = new Date((referenceMs ?? this.now()) + 8 * 60 * 60 * 1000);
     return shifted.toISOString().slice(0, 10);
+  }
+
+  private async resolveBlockingFutureSlots(
+    rawSlots: FutureScheduledLessonItem[]
+  ): Promise<BlockingFutureSlotDto[]> {
+    if (rawSlots.length === 0) {
+      return [];
+    }
+
+    const teacherIds = Array.from(
+      new Set(rawSlots.map((slot) => slot.teacherId).filter((id): id is string => Boolean(id)))
+    );
+
+    const teacherMap = new Map<string, { displayName: string; monitorProfileId: string | null }>();
+    if (teacherIds.length > 0) {
+      if (this.entityDisplayCacheService) {
+        const cachedTeachers =
+          await this.entityDisplayCacheService.getTeacherDisplayByIds(teacherIds);
+        for (const [id, teacher] of cachedTeachers.entries()) {
+          teacherMap.set(id, {
+            displayName: teacher.displayName,
+            monitorProfileId: teacher.monitorProfileId ?? null,
+          });
+        }
+      } else {
+        const teachers = await this.teacherProfileMapper.findByIds(teacherIds);
+        for (const [id, teacher] of teachers.entries()) {
+          teacherMap.set(id, {
+            displayName: teacher.displayName,
+            monitorProfileId: teacher.monitorProfileId ?? null,
+          });
+        }
+      }
+    }
+
+    const monitorIds = Array.from(
+      new Set(
+        Array.from(teacherMap.values())
+          .map((teacher) => teacher.monitorProfileId)
+          .filter((id): id is string => Boolean(id))
+      )
+    );
+
+    const monitorMap = new Map<string, { displayName: string }>();
+    if (monitorIds.length > 0) {
+      if (this.entityDisplayCacheService) {
+        const cachedMonitors =
+          await this.entityDisplayCacheService.getMonitorDisplayByIds(monitorIds);
+        for (const [id, monitor] of cachedMonitors.entries()) {
+          monitorMap.set(id, { displayName: monitor.displayName });
+        }
+      } else {
+        const monitors = await this.monitorProfileMapper.findByIds(monitorIds);
+        for (const [id, monitor] of monitors.entries()) {
+          monitorMap.set(id, { displayName: monitor.displayName });
+        }
+      }
+    }
+
+    return rawSlots.map((slot) => {
+      const teacher = slot.teacherId ? teacherMap.get(slot.teacherId) : undefined;
+      const monitor = teacher?.monitorProfileId
+        ? monitorMap.get(teacher.monitorProfileId)
+        : undefined;
+      return {
+        timeslotId: slot.timeslotId,
+        lessonDate: slot.lessonDate,
+        startTime: slot.startTime,
+        endTime: slot.endTime,
+        teacherName: teacher?.displayName ?? '',
+        teacherMonitorName: monitor?.displayName ?? '',
+      };
+    });
   }
 
   /**

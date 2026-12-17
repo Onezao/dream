@@ -158,7 +158,7 @@ describe('M5 Settlement Mappers (DI White-Box)', () => {
     expect(allItemsDb.executeQuery.mock.calls[0][0]).not.toContain('is_active_binding = TRUE');
   });
 
-  it('TransferOrderItemMapper.listDetailedByOrderId joins live lesson assets and toggles inactive filter', async () => {
+  it('TransferOrderItemMapper.listDetailedByOrderId joins live lesson assets without student/teacher display JOINs and toggles inactive filter', async () => {
     const now = new Date('2026-12-01T03:30:00.000Z');
     const detailedRow = {
       id: 'toi_001',
@@ -177,11 +177,11 @@ describe('M5 Settlement Mappers (DI White-Box)', () => {
       points_snapshot: 40,
       created_at: now,
       parent_account_id: 'acc_parent1',
-      student_canonical_name: 'Alice',
-      actual_student_canonical_name: 'Bob',
+      original_student_profile_id: 'stu_001',
+      actual_student_profile_id: 'stu_002',
+      original_teacher_id: 'tch_orig',
       teacher_price_tier_points: 40,
       is_substitute: true,
-      original_teacher_name: 'Teacher Orig',
       class_name: 'Group A',
       class_dissolved: true,
     };
@@ -192,20 +192,25 @@ describe('M5 Settlement Mappers (DI White-Box)', () => {
     const activeSql = db.executeQuery.mock.calls[0][0] as string;
 
     expect(activeItems).toHaveLength(1);
-    expect(activeItems[0].studentCanonicalName).toBe('Alice');
-    expect(activeItems[0].actualStudentCanonicalName).toBe('Bob');
+    expect(activeItems[0].originalStudentProfileId).toBe('stu_001');
+    expect(activeItems[0].actualStudentProfileId).toBe('stu_002');
+    expect(activeItems[0].originalTeacherId).toBe('tch_orig');
+    expect(activeItems[0].studentCanonicalName).toBe('');
+    expect(activeItems[0].actualStudentCanonicalName).toBe('');
+    expect(activeItems[0].originalTeacherName).toBeNull();
     expect(activeItems[0].teacherPriceTierPoints).toBe(40);
     expect(activeItems[0].isSubstitute).toBe(true);
-    expect(activeItems[0].originalTeacherName).toBe('Teacher Orig');
     expect(activeItems[0].className).toBe('Group A');
     expect(activeItems[0].classDissolved).toBe(true);
     expect(activeItems[0].parentAccountId).toBe('acc_parent1');
     expect(activeItems[0].payingParentName).toBe('');
     expect(activeSql).toContain('dream.transfer_order_items');
     expect(activeSql).toContain('LEFT JOIN dream.timeslots');
-    expect(activeSql).toContain('LEFT JOIN dream.student_profiles sp_orig');
-    expect(activeSql).toContain('LEFT JOIN dream.student_profiles sp_act');
-    expect(activeSql).toContain('LEFT JOIN dream.teacher_profiles tp_orig');
+    expect(activeSql).not.toContain('dream.student_profiles');
+    expect(activeSql).not.toContain('dream.teacher_profiles');
+    expect(activeSql).not.toContain('sp_orig');
+    expect(activeSql).not.toContain('sp_act');
+    expect(activeSql).not.toContain('tp_orig');
     expect(activeSql).toContain('LEFT JOIN dream.classes c');
     expect(activeSql).toContain('LEFT JOIN dream.course_orders co');
     expect(activeSql).toContain("COALESCE(c.status = 'DISSOLVED_EARLY', FALSE)");

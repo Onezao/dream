@@ -331,7 +331,6 @@ export class CreditDeductionMapper extends BaseMapper<CreditDeductionRow> {
       SELECT
         cd.id AS movement_id,
         cd.student_profile_id,
-        COALESCE(sp.nickname, '') AS student_nickname,
         cd.total_lessons,
         cd.total_points,
         cd.finance_remark,
@@ -344,9 +343,6 @@ export class CreditDeductionMapper extends BaseMapper<CreditDeductionRow> {
         ) AS order_id,
         cd.created_at
       FROM ${this.fullTableName} cd
-      LEFT JOIN dream.student_profiles sp
-        ON sp.id = cd.student_profile_id
-       AND sp.deleted_at IS NULL
       WHERE ${conditions.join(' AND ')}
       ORDER BY cd.created_at DESC, cd.id DESC
       LIMIT $${paramIndex++};
@@ -356,7 +352,6 @@ export class CreditDeductionMapper extends BaseMapper<CreditDeductionRow> {
       QueryResultRow & {
         movement_id: string;
         student_profile_id: string;
-        student_nickname: string;
         total_lessons: number | string;
         total_points: number | string;
         finance_remark: string;
@@ -374,7 +369,7 @@ export class CreditDeductionMapper extends BaseMapper<CreditDeductionRow> {
       items: sliced.map((row) => ({
         movementId: row.movement_id,
         studentProfileId: row.student_profile_id,
-        studentNickname: row.student_nickname,
+        studentNickname: '',
         deltaCount: -Number(row.total_lessons),
         reasonCode: row.reason_code,
         orderId: row.order_id ?? null,

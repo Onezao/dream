@@ -19,6 +19,7 @@ import type {
   TransferOrderRecord,
 } from '../settlement/settlement.types.js';
 import type { OpsBadgeProbePorts } from '../m0/homeBadge.types.js';
+import type { EntityDisplayCacheService } from '../shared/EntityDisplayCacheService.js';
 import type {
   AdminOpsTodosQueryInput,
   MonitorOpsTodosQueryInput,
@@ -68,6 +69,7 @@ export interface OpsTodoAggregateAdapterDeps {
   monitorProfileMapper?: MonitorProfileMapper;
   studentProfileMapper?: StudentProfileMapper;
   now?: () => number;
+  entityDisplayCacheService?: EntityDisplayCacheService;
 }
 
 function toIso(ms: number): string {
@@ -139,6 +141,7 @@ export class OpsTodoAggregateAdapter implements OpsTodoAggregatePort {
   private readonly monitorProfileMapper: MonitorProfileMapper;
   private readonly studentProfileMapper: StudentProfileMapper;
   private readonly now: () => number;
+  private readonly entityDisplayCacheService?: EntityDisplayCacheService;
 
   readonly opsBadgeProbes: OpsBadgeProbePorts;
 
@@ -157,6 +160,7 @@ export class OpsTodoAggregateAdapter implements OpsTodoAggregatePort {
     this.monitorProfileMapper = deps.monitorProfileMapper ?? new MonitorProfileMapper(deps.db);
     this.studentProfileMapper = deps.studentProfileMapper ?? new StudentProfileMapper(deps.db);
     this.now = deps.now ?? (() => Date.now());
+    this.entityDisplayCacheService = deps.entityDisplayCacheService;
 
     this.opsBadgeProbes = {
       dispatch: {
@@ -236,7 +240,7 @@ export class OpsTodoAggregateAdapter implements OpsTodoAggregatePort {
       ...orderCandidates.map((o) => o.studentProfileId),
       ...timeslots.map((t) => t.actualStudentProfileId ?? t.studentProfileId),
     ]);
-    const studentNames = await this.studentProfileMapper.findNamesByIds(studentIds);
+    const studentNames = await this.loadStudentNames(studentIds);
 
     const candidates: OpsTodoCandidate[] = [];
     this.collectSubRequired(
@@ -1017,6 +1021,26 @@ export class OpsTodoAggregateAdapter implements OpsTodoAggregatePort {
   // =========================================================================
   // Ownership / naming helpers
   // =========================================================================
+
+  private async loadStudentNames(
+    studentIds: string[]
+  ): Promise<Map<string, { englishName: string; nickname: string }>> {
+    if (studentIds.length === 0) {
+      return new Map();
+    }
+    if (this.entityDisplayCacheService) {
+      const cached = await this.entityDisplayCacheService.getStudentDisplayByIds(studentIds);
+      const result = new Map<string, { englishName: string; nickname: string }>();
+      for (const [id, entry] of cached.entries()) {
+        result.set(id, {
+          englishName: entry.canonicalEnglishName,
+          nickname: entry.canonicalEnglishName,
+        });
+      }
+      return result;
+    }
+    return this.studentProfileMapper.findNamesByIds(studentIds);
+  }
 
   private resolveSchedulingOwner(
     ts: TimeslotRecord,

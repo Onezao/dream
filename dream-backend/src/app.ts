@@ -410,6 +410,8 @@ export async function buildApp(options?: BuildAppOptions) {
       studentProfileMapper: options?.studentProfileMapper,
       classMapper: options?.classMapper,
       monitorProfileMapper: options?.monitorProfileMapper,
+      coursewareMapper: options?.coursewareMapper,
+      coursewareLevelMapper: options?.coursewareLevelMapper,
     });
 
   const autoRenewalNotificationAdapter = new AutoRenewalNotificationAdapter({
@@ -462,6 +464,7 @@ export async function buildApp(options?: BuildAppOptions) {
     options?.teacherSalaryService ??
     new TeacherSalaryService({
       m4NotificationPort: notificationCenterService,
+      entityDisplayCacheService,
     });
 
   const adminAccountPort =
@@ -475,6 +478,7 @@ export async function buildApp(options?: BuildAppOptions) {
     new CreditDeductionService({
       m4NotificationPort: notificationCenterService,
       adminAccountPort,
+      entityDisplayCacheService,
     });
   const classService =
     options?.classService ??
@@ -546,6 +550,7 @@ export async function buildApp(options?: BuildAppOptions) {
       learningProgressMapper: options?.learningProgressMapper,
       coursewareMapper: options?.coursewareMapper,
       coursewareLevelMapper: options?.coursewareLevelMapper,
+      entityDisplayCacheService,
     });
   const slotOverrideService =
     options?.slotOverrideService ??
@@ -590,7 +595,10 @@ export async function buildApp(options?: BuildAppOptions) {
 
   // 7.3 Ops todo aggregate + same-source red-dot probes wiring
   const opsTodoAggregatePort =
-    options?.opsTodoAggregatePort ?? new OpsTodoAggregateAdapter();
+    options?.opsTodoAggregatePort ??
+    new OpsTodoAggregateAdapter({
+      entityDisplayCacheService,
+    });
   const opsBadgeProbes =
     options?.opsBadgeProbes ??
     (opsTodoAggregatePort instanceof OpsTodoAggregateAdapter
@@ -631,6 +639,7 @@ export async function buildApp(options?: BuildAppOptions) {
     teacherDashboardPort: options?.teacherDashboardPort,
     opsCapsulePort: options?.opsCapsulePort,
     opsTodoAggregatePort,
+    entityDisplayCacheService,
   });
 
   await app.register(studentsRoutes, {

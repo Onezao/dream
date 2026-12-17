@@ -36,6 +36,7 @@ import type {
 } from '../notification/notification.types.js';
 import { renderNotificationTemplate } from '../notification/templates/index.js';
 import type { TimeslotRecord } from '../orders/orders.types.js';
+import type { EntityDisplayCacheService } from '../shared/EntityDisplayCacheService.js';
 import {
   type AddSalaryAdjustmentInput,
   AddSalaryAdjustmentSchema,
@@ -77,6 +78,7 @@ export interface TeacherSalaryServiceDeps {
   studentProfileMapper?: StudentProfileMapper;
   classMapper?: ClassMapper;
   m4NotificationPort?: M4NotificationPort;
+  entityDisplayCacheService?: EntityDisplayCacheService;
 }
 
 export interface WeeklySalaryGenerationResult {
@@ -142,6 +144,7 @@ export class TeacherSalaryService {
   private readonly studentProfileMapper: StudentProfileMapper;
   private readonly classMapper: ClassMapper;
   private readonly m4NotificationPort?: M4NotificationPort;
+  private readonly entityDisplayCacheService?: EntityDisplayCacheService;
 
   constructor(deps: TeacherSalaryServiceDeps = {}) {
     this.db = deps.db;
@@ -161,6 +164,7 @@ export class TeacherSalaryService {
     this.studentProfileMapper = deps.studentProfileMapper ?? new StudentProfileMapper(deps.db);
     this.classMapper = deps.classMapper ?? new ClassMapper(deps.db);
     this.m4NotificationPort = deps.m4NotificationPort;
+    this.entityDisplayCacheService = deps.entityDisplayCacheService;
   }
 
   private async runTx<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
@@ -294,10 +298,35 @@ export class TeacherSalaryService {
       );
       const studentNamesMap =
         studentIds.length > 0
-          ? await this.studentProfileMapper.findNamesByIds(studentIds, client)
+          ? this.entityDisplayCacheService
+            ? await this.entityDisplayCacheService
+                .getStudentDisplayByIds(studentIds)
+                .then((cached) => {
+                  const mapped = new Map<string, { englishName: string; nickname: string }>();
+                  for (const [id, entry] of cached.entries()) {
+                    mapped.set(id, {
+                      englishName: entry.canonicalEnglishName,
+                      nickname: entry.canonicalEnglishName,
+                    });
+                  }
+                  return mapped;
+                })
+            : await this.studentProfileMapper.findNamesByIds(studentIds, client)
           : new Map<string, { englishName: string; nickname: string }>();
-      const classesMap =
-        classIds.length > 0 ? await this.classMapper.findByIds(classIds, client) : new Map();
+      const classesMap: Map<string, { name: string }> =
+        classIds.length > 0
+          ? this.entityDisplayCacheService
+            ? await this.entityDisplayCacheService
+                .getClassDisplayByIds(classIds)
+                .then((cached) => {
+                  const mapped = new Map<string, { name: string }>();
+                  for (const [id, entry] of cached.entries()) {
+                    mapped.set(id, { name: entry.className });
+                  }
+                  return mapped;
+                })
+            : await this.classMapper.findByIds(classIds, client)
+          : new Map<string, { name: string }>();
 
       const targetTeacherIds = new Set<string>([
         ...slotsByTeacher.keys(),
@@ -571,7 +600,17 @@ export class TeacherSalaryService {
 
     const [originalTeacherNames, transferMap] = await Promise.all([
       substituteTeacherIds.length > 0
-        ? this.teacherProfileMapper.findDisplayNamesByIds(substituteTeacherIds)
+        ? this.entityDisplayCacheService
+          ? this.entityDisplayCacheService
+              .getTeacherDisplayByIds(substituteTeacherIds)
+              .then((cached) => {
+                const mapped = new Map<string, string>();
+                for (const [id, entry] of cached.entries()) {
+                  mapped.set(id, entry.displayName);
+                }
+                return mapped;
+              })
+          : this.teacherProfileMapper.findDisplayNamesByIds(substituteTeacherIds)
         : Promise.resolve(new Map<string, string>()),
       actor.role === 'ADMIN'
         ? this.transferOrderItemMapper.findActiveByTimeslotIds(

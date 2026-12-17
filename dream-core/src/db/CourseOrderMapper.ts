@@ -87,6 +87,8 @@ export interface ParentOrderKeysetItem {
   orderId: string;
   studentProfileId: string;
   studentNickname: string;
+  classId?: string | null;
+  orderKind?: 'ONE_ON_ONE' | 'GROUP';
   packageName: string;
   totalCount: number;
   remainingCount: number;
@@ -1073,7 +1075,6 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
       SELECT
         co.id AS order_id,
         co.student_profile_id,
-        COALESCE(sp.nickname, '') AS student_nickname,
         COALESCE(c.name, CASE WHEN co.order_kind = 'GROUP' THEN 'Group Renewal' ELSE '1v1 Renewal' END) AS package_name,
         co.total_lessons,
         COALESCE(
@@ -1090,9 +1091,6 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
         COALESCE(c.monitor_profile_id, mp.id) AS monitor_profile_id,
         COALESCE(mp_class.wechat_qr_key, mp.wechat_qr_key) AS monitor_wechat_qr_key
       FROM ${this.fullTableName} co
-      LEFT JOIN dream.student_profiles sp
-        ON sp.id = co.student_profile_id
-       AND sp.deleted_at IS NULL
       LEFT JOIN dream.classes c
         ON c.id = co.class_id
        AND c.deleted_at IS NULL
@@ -1112,7 +1110,6 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
       QueryResultRow & {
         order_id: string;
         student_profile_id: string;
-        student_nickname: string;
         package_name: string;
         total_lessons: number | string;
         price_tier_points: number | string;
@@ -1125,7 +1122,7 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
     return rows.map((row) => ({
       orderId: row.order_id,
       studentProfileId: row.student_profile_id,
-      studentNickname: row.student_nickname,
+      studentNickname: '',
       packageName: row.package_name,
       totalLessons: Number(row.total_lessons),
       priceTierPoints: Number(row.price_tier_points),
@@ -1194,7 +1191,7 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
     const safeLimit = Math.min(Math.max(1, Math.floor(params.limit)), 100);
     const limitPlusOne = safeLimit + 1;
     const conditions: string[] = [
-      `(co.parent_account_id = $1 OR sp.account_id = $1)`,
+      `(co.parent_account_id = $1 OR EXISTS (SELECT 1 FROM dream.student_profiles sp WHERE sp.id = co.student_profile_id AND sp.account_id = $1 AND sp.deleted_at IS NULL))`,
       `co.student_profile_id IS NOT NULL`,
     ];
     const queryParams: unknown[] = [params.parentAccountId];
@@ -1218,11 +1215,8 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
       SELECT
         co.id AS order_id,
         co.student_profile_id,
-        COALESCE(sp.nickname, '') AS student_nickname,
-        COALESCE(
-          c.name,
-          CASE WHEN co.order_kind = 'GROUP' THEN 'Group Package' ELSE '1v1 Package' END
-        ) AS package_name,
+        co.class_id,
+        co.order_kind,
         co.total_lessons,
         COALESCE(
           (
@@ -1247,12 +1241,6 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
         co.status,
         co.created_at
       FROM ${this.fullTableName} co
-      LEFT JOIN dream.student_profiles sp
-        ON sp.id = co.student_profile_id
-       AND sp.deleted_at IS NULL
-      LEFT JOIN dream.classes c
-        ON c.id = co.class_id
-       AND c.deleted_at IS NULL
       WHERE ${conditions.join(' AND ')}
       ORDER BY (co.source = 'AUTO_RENEWAL' AND co.status = 'PENDING_CONFIRM') DESC, co.created_at DESC, co.id DESC
       LIMIT $${paramIndex++};
@@ -1262,8 +1250,8 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
       QueryResultRow & {
         order_id: string;
         student_profile_id: string;
-        student_nickname: string;
-        package_name: string;
+        class_id: string | null;
+        order_kind: 'ONE_ON_ONE' | 'GROUP';
         total_lessons: number | string;
         remaining_count: number | string;
         price_tier_points: number | string;
@@ -1281,8 +1269,10 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
       items: sliced.map((row) => ({
         orderId: row.order_id,
         studentProfileId: row.student_profile_id,
-        studentNickname: row.student_nickname,
-        packageName: row.package_name,
+        studentNickname: '',
+        classId: row.class_id ?? null,
+        orderKind: row.order_kind,
+        packageName: row.order_kind === 'GROUP' ? 'Group Package' : '1v1 Package',
         totalCount: Number(row.total_lessons),
         remainingCount: Number(row.remaining_count),
         priceTierPoints: Number(row.price_tier_points),
