@@ -2,10 +2,10 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { parseHelpMarkdown } from '../helpMarkdownParser';
+import { parseHelpMarkdown } from '../src/utils/helpMarkdownParser';
 
-const HELP_CONTENT_ROOT = path.resolve(__dirname, '../../content/help');
-const REPO_ROOT = path.resolve(__dirname, '../../../..');
+const HELP_CONTENT_ROOT = path.resolve(__dirname, '../src/content/help');
+const REPO_ROOT = path.resolve(__dirname, '../..');
 
 const FORBIDDEN_USER_JARGON: Array<{ name: string; regex: RegExp }> = [
   { name: 'module-code', regex: /\bM[0-5][A-E]?\b/ },

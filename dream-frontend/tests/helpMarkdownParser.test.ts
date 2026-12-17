@@ -1,6 +1,6 @@
 /** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
 
-import { parseHelpMarkdown, parseInlineSpans } from '../helpMarkdownParser';
+import { parseHelpMarkdown, parseInlineSpans } from '../src/utils/helpMarkdownParser';
 
 describe('helpMarkdownParser', () => {
   const sampleMd = `---

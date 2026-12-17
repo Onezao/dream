@@ -117,7 +117,7 @@ sourceSections: ["4.1", "4.5"]
 1. 在 `dream-frontend/src/router/index.ts` 对应业务路由的 `meta` 中添加 `helpKey: '<module-key>'`（多 Tab 聚合页可通过 `pageHeaderStore.setOverride({ helpKey })` 动态覆盖）。
 2. 运行内容与语法审计单测（校验 `sourcePrd` 存在性、流程图语法、禁用术语拦截）：
    ```bash
-   npx --workspace=@topeetop/dream-frontend jest src/utils/__tests__/helpDocsAudit.test.ts
+   npx --workspace=@topeetop/dream-frontend jest tests/helpDocsAudit.test.ts
    ```
 3. 运行前端构建与 UI 红线审计：
    ```bash

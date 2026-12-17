@@ -1,6 +1,6 @@
 /** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
 
-import { parseFlowchartBlock } from '../helpFlowchartParser';
+import { parseFlowchartBlock } from '../src/utils/helpFlowchartParser';
 
 describe('helpFlowchartParser', () => {
   it('parses sequential nodes, decision branches, self-actor badges, and back-edges', () => {
