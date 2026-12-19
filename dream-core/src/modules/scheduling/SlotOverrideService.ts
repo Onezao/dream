@@ -146,17 +146,18 @@ export class SlotOverrideService implements SlotOverridePort {
       );
     }
 
-    const todayUtc8 = TimeSlotClock.getTodayDateUtc8(new Date(this.now()));
-    if (input.lessonDate < todayUtc8) {
+    const nowMs = this.now();
+    if (TimeSlotClock.isSlotExpired(input.lessonDate, input.slotStartAt, nowMs)) {
       throw new ApiError(
-        'Cannot modify availability overrides for past dates',
+        'Slot has already started or passed and cannot be modified',
         400,
-        'OUTSIDE_BOOKING_WINDOW'
+        'SLOT_EXPIRED',
+        { lessonDate: input.lessonDate, slotStartAt: input.slotStartAt }
       );
     }
 
     const slot30m = TimeSlotClock.computeSlot30m(input.lessonDate, input.slotStartAt);
-    const isUnder3h = slot30m.lessonStartAt.getTime() - this.now() < THREE_HOURS_MS;
+    const isUnder3h = slot30m.lessonStartAt.getTime() - nowMs < THREE_HOURS_MS;
     let isCrossGroupRescue = false;
 
     if (this.teacherScheduleQueryPort) {

@@ -55,6 +55,12 @@ const TimeslotIdParamsSchema = z.object({
   id: ShortIdSchema,
 });
 
+const UnscheduleTimeslotBodySchema = z
+  .object({
+    confirmPostStart: z.boolean().optional(),
+  })
+  .nullish();
+
 const SlotDateSchema = z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/);
 const SlotHmSchema = z.string().trim().regex(/^([01]\d|2[0-3]):(00|30)$/);
 
@@ -156,6 +162,7 @@ export const schedulingRoutes: FastifyPluginAsync<SchedulingRouteOptions> = asyn
       preHandler: [requireRole(['monitor', 'admin']), verifyActiveAccount],
       schema: {
         params: TimeslotIdParamsSchema,
+        body: UnscheduleTimeslotBodySchema,
       },
     },
     controller.unscheduleTimeslot

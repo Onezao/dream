@@ -30,6 +30,7 @@ export const OneOnOneLeaveSchema = z.object({
   timeslotIds: z.array(ShortIdSchema).min(1).max(4),
   under3hDisposition: Under3hDispositionSchema.optional(),
   reason: z.string().trim().max(200).optional(),
+  confirmPostStart: z.boolean().optional(),
 });
 export type OneOnOneLeaveInput = z.infer<typeof OneOnOneLeaveSchema>;
 
@@ -38,6 +39,7 @@ export const SameTeacherMoveSchema = z.object({
   targetLessonDate: IsoDateSchema,
   targetSlotStartAt: SlotTimeHmSchema,
   reason: z.string().trim().max(200).optional(),
+  confirmPostStart: z.boolean().optional(),
 });
 export type SameTeacherMoveInput = z.infer<typeof SameTeacherMoveSchema>;
 
@@ -45,6 +47,7 @@ export const ChangeStudentSchema = z.object({
   timeslotId: ShortIdSchema,
   targetStudentProfileId: ShortIdSchema,
   crossFamilyNote: z.string().trim().max(200).optional(),
+  confirmPostStart: z.boolean().optional(),
 });
 export type ChangeStudentInput = z.infer<typeof ChangeStudentSchema>;
 
@@ -63,6 +66,7 @@ export const TeacherLeaveSchema = z.object({
   slotStartAts: z.array(SlotTimeHmSchema).min(1).max(12),
   reason: z.string().trim().min(1).max(200),
   handoffNotes: z.array(HandoffNoteItemSchema).optional(),
+  confirmPostStart: z.boolean().optional(),
 });
 export type TeacherLeaveInput = z.infer<typeof TeacherLeaveSchema>;
 
@@ -79,6 +83,7 @@ export const OneStepSubstitutionSchema = z.object({
   subTeacherId: ShortIdSchema.optional(),
   attribution: z.enum(['TEACHER_REASON', 'ADMIN_ADJUST']).optional(),
   reason: z.string().trim().min(1).max(200),
+  confirmPostStart: z.boolean().optional(),
 });
 export type OneStepSubstitutionInput = z.infer<typeof OneStepSubstitutionSchema>;
 
@@ -87,12 +92,14 @@ export const AssignSubstitutionSchema = z.object({
   subTeacherId: ShortIdSchema,
   attribution: z.enum(['TEACHER_REASON', 'ADMIN_ADJUST']).optional(),
   reason: z.string().trim().max(200).optional(),
+  confirmPostStart: z.boolean().optional(),
 });
 export type AssignSubstitutionInput = z.infer<typeof AssignSubstitutionSchema>;
 
 export const RevokeSubstitutionSchema = z.object({
   ticketId: ShortIdSchema,
   reason: z.string().trim().min(1).max(200),
+  confirmPostStart: z.boolean().optional(),
 });
 export type RevokeSubstitutionInput = z.infer<typeof RevokeSubstitutionSchema>;
 
@@ -105,6 +112,7 @@ export type PendingReleaseInput = z.infer<typeof PendingReleaseSchema>;
 export const GroupPauseSchema = z.object({
   timeslotIds: z.array(ShortIdSchema).min(1).max(8),
   reason: z.string().trim().min(1).max(200),
+  confirmPostStart: z.boolean().optional(),
 });
 export type GroupPauseInput = z.infer<typeof GroupPauseSchema>;
 

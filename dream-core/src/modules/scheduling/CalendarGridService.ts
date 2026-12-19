@@ -241,7 +241,7 @@ export class CalendarGridService {
       let anyNonGray = false;
       for (const day of days) {
         const cell = day.cells[hm];
-        if (cell && cell.color !== 'GRAY_OFF') {
+        if (cell && cell.color !== 'GRAY_OFF' && cell.color !== 'GRAY_EXPIRED') {
           anyNonGray = true;
           break;
         }
@@ -1062,7 +1062,7 @@ export class CalendarGridService {
           lessonDate,
           slotStartAt,
           slotEndAt,
-          color: 'GRAY_OFF',
+          color: this.resolveExpiredEmptyColor('GRAY_OFF', lessonDate, slotStartAt, nowMs),
           spanRows: 1,
           isReadOnly: true,
         };
@@ -1076,7 +1076,7 @@ export class CalendarGridService {
           lessonDate,
           slotStartAt,
           slotEndAt,
-          color: 'GRAY_OFF',
+          color: this.resolveExpiredEmptyColor('GRAY_OFF', lessonDate, slotStartAt, nowMs),
           spanRows: 1,
           conflictReason: 'CHILD_CONFLICT',
           isReadOnly: true,
@@ -1086,7 +1086,7 @@ export class CalendarGridService {
         lessonDate,
         slotStartAt,
         slotEndAt,
-        color: 'GREEN_OPEN',
+        color: this.resolveExpiredEmptyColor('GREEN_OPEN', lessonDate, slotStartAt, nowMs),
         spanRows: 1,
         isTempOpen,
         ...(isParent ? { isReadOnly: false } : {}),
@@ -1375,7 +1375,7 @@ export class CalendarGridService {
               lessonDate,
               slotStartAt,
               slotEndAt,
-              color: 'GRAY_OFF',
+              color: this.resolveExpiredEmptyColor('GRAY_OFF', lessonDate, slotStartAt, nowMs),
               spanRows: 1,
               isReadOnly: true,
             };
@@ -1392,8 +1392,12 @@ export class CalendarGridService {
             );
             continue;
           }
-          const color: CalendarCellColor =
-            override.overrideType === 'LEAVE_UNAVAILABLE' ? 'RED_LEAVE' : 'GRAY_OFF';
+          const color: CalendarCellColor = this.resolveExpiredEmptyColor(
+            override.overrideType === 'LEAVE_UNAVAILABLE' ? 'RED_LEAVE' : 'GRAY_OFF',
+            lessonDate,
+            slotStartAt,
+            nowMs
+          );
           cells[slotStartAt] = {
             lessonDate,
             slotStartAt,
@@ -1420,7 +1424,7 @@ export class CalendarGridService {
             lessonDate,
             slotStartAt,
             slotEndAt,
-            color: 'GRAY_OFF',
+            color: this.resolveExpiredEmptyColor('GRAY_OFF', lessonDate, slotStartAt, nowMs),
             spanRows: 1,
             ...(isParent ? { isReadOnly: true } : {}),
           };
@@ -1970,7 +1974,7 @@ export class CalendarGridService {
           lessonDate,
           slotStartAt,
           slotEndAt,
-          color: 'GRAY_OFF',
+          color: this.resolveExpiredEmptyColor('GRAY_OFF', lessonDate, slotStartAt, nowMs),
           spanRows: 1,
         };
       }
@@ -2312,12 +2316,18 @@ export class CalendarGridService {
             isLeadSlotOpenAndIdle(slotStartAt) &&
             isLeadSlotOpenAndIdle(nextSlotStartAt)
           ) {
-            skipNextColor = 'GREEN_OPEN';
+            const openColor: CalendarCellColor = this.resolveExpiredEmptyColor(
+              'GREEN_OPEN',
+              lessonDate,
+              slotStartAt,
+              nowMs
+            );
+            skipNextColor = openColor;
             cells[slotStartAt] = {
               lessonDate,
               slotStartAt,
               slotEndAt: TimeSlotClock.slotIndexToHm(slotIdx + 2),
-              color: 'GREEN_OPEN',
+              color: openColor,
               spanRows: 2,
             };
             continue;
@@ -2328,7 +2338,7 @@ export class CalendarGridService {
           lessonDate,
           slotStartAt,
           slotEndAt,
-          color: 'GRAY_OFF',
+          color: this.resolveExpiredEmptyColor('GRAY_OFF', lessonDate, slotStartAt, nowMs),
           spanRows: 1,
           ...(isArchivedReadOnly ? { isReadOnly: true } : {}),
         };
@@ -2362,6 +2372,24 @@ export class CalendarGridService {
         leadTeacherName,
       },
     };
+  }
+
+  private resolveExpiredEmptyColor<T extends CalendarCellColor | TodayDispatchCellColor>(
+    color: T,
+    lessonDate: string,
+    slotStartAt: string,
+    nowMs: number
+  ): T {
+    if (
+      (color === 'GREEN_OPEN' ||
+        color === 'GRAY_OFF' ||
+        color === 'RED_LEAVE' ||
+        color === 'GRAY_LOCKED') &&
+      TimeSlotClock.isSlotExpired(lessonDate, slotStartAt, nowMs)
+    ) {
+      return 'GRAY_EXPIRED' as T;
+    }
+    return color;
   }
 
   private buildEmptyCell(
@@ -2627,6 +2655,7 @@ export class CalendarGridService {
     scope: DispatchScope;
     targetDate: string;
     targetWeekday: 1 | 2 | 3 | 4 | 5 | 6 | 7;
+    nowMs: number;
     actor: SchedulingActorContext;
     templatesMap: Map<string, SlotsByDayMap>;
     weeklyBookedMap: Map<string, number>;
@@ -2751,7 +2780,12 @@ export class CalendarGridService {
           } else if (ov.overrideType === 'TEMP_OPEN') {
             color = isResignedDate ? 'GRAY_OFF' : 'GREEN_OPEN';
           }
-          cells[slotStartAt] = this.buildEmptyCell(params.targetDate, slotStartAt, slotEndAt, color);
+          cells[slotStartAt] = this.buildEmptyCell(
+            params.targetDate,
+            slotStartAt,
+            slotEndAt,
+            this.resolveExpiredEmptyColor(color, params.targetDate, slotStartAt, params.nowMs)
+          );
           continue;
         }
 
@@ -2760,7 +2794,12 @@ export class CalendarGridService {
           params.targetDate,
           slotStartAt,
           slotEndAt,
-          isTemplateOpen ? 'GREEN_OPEN' : 'GRAY_OFF'
+          this.resolveExpiredEmptyColor(
+            isTemplateOpen ? 'GREEN_OPEN' : 'GRAY_OFF',
+            params.targetDate,
+            slotStartAt,
+            params.nowMs
+          )
         );
       }
 
@@ -2799,6 +2838,7 @@ export class CalendarGridService {
     studentHoldMap: Map<string, TeacherSlotOccupancyRecord>;
     studentsMap: Map<string, { id: string; nickname: string }>;
     targetDate: string;
+    nowMs: number;
   }): TodayDispatchStudentColumnDto[] {
     const columns: TodayDispatchStudentColumnDto[] = [];
     const sortedStudentIds = [...params.studentIdSet].sort();
@@ -2876,7 +2916,12 @@ export class CalendarGridService {
           continue;
         }
 
-        cells[slotStartAt] = this.buildEmptyCell(params.targetDate, slotStartAt, slotEndAt);
+        cells[slotStartAt] = this.buildEmptyCell(
+          params.targetDate,
+          slotStartAt,
+          slotEndAt,
+          this.resolveExpiredEmptyColor('GRAY_OFF', params.targetDate, slotStartAt, params.nowMs)
+        );
       }
 
       columns.push({
@@ -2901,6 +2946,7 @@ export class CalendarGridService {
     classLessonMap: Map<string, EnrichedDispatchLesson>;
     classHoldMap: Map<string, TeacherSlotOccupancyRecord>;
     targetDate: string;
+    nowMs: number;
   }): TodayDispatchClassColumnDto[] {
     const columns: TodayDispatchClassColumnDto[] = [];
     const sortedClassIds = [...params.classIdSet].sort();
@@ -2977,7 +3023,12 @@ export class CalendarGridService {
           continue;
         }
 
-        cells[slotStartAt] = this.buildEmptyCell(params.targetDate, slotStartAt, slotEndAt);
+        cells[slotStartAt] = this.buildEmptyCell(
+          params.targetDate,
+          slotStartAt,
+          slotEndAt,
+          this.resolveExpiredEmptyColor('GRAY_OFF', params.targetDate, slotStartAt, params.nowMs)
+        );
       }
 
       columns.push({
@@ -3006,7 +3057,7 @@ export class CalendarGridService {
       const hm = TimeSlotClock.slotIndexToHm(i);
       const hasNonGray = allVisibleColumns.some((col) => {
         const cell = col.cells[hm];
-        return Boolean(cell && cell.color !== 'GRAY_OFF');
+        return Boolean(cell && cell.color !== 'GRAY_OFF' && cell.color !== 'GRAY_EXPIRED');
       });
       if (hasNonGray) {
         if (i < minIdx) minIdx = i;
@@ -3303,6 +3354,7 @@ export class CalendarGridService {
       scope,
       targetDate,
       targetWeekday,
+      nowMs,
       actor,
       templatesMap,
       weeklyBookedMap,
@@ -3325,6 +3377,7 @@ export class CalendarGridService {
       studentHoldMap,
       studentsMap,
       targetDate,
+      nowMs,
     });
     const allClassCols = this.buildGroupClassColumns({
       classIdSet,
@@ -3334,6 +3387,7 @@ export class CalendarGridService {
       classLessonMap,
       classHoldMap,
       targetDate,
+      nowMs,
     });
 
     const teachers = params.onlyAnomaly
@@ -3359,6 +3413,7 @@ export class CalendarGridService {
       viewMode: params.viewMode,
       serverNowUtc8,
       serverNowHm,
+      serverNowMs: nowMs,
       scope,
       visibleTimeSlots,
       teachers,

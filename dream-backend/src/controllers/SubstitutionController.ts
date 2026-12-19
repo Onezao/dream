@@ -23,10 +23,12 @@ export interface AssignTicketBody {
   subTeacherId: string;
   attribution?: 'TEACHER_REASON' | 'ADMIN_ADJUST';
   reason?: string;
+  confirmPostStart?: boolean;
 }
 
 export interface RevokeTicketBody {
   reason: string;
+  confirmPostStart?: boolean;
 }
 
 /**
@@ -143,6 +145,7 @@ export class SubstitutionController {
         subTeacherId: body.subTeacherId,
         attribution: body.attribution,
         reason: body.reason,
+        confirmPostStart: body.confirmPostStart,
       },
       actor
     );
@@ -157,6 +160,7 @@ export class SubstitutionController {
       {
         ticketId: params.id,
         reason: body.reason,
+        confirmPostStart: body.confirmPostStart,
       },
       actor
     );

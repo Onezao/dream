@@ -13,3 +13,4 @@ export * from './KeysetSyncHelper.js';
 export * from './AuditHelper.js';
 export * from './TaskRelayDispatcher.js';
 export * from './TaskDelaySchedulerPort.js';
+export * from './PostStartConfirmHelper.js';

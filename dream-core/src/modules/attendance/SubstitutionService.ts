@@ -30,6 +30,11 @@ import { TimeslotMapper } from '../../db/TimeslotMapper.js';
 import type { TimeslotRecord } from '../orders/orders.types.js';
 import { TimeSlotClock } from '../scheduling/scheduling.types.js';
 import {
+  assertPostStartConfirmed,
+  mergePostStartContext,
+  type PostStartCheckResult,
+} from '../shared/PostStartConfirmHelper.js';
+import {
   bestEffortCancelDelayedTask,
   buildLeaveExpireIdempotencyKey,
   type TaskDelaySchedulerPort,
@@ -669,6 +674,7 @@ export class SubstitutionService {
       const weekStartDate = getNaturalMondayUtc8(now);
       const ticketIds: string[] = [];
       let crossTierMarked = false;
+      let postStartResult: PostStartCheckResult | null = null;
 
       if (input.mode === 'ASSIGN') {
         const subTeacherId = input.subTeacherId!;
@@ -685,6 +691,19 @@ export class SubstitutionService {
             'SUBSTITUTE_TEACHER_NOT_AVAILABLE'
           );
         }
+
+        for (const ts of timeslots) {
+          const hoursBefore = computeHoursBeforeStart(ts.lessonStartAt!, now);
+          if (hoursBefore >= 24 && !input.attribution) {
+            throw new ApiError(
+              'Attribution is required for substitutions 24 hours or more before the lesson',
+              400,
+              'VALIDATION_FAILED'
+            );
+          }
+        }
+
+        postStartResult = assertPostStartConfirmed(timeslots, input.confirmPostStart, now);
 
         let isCrossHighTier = false;
         if (this.teacherPricingQueryPort && this.candidateTeacherPoolPort) {
@@ -812,7 +831,10 @@ export class SubstitutionService {
               toStatus: 'ASSIGNED',
               actorAccountId: actor.accountId,
               reason: input.reason,
-              contextJson: { timeslotId: ts.id, subTeacherId, attribution },
+              contextJson: mergePostStartContext(
+                { timeslotId: ts.id, subTeacherId, attribution },
+                postStartResult
+              ),
             },
             client
           );
@@ -820,6 +842,8 @@ export class SubstitutionService {
           await this.releaseLeaveLocksForTimeslots([ts.id], client);
         }
       } else {
+        postStartResult = assertPostStartConfirmed(timeslots, input.confirmPostStart, now);
+
         // LEAVE_ONLY: group affected timeslots by (originalTeacherId, lessonDate) and create
         // one ACTIVE TeacherLeaveRequest per group for timeslots without an existing active
         // leave slot, then bulk-insert the active teacher_leave_slots.
@@ -928,7 +952,10 @@ export class SubstitutionService {
               toStatus: 'PENDING_ASSIGN',
               actorAccountId: actor.accountId,
               reason: input.reason,
-              contextJson: { timeslotId: ts.id, mode: 'LEAVE_ONLY' },
+              contextJson: mergePostStartContext(
+                { timeslotId: ts.id, mode: 'LEAVE_ONLY' },
+                postStartResult
+              ),
             },
             client
           );
@@ -947,7 +974,10 @@ export class SubstitutionService {
           isUnder3h: timeslots.some((ts) => computeHoursBeforeStart(ts.lessonStartAt!, now) < 3),
           isCrossGroupRescue: guard.isCrossGroupRescue,
           reason: input.reason,
-          contextJson: { timeslotIds: uniqueIds, ticketIds, isCrossHighTier: crossTierMarked },
+          contextJson: mergePostStartContext(
+            { timeslotIds: uniqueIds, ticketIds, isCrossHighTier: crossTierMarked },
+            postStartResult
+          ),
         },
         client
       );
@@ -1087,6 +1117,11 @@ export class SubstitutionService {
         );
       }
 
+      const postStartResult =
+        actor.role === 'MONITOR' || actor.role === 'ADMIN'
+          ? assertPostStartConfirmed([ts], input.confirmPostStart, now)
+          : null;
+
       await this.occupancyMapper.insertOccupanciesStrict(
         this.buildSubCoverOccupanciesForTimeslot(ts, input.subTeacherId),
         client
@@ -1117,7 +1152,7 @@ export class SubstitutionService {
           toStatus: 'ASSIGNED',
           actorAccountId: actor.accountId,
           reason: input.reason ?? 'Assign substitute teacher',
-          contextJson: { subTeacherId: input.subTeacherId },
+          contextJson: mergePostStartContext({ subTeacherId: input.subTeacherId }, postStartResult),
         },
         client
       );
@@ -1136,7 +1171,10 @@ export class SubstitutionService {
           isUnder3h: hoursBefore < 3,
           isCrossGroupRescue,
           reason: input.reason ?? null,
-          contextJson: { timeslotId: ts.id, isCrossHighTier: false },
+          contextJson: mergePostStartContext(
+            { timeslotId: ts.id, isCrossHighTier: false },
+            postStartResult
+          ),
         },
         client
       );
@@ -1218,6 +1256,8 @@ export class SubstitutionService {
         now,
       });
 
+      const postStartResult = assertPostStartConfirmed([ts], input.confirmPostStart, now);
+
       await this.occupancyMapper.deleteByTimeslotIdAndKind(ts.id, 'LESSON_SUB_COVER', client);
 
       const activeLeaveSlot = await this.teacherLeaveSlotMapper.findActiveByTimeslotIdForUpdate(
@@ -1250,6 +1290,9 @@ export class SubstitutionService {
             toStatus: 'PENDING_ASSIGN',
             actorAccountId: actor.accountId,
             reason: input.reason,
+            contextJson: postStartResult.isPostStart
+              ? mergePostStartContext({}, postStartResult)
+              : undefined,
           },
           client
         );
@@ -1273,6 +1316,9 @@ export class SubstitutionService {
             toStatus: 'CANCELLED',
             actorAccountId: actor.accountId,
             reason: input.reason,
+            contextJson: postStartResult.isPostStart
+              ? mergePostStartContext({}, postStartResult)
+              : undefined,
           },
           client
         );
@@ -1292,7 +1338,7 @@ export class SubstitutionService {
           isUnder3h: ts.lessonStartAt ? computeHoursBeforeStart(ts.lessonStartAt, now) < 3 : false,
           isCrossGroupRescue: guard.isCrossGroupRescue,
           reason: input.reason,
-          contextJson: { timeslotId: ts.id },
+          contextJson: mergePostStartContext({ timeslotId: ts.id }, postStartResult),
         },
         client
       );
@@ -1408,6 +1454,8 @@ export class SubstitutionService {
         now,
       });
 
+      const postStartResult = assertPostStartConfirmed(timeslots, input.confirmPostStart, now);
+
       const lessonDate = firstTs.lessonDate!;
       const slotStarts = timeslots.map((ts) => ts.slotStartAt!);
       const originalTeacherId = firstTs.originalTeacherId;
@@ -1453,7 +1501,10 @@ export class SubstitutionService {
               toStatus: 'CANCELLED',
               actorAccountId: actor.accountId,
               reason: input.reason,
-              contextJson: { timeslotId: ts.id, actionType: 'GROUP_PAUSE' },
+              contextJson: mergePostStartContext(
+                { timeslotId: ts.id, actionType: 'GROUP_PAUSE' },
+                postStartResult
+              ),
             },
             client
           );
@@ -1469,7 +1520,10 @@ export class SubstitutionService {
             toStatus: 'UNSCHEDULED',
             actorAccountId: actor.accountId,
             reason: input.reason,
-            contextJson: { classId, actionType: 'GROUP_PAUSE' },
+            contextJson: mergePostStartContext(
+              { classId, actionType: 'GROUP_PAUSE' },
+              postStartResult
+            ),
           },
           client
         );
@@ -1487,13 +1541,16 @@ export class SubstitutionService {
           isUnder3h,
           isCrossGroupRescue: guard.isCrossGroupRescue,
           reason: input.reason,
-          contextJson: {
-            classId,
-            timeslotIds: uniqueIds,
-            lessonDate,
-            slotStarts,
-            affectedStudentProfileIds,
-          },
+          contextJson: mergePostStartContext(
+            {
+              classId,
+              timeslotIds: uniqueIds,
+              lessonDate,
+              slotStarts,
+              affectedStudentProfileIds,
+            },
+            postStartResult
+          ),
         },
         client
       );

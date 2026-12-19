@@ -19,7 +19,8 @@ export type CalendarCellColor =
   | 'GRAY_OFF'
   | 'GREEN_OPEN'
   | 'GRAY_GROUP_OCCUPIED'
-  | 'RENEWAL_HOLD';
+  | 'RENEWAL_HOLD'
+  | 'GRAY_EXPIRED';
 
 export type SlotOverrideAction =
   | 'OPEN'
@@ -143,7 +144,7 @@ export interface CalendarWeekGridDto {
     priceTierPoints: number | null;
     monitorProfileId: string | null;
   } | null;
-  serverNowMs?: number;
+  serverNowMs: number;
   isArchivedReadOnly?: boolean;
   dateEffectivePriceMap?: Record<string, number>;
   groupMeta?: GroupClassGridMetaDto | null;
@@ -168,7 +169,8 @@ export type TodayDispatchCellColor =
   | 'TEAL_GROUP'
   | 'RENEWAL_HOLD'
   | 'GRAY_LOCKED'
-  | 'GRAY_OFF';
+  | 'GRAY_OFF'
+  | 'GRAY_EXPIRED';
 
 export type DispatchAnomalyType =
   | 'PENDING_REASSIGN'
@@ -283,6 +285,7 @@ export interface TodayDispatchDto {
   viewMode: 'TEACHER' | 'STUDENT_CLASS';
   serverNowUtc8: string;
   serverNowHm: string;
+  serverNowMs: number;
   scope: DispatchScope;
   visibleTimeSlots: string[];
   teachers: TodayDispatchTeacherColumnDto[];

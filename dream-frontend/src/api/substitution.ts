@@ -39,6 +39,7 @@ export interface FindCandidatesResponse {
 export interface GroupPausePayload {
   timeslotIds: string[];
   reason: string;
+  confirmPostStart?: boolean;
 }
 
 export interface GroupPauseResponse {
@@ -53,6 +54,7 @@ export interface OneStepSubstitutionPayload {
   subTeacherId?: string;
   attribution?: 'TEACHER_REASON' | 'ADMIN_ADJUST';
   reason: string;
+  confirmPostStart?: boolean;
 }
 
 export interface OneStepSubstitutionResponse {
@@ -66,6 +68,7 @@ export interface AssignTicketPayload {
   subTeacherId: string;
   attribution?: 'TEACHER_REASON' | 'ADMIN_ADJUST';
   reason?: string;
+  confirmPostStart?: boolean;
 }
 
 export interface AssignTicketResponse {
@@ -118,13 +121,17 @@ export async function assignSubstitutionTicket(
 
 export async function revokeSubstitutionTicket(
   ticketId: string,
-  reason: string
+  reason: string,
+  options?: { confirmPostStart?: boolean }
 ): Promise<RevokeTicketResponse> {
   return request<RevokeTicketResponse>(
     `/api/dream/v1/substitution/tickets/${encodeURIComponent(ticketId)}/revoke`,
     {
       method: 'POST',
-      body: JSON.stringify({ reason }),
+      body: JSON.stringify({
+        reason,
+        ...(options?.confirmPostStart ? { confirmPostStart: true } : {}),
+      }),
     }
   );
 }

@@ -183,7 +183,7 @@ describe('CalendarGridService', () => {
     );
 
     expect(grid.days[0].cells['09:00'].color).toBe('ORANGE_FIXED');
-    expect(grid.days[0].cells['09:30'].color).toBe('GREEN_OPEN');
+    expect(grid.days[0].cells['09:30'].color).toBe('GRAY_EXPIRED');
     expect(grid.days[0].cells['10:00'].color).toBe('RENEWAL_HOLD');
     expect(grid.days[1].cells['09:00'].color).toBe('BLUE_SUBBED');
     expect(grid.days[1].cells['14:00'].color).toBe('RED_LEAVE');
@@ -1247,7 +1247,7 @@ describe('CalendarGridService', () => {
     expect(tchOwn.cells['09:00'].color).toBe('ORANGE_FIXED');
     expect(tchOwn.cells['09:00'].attendanceMark).toBe('TEACHER_LATE');
     expect(tchOwn.cells['09:00'].canAnomalyRefund).toBe(true);
-    expect(tchOwn.cells['09:30'].color).toBe('GREEN_OPEN');
+    expect(tchOwn.cells['09:30'].color).toBe('GRAY_EXPIRED');
     expect(tchOwn.cells['10:30'].color).toBe('BLUE_SUBBED');
     expect(tchOwn.cells['10:30'].ticketId).toBe('tkt_sub');
     expect(tchOwn.cells['14:00'].color).toBe('RENEWAL_HOLD');
@@ -1493,7 +1493,11 @@ describe('SlotOverrideService', () => {
         { teacherId: 'tch_1', lessonDate: '2026-11-30', slotStartAt: '09:00', action: 'OPEN' },
         { accountId: 'acc_adm', role: 'ADMIN' }
       )
-    ).rejects.toMatchObject({ statusCode: 400, errorCode: 'OUTSIDE_BOOKING_WINDOW' });
+    ).rejects.toMatchObject({
+      statusCode: 400,
+      errorCode: 'SLOT_EXPIRED',
+      details: { lessonDate: '2026-11-30', slotStartAt: '09:00' },
+    });
 
     await expect(
       service.applyAction(
@@ -2352,7 +2356,14 @@ describe('SchedulingEngineService', () => {
     const timeslotMapper = {
       findByIdForUpdate: jest
         .fn()
-        .mockResolvedValue(makeTimeslot({ id: 'ts_g1', slotKind: 'GROUP', classId: 'cls_1' })),
+        .mockResolvedValue(
+          makeTimeslot({
+            id: 'ts_g1',
+            slotKind: 'GROUP',
+            classId: 'cls_1',
+            lessonStartAt: new Date(Date.now() + 24 * 3_600_000),
+          })
+        ),
       unscheduleToPool: jest
         .fn()
         .mockResolvedValue(
@@ -3009,13 +3020,17 @@ describe('SchedulingEngineService.submitBatch server-side guards (P3a)', () => {
       )
     ).rejects.toMatchObject({ statusCode: 400, errorCode: 'OUTSIDE_BOOKING_WINDOW' });
 
-    // Past same-day slot (09:00 < 10:00 fixedNow) is rejected.
+    // Past same-day slot (09:00 < 10:00 fixedNow) is rejected with SLOT_EXPIRED.
     await expect(
       build1v1Engine().engine.submitBatch(
         { ...base, slots: [{ lessonDate: '2026-12-01', slotStartAt: '09:00' }] },
         actor
       )
-    ).rejects.toMatchObject({ statusCode: 400, errorCode: 'OUTSIDE_BOOKING_WINDOW' });
+    ).rejects.toMatchObject({
+      statusCode: 400,
+      errorCode: 'SLOT_EXPIRED',
+      details: { lessonDate: '2026-12-01', slotStartAt: '09:00' },
+    });
 
     // Parent cannot book same-day even for future slots (11:00 > 10:00 fixedNow).
     await expect(
@@ -3079,13 +3094,17 @@ describe('SchedulingEngineService.submitBatch server-side guards (P3a)', () => {
     );
     expect(adminRes.scheduledCount).toBe(1);
 
-    // MONITOR exact start time (10:00 === 10:00 fixedNow) is rejected
+    // MONITOR exact start time (10:00 === 10:00 fixedNow) is rejected with SLOT_EXPIRED
     await expect(
       build1v1Engine().engine.submitBatch(
         { ...base, slots: [{ lessonDate: '2026-12-01', slotStartAt: '10:00' }] },
         { accountId: 'acc_mon', role: 'MONITOR', monitorProfileId: 'mon_1' }
       )
-    ).rejects.toMatchObject({ statusCode: 400, errorCode: 'OUTSIDE_BOOKING_WINDOW' });
+    ).rejects.toMatchObject({
+      statusCode: 400,
+      errorCode: 'SLOT_EXPIRED',
+      details: { lessonDate: '2026-12-01', slotStartAt: '10:00' },
+    });
 
     // quickBookWithTempOrder same-day future (11:00) succeeds, past (09:00) rejects
     const { db } = createFakeDb();
@@ -3150,7 +3169,11 @@ describe('SchedulingEngineService.submitBatch server-side guards (P3a)', () => {
         },
         { accountId: 'acc_mon', role: 'MONITOR', monitorProfileId: 'mon_1' }
       )
-    ).rejects.toMatchObject({ statusCode: 400, errorCode: 'OUTSIDE_BOOKING_WINDOW' });
+    ).rejects.toMatchObject({
+      statusCode: 400,
+      errorCode: 'SLOT_EXPIRED',
+      details: { lessonDate: '2026-12-01', slotStartAt: '09:00' },
+    });
   });
 
   it('accepts 1..4 consecutive TEMP_1V1 slots', async () => {
@@ -4826,9 +4849,9 @@ describe('M3D Availability Board Mappers, Calendar teacherMeta & AvailabilityBoa
     expect(ownCell.monitorDisplayName).toBeNull();
     expect(ownCell.isReadOnly).toBe(false);
 
-    // Template GREEN_OPEN is bookable (isReadOnly: false)
+    // Past template slot renders GRAY_EXPIRED (still carries isReadOnly: false from open template)
     const openCell = grid.days[0].cells['09:30'];
-    expect(openCell.color).toBe('GREEN_OPEN');
+    expect(openCell.color).toBe('GRAY_EXPIRED');
     expect(openCell.isReadOnly).toBe(false);
 
     // Renewal hold masked to GRAY_OFF read-only
@@ -5117,10 +5140,10 @@ describe('Step 1 M3A-1 & M3A-5 CalendarGridService DTO enrichment & projection',
     );
 
     expect(monGrid.serverNowMs).toBe(fixedNow());
-    // Template GREEN_OPEN -> isTempOpen: false; Override TEMP_OPEN -> isTempOpen: true
-    expect(monGrid.days[0].cells['09:30'].color).toBe('GREEN_OPEN');
+    // Past template/override open slots render GRAY_EXPIRED while preserving isTempOpen metadata
+    expect(monGrid.days[0].cells['09:30'].color).toBe('GRAY_EXPIRED');
     expect(monGrid.days[0].cells['09:30'].isTempOpen).toBe(false);
-    expect(monGrid.days[0].cells['10:00'].color).toBe('GREEN_OPEN');
+    expect(monGrid.days[0].cells['10:00'].color).toBe('GRAY_EXPIRED');
     expect(monGrid.days[0].cells['10:00'].isTempOpen).toBe(true);
 
     const mon1v1 = monGrid.days[0].cells['09:00'];
@@ -5911,10 +5934,10 @@ describe('Step 2 M3A-2/3/4 Cross-Price-Change, M1B Penetration, Group Grid & Mon
       '2026-12-06': 120,
     });
 
-    // Outside 1..7 days -> GRAY_OFF without CHILD_CONFLICT
-    expect(grid.days[0].cells['09:00'].color).toBe('GRAY_OFF');
+    // Outside 1..7 days and past 10:00 -> GRAY_EXPIRED without CHILD_CONFLICT
+    expect(grid.days[0].cells['09:00'].color).toBe('GRAY_EXPIRED');
     expect(grid.days[0].cells['09:00'].conflictReason).toBeUndefined();
-    expect(grid.days[1].cells['09:00'].color).toBe('GRAY_OFF');
+    expect(grid.days[1].cells['09:00'].color).toBe('GRAY_EXPIRED');
 
     // 2026-12-02: 09:00 conflicts with 1v1, 10:00 is GREEN_OPEN
     expect(grid.days[2].cells['09:00'].color).toBe('GRAY_OFF');
@@ -6009,12 +6032,12 @@ describe('Step 2 M3A-2/3/4 Cross-Price-Change, M1B Penetration, Group Grid & Mon
       leadTeacherId: 'tch_1',
       leadTeacherName: 'Alice',
     });
-    // Mon 09:00 -> GREEN_OPEN spanRows 2; 09:30 -> coveredByPrevSlot
-    expect(monGrid.days[0].cells['09:00'].color).toBe('GREEN_OPEN');
+    // Mon 09:00 (past 2026-11-30) -> GRAY_EXPIRED spanRows 2; 09:30 -> coveredByPrevSlot
+    expect(monGrid.days[0].cells['09:00'].color).toBe('GRAY_EXPIRED');
     expect(monGrid.days[0].cells['09:00'].spanRows).toBe(2);
     expect(monGrid.days[0].cells['09:30'].coveredByPrevSlot).toBe(true);
-    // Mon 11:00 single-slot fragment -> GRAY_OFF
-    expect(monGrid.days[0].cells['11:00'].color).toBe('GRAY_OFF');
+    // Mon 11:00 single-slot fragment (past) -> GRAY_EXPIRED
+    expect(monGrid.days[0].cells['11:00'].color).toBe('GRAY_EXPIRED');
     // Wed 10:00 G-HOLD -> spanRows 2 and 10:30 coveredByPrevSlot
     expect(monGrid.days[2].cells['10:00'].color).toBe('RENEWAL_HOLD');
     expect(monGrid.days[2].cells['10:00'].spanRows).toBe(2);

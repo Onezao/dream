@@ -134,8 +134,13 @@ const countOptions = computed(() =>
   })
 );
 
+const isExpired = computed(
+  () => props.cell?.color === 'GRAY_EXPIRED' || isSlotPastToday.value
+);
+
 const sheetTitle = computed(() => {
   if (!props.cell) return '';
+  if (props.cell.color === 'GRAY_EXPIRED') return t('calendar.expired.title');
   if (props.cell.color === 'RED_LEAVE') return t('dispatch.freeSheet.leaveFreeTitle');
   if (props.cell.color === 'GRAY_LOCKED') return t('dispatch.freeSheet.lockedTitle');
   return t('dispatch.freeSheet.openTitle');
@@ -145,7 +150,8 @@ const sheetSubtitle = computed(() => {
   if (!props.cell) return '';
   const wd = getWeekdayLabel(props.cell.lessonDate, locale.value);
   const slash = `${Number(props.cell.lessonDate.slice(5, 7))}/${props.cell.lessonDate.slice(8, 10)}`;
-  return `${wd} ${slash} ${props.cell.slotStartAt}-${props.cell.slotEndAt} · ${props.teacherName}`;
+  const timeRange = `${wd} ${slash} ${props.cell.slotStartAt}-${props.cell.slotEndAt}`;
+  return props.teacherName ? `${timeRange} · ${props.teacherName}` : timeRange;
 });
 
 function closeSheet(): void {
@@ -164,7 +170,7 @@ function enterQuickBook(): void {
 }
 
 async function handleOverride(action: 'CANCEL_LEAVE' | 'UNLOCK' | 'LOCK'): Promise<void> {
-  if (!props.cell || !canMutate.value) return;
+  if (!props.cell || !canMutate.value || isExpired.value) return;
   submitting.value = true;
   modalError.value = '';
   try {
@@ -229,8 +235,18 @@ async function handleQuickBookSubmit(): Promise<void> {
     @update:visible="(val) => emit('update:visible', val)"
   >
     <div v-if="cell" class="space-y-3">
+      <!-- GRAY_EXPIRED (read-only, zero action buttons) -->
+      <template v-if="cell.color === 'GRAY_EXPIRED'">
+        <div
+          data-testid="dispatch-expired-readonly-sheet"
+          class="rounded-xl border border-slate-200 bg-slate-100 p-3 text-[13px] font-medium leading-relaxed text-slate-600"
+        >
+          {{ t('calendar.expired.body') }}
+        </div>
+      </template>
+
       <!-- RED_LEAVE -->
-      <template v-if="cell.color === 'RED_LEAVE'">
+      <template v-else-if="cell.color === 'RED_LEAVE'">
         <div class="rounded-xl border border-rose-200 bg-rose-50 p-3 text-[12px] font-medium leading-relaxed text-rose-800">
           <div class="font-bold text-rose-900">{{ teacherName }}</div>
           <p class="mt-1">{{ t('dispatch.freeSheet.leaveFreeDesc') }}</p>
@@ -242,6 +258,7 @@ async function handleQuickBookSubmit(): Promise<void> {
           v-else
           variant="primary"
           block
+          :disabled="isExpired"
           :loading="submitting"
           @click="handleOverride('CANCEL_LEAVE')"
         >
@@ -262,6 +279,7 @@ async function handleQuickBookSubmit(): Promise<void> {
           v-else
           variant="primary"
           block
+          :disabled="isExpired"
           :loading="submitting"
           @click="handleOverride('UNLOCK')"
         >
@@ -312,6 +330,7 @@ async function handleQuickBookSubmit(): Promise<void> {
             <DreamButton
               variant="secondary"
               block
+              :disabled="isExpired"
               :loading="submitting"
               @click="handleOverride('LOCK')"
             >

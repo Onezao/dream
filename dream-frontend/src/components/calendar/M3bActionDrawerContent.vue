@@ -42,7 +42,12 @@ import {
 import { executeAnomalyRefund, type AnomalyResponsibility } from '../../api/finance';
 import type { CalendarGridCellDto } from '../../api/calendar';
 import MonitorContactSheet from '../workspace/MonitorContactSheet.vue';
+import PostStartConfirmModal from './PostStartConfirmModal.vue';
 import { parseApiFormError } from '../../utils/apiError';
+import {
+  extractPostStartConfirmDetails,
+  isSlotExpiredUtc8,
+} from '../../utils/slotExpiry';
 import { extractPrivacyConfirmWords } from '../../api/classesCourseware';
 import { hasLessonStarted } from '../../utils/todayDispatch';
 import {
@@ -109,6 +114,55 @@ type ActivePanel =
 
 const activePanel = ref<ActivePanel>('NONE');
 const submitting = ref(false);
+const postStartVisible = ref(false);
+const postStartMinutes = ref(0);
+const postStartLoading = ref(false);
+const postStartError = ref('');
+let pendingPostStartRetry: (() => Promise<void>) | null = null;
+
+function handlePotentialPostStartError(
+  err: unknown,
+  retry: () => Promise<void>,
+  alreadyConfirmed: boolean
+): boolean {
+  if (!alreadyConfirmed) {
+    const details = extractPostStartConfirmDetails(err);
+    if (details) {
+      postStartMinutes.value = details.minutesSinceStart;
+      postStartError.value = '';
+      pendingPostStartRetry = retry;
+      postStartVisible.value = true;
+      return true;
+    }
+  }
+  const summary = parseApiFormError(err).summary;
+  if (alreadyConfirmed) {
+    postStartError.value = summary;
+  } else {
+    emit('error', summary);
+  }
+  return false;
+}
+
+async function handlePostStartConfirm(): Promise<void> {
+  if (!pendingPostStartRetry) return;
+  postStartLoading.value = true;
+  postStartError.value = '';
+  try {
+    await pendingPostStartRetry();
+    if (!postStartError.value) {
+      postStartVisible.value = false;
+      pendingPostStartRetry = null;
+    }
+  } finally {
+    postStartLoading.value = false;
+  }
+}
+
+function handlePostStartCancel(): void {
+  pendingPostStartRetry = null;
+  postStartError.value = '';
+}
 
 // 1v1 Leave
 const under3hDisposition = ref<Under3hDisposition>('LENIENT_RETURN');
@@ -303,6 +357,15 @@ const leaveSlotsSpanError = computed(() => {
   return !isLeaveSlotsSpanValid(selectedLeaveSlots.value);
 });
 
+function isDaySlotDisabled(slot: TeacherLeaveDaySlotItem): boolean {
+  if (slot.status === 'REST' || slot.status === 'LOCKED') return true;
+  if (slot.status !== 'BOOKED') {
+    const nowMs = props.serverNowMs ?? Date.now();
+    return isSlotExpiredUtc8(props.lessonDate, slot.slotStartAt, nowMs);
+  }
+  return false;
+}
+
 function toggleLeaveSlot(slotStartAt: string): void {
   if (selectedLeaveSlots.value.includes(slotStartAt)) {
     selectedLeaveSlots.value = selectedLeaveSlots.value.filter((s) => s !== slotStartAt);
@@ -470,7 +533,7 @@ function openPanel(panel: ActivePanel): void {
   activePanel.value = activePanel.value === panel ? 'NONE' : panel;
 }
 
-async function handleOneOnOneLeave(): Promise<void> {
+async function handleOneOnOneLeave(confirmPostStart = false): Promise<void> {
   if (effectiveTimeslotIds.value.length === 0) return;
   submitting.value = true;
   emit('error', '');
@@ -480,10 +543,15 @@ async function handleOneOnOneLeave(): Promise<void> {
       under3hDisposition:
         props.isParentOnly || !showUnder3hRadio.value ? undefined : under3hDisposition.value,
       reason: reasonDraft.value.trim() || undefined,
+      ...(confirmPostStart ? { confirmPostStart: true } : {}),
     });
     emit('done');
   } catch (err: unknown) {
-    emit('error', parseApiFormError(err).summary);
+    handlePotentialPostStartError(
+      err,
+      () => handleOneOnOneLeave(true),
+      confirmPostStart
+    );
   } finally {
     submitting.value = false;
   }
@@ -501,7 +569,7 @@ function handleMoveButtonClick(): void {
   openPanel('MOVE');
 }
 
-async function handleSameTeacherMove(): Promise<void> {
+async function handleSameTeacherMove(confirmPostStart = false): Promise<void> {
   if (effectiveTimeslotIds.value.length === 0) return;
   submitting.value = true;
   emit('error', '');
@@ -511,10 +579,15 @@ async function handleSameTeacherMove(): Promise<void> {
       targetLessonDate: targetDate.value.trim(),
       targetSlotStartAt: targetSlot.value.trim(),
       reason: reasonDraft.value.trim() || undefined,
+      ...(confirmPostStart ? { confirmPostStart: true } : {}),
     });
     emit('done');
   } catch (err: unknown) {
-    emit('error', parseApiFormError(err).summary);
+    handlePotentialPostStartError(
+      err,
+      () => handleSameTeacherMove(true),
+      confirmPostStart
+    );
   } finally {
     submitting.value = false;
   }
@@ -547,7 +620,7 @@ async function handleStudentSearch(q: string): Promise<void> {
   }
 }
 
-async function handleChangeStudent(): Promise<void> {
+async function handleChangeStudent(confirmPostStart = false): Promise<void> {
   if (!props.timeslotId || !targetStudentId.value) return;
   submitting.value = true;
   emit('error', '');
@@ -556,16 +629,24 @@ async function handleChangeStudent(): Promise<void> {
       timeslotId: props.timeslotId,
       targetStudentProfileId: targetStudentId.value,
       crossFamilyNote: isCrossFamily.value ? crossFamilyNote.value.trim() || undefined : undefined,
+      ...(confirmPostStart ? { confirmPostStart: true } : {}),
     });
     emit('done');
   } catch (err: unknown) {
-    emit('error', parseApiFormError(err).summary);
+    handlePotentialPostStartError(
+      err,
+      () => handleChangeStudent(true),
+      confirmPostStart
+    );
   } finally {
     submitting.value = false;
   }
 }
 
-async function submitTeacherLeaveRequest(confirmWords: string[] = []): Promise<void> {
+async function submitTeacherLeaveRequest(
+  confirmWords: string[] = [],
+  confirmPostStart = false
+): Promise<void> {
   if (!props.teacherId) return;
   const slots = selectedLeaveSlots.value;
   if (!isLeaveSlotsSpanValid(slots)) {
@@ -598,6 +679,7 @@ async function submitTeacherLeaveRequest(confirmWords: string[] = []): Promise<v
       slotStartAts: slots,
       reason: reasonDraft.value.trim() || 'Leave',
       handoffNotes: handoffNotes.length > 0 ? handoffNotes : undefined,
+      ...(confirmPostStart ? { confirmPostStart: true } : {}),
     });
     handoffPrivacyConfirmVisible.value = false;
     handoffPrivacyMatchedWords.value = [];
@@ -612,7 +694,11 @@ async function submitTeacherLeaveRequest(confirmWords: string[] = []): Promise<v
       handoffPrivacyConfirmVisible.value = true;
       return;
     }
-    emit('error', parseApiFormError(err).summary);
+    handlePotentialPostStartError(
+      err,
+      () => submitTeacherLeaveRequest(confirmWords, true),
+      confirmPostStart
+    );
   } finally {
     submitting.value = false;
   }
@@ -694,17 +780,22 @@ function openParentSwitchPanel(): void {
   void loadParentCandidates();
 }
 
-async function handleParentSwitchTeacher(): Promise<void> {
+async function handleParentSwitchTeacher(confirmPostStart = false): Promise<void> {
   if (!props.ticketId || !parentSelectedSubTeacherId.value) return;
   submitting.value = true;
   emit('error', '');
   try {
     await assignSubstitutionTicket(props.ticketId, {
       subTeacherId: parentSelectedSubTeacherId.value,
+      ...(confirmPostStart ? { confirmPostStart: true } : {}),
     });
     emit('done');
   } catch (err: unknown) {
-    emit('error', parseApiFormError(err).summary);
+    handlePotentialPostStartError(
+      err,
+      () => handleParentSwitchTeacher(true),
+      confirmPostStart
+    );
   } finally {
     submitting.value = false;
   }
@@ -725,7 +816,10 @@ async function handleParentReturnPending(): Promise<void> {
   }
 }
 
-async function submitOneStepSub(skipHighTierCheck = false): Promise<void> {
+async function submitOneStepSub(
+  skipHighTierCheck = false,
+  confirmPostStart = false
+): Promise<void> {
   if (effectiveTimeslotIds.value.length === 0) return;
   if (subMode.value === 'GROUP_PAUSE') {
     const reason = reasonDraft.value.trim();
@@ -739,10 +833,15 @@ async function submitOneStepSub(skipHighTierCheck = false): Promise<void> {
       await pauseGroupTimeslots({
         timeslotIds: effectiveTimeslotIds.value,
         reason,
+        ...(confirmPostStart ? { confirmPostStart: true } : {}),
       });
       emit('done');
     } catch (err: unknown) {
-      emit('error', parseApiFormError(err).summary);
+      handlePotentialPostStartError(
+        err,
+        () => submitOneStepSub(skipHighTierCheck, true),
+        confirmPostStart
+      );
     } finally {
       submitting.value = false;
     }
@@ -767,43 +866,57 @@ async function submitOneStepSub(skipHighTierCheck = false): Promise<void> {
       subTeacherId: subMode.value === 'ASSIGN' ? selectedSubTeacherId.value : undefined,
       attribution: subAttribution.value,
       reason: reasonDraft.value.trim() || 'Substitution',
+      ...(confirmPostStart ? { confirmPostStart: true } : {}),
     });
     emit('done');
   } catch (err: unknown) {
-    emit('error', parseApiFormError(err).summary);
+    handlePotentialPostStartError(
+      err,
+      () => submitOneStepSub(true, true),
+      confirmPostStart
+    );
   } finally {
     submitting.value = false;
   }
 }
 
-async function handleUnschedule(): Promise<void> {
+async function handleUnschedule(confirmPostStart = false): Promise<void> {
   if (effectiveTimeslotIds.value.length === 0) return;
   submitting.value = true;
   emit('error', '');
   try {
     for (const tsId of effectiveTimeslotIds.value) {
-      await unscheduleTimeslot(tsId);
+      await unscheduleTimeslot(tsId, confirmPostStart ? { confirmPostStart: true } : undefined);
     }
     emit('done');
   } catch (err: unknown) {
-    emit('error', parseApiFormError(err).summary);
+    handlePotentialPostStartError(
+      err,
+      () => handleUnschedule(true),
+      confirmPostStart
+    );
   } finally {
     submitting.value = false;
   }
 }
 
-async function handleRevokeSub(): Promise<void> {
+async function handleRevokeSub(confirmPostStart = false): Promise<void> {
   if (!props.ticketId) return;
   submitting.value = true;
   emit('error', '');
   try {
     await revokeSubstitutionTicket(
       props.ticketId,
-      reasonDraft.value.trim() || 'Revoke substitution'
+      reasonDraft.value.trim() || 'Revoke substitution',
+      confirmPostStart ? { confirmPostStart: true } : undefined
     );
     emit('done');
   } catch (err: unknown) {
-    emit('error', parseApiFormError(err).summary);
+    handlePotentialPostStartError(
+      err,
+      () => handleRevokeSub(true),
+      confirmPostStart
+    );
   } finally {
     submitting.value = false;
   }
@@ -1093,7 +1206,7 @@ async function handleAttendanceMark(action: AttendanceExceptionAction): Promise<
           variant="danger"
           size="sm"
           :loading="submitting"
-          @click="handleUnschedule"
+          @click="handleUnschedule()"
         >
           {{ t('calendar.actions.unschedule') }}
         </DreamButton>
@@ -1153,7 +1266,7 @@ async function handleAttendanceMark(action: AttendanceExceptionAction): Promise<
         </div>
       </div>
       <DreamFormInput v-model="reasonDraft" :placeholder="t('m3b.drawer.reasonPlaceholder')" />
-      <DreamButton variant="primary" block :loading="submitting" @click="handleOneOnOneLeave">
+      <DreamButton variant="primary" block :loading="submitting" @click="handleOneOnOneLeave()">
         {{ t('m3b.drawer.submit') }}
       </DreamButton>
     </div>
@@ -1163,7 +1276,7 @@ async function handleAttendanceMark(action: AttendanceExceptionAction): Promise<
       <DreamFormInput v-model="targetDate" :label="t('m3b.drawer.targetDate')" placeholder="YYYY-MM-DD" />
       <DreamFormInput v-model="targetSlot" :label="t('m3b.drawer.targetSlot')" placeholder="19:00" />
       <DreamFormInput v-model="reasonDraft" :placeholder="t('m3b.drawer.reasonPlaceholder')" />
-      <DreamButton variant="primary" block :loading="submitting" @click="handleSameTeacherMove">
+      <DreamButton variant="primary" block :loading="submitting" @click="handleSameTeacherMove()">
         {{ t('m3b.drawer.submit') }}
       </DreamButton>
     </div>
@@ -1222,7 +1335,7 @@ async function handleAttendanceMark(action: AttendanceExceptionAction): Promise<
         block
         :disabled="!parentSelectedSubTeacherId"
         :loading="submitting"
-        @click="handleParentSwitchTeacher"
+        @click="handleParentSwitchTeacher()"
       >
         {{ t('m3b.drawer.pendingSwitchTeacher') }}
       </DreamButton>
@@ -1262,7 +1375,7 @@ async function handleAttendanceMark(action: AttendanceExceptionAction): Promise<
         block
         :disabled="!targetStudentId"
         :loading="submitting"
-        @click="handleChangeStudent"
+        @click="handleChangeStudent()"
       >
         {{ t('m3b.drawer.submit') }}
       </DreamButton>
@@ -1305,10 +1418,10 @@ async function handleAttendanceMark(action: AttendanceExceptionAction): Promise<
               v-for="slot in daySlots"
               :key="slot.slotStartAt"
               type="button"
-              :disabled="slot.status === 'REST' || slot.status === 'LOCKED'"
+              :disabled="isDaySlotDisabled(slot)"
               :class="[
                 'flex flex-col items-start rounded-lg border px-2 py-1.5 text-left text-[11px] transition',
-                slot.status === 'REST' || slot.status === 'LOCKED'
+                isDaySlotDisabled(slot)
                   ? 'cursor-not-allowed border-slate-200 bg-slate-100 text-slate-500 opacity-60'
                   : selectedLeaveSlots.includes(slot.slotStartAt)
                     ? 'border-indigo-500 bg-indigo-50 text-indigo-900'
@@ -1608,7 +1721,7 @@ async function handleAttendanceMark(action: AttendanceExceptionAction): Promise<
     <!-- Revoke Substitution Panel -->
     <div v-if="activePanel === 'REVOKE_SUB'" class="space-y-2 rounded-xl border border-rose-200 bg-rose-50/70 p-3">
       <DreamFormInput v-model="reasonDraft" :placeholder="t('m3b.drawer.reasonPlaceholder')" />
-      <DreamButton variant="danger" block :loading="submitting" @click="handleRevokeSub">
+      <DreamButton variant="danger" block :loading="submitting" @click="handleRevokeSub()">
         {{ t('dispatch.sheet.btnRevokeSub') }}
       </DreamButton>
     </div>
@@ -1755,6 +1868,15 @@ async function handleAttendanceMark(action: AttendanceExceptionAction): Promise<
       :monitor-profile-id="monitorProfileId ?? null"
       :qr-key="monitorWechatQrKey ?? null"
       :monitor-name="monitorName ?? null"
+    />
+
+    <PostStartConfirmModal
+      v-model:visible="postStartVisible"
+      :minutes-since-start="postStartMinutes"
+      :loading="postStartLoading"
+      :error-message="postStartError"
+      @confirm="handlePostStartConfirm"
+      @cancel="handlePostStartCancel"
     />
   </div>
 </template>

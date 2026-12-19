@@ -129,8 +129,13 @@ export function hydrateCalendarWeekGrid(
   });
 
   const { compactVersion: _cv, defaultEmptyCellReadOnly: _dr, ...rest } = payload;
+  const serverNowMs =
+    typeof rest.serverNowMs === 'number' && Number.isFinite(rest.serverNowMs)
+      ? rest.serverNowMs
+      : Date.now();
   return {
     ...rest,
+    serverNowMs,
     days,
   };
 }
@@ -176,8 +181,15 @@ export function hydrateTodayDispatch(
   }
 
   const { compactVersion: _cv, ...rest } = payload;
+  const serverNowMs =
+    typeof rest.serverNowMs === 'number' && Number.isFinite(rest.serverNowMs)
+      ? rest.serverNowMs
+      : Number.isFinite(Date.parse(rest.serverNowUtc8))
+        ? Date.parse(rest.serverNowUtc8)
+        : Date.now();
   return {
     ...rest,
+    serverNowMs,
     teachers: payload.teachers.map((col) => ({
       ...col,
       cells: hydrateDispatchCellsMap(payload.lessonDate, col.cells),

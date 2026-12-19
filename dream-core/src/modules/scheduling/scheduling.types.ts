@@ -22,6 +22,7 @@ export const CalendarCellColorEnum = [
   'RED_LEAVE',
   'RED_LEAVE_PENDING',
   'GRAY_OFF',
+  'GRAY_EXPIRED',
   'GREEN_OPEN',
   'GRAY_GROUP_OCCUPIED',
   'RENEWAL_HOLD',
@@ -325,7 +326,7 @@ export interface CalendarWeekGridDto {
     monitorProfileId: string | null;
   } | null;
   unscheduledSummary?: StudentUnscheduledSummaryItem[];
-  serverNowMs?: number;
+  serverNowMs: number;
   isArchivedReadOnly?: boolean;
   dateEffectivePriceMap?: Record<string, number>;
   groupMeta?: GroupClassGridMetaDto | null;
@@ -411,7 +412,8 @@ export type TodayDispatchCellColor =
   | 'TEAL_GROUP'
   | 'RENEWAL_HOLD'
   | 'GRAY_LOCKED'
-  | 'GRAY_OFF';
+  | 'GRAY_OFF'
+  | 'GRAY_EXPIRED';
 
 export interface TodayDispatchCellDto {
   lessonDate: string;
@@ -521,6 +523,7 @@ export interface TodayDispatchDto {
   viewMode: 'TEACHER' | 'STUDENT_CLASS';
   serverNowUtc8: string;
   serverNowHm: string;
+  serverNowMs: number;
   scope: DispatchScope;
   visibleTimeSlots: string[];
   teachers: TodayDispatchTeacherColumnDto[];
@@ -654,5 +657,17 @@ export class TimeSlotClock {
     const { year, month, day } = TimeSlotClock.parseIsoDate(dateStr);
     const utcDay = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
     return (utcDay === 0 ? 7 : utcDay) as 1 | 2 | 3 | 4 | 5 | 6 | 7;
+  }
+
+  static isSlotExpired(
+    lessonDate: string,
+    slotStartAt: string,
+    serverNowMs: number = Date.now()
+  ): boolean {
+    const slotStartAtMs = TimeSlotClock.computeSlot30m(
+      lessonDate,
+      slotStartAt
+    ).lessonStartAt.getTime();
+    return serverNowMs >= slotStartAtMs;
   }
 }

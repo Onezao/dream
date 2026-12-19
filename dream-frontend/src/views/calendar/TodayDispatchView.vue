@@ -12,6 +12,9 @@ import {
   type DreamSelectOption,
 } from '../../components/ui';
 import TodayDispatchGrid from '../../components/calendar/TodayDispatchGrid.vue';
+import PostStartConfirmModal from '../../components/calendar/PostStartConfirmModal.vue';
+import { useCalendarStore } from '../../stores/calendar';
+import { extractPostStartConfirmDetails } from '../../utils/slotExpiry';
 import TodayDispatchCellSheet from '../../components/calendar/TodayDispatchCellSheet.vue';
 import TodayDispatchFreeSheet from '../../components/calendar/TodayDispatchFreeSheet.vue';
 import {
@@ -41,6 +44,7 @@ const { t, locale } = useI18n();
 const route = useRoute();
 const router = useRouter();
 const authStore = useAuthStore();
+const calendarStore = useCalendarStore();
 const pageHeaderStore = usePageHeaderStore();
 
 const dayOffset = ref<number>(0);
@@ -312,6 +316,9 @@ async function loadDispatch(): Promise<void> {
       onlyAnomaly: onlyAnomaly.value === 'ANOMALY',
     });
     dispatchData.value = data;
+    if (typeof data.serverNowMs === 'number' && Number.isFinite(data.serverNowMs)) {
+      calendarStore.updateServerClock(data.serverNowMs);
+    }
     if (data.serverNowUtc8) {
       clockAnchor.value = parseServerNowUtc8(data.serverNowUtc8);
       clockTickMs.value = Date.now();
@@ -343,7 +350,20 @@ function handleCellClick(col: DispatchGridColumn, cell: TodayDispatchCellDto): v
 }
 
 function handleFreeCellClick(col: DispatchGridColumn, cell: TodayDispatchCellDto): void {
-  if (!dispatchData.value || col.kind !== 'TEACHER' || !col.teacherId) return;
+  if (!dispatchData.value) return;
+  if (cell.color === 'GRAY_EXPIRED') {
+    selectedFreeTeacher.value = {
+      teacherId: col.teacherId ?? '',
+      teacherName: col.title,
+      priceTierPoints: null,
+      cells: col.cells,
+      isManagedByActor: false,
+    };
+    selectedFreeCell.value = cell;
+    freeSheetVisible.value = true;
+    return;
+  }
+  if (col.kind !== 'TEACHER' || !col.teacherId) return;
   const teacher = dispatchData.value.teachers.find((item) => item.teacherId === col.teacherId);
   if (!teacher) return;
   selectedFreeTeacher.value = {
@@ -439,7 +459,16 @@ function handleStartGridMove(payload: {
   cellSheetVisible.value = false;
 }
 
-async function handleGridMoveTargetClick(targetSlot: string): Promise<void> {
+const postStartVisible = ref(false);
+const postStartMinutes = ref(0);
+const postStartLoading = ref(false);
+const postStartError = ref('');
+const pendingGridMoveSlot = ref<string | null>(null);
+
+async function handleGridMoveTargetClick(
+  targetSlot: string,
+  confirmPostStart = false
+): Promise<void> {
   if (!gridMoveState.value) return;
   pageError.value = '';
   try {
@@ -447,12 +476,46 @@ async function handleGridMoveTargetClick(targetSlot: string): Promise<void> {
       timeslotIds: gridMoveState.value.timeslotIds,
       targetLessonDate: gridMoveState.value.lessonDate,
       targetSlotStartAt: targetSlot,
+      ...(confirmPostStart ? { confirmPostStart: true } : {}),
     });
     gridMoveState.value = null;
+    pendingGridMoveSlot.value = null;
+    postStartVisible.value = false;
     await loadDispatch();
   } catch (err: unknown) {
-    pageError.value = parseApiFormError(err).summary;
+    if (!confirmPostStart) {
+      const details = extractPostStartConfirmDetails(err);
+      if (details) {
+        postStartMinutes.value = details.minutesSinceStart;
+        postStartError.value = '';
+        pendingGridMoveSlot.value = targetSlot;
+        postStartVisible.value = true;
+        return;
+      }
+    }
+    const summary = parseApiFormError(err).summary;
+    if (confirmPostStart) {
+      postStartError.value = summary;
+    } else {
+      pageError.value = summary;
+    }
   }
+}
+
+async function handlePostStartGridMoveConfirm(): Promise<void> {
+  if (!pendingGridMoveSlot.value) return;
+  postStartLoading.value = true;
+  postStartError.value = '';
+  try {
+    await handleGridMoveTargetClick(pendingGridMoveSlot.value, true);
+  } finally {
+    postStartLoading.value = false;
+  }
+}
+
+function handlePostStartGridMoveCancel(): void {
+  pendingGridMoveSlot.value = null;
+  postStartError.value = '';
 }
 
 async function handleSheetDone(): Promise<void> {
@@ -778,6 +841,7 @@ onUnmounted(() => {
         :columns="visibleColumns"
         :day-offset="dayOffset"
         :current-utc8-hm="currentUtc8Hm"
+        :server-now-ms="serverNowMs"
         :only-anomaly="onlyAnomaly === 'ANOMALY'"
         :has-keyword="keyword.trim().length > 0"
         :compare-state="compareState"
@@ -826,6 +890,15 @@ onUnmounted(() => {
       :actor-user-id="authStore.userInfo?.id ?? ''"
       :student-options="studentOptions"
       @done="handleSheetDone"
+    />
+
+    <PostStartConfirmModal
+      v-model:visible="postStartVisible"
+      :minutes-since-start="postStartMinutes"
+      :loading="postStartLoading"
+      :error-message="postStartError"
+      @confirm="handlePostStartGridMoveConfirm"
+      @cancel="handlePostStartGridMoveCancel"
     />
   </div>
 </template>

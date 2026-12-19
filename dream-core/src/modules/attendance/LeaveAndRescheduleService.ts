@@ -32,6 +32,10 @@ import {
   TimeSlotClock,
 } from '../scheduling/scheduling.types.js';
 import {
+  assertPostStartConfirmed,
+  mergePostStartContext,
+} from '../shared/PostStartConfirmHelper.js';
+import {
   ASYNC_TASK_KEYS,
   MAX_TASK_RELAY_DELAY_MS,
   bestEffortScheduleDelayedTask,
@@ -256,6 +260,11 @@ export class LeaveAndRescheduleService {
         throw new ApiError('Teachers cannot submit student 1v1 leave', 403, 'FORBIDDEN');
       }
 
+      const postStartResult =
+        actor.role === 'MONITOR' || actor.role === 'ADMIN'
+          ? assertPostStartConfirmed(timeslots, input.confirmPostStart, now)
+          : null;
+
       const hasUnder3h = timeslots.some(
         (ts) => computeHoursBeforeStart(ts.lessonStartAt!, now) < 3
       );
@@ -321,7 +330,10 @@ export class LeaveAndRescheduleService {
               toStatus: 'CANCELLED',
               actorAccountId: actor.accountId,
               reason,
-              contextJson: { disposition: 'STUDENT_ABSENT_DEDUCT' },
+              contextJson: mergePostStartContext(
+                { disposition: 'STUDENT_ABSENT_DEDUCT' },
+                postStartResult
+              ),
             },
             client
           );
@@ -356,7 +368,10 @@ export class LeaveAndRescheduleService {
               toStatus: 'UNSCHEDULED',
               actorAccountId: actor.accountId,
               reason,
-              contextJson: { disposition: 'LENIENT_RETURN' },
+              contextJson: mergePostStartContext(
+                { disposition: 'LENIENT_RETURN' },
+                postStartResult
+              ),
             },
             client
           );
@@ -375,7 +390,7 @@ export class LeaveAndRescheduleService {
           isUnder3h: hasUnder3h,
           isCrossGroupRescue,
           reason,
-          contextJson: { timeslotIds: uniqueIds },
+          contextJson: mergePostStartContext({ timeslotIds: uniqueIds }, postStartResult),
         },
         client
       );
@@ -668,6 +683,8 @@ export class LeaveAndRescheduleService {
     const teacherId = ts.originalTeacherId;
     await this.assertTeacherTargetSlotsAvailable(teacherId, targetSlotRefs, [ts.id], client);
 
+    const postStartResult = assertPostStartConfirmed([ts], input.confirmPostStart, now);
+
     const reason = input.reason?.trim() || 'Same-teacher group reschedule';
     const revokedSubTeacherId = await this.cancelActiveTicketOnMove(ts.id, reason, actor, client);
 
@@ -721,12 +738,15 @@ export class LeaveAndRescheduleService {
         toStatus: 'SCHEDULED',
         actorAccountId: actor.accountId,
         reason,
-        contextJson: {
-          action: 'SAME_TEACHER_MOVE_GROUP',
-          targetLessonDate: slot60.first.lessonDate,
-          targetSlotStartAt: slot60.first.slotStartAt,
-          targetSlotEndAt: slot60.slotEndAt,
-        },
+        contextJson: mergePostStartContext(
+          {
+            action: 'SAME_TEACHER_MOVE_GROUP',
+            targetLessonDate: slot60.first.lessonDate,
+            targetSlotStartAt: slot60.first.slotStartAt,
+            targetSlotEndAt: slot60.slotEndAt,
+          },
+          postStartResult
+        ),
       },
       client
     );
@@ -744,7 +764,10 @@ export class LeaveAndRescheduleService {
         isUnder3h: hoursBefore < 3,
         isCrossGroupRescue,
         reason,
-        contextJson: { timeslotIds: [ts.id], classId: ts.classId },
+        contextJson: mergePostStartContext(
+          { timeslotIds: [ts.id], classId: ts.classId },
+          postStartResult
+        ),
       },
       client
     );
@@ -859,6 +882,11 @@ export class LeaveAndRescheduleService {
       const teacherId = timeslots[0].originalTeacherId!;
       await this.assertTeacherTargetSlotsAvailable(teacherId, targetSlotRefs, uniqueIds, client);
 
+      const postStartResult =
+        actor.role === 'MONITOR' || actor.role === 'ADMIN'
+          ? assertPostStartConfirmed(timeslots, input.confirmPostStart, now)
+          : null;
+
       const reason = input.reason?.trim() || 'Same-teacher reschedule';
       const weekStartDate = getNaturalMondayUtc8(now);
       let hasUnder3h = false;
@@ -933,11 +961,14 @@ export class LeaveAndRescheduleService {
             toStatus: 'SCHEDULED',
             actorAccountId: actor.accountId,
             reason,
-            contextJson: {
-              action: 'SAME_TEACHER_MOVE',
-              targetLessonDate: target.lessonDate,
-              targetSlotStartAt: target.slotStartAt,
-            },
+            contextJson: mergePostStartContext(
+              {
+                action: 'SAME_TEACHER_MOVE',
+                targetLessonDate: target.lessonDate,
+                targetSlotStartAt: target.slotStartAt,
+              },
+              postStartResult
+            ),
           },
           client
         );
@@ -955,7 +986,7 @@ export class LeaveAndRescheduleService {
           isUnder3h: hasUnder3h,
           isCrossGroupRescue,
           reason,
-          contextJson: { timeslotIds: uniqueIds },
+          contextJson: mergePostStartContext({ timeslotIds: uniqueIds }, postStartResult),
         },
         client
       );
@@ -1068,6 +1099,8 @@ export class LeaveAndRescheduleService {
         );
       }
 
+      const postStartResult = assertPostStartConfirmed([ts], input.confirmPostStart, now);
+
       await this.timeslotMapper.changeActualStudent(
         ts.id,
         input.targetStudentProfileId,
@@ -1083,11 +1116,14 @@ export class LeaveAndRescheduleService {
           toStatus: 'SCHEDULED',
           actorAccountId: actor.accountId,
           reason: note || 'Change actual student',
-          contextJson: {
-            fromStudentProfileId: currentStudentId,
-            toStudentProfileId: input.targetStudentProfileId,
-            isCrossFamily,
-          },
+          contextJson: mergePostStartContext(
+            {
+              fromStudentProfileId: currentStudentId,
+              toStudentProfileId: input.targetStudentProfileId,
+              isCrossFamily,
+            },
+            postStartResult
+          ),
         },
         client
       );
@@ -1102,11 +1138,14 @@ export class LeaveAndRescheduleService {
           detailSummary: `Changed student to ${input.targetStudentProfileId}`,
           responsibleTeacherId: ts.originalTeacherId,
           reason: note || null,
-          contextJson: {
-            timeslotId: ts.id,
-            toStudentProfileId: input.targetStudentProfileId,
-            isCrossFamily,
-          },
+          contextJson: mergePostStartContext(
+            {
+              timeslotId: ts.id,
+              toStudentProfileId: input.targetStudentProfileId,
+              isCrossFamily,
+            },
+            postStartResult
+          ),
         },
         client
       );
@@ -1220,6 +1259,11 @@ export class LeaveAndRescheduleService {
         isCrossGroupRescue = guard.isCrossGroupRescue;
       }
 
+      const postStartResult =
+        actor.role === 'MONITOR' || actor.role === 'ADMIN'
+          ? assertPostStartConfirmed(matchedTimeslots, input.confirmPostStart, now)
+          : null;
+
       if (idleSlotStarts.length > 0 && this.slotOverridePort) {
         await this.slotOverridePort.applyTeacherLeaveOverrides(client, {
           teacherId: input.teacherId,
@@ -1326,7 +1370,10 @@ export class LeaveAndRescheduleService {
               toStatus: 'PENDING_ASSIGN',
               actorAccountId: actor.accountId,
               reason: input.reason,
-              contextJson: { timeslotId: ts.id, leaveRequestId: leaveRequest.id },
+              contextJson: mergePostStartContext(
+                { timeslotId: ts.id, leaveRequestId: leaveRequest.id },
+                postStartResult
+              ),
             },
             client
           );
@@ -1347,11 +1394,14 @@ export class LeaveAndRescheduleService {
           ),
           isCrossGroupRescue,
           reason: input.reason,
-          contextJson: {
-            leaveRequestId,
-            affectedTimeslotIds,
-            idleSlotStarts,
-          },
+          contextJson: mergePostStartContext(
+            {
+              leaveRequestId,
+              affectedTimeslotIds,
+              idleSlotStarts,
+            },
+            postStartResult
+          ),
         },
         client
       );
