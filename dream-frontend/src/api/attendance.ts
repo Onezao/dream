@@ -14,6 +14,7 @@ export interface OneOnOneLeavePayload {
   timeslotIds: string[];
   under3hDisposition?: Under3hDisposition;
   reason?: string;
+  confirmPostStart?: boolean;
 }
 
 export interface OneOnOneLeaveResponse {
@@ -28,6 +29,7 @@ export interface SameTeacherMovePayload {
   targetLessonDate: string;
   targetSlotStartAt: string;
   reason?: string;
+  confirmPostStart?: boolean;
 }
 
 export interface SameTeacherMoveResponse {
@@ -40,6 +42,7 @@ export interface ChangeStudentPayload {
   timeslotId: string;
   targetStudentProfileId: string;
   crossFamilyNote?: string;
+  confirmPostStart?: boolean;
 }
 
 export interface ChangeStudentResponse {
@@ -89,6 +92,7 @@ export interface TeacherLeavePayload {
   slotStartAts: string[];
   reason: string;
   handoffNotes?: HandoffNoteItem[];
+  confirmPostStart?: boolean;
 }
 
 export interface TeacherLeaveResponse {
@@ -147,6 +151,7 @@ export interface OperationRecordItem {
   reason: string | null;
   createdAt: string;
   navigation: OperationRecordNavigation;
+  contextJson?: Record<string, unknown> | null;
 }
 
 export interface MonitorRecordFacet {

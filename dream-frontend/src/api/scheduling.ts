@@ -175,12 +175,15 @@ export function quickBookAndOrder(
   });
 }
 
-export function unscheduleTimeslot(timeslotId: string): Promise<{ timeslot: TimeslotDto }> {
+export function unscheduleTimeslot(
+  timeslotId: string,
+  options?: { confirmPostStart?: boolean }
+): Promise<{ timeslot: TimeslotDto }> {
   return request<{ timeslot: TimeslotDto }>(
     `/api/dream/v1/scheduling/timeslots/${encodeURIComponent(timeslotId)}/unschedule`,
     {
       method: 'POST',
-      body: JSON.stringify({}),
+      body: JSON.stringify(options?.confirmPostStart ? { confirmPostStart: true } : {}),
     }
   );
 }

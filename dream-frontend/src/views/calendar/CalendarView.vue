@@ -39,6 +39,11 @@ import {
   type StudentUnscheduledSummaryItem,
 } from '../../api/calendar';
 import { moveSameTeacher } from '../../api/attendance';
+import PostStartConfirmModal from '../../components/calendar/PostStartConfirmModal.vue';
+import {
+  extractPostStartConfirmDetails,
+  resolveEffectiveEmptyColor,
+} from '../../utils/slotExpiry';
 import { getPrivateReadUrl } from '../../api/file';
 import {
   findConsecutiveWeekGridCells,
@@ -652,12 +657,26 @@ function toggleFoldGap(startAt: string): void {
   expandedGaps.value[startAt] = !expandedGaps.value[startAt];
 }
 
+function effectiveCellColor(cell: CalendarGridCellDto): CalendarCellColor {
+  return resolveEffectiveEmptyColor(
+    cell.color,
+    cell.lessonDate,
+    cell.slotStartAt,
+    calendarStore.serverNowTickMs,
+    Boolean(cell.timeslotId)
+  );
+}
+
 function cellColorClasses(cell: CalendarGridCellDto): string {
+  const color = effectiveCellColor(cell);
+  if (color === 'GRAY_EXPIRED') {
+    return 'bg-slate-100 border-slate-200 text-slate-600';
+  }
   if (isParentTeacherPickMode.value) {
     if (cell.conflictReason === 'CHILD_CONFLICT') {
       return 'bg-amber-50/80 border-amber-200 text-amber-800 cursor-not-allowed';
     }
-    if (cell.color !== 'GREEN_OPEN') {
+    if (color !== 'GREEN_OPEN') {
       return 'bg-slate-100 border-slate-200 text-slate-500 cursor-not-allowed opacity-75';
     }
   }
@@ -673,13 +692,14 @@ function cellColorClasses(cell: CalendarGridCellDto): string {
     RED_LEAVE: 'bg-rose-50 border-rose-200 text-rose-700',
     RED_LEAVE_PENDING: 'bg-rose-50 border-rose-200 text-rose-700',
     GRAY_OFF: 'bg-slate-100 border-slate-200 text-slate-600',
+    GRAY_EXPIRED: 'bg-slate-100 border-slate-200 text-slate-600',
     GREEN_OPEN: 'bg-emerald-50/80 border-emerald-200 text-emerald-700 hover:bg-emerald-100',
     GRAY_GROUP_OCCUPIED: 'bg-slate-100 border-slate-300 text-slate-600',
     RENEWAL_HOLD: cell.isGroupHold
       ? 'bg-teal-50/70 border-teal-400 border-dashed text-teal-800' // dream-ui-allow: group-class-teal
       : 'bg-amber-50/70 border-amber-400 border-dashed text-amber-800',
   };
-  return map[cell.color] ?? 'bg-slate-50 text-slate-600 border-slate-200';
+  return map[color] ?? 'bg-slate-100 border-slate-200 text-slate-600';
 }
 
 const legendItems = computed(() => [
@@ -728,20 +748,24 @@ const studentNameMap = computed(() => {
 });
 
 function resolveCellLabel(cell: CalendarGridCellDto): string {
+  const color = effectiveCellColor(cell);
+  if (color === 'GRAY_EXPIRED') {
+    return t('calendar.cell.expired');
+  }
   if (isParentTeacherPickMode.value) {
     if (cell.conflictReason === 'CHILD_CONFLICT') {
       return t('calendar.parentBooking.childConflictCell');
     }
-    if (cell.color !== 'GREEN_OPEN') {
+    if (color !== 'GREEN_OPEN') {
       return t('calendar.parentBooking.unavailableCell');
     }
     return t('calendar.colors.GREEN_OPEN');
   }
   return resolveWeekCellLabel({
-    cell,
+    cell: color === cell.color ? cell : { ...cell, color },
     viewKind: calendarStore.viewKind,
     studentNameMap: studentNameMap.value,
-    colorLabel: t(`calendar.colors.${cell.color}`),
+    colorLabel: t(`calendar.colors.${color}`),
   });
 }
 
@@ -899,7 +923,16 @@ function isFlashSlot(lessonDate: string, slotStartAt: string): boolean {
   return calendarStore.flashSlotKeys.includes(`${lessonDate}|${slotStartAt}`);
 }
 
+const expiredSheetVisible = ref(false);
+const expiredSheetSubtitle = ref('');
+
 function handleCellClick(cell: CalendarGridCellDto, dayWeekday?: number): void {
+  const cellColor = effectiveCellColor(cell);
+  if (cellColor === 'GRAY_EXPIRED') {
+    expiredSheetSubtitle.value = `${cell.lessonDate} ${cell.slotStartAt}-${cell.slotEndAt}`;
+    expiredSheetVisible.value = true;
+    return;
+  }
   if (isStep2Draft.value) {
     if (cell.color === 'GREEN_OPEN') {
       if (isTempDraftMode.value) {
@@ -1204,7 +1237,12 @@ function handleStartGridMove(payload: {
   cellSheetVisible.value = false;
 }
 
-async function confirmGridMoveTarget(): Promise<void> {
+const postStartVisible = ref(false);
+const postStartMinutes = ref(0);
+const postStartLoading = ref(false);
+const postStartError = ref('');
+
+async function confirmGridMoveTarget(confirmPostStart = false): Promise<void> {
   if (!gridMoveState.value || !pendingGridMoveTarget.value) return;
   gridMoveSubmitting.value = true;
   modalError.value = '';
@@ -1213,15 +1251,45 @@ async function confirmGridMoveTarget(): Promise<void> {
       timeslotIds: gridMoveState.value.timeslotIds,
       targetLessonDate: pendingGridMoveTarget.value.lessonDate,
       targetSlotStartAt: pendingGridMoveTarget.value.slotStartAt,
+      ...(confirmPostStart ? { confirmPostStart: true } : {}),
     });
+    postStartVisible.value = false;
     exitGridMove();
     await calendarStore.fetchGrid();
   } catch (err: unknown) {
-    calendarStore.error = parseApiFormError(err).summary;
-    pendingGridMoveTarget.value = null;
+    if (!confirmPostStart) {
+      const details = extractPostStartConfirmDetails(err);
+      if (details) {
+        postStartMinutes.value = details.minutesSinceStart;
+        postStartError.value = '';
+        postStartVisible.value = true;
+        return;
+      }
+    }
+    const summary = parseApiFormError(err).summary;
+    if (confirmPostStart) {
+      postStartError.value = summary;
+    } else {
+      calendarStore.error = summary;
+      pendingGridMoveTarget.value = null;
+    }
   } finally {
     gridMoveSubmitting.value = false;
   }
+}
+
+async function handlePostStartGridMoveConfirm(): Promise<void> {
+  postStartLoading.value = true;
+  postStartError.value = '';
+  try {
+    await confirmGridMoveTarget(true);
+  } finally {
+    postStartLoading.value = false;
+  }
+}
+
+function handlePostStartGridMoveCancel(): void {
+  postStartError.value = '';
 }
 
 const COURSEWARE_NOTE_PREVIEW_MAX_CHARS = 40;
@@ -2064,7 +2132,11 @@ watch(
   { immediate: true }
 );
 
+let stopCalendarClockTick: (() => void) | null = null;
+
 onUnmounted(() => {
+  stopCalendarClockTick?.();
+  stopCalendarClockTick = null;
   calendarStore.clearDraft();
   pageHeaderStore.reset();
 });
@@ -2486,6 +2558,7 @@ watch(
 );
 
 onMounted(() => {
+  stopCalendarClockTick = calendarStore.startClockTick();
   void initCalendarView();
 });
 </script>
@@ -3247,7 +3320,7 @@ onMounted(() => {
 
                         <button
                           v-else-if="
-                            day.cells[slotTime].color === 'GREEN_OPEN' &&
+                            effectiveCellColor(day.cells[slotTime]) === 'GREEN_OPEN' &&
                             isTempDraftMode &&
                             !isWithinTempWindowUtc8(day.lessonDate)
                           "
@@ -3261,7 +3334,7 @@ onMounted(() => {
 
                         <button
                           v-else-if="
-                            day.cells[slotTime].color === 'GREEN_OPEN' &&
+                            effectiveCellColor(day.cells[slotTime]) === 'GREEN_OPEN' &&
                             isStudentOccupiedCell(day.lessonDate, slotTime)
                           "
                           type="button"
@@ -3274,7 +3347,7 @@ onMounted(() => {
 
                         <div
                           v-else-if="
-                            day.cells[slotTime].color === 'GREEN_OPEN' &&
+                            effectiveCellColor(day.cells[slotTime]) === 'GREEN_OPEN' &&
                             isClassDraftMode &&
                             !step2CellBookable(day.lessonDate, slotTime).ok
                           "
@@ -3285,7 +3358,7 @@ onMounted(() => {
 
                         <button
                           v-else-if="
-                            day.cells[slotTime].color === 'GREEN_OPEN' &&
+                            effectiveCellColor(day.cells[slotTime]) === 'GREEN_OPEN' &&
                             step2CellBookable(day.lessonDate, slotTime).ok
                           "
                           type="button"
@@ -3307,7 +3380,7 @@ onMounted(() => {
 
                         <button
                           v-else-if="
-                            day.cells[slotTime].color === 'GREEN_OPEN' &&
+                            effectiveCellColor(day.cells[slotTime]) === 'GREEN_OPEN' &&
                             !step2CellBookable(day.lessonDate, slotTime).ok
                           "
                           type="button"
@@ -3375,7 +3448,8 @@ onMounted(() => {
                           !gridMoveState?.targetKeys.has(`${day.lessonDate}|${slotTime}`)
                         "
                         :class="[
-                          'w-full rounded-md border px-1 text-left text-[10px] font-semibold leading-tight transition',
+                          'w-full rounded-md border px-1 text-left text-[10px] font-semibold leading-tight',
+                          effectiveCellColor(day.cells[slotTime]) === 'GRAY_EXPIRED' ? '' : 'transition',
                           day.cells[slotTime].spanRows === 2 ? 'h-[54px]' : 'h-[24px]',
                           gridMoveState
                             ? gridMoveState.targetKeys.has(`${day.lessonDate}|${slotTime}`)
@@ -3602,7 +3676,7 @@ onMounted(() => {
           </div>
         </div>
 
-        <template v-if="!isFamilyTabMode && calendarStore.viewKind === 'TEACHER' && !quickBookMode">
+        <template v-if="!isFamilyTabMode && calendarStore.viewKind === 'TEACHER' && !quickBookMode && effectiveCellColor(selectedCell) !== 'GRAY_EXPIRED'">
           <DreamFormInput
             v-model="overrideReason"
             :label="t('calendar.overrideReasonLabel')"
@@ -3892,7 +3966,7 @@ onMounted(() => {
             variant="primary"
             class="flex-1"
             :loading="gridMoveSubmitting"
-            @click="confirmGridMoveTarget"
+            @click="confirmGridMoveTarget()"
           >
             {{ t('common.confirm') }}
           </DreamButton>
@@ -3983,6 +4057,29 @@ onMounted(() => {
       :lesson-date="groupMakeupTarget?.lessonDate ?? ''"
       :slot-start-at="groupMakeupTarget?.slotStartAt ?? ''"
       @done="handleGroupMakeupDone"
+    />
+
+    <!-- Expired Slot Read-Only Sheet -->
+    <DreamBottomSheet
+      v-model:visible="expiredSheetVisible"
+      :title="t('calendar.expired.title')"
+      :subtitle="expiredSheetSubtitle"
+    >
+      <div
+        data-testid="calendar-expired-readonly-sheet"
+        class="rounded-xl border border-slate-200 bg-slate-100 p-3 text-[13px] font-medium leading-relaxed text-slate-600"
+      >
+        {{ t('calendar.expired.body') }}
+      </div>
+    </DreamBottomSheet>
+
+    <PostStartConfirmModal
+      v-model:visible="postStartVisible"
+      :minutes-since-start="postStartMinutes"
+      :loading="postStartLoading"
+      :error-message="postStartError"
+      @confirm="handlePostStartGridMoveConfirm"
+      @cancel="handlePostStartGridMoveCancel"
     />
   </div>
 </template>

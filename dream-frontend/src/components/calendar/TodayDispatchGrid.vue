@@ -10,6 +10,7 @@ import {
   type DispatchCompareState,
   type DispatchGridColumn,
 } from '../../utils/todayDispatch';
+import { resolveEffectiveEmptyColor } from '../../utils/slotExpiry';
 import { DreamButton } from '../ui';
 
 const props = defineProps<{
@@ -17,6 +18,7 @@ const props = defineProps<{
   columns: DispatchGridColumn[];
   dayOffset: number;
   currentUtc8Hm: string;
+  serverNowMs?: number;
   onlyAnomaly: boolean;
   hasKeyword: boolean;
   compareState: DispatchCompareState | null;
@@ -45,6 +47,19 @@ function shortTeacherName(fullOrNull?: string | null): string {
   if (!fullOrNull) return '';
   const first = fullOrNull.trim().split(/\s+/)[0];
   return (first || fullOrNull.trim()).slice(0, 10);
+}
+
+function effectiveCellColor(cell: TodayDispatchCellDto): TodayDispatchCellDto['color'] {
+  if (typeof props.serverNowMs !== 'number' || !Number.isFinite(props.serverNowMs)) {
+    return cell.color;
+  }
+  return resolveEffectiveEmptyColor(
+    cell.color,
+    cell.lessonDate,
+    cell.slotStartAt,
+    props.serverNowMs,
+    Boolean(cell.timeslotId)
+  );
 }
 
 function isPastSlot(slotStartAt: string): boolean {
@@ -99,7 +114,7 @@ function cellButtonClasses(col: DispatchGridColumn, cell: TodayDispatchCellDto):
     return 'border-2 border-indigo-500 bg-indigo-50 text-indigo-800 hover:bg-indigo-100';
   }
 
-  switch (cell.color) {
+  switch (effectiveCellColor(cell)) {
     case 'ORANGE_FIXED':
       return 'border-amber-300 bg-amber-50 text-amber-900';
     case 'YELLOW_TEMP':
@@ -114,6 +129,8 @@ function cellButtonClasses(col: DispatchGridColumn, cell: TodayDispatchCellDto):
       return 'border-rose-300 bg-rose-50 text-rose-700';
     case 'GRAY_LOCKED':
       return 'border-slate-200 bg-slate-100 text-slate-600';
+    case 'GRAY_EXPIRED':
+      return 'border-slate-200 bg-slate-100 text-slate-600';
     case 'GREEN_OPEN':
       return 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100';
     case 'RENEWAL_HOLD':
@@ -122,7 +139,7 @@ function cellButtonClasses(col: DispatchGridColumn, cell: TodayDispatchCellDto):
       return 'border-2 border-teal-400 bg-teal-50 text-teal-950';
     case 'GRAY_OFF':
     default:
-      return 'border-transparent bg-white cursor-default';
+      return 'border-slate-200 bg-slate-100 text-slate-500 cursor-default';
   }
 }
 
@@ -130,7 +147,7 @@ function oneOnOneCellText(col: DispatchGridColumn, cell: TodayDispatchCellDto): 
   if (isGridMoveHighlight(col, cell.slotStartAt)) {
     return t('dispatch.gridMoveTargetCell');
   }
-  switch (cell.color) {
+  switch (effectiveCellColor(cell)) {
     case 'ORANGE_FIXED':
     case 'YELLOW_TEMP':
       return col.kind === 'TEACHER'
@@ -153,6 +170,8 @@ function oneOnOneCellText(col: DispatchGridColumn, cell: TodayDispatchCellDto): 
       return t('dispatch.cellLeaveFree');
     case 'GRAY_LOCKED':
       return t('dispatch.cellLocked');
+    case 'GRAY_EXPIRED':
+      return t('calendar.cell.expired');
     case 'GREEN_OPEN':
       return t('dispatch.cellOpen');
     case 'RENEWAL_HOLD':
@@ -174,13 +193,15 @@ function groupCodeText(cell: TodayDispatchCellDto): string {
 }
 
 function isInteractiveCell(col: DispatchGridColumn, cell: TodayDispatchCellDto): boolean {
+  const color = effectiveCellColor(cell);
+  if (color === 'GRAY_EXPIRED') return true;
   if (isGridMoveHighlight(col, cell.slotStartAt)) return true;
   if (isCompareCandidateSlot(col, cell.slotStartAt)) return true;
   if (cell.timeslotId) return true;
-  if (cell.color === 'RENEWAL_HOLD') return true;
+  if (color === 'RENEWAL_HOLD') return true;
   if (
     col.kind === 'TEACHER' &&
-    (cell.color === 'GREEN_OPEN' || cell.color === 'RED_LEAVE' || cell.color === 'GRAY_LOCKED')
+    (color === 'GREEN_OPEN' || color === 'RED_LEAVE' || color === 'GRAY_LOCKED')
   ) {
     return true;
   }
@@ -188,6 +209,11 @@ function isInteractiveCell(col: DispatchGridColumn, cell: TodayDispatchCellDto):
 }
 
 function handleCellClick(col: DispatchGridColumn, cell: TodayDispatchCellDto): void {
+  const color = effectiveCellColor(cell);
+  if (color === 'GRAY_EXPIRED') {
+    emit('freeCellClick', col, { ...cell, color: 'GRAY_EXPIRED' });
+    return;
+  }
   if (isGridMoveHighlight(col, cell.slotStartAt)) {
     emit('gridMoveTargetClick', cell.slotStartAt);
     return;
@@ -196,13 +222,13 @@ function handleCellClick(col: DispatchGridColumn, cell: TodayDispatchCellDto): v
     emit('comparePickCandidate', col.teacherId);
     return;
   }
-  if (cell.timeslotId || cell.color === 'RENEWAL_HOLD') {
+  if (cell.timeslotId || color === 'RENEWAL_HOLD') {
     emit('cellClick', col, cell);
     return;
   }
   if (
     col.kind === 'TEACHER' &&
-    (cell.color === 'GREEN_OPEN' || cell.color === 'RED_LEAVE' || cell.color === 'GRAY_LOCKED')
+    (color === 'GREEN_OPEN' || color === 'RED_LEAVE' || color === 'GRAY_LOCKED')
   ) {
     emit('freeCellClick', col, cell);
   }
@@ -486,7 +512,7 @@ defineExpose({
                       v-else
                       :class="[
                         'relative h-7 w-full border-b border-slate-100 p-px',
-                        isPastSlot(slot) ? 'opacity-60' : '',
+                        isPastSlot(slot) && effectiveCellColor(col.cells[slot]) !== 'GRAY_EXPIRED' ? 'opacity-60' : '',
                       ]"
                     >
                       <button
@@ -494,8 +520,12 @@ defineExpose({
                         :data-testid="`dispatch-cell-${col.key}-${slot}`"
                         :disabled="!isInteractiveCell(col, col.cells[slot])"
                         :class="[
-                          'relative flex h-full w-full min-w-0 items-center justify-center overflow-hidden rounded-md border px-0.5 leading-none transition',
-                          isInteractiveCell(col, col.cells[slot]) ? 'active:scale-95' : '',
+                          'relative flex h-full w-full min-w-0 items-center justify-center overflow-hidden rounded-md border px-0.5 leading-none',
+                          effectiveCellColor(col.cells[slot]) === 'GRAY_EXPIRED'
+                            ? ''
+                            : isInteractiveCell(col, col.cells[slot])
+                              ? 'transition active:scale-95'
+                              : '',
                           isCompareCandidateSlot(col, slot) ? 'ring-2 ring-indigo-500/70' : '',
                           cellButtonClasses(col, col.cells[slot]),
                         ]"

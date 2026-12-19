@@ -266,6 +266,7 @@ function describeNonBookableCell(
 ): string {
   const isEn = locale === 'en';
   if (!cell) return isEn ? 'Unavailable slot' : '该时段不可约';
+  if (cell.color === 'GRAY_EXPIRED') return isEn ? 'This slot has passed' : '已过期时段';
   if (cell.color === 'GRAY_OFF') return isEn ? 'Off / Unavailable' : '休息 / 不可约';
   if (cell.color === 'RENEWAL_HOLD') {
     return cell.isGroupHold

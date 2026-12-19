@@ -243,6 +243,7 @@ describe('CalendarPayloadCompactor', () => {
         },
         true
       ),
+      serverNowMs: 1796688000000,
       isArchivedReadOnly: false,
     };
 
@@ -280,6 +281,7 @@ describe('CalendarPayloadCompactor', () => {
       viewMode: 'TEACHER',
       serverNowUtc8: '2026-12-17T23:30:00+08:00',
       serverNowHm: '23:30',
+      serverNowMs: 1797521400000,
       scope: 'ALL',
       visibleTimeSlots: ['10:00', '10:30', '18:00', '18:30'],
       teachers: [
@@ -404,6 +406,78 @@ describe('CalendarPayloadCompactor', () => {
     });
   });
 
+  it('passes through GRAY_EXPIRED and mandatory serverNowMs on week grid and today dispatch', () => {
+    const serverNowMs = 1796803200000;
+    const weekOriginal: CalendarWeekGridDto = {
+      weekStartDate: '2026-12-07',
+      weekEndDate: '2026-12-13',
+      cycleIndex: 12,
+      weekInCycle: 1,
+      minTimeSlot: '10:00',
+      maxTimeSlot: '11:00',
+      visibleTimeSlots: ['10:00', '10:30'],
+      foldedGaps: [],
+      days: buildEmptyWeekDays(weekDates, {
+        '2026-12-07': {
+          '09:00': { color: 'GRAY_EXPIRED' },
+          '10:00': { color: 'GREEN_OPEN' },
+        },
+      }),
+      serverNowMs,
+    };
+
+    const weekCompacted = compactCalendarWeekGrid(weekOriginal);
+    expect(weekCompacted.serverNowMs).toBe(serverNowMs);
+    expect(weekCompacted.days[0].cells['09:00']?.color).toBe('GRAY_EXPIRED');
+    const weekHydrated = hydrateCalendarWeekGrid(weekCompacted);
+    expect(weekHydrated.serverNowMs).toBe(serverNowMs);
+    expect(weekHydrated.days[0].cells['09:00']?.color).toBe('GRAY_EXPIRED');
+    expect(weekHydrated.days[0].cells['10:00']?.color).toBe('GREEN_OPEN');
+
+    const lessonDate = '2026-12-07';
+    const dispatchOriginal: TodayDispatchDto = {
+      lessonDate,
+      dayOffset: 0,
+      isReadOnlyHistory: false,
+      viewMode: 'TEACHER',
+      serverNowUtc8: '2026-12-07T16:00:00+08:00',
+      serverNowHm: '16:00',
+      serverNowMs,
+      scope: 'ALL',
+      visibleTimeSlots: ['09:00', '16:30'],
+      teachers: [
+        {
+          teacherId: 't11111111111',
+          displayName: 'Alice',
+          shortName: 'Al',
+          monitorProfileId: 'm11111111111',
+          monitorDisplayName: 'MonA',
+          priceTierPoints: 18,
+          weeklyBookedCount: 0,
+          isManagedByActor: true,
+          abnormalCount: 0,
+          earliestAbnormalSlot: null,
+          cells: buildEmptyDispatchCells(lessonDate, {
+            '09:00': { color: 'GRAY_EXPIRED' },
+            '16:30': { color: 'GREEN_OPEN' },
+          }),
+        },
+      ],
+      students: [],
+      groupClasses: [],
+      anomalies: [],
+      items: [],
+    };
+
+    const dispatchCompacted = compactTodayDispatch(dispatchOriginal);
+    expect(dispatchCompacted.serverNowMs).toBe(serverNowMs);
+    expect(dispatchCompacted.teachers[0].cells['09:00']?.color).toBe('GRAY_EXPIRED');
+    const dispatchHydrated = hydrateTodayDispatch(dispatchCompacted);
+    expect(dispatchHydrated.serverNowMs).toBe(serverNowMs);
+    expect(dispatchHydrated.teachers[0].cells['09:00']?.color).toBe('GRAY_EXPIRED');
+    expect(dispatchHydrated.teachers[0].cells['16:30']?.color).toBe('GREEN_OPEN');
+  });
+
   it('passes through non-compact payloads unchanged', () => {
     const plainWeek = {
       weekStartDate: '2026-12-07',
@@ -415,6 +489,7 @@ describe('CalendarPayloadCompactor', () => {
       visibleTimeSlots: [],
       foldedGaps: [],
       days: [],
+      serverNowMs: 1796688000000,
     } satisfies CalendarWeekGridDto;
 
     expect(hydrateCalendarWeekGrid(plainWeek)).toBe(plainWeek);

@@ -160,7 +160,10 @@ export class SchedulingController {
   unscheduleTimeslot = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
     const actor = this.buildActor(request);
     const params = request.params as { id: string };
-    const timeslot = await this.schedulingEngineService.unscheduleTimeslot(params.id, actor);
+    const body = (request.body ?? {}) as { confirmPostStart?: boolean };
+    const timeslot = await this.schedulingEngineService.unscheduleTimeslot(params.id, actor, {
+      confirmPostStart: body.confirmPostStart,
+    });
     return reply.status(200).send({ timeslot });
   };
 

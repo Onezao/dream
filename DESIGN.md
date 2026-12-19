@@ -162,7 +162,7 @@
 | 🟡 **黄色** | `YELLOW` | **临时课 / Temp Lesson** | `bg-yellow-50 border-yellow-300 text-yellow-900` | `bg-yellow-400 text-slate-900` | 学员昵称前3~4字（如 `BobZ`）<br>• 更换学员加注【换】 | **全端通用**：家长提前 1-7 天自主抢位预约的临时正课（支持单次连约 1~4 节）。 |
 | 🔵 **蓝色** | `BLUE` | **被代课 / Substituted** | `bg-blue-50 border-blue-300 text-blue-900` | `bg-blue-500 text-white` | 学员昵称前3~4字 + 蓝色代课指示点 | **仅在【原被代课老师、班长、家长/学员】视图显示**：提示本节课由代课老师上，不计原老师课酬。点击可弹窗查看代课老师信息。 |
 | 🟣 **紫色** | `PURPLE` | **代上课 / Substituting** | `bg-purple-50 border-purple-300 text-purple-900` | `bg-purple-600 text-white` | 学员昵称前3~4字 + 紫色代课指示点 | **仅在【代课老师】视图显示**：提示替同事代课并计入本人周课酬，点击可直接查看学员档案留言板掌握交接进度。 |
-| ⚪ **灰色** | `GRAY` | **不可约 / Unavailable** | `bg-slate-100 border-slate-200 text-slate-600` | `bg-slate-200 text-slate-600` | 居中显示单字 **“休”** | **全端通用**：老师未开放授课的日常休息时段或已过期不可操作时段。 |
+| ⚪ **灰色** | `GRAY` | **不可约 / Unavailable** | `bg-slate-100 border-slate-200 text-slate-600` | `bg-slate-200 text-slate-600` | 居中显示单字 **“休”**；已过期时段同色显示 **“过”** | **全端通用**：老师未开放授课的日常休息时段或已过期不可操作时段（已过期时段只读，不可约课、请假或加开）。 |
 | 🟢 **绿色** | `GREEN` | **空闲可约 / Available** | `bg-emerald-50/80 border-emerald-200 text-emerald-700 hover:bg-emerald-100` | `bg-emerald-500 text-white` | 居中显示单字 **“约”** | **全端通用**：老师常规开放授课且未被占用的空闲时段，家长点击可唤起预约/连约抽屉。 |
 | 🔴 **红色** | `RED` | **已请假 / On Leave** | `bg-rose-50 border-rose-200 text-rose-700` | `bg-rose-500 text-white` | 居中显示单字 **“假”** | **全端通用**：老师主动标记临时闭麦请假或因老师原因暂停待排的时段。 |
 | 🟩 **冷青** | `TEAL` | **小班课 / Group Class** | `bg-teal-50 border-2 border-teal-400 text-teal-950` | `bg-teal-600 text-white` | 连续双格贯穿 (56px) + **`[G]`** 徽标 + **小班简称**（仅代课时加注代课标识，**不展示人数**） | **老师日历、主理人、老师绑定班长与管理端可见**：50 分钟授课，连续占用 2 个网格（1小时），与 1v1 固定位合并排布，以几何双倍高与专属冷青色彻底区隔。 |

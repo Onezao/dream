@@ -25,6 +25,7 @@ import {
   type OperationRecordCategory,
   type OperationRecordRange,
 } from '../../utils/operationRecords';
+import { isPostStartOperationRecord } from '../../utils/slotExpiry';
 
 const { t } = useI18n();
 const authStore = useAuthStore();
@@ -341,6 +342,12 @@ onMounted(() => {
                 class="rounded-full bg-yellow-100 px-2 py-0.5 text-[11px] font-bold text-yellow-900 border border-yellow-300"
               >
                 {{ t('m3b.operationRecordsCrossHigh') }}
+              </span>
+              <span
+                v-if="isPostStartOperationRecord(rec)"
+                class="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-700 border border-slate-300"
+              >
+                {{ t('calendar.postStart.marker') }}
               </span>
             </div>
             <span class="shrink-0 text-[11px] font-medium text-slate-600">

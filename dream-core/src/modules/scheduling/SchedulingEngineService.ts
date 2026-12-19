@@ -26,6 +26,10 @@ import { TimeslotMapper } from '../../db/TimeslotMapper.js';
 import type { OrderDeductionPort, TimeslotRecord } from '../orders/orders.types.js';
 import type { ScheduleHoldPort } from '../orders/ScheduleHoldPort.js';
 import type { TeacherOwnershipQueryPort } from '../attendance/attendance.types.js';
+import {
+  assertPostStartConfirmed,
+  mergePostStartContext,
+} from '../shared/PostStartConfirmHelper.js';
 import { z } from 'zod';
 import {
   type ClassSchedulePort,
@@ -282,7 +286,8 @@ export class SchedulingEngineService {
       }
     }
 
-    const todayUtc8 = TimeSlotClock.getTodayDateUtc8(new Date(this.now()));
+    const nowMs = this.now();
+    const todayUtc8 = TimeSlotClock.getTodayDateUtc8(new Date(nowMs));
     const isGroup = input.mode === 'GROUP_4W' || input.mode === 'GROUP_MAKEUP';
 
     if (!isGroup && !input.studentProfileId) {
@@ -344,14 +349,12 @@ export class SchedulingEngineService {
       }
       if (diff === 0) {
         const sortedFirstSlotStartAt = TimeSlotClock.slotIndexToHm(sortedIndices[0]);
-        if (
-          TimeSlotClock.computeSlot30m(baseDate, sortedFirstSlotStartAt).lessonStartAt.getTime() <=
-          this.now()
-        ) {
+        if (TimeSlotClock.isSlotExpired(baseDate, sortedFirstSlotStartAt, nowMs)) {
           throw new ApiError(
-            'Cannot book a past or already started slot today',
+            'Slot has already started or passed and cannot be booked',
             400,
-            'OUTSIDE_BOOKING_WINDOW'
+            'SLOT_EXPIRED',
+            { lessonDate: baseDate, slotStartAt: sortedFirstSlotStartAt }
           );
         }
       }
@@ -387,6 +390,14 @@ export class SchedulingEngineService {
             'Group scheduling cannot select past dates',
             400,
             'OUTSIDE_BOOKING_WINDOW'
+          );
+        }
+        if (TimeSlotClock.isSlotExpired(s.lessonDate, s.slotStartAt, nowMs)) {
+          throw new ApiError(
+            'Slot has already started or passed and cannot be booked',
+            400,
+            'SLOT_EXPIRED',
+            { lessonDate: s.lessonDate, slotStartAt: s.slotStartAt }
           );
         }
       }
@@ -940,11 +951,12 @@ export class SchedulingEngineService {
       );
     }
 
-    if (diff === 0 && expandedSlots[0].lessonStartAt.getTime() <= nowMs) {
+    if (diff === 0 && TimeSlotClock.isSlotExpired(input.lessonDate, expandedSlots[0].slotStartAt, nowMs)) {
       throw new ApiError(
-        'Cannot book a past or already started slot today',
+        'Slot has already started or passed and cannot be booked',
         400,
-        'OUTSIDE_BOOKING_WINDOW'
+        'SLOT_EXPIRED',
+        { lessonDate: input.lessonDate, slotStartAt: expandedSlots[0].slotStartAt }
       );
     }
 
@@ -1150,7 +1162,8 @@ export class SchedulingEngineService {
 
   async unscheduleTimeslot(
     timeslotId: string,
-    actor: SchedulingActorContext
+    actor: SchedulingActorContext,
+    options?: { confirmPostStart?: boolean }
   ): Promise<TimeslotRecord> {
     if (actor.role !== 'MONITOR' && actor.role !== 'ADMIN') {
       throw new ApiError('Only monitors or administrators can unschedule timeslots', 403, 'FORBIDDEN');
@@ -1205,6 +1218,12 @@ export class SchedulingEngineService {
         }
       }
 
+      const postStartResult = assertPostStartConfirmed(
+        [ts],
+        options?.confirmPostStart,
+        new Date(this.now())
+      );
+
       const activeTicket = await this.substitutionTicketMapper.findActiveByTimeslotIdForUpdate(
         ts.id,
         client
@@ -1228,6 +1247,9 @@ export class SchedulingEngineService {
             toStatus: 'CANCELLED',
             actorAccountId: actor.accountId,
             reason: 'UNSCHEDULE_TO_POOL',
+            contextJson: postStartResult.isPostStart
+              ? mergePostStartContext({}, postStartResult)
+              : undefined,
           },
           client
         );
@@ -1251,6 +1273,9 @@ export class SchedulingEngineService {
           toStatus: 'UNSCHEDULED',
           actorAccountId: actor.accountId,
           reason: 'UNSCHEDULE_TO_POOL',
+          contextJson: postStartResult.isPostStart
+            ? mergePostStartContext({}, postStartResult)
+            : undefined,
         },
         client
       );
@@ -1269,11 +1294,14 @@ export class SchedulingEngineService {
             : false,
           isCrossGroupRescue: false,
           reason: 'UNSCHEDULE_TO_POOL',
-          contextJson: {
-            timeslotId: ts.id,
-            hadActiveSubstitution: Boolean(activeTicket),
-            cancelledTicketId: activeTicket?.id ?? null,
-          },
+          contextJson: mergePostStartContext(
+            {
+              timeslotId: ts.id,
+              hadActiveSubstitution: Boolean(activeTicket),
+              cancelledTicketId: activeTicket?.id ?? null,
+            },
+            postStartResult
+          ),
         },
         client
       );

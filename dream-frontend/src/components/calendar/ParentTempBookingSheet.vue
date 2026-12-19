@@ -310,6 +310,10 @@ const durationOptions = computed(() => {
     let available = true;
     for (const hm of hms) {
       const cell = props.dayCells[hm];
+      if (cell?.color === 'GRAY_EXPIRED') {
+        available = false;
+        break;
+      }
       if (isLockedTeacher.value) {
         if (cell?.color !== 'GREEN_OPEN') {
           available = false;

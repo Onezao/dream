@@ -22,6 +22,10 @@ import {
   groupRenewalHoldsByWeek,
   type RenewalHold,
 } from '../utils/renewalSchedule';
+import {
+  computeServerOffsetMs,
+  getEstimatedServerNowMs,
+} from '../utils/slotExpiry';
 
 export type CalendarViewKind = 'TEACHER' | 'STUDENT' | 'GROUP_CLASS';
 export type WeekDraftState = 'TEMPLATE' | 'FOLLOW_TEMPLATE' | 'ADJUSTED' | 'CONFLICT_PENDING';
@@ -69,6 +73,77 @@ export const useCalendarStore = defineStore('calendar', () => {
   const error = ref('');
   const pickStudentProfileId = ref<string | undefined>(undefined);
   const bookingMode = ref<'PARENT_TEACHER_PICK' | undefined>(undefined);
+
+  // Server clock offset & minute-aligned reactive tick for display-only slot expiry flip
+  const serverOffsetMs = ref(0);
+  const serverNowTickMs = ref(Date.now());
+  let clockTickTimer: ReturnType<typeof setTimeout> | null = null;
+  let clockVisibilityBound = false;
+  let clockSubscribers = 0;
+
+  function updateServerClock(serverNowMs: number | undefined): void {
+    if (typeof serverNowMs !== 'number' || !Number.isFinite(serverNowMs)) return;
+    const deviceNow = Date.now();
+    serverOffsetMs.value = computeServerOffsetMs(serverNowMs, deviceNow);
+    serverNowTickMs.value = getEstimatedServerNowMs(serverOffsetMs.value, deviceNow);
+  }
+
+  function refreshClockTick(): void {
+    serverNowTickMs.value = getEstimatedServerNowMs(serverOffsetMs.value, Date.now());
+  }
+
+  function scheduleNextMinuteTick(): void {
+    if (clockTickTimer !== null) {
+      clearTimeout(clockTickTimer);
+      clockTickTimer = null;
+    }
+    const now = Date.now();
+    const delayMs = 60_000 - (now % 60_000) + 50;
+    clockTickTimer = setTimeout(() => {
+      clockTickTimer = null;
+      refreshClockTick();
+      if (clockSubscribers > 0) {
+        scheduleNextMinuteTick();
+      }
+    }, delayMs);
+  }
+
+  function handleClockVisibilityChange(): void {
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      refreshClockTick();
+      if (clockSubscribers > 0) {
+        scheduleNextMinuteTick();
+      }
+    }
+  }
+
+  function startClockTick(): () => void {
+    clockSubscribers += 1;
+    refreshClockTick();
+    if (clockSubscribers === 1) {
+      scheduleNextMinuteTick();
+      if (typeof document !== 'undefined' && !clockVisibilityBound) {
+        document.addEventListener('visibilitychange', handleClockVisibilityChange);
+        clockVisibilityBound = true;
+      }
+    }
+    let stopped = false;
+    return () => {
+      if (stopped) return;
+      stopped = true;
+      clockSubscribers = Math.max(0, clockSubscribers - 1);
+      if (clockSubscribers === 0) {
+        if (clockTickTimer !== null) {
+          clearTimeout(clockTickTimer);
+          clockTickTimer = null;
+        }
+        if (typeof document !== 'undefined' && clockVisibilityBound) {
+          document.removeEventListener('visibilitychange', handleClockVisibilityChange);
+          clockVisibilityBound = false;
+        }
+      }
+    };
+  }
 
   // Multi-week scheduling draft state (Step 2)
   const draftMode = ref<SchedulingBatchMode | null>(null);
@@ -212,23 +287,28 @@ export const useCalendarStore = defineStore('calendar', () => {
           bookingMode: bookingMode.value,
         });
         grid.value = fetched;
+        updateServerClock(fetched.serverNowMs);
         cycleGridsByWeek.value = {
           ...cycleGridsByWeek.value,
           [weekIndex.value]: fetched,
         };
         syncDraftDerivedState();
       } else if (viewKind.value === 'STUDENT') {
-        grid.value = await getStudentWeekGrid({
+        const fetched = await getStudentWeekGrid({
           studentProfileId: targetId.value,
           cycleOffset: cycleOffset.value,
           weekIndex: weekIndex.value,
         });
+        grid.value = fetched;
+        updateServerClock(fetched.serverNowMs);
       } else {
-        grid.value = await getGroupClassWeekGrid({
+        const fetched = await getGroupClassWeekGrid({
           classId: targetId.value,
           cycleOffset: cycleOffset.value,
           weekIndex: weekIndex.value,
         });
+        grid.value = fetched;
+        updateServerClock(fetched.serverNowMs);
       }
     } catch (err: unknown) {
       error.value = err instanceof Error ? err.message : 'Failed to load calendar';
@@ -265,6 +345,7 @@ export const useCalendarStore = defineStore('calendar', () => {
       );
       cycleGridsByWeek.value = { 1: g1, 2: g2, 3: g3, 4: g4 };
       grid.value = cycleGridsByWeek.value[weekIndex.value] ?? g1;
+      updateServerClock(grid.value.serverNowMs);
       syncDraftDerivedState();
     } catch (err: unknown) {
       error.value = err instanceof Error ? err.message : 'Failed to load 4-week calendar';
@@ -649,6 +730,10 @@ export const useCalendarStore = defineStore('calendar', () => {
     draftSlotsByWeek,
     flashSlotKeys,
     studentOccupiedKeys,
+    serverOffsetMs,
+    serverNowTickMs,
+    updateServerClock,
+    startClockTick,
     fetchGrid,
     fetchAllCycleWeeks,
     loadStudentConflicts,

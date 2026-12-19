@@ -37,10 +37,12 @@ const AssignTicketBodySchema = z.object({
   subTeacherId: ShortIdSchema,
   attribution: z.enum(['TEACHER_REASON', 'ADMIN_ADJUST']).optional(),
   reason: z.string().trim().max(200).optional(),
+  confirmPostStart: z.boolean().optional(),
 });
 
 const RevokeTicketBodySchema = z.object({
   reason: z.string().trim().min(1).max(200),
+  confirmPostStart: z.boolean().optional(),
 });
 
 export const substitutionRoutes: FastifyPluginAsync<SubstitutionRouteOptions> = async (

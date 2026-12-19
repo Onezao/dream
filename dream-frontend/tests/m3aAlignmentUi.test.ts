@@ -150,7 +150,7 @@ describe('M3A-1 Weekly/Daily Alignment', () => {
       expect(src).toContain('isTempOpen?: boolean;');
       expect(src).toContain('coursewareTitle?: string | null;');
       expect(src).toContain('teacherClassinQrKey?: string | null;');
-      expect(src).toContain('serverNowMs?: number;');
+      expect(src).toContain('serverNowMs: number;');
       expect(src).toContain('dateEffectivePriceMap?: Record<string, number>;');
       expect(src).toContain('export function getMonitorTeachersLoad');
       expect(src).toContain("bookingMode?: 'PARENT_TEACHER_PICK';");

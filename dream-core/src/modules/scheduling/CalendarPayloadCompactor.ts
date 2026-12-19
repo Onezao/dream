@@ -125,7 +125,7 @@ export interface CompactCalendarWeekGridDto {
     monitorProfileId: string | null;
   } | null;
   unscheduledSummary?: StudentUnscheduledSummaryItem[];
-  serverNowMs?: number;
+  serverNowMs: number;
   isArchivedReadOnly?: boolean;
   dateEffectivePriceMap?: Record<string, number>;
   groupMeta?: GroupClassGridMetaDto | null;
@@ -170,6 +170,7 @@ export interface CompactTodayDispatchDto {
   viewMode: 'TEACHER' | 'STUDENT_CLASS';
   serverNowUtc8: string;
   serverNowHm: string;
+  serverNowMs: number;
   scope: DispatchScope;
   visibleTimeSlots: string[];
   teachers: Array<
@@ -428,7 +429,7 @@ export function compactCalendarWeekGrid(
     ...(grid.unscheduledSummary !== undefined
       ? { unscheduledSummary: grid.unscheduledSummary }
       : {}),
-    ...(grid.serverNowMs !== undefined ? { serverNowMs: grid.serverNowMs } : {}),
+    serverNowMs: grid.serverNowMs,
     ...(grid.isArchivedReadOnly !== undefined
       ? { isArchivedReadOnly: grid.isArchivedReadOnly }
       : {}),
@@ -451,6 +452,7 @@ export function compactTodayDispatch(dispatch: TodayDispatchDto): CompactTodayDi
     viewMode: dispatch.viewMode,
     serverNowUtc8: dispatch.serverNowUtc8,
     serverNowHm: dispatch.serverNowHm,
+    serverNowMs: dispatch.serverNowMs,
     scope: dispatch.scope,
     visibleTimeSlots: dispatch.visibleTimeSlots,
     teachers: dispatch.teachers.map((col) => ({
