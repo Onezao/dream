@@ -73,6 +73,7 @@ dream/
 - **SQL 绝对隔离**：**所有 SQL 语句（`SELECT/INSERT/UPDATE/DELETE`）必须且只能编写在 `dream-core/src/db/*Mapper.ts` 中**。严禁在 Service 或 Controller 中出现任何 SQL 片段。
 - **写操作归属权**：单表的写入操作必须且只能由对应的表 Mapper 执行。
 - **联表只读查询**：允许在 Mapper 中通过 `LEFT JOIN / INNER JOIN` 关联其他表进行只读 DTO 组装，但严禁跨表写入。
+- **只读分析 Mapper（例外）**：跨模块只读聚合分析（如运营报表凌晨跑数）可由不拥有任何表的只读 Mapper 承载，文件仍必须位于 `dream-core/src/db/*Mapper.ts`、继承 `BaseMapper` 并支持注入 `DatabaseService`；该类 Mapper **严禁包含任何写操作**，不得被业务 Service 复用，业务表的写操作仍只归其表 Mapper。
 - **严禁越级调用**：Controller 绝对禁止跳过 Service 直接调用 Mapper。
 
 ### 2.2 数据库连接池与依赖注入 (DatabaseService & BaseMapper)

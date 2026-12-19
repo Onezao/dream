@@ -1,0 +1,2004 @@
+<!DOCTYPE html>
+<!-- /** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */ -->
+<!-- 即抛型原型：运营报表（日报 / 周报 / 轮报）。纯前端 Mock，不连接后端，不触碰生产代码。遵循 DESIGN.md 与 docs/prd/operations_reports.md -->
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>运营报表 · Dream 原型</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            brand: { 50: '#eef2ff', 100: '#e0e7ff', 500: '#6366f1', 600: '#4f46e5', 700: '#4338ca', 900: '#1e1b4b' }
+          },
+          fontFamily: {
+            sans: ['-apple-system', 'BlinkMacSystemFont', 'PingFang SC', 'Inter', 'Segoe UI', 'Roboto', 'sans-serif'],
+            mono: ['ui-monospace', 'SFMono-Regular', 'Menlo', 'Monaco', 'Consolas', 'monospace']
+          }
+        }
+      }
+    };
+  </script>
+</head>
+<body class="min-h-screen bg-slate-100 font-sans text-slate-800 antialiased">
+
+  <!-- 原型控制台（不属于产品界面） -->
+  <header id="console" class="sticky top-0 z-[60] border-b border-slate-200 bg-white/95 backdrop-blur">
+    <div class="mx-auto flex max-w-7xl flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2.5 text-[12px]">
+      <div class="flex items-center gap-2">
+        <span class="grid h-6 w-8 place-items-center rounded-lg bg-slate-900 text-[12px] font-bold text-amber-300">报表</span>
+        <span class="text-[14px] font-bold text-slate-900">运营报表</span>
+        <span class="hidden text-[12px] font-medium text-slate-500 xl:inline">只读汇总 · 日报 / 周报 / 轮报</span>
+      </div>
+
+      <div class="flex items-center gap-1.5">
+        <span class="font-medium text-slate-500">角色</span>
+        <div class="inline-flex flex-wrap rounded-xl bg-slate-100 p-1">
+          <button type="button" data-action="role" data-role="admin" class="rounded-lg px-2.5 py-1.5 font-semibold">永久主管理员 Sarah</button>
+          <button type="button" data-action="role" data-role="adminReadonly" class="rounded-lg px-2.5 py-1.5 font-semibold">普通管理员 Tom（只读）</button>
+          <button type="button" data-action="role" data-role="monitor" class="rounded-lg px-2.5 py-1.5 font-semibold">班长 Leo（仅所辖）</button>
+          <button type="button" data-action="role" data-role="teacher" class="rounded-lg px-2.5 py-1.5 font-semibold">老师 David（仅本人）</button>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-1.5">
+        <span class="font-medium text-slate-500">周期</span>
+        <div class="inline-flex rounded-xl bg-slate-100 p-1">
+          <button type="button" data-action="period" data-period="daily" class="rounded-lg px-2.5 py-1.5 font-semibold">日报</button>
+          <button type="button" data-action="period" data-period="weekly" class="rounded-lg px-2.5 py-1.5 font-semibold">周报</button>
+          <button type="button" data-action="period" data-period="cycle" class="rounded-lg px-2.5 py-1.5 font-semibold">轮报</button>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-1.5">
+        <span class="font-medium text-slate-500">状态</span>
+        <div class="inline-flex rounded-xl bg-slate-100 p-1">
+          <button type="button" data-action="state" data-state="normal" class="rounded-lg px-2.5 py-1.5 font-semibold">正常</button>
+          <button type="button" data-action="state" data-state="empty" class="rounded-lg px-2.5 py-1.5 font-semibold">空态</button>
+          <button type="button" data-action="state" data-state="error" class="rounded-lg px-2.5 py-1.5 font-semibold">错误</button>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-1.5">
+        <span class="font-medium text-slate-500">设备</span>
+        <div class="inline-flex rounded-xl bg-slate-100 p-1">
+          <button type="button" data-action="device" data-device="phone" class="rounded-lg px-2.5 py-1.5 font-semibold">手机</button>
+          <button type="button" data-action="device" data-device="tablet" class="rounded-lg px-2.5 py-1.5 font-semibold">平板</button>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-1.5">
+        <span class="font-medium text-slate-500">语言</span>
+        <div class="inline-flex rounded-xl bg-slate-100 p-1">
+          <button type="button" data-action="lang" data-lang="zh" class="rounded-lg px-2.5 py-1.5 font-semibold">中文</button>
+          <button type="button" data-action="lang" data-lang="en" class="rounded-lg px-2.5 py-1.5 font-semibold">EN</button>
+        </div>
+      </div>
+
+      <button type="button" data-action="reset" class="rounded-lg border border-slate-200 px-2.5 py-1.5 font-semibold text-slate-500 hover:bg-slate-50">重置</button>
+
+      <a href="../docs/prd/operations_reports.md" target="_blank" rel="noopener" class="hidden items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 font-semibold text-slate-500 hover:bg-slate-50 lg:inline-flex">
+        <i data-lucide="file-text" class="h-3.5 w-3.5"></i>业务规约
+      </a>
+      <button type="button" data-console-collapse aria-label="收起演示导航" class="ml-auto flex h-7 shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-[12px] font-semibold text-slate-600 transition hover:bg-slate-50">▲ 收起</button>
+    </div>
+  </header>
+
+  <div data-console-mini class="sticky top-0 z-[60] hidden items-center justify-end border-b border-slate-200/60 bg-white/70 px-2 py-1 backdrop-blur">
+    <button type="button" data-console-expand class="flex h-6 items-center gap-1 rounded-full bg-slate-900/70 px-2.5 text-[12px] font-semibold text-white/90 backdrop-blur transition hover:bg-slate-900/85" aria-label="展开演示导航">▾ 导航</button>
+  </div>
+
+  <main class="flex justify-center px-4 py-6">
+    <div id="frame" class="relative flex h-[812px] w-[390px] shrink-0 flex-col overflow-hidden rounded-3xl bg-white shadow-2xl ring-1 ring-slate-300 transition-all duration-300">
+      <div id="banner" class="shrink-0"></div>
+      <div id="content" class="min-h-0 flex-1 overflow-y-auto"></div>
+      <nav id="bottomnav" class="shrink-0"></nav>
+      <div id="modalRoot"></div>
+      <div id="toast" class="pointer-events-none absolute bottom-20 left-1/2 z-[100] hidden w-max max-w-[calc(100%-32px)] -translate-x-1/2 rounded-xl bg-slate-900/90 px-4 py-2 text-center text-[12px] font-semibold leading-relaxed text-white shadow-xl"></div>
+    </div>
+  </main>
+
+  <!-- Tailwind CDN 动态类安全垫 -->
+  <div class="hidden">
+    <span class="bg-gradient-to-br from-slate-800 via-emerald-900 to-slate-700 from-slate-900 via-violet-950 to-slate-800 from-slate-900 via-fuchsia-950 to-slate-800"></span>
+    <span class="h-[812px] w-[390px] h-[860px] w-[768px] max-w-[640px] max-w-[720px] max-w-[260px] h-[18px] w-[18px]"></span>
+    <span class="grid-cols-1 grid-cols-2 grid-cols-3 grid-cols-4 col-span-2 gap-1 gap-1.5 gap-2 gap-2.5 gap-3 space-y-1 space-y-1.5 space-y-2 space-y-2.5 space-y-3"></span>
+    <span class="rounded-2xl border border-slate-300 bg-slate-50/70 shadow-none rounded-xl border-slate-200 bg-white rounded-3xl rounded-t-3xl border-t border-t-slate-100 border-t-slate-200"></span>
+    <span class="text-slate-900 text-slate-800 text-slate-700 text-slate-600 text-slate-500 text-white text-indigo-600 text-indigo-700 text-indigo-800"></span>
+    <span class="bg-slate-50 bg-slate-50/70 bg-slate-100 bg-slate-200/80 bg-slate-300 bg-slate-900 bg-indigo-50/50 bg-indigo-50 bg-indigo-100 border-indigo-200 border-indigo-500 border-indigo-500"></span>
+    <span class="border-slate-200 border-slate-300 border-slate-400 border-rose-200 bg-rose-50 text-rose-700 border-emerald-200 bg-emerald-50 text-emerald-700"></span>
+    <span class="border-amber-300 bg-amber-50/50 bg-amber-100 text-amber-900 border-slate-200 bg-white hover:bg-slate-50 hover:bg-slate-100 hover:bg-slate-200/80 hover:bg-white/25"></span>
+    <span class="bg-white text-slate-900 shadow-sm text-slate-500 hover:text-slate-800 left-[22px] left-0.5 opacity-60 opacity-40 cursor-not-allowed"></span>
+    <span class="bg-slate-100 text-slate-600 hover:bg-slate-200/80 text-slate-700 bg-slate-50/70 underline hover:text-indigo-700 hover:bg-slate-50"></span>
+    <span class="bg-white/15 bg-white/20 text-white/70 ring-1 ring-white/20 ring-white/30 ring-white/50 bg-rose-400 bg-slate-900/50 bg-slate-900/90"></span>
+    <span class="animate-spin z-[70] max-h-[85%] min-h-[48px] h-11 h-9 w-9 h-8 w-8 rounded-xl rounded-2xl rounded-full rounded-lg border-0"></span>
+    <span class="text-[12px] text-[14px] text-[16px] text-[18px] font-bold font-semibold font-medium leading-tight leading-snug leading-relaxed tabular-nums"></span>
+    <span class="inline-flex items-center justify-between gap-1 gap-1.5 gap-2 rounded-full border px-2.5 py-1.5 rounded-xl px-3 py-2 px-2 py-1 py-0.5 text-indigo-700"></span>
+    <span class="divide-y divide-slate-100 flex-wrap shrink-0 whitespace-nowrap transition-all duration-300"></span>
+  </div>
+
+  <script>
+    /* ------------------------------------------------------------------
+     * 基础工具
+     * ------------------------------------------------------------------ */
+    const clone = (v) => JSON.parse(JSON.stringify(v));
+    const $ = (id) => document.getElementById(id);
+    const icon = (name, cls = 'h-4 w-4') => `<i data-lucide="${name}" class="${cls}"></i>`;
+    const esc = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const fmt = (n) => Number(n || 0).toLocaleString('en-US');
+    const ico = () => { if (window.lucide) window.lucide.createIcons(); };
+
+    const KEEP_ARRAYS = new Set(['dormant', 'unclaimedItems', 'endingSoon', 'poolZero', 'subOrPause']);
+    const KEEP_VALUES = new Set(['openSlots', 'activeClasses', 'pendingPool', 'utilization', 'coverageRate']);
+    function scaleDeep(v, f, key) {
+      if (key && (KEEP_ARRAYS.has(key) || KEEP_VALUES.has(key))) return clone(v);
+      if (typeof v === 'number') return Math.max(0, Math.round(v * f));
+      if (Array.isArray(v)) return v.map((x) => scaleDeep(x, f));
+      if (v && typeof v === 'object') {
+        const out = {};
+        for (const k of Object.keys(v)) {
+          if (/(Rate|Share|Coverage)$/.test(k)) out[k] = v[k];
+          else out[k] = scaleDeep(v[k], f, k);
+        }
+        return out;
+      }
+      return v;
+    }
+
+    /* ------------------------------------------------------------------
+     * 文案字典（中文 / English）
+     * ------------------------------------------------------------------ */
+    const I18N = {
+      zh: {
+        brandAdmin: '运营中枢', brandMonitor: '班长工作台', brandTeacher: '老师工作台',
+        titleAdmin: '运营报表', titleTeacher: '我的数据',
+        navHome: '首页', navSchedule: '课表', navOps: '教务中心', navTeach: '教学资源', navMe: '我的',
+        notif: '通知', bellToast: '原型示意：打开消息中心', navToast: '原型示意：跳转至 {v}',
+        roleToast: '已切换至 {v}', resetToast: '演示数据已重置',
+        periodDaily: '日报', periodWeekly: '周报', periodCycle: '轮报', cycleSub: '全局 4 周轮次',
+        asOf: '数据截至 {time}（北京时间）', settleAsOf: '结算数据截至 {time}（北京时间）',
+        ptd: '本期至今', ptdHint: '开启后数据截至昨日 02:00，结算类指标显示待结算', ptdHintTeacher: '开启后数据截至昨日 02:00', ptdBadge: '本期至今',
+        ptdPendingHint: '结算单据尚未生成，相关指标显示「待结算」',
+        endedPeriod: '已结束周期', endedHint: '本期至今仅适用于当前周期',
+        dailyTodayHint: '今日（12-18）不可选，数据将于次日 02:00 结课后生成',
+        scopeAll: '全平台', scopeSelf: '仅本人', scopeMonitor: '{name} 所辖',
+        scopeWithTeacher: '{base} · {teacher}',
+        filterMonitorLabel: '班长', filterTeacherLabel: '老师', allShort: '全部',
+        allMonitors: '全部班长', allTeachers: '全部老师',
+        pickMonitor: '选择班长', pickTeacher: '选择老师', pickPeriod: '选择周期',
+        todayUnavailable: '今日不可选', futureUnavailable: '未来周期',
+        backCurrent: '回到当前周期', resetFilter: '重置筛选', close: '关闭',
+        blockedToday: '今日数据将于次日 02:00 结课后生成', blockedFuture: '未来周期不可选', blockedLimit: '已到可回溯范围起点',
+        prevPeriod: '上一期', nextPeriod: '下一期',
+        loading: '加载中',
+        emptyTitle: '本周期暂无数据', emptyReason: '该周期内没有已结课课次或对应单据尚未生成',
+        errorTitle: '报表加载失败', errorDesc: '请稍后重试，或切换周期后再查看', retry: '重试', retryToast: '已重新加载',
+        footerNote: '报表为参考汇总，与单据不一致时以单据为准。', footerNote2: '各域口径不同，数字不可相互加减。',
+        drillToast: '原型示意：跳转至 {target}{filter}',
+        filterDate: '日期 = {v}', filterRange: '时间范围 = {v}', filterTeacherName: '老师 = {v}', filterClass: '小班 = {v}', filterMonitorName: '班长 = {v}',
+        targetCalendar: '日历看板', targetRollback: '异常回退', targetRecords: '经办记录', targetStudents: '学员列表', targetStudentProfile: '学员档案',
+        targetTransfers: '转账单列表', targetPayroll: '老师课酬单', targetClasses: '小班列表', targetClassDetail: '小班详情',
+        targetTeachers: '老师列表', targetTeacherProfile: '老师档案', targetHistory: '授课历史',
+        pending: '待结算',
+        unitLesson: '节', unitCount: '位', unitTimes: '次', unitSlot: '格', unitClass: '个', unitPts: '积分', unitPeople: '人',
+        overview: '概览', overviewSub: '当期核心数字', overviewDailyPill: '日报 · 仅发生额与计数', ring: '环比 {v}', asOfPoint: '截至统计时点',
+        secLessons: '课次', secStudents: '学员', secTeachers: '老师产能与考勤', secClasses: '小班与收支',
+        secCapacity: '产能', secAttendance: '考勤', secReference: '备查',
+        scopeActualTeacher: '实际授课老师口径', scopeOrigTeacher: '原任老师口径', scopeActualOrig: '实际授课老师 / 原任老师口径',
+        scopeOrigActual: '原任老师 / 实际授课老师口径', scopeStudent: '学员档案口径', scopeFund: '资金持有人口径',
+        scopeClassOwner: '小班主理人口径', scopeSelfShort: '本人口径', scopeMixed: '实际授课老师 / 资金持有人口径',
+        lessonsCompleted: '结课节数', fixed1v1: '1v1 固定位', temp1v1: '1v1 临时课', trial1v1: '1v1 试课', groupClass: '小班',
+        subTaught: '代上课节数', subTaken: '被代课节数', subRate: '代课率',
+        rollbackLessons: '异常回退节数', teacherFault: '教师责任', platformFault: '平台故障', rollbackRate: '异常回退率',
+        subAndRollback: '代课与异常回退', subBlock: '代课', rollbackBlock: '异常回退',
+        nearChanges: '临期变动次数', nearShare: '临期变动占比', nearSubtitle: '请假 / 挪位 / 更换实际上课学员 / 指派代课操作次数',
+        nearLt3: '<3h', near3to24: '3h~24h', nearGte24: '>=24h',
+        activeStudents: '上课学员数', newStudents: '新学员数', trialStudents: '试课学员数', convertedStudents: '新转正学员数',
+        trialConvRate: '试课转化率', renewPayRate: '固定位续费付款率', studentOverview: '学员概况',
+        assetPool: '资产池', pendingPool: '待排课次池', holdLessons: '预占课次节数', unconsumedPool: '未耗尽资产池',
+        dormantTitle: '沉睡学员名单', dormantRule: '>= 2 节待排 & 最近排课 >= 7 天', dormantMeta: '待排 {p} 节 · {d} 天未排',
+        unclaimedTitle: '试课未认领', unclaimedSummary: '待认领 {n} · 临期 <=5 天 {e}', unclaimedMeta: '{d} 天后自动归档',
+        studentProfileLink: '学员档案', studentsLink: '学员列表', viewMore: '查看更多', shownCount: '已显示 {a} / {b}',
+        teachersCount: '授课老师数', lessonsFour: '结课节数（四维）', regular1v1: '1v1 正课', subClass: '代上课', groupRegular: '小班正课', prepFee: '含额外备课费',
+        fourNote: '前三项互斥，合计 {n} 节；含备课费单列', origPlanned: '原定课次节数', leaveLessons: '请假节数', leaveRate: '请假率',
+        unusualSub: '非常规直接代课节数', subTakenRate: '被代课率', noShow: '旷课', late: '迟到', early: '早退', attendanceRate: '正常出勤率',
+        studentSideRef: '学员侧异常备查节数', studentSideLt3: '学员临期(<3h)变动', studentSideSameDay: '学员当日(3~24h)代请假', studentSideNoShow: '学员旷课',
+        studentSideNote: '与老师责任类隔离，不计入老师任何比率',
+        openSlotsTitle: '当前开放格子数', openSlotsNote: '未来 7 天可约空闲格', slotMorning: '06-12', slotAfternoon: '12-18', slotEvening: '18-24',
+        utilization: '产能利用率', utilNote: '自报表启用日起累计', utilSub: '已结课占用格数 ÷ 开放总格数',
+        capacityCard: '授课产能', attendanceCard: '考勤与异常', teacherDetailTitle: '老师明细', teacherDetailSub: '共 {c} 位 · 展示 {s} 位',
+        teacherRowStats: '结课 {l} 节 · 代上 {s} 节 · 请假 {v} 节', teacherRowStatsDaily: '结课 {l} 节 · 代上 {s} 节 · 请假 {v} 节 · 迟到 {a} 节',
+        teacherRowExtra: '出勤 {a}% · 开放 {o} 格 · 利用率 {u}%', teacherProfileLink: '老师档案', teachersLink: '老师列表', recordsLink: '经办记录',
+        activeClasses: '在营小班数', fullRate: '满班率', groupLessons: '小班结课节数', groupPendingPool: '小班待排池节数',
+        classOps: '小班运营', classLists: '小班名单', endingSoon: '即将结轮小班', poolZero: '待排池归零小班', subOrPause: '当轮代课或暂停达标小班',
+        classMetaEnding: '主理 {m} · {s} 人 · 待排 {p} 节', classMetaZero: '主理 {m} · {s} 人 · 待排 0 节', classMetaThreshold: '主理 {m} · {s} 人 · 代课 {sub} 节 · 暂停 {pause} 节',
+        classDetailLink: '小班详情', classesLink: '小班列表', financeCard: '收支与周转', classFlow: '小班结课与课消',
+        consumption: '课消积分', newPurchase: '新增购课积分', purchaseRegular: '正价', purchaseTrial: '试课', purchaseRenewal: '自动续费', purchaseGroup: '小班',
+        refundTitle: '课次清退', refundValue: '{l} 节 · {p} 积分', transferBlock: '周转归集', transferDue: '应交周转积分', transferPaid: '已入账周转积分',
+        overdue: '逾期未结周转总积分', overdueShort: '逾期未结', transfersLink: '转账单列表', pendingDocNote: '当期单据尚未生成，结算后更新',
+        marginCard: '课酬成本与参考毛利', masterOnly: '仅永久主管理员可见', payroll: '课酬成本', margin: '参考毛利',
+        marginCoverage: '覆盖率 {c}% · 未覆盖 {u} 节', marginNote: '参考估算，不作为发薪或对账依据', payrollLink: '老师课酬单',
+        comparisonTitle: '班长运营对比', comparisonSub: '按资金持有人汇总 · 积分单位', comparisonLinkFilter: '按班长',
+        comparisonLine1: '结课 {l} 节 · 课消 {p} 积分', comparisonLine2: '异常回退 {r} 节 · 临期变动 {n} 次',
+        due: '应交', paid: '已入账', platformCustody: '平台托管',
+        teacherOwnNote: '仅本人数据 · 不含财务信息与学员名单', capacity: '产能', attendance: '考勤', reference: '备查',
+        diffTitle: '结课节数（四维）', myHistory: '授课历史'
+      },
+      en: {
+        brandAdmin: 'Ops Hub', brandMonitor: 'Coordinator Hub', brandTeacher: 'Teacher Center',
+        titleAdmin: 'Operations Report', titleTeacher: 'My Data',
+        navHome: 'Home', navSchedule: 'Schedule', navOps: 'Ops Center', navTeach: 'Teaching', navMe: 'Me',
+        notif: 'Notifications', bellToast: 'Prototype: open Notification Center', navToast: 'Prototype: navigate to {v}',
+        roleToast: 'Switched to {v}', resetToast: 'Demo data reset',
+        periodDaily: 'Daily', periodWeekly: 'Weekly', periodCycle: 'Cycle', cycleSub: 'Global 4-week cycle',
+        asOf: 'Data as of {time} (Beijing Time)', settleAsOf: 'Settlement data as of {time} (Beijing Time)',
+        ptd: 'Period to date', ptdHint: 'Shows data as of yesterday 02:00; settlement metrics show Pending', ptdHintTeacher: 'Shows data as of yesterday 02:00', ptdBadge: 'To date',
+        ptdPendingHint: 'Settlement documents not generated yet; related metrics show Pending settlement',
+        endedPeriod: 'Completed period', endedHint: 'Period to date applies to the current period only',
+        dailyTodayHint: 'Today (12-18) is unavailable; data is generated after the 02:00 batch tomorrow',
+        scopeAll: 'All platform', scopeSelf: 'Self only', scopeMonitor: "{name}'s scope",
+        scopeWithTeacher: '{base} · {teacher}',
+        filterMonitorLabel: 'Monitor', filterTeacherLabel: 'Teacher', allShort: 'All',
+        allMonitors: 'All monitors', allTeachers: 'All teachers',
+        pickMonitor: 'Select Monitor', pickTeacher: 'Select Teacher', pickPeriod: 'Select Period',
+        todayUnavailable: 'Today unavailable', futureUnavailable: 'Future period',
+        backCurrent: 'Back to current period', resetFilter: 'Reset filter', close: 'Close',
+        blockedToday: "Today's data will be generated after the 02:00 batch tomorrow", blockedFuture: 'Future periods are unavailable', blockedLimit: 'Reached the earliest available period',
+        prevPeriod: 'Previous period', nextPeriod: 'Next period',
+        loading: 'Loading',
+        emptyTitle: 'No data for this period', emptyReason: 'No completed lessons or related documents have been generated for this period',
+        errorTitle: 'Failed to load report', errorDesc: 'Please try again later or switch to another period', retry: 'Retry', retryToast: 'Reloaded',
+        footerNote: 'Reports are summaries for reference; where they differ from documents, documents prevail.', footerNote2: 'Scopes differ across domains; figures cannot be added across domains.',
+        drillToast: 'Prototype: navigate to {target}{filter}',
+        filterDate: 'Date = {v}', filterRange: 'Time range = {v}', filterTeacherName: 'Teacher = {v}', filterClass: 'Class = {v}', filterMonitorName: 'Monitor = {v}',
+        targetCalendar: 'Calendar Board', targetRollback: 'Exception Rollback', targetRecords: 'Operation Records', targetStudents: 'Student List', targetStudentProfile: 'Student Profile',
+        targetTransfers: 'Transfer List', targetPayroll: 'Teacher Settlement', targetClasses: 'Class List', targetClassDetail: 'Class Detail',
+        targetTeachers: 'Teacher List', targetTeacherProfile: 'Teacher Profile', targetHistory: 'Teaching History',
+        pending: 'Pending settlement',
+        unitLesson: 'lessons', unitCount: 'teachers', unitTimes: 'times', unitSlot: 'slots', unitClass: 'classes', unitPts: 'Pts', unitPeople: 'students',
+        overview: 'Overview', overviewSub: 'Key figures for the period', overviewDailyPill: 'Daily · flow and counts only', ring: 'vs prev {v}', asOfPoint: 'As of data time',
+        secLessons: 'Lessons', secStudents: 'Students', secTeachers: 'Teacher Capacity & Attendance', secClasses: 'Classes & Finance',
+        secCapacity: 'Capacity', secAttendance: 'Attendance', secReference: 'Reference',
+        scopeActualTeacher: 'Actual teacher scope', scopeOrigTeacher: 'Original teacher scope', scopeActualOrig: 'Actual / original teacher scope',
+        scopeOrigActual: 'Original / actual teacher scope', scopeStudent: 'Student profile scope', scopeFund: 'Fund holder scope',
+        scopeClassOwner: 'Class owner scope', scopeSelfShort: 'Self scope', scopeMixed: 'Actual teacher / fund holder scope',
+        lessonsCompleted: 'Completed Lessons', fixed1v1: '1v1 Fixed', temp1v1: '1v1 Ad-hoc', trial1v1: '1v1 Trial', groupClass: 'Group Class',
+        subTaught: 'Substitute Taught', subTaken: 'Covered (Substituted)', subRate: 'Substitution Rate',
+        rollbackLessons: 'Rollback Lessons', teacherFault: 'Teacher Fault', platformFault: 'Platform Fault', rollbackRate: 'Rollback Rate',
+        subAndRollback: 'Substitution & Rollback', subBlock: 'Substitution', rollbackBlock: 'Rollback',
+        nearChanges: 'Last-minute Changes', nearShare: 'Last-minute Share', nearSubtitle: 'Leave, reschedule, student change or substitute actions',
+        nearLt3: '<3h', near3to24: '3h~24h', nearGte24: '>=24h',
+        activeStudents: 'Active Students', newStudents: 'New Students', trialStudents: 'Trial Students', convertedStudents: 'Converted Students',
+        trialConvRate: 'Trial Conversion', renewPayRate: 'Fixed-slot Renewal Payment', studentOverview: 'Student Overview',
+        assetPool: 'Asset Pool', pendingPool: 'Pending Lesson Pool', holdLessons: 'Held Lessons', unconsumedPool: 'Unconsumed Assets',
+        dormantTitle: 'Dormant Students', dormantRule: '2+ pending lessons & 7+ days since last schedule', dormantMeta: '{p} pending · {d} days unscheduled',
+        unclaimedTitle: 'Unclaimed Trials', unclaimedSummary: '{n} unclaimed · {e} expiring in <=5 days', unclaimedMeta: 'Auto-archives in {d} days',
+        studentProfileLink: 'Student Profile', studentsLink: 'Student List', viewMore: 'View more', shownCount: 'Showing {a} of {b}',
+        teachersCount: 'Teaching Teachers', lessonsFour: 'Lessons (Four-way)', regular1v1: '1v1 Regular', subClass: 'Substitute', groupRegular: 'Group Class', prepFee: 'With Prep Fee',
+        fourNote: 'First three are exclusive, {n} lessons total; prep fee counted separately', origPlanned: 'Originally Scheduled', leaveLessons: 'Leave Lessons', leaveRate: 'Leave Rate',
+        unusualSub: 'Direct Substitutes (No Leave)', subTakenRate: 'Substituted Rate', noShow: 'No-show', late: 'Late', early: 'Early Leave', attendanceRate: 'Normal Attendance Rate',
+        studentSideRef: 'Student-side Reference Count', studentSideLt3: 'Student change <3h', studentSideSameDay: 'Same-day leave 3~24h', studentSideNoShow: 'Student no-show',
+        studentSideNote: 'Separate from teacher-fault records; excluded from teacher rates',
+        openSlotsTitle: 'Open Slots (Next 7 Days)', openSlotsNote: 'Bookable open slots in the next 7 days', slotMorning: '06-12', slotAfternoon: '12-18', slotEvening: '18-24',
+        utilization: 'Capacity Utilization', utilNote: 'Cumulative since report launch', utilSub: 'Occupied lesson slots ÷ total open slots',
+        capacityCard: 'Teaching Capacity', attendanceCard: 'Attendance & Exceptions', teacherDetailTitle: 'Teacher Breakdown', teacherDetailSub: '{c} teachers · showing {s}',
+        teacherRowStats: '{l} taught · {s} sub · {v} leave', teacherRowStatsDaily: '{l} taught · {s} sub · {v} leave · {a} late',
+        teacherRowExtra: '{a}% attendance · {o} open slots · {u}% utilized', teacherProfileLink: 'Teacher Profile', teachersLink: 'Teacher List', recordsLink: 'Operation Records',
+        activeClasses: 'Active Classes', fullRate: 'Full-capacity Rate', groupLessons: 'Group Lessons', groupPendingPool: 'Group Pending Pool',
+        classOps: 'Class Operations', classLists: 'Class Watch Lists', endingSoon: 'Classes Ending This Cycle', poolZero: 'Classes with Zero Pending Pool', subOrPause: 'Classes at Sub/Pause Threshold',
+        classMetaEnding: 'Owner {m} · {s} · {p} pending', classMetaZero: 'Owner {m} · {s} · 0 pending', classMetaThreshold: 'Owner {m} · {s} · {sub} sub · {pause} pause',
+        classDetailLink: 'Class Detail', classesLink: 'Class List', financeCard: 'Finance & Transfers', classFlow: 'Group Lessons & Consumption',
+        consumption: 'Lesson Consumption', newPurchase: 'New Purchase Points', purchaseRegular: 'Regular', purchaseTrial: 'Trial', purchaseRenewal: 'Auto-renewal', purchaseGroup: 'Group',
+        refundTitle: 'Lesson Refunds', refundValue: '{l} lessons · {p} Pts', transferBlock: 'Transfer Collection', transferDue: 'Transfer Due', transferPaid: 'Transfer Credited',
+        overdue: 'Overdue Unsettled', overdueShort: 'Overdue', transfersLink: 'Transfer List', pendingDocNote: 'Documents not generated yet; updated after settlement',
+        marginCard: 'Payroll Cost & Reference Margin', masterOnly: 'Permanent master admin only', payroll: 'Payroll Cost', margin: 'Reference Margin',
+        marginCoverage: 'Coverage {c}% · {u} lessons uncovered', marginNote: 'Reference estimate only; not a basis for payroll or reconciliation', payrollLink: 'Teacher Settlement',
+        comparisonTitle: 'Monitor Operations Comparison', comparisonSub: 'Grouped by fund holder · points', comparisonLinkFilter: 'By monitor',
+        comparisonLine1: '{l} taught · {p} Pts consumed', comparisonLine2: '{r} rollback · {n} last-minute',
+        due: 'Due', paid: 'Credited', platformCustody: 'Platform Custody',
+        teacherOwnNote: 'Your own data only · no financial info or student lists', capacity: 'Capacity', attendance: 'Attendance', reference: 'Reference',
+        diffTitle: 'Lessons (Four-way)', myHistory: 'Teaching History'
+      }
+    };
+    function t(k, vars) {
+      let s = (I18N[state.lang] && I18N[state.lang][k]) || I18N.zh[k] || k;
+      if (vars) for (const key of Object.keys(vars)) s = s.split('{' + key + '}').join(String(vars[key]));
+      return s;
+    }
+
+    /* ------------------------------------------------------------------
+     * 周期定义
+     * ------------------------------------------------------------------ */
+    const PERIODS = {
+      daily: {
+        items: [
+          { id: '2026-12-17', label: '12-17', sub: '2026-12-17', asOf: '12-18 02:00', factor: 1 },
+          { id: '2026-12-16', label: '12-16', sub: '2026-12-16', asOf: '12-17 02:00', factor: 0.9 },
+          { id: '2026-12-15', label: '12-15', sub: '2026-12-15', asOf: '12-16 02:00', factor: 0.82 },
+          { id: '2026-12-14', label: '12-14', sub: '2026-12-14', asOf: '12-15 02:00', factor: 0.76 },
+          { id: '2026-12-18', label: '12-18', sub: '2026-12-18', disabled: true, reason: 'today' },
+          { id: '2026-12-19', label: '12-19', sub: '2026-12-19', disabled: true, reason: 'future' }
+        ]
+      },
+      weekly: {
+        items: [
+          { id: '2026-W50', label: '2026-W50', sub: '12-14 ~ 12-20', asOfFull: '2026-12-21 02:00', settledAsOf: '2026-12-21 03:30', factor: 1, current: true },
+          { id: '2026-W49', label: '2026-W49', sub: '12-07 ~ 12-13', asOfFull: '2026-12-14 02:00', settledAsOf: '2026-12-14 03:30', factor: 0.9 },
+          { id: '2026-W48', label: '2026-W48', sub: '11-30 ~ 12-06', asOfFull: '2026-12-07 02:00', settledAsOf: '2026-12-07 03:30', factor: 0.84 },
+          { id: '2026-W51', label: '2026-W51', sub: '12-21 ~ 12-27', disabled: true, reason: 'future' }
+        ]
+      },
+      cycle: {
+        items: [
+          { id: 'C13', label: '第 13 轮', labelEn: 'Cycle 13', cycleNo: 13, sub: '11-30 ~ 12-27', asOfFull: '2026-12-28 02:00', settledAsOf: '2026-12-28 03:30', factor: 1, current: true },
+          { id: 'C12', label: '第 12 轮', labelEn: 'Cycle 12', cycleNo: 12, sub: '11-02 ~ 11-29', asOfFull: '2026-11-30 02:00', settledAsOf: '2026-11-30 03:30', factor: 0.93 },
+          { id: 'C11', label: '第 11 轮', labelEn: 'Cycle 11', cycleNo: 11, sub: '10-05 ~ 11-01', asOfFull: '2026-11-02 02:00', settledAsOf: '2026-11-02 03:30', factor: 0.87 }
+        ]
+      }
+    };
+
+    const FILTER_NAMES = {
+      monitor: {
+        all: { zh: '全部', en: 'All' },
+        leo: { zh: 'Leo', en: 'Leo' },
+        mia: { zh: 'Mia', en: 'Mia' },
+        platform: { zh: '平台托管', en: 'Platform Custody' }
+      },
+      teacher: {
+        all: { zh: '全部', en: 'All' },
+        david: { zh: 'David Miller', en: 'David Miller' },
+        elena: { zh: 'Elena Rossi', en: 'Elena Rossi' },
+        olivia: { zh: 'Olivia Chen', en: 'Olivia Chen' },
+        lily: { zh: 'Lily Chen', en: 'Lily Chen' }
+      }
+    };
+    const MONITOR_FACTORS = { all: 1, leo: 0.39, mia: 0.34, platform: 0.27 };
+    const TEACHER_FACTORS = {
+      admin: { all: 1, david: 0.16, elena: 0.16, olivia: 0.13, lily: 0.12 },
+      monitor: { all: 1, david: 0.41, elena: 0.30, olivia: 0.18, lily: 0.11 }
+    };
+
+    /* ------------------------------------------------------------------
+     * Mock 数据（全平台 / 班长所辖 / 老师本人）
+     * ------------------------------------------------------------------ */
+    const ADMIN_WEEKLY = {
+      pending: false,
+      overview: { lessons: 286, points: 68420, rollback: 6, nearChange: 34, overdue: 1840, marginCoverage: 82 },
+      lessons: { total: 286, fixed: 172, temp: 58, trial: 24, group: 32, subTaught: 21, subTaken: 18, subRate: 7.3, rollbackTeacher: 4, rollbackPlatform: 2, rollbackRate: 2.1, nearLt3: 5, near3to24: 11, nearGte24: 18, nearShare: 14.7, nearTotal: 34 },
+      students: {
+        active: 96, newStudents: 9, trial: 14, converted: 8, trialConvRate: 57.1, renewPayRate: 86.4,
+        dormant: [
+          { name: 'AliceZ12', pending: 3, days: 12 },
+          { name: 'MarkL10', pending: 4, days: 15 },
+          { name: 'LeoW9', pending: 2, days: 9 },
+          { name: 'TomZ11', pending: 2, days: 8 },
+          { name: 'IvyT06', pending: 3, days: 11 },
+          { name: 'NoahK14', pending: 2, days: 7 },
+          { name: 'GraceP13', pending: 5, days: 19 },
+          { name: 'EthanW12', pending: 2, days: 10 }
+        ],
+        unclaimedItems: [
+          { name: 'MiaL07', daysLeft: 3 },
+          { name: 'SamW06', daysLeft: 9 },
+          { name: 'AmyT14', daysLeft: 12 },
+          { name: 'BenZ15', daysLeft: 18 }
+        ],
+        pool: { pending: 138, hold: 16, unconsumedLessons: 412, unconsumedPoints: 98640 }
+      },
+      teachers: {
+        count: 8, dims: { regular: 241, sub: 21, group: 24, prep: 38 }, originalPlanned: 312,
+        leave: { total: 9, lt3: 2, h3to24: 3, gte24: 4 }, leaveRate: 2.9, unusualSub: 4, subTakenRate: 5.8,
+        noShow: 1, late: 3, early: 1, attendanceRate: 96.9,
+        studentSide: { lt3: 3, sameDay: 5, noShow: 2, total: 10 },
+        openSlots: { m06_12: 46, m12_18: 82, m18_24: 58, total: 186 }, utilization: 73.6,
+        list: [
+          { key: 'david', name: 'David Miller', lessons: 46, subTaught: 5, subTaken: 2, leave: 1, noShow: 0, late: 1, early: 0, attendanceRate: 97.8, openTotal: 26, utilization: 81.2, studentSide: 2 },
+          { key: 'elena', name: 'Elena Rossi', lessons: 46, subTaught: 4, subTaken: 5, leave: 2, noShow: 0, late: 1, early: 0, attendanceRate: 97.8, openTotal: 24, utilization: 76.4, studentSide: 3 },
+          { key: 'olivia', name: 'Olivia Chen', lessons: 38, subTaught: 2, subTaken: 4, leave: 2, noShow: 1, late: 0, early: 1, attendanceRate: 94.7, openTotal: 22, utilization: 71.0, studentSide: 2 },
+          { key: 'lily', name: 'Lily Chen', lessons: 34, subTaught: 2, subTaken: 3, leave: 1, noShow: 0, late: 1, early: 0, attendanceRate: 97.1, openTotal: 20, utilization: 68.5, studentSide: 1 },
+          { key: 'kevin', name: 'Kevin Zhou', lessons: 34, subTaught: 3, subTaken: 1, leave: 1, noShow: 0, late: 0, early: 0, attendanceRate: 100.0, openTotal: 26, utilization: 74.2, studentSide: 1 },
+          { key: 'grace', name: 'Grace Liu', lessons: 30, subTaught: 2, subTaken: 1, leave: 1, noShow: 0, late: 0, early: 0, attendanceRate: 100.0, openTotal: 24, utilization: 69.8, studentSide: 1 },
+          { key: 'sophia', name: 'Sophia Wang', lessons: 30, subTaught: 2, subTaken: 1, leave: 1, noShow: 0, late: 0, early: 0, attendanceRate: 100.0, openTotal: 24, utilization: 67.5, studentSide: 0 },
+          { key: 'marcus', name: 'Marcus Lee', lessons: 28, subTaught: 1, subTaken: 1, leave: 0, noShow: 0, late: 0, early: 0, attendanceRate: 100.0, openTotal: 20, utilization: 63.1, studentSide: 0 }
+        ]
+      },
+      classes: {
+        activeClasses: 7, fullRate: 84.6, lessons: 32, pendingPool: 12,
+        endingSoon: [
+          { name: 'KET 冲刺班', nameEn: 'KET Sprint', monitor: 'Leo', seats: '6/8', pending: 3 },
+          { name: 'FCE 预备班', nameEn: 'FCE Prep', monitor: '平台托管', seats: '5/8', pending: 2 }
+        ],
+        poolZero: [
+          { name: '自然拼读启蒙班', nameEn: 'Phonics Starter', monitor: 'Leo', seats: '8/8' },
+          { name: 'Power Up 2 班', nameEn: 'Power Up 2', monitor: 'Mia', seats: '6/8' }
+        ],
+        subOrPause: [
+          { name: '口语进阶班', nameEn: 'Speaking Plus', monitor: 'Leo', seats: '5/8', sub: 2, pause: 1 },
+          { name: 'PET 基础班', nameEn: 'PET Foundation', monitor: 'Mia', seats: '6/8', sub: 1, pause: 2 }
+        ],
+        consumption: 68420, newPurchase: { total: 76200, regular: 46800, trial: 3600, renewal: 19800, group: 6000 },
+        refund: { lessons: 5, points: 1450 }, transferDue: 52100, transferPaid: 50260, overdue: 1840, payroll: 44460,
+        comparison: [
+          { key: 'leo', name: 'Leo', nameEn: 'Leo', lessons: 112, consumption: 26840, due: 20400, paid: 19800, overdue: 600, rollback: 2, nearChange: 13 },
+          { key: 'mia', name: 'Mia', nameEn: 'Mia', lessons: 96, consumption: 23100, due: 17800, paid: 17800, overdue: 0, rollback: 3, nearChange: 11 },
+          { key: 'platform', name: '平台托管', nameEn: 'Platform Custody', lessons: 78, consumption: 18480, due: 13900, paid: 12660, overdue: 1240, rollback: 1, nearChange: 10 }
+        ]
+      }
+    };
+
+    const ADMIN_DAILY = {
+      pending: false,
+      overview: { lessons: 44, points: 9840, rollback: 1, nearChange: 6 },
+      lessons: { total: 44, fixed: 27, temp: 9, trial: 3, group: 5, subTaught: 4, rollbackTeacher: 1, rollbackPlatform: 0, nearLt3: 1, near3to24: 2, nearGte24: 3, nearTotal: 6 },
+      students: { active: 38, newStudents: 2 },
+      teachers: {
+        count: 8, dims: { regular: 35, sub: 4, group: 5, prep: 6 }, leave: { total: 2, lt3: 0, h3to24: 1, gte24: 1 }, noShow: 0, late: 1, early: 0,
+        list: [
+          { key: 'david', name: 'David Miller', lessons: 7, subTaught: 1, leave: 0, noShow: 0, late: 1, early: 0 },
+          { key: 'elena', name: 'Elena Rossi', lessons: 7, subTaught: 1, leave: 1, noShow: 0, late: 0, early: 0 },
+          { key: 'olivia', name: 'Olivia Chen', lessons: 6, subTaught: 0, leave: 1, noShow: 0, late: 0, early: 0 },
+          { key: 'lily', name: 'Lily Chen', lessons: 5, subTaught: 1, leave: 0, noShow: 0, late: 0, early: 0 },
+          { key: 'kevin', name: 'Kevin Zhou', lessons: 5, subTaught: 1, leave: 0, noShow: 0, late: 0, early: 0 },
+          { key: 'grace', name: 'Grace Liu', lessons: 5, subTaught: 0, leave: 0, noShow: 0, late: 0, early: 0 },
+          { key: 'sophia', name: 'Sophia Wang', lessons: 5, subTaught: 0, leave: 0, noShow: 0, late: 0, early: 0 },
+          { key: 'marcus', name: 'Marcus Lee', lessons: 4, subTaught: 0, leave: 0, noShow: 0, late: 0, early: 0 }
+        ]
+      },
+      classes: { lessons: 5, consumption: 9840 }
+    };
+
+    const MONITOR_WEEKLY = {
+      pending: false,
+      overview: { lessons: 112, points: 26840, rollback: 3, nearChange: 13, overdue: 600, marginCoverage: 80 },
+      lessons: { total: 112, fixed: 68, temp: 22, trial: 10, group: 12, subTaught: 8, subTaken: 6, subRate: 7.1, rollbackTeacher: 2, rollbackPlatform: 1, rollbackRate: 2.6, nearLt3: 2, near3to24: 4, nearGte24: 7, nearShare: 15.4, nearTotal: 13 },
+      students: {
+        active: 42, newStudents: 4, trial: 6, converted: 3, trialConvRate: 50.0, renewPayRate: 83.3,
+        dormant: [
+          { name: 'AliceZ12', pending: 3, days: 12 },
+          { name: 'LeoW9', pending: 2, days: 9 },
+          { name: 'TomZ11', pending: 2, days: 8 },
+          { name: 'IvyT06', pending: 3, days: 11 },
+          { name: 'NoahK14', pending: 2, days: 7 }
+        ],
+        unclaimedItems: [
+          { name: 'MiaL07', daysLeft: 3 },
+          { name: 'AmyT14', daysLeft: 12 }
+        ],
+        pool: { pending: 54, hold: 6, unconsumedLessons: 168, unconsumedPoints: 40280 }
+      },
+      teachers: {
+        count: 4, dims: { regular: 95, sub: 8, group: 9, prep: 15 }, originalPlanned: 122,
+        leave: { total: 4, lt3: 1, h3to24: 1, gte24: 2 }, leaveRate: 3.3, unusualSub: 2, subTakenRate: 4.9,
+        noShow: 0, late: 1, early: 1, attendanceRate: 96.5,
+        studentSide: { lt3: 2, sameDay: 2, noShow: 1, total: 5 },
+        openSlots: { m06_12: 18, m12_18: 34, m18_24: 22, total: 74 }, utilization: 76.4,
+        list: [
+          { key: 'david', name: 'David Miller', lessons: 46, subTaught: 5, subTaken: 2, leave: 1, noShow: 0, late: 1, early: 0, attendanceRate: 97.8, openTotal: 26, utilization: 81.2, studentSide: 2 },
+          { key: 'elena', name: 'Elena Rossi', lessons: 34, subTaught: 3, subTaken: 2, leave: 2, noShow: 0, late: 0, early: 0, attendanceRate: 100.0, openTotal: 20, utilization: 79.5, studentSide: 2 },
+          { key: 'olivia', name: 'Olivia Chen', lessons: 20, subTaught: 0, subTaken: 1, leave: 1, noShow: 0, late: 0, early: 1, attendanceRate: 95.0, openTotal: 16, utilization: 70.2, studentSide: 1 },
+          { key: 'lily', name: 'Lily Chen', lessons: 12, subTaught: 0, subTaken: 1, leave: 0, noShow: 0, late: 0, early: 0, attendanceRate: 100.0, openTotal: 12, utilization: 62.5, studentSide: 0 }
+        ]
+      },
+      classes: {
+        activeClasses: 3, fullRate: 80.0, lessons: 12, pendingPool: 5,
+        endingSoon: [{ name: 'KET 冲刺班', nameEn: 'KET Sprint', monitor: 'Leo', seats: '6/8', pending: 3 }],
+        poolZero: [{ name: '自然拼读启蒙班', nameEn: 'Phonics Starter', monitor: 'Leo', seats: '8/8' }],
+        subOrPause: [{ name: '口语进阶班', nameEn: 'Speaking Plus', monitor: 'Leo', seats: '5/8', sub: 2, pause: 1 }],
+        consumption: 26840, newPurchase: { total: 29400, regular: 18200, trial: 1600, renewal: 7900, group: 1700 },
+        refund: { lessons: 2, points: 560 }, transferDue: 20400, transferPaid: 19800, overdue: 600, payroll: 16800,
+        comparison: [
+          { key: 'leo', name: 'Leo', nameEn: 'Leo', lessons: 112, consumption: 26840, due: 20400, paid: 19800, overdue: 600, rollback: 2, nearChange: 13 }
+        ]
+      }
+    };
+
+    const MONITOR_DAILY = {
+      pending: false,
+      overview: { lessons: 17, points: 3960, rollback: 1, nearChange: 2 },
+      lessons: { total: 17, fixed: 10, temp: 4, trial: 1, group: 2, subTaught: 2, rollbackTeacher: 1, rollbackPlatform: 0, nearLt3: 0, near3to24: 1, nearGte24: 1, nearTotal: 2 },
+      students: { active: 14, newStudents: 1 },
+      teachers: {
+        count: 4, dims: { regular: 13, sub: 2, group: 2, prep: 2 }, leave: { total: 1, lt3: 0, h3to24: 0, gte24: 1 }, noShow: 0, late: 0, early: 0,
+        list: [
+          { key: 'david', name: 'David Miller', lessons: 7, subTaught: 1, leave: 0, noShow: 0, late: 0, early: 0 },
+          { key: 'elena', name: 'Elena Rossi', lessons: 5, subTaught: 1, leave: 1, noShow: 0, late: 0, early: 0 },
+          { key: 'olivia', name: 'Olivia Chen', lessons: 3, subTaught: 0, leave: 0, noShow: 0, late: 0, early: 0 },
+          { key: 'lily', name: 'Lily Chen', lessons: 2, subTaught: 0, leave: 0, noShow: 0, late: 0, early: 0 }
+        ]
+      },
+      classes: { lessons: 2, consumption: 3960 }
+    };
+
+    const T_WEEKLY = {
+      overview: { lessons: 46, subTaught: 5, subTaken: 2, leave: 1 },
+      lessons: { total: 46, regular: 40, sub: 5, group: 1, prep: 6, subTaken: 2 },
+      leave: { total: 1, lt3: 0, h3to24: 0, gte24: 1 },
+      attendance: { unusualSub: 1, noShow: 0, late: 1, early: 0, attendanceRate: 97.8 },
+      studentSide: { lt3: 1, sameDay: 1, noShow: 0, total: 2 },
+      openSlots: { m06_12: 8, m12_18: 11, m18_24: 7, total: 26 },
+      utilization: 81.2
+    };
+    const T_WEEKLY_PTD = {
+      overview: { lessons: 34, subTaught: 4, subTaken: 2, leave: 1 },
+      lessons: { total: 34, regular: 29, sub: 4, group: 1, prep: 4, subTaken: 2 },
+      leave: { total: 1, lt3: 0, h3to24: 0, gte24: 1 },
+      attendance: { unusualSub: 1, noShow: 0, late: 1, early: 0, attendanceRate: 97.1 },
+      studentSide: { lt3: 1, sameDay: 1, noShow: 0, total: 2 },
+      openSlots: { m06_12: 8, m12_18: 11, m18_24: 7, total: 26 },
+      utilization: 78.4
+    };
+    const T_DAILY = {
+      overview: { lessons: 9, subTaught: 1, leave: 0 },
+      lessons: { total: 9, regular: 8, sub: 1, group: 0, prep: 1, subTaken: 0 },
+      leave: { total: 0, lt3: 0, h3to24: 0, gte24: 0 },
+      attendance: { noShow: 0, late: 0, early: 0 }
+    };
+
+    function withPending(obj, pending) { const c = clone(obj); c.pending = pending; return c; }
+    const ADMIN_CYCLE = scaleDeep(ADMIN_WEEKLY, 3.45);
+    const MONITOR_CYCLE = scaleDeep(MONITOR_WEEKLY, 3.45);
+    const T_CYCLE = scaleDeep(T_WEEKLY, 3.45);
+
+    const DATASETS = {
+      admin: {
+        daily: ADMIN_DAILY,
+        weekly: ADMIN_WEEKLY,
+        weeklyPtd: withPending(scaleDeep(ADMIN_WEEKLY, 0.76), true),
+        cycle: withPending(ADMIN_CYCLE, false),
+        cyclePtd: withPending(scaleDeep(ADMIN_CYCLE, 0.68), true)
+      },
+      monitor: {
+        daily: MONITOR_DAILY,
+        weekly: MONITOR_WEEKLY,
+        weeklyPtd: withPending(scaleDeep(MONITOR_WEEKLY, 0.76), true),
+        cycle: withPending(MONITOR_CYCLE, false),
+        cyclePtd: withPending(scaleDeep(MONITOR_CYCLE, 0.68), true)
+      },
+      teacher: {
+        daily: T_DAILY,
+        weekly: T_WEEKLY,
+        weeklyPtd: T_WEEKLY_PTD,
+        cycle: T_CYCLE,
+        cyclePtd: scaleDeep(T_CYCLE, 0.68)
+      }
+    };
+
+    /* ------------------------------------------------------------------
+     * 状态与引导
+     * ------------------------------------------------------------------ */
+    function initialState() {
+      return {
+        role: 'admin', period: 'weekly', periodId: '2026-W50', ptd: false,
+        device: 'phone', lang: 'zh', viewState: 'normal', loading: false,
+        filters: { monitor: 'all', teacher: 'all' },
+        modal: null, listLimits: { dormant: 3, unclaimed: 3, teachers: 4 }
+      };
+    }
+    let state = initialState();
+
+    {
+      const q = new URLSearchParams(location.search);
+      const role = q.get('role');
+      if (['admin', 'adminReadonly', 'monitor', 'teacher'].includes(role)) state.role = role;
+      const period = q.get('period');
+      if (['daily', 'weekly', 'cycle'].includes(period)) state.period = period;
+      state.periodId = PERIODS[state.period].items[0].id;
+      if (q.get('device') === 'tablet' || q.get('device') === 'phone') state.device = q.get('device');
+      const vs = q.get('state');
+      if (['normal', 'empty', 'error'].includes(vs)) state.viewState = vs;
+      const lang = q.get('lang');
+      if (lang === 'zh' || lang === 'en') state.lang = lang;
+      else state.lang = state.role === 'teacher' ? 'en' : 'zh';
+      if (q.get('ptd') === '1' && state.period !== 'daily') state.ptd = true;
+      const mf = q.get('monitor');
+      if (state.role === 'admin' && ['leo', 'mia', 'platform'].includes(mf)) state.filters.monitor = mf;
+      const tf = q.get('teacher');
+      if (state.role !== 'teacher' && ['david', 'elena', 'olivia', 'lily'].includes(tf)) state.filters.teacher = tf;
+    }
+
+    const PATTERNS = {
+      admin: `<svg class="pointer-events-none absolute inset-0 h-full w-full" viewBox="0 0 390 80" preserveAspectRatio="xMidYMid slice" fill="none"><circle cx="325" cy="18" r="38" stroke="white" stroke-opacity=".08"/><circle cx="325" cy="18" r="24" stroke="white" stroke-opacity=".06"/><path d="M0 68 C60 40 120 82 190 52 S300 20 390 48" stroke="white" stroke-opacity=".07" stroke-width="16" stroke-linecap="round"/></svg>`,
+      monitor: `<svg class="pointer-events-none absolute inset-0 h-full w-full" viewBox="0 0 390 80" preserveAspectRatio="xMidYMid slice" fill="none"><path d="M0 20 H390 M0 40 H390 M0 60 H390" stroke="white" stroke-opacity=".06"/><path d="M65 0 V80 M130 0 V80 M195 0 V80 M260 0 V80 M325 0 V80" stroke="white" stroke-opacity=".04"/><circle cx="330" cy="20" r="34" fill="white" fill-opacity=".05"/></svg>`,
+      teacher: `<svg class="pointer-events-none absolute inset-0 h-full w-full" viewBox="0 0 390 80" preserveAspectRatio="xMidYMid slice" fill="none"><circle cx="325" cy="20" r="40" fill="white" fill-opacity=".06"/><circle cx="325" cy="20" r="22" fill="white" fill-opacity=".04"/><path d="M28 22 L96 22 M28 38 L72 38" stroke="white" stroke-opacity=".10" stroke-width="6" stroke-linecap="round"/></svg>`
+    };
+
+    function roleMeta() {
+      if (state.role === 'teacher') {
+        return {
+          key: 'teacher', brandKey: 'brandTeacher', titleKey: 'titleTeacher',
+          gradient: 'from-slate-800 via-emerald-900 to-slate-700', pattern: PATTERNS.teacher, initial: 'D',
+          label: state.lang === 'en' ? 'Teacher David (Self only)' : '老师 David（仅本人）'
+        };
+      }
+      if (state.role === 'monitor') {
+        return {
+          key: 'monitor', brandKey: 'brandMonitor', titleKey: 'titleAdmin',
+          gradient: 'from-slate-900 via-fuchsia-950 to-slate-800', pattern: PATTERNS.monitor, initial: 'L',
+          label: state.lang === 'en' ? 'Monitor Leo (Assigned scope)' : '班长 Leo（仅所辖）'
+        };
+      }
+      if (state.role === 'adminReadonly') {
+        return {
+          key: 'adminReadonly', brandKey: 'brandAdmin', titleKey: 'titleAdmin',
+          gradient: 'from-slate-900 via-violet-950 to-slate-800', pattern: PATTERNS.admin, initial: 'T',
+          label: state.lang === 'en' ? 'Admin Tom (Read-only)' : '普通管理员 Tom（只读）'
+        };
+      }
+      return {
+        key: 'admin', brandKey: 'brandAdmin', titleKey: 'titleAdmin',
+        gradient: 'from-slate-900 via-violet-950 to-slate-800', pattern: PATTERNS.admin, initial: 'S',
+        label: state.lang === 'en' ? 'Permanent Master Admin Sarah' : '永久主管理员 Sarah'
+      };
+    }
+    const isAdminRole = () => state.role === 'admin' || state.role === 'adminReadonly';
+    const isMasterAdmin = () => state.role === 'admin';
+    const isTeacher = () => state.role === 'teacher';
+    const isTablet = () => state.device === 'tablet';
+    const grid2 = () => (isTablet() ? 'grid-cols-2' : 'grid-cols-1');
+
+    function currentPeriodItem() {
+      const items = PERIODS[state.period].items;
+      return items.find((x) => x.id === state.periodId) || items[0];
+    }
+    function isPtdNow() {
+      return state.period !== 'daily' && state.ptd && !!currentPeriodItem().current;
+    }
+    function periodShort() {
+      const it = currentPeriodItem();
+      if (state.period === 'cycle') return state.lang === 'en' ? `${it.labelEn} · ${it.sub}` : `${it.label} ${it.sub}`;
+      return it.label;
+    }
+    function filterName(kind, value) {
+      if (value === 'all') return t('allShort');
+      return FILTER_NAMES[kind][value][state.lang];
+    }
+    function scopeChip() {
+      if (isTeacher()) return t('scopeSelf');
+      const base = state.role === 'monitor'
+        ? t('scopeMonitor', { name: 'Leo' })
+        : (state.filters.monitor !== 'all' ? t('scopeMonitor', { name: filterName('monitor', state.filters.monitor) }) : t('scopeAll'));
+      if (!isTeacher() && state.filters.teacher !== 'all') {
+        return t('scopeWithTeacher', { base, teacher: filterName('teacher', state.filters.teacher) });
+      }
+      return base;
+    }
+    function timeFilterText() {
+      const it = currentPeriodItem();
+      if (state.period === 'daily') return t('filterDate', { v: it.label });
+      if (state.period === 'weekly') return t('filterRange', { v: it.label });
+      return t('filterRange', { v: state.lang === 'en' ? `${it.labelEn} · ${it.sub}` : `${it.label} ${it.sub}` });
+    }
+
+    /* ------------------------------------------------------------------
+     * 数据管道：周期 / 时点 / 角色过滤
+     * ------------------------------------------------------------------ */
+    function applyFilters(d) {
+      if (isTeacher()) return d;
+      let out = d;
+      if (state.role === 'admin' && state.filters.monitor !== 'all') {
+        const mf = state.filters.monitor;
+        if (MONITOR_FACTORS[mf] && MONITOR_FACTORS[mf] !== 1) out = scaleDeep(out, MONITOR_FACTORS[mf]);
+        if (out.classes && Array.isArray(out.classes.comparison)) {
+          out.classes.comparison = out.classes.comparison.filter((r) => r.key === mf);
+        }
+      }
+      if (state.filters.teacher !== 'all') {
+        const tf = state.filters.teacher;
+        const set = (state.role === 'monitor' || state.filters.monitor !== 'all') ? TEACHER_FACTORS.monitor : TEACHER_FACTORS.admin;
+        if (set[tf] && set[tf] !== 1) out = scaleDeep(out, set[tf]);
+        if (out.teachers) {
+          out.teachers.count = 1;
+          if (Array.isArray(out.teachers.list)) out.teachers.list = out.teachers.list.filter((x) => x.key === tf);
+        }
+      }
+      return out;
+    }
+
+    function syncDerived(d) {
+      if (d.lessons && typeof d.lessons.fixed === 'number') {
+        d.lessons.total = d.lessons.fixed + d.lessons.temp + d.lessons.trial + d.lessons.group;
+        if (typeof d.lessons.nearLt3 === 'number') {
+          d.lessons.nearTotal = d.lessons.nearLt3 + d.lessons.near3to24 + d.lessons.nearGte24;
+          if (d.overview) d.overview.nearChange = d.lessons.nearTotal;
+        }
+        if (typeof d.lessons.rollbackTeacher === 'number') {
+          d.lessons.rollbackTotal = d.lessons.rollbackTeacher + d.lessons.rollbackPlatform;
+          if (d.overview) d.overview.rollback = d.lessons.rollbackTotal;
+        }
+        if (d.overview) d.overview.lessons = d.lessons.total;
+      }
+      if (d.classes) {
+        if (typeof d.classes.lessons === 'number' && d.lessons) d.classes.lessons = d.lessons.group;
+        if (typeof d.classes.consumption === 'number' && d.overview) d.overview.points = d.classes.consumption;
+        if (typeof d.classes.transferDue === 'number' && typeof d.classes.transferPaid === 'number') {
+          d.classes.overdue = Math.max(0, d.classes.transferDue - d.classes.transferPaid);
+          if (d.overview) d.overview.overdue = d.classes.overdue;
+        }
+      }
+      return d;
+    }
+
+    function getViewData() {
+      const item = currentPeriodItem();
+      const scope = isTeacher() ? 'teacher' : (state.role === 'monitor' ? 'monitor' : 'admin');
+      const set = DATASETS[scope];
+      const ptd = isPtdNow();
+      let data;
+      if (state.period === 'daily') data = clone(set.daily);
+      else if (state.period === 'weekly') data = clone(ptd ? set.weeklyPtd : set.weekly);
+      else data = clone(ptd ? set.cyclePtd : set.cycle);
+      const factor = item.factor || 1;
+      if (factor !== 1) data = scaleDeep(data, factor);
+      data = applyFilters(data);
+      data = syncDerived(data);
+
+      let asOfMain = '';
+      let asOfSettle = '';
+      if (state.period === 'daily') asOfMain = item.asOf;
+      else if (ptd) asOfMain = '2026-12-18 02:00';
+      else { asOfMain = item.asOfFull; asOfSettle = item.settledAsOf; }
+      return { data, item, ptd, pending: !!data.pending, asOfMain, asOfSettle };
+    }
+
+    function ringOf(item, ptd) {
+      if (ptd) return '';
+      const list = PERIODS[state.period].items.filter((x) => !x.disabled);
+      const i = list.findIndex((x) => x.id === item.id);
+      if (i < 0 || i >= list.length - 1) return '';
+      const prev = list[i + 1];
+      const pct = ((item.factor || 1) / (prev.factor || 1) - 1) * 100;
+      return t('ring', { v: (pct >= 0 ? '+' : '') + pct.toFixed(1) + '%' });
+    }
+
+    /* ------------------------------------------------------------------
+     * 通用渲染零件
+     * ------------------------------------------------------------------ */
+    const CARD = 'box-border w-full rounded-2xl border border-slate-300 bg-slate-50/70 shadow-none';
+    const TARGET_KEYS = {
+      calendar: 'targetCalendar', rollback: 'targetRollback', records: 'targetRecords',
+      students: 'targetStudents', studentProfile: 'targetStudentProfile', transfers: 'targetTransfers',
+      payroll: 'targetPayroll', classes: 'targetClasses', classDetail: 'targetClassDetail',
+      teachers: 'targetTeachers', teacherProfile: 'targetTeacherProfile', history: 'targetHistory'
+    };
+
+    function toast(message) {
+      const el = $('toast');
+      el.textContent = message;
+      el.classList.remove('hidden');
+      clearTimeout(toast._timer);
+      toast._timer = setTimeout(() => el.classList.add('hidden'), 2400);
+    }
+    function resetScroll() {
+      const el = $('content');
+      if (el) el.scrollTop = 0;
+    }
+
+    function pendingBadge() {
+      return `<span class="inline-flex items-center rounded-full border border-slate-300 bg-slate-100 px-2 py-0.5 text-[12px] font-bold leading-none text-slate-700">${esc(t('pending'))}</span>`;
+    }
+    function valOrPending(pending, html) {
+      return pending ? pendingBadge() : html;
+    }
+    function numVal(n, unit, size = 16) {
+      const sz = size === 18 ? 'text-[18px]' : 'text-[16px]';
+      let u = unit;
+      if (state.lang === 'en' && Number(n) === 1) {
+        if (u === 'lessons') u = 'lesson';
+        else if (u === 'classes') u = 'class';
+        else if (u === 'teachers') u = 'teacher';
+      }
+      return `<span class="inline-flex items-baseline gap-1"><span class="font-mono ${sz} font-bold leading-none text-slate-900 tabular-nums">${fmt(n)}</span><span class="text-[12px] font-semibold text-slate-600">${esc(u)}</span></span>`;
+    }
+    function pctVal(v) {
+      return `<span class="font-mono text-[16px] font-bold leading-none text-slate-900 tabular-nums">${Number(v).toFixed(1)}%</span>`;
+    }
+    function ptsVal(n, size = 18) {
+      return numVal(n, t('unitPts'), size);
+    }
+    function linkBtn(target, filterText = '', labelOverride = '') {
+      const label = labelOverride || t(TARGET_KEYS[target]);
+      return `<button type="button" data-action="drill" data-target="${esc(target)}" data-filter="${esc(filterText)}" class="inline-flex items-center gap-0.5 whitespace-nowrap text-[12px] font-semibold text-indigo-600 hover:text-indigo-700 hover:underline">${esc(label)}${icon('arrow-right', 'h-3.5 w-3.5 shrink-0')}</button>`;
+    }
+    function sectionHead(title, sub = '') {
+      return `<div class="flex items-end justify-between gap-2 px-1">
+        <h2 class="text-[14px] font-bold text-slate-900">${esc(title)}</h2>
+        ${sub ? `<span class="text-right text-[12px] font-medium leading-snug text-slate-600">${sub}</span>` : ''}
+      </div>`;
+    }
+    function cardHead(title, subtitle, right = '') {
+      return `<div class="flex items-start justify-between gap-2">
+        <div class="min-w-0">
+          <div class="text-[14px] font-bold leading-snug text-slate-900">${esc(title)}</div>
+          ${subtitle ? `<div class="mt-0.5 text-[12px] font-medium leading-snug text-slate-600">${subtitle}</div>` : ''}
+        </div>
+        ${right ? `<div class="shrink-0 pt-0.5">${right}</div>` : ''}
+      </div>`;
+    }
+    function statTile(label, valueHtml, subHtml = '') {
+      return `<div class="rounded-xl border border-slate-200 bg-white px-2.5 py-2">
+        <div class="text-[12px] font-medium leading-tight text-slate-600">${esc(label)}</div>
+        <div class="mt-1 flex flex-wrap items-baseline gap-1">${valueHtml}</div>
+        ${subHtml ? `<div class="mt-1 text-[12px] font-medium leading-snug text-slate-600">${subHtml}</div>` : ''}
+      </div>`;
+    }
+    function miniStat(label, valueHtml) {
+      return `<div class="min-w-0">
+        <div class="text-[12px] font-medium leading-tight text-slate-600">${esc(label)}</div>
+        <div class="mt-1 flex flex-wrap items-baseline gap-1">${valueHtml}</div>
+      </div>`;
+    }
+    function panelGrid(items, cols = 2) {
+      return `<div class="grid grid-cols-${cols} gap-x-3 gap-y-2.5 rounded-xl border border-slate-200 bg-white p-2.5">${items.join('')}</div>`;
+    }
+    function kvRow(label, valueHtml) {
+      return `<div class="flex items-center justify-between gap-2">
+        <span class="text-[12px] font-medium text-slate-600">${esc(label)}</span>
+        <span class="text-right">${valueHtml}</span>
+      </div>`;
+    }
+    function subPanel(inner, cls = '') {
+      return `<div class="rounded-xl border border-slate-200 bg-white p-2.5 ${cls}">${inner}</div>`;
+    }
+
+    /* ------------------------------------------------------------------
+     * 外壳：Banner / 底栏 / 控制台
+     * ------------------------------------------------------------------ */
+    function renderBanner() {
+      const m = roleMeta();
+      const sub = `${periodShort()} · ${t(m.titleKey)}`;
+      return `<header class="relative flex h-[64px] shrink-0 items-center justify-between overflow-hidden bg-gradient-to-br ${m.gradient} px-4 text-white">
+        ${m.pattern}
+        <div class="relative flex min-w-0 items-center gap-2.5">
+          <span class="grid h-9 w-9 shrink-0 place-items-center rounded-2xl bg-white/20 text-[14px] font-bold ring-1 ring-white/30">${esc(m.initial)}</span>
+          <div class="min-w-0">
+            <div class="truncate text-[16px] font-bold">${esc(t(m.brandKey))}</div>
+            <div class="truncate text-[12px] text-white/70">${esc(sub)}</div>
+          </div>
+        </div>
+        <button type="button" data-action="bell" class="relative grid h-8 w-8 shrink-0 place-items-center rounded-full bg-white/15 ring-1 ring-white/20 transition hover:bg-white/25" aria-label="${esc(t('notif'))}">
+          ${icon('bell', 'h-4 w-4')}
+          <span class="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-rose-400 ring-1 ring-white/50"></span>
+        </button>
+      </header>`;
+    }
+
+    function renderNav() {
+      const items = [
+        { id: 'home', icon: 'home', label: t('navHome') },
+        { id: 'schedule', icon: 'calendar-days', label: t('navSchedule') },
+        { id: 'ops', icon: 'layout-grid', label: isTeacher() ? t('navTeach') : t('navOps') },
+        { id: 'me', icon: 'user', label: t('navMe') }
+      ];
+      return `<div class="relative z-40 border-t border-slate-200 bg-white px-1 pb-1.5 pt-1">
+        <div class="mx-auto flex w-full max-w-[640px] items-stretch justify-around">
+          ${items.map((it) => {
+            const on = it.id === 'ops';
+            return `<button type="button" data-action="nav" data-tab="${it.id}" data-label="${esc(it.label)}" class="flex min-w-0 flex-1 flex-col items-center gap-0.5 rounded-xl py-1 transition ${on ? 'font-bold text-indigo-600' : 'font-medium text-slate-500'}">
+              <span class="relative">${icon(it.icon, `h-[18px] w-[18px] ${on ? '' : 'opacity-80'}`)}</span>
+              <span class="text-[12px] font-bold leading-tight">${esc(it.label)}</span>
+            </button>`;
+          }).join('')}
+        </div>
+      </div>`;
+    }
+
+    function syncConsole() {
+      const groups = [
+        ['role', 'role', state.role],
+        ['period', 'period', state.period],
+        ['state', 'state', state.viewState],
+        ['device', 'device', state.device],
+        ['lang', 'lang', state.lang]
+      ];
+      groups.forEach(([action, attr, val]) => {
+        document.querySelectorAll(`#console [data-action="${action}"]`).forEach((btn) => {
+          const on = btn.dataset[attr] === val;
+          btn.className = `rounded-lg px-2.5 py-1.5 font-semibold transition ${on ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-800'}`;
+        });
+      });
+    }
+
+    const NAV_COLLAPSE_KEY = 'dream_proto_nav_collapsed';
+    function readNavCollapsed() {
+      try { return localStorage.getItem(NAV_COLLAPSE_KEY) === '1'; } catch (e) { return false; }
+    }
+    function writeNavCollapsed(collapsed) {
+      try { localStorage.setItem(NAV_COLLAPSE_KEY, collapsed ? '1' : '0'); } catch (e) { /* 不可用时静默降级 */ }
+    }
+    function applyNavCollapsed(collapsed) {
+      const header = $('console');
+      const mini = document.querySelector('[data-console-mini]');
+      if (!header || !mini) return;
+      header.classList.toggle('hidden', collapsed);
+      mini.classList.toggle('hidden', !collapsed);
+      mini.classList.toggle('flex', collapsed);
+    }
+
+    function syncUrl() {
+      try {
+        const q = new URLSearchParams();
+        q.set('role', state.role);
+        q.set('period', state.period);
+        if (state.device !== 'phone') q.set('device', state.device);
+        if (state.viewState !== 'normal') q.set('state', state.viewState);
+        q.set('lang', state.lang);
+        if (state.ptd) q.set('ptd', '1');
+        if (state.role === 'admin' && state.filters.monitor !== 'all') q.set('monitor', state.filters.monitor);
+        if (!isTeacher() && state.filters.teacher !== 'all') q.set('teacher', state.filters.teacher);
+        history.replaceState(null, '', location.pathname + '?' + q.toString());
+      } catch (e) { /* file:// 场景忽略 */ }
+    }
+
+    /* ------------------------------------------------------------------
+     * 周期区 / 页头 / 筛选条
+     * ------------------------------------------------------------------ */
+    const PERIOD_LABEL_KEYS = { daily: 'periodDaily', weekly: 'periodWeekly', cycle: 'periodCycle' };
+
+    function renderPageHeader(v) {
+      let second = '';
+      if (state.period === 'daily' || isTeacher()) second = '';
+      else if (v.ptd) second = t('ptdPendingHint');
+      else second = t('settleAsOf', { time: v.asOfSettle });
+      return `<div class="flex items-start justify-between gap-2 px-1">
+        <div class="min-w-0">
+          <h1 class="text-[18px] font-bold tracking-tight text-slate-900">${esc(t(roleMeta().titleKey))}</h1>
+          <div class="mt-1 flex items-start gap-1 text-[12px] font-medium leading-snug text-slate-600">${icon('clock', 'mt-px h-3.5 w-3.5 shrink-0')}<span>${esc(t('asOf', { time: v.asOfMain }))}</span></div>
+          ${second ? `<div class="mt-0.5 pl-[18px] text-[12px] font-medium leading-snug text-slate-600">${esc(second)}</div>` : ''}
+        </div>
+        <span class="shrink-0 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-[12px] font-semibold text-slate-700">${esc(scopeChip())}</span>
+      </div>`;
+    }
+
+    function renderPeriodArea() {
+      const item = currentPeriodItem();
+      const isDaily = state.period === 'daily';
+      const ptd = isPtdNow();
+      const pills = ['daily', 'weekly', 'cycle'].map((p) => {
+        const on = state.period === p;
+        return `<button type="button" data-action="period" data-period="${p}" class="${on ? 'h-8 shrink-0 whitespace-nowrap rounded-full border-0 bg-slate-900 px-3.5 text-[12px] font-semibold text-white transition' : 'h-8 shrink-0 whitespace-nowrap rounded-full border-0 bg-slate-100 px-3.5 text-[12px] font-medium text-slate-600 transition hover:bg-slate-200/80'}">${esc(t(PERIOD_LABEL_KEYS[p]))}</button>`;
+      }).join('');
+      let mainLabel = item.label;
+      let subLabel = item.sub;
+      if (state.period === 'cycle') {
+        mainLabel = state.lang === 'en' ? `${item.labelEn} · ${item.sub}` : `${item.label} ${item.sub}`;
+        subLabel = t('cycleSub');
+      }
+      const pItems = PERIODS[state.period].items;
+      const pIdx = pItems.findIndex((x) => x.id === state.periodId);
+      const canPrev = !!(pItems[pIdx + 1] && !pItems[pIdx + 1].disabled);
+      const canNext = state.period !== 'daily' || pIdx > 0;
+      const selector = `<div class="flex items-center gap-1.5 rounded-2xl border border-slate-200 bg-white p-1.5">
+        <button type="button" data-action="prev-period" aria-label="${esc(t('prevPeriod'))}" class="grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-slate-200 bg-white transition hover:bg-slate-50 ${canPrev ? 'text-slate-700' : 'text-slate-500 opacity-40'}">${icon('chevron-left', 'h-4 w-4')}</button>
+        <button type="button" data-action="open-picker" data-picker="period" class="flex min-w-0 flex-1 flex-col items-center justify-center rounded-xl px-2 py-1 transition hover:bg-slate-50">
+          <span class="flex max-w-full items-center gap-1 font-mono text-[14px] font-bold leading-tight text-slate-900"><span class="truncate">${esc(mainLabel)}</span>${icon('chevron-down', 'h-3.5 w-3.5 shrink-0 text-slate-500')}</span>
+          <span class="mt-0.5 text-[12px] font-medium leading-tight text-slate-600">${esc(subLabel)}</span>
+        </button>
+        <button type="button" data-action="next-period" aria-label="${esc(t('nextPeriod'))}" class="grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-slate-200 bg-white transition hover:bg-slate-50 ${canNext ? 'text-slate-700' : 'text-slate-500 opacity-40'}">${icon('chevron-right', 'h-4 w-4')}</button>
+      </div>`;
+      let extra = '';
+      if (isDaily) {
+        extra = `<div class="flex items-start gap-1.5 px-1 text-[12px] font-medium leading-snug text-slate-600">${icon('info', 'mt-0.5 h-3.5 w-3.5 shrink-0')}<span>${esc(t('dailyTodayHint'))}</span></div>`;
+      } else if (item.current) {
+        extra = `<div class="flex items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-3 py-2">
+          <div class="min-w-0">
+            <div class="flex items-center gap-1.5">
+              <span class="text-[12px] font-bold text-slate-800">${esc(t('ptd'))}</span>
+            </div>
+            <div class="mt-0.5 text-[12px] font-medium leading-snug text-slate-600">${esc(t(isTeacher() ? 'ptdHintTeacher' : 'ptdHint'))}</div>
+          </div>
+          <button type="button" role="switch" aria-checked="${ptd ? 'true' : 'false'}" aria-label="${esc(t('ptd'))}" data-action="toggle-ptd" class="relative h-6 w-11 shrink-0 rounded-full transition ${ptd ? 'bg-slate-900' : 'bg-slate-300'}">
+            <span class="absolute top-0.5 h-5 w-5 rounded-full bg-white shadow-sm transition-all ${ptd ? 'left-[22px]' : 'left-0.5'}"></span>
+          </button>
+        </div>`;
+      } else {
+        extra = `<div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 rounded-2xl border border-slate-200 bg-white px-3 py-2">
+          <span class="inline-flex items-center gap-1 text-[12px] font-semibold text-slate-700">${icon('lock', 'h-3.5 w-3.5')}${esc(t('endedPeriod'))}</span>
+          <span class="text-[12px] font-medium text-slate-600">${esc(t('endedHint'))}</span>
+        </div>`;
+      }
+      return `<div class="space-y-2">
+        <div class="flex flex-wrap items-center gap-1.5">${pills}</div>
+        ${selector}
+        ${extra}
+      </div>`;
+    }
+
+    function filterTrigger(kind) {
+      const active = state.filters[kind] !== 'all';
+      const label = t(kind === 'monitor' ? 'filterMonitorLabel' : 'filterTeacherLabel');
+      const val = filterName(kind, state.filters[kind]);
+      const cls = active
+        ? 'border-indigo-500 bg-indigo-50/50 text-indigo-700'
+        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50';
+      return `<button type="button" data-action="open-picker" data-picker="${kind}" class="inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-1.5 text-[12px] font-medium ${cls}">
+        ${icon(kind === 'monitor' ? 'users' : 'graduation-cap', 'h-3.5 w-3.5')}
+        <span>${esc(label)}: ${esc(val)}</span>
+        ${icon('chevron-down', 'h-3.5 w-3.5')}
+      </button>`;
+    }
+    function renderFilterBar() {
+      if (isTeacher() || state.viewState !== 'normal') return '';
+      return `<div class="flex flex-wrap items-center gap-1.5">
+        ${isAdminRole() ? filterTrigger('monitor') : ''}
+        ${filterTrigger('teacher')}
+      </div>`;
+    }
+
+    /* ------------------------------------------------------------------
+     * 底部抽屉：周期选择 / 筛选选择
+     * ------------------------------------------------------------------ */
+    function sheetShell(title, body, footer = '') {
+      return `<div class="absolute inset-0 z-[70] flex flex-col justify-end">
+        <div data-action="close-modal" class="absolute inset-0 bg-slate-900/50"></div>
+        <div class="relative max-h-[85%] overflow-y-auto rounded-t-3xl border-t border-slate-200 bg-white pb-4 shadow-2xl">
+          <div class="mx-auto mt-2 h-1.5 w-10 rounded-full bg-slate-300"></div>
+          <div class="flex items-center justify-between gap-2 px-4 pb-2 pt-2">
+            <h3 class="text-[16px] font-bold text-slate-900">${esc(title)}</h3>
+            <button type="button" data-action="close-modal" aria-label="${esc(t('close'))}" class="grid h-8 w-8 shrink-0 place-items-center rounded-xl text-slate-500 transition hover:bg-slate-100 hover:text-slate-700">${icon('x', 'h-4 w-4')}</button>
+          </div>
+          ${body}
+          ${footer ? `<div class="mt-3 px-4">${footer}</div>` : ''}
+        </div>
+      </div>`;
+    }
+
+    function periodPickerSheet() {
+      const items = PERIODS[state.period].items;
+      const cur = currentPeriodItem();
+      const rows = items.map((it) => {
+        const sel = it.id === cur.id;
+        let main = it.label;
+        let sub = it.sub;
+        if (state.period === 'cycle') {
+          main = state.lang === 'en' ? `${it.labelEn} · ${it.sub}` : `${it.label} ${it.sub}`;
+          sub = '';
+        }
+        const right = sel
+          ? icon('check', 'h-4 w-4 shrink-0 text-indigo-600')
+          : (it.disabled ? `<span class="shrink-0 text-[12px] font-medium text-slate-500">${esc(t(it.reason === 'today' ? 'todayUnavailable' : 'futureUnavailable'))}</span>` : '');
+        return `<button type="button" data-action="pick-period" data-id="${esc(it.id)}" aria-disabled="${it.disabled ? 'true' : 'false'}" class="flex min-h-[48px] w-full items-center justify-between gap-2 px-4 py-2 text-left transition ${it.disabled ? 'opacity-60' : 'hover:bg-slate-50'}">
+          <span class="min-w-0">
+            <span class="block truncate text-[14px] font-semibold ${it.disabled ? 'text-slate-500' : (sel ? 'text-slate-900' : 'text-slate-700')}">${esc(main)}</span>
+            ${sub ? `<span class="mt-0.5 block font-mono text-[12px] font-medium text-slate-600">${esc(sub)}</span>` : ''}
+          </span>
+          ${right}
+        </button>`;
+      }).join('');
+      const footer = `<button type="button" data-action="reset-period" class="h-11 w-full rounded-xl border border-slate-300 bg-white px-4 text-[14px] font-medium text-slate-800 transition hover:bg-slate-50">${esc(t('backCurrent'))}</button>`;
+      return sheetShell(t('pickPeriod'), `<div class="divide-y divide-slate-100">${rows}</div>`, footer);
+    }
+
+    function filterSheet(kind) {
+      const keys = kind === 'monitor' ? ['all', 'leo', 'mia', 'platform'] : ['all', 'david', 'elena', 'olivia', 'lily'];
+      const cur = state.filters[kind];
+      const rows = keys.map((k) => {
+        const sel = k === cur;
+        const label = k === 'all' ? t(kind === 'monitor' ? 'allMonitors' : 'allTeachers') : FILTER_NAMES[kind][k][state.lang];
+        return `<button type="button" data-action="pick-filter" data-picker="${kind}" data-value="${esc(k)}" class="flex min-h-[48px] w-full items-center justify-between gap-2 px-4 py-2 text-left transition hover:bg-slate-50">
+          <span class="truncate text-[14px] ${sel ? 'font-bold text-slate-900' : 'font-medium text-slate-700'}">${esc(label)}</span>
+          ${sel ? icon('check', 'h-4 w-4 shrink-0 text-indigo-600') : ''}
+        </button>`;
+      }).join('');
+      const footer = `<button type="button" data-action="reset-filter" data-picker="${kind}" class="h-11 w-full rounded-xl border border-slate-300 bg-white px-4 text-[14px] font-medium text-slate-800 transition hover:bg-slate-50">${esc(t('resetFilter'))}</button>`;
+      return sheetShell(t(kind === 'monitor' ? 'pickMonitor' : 'pickTeacher'), `<div class="divide-y divide-slate-100">${rows}</div>`, footer);
+    }
+
+    function renderModal() {
+      const root = $('modalRoot');
+      if (!root) return;
+      if (!state.modal) { root.innerHTML = ''; return; }
+      if (state.modal === 'period') root.innerHTML = periodPickerSheet();
+      else if (state.modal === 'monitor' || state.modal === 'teacher') root.innerHTML = filterSheet(state.modal);
+      else root.innerHTML = '';
+    }
+
+    /* ------------------------------------------------------------------
+     * 交互状态变更
+     * ------------------------------------------------------------------ */
+    let loadSeq = 0;
+    function withLoading(fn) {
+      state.loading = true;
+      const seq = ++loadSeq;
+      renderAll();
+      setTimeout(() => {
+        if (seq !== loadSeq) return;
+        if (fn) fn();
+        state.loading = false;
+        renderAll();
+      }, 260);
+    }
+    function closeModal() {
+      state.modal = null;
+      renderModal();
+      ico();
+    }
+    function openPicker(kind) {
+      if (kind !== 'period' && kind !== 'monitor' && kind !== 'teacher') return;
+      state.modal = kind;
+      renderModal();
+      ico();
+    }
+    function switchPeriod(id) {
+      const item = PERIODS[state.period].items.find((x) => x.id === id);
+      state.modal = null;
+      if (!item) { renderModal(); return; }
+      if (item.disabled) {
+        renderModal();
+        ico();
+        toast(t(item.reason === 'today' ? 'blockedToday' : 'blockedFuture'));
+        return;
+      }
+      state.periodId = id;
+      state.ptd = false;
+      resetScroll();
+      withLoading();
+    }
+    function resetToCurrentPeriod() {
+      state.modal = null;
+      const first = PERIODS[state.period].items[0];
+      if (state.periodId === first.id && !state.ptd) { renderModal(); ico(); return; }
+      state.periodId = first.id;
+      state.ptd = false;
+      resetScroll();
+      withLoading();
+    }
+    function periodStep(dir) {
+      const items = PERIODS[state.period].items;
+      const idx = items.findIndex((x) => x.id === state.periodId);
+      if (dir < 0) {
+        const nx = items[idx + 1];
+        if (nx && !nx.disabled) return switchPeriod(nx.id);
+        return toast(t('blockedLimit'));
+      }
+      if (idx === 0) return toast(t(state.period === 'daily' ? 'blockedToday' : 'blockedFuture'));
+      const prev = items[idx - 1];
+      if (prev && !prev.disabled) switchPeriod(prev.id);
+    }
+    function setPeriodType(p) {
+      if (!PERIODS[p]) return;
+      state.period = p;
+      state.periodId = PERIODS[p].items[0].id;
+      state.ptd = false;
+      state.modal = null;
+      resetScroll();
+      withLoading();
+    }
+    function togglePtd() {
+      if (state.period === 'daily' || !currentPeriodItem().current) return;
+      withLoading(() => { state.ptd = !state.ptd; });
+    }
+    function pickFilter(kind, value) {
+      if (kind !== 'monitor' && kind !== 'teacher') return;
+      if (kind === 'monitor' && !isAdminRole()) return;
+      state.filters[kind] = value;
+      state.modal = null;
+      withLoading();
+    }
+    function resetFilter(kind) {
+      if (kind !== 'monitor' && kind !== 'teacher') return;
+      state.filters[kind] = 'all';
+      state.modal = null;
+      withLoading();
+    }
+    function setRole(role) {
+      if (!['admin', 'adminReadonly', 'monitor', 'teacher'].includes(role)) return;
+      state.role = role;
+      state.period = 'weekly';
+      state.periodId = '2026-W50';
+      state.ptd = false;
+      state.filters = { monitor: 'all', teacher: 'all' };
+      state.modal = null;
+      state.viewState = 'normal';
+      state.loading = false;
+      state.listLimits = { dormant: 3, unclaimed: 3, teachers: 4 };
+      state.lang = role === 'teacher' ? 'en' : 'zh';
+      renderAll();
+      resetScroll();
+      toast(t('roleToast', { v: roleMeta().label }));
+    }
+    function setDevice(device) { state.device = device; renderAll(); }
+    function setLang(lang) { if (lang !== 'zh' && lang !== 'en') return; state.lang = lang; renderAll(); }
+    function setViewState(viewState) {
+      if (!['normal', 'empty', 'error'].includes(viewState)) return;
+      state.viewState = viewState;
+      state.modal = null;
+      renderAll();
+    }
+    function resetPrototype() {
+      state = initialState();
+      state.lang = 'zh';
+      renderAll();
+      resetScroll();
+      toast(t('resetToast'));
+    }
+    function retryLoad() {
+      state.viewState = 'normal';
+      state.modal = null;
+      withLoading();
+      toast(t('retryToast'));
+    }
+    function moreList(listName) {
+      state.listLimits[listName] = (state.listLimits[listName] || 3) + 2;
+      renderAll();
+    }
+    function handleDrill(el) {
+      const target = el.dataset.target || '';
+      const filterText = el.dataset.filter || '';
+      const label = TARGET_KEYS[target] ? t(TARGET_KEYS[target]) : target;
+      const filterPart = filterText ? (state.lang === 'en' ? ` (${filterText})` : `（${filterText}）`) : '';
+      toast(t('drillToast', { target: label, filter: filterPart }));
+    }
+
+    /* ------------------------------------------------------------------
+     * 管理员 / 班长内容：概览 + 四域
+     * ------------------------------------------------------------------ */
+    function overviewTile({ title, valueHtml, footHtml = '', link = '', extraClass = '' }) {
+      return `<div class="${CARD} p-3 ${extraClass}">
+        <div class="flex flex-wrap items-start justify-between gap-x-1.5 gap-y-0.5">
+          <div class="min-w-0 text-[12px] font-semibold leading-tight text-slate-700">${esc(title)}</div>
+          ${link ? `<div class="shrink-0">${link}</div>` : ''}
+        </div>
+        <div class="mt-1.5 flex flex-wrap items-baseline gap-1">${valueHtml}</div>
+        ${footHtml ? `<div class="mt-1 text-[12px] font-medium leading-snug text-slate-600">${footHtml}</div>` : ''}
+      </div>`;
+    }
+
+    function moreBtn(listKey, total, limit) {
+      if (limit >= total) return '';
+      return `<div class="mt-2 flex items-center justify-between gap-2">
+        <span class="text-[12px] font-medium text-slate-600">${esc(t('shownCount', { a: limit, b: total }))}</span>
+        <button type="button" data-action="more" data-list="${listKey}" class="h-8 rounded-lg border border-slate-300 bg-white px-3 text-[12px] font-semibold text-slate-700 transition hover:bg-slate-50">${esc(t('viewMore'))}</button>
+      </div>`;
+    }
+
+    function footerNote() {
+      return `<footer class="px-1 pb-6 pt-2 text-center">
+        <p class="text-[12px] font-medium leading-relaxed text-slate-600">${esc(t('footerNote'))}</p>
+        <p class="mt-0.5 text-[12px] font-medium leading-relaxed text-slate-500">${esc(t('footerNote2'))}</p>
+      </footer>`;
+    }
+
+    function adminOverviewSection(v) {
+      const d = v.data;
+      const daily = state.period === 'daily';
+      const ring = ringOf(v.item, v.ptd);
+      const ringHtml = ring ? esc(ring) : '';
+      const timeF = timeFilterText();
+      const tiles = [];
+      tiles.push(overviewTile({ title: t('lessonsCompleted'), valueHtml: numVal(d.lessons.total, t('unitLesson'), 18), footHtml: ringHtml, link: linkBtn('calendar', timeF) }));
+      tiles.push(overviewTile({ title: t('consumption'), valueHtml: ptsVal(d.overview.points, 18), footHtml: ringHtml, link: linkBtn('transfers', timeF) }));
+      tiles.push(overviewTile({ title: t('rollbackLessons'), valueHtml: numVal(d.overview.rollback, t('unitLesson'), 18), footHtml: ringHtml, link: linkBtn('rollback', '') }));
+      tiles.push(overviewTile({ title: t('nearChanges'), valueHtml: numVal(d.overview.nearChange, t('unitTimes'), 18), footHtml: ringHtml, link: linkBtn('records', timeF) }));
+      if (!daily) {
+        tiles.push(overviewTile({ title: t('overdue'), valueHtml: ptsVal(d.overview.overdue, 18), footHtml: esc(t('asOfPoint')), link: linkBtn('transfers', timeF), extraClass: isTablet() ? '' : 'col-span-2' }));
+        if (isMasterAdmin()) {
+          const cov = d.overview.marginCoverage;
+          const uncovered = Math.round(d.lessons.total * (100 - cov) / 100);
+          const marginVal = d.overview.points - d.classes.payroll;
+          const foot = v.pending
+            ? `${esc(t('pendingDocNote'))}<br>${esc(t('marginNote'))}`
+            : `${esc(t('marginCoverage', { c: cov, u: uncovered }))}<br>${esc(t('marginNote'))}`;
+          tiles.push(overviewTile({
+            title: t('margin'),
+            valueHtml: v.pending ? pendingBadge() : ptsVal(marginVal, 18),
+            footHtml: foot,
+            link: linkBtn('payroll', timeF),
+            extraClass: isTablet() ? '' : 'col-span-2'
+          }));
+        }
+      }
+      const cols = isTablet() ? 'grid-cols-3' : 'grid-cols-2';
+      return `<section class="space-y-2">
+        <div class="flex items-center justify-between gap-2 px-1">
+          <h2 class="text-[14px] font-bold text-slate-900">${esc(t('overview'))}</h2>
+          ${daily
+            ? `<span class="rounded-full border border-slate-200 bg-white px-2.5 py-1 text-[12px] font-semibold text-slate-700">${esc(t('overviewDailyPill'))}</span>`
+            : `<span class="text-[12px] font-medium text-slate-600">${esc(t('overviewSub'))}</span>`}
+        </div>
+        <div class="grid ${cols} gap-2.5">${tiles.join('')}</div>
+      </section>`;
+    }
+
+    function lessonSection(v) {
+      const d = v.data;
+      const ring = ringOf(v.item, v.ptd);
+      const timeF = timeFilterText();
+      const cardA = `<div class="${CARD} p-3">
+        ${cardHead(t('lessonsCompleted'), `<span class="text-[12px] font-medium text-slate-600">${esc(t('scopeActualTeacher'))}</span>`, linkBtn('calendar', timeF))}
+        <div class="mt-2 flex flex-wrap items-baseline gap-1.5">${numVal(d.lessons.total, t('unitLesson'), 18)}${ring ? `<span class="ml-auto text-[12px] font-medium text-slate-600">${esc(ring)}</span>` : ''}</div>
+        <div class="mt-2 grid grid-cols-2 gap-1.5">
+          ${statTile(t('fixed1v1'), numVal(d.lessons.fixed, t('unitLesson')))}
+          ${statTile(t('temp1v1'), numVal(d.lessons.temp, t('unitLesson')))}
+          ${statTile(t('trial1v1'), numVal(d.lessons.trial, t('unitLesson')))}
+          ${statTile(t('groupClass'), numVal(d.lessons.group, t('unitLesson')))}
+        </div>
+      </div>`;
+      const cardB = `<div class="${CARD} p-3">
+        ${cardHead(t('subAndRollback'), `<span class="text-[12px] font-medium text-slate-600">${esc(t('scopeActualOrig'))}</span>`)}
+        <div class="mt-2 space-y-2">
+          ${subPanel(`<div class="flex items-center justify-between gap-2"><span class="text-[12px] font-bold text-slate-700">${esc(t('subBlock'))}</span>${linkBtn('calendar', timeF)}</div>
+            <div class="mt-2 grid grid-cols-3 gap-2">
+              ${miniStat(t('subTaught'), numVal(d.lessons.subTaught, t('unitLesson')))}
+              ${miniStat(t('subTaken'), numVal(d.lessons.subTaken, t('unitLesson')))}
+              ${miniStat(t('subRate'), pctVal(d.lessons.subRate))}
+            </div>`)}
+          ${subPanel(`<div class="flex items-center justify-between gap-2"><span class="text-[12px] font-bold text-slate-700">${esc(t('rollbackBlock'))}</span>${linkBtn('rollback', '')}</div>
+            <div class="mt-2 grid grid-cols-3 gap-2">
+              ${miniStat(t('rollbackLessons'), numVal(d.lessons.rollbackTotal, t('unitLesson')))}
+              ${miniStat(t('teacherFault'), numVal(d.lessons.rollbackTeacher, t('unitLesson')))}
+              ${miniStat(t('platformFault'), numVal(d.lessons.rollbackPlatform, t('unitLesson')))}
+            </div>
+            <div class="mt-2 text-[12px] font-medium text-slate-600">${esc(t('rollbackRate'))} <span class="font-mono font-bold text-slate-900">${Number(d.lessons.rollbackRate).toFixed(1)}%</span></div>`)}
+        </div>
+      </div>`;
+      const cardC = `<div class="${CARD} p-3">
+        ${cardHead(t('nearChanges'), `<span class="text-[12px] font-medium leading-snug text-slate-600">${esc(t('nearSubtitle'))}</span>`, linkBtn('records', timeF))}
+        <div class="mt-2 flex flex-wrap items-baseline justify-between gap-2">
+          ${numVal(d.lessons.nearTotal, t('unitTimes'), 18)}
+          <span class="text-[12px] font-medium text-slate-600">${esc(t('nearShare'))} <span class="font-mono font-bold text-slate-900">${Number(d.lessons.nearShare).toFixed(1)}%</span></span>
+        </div>
+        <div class="mt-2 grid grid-cols-3 gap-1.5">
+          ${statTile(t('nearLt3'), numVal(d.lessons.nearLt3, t('unitTimes')))}
+          ${statTile(t('near3to24'), numVal(d.lessons.near3to24, t('unitTimes')))}
+          ${statTile(t('nearGte24'), numVal(d.lessons.nearGte24, t('unitTimes')))}
+        </div>
+      </div>`;
+      return `<section class="space-y-2">
+        ${sectionHead(t('secLessons'), esc(t('scopeActualOrig')))}
+        <div class="grid ${grid2()} gap-2.5">${cardA}${cardB}</div>
+        ${cardC}
+      </section>`;
+    }
+
+    function dailyLessonSection(v) {
+      const d = v.data;
+      const timeF = timeFilterText();
+      const cardA = `<div class="${CARD} p-3">
+        ${cardHead(t('lessonsCompleted'), `<span class="text-[12px] font-medium text-slate-600">${esc(t('scopeActualTeacher'))}</span>`, linkBtn('calendar', timeF))}
+        <div class="mt-2">${numVal(d.lessons.total, t('unitLesson'), 18)}</div>
+        <div class="mt-2 grid grid-cols-2 gap-1.5">
+          ${statTile(t('fixed1v1'), numVal(d.lessons.fixed, t('unitLesson')))}
+          ${statTile(t('temp1v1'), numVal(d.lessons.temp, t('unitLesson')))}
+          ${statTile(t('trial1v1'), numVal(d.lessons.trial, t('unitLesson')))}
+          ${statTile(t('groupClass'), numVal(d.lessons.group, t('unitLesson')))}
+        </div>
+      </div>`;
+      const cardB = `<div class="${CARD} p-3">
+        ${cardHead(t('subAndRollback'), `<span class="text-[12px] font-medium text-slate-600">${esc(t('scopeActualOrig'))}</span>`)}
+        <div class="mt-2 space-y-2">
+          ${subPanel(`<div class="flex items-center justify-between gap-2"><span class="text-[12px] font-bold text-slate-700">${esc(t('subBlock'))}</span>${linkBtn('calendar', timeF)}</div>
+            <div class="mt-2">${miniStat(t('subTaught'), numVal(d.lessons.subTaught, t('unitLesson')))}</div>`)}
+          ${subPanel(`<div class="flex items-center justify-between gap-2"><span class="text-[12px] font-bold text-slate-700">${esc(t('rollbackBlock'))}</span>${linkBtn('rollback', '')}</div>
+            <div class="mt-2 grid grid-cols-3 gap-2">
+              ${miniStat(t('rollbackLessons'), numVal(d.lessons.rollbackTotal, t('unitLesson')))}
+              ${miniStat(t('teacherFault'), numVal(d.lessons.rollbackTeacher, t('unitLesson')))}
+              ${miniStat(t('platformFault'), numVal(d.lessons.rollbackPlatform, t('unitLesson')))}
+            </div>`)}
+        </div>
+      </div>`;
+      const cardC = `<div class="${CARD} p-3">
+        ${cardHead(t('nearChanges'), `<span class="text-[12px] font-medium leading-snug text-slate-600">${esc(t('nearSubtitle'))}</span>`, linkBtn('records', timeF))}
+        <div class="mt-2">${numVal(d.lessons.nearTotal, t('unitTimes'), 18)}</div>
+        <div class="mt-2 grid grid-cols-3 gap-1.5">
+          ${statTile(t('nearLt3'), numVal(d.lessons.nearLt3, t('unitTimes')))}
+          ${statTile(t('near3to24'), numVal(d.lessons.near3to24, t('unitTimes')))}
+          ${statTile(t('nearGte24'), numVal(d.lessons.nearGte24, t('unitTimes')))}
+        </div>
+      </div>`;
+      return `<section class="space-y-2">
+        ${sectionHead(t('secLessons'), esc(t('scopeActualOrig')))}
+        <div class="grid ${grid2()} gap-2.5">${cardA}${cardB}</div>
+        ${cardC}
+      </section>`;
+    }
+
+    function studentSection(v) {
+      const d = v.data;
+      const st = d.students;
+      const timeF = timeFilterText();
+      const cardOverview = `<div class="${CARD} p-3">
+        ${cardHead(t('studentOverview'), `<span class="text-[12px] font-medium text-slate-600">${esc(t('scopeStudent'))}</span>`, linkBtn('students', timeF))}
+        <div class="mt-2">
+          ${panelGrid([
+            miniStat(t('activeStudents'), numVal(st.active, t('unitPeople'))),
+            miniStat(t('newStudents'), numVal(st.newStudents, t('unitPeople'))),
+            miniStat(t('trialStudents'), numVal(st.trial, t('unitPeople'))),
+            miniStat(t('convertedStudents'), numVal(st.converted, t('unitPeople'))),
+            miniStat(t('trialConvRate'), pctVal(st.trialConvRate)),
+            miniStat(t('renewPayRate'), pctVal(st.renewPayRate))
+          ], 2)}
+        </div>
+      </div>`;
+      const pool = st.pool;
+      const cardPool = `<div class="${CARD} p-3">
+        ${cardHead(t('assetPool'), `<span class="text-[12px] font-medium text-slate-600">${esc(t('scopeFund'))}</span>`)}
+        <div class="mt-2 grid grid-cols-3 gap-1.5">
+          ${statTile(t('pendingPool'), numVal(pool.pending, t('unitLesson')))}
+          ${statTile(t('holdLessons'), numVal(pool.hold, t('unitLesson')))}
+          ${statTile(t('unconsumedPool'), numVal(pool.unconsumedLessons, t('unitLesson')), `<span class="font-mono text-[12px] font-bold text-slate-700">${fmt(pool.unconsumedPoints)} ${esc(t('unitPts'))}</span>`)}
+        </div>
+      </div>`;
+      const dormItems = st.dormant || [];
+      const dormLimit = Math.min(state.listLimits.dormant || 3, dormItems.length);
+      const dormRows = dormItems.slice(0, dormLimit).map((it) => `<div class="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-2.5 py-2">
+        <div class="min-w-0">
+          <div class="truncate font-mono text-[12px] font-bold text-slate-900">${esc(it.name)}</div>
+          <div class="mt-0.5 text-[12px] font-medium leading-snug text-slate-600">${esc(t('dormantMeta', { p: it.pending, d: it.days }))}</div>
+        </div>
+        <div class="shrink-0">${linkBtn('studentProfile', it.name, t('studentProfileLink'))}</div>
+      </div>`).join('');
+      const cardDormant = `<div class="${CARD} p-3">
+        <div class="flex items-start justify-between gap-2">
+          <div class="min-w-0">
+            <div class="text-[14px] font-bold leading-snug text-slate-900">${esc(t('dormantTitle'))}</div>
+            <div class="mt-0.5 text-[12px] font-medium leading-snug text-slate-600">${esc(t('dormantRule'))} · ${esc(t('scopeStudent'))}</div>
+          </div>
+          <span class="shrink-0 rounded-full border border-slate-300 bg-slate-100 px-2 py-0.5 text-[12px] font-bold leading-none text-slate-700">${fmt(dormItems.length)} ${esc(t('unitPeople'))}</span>
+        </div>
+        <div class="mt-2 space-y-1.5">${dormRows}</div>
+        ${moreBtn('dormant', dormItems.length, dormLimit)}
+      </div>`;
+      const unItems = st.unclaimedItems || [];
+      const expiring = unItems.filter((x) => x.daysLeft <= 5).length;
+      const unLimit = Math.min(state.listLimits.unclaimed || 3, unItems.length);
+      const unRows = unItems.slice(0, unLimit).map((it) => `<div class="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-2.5 py-2">
+        <div class="min-w-0">
+          <div class="truncate font-mono text-[12px] font-bold text-slate-900">${esc(it.name)}</div>
+          <div class="mt-0.5 text-[12px] font-medium leading-snug text-slate-600">${esc(t('unclaimedMeta', { d: it.daysLeft }))}</div>
+        </div>
+        <div class="shrink-0">${linkBtn('studentProfile', it.name, t('studentProfileLink'))}</div>
+      </div>`).join('');
+      const cardUnclaimed = `<div class="${CARD} p-3">
+        ${cardHead(t('unclaimedTitle'), `<span class="text-[12px] font-medium leading-snug text-slate-600">${esc(t('unclaimedSummary', { n: unItems.length, e: expiring }))} · ${esc(t('scopeStudent'))}</span>`)}
+        <div class="mt-2 space-y-1.5">${unRows}</div>
+        ${moreBtn('unclaimed', unItems.length, unLimit)}
+      </div>`;
+      return `<section class="space-y-2">
+        ${sectionHead(t('secStudents'))}
+        <div class="grid ${grid2()} gap-2.5">${cardOverview}${cardPool}</div>
+        <div class="grid ${grid2()} gap-2.5">${cardDormant}${cardUnclaimed}</div>
+      </section>`;
+    }
+
+    function teacherSection(v) {
+      const d = v.data;
+      const daily = state.period === 'daily';
+      const tr = d.teachers;
+      const timeF = timeFilterText();
+      const regular = Math.max(0, d.lessons.total - d.lessons.subTaught - d.lessons.group);
+
+      const list = tr.list || [];
+      const limit = Math.min(state.listLimits.teachers || 4, list.length);
+      const rows = list.slice(0, limit).map((x) => {
+        const statsText = daily
+          ? t('teacherRowStatsDaily', { l: x.lessons, s: x.subTaught, v: x.leave, a: x.late })
+          : t('teacherRowStats', { l: x.lessons, s: x.subTaught, v: x.leave });
+        const extra = daily ? '' : `<div class="mt-0.5 text-[12px] font-medium leading-snug text-slate-600">${esc(t('teacherRowExtra', { a: Number(x.attendanceRate).toFixed(1), o: x.openTotal, u: Number(x.utilization).toFixed(1) }))}</div>`;
+        return `<div class="flex items-start justify-between gap-2 rounded-xl border border-slate-200 bg-white px-2.5 py-2">
+          <div class="min-w-0">
+            <div class="truncate text-[14px] font-bold leading-tight text-slate-900">${esc(x.name)}</div>
+            <div class="mt-0.5 text-[12px] font-medium leading-snug text-slate-600">${esc(statsText)}</div>
+            ${extra}
+          </div>
+          <div class="shrink-0 pt-0.5">${linkBtn('teacherProfile', t('filterTeacherName', { v: x.name }), t('teacherProfileLink'))}</div>
+        </div>`;
+      }).join('');
+      const cardDetail = `<div class="${CARD} p-3">
+        ${cardHead(t('teacherDetailTitle'), `<span class="text-[12px] font-medium text-slate-600">${esc(t('teacherDetailSub', { c: tr.count, s: limit }))} · ${esc(daily ? t('scopeMixed') : t('scopeActualTeacher'))}</span>`)}
+        <div class="mt-2 space-y-1.5">${rows}</div>
+        ${moreBtn('teachers', list.length, limit)}
+      </div>`;
+      const fourTiles = `<div class="grid grid-cols-2 gap-1.5">
+        ${statTile(t('regular1v1'), numVal(regular, t('unitLesson')))}
+        ${statTile(t('subClass'), numVal(d.lessons.subTaught, t('unitLesson')))}
+        ${statTile(t('groupRegular'), numVal(d.lessons.group, t('unitLesson')))}
+        ${statTile(t('prepFee'), numVal(tr.dims.prep, t('unitLesson')))}
+      </div>`;
+
+      if (daily) {
+        const dayCard = `<div class="${CARD} p-3">
+          ${cardHead(t('capacityCard'), `<span class="text-[12px] font-medium text-slate-600">${esc(t('scopeMixed'))}</span>`, linkBtn('records', timeF))}
+          <div class="mt-2 space-y-2">
+            ${subPanel(`<div class="flex items-baseline justify-between gap-2"><span class="text-[12px] font-medium text-slate-600">${esc(t('teachersCount'))}</span>${numVal(tr.count, t('unitCount'))}</div>`)}
+            ${subPanel(`<div class="text-[12px] font-bold text-slate-700">${esc(t('lessonsFour'))}</div><div class="mt-2">${fourTiles}</div><div class="mt-1.5 text-[12px] font-medium text-slate-600">${esc(t('fourNote', { n: fmt(d.lessons.total) }))}</div>`)}
+            ${subPanel(`<div class="flex items-center justify-between gap-2"><span class="text-[12px] font-bold text-slate-700">${esc(t('leaveLessons'))}</span>${numVal(tr.leave.total, t('unitLesson'))}</div>
+              <div class="mt-2 grid grid-cols-3 gap-2">
+                ${miniStat(t('nearLt3'), numVal(tr.leave.lt3, t('unitLesson')))}
+                ${miniStat(t('near3to24'), numVal(tr.leave.h3to24, t('unitLesson')))}
+                ${miniStat(t('nearGte24'), numVal(tr.leave.gte24, t('unitLesson')))}
+              </div>`)}
+            ${subPanel(`<div class="grid grid-cols-3 gap-2">
+              ${miniStat(t('noShow'), numVal(tr.noShow, t('unitLesson')))}
+              ${miniStat(t('late'), numVal(tr.late, t('unitLesson')))}
+              ${miniStat(t('early'), numVal(tr.early, t('unitLesson')))}
+            </div>`)}
+          </div>
+        </div>`;
+        return `<section class="space-y-2">
+          ${sectionHead(t('secTeachers'), esc(t('scopeMixed')))}
+          ${dayCard}
+          ${cardDetail}
+        </section>`;
+      }
+
+      const cardCap = `<div class="${CARD} p-3">
+        ${cardHead(t('capacityCard'), `<span class="text-[12px] font-medium text-slate-600">${esc(t('scopeActualTeacher'))}</span>`, linkBtn('teachers', timeF))}
+        <div class="mt-2 space-y-2">
+          ${subPanel(`<div class="text-[12px] font-bold text-slate-700">${esc(t('lessonsFour'))}</div><div class="mt-2">${fourTiles}</div><div class="mt-1.5 text-[12px] font-medium text-slate-600">${esc(t('fourNote', { n: fmt(d.lessons.total) }))}</div>`)}
+          <div class="grid grid-cols-2 gap-2">
+            ${subPanel(`<div class="text-[12px] font-medium text-slate-600">${esc(t('teachersCount'))}</div><div class="mt-1">${numVal(tr.count, t('unitCount'))}</div>`)}
+            ${subPanel(`<div class="text-[12px] font-medium text-slate-600">${esc(t('origPlanned'))}</div><div class="mt-1">${numVal(tr.originalPlanned, t('unitLesson'))}</div>`)}
+          </div>
+          ${subPanel(`<div class="flex items-center justify-between gap-2"><span class="text-[12px] font-bold text-slate-700">${esc(t('openSlotsTitle'))}</span>${numVal(tr.openSlots.total, t('unitSlot'))}</div>
+            <div class="mt-2 grid grid-cols-3 gap-2">
+              ${miniStat(t('slotMorning'), numVal(tr.openSlots.m06_12, t('unitSlot')))}
+              ${miniStat(t('slotAfternoon'), numVal(tr.openSlots.m12_18, t('unitSlot')))}
+              ${miniStat(t('slotEvening'), numVal(tr.openSlots.m18_24, t('unitSlot')))}
+            </div>
+            <div class="mt-1.5 text-[12px] font-medium text-slate-600">${esc(t('openSlotsNote'))}</div>`)}
+          ${subPanel(`<div class="flex items-center justify-between gap-2"><span class="text-[12px] font-bold text-slate-700">${esc(t('utilization'))}</span>${pctVal(tr.utilization)}</div>
+            <div class="mt-1.5 text-[12px] font-medium leading-snug text-slate-600">${esc(t('utilNote'))} · ${esc(t('utilSub'))}</div>`)}
+        </div>
+      </div>`;
+
+      const cardAtt = `<div class="${CARD} p-3">
+        ${cardHead(t('attendanceCard'), `<span class="text-[12px] font-medium text-slate-600">${esc(t('scopeOrigActual'))}</span>`, linkBtn('records', timeF))}
+        <div class="mt-2 space-y-2">
+          ${subPanel(`<div class="flex items-center justify-between gap-2"><span class="text-[12px] font-bold text-slate-700">${esc(t('leaveLessons'))}</span>${numVal(tr.leave.total, t('unitLesson'))}</div>
+            <div class="mt-2 grid grid-cols-3 gap-2">
+              ${miniStat(t('nearLt3'), numVal(tr.leave.lt3, t('unitLesson')))}
+              ${miniStat(t('near3to24'), numVal(tr.leave.h3to24, t('unitLesson')))}
+              ${miniStat(t('nearGte24'), numVal(tr.leave.gte24, t('unitLesson')))}
+            </div>
+            <div class="mt-2 text-[12px] font-medium text-slate-600">${esc(t('leaveRate'))} <span class="font-mono font-bold text-slate-900">${Number(tr.leaveRate).toFixed(1)}%</span></div>`)}
+          <div class="grid grid-cols-2 gap-2">
+            ${subPanel(`<div class="text-[12px] font-medium leading-tight text-slate-600">${esc(t('unusualSub'))}</div><div class="mt-1">${numVal(tr.unusualSub, t('unitLesson'))}</div>`)}
+            ${subPanel(`<div class="text-[12px] font-medium leading-tight text-slate-600">${esc(t('subTakenRate'))}</div><div class="mt-1">${pctVal(tr.subTakenRate)}</div>`)}
+          </div>
+          ${subPanel(`<div class="text-[12px] font-bold text-slate-700">${esc(t('attendance'))}</div>
+            <div class="mt-2 grid grid-cols-3 gap-2">
+              ${miniStat(t('noShow'), numVal(tr.noShow, t('unitLesson')))}
+              ${miniStat(t('late'), numVal(tr.late, t('unitLesson')))}
+              ${miniStat(t('early'), numVal(tr.early, t('unitLesson')))}
+            </div>
+            <div class="mt-2 text-[12px] font-medium text-slate-600">${esc(t('attendanceRate'))} <span class="font-mono font-bold text-slate-900">${Number(tr.attendanceRate).toFixed(1)}%</span></div>`)}
+          ${subPanel(`<div class="flex items-center justify-between gap-2"><span class="text-[12px] font-bold text-slate-700">${esc(t('studentSideRef'))}</span>${numVal(tr.studentSide.total, t('unitLesson'))}</div>
+            <div class="mt-2 grid grid-cols-3 gap-2">
+              ${miniStat(t('studentSideLt3'), numVal(tr.studentSide.lt3, t('unitLesson')))}
+              ${miniStat(t('studentSideSameDay'), numVal(tr.studentSide.sameDay, t('unitLesson')))}
+              ${miniStat(t('studentSideNoShow'), numVal(tr.studentSide.noShow, t('unitLesson')))}
+            </div>
+            <div class="mt-1.5 text-[12px] font-medium leading-snug text-slate-600">${esc(t('studentSideNote'))}</div>`)}
+        </div>
+      </div>`;
+
+      return `<section class="space-y-2">
+        ${sectionHead(t('secTeachers'), esc(t('scopeOrigActual')))}
+        <div class="grid ${grid2()} gap-2.5">${cardCap}${cardAtt}</div>
+        ${cardDetail}
+      </section>`;
+    }
+
+    function classSection(v) {
+      const d = v.data;
+      const cl = d.classes;
+      const pending = v.pending;
+      const timeF = timeFilterText();
+      const cardOps = `<div class="${CARD} p-3">
+        ${cardHead(t('classOps'), `<span class="text-[12px] font-medium text-slate-600">${esc(t('scopeClassOwner'))}</span>`, linkBtn('classes', timeF))}
+        <div class="mt-2">
+          ${panelGrid([
+            miniStat(t('activeClasses'), numVal(cl.activeClasses, t('unitClass'))),
+            miniStat(t('fullRate'), pctVal(cl.fullRate)),
+            miniStat(t('groupLessons'), numVal(cl.lessons, t('unitLesson'))),
+            miniStat(t('groupPendingPool'), numVal(cl.pendingPool, t('unitLesson')))
+          ], 2)}
+        </div>
+      </div>`;
+      const clsName = (c) => (state.lang === 'en' ? c.nameEn : c.name);
+      const clsMon = (c) => (c.monitor === '平台托管' ? t('platformCustody') : c.monitor);
+      const clsRow = (c, meta) => `<div class="flex items-start justify-between gap-2 rounded-xl border border-slate-200 bg-white px-2.5 py-2">
+        <div class="min-w-0">
+          <div class="truncate text-[14px] font-bold leading-tight text-slate-900">${esc(clsName(c))}</div>
+          <div class="mt-0.5 text-[12px] font-medium leading-snug text-slate-600">${esc(meta)}</div>
+        </div>
+        <div class="shrink-0 pt-0.5">${linkBtn('classDetail', t('filterClass', { v: clsName(c) }), t('classDetailLink'))}</div>
+      </div>`;
+      const groups = [
+        { title: t('endingSoon'), items: cl.endingSoon || [], meta: (c) => t('classMetaEnding', { m: clsMon(c), s: c.seats, p: c.pending }) },
+        { title: t('poolZero'), items: cl.poolZero || [], meta: (c) => t('classMetaZero', { m: clsMon(c), s: c.seats }) },
+        { title: t('subOrPause'), items: cl.subOrPause || [], meta: (c) => t('classMetaThreshold', { m: clsMon(c), s: c.seats, sub: c.sub, pause: c.pause }) }
+      ];
+      const cardLists = `<div class="${CARD} p-3">
+        <div class="flex items-center justify-between gap-2">
+          <div class="text-[14px] font-bold text-slate-900">${esc(t('classLists'))}</div>
+          <span class="text-[12px] font-medium text-slate-600">${esc(t('scopeClassOwner'))}</span>
+        </div>
+        <div class="mt-2 space-y-2.5">
+          ${groups.map((g) => `<div>
+            <div class="flex items-center justify-between gap-2 px-0.5">
+              <span class="text-[12px] font-bold text-slate-700">${esc(g.title)}</span>
+              <span class="shrink-0 rounded-full border border-slate-300 bg-slate-100 px-2 py-0.5 text-[12px] font-bold leading-none text-slate-700">${fmt(g.items.length)} ${esc(t('unitClass'))}</span>
+            </div>
+            <div class="mt-1.5 space-y-1.5">${g.items.map((c) => clsRow(c, g.meta(c))).join('')}</div>
+          </div>`).join('')}
+        </div>
+      </div>`;
+      const np = cl.newPurchase;
+      const cardFin = `<div class="${CARD} p-3">
+        ${cardHead(t('financeCard'), `<span class="text-[12px] font-medium text-slate-600">${esc(t('scopeFund'))}</span>`, linkBtn('transfers', timeF))}
+        <div class="mt-2 space-y-2">
+          ${subPanel(`<div class="flex items-baseline justify-between gap-2"><span class="text-[12px] font-medium text-slate-600">${esc(t('consumption'))}</span>${ptsVal(cl.consumption, 18)}</div>
+            <div class="mt-2 border-t border-slate-100 pt-2">
+              <div class="flex items-baseline justify-between gap-2"><span class="text-[12px] font-medium text-slate-600">${esc(t('newPurchase'))}</span>${ptsVal(np.total, 16)}</div>
+              <div class="mt-1.5 grid grid-cols-2 gap-x-3 gap-y-1">
+                ${kvRow(t('purchaseRegular'), `<span class="font-mono text-[12px] font-bold text-slate-800">${fmt(np.regular)}</span>`)}
+                ${kvRow(t('purchaseTrial'), `<span class="font-mono text-[12px] font-bold text-slate-800">${fmt(np.trial)}</span>`)}
+                ${kvRow(t('purchaseRenewal'), `<span class="font-mono text-[12px] font-bold text-slate-800">${fmt(np.renewal)}</span>`)}
+                ${kvRow(t('purchaseGroup'), `<span class="font-mono text-[12px] font-bold text-slate-800">${fmt(np.group)}</span>`)}
+              </div>
+            </div>
+            <div class="mt-2 border-t border-slate-100 pt-2">
+              ${kvRow(t('refundTitle'), `<span class="text-[12px] font-bold text-slate-900">${esc(t('refundValue', { l: cl.refund.lessons, p: fmt(cl.refund.points) }))}</span>`)}
+            </div>`)}
+          ${subPanel(`<div class="text-[12px] font-bold text-slate-700">${esc(t('transferBlock'))}</div>
+            <div class="mt-2 space-y-1.5">
+              ${kvRow(t('transferDue'), pending ? pendingBadge() : `<span class="font-mono text-[14px] font-bold text-slate-900">${fmt(cl.transferDue)} <span class="text-[12px] font-semibold text-slate-600">${esc(t('unitPts'))}</span></span>`)}
+              ${kvRow(t('transferPaid'), pending ? pendingBadge() : `<span class="font-mono text-[14px] font-bold text-slate-900">${fmt(cl.transferPaid)} <span class="text-[12px] font-semibold text-slate-600">${esc(t('unitPts'))}</span></span>`)}
+              ${kvRow(t('overdue'), `<span class="font-mono text-[14px] font-bold text-slate-900">${fmt(cl.overdue)} <span class="text-[12px] font-semibold text-slate-600">${esc(t('unitPts'))}</span></span>`)}
+            </div>
+            ${pending ? `<div class="mt-1.5 text-[12px] font-medium leading-snug text-slate-600">${esc(t('pendingDocNote'))}</div>` : ''}`)}
+        </div>
+      </div>`;
+
+      let extraCards = '';
+      if (isMasterAdmin()) {
+        const cov = d.overview.marginCoverage;
+        const uncovered = Math.round(d.lessons.total * (100 - cov) / 100);
+        const marginVal = d.overview.points - cl.payroll;
+        extraCards += `<div class="${CARD} p-3">
+          ${cardHead(t('marginCard'), `<span class="text-[12px] font-medium text-slate-600">${esc(t('masterOnly'))} · ${esc(t('scopeActualTeacher'))}</span>`, linkBtn('payroll', timeF))}
+          <div class="mt-2">
+            ${subPanel(`<div class="grid grid-cols-2 gap-3">
+              ${miniStat(t('payroll'), pending ? pendingBadge() : ptsVal(cl.payroll, 16))}
+              ${miniStat(t('margin'), pending ? pendingBadge() : ptsVal(marginVal, 16))}
+            </div>
+            <div class="mt-2 border-t border-slate-100 pt-2 text-[12px] font-medium leading-snug text-slate-600">${esc(pending ? t('pendingDocNote') : t('marginCoverage', { c: cov, u: uncovered }))}</div>
+            <div class="mt-1 text-[12px] font-medium leading-snug text-slate-600">${esc(t('marginNote'))}</div>`)}
+          </div>
+        </div>`;
+      }
+      if (isAdminRole()) {
+        const rows = (cl.comparison || []).map((r) => {
+          const name = state.lang === 'en' ? r.nameEn : r.name;
+          const dueHtml = pending ? pendingBadge() : `<span class="font-mono text-[12px] font-bold text-slate-900">${fmt(r.due)}</span>`;
+          const paidHtml = pending ? pendingBadge() : `<span class="font-mono text-[12px] font-bold text-slate-900">${fmt(r.paid)}</span>`;
+          return `<div class="rounded-xl border border-slate-200 bg-white p-2.5">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-[14px] font-bold text-slate-900">${esc(name)}</span>
+            </div>
+            <div class="mt-1 text-[12px] font-medium leading-snug text-slate-600">${esc(t('comparisonLine1', { l: r.lessons, p: fmt(r.consumption) }))}</div>
+            <div class="mt-0.5 text-[12px] font-medium leading-snug text-slate-600">${esc(t('comparisonLine2', { r: r.rollback, n: r.nearChange }))}</div>
+            <div class="mt-2 grid grid-cols-3 gap-2">
+              ${miniStat(t('due'), dueHtml)}
+              ${miniStat(t('paid'), paidHtml)}
+              ${miniStat(t('overdueShort'), numVal(r.overdue, t('unitPts')))}
+            </div>
+          </div>`;
+        }).join('');
+        extraCards += `<div class="${CARD} p-3">
+          ${cardHead(t('comparisonTitle'), `<span class="text-[12px] font-medium text-slate-600">${esc(t('comparisonSub'))}</span>`, linkBtn('transfers', t('comparisonLinkFilter'), t('transfersLink')))}
+          <div class="mt-2 space-y-1.5">${rows}</div>
+        </div>`;
+      }
+
+      return `<section class="space-y-2">
+        ${sectionHead(t('secClasses'), esc(t('scopeMixed')))}
+        <div class="grid ${grid2()} gap-2.5">${cardOps}${cardFin}</div>
+        ${cardLists}
+        ${extraCards}
+      </section>`;
+    }
+
+    function dailyClassSection(v) {
+      const d = v.data;
+      return `<section class="space-y-2">
+        ${sectionHead(t('secClasses'), esc(t('scopeMixed')))}
+        <div class="${CARD} p-3">
+          ${cardHead(t('classFlow'), `<span class="text-[12px] font-medium text-slate-600">${esc(t('scopeMixed'))}</span>`, linkBtn('transfers', timeFilterText()))}
+          <div class="mt-2 grid grid-cols-2 gap-1.5">
+            ${statTile(t('groupLessons'), numVal(d.classes.lessons, t('unitLesson')))}
+            ${statTile(t('consumption'), ptsVal(d.classes.consumption, 16))}
+          </div>
+        </div>
+      </section>`;
+    }
+
+    function renderAdminContent(v) {
+      const daily = state.period === 'daily';
+      return [
+        renderPageHeader(v),
+        renderPeriodArea(),
+        renderFilterBar(),
+        adminOverviewSection(v),
+        daily ? dailyLessonSection(v) : lessonSection(v),
+        daily ? '' : studentSection(v),
+        teacherSection(v),
+        daily ? dailyClassSection(v) : classSection(v),
+        footerNote()
+      ].join('');
+    }
+
+    /* ------------------------------------------------------------------
+     * 老师端：我的数据（零积分、零学员名单）
+     * ------------------------------------------------------------------ */
+    function teacherOverviewSection(v, tiles, cols) {
+      return `<section class="space-y-2">
+        <div class="px-1">
+          <h2 class="text-[14px] font-bold text-slate-900">${esc(t('overview'))}</h2>
+          <p class="mt-0.5 text-[12px] font-medium leading-snug text-slate-600">${esc(t('teacherOwnNote'))}</p>
+        </div>
+        <div class="grid ${cols} gap-2.5">${tiles.join('')}</div>
+      </section>`;
+    }
+
+    function renderTeacherContent(v) {
+      const d = v.data;
+      const daily = state.period === 'daily';
+      const item = v.item;
+      const ptd = v.ptd;
+      const ring = ringOf(item, ptd);
+      const timeF = timeFilterText();
+      const reg = Math.max(0, d.lessons.total - d.lessons.sub - d.lessons.group);
+
+      const tiles = [];
+      tiles.push(overviewTile({ title: t('lessonsCompleted'), valueHtml: numVal(d.lessons.total, t('unitLesson'), 18), footHtml: ring ? esc(ring) : '', link: linkBtn('history', timeF) }));
+      tiles.push(overviewTile({ title: t('subTaught'), valueHtml: numVal(d.lessons.sub, t('unitLesson'), 18), footHtml: esc(t('scopeActualTeacher')) }));
+      if (!daily) tiles.push(overviewTile({ title: t('subTaken'), valueHtml: numVal(d.lessons.subTaken, t('unitLesson'), 18), footHtml: esc(t('scopeOrigTeacher')) }));
+      tiles.push(overviewTile({ title: t('leaveLessons'), valueHtml: numVal(d.leave.total, t('unitLesson'), 18), footHtml: esc(t('scopeOrigTeacher')) }));
+      const ovCols = isTablet() ? (daily ? 'grid-cols-3' : 'grid-cols-4') : 'grid-cols-2';
+
+      const fourTiles = `<div class="grid grid-cols-2 gap-1.5">
+        ${statTile(t('regular1v1'), numVal(reg, t('unitLesson')))}
+        ${statTile(t('subClass'), numVal(d.lessons.sub, t('unitLesson')))}
+        ${statTile(t('groupRegular'), numVal(d.lessons.group, t('unitLesson')))}
+        ${statTile(t('prepFee'), numVal(d.lessons.prep, t('unitLesson')))}
+      </div>`;
+
+      if (daily) {
+        const secCap = `<section class="space-y-2">
+          ${sectionHead(t('capacity'), esc(t('scopeActualTeacher')))}
+          <div class="${CARD} p-3">
+            ${cardHead(t('diffTitle'), `<span class="text-[12px] font-medium text-slate-600">${esc(t('scopeActualTeacher'))}</span>`, linkBtn('history', timeF))}
+            <div class="mt-2">${fourTiles}</div>
+            <div class="mt-1.5 text-[12px] font-medium text-slate-600">${esc(t('fourNote', { n: fmt(d.lessons.total) }))}</div>
+          </div>
+        </section>`;
+        const secAtt = `<section class="space-y-2">
+          ${sectionHead(t('attendance'), esc(t('scopeOrigActual')))}
+          <div class="${CARD} p-3">
+            ${cardHead(t('leaveLessons'), `<span class="text-[12px] font-medium text-slate-600">${esc(t('scopeOrigTeacher'))}</span>`)}
+            <div class="mt-2">${numVal(d.leave.total, t('unitLesson'), 18)}</div>
+            <div class="mt-2 grid grid-cols-3 gap-1.5">
+              ${statTile(t('nearLt3'), numVal(d.leave.lt3, t('unitLesson')))}
+              ${statTile(t('near3to24'), numVal(d.leave.h3to24, t('unitLesson')))}
+              ${statTile(t('nearGte24'), numVal(d.leave.gte24, t('unitLesson')))}
+            </div>
+          </div>
+          <div class="${CARD} p-3">
+            ${cardHead(t('attendanceCard'), `<span class="text-[12px] font-medium text-slate-600">${esc(t('scopeActualTeacher'))}</span>`)}
+            <div class="mt-2 grid grid-cols-3 gap-1.5">
+              ${statTile(t('noShow'), numVal(d.attendance.noShow, t('unitLesson')))}
+              ${statTile(t('late'), numVal(d.attendance.late, t('unitLesson')))}
+              ${statTile(t('early'), numVal(d.attendance.early, t('unitLesson')))}
+            </div>
+          </div>
+        </section>`;
+        return [renderPageHeader(v), renderPeriodArea(), teacherOverviewSection(v, tiles, ovCols), secCap, secAtt, footerNote()].join('');
+      }
+
+      const secCap = `<section class="space-y-2">
+        ${sectionHead(t('capacity'), esc(t('scopeActualTeacher')))}
+        <div class="grid ${grid2()} gap-2.5">
+          <div class="${CARD} p-3">
+            ${cardHead(t('diffTitle'), `<span class="text-[12px] font-medium text-slate-600">${esc(t('scopeActualTeacher'))}</span>`, linkBtn('history', timeF))}
+            <div class="mt-2">${fourTiles}</div>
+            <div class="mt-1.5 text-[12px] font-medium text-slate-600">${esc(t('fourNote', { n: fmt(d.lessons.total) }))}</div>
+          </div>
+          <div class="${CARD} p-3">
+            ${cardHead(t('openSlotsTitle'), `<span class="text-[12px] font-medium text-slate-600">${esc(t('openSlotsNote'))} · ${esc(t('scopeSelfShort'))}</span>`)}
+            <div class="mt-2">${numVal(d.openSlots.total, t('unitSlot'), 18)}</div>
+            <div class="mt-2 grid grid-cols-3 gap-1.5">
+              ${statTile(t('slotMorning'), numVal(d.openSlots.m06_12, t('unitSlot')))}
+              ${statTile(t('slotAfternoon'), numVal(d.openSlots.m12_18, t('unitSlot')))}
+              ${statTile(t('slotEvening'), numVal(d.openSlots.m18_24, t('unitSlot')))}
+            </div>
+          </div>
+        </div>
+        <div class="${CARD} p-3">
+          ${cardHead(t('utilization'), `<span class="text-[12px] font-medium text-slate-600">${esc(t('utilSub'))} · ${esc(t('scopeSelfShort'))}</span>`)}
+          <div class="mt-2 flex flex-wrap items-baseline justify-between gap-2">
+            <span class="font-mono text-[18px] font-bold leading-none text-slate-900 tabular-nums">${Number(d.utilization).toFixed(1)}%</span>
+            <span class="text-[12px] font-medium text-slate-600">${esc(t('utilNote'))}</span>
+          </div>
+        </div>
+      </section>`;
+      const secAtt = `<section class="space-y-2">
+        ${sectionHead(t('attendance'), esc(t('scopeOrigActual')))}
+        <div class="grid ${grid2()} gap-2.5">
+          <div class="${CARD} p-3">
+            ${cardHead(t('leaveLessons'), `<span class="text-[12px] font-medium text-slate-600">${esc(t('scopeOrigTeacher'))}</span>`, linkBtn('records', timeF))}
+            <div class="mt-2">${numVal(d.leave.total, t('unitLesson'), 18)}</div>
+            <div class="mt-2 grid grid-cols-3 gap-1.5">
+              ${statTile(t('nearLt3'), numVal(d.leave.lt3, t('unitLesson')))}
+              ${statTile(t('near3to24'), numVal(d.leave.h3to24, t('unitLesson')))}
+              ${statTile(t('nearGte24'), numVal(d.leave.gte24, t('unitLesson')))}
+            </div>
+          </div>
+          <div class="${CARD} p-3">
+            ${cardHead(t('attendanceCard'), `<span class="text-[12px] font-medium text-slate-600">${esc(t('scopeActualTeacher'))}</span>`, linkBtn('records', timeF))}
+            <div class="mt-2 space-y-2">
+              ${subPanel(`<div class="text-[12px] font-medium leading-tight text-slate-600">${esc(t('unusualSub'))}</div><div class="mt-1">${numVal(d.attendance.unusualSub, t('unitLesson'))}</div>`)}
+              ${subPanel(`<div class="grid grid-cols-3 gap-2">
+                ${miniStat(t('noShow'), numVal(d.attendance.noShow, t('unitLesson')))}
+                ${miniStat(t('late'), numVal(d.attendance.late, t('unitLesson')))}
+                ${miniStat(t('early'), numVal(d.attendance.early, t('unitLesson')))}
+              </div>
+              <div class="mt-2 border-t border-slate-100 pt-2 text-[12px] font-medium text-slate-600">${esc(t('attendanceRate'))} <span class="font-mono font-bold text-slate-900">${Number(d.attendance.attendanceRate).toFixed(1)}%</span></div>`)}
+            </div>
+          </div>
+        </div>
+      </section>`;
+      const secRef = `<section class="space-y-2">
+        ${sectionHead(t('reference'), esc(t('scopeSelfShort')))}
+        <div class="${CARD} p-3">
+          <div class="flex items-center justify-between gap-2">
+            <div class="text-[14px] font-bold text-slate-900">${esc(t('studentSideRef'))}</div>
+            ${numVal(d.studentSide.total, t('unitLesson'), 18)}
+          </div>
+          <div class="mt-2 grid grid-cols-3 gap-1.5">
+            ${statTile(t('studentSideLt3'), numVal(d.studentSide.lt3, t('unitLesson')))}
+            ${statTile(t('studentSideSameDay'), numVal(d.studentSide.sameDay, t('unitLesson')))}
+            ${statTile(t('studentSideNoShow'), numVal(d.studentSide.noShow, t('unitLesson')))}
+          </div>
+          <div class="mt-2 text-[12px] font-medium leading-snug text-slate-600">${esc(t('studentSideNote'))}</div>
+        </div>
+      </section>`;
+      return [renderPageHeader(v), renderPeriodArea(), teacherOverviewSection(v, tiles, ovCols), secCap, secAtt, secRef, footerNote()].join('');
+    }
+
+    /* ------------------------------------------------------------------
+     * 加载 / 空态 / 错误态
+     * ------------------------------------------------------------------ */
+    function loadingPanel() {
+      return `<div class="flex flex-col items-center justify-center rounded-2xl border border-slate-300 bg-slate-50/70 px-6 py-14 text-center" role="status" aria-live="polite">
+        ${icon('loader-circle', 'h-6 w-6 animate-spin text-slate-600')}
+        <div class="mt-2 text-[14px] font-semibold text-slate-700">${esc(t('loading'))}</div>
+      </div>`;
+    }
+    function emptyPanel() {
+      return `<div class="flex flex-col items-center justify-center rounded-2xl border border-slate-300 bg-slate-50/70 px-6 py-12 text-center">
+        <div class="grid h-12 w-12 place-items-center rounded-2xl bg-white text-slate-600 ring-1 ring-slate-200">${icon('inbox', 'h-5 w-5')}</div>
+        <div class="mt-3 text-[16px] font-bold text-slate-900">${esc(t('emptyTitle'))}</div>
+        <div class="mt-1 max-w-[260px] text-[12px] font-medium leading-relaxed text-slate-600">${esc(t('emptyReason'))}</div>
+      </div>`;
+    }
+    function errorPanel() {
+      return `<div class="flex flex-col items-center justify-center rounded-2xl border border-slate-300 bg-slate-50/70 px-6 py-12 text-center">
+        <div class="grid h-12 w-12 place-items-center rounded-2xl bg-white text-slate-600 ring-1 ring-slate-200">${icon('alert-circle', 'h-5 w-5')}</div>
+        <div class="mt-3 text-[16px] font-bold text-slate-900">${esc(t('errorTitle'))}</div>
+        <div class="mt-1 max-w-[260px] text-[12px] font-medium leading-relaxed text-slate-600">${esc(t('errorDesc'))}</div>
+        <button type="button" data-action="retry" class="mt-4 inline-flex h-11 items-center justify-center rounded-xl border border-slate-300 bg-white px-4 text-[14px] font-medium text-slate-800 transition hover:bg-slate-50 active:bg-slate-100">${esc(t('retry'))}</button>
+      </div>`;
+    }
+
+    function renderContent() {
+      const v = getViewData();
+      const wrapCls = `mx-auto w-full ${isTablet() ? 'max-w-[720px]' : 'max-w-[640px]'} space-y-3 px-4 py-3 pb-10`;
+      const statePanel = state.loading
+        ? loadingPanel()
+        : (state.viewState === 'empty' ? emptyPanel() : (state.viewState === 'error' ? errorPanel() : ''));
+      if (statePanel) {
+        return `<div class="${wrapCls}">
+          ${renderPageHeader(v)}
+          ${renderPeriodArea()}
+          ${renderFilterBar()}
+          ${statePanel}
+        </div>`;
+      }
+      return `<div class="${wrapCls}">${isTeacher() ? renderTeacherContent(v) : renderAdminContent(v)}</div>`;
+    }
+
+    function renderAll() {
+      const frame = $('frame');
+      frame.className = `relative flex shrink-0 flex-col overflow-hidden rounded-3xl bg-white shadow-2xl ring-1 ring-slate-300 transition-all duration-300 ${isTablet() ? 'h-[860px] w-[768px]' : 'h-[812px] w-[390px]'}`;
+      const contentEl = $('content');
+      const top = contentEl.scrollTop;
+      $('banner').innerHTML = renderBanner();
+      contentEl.innerHTML = renderContent();
+      $('bottomnav').innerHTML = renderNav();
+      renderModal();
+      syncConsole();
+      syncUrl();
+      contentEl.scrollTop = top;
+      ico();
+    }
+
+    /* ------------------------------------------------------------------
+     * 事件委托
+     * ------------------------------------------------------------------ */
+    function pickPeriod(id) {
+      const item = PERIODS[state.period].items.find((x) => x.id === id);
+      if (!item) { closeModal(); return; }
+      if (item.disabled) {
+        state.modal = null;
+        renderModal();
+        ico();
+        toast(t(item.reason === 'today' ? 'blockedToday' : 'blockedFuture'));
+        return;
+      }
+      if (item.id === state.periodId && !state.ptd) { closeModal(); return; }
+      state.modal = null;
+      state.periodId = item.id;
+      state.ptd = false;
+      resetScroll();
+      withLoading();
+    }
+
+    function handleAction(el) {
+      const action = el.dataset.action;
+      if (action === 'role') return setRole(el.dataset.role);
+      if (action === 'period') return setPeriodType(el.dataset.period);
+      if (action === 'state') return setViewState(el.dataset.state);
+      if (action === 'device') return setDevice(el.dataset.device);
+      if (action === 'lang') return setLang(el.dataset.lang);
+      if (action === 'reset') return resetPrototype();
+      if (action === 'prev-period') return periodStep(-1);
+      if (action === 'next-period') return periodStep(1);
+      if (action === 'toggle-ptd') return togglePtd();
+      if (action === 'open-picker') return openPicker(el.dataset.picker);
+      if (action === 'close-modal') return closeModal();
+      if (action === 'pick-period') return pickPeriod(el.dataset.id);
+      if (action === 'reset-period') return resetToCurrentPeriod();
+      if (action === 'pick-filter') return pickFilter(el.dataset.picker, el.dataset.value);
+      if (action === 'reset-filter') return resetFilter(el.dataset.picker);
+      if (action === 'more') return moreList(el.dataset.list);
+      if (action === 'drill') return handleDrill(el);
+      if (action === 'retry') return retryLoad();
+      if (action === 'bell') return toast(t('bellToast'));
+      if (action === 'nav') return toast(t('navToast', { v: el.dataset.label || el.dataset.tab || '' }));
+    }
+
+    document.getElementById('console').addEventListener('click', (event) => {
+      const el = event.target.closest('[data-action]');
+      if (el) handleAction(el);
+    });
+    document.getElementById('frame').addEventListener('click', (event) => {
+      const el = event.target.closest('[data-action]');
+      if (el) handleAction(el);
+    });
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && state.modal) closeModal();
+    });
+    {
+      const collapseBtn = document.querySelector('[data-console-collapse]');
+      const expandBtn = document.querySelector('[data-console-expand]');
+      if (collapseBtn) collapseBtn.addEventListener('click', () => { applyNavCollapsed(true); writeNavCollapsed(true); });
+      if (expandBtn) expandBtn.addEventListener('click', () => { applyNavCollapsed(false); writeNavCollapsed(false); });
+      applyNavCollapsed(readNavCollapsed());
+    }
+
+    /* ------------------------------------------------------------------
+     * 首屏
+     * ------------------------------------------------------------------ */
+    renderAll();
+  </script>
+</body>
+</html>
+  </script>
+</body>
+</html>

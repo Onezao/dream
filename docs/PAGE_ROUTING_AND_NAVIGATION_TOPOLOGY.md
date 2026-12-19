@@ -148,6 +148,18 @@
 
 ---
 
+### 跨模块：运营报表 (Operations Reports)
+
+| 页面名称 | 原型文件 URL (纯净) | 原型跨页带参示例 (Deep Link) | 真实前端路由 URL (双轨制) | 实体参数 | 页面形态 | 归属底栏 Tab | 角色权限 | 上一步入口 (From) | 返回兜底 (Fallback) |
+| :--- | :--- | :--- | :--- | :---: | :---: | :---: | :---: | :--- | :--- |
+| **运营报表（管理员）** | 待产出 | `?period=weekly&week=2026-W50` | **`/admin/reports`** | Query `?period=`（`daily` / `weekly` / `cycle`）+ `?date=` / `?week=` / `?cycle=`（均可选） | Page | `Tab 3: ops` | `admin` | Tab 3【教务中心】顶栏常驻入口 `📊 运营报表` | `/admin/ops` |
+| **运营报表（班长）** | 待产出 | `?period=weekly&week=2026-W50` | **`/monitor/reports`** | 同上 | Page | `Tab 3: ops` | `monitor` | Tab 3【教务中心】顶栏常驻入口 `📊 运营报表` | `/monitor/ops` |
+| **我的数据（老师）** | 待产出 | `?period=cycle&cycle=12` | **`/teacher/reports`** | 同上 | Page | `Tab 3: ops` | `teacher` | Tab 3【教学资源】入口 `📊 我的数据` | `/teacher/resources` |
+
+> 报表页面为纯只读，不提供新增、编辑、删除、导出与订阅入口；家长端无入口且物理不可见。口径与权限见 [operations_reports.md](./prd/operations_reports.md)。
+
+---
+
 ## 4. 前后端开发实现参考代码片段
 
 ### 4.1 原型页面参数读取与优雅降级标准代码 (Prototype Vanilla JS)

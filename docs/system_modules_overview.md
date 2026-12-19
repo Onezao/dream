@@ -276,3 +276,4 @@ flowchart TD
 | **模块四** | 站内信、30分钟超时兜底邮件、紧急并发通知（中英双语） | 📝 **PRD 已就绪** | `docs/prd/module4_notification.md` |
 | **模块 5A** | 凌晨02:00结课、异常未上课回退补生、单向转账单归集、小班自负盈亏预留 | 📝 **PRD 已就绪** | `docs/prd/m5a_transfer_collection.md` |
 | **模块 5B** | 教师周课酬单（只出节数单）、平台周工具费报表、管理员发薪闭环 | 📝 **PRD 已就绪** | `docs/prd/m5b_weekly_settlement.md` |
+| **运营报表** | 日报 / 周报 / 轮报只读汇总（课次、学员、老师产能与考勤、小班与收支），不拥有业务实体，不作为结算或对账依据 | 📝 **PRD 已就绪** | `docs/prd/operations_reports.md` |
