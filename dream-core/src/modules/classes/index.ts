@@ -4,3 +4,4 @@ export * from './classes.types.js';
 export * from './ClassOrderLockAdapter.js';
 export * from './ClassService.js';
 export * from './ClassStudentService.js';
+export * from './ParentOpenClassService.js';

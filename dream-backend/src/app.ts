@@ -64,6 +64,7 @@ import {
   type OpsTodoAggregatePort,
   type OrderTeacherPricingPort,
   ParentHomeFeedPort,
+  ParentOpenClassService,
   PriceTierService,
   PriceTierUsageCheckPort,
   ScheduleHoldService,
@@ -187,6 +188,7 @@ export interface BuildAppOptions {
   classLifecycleGuardPort?: ClassLifecycleGuardPort;
   coursewareUsagePort?: CoursewareUsagePort;
   learningProgressAuthPort?: LearningProgressAuthPort;
+  parentOpenClassService?: ParentOpenClassService;
   notificationCenterService?: NotificationCenterService;
   courseOrderService?: CourseOrderService;
   creditDeductionService?: CreditDeductionService;
@@ -678,6 +680,7 @@ export async function buildApp(options?: BuildAppOptions) {
     coursewareUsagePort,
     learningProgressAuthPort,
     systemConfigService: options?.systemConfigService,
+    parentOpenClassService: options?.parentOpenClassService,
   });
 
   await app.register(notificationsRoutes, {

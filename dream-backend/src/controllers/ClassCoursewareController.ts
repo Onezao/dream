@@ -24,6 +24,7 @@ import {
   LearningProgressAuthPort,
   LearningProgressService,
   LearningProgressTargetType,
+  ParentOpenClassService,
   SaveLearningProgressConfigInput,
   SystemConfigService,
   UpdateCoursewareInput,
@@ -43,6 +44,7 @@ export interface ClassCoursewareControllerDeps {
   coursewareUsagePort?: CoursewareUsagePort;
   learningProgressAuthPort?: LearningProgressAuthPort;
   systemConfigService?: SystemConfigService;
+  parentOpenClassService?: ParentOpenClassService;
 }
 
 export class ClassCoursewareController {
@@ -52,6 +54,7 @@ export class ClassCoursewareController {
   private readonly learningProgressService: LearningProgressService;
   private readonly classDissolveWorkflow: ClassDissolveWorkflow;
   private readonly systemConfigService?: SystemConfigService;
+  private readonly parentOpenClassService: ParentOpenClassService;
 
   constructor(deps: ClassCoursewareControllerDeps = {}) {
     this.classService =
@@ -81,6 +84,7 @@ export class ClassCoursewareController {
       });
 
     this.systemConfigService = deps.systemConfigService;
+    this.parentOpenClassService = deps.parentOpenClassService ?? new ParentOpenClassService();
   }
 
   private getAuthenticatedUser(request: FastifyRequest): AuthUser {
@@ -149,6 +153,29 @@ export class ClassCoursewareController {
     }
     return found;
   }
+
+  // ==========================================
+  // Parent Open Group Classes (M1C)
+  // ==========================================
+
+  listParentOpenClasses = async (
+    request: FastifyRequest,
+    reply: FastifyReply
+  ): Promise<void> => {
+    const user = this.getAuthenticatedUser(request);
+    const data = await this.parentOpenClassService.listOpenClassesForParent(user.id);
+    return reply.status(200).send({ data });
+  };
+
+  getParentOpenClassContact = async (
+    request: FastifyRequest,
+    reply: FastifyReply
+  ): Promise<void> => {
+    const user = this.getAuthenticatedUser(request);
+    const { id } = request.params as { id: string };
+    const data = await this.parentOpenClassService.getOpenClassContactForParent(user.id, id);
+    return reply.status(200).send({ data });
+  };
 
   // ==========================================
   // Group Classes (M1C)

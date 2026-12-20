@@ -82,6 +82,14 @@ export interface ParentUpcomingLessonRowRecord {
   leaveState: TimeslotLeaveState;
 }
 
+export interface FutureScheduledGroupSlotRowRecord {
+  classId: string;
+  lessonDate: string;
+  slotStartAt: string;
+  slotEndAt: string;
+  lessonStartAt: Date;
+}
+
 export interface TeacherDashboardSlotRowRecord {
   id: string;
   slotKind: TimeslotKind;
@@ -2583,6 +2591,48 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
       teacherDisplayName: '',
       kind: row.slot_kind === 'GROUP' ? 'group_class' : '1v1',
       status: row.status,
+    }));
+  }
+
+  /**
+   * Batch-lists future SCHEDULED GROUP timeslots for the given class IDs to build schedule summaries.
+   * Note: `dream.timeslots` has no `deleted_at` column.
+   */
+  async listFutureScheduledGroupSlotsByClassIds(
+    classIds: string[],
+    client?: PoolClient
+  ): Promise<FutureScheduledGroupSlotRowRecord[]> {
+    if (classIds.length === 0) {
+      return [];
+    }
+
+    const sql = `
+      SELECT class_id, lesson_date, slot_start_at, slot_end_at, lesson_start_at
+      FROM ${this.fullTableName}
+      WHERE class_id = ANY($1::text[])
+        AND slot_kind = 'GROUP'
+        AND status = 'SCHEDULED'
+        AND lesson_start_at >= NOW()
+      ORDER BY class_id ASC, lesson_date ASC, slot_start_at ASC, id ASC;
+    `;
+
+    const rows = await this.executeQuery<
+      QueryResultRow & {
+        class_id: string;
+        lesson_date: Date | string;
+        slot_start_at: string;
+        slot_end_at: string;
+        lesson_start_at: Date | string;
+      }
+    >(sql, [classIds], client);
+
+    return rows.map((row) => ({
+      classId: row.class_id,
+      lessonDate: normalizeDateOnly(row.lesson_date) ?? '',
+      slotStartAt: normalizeTimeHm(row.slot_start_at) ?? '',
+      slotEndAt: normalizeTimeHm(row.slot_end_at) ?? '',
+      lessonStartAt:
+        row.lesson_start_at instanceof Date ? row.lesson_start_at : new Date(row.lesson_start_at),
     }));
   }
 }
