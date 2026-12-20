@@ -1,0 +1,1003 @@
+<!DOCTYPE html>
+<!-- /** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */ -->
+<!-- 交互演示页：家长端约课大厅与未报满小班课浏览（纯联系引导）。纯前端 Mock，不连接任何服务，不触碰生产代码。遵循 DESIGN.md 与 docs/prd/m1c_classes.md -->
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Dream · 约课大厅（小班课发现）</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            brand: { 50: '#eef2ff', 100: '#e0e7ff', 500: '#6366f1', 600: '#4f46e5', 700: '#4338ca', 900: '#1e1b4b' }
+          },
+          fontFamily: {
+            sans: ['-apple-system', 'BlinkMacSystemFont', 'PingFang SC', 'Inter', 'Segoe UI', 'Roboto', 'sans-serif'],
+            mono: ['ui-monospace', 'SFMono-Regular', 'Menlo', 'Monaco', 'Consolas', 'monospace']
+          }
+        }
+      }
+    };
+  </script>
+</head>
+<body class="min-h-screen bg-slate-100 font-sans text-slate-800 antialiased">
+
+  <header id="console" class="sticky top-0 z-[60] border-b border-slate-200 bg-white/95 backdrop-blur">
+    <div class="mx-auto flex max-w-7xl flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2.5 text-[12px]">
+      <div class="flex items-center gap-2">
+        <span class="grid h-6 w-6 place-items-center rounded-lg bg-slate-900 text-[12px] font-bold text-amber-300">1C</span>
+        <span class="text-[14px] font-bold text-slate-900">约课大厅 · 小班课发现</span>
+        <span class="hidden text-[12px] font-medium text-slate-500 xl:inline">纯联系引导 · 零线上收款</span>
+      </div>
+
+      <div class="flex items-center gap-1.5">
+        <span class="font-medium text-slate-500">角色</span>
+        <div class="inline-flex rounded-xl bg-slate-100 p-1">
+          <button type="button" data-group="role" data-value="parent" class="ctl rounded-lg px-2.5 py-1 font-semibold">纯家长</button>
+          <button type="button" data-group="role" data-value="monitor" class="ctl rounded-lg px-2.5 py-1 font-semibold">班长兼家长</button>
+          <button type="button" data-group="role" data-value="admin" class="ctl rounded-lg px-2.5 py-1 font-semibold">三合一管理员</button>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-1.5">
+        <span class="font-medium text-slate-500">家庭</span>
+        <div class="inline-flex rounded-xl bg-slate-100 p-1">
+          <button type="button" data-group="family" data-value="multi2" class="ctl rounded-lg px-2 py-1 font-semibold">2名在读孩</button>
+          <button type="button" data-group="family" data-value="multi3" class="ctl rounded-lg px-2 py-1 font-semibold">3名在读孩</button>
+          <button type="button" data-group="family" data-value="single" class="ctl rounded-lg px-2 py-1 font-semibold">1名在读孩</button>
+          <button type="button" data-group="family" data-value="none" class="ctl rounded-lg px-2 py-1 font-semibold">仅试课/0孩</button>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-1.5">
+        <span class="font-medium text-slate-500">状态</span>
+        <div class="inline-flex rounded-xl bg-slate-100 p-1">
+          <button type="button" data-group="listState" data-value="normal" class="ctl rounded-lg px-2 py-1 font-semibold">正常数据</button>
+          <button type="button" data-group="listState" data-value="empty" class="ctl rounded-lg px-2 py-1 font-semibold">空列表态</button>
+          <button type="button" data-group="listState" data-value="loading" class="ctl rounded-lg px-2 py-1 font-semibold">加载中</button>
+          <button type="button" data-group="listState" data-value="error" class="ctl rounded-lg px-2 py-1 font-semibold">加载失败</button>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-1.5">
+        <span class="font-medium text-slate-500">设备</span>
+        <div class="inline-flex rounded-xl bg-slate-100 p-1">
+          <button type="button" data-group="device" data-value="mobile" class="ctl rounded-lg px-2 py-1 font-semibold">手机</button>
+          <button type="button" data-group="device" data-value="tablet" class="ctl rounded-lg px-2 py-1 font-semibold">平板</button>
+        </div>
+      </div>
+
+      <button type="button" id="btnSimulateDeepLink" class="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 font-semibold text-amber-800 hover:bg-amber-100">模拟直链进小班</button>
+      <button type="button" id="btnResetDemo" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-semibold text-slate-600 hover:bg-slate-50">重置</button>
+      <a href="../docs/prd/m1c_classes.md" target="_blank" rel="noopener" class="hidden items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-semibold text-slate-600 hover:bg-slate-50 lg:inline-flex">
+        <i data-lucide="file-text" class="h-3.5 w-3.5"></i>PRD
+      </a>
+
+      <button type="button" data-console-collapse class="ml-auto flex h-7 shrink-0 items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 text-[12px] font-semibold text-slate-600 transition hover:bg-slate-50" aria-label="收起演示导航">▲ 收起</button>
+    </div>
+  </header>
+
+  <div data-console-mini class="sticky top-0 z-[60] hidden items-center justify-end border-b border-slate-200/60 bg-white/80 px-2 py-1 backdrop-blur">
+    <button type="button" data-console-expand class="flex h-6 items-center gap-1 rounded-full bg-slate-900/75 px-2.5 text-[12px] font-semibold text-white/90 backdrop-blur transition hover:bg-slate-900" aria-label="展开演示导航">▾ 导航</button>
+  </div>
+
+  <main class="flex justify-center px-4 py-6">
+    <div id="frame" class="relative flex h-[812px] w-[390px] shrink-0 flex-col overflow-hidden rounded-3xl bg-white shadow-2xl ring-1 ring-slate-300 transition-all duration-300">
+      <div id="banner" class="shrink-0"></div>
+      <div id="content" class="min-h-0 flex-1 overflow-y-auto bg-white"></div>
+      <nav id="bottomnav" class="shrink-0"></nav>
+      <div id="overlay"></div>
+      <div id="toast" class="pointer-events-none absolute bottom-20 left-1/2 z-[100] hidden w-max max-w-[calc(100%-32px)] -translate-x-1/2 rounded-xl bg-slate-900/95 px-4 py-2.5 text-center text-[12px] font-semibold leading-relaxed text-white shadow-xl"></div>
+    </div>
+  </main>
+
+  <div class="hidden">
+    <span class="bg-gradient-to-br from-slate-800 via-blue-900 to-slate-700 from-slate-900 via-fuchsia-950 via-violet-950 to-slate-800"></span>
+    <span class="h-[812px] w-[390px] h-[860px] w-[768px] grid-cols-1 grid-cols-2"></span>
+  </div>
+
+  <script>
+    const FAMILY_SCENARIOS = {
+      multi2: {
+        label: '2名在读孩 (AliceZ12 + BobL09)',
+        formalChildren: [
+          { id: 'st_alice01', name: 'AliceZ12', age: 12 },
+          { id: 'st_bob0002', name: 'BobL09', age: 9 }
+        ],
+        trialOnly: false
+      },
+      multi3: {
+        label: '3名在读孩 (AliceZ12 + BobL09 + CindyL07)',
+        formalChildren: [
+          { id: 'st_alice01', name: 'AliceZ12', age: 12 },
+          { id: 'st_bob0002', name: 'BobL09', age: 9 },
+          { id: 'st_cindy03', name: 'CindyL07', age: 7 }
+        ],
+        trialOnly: false
+      },
+      single: {
+        label: '1名在读孩 (AliceZ12)',
+        formalChildren: [
+          { id: 'st_alice01', name: 'AliceZ12', age: 12 }
+        ],
+        trialOnly: false
+      },
+      none: {
+        label: '仅试课/0孩 (无门槛)',
+        formalChildren: [],
+        trialOnly: true
+      }
+    };
+
+    const TEACHERS_1V1 = [
+      {
+        id: 'tc_david0001',
+        name: 'David Miller',
+        initials: 'DM',
+        avatarTone: 'bg-indigo-100 text-indigo-700',
+        level: 'L21',
+        monitor: 'Leo',
+        slotSummary: '近7天可约 12 节 · 周六/周日充足',
+        intro: '牛津教育学背景，8年少儿一线教学经验，擅长自然拼读与 KET 备考。'
+      },
+      {
+        id: 'tc_sarah0002',
+        name: 'Sarah Jenkins',
+        initials: 'SJ',
+        avatarTone: 'bg-emerald-100 text-emerald-700',
+        level: 'L18',
+        monitor: 'Leo',
+        slotSummary: '近7天可约 8 节 · 工作日晚间有空',
+        intro: '6年在线少儿英语经验，擅长绘本共读、生活口语与旅行情境表达。'
+      },
+      {
+        id: 'tc_micha0006',
+        name: 'Michael Chen',
+        initials: 'MC',
+        avatarTone: 'bg-amber-100 text-amber-700',
+        level: 'L21',
+        monitor: 'Amy',
+        slotSummary: '近7天可约 5 节 · 周末上午余少量',
+        intro: '语法逻辑严密，擅长词根记忆法与剑桥五级体系化训练。'
+      }
+    ];
+
+    const INITIAL_CLASSES = [
+      {
+        id: 'cls_ket_sat_a',
+        name: 'KET 冲刺精讲小班',
+        shortName: 'KET周六A',
+        maxStudents: 4,
+        boundCount: 2,
+        teacherName: 'David Miller',
+        scheduleSummary: '周六 10:00-11:00',
+        coursewareName: 'KET Sprint (Level B1)',
+        ownerName: 'Leo',
+        ownerHasQr: true,
+        enrolledByFamily: {
+          multi2: ['AliceZ12'],
+          multi3: ['AliceZ12'],
+          single: []
+        },
+        simulateStale: false
+      },
+      {
+        id: 'cls_phonics_b',
+        name: '自然拼读进阶班',
+        shortName: '拼读B班',
+        maxStudents: 3,
+        boundCount: 2,
+        teacherName: 'Linda Chen',
+        scheduleSummary: '周日 14:00-15:00',
+        coursewareName: 'Oxford Phonics (Level 3)',
+        ownerName: 'Sarah',
+        ownerHasQr: false,
+        enrolledByFamily: {
+          multi2: [],
+          multi3: [],
+          single: []
+        },
+        simulateStale: false
+      },
+      {
+        id: 'cls_writing_c',
+        name: '剑桥写作精练班',
+        shortName: '写作C班',
+        maxStudents: 4,
+        boundCount: 2,
+        teacherName: 'Emma Brooks',
+        scheduleSummary: '',
+        coursewareName: 'Write Ahead (Level A2)',
+        ownerName: 'Leo',
+        ownerHasQr: true,
+        enrolledByFamily: {
+          multi2: ['AliceZ12', 'BobL09'],
+          multi3: ['AliceZ12', 'BobL09', 'CindyL07'],
+          single: ['AliceZ12']
+        },
+        simulateStale: false
+      },
+      {
+        id: 'cls_picture_a',
+        name: '启蒙绘本新班',
+        shortName: '绘本A班',
+        maxStudents: 3,
+        boundCount: 0,
+        teacherName: '',
+        scheduleSummary: '',
+        coursewareName: '',
+        ownerName: 'Amy',
+        ownerHasQr: true,
+        enrolledByFamily: {
+          multi2: [],
+          multi3: [],
+          single: []
+        },
+        simulateStale: false
+      },
+      {
+        id: 'cls_drama_d',
+        name: '口语戏剧体验班',
+        shortName: '戏剧D班',
+        maxStudents: 4,
+        boundCount: 3,
+        teacherName: 'Kevin Lin',
+        scheduleSummary: '周五 18:30-19:30',
+        coursewareName: 'Stage Fun (Level A1)',
+        ownerName: 'Leo',
+        ownerHasQr: true,
+        enrolledByFamily: {
+          multi2: [],
+          multi3: [],
+          single: []
+        },
+        simulateStale: true
+      }
+    ];
+
+    const ROLE_CONFIG = {
+      parent: {
+        label: '纯家长',
+        bannerTone: 'from-slate-800 via-blue-900 to-slate-700',
+        bannerInitial: '家',
+        canReturnHome: false,
+        homeHint: '纯家长首页 · 家庭行',
+        navs: [
+          { id: 'home', icon: 'home', label: '首页' },
+          { id: 'schedule', icon: 'calendar-days', label: '自家课表' },
+          { id: 'hall', icon: 'plus-circle', label: '约课大厅' },
+          { id: 'me', icon: 'user', label: '我的' }
+        ]
+      },
+      monitor: {
+        label: '班长兼家长',
+        bannerTone: 'from-slate-900 via-fuchsia-950 to-slate-800',
+        bannerInitial: '班',
+        canReturnHome: true,
+        homeHint: '班长兼家长首页 · 第2行（家庭行）',
+        navs: [
+          { id: 'home', icon: 'home', label: '首页' },
+          { id: 'schedule', icon: 'calendar-days', label: '我的课表' },
+          { id: 'edu', icon: 'shield', label: '教务中心' },
+          { id: 'me', icon: 'user', label: '我的' }
+        ]
+      },
+      admin: {
+        label: '三合一管理员',
+        bannerTone: 'from-slate-900 via-violet-950 to-slate-800',
+        bannerInitial: '管',
+        canReturnHome: true,
+        homeHint: '三合一管理员首页 · 第3行（家庭行）',
+        navs: [
+          { id: 'home', icon: 'home', label: '首页' },
+          { id: 'schedule', icon: 'calendar-days', label: '我的课表' },
+          { id: 'edu', icon: 'shield', label: '教务中心' },
+          { id: 'me', icon: 'user', label: '我的' }
+        ]
+      }
+    };
+
+    const state = {
+      role: 'parent',
+      family: 'multi2',
+      listState: 'normal',
+      device: 'mobile',
+      activeTab: '1v1',
+      screen: 'hall',
+      classes: JSON.parse(JSON.stringify(INITIAL_CLASSES)),
+      contactModal: null,
+      consoleCollapsed: false
+    };
+
+    let toastTimer = null;
+
+    const $ = (id) => document.getElementById(id);
+    const esc = (v) => String(v ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/"/g, '&quot;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+    const icon = (name, cls = 'h-4 w-4') => `<i data-lucide="${name}" class="${cls}"></i>`;
+
+    function currentFamily() {
+      return FAMILY_SCENARIOS[state.family];
+    }
+
+    function hasFormalChild() {
+      return currentFamily().formalChildren.length > 0;
+    }
+
+    function currentRoleCfg() {
+      return ROLE_CONFIG[state.role];
+    }
+
+    function remainingSeats(cls) {
+      return Math.max(0, cls.maxStudents - cls.boundCount);
+    }
+
+    function sortedVisibleClasses() {
+      const rank = (cls) => {
+        if (cls.teacherName && cls.scheduleSummary) return 1;
+        if (cls.teacherName && !cls.scheduleSummary) return 2;
+        return 3;
+      };
+      return state.classes
+        .filter((cls) => cls.boundCount < cls.maxStudents)
+        .slice()
+        .sort((a, b) => {
+          const rDiff = rank(a) - rank(b);
+          if (rDiff !== 0) return rDiff;
+          const remDiff = remainingSeats(a) - remainingSeats(b);
+          if (remDiff !== 0) return remDiff;
+          return a.name.localeCompare(b.name, 'zh-CN');
+        });
+    }
+
+    function enrolledNamesForClass(cls) {
+      const formalSet = new Set(currentFamily().formalChildren.map((c) => c.name));
+      const raw = (cls.enrolledByFamily && cls.enrolledByFamily[state.family]) || [];
+      return raw.filter((name) => formalSet.has(name));
+    }
+
+    function unenrolledFormalChildren(cls) {
+      const enrolledSet = new Set(enrolledNamesForClass(cls));
+      return currentFamily().formalChildren.filter((c) => !enrolledSet.has(c.name));
+    }
+
+    function buildInquiryText(childName, cls) {
+      return `您好，我想为孩子【${childName}】咨询并申请加入小班【${cls.name}（${cls.shortName}）】，请问目前还有学位及费用如何安排？`;
+    }
+
+    function mockQrSvg(seed) {
+      const n = 13;
+      let h = 2166136261;
+      for (let i = 0; i < seed.length; i += 1) {
+        h ^= seed.charCodeAt(i);
+        h = Math.imul(h, 16777619);
+      }
+      const inFinder = (x, y, ox, oy) => {
+        const dx = x - ox;
+        const dy = y - oy;
+        if (dx < 0 || dx > 4 || dy < 0 || dy > 4) return null;
+        if (dx === 0 || dx === 4 || dy === 0 || dy === 4) return true;
+        return dx === 2 && dy === 2;
+      };
+      let rects = '';
+      for (let y = 0; y < n; y += 1) {
+        for (let x = 0; x < n; x += 1) {
+          const f1 = inFinder(x, y, 0, 0);
+          const f2 = inFinder(x, y, n - 5, 0);
+          const f3 = inFinder(x, y, 0, n - 5);
+          let on = false;
+          if (f1 !== null) on = f1;
+          else if (f2 !== null) on = f2;
+          else if (f3 !== null) on = f3;
+          else {
+            const bit = (x * 7 + y * 13 + (x ^ y)) % 29;
+            on = (((h >>> bit) ^ (x * y)) & 1) === 1;
+          }
+          if (on) {
+            rects += `<rect x="${x * 10}" y="${y * 10}" width="10" height="10" rx="1.5"/>`;
+          }
+        }
+      }
+      return `<svg viewBox="0 0 ${n * 10} ${n * 10}" class="h-full w-full text-slate-900" fill="currentColor" aria-hidden="true">${rects}</svg>`;
+    }
+
+    function showToast(message) {
+      const el = $('toast');
+      el.textContent = message;
+      el.classList.remove('hidden');
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => {
+        el.classList.add('hidden');
+      }, 2600);
+    }
+
+    function enforceGate() {
+      if (!hasFormalChild() && state.activeTab === 'group') {
+        state.activeTab = '1v1';
+      }
+    }
+
+    function renderAll() {
+      enforceGate();
+      const frame = $('frame');
+      frame.className = `relative flex shrink-0 flex-col overflow-hidden rounded-3xl bg-white shadow-2xl ring-1 ring-slate-300 transition-all duration-300 ${state.device === 'tablet' ? 'h-[860px] w-[768px]' : 'h-[812px] w-[390px]'}`;
+
+      $('banner').innerHTML = renderBanner();
+      $('content').innerHTML = state.screen === 'homePreview' ? renderHomePreview() : renderHall();
+      $('bottomnav').innerHTML = renderBottomNav();
+      $('overlay').innerHTML = renderOverlay();
+      syncConsole();
+      if (window.lucide) lucide.createIcons();
+    }
+
+    function renderBanner() {
+      const cfg = currentRoleCfg();
+      const isHomePreview = state.screen === 'homePreview';
+      const title = isHomePreview ? '工作台首页（预览）' : '约课大厅';
+      const showBack = !isHomePreview && cfg.canReturnHome;
+
+      return `<header class="relative flex h-16 shrink-0 items-center justify-between overflow-hidden bg-gradient-to-br ${cfg.bannerTone} px-4 text-white">
+        <svg class="pointer-events-none absolute inset-0 h-full w-full" viewBox="0 0 390 80" preserveAspectRatio="xMidYMid slice" fill="none">
+          <path d="M-20 64 C50 30 110 82 190 48 S300 18 410 44" stroke="white" stroke-opacity=".10" stroke-width="18" stroke-linecap="round"/>
+          <circle cx="320" cy="20" r="34" fill="white" fill-opacity=".05"/>
+        </svg>
+        <div class="relative flex min-w-0 items-center gap-2">
+          ${showBack ? `<button type="button" data-action="go-home-preview" class="inline-flex h-8 shrink-0 items-center gap-0.5 rounded-lg px-2 -ml-1.5 text-[14px] font-semibold text-white/90 transition hover:bg-white/10 active:bg-white/15" aria-label="返回首页">${icon('chevron-left', 'h-4 w-4')}<span>返回</span></button>` : ''}
+          <span class="grid h-8 w-8 shrink-0 place-items-center rounded-2xl bg-white/20 text-[14px] font-bold ring-1 ring-white/30">${esc(cfg.bannerInitial)}</span>
+          <span class="truncate text-[18px] font-bold tracking-tight">${esc(title)}</span>
+        </div>
+        <button type="button" data-action="toast" data-message="暂无新消息" class="relative grid h-8 w-8 shrink-0 place-items-center rounded-full bg-white/15 ring-1 ring-white/20 transition hover:bg-white/25" aria-label="通知">
+          ${icon('bell', 'h-4 w-4')}
+          <span class="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-rose-400 ring-1 ring-white/50"></span>
+        </button>
+      </header>`;
+    }
+
+    function renderBottomNav() {
+      const cfg = currentRoleCfg();
+      const activeId = state.screen === 'homePreview'
+        ? 'home'
+        : (state.role === 'parent' ? 'hall' : 'home');
+
+      return `<div class="relative z-40 border-t border-slate-200 bg-white px-1 pb-2 pt-1.5">
+        <div class="mx-auto flex w-full max-w-[640px] items-stretch justify-around">
+          ${cfg.navs.map((item) => {
+            const on = item.id === activeId;
+            return `<button type="button" data-action="nav-tap" data-nav="${esc(item.id)}" class="flex min-w-0 flex-1 flex-col items-center gap-0.5 rounded-xl py-1 transition ${on ? 'font-bold text-indigo-600' : 'font-medium text-slate-500 hover:text-slate-700'}">
+              ${icon(item.icon, `h-[18px] w-[18px] ${on ? '' : 'opacity-85'}`)}
+              <span class="text-[12px] font-bold leading-tight">${esc(item.label)}</span>
+            </button>`;
+          }).join('')}
+        </div>
+      </div>`;
+    }
+
+    function renderHomePreview() {
+      const cfg = currentRoleCfg();
+      const fam = currentFamily();
+      return `<div class="mx-auto w-full max-w-[640px] space-y-4 px-4 py-4 pb-8">
+        <div class="rounded-2xl border border-slate-300 bg-slate-50/70 p-3.5">
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <p class="text-[16px] font-bold text-slate-900">当前身份：${esc(cfg.label)}</p>
+              <p class="mt-0.5 text-[12px] font-medium text-slate-500">点击下方家庭行「约课大厅」重新进入</p>
+            </div>
+            <span class="rounded-full border border-slate-300 bg-white px-2.5 py-1 text-[12px] font-semibold text-slate-700">${fam.formalChildren.length} 名在读</span>
+          </div>
+        </div>
+
+        ${state.role === 'admin' ? `
+          <section class="space-y-2">
+            <h2 class="px-1 text-[12px] font-bold text-slate-500">第1行 · 平台行</h2>
+            <div class="grid grid-cols-3 gap-2">
+              <div class="rounded-2xl border border-slate-300 bg-slate-50/70 px-2 py-3 text-center text-[12px] font-semibold text-slate-700">老师总览</div>
+              <div class="rounded-2xl border border-slate-300 bg-slate-50/70 px-2 py-3 text-center text-[12px] font-semibold text-slate-700">分账对账</div>
+              <div class="rounded-2xl border border-slate-300 bg-slate-50/70 px-2 py-3 text-center text-[12px] font-semibold text-slate-700">系统配置</div>
+            </div>
+          </section>
+          <section class="space-y-2">
+            <h2 class="px-1 text-[12px] font-bold text-slate-500">第2行 · 教务行</h2>
+            <div class="grid grid-cols-3 gap-2">
+              <div class="rounded-2xl border border-slate-300 bg-slate-50/70 px-2 py-3 text-center text-[12px] font-semibold text-slate-700">小班管理</div>
+              <div class="rounded-2xl border border-slate-300 bg-slate-50/70 px-2 py-3 text-center text-[12px] font-semibold text-slate-700">学员档案</div>
+              <div class="rounded-2xl border border-slate-300 bg-slate-50/70 px-2 py-3 text-center text-[12px] font-semibold text-slate-700">班长考核</div>
+            </div>
+          </section>
+        ` : `
+          <section class="space-y-2">
+            <h2 class="px-1 text-[12px] font-bold text-slate-500">第1行 · 教务行</h2>
+            <div class="grid grid-cols-3 gap-2">
+              <div class="rounded-2xl border border-slate-300 bg-slate-50/70 px-2 py-3 text-center text-[12px] font-semibold text-slate-700">小班管理</div>
+              <div class="rounded-2xl border border-slate-300 bg-slate-50/70 px-2 py-3 text-center text-[12px] font-semibold text-slate-700">学员档案</div>
+              <div class="rounded-2xl border border-slate-300 bg-slate-50/70 px-2 py-3 text-center text-[12px] font-semibold text-slate-700">待办审批</div>
+            </div>
+          </section>
+        `}
+
+        <section class="space-y-2">
+          <h2 class="px-1 text-[12px] font-bold text-slate-500">${esc(cfg.homeHint)}</h2>
+          <div class="grid grid-cols-3 gap-2">
+            <button type="button" data-action="enter-hall" class="flex flex-col items-center justify-center gap-1 rounded-2xl border border-indigo-300 bg-indigo-50/80 px-2 py-3 text-center text-[12px] font-bold text-indigo-800 transition hover:bg-indigo-100/80 active:scale-[0.98]">
+              <span class="text-[18px] leading-none">📅</span>
+              <span>约课大厅</span>
+            </button>
+            <button type="button" data-action="toast" data-message="演示：前往自家课表" class="flex flex-col items-center justify-center gap-1 rounded-2xl border border-slate-300 bg-slate-50/70 px-2 py-3 text-center text-[12px] font-semibold text-slate-700">
+              <span class="text-[18px] leading-none">🗓️</span>
+              <span>自家课表</span>
+            </button>
+            <button type="button" data-action="toast" data-message="演示：前往购课单" class="flex flex-col items-center justify-center gap-1 rounded-2xl border border-slate-300 bg-slate-50/70 px-2 py-3 text-center text-[12px] font-semibold text-slate-700">
+              <span class="text-[18px] leading-none">🧾</span>
+              <span>我的购课</span>
+            </button>
+          </div>
+          <p class="px-1 text-[12px] font-medium leading-relaxed text-slate-500">原「选老师」入口已统一更名为「约课大厅」，公私隔离不侵占底栏 Tab 3「教务中心」。</p>
+        </section>
+      </div>`;
+    }
+
+    function renderHall() {
+      const showSwitch = hasFormalChild();
+      return `<div class="mx-auto w-full max-w-[640px] space-y-3 px-4 py-3.5 pb-8">
+        ${showSwitch ? renderSegmentedSwitch() : renderNoFormalNotice()}
+        ${state.activeTab === 'group' && showSwitch ? renderGroupClassView() : renderTeacher1v1View()}
+      </div>`;
+    }
+
+    function renderSegmentedSwitch() {
+      const is1v1 = state.activeTab === '1v1';
+      return `<div class="grid grid-cols-2 rounded-2xl border border-slate-300 bg-slate-100 p-1" role="tablist" aria-label="约课类型切换">
+        <button type="button" role="tab" aria-selected="${is1v1}" data-action="switch-tab" data-tab="1v1" class="h-10 rounded-xl text-[14px] font-bold transition ${is1v1 ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'}">1v1 选老师</button>
+        <button type="button" role="tab" aria-selected="${!is1v1}" data-action="switch-tab" data-tab="group" class="h-10 rounded-xl text-[14px] font-bold transition ${!is1v1 ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'}">小班课</button>
+      </div>`;
+    }
+
+    function renderNoFormalNotice() {
+      return `<div class="flex items-center justify-between gap-2 rounded-2xl border border-slate-300 bg-slate-50/70 px-3.5 py-2.5 text-[12px] font-medium text-slate-600">
+        <div class="flex min-w-0 items-center gap-2">
+          ${icon('info', 'h-4 w-4 shrink-0 text-slate-500')}
+          <span class="truncate">当前无「正式在读」孩子，仅展示 1v1 选老师</span>
+        </div>
+        <button type="button" data-action="simulate-deeplink" class="shrink-0 rounded-lg border border-slate-300 bg-white px-2 py-1 text-[12px] font-semibold text-slate-700 hover:bg-slate-50">测试直链</button>
+      </div>`;
+    }
+
+    function renderTeacher1v1View() {
+      const fam = currentFamily();
+      const childSummary = fam.formalChildren.length
+        ? fam.formalChildren.map((c) => c.name).join('、')
+        : '试课/新家长';
+      const gridCls = state.device === 'tablet' ? 'grid grid-cols-2 gap-2.5' : 'space-y-2.5';
+
+      return `<div class="space-y-2.5">
+        <div class="flex items-center justify-between px-1">
+          <p class="text-[12px] font-medium text-slate-500">当前家庭：${esc(childSummary)}</p>
+          <span class="text-[12px] font-medium text-slate-500">共 ${TEACHERS_1V1.length} 位</span>
+        </div>
+        <div class="${gridCls}">
+          ${TEACHERS_1V1.map((t) => `
+            <article class="rounded-2xl border border-slate-300 bg-slate-50/70 p-3.5">
+              <div class="flex items-start gap-3">
+                <div class="grid h-12 w-12 shrink-0 place-items-center rounded-2xl ${t.avatarTone} text-[16px] font-bold">${esc(t.initials)}</div>
+                <div class="min-w-0 flex-1">
+                  <div class="flex items-center gap-2">
+                    <h3 class="truncate text-[16px] font-bold text-slate-900">${esc(t.name)}</h3>
+                    <span class="shrink-0 rounded-full border border-slate-300 bg-white px-2 py-0.5 text-[12px] font-bold text-slate-700">${esc(t.level)}</span>
+                  </div>
+                  <p class="mt-0.5 text-[12px] font-medium text-slate-500">负责班长：${esc(t.monitor)}</p>
+                </div>
+              </div>
+              <p class="mt-2 line-clamp-2 text-[14px] font-medium leading-relaxed text-slate-600">${esc(t.intro)}</p>
+              <div class="mt-3 flex items-center justify-between gap-2 border-t border-slate-200 pt-2.5">
+                <span class="min-w-0 truncate text-[12px] font-medium text-slate-600">${esc(t.slotSummary)}</span>
+                <button type="button" data-action="book-1v1" data-name="${esc(t.name)}" class="h-9 shrink-0 rounded-xl bg-indigo-600 px-4 text-[14px] font-semibold text-white transition hover:bg-indigo-700">预约</button>
+              </div>
+            </article>
+          `).join('')}
+        </div>
+      </div>`;
+    }
+
+    function renderGroupClassView() {
+      const disclaimer = `<div class="flex items-start gap-2 rounded-xl border border-slate-300 bg-slate-50/70 px-3 py-2 text-[12px] font-medium leading-relaxed text-slate-600">
+        ${icon('info', 'mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-500')}
+        <span>剩余名额仅供参考，实际学位以主理人微信确认为准</span>
+      </div>`;
+
+      if (state.listState === 'loading') {
+        return `<div class="space-y-3">
+          ${disclaimer}
+          ${[1, 2, 3].map(() => `
+            <div class="animate-pulse rounded-2xl border border-slate-300 bg-slate-50/70 p-3.5 space-y-2.5">
+              <div class="flex items-center justify-between gap-3">
+                <div class="h-5 w-44 rounded bg-slate-200"></div>
+                <div class="h-5 w-24 rounded-full bg-slate-200"></div>
+              </div>
+              <div class="h-4 w-56 rounded bg-slate-200"></div>
+              <div class="h-4 w-40 rounded bg-slate-200"></div>
+              <div class="h-4 w-48 rounded bg-slate-200"></div>
+              <div class="flex justify-end pt-1">
+                <div class="h-9 w-36 rounded-xl bg-slate-200"></div>
+              </div>
+            </div>
+          `).join('')}
+        </div>`;
+      }
+
+      if (state.listState === 'error') {
+        return `<div class="space-y-3">
+          ${disclaimer}
+          <div class="flex flex-col items-center justify-center rounded-2xl border border-slate-300 bg-slate-50/70 px-6 py-12 text-center">
+            <div class="grid h-12 w-12 place-items-center rounded-2xl border border-slate-300 bg-white text-slate-600">
+              ${icon('wifi-off', 'h-6 w-6')}
+            </div>
+            <p class="mt-3 text-[16px] font-bold text-slate-900">小班课列表加载失败</p>
+            <p class="mt-1 text-[14px] font-medium text-slate-500">请检查网络后重试</p>
+            <button type="button" data-action="retry-load" class="mt-4 h-10 rounded-xl bg-indigo-600 px-5 text-[14px] font-semibold text-white transition hover:bg-indigo-700">重试</button>
+          </div>
+        </div>`;
+      }
+
+      const list = state.listState === 'empty' ? [] : sortedVisibleClasses();
+      if (list.length === 0) {
+        return `<div class="space-y-3">
+          ${disclaimer}
+          <div class="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-14 text-center">
+            <div class="grid h-12 w-12 place-items-center rounded-2xl border border-slate-300 bg-slate-50 text-slate-500">
+              ${icon('users', 'h-6 w-6')}
+            </div>
+            <p class="mt-3 text-[16px] font-bold text-slate-900">当前暂无可报名的小班课</p>
+            <p class="mt-1 text-[14px] font-medium text-slate-500">有新的未满员小班开放后将自动展示</p>
+          </div>
+        </div>`;
+      }
+
+      const gridCls = state.device === 'tablet' ? 'grid grid-cols-2 gap-2.5' : 'space-y-2.5';
+      return `<div class="space-y-2.5">
+        ${disclaimer}
+        <div class="${gridCls}">
+          ${list.map(renderGroupClassCard).join('')}
+        </div>
+      </div>`;
+    }
+
+    function renderGroupClassCard(cls) {
+      const rem = remainingSeats(cls);
+      const enrolled = enrolledNamesForClass(cls);
+      const formalTotal = currentFamily().formalChildren.length;
+      const allEnrolled = formalTotal > 0 && enrolled.length >= formalTotal;
+      const partialEnrolled = enrolled.length > 0 && !allEnrolled;
+
+      const teacherText = cls.teacherName || '老师待定';
+      const scheduleText = cls.scheduleSummary || '时间待定';
+      const coursewareText = cls.coursewareName || '课件待定';
+
+      return `<article class="flex h-full flex-col rounded-2xl border border-slate-300 bg-slate-50/70 p-3.5">
+        <div class="flex items-start justify-between gap-2">
+          <h3 class="min-w-0 text-[16px] font-bold leading-snug text-slate-900">
+            ${esc(cls.name)}
+            <span class="font-medium text-slate-600">（${esc(cls.shortName)}）</span>
+          </h3>
+          <span class="shrink-0 whitespace-nowrap rounded-full border border-slate-300 bg-white px-2 py-0.5 text-[12px] font-bold text-slate-700">Max ${cls.maxStudents}人 · 参考余 ${rem} 位</span>
+        </div>
+
+        ${allEnrolled ? `
+          <div class="mt-2 inline-flex w-fit items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[12px] font-semibold text-emerald-800">
+            ${icon('check-circle-2', 'h-3.5 w-3.5 shrink-0')}
+            <span>自家孩子已在本班</span>
+          </div>
+        ` : partialEnrolled ? `
+          <div class="mt-2 inline-flex w-fit items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[12px] font-semibold text-indigo-800">
+            ${icon('check', 'h-3.5 w-3.5 shrink-0')}
+            <span>已入班：${esc(enrolled.join('、'))}</span>
+          </div>
+        ` : ''}
+
+        <dl class="mt-2.5 space-y-1 text-[14px] font-medium text-slate-700">
+          <div class="flex items-center gap-2">
+            <dt class="w-16 shrink-0 text-[12px] font-medium text-slate-500">授课老师</dt>
+            <dd class="truncate ${cls.teacherName ? 'text-slate-800' : 'text-slate-500'}">${esc(teacherText)}</dd>
+          </div>
+          <div class="flex items-center gap-2">
+            <dt class="w-16 shrink-0 text-[12px] font-medium text-slate-500">上课时间</dt>
+            <dd class="truncate ${cls.scheduleSummary ? 'text-slate-800' : 'text-slate-500'}">${esc(scheduleText)}</dd>
+          </div>
+          <div class="flex items-center gap-2">
+            <dt class="w-16 shrink-0 text-[12px] font-medium text-slate-500">在学课件</dt>
+            <dd class="truncate ${cls.coursewareName ? 'text-slate-800' : 'text-slate-500'}">${esc(coursewareText)}</dd>
+          </div>
+          <div class="flex items-center gap-2">
+            <dt class="w-16 shrink-0 text-[12px] font-medium text-slate-500">主理人</dt>
+            <dd class="flex min-w-0 items-center gap-1.5 text-slate-800">
+              <span class="truncate">${esc(cls.ownerName)}</span>
+              ${!cls.ownerHasQr ? `<span class="shrink-0 rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[12px] font-semibold text-amber-800">未传微信</span>` : ''}
+            </dd>
+          </div>
+        </dl>
+
+        <p class="mt-2.5 border-t border-slate-200 pt-2 text-[12px] font-medium text-slate-600">学费由小班主理人线下收取，请加微信咨询</p>
+
+        <div class="mt-2.5 flex items-center justify-between gap-2">
+          ${cls.simulateStale ? `<span class="text-[12px] font-semibold text-amber-700">模拟：刚满员失效</span>` : '<span></span>'}
+          ${allEnrolled
+            ? `<button type="button" disabled class="h-9 cursor-not-allowed rounded-xl border border-slate-300 bg-slate-200 px-4 text-[14px] font-semibold text-slate-500">已入班</button>`
+            : `<button type="button" data-action="open-contact" data-id="${esc(cls.id)}" class="h-9 rounded-xl bg-indigo-600 px-4 text-[14px] font-semibold text-white transition hover:bg-indigo-700 active:scale-[0.98]">联系主理人申请加入</button>`}
+        </div>
+      </article>`;
+    }
+
+    function renderOverlay() {
+      if (!state.contactModal) return '';
+      const cls = state.classes.find((c) => c.id === state.contactModal.classId);
+      if (!cls) return '';
+
+      const unenrolled = unenrolledFormalChildren(cls);
+      const selectedChildName = state.contactModal.selectedChild || (unenrolled[0] ? unenrolled[0].name : '');
+      const inquiryText = buildInquiryText(selectedChildName, cls);
+
+      return `<div class="absolute inset-0 z-50 flex items-end justify-center bg-slate-900/55 p-0 backdrop-blur-[1px] sm:items-center sm:p-3" data-action="close-modal-backdrop">
+        <div class="flex max-h-[92%] w-full flex-col overflow-hidden rounded-t-3xl border border-slate-300 bg-white shadow-2xl sm:max-w-[366px] sm:rounded-3xl" role="dialog" aria-modal="true" aria-labelledby="contactModalTitle">
+          <div class="flex shrink-0 items-center justify-between border-b border-slate-200 px-4 py-3.5">
+            <h2 id="contactModalTitle" class="text-[16px] font-bold text-slate-900">联系小班主理人申请加入</h2>
+            <button type="button" data-action="close-modal" class="grid h-8 w-8 place-items-center rounded-full border border-slate-300 bg-white text-slate-600 transition hover:bg-slate-50" aria-label="关闭弹窗">
+              ${icon('x', 'h-4 w-4')}
+            </button>
+          </div>
+
+          <div class="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3.5">
+            <div class="rounded-2xl border border-slate-300 bg-slate-50/70 p-3 text-[14px]">
+              <p class="font-bold text-slate-900">${esc(cls.name)}（${esc(cls.shortName)}）</p>
+              <p class="mt-0.5 text-[12px] font-medium text-slate-600">小班主理人：${esc(cls.ownerName)}</p>
+            </div>
+
+            ${unenrolled.length >= 2 ? `
+              <div class="space-y-1.5">
+                <p class="text-[12px] font-semibold text-slate-600">选择咨询孩子（仅列出未入班在读孩）</p>
+                <div class="flex flex-wrap gap-2">
+                  ${unenrolled.map((ch) => {
+                    const active = ch.name === selectedChildName;
+                    return `<button type="button" data-action="select-inquiry-child" data-child="${esc(ch.name)}" class="h-9 rounded-xl px-3.5 text-[14px] font-semibold transition ${active ? 'bg-indigo-600 text-white' : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'}">${esc(ch.name)}</button>`;
+                  }).join('')}
+                </div>
+              </div>
+            ` : ''}
+
+            ${cls.ownerHasQr ? `
+              <div class="flex items-center gap-3.5 rounded-2xl border border-slate-300 bg-white p-3">
+                <div class="h-24 w-24 shrink-0 rounded-xl border border-slate-200 bg-white p-1.5">
+                  ${mockQrSvg(cls.ownerName + ':' + cls.id)}
+                </div>
+                <div class="min-w-0 space-y-1">
+                  <p class="text-[14px] font-bold text-slate-900">${esc(cls.ownerName)} 的微信</p>
+                  <p class="text-[12px] font-medium leading-relaxed text-slate-600">长按识别或保存添加主理人微信</p>
+                </div>
+              </div>
+            ` : `
+              <div class="flex items-start gap-2.5 rounded-2xl border border-amber-300 bg-amber-50 p-3 text-[14px] font-semibold leading-relaxed text-amber-900">
+                ${icon('info', 'mt-0.5 h-4 w-4 shrink-0 text-amber-700')}
+                <span>主理人暂未完善微信，请联系您的班长</span>
+              </div>
+            `}
+
+            <p class="rounded-xl border border-slate-300 bg-slate-50/70 px-3 py-2 text-[12px] font-semibold text-slate-700">学费由小班主理人线下收取，请加微信咨询</p>
+
+            <div class="space-y-1.5">
+              <label for="inquiryTextBox" class="block text-[12px] font-semibold text-slate-600">预设咨询话术（点击下方按钮复制）</label>
+              <textarea id="inquiryTextBox" readonly rows="3" class="w-full resize-none rounded-xl border border-slate-300 bg-slate-50 p-3 text-[14px] font-medium leading-relaxed text-slate-800 focus:outline-none">${esc(inquiryText)}</textarea>
+            </div>
+          </div>
+
+          <div class="shrink-0 border-t border-slate-200 bg-white px-4 py-3">
+            <button type="button" data-action="copy-inquiry" class="flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 text-[16px] font-semibold text-white transition hover:bg-indigo-700 active:scale-[0.99]">
+              ${icon('copy', 'h-4 w-4')}
+              <span>一键复制话术</span>
+            </button>
+          </div>
+        </div>
+      </div>`;
+    }
+
+    function syncConsole() {
+      document.querySelectorAll('.ctl').forEach((btn) => {
+        const active = state[btn.dataset.group] === btn.dataset.value;
+        btn.className = `ctl rounded-lg px-2 py-1 font-semibold transition ${active ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-800'}`;
+      });
+      $('console').classList.toggle('hidden', state.consoleCollapsed);
+      document.querySelector('[data-console-mini]').classList.toggle('hidden', !state.consoleCollapsed);
+      document.querySelector('[data-console-mini]').classList.toggle('flex', state.consoleCollapsed);
+    }
+
+    function copyTextToClipboard(text) {
+      if (navigator.clipboard && window.isSecureContext) {
+        return navigator.clipboard.writeText(text).catch(() => fallbackCopy(text));
+      }
+      return fallbackCopy(text);
+    }
+
+    function fallbackCopy(text) {
+      return new Promise((resolve) => {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.className = 'fixed left-0 top-0 h-1 w-1 opacity-0';
+        document.body.appendChild(ta);
+        ta.select();
+        try {
+          document.execCommand('copy');
+        } catch (err) {
+          // Ignore clipboard fallback errors in restricted environments
+        }
+        document.body.removeChild(ta);
+        resolve();
+      });
+    }
+
+    function handleDeepLinkSimulation() {
+      if (!hasFormalChild()) {
+        state.activeTab = '1v1';
+        state.screen = 'hall';
+        renderAll();
+        showToast('无正式在读孩子，已拦截小班课直链并回退至 1v1 选老师');
+        return;
+      }
+      state.activeTab = 'group';
+      state.screen = 'hall';
+      renderAll();
+      showToast('已切换至小班课视图（正常情况下每次进入默认 1v1 选老师）');
+    }
+
+    function resetDemo() {
+      state.role = 'parent';
+      state.family = 'multi2';
+      state.listState = 'normal';
+      state.device = 'mobile';
+      state.activeTab = '1v1';
+      state.screen = 'hall';
+      state.classes = JSON.parse(JSON.stringify(INITIAL_CLASSES));
+      state.contactModal = null;
+      renderAll();
+      showToast('已重置演示数据');
+    }
+
+    document.addEventListener('click', (event) => {
+      const ctl = event.target.closest('.ctl');
+      if (ctl) {
+        const { group, value } = ctl.dataset;
+        state[group] = value;
+        if (group === 'role') {
+          state.screen = 'hall';
+          state.activeTab = '1v1';
+        }
+        if (group === 'family') {
+          state.contactModal = null;
+          if (value === 'none') state.activeTab = '1v1';
+        }
+        if (group === 'listState' && value === 'normal' && hasFormalChild()) {
+          state.activeTab = 'group';
+        }
+        if (group === 'listState' && (value === 'empty' || value === 'loading' || value === 'error') && hasFormalChild()) {
+          state.activeTab = 'group';
+        }
+        renderAll();
+        return;
+      }
+
+      if (event.target.closest('[data-console-collapse]')) {
+        state.consoleCollapsed = true;
+        syncConsole();
+        return;
+      }
+
+      if (event.target.closest('[data-console-expand]')) {
+        state.consoleCollapsed = false;
+        syncConsole();
+        return;
+      }
+
+      const actEl = event.target.closest('[data-action]');
+      if (!actEl) return;
+      const action = actEl.dataset.action;
+
+      if (action === 'close-modal-backdrop' && event.target !== actEl) return;
+
+      switch (action) {
+        case 'toast':
+          showToast(actEl.dataset.message || '提示');
+          break;
+        case 'nav-tap':
+          if (actEl.dataset.nav === 'home') {
+            state.screen = 'homePreview';
+            renderAll();
+          } else if (actEl.dataset.nav === 'hall') {
+            state.screen = 'hall';
+            state.activeTab = '1v1';
+            renderAll();
+          } else {
+            showToast(`演示：切换至「${actEl.textContent.trim()}」`);
+          }
+          break;
+        case 'go-home-preview':
+          state.screen = 'homePreview';
+          renderAll();
+          break;
+        case 'enter-hall':
+          state.screen = 'hall';
+          state.activeTab = '1v1';
+          renderAll();
+          break;
+        case 'switch-tab': {
+          const targetTab = actEl.dataset.tab;
+          if (targetTab === 'group' && !hasFormalChild()) {
+            showToast('无正式在读孩子，无法访问小班课');
+            return;
+          }
+          state.activeTab = targetTab;
+          renderAll();
+          break;
+        }
+        case 'book-1v1':
+          showToast(`演示：预约 ${actEl.dataset.name} 老师的 1v1 课程`);
+          break;
+        case 'retry-load':
+          state.listState = 'normal';
+          renderAll();
+          showToast('已重新加载小班课列表');
+          break;
+        case 'simulate-deeplink':
+          handleDeepLinkSimulation();
+          break;
+        case 'open-contact': {
+          const cls = state.classes.find((c) => c.id === actEl.dataset.id);
+          if (!cls) return;
+          if (cls.simulateStale) {
+            state.classes = state.classes.filter((c) => c.id !== cls.id);
+            renderAll();
+            showToast('该小班当前已满员或已结束招生');
+            return;
+          }
+          const unenrolled = unenrolledFormalChildren(cls);
+          state.contactModal = {
+            classId: cls.id,
+            selectedChild: unenrolled[0] ? unenrolled[0].name : ''
+          };
+          renderAll();
+          break;
+        }
+        case 'select-inquiry-child':
+          if (state.contactModal) {
+            state.contactModal.selectedChild = actEl.dataset.child;
+            renderAll();
+          }
+          break;
+        case 'copy-inquiry': {
+          const cls = state.contactModal && state.classes.find((c) => c.id === state.contactModal.classId);
+          if (!cls) return;
+          const text = buildInquiryText(state.contactModal.selectedChild, cls);
+          copyTextToClipboard(text).then(() => {
+            showToast('已复制咨询话术，请前往微信粘贴发送');
+          });
+          break;
+        }
+        case 'close-modal':
+        case 'close-modal-backdrop':
+          state.contactModal = null;
+          renderAll();
+          break;
+        default:
+          break;
+      }
+    });
+
+    $('btnResetDemo').addEventListener('click', resetDemo);
+    $('btnSimulateDeepLink').addEventListener('click', handleDeepLinkSimulation);
+
+    renderAll();
+  </script>
+</body>
+</html>
