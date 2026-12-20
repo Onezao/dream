@@ -4,7 +4,9 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { useAuthStore } from '../../stores/auth';
+import { usePageHeaderStore } from '../../stores/pageHeader';
 import { useProfileStore } from '../../stores/profile';
+import ParentOpenClassesSection from '../../components/classes/ParentOpenClassesSection.vue';
 import { DreamImagePreviewModal } from '../../components/ui';
 import DreamBottomSheet from '../../components/ui/DreamBottomSheet.vue';
 import DreamButton from '../../components/ui/DreamButton.vue';
@@ -15,6 +17,7 @@ import DreamFormInput from '../../components/ui/DreamFormInput.vue';
 import DreamModal from '../../components/ui/DreamModal.vue';
 import type { DreamCardVariant, DreamFilterOption } from '../../components/ui/uiTokens';
 import { extractApiErrorCode, parseApiFormError } from '../../utils/apiError';
+import { getActiveFormalChildrenFromContext } from '../../utils/parentOpenClasses';
 import { ALL_36_SLOTS } from '../../utils/schedulingStep2';
 import { getPrivateReadUrl } from '../../api/file';
 import {
@@ -57,6 +60,7 @@ const { t, locale } = useI18n();
 const route = useRoute();
 const router = useRouter();
 const authStore = useAuthStore();
+const pageHeaderStore = usePageHeaderStore();
 const profileStore = useProfileStore();
 
 function openParentTeacherSchedule(teacherId: string): void {
@@ -81,6 +85,7 @@ const WEEKDAYS: Array<keyof SlotsByDayMap> = ['1', '2', '3', '4', '5', '6', '7']
 const WEEKDAY_KEYS: Array<keyof SlotsByDayMap> = ['1', '2', '3', '4', '5'];
 
 const viewMode = computed<'admin' | 'monitor' | 'teacher' | 'parent'>(() => {
+  if (route.path.startsWith('/parent/')) return 'parent';
   if (route.path.startsWith('/admin/')) return 'admin';
   if (route.path.startsWith('/monitor/')) return 'monitor';
   if (route.path.startsWith('/teacher/')) return 'teacher';
@@ -88,6 +93,83 @@ const viewMode = computed<'admin' | 'monitor' | 'teacher' | 'parent'>(() => {
   if (role === 'admin' || role === 'monitor' || role === 'teacher') return role;
   return 'parent';
 });
+
+const parentHallTab = ref<'1v1' | 'group'>('1v1');
+const formalRequiredFallback = ref(false);
+const formalRequiredNotice = ref('');
+
+const activeFormalChildren = computed(() =>
+  getActiveFormalChildrenFromContext(authStore.dreamContext?.studentProfiles)
+);
+
+const canShowParentGroupTab = computed(
+  () =>
+    viewMode.value === 'parent' &&
+    activeFormalChildren.value.length > 0 &&
+    !formalRequiredFallback.value
+);
+
+function syncParentHallHeaderOverride(): void {
+  if (viewMode.value !== 'parent') return;
+  const role = authStore.primaryRole;
+  if (role === 'monitor' || role === 'admin') {
+    pageHeaderStore.setOverride({
+      title: t('home.quick.bookTemp'),
+      showBack: true,
+      activeTab: 'home',
+      onBack: () => {
+        void router.push(role === 'admin' ? '/admin/home' : '/monitor/home');
+      },
+    });
+    return;
+  }
+  pageHeaderStore.setOverride({
+    title: t('home.quick.bookTemp'),
+    showBack: false,
+  });
+}
+
+function syncParentHallTabFromQuery(): void {
+  if (viewMode.value !== 'parent') return;
+  if (route.query.tab !== 'group') {
+    parentHallTab.value = '1v1';
+    return;
+  }
+  if (canShowParentGroupTab.value) {
+    parentHallTab.value = 'group';
+    return;
+  }
+  parentHallTab.value = '1v1';
+  formalRequiredNotice.value = t('errors.FORMAL_STUDENT_REQUIRED');
+  const nextQuery = { ...route.query };
+  delete nextQuery.tab;
+  void router.replace({ path: route.path, query: nextQuery });
+}
+
+function selectParentHallTab(tab: '1v1' | 'group'): void {
+  if (tab === 'group' && !canShowParentGroupTab.value) {
+    formalRequiredNotice.value = t('errors.FORMAL_STUDENT_REQUIRED');
+    return;
+  }
+  parentHallTab.value = tab;
+  formalRequiredNotice.value = '';
+  const nextQuery = { ...route.query };
+  if (tab === 'group') {
+    nextQuery.tab = 'group';
+  } else {
+    delete nextQuery.tab;
+  }
+  void router.replace({ path: route.path, query: nextQuery });
+}
+
+function handleOpenClassesFormalRequired(): void {
+  formalRequiredFallback.value = true;
+  parentHallTab.value = '1v1';
+  formalRequiredNotice.value = t('errors.FORMAL_STUDENT_REQUIRED');
+  const nextQuery = { ...route.query };
+  delete nextQuery.tab;
+  void router.replace({ path: route.path, query: nextQuery });
+}
 
 const isMonitorFrozen = computed(
   () =>
@@ -1507,11 +1589,30 @@ watch(showTeacherModal, (visible) => {
   }
 });
 
+watch(
+  () => [route.query.tab, activeFormalChildren.value.length, viewMode.value] as const,
+  () => {
+    syncParentHallTabFromQuery();
+  }
+);
+
+watch(
+  () => [viewMode.value, authStore.primaryRole, locale.value] as const,
+  () => {
+    syncParentHallHeaderOverride();
+  }
+);
+
 onMounted(() => {
+  syncParentHallHeaderOverride();
+  syncParentHallTabFromQuery();
   void loadData();
 });
 
 onBeforeUnmount(() => {
+  if (viewMode.value === 'parent') {
+    pageHeaderStore.reset();
+  }
   revokePreviewUrls();
 });
 </script>
@@ -1525,7 +1626,7 @@ onBeforeUnmount(() => {
             viewMode === 'teacher'
               ? t('staff.teacherAvailabilityTitle')
               : viewMode === 'parent'
-                ? t('staff.teacherDirectoryTitle')
+                ? t('home.quick.bookTemp')
                 : t('staff.teacherManagementTitle')
           }}
         </h1>
@@ -1691,8 +1792,67 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <!-- Public Directory (Parent) -->
-    <div v-if="!loading && viewMode === 'parent'" class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+    <!-- Public Directory (Parent Booking Hall) -->
+    <div v-if="viewMode === 'parent'" class="space-y-3" data-testid="parent-booking-hall">
+      <div
+        v-if="canShowParentGroupTab"
+        class="grid grid-cols-2 rounded-2xl border border-slate-300 bg-slate-100 p-1"
+        role="tablist"
+        :aria-label="t('parentGroupClasses.tabLabel')"
+        data-testid="parent-hall-segmented-switch"
+      >
+        <button
+          type="button"
+          role="tab"
+          :aria-selected="parentHallTab === '1v1'"
+          data-testid="parent-hall-tab-1v1"
+          :class="[
+            'h-10 rounded-xl text-[14px] font-bold transition',
+            parentHallTab === '1v1'
+              ? 'bg-white text-slate-900 shadow-sm'
+              : 'text-slate-600 hover:text-slate-900',
+          ]"
+          @click="selectParentHallTab('1v1')"
+        >
+          {{ t('parentGroupClasses.tab1v1') }}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          :aria-selected="parentHallTab === 'group'"
+          data-testid="parent-hall-tab-group"
+          :class="[
+            'h-10 rounded-xl text-[14px] font-bold transition',
+            parentHallTab === 'group'
+              ? 'bg-white text-slate-900 shadow-sm'
+              : 'text-slate-600 hover:text-slate-900',
+          ]"
+          @click="selectParentHallTab('group')"
+        >
+          {{ t('parentGroupClasses.tabGroup') }}
+        </button>
+      </div>
+
+      <div
+        v-if="formalRequiredNotice"
+        class="flex items-center gap-2 rounded-2xl border border-slate-300 bg-slate-50/70 px-3.5 py-2.5 text-[12px] font-medium text-slate-700"
+        data-testid="parent-hall-formal-required-notice"
+      >
+        <t-icon name="info-circle" size="16px" class="shrink-0 text-slate-500" />
+        <span>{{ formalRequiredNotice }}</span>
+      </div>
+
+      <ParentOpenClassesSection
+        v-if="canShowParentGroupTab && parentHallTab === 'group'"
+        @formal-required="handleOpenClassesFormalRequired"
+      />
+    </div>
+
+    <div
+      v-if="!loading && viewMode === 'parent'"
+      v-show="!(canShowParentGroupTab && parentHallTab === 'group')"
+      class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3"
+    >
       <div
         v-if="parentClassinQrNotice"
         class="col-span-full rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800"

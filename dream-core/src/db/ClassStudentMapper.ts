@@ -424,4 +424,34 @@ export class ClassStudentMapper extends BaseMapper<ClassStudentRow> {
     }
     return counts;
   }
+
+  /**
+   * Batch-lists ACTIVE student memberships matching the given class IDs and student profile IDs.
+   */
+  async listActiveStudentIdsByClassesAndStudents(
+    classIds: string[],
+    studentProfileIds: string[],
+    client?: PoolClient
+  ): Promise<{ classId: string; studentProfileId: string }[]> {
+    if (classIds.length === 0 || studentProfileIds.length === 0) {
+      return [];
+    }
+
+    const sql = `
+      SELECT class_id, student_profile_id
+      FROM ${this.fullTableName}
+      WHERE class_id = ANY($1::text[])
+        AND student_profile_id = ANY($2::text[])
+        AND status = 'ACTIVE'
+      ORDER BY class_id ASC, student_profile_id ASC;
+    `;
+
+    const rows = await this.executeQuery<
+      QueryResultRow & { class_id: string; student_profile_id: string }
+    >(sql, [classIds, studentProfileIds], client);
+    return rows.map((row) => ({
+      classId: row.class_id,
+      studentProfileId: row.student_profile_id,
+    }));
+  }
 }

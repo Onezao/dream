@@ -79,6 +79,51 @@ export interface ClassStudentCandidateDto {
   age: number;
 }
 
+export interface ParentOpenClassScheduleSummary {
+  weekday: number;
+  startTime: string;
+  endTime: string;
+}
+
+export interface ParentOpenClassCoursewareSummary {
+  coursewareName: string;
+  levelName: string | null;
+}
+
+export interface ParentOpenClassChildDto {
+  id: string;
+  nickname: string;
+}
+
+export interface ParentOpenClassItemDto {
+  id: string;
+  name: string;
+  shortName: string;
+  maxStudents: number;
+  remainingSeats: number;
+  teacherDisplayName: string | null;
+  scheduleSummaries: ParentOpenClassScheduleSummary[];
+  coursewares: ParentOpenClassCoursewareSummary[];
+  monitorDisplayName: string;
+  hasMonitorWechatQr: boolean;
+  enrolledChildIds: string[];
+}
+
+export interface ParentOpenClassesResponseDto {
+  children: ParentOpenClassChildDto[];
+  items: ParentOpenClassItemDto[];
+}
+
+export interface ParentOpenClassContactDto {
+  classId: string;
+  className: string;
+  shortName: string;
+  monitorProfileId: string;
+  monitorDisplayName: string;
+  hasMonitorWechatQr: boolean;
+  monitorWechatQrKey: string | null;
+}
+
 /**
  * Port for downstream schedule/order lifecycle guards before archiving or dissolving a group class.
  */

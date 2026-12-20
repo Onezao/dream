@@ -17,6 +17,7 @@ import {
   DissolveGroupClassSchema,
   LearningProgressAuthPort,
   LearningProgressService,
+  ParentOpenClassService,
   SaveLearningProgressConfigSchema,
   SearchClassStudentCandidatesQuerySchema,
   SystemConfigService,
@@ -43,10 +44,15 @@ export interface ClassesCoursewareRouteOptions {
   coursewareUsagePort?: CoursewareUsagePort;
   learningProgressAuthPort?: LearningProgressAuthPort;
   systemConfigService?: SystemConfigService;
+  parentOpenClassService?: ParentOpenClassService;
 }
 
 const IdParamsSchema = z.object({
   id: z.string().trim().min(1).max(32),
+});
+
+const ParentOpenClassIdParamsSchema = z.object({
+  id: z.string().trim().min(1).max(12),
 });
 
 const ClassStudentParamsSchema = z.object({
@@ -103,10 +109,25 @@ export const classesCoursewareRoutes: FastifyPluginAsync<ClassesCoursewareRouteO
     coursewareUsagePort: options?.coursewareUsagePort,
     learningProgressAuthPort: options?.learningProgressAuthPort,
     systemConfigService: options?.systemConfigService,
+    parentOpenClassService: options?.parentOpenClassService,
   });
 
   const server = fastify.withTypeProvider<ZodTypeProvider>();
   server.addHook('preHandler', authenticateAndResolveProfile);
+
+  // ==========================================
+  // Parent Open Group Classes (M1C)
+  // ==========================================
+
+  server.get('/parent/open-classes', controller.listParentOpenClasses);
+
+  server.get(
+    '/parent/open-classes/:id/contact',
+    {
+      schema: { params: ParentOpenClassIdParamsSchema },
+    },
+    controller.getParentOpenClassContact
+  );
 
   // ==========================================
   // Group Classes (M1C)
