@@ -9,7 +9,12 @@ import {
 } from '../utils/avatarCrop';
 
 export type PriceTierStatus = 'ACTIVE' | 'DISABLED';
-export type TeacherProfileStatus = 'ACTIVE' | 'RESIGNING' | 'RESIGNED';
+export type TeacherProfileStatus =
+  | 'PENDING_BIND'
+  | 'ACTIVE'
+  | 'ON_LEAVE'
+  | 'RESIGNING'
+  | 'RESIGNED';
 export type MonitorProfileStatus = 'ACTIVE' | 'HANDOVER_FROZEN' | 'RESIGNED';
 export type StaffAccountLookupEligibility =
   | 'ELIGIBLE'

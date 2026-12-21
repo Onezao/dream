@@ -190,7 +190,7 @@ const monitors = ref<MonitorProfileDto[]>([]);
 const selectedTierFilter = ref('');
 const searchQuery = ref('');
 const selectedMonitorFilter = ref('ALL');
-const selectedStatusFilter = ref<'ALL' | 'ACTIVE' | 'RESIGNING' | 'RESIGNED'>('ALL');
+const selectedStatusFilter = ref<'ALL' | 'PENDING_BIND' | 'ACTIVE' | 'RESIGNING' | 'RESIGNED'>('ALL');
 
 const monitorNameMap = computed(() => {
   const map = new Map<string, string>();
@@ -256,6 +256,7 @@ const monitorFilterOptions = computed<DreamFilterOption[]>(() => {
 const statusFilterOptions = computed<DreamFilterOption[]>(() => [
   { value: 'ALL', label: t('staff.allStatuses') },
   { value: 'ACTIVE', label: t('staff.statusActive') },
+  { value: 'PENDING_BIND', label: t('staff.statusPendingBind') },
   { value: 'RESIGNING', label: t('staff.statusResigning') },
   { value: 'RESIGNED', label: t('staff.statusResigned') },
 ]);
@@ -291,6 +292,9 @@ const filteredStaffTeachers = computed(() => {
     }
 
     const rawStatus = teacher.status as string;
+    if (selectedStatusFilter.value === 'PENDING_BIND' && rawStatus !== 'PENDING_BIND') {
+      return false;
+    }
     if (selectedStatusFilter.value === 'ACTIVE' && rawStatus !== 'ACTIVE') {
       return false;
     }
@@ -472,13 +476,16 @@ function formatTierLabel(
 }
 
 function teacherCardVariant(status: string): DreamCardVariant {
-  if (status === 'RESIGNING' || status === 'PENDING_RESIGN') return 'amber';
+  if (status === 'RESIGNING' || status === 'PENDING_RESIGN' || status === 'PENDING_BIND') {
+    return 'amber';
+  }
   if (status === 'RESIGNED') return 'archived';
   return 'neutral';
 }
 
 function statusBadgeClass(status: string): string {
   if (status === 'ACTIVE') return 'bg-emerald-50 text-emerald-700 border-emerald-200';
+  if (status === 'PENDING_BIND') return 'bg-sky-50 text-sky-700 border-sky-200';
   if (status === 'RESIGNING' || status === 'PENDING_RESIGN') {
     return 'bg-amber-100 text-amber-900 border-amber-300';
   }
@@ -487,8 +494,10 @@ function statusBadgeClass(status: string): string {
 
 function statusLabel(status: string): string {
   if (status === 'ACTIVE') return t('staff.statusActive');
+  if (status === 'PENDING_BIND') return t('staff.statusPendingBind');
   if (status === 'RESIGNING' || status === 'PENDING_RESIGN') return t('staff.statusResigning');
-  return t('staff.statusResigned');
+  if (status === 'RESIGNED') return t('staff.statusResigned');
+  return status;
 }
 
 function revokeIfBlobUrl(url?: string | null): void {
@@ -960,7 +969,7 @@ async function handleLookupTeacherEmail(): Promise<void> {
     }
   } catch (err) {
     const parsed = parseApiFormError(err, {
-      accountEmail: t('staff.optionalAccountEmail'),
+      accountEmail: t('staff.registeredEmailRequired'),
     });
     teacherFieldErrors.value = {
       ...teacherFieldErrors.value,
@@ -1115,13 +1124,12 @@ function openPricingFromEdit(): void {
 async function saveTeacher(): Promise<void> {
   teacherModalError.value = '';
   const errors: Record<string, string> = {};
-  if (
-    !editingTeacherId.value &&
-    viewMode.value === 'admin' &&
-    teacherForm.value.accountEmail.trim() &&
-    !isTeacherLookupReady.value
-  ) {
-    errors.accountEmail = t('staff.validationEmailVerifyRequired');
+  if (!editingTeacherId.value && viewMode.value === 'admin') {
+    if (!teacherForm.value.accountEmail.trim()) {
+      errors.accountEmail = t('staff.validationEmailRequired');
+    } else if (!isTeacherLookupReady.value) {
+      errors.accountEmail = t('staff.validationEmailVerifyRequired');
+    }
   }
   if (!teacherForm.value.displayName.trim()) {
     errors.displayName = t('staff.validationDisplayNameRequired');
@@ -1187,10 +1195,7 @@ async function saveTeacher(): Promise<void> {
       });
     } else {
       await createAdminTeacher({
-        accountEmail:
-          viewMode.value === 'admin' && isTeacherLookupReady.value
-            ? teacherForm.value.accountEmail.trim().toLowerCase()
-            : undefined,
+        accountEmail: teacherForm.value.accountEmail.trim().toLowerCase(),
         displayName: teacherForm.value.displayName.trim(),
         monitorProfileId: teacherForm.value.monitorProfileId || null,
         nationalityTimezone: teacherForm.value.nationalityTimezone.trim() || 'UTC+8',
@@ -1208,7 +1213,7 @@ async function saveTeacher(): Promise<void> {
     await loadData();
   } catch (err) {
     const parsed = parseApiFormError(err, {
-      accountEmail: t('staff.optionalAccountEmail'),
+      accountEmail: t('staff.registeredEmailRequired'),
       displayName: t('staff.displayName'),
       monitorProfileId: t('staff.attributionMonitor'),
       nationalityTimezone: t('staff.timezone'),
@@ -2227,14 +2232,14 @@ onBeforeUnmount(() => {
 
           <div v-if="!editingTeacherId && viewMode === 'admin'" class="space-y-1.5">
             <label class="block px-0.5 text-[12px] font-bold text-slate-600">
-              {{ t('staff.optionalAccountEmail') }}
+              {{ t('staff.registeredEmailRequired') }}
             </label>
             <div class="flex items-start gap-2">
               <div class="min-w-0 flex-1">
                 <DreamFormInput
                   v-model="teacherForm.accountEmail"
                   inputmode="email"
-                  :placeholder="t('staff.optionalAccountEmailPlaceholder')"
+                  :placeholder="t('staff.registeredEmailPlaceholder')"
                   :error="teacherFieldErrors.accountEmail"
                 />
               </div>

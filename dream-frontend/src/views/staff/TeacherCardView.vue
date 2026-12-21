@@ -333,6 +333,7 @@ const activeIntroText = computed(() => {
 
 function statusBadgeClass(status: string): string {
   if (status === 'ACTIVE') return 'border-emerald-200 bg-emerald-50 text-emerald-700';
+  if (status === 'PENDING_BIND') return 'border-sky-200 bg-sky-50 text-sky-700';
   if (status === 'RESIGNING' || status === 'PENDING_RESIGN') {
     return 'border-amber-300 bg-amber-100 text-amber-900';
   }
@@ -341,8 +342,10 @@ function statusBadgeClass(status: string): string {
 
 function statusLabel(status: string): string {
   if (status === 'ACTIVE') return t('staff.statusActive');
+  if (status === 'PENDING_BIND') return t('staff.statusPendingBind');
   if (status === 'RESIGNING' || status === 'PENDING_RESIGN') return t('staff.statusResigning');
-  return t('staff.statusResigned');
+  if (status === 'RESIGNED') return t('staff.statusResigned');
+  return status;
 }
 
 function openSinglePreview(url: string, title: string): void {

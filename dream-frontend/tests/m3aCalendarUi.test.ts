@@ -49,7 +49,7 @@ describe('M3A Calendar Tab 2 Isolation, Multi-Child Switcher & 10:00-16:00 Grid'
   });
 
   it('hides child switcher for 0 or 1 child, renders empty guidance for 0 children, and shows pills only for >1 children', () => {
-    expect(calendarViewSource).toContain('v-if="(isFamilyTabMode || isParentOnly) && familyChildren.length > 1"');
+    expect(calendarViewSource).toContain('v-if="(isFamilyTabMode || isParentOnly) && !isParentTeacherPickMode && familyChildren.length > 1"');
     expect(calendarViewSource).toContain('v-if="isFamilyEmpty"');
     expect(calendarViewSource).toContain("t('calendar.familyNoChildrenTitle')");
     expect(calendarViewSource).toContain("t('calendar.goManageChildren')");

@@ -398,6 +398,9 @@ describe('M3D Step 2 Teacher Calendar Scheduling Draft Mode', () => {
     });
 
     it('synchronizes store draftSlotsByWeek, preserves ADJUSTED week on template change, and restores via restoreWeekToTemplate', async () => {
+      jest.useFakeTimers();
+      jest.setSystemTime(new Date('2026-12-07T01:00:00Z'));
+      try {
       const g1 = makeMockWeekGrid({
         weekStartDate: '2026-12-07',
         weekInCycle: 1,
@@ -462,6 +465,9 @@ describe('M3D Step 2 Teacher Calendar Scheduling Draft Mode', () => {
         { lessonDate: '2026-12-15', slotStartAt: '19:00' },
         { lessonDate: '2026-12-17', slotStartAt: '19:00' },
       ]);
+      } finally {
+        jest.useRealTimers();
+      }
     });
 
     it('allows replaceable non-group RENEWAL_HOLD in FIXED_4W and blocks pending price / resignation', () => {

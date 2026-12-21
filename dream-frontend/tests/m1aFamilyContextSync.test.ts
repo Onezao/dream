@@ -109,7 +109,7 @@ describe('M1A Frontend Family Context Sync (StudentListView & CalendarView)', ()
       'async function initCalendarView(): Promise<void>'
     );
 
-    const guardIdx = body.indexOf('if (isFamilyTabMode.value && authStore.isLoggedIn)');
+    const guardIdx = body.indexOf('if ((isFamilyTabMode.value || isParentOnly.value) && authStore.isLoggedIn)');
     const fetchIdx = body.indexOf('await authStore.fetchDreamContext().catch(() => null)');
     const loadOptionsIdx = body.indexOf('await loadOptions()');
     const familyModeBlockIdx = body.indexOf('if (isFamilyTabMode.value) {');

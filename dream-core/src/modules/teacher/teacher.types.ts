@@ -57,27 +57,32 @@ export interface StaffAccountLookupResult {
   existingProfileId?: string;
 }
 
-export const CreateTeacherSchema = z.object({
-  accountId: z.string().trim().min(1).max(12).nullable().optional(),
-  accountEmail: z
-    .string()
-    .trim()
-    .email('Invalid email format')
-    .transform((v) => v.toLowerCase())
-    .optional(),
-  displayName: z.string().trim().min(1, 'Display name is required').max(64),
-  monitorProfileId: z.string().trim().min(1).max(12).nullable().optional(),
-  nationalityTimezone: z.string().trim().min(1).max(64).optional().default('UTC'),
-  currentPriceTierId: z.string().trim().min(1).max(12).nullable().optional(),
-  introZh: z.string().trim().max(2000).optional().default(''),
-  introEn: z.string().trim().max(2000).optional().default(''),
-  photoKey: z.string().trim().max(255).nullable().optional(),
-  avatarCropKey: z.string().trim().max(255).nullable().optional(),
-  avatarCropSourceKey: z.string().trim().max(255).nullable().optional(),
-  galleryPhotos: z.array(TeacherGalleryPhotoSchema).max(6).optional().default([]),
-  videoKey: z.string().trim().max(255).nullable().optional(),
-  classinQrKey: z.string().trim().max(255).nullable().optional(),
-});
+export const CreateTeacherSchema = z
+  .object({
+    accountId: z.string().trim().min(1).max(12).nullable().optional(),
+    accountEmail: z
+      .string()
+      .trim()
+      .email('Invalid email format')
+      .transform((v) => v.toLowerCase())
+      .optional(),
+    displayName: z.string().trim().min(1, 'Display name is required').max(64),
+    monitorProfileId: z.string().trim().min(1).max(12).nullable().optional(),
+    nationalityTimezone: z.string().trim().min(1).max(64).optional().default('UTC'),
+    currentPriceTierId: z.string().trim().min(1).max(12).nullable().optional(),
+    introZh: z.string().trim().max(2000).optional().default(''),
+    introEn: z.string().trim().max(2000).optional().default(''),
+    photoKey: z.string().trim().max(255).nullable().optional(),
+    avatarCropKey: z.string().trim().max(255).nullable().optional(),
+    avatarCropSourceKey: z.string().trim().max(255).nullable().optional(),
+    galleryPhotos: z.array(TeacherGalleryPhotoSchema).max(6).optional().default([]),
+    videoKey: z.string().trim().max(255).nullable().optional(),
+    classinQrKey: z.string().trim().max(255).nullable().optional(),
+  })
+  .refine((v) => Boolean(v.accountId) || Boolean(v.accountEmail), {
+    message: 'Either accountEmail or accountId is required',
+    path: ['accountEmail'],
+  });
 export type CreateTeacherInput = z.infer<typeof CreateTeacherSchema>;
 
 export const CreateMonitorTeacherSchema = z.object({

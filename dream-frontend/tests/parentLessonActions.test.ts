@@ -17,6 +17,10 @@ const parentHomeSource = fs.readFileSync(
   path.resolve(__dirname, '../src/views/workspace/ParentHomeView.vue'),
   'utf8'
 );
+const familyFeedSource = fs.readFileSync(
+  path.resolve(__dirname, '../src/components/workspace/FamilyHomeFeedSection.vue'),
+  'utf8'
+);
 const monitorSheetSource = fs.readFileSync(
   path.resolve(__dirname, '../src/components/workspace/MonitorContactSheet.vue'),
   'utf8'
@@ -158,12 +162,12 @@ describe('P2.1b parent self-service UI wiring', () => {
   });
 
   it('renders the monitor contact entry on the parent home course card', () => {
-    expect(parentHomeSource).toContain('<MonitorContactSheet');
-    expect(parentHomeSource).toContain("t('m3b.drawer.monitorContact')");
-    expect(parentHomeSource).toContain('monitorProfileId');
-    expect(parentHomeSource).toContain('monitorWechatQrKey');
-    expect(parentHomeSource).toContain("card.kind === 'group_class'");
-    expect(parentHomeSource).toContain("'m3b.drawer.groupContactHint'");
+    expect(parentHomeSource).toContain('<FamilyHomeFeedSection');
+    expect(familyFeedSource).toContain('<MonitorContactSheet');
+    expect(familyFeedSource).toContain("t('m3b.drawer.monitorContact')");
+    expect(familyFeedSource).toContain('monitorProfileId');
+    expect(familyFeedSource).toContain('monitorWechatQrKey');
+    expect(familyFeedSource).toContain('!feed.courseCard.canLeave || !feed.courseCard.canReschedule');
   });
 
   it('renders only the monitor contact entry for parent group lessons in the drawer', () => {

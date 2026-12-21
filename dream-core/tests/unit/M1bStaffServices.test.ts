@@ -1272,6 +1272,7 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
       });
 
       const createdSix = await service.createTeacher('adm01', {
+        accountId: 'accGallery06',
         displayName: 'Gallery Six',
         galleryPhotos: sixPhotos,
       });
@@ -1284,6 +1285,7 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
 
       await expectApiError(
         service.createTeacher('adm01', {
+          accountId: 'accGallery7',
           displayName: 'Gallery Seven',
           galleryPhotos: sevenPhotos,
         }),
@@ -4432,6 +4434,33 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
         expect.objectContaining({ accountId: 'accLookup001' }),
         mockClient
       );
+    });
+
+    it('rejects createTeacher without accountEmail or accountId with 400 VALIDATION_FAILED', async () => {
+      const teacherProfileMapper = {
+        findByAccountId: jest.fn(),
+        create: jest.fn(),
+      } as unknown as jest.Mocked<TeacherProfileMapper>;
+      const staffStatusLogMapper = {
+        append: jest.fn(),
+      } as unknown as jest.Mocked<StaffStatusLogMapper>;
+      const auditLogMapper = {
+        append: jest.fn(),
+      } as unknown as jest.Mocked<AuditLogMapper>;
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        staffStatusLogMapper,
+        auditLogMapper,
+      });
+
+      await expectApiError(
+        service.createTeacher('adm01', { displayName: 'No Email' }),
+        400,
+        'VALIDATION_FAILED'
+      );
+      expect(teacherProfileMapper.create).not.toHaveBeenCalled();
     });
   });
 });
