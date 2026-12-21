@@ -81,6 +81,13 @@ import {
   WEEKLY_TUESDAY_RELEASE_TIMEZONE,
   type WeeklyTuesdayReleasePort,
 } from './jobs/weeklyTuesdayRelease.job.js';
+import {
+  createReportRollupHandler,
+  REPORT_ROLLUP_CRON,
+  REPORT_ROLLUP_JOB_KEY,
+  REPORT_ROLLUP_TIMEZONE,
+  type ReportRollupJobPort,
+} from './jobs/reportRollup.job.js';
 import type { JobExecutionContext, JobHandler } from './jobs/types.js';
 
 export type { JobExecutionContext, JobHandler };
@@ -122,6 +129,7 @@ export interface SchedulerDeps {
   transferCollectionService?: WeeklyMondayTransferPort | null;
   weeklyMondayTransferRemindPort?: WeeklyMondayTransferRemindPort | null;
   m4NotificationPort?: M4NotificationPort | null;
+  reportRollupPort?: ReportRollupJobPort | null;
 }
 
 /**
@@ -178,7 +186,7 @@ function normalizeJobDefinition(
 }
 
 /**
- * Registers the 12 default Dream periodic jobs using 5-field Asia/Shanghai cron expressions.
+ * Registers the 13 default Dream periodic jobs using 5-field Asia/Shanghai cron expressions.
  */
 export function registerDefaultJobs(
   registry: Pick<JobRegistry, 'register'>,
@@ -296,6 +304,15 @@ export function registerDefaultJobs(
     misfirePolicy: 'RUN_ONCE',
     executionMode: 'async_callback',
     handler: createWeeklyTuesdayReleaseHandler(deps?.teacherSalaryService),
+  });
+
+  registry.register({
+    jobKey: REPORT_ROLLUP_JOB_KEY,
+    expression: REPORT_ROLLUP_CRON,
+    timezone: REPORT_ROLLUP_TIMEZONE,
+    misfirePolicy: 'RUN_ONCE',
+    executionMode: 'async_callback',
+    handler: createReportRollupHandler(deps?.reportRollupPort),
   });
 }
 

@@ -1,6 +1,21 @@
 <!-- (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. -->
 <template>
   <main class="max-w-2xl mx-auto px-4 py-4 pb-10 space-y-4">
+    <!-- Ops Center Header Strip -->
+    <div class="flex items-center justify-between gap-2 px-0.5">
+      <h1 class="text-[16px] font-bold text-slate-900">
+        {{ t('workspaceShell.ops.centerTitle') }}
+      </h1>
+      <router-link
+        :to="isAdmin ? '/admin/reports' : '/monitor/reports'"
+        data-testid="ops-open-reports-link"
+        class="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-indigo-200 bg-indigo-50 px-3 py-1 text-[12px] font-semibold text-indigo-700 transition hover:bg-indigo-100"
+      >
+        <span>{{ t('workspaceShell.ops.openReports') }}</span>
+        <t-icon name="chevron-right" size="14px" />
+      </router-link>
+    </div>
+
     <!-- Ops Center Quick Tiles (教务中心金刚位) -->
     <section class="space-y-3">
       <div v-for="row in opsQuickRows" :key="row.key" class="grid grid-cols-4 gap-2">

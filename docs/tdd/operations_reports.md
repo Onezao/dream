@@ -1,7 +1,7 @@
 # 技术设计文档 (TDD) — 运营报表（日报 / 周报 / 轮报）
 
-> **文档状态**: 草稿 (Draft)
-> **创建日期**: 2026-12-19
+> **文档状态**: 已定稿（2026-12-21 红队二轮收口，PRD 与技术方案全量对齐）
+> **创建日期**: 2026-12-19 · **更新日期**: 2026-12-21
 > **覆盖范围**: [运营报表 PRD](../prd/operations_reports.md)（日报 / 周报 / 轮报，四指标域，三角色）
 > **关联原型**: [prototype/operations_reports.html](../../prototype/operations_reports.html)
 > **关联基线规范**:
@@ -47,25 +47,25 @@
 
 ### 3.1 范围内 (In Scope)
 
-- **数据库迁移 `db-schema/migration_v020_operations_reports.sql`**：3 张报表自有派生表 + 5 个业务表索引。
+- **数据库迁移 `db-schema/migration_v020_operations_reports.sql`**：3 张报表自有派生表 + 4 个业务表索引（已裁剪死索引 `idx_entity_state_logs_timeslot_created`）+ `report_capacity_enabled_from` 初始配置 seed。
 - **`dream-core` 报表模块 `modules/reports/`**：4 个 Mapper（1 个只读取数 + 3 个报表表）、指标目录、周期解析、时点快照服务、汇总服务、断点编排器、读路径查询服务。
-- **`dream-worker`**：2 个周期任务（`report-daily-snapshot`、`report-rollup`）+ 1 个续跑异步任务键；`deploy/cron-scheduler/cron-jobs.json` 增加 2 条。
+- **`dream-worker`**：1 个统一夜间周期任务（`report-rollup`，`04:00` 统一执行当日快照 + 汇总发布，支持可选 `backfillStartDate` / `backfillEndDate` 手动月度回填）；`deploy/cron-scheduler/cron-jobs.json` 增加 1 条（任务数 12 → 13）。
 - **`dream-backend`**：`reports.routes.ts` 2 个只读端点（周期列表、周期报表），Zod 校验，服务端权限裁剪。
 - **`dream-frontend`**：管理员 / 班长「运营报表」页、老师「我的数据」页，按原型与 `DESIGN.md` 落地。
-- **一次性历史回填的设计**（执行受 PRD `RPT-Q1` 决策门控）。
+- **一次性历史回填的设计**（PRD `RPT-Q1` 已确认：回溯上限 12 个月，按月分片执行）。
 
 ### 3.2 范围外 (Out of Scope)
 
 - 导出、推送、订阅、阈值标红、告警（PRD §7）。
 - 家长端任何入口与数据。
 - 报表数字参与结算、发薪、对账、审计（PRD §11 绝对禁止）。
-- 业务表结构变更：除 5 个索引外，不给 `course_orders` 等业务表加列。
+- 业务表结构变更：除 4 个索引外，不给 `course_orders` 等业务表加列。
 - 读写分离、缓存中间件、独立分析库等基础设施变更。
 - 实时或当日未结课数据。
 
 ### 3.3 未来考虑
 
-- 脏数据检测：只重算源数据发生变化的周期，进一步降低夜间写入量。
+- 脏数据检测与按域 JSONB 聚合（每周期由 ~800 行 EAV 收拢为 5 行 JSONB，进一步降低夜间写入量与表膨胀）。
 - 报表页 PWA 端侧只读缓存（离线浏览）。
 - 名单超过阈值后拆分明细表（见 §4.8）。
 
@@ -85,7 +85,7 @@
 
 - `ReportMetricCatalog`：指标键、所属域、可用周期、可见角色的常量目录，镜像 PRD §4.5.6 与 §4.6.1。
 - `ReportPeriodResolver`：周期键与起止日期解析。日 = 自然日；周 = ISO 周（复用 `settlement.utils` 的 `getIsoWeekBoundsForDate`）；轮 = 全局 4 周轮次（复用 `CycleAnchorCalculator` 与 `global_4week_anchor_monday` 锚点）。
-- `ReportSnapshotService`：`00:02` 时点快照。
+- `ReportSnapshotService`：`04:00` 统一夜间时点快照（在离职/结课/归档/结算完成后执行）。
 - `ReportRollupService`：`04:00` 发生额与周期汇总。
 - `ReportOrchestrator`：run / step 台账、租约、软预算、续跑、发布。
 - `ReportQueryService`：读路径，按角色解析范围、取事实、算比率与环比、裁剪 DTO。
@@ -94,11 +94,9 @@
 ```mermaid
 flowchart LR
     subgraph Cron["cron-scheduler-server（外部）"]
-        C1["report-daily-snapshot 00:02"]
-        C2["report-rollup 04:00"]
+        C2["report-rollup 04:00（快照 + 汇总）"]
     end
     subgraph Worker["dream-worker（SCF · async_callback）"]
-        J1["reportDailySnapshot.job"]
         J2["reportRollup.job"]
     end
     subgraph Core["dream-core · modules/reports"]
@@ -118,8 +116,9 @@ flowchart LR
     subgraph FE["dream-frontend"]
         UI["运营报表 / 我的数据"]
     end
-    C1 --> J1 --> ORCH --> SNAP --> RM
-    C2 --> J2 --> ORCH --> ROLL --> CALC --> RM
+    C2 --> J2 --> ORCH
+    ORCH --> SNAP --> RM
+    ORCH --> ROLL --> CALC --> RM
     CALC -.只读聚合.-> BIZ
     SNAP -.只读.-> BIZ
     UI --> API --> QUERY --> RM
@@ -132,7 +131,7 @@ flowchart LR
 
 三张表均为报表自有派生表：不参与业务状态机、不被业务模块引用、可整体清空重建。
 
-- **`dream.report_periods`**：每个周期一行，是发布闸门。`period_type` 取 `DAY` / `WEEK` / `CYCLE` / `SNAPSHOT`；`SNAPSHOT` 是 `00:02` 的时点快照，API 不直接暴露。
+- **`dream.report_periods`**：每个周期一行，是发布闸门。`period_type` 取 `DAY` / `WEEK` / `CYCLE` / `SNAPSHOT`；`SNAPSHOT` 是 `04:00` 夜间批处理完成后的时点快照，API 不直接暴露。
 - **`dream.report_metric_facts`**：指标事实。唯一键 `(period_type, period_key, run_id, domain, scope_type, scope_id, metric_key)`，同时作为读路径的周期前缀索引。`value_num BIGINT` 放计数与积分，`value_json JSONB` 放名单 id 数组与覆盖率；比率不落库。
 - **`dream.report_job_steps`**：跑批断点台账。
 
@@ -150,7 +149,7 @@ flowchart LR
 
 学员域只存 id 数组，不按学员逐行落库。班长「仅所辖」与管理员按班长筛选在读时解析 id 集合后与名单取交集，因此所辖关系变化不影响历史事实。
 
-**时点指标的存放**：`00:02` 任务把当日 `00:00` 的状态写成 `SNAPSHOT` 周期。已结束周 / 轮次的时点值取「周期结束次日」的快照；本期至今取最新快照。时点不可回溯，快照只算一次。
+**时点指标的存放**：`04:00` 任务在离职/结课/归档/结算全部完成后，把当日营业期前（`04:00`）的干净盘面写成 `SNAPSHOT` 周期。已结束周 / 轮次的时点值取「周期结束次日」的快照；本期至今取最新快照。时点不可回溯，快照只算一次。
 
 #### 4.2.2 发布闸门
 
@@ -221,7 +220,7 @@ sequenceDiagram
 | 代上课节数 | `sub_covered_count` | `COMPLETED` 且 `current_teacher_id <> original_teacher_id` | 实际授课老师 | 日 / 周 / 轮 | 可实现 |
 | 被代课节数 | `sub_received_count` | 同上 | 原任老师 | 周 / 轮 | 可实现 |
 | 异常回退节数 | `rollback_teacher_count` / `rollback_platform_count` | `status='CANCELLED'` 且 `cancelled_reason='ABNORMAL_ROLLBACK'`；有 `ANOMALY_REFUND_TEACHER` 有效记录归老师责任，否则平台故障 | 老师责任归 `current_teacher_id`；平台故障不归属 | 日 / 周 / 轮 | 可实现 |
-| 临期变动次数 | `late_change_under_3h` / `late_change_3h_24h` / `late_change_over_24h` | 事件源待定，见 §4.3.4 | 原任老师 + 学员 | 日 / 周 / 轮 | 已定案（§4.3.4 第 4 条） |
+| 临期变动次数 | `late_change_under_3h` / `late_change_3h_24h` | `attendance_anomalies` 有效记录（`<3h` / `3~24h`，不含 `>=24h` 与占比） | 原任老师 + 资金持有人 | 日 / 周 / 轮 | 已定案（2026-12-21） |
 
 **学员域（`STUDENT`）**
 
@@ -231,8 +230,8 @@ sequenceDiagram
 | 新学员数 | `new_student_ids` | 全历史首次 `COMPLETED` 落在期内 | 学员 | 日 / 周 / 轮 | 同上 |
 | 试课学员数 | `trial_student_ids` | 期内有 ≥1 节已结课试课课次 | 学员 | 周 / 轮 | 已定案（§4.3.4 第 3 条） |
 | 新转正学员数 | `converted_student_ids` | `student_profiles.claimed_at` 落在期内 | 学员 | 周 / 轮 | 可实现 |
-| 试课转化率（分子） | `trial_converted_ids` | 期内试课学员中 `claimed_at` 不晚于周期结束时刻 | 学员 | 周 / 轮 | 已定案（§4.3.4 第 3 条） |
-| 固定位续费付款率 | `renewal_paid_count` / `renewal_generated_count` | `course_orders` `source='AUTO_RENEWAL'`，按 `created_at` 归属；分子 `status='PAID'`，分母为全部生成单 | 学员 / 资金持有人 | 周 / 轮 | 可实现 |
+| 试课转化率（分子） | `trial_converted_ids` | 期内试课学员中 `claimed_at` 不晚于周期结束时刻（仅轮报展示） | 学员 | 轮 | 已定案（2026-12-21） |
+| 固定位续费付款率 | `renewal_paid_count` / `renewal_generated_count` / `renewal_pending_count` | `course_orders` `source='AUTO_RENEWAL'`，按 `created_at` 归属；旁标在途未终态单数 | 学员 / 资金持有人 | 周 / 轮 | 已定案（2026-12-21） |
 | 沉睡学员名单 | `sleeping_student_ids` | 时点：待排期 1v1 ≥2 节，且最近一次排课距快照日 ≥7 天 | 学员 | 周 / 轮（时点） | 可实现 |
 | 试课未认领名单 | `unclaimed_trial_ids` / `unclaimed_trial_expiring_ids` | 时点：`status='UNBOUND'`；临期档复用试课归档规则 | 学员 | 周 / 轮（时点） | 归档规则需对齐 |
 | 待排课次池 | `unscheduled_1v1_count` / `unscheduled_group_count` | 时点：`UNSCHEDULED` 计数 | 资金持有人 | 周 / 轮（时点） | 可实现 |
@@ -252,7 +251,7 @@ sequenceDiagram
 | 正常出勤率（分子） | `normal_attendance_count` | `COMPLETED` 且无上述三类有效记录 | 实际授课老师 | 周 / 轮 | 可实现 |
 | 学员侧异常备查 | `student_under_3h_change_count` / `student_same_day_leave_count` / `student_absent_count` | `record_domain='STUDENT'` 且 `ACTIVE` | 学员 / 老师（本人授课课次） | 周 / 轮 | 可实现 |
 | 当前开放格子数 | `open_slots_band_1` / `open_slots_band_2` / `open_slots_band_3` | 时点：未来 7 天可约空闲格，按三个时段分列 | 老师 | 周 / 轮（时点） | 规则需与 M3A 对齐 |
-| 产能利用率 | `capacity_used_slots` / `capacity_open_slots` | 分子：期内 `COMPLETED` 占格（1v1 计 1、小班计 2）；分母：期内各日 `00:00` 快照开放格之和，自启用日起 | 老师 | 周 / 轮 | 可实现（自启用日） |
+| 产能利用率 | `capacity_used_slots` / `capacity_open_slots` | 分子：期内 `COMPLETED` 占格（1v1 计 1、小班计 2）；分母：期内各日 `04:00` 快照开放格之和，自启用日起 | 老师 | 周 / 轮 | 已定案（2026-12-21） |
 
 **小班与收支域（`CLASS` / `FINANCE`）**
 
@@ -269,9 +268,9 @@ sequenceDiagram
 | 应交 / 已入账周转积分 | `transfer_due_points` / `transfer_deposited_points` | `transfer_orders` 非作废，按 `week_start_date` 归属 | 资金持有人 | 周 / 轮 | 已定案（§4.3.4 第 2 条） |
 | 逾期未结周转总积分 | `transfer_overdue_points` | 时点：非作废、未入账、`due_at` 已过 | 资金持有人 | 周 / 轮（时点） | 可实现 |
 | 课酬成本 | `salary_cost_points` | 期内各周 `teacher_salary_reports.trial_total_points` 之和，不重算公式 | 实际授课老师 | 周 / 轮 | 可实现 |
-| 覆盖率 | `salary_covered_lessons` | 已录入双单价的课酬单所覆盖的已结课课次节数 | 平台 | 周 / 轮 | 已定案（§4.3.4 第 7 条） |
-| 参考毛利 | 读时计算 | `consumed_points` − `salary_cost_points` | 平台 | 周 / 轮 | 可实现 |
-| 班长运营对比 | 上述键在 `HOLDER` 口径的组合 | 资金持有人；平台直收与移交资产归「平台托管」 | 资金持有人 | 周 / 轮 | 可实现 |
+| 覆盖率与已覆盖课消 | `salary_covered_lessons` / `salary_covered_consumed_points` | 已录入当期内部单价的课酬单所覆盖的已结课课次节数及对应实付积分之和 | 平台 | 周 / 轮 | 已定案（2026-12-21） |
+| 参考毛利 | 读时计算 | `salary_covered_consumed_points` − `salary_cost_points`（同口径已覆盖毛利） | 平台 | 周 / 轮 | 已定案（2026-12-21） |
+| 班长运营对比 | `sections.finance.monitorComparison[]`（按 `HOLDER` 组合，无匹配班长档案的平台直收/移交资产归「平台托管」） | 资金持有人 | 资金持有人 | 周 / 轮 | 已定案（2026-12-21） |
 | 结算就绪标记 | `settlement_ready` | `1` 表示结算类单据已生成；`0` 表示「待结算」 | 平台 | 周 / 轮 | 可实现 |
 
 #### 4.3.3 比率、环比与「待结算」
@@ -300,7 +299,7 @@ sequenceDiagram
 
 | # | 事项 | 定案 | 实现要求（实施前核对） |
 |---|---|---|---|
-| 1 | 购课「确认收款时刻」 | 取 `entity_state_logs` 中 `COURSE_ORDER → PAID` 的最早 `created_at`，不动 M2A 表 | 确认收款与快速预约两条路径都写该日志；查询命中部分索引 |
+| 1 | 购课「确认收款时刻」 | 取 `entity_state_logs` 中 `COURSE_ORDER → PAID` 的最早 `created_at`，不动 M2A 表 | 先按 `created_at` 窗口过滤候选 `entity_id` 再取 `MIN(created_at)`，避免全表 `GROUP BY` 绕过部分索引 |
 | 2 | 周转类时间归属 | 按 `transfer_orders.week_start_date` 归属 | 与 M5A 核对「应交」取 `total_points` |
 | 3 | 试课判定 | 统一为「学员处于待认领试课」；课次按结课时点固化，购课单按确认收款时点固化 | 核对结课跑批的试课判定实现；重算时用可回溯的结课时点状态（学员状态流转日志与 `claimed_at`），不得因学员后续转正改写历史分类 |
 | 4 | 临期变动事件源 | 以 `operation_records` 的动作类型为唯一事件源；状态流转历史只取课次与原定开课时间 | 核对经办记录是否覆盖全部家长自助变动动作；核对每条记录能定位课次与操作时刻，否则回退到状态流转历史 |
@@ -319,38 +318,34 @@ sequenceDiagram
 
 | 时间（北京时间） | 任务 | 归属 | 与报表的关系 |
 |---|---|---|---|
-| `00:02` | `report-daily-snapshot` | 新增 | 落当日 `00:00` 的时点状态与开放格 |
-| `00:05` | `staff-resignation-and-price-batch` | 现有 | 快照在它之前完成，避免老师状态变更影响开放格 |
-| `02:00` | `daily-close-lessons` | 现有 | 发生额汇总的硬前置 |
-| `02:30` | `trial-student-expiry` | 现有 | 影响试课未认领名单，次日快照已覆盖 |
+| `00:05` | `staff-resignation-and-price-batch` | 现有 | 离职调价先完成，避免离职老师污染当日开放格 |
+| `02:00` | `daily-close-lessons` | 现有 | 昨日结课先完成，避免未耗尽资产池多算昨日已上课次 |
+| `02:30` | `trial-student-expiry` | 现有 | 试课归档先完成，保证未认领名单干净 |
 | 周一 `03:00` | `weekly-monday-salary-generation` | 现有 | 课酬成本与参考毛利的前置 |
 | 周一 `03:30` | `weekly-monday-transfer-generation` | 现有 | 周转类指标的前置 |
-| `03:45` | `daily-maintenance-cleanup` | 现有 | 清理过期时段覆盖记录 |
-| `04:00` | `report-rollup` | 新增 | 统一重算并发布 |
+| `03:45` | `daily-maintenance-cleanup` | 现有 | 仅清理 90 天前过期时段覆盖记录，不影响今日与未来 7 天开放格 |
+| `04:00` | `report-rollup` | 新增 | **统一执行当日时点快照 + 发生额汇总并发布**（全业务批处理结束后、06:00 营业期前） |
 
-**为什么是 `00:02` + `04:00`**：
+**为什么合并为单一 `04:00` 任务（2026-12-21 红队决议 T1）**：
 
-- `04:00` 每日一次，周一自然落在课酬与转账批处理之后，不需要周一单独补跑，也不需要二次发布。
+- 原 `00:02` 方案抢在 `00:05` 离职与 `02:00` 结课前拍快照，会导致「未耗尽资产池」天天多算一整天已上课次、且把当日离职老师算进开放格。
+- 合并至 `04:00` 后，快照与汇总全部基于离职/结课/归档/结算完毕后的干净盘面，且只需 1 个 cron（任务数 `12 → 13` 项），彻底消除 `00:02` 失败后的跨口径补跑问题。
 - 与现有任务全部错开，夜间只有一次重查询窗口，对 1G 内存实例最友好。
-- 代价是日报从「次日 `02:00`」推迟到「结课跑批完成后（预计 `04:00` 前）」，PRD 的 AC-RPT-02 / AC-RPT-05 措辞已同步。
-- 备选方案（`02:35` 汇总 + 周一 `03:50` 补算结算类）已评估：日报早约 1.5 小时可用，但多一个 cron、发布逻辑更复杂，且可能与 `02:30` 试课归档重叠，本期不采用。
 
-任务数由 12 项增至 14 项，`deploy/cron-scheduler/cron-jobs.json` 与 `TDD_STANDARDS.md` §2.2 的任务清单在实施阶段同步。
+任务数由 12 项增至 13 项，`deploy/cron-scheduler/cron-jobs.json` 与 `TDD_STANDARDS.md` §2.2 的任务清单同步。
 
 #### 4.4.2 重算集合
 
 `04:00` 任务每晚重算的周期由两条规则决定：
 
-1. **固定窗口**：与最近 14 天有交集的所有周期（日报 14 个、周报 2–3 个、轮报 2 个），用于吸收异常回退、销假撤销等迟到事件。
+1. **固定窗口**：与最近 **7 天**（2026-12-21 红队决议 T3：由 14 天收紧为 7 天，减半夜间写放大与 autovacuum 压力）有交集的所有周期（日报 7 个、周报 1–2 个、轮报 1–2 个），用于吸收常见迟到事件。
 2. **未终态单据**：存在未终态单据的已结束周期，每晚重算直到全部终态或超出结算窗口上限（84 天，已确认，可调）。未终态指：转账单未入账且未作废、课酬单未打款、自动续费单未终态。
 
-其余已结束周期冻结，页面显示各自的「数据截至」。典型每晚 20–25 个周期。
+其余已结束周期冻结，页面显示各自的「数据截至」。典型每晚 10–15 个周期。
 
 **前置守卫**：汇总前检查 D-1 结课是否完成，判据与结课跑批一致（`lesson_date = D-1 AND status = 'SCHEDULED' AND leave_state = 'NONE'` 为空）。未完成则整轮延迟续跑，不做部分发布。
 
-**快照兜底**：若当日 `00:02` 快照缺失，`04:00` 任务补跑该快照步骤，并在 `as_of_snapshot_at` 标注实际截至时刻。
-
-**历史回填**：12 个月约 430 个周期，远超 30 分钟上限，必须按月分片多轮执行；复用同一套 step 机制，中断后从断点继续。回填不产出时点快照与产能利用率（不可回溯）。
+**历史回填（2026-12-21 红队决议 T5）**：`report-rollup` 支持可选参数 `backfillStartDate` / `backfillEndDate`，上线后按月手动分片触发历史回填（上限 12 个月），复用同一套 step 机制，中断后从断点继续；回填不产出历史时点快照与产能利用率（不可回溯）。
 
 #### 4.4.3 run / step、租约与幂等
 
@@ -364,7 +359,7 @@ sequenceDiagram
 #### 4.4.4 软预算与续跑
 
 - 编排器在每个 step 完成后检查已用时间；超过软预算（默认 20 分钟）即停止，剩余 step 保持 `PENDING`。
-- 停止前通过 TaskRelay `createTask` 派发一个续跑任务（延迟 2 分钟，幂等键含 `logical_date` 与续跑序号），当前任务以成功状态结案。
+- 停止前若已配置续跑队列则通过 TaskRelay `createTask` 派发一个续跑任务（延迟 2 分钟，幂等键含 `logical_date` 与续跑序号），当前任务以成功状态结案；若 `relayClient` 未配置或续跑队列尚未启用（红队决议 T4），安全降级记录结构化告警日志并正常结案不崩溃，待压测需要时再开通 `queues.json` 续跑队列。
 - 续跑链上限 6 次；超过上限以 `EXHAUSTED` 结案并告警。
 - 前置守卫未通过时同样走续跑，延迟 10 分钟。
 
@@ -439,7 +434,7 @@ const reportQuerySchema = z
     "asOf": {
       "occurrence": "2026-12-21T04:03:00+08:00",
       "settlement": "2026-12-21T04:03:00+08:00",
-      "snapshot": "2026-12-21T00:02:00+08:00"
+      "snapshot": "2026-12-21T04:00:30+08:00"
     }
   },
   "scope": { "role": "MONITOR", "holderAccountId": "a1b2c3d4e5f6" },
@@ -500,10 +495,6 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_timeslots_report_asset_pool
 
 CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_attendance_anomalies_timeslot
   ON dream.attendance_anomalies (timeslot_id, status);
-
-CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_entity_state_logs_timeslot_created
-  ON dream.entity_state_logs (created_at, id)
-  WHERE entity_type = 'TIMESLOT';
 
 CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_entity_state_logs_order_paid_created
   ON dream.entity_state_logs (created_at, id)
@@ -587,9 +578,9 @@ COMMIT;
 **迁移注意**：
 
 - `CONCURRENTLY` 失败会留下 `INVALID` 索引，必须先 `DROP INDEX CONCURRENTLY` 再重建；落库后用 `pg_index.indisvalid` 校验。
-- 5 个业务表索引中 2 个落在 `timeslots`（热表），会加重状态流转时的写放大；上线后按 `pg_stat_user_indexes.idx_scan` 观察，长期为 `0` 的索引在后续版本移除。
-- 落库校验：`\dt dream.report_*` 应有 3 张表；`report_metric_facts` 的唯一索引列顺序与读路径前缀一致。
-- 回滚：先停 cron 条目，再 `DROP TABLE dream.report_job_steps, dream.report_metric_facts, dream.report_periods`，最后 `DROP INDEX CONCURRENTLY` 5 个业务表索引；不涉及任何业务数据。
+- 4 个业务表索引中 2 个落在 `timeslots`（热表），已移除死索引 `idx_entity_state_logs_timeslot_created`（红队决议 T2）；上线后按 `pg_stat_user_indexes.idx_scan` 观察，长期为 `0` 的索引在后续版本移除。
+- 落库校验：`\dt dream.report_*` 应有 3 张表；`report_metric_facts` 的唯一索引列顺序与读路径前缀一致；同步在 `dream.system_configs` 以 `ON CONFLICT DO NOTHING` 初始化 `report_capacity_enabled_from`（默认迁移执行当日 UTC+8，红队决议 T5）。
+- 回滚：先停 cron 条目，再 `DROP TABLE dream.report_job_steps, dream.report_metric_facts, dream.report_periods`，最后 `DROP INDEX CONCURRENTLY` 4 个业务表索引；不涉及任何业务数据。
 
 ### 4.7 前端页面与交互 (`dream-frontend`)
 
@@ -601,6 +592,7 @@ COMMIT;
 
 - 三个视图按 `DESIGN.md` §8 的工作台隔离落位，共享一个报表展示组件，差异只在范围与裁剪。
 - 交互以 `prototype/operations_reports.html` 为准：周期分段胶囊、上一期 / 下一期、底部抽屉周期选择器、「本期至今」开关、「数据截至」常驻行、四域卡片、名单「查看更多」、穿透链接。
+- **入口落位补充（2026-12-21 拍板）**：原型仅覆盖报表页本身；真实入口为管理员/班长在 `OpsTodosView.vue` 金刚位网格上方新增轻量化常驻入口条（标题「教务中心」+ 右侧 `运营报表 >`），老师在 `ProfileView.vue` 菜单中新增 `我的数据` 入口（不改动 `/teacher/students` 顶栏）。
 - 状态：加载态、生成中（`PENDING`）、错误态（`FAILED` 或接口错误）、空态（周期内无数据）。
 - 穿透链接按 PRD §9.5 的映射跳到既有业务页面，报表页不复制明细列表。
 - 周期选择不使用原生 `<select>`；弹层复用 `components/ui/` 的 `DreamBottomSheet`。
@@ -620,7 +612,7 @@ COMMIT;
 
 **读路径**：取 `published_run_id` → 按 `(period_type, period_key, run_id, …)` 前缀取事实（≤ 千行）→ 名单显示名走展示缓存 → 组装 DTO。无业务表 JOIN，无请求期聚合；服务端预计 20–60ms，响应 30–100KB，远低于 PRD 的 3 秒渲染时限。
 
-**写路径**：典型每晚 20–25 个周期、约 3–4 万行写入与同等量删除，预计 1–2 分钟、最坏 5 分钟内，远低于 30 分钟上限。
+**写路径**：固定窗口缩为 7 天后典型每晚 10–15 个周期、约 1.5–2 万行写入与同等量删除，预计 1 分钟内完成，远低于 30 分钟上限。
 
 **防线**：
 
@@ -638,7 +630,7 @@ COMMIT;
 | 老师 > 百人 | 日报只保留平台与班长口径，按老师明细只在周报 / 轮报保留 |
 | 报表表 > 200MB | 缩短日报保留期，或按 §3.3 引入脏数据检测降低写入量 |
 
-**运行参数**（`dream-worker` 环境变量，启动时经 Zod 校验）：重算窗口天数（14）、结算窗口天数（84）、软预算毫秒（`1200000`）、续跑上限（6）、保留月数（12）。产能利用率启用日存 `dream.system_configs` 的 `report_capacity_enabled_from`（写入后锁定不可改）。
+**运行参数**（`dream-worker` 环境变量，启动时经 Zod 校验）：重算窗口天数（**7**）、结算窗口天数（84）、软预算毫秒（`1200000`）、续跑上限（6）、保留月数（12）。产能利用率启用日存 `dream.system_configs` 的 `report_capacity_enabled_from`（`migration_v020` 初始化 seed，写入后锁定不可改）。
 
 ---
 
@@ -654,7 +646,7 @@ COMMIT;
 | 热表新增索引带来写放大 | 中 | 中 | 只加必要索引；上线后看 `idx_scan`，长期为 `0` 的索引移除 |
 | 迟到事件超出重算窗口，报表与单据不一致 | 中 | 低 | 页面常驻「以单据为准」；固定窗口与结算窗口参数可调 |
 | 报表表体积增长挤压 1G 内存 | 中 | 中 | 12 个月保留期清理 + 体积监控 + §4.8 扩容阈值 |
-| `00:02` 快照失败导致时点指标空白 | 中 | 低 | `04:00` 任务补跑并标注实际截至时刻 + 告警 |
+| `04:00` 统一任务快照步骤失败导致时点指标空白 | 中 | 低 | 与汇总共享 `report_job_steps` 重试与告警 |
 | 续跑链过长（连续多晚失败） | 中 | 低 | 续跑上限 6 次后 `EXHAUSTED` 告警；提供手动回填入口 |
 | 回填与日常任务争抢资源 | 中 | 低 | 回填按月分片、只在夜间执行、复用软预算与断点机制 |
 
@@ -665,13 +657,13 @@ COMMIT;
 | 阶段 | 内容 | 产出 | 估算 |
 |---|---|---|---|
 | Phase 0 | 口径定案已同步 PRD（2026-12-19）；实施前逐条核对 §4.3.4 的实现要求 | 核对记录 | 0.5 天 |
-| Phase 1 | `migration_v020`：3 张报表表 + 5 个索引；落库校验 | 迁移脚本 | 0.5 天 |
+| Phase 1 | `migration_v020`：3 张报表表 + 4 个索引 + `report_capacity_enabled_from` seed；落库校验 | 迁移脚本 | 0.5 天 |
 | Phase 2 | 4 个 Mapper + 指标目录 + 周期解析；`ReportSourceMapper` 零写护栏单测 | `dream-core` 数据层 | 2 天 |
 | Phase 3 | 指标计算器、时点快照服务、汇总服务、断点编排器 | `dream-core` 服务层 | 4 天 |
 | Phase 4 | 2 个 worker 任务 + 续跑任务键 + `cron-jobs.json` 2 条 | `dream-worker` | 1.5 天 |
 | Phase 5 | 2 个只读端点、Zod、权限裁剪 | `dream-backend` | 1.5 天 |
 | Phase 6 | 3 个前端视图与共享展示组件 | `dream-frontend` | 3 天 |
-| Phase 7 | 监控、告警、12 个月合成数据压测；回填（受 `RPT-Q1` 门控） | 运维与回填 | 2 天 |
+| Phase 7 | 监控、告警、12 个月合成数据压测；历史回填（12 个月上限已确认，按月分片执行） | 运维与回填 | 2 天 |
 
 **测试策略**：
 
@@ -700,7 +692,7 @@ COMMIT;
 5. **敏感信息脱敏**：报表表只存 id，不落学员姓名；页面与响应只出规范英文名；老师端零积分、零单价、零学员名。
 6. **敏感文件鉴权**：不涉及文件。
 7. **账号反查接口**：不涉及。
-8. **DB 迁移版本**：`migration_v020_operations_reports.sql`，落库校验 3 张表与 5 个索引。
+8. **DB 迁移版本**：`migration_v020_operations_reports.sql`，落库校验 3 张表、4 个索引与 `report_capacity_enabled_from` 初始行。
 9. **前端弹窗与选人契约**：报表无表单录入；周期选择用 `DreamBottomSheet`，不使用原生 `<select>`。
 
 ### 7.2 可观测性
@@ -712,7 +704,7 @@ COMMIT;
 | step 失败数 | > 0 | P2 |
 | 续跑次数 | > 3 次 | P2 |
 | `statement_timeout` 次数 | > 0 | P2 |
-| `00:02` 快照缺失 | 当日无快照 | P2 |
+| `04:00` 当日快照缺失 | 当日无快照 | P2 |
 | 报表表体积 | > 200MB | P3 |
 | 读接口 p95 | > 500ms | P3 |
 
@@ -724,7 +716,7 @@ COMMIT;
 |---|---|
 | 报表数字异常但业务无损 | 停用 `cron-jobs.json` 中 2 条报表任务；页面保持上一版或显示「生成中」 |
 | 接口或页面异常 | 前端隐藏报表入口（路由级开关）；后端端点保留只读 |
-| 需要彻底回滚 | 停任务 → `DROP TABLE` 3 张报表表 → `DROP INDEX CONCURRENTLY` 5 个业务表索引 |
+| 需要彻底回滚 | 停任务 → `DROP TABLE` 3 张报表表 → `DROP INDEX CONCURRENTLY` 4 个业务表索引 |
 | 口径变更 | 递增 `dict_version`，按 §4.4.2 的回填机制重算受影响周期 |
 
 报表表是派生数据，回滚不触碰任何业务数据；重建只需重跑任务或回填。
@@ -751,7 +743,7 @@ COMMIT;
 
 ### 已确认前提
 
-1. **夜间时点**：`00:02` 时点与产能快照 + `04:00` 汇总发布，任务数 12 → 14。
+1. **夜间时点**：统一 `04:00`（离职/结课/归档/结算完成后、营业期前）执行当日快照 + 汇总发布，任务数 12 → 13（红队决议 T1）。
 2. **购课确认收款时刻**：从 `entity_state_logs` 的 `COURSE_ORDER → PAID` 最早 `created_at` 派生，不动 M2A 表。
 3. **Mapper 划分**：凌晨跑数 SQL 全部进只读 `ReportSourceMapper`，业务 Mapper 不为报表新增方法。
 4. **读模型**：3 张报表自有派生表，版本化发布。
@@ -783,7 +775,7 @@ COMMIT;
 
 ### 假设
 
-- 业务操作在 `00:00–00:02` 之间不会发生，因此 `00:02` 快照可代表当日 `00:00` 状态。
+- 全部夜间业务批处理（`00:05` 离职、`02:00` 结课、`02:30` 试课归档、周一 `03:30` 结算、`03:45` 清理）在 `04:00` 前完成且营业期 `06:00` 开始，因此 `04:00` 快照代表当日营业期前干净盘面。
 - 老师常规模板与时段覆盖记录在快照时刻可读；产能利用率自启用日起累计，启用日之前显示「—」。
 - 学员与老师规模在 §4.8 估算量级内；超过扩容阈值时按表内处置。
 

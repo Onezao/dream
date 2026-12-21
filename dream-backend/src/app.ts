@@ -142,6 +142,7 @@ import { schedulingRoutes } from './routes/scheduling.routes.js';
 import { attendanceRoutes } from './routes/attendance.routes.js';
 import { substitutionRoutes } from './routes/substitution.routes.js';
 import { financeRoutes } from './routes/finance.routes.js';
+import { reportsRoutes } from './routes/reports.routes.js';
 
 export {
   authenticatedUserFileGuard,
@@ -743,6 +744,12 @@ export async function buildApp(options?: BuildAppOptions) {
     anomalyRefundService,
     transferCollectionService,
     teacherSalaryService,
+  });
+
+  await app.register(reportsRoutes, {
+    prefix: '/api/dream/v1',
+    systemConfigService: options?.systemConfigService,
+    entityDisplayCacheService: options?.entityDisplayCacheService,
   });
 
   return app;

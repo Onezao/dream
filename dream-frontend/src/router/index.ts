@@ -39,6 +39,9 @@ import TransferOrdersView from '../views/finance/TransferOrdersView.vue';
 import TransferOrderDetailView from '../views/finance/TransferOrderDetailView.vue';
 import SalaryReportsView from '../views/finance/SalaryReportsView.vue';
 import SalaryReportDetailView from '../views/finance/SalaryReportDetailView.vue';
+import AdminReportsView from '../views/reports/AdminReportsView.vue';
+import MonitorReportsView from '../views/reports/MonitorReportsView.vue';
+import TeacherReportsView from '../views/reports/TeacherReportsView.vue';
 import { authBeforeEach } from './guard';
 
 const router = createRouter({
@@ -604,6 +607,42 @@ const router = createRouter({
         activeTab: 'home',
         titleKey: 'm3b.teachingHistoryTitle',
         helpKey: 'attendance-dispatch',
+      },
+    },
+    {
+      path: '/admin/reports',
+      name: 'admin-reports',
+      component: AdminReportsView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['admin'],
+        activeTab: 'workbench',
+        titleKey: 'reports.titleAdmin',
+        backTo: '/admin/ops-todos',
+      },
+    },
+    {
+      path: '/monitor/reports',
+      name: 'monitor-reports',
+      component: MonitorReportsView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['monitor'],
+        activeTab: 'workbench',
+        titleKey: 'reports.titleAdmin',
+        backTo: '/monitor/ops-todos',
+      },
+    },
+    {
+      path: '/teacher/reports',
+      name: 'teacher-reports',
+      component: TeacherReportsView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['teacher'],
+        activeTab: 'profile',
+        titleKey: 'reports.titleTeacher',
+        backTo: '/profile',
       },
     },
     {

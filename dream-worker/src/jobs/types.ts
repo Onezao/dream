@@ -6,6 +6,7 @@ export interface JobExecutionContext {
   cronName: string | null;
   traceId: string | null;
   idempotencyKey: string | null;
+  body?: unknown;
 }
 
 export type JobHandler = (ctx?: JobExecutionContext) => Promise<unknown> | unknown;

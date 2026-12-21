@@ -1,6 +1,14 @@
 /** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
 
-import { initializeDatabase, closePool, executeQuery, executeTx } from '@topeetop/shared-core';
+import {
+  initializeDatabase,
+  closePool,
+  executeQuery,
+  executeTx,
+  getOne,
+  getPool,
+  type DatabaseService,
+} from '@topeetop/shared-core';
 import { createSseManager } from '@topeetop/sse-core';
 import { TaskRelayClient } from '@topeetop/task-relay-client';
 import { DeliveryClient } from '@topeetop/delivery-client';
@@ -30,6 +38,10 @@ import { WorkerAuthAccountAdapter } from './adapters/authAccount.adapter.js';
 import { TaskRelayDelaySchedulerAdapter } from './adapters/taskDelayScheduler.adapter.js';
 import { WorkerStaffRoleInvalidationAdapter } from './adapters/staffRoleInvalidation.adapter.js';
 import { remindPendingWeeklyDrafts } from './jobs/weeklyTransferRemind.js';
+import {
+  createReportContinuationSchedulerAdapter,
+  createReportRollupPort,
+} from './jobs/reportRollup.job.js';
 
 async function bootstrap(): Promise<void> {
   const config = getWorkerConfig();
@@ -104,6 +116,29 @@ async function bootstrap(): Promise<void> {
     logger: console,
   });
 
+  const sharedDbAdapter = {
+    getPool,
+    close: closePool,
+    executeQuery,
+    getOne,
+    executeTx,
+  } as unknown as DatabaseService;
+
+  const reportContinuationScheduler = createReportContinuationSchedulerAdapter({
+    relayClient,
+    workerPublicBaseUrl: config.WORKER_PUBLIC_BASE_URL,
+  });
+  const reportRollupPort = createReportRollupPort({
+    db: sharedDbAdapter,
+    continuationScheduler: reportContinuationScheduler,
+    tuning: {
+      windowDays: config.REPORT_RECOMPUTE_WINDOW_DAYS,
+      maxSettlementDays: config.REPORT_SETTLEMENT_WINDOW_DAYS,
+      softBudgetMs: config.REPORT_SOFT_BUDGET_MS,
+      maxContinuations: config.REPORT_MAX_CONTINUATIONS,
+    },
+  });
+
   const registry = createJobRegistry({
     sseManager,
     notificationCenterService,
@@ -135,6 +170,7 @@ async function bootstrap(): Promise<void> {
         ),
     },
     m4NotificationPort: notificationCenterService,
+    reportRollupPort,
   });
 
   const app = await createWorkerApp({

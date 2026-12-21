@@ -42,3 +42,7 @@ export * from './TransferOrderItemMapper.js';
 export * from './TeacherSalaryReportMapper.js';
 export * from './TeacherSalaryItemMapper.js';
 export * from './SalaryAdjustmentMapper.js';
+export * from './ReportPeriodMapper.js';
+export * from './ReportMetricFactMapper.js';
+export * from './ReportJobStepMapper.js';
+export * from './ReportSourceMapper.js';

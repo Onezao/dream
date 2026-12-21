@@ -208,6 +208,7 @@ export async function registerInternalJobsRoutes(
         cronName: metadata.cronName,
         traceId: metadata.traceId,
         idempotencyKey: metadata.idempotencyKey,
+        body: request.body,
       };
 
       if (job.executionMode === 'sync') {

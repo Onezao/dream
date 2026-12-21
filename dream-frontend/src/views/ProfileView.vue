@@ -950,6 +950,13 @@ const roleSections = computed<MenuSection[]>(() => {
             desc: t('profileMenu.weeklyPayReconcileDesc'),
             to: '/finance/salary-reports',
           },
+          {
+            key: 'teacher-reports',
+            icon: 'chart-bar',
+            title: t('profileMenu.myData'),
+            desc: t('profileMenu.myDataDesc'),
+            to: '/teacher/reports',
+          },
         ],
       },
       {

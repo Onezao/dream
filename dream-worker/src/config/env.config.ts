@@ -28,6 +28,26 @@ const workerEnvSchema = z
     WORKER_PUBLIC_BASE_URL: z.string().optional(),
     DELIVERY_ENDPOINT: z.string().optional(),
     DELIVERY_PSK: z.string().optional(),
+    REPORT_RECOMPUTE_WINDOW_DAYS: z
+      .string()
+      .optional()
+      .transform((val) => (val?.trim() ? parseInt(val.trim(), 10) : 7))
+      .pipe(z.number().int().positive()),
+    REPORT_SETTLEMENT_WINDOW_DAYS: z
+      .string()
+      .optional()
+      .transform((val) => (val?.trim() ? parseInt(val.trim(), 10) : 84))
+      .pipe(z.number().int().positive()),
+    REPORT_SOFT_BUDGET_MS: z
+      .string()
+      .optional()
+      .transform((val) => (val?.trim() ? parseInt(val.trim(), 10) : 1_200_000))
+      .pipe(z.number().int().positive()),
+    REPORT_MAX_CONTINUATIONS: z
+      .string()
+      .optional()
+      .transform((val) => (val?.trim() ? parseInt(val.trim(), 10) : 6))
+      .pipe(z.number().int().nonnegative()),
   })
   .superRefine((val, ctx) => {
     if (val.NODE_ENV !== 'production') {

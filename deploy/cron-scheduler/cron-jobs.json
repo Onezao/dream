@@ -179,6 +179,21 @@
         },
         "body": "{\"job\":\"weekly-tuesday-release\"}"
       }
+    },
+    {
+      "name": "dream:report-rollup",
+      "cronExpression": "0 4 * * *",
+      "timezone": "Asia/Shanghai",
+      "queue": "dream-cron-jobs",
+      "enabled": true,
+      "httpRequest": {
+        "url": "https://<WORKER_PUBLIC_BASE_URL>/internal/jobs/report-rollup",
+        "httpMethod": "POST",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": "{\"job\":\"report-rollup\"}"
+      }
     }
   ]
 }
