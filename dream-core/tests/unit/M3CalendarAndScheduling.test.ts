@@ -3040,13 +3040,29 @@ describe('SchedulingEngineService.submitBatch server-side guards (P3a)', () => {
       )
     ).rejects.toMatchObject({ statusCode: 400, errorCode: 'OUTSIDE_BOOKING_WINDOW' });
 
-    // +8 days is outside the 1..7 day window.
+    // Parent +8 days is outside the 1..7 day window.
     await expect(
       build1v1Engine().engine.submitBatch(
         { ...base, slots: [{ lessonDate: '2026-12-09', slotStartAt: '09:00' }] },
+        { accountId: 'acc_par', role: 'PARENT' }
+      )
+    ).rejects.toMatchObject({ statusCode: 400, errorCode: 'OUTSIDE_BOOKING_WINDOW' });
+
+    // Staff +15 days is outside the 0..14 day window.
+    await expect(
+      build1v1Engine().engine.submitBatch(
+        { ...base, slots: [{ lessonDate: '2026-12-16', slotStartAt: '09:00' }] },
         actor
       )
     ).rejects.toMatchObject({ statusCode: 400, errorCode: 'OUTSIDE_BOOKING_WINDOW' });
+
+    // Staff +14 days is allowed within the 0..14 day window.
+    await expect(
+      build1v1Engine().engine.submitBatch(
+        { ...base, slots: [{ lessonDate: '2026-12-15', slotStartAt: '09:00' }] },
+        actor
+      )
+    ).resolves.toMatchObject({ scheduledCount: 1 });
 
     // Slots spanning two dates are not consecutive on one date.
     await expect(

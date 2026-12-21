@@ -3299,6 +3299,101 @@ describe('M3B same-teacher move unbind & parent assign guards', () => {
     expect(deleteByTimeslotId).not.toHaveBeenCalled();
   });
 
+  it('moveSameTeacher rejects parent batch move, non-consecutive/mismatched batch, and bound group overlap', async () => {
+    const tsA = makeTimeslot({
+      id: 'ts_b1',
+      slotKind: 'ONE_ON_ONE',
+      status: 'SCHEDULED',
+      lessonDate: '2026-12-02',
+      slotStartAt: '09:00',
+      slotEndAt: '09:30',
+      lessonStartAt: new Date('2026-12-02T01:00:00.000Z'),
+      lessonEndAt: new Date('2026-12-02T01:25:00.000Z'),
+      originalTeacherId: 'tch_1',
+      studentProfileId: 'stu_1',
+      actualStudentProfileId: 'stu_1',
+    });
+    const tsNonConsecutive = makeTimeslot({
+      id: 'ts_b2',
+      slotKind: 'ONE_ON_ONE',
+      status: 'SCHEDULED',
+      lessonDate: '2026-12-02',
+      slotStartAt: '10:30',
+      slotEndAt: '11:00',
+      lessonStartAt: new Date('2026-12-02T02:30:00.000Z'),
+      lessonEndAt: new Date('2026-12-02T02:55:00.000Z'),
+      originalTeacherId: 'tch_1',
+      studentProfileId: 'stu_1',
+      actualStudentProfileId: 'stu_1',
+    });
+    const db = createMockDb();
+    const service = new LeaveAndRescheduleService({
+      db,
+      timeslotMapper: {
+        findByIdsForUpdate: jest.fn(async (ids: string[]) =>
+          ids.includes('ts_b2') ? [tsA, tsNonConsecutive] : [tsA]
+        ),
+        hasStudent1v1Conflict: jest.fn().mockResolvedValue(false),
+        findGroupLessonsByClassIdsInRange: jest.fn().mockResolvedValue([
+          { id: 'ts_grp', lessonDate: '2026-12-02', slotStartAt: '13:30' },
+        ]),
+        rescheduleSameTeacher: jest.fn(),
+      } as unknown as TimeslotMapper,
+      classStudentMapper: {
+        listActiveClassIdsByStudent: jest.fn().mockResolvedValue(['cls_1']),
+      } as unknown as ClassStudentMapper,
+      occupancyMapper: {
+        deleteByTimeslotId: jest.fn(),
+        findBusyTeacherIdsInSlots: jest.fn().mockResolvedValue([]),
+        insertOccupanciesStrict: jest.fn(),
+      } as unknown as TeacherSlotOccupancyMapper,
+      slotOverrideMapper: {
+        lockByTeacherSlots: jest.fn(),
+      } as unknown as SlotOverrideMapper,
+      substitutionTicketMapper: {
+        findActiveByTimeslotIdForUpdate: jest.fn(),
+        markCancelled: jest.fn(),
+      } as unknown as SubstitutionTicketMapper,
+      operationRecordMapper: { append: jest.fn() } as unknown as OperationRecordMapper,
+      entityStateLogMapper: { append: jest.fn() } as unknown as EntityStateLogMapper,
+      now: () => new Date('2026-12-01T00:00:00.000Z'),
+    });
+
+    await expect(
+      service.moveSameTeacher(
+        {
+          timeslotIds: ['ts_b1', 'ts_b2'],
+          targetLessonDate: '2026-12-02',
+          targetSlotStartAt: '15:00',
+        },
+        { accountId: 'par_1', role: 'PARENT' }
+      )
+    ).rejects.toMatchObject({ errorCode: 'PARENT_BATCH_MOVE_FORBIDDEN', statusCode: 403 });
+
+    await expect(
+      service.moveSameTeacher(
+        {
+          timeslotIds: ['ts_b1', 'ts_b2'],
+          targetLessonDate: '2026-12-02',
+          targetSlotStartAt: '15:00',
+        },
+        { accountId: 'adm_1', role: 'ADMIN' }
+      )
+    ).rejects.toMatchObject({ errorCode: 'INVALID_BATCH_MOVE_SELECTION', statusCode: 400 });
+
+    // Target 14:00 overlaps second half of group lesson starting at 13:30.
+    await expect(
+      service.moveSameTeacher(
+        {
+          timeslotIds: ['ts_b1'],
+          targetLessonDate: '2026-12-02',
+          targetSlotStartAt: '14:00',
+        },
+        { accountId: 'adm_1', role: 'ADMIN' }
+      )
+    ).rejects.toMatchObject({ errorCode: 'STUDENT_SLOT_CONFLICT', statusCode: 409 });
+  });
+
   it('parent assignTicket enforces same-tier and >=3h guards', async () => {
     const db = createMockDb();
     const tsFar = makeTimeslot({

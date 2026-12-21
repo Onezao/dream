@@ -319,9 +319,9 @@ export class SchedulingEngineService {
             'OUTSIDE_BOOKING_WINDOW'
           );
         }
-      } else if (diff < 0 || diff > 7) {
+      } else if (diff < 0 || diff > 14) {
         throw new ApiError(
-          'Temporary 1v1 booking must be within 0 to 7 days from today',
+          'Temporary 1v1 booking must be within 0 to 14 days from today',
           400,
           'OUTSIDE_BOOKING_WINDOW'
         );
@@ -931,9 +931,9 @@ export class SchedulingEngineService {
     const nowMs = this.now();
     const todayUtc8 = TimeSlotClock.getTodayDateUtc8(new Date(nowMs));
     const diff = TimeSlotClock.diffDaysIsoDate(todayUtc8, input.lessonDate);
-    if (diff < 0 || diff > 7) {
+    if (diff < 0 || diff > 14) {
       throw new ApiError(
-        'Quick booking must be within 0 to 7 days from today',
+        'Quick booking must be within 0 to 14 days from today',
         400,
         'OUTSIDE_BOOKING_WINDOW'
       );

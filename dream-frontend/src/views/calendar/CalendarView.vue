@@ -1213,6 +1213,46 @@ async function handleOverrideAction(action: SlotOverrideAction): Promise<void> {
 function exitGridMove(): void {
   gridMoveState.value = null;
   pendingGridMoveTarget.value = null;
+  if (
+    route.query.moveTimeslotIds ||
+    route.query.moveCount ||
+    route.query.moveIsGroup
+  ) {
+    const nextQuery = { ...route.query };
+    delete nextQuery.moveTimeslotIds;
+    delete nextQuery.moveCount;
+    delete nextQuery.moveIsGroup;
+    void router.replace({ query: nextQuery });
+  }
+}
+
+function applyRouteGridMoveQuery(): void {
+  if (!calendarStore.grid || calendarStore.viewKind !== 'TEACHER') return;
+  const rawIds = typeof route.query.moveTimeslotIds === 'string'
+    ? route.query.moveTimeslotIds
+    : '';
+  const ids = rawIds
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .slice(0, 4);
+  if (ids.length === 0) return;
+  const isGroup = route.query.moveIsGroup === '1';
+  const count = Math.min(Math.max(Number(route.query.moveCount) || ids.length, 1), 4);
+  const targetKeys = findWeekGridMoveTargets({
+    grid: calendarStore.grid,
+    isGroup,
+    count,
+    serverNowMs: effectiveServerNowMs.value,
+  });
+  gridMoveState.value = {
+    timeslotIds: ids,
+    isGroup,
+    count,
+    targetKeys,
+  };
+  pendingGridMoveTarget.value = null;
+  cellSheetVisible.value = false;
 }
 
 function handleStartGridMove(payload: {
@@ -1220,6 +1260,26 @@ function handleStartGridMove(payload: {
   isGroup: boolean;
   count: number;
 }): void {
+  if (
+    calendarStore.viewKind !== 'TEACHER' &&
+    calendarStore.viewKind !== 'GROUP_CLASS'
+  ) {
+    const originalTeacherId = selectedCell.value?.originalTeacherId;
+    if (originalTeacherId) {
+      cellSheetVisible.value = false;
+      void router.push({
+        path: '/calendar',
+        query: {
+          teacherId: originalTeacherId,
+          week: selectedCell.value?.lessonDate || undefined,
+          moveTimeslotIds: payload.timeslotIds.join(','),
+          moveCount: String(payload.count),
+          moveIsGroup: payload.isGroup ? '1' : '0',
+        },
+      });
+      return;
+    }
+  }
   if (!calendarStore.grid) return;
   const targetKeys = findWeekGridMoveTargets({
     grid: calendarStore.grid,
@@ -2528,6 +2588,7 @@ async function initCalendarView(): Promise<void> {
 
     if (qTeacher) {
       await calendarStore.fetchGrid({ kind: 'TEACHER', id: qTeacher });
+      applyRouteGridMoveQuery();
     } else if (qStudent) {
       await calendarStore.fetchGrid({ kind: 'STUDENT', id: qStudent });
     } else if (qClass) {
@@ -3774,7 +3835,7 @@ onMounted(() => {
           :is-near-under-3h="Boolean(selectedCell.isNearUnder3h)"
           :is-cross-group-rescue="Boolean(selectedCell.isNearUnder3h)"
           :my-monitor-profile-id="myMonitorProfileId"
-          :can-grid-move="calendarStore.viewKind === 'TEACHER' || calendarStore.viewKind === 'GROUP_CLASS'"
+          :can-grid-move="calendarStore.viewKind === 'TEACHER' || calendarStore.viewKind === 'GROUP_CLASS' || Boolean(selectedCell.originalTeacherId)"
           :color="selectedCell.color"
           @done="handleM3bDone"
           @error="(msg) => (modalError = msg)"

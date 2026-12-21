@@ -658,7 +658,20 @@ describe('Expired slot write gates (SLOT_EXPIRED)', () => {
       )
     ).rejects.toMatchObject({ statusCode: 400, errorCode: 'OUTSIDE_BOOKING_WINDOW' });
 
-    // Monitor booking +8 days
+    // Monitor booking +15 days (outside 0..14 day window)
+    await expect(
+      engine.submitBatch(
+        {
+          mode: 'TEMP_1V1',
+          teacherId: 'tch_00000001',
+          studentProfileId: 'stu_00000001',
+          slots: [{ lessonDate: '2026-12-22', slotStartAt: '15:00' }],
+        },
+        createMockActor('MONITOR')
+      )
+    ).rejects.toMatchObject({ statusCode: 400, errorCode: 'OUTSIDE_BOOKING_WINDOW' });
+
+    // Parent booking +8 days (outside 1..7 day window)
     await expect(
       engine.submitBatch(
         {
@@ -667,7 +680,7 @@ describe('Expired slot write gates (SLOT_EXPIRED)', () => {
           studentProfileId: 'stu_00000001',
           slots: [{ lessonDate: '2026-12-15', slotStartAt: '15:00' }],
         },
-        createMockActor('MONITOR')
+        createMockActor('PARENT')
       )
     ).rejects.toMatchObject({ statusCode: 400, errorCode: 'OUTSIDE_BOOKING_WINDOW' });
 

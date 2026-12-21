@@ -829,6 +829,13 @@ export class LeaveAndRescheduleService {
       );
 
       if (actor.role === 'PARENT') {
+        if (timeslots.length > 1) {
+          throw new ApiError(
+            'Parents can only reschedule one lesson at a time',
+            403,
+            'PARENT_BATCH_MOVE_FORBIDDEN'
+          );
+        }
         await this.assertParentOwnsTimeslots(timeslots, actor, client);
         for (const ts of timeslots) {
           if (computeHoursBeforeStart(ts.lessonStartAt!, now) < 3) {
@@ -849,6 +856,33 @@ export class LeaveAndRescheduleService {
         }).isCrossGroupRescue;
       } else if (actor.role !== 'ADMIN') {
         throw new ApiError('Teachers cannot move student lessons', 403, 'FORBIDDEN');
+      }
+
+      if (timeslots.length > 1) {
+        const firstDate = timeslots[0].lessonDate;
+        const firstTeacherId = timeslots[0].originalTeacherId;
+        const firstStudentId =
+          timeslots[0].actualStudentProfileId ?? timeslots[0].studentProfileId;
+        for (let i = 1; i < timeslots.length; i += 1) {
+          const prev = timeslots[i - 1];
+          const curr = timeslots[i];
+          const currStudentId = curr.actualStudentProfileId ?? curr.studentProfileId;
+          if (
+            curr.lessonDate !== firstDate ||
+            curr.originalTeacherId !== firstTeacherId ||
+            currStudentId !== firstStudentId ||
+            !prev.slotStartAt ||
+            !curr.slotStartAt ||
+            TimeSlotClock.hmToSlotIndex(curr.slotStartAt) !==
+              TimeSlotClock.hmToSlotIndex(prev.slotStartAt) + 1
+          ) {
+            throw new ApiError(
+              'Batch reschedule requires 1 to 4 consecutive timeslots on the same day with the same student and teacher',
+              400,
+              'INVALID_BATCH_MOVE_SELECTION'
+            );
+          }
+        }
       }
 
       const targetSlots: Array<ReturnType<typeof computeSlot30mRange>> = [];
@@ -876,6 +910,41 @@ export class LeaveAndRescheduleService {
             409,
             'STUDENT_SLOT_CONFLICT'
           );
+        }
+        if (
+          typeof this.classStudentMapper.listActiveClassIdsByStudent === 'function' &&
+          typeof this.timeslotMapper.findGroupLessonsByClassIdsInRange === 'function'
+        ) {
+          const activeClassIds = await this.classStudentMapper.listActiveClassIdsByStudent(
+            studentId,
+            client
+          );
+          if (activeClassIds.length > 0) {
+            const groupLessons = await this.timeslotMapper.findGroupLessonsByClassIdsInRange(
+              activeClassIds,
+              input.targetLessonDate,
+              input.targetLessonDate,
+              client
+            );
+            const targetKeySet = new Set(
+              targetSlotRefs.map((r) => `${r.lessonDate}|${r.slotStartAt}`)
+            );
+            for (const g of groupLessons) {
+              if (!g.lessonDate || !g.slotStartAt) continue;
+              const gFirstKey = `${g.lessonDate}|${g.slotStartAt}`;
+              const gSecondHm = TimeSlotClock.slotIndexToHm(
+                TimeSlotClock.hmToSlotIndex(g.slotStartAt) + 1
+              );
+              const gSecondKey = `${g.lessonDate}|${gSecondHm}`;
+              if (targetKeySet.has(gFirstKey) || targetKeySet.has(gSecondKey)) {
+                throw new ApiError(
+                  'Student already has an overlapping group lesson in target slot',
+                  409,
+                  'STUDENT_SLOT_CONFLICT'
+                );
+              }
+            }
+          }
         }
       }
 
