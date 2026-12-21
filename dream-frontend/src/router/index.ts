@@ -619,6 +619,7 @@ const router = createRouter({
         activeTab: 'workbench',
         titleKey: 'reports.titleAdmin',
         backTo: '/admin/ops-todos',
+        helpKey: 'operations-reports',
       },
     },
     {
@@ -631,6 +632,7 @@ const router = createRouter({
         activeTab: 'workbench',
         titleKey: 'reports.titleAdmin',
         backTo: '/monitor/ops-todos',
+        helpKey: 'operations-reports',
       },
     },
     {
@@ -643,6 +645,7 @@ const router = createRouter({
         activeTab: 'profile',
         titleKey: 'reports.titleTeacher',
         backTo: '/profile',
+        helpKey: 'operations-reports',
       },
     },
     {
