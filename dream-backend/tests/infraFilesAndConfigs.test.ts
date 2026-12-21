@@ -19,9 +19,9 @@ import {
   TeacherProfileRecord,
 } from '@topeetop/dream-core';
 import {
-  authenticatedUserFileGuard,
   buildApp,
   createDreamFileAccessGuard,
+  denyAllPrivateFileGuard,
 } from '../src/app.js';
 import { resetConfigCache } from '../src/config/env.config.js';
 import { resetIdentityContextService } from '../src/middlewares/auth.middleware.js';
@@ -281,26 +281,21 @@ describe('Infra Files & System Configs Routes Tests', () => {
       }
     });
 
-    it('allows authenticated accounts via temporary production guard', async () => {
-      const productionLikeApp = await buildApp({
+    it('fails closed with 403 FORBIDDEN_FILE_ACCESS via denyAllPrivateFileGuard', async () => {
+      const failClosedApp = await buildApp({
         skipDbInit: true,
         identityService: mockIdentityService,
         fileStorageService: mockFileStorageService,
-        fileAccessGuard: authenticatedUserFileGuard,
+        fileAccessGuard: denyAllPrivateFileGuard,
         mountAuthPlugin: false,
         mountNotificationPlugin: false,
       });
-      await productionLikeApp.ready();
+      await failClosedApp.ready();
 
       try {
         mockIdentityService.resolveRolesFromCache.mockResolvedValueOnce(parentSnapshot);
-        mockFileStorageService.createPrivateReadUrl.mockResolvedValueOnce({
-          readUrl: 'https://s3-private.example.com/signed-get',
-          key: 'private/dream/orders/proofs/2026/12/01/proof001.webp',
-          expiresInSeconds: 180,
-        });
 
-        const res = await productionLikeApp.inject({
+        const res = await failClosedApp.inject({
           method: 'POST',
           url: '/api/dream/v1/files/read-url',
           headers: {
@@ -314,10 +309,11 @@ describe('Infra Files & System Configs Routes Tests', () => {
           },
         });
 
-        expect(res.statusCode).toBe(200);
-        expect(mockFileStorageService.createPrivateReadUrl).toHaveBeenCalledTimes(1);
+        expect(res.statusCode).toBe(403);
+        expect(res.json().code).toBe('FORBIDDEN_FILE_ACCESS');
+        expect(mockFileStorageService.createPrivateReadUrl).not.toHaveBeenCalled();
       } finally {
-        await productionLikeApp.close();
+        await failClosedApp.close();
       }
     });
 
@@ -413,9 +409,15 @@ describe('Infra Files & System Configs Routes Tests', () => {
         expect(otherParentRes.statusCode).toBe(403);
         expect(otherParentRes.json().code).toBe('FORBIDDEN');
 
-        // 3. Associated monitor (UNBOUND trial owner) allowed
+        // 3. Active monitor (UNBOUND trial student) allowed
         mockIdentityService.resolveRolesFromCache.mockResolvedValue(monitorSnapshot);
         mockStudentMapper.findById.mockResolvedValueOnce(unboundTrialStudent);
+        mockMonitorMapper.findById.mockResolvedValueOnce({
+          id: 'monProf00001',
+          accountId: 'accMonitor01',
+          status: 'ACTIVE',
+          displayName: 'Monitor A',
+        } as NonNullable<Awaited<ReturnType<MonitorProfileMapper['findById']>>>);
         mockFileStorageService.createPrivateReadUrl.mockResolvedValueOnce({
           readUrl: 'https://s3-private.example.com/qr-trial-mon',
           key: qrKey,
@@ -429,7 +431,7 @@ describe('Infra Files & System Configs Routes Tests', () => {
         });
         expect(trialMonRes.statusCode).toBe(200);
 
-        // 4. Associated monitor (ACTIVE dynamic access) allowed
+        // 4. Active monitor (ACTIVE student) allowed
         mockStudentMapper.findById.mockResolvedValueOnce(activeStudent);
         mockMonitorMapper.findById.mockResolvedValueOnce({
           id: 'monProf00001',
@@ -437,7 +439,6 @@ describe('Infra Files & System Configs Routes Tests', () => {
           status: 'ACTIVE',
           displayName: 'Monitor A',
         } as NonNullable<Awaited<ReturnType<MonitorProfileMapper['findById']>>>);
-        mockStudentMapper.hasMonitorDynamicAccess.mockResolvedValueOnce(true);
         mockFileStorageService.createPrivateReadUrl.mockResolvedValueOnce({
           readUrl: 'https://s3-private.example.com/qr-active-mon',
           key: qrKey,
@@ -451,13 +452,8 @@ describe('Infra Files & System Configs Routes Tests', () => {
         });
         expect(activeMonRes.statusCode).toBe(200);
         expect(mockMonitorMapper.findById).toHaveBeenCalledWith('monProf00001');
-        expect(mockStudentMapper.hasMonitorDynamicAccess).toHaveBeenCalledWith(
-          'monProf00001',
-          'accMonitor01',
-          'stuProf00001'
-        );
 
-        // 5. Unassociated monitor forbidden (hasMonitorDynamicAccess -> false)
+        // 5. Unrelated active monitor allowed for ACTIVE student (active-monitor widening policy)
         mockStudentMapper.findById.mockResolvedValueOnce(activeStudent);
         mockMonitorMapper.findById.mockResolvedValueOnce({
           id: 'monProf00001',
@@ -465,15 +461,19 @@ describe('Infra Files & System Configs Routes Tests', () => {
           status: 'ACTIVE',
           displayName: 'Monitor A',
         } as NonNullable<Awaited<ReturnType<MonitorProfileMapper['findById']>>>);
-        mockStudentMapper.hasMonitorDynamicAccess.mockResolvedValueOnce(false);
+        mockFileStorageService.createPrivateReadUrl.mockResolvedValueOnce({
+          readUrl: 'https://s3-private.example.com/qr-unassoc-active-mon',
+          key: qrKey,
+          expiresInSeconds: 180,
+        });
         const unassocMonRes = await guardedApp.inject({
           method: 'POST',
           url: '/api/dream/v1/files/read-url',
           headers: { authorization: 'Bearer mock-access-token', 'x-account-id': 'accMonitor01' },
           payload: { key: qrKey, resourceType: 'student_classin_qr', resourceId: 'stuProf00001' },
         });
-        expect(unassocMonRes.statusCode).toBe(403);
-        expect(unassocMonRes.json().code).toBe('FORBIDDEN');
+        expect(unassocMonRes.statusCode).toBe(200);
+        expect(mockStudentMapper.hasMonitorDynamicAccess).not.toHaveBeenCalled();
 
         // 5b. Missing monitor profile forbidden
         mockStudentMapper.hasMonitorDynamicAccess.mockClear();

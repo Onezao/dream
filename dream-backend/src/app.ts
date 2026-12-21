@@ -117,8 +117,8 @@ import { AdminAccountPortAdapter } from './adapters/adminAccount.adapter.js';
 import { OrderTeacherPricingAdapter } from './adapters/orderTeacherPricing.adapter.js';
 import { TaskRelayDelaySchedulerAdapter } from './adapters/taskDelayScheduler.adapter.js';
 import {
-  authenticatedUserFileGuard,
   createDreamFileAccessGuard,
+  denyAllPrivateFileGuard,
   type DreamFileAccessGuardDeps,
 } from './adapters/fileAccessGuard.adapter.js';
 import {
@@ -145,8 +145,8 @@ import { financeRoutes } from './routes/finance.routes.js';
 import { reportsRoutes } from './routes/reports.routes.js';
 
 export {
-  authenticatedUserFileGuard,
   createDreamFileAccessGuard,
+  denyAllPrivateFileGuard,
   type DreamFileAccessGuardDeps,
 };
 

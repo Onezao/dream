@@ -12,6 +12,7 @@ import {
   FileAccessGuardPort,
   IdentityContextService,
   MonitorProfileMapper,
+  RoleResolutionSnapshot,
   StudentProfileMapper,
   TeacherProfileMapper,
   TeacherSalaryReportMapper,
@@ -21,12 +22,12 @@ import {
 import { getIdentityContextService } from '../middlewares/auth.middleware.js';
 
 /**
- * TEMPORARY: private file read access is allowed for every authenticated account for non-QR
- * resource types until their module-specific FileAccessGuardPort ownership policies are wired.
+ * Fail-closed default guard for any private file resource type without an explicit
+ * ownership/role policy registered in `createDreamFileAccessGuard`.
  */
-export const authenticatedUserFileGuard: FileAccessGuardPort = {
+export const denyAllPrivateFileGuard: FileAccessGuardPort = {
   async assertCanRead(): Promise<void> {
-    return undefined;
+    throw forbiddenFileAccessError();
   },
 };
 
@@ -80,7 +81,18 @@ export function createDreamFileAccessGuard(
   const classMapper = deps.classMapper ?? new ClassMapper();
   const teacherSalaryReportMapper =
     deps.teacherSalaryReportMapper ?? new TeacherSalaryReportMapper();
-  const fallbackGuard = deps.fallbackGuard ?? authenticatedUserFileGuard;
+  const fallbackGuard = deps.fallbackGuard ?? denyAllPrivateFileGuard;
+
+  const isActiveMonitor = async (
+    snapshot: RoleResolutionSnapshot | null
+  ): Promise<boolean> => {
+    const effectiveRoles = snapshot?.effectiveRoles ?? [];
+    if (!effectiveRoles.includes('monitor') || !snapshot?.monitorProfile?.id) {
+      return false;
+    }
+    const monitorProfile = await monitorProfileMapper.findById(snapshot.monitorProfile.id);
+    return Boolean(monitorProfile && monitorProfile.status !== 'RESIGNED');
+  };
 
   const assertStudentQrAccess = async (input: FileAccessGuardInput): Promise<void> => {
     if (!input.actorAccountId || !input.resourceId) {
@@ -105,25 +117,8 @@ export function createDreamFileAccessGuard(
       return undefined;
     }
 
-    if (effectiveRoles.includes('monitor') && snapshot?.monitorProfile?.id) {
-      const monitorProfileId = snapshot.monitorProfile.id;
-      if (profile.status === 'UNBOUND' && profile.trialOwnerMonitorId === monitorProfileId) {
-        return undefined;
-      }
-      if (profile.status === 'ACTIVE') {
-        const monitorProfile = await monitorProfileMapper.findById(monitorProfileId);
-        if (
-          monitorProfile &&
-          monitorProfile.status !== 'RESIGNED' &&
-          (await studentProfileMapper.hasMonitorDynamicAccess(
-            monitorProfileId,
-            monitorProfile.accountId,
-            profile.id
-          ))
-        ) {
-          return undefined;
-        }
-      }
+    if (await isActiveMonitor(snapshot)) {
+      return undefined;
     }
 
     if (
@@ -263,32 +258,8 @@ export function createDreamFileAccessGuard(
       return undefined;
     }
 
-    if (
-      effectiveRoles.includes('monitor') &&
-      order.holderAccountId === input.actorAccountId
-    ) {
+    if (await isActiveMonitor(snapshot)) {
       return undefined;
-    }
-
-    const actorMonitorId = snapshot?.monitorProfile?.id ?? null;
-    if (effectiveRoles.includes('monitor') && actorMonitorId) {
-      const teacher = order.intendedTeacherProfileId
-        ? await teacherProfileMapper.findById(order.intendedTeacherProfileId)
-        : null;
-      const isIntendedTeacherMonitor = teacher?.monitorProfileId === actorMonitorId;
-      if (isIntendedTeacherMonitor) {
-        return undefined;
-      }
-
-      if (order.orderKind === 'ONE_ON_ONE' && order.studentProfileId) {
-        const hasActiveTimeslotTeacher = await timeslotMapper.hasActiveTeacherUnderMonitor(
-          order.studentProfileId,
-          actorMonitorId
-        );
-        if (hasActiveTimeslotTeacher) {
-          return undefined;
-        }
-      }
     }
 
     throw forbiddenFileAccessError();
@@ -357,6 +328,10 @@ export function createDreamFileAccessGuard(
     const effectiveRoles = snapshot?.effectiveRoles ?? [];
 
     if (effectiveRoles.includes('admin')) {
+      return undefined;
+    }
+
+    if (await isActiveMonitor(snapshot)) {
       return undefined;
     }
 

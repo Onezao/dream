@@ -29,6 +29,7 @@ import {
   resolveBatchCycleOffsetFromGrid,
   resolveBatchEntryCycle,
   resolveCycleOffsetForDate,
+  resolveCycleWeekForDate,
   summarizeBatchConflictWarnings,
 } from '../src/utils/schedulingStep2';
 
@@ -273,6 +274,46 @@ describe('M3D Step 2 Teacher Calendar Scheduling Draft Mode', () => {
       expect(
         resolveCycleOffsetForDate('2027-01-04', Date.parse('2026-12-30T02:00:00Z'))
       ).toBe(1);
+    });
+
+    it('resolveCycleWeekForDate resolves cycleOffset and weekIndex 1..4 with safe fallback', () => {
+      // Today = 2026-12-21 (UTC+8), which is cycle 12, week 3 (cycle 12: 2026-12-07 ~ 2027-01-03)
+      const nowMs = Date.parse('2026-12-21T02:00:00Z');
+      expect(resolveCycleWeekForDate('2026-12-07', nowMs)).toEqual({ cycleOffset: 0, weekIndex: 1 });
+      expect(resolveCycleWeekForDate('2026-12-14', nowMs)).toEqual({ cycleOffset: 0, weekIndex: 2 });
+      expect(resolveCycleWeekForDate('2026-12-21', nowMs)).toEqual({ cycleOffset: 0, weekIndex: 3 });
+      expect(resolveCycleWeekForDate('2027-01-03', nowMs)).toEqual({ cycleOffset: 0, weekIndex: 4 });
+
+      // Cross-cycle past and future dates
+      expect(resolveCycleWeekForDate('2026-12-06', nowMs)).toEqual({ cycleOffset: -1, weekIndex: 4 });
+      expect(resolveCycleWeekForDate('2027-01-04', nowMs)).toEqual({ cycleOffset: 1, weekIndex: 1 });
+      expect(resolveCycleWeekForDate('2027-02-01', nowMs)).toEqual({ cycleOffset: 2, weekIndex: 1 });
+
+      // Invalid / empty / out-of-range dates fall back to today (UTC+8)
+      const todayExpected = { cycleOffset: 0, weekIndex: 3 };
+      expect(resolveCycleWeekForDate(undefined, nowMs)).toEqual(todayExpected);
+      expect(resolveCycleWeekForDate('', nowMs)).toEqual(todayExpected);
+      expect(resolveCycleWeekForDate('not-a-date', nowMs)).toEqual(todayExpected);
+      expect(resolveCycleWeekForDate('2026-02-31', nowMs)).toEqual(todayExpected);
+      expect(resolveCycleWeekForDate('2026-13-01', nowMs)).toEqual(todayExpected);
+    });
+
+    it('CalendarView wires initCalendarView and route watcher to resolveCycleWeekForDate and route.query.week', () => {
+      const calendarViewSource = fs.readFileSync(
+        path.resolve(__dirname, '../src/views/calendar/CalendarView.vue'),
+        'utf-8'
+      );
+      expect(calendarViewSource).toContain('resolveCycleWeekForDate');
+      expect(calendarViewSource).toContain(
+        "const qWeek = typeof route.query.week === 'string' ? route.query.week : '';"
+      );
+      expect(calendarViewSource).toContain(
+        'const targetCycleWeek = resolveCycleWeekForDate(qWeek || undefined);'
+      );
+      expect(calendarViewSource).toContain('route.query.week,');
+      expect(calendarViewSource).toContain('cycleOffset: targetCycleWeek.cycleOffset,');
+      expect(calendarViewSource).toContain('weekIndex: targetCycleWeek.weekIndex,');
+      expect(calendarViewSource).toContain('applyRouteGridMoveQuery();');
     });
 
     it('strictly enforces tomorrow..+7d UTC+8 window for temp bookings', () => {

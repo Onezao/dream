@@ -87,6 +87,7 @@ import {
   resolveBatchCycleOffsetFromGrid,
   resolveBatchEntryCycle,
   resolveCycleOffsetForDate,
+  resolveCycleWeekForDate,
   slotIndexToHm,
   summarizeBatchConflictWarnings,
   type BatchConflictSummary,
@@ -2448,6 +2449,9 @@ async function initCalendarView(): Promise<void> {
     return;
   }
 
+  const qWeek = typeof route.query.week === 'string' ? route.query.week : '';
+  const targetCycleWeek = resolveCycleWeekForDate(qWeek || undefined);
+
   if (isFamilyTabMode.value) {
     calendarStore.clearDraft();
     if (familyChildren.value.length === 0) {
@@ -2457,23 +2461,39 @@ async function initCalendarView(): Promise<void> {
       calendarStore.error = '';
       return;
     }
-    if (familyChildren.value.length === 1) {
-      const onlyChildId = familyChildren.value[0].id;
-      profileStore.selectProfile(onlyChildId);
-      await calendarStore.fetchGrid({ kind: 'STUDENT', id: onlyChildId });
-      return;
+    suppressGridWatch.value = true;
+    try {
+      if (familyChildren.value.length === 1) {
+        const onlyChildId = familyChildren.value[0].id;
+        profileStore.selectProfile(onlyChildId);
+        await calendarStore.fetchGrid({
+          kind: 'STUDENT',
+          id: onlyChildId,
+          cycleOffset: targetCycleWeek.cycleOffset,
+          weekIndex: targetCycleWeek.weekIndex,
+        });
+        return;
+      }
+      const qStudent =
+        typeof route.query.studentProfileId === 'string' ? route.query.studentProfileId : '';
+      const preferredChildId =
+        qStudent && familyChildren.value.some((c) => c.id === qStudent)
+          ? qStudent
+          : profileStore.currentProfileId &&
+              familyChildren.value.some((c) => c.id === profileStore.currentProfileId)
+            ? profileStore.currentProfileId
+            : familyChildren.value[0].id;
+      profileStore.selectProfile(preferredChildId);
+      await calendarStore.fetchGrid({
+        kind: 'STUDENT',
+        id: preferredChildId,
+        cycleOffset: targetCycleWeek.cycleOffset,
+        weekIndex: targetCycleWeek.weekIndex,
+      });
+    } finally {
+      await nextTick();
+      suppressGridWatch.value = false;
     }
-    const qStudent =
-      typeof route.query.studentProfileId === 'string' ? route.query.studentProfileId : '';
-    const preferredChildId =
-      qStudent && familyChildren.value.some((c) => c.id === qStudent)
-        ? qStudent
-        : profileStore.currentProfileId &&
-            familyChildren.value.some((c) => c.id === profileStore.currentProfileId)
-          ? profileStore.currentProfileId
-          : familyChildren.value[0].id;
-    profileStore.selectProfile(preferredChildId);
-    await calendarStore.fetchGrid({ kind: 'STUDENT', id: preferredChildId });
     return;
   }
 
@@ -2536,12 +2556,10 @@ async function initCalendarView(): Promise<void> {
         const located =
           fromAvailability || qWeekOffset === '0' || qWeekOffset === '1'
             ? locateCycleWeekByOffset(reqWeekOffset)
-            : null;
+            : targetCycleWeek;
 
-        if (located) {
-          calendarStore.cycleOffset = located.cycleOffset;
-          calendarStore.weekIndex = located.weekIndex;
-        }
+        calendarStore.cycleOffset = located.cycleOffset;
+        calendarStore.weekIndex = located.weekIndex;
 
         calendarStore.startDraft({
           mode: effectiveMode,
@@ -2556,8 +2574,8 @@ async function initCalendarView(): Promise<void> {
           await calendarStore.fetchGrid({
             kind: 'TEACHER',
             id: resolvedTeacherId,
-            cycleOffset: located ? located.cycleOffset : calendarStore.cycleOffset,
-            weekIndex: located ? located.weekIndex : calendarStore.weekIndex,
+            cycleOffset: located.cycleOffset,
+            weekIndex: located.weekIndex,
           });
           return;
         }
@@ -2568,7 +2586,12 @@ async function initCalendarView(): Promise<void> {
 
     if (isTeacherScheduleMode.value) {
       const myTeacherId = authStore.dreamContext?.teacherProfile?.id ?? '';
-      await calendarStore.fetchGrid({ kind: 'TEACHER', id: myTeacherId });
+      await calendarStore.fetchGrid({
+        kind: 'TEACHER',
+        id: myTeacherId,
+        cycleOffset: targetCycleWeek.cycleOffset,
+        weekIndex: targetCycleWeek.weekIndex,
+      });
       return;
     }
 
@@ -2579,6 +2602,8 @@ async function initCalendarView(): Promise<void> {
       await calendarStore.fetchGrid({
         kind: 'TEACHER',
         id: qTeacher,
+        cycleOffset: targetCycleWeek.cycleOffset,
+        weekIndex: targetCycleWeek.weekIndex,
         studentProfileId: lockedPickStudentId.value || undefined,
         bookingMode: 'PARENT_TEACHER_PICK',
       });
@@ -2588,19 +2613,44 @@ async function initCalendarView(): Promise<void> {
     if (isParentOnly.value && !qTeacher) {
       const childId =
         qStudent || profileStore.currentProfileId || String(studentOptions.value[0]?.value ?? '');
-      await calendarStore.fetchGrid({ kind: 'STUDENT', id: childId });
+      await calendarStore.fetchGrid({
+        kind: 'STUDENT',
+        id: childId,
+        cycleOffset: targetCycleWeek.cycleOffset,
+        weekIndex: targetCycleWeek.weekIndex,
+      });
       return;
     }
 
     if (qTeacher) {
-      await calendarStore.fetchGrid({ kind: 'TEACHER', id: qTeacher });
+      await calendarStore.fetchGrid({
+        kind: 'TEACHER',
+        id: qTeacher,
+        cycleOffset: targetCycleWeek.cycleOffset,
+        weekIndex: targetCycleWeek.weekIndex,
+      });
       applyRouteGridMoveQuery();
     } else if (qStudent) {
-      await calendarStore.fetchGrid({ kind: 'STUDENT', id: qStudent });
+      await calendarStore.fetchGrid({
+        kind: 'STUDENT',
+        id: qStudent,
+        cycleOffset: targetCycleWeek.cycleOffset,
+        weekIndex: targetCycleWeek.weekIndex,
+      });
     } else if (qClass) {
-      await calendarStore.fetchGrid({ kind: 'GROUP_CLASS', id: qClass });
+      await calendarStore.fetchGrid({
+        kind: 'GROUP_CLASS',
+        id: qClass,
+        cycleOffset: targetCycleWeek.cycleOffset,
+        weekIndex: targetCycleWeek.weekIndex,
+      });
     } else if (teacherOptions.value[0]?.value) {
-      await calendarStore.fetchGrid({ kind: 'TEACHER', id: String(teacherOptions.value[0].value) });
+      await calendarStore.fetchGrid({
+        kind: 'TEACHER',
+        id: String(teacherOptions.value[0].value),
+        cycleOffset: targetCycleWeek.cycleOffset,
+        weekIndex: targetCycleWeek.weekIndex,
+      });
     }
   } finally {
     await nextTick();
@@ -2615,6 +2665,7 @@ watch(
     route.query.teacherId,
     route.query.studentProfileId,
     route.query.mode,
+    route.query.week,
     route.query.weekOffset,
     route.query.renewalOrderId,
     route.query.classId,

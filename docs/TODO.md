@@ -119,7 +119,7 @@
 
 | ID | 待办事项 | 影响 | 负责人 | 状态 | 备注 |
 |---|---|---|---|---|---|
-| SYS-T1 | 系统运营动态参数配置中心规约与管理后台落地 | 支持管理员在 Tab 4 `/admin/settings` 动态调整 P0 核心运营参数，实现高频运营策略免发版微调 | 待定 | 进行中 | 2026-11-18 已拍板 **P0 首批 5 项**；2026-12-16 盘点确认：后端 `SystemConfigService` + `/admin/configs` 已落地，**仅待补前端 `/admin/settings` 配置页面** |
+| SYS-T1 | 系统运营动态参数配置中心规约与管理后台落地 | 支持管理员在 Tab 4 `/admin/settings` 动态调整 P0 核心运营参数，实现高频运营策略免发版微调 | 待定 | ✅ 已完成 | 2026-11-18 已拍板 **P0 首批 5 项**；2026-12-16 后端 `SystemConfigService` + `/admin/configs` 已落地；2026-12-21 已落地前端 `/admin/settings`（`AdminSettingsView.vue`），首期按确认收口为**纯只读展示页**（不可变锚点 + 6 项运营参数 + 其他配置兜底，不含对公收款账号与页面编辑） |
 
 ---
 
@@ -130,8 +130,8 @@
 | ID | 待办事项 | 影响 | 负责人 | 状态 | 备注 |
 |---|---|---|---|---|---|
 | M3A-T1 | 日维度多实体应急调度网格（Daily Dispatch Grid）实现 | 管理员/班长快速处理当天突发请假、同屏找当天代课 | 待定 | ✅ 已完成 | 2026-12-16 盘点确认：「今日大盘」`/dispatch/today`（`TodayDispatchView.vue` + `GET /calendar/today-dispatch`）已完整实现前 1 后 3 共 5 天胶囊、极速搜人、2 类异常与同屏对照代课 |
-| M3A-T2 | 课表已过期时段「过」态与开课后操作强提醒 | 老师课表 / 学员课表 / 小班课表 / 今日调度过期格文案与门禁；开课后操作的提醒与留痕 | 待定 | 🟡 代码完成待联调 | 2026-12-19 PRD 已更新（M3A `§4.1`、`§4.8.1`～`§4.8.3`、`§4.11`、`AC-3A-30` / `AC-3A-31`；M3B `§4.12`、`AC-3B-23`；M3D `§3.2`；DESIGN §3.2；GLOSSARY §4）：过期判定为当前时间 ≥ 格子开始时间；过期且无课次的格子统一灰色「过」只读；开课后操作仅加强提醒，不改变班长不锁与 `<3h` 驰援权限；不提供课次补录。2026-12-19 技术方案已出：`docs/tdd/calendar_expired_slots.md`。2026-12-19 已按 SDD 完成 P1–P4 实现与审查（`dream-core` 58/58 suites、`dream-backend` 构建通过、`dream-frontend` `audit:ui` 7/7 与 `APP_ENV=test` 构建通过）；待人工 E2E 联调与确认提交 |
-| M3A-T3 | 老师课表代约抽屉与 M3D 临时课时间窗是否对齐（当天与 7 天外是否可约） | 班长当天代约与远期代约的可用性；M3A 与 M3D 口径一致性 | 待定 | 🟡 代码完成待联调 | 2026-12-21 已拍板并完成 PRD / TDD（[m3a_t3_m3b_t3_booking_window_and_batch_move.md](./tdd/m3a_t3_m3b_t3_booking_window_and_batch_move.md)）与代码落地：家长端严格 `明日 00:00 ~ 7 天内`；班长 / 管理员临时课与快速录单代约放开 `0–14` 天（当天已过时段仍拦 `SLOT_EXPIRED`）；`dream-core` 59/59 suites、`dream-backend` 构建、`dream-frontend` `audit:ui` 与 `APP_ENV=test` 构建均通过；待人工 E2E 联调与确认提交 |
+| M3A-T2 | 课表已过期时段「过」态与开课后操作强提醒 | 老师课表 / 学员课表 / 小班课表 / 今日调度过期格文案与门禁；开课后操作的提醒与留痕 | 待定 | ✅ 已完成 | 2026-12-19 PRD 已更新（M3A `§4.1`、`§4.8.1`～`§4.8.3`、`§4.11`、`AC-3A-30` / `AC-3A-31`；M3B `§4.12`、`AC-3B-23`；M3D `§3.2`；DESIGN §3.2；GLOSSARY §4）：过期判定为当前时间 ≥ 格子开始时间；过期且无课次的格子统一灰色「过」只读；开课后操作仅加强提醒，不改变班长不锁与 `<3h` 驰援权限；不提供课次补录。2026-12-19 技术方案已出：`docs/tdd/calendar_expired_slots.md`。2026-12-21 已完成联调确认关闭 |
+| M3A-T3 | 老师课表代约抽屉与 M3D 临时课时间窗是否对齐（当天与 7 天外是否可约） | 班长当天代约与远期代约的可用性；M3A 与 M3D 口径一致性 | 待定 | ✅ 已完成 | 2026-12-21 已拍板并完成 PRD / TDD（[m3a_t3_m3b_t3_booking_window_and_batch_move.md](./tdd/m3a_t3_m3b_t3_booking_window_and_batch_move.md)）与前后端代码落地：家长端严格 `明日 00:00 ~ 7 天内`；班长 / 管理员临时课与快速录单代约放开 `0–14` 天（当天已过时段仍拦 `SLOT_EXPIRED`）；前端 `v0.1.62` 补齐 `isWithinTempWindowUtc8` / `checkCellBookable` / `computeStep2VisibleRows` 透传与文案。2026-12-21 已确认完成 |
 
 ---
 
@@ -143,7 +143,7 @@
 |---|---|---|---|---|---|
 | M3B-T1 | 【高优先级】老师请假时顺便更新学生课件与级别、补录学生备注（非必填），同步传递代课老师 | `M3B` / `M3A` 老师请假抽屉、`M1E` 在学课件进度、`M1A` 学员备注与代课课格直览 | 待定 | ✅ 已完成 | 2026-11-15 PRD 完成；2026-12-16 盘点确认：`M3bActionDrawerContent.vue`（`handoffDrafts` 交接 `processNote`/`studentNote`）与后端联动已落地 |
 | M3B-T2 | 统一时段覆盖模型（`SlotOverride`）设计与持久化落地（合并原 `RenewalHoldLease`） | `M3A` 加开时段/锁定时段/销假/续费 `HOLD`、`M3B` 纯空闲格请假与小班老师原因暂停待排 | 待定 | ✅ 已完成 | 2026-11-16 PRD 完成；2026-12-16 盘点确认：`migration_v011` `dream.slot_overrides` + `SlotOverrideMapper` + `SlotOverrideService` 已落地 |
-| M3B-T3 | 同师挪位改为跳转老师课表选择目标时段，支持连选 `1–4` 节一起挪位 | `M3B` 同师挪位交互、`M3A` 老师课表选择；批量挪位的事务与通知口径 | 待定 | 🟡 代码完成待联调 | 2026-12-21 已拍板并完成 PRD / TDD（[m3a_t3_m3b_t3_booking_window_and_batch_move.md](./tdd/m3a_t3_m3b_t3_booking_window_and_batch_move.md)）与代码落地：后端补齐家长禁批量（`PARENT_BATCH_MOVE_FORBIDDEN`）、批量同日同师同生连续守卫（`INVALID_BATCH_MOVE_SELECTION`）与目标时段小班 `[G]` 重叠拦截（`STUDENT_SLOT_CONFLICT`）；前端非老师课表点击【同师挪位】自动跳转原任老师课表并进入网格选格态，取消/提交后清理 query 参数；`dream-core` 59/59 suites、`dream-backend` 构建、`dream-frontend` `audit:ui` 与 `APP_ENV=test` 构建均通过；待人工 E2E 联调与确认提交 |
+| M3B-T3 | 同师挪位改为跳转老师课表选择目标时段，支持连选 `1–4` 节一起挪位 | `M3B` 同师挪位交互、`M3A` 老师课表选择；批量挪位的事务与通知口径 | 待定 | ✅ 已完成 | 2026-12-21 已拍板并完成 PRD / TDD（[m3a_t3_m3b_t3_booking_window_and_batch_move.md](./tdd/m3a_t3_m3b_t3_booking_window_and_batch_move.md)）与前后端代码落地：后端补齐家长禁批量（`PARENT_BATCH_MOVE_FORBIDDEN`）、批量同日同师同生连续守卫（`INVALID_BATCH_MOVE_SELECTION`）与目标时段小班 `[G]` 重叠拦截（`STUDENT_SLOT_CONFLICT`）；前端 `v0.1.62` 已修复家长端按钮改走 `handleMoveButtonClick` 并监听 `moveTimeslotIds`。2026-12-21 已确认完成 |
 
 ---
 
@@ -206,7 +206,7 @@
 
 | ID | 待办事项 | 影响 | 负责人 | 状态 | 备注 |
 |---|---|---|---|---|---|
-| SEC-T1 | 实现真实 `FileAccessGuardPort`：按 `resourceType + resourceId + key` 校验登录账号对私有对象的归属/角色权限 | 私有二维码、凭证等对象读取的越权防线；生产环境从「登录即可读」升级为按归属放行 | 待定 | 进行中 | 2026-12-16 盘点确认：`createDreamFileAccessGuard()` 已在 `dream-backend/src/app.ts` 接入并覆盖 7 类核心私有资源（`student_classin_qr`/`teacher_classin_qr`/`monitor_wechat_qr`/`course_order`/`credit_deduction`/`transfer_order`/`salary_report`）；待确认无其他资源后将 `fallbackGuard` 由 `authenticatedUserFileGuard` 切为 Fail-Closed 即可关闭 |
+| SEC-T1 | 实现真实 `FileAccessGuardPort`：按 `resourceType + resourceId + key` 校验登录账号对私有对象的归属/角色权限 | 私有二维码、凭证等对象读取的越权防线；生产环境从「登录即可读」升级为按归属放行 | 待定 | ✅ 已完成 | 2026-12-21 收口完成：默认 `fallbackGuard` 已切为 `denyAllPrivateFileGuard`（未登记类型 Fail-Closed 返回 `403 FORBIDDEN_FILE_ACCESS`），并移除 `app.ts` 宽松 `authenticatedUserFileGuard` 导出；按业务确认将 `student_classin_qr`、`course_order`、`credit_deduction` 放宽至所有在职班长（`status !== 'RESIGNED'`）可读，其余 4 类维持原精细规则 |
 
 ---
 

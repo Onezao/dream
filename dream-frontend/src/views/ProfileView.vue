@@ -827,6 +827,13 @@ const roleSections = computed<MenuSection[]>(() => {
             desc: t('profileMenu.coursewareLibDesc'),
             to: '/admin/coursewares',
           },
+          {
+            key: 'system-settings',
+            icon: 'setting',
+            title: t('profileMenu.systemSettings'),
+            desc: t('profileMenu.systemSettingsReadonlyDesc'),
+            to: '/admin/settings',
+          },
         ],
       },
       {

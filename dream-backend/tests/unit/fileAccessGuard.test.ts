@@ -291,6 +291,7 @@ describe('createDreamFileAccessGuard - course_order (order proofs)', () => {
   let mockIdentityService: jest.Mocked<IdentityContextService>;
   let mockCourseOrderMapper: jest.Mocked<CourseOrderMapper>;
   let mockCourseOrderProofMapper: jest.Mocked<CourseOrderProofMapper>;
+  let mockMonitorProfileMapper: jest.Mocked<Pick<MonitorProfileMapper, 'findById'>>;
   let mockTeacherProfileMapper: jest.Mocked<TeacherProfileMapper>;
   let mockTimeslotMapper: jest.Mocked<TimeslotMapper>;
 
@@ -304,6 +305,14 @@ describe('createDreamFileAccessGuard - course_order (order proofs)', () => {
     mockCourseOrderProofMapper = {
       listByOrderId: jest.fn(),
     } as unknown as jest.Mocked<CourseOrderProofMapper>;
+    mockMonitorProfileMapper = {
+      findById: jest.fn().mockResolvedValue({
+        id: 'mon_1',
+        accountId: 'acc_mon_active',
+        status: 'ACTIVE',
+        displayName: 'Monitor',
+      } as NonNullable<Awaited<ReturnType<MonitorProfileMapper['findById']>>>),
+    };
     mockTeacherProfileMapper = {
       findById: jest.fn(),
     } as unknown as jest.Mocked<TeacherProfileMapper>;
@@ -316,7 +325,7 @@ describe('createDreamFileAccessGuard - course_order (order proofs)', () => {
     return createDreamFileAccessGuard({
       identityService: mockIdentityService,
       studentProfileMapper: {} as unknown as StudentProfileMapper,
-      monitorProfileMapper: {} as unknown as MonitorProfileMapper,
+      monitorProfileMapper: mockMonitorProfileMapper as unknown as MonitorProfileMapper,
       teacherProfileMapper: mockTeacherProfileMapper,
       courseOrderMapper: mockCourseOrderMapper,
       courseOrderProofMapper: mockCourseOrderProofMapper,
@@ -408,60 +417,50 @@ describe('createDreamFileAccessGuard - course_order (order proofs)', () => {
     ).resolves.toBeUndefined();
   });
 
-  it('allows the intended teacher monitor', async () => {
-    arrangeOrder();
-    mockIdentityService.resolveRolesFromCache.mockResolvedValueOnce(
-      makeSnapshot('acc_mon_intended', ['monitor'])
-    );
-    mockTeacherProfileMapper.findById.mockResolvedValueOnce({
-      monitorProfileId: 'mon_1',
-    } as never);
-
-    await expect(
-      buildGuard().assertCanRead({
-        actorAccountId: 'acc_mon_intended',
-        resourceType: 'course_order',
-        resourceId: 'ord_00000001',
-        key: validKey,
-      })
-    ).resolves.toBeUndefined();
-    expect(mockTimeslotMapper.hasActiveTeacherUnderMonitor).not.toHaveBeenCalled();
-  });
-
-  it('allows a monitor with an active timeslot teacher', async () => {
+  it('allows an unrelated active monitor', async () => {
     arrangeOrder(
-      makeCourseOrder({ intendedTeacherProfileId: null })
-    );
-    mockIdentityService.resolveRolesFromCache.mockResolvedValueOnce(
-      makeSnapshot('acc_mon_active', ['monitor'])
-    );
-    mockTimeslotMapper.hasActiveTeacherUnderMonitor.mockResolvedValueOnce(true);
-
-    await expect(
-      buildGuard().assertCanRead({
-        actorAccountId: 'acc_mon_active',
-        resourceType: 'course_order',
-        resourceId: 'ord_00000001',
-        key: validKey,
+      makeCourseOrder({
+        holderAccountId: 'acc_other_holder',
+        intendedTeacherProfileId: null,
       })
-    ).resolves.toBeUndefined();
-    expect(mockTimeslotMapper.hasActiveTeacherUnderMonitor).toHaveBeenCalledWith(
-      'stu_00000001',
-      'mon_1'
     );
-  });
-
-  it('blocks an unrelated monitor', async () => {
-    arrangeOrder();
     mockIdentityService.resolveRolesFromCache.mockResolvedValueOnce(
       makeSnapshot('acc_mon_unrelated', ['monitor'])
     );
-    mockTeacherProfileMapper.findById.mockResolvedValueOnce({
-      monitorProfileId: 'mon_other',
-    } as never);
-    mockTimeslotMapper.hasActiveTeacherUnderMonitor.mockResolvedValueOnce(false);
 
-    await expectForbidden(buildGuard(), 'acc_mon_unrelated');
+    await expect(
+      buildGuard().assertCanRead({
+        actorAccountId: 'acc_mon_unrelated',
+        resourceType: 'course_order',
+        resourceId: 'ord_00000001',
+        key: validKey,
+      })
+    ).resolves.toBeUndefined();
+    expect(mockMonitorProfileMapper.findById).toHaveBeenCalledWith('mon_1');
+  });
+
+  it('blocks a RESIGNED monitor', async () => {
+    arrangeOrder();
+    mockIdentityService.resolveRolesFromCache.mockResolvedValueOnce(
+      makeSnapshot('acc_mon_resigned', ['monitor'])
+    );
+    mockMonitorProfileMapper.findById.mockResolvedValueOnce({
+      id: 'mon_1',
+      accountId: 'acc_mon_resigned',
+      status: 'RESIGNED',
+      displayName: 'Monitor',
+    } as NonNullable<Awaited<ReturnType<MonitorProfileMapper['findById']>>>);
+
+    await expectForbidden(buildGuard(), 'acc_mon_resigned');
+  });
+
+  it('blocks a teacher', async () => {
+    arrangeOrder();
+    mockIdentityService.resolveRolesFromCache.mockResolvedValueOnce(
+      makeSnapshot('acc_teacher_1', ['teacher'])
+    );
+
+    await expectForbidden(buildGuard(), 'acc_teacher_1');
   });
 
   it('blocks a key that does not belong to the order', async () => {
@@ -525,6 +524,7 @@ describe('createDreamFileAccessGuard - credit_deduction (refund proofs)', () => 
 
   let mockIdentityService: jest.Mocked<IdentityContextService>;
   let mockStudentProfileMapper: jest.Mocked<Pick<StudentProfileMapper, 'findById'>>;
+  let mockMonitorProfileMapper: jest.Mocked<Pick<MonitorProfileMapper, 'findById'>>;
   let mockCreditDeductionMapper: jest.Mocked<Pick<CreditDeductionMapper, 'findById'>>;
   let mockSliceMapper: jest.Mocked<
     Pick<CreditDeductionOrderSliceMapper, 'listByDeductionId'>
@@ -540,6 +540,14 @@ describe('createDreamFileAccessGuard - credit_deduction (refund proofs)', () => 
     } as unknown as jest.Mocked<IdentityContextService>;
     mockStudentProfileMapper = {
       findById: jest.fn().mockResolvedValue({ accountId: 'acc_parent_owner' } as never),
+    };
+    mockMonitorProfileMapper = {
+      findById: jest.fn().mockResolvedValue({
+        id: 'mon_1',
+        accountId: 'acc_mon_active',
+        status: 'ACTIVE',
+        displayName: 'Monitor',
+      } as NonNullable<Awaited<ReturnType<MonitorProfileMapper['findById']>>>),
     };
     mockCreditDeductionMapper = {
       findById: jest.fn().mockResolvedValue(makeDeduction()),
@@ -559,7 +567,7 @@ describe('createDreamFileAccessGuard - credit_deduction (refund proofs)', () => 
     return createDreamFileAccessGuard({
       identityService: mockIdentityService,
       studentProfileMapper: mockStudentProfileMapper as unknown as StudentProfileMapper,
-      monitorProfileMapper: {} as unknown as MonitorProfileMapper,
+      monitorProfileMapper: mockMonitorProfileMapper as unknown as MonitorProfileMapper,
       teacherProfileMapper: {} as unknown as TeacherProfileMapper,
       courseOrderMapper: {} as unknown as CourseOrderMapper,
       courseOrderProofMapper: {} as unknown as CourseOrderProofMapper,
@@ -678,7 +686,7 @@ describe('createDreamFileAccessGuard - credit_deduction (refund proofs)', () => 
     ).resolves.toBeUndefined();
   });
 
-  it('allows the monitor who currently owns the dissolved class', async () => {
+  it('allows a monitor who currently owns the dissolved class even if resigned', async () => {
     mockCreditDeductionMapper.findById.mockResolvedValueOnce(
       makeDeduction({
         deductionKind: 'GROUP_CLASS_DISSOLVE',
@@ -687,6 +695,12 @@ describe('createDreamFileAccessGuard - credit_deduction (refund proofs)', () => 
         operatorAccountId: 'acc_admin_1',
       })
     );
+    mockMonitorProfileMapper.findById.mockResolvedValueOnce({
+      id: 'mon_1',
+      accountId: 'acc_mon_class_owner',
+      status: 'RESIGNED',
+      displayName: 'Monitor',
+    } as NonNullable<Awaited<ReturnType<MonitorProfileMapper['findById']>>>);
     mockSliceMapper.listByDeductionId.mockResolvedValueOnce([
       makeDeductionSlice({ holderAccountId: 'acc_mon_other_holder' }),
     ]);
@@ -708,7 +722,7 @@ describe('createDreamFileAccessGuard - credit_deduction (refund proofs)', () => 
     expect(mockClassMapper.findById).toHaveBeenCalledWith('cls000000001');
   });
 
-  it('blocks an unrelated monitor', async () => {
+  it('allows an unrelated active monitor', async () => {
     mockCreditDeductionMapper.findById.mockResolvedValueOnce(
       makeDeduction({ operatorAccountId: 'acc_admin_1' })
     );
@@ -716,7 +730,40 @@ describe('createDreamFileAccessGuard - credit_deduction (refund proofs)', () => 
       makeSnapshot('acc_mon_unrelated', ['monitor'])
     );
 
-    await expectCreditForbidden('acc_mon_unrelated');
+    await expect(
+      buildGuard().assertCanRead({
+        actorAccountId: 'acc_mon_unrelated',
+        resourceType: 'credit_deduction',
+        resourceId: 'ded_00000001',
+        key: validKey,
+      })
+    ).resolves.toBeUndefined();
+    expect(mockMonitorProfileMapper.findById).toHaveBeenCalledWith('mon_1');
+  });
+
+  it('blocks a RESIGNED unrelated monitor', async () => {
+    mockCreditDeductionMapper.findById.mockResolvedValueOnce(
+      makeDeduction({ operatorAccountId: 'acc_admin_1' })
+    );
+    mockIdentityService.resolveRolesFromCache.mockResolvedValueOnce(
+      makeSnapshot('acc_mon_resigned', ['monitor'])
+    );
+    mockMonitorProfileMapper.findById.mockResolvedValueOnce({
+      id: 'mon_1',
+      accountId: 'acc_mon_resigned',
+      status: 'RESIGNED',
+      displayName: 'Monitor',
+    } as NonNullable<Awaited<ReturnType<MonitorProfileMapper['findById']>>>);
+
+    await expectCreditForbidden('acc_mon_resigned');
+  });
+
+  it('blocks a teacher', async () => {
+    mockIdentityService.resolveRolesFromCache.mockResolvedValueOnce(
+      makeSnapshot('acc_teacher_1', ['teacher'])
+    );
+
+    await expectCreditForbidden('acc_teacher_1');
   });
 
   it('blocks a key outside private/dream/refunds/proofs/', async () => {
@@ -888,5 +935,145 @@ describe('createDreamFileAccessGuard - salary_report (salary payout proof)', () 
     await expectForbidden('acc_perm_1', validKey, 'sr_missing_1');
 
     expect(fallbackGuard.assertCanRead).not.toHaveBeenCalled();
+  });
+});
+
+describe('createDreamFileAccessGuard - student_classin_qr (active monitor widening)', () => {
+  const qrKey = 'private/dream/students/qr/202612/10/stu_qr.webp';
+
+  let mockIdentityService: jest.Mocked<IdentityContextService>;
+  let mockStudentProfileMapper: jest.Mocked<Pick<StudentProfileMapper, 'findById'>>;
+  let mockMonitorProfileMapper: jest.Mocked<Pick<MonitorProfileMapper, 'findById'>>;
+
+  beforeEach(() => {
+    mockIdentityService = {
+      resolveRolesFromCache: jest.fn(),
+    } as unknown as jest.Mocked<IdentityContextService>;
+    mockStudentProfileMapper = {
+      findById: jest.fn(),
+    };
+    mockMonitorProfileMapper = {
+      findById: jest.fn().mockResolvedValue({
+        id: 'mon_1',
+        accountId: 'acc_mon_unrelated',
+        status: 'ACTIVE',
+        displayName: 'Monitor',
+      } as NonNullable<Awaited<ReturnType<MonitorProfileMapper['findById']>>>),
+    };
+  });
+
+  function buildGuard() {
+    return createDreamFileAccessGuard({
+      identityService: mockIdentityService,
+      studentProfileMapper: mockStudentProfileMapper as unknown as StudentProfileMapper,
+      monitorProfileMapper: mockMonitorProfileMapper as unknown as MonitorProfileMapper,
+    });
+  }
+
+  it('allows an unrelated active monitor to read UNBOUND student QR', async () => {
+    mockStudentProfileMapper.findById.mockResolvedValueOnce({
+      id: 'stu_unbound_1',
+      accountId: null,
+      status: 'UNBOUND',
+      trialOwnerMonitorId: 'mon_other',
+      classinQrKey: qrKey,
+    } as never);
+    mockIdentityService.resolveRolesFromCache.mockResolvedValueOnce(
+      makeSnapshot('acc_mon_unrelated', ['monitor'])
+    );
+
+    await expect(
+      buildGuard().assertCanRead({
+        actorAccountId: 'acc_mon_unrelated',
+        resourceType: 'student_classin_qr',
+        resourceId: 'stu_unbound_1',
+        key: qrKey,
+      })
+    ).resolves.toBeUndefined();
+  });
+
+  it('allows an unrelated active monitor to read ACTIVE student QR', async () => {
+    mockStudentProfileMapper.findById.mockResolvedValueOnce({
+      id: 'stu_active_1',
+      accountId: 'acc_parent_1',
+      status: 'ACTIVE',
+      trialOwnerMonitorId: null,
+      classinQrKey: qrKey,
+    } as never);
+    mockIdentityService.resolveRolesFromCache.mockResolvedValueOnce(
+      makeSnapshot('acc_mon_unrelated', ['monitor'])
+    );
+
+    await expect(
+      buildGuard().assertCanRead({
+        actorAccountId: 'acc_mon_unrelated',
+        resourceType: 'student_classin_qr',
+        resourceId: 'stu_active_1',
+        key: qrKey,
+      })
+    ).resolves.toBeUndefined();
+  });
+
+  it('blocks a RESIGNED monitor from reading student QR', async () => {
+    mockStudentProfileMapper.findById.mockResolvedValueOnce({
+      id: 'stu_unbound_1',
+      accountId: null,
+      status: 'UNBOUND',
+      trialOwnerMonitorId: 'mon_1',
+      classinQrKey: qrKey,
+    } as never);
+    mockIdentityService.resolveRolesFromCache.mockResolvedValueOnce(
+      makeSnapshot('acc_mon_resigned', ['monitor'])
+    );
+    mockMonitorProfileMapper.findById.mockResolvedValueOnce({
+      id: 'mon_1',
+      accountId: 'acc_mon_resigned',
+      status: 'RESIGNED',
+      displayName: 'Monitor',
+    } as NonNullable<Awaited<ReturnType<MonitorProfileMapper['findById']>>>);
+
+    await expect(
+      buildGuard().assertCanRead({
+        actorAccountId: 'acc_mon_resigned',
+        resourceType: 'student_classin_qr',
+        resourceId: 'stu_unbound_1',
+        key: qrKey,
+      })
+    ).rejects.toMatchObject<Partial<ApiError>>({
+      statusCode: 403,
+    });
+  });
+});
+
+describe('createDreamFileAccessGuard - default fail-closed fallbackGuard', () => {
+  it('rejects unknown resourceType with 403 FORBIDDEN_FILE_ACCESS by default', async () => {
+    const guard = createDreamFileAccessGuard();
+    await expect(
+      guard.assertCanRead({
+        actorAccountId: 'acc_any',
+        resourceType: 'unregistered_resource' as never,
+        resourceId: 'res_00000001',
+        key: 'private/dream/unknown/file.webp',
+      })
+    ).rejects.toMatchObject<Partial<ApiError>>({
+      statusCode: 403,
+      errorCode: 'FORBIDDEN_FILE_ACCESS',
+    });
+  });
+
+  it('invokes explicitly injected deps.fallbackGuard for unknown resourceType', async () => {
+    const customFallback: jest.Mocked<FileAccessGuardPort> = {
+      assertCanRead: jest.fn().mockResolvedValue(undefined),
+    };
+    const guard = createDreamFileAccessGuard({ fallbackGuard: customFallback });
+    const input = {
+      actorAccountId: 'acc_any',
+      resourceType: 'unregistered_resource' as never,
+      resourceId: 'res_00000001',
+      key: 'private/dream/unknown/file.webp',
+    };
+
+    await expect(guard.assertCanRead(input)).resolves.toBeUndefined();
+    expect(customFallback.assertCanRead).toHaveBeenCalledWith(input);
   });
 });

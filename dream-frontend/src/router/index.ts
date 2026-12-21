@@ -10,6 +10,7 @@ import ChangePasswordView from '../views/account/ChangePasswordView.vue';
 import ChangeEmailView from '../views/account/ChangeEmailView.vue';
 import AccountSecurityView from '../views/account/AccountSecurityView.vue';
 import AdminManagementView from '../views/admin/AdminManagementView.vue';
+import AdminSettingsView from '../views/admin/AdminSettingsView.vue';
 import ParentHomeView from '../views/workspace/ParentHomeView.vue';
 import TeacherHomeView from '../views/workspace/TeacherHomeView.vue';
 import MonitorHomeView from '../views/workspace/MonitorHomeView.vue';
@@ -125,6 +126,18 @@ const router = createRouter({
         allowedRoles: ['admin'],
         activeTab: 'profile',
         titleKey: 'adminGovernance.pageTitle',
+        backTo: '/profile',
+      },
+    },
+    {
+      path: '/admin/settings',
+      name: 'admin-settings',
+      component: AdminSettingsView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['admin'],
+        activeTab: 'profile',
+        titleKey: 'adminSettings.pageTitle',
         backTo: '/profile',
       },
     },

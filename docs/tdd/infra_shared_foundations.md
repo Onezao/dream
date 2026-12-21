@@ -295,8 +295,8 @@ export interface FileAccessGuardPort {
 | `teacher_video` | `public` | `dream/teachers/videos` | N/A（公开 CDN） | `video/mp4` | `50 MB` |
 | `teacher_classin_qr` | `private` | `private/dream/teachers/qr` | `teacher_classin_qr`（仅老师本人 / 已购课账号 / 管理员） | `image/png`, `image/jpeg` | `1 MB` |
 | `monitor_wechat_qr` | `private` | `private/dream/monitors/qr` | `monitor_wechat_qr`（仅登录用户关联班长/主理人或管理员） | `image/png`, `image/jpeg`, `image/webp` | `1 MB` |
-| `order_payment_proof` | `private` | `private/dream/orders/proofs` | `course_order`（购课家长 / 收款班长 / 管理员） | `image/webp`, `application/pdf` | `10 MB` |
-| `refund_proof` | `private` | `private/dream/refunds/proofs` | `credit_deduction`（涉事家长 / 经办班长 / 管理员） | `image/webp`, `application/pdf` | `10 MB` |
+| `order_payment_proof` | `private` | `private/dream/orders/proofs` | `course_order`（购课家长 / 全部在职班长 / 管理员） | `image/webp`, `application/pdf` | `10 MB` |
+| `refund_proof` | `private` | `private/dream/refunds/proofs` | `credit_deduction`（涉事家长 / 全部在职班长 / 原经办与持有人 / 管理员） | `image/webp`, `application/pdf` | `10 MB` |
 | `transfer_proof` | `private` | `private/dream/transfers/proofs` | `transfer_order`（打款班长 / 管理员） | `image/webp`, `application/pdf` | `10 MB` |
 | `salary_payout_proof` | `private` | `private/dream/salaries/proofs` | `salary_report`（收款老师本人 / 管理员） | `image/webp`, `application/pdf` | `10 MB` |
 

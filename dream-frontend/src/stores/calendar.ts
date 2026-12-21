@@ -15,6 +15,7 @@ import {
   checkCellBookable,
   computeFourWeekPlans,
   getWeekdayIso,
+  resolveCycleWeekForDate,
   slotIndexToHm,
   type TemplateSlotPattern,
 } from '../utils/schedulingStep2';
@@ -66,8 +67,9 @@ const STUDENT_OCCUPIED_CELL_COLORS = new Set<CalendarCellColor>([
 export const useCalendarStore = defineStore('calendar', () => {
   const viewKind = ref<CalendarViewKind>('TEACHER');
   const targetId = ref('');
-  const cycleOffset = ref(0);
-  const weekIndex = ref(1);
+  const initialCycleWeek = resolveCycleWeekForDate();
+  const cycleOffset = ref(initialCycleWeek.cycleOffset);
+  const weekIndex = ref(initialCycleWeek.weekIndex);
   const grid = ref<CalendarWeekGridDto | null>(null);
   const loading = ref(false);
   const error = ref('');

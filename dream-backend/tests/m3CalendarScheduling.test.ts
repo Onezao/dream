@@ -53,6 +53,7 @@ function makeSampleGrid(): CalendarWeekGridDto {
     ],
     pendingPriceSchedule: null,
     resignationDate: null,
+    serverNowMs: Date.parse('2026-12-07T02:00:00.000Z'),
   };
 }
 
@@ -64,6 +65,7 @@ function makeSampleDispatch(): TodayDispatchDto {
     viewMode: 'TEACHER',
     serverNowUtc8: '2026-12-07T10:00:00+08:00',
     serverNowHm: '10:00',
+    serverNowMs: Date.parse('2026-12-07T02:00:00.000Z'),
     scope: 'MANAGED',
     visibleTimeSlots: ['09:00', '09:30', '10:00', '10:30'],
     teachers: [
@@ -1324,6 +1326,7 @@ describe('M3A & M3D Calendar & Scheduling HTTP Routes', () => {
         visibleTimeSlots: ['09:00', '09:30'],
         foldedGaps: [],
         days: [],
+        serverNowMs: Date.parse('2026-11-30T00:00:00.000Z'),
       });
     const groupWeekSpy = jest
       .spyOn(gridService, 'getGroupClassWeekGrid')
@@ -1338,6 +1341,7 @@ describe('M3A & M3D Calendar & Scheduling HTTP Routes', () => {
         foldedGaps: [],
         days: [],
         isArchivedReadOnly: true,
+        serverNowMs: Date.parse('2026-11-30T00:00:00.000Z'),
       });
     const loadSpy = jest
       .spyOn(gridService, 'getMonitorTeachersWeeklyLoad')

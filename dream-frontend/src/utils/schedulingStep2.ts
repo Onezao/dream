@@ -111,6 +111,23 @@ export function resolveBatchEntryCycle(
 }
 
 /**
+ * Validates whether a string is a real YYYY-MM-DD calendar date.
+ */
+function isValidIsoDate(value: string): boolean {
+  const match = DATE_PATTERN.exec(value.trim());
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  return (
+    dt.getUTCFullYear() === year &&
+    dt.getUTCMonth() === month - 1 &&
+    dt.getUTCDate() === day
+  );
+}
+
+/**
  * Resolves a target date's 28-day cycle offset relative to the cycle containing
  * "today" in UTC+8. Renewal reschedules start from the order's renewal cycle.
  */
@@ -122,6 +139,29 @@ export function resolveCycleOffsetForDate(date: string, nowMs?: number): number 
   const currentCycleIndex = Math.floor((todayDayIndex - anchorDayIndex) / 28);
   const targetCycleIndex = Math.floor((targetDayIndex - anchorDayIndex) / 28);
   return targetCycleIndex - currentCycleIndex;
+}
+
+/**
+ * Resolves a target ISO date (YYYY-MM-DD) to its global 4-week cycle offset
+ * (relative to today in UTC+8) and week index (1..4). Invalid or omitted dates
+ * safely fall back to today (UTC+8).
+ */
+export function resolveCycleWeekForDate(
+  dateIso?: string,
+  nowMs?: number
+): { cycleOffset: number; weekIndex: number } {
+  const trimmed = typeof dateIso === 'string' ? dateIso.trim() : '';
+  const resolvedDate = trimmed && isValidIsoDate(trimmed) ? trimmed : getUtc8TodayIso(nowMs);
+
+  const anchorDayIndex = parseIsoDateToDayIndex(DEFAULT_CYCLE_ANCHOR);
+  const targetDelta = parseIsoDateToDayIndex(resolvedDate) - anchorDayIndex;
+  const targetCycleIndex = Math.floor(targetDelta / 28);
+  const weekIndex = Math.floor((targetDelta - 28 * targetCycleIndex) / 7) + 1;
+
+  return {
+    cycleOffset: resolveCycleOffsetForDate(resolvedDate, nowMs),
+    weekIndex,
+  };
 }
 
 export function resolveBatchCycleOffsetFromGrid(
