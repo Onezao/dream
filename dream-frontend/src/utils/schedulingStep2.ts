@@ -142,8 +142,16 @@ export function resolveBatchCycleOffsetFromGrid(
   return cycleOffset;
 }
 
-export function isWithinTempWindowUtc8(lessonDate: string, nowMs?: number): boolean {
+export function isWithinTempWindowUtc8(
+  lessonDate: string,
+  nowMs?: number,
+  allowStaffWindow = false
+): boolean {
   const todayUtc8 = getUtc8TodayIso(nowMs);
+  if (allowStaffWindow) {
+    const maxDate = addDaysIso(todayUtc8, 14);
+    return lessonDate >= todayUtc8 && lessonDate <= maxDate;
+  }
   const maxDate = addDaysIso(todayUtc8, 7);
   return lessonDate > todayUtc8 && lessonDate <= maxDate;
 }
@@ -291,7 +299,8 @@ export function checkCellBookable(
   isTempMode: boolean,
   todayUtc8: string,
   locale: 'zh' | 'en' = 'zh',
-  renewalOrderId?: string
+  renewalOrderId?: string,
+  allowStaffTempWindow = false
 ): { ok: boolean; reason?: string } {
   const isEn = locale === 'en';
   const isOwnRenewalHold = (cell: CalendarGridCellDto | undefined): boolean =>
@@ -318,21 +327,20 @@ export function checkCellBookable(
     };
   }
 
-  if (lessonDate <= todayUtc8) {
-    return {
-      ok: false,
-      reason: isEn ? 'Today and past dates cannot be scheduled' : '当天及过去日期不可排课',
-    };
-  }
-
-  if (isTempMode) {
-    const maxDate = addDaysIso(todayUtc8, 7);
+  if (isTempMode && allowStaffTempWindow) {
+    if (lessonDate < todayUtc8) {
+      return {
+        ok: false,
+        reason: isEn ? 'Past dates cannot be scheduled' : '过去日期不可排课',
+      };
+    }
+    const maxDate = addDaysIso(todayUtc8, 14);
     if (lessonDate > maxDate) {
       return {
         ok: false,
         reason: isEn
-          ? 'Ad-hoc lessons can only be booked 1–7 days ahead'
-          : '仅支持提前 1-7 天预约临时课',
+          ? 'Ad-hoc lessons can only be booked 0–14 days ahead'
+          : '仅支持预约 0-14 天内的临时课',
       };
     }
     if (grid.pendingPriceSchedule && lessonDate >= grid.pendingPriceSchedule.effectiveDate) {
@@ -342,6 +350,33 @@ export function checkCellBookable(
           ? 'Cannot schedule across pending price change date'
           : '跨越调价生效日，不可跨调价轮次排课',
       };
+    }
+  } else {
+    if (lessonDate <= todayUtc8) {
+      return {
+        ok: false,
+        reason: isEn ? 'Today and past dates cannot be scheduled' : '当天及过去日期不可排课',
+      };
+    }
+
+    if (isTempMode) {
+      const maxDate = addDaysIso(todayUtc8, 7);
+      if (lessonDate > maxDate) {
+        return {
+          ok: false,
+          reason: isEn
+            ? 'Ad-hoc lessons can only be booked 1–7 days ahead'
+            : '仅支持提前 1-7 天预约临时课',
+        };
+      }
+      if (grid.pendingPriceSchedule && lessonDate >= grid.pendingPriceSchedule.effectiveDate) {
+        return {
+          ok: false,
+          reason: isEn
+            ? 'Cannot schedule across pending price change date'
+            : '跨越调价生效日，不可跨调价轮次排课',
+        };
+      }
     }
   }
 
@@ -755,6 +790,7 @@ export function computeStep2VisibleRows(params: {
   todayUtc8: string;
   expandedGaps?: Record<string, boolean>;
   renewalOrderId?: string;
+  allowStaffTempWindow?: boolean;
 }): Step2VisibleRowsResult {
   const {
     grid,
@@ -766,6 +802,7 @@ export function computeStep2VisibleRows(params: {
     todayUtc8,
     expandedGaps = {},
     renewalOrderId,
+    allowStaffTempWindow = false,
   } = params;
 
   if (!onlyAvailable) {
@@ -799,7 +836,8 @@ export function computeStep2VisibleRows(params: {
             isTempMode,
             todayUtc8,
             'zh',
-            renewalOrderId
+            renewalOrderId,
+            allowStaffTempWindow
           ).ok
         ) {
           return true;

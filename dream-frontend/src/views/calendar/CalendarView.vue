@@ -614,6 +614,7 @@ const step2VisibleRowsResult = computed(() => {
     todayUtc8: todayUtc8.value,
     expandedGaps: expandedGaps.value,
     renewalOrderId: renewalOrderId.value || undefined,
+    allowStaffTempWindow: isTempDraftMode.value && !isParentOnly.value,
   });
 });
 
@@ -830,7 +831,8 @@ function step2CellBookable(lessonDate: string, slotStartAt: string): { ok: boole
     isTempDraftMode.value,
     todayUtc8.value,
     uiLocale.value,
-    renewalOrderId.value || undefined
+    renewalOrderId.value || undefined,
+    isTempDraftMode.value && !isParentOnly.value
   );
 }
 
@@ -936,8 +938,12 @@ function handleCellClick(cell: CalendarGridCellDto, dayWeekday?: number): void {
   if (isStep2Draft.value) {
     if (cell.color === 'GREEN_OPEN') {
       if (isTempDraftMode.value) {
-        if (!isWithinTempWindowUtc8(cell.lessonDate)) {
-          calendarStore.error = t('calendar.step2.tempWindowError');
+        const allowStaffTempWindow = !isParentOnly.value;
+        const tempWindowErrorKey = allowStaffTempWindow
+          ? 'calendar.step2.tempWindowErrorStaff'
+          : 'calendar.step2.tempWindowError';
+        if (!isWithinTempWindowUtc8(cell.lessonDate, effectiveServerNowMs.value, allowStaffTempWindow)) {
+          calendarStore.error = t(tempWindowErrorKey);
           return;
         }
         if (selectedContextClass.value) {
@@ -946,7 +952,7 @@ function handleCellClick(cell: CalendarGridCellDto, dayWeekday?: number): void {
         }
         const bookCheck = step2CellBookable(cell.lessonDate, cell.slotStartAt);
         if (!bookCheck.ok) {
-          calendarStore.error = bookCheck.reason ?? t('calendar.step2.tempWindowError');
+          calendarStore.error = bookCheck.reason ?? t(tempWindowErrorKey);
           return;
         }
         calendarStore.error = '';
@@ -2612,6 +2618,7 @@ watch(
     route.query.weekOffset,
     route.query.renewalOrderId,
     route.query.classId,
+    route.query.moveTimeslotIds,
   ],
   () => {
     void initCalendarView();
@@ -3383,7 +3390,7 @@ onMounted(() => {
                           v-else-if="
                             effectiveCellColor(day.cells[slotTime]) === 'GREEN_OPEN' &&
                             isTempDraftMode &&
-                            !isWithinTempWindowUtc8(day.lessonDate)
+                            !isWithinTempWindowUtc8(day.lessonDate, effectiveServerNowMs, !isParentOnly)
                           "
                           type="button"
                           :data-testid="`step2-cell-${day.lessonDate}-${slotTime}`"

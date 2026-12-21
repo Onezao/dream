@@ -284,6 +284,64 @@ describe('M3D Step 2 Teacher Calendar Scheduling Draft Mode', () => {
       expect(isWithinTempWindowUtc8('2026-12-14', ms)).toBe(true);
       expect(isWithinTempWindowUtc8('2026-12-15', ms)).toBe(false);
     });
+
+    it('allows 0..+14d UTC+8 window for staff temp bookings while blocking past and +15d', () => {
+      // 2026-12-06T16:30:00Z => 2026-12-07 00:30 UTC+8 (today = 2026-12-07)
+      const ms = Date.parse('2026-12-06T16:30:00Z');
+      expect(isWithinTempWindowUtc8('2026-12-06', ms, true)).toBe(false);
+      expect(isWithinTempWindowUtc8('2026-12-07', ms, true)).toBe(true);
+      expect(isWithinTempWindowUtc8('2026-12-21', ms, true)).toBe(true);
+      expect(isWithinTempWindowUtc8('2026-12-22', ms, true)).toBe(false);
+
+      const grid = makeMockWeekGrid({
+        weekStartDate: '2026-12-07',
+        openSlotsByWeekday: { 1: ['10:00'] },
+      });
+      expect(checkCellBookable(grid, '2026-12-07', '10:00', false, true, '2026-12-07', 'zh', undefined, false).ok).toBe(false);
+      expect(checkCellBookable(grid, '2026-12-07', '10:00', false, true, '2026-12-07', 'zh', undefined, true).ok).toBe(true);
+
+      const expiredGrid = makeMockWeekGrid({
+        weekStartDate: '2026-12-07',
+        openSlotsByWeekday: { 1: ['10:00'] },
+      });
+      expiredGrid.days[0].cells['10:00'].color = 'GRAY_EXPIRED';
+      expect(checkCellBookable(expiredGrid, '2026-12-07', '10:00', false, true, '2026-12-07', 'zh', undefined, true).ok).toBe(false);
+
+      const farGrid = makeMockWeekGrid({
+        weekStartDate: '2026-12-21',
+        openSlotsByWeekday: { 1: ['10:00'], 2: ['10:00'] },
+      });
+      expect(checkCellBookable(farGrid, '2026-12-21', '10:00', false, true, '2026-12-07', 'zh', undefined, true).ok).toBe(true);
+      expect(checkCellBookable(farGrid, '2026-12-22', '10:00', false, true, '2026-12-07', 'zh', undefined, true).ok).toBe(false);
+
+      const mixedGrid = makeMockWeekGrid({
+        weekStartDate: '2026-12-07',
+        openSlotsByWeekday: { 1: ['10:00'], 2: ['18:00'] },
+      });
+      const hiddenForParent = computeStep2VisibleRows({
+        grid: mixedGrid,
+        isBatchMode: false,
+        onlyAvailable: true,
+        isClass: false,
+        isTempMode: true,
+        todayUtc8: '2026-12-07',
+        allowStaffTempWindow: false,
+      });
+      expect(hiddenForParent.visibleSlots.includes('10:00')).toBe(false);
+      expect(hiddenForParent.visibleSlots.includes('18:00')).toBe(true);
+
+      const visibleForStaff = computeStep2VisibleRows({
+        grid: mixedGrid,
+        isBatchMode: false,
+        onlyAvailable: true,
+        isClass: false,
+        isTempMode: true,
+        todayUtc8: '2026-12-07',
+        allowStaffTempWindow: true,
+      });
+      expect(visibleForStaff.visibleSlots.includes('10:00')).toBe(true);
+      expect(visibleForStaff.visibleSlots.includes('18:00')).toBe(true);
+    });
   });
 
   describe('evaluateTempDurationOptions', () => {

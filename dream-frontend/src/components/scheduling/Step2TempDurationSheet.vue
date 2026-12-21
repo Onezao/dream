@@ -8,7 +8,14 @@
     @update:visible="emit('update:visible', $event)"
   >
     <p class="text-[12px] font-medium leading-relaxed text-slate-600">
-      {{ t('calendar.step2.tempWindowSubtitle', { date: lessonDate, time: slotStartAt }) }}
+      {{
+        t(
+          props.isParentRole
+            ? 'calendar.step2.tempWindowSubtitle'
+            : 'calendar.step2.tempWindowSubtitleStaff',
+          { date: lessonDate, time: slotStartAt }
+        )
+      }}
     </p>
 
     <div

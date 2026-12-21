@@ -183,6 +183,13 @@ describe('M3A-1 Weekly/Daily Alignment', () => {
       expect(src).toContain('isCrossReadonly');
     });
 
+    it('wires parent same-teacher move button through handleMoveButtonClick for grid selection', () => {
+      const src = readSource('src/components/calendar/M3bActionDrawerContent.vue');
+      const matches = src.match(/openPanel\('MOVE'\)/g) ?? [];
+      expect(matches.length).toBe(1);
+      expect(src).toContain(':disabled="!parentActions.canReschedule"\n            @click="handleMoveButtonClick"');
+    });
+
     it('provides zh-CN and en-US translations for new M3A-1 calendar keys', () => {
       const keys = [
         'calendar.coursewareLabel',

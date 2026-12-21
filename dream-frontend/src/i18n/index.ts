@@ -2466,10 +2466,12 @@ export const messages = {
         followHintTitle: '跟随模板',
         followHintBody: '本周自动选中 {count} 格，模板周变动会同步更新。',
         tempWindowError: '仅支持提前 1-7 天预约临时课，当天及超期不可约',
+        tempWindowErrorStaff: '仅支持预约 0-14 天内的临时课，过去/已过期时段及超期不可约',
         tempNeedStudent: '请先选择学员后再预约临时课',
         tempNoClassForTemp: '临时课仅支持 1v1 学员，请切换为学员对象或使用小班补排',
         tempSheetTitle: '选择临时课连约节数',
         tempWindowSubtitle: '{date} {time} · 1v1 临时课预约（提前 1-7 天，最早明日 00:00 UTC+8）',
+        tempWindowSubtitleStaff: '{date} {time} · 1v1 临时课代约（0-14 天内，UTC+8，当天已过时段不可约）',
         tempCrossTierWarning:
           '跨价位代约软预检（非阻断）：原价位（{studentTiers}）与老师生效 {teacherTier} 积分不一致；仍按原单实付积分快照上交，不补退差价',
         tempParentCrossTierBlocked:
@@ -5531,10 +5533,12 @@ export const messages = {
         followHintTitle: 'Synced with Template',
         followHintBody: '{count} slot(s) synced automatically with Week 1 template.',
         tempWindowError: 'Ad-hoc 1v1 bookings are only available 1–7 days ahead (starting tomorrow 00:00 UTC+8)',
+        tempWindowErrorStaff: 'Staff ad-hoc 1v1 bookings are available 0–14 days ahead (expired slots blocked)',
         tempNeedStudent: 'Please select a student before booking an ad-hoc lesson',
         tempNoClassForTemp: 'Ad-hoc mode is for 1v1 students only; switch to a student or use Single Makeup',
         tempSheetTitle: 'Select Ad-hoc Lesson Duration',
         tempWindowSubtitle: '{date} {time} · 1v1 Ad-hoc Booking (1–7 days ahead, UTC+8)',
+        tempWindowSubtitleStaff: '{date} {time} · 1v1 Ad-hoc Booking (0–14 days ahead, UTC+8)',
         tempCrossTierWarning:
           'Cross-tier soft notice (non-blocking): student balance ({studentTiers}) differs from teacher tier ({teacherTier} Pts); original paid snapshot still applies.',
         tempParentCrossTierBlocked:

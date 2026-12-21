@@ -1107,7 +1107,7 @@ async function handleAttendanceMark(action: AttendanceExceptionAction): Promise<
             variant="secondary"
             size="sm"
             :disabled="!parentActions.canReschedule"
-            @click="openPanel('MOVE')"
+            @click="handleMoveButtonClick"
           >
             {{ t('m3b.drawer.sameTeacherMove') }}
           </DreamButton>

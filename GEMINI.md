@@ -21,7 +21,7 @@
 | `prototype/**.html` | `invoke_subagent` 派发 `Prototype-Designer` | 高质感、100% Tailwind、真实 Mock、390×812、`DESIGN.md`；完成后 Node.js VM 语法校验并交付 |
 | `docs/guides/**` | 自动 | `docs/USER_GUIDE_STANDARDS.md` + `writing-documentation-with-diataxis` (`write-guide`)；`.html` 同步 `frontend-design`，单文件零服务器 |
 | `docs/tdd/**/*.md` | 自动 | `docs/TDD_STANDARDS.md` + `technical-design-doc-creator`；禁止私自替换选型；文末附自检表 |
-| 业务源码 / 迁移脚本 | 自动 | `subagent-driven-development`（读 `SKILL.md`、实施 + Reviewer 复核、补/改单测、`npm test` + `npm run build`、架构自检）；仍受 §3 Git 门禁约束 |
+| 业务源码 / 迁移脚本（`.ts` / `.vue` / `.sql`，不论改动行数） | 自动（严禁主会话内联直改） | `subagent-driven-development`（先读 `SKILL.md`、实施子代理 + 独立 Reviewer 复核、补/改单测、`npm test` + `npm run build`、架构自检）；仍受 §3 Git 门禁约束 |
 | PRD + 原型同一需求 | 两阶段 | **Docs First**：主会话先 PRD 封板，再派发 Prototype；禁止原型发明业务逻辑 |
 
 ---
@@ -48,7 +48,7 @@
 ### Token 成本与上下文治理 (Token Budget & Context Governance)
 
 - 开工前冻结 scope / AC / 非目标；中途变更先更新 brief/PRD/TDD 再继续。
-- 执行强度：小型机械改动（≤3 文件、无风险域）主会话内联 + 测试/构建 + 一次复核；中型 2–3 个任务，每任务最多 1 实施 + 1 复核；高风险/跨域执行完整 `subagent-driven-development`。
+- 执行强度：**凡涉及 `.ts` / `.vue` / `.sql` 业务源码与迁移脚本，不论改动行数多少，一律走 `subagent-driven-development`（实施子代理 + 独立 Reviewer 复核），严禁主会话内联直改**；仅纯文档 / 配置的机械改动（≤3 文件、无风险域）可主会话内联并做一次复核。中型 2–3 个任务，每任务最多 1 实施 + 1 复核；高风险/跨域执行完整 `subagent-driven-development`。
 - 风险域优先：资金、权限、状态机、DB 迁移、缓存边界、跨包契约一律按高风险。
 - 未获用户明确授权不得降档；档位与授权记入 SDD 台账。
 - 子代理/输出/台账/会话细则见 [`docs/SDD_GOVERNANCE.md`](./docs/SDD_GOVERNANCE.md)。
