@@ -119,7 +119,8 @@
 
 | ID | 待办事项 | 影响 | 负责人 | 状态 | 备注 |
 |---|---|---|---|---|---|
-| SYS-T1 | 系统运营动态参数配置中心规约与管理后台落地 | 支持管理员在 Tab 4 `/admin/settings` 动态调整 P0 核心运营参数，实现高频运营策略免发版微调 | 待定 | ✅ 已完成 | 2026-11-18 已拍板 **P0 首批 5 项**；2026-12-16 后端 `SystemConfigService` + `/admin/configs` 已落地；2026-12-21 已落地前端 `/admin/settings`（`AdminSettingsView.vue`），首期按确认收口为**纯只读展示页**（不可变锚点 + 6 项运营参数 + 其他配置兜底，不含对公收款账号与页面编辑） |
+| SYS-T1 | 系统运营动态参数配置中心规约与管理后台落地 | 支持管理员在 Tab 4 `/admin/settings` 动态调整 P0 核心运营参数，实现高频运营策略免发版微调 | 待定 | ✅ 已完成 | 2026-11-18 已拍板 **P0 首批 5 项**；2026-12-16 后端 `SystemConfigService` + `/admin/configs` 已落地；2026-12-21 已落地前端 `/admin/settings`（`AdminSettingsView.vue`），首期按确认收口为**纯只读展示页**，且仅展示业务代码实际已读取的配置项（不含对公收款账号与未接线参数） |
+| SYS-T2 | 【低优先级】未接线系统参数接入业务模块或清理（`temp_booking_window_days`、`parent_leave_cutoff_hours`、`parent_reschedule_cutoff_hours`、`auto_renewal_overdue_cancel_hours`、`teacher_anomaly_alert_threshold`） | 当前仅存在于 `dream.system_configs` 与 `config.types.ts` 白名单中，业务 Service 尚未读取；已在 `/admin/settings` 隐藏 | 待定 | 未开始 | 2026-12-21 源码核验确认：仅 `global_4week_anchor_monday`、`auto_renewal_urgent_remind_hours`、`corporate_collection_account`、`trial_profile_archive_days`、`courseware_stale_warning_days`、`report_capacity_enabled_from` 实际被业务读取；其余 5 项低优先级后续按需接线或移除（其中 `teacher_anomaly_alert_threshold` 对应滚动预警已从 M5B 范围裁剪） |
 
 ---
 

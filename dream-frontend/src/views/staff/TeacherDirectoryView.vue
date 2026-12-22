@@ -83,6 +83,20 @@ function openParentTeacherSchedule(teacherId: string): void {
 const TIME_SLOTS = ALL_36_SLOTS;
 const WEEKDAYS: Array<keyof SlotsByDayMap> = ['1', '2', '3', '4', '5', '6', '7'];
 const WEEKDAY_KEYS: Array<keyof SlotsByDayMap> = ['1', '2', '3', '4', '5'];
+const copySourceDay = ref<(typeof WEEKDAYS)[number]>('1');
+const copySourceDayOptions = computed(() =>
+  WEEKDAYS.map((day) => ({
+    value: day,
+    label: t(`staff.weekdays.${day}`),
+  }))
+);
+
+function onCopySourceDayChange(value: string): void {
+  const matched = WEEKDAYS.find((day) => day === value);
+  if (matched) {
+    copySourceDay.value = matched;
+  }
+}
 
 const viewMode = computed<'admin' | 'monitor' | 'teacher' | 'parent'>(() => {
   if (route.path.startsWith('/parent/')) return 'parent';
@@ -1685,9 +1699,20 @@ onBeforeUnmount(() => {
     >
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 class="text-base font-semibold text-slate-900">
-            {{ t('staff.weeklyTemplateTitle') }}
-          </h2>
+          <div class="flex items-center gap-1.5">
+            <button
+              v-if="viewMode === 'admin' || viewMode === 'monitor'"
+              type="button"
+              :aria-label="t('common.back')"
+              class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900"
+              @click="showTemplateEditor = false"
+            >
+              <t-icon name="chevron-left" size="16px" />
+            </button>
+            <h2 class="text-base font-semibold text-slate-900">
+              {{ t('staff.weeklyTemplateTitle') }}
+            </h2>
+          </div>
           <p v-if="templateTeacherName" class="mt-0.5 text-xs font-medium text-slate-600">
             {{ templateTeacherName }}
           </p>
@@ -1738,37 +1763,46 @@ onBeforeUnmount(() => {
         </DreamButton>
       </div>
 
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="text-xs font-medium text-slate-600">
+          {{ t('staff.copyFromLabel') }}
+        </span>
+        <DreamDrawerSelect
+          :model-value="copySourceDay"
+          variant="pill"
+          :title="t('staff.copyFromLabel')"
+          :options="copySourceDayOptions"
+          @update:model-value="onCopySourceDayChange"
+        />
+        <DreamButton
+          variant="compact-pill"
+          tone="neutral"
+          @click="copyDayToWeekdays(copySourceDay)"
+        >
+          {{ t('staff.copyToWeekdaysShort') }}
+        </DreamButton>
+        <DreamButton
+          variant="compact-pill"
+          tone="neutral"
+          @click="copyDayToFullWeek(copySourceDay)"
+        >
+          {{ t('staff.copyToFullWeekShort') }}
+        </DreamButton>
+      </div>
+
       <div class="overflow-x-auto">
         <table class="w-full border-collapse text-xs">
           <thead>
             <tr>
-              <th class="border border-slate-200 bg-slate-50 px-2 py-2 text-left text-slate-600">
-                UTC+8
+              <th class="border border-slate-200 bg-slate-50 px-2 py-2 text-left text-slate-600 whitespace-nowrap">
+                {{ t('staff.timeColumnLabel') }}
               </th>
               <th
                 v-for="day in WEEKDAYS"
                 :key="day"
-                class="border border-slate-200 bg-slate-50 px-2 py-2 text-center font-medium text-slate-700"
+                class="border border-slate-200 bg-slate-50 px-2 py-2 text-center font-medium text-slate-700 whitespace-nowrap"
               >
-                <div class="space-y-1">
-                  <div>{{ t(`staff.weekdays.${day}`) }}</div>
-                  <div class="flex flex-wrap items-center justify-center gap-1">
-                    <button
-                      type="button"
-                      class="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-medium text-slate-600 hover:bg-indigo-50 hover:text-indigo-700"
-                      @click="copyDayToWeekdays(day)"
-                    >
-                      {{ t('staff.copyToWeekdays') }}
-                    </button>
-                    <button
-                      type="button"
-                      class="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-medium text-slate-600 hover:bg-indigo-50 hover:text-indigo-700"
-                      @click="copyDayToFullWeek(day)"
-                    >
-                      {{ t('staff.copyToFullWeek') }}
-                    </button>
-                  </div>
-                </div>
+                {{ t(`staff.weekdays.${day}`) }}
               </th>
             </tr>
           </thead>

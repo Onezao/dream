@@ -163,30 +163,26 @@ import { Icon as TIcon } from 'tdesign-mobile-vue';
 import {
   fetchAdminConfigs,
   type SystemConfigItemDto,
-  type TeacherAnomalyThresholdValue,
-  type TempBookingWindowValue,
 } from '../../api/adminConfigs';
 import { resolveApiErrorMessage } from '../../utils/apiError';
 import { DreamButton, DreamCard } from '../../components/ui';
 
-type OperationalParamKey =
-  | 'temp_booking_window_days'
-  | 'parent_leave_cutoff_hours'
-  | 'parent_reschedule_cutoff_hours'
-  | 'auto_renewal_overdue_cancel_hours'
-  | 'auto_renewal_urgent_remind_hours'
-  | 'teacher_anomaly_alert_threshold';
+type OperationalParamKey = 'auto_renewal_urgent_remind_hours';
 
 const ANCHOR_KEY = 'global_4week_anchor_monday';
 
 const OPERATIONAL_PARAM_KEYS: readonly OperationalParamKey[] = [
+  'auto_renewal_urgent_remind_hours',
+];
+
+const HIDDEN_KEYS = new Set<string>([
   'temp_booking_window_days',
   'parent_leave_cutoff_hours',
   'parent_reschedule_cutoff_hours',
   'auto_renewal_overdue_cancel_hours',
-  'auto_renewal_urgent_remind_hours',
   'teacher_anomaly_alert_threshold',
-];
+  'corporate_collection_account',
+]);
 
 const KNOWN_KEYS = new Set<string>([ANCHOR_KEY, ...OPERATIONAL_PARAM_KEYS]);
 
@@ -207,41 +203,10 @@ const configByKey = computed(() => {
 const anchorConfig = computed(() => configByKey.value.get(ANCHOR_KEY) ?? null);
 
 const otherConfigs = computed(() =>
-  configs.value.filter((item) => !KNOWN_KEYS.has(item.configKey))
+  configs.value.filter(
+    (item) => !KNOWN_KEYS.has(item.configKey) && !HIDDEN_KEYS.has(item.configKey)
+  )
 );
-
-function parseTempBookingWindow(value: unknown): TempBookingWindowValue | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    return null;
-  }
-  const record = value as Record<string, unknown>;
-  if (typeof record.minDays !== 'number' || typeof record.maxDays !== 'number') {
-    return null;
-  }
-  return {
-    minDays: record.minDays,
-    maxDays: record.maxDays,
-  };
-}
-
-function parseTeacherAnomalyThreshold(value: unknown): TeacherAnomalyThresholdValue | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    return null;
-  }
-  const record = value as Record<string, unknown>;
-  if (
-    typeof record.rollingDays !== 'number' ||
-    typeof record.ratioLimit !== 'number' ||
-    typeof record.countLimit !== 'number'
-  ) {
-    return null;
-  }
-  return {
-    rollingDays: record.rollingDays,
-    ratioLimit: record.ratioLimit,
-    countLimit: record.countLimit,
-  };
-}
 
 const anchorDisplayValue = computed(() => {
   const raw = anchorConfig.value?.valueJson;
@@ -260,27 +225,7 @@ const anchorDisplayValue = computed(() => {
   return t('adminSettings.notSet');
 });
 
-function formatParamValue(key: OperationalParamKey, value: unknown): string {
-  if (key === 'temp_booking_window_days') {
-    const parsed = parseTempBookingWindow(value);
-    if (!parsed) return t('adminSettings.notSet');
-    return t('adminSettings.params.temp_booking_window_days.format', {
-      minDays: parsed.minDays,
-      maxDays: parsed.maxDays,
-    });
-  }
-
-  if (key === 'teacher_anomaly_alert_threshold') {
-    const parsed = parseTeacherAnomalyThreshold(value);
-    if (!parsed) return t('adminSettings.notSet');
-    const percent = Math.round(parsed.ratioLimit * 10000) / 100;
-    return t('adminSettings.params.teacher_anomaly_alert_threshold.format', {
-      rollingDays: parsed.rollingDays,
-      ratioPercent: percent,
-      countLimit: parsed.countLimit,
-    });
-  }
-
+function formatParamValue(value: unknown): string {
   if (typeof value === 'number' && Number.isFinite(value)) {
     return t('adminSettings.hoursUnit', { hours: value });
   }
@@ -296,7 +241,7 @@ const parameterCards = computed(() =>
       title: t(`adminSettings.params.${key}.title`),
       description: t(`adminSettings.params.${key}.desc`),
       rangeHint: t(`adminSettings.params.${key}.range`),
-      formattedValue: config ? formatParamValue(key, config.valueJson) : t('adminSettings.notSet'),
+      formattedValue: config ? formatParamValue(config.valueJson) : t('adminSettings.notSet'),
     };
   })
 );

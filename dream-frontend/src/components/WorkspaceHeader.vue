@@ -133,9 +133,20 @@ const userInitial = computed(() => {
   return raw.trim().slice(0, 1).toUpperCase();
 });
 
-function handleBack() {
+const AUTH_ROUTE_PREFIXES = ['/login', '/register', '/signup', '/forgot-password'];
+
+function isAuthRoute(path: string): boolean {
+  return AUTH_ROUTE_PREFIXES.some((prefix) => path.startsWith(prefix));
+}
+
+function handleBack(): void {
   if (pageHeaderStore.override?.onBack) {
     pageHeaderStore.override.onBack();
+    return;
+  }
+  const historyBack: unknown = typeof window !== 'undefined' ? window.history.state?.back : undefined;
+  if (typeof historyBack === 'string' && historyBack.length > 0 && !isAuthRoute(historyBack)) {
+    router.back();
     return;
   }
   if (route.meta.backTo) {
