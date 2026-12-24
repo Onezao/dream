@@ -12,6 +12,7 @@ import type {
   SchedulingBatchMode,
 } from '../api/scheduling';
 import { getUtc8TodayIso, getUtc8WeekRange } from './availabilityBoard';
+import { isSlotExpiredUtc8 } from './slotExpiry';
 
 export const DEFAULT_CYCLE_ANCHOR = '2026-01-05';
 
@@ -337,12 +338,14 @@ export function checkCellBookable(
   slotStartAt: string,
   isClass: boolean,
   isTempMode: boolean,
-  todayUtc8: string,
+  serverNowMs: number,
   locale: 'zh' | 'en' = 'zh',
   renewalOrderId?: string,
   allowStaffTempWindow = false
 ): { ok: boolean; reason?: string } {
   const isEn = locale === 'en';
+  const todayUtc8 = getUtc8TodayIso(serverNowMs);
+  const expiredReason = isEn ? 'This slot has passed' : '已过期时段';
   const isOwnRenewalHold = (cell: CalendarGridCellDto | undefined): boolean =>
     Boolean(renewalOrderId && cell?.orderId === renewalOrderId);
   const otherRenewalHoldReason = isEn
@@ -391,33 +394,35 @@ export function checkCellBookable(
           : '跨越调价生效日，不可跨调价轮次排课',
       };
     }
-  } else {
+  } else if (isTempMode) {
     if (lessonDate <= todayUtc8) {
       return {
         ok: false,
         reason: isEn ? 'Today and past dates cannot be scheduled' : '当天及过去日期不可排课',
       };
     }
-
-    if (isTempMode) {
-      const maxDate = addDaysIso(todayUtc8, 7);
-      if (lessonDate > maxDate) {
-        return {
-          ok: false,
-          reason: isEn
-            ? 'Temporary lessons can only be booked 1–7 days ahead'
-            : '仅支持提前 1-7 天预约临时课',
-        };
-      }
-      if (grid.pendingPriceSchedule && lessonDate >= grid.pendingPriceSchedule.effectiveDate) {
-        return {
-          ok: false,
-          reason: isEn
-            ? 'Cannot schedule across pending price change date'
-            : '跨越调价生效日，不可跨调价轮次排课',
-        };
-      }
+    const maxDate = addDaysIso(todayUtc8, 7);
+    if (lessonDate > maxDate) {
+      return {
+        ok: false,
+        reason: isEn
+          ? 'Temporary lessons can only be booked 1–7 days ahead'
+          : '仅支持提前 1-7 天预约临时课',
+      };
     }
+    if (grid.pendingPriceSchedule && lessonDate >= grid.pendingPriceSchedule.effectiveDate) {
+      return {
+        ok: false,
+        reason: isEn
+          ? 'Cannot schedule across pending price change date'
+          : '跨越调价生效日，不可跨调价轮次排课',
+      };
+    }
+  } else if (lessonDate < todayUtc8) {
+    return {
+      ok: false,
+      reason: isEn ? 'Past dates cannot be scheduled' : '过去日期不可排课',
+    };
   }
 
   const day = grid.days.find((d) => d.lessonDate === lessonDate);
@@ -432,6 +437,9 @@ export function checkCellBookable(
 
   if (isClass) {
     if (cell.color === 'RENEWAL_HOLD' && cell.isGroupHold) {
+      if (isSlotExpiredUtc8(lessonDate, slotStartAt, serverNowMs)) {
+        return { ok: false, reason: expiredReason };
+      }
       // Renewal reschedule: only this order's own group HOLD is editable.
       if (!renewalOrderId) {
         return { ok: false, reason: describeNonBookableCell(cell, locale) };
@@ -443,14 +451,21 @@ export function checkCellBookable(
       if (holdStartIdx < GRID_MIN_SLOT_INDEX || holdStartIdx + 1 > GRID_MAX_SLOT_INDEX) {
         return { ok: false, reason: isEn ? 'Next slot unavailable' : '下格不可用' };
       }
-      const holdNextCell = day.cells[slotIndexToHm(holdStartIdx + 1)];
+      const holdNextHm = slotIndexToHm(holdStartIdx + 1);
+      const holdNextCell = day.cells[holdNextHm];
       if (!holdNextCell || !isOwnRenewalHold(holdNextCell)) {
         return { ok: false, reason: otherRenewalHoldReason };
+      }
+      if (isSlotExpiredUtc8(lessonDate, holdNextHm, serverNowMs)) {
+        return { ok: false, reason: expiredReason };
       }
       return { ok: true };
     }
     if (cell.color !== 'GREEN_OPEN') {
       return { ok: false, reason: describeNonBookableCell(cell, locale) };
+    }
+    if (isSlotExpiredUtc8(lessonDate, slotStartAt, serverNowMs)) {
+      return { ok: false, reason: expiredReason };
     }
     const startIdx = hmToSlotIndex(slotStartAt);
     if (startIdx < GRID_MIN_SLOT_INDEX || startIdx + 1 > GRID_MAX_SLOT_INDEX) {
@@ -470,14 +485,23 @@ export function checkCellBookable(
             : '下格不可用',
       };
     }
+    if (isSlotExpiredUtc8(lessonDate, nextHm, serverNowMs)) {
+      return { ok: false, reason: expiredReason };
+    }
     return { ok: true };
   }
 
   // 1v1
   if (cell.color === 'GREEN_OPEN') {
+    if (isSlotExpiredUtc8(lessonDate, slotStartAt, serverNowMs)) {
+      return { ok: false, reason: expiredReason };
+    }
     return { ok: true };
   }
   if (!isTempMode && cell.color === 'RENEWAL_HOLD' && !cell.isGroupHold) {
+    if (isSlotExpiredUtc8(lessonDate, slotStartAt, serverNowMs)) {
+      return { ok: false, reason: expiredReason };
+    }
     if (!renewalOrderId) {
       return { ok: true };
     }
@@ -535,7 +559,7 @@ export function computeFourWeekPlans(params: {
   weekManualSlots: Record<number, Step2DraftSlotItem[]>;
   isClass: boolean;
   isBatchMode: boolean;
-  todayUtc8: string;
+  serverNowMs: number;
   locale?: 'zh' | 'en';
   studentOccupiedKeys?: Set<string>;
   renewalOrderId?: string;
@@ -547,7 +571,7 @@ export function computeFourWeekPlans(params: {
     weekManualSlots,
     isClass,
     isBatchMode,
-    todayUtc8,
+    serverNowMs,
     locale = 'zh',
     studentOccupiedKeys,
     renewalOrderId,
@@ -599,7 +623,7 @@ export function computeFourWeekPlans(params: {
           tpl.slotStartAt,
           isClass,
           false,
-          todayUtc8,
+          serverNowMs,
           locale,
           renewalOrderId
         );
@@ -648,7 +672,7 @@ export function computeFourWeekPlans(params: {
             item.slotStartAt,
             isClass,
             false,
-            todayUtc8,
+            serverNowMs,
             locale,
             renewalOrderId
           );
@@ -696,7 +720,7 @@ export function computeFourWeekPlans(params: {
         tpl.slotStartAt,
         isClass,
         false,
-        todayUtc8,
+        serverNowMs,
         locale,
         renewalOrderId
       );
@@ -827,7 +851,7 @@ export function computeStep2VisibleRows(params: {
   onlyAvailable: boolean;
   isClass: boolean;
   isTempMode: boolean;
-  todayUtc8: string;
+  serverNowMs: number;
   expandedGaps?: Record<string, boolean>;
   renewalOrderId?: string;
   allowStaffTempWindow?: boolean;
@@ -839,7 +863,7 @@ export function computeStep2VisibleRows(params: {
     onlyAvailable,
     isClass,
     isTempMode,
-    todayUtc8,
+    serverNowMs,
     expandedGaps = {},
     renewalOrderId,
     allowStaffTempWindow = false,
@@ -874,7 +898,7 @@ export function computeStep2VisibleRows(params: {
             slotTime,
             isClass,
             isTempMode,
-            todayUtc8,
+            serverNowMs,
             'zh',
             renewalOrderId,
             allowStaffTempWindow

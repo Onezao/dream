@@ -2541,6 +2541,13 @@ export const messages = {
         confirm: '已知情，继续',
         marker: '开课后操作',
       },
+      nearStartConfirm: {
+        title: '临近开课确认',
+        body: '以下时段距离开课不足 3 小时，确认后将立即向老师与家长发送排课通知。是否继续？',
+        slotsLabel: '临近开课时段（共 {count} 节）',
+        cancel: '取消',
+        confirm: '确认继续',
+      },
       actions: {
         openSlot: '加开时段',
         restoreOff: '恢复为休息',
@@ -2715,6 +2722,8 @@ export const messages = {
         batchConfirmSlotsLabel: '排课时段',
         batchConfirmHoldWarning:
           '本次提交将同步释放原未付款预占位，并自动作废未传打款凭证的在途续费单；若已传凭证待核，提交会被拦截。',
+        batchConfirmNearStartWarning:
+          '以下 {count} 节距开课不足 3 小时，确认提交后将立即通知老师与家长，请留意安排。',
         batchConfirmCancel: '返回修改',
         batchConfirmSubmit: '确认提交',
         batchUndoToastLabel: '✓ 已排 {count} 节',
@@ -5681,6 +5690,13 @@ export const messages = {
         confirm: 'I understand, continue',
         marker: 'Post-start action',
       },
+      nearStartConfirm: {
+        title: 'Confirm Near-Start Scheduling',
+        body: 'The following slots start in less than 3 hours. Confirming will immediately notify the teacher and parents. Continue?',
+        slotsLabel: 'Near-start slots ({count})',
+        cancel: 'Cancel',
+        confirm: 'Continue',
+      },
       actions: {
         openSlot: 'Open Slot',
         restoreOff: 'Restore Off',
@@ -5862,6 +5878,8 @@ export const messages = {
         batchConfirmSlotsLabel: 'Selected Slots',
         batchConfirmHoldWarning:
           'Submitting will release the original unpaid hold and cancel any unproved renewal order. If payment proof has been uploaded for review, submission will be blocked.',
+        batchConfirmNearStartWarning:
+          'The following {count} lesson(s) start in less than 3 hours. Confirming will immediately notify the teacher and parents and require prompt attention.',
         batchConfirmCancel: 'Back to Edit',
         batchConfirmSubmit: 'Confirm Submit',
         batchUndoToastLabel: '✓ Scheduled {count}',

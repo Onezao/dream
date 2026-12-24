@@ -48,6 +48,10 @@ function addDays(isoDate: string, days: number): string {
   return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
 }
 
+function utc8MidnightMs(isoDate: string): number {
+  return Date.parse(`${isoDate}T00:00:00+08:00`);
+}
+
 function makeMockWeekGrid(params: {
   weekStartDate: string;
   weekInCycle?: number;
@@ -338,22 +342,22 @@ describe('M3D Step 2 Teacher Calendar Scheduling Draft Mode', () => {
         weekStartDate: '2026-12-07',
         openSlotsByWeekday: { 1: ['10:00'] },
       });
-      expect(checkCellBookable(grid, '2026-12-07', '10:00', false, true, '2026-12-07', 'zh', undefined, false).ok).toBe(false);
-      expect(checkCellBookable(grid, '2026-12-07', '10:00', false, true, '2026-12-07', 'zh', undefined, true).ok).toBe(true);
+      expect(checkCellBookable(grid, '2026-12-07', '10:00', false, true, utc8MidnightMs('2026-12-07'), 'zh', undefined, false).ok).toBe(false);
+      expect(checkCellBookable(grid, '2026-12-07', '10:00', false, true, utc8MidnightMs('2026-12-07'), 'zh', undefined, true).ok).toBe(true);
 
       const expiredGrid = makeMockWeekGrid({
         weekStartDate: '2026-12-07',
         openSlotsByWeekday: { 1: ['10:00'] },
       });
       expiredGrid.days[0].cells['10:00'].color = 'GRAY_EXPIRED';
-      expect(checkCellBookable(expiredGrid, '2026-12-07', '10:00', false, true, '2026-12-07', 'zh', undefined, true).ok).toBe(false);
+      expect(checkCellBookable(expiredGrid, '2026-12-07', '10:00', false, true, utc8MidnightMs('2026-12-07'), 'zh', undefined, true).ok).toBe(false);
 
       const farGrid = makeMockWeekGrid({
         weekStartDate: '2026-12-21',
         openSlotsByWeekday: { 1: ['10:00'], 2: ['10:00'] },
       });
-      expect(checkCellBookable(farGrid, '2026-12-21', '10:00', false, true, '2026-12-07', 'zh', undefined, true).ok).toBe(true);
-      expect(checkCellBookable(farGrid, '2026-12-22', '10:00', false, true, '2026-12-07', 'zh', undefined, true).ok).toBe(false);
+      expect(checkCellBookable(farGrid, '2026-12-21', '10:00', false, true, utc8MidnightMs('2026-12-07'), 'zh', undefined, true).ok).toBe(true);
+      expect(checkCellBookable(farGrid, '2026-12-22', '10:00', false, true, utc8MidnightMs('2026-12-07'), 'zh', undefined, true).ok).toBe(false);
 
       const mixedGrid = makeMockWeekGrid({
         weekStartDate: '2026-12-07',
@@ -365,7 +369,7 @@ describe('M3D Step 2 Teacher Calendar Scheduling Draft Mode', () => {
         onlyAvailable: true,
         isClass: false,
         isTempMode: true,
-        todayUtc8: '2026-12-07',
+        serverNowMs: utc8MidnightMs('2026-12-07'),
         allowStaffTempWindow: false,
       });
       expect(hiddenForParent.visibleSlots.includes('10:00')).toBe(false);
@@ -377,7 +381,7 @@ describe('M3D Step 2 Teacher Calendar Scheduling Draft Mode', () => {
         onlyAvailable: true,
         isClass: false,
         isTempMode: true,
-        todayUtc8: '2026-12-07',
+        serverNowMs: utc8MidnightMs('2026-12-07'),
         allowStaffTempWindow: true,
       });
       expect(visibleForStaff.visibleSlots.includes('10:00')).toBe(true);
@@ -440,6 +444,162 @@ describe('M3D Step 2 Teacher Calendar Scheduling Draft Mode', () => {
     });
   });
 
+  describe('server-clock bookability for same-day unexpired slots', () => {
+    it('allows today unexpired GREEN_OPEN for fixed 1v1 and rejects once started or on past dates', () => {
+      const grid = makeMockWeekGrid({
+        weekStartDate: '2026-12-07',
+        openSlotsByWeekday: { 1: ['10:00'] },
+      });
+      const startMs = Date.parse('2026-12-07T10:00:00+08:00');
+
+      // Today, 1ms before slot start: bookable.
+      expect(
+        checkCellBookable(grid, '2026-12-07', '10:00', false, false, startMs - 1)
+      ).toEqual({ ok: true });
+      // Boundary and after: expired even though the DTO still reports GREEN_OPEN.
+      expect(
+        checkCellBookable(grid, '2026-12-07', '10:00', false, false, startMs)
+      ).toEqual({ ok: false, reason: '已过期时段' });
+      expect(
+        checkCellBookable(grid, '2026-12-07', '10:00', false, false, startMs + 60_000)
+      ).toEqual({ ok: false, reason: '已过期时段' });
+      expect(
+        checkCellBookable(grid, '2026-12-07', '10:00', false, false, startMs, 'en')
+      ).toEqual({ ok: false, reason: 'This slot has passed' });
+
+      // Past date is rejected by the date window before slot checks.
+      expect(
+        checkCellBookable(grid, '2026-12-07', '10:00', false, false, utc8MidnightMs('2026-12-08'))
+      ).toEqual({ ok: false, reason: '过去日期不可排课' });
+      expect(
+        checkCellBookable(
+          grid,
+          '2026-12-07',
+          '10:00',
+          false,
+          false,
+          utc8MidnightMs('2026-12-08'),
+          'en'
+        )
+      ).toEqual({ ok: false, reason: 'Past dates cannot be scheduled' });
+    });
+
+    it('requires both class double slots to be unstarted at the exact start boundary', () => {
+      const grid = makeMockWeekGrid({
+        weekStartDate: '2026-12-07',
+        openSlotsByWeekday: { 1: ['10:00', '10:30'] },
+      });
+      const startMs = Date.parse('2026-12-07T10:00:00+08:00');
+      const nextStartMs = Date.parse('2026-12-07T10:30:00+08:00');
+
+      expect(
+        checkCellBookable(grid, '2026-12-07', '10:00', true, false, startMs - 1)
+      ).toEqual({ ok: true });
+      expect(
+        checkCellBookable(grid, '2026-12-07', '10:00', true, false, startMs)
+      ).toEqual({ ok: false, reason: '已过期时段' });
+      expect(
+        checkCellBookable(grid, '2026-12-07', '10:00', true, false, startMs + 1)
+      ).toEqual({ ok: false, reason: '已过期时段' });
+      expect(
+        checkCellBookable(grid, '2026-12-07', '10:00', true, false, nextStartMs)
+      ).toEqual({ ok: false, reason: '已过期时段' });
+    });
+
+    it('requires both own group renewal HOLD cells to be unstarted for class reschedules', () => {
+      const grid = makeMockWeekGrid({
+        weekStartDate: '2026-12-07',
+        holdSlotsByWeekday: {
+          1: [
+            { slot: '19:00', isGroupHold: true, orderId: 'ord_own' },
+            { slot: '19:30', isGroupHold: true, orderId: 'ord_own' },
+          ],
+        },
+      });
+      const startMs = Date.parse('2026-12-07T19:00:00+08:00');
+      const nextStartMs = Date.parse('2026-12-07T19:30:00+08:00');
+
+      expect(
+        checkCellBookable(grid, '2026-12-07', '19:00', true, false, startMs - 1, 'zh', 'ord_own')
+      ).toEqual({ ok: true });
+      expect(
+        checkCellBookable(grid, '2026-12-07', '19:00', true, false, startMs, 'zh', 'ord_own')
+      ).toEqual({ ok: false, reason: '已过期时段' });
+      expect(
+        checkCellBookable(grid, '2026-12-07', '19:00', true, false, nextStartMs, 'zh', 'ord_own')
+      ).toEqual({ ok: false, reason: '已过期时段' });
+    });
+
+    it('rejects an expired RENEWAL_HOLD slot on the same day', () => {
+      const grid = makeMockWeekGrid({
+        weekStartDate: '2026-12-07',
+        holdSlotsByWeekday: {
+          1: [{ slot: '19:00', isGroupHold: false, orderId: 'ord_own' }],
+        },
+      });
+      const startMs = Date.parse('2026-12-07T19:00:00+08:00');
+
+      expect(
+        checkCellBookable(grid, '2026-12-07', '19:00', false, false, startMs - 1, 'zh', 'ord_own')
+      ).toEqual({ ok: true });
+      expect(
+        checkCellBookable(grid, '2026-12-07', '19:00', false, false, startMs, 'zh', 'ord_own')
+      ).toEqual({ ok: false, reason: '已过期时段' });
+      // Expired holds are never replaceable, even without a renewal order id.
+      expect(
+        checkCellBookable(grid, '2026-12-07', '19:00', false, false, startMs)
+      ).toEqual({ ok: false, reason: '已过期时段' });
+    });
+
+    it('enforces the per-slot expiry gate for staff temp today while parent temp today stays blocked', () => {
+      const grid = makeMockWeekGrid({
+        weekStartDate: '2026-12-07',
+        openSlotsByWeekday: { 1: ['10:00'] },
+      });
+      const startMs = Date.parse('2026-12-07T10:00:00+08:00');
+
+      expect(
+        checkCellBookable(
+          grid,
+          '2026-12-07',
+          '10:00',
+          false,
+          true,
+          startMs - 1,
+          'zh',
+          undefined,
+          true
+        )
+      ).toEqual({ ok: true });
+      expect(
+        checkCellBookable(
+          grid,
+          '2026-12-07',
+          '10:00',
+          false,
+          true,
+          startMs,
+          'zh',
+          undefined,
+          true
+        )
+      ).toEqual({ ok: false, reason: '已过期时段' });
+      expect(
+        checkCellBookable(
+          grid,
+          '2026-12-07',
+          '10:00',
+          false,
+          true,
+          startMs - 1,
+          'zh',
+          undefined,
+          false
+        ).ok
+      ).toBe(false);
+    });
+  });
+
   describe('computeFourWeekPlans & calendarStore batch draft lifecycle', () => {
     it('cascades Week 1 template to Weeks 2-4, marks conflicts as CONFLICT_PENDING, and preserves ADJUSTED weeks', () => {
       const g1 = makeMockWeekGrid({
@@ -475,7 +635,7 @@ describe('M3D Step 2 Teacher Calendar Scheduling Draft Mode', () => {
         },
         isClass: false,
         isBatchMode: true,
-        todayUtc8: '2026-12-07',
+        serverNowMs: utc8MidnightMs('2026-12-07'),
       });
 
       expect(result.plansByWeek[1].status).toBe('TEMPLATE');
@@ -586,13 +746,13 @@ describe('M3D Step 2 Teacher Calendar Scheduling Draft Mode', () => {
       });
 
       // Replaceable 1v1 hold on 2026-12-14 (before pendingPriceSchedule 12-16)
-      expect(checkCellBookable(grid, '2026-12-14', '19:00', false, false, '2026-12-07').ok).toBe(true);
+      expect(checkCellBookable(grid, '2026-12-14', '19:00', false, false, utc8MidnightMs('2026-12-07')).ok).toBe(true);
       // Group hold cannot be replaced by 1v1
-      expect(checkCellBookable(grid, '2026-12-15', '19:00', false, false, '2026-12-07').ok).toBe(false);
+      expect(checkCellBookable(grid, '2026-12-15', '19:00', false, false, utc8MidnightMs('2026-12-07')).ok).toBe(false);
       // Cross pendingPriceSchedule on 2026-12-16 blocked
-      expect(checkCellBookable(grid, '2026-12-16', '10:00', false, false, '2026-12-07').ok).toBe(false);
+      expect(checkCellBookable(grid, '2026-12-16', '10:00', false, false, utc8MidnightMs('2026-12-07')).ok).toBe(false);
       // Resignation date 2026-12-18 blocked
-      expect(checkCellBookable(grid, '2026-12-18', '10:00', false, false, '2026-12-07').ok).toBe(false);
+      expect(checkCellBookable(grid, '2026-12-18', '10:00', false, false, utc8MidnightMs('2026-12-07')).ok).toBe(false);
     });
 
     it('permits only the renewal order own HOLDs and blocks other orders HOLDs', () => {
@@ -614,23 +774,23 @@ describe('M3D Step 2 Teacher Calendar Scheduling Draft Mode', () => {
 
       // Own 1v1 HOLD is editable.
       expect(
-        checkCellBookable(grid, '2026-12-07', '19:00', false, false, '2026-12-01', 'zh', 'ord_own')
+        checkCellBookable(grid, '2026-12-07', '19:00', false, false, utc8MidnightMs('2026-12-01'), 'zh', 'ord_own')
       ).toEqual({ ok: true });
       // Another order's 1v1 HOLD is blocked in renewal mode.
       expect(
-        checkCellBookable(grid, '2026-12-08', '19:00', false, false, '2026-12-01', 'zh', 'ord_own')
+        checkCellBookable(grid, '2026-12-08', '19:00', false, false, utc8MidnightMs('2026-12-01'), 'zh', 'ord_own')
       ).toEqual({ ok: false, reason: '该时段已被其他续费单预占' });
       // Own group double HOLD is editable, the other order's is not.
       expect(
-        checkCellBookable(grid, '2026-12-09', '19:00', true, false, '2026-12-01', 'zh', 'ord_own')
+        checkCellBookable(grid, '2026-12-09', '19:00', true, false, utc8MidnightMs('2026-12-01'), 'zh', 'ord_own')
       ).toEqual({ ok: true });
       expect(
-        checkCellBookable(grid, '2026-12-10', '19:00', true, false, '2026-12-01', 'zh', 'ord_own')
+        checkCellBookable(grid, '2026-12-10', '19:00', true, false, utc8MidnightMs('2026-12-01'), 'zh', 'ord_own')
       ).toEqual({ ok: false, reason: '该时段已被其他续费单预占' });
 
       // Without a renewal order id, legacy behavior still accepts 1v1 HOLDs.
       expect(
-        checkCellBookable(grid, '2026-12-07', '19:00', false, false, '2026-12-01').ok
+        checkCellBookable(grid, '2026-12-07', '19:00', false, false, utc8MidnightMs('2026-12-01')).ok
       ).toBe(true);
     });
 
@@ -653,7 +813,7 @@ describe('M3D Step 2 Teacher Calendar Scheduling Draft Mode', () => {
         },
         isClass: false,
         isBatchMode: true,
-        todayUtc8: '2026-12-01',
+        serverNowMs: utc8MidnightMs('2026-12-01'),
         renewalOrderId: 'ord_own',
       });
 
@@ -824,7 +984,7 @@ describe('M3D Step 2 Teacher Calendar Scheduling Draft Mode', () => {
         },
         isClass: false,
         isBatchMode: true,
-        todayUtc8: '2026-12-07',
+        serverNowMs: utc8MidnightMs('2026-12-07'),
         studentOccupiedKeys,
       });
 
@@ -875,7 +1035,7 @@ describe('M3D Step 2 Teacher Calendar Scheduling Draft Mode', () => {
         weekManualSlots: { 2: [], 3: [], 4: [] },
         isClass: false,
         isBatchMode: true,
-        todayUtc8: '2026-12-07',
+        serverNowMs: utc8MidnightMs('2026-12-07'),
         locale: 'en',
         studentOccupiedKeys,
       });
@@ -1168,7 +1328,7 @@ describe('M3D Step 2 Teacher Calendar Scheduling Draft Mode', () => {
         onlyAvailable: true,
         isClass: false,
         isTempMode: false,
-        todayUtc8: '2026-12-07',
+        serverNowMs: utc8MidnightMs('2026-12-07'),
         expandedGaps: {},
       });
 
@@ -1188,7 +1348,7 @@ describe('M3D Step 2 Teacher Calendar Scheduling Draft Mode', () => {
         onlyAvailable: false,
         isClass: false,
         isTempMode: false,
-        todayUtc8: '2026-12-07',
+        serverNowMs: utc8MidnightMs('2026-12-07'),
       });
       expect(full.visibleSlots).toEqual(ALL_36_SLOTS);
       expect(full.visibleSlots).toHaveLength(36);
@@ -1391,7 +1551,7 @@ describe('M3D Step 2 Teacher Calendar Scheduling Draft Mode', () => {
         weekManualSlots: { 2: [], 3: [], 4: [] },
         isClass: false,
         isBatchMode: true,
-        todayUtc8: '2026-12-01',
+        serverNowMs: utc8MidnightMs('2026-12-01'),
       });
 
       const summary = buildStep2ConfirmationSummary({
@@ -1449,7 +1609,7 @@ describe('M3D Step 2 Teacher Calendar Scheduling Draft Mode', () => {
         weekManualSlots: { 2: [], 3: [], 4: [] },
         isClass: false,
         isBatchMode: true,
-        todayUtc8: '2026-12-01',
+        serverNowMs: utc8MidnightMs('2026-12-01'),
         locale: 'en',
       });
       const summaryEn = buildStep2ConfirmationSummary({

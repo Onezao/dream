@@ -157,7 +157,7 @@
       </form>
 
       <!-- Footer Links -->
-      <div class="mt-auto pt-8 text-center max-w-md w-full mx-auto">
+      <div class="mt-6 text-center max-w-md w-full mx-auto">
         <div class="flex items-center justify-center gap-4 text-[12px] text-slate-600">
           <router-link to="/register" class="font-bold text-indigo-600 hover:text-indigo-700">
             {{ t('auth.login.registerLink') }}

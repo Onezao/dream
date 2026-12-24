@@ -363,7 +363,7 @@ sequenceDiagram
 | `/calendar/group-class-week` | `GET` | `MONITOR` / `ADMIN` | `?classId&cycleOffset&weekIndex`；非本班主理（`classes.monitor_profile_id`）且非管理员返回 `403 FORBIDDEN`；展示主讲/代课、`[G-HOLD]` 与 `🔴 待代` |
 | `/calendar/today-dispatch` | `GET` | `MONITOR` / `ADMIN` | `?dayOffset(-1..3)&viewMode(TEACHER\|STUDENT_CLASS)&scope(MANAGED\|ALL)&keyword?&onlyAnomaly(boolean)`；Pattern B 单日全态网格快照（常数次批量 SQL，零 N+1），返回 `serverNowUtc8`、裁剪时间轴、`teachers[]` / `students[]` / `groupClasses[]` 列网格（含 7 色枚举、空闲 `GREEN_OPEN`、请假空闲 `RED_LEAVE`、锁休 `GRAY_LOCKED`、`HOLD`、`attendanceMark`、`isNearUnder3h`、`ticketId`、`canAnomalyRefund` 与本周已排节数）及向下兼容 `anomalies` / `items`；关键字按老师姓名、学员规范英文名（严禁 `real_name`）、小班名称/简称匹配；班长查看他组 `>=3h` 小班仅半脱敏（隐藏主理人姓名与小班详情且不进 `groupClasses[]`）；**`dayOffset=-1` 昨天视角仅计历史 `<3h` 临期记录与活跃考勤异常并开放考勤纠偏/异常回退补生，严禁常规加/撤排课** |
 | `/calendar/overrides` | `PUT` | `TEACHER` / `MONITOR` / `ADMIN` | `{ teacherId, lessonDate, slotStartAt, action: 'OPEN'\|'RESTORE_OFF'\|'LOCK'\|'UNLOCK'\|'LEAVE'\|'CANCEL_LEAVE', reason? }`；严格校验当天及未来且 `< resignation_date`；班长代操作写【经办记录】 |
-| `/scheduling/availability-board` | `GET` | `PARENT` / `MONITOR` / `ADMIN` | `?studentProfileId?&classId?&mode(TEMP\|FIXED\|GROUP)&dateFrom&dateTo&priceTier?`；返回符合条件的在职老师空闲分布（`UTC+8` 本周自动将 `<= todayUtc8` 置空，最早明日 `00:00`）、周负荷与容量（`weeklyBookedCount` / `weeklyCapacity`）及是否曾教过该学员（`taughtBefore`） |
+| `/scheduling/availability-board` | `GET` | `PARENT` / `MONITOR` / `ADMIN` | `?studentProfileId?&classId?&mode(TEMP\|FIXED\|GROUP)&dateFrom&dateTo&priceTier?`；返回符合条件的在职老师空闲分布（`UTC+8` 过去日期置空；当天自 2026-12-24 起对家长置空、对班长 / 管理员仅置空已过期格，见 [m3d_same_day_unexpired_slots.md](./m3d_same_day_unexpired_slots.md)）、周负荷与容量（`weeklyBookedCount` / `weeklyCapacity`）及是否曾教过该学员（`taughtBefore`） |
 | `/scheduling/availability-contexts` | `GET` | `PARENT` / `MONITOR` / `ADMIN` | `?q(3..30)?`；按角色隔离返回 M3D 对象选择抽屉所需零 PII 摘要（学员规范英文名、`tiersByPrice` 原价位待排 TS 汇总、`preferredScheduleSlots` 常态作息偏好；管理员加载全校、班长默认加载动态关联并置顶有待排 TS 者且支持 `q>=3` 检索全校正式在读与本人试课、家长仅本人孩子且不返回小班；**已加载列表（班长动态关联/管理员全量）支持 1–2 字母本地筛选，服务端全校检索仍要求 `q>=3`**；含小班可用课次、主讲信息与全平台生效价位档位 `activePriceTiers`） |
 | `/scheduling/student-candidates` | `GET` | `MONITOR` / `ADMIN` | `?q(3..30)&lessonDate(YYYY-MM-DD)&slotStartAt(0..47)&count(1..4)`；复用 `StudentProfileMapper.searchOrderCandidatesByNickname`（≥3 字符规范英文名前缀、上限 10 条、覆盖全校激活态 `ACTIVE` + 含他人创建 `UNBOUND` 试课、排除 `ARCHIVED` 与软删），并结合 `TimeslotMapper`/`ClassStudentMapper` 计算 `availableLessonCount` 与 `hasSlotConflict`；**严禁返回 `contactInfo`/`contactMask`/`lastPaidHolder`**，选中具体学员后前端复用 [M2 TDD §4.4](./m2_orders_and_deductions.md) `GET /orders/students/:studentId/verification-summary` |
 | `/scheduling/batches` | `POST` | `PARENT` / `MONITOR` / `ADMIN` | `{ mode: 'TEMP_1V1'\|'FIXED_4W'\|'GROUP_4W'\|'GROUP_MAKEUP', teacherId, studentProfileId?, classId?, priceTierPoints?, slots: Array<{lessonDate, slotStartAt}>, idempotencyKey? }`；执行 4.3.4 30m 物理占位独占、学员升序行锁、2-B/离职/防误杀拦截并支持幂等防重放 |
@@ -373,7 +373,7 @@ sequenceDiagram
 **家长课格附加字段（仅 `PARENT` 视图）**：`CalendarGridCellDto` 增加可选 `monitorProfileId`、`monitorWechatQrKey`、`ticketId`；`/calendar/teacher-week` 与 `/calendar/student-week` 两条家长入口都必须对本人孩子的 1v1 课次下发（小班格仅下发班长二维码，不下发 `ticketId`），用于 `<24h/<3h` 门槛提示与老师请假后的 3h 自助换师/退回；其他角色与脱敏格不得返回。家长在 teacher-week 中本人孩子的 1v1 课格必须 `isReadOnly=false`，以便渲染家长动作区。
 
 **标准大写 `ErrorCode` 清单**：
-- `OUTSIDE_BOOKING_WINDOW`（临约超出 1-7 天或固定位选了当天）
+- `OUTSIDE_BOOKING_WINDOW`（家长临约约当天、超出 1-7 天，或固定位选了过去日期）
 - `CROSS_PRICE_CYCLE_FORBIDDEN`（2-B 禁止跨调价轮次排班）
 - `TEACHER_RESIGNATION_BLOCKED`（命中预约离职日 `D` 及之后时段）
 - `PRICE_TIER_MISMATCH`（固定位或家长临约双向价位不等）

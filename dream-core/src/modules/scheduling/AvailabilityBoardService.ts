@@ -117,7 +117,8 @@ export class AvailabilityBoardService {
       }
     }
 
-    const todayUtc8 = TimeSlotClock.getTodayDateUtc8(new Date(this.now()));
+    const nowMs = this.now();
+    const todayUtc8 = TimeSlotClock.getTodayDateUtc8(new Date(nowMs));
     const dateFrom = query.dateFrom ?? todayUtc8;
     const dateTo = query.dateTo ?? TimeSlotClock.addDaysIsoDate(dateFrom, 6);
     if (dateTo < dateFrom) {
@@ -233,7 +234,8 @@ export class AvailabilityBoardService {
 
           const weekdayKey = String(TimeSlotClock.getWeekdayIso(dateStr)) as WeeklyDayKey;
           const templateSlots = new Set<string>(templateRecord?.slotsByDay?.[weekdayKey] ?? []);
-          const isPastOrToday = dateStr <= todayUtc8;
+          const isPastDate = dateStr < todayUtc8;
+          const isEmptyToday = actor.role === 'PARENT' && dateStr === todayUtc8;
           const daySlots: string[] = [];
 
           for (let slotIndex = GRID_MIN_SLOT_INDEX; slotIndex <= GRID_MAX_SLOT_INDEX; slotIndex += 1) {
@@ -251,10 +253,16 @@ export class AvailabilityBoardService {
 
             weeklyCapacityCount += 1;
 
-            if (!isPastOrToday && !occupiedSet.has(key)) {
-              daySlots.push(hm);
-              openSlotCount += 1;
+            if (isPastDate || isEmptyToday || occupiedSet.has(key)) {
+              continue;
             }
+
+            if (dateStr === todayUtc8 && TimeSlotClock.isSlotExpired(dateStr, hm, nowMs)) {
+              continue;
+            }
+
+            daySlots.push(hm);
+            openSlotCount += 1;
           }
 
           availableByDate[dateStr] = daySlots;

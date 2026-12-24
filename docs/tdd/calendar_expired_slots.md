@@ -188,7 +188,7 @@ flowchart LR
 | `/calendar/overrides` · `LEAVE` / `CANCEL_LEAVE`（请假 / 销假） | 同上 | 同上 | `SLOT_EXPIRED` |
 | `/scheduling/batches` · 临时 1v1 | 今天首格已开始已拒绝 | 判定不变，错误码改为 `SLOT_EXPIRED` | `SLOT_EXPIRED` |
 | `/scheduling/batches` · 小班 4 周 / 小班补课 | 仅拒绝过去日期 | 增加逐格 `slotStartAt ≤ serverNow` 拒绝 | `SLOT_EXPIRED` |
-| `/scheduling/batches` · 固定 4 周 | 拒绝今天及过去 | 不变（已覆盖） | `OUTSIDE_BOOKING_WINDOW` |
+| `/scheduling/batches` · 固定 4 周 | 拒绝今天及过去 | 过去日期不变；当天改为仅拒绝已开始 / 已过期格（2026-12-24 PRD 放开当天未过期格，见 [m3d_same_day_unexpired_slots.md](./m3d_same_day_unexpired_slots.md)） | `OUTSIDE_BOOKING_WINDOW`（过去）/ `SLOT_EXPIRED`（当天已过期） |
 | `/scheduling/quick-book-and-order` | 今天首格已开始已拒绝 | 判定不变，错误码改为 `SLOT_EXPIRED` | `SLOT_EXPIRED` |
 
 - 错误响应 `details` 带上第一个过期格的 `{ lessonDate, slotStartAt }`，便于前端定位。
@@ -199,7 +199,7 @@ flowchart LR
 
 `鉴权 → 资源归属（IDOR）→ 时间窗 → 过期门禁 → 业务校验 → 事务`
 
-过期门禁在任何写入之前执行；时间窗违规仍返回 `OUTSIDE_BOOKING_WINDOW`（家长约当天、超出 7 天、固定位选今天），过期返回 `SLOT_EXPIRED`。
+过期门禁在任何写入之前执行；时间窗违规仍返回 `OUTSIDE_BOOKING_WINDOW`（家长约当天、超出 7 天、固定位选过去日期），过期返回 `SLOT_EXPIRED`。
 
 ### 4.4 开课后操作强提醒
 
@@ -294,7 +294,7 @@ const PostStartConfirmFields = {
 |---|---|---|---|---|
 | `SLOT_EXPIRED` | 400 | 目标时段已过期，不可约课 / 请假 / 加开 / 锁格 / 销假 | `{ lessonDate, slotStartAt }` | 该时段已过，不可约课、请假或加开 |
 | `POST_START_CONFIRM_REQUIRED` | 409 | 课次已开课，需确认知情后再操作 | `{ minutesSinceStart, timeslotIds }` | 该课次已开课，请确认后再操作 |
-| `OUTSIDE_BOOKING_WINDOW` | 400 | 时间窗违规（家长约当天、超出 7 天、固定位选今天） | 既有 | 既有 |
+| `OUTSIDE_BOOKING_WINDOW` | 400 | 时间窗违规（家长约当天、超出 7 天、固定位选过去日期） | 既有 | 既有 |
 
 #### 4.5.3 响应契约
 
@@ -448,7 +448,7 @@ const PostStartConfirmFields = {
 |---|---|
 | 单元（`dream-core`） | 过期边界（开始时间前一毫秒 / 等于 / 之后；跨日、跨月）；**全枚举 × 全视角色值映射**（验证老师/学员/小班/家长单师/今日调度下仅 `GREEN_OPEN → GRAY_EXPIRED`，而 `GRAY_OFF` / `RED_LEAVE` / `GRAY_LOCKED` / `RENEWAL_HOLD` / `GRAY_GROUP_OCCUPIED` / 全部 6 类含 `COMPLETED` 课次均保留原色）；过期 `RED_LEAVE` 保留在周课表可见窗且中间空档正常折叠；压缩器往返契约；强提醒判定 |
 | 集成 | 每个写端点过期拒绝且零写入（含在保留原色的过期 `GRAY_OFF` / `RED_LEAVE` / `GRAY_LOCKED` 上提交 `OPEN` / `CANCEL_LEAVE` / `UNLOCK` 仍返回 `SLOT_EXPIRED`）；两段式确认流程；留痕标记落库；错误码与 `details` 断言 |
-| 回归 | 既有时间窗用例不变：家长约当天、超出 7 天、固定位选今天、班长不锁、`<3h` 跨班长驰援、家长 24h / 3h 门槛 |
+| 回归 | 既有时间窗用例不变：家长约当天、超出 7 天、固定位选过去日期、班长不锁、`<3h` 跨班长驰援、家长 24h / 3h 门槛；固定位选今天已过期格自 2026-12-24 起报 `SLOT_EXPIRED` |
 | 前端 | 工具与组件单测：`resolveEffectiveEmptyColor`（全端仅翻 `GREEN_OPEN`）、`isExpiredNoLessonSlot`（覆盖昨天与今天已过）、**4 处旁路回归**（① 今日调度 `dayOffset = -1` 点击 `RED_LEAVE`/`GRAY_LOCKED` 弹出只读抽屉且零写按钮；② 学员课表点击昨天 `GRAY_OFF` 弹「已过期时段」只读抽屉而非空详情抽屉；③ 周课表已打开抽屉推进 `serverNowTickMs` 跨整点后写操作区隐藏；④ `isParentStudentTempBookable` 随 `serverNowTickMs` 动态更新）、过期无课格轻度弱化样式、已结课课次绝不显示「过 / Past」、强提醒弹窗 |
 | E2E | ① 昨天与今天已开始的原本可约格显示「过 / Past」，休息/学员空白/家长单师脱敏格保持「休 / 不可约」弱化只读，老师/管理端请假格保持「请假 / Leave」弱化只读，今日调度锁格保持「锁」弱化只读，已结课课格保持原课型色块；② 过期格写操作被拒并提示；③ 开课后操作弹强提醒并留痕；④ 页面跨过整点后格子与已打开抽屉自动刷新 |
 

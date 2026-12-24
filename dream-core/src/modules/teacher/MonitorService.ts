@@ -273,6 +273,105 @@ export class MonitorService {
   }
 
   /**
+   * Updates the WeChat QR for the caller's own monitor profile, auto-creating an ACTIVE
+   * monitor profile for admin accounts that do not have one yet.
+   */
+  async updateOwnQr(
+    actorAccountId: string,
+    wechatQrKey: string | null,
+    displayName: string,
+    traceId?: string
+  ): Promise<MonitorProfileRecord> {
+    return this.runTx(async (client) => {
+      const existing = await this.monitorProfileMapper.findByAccountId(actorAccountId, client);
+      if (existing) {
+        if (existing.status === 'RESIGNED') {
+          throw new ApiError(
+            'Resigned monitor profile is not editable',
+            409,
+            'MONITOR_EDIT_FORBIDDEN'
+          );
+        }
+
+        const updated = await this.monitorProfileMapper.update(
+          existing.id,
+          { wechatQrKey },
+          client
+        );
+        if (!updated) {
+          throw new ApiError('Monitor profile not found', 404, 'MONITOR_NOT_FOUND');
+        }
+
+        await this.auditLogMapper.append(
+          {
+            actorAccountId,
+            module: 'M1B',
+            action: 'MONITOR_QR_UPDATED',
+            targetType: 'monitor_profile',
+            targetId: existing.id,
+            beforeState: { wechatQrKey: existing.wechatQrKey },
+            afterState: { wechatQrKey: updated.wechatQrKey },
+            traceId: traceId ?? null,
+          },
+          client
+        );
+
+        return updated;
+      }
+
+      if (wechatQrKey === null) {
+        throw new ApiError('Monitor profile not found', 404, 'MONITOR_NOT_FOUND');
+      }
+
+      const created = await this.monitorProfileMapper.create(
+        {
+          accountId: actorAccountId,
+          status: 'ACTIVE',
+          displayName,
+          wechatQrKey,
+          appointedBy: actorAccountId,
+          appointedAt: new Date(this.now()),
+        },
+        client
+      );
+
+      await this.staffStatusLogMapper.append(
+        {
+          entityType: 'MONITOR',
+          entityId: created.id,
+          fromStatus: null,
+          toStatus: 'ACTIVE',
+          triggerSource: 'MONITOR_APPOINTED',
+          actorAccountId,
+          traceId: traceId ?? null,
+        },
+        client
+      );
+
+      await this.auditLogMapper.append(
+        {
+          actorAccountId,
+          module: 'M1B',
+          action: 'MONITOR_APPOINTED',
+          targetType: 'monitor_profile',
+          targetId: created.id,
+          beforeState: null,
+          afterState: {
+            accountId: created.accountId,
+            displayName: created.displayName,
+            status: created.status,
+            wechatQrKey: created.wechatQrKey,
+          },
+          traceId: traceId ?? null,
+        },
+        client
+      );
+
+      return created;
+    });
+  }
+
+  /**
    * Updates an editable monitor profile and writes field-level audit diffs for changed fields.
    */
   async updateProfile(

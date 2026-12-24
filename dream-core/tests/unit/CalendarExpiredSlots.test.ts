@@ -563,6 +563,10 @@ describe('Expired slot write gates (SLOT_EXPIRED)', () => {
         findGroupLessonsByClassIdsInRange: jest.fn().mockResolvedValue([]),
         findStudent1v1Conflicts: jest.fn().mockResolvedValue([]),
         markScheduled: jest.fn(),
+        lockUnscheduled1v1ForScheduling: jest
+          .fn()
+          .mockResolvedValue([{ id: 'ts_00000001', orderId: 'ord_00000001' }]),
+        countEffectiveByStudent: jest.fn().mockResolvedValue(1),
       } as never,
       entityStateLogMapper: { append: jest.fn() } as never,
       teacherScheduleQueryPort: {
@@ -578,7 +582,9 @@ describe('Expired slot write gates (SLOT_EXPIRED)', () => {
         }),
       },
       orderDeductionPort: {
-        checkActiveAutoRenewalOrders: jest.fn(),
+        checkActiveAutoRenewalOrders: jest
+          .fn()
+          .mockResolvedValue({ hasProofPendingOrder: false, pendingOrderIds: [] }),
         cancelOrderWithClient: jest.fn(),
         createPaidTempOrderAndMintTimeslots: jest.fn(),
       },
@@ -750,17 +756,59 @@ describe('Expired slot write gates (SLOT_EXPIRED)', () => {
       )
     ).rejects.toMatchObject({ statusCode: 400, errorCode: 'OUTSIDE_BOOKING_WINDOW' });
 
-    // Fixed 4-week today (future slot)
+    // Fixed 4-week past date
     await expect(
       engine.submitBatch(
         {
           mode: 'FIXED_4W',
           teacherId: 'tch_00000001',
           studentProfileId: 'stu_00000001',
-          slots: [{ lessonDate: '2026-12-07', slotStartAt: '15:00' }],
+          slots: [{ lessonDate: '2026-12-06', slotStartAt: '15:00' }],
         },
         createMockActor('ADMIN')
       )
     ).rejects.toMatchObject({ statusCode: 400, errorCode: 'OUTSIDE_BOOKING_WINDOW' });
+  });
+
+  it('SchedulingEngineService rejects expired same-day FIXED_4W slots with SLOT_EXPIRED and zero DB writes', async () => {
+    const { engine, db } = createSchedulingEngine();
+    await expect(
+      engine.submitBatch(
+        {
+          mode: 'FIXED_4W',
+          teacherId: 'tch_00000001',
+          studentProfileId: 'stu_00000001',
+          slots: [
+            { lessonDate: '2026-12-08', slotStartAt: '15:00' },
+            { lessonDate: '2026-12-07', slotStartAt: '14:00' },
+          ],
+        },
+        createMockActor('ADMIN')
+      )
+    ).rejects.toMatchObject({
+      statusCode: 400,
+      errorCode: 'SLOT_EXPIRED',
+      details: { lessonDate: '2026-12-07', slotStartAt: '14:00' },
+    });
+    expect(db.executeTx).not.toHaveBeenCalled();
+  });
+
+  it('SchedulingEngineService allows same-day future FIXED_4W slots to enter the transaction and persist', async () => {
+    const { engine, db } = createSchedulingEngine();
+    const result = await engine.submitBatch(
+      {
+        mode: 'FIXED_4W',
+        teacherId: 'tch_00000001',
+        studentProfileId: 'stu_00000001',
+        slots: [{ lessonDate: '2026-12-07', slotStartAt: '15:00' }],
+      },
+      createMockActor('ADMIN')
+    );
+    expect(db.executeTx).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({
+      scheduledCount: 1,
+      slotIds: ['ts_00000001'],
+      idempotent: false,
+    });
   });
 });

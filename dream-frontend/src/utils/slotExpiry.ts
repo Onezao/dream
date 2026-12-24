@@ -43,6 +43,23 @@ export function isSlotExpiredUtc8(
   return serverNowMs >= slotStartMs;
 }
 
+const NEAR_START_WINDOW_MS = 3 * 3600_000;
+
+/**
+ * Gentle near-start predicate: `0 < slotStartMs - serverNowMs < 3 hours`.
+ * Exactly 3 hours ahead, already-started, and unparseable/non-finite inputs return false.
+ */
+export function isSlotNearStartUtc8(
+  lessonDate: string,
+  slotStartAt: string,
+  serverNowMs: number
+): boolean {
+  const slotStartMs = parseSlotStartMsUtc8(lessonDate, slotStartAt);
+  if (slotStartMs === null || !Number.isFinite(serverNowMs)) return false;
+  const deltaMs = slotStartMs - serverNowMs;
+  return deltaMs > 0 && deltaMs < NEAR_START_WINDOW_MS;
+}
+
 /**
  * Display-only client recompute: flips ONLY expired no-lesson `GREEN_OPEN`
  * cells to `GRAY_EXPIRED`. `GRAY_OFF`, `RED_LEAVE`, `GRAY_LOCKED`,

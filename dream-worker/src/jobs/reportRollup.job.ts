@@ -20,6 +20,7 @@ import {
   type ReportOrchestratorResult,
 } from '@topeetop/dream-core';
 import type { TaskRelayDelayClient } from '../adapters/taskDelayScheduler.adapter.js';
+import { readNonNegativeIntEnv, readPositiveIntEnv } from '../config/env.config.js';
 import type { JobExecutionContext } from './types.js';
 
 export const REPORT_ROLLUP_JOB_KEY = 'report-rollup';
@@ -79,24 +80,6 @@ function parseNonNegativeInt(raw: unknown): number | undefined {
     }
   }
   return undefined;
-}
-
-function parsePositiveIntEnv(envName: string, fallback: number): number {
-  const raw = process.env[envName]?.trim();
-  if (!raw) {
-    return fallback;
-  }
-  const parsed = parseInt(raw, 10);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
-}
-
-function parseNonNegativeIntEnv(envName: string, fallback: number): number {
-  const raw = process.env[envName]?.trim();
-  if (!raw) {
-    return fallback;
-  }
-  const parsed = parseInt(raw, 10);
-  return Number.isInteger(parsed) && parsed >= 0 ? parsed : fallback;
 }
 
 function parseIsoDateParam(raw: unknown): string | undefined {
@@ -273,16 +256,16 @@ export function createReportRollupPort(
 
   const windowDays =
     deps.tuning?.windowDays ??
-    parsePositiveIntEnv('REPORT_RECOMPUTE_WINDOW_DAYS', DEFAULT_REPORT_RECOMPUTE_WINDOW_DAYS);
+    readPositiveIntEnv('REPORT_RECOMPUTE_WINDOW_DAYS', DEFAULT_REPORT_RECOMPUTE_WINDOW_DAYS);
   const maxSettlementDays =
     deps.tuning?.maxSettlementDays ??
-    parsePositiveIntEnv('REPORT_SETTLEMENT_WINDOW_DAYS', DEFAULT_REPORT_SETTLEMENT_WINDOW_DAYS);
+    readPositiveIntEnv('REPORT_SETTLEMENT_WINDOW_DAYS', DEFAULT_REPORT_SETTLEMENT_WINDOW_DAYS);
   const softBudgetMs =
     deps.tuning?.softBudgetMs ??
-    parsePositiveIntEnv('REPORT_SOFT_BUDGET_MS', DEFAULT_REPORT_SOFT_BUDGET_MS);
+    readPositiveIntEnv('REPORT_SOFT_BUDGET_MS', DEFAULT_REPORT_SOFT_BUDGET_MS);
   const maxContinuations =
     deps.tuning?.maxContinuations ??
-    parseNonNegativeIntEnv('REPORT_MAX_CONTINUATIONS', DEFAULT_REPORT_MAX_CONTINUATIONS);
+    readNonNegativeIntEnv('REPORT_MAX_CONTINUATIONS', DEFAULT_REPORT_MAX_CONTINUATIONS);
 
   return {
     async run(input: ReportRollupRunRequest): Promise<ReportOrchestratorResult> {

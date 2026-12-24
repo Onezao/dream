@@ -42,9 +42,12 @@ import {
 } from '../../api/calendar';
 import { moveSameTeacher } from '../../api/attendance';
 import PostStartConfirmModal from '../../components/calendar/PostStartConfirmModal.vue';
+import Under3hConfirmModal from '../../components/calendar/Under3hConfirmModal.vue';
+import { useUnder3hConfirm } from '../../composables/useUnder3hConfirm';
 import {
   extractPostStartConfirmDetails,
   isExpiredNoLessonSlot,
+  isSlotNearStartUtc8,
   resolveEffectiveEmptyColor,
 } from '../../utils/slotExpiry';
 import { getPrivateReadUrl } from '../../api/file';
@@ -209,6 +212,13 @@ const tempSheetError = ref('');
 const draftSubmitting = ref(false);
 const draftSubmitError = ref('');
 const batchConfirmVisible = ref(false);
+const {
+  visible: under3hConfirmVisible,
+  slots: under3hConfirmSlots,
+  requestUnder3hConfirm,
+  confirmUnder3h: handleUnder3hConfirm,
+  cancelUnder3h: handleUnder3hCancel,
+} = useUnder3hConfirm(() => calendarStore.serverNowTickMs);
 const batchConflictSummary = ref<BatchConflictSummary | null>(null);
 const batchConflictVisible = computed({
   get: () => batchConflictSummary.value !== null,
@@ -620,7 +630,7 @@ const currentTargetPlaceholder = computed(() => {
 });
 
 const uiLocale = computed(() => resolveUiLocale(locale.value));
-const todayUtc8 = computed(() => getUtc8TodayIso());
+const todayUtc8 = computed(() => getUtc8TodayIso(calendarStore.serverNowTickMs));
 
 const fourWeekPlanResult = computed(() => {
   if (!isStep2Draft.value) return null;
@@ -631,7 +641,7 @@ const fourWeekPlanResult = computed(() => {
     weekManualSlots: calendarStore.weekManualSlots,
     isClass: isClassDraftMode.value,
     isBatchMode: isBatchDraftMode.value,
-    todayUtc8: todayUtc8.value,
+    serverNowMs: calendarStore.serverNowTickMs,
     locale: uiLocale.value,
     studentOccupiedKeys: calendarStore.studentOccupiedKeys,
     renewalOrderId: renewalOrderId.value || undefined,
@@ -651,7 +661,7 @@ const step2VisibleRowsResult = computed(() => {
     onlyAvailable: calendarStore.onlyAvailable,
     isClass: isClassDraftMode.value,
     isTempMode: isTempDraftMode.value,
-    todayUtc8: todayUtc8.value,
+    serverNowMs: calendarStore.serverNowTickMs,
     expandedGaps: expandedGaps.value,
     renewalOrderId: renewalOrderId.value || undefined,
     allowStaffTempWindow: isTempDraftMode.value && !isParentOnly.value,
@@ -900,7 +910,7 @@ function step2CellBookable(lessonDate: string, slotStartAt: string): { ok: boole
     slotStartAt,
     isClassDraftMode.value,
     isTempDraftMode.value,
-    todayUtc8.value,
+    calendarStore.serverNowTickMs,
     uiLocale.value,
     renewalOrderId.value || undefined,
     isTempDraftMode.value && !isParentOnly.value
@@ -1544,21 +1554,8 @@ async function handleM3bDone(): Promise<void> {
   await calendarStore.fetchGrid();
 }
 
-async function handleQuickBookSubmit(): Promise<void> {
+async function performQuickBookSubmit(count: number): Promise<void> {
   if (!selectedCell.value) return;
-  if (!quickBookStudentId.value) {
-    modalError.value = t('calendar.selectStudent');
-    return;
-  }
-  const count = Number(quickBookCount.value);
-  if (!Number.isInteger(count) || count < 1 || count > 4) {
-    modalError.value = t('calendar.quickBookCountLabel');
-    return;
-  }
-  if (!quickBookShouldConsumeExistingTs.value && !quickBookPaymentConfirmed.value) {
-    modalError.value = t('calendar.quickBook.paymentConfirmRequired');
-    return;
-  }
   actionSubmitting.value = true;
   modalError.value = '';
   try {
@@ -1602,6 +1599,32 @@ async function handleQuickBookSubmit(): Promise<void> {
   } finally {
     actionSubmitting.value = false;
   }
+}
+
+function handleQuickBookSubmit(): void {
+  if (!selectedCell.value) return;
+  if (!quickBookStudentId.value) {
+    modalError.value = t('calendar.selectStudent');
+    return;
+  }
+  const count = Number(quickBookCount.value);
+  if (!Number.isInteger(count) || count < 1 || count > 4) {
+    modalError.value = t('calendar.quickBookCountLabel');
+    return;
+  }
+  if (!quickBookShouldConsumeExistingTs.value && !quickBookPaymentConfirmed.value) {
+    modalError.value = t('calendar.quickBook.paymentConfirmRequired');
+    return;
+  }
+  const baseIndex = hmToSlotIndex(selectedCell.value.slotStartAt);
+  const rawSlots = Array.from({ length: count }, (_, idx) => ({
+    lessonDate: selectedCell.value!.lessonDate,
+    slotStartAt: slotIndexToHm(baseIndex + idx),
+    slotEndAt: slotIndexToHm(baseIndex + idx + 1),
+  }));
+  requestUnder3hConfirm(rawSlots, () => {
+    void performQuickBookSubmit(count);
+  });
 }
 
 const tempDurationOptions = computed(() => {
@@ -1988,7 +2011,49 @@ async function refreshAvailabilityContextsQuietly(): Promise<void> {
   }
 }
 
-async function handleConfirmTempDuration(count: 1 | 2 | 3 | 4): Promise<void> {
+async function performTempSubmit(params: {
+  count: 1 | 2 | 3 | 4;
+  slots: DraftSlotItem[];
+  flashKeys: string[];
+  studentProfileId: string;
+  teacherId: string;
+  priceTierPoints: number | undefined;
+}): Promise<void> {
+  const idempotencyKey = buildIdempotencyKey('temp', [
+    authStore.userInfo?.id ?? 'usr',
+    params.teacherId,
+    params.slots[0]?.lessonDate ?? '',
+    params.slots[0]?.slotStartAt ?? '',
+    params.count,
+    Date.now(),
+  ]);
+
+  tempSubmitting.value = true;
+  tempSheetError.value = '';
+  try {
+    await submitSchedulingBatch({
+      mode: 'TEMP_1V1',
+      teacherId: params.teacherId,
+      studentProfileId: params.studentProfileId,
+      priceTierPoints: params.priceTierPoints,
+      slots: params.slots,
+      idempotencyKey,
+    });
+    tempSheetVisible.value = false;
+    tempSelectedSlot.value = null;
+    await Promise.all([calendarStore.fetchGrid(), refreshAvailabilityContextsQuietly()]);
+    calendarStore.triggerFlashSlots(params.flashKeys);
+  } catch (err: unknown) {
+    tempSheetError.value = parseApiFormError(err).summary;
+    if (extractApiErrorCode(err) === 'SLOT_CONFLICT_DETECTED') {
+      await calendarStore.fetchGrid();
+    }
+  } finally {
+    tempSubmitting.value = false;
+  }
+}
+
+function handleConfirmTempDuration(count: 1 | 2 | 3 | 4): void {
   if (!tempSelectedSlot.value || !selectedContextStudent.value || !calendarStore.targetId) return;
   const startIdx = hmToSlotIndex(tempSelectedSlot.value.slotStartAt);
   if (startIdx < 0) return;
@@ -1998,39 +2063,35 @@ async function handleConfirmTempDuration(count: 1 | 2 | 3 | 4): Promise<void> {
     slotStartAt: slotIndexToHm(startIdx + i),
   }));
   const flashKeys = slots.map((s) => `${s.lessonDate}|${s.slotStartAt}`);
-  const idempotencyKey = buildIdempotencyKey('temp', [
-    authStore.userInfo?.id ?? 'usr',
-    calendarStore.targetId,
-    tempSelectedSlot.value.lessonDate,
-    tempSelectedSlot.value.slotStartAt,
-    count,
-    Date.now(),
-  ]);
+  const studentProfileId = selectedContextStudent.value.id;
+  const teacherId = calendarStore.targetId;
+  const priceTierPoints =
+    step2Role.value === 'parent' ? (step2TeacherPriceTier.value ?? undefined) : undefined;
 
-  tempSubmitting.value = true;
-  tempSheetError.value = '';
-  try {
-    await submitSchedulingBatch({
-      mode: 'TEMP_1V1',
-      teacherId: calendarStore.targetId,
-      studentProfileId: selectedContextStudent.value.id,
-      priceTierPoints:
-        step2Role.value === 'parent' ? (step2TeacherPriceTier.value ?? undefined) : undefined,
+  const runSubmit = (): void => {
+    void performTempSubmit({
+      count,
       slots,
-      idempotencyKey,
+      flashKeys,
+      studentProfileId,
+      teacherId,
+      priceTierPoints,
     });
-    tempSheetVisible.value = false;
-    tempSelectedSlot.value = null;
-    await Promise.all([calendarStore.fetchGrid(), refreshAvailabilityContextsQuietly()]);
-    calendarStore.triggerFlashSlots(flashKeys);
-  } catch (err: unknown) {
-    tempSheetError.value = parseApiFormError(err).summary;
-    if (extractApiErrorCode(err) === 'SLOT_CONFLICT_DETECTED') {
-      await calendarStore.fetchGrid();
-    }
-  } finally {
-    tempSubmitting.value = false;
+  };
+
+  if (step2Role.value === 'parent') {
+    runSubmit();
+    return;
   }
+
+  requestUnder3hConfirm(
+    slots.map((slot, index) => ({
+      lessonDate: slot.lessonDate,
+      slotStartAt: slot.slotStartAt,
+      slotEndAt: slotIndexToHm(startIdx + index + 1),
+    })),
+    runSubmit
+  );
 }
 
 function renewalOrdersPath(): string {
@@ -2142,9 +2203,17 @@ const pendingBatchConfirmSlots = computed(() => {
     return {
       key: `${slot.lessonDate}|${slot.slotStartAt}`,
       label: `${mmDd} (${displayWeekday}) ${timeText}`,
+      lessonDate: slot.lessonDate,
+      slotStartAt: slot.slotStartAt,
     };
   });
 });
+
+const pendingBatchNearStartSlots = computed(() =>
+  pendingBatchConfirmSlots.value.filter((slot) =>
+    isSlotNearStartUtc8(slot.lessonDate, slot.slotStartAt, calendarStore.serverNowTickMs)
+  )
+);
 
 const batchConfirmModeLabel = computed(() => {
   if (calendarStore.draftMode === 'GROUP_4W') return t('calendar.step2.modeBatch4W');
@@ -4731,6 +4800,25 @@ onMounted(() => {
         >
           {{ t('calendar.step2.batchConfirmHoldWarning') }}
         </div>
+
+        <div
+          v-if="pendingBatchNearStartSlots.length > 0"
+          data-testid="batch-confirm-near-start-warning"
+          class="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-[12px] font-medium leading-relaxed text-amber-900"
+        >
+          <p class="font-semibold">
+            {{
+              t('calendar.step2.batchConfirmNearStartWarning', {
+                count: pendingBatchNearStartSlots.length,
+              })
+            }}
+          </p>
+          <ul class="mt-1 space-y-0.5 font-mono text-[11px]">
+            <li v-for="item in pendingBatchNearStartSlots" :key="item.key">
+              {{ item.label }}
+            </li>
+          </ul>
+        </div>
       </div>
       <template #footer>
         <div class="flex items-center justify-end gap-2">
@@ -4893,6 +4981,7 @@ onMounted(() => {
       :unscheduled-count="calendarStore.grid?.groupMeta?.unscheduledCount ?? 0"
       :lesson-date="groupMakeupTarget?.lessonDate ?? ''"
       :slot-start-at="groupMakeupTarget?.slotStartAt ?? ''"
+      :server-now-ms="calendarStore.serverNowTickMs"
       @done="handleGroupMakeupDone"
     />
 
@@ -4917,6 +5006,13 @@ onMounted(() => {
       :error-message="postStartError"
       @confirm="handlePostStartGridMoveConfirm"
       @cancel="handlePostStartGridMoveCancel"
+    />
+
+    <Under3hConfirmModal
+      v-model:visible="under3hConfirmVisible"
+      :slots="under3hConfirmSlots"
+      @confirm="handleUnder3hConfirm"
+      @cancel="handleUnder3hCancel"
     />
   </div>
 </template>

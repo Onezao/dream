@@ -538,15 +538,36 @@ export class StaffController {
 
   updateMyMonitorQr = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
     const user = this.getAuthenticatedUser(request);
-    const monitorProfileId = this.getMonitorProfileId(request);
+    const monitorProfileId = request.identity?.monitorProfile?.id;
     const body = request.body as { wechatQrKey: string | null };
-    const data = await this.monitorService.updateMonitorQr(
-      user.id,
-      monitorProfileId,
-      body.wechatQrKey,
-      this.resolveTraceId(request)
-    );
-    return reply.status(200).send({ data });
+    const traceId = this.resolveTraceId(request);
+
+    if (monitorProfileId) {
+      const data = await this.monitorService.updateMonitorQr(
+        user.id,
+        monitorProfileId,
+        body.wechatQrKey,
+        traceId
+      );
+      return reply.status(200).send({ data });
+    }
+
+    if (request.identity?.effectiveRoles?.includes('admin')) {
+      const displayName = (
+        request.identity?.adminAccount?.displayName?.trim() ||
+        user.email ||
+        'Admin'
+      ).slice(0, 64);
+      const data = await this.monitorService.updateOwnQr(
+        user.id,
+        body.wechatQrKey,
+        displayName,
+        traceId
+      );
+      return reply.status(200).send({ data });
+    }
+
+    throw new ApiError('Monitor profile is required', 403, 'FORBIDDEN');
   };
 
   // ==========================================

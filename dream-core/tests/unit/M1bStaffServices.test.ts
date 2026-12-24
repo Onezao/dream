@@ -3594,6 +3594,176 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
   });
 
   // =========================================================================
+  // MonitorService.updateOwnQr
+  // =========================================================================
+  describe('MonitorService.updateOwnQr', () => {
+    let monitorProfileMapper: jest.Mocked<MonitorProfileMapper>;
+    let auditLogMapper: jest.Mocked<AuditLogMapper>;
+    let staffStatusLogMapper: jest.Mocked<StaffStatusLogMapper>;
+    let service: MonitorService;
+    const NOW = Date.UTC(2026, 11, 20, 0, 0, 0);
+
+    beforeEach(() => {
+      monitorProfileMapper = {
+        findByAccountId: jest.fn(),
+        update: jest.fn(),
+        create: jest.fn(),
+      } as unknown as jest.Mocked<MonitorProfileMapper>;
+      auditLogMapper = {
+        append: jest.fn().mockResolvedValue({}),
+      } as unknown as jest.Mocked<AuditLogMapper>;
+      staffStatusLogMapper = {
+        append: jest.fn().mockResolvedValue({}),
+      } as unknown as jest.Mocked<StaffStatusLogMapper>;
+      service = new MonitorService({
+        db: mockDb,
+        monitorProfileMapper,
+        auditLogMapper,
+        staffStatusLogMapper,
+        now: () => NOW,
+      });
+    });
+
+    it('creates an ACTIVE profile with status and audit logs when no profile exists', async () => {
+      monitorProfileMapper.findByAccountId.mockResolvedValue(null);
+      const created = buildMonitorRecord({
+        id: 'mpOwn0000001',
+        accountId: 'accAdmin0001',
+        displayName: 'Admin A',
+        wechatQrKey: 'dream/monitors/qr/admin.png',
+        appointedBy: 'accAdmin0001',
+        appointedAt: new Date(NOW),
+      });
+      monitorProfileMapper.create.mockResolvedValue(created);
+
+      const res = await service.updateOwnQr(
+        'accAdmin0001',
+        'dream/monitors/qr/admin.png',
+        'Admin A',
+        'trace-own-1'
+      );
+
+      expect(res).toBe(created);
+      expect(monitorProfileMapper.create).toHaveBeenCalledWith(
+        {
+          accountId: 'accAdmin0001',
+          status: 'ACTIVE',
+          displayName: 'Admin A',
+          wechatQrKey: 'dream/monitors/qr/admin.png',
+          appointedBy: 'accAdmin0001',
+          appointedAt: new Date(NOW),
+        },
+        mockClient
+      );
+      expect(staffStatusLogMapper.append).toHaveBeenCalledWith(
+        {
+          entityType: 'MONITOR',
+          entityId: 'mpOwn0000001',
+          fromStatus: null,
+          toStatus: 'ACTIVE',
+          triggerSource: 'MONITOR_APPOINTED',
+          actorAccountId: 'accAdmin0001',
+          traceId: 'trace-own-1',
+        },
+        mockClient
+      );
+      expect(auditLogMapper.append).toHaveBeenCalledWith(
+        {
+          actorAccountId: 'accAdmin0001',
+          module: 'M1B',
+          action: 'MONITOR_APPOINTED',
+          targetType: 'monitor_profile',
+          targetId: 'mpOwn0000001',
+          beforeState: null,
+          afterState: {
+            accountId: 'accAdmin0001',
+            displayName: 'Admin A',
+            status: 'ACTIVE',
+            wechatQrKey: 'dream/monitors/qr/admin.png',
+          },
+          traceId: 'trace-own-1',
+        },
+        mockClient
+      );
+      expect(monitorProfileMapper.update).not.toHaveBeenCalled();
+    });
+
+    it('updates only wechatQrKey on an existing ACTIVE profile and writes MONITOR_QR_UPDATED', async () => {
+      const existing = buildMonitorRecord({
+        accountId: 'accAdmin0001',
+        wechatQrKey: 'dream/monitors/qr/old.png',
+      });
+      const updated = buildMonitorRecord({
+        accountId: 'accAdmin0001',
+        wechatQrKey: 'dream/monitors/qr/new.png',
+      });
+      monitorProfileMapper.findByAccountId.mockResolvedValue(existing);
+      monitorProfileMapper.update.mockResolvedValue(updated);
+
+      const res = await service.updateOwnQr(
+        'accAdmin0001',
+        'dream/monitors/qr/new.png',
+        'Admin A',
+        'trace-own-2'
+      );
+
+      expect(res).toBe(updated);
+      expect(monitorProfileMapper.findByAccountId).toHaveBeenCalledWith(
+        'accAdmin0001',
+        mockClient
+      );
+      expect(monitorProfileMapper.update).toHaveBeenCalledWith(
+        existing.id,
+        { wechatQrKey: 'dream/monitors/qr/new.png' },
+        mockClient
+      );
+      expect(auditLogMapper.append).toHaveBeenCalledWith(
+        {
+          actorAccountId: 'accAdmin0001',
+          module: 'M1B',
+          action: 'MONITOR_QR_UPDATED',
+          targetType: 'monitor_profile',
+          targetId: existing.id,
+          beforeState: { wechatQrKey: 'dream/monitors/qr/old.png' },
+          afterState: { wechatQrKey: 'dream/monitors/qr/new.png' },
+          traceId: 'trace-own-2',
+        },
+        mockClient
+      );
+      expect(monitorProfileMapper.create).not.toHaveBeenCalled();
+      expect(staffStatusLogMapper.append).not.toHaveBeenCalled();
+    });
+
+    it('rejects clearing QR with no profile using 404 MONITOR_NOT_FOUND and no writes', async () => {
+      monitorProfileMapper.findByAccountId.mockResolvedValue(null);
+
+      await expectApiError(service.updateOwnQr('accAdmin0001', null, 'Admin A'), 404, 'MONITOR_NOT_FOUND');
+
+      expect(monitorProfileMapper.create).not.toHaveBeenCalled();
+      expect(monitorProfileMapper.update).not.toHaveBeenCalled();
+      expect(staffStatusLogMapper.append).not.toHaveBeenCalled();
+      expect(auditLogMapper.append).not.toHaveBeenCalled();
+    });
+
+    it('rejects a RESIGNED profile with 409 MONITOR_EDIT_FORBIDDEN and no update', async () => {
+      monitorProfileMapper.findByAccountId.mockResolvedValue(
+        buildMonitorRecord({ accountId: 'accAdmin0001', status: 'RESIGNED' })
+      );
+
+      await expectApiError(
+        service.updateOwnQr('accAdmin0001', 'dream/monitors/qr/new.png', 'Admin A'),
+        409,
+        'MONITOR_EDIT_FORBIDDEN'
+      );
+
+      expect(monitorProfileMapper.update).not.toHaveBeenCalled();
+      expect(monitorProfileMapper.create).not.toHaveBeenCalled();
+      expect(staffStatusLogMapper.append).not.toHaveBeenCalled();
+      expect(auditLogMapper.append).not.toHaveBeenCalled();
+    });
+  });
+
+  // =========================================================================
   // MonitorHandoverWorkflow
   // =========================================================================
   describe('MonitorHandoverWorkflow', () => {

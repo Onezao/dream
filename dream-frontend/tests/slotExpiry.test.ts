@@ -9,6 +9,7 @@ import {
   isExpiredNoLessonSlot,
   isPostStartOperationRecord,
   isSlotExpiredUtc8,
+  isSlotNearStartUtc8,
   resolveEffectiveEmptyColor,
 } from '../src/utils/slotExpiry';
 import {
@@ -36,6 +37,27 @@ describe('slotExpiry helpers', () => {
     expect(isSlotExpiredUtc8('2026-12-20', '10:00', exactStartMs - 1)).toBe(false);
     expect(isSlotExpiredUtc8('2026-12-20', '10:00', exactStartMs)).toBe(true);
     expect(isSlotExpiredUtc8('2026-12-20', '10:00', exactStartMs + 60_000)).toBe(true);
+  });
+
+  it('flags slots starting strictly within 3 hours (0 < start - now < 3h)', () => {
+    // 2026-12-20 10:00:00+08:00 === 2026-12-20 02:00:00Z
+    const exactStartMs = Date.parse('2026-12-20T02:00:00Z');
+    const hourMs = 3600_000;
+    // Exactly 3 hours ahead -> no prompt
+    expect(isSlotNearStartUtc8('2026-12-20', '10:00', exactStartMs - 3 * hourMs)).toBe(false);
+    // 2 hours 59 minutes ahead -> prompt
+    expect(isSlotNearStartUtc8('2026-12-20', '10:00', exactStartMs - (2 * hourMs + 59 * 60_000))).toBe(true);
+    // 1 ms before the 3-hour boundary -> prompt
+    expect(isSlotNearStartUtc8('2026-12-20', '10:00', exactStartMs - (3 * hourMs - 1))).toBe(true);
+    // 1 ms before start -> prompt
+    expect(isSlotNearStartUtc8('2026-12-20', '10:00', exactStartMs - 1)).toBe(true);
+    // Exactly at start / already started -> no prompt
+    expect(isSlotNearStartUtc8('2026-12-20', '10:00', exactStartMs)).toBe(false);
+    expect(isSlotNearStartUtc8('2026-12-20', '10:00', exactStartMs + 1)).toBe(false);
+    // Malformed / non-finite inputs -> false
+    expect(isSlotNearStartUtc8('bad-date', '10:00', exactStartMs - hourMs)).toBe(false);
+    expect(isSlotNearStartUtc8('2026-12-20', '25:00', exactStartMs - hourMs)).toBe(false);
+    expect(isSlotNearStartUtc8('2026-12-20', '10:00', Number.NaN)).toBe(false);
   });
 
   it('flips ONLY expired no-lesson GREEN_OPEN to GRAY_EXPIRED while preserving all other colors and lessons', () => {
@@ -297,7 +319,15 @@ describe('slotExpiry helpers', () => {
       ],
     };
 
-    const result = checkCellBookable(grid, '2026-12-21', '10:00', false, false, '2026-12-20', 'zh');
+    const result = checkCellBookable(
+      grid,
+      '2026-12-21',
+      '10:00',
+      false,
+      false,
+      Date.parse('2026-12-20T02:05:00Z'),
+      'zh'
+    );
     expect(result.ok).toBe(false);
     expect(result.reason).toBe('已过期时段');
   });

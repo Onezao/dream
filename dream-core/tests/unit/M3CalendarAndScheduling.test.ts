@@ -4157,7 +4157,7 @@ describe('M3D Availability Board Mappers, Calendar teacherMeta & AvailabilityBoa
     });
   });
 
-  it('AvailabilityBoardService enforces today+past cutoff, calculates weeklyCapacity/weeklyBookedCount/taughtBefore, and sorts deterministically', async () => {
+  it('AvailabilityBoardService enforces past and expired today cutoff, calculates weeklyCapacity/weeklyBookedCount/taughtBefore, and sorts deterministically', async () => {
     // 2026-12-07 10:00 UTC+8 (Monday)
     const fixedNow = () => new Date('2026-12-07T02:00:00.000Z').getTime();
 
@@ -4298,7 +4298,7 @@ describe('M3D Availability Board Mappers, Calendar teacherMeta & AvailabilityBoa
     expect(board.teachers[0].weeklyBookedCount).toBe(2);
     // 2026-12-07 (2 template) + 2026-12-08 (1 template + 1 TEMP_OPEN) + 2026-12-09 (1 template) = 5
     expect(board.teachers[0].weeklyCapacity).toBe(5);
-    // Today 2026-12-07 is []
+    // Today 2026-12-07 is [] because 09:00/09:30 are expired at 10:00
     expect(board.teachers[0].availableByDate['2026-12-07']).toEqual([]);
     expect(board.teachers[0].availableByDate['2026-12-08']).toEqual(['10:00', '15:00']);
     expect(board.teachers[0].availableByDate['2026-12-09']).toEqual(['14:00']);
@@ -4311,6 +4311,92 @@ describe('M3D Availability Board Mappers, Calendar teacherMeta & AvailabilityBoa
     expect(board.teachers[1].availableByDate['2026-12-08']).toEqual(['10:30', '11:00']);
     expect(board.teachers[1].availableByDate['2026-12-09']).toEqual([]);
     expect(board.teachers[1].openSlotCount).toBe(2);
+  });
+
+  it('AvailabilityBoardService shows today unexpired free slots only for MONITOR/ADMIN and keeps today empty for PARENT', async () => {
+    // 2026-12-07 10:00 UTC+8 (Monday)
+    const fixedNow = () => new Date('2026-12-07T02:00:00.000Z').getTime();
+
+    const teacherProfileMapper = {
+      findAllWithDetails: jest.fn().mockResolvedValue([
+        {
+          id: 'tch_1',
+          displayName: 'Teacher One',
+          monitorProfileId: 'mon_1',
+          priceTierPoints: 18,
+          status: 'ACTIVE',
+          resignationDate: null,
+        },
+      ]),
+    };
+    const teacherWeeklyTemplateMapper = {
+      findByTeacherId: jest.fn().mockResolvedValue({
+        teacherProfileId: 'tch_1',
+        slotsByDay: {
+          '1': ['09:00', '10:00', '10:30', '11:00', '11:30'], // 2026-12-07 (today)
+          '2': ['10:00'], // 2026-12-08 (tomorrow)
+          '3': [],
+          '4': [],
+          '5': [],
+          '6': [],
+          '7': ['09:00'], // 2026-12-06 (past)
+        },
+      }),
+    };
+    const occupancyMapper = {
+      findByTeacherInRange: jest.fn().mockResolvedValue([
+        {
+          id: 'occ_busy',
+          teacherId: 'tch_1',
+          lessonDate: '2026-12-07',
+          slotStartAt: '11:30',
+          occupancyKind: 'LESSON_PRIMARY',
+        },
+      ]),
+    };
+    const timeslotMapper = {
+      countWeeklyBookedByTeachers: jest.fn().mockResolvedValue(new Map()),
+      findTaughtBeforeTeacherIds: jest.fn().mockResolvedValue(new Set()),
+      findTeacherLessonsInRange: jest.fn().mockResolvedValue([]),
+    };
+
+    const service = new AvailabilityBoardService({
+      teacherProfileMapper: teacherProfileMapper as never,
+      teacherPriceScheduleMapper: { findAllPending: jest.fn().mockResolvedValue([]) } as never,
+      teacherWeeklyTemplateMapper: teacherWeeklyTemplateMapper as never,
+      slotOverrideMapper: { findByTeacherInRange: jest.fn().mockResolvedValue([]) } as never,
+      occupancyMapper: occupancyMapper as never,
+      timeslotMapper: timeslotMapper as never,
+      studentProfileMapper: { isOwnedByAccount: jest.fn().mockResolvedValue(true) } as never,
+      now: fixedNow,
+    });
+
+    const query = { studentProfileId: 'stu_1', dateFrom: '2026-12-06', dateTo: '2026-12-08' };
+
+    const parentBoard = await service.getAvailabilityBoard(query, {
+      accountId: 'acc_p',
+      role: 'PARENT',
+    });
+    const parentTeacher = parentBoard.teachers[0];
+    expect(parentTeacher.availableByDate['2026-12-06']).toEqual([]);
+    expect(parentTeacher.availableByDate['2026-12-07']).toEqual([]);
+    expect(parentTeacher.availableByDate['2026-12-08']).toEqual(['10:00']);
+    expect(parentTeacher.openSlotCount).toBe(1);
+    expect(parentTeacher.weeklyCapacity).toBe(7);
+
+    for (const actor of [
+      { accountId: 'acc_mon', role: 'MONITOR' as const, monitorProfileId: 'mon_1' },
+      { accountId: 'acc_adm', role: 'ADMIN' as const },
+    ]) {
+      const board = await service.getAvailabilityBoard(query, actor);
+      const teacher = board.teachers[0];
+      // Past date stays empty; today excludes expired (09:00, 10:00) and occupied (11:30) slots.
+      expect(teacher.availableByDate['2026-12-06']).toEqual([]);
+      expect(teacher.availableByDate['2026-12-07']).toEqual(['10:30', '11:00']);
+      expect(teacher.availableByDate['2026-12-08']).toEqual(['10:00']);
+      expect(teacher.openSlotCount).toBe(3);
+      expect(teacher.weeklyCapacity).toBe(7);
+    }
   });
 
   it('AvailabilityBoardService resolves per-date effective price tier across pendingPriceSchedule.effectiveDate', async () => {

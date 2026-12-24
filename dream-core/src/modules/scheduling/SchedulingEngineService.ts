@@ -382,11 +382,19 @@ export class SchedulingEngineService {
         throw new ApiError('Parents cannot submit 4-week fixed batches', 403, 'FORBIDDEN');
       }
       for (const s of input.slots) {
-        if (s.lessonDate <= todayUtc8) {
+        if (s.lessonDate < todayUtc8) {
           throw new ApiError(
-            'Fixed 4-week scheduling cannot select today or past dates',
+            'Fixed 4-week scheduling cannot select past dates',
             400,
             'OUTSIDE_BOOKING_WINDOW'
+          );
+        }
+        if (TimeSlotClock.isSlotExpired(s.lessonDate, s.slotStartAt, nowMs)) {
+          throw new ApiError(
+            'Slot has already started or passed and cannot be booked',
+            400,
+            'SLOT_EXPIRED',
+            { lessonDate: s.lessonDate, slotStartAt: s.slotStartAt }
           );
         }
       }

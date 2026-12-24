@@ -62,12 +62,21 @@
       </div>
     </div>
   </DreamBottomSheet>
+
+  <Under3hConfirmModal
+    v-model:visible="under3hConfirmVisible"
+    :slots="under3hConfirmSlots"
+    @confirm="confirmUnder3h"
+    @cancel="cancelUnder3h"
+  />
 </template>
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { DreamBottomSheet, DreamButton } from '../ui';
+import Under3hConfirmModal from './Under3hConfirmModal.vue';
+import { useUnder3hConfirm } from '../../composables/useUnder3hConfirm';
 import { submitSchedulingBatch } from '../../api/scheduling';
 import { parseApiFormError } from '../../utils/apiError';
 
@@ -80,6 +89,7 @@ const props = defineProps<{
   unscheduledCount: number;
   lessonDate: string;
   slotStartAt: string;
+  serverNowMs?: number;
 }>();
 
 const emit = defineEmits<{
@@ -90,15 +100,6 @@ const emit = defineEmits<{
 const { t } = useI18n();
 const submitting = ref(false);
 const errorMessage = ref('');
-
-watch(
-  () => props.visible,
-  (open) => {
-    if (open) {
-      errorMessage.value = '';
-    }
-  }
-);
 
 const slotEndAt = computed(() => {
   const [hhStr, mmStr] = props.slotStartAt.split(':');
@@ -111,7 +112,26 @@ const slotEndAt = computed(() => {
   return `${endH}:${endM}`;
 });
 
-async function handleSubmit(): Promise<void> {
+const {
+  visible: under3hConfirmVisible,
+  slots: under3hConfirmSlots,
+  requestUnder3hConfirm,
+  confirmUnder3h,
+  cancelUnder3h,
+} = useUnder3hConfirm(() => props.serverNowMs ?? Date.now());
+
+watch(
+  () => props.visible,
+  (open) => {
+    if (open) {
+      errorMessage.value = '';
+    } else {
+      cancelUnder3h();
+    }
+  }
+);
+
+async function performSubmit(): Promise<void> {
   if (!props.leadTeacherId || !props.classId || props.unscheduledCount < 1) return;
   submitting.value = true;
   errorMessage.value = '';
@@ -130,5 +150,21 @@ async function handleSubmit(): Promise<void> {
   } finally {
     submitting.value = false;
   }
+}
+
+function handleSubmit(): void {
+  if (!props.leadTeacherId || !props.classId || props.unscheduledCount < 1) return;
+  requestUnder3hConfirm(
+    [
+      {
+        lessonDate: props.lessonDate,
+        slotStartAt: props.slotStartAt,
+        slotEndAt: slotEndAt.value,
+      },
+    ],
+    () => {
+      void performSubmit();
+    }
+  );
 }
 </script>

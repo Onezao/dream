@@ -10,7 +10,6 @@ import {
   type CalendarWeekGridDto,
 } from '../api/calendar';
 import type { SchedulingBatchMode } from '../api/scheduling';
-import { getUtc8TodayIso } from '../utils/availabilityBoard';
 import {
   checkCellBookable,
   computeFourWeekPlans,
@@ -194,7 +193,7 @@ export const useCalendarStore = defineStore('calendar', () => {
   });
   const flashSlotKeys = ref<string[]>([]);
 
-  function syncDraftDerivedState(todayUtc8 = getUtc8TodayIso()): void {
+  function syncDraftDerivedState(serverNowMs = serverNowTickMs.value): void {
     const mode = draftMode.value;
     if (!mode) return;
 
@@ -209,7 +208,7 @@ export const useCalendarStore = defineStore('calendar', () => {
         weekManualSlots: weekManualSlots.value,
         isClass: mode === 'GROUP_4W',
         isBatchMode: true,
-        todayUtc8,
+        serverNowMs,
         studentOccupiedKeys: studentOccupiedKeys.value,
         renewalOrderId: renewalContext.value?.orderId,
       });
@@ -648,7 +647,7 @@ export const useCalendarStore = defineStore('calendar', () => {
 
     if (mode === 'FIXED_4W' || mode === 'GROUP_4W') {
       await fetchAllCycleWeeks();
-      const todayUtc8 = getUtc8TodayIso();
+      const serverNowMs = serverNowTickMs.value;
       const isClass = mode === 'GROUP_4W';
       const cleanedManual: Record<number, DraftSlotItem[]> = { ...weekManualSlots.value };
       for (const w of [2, 3, 4] as const) {
@@ -663,18 +662,18 @@ export const useCalendarStore = defineStore('calendar', () => {
               s.slotStartAt,
               isClass,
               false,
-              todayUtc8,
+              serverNowMs,
               'zh',
               renewalContext.value?.orderId
             ).ok
         );
       }
       weekManualSlots.value = cleanedManual;
-      syncDraftDerivedState(todayUtc8);
+      syncDraftDerivedState(serverNowMs);
     } else {
       await fetchGrid();
       if (mode === 'GROUP_MAKEUP' && grid.value) {
-        const todayUtc8 = getUtc8TodayIso();
+        const serverNowMs = serverNowTickMs.value;
         const activeGrid = grid.value;
         selectedMakeupSlots.value = selectedMakeupSlots.value.filter((s) => {
           const inGrid = activeGrid.days.some((d) => d.lessonDate === s.lessonDate);
@@ -685,12 +684,12 @@ export const useCalendarStore = defineStore('calendar', () => {
             s.slotStartAt,
             true,
             false,
-            todayUtc8,
+            serverNowMs,
             'zh',
             renewalContext.value?.orderId
           ).ok;
         });
-        syncDraftDerivedState(todayUtc8);
+        syncDraftDerivedState(serverNowMs);
       }
     }
   }

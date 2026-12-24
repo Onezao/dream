@@ -1,6 +1,6 @@
 {
   "name": "@topeetop/dream-core",
-  "version": "0.1.55",
+  "version": "0.1.56",
   "description": "Dream Core - Domain and Data Shared Library",
   "main": "dist/index.js",
   "module": "dist/index.mjs",

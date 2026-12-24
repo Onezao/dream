@@ -137,6 +137,7 @@ describe('M1B Teacher & Monitor Routes & Role Guards', () => {
       lookupAccountByEmail: jest.fn(),
       appointMonitor: jest.fn(),
       updateMonitorQr: jest.fn(),
+      updateOwnQr: jest.fn(),
       updateProfile: jest.fn(),
       startOrCompleteResignation: jest.fn(async () => {
         await failClosedLifecycle.hasBlockingAssetsForMonitorResign('monProf00001');
@@ -1118,6 +1119,56 @@ describe('M1B Teacher & Monitor Routes & Role Guards', () => {
 
       expect(qrRes.statusCode).toBe(200);
       expect(qrRes.json().data.wechatQrKey).toBe('monitors/monProf00001/qr.webp');
+    });
+
+    it('allows an admin without a monitor profile to upload their own QR via updateOwnQr', async () => {
+      mockMonitorService.updateOwnQr.mockResolvedValueOnce({
+        id: 'monAdmin0001',
+        accountId: 'accAdmin0001',
+        status: 'ACTIVE',
+        displayName: 'Admin A',
+        phone: null,
+        wechatQrKey: 'monitors/accAdmin0001/qr.webp',
+        handoverFrozenAt: null,
+        handoverExpiresAt: null,
+        appointedBy: 'accAdmin0001',
+        appointedAt: new Date('2026-12-01T00:00:00.000Z'),
+        resignedAt: null,
+        resignedBy: null,
+        createdAt: new Date('2026-12-01T00:00:00.000Z'),
+        updatedAt: new Date('2026-12-01T00:00:00.000Z'),
+        deletedAt: null,
+      });
+
+      const res = await app.inject({
+        method: 'PATCH',
+        url: '/api/dream/v1/monitor/me/qr',
+        headers: authHeaders('accAdmin0001'),
+        payload: { wechatQrKey: 'monitors/accAdmin0001/qr.webp' },
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.json().data.wechatQrKey).toBe('monitors/accAdmin0001/qr.webp');
+      expect(mockMonitorService.updateOwnQr).toHaveBeenCalledWith(
+        'accAdmin0001',
+        'monitors/accAdmin0001/qr.webp',
+        'Admin A',
+        expect.anything()
+      );
+      expect(mockMonitorService.updateMonitorQr).not.toHaveBeenCalled();
+    });
+
+    it('rejects a parent uploading a monitor QR with 403 and calls no service method', async () => {
+      const res = await app.inject({
+        method: 'PATCH',
+        url: '/api/dream/v1/monitor/me/qr',
+        headers: authHeaders('accParent001'),
+        payload: { wechatQrKey: 'monitors/parent/qr.webp' },
+      });
+
+      expect(res.statusCode).toBe(403);
+      expect(mockMonitorService.updateOwnQr).not.toHaveBeenCalled();
+      expect(mockMonitorService.updateMonitorQr).not.toHaveBeenCalled();
     });
   });
 

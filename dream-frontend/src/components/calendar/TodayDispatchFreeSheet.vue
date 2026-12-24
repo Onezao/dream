@@ -11,6 +11,8 @@ import {
   type DreamSelectOption,
 } from '../ui';
 import StudentVerificationCard from '../orders/StudentVerificationCard.vue';
+import Under3hConfirmModal from './Under3hConfirmModal.vue';
+import { useUnder3hConfirm } from '../../composables/useUnder3hConfirm';
 import { upsertSlotOverride, type TodayDispatchCellDto } from '../../api/calendar';
 import {
   quickBookAndOrder,
@@ -49,6 +51,14 @@ const emit = defineEmits<{
 }>();
 
 const { t, locale } = useI18n();
+
+const {
+  visible: under3hConfirmVisible,
+  slots: under3hConfirmSlots,
+  requestUnder3hConfirm,
+  confirmUnder3h,
+  cancelUnder3h,
+} = useUnder3hConfirm(() => props.serverNowMs ?? Date.now());
 
 const modalError = ref('');
 const submitting = ref(false);
@@ -204,35 +214,27 @@ async function handleOverride(action: 'CANCEL_LEAVE' | 'UNLOCK' | 'LOCK'): Promi
   }
 }
 
-async function handleQuickBookSubmit(): Promise<void> {
-  if (!props.cell || !canMutate.value || isExpired.value) return;
-  if (!quickBookStudentId.value) {
-    modalError.value = t('calendar.selectStudent');
-    return;
-  }
-  const count = Number(quickBookCount.value);
-  if (!Number.isInteger(count) || count < 1 || count > 4) {
-    modalError.value = t('calendar.quickBookCountLabel');
-    return;
-  }
+async function performQuickBookSubmit(count: number): Promise<void> {
+  if (!props.cell) return;
   submitting.value = true;
   modalError.value = '';
   try {
+    const cell = props.cell;
     const nonce = sheetSessionNonce.value || Date.now().toString(36);
     const idempotencyKey = buildIdempotencyKey('qbd', [
       props.actorUserId || 'usr',
       props.teacherId,
       quickBookStudentId.value,
-      props.cell.lessonDate,
-      props.cell.slotStartAt,
+      cell.lessonDate,
+      cell.slotStartAt,
       count,
       nonce,
     ]);
     await quickBookAndOrder({
       studentProfileId: quickBookStudentId.value,
       teacherId: props.teacherId,
-      lessonDate: props.cell.lessonDate,
-      slotStartAt: props.cell.slotStartAt,
+      lessonDate: cell.lessonDate,
+      slotStartAt: cell.slotStartAt,
       count,
       idempotencyKey,
     });
@@ -243,6 +245,31 @@ async function handleQuickBookSubmit(): Promise<void> {
   } finally {
     submitting.value = false;
   }
+}
+
+function handleQuickBookSubmit(): void {
+  if (!props.cell || !canMutate.value || isExpired.value) return;
+  if (!quickBookStudentId.value) {
+    modalError.value = t('calendar.selectStudent');
+    return;
+  }
+  const count = Number(quickBookCount.value);
+  if (!Number.isInteger(count) || count < 1 || count > 4) {
+    modalError.value = t('calendar.quickBookCountLabel');
+    return;
+  }
+  const cell = props.cell;
+  const rawSlots = Array.from({ length: count }, (_, idx) => {
+    const start =
+      idx === 0
+        ? cell.slotStartAt
+        : addMinutesToHm(cell.slotStartAt, idx * 30) ?? cell.slotStartAt;
+    const end = addMinutesToHm(cell.slotStartAt, (idx + 1) * 30) ?? undefined;
+    return { lessonDate: cell.lessonDate, slotStartAt: start, slotEndAt: end };
+  });
+  requestUnder3hConfirm(rawSlots, () => {
+    void performQuickBookSubmit(count);
+  });
 }
 </script>
 
@@ -424,4 +451,11 @@ async function handleQuickBookSubmit(): Promise<void> {
       </template>
     </div>
   </DreamBottomSheet>
+
+  <Under3hConfirmModal
+    v-model:visible="under3hConfirmVisible"
+    :slots="under3hConfirmSlots"
+    @confirm="confirmUnder3h"
+    @cancel="cancelUnder3h"
+  />
 </template>

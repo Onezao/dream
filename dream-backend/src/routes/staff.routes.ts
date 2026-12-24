@@ -334,7 +334,7 @@ export const staffRoutes: FastifyPluginAsync<StaffRouteOptions> = async (
   server.patch(
     '/monitor/me/qr',
     {
-      preHandler: [requireRole('monitor'), verifyActiveAccount],
+      preHandler: [requireRole(['monitor', 'admin']), verifyActiveAccount],
       schema: { body: UpdateMonitorQrBodySchema },
     },
     controller.updateMyMonitorQr

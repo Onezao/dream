@@ -157,6 +157,30 @@ function resolveWorkerDbSsl(): 'true' | 'false' {
   return raw === 'true' || raw === '1' || raw === 'yes' ? 'true' : 'false';
 }
 
+/**
+ * Reads a positive integer from `process.env[envName]`, falling back when missing or invalid.
+ */
+export function readPositiveIntEnv(envName: string, fallback: number): number {
+  const raw = process.env[envName]?.trim();
+  if (!raw) {
+    return fallback;
+  }
+  const parsed = parseInt(raw, 10);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+/**
+ * Reads a non-negative integer from `process.env[envName]`, falling back when missing or invalid.
+ */
+export function readNonNegativeIntEnv(envName: string, fallback: number): number {
+  const raw = process.env[envName]?.trim();
+  if (!raw) {
+    return fallback;
+  }
+  const parsed = parseInt(raw, 10);
+  return Number.isInteger(parsed) && parsed >= 0 ? parsed : fallback;
+}
+
 export function getWorkerConfig(): WorkerConfig {
   if (cachedConfig) {
     return cachedConfig;

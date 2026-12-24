@@ -18,7 +18,6 @@ import {
   TeacherScheduleQueryPort,
   TeacherSlotOccupancyMapper,
   TeacherWeeklyTemplateMapper,
-  TimeSlotClock,
   TimeslotMapper,
   type CalendarWeekGridDto,
   type RoleResolutionSnapshot,
@@ -688,6 +687,19 @@ describe('M3A & M3D Calendar & Scheduling HTTP Routes', () => {
       status: 'UNSCHEDULED',
     } as never);
 
+    // 2026-12-07 09:00 UTC+8 (Monday): 09:00 expired, 09:30 still unexpired.
+    const fixedNowMs = new Date('2026-12-07T01:00:00.000Z').getTime();
+    const availabilityBoardService = new AvailabilityBoardService({
+      teacherProfileMapper,
+      teacherPriceScheduleMapper,
+      teacherWeeklyTemplateMapper,
+      slotOverrideMapper,
+      occupancyMapper: teacherSlotOccupancyMapper,
+      timeslotMapper,
+      studentProfileMapper,
+      now: () => fixedNowMs,
+    });
+
     const monitorIdentity = createMockIdentityService({
       accountId: 'acc_mon_1',
       primaryRole: 'monitor',
@@ -703,6 +715,7 @@ describe('M3A & M3D Calendar & Scheduling HTTP Routes', () => {
       mountNotificationPlugin: false,
       identityService: monitorIdentity,
       schedulingEngineService,
+      availabilityBoardService,
       teacherProfileMapper,
       teacherPriceScheduleMapper,
       teacherWeeklyTemplateMapper,
@@ -733,7 +746,7 @@ describe('M3A & M3D Calendar & Scheduling HTTP Routes', () => {
     });
     expect(boardRes.json().teachers[0].availableByDate['2099-01-05']).toEqual(['09:00', '09:30']);
 
-    const todayUtc8 = TimeSlotClock.getTodayDateUtc8();
+    const todayUtc8 = '2026-12-07';
     const todayBoardRes = await app.inject({
       method: 'GET',
       url: `/api/dream/v1/scheduling/availability-board?dateFrom=${todayUtc8}&dateTo=${todayUtc8}&mode=TEMP`,
@@ -744,8 +757,8 @@ describe('M3A & M3D Calendar & Scheduling HTTP Routes', () => {
       },
     });
     expect(todayBoardRes.statusCode).toBe(200);
-    expect(todayBoardRes.json().teachers[0].openSlotCount).toBe(0);
-    expect(todayBoardRes.json().teachers[0].availableByDate[todayUtc8]).toEqual([]);
+    expect(todayBoardRes.json().teachers[0].openSlotCount).toBe(1);
+    expect(todayBoardRes.json().teachers[0].availableByDate[todayUtc8]).toEqual(['09:30']);
 
     const batchRes = await app.inject({
       method: 'POST',
