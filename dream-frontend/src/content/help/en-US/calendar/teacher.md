@@ -29,9 +29,9 @@ flowchart TD
 | Slot Color | Meaning | Details |
 | :--- | :--- | :--- |
 | **Orange (Solid / Dashed)** | 1v1 Fixed Slot / Renewal Hold | Solid = confirmed booking; Dashed with hold tag = awaiting parent renewal payment |
-| **Yellow (Solid)** | 1v1 Ad-hoc Lesson | Single or consecutive temporary booking |
-| **Blue / Purple** | Subbed Out / Subbing In | Blue `[SUB]` = covered by another teacher; Purple = you are substituting for another teacher |
-| **Teal Double-Slot** | 1vN Group Class | Spans 2 consecutive 30-min slots (60 min total), marked `[G]` with the class short name |
+| **Yellow (Solid)** | 1v1 Temporary Lesson | Single or consecutive temporary booking |
+| **Blue / Purple** | Sub Out / Sub In | Blue `[SUB]` = covered by another teacher; Purple = you are substituting for another teacher |
+| **Teal Double-Slot** | Group Class | Spans 2 consecutive 30-min slots (60 min total), marked `[G]` with the class short name |
 | **Red / Grey / Green** | Leave / Off / Open | Marked as on leave, unavailable/rest, or open for booking |
 
 ### 2. Display Rules

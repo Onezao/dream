@@ -55,16 +55,17 @@
           </span>
         </div>
 
-        <div class="mt-1 flex items-center justify-between gap-1.5">
-          <p class="truncate text-[12px] font-medium text-slate-600">
-            {{
-              weekOffset === 0
-                ? t('scheduling.thisWeekLoadPrefix')
-                : t('scheduling.nextWeekLoadPrefix')
-            }}
-            <span class="text-[12px] font-bold text-slate-900">{{ teacher.weeklyBookedCount }}</span
-            >/{{ teacher.weeklyCapacity }} {{ t('scheduling.lessonUnit') }}
-          </p>
+        <p class="mt-1 truncate text-[12px] font-medium text-slate-600">
+          {{
+            weekOffset === 0
+              ? t('scheduling.thisWeekLoadPrefix')
+              : t('scheduling.nextWeekLoadPrefix')
+          }}
+          <span class="text-[12px] font-bold text-slate-900">{{ teacher.weeklyBookedCount }}</span
+          >/{{ teacher.weeklyCapacity }} {{ t('scheduling.lessonUnit') }}
+        </p>
+
+        <div class="mt-1.5 flex items-center gap-1.5">
           <button
             type="button"
             :data-testid="`select-teacher-${teacher.teacherId}`"
@@ -86,6 +87,16 @@
               <path d="M 4 20v-7a4 4 0 0 1 4-4h12" />
             </svg>
             <span>{{ t('scheduling.pickTeacherBtn') }}</span>
+          </button>
+          <button
+            v-if="showCalendarAction"
+            type="button"
+            :data-testid="`open-calendar-${teacher.teacherId}`"
+            class="inline-flex h-7 shrink-0 items-center justify-center gap-0.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2 text-[12px] font-medium text-slate-600 transition hover:bg-slate-100 active:scale-[0.98]"
+            :aria-label="`${t('scheduling.viewCalendarBtn')} ${teacher.displayName}`"
+            @click="emit('open-calendar', teacher)"
+          >
+            <span>{{ t('scheduling.viewCalendarBtn') }}</span>
           </button>
         </div>
       </div>
@@ -140,10 +151,12 @@ const props = defineProps<{
   highlightDay: number | null;
   highlightHour: number | null;
   selectedStudentActive: boolean;
+  showCalendarAction?: boolean;
 }>();
 
 const emit = defineEmits<{
   'select-teacher': [teacher: AvailabilityTeacherSummary];
+  'open-calendar': [teacher: AvailabilityTeacherSummary];
   'toggle-hour': [hour: number];
 }>();
 
@@ -173,7 +186,7 @@ const hourButtons = computed(() =>
 );
 
 const matrixCells = computed(() => {
-  const period = PERIODS[props.periodKey] ?? PERIODS.mid;
+  const period = PERIODS[props.periodKey] ?? PERIODS.evening;
   const slots = period.slots;
   const hasHighlight = props.highlightDay !== null || props.highlightHour !== null;
   const bothHighlight = props.highlightDay !== null && props.highlightHour !== null;

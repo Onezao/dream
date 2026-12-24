@@ -1648,5 +1648,79 @@ describe('M3D Step 2 Teacher Calendar Scheduling Draft Mode', () => {
         }
       }
     });
+
+    it('prevents infinite back-navigation ping-pong loop between Step 1 and Step 2', () => {
+      const calendarViewSource = fs.readFileSync(
+        path.resolve(__dirname, '../src/views/calendar/CalendarView.vue'),
+        'utf8'
+      );
+      const availabilityBoardSource = fs.readFileSync(
+        path.resolve(__dirname, '../src/views/scheduling/AvailabilityBoardView.vue'),
+        'utf8'
+      );
+
+      const handleStep2BackMatch = calendarViewSource.match(
+        /function handleStep2Back\(\): void \{[\s\S]*?\n\}/
+      );
+      expect(handleStep2BackMatch).not.toBeNull();
+      const handleStep2BackBody = handleStep2BackMatch![0];
+      expect(handleStep2BackBody).toContain("backPath.startsWith('/scheduling/availability')");
+      expect(handleStep2BackBody).toContain('router.back()');
+      expect(handleStep2BackBody).toContain('router.replace({');
+      expect(handleStep2BackBody).not.toContain('router.push(');
+
+      const onBackMatch = availabilityBoardSource.match(/onBack: \(\) => \{[\s\S]*?\n    \},/);
+      expect(onBackMatch).not.toBeNull();
+      const onBackBody = onBackMatch![0];
+      expect(onBackBody).toContain("!backPath.includes('from=availability')");
+      expect(onBackBody).toContain('router.back()');
+      expect(onBackBody).toContain("router.replace('/')");
+      expect(onBackBody).not.toContain('router.push(');
+    });
+
+    it('uses compact cellStudentConflict label, wires pre-submit confirmation modal, and handles availability-calendar return/weekOffset', () => {
+      const calendarViewSource = fs.readFileSync(
+        path.resolve(__dirname, '../src/views/calendar/CalendarView.vue'),
+        'utf8'
+      );
+
+      setLocale('zh-CN');
+      expect(i18n.global.t('calendar.step2.cellStudentConflict')).toBe('有课');
+      expect(i18n.global.t('calendar.parentBooking.childConflictCell')).toBe('有课');
+      expect(i18n.global.t('calendar.step2.studentConflict')).toBe('学员该时段已有其他课程');
+      expect(i18n.global.t('calendar.step2.modeTempSingle')).toBe('临时课');
+      expect(i18n.global.t('calendar.step2.modeBatch4W')).toBe('固定位 (4周)');
+
+      setLocale('en-US');
+      expect(i18n.global.t('calendar.step2.cellStudentConflict')).toBe('Busy');
+      expect(i18n.global.t('calendar.parentBooking.childConflictCell')).toBe('Busy');
+      expect(i18n.global.t('calendar.step2.studentConflict')).toBe(
+        'Student already has a lesson at this time'
+      );
+      expect(i18n.global.t('calendar.step2.modeTempSingle')).toBe('Temporary');
+      expect(i18n.global.t('calendar.step2.modeBatch4W')).toBe('Fixed (4w)');
+
+      expect(calendarViewSource).toContain("{{ t('calendar.step2.cellStudentConflict') }}");
+      expect(calendarViewSource).toContain("return { ok: false, reason: t('calendar.step2.studentConflict') };");
+
+      const footerSubmitMatch = calendarViewSource.match(
+        /function handleFooterSubmit\(\): void \{[\s\S]*?\n\}/
+      );
+      expect(footerSubmitMatch).not.toBeNull();
+      const footerSubmitBody = footerSubmitMatch![0];
+      expect(footerSubmitBody).toContain('batchConfirmVisible.value = true;');
+      expect(footerSubmitBody).not.toContain('handleSubmitDraftBatch()');
+
+      expect(calendarViewSource).toContain('v-model:visible="batchConfirmVisible"');
+      expect(calendarViewSource).toContain('data-testid="batch-confirm-slots-list"');
+      expect(calendarViewSource).toContain('data-testid="batch-confirm-hold-warning"');
+      expect(calendarViewSource).toContain('data-testid="temp-week-out-of-window-banner"');
+      expect(calendarViewSource).toContain(
+        "if (qFrom === 'availability-calendar' && authStore.hasAnyRole(['admin', 'monitor']))"
+      );
+      expect(calendarViewSource).toContain(
+        "qWeekOffset === '0' || qWeekOffset === '1'"
+      );
+    });
   });
 });

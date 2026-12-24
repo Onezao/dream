@@ -158,10 +158,10 @@
 
 | 颜色标识 | `colorCode` 枚举 | 状态名称 (中/英) | 单元格微卡片样式 (Tailwind Tokens) | 徽标强调色 (Badge) | 单元格缩写/角标规则 | 适用视角与核心业务说明 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| 🟠 **橙色** | `ORANGE` | **固定位 / Fixed Slot** | `bg-amber-50 border-amber-300 text-amber-900` *(正式)*<br>`bg-amber-50/70 border-amber-400 border-dashed text-amber-800` *(续费预占 HOLD)* | `bg-amber-500 text-white` | 学员昵称前3~4字（如 `Alic`）<br>• 更换学员加注【换】<br>• 续费预占加注【预】 | **全端通用**：四周一轮买 4 排 4 的固定位正课（最高预占优先级）。到期前 72h 自动生成续费单并虚线预占（`HOLD`）。 |
-| 🟡 **黄色** | `YELLOW` | **临时课 / Temp Lesson** | `bg-yellow-50 border-yellow-300 text-yellow-900` | `bg-yellow-400 text-slate-900` | 学员昵称前3~4字（如 `BobZ`）<br>• 更换学员加注【换】 | **全端通用**：家长提前 1-7 天自主抢位预约的临时正课（支持单次连约 1~4 节）。 |
-| 🔵 **蓝色** | `BLUE` | **被代课 / Substituted** | `bg-blue-50 border-blue-300 text-blue-900` | `bg-blue-500 text-white` | 学员昵称前3~4字 + 蓝色代课指示点 | **仅在【原被代课老师、班长、家长/学员】视图显示**：提示本节课由代课老师上，不计原老师课酬。点击可弹窗查看代课老师信息。 |
-| 🟣 **紫色** | `PURPLE` | **代上课 / Substituting** | `bg-purple-50 border-purple-300 text-purple-900` | `bg-purple-600 text-white` | 学员昵称前3~4字 + 紫色代课指示点 | **仅在【代课老师】视图显示**：提示替同事代课并计入本人周课酬，点击可直接查看学员档案留言板掌握交接进度。 |
+| 🟠 **橙色** | `ORANGE` | **固定位 / Fixed Slot** | `bg-orange-100 border-orange-400 text-orange-950` *(正式)*<br>`bg-orange-50/70 border-orange-400 border-dashed text-orange-800` *(续费预占 HOLD)* | `bg-orange-500 text-white` | 学员昵称前3~4字（如 `Alic`）<br>• 更换学员加注【换】<br>• 续费预占加注【预】 | **全端通用**：四周一轮买 4 排 4 的固定位正课（最高预占优先级）。到期前 72h 自动生成续费单并虚线预占（`HOLD`）。 |
+| 🟡 **黄色** | `YELLOW` | **临时课 / Temporary** | `bg-yellow-50 border-yellow-300 text-yellow-900` | `bg-yellow-400 text-slate-900` | 学员昵称前3~4字（如 `BobZ`）<br>• 更换学员加注【换】 | **全端通用**：家长提前 1-7 天自主抢位预约的临时正课（支持单次连约 1~4 节）。 |
+| 🔵 **蓝色** | `BLUE` | **被代课 / Sub Out** | `bg-blue-50 border-blue-300 text-blue-900` | `bg-blue-500 text-white` | 学员昵称前3~4字 + 蓝色代课指示点 | **仅在【原被代课老师、班长、家长/学员】视图显示**：提示本节课由代课老师上，不计原老师课酬。点击可弹窗查看代课老师信息。 |
+| 🟣 **紫色** | `PURPLE` | **代上课 / Sub In** | `bg-purple-50 border-purple-300 text-purple-900` | `bg-purple-600 text-white` | 学员昵称前3~4字 + 紫色代课指示点 | **仅在【代课老师】视图显示**：提示替同事代课并计入本人周课酬，点击可直接查看学员档案留言板掌握交接进度。 |
 | ⚪ **灰色** | `GRAY` | **不可约 / Unavailable** | `bg-slate-100 border-slate-200 text-slate-600` | `bg-slate-200 text-slate-600` | 居中显示单字 **“休”**；已过期时段同色显示 **“过”** | **全端通用**：老师未开放授课的日常休息时段或已过期不可操作时段（已过期时段只读，不可约课、请假或加开）。 |
 | 🟢 **绿色** | `GREEN` | **空闲可约 / Available** | `bg-emerald-50/80 border-emerald-200 text-emerald-700 hover:bg-emerald-100` | `bg-emerald-500 text-white` | 居中显示单字 **“约”** | **全端通用**：老师常规开放授课且未被占用的空闲时段，家长点击可唤起预约/连约抽屉。 |
 | 🔴 **红色** | `RED` | **已请假 / On Leave** | `bg-rose-50 border-rose-200 text-rose-700` | `bg-rose-500 text-white` | 居中显示单字 **“假”** | **全端通用**：老师主动标记临时闭麦请假或因老师原因暂停待排的时段。 |

@@ -201,6 +201,7 @@ const tempSubmitting = ref(false);
 const tempSheetError = ref('');
 const draftSubmitting = ref(false);
 const draftSubmitError = ref('');
+const batchConfirmVisible = ref(false);
 const batchConflictSummary = ref<BatchConflictSummary | null>(null);
 const batchConflictVisible = computed({
   get: () => batchConflictSummary.value !== null,
@@ -686,7 +687,7 @@ function cellColorClasses(cell: CalendarGridCellDto): string {
     return 'bg-slate-100 border-slate-200 text-slate-600 hover:border-indigo-300 hover:bg-indigo-50/60 cursor-pointer';
   }
   const map: Record<CalendarCellColor, string> = {
-    ORANGE_FIXED: 'bg-amber-50 border-amber-300 text-amber-900',
+    ORANGE_FIXED: 'bg-orange-100 border-orange-400 text-orange-950',
     YELLOW_TEMP: 'bg-yellow-50 border-yellow-300 text-yellow-900',
     BLUE_SUBBED: 'bg-blue-50 border-blue-300 text-blue-900',
     PURPLE_SUB_COVER: 'bg-purple-50 border-purple-300 text-purple-900',
@@ -699,13 +700,13 @@ function cellColorClasses(cell: CalendarGridCellDto): string {
     GRAY_GROUP_OCCUPIED: 'bg-slate-100 border-slate-300 text-slate-600',
     RENEWAL_HOLD: cell.isGroupHold
       ? 'bg-teal-50/70 border-teal-400 border-dashed text-teal-800' // dream-ui-allow: group-class-teal
-      : 'bg-amber-50/70 border-amber-400 border-dashed text-amber-800',
+      : 'bg-orange-50/70 border-orange-400 border-dashed text-orange-800',
   };
   return map[color] ?? 'bg-slate-100 border-slate-200 text-slate-600';
 }
 
 const legendItems = computed(() => [
-  { color: 'ORANGE_FIXED', swatch: 'bg-amber-50 border-amber-300' },
+  { color: 'ORANGE_FIXED', swatch: 'bg-orange-100 border-orange-400' },
   { color: 'YELLOW_TEMP', swatch: 'bg-yellow-50 border-yellow-300' },
   { color: 'BLUE_SUBBED', swatch: 'bg-blue-50 border-blue-300' },
   { color: 'PURPLE_SUB_COVER', swatch: 'bg-purple-50 border-purple-300' },
@@ -713,7 +714,7 @@ const legendItems = computed(() => [
   { color: 'GREEN_OPEN', swatch: 'bg-emerald-50/80 border-emerald-200' },
   { color: 'RED_LEAVE', swatch: 'bg-rose-50 border-rose-200' },
   { color: 'GRAY_OFF', swatch: 'bg-slate-100 border-slate-200' },
-  { color: 'RENEWAL_HOLD', swatch: 'bg-amber-50/70 border-amber-400 border-dashed' },
+  { color: 'RENEWAL_HOLD', swatch: 'bg-orange-50/70 border-orange-400 border-dashed' },
 ]);
 
 const studentUnscheduledItems = computed<StudentUnscheduledSummaryItem[]>(() => {
@@ -2018,12 +2019,69 @@ function handleRenewalBack(): void {
   }
 }
 
+const isTempWeekAllOutOfWindow = computed(() => {
+  if (calendarStore.draftMode !== 'TEMP_1V1') return false;
+  const days = calendarStore.grid?.days ?? [];
+  if (days.length === 0) return false;
+  const allowStaffTempWindow = !isParentOnly.value;
+  const maxDate = addDaysIso(todayUtc8.value, allowStaffTempWindow ? 14 : 7);
+  return days.every((day) => {
+    const lessonDate = day.lessonDate;
+    const beforeMin = allowStaffTempWindow
+      ? lessonDate < todayUtc8.value
+      : lessonDate <= todayUtc8.value;
+    return beforeMin || lessonDate > maxDate;
+  });
+});
+
+const pendingBatchConfirmSlots = computed(() => {
+  const rawSlots = isBatchDraftMode.value
+    ? [1, 2, 3, 4].flatMap((w) => fourWeekPlanResult.value?.plansByWeek[w]?.slots ?? [])
+    : [...calendarStore.selectedMakeupSlots];
+  const sorted = [...rawSlots].sort((a, b) =>
+    a.lessonDate !== b.lessonDate
+      ? a.lessonDate.localeCompare(b.lessonDate)
+      : a.slotStartAt.localeCompare(b.slotStartAt)
+  );
+  const weekdayShortList = tm('scheduling.weekdaysShort') as string[];
+  return sorted.map((slot) => {
+    const isoDay = getWeekdayIso(slot.lessonDate);
+    const weekdayLabel = Array.isArray(weekdayShortList) ? (weekdayShortList[isoDay - 1] ?? '') : '';
+    const mmDd = slot.lessonDate.slice(5, 10);
+    const timeText = isClassDraftMode.value
+      ? `${slot.slotStartAt}–${slotIndexToHm(hmToSlotIndex(slot.slotStartAt) + 2)}`
+      : slot.slotStartAt;
+    const displayWeekday = locale.value.toLowerCase().startsWith('en')
+      ? weekdayLabel
+      : `周${weekdayLabel}`;
+    return {
+      key: `${slot.lessonDate}|${slot.slotStartAt}`,
+      label: `${mmDd} (${displayWeekday}) ${timeText}`,
+    };
+  });
+});
+
+const batchConfirmModeLabel = computed(() => {
+  if (calendarStore.draftMode === 'GROUP_4W') return t('calendar.step2.modeBatch4W');
+  if (calendarStore.draftMode === 'GROUP_MAKEUP') return t('calendar.step2.modeGroupMakeup');
+  if (calendarStore.draftMode === 'FIXED_4W') return t('calendar.step2.modeBatch4W');
+  return t('calendar.step2.modeTempSingle');
+});
+
+const batchConfirmTargetLabel = computed(() => {
+  if (selectedContextClass.value) return selectedContextClass.value.name;
+  if (selectedContextStudent.value) return selectedContextStudent.value.nickname;
+  return '-';
+});
+
 function handleFooterSubmit(): void {
   if (isRenewalMode.value) {
     handleRenewalSubmit();
     return;
   }
-  void handleSubmitDraftBatch();
+  if (!calendarStore.draftMode || !step2Blocking.value.canSubmit) return;
+  if (pendingBatchConfirmSlots.value.length === 0) return;
+  batchConfirmVisible.value = true;
 }
 
 async function handleSubmitDraftBatch(): Promise<void> {
@@ -2059,6 +2117,7 @@ async function handleSubmitDraftBatch(): Promise<void> {
       batchConflictSummary.value = conflictSummary;
     }
     const wasBatch = isBatchDraftMode.value;
+    batchConfirmVisible.value = false;
     calendarStore.clearDraft();
     await Promise.all([
       wasBatch ? calendarStore.fetchAllCycleWeeks() : calendarStore.fetchGrid(),
@@ -2066,6 +2125,7 @@ async function handleSubmitDraftBatch(): Promise<void> {
     ]);
     calendarStore.triggerFlashSlots(flashKeys);
   } catch (err: unknown) {
+    batchConfirmVisible.value = false;
     const summary = parseApiFormError(err).summary;
     draftSubmitError.value = summary;
     calendarStore.error = summary;
@@ -2081,18 +2141,28 @@ function handleStep2Back(): void {
   const focusTeacherId = calendarStore.targetId;
   const fromAvail = calendarStore.draftFromAvailability;
   calendarStore.clearDraft();
-  if (fromAvail) {
-    void router.push({
-      path: '/scheduling/availability',
-      query: focusTeacherId ? { focusTeacherId } : undefined,
-    });
+  if (!fromAvail) return;
+  const backPath =
+    typeof window !== 'undefined' && typeof window.history.state?.back === 'string'
+      ? window.history.state.back
+      : '';
+  if (backPath.startsWith('/scheduling/availability')) {
+    router.back();
+    return;
   }
+  void router.replace({
+    path: '/scheduling/availability',
+    query: focusTeacherId ? { focusTeacherId } : undefined,
+  });
 }
 
 const teacherOriginReturnPath = computed<string | null>(() => {
   if (route.path !== '/calendar') return null;
   const qFrom = typeof route.query.from === 'string' ? route.query.from : '';
   const qFromTab = typeof route.query.fromTab === 'string' ? route.query.fromTab : '';
+  if (qFrom === 'availability-calendar' && authStore.hasAnyRole(['admin', 'monitor'])) {
+    return '/scheduling/availability';
+  }
   if (qFromTab === 'ops' && authStore.hasAnyRole(['admin', 'monitor'])) {
     return '/dispatch/today';
   }
@@ -2171,7 +2241,15 @@ watch(
         hideBottomTabs: false,
         activeTab: 'workbench',
         onBack: () => {
-          void router.push(returnPath);
+          if (
+            typeof window !== 'undefined' &&
+            typeof window.history.state?.back === 'string' &&
+            window.history.state.back.startsWith(returnPath)
+          ) {
+            router.back();
+          } else {
+            void router.replace(returnPath);
+          }
         },
       });
     } else if (!isFamilyTabMode.value && studentOriginReturnPath.value) {
@@ -2623,11 +2701,15 @@ async function initCalendarView(): Promise<void> {
     }
 
     if (qTeacher) {
+      const reqWeek =
+        qWeekOffset === '0' || qWeekOffset === '1'
+          ? locateCycleWeekByOffset(Number(qWeekOffset) === 1 ? 1 : 0)
+          : targetCycleWeek;
       await calendarStore.fetchGrid({
         kind: 'TEACHER',
         id: qTeacher,
-        cycleOffset: targetCycleWeek.cycleOffset,
-        weekIndex: targetCycleWeek.weekIndex,
+        cycleOffset: reqWeek.cycleOffset,
+        weekIndex: reqWeek.weekIndex,
       });
       applyRouteGridMoveQuery();
     } else if (qStudent) {
@@ -3297,6 +3379,29 @@ onMounted(() => {
       </div>
 
       <div
+        v-if="isTempWeekAllOutOfWindow"
+        data-testid="temp-week-out-of-window-banner"
+        class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-[12px] font-medium text-amber-900"
+      >
+        <span>
+          {{
+            isParentOnly
+              ? t('calendar.step2.tempWeekOutOfWindowParent')
+              : t('calendar.step2.tempWeekOutOfWindowStaff')
+          }}
+        </span>
+        <button
+          v-if="!isParentOnly && !isMonitorCrossGroupTeacher"
+          type="button"
+          data-testid="temp-week-switch-fixed-btn"
+          class="inline-flex h-7 shrink-0 items-center rounded-lg border border-amber-400 bg-white px-2.5 text-[11px] font-bold text-amber-900 transition hover:bg-amber-100"
+          @click="handleStep2ModeSwitch('FIXED_4W')"
+        >
+          {{ t('calendar.step2.tempWeekSwitchFixedBtn') }}
+        </button>
+      </div>
+
+      <div
         v-if="calendarStore.error"
         role="alert"
         class="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-[13px] font-medium text-rose-700"
@@ -3461,7 +3566,7 @@ onMounted(() => {
                           class="flex h-[24px] w-full items-center justify-center rounded-md border border-rose-200 bg-rose-50 text-[10px] font-medium text-rose-600"
                           @click="handleCellClick(day.cells[slotTime], day.weekday)"
                         >
-                          {{ t('calendar.step2.studentConflict') }}
+                          {{ t('calendar.step2.cellStudentConflict') }}
                         </button>
 
                         <div
@@ -3517,7 +3622,7 @@ onMounted(() => {
                           type="button"
                           :data-testid="`step2-cell-${day.lessonDate}-${slotTime}`"
                           :class="[
-                            'flex w-full items-center justify-center rounded-md border border-dashed border-amber-400 bg-amber-50/70 text-[10px] font-bold text-amber-800 transition hover:bg-amber-100',
+                            'flex w-full items-center justify-center rounded-md border border-dashed border-orange-400 bg-orange-50/70 text-[10px] font-bold text-orange-800 transition hover:bg-orange-100',
                             isClassDraftMode
                               ? 'absolute inset-x-0.5 top-0.5 z-10 h-[54px]'
                               : 'h-[24px]',
@@ -4118,6 +4223,80 @@ onMounted(() => {
         <DreamButton variant="secondary" block @click="cellClassinQrVisible = false">
           {{ t('common.close') }}
         </DreamButton>
+      </template>
+    </DreamModal>
+
+    <!-- Step 2 Pre-Submit Batch Confirmation Modal -->
+    <DreamModal
+      v-model:visible="batchConfirmVisible"
+      :title="t('calendar.step2.batchConfirmTitle')"
+    >
+      <div class="space-y-3 text-[13px] text-slate-700">
+        <div class="space-y-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-slate-500">{{ t('calendar.step2.batchConfirmModeLabel') }}</span>
+            <span class="font-semibold text-slate-900">{{ batchConfirmModeLabel }}</span>
+          </div>
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-slate-500">{{ t('calendar.step2.batchConfirmTeacherLabel') }}</span>
+            <span class="font-semibold text-slate-900">{{ step2TeacherName }}</span>
+          </div>
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-slate-500">{{ t('calendar.step2.batchConfirmTargetLabel') }}</span>
+            <span class="font-semibold text-slate-900">{{ batchConfirmTargetLabel }}</span>
+          </div>
+          <div class="flex items-center justify-between gap-2 border-t border-slate-200 pt-1.5">
+            <span class="text-slate-500">{{ t('calendar.step2.batchConfirmCountLabel') }}</span>
+            <span class="font-bold text-indigo-700">
+              {{ t('calendar.step2.batchConfirmCountValue', { count: pendingBatchConfirmSlots.length }) }}
+            </span>
+          </div>
+        </div>
+
+        <div>
+          <p class="mb-1.5 text-[12px] font-semibold text-slate-600">
+            {{ t('calendar.step2.batchConfirmSlotsLabel') }}
+          </p>
+          <ul
+            data-testid="batch-confirm-slots-list"
+            class="max-h-52 space-y-1 overflow-y-auto rounded-xl border border-slate-200 bg-white p-2"
+          >
+            <li
+              v-for="item in pendingBatchConfirmSlots"
+              :key="item.key"
+              class="rounded-lg bg-slate-50 px-2.5 py-1.5 font-mono text-[12px] font-medium text-slate-800"
+            >
+              {{ item.label }}
+            </li>
+          </ul>
+        </div>
+
+        <div
+          v-if="step2HasHoldReplacement"
+          data-testid="batch-confirm-hold-warning"
+          class="rounded-xl border border-orange-300 bg-orange-50 px-3 py-2 text-[12px] font-medium leading-relaxed text-orange-900"
+        >
+          {{ t('calendar.step2.batchConfirmHoldWarning') }}
+        </div>
+      </div>
+      <template #footer>
+        <div class="flex items-center justify-end gap-2">
+          <DreamButton
+            variant="secondary"
+            :disabled="draftSubmitting"
+            @click="batchConfirmVisible = false"
+          >
+            {{ t('calendar.step2.batchConfirmCancel') }}
+          </DreamButton>
+          <DreamButton
+            variant="primary"
+            :loading="draftSubmitting"
+            data-testid="batch-confirm-submit-btn"
+            @click="handleSubmitDraftBatch()"
+          >
+            {{ t('calendar.step2.batchConfirmSubmit') }}
+          </DreamButton>
+        </div>
       </template>
     </DreamModal>
 

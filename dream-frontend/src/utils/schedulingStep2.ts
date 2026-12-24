@@ -379,7 +379,7 @@ export function checkCellBookable(
       return {
         ok: false,
         reason: isEn
-          ? 'Ad-hoc lessons can only be booked 0–14 days ahead'
+          ? 'Temporary lessons can only be booked 0–14 days ahead'
           : '仅支持预约 0-14 天内的临时课',
       };
     }
@@ -405,7 +405,7 @@ export function checkCellBookable(
         return {
           ok: false,
           reason: isEn
-            ? 'Ad-hoc lessons can only be booked 1–7 days ahead'
+            ? 'Temporary lessons can only be booked 1–7 days ahead'
             : '仅支持提前 1-7 天预约临时课',
         };
       }
@@ -1207,10 +1207,10 @@ export function buildStep2ConfirmationSummary(params: {
 
   const typeLabelMap: Record<SchedulingBatchMode, string> = isEn
     ? {
-        TEMP_1V1: '1v1 Ad-hoc',
+        TEMP_1V1: '1v1 Temporary',
         FIXED_4W: '1v1 Fixed',
-        GROUP_4W: '1vN Group Batch',
-        GROUP_MAKEUP: '1vN Group Makeup',
+        GROUP_4W: 'Group Class Batch',
+        GROUP_MAKEUP: 'GC Makeup',
       }
     : {
         TEMP_1V1: '1v1 临时课',

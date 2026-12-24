@@ -116,7 +116,7 @@ function cellButtonClasses(col: DispatchGridColumn, cell: TodayDispatchCellDto):
 
   switch (effectiveCellColor(cell)) {
     case 'ORANGE_FIXED':
-      return 'border-amber-300 bg-amber-50 text-amber-900';
+      return 'border-orange-400 bg-orange-100 text-orange-950';
     case 'YELLOW_TEMP':
       return 'border-yellow-300 bg-yellow-50 text-yellow-900';
     case 'RED_LEAVE_PENDING':
@@ -134,7 +134,7 @@ function cellButtonClasses(col: DispatchGridColumn, cell: TodayDispatchCellDto):
     case 'GREEN_OPEN':
       return 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100';
     case 'RENEWAL_HOLD':
-      return 'border-dashed border-amber-400 bg-amber-50/70 text-amber-800';
+      return 'border-dashed border-orange-400 bg-orange-50/70 text-orange-800';
     case 'TEAL_GROUP':
       return 'border-2 border-teal-400 bg-teal-50 text-teal-950';
     case 'GRAY_OFF':

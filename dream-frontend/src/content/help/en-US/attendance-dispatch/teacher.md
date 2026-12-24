@@ -17,7 +17,7 @@ flowchart TD
     B -->|Open slots| C["Turns Red (On Leave)｜Blocks new bookings"]
     B -->|Booked lessons| D{"What happens next?"}
     D -->|Restore open Red slot| E["Returns to Open Green｜Assigned substitutes are not auto-cancelled"]
-    D -->|Monitor assigns a substitute| F["Slot turns Blue (Subbed Out)｜Pay goes to the actual substitute teacher"]
+    D -->|Monitor assigns a substitute| F["Slot turns Blue (Sub Out)｜Pay goes to the actual substitute teacher"]
 ```
 
 ## How-to Steps
@@ -32,8 +32,8 @@ flowchart TD
 | Scenario / Slot Status | Schedule Display | Pay Attribution |
 | :--- | :--- | :--- |
 | **Normal Lesson** | Standard booked slot | Auto-completed at 02:00 next day and credited to you |
-| **Subbed Out (Your Leave)** | **Blue (Subbed Out)** | Credited to the actual substitute teacher |
-| **Subbing In (For Another Teacher)** | **Purple (Subbing In)** | Credited to your Pay Statement |
+| **Sub Out (Your Leave)** | **Blue (Sub Out)** | Credited to the actual substitute teacher |
+| **Sub In (For Another Teacher)** | **Purple (Sub In)** | Credited to your Pay Statement |
 | **Student No-show** | Marked Student No-show | Still counted in your completed lessons |
 
 ### 2. Leave, Recovery & Attendance Boundaries

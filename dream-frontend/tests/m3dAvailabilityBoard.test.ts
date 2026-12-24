@@ -476,5 +476,35 @@ describe('M3D Step 1 Availability Board Pure Logic & UI Contracts', () => {
       expect(formatStudentTierSummary({ '16': 4, '21': 2 }, 'en')).toBe('16 Pts×4 · 21 Pts×2');
       expect(formatStudentTierSummary({}, 'en')).toBe('No pending lessons');
     });
+
+    it('defaults periodKey to evening and wires dual 去排课 / 去课表 buttons with proper gating', () => {
+      expect(boardViewSource).toContain("const periodKey = ref<PeriodKey>('evening');");
+      expect(boardViewSource).toContain(
+        ":show-calendar-action=\"boardRole !== 'parent' && !renewalModeActive\""
+      );
+      expect(boardViewSource).toContain('@open-calendar="openTeacherSchedule"');
+
+      const openScheduleMatch = boardViewSource.match(
+        /function openTeacherSchedule\(teacher: AvailabilityTeacherSummary\): void \{[\s\S]*?\n\}/
+      );
+      expect(openScheduleMatch).not.toBeNull();
+      const openScheduleBody = openScheduleMatch![0];
+      expect(openScheduleBody).toContain("from: 'availability-calendar'");
+      expect(openScheduleBody).toContain('weekOffset: String(weekOffset.value)');
+      expect(openScheduleBody).not.toContain('mode:');
+
+      expect(teacherCardSource).toContain('showCalendarAction?: boolean;');
+      expect(teacherCardSource).toContain("'open-calendar': [teacher: AvailabilityTeacherSummary];");
+      expect(teacherCardSource).toContain('v-if="showCalendarAction"');
+      expect(teacherCardSource).toContain("emit('open-calendar', teacher)");
+
+      setLocale('zh-CN');
+      expect(i18n.global.t('scheduling.pickTeacherBtn')).toBe('去排课');
+      expect(i18n.global.t('scheduling.viewCalendarBtn')).toBe('去课表');
+
+      setLocale('en-US');
+      expect(i18n.global.t('scheduling.pickTeacherBtn')).toBe('Book');
+      expect(i18n.global.t('scheduling.viewCalendarBtn')).toBe('Calendar');
+    });
   });
 });

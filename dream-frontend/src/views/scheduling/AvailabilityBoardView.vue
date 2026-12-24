@@ -216,7 +216,7 @@
         </button>
       </div>
 
-      <!-- 5. Period Window Pills (4 Fixed Periods, Default mid, NO All) -->
+      <!-- 5. Period Window Pills (4 Fixed Periods, Default evening, NO All) -->
       <div
         class="mt-1.5 flex h-6 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         :aria-label="t('scheduling.periodFilterLabel')"
@@ -357,7 +357,9 @@
             :highlight-day="highlightDay"
             :highlight-hour="highlightHour"
             :selected-student-active="Boolean(selectedStudent)"
+            :show-calendar-action="boardRole !== 'parent' && !renewalModeActive"
             @select-teacher="openTeacherCalendar"
+            @open-calendar="openTeacherSchedule"
             @toggle-hour="toggleHighlightHour"
           />
         </section>
@@ -502,7 +504,7 @@ const boardRole = computed<'admin' | 'monitor' | 'parent'>(() => {
 const myMonitorProfileId = computed(() => authStore.dreamContext?.monitorProfile?.id ?? null);
 
 const weekOffset = ref<0 | 1>(route.query.weekOffset === '1' ? 1 : 0);
-const periodKey = ref<PeriodKey>('mid');
+const periodKey = ref<PeriodKey>('evening');
 const priceFilter = ref<string>('16');
 const shown = ref<number>(BOARD_PAGE_STEP);
 const focusTeacherId = ref<string>(
@@ -549,10 +551,14 @@ watchEffect(() => {
       },
     },
     onBack: () => {
-      if (window.history.state?.back) {
+      const backPath =
+        typeof window !== 'undefined' && typeof window.history.state?.back === 'string'
+          ? window.history.state.back
+          : '';
+      if (backPath && !backPath.includes('from=availability')) {
         router.back();
       } else {
-        void router.push('/');
+        void router.replace('/');
       }
     },
   });
@@ -836,6 +842,17 @@ async function loadRenewalOrderContext(): Promise<void> {
   } catch (err: unknown) {
     pageError.value = parseApiFormError(err).summary;
   }
+}
+
+function openTeacherSchedule(teacher: AvailabilityTeacherSummary): void {
+  void router.push({
+    path: '/calendar',
+    query: {
+      teacherId: teacher.teacherId,
+      weekOffset: String(weekOffset.value),
+      from: 'availability-calendar',
+    },
+  });
 }
 
 function openTeacherCalendar(teacher: AvailabilityTeacherSummary): void {

@@ -72,7 +72,7 @@ export function getPeriodRowTimes(periodKey: PeriodKey): {
   hourLabels: string[];
   hours: number[];
 } {
-  const period = PERIODS[periodKey] ?? PERIODS.mid;
+  const period = PERIODS[periodKey] ?? PERIODS.evening;
   const hourLabels: string[] = [];
   const hours: number[] = [];
   for (let row = 0; row < period.rows; row += 2) {
