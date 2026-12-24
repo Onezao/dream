@@ -5,6 +5,7 @@
     placement="center"
     :close-on-overlay-click="closeOnOverlayClick"
     :destroy-on-close="destroyOnClose"
+    :z-index="zIndex"
     class="rounded-2xl overflow-hidden w-[348px] max-w-[calc(100vw-32px)]"
     @visible-change="handleVisibleChange"
   >
@@ -70,6 +71,7 @@ withDefaults(
     destroyOnClose?: boolean;
     showClose?: boolean;
     errorMessage?: string;
+    zIndex?: number;
   }>(),
   {
     title: '',
@@ -78,6 +80,7 @@ withDefaults(
     destroyOnClose: false,
     showClose: true,
     errorMessage: '',
+    zIndex: undefined,
   }
 );
 

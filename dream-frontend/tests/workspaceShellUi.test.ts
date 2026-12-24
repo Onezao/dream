@@ -17,6 +17,7 @@ import {
   resolveRoleHomePath,
 } from '../src/components/workspace/workspaceNav';
 import {
+  buildFamilyQuickRow,
   buildFamilyQuickTiles,
   buildOpsQuickRows,
 } from '../src/components/workspace/quickTiles';
@@ -412,28 +413,32 @@ describe('Workspace Shell UI Contracts', () => {
       expect(family.map((item) => item.id)).toEqual([
         'bookTemp',
         'myChildren',
-        'courseware',
+        'familySchedule',
         'orders',
       ]);
       expect(family.map((item) => item.labelKey)).toEqual([
         'home.quick.bookTemp',
         'home.quick.myChildren',
-        'home.quick.courseware',
+        'home.quick.familySchedule',
         'home.quick.orders',
       ]);
       expect(family.map((item) => item.to)).toEqual([
         '/parent/teachers',
         '/parent/students',
-        '/parent/students',
+        '/parent/schedule',
         '/parent/orders',
       ]);
       expect(family.map((item) => item.icon)).toEqual([
         'add-circle',
         'user',
-        'book-open',
+        'calendar',
         'creditcard',
       ]);
       expect(family.every((item) => item.badgeKey === undefined)).toBe(true);
+
+      expect(buildFamilyQuickTiles('/parent/schedule')[2].to).toBe('/parent/schedule');
+      expect(buildFamilyQuickRow('/admin/schedule').items[2].to).toBe('/admin/schedule');
+      expect(buildFamilyQuickRow('/monitor/schedule').items[2].to).toBe('/monitor/schedule');
     });
 
     it('resolves admin/monitor ops and family labels in zh-CN', () => {
@@ -473,7 +478,7 @@ describe('Workspace Shell UI Contracts', () => {
       expect(buildFamilyQuickTiles().map((item) => i18n.global.t(item.labelKey))).toEqual([
         '约课大厅',
         '自家孩子',
-        '在学课件',
+        '自家课表',
         '购课/账单',
       ]);
       expect(i18n.global.t('home.quick.transferReview')).toBe('审核转账');
@@ -481,6 +486,7 @@ describe('Workspace Shell UI Contracts', () => {
 
     it('resolves new ops labels in en-US', () => {
       setLocale('en-US');
+      expect(i18n.global.t('home.quick.familySchedule')).toBe('Family Schedule');
       expect(i18n.global.t('home.ops.allStudents')).toBe('All Students');
       expect(i18n.global.t('home.ops.allTeachers')).toBe('All Teachers');
       expect(i18n.global.t('home.ops.managedStudents')).toBe('Managed Students');
@@ -506,13 +512,15 @@ describe('Workspace Shell UI Contracts', () => {
       expect(opsTodos).toContain('showDot(tile.badgeKey)');
       expect(opsTodos).toContain('t(tile.labelKey)');
 
+      expect(adminHome).toContain("buildFamilyQuickRow('/admin/schedule')");
+      expect(monitorHome).toContain("buildFamilyQuickRow('/monitor/schedule')");
       for (const source of [adminHome, monitorHome]) {
         expect(source).toContain('buildFamilyQuickRow');
         expect(source).toContain('t(item.labelKey)');
         expect(source).not.toContain('home.quick.bookLesson');
         expect(source).not.toContain('home.quick.historyRecords');
       }
-      expect(parentHome).toContain('buildFamilyQuickTiles');
+      expect(parentHome).toContain("buildFamilyQuickTiles('/parent/schedule')");
       expect(parentHome).toContain('t(item.labelKey)');
       expect(parentHome).not.toContain('home.quick.bookLesson');
       expect(parentHome).not.toContain('home.quick.historyRecords');

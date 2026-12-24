@@ -19,6 +19,7 @@ import {
 import { getStudentOrderVerificationSummary } from '../../api/orders';
 import { parseApiFormError } from '../../utils/apiError';
 import { createControlledStudentPicker } from '../../utils/controlledStudentPicker';
+import { buildIdempotencyKey } from '../../utils/idempotencyKey';
 import {
   addMinutesToHm,
   getWeekdayLabel,
@@ -207,7 +208,15 @@ async function handleQuickBookSubmit(): Promise<void> {
   modalError.value = '';
   try {
     const nonce = sheetSessionNonce.value || Date.now().toString(36);
-    const idempotencyKey = `qb_dispatch_${props.actorUserId || 'usr'}_${props.teacherId}_${quickBookStudentId.value}_${props.cell.lessonDate}_${props.cell.slotStartAt}_${count}_${nonce}`;
+    const idempotencyKey = buildIdempotencyKey('qbd', [
+      props.actorUserId || 'usr',
+      props.teacherId,
+      quickBookStudentId.value,
+      props.cell.lessonDate,
+      props.cell.slotStartAt,
+      count,
+      nonce,
+    ]);
     await quickBookAndOrder({
       studentProfileId: quickBookStudentId.value,
       teacherId: props.teacherId,

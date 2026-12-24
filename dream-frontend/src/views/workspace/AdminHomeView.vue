@@ -226,7 +226,7 @@ const partitionedRows = computed<PartitionedQuickTileRow[]>(() => {
         },
       ],
     },
-    buildFamilyQuickRow(),
+    buildFamilyQuickRow('/admin/schedule'),
   ];
 });
 

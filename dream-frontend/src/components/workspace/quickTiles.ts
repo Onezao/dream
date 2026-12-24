@@ -22,7 +22,7 @@ export interface PartitionedQuickTileRow extends QuickTileRow {
 
 export type OpsQuickRole = 'admin' | 'monitor';
 
-export function buildFamilyQuickTiles(): QuickTileItem[] {
+export function buildFamilyQuickTiles(schedulePath = '/parent/schedule'): QuickTileItem[] {
   return [
     {
       id: 'bookTemp',
@@ -37,11 +37,10 @@ export function buildFamilyQuickTiles(): QuickTileItem[] {
       to: '/parent/students',
     },
     {
-      id: 'courseware',
-      icon: 'book-open',
-      labelKey: 'home.quick.courseware',
-      // TODO: replace with the dedicated parent courseware page when it exists.
-      to: '/parent/students',
+      id: 'familySchedule',
+      icon: 'calendar',
+      labelKey: 'home.quick.familySchedule',
+      to: schedulePath,
     },
     {
       id: 'orders',
@@ -52,12 +51,12 @@ export function buildFamilyQuickTiles(): QuickTileItem[] {
   ];
 }
 
-export function buildFamilyQuickRow(): PartitionedQuickTileRow {
+export function buildFamilyQuickRow(schedulePath = '/parent/schedule'): PartitionedQuickTileRow {
   return {
     key: 'family-children',
     partitionLabelKey: 'home.partitions.family',
     titleKey: 'home.partitions.myChildren',
-    items: buildFamilyQuickTiles(),
+    items: buildFamilyQuickTiles(schedulePath),
   };
 }
 

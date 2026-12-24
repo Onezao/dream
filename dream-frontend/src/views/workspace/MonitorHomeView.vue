@@ -175,7 +175,7 @@ const partitionedRows = computed<PartitionedQuickTileRow[]>(() => [
       },
     ],
   },
-  buildFamilyQuickRow(),
+  buildFamilyQuickRow('/monitor/schedule'),
 ]);
 
 function showDot(key: keyof OpsBadgesDto): boolean {

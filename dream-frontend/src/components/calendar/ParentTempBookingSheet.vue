@@ -193,6 +193,7 @@ import {
 import { fetchParentHomeFeed } from '../../api/workspace';
 import { useAuthStore } from '../../stores/auth';
 import { parseApiFormError } from '../../utils/apiError';
+import { buildIdempotencyKey } from '../../utils/idempotencyKey';
 import { hmToSlotIndex, slotIndexToHm } from '../../utils/schedulingStep2';
 import { DreamBottomSheet, DreamButton } from '../ui';
 import MonitorContactSheet from '../workspace/MonitorContactSheet.vue';
@@ -486,7 +487,14 @@ async function handleSubmit(): Promise<void> {
     slotStartAt: hm,
   }));
   const flashKeys = slots.map((s) => `${s.lessonDate}|${s.slotStartAt}`);
-  const idempotencyKey = `ptemp_${authStore.userInfo?.id ?? 'usr'}_${teacherId}_${props.lessonDate}_${props.slotStartAt}_${selectedCount.value}_${Date.now()}`;
+  const idempotencyKey = buildIdempotencyKey('ptemp', [
+    authStore.userInfo?.id ?? 'usr',
+    teacherId,
+    props.lessonDate,
+    props.slotStartAt,
+    selectedCount.value,
+    Date.now(),
+  ]);
 
   submitting.value = true;
   errorMessage.value = '';

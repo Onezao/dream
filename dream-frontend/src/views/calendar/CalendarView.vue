@@ -69,6 +69,7 @@ import { listAdminStudents, listMonitorStudents, listParentStudents } from '../.
 import { listClasses } from '../../api/classesCourseware';
 import { extractApiErrorCode, parseApiFormError } from '../../utils/apiError';
 import { createControlledStudentPicker } from '../../utils/controlledStudentPicker';
+import { buildIdempotencyKey } from '../../utils/idempotencyKey';
 import {
   getStudentPrimaryTierPoints,
   getUtc8TodayIso,
@@ -564,11 +565,42 @@ const cycleDateRangeText = computed(() => {
 const weekIndexOptions = computed(() =>
   [1, 2, 3, 4].map((n) => {
     const baseLabel = t('calendar.weekLabel', { n });
-    if (!cycleWeek1Start.value) return { value: String(n), label: baseLabel };
+    if (!cycleWeek1Start.value) {
+      return { value: String(n), label: baseLabel, shortLabel: baseLabel, dateLabel: '' };
+    }
     const startMmDd = formatShortMmDd(addDaysIso(cycleWeek1Start.value, (n - 1) * 7));
-    return { value: String(n), label: `${baseLabel} · ${startMmDd}` };
+    return {
+      value: String(n),
+      label: `${baseLabel} · ${startMmDd}`,
+      shortLabel: baseLabel,
+      dateLabel: startMmDd,
+    };
   })
 );
+
+const isAtCurrentWeek = computed(() => {
+  const current = locateCycleWeekByOffset(0);
+  return (
+    calendarStore.cycleOffset === current.cycleOffset &&
+    calendarStore.weekIndex === current.weekIndex
+  );
+});
+
+const canShowBackToCurrentWeek = computed(() => !isRenewalMode.value);
+
+const isBackToCurrentWeekDisabled = computed(
+  () =>
+    isAtCurrentWeek.value ||
+    (isBatchDraftMode.value && step2TotalSelectedCount.value > 0)
+);
+
+function handleBackToCurrentWeek(): void {
+  if (isRenewalMode.value) return;
+  if (isBatchDraftMode.value && step2TotalSelectedCount.value > 0) return;
+  const current = locateCycleWeekByOffset(0);
+  calendarStore.cycleOffset = current.cycleOffset;
+  calendarStore.weekIndex = current.weekIndex;
+}
 
 const weekdayNames = computed(() => tm('calendar.weekdays') as string[]);
 
@@ -1506,7 +1538,13 @@ async function handleQuickBookSubmit(): Promise<void> {
         slots,
       });
     } else {
-      const idempotencyKey = `qb_${authStore.userInfo?.id ?? 'usr'}_${calendarStore.targetId}_${selectedCell.value.lessonDate}_${selectedCell.value.slotStartAt}_${count}`;
+      const idempotencyKey = buildIdempotencyKey('qb', [
+        authStore.userInfo?.id ?? 'usr',
+        calendarStore.targetId,
+        selectedCell.value.lessonDate,
+        selectedCell.value.slotStartAt,
+        count,
+      ]);
       await quickBookAndOrder({
         studentProfileId: quickBookStudentId.value,
         teacherId: calendarStore.targetId,
@@ -1923,7 +1961,14 @@ async function handleConfirmTempDuration(count: 1 | 2 | 3 | 4): Promise<void> {
     slotStartAt: slotIndexToHm(startIdx + i),
   }));
   const flashKeys = slots.map((s) => `${s.lessonDate}|${s.slotStartAt}`);
-  const idempotencyKey = `temp_${authStore.userInfo?.id ?? 'usr'}_${calendarStore.targetId}_${tempSelectedSlot.value.lessonDate}_${tempSelectedSlot.value.slotStartAt}_${count}_${Date.now()}`;
+  const idempotencyKey = buildIdempotencyKey('temp', [
+    authStore.userInfo?.id ?? 'usr',
+    calendarStore.targetId,
+    tempSelectedSlot.value.lessonDate,
+    tempSelectedSlot.value.slotStartAt,
+    count,
+    Date.now(),
+  ]);
 
   tempSubmitting.value = true;
   tempSheetError.value = '';
@@ -2291,7 +2336,13 @@ async function handleSubmitDraftBatch(): Promise<void> {
 
   const flashKeys = allSlots.map((s) => `${s.lessonDate}|${s.slotStartAt}`);
   const targetObjId = calendarStore.draftStudentId || calendarStore.draftClassId || 'none';
-  const idempotencyKey = `batch_${calendarStore.draftMode}_${calendarStore.targetId}_${targetObjId}_${allSlots.length}_${Date.now()}`;
+  const idempotencyKey = buildIdempotencyKey('batch', [
+    calendarStore.draftMode,
+    calendarStore.targetId,
+    targetObjId,
+    allSlots.length,
+    Date.now(),
+  ]);
 
   draftSubmitting.value = true;
   draftSubmitError.value = '';
@@ -3311,28 +3362,45 @@ onMounted(() => {
           class="rounded-xl border border-slate-200 bg-slate-50/70 px-1.5 py-1.5"
         >
           <div class="mb-1 flex items-center justify-between gap-1">
+            <div class="flex min-w-0 items-center gap-0.5">
+              <button
+                v-if="!isRenewalMode"
+                type="button"
+                data-testid="step2-prev-cycle-btn"
+                class="inline-flex h-6 shrink-0 items-center gap-0.5 rounded-md px-1 text-[11px] font-semibold text-slate-600 whitespace-nowrap hover:bg-white"
+                @click="calendarStore.cycleOffset -= 1"
+              >
+                <t-icon name="chevron-left" size="14px" />
+                <span>{{ t('calendar.prevCycle') }}</span>
+              </button>
+              <span class="truncate px-0.5 text-[11px] font-semibold text-slate-600">
+                {{ step2CycleShortRangeText || cycleDateRangeText }}
+              </span>
+              <button
+                v-if="!isRenewalMode"
+                type="button"
+                data-testid="step2-next-cycle-btn"
+                class="inline-flex h-6 shrink-0 items-center gap-0.5 rounded-md px-1 text-[11px] font-semibold text-slate-600 whitespace-nowrap hover:bg-white"
+                @click="calendarStore.cycleOffset += 1"
+              >
+                <span>{{ t('calendar.nextCycle') }}</span>
+                <t-icon name="chevron-right" size="14px" />
+              </button>
+            </div>
             <button
-              v-if="!isRenewalMode"
+              v-if="canShowBackToCurrentWeek"
               type="button"
-              data-testid="step2-prev-cycle-btn"
-              class="inline-flex h-6 items-center gap-0.5 rounded-md px-1.5 text-[11px] font-semibold text-slate-600 hover:bg-white"
-              @click="calendarStore.cycleOffset -= 1"
+              data-testid="step2-back-this-week-btn"
+              :disabled="isBackToCurrentWeekDisabled"
+              :class="[
+                'inline-flex h-6 shrink-0 items-center rounded-md border px-1.5 text-[11px] font-semibold whitespace-nowrap transition',
+                isBackToCurrentWeekDisabled
+                  ? 'border-slate-200 bg-slate-50 text-slate-500 cursor-not-allowed opacity-70'
+                  : 'border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100',
+              ]"
+              @click="handleBackToCurrentWeek"
             >
-              <t-icon name="chevron-left" size="14px" />
-              <span>{{ t('calendar.prevCycle') }}</span>
-            </button>
-            <span class="truncate text-[11px] font-semibold text-slate-600">
-              {{ step2CycleShortRangeText || cycleDateRangeText }}
-            </span>
-            <button
-              v-if="!isRenewalMode"
-              type="button"
-              data-testid="step2-next-cycle-btn"
-              class="inline-flex h-6 items-center gap-0.5 rounded-md px-1.5 text-[11px] font-semibold text-slate-600 hover:bg-white"
-              @click="calendarStore.cycleOffset += 1"
-            >
-              <span>{{ t('calendar.nextCycle') }}</span>
-              <t-icon name="chevron-right" size="14px" />
+              {{ t('calendar.backToThisWeek') }}
             </button>
           </div>
           <div class="grid grid-cols-4 gap-1">
@@ -3441,37 +3509,75 @@ onMounted(() => {
       <!-- 4-Week Cycle Navigation (Normal Browsing Mode) -->
       <div
         v-if="!isFamilyEmpty && !isStep2Draft"
-        class="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-slate-50/70 px-3 py-2"
+        data-testid="calendar-cycle-nav"
+        class="flex flex-col gap-1.5 rounded-2xl border border-slate-200 bg-slate-50/70 px-2 py-2"
       >
-        <div class="flex items-center gap-1.5">
+        <div class="flex items-center justify-between gap-1">
+          <div class="flex min-w-0 items-center gap-1">
+            <button
+              type="button"
+              class="h-7 shrink-0 rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-medium text-slate-700 whitespace-nowrap hover:bg-slate-50"
+              @click="calendarStore.cycleOffset -= 1"
+            >
+              {{ t('calendar.prevCycle') }}
+            </button>
+            <span
+              v-if="cycleDateRangeText"
+              class="shrink-0 rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-600 whitespace-nowrap"
+            >
+              {{ cycleDateRangeText }}
+            </span>
+            <button
+              type="button"
+              class="h-7 shrink-0 rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-medium text-slate-700 whitespace-nowrap hover:bg-slate-50"
+              @click="calendarStore.cycleOffset += 1"
+            >
+              {{ t('calendar.nextCycle') }}
+            </button>
+          </div>
+
           <button
+            v-if="canShowBackToCurrentWeek"
             type="button"
-            class="h-7 rounded-lg border border-slate-200 bg-white px-2.5 text-[12px] font-medium text-slate-700 hover:bg-slate-50"
-            @click="calendarStore.cycleOffset -= 1"
+            data-testid="calendar-back-this-week-btn"
+            :disabled="isBackToCurrentWeekDisabled"
+            :class="[
+              'h-7 shrink-0 rounded-lg border px-2 text-[11px] font-semibold whitespace-nowrap transition',
+              isBackToCurrentWeekDisabled
+                ? 'border-slate-200 bg-slate-50 text-slate-500 cursor-not-allowed opacity-70'
+                : 'border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100',
+            ]"
+            @click="handleBackToCurrentWeek"
           >
-            {{ t('calendar.prevCycle') }}
-          </button>
-          <span
-            v-if="cycleDateRangeText"
-            class="rounded-full bg-white border border-slate-200 px-2.5 py-0.5 text-[11px] font-semibold text-slate-600"
-          >
-            {{ cycleDateRangeText }}
-          </span>
-          <button
-            type="button"
-            class="h-7 rounded-lg border border-slate-200 bg-white px-2.5 text-[12px] font-medium text-slate-700 hover:bg-slate-50"
-            @click="calendarStore.cycleOffset += 1"
-          >
-            {{ t('calendar.nextCycle') }}
+            {{ t('calendar.backToThisWeek') }}
           </button>
         </div>
 
-        <DreamFilterPills
-          :model-value="String(calendarStore.weekIndex)"
-          :options="weekIndexOptions"
-          size="sm"
-          @update:model-value="(val) => (calendarStore.weekIndex = Number(val))"
-        />
+        <div class="grid grid-cols-4 gap-1">
+          <button
+            v-for="opt in weekIndexOptions"
+            :key="opt.value"
+            type="button"
+            :data-testid="`calendar-week-capsule-${opt.value}`"
+            :class="[
+              'flex h-9 flex-col items-center justify-center rounded-lg px-0.5 transition',
+              String(calendarStore.weekIndex) === opt.value
+                ? 'bg-slate-900 text-white shadow-sm'
+                : 'bg-white text-slate-700 ring-1 ring-inset ring-slate-200 hover:bg-slate-50',
+            ]"
+            @click="calendarStore.weekIndex = Number(opt.value)"
+          >
+            <span class="text-[11px] font-bold leading-none whitespace-nowrap">
+              {{ opt.shortLabel }}
+            </span>
+            <span
+              v-if="opt.dateLabel"
+              class="mt-0.5 text-[10px] leading-none opacity-80"
+            >
+              {{ opt.dateLabel }}
+            </span>
+          </button>
+        </div>
       </div>
 
       <!-- Alerts: Resignation or Pending Price Change -->

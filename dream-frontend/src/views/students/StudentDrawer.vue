@@ -486,6 +486,7 @@
       :title="t('students.classinQrPreviewTitle')"
       :subtitle="drawer?.profile.nickname || ''"
       :error-message="qrLightboxError"
+      :z-index="2500"
     >
       <div class="flex flex-col items-center justify-center py-2">
         <p v-if="qrLightboxLoading" class="py-8 text-[13px] text-slate-600">
@@ -512,6 +513,7 @@
       :title="t('students.courseware.configTitle')"
       :subtitle="configSheetSubtitle"
       :error-message="configError"
+      :z-index="2200"
       @update:visible="(val) => { if (!val) configSheetVisible = false; }"
     >
       <div class="space-y-3">
@@ -627,6 +629,7 @@
       :title="t('students.courseware.progressTitle')"
       :subtitle="progressSheetSubtitle"
       :error-message="progressError"
+      :z-index="2200"
       @update:visible="(val) => { if (!val) closeProgressSheet(); }"
     >
       <div v-if="progressTarget" class="space-y-3">
@@ -723,6 +726,7 @@
       :title="t('students.courseware.removeConfirmTitle')"
       :subtitle="removeConfirmSubtitle"
       :error-message="removeConfirmError"
+      :z-index="2500"
     >
       <p class="text-[13px] leading-relaxed text-slate-700">
         {{ t('students.courseware.removeConfirmDesc') }}
@@ -747,6 +751,7 @@
       v-model:visible="levelConfirmVisible"
       :title="t('students.courseware.levelChangeConfirmTitle')"
       :error-message="progressError"
+      :z-index="2500"
     >
       <p class="text-[13px] leading-relaxed text-slate-700">
         {{

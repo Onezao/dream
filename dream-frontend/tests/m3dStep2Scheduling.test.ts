@@ -1722,5 +1722,46 @@ describe('M3D Step 2 Teacher Calendar Scheduling Draft Mode', () => {
         "qWeekOffset === '0' || qWeekOffset === '1'"
       );
     });
+
+    it('adds back-to-this-week button on regular and Step 2 cycle navs with 4-column week grid', () => {
+      const calendarViewSource = fs.readFileSync(
+        path.resolve(__dirname, '../src/views/calendar/CalendarView.vue'),
+        'utf8'
+      );
+
+      setLocale('zh-CN');
+      expect(i18n.global.t('calendar.backToThisWeek')).toBe('回本周');
+      setLocale('en-US');
+      expect(i18n.global.t('calendar.backToThisWeek')).toBe('This Week');
+
+      const isAtCurrentWeekMatch = calendarViewSource.match(
+        /const isAtCurrentWeek = computed\(\(\) => \{[\s\S]*?\n\}\);/
+      );
+      expect(isAtCurrentWeekMatch).not.toBeNull();
+      expect(isAtCurrentWeekMatch![0]).toContain('locateCycleWeekByOffset(0)');
+
+      const handleBackMatch = calendarViewSource.match(
+        /function handleBackToCurrentWeek\(\): void \{[\s\S]*?\n\}/
+      );
+      expect(handleBackMatch).not.toBeNull();
+      const handleBackBody = handleBackMatch![0];
+      expect(handleBackBody).toContain('if (isRenewalMode.value) return;');
+      expect(handleBackBody).toContain(
+        'if (isBatchDraftMode.value && step2TotalSelectedCount.value > 0) return;'
+      );
+      expect(handleBackBody).toContain('locateCycleWeekByOffset(0)');
+
+      expect(calendarViewSource).toContain('data-testid="calendar-cycle-nav"');
+      expect(calendarViewSource).toContain('data-testid="calendar-back-this-week-btn"');
+      expect(calendarViewSource).toContain('data-testid="step2-back-this-week-btn"');
+      expect(calendarViewSource).toContain('calendar-week-capsule-${opt.value}');
+
+      const regularNavMatch = calendarViewSource.match(
+        /data-testid="calendar-cycle-nav"[\s\S]*?<!-- Alerts: Resignation or Pending Price Change -->/
+      );
+      expect(regularNavMatch).not.toBeNull();
+      expect(regularNavMatch![0]).toContain('grid grid-cols-4 gap-1');
+      expect(regularNavMatch![0]).not.toContain('<DreamFilterPills');
+    });
   });
 });

@@ -76,7 +76,7 @@ const greetingTitle = computed(() => {
   return displayName ? t('home.greeting', { name: displayName }) : t('home.greetingDefault');
 });
 
-const familyQuickTiles = buildFamilyQuickTiles();
+const familyQuickTiles = buildFamilyQuickTiles('/parent/schedule');
 
 onMounted(async () => {
   try {

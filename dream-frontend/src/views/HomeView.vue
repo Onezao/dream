@@ -273,7 +273,7 @@ const quickActions = computed<QuickActionItem[]>(() => {
   return [
     { key: 'book', icon: 'calendar-edit', label: t('home.quick.bookTemp') },
     { key: 'children', icon: 'user', label: t('home.quick.myChildren'), to: '/profile' },
-    { key: 'courseware', icon: 'book-open', label: t('home.quick.courseware') },
+    { key: 'familySchedule', icon: 'calendar', label: t('home.quick.familySchedule'), to: '/parent/schedule' },
     { key: 'orders', icon: 'file-paste', label: t('home.quick.orders') },
   ];
 });
