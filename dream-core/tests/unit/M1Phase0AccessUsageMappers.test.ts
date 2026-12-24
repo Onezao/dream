@@ -76,6 +76,52 @@ describe('M1 Phase 0 access and usage mapper queries (DI Unit Tests)', () => {
     });
   });
 
+  describe('TimeslotMapper.hasRecentCompletedOneOnOneForTeacher', () => {
+    it('matches COMPLETED 1v1 lessons within the default 7-day window for the current holder', async () => {
+      const mapper = new TimeslotMapper(mockDb);
+      mockDb.getOne.mockResolvedValueOnce({ '?column?': 1 });
+
+      await expect(
+        mapper.hasRecentCompletedOneOnOneForTeacher('stuProf00001', 'tchProf00001')
+      ).resolves.toBe(true);
+
+      const [sql, params] = mockDb.getOne.mock.calls[0];
+      expect(sql).toContain('FROM dream.timeslots');
+      expect(sql).toContain("slot_kind = 'ONE_ON_ONE'");
+      expect(sql).toContain("status = 'COMPLETED'");
+      expect(sql).toContain('student_profile_id = $1 OR actual_student_profile_id = $1');
+      expect(sql).toContain('COALESCE(current_teacher_id, original_teacher_id) = $2');
+      expect(sql).toContain("lesson_date >= CURRENT_DATE - ($3 * INTERVAL '1 day')");
+      expect(params).toEqual(['stuProf00001', 'tchProf00001', 7]);
+    });
+
+    it('passes a custom days window and returns false when no lesson matches', async () => {
+      const mapper = new TimeslotMapper(mockDb);
+      mockDb.getOne.mockResolvedValueOnce(null);
+
+      await expect(
+        mapper.hasRecentCompletedOneOnOneForTeacher('stuProf00001', 'tchProf00001', 14)
+      ).resolves.toBe(false);
+
+      const [, params] = mockDb.getOne.mock.calls[0];
+      expect(params).toEqual(['stuProf00001', 'tchProf00001', 14]);
+    });
+
+    it('passes the caller transaction client through', async () => {
+      const mapper = new TimeslotMapper(mockDb);
+      const { client, queryMock } = createMockClient();
+      queryMock.mockResolvedValue({ rows: [] });
+
+      await mapper.hasRecentCompletedOneOnOneForTeacher('stuProf00001', 'tchProf00001', 7, client);
+
+      expect(queryMock).toHaveBeenCalledWith(expect.stringContaining('FROM dream.timeslots'), [
+        'stuProf00001',
+        'tchProf00001',
+        7,
+      ]);
+    });
+  });
+
   describe('ClassStudentMapper.hasActiveMembershipUnderTeacher', () => {
     it('joins active group classes and restricts to ACTIVE non-deleted classes', async () => {
       const mapper = new ClassStudentMapper(mockDb);

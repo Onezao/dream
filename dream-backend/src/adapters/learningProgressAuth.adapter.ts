@@ -32,14 +32,18 @@ export interface LearningProgressAuthAdapterDeps {
  * - STUDENT read: admin, the owning parent, trial-owning monitor, or the monitor/teacher
  *   linked through a current/historical non-cancelled 1v1 lesson or an active group class.
  * - STUDENT manage: admin, the parent of an ACTIVE student, trial-owning monitor, or the
- *   monitor of an active class the student belongs to. Teachers never manage bindings.
+ *   monitor of an active class the student belongs to. Teachers never manage/unbind bindings.
+ * - STUDENT bind: manage permission, or a teacher on an ACTIVE student holding an uncompleted
+ *   SCHEDULED 1v1 lesson or a COMPLETED 1v1 lesson within the trailing 7 days (never via
+ *   group class membership).
  * - STUDENT update: manage permission, or a teacher holding an uncompleted SCHEDULED 1v1
- *   lesson for the student / teaching the student's active group class.
+ *   lesson, a COMPLETED 1v1 lesson within the trailing 7 days, or teaching the student's
+ *   active group class.
  * - CLASS read: admin, the owning monitor, the primary teacher, a scheduled or former
  *   substitute teacher who taught the class, or the parent of an ACTIVE/archived-read-only
  *   class member.
- * - CLASS manage: admin, the owning monitor only while the monitor profile is ACTIVE
- *   (HANDOVER_FROZEN/RESIGNED denied). Teachers never manage bindings.
+ * - CLASS manage/bind: admin, the owning monitor only while the monitor profile is ACTIVE
+ *   (HANDOVER_FROZEN/RESIGNED denied). Teachers never manage or bind class courseware.
  * - CLASS update: manage permission, or the primary/substitute teacher when the class has
  *   an uncompleted SCHEDULED lesson.
  *
@@ -90,6 +94,24 @@ export class LearningProgressAuthAdapter implements LearningProgressAuthPort {
     return targetType === 'STUDENT'
       ? this.canManageStudentBindings(actor, targetId, client)
       : this.canManageClassBindings(actor, targetId, client);
+  }
+
+  async assertCanBindCourseware(
+    actor: LearningProgressActor,
+    targetType: LearningProgressTargetType,
+    targetId: string,
+    client?: PoolClient
+  ): Promise<boolean> {
+    if (actor.role === 'admin') {
+      return true;
+    }
+    if (targetType === 'CLASS') {
+      return this.canManageClassBindings(actor, targetId, client);
+    }
+    if (targetType === 'STUDENT') {
+      return this.canBindStudentCourseware(actor, targetId, client);
+    }
+    return false;
   }
 
   async assertCanUpdateProgress(
@@ -327,6 +349,45 @@ export class LearningProgressAuthAdapter implements LearningProgressAuthPort {
     );
   }
 
+  private async canBindStudentCourseware(
+    actor: LearningProgressActor,
+    studentProfileId: string,
+    client?: PoolClient
+  ): Promise<boolean> {
+    if (await this.canManageStudentBindings(actor, studentProfileId, client)) {
+      return true;
+    }
+
+    if (actor.role !== 'teacher') {
+      return false;
+    }
+
+    const student = await this.studentProfileMapper.findById(studentProfileId, client);
+    if (!student || student.status !== 'ACTIVE') {
+      return false;
+    }
+
+    const teacherProfileId = await this.resolveTeacherProfileId(actor, client);
+    if (!teacherProfileId) {
+      return false;
+    }
+    if (
+      await this.timeslotMapper.hasScheduledOneOnOneForTeacher(
+        studentProfileId,
+        teacherProfileId,
+        client
+      )
+    ) {
+      return true;
+    }
+    return this.timeslotMapper.hasRecentCompletedOneOnOneForTeacher(
+      studentProfileId,
+      teacherProfileId,
+      7,
+      client
+    );
+  }
+
   private async canUpdateStudentProgress(
     actor: LearningProgressActor,
     studentProfileId: string,
@@ -353,6 +414,16 @@ export class LearningProgressAuthAdapter implements LearningProgressAuthPort {
       await this.timeslotMapper.hasScheduledOneOnOneForTeacher(
         studentProfileId,
         teacherProfileId,
+        client
+      )
+    ) {
+      return true;
+    }
+    if (
+      await this.timeslotMapper.hasRecentCompletedOneOnOneForTeacher(
+        studentProfileId,
+        teacherProfileId,
+        7,
         client
       )
     ) {

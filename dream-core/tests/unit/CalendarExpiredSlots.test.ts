@@ -192,7 +192,7 @@ describe('CalendarGridService expired slot mapping', () => {
   // 2026-12-07 14:00:00.000 UTC+8 (Monday)
   const NOW_MS = Date.parse('2026-12-07T06:00:00.000Z');
 
-  it('maps expired empty cells to GRAY_EXPIRED in getTeacherWeekGrid and leaves holds/lessons/future cells intact', async () => {
+  it('maps only expired GREEN_OPEN cells to GRAY_EXPIRED in getTeacherWeekGrid and preserves other colors', async () => {
     const deps = buildBaseServiceDeps(NOW_MS, {
       timeslotMapper: {
         findTeacherLessonsInRange: jest.fn().mockResolvedValue([
@@ -251,16 +251,82 @@ describe('CalendarGridService expired slot mapping', () => {
     const mon = grid.days[0].cells;
     expect(mon['10:00']?.color).toBe('ORANGE_FIXED'); // lesson unchanged
     expect(mon['11:00']?.color).toBe('RENEWAL_HOLD'); // hold unchanged
-    expect(mon['12:00']?.color).toBe('GRAY_EXPIRED'); // expired RED_LEAVE -> GRAY_EXPIRED
+    expect(mon['12:00']?.color).toBe('RED_LEAVE'); // expired RED_LEAVE stays RED_LEAVE
     expect(mon['13:00']?.color).toBe('GRAY_EXPIRED'); // expired GREEN_OPEN -> GRAY_EXPIRED
-    expect(mon['13:30']?.color).toBe('GRAY_EXPIRED'); // expired GRAY_OFF -> GRAY_EXPIRED
-    expect(mon['14:00']?.color).toBe('GRAY_EXPIRED'); // exact start -> GRAY_EXPIRED
+    expect(mon['13:30']?.color).toBe('GRAY_OFF'); // expired GRAY_OFF stays GRAY_OFF
+    expect(mon['14:00']?.color).toBe('GRAY_EXPIRED'); // exact start GREEN_OPEN -> GRAY_EXPIRED
     expect(mon['15:00']?.color).toBe('GREEN_OPEN'); // future open unchanged
     expect(mon['15:30']?.color).toBe('GRAY_OFF'); // future off unchanged
     expect(mon['16:00']?.color).toBe('RED_LEAVE'); // future leave unchanged
   });
 
-  it('maps expired empty cells to GRAY_EXPIRED in getStudentWeekGrid and returns serverNowMs', async () => {
+  it('keeps COMPLETED lesson color intact and keeps expired RED_LEAVE in bounding box while folding >=2h middle gap', async () => {
+    const deps = buildBaseServiceDeps(NOW_MS, {
+      timeslotMapper: {
+        findTeacherLessonsInRange: jest.fn().mockResolvedValue([
+          {
+            id: 'ts_done00001',
+            orderId: 'ord_00000001',
+            lessonDate: '2026-12-07',
+            slotStartAt: '13:00',
+            slotEndAt: '13:30',
+            lessonStartAt: new Date('2026-12-07T05:00:00.000Z'),
+            slotKind: 'ONE_ON_ONE',
+            scheduleKind: 'FIXED',
+            status: 'COMPLETED',
+            leaveState: 'NONE',
+            originalTeacherId: 'tch_00000001',
+            currentTeacherId: 'tch_00000001',
+            studentProfileId: 'stu_00000001',
+            classId: null,
+          },
+        ]),
+      },
+      slotOverrideMapper: {
+        findByTeacherInRange: jest.fn().mockResolvedValue([
+          {
+            lessonDate: '2026-12-07',
+            slotStartAt: '09:00',
+            overrideType: 'LEAVE_UNAVAILABLE',
+          },
+          {
+            lessonDate: '2026-12-07',
+            slotStartAt: '12:00',
+            overrideType: 'LEAVE_UNAVAILABLE',
+          },
+        ]),
+      },
+      teacherScheduleQueryPort: {
+        getScheduleContext: jest.fn().mockResolvedValue({
+          teacherId: 'tch_00000001',
+          displayName: 'Alice Teacher',
+          monitorProfileId: 'mon_00000001',
+          status: 'ACTIVE',
+          resignationDate: null,
+          currentPriceTierId: 'tier_18',
+          currentPricePoints: 18,
+          pendingPriceSchedule: null,
+          weeklyTemplate: {
+            '1': ['13:00'],
+          },
+        }),
+      },
+    });
+    const service = new CalendarGridService(deps as never);
+    const grid = await service.getTeacherWeekGrid(
+      { teacherId: 'tch_00000001', weekIndex: 1 },
+      createMockActor('ADMIN')
+    );
+
+    const mon = grid.days[0].cells;
+    expect(mon['09:00']?.color).toBe('RED_LEAVE');
+    expect(mon['12:00']?.color).toBe('RED_LEAVE');
+    expect(mon['13:00']?.color).toBe('ORANGE_FIXED'); // COMPLETED lesson keeps original color
+    expect(grid.minTimeSlot).toBe('09:00');
+    expect(grid.foldedGaps.some((g) => g.startAt === '09:30' && g.endAt === '12:00')).toBe(true);
+  });
+
+  it('keeps expired GRAY_OFF cells as GRAY_OFF in getStudentWeekGrid and returns serverNowMs', async () => {
     const deps = buildBaseServiceDeps(NOW_MS, {
       timeslotMapper: {
         findStudent1v1LessonsInRange: jest.fn().mockResolvedValue([
@@ -292,12 +358,12 @@ describe('CalendarGridService expired slot mapping', () => {
     expect(grid.serverNowMs).toBe(NOW_MS);
     const mon = grid.days[0].cells;
     expect(mon['10:00']?.color).toBe('YELLOW_TEMP'); // lesson unchanged
-    expect(mon['13:00']?.color).toBe('GRAY_EXPIRED'); // expired GRAY_OFF -> GRAY_EXPIRED
-    expect(mon['14:00']?.color).toBe('GRAY_EXPIRED'); // exact start -> GRAY_EXPIRED
+    expect(mon['13:00']?.color).toBe('GRAY_OFF'); // expired GRAY_OFF stays GRAY_OFF
+    expect(mon['14:00']?.color).toBe('GRAY_OFF'); // exact start GRAY_OFF stays GRAY_OFF
     expect(mon['15:00']?.color).toBe('GRAY_OFF'); // future empty unchanged
   });
 
-  it('maps expired empty cells to GRAY_EXPIRED in getGroupClassWeekGrid and leaves holds/lessons intact', async () => {
+  it('maps only expired GREEN_OPEN cells to GRAY_EXPIRED in getGroupClassWeekGrid and preserves GRAY_OFF/holds/lessons', async () => {
     const deps = buildBaseServiceDeps(NOW_MS, {
       teacherScheduleQueryPort: {
         getScheduleContext: jest.fn().mockResolvedValue({
@@ -336,13 +402,13 @@ describe('CalendarGridService expired slot mapping', () => {
     expect(grid.serverNowMs).toBe(NOW_MS);
     const mon = grid.days[0].cells;
     expect(mon['11:00']?.color).toBe('RENEWAL_HOLD');
-    expect(mon['12:00']?.color).toBe('GRAY_EXPIRED');
+    expect(mon['12:00']?.color).toBe('GRAY_OFF'); // expired GRAY_OFF stays GRAY_OFF
     expect(mon['13:00']?.color).toBe('GRAY_EXPIRED'); // expired 60m open -> GRAY_EXPIRED
     expect(mon['14:00']?.color).toBe('GRAY_EXPIRED'); // exact start -> GRAY_EXPIRED
     expect(mon['15:00']?.color).toBe('GREEN_OPEN'); // future 60m open unchanged
   });
 
-  it('maps expired empty cells including GRAY_LOCKED and RED_LEAVE in getTodayDispatch and returns serverNowMs', async () => {
+  it('maps only expired GREEN_OPEN cells to GRAY_EXPIRED in getTodayDispatch and preserves GRAY_OFF/GRAY_LOCKED/RED_LEAVE', async () => {
     const deps = buildBaseServiceDeps(NOW_MS, {
       timeslotMapper: {
         findLessonsByDateForDispatch: jest.fn().mockResolvedValue([
@@ -411,11 +477,11 @@ describe('CalendarGridService expired slot mapping', () => {
     const teacherCells = dispatch.teachers[0].cells;
     expect(teacherCells['10:00']?.color).toBe('ORANGE_FIXED'); // lesson unchanged
     expect(teacherCells['11:00']?.color).toBe('RENEWAL_HOLD'); // hold unchanged
-    expect(teacherCells['12:00']?.color).toBe('GRAY_EXPIRED'); // expired RED_LEAVE
-    expect(teacherCells['12:30']?.color).toBe('GRAY_EXPIRED'); // expired GRAY_LOCKED
-    expect(teacherCells['13:00']?.color).toBe('GRAY_EXPIRED'); // expired GREEN_OPEN
-    expect(teacherCells['13:30']?.color).toBe('GRAY_EXPIRED'); // expired GRAY_OFF
-    expect(teacherCells['14:00']?.color).toBe('GRAY_EXPIRED'); // exact start
+    expect(teacherCells['12:00']?.color).toBe('RED_LEAVE'); // expired RED_LEAVE stays RED_LEAVE
+    expect(teacherCells['12:30']?.color).toBe('GRAY_LOCKED'); // expired GRAY_LOCKED stays GRAY_LOCKED
+    expect(teacherCells['13:00']?.color).toBe('GRAY_EXPIRED'); // expired GREEN_OPEN -> GRAY_EXPIRED
+    expect(teacherCells['13:30']?.color).toBe('GRAY_OFF'); // expired GRAY_OFF stays GRAY_OFF
+    expect(teacherCells['14:00']?.color).toBe('GRAY_EXPIRED'); // exact start GREEN_OPEN -> GRAY_EXPIRED
     expect(teacherCells['15:00']?.color).toBe('GREEN_OPEN'); // future open unchanged
     expect(teacherCells['15:30']?.color).toBe('GRAY_OFF'); // future off unchanged
     expect(teacherCells['16:00']?.color).toBe('GRAY_LOCKED'); // future locked unchanged

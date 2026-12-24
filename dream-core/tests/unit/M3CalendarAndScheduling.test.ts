@@ -5950,10 +5950,10 @@ describe('Step 2 M3A-2/3/4 Cross-Price-Change, M1B Penetration, Group Grid & Mon
       '2026-12-06': 120,
     });
 
-    // Outside 1..7 days and past 10:00 -> GRAY_EXPIRED without CHILD_CONFLICT
-    expect(grid.days[0].cells['09:00'].color).toBe('GRAY_EXPIRED');
+    // Outside 1..7 days -> GRAY_OFF without CHILD_CONFLICT (only GREEN_OPEN maps to GRAY_EXPIRED)
+    expect(grid.days[0].cells['09:00'].color).toBe('GRAY_OFF');
     expect(grid.days[0].cells['09:00'].conflictReason).toBeUndefined();
-    expect(grid.days[1].cells['09:00'].color).toBe('GRAY_EXPIRED');
+    expect(grid.days[1].cells['09:00'].color).toBe('GRAY_OFF');
 
     // 2026-12-02: 09:00 conflicts with 1v1, 10:00 is GREEN_OPEN
     expect(grid.days[2].cells['09:00'].color).toBe('GRAY_OFF');
@@ -6052,8 +6052,8 @@ describe('Step 2 M3A-2/3/4 Cross-Price-Change, M1B Penetration, Group Grid & Mon
     expect(monGrid.days[0].cells['09:00'].color).toBe('GRAY_EXPIRED');
     expect(monGrid.days[0].cells['09:00'].spanRows).toBe(2);
     expect(monGrid.days[0].cells['09:30'].coveredByPrevSlot).toBe(true);
-    // Mon 11:00 single-slot fragment (past) -> GRAY_EXPIRED
-    expect(monGrid.days[0].cells['11:00'].color).toBe('GRAY_EXPIRED');
+    // Mon 11:00 single-slot fragment (past) -> GRAY_OFF (only GREEN_OPEN maps to GRAY_EXPIRED)
+    expect(monGrid.days[0].cells['11:00'].color).toBe('GRAY_OFF');
     // Wed 10:00 G-HOLD -> spanRows 2 and 10:30 coveredByPrevSlot
     expect(monGrid.days[2].cells['10:00'].color).toBe('RENEWAL_HOLD');
     expect(monGrid.days[2].cells['10:00'].spanRows).toBe(2);

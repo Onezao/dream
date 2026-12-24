@@ -137,6 +137,8 @@
             :key="student.id"
             :variant="student.status === 'ARCHIVED' ? 'archived' : 'neutral'"
             padding="p-3.5 space-y-2.5"
+            class="cursor-pointer transition hover:border-indigo-300"
+            @click="goToStudentDetail(student.id)"
           >
             <div class="flex items-start gap-3">
               <!-- Avatar / Initial -->
@@ -149,7 +151,7 @@
                   class="h-full w-full cursor-pointer"
                   :title="t('common.clickToZoom')"
                   :aria-label="t('common.clickToZoom')"
-                  @click="openAvatarPreview(avatarUrlMap[student.id], student.nickname)"
+                  @click.stop="openAvatarPreview(avatarUrlMap[student.id], student.nickname)"
                 >
                   <img
                     :src="avatarUrlMap[student.id]"
@@ -210,7 +212,7 @@
                     variant="compact-pill"
                     tone="neutral"
                     data-testid="card-copy-contact-btn"
-                    @click="handleCopyCardContact(student)"
+                    @click.stop="handleCopyCardContact(student)"
                   >
                     {{ copiedStudentId === student.id ? t('students.contactCopied') : t('students.copyContact') }}
                   </DreamButton>
@@ -219,18 +221,11 @@
                     variant="compact-pill"
                     tone="indigo"
                     data-testid="card-view-qr-btn"
-                    @click="openClassinQrLightbox(student)"
+                    @click.stop="openClassinQrLightbox(student)"
                   >
                     {{ t('students.viewClassinQr') }}
                   </DreamButton>
                 </div>
-
-                <p
-                  v-if="visibility.canSeeSchedulePrefs && 'preferredScheduleSlots' in student && student.preferredScheduleSlots.length > 0"
-                  class="truncate text-[12px] font-medium text-indigo-700"
-                >
-                  {{ t('students.schedulePrefs') }}: {{ student.preferredScheduleSlots.length }}
-                </p>
 
                 <p
                   v-if="role === 'teacher' && teacherCycleText(student)"
@@ -274,7 +269,7 @@
 
             <!-- Card Actions -->
             <div class="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/80 pt-2.5">
-              <DreamButton variant="text-link" @click="openDrawer(student.id)">
+              <DreamButton variant="text-link" @click.stop="goToStudentDetail(student.id)">
                 {{ t('students.openDrawer') }} →
               </DreamButton>
 
@@ -284,74 +279,18 @@
                   variant="compact-pill"
                   tone="neutral"
                   data-testid="card-view-schedule-btn"
-                  @click="openStudentSchedule(student)"
+                  @click.stop="openStudentSchedule(student)"
                 >
                   {{ t('students.viewSchedule') }}
-                </DreamButton>
-
-                <DreamButton
-                  v-if="role === 'parent' && student.status === 'ACTIVE'"
-                  variant="compact-pill"
-                  tone="neutral"
-                  @click="openEditOfficialModal(student as ParentStudentDto)"
-                >
-                  {{ t('common.edit') }}
-                </DreamButton>
-
-                <DreamButton
-                  v-if="(role === 'monitor' || role === 'admin') && student.status !== 'ARCHIVED'"
-                  variant="compact-pill"
-                  tone="neutral"
-                  data-testid="card-staff-edit-btn"
-                  @click="openStaffEditModal(student as MonitorStudentDto)"
-                >
-                  {{ t('students.editProfileBtn') }}
                 </DreamButton>
 
                 <DreamButton
                   v-if="visibility.canClaimByEmail && student.status === 'UNBOUND'"
                   variant="compact-pill"
                   tone="indigo"
-                  @click="openClaimByEmailModal(student.id)"
+                  @click.stop="openClaimByEmailModal(student.id)"
                 >
                   {{ t('students.claimByEmailBtn') }}
-                </DreamButton>
-
-                <DreamButton
-                  v-if="(role === 'parent' || role === 'monitor' || role === 'admin') && student.status !== 'ARCHIVED'"
-                  variant="compact-pill"
-                  tone="amber"
-                  @click="openConfirmAction('archive', student)"
-                >
-                  {{ t('students.archiveBtn') }}
-                </DreamButton>
-
-                <DreamButton
-                  v-if="(role === 'parent' || role === 'monitor' || role === 'admin') && student.status === 'ARCHIVED'"
-                  variant="compact-pill"
-                  tone="indigo"
-                  @click="openConfirmAction('reactivate', student)"
-                >
-                  {{ t('students.reactivateBtn') }}
-                </DreamButton>
-
-                <DreamButton
-                  v-if="role === 'parent'"
-                  variant="compact-pill"
-                  tone="rose"
-                  @click="openConfirmAction('delete', student)"
-                >
-                  {{ t('common.delete') }}
-                </DreamButton>
-
-                <DreamButton
-                  v-if="canDeleteStudent(student)"
-                  variant="compact-pill"
-                  tone="rose"
-                  data-testid="card-staff-delete-btn"
-                  @click="openConfirmAction('delete', student)"
-                >
-                  {{ t('common.delete') }}
                 </DreamButton>
               </div>
             </div>
@@ -412,6 +351,8 @@
             :key="archivedChild.id"
             variant="archived"
             padding="p-3 space-y-2 bg-white"
+            class="cursor-pointer transition hover:border-indigo-300"
+            @click="goToStudentDetail(archivedChild.id)"
           >
             <div class="flex items-center justify-between gap-2">
               <div class="min-w-0">
@@ -429,37 +370,20 @@
               </div>
             </div>
             <div class="flex items-center justify-between gap-2">
-              <DreamButton variant="text-link" @click="openDrawer(archivedChild.id)">
+              <DreamButton variant="text-link" @click.stop="goToStudentDetail(archivedChild.id)">
                 {{ t('students.openDrawer') }} →
               </DreamButton>
-              <div class="flex items-center gap-1.5">
-                <DreamButton
-                  variant="compact-pill"
-                  tone="indigo"
-                  :disabled="isParentLimitReached"
-                  @click="openConfirmAction('reactivate', archivedChild)"
-                >
-                  {{ t('students.reactivateBtn') }}
-                </DreamButton>
-                <DreamButton
-                  variant="compact-pill"
-                  tone="rose"
-                  @click="openConfirmAction('delete', archivedChild)"
-                >
-                  {{ t('common.delete') }}
-                </DreamButton>
-              </div>
             </div>
           </DreamCard>
         </div>
       </details>
     </div>
 
-    <!-- Create / Edit Official Student Bottom Sheet (3 Numbered Form-Section Cards) -->
+    <!-- Create Official Student Bottom Sheet -->
     <DreamBottomSheet
       v-model:visible="officialModalVisible"
       body-tone="muted"
-      :title="editingStudentId ? t('students.editOfficialTitle') : t('students.createOfficialTitle')"
+      :title="t('students.createOfficialTitle')"
       :error-message="officialModalError"
     >
       <div class="space-y-3">
@@ -482,7 +406,7 @@
               class="relative grid h-16 w-16 shrink-0 cursor-pointer place-items-center overflow-hidden rounded-full border border-slate-300 bg-slate-50/70 transition hover:border-indigo-500"
               :title="t('common.clickToZoom')"
               :aria-label="t('common.clickToZoom')"
-              @click="openAvatarPreview(officialAvatarPreviewUrl, displayOfficialNickname || officialForm.realName || '')"
+              @click="openAvatarPreview(officialAvatarPreviewUrl, previewCanonicalNickname || officialForm.realName || '')"
             >
               <img
                 :src="officialAvatarPreviewUrl"
@@ -533,7 +457,6 @@
               v-model="officialForm.englishName"
               required
               :maxlength="24"
-              :disabled="Boolean(editingStudentId)"
               :label="t('students.fields.englishName')"
               :error="officialFieldErrors.englishName"
             />
@@ -541,7 +464,6 @@
               v-model="officialForm.surnameInitial"
               required
               :maxlength="1"
-              :disabled="Boolean(editingStudentId)"
               :label="t('students.fields.surnameInitial')"
               :error="officialFieldErrors.surnameInitial"
             />
@@ -555,14 +477,12 @@
             />
           </div>
 
-          <!-- Nickname Suffix (Disabled in edit mode instead of hidden) -->
+          <!-- Nickname Suffix -->
           <div class="w-40">
             <DreamFormInput
               v-model="officialForm.nicknameSuffix"
               :maxlength="2"
-              :disabled="Boolean(editingStudentId)"
               :label="t('students.fields.nicknameSuffix')"
-              :hint="editingStudentId ? t('students.form.lockedFieldHint') : ''"
               :error="officialFieldErrors.nicknameSuffix"
             />
           </div>
@@ -605,60 +525,17 @@
           <!-- Optional ClassIn QR Upload -->
           <StudentClassinQrField
             v-model="officialForm.classinQrKey"
-            :student-id="editingStudentId"
             input-id="official-classin-qr-upload"
             test-id-prefix="official-classin-qr"
             @uploading-change="uploadingOfficialQr = $event"
           />
         </DreamCard>
 
-        <!-- Section 2: Preferred Schedule Slots -->
-        <DreamCard variant="form-section" padding="p-4 space-y-2.5">
-          <div class="flex items-center gap-2">
-            <span class="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-indigo-50 text-[11px] font-bold text-indigo-600">
-              2
-            </span>
-            <h3 class="text-[14px] font-bold text-slate-900">
-              {{ t('students.form.section2Title') }}
-              <span class="ml-1 text-[12px] font-normal text-slate-600">
-                {{ t('students.form.section2Optional') }}
-              </span>
-            </h3>
-          </div>
-          <p class="text-[12px] font-medium leading-relaxed text-slate-600">
-            {{ editingStudentId ? t('students.schedulePrefsReadonlyHint') : t('students.form.section2Hint') }}
-          </p>
-          <div class="space-y-1.5">
-            <div v-for="day in SCHEDULE_DAYS" :key="day" class="flex items-start gap-2">
-              <span class="w-9 shrink-0 pt-1.5 text-[12px] font-semibold text-slate-600">
-                {{ t(`students.weekdays.${day}`) }}
-              </span>
-              <div class="flex min-w-0 flex-1 flex-wrap gap-1">
-                <button
-                  v-for="period in SCHEDULE_PERIODS"
-                  :key="period"
-                  type="button"
-                  :disabled="Boolean(editingStudentId)"
-                  :class="[
-                    'h-7 shrink-0 rounded-full px-2.5 text-[11px] transition disabled:cursor-not-allowed disabled:opacity-60',
-                    isSlotSelected(day, period)
-                      ? 'bg-indigo-600 font-bold text-white'
-                      : 'bg-slate-100 font-medium text-slate-600 hover:bg-slate-200/80',
-                  ]"
-                  @click="toggleScheduleSlot(day, period)"
-                >
-                  {{ t(`students.periods.${period}`) }}
-                </button>
-              </div>
-            </div>
-          </div>
-        </DreamCard>
-
-        <!-- Section 3: Note & Save / Live Canonical Nickname Preview -->
+        <!-- Section 2: Note & Save / Live Canonical Nickname Preview -->
         <DreamCard variant="form-section" padding="p-4 space-y-3">
           <div class="flex items-center gap-2">
             <span class="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-indigo-50 text-[11px] font-bold text-indigo-600">
-              3
+              2
             </span>
             <h3 class="text-[14px] font-bold text-slate-900">
               {{ t('students.form.section3Title') }}
@@ -668,7 +545,7 @@
           <div class="rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 space-y-1">
             <div class="flex items-center justify-between text-[12px]">
               <span class="font-semibold text-slate-700">
-                {{ editingStudentId ? t('students.nicknameLockedTitle') : t('students.nicknamePreviewTitle') }}
+                {{ t('students.nicknamePreviewTitle') }}
               </span>
               <span class="font-medium text-slate-600">
                 {{ t('students.nicknameUniqueHint') }}
@@ -676,11 +553,11 @@
             </div>
             <div
               class="break-all font-mono text-[18px] font-bold"
-              :class="displayOfficialNickname ? 'text-slate-900' : 'text-slate-600'"
+              :class="previewCanonicalNickname ? 'text-slate-900' : 'text-slate-600'"
             >
-              {{ displayOfficialNickname || t('students.nicknamePlaceholderHint') }}
+              {{ previewCanonicalNickname || t('students.nicknamePlaceholderHint') }}
             </div>
-            <div v-if="!editingStudentId" class="min-h-[18px] text-[12px] font-medium">
+            <div class="min-h-[18px] text-[12px] font-medium">
               <span v-if="checkingNickname" class="text-amber-700">
                 {{ t('students.checkingNickname') }}
               </span>
@@ -969,97 +846,6 @@
       </template>
     </DreamBottomSheet>
 
-    <!-- Staff Edit Student Bottom Sheet (Monitor / Admin) -->
-    <DreamBottomSheet
-      v-model:visible="staffEditModalVisible"
-      body-tone="muted"
-      :title="t('students.editStaffTitle')"
-      :subtitle="staffEditTargetNickname"
-      :error-message="staffEditModalError"
-    >
-      <div class="space-y-3">
-        <DreamCard variant="form-section" padding="p-4 space-y-3.5">
-          <DreamFormInput
-            v-model="staffEditForm.contactInfo"
-            name="contactInfo"
-            data-testid="staff-edit-contact-info-input"
-            required
-            :maxlength="64"
-            :label="t('students.fields.contactInfo')"
-            :placeholder="t('students.contactInfoPlaceholder')"
-            :error="staffEditFieldErrors.contactInfo"
-          />
-
-          <StudentClassinQrField
-            v-model="staffEditForm.classinQrKey"
-            :student-id="staffEditTargetId"
-            input-id="staff-classin-qr-upload"
-            test-id-prefix="staff-classin-qr"
-            @uploading-change="uploadingStaffQr = $event"
-          />
-
-          <template v-if="canStaffEditIdentity">
-            <DreamFormInput
-              v-model="staffEditForm.realName"
-              :maxlength="32"
-              :label="t('students.fields.realName')"
-              :error="staffEditFieldErrors.realName"
-            />
-            <DreamFormInput
-              v-model="staffEditForm.age"
-              type="number"
-              inputmode="numeric"
-              required
-              :label="t('students.fields.age')"
-              :error="staffEditFieldErrors.age"
-            />
-            <div class="space-y-1.5">
-              <span class="block px-0.5 text-[12px] font-bold text-slate-600">
-                {{ t('students.fields.gender') }}
-              </span>
-              <div class="grid grid-cols-3 gap-2">
-                <button
-                  v-for="genderOpt in (['male', 'female', 'undisclosed'] as const)"
-                  :key="genderOpt"
-                  type="button"
-                  :class="[
-                    'h-11 rounded-xl border px-2 text-[14px] font-semibold transition',
-                    staffEditForm.gender === genderOpt
-                      ? 'border-indigo-500 bg-indigo-50/60 text-indigo-950 ring-1 ring-indigo-500'
-                      : 'border-slate-200 bg-slate-50/60 text-slate-700 hover:bg-slate-100',
-                  ]"
-                  @click="staffEditForm.gender = genderOpt"
-                >
-                  {{ t(`students.gender.${genderOpt}`) }}
-                </button>
-              </div>
-            </div>
-          </template>
-          <p v-else class="text-[12px] font-medium leading-relaxed text-slate-600">
-            {{ t('students.staffIdentityReadonlyHint') }}
-          </p>
-        </DreamCard>
-      </div>
-
-      <template #footer>
-        <div class="flex gap-2.5">
-          <DreamButton variant="secondary" class="flex-1" @click="staffEditModalVisible = false">
-            {{ t('common.cancel') }}
-          </DreamButton>
-          <DreamButton
-            variant="primary"
-            class="flex-[2]"
-            :loading="savingStaffEdit"
-            :disabled="uploadingStaffQr"
-            data-testid="staff-edit-save-btn"
-            @click="submitStaffEditModal"
-          >
-            {{ t('common.save') }}
-          </DreamButton>
-        </div>
-      </template>
-    </DreamBottomSheet>
-
     <!-- ClassIn QR Lightbox Modal (Monitor / Admin) -->
     <DreamModal
       v-model:visible="qrLightboxVisible"
@@ -1109,60 +895,6 @@
       </template>
     </DreamModal>
 
-    <!-- Archive / Reactivate / Delete Confirmation Modal -->
-    <DreamModal
-      v-model:visible="confirmModalVisible"
-      :title="confirmModalTitle"
-      :error-message="confirmModalError"
-    >
-      <p class="text-[13px] font-medium leading-relaxed text-slate-700">
-        {{ confirmModalDesc }}
-      </p>
-
-      <div
-        v-if="archiveBlockedDetails"
-        data-testid="archive-blocked-details"
-        class="mt-3 space-y-2 rounded-xl border border-amber-200 bg-amber-50/70 p-3"
-      >
-        <p class="text-[13px] font-bold text-amber-900">
-          {{ t('students.archiveBlocked.title') }}
-        </p>
-        <div
-          v-for="itemKey in ARCHIVE_BLOCKED_ITEM_KEYS"
-          :key="itemKey"
-          class="flex items-center justify-between gap-3 text-[12px] font-medium text-amber-900"
-        >
-          <span>{{ t(`students.archiveBlocked.items.${itemKey}`) }}</span>
-          <span class="font-mono font-bold">{{ archiveBlockedDetails[itemKey] }}</span>
-        </div>
-        <p class="pt-1 text-[12px] font-medium leading-relaxed text-amber-800">
-          {{ t('students.archiveBlocked.hint') }}
-        </p>
-      </div>
-
-      <template #footer>
-        <DreamButton variant="secondary" @click="confirmModalVisible = false">
-          {{ t('common.cancel') }}
-        </DreamButton>
-        <DreamButton
-          :variant="confirmTarget?.action === 'delete' ? 'danger' : 'primary'"
-          :loading="executingConfirm"
-          @click="executeConfirmAction"
-        >
-          {{ t('common.confirm') }}
-        </DreamButton>
-      </template>
-    </DreamModal>
-
-    <!-- Student Drawer -->
-    <StudentDrawer
-      :visible="drawerVisible"
-      :role="role"
-      :student-id="drawerStudentId"
-      @close="drawerVisible = false"
-      @updated="loadStudents"
-    />
-
     <!-- Avatar Lightbox -->
     <DreamImagePreviewModal
       v-model:visible="avatarPreviewVisible"
@@ -1194,7 +926,7 @@ import {
   uploadProportionalWebpAsset,
   type MonitorProfileDto,
 } from '../../api/staff';
-import { extractApiErrorCode, parseApiFormError } from '../../utils/apiError';
+import { parseApiFormError } from '../../utils/apiError';
 import {
   copyTextToClipboard,
   fetchStudentClassinQrReadUrl,
@@ -1202,17 +934,13 @@ import {
   validateContactInfo,
 } from '../../utils/studentContact';
 import StudentClassinQrField from './StudentClassinQrField.vue';
-import StudentDrawer from './StudentDrawer.vue';
 import {
-  archiveStudent,
   checkNicknameAvailability,
   claimByEmail,
   confirmSelfClaim,
   createAdminTrialStudent,
   createMonitorTrialStudent,
   createParentStudent,
-  deleteParentStudent,
-  deleteStaffStudent,
   getStudentRoleVisibility,
   listAdminStudents,
   listAdminTrialSegments,
@@ -1221,46 +949,30 @@ import {
   listParentStudents,
   listTeacherStudents,
   previewSelfClaim,
-  reactivateStudent,
-  updateAdminStudent,
-  updateMonitorStudent,
-  updateParentStudent,
   type AdminStudentDto,
   type AdminTrialSegmentsDto,
   type CreateTrialStudentPayload,
   type MonitorStudentDto,
   type NicknameAvailabilityDto,
   type ParentStudentDto,
-  type PreferredScheduleSlotDto,
   type RoleScopedStudentDto,
-  type SchedulePeriod,
-  type ScheduleSlotPreferenceInput,
   type SelfClaimPreviewDto,
   type StudentGender,
-  type StudentProfileStatus,
   type StudentRole,
   type TeacherStudentDto,
-  type UpdateStaffStudentPayload,
 } from '../../api/students';
-
-const SCHEDULE_DAYS = [1, 2, 3, 4, 5, 6, 7] as const;
-const SCHEDULE_PERIODS: readonly SchedulePeriod[] = [
-  'MORNING_06_11',
-  'NOON_10_15',
-  'AFTERNOON_14_19',
-  'EVENING_18_24',
-];
-
-const START_TIME_TO_PERIOD: Record<string, SchedulePeriod> = {
-  '06:00': 'MORNING_06_11',
-  '10:00': 'NOON_10_15',
-  '14:00': 'AFTERNOON_14_19',
-  '18:00': 'EVENING_18_24',
-};
 
 type AdminTabKey = 'all' | keyof AdminTrialSegmentsDto;
 type MonitorTabKey = 'all' | 'trial' | 'group' | 'holder';
-type ConfirmActionType = 'archive' | 'reactivate' | 'delete';
+
+const VALID_ADMIN_TABS: readonly AdminTabKey[] = [
+  'all',
+  'pendingClaim',
+  'inTrial',
+  'converted',
+  'archived',
+];
+const VALID_MONITOR_TABS: readonly MonitorTabKey[] = ['all', 'trial', 'group', 'holder'];
 
 const { t } = useI18n();
 const route = useRoute();
@@ -1295,15 +1007,32 @@ const searchQuery = ref('');
 const selectedChildId = ref<string>('all');
 const avatarUrlMap = reactive<Record<string, string>>({});
 
-const drawerVisible = ref(false);
-const drawerStudentId = ref<string | null>(null);
+function parseQueryString(value: unknown): string {
+  return typeof value === 'string' ? value : '';
+}
+
+function syncFiltersFromQuery() {
+  searchQuery.value = parseQueryString(route.query.q);
+  const rawSegment = parseQueryString(route.query.segment);
+  activeAdminTab.value = VALID_ADMIN_TABS.includes(rawSegment as AdminTabKey)
+    ? (rawSegment as AdminTabKey)
+    : 'all';
+  const rawTab = parseQueryString(route.query.tab);
+  activeMonitorTab.value = VALID_MONITOR_TABS.includes(rawTab as MonitorTabKey)
+    ? (rawTab as MonitorTabKey)
+    : 'all';
+  const rawMonitorId = parseQueryString(route.query.monitorId);
+  selectedMonitorFilter.value = rawMonitorId || 'all';
+  const rawChildId = parseQueryString(route.query.childId);
+  selectedChildId.value = rawChildId || 'all';
+}
+
+syncFiltersFromQuery();
 
 const officialModalVisible = ref(false);
 const savingOfficial = ref(false);
 const officialModalError = ref('');
 const officialFieldErrors = ref<Record<string, string>>({});
-const editingStudentId = ref<string | null>(null);
-const editingLockedNickname = ref('');
 const checkingNickname = ref(false);
 const nicknameCheckResult = ref<NicknameAvailabilityDto | null>(null);
 const officialAvatarPreviewUrl = ref('');
@@ -1322,7 +1051,6 @@ const officialForm = reactive({
   avatarKey: null as string | null,
   contactInfo: '',
   classinQrKey: null as string | null,
-  preferredScheduleSlots: [] as ScheduleSlotPreferenceInput[],
 });
 
 const selfClaimModalVisible = ref(false);
@@ -1351,22 +1079,6 @@ const trialForm = reactive({
   classinQrKey: null as string | null,
 });
 
-const staffEditModalVisible = ref(false);
-const savingStaffEdit = ref(false);
-const uploadingStaffQr = ref(false);
-const staffEditModalError = ref('');
-const staffEditFieldErrors = ref<Record<string, string>>({});
-const staffEditTargetId = ref<string | null>(null);
-const staffEditTargetNickname = ref('');
-const staffEditTargetStatus = ref<StudentProfileStatus>('ACTIVE');
-const staffEditForm = reactive({
-  contactInfo: '',
-  classinQrKey: null as string | null,
-  realName: '',
-  age: '' as string | number,
-  gender: 'undisclosed' as StudentGender,
-});
-
 const copiedStudentId = ref<string | null>(null);
 let cardCopyTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -1393,29 +1105,6 @@ const claimEmailModalError = ref('');
 const claimEmailFieldErrors = ref<Record<string, string>>({});
 const claimEmailTarget = reactive({ studentId: '', email: '' });
 
-const confirmModalVisible = ref(false);
-const executingConfirm = ref(false);
-const confirmModalError = ref('');
-const confirmTarget = ref<{ action: ConfirmActionType; student: RoleScopedStudentDto } | null>(null);
-
-interface ArchiveBlockedDetails {
-  unscheduledLessons: number;
-  scheduledLessons: number;
-  renewalHolds: number;
-  activeOrders: number;
-  unsettledSettlements: number;
-}
-
-const ARCHIVE_BLOCKED_ITEM_KEYS = [
-  'unscheduledLessons',
-  'scheduledLessons',
-  'renewalHolds',
-  'activeOrders',
-  'unsettledSettlements',
-] as const;
-
-const archiveBlockedDetails = ref<ArchiveBlockedDetails | null>(null);
-
 let nicknameDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
 const previewCanonicalNickname = computed(() => {
@@ -1428,10 +1117,6 @@ const previewCanonicalNickname = computed(() => {
   const suffix = officialForm.nicknameSuffix.trim().toLowerCase();
   return `${en}${initial}${suffix}${ageStr}`;
 });
-
-const displayOfficialNickname = computed(() =>
-  editingStudentId.value ? editingLockedNickname.value : previewCanonicalNickname.value
-);
 
 const previewTrialNickname = computed(() => {
   const en = trialForm.englishName.trim();
@@ -1484,10 +1169,6 @@ const monitorRelationTabs = computed(() => {
   ];
 });
 
-const canStaffEditIdentity = computed(
-  () => role.value === 'admin' || (role.value === 'monitor' && staffEditTargetStatus.value === 'UNBOUND')
-);
-
 const monitorFilterOptions = computed(() => [
   { value: 'all', label: t('students.monitorFilterAll') },
   ...adminMonitors.value
@@ -1533,12 +1214,6 @@ function getMonitorTagView(student: RoleScopedStudentDto): { visible: string[]; 
     visible: names.slice(0, 2),
     overflow: Math.max(0, names.length - 2),
   };
-}
-
-function canDeleteStudent(student: RoleScopedStudentDto): boolean {
-  if (role.value === 'monitor') return student.status === 'UNBOUND';
-  if (role.value === 'admin') return student.status !== 'ARCHIVED';
-  return false;
 }
 
 function compareStudentEnglishName(a: RoleScopedStudentDto, b: RoleScopedStudentDto): number {
@@ -1615,28 +1290,6 @@ const displayedStudents = computed<RoleScopedStudentDto[]>(() => {
   return base
     .filter((student) => matchesSearchQuery(student, searchQuery.value))
     .sort(compareStudentEnglishName);
-});
-
-const confirmModalTitle = computed(() => {
-  if (!confirmTarget.value) return '';
-  if (confirmTarget.value.action === 'archive') return t('students.confirmArchiveTitle');
-  if (confirmTarget.value.action === 'reactivate') return t('students.confirmReactivateTitle');
-  return t('students.confirmDeleteTitle');
-});
-
-const confirmModalDesc = computed(() => {
-  if (!confirmTarget.value) return '';
-  const name = confirmTarget.value.student.nickname;
-  if (confirmTarget.value.action === 'archive') {
-    return t('students.confirmArchiveDesc', { name });
-  }
-  if (confirmTarget.value.action === 'reactivate') {
-    return t('students.confirmReactivateDesc', { name });
-  }
-  if (role.value === 'parent') {
-    return t('students.confirmDeleteDesc', { name });
-  }
-  return t('students.staffDeleteConfirmDesc', { name });
 });
 
 function getAvatarInitial(student: RoleScopedStudentDto): string {
@@ -1725,9 +1378,8 @@ function resetStaffFilters() {
   selectedMonitorFilter.value = 'all';
 }
 
-function openDrawer(id: string) {
-  drawerStudentId.value = id;
-  drawerVisible.value = true;
+function goToStudentDetail(id: string) {
+  void router.push(`/${role.value}/students/${id}`);
 }
 
 function canViewSchedule(student: RoleScopedStudentDto): boolean {
@@ -1754,38 +1406,7 @@ function openStudentSchedule(student: RoleScopedStudentDto): void {
   }
 }
 
-function isSlotSelected(dayOfWeek: number, period: SchedulePeriod): boolean {
-  return officialForm.preferredScheduleSlots.some(
-    (s) => s.dayOfWeek === dayOfWeek && s.period === period
-  );
-}
-
-function toggleScheduleSlot(dayOfWeek: number, period: SchedulePeriod) {
-  if (editingStudentId.value) return;
-  const idx = officialForm.preferredScheduleSlots.findIndex(
-    (s) => s.dayOfWeek === dayOfWeek && s.period === period
-  );
-  if (idx >= 0) {
-    officialForm.preferredScheduleSlots.splice(idx, 1);
-  } else if (officialForm.preferredScheduleSlots.length < 28) {
-    officialForm.preferredScheduleSlots.push({ dayOfWeek, period });
-  }
-}
-
-function mapDbSlotsToInputs(slots: PreferredScheduleSlotDto[]): ScheduleSlotPreferenceInput[] {
-  const result: ScheduleSlotPreferenceInput[] = [];
-  for (const slot of slots) {
-    const period = START_TIME_TO_PERIOD[slot.startTime];
-    if (period) {
-      result.push({ dayOfWeek: slot.weekday, period });
-    }
-  }
-  return result;
-}
-
 function openCreateOfficialModal() {
-  editingStudentId.value = null;
-  editingLockedNickname.value = '';
   nicknameCheckResult.value = null;
   checkingNickname.value = false;
   officialModalError.value = '';
@@ -1799,29 +1420,7 @@ function openCreateOfficialModal() {
   officialForm.avatarKey = null;
   officialForm.contactInfo = '';
   officialForm.classinQrKey = null;
-  officialForm.preferredScheduleSlots = [];
   officialAvatarPreviewUrl.value = '';
-  officialModalVisible.value = true;
-}
-
-function openEditOfficialModal(student: ParentStudentDto) {
-  editingStudentId.value = student.id;
-  editingLockedNickname.value = student.nickname;
-  nicknameCheckResult.value = null;
-  checkingNickname.value = false;
-  officialModalError.value = '';
-  officialFieldErrors.value = {};
-  officialForm.realName = student.realName;
-  officialForm.englishName = student.englishName;
-  officialForm.surnameInitial = student.surnameInitial;
-  officialForm.nicknameSuffix = student.nicknameSuffix ?? '';
-  officialForm.age = student.age;
-  officialForm.gender = student.gender ?? 'undisclosed';
-  officialForm.avatarKey = student.avatarKey ?? null;
-  officialForm.contactInfo = resolveStudentContact(student);
-  officialForm.classinQrKey = student.classinQrKey ?? null;
-  officialForm.preferredScheduleSlots = mapDbSlotsToInputs(student.preferredScheduleSlots ?? []);
-  officialAvatarPreviewUrl.value = avatarUrlMap[student.id] ?? '';
   officialModalVisible.value = true;
 }
 
@@ -1858,7 +1457,7 @@ watch(previewCanonicalNickname, (nextNick) => {
     clearTimeout(nicknameDebounceTimer);
     nicknameDebounceTimer = null;
   }
-  if (editingStudentId.value || !officialModalVisible.value) {
+  if (!officialModalVisible.value) {
     return;
   }
   if (!nextNick || !/^[A-Za-z]{1,24}[A-Z][a-z]{0,2}\d{1,2}$/.test(nextNick)) {
@@ -1880,13 +1479,11 @@ watch(previewCanonicalNickname, (nextNick) => {
 
 function validateOfficialForm(): boolean {
   const errors: Record<string, string> = {};
-  if (!editingStudentId.value) {
-    if (!officialForm.englishName.trim()) {
-      errors.englishName = t('common.fieldRequired', { field: t('students.fields.englishName') });
-    }
-    if (!officialForm.surnameInitial.trim()) {
-      errors.surnameInitial = t('common.fieldRequired', { field: t('students.fields.surnameInitial') });
-    }
+  if (!officialForm.englishName.trim()) {
+    errors.englishName = t('common.fieldRequired', { field: t('students.fields.englishName') });
+  }
+  if (!officialForm.surnameInitial.trim()) {
+    errors.surnameInitial = t('common.fieldRequired', { field: t('students.fields.surnameInitial') });
   }
   const ageNum = Number(officialForm.age);
   if (officialForm.age === '' || !Number.isFinite(ageNum) || ageNum < 1 || ageNum > 99) {
@@ -1914,31 +1511,17 @@ async function submitOfficialModal() {
   officialModalError.value = '';
   officialFieldErrors.value = {};
   try {
-    if (editingStudentId.value) {
-      await updateParentStudent(editingStudentId.value, {
-        realName: officialForm.realName.trim(),
-        age: Number(officialForm.age),
-        gender: officialForm.gender,
-        contactInfo: officialForm.contactInfo.trim(),
-        classinQrKey: officialForm.classinQrKey,
-        ...(officialForm.avatarKey !== null ? { avatarKey: officialForm.avatarKey } : {}),
-      });
-    } else {
-      await createParentStudent({
-        realName: officialForm.realName.trim(),
-        englishName: officialForm.englishName.trim(),
-        surnameInitial: officialForm.surnameInitial.trim().toUpperCase(),
-        nicknameSuffix: officialForm.nicknameSuffix.trim().toLowerCase(),
-        age: Number(officialForm.age),
-        gender: officialForm.gender,
-        contactInfo: officialForm.contactInfo.trim(),
-        ...(officialForm.classinQrKey ? { classinQrKey: officialForm.classinQrKey } : {}),
-        ...(officialForm.avatarKey ? { avatarKey: officialForm.avatarKey } : {}),
-        ...(officialForm.preferredScheduleSlots.length > 0
-          ? { preferredScheduleSlots: officialForm.preferredScheduleSlots }
-          : {}),
-      });
-    }
+    await createParentStudent({
+      realName: officialForm.realName.trim(),
+      englishName: officialForm.englishName.trim(),
+      surnameInitial: officialForm.surnameInitial.trim().toUpperCase(),
+      nicknameSuffix: officialForm.nicknameSuffix.trim().toLowerCase(),
+      age: Number(officialForm.age),
+      gender: officialForm.gender,
+      contactInfo: officialForm.contactInfo.trim(),
+      ...(officialForm.classinQrKey ? { classinQrKey: officialForm.classinQrKey } : {}),
+      ...(officialForm.avatarKey ? { avatarKey: officialForm.avatarKey } : {}),
+    });
     officialModalVisible.value = false;
     await loadStudents();
     await authStore.fetchDreamContext().catch(() => null);
@@ -2141,88 +1724,6 @@ async function submitTrialModal() {
   }
 }
 
-function openStaffEditModal(student: MonitorStudentDto) {
-  if (student.status === 'ARCHIVED') return;
-  staffEditModalError.value = '';
-  staffEditFieldErrors.value = {};
-  staffEditTargetId.value = student.id;
-  staffEditTargetNickname.value = student.nickname;
-  staffEditTargetStatus.value = student.status;
-  staffEditForm.contactInfo = resolveStudentContact(student);
-  staffEditForm.classinQrKey = student.classinQrKey ?? null;
-  staffEditForm.realName = student.realName ?? '';
-  staffEditForm.age = student.age;
-  staffEditForm.gender = student.gender ?? 'undisclosed';
-  staffEditModalVisible.value = true;
-}
-
-function validateStaffEditForm(): boolean {
-  const errors: Record<string, string> = {};
-  const contactErr = validateContactInfo(staffEditForm.contactInfo);
-  if (contactErr === 'required') {
-    errors.contactInfo = t('common.fieldRequired', { field: t('students.fields.contactInfo') });
-  } else if (contactErr === 'length') {
-    errors.contactInfo = t('students.validation.contactInfoLength');
-  }
-  if (canStaffEditIdentity.value) {
-    const ageNum = Number(staffEditForm.age);
-    if (staffEditForm.age === '' || !Number.isFinite(ageNum) || ageNum < 1 || ageNum > 99) {
-      errors.age = t('students.validation.ageRange');
-    }
-  }
-  staffEditFieldErrors.value = errors;
-  const firstError = Object.values(errors)[0];
-  if (firstError) {
-    staffEditModalError.value = firstError;
-    return false;
-  }
-  staffEditModalError.value = '';
-  return true;
-}
-
-async function submitStaffEditModal() {
-  if (!staffEditTargetId.value || (role.value !== 'monitor' && role.value !== 'admin')) {
-    return;
-  }
-  if (!validateStaffEditForm()) return;
-  savingStaffEdit.value = true;
-  staffEditModalError.value = '';
-  staffEditFieldErrors.value = {};
-  try {
-    const payload: UpdateStaffStudentPayload = {
-      contactInfo: staffEditForm.contactInfo.trim(),
-      classinQrKey: staffEditForm.classinQrKey,
-      ...(canStaffEditIdentity.value
-        ? {
-            realName: staffEditForm.realName.trim(),
-            age: Number(staffEditForm.age),
-            gender: staffEditForm.gender,
-          }
-        : {}),
-    };
-    if (role.value === 'admin') {
-      await updateAdminStudent(staffEditTargetId.value, payload);
-    } else {
-      await updateMonitorStudent(staffEditTargetId.value, payload);
-    }
-    staffEditModalVisible.value = false;
-    await loadStudents();
-  } catch (err) {
-    const parsed = parseApiFormError(err, {
-      contactInfo: t('students.fields.contactInfo'),
-      classinQrKey: t('students.classinQr'),
-      realName: t('students.fields.realName'),
-      age: t('students.fields.age'),
-      gender: t('students.fields.gender'),
-    });
-    staffEditFieldErrors.value = parsed.fieldErrors;
-    staffEditModalError.value =
-      parsed.summary || (err instanceof Error ? err.message : t('common.saveFailed'));
-  } finally {
-    savingStaffEdit.value = false;
-  }
-}
-
 async function handleCopyCardContact(student: RoleScopedStudentDto) {
   const contact = resolveStudentContact(student);
   if (!contact) return;
@@ -2306,62 +1807,6 @@ async function submitClaimByEmail() {
   }
 }
 
-function openConfirmAction(action: ConfirmActionType, student: RoleScopedStudentDto) {
-  confirmModalError.value = '';
-  archiveBlockedDetails.value = null;
-  confirmTarget.value = { action, student };
-  confirmModalVisible.value = true;
-}
-
-function isArchiveBlockedDetails(value: unknown): value is ArchiveBlockedDetails {
-  if (!value || typeof value !== 'object') return false;
-  const record = value as Record<string, unknown>;
-  return ARCHIVE_BLOCKED_ITEM_KEYS.every((key) => typeof record[key] === 'number');
-}
-
-async function executeConfirmAction() {
-  if (!confirmTarget.value) return;
-  const { action, student } = confirmTarget.value;
-  executingConfirm.value = true;
-  confirmModalError.value = '';
-  archiveBlockedDetails.value = null;
-  try {
-    if (action === 'archive') {
-      if (role.value === 'teacher') return;
-      await archiveStudent(role.value, student.id);
-    } else if (action === 'reactivate') {
-      if (role.value === 'teacher') return;
-      await reactivateStudent(role.value, student.id);
-    } else if (role.value === 'parent') {
-      await deleteParentStudent(student.id);
-    } else if (role.value === 'monitor' || role.value === 'admin') {
-      await deleteStaffStudent(role.value, student.id);
-    } else {
-      return;
-    }
-    confirmModalVisible.value = false;
-    archiveBlockedDetails.value = null;
-    await loadStudents();
-    if (role.value === 'parent' || action === 'delete') {
-      await authStore.fetchDreamContext().catch(() => null);
-    }
-  } catch (err) {
-    if (action === 'archive' && extractApiErrorCode(err) === 'ARCHIVE_BLOCKED_ACTIVE_ASSETS') {
-      const details = (err as { response?: { data?: { details?: unknown } } }).response?.data
-        ?.details;
-      if (isArchiveBlockedDetails(details)) {
-        archiveBlockedDetails.value = details as ArchiveBlockedDetails;
-      } else {
-        confirmModalError.value = err instanceof Error ? err.message : t('common.saveFailed');
-      }
-    } else {
-      confirmModalError.value = err instanceof Error ? err.message : t('common.saveFailed');
-    }
-  } finally {
-    executingConfirm.value = false;
-  }
-}
-
 onMounted(() => {
   void loadStudents();
 });
@@ -2375,12 +1820,46 @@ onBeforeUnmount(() => {
   }
 });
 
+function buildFilterQuery() {
+  const next: Record<string, string> = {};
+  const trimmedSearch = searchQuery.value.trim();
+  if (trimmedSearch) next.q = trimmedSearch;
+  if (role.value === 'admin') {
+    if (activeAdminTab.value !== 'all') next.segment = activeAdminTab.value;
+    if (selectedMonitorFilter.value !== 'all') next.monitorId = selectedMonitorFilter.value;
+  } else if (role.value === 'monitor') {
+    if (activeMonitorTab.value !== 'all') next.tab = activeMonitorTab.value;
+  } else if (role.value === 'parent') {
+    if (selectedChildId.value !== 'all') next.childId = selectedChildId.value;
+  }
+  return next;
+}
+
+watch(
+  [searchQuery, activeAdminTab, activeMonitorTab, selectedMonitorFilter, selectedChildId],
+  () => {
+    const next = buildFilterQuery();
+    const current = {
+      ...(typeof route.query.q === 'string' && route.query.q ? { q: route.query.q } : {}),
+      ...(typeof route.query.segment === 'string' && route.query.segment
+        ? { segment: route.query.segment }
+        : {}),
+      ...(typeof route.query.tab === 'string' && route.query.tab ? { tab: route.query.tab } : {}),
+      ...(typeof route.query.monitorId === 'string' && route.query.monitorId
+        ? { monitorId: route.query.monitorId }
+        : {}),
+      ...(typeof route.query.childId === 'string' && route.query.childId
+        ? { childId: route.query.childId }
+        : {}),
+    };
+    if (JSON.stringify(next) !== JSON.stringify(current)) {
+      void router.replace({ query: next });
+    }
+  }
+);
+
 watch(role, () => {
-  searchQuery.value = '';
-  selectedChildId.value = 'all';
-  activeAdminTab.value = 'all';
-  activeMonitorTab.value = 'all';
-  selectedMonitorFilter.value = 'all';
+  syncFiltersFromQuery();
   void loadStudents();
 });
 </script>

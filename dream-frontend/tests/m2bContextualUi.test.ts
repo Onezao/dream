@@ -11,7 +11,7 @@ function readSource(relativePath: string): string {
 describe('M2B contextual deduction entries and parent transparency', () => {
   const ordersView = readSource('src/views/orders/OrdersView.vue');
   const orderDetailView = readSource('src/views/orders/OrderDetailView.vue');
-  const studentDrawer = readSource('src/views/students/StudentDrawer.vue');
+  const studentDetail = readSource('src/views/students/StudentDetailView.vue');
   const parentAssetsView = readSource('src/views/workspace/ParentAssetsView.vue');
   const ordersApi = readSource('src/api/orders.ts');
   const workspaceApi = readSource('src/api/workspace.ts');
@@ -55,16 +55,15 @@ describe('M2B contextual deduction entries and parent transparency', () => {
     expect(orderDetailView).toContain('query: { studentProfileId }');
   });
 
-  it('exposes the student drawer deduction entry for admin/monitor on active profiles', () => {
-    expect(studentDrawer).toContain("props.role === 'admin' || props.role === 'monitor'");
-    expect(studentDrawer).toContain('canEnterDeductions');
-    expect(studentDrawer).toContain('drawer-deduction-entry-btn');
-    expect(studentDrawer).toContain('deductions.entryFromStudent');
-    expect(studentDrawer).toContain('goToDeductions');
-    expect(studentDrawer).toContain("emit('close')");
-    expect(studentDrawer).toContain("'/admin/deductions'");
-    expect(studentDrawer).toContain("'/monitor/deductions'");
-    expect(studentDrawer).toContain('query: { studentProfileId }');
+  it('exposes the student detail deduction entry for admin/monitor on active profiles', () => {
+    expect(studentDetail).toContain("props.role === 'admin' || props.role === 'monitor'");
+    expect(studentDetail).toContain('canEnterDeductions');
+    expect(studentDetail).toContain('drawer-deduction-entry-btn');
+    expect(studentDetail).toContain('deductions.entryFromStudent');
+    expect(studentDetail).toContain('goToDeductions');
+    expect(studentDetail).toContain("'/admin/deductions'");
+    expect(studentDetail).toContain("'/monitor/deductions'");
+    expect(studentDetail).toContain('query: { studentProfileId }');
   });
 
   it('adds totalPoints and financeRemark to workspace movements', () => {

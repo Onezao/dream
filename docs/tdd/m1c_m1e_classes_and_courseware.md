@@ -9,7 +9,7 @@
 | **关联底座 / 规范 TDD** | [TECHNICAL_MODULE_ARCHITECTURE.md](../TECHNICAL_MODULE_ARCHITECTURE.md) / [infra_shared_foundations.md](./infra_shared_foundations.md) / [m0_workspace_shell.md](./m0_workspace_shell.md) / [m1a_student_profile.md](./m1a_student_profile.md) / [m1b_teacher_and_monitor.md](./m1b_teacher_and_monitor.md) |
 | **文档状态** | 已评审定稿 (Approved - 完成红队审查与决策闭环) |
 | **适用工程规范** | [GEMINI.md](../../GEMINI.md) / [TDD_STANDARDS.md](../TDD_STANDARDS.md) / [CODING_STANDARDS.md](../CODING_STANDARDS.md) / [BUSINESS_RULES.md](../BUSINESS_RULES.md) / [GLOSSARY.md](../GLOSSARY.md) / [DESIGN.md](../../DESIGN.md) |
-| **创建与更新日期** | 2026-12-01 (初稿定稿后依据红队评审加固：阶段 ②→① 同事务复核不依赖调用方结论、`FOR SHARE` 跨表锁消除解散 TOCTOU 孤儿、`courseware_levels(id, courseware_id)` 复合外键防跨课件挂级、`L5 ClassDissolveWorkflow` 如实拆分为 Phase 2 骨架+下游接线波次；同步已拍板确认 `short_name` 仅校验 `2–12` 字及全平台大小写不敏感唯一性、不做学员隐私扫描) |
+| **创建与更新日期** | 2026-12-01 (初稿定稿后依据红队评审加固：阶段 ②→① 同事务复核不依赖调用方结论、`FOR SHARE` 跨表锁消除解散 TOCTOU 孤儿、`courseware_levels(id, courseware_id)` 复合外键防跨课件挂级、`L5 ClassDissolveWorkflow` 如实拆分为 Phase 2 骨架+下游接线波次；同步已拍板确认 `short_name` 仅校验 `2–12` 字及全平台大小写不敏感唯一性、不做学员隐私扫描) ｜ 2026-12-24 (**老师端 1v1 课件新增权限闭环与首页就地新增，零 DB 迁移**：① 拆分 `LearningProgressAuthPort.assertCanBindCourseware?` 与 `assertCanManageBindings`，`bindCourseware` 走 `'bind'`、`removeCourseware` 维持 `'manage'` 对 `teacher` 恒返 `403`；② `TimeslotMapper` 新增 `hasRecentCompletedOneOnOneForTeacher(..., days = 7)`，`assertCanBindCourseware` 与 `canUpdateStudentProgress` 对 1v1 `ACTIVE` 学员放宽至待上 1v1 或近 7 天已结课 1v1 实际授课老师且严禁走小班同班回退；③ 维持 `assertWritableTarget` 拦截 `UNBOUND` 试课生；④ 同步 `TeacherNoteEditorSheet` 1v1 就地 `+ 添加课件` 与 `StudentDetailView` 老师端隐藏移除按钮) |
 
 ---
 
@@ -475,6 +475,11 @@ ON dream.learning_progress (target_type, target_id, status, sort_order ASC);
 2. **老师有效更新统计、`180 天` 未更新时钟与 1vN 老师读写边界 (`LearningProgressAuthPort`)**：
    - 仅当角色为 `teacher`（含主讲与已接单代课老师）且 `current_level_id` 或 `process_note` 发生**实质变更**时，更新 `teacher_update_stats[teacherProfileId]`（`{ count + 1, lastAt }`），按最高 `count`（同次数取最新 `lastAt`）刷新 `primary_teacher_profile_id`，并推进 `last_teacher_updated_at = NOW()`；
    - `180 天` 未更新标签判定（读取 `SystemConfigService.get('courseware_stale_warning_days', 180)`）：`now - COALESCE(last_teacher_updated_at, bound_at) > 180 days`（1v1 试课认领与 M1C 承接复制未清空备注时继承原 `last_teacher_updated_at`）；
+   - **1v1 老师新增 vs 移除权限拆分与 7 天时间窗 (`LearningProgressAuthPort` · 零 DB 迁移)**：
+     - `LearningProgressAuthPort` 新增可选方法 `assertCanBindCourseware?(actor, targetType, targetId, client): Promise<boolean>`（缺省回退 `assertCanManageBindings`，兼容存量单测 mock）；`LearningProgressService.bindCourseware` 调用 `assertTargetAccess(..., 'bind')`，`removeCourseware` 维持调用 `assertTargetAccess(..., 'manage')`；
+     - `LearningProgressService.assertWritableTarget` 维持 `student.status !== 'ACTIVE' → 403 LEARNING_PROGRESS_READ_ONLY`（`UNBOUND` 试课生与 `ARCHIVED` 归档生均不可配置课件）；
+     - `TimeslotMapper` 新增 `hasRecentCompletedOneOnOneForTeacher(studentProfileId, teacherProfileId, days = 7, client?)`（显式 `dream.timeslots`，匹配 `slot_kind = 'ONE_ON_ONE' AND status = 'COMPLETED' AND (student_profile_id = $1 OR actual_student_profile_id = $1) AND COALESCE(current_teacher_id, original_teacher_id) = $2 AND lesson_date >= CURRENT_DATE - ($3 * INTERVAL '1 day')`）；
+     - `learningProgressAuth.adapter.ts` 实现 `assertCanBindCourseware`：对 `targetType === 'CLASS'` 直接委托 `canManageClassBindings`（`teacher` 恒 `false`）；对 `targetType === 'STUDENT'` 先判 `canManageStudentBindings`，若 `actor.role === 'teacher'` 则校验学员 `status === 'ACTIVE'` 且满足 `hasScheduledOneOnOneForTeacher` **或** `hasRecentCompletedOneOnOneForTeacher(..., 7)`（**严禁因小班同班关系放行 1v1 绑定**）；`canUpdateStudentProgress` 同步叠加 `hasRecentCompletedOneOnOneForTeacher(..., 7)`，确保首页「近期已完成（近 7 天）」新增课件后可立即保存进度备注；`canManageStudentBindings` 对 `teacher` 恒返 `false`（`DELETE /api/dream/v1/learning-progress/:id` 恒拒 `403 FORBIDDEN`）；
    - **1vN 老师读写权限拆解**：`canEditClassProgress` 仅放行阶段 ①②③ 的主理人/管理员/现任主讲老师及当前存在待上或次日 `02:00 UTC+8` 结课前未结课次的已接单代课老师（阶段 ④ 禁写）；`canReadClassProgress` 在阶段 ④ 对本班曾执教/实际代课过的老师保留只读回看，明确排除阶段 ② 未排课即被改选替换且从未授课的老师；
    - **M0 BFF 对接**：直接为 [m0_workspace_shell.md](./m0_workspace_shell.md#L347) 提供 `primary_teacher_profile_id`、`last_teacher_updated_at` 与 `sort_order` 支撑 4 级主课件优选；`audit_logs` 按 `target_type = 'STUDENT_PROFILE'`（1v1）或 `'GROUP_CLASS'`（1vN）单轴写入，使 M1A 与 M1C 日志查询自然聚合。
 3. **多媒体上传与复用 `FILE_BIZ_POLICY_MAP`（免限原图 · 768px WebP）**：
@@ -486,6 +491,7 @@ ON dream.learning_progress (target_type, target_id, status, sort_order ASC);
    - 小班列表、绑定成员检索与课件库全部采用 **Mode A（端侧全量 + Pinia `computed` 0ms 筛选排序）**；全部写操作严格归 **L4 `NetworkOnly`**；日志查询（`/classes/:id/logs`）支持模式 C 分页及对接 Pattern D1 `(created_at, id)` 游标。
    - **小班归档二次确认弹窗**：点击【归档小班】先打开 `DreamModal` 二次确认，取消不发请求，确认后调用 `POST /{monitor|admin}/classes/:id/archive`；若后端返回 `409 CLASS_ARCHIVE_BLOCKED` 或 `503 GUARD_NOT_READY`，错误提示隔离在模态框内部 `:error-message`。
    - **课件封面与级别抽屉样图放大**：课件库列表卡片封面、编辑抽屉封面，以及级别抽屉中每个级别的 `0–9` 张样图缩略图条与编辑区样图预览，均接入 `DreamImagePreviewModal`（多图时支持上一张 / 下一张切换）。
+   - **老师首页 1v1 就地新增课件与详情页移除按钮隔离**：`TeacherNoteEditorSheet.vue` 仅在 `props.mode === 'progress' && props.kind === '1v1' && Boolean(props.studentProfileId) && progressItems.length < 6` 时展示 `+ 添加课件`（0 门空态及 1～5 门胶囊末尾），复用 `DreamDrawerSelect` 选未绑启用课件及可选级别，绑定成功后立即 `emit('saved')` 刷新 `TeacherHomeView` 并自动选中新课件（严禁展示移除按钮、`group_class` 隐藏入口）；`StudentDetailView.vue` 配置课件抽屉对 `props.role === 'teacher'` 物理隐藏移除按钮。
 
 ---
 

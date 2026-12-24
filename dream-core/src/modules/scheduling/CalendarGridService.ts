@@ -75,6 +75,9 @@ const GRID_MIN_SLOT_INDEX = 12; // 06:00
 const GRID_MAX_SLOT_INDEX = 47; // 23:30
 const DEFAULT_EMPTY_MIN_INDEX = 20; // 10:00
 const DEFAULT_EMPTY_MAX_INDEX = 31; // 15:30 (covers up to 16:00)
+const STUDENT_EMPTY_MIN_INDEX = 32; // 16:00
+const STUDENT_EMPTY_MAX_INDEX = 43; // 21:30 (covers up to 22:00)
+const STUDENT_MIN_WINDOW_SLOTS = 12; // 6 hours
 const DISPATCH_DEFAULT_MIN_INDEX = 18; // 09:00
 const DISPATCH_DEFAULT_MAX_INDEX = 33; // 16:30 (covers up to 17:00)
 const FOLD_MIN_SLOTS = 4; // >= 2h
@@ -237,7 +240,8 @@ export class CalendarGridService {
   }
 
   private applyBoundingBoxAndFold(
-    days: Array<{ lessonDate: string; weekday: number; cells: Record<string, CalendarGridCellDto> }>
+    days: Array<{ lessonDate: string; weekday: number; cells: Record<string, CalendarGridCellDto> }>,
+    options?: { fullDayFold?: boolean }
   ): {
     minTimeSlot: string;
     maxTimeSlot: string;
@@ -264,6 +268,10 @@ export class CalendarGridService {
         if (i < minIdx) minIdx = i;
         if (i > maxIdx) maxIdx = i;
       }
+    }
+
+    if (options?.fullDayFold) {
+      return this.applyStudentFullDayFold(nonGrayBySlotIndex, minIdx, maxIdx);
     }
 
     if (!Number.isFinite(minIdx) || !Number.isFinite(maxIdx)) {
@@ -313,6 +321,113 @@ export class CalendarGridService {
       maxTimeSlot: TimeSlotClock.slotIndexToHm(maxIdx + 1),
       visibleTimeSlots,
       foldedGaps,
+    };
+  }
+
+  private applyStudentFullDayFold(
+    nonGrayBySlotIndex: Map<number, boolean>,
+    minIdx: number,
+    maxIdx: number
+  ): {
+    minTimeSlot: string;
+    maxTimeSlot: string;
+    visibleTimeSlots: string[];
+    foldedGaps: FoldedGapDto[];
+  } {
+    const visibleTimeSlots = buildAllGridSlotTimes();
+    const minTimeSlot = TimeSlotClock.slotIndexToHm(GRID_MIN_SLOT_INDEX);
+    const maxTimeSlot = TimeSlotClock.slotIndexToHm(GRID_MAX_SLOT_INDEX + 1);
+    const foldedGaps: FoldedGapDto[] = [];
+
+    if (!Number.isFinite(minIdx) || !Number.isFinite(maxIdx)) {
+      if (STUDENT_EMPTY_MIN_INDEX > GRID_MIN_SLOT_INDEX) {
+        foldedGaps.push({
+          startAt: minTimeSlot,
+          endAt: TimeSlotClock.slotIndexToHm(STUDENT_EMPTY_MIN_INDEX),
+          slotCount: STUDENT_EMPTY_MIN_INDEX - GRID_MIN_SLOT_INDEX,
+        });
+      }
+      if (STUDENT_EMPTY_MAX_INDEX < GRID_MAX_SLOT_INDEX) {
+        foldedGaps.push({
+          startAt: TimeSlotClock.slotIndexToHm(STUDENT_EMPTY_MAX_INDEX + 1),
+          endAt: maxTimeSlot,
+          slotCount: GRID_MAX_SLOT_INDEX - STUDENT_EMPTY_MAX_INDEX,
+        });
+      }
+      return {
+        minTimeSlot,
+        maxTimeSlot,
+        visibleTimeSlots,
+        foldedGaps,
+      };
+    }
+
+    let windowStart = minIdx;
+    let windowEnd = maxIdx;
+    const span = windowEnd - windowStart + 1;
+    if (span < STUDENT_MIN_WINDOW_SLOTS) {
+      let needed = STUDENT_MIN_WINDOW_SLOTS - span;
+      const expandAfter = Math.min(needed, GRID_MAX_SLOT_INDEX - windowEnd);
+      windowEnd += expandAfter;
+      needed -= expandAfter;
+      if (needed > 0) {
+        windowStart = Math.max(GRID_MIN_SLOT_INDEX, windowStart - needed);
+      }
+    }
+
+    if (windowStart > GRID_MIN_SLOT_INDEX) {
+      foldedGaps.push({
+        startAt: minTimeSlot,
+        endAt: TimeSlotClock.slotIndexToHm(windowStart),
+        slotCount: windowStart - GRID_MIN_SLOT_INDEX,
+      });
+    }
+
+    let cursor = windowStart;
+    while (cursor <= windowEnd) {
+      if (nonGrayBySlotIndex.get(cursor)) {
+        cursor += 1;
+        continue;
+      }
+      let runEnd = cursor;
+      while (runEnd + 1 <= windowEnd && !nonGrayBySlotIndex.get(runEnd + 1)) {
+        runEnd += 1;
+      }
+      const runLength = runEnd - cursor + 1;
+      if (runLength >= FOLD_MIN_SLOTS) {
+        foldedGaps.push({
+          startAt: TimeSlotClock.slotIndexToHm(cursor),
+          endAt: TimeSlotClock.slotIndexToHm(runEnd + 1),
+          slotCount: runLength,
+        });
+      }
+      cursor = runEnd + 1;
+    }
+
+    if (windowEnd < GRID_MAX_SLOT_INDEX) {
+      foldedGaps.push({
+        startAt: TimeSlotClock.slotIndexToHm(windowEnd + 1),
+        endAt: maxTimeSlot,
+        slotCount: GRID_MAX_SLOT_INDEX - windowEnd,
+      });
+    }
+
+    const mergedGaps: FoldedGapDto[] = [];
+    for (const gap of foldedGaps) {
+      const prev = mergedGaps[mergedGaps.length - 1];
+      if (prev && prev.endAt === gap.startAt) {
+        prev.endAt = gap.endAt;
+        prev.slotCount += gap.slotCount;
+      } else {
+        mergedGaps.push({ ...gap });
+      }
+    }
+
+    return {
+      minTimeSlot,
+      maxTimeSlot,
+      visibleTimeSlots,
+      foldedGaps: mergedGaps,
     };
   }
 
@@ -2129,7 +2244,7 @@ export class CalendarGridService {
       return { lessonDate, weekday, cells };
     });
 
-    const trimmed = this.applyBoundingBoxAndFold(days);
+    const trimmed = this.applyBoundingBoxAndFold(days, { fullDayFold: true });
     const unscheduledSummary = this.buildUnscheduledSummary(rawUnscheduledSummary);
     const latestUndoableFixedBatch = isParent
       ? null
@@ -2537,10 +2652,7 @@ export class CalendarGridService {
     nowMs: number
   ): T {
     if (
-      (color === 'GREEN_OPEN' ||
-        color === 'GRAY_OFF' ||
-        color === 'RED_LEAVE' ||
-        color === 'GRAY_LOCKED') &&
+      color === 'GREEN_OPEN' &&
       TimeSlotClock.isSlotExpired(lessonDate, slotStartAt, nowMs)
     ) {
       return 'GRAY_EXPIRED' as T;

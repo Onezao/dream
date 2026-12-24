@@ -44,6 +44,7 @@ import { moveSameTeacher } from '../../api/attendance';
 import PostStartConfirmModal from '../../components/calendar/PostStartConfirmModal.vue';
 import {
   extractPostStartConfirmDetails,
+  isExpiredNoLessonSlot,
   resolveEffectiveEmptyColor,
 } from '../../utils/slotExpiry';
 import { getPrivateReadUrl } from '../../api/file';
@@ -85,7 +86,6 @@ import {
   evaluateTempDurationOptions,
   getWeekdayIso,
   hmToSlotIndex,
-  isStudentPreferredSlot,
   isWithinTempWindowUtc8,
   locateCycleWeekByOffset,
   resolveBatchCycleOffsetFromGrid,
@@ -177,7 +177,10 @@ function isParentStudentTempBookable(cell: CalendarGridCellDto): boolean {
   if (cell.color !== 'GRAY_OFF' || cell.timeslotId || cell.isReadOnly || cell.conflictReason) {
     return false;
   }
-  return isWithinTempWindowUtc8(cell.lessonDate, calendarStore.grid?.serverNowMs);
+  if (isExpiredNoLessonSlot(cell, calendarStore.serverNowTickMs)) {
+    return false;
+  }
+  return isWithinTempWindowUtc8(cell.lessonDate, calendarStore.serverNowTickMs);
 }
 
 async function handleParentTempBooked(flashKeys: string[]): Promise<void> {
@@ -695,6 +698,33 @@ function toggleFoldGap(startAt: string): void {
   expandedGaps.value[startAt] = !expandedGaps.value[startAt];
 }
 
+const canToggleFullDay = computed(
+  () =>
+    calendarStore.viewKind === 'STUDENT' &&
+    !isStep2Draft.value &&
+    activeFoldedGapAtSlot.value.size > 0
+);
+
+const isAllGapsExpanded = computed(() => {
+  if (activeFoldedGapAtSlot.value.size === 0) return false;
+  for (const key of activeFoldedGapAtSlot.value.keys()) {
+    if (!expandedGaps.value[key]) return false;
+  }
+  return true;
+});
+
+function toggleAllFoldGaps(): void {
+  if (isAllGapsExpanded.value) {
+    expandedGaps.value = {};
+    return;
+  }
+  const next: Record<string, boolean> = { ...expandedGaps.value };
+  for (const key of activeFoldedGapAtSlot.value.keys()) {
+    next[key] = true;
+  }
+  expandedGaps.value = next;
+}
+
 function effectiveCellColor(cell: CalendarGridCellDto): CalendarCellColor {
   return resolveEffectiveEmptyColor(
     cell.color,
@@ -710,6 +740,7 @@ function cellColorClasses(cell: CalendarGridCellDto): string {
   if (color === 'GRAY_EXPIRED') {
     return 'bg-slate-100 border-slate-200 text-slate-600';
   }
+  const expiredNoLesson = isExpiredNoLessonSlot(cell, calendarStore.serverNowTickMs);
   if (isParentTeacherPickMode.value) {
     if (cell.conflictReason === 'CHILD_CONFLICT') {
       return 'bg-amber-50/80 border-amber-200 text-amber-800 cursor-not-allowed';
@@ -731,13 +762,16 @@ function cellColorClasses(cell: CalendarGridCellDto): string {
     RED_LEAVE_PENDING: 'bg-rose-50 border-rose-200 text-rose-700',
     GRAY_OFF: 'bg-slate-100 border-slate-200 text-slate-600',
     GRAY_EXPIRED: 'bg-slate-100 border-slate-200 text-slate-600',
-    GREEN_OPEN: 'bg-emerald-50/80 border-emerald-200 text-emerald-700 hover:bg-emerald-100',
+    GREEN_OPEN: expiredNoLesson
+      ? 'bg-emerald-50/80 border-emerald-200 text-emerald-700'
+      : 'bg-emerald-50/80 border-emerald-200 text-emerald-700 hover:bg-emerald-100',
     GRAY_GROUP_OCCUPIED: 'bg-slate-100 border-slate-300 text-slate-600',
     RENEWAL_HOLD: cell.isGroupHold
       ? 'bg-teal-50/70 border-teal-400 border-dashed text-teal-800' // dream-ui-allow: group-class-teal
       : 'bg-orange-50/70 border-orange-400 border-dashed text-orange-800',
   };
-  return map[color] ?? 'bg-slate-100 border-slate-200 text-slate-600';
+  const baseClass = map[color] ?? 'bg-slate-100 border-slate-200 text-slate-600';
+  return expiredNoLesson ? `${baseClass} opacity-60` : baseClass;
 }
 
 const legendItems = computed(() => [
@@ -949,26 +983,29 @@ function step2SelectedTagLabel(): string {
   return t('calendar.step2.cellSelectedSingle');
 }
 
-function isStep2PreferredOpenCell(weekday: number, slotStartAt: string): boolean {
-  if (isTeacherScheduleMode.value || !selectedContextStudent.value) return false;
-  return isStudentPreferredSlot(
-    selectedContextStudent.value.preferredScheduleSlots,
-    weekday,
-    slotStartAt
-  );
-}
-
 function isFlashSlot(lessonDate: string, slotStartAt: string): boolean {
   return calendarStore.flashSlotKeys.includes(`${lessonDate}|${slotStartAt}`);
 }
 
 const expiredSheetVisible = ref(false);
 const expiredSheetSubtitle = ref('');
+const expiredSheetTitle = ref('');
+const expiredSheetBody = ref('');
 
 function handleCellClick(cell: CalendarGridCellDto, dayWeekday?: number): void {
   const cellColor = effectiveCellColor(cell);
-  if (cellColor === 'GRAY_EXPIRED') {
+  if (
+    cellColor === 'GRAY_EXPIRED' ||
+    isExpiredNoLessonSlot(cell, calendarStore.serverNowTickMs)
+  ) {
     expiredSheetSubtitle.value = `${cell.lessonDate} ${cell.slotStartAt}-${cell.slotEndAt}`;
+    if (cell.color === 'RED_LEAVE') {
+      expiredSheetTitle.value = t('calendar.expired.leaveTitle');
+      expiredSheetBody.value = t('calendar.expired.leaveBody');
+    } else {
+      expiredSheetTitle.value = t('calendar.expired.title');
+      expiredSheetBody.value = t('calendar.expired.body');
+    }
     expiredSheetVisible.value = true;
     return;
   }
@@ -3851,6 +3888,20 @@ onMounted(() => {
           </button>
         </div>
 
+        <div
+          v-if="canToggleFullDay"
+          class="flex items-center justify-end"
+        >
+          <button
+            type="button"
+            data-testid="calendar-expand-full-day-btn"
+            class="inline-flex h-7 items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-slate-700 whitespace-nowrap shadow-sm transition hover:border-indigo-200 hover:bg-indigo-50/70 hover:text-indigo-700"
+            @click="toggleAllFoldGaps"
+          >
+            {{ isAllGapsExpanded ? t('calendar.collapseIdleSlots') : t('calendar.expandFullDay') }}
+          </button>
+        </div>
+
         <div class="overflow-x-auto rounded-2xl border border-slate-200 bg-white">
           <div class="min-w-[356px]">
             <!-- Sticky Weekday Header -->
@@ -3986,9 +4037,7 @@ onMounted(() => {
                           {{
                             isClassDraftMode
                               ? t('calendar.step2.cellOpenDouble')
-                              : isStep2PreferredOpenCell(day.weekday, slotTime)
-                                ? t('calendar.step2.cellOpenPreferred')
-                                : t('calendar.step2.cellOpenBook')
+                              : t('calendar.step2.cellOpenBook')
                           }}
                         </button>
 
@@ -4063,7 +4112,10 @@ onMounted(() => {
                         "
                         :class="[
                           'w-full rounded-md border px-1 text-left text-[10px] font-semibold leading-tight',
-                          effectiveCellColor(day.cells[slotTime]) === 'GRAY_EXPIRED' ? '' : 'transition',
+                          effectiveCellColor(day.cells[slotTime]) === 'GRAY_EXPIRED' ||
+                          isExpiredNoLessonSlot(day.cells[slotTime], calendarStore.serverNowTickMs)
+                            ? ''
+                            : 'transition',
                           day.cells[slotTime].spanRows === 2 ? 'h-[54px]' : 'h-[24px]',
                           gridMoveState
                             ? gridMoveState.targetKeys.has(`${day.lessonDate}|${slotTime}`)
@@ -4290,7 +4342,7 @@ onMounted(() => {
           </div>
         </div>
 
-        <template v-if="!isFamilyTabMode && calendarStore.viewKind === 'TEACHER' && !quickBookMode && effectiveCellColor(selectedCell) !== 'GRAY_EXPIRED'">
+        <template v-if="!isFamilyTabMode && calendarStore.viewKind === 'TEACHER' && !quickBookMode && !isExpiredNoLessonSlot(selectedCell, calendarStore.serverNowTickMs)">
           <DreamFormInput
             v-model="overrideReason"
             :label="t('calendar.overrideReasonLabel')"
@@ -4356,6 +4408,17 @@ onMounted(() => {
             </DreamButton>
           </div>
         </template>
+        <div
+          v-else-if="!isFamilyTabMode && calendarStore.viewKind === 'TEACHER' && !quickBookMode && selectedCell && isExpiredNoLessonSlot(selectedCell, calendarStore.serverNowTickMs)"
+          data-testid="calendar-drawer-expired-notice"
+          class="rounded-xl border border-slate-200 bg-slate-100 p-3 text-[13px] font-medium leading-relaxed text-slate-600"
+        >
+          {{
+            selectedCell.color === 'RED_LEAVE'
+              ? t('calendar.expired.leaveBody')
+              : t('calendar.expired.body')
+          }}
+        </div>
 
         <M3bActionDrawerContent
           v-if="!quickBookMode && selectedCell.timeslotId"
@@ -4836,14 +4899,14 @@ onMounted(() => {
     <!-- Expired Slot Read-Only Sheet -->
     <DreamBottomSheet
       v-model:visible="expiredSheetVisible"
-      :title="t('calendar.expired.title')"
+      :title="expiredSheetTitle"
       :subtitle="expiredSheetSubtitle"
     >
       <div
         data-testid="calendar-expired-readonly-sheet"
         class="rounded-xl border border-slate-200 bg-slate-100 p-3 text-[13px] font-medium leading-relaxed text-slate-600"
       >
-        {{ t('calendar.expired.body') }}
+        {{ expiredSheetBody }}
       </div>
     </DreamBottomSheet>
 

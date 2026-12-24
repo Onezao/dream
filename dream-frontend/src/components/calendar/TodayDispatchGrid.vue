@@ -10,7 +10,7 @@ import {
   type DispatchCompareState,
   type DispatchGridColumn,
 } from '../../utils/todayDispatch';
-import { resolveEffectiveEmptyColor } from '../../utils/slotExpiry';
+import { isExpiredNoLessonSlot, resolveEffectiveEmptyColor } from '../../utils/slotExpiry';
 import { DreamButton } from '../ui';
 
 const props = defineProps<{
@@ -67,6 +67,15 @@ function isPastSlot(slotStartAt: string): boolean {
   return hmToMinutes(slotStartAt) + 30 <= hmToMinutes(props.currentUtc8Hm);
 }
 
+function isExpiredEmptyCell(cell: TodayDispatchCellDto): boolean {
+  if (Boolean(cell.timeslotId)) return false;
+  if (cell.color === 'RENEWAL_HOLD') return false;
+  if (typeof props.serverNowMs === 'number' && Number.isFinite(props.serverNowMs)) {
+    return isExpiredNoLessonSlot(cell, props.serverNowMs);
+  }
+  return props.dayOffset < 0 || isPastSlot(cell.slotStartAt);
+}
+
 function isNowInSlot(slotStartAt: string): boolean {
   if (props.dayOffset !== 0) return false;
   const nowMin = hmToMinutes(props.currentUtc8Hm);
@@ -111,7 +120,9 @@ function cellButtonClasses(col: DispatchGridColumn, cell: TodayDispatchCellDto):
   }
 
   if (isGridMoveHighlight(col, cell.slotStartAt)) {
-    return 'border-2 border-indigo-500 bg-indigo-50 text-indigo-800 hover:bg-indigo-100';
+    return isExpiredEmptyCell(cell)
+      ? 'border-2 border-indigo-500 bg-indigo-50 text-indigo-800'
+      : 'border-2 border-indigo-500 bg-indigo-50 text-indigo-800 hover:bg-indigo-100';
   }
 
   switch (effectiveCellColor(cell)) {
@@ -132,7 +143,9 @@ function cellButtonClasses(col: DispatchGridColumn, cell: TodayDispatchCellDto):
     case 'GRAY_EXPIRED':
       return 'border-slate-200 bg-slate-100 text-slate-600';
     case 'GREEN_OPEN':
-      return 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100';
+      return isExpiredEmptyCell(cell)
+        ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+        : 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100';
     case 'RENEWAL_HOLD':
       return 'border-dashed border-orange-400 bg-orange-50/70 text-orange-800';
     case 'TEAL_GROUP':
@@ -195,6 +208,7 @@ function groupCodeText(cell: TodayDispatchCellDto): string {
 function isInteractiveCell(col: DispatchGridColumn, cell: TodayDispatchCellDto): boolean {
   const color = effectiveCellColor(cell);
   if (color === 'GRAY_EXPIRED') return true;
+  if (col.kind === 'TEACHER' && isExpiredEmptyCell(cell)) return true;
   if (isGridMoveHighlight(col, cell.slotStartAt)) return true;
   if (isCompareCandidateSlot(col, cell.slotStartAt)) return true;
   if (cell.timeslotId) return true;
@@ -212,6 +226,10 @@ function handleCellClick(col: DispatchGridColumn, cell: TodayDispatchCellDto): v
   const color = effectiveCellColor(cell);
   if (color === 'GRAY_EXPIRED') {
     emit('freeCellClick', col, { ...cell, color: 'GRAY_EXPIRED' });
+    return;
+  }
+  if (col.kind === 'TEACHER' && isExpiredEmptyCell(cell)) {
+    emit('freeCellClick', col, cell);
     return;
   }
   if (isGridMoveHighlight(col, cell.slotStartAt)) {
@@ -512,7 +530,7 @@ defineExpose({
                       v-else
                       :class="[
                         'relative h-7 w-full border-b border-slate-100 p-px',
-                        isPastSlot(slot) && effectiveCellColor(col.cells[slot]) !== 'GRAY_EXPIRED' ? 'opacity-60' : '',
+                        (isPastSlot(slot) || isExpiredEmptyCell(col.cells[slot])) && effectiveCellColor(col.cells[slot]) !== 'GRAY_EXPIRED' ? 'opacity-60' : '',
                       ]"
                     >
                       <button
@@ -521,7 +539,7 @@ defineExpose({
                         :disabled="!isInteractiveCell(col, col.cells[slot])"
                         :class="[
                           'relative flex h-full w-full min-w-0 items-center justify-center overflow-hidden rounded-md border px-0.5 leading-none',
-                          effectiveCellColor(col.cells[slot]) === 'GRAY_EXPIRED'
+                          effectiveCellColor(col.cells[slot]) === 'GRAY_EXPIRED' || isExpiredEmptyCell(col.cells[slot])
                             ? ''
                             : isInteractiveCell(col, col.cells[slot])
                               ? 'transition active:scale-95'

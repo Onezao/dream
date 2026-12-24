@@ -80,13 +80,26 @@ function makeCourseware(): CoursewareRecord {
 function makeAuthPort(overrides: {
   read?: boolean;
   manage?: boolean;
+  bind?: boolean;
   update?: boolean;
-} = {}) {
-  return {
+} = {}): {
+  assertCanReadProgress: jest.Mock;
+  assertCanManageBindings: jest.Mock;
+  assertCanBindCourseware?: jest.Mock;
+  assertCanUpdateProgress: jest.Mock;
+} {
+  const port = {
     assertCanReadProgress: jest.fn().mockResolvedValue(overrides.read ?? false),
     assertCanManageBindings: jest.fn().mockResolvedValue(overrides.manage ?? false),
     assertCanUpdateProgress: jest.fn().mockResolvedValue(overrides.update ?? false),
   };
+  if (overrides.bind !== undefined) {
+    return {
+      ...port,
+      assertCanBindCourseware: jest.fn().mockResolvedValue(overrides.bind),
+    };
+  }
+  return port;
 }
 
 function makeService(deps: {
@@ -278,6 +291,87 @@ describe('LearningProgressService ownership and read-only lock', () => {
         { coursewareId: 'cw0000000001', processNote: '', sortOrder: 0 }
       )
     ).rejects.toMatchObject({ statusCode: 403, errorCode: 'FORBIDDEN' });
+    expect(learningProgressMapper.bindCourseware).not.toHaveBeenCalled();
+  });
+
+  it('uses assertCanBindCourseware when provided for bindCourseware', async () => {
+    const authPort = makeAuthPort({ manage: false, bind: true });
+    const { service, learningProgressMapper } = makeService({ authPort });
+
+    const bound = await service.bindCourseware(
+      { accountId: 'accTeacher01', role: 'teacher', teacherProfileId: 'tp0000000001' },
+      'STUDENT',
+      'stu000000001',
+      { coursewareId: 'cw0000000001', processNote: '', sortOrder: 0 }
+    );
+
+    expect(bound.id).toBe('lpBound00001');
+    expect(authPort.assertCanBindCourseware).toHaveBeenCalledWith(
+      { accountId: 'accTeacher01', role: 'teacher', teacherProfileId: 'tp0000000001' },
+      'STUDENT',
+      'stu000000001',
+      client
+    );
+    expect(authPort.assertCanManageBindings).not.toHaveBeenCalled();
+    expect(learningProgressMapper.bindCourseware).toHaveBeenCalled();
+  });
+
+  it('rejects bindCourseware when assertCanBindCourseware returns false even if manage is true', async () => {
+    const authPort = makeAuthPort({ manage: true, bind: false });
+    const { service, learningProgressMapper } = makeService({ authPort });
+
+    await expect(
+      service.bindCourseware(
+        { accountId: 'accTeacher01', role: 'teacher', teacherProfileId: 'tp0000000001' },
+        'STUDENT',
+        'stu000000001',
+        { coursewareId: 'cw0000000001', processNote: '', sortOrder: 0 }
+      )
+    ).rejects.toMatchObject({ statusCode: 403, errorCode: 'FORBIDDEN' });
+    expect(authPort.assertCanBindCourseware).toHaveBeenCalled();
+    expect(authPort.assertCanManageBindings).not.toHaveBeenCalled();
+    expect(learningProgressMapper.bindCourseware).not.toHaveBeenCalled();
+  });
+
+  it('keeps removeProgress on assertCanManageBindings even when assertCanBindCourseware returns true', async () => {
+    const authPort = makeAuthPort({ manage: false, bind: true });
+    const { service, learningProgressMapper } = makeService({ authPort });
+
+    await expect(
+      service.removeProgress(
+        { accountId: 'accTeacher01', role: 'teacher', teacherProfileId: 'tp0000000001' },
+        'lp0000000001'
+      )
+    ).rejects.toMatchObject({ statusCode: 403, errorCode: 'FORBIDDEN' });
+    expect(authPort.assertCanManageBindings).toHaveBeenCalledWith(
+      { accountId: 'accTeacher01', role: 'teacher', teacherProfileId: 'tp0000000001' },
+      'STUDENT',
+      'stu000000001',
+      client
+    );
+    expect(authPort.assertCanBindCourseware).not.toHaveBeenCalled();
+    expect(learningProgressMapper.removeBinding).not.toHaveBeenCalled();
+  });
+
+  it('rejects teacher bindCourseware on UNBOUND student with LEARNING_PROGRESS_READ_ONLY', async () => {
+    const authPort = makeAuthPort({ manage: false, bind: true });
+    const { service, learningProgressMapper } = makeService({
+      authPort,
+      student: { findById: jest.fn().mockResolvedValue(makeStudent({ status: 'UNBOUND' })) },
+    });
+
+    await expect(
+      service.bindCourseware(
+        { accountId: 'accTeacher01', role: 'teacher', teacherProfileId: 'tp0000000001' },
+        'STUDENT',
+        'stu000000001',
+        { coursewareId: 'cw0000000001', processNote: '', sortOrder: 0 }
+      )
+    ).rejects.toMatchObject({
+      statusCode: 403,
+      errorCode: 'LEARNING_PROGRESS_READ_ONLY',
+    });
+    expect(authPort.assertCanBindCourseware).not.toHaveBeenCalled();
     expect(learningProgressMapper.bindCourseware).not.toHaveBeenCalled();
   });
 

@@ -429,6 +429,35 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
   }
 
   /**
+   * Checks whether a student has a COMPLETED 1v1 lesson held by the given teacher
+   * within the trailing `days` window (default 7 days). `current_teacher_id` is
+   * authoritative once a substitute takes over, so a replaced original teacher no longer matches.
+   */
+  async hasRecentCompletedOneOnOneForTeacher(
+    studentProfileId: string,
+    teacherProfileId: string,
+    days: number = 7,
+    client?: PoolClient
+  ): Promise<boolean> {
+    const sql = `
+      SELECT 1
+      FROM ${this.fullTableName}
+      WHERE slot_kind = 'ONE_ON_ONE'
+        AND status = 'COMPLETED'
+        AND (student_profile_id = $1 OR actual_student_profile_id = $1)
+        AND COALESCE(current_teacher_id, original_teacher_id) = $2
+        AND lesson_date >= CURRENT_DATE - ($3 * INTERVAL '1 day')
+      LIMIT 1;
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow>(
+      sql,
+      [studentProfileId, teacherProfileId, days],
+      client
+    );
+    return Boolean(row);
+  }
+
+  /**
    * Checks whether a class has an uncompleted SCHEDULED lesson currently held by the given
    * teacher. Only the current holder (substitute after reassignment) matches.
    */

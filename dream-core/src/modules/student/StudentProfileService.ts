@@ -309,7 +309,10 @@ export class StudentProfileService {
     }
 
     if (actor.role === 'monitor') {
-      if (profile.status === 'UNBOUND') {
+      if (
+        profile.status === 'UNBOUND' ||
+        (profile.status === 'ARCHIVED' && profile.archiveReasonType === 'TRIAL_EXPIRED')
+      ) {
         if (!actor.monitorProfileId || profile.trialOwnerMonitorId !== actor.monitorProfileId) {
           throw new ApiError('Access denied to trial student profile', 403, 'PROFILE_ACCESS_DENIED');
         }
@@ -655,7 +658,8 @@ export class StudentProfileService {
           if (
             data.realName !== undefined ||
             data.age !== undefined ||
-            data.gender !== undefined
+            data.gender !== undefined ||
+            data.avatarKey !== undefined
           ) {
             throw new ApiError(
               'Monitors cannot edit identity fields on active student profiles',
@@ -674,6 +678,9 @@ export class StudentProfileService {
       }
       if (data.classinQrKey !== undefined) {
         updateInput.classinQrKey = data.classinQrKey;
+      }
+      if (data.avatarKey !== undefined) {
+        updateInput.avatarKey = data.avatarKey;
       }
       if (data.realName !== undefined) {
         updateInput.realName = data.realName;
@@ -699,6 +706,7 @@ export class StudentProfileService {
         {
           contactInfo: existing.contactInfo,
           classinQrKey: existing.classinQrKey,
+          avatarKey: existing.avatarKey,
           realName: existing.realName,
           age: existing.age,
           gender: existing.gender,
@@ -707,6 +715,7 @@ export class StudentProfileService {
         {
           contactInfo: nextRecord.contactInfo,
           classinQrKey: nextRecord.classinQrKey,
+          avatarKey: nextRecord.avatarKey,
           realName: nextRecord.realName,
           age: nextRecord.age,
           gender: nextRecord.gender,

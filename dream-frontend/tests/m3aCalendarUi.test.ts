@@ -260,4 +260,91 @@ describe('M3A Calendar Tab 2 Isolation, Multi-Child Switcher & 10:00-16:00 Grid'
       "David's Schedule"
     );
   });
+
+  it('supports student-only full-day expand/collapse toggle (06:00-24:00) with morning/evening smart fold gaps and i18n keys', async () => {
+    expect(calendarViewSource).toContain('data-testid="calendar-expand-full-day-btn"');
+    expect(calendarViewSource).toContain('v-if="canToggleFullDay"');
+    expect(calendarViewSource).toContain("calendarStore.viewKind === 'STUDENT'");
+    expect(calendarViewSource).toContain('!isStep2Draft.value');
+    expect(calendarViewSource).toContain('activeFoldedGapAtSlot.value.size > 0');
+    expect(calendarViewSource).toContain('const isAllGapsExpanded = computed(');
+    expect(calendarViewSource).toContain('function toggleAllFoldGaps()');
+    expect(calendarViewSource).toContain("t('calendar.collapseIdleSlots')");
+    expect(calendarViewSource).toContain("t('calendar.expandFullDay')");
+
+    setLocale('zh-CN');
+    expect(i18n.global.t('calendar.expandFullDay')).toBe('展开全天 06-24');
+    expect(i18n.global.t('calendar.collapseIdleSlots')).toBe('收起空闲时段');
+
+    setLocale('en-US');
+    expect(i18n.global.t('calendar.expandFullDay')).toBe('Expand 06:00–24:00');
+    expect(i18n.global.t('calendar.collapseIdleSlots')).toBe('Collapse Idle');
+
+    const slots: string[] = [];
+    for (let i = 12; i <= 47; i += 1) {
+      const h = String(Math.floor(i / 2)).padStart(2, '0');
+      const m = i % 2 === 0 ? '00' : '30';
+      slots.push(`${h}:${m}`);
+    }
+    const gaps = [
+      { startAt: '06:00', endAt: '16:00', slotCount: 20 },
+      { startAt: '22:00', endAt: '24:00', slotCount: 4 },
+    ];
+    const gapMap = new Map(gaps.map((g) => [g.startAt, g]));
+
+    let expandedGaps: Record<string, boolean> = {};
+    const isSlotHiddenByFold = (slotTime: string): boolean => {
+      for (const gap of gapMap.values()) {
+        if (expandedGaps[gap.startAt]) continue;
+        if (slotTime > gap.startAt && slotTime < gap.endAt) {
+          return true;
+        }
+      }
+      return false;
+    };
+    const isAllGapsExpanded = (): boolean => {
+      for (const key of gapMap.keys()) {
+        if (!expandedGaps[key]) return false;
+      }
+      return true;
+    };
+    const toggleAllFoldGaps = (): void => {
+      if (isAllGapsExpanded()) {
+        expandedGaps = {};
+        return;
+      }
+      const next: Record<string, boolean> = { ...expandedGaps };
+      for (const key of gapMap.keys()) {
+        next[key] = true;
+      }
+      expandedGaps = next;
+    };
+
+    // Default smart fold: morning (06:30-15:30) and evening (22:30-23:30) hidden
+    expect(isAllGapsExpanded()).toBe(false);
+    expect(isSlotHiddenByFold('06:00')).toBe(false); // bar slot
+    expect(isSlotHiddenByFold('06:30')).toBe(true);
+    expect(isSlotHiddenByFold('15:30')).toBe(true);
+    expect(isSlotHiddenByFold('16:00')).toBe(false);
+    expect(isSlotHiddenByFold('22:00')).toBe(false); // bar slot
+    expect(isSlotHiddenByFold('22:30')).toBe(true);
+    expect(isSlotHiddenByFold('23:30')).toBe(true);
+
+    // Individual gap expand still keeps isAllGapsExpanded false until all expanded
+    expandedGaps['06:00'] = true;
+    expect(isAllGapsExpanded()).toBe(false);
+    expect(isSlotHiddenByFold('06:30')).toBe(false);
+    expect(isSlotHiddenByFold('22:30')).toBe(true);
+
+    // Expand all reveals every slot from 06:00 to 23:30
+    toggleAllFoldGaps();
+    expect(isAllGapsExpanded()).toBe(true);
+    expect(slots.filter((s) => isSlotHiddenByFold(s))).toEqual([]);
+
+    // Collapse all resets to default smart fold
+    toggleAllFoldGaps();
+    expect(isAllGapsExpanded()).toBe(false);
+    expect(isSlotHiddenByFold('06:30')).toBe(true);
+    expect(isSlotHiddenByFold('23:30')).toBe(true);
+  });
 });

@@ -335,10 +335,10 @@ describe('Student Profile Frontend API, Route Guards & Visibility Rules', () => 
       expect(src).not.toContain('text-slate-400');
     });
 
-    it('StudentDrawer triggers openQrLightbox on QR thumbnail click and StudentClassinQrField opens DreamImagePreviewModal', () => {
-      const drawerSrc = readView('students/StudentDrawer.vue');
-      expect(drawerSrc).toContain('data-testid="drawer-qr-thumbnail-btn"');
-      expect(drawerSrc).toContain('@click="openQrLightbox"');
+    it('StudentDetailView triggers openQrLightbox on QR thumbnail click and StudentClassinQrField opens DreamImagePreviewModal', () => {
+      const detailSrc = readView('students/StudentDetailView.vue');
+      expect(detailSrc).toContain('data-testid="drawer-qr-thumbnail-btn"');
+      expect(detailSrc).toContain('@click="openQrLightbox"');
 
       const qrFieldSrc = readView('students/StudentClassinQrField.vue');
       expect(qrFieldSrc).toContain('DreamImagePreviewModal');
@@ -415,9 +415,9 @@ describe('Student Profile Frontend API, Route Guards & Visibility Rules', () => 
     });
   });
 
-  describe('StudentDrawer M1A Note Folding & M1E Courseware Read-only Entry', () => {
+  describe('StudentDetailView M1A Note Folding & M1E Courseware Read-only Entry', () => {
     const drawerSrc = fs.readFileSync(
-      path.resolve(__dirname, '../src/views/students/StudentDrawer.vue'),
+      path.resolve(__dirname, '../src/views/students/StudentDetailView.vue'),
       'utf8'
     );
 
@@ -468,21 +468,35 @@ describe('Student Profile Frontend API, Route Guards & Visibility Rules', () => 
       expect(drawerSrc).toContain('++loadGeneration');
       expect(drawerSrc).toContain('isCurrentLoad(generation, requestedStudentId)');
       expect(drawerSrc).toContain('void loadCoursewareSection(requestedStudentId, generation)');
-      expect(drawerSrc).toContain('await refreshQrPreview(generation)');
+      expect(drawerSrc).toContain(
+        'await Promise.all([refreshAvatarPreview(generation), refreshQrPreview(generation)])'
+      );
       expect(drawerSrc).toContain('isCurrentLoad(generation, studentId)');
     });
 
     it('guards the note save path against stale responses from a previous student', () => {
       const start = drawerSrc.indexOf('async function handleSaveNote');
-      const end = drawerSrc.indexOf('\nfunction formatDate', start);
+      const end = drawerSrc.indexOf('\n// Lifecycle actions', start);
       const saveSrc = drawerSrc.slice(start, end);
       expect(start).toBeGreaterThan(-1);
-      expect(saveSrc).toContain('const requestedStudentId: string = props.studentId');
+      expect(saveSrc).toContain('const requestedStudentId = props.studentId');
       expect(saveSrc).toContain('const generation = loadGeneration');
       // Success, error, and savingNote reset assignments are all generation-guarded.
       expect(
         (saveSrc.match(/isCurrentLoad\(generation, requestedStudentId\)/g) ?? []).length
       ).toBeGreaterThanOrEqual(3);
+    });
+
+    it('wires inline basic info, contact, QR, and lifecycle actions in StudentDetailView with no preferredScheduleSlots UI', () => {
+      expect(drawerSrc).toContain('data-testid="detail-edit-basic-btn"');
+      expect(drawerSrc).toContain('data-testid="detail-save-basic-btn"');
+      expect(drawerSrc).toContain('data-testid="drawer-edit-contact-btn"');
+      expect(drawerSrc).toContain('data-testid="drawer-save-contact-btn"');
+      expect(drawerSrc).toContain('data-testid="detail-claim-email-btn"');
+      expect(drawerSrc).toContain('data-testid="detail-archive-btn"');
+      expect(drawerSrc).toContain('data-testid="detail-reactivate-btn"');
+      expect(drawerSrc).toContain('data-testid="detail-delete-btn"');
+      expect(drawerSrc).not.toContain('preferredScheduleSlots');
     });
 
     it('expands courseware process notes earlier than the 64-char student-note preview', () => {
@@ -496,17 +510,17 @@ describe('Student Profile Frontend API, Route Guards & Visibility Rules', () => 
 
     it('wires editable courseware controls gated by canEditCourseware for admin/monitor/parent on ACTIVE students', () => {
       const sectionStart = drawerSrc.indexOf('drawer-courseware-section');
-      const sectionEnd = drawerSrc.indexOf('Optimistic-Locked Student Note');
+      const sectionEnd = drawerSrc.indexOf('<!-- 5. Student Note Card');
       expect(sectionStart).toBeGreaterThan(-1);
       expect(sectionEnd).toBeGreaterThan(sectionStart);
       const sectionSrc = drawerSrc.slice(sectionStart, sectionEnd);
 
       expect(drawerSrc).toContain('const canEditCourseware = computed(');
-      expect(drawerSrc).toContain("drawer.value?.profile.status === 'ACTIVE'");
+      expect(drawerSrc).toContain('isActive.value');
       expect(drawerSrc).toContain(
         "props.role === 'admin' || props.role === 'monitor' || props.role === 'parent'"
       );
-      expect(drawerSrc).toContain("!isArchived.value &&");
+      expect(drawerSrc).toContain('!isArchived.value &&');
       expect(sectionSrc).toContain('v-if="canEditCourseware"');
       expect(sectionSrc).toContain('data-testid="drawer-courseware-config-btn"');
       expect(sectionSrc).toContain(':data-testid="`drawer-courseware-progress-btn-${item.id}`"');
@@ -545,6 +559,10 @@ describe('Student Profile Frontend API, Route Guards & Visibility Rules', () => 
       expect(drawerSrc).toContain('removeConfirmVisible');
       expect(drawerSrc).toContain("t('students.courseware.removeConfirmDesc')");
       expect(drawerSrc).toContain('removeLearningProgress(item.id)');
+      const removeBtnStart = drawerSrc.indexOf('drawer-courseware-remove-btn-${item.id}');
+      expect(removeBtnStart).toBeGreaterThan(-1);
+      const removeBtnBlock = drawerSrc.slice(Math.max(0, removeBtnStart - 220), removeBtnStart + 60);
+      expect(removeBtnBlock).toContain('v-if="props.role !== \'teacher\'"');
       expect(drawerSrc).toContain('configError');
       expect(drawerSrc).toContain('await loadCoursewareSection(requestedStudentId, generation)');
     });
@@ -689,13 +707,34 @@ describe('Student Profile Frontend API, Route Guards & Visibility Rules', () => 
       path.resolve(__dirname, '../src/views/students/StudentListView.vue'),
       'utf8'
     );
+    const detailSrc = fs.readFileSync(
+      path.resolve(__dirname, '../src/views/students/StudentDetailView.vue'),
+      'utf8'
+    );
+    const routerSrc = fs.readFileSync(
+      path.resolve(__dirname, '../src/router/index.ts'),
+      'utf8'
+    );
     const apiSrc = fs.readFileSync(path.resolve(__dirname, '../src/api/students.ts'), 'utf8');
 
-    it('keeps realName optional on the official form while retaining the 32-character cap', () => {
+    it('keeps realName optional on the official create form while retaining the 32-character cap', () => {
       expect(viewSrc).toContain(':maxlength="32"');
       expect(viewSrc).toContain('v-model="officialForm.realName"');
       expect(viewSrc).not.toContain('errors.realName =');
-      expect(viewSrc).toContain('if (!editingStudentId.value) {');
+      expect(viewSrc).not.toContain('openEditOfficialModal');
+      expect(viewSrc).not.toContain('card-staff-edit-btn');
+      expect(viewSrc).not.toContain('preferredScheduleSlots');
+    });
+
+    it('syncs list filters to URL query and defines /teacher/students/:id on workbench tab', () => {
+      expect(viewSrc).toContain('syncFiltersFromQuery');
+      expect(viewSrc).toContain('buildFilterQuery');
+      expect(viewSrc).toContain('router.replace({ query: next })');
+      expect(viewSrc).not.toContain('data-testid="card-archive-btn"');
+      expect(routerSrc).toContain("path: '/teacher/students/:id'");
+      const teacherDetailBlockStart = routerSrc.indexOf("path: '/teacher/students/:id'");
+      const teacherDetailBlock = routerSrc.slice(teacherDetailBlockStart, teacherDetailBlockStart + 320);
+      expect(teacherDetailBlock).toContain("activeTab: 'workbench'");
     });
 
     it('exposes staff delete, admin monitor associations, and teacher cycle count API types', () => {
@@ -709,7 +748,7 @@ describe('Student Profile Frontend API, Route Guards & Visibility Rules', () => 
       );
     });
 
-    it('loads admin monitors and filters admin cards by monitor association', () => {
+    it('loads admin monitors and filters admin cards by monitor association while delegating delete to StudentDetailView', () => {
       expect(viewSrc).toContain('listAdminMonitors');
       expect(viewSrc).toContain('selectedMonitorFilter');
       expect(viewSrc).toContain('monitorFilterOptions');
@@ -717,17 +756,15 @@ describe('Student Profile Frontend API, Route Guards & Visibility Rules', () => 
       expect(viewSrc).toContain('DreamDrawerSelect');
       expect(viewSrc).toContain('monitorAssociations');
       expect(viewSrc).toContain('data-testid="card-monitor-tag"');
-      expect(viewSrc).toContain('deleteStaffStudent');
-      expect(viewSrc).toContain('data-testid="card-staff-delete-btn"');
-      expect(viewSrc).toContain("if (role.value === 'monitor') return student.status === 'UNBOUND';");
-      expect(viewSrc).toContain(
-        "if (role.value === 'admin') return student.status !== 'ARCHIVED';"
-      );
+      expect(viewSrc).not.toContain('data-testid="card-staff-delete-btn"');
+      expect(detailSrc).toContain('deleteStaffStudent');
+      expect(detailSrc).toContain('data-testid="detail-delete-btn"');
+      expect(detailSrc).toContain('const canDelete = computed(');
     });
 
     it('skips blank monitor display names so no empty tag chip renders', () => {
       const start = viewSrc.indexOf('function getMonitorTagView');
-      const end = viewSrc.indexOf('\nfunction canDeleteStudent', start);
+      const end = viewSrc.indexOf('\nfunction compareStudentEnglishName', start);
       const tagSrc = viewSrc.slice(start, end);
       expect(start).toBeGreaterThan(-1);
       expect(tagSrc).toContain('const displayName = association.displayName.trim()');
@@ -735,10 +772,10 @@ describe('Student Profile Frontend API, Route Guards & Visibility Rules', () => 
       expect(tagSrc).toContain('names.push(displayName)');
     });
 
-    it('renders the five archive-blocked asset details in the required order', () => {
-      expect(viewSrc).toContain('ARCHIVE_BLOCKED_ACTIVE_ASSETS');
-      expect(viewSrc).toContain('archiveBlockedDetails');
-      expect(viewSrc).toContain('data-testid="archive-blocked-details"');
+    it('renders the five archive-blocked asset details in the required order in StudentDetailView', () => {
+      expect(detailSrc).toContain('ARCHIVE_BLOCKED_ACTIVE_ASSETS');
+      expect(detailSrc).toContain('archiveBlockedDetails');
+      expect(detailSrc).toContain('data-testid="archive-blocked-details"');
 
       const orderedKeys = [
         'unscheduledLessons',
@@ -747,16 +784,16 @@ describe('Student Profile Frontend API, Route Guards & Visibility Rules', () => 
         'activeOrders',
         'unsettledSettlements',
       ];
-      const start = viewSrc.indexOf('const ARCHIVE_BLOCKED_ITEM_KEYS');
-      const block = viewSrc.slice(start, viewSrc.indexOf('] as const', start));
+      const start = detailSrc.indexOf('const ARCHIVE_BLOCKED_ITEM_KEYS');
+      const block = detailSrc.slice(start, detailSrc.indexOf('] as const', start));
       let previousIndex = -1;
       for (const key of orderedKeys) {
         const keyIndex = block.indexOf(`'${key}'`);
         expect(keyIndex).toBeGreaterThan(previousIndex);
         previousIndex = keyIndex;
       }
-      expect(viewSrc).toContain('t(`students.archiveBlocked.items.${itemKey}`)');
-      expect(viewSrc).toContain("t('students.archiveBlocked.hint')");
+      expect(detailSrc).toContain('t(`students.archiveBlocked.items.${itemKey}`)');
+      expect(detailSrc).toContain("t('students.archiveBlocked.hint')");
     });
 
     it('shows teacher cycle progress with a completed/total type guard', () => {

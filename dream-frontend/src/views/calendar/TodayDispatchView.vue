@@ -887,6 +887,7 @@ onUnmounted(() => {
       :is-admin="isAdmin"
       :day-offset="dayOffset"
       :current-utc8-hm="currentUtc8Hm"
+      :server-now-ms="serverNowMs"
       :actor-user-id="authStore.userInfo?.id ?? ''"
       :student-options="studentOptions"
       @done="handleSheetDone"

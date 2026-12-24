@@ -81,6 +81,7 @@ export type UpdateOfficialStudentInput = z.infer<typeof UpdateOfficialStudentSch
 export const UpdateStaffStudentProfileSchema = z.object({
   contactInfo: z.string().trim().min(3, 'Contact info must be 3-64 characters').max(64).optional(),
   classinQrKey: z.string().trim().max(255).nullable().optional(),
+  avatarKey: z.string().trim().max(255).nullable().optional(),
   realName: z.string().trim().max(32).optional(),
   age: z.number().int().min(1).max(99).optional(),
   gender: z.enum(['male', 'female', 'undisclosed']).optional(),

@@ -135,6 +135,12 @@ export interface LearningProgressAuthPort {
     targetId: string,
     client?: PoolClient
   ): Promise<boolean>;
+  assertCanBindCourseware?(
+    actor: LearningProgressActor,
+    targetType: LearningProgressTargetType,
+    targetId: string,
+    client?: PoolClient
+  ): Promise<boolean>;
   assertCanUpdateProgress(
     actor: LearningProgressActor,
     targetType: LearningProgressTargetType,

@@ -1,9 +1,12 @@
 /** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
 
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import {
   computeServerOffsetMs,
   extractPostStartConfirmDetails,
   getEstimatedServerNowMs,
+  isExpiredNoLessonSlot,
   isPostStartOperationRecord,
   isSlotExpiredUtc8,
   resolveEffectiveEmptyColor,
@@ -35,26 +38,143 @@ describe('slotExpiry helpers', () => {
     expect(isSlotExpiredUtc8('2026-12-20', '10:00', exactStartMs + 60_000)).toBe(true);
   });
 
-  it('flips expired no-lesson cells across hour/half-hour boundaries while preserving holds and lessons', () => {
+  it('flips ONLY expired no-lesson GREEN_OPEN to GRAY_EXPIRED while preserving all other colors and lessons', () => {
     const beforeMs = Date.parse('2026-12-20T01:59:59Z'); // 09:59:59+08:00
     const afterMs = Date.parse('2026-12-20T02:00:00Z'); // 10:00:00+08:00
 
-    for (const color of ['GREEN_OPEN', 'GRAY_OFF', 'RED_LEAVE', 'GRAY_LOCKED'] as const) {
+    expect(resolveEffectiveEmptyColor('GREEN_OPEN', '2026-12-20', '10:00', beforeMs, false)).toBe(
+      'GREEN_OPEN'
+    );
+    expect(resolveEffectiveEmptyColor('GREEN_OPEN', '2026-12-20', '10:00', afterMs, false)).toBe(
+      'GRAY_EXPIRED'
+    );
+
+    for (const color of [
+      'GRAY_OFF',
+      'RED_LEAVE',
+      'GRAY_LOCKED',
+      'RENEWAL_HOLD',
+      'GRAY_GROUP_OCCUPIED',
+    ] as const) {
       expect(resolveEffectiveEmptyColor(color, '2026-12-20', '10:00', beforeMs, false)).toBe(color);
-      expect(resolveEffectiveEmptyColor(color, '2026-12-20', '10:00', afterMs, false)).toBe(
-        'GRAY_EXPIRED'
-      );
+      expect(resolveEffectiveEmptyColor(color, '2026-12-20', '10:00', afterMs, false)).toBe(color);
     }
 
-    expect(resolveEffectiveEmptyColor('RENEWAL_HOLD', '2026-12-20', '10:00', afterMs, false)).toBe(
-      'RENEWAL_HOLD'
-    );
     expect(resolveEffectiveEmptyColor('GREEN_OPEN', '2026-12-20', '10:00', afterMs, true)).toBe(
       'GREEN_OPEN'
     );
     expect(resolveEffectiveEmptyColor('ORANGE_FIXED', '2026-12-20', '10:00', afterMs, true)).toBe(
       'ORANGE_FIXED'
     );
+    expect(resolveEffectiveEmptyColor('COMPLETED', '2026-12-20', '10:00', afterMs, true)).toBe(
+      'COMPLETED'
+    );
+  });
+
+  it('evaluates isExpiredNoLessonSlot across past, boundary, lesson, hold, and group-occupied slots', () => {
+    const exactStartMs = Date.parse('2026-12-20T02:00:00Z'); // 2026-12-20 10:00:00+08:00
+
+    // Past yesterday
+    expect(
+      isExpiredNoLessonSlot(
+        { lessonDate: '2026-12-19', slotStartAt: '23:30', color: 'GRAY_OFF' },
+        exactStartMs
+      )
+    ).toBe(true);
+
+    // Today past
+    expect(
+      isExpiredNoLessonSlot(
+        { lessonDate: '2026-12-20', slotStartAt: '09:30', color: 'RED_LEAVE' },
+        exactStartMs
+      )
+    ).toBe(true);
+
+    // Exact start
+    expect(
+      isExpiredNoLessonSlot(
+        { lessonDate: '2026-12-20', slotStartAt: '10:00', color: 'GRAY_LOCKED' },
+        exactStartMs
+      )
+    ).toBe(true);
+
+    // 1ms before start
+    expect(
+      isExpiredNoLessonSlot(
+        { lessonDate: '2026-12-20', slotStartAt: '10:00', color: 'GREEN_OPEN' },
+        exactStartMs - 1
+      )
+    ).toBe(false);
+
+    // Lesson present (timeslotId)
+    expect(
+      isExpiredNoLessonSlot(
+        {
+          lessonDate: '2026-12-19',
+          slotStartAt: '09:00',
+          color: 'ORANGE_FIXED',
+          timeslotId: 'ts_123456789',
+        },
+        exactStartMs
+      )
+    ).toBe(false);
+
+    // RENEWAL_HOLD & GRAY_GROUP_OCCUPIED excluded
+    expect(
+      isExpiredNoLessonSlot(
+        { lessonDate: '2026-12-19', slotStartAt: '09:00', color: 'RENEWAL_HOLD' },
+        exactStartMs
+      )
+    ).toBe(false);
+    expect(
+      isExpiredNoLessonSlot(
+        { lessonDate: '2026-12-19', slotStartAt: '09:00', color: 'GRAY_GROUP_OCCUPIED' },
+        exactStartMs
+      )
+    ).toBe(false);
+  });
+
+  it('keeps all 4 slot-expiry bypass fixes wired in CalendarView and TodayDispatchFreeSheet', () => {
+    const freeSheetSrc = readFileSync(
+      resolve(__dirname, '../src/components/calendar/TodayDispatchFreeSheet.vue'),
+      'utf8'
+    );
+    const dispatchGridSrc = readFileSync(
+      resolve(__dirname, '../src/components/calendar/TodayDispatchGrid.vue'),
+      'utf8'
+    );
+    const calendarViewSrc = readFileSync(
+      resolve(__dirname, '../src/views/calendar/CalendarView.vue'),
+      'utf8'
+    );
+
+    // Bypass #1: TodayDispatchFreeSheet checks isExpiredNoLessonSlot / dayOffset < 0 and hides buttons on v-if="isExpired"
+    expect(freeSheetSrc).toContain('isExpiredNoLessonSlot(props.cell, props.serverNowMs)');
+    expect(freeSheetSrc).toContain('props.dayOffset < 0 || isSlotPastToday.value');
+    expect(freeSheetSrc).toContain('<template v-if="isExpired">');
+    expect(freeSheetSrc).toContain('if (!props.cell || !canMutate.value || isExpired.value) return;');
+
+    // TodayDispatchGrid preserves original color on expired TEACHER cell click and attenuates expired cells
+    expect(dispatchGridSrc).toContain('if (col.kind === \'TEACHER\' && isExpiredEmptyCell(cell))');
+    expect(dispatchGridSrc).toContain('(isPastSlot(slot) || isExpiredEmptyCell(col.cells[slot]))');
+
+    // Bypass #2: CalendarView handleCellClick intercepts isExpiredNoLessonSlot and binds typed title/body
+    expect(calendarViewSrc).toContain('isExpiredNoLessonSlot(cell, calendarStore.serverNowTickMs)');
+    expect(calendarViewSrc).toContain(':title="expiredSheetTitle"');
+    expect(calendarViewSrc).toContain('{{ expiredSheetBody }}');
+
+    // Bypass #3: CalendarView drawer action block uses !isExpiredNoLessonSlot
+    expect(calendarViewSrc).toContain(
+      '!isExpiredNoLessonSlot(selectedCell, calendarStore.serverNowTickMs)'
+    );
+
+    // Bypass #4: isParentStudentTempBookable uses dynamic serverNowTickMs instead of static grid.serverNowMs
+    const tempBookableMatch = /function isParentStudentTempBookable[\s\S]*?\n\}/.exec(
+      calendarViewSrc
+    );
+    expect(tempBookableMatch).not.toBeNull();
+    expect(tempBookableMatch?.[0]).toContain('calendarStore.serverNowTickMs');
+    expect(tempBookableMatch?.[0]).not.toContain('calendarStore.grid?.serverNowMs');
   });
 
   it('extracts POST_START_CONFIRM_REQUIRED details and detects postStart operation records', () => {

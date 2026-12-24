@@ -21,6 +21,7 @@ import PoliciesView from '../views/workspace/PoliciesView.vue';
 import PolicyDetailView from '../views/workspace/PolicyDetailView.vue';
 import WorkspaceScheduleView from '../views/workspace/WorkspaceScheduleView.vue';
 import StudentListView from '../views/students/StudentListView.vue';
+import StudentDetailView from '../views/students/StudentDetailView.vue';
 import TeacherDirectoryView from '../views/staff/TeacherDirectoryView.vue';
 import TeacherCardView from '../views/staff/TeacherCardView.vue';
 import MonitorManagementView from '../views/staff/MonitorManagementView.vue';
@@ -191,6 +192,20 @@ const router = createRouter({
       },
     },
     {
+      path: '/parent/students/:id',
+      name: 'parent-student-detail',
+      component: StudentDetailView,
+      props: (route) => ({ role: 'parent', studentId: String(route.params.id) }),
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['parent'],
+        activeTab: 'profile',
+        titleKey: 'students.detailTitle',
+        backTo: '/parent/students',
+        helpKey: 'students',
+      },
+    },
+    {
       path: '/teacher/home',
       name: 'teacher-home',
       component: TeacherHomeView,
@@ -237,6 +252,20 @@ const router = createRouter({
         activeTab: 'workbench',
         titleKey: 'students.pageTitle',
         backTo: '/teacher/home',
+        helpKey: 'students',
+      },
+    },
+    {
+      path: '/teacher/students/:id',
+      name: 'teacher-student-detail',
+      component: StudentDetailView,
+      props: (route) => ({ role: 'teacher', studentId: String(route.params.id) }),
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['teacher'],
+        activeTab: 'workbench',
+        titleKey: 'students.detailTitle',
+        backTo: '/teacher/students',
         helpKey: 'students',
       },
     },
@@ -290,6 +319,20 @@ const router = createRouter({
       },
     },
     {
+      path: '/monitor/students/:id',
+      name: 'monitor-student-detail',
+      component: StudentDetailView,
+      props: (route) => ({ role: 'monitor', studentId: String(route.params.id) }),
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['monitor'],
+        activeTab: 'workbench',
+        titleKey: 'students.detailTitle',
+        backTo: '/monitor/students',
+        helpKey: 'students',
+      },
+    },
+    {
       path: '/admin/home',
       name: 'admin-home',
       component: AdminHomeView,
@@ -335,6 +378,20 @@ const router = createRouter({
         activeTab: 'workbench',
         titleKey: 'students.pageTitle',
         backTo: '/admin/ops-todos',
+        helpKey: 'students',
+      },
+    },
+    {
+      path: '/admin/students/:id',
+      name: 'admin-student-detail',
+      component: StudentDetailView,
+      props: (route) => ({ role: 'admin', studentId: String(route.params.id) }),
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['admin'],
+        activeTab: 'workbench',
+        titleKey: 'students.detailTitle',
+        backTo: '/admin/students',
         helpKey: 'students',
       },
     },

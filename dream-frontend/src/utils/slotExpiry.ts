@@ -4,12 +4,7 @@ const UTC8_OFFSET_MS = 8 * 3600_000;
 const DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
 const TIME_PATTERN = /^(\d{2}):(\d{2})$/;
 
-const EXPIRABLE_EMPTY_COLORS = new Set<string>([
-  'GREEN_OPEN',
-  'GRAY_OFF',
-  'RED_LEAVE',
-  'GRAY_LOCKED',
-]);
+const EXPIRABLE_EMPTY_COLORS = new Set<string>(['GREEN_OPEN']);
 
 export function computeServerOffsetMs(serverNowMs: number, deviceNowMs = Date.now()): number {
   if (!Number.isFinite(serverNowMs)) return 0;
@@ -49,9 +44,9 @@ export function isSlotExpiredUtc8(
 }
 
 /**
- * Display-only client recompute: flips expired no-lesson cells in
- * `GREEN_OPEN` / `GRAY_OFF` / `RED_LEAVE` / `GRAY_LOCKED` to `GRAY_EXPIRED`.
- * `RENEWAL_HOLD` and lesson cells are never changed.
+ * Display-only client recompute: flips ONLY expired no-lesson `GREEN_OPEN`
+ * cells to `GRAY_EXPIRED`. `GRAY_OFF`, `RED_LEAVE`, `GRAY_LOCKED`,
+ * `RENEWAL_HOLD`, `GRAY_GROUP_OCCUPIED`, and lesson cells keep their original color.
  */
 export function resolveEffectiveEmptyColor<T extends string>(
   color: T,
@@ -61,12 +56,30 @@ export function resolveEffectiveEmptyColor<T extends string>(
   hasLesson: boolean
 ): T | 'GRAY_EXPIRED' {
   if (hasLesson) return color;
-  if (color === 'RENEWAL_HOLD') return color;
+  if (color === 'RENEWAL_HOLD' || color === 'GRAY_GROUP_OCCUPIED') return color;
   if (!EXPIRABLE_EMPTY_COLORS.has(color)) return color;
   if (isSlotExpiredUtc8(lessonDate, slotStartAt, serverNowMs)) {
     return 'GRAY_EXPIRED';
   }
   return color;
+}
+
+/**
+ * Unified interaction/expiry predicate for no-lesson cells regardless of visual color.
+ * Returns `false` for lessons (`timeslotId` present), `RENEWAL_HOLD`, and `GRAY_GROUP_OCCUPIED`.
+ */
+export function isExpiredNoLessonSlot(
+  cell: {
+    lessonDate: string;
+    slotStartAt: string;
+    color?: string;
+    timeslotId?: string | null;
+  },
+  serverNowMs: number
+): boolean {
+  if (Boolean(cell.timeslotId)) return false;
+  if (cell.color === 'RENEWAL_HOLD' || cell.color === 'GRAY_GROUP_OCCUPIED') return false;
+  return isSlotExpiredUtc8(cell.lessonDate, cell.slotStartAt, serverNowMs);
 }
 
 export interface PostStartConfirmDetails {

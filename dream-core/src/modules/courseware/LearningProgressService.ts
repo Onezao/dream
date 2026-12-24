@@ -162,7 +162,7 @@ export class LearningProgressService {
     actor: LearningProgressActor,
     targetType: LearningProgressTargetType,
     targetId: string,
-    action: 'read' | 'manage' | 'update',
+    action: 'read' | 'manage' | 'bind' | 'update',
     client?: PoolClient,
     options?: { trustedInternal?: boolean }
   ): Promise<void> {
@@ -181,9 +181,13 @@ export class LearningProgressService {
     const allowed =
       action === 'read'
         ? await port.assertCanReadProgress(actor, targetType, targetId, client)
-        : action === 'manage'
-          ? await port.assertCanManageBindings(actor, targetType, targetId, client)
-          : await port.assertCanUpdateProgress(actor, targetType, targetId, client);
+        : action === 'bind'
+          ? port.assertCanBindCourseware
+            ? await port.assertCanBindCourseware(actor, targetType, targetId, client)
+            : await port.assertCanManageBindings(actor, targetType, targetId, client)
+          : action === 'manage'
+            ? await port.assertCanManageBindings(actor, targetType, targetId, client)
+            : await port.assertCanUpdateProgress(actor, targetType, targetId, client);
 
     if (!allowed) {
       throw new ApiError('Forbidden to access learning progress', 403, 'FORBIDDEN');
@@ -239,7 +243,7 @@ export class LearningProgressService {
 
     return this.runTx(async (client) => {
       await this.assertWritableTarget(actor, targetType, targetId, client);
-      await this.assertTargetAccess(actor, targetType, targetId, 'manage', client);
+      await this.assertTargetAccess(actor, targetType, targetId, 'bind', client);
 
       const courseware = await this.coursewareMapper.findById(data.coursewareId, client);
       if (!courseware) {

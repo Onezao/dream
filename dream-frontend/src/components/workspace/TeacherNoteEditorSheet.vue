@@ -11,15 +11,30 @@
       {{ t('common.loading') }}
     </div>
 
-    <div
-      v-else-if="mode === 'progress' && progressItems.length === 0"
-      class="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-4 text-center text-[13px] font-medium text-slate-600"
-    >
-      {{ t('workspaceShell.teacher.noActiveProgress') }}
-    </div>
-
     <div v-else class="space-y-3">
-      <div v-if="mode === 'progress' && progressItems.length > 1" class="flex flex-wrap gap-1.5">
+      <div
+        v-if="mode === 'progress' && progressItems.length === 0"
+        class="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-4 text-center text-[13px] font-medium text-slate-600"
+      >
+        <p>{{ t('workspaceShell.teacher.noActiveProgress') }}</p>
+        <button
+          v-if="canAddCourseware && !addFormVisible"
+          type="button"
+          data-testid="teacher-progress-add-courseware-btn"
+          class="mt-3 inline-flex items-center gap-1 rounded-full border border-dashed border-indigo-400 bg-white px-3 py-1.5 text-[12px] font-semibold text-indigo-700 transition hover:bg-indigo-50"
+          @click="openAddCoursewareForm"
+        >
+          {{ t('workspaceShell.teacher.addCoursewareBtn') }}
+        </button>
+      </div>
+
+      <div
+        v-if="
+          mode === 'progress' &&
+          (progressItems.length > 1 || (progressItems.length === 1 && canAddCourseware))
+        "
+        class="flex flex-wrap gap-1.5"
+      >
         <button
           v-for="item in progressItems"
           :key="item.id"
@@ -41,8 +56,68 @@
             {{ t('workspaceShell.teacher.coursewareDisabledTag') }}
           </span>
         </button>
+        <button
+          v-if="canAddCourseware && !addFormVisible"
+          type="button"
+          data-testid="teacher-progress-add-courseware-btn"
+          class="inline-flex items-center gap-1 rounded-full border border-dashed border-indigo-400 bg-white px-2.5 py-1 text-[12px] font-semibold text-indigo-700 transition hover:bg-indigo-50"
+          @click="openAddCoursewareForm"
+        >
+          {{ t('workspaceShell.teacher.addCoursewareBtn') }}
+        </button>
       </div>
 
+      <div
+        v-if="canAddCourseware && addFormVisible"
+        data-testid="teacher-progress-add-courseware-form"
+        class="space-y-2.5 rounded-xl border border-dashed border-indigo-300 bg-indigo-50/40 p-3"
+      >
+        <p class="text-[12px] font-bold text-slate-800">
+          {{ t('workspaceShell.teacher.addCoursewareTitle') }}
+        </p>
+        <DreamDrawerSelect
+          v-model="addCoursewareId"
+          variant="field"
+          :label="t('workspaceShell.teacher.selectCoursewareLabel')"
+          :title="t('workspaceShell.teacher.selectCoursewareLabel')"
+          :placeholder="t('workspaceShell.teacher.selectCoursewarePlaceholder')"
+          :empty-text="t('workspaceShell.teacher.noAvailableCourseware')"
+          :options="addCoursewareOptions"
+          :disabled="addCatalogLoading || addingCourseware"
+        />
+        <DreamDrawerSelect
+          v-model="addLevelId"
+          variant="field"
+          :label="t('workspaceShell.teacher.initialLevelLabel')"
+          :title="t('workspaceShell.teacher.initialLevelLabel')"
+          :placeholder="t('workspaceShell.teacher.initialLevelPlaceholder')"
+          :options="addLevelOptions"
+          :disabled="addingCourseware || !addCoursewareId || addLevelsLoading"
+        />
+        <div class="flex items-center justify-end gap-2">
+          <DreamButton
+            variant="secondary"
+            size="sm"
+            :disabled="addingCourseware"
+            data-testid="teacher-progress-add-cancel-btn"
+            @click="closeAddCoursewareForm"
+          >
+            {{ t('common.cancel') }}
+          </DreamButton>
+          <DreamButton
+            variant="primary"
+            size="sm"
+            :loading="addingCourseware"
+            :disabled="!addCoursewareId || addLevelsLoading || addCatalogLoading"
+            data-testid="teacher-progress-add-confirm-btn"
+            @click="handleConfirmAddCourseware"
+          >
+            {{ t('workspaceShell.teacher.confirmAddCoursewareBtn') }}
+          </DreamButton>
+        </div>
+      </div>
+
+      <template v-if="mode !== 'progress' || progressItems.length > 0">
       <div
         v-if="mode === 'progress' && selectedProgressItem"
         class="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5"
@@ -120,6 +195,7 @@
           {{ t('workspaceShell.teacher.privacyConfirmHint') }}
         </p>
       </div>
+      </template>
     </div>
 
     <template #footer>
@@ -185,10 +261,13 @@
 import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import {
+  bindLearningProgress,
   extractPrivacyConfirmWords,
   listCoursewareLevels,
+  listCoursewares,
   listLearningProgress,
   updateLearningProgress,
+  type CoursewareDto,
   type CoursewareLevelDto,
   type LearningProgressDto,
 } from '../../api/classesCourseware';
@@ -249,6 +328,17 @@ const privacyConfirmed = ref(false);
 const privacyConfirmVisible = ref(false);
 const privacyMatchedWords = ref<string[]>([]);
 
+const addFormVisible = ref(false);
+const addCatalog = ref<CoursewareDto[]>([]);
+const addCatalogLoading = ref(false);
+const addCoursewareId = ref('');
+const addLevelId = ref('');
+const addLevels = ref<CoursewareLevelDto[]>([]);
+const addLevelsLoading = ref(false);
+const addingCourseware = ref(false);
+let addCatalogSeq = 0;
+let addLevelSeq = 0;
+
 const sheetTitle = computed(() =>
   props.mode === 'student'
     ? t('workspaceShell.teacher.editStudentNoteTitle')
@@ -292,6 +382,45 @@ const levelSelectOptions = computed<DreamSelectOption[]>(() => {
   );
 });
 
+const canAddCourseware = computed(
+  () =>
+    props.mode === 'progress' &&
+    props.kind === '1v1' &&
+    Boolean(props.studentProfileId) &&
+    progressItems.value.length < 6
+);
+
+const boundCoursewareIdSet = computed(
+  () => new Set(progressItems.value.map((item) => item.coursewareId))
+);
+
+const addCoursewareOptions = computed<DreamSelectOption[]>(() =>
+  addCatalog.value
+    .filter(
+      (courseware) =>
+        courseware.status === 'ACTIVE' && !boundCoursewareIdSet.value.has(courseware.id)
+    )
+    .map((courseware) => ({
+      value: courseware.id,
+      label: resolveLocalizedCoursewareName(
+        {
+          coursewareNameZh: courseware.nameZh,
+          coursewareNameEn: courseware.nameEn,
+        },
+        locale.value,
+        t('students.courseware.unknownCourseware')
+      ),
+    }))
+);
+
+const addLevelOptions = computed<DreamSelectOption[]>(() => [
+  { value: '', label: t('workspaceShell.teacher.noInitialLevelOption') },
+  ...addLevels.value.map((level) => ({
+    value: level.id,
+    label: level.nameEn,
+  })),
+]);
+
 const requiresPrivacyConfirm = computed(
   () =>
     props.mode === 'progress' &&
@@ -326,6 +455,73 @@ function resetPrivacyState(): void {
   privacyConfirmed.value = false;
   privacyConfirmVisible.value = false;
   privacyMatchedWords.value = [];
+}
+
+function closeAddCoursewareForm(): void {
+  addFormVisible.value = false;
+  addCoursewareId.value = '';
+  addLevelId.value = '';
+  addLevels.value = [];
+  addLevelsLoading.value = false;
+  addLevelSeq += 1;
+}
+
+async function openAddCoursewareForm(): Promise<void> {
+  if (!canAddCourseware.value) return;
+  errorMessage.value = '';
+  addCoursewareId.value = '';
+  addLevelId.value = '';
+  addLevels.value = [];
+  addFormVisible.value = true;
+  const seq = ++addCatalogSeq;
+  addCatalogLoading.value = true;
+  try {
+    const catalog = await listCoursewares('ACTIVE');
+    if (seq !== addCatalogSeq) return;
+    addCatalog.value = catalog;
+  } catch (err) {
+    if (seq !== addCatalogSeq) return;
+    addCatalog.value = [];
+    const parsed = parseApiFormError(err);
+    errorMessage.value =
+      parsed.summary || (err instanceof Error ? err.message : t('common.loadFailed'));
+  } finally {
+    if (seq === addCatalogSeq) {
+      addCatalogLoading.value = false;
+    }
+  }
+}
+
+async function handleConfirmAddCourseware(): Promise<void> {
+  if (!canAddCourseware.value || !props.studentProfileId || addingCourseware.value) return;
+  if (!addCoursewareId.value) return;
+  const targetStudentId = props.studentProfileId;
+  addingCourseware.value = true;
+  errorMessage.value = '';
+  try {
+    const created = await bindLearningProgress('STUDENT', targetStudentId, {
+      coursewareId: addCoursewareId.value,
+      currentLevelId: addLevelId.value || null,
+      processNote: '',
+      sortOrder: progressItems.value.length,
+    });
+    emit('saved');
+    if (!props.visible || props.studentProfileId !== targetStudentId) return;
+    closeAddCoursewareForm();
+    const refreshed = await listLearningProgress('STUDENT', targetStudentId);
+    if (!props.visible || props.studentProfileId !== targetStudentId) return;
+    const active = refreshed.filter((item) => item.status === 'ACTIVE');
+    progressItems.value = active;
+    const newlySelected = active.find((item) => item.id === created.id) ?? created;
+    await selectProgressItem(newlySelected);
+  } catch (err) {
+    if (!props.visible || props.studentProfileId !== targetStudentId) return;
+    const parsed = parseApiFormError(err);
+    errorMessage.value =
+      parsed.summary || (err instanceof Error ? err.message : t('common.saveFailed'));
+  } finally {
+    addingCourseware.value = false;
+  }
 }
 
 async function loadActiveLevelsFor(item: LearningProgressDto): Promise<void> {
@@ -371,6 +567,9 @@ async function loadTargetData(): Promise<void> {
   levelsLoading.value = false;
   levelLoadError.value = '';
   levelLoadSeq += 1;
+  addCatalogSeq += 1;
+  addCatalogLoading.value = false;
+  closeAddCoursewareForm();
   resetPrivacyState();
   draft.value = props.initialNote ?? '';
 
@@ -443,6 +642,30 @@ async function handleSave(confirmMatchedWords?: string[]): Promise<void> {
     saving.value = false;
   }
 }
+
+watch(
+  () => addCoursewareId.value,
+  async (coursewareId) => {
+    const seq = ++addLevelSeq;
+    addLevelId.value = '';
+    addLevels.value = [];
+    addLevelsLoading.value = false;
+    if (!coursewareId || !addFormVisible.value) return;
+    addLevelsLoading.value = true;
+    try {
+      const levels = await listCoursewareLevels(coursewareId, true);
+      if (seq !== addLevelSeq) return;
+      addLevels.value = levels;
+    } catch {
+      if (seq !== addLevelSeq) return;
+      addLevels.value = [];
+    } finally {
+      if (seq === addLevelSeq) {
+        addLevelsLoading.value = false;
+      }
+    }
+  }
+);
 
 watch(
   () => props.visible,

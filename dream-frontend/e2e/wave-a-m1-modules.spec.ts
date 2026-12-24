@@ -117,17 +117,18 @@ test.describe('Wave A M1A / M1B / M1C / M1E Core Journeys', () => {
     await expect(modal).toBeHidden();
     await expect(page.getByRole('heading', { name: 'MiaZ7' })).toBeVisible();
 
-    // Open AliceL8 drawer & verify contactInfo, ClassIn QR empty state, note save, and no lifecycle logs
+    // Open AliceL8 standalone detail page & verify contactInfo, ClassIn QR empty state, inline note save, and no lifecycle logs
     await page.getByRole('button', { name: /查看详情|Details/ }).first().click();
-    const drawerPopup = page.locator('.t-popup:visible').last();
-    await expect(drawerPopup.getByTestId('drawer-contact-info-value')).toHaveText('wx_alice_parent');
-    await expect(drawerPopup.getByTestId('drawer-copy-contact-btn')).toBeVisible();
-    await expect(drawerPopup.getByText(/未上传|Not uploaded/)).toBeVisible();
-    const noteTextarea = page.locator('textarea').first();
+    await expect(page).toHaveURL(/\/parent\/students\/stu_00000001$/);
+    await expect(page.getByTestId('drawer-contact-info-value')).toHaveText('wx_alice_parent');
+    await expect(page.getByTestId('drawer-copy-contact-btn')).toBeVisible();
+    await expect(page.getByText(/未上传|Not uploaded/)).toBeVisible();
+    await page.getByTestId('drawer-edit-note-btn').click();
+    const noteTextarea = page.getByTestId('drawer-note-textarea').locator('textarea');
     await expect(noteTextarea).toBeVisible();
     await noteTextarea.fill('Updated parent note for Alice');
-    await page.getByRole('button', { name: /保存学生备注|保存备忘|Save Note/ }).click();
-    await expect(noteTextarea).toHaveValue('Updated parent note for Alice');
+    await page.getByTestId('drawer-save-note-btn').click();
+    await expect(page.getByTestId('drawer-note-preview')).toHaveText('Updated parent note for Alice');
     await expect(page.getByText(/状态流转日志|Lifecycle Logs/)).toHaveCount(0);
   });
 
@@ -194,6 +195,14 @@ test.describe('Wave A M1A / M1B / M1C / M1E Core Journeys', () => {
     await page.route('**/api/dream/v1/monitor/trial-students', (route) =>
       fulfillJson(route, 200, { data: [] })
     );
+    await page.route('**/api/dream/v1/monitor/student-profiles/stu_mon_001/drawer', (route) =>
+      fulfillJson(route, 200, {
+        data: {
+          profile: monitorStudents[0],
+          statusLogs: [],
+        },
+      })
+    );
     await page.route('**/api/dream/v1/monitor/student-profiles/stu_mon_001', async (route) => {
       if (route.request().method() === 'PATCH') {
         const body = route.request().postDataJSON() as {
@@ -220,12 +229,19 @@ test.describe('Wave A M1A / M1B / M1C / M1E Core Journeys', () => {
     expect(readUrlRequestedResourceType).toBe('student_classin_qr');
     await page.locator('.t-popup:visible').last().getByTestId('modal-close').click();
 
-    // Staff edit sheet updates contactInfo
-    await page.getByTestId('card-staff-edit-btn').click();
-    const editSheet = page.locator('.t-popup:visible').last();
-    await editSheet.getByTestId('staff-edit-contact-info-input').locator('input').fill('13911112222');
-    await editSheet.getByTestId('staff-edit-save-btn').click();
-    await expect(editSheet).toBeHidden();
+    // Filter list and navigate to standalone detail page to update contactInfo
+    await page.locator('input[type="search"]').fill('Leo');
+    await expect(page).toHaveURL(/q=Leo/);
+    await page.getByRole('button', { name: /查看详情|Details/ }).first().click();
+    await expect(page).toHaveURL(/\/monitor\/students\/stu_mon_001$/);
+    await page.getByTestId('drawer-edit-contact-btn').click();
+    await page.getByTestId('drawer-contact-info-input').locator('input').fill('13911112222');
+    await page.getByTestId('drawer-save-contact-btn').click();
+    await expect(page.getByTestId('drawer-contact-info-value')).toHaveText('13911112222');
+
+    // Return to list and verify filter preserved & updated contactInfo visible
+    await page.getByTestId('banner-back').click();
+    await expect(page).toHaveURL(/\/monitor\/students\?q=Leo/);
     await expect(page.getByTestId('card-contact-info')).toHaveText('13911112222');
 
     // Teacher role isolation: no contactInfo, no copy button, no ClassIn QR button

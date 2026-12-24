@@ -1012,6 +1012,52 @@ describe('M1C/M1E Classes, Courseware & Learning Progress Frontend UI', () => {
       expect(noteSheetSrc).toContain("props.mode === 'progress'");
     });
 
+    it('TeacherNoteEditorSheet supports 1v1 in-place courseware binding (0-item & 1-5 items), hides for group_class and at 6 items, emits saved without closing, and has no remove action', () => {
+      expect(noteSheetSrc).toContain('const canAddCourseware = computed(');
+      expect(noteSheetSrc).toContain("props.mode === 'progress'");
+      expect(noteSheetSrc).toContain("props.kind === '1v1'");
+      expect(noteSheetSrc).toContain('Boolean(props.studentProfileId)');
+      expect(noteSheetSrc).toContain('progressItems.value.length < 6');
+
+      const addBtnMatches = noteSheetSrc.match(/data-testid="teacher-progress-add-courseware-btn"/g) ?? [];
+      expect(addBtnMatches.length).toBe(2);
+      expect(noteSheetSrc).toContain('data-testid="teacher-progress-add-courseware-form"');
+      expect(noteSheetSrc).toContain('data-testid="teacher-progress-add-cancel-btn"');
+      expect(noteSheetSrc).toContain('data-testid="teacher-progress-add-confirm-btn"');
+      expect(noteSheetSrc).toContain("listCoursewares('ACTIVE')");
+      expect(noteSheetSrc).toContain('boundCoursewareIdSet');
+      expect(noteSheetSrc).toContain('!boundCoursewareIdSet.value.has(courseware.id)');
+      expect(noteSheetSrc).toContain('listCoursewareLevels(coursewareId, true)');
+      expect(noteSheetSrc).toContain("bindLearningProgress('STUDENT', targetStudentId");
+      expect(noteSheetSrc).toContain('currentLevelId: addLevelId.value || null');
+      expect(noteSheetSrc).toContain('sortOrder: progressItems.value.length');
+
+      const confirmFnStart = noteSheetSrc.indexOf('async function handleConfirmAddCourseware()');
+      const confirmFnEnd = noteSheetSrc.indexOf('async function loadActiveLevelsFor(');
+      expect(confirmFnStart).toBeGreaterThan(-1);
+      expect(confirmFnEnd).toBeGreaterThan(confirmFnStart);
+      const confirmFnSrc = noteSheetSrc.slice(confirmFnStart, confirmFnEnd);
+      expect(confirmFnSrc).toContain("emit('saved')");
+      expect(confirmFnSrc).not.toContain("emit('update:visible', false)");
+      expect(confirmFnSrc).toContain('closeAddCoursewareForm()');
+      expect(confirmFnSrc).toContain('await selectProgressItem(newlySelected)');
+
+      // Strictly no remove/delete courseware capability in TeacherNoteEditorSheet
+      expect(noteSheetSrc).not.toContain('removeLearningProgress');
+      expect(noteSheetSrc).not.toContain('drawer-courseware-remove-btn');
+
+      // i18n keys in zh-CN and en-US
+      setLocale('zh-CN');
+      expect(i18n.global.t('workspaceShell.teacher.addCoursewareBtn')).toBe('+ 添加课件');
+      expect(i18n.global.t('workspaceShell.teacher.confirmAddCoursewareBtn')).toBe('确认添加');
+      expect(i18n.global.t('workspaceShell.teacher.noAvailableCourseware')).toBeTruthy();
+      setLocale('en-US');
+      expect(i18n.global.t('workspaceShell.teacher.addCoursewareBtn')).toBe('+ Add Courseware');
+      expect(i18n.global.t('workspaceShell.teacher.confirmAddCoursewareBtn')).toBe('Confirm Add');
+      expect(i18n.global.t('workspaceShell.teacher.noAvailableCourseware')).toBeTruthy();
+      setLocale('zh-CN');
+    });
+
     it('defines M1E note, privacy, disabled-tag & error-code i18n keys in both locales', () => {
       setLocale('zh-CN');
       expect(i18n.global.t('workspaceShell.teacher.noteMaxLengthError')).toContain('3000');

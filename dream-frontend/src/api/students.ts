@@ -161,6 +161,7 @@ export interface UpdateOfficialStudentPayload {
 export interface UpdateStaffStudentPayload {
   contactInfo?: string;
   classinQrKey?: string | null;
+  avatarKey?: string | null;
   realName?: string;
   age?: number;
   gender?: StudentGender;

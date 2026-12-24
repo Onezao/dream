@@ -1,9 +1,9 @@
 # 技术设计文档 (TDD) — 课表已过期时段「过」态与开课后操作强提醒
 
-> **文档状态**: 草稿 (Draft)
-> **创建日期**: 2026-12-19
+> **文档状态**: 红队收口定稿待实施 (Red-Team Finalized — 2026-12-24 收紧「过 / Past」渲染边界)
+> **创建日期**: 2026-12-19（2026-12-24 修订并完成红队收口 `D1–D3`：确立全端仅 `GREEN_OPEN` 过期转 `GRAY_EXPIRED` 唯一极简规则，实现「视觉色值映射」与「过期只读门禁」双层解耦，补齐 4 处前端旁路与轻度只读视觉衰减）
 > **覆盖范围**:
-> - [M3A 课表网格](../prd/m3a_calendar_grid.md) §4.1、§4.8.1～§4.8.3、§4.11、`AC-3A-30`、`AC-3A-31`
+> - [M3A 课表网格](../prd/m3a_calendar_grid.md) §4.1、§4.8.1～§4.8.3、§4.11、`AC-3A-12`、`AC-3A-13`、`AC-3A-30`、`AC-3A-31`
 > - [M3B 考勤与代课](../prd/m3b_attendance_substitution.md) §4.12、`AC-3B-23`
 > - [M3D 排课](../prd/m3d_course_scheduling.md) §3.2
 > - [DESIGN.md](../../DESIGN.md) §3.2、[GLOSSARY.md](../GLOSSARY.md) §4
@@ -35,9 +35,10 @@ Dream 的课表网格（老师周课表、学员周课表、单师可约课表�
 | 可用性覆盖（`/calendar/overrides`） | 仅拒绝过去日期，**今天已开始的时段未拦截** |
 | 考勤与代课（请假 / 挪位 / 换学员 / 代课 / 暂停待排 / 撤排） | 开课后不设拦截，符合 `BUSINESS_RULES.md` §4.1「任何时候班长与管理员均可协助执行」 |
 
-**PRD 已定案**：
+**PRD 已定案（含 2026-12-24 精准边界修订）**：
 
-- **已过期时段**：以北京时间为准，`当前时间 ≥ 格子开始时间` 即为已过期；仅作用于无课次的格子，渲染为灰色「过」，全端只读，不可约课、请假、加开或锁定。
+- **已过期时段判定**：以北京时间为准，`当前时间 ≥ 格子开始时间` 即为已过期，全端无课次过期时段一律只读且服务端拒绝写入（不可约课、请假、加开、锁格、解锁、恢复休息或销假）。
+- **视觉渲染与只读解耦（2026-12-24 红队收口）**：首版将全部无课次过期格（含 `GRAY_OFF`、`RED_LEAVE`、`GRAY_LOCKED`）一律覆盖为 `GRAY_EXPIRED`（「过 / Past」），导致两个体验与运维问题——① 老师/班长/管理员回看历史周课表或今日调度「昨天」时丢失老师请假与锁格记录；② 老师非开放时段、家长单师脱敏时段及学员课表（`06:00–24:00` 展开后）满屏刷「过 / Past」造成严重视觉噪音。红队收口后确立全端**唯一极简规则**：**仅原本 `GREEN_OPEN`（空闲可约）格过期后转为 `GRAY_EXPIRED`（「过 / Past」）**；全部已排/已结课课次、老师/管理端请假空闲格、休息/学员无课空白/家长单师脱敏格、今日调度锁格、`HOLD` / `G-HOLD` 与「不可约(小班占)」半格均**保留原色值**，其中无课次过期格叠加轻度视觉弱化并统一进入只读态。
 - **开课后操作强提醒**：班长 / 主理人 / 管理员在已过开课时间且未结课的课次上执行请假、挪位、代课、换学员、暂停待排、撤排时，提交前弹阻断式强提醒并留痕；**权限不变**，不与「班长不锁」「`<3h` 跨班长驰援」冲突。
 
 ---
@@ -65,10 +66,10 @@ Dream 的课表网格（老师周课表、学员周课表、单师可约课表�
 ### ✅ 范围内 (In Scope)
 
 1. **过期判定单一事实源**：`dream-core` 内提供唯一判定函数，所有服务端门禁与课表组装共用。
-2. **课表 DTO 扩展**：四个课表只读接口为无课次且已过期的格子输出新色值 `GRAY_EXPIRED`，并统一返回服务端时间。
-3. **服务端写门禁**：可用性覆盖 6 个动作、排课 4 种模式与快速预约，对已过期时段统一拒绝并返回专用错误码。
-4. **开课后操作强提醒**：9 个写端点增加知情确认契约与留痕标记（见 §4.4）。
-5. **前端**：「过」态渲染、只读抽屉、入口禁用、按服务端时间本地重算、强提醒弹窗、中英文文案。
+2. **课表 DTO 精准色值映射（2026-12-24 红队收口）**：四个课表只读接口统一必返 `serverNowMs`，全端统一仅将原本 `GREEN_OPEN` 格在过期后转为 `GRAY_EXPIRED`（零角色特判）；`GRAY_OFF`（含家长单师脱敏格）/ `RED_LEAVE` / `GRAY_LOCKED` / `RENEWAL_HOLD` / `GRAY_GROUP_OCCUPIED` 及全部已排/已结课课次均保留原色值。
+3. **服务端写门禁（零放宽）**：可用性覆盖 6 个动作、排课 4 种模式与快速预约，对所有已过期无课次时段（无论前端视觉保留「休 / 请假 / 锁」还是显示「过 / Past」）统一拒绝并返回 `SLOT_EXPIRED`。
+4. **开课后操作强提醒**：9 个写端点增加知情确认契约与留痕标记（见 §4.4，2026-12-24 修订不改动）。
+5. **前端双层解耦（展示态 vs 只读门禁）**：「过 / Past」精准渲染、按类型区分的过期只读抽屉（过期空闲/休格、过期请假格、过期锁格）、统一基于时间判定的入口禁用、按服务端时间本地重算、强提醒弹窗、中英文文案。
 6. **测试与文档同步**：单测 / 集成 / E2E、`docs/CONTEXT_MAP.md` 与 `docs/TODO.md` 同步。
 
 ### ❌ 范围外 (Out of Scope)
@@ -79,6 +80,7 @@ Dream 的课表网格（老师周课表、学员周课表、单师可约课表�
 - **不做课次补录**。
 - **不改排课时间窗**（当天 / 7 天 / 4 周）；老师课表代约抽屉与 M3D 时间窗是否对齐由 `M3A-T3` 单独处理。
 - **不改续费预占（HOLD）格的语义**：HOLD 格有占位记录，不属于「无课次」。
+- **不新增老师周课表独立「锁」色值**：老师周课表中班长锁格（`LOCKED_UNAVAILABLE`）沿用既有 `GRAY_OFF` 映射，仅今日调度独立呈现 `GRAY_LOCKED`。
 - **不加数据库迁移、索引、定时任务、新路由**。
 
 ### 🔮 后续考虑
@@ -95,12 +97,12 @@ Dream 的课表网格（老师周课表、学员周课表、单师可约课表�
 | 层 | 组件 | 改动 | 说明 |
 |---|---|---|---|
 | `dream-core` | 时段时钟（排课模块既有时间换算工具） | 新增过期判定纯函数 | 唯一事实源：`serverNow ≥ slotStartAt` |
-| `dream-core` | 课表网格服务 / 今日调度组装 | 色值映射 + 服务端时间 | 无课次且过期 → `GRAY_EXPIRED` |
-| `dream-core` | 可用性覆盖服务 | 新增过期门禁 | 今天已开始的时段由放行改为拒绝 |
+| `dream-core` | 课表网格服务 / 今日调度组装 | 精准色值映射 + 服务端时间 | 全端仅 `GREEN_OPEN` 过期 → `GRAY_EXPIRED`；其余无课格与课次格保留原色 |
+| `dream-core` | 可用性覆盖服务 | 过期门禁（零放宽） | 今天已开始的时段拒绝全部 6 个覆盖动作 |
 | `dream-core` | 排课引擎 | 小班模式新增逐格过期门禁；临时 1v1 与快速预约的错误码统一 | 判定逻辑不变，仅补齐与对齐 |
 | `dream-core` | 考勤 / 请假挪位 / 代课服务 | 强提醒前置校验 + 留痕标记 | 9 个动作，权限不变 |
 | `dream-backend` | 课表、覆盖、排课、考勤、代课路由 | Zod 增加可选 `confirmPostStart`；错误码映射 | 无新路由 |
-| `dream-frontend` | 课表 store、单元格、抽屉、弹窗、i18n | 渲染、禁用、重算、确认 | 复用 `components/ui/` |
+| `dream-frontend` | 课表 store、单元格、抽屉、弹窗、i18n | 展示态与过期只读判定解耦、按类型只读抽屉、入口禁用、本地重算、强提醒 | 复用 `components/ui/` |
 | `dream-worker` | — | 无改动 | 不涉及批处理 |
 | `db-schema` | — | 无迁移 | 标记写入既有 JSONB 字段 |
 
@@ -153,22 +155,26 @@ flowchart LR
 
 前端在每次课表数据到达时记录 `offsetMs = serverNowMs − 设备时间`，之后的过期展示一律用 `设备时间 + offsetMs` 计算，不直接信任设备时钟。
 
-#### 4.2.3 DTO 扩展与色值映射
+#### 4.2.3 DTO 扩展与精准色值映射（2026-12-24 红队收口 · 唯一极简规则）
 
-周课表色值枚举 `CalendarCellColor` 与今日调度色值枚举 `TodayDispatchCellColor` 各新增 `GRAY_EXPIRED`，其余字段不变。
+周课表色值枚举 `CalendarCellColor` 与今日调度色值枚举 `TodayDispatchCellColor` 均包含 `GRAY_EXPIRED`，**不新增额外色值枚举**，且**消除所有角色色值特判**——全端遵循唯一色值映射规则「仅 `GREEN_OPEN` 过期 → `GRAY_EXPIRED`」，通过「色值保留原语义 + 前端基于 `serverNowMs` 的只读判定与轻度视觉弱化」实现清晰的历史回溯与无噪音展示：
 
-| 原色值 | 过期且无课次 | 说明 |
-|---|---|---|
-| `GREEN_OPEN`（可约） | → `GRAY_EXPIRED` | 昨天及更早、今天已开始的空闲格 |
-| `GRAY_OFF`（休息 / 不可约） | → `GRAY_EXPIRED` | 休息格在过期后统一显示「过」 |
-| `RED_LEAVE`（请假空闲格） | → `GRAY_EXPIRED` | 见待确认问题 Q1，建议统一 |
-| `GRAY_LOCKED`（今日调度锁休） | → `GRAY_EXPIRED` | 同上 |
-| `RENEWAL_HOLD` | 不变 | 有占位记录，非「无课次」 |
-| 有课次的各色值 | 不变 | 课次格不受影响 |
+| 原色值 / 业务类型 | 适用视角 | 过期后 DTO 色值 | 过期后交互状态与视觉 | 说明 |
+|---|---|---|---|---|
+| `GREEN_OPEN`（周模板可约 / 临时加开 / 小班连续可约双格） | 全视角 | **→ `GRAY_EXPIRED`** | 只读（显示「过 / Past」，弹「已过期时段」抽屉） | 全端**唯一**变为 `GRAY_EXPIRED` 的格子类型 |
+| `GRAY_OFF` / `CHILD_CONFLICT`（日常休息、不可约、学员课表无课空白格、小班不可约单格、**家长单师可约视图脱敏格**） | 全视角（含家长单师视图） | **保持 `GRAY_OFF`** | 轻度视觉弱化只读（不可加开、解锁或约课；点击弹「已过期时段」只读抽屉） | 消除过去日期满屏「过 / Past」噪音；家长单师视图本身过去日期无 `GREEN_OPEN`，全脱敏为统一 `GRAY_OFF` 零隐私泄露且与【自家课表】语义一致，同时提升稀疏载荷压缩率 |
+| `RED_LEAVE`（老师请假空闲格） | 老师周课表（师/班/管）、今日调度（含「昨天」复盘） | **保持 `RED_LEAVE`** | 轻度视觉弱化（`opacity-60`、无 hover）只读（不可销假；点击弹「请假记录（已过期）」只读抽屉） | 一眼区分“历史只读请假”与“未来可销假”；在周课表智能裁剪外接窗（Bounding Box）中仍作为非灰行保留可见（中间长空档正常折叠），属预期行为 |
+| `GRAY_LOCKED`（今日调度锁定时段） | 今日调度（含「昨天」复盘） | **保持 `GRAY_LOCKED`** | 轻度视觉弱化（`opacity-60`、无 hover）只读（不可解锁；点击弹「锁格记录（已过期）」只读抽屉） | 便于班长/管理员复盘昨日锁格操作（注：老师周课表 `LOCKED_UNAVAILABLE` 沿用既有 `GRAY_OFF` 映射） |
+| `RENEWAL_HOLD`（续费预占 `HOLD` / `G-HOLD`） | 非家长视角 | **保持 `RENEWAL_HOLD`** | 沿用既有规则 | 有占位记录，防止逾期未核验预占被掩盖（家长单师视角已脱敏为 `GRAY_OFF`） |
+| `GRAY_GROUP_OCCUPIED`（学员课表·小班冲突退让半格） | 学员周课表 | **保持 `GRAY_GROUP_OCCUPIED`** | 只读 | 保留历史小班与 1v1 冲突解释 |
+| 有课次的全部 6 类色值（`ORANGE_FIXED` / `YELLOW_TEMP` / `BLUE_SUBBED` / `PURPLE_SUB_COVER` / `TEAL_GROUP` / `RED_LEAVE_PENDING`，含已排与**已结课 `COMPLETED`**） | 全视角 | **绝不变为 `GRAY_EXPIRED`** | 保留原课型渲染与既有权限（未结课受 §4.4 强提醒约束） | 课次格（无论已排或已结课）永不被过期空位逻辑覆盖 |
 
-- 单元格仍保留 `lessonDate`、`slotStartAt` 等原有字段，只读抽屉据此展示说明；家长单师视图的脱敏规则不变。
-- **载荷压缩器必须透传**新色值与 `serverNowMs`，并补契约测试（见 §6.2）。
-- **向前兼容**：前端遇到未知色值按「不可约」兜底，不崩溃；旧版前端收到 `GRAY_EXPIRED` 同样按不可约处理。
+- **双层契约边界（关键架构决策）**：
+  - **展示层（色值）**：服务端 `resolveExpiredEmptyColor` 与前端 `resolveEffectiveEmptyColor` 均严格收口为单一条件——仅 `color === 'GREEN_OPEN' ∧ (serverNow ≥ slotStartAt)` 时映射为 `GRAY_EXPIRED`；`GRAY_OFF` / `RED_LEAVE` / `GRAY_LOCKED` 一律保留原色值，无需任何 `expireGrayOff` 角色特判。
+  - **门禁层（只读 / 禁写）**：前端与服务端均**不以 `color === 'GRAY_EXPIRED'` 作为唯一过期判断条件**，而以 `isExpiredNoLessonSlot = ¬hasLesson ∧ (serverNow ≥ slotStartAt)` 作为无课次格子是否只读的唯一判定依据。
+- **载荷压缩器与边界兼容性**：
+  - 载荷压缩器继续透传 `GRAY_EXPIRED` 与 `serverNowMs`；由于全视角过期 `GRAY_OFF` 不再改写为 `GRAY_EXPIRED`，压缩器可将其作为默认空单元格省略，周课表与今日调度的载荷体积进一步下降。
+  - 向前兼容：前端遇到未知色值仍按不可约兜底，无破坏性 DTO 字段变更。
 
 ### 4.3 服务端写门禁
 
@@ -310,31 +316,57 @@ const PostStartConfirmFields = {
 
 ### 4.6 前端设计
 
-#### 4.6.1 渲染
+#### 4.6.1 展示态渲染与过期只读解耦（2026-12-24 红队收口）
 
-- `GRAY_EXPIRED` 单元格：灰色，与「休」同色同层级，格内单字「过」，无 hover / active 态。
-- 今日调度中现有的「已过去时段轻度置灰」统一为 `GRAY_EXPIRED`，不保留两套样式。
-- 色值 → 样式映射集中在既有色值工具中，新增一项。
+前端显式拆分为两个纯函数职责，避免将「视觉是否显示过」与「是否允许写操作」耦合在同一枚举判断上：
 
-#### 4.6.2 只读抽屉
+1. **展示色值重算（`resolveEffectiveEmptyColor`）**：
+   - 有课次（`hasLesson = true`）与 `RENEWAL_HOLD` / `GRAY_GROUP_OCCUPIED` 永远原样返回；
+   - **唯一翻转规则**：仅当 `color === 'GREEN_OPEN'` 且 `serverNow ≥ slotStartAt` 时翻转为 `GRAY_EXPIRED`（无任何角色特判参数）；
+   - 全视角下的 `GRAY_OFF`（含家长单师脱敏格）、`RED_LEAVE`、`GRAY_LOCKED` **永不翻转为 `GRAY_EXPIRED`**。
+2. **过期只读判定（`isExpiredNoLessonSlot`）**：
+   - 统一公式：`¬hasLesson ∧ isSlotExpiredUtc8(lessonDate, slotStartAt, estimatedServerNowMs)`；
+   - 覆盖昨日及更早、今日已开始的全部无课次时段（包含 `GRAY_EXPIRED` 以及保留原色的过期 `GRAY_OFF` / `RED_LEAVE` / `GRAY_LOCKED`）；
+   - 所有入口禁用、抽屉只读分支、今日调度「昨天/今天已过」判定均改读 `isExpiredNoLessonSlot`，彻底消除漏拦风险。
+3. **视觉样式与轻量只读衰减（D2）**：
+   - `GRAY_EXPIRED` 单元格：灰色，与「休」同色同层级，格内显示「过」/ `Past`，无 hover / active 态；
+   - 过期 `GRAY_OFF`：保持「休」/ `Off`（学员课表为低对比空白/休态，家长单师视图为「不可约」），叠加轻量弱化（`opacity-60`、无 hover 态）；
+   - 过期 `RED_LEAVE`：保持红底「请假」/ `Leave` 样式并叠加轻量弱化（`opacity-60`、无 hover 态），在周课表与今日调度「昨天」一眼区分“历史只读记录”与“未来可销假格”；
+   - 过期 `GRAY_LOCKED`（今日调度）：保持灰底「锁」/ `Locked` 样式并叠加轻量弱化（`opacity-60`、无 hover 态）；
+   - 已结课课次格：保持原课型色块与格内学员/老师/小班名不变（不在 48px 窄格叠加多余角标）。
+4. **必须封堵的 4 处前端隐蔽旁路（红队审计清单 D3）**：
+   - **旁路 1（今日调度自由格抽屉 · 覆盖昨天与今天已过）**：自由格抽屉的 `isExpired` 必须改用 `isSlotExpiredUtc8(lessonDate, slotStartAt, serverNowMs)`（覆盖 `dayOffset === -1` 与 `dayOffset === 0`），并在 `isExpired === true` 时彻底隐藏「销假恢复可约」「解锁」「锁定时段」「紧急代约」按钮，切换为对应类型只读说明卡（禁止仅置灰或遗漏昨天）；
+   - **旁路 2（学员课表与单师视图点击过期 `GRAY_OFF`）**：周课表主点击入口必须优先按 `isExpiredNoLessonSlot(cell)` 拦截（除 `RENEWAL_HOLD` 与 `GRAY_GROUP_OCCUPIED` 外），统一弹出对应只读抽屉，杜绝学员课表点过去空白格穿透弹出空详情抽屉或静默无响应；
+   - **旁路 3（已打开抽屉跨整点/半点自动收起写区）**：周课表单元格抽屉内的写操作区域条件由 `effectiveCellColor(selectedCell) !== 'GRAY_EXPIRED'` 改为 `!isExpiredNoLessonSlot(selectedCell)`，并在跨点变成过期时原地切换为只读提示；
+   - **旁路 4（家长自家课表临时约课窗口动态时钟）**：自家课表可约判断统一读取动态刷新的 `serverNowTickMs`（而非请求返回时的静态 `serverNowMs`），避免跨午夜停留页面产生陈旧可约态。
 
-点击「过」格弹出只读抽屉：标题「已过期时段」，正文「该时段已过，不可约课、请假或加开」，不含任何操作按钮。桌面端 hover 只读，移动端点击弹出。
+#### 4.6.2 分类型只读抽屉
+
+所有满足 `isExpiredNoLessonSlot` 的无课次格点击后均禁止展示任何写操作按钮，按原类型弹出对应只读抽屉：
+
+| 过期无课格类型 | 抽屉标题（zh / en） | 正文说明（zh / en） | 操作按钮 |
+|---|---|---|---|
+| `GRAY_EXPIRED` 或过期 `GRAY_OFF` | 已过期时段 / This slot has passed | 该时段已过，不可约课、请假或加开 / This slot has passed. Booking, leave and extra slots are unavailable. | 无（纯只读） |
+| 过期 `RED_LEAVE`（老师/班长/管理端周课表 & 今日调度） | 请假记录（已过期） / Past Leave Slot | 该时段已过，仅作请假记录查看，不可销假或修改 / This slot has passed and is kept as a read-only leave record. | 无（纯只读） |
+| 过期 `GRAY_LOCKED`（今日调度） | 锁格记录（已过期） / Past Locked Slot | 该时段已过，仅作锁格记录查看，不可解锁或修改 / This slot has passed and is kept as a read-only lock record. | 无（纯只读） |
 
 #### 4.6.3 入口禁用清单
 
-| 入口 | 位置 | 行为 |
+| 入口 | 位置 | 行为（统一按 `isExpiredNoLessonSlot` 拦截） |
 |---|---|---|
-| 约课（代约抽屉 / 学员课表点格） | 老师课表、学员课表、单师可约课表 | 过期格不可选，抽屉不出现 |
-| 请假 / 设为不可约 / 恢复为休息 / 加开 | 老师端复选卡片、空闲格、休息格 | 过期格不可勾选 |
-| 锁格 / 销假 | 今日调度 | 过期格不可点 |
-| 排课复选选格（两种模式） | M3D 排课 | 显示「过」，不可复选、不可作为连约或小班双格磁吸的起始格；「仅看可约」折叠按不可约处理 |
-| 同师挪位目标格 | M3B 挪位选格 | 仅绿色可约格可选（既有规则，过期格自然排除） |
-| 撤排（第 3 层） | 老师课表 | 过期无课次格无撤排入口 |
+| 约课（代约抽屉 / 学员课表点格） | 老师课表、学员课表、单师可约课表 | 过期格不可选，约课抽屉与表单不出现 |
+| 请假 / 设为不可约 / 恢复为休息 / 加开 / 解锁 / 销假 | 老师课表抽屉、老师端复选卡片、空闲格、休息格、请假格 | 过期格不可勾选、抽屉内零写按钮 |
+| 锁格 / 解锁 / 销假 / 紧急代约 | 今日调度（含「昨天」与「今天已过」） | 过期格仅弹对应只读抽屉，不展示「销假恢复可约」「解锁」「锁定时段」「紧急代约」按钮 |
+| 排课复选选格（两种模式） | M3D 排课 | 原本可约格显「过 / Past」，休息/请假/已结课格保留原标识；上述全部过期格不可复选、不可作为连约或小班双格磁吸起始格；「仅看可约」折叠按不可约处理 |
+| 同师挪位目标格 | M3B 挪位选格 | 仅未过期绿色可约格可选（过期后已变为 `GRAY_EXPIRED`，自然排除） |
+| 撤排（第 3 层） | 老师课表 / 学员课表 / 小班课表 | 过期无课次格无撤排入口；已排/已结课课次沿用既有第 3 层规则 |
 
 #### 4.6.4 本地重算与缓存
 
-- 课表 store 保存服务端时间偏移；渲染时按 `lessonDate + slotStartAt` 与服务端时间比较得出展示态，不直接信任设备时钟。
-- 低频刷新：整分钟对齐的轻量定时器 + 页面重新可见时重算，保证页面长时间打开后跨过整点 / 半点时格子自动翻转为「过」。
+- 课表 store 保存服务端时间偏移；渲染时按 `lessonDate + slotStartAt` 与服务端时间比较同时驱动：
+  - `resolveEffectiveEmptyColor`（原本 `GREEN_OPEN` 跨点自动翻转为「过 / Past」）；
+  - `isExpiredNoLessonSlot`（休息格、请假格、锁格跨点自动切换为轻度弱化只读态，若抽屉正打开则同步隐藏写操作并切为只读提示）。
+- 低频刷新：整分钟对齐的轻量定时器 + 页面重新可见时重算。
 - 离线 / 缓存网格：用缓存数据 + 偏移照常重算；写操作仍走网络，端侧写缓存策略不变。
 
 #### 4.6.5 强提醒弹窗
@@ -351,6 +383,10 @@ const PostStartConfirmFields = {
 | `calendar.cell.expired` | 过 | Past |
 | `calendar.expired.title` | 已过期时段 | This slot has passed |
 | `calendar.expired.body` | 该时段已过，不可约课、请假或加开 | This slot has passed. Booking, leave and extra slots are unavailable. |
+| `calendar.expired.leaveTitle` | 请假记录（已过期） | Past Leave Slot |
+| `calendar.expired.leaveBody` | 该时段已过，仅作请假记录查看，不可销假或修改 | This slot has passed and is kept as a read-only leave record. |
+| `calendar.expired.lockedTitle` | 锁格记录（已过期） | Past Locked Slot |
+| `calendar.expired.lockedBody` | 该时段已过，仅作锁格记录查看，不可解锁或修改 | This slot has passed and is kept as a read-only lock record. |
 | `calendar.postStart.title` | 该课次已开课 {minutes} 分钟 | This lesson started {minutes} minutes ago |
 | `calendar.postStart.body` | 本次操作将记为「开课后操作」并留痕，权限与规则不变。 | This action will be recorded as a post-start action. Permissions and rules are unchanged. |
 | `calendar.postStart.confirm` | 已知情，继续 | I understand, continue |
@@ -386,6 +422,8 @@ const PostStartConfirmFields = {
 | R8 | 今日调度两套置灰样式并存 | 视觉不一致 | 低 | 统一为 `GRAY_EXPIRED` |
 | R9 | 批量请求整批拒绝，用户不知哪一格过期 | 重复尝试 | 中 | `details` 指明过期格；前端已禁用 |
 | R10 | 误把 HOLD / 有课次格判为过期 | 课次或预占被隐藏 | 低 | 映射表 + 每种色值单测 |
+| R11 | 色值与只读解耦后，前端若仍仅凭 `color === 'GRAY_EXPIRED'` 或 `dayOffset === 0` 拦截，过期 `GRAY_OFF` / `RED_LEAVE` / `GRAY_LOCKED` 会漏出加开/销假/解锁按钮或弹出空抽屉 | 过期格出现无效写入口，体验割裂 | 中 | 前端全部无课次只读拦截统一走 `isExpiredNoLessonSlot`，逐一封堵 §4.6.1 所列 4 处旁路（含今日调度昨天、学员课表点过期格、跨整点已打开抽屉、动态 `serverNowTickMs`）；服务端 `SLOT_EXPIRED` 终极兜底；补齐回归单测 |
+| R12 | 过期 `RED_LEAVE` / `GRAY_LOCKED` 保留原色后与未来可操格视觉撞脸，产生“假可点”误解 | 用户误点历史请假/锁格 | 低 | 统一为过期无课次格叠加轻度弱化样式（`opacity-60` + 无 hover），一眼区分历史只读与未来可操作 |
 
 ---
 
@@ -400,27 +438,29 @@ const PostStartConfirmFields = {
 | P3 | `dream-core` + `dream-backend`：9 个端点知情确认与留痕标记 | 集成测试通过 | 1.5 人日 |
 | P4 | `dream-frontend`：渲染、只读抽屉、入口禁用、本地重算、强提醒弹窗、i18n | `audit:ui` 通过 | 2 人日 |
 | P5 | E2E、文档同步（`CONTEXT_MAP.md`、`TODO.md`）、回归 | 全部门禁通过 | 1 人日 |
+| **P6（2026-12-24 红队收口增补）** | **精准过期渲染边界改造**：`dream-core` 收紧 `resolveExpiredEmptyColor`（全端仅 `GREEN_OPEN` → `GRAY_EXPIRED`，保留 `GRAY_OFF`/`RED_LEAVE`/`GRAY_LOCKED`）+ `dream-frontend` 引入 `isExpiredNoLessonSlot` 封堵 4 处旁路、过期请假/锁/休格叠加 `opacity-60` 轻量弱化、补齐分类型只读抽屉与 i18n、补单测与 `audit:ui` | `dream-core` 与 `dream-frontend` 单测、构建、`audit:ui` 全通过 | 0.5 人日 |
 
-合计约 6.5 人日。P1～P3 可先行合并，P4 依赖 P1 的 DTO 契约。实施按 `subagent-driven-development` 执行：每阶段 1 实施 + 1 复核。
+合计约 6.5 人日（P1～P5 已落地；P6 增补迭代约 0.5 人日，零 DB 迁移，无需改动 `dream-backend` 写门禁路由）。实施按 `subagent-driven-development` 执行：P6 按 `dream-core` + `dream-frontend` 实施子代理 + 独立 Reviewer 复核。
 
 ### 6.2 测试策略
 
 | 层级 | 覆盖 |
 |---|---|
-| 单元 | 过期边界（开始时间前一毫秒 / 等于 / 之后；跨日、跨月）；色值映射全枚举；强提醒判定（未开课 / 已开课 / 已结课 / 无开始时间）；多课次取最大分钟数 |
-| 集成 | 每个写端点过期拒绝且零写入；两段式确认流程；留痕标记落库；错误码与 `details` 断言；压缩器透传 |
+| 单元（`dream-core`） | 过期边界（开始时间前一毫秒 / 等于 / 之后；跨日、跨月）；**全枚举 × 全视角色值映射**（验证老师/学员/小班/家长单师/今日调度下仅 `GREEN_OPEN → GRAY_EXPIRED`，而 `GRAY_OFF` / `RED_LEAVE` / `GRAY_LOCKED` / `RENEWAL_HOLD` / `GRAY_GROUP_OCCUPIED` / 全部 6 类含 `COMPLETED` 课次均保留原色）；过期 `RED_LEAVE` 保留在周课表可见窗且中间空档正常折叠；压缩器往返契约；强提醒判定 |
+| 集成 | 每个写端点过期拒绝且零写入（含在保留原色的过期 `GRAY_OFF` / `RED_LEAVE` / `GRAY_LOCKED` 上提交 `OPEN` / `CANCEL_LEAVE` / `UNLOCK` 仍返回 `SLOT_EXPIRED`）；两段式确认流程；留痕标记落库；错误码与 `details` 断言 |
 | 回归 | 既有时间窗用例不变：家长约当天、超出 7 天、固定位选今天、班长不锁、`<3h` 跨班长驰援、家长 24h / 3h 门槛 |
-| 前端 | 组件单测（「过」态渲染、入口禁用、弹窗文案、跨整点自动翻转、错误码兜底） |
-| E2E | ① 昨天与今天已开始的格子显示「过」且不可点；② 过期格写操作被拒并提示；③ 开课后操作弹强提醒并留痕；④ 页面跨过整点后格子自动翻转 |
+| 前端 | 工具与组件单测：`resolveEffectiveEmptyColor`（全端仅翻 `GREEN_OPEN`）、`isExpiredNoLessonSlot`（覆盖昨天与今天已过）、**4 处旁路回归**（① 今日调度 `dayOffset = -1` 点击 `RED_LEAVE`/`GRAY_LOCKED` 弹出只读抽屉且零写按钮；② 学员课表点击昨天 `GRAY_OFF` 弹「已过期时段」只读抽屉而非空详情抽屉；③ 周课表已打开抽屉推进 `serverNowTickMs` 跨整点后写操作区隐藏；④ `isParentStudentTempBookable` 随 `serverNowTickMs` 动态更新）、过期无课格轻度弱化样式、已结课课次绝不显示「过 / Past」、强提醒弹窗 |
+| E2E | ① 昨天与今天已开始的原本可约格显示「过 / Past」，休息/学员空白/家长单师脱敏格保持「休 / 不可约」弱化只读，老师/管理端请假格保持「请假 / Leave」弱化只读，今日调度锁格保持「锁」弱化只读，已结课课格保持原课型色块；② 过期格写操作被拒并提示；③ 开课后操作弹强提醒并留痕；④ 页面跨过整点后格子与已打开抽屉自动刷新 |
 
 ### 6.3 验收对齐
 
 | PRD 验收标准 | 验证层级 |
 |---|---|
-| M3A `AC-3A-30`（过期格「过」态与全端只读门禁） | 单元 + 集成 + E2E ①② |
+| M3A `AC-3A-12` / `AC-3A-13`（过期休格/请假格保留原标识只读与老师请假复选禁用） | 单元 + 前端组件 |
+| M3A `AC-3A-30`（精准过期渲染边界、分类型只读抽屉与全端写门禁） | 单元 + 集成 + 前端 + E2E ①② |
 | M3A `AC-3A-31`（开课后强提醒、权限不变与留痕） | 集成 + E2E ③ |
 | M3B `AC-3B-23`（开课后操作强提醒） | 集成 + E2E ③ |
-| M3D §3.2（排课复选态过期格不可选） | 前端组件 + E2E ① |
+| M3D §3.2（排课复选态过期格精准渲染与不可选） | 前端组件 + E2E ① |
 
 ---
 
@@ -467,24 +507,25 @@ const PostStartConfirmFields = {
 - [x] **风险、监控、回滚**：见 §5、§7.2、§7.3。
 - [x] **术语一致**：「已过期时段」「开课后操作」与 `GLOSSARY.md` §4 一致。
 - [x] **权限不变**：与 `BUSINESS_RULES.md` §4.1「任何时候班长与管理员均可协助执行」不冲突。
-- [x] **实施后验证**：`dream-core` `58/58` 单测与构建通过、`dream-backend` 构建与 `postStartConfirm.routes.test.ts` 通过、`dream-frontend` `audit:ui`（7/7）与 `APP_ENV=test` 构建通过、`npm run docs:check` 通过（另有仓库既有的后端 Jest `--experimental-vm-modules` 与前端 4 个硬编码日期用例未改动）。
+- [x] **P1～P5 既有实施验证**：`dream-core` `58/58` 单测与构建通过、`dream-backend` 构建与 `postStartConfirm.routes.test.ts` 通过、`dream-frontend` `audit:ui`（7/7）与 `APP_ENV=test` 构建通过、`npm run docs:check` 通过（另有仓库既有的后端 Jest `--experimental-vm-modules` 与前端 4 个硬编码日期用例未改动）。
+- [x] **P6（2026-12-24 修订增补）实施验证通过**：`dream-core` 构建成功与 3 套测试 `110/110` 通过；`dream-frontend` `audit:ui`（`7/7`）、`slotExpiry.test.ts`（`9/9`）与 `APP_ENV=test` 构建通过；独立 Reviewer 复核 `PASS WITH NOTES`（零阻断缺陷）。
 
 ---
 
 ## 9. 待确认问题与假设 (Open Questions & Assumptions)
 
-### 待产品确认（不阻塞 P1～P2）
+### 已定案与待确认项
 
-| # | 问题 | 建议 |
+| # | 问题 | 状态 / 结论 |
 |---|---|---|
-| Q1 | 已过期的请假空闲格、锁格是否也渲染为「过」 | 建议统一为「过」；原「请假 / 锁」信息在只读抽屉中保留 |
-| Q2 | 临时 1v1 与快速预约的「今天首格已开始」是否由 `OUTSIDE_BOOKING_WINDOW` 改为 `SLOT_EXPIRED` | 建议改，便于前端给出准确文案；前端先兼容两个错误码 |
-| Q3 | 强提醒的确认方式是否采用请求体布尔 `confirmPostStart` | 建议采用；不引入额外令牌或弹窗版本号 |
-| Q4 | 家长端「退回待排期」开课后是否也提醒 | 建议本期不动（PRD 未列入） |
-| Q5 | 老师端开课后自请假是否提醒 | 建议不动（PRD 明确不适用） |
-| Q6 | 过期 HOLD 格是否显示「过」 | 建议保持 HOLD 语义不变 |
-| Q7 | 英文界面格内缩写 | 建议 `Past`；如需更短可用 `–` 并在抽屉给完整说明 |
-| Q8 | 是否需要 `system_configs` 灰度开关 | 建议不做，直接随版本发布；出现误判时回滚 |
+| Q1 | 已过期的请假空闲格、锁格、休息/无课空白格与家长单师脱敏格是否渲染为「过」 | **已定案（2026-12-24 红队收口）**：全端仅原本 `GREEN_OPEN` 格过期转为「过 / Past」；请假格保留红色「请假 / Leave」弱化只读、今日调度锁格保留「锁」弱化只读、休息/学员空白/家长单师脱敏格均保留「休 / 不可约」弱化只读（取消家长单师特判） |
+| Q2 | 临时 1v1 与快速预约的「今天首格已开始」是否由 `OUTSIDE_BOOKING_WINDOW` 改为 `SLOT_EXPIRED` | 已落地采用 `SLOT_EXPIRED`，前端兼容两错误码 |
+| Q3 | 强提醒的确认方式是否采用请求体布尔 `confirmPostStart` | 已落地采用 |
+| Q4 | 家长端「退回待排期」开课后是否也提醒 | 不动（范围外） |
+| Q5 | 老师端开课后自请假是否提醒 | 不动（PRD 明确不适用） |
+| Q6 | 过期 HOLD 格与「不可约(小班占)」半格是否显示「过」 | **已定案（2026-12-24）**：永不改为「过 / Past」，保持原语义不变 |
+| Q7 | 英文界面格内缩写 | **已定案（2026-12-24）**：确定使用 `Past`（中文「过」；`Pass` 记入禁用词） |
+| Q8 | 是否需要 `system_configs` 灰度开关 | 不做，直接随版本发布；出现误判时回滚 |
 
 ### 假设
 

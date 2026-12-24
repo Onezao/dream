@@ -51,6 +51,7 @@ function makeMappers() {
     hasNonCancelledLessonUnderMonitor: jest.fn(),
     hasActiveStudentAccessForTeacher: jest.fn(),
     hasScheduledOneOnOneForTeacher: jest.fn(),
+    hasRecentCompletedOneOnOneForTeacher: jest.fn(),
     countScheduledByClass: jest.fn(),
     hasScheduledClassForTeacher: jest.fn(),
     hasTeacherTaughtInClass: jest.fn(),
@@ -67,6 +68,7 @@ function makeMappers() {
     timeslotMapper.hasNonCancelledLessonUnderMonitor,
     timeslotMapper.hasActiveStudentAccessForTeacher,
     timeslotMapper.hasScheduledOneOnOneForTeacher,
+    timeslotMapper.hasRecentCompletedOneOnOneForTeacher,
     timeslotMapper.hasScheduledClassForTeacher,
     timeslotMapper.hasTeacherTaughtInClass,
   ]) {
@@ -327,6 +329,19 @@ describe('LearningProgressAuthAdapter', () => {
       ).resolves.toBe(true);
     });
 
+    it('allows a teacher with a completed 1v1 lesson within 7 days to update progress', async () => {
+      mocks.studentProfileMapper.findById.mockResolvedValueOnce(makeStudent());
+      mocks.timeslotMapper.hasScheduledOneOnOneForTeacher.mockResolvedValueOnce(false);
+      mocks.timeslotMapper.hasRecentCompletedOneOnOneForTeacher.mockResolvedValueOnce(true);
+
+      await expect(
+        mocks.adapter.assertCanUpdateProgress(teacher, 'STUDENT', 'stu000000001', client)
+      ).resolves.toBe(true);
+      expect(
+        mocks.timeslotMapper.hasRecentCompletedOneOnOneForTeacher
+      ).toHaveBeenCalledWith('stu000000001', 'tp0000000001', 7, client);
+    });
+
     it('denies teacher updates without any scheduled lesson or active class', async () => {
       mocks.studentProfileMapper.findById.mockResolvedValueOnce(makeStudent());
       mocks.studentProfileMapper.isOwnedByAccount.mockResolvedValueOnce(false);
@@ -572,6 +587,106 @@ describe('LearningProgressAuthAdapter', () => {
       ).resolves.toBe(false);
       await expect(
         mocks.adapter.assertCanUpdateProgress(teacher, 'CLASS', 'cls000000001', client)
+      ).resolves.toBe(false);
+    });
+  });
+
+  describe('bind courseware (assertCanBindCourseware)', () => {
+    it('allows a teacher to bind courseware to an ACTIVE student with a scheduled 1v1 lesson', async () => {
+      mocks.studentProfileMapper.findById.mockResolvedValueOnce(makeStudent());
+      mocks.timeslotMapper.hasScheduledOneOnOneForTeacher.mockResolvedValueOnce(true);
+
+      await expect(
+        mocks.adapter.assertCanBindCourseware(teacher, 'STUDENT', 'stu000000001', client)
+      ).resolves.toBe(true);
+      expect(mocks.timeslotMapper.hasScheduledOneOnOneForTeacher).toHaveBeenCalledWith(
+        'stu000000001',
+        'tp0000000001',
+        client
+      );
+      expect(
+        mocks.timeslotMapper.hasRecentCompletedOneOnOneForTeacher
+      ).not.toHaveBeenCalled();
+    });
+
+    it('allows a teacher to bind courseware to an ACTIVE student with a completed 1v1 lesson within 7 days', async () => {
+      mocks.studentProfileMapper.findById.mockResolvedValueOnce(makeStudent());
+      mocks.timeslotMapper.hasScheduledOneOnOneForTeacher.mockResolvedValueOnce(false);
+      mocks.timeslotMapper.hasRecentCompletedOneOnOneForTeacher.mockResolvedValueOnce(true);
+
+      await expect(
+        mocks.adapter.assertCanBindCourseware(teacher, 'STUDENT', 'stu000000001', client)
+      ).resolves.toBe(true);
+      expect(
+        mocks.timeslotMapper.hasRecentCompletedOneOnOneForTeacher
+      ).toHaveBeenCalledWith('stu000000001', 'tp0000000001', 7, client);
+    });
+
+    it.each(['UNBOUND', 'ARCHIVED'] as const)(
+      'denies a teacher from binding courseware to a %s student',
+      async (status) => {
+        mocks.studentProfileMapper.findById.mockResolvedValueOnce(makeStudent({ status }));
+        mocks.timeslotMapper.hasScheduledOneOnOneForTeacher.mockResolvedValue(true);
+        mocks.timeslotMapper.hasRecentCompletedOneOnOneForTeacher.mockResolvedValue(true);
+
+        await expect(
+          mocks.adapter.assertCanBindCourseware(teacher, 'STUDENT', 'stu000000001', client)
+        ).resolves.toBe(false);
+        expect(mocks.timeslotMapper.hasScheduledOneOnOneForTeacher).not.toHaveBeenCalled();
+        expect(
+          mocks.timeslotMapper.hasRecentCompletedOneOnOneForTeacher
+        ).not.toHaveBeenCalled();
+      }
+    );
+
+    it('denies a teacher with no scheduled or recent 1v1 even when teaching a group class containing the student', async () => {
+      mocks.studentProfileMapper.findById.mockResolvedValueOnce(makeStudent());
+      mocks.timeslotMapper.hasScheduledOneOnOneForTeacher.mockResolvedValueOnce(false);
+      mocks.timeslotMapper.hasRecentCompletedOneOnOneForTeacher.mockResolvedValueOnce(false);
+      mocks.classStudentMapper.hasActiveMembershipUnderTeacher.mockResolvedValue(true);
+      mocks.classStudentMapper.hasActiveMembershipInScheduledClassForTeacher.mockResolvedValue(
+        true
+      );
+
+      await expect(
+        mocks.adapter.assertCanBindCourseware(teacher, 'STUDENT', 'stu000000001', client)
+      ).resolves.toBe(false);
+      expect(mocks.classStudentMapper.hasActiveMembershipUnderTeacher).not.toHaveBeenCalled();
+      expect(
+        mocks.classStudentMapper.hasActiveMembershipInScheduledClassForTeacher
+      ).not.toHaveBeenCalled();
+    });
+
+    it('denies a teacher from binding courseware to a CLASS', async () => {
+      await expect(
+        mocks.adapter.assertCanBindCourseware(teacher, 'CLASS', 'cls000000001', client)
+      ).resolves.toBe(false);
+    });
+
+    it('delegates STUDENT bind checks to canManageStudentBindings for admin, parent, and monitor', async () => {
+      await expect(
+        mocks.adapter.assertCanBindCourseware(admin, 'STUDENT', 'stu000000001', client)
+      ).resolves.toBe(true);
+
+      mocks.studentProfileMapper.isOwnedByAccount.mockResolvedValueOnce(true);
+      await expect(
+        mocks.adapter.assertCanBindCourseware(parent, 'STUDENT', 'stu000000001', client)
+      ).resolves.toBe(true);
+      mocks.studentProfileMapper.isOwnedByAccount.mockResolvedValueOnce(false);
+      await expect(
+        mocks.adapter.assertCanBindCourseware(parent, 'STUDENT', 'stu000000001', client)
+      ).resolves.toBe(false);
+
+      mocks.studentProfileMapper.findById.mockResolvedValueOnce(makeStudent());
+      mocks.studentProfileMapper.hasMonitorDynamicAccess.mockResolvedValueOnce(true);
+      await expect(
+        mocks.adapter.assertCanBindCourseware(monitor, 'STUDENT', 'stu000000001', client)
+      ).resolves.toBe(true);
+      mocks.studentProfileMapper.findById.mockResolvedValueOnce(makeStudent());
+      mocks.studentProfileMapper.hasMonitorDynamicAccess.mockResolvedValueOnce(false);
+      mocks.classStudentMapper.hasActiveMembershipUnderMonitor.mockResolvedValueOnce(false);
+      await expect(
+        mocks.adapter.assertCanBindCourseware(monitor, 'STUDENT', 'stu000000001', client)
       ).resolves.toBe(false);
     });
   });

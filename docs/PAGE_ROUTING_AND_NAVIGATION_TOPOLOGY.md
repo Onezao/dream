@@ -87,8 +87,7 @@
 
 | 页面名称 | 原型文件 URL (纯净) | 原型跨页带参示例 (Deep Link) | 真实前端路由 URL (双轨制) | 实体参数 | 页面形态 | 归属底栏 Tab | 角色权限 | 上一步入口 (From) | 返回兜底 (Fallback) |
 | :--- | :--- | :--- | :--- | :---: | :---: | :---: | :---: | :--- | :--- |
-| **学员档案中心 (公共页)** | `prototype/m1a_student_profile.html` | `?studentId=stu_alice` | `/students/:studentId` | `studentId` (必填) | Page | `none` (隐藏底栏) | 全角色 | ① 班长教务中心学员卡<br>② 家长工作台多孩卡片 | `/monitor/ops` 或 `/parent/home` |
-| **↳ 班长端学员档案学情抽屉** | `prototype/m1a_student_profile.html` | 宿主内唤起 (或 `?drawer=profile&id=stu_alice`) | 宿主内唤起 (或 `?drawer=profile`) | `studentId` (必填) | **Drawer** | 保持宿主 Tab | `monitor`, `admin` | 班长教务中心 Tab 3 列表中轻触学员卡片 | 原地关闭抽屉 |
+| **学员档案独立详情页（四角色共源）** | `prototype/m1a_student_profile.html` | `?studentId=stu_alice` | **`/parent/students/:id`**<br>**`/monitor/students/:id`**<br>**`/admin/students/:id`**<br>**`/teacher/students/:id`** | `id` (必填) | **Page** | 锁定各自来源 Tab（家长 Tab 4 / 班长·管理员 Tab 3 / 老师 Tab 3） | 全角色（按角色字段裁剪） | 各角色学员列表点击卡片主体 / `详情 →` | 对应角色 `/students` 列表页 |
 | **老师管理与排课监控** | `prototype/m1b_teacher_monitor.html` | `?teacherId=tea_david` | **`/monitor/teachers/:teacherId/monitor`** | `teacherId` (必填) | Page | `Tab 3: ops` | `monitor`, `admin` | 班长 Tab 3 所辖老师列表卡片 | `/monitor/ops` |
 | **老师公开画像 (家长)** | `prototype/m1b_teacher_parent.html` | `?teacherId=tea_david&role=parent` | 宿主内唤起 (或 `/teachers/:teacherId`) | `teacherId` (必填) | **Drawer / Page** | 保持宿主 Tab | `parent`, `admin` | ① 课表课格详情抽屉【查看老师】<br>② 选老师推荐卡 | 原地关闭抽屉 |
 | **小班课小班管理中心** | `prototype/m1c_classes.html` | `?classId=cls_ket1` | **`/monitor/classes/:classId`** | `classId` (必填) | Page | `Tab 3: ops` | `monitor`, `admin` | 班长 Tab 3【小班列表】点击 | `/monitor/ops` |

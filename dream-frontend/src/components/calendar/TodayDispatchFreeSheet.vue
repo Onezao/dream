@@ -20,6 +20,7 @@ import { getStudentOrderVerificationSummary } from '../../api/orders';
 import { parseApiFormError } from '../../utils/apiError';
 import { createControlledStudentPicker } from '../../utils/controlledStudentPicker';
 import { buildIdempotencyKey } from '../../utils/idempotencyKey';
+import { isExpiredNoLessonSlot } from '../../utils/slotExpiry';
 import {
   addMinutesToHm,
   getWeekdayLabel,
@@ -37,6 +38,7 @@ const props = defineProps<{
   isAdmin: boolean;
   dayOffset: number;
   currentUtc8Hm: string;
+  serverNowMs?: number;
   actorUserId: string;
   studentOptions: DreamSelectOption[];
 }>();
@@ -135,13 +137,22 @@ const countOptions = computed(() =>
   })
 );
 
-const isExpired = computed(
-  () => props.cell?.color === 'GRAY_EXPIRED' || isSlotPastToday.value
-);
+const isExpired = computed(() => {
+  if (!props.cell) return false;
+  if (props.cell.color === 'GRAY_EXPIRED') return true;
+  if (typeof props.serverNowMs === 'number' && Number.isFinite(props.serverNowMs)) {
+    return isExpiredNoLessonSlot(props.cell, props.serverNowMs);
+  }
+  return props.dayOffset < 0 || isSlotPastToday.value;
+});
 
 const sheetTitle = computed(() => {
   if (!props.cell) return '';
-  if (props.cell.color === 'GRAY_EXPIRED') return t('calendar.expired.title');
+  if (isExpired.value) {
+    if (props.cell.color === 'RED_LEAVE') return t('calendar.expired.leaveTitle');
+    if (props.cell.color === 'GRAY_LOCKED') return t('calendar.expired.lockedTitle');
+    return t('calendar.expired.title');
+  }
   if (props.cell.color === 'RED_LEAVE') return t('dispatch.freeSheet.leaveFreeTitle');
   if (props.cell.color === 'GRAY_LOCKED') return t('dispatch.freeSheet.lockedTitle');
   return t('dispatch.freeSheet.openTitle');
@@ -194,7 +205,7 @@ async function handleOverride(action: 'CANCEL_LEAVE' | 'UNLOCK' | 'LOCK'): Promi
 }
 
 async function handleQuickBookSubmit(): Promise<void> {
-  if (!props.cell || !canMutate.value || isSlotPastToday.value) return;
+  if (!props.cell || !canMutate.value || isExpired.value) return;
   if (!quickBookStudentId.value) {
     modalError.value = t('calendar.selectStudent');
     return;
@@ -244,13 +255,19 @@ async function handleQuickBookSubmit(): Promise<void> {
     @update:visible="(val) => emit('update:visible', val)"
   >
     <div v-if="cell" class="space-y-3">
-      <!-- GRAY_EXPIRED (read-only, zero action buttons) -->
-      <template v-if="cell.color === 'GRAY_EXPIRED'">
+      <!-- Expired / Past Read-Only (zero action buttons) -->
+      <template v-if="isExpired">
         <div
           data-testid="dispatch-expired-readonly-sheet"
           class="rounded-xl border border-slate-200 bg-slate-100 p-3 text-[13px] font-medium leading-relaxed text-slate-600"
         >
-          {{ t('calendar.expired.body') }}
+          {{
+            cell.color === 'RED_LEAVE'
+              ? t('calendar.expired.leaveBody')
+              : cell.color === 'GRAY_LOCKED'
+                ? t('calendar.expired.lockedBody')
+                : t('calendar.expired.body')
+          }}
         </div>
       </template>
 

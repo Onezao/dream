@@ -18,8 +18,8 @@ const QUIET_BADGES: MockBadgePayload = {
   serverTime: '2026-12-01T01:00:00.000Z',
 };
 
-test.describe('StudentDrawer nested popup z-index regression', () => {
-  test('courseware config sheet, DreamDrawerSelect, and remove confirm modal stack above outer drawer', async ({
+test.describe('StudentDetailView courseware config sheet & nested popup regression', () => {
+  test('navigates to standalone /parent/students/:id, stacks courseware config sheet/select/confirm properly, and returns to list', async ({
     page,
   }) => {
     const context = buildContextForRole('parent');
@@ -166,15 +166,16 @@ test.describe('StudentDrawer nested popup z-index regression', () => {
     await page.goto('/parent/students');
     await expect(page.getByText('AliceL8')).toBeVisible();
 
-    // Open outer StudentDrawer
+    // Click card detail link -> navigates to standalone StudentDetailView page
     await page.getByRole('button', { name: /查看详情|Details/ }).first().click();
+    await expect(page).toHaveURL(/\/parent\/students\/stu_00000001$/);
     const configBtn = page.getByTestId('drawer-courseware-config-btn');
     await expect(configBtn).toBeVisible();
 
     // Click 「配置课件」
     await configBtn.click();
 
-    // The config sheet's add toggle button MUST be visible AND unobstructed on top (not behind StudentDrawer)
+    // The config sheet's add toggle button MUST be visible AND unobstructed on top
     const addToggleBtn = page.getByTestId('drawer-courseware-add-toggle-btn');
     await expect(addToggleBtn).toBeVisible();
     await expect(addToggleBtn).toBeInViewport();
@@ -232,5 +233,10 @@ test.describe('StudentDrawer nested popup z-index regression', () => {
 
     await confirmRemoveBtn.click();
     await expect(page.getByTestId('drawer-courseware-config-empty')).toBeVisible();
+
+    // Close config sheet and navigate back to /parent/students via header back button
+    await page.locator('.t-popup:visible').last().getByTestId('bottom-sheet-close').click();
+    await page.getByTestId('banner-back').click();
+    await expect(page).toHaveURL(/\/parent\/students$/);
   });
 });

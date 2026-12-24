@@ -656,6 +656,37 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
         'PROFILE_ACCESS_DENIED'
       );
       expect(studentProfileMapper.hasMonitorDynamicAccess).not.toHaveBeenCalled();
+
+      // Owning monitor can read ARCHIVED (TRIAL_EXPIRED) trial profile
+      const archivedTrial = buildProfileRecord({
+        id: 'sp_trial_arch_1',
+        accountId: null,
+        status: 'ARCHIVED',
+        archiveReasonType: 'TRIAL_EXPIRED',
+        trialOwnerMonitorId: 'mon_1',
+        trialContact: 'wx_trial_expired',
+      });
+      studentProfileMapper.findById.mockResolvedValueOnce(archivedTrial);
+      studentProfileMapper.hasMonitorDynamicAccess.mockClear();
+      const archivedTrialDrawer = await service.getDrawerDto(
+        { accountId: 'acc_mon_1', role: 'monitor', monitorProfileId: 'mon_1' },
+        archivedTrial.id
+      );
+      expect(archivedTrialDrawer.profile.id).toBe(archivedTrial.id);
+      expect(archivedTrialDrawer.statusLogs).toHaveLength(1);
+      expect(studentProfileMapper.hasMonitorDynamicAccess).not.toHaveBeenCalled();
+
+      // Other monitor cannot read another monitor's ARCHIVED (TRIAL_EXPIRED) trial profile
+      studentProfileMapper.findById.mockResolvedValueOnce(archivedTrial);
+      await expectApiError(
+        service.getDrawerDto(
+          { accountId: 'acc_mon_other', role: 'monitor', monitorProfileId: 'mon_other' },
+          archivedTrial.id
+        ),
+        403,
+        'PROFILE_ACCESS_DENIED'
+      );
+      expect(studentProfileMapper.hasMonitorDynamicAccess).not.toHaveBeenCalled();
     });
 
     it('fails closed with 403 FORBIDDEN when a teacher actor reads a profile without the access port', async () => {
@@ -833,6 +864,76 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
       expect(adminUpdated.realName).toBe('Alice New');
       expect(adminUpdated.age).toBe(9);
       expect(adminUpdated.contactInfo).toBe('13900001111');
+
+      // Monitor cannot edit avatarKey on ACTIVE profile
+      studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(activeBefore);
+      await expectApiError(
+        service.updateProfileByStaff(
+          { accountId: 'acc_mon_1', role: 'monitor', monitorProfileId: 'mon_1' },
+          'sp0000000001',
+          { avatarKey: 'dream/students/avatars/new.webp' }
+        ),
+        403,
+        'PROFILE_ACCESS_DENIED'
+      );
+
+      // Owning monitor can edit avatarKey on own UNBOUND trial profile
+      const unboundBefore = buildProfileRecord({
+        id: 'sp_trial_avatar',
+        accountId: null,
+        status: 'UNBOUND',
+        trialOwnerMonitorId: 'mon_1',
+        avatarKey: null,
+      });
+      const unboundAfter = buildProfileRecord({
+        ...unboundBefore,
+        avatarKey: 'dream/students/avatars/trial.webp',
+      });
+      studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(unboundBefore);
+      studentProfileMapper.updateById.mockResolvedValueOnce(unboundAfter);
+      const monitorTrialUpdated = await service.updateProfileByStaff(
+        { accountId: 'acc_mon_1', role: 'monitor', monitorProfileId: 'mon_1' },
+        unboundBefore.id,
+        { avatarKey: 'dream/students/avatars/trial.webp' },
+        'trace-trial-avatar'
+      );
+      expect(monitorTrialUpdated.avatarKey).toBe('dream/students/avatars/trial.webp');
+      expect(studentProfileMapper.updateById).toHaveBeenLastCalledWith(
+        unboundBefore.id,
+        expect.objectContaining({ avatarKey: 'dream/students/avatars/trial.webp' }),
+        mockClient
+      );
+      expect(auditLogMapper.append).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          action: 'STUDENT_PROFILE_UPDATED',
+          beforeState: { avatarKey: null },
+          afterState: { avatarKey: 'dream/students/avatars/trial.webp' },
+        }),
+        mockClient
+      );
+
+      // Admin can edit avatarKey on ACTIVE profile and audit diff is recorded
+      const activeAvatarAfter = buildProfileRecord({
+        ...activeBefore,
+        avatarKey: 'dream/students/avatars/admin.webp',
+      });
+      studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(activeBefore);
+      studentProfileMapper.updateById.mockResolvedValueOnce(activeAvatarAfter);
+      const adminAvatarUpdated = await service.updateProfileByStaff(
+        { accountId: 'acc_admin_1', role: 'admin' },
+        activeBefore.id,
+        { avatarKey: 'dream/students/avatars/admin.webp' },
+        'trace-admin-avatar'
+      );
+      expect(adminAvatarUpdated.avatarKey).toBe('dream/students/avatars/admin.webp');
+      expect(auditLogMapper.append).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          action: 'STUDENT_PROFILE_UPDATED',
+          beforeState: { avatarKey: null },
+          afterState: { avatarKey: 'dream/students/avatars/admin.webp' },
+        }),
+        mockClient
+      );
     });
 
     it('listByRole routes monitor (dynamic vs trialOnly, resigned guard) and admin (all non-deleted vs trialOnly)', async () => {
