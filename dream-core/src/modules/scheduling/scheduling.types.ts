@@ -76,6 +76,46 @@ export const SubmitSchedulingBatchSchema = z.object({
 });
 export type SubmitSchedulingBatchInput = z.infer<typeof SubmitSchedulingBatchSchema>;
 
+export const UndoSchedulingBatchSchema = z.object({
+  confirmUnder3h: z.boolean().optional(),
+  confirmHoldNotRestored: z.boolean().optional(),
+});
+export type UndoSchedulingBatchInput = z.infer<typeof UndoSchedulingBatchSchema>;
+
+export interface UndoableBatchSlotDto {
+  timeslotId: string;
+  lessonDate: string;
+  slotStartAt: string;
+  slotEndAt: string;
+}
+
+export interface LatestUndoableFixedBatchDto {
+  batchId: string;
+  teacherId: string;
+  teacherDisplayName: string;
+  studentProfileId: string;
+  studentNickname: string;
+  createdAt: string;
+  expiresAt: string;
+  originalScheduledCount: number;
+  undoableCount: number;
+  skippedCount: number;
+  hasUnder3h: boolean;
+  replacedRenewalOrderId: string | null;
+  undoableSlots: UndoableBatchSlotDto[];
+}
+
+export interface UndoSchedulingBatchResult {
+  batchId: string;
+  batchMode: string;
+  undoneCount: number;
+  skippedCount: number;
+  undoneSlotIds: string[];
+  undoneSlots: UndoableBatchSlotDto[];
+  skippedReasons: Array<{ timeslotId: string; reason: string }>;
+  hadUnder3h: boolean;
+}
+
 export const QuickBookAndOrderSchema = z.object({
   studentProfileId: z.string().trim().min(1).max(12),
   teacherId: z.string().trim().min(1).max(12),
@@ -216,6 +256,22 @@ export interface SchedulingNotificationPort {
     actorAccountId: string;
     cancelledTicketId: string | null;
   }): Promise<void>;
+  notifyBatchUnscheduled?(params: {
+    batchId: string;
+    batchMode: string;
+    teacherId: string;
+    studentProfileId: string | null;
+    classId: string | null;
+    actorAccountId: string;
+    actorName: string | null;
+    crossGroup: boolean;
+    targetMonitorProfileId: string | null;
+    undoneCount: number;
+    skippedCount: number;
+    undoneSlots: Array<{ lessonDate: string; slotStartAt: string; slotEndAt: string }>;
+    hadUnder3h: boolean;
+    firstLessonStartAtMs: number | null;
+  }): Promise<void>;
 }
 
 export interface CalendarCellCoursewareDto {
@@ -330,6 +386,7 @@ export interface CalendarWeekGridDto {
   isArchivedReadOnly?: boolean;
   dateEffectivePriceMap?: Record<string, number>;
   groupMeta?: GroupClassGridMetaDto | null;
+  latestUndoableFixedBatch?: LatestUndoableFixedBatchDto | null;
 }
 
 export interface AvailabilityBoardQuery {

@@ -709,6 +709,18 @@
       "actionLabel": "查看我的课表",
       "emailSubject": "课次撤排通知"
     },
+    "M3D_BATCH_UNSCHEDULED": {
+      "title": "排课批次已批量撤回退回待排池",
+      "summary": "{{targetName}} · 共撤回 {{lessonCount}} 节 · {{scheduleText}}",
+      "lead": "因排课调整，原定批次中的未变更课次已批量撤回并退回待排池，请留意您的课表变化。",
+      "bullets": [
+        { "key": "target", "label": "学员/小班", "value": "**{{targetName}}**" },
+        { "key": "lessonCount", "label": "撤回节数", "value": "**{{lessonCount}} 节**" },
+        { "key": "schedule", "label": "涉及时段", "value": "**{{scheduleText}}**" }
+      ],
+      "actionLabel": "查看我的课表",
+      "emailSubject": "排课批次撤回通知"
+    },
     "M5A_WEEKLY_TRANSFER_REMIND": {
       "title": "本周周转账单待上交打款凭证",
       "summary": "{{weekRangeText}} · {{orderNo}} · {{priceText}}",

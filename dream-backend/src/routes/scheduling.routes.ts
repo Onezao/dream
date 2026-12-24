@@ -61,6 +61,17 @@ const UnscheduleTimeslotBodySchema = z
   })
   .nullish();
 
+const BatchIdParamsSchema = z.object({
+  batchId: z.string().trim().min(1).max(12),
+});
+
+const UndoSchedulingBatchBodySchema = z
+  .object({
+    confirmUnder3h: z.boolean().optional(),
+    confirmHoldNotRestored: z.boolean().optional(),
+  })
+  .nullish();
+
 const SlotDateSchema = z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/);
 const SlotHmSchema = z.string().trim().regex(/^([01]\d|2[0-3]):(00|30)$/);
 
@@ -166,6 +177,18 @@ export const schedulingRoutes: FastifyPluginAsync<SchedulingRouteOptions> = asyn
       },
     },
     controller.unscheduleTimeslot
+  );
+
+  server.post(
+    '/scheduling/batches/:batchId/undo',
+    {
+      preHandler: [requireRole(['monitor', 'admin']), verifyActiveAccount],
+      schema: {
+        params: BatchIdParamsSchema,
+        body: UndoSchedulingBatchBodySchema,
+      },
+    },
+    controller.undoBatch
   );
 
   server.get(

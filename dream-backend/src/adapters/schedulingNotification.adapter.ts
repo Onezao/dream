@@ -828,4 +828,253 @@ export class SchedulingNotificationAdapter implements SchedulingNotificationPort
       );
     }
   }
+
+  async notifyBatchUnscheduled(params: {
+    batchId: string;
+    batchMode: string;
+    teacherId: string;
+    studentProfileId: string | null;
+    classId: string | null;
+    actorAccountId: string;
+    actorName: string | null;
+    crossGroup: boolean;
+    targetMonitorProfileId: string | null;
+    undoneCount: number;
+    skippedCount: number;
+    undoneSlots: Array<{ lessonDate: string; slotStartAt: string; slotEndAt: string }>;
+    hadUnder3h: boolean;
+    firstLessonStartAtMs: number | null;
+  }): Promise<void> {
+    try {
+      if (!this.notificationCenterService.isReady()) {
+        this.logger.error(
+          '[scheduling-notification] notification center is not ready; skipping batch undo dispatch',
+          params.batchId
+        );
+        return;
+      }
+
+      if (params.undoneCount <= 0) {
+        return;
+      }
+
+      const items: NotificationDispatchItem[] = [];
+      const primaryRecipients = new Set<string>();
+      const batchDedupKey = `SCHEDULING_BATCH_UNDO:${params.batchId}`;
+      const isGroupClass =
+        Boolean(params.classId) ||
+        params.batchMode === 'GROUP_4W' ||
+        params.batchMode === 'GROUP_MAKEUP';
+      const scheduleMode = mapScheduleMode(params.batchMode);
+      const schedule: ScheduleDisplayInput | undefined =
+        params.undoneSlots.length > 0
+          ? {
+              mode: 'SINGLE_OR_FEW',
+              slots: params.undoneSlots.map((slot) => ({
+                lessonDate: slot.lessonDate,
+                startAt: slot.slotStartAt,
+                endAt: slot.slotEndAt,
+              })),
+              totalLessons: params.undoneCount,
+            }
+          : parseSlotSummaryToSchedule(null, params.firstLessonStartAtMs, params.undoneCount);
+
+      const teacherSurface: CardSurface = params.hadUnder3h
+        ? 'URGENT_RED'
+        : resolveTimeWindowCardSurface(params.firstLessonStartAtMs);
+
+      const [teacher, className, studentDisplay, studentProfile] = await Promise.all([
+        this.teacherProfileMapper.findById(params.teacherId),
+        this.resolveClassDisplayName(params.classId),
+        this.resolveStudentDisplay(params.studentProfileId),
+        !isGroupClass && params.studentProfileId
+          ? this.studentProfileMapper.findById(params.studentProfileId)
+          : Promise.resolve(null),
+      ]);
+      const teacherName =
+        teacher?.displayName ?? (await this.resolveTeacherDisplayName(params.teacherId));
+
+      if (teacher?.accountId && teacher.accountId !== params.actorAccountId) {
+        primaryRecipients.add(teacher.accountId);
+        const rendered = renderNotificationTemplate({
+          templateKey: 'M3D_BATCH_UNSCHEDULED',
+          businessView: 'TEACHER',
+          isGroupClass,
+          payload: {
+            scheduleMode,
+            student: studentDisplay,
+            className,
+            teacherName,
+            schedule,
+            lessonCount: params.undoneCount,
+          },
+        });
+        items.push({
+          recipientAccountId: teacher.accountId,
+          businessView: 'TEACHER',
+          controlledTag: 'LESSON_CHANGE',
+          cardSurface: teacherSurface,
+          titleZh: rendered.titleZh,
+          titleEn: rendered.titleEn,
+          summaryZh: rendered.summaryZh,
+          summaryEn: rendered.summaryEn,
+          bodyZh: rendered.bodyZh,
+          bodyEn: rendered.bodyEn,
+          actionLabelZh: rendered.actionLabelZh,
+          actionLabelEn: rendered.actionLabelEn,
+          targetEntityType: 'SCHEDULE_BATCH',
+          targetEntityId: params.batchId,
+          dedupKey: batchDedupKey,
+          sendEmail: true,
+        });
+      }
+
+      if (isGroupClass && params.classId) {
+        const activeMembers = await this.classStudentMapper.listByClassId(params.classId, [
+          'ACTIVE',
+        ]);
+        const studentIds = activeMembers.map((member) => member.studentProfileId);
+        if (studentIds.length > 0) {
+          const studentsById = await this.studentProfileMapper.findByIds(studentIds);
+          const parentAccountIds = new Set<string>();
+          for (const memberStudent of studentsById.values()) {
+            if (
+              memberStudent.accountId &&
+              memberStudent.accountId !== params.actorAccountId &&
+              !primaryRecipients.has(memberStudent.accountId)
+            ) {
+              parentAccountIds.add(memberStudent.accountId);
+            }
+          }
+          const renderedParent = renderNotificationTemplate({
+            templateKey: 'M3D_BATCH_UNSCHEDULED',
+            businessView: 'PARENT',
+            isGroupClass: true,
+            payload: {
+              scheduleMode,
+              className,
+              teacherName,
+              schedule,
+              lessonCount: params.undoneCount,
+            },
+          });
+          for (const parentAccountId of parentAccountIds) {
+            primaryRecipients.add(parentAccountId);
+            items.push({
+              recipientAccountId: parentAccountId,
+              businessView: 'PARENT',
+              controlledTag: 'LESSON_CHANGE',
+              cardSurface: 'NEUTRAL',
+              titleZh: renderedParent.titleZh,
+              titleEn: renderedParent.titleEn,
+              summaryZh: renderedParent.summaryZh,
+              summaryEn: renderedParent.summaryEn,
+              bodyZh: renderedParent.bodyZh,
+              bodyEn: renderedParent.bodyEn,
+              actionLabelZh: renderedParent.actionLabelZh,
+              actionLabelEn: renderedParent.actionLabelEn,
+              targetEntityType: 'SCHEDULE_BATCH',
+              targetEntityId: params.batchId,
+              dedupKey: `${batchDedupKey}:PARENT`,
+              sendEmail: false,
+            });
+          }
+        }
+      } else if (
+        studentProfile?.accountId &&
+        studentProfile.accountId !== params.actorAccountId &&
+        !primaryRecipients.has(studentProfile.accountId)
+      ) {
+        primaryRecipients.add(studentProfile.accountId);
+        const renderedParent = renderNotificationTemplate({
+          templateKey: 'M3D_BATCH_UNSCHEDULED',
+          businessView: 'PARENT',
+          isGroupClass: false,
+          payload: {
+            scheduleMode,
+            student: studentDisplay,
+            teacherName,
+            schedule,
+            lessonCount: params.undoneCount,
+          },
+        });
+        items.push({
+          recipientAccountId: studentProfile.accountId,
+          businessView: 'PARENT',
+          controlledTag: 'LESSON_CHANGE',
+          cardSurface: 'NEUTRAL',
+          titleZh: renderedParent.titleZh,
+          titleEn: renderedParent.titleEn,
+          summaryZh: renderedParent.summaryZh,
+          summaryEn: renderedParent.summaryEn,
+          bodyZh: renderedParent.bodyZh,
+          bodyEn: renderedParent.bodyEn,
+          actionLabelZh: renderedParent.actionLabelZh,
+          actionLabelEn: renderedParent.actionLabelEn,
+          targetEntityType: 'SCHEDULE_BATCH',
+          targetEntityId: params.batchId,
+          dedupKey: `${batchDedupKey}:PARENT`,
+          sendEmail: false,
+        });
+      }
+
+      if (params.crossGroup && params.targetMonitorProfileId) {
+        const monitor = await this.monitorProfileMapper.findById(params.targetMonitorProfileId);
+        if (
+          monitor?.accountId &&
+          monitor.accountId !== params.actorAccountId &&
+          !primaryRecipients.has(monitor.accountId)
+        ) {
+          primaryRecipients.add(monitor.accountId);
+          const renderedMonitor = renderNotificationTemplate({
+            templateKey: 'M3D_BATCH_UNSCHEDULED',
+            businessView: 'MONITOR',
+            isGroupClass,
+            payload: {
+              scheduleMode,
+              student: studentDisplay,
+              className,
+              teacherName,
+              requesterMonitorName: params.actorName || undefined,
+              schedule,
+              lessonCount: params.undoneCount,
+            },
+          });
+          items.push({
+            recipientAccountId: monitor.accountId,
+            businessView: 'MONITOR',
+            controlledTag: 'LESSON_CHANGE',
+            cardSurface: 'NEUTRAL',
+            titleZh: renderedMonitor.titleZh,
+            titleEn: renderedMonitor.titleEn,
+            summaryZh: renderedMonitor.summaryZh,
+            summaryEn: renderedMonitor.summaryEn,
+            bodyZh: renderedMonitor.bodyZh,
+            bodyEn: renderedMonitor.bodyEn,
+            actionLabelZh: renderedMonitor.actionLabelZh,
+            actionLabelEn: renderedMonitor.actionLabelEn,
+            targetEntityType: 'SCHEDULE_BATCH',
+            targetEntityId: params.batchId,
+            dedupKey: `${batchDedupKey}:CROSS_GROUP_NOTICE`,
+            sendEmail: false,
+          });
+        }
+      }
+
+      if (items.length === 0) {
+        return;
+      }
+
+      const handle: PreparedDispatchHandle = await this.runTx((client) =>
+        this.notificationCenterService.enqueueInTx(client, items)
+      );
+      await this.notificationCenterService.flushPostCommit(handle);
+    } catch (error) {
+      // Post-commit notification must never fail or roll back the committed scheduling transaction.
+      this.logger.error(
+        '[scheduling-notification] failed to dispatch batch undo notification',
+        error
+      );
+    }
+  }
 }

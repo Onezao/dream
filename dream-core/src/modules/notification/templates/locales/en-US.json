@@ -709,6 +709,18 @@
       "actionLabel": "View My Schedule",
       "emailSubject": "Lesson Unscheduled Notice"
     },
+    "M3D_BATCH_UNSCHEDULED": {
+      "title": "Scheduled Batch Returned to Pending Pool",
+      "summary": "{{targetName}} · {{lessonCount}} lessons undone · {{scheduleText}}",
+      "lead": "Due to a scheduling adjustment, unchanged lessons from a scheduled batch have been unscheduled and returned to the pending pool.",
+      "bullets": [
+        { "key": "target", "label": "Student / Class", "value": "**{{targetName}}**" },
+        { "key": "lessonCount", "label": "Lessons Undone", "value": "**{{lessonCount}} lessons**" },
+        { "key": "schedule", "label": "Affected Times", "value": "**{{scheduleText}}**" }
+      ],
+      "actionLabel": "View My Schedule",
+      "emailSubject": "Batch Unscheduled Notice"
+    },
     "M5A_WEEKLY_TRANSFER_REMIND": {
       "title": "Weekly Transfer Payment Proof Due",
       "summary": "{{weekRangeText}} · {{orderNo}} · {{priceText}}",

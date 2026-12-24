@@ -187,3 +187,37 @@ export function unscheduleTimeslot(
     }
   );
 }
+
+export interface UndoSchedulingBatchPayload {
+  confirmUnder3h?: boolean;
+  confirmHoldNotRestored?: boolean;
+}
+
+export interface UndoSchedulingBatchResult {
+  batchId: string;
+  batchMode: SchedulingBatchMode;
+  undoneCount: number;
+  skippedCount: number;
+  undoneSlotIds: string[];
+  undoneSlots: Array<{
+    timeslotId: string;
+    lessonDate: string;
+    slotStartAt: string;
+    slotEndAt: string;
+  }>;
+  skippedReasons: Array<{ timeslotId: string; reason: string }>;
+  hadUnder3h: boolean;
+}
+
+export function undoSchedulingBatch(
+  batchId: string,
+  payload: UndoSchedulingBatchPayload = {}
+): Promise<UndoSchedulingBatchResult> {
+  return request<UndoSchedulingBatchResult>(
+    `/api/dream/v1/scheduling/batches/${encodeURIComponent(batchId)}/undo`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }
+  );
+}

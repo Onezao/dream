@@ -15,6 +15,10 @@ import { CoursewareMapper } from '../../db/CoursewareMapper.js';
 import { CourseOrderMapper } from '../../db/CourseOrderMapper.js';
 import { LearningProgressMapper } from '../../db/LearningProgressMapper.js';
 import { MonitorProfileMapper } from '../../db/MonitorProfileMapper.js';
+import {
+  ScheduleBatchTaskMapper,
+  type ScheduleBatchTaskRecord,
+} from '../../db/ScheduleBatchTaskMapper.js';
 import { SlotOverrideMapper, type SlotOverrideRecord } from '../../db/SlotOverrideMapper.js';
 import { StudentProfileMapper } from '../../db/StudentProfileMapper.js';
 import {
@@ -47,6 +51,7 @@ import {
   type DispatchAttendanceMark,
   type DispatchScope,
   type FoldedGapDto,
+  type LatestUndoableFixedBatchDto,
   type MonitorTeacherWeeklyLoadItem,
   type SchedulingActorContext,
   type StudentUnscheduledSummaryItem,
@@ -61,6 +66,10 @@ import {
   type TodayDispatchStudentColumnDto,
   type TodayDispatchTeacherColumnDto,
 } from './scheduling.types.js';
+import {
+  BATCH_UNDO_OWNER_WINDOW_MS,
+  evaluateBatchUndoSlots,
+} from './batchUndoHelper.js';
 
 const GRID_MIN_SLOT_INDEX = 12; // 06:00
 const GRID_MAX_SLOT_INDEX = 47; // 23:30
@@ -96,6 +105,7 @@ export interface CalendarGridServiceDeps {
   coursewareMapper?: CoursewareMapper;
   coursewareLevelMapper?: CoursewareLevelMapper;
   courseOrderMapper?: CourseOrderMapper;
+  scheduleBatchTaskMapper?: ScheduleBatchTaskMapper;
   teacherScheduleQueryPort?: TeacherScheduleQueryPort;
   cycleAnchorDate?: string;
   now?: () => number;
@@ -156,6 +166,7 @@ export class CalendarGridService {
   private readonly coursewareMapper: CoursewareMapper;
   private readonly coursewareLevelMapper: CoursewareLevelMapper;
   private readonly courseOrderMapper: CourseOrderMapper;
+  private readonly scheduleBatchTaskMapper: ScheduleBatchTaskMapper;
   private readonly teacherScheduleQueryPort?: TeacherScheduleQueryPort;
   private readonly defaultAnchorDate: string;
   private readonly now: () => number;
@@ -183,6 +194,8 @@ export class CalendarGridService {
     this.coursewareLevelMapper =
       deps.coursewareLevelMapper ?? new CoursewareLevelMapper(this.db);
     this.courseOrderMapper = deps.courseOrderMapper ?? new CourseOrderMapper(this.db);
+    this.scheduleBatchTaskMapper =
+      deps.scheduleBatchTaskMapper ?? new ScheduleBatchTaskMapper(this.db);
     this.teacherScheduleQueryPort = deps.teacherScheduleQueryPort;
     this.defaultAnchorDate = deps.cycleAnchorDate ?? '2026-01-05';
     this.now = deps.now ?? (() => Date.now());
@@ -1436,6 +1449,22 @@ export class CalendarGridService {
 
     const trimmed = this.applyBoundingBoxAndFold(days);
 
+    const latestUndoableFixedBatch = isParent
+      ? null
+      : await this.resolveLatestUndoableFixedBatch({
+          kind: 'TEACHER',
+          targetId: params.teacherId,
+          actor,
+          nowMs,
+          knownTeacherMeta: scheduleCtx
+            ? {
+                teacherId: scheduleCtx.teacherId,
+                displayName: scheduleCtx.displayName ?? '',
+                monitorProfileId: scheduleCtx.monitorProfileId,
+              }
+            : null,
+        });
+
     return {
       weekStartDate: window.weekStartDate,
       weekEndDate: window.weekEndDate,
@@ -1458,7 +1487,125 @@ export class CalendarGridService {
         : null,
       serverNowMs: nowMs,
       dateEffectivePriceMap: this.buildDateEffectivePriceMap(window.dates, scheduleCtx),
+      latestUndoableFixedBatch,
     };
+  }
+
+  private async resolveLatestUndoableFixedBatch(params: {
+    kind: 'TEACHER' | 'STUDENT';
+    targetId: string;
+    actor: SchedulingActorContext;
+    nowMs: number;
+    knownTeacherMeta?: {
+      teacherId: string;
+      displayName: string;
+      monitorProfileId: string | null;
+    } | null;
+  }): Promise<LatestUndoableFixedBatchDto | null> {
+    const { kind, targetId, actor, nowMs, knownTeacherMeta } = params;
+    if (actor.role !== 'ADMIN' && actor.role !== 'MONITOR') {
+      return null;
+    }
+
+    return this.safeOptionalLoad(async () => {
+      const since = new Date(nowMs - BATCH_UNDO_OWNER_WINDOW_MS);
+      const candidates: ScheduleBatchTaskRecord[] =
+        kind === 'TEACHER'
+          ? await this.scheduleBatchTaskMapper.listRecentFixedByTeacherIdSince(targetId, since, 10)
+          : await this.scheduleBatchTaskMapper.listRecentFixedByStudentProfileIdSince(
+              targetId,
+              since,
+              10
+            );
+
+      if (candidates.length === 0) {
+        return null;
+      }
+
+      const teacherMetaMap = await this.loadTeachersMetaMap(
+        candidates.map((c) => c.teacherId)
+      );
+
+      for (const batch of candidates) {
+        if (!batch.studentProfileId) {
+          continue;
+        }
+        const metaFromMap = teacherMetaMap.get(batch.teacherId);
+        const teacherMonitorProfileId =
+          knownTeacherMeta && knownTeacherMeta.teacherId === batch.teacherId
+            ? knownTeacherMeta.monitorProfileId
+            : metaFromMap?.monitorProfileId ?? null;
+
+        if (
+          actor.role === 'MONITOR' &&
+          (!teacherMonitorProfileId || teacherMonitorProfileId !== actor.monitorProfileId)
+        ) {
+          continue;
+        }
+
+        const timeslots = await this.timeslotMapper.findByScheduleBatchId(batch.id);
+        if (timeslots.length === 0) {
+          continue;
+        }
+
+        const scheduledIds = timeslots
+          .filter((ts) => ts.status === 'SCHEDULED')
+          .map((ts) => ts.id);
+        const activeSubTimeslotIds = new Set<string>();
+        if (scheduledIds.length > 0) {
+          const latestTickets =
+            await this.substitutionTicketMapper.findLatestByTimeslotIds(scheduledIds);
+          for (const [tsId, ticket] of latestTickets.entries()) {
+            if (ticket.status === 'PENDING_ASSIGN' || ticket.status === 'ASSIGNED') {
+              activeSubTimeslotIds.add(tsId);
+            }
+          }
+        }
+
+        const evaluated = evaluateBatchUndoSlots({
+          batch,
+          timeslots,
+          activeSubTimeslotIds,
+          nowMs,
+        });
+
+        if (evaluated.undoable.length === 0) {
+          continue;
+        }
+
+        const studentMetaMap = await this.loadStudentsMetaMap([batch.studentProfileId]);
+        const studentMeta = studentMetaMap.get(batch.studentProfileId);
+        const teacherDisplayName =
+          (knownTeacherMeta && knownTeacherMeta.teacherId === batch.teacherId
+            ? knownTeacherMeta.displayName
+            : metaFromMap?.displayName) ?? '';
+
+        return {
+          batchId: batch.id,
+          teacherId: batch.teacherId,
+          teacherDisplayName,
+          studentProfileId: batch.studentProfileId,
+          studentNickname: studentMeta?.englishName ?? '',
+          createdAt: batch.createdAt.toISOString(),
+          expiresAt: new Date(
+            batch.createdAt.getTime() + BATCH_UNDO_OWNER_WINDOW_MS
+          ).toISOString(),
+          originalScheduledCount: batch.scheduledCount,
+          undoableCount: evaluated.undoable.length,
+          skippedCount: evaluated.skippedReasons.length,
+          hasUnder3h: evaluated.hasUnder3h,
+          replacedRenewalOrderId: batch.replacedRenewalOrderId,
+          undoableSlots: evaluated.undoable.map((ts) => ({
+            timeslotId: ts.id,
+            lessonDate: ts.lessonDate ?? '',
+            slotStartAt: ts.slotStartAt ?? '',
+            slotEndAt: ts.slotEndAt ?? '',
+          })),
+        };
+      }
+
+      return null;
+    }, null);
   }
 
   private buildUnscheduledSummary(
@@ -1984,6 +2131,14 @@ export class CalendarGridService {
 
     const trimmed = this.applyBoundingBoxAndFold(days);
     const unscheduledSummary = this.buildUnscheduledSummary(rawUnscheduledSummary);
+    const latestUndoableFixedBatch = isParent
+      ? null
+      : await this.resolveLatestUndoableFixedBatch({
+          kind: 'STUDENT',
+          targetId: params.studentProfileId,
+          actor,
+          nowMs,
+        });
 
     return {
       weekStartDate: window.weekStartDate,
@@ -1998,6 +2153,7 @@ export class CalendarGridService {
       unscheduledSummary,
       serverNowMs: nowMs,
       isArchivedReadOnly: studentArchivedReadOnly,
+      latestUndoableFixedBatch,
     };
   }
 

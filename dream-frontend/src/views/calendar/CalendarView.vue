@@ -11,6 +11,7 @@ import {
   useCalendarStore,
   type CalendarViewKind,
   type DraftSlotItem,
+  type DraftSnapshot,
   type RenewalEditContext,
 } from '../../stores/calendar';
 import { useRenewalDraftStore } from '../../stores/renewalDraft';
@@ -34,6 +35,7 @@ import {
   type CalendarCellColor,
   type CalendarCellCoursewareDto,
   type CalendarGridCellDto,
+  type LatestUndoableFixedBatchDto,
   type MonitorTeacherWeeklyLoadItem,
   type SlotOverrideAction,
   type StudentUnscheduledSummaryItem,
@@ -55,6 +57,7 @@ import {
   quickBookAndOrder,
   searchSchedulingStudentCandidates,
   submitSchedulingBatch,
+  undoSchedulingBatch,
   type AvailabilityContextClassDto,
   type AvailabilityContextStudentDto,
   type SchedulingBatchMode,
@@ -2084,6 +2087,200 @@ function handleFooterSubmit(): void {
   batchConfirmVisible.value = true;
 }
 
+const calendarNowMs = computed(() => calendarStore.serverNowTickMs);
+
+interface RecentUndoBannerState {
+  batchId: string;
+  scheduledCount: number;
+  teacherId: string;
+  snapshot: DraftSnapshot;
+  wasBatch: boolean;
+  expiresAt: number;
+}
+
+const recentUndoBanner = ref<RecentUndoBannerState | null>(null);
+const recentUndoSecondsLeft = ref(0);
+const recentUndoSubmitting = ref(false);
+const recentUndoError = ref('');
+let recentUndoTimer: ReturnType<typeof setInterval> | null = null;
+
+const dismissedFixedUndoBatchId = ref<string | null>(null);
+const fixedUndoModalVisible = ref(false);
+const fixedUndoSubmitting = ref(false);
+const fixedUndoModalError = ref('');
+const fixedUndoPendingBatch = ref<LatestUndoableFixedBatchDto | null>(null);
+const fixedUndoRestoreSnapshot = ref<{
+  teacherId: string;
+  snapshot: DraftSnapshot;
+  wasBatch: boolean;
+} | null>(null);
+
+const activeFixedUndoBatch = computed<LatestUndoableFixedBatchDto | null>(() => {
+  if (isFamilyTabMode.value || !isStaff.value) return null;
+  if (calendarStore.viewKind !== 'TEACHER' && calendarStore.viewKind !== 'STUDENT') return null;
+  if (calendarStore.draftMode !== null) return null;
+  const batch = calendarStore.grid?.latestUndoableFixedBatch ?? null;
+  if (!batch || batch.undoableCount <= 0) return null;
+  if (dismissedFixedUndoBatchId.value === batch.batchId) return null;
+  const expiresMs = Date.parse(batch.expiresAt);
+  if (!Number.isFinite(expiresMs) || calendarNowMs.value >= expiresMs) return null;
+  return batch;
+});
+
+const fixedUndoBannerText = computed(() => {
+  const batch = activeFixedUndoBatch.value;
+  if (!batch) return '';
+  if (calendarStore.viewKind === 'STUDENT') {
+    return t('calendar.step2.fixedUndoBannerStudent', {
+      teacher: batch.teacherDisplayName,
+      count: batch.undoableCount,
+    });
+  }
+  return t('calendar.step2.fixedUndoBannerTeacher', {
+    student: batch.studentNickname,
+    count: batch.undoableCount,
+  });
+});
+
+function formatUndoSlotLabel(slot: { lessonDate: string; slotStartAt: string }): string {
+  const mmdd = slot.lessonDate.slice(5);
+  const weekdayLabel = weekdayNames.value[getWeekdayIso(slot.lessonDate) - 1] ?? '';
+  return weekdayLabel ? `${mmdd} (${weekdayLabel}) ${slot.slotStartAt}` : `${mmdd} ${slot.slotStartAt}`;
+}
+
+function clearRecentUndoBanner(): void {
+  if (recentUndoTimer !== null) {
+    clearInterval(recentUndoTimer);
+    recentUndoTimer = null;
+  }
+  recentUndoBanner.value = null;
+  recentUndoSecondsLeft.value = 0;
+  recentUndoError.value = '';
+}
+
+function startRecentUndoBanner(next: RecentUndoBannerState): void {
+  clearRecentUndoBanner();
+  recentUndoBanner.value = next;
+  recentUndoSecondsLeft.value = Math.max(0, Math.ceil((next.expiresAt - Date.now()) / 1000));
+  recentUndoTimer = setInterval(() => {
+    const current = recentUndoBanner.value;
+    if (!current) {
+      clearRecentUndoBanner();
+      return;
+    }
+    const left = Math.max(0, Math.ceil((current.expiresAt - Date.now()) / 1000));
+    recentUndoSecondsLeft.value = left;
+    if (left <= 0) {
+      clearRecentUndoBanner();
+    }
+  }, 1000);
+}
+
+watch(
+  () => calendarStore.targetId,
+  (nextTargetId) => {
+    if (recentUndoBanner.value && recentUndoBanner.value.teacherId !== nextTargetId) {
+      clearRecentUndoBanner();
+    }
+  }
+);
+
+function openFixedUndoModal(): void {
+  const batch = activeFixedUndoBatch.value;
+  if (!batch) return;
+  fixedUndoPendingBatch.value = batch;
+  fixedUndoRestoreSnapshot.value = null;
+  fixedUndoModalError.value = '';
+  fixedUndoModalVisible.value = true;
+}
+
+async function handleRecentUndoReschedule(): Promise<void> {
+  const banner = recentUndoBanner.value;
+  if (!banner || recentUndoSubmitting.value) return;
+  recentUndoSubmitting.value = true;
+  recentUndoError.value = '';
+  try {
+    await undoSchedulingBatch(banner.batchId, {});
+    const { teacherId, snapshot, wasBatch } = banner;
+    clearRecentUndoBanner();
+    await Promise.all([
+      wasBatch
+        ? calendarStore.fetchAllCycleWeeks(teacherId, snapshot.cycleOffset)
+        : calendarStore.fetchGrid(),
+      refreshAvailabilityContextsQuietly(),
+    ]);
+    calendarStore.restoreDraftSnapshot(snapshot);
+  } catch (err: unknown) {
+    if (extractApiErrorCode(err) === 'BATCH_UNDO_UNDER_3H_CONFIRM_REQUIRED') {
+      const fallbackBatch = calendarStore.grid?.latestUndoableFixedBatch;
+      fixedUndoPendingBatch.value =
+        fallbackBatch && fallbackBatch.batchId === banner.batchId
+          ? { ...fallbackBatch, hasUnder3h: true }
+          : {
+              batchId: banner.batchId,
+              teacherId: banner.teacherId,
+              teacherDisplayName: step2TeacherName.value,
+              studentProfileId: banner.snapshot.studentProfileId,
+              studentNickname:
+                studentNameMap.value.get(banner.snapshot.studentProfileId) ?? '',
+              createdAt: new Date().toISOString(),
+              expiresAt: new Date(banner.expiresAt).toISOString(),
+              originalScheduledCount: banner.scheduledCount,
+              undoableCount: banner.scheduledCount,
+              skippedCount: 0,
+              hasUnder3h: true,
+              replacedRenewalOrderId: null,
+              undoableSlots: [],
+            };
+      fixedUndoRestoreSnapshot.value = {
+        teacherId: banner.teacherId,
+        snapshot: banner.snapshot,
+        wasBatch: banner.wasBatch,
+      };
+      fixedUndoModalError.value = '';
+      fixedUndoModalVisible.value = true;
+      return;
+    }
+    recentUndoError.value = parseApiFormError(err).summary;
+  } finally {
+    recentUndoSubmitting.value = false;
+  }
+}
+
+async function handleConfirmFixedUndo(): Promise<void> {
+  const batch = fixedUndoPendingBatch.value;
+  if (!batch || fixedUndoSubmitting.value) return;
+  fixedUndoSubmitting.value = true;
+  fixedUndoModalError.value = '';
+  try {
+    await undoSchedulingBatch(batch.batchId, {
+      confirmUnder3h: batch.hasUnder3h,
+      confirmHoldNotRestored: Boolean(batch.replacedRenewalOrderId),
+    });
+    const restore = fixedUndoRestoreSnapshot.value;
+    fixedUndoModalVisible.value = false;
+    fixedUndoPendingBatch.value = null;
+    fixedUndoRestoreSnapshot.value = null;
+    if (restore) {
+      clearRecentUndoBanner();
+      await Promise.all([
+        restore.wasBatch
+          ? calendarStore.fetchAllCycleWeeks(restore.teacherId, restore.snapshot.cycleOffset)
+          : calendarStore.fetchGrid(),
+        refreshAvailabilityContextsQuietly(),
+      ]);
+      calendarStore.restoreDraftSnapshot(restore.snapshot);
+      return;
+    }
+    dismissedFixedUndoBatchId.value = batch.batchId;
+    await Promise.all([calendarStore.fetchGrid(), refreshAvailabilityContextsQuietly()]);
+  } catch (err: unknown) {
+    fixedUndoModalError.value = parseApiFormError(err).summary;
+  } finally {
+    fixedUndoSubmitting.value = false;
+  }
+}
+
 async function handleSubmitDraftBatch(): Promise<void> {
   if (!calendarStore.draftMode || !step2Blocking.value.canSubmit) return;
 
@@ -2117,6 +2314,9 @@ async function handleSubmitDraftBatch(): Promise<void> {
       batchConflictSummary.value = conflictSummary;
     }
     const wasBatch = isBatchDraftMode.value;
+    const wasRenewal = isRenewalMode.value;
+    const submittedTeacherId = calendarStore.targetId;
+    const capturedSnapshot = calendarStore.captureDraftSnapshot();
     batchConfirmVisible.value = false;
     calendarStore.clearDraft();
     await Promise.all([
@@ -2124,6 +2324,22 @@ async function handleSubmitDraftBatch(): Promise<void> {
       refreshAvailabilityContextsQuietly(),
     ]);
     calendarStore.triggerFlashSlots(flashKeys);
+    if (
+      result.replacedRenewalOrderId === null &&
+      !wasRenewal &&
+      isStaff.value &&
+      result.batchId &&
+      capturedSnapshot
+    ) {
+      startRecentUndoBanner({
+        batchId: result.batchId,
+        scheduledCount: result.scheduledCount,
+        teacherId: submittedTeacherId,
+        snapshot: capturedSnapshot,
+        wasBatch,
+        expiresAt: Date.now() + 30_000,
+      });
+    }
   } catch (err: unknown) {
     batchConfirmVisible.value = false;
     const summary = parseApiFormError(err).summary;
@@ -2280,6 +2496,7 @@ watch(
 let stopCalendarClockTick: (() => void) | null = null;
 
 onUnmounted(() => {
+  clearRecentUndoBanner();
   stopCalendarClockTick?.();
   stopCalendarClockTick = null;
   calendarStore.clearDraft();
@@ -3444,6 +3661,73 @@ onMounted(() => {
 
       <!-- 7-Column Single-Screen Excel Grid -->
       <div v-else class="space-y-2.5">
+        <!-- Entry A: 30s In-Place Undo Banner (monitor/admin only) -->
+        <div
+          v-if="recentUndoBanner && recentUndoSecondsLeft > 0 && isStaff && !isFamilyTabMode"
+          data-testid="batch-undo-toast-banner"
+          class="flex flex-col gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2"
+        >
+          <div class="flex items-center justify-between gap-2">
+            <span class="min-w-0 truncate text-[12px] font-bold text-emerald-900">
+              {{ t('calendar.step2.batchUndoToastLabel', { count: recentUndoBanner.scheduledCount }) }}
+              <span class="ml-1 font-mono font-semibold text-emerald-700">({{ recentUndoSecondsLeft }}s)</span>
+            </span>
+            <div class="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="batch-undo-reschedule-btn"
+                :disabled="recentUndoSubmitting"
+                class="rounded-lg border border-emerald-400 bg-white px-2.5 py-1 text-[12px] font-semibold text-emerald-900 hover:bg-emerald-100 disabled:opacity-60"
+                @click="handleRecentUndoReschedule"
+              >
+                {{ t('calendar.step2.batchUndoRescheduleBtn') }}
+              </button>
+              <button
+                type="button"
+                data-testid="batch-undo-dismiss-btn"
+                class="grid h-7 w-7 place-items-center rounded-lg text-emerald-800 hover:bg-emerald-100"
+                :aria-label="t('common.close')"
+                @click="clearRecentUndoBanner"
+              >
+                ×
+              </button>
+            </div>
+          </div>
+          <p v-if="recentUndoError" class="text-[11px] font-medium text-rose-700">
+            {{ recentUndoError }}
+          </p>
+        </div>
+
+        <!-- Entry B: 24h Latest Undoable FIXED_4W Batch Banner -->
+        <div
+          v-if="activeFixedUndoBatch"
+          data-testid="fixed-undo-batch-banner"
+          class="flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2"
+        >
+          <span class="min-w-0 truncate text-[12px] font-semibold text-amber-900">
+            {{ fixedUndoBannerText }}
+          </span>
+          <div class="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="fixed-undo-open-modal-btn"
+              class="rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[12px] font-semibold text-amber-900 hover:bg-amber-100"
+              @click="openFixedUndoModal"
+            >
+              {{ t('calendar.step2.fixedUndoOpenBtn') }}
+            </button>
+            <button
+              type="button"
+              data-testid="fixed-undo-dismiss-btn"
+              class="grid h-7 w-7 place-items-center rounded-lg text-amber-800 hover:bg-amber-100"
+              :aria-label="t('common.close')"
+              @click="dismissedFixedUndoBatchId = activeFixedUndoBatch.batchId"
+            >
+              ×
+            </button>
+          </div>
+        </div>
+
         <div
           v-if="gridMoveState"
           data-testid="calendar-grid-move-banner"
@@ -4295,6 +4579,92 @@ onMounted(() => {
             @click="handleSubmitDraftBatch()"
           >
             {{ t('calendar.step2.batchConfirmSubmit') }}
+          </DreamButton>
+        </div>
+      </template>
+    </DreamModal>
+
+    <!-- 24h Fixed Batch Undo Confirmation Modal -->
+    <DreamModal
+      v-model:visible="fixedUndoModalVisible"
+      :title="t('calendar.step2.fixedUndoModalTitle')"
+      :error-message="fixedUndoModalError"
+    >
+      <div v-if="fixedUndoPendingBatch" data-testid="fixed-undo-confirm-modal" class="space-y-3 text-[13px] text-slate-700">
+        <div class="space-y-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-slate-500">{{ t('calendar.step2.fixedUndoStudentLabel') }}</span>
+            <span class="font-semibold text-slate-900">{{ fixedUndoPendingBatch.studentNickname || '-' }}</span>
+          </div>
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-slate-500">{{ t('calendar.step2.fixedUndoTeacherLabel') }}</span>
+            <span class="font-semibold text-slate-900">{{ fixedUndoPendingBatch.teacherDisplayName || '-' }}</span>
+          </div>
+          <div class="flex items-center justify-between gap-2 border-t border-slate-200 pt-1.5">
+            <span class="text-slate-500">{{ t('calendar.step2.fixedUndoCountLabel') }}</span>
+            <span class="font-bold text-amber-800">
+              {{ t('calendar.step2.fixedUndoCountValue', { count: fixedUndoPendingBatch.undoableCount }) }}
+            </span>
+          </div>
+        </div>
+
+        <p
+          v-if="fixedUndoPendingBatch.skippedCount > 0"
+          class="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[12px] text-slate-600"
+        >
+          {{ t('calendar.step2.fixedUndoSkippedNotice', { count: fixedUndoPendingBatch.skippedCount }) }}
+        </p>
+
+        <div v-if="fixedUndoPendingBatch.undoableSlots.length > 0">
+          <p class="mb-1.5 text-[12px] font-semibold text-slate-600">
+            {{ t('calendar.step2.fixedUndoSlotsLabel') }}
+          </p>
+          <ul
+            data-testid="fixed-undo-slots-list"
+            class="max-h-52 space-y-1 overflow-y-auto rounded-xl border border-slate-200 bg-white p-2"
+          >
+            <li
+              v-for="slot in fixedUndoPendingBatch.undoableSlots"
+              :key="slot.timeslotId"
+              class="rounded-lg bg-slate-50 px-2.5 py-1.5 font-mono text-[12px] font-medium text-slate-800"
+            >
+              {{ formatUndoSlotLabel(slot) }}
+            </li>
+          </ul>
+        </div>
+
+        <div
+          v-if="fixedUndoPendingBatch.hasUnder3h"
+          data-testid="fixed-undo-under3h-warning"
+          class="rounded-xl border border-orange-300 bg-orange-50 px-3 py-2 text-[12px] font-medium leading-relaxed text-orange-900"
+        >
+          {{ t('calendar.step2.fixedUndoUnder3hWarning') }}
+        </div>
+
+        <div
+          v-if="fixedUndoPendingBatch.replacedRenewalOrderId"
+          data-testid="fixed-undo-hold-warning"
+          class="rounded-xl border border-orange-300 bg-orange-50 px-3 py-2 text-[12px] font-medium leading-relaxed text-orange-900"
+        >
+          {{ t('calendar.step2.fixedUndoHoldWarning') }}
+        </div>
+      </div>
+      <template #footer>
+        <div class="flex items-center justify-end gap-2">
+          <DreamButton
+            variant="secondary"
+            :disabled="fixedUndoSubmitting"
+            @click="fixedUndoModalVisible = false"
+          >
+            {{ t('calendar.step2.fixedUndoCancel') }}
+          </DreamButton>
+          <DreamButton
+            variant="primary"
+            :loading="fixedUndoSubmitting"
+            data-testid="fixed-undo-confirm-submit-btn"
+            @click="handleConfirmFixedUndo"
+          >
+            {{ t('calendar.step2.fixedUndoConfirm') }}
           </DreamButton>
         </div>
       </template>

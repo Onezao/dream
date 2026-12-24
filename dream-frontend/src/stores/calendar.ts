@@ -36,6 +36,22 @@ export interface DraftSlotItem {
   slotStartAt: string;
 }
 
+export interface DraftSnapshot {
+  mode: SchedulingBatchMode;
+  studentProfileId: string;
+  classId: string;
+  priceTier: number | undefined;
+  fromAvailability: boolean;
+  cycleOffset: number;
+  weekIndex: number;
+  week1Template: TemplateSlotPattern[];
+  adjustedWeeks: {
+    weekAdjusted: Record<number, boolean>;
+    weekManualSlots: Record<number, DraftSlotItem[]>;
+  };
+  selectedMakeupSlots: DraftSlotItem[];
+}
+
 export interface RenewalEditContext {
   orderId: string;
   orderKind: 'ONE_ON_ONE' | 'GROUP';
@@ -679,6 +695,55 @@ export const useCalendarStore = defineStore('calendar', () => {
     }
   }
 
+  function captureDraftSnapshot(): DraftSnapshot | null {
+    if (!draftMode.value) return null;
+    const clonedManual: Record<number, DraftSlotItem[]> = {};
+    for (const [k, list] of Object.entries(weekManualSlots.value)) {
+      clonedManual[Number(k)] = list.map((item) => ({ ...item }));
+    }
+    return {
+      mode: draftMode.value,
+      studentProfileId: draftStudentId.value,
+      classId: draftClassId.value,
+      priceTier: draftPriceTier.value,
+      fromAvailability: draftFromAvailability.value,
+      cycleOffset: cycleOffset.value,
+      weekIndex: weekIndex.value,
+      week1Template: templateSlots.value.map((item) => ({ ...item })),
+      adjustedWeeks: {
+        weekAdjusted: { ...weekAdjusted.value },
+        weekManualSlots: clonedManual,
+      },
+      selectedMakeupSlots: selectedMakeupSlots.value.map((item) => ({ ...item })),
+    };
+  }
+
+  function restoreDraftSnapshot(snapshot: DraftSnapshot): void {
+    renewalContext.value = null;
+    error.value = '';
+    draftMode.value = snapshot.mode;
+    draftStudentId.value = snapshot.studentProfileId;
+    draftClassId.value = snapshot.classId;
+    draftPriceTier.value = snapshot.priceTier;
+    draftFromAvailability.value = snapshot.fromAvailability;
+    cycleOffset.value = snapshot.cycleOffset;
+    weekIndex.value = snapshot.weekIndex;
+    templateSlots.value = snapshot.week1Template.map((item) => ({ ...item }));
+    weekAdjusted.value = {
+      2: false,
+      3: false,
+      4: false,
+      ...snapshot.adjustedWeeks.weekAdjusted,
+    };
+    const restoredManual: Record<number, DraftSlotItem[]> = { 2: [], 3: [], 4: [] };
+    for (const [k, list] of Object.entries(snapshot.adjustedWeeks.weekManualSlots)) {
+      restoredManual[Number(k)] = list.map((item) => ({ ...item }));
+    }
+    weekManualSlots.value = restoredManual;
+    selectedMakeupSlots.value = snapshot.selectedMakeupSlots.map((item) => ({ ...item }));
+    syncDraftDerivedState();
+  }
+
   function clearDraft(): void {
     studentConflictLoadSeq += 1;
     studentOccupiedKeys.value = new Set();
@@ -749,6 +814,8 @@ export const useCalendarStore = defineStore('calendar', () => {
     toggleDraftSlot,
     restoreWeekToTemplate,
     applyServerConflictHints,
+    captureDraftSnapshot,
+    restoreDraftSnapshot,
     clearDraft,
     triggerFlashSlots,
   };

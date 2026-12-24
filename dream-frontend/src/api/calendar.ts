@@ -121,6 +121,29 @@ export interface MonitorTeacherWeeklyLoadItem {
   weeklyCapacity: number;
 }
 
+export interface UndoableBatchSlotDto {
+  timeslotId: string;
+  lessonDate: string;
+  slotStartAt: string;
+  slotEndAt: string;
+}
+
+export interface LatestUndoableFixedBatchDto {
+  batchId: string;
+  teacherId: string;
+  teacherDisplayName: string;
+  studentProfileId: string;
+  studentNickname: string;
+  createdAt: string;
+  expiresAt: string;
+  originalScheduledCount: number;
+  undoableCount: number;
+  skippedCount: number;
+  hasUnder3h: boolean;
+  replacedRenewalOrderId: string | null;
+  undoableSlots: UndoableBatchSlotDto[];
+}
+
 export interface CalendarWeekGridDto {
   weekStartDate: string;
   weekEndDate: string;
@@ -148,6 +171,7 @@ export interface CalendarWeekGridDto {
   isArchivedReadOnly?: boolean;
   dateEffectivePriceMap?: Record<string, number>;
   groupMeta?: GroupClassGridMetaDto | null;
+  latestUndoableFixedBatch?: LatestUndoableFixedBatchDto | null;
 }
 
 export type DispatchScope = 'MANAGED' | 'ALL';

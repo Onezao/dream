@@ -10,6 +10,7 @@ import {
   type DispatchScope,
   type FoldedGapDto,
   type GroupClassGridMetaDto,
+  type LatestUndoableFixedBatchDto,
   type PendingPriceScheduleSummary,
   type StudentUnscheduledSummaryItem,
   TimeSlotClock,
@@ -129,6 +130,7 @@ export interface CompactCalendarWeekGridDto {
   isArchivedReadOnly?: boolean;
   dateEffectivePriceMap?: Record<string, number>;
   groupMeta?: GroupClassGridMetaDto | null;
+  latestUndoableFixedBatch?: LatestUndoableFixedBatchDto | null;
 }
 
 export interface CompactTodayDispatchCellDto {
@@ -437,6 +439,9 @@ export function compactCalendarWeekGrid(
       ? { dateEffectivePriceMap: grid.dateEffectivePriceMap }
       : {}),
     ...(grid.groupMeta !== undefined ? { groupMeta: grid.groupMeta } : {}),
+    ...(grid.latestUndoableFixedBatch !== undefined && grid.latestUndoableFixedBatch !== null
+      ? { latestUndoableFixedBatch: grid.latestUndoableFixedBatch }
+      : {}),
   };
 }
 

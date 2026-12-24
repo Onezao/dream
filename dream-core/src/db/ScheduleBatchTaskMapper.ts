@@ -115,6 +115,17 @@ export class ScheduleBatchTaskMapper extends BaseMapper<ScheduleBatchTaskRow> {
     super(db);
   }
 
+  async findById(id: string, client?: PoolClient): Promise<ScheduleBatchTaskRecord | null> {
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE id = $1
+      LIMIT 1;
+    `;
+    const row = await this.executeQuerySingle<ScheduleBatchTaskRow>(sql, [id], client);
+    return row ? mapRowToScheduleBatchTaskRecord(row) : null;
+  }
+
   async findByIdempotencyKey(
     idempotencyKey: string,
     client?: PoolClient
@@ -127,6 +138,48 @@ export class ScheduleBatchTaskMapper extends BaseMapper<ScheduleBatchTaskRow> {
     `;
     const row = await this.executeQuerySingle<ScheduleBatchTaskRow>(sql, [idempotencyKey], client);
     return row ? mapRowToScheduleBatchTaskRecord(row) : null;
+  }
+
+  async listRecentFixedByTeacherIdSince(
+    teacherId: string,
+    since: Date,
+    limit = 10,
+    client?: PoolClient
+  ): Promise<ScheduleBatchTaskRecord[]> {
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE batch_mode = 'FIXED_4W'
+        AND teacher_id = $1
+        AND created_at >= $2
+      ORDER BY created_at DESC
+      LIMIT $3;
+    `;
+    const rows = await this.executeQuery<ScheduleBatchTaskRow>(sql, [teacherId, since, limit], client);
+    return rows.map(mapRowToScheduleBatchTaskRecord);
+  }
+
+  async listRecentFixedByStudentProfileIdSince(
+    studentProfileId: string,
+    since: Date,
+    limit = 10,
+    client?: PoolClient
+  ): Promise<ScheduleBatchTaskRecord[]> {
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE batch_mode = 'FIXED_4W'
+        AND student_profile_id = $1
+        AND created_at >= $2
+      ORDER BY created_at DESC
+      LIMIT $3;
+    `;
+    const rows = await this.executeQuery<ScheduleBatchTaskRow>(
+      sql,
+      [studentProfileId, since, limit],
+      client
+    );
+    return rows.map(mapRowToScheduleBatchTaskRecord);
   }
 
   async insert(

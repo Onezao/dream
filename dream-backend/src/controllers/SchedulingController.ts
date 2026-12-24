@@ -167,6 +167,24 @@ export class SchedulingController {
     return reply.status(200).send({ timeslot });
   };
 
+  undoBatch = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    const actor = this.buildActor(request);
+    const params = request.params as { batchId: string };
+    const body = (request.body ?? {}) as {
+      confirmUnder3h?: boolean;
+      confirmHoldNotRestored?: boolean;
+    };
+    const result = await this.schedulingEngineService.undoSchedulingBatch(
+      params.batchId,
+      {
+        confirmUnder3h: body.confirmUnder3h,
+        confirmHoldNotRestored: body.confirmHoldNotRestored,
+      },
+      actor
+    );
+    return reply.status(200).send(result);
+  };
+
   searchStudentCandidates = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
     const actor = this.buildActor(request);
     const query = request.query as z.input<typeof SearchSchedulingStudentCandidatesQuerySchema>;

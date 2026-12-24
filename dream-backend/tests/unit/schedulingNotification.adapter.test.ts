@@ -315,4 +315,192 @@ describe('SchedulingNotificationAdapter (M3D-3)', () => {
     expect(p2?.bodyEn).not.toContain('Alice');
     expect(p2?.bodyEn).not.toContain('2026-12-20');
   });
+
+  it('notifyBatchUnscheduled: sends teacher URGENT_RED email, deduplicated group parents without classmate info, and cross-group neutral monitor notice', async () => {
+    const notificationService = buildNotificationService();
+    const { db } = buildDb();
+    const teacherProfileMapper = {
+      findById: jest.fn().mockResolvedValue({
+        id: 'tch_1',
+        accountId: 'acc_teacher',
+        displayName: 'Teacher Kate',
+      }),
+    };
+    const monitorProfileMapper = {
+      findById: jest.fn().mockResolvedValue({
+        id: 'mon_target',
+        accountId: 'acc_target_mon',
+      }),
+    };
+    const classMapper = {
+      findById: jest.fn().mockResolvedValue({
+        id: 'cls_1',
+        name: 'Phonics Starters',
+      }),
+    };
+    const classStudentMapper = {
+      listByClassId: jest.fn().mockResolvedValue([
+        { studentProfileId: 'stu_1', status: 'ACTIVE' },
+        { studentProfileId: 'stu_2', status: 'ACTIVE' },
+        { studentProfileId: 'stu_3', status: 'ACTIVE' },
+      ]),
+    };
+    const studentProfileMapper = {
+      findById: jest.fn().mockResolvedValue(null),
+      findByIds: jest.fn().mockResolvedValue(
+        new Map([
+          ['stu_1', { id: 'stu_1', accountId: 'acc_parent_1', englishName: 'Alice' }],
+          ['stu_2', { id: 'stu_2', accountId: 'acc_parent_1', englishName: 'Bob' }],
+          ['stu_3', { id: 'stu_3', accountId: 'acc_parent_2', englishName: 'Charlie' }],
+        ])
+      ),
+    };
+
+    const adapter = new SchedulingNotificationAdapter({
+      notificationCenterService: notificationService as unknown as NotificationCenterService,
+      db,
+      teacherProfileMapper: teacherProfileMapper as unknown as TeacherProfileMapper,
+      monitorProfileMapper: monitorProfileMapper as unknown as MonitorProfileMapper,
+      classMapper: classMapper as unknown as ClassMapper,
+      classStudentMapper: classStudentMapper as unknown as ClassStudentMapper,
+      studentProfileMapper: studentProfileMapper as unknown as StudentProfileMapper,
+    });
+
+    await adapter.notifyBatchUnscheduled({
+      batchId: 'bat_00000001',
+      batchMode: 'GROUP_4W',
+      teacherId: 'tch_1',
+      studentProfileId: null,
+      classId: 'cls_1',
+      actorAccountId: 'acc_actor_mon',
+      actorName: 'Actor Monitor',
+      crossGroup: true,
+      targetMonitorProfileId: 'mon_target',
+      undoneCount: 4,
+      skippedCount: 0,
+      undoneSlots: [
+        { lessonDate: '2026-12-28', slotStartAt: '19:00', slotEndAt: '19:30' },
+        { lessonDate: '2027-01-04', slotStartAt: '19:00', slotEndAt: '19:30' },
+      ],
+      hadUnder3h: true,
+      firstLessonStartAtMs: Date.now() + 2 * 60 * 60 * 1000,
+    });
+
+    expect(notificationService.enqueueInTx).toHaveBeenCalledTimes(1);
+    expect(notificationService.flushPostCommit).toHaveBeenCalledTimes(1);
+    const [, items] = notificationService.enqueueInTx.mock.calls[0] as [
+      PoolClient,
+      NotificationDispatchItem[],
+    ];
+    expect(items).toHaveLength(4);
+
+    const teacherItem = items.find((item) => item.recipientAccountId === 'acc_teacher');
+    expect(teacherItem).toMatchObject({
+      businessView: 'TEACHER',
+      controlledTag: 'LESSON_CHANGE',
+      cardSurface: 'URGENT_RED',
+      sendEmail: true,
+      targetEntityType: 'SCHEDULE_BATCH',
+      targetEntityId: 'bat_00000001',
+    });
+
+    const parentItems = items.filter((item) => item.businessView === 'PARENT');
+    expect(parentItems.map((item) => item.recipientAccountId).sort()).toEqual([
+      'acc_parent_1',
+      'acc_parent_2',
+    ]);
+    for (const parentItem of parentItems) {
+      expect(parentItem).toMatchObject({
+        controlledTag: 'LESSON_CHANGE',
+        cardSurface: 'NEUTRAL',
+        sendEmail: false,
+      });
+      expect(parentItem.bodyEn).not.toContain('Alice');
+      expect(parentItem.bodyEn).not.toContain('Bob');
+      expect(parentItem.bodyEn).not.toContain('Charlie');
+    }
+
+    const monitorItem = items.find((item) => item.recipientAccountId === 'acc_target_mon');
+    expect(monitorItem).toMatchObject({
+      businessView: 'MONITOR',
+      controlledTag: 'LESSON_CHANGE',
+      cardSurface: 'NEUTRAL',
+      sendEmail: false,
+    });
+  });
+
+  it('notifyBatchUnscheduled: sends 1v1 parent alert without email and skips actor & empty undoneCount', async () => {
+    const notificationService = buildNotificationService();
+    const { db } = buildDb();
+    const teacherProfileMapper = {
+      findById: jest.fn().mockResolvedValue({
+        id: 'tch_1',
+        accountId: 'acc_teacher',
+        displayName: 'Teacher Kate',
+      }),
+    };
+    const studentProfileMapper = {
+      findById: jest.fn().mockResolvedValue({
+        id: 'stu_1',
+        accountId: 'acc_parent_1',
+        englishName: 'Alice',
+      }),
+    };
+
+    const adapter = new SchedulingNotificationAdapter({
+      notificationCenterService: notificationService as unknown as NotificationCenterService,
+      db,
+      teacherProfileMapper: teacherProfileMapper as unknown as TeacherProfileMapper,
+      studentProfileMapper: studentProfileMapper as unknown as StudentProfileMapper,
+    });
+
+    await adapter.notifyBatchUnscheduled({
+      batchId: 'bat_00000002',
+      batchMode: 'FIXED_4W',
+      teacherId: 'tch_1',
+      studentProfileId: 'stu_1',
+      classId: null,
+      actorAccountId: 'acc_teacher',
+      actorName: 'Teacher Kate',
+      crossGroup: false,
+      targetMonitorProfileId: null,
+      undoneCount: 2,
+      skippedCount: 1,
+      undoneSlots: [{ lessonDate: '2026-12-28', slotStartAt: '19:00', slotEndAt: '19:30' }],
+      hadUnder3h: false,
+      firstLessonStartAtMs: Date.now() + 48 * 60 * 60 * 1000,
+    });
+
+    const [, items] = notificationService.enqueueInTx.mock.calls[0] as [
+      PoolClient,
+      NotificationDispatchItem[],
+    ];
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({
+      recipientAccountId: 'acc_parent_1',
+      businessView: 'PARENT',
+      controlledTag: 'LESSON_CHANGE',
+      cardSurface: 'NEUTRAL',
+      sendEmail: false,
+    });
+
+    notificationService.enqueueInTx.mockClear();
+    await adapter.notifyBatchUnscheduled({
+      batchId: 'bat_00000003',
+      batchMode: 'FIXED_4W',
+      teacherId: 'tch_1',
+      studentProfileId: 'stu_1',
+      classId: null,
+      actorAccountId: 'acc_actor_mon',
+      actorName: 'Actor Monitor',
+      crossGroup: false,
+      targetMonitorProfileId: null,
+      undoneCount: 0,
+      skippedCount: 2,
+      undoneSlots: [],
+      hadUnder3h: false,
+      firstLessonStartAtMs: null,
+    });
+    expect(notificationService.enqueueInTx).not.toHaveBeenCalled();
+  });
 });

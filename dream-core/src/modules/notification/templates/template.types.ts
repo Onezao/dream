@@ -61,6 +61,7 @@ export const NOTIFICATION_TEMPLATE_KEYS = [
   'M3D_SCHEDULE_CONFLICT_MONITOR',
   'M3D_SCHEDULE_CONFLICT_PARENT',
   'M3D_TIMESLOT_UNSCHEDULED',
+  'M3D_BATCH_UNSCHEDULED',
 
   // M5A: Weekly transfer collection
   'M5A_WEEKLY_TRANSFER_REMIND',
@@ -280,6 +281,7 @@ export interface NotificationTemplatePayloadMap {
   M3D_SCHEDULE_CONFLICT_MONITOR: M3dSchedulingPayload;
   M3D_SCHEDULE_CONFLICT_PARENT: M3dSchedulingPayload;
   M3D_TIMESLOT_UNSCHEDULED: M3dSchedulingPayload;
+  M3D_BATCH_UNSCHEDULED: M3dSchedulingPayload;
 
   M5A_WEEKLY_TRANSFER_REMIND: M5aTransferPayload;
   M5A_WEEKLY_TRANSFER_PREPOOLED: M5aTransferPayload;

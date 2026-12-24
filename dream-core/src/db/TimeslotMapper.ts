@@ -819,6 +819,35 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
     return row ? mapRowToTimeslotRecord(row) : null;
   }
 
+  async findByScheduleBatchId(
+    batchId: string,
+    client?: PoolClient
+  ): Promise<TimeslotRecord[]> {
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE schedule_batch_id = $1
+      ORDER BY id ASC;
+    `;
+    const rows = await this.executeQuery<TimeslotRow>(sql, [batchId], client);
+    return rows.map(mapRowToTimeslotRecord);
+  }
+
+  async findByScheduleBatchIdForUpdate(
+    batchId: string,
+    client: PoolClient
+  ): Promise<TimeslotRecord[]> {
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE schedule_batch_id = $1
+      ORDER BY id ASC
+      FOR UPDATE;
+    `;
+    const rows = await this.executeQuery<TimeslotRow>(sql, [batchId], client);
+    return rows.map(mapRowToTimeslotRecord);
+  }
+
   async findTeacherLessonsInRange(
     teacherId: string,
     startDate: string,

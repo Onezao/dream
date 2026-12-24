@@ -45,7 +45,17 @@ import {
   type TeacherScheduleContext,
   type TeacherScheduleQueryPort,
   TimeSlotClock,
+  type UndoableBatchSlotDto,
+  type UndoSchedulingBatchInput,
+  type UndoSchedulingBatchResult,
+  UndoSchedulingBatchSchema,
 } from './scheduling.types.js';
+import {
+  BATCH_UNDO_CROSS_GROUP_WINDOW_MS,
+  BATCH_UNDO_OWNER_WINDOW_MS,
+  evaluateBatchUndoSlots,
+  UNDOABLE_BATCH_MODES,
+} from './batchUndoHelper.js';
 import {
   type GroupConflictWarning,
   StudentScheduleConflictChecker,
@@ -1333,6 +1343,245 @@ export class SchedulingEngineService {
     }
 
     return txResult.updated;
+  }
+
+  async undoSchedulingBatch(
+    batchId: string,
+    rawInput: UndoSchedulingBatchInput,
+    actor: SchedulingActorContext
+  ): Promise<UndoSchedulingBatchResult> {
+    if (actor.role !== 'MONITOR' && actor.role !== 'ADMIN') {
+      throw new ApiError(
+        'Only monitors or administrators can undo scheduling batches',
+        403,
+        'FORBIDDEN'
+      );
+    }
+
+    const input = UndoSchedulingBatchSchema.parse(rawInput ?? {});
+    const nowMs = this.now();
+
+    const txResult = await this.runTx(async (client) => {
+      const batch = await this.scheduleBatchTaskMapper.findById(batchId, client);
+      if (!batch) {
+        throw new ApiError('Scheduling batch not found', 404, 'SCHEDULE_BATCH_NOT_FOUND');
+      }
+
+      if (!UNDOABLE_BATCH_MODES.has(batch.batchMode)) {
+        throw new ApiError(
+          `Batch mode '${batch.batchMode}' cannot be undone in bulk`,
+          409,
+          'BATCH_MODE_NOT_UNDOABLE'
+        );
+      }
+
+      const isGroupBatch =
+        batch.batchMode === 'GROUP_4W' || batch.batchMode === 'GROUP_MAKEUP';
+
+      let targetMonitorProfileId: string | null = null;
+      if (isGroupBatch && batch.classId) {
+        const cls = await this.classMapper.findByIdForShare(batch.classId, client);
+        targetMonitorProfileId = cls?.monitorProfileId ?? null;
+      } else if (batch.teacherId) {
+        if (this.teacherOwnershipPort) {
+          const ownership = await this.teacherOwnershipPort.getTeacherOwnership(
+            batch.teacherId,
+            client
+          );
+          targetMonitorProfileId = ownership.monitorProfileId;
+        } else if (this.teacherScheduleQueryPort) {
+          const ctx = await this.teacherScheduleQueryPort.getScheduleContext(
+            batch.teacherId,
+            client
+          );
+          targetMonitorProfileId = ctx.monitorProfileId;
+        } else if (actor.role === 'MONITOR') {
+          throw new ApiError('Teacher ownership port is not configured', 503, 'GUARD_NOT_READY');
+        }
+      }
+
+      const isAdminOrOwnerMonitor =
+        actor.role === 'ADMIN' ||
+        (actor.role === 'MONITOR' &&
+          targetMonitorProfileId !== null &&
+          targetMonitorProfileId === actor.monitorProfileId);
+
+      const isCrossGroupOriginalOperator =
+        !isAdminOrOwnerMonitor &&
+        actor.role === 'MONITOR' &&
+        batch.operatorId === actor.accountId &&
+        batch.batchMode === 'TEMP_1V1';
+
+      if (!isAdminOrOwnerMonitor && !isCrossGroupOriginalOperator) {
+        throw new ApiError(
+          'Monitor cannot undo another monitor scheduling batch',
+          403,
+          'FORBIDDEN_CROSS_MONITOR_ACTION'
+        );
+      }
+
+      const ageMs = nowMs - batch.createdAt.getTime();
+      const maxWindowMs = isAdminOrOwnerMonitor
+        ? BATCH_UNDO_OWNER_WINDOW_MS
+        : BATCH_UNDO_CROSS_GROUP_WINDOW_MS;
+      if (ageMs > maxWindowMs) {
+        throw new ApiError(
+          'Batch undo window has expired',
+          409,
+          'BATCH_UNDO_WINDOW_EXPIRED'
+        );
+      }
+
+      const timeslots = await this.timeslotMapper.findByScheduleBatchIdForUpdate(batchId, client);
+      const activeSubTimeslotIds = new Set<string>();
+      for (const ts of timeslots) {
+        if (ts.status !== 'SCHEDULED') {
+          continue;
+        }
+        const activeTicket = await this.substitutionTicketMapper.findActiveByTimeslotIdForUpdate(
+          ts.id,
+          client
+        );
+        if (activeTicket) {
+          activeSubTimeslotIds.add(ts.id);
+        }
+      }
+
+      const evaluated = evaluateBatchUndoSlots({
+        batch,
+        timeslots,
+        activeSubTimeslotIds,
+        nowMs,
+      });
+
+      if (evaluated.undoable.length === 0) {
+        throw new ApiError(
+          'No undoable timeslots remain in this batch',
+          409,
+          'BATCH_NO_UNDOABLE_SLOTS'
+        );
+      }
+
+      if (evaluated.hasUnder3h && input.confirmUnder3h !== true) {
+        throw new ApiError(
+          'Explicit confirmation is required to undo lessons starting within 3 hours',
+          409,
+          'BATCH_UNDO_UNDER_3H_CONFIRM_REQUIRED'
+        );
+      }
+
+      if (batch.replacedRenewalOrderId && input.confirmHoldNotRestored !== true) {
+        throw new ApiError(
+          'Explicit confirmation is required because the replaced renewal order will not be restored',
+          409,
+          'BATCH_UNDO_HOLD_REPLACEMENT_CONFIRM_REQUIRED'
+        );
+      }
+
+      const undoneSlotIds = evaluated.undoable.map((ts) => ts.id);
+      await this.occupancyMapper.deleteByTimeslotIds(undoneSlotIds, client);
+
+      const undoneSlots: UndoableBatchSlotDto[] = [];
+      let firstLessonStartAtMs: number | null = null;
+      for (const ts of evaluated.undoable) {
+        const updated = await this.timeslotMapper.unscheduleToPool(ts.id, client);
+        if (!updated) {
+          throw new ApiError('Failed to unschedule timeslot', 409, 'INVALID_TIMESLOT_STATUS');
+        }
+        const startMs = ts.lessonStartAt ? ts.lessonStartAt.getTime() : null;
+        if (startMs !== null && (firstLessonStartAtMs === null || startMs < firstLessonStartAtMs)) {
+          firstLessonStartAtMs = startMs;
+        }
+        undoneSlots.push({
+          timeslotId: ts.id,
+          lessonDate: ts.lessonDate ?? '',
+          slotStartAt: ts.slotStartAt ?? '',
+          slotEndAt: ts.slotEndAt ?? '',
+        });
+        await this.entityStateLogMapper.append(
+          {
+            entityType: 'TIMESLOT',
+            entityId: ts.id,
+            fromStatus: 'SCHEDULED',
+            toStatus: 'UNSCHEDULED',
+            actorAccountId: actor.accountId,
+            reason: 'BATCH_UNDO',
+            contextJson: { batchId: batch.id, batchMode: batch.batchMode },
+          },
+          client
+        );
+      }
+
+      if (isGroupBatch && batch.classId && this.classSchedulePort) {
+        await this.classSchedulePort.syncFirstScheduledAt(client, batch.classId);
+      }
+
+      await this.operationRecordMapper.append(
+        {
+          operatorId: actor.accountId,
+          operatorName: actor.accountName ?? actor.accountId,
+          operatorRole: actor.role,
+          actionType: 'UNSCHEDULE_BATCH',
+          targetSummary: `Batch ${batch.id}`,
+          detailSummary: `Undid ${undoneSlots.length} ${batch.batchMode} timeslots (skipped ${evaluated.skippedReasons.length})`,
+          responsibleTeacherId: batch.teacherId,
+          isUnder3h: evaluated.hasUnder3h,
+          isCrossGroupRescue: isCrossGroupOriginalOperator,
+          reason: 'BATCH_UNDO',
+          contextJson: {
+            batchId: batch.id,
+            batchMode: batch.batchMode,
+            undoneCount: undoneSlots.length,
+            skippedCount: evaluated.skippedReasons.length,
+            undoneSlotIds,
+          },
+        },
+        client
+      );
+
+      return {
+        result: {
+          batchId: batch.id,
+          batchMode: batch.batchMode,
+          undoneCount: undoneSlots.length,
+          skippedCount: evaluated.skippedReasons.length,
+          undoneSlotIds,
+          undoneSlots,
+          skippedReasons: evaluated.skippedReasons,
+          hadUnder3h: evaluated.hasUnder3h,
+        } satisfies UndoSchedulingBatchResult,
+        notifyParams: {
+          batchId: batch.id,
+          batchMode: batch.batchMode,
+          teacherId: batch.teacherId,
+          studentProfileId: batch.studentProfileId,
+          classId: batch.classId,
+          actorAccountId: actor.accountId,
+          actorName: actor.accountName ?? null,
+          crossGroup: isCrossGroupOriginalOperator,
+          targetMonitorProfileId,
+          undoneCount: undoneSlots.length,
+          skippedCount: evaluated.skippedReasons.length,
+          undoneSlots: undoneSlots.map((slot) => ({
+            lessonDate: slot.lessonDate,
+            slotStartAt: slot.slotStartAt,
+            slotEndAt: slot.slotEndAt,
+          })),
+          hadUnder3h: evaluated.hasUnder3h,
+          firstLessonStartAtMs,
+        },
+      };
+    });
+
+    if (this.notificationPort?.notifyBatchUnscheduled) {
+      try {
+        await this.notificationPort.notifyBatchUnscheduled(txResult.notifyParams);
+      } catch {
+        // Post-commit notification must not fail committed scheduling transaction
+      }
+    }
+
+    return txResult.result;
   }
 
   /**
