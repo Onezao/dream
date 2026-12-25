@@ -24,6 +24,9 @@ const installListeners = new Set<PwaInstallEventListener>();
 /** Bounded wait for clientsClaim takeover when no controllerchange arrives. */
 const CONTROLLER_TAKEOVER_TIMEOUT_MS = 10_000;
 
+/** Minimum interval between automatic update checks on foreground resume. */
+const VISIBILITY_UPDATE_CHECK_COOLDOWN_MS = 5 * 60 * 1000;
+
 let registration: PwaRegistrationLike | null = null;
 let serviceWorkerUrl: string | null = null;
 let pendingPrompt: BeforeInstallPromptEvent | null = null;
@@ -32,6 +35,7 @@ let browserEventsAttached = false;
 let swRegistered = false;
 let previousController: ServiceWorker | null = null;
 let takeoverFallbackHandle: ReturnType<typeof setTimeout> | null = null;
+let lastVisibilityUpdateCheckAt = 0;
 
 /** Real sessionStorage adapter; the guard still reloads if storage is blocked. */
 function createSessionNoticeStorage(): ReloadNoticeStorage {
@@ -120,6 +124,19 @@ function onControllerChange(): void {
   reloadGuard.requestReload();
 }
 
+function onVisibilityChange(): void {
+  if (typeof document === 'undefined' || document.visibilityState !== 'visible') return;
+  if (!registration || typeof registration.update !== 'function') return;
+  const now = Date.now();
+  if (now - lastVisibilityUpdateCheckAt < VISIBILITY_UPDATE_CHECK_COOLDOWN_MS) return;
+  lastVisibilityUpdateCheckAt = now;
+  try {
+    void Promise.resolve(registration.update()).catch(() => undefined);
+  } catch {
+    // Offline or network errors must never cause unhandled rejections.
+  }
+}
+
 function attachBrowserEvents(): void {
   if (browserEventsAttached || typeof window === 'undefined') return;
   browserEventsAttached = true;
@@ -127,6 +144,9 @@ function attachBrowserEvents(): void {
   window.addEventListener('beforeinstallprompt', onBeforeInstallPrompt as EventListener);
   window.addEventListener('appinstalled', onAppInstalled);
   getServiceWorkerContainer()?.addEventListener('controllerchange', onControllerChange);
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisibilityChange);
+  }
 }
 
 /**

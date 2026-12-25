@@ -7,6 +7,16 @@ const MS_PER_HOUR = 3_600_000;
 export const PRE_SCHEDULE_FIXED_MIN_LEAD_HOURS = 24;
 export const PRE_SCHEDULE_TEMP_MIN_LEAD_HOURS = 3;
 export const PRE_SCHEDULE_FIXED_CAP_HOURS = 48;
+export const PRE_SCHEDULE_EXTRA_PREP_FEE_PER_LESSON = 10;
+
+export function computePreScheduleExpectedPoints(
+  unitPoints: number,
+  heldCount: number,
+  hasExtraPrepFee: boolean
+): number {
+  if (heldCount <= 0 || unitPoints <= 0) return 0;
+  return heldCount * (unitPoints + (hasExtraPrepFee ? PRE_SCHEDULE_EXTRA_PREP_FEE_PER_LESSON : 0));
+}
 
 export interface PreScheduleSlotRef {
   lessonDate: string;

@@ -516,6 +516,28 @@ export function checkCellBookable(
     }
     return { ok: false, reason: otherRenewalHoldReason };
   }
+  if (
+    !isTempMode &&
+    cell.color === 'PRE_SCHEDULE_FIXED_HOLD' &&
+    renewalOrderId &&
+    isOwnRenewalHold(cell)
+  ) {
+    if (isSlotExpiredUtc8(lessonDate, slotStartAt, serverNowMs)) {
+      return { ok: false, reason: expiredReason };
+    }
+    return { ok: true };
+  }
+  if (
+    isTempMode &&
+    cell.color === 'PRE_SCHEDULE_TEMP_HOLD' &&
+    renewalOrderId &&
+    isOwnRenewalHold(cell)
+  ) {
+    if (isSlotExpiredUtc8(lessonDate, slotStartAt, serverNowMs)) {
+      return { ok: false, reason: expiredReason };
+    }
+    return { ok: true };
+  }
 
   return { ok: false, reason: describeNonBookableCell(cell, locale) };
 }

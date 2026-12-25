@@ -84,6 +84,7 @@ import { listClasses } from '../../api/classesCourseware';
 import {
   computeHybridSplit,
   computePreScheduleDeadlineIso,
+  computePreScheduleExpectedPoints,
   formatOtherPriceTiersReference,
   isPreScheduleHoldColor,
 } from '../../utils/preSchedule';
@@ -1115,6 +1116,51 @@ function handleCellClick(cell: CalendarGridCellDto, dayWeekday?: number): void {
   if (isStep2Draft.value) {
     if (cell.color === 'GREEN_OPEN') {
       if (isTempDraftMode.value) {
+        if (isRenewalMode.value) {
+          const alreadySelected = calendarStore.selectedMakeupSlots.some(
+            (s) => s.lessonDate === cell.lessonDate && s.slotStartAt === cell.slotStartAt
+          );
+          if (alreadySelected) {
+            calendarStore.error = '';
+            draftSubmitError.value = '';
+            calendarStore.toggleMakeupSlot(cell.lessonDate, cell.slotStartAt);
+            return;
+          }
+          const allowStaffTempWindow = !isParentOnly.value;
+          const tempWindowErrorKey = allowStaffTempWindow
+            ? 'calendar.step2.tempWindowErrorStaff'
+            : 'calendar.step2.tempWindowError';
+          if (
+            !isWithinTempWindowUtc8(
+              cell.lessonDate,
+              effectiveServerNowMs.value,
+              allowStaffTempWindow
+            )
+          ) {
+            calendarStore.error = t(tempWindowErrorKey);
+            return;
+          }
+          const bookCheck = step2CellBookable(cell.lessonDate, cell.slotStartAt);
+          if (!bookCheck.ok) {
+            calendarStore.error = bookCheck.reason ?? t(tempWindowErrorKey);
+            return;
+          }
+          const maxLessons = calendarStore.renewalContext?.lessonCount ?? 0;
+          if (
+            maxLessons > 0 &&
+            calendarStore.selectedMakeupSlots.length >= maxLessons
+          ) {
+            calendarStore.error = t('calendar.step2.renewalCountError', {
+              selected: calendarStore.selectedMakeupSlots.length + 1,
+              total: maxLessons,
+            });
+            return;
+          }
+          calendarStore.error = '';
+          draftSubmitError.value = '';
+          calendarStore.toggleMakeupSlot(cell.lessonDate, cell.slotStartAt);
+          return;
+        }
         const allowStaffTempWindow = !isParentOnly.value;
         const tempWindowErrorKey = allowStaffTempWindow
           ? 'calendar.step2.tempWindowErrorStaff'
@@ -1193,8 +1239,42 @@ function handleCellClick(cell: CalendarGridCellDto, dayWeekday?: number): void {
     }
 
     if (
-      cell.color === 'RENEWAL_HOLD' &&
-      !cell.isGroupHold &&
+      isRenewalMode.value &&
+      renewalOrderId.value &&
+      cell.orderId === renewalOrderId.value &&
+      cell.color === 'PRE_SCHEDULE_TEMP_HOLD' &&
+      calendarStore.draftMode === 'TEMP_1V1'
+    ) {
+      const alreadySelected = calendarStore.selectedMakeupSlots.some(
+        (s) => s.lessonDate === cell.lessonDate && s.slotStartAt === cell.slotStartAt
+      );
+      if (!alreadySelected) {
+        const bookCheck = step2CellBookable(cell.lessonDate, cell.slotStartAt);
+        if (!bookCheck.ok) return;
+        const maxLessons = calendarStore.renewalContext?.lessonCount ?? 0;
+        if (
+          maxLessons > 0 &&
+          calendarStore.selectedMakeupSlots.length >= maxLessons
+        ) {
+          calendarStore.error = t('calendar.step2.renewalCountError', {
+            selected: calendarStore.selectedMakeupSlots.length + 1,
+            total: maxLessons,
+          });
+          return;
+        }
+      }
+      calendarStore.error = '';
+      draftSubmitError.value = '';
+      calendarStore.toggleMakeupSlot(cell.lessonDate, cell.slotStartAt);
+      return;
+    }
+
+    if (
+      ((cell.color === 'RENEWAL_HOLD' && !cell.isGroupHold) ||
+        (isRenewalMode.value &&
+          renewalOrderId.value &&
+          cell.orderId === renewalOrderId.value &&
+          cell.color === 'PRE_SCHEDULE_FIXED_HOLD')) &&
       calendarStore.draftMode === 'FIXED_4W'
     ) {
       const wd = dayWeekday ?? getWeekdayIso(cell.lessonDate);
@@ -1782,7 +1862,10 @@ const step2TotalSelectedCount = computed(() => {
   if (isBatchDraftMode.value) {
     return fourWeekPlanResult.value?.totalSelectedCount ?? 0;
   }
-  if (calendarStore.draftMode === 'GROUP_MAKEUP') {
+  if (
+    calendarStore.draftMode === 'GROUP_MAKEUP' ||
+    (calendarStore.draftMode === 'TEMP_1V1' && isRenewalMode.value)
+  ) {
     return calendarStore.selectedMakeupSlots.length;
   }
   return 0;
@@ -2255,13 +2338,31 @@ function handleRenewalSubmit(): void {
     return;
   }
 
-  const slots = [1, 2, 3, 4].flatMap((weekIndex) =>
-    (fourWeekPlanResult.value?.plansByWeek[weekIndex]?.slots ?? []).map((slot) => ({
-      weekIndex,
-      weekday: getWeekdayIso(slot.lessonDate),
-      startSlot: hmToSlotIndex(slot.slotStartAt),
-    }))
-  );
+  const isPreScheduled = context.source === 'PRE_SCHEDULED';
+  const isPreScheduledTemp =
+    isPreScheduled && context.preScheduleKind === 'TEMP';
+
+  const rawSlots = isPreScheduledTemp
+    ? calendarStore.selectedMakeupSlots.map((slot) => ({
+        weekIndex: resolveCycleWeekForDate(slot.lessonDate).weekIndex,
+        lessonDate: slot.lessonDate,
+        slotStartAt: slot.slotStartAt,
+      }))
+    : [1, 2, 3, 4].flatMap((weekIndex) =>
+        (fourWeekPlanResult.value?.plansByWeek[weekIndex]?.slots ?? []).map(
+          (slot) => ({
+            weekIndex,
+            lessonDate: slot.lessonDate,
+            slotStartAt: slot.slotStartAt,
+          })
+        )
+      );
+
+  const slots = rawSlots.map((slot) => ({
+    weekIndex: slot.weekIndex,
+    weekday: getWeekdayIso(slot.lessonDate),
+    startSlot: hmToSlotIndex(slot.slotStartAt),
+  }));
 
   const teacherChanged =
     context.orderKind !== 'GROUP' &&
@@ -2278,6 +2379,16 @@ function handleRenewalSubmit(): void {
           ? calendarStore.targetId
           : null,
     slots,
+    ...(isPreScheduled
+      ? {
+          preScheduleSlots: rawSlots.map((slot) => ({
+            lessonDate: slot.lessonDate,
+            slotStartAt: slot.slotStartAt,
+          })),
+          source: context.source,
+          preScheduleKind: context.preScheduleKind ?? 'FIXED',
+        }
+      : {}),
     selectedCount,
     updatedAt: Date.now(),
   });
@@ -2603,10 +2714,13 @@ const preScheduleUnitPoints = computed<number>(() => {
   return step2TeacherPriceTier.value ?? 0;
 });
 
-const preScheduleExpectedPoints = computed<number>(() => {
-  const base = preScheduleUnitPoints.value * preScheduleHybridSplit.value.heldCount;
-  return base + (preScheduleHasExtraPrepFee.value && base > 0 ? 10 : 0);
-});
+const preScheduleExpectedPoints = computed<number>(() =>
+  computePreScheduleExpectedPoints(
+    preScheduleUnitPoints.value,
+    preScheduleHybridSplit.value.heldCount,
+    preScheduleHasExtraPrepFee.value
+  )
+);
 
 const preScheduleDeadlineLabel = computed(() => {
   const iso = computePreScheduleDeadlineIso({
@@ -3129,11 +3243,22 @@ async function initRenewalCalendar(orderId: string): Promise<void> {
   try {
     const detail = await getOrderDetail(orderId);
     const order = detail.order;
-    if (order.source !== 'AUTO_RENEWAL' || order.status !== 'PENDING_CONFIRM') {
+    if (
+      (order.source !== 'AUTO_RENEWAL' && order.source !== 'PRE_SCHEDULED') ||
+      order.status !== 'PENDING_CONFIRM'
+    ) {
       calendarStore.clearDraft();
       calendarStore.error = t('calendar.step2.renewalInvalidOrder');
       return;
     }
+
+    const isPreScheduled = order.source === 'PRE_SCHEDULED';
+    const preScheduleKind =
+      isPreScheduled
+        ? (detail.preScheduleKind ?? order.preScheduleKind ?? 'FIXED')
+        : null;
+    const isPreScheduledTemp =
+      isPreScheduled && preScheduleKind === 'TEMP';
 
     const qTeacher = typeof route.query.teacherId === 'string' ? route.query.teacherId : '';
     const isGroup = order.orderKind === 'GROUP';
@@ -3157,13 +3282,24 @@ async function initRenewalCalendar(orderId: string): Promise<void> {
       return;
     }
 
-    const cycleStart = order.renewalCycleStart ?? todayUtc8.value;
+    const sortedPreHolds = [...(detail.preScheduleHolds ?? [])].sort((a, b) => {
+      const dateCmp = a.lessonDate.localeCompare(b.lessonDate);
+      if (dateCmp !== 0) return dateCmp;
+      return a.slotStartAt.localeCompare(b.slotStartAt);
+    });
+    const cycleStart = isPreScheduled
+      ? (sortedPreHolds[0]?.lessonDate ?? todayUtc8.value)
+      : (order.renewalCycleStart ?? todayUtc8.value);
     calendarStore.cycleOffset = resolveCycleOffsetForDate(cycleStart);
-    calendarStore.weekIndex = 1;
+    calendarStore.weekIndex = isPreScheduledTemp
+      ? resolveCycleWeekForDate(cycleStart).weekIndex
+      : 1;
 
     const context: RenewalEditContext = {
       orderId: order.id,
       orderKind: order.orderKind,
+      source: order.source,
+      ...(isPreScheduled && preScheduleKind ? { preScheduleKind } : {}),
       lessonCount: order.totalLessons,
       expectedEditVersion: order.editVersion,
       teacherProfileId: targetTeacherId,
@@ -3178,7 +3314,11 @@ async function initRenewalCalendar(orderId: string): Promise<void> {
 
     const teacherChanged = Boolean(qTeacher && qTeacher !== originalTeacherId);
     if (!teacherChanged) {
-      calendarStore.preloadRenewalHolds(detail.renewalHolds);
+      if (isPreScheduled) {
+        calendarStore.preloadPreScheduleHolds(sortedPreHolds);
+      } else {
+        calendarStore.preloadRenewalHolds(detail.renewalHolds);
+      }
     }
   } catch (err: unknown) {
     calendarStore.clearDraft();
@@ -4432,7 +4572,10 @@ onMounted(() => {
 
                         <button
                           v-else-if="
-                            day.cells[slotTime].color === 'RENEWAL_HOLD' &&
+                            (day.cells[slotTime].color === 'RENEWAL_HOLD' ||
+                              (isRenewalMode &&
+                                isPreScheduleHoldColor(day.cells[slotTime].color) &&
+                                day.cells[slotTime].orderId === renewalOrderId)) &&
                             step2CellBookable(day.lessonDate, slotTime).ok
                           "
                           type="button"
@@ -5327,7 +5470,7 @@ onMounted(() => {
             <span class="font-bold text-slate-900">
               {{
                 t('calendar.preSchedule.confirmPricingDetail', {
-                  unit: preScheduleUnitPoints,
+                  unit: preScheduleUnitPoints + (preScheduleHasExtraPrepFee ? 10 : 0),
                   count: preScheduleHybridSplit.heldCount,
                   expected: preScheduleExpectedPoints,
                 })

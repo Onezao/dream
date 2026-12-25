@@ -14,6 +14,7 @@ import {
   checkCellBookable,
   computeFourWeekPlans,
   getWeekdayIso,
+  hmToSlotIndex,
   resolveCycleWeekForDate,
   slotIndexToHm,
   type TemplateSlotPattern,
@@ -54,6 +55,8 @@ export interface DraftSnapshot {
 export interface RenewalEditContext {
   orderId: string;
   orderKind: 'ONE_ON_ONE' | 'GROUP';
+  source?: 'AUTO_RENEWAL' | 'PRE_SCHEDULED';
+  preScheduleKind?: 'FIXED' | 'TEMP' | null;
   lessonCount: number;
   expectedEditVersion: number;
   teacherProfileId: string | null;
@@ -230,7 +233,10 @@ export const useCalendarStore = defineStore('calendar', () => {
       return;
     }
 
-    if (mode === 'GROUP_MAKEUP') {
+    if (
+      mode === 'GROUP_MAKEUP' ||
+      (mode === 'TEMP_1V1' && renewalContext.value?.source === 'PRE_SCHEDULED')
+    ) {
       const nextByWeek: Record<number, DraftSlotItem[]> = { 1: [], 2: [], 3: [], 4: [] };
       const allWeeks = Object.entries(cycleGridsByWeek.value);
       if (allWeeks.length > 0) {
@@ -453,8 +459,14 @@ export const useCalendarStore = defineStore('calendar', () => {
   }
 
   function startRenewalDraft(context: RenewalEditContext): void {
+    const mode: SchedulingBatchMode =
+      context.source === 'PRE_SCHEDULED' && context.preScheduleKind === 'TEMP'
+        ? 'TEMP_1V1'
+        : context.orderKind === 'GROUP'
+          ? 'GROUP_4W'
+          : 'FIXED_4W';
     startDraft({
-      mode: context.orderKind === 'GROUP' ? 'GROUP_4W' : 'FIXED_4W',
+      mode,
       studentProfileId: context.studentProfileId ?? undefined,
       classId: context.classId ?? undefined,
     });
@@ -508,6 +520,39 @@ export const useCalendarStore = defineStore('calendar', () => {
     weekAdjusted.value = nextAdjusted;
     weekManualSlots.value = nextManual;
     syncDraftDerivedState();
+  }
+
+  /**
+   * Seeds the draft from a PRE_SCHEDULED order's own holds.
+   * - TEMP_1V1: stores exact `{ lessonDate, slotStartAt }` items in `selectedMakeupSlots`.
+   * - FIXED_4W: converts holds into RenewalHold shape and delegates to `preloadRenewalHolds`.
+   */
+  function preloadPreScheduleHolds(
+    holds: readonly { lessonDate: string; slotStartAt: string; slotEndAt?: string }[]
+  ): void {
+    if (draftMode.value === 'TEMP_1V1') {
+      selectedMakeupSlots.value = holds.map((hold) => ({
+        lessonDate: hold.lessonDate,
+        slotStartAt: hold.slotStartAt,
+      }));
+      syncDraftDerivedState();
+      return;
+    }
+
+    const converted: RenewalHold[] = holds.map((hold) => {
+      const startSlot = hmToSlotIndex(hold.slotStartAt);
+      const { weekIndex: resolvedWeek } = resolveCycleWeekForDate(hold.lessonDate);
+      return {
+        lessonDate: hold.lessonDate,
+        slotStartAt: hold.slotStartAt,
+        slotEndAt: hold.slotEndAt ?? slotIndexToHm(startSlot + 1),
+        weekIndex: resolvedWeek,
+        weekday: getWeekdayIso(hold.lessonDate),
+        startSlot,
+        isGroupHold: false,
+      };
+    });
+    preloadRenewalHolds(converted);
   }
 
   function toggleTemplateSlot(weekday: number, slotStartAt: string): void {
@@ -809,6 +854,7 @@ export const useCalendarStore = defineStore('calendar', () => {
     startDraft,
     startRenewalDraft,
     preloadRenewalHolds,
+    preloadPreScheduleHolds,
     toggleTemplateSlot,
     toggleWeekManualSlot,
     toggleMakeupSlot,

@@ -54,6 +54,8 @@ function restoreGlobals(): void {
 
 describe('M0 PWA browser event adapter', () => {
   let windowTarget: FakeTarget;
+  let documentTarget: FakeTarget;
+  let visibilityState: DocumentVisibilityState;
   let swTarget: FakeTarget;
   let controller: ServiceWorker | null;
   let reloadMock: jest.Mock;
@@ -64,6 +66,8 @@ describe('M0 PWA browser event adapter', () => {
   beforeEach(() => {
     jest.resetModules();
     windowTarget = createTarget();
+    documentTarget = createTarget();
+    visibilityState = 'visible';
     swTarget = createTarget();
     controller = null;
     reloadMock = jest.fn();
@@ -72,6 +76,13 @@ describe('M0 PWA browser event adapter', () => {
     installGlobal('window', {
       addEventListener: windowTarget.addEventListener,
       removeEventListener: windowTarget.removeEventListener,
+    });
+    installGlobal('document', {
+      get visibilityState() {
+        return visibilityState;
+      },
+      addEventListener: documentTarget.addEventListener,
+      removeEventListener: documentTarget.removeEventListener,
     });
     installGlobal('navigator', {
       serviceWorker: {
@@ -120,6 +131,9 @@ describe('M0 PWA browser event adapter', () => {
     ]);
     expect(swTarget.addEventListener.mock.calls.map(([type]) => type)).toEqual([
       'controllerchange',
+    ]);
+    expect(documentTarget.addEventListener.mock.calls.map(([type]) => type)).toEqual([
+      'visibilitychange',
     ]);
 
     const options = registerOptions();
@@ -257,6 +271,60 @@ describe('M0 PWA browser event adapter', () => {
     expect(reloadMock).toHaveBeenCalledTimes(1);
   });
 
+  it('throttles visibilitychange update checks when returning to foreground', async () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date('2026-12-25T05:00:00Z'));
+    loadAdapter();
+    adapter.registerPwa();
+
+    const updateMock = jest.fn(async () => undefined);
+    registerOptions().onRegisteredSW('/sw.js', {
+      update: updateMock,
+    } as unknown as ServiceWorkerRegistration);
+
+    // Hidden state must not trigger an update check.
+    visibilityState = 'hidden';
+    documentTarget.emit('visibilitychange');
+    expect(updateMock).not.toHaveBeenCalled();
+
+    // Visible state triggers an update check.
+    visibilityState = 'visible';
+    documentTarget.emit('visibilitychange');
+    expect(updateMock).toHaveBeenCalledTimes(1);
+
+    // Rapid repeat within 5 minutes is throttled.
+    jest.advanceTimersByTime(5 * 60 * 1000 - 1);
+    documentTarget.emit('visibilitychange');
+    expect(updateMock).toHaveBeenCalledTimes(1);
+
+    // After 5 minutes elapsed, triggers another update check.
+    jest.advanceTimersByTime(1);
+    documentTarget.emit('visibilitychange');
+    expect(updateMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('swallows rejections from registration.update() on visibilitychange', async () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date('2026-12-25T05:00:00Z'));
+    loadAdapter();
+    adapter.registerPwa();
+
+    const updateMock = jest.fn(async () => {
+      throw new Error('offline');
+    });
+    registerOptions().onRegisteredSW('/sw.js', {
+      update: updateMock,
+    } as unknown as ServiceWorkerRegistration);
+
+    visibilityState = 'visible';
+    expect(() => documentTarget.emit('visibilitychange')).not.toThrow();
+    expect(updateMock).toHaveBeenCalledTimes(1);
+
+    // Flush microtasks to verify no unhandled rejection occurs.
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
   it('exposes an idempotent write hook and stays free of UI dependencies', () => {
     loadAdapter();
     adapter.registerPwa();
@@ -275,7 +343,9 @@ describe('M0 PWA browser event adapter', () => {
     expect(source).toContain('noticeStorage: createSessionNoticeStorage()');
     expect(source).toContain('globalThis.sessionStorage?.setItem(key, value)');
     expect(source).not.toMatch(/from ['"][^'"]*\.vue['"]/);
-    expect(source).not.toMatch(/\bdocument\./);
+    expect(source).not.toMatch(
+      /\bdocument\.(createElement|querySelector|getElementById|body|head)\b/
+    );
     expect(source).not.toMatch(/\bindexedDB\b/);
   });
 });

@@ -5,6 +5,7 @@ import path from 'node:path';
 import {
   computeHybridSplit,
   computePreScheduleDeadlineIso,
+  computePreScheduleExpectedPoints,
   formatOtherPriceTiersReference,
   hasCrossPriceChangeDate,
   hasUnder3hHeldSlot,
@@ -17,7 +18,13 @@ import {
   parseSlotStartMsUtc8,
   resolveEffectiveEmptyColor,
 } from '../src/utils/slotExpiry';
-import { evaluateStep2BlockingReason } from '../src/utils/schedulingStep2';
+import { createPinia, setActivePinia } from 'pinia';
+import {
+  checkCellBookable,
+  evaluateStep2BlockingReason,
+  resolveCycleWeekForDate,
+} from '../src/utils/schedulingStep2';
+import { useCalendarStore } from '../src/stores/calendar';
 import { messages } from '../src/i18n';
 
 const NEW_ERROR_CODES = [
@@ -254,11 +261,19 @@ describe('m2a/m3d pre-schedule UI helpers', () => {
     expect(messages['en-US'].calendar.colors.PRE_SCHEDULE_TEMP_HOLD).toBeTruthy();
   });
 
+  it('computes expected points with per-lesson extra prep fee', () => {
+    expect(computePreScheduleExpectedPoints(21, 8, false)).toBe(168);
+    expect(computePreScheduleExpectedPoints(21, 8, true)).toBe(248);
+    expect(computePreScheduleExpectedPoints(21, 0, true)).toBe(0);
+    expect(computePreScheduleExpectedPoints(0, 8, true)).toBe(0);
+  });
+
   it('guards pre-schedule hold details behind responsible role and listens to online/offline events', () => {
     const calendarViewSrc = fs.readFileSync(
       path.resolve(__dirname, '../src/views/calendar/CalendarView.vue'),
       'utf8'
     );
+    expect(calendarViewSrc).toContain('computePreScheduleExpectedPoints');
     expect(calendarViewSrc).toContain(
       'v-if="isTeacherScheduleMode || !isResponsibleForCurrentTeacher"'
     );
@@ -266,5 +281,150 @@ describe('m2a/m3d pre-schedule UI helpers', () => {
     expect(calendarViewSrc).toContain("window.addEventListener('offline', syncOnlineStatus)");
     expect(calendarViewSrc).toContain("window.removeEventListener('online', syncOnlineStatus)");
     expect(calendarViewSrc).toContain("window.removeEventListener('offline', syncOnlineStatus)");
+  });
+
+  it('locks TEMP_1V1 vs FIXED_4W in startRenewalDraft and preloads PRE_SCHEDULED holds', () => {
+    setActivePinia(createPinia());
+    const calendarStore = useCalendarStore();
+
+    // PRE_SCHEDULED + TEMP locks TEMP_1V1
+    calendarStore.startRenewalDraft({
+      orderId: 'ord_pre_tmp1',
+      orderKind: 'ONE_ON_ONE',
+      source: 'PRE_SCHEDULED',
+      preScheduleKind: 'TEMP',
+      lessonCount: 2,
+      expectedEditVersion: 1,
+      teacherProfileId: 'tch_1',
+      studentProfileId: 'stu_1',
+      classId: null,
+      cycleStart: '2027-01-05',
+      permissions: { canEditBilling: true, canEditSchedule: true, canChangeTeacher: true },
+    });
+    expect(calendarStore.draftMode).toBe('TEMP_1V1');
+    expect(calendarStore.renewalContext?.source).toBe('PRE_SCHEDULED');
+    expect(calendarStore.renewalContext?.preScheduleKind).toBe('TEMP');
+
+    calendarStore.preloadPreScheduleHolds([
+      { lessonDate: '2027-01-05', slotStartAt: '19:00', slotEndAt: '19:30' },
+      { lessonDate: '2027-01-07', slotStartAt: '20:00', slotEndAt: '20:30' },
+    ]);
+    expect(calendarStore.selectedMakeupSlots).toEqual([
+      { lessonDate: '2027-01-05', slotStartAt: '19:00' },
+      { lessonDate: '2027-01-07', slotStartAt: '20:00' },
+    ]);
+
+    // PRE_SCHEDULED + FIXED locks FIXED_4W
+    calendarStore.startRenewalDraft({
+      orderId: 'ord_pre_fix1',
+      orderKind: 'ONE_ON_ONE',
+      source: 'PRE_SCHEDULED',
+      preScheduleKind: 'FIXED',
+      lessonCount: 4,
+      expectedEditVersion: 1,
+      teacherProfileId: 'tch_1',
+      studentProfileId: 'stu_1',
+      classId: null,
+      cycleStart: '2027-01-05',
+      permissions: { canEditBilling: true, canEditSchedule: true, canChangeTeacher: true },
+    });
+    expect(calendarStore.draftMode).toBe('FIXED_4W');
+    expect(calendarStore.renewalContext?.preScheduleKind).toBe('FIXED');
+
+    const w1Date = '2027-01-05';
+    const expectedWeek = resolveCycleWeekForDate(w1Date).weekIndex;
+    calendarStore.preloadPreScheduleHolds([
+      { lessonDate: w1Date, slotStartAt: '18:00', slotEndAt: '18:30' },
+    ]);
+    if (expectedWeek === 1) {
+      expect(calendarStore.templateSlots).toEqual([{ weekday: 2, slotStartAt: '18:00' }]);
+    } else {
+      expect(calendarStore.weekAdjusted[expectedWeek]).toBe(true);
+      expect(calendarStore.weekManualSlots[expectedWeek]).toEqual([
+        { lessonDate: w1Date, slotStartAt: '18:00' },
+      ]);
+    }
+
+    // AUTO_RENEWAL unchanged
+    calendarStore.startRenewalDraft({
+      orderId: 'ord_auto_grp',
+      orderKind: 'GROUP',
+      source: 'AUTO_RENEWAL',
+      lessonCount: 4,
+      expectedEditVersion: 1,
+      teacherProfileId: 'tch_1',
+      studentProfileId: null,
+      classId: 'cls_1',
+      cycleStart: '2027-01-05',
+      permissions: { canEditBilling: true, canEditSchedule: true, canChangeTeacher: false },
+    });
+    expect(calendarStore.draftMode).toBe('GROUP_4W');
+  });
+
+  it('allows own PRE_SCHEDULE_*_HOLD cells in checkCellBookable only during matching order edit', () => {
+    const serverNowMs = parseSlotStartMsUtc8('2027-01-04', '08:00')!;
+    const grid = {
+      viewKind: 'TEACHER' as const,
+      targetId: 'tch_1',
+      cycleOffset: 0,
+      weekIndex: 1,
+      weekStartDate: '2027-01-04',
+      weekEndDate: '2027-01-10',
+      days: [
+        {
+          lessonDate: '2027-01-05',
+          weekday: 2,
+          cells: {
+            '19:00': {
+              lessonDate: '2027-01-05',
+              slotStartAt: '19:00',
+              slotEndAt: '19:30',
+              color: 'PRE_SCHEDULE_FIXED_HOLD' as const,
+              orderId: 'ord_own',
+              isReadOnly: false,
+            },
+            '20:00': {
+              lessonDate: '2027-01-05',
+              slotStartAt: '20:00',
+              slotEndAt: '20:30',
+              color: 'PRE_SCHEDULE_TEMP_HOLD' as const,
+              orderId: 'ord_own',
+              isReadOnly: false,
+            },
+          },
+        },
+      ],
+      foldedGaps: [],
+    };
+
+    expect(
+      checkCellBookable(grid, '2027-01-05', '19:00', false, false, serverNowMs, 'zh', 'ord_own').ok
+    ).toBe(true);
+    expect(
+      checkCellBookable(grid, '2027-01-05', '19:00', false, false, serverNowMs, 'zh', 'ord_other').ok
+    ).toBe(false);
+    expect(
+      checkCellBookable(grid, '2027-01-05', '19:00', false, false, serverNowMs, 'zh').ok
+    ).toBe(false);
+    expect(
+      checkCellBookable(grid, '2027-01-05', '20:00', false, true, serverNowMs, 'zh', 'ord_own', true).ok
+    ).toBe(true);
+    expect(
+      checkCellBookable(grid, '2027-01-05', '20:00', false, true, serverNowMs, 'zh', 'ord_other', true).ok
+    ).toBe(false);
+  });
+
+  it('CalendarView accepts PRE_SCHEDULED in initRenewalCalendar and populates preScheduleSlots on return', () => {
+    const calendarViewSrc = fs.readFileSync(
+      path.resolve(__dirname, '../src/views/calendar/CalendarView.vue'),
+      'utf8'
+    );
+    expect(calendarViewSrc).toContain(
+      "(order.source !== 'AUTO_RENEWAL' && order.source !== 'PRE_SCHEDULED')"
+    );
+    expect(calendarViewSrc).toContain('calendarStore.preloadPreScheduleHolds(sortedPreHolds)');
+    expect(calendarViewSrc).toContain('preScheduleSlots: rawSlots.map((slot) => ({');
+    expect(calendarViewSrc).toContain("cell.color === 'PRE_SCHEDULE_TEMP_HOLD'");
+    expect(calendarViewSrc).toContain("cell.color === 'PRE_SCHEDULE_FIXED_HOLD'");
   });
 });
