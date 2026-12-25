@@ -68,6 +68,7 @@ import {
   PriceTierService,
   PriceTierUsageCheckPort,
   ScheduleHoldService,
+  ScheduleBatchTaskMapper,
   SchedulingEngineService,
   SlotOverrideMapper,
   SlotOverrideService,
@@ -115,6 +116,7 @@ import { AuthAccountAdapter } from './adapters/authAccount.adapter.js';
 import { ClassScheduleAdapter } from './adapters/classSchedule.adapter.js';
 import { AdminAccountPortAdapter } from './adapters/adminAccount.adapter.js';
 import { OrderTeacherPricingAdapter } from './adapters/orderTeacherPricing.adapter.js';
+import { SchedulingNotificationAdapter } from './adapters/schedulingNotification.adapter.js';
 import { TaskRelayDelaySchedulerAdapter } from './adapters/taskDelayScheduler.adapter.js';
 import {
   createDreamFileAccessGuard,
@@ -227,6 +229,7 @@ export interface BuildAppOptions {
   substitutionService?: SubstitutionService;
   substitutionTicketMapper?: SubstitutionTicketMapper;
   scheduleHoldService?: ScheduleHoldService;
+  scheduleBatchTaskMapper?: ScheduleBatchTaskMapper;
   anomalyRefundService?: AnomalyRefundService;
   transferCollectionService?: TransferCollectionService;
   teacherSalaryService?: TeacherSalaryService;
@@ -535,12 +538,22 @@ export async function buildApp(options?: BuildAppOptions) {
       teacherScheduleQueryPort,
     });
 
+  const schedulingNotificationPort = new SchedulingNotificationAdapter({
+    notificationCenterService,
+    teacherProfileMapper: options?.teacherProfileMapper,
+    monitorProfileMapper: options?.monitorProfileMapper,
+    studentProfileMapper: options?.studentProfileMapper,
+    classMapper: options?.classMapper,
+    entityDisplayCacheService,
+  });
+
   const courseOrderService =
     options?.courseOrderService ??
     new CourseOrderService({
       scheduleHoldPort: scheduleHoldService,
       m4NotificationPort: notificationCenterService,
       autoRenewalNotificationPort: autoRenewalNotificationAdapter,
+      schedulingNotificationPort,
       taskDelaySchedulerPort,
       classOrderLockPort,
       teacherPricingPort: orderTeacherPricingPort,
@@ -569,6 +582,8 @@ export async function buildApp(options?: BuildAppOptions) {
     anomalyRefundService,
     slotOverrideService,
     teacherScheduleQueryPort,
+    autoRenewalNotificationPort: autoRenewalNotificationAdapter,
+    schedulingNotificationPort,
     taskDelaySchedulerPort,
     teacherProfileMapper: options?.teacherProfileMapper,
     classMapper: options?.classMapper,
@@ -702,6 +717,7 @@ export async function buildApp(options?: BuildAppOptions) {
     teacherSlotOccupancyMapper:
       options?.teacherSlotOccupancyMapper ?? new TeacherSlotOccupancyMapper(),
     monitorProfileMapper: options?.monitorProfileMapper ?? new MonitorProfileMapper(),
+    scheduleBatchTaskMapper: options?.scheduleBatchTaskMapper,
   });
 
   await app.register(calendarRoutes, {

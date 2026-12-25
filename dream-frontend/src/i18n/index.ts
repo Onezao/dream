@@ -1704,6 +1704,16 @@ export const messages = {
       BATCH_UNDO_UNDER_3H_CONFIRM_REQUIRED: '包含开课前 3 小时内的课次，请确认后重试',
       BATCH_UNDO_HOLD_REPLACEMENT_CONFIRM_REQUIRED:
         '该批次曾替换未付款预占位，请确认不恢复原预占位与续费单后重试',
+      FORBIDDEN_PRE_SCHEDULE_TEACHER: '仅负责该老师的班长或管理员可发起 1v1 人工预占排课',
+      PRE_SCHEDULE_MODE_UNSUPPORTED: '仅 1v1 固定位与 1v1 临时课支持先排课预占',
+      PRE_SCHEDULE_TOO_CLOSE_FIXED: '固定位人工预占格距开课须至少提前 24 小时',
+      PRE_SCHEDULE_TOO_CLOSE_TEMP: '临时课人工预占格距开课须至少提前 3 小时',
+      PRE_SCHEDULE_CROSS_PRICE_CHANGE: '单次人工预排选格不可横跨老师待生效调价日，请分开提交',
+      PRE_SCHEDULE_DEADLINE_EXPIRED: '该预排单的 48 小时保留上限或新时段底线已过期，无法改期',
+      DUPLICATE_PRE_SCHEDULE_CONFIRM_REQUIRED:
+        '该学员在该老师名下已有在途同课型人工预排单，请确认是否继续新建',
+      AUTO_RENEWAL_PROOF_PENDING: '同轮存在已传凭证待核的自动续费单，暂不可替代预占',
+      ACTION_NOT_ALLOWED_FOR_ORDER_SOURCE: '当前订单来源不支持此操作',
     },
     orders: {
       pageTitle: '购课与账单',
@@ -1942,6 +1952,31 @@ export const messages = {
       crossMonitorReminder: '该学员上次已付款资金持有人为 {holder}，本次由当前班长收款开单，请核对家长沟通记录（不阻断提交）。',
       verificationLoading: '正在核验学员信息...',
       verificationLoadFailed: '核验信息加载失败，不影响继续提交',
+      sourcePreScheduled: '人工预排',
+      sourcePreScheduledFixed: '固定位预排',
+      sourcePreScheduledTemp: '临时课预排',
+      preScheduleSectionTitle: '人工预排档期预占',
+      preScheduleHeldSlotsTitle: '预占时段明细',
+      preScheduleDeadlineLabel: '自动作废截止',
+      preSchedule48hCapNote: '固定位预排保留上限为建单后 48 小时，改期不会延长该上限',
+      preScheduleOverdueExemptBadge: '已传凭证 · 逾期豁免急核',
+      preSchedulePrepFeeCheckbox: '整单加收备课费 (+10 积分)',
+      preScheduleLessonCountHint: '请输入正整数节数（试课学员限 1–20 节）',
+      preScheduleTempModeHint: '临时课预排请返回单周课表调整时段',
+      preScheduleFixedModeHint: '固定位预排请前往 4 周课表调整时段',
+      preScheduleConfirmUnder3hTitle: '包含临近开课预占时段',
+      preScheduleConfirmUnder3hWarning:
+        '以下预占格距开课不足 3 小时，默认将转入待排池；仅在确认后才立即转为正式课次：',
+      preScheduleConfirmUnder3hCheckbox: '已与老师确认可按时上课',
+      preScheduleConfirmSuccessFallback:
+        '已确认收款：正式生效 {converted} 节，转入待排池 {fallback} 节',
+      parentCancelPreScheduleBtn: '取消预占',
+      parentCancelPreScheduleTitle: '确认取消人工预排预占？',
+      parentCancelPreScheduleDesc: '取消后预占档期将立即释放，确定取消吗？',
+      parentCancelHybridWarning:
+        '提示：此前已用已有同价位课次立即排入的前 {count} 节正式课次仍保留在课表中，不会随本次取消一并撤回。',
+      parentPreScheduleActionsHint:
+        '人工预排单仅支持上传打款凭证或取消预占；如需调整时间请联系负责班长。',
     },
     deductions: {
       title: '退款管理',
@@ -2524,6 +2559,54 @@ export const messages = {
         GREEN_OPEN: '可约',
         GRAY_GROUP_OCCUPIED: '不可约(小班占)',
         RENEWAL_HOLD: '预占 (HOLD)',
+        PRE_SCHEDULE_FIXED_HOLD: '固定位预占',
+        PRE_SCHEDULE_TEMP_HOLD: '临时课预占',
+      },
+      preSchedule: {
+        teacherReadonlyTitle: '待付款确认预占位',
+        teacherReadonlyNotice: '待付款确认预占位，暂无需备课；若无法授课请联系负责班长',
+        staffDrawerTitle: '人工预排预占详情',
+        orderIdLabel: '关联购课单',
+        kindLabel: '预占课型',
+        kindFixed: '固定位预排',
+        kindTemp: '临时课预排',
+        studentLabel: '学员规范英文名',
+        deadlineLabel: '自动作废截止',
+        overdueExemptLabel: '已传凭证待核（逾期豁免）',
+        goOrderBtn: '前往购课单确认收款 / 修改 / 作废',
+        parentNotice: '该时段为待付款预占位，正在前往购课单处理',
+        confirmModalTitle: '1v1 先排课预占确认',
+        confirmHybridToggle: '优先用已有 {k} 节同价位课次立即排入最早时段',
+        confirmHybridOffHint: '已关闭复用：本次所选全部 {m} 节均作为新购课次预占（待收款确认后生效）',
+        confirmScheduledCountLabel: '立即生效（消耗已有课次）',
+        confirmHeldCountLabel: '缺口预占（待付款确认）',
+        confirmPricingLabel: '首节生效价位计价',
+        confirmPricingDetail: '{unit} 积分/节 × {count} 节 = {expected} 积分',
+        confirmPrepFeeLabel: '整单加收备课费 (+10 积分)',
+        confirmReceivedLabel: '实收积分',
+        confirmForceReasonLabel: '改价强提原因',
+        confirmForceReasonPlaceholder: '实收积分与标准价不一致时必填（1–200 字）',
+        confirmTrialLockedHint: '试课待认领学员不可改价，请按标准积分确认',
+        confirmDeadlineLabel: '自动作废截止时间',
+        confirmDeadlineFixedNote: '固定位取建单后 48 小时与首节预占前 24 小时中较早者',
+        confirmDeadlineTempNote: '临时课取首节预占前 3 小时',
+        confirmDuplicateTitle: '检测到同师在途人工预排单',
+        confirmDuplicateBody: '该学员在该老师名下已有在途同课型人工预排单，确认仍要新建预排单吗？',
+        confirmDuplicateRetryBtn: '确认继续新建',
+        confirmSubmitBtn: '确认提交预占',
+        otherTiersReference: '其他价位待排参考：{summary}（不参与自动抵扣）',
+        tooCloseFixedTag: '距开课不足24h',
+        tooCloseTempTag: '距开课不足3h',
+        crossPriceChangeWarning: '选格横跨老师待生效调价日，请拆分为两次提交',
+        quickBookTogglePaid: '2 步合 1 步确认收款并约课',
+        quickBookToggleHold: '先预占档期并生成待付款购课单（确认收款后生效）',
+        quickBookHoldSubmitBtn: '确认预占档期并开单',
+        quickBookHoldSummary: '将先预占 {count} 节临时课档期，生成待付款购课单，确认收款后生效',
+        hybridSlotScheduledTag: '已有课次生效',
+        hybridSlotHeldTag: '缺口预占',
+        preScheduleSuccessToast: '已预占 {held} 节档期并生成待付款购课单（确认收款后生效）',
+        hybridSuccessToast: '已立即排入 {scheduled} 节，预占 {held} 节并生成待付款购课单',
+        offlineDisabledHint: '当前离线，无法提交预占操作',
       },
       cell: {
         expired: '过',
@@ -4854,6 +4937,24 @@ export const messages = {
         'This batch includes lessons starting within 3 hours. Confirmation is required.',
       BATCH_UNDO_HOLD_REPLACEMENT_CONFIRM_REQUIRED:
         'This batch replaced an unpaid hold. Confirm that the original hold and renewal order will not be restored.',
+      FORBIDDEN_PRE_SCHEDULE_TEACHER:
+        'Only the teacher’s responsible monitor or an admin can create a manual 1v1 pre-schedule hold.',
+      PRE_SCHEDULE_MODE_UNSUPPORTED:
+        'Manual pre-schedule hold is only supported for 1v1 fixed and 1v1 temporary lessons.',
+      PRE_SCHEDULE_TOO_CLOSE_FIXED:
+        'Fixed pre-schedule hold slots must start at least 24 hours from now.',
+      PRE_SCHEDULE_TOO_CLOSE_TEMP:
+        'Temporary pre-schedule hold slots must start at least 3 hours from now.',
+      PRE_SCHEDULE_CROSS_PRICE_CHANGE:
+        'A single manual pre-schedule batch cannot straddle a pending teacher price change date.',
+      PRE_SCHEDULE_DEADLINE_EXPIRED:
+        'The 48-hour hold cap or minimum lead time has expired; this order can no longer be rescheduled.',
+      DUPLICATE_PRE_SCHEDULE_CONFIRM_REQUIRED:
+        'An active pre-scheduled order of the same kind already exists for this student and teacher.',
+      AUTO_RENEWAL_PROOF_PENDING:
+        'An auto-renewal order for this cycle already has payment proof pending review.',
+      ACTION_NOT_ALLOWED_FOR_ORDER_SOURCE:
+        'This action is not allowed for the current order source.',
     },
     orders: {
       pageTitle: 'Course Orders',
@@ -5092,6 +5193,33 @@ export const messages = {
       crossMonitorReminder: 'Last paid holder was {holder}. This order will be collected under the current monitor; please verify with parent (non-blocking).',
       verificationLoading: 'Verifying student info...',
       verificationLoadFailed: 'Failed to load verification summary (submission not blocked)',
+      sourcePreScheduled: 'Pre-scheduled',
+      sourcePreScheduledFixed: 'Fixed Pre-schedule',
+      sourcePreScheduledTemp: 'Temp Pre-schedule',
+      preScheduleSectionTitle: 'Manual Pre-schedule Holds',
+      preScheduleHeldSlotsTitle: 'Held Slots',
+      preScheduleDeadlineLabel: 'Auto-release Deadline',
+      preSchedule48hCapNote:
+        'Fixed pre-schedule holds are capped at 48 hours from order creation; rescheduling never extends this cap.',
+      preScheduleOverdueExemptBadge: 'Proof Uploaded · Urgent Review',
+      preSchedulePrepFeeCheckbox: 'Add extra prep fee (+10 pts for whole order)',
+      preScheduleLessonCountHint: 'Positive integer lesson count (1–20 for trial students)',
+      preScheduleTempModeHint: 'Adjust temporary pre-schedule slots on the single-week calendar.',
+      preScheduleFixedModeHint: 'Adjust fixed pre-schedule slots on the 4-week calendar.',
+      preScheduleConfirmUnder3hTitle: 'Includes Slots Starting Within 3 Hours',
+      preScheduleConfirmUnder3hWarning:
+        'These held slots start within 3 hours and will fall back to the unscheduled pool unless confirmed:',
+      preScheduleConfirmUnder3hCheckbox: 'Confirmed with the teacher that they can attend on time',
+      preScheduleConfirmSuccessFallback:
+        'Payment confirmed: {converted} converted, {fallback} moved to unscheduled pool',
+      parentCancelPreScheduleBtn: 'Cancel Hold',
+      parentCancelPreScheduleTitle: 'Cancel Pre-schedule Hold?',
+      parentCancelPreScheduleDesc:
+        'The held time slots will be released immediately. Continue?',
+      parentCancelHybridWarning:
+        'Note: the earlier {count} formally scheduled lessons reused from existing credits remain on the schedule and will NOT be cancelled.',
+      parentPreScheduleActionsHint:
+        'Pre-scheduled orders only support uploading payment proof or cancelling the hold. Contact your monitor for schedule adjustments.',
     },
     deductions: {
       title: 'Refunds',
@@ -5674,6 +5802,67 @@ export const messages = {
         GREEN_OPEN: 'Open',
         GRAY_GROUP_OCCUPIED: 'Group Occupied',
         RENEWAL_HOLD: 'HOLD',
+        PRE_SCHEDULE_FIXED_HOLD: 'Fixed Hold',
+        PRE_SCHEDULE_TEMP_HOLD: 'Temp Hold',
+      },
+      preSchedule: {
+        teacherReadonlyTitle: 'Pending Payment Hold',
+        teacherReadonlyNotice:
+          'Pending payment confirmation hold. No prep needed yet; contact the responsible monitor if unavailable.',
+        staffDrawerTitle: 'Manual Pre-schedule Hold',
+        orderIdLabel: 'Order ID',
+        kindLabel: 'Kind',
+        kindFixed: 'Fixed Pre-schedule',
+        kindTemp: 'Temp Pre-schedule',
+        studentLabel: 'Student Name',
+        deadlineLabel: 'Auto-release Deadline',
+        overdueExemptLabel: 'Proof pending review (overdue exempted)',
+        goOrderBtn: 'Go to Order (Confirm / Edit / Void)',
+        parentNotice: 'Pending payment hold — opening order details',
+        confirmModalTitle: 'Confirm 1v1 Pre-schedule Hold',
+        confirmHybridToggle:
+          'Prioritize existing {k} same-tier credits for earliest slots',
+        confirmHybridOffHint:
+          'Credit reuse disabled: all {m} selected slots will be held under a new pre-scheduled order.',
+        confirmScheduledCountLabel: 'Scheduled Immediately (Existing Credits)',
+        confirmHeldCountLabel: 'Held Gap Slots (Pending Payment)',
+        confirmPricingLabel: 'First Held Slot Effective Tier',
+        confirmPricingDetail: '{unit} pts × {count} lessons = {expected} pts',
+        confirmPrepFeeLabel: 'Extra prep fee (+10 pts for whole order)',
+        confirmReceivedLabel: 'Received Points',
+        confirmForceReasonLabel: 'Price Override Reason',
+        confirmForceReasonPlaceholder:
+          'Required when received points differ from expected (1–200 chars)',
+        confirmTrialLockedHint:
+          'Trial students cannot override price; standard points apply.',
+        confirmDeadlineLabel: 'Auto-release Deadline',
+        confirmDeadlineFixedNote:
+          'Fixed: earlier of 48h after creation or 24h before first held slot',
+        confirmDeadlineTempNote: 'Temp: 3h before first held slot',
+        confirmDuplicateTitle: 'Active Pre-scheduled Order Exists',
+        confirmDuplicateBody:
+          'An active pre-scheduled order of the same kind already exists for this student and teacher. Continue anyway?',
+        confirmDuplicateRetryBtn: 'Continue Creating',
+        confirmSubmitBtn: 'Submit Pre-schedule Hold',
+        otherTiersReference:
+          'Other tiers (read-only): {summary} (not auto-deducted)',
+        tooCloseFixedTag: '<24h lead',
+        tooCloseTempTag: '<3h lead',
+        crossPriceChangeWarning:
+          'Selected slots straddle a pending price change date. Please split into two batches.',
+        quickBookTogglePaid: '2-in-1 Quick Book & Mark Paid',
+        quickBookToggleHold:
+          'Hold slots first & create pending order (effective after payment)',
+        quickBookHoldSubmitBtn: 'Confirm Hold & Create Order',
+        quickBookHoldSummary:
+          'Will hold {count} temp slot(s) and create a pending order effective after payment confirmation.',
+        hybridSlotScheduledTag: 'Existing credit',
+        hybridSlotHeldTag: 'Held gap',
+        preScheduleSuccessToast:
+          'Held {held} slot(s) and created a pending order (effective after payment).',
+        hybridSuccessToast:
+          'Scheduled {scheduled} slot(s), held {held}, and created a pending order.',
+        offlineDisabledHint: 'Offline — pre-schedule actions are disabled.',
       },
       cell: {
         expired: 'Past',

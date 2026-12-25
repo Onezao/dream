@@ -68,6 +68,7 @@ import {
 } from './scheduling.types.js';
 import {
   BATCH_UNDO_OWNER_WINDOW_MS,
+  canInstantUndoBatch,
   evaluateBatchUndoSlots,
 } from './batchUndoHelper.js';
 
@@ -564,6 +565,138 @@ export class CalendarGridService {
     }
 
     return result;
+  }
+
+  private async loadPreScheduleOrdersByIds(
+    occupancies: TeacherSlotOccupancyRecord[]
+  ): Promise<
+    Map<
+      string,
+      {
+        id: string;
+        preScheduleKind: 'FIXED' | 'TEMP' | null;
+        overdueCancelAt: Date | null;
+        hasProof: boolean;
+        holderAccountId: string | null;
+      }
+    >
+  > {
+    const map = new Map<
+      string,
+      {
+        id: string;
+        preScheduleKind: 'FIXED' | 'TEMP' | null;
+        overdueCancelAt: Date | null;
+        hasProof: boolean;
+        holderAccountId: string | null;
+      }
+    >();
+    const orderIds = [
+      ...new Set(
+        occupancies
+          .filter((o) => o.occupancyKind === 'PRE_SCHEDULE_HOLD' && o.renewalOrderId)
+          .map((o) => o.renewalOrderId as string)
+      ),
+    ];
+    if (orderIds.length === 0 || typeof this.courseOrderMapper.findById !== 'function') {
+      return map;
+    }
+    await Promise.all(
+      orderIds.map(async (orderId) => {
+        const order = await this.safeOptionalLoad(
+          () => this.courseOrderMapper.findById(orderId),
+          null
+        );
+        if (order) {
+          map.set(order.id, {
+            id: order.id,
+            preScheduleKind: order.preScheduleKind ?? null,
+            overdueCancelAt: order.overdueCancelAt ?? null,
+            hasProof: order.hasProof === true,
+            holderAccountId: order.holderAccountId ?? null,
+          });
+        }
+      })
+    );
+    return map;
+  }
+
+  private buildPreScheduleHoldCell(params: {
+    lessonDate: string;
+    slotStartAt: string;
+    slotEndAt: string;
+    hold: TeacherSlotOccupancyRecord;
+    order?: {
+      id: string;
+      preScheduleKind: 'FIXED' | 'TEMP' | null;
+      overdueCancelAt: Date | null;
+      hasProof: boolean;
+      holderAccountId: string | null;
+    };
+    actor: SchedulingActorContext;
+    studentEnglishName: string | null;
+    isResponsibleTeacherMonitor: boolean;
+  }): CalendarGridCellDto {
+    const {
+      lessonDate,
+      slotStartAt,
+      slotEndAt,
+      hold,
+      order,
+      actor,
+      studentEnglishName,
+      isResponsibleTeacherMonitor,
+    } = params;
+    const kind: 'FIXED' | 'TEMP' = order?.preScheduleKind === 'TEMP' ? 'TEMP' : 'FIXED';
+    const color: CalendarCellColor =
+      kind === 'TEMP' ? 'PRE_SCHEDULE_TEMP_HOLD' : 'PRE_SCHEDULE_FIXED_HOLD';
+
+    // Teacher view: strictly canonical English nickname + readOnly: true; zero financial/order fields.
+    if (actor.role === 'TEACHER') {
+      return {
+        lessonDate,
+        slotStartAt,
+        slotEndAt,
+        color,
+        spanRows: 1,
+        studentEnglishName,
+        isReadOnly: true,
+        isGroupHold: false,
+      };
+    }
+
+    // Cross-monitor (not responsible for teacher and not funds holder): read-only masked placeholder.
+    const isCrossMonitor =
+      actor.role === 'MONITOR' &&
+      !isResponsibleTeacherMonitor &&
+      (!order?.holderAccountId || order.holderAccountId !== actor.accountId);
+    if (isCrossMonitor) {
+      return {
+        lessonDate,
+        slotStartAt,
+        slotEndAt,
+        color,
+        spanRows: 1,
+        isReadOnly: true,
+        isGroupHold: false,
+      };
+    }
+
+    // Responsible monitor, admin, or owning parent: include drawer navigation fields.
+    return {
+      lessonDate,
+      slotStartAt,
+      slotEndAt,
+      color,
+      spanRows: 1,
+      orderId: hold.renewalOrderId ?? undefined,
+      studentProfileId: hold.holdStudentProfileId,
+      studentEnglishName,
+      preScheduleKind: kind,
+      overdueCancelAt: order?.overdueCancelAt ? order.overdueCancelAt.toISOString() : null,
+      hasProof: order?.hasProof === true,
+      isGroupHold: false,
+    };
   }
 
   private async loadNotesAndCourseware(params: {
@@ -1080,6 +1213,13 @@ export class CalendarGridService {
         }
       }
     }
+    if (!isParent) {
+      for (const occ of occupancies) {
+        if (occ.occupancyKind === 'PRE_SCHEDULE_HOLD' && occ.holdStudentProfileId) {
+          visibleStudentIdSet.add(occ.holdStudentProfileId);
+        }
+      }
+    }
 
     const [
       teacherMetaMap,
@@ -1087,6 +1227,7 @@ export class CalendarGridService {
       materials,
       anomaliesList,
       ticketsMap,
+      preScheduleOrderMap,
     ] = await Promise.all([
       this.loadTeachersMetaMap([...teacherIdSet]),
       this.loadStudentsMetaMap([...visibleStudentIdSet]),
@@ -1108,6 +1249,7 @@ export class CalendarGridService {
             new Map<string, SubstitutionTicketRecord>()
           )
         : Promise.resolve(new Map<string, SubstitutionTicketRecord>()),
+      this.loadPreScheduleOrdersByIds(occupancies),
     ]);
 
     const anomaliesByTimeslot = new Map<string, AttendanceAnomalyRecord[]>();
@@ -1190,7 +1332,7 @@ export class CalendarGridService {
 
     const holdMap = new Map<string, TeacherSlotOccupancyRecord>();
     for (const occ of occupancies) {
-      if (occ.occupancyKind === 'RENEWAL_HOLD') {
+      if (occ.occupancyKind === 'RENEWAL_HOLD' || occ.occupancyKind === 'PRE_SCHEDULE_HOLD') {
         holdMap.set(`${occ.lessonDate}|${occ.slotStartAt}`, occ);
       }
     }
@@ -1502,6 +1644,40 @@ export class CalendarGridService {
 
         const hold = holdMap.get(key);
         if (hold) {
+          if (hold.occupancyKind === 'PRE_SCHEDULE_HOLD') {
+            if (isParent) {
+              cells[slotStartAt] = {
+                lessonDate,
+                slotStartAt,
+                slotEndAt,
+                color: 'GRAY_OFF',
+                spanRows: 1,
+                isReadOnly: true,
+              };
+            } else {
+              const order = hold.renewalOrderId
+                ? preScheduleOrderMap.get(hold.renewalOrderId)
+                : undefined;
+              const holdStudentEnglishName = hold.holdStudentProfileId
+                ? (studentMetaMap.get(hold.holdStudentProfileId)?.englishName ?? null)
+                : null;
+              const isResponsibleTeacherMonitor =
+                actor.role === 'MONITOR' &&
+                Boolean(actor.monitorProfileId) &&
+                scheduleCtx?.monitorProfileId === actor.monitorProfileId;
+              cells[slotStartAt] = this.buildPreScheduleHoldCell({
+                lessonDate,
+                slotStartAt,
+                slotEndAt,
+                hold,
+                order,
+                actor,
+                studentEnglishName: holdStudentEnglishName,
+                isResponsibleTeacherMonitor,
+              });
+            }
+            continue;
+          }
           cells[slotStartAt] = isParent
             ? {
                 lessonDate,
@@ -1695,6 +1871,9 @@ export class CalendarGridService {
       );
 
       for (const batch of candidates) {
+        if (!canInstantUndoBatch(batch)) {
+          continue;
+        }
         if (!batch.studentProfileId) {
           continue;
         }
@@ -1948,6 +2127,7 @@ export class CalendarGridService {
       materials,
       anomaliesList,
       ticketsMap,
+      studentPreScheduleOrderMap,
     ] = await Promise.all([
       this.loadTeachersMetaMap([...teacherIdSet]),
       this.loadStudentsMetaMap([params.studentProfileId]),
@@ -1969,6 +2149,7 @@ export class CalendarGridService {
             new Map<string, SubstitutionTicketRecord>()
           )
         : Promise.resolve(new Map<string, SubstitutionTicketRecord>()),
+      this.loadPreScheduleOrdersByIds(oneOnOneHolds),
     ]);
 
     const studentMeta = studentMetaMap.get(params.studentProfileId) ?? null;
@@ -2182,6 +2363,27 @@ export class CalendarGridService {
 
         const hold = holdByKey.get(key);
         if (hold) {
+          if (hold.occupancyKind === 'PRE_SCHEDULE_HOLD') {
+            const order = hold.renewalOrderId
+              ? studentPreScheduleOrderMap.get(hold.renewalOrderId)
+              : undefined;
+            const holdTeacherMeta = teacherMetaMap.get(hold.teacherId);
+            const isResponsibleTeacherMonitor =
+              actor.role === 'MONITOR' &&
+              Boolean(actor.monitorProfileId) &&
+              holdTeacherMeta?.monitorProfileId === actor.monitorProfileId;
+            cells[slotStartAt] = this.buildPreScheduleHoldCell({
+              lessonDate,
+              slotStartAt,
+              slotEndAt,
+              hold,
+              order,
+              actor,
+              studentEnglishName: studentMeta?.englishName ?? null,
+              isResponsibleTeacherMonitor,
+            });
+            continue;
+          }
           cells[slotStartAt] = {
             lessonDate,
             slotStartAt,

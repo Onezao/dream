@@ -5,7 +5,13 @@ import { ApiError } from '@topeetop/shared-core';
 import { z } from 'zod';
 import type { SlotsByDayMap } from '../../db/TeacherWeeklyTemplateMapper.js';
 import type { PreferredScheduleSlot } from '../../types/studentProfile.types.js';
-import type { TimeslotLeaveState, TimeslotScheduleKind } from '../orders/orders.types.js';
+import {
+  PreScheduleSubmitConfigSchema,
+  type PreScheduleSubmitConfig,
+  type TimeslotLeaveState,
+  type TimeslotScheduleKind,
+} from '../orders/orders.types.js';
+export type { PreScheduleSubmitConfig };
 
 const MS_PER_MINUTE = 60_000;
 const MS_PER_DAY = 86_400_000;
@@ -26,6 +32,8 @@ export const CalendarCellColorEnum = [
   'GREEN_OPEN',
   'GRAY_GROUP_OCCUPIED',
   'RENEWAL_HOLD',
+  'PRE_SCHEDULE_FIXED_HOLD',
+  'PRE_SCHEDULE_TEMP_HOLD',
 ] as const;
 
 export type CalendarCellColor = (typeof CalendarCellColorEnum)[number];
@@ -73,8 +81,9 @@ export const SubmitSchedulingBatchSchema = z.object({
   priceTierPoints: z.number().int().positive().optional(),
   slots: z.array(SchedulingSlotInputSchema).min(1).max(40),
   idempotencyKey: z.string().trim().min(6).max(64).optional(),
+  preSchedule: PreScheduleSubmitConfigSchema.optional(),
 });
-export type SubmitSchedulingBatchInput = z.infer<typeof SubmitSchedulingBatchSchema>;
+export type SubmitSchedulingBatchInput = z.input<typeof SubmitSchedulingBatchSchema>;
 
 export const UndoSchedulingBatchSchema = z.object({
   confirmUnder3h: z.boolean().optional(),
@@ -325,6 +334,9 @@ export interface CalendarGridCellDto {
   monitorWechatQrKey?: string | null;
   ticketId?: string | null;
   conflictReason?: string | null;
+  preScheduleKind?: 'FIXED' | 'TEMP' | null;
+  overdueCancelAt?: string | null;
+  hasProof?: boolean;
 }
 
 export interface FoldedGapDto {
@@ -469,6 +481,8 @@ export type TodayDispatchCellColor =
   | 'RED_LEAVE'
   | 'TEAL_GROUP'
   | 'RENEWAL_HOLD'
+  | 'PRE_SCHEDULE_FIXED_HOLD'
+  | 'PRE_SCHEDULE_TEMP_HOLD'
   | 'GRAY_LOCKED'
   | 'GRAY_OFF'
   | 'GRAY_EXPIRED';
@@ -505,6 +519,9 @@ export interface TodayDispatchCellDto {
   ticketId?: string | null;
   isGroupHold?: boolean;
   orderId?: string | null;
+  preScheduleKind?: 'FIXED' | 'TEMP' | null;
+  overdueCancelAt?: string | null;
+  hasProof?: boolean;
 }
 
 export interface TodayDispatchTeacherColumnDto {

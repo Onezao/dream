@@ -6,7 +6,9 @@ import {
   type CourseOrderRecord,
   type CreatePaidTempOrderParams,
   type CreatePaidTempOrderResult,
+  type CreatePreScheduledOrderParams,
   type OrderDeductionPort,
+  type PreScheduleKind,
 } from '@topeetop/dream-core';
 
 export interface OrderDeductionAdapterDeps {
@@ -52,5 +54,33 @@ export class OrderDeductionAdapter implements OrderDeductionPort {
     params: CreatePaidTempOrderParams
   ): Promise<CreatePaidTempOrderResult> {
     return this.courseOrderService.createPaidTempOrderAndMintTimeslots(client, params);
+  }
+
+  findPreScheduledByIdempotencyKey(
+    client: PoolClient,
+    idempotencyKey: string
+  ): Promise<CourseOrderRecord | null> {
+    return this.courseOrderService.findPreScheduledByIdempotencyKey(client, idempotencyKey);
+  }
+
+  findActivePreScheduledByStudentTeacher(
+    client: PoolClient,
+    studentProfileId: string,
+    teacherProfileId: string,
+    preScheduleKind: PreScheduleKind
+  ): Promise<CourseOrderRecord[]> {
+    return this.courseOrderService.findActivePreScheduledByStudentTeacher(
+      client,
+      studentProfileId,
+      teacherProfileId,
+      preScheduleKind
+    );
+  }
+
+  createPreScheduledOrderWithClient(
+    client: PoolClient,
+    params: CreatePreScheduledOrderParams
+  ): Promise<CourseOrderRecord> {
+    return this.courseOrderService.createPreScheduledOrderWithClient(client, params);
   }
 }

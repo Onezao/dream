@@ -32,6 +32,7 @@ export interface ScheduleBatchTaskRow extends QueryResultRow {
   scheduled_count: number;
   remaining_unscheduled_count: number;
   replaced_renewal_order_id: string | null;
+  pre_scheduled_order_id: string | null;
   slot_snapshots_json: ScheduleBatchSlotSnapshot[] | string;
   created_at: Date | string;
 }
@@ -49,6 +50,7 @@ export interface ScheduleBatchTaskRecord {
   scheduledCount: number;
   remainingUnscheduledCount: number;
   replacedRenewalOrderId: string | null;
+  preScheduledOrderId: string | null;
   slotSnapshotsJson: ScheduleBatchSlotSnapshot[];
   createdAt: Date;
 }
@@ -66,6 +68,7 @@ export interface CreateScheduleBatchTaskDbInput {
   scheduledCount: number;
   remainingUnscheduledCount: number;
   replacedRenewalOrderId?: string | null;
+  preScheduledOrderId?: string | null;
   slotSnapshotsJson: ScheduleBatchSlotSnapshot[];
 }
 
@@ -100,6 +103,7 @@ export function mapRowToScheduleBatchTaskRecord(
     scheduledCount: Number(row.scheduled_count),
     remainingUnscheduledCount: Number(row.remaining_unscheduled_count),
     replacedRenewalOrderId: row.replaced_renewal_order_id ?? null,
+    preScheduledOrderId: row.pre_scheduled_order_id ?? null,
     slotSnapshotsJson: parseSnapshots(row.slot_snapshots_json),
     createdAt: row.created_at instanceof Date ? row.created_at : new Date(row.created_at),
   };
@@ -182,6 +186,25 @@ export class ScheduleBatchTaskMapper extends BaseMapper<ScheduleBatchTaskRow> {
     return rows.map(mapRowToScheduleBatchTaskRecord);
   }
 
+  async findByPreScheduledOrderId(
+    preScheduledOrderId: string,
+    client?: PoolClient
+  ): Promise<ScheduleBatchTaskRecord | null> {
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE pre_scheduled_order_id = $1
+      ORDER BY created_at DESC
+      LIMIT 1;
+    `;
+    const row = await this.executeQuerySingle<ScheduleBatchTaskRow>(
+      sql,
+      [preScheduledOrderId],
+      client
+    );
+    return row ? mapRowToScheduleBatchTaskRecord(row) : null;
+  }
+
   async insert(
     input: CreateScheduleBatchTaskDbInput,
     client: PoolClient
@@ -201,10 +224,11 @@ export class ScheduleBatchTaskMapper extends BaseMapper<ScheduleBatchTaskRow> {
         scheduled_count,
         remaining_unscheduled_count,
         replaced_renewal_order_id,
+        pre_scheduled_order_id,
         slot_snapshots_json,
         created_at
       ) VALUES (
-        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, NOW()
+        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb, NOW()
       )
       RETURNING *;
     `;
@@ -223,6 +247,7 @@ export class ScheduleBatchTaskMapper extends BaseMapper<ScheduleBatchTaskRow> {
         input.scheduledCount,
         input.remainingUnscheduledCount,
         input.replacedRenewalOrderId ?? null,
+        input.preScheduledOrderId ?? null,
         JSON.stringify(input.slotSnapshotsJson),
       ],
       client

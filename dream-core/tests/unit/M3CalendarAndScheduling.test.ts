@@ -4069,7 +4069,7 @@ describe('M3D Availability Board Mappers, Calendar teacherMeta & AvailabilityBoa
     ]);
     expect(executeQuery).toHaveBeenCalledTimes(2);
     expect(executeQuery.mock.calls[1][0]).toContain('FROM dream.teacher_slot_occupancies');
-    expect(executeQuery.mock.calls[1][0]).toContain("occupancy_kind = 'RENEWAL_HOLD'");
+    expect(executeQuery.mock.calls[1][0]).toContain("occupancy_kind IN ('RENEWAL_HOLD', 'PRE_SCHEDULE_HOLD')");
     expect(executeQuery.mock.calls[1][0]).toContain('UNNEST($2::date[], $3::time[])');
     expect(executeQuery.mock.calls[1][1]).toEqual(['stu_1', ['2026-12-08'], ['09:00']]);
     expect(holdConflicts).toHaveLength(1);

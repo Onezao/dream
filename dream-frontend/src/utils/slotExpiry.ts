@@ -60,10 +60,18 @@ export function isSlotNearStartUtc8(
   return deltaMs > 0 && deltaMs < NEAR_START_WINDOW_MS;
 }
 
+const NON_EXPIRING_EMPTY_COLORS = new Set<string>([
+  'RENEWAL_HOLD',
+  'PRE_SCHEDULE_FIXED_HOLD',
+  'PRE_SCHEDULE_TEMP_HOLD',
+  'GRAY_GROUP_OCCUPIED',
+]);
+
 /**
  * Display-only client recompute: flips ONLY expired no-lesson `GREEN_OPEN`
  * cells to `GRAY_EXPIRED`. `GRAY_OFF`, `RED_LEAVE`, `GRAY_LOCKED`,
- * `RENEWAL_HOLD`, `GRAY_GROUP_OCCUPIED`, and lesson cells keep their original color.
+ * `RENEWAL_HOLD`, `PRE_SCHEDULE_FIXED_HOLD`, `PRE_SCHEDULE_TEMP_HOLD`,
+ * `GRAY_GROUP_OCCUPIED`, and lesson cells keep their original color.
  */
 export function resolveEffectiveEmptyColor<T extends string>(
   color: T,
@@ -73,7 +81,7 @@ export function resolveEffectiveEmptyColor<T extends string>(
   hasLesson: boolean
 ): T | 'GRAY_EXPIRED' {
   if (hasLesson) return color;
-  if (color === 'RENEWAL_HOLD' || color === 'GRAY_GROUP_OCCUPIED') return color;
+  if (NON_EXPIRING_EMPTY_COLORS.has(color)) return color;
   if (!EXPIRABLE_EMPTY_COLORS.has(color)) return color;
   if (isSlotExpiredUtc8(lessonDate, slotStartAt, serverNowMs)) {
     return 'GRAY_EXPIRED';
@@ -83,7 +91,8 @@ export function resolveEffectiveEmptyColor<T extends string>(
 
 /**
  * Unified interaction/expiry predicate for no-lesson cells regardless of visual color.
- * Returns `false` for lessons (`timeslotId` present), `RENEWAL_HOLD`, and `GRAY_GROUP_OCCUPIED`.
+ * Returns `false` for lessons (`timeslotId` present), `RENEWAL_HOLD`,
+ * `PRE_SCHEDULE_FIXED_HOLD`, `PRE_SCHEDULE_TEMP_HOLD`, and `GRAY_GROUP_OCCUPIED`.
  */
 export function isExpiredNoLessonSlot(
   cell: {
@@ -95,7 +104,7 @@ export function isExpiredNoLessonSlot(
   serverNowMs: number
 ): boolean {
   if (Boolean(cell.timeslotId)) return false;
-  if (cell.color === 'RENEWAL_HOLD' || cell.color === 'GRAY_GROUP_OCCUPIED') return false;
+  if (cell.color && NON_EXPIRING_EMPTY_COLORS.has(cell.color)) return false;
   return isSlotExpiredUtc8(cell.lessonDate, cell.slotStartAt, serverNowMs);
 }
 

@@ -21,6 +21,7 @@ import {
   MonitorProfileMapper,
   ParentRenewalActionSchema,
   ReallocateCreditsSchema,
+  ScheduleBatchTaskMapper,
   SearchOrderStudentCandidatesQuerySchema,
   ShortIdSchema,
   StudentVerificationSummaryParamsSchema,
@@ -46,6 +47,7 @@ export interface OrdersRouteOptions {
   deductionSliceMapper?: CreditDeductionOrderSliceMapper;
   teacherSlotOccupancyMapper?: TeacherSlotOccupancyMapper;
   monitorProfileMapper?: MonitorProfileMapper;
+  scheduleBatchTaskMapper?: ScheduleBatchTaskMapper;
 }
 
 const OrderIdParamsSchema = z.object({
@@ -89,6 +91,7 @@ export const ordersRoutes: FastifyPluginAsync<OrdersRouteOptions> = async (
     deductionSliceMapper: options?.deductionSliceMapper,
     teacherSlotOccupancyMapper: options?.teacherSlotOccupancyMapper,
     monitorProfileMapper: options?.monitorProfileMapper,
+    scheduleBatchTaskMapper: options?.scheduleBatchTaskMapper,
   });
 
   const server = fastify.withTypeProvider<ZodTypeProvider>();

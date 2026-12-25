@@ -57,6 +57,8 @@ function makeOrderRow(overrides: Partial<CourseOrderRow> = {}): CourseOrderRow {
     renewal_cycle_start: '2026-12-01',
     renewal_target_key: '1v1:stu000000001:tch000000001',
     overdue_cancel_at: now,
+    pre_schedule_kind: null,
+    idempotency_key: null,
     hold_skip_reason: null,
     hold_skipped_weeks: null,
     linked_dissolved_class_id: null,
@@ -874,7 +876,7 @@ describe('M2A Auto-Renewal Data Layer (DI White-Box)', () => {
       expect(sql).not.toContain('SELECT DISTINCT');
       expect(sql).not.toContain('LEFT JOIN dream.teacher_profiles');
       expect(sql).toContain('o.holder_account_id = $1');
-      expect(sql).toContain("o.source = 'AUTO_RENEWAL'");
+      expect(sql).toContain("o.source IN ('AUTO_RENEWAL', 'PRE_SCHEDULED')");
       expect(sql).toContain("o.status = 'PENDING_CONFIRM'");
       expect(sql).toContain("o.order_kind = 'ONE_ON_ONE'");
       expect(sql).toContain('EXISTS (');
@@ -912,7 +914,7 @@ describe('M2A Auto-Renewal Data Layer (DI White-Box)', () => {
   });
 
   describe('TeacherSlotOccupancyMapper.listActiveHoldsByOrderId', () => {
-    it('lists RENEWAL_HOLD rows for an order in schedule order', async () => {
+    it('lists RENEWAL_HOLD and PRE_SCHEDULE_HOLD rows for an order in schedule order', async () => {
       const mockDb = createMockDb([makeOccupancyRow()]);
       const mapper = new TeacherSlotOccupancyMapper(mockDb);
 
@@ -929,9 +931,180 @@ describe('M2A Auto-Renewal Data Layer (DI White-Box)', () => {
       const sql = mockDb.executeQuery.mock.calls[0][0] as string;
       expect(sql).toContain('FROM dream.teacher_slot_occupancies');
       expect(sql).toContain('renewal_order_id = $1');
-      expect(sql).toContain("occupancy_kind = 'RENEWAL_HOLD'");
+      expect(sql).toContain("occupancy_kind IN ('RENEWAL_HOLD', 'PRE_SCHEDULE_HOLD')");
       expect(sql).toContain('ORDER BY lesson_date ASC, slot_start_at ASC');
       expect(mockDb.executeQuery.mock.calls[0][1]).toEqual(['ord000000001']);
+    });
+
+    it('tryInsertHoldOccupancies binds occupancyKind parameter and defaults to RENEWAL_HOLD', async () => {
+      const query = jest.fn().mockResolvedValue({
+        rows: [
+          makeOccupancyRow({ id: 'occ000000010', occupancy_kind: 'RENEWAL_HOLD' }),
+          makeOccupancyRow({ id: 'occ000000011', occupancy_kind: 'PRE_SCHEDULE_HOLD' }),
+        ],
+      });
+      const client = { query } as unknown as PoolClient;
+      const mapper = new TeacherSlotOccupancyMapper(undefined);
+      const start = new Date('2026-12-08T01:30:00Z');
+      const end = new Date('2026-12-08T02:00:00Z');
+
+      const inserted = await mapper.tryInsertHoldOccupancies(
+        [
+          {
+            id: 'occ000000010',
+            teacherId: 'tch000000001',
+            lessonDate: '2026-12-08',
+            slotStartAt: '09:30',
+            slotEndAt: '10:00',
+            lessonStartAt: start,
+            lessonEndAt: end,
+            renewalOrderId: 'ord000000001',
+            holdStudentProfileId: 'stu000000001',
+          },
+          {
+            id: 'occ000000011',
+            teacherId: 'tch000000001',
+            lessonDate: '2026-12-08',
+            slotStartAt: '10:00',
+            slotEndAt: '10:30',
+            lessonStartAt: start,
+            lessonEndAt: end,
+            occupancyKind: 'PRE_SCHEDULE_HOLD',
+            renewalOrderId: 'ord000000002',
+            holdStudentProfileId: 'stu000000001',
+          },
+        ],
+        client
+      );
+
+      expect(inserted.map((row) => row.occupancyKind)).toEqual([
+        'RENEWAL_HOLD',
+        'PRE_SCHEDULE_HOLD',
+      ]);
+      const [sql, params] = query.mock.calls[0] as [string, unknown[]];
+      expect(sql).not.toContain("'RENEWAL_HOLD'");
+      expect(params).toContain('RENEWAL_HOLD');
+      expect(params).toContain('PRE_SCHEDULE_HOLD');
+    });
+  });
+
+  describe('CourseOrderMapper Phase 1 PRE_SCHEDULED queries', () => {
+    it('findByIdempotencyKey maps pre_schedule_kind and idempotency_key', async () => {
+      const mockDb = createMockDb([
+        makeOrderRow({
+          id: 'ordpre000001',
+          source: 'PRE_SCHEDULED',
+          pre_schedule_kind: 'FIXED',
+          idempotency_key: 'idem_pre_1',
+        }),
+      ]);
+      const mapper = new CourseOrderMapper(mockDb);
+
+      const record = await mapper.findByIdempotencyKey('idem_pre_1');
+
+      expect(record?.preScheduleKind).toBe('FIXED');
+      expect(record?.idempotencyKey).toBe('idem_pre_1');
+      const [sql, params] = mockDb.getOne.mock.calls[0] as [string, unknown[]];
+      expect(sql).toContain('WHERE idempotency_key = $1');
+      expect(params).toEqual(['idem_pre_1']);
+    });
+
+    it('findActivePreScheduledByStudentTeacher filters student, teacher, PRE_SCHEDULED, kind, and PENDING_CONFIRM', async () => {
+      const mockDb = createMockDb([
+        makeOrderRow({
+          id: 'ordpre000002',
+          source: 'PRE_SCHEDULED',
+          pre_schedule_kind: 'TEMP',
+        }),
+      ]);
+      const mapper = new CourseOrderMapper(mockDb);
+
+      const records = await mapper.findActivePreScheduledByStudentTeacher(
+        'stu000000001',
+        'tch000000001',
+        'TEMP'
+      );
+
+      expect(records).toHaveLength(1);
+      expect(records[0].preScheduleKind).toBe('TEMP');
+      const [sql, params] = mockDb.executeQuery.mock.calls[0] as [string, unknown[]];
+      expect(sql).toContain("source = 'PRE_SCHEDULED'");
+      expect(sql).toContain('pre_schedule_kind = $3');
+      expect(sql).toContain("status = 'PENDING_CONFIRM'");
+      expect(params).toEqual(['stu000000001', 'tch000000001', 'TEMP']);
+    });
+
+    it('listOverdueHoldOrdersPending and listPendingHoldOrdersBetween include AUTO_RENEWAL and PRE_SCHEDULED', async () => {
+      const mockDb = createMockDb([makeOrderRow({ source: 'PRE_SCHEDULED', pre_schedule_kind: 'FIXED' })]);
+      const mapper = new CourseOrderMapper(mockDb);
+      const now = new Date('2026-12-10T00:00:00Z');
+      const until = new Date('2026-12-12T00:00:00Z');
+
+      await mapper.listOverdueHoldOrdersPending(now, 50, 10);
+      expect(mockDb.executeQuery.mock.calls[0][0]).toContain(
+        "source IN ('AUTO_RENEWAL', 'PRE_SCHEDULED')"
+      );
+      expect(mockDb.executeQuery.mock.calls[0][1]).toEqual([now, 50, 10]);
+
+      await mapper.listPendingHoldOrdersBetween(now, until, 100);
+      expect(mockDb.executeQuery.mock.calls[1][0]).toContain(
+        "source IN ('AUTO_RENEWAL', 'PRE_SCHEDULED')"
+      );
+      expect(mockDb.executeQuery.mock.calls[1][1]).toEqual([now, until, 100]);
+    });
+
+    it('updatePreScheduledOrder updates fields with optimistic lock scoped to PRE_SCHEDULED', async () => {
+      const boundary = new Date('2026-12-15T00:00:00Z');
+      const query = jest.fn().mockResolvedValue({
+        rows: [
+          makeOrderRow({
+            id: 'ordpre000003',
+            source: 'PRE_SCHEDULED',
+            pre_schedule_kind: 'FIXED',
+            has_extra_prep_fee: true,
+            total_lessons: 8,
+            expected_points: 960,
+            received_points: 960,
+            edit_version: 2,
+          }),
+        ],
+      });
+      const client = { query } as unknown as PoolClient;
+      const mapper = new CourseOrderMapper(undefined);
+
+      const updated = await mapper.updatePreScheduledOrder(
+        'ordpre000003',
+        1,
+        {
+          totalLessons: 8,
+          expectedPoints: 960,
+          receivedPoints: 960,
+          hasExtraPrepFee: true,
+          intendedTeacherProfileId: 'tch000000002',
+          overdueCancelAt: boundary,
+          forceSubmitReason: 'Agreed discount',
+        },
+        client
+      );
+
+      expect(updated?.editVersion).toBe(2);
+      const [sql, params] = query.mock.calls[0] as [string, unknown[]];
+      expect(sql).toContain("source = 'PRE_SCHEDULED'");
+      expect(sql).toContain("status = 'PENDING_CONFIRM'");
+      expect(sql).toContain('has_extra_prep_fee = $7');
+      expect(sql).toContain('intended_teacher_profile_id = $8');
+      expect(sql).toContain('overdue_cancel_at = $9');
+      expect(params).toEqual([
+        'ordpre000003',
+        1,
+        8,
+        960,
+        960,
+        'Agreed discount',
+        true,
+        'tch000000002',
+        boundary,
+      ]);
     });
   });
 

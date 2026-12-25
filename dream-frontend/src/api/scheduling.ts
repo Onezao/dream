@@ -58,6 +58,27 @@ export interface AvailabilityBoardDto {
   teachers: AvailabilityTeacherSummary[];
 }
 
+export interface PreScheduleSubmitConfig {
+  enabled: boolean;
+  useExistingSameTierCredits?: boolean;
+  confirmDuplicatePreSchedule?: boolean;
+  hasExtraPrepFee?: boolean;
+  receivedPoints?: number;
+  forceSubmit?: boolean;
+  forceReason?: string;
+}
+
+export interface PreScheduledOrderSummaryDto {
+  id: string;
+  source: 'MANUAL' | 'AUTO_RENEWAL' | 'QUICK_BOOKING' | 'PRE_SCHEDULED';
+  preScheduleKind: 'FIXED' | 'TEMP' | null;
+  status: 'PENDING_CONFIRM' | 'PAID' | 'CANCELLED';
+  totalLessons: number;
+  expectedPoints: number | null;
+  receivedPoints: number;
+  overdueCancelAt: string | null;
+}
+
 export interface SubmitSchedulingBatchPayload {
   mode: SchedulingBatchMode;
   teacherId: string;
@@ -66,14 +87,17 @@ export interface SubmitSchedulingBatchPayload {
   priceTierPoints?: number;
   slots: Array<{ lessonDate: string; slotStartAt: string }>;
   idempotencyKey?: string;
+  preSchedule?: PreScheduleSubmitConfig;
 }
 
 export interface SubmitSchedulingBatchResult {
-  batchId: string;
+  batchId: string | null;
   scheduledCount: number;
+  heldCount?: number;
   remainingUnscheduledCount: number;
   slotIds: string[];
   replacedRenewalOrderId: string | null;
+  preScheduledOrder?: PreScheduledOrderSummaryDto | null;
   idempotent: boolean;
   conflictWarnings?: Array<{
     studentProfileId: string;

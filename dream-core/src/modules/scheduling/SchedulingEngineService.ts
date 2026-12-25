@@ -23,7 +23,14 @@ import {
   TeacherSlotOccupancyMapper,
 } from '../../db/TeacherSlotOccupancyMapper.js';
 import { TimeslotMapper } from '../../db/TimeslotMapper.js';
-import type { OrderDeductionPort, TimeslotRecord } from '../orders/orders.types.js';
+import type {
+  AutoRenewalNotificationPort,
+  CourseOrderRecord,
+  OrderDeductionPort,
+  PreScheduleKind,
+  PreScheduledOrderSummaryDto,
+  TimeslotRecord,
+} from '../orders/orders.types.js';
 import type { ScheduleHoldPort } from '../orders/ScheduleHoldPort.js';
 import type { TeacherOwnershipQueryPort } from '../attendance/attendance.types.js';
 import {
@@ -79,16 +86,19 @@ export interface SchedulingEngineServiceDeps {
   scheduleHoldPort?: ScheduleHoldPort;
   teacherOwnershipPort?: TeacherOwnershipQueryPort;
   notificationPort?: SchedulingNotificationPort;
+  autoRenewalNotificationPort?: AutoRenewalNotificationPort;
   studentScheduleConflictChecker?: StudentScheduleConflictChecker;
   now?: () => number;
 }
 
 export interface SubmitSchedulingBatchResult {
-  batchId: string;
+  batchId: string | null;
   scheduledCount: number;
+  heldCount?: number;
   remainingUnscheduledCount: number;
   slotIds: string[];
   replacedRenewalOrderId: string | null;
+  preScheduledOrder?: PreScheduledOrderSummaryDto | null;
   idempotent: boolean;
   conflictWarnings?: Array<{ studentProfileId: string; conflictType: '1V1' | 'HOLD' }>;
 }
@@ -132,6 +142,7 @@ export class SchedulingEngineService {
   private readonly scheduleHoldPort?: ScheduleHoldPort;
   private readonly teacherOwnershipPort?: TeacherOwnershipQueryPort;
   private readonly notificationPort?: SchedulingNotificationPort;
+  private readonly autoRenewalNotificationPort?: AutoRenewalNotificationPort;
   private readonly conflictChecker: StudentScheduleConflictChecker;
   private readonly now: () => number;
 
@@ -155,6 +166,7 @@ export class SchedulingEngineService {
     this.scheduleHoldPort = deps.scheduleHoldPort;
     this.teacherOwnershipPort = deps.teacherOwnershipPort;
     this.notificationPort = deps.notificationPort;
+    this.autoRenewalNotificationPort = deps.autoRenewalNotificationPort;
     this.conflictChecker =
       deps.studentScheduleConflictChecker ??
       new StudentScheduleConflictChecker({
@@ -278,6 +290,10 @@ export class SchedulingEngineService {
 
     if (actor.role === 'TEACHER') {
       throw new ApiError('Teachers cannot submit scheduling batches', 403, 'FORBIDDEN');
+    }
+
+    if (input.preSchedule?.enabled) {
+      return this.submitPreScheduleBatch(input, actor);
     }
 
     if (input.idempotencyKey) {
@@ -914,6 +930,497 @@ export class SchedulingEngineService {
     }
 
     return txResult;
+  }
+
+  private resolveEffectivePriceTierInfo(
+    teacherCtx: TeacherScheduleContext | null | undefined,
+    lessonDate: string
+  ): { tierId: string; points: number } | null {
+    if (!teacherCtx) {
+      return null;
+    }
+    if (
+      teacherCtx.pendingPriceSchedule &&
+      lessonDate >= teacherCtx.pendingPriceSchedule.effectiveDate
+    ) {
+      return {
+        tierId: teacherCtx.pendingPriceSchedule.toPriceTierId,
+        points: teacherCtx.pendingPriceSchedule.toPricePoints,
+      };
+    }
+    if (teacherCtx.currentPriceTierId && teacherCtx.currentPricePoints !== null) {
+      return {
+        tierId: teacherCtx.currentPriceTierId,
+        points: teacherCtx.currentPricePoints,
+      };
+    }
+    return null;
+  }
+
+  private toPreScheduledOrderSummary(order: CourseOrderRecord): PreScheduledOrderSummaryDto {
+    return {
+      id: order.id,
+      source: order.source,
+      preScheduleKind: order.preScheduleKind ?? 'FIXED',
+      status: order.status,
+      totalLessons: order.totalLessons,
+      expectedPoints: order.expectedPoints,
+      receivedPoints: order.receivedPoints,
+      overdueCancelAt: order.overdueCancelAt ? order.overdueCancelAt.toISOString() : null,
+    };
+  }
+
+  private async submitPreScheduleBatch(
+    input: ReturnType<typeof SubmitSchedulingBatchSchema.parse>,
+    actor: SchedulingActorContext
+  ): Promise<SubmitSchedulingBatchResult> {
+    const preConfig = input.preSchedule!;
+    if (input.mode !== 'FIXED_4W' && input.mode !== 'TEMP_1V1') {
+      throw new ApiError(
+        'Pre-schedule hold is only supported for 1v1 scheduling modes',
+        400,
+        'PRE_SCHEDULE_MODE_UNSUPPORTED'
+      );
+    }
+    if (!input.studentProfileId) {
+      throw new ApiError(
+        'studentProfileId is required for 1v1 pre-schedule hold',
+        400,
+        'VALIDATION_ERROR'
+      );
+    }
+    if (!this.orderDeductionPort?.createPreScheduledOrderWithClient) {
+      throw new ApiError('Order deduction port is not configured', 503, 'GUARD_NOT_READY');
+    }
+    if (!this.scheduleHoldPort || !this.scheduleHoldPort.isReady()) {
+      throw new ApiError('Schedule hold port is not ready', 503, 'GUARD_NOT_READY');
+    }
+
+    const teacherCtx = this.teacherScheduleQueryPort
+      ? await this.teacherScheduleQueryPort.getScheduleContext(input.teacherId)
+      : null;
+
+    const isAdminActor = actor.role === 'ADMIN' || actor.isPermanentMasterAdmin === true;
+    const isResponsibleMonitor =
+      actor.role === 'MONITOR' &&
+      teacherCtx !== null &&
+      actor.monitorProfileId != null &&
+      teacherCtx.monitorProfileId === actor.monitorProfileId;
+    if (!isAdminActor && !isResponsibleMonitor) {
+      throw new ApiError(
+        'Only an administrator or the teacher responsible monitor can create pre-schedule holds',
+        403,
+        'FORBIDDEN_PRE_SCHEDULE_TEACHER'
+      );
+    }
+
+    const preScheduleKind: PreScheduleKind = input.mode === 'FIXED_4W' ? 'FIXED' : 'TEMP';
+    const nowMs = this.now();
+    const minLeadMs = preScheduleKind === 'FIXED' ? 24 * 3_600_000 : 3 * 3_600_000;
+
+    // Build & sort requested 30m slots chronologically (lessonStartAt ASC)
+    const lessonUnits = input.slots
+      .map((s) => TimeSlotClock.computeSlot30m(s.lessonDate, s.slotStartAt))
+      .sort((a, b) => a.lessonStartAt.getTime() - b.lessonStartAt.getTime());
+
+    // Validate uniform effective price tier across all requested slots (no crossing pending price change)
+    let effectiveTier: { tierId: string; points: number } | null = null;
+    for (const unit of lessonUnits) {
+      const tier = this.resolveEffectivePriceTierInfo(teacherCtx, unit.lessonDate);
+      if (!tier) {
+        throw new ApiError(
+          'Teacher has no effective price tier for the selected date',
+          409,
+          'NO_EFFECTIVE_TIER'
+        );
+      }
+      if (effectiveTier === null) {
+        effectiveTier = tier;
+      } else if (effectiveTier.points !== tier.points) {
+        throw new ApiError(
+          'Pre-schedule slots cannot cross a pending teacher price change date',
+          400,
+          'PRE_SCHEDULE_CROSS_PRICE_CHANGE'
+        );
+      }
+    }
+    const resolvedTier = effectiveTier!;
+
+    const txResult = await this.runTx(async (client) => {
+      // 1. Idempotency check FIRST (handles both pure pre-schedule K=0 and hybrid K>0)
+      if (input.idempotencyKey) {
+        const existingOrder = this.orderDeductionPort!.findPreScheduledByIdempotencyKey
+          ? await this.orderDeductionPort!.findPreScheduledByIdempotencyKey(
+              client,
+              input.idempotencyKey
+            )
+          : null;
+        const existingBatch = await this.scheduleBatchTaskMapper.findByIdempotencyKey(
+          input.idempotencyKey,
+          client
+        );
+        if (existingOrder || existingBatch) {
+          return {
+            result: {
+              batchId: existingBatch?.id ?? null,
+              scheduledCount: existingBatch?.scheduledCount ?? 0,
+              heldCount: existingOrder?.totalLessons ?? 0,
+              remainingUnscheduledCount: existingBatch?.remainingUnscheduledCount ?? 0,
+              slotIds: existingBatch?.slotSnapshotsJson.map((s) => s.timeslotId) ?? [],
+              replacedRenewalOrderId: existingBatch?.replacedRenewalOrderId ?? null,
+              preScheduledOrder: existingOrder
+                ? this.toPreScheduledOrderSummary(existingOrder)
+                : null,
+              idempotent: true,
+            } satisfies SubmitSchedulingBatchResult,
+            createdOrder: null as CourseOrderRecord | null,
+            scheduledUnits: [] as ExpandedSlot30m[],
+          };
+        }
+      }
+
+      // 2. Duplicate pre-schedule check (non-blocking confirmation gate)
+      if (
+        !preConfig.confirmDuplicatePreSchedule &&
+        this.orderDeductionPort!.findActivePreScheduledByStudentTeacher
+      ) {
+        const duplicates = await this.orderDeductionPort!.findActivePreScheduledByStudentTeacher(
+          client,
+          input.studentProfileId!,
+          input.teacherId,
+          preScheduleKind
+        );
+        if (duplicates.length > 0) {
+          throw new ApiError(
+            'An active pre-schedule order already exists for this student, teacher, and kind',
+            409,
+            'DUPLICATE_PRE_SCHEDULE_CONFIRM_REQUIRED',
+            {
+              existingOrders: duplicates.map((o) => ({
+                id: o.id,
+                totalLessons: o.totalLessons,
+                overdueCancelAt: o.overdueCancelAt ? o.overdueCancelAt.toISOString() : null,
+              })),
+            }
+          );
+        }
+      }
+
+      // 3. Strict lock order: student -> overrides -> unscheduled TS (FIFO) -> occupancies
+      const student = await this.studentProfileMapper.findByIdForUpdate(
+        input.studentProfileId!,
+        client
+      );
+      if (!student) {
+        throw new ApiError(
+          `Student profile '${input.studentProfileId}' not found`,
+          404,
+          'STUDENT_NOT_FOUND'
+        );
+      }
+
+      const overrides = await this.slotOverrideMapper.lockByTeacherSlots(
+        input.teacherId,
+        lessonUnits.map((s) => ({ lessonDate: s.lessonDate, slotStartAt: s.slotStartAt })),
+        client
+      );
+      this.assertTeacherAvailableForSlots(lessonUnits, overrides, teacherCtx, {
+        allowCrossPriceChange: true,
+      });
+
+      // 4. Mode-1 hybrid split: allocate earliest K slots to existing same-tier unscheduled TS
+      //    (strictly BEFORE locking occupancies via conflictChecker to prevent deadlocks)
+      const useCredits = preConfig.useExistingSameTierCredits !== false;
+      const lockedTimeslots = useCredits
+        ? await this.timeslotMapper.lockUnscheduled1v1ForScheduling(
+            input.studentProfileId!,
+            resolvedTier.points,
+            lessonUnits.length,
+            client
+          )
+        : [];
+      const formalCount = lockedTimeslots.length;
+      const formalUnits = lessonUnits.slice(0, formalCount);
+      const heldUnits = lessonUnits.slice(formalCount);
+
+      await this.conflictChecker.assertNoOverlap([input.studentProfileId!], lessonUnits, client);
+
+      // 5. Validate lead times for gap hold slots
+      for (const unit of heldUnits) {
+        if (unit.lessonStartAt.getTime() - nowMs < minLeadMs) {
+          throw new ApiError(
+            preScheduleKind === 'FIXED'
+              ? 'Fixed pre-schedule hold requires at least 24 hours lead time'
+              : 'Temporary pre-schedule hold requires at least 3 hours lead time',
+            400,
+            preScheduleKind === 'FIXED'
+              ? 'PRE_SCHEDULE_TOO_CLOSE_FIXED'
+              : 'PRE_SCHEDULE_TOO_CLOSE_TEMP'
+          );
+        }
+      }
+
+      // 6. Auto-renewal conflict handling (FIXED_4W with gap holds)
+      let replacedRenewalOrderId: string | null = null;
+      if (input.mode === 'FIXED_4W' && this.orderDeductionPort && input.studentProfileId) {
+        const renewalCheck = await this.orderDeductionPort.checkActiveAutoRenewalOrders(
+          client,
+          input.studentProfileId
+        );
+        if (renewalCheck.hasProofPendingOrder) {
+          throw new ApiError(
+            'Active auto-renewal order has uploaded proof pending review',
+            409,
+            'AUTO_RENEWAL_PROOF_PENDING'
+          );
+        }
+        for (const renewalOrderId of renewalCheck.pendingOrderIds) {
+          if (this.scheduleHoldPort && this.scheduleHoldPort.isReady()) {
+            await this.scheduleHoldPort.releaseHolds(
+              client,
+              renewalOrderId,
+              'REPLACED_BY_FIXED_BATCH'
+            );
+          }
+          await this.orderDeductionPort.cancelOrderWithClient(
+            client,
+            renewalOrderId,
+            actor.accountId,
+            'REPLACED_BY_FIXED_BATCH'
+          );
+          replacedRenewalOrderId = renewalOrderId;
+        }
+      }
+
+      // 7. Create PRE_SCHEDULED order and reserve PRE_SCHEDULE_HOLD occupancies for gap slots
+      let createdOrder: CourseOrderRecord | null = null;
+      if (heldUnits.length > 0) {
+        const earliestHoldStartMs = heldUnits[0].lessonStartAt.getTime();
+        const overdueCancelAt =
+          preScheduleKind === 'FIXED'
+            ? new Date(
+                Math.min(nowMs + 48 * 3_600_000, earliestHoldStartMs - 24 * 3_600_000)
+              )
+            : new Date(earliestHoldStartMs - 3 * 3_600_000);
+
+        createdOrder = await this.orderDeductionPort!.createPreScheduledOrderWithClient!(client, {
+          studentProfileId: input.studentProfileId!,
+          teacherProfileId: input.teacherId,
+          preScheduleKind,
+          priceTierId: resolvedTier.tierId,
+          priceTierPoints: resolvedTier.points,
+          lessonCount: heldUnits.length,
+          hasExtraPrepFee: Boolean(preConfig.hasExtraPrepFee),
+          receivedPoints: preConfig.receivedPoints,
+          forceSubmit: Boolean(preConfig.forceSubmit),
+          forceReason: preConfig.forceReason,
+          overdueCancelAt,
+          idempotencyKey: input.idempotencyKey ?? null,
+          actorAccountId: actor.accountId,
+          actorRole: isAdminActor ? 'ADMIN' : 'MONITOR',
+        });
+
+        await this.scheduleHoldPort!.reserveExplicitHolds(client, {
+          orderId: createdOrder.id,
+          occupancyKind: 'PRE_SCHEDULE_HOLD',
+          teacherId: input.teacherId,
+          studentProfileId: input.studentProfileId!,
+          slots: heldUnits.map((u) => ({
+            lessonDate: u.lessonDate,
+            slotStartAt: u.slotStartAt,
+          })),
+        });
+      }
+
+      // 8. Schedule formal K slots (if K > 0) & record batch linked to preScheduledOrderId
+      let batchId: string | null = null;
+      const snapshots: ScheduleBatchSlotSnapshot[] = [];
+      let remainingUnscheduledCount = 0;
+
+      if (formalCount > 0) {
+        batchId = generateShortUuid();
+        const occupancyInputs: CreateTeacherSlotOccupancyDbInput[] = [];
+        const scheduleKind = input.mode === 'TEMP_1V1' ? 'TEMP' : 'FIXED';
+
+        for (let i = 0; i < formalCount; i += 1) {
+          const unit = formalUnits[i];
+          const ts = lockedTimeslots[i];
+
+          await this.timeslotMapper.markScheduled(
+            {
+              id: ts.id,
+              scheduleKind,
+              lessonDate: unit.lessonDate,
+              slotStartAt: unit.slotStartAt,
+              slotEndAt: unit.slotEndAt,
+              lessonStartAt: unit.lessonStartAt,
+              lessonEndAt: unit.lessonEndAt,
+              originalTeacherId: input.teacherId,
+              currentTeacherId: input.teacherId,
+              actualStudentProfileId: input.studentProfileId!,
+              scheduleBatchId: batchId,
+            },
+            client
+          );
+
+          occupancyInputs.push({
+            teacherId: input.teacherId,
+            lessonDate: unit.lessonDate,
+            slotStartAt: unit.slotStartAt,
+            slotEndAt: unit.slotEndAt,
+            lessonStartAt: unit.lessonStartAt,
+            lessonEndAt: unit.lessonEndAt,
+            occupancyKind: 'LESSON_PRIMARY',
+            timeslotId: ts.id,
+          });
+
+          snapshots.push({
+            timeslotId: ts.id,
+            lessonDate: unit.lessonDate,
+            slotStartAt: unit.slotStartAt,
+            slotEndAt: unit.slotEndAt,
+            orderId: ts.orderId,
+          });
+        }
+
+        occupancyInputs.sort((a, b) =>
+          `${a.lessonDate}|${a.slotStartAt}`.localeCompare(`${b.lessonDate}|${b.slotStartAt}`)
+        );
+
+        try {
+          await this.occupancyMapper.insertOccupanciesStrict(occupancyInputs, client);
+        } catch (err) {
+          if (isPgUniqueViolation(err)) {
+            throw new ApiError(
+              'Requested slot conflicts with an existing occupancy',
+              409,
+              'SLOT_CONFLICT_DETECTED'
+            );
+          }
+          throw err;
+        }
+
+        remainingUnscheduledCount = Math.max(
+          0,
+          (await this.timeslotMapper.countEffectiveByStudent(input.studentProfileId!, client)) -
+            formalCount
+        );
+
+        await this.scheduleBatchTaskMapper.insert(
+          {
+            id: batchId,
+            idempotencyKey: input.idempotencyKey ?? null,
+            batchMode: input.mode,
+            operatorId: actor.accountId,
+            operatorRole: actor.role,
+            teacherId: input.teacherId,
+            studentProfileId: input.studentProfileId!,
+            classId: null,
+            priceTierPoints: resolvedTier.points,
+            scheduledCount: formalCount,
+            remainingUnscheduledCount,
+            replacedRenewalOrderId,
+            preScheduledOrderId: createdOrder?.id ?? null,
+            slotSnapshotsJson: snapshots,
+          },
+          client
+        );
+
+        await this.entityStateLogMapper.append(
+          {
+            entityType: 'SCHEDULE_BATCH',
+            entityId: batchId,
+            fromStatus: 'UNSCHEDULED',
+            toStatus: 'SCHEDULED',
+            actorAccountId: actor.accountId,
+            reason: input.mode,
+            contextJson: {
+              teacherId: input.teacherId,
+              scheduledCount: formalCount,
+              heldCount: heldUnits.length,
+              preScheduledOrderId: createdOrder?.id ?? null,
+              replacedRenewalOrderId,
+            },
+          },
+          client
+        );
+      }
+
+      return {
+        result: {
+          batchId,
+          scheduledCount: formalCount,
+          heldCount: heldUnits.length,
+          remainingUnscheduledCount,
+          slotIds: snapshots.map((s) => s.timeslotId),
+          replacedRenewalOrderId,
+          preScheduledOrder: createdOrder ? this.toPreScheduledOrderSummary(createdOrder) : null,
+          idempotent: false,
+        } satisfies SubmitSchedulingBatchResult,
+        createdOrder,
+        scheduledUnits: formalUnits,
+      };
+    });
+
+    // 9. Post-commit notifications
+    // Only formally scheduled K slots notify the teacher. Held gap slots NEVER notify teacher.
+    if (
+      !txResult.result.idempotent &&
+      txResult.result.scheduledCount > 0 &&
+      txResult.result.batchId &&
+      this.notificationPort
+    ) {
+      const slotSummary =
+        txResult.scheduledUnits
+          .slice(0, 3)
+          .map((s) => `${s.lessonDate} ${s.slotStartAt}-${s.slotEndAt}`)
+          .join('; ') +
+        (txResult.scheduledUnits.length > 3 ? ` (+${txResult.scheduledUnits.length - 3})` : '');
+      try {
+        await this.notificationPort.notifyBatchScheduled({
+          teacherId: input.teacherId,
+          batchId: txResult.result.batchId,
+          mode: input.mode,
+          scheduledCount: txResult.result.scheduledCount,
+          crossGroup: false,
+          targetMonitorProfileId: teacherCtx?.monitorProfileId ?? null,
+          actorAccountId: actor.accountId,
+          actorName: actor.accountName ?? actor.accountId,
+          studentProfileId: input.studentProfileId ?? null,
+          slotSummary,
+          classId: null,
+          replacedRenewalOrderId: txResult.result.replacedRenewalOrderId,
+          firstLessonStartAtMs: txResult.scheduledUnits[0]?.lessonStartAt.getTime() ?? null,
+        });
+      } catch {
+        // Post-commit notification must not fail committed scheduling transaction
+      }
+    }
+
+    // Dispatch PRE_SCHEDULE_CREATED to formal student's parent (trial student skips parent notification)
+    if (
+      !txResult.result.idempotent &&
+      txResult.createdOrder &&
+      txResult.createdOrder.parentAccountId &&
+      this.autoRenewalNotificationPort
+    ) {
+      try {
+        await this.autoRenewalNotificationPort.dispatchAfterCommit({
+          type: 'PRE_SCHEDULE_CREATED',
+          orderId: txResult.createdOrder.id,
+          targetKey: `PRE_SCHED_CREATED:${txResult.createdOrder.id}`,
+          kind: 'ONE_ON_ONE',
+          holderAccountId: txResult.createdOrder.holderAccountId,
+          parentAccountId: txResult.createdOrder.parentAccountId,
+          classId: null,
+          overdueCancelAt: txResult.createdOrder.overdueCancelAt,
+        });
+      } catch {
+        // Post-commit parent notification must not fail committed transaction
+      }
+    }
+
+    return txResult.result;
   }
 
   async quickBookWithTempOrder(

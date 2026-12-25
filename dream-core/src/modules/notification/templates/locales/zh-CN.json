@@ -412,6 +412,78 @@
       "actionLabel": "查看清退记录",
       "emailSubject": "管理员代清退通知：{{orderNo}}"
     },
+    "M4B_PRE_SCHEDULE_CREATED": {
+      "title": "已为您预占上课档期，请及时付款",
+      "summary": "{{studentName}} · {{scheduleText}} · 截止 {{deadlineAt}}",
+      "lead": "教务已为您预占以下上课档期并生成待付款订单，请在截止时间前完成付款并上传凭证，逾期将自动释放档期。",
+      "bullets": [
+        { "key": "orderNo", "label": "订单号", "value": "**{{orderNo}}**" },
+        { "key": "student", "label": "学员档案", "value": "**{{studentName}}**" },
+        { "key": "teacher", "label": "授课老师", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "预占时段", "value": "**{{scheduleText}}**" },
+        { "key": "price", "label": "价位与金额", "value": "**{{priceText}}**" },
+        { "key": "deadline", "label": "付款截止", "value": "**{{deadlineAt}}**" }
+      ],
+      "actionLabel": "去付款 / 上传凭证",
+      "emailSubject": "预排待付通知：{{studentName}}"
+    },
+    "M4B_PRE_SCHEDULE_REMINDER": {
+      "title": "预占档期即将到期，请尽快付款",
+      "summary": "{{studentName}} · 截止 {{deadlineAt}} · {{priceText}}",
+      "lead": "您预占的上课档期即将超过付款截止时间，请尽快完成付款并上传凭证以免档期自动释放。",
+      "bullets": [
+        { "key": "orderNo", "label": "订单号", "value": "**{{orderNo}}**" },
+        { "key": "student", "label": "学员档案", "value": "**{{studentName}}**" },
+        { "key": "teacher", "label": "授课老师", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "预占时段", "value": "**{{scheduleText}}**" },
+        { "key": "price", "label": "价位与金额", "value": "**{{priceText}}**" },
+        { "key": "deadline", "label": "付款截止", "value": "**{{deadlineAt}}**" }
+      ],
+      "actionLabel": "立即处理付款",
+      "emailSubject": "预占档期即将到期提醒：{{studentName}}"
+    },
+    "M4B_PRE_SCHEDULE_UPDATED": {
+      "title": "预排订单档期或金额已更新",
+      "summary": "{{studentName}} · {{scheduleText}} · {{priceText}}",
+      "lead": "您的预排待付订单已更新最新排期或费用明细，请查看确认后在截止时间前完成付款。",
+      "bullets": [
+        { "key": "orderNo", "label": "订单号", "value": "**{{orderNo}}**" },
+        { "key": "student", "label": "学员档案", "value": "**{{studentName}}**" },
+        { "key": "teacher", "label": "授课老师", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "最新时段", "value": "**{{scheduleText}}**" },
+        { "key": "price", "label": "最新价位", "value": "**{{priceText}}**" },
+        { "key": "deadline", "label": "付款截止", "value": "**{{deadlineAt}}**" }
+      ],
+      "actionLabel": "查看最新订单",
+      "emailSubject": "预排订单更新通知：{{studentName}}"
+    },
+    "M4B_PRE_SCHEDULE_PARENT_CANCELLED": {
+      "title": "家长已取消本次预排订单",
+      "summary": "{{studentName}} · {{orderNo}} · 预占档期已释放",
+      "lead": "家长已主动取消本次预排待付订单，对应预占档期已自动释放。",
+      "bullets": [
+        { "key": "orderNo", "label": "订单号", "value": "**{{orderNo}}**" },
+        { "key": "student", "label": "学员档案", "value": "**{{studentName}}**" },
+        { "key": "teacher", "label": "授课老师", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "已释放时段", "value": "**{{scheduleText}}**" }
+      ],
+      "actionLabel": "查看订单详情",
+      "emailSubject": "家长已取消预排订单：{{studentName}}"
+    },
+    "M4B_PRE_SCHEDULE_OVERDUE_RELEASED": {
+      "title": "预排订单已逾期作废，档期已释放",
+      "summary": "{{studentName}} · {{orderNo}} · 预占档期已释放",
+      "lead": "该预排待付订单已超过付款截止时间且未上传凭证，系统已自动作废订单并释放对应预占档期。",
+      "bullets": [
+        { "key": "orderNo", "label": "订单号", "value": "**{{orderNo}}**" },
+        { "key": "student", "label": "学员档案", "value": "**{{studentName}}**" },
+        { "key": "teacher", "label": "授课老师", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "已释放时段", "value": "**{{scheduleText}}**" },
+        { "key": "deadline", "label": "原截止时间", "value": "**{{deadlineAt}}**" }
+      ],
+      "actionLabel": "查看订单详情",
+      "emailSubject": "预排订单逾期释放通知：{{studentName}}"
+    },
     "M2B_ANOMALY_REFUND_COLLAB": {
       "title": "异常退款协同知会（课次已退回待排）",
       "summary": "{{studentName}} · {{teacherName}} · {{scheduleText}}",

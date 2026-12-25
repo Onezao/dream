@@ -166,6 +166,16 @@ function resolveTemplateKey(type: AutoRenewalNotificationEvent['type']): Notific
       return 'M2A_PARENT_DECLINED';
     case 'PROOF_REJECTED':
       return 'M2A_PROOF_REJECTED';
+    case 'PRE_SCHEDULE_CREATED':
+      return 'M4B_PRE_SCHEDULE_CREATED';
+    case 'PRE_SCHEDULE_REMINDER':
+      return 'M4B_PRE_SCHEDULE_REMINDER';
+    case 'PRE_SCHEDULE_UPDATED':
+      return 'M4B_PRE_SCHEDULE_UPDATED';
+    case 'PRE_SCHEDULE_PARENT_CANCELLED':
+      return 'M4B_PRE_SCHEDULE_PARENT_CANCELLED';
+    case 'PRE_SCHEDULE_OVERDUE_RELEASED':
+      return 'M4B_PRE_SCHEDULE_OVERDUE_RELEASED';
   }
 }
 
@@ -177,6 +187,7 @@ function cardSurfaceFor(type: AutoRenewalNotificationEvent['type']): CardSurface
     case 'SKIPPED_RESIGNATION':
     case 'SKIPPED_HANDOVER_FROZEN':
     case 'SKIPPED_NO_EFFECTIVE_TIER':
+    case 'PRE_SCHEDULE_PARENT_CANCELLED':
       return 'NEUTRAL';
     case 'PARENT_PROOF_UPLOADED':
     case 'PARENT_DECLINED':
@@ -402,7 +413,9 @@ export class AutoRenewalNotificationAdapter implements AutoRenewalNotificationPo
 
     const templateKey = resolveTemplateKey(event.type);
     const cycleStart = order?.renewalCycleStart ?? event.cycleStart ?? null;
-    const dedupKey = this.buildDedupKey(event, cycleStart);
+    const isPreScheduled =
+      order?.source === 'PRE_SCHEDULED' || event.type.startsWith('PRE_SCHEDULE_');
+    const dedupKey = this.buildDedupKey(event, cycleStart, isPreScheduled);
     const cardSurface = cardSurfaceFor(event.type);
     const route = event.orderId ? `/orders/${event.orderId}` : '/workspace/ops-todos';
 
@@ -526,6 +539,25 @@ export class AutoRenewalNotificationAdapter implements AutoRenewalNotificationPo
         add(event.teacherMonitorAccountId ?? null, 'MONITOR', true);
         add(holderAccountId, 'MONITOR', true);
         break;
+      case 'PRE_SCHEDULE_CREATED':
+      case 'PRE_SCHEDULE_REMINDER':
+      case 'PRE_SCHEDULE_UPDATED':
+        // Formal parent only (Email + in-app light yellow card); zero teacher notification.
+        if (event.kind === 'ONE_ON_ONE') {
+          add(parentAccountId, 'PARENT', true);
+        }
+        break;
+      case 'PRE_SCHEDULE_PARENT_CANCELLED':
+        // Holder monitor only (in-app neutral card, no email); zero teacher notification.
+        add(holderAccountId, 'MONITOR', false);
+        break;
+      case 'PRE_SCHEDULE_OVERDUE_RELEASED':
+        // Formal parent + holder monitor (in-app light yellow card, NO email); zero teacher notification.
+        if (event.kind === 'ONE_ON_ONE') {
+          add(parentAccountId, 'PARENT', false);
+        }
+        add(holderAccountId, 'MONITOR', false);
+        break;
       default:
         break;
     }
@@ -533,7 +565,34 @@ export class AutoRenewalNotificationAdapter implements AutoRenewalNotificationPo
     return recipients;
   }
 
-  private buildDedupKey(event: AutoRenewalNotificationEvent, cycleStart: string | null): string {
+  private buildDedupKey(
+    event: AutoRenewalNotificationEvent,
+    cycleStart: string | null,
+    isPreScheduled = false
+  ): string {
+    if (isPreScheduled) {
+      const orderAnchor = event.orderId ?? event.targetKey;
+      switch (event.type) {
+        case 'PRE_SCHEDULE_CREATED':
+          return `PRE_SCHED_CREATED:${orderAnchor}`;
+        case 'PRE_SCHEDULE_REMINDER':
+          return `PRE_SCHED_REMIND:${orderAnchor}`;
+        case 'PRE_SCHEDULE_UPDATED':
+          return `PRE_SCHED_UPDATED:${orderAnchor}:${event.editVersion ?? 0}`;
+        case 'PRE_SCHEDULE_PARENT_CANCELLED':
+          return `PRE_SCHED_PARENT_CANCEL:${orderAnchor}`;
+        case 'PRE_SCHEDULE_OVERDUE_RELEASED':
+          return `PRE_SCHED_OVERDUE:${orderAnchor}`;
+        case 'PROOF_PENDING_URGENT':
+          return `PRE_SCHED_PROOF_URGENT:${orderAnchor}`;
+        case 'PARENT_PROOF_UPLOADED':
+          return `PRE_SCHED_PARENT_PROOF:${orderAnchor}`;
+        case 'PROOF_REJECTED':
+          return `PRE_SCHED_PROOF_REJECTED:${orderAnchor}`;
+        default:
+          return `PRE_SCHED:${event.type}:${orderAnchor}`;
+      }
+    }
     const cycleAnchor = cycleStart ?? event.cycleStart ?? event.orderId ?? event.targetKey;
     switch (event.type) {
       case 'FIRST_BILL':

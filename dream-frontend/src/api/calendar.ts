@@ -20,6 +20,8 @@ export type CalendarCellColor =
   | 'GREEN_OPEN'
   | 'GRAY_GROUP_OCCUPIED'
   | 'RENEWAL_HOLD'
+  | 'PRE_SCHEDULE_FIXED_HOLD'
+  | 'PRE_SCHEDULE_TEMP_HOLD'
   | 'GRAY_EXPIRED';
 
 export type SlotOverrideAction =
@@ -81,6 +83,9 @@ export interface CalendarGridCellDto {
   classShortName?: string | null;
   monitorDisplayName?: string | null;
   isGroupHold?: boolean;
+  preScheduleKind?: 'FIXED' | 'TEMP' | null;
+  overdueCancelAt?: string | null;
+  hasProof?: boolean;
   isReadOnly?: boolean;
   subRole?: 'ORIGINAL' | 'COVER' | null;
   monitorProfileId?: string | null;
@@ -193,6 +198,8 @@ export type TodayDispatchCellColor =
   | 'RED_LEAVE'
   | 'TEAL_GROUP'
   | 'RENEWAL_HOLD'
+  | 'PRE_SCHEDULE_FIXED_HOLD'
+  | 'PRE_SCHEDULE_TEMP_HOLD'
   | 'GRAY_LOCKED'
   | 'GRAY_OFF'
   | 'GRAY_EXPIRED';

@@ -218,6 +218,24 @@ export class SlotOverrideService implements SlotOverridePort {
             'FORBIDDEN'
           );
         }
+        const occupancies = await this.occupancyMapper.findByTeacherInRange(
+          input.teacherId,
+          slot30m.lessonDate,
+          slot30m.lessonDate,
+          client
+        );
+        const hasHoldConflict = occupancies.some(
+          (o) =>
+            o.slotStartAt === slot30m.slotStartAt &&
+            (o.occupancyKind === 'RENEWAL_HOLD' || o.occupancyKind === 'PRE_SCHEDULE_HOLD')
+        );
+        if (hasHoldConflict) {
+          throw new ApiError(
+            'Cannot open a slot with an active hold',
+            409,
+            'SLOT_CONFLICT_DETECTED'
+          );
+        }
         return this.slotOverrideMapper.upsertOverride(
           {
             teacherId: input.teacherId,
@@ -315,11 +333,13 @@ export class SlotOverrideService implements SlotOverridePort {
           client
         );
         const hasHoldConflict = occupancies.some(
-          (o) => o.slotStartAt === slot30m.slotStartAt && o.occupancyKind === 'RENEWAL_HOLD'
+          (o) =>
+            o.slotStartAt === slot30m.slotStartAt &&
+            (o.occupancyKind === 'RENEWAL_HOLD' || o.occupancyKind === 'PRE_SCHEDULE_HOLD')
         );
         if (hasHoldConflict) {
           throw new ApiError(
-            'Cannot mark leave on a slot with an active renewal hold',
+            'Cannot mark leave on a slot with an active hold',
             409,
             'SLOT_CONFLICT_DETECTED'
           );

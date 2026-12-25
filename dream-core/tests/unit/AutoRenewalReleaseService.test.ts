@@ -34,6 +34,8 @@ function makeOrder(overrides: Partial<CourseOrderRecord> = {}): CourseOrderRecor
     renewalTargetKey: '1v1:stu000000001:tch000000001',
     holdSkippedWeeks: null,
     overdueCancelAt: new Date('2026-02-03T00:00:00Z'),
+    preScheduleKind: null,
+    idempotencyKey: null,
     holdSkipReason: null,
     linkedDissolvedClassId: null,
     businessRemark: null,
@@ -50,7 +52,7 @@ interface ReleaseHarness {
   client: PoolClient;
   db: { executeTx: jest.Mock };
   courseOrderMapper: {
-    listOverdueAutoRenewalPending: jest.Mock;
+    listOverdueHoldOrdersPending: jest.Mock;
     findByIdForUpdate: jest.Mock;
     markCancelled: jest.Mock;
     listAutoRenewalByTarget: jest.Mock;
@@ -71,7 +73,7 @@ function buildService(
     executeTx: jest.fn(async (cb: (c: PoolClient) => Promise<unknown>) => cb(client)),
   };
   const courseOrderMapper = {
-    listOverdueAutoRenewalPending: jest.fn().mockResolvedValue([]),
+    listOverdueHoldOrdersPending: jest.fn().mockResolvedValue([]),
     findByIdForUpdate: jest.fn(),
     markCancelled: jest.fn(),
     listAutoRenewalByTarget: jest.fn(),
@@ -124,7 +126,7 @@ function runParams(overrides: Partial<{ isMondaySweep: boolean; exemptProofPendi
 }
 
 function setupSingleOverdue(h: ReleaseHarness, order: CourseOrderRecord): void {
-  h.courseOrderMapper.listOverdueAutoRenewalPending.mockResolvedValue([order]);
+  h.courseOrderMapper.listOverdueHoldOrdersPending.mockResolvedValue([order]);
   h.courseOrderMapper.findByIdForUpdate.mockResolvedValue(order);
 }
 
@@ -304,7 +306,7 @@ describe('AutoRenewalReleaseService', () => {
       makeOrder({ id: `ord${String(index).padStart(9, '0')}` })
     );
     const secondBatch = [makeOrder({ id: 'ord000000201' })];
-    h.courseOrderMapper.listOverdueAutoRenewalPending
+    h.courseOrderMapper.listOverdueHoldOrdersPending
       .mockResolvedValueOnce(firstBatch)
       .mockResolvedValueOnce(secondBatch)
       .mockResolvedValue([]);
@@ -318,14 +320,14 @@ describe('AutoRenewalReleaseService', () => {
     const result = await h.service.releaseOverdueHolds(runParams());
 
     expect(result.releasedCount).toBe(201);
-    expect(h.courseOrderMapper.listOverdueAutoRenewalPending).toHaveBeenCalledTimes(2);
-    expect(h.courseOrderMapper.listOverdueAutoRenewalPending).toHaveBeenNthCalledWith(
+    expect(h.courseOrderMapper.listOverdueHoldOrdersPending).toHaveBeenCalledTimes(2);
+    expect(h.courseOrderMapper.listOverdueHoldOrdersPending).toHaveBeenNthCalledWith(
       1,
       NOW_UTC8,
       200,
       0
     );
-    expect(h.courseOrderMapper.listOverdueAutoRenewalPending).toHaveBeenNthCalledWith(
+    expect(h.courseOrderMapper.listOverdueHoldOrdersPending).toHaveBeenNthCalledWith(
       2,
       NOW_UTC8,
       200,

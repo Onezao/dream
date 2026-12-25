@@ -161,7 +161,7 @@ export class AutoRenewalReleaseService {
     const orderIds: string[] = [];
     let offset = 0;
     while (orderIds.length < SAFETY_LIMIT) {
-      const batch = await this.courseOrderMapper.listOverdueAutoRenewalPending(
+      const batch = await this.courseOrderMapper.listOverdueHoldOrdersPending(
         params.nowUtc8,
         PAGE_SIZE,
         offset
@@ -255,9 +255,23 @@ export class AutoRenewalReleaseService {
       return 'exempted';
     }
 
-    // OVERDUE_RELEASED is a silent boundary: cancellation is logged in entity state logs
-    // and no M4 notification is dispatched. Group pause still notifies.
-    if (outcome.groupPaused) {
+    // AUTO_RENEWAL overdue release is a silent boundary: cancellation is logged in entity
+    // state logs and no M4 notification is dispatched. Group pause still notifies.
+    // PRE_SCHEDULED overdue release dispatches PRE_SCHEDULE_OVERDUE_RELEASED (in-app only,
+    // no email, no teacher notification) to formal parent and holder monitor.
+    if (order.source === 'PRE_SCHEDULED') {
+      await this.notifyAfterCommit({
+        type: 'PRE_SCHEDULE_OVERDUE_RELEASED',
+        orderId: order.id,
+        targetKey: order.renewalTargetKey ?? '',
+        kind: order.orderKind,
+        holderAccountId: order.holderAccountId,
+        parentAccountId: order.parentAccountId,
+        classId: order.classId,
+        overdueCancelAt: order.overdueCancelAt,
+        cycleStart: order.renewalCycleStart,
+      });
+    } else if (outcome.groupPaused) {
       await this.notifyAfterCommit({
         type: 'GROUP_RENEWAL_PAUSED',
         targetKey: order.renewalTargetKey ?? '',

@@ -218,7 +218,12 @@ function computeBlockedSlotsForCell(
     if (stu) {
       for (const [hm, c] of Object.entries(stu.cells)) {
         if (c.timeslotId && excludeIds.has(c.timeslotId)) continue;
-        if (c.timeslotId || c.color === 'RENEWAL_HOLD') {
+        if (
+          c.timeslotId ||
+          c.color === 'RENEWAL_HOLD' ||
+          c.color === 'PRE_SCHEDULE_FIXED_HOLD' ||
+          c.color === 'PRE_SCHEDULE_TEMP_HOLD'
+        ) {
           blocked.add(hm);
         }
       }
@@ -228,7 +233,13 @@ function computeBlockedSlotsForCell(
     if (cls) {
       for (const [hm, c] of Object.entries(cls.cells)) {
         if (c.timeslotId && excludeIds.has(c.timeslotId)) continue;
-        if (c.timeslotId || c.coveredByPrevSlot || c.color === 'RENEWAL_HOLD') {
+        if (
+          c.timeslotId ||
+          c.coveredByPrevSlot ||
+          c.color === 'RENEWAL_HOLD' ||
+          c.color === 'PRE_SCHEDULE_FIXED_HOLD' ||
+          c.color === 'PRE_SCHEDULE_TEMP_HOLD'
+        ) {
           blocked.add(hm);
         }
       }

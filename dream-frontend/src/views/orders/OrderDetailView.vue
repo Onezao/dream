@@ -44,6 +44,7 @@ import {
 } from '../../api/students';
 import { listClasses, type GroupClassDto } from '../../api/classesCourseware';
 import { listAdminMonitors, type MonitorProfileDto } from '../../api/staff';
+import { hasUnder3hHeldSlot } from '../../utils/preSchedule';
 
 const { t } = useI18n();
 const route = useRoute();
@@ -333,7 +334,7 @@ const canEditRenewalOrder = computed(() => {
   return (
     Boolean(order) &&
     isStaff.value &&
-    order?.source === 'AUTO_RENEWAL' &&
+    (order?.source === 'AUTO_RENEWAL' || order?.source === 'PRE_SCHEDULED') &&
     order?.status === 'PENDING_CONFIRM'
   );
 });
@@ -377,13 +378,21 @@ const parentRenewalTagOptions = [
   { value: 'OTHER', labelKey: 'orders.adjustTagOther' },
 ] as const;
 
+const isPreScheduledOrder = computed(
+  () => detail.value?.order.source === 'PRE_SCHEDULED'
+);
+
+const linkedHybridScheduledCount = computed(
+  () => detail.value?.linkedHybridScheduledCount ?? 0
+);
+
 const canUseParentRenewalActions = computed(() => {
   const order = detail.value?.order;
   return (
     isParentOnly.value &&
     Boolean(order) &&
     order?.orderKind === 'ONE_ON_ONE' &&
-    order?.source === 'AUTO_RENEWAL' &&
+    (order?.source === 'AUTO_RENEWAL' || order?.source === 'PRE_SCHEDULED') &&
     order?.status === 'PENDING_CONFIRM'
   );
 });
@@ -510,6 +519,12 @@ function orderStatusLabel(status: OrderStatus | string | null): string {
 }
 
 function sourceLabel(source: OrderSource): string {
+  if (source === 'PRE_SCHEDULED') {
+    const kind = detail.value?.preScheduleKind ?? detail.value?.order.preScheduleKind;
+    return kind === 'TEMP'
+      ? t('orders.sourcePreScheduledTemp')
+      : t('orders.sourcePreScheduledFixed');
+  }
   if (source === 'AUTO_RENEWAL') return t('orders.sourceAutoRenewal');
   if (source === 'QUICK_BOOKING') return t('orders.sourceQuickBooking');
   return t('orders.sourceManual');
@@ -538,9 +553,18 @@ function tsStatusLabel(status: TimeslotDto['status']): string {
 const showConfirmModal = ref(false);
 const confirmSaving = ref(false);
 const confirmModalError = ref('');
+const confirmUnder3hChecked = ref(false);
+
+const preScheduleHolds = computed(() => detail.value?.preScheduleHolds ?? []);
+const confirmHasUnder3hSlots = computed(
+  () =>
+    isPreScheduledOrder.value &&
+    hasUnder3hHeldSlot(preScheduleHolds.value, Date.now())
+);
 
 function openConfirmModal(): void {
   confirmModalError.value = '';
+  confirmUnder3hChecked.value = false;
   showConfirmModal.value = true;
 }
 
@@ -548,7 +572,12 @@ async function handleConfirmPayment(): Promise<void> {
   confirmSaving.value = true;
   confirmModalError.value = '';
   try {
-    await confirmOrderPayment(orderId.value);
+    await confirmOrderPayment(orderId.value, {
+      ...(detail.value ? { expectedEditVersion: detail.value.order.editVersion } : {}),
+      ...(isPreScheduledOrder.value
+        ? { confirmUnder3hSlots: confirmUnder3hChecked.value }
+        : {}),
+    });
     showConfirmModal.value = false;
     await fetchDetail();
   } catch (err) {
@@ -860,16 +889,20 @@ async function handleAddProof(): Promise<void> {
           </p>
         </DreamCard>
 
-        <!-- Conditional: Renewal & HOLD -->
+        <!-- Conditional: Renewal / Pre-schedule HOLD -->
         <DreamCard
-          v-if="detail.order.source === 'AUTO_RENEWAL'"
+          v-if="detail.order.source === 'AUTO_RENEWAL' || detail.order.source === 'PRE_SCHEDULED'"
           variant="neutral"
           padding="p-4 space-y-2"
         >
           <div class="flex items-center justify-between gap-2">
             <div class="flex items-center gap-1.5 flex-wrap">
               <h3 class="text-[14px] font-bold text-slate-900">
-                {{ t('orders.renewalSectionTitle') }}
+                {{
+                  detail.order.source === 'PRE_SCHEDULED'
+                    ? t('orders.preScheduleSectionTitle')
+                    : t('orders.renewalSectionTitle')
+                }}
               </h3>
               <span
                 v-if="isCollaboratorRenewal"
@@ -900,12 +933,30 @@ async function handleAddProof(): Promise<void> {
               </span>
             </div>
           </div>
+          <div
+            v-if="isPreScheduledOrder && preScheduleHolds.length > 0"
+            data-testid="pre-schedule-holds-list"
+            class="space-y-1 pt-1"
+          >
+            <div class="text-[11px] font-bold text-slate-600">
+              {{ t('orders.preScheduleHeldSlotsTitle') }} ({{ preScheduleHolds.length }})
+            </div>
+            <div class="flex flex-wrap gap-1.5">
+              <span
+                v-for="hold in preScheduleHolds"
+                :key="`${hold.lessonDate}|${hold.slotStartAt}`"
+                class="rounded-md border border-dashed border-orange-300 bg-orange-50/70 px-2 py-0.5 text-[11px] font-semibold text-orange-900"
+              >
+                {{ hold.lessonDate }} {{ hold.slotStartAt }}–{{ hold.slotEndAt }}
+              </span>
+            </div>
+          </div>
           <p v-if="detail.order.holdSkipReason" class="text-[12px] font-medium text-amber-900 bg-amber-50 rounded-xl px-3 py-2">
             {{ t('orders.holdSkipReasonLabel') }}: {{ detail.order.holdSkipReason }}
           </p>
         </DreamCard>
 
-        <!-- Parent renewal actions: 1v1 auto-renewal pending confirmation only -->
+        <!-- Parent renewal / pre-schedule actions -->
         <DreamCard
           v-if="canUseParentRenewalActions"
           variant="indigo-info"
@@ -916,17 +967,22 @@ async function handleAddProof(): Promise<void> {
               {{ t('orders.parentActionsTitle') }}
             </h3>
             <span
-              v-if="detail.order.negotiationStatus === 'PENDING_MONITOR'"
+              v-if="!isPreScheduledOrder && detail.order.negotiationStatus === 'PENDING_MONITOR'"
               class="rounded-full border border-amber-300 bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-900"
             >
               {{ t('orders.negotiationPending') }}
             </span>
           </div>
           <p class="text-[12px] font-medium leading-relaxed text-slate-700">
-            {{ t('orders.parentActionsHint') }}
+            {{
+              isPreScheduledOrder
+                ? t('orders.parentPreScheduleActionsHint')
+                : t('orders.parentActionsHint')
+            }}
           </p>
           <div class="grid grid-cols-2 gap-2">
             <DreamButton
+              v-if="!isPreScheduledOrder"
               variant="secondary"
               :disabled="isOffline"
               @click="openAdjustSheet"
@@ -935,6 +991,7 @@ async function handleAddProof(): Promise<void> {
             </DreamButton>
             <DreamButton
               variant="secondary"
+              :class="isPreScheduledOrder ? 'col-span-2' : ''"
               :disabled="isOffline"
               @click="openProofSheet"
             >
@@ -946,7 +1003,11 @@ async function handleAddProof(): Promise<void> {
               :disabled="isOffline"
               @click="openDeclineModal"
             >
-              {{ t('orders.parentDeclineBtn') }}
+              {{
+                isPreScheduledOrder
+                  ? t('orders.parentCancelPreScheduleBtn')
+                  : t('orders.parentDeclineBtn')
+              }}
             </DreamButton>
           </div>
         </DreamCard>
@@ -1238,6 +1299,22 @@ async function handleAddProof(): Promise<void> {
           }}
         </div>
         <p class="text-[13px] text-slate-700">{{ t('orders.confirmPaymentDesc') }}</p>
+        <div
+          v-if="confirmHasUnder3hSlots"
+          data-testid="detail-confirm-under3h-warning"
+          class="space-y-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2.5 text-[12px] text-amber-900"
+        >
+          <p class="font-semibold">{{ t('orders.preScheduleConfirmUnder3hWarning') }}</p>
+          <label class="flex items-center gap-2 font-bold">
+            <input
+              v-model="confirmUnder3hChecked"
+              type="checkbox"
+              data-testid="detail-confirm-under3h-checkbox"
+              class="h-4 w-4 rounded border-amber-400 text-indigo-600 focus:ring-indigo-500"
+            />
+            <span>{{ t('orders.preScheduleConfirmUnder3hCheckbox') }}</span>
+          </label>
+        </div>
         <p class="rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-[12px] font-medium text-indigo-900">
           {{ t('orders.confirmRemainderNotice') }}
         </p>
@@ -1428,15 +1505,36 @@ async function handleAddProof(): Promise<void> {
       </template>
     </DreamBottomSheet>
 
-    <!-- Parent: Decline Renewal Modal -->
+    <!-- Parent: Decline Renewal / Cancel Pre-schedule Modal -->
     <DreamModal
       v-model:visible="showDeclineModal"
-      :title="t('orders.parentDeclineTitle')"
+      :title="
+        isPreScheduledOrder
+          ? t('orders.parentCancelPreScheduleTitle')
+          : t('orders.parentDeclineTitle')
+      "
       :error-message="declineModalError"
     >
-      <p class="text-[13px] leading-relaxed text-slate-700">
-        {{ t('orders.parentDeclineDesc') }}
-      </p>
+      <div class="space-y-2.5">
+        <p class="text-[13px] leading-relaxed text-slate-700">
+          {{
+            isPreScheduledOrder
+              ? t('orders.parentCancelPreScheduleDesc')
+              : t('orders.parentDeclineDesc')
+          }}
+        </p>
+        <p
+          v-if="isPreScheduledOrder && linkedHybridScheduledCount > 0"
+          data-testid="parent-cancel-hybrid-warning"
+          class="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-[12px] font-semibold leading-relaxed text-amber-900"
+        >
+          {{
+            t('orders.parentCancelHybridWarning', {
+              count: linkedHybridScheduledCount,
+            })
+          }}
+        </p>
+      </div>
       <template #footer>
         <div class="flex gap-2">
           <DreamButton variant="secondary" class="flex-1" @click="showDeclineModal = false">

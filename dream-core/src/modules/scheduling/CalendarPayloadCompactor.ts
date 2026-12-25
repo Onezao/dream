@@ -99,6 +99,9 @@ export interface CompactCalendarGridCellDto {
   monitorWechatQrKey?: string;
   ticketId?: string;
   conflictReason?: string;
+  preScheduleKind?: 'FIXED' | 'TEMP';
+  overdueCancelAt?: string;
+  hasProof?: boolean;
 }
 
 export interface CompactCalendarWeekGridDto {
@@ -163,6 +166,9 @@ export interface CompactTodayDispatchCellDto {
   ticketId?: string;
   isGroupHold?: boolean;
   orderId?: string;
+  preScheduleKind?: 'FIXED' | 'TEMP';
+  overdueCancelAt?: string;
+  hasProof?: boolean;
 }
 
 export interface CompactTodayDispatchDto {

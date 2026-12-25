@@ -326,6 +326,12 @@ function describeNonBookableCell(
         ? 'Renewal HOLD'
         : '续费预占中';
   }
+  if (cell.color === 'PRE_SCHEDULE_FIXED_HOLD') {
+    return isEn ? 'Fixed Pre-schedule Hold' : '固定位预占中';
+  }
+  if (cell.color === 'PRE_SCHEDULE_TEMP_HOLD') {
+    return isEn ? 'Temp Pre-schedule Hold' : '临时课预占中';
+  }
   if (cell.color === 'RED_LEAVE' || cell.color === 'RED_LEAVE_PENDING') {
     return isEn ? 'Teacher on leave' : '老师请假';
   }
@@ -1009,6 +1015,7 @@ export function evaluateStep2BlockingReason(params: {
   locale?: 'zh' | 'en';
   renewalLessonCount?: number;
   renewalOrderId?: string;
+  allowPreSchedule?: boolean;
 }): Step2BlockingResult {
   const {
     mode,
@@ -1024,6 +1031,7 @@ export function evaluateStep2BlockingReason(params: {
     isOnline = true,
     locale = 'zh',
     renewalLessonCount,
+    allowPreSchedule = false,
   } = params;
   const isRenewalMode = renewalLessonCount !== undefined;
   const isEn = locale === 'en';
@@ -1099,6 +1107,7 @@ export function evaluateStep2BlockingReason(params: {
         : selectedStudent.totalUnscheduledCount;
 
     if (
+      !allowPreSchedule &&
       teacherPriceTier !== null &&
       tierCredits === 0 &&
       selectedStudent.totalUnscheduledCount > 0
@@ -1112,7 +1121,7 @@ export function evaluateStep2BlockingReason(params: {
       };
     }
 
-    if (totalSelectedCount > tierCredits) {
+    if (!allowPreSchedule && totalSelectedCount > tierCredits) {
       return {
         reason: isEn
           ? `Insufficient credits in this tier (need ${totalSelectedCount}, ${tierCredits} left)`

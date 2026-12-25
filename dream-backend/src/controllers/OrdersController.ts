@@ -12,6 +12,7 @@ import {
   CreditDeductionService,
   EntityStateLogMapper,
   MonitorProfileMapper,
+  ScheduleBatchTaskMapper,
   TeacherSlotOccupancyMapper,
   TimeslotMapper,
   TimeSlotClock,
@@ -48,6 +49,7 @@ export interface OrdersControllerDeps {
   deductionSliceMapper?: CreditDeductionOrderSliceMapper;
   teacherSlotOccupancyMapper?: TeacherSlotOccupancyMapper;
   monitorProfileMapper?: MonitorProfileMapper;
+  scheduleBatchTaskMapper?: ScheduleBatchTaskMapper;
 }
 
 export interface ListOrdersQuery {
@@ -74,6 +76,13 @@ export interface RenewalHoldDto {
   weekday: number;
   startSlot: number;
   isGroupHold: boolean;
+}
+
+export interface PreScheduleHoldDto {
+  lessonDate: string;
+  slotStartAt: string;
+  slotEndAt: string;
+  lessonStartAt: Date;
 }
 
 const MS_PER_DAY = 86_400_000;
@@ -188,6 +197,7 @@ export class OrdersController {
   private readonly deductionSliceMapper: CreditDeductionOrderSliceMapper;
   private readonly teacherSlotOccupancyMapper: TeacherSlotOccupancyMapper;
   private readonly monitorProfileMapper: MonitorProfileMapper;
+  private readonly scheduleBatchTaskMapper: ScheduleBatchTaskMapper;
 
   constructor(deps: OrdersControllerDeps = {}) {
     this.courseOrderService = deps.courseOrderService ?? new CourseOrderService();
@@ -202,6 +212,7 @@ export class OrdersController {
     this.teacherSlotOccupancyMapper =
       deps.teacherSlotOccupancyMapper ?? new TeacherSlotOccupancyMapper();
     this.monitorProfileMapper = deps.monitorProfileMapper ?? new MonitorProfileMapper();
+    this.scheduleBatchTaskMapper = deps.scheduleBatchTaskMapper ?? new ScheduleBatchTaskMapper();
   }
 
   private getAuthenticatedAccountId(request: FastifyRequest): string {
@@ -367,16 +378,37 @@ export class OrdersController {
 
     const permissions = await this.courseOrderService.getOrderEditPermissions(actor, order);
 
-    const [items, proofs, timeslots, stateLogs, deductionSlices, renewalHoldRecords, holderMonitor] =
-      await Promise.all([
-        this.courseOrderItemMapper.listByOrderId(id),
-        this.courseOrderProofMapper.listByOrderId(id),
-        this.timeslotMapper.listByOrderId(id),
-        this.entityStateLogMapper.listByEntity('COURSE_ORDER', id),
-        this.deductionSliceMapper.listDetailedByOrderId(id),
-        this.teacherSlotOccupancyMapper.listActiveHoldsByOrderId(id),
-        this.monitorProfileMapper.findByAccountId(order.holderAccountId),
-      ]);
+    const isPreScheduled = order.source === 'PRE_SCHEDULED';
+    const [
+      items,
+      proofs,
+      timeslots,
+      stateLogs,
+      deductionSlices,
+      renewalHoldRecords,
+      holderMonitor,
+      linkedHybridBatch,
+    ] = await Promise.all([
+      this.courseOrderItemMapper.listByOrderId(id),
+      this.courseOrderProofMapper.listByOrderId(id),
+      this.timeslotMapper.listByOrderId(id),
+      this.entityStateLogMapper.listByEntity('COURSE_ORDER', id),
+      this.deductionSliceMapper.listDetailedByOrderId(id),
+      this.teacherSlotOccupancyMapper.listActiveHoldsByOrderId(id),
+      this.monitorProfileMapper.findByAccountId(order.holderAccountId),
+      isPreScheduled
+        ? this.scheduleBatchTaskMapper.findByPreScheduledOrderId(id)
+        : Promise.resolve(null),
+    ]);
+
+    const preScheduleHolds: PreScheduleHoldDto[] = isPreScheduled
+      ? renewalHoldRecords.map((hold) => ({
+          lessonDate: hold.lessonDate,
+          slotStartAt: hold.slotStartAt,
+          slotEndAt: hold.slotEndAt,
+          lessonStartAt: hold.lessonStartAt,
+        }))
+      : [];
 
     return reply.status(200).send({
       data: {
@@ -389,6 +421,9 @@ export class OrdersController {
         renewalHolds: renewalHoldRecords.map((hold) =>
           mapRenewalHoldToDto(hold, order.renewalCycleStart)
         ),
+        preScheduleKind: order.preScheduleKind ?? null,
+        preScheduleHolds,
+        linkedHybridScheduledCount: linkedHybridBatch?.scheduledCount ?? 0,
         permissions,
         referenceLeaveQuota: resolveReferenceLeaveQuota(order, timeslots),
         reconciliationSummary: buildReconciliationSummary(order, timeslots, deductionSlices),

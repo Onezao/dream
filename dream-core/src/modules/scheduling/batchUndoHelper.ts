@@ -18,6 +18,14 @@ export const BATCH_UNDO_OWNER_WINDOW_MS = 24 * 3_600_000;
 export const BATCH_UNDO_CROSS_GROUP_WINDOW_MS = 15 * 60_000;
 export const BATCH_UNDO_UNDER_3H_MS = 3 * 3_600_000;
 
+/**
+ * Returns false for Mode-1 hybrid batches linked to a PRE_SCHEDULED order so
+ * the 30-second instant undo toast/bar is suppressed.
+ */
+export function canInstantUndoBatch(batch: ScheduleBatchTaskRecord): boolean {
+  return batch.preScheduledOrderId == null;
+}
+
 export type BatchUndoSkipReason =
   | 'NOT_SCHEDULED'
   | 'STARTED_OR_PAST'

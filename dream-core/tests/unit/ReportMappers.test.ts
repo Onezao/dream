@@ -319,8 +319,29 @@ describe('ReportSourceMapper', () => {
     expect(activitiesSql).not.toContain('INNER JOIN dream.timeslots t_all');
 
     const [renewalsSql] = executeQuery.mock.calls[2] as [string];
+    expect(renewalsSql).toContain("co.source = 'AUTO_RENEWAL'");
     expect(renewalsSql).toContain("co.status = 'PENDING_CONFIRM'");
     expect(renewalsSql).toContain('renewal_pending_count');
+  });
+
+  it('includes both RENEWAL_HOLD and PRE_SCHEDULE_HOLD in daily snapshot hold counts', async () => {
+    const executeQuery = jest
+      .fn()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ holder_account_id: 'mon000000001', hold_count: '4' }])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([]);
+    const mapper = new ReportSourceMapper(createMockDb({ executeQuery }));
+
+    const result = await mapper.findDailySnapshotData('2026-12-20');
+
+    expect(result.renewalHoldCounts).toEqual([
+      { holderAccountId: 'mon000000001', holdCount: 4 },
+    ]);
+    const [holdSql] = executeQuery.mock.calls[1] as [string];
+    expect(holdSql).toContain("occ.occupancy_kind IN ('RENEWAL_HOLD', 'PRE_SCHEDULE_HOLD')");
   });
 
   it('windows paid_events CTE by date range and computes covered_consumed_points_sum', async () => {

@@ -25,6 +25,7 @@ import {
   confirmOrderPayment,
   createGroupOrder,
   createOneOnOneOrder,
+  getOrderDetail,
   getStudentOrderVerificationSummary,
   listOrders,
   searchOrderStudentCandidates,
@@ -33,7 +34,9 @@ import {
   type OrderKind,
   type OrderSource,
   type OrderStatus,
+  type PreScheduleHoldDto,
 } from '../../api/orders';
+import { hasUnder3hHeldSlot } from '../../utils/preSchedule';
 import {
   getPresignedUploadUrl,
   uploadFileToPresignedUrl,
@@ -75,7 +78,7 @@ const loading = ref(false);
 const pageError = ref('');
 const orders = ref<CourseOrderDto[]>([]);
 const statusFilter = ref<'ALL' | OrderStatus>('ALL');
-const sourceFilter = ref<'ALL' | 'MANUAL' | 'AUTO_RENEWAL'>('ALL');
+const sourceFilter = ref<'ALL' | 'MANUAL' | 'AUTO_RENEWAL' | 'PRE_SCHEDULED'>('ALL');
 const selectedChildFilter = ref<string>('ALL');
 const searchKeyword = ref('');
 
@@ -139,6 +142,7 @@ const sourceFilterOptions = computed<DreamFilterOption[]>(() => [
   { value: 'ALL', label: t('orders.sourceAll') },
   { value: 'MANUAL', label: t('orders.sourceManual') },
   { value: 'AUTO_RENEWAL', label: t('orders.sourceAutoRenewal') },
+  { value: 'PRE_SCHEDULED', label: t('orders.sourcePreScheduled') },
 ]);
 
 const roleContextLabel = computed(() => {
@@ -196,8 +200,25 @@ const priceTierMap = computed(() => {
   return map;
 });
 
+function isPreScheduleOverdueExempt(order: CourseOrderDto): boolean {
+  if (order.source !== 'PRE_SCHEDULED' || order.status !== 'PENDING_CONFIRM') return false;
+  if (!order.hasProof || !order.overdueCancelAt) return false;
+  const deadlineMs = Date.parse(order.overdueCancelAt);
+  return Number.isFinite(deadlineMs) && deadlineMs <= Date.now();
+}
+
+function isPinnedHoldOrder(order: CourseOrderDto): boolean {
+  return (
+    order.status === 'PENDING_CONFIRM' &&
+    (order.source === 'AUTO_RENEWAL' || order.source === 'PRE_SCHEDULED')
+  );
+}
+
 function isOrderUrgent(order: CourseOrderDto): boolean {
   if (order.status !== 'PENDING_CONFIRM') return false;
+  if (order.source === 'PRE_SCHEDULED') {
+    return isPreScheduleOverdueExempt(order);
+  }
   return Boolean(
     order.overdueCancelAt || order.holdSkipReason || order.negotiationStatus === 'PENDING_MONITOR'
   );
@@ -251,6 +272,9 @@ const filteredOrders = computed(() => {
       if (pDiff !== 0) return pDiff;
       if (isOrderUrgent(a) !== isOrderUrgent(b)) {
         return isOrderUrgent(a) ? -1 : 1;
+      }
+      if (isPinnedHoldOrder(a) !== isPinnedHoldOrder(b)) {
+        return isPinnedHoldOrder(a) ? -1 : 1;
       }
       return b.createdAt.localeCompare(a.createdAt);
     });
@@ -323,7 +347,12 @@ function statusLabel(status: OrderStatus): string {
   return t('orders.statusPending');
 }
 
-function sourceLabel(source: OrderSource): string {
+function sourceLabel(source: OrderSource, preScheduleKind?: 'FIXED' | 'TEMP' | null): string {
+  if (source === 'PRE_SCHEDULED') {
+    return preScheduleKind === 'TEMP'
+      ? t('orders.sourcePreScheduledTemp')
+      : t('orders.sourcePreScheduledFixed');
+  }
   if (source === 'AUTO_RENEWAL') return t('orders.sourceAutoRenewal');
   if (source === 'QUICK_BOOKING') return t('orders.sourceQuickBooking');
   return t('orders.sourceManual');
@@ -633,11 +662,27 @@ const showConfirmModal = ref(false);
 const confirmSaving = ref(false);
 const confirmModalError = ref('');
 const confirmTargetOrder = ref<CourseOrderDto | null>(null);
+const confirmUnder3hChecked = ref(false);
+const confirmUnder3hHolds = ref<PreScheduleHoldDto[]>([]);
 
-function openQuickConfirmModal(order: CourseOrderDto): void {
+const confirmTargetHasUnder3h = computed(() =>
+  hasUnder3hHeldSlot(confirmUnder3hHolds.value, Date.now())
+);
+
+async function openQuickConfirmModal(order: CourseOrderDto): Promise<void> {
   confirmTargetOrder.value = order;
   confirmModalError.value = '';
+  confirmUnder3hChecked.value = false;
+  confirmUnder3hHolds.value = [];
   showConfirmModal.value = true;
+  if (order.source === 'PRE_SCHEDULED') {
+    try {
+      const detail = await getOrderDetail(order.id);
+      confirmUnder3hHolds.value = detail.preScheduleHolds ?? [];
+    } catch {
+      // Non-blocking: backend still enforces default fallback safely
+    }
+  }
 }
 
 async function handleQuickConfirm(): Promise<void> {
@@ -645,7 +690,12 @@ async function handleQuickConfirm(): Promise<void> {
   confirmSaving.value = true;
   confirmModalError.value = '';
   try {
-    await confirmOrderPayment(confirmTargetOrder.value.id);
+    await confirmOrderPayment(confirmTargetOrder.value.id, {
+      expectedEditVersion: confirmTargetOrder.value.editVersion,
+      ...(confirmTargetOrder.value.source === 'PRE_SCHEDULED'
+        ? { confirmUnder3hSlots: confirmUnder3hChecked.value }
+        : {}),
+    });
     showConfirmModal.value = false;
     await fetchOrders();
   } catch (err) {
@@ -774,7 +824,7 @@ function isOrderHolder(order: CourseOrderDto): boolean {
 function canEditRenewalOrder(order: CourseOrderDto): boolean {
   return (
     isStaff.value &&
-    order.source === 'AUTO_RENEWAL' &&
+    (order.source === 'AUTO_RENEWAL' || order.source === 'PRE_SCHEDULED') &&
     order.status === 'PENDING_CONFIRM'
   );
 }
@@ -944,7 +994,14 @@ function goDeductions(): void {
                     <span
                       class="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-700"
                     >
-                      {{ sourceLabel(order.source) }}
+                      {{ sourceLabel(order.source, order.preScheduleKind) }}
+                    </span>
+                    <span
+                      v-if="isPreScheduleOverdueExempt(order)"
+                      data-testid="pre-schedule-overdue-exempt-badge"
+                      class="inline-flex items-center rounded-full border border-rose-200 bg-rose-50 px-2 py-0.5 text-[11px] font-bold text-rose-700"
+                    >
+                      {{ t('orders.preScheduleOverdueExemptBadge') }}
                     </span>
                     <span
                       v-if="isCollaboratorRenewal(order)"
@@ -1412,6 +1469,22 @@ function goDeductions(): void {
           }}
         </div>
         <p class="text-[13px] text-slate-700">{{ t('orders.confirmPaymentDesc') }}</p>
+        <div
+          v-if="confirmTargetHasUnder3h"
+          data-testid="orders-confirm-under3h-warning"
+          class="space-y-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2.5 text-[12px] text-amber-900"
+        >
+          <p class="font-semibold">{{ t('orders.preScheduleConfirmUnder3hWarning') }}</p>
+          <label class="flex items-center gap-2 font-bold">
+            <input
+              v-model="confirmUnder3hChecked"
+              type="checkbox"
+              data-testid="orders-confirm-under3h-checkbox"
+              class="h-4 w-4 rounded border-amber-400 text-indigo-600 focus:ring-indigo-500"
+            />
+            <span>{{ t('orders.preScheduleConfirmUnder3hCheckbox') }}</span>
+          </label>
+        </div>
         <p class="rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-[12px] font-medium text-indigo-900">
           {{ t('orders.confirmRemainderNotice') }}
         </p>
