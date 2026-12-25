@@ -69,7 +69,7 @@ export interface ClassAggregateRow extends QueryResultRow {
 export interface FinancePurchaseAggregateRow extends QueryResultRow {
   holder_account_id: string;
   order_kind: 'ONE_ON_ONE' | 'GROUP';
-  source: 'MANUAL' | 'AUTO_RENEWAL' | 'QUICK_BOOKING';
+  source: 'MANUAL' | 'AUTO_RENEWAL' | 'QUICK_BOOKING' | 'PRE_SCHEDULED';
   is_trial_at_paid: boolean;
   received_points_sum: string;
 }
@@ -631,7 +631,7 @@ export class ReportSourceMapper extends BaseMapper<QueryResultRow> {
       FROM dream.teacher_slot_occupancies occ
       INNER JOIN dream.course_orders co
         ON co.id = occ.renewal_order_id
-      WHERE occ.occupancy_kind = 'RENEWAL_HOLD'
+      WHERE occ.occupancy_kind IN ('RENEWAL_HOLD', 'PRE_SCHEDULE_HOLD')
       GROUP BY co.holder_account_id;
     `;
 

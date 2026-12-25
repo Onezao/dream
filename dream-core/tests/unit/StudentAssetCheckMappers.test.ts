@@ -152,7 +152,7 @@ describe('Student asset check mapper queries (DI Unit Tests)', () => {
       const [sql, params] = mockDb.getOne.mock.calls[0];
       expect(sql).toContain('FROM dream.teacher_slot_occupancies');
       expect(sql).toContain('hold_student_profile_id = $1');
-      expect(sql).toContain("occupancy_kind = 'RENEWAL_HOLD'");
+      expect(sql).toContain("occupancy_kind IN ('RENEWAL_HOLD', 'PRE_SCHEDULE_HOLD')");
       expect(sql).toContain('lesson_date >= $2::date');
       expect(params).toEqual(['stu000000001', '2026-12-09']);
     });

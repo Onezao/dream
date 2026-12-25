@@ -5,7 +5,13 @@ import { DatabaseService, generateShortUuid } from '@topeetop/shared-core';
 import { BaseMapper } from './BaseMapper.js';
 import { formatDateOnly } from '../types/teacherProfile.types.js';
 
-export type OccupancyKind = 'LESSON_PRIMARY' | 'LESSON_SUB_COVER' | 'RENEWAL_HOLD';
+export type OccupancyKind =
+  | 'LESSON_PRIMARY'
+  | 'LESSON_SUB_COVER'
+  | 'RENEWAL_HOLD'
+  | 'PRE_SCHEDULE_HOLD';
+
+export type HoldOccupancyKind = 'RENEWAL_HOLD' | 'PRE_SCHEDULE_HOLD';
 
 export interface TeacherSlotOccupancyRow extends QueryResultRow {
   id: string;
@@ -89,7 +95,8 @@ export function mapRowToTeacherSlotOccupancyRecord(
 
 /**
  * Single-table mapper for `dream.teacher_slot_occupancies`.
- * Strictly enforces 30-minute grain rows for LESSON_PRIMARY, LESSON_SUB_COVER, and RENEWAL_HOLD.
+ * Strictly enforces 30-minute grain rows for LESSON_PRIMARY, LESSON_SUB_COVER,
+ * RENEWAL_HOLD, and PRE_SCHEDULE_HOLD.
  */
 export class TeacherSlotOccupancyMapper extends BaseMapper<TeacherSlotOccupancyRow> {
   protected readonly tableName = 'teacher_slot_occupancies';
@@ -128,7 +135,7 @@ export class TeacherSlotOccupancyMapper extends BaseMapper<TeacherSlotOccupancyR
       SELECT *
       FROM ${this.fullTableName}
       WHERE lesson_date = $1::date
-        AND occupancy_kind = 'RENEWAL_HOLD'
+        AND occupancy_kind IN ('RENEWAL_HOLD', 'PRE_SCHEDULE_HOLD')
       ORDER BY teacher_id ASC, slot_start_at ASC;
     `;
     const rows = await this.executeQuery<TeacherSlotOccupancyRow>(sql, [lessonDate], client);
@@ -144,7 +151,7 @@ export class TeacherSlotOccupancyMapper extends BaseMapper<TeacherSlotOccupancyR
     const sql = `
       SELECT *
       FROM ${this.fullTableName}
-      WHERE occupancy_kind = 'RENEWAL_HOLD'
+      WHERE occupancy_kind IN ('RENEWAL_HOLD', 'PRE_SCHEDULE_HOLD')
         AND hold_student_profile_id = $1
         AND lesson_date >= $2::date
         AND lesson_date <= $3::date
@@ -170,7 +177,7 @@ export class TeacherSlotOccupancyMapper extends BaseMapper<TeacherSlotOccupancyR
     const sql = `
       SELECT *
       FROM ${this.fullTableName}
-      WHERE occupancy_kind = 'RENEWAL_HOLD'
+      WHERE occupancy_kind IN ('RENEWAL_HOLD', 'PRE_SCHEDULE_HOLD')
         AND hold_class_id = ANY($1::text[])
         AND lesson_date >= $2::date
         AND lesson_date <= $3::date
@@ -196,7 +203,7 @@ export class TeacherSlotOccupancyMapper extends BaseMapper<TeacherSlotOccupancyR
       SELECT COUNT(*)::int AS cnt
       FROM ${this.fullTableName}
       WHERE hold_class_id = $1
-        AND occupancy_kind = 'RENEWAL_HOLD';
+        AND occupancy_kind IN ('RENEWAL_HOLD', 'PRE_SCHEDULE_HOLD');
     `;
     const row = await this.executeQuerySingle<QueryResultRow & { cnt: number | string }>(
       sql,
@@ -219,7 +226,7 @@ export class TeacherSlotOccupancyMapper extends BaseMapper<TeacherSlotOccupancyR
       SELECT COUNT(*)::int AS cnt
       FROM ${this.fullTableName}
       WHERE hold_student_profile_id = $1
-        AND occupancy_kind = 'RENEWAL_HOLD'
+        AND occupancy_kind IN ('RENEWAL_HOLD', 'PRE_SCHEDULE_HOLD')
         AND lesson_date >= $2::date;
     `;
     const row = await this.executeQuerySingle<QueryResultRow & { cnt: number | string }>(
@@ -243,7 +250,7 @@ export class TeacherSlotOccupancyMapper extends BaseMapper<TeacherSlotOccupancyR
       SELECT COUNT(*)::int AS cnt
       FROM ${this.fullTableName}
       WHERE teacher_id = $1
-        AND occupancy_kind = 'RENEWAL_HOLD'
+        AND occupancy_kind IN ('RENEWAL_HOLD', 'PRE_SCHEDULE_HOLD')
         AND lesson_date >= $2::date;
     `;
     const row = await this.executeQuerySingle<QueryResultRow & { cnt: number | string }>(
@@ -267,7 +274,7 @@ export class TeacherSlotOccupancyMapper extends BaseMapper<TeacherSlotOccupancyR
       FROM ${this.fullTableName} o
       JOIN dream.course_orders co ON co.id = o.renewal_order_id
       WHERE co.holder_account_id = $1
-        AND o.occupancy_kind = 'RENEWAL_HOLD'
+        AND o.occupancy_kind IN ('RENEWAL_HOLD', 'PRE_SCHEDULE_HOLD')
       LIMIT 1;
     `;
     const row = await this.executeQuerySingle<QueryResultRow>(sql, [accountId], client);
@@ -279,7 +286,7 @@ export class TeacherSlotOccupancyMapper extends BaseMapper<TeacherSlotOccupancyR
       SELECT 1
       FROM ${this.fullTableName}
       WHERE renewal_order_id = $1
-        AND occupancy_kind = 'RENEWAL_HOLD'
+        AND occupancy_kind IN ('RENEWAL_HOLD', 'PRE_SCHEDULE_HOLD')
       LIMIT 1;
     `;
     const row = await this.executeQuerySingle<QueryResultRow>(sql, [orderId], client);
@@ -297,7 +304,7 @@ export class TeacherSlotOccupancyMapper extends BaseMapper<TeacherSlotOccupancyR
       SELECT *
       FROM ${this.fullTableName}
       WHERE renewal_order_id = $1
-        AND occupancy_kind = 'RENEWAL_HOLD'
+        AND occupancy_kind IN ('RENEWAL_HOLD', 'PRE_SCHEDULE_HOLD')
       ORDER BY lesson_date ASC, slot_start_at ASC;
     `;
     const rows = await this.executeQuery<TeacherSlotOccupancyRow>(sql, [orderId], client);
@@ -312,7 +319,7 @@ export class TeacherSlotOccupancyMapper extends BaseMapper<TeacherSlotOccupancyR
       SELECT *
       FROM ${this.fullTableName}
       WHERE renewal_order_id = $1
-        AND occupancy_kind = 'RENEWAL_HOLD'
+        AND occupancy_kind IN ('RENEWAL_HOLD', 'PRE_SCHEDULE_HOLD')
       ORDER BY lesson_date ASC, slot_start_at ASC
       FOR UPDATE;
     `;
@@ -335,7 +342,7 @@ export class TeacherSlotOccupancyMapper extends BaseMapper<TeacherSlotOccupancyR
       FROM ${this.fullTableName} o
       JOIN UNNEST($2::date[], $3::time[]) AS req(lesson_date, slot_start_at)
         ON o.lesson_date = req.lesson_date AND o.slot_start_at = req.slot_start_at
-      WHERE o.occupancy_kind = 'RENEWAL_HOLD'
+      WHERE o.occupancy_kind IN ('RENEWAL_HOLD', 'PRE_SCHEDULE_HOLD')
         AND o.hold_student_profile_id = $1
       LIMIT 1;
     `;
@@ -366,7 +373,7 @@ export class TeacherSlotOccupancyMapper extends BaseMapper<TeacherSlotOccupancyR
       FROM ${this.fullTableName} o
       JOIN UNNEST($2::date[], $3::time[]) AS req(lesson_date, slot_start_at)
         ON o.lesson_date = req.lesson_date AND o.slot_start_at = req.slot_start_at
-      WHERE o.occupancy_kind = 'RENEWAL_HOLD'
+      WHERE o.occupancy_kind IN ('RENEWAL_HOLD', 'PRE_SCHEDULE_HOLD')
         AND o.hold_student_profile_id = $1
       ORDER BY o.lesson_date ASC, o.slot_start_at ASC, o.id ASC;
     `;
@@ -436,7 +443,11 @@ export class TeacherSlotOccupancyMapper extends BaseMapper<TeacherSlotOccupancyR
   }
 
   async tryInsertHoldOccupancies(
-    inputs: CreateTeacherSlotOccupancyDbInput[],
+    inputs: Array<
+      Omit<CreateTeacherSlotOccupancyDbInput, 'occupancyKind'> & {
+        occupancyKind?: OccupancyKind;
+      }
+    >,
     client: PoolClient
   ): Promise<TeacherSlotOccupancyRecord[]> {
     if (inputs.length === 0) {
@@ -449,8 +460,19 @@ export class TeacherSlotOccupancyMapper extends BaseMapper<TeacherSlotOccupancyR
 
     for (const item of inputs) {
       const id = item.id || generateShortUuid();
+      const occupancyKind: HoldOccupancyKind =
+        item.occupancyKind === 'PRE_SCHEDULE_HOLD' ? 'PRE_SCHEDULE_HOLD' : 'RENEWAL_HOLD';
+      if (
+        item.occupancyKind !== undefined &&
+        item.occupancyKind !== 'RENEWAL_HOLD' &&
+        item.occupancyKind !== 'PRE_SCHEDULE_HOLD'
+      ) {
+        throw new Error(
+          `tryInsertHoldOccupancies only supports RENEWAL_HOLD or PRE_SCHEDULE_HOLD, got ${item.occupancyKind}`
+        );
+      }
       valuesClauses.push(
-        `($${idx++}, $${idx++}, $${idx++}::date, $${idx++}::time, $${idx++}::time, $${idx++}, $${idx++}, 'RENEWAL_HOLD', NULL, $${idx++}, $${idx++}, $${idx++}, NOW(), NOW())`
+        `($${idx++}, $${idx++}, $${idx++}::date, $${idx++}::time, $${idx++}::time, $${idx++}, $${idx++}, $${idx++}, NULL, $${idx++}, $${idx++}, $${idx++}, NOW(), NOW())`
       );
       params.push(
         id,
@@ -460,6 +482,7 @@ export class TeacherSlotOccupancyMapper extends BaseMapper<TeacherSlotOccupancyR
         item.slotEndAt,
         item.lessonStartAt,
         item.lessonEndAt,
+        occupancyKind,
         item.renewalOrderId ?? null,
         item.holdStudentProfileId ?? null,
         item.holdClassId ?? null
@@ -508,7 +531,7 @@ export class TeacherSlotOccupancyMapper extends BaseMapper<TeacherSlotOccupancyR
           hold_class_id = NULL,
           updated_at = NOW()
       WHERE id = ANY($1::text[])
-        AND occupancy_kind = 'RENEWAL_HOLD'
+        AND occupancy_kind IN ('RENEWAL_HOLD', 'PRE_SCHEDULE_HOLD')
       RETURNING *;
     `;
     const rows = await this.executeQuery<TeacherSlotOccupancyRow>(
@@ -536,7 +559,7 @@ export class TeacherSlotOccupancyMapper extends BaseMapper<TeacherSlotOccupancyR
     const sql = `
       DELETE FROM ${this.fullTableName}
       WHERE renewal_order_id = $1
-        AND occupancy_kind = 'RENEWAL_HOLD'
+        AND occupancy_kind IN ('RENEWAL_HOLD', 'PRE_SCHEDULE_HOLD')
       RETURNING id;
     `;
     const rows = await this.executeQuery<QueryResultRow>(sql, [orderId], client);

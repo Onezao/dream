@@ -71,6 +71,8 @@ const BOOKED_CELL_COLORS = new Set<TodayDispatchCellColor>([
   'RED_LEAVE_PENDING',
   'TEAL_GROUP',
   'RENEWAL_HOLD',
+  'PRE_SCHEDULE_FIXED_HOLD',
+  'PRE_SCHEDULE_TEMP_HOLD',
 ]);
 
 /**

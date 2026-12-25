@@ -13,6 +13,10 @@ const MS_PER_HOUR = 3_600_000;
 const SCAN_WINDOW_HOURS = 72;
 const ONE_ON_ONE_REMIND_LEAD_HOURS = 24;
 const GROUP_EARLIEST_START_OFFSET_HOURS = 24;
+const PRE_SCHEDULE_FIXED_REMIND_LEAD_HOURS = 12;
+const PRE_SCHEDULE_FIXED_MIN_CREATE_LEAD_HOURS = 12;
+const PRE_SCHEDULE_TEMP_REMIND_LEAD_HOURS = 1;
+const PRE_SCHEDULE_TEMP_MIN_CREATE_LEAD_HOURS = 2;
 
 export interface RenewalReminderLogger {
   warn(message: string, meta?: Record<string, unknown>): void;
@@ -83,7 +87,7 @@ export class RenewalReminderService {
     const urgentRemindHours = await this.systemConfigService.getAutoRenewalUrgentRemindHours();
     const scanUntil = new Date(nowUtc8.getTime() + SCAN_WINDOW_HOURS * MS_PER_HOUR);
 
-    const orders = await this.courseOrderMapper.listPendingAutoRenewalBetween(
+    const orders = await this.courseOrderMapper.listPendingHoldOrdersBetween(
       nowUtc8,
       scanUntil
     );
@@ -128,6 +132,10 @@ export class RenewalReminderService {
       return { reminded: false, skippedReason: 'MISSING_OVERDUE_CANCEL_AT' };
     }
 
+    if (order.source === 'PRE_SCHEDULED') {
+      return this.evaluateAndDispatchPreScheduledOrder(order, nowUtc8, urgentRemindHours);
+    }
+
     if (!order.renewalTargetKey) {
       return { reminded: false, skippedReason: 'MISSING_RENEWAL_TARGET_KEY' };
     }
@@ -166,9 +174,59 @@ export class RenewalReminderService {
     return { reminded: false, skippedReason: 'BEFORE_REMIND_WINDOW' };
   }
 
+  private async evaluateAndDispatchPreScheduledOrder(
+    order: CourseOrderRecord,
+    nowUtc8: Date,
+    urgentRemindHours: number
+  ): Promise<SendOrderRenewalReminderResult> {
+    const overdueCancelAt = order.overdueCancelAt!;
+    if (nowUtc8.getTime() >= overdueCancelAt.getTime()) {
+      return { reminded: false, skippedReason: 'PAST_OVERDUE_CANCEL_AT' };
+    }
+
+    // Proof-pending urgent check applies even for trial students (parentAccountId === null).
+    if (order.hasProof) {
+      const urgentRemindAtMs =
+        overdueCancelAt.getTime() - urgentRemindHours * MS_PER_HOUR;
+      if (nowUtc8.getTime() >= urgentRemindAtMs) {
+        await this.dispatch(this.buildEvent(order, 'PROOF_PENDING_URGENT'));
+      }
+      return { reminded: false, skippedReason: 'PROOF_PENDING' };
+    }
+
+    // Trial students have no formal parent account to remind.
+    if (!order.parentAccountId) {
+      return { reminded: false, skippedReason: 'TRIAL_STUDENT_NO_PARENT' };
+    }
+
+    const totalLeadMs = overdueCancelAt.getTime() - order.createdAt.getTime();
+    const isTemp = order.preScheduleKind === 'TEMP';
+    const minCreateLeadHours = isTemp
+      ? PRE_SCHEDULE_TEMP_MIN_CREATE_LEAD_HOURS
+      : PRE_SCHEDULE_FIXED_MIN_CREATE_LEAD_HOURS;
+    if (totalLeadMs < minCreateLeadHours * MS_PER_HOUR) {
+      return { reminded: false, skippedReason: 'SHORT_LEAD_TIME_SKIPPED' };
+    }
+
+    const remindLeadHours = isTemp
+      ? PRE_SCHEDULE_TEMP_REMIND_LEAD_HOURS
+      : PRE_SCHEDULE_FIXED_REMIND_LEAD_HOURS;
+    const remindAtMs = overdueCancelAt.getTime() - remindLeadHours * MS_PER_HOUR;
+    if (nowUtc8.getTime() >= remindAtMs) {
+      await this.dispatch(this.buildEvent(order, 'PRE_SCHEDULE_REMINDER'));
+      return { reminded: true };
+    }
+
+    return { reminded: false, skippedReason: 'BEFORE_REMIND_WINDOW' };
+  }
+
   private buildEvent(
     order: CourseOrderRecord,
-    type: 'PROOF_PENDING_URGENT' | 'T24H_REMINDER' | 'GROUP_T48H_REMINDER'
+    type:
+      | 'PROOF_PENDING_URGENT'
+      | 'T24H_REMINDER'
+      | 'GROUP_T48H_REMINDER'
+      | 'PRE_SCHEDULE_REMINDER'
   ): AutoRenewalNotificationEvent {
     return {
       type,

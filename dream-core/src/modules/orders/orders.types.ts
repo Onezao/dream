@@ -6,7 +6,8 @@ import { z } from 'zod';
 export const ShortIdSchema = z.string().trim().min(1).max(12);
 
 export type OrderKind = 'ONE_ON_ONE' | 'GROUP';
-export type OrderSource = 'MANUAL' | 'AUTO_RENEWAL' | 'QUICK_BOOKING';
+export type OrderSource = 'MANUAL' | 'AUTO_RENEWAL' | 'QUICK_BOOKING' | 'PRE_SCHEDULED';
+export type PreScheduleKind = 'FIXED' | 'TEMP';
 export type OrderStatus = 'PENDING_CONFIRM' | 'PAID' | 'CANCELLED';
 export type NegotiationStatus = 'PENDING_MONITOR' | 'HANDLED';
 export type ProofUploaderRole = 'MONITOR' | 'ADMIN' | 'PARENT';
@@ -88,8 +89,75 @@ export type AddOrderProofsInput = z.infer<typeof AddOrderProofsSchema>;
 
 export const ConfirmPaymentSchema = z.object({
   expectedEditVersion: z.number().int().nonnegative().optional(),
+  confirmUnder3hSlots: z.boolean().optional(),
 });
 export type ConfirmPaymentInput = z.infer<typeof ConfirmPaymentSchema>;
+
+export const PreScheduleSlotInputSchema = z.object({
+  lessonDate: z
+    .string()
+    .trim()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be in YYYY-MM-DD format'),
+  slotStartAt: z
+    .string()
+    .trim()
+    .regex(/^([01]\d|2[0-3]):(00|30)$/, 'Slot start time must be HH:00 or HH:30'),
+});
+export type PreScheduleSlotInput = z.infer<typeof PreScheduleSlotInputSchema>;
+
+export const PreScheduleSubmitConfigSchema = z
+  .object({
+    enabled: z.boolean(),
+    useExistingSameTierCredits: z.boolean().default(true),
+    confirmDuplicatePreSchedule: z.boolean().default(false),
+    hasExtraPrepFee: z.boolean().default(false),
+    receivedPoints: z.number().int().positive().optional(),
+    forceSubmit: z.boolean().default(false),
+    forceReason: z.string().trim().min(1).max(200).optional(),
+  })
+  .superRefine((val, ctx) => {
+    if (val.forceSubmit && !val.forceReason) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['forceReason'],
+        message: 'Force submit reason is required when forceSubmit is true',
+      });
+    }
+    if (!val.forceSubmit && val.forceReason) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['forceReason'],
+        message: 'Force submit reason must only be provided when forceSubmit is true',
+      });
+    }
+  });
+export type PreScheduleSubmitConfig = z.input<typeof PreScheduleSubmitConfigSchema>;
+
+export interface PreScheduleHoldSlotDto {
+  lessonDate: string;
+  slotStartAt: string;
+  slotEndAt: string;
+  lessonStartAt: string;
+}
+
+export interface ConvertedSlotInfo {
+  timeslotId: string;
+  lessonDate: string;
+  slotStartAt: string;
+  slotEndAt: string;
+  lessonStartAt: Date;
+}
+
+export interface PreScheduledOrderSummaryDto {
+  id: string;
+  source: OrderSource;
+  preScheduleKind: PreScheduleKind;
+  status: OrderStatus;
+  totalLessons: number;
+  expectedPoints: number | null;
+  receivedPoints: number;
+  overdueCancelAt: string | null;
+}
 
 export const DeleteOrderProofSchema = z.object({
   proofKey: z.string().trim().min(1).max(512),
@@ -105,17 +173,17 @@ export type HoldSlotDraft = z.infer<typeof HoldSlotDraftSchema>;
 
 export const UpdateAutoRenewalOrderSchema = z.object({
   expectedEditVersion: z.number().int().nonnegative(),
-  lessonCount: z
-    .number()
-    .int()
-    .min(4)
-    .refine((n) => n % 4 === 0, 'Lesson count must be a multiple of 4'),
+  lessonCount: z.number().int().positive(),
   receivedPoints: z.number().int().positive(),
   teacherProfileId: ShortIdSchema.optional(),
-  holdSlots: z.array(HoldSlotDraftSchema).max(40),
+  holdSlots: z.array(HoldSlotDraftSchema).max(40).default([]),
+  preScheduleSlots: z.array(PreScheduleSlotInputSchema).max(40).optional(),
+  hasExtraPrepFee: z.boolean().optional(),
   forceReason: z.string().trim().min(1).max(200).optional(),
 });
-export type UpdateAutoRenewalOrderInput = z.infer<typeof UpdateAutoRenewalOrderSchema>;
+export type UpdateAutoRenewalOrderInput = z.input<typeof UpdateAutoRenewalOrderSchema>;
+export const UpdateHoldOrderSchema = UpdateAutoRenewalOrderSchema;
+export type UpdateHoldOrderInput = UpdateAutoRenewalOrderInput;
 
 export const ParentRenewalActionSchema = z.discriminatedUnion('action', [
   z.object({
@@ -249,6 +317,8 @@ export interface CourseOrderRow extends QueryResultRow {
   renewal_cycle_start: Date | string | null;
   renewal_target_key: string | null;
   overdue_cancel_at: Date | string | null;
+  pre_schedule_kind: string | null;
+  idempotency_key: string | null;
   hold_skip_reason: string | null;
   hold_skipped_weeks: HoldSkippedWeekInfo[] | string | null;
   linked_dissolved_class_id: string | null;
@@ -283,6 +353,8 @@ export interface CourseOrderRecord {
   renewalCycleStart: string | null;
   renewalTargetKey: string | null;
   overdueCancelAt: Date | null;
+  preScheduleKind: PreScheduleKind | null;
+  idempotencyKey: string | null;
   holdSkipReason: string | null;
   holdSkippedWeeks: HoldSkippedWeekInfo[] | null;
   linkedDissolvedClassId: string | null;
@@ -583,6 +655,24 @@ export interface CreatePaidTempOrderResult {
   priceTierPoints: number;
 }
 
+export interface CreatePreScheduledOrderParams {
+  studentProfileId: string;
+  teacherProfileId: string;
+  preScheduleKind: PreScheduleKind;
+  priceTierId: string;
+  priceTierPoints: number;
+  lessonCount: number;
+  hasExtraPrepFee: boolean;
+  receivedPoints?: number;
+  forceSubmit?: boolean;
+  forceReason?: string;
+  overdueCancelAt: Date;
+  idempotencyKey?: string | null;
+  actorAccountId: string;
+  actorRole: 'MONITOR' | 'ADMIN';
+  traceId?: string;
+}
+
 /**
  * Writable transactional port exposed by M2 orders for M3 scheduling.
  */
@@ -602,6 +692,20 @@ export interface OrderDeductionPort {
     client: PoolClient,
     params: CreatePaidTempOrderParams
   ): Promise<CreatePaidTempOrderResult>;
+  findPreScheduledByIdempotencyKey?(
+    client: PoolClient,
+    idempotencyKey: string
+  ): Promise<CourseOrderRecord | null>;
+  findActivePreScheduledByStudentTeacher?(
+    client: PoolClient,
+    studentProfileId: string,
+    teacherProfileId: string,
+    preScheduleKind: PreScheduleKind
+  ): Promise<CourseOrderRecord[]>;
+  createPreScheduledOrderWithClient?(
+    client: PoolClient,
+    params: CreatePreScheduledOrderParams
+  ): Promise<CourseOrderRecord>;
 }
 
 /**
@@ -621,6 +725,9 @@ export interface ConfirmPaymentResult {
   order: CourseOrderRecord;
   timeslots: TimeslotRecord[];
   idempotent: boolean;
+  convertedCount?: number;
+  under3hFallbackCount?: number;
+  unscheduledFallbackCount?: number;
 }
 
 export interface ReferenceLeaveQuotaResult {
@@ -672,7 +779,12 @@ export interface AutoRenewalNotificationEvent {
     | 'PARTIAL_WEEKS_SKIPPED'
     | 'PARENT_PROOF_UPLOADED'
     | 'PARENT_DECLINED'
-    | 'PROOF_REJECTED';
+    | 'PROOF_REJECTED'
+    | 'PRE_SCHEDULE_CREATED'
+    | 'PRE_SCHEDULE_REMINDER'
+    | 'PRE_SCHEDULE_UPDATED'
+    | 'PRE_SCHEDULE_PARENT_CANCELLED'
+    | 'PRE_SCHEDULE_OVERDUE_RELEASED';
   orderId?: string;
   targetKey: string;
   kind: 'ONE_ON_ONE' | 'GROUP';

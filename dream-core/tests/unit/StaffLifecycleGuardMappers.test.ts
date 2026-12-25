@@ -131,7 +131,7 @@ describe('Staff lifecycle guard mapper queries (DI Unit Tests)', () => {
       const [sql, params] = mockDb.getOne.mock.calls[0];
       expect(sql).toContain('FROM dream.teacher_slot_occupancies');
       expect(sql).toContain('teacher_id = $1');
-      expect(sql).toContain("occupancy_kind = 'RENEWAL_HOLD'");
+      expect(sql).toContain("occupancy_kind IN ('RENEWAL_HOLD', 'PRE_SCHEDULE_HOLD')");
       expect(sql).toContain('lesson_date >= $2::date');
       expect(sql).toContain('COUNT(*)::int');
       expect(params).toEqual(['tchProf00001', '2026-12-31']);
@@ -153,7 +153,7 @@ describe('Staff lifecycle guard mapper queries (DI Unit Tests)', () => {
       expect(sql).toContain('FROM dream.teacher_slot_occupancies o');
       expect(sql).toContain('JOIN dream.course_orders co ON co.id = o.renewal_order_id');
       expect(sql).toContain('co.holder_account_id = $1');
-      expect(sql).toContain("o.occupancy_kind = 'RENEWAL_HOLD'");
+      expect(sql).toContain("o.occupancy_kind IN ('RENEWAL_HOLD', 'PRE_SCHEDULE_HOLD')");
       expect(params).toEqual(['accMonitor01']);
     });
 

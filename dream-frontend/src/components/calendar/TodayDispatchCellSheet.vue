@@ -174,7 +174,12 @@ const anomalyResponsibility = ref<AnomalyResponsibility>('TEACHER');
 
 const isYesterday = computed(() => props.dayOffset === -1);
 const isGroup = computed(() => props.cell?.slotKind === 'GROUP');
-const isHold = computed(() => props.cell?.color === 'RENEWAL_HOLD');
+const isHold = computed(
+  () =>
+    props.cell?.color === 'RENEWAL_HOLD' ||
+    props.cell?.color === 'PRE_SCHEDULE_FIXED_HOLD' ||
+    props.cell?.color === 'PRE_SCHEDULE_TEMP_HOLD'
+);
 const isPendingSub = computed(
   () =>
     props.cell?.color === 'RED_LEAVE_PENDING' ||

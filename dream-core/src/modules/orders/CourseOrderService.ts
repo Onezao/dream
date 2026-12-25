@@ -20,6 +20,7 @@ import { TeacherProfileMapper } from '../../db/TeacherProfileMapper.js';
 import { TimeslotMapper } from '../../db/TimeslotMapper.js';
 import type { ClassOrderLockPort } from '../classes/classes.types.js';
 import type { M4NotificationPort } from '../notification/notification.types.js';
+import type { SchedulingNotificationPort } from '../scheduling/scheduling.types.js';
 import { AuditHelper } from '../shared/AuditHelper.js';
 import {
   bestEffortCancelDelayedTask,
@@ -44,6 +45,7 @@ import {
   CreateOneOnOneOrderSchema,
   CreatePaidTempOrderParams,
   CreatePaidTempOrderResult,
+  CreatePreScheduledOrderParams,
   LastPaidHolderType,
   OrderActorContext,
   OrderDeductionPort,
@@ -53,6 +55,8 @@ import {
   OrderViewAccess,
   ParentRenewalActionInput,
   ParentRenewalActionSchema,
+  PreScheduleKind,
+  PreScheduleSlotInput,
   ProofUploaderRole,
   ReallocateCreditsInput,
   ReallocateCreditsSchema,
@@ -264,6 +268,7 @@ export interface CourseOrderServiceDeps {
   teacherProfileMapper?: TeacherProfileMapper;
   classMapper?: ClassMapper;
   autoRenewalNotificationPort?: AutoRenewalNotificationPort;
+  schedulingNotificationPort?: SchedulingNotificationPort;
   taskDelaySchedulerPort?: TaskDelaySchedulerPort;
   now?: () => number;
 }
@@ -292,6 +297,7 @@ export class CourseOrderService implements OrderDeductionPort {
   private readonly teacherProfileMapper: TeacherProfileMapper;
   private readonly classMapper: ClassMapper;
   private readonly autoRenewalNotificationPort?: AutoRenewalNotificationPort;
+  private readonly schedulingNotificationPort?: SchedulingNotificationPort;
   private readonly taskDelaySchedulerPort?: TaskDelaySchedulerPort;
   private readonly now: () => number;
 
@@ -317,6 +323,7 @@ export class CourseOrderService implements OrderDeductionPort {
     this.teacherProfileMapper = deps.teacherProfileMapper ?? new TeacherProfileMapper(deps.db);
     this.classMapper = deps.classMapper ?? new ClassMapper(deps.db);
     this.autoRenewalNotificationPort = deps.autoRenewalNotificationPort;
+    this.schedulingNotificationPort = deps.schedulingNotificationPort;
     this.taskDelaySchedulerPort = deps.taskDelaySchedulerPort;
     this.now = deps.now ?? (() => Date.now());
   }
@@ -400,12 +407,13 @@ export class CourseOrderService implements OrderDeductionPort {
       actorMonitor !== null &&
       teacher !== null &&
       actorMonitor.id === teacher.monitorProfileId;
-    const isPendingAutoRenewal =
-      order.source === 'AUTO_RENEWAL' && order.status === 'PENDING_CONFIRM';
+    const isPendingHoldOrder =
+      (order.source === 'AUTO_RENEWAL' || order.source === 'PRE_SCHEDULED') &&
+      order.status === 'PENDING_CONFIRM';
 
     return {
       canEditBilling: isHolder || isAdmin,
-      canEditSchedule: (isTeacherMonitor && isPendingAutoRenewal) || isAdmin,
+      canEditSchedule: (isTeacherMonitor && isPendingHoldOrder) || isAdmin,
       canChangeTeacher: isAdmin || isHolder,
     };
   }
@@ -467,7 +475,7 @@ export class CourseOrderService implements OrderDeductionPort {
       teacher !== null && teacher.monitorProfileId === actorMonitor.id;
 
     if (
-      order.source === 'AUTO_RENEWAL' &&
+      (order.source === 'AUTO_RENEWAL' || order.source === 'PRE_SCHEDULED') &&
       order.status === 'PENDING_CONFIRM' &&
       isIntendedTeacherMonitor
     ) {
@@ -811,9 +819,12 @@ export class CourseOrderService implements OrderDeductionPort {
         if (order.orderKind !== 'ONE_ON_ONE' || order.parentAccountId !== actor.accountId) {
           throw new ApiError('Forbidden', 403, 'FORBIDDEN_NOT_HOLDER');
         }
-        if (order.source !== 'AUTO_RENEWAL' || order.status !== 'PENDING_CONFIRM') {
+        if (
+          (order.source !== 'AUTO_RENEWAL' && order.source !== 'PRE_SCHEDULED') ||
+          order.status !== 'PENDING_CONFIRM'
+        ) {
           throw new ApiError(
-            'Parent can only mutate pending auto-renewal orders',
+            'Parent can only mutate pending hold orders',
             403,
             'FORBIDDEN_ORDER_MUTATION'
           );
@@ -855,22 +866,23 @@ export class CourseOrderService implements OrderDeductionPort {
 
       return {
         inserted,
-        isAutoRenewal: order.source === 'AUTO_RENEWAL',
+        isHoldOrder: order.source === 'AUTO_RENEWAL' || order.source === 'PRE_SCHEDULED',
+        isPreScheduled: order.source === 'PRE_SCHEDULED',
         order,
         teacherMonitorAccountId,
       };
     });
 
-    if (txResult.isAutoRenewal) {
+    if (txResult.isHoldOrder) {
       await this.cancelAutoRenewalDelayedTasks(orderId, false);
     }
 
-    if (actor.role === 'PARENT' && txResult.isAutoRenewal) {
+    if (actor.role === 'PARENT' && txResult.isHoldOrder) {
       try {
         await this.autoRenewalNotificationPort?.dispatchAfterCommit({
           type: 'PARENT_PROOF_UPLOADED',
           orderId,
-          targetKey: txResult.order.renewalTargetKey ?? '',
+          targetKey: txResult.order.renewalTargetKey ?? `PRE_SCHED:${orderId}`,
           kind: 'ONE_ON_ONE',
           holderAccountId: txResult.order.holderAccountId,
           parentAccountId: txResult.order.parentAccountId,
@@ -948,7 +960,15 @@ export class CourseOrderService implements OrderDeductionPort {
       if (order.status === 'PAID') {
         this.assertCanManageOrder(actor, order);
         const existingTimeslots = await this.timeslotMapper.listByOrderId(orderId, client);
-        return { order, timeslots: existingTimeslots, idempotent: true };
+        return {
+          order,
+          timeslots: existingTimeslots,
+          idempotent: true,
+          convertedCount: 0,
+          under3hFallbackCount: 0,
+          unscheduledFallbackCount: 0,
+          convertedSlots: [],
+        };
       }
 
       if (order.status !== 'PENDING_CONFIRM') {
@@ -1012,8 +1032,30 @@ export class CourseOrderService implements OrderDeductionPort {
         throw new ApiError('Order state changed concurrently', 409, 'ORDER_STATE_CHANGED');
       }
 
-      if (order.source === 'AUTO_RENEWAL' && this.scheduleHoldPort.isReady()) {
-        await this.scheduleHoldPort.convertHoldsToScheduled(client, {
+      let convertedCount = 0;
+      let under3hFallbackCount = 0;
+      let unscheduledFallbackCount = 0;
+      let convertedSlots: Array<{
+        timeslotId: string;
+        lessonDate: string;
+        slotStartAt: string;
+        slotEndAt: string;
+        lessonStartAt: Date;
+      }> = [];
+
+      if (order.source === 'PRE_SCHEDULED' && this.scheduleHoldPort.isReady()) {
+        const detailed = await this.scheduleHoldPort.convertHoldsToScheduledDetailed(client, {
+          orderId: order.id,
+          scheduleKind: order.preScheduleKind ?? 'FIXED',
+          nowUtc8: new Date(this.now()),
+          allowUnder3h: Boolean(input.confirmUnder3hSlots),
+        });
+        convertedCount = detailed.convertedCount;
+        under3hFallbackCount = detailed.under3hFallbackCount;
+        unscheduledFallbackCount = detailed.expiredFallbackCount + detailed.under3hFallbackCount;
+        convertedSlots = detailed.convertedSlots;
+      } else if (order.source === 'AUTO_RENEWAL' && this.scheduleHoldPort.isReady()) {
+        convertedCount = await this.scheduleHoldPort.convertHoldsToScheduled(client, {
           orderId: order.id,
           nowUtc8: new Date(this.now()),
         });
@@ -1027,20 +1069,66 @@ export class CourseOrderService implements OrderDeductionPort {
           toStatus: 'PAID',
           actorAccountId: actor.accountId,
           reason: 'CONFIRM_PAYMENT',
-          contextJson: { mintedTimeslotCount: timeslots.length },
+          contextJson: {
+            mintedTimeslotCount: timeslots.length,
+            ...(order.source === 'PRE_SCHEDULED'
+              ? { convertedCount, under3hFallbackCount, unscheduledFallbackCount }
+              : {}),
+          },
           traceId: traceId ?? null,
         },
         client
       );
 
-      return { order: updatedOrder, timeslots, idempotent: false };
+      return {
+        order: updatedOrder,
+        timeslots,
+        idempotent: false,
+        convertedCount,
+        under3hFallbackCount,
+        unscheduledFallbackCount,
+        convertedSlots,
+      };
     });
 
-    if (!result.idempotent && result.order.source === 'AUTO_RENEWAL') {
+    if (
+      !result.idempotent &&
+      (result.order.source === 'AUTO_RENEWAL' || result.order.source === 'PRE_SCHEDULED')
+    ) {
       await this.cancelAutoRenewalDelayedTasks(result.order.id, true);
     }
 
-    return result;
+    if (
+      !result.idempotent &&
+      result.order.source === 'PRE_SCHEDULED' &&
+      result.convertedSlots.length > 0 &&
+      result.order.intendedTeacherProfileId &&
+      this.schedulingNotificationPort
+    ) {
+      const slotSummary =
+        result.convertedSlots
+          .slice(0, 3)
+          .map((s) => `${s.lessonDate} ${s.slotStartAt}-${s.slotEndAt}`)
+          .join('; ') +
+        (result.convertedSlots.length > 3 ? ` (+${result.convertedSlots.length - 3})` : '');
+      try {
+        await this.schedulingNotificationPort.notifyBatchScheduled({
+          teacherId: result.order.intendedTeacherProfileId,
+          batchId: result.order.id,
+          mode: result.order.preScheduleKind === 'TEMP' ? 'TEMP_1V1' : 'FIXED_4W',
+          scheduledCount: result.convertedSlots.length,
+          studentProfileId: result.order.studentProfileId,
+          slotSummary,
+          actorAccountId: actor.accountId,
+          firstLessonStartAtMs: result.convertedSlots[0]?.lessonStartAt.getTime() ?? null,
+        });
+      } catch {
+        // Post-commit teacher notification must not fail committed payment confirmation.
+      }
+    }
+
+    const { convertedSlots: _convertedSlots, ...publicResult } = result;
+    return publicResult;
   }
 
   /**
@@ -1078,7 +1166,10 @@ export class CourseOrderService implements OrderDeductionPort {
         throw new ApiError('Order version or state changed', 409, 'ORDER_STATE_CHANGED');
       }
 
-      if (order.source === 'AUTO_RENEWAL' && this.scheduleHoldPort.isReady()) {
+      if (
+        (order.source === 'AUTO_RENEWAL' || order.source === 'PRE_SCHEDULED') &&
+        this.scheduleHoldPort.isReady()
+      ) {
         await this.scheduleHoldPort.releaseHolds(client, order.id, data.reason);
       }
 
@@ -1112,17 +1203,20 @@ export class CourseOrderService implements OrderDeductionPort {
       return cancelled;
     });
 
-    if (cancelled.source === 'AUTO_RENEWAL') {
+    if (cancelled.source === 'AUTO_RENEWAL' || cancelled.source === 'PRE_SCHEDULED') {
       await this.cancelAutoRenewalDelayedTasks(cancelled.id, true);
     }
 
     // A cancelled 1v1 order holding payment proof rejects that proof for the parent.
-    if (cancelled.hasProof && cancelled.orderKind === 'ONE_ON_ONE') {
+    if (cancelled.hasProof && cancelled.orderKind === 'ONE_ON_ONE' && cancelled.parentAccountId) {
       try {
         await this.autoRenewalNotificationPort?.dispatchAfterCommit({
           type: 'PROOF_REJECTED',
           orderId: cancelled.id,
-          targetKey: cancelled.renewalTargetKey ?? '',
+          targetKey:
+            cancelled.source === 'PRE_SCHEDULED'
+              ? `PRE_SCHED_PROOF_REJECTED:${cancelled.id}`
+              : (cancelled.renewalTargetKey ?? ''),
           kind: 'ONE_ON_ONE',
           holderAccountId: cancelled.holderAccountId,
           parentAccountId: cancelled.parentAccountId,
@@ -1165,7 +1259,7 @@ export class CourseOrderService implements OrderDeductionPort {
       if (!existing) {
         throw new ApiError('Order not found', 404, 'ORDER_NOT_FOUND');
       }
-      if (existing.source !== 'AUTO_RENEWAL') {
+      if (existing.source !== 'AUTO_RENEWAL' && existing.source !== 'PRE_SCHEDULED') {
         throw new ApiError('Order is not an auto-renewal order', 409, 'ORDER_STATE_CHANGED');
       }
       if (existing.status !== 'PENDING_CONFIRM') {
@@ -1173,6 +1267,29 @@ export class CourseOrderService implements OrderDeductionPort {
       }
       if (existing.editVersion !== data.expectedEditVersion) {
         throw new ApiError('Order has been modified concurrently', 409, 'ORDER_STATE_CHANGED');
+      }
+
+      if (existing.source === 'PRE_SCHEDULED') {
+        const updated = await this.updatePreScheduledOrderTx(
+          client,
+          actor,
+          existing,
+          data,
+          traceId
+        );
+        return {
+          updated,
+          existingTargetKey: existing.renewalTargetKey,
+          isPreScheduled: true,
+        };
+      }
+
+      if (data.lessonCount < 4 || data.lessonCount % 4 !== 0) {
+        throw new ApiError(
+          'Lesson count must be a multiple of 4',
+          400,
+          'VALIDATION_FAILED'
+        );
       }
 
       const permissions = await this.resolveOrderEditPermissions(actor, existing, client);
@@ -1492,10 +1609,36 @@ export class CourseOrderService implements OrderDeductionPort {
         client
       );
 
-      return { updated: latest, existingTargetKey: existing.renewalTargetKey };
+      return {
+        updated: latest,
+        existingTargetKey: existing.renewalTargetKey,
+        isPreScheduled: false,
+      };
     });
 
-    const { updated, existingTargetKey } = txResult;
+    const { updated, existingTargetKey, isPreScheduled } = txResult;
+    if (isPreScheduled) {
+      await this.cancelAutoRenewalDelayedTasks(orderId, true);
+      if (updated.parentAccountId) {
+        try {
+          await this.autoRenewalNotificationPort?.dispatchAfterCommit({
+            type: 'PRE_SCHEDULE_UPDATED',
+            orderId,
+            targetKey: `PRE_SCHED_UPDATED:${orderId}:${updated.editVersion}`,
+            kind: 'ONE_ON_ONE',
+            holderAccountId: updated.holderAccountId,
+            parentAccountId: updated.parentAccountId,
+            classId: null,
+            overdueCancelAt: updated.overdueCancelAt,
+            editVersion: updated.editVersion,
+          });
+        } catch {
+          // Notification failures never roll back the committed order update.
+        }
+      }
+      return updated;
+    }
+
     await this.autoRenewalNotificationPort?.dispatchAfterCommit({
       type: 'RENEWAL_UPDATED',
       orderId,
@@ -1507,6 +1650,335 @@ export class CourseOrderService implements OrderDeductionPort {
       cycleStart: updated.renewalCycleStart,
       editVersion: updated.editVersion,
     });
+
+    return updated;
+  }
+
+  private async updatePreScheduledOrderTx(
+    client: PoolClient,
+    actor: OrderActorContext,
+    existing: CourseOrderRecord,
+    data: {
+      expectedEditVersion: number;
+      lessonCount: number;
+      receivedPoints: number;
+      teacherProfileId?: string;
+      preScheduleSlots?: PreScheduleSlotInput[];
+      hasExtraPrepFee?: boolean;
+      forceReason?: string;
+    },
+    traceId?: string
+  ): Promise<CourseOrderRecord> {
+    const permissions = await this.resolveOrderEditPermissions(actor, existing, client);
+    const nextHasExtraPrepFee = data.hasExtraPrepFee ?? existing.hasExtraPrepFee;
+    const billingChanged =
+      data.lessonCount !== existing.totalLessons ||
+      data.receivedPoints !== existing.receivedPoints ||
+      nextHasExtraPrepFee !== existing.hasExtraPrepFee;
+    const teacherChanged =
+      data.teacherProfileId != null &&
+      data.teacherProfileId !== existing.intendedTeacherProfileId;
+    const scheduleChanged = data.preScheduleSlots !== undefined || teacherChanged;
+    const forceReasonChanged =
+      data.forceReason !== undefined && data.forceReason !== existing.forceSubmitReason;
+
+    if (!billingChanged && !scheduleChanged && !forceReasonChanged) {
+      if (!permissions.canEditBilling && !permissions.canEditSchedule) {
+        throw new ApiError(
+          'Only the funds holder or an administrator can manage this order',
+          403,
+          'FORBIDDEN_NOT_HOLDER'
+        );
+      }
+    }
+    if (teacherChanged && !permissions.canChangeTeacher) {
+      throw new ApiError(
+        'Monitor can only select their own teacher',
+        403,
+        'TEACHER_NOT_MANAGED'
+      );
+    } else if (scheduleChanged && !teacherChanged && !permissions.canEditSchedule) {
+      throw new ApiError(
+        'Only the teacher monitor or an administrator can edit the schedule',
+        403,
+        'FORBIDDEN_NOT_HOLDER'
+      );
+    }
+    if ((billingChanged || forceReasonChanged) && !permissions.canEditBilling) {
+      throw new ApiError(
+        'Only the funds holder or an administrator can edit billing fields',
+        403,
+        'FORBIDDEN_NOT_HOLDER'
+      );
+    }
+
+    const kind: PreScheduleKind = existing.preScheduleKind ?? 'FIXED';
+    const nowMs = this.now();
+    const minLeadMs = kind === 'FIXED' ? 24 * MS_PER_HOUR : 3 * MS_PER_HOUR;
+
+    const student = existing.studentProfileId
+      ? await this.studentProfileMapper.findById(existing.studentProfileId, client)
+      : null;
+    if (!student || student.status === 'ARCHIVED') {
+      throw new ApiError('Student profile not found or archived', 404, 'STUDENT_NOT_FOUND');
+    }
+    if (student.status === 'UNBOUND' && (data.lessonCount < 1 || data.lessonCount > TRIAL_MAX_LESSONS)) {
+      throw new ApiError(
+        'Trial student orders must contain between 1 and 20 lessons',
+        400,
+        'TRIAL_ORDER_LESSON_LIMIT'
+      );
+    }
+
+    let nextTeacherId = existing.intendedTeacherProfileId;
+    if (teacherChanged) {
+      const newTeacherId = data.teacherProfileId as string;
+      const newTeacher = await this.teacherProfileMapper.findById(newTeacherId, client);
+      if (!newTeacher || newTeacher.status !== 'ACTIVE') {
+        throw new ApiError('Teacher is not available', 409, 'TEACHER_UNAVAILABLE');
+      }
+      if (actor.role === 'MONITOR') {
+        const actorMonitor = await this.monitorProfileMapper.findByAccountId(
+          actor.accountId,
+          client
+        );
+        if (!actorMonitor || newTeacher.monitorProfileId !== actorMonitor.id) {
+          throw new ApiError(
+            'Monitor can only select their own teacher',
+            403,
+            'TEACHER_NOT_MANAGED'
+          );
+        }
+      }
+      nextTeacherId = newTeacherId;
+    }
+
+    const slotsToApply = data.preScheduleSlots;
+    let earliestHoldStartMs: number | null = null;
+    let resolvedSlotTier: { tierId: string; points: number } | null = null;
+
+    if (slotsToApply !== undefined) {
+      if (slotsToApply.length > data.lessonCount) {
+        throw new ApiError(
+          'Lesson count cannot be lower than selected slots',
+          409,
+          'LESSON_COUNT_TOO_LOW'
+        );
+      }
+
+      if (slotsToApply.length > 0 && !this.scheduleHoldPort.isReady()) {
+        throw new ApiError('Schedule hold port is not ready', 503, 'GUARD_NOT_READY');
+      }
+
+      if (slotsToApply.length > 0 && nextTeacherId) {
+        const targetTeacher = await this.teacherProfileMapper.findById(nextTeacherId, client);
+        for (const s of slotsToApply) {
+          const [y, m, d] = s.lessonDate.split('-').map(Number);
+          const [hh, mm] = s.slotStartAt.split(':').map(Number);
+          const startMs = Date.UTC(y, m - 1, d, hh - UTC8_OFFSET_HOURS, mm, 0, 0);
+          if (startMs - nowMs < minLeadMs) {
+            throw new ApiError(
+              kind === 'FIXED'
+                ? 'Fixed pre-schedule hold requires at least 24 hours lead time'
+                : 'Temporary pre-schedule hold requires at least 3 hours lead time',
+              400,
+              kind === 'FIXED' ? 'PRE_SCHEDULE_TOO_CLOSE_FIXED' : 'PRE_SCHEDULE_TOO_CLOSE_TEMP'
+            );
+          }
+          if (targetTeacher?.resignationDate && s.lessonDate >= targetTeacher.resignationDate) {
+            throw new ApiError('Teacher is not available', 409, 'TEACHER_UNAVAILABLE');
+          }
+          if (earliestHoldStartMs === null || startMs < earliestHoldStartMs) {
+            earliestHoldStartMs = startMs;
+          }
+
+          if (this.teacherPricingPort) {
+            const tier = await this.teacherPricingPort.getEffectiveTierOnDate(
+              nextTeacherId,
+              s.lessonDate,
+              client
+            );
+            if (!tier) {
+              throw new ApiError('Teacher pricing tier not found', 409, 'NO_EFFECTIVE_TIER');
+            }
+            if (resolvedSlotTier === null) {
+              resolvedSlotTier = tier;
+            } else if (resolvedSlotTier.points !== tier.points) {
+              throw new ApiError(
+                'Pre-schedule slots cannot cross a pending price change date',
+                400,
+                'PRE_SCHEDULE_CROSS_PRICE_CHANGE'
+              );
+            }
+          }
+        }
+      }
+    }
+
+    // 48h Anti-Extension Rule for PRE_SCHEDULED + FIXED
+    let nextOverdueCancelAt: Date | null = existing.overdueCancelAt;
+    if (kind === 'FIXED') {
+      const createdDeadlineMs = existing.createdAt.getTime() + 48 * MS_PER_HOUR;
+      if (createdDeadlineMs <= nowMs) {
+        throw new ApiError(
+          'Pre-schedule 48-hour modification deadline has expired',
+          400,
+          'PRE_SCHEDULE_DEADLINE_EXPIRED'
+        );
+      }
+      const nextDeadlineMs =
+        earliestHoldStartMs !== null
+          ? Math.min(createdDeadlineMs, earliestHoldStartMs - 24 * MS_PER_HOUR)
+          : slotsToApply !== undefined
+            ? createdDeadlineMs
+            : (existing.overdueCancelAt?.getTime() ?? createdDeadlineMs);
+      if (nextDeadlineMs <= nowMs) {
+        throw new ApiError(
+          'Pre-schedule payment deadline has expired',
+          400,
+          'PRE_SCHEDULE_DEADLINE_EXPIRED'
+        );
+      }
+      nextOverdueCancelAt = new Date(Math.min(createdDeadlineMs, nextDeadlineMs));
+    } else if (earliestHoldStartMs !== null) {
+      nextOverdueCancelAt = new Date(earliestHoldStartMs - 3 * MS_PER_HOUR);
+    }
+
+    if (slotsToApply !== undefined) {
+      if (!nextTeacherId || !existing.studentProfileId) {
+        throw new ApiError('Missing teacher or student for hold swap', 400, 'VALIDATION_FAILED');
+      }
+      await this.scheduleHoldPort.swapExplicitHolds(client, {
+        orderId: existing.id,
+        occupancyKind: 'PRE_SCHEDULE_HOLD',
+        teacherId: nextTeacherId,
+        studentProfileId: existing.studentProfileId,
+        slots: slotsToApply,
+        reason: 'PRE_SCHEDULE_RESCHEDULE',
+      });
+    } else if (teacherChanged) {
+      throw new ApiError(
+        'preScheduleSlots is required when changing teacher on a pre-scheduled order',
+        400,
+        'SCHEDULE_SLOTS_REQUIRED'
+      );
+    }
+
+    // Recompute pricing & order items when billing, teacher, or slot tier changes
+    let nextExpectedPoints = existing.expectedPoints;
+    if (billingChanged || teacherChanged || resolvedSlotTier !== null) {
+      if (!this.teacherPricingPort) {
+        throw new ApiError('Teacher pricing port is not ready', 503, 'GUARD_NOT_READY');
+      }
+      let tier = resolvedSlotTier;
+      if (!tier) {
+        const refDate =
+          slotsToApply && slotsToApply.length > 0
+            ? [...slotsToApply].sort((a, b) =>
+                `${a.lessonDate}|${a.slotStartAt}`.localeCompare(
+                  `${b.lessonDate}|${b.slotStartAt}`
+                )
+              )[0].lessonDate
+            : this.todayUtc8Date();
+        if (!nextTeacherId) {
+          throw new ApiError('Teacher pricing tier not found', 409, 'NO_EFFECTIVE_TIER');
+        }
+        tier = await this.teacherPricingPort.getEffectiveTierOnDate(
+          nextTeacherId,
+          refDate,
+          client
+        );
+      }
+      if (!tier) {
+        throw new ApiError('Teacher pricing tier not found', 409, 'NO_EFFECTIVE_TIER');
+      }
+
+      if (!permissions.canEditBilling) {
+        const currentItems = await this.courseOrderItemMapper.listByOrderId(existing.id, client);
+        const currentTierPoints =
+          currentItems.length > 0 ? currentItems[0].priceTierPoints : null;
+        if (currentTierPoints !== null && tier.points !== currentTierPoints) {
+          throw new ApiError(
+            'Only the funds holder or an administrator can change the billing price tier',
+            403,
+            'FORBIDDEN_NOT_HOLDER'
+          );
+        }
+      }
+
+      nextExpectedPoints = computeExpectedPoints(
+        [{ tierPoints: tier.points, lessonCount: data.lessonCount }],
+        nextHasExtraPrepFee
+      );
+
+      if (student.status === 'UNBOUND' && data.receivedPoints !== nextExpectedPoints) {
+        throw new ApiError(
+          'Received points must equal expected points',
+          400,
+          'PRICE_CALCULATION_MISMATCH'
+        );
+      }
+      if (data.receivedPoints !== nextExpectedPoints && !data.forceReason) {
+        throw new ApiError('Force submit reason is required', 400, 'FORCE_REASON_REQUIRED');
+      }
+
+      const { rowAllocations } = fissionOneOnOneSnapshots({
+        items: [{ tierPoints: tier.points, lessonCount: data.lessonCount }],
+        hasExtraPrepFee: nextHasExtraPrepFee,
+        receivedPoints: data.receivedPoints,
+      });
+
+      await this.courseOrderItemMapper.deleteByOrderId(existing.id, client);
+      await this.courseOrderItemMapper.bulkInsert(
+        existing.id,
+        [
+          {
+            lineNo: 1,
+            priceTierId: tier.tierId,
+            priceTierPoints: tier.points,
+            lessonCount: data.lessonCount,
+            allocatedPoints: rowAllocations[0],
+          },
+        ],
+        client
+      );
+    }
+
+    const updated = await this.courseOrderMapper.updatePreScheduledOrder(
+      existing.id,
+      data.expectedEditVersion,
+      {
+        totalLessons: data.lessonCount,
+        expectedPoints: nextExpectedPoints,
+        receivedPoints: data.receivedPoints,
+        hasExtraPrepFee: nextHasExtraPrepFee,
+        intendedTeacherProfileId: nextTeacherId,
+        overdueCancelAt: nextOverdueCancelAt,
+        forceSubmitReason: data.forceReason ?? existing.forceSubmitReason,
+      },
+      client
+    );
+    if (!updated) {
+      throw new ApiError('Order version or state changed', 409, 'ORDER_STATE_CHANGED');
+    }
+
+    const diff = AuditHelper.computeFieldDiff(
+      existing as unknown as Record<string, unknown>,
+      updated as unknown as Record<string, unknown>
+    );
+    await this.auditLogMapper.append(
+      {
+        actorAccountId: actor.accountId,
+        module: 'M2A',
+        action: 'UPDATE_PRE_SCHEDULED_ORDER',
+        targetType: 'COURSE_ORDER',
+        targetId: existing.id,
+        beforeState: diff.beforeState,
+        afterState: diff.afterState,
+        traceId: traceId ?? null,
+      },
+      client
+    );
 
     return updated;
   }
@@ -1547,6 +2019,13 @@ export class CourseOrderService implements OrderDeductionPort {
         }
         if (order.parentAccountId !== actor.accountId) {
           throw new ApiError('Forbidden', 403, 'FORBIDDEN_NOT_HOLDER');
+        }
+        if (order.source === 'PRE_SCHEDULED') {
+          throw new ApiError(
+            'Adjustment request is not allowed for pre-scheduled orders',
+            400,
+            'ACTION_NOT_ALLOWED_FOR_ORDER_SOURCE'
+          );
         }
         if (order.source !== 'AUTO_RENEWAL' || order.status !== 'PENDING_CONFIRM') {
           throw new ApiError(
@@ -1597,27 +2076,38 @@ export class CourseOrderService implements OrderDeductionPort {
       if (order.parentAccountId !== actor.accountId) {
         throw new ApiError('Forbidden', 403, 'FORBIDDEN_NOT_HOLDER');
       }
-      if (order.source !== 'AUTO_RENEWAL' || order.status !== 'PENDING_CONFIRM') {
+      if (
+        (order.source !== 'AUTO_RENEWAL' && order.source !== 'PRE_SCHEDULED') ||
+        order.status !== 'PENDING_CONFIRM'
+      ) {
         throw new ApiError(
-          'Parent can only mutate pending auto-renewal orders',
+          'Parent can only mutate pending hold orders',
           403,
           'FORBIDDEN_ORDER_MUTATION'
         );
       }
 
+      const cancelReason =
+        order.source === 'PRE_SCHEDULED'
+          ? 'PARENT_CANCELLED_PRE_SCHEDULE'
+          : 'PARENT_DECLINED_RENEWAL';
+
       // DECLINE_RENEWAL
       const cancelledOrder = await this.courseOrderMapper.markCancelled(
         orderId,
         order.editVersion,
-        'PARENT_DECLINED_RENEWAL',
+        cancelReason,
         client
       );
       if (!cancelledOrder) {
         throw new ApiError('Order state changed', 409, 'ORDER_STATE_CHANGED');
       }
 
-      if (order.source === 'AUTO_RENEWAL' && this.scheduleHoldPort.isReady()) {
-        await this.scheduleHoldPort.releaseHolds(client, orderId, 'PARENT_DECLINED_RENEWAL');
+      if (
+        (order.source === 'AUTO_RENEWAL' || order.source === 'PRE_SCHEDULED') &&
+        this.scheduleHoldPort.isReady()
+      ) {
+        await this.scheduleHoldPort.releaseHolds(client, orderId, cancelReason);
       }
 
       await this.entityStateLogMapper.append(
@@ -1627,7 +2117,7 @@ export class CourseOrderService implements OrderDeductionPort {
           fromStatus: 'PENDING_CONFIRM',
           toStatus: 'CANCELLED',
           actorAccountId: actor.accountId,
-          reason: 'PARENT_DECLINED_RENEWAL',
+          reason: cancelReason,
           traceId: traceId ?? null,
         },
         client
@@ -1638,15 +2128,24 @@ export class CourseOrderService implements OrderDeductionPort {
 
     const cancelledOrder = txResult;
 
-    if (cancelledOrder.source === 'AUTO_RENEWAL') {
+    if (
+      cancelledOrder.source === 'AUTO_RENEWAL' ||
+      cancelledOrder.source === 'PRE_SCHEDULED'
+    ) {
       await this.cancelAutoRenewalDelayedTasks(cancelledOrder.id, true);
     }
 
     try {
       await this.autoRenewalNotificationPort?.dispatchAfterCommit({
-        type: 'PARENT_DECLINED',
+        type:
+          cancelledOrder.source === 'PRE_SCHEDULED'
+            ? 'PRE_SCHEDULE_PARENT_CANCELLED'
+            : 'PARENT_DECLINED',
         orderId,
-        targetKey: cancelledOrder.renewalTargetKey ?? '',
+        targetKey:
+          cancelledOrder.source === 'PRE_SCHEDULED'
+            ? `PRE_SCHED_PARENT_CANCEL:${orderId}`
+            : (cancelledOrder.renewalTargetKey ?? ''),
         kind: 'ONE_ON_ONE',
         holderAccountId: cancelledOrder.holderAccountId,
         parentAccountId: cancelledOrder.parentAccountId,
@@ -1840,6 +2339,146 @@ export class CourseOrderService implements OrderDeductionPort {
   }
 
   // --- OrderDeductionPort (for M3 scheduling) ---
+
+  async findPreScheduledByIdempotencyKey(
+    client: PoolClient,
+    idempotencyKey: string
+  ): Promise<CourseOrderRecord | null> {
+    return this.courseOrderMapper.findByIdempotencyKey(idempotencyKey, client);
+  }
+
+  async findActivePreScheduledByStudentTeacher(
+    client: PoolClient,
+    studentProfileId: string,
+    teacherProfileId: string,
+    preScheduleKind: PreScheduleKind
+  ): Promise<CourseOrderRecord[]> {
+    return this.courseOrderMapper.findActivePreScheduledByStudentTeacher(
+      studentProfileId,
+      teacherProfileId,
+      preScheduleKind,
+      client
+    );
+  }
+
+  async createPreScheduledOrderWithClient(
+    client: PoolClient,
+    params: CreatePreScheduledOrderParams
+  ): Promise<CourseOrderRecord> {
+    const student = await this.studentProfileMapper.findById(params.studentProfileId, client);
+    if (!student || student.status === 'ARCHIVED') {
+      throw new ApiError('Student profile not found or archived', 404, 'VALIDATION_FAILED');
+    }
+
+    const expectedPoints = computeExpectedPoints(
+      [{ tierPoints: params.priceTierPoints, lessonCount: params.lessonCount }],
+      params.hasExtraPrepFee
+    );
+    const receivedPoints = params.receivedPoints ?? expectedPoints;
+    const forceSubmit = Boolean(params.forceSubmit);
+
+    if (student.status === 'UNBOUND') {
+      if (params.lessonCount < 1 || params.lessonCount > TRIAL_MAX_LESSONS) {
+        throw new ApiError(
+          'Trial student orders must contain between 1 and 20 lessons',
+          400,
+          'TRIAL_ORDER_LESSON_LIMIT'
+        );
+      }
+      if (forceSubmit) {
+        throw new ApiError(
+          'Force submit is not allowed for trial student orders',
+          400,
+          'TRIAL_ORDER_FORCE_SUBMIT_FORBIDDEN'
+        );
+      }
+      if (receivedPoints !== expectedPoints) {
+        throw new ApiError(
+          'Received points must equal expected points',
+          400,
+          'PRICE_CALCULATION_MISMATCH'
+        );
+      }
+    } else if (receivedPoints !== expectedPoints) {
+      if (!forceSubmit) {
+        throw new ApiError(
+          'Received points do not match expected points',
+          400,
+          'PRICE_CALCULATION_MISMATCH'
+        );
+      }
+      if (!params.forceReason || params.forceReason.trim().length === 0) {
+        throw new ApiError('Force submit reason is required', 400, 'FORCE_REASON_REQUIRED');
+      }
+    }
+
+    const { rowAllocations } = fissionOneOnOneSnapshots({
+      items: [{ tierPoints: params.priceTierPoints, lessonCount: params.lessonCount }],
+      hasExtraPrepFee: params.hasExtraPrepFee,
+      receivedPoints,
+    });
+
+    let holderAccountId = params.actorAccountId;
+    if (params.actorRole === 'ADMIN' && this.adminAccountPort) {
+      holderAccountId = await this.adminAccountPort.getPermanentMasterAdminAccountId(client);
+    }
+
+    const order = await this.courseOrderMapper.create(
+      {
+        orderKind: 'ONE_ON_ONE',
+        source: 'PRE_SCHEDULED',
+        status: 'PENDING_CONFIRM',
+        studentProfileId: student.id,
+        parentAccountId: student.accountId ?? null,
+        holderAccountId,
+        intendedTeacherProfileId: params.teacherProfileId,
+        hasExtraPrepFee: params.hasExtraPrepFee,
+        totalLessons: params.lessonCount,
+        expectedPoints,
+        receivedPoints,
+        forceSubmitReason: forceSubmit ? (params.forceReason ?? null) : null,
+        hasProof: false,
+        overdueCancelAt: params.overdueCancelAt,
+        preScheduleKind: params.preScheduleKind,
+        idempotencyKey: params.idempotencyKey ?? null,
+        createdBy: params.actorAccountId,
+      },
+      client
+    );
+
+    await this.courseOrderItemMapper.bulkInsert(
+      order.id,
+      [
+        {
+          lineNo: 1,
+          priceTierId: params.priceTierId,
+          priceTierPoints: params.priceTierPoints,
+          lessonCount: params.lessonCount,
+          allocatedPoints: rowAllocations[0],
+        },
+      ],
+      client
+    );
+
+    await this.entityStateLogMapper.append(
+      {
+        entityType: 'COURSE_ORDER',
+        entityId: order.id,
+        fromStatus: null,
+        toStatus: 'PENDING_CONFIRM',
+        actorAccountId: params.actorAccountId,
+        reason: 'CREATE_PRE_SCHEDULED_ORDER',
+        contextJson: {
+          preScheduleKind: params.preScheduleKind,
+          lessonCount: params.lessonCount,
+        },
+        traceId: params.traceId ?? null,
+      },
+      client
+    );
+
+    return order;
+  }
 
   async checkActiveAutoRenewalOrders(
     client: PoolClient,

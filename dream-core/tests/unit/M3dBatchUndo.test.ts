@@ -68,6 +68,7 @@ function makeBatch(overrides: Partial<ScheduleBatchTaskRecord> = {}): ScheduleBa
     scheduledCount: 1,
     remainingUnscheduledCount: 0,
     replacedRenewalOrderId: null,
+    preScheduledOrderId: null,
     slotSnapshotsJson: [
       {
         timeslotId: 'ts_00000001',

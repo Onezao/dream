@@ -39,6 +39,8 @@ function makeOrder(overrides: Partial<CourseOrderRecord> = {}): CourseOrderRecor
     renewalTargetKey: '1v1:stu000000001:tch000000001',
     holdSkippedWeeks: null,
     overdueCancelAt: hoursAfterNow(23),
+    preScheduleKind: null,
+    idempotencyKey: null,
     holdSkipReason: null,
     linkedDissolvedClassId: null,
     businessRemark: null,
@@ -65,7 +67,7 @@ function makeGroupOrder(overrides: Partial<CourseOrderRecord> = {}): CourseOrder
 
 interface ReminderHarness {
   service: RenewalReminderService;
-  courseOrderMapper: { listPendingAutoRenewalBetween: jest.Mock };
+  courseOrderMapper: { listPendingHoldOrdersBetween: jest.Mock };
   systemConfigService: { getAutoRenewalUrgentRemindHours: jest.Mock };
   notificationPort: { dispatchAfterCommit: jest.Mock };
   logger: { warn: jest.Mock };
@@ -76,7 +78,7 @@ function buildService(
   hours = 48
 ): ReminderHarness {
   const courseOrderMapper = {
-    listPendingAutoRenewalBetween: jest.fn().mockResolvedValue([]),
+    listPendingHoldOrdersBetween: jest.fn().mockResolvedValue([]),
   };
   const systemConfigService = {
     getAutoRenewalUrgentRemindHours: jest.fn().mockResolvedValue(hours),
@@ -108,7 +110,7 @@ describe('RenewalReminderService.sendT24hRenewalReminders', () => {
   it('dispatches a T-24h reminder for a 1v1 order inside the 24h window', async () => {
     const h = buildService();
     const order = makeOrder({ overdueCancelAt: hoursAfterNow(23) });
-    h.courseOrderMapper.listPendingAutoRenewalBetween.mockResolvedValue([order]);
+    h.courseOrderMapper.listPendingHoldOrdersBetween.mockResolvedValue([order]);
 
     const result = await h.service.sendT24hRenewalReminders(NOW_UTC8);
 
@@ -129,7 +131,7 @@ describe('RenewalReminderService.sendT24hRenewalReminders', () => {
   it('fires a 1v1 reminder on the exact T-24h boundary', async () => {
     const h = buildService();
     const order = makeOrder({ overdueCancelAt: hoursAfterNow(24) });
-    h.courseOrderMapper.listPendingAutoRenewalBetween.mockResolvedValue([order]);
+    h.courseOrderMapper.listPendingHoldOrdersBetween.mockResolvedValue([order]);
 
     const result = await h.service.sendT24hRenewalReminders(NOW_UTC8);
 
@@ -140,7 +142,7 @@ describe('RenewalReminderService.sendT24hRenewalReminders', () => {
   it('does not fire a 1v1 reminder before the T-24h window opens', async () => {
     const h = buildService();
     const order = makeOrder({ overdueCancelAt: hoursAfterNow(25) });
-    h.courseOrderMapper.listPendingAutoRenewalBetween.mockResolvedValue([order]);
+    h.courseOrderMapper.listPendingHoldOrdersBetween.mockResolvedValue([order]);
 
     const result = await h.service.sendT24hRenewalReminders(NOW_UTC8);
 
@@ -151,7 +153,7 @@ describe('RenewalReminderService.sendT24hRenewalReminders', () => {
   it('skips orders already past overdue_cancel_at (release service owns them)', async () => {
     const h = buildService();
     const order = makeOrder({ overdueCancelAt: hoursAfterNow(-1) });
-    h.courseOrderMapper.listPendingAutoRenewalBetween.mockResolvedValue([order]);
+    h.courseOrderMapper.listPendingHoldOrdersBetween.mockResolvedValue([order]);
 
     const result = await h.service.sendT24hRenewalReminders(NOW_UTC8);
 
@@ -162,7 +164,7 @@ describe('RenewalReminderService.sendT24hRenewalReminders', () => {
   it('skips an order whose overdue_cancel_at equals now', async () => {
     const h = buildService();
     const order = makeOrder({ overdueCancelAt: new Date(NOW_UTC8) });
-    h.courseOrderMapper.listPendingAutoRenewalBetween.mockResolvedValue([order]);
+    h.courseOrderMapper.listPendingHoldOrdersBetween.mockResolvedValue([order]);
 
     const result = await h.service.sendT24hRenewalReminders(NOW_UTC8);
 
@@ -173,7 +175,7 @@ describe('RenewalReminderService.sendT24hRenewalReminders', () => {
   it('skips an order without overdue_cancel_at', async () => {
     const h = buildService();
     const order = makeOrder({ overdueCancelAt: null });
-    h.courseOrderMapper.listPendingAutoRenewalBetween.mockResolvedValue([order]);
+    h.courseOrderMapper.listPendingHoldOrdersBetween.mockResolvedValue([order]);
 
     const result = await h.service.sendT24hRenewalReminders(NOW_UTC8);
 
@@ -184,7 +186,7 @@ describe('RenewalReminderService.sendT24hRenewalReminders', () => {
   it('skips an order without a renewal target key', async () => {
     const h = buildService();
     const order = makeOrder({ renewalTargetKey: null, overdueCancelAt: hoursAfterNow(23) });
-    h.courseOrderMapper.listPendingAutoRenewalBetween.mockResolvedValue([order]);
+    h.courseOrderMapper.listPendingHoldOrdersBetween.mockResolvedValue([order]);
 
     const result = await h.service.sendT24hRenewalReminders(NOW_UTC8);
 
@@ -196,7 +198,7 @@ describe('RenewalReminderService.sendT24hRenewalReminders', () => {
     const h = buildService(undefined, 48);
     // earliest start = overdue + 24h; remindAt = overdue - 24h.
     const order = makeGroupOrder({ overdueCancelAt: hoursAfterNow(23) });
-    h.courseOrderMapper.listPendingAutoRenewalBetween.mockResolvedValue([order]);
+    h.courseOrderMapper.listPendingHoldOrdersBetween.mockResolvedValue([order]);
 
     const result = await h.service.sendT24hRenewalReminders(NOW_UTC8);
 
@@ -217,7 +219,7 @@ describe('RenewalReminderService.sendT24hRenewalReminders', () => {
   it('does not fire a group reminder outside the default 48h window', async () => {
     const h = buildService(undefined, 48);
     const order = makeGroupOrder({ overdueCancelAt: hoursAfterNow(25) });
-    h.courseOrderMapper.listPendingAutoRenewalBetween.mockResolvedValue([order]);
+    h.courseOrderMapper.listPendingHoldOrdersBetween.mockResolvedValue([order]);
 
     const result = await h.service.sendT24hRenewalReminders(NOW_UTC8);
 
@@ -229,7 +231,7 @@ describe('RenewalReminderService.sendT24hRenewalReminders', () => {
     const h = buildService(undefined, 72);
     // remindAt = overdue + 24h - 72h = overdue - 48h.
     const order = makeGroupOrder({ overdueCancelAt: hoursAfterNow(25) });
-    h.courseOrderMapper.listPendingAutoRenewalBetween.mockResolvedValue([order]);
+    h.courseOrderMapper.listPendingHoldOrdersBetween.mockResolvedValue([order]);
 
     const result = await h.service.sendT24hRenewalReminders(NOW_UTC8);
 
@@ -240,7 +242,7 @@ describe('RenewalReminderService.sendT24hRenewalReminders', () => {
   it('does not fire a group reminder when configured to 24h (window starts at the deadline)', async () => {
     const h = buildService(undefined, 24);
     const order = makeGroupOrder({ overdueCancelAt: hoursAfterNow(1) });
-    h.courseOrderMapper.listPendingAutoRenewalBetween.mockResolvedValue([order]);
+    h.courseOrderMapper.listPendingHoldOrdersBetween.mockResolvedValue([order]);
 
     const result = await h.service.sendT24hRenewalReminders(NOW_UTC8);
 
@@ -252,7 +254,7 @@ describe('RenewalReminderService.sendT24hRenewalReminders', () => {
     const h = buildService(undefined, 48);
     // remindAt = overdue + 24h - 48h = overdue - 24h, so overdue 24h away lands on remindAt.
     const order = makeGroupOrder({ overdueCancelAt: hoursAfterNow(24) });
-    h.courseOrderMapper.listPendingAutoRenewalBetween.mockResolvedValue([order]);
+    h.courseOrderMapper.listPendingHoldOrdersBetween.mockResolvedValue([order]);
 
     const result = await h.service.sendT24hRenewalReminders(NOW_UTC8);
 
@@ -263,7 +265,7 @@ describe('RenewalReminderService.sendT24hRenewalReminders', () => {
   it('dispatches PROOF_PENDING_URGENT instead of a reminder for proof-pending orders', async () => {
     const h = buildService();
     const order = makeOrder({ hasProof: true, overdueCancelAt: hoursAfterNow(23) });
-    h.courseOrderMapper.listPendingAutoRenewalBetween.mockResolvedValue([order]);
+    h.courseOrderMapper.listPendingHoldOrdersBetween.mockResolvedValue([order]);
 
     const result = await h.service.sendT24hRenewalReminders(NOW_UTC8);
 
@@ -282,7 +284,7 @@ describe('RenewalReminderService.sendT24hRenewalReminders', () => {
     const h = buildService(undefined, 48);
     // Lead = overdue - 48h; overdue 49h away leaves 1h until the lead opens.
     const order = makeOrder({ hasProof: true, overdueCancelAt: hoursAfterNow(49) });
-    h.courseOrderMapper.listPendingAutoRenewalBetween.mockResolvedValue([order]);
+    h.courseOrderMapper.listPendingHoldOrdersBetween.mockResolvedValue([order]);
 
     const result = await h.service.sendT24hRenewalReminders(NOW_UTC8);
 
@@ -293,7 +295,7 @@ describe('RenewalReminderService.sendT24hRenewalReminders', () => {
   it('dispatches a proof-pending urgent event exactly at the configured lead', async () => {
     const h = buildService(undefined, 48);
     const order = makeOrder({ hasProof: true, overdueCancelAt: hoursAfterNow(48) });
-    h.courseOrderMapper.listPendingAutoRenewalBetween.mockResolvedValue([order]);
+    h.courseOrderMapper.listPendingHoldOrdersBetween.mockResolvedValue([order]);
 
     const result = await h.service.sendT24hRenewalReminders(NOW_UTC8);
 
@@ -304,7 +306,7 @@ describe('RenewalReminderService.sendT24hRenewalReminders', () => {
   it('does not dispatch a proof-pending urgent event for past-due orders', async () => {
     const h = buildService(undefined, 48);
     const order = makeOrder({ hasProof: true, overdueCancelAt: hoursAfterNow(-1) });
-    h.courseOrderMapper.listPendingAutoRenewalBetween.mockResolvedValue([order]);
+    h.courseOrderMapper.listPendingHoldOrdersBetween.mockResolvedValue([order]);
 
     const result = await h.service.sendT24hRenewalReminders(NOW_UTC8);
 
@@ -315,7 +317,7 @@ describe('RenewalReminderService.sendT24hRenewalReminders', () => {
   it('swallows notification failures, logs them and keeps the reminder count', async () => {
     const h = buildService();
     const order = makeOrder({ overdueCancelAt: hoursAfterNow(23) });
-    h.courseOrderMapper.listPendingAutoRenewalBetween.mockResolvedValue([order]);
+    h.courseOrderMapper.listPendingHoldOrdersBetween.mockResolvedValue([order]);
     h.notificationPort.dispatchAfterCommit.mockRejectedValue(new Error('smtp down'));
 
     const result = await h.service.sendT24hRenewalReminders(NOW_UTC8);
@@ -329,7 +331,7 @@ describe('RenewalReminderService.sendT24hRenewalReminders', () => {
 
   it('keeps scanning later eligible orders after one dispatch throws', async () => {
     const h = buildService();
-    h.courseOrderMapper.listPendingAutoRenewalBetween.mockResolvedValue([
+    h.courseOrderMapper.listPendingHoldOrdersBetween.mockResolvedValue([
       makeOrder({ id: 'ord000000001', overdueCancelAt: hoursAfterNow(20) }),
       makeOrder({ id: 'ord000000002', overdueCancelAt: hoursAfterNow(21) }),
     ]);
@@ -350,7 +352,7 @@ describe('RenewalReminderService.sendT24hRenewalReminders', () => {
   it('still counts reminders when no notification port is wired', async () => {
     const h = buildService({ notificationPort: undefined });
     const order = makeOrder({ overdueCancelAt: hoursAfterNow(23) });
-    h.courseOrderMapper.listPendingAutoRenewalBetween.mockResolvedValue([order]);
+    h.courseOrderMapper.listPendingHoldOrdersBetween.mockResolvedValue([order]);
 
     const result = await h.service.sendT24hRenewalReminders(NOW_UTC8);
 
@@ -359,7 +361,7 @@ describe('RenewalReminderService.sendT24hRenewalReminders', () => {
 
   it('scans a 72h horizon and counts only orders inside their windows', async () => {
     const h = buildService();
-    h.courseOrderMapper.listPendingAutoRenewalBetween.mockResolvedValue([
+    h.courseOrderMapper.listPendingHoldOrdersBetween.mockResolvedValue([
       makeOrder({ id: 'ord000000001', overdueCancelAt: hoursAfterNow(20) }),
       makeOrder({ id: 'ord000000002', overdueCancelAt: hoursAfterNow(60) }),
       makeGroupOrder({ id: 'ord000000003', overdueCancelAt: hoursAfterNow(30) }),
@@ -369,7 +371,7 @@ describe('RenewalReminderService.sendT24hRenewalReminders', () => {
     const result = await h.service.sendT24hRenewalReminders(NOW_UTC8);
 
     expect(result).toEqual({ remindedCount: 1 });
-    expect(h.courseOrderMapper.listPendingAutoRenewalBetween).toHaveBeenCalledWith(
+    expect(h.courseOrderMapper.listPendingHoldOrdersBetween).toHaveBeenCalledWith(
       NOW_UTC8,
       new Date(NOW_UTC8.getTime() + 72 * MS_PER_HOUR)
     );

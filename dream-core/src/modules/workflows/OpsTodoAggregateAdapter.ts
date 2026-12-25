@@ -659,11 +659,20 @@ export class OpsTodoAggregateAdapter implements OpsTodoAggregatePort {
       const teacherName = order.intendedTeacherProfileId
         ? teacherById.get(order.intendedTeacherProfileId)?.displayName
         : undefined;
-      const todoType = order.source === 'AUTO_RENEWAL' ? 'RENEWAL' : 'COURSE_ORDER';
+      const todoType =
+        order.source === 'AUTO_RENEWAL' || order.source === 'PRE_SCHEDULED'
+          ? 'RENEWAL'
+          : 'COURSE_ORDER';
+      const isOverdueProofPending =
+        order.source === 'PRE_SCHEDULED' &&
+        order.hasProof === true &&
+        order.overdueCancelAt !== null &&
+        order.overdueCancelAt.getTime() <= this.now();
       const isUrgentRenewal =
-        order.source === 'AUTO_RENEWAL' &&
-        (order.holdSkipReason === 'ZERO_FREE_WEEKS' ||
-          order.holdSkipReason === 'PARTIAL_CONFLICT_SKIPPED');
+        (order.source === 'AUTO_RENEWAL' &&
+          (order.holdSkipReason === 'ZERO_FREE_WEEKS' ||
+            order.holdSkipReason === 'PARTIAL_CONFLICT_SKIPPED')) ||
+        isOverdueProofPending;
 
       const raw: OpsTodoRawItem = {
         todoId: order.id,

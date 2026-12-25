@@ -69,7 +69,13 @@ function isPastSlot(slotStartAt: string): boolean {
 
 function isExpiredEmptyCell(cell: TodayDispatchCellDto): boolean {
   if (Boolean(cell.timeslotId)) return false;
-  if (cell.color === 'RENEWAL_HOLD') return false;
+  if (
+    cell.color === 'RENEWAL_HOLD' ||
+    cell.color === 'PRE_SCHEDULE_FIXED_HOLD' ||
+    cell.color === 'PRE_SCHEDULE_TEMP_HOLD'
+  ) {
+    return false;
+  }
   if (typeof props.serverNowMs === 'number' && Number.isFinite(props.serverNowMs)) {
     return isExpiredNoLessonSlot(cell, props.serverNowMs);
   }
@@ -147,7 +153,10 @@ function cellButtonClasses(col: DispatchGridColumn, cell: TodayDispatchCellDto):
         ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
         : 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100';
     case 'RENEWAL_HOLD':
+    case 'PRE_SCHEDULE_FIXED_HOLD':
       return 'border-dashed border-orange-400 bg-orange-50/70 text-orange-800';
+    case 'PRE_SCHEDULE_TEMP_HOLD':
+      return 'border-dashed border-yellow-400 bg-yellow-50/80 text-yellow-900';
     case 'TEAL_GROUP':
       return 'border-2 border-teal-400 bg-teal-50 text-teal-950';
     case 'GRAY_OFF':
@@ -189,6 +198,11 @@ function oneOnOneCellText(col: DispatchGridColumn, cell: TodayDispatchCellDto): 
       return t('dispatch.cellOpen');
     case 'RENEWAL_HOLD':
       return t('dispatch.cellHold');
+    case 'PRE_SCHEDULE_FIXED_HOLD':
+    case 'PRE_SCHEDULE_TEMP_HOLD':
+      return cell.studentNickname
+        ? `${t('calendar.badges.hold')}${cell.studentNickname}`
+        : t('dispatch.cellHold');
     default:
       return '';
   }
@@ -212,7 +226,13 @@ function isInteractiveCell(col: DispatchGridColumn, cell: TodayDispatchCellDto):
   if (isGridMoveHighlight(col, cell.slotStartAt)) return true;
   if (isCompareCandidateSlot(col, cell.slotStartAt)) return true;
   if (cell.timeslotId) return true;
-  if (color === 'RENEWAL_HOLD') return true;
+  if (
+    color === 'RENEWAL_HOLD' ||
+    color === 'PRE_SCHEDULE_FIXED_HOLD' ||
+    color === 'PRE_SCHEDULE_TEMP_HOLD'
+  ) {
+    return true;
+  }
   if (
     col.kind === 'TEACHER' &&
     (color === 'GREEN_OPEN' || color === 'RED_LEAVE' || color === 'GRAY_LOCKED')
@@ -240,7 +260,12 @@ function handleCellClick(col: DispatchGridColumn, cell: TodayDispatchCellDto): v
     emit('comparePickCandidate', col.teacherId);
     return;
   }
-  if (cell.timeslotId || color === 'RENEWAL_HOLD') {
+  if (
+    cell.timeslotId ||
+    color === 'RENEWAL_HOLD' ||
+    color === 'PRE_SCHEDULE_FIXED_HOLD' ||
+    color === 'PRE_SCHEDULE_TEMP_HOLD'
+  ) {
     emit('cellClick', col, cell);
     return;
   }

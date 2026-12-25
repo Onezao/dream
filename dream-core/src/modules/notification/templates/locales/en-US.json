@@ -412,6 +412,78 @@
       "actionLabel": "View Deduction Record",
       "emailSubject": "Admin Fallback Deduction Notice: {{orderNo}}"
     },
+    "M4B_PRE_SCHEDULE_CREATED": {
+      "title": "Lesson Slots Reserved — Payment Pending",
+      "summary": "{{studentName}} · {{scheduleText}} · Due {{deadlineAt}}",
+      "lead": "Your requested lesson slots have been reserved with a pending order. Please complete payment and upload proof before the deadline to avoid automatic release.",
+      "bullets": [
+        { "key": "orderNo", "label": "Order No.", "value": "**{{orderNo}}**" },
+        { "key": "student", "label": "Student", "value": "**{{studentName}}**" },
+        { "key": "teacher", "label": "Teacher", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "Reserved Slots", "value": "**{{scheduleText}}**" },
+        { "key": "price", "label": "Rate & Total", "value": "**{{priceText}}**" },
+        { "key": "deadline", "label": "Payment Due", "value": "**{{deadlineAt}}**" }
+      ],
+      "actionLabel": "Pay / Upload Proof",
+      "emailSubject": "Pre-Scheduled Slots Pending Payment: {{studentName}}"
+    },
+    "M4B_PRE_SCHEDULE_REMINDER": {
+      "title": "Reserved Slots Expiring Soon — Payment Needed",
+      "summary": "{{studentName}} · Due {{deadlineAt}} · {{priceText}}",
+      "lead": "Your reserved lesson slots are approaching the payment deadline. Please complete payment and upload proof soon to prevent automatic release.",
+      "bullets": [
+        { "key": "orderNo", "label": "Order No.", "value": "**{{orderNo}}**" },
+        { "key": "student", "label": "Student", "value": "**{{studentName}}**" },
+        { "key": "teacher", "label": "Teacher", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "Reserved Slots", "value": "**{{scheduleText}}**" },
+        { "key": "price", "label": "Rate & Total", "value": "**{{priceText}}**" },
+        { "key": "deadline", "label": "Payment Due", "value": "**{{deadlineAt}}**" }
+      ],
+      "actionLabel": "Complete Payment",
+      "emailSubject": "Reserved Slots Expiring Soon: {{studentName}}"
+    },
+    "M4B_PRE_SCHEDULE_UPDATED": {
+      "title": "Pre-Scheduled Order Updated",
+      "summary": "{{studentName}} · {{scheduleText}} · {{priceText}}",
+      "lead": "Your pending pre-scheduled order has been updated with new slots or billing details. Please review and pay before the deadline.",
+      "bullets": [
+        { "key": "orderNo", "label": "Order No.", "value": "**{{orderNo}}**" },
+        { "key": "student", "label": "Student", "value": "**{{studentName}}**" },
+        { "key": "teacher", "label": "Teacher", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "Updated Time", "value": "**{{scheduleText}}**" },
+        { "key": "price", "label": "Updated Rate", "value": "**{{priceText}}**" },
+        { "key": "deadline", "label": "Payment Due", "value": "**{{deadlineAt}}**" }
+      ],
+      "actionLabel": "View Updated Order",
+      "emailSubject": "Pre-Scheduled Order Updated: {{studentName}}"
+    },
+    "M4B_PRE_SCHEDULE_PARENT_CANCELLED": {
+      "title": "Parent Cancelled Pre-Scheduled Order",
+      "summary": "{{studentName}} · {{orderNo}} · Slots released",
+      "lead": "The parent has cancelled this pending pre-scheduled order and the reserved slots have been automatically released.",
+      "bullets": [
+        { "key": "orderNo", "label": "Order No.", "value": "**{{orderNo}}**" },
+        { "key": "student", "label": "Student", "value": "**{{studentName}}**" },
+        { "key": "teacher", "label": "Teacher", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "Released Time", "value": "**{{scheduleText}}**" }
+      ],
+      "actionLabel": "View Order",
+      "emailSubject": "Parent Cancelled Pre-Scheduled Order: {{studentName}}"
+    },
+    "M4B_PRE_SCHEDULE_OVERDUE_RELEASED": {
+      "title": "Pre-Scheduled Order Expired & Slots Released",
+      "summary": "{{studentName}} · {{orderNo}} · Slots released",
+      "lead": "This pending pre-scheduled order passed its payment deadline without proof uploaded. The order has been cancelled and its reserved slots have been released.",
+      "bullets": [
+        { "key": "orderNo", "label": "Order No.", "value": "**{{orderNo}}**" },
+        { "key": "student", "label": "Student", "value": "**{{studentName}}**" },
+        { "key": "teacher", "label": "Teacher", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "Released Time", "value": "**{{scheduleText}}**" },
+        { "key": "deadline", "label": "Original Deadline", "value": "**{{deadlineAt}}**" }
+      ],
+      "actionLabel": "View Order",
+      "emailSubject": "Pre-Scheduled Order Expired: {{studentName}}"
+    },
     "M2B_ANOMALY_REFUND_COLLAB": {
       "title": "Anomaly Refund Notice (Lesson Returned to Pending)",
       "summary": "{{studentName}} · {{teacherName}} · {{scheduleText}}",

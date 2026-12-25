@@ -81,6 +81,12 @@ import { getOrderDetail, getStudentOrderVerificationSummary, listOrders } from '
 import { getPublicTeachers, listAdminTeachers, listMonitorTeachers } from '../../api/staff';
 import { listAdminStudents, listMonitorStudents, listParentStudents } from '../../api/students';
 import { listClasses } from '../../api/classesCourseware';
+import {
+  computeHybridSplit,
+  computePreScheduleDeadlineIso,
+  formatOtherPriceTiersReference,
+  isPreScheduleHoldColor,
+} from '../../utils/preSchedule';
 import { extractApiErrorCode, parseApiFormError } from '../../utils/apiError';
 import { createControlledStudentPicker } from '../../utils/controlledStudentPicker';
 import { buildIdempotencyKey } from '../../utils/idempotencyKey';
@@ -251,6 +257,24 @@ const quickBookMode = ref(false);
 const quickBookStudentId = ref('');
 const quickBookCount = ref('1');
 const quickBookPaymentConfirmed = ref(false);
+const quickBookActionMode = ref<'PAID' | 'HOLD'>('PAID');
+const quickBookOffline = ref(typeof navigator !== 'undefined' ? !navigator.onLine : false);
+function syncOnlineStatus(): void {
+  quickBookOffline.value = typeof navigator !== 'undefined' ? !navigator.onLine : false;
+}
+
+// Pre-schedule confirm modal state (M3D Step 2 1v1)
+const preScheduleConfirmVisible = ref(false);
+const preScheduleUseExistingCredits = ref(true);
+const preScheduleHasExtraPrepFee = ref(false);
+const preScheduleReceivedPoints = ref<number | string>(0);
+const preScheduleForceReason = ref('');
+const preScheduleDuplicateConfirmed = ref(false);
+const preScheduleDuplicateWarning = ref(false);
+const preScheduleModalError = ref('');
+const preScheduleFieldErrors = ref<Record<string, string>>({});
+const preSchedulePendingSlots = ref<DraftSlotItem[]>([]);
+const preScheduleSubmitting = ref(false);
 const quickBookCandidateMap = ref<Record<string, SchedulingStudentCandidateDto>>({});
 const modalError = ref('');
 const actionSubmitting = ref(false);
@@ -796,6 +820,10 @@ function cellColorClasses(cell: CalendarGridCellDto): string {
     RENEWAL_HOLD: cell.isGroupHold
       ? 'bg-teal-50/70 border-teal-400 border-dashed text-teal-800' // dream-ui-allow: group-class-teal
       : 'bg-orange-50/70 border-orange-400 border-dashed text-orange-800',
+    PRE_SCHEDULE_FIXED_HOLD:
+      'bg-orange-50/70 border-orange-400 border-dashed text-orange-800',
+    PRE_SCHEDULE_TEMP_HOLD:
+      'bg-yellow-50/80 border-yellow-400 border-dashed text-yellow-900',
   };
   const baseClass = map[color] ?? 'bg-slate-100 border-slate-200 text-slate-600';
   if (expiredNoLesson) return `${baseClass} opacity-60`;
@@ -804,6 +832,24 @@ function cellColorClasses(cell: CalendarGridCellDto): string {
   }
   return baseClass;
 }
+
+const isResponsibleForCurrentTeacher = computed(() => {
+  if (isFamilyTabMode.value || isParentOnly.value || isTeacherScheduleMode.value) return false;
+  if (isAdmin.value) return true;
+  if (!isStaff.value) return false;
+  const teacherMonitorId = calendarStore.grid?.teacherMeta?.monitorProfileId ?? null;
+  return Boolean(myMonitorProfileId.value && teacherMonitorId === myMonitorProfileId.value);
+});
+
+const selectedCellIsPreScheduleHold = computed(() =>
+  Boolean(selectedCell.value && isPreScheduleHoldColor(selectedCell.value.color))
+);
+
+const preScheduleHoldKindLabel = computed(() =>
+  selectedCell.value?.color === 'PRE_SCHEDULE_TEMP_HOLD'
+    ? t('calendar.preSchedule.kindTemp')
+    : t('calendar.preSchedule.kindFixed')
+);
 
 const canManageSelectedTeacherSlot = computed(() => {
   if (calendarStore.viewKind !== 'TEACHER') return false;
@@ -833,6 +879,7 @@ const legendItems = computed(() => [
   { color: 'RED_LEAVE', swatch: 'bg-rose-50 border-rose-200' },
   { color: 'GRAY_OFF', swatch: 'bg-slate-100 border-slate-200' },
   { color: 'RENEWAL_HOLD', swatch: 'bg-orange-50/70 border-orange-400 border-dashed' },
+  { color: 'PRE_SCHEDULE_TEMP_HOLD', swatch: 'bg-yellow-50/80 border-yellow-400 border-dashed' },
 ]);
 
 const studentUnscheduledItems = computed<StudentUnscheduledSummaryItem[]>(() => {
@@ -891,7 +938,9 @@ function resolveCellLabel(cell: CalendarGridCellDto): string {
 }
 
 function resolveCellBadge(cell: CalendarGridCellDto): string {
-  if (cell.color === 'RENEWAL_HOLD') return t('calendar.badges.hold');
+  if (cell.color === 'RENEWAL_HOLD' || isPreScheduleHoldColor(cell.color)) {
+    return t('calendar.badges.hold');
+  }
   if (cell.color === 'TEAL_GROUP' || cell.classId) return t('calendar.badges.group');
   if (
     cell.subRole === 'ORIGINAL' ||
@@ -964,6 +1013,11 @@ function canSelectBatchSlotOrWarn(
   if (isDraftSelected(lessonDate, slotStartAt)) return true;
   const mode = calendarStore.draftMode;
   if (mode !== 'FIXED_4W' && mode !== 'GROUP_4W') return true;
+
+  // Responsible monitor / admin on 1v1 fixed mode may select slots beyond K (triggers manual pre-schedule).
+  if (mode === 'FIXED_4W' && isResponsibleForCurrentTeacher.value && !isRenewalMode.value) {
+    return true;
+  }
 
   const teacherTierCredits =
     mode === 'FIXED_4W' && selectedContextStudent.value
@@ -1200,6 +1254,20 @@ function handleCellClick(cell: CalendarGridCellDto, dayWeekday?: number): void {
     return;
   }
 
+  if (isPreScheduleHoldColor(cell.color)) {
+    if ((isParentOnly.value || isFamilyTabMode.value) && cell.orderId) {
+      void router.push(`/orders/${cell.orderId}`);
+      return;
+    }
+    selectedCell.value = cell;
+    selectedConsecutiveCells.value = [];
+    overrideReason.value = '';
+    quickBookMode.value = false;
+    modalError.value = '';
+    cellSheetVisible.value = true;
+    return;
+  }
+
   if ((cell.isReadOnly && !cell.timeslotId) || cell.color === 'GRAY_GROUP_OCCUPIED') return;
 
   if (gridMoveState.value) {
@@ -1231,6 +1299,8 @@ function handleCellClick(cell: CalendarGridCellDto, dayWeekday?: number): void {
 function enterQuickBookMode(): void {
   quickBookMode.value = true;
   quickBookPaymentConfirmed.value = false;
+  quickBookActionMode.value = 'PAID';
+  quickBookOffline.value = typeof navigator !== 'undefined' ? !navigator.onLine : false;
   quickBookStudentPicker.reset();
   const firstId = studentOptions.value[0]?.value ? String(studentOptions.value[0].value) : '';
   quickBookStudentId.value = firstId;
@@ -1610,6 +1680,31 @@ async function performQuickBookSubmit(count: number): Promise<void> {
         studentProfileId: quickBookStudentId.value,
         slots,
       });
+    } else if (quickBookActionMode.value === 'HOLD' && isResponsibleForCurrentTeacher.value) {
+      const baseIndex = hmToSlotIndex(selectedCell.value.slotStartAt);
+      const slots = Array.from({ length: count }, (_, idx) => ({
+        lessonDate: selectedCell.value!.lessonDate,
+        slotStartAt: slotIndexToHm(baseIndex + idx),
+      }));
+      const idempotencyKey = buildIdempotencyKey('qbh', [
+        authStore.userInfo?.id ?? 'usr',
+        calendarStore.targetId,
+        selectedCell.value.lessonDate,
+        selectedCell.value.slotStartAt,
+        count,
+      ]);
+      await submitSchedulingBatch({
+        mode: 'TEMP_1V1',
+        teacherId: calendarStore.targetId,
+        studentProfileId: quickBookStudentId.value,
+        slots,
+        idempotencyKey,
+        preSchedule: {
+          enabled: true,
+          useExistingSameTierCredits: true,
+          hasExtraPrepFee: false,
+        },
+      });
     } else {
       const idempotencyKey = buildIdempotencyKey('qb', [
         authStore.userInfo?.id ?? 'usr',
@@ -1630,6 +1725,7 @@ async function performQuickBookSubmit(count: number): Promise<void> {
     const flashKey = `${selectedCell.value.lessonDate}|${selectedCell.value.slotStartAt}`;
     cellSheetVisible.value = false;
     quickBookPaymentConfirmed.value = false;
+    quickBookActionMode.value = 'PAID';
     quickBookStudentPicker.reset();
     await calendarStore.fetchGrid();
     calendarStore.triggerFlashSlots([flashKey]);
@@ -1651,7 +1747,11 @@ function handleQuickBookSubmit(): void {
     modalError.value = t('calendar.quickBookCountLabel');
     return;
   }
-  if (!quickBookShouldConsumeExistingTs.value && !quickBookPaymentConfirmed.value) {
+  if (
+    !quickBookShouldConsumeExistingTs.value &&
+    quickBookActionMode.value !== 'HOLD' &&
+    !quickBookPaymentConfirmed.value
+  ) {
     modalError.value = t('calendar.quickBook.paymentConfirmRequired');
     return;
   }
@@ -1764,6 +1864,7 @@ const step2Blocking = computed(() =>
     locale: uiLocale.value,
     renewalLessonCount: calendarStore.renewalContext?.lessonCount,
     renewalOrderId: renewalOrderId.value || undefined,
+    allowPreSchedule: isResponsibleForCurrentTeacher.value,
   })
 );
 
@@ -2471,6 +2572,144 @@ async function handleConfirmFixedUndo(): Promise<void> {
   }
 }
 
+const preScheduleKindForModal = computed<'FIXED' | 'TEMP'>(() =>
+  calendarStore.draftMode === 'TEMP_1V1' ? 'TEMP' : 'FIXED'
+);
+
+const preScheduleIsTrialStudent = computed(
+  () => selectedContextStudent.value?.status === 'UNBOUND'
+);
+
+const preScheduleHybridSplit = computed(() =>
+  computeHybridSplit({
+    slots: preSchedulePendingSlots.value,
+    availableSameTierCredits: step2StudentAvailableCredits.value,
+    useExistingSameTierCredits: preScheduleUseExistingCredits.value,
+  })
+);
+
+const preScheduleOtherTiersRef = computed(() =>
+  formatOtherPriceTiersReference(
+    selectedContextStudent.value?.tiersByPrice,
+    step2TeacherPriceTier.value
+  )
+);
+
+const preScheduleUnitPoints = computed<number>(() => {
+  const firstHeld = preScheduleHybridSplit.value.heldSlots[0];
+  if (firstHeld && calendarStore.grid?.dateEffectivePriceMap?.[firstHeld.lessonDate]) {
+    return calendarStore.grid.dateEffectivePriceMap[firstHeld.lessonDate];
+  }
+  return step2TeacherPriceTier.value ?? 0;
+});
+
+const preScheduleExpectedPoints = computed<number>(() => {
+  const base = preScheduleUnitPoints.value * preScheduleHybridSplit.value.heldCount;
+  return base + (preScheduleHasExtraPrepFee.value && base > 0 ? 10 : 0);
+});
+
+const preScheduleDeadlineLabel = computed(() => {
+  const iso = computePreScheduleDeadlineIso({
+    kind: preScheduleKindForModal.value,
+    heldSlots: preScheduleHybridSplit.value.heldSlots,
+    baseCreatedAtMs: effectiveServerNowMs.value,
+  });
+  return iso ? iso.slice(0, 16).replace('T', ' ') : '—';
+});
+
+const preScheduleIsPriceMismatch = computed(
+  () =>
+    !preScheduleIsTrialStudent.value &&
+    preScheduleExpectedPoints.value > 0 &&
+    Number(preScheduleReceivedPoints.value) !== preScheduleExpectedPoints.value
+);
+
+watch(preScheduleExpectedPoints, (next) => {
+  if (preScheduleConfirmVisible.value) {
+    preScheduleReceivedPoints.value = next;
+  }
+});
+
+function openPreScheduleConfirmModal(slots: DraftSlotItem[]): void {
+  preSchedulePendingSlots.value = [...slots];
+  preScheduleUseExistingCredits.value = step2StudentAvailableCredits.value > 0;
+  preScheduleHasExtraPrepFee.value = false;
+  preScheduleForceReason.value = '';
+  preScheduleDuplicateConfirmed.value = false;
+  preScheduleDuplicateWarning.value = false;
+  preScheduleModalError.value = '';
+  preScheduleFieldErrors.value = {};
+  preScheduleReceivedPoints.value = preScheduleExpectedPoints.value;
+  preScheduleConfirmVisible.value = true;
+}
+
+async function handleSubmitPreScheduleConfirm(forceDuplicate = false): Promise<void> {
+  if (preSchedulePendingSlots.value.length === 0 || !calendarStore.draftStudentId) return;
+  if (preScheduleIsPriceMismatch.value && !preScheduleForceReason.value.trim()) {
+    preScheduleFieldErrors.value = {
+      forceReason: t('calendar.preSchedule.confirmForceReasonPlaceholder'),
+    };
+    return;
+  }
+  preScheduleSubmitting.value = true;
+  preScheduleModalError.value = '';
+  preScheduleFieldErrors.value = {};
+  try {
+    const mode = preScheduleKindForModal.value === 'TEMP' ? 'TEMP_1V1' : 'FIXED_4W';
+    const idempotencyKey = buildIdempotencyKey('ps', [
+      mode,
+      calendarStore.targetId,
+      calendarStore.draftStudentId,
+      preSchedulePendingSlots.value.length,
+      Date.now(),
+    ]);
+    await submitSchedulingBatch({
+      mode,
+      teacherId: calendarStore.targetId,
+      studentProfileId: calendarStore.draftStudentId,
+      priceTierPoints: preScheduleUnitPoints.value || undefined,
+      slots: preSchedulePendingSlots.value,
+      idempotencyKey,
+      preSchedule: {
+        enabled: true,
+        useExistingSameTierCredits: preScheduleUseExistingCredits.value,
+        confirmDuplicatePreSchedule: forceDuplicate || preScheduleDuplicateConfirmed.value,
+        hasExtraPrepFee: preScheduleHasExtraPrepFee.value,
+        receivedPoints: preScheduleIsTrialStudent.value
+          ? preScheduleExpectedPoints.value
+          : Number(preScheduleReceivedPoints.value),
+        forceSubmit: preScheduleIsPriceMismatch.value,
+        ...(preScheduleIsPriceMismatch.value
+          ? { forceReason: preScheduleForceReason.value.trim() }
+          : {}),
+      },
+    });
+    const flashKeys = preSchedulePendingSlots.value.map(
+      (s) => `${s.lessonDate}|${s.slotStartAt}`
+    );
+    const wasBatch = mode === 'FIXED_4W';
+    preScheduleConfirmVisible.value = false;
+    preScheduleDuplicateWarning.value = false;
+    calendarStore.clearDraft();
+    await Promise.all([
+      wasBatch ? calendarStore.fetchAllCycleWeeks() : calendarStore.fetchGrid(),
+      refreshAvailabilityContextsQuietly(),
+    ]);
+    calendarStore.triggerFlashSlots(flashKeys);
+  } catch (err: unknown) {
+    const parsed = parseApiFormError(err);
+    if (parsed.code === 'DUPLICATE_PRE_SCHEDULE_CONFIRM_REQUIRED') {
+      preScheduleDuplicateWarning.value = true;
+      preScheduleModalError.value = t('calendar.preSchedule.confirmDuplicateBody');
+      return;
+    }
+    preScheduleModalError.value = parsed.summary;
+    preScheduleFieldErrors.value = parsed.fieldErrors;
+  } finally {
+    preScheduleSubmitting.value = false;
+  }
+}
+
 async function handleSubmitDraftBatch(): Promise<void> {
   if (!calendarStore.draftMode || !step2Blocking.value.canSubmit) return;
 
@@ -2478,6 +2717,17 @@ async function handleSubmitDraftBatch(): Promise<void> {
     ? [1, 2, 3, 4].flatMap((w) => fourWeekPlanResult.value?.plansByWeek[w]?.slots ?? [])
     : [...calendarStore.selectedMakeupSlots];
   if (allSlots.length === 0) return;
+
+  if (
+    calendarStore.draftMode === 'FIXED_4W' &&
+    isResponsibleForCurrentTeacher.value &&
+    !isRenewalMode.value &&
+    allSlots.length > step2StudentAvailableCredits.value
+  ) {
+    batchConfirmVisible.value = false;
+    openPreScheduleConfirmModal(allSlots);
+    return;
+  }
 
   const flashKeys = allSlots.map((s) => `${s.lessonDate}|${s.slotStartAt}`);
   const targetObjId = calendarStore.draftStudentId || calendarStore.draftClassId || 'none';
@@ -2521,6 +2771,7 @@ async function handleSubmitDraftBatch(): Promise<void> {
     ]);
     calendarStore.triggerFlashSlots(flashKeys);
     if (
+      !result.preScheduledOrder &&
       result.replacedRenewalOrderId === null &&
       !wasRenewal &&
       isStaff.value &&
@@ -2695,6 +2946,8 @@ onUnmounted(() => {
   clearRecentUndoBanner();
   stopCalendarClockTick?.();
   stopCalendarClockTick = null;
+  window.removeEventListener('online', syncOnlineStatus);
+  window.removeEventListener('offline', syncOnlineStatus);
   calendarStore.clearDraft();
   pageHeaderStore.reset();
 });
@@ -3185,6 +3438,9 @@ watch(
 );
 
 onMounted(() => {
+  syncOnlineStatus();
+  window.addEventListener('online', syncOnlineStatus);
+  window.addEventListener('offline', syncOnlineStatus);
   stopCalendarClockTick = calendarStore.startClockTick();
   void initCalendarView();
 });
@@ -4463,7 +4719,78 @@ onMounted(() => {
           </div>
         </div>
 
-        <template v-if="!isFamilyTabMode && calendarStore.viewKind === 'TEACHER' && !quickBookMode && !isExpiredNoLessonSlot(selectedCell, calendarStore.serverNowTickMs)">
+        <!-- Pre-schedule Hold Detail (Teacher Read-Only / Responsible Monitor & Admin) -->
+        <div
+          v-if="selectedCellIsPreScheduleHold"
+          data-testid="pre-schedule-hold-drawer"
+          class="space-y-3"
+        >
+          <div
+            v-if="isTeacherScheduleMode || !isResponsibleForCurrentTeacher"
+            data-testid="pre-schedule-teacher-readonly-notice"
+            class="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-3 text-[13px] font-medium leading-relaxed text-amber-900"
+          >
+            <p class="font-bold text-amber-950">
+              {{ t('calendar.preSchedule.teacherReadonlyTitle') }}
+            </p>
+            <p class="mt-1">
+              {{ t('calendar.preSchedule.teacherReadonlyNotice') }}
+            </p>
+          </div>
+          <template v-else>
+            <div class="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-[12px]">
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-semibold text-slate-500">
+                  {{ t('calendar.preSchedule.kindLabel') }}
+                </span>
+                <span class="font-bold text-slate-900">
+                  {{ preScheduleHoldKindLabel }}
+                </span>
+              </div>
+              <div v-if="selectedCell.studentEnglishName" class="flex items-center justify-between gap-2">
+                <span class="font-semibold text-slate-500">
+                  {{ t('calendar.preSchedule.studentLabel') }}
+                </span>
+                <span class="font-bold text-slate-900">
+                  {{ selectedCell.studentEnglishName }}
+                </span>
+              </div>
+              <div v-if="selectedCell.orderId" class="flex items-center justify-between gap-2">
+                <span class="font-semibold text-slate-500">
+                  {{ t('calendar.preSchedule.orderIdLabel') }}
+                </span>
+                <span class="font-mono font-semibold text-slate-800">
+                  {{ selectedCell.orderId }}
+                </span>
+              </div>
+              <div v-if="selectedCell.overdueCancelAt" class="flex items-center justify-between gap-2">
+                <span class="font-semibold text-slate-500">
+                  {{ t('calendar.preSchedule.deadlineLabel') }}
+                </span>
+                <span class="font-bold text-rose-700">
+                  {{ selectedCell.overdueCancelAt.slice(0, 16).replace('T', ' ') }}
+                </span>
+              </div>
+              <div
+                v-if="selectedCell.hasProof"
+                class="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-bold text-rose-700"
+              >
+                {{ t('calendar.preSchedule.overdueExemptLabel') }}
+              </div>
+            </div>
+            <DreamButton
+              v-if="selectedCell.orderId"
+              variant="primary"
+              block
+              data-testid="pre-schedule-go-order-btn"
+              @click="router.push(`/orders/${selectedCell.orderId}`)"
+            >
+              {{ t('calendar.preSchedule.goOrderBtn') }}
+            </DreamButton>
+          </template>
+        </div>
+
+        <template v-else-if="!isFamilyTabMode && calendarStore.viewKind === 'TEACHER' && !quickBookMode && !isExpiredNoLessonSlot(selectedCell, calendarStore.serverNowTickMs)">
           <DreamFormInput
             v-model="overrideReason"
             :label="t('calendar.overrideReasonLabel')"
@@ -4655,17 +4982,56 @@ onMounted(() => {
             data-testid="quick-book-payment-warning"
             class="space-y-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-[12px] text-amber-900"
           >
-            <div class="font-bold">{{ t('calendar.quickBook.paymentWarningTitle') }}</div>
-            <p class="leading-relaxed">{{ t('calendar.quickBook.paymentWarningBody') }}</p>
-            <label class="flex cursor-pointer items-start gap-2 pt-0.5 font-semibold">
-              <input
-                v-model="quickBookPaymentConfirmed"
-                type="checkbox"
-                data-testid="quick-book-payment-confirm-checkbox"
-                class="mt-0.5 h-4 w-4 rounded border-amber-400 text-indigo-600 focus:ring-indigo-500"
-              />
-              <span>{{ t('calendar.quickBook.paymentConfirmCheckbox') }}</span>
-            </label>
+            <div v-if="isResponsibleForCurrentTeacher" class="grid grid-cols-1 gap-1.5">
+              <button
+                type="button"
+                data-testid="quick-book-mode-paid"
+                :class="[
+                  'rounded-lg border px-2.5 py-2 text-left text-[12px] font-bold transition',
+                  quickBookActionMode === 'PAID'
+                    ? 'border-indigo-500 bg-indigo-50 text-indigo-900'
+                    : 'border-slate-200 bg-white text-slate-700',
+                ]"
+                @click="quickBookActionMode = 'PAID'"
+              >
+                {{ t('calendar.preSchedule.quickBookTogglePaid') }}
+              </button>
+              <button
+                type="button"
+                data-testid="quick-book-mode-hold"
+                :class="[
+                  'rounded-lg border px-2.5 py-2 text-left text-[12px] font-bold transition',
+                  quickBookActionMode === 'HOLD'
+                    ? 'border-amber-500 bg-amber-100 text-amber-950'
+                    : 'border-slate-200 bg-white text-slate-700',
+                ]"
+                @click="quickBookActionMode = 'HOLD'"
+              >
+                {{ t('calendar.preSchedule.quickBookToggleHold') }}
+              </button>
+            </div>
+            <template v-if="quickBookActionMode === 'HOLD' && isResponsibleForCurrentTeacher">
+              <p class="leading-relaxed font-medium">
+                {{
+                  t('calendar.preSchedule.quickBookHoldSummary', {
+                    count: Number(quickBookCount) || 1,
+                  })
+                }}
+              </p>
+            </template>
+            <template v-else>
+              <div class="font-bold">{{ t('calendar.quickBook.paymentWarningTitle') }}</div>
+              <p class="leading-relaxed">{{ t('calendar.quickBook.paymentWarningBody') }}</p>
+              <label class="flex cursor-pointer items-start gap-2 pt-0.5 font-semibold">
+                <input
+                  v-model="quickBookPaymentConfirmed"
+                  type="checkbox"
+                  data-testid="quick-book-payment-confirm-checkbox"
+                  class="mt-0.5 h-4 w-4 rounded border-amber-400 text-indigo-600 focus:ring-indigo-500"
+                />
+                <span>{{ t('calendar.quickBook.paymentConfirmCheckbox') }}</span>
+              </label>
+            </template>
           </div>
           <div class="flex gap-2">
             <DreamButton variant="secondary" @click="exitQuickBookMode">
@@ -4674,13 +5040,21 @@ onMounted(() => {
             <DreamButton
               variant="primary"
               data-testid="quick-book-submit-btn"
-              :disabled="actionSubmitting || (!quickBookShouldConsumeExistingTs && !quickBookPaymentConfirmed)"
+              :disabled="
+                actionSubmitting ||
+                quickBookOffline ||
+                (!quickBookShouldConsumeExistingTs &&
+                  quickBookActionMode !== 'HOLD' &&
+                  !quickBookPaymentConfirmed)
+              "
               @click="handleQuickBookSubmit"
             >
               {{
                 quickBookShouldConsumeExistingTs
                   ? t('calendar.quickBook.submitConsumeTs')
-                  : t('common.confirm')
+                  : quickBookActionMode === 'HOLD' && isResponsibleForCurrentTeacher
+                    ? t('calendar.preSchedule.quickBookHoldSubmitBtn')
+                    : t('common.confirm')
               }}
             </DreamButton>
           </div>
@@ -4888,6 +5262,174 @@ onMounted(() => {
             @click="handleSubmitDraftBatch()"
           >
             {{ t('calendar.step2.batchConfirmSubmit') }}
+          </DreamButton>
+        </div>
+      </template>
+    </DreamModal>
+
+    <!-- 1v1 Manual Pre-Schedule Confirm Modal -->
+    <DreamModal
+      v-model:visible="preScheduleConfirmVisible"
+      :title="t('calendar.preSchedule.confirmModalTitle')"
+      :error-message="preScheduleModalError"
+    >
+      <div class="space-y-3 text-[12px] text-slate-700">
+        <label
+          v-if="step2StudentAvailableCredits > 0 && step2StudentAvailableCredits < preSchedulePendingSlots.length"
+          class="flex items-start gap-2 rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 py-2.5 font-semibold text-indigo-900"
+        >
+          <input
+            v-model="preScheduleUseExistingCredits"
+            type="checkbox"
+            data-testid="pre-schedule-hybrid-toggle"
+            class="mt-0.5 h-4 w-4 rounded border-indigo-400 text-indigo-600 focus:ring-indigo-500"
+          />
+          <span>
+            {{
+              t('calendar.preSchedule.confirmHybridToggle', {
+                k: step2StudentAvailableCredits,
+              })
+            }}
+          </span>
+        </label>
+        <p
+          v-if="step2StudentAvailableCredits > 0 && !preScheduleUseExistingCredits"
+          class="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 font-medium text-amber-900"
+        >
+          {{
+            t('calendar.preSchedule.confirmHybridOffHint', {
+              m: preSchedulePendingSlots.length,
+            })
+          }}
+        </p>
+
+        <div class="space-y-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-slate-500">
+              {{ t('calendar.preSchedule.confirmScheduledCountLabel') }}
+            </span>
+            <span class="font-bold text-emerald-700">
+              {{ preScheduleHybridSplit.scheduledCount }}
+            </span>
+          </div>
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-slate-500">
+              {{ t('calendar.preSchedule.confirmHeldCountLabel') }}
+            </span>
+            <span class="font-bold text-amber-800">
+              {{ preScheduleHybridSplit.heldCount }}
+            </span>
+          </div>
+          <div class="flex items-center justify-between gap-2 border-t border-slate-200 pt-1.5">
+            <span class="text-slate-500">
+              {{ t('calendar.preSchedule.confirmPricingLabel') }}
+            </span>
+            <span class="font-bold text-slate-900">
+              {{
+                t('calendar.preSchedule.confirmPricingDetail', {
+                  unit: preScheduleUnitPoints,
+                  count: preScheduleHybridSplit.heldCount,
+                  expected: preScheduleExpectedPoints,
+                })
+              }}
+            </span>
+          </div>
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-slate-500">
+              {{ t('calendar.preSchedule.confirmDeadlineLabel') }}
+            </span>
+            <span class="font-bold text-rose-700">
+              {{ preScheduleDeadlineLabel }}
+            </span>
+          </div>
+        </div>
+
+        <p
+          v-if="preScheduleOtherTiersRef.length > 0"
+          class="rounded-lg bg-slate-100 px-3 py-1.5 text-[11px] font-medium text-slate-600"
+        >
+          {{
+            t('calendar.preSchedule.otherTiersReference', {
+              summary: preScheduleOtherTiersRef
+                .map((item) => `${item.priceTierPoints}×${item.count}`)
+                .join(' / '),
+            })
+          }}
+        </p>
+
+        <label class="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 font-semibold text-slate-800">
+          <input
+            v-model="preScheduleHasExtraPrepFee"
+            type="checkbox"
+            data-testid="pre-schedule-prep-fee-checkbox"
+            class="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+          />
+          <span>{{ t('calendar.preSchedule.confirmPrepFeeLabel') }}</span>
+        </label>
+
+        <DreamFormInput
+          v-model="preScheduleReceivedPoints"
+          type="number"
+          inputmode="numeric"
+          :disabled="preScheduleIsTrialStudent"
+          :label="t('calendar.preSchedule.confirmReceivedLabel')"
+          :hint="
+            preScheduleIsTrialStudent
+              ? t('calendar.preSchedule.confirmTrialLockedHint')
+              : preScheduleKindForModal === 'FIXED'
+                ? t('calendar.preSchedule.confirmDeadlineFixedNote')
+                : t('calendar.preSchedule.confirmDeadlineTempNote')
+          "
+          :error="preScheduleFieldErrors.receivedPoints"
+        />
+
+        <DreamFormInput
+          v-if="preScheduleIsPriceMismatch"
+          v-model="preScheduleForceReason"
+          :label="t('calendar.preSchedule.confirmForceReasonLabel')"
+          :placeholder="t('calendar.preSchedule.confirmForceReasonPlaceholder')"
+          :error="preScheduleFieldErrors.forceReason"
+        />
+
+        <div
+          v-if="preScheduleDuplicateWarning"
+          data-testid="pre-schedule-duplicate-warning"
+          class="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[12px] font-semibold text-rose-800"
+        >
+          {{ t('calendar.preSchedule.confirmDuplicateBody') }}
+        </div>
+      </div>
+      <template #footer>
+        <div class="flex w-full gap-2">
+          <DreamButton
+            variant="secondary"
+            class="flex-1"
+            :disabled="preScheduleSubmitting"
+            @click="preScheduleConfirmVisible = false"
+          >
+            {{ t('common.cancel') }}
+          </DreamButton>
+          <DreamButton
+            v-if="preScheduleDuplicateWarning"
+            variant="danger"
+            class="flex-[1.5]"
+            :loading="preScheduleSubmitting"
+            :disabled="quickBookOffline"
+            data-testid="pre-schedule-duplicate-retry-btn"
+            @click="handleSubmitPreScheduleConfirm(true)"
+          >
+            {{ t('calendar.preSchedule.confirmDuplicateRetryBtn') }}
+          </DreamButton>
+          <DreamButton
+            v-else
+            variant="primary"
+            class="flex-[1.5]"
+            :loading="preScheduleSubmitting"
+            :disabled="quickBookOffline"
+            data-testid="pre-schedule-confirm-submit-btn"
+            @click="handleSubmitPreScheduleConfirm(false)"
+          >
+            {{ t('calendar.preSchedule.confirmSubmitBtn') }}
           </DreamButton>
         </div>
       </template>

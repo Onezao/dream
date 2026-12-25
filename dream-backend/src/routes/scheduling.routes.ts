@@ -7,6 +7,7 @@ import {
   AvailabilityBoardService,
   ClassMapper,
   IsoDateSchema,
+  PreScheduleSubmitConfigSchema,
   SchedulingEngineService,
   SearchSchedulingStudentCandidatesQuerySchema,
   ShortIdSchema,
@@ -91,6 +92,7 @@ const SubmitSchedulingBatchBodySchema = z.object({
     .min(1)
     .max(40),
   idempotencyKey: z.string().trim().min(6).max(64).optional(),
+  preSchedule: PreScheduleSubmitConfigSchema.optional(),
 });
 
 const QuickBookAndOrderBodySchema = z.object({

@@ -425,6 +425,7 @@ describe('M3A & M3D Mappers (DI White-Box)', () => {
         scheduled_count: 1,
         remaining_unscheduled_count: 3,
         replaced_renewal_order_id: null,
+        pre_scheduled_order_id: 'ordpre000001',
         slot_snapshots_json: [
           { timeslotId: 'ts_1', lessonDate: '2026-12-05', slotStartAt: '09:00', slotEndAt: '09:30' },
         ],
@@ -444,6 +445,7 @@ describe('M3A & M3D Mappers (DI White-Box)', () => {
         priceTierPoints: 100,
         scheduledCount: 1,
         remainingUnscheduledCount: 3,
+        preScheduledOrderId: 'ordpre000001',
         slotSnapshotsJson: [
           { timeslotId: 'ts_1', lessonDate: '2026-12-05', slotStartAt: '09:00', slotEndAt: '09:30' },
         ],
@@ -451,7 +453,10 @@ describe('M3A & M3D Mappers (DI White-Box)', () => {
       client
     );
     expect(created.batchMode).toBe('FIXED_4W');
+    expect(created.preScheduledOrderId).toBe('ordpre000001');
     expect(client.query.mock.calls[0][0]).toContain('INSERT INTO dream.schedule_batch_tasks');
+    expect(client.query.mock.calls[0][0]).toContain('pre_scheduled_order_id');
+    expect(client.query.mock.calls[0][1]).toContain('ordpre000001');
   });
 
   it('batch dispatch mappers issue parameterized dream.* queries, populate Maps, and never expose real_name', async () => {
@@ -488,7 +493,7 @@ describe('M3A & M3D Mappers (DI White-Box)', () => {
     const occMapper = new TeacherSlotOccupancyMapper(mockDb);
     await occMapper.findHoldsByDate('2026-12-01');
     expect(mockDb.executeQuery).toHaveBeenLastCalledWith(
-      expect.stringContaining("occupancy_kind = 'RENEWAL_HOLD'"),
+      expect.stringContaining("occupancy_kind IN ('RENEWAL_HOLD', 'PRE_SCHEDULE_HOLD')"),
       ['2026-12-01']
     );
 

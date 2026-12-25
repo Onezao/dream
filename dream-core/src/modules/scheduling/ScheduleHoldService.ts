@@ -12,11 +12,18 @@ import {
 } from '../../db/TeacherSlotOccupancyMapper.js';
 import { TimeslotMapper } from '../../db/TimeslotMapper.js';
 import type {
+  ConvertHoldsDetailedParams,
+  ConvertHoldsDetailedResult,
+  ReservedExplicitHoldSlot,
   ReservedHoldSlot,
+  ReserveExplicitHoldsParams,
+  ReserveExplicitHoldsResult,
   ReserveHoldsParams,
   ReserveHoldsResult,
   ScheduleHoldPort,
+  SwapExplicitHoldsParams,
 } from '../orders/ScheduleHoldPort.js';
+import type { ConvertedSlotInfo } from '../orders/orders.types.js';
 import { type ClassSchedulePort, type ExpandedSlot30m, TimeSlotClock } from './scheduling.types.js';
 import { StudentScheduleConflictChecker } from './StudentScheduleConflictChecker.js';
 
@@ -316,17 +323,137 @@ export class ScheduleHoldService implements ScheduleHoldPort {
     return this.occupancyMapper.deleteByOrderId(orderId, client);
   }
 
-  async convertHoldsToScheduled(
+  /**
+   * Reserves explicit calendar dates as PRE_SCHEDULE_HOLD occupancies.
+   * Throws 409 SLOT_CONFLICT_DETECTED if any slot has an unavailable override or existing occupancy.
+   */
+  async reserveExplicitHolds(
     client: PoolClient,
-    params: { orderId: string; nowUtc8?: Date }
-  ): Promise<number> {
+    params: ReserveExplicitHoldsParams
+  ): Promise<ReserveExplicitHoldsResult> {
+    if (params.slots.length === 0) {
+      return { reservedSlots: [] };
+    }
+
+    const expanded = params.slots.map((s) => TimeSlotClock.computeSlot30m(s.lessonDate, s.slotStartAt));
+    expanded.sort((a, b) =>
+      `${a.lessonDate}|${a.slotStartAt}`.localeCompare(`${b.lessonDate}|${b.slotStartAt}`)
+    );
+
+    const checkKeys = expanded.map((s) => ({
+      lessonDate: s.lessonDate,
+      slotStartAt: s.slotStartAt,
+    }));
+    const overrides = await this.slotOverrideMapper.lockByTeacherSlots(
+      params.teacherId,
+      checkKeys,
+      client
+    );
+    const hasUnavailable = overrides.some(
+      (o) => o.overrideType === 'LOCKED_UNAVAILABLE' || o.overrideType === 'LEAVE_UNAVAILABLE'
+    );
+    if (hasUnavailable) {
+      throw new ApiError(
+        'Requested slot is unavailable due to teacher lock or leave',
+        409,
+        'SLOT_CONFLICT_DETECTED'
+      );
+    }
+
+    const inputs: CreateTeacherSlotOccupancyDbInput[] = expanded.map((slot30) => ({
+      teacherId: params.teacherId,
+      lessonDate: slot30.lessonDate,
+      slotStartAt: slot30.slotStartAt,
+      slotEndAt: slot30.slotEndAt,
+      lessonStartAt: slot30.lessonStartAt,
+      lessonEndAt: slot30.lessonEndAt,
+      occupancyKind: params.occupancyKind,
+      renewalOrderId: params.orderId,
+      holdStudentProfileId: params.studentProfileId,
+      holdClassId: null,
+    }));
+
+    const inserted = await this.occupancyMapper.tryInsertHoldOccupancies(inputs, client);
+    if (inserted.length < inputs.length) {
+      if (inserted.length > 0) {
+        await this.occupancyMapper.deleteByIds(
+          inserted.map((r) => r.id),
+          client
+        );
+      }
+      throw new ApiError(
+        'Requested slot conflicts with an existing occupancy',
+        409,
+        'SLOT_CONFLICT_DETECTED'
+      );
+    }
+
+    const reservedSlots: ReservedExplicitHoldSlot[] = expanded.map((slot30) => ({
+      lessonDate: slot30.lessonDate,
+      slotStartAt: slot30.slotStartAt,
+      slotEndAt: slot30.slotEndAt,
+      lessonStartAtUtc8: slot30.lessonStartAt,
+      lessonEndAtUtc8: slot30.lessonEndAt,
+    }));
+
+    return { reservedSlots };
+  }
+
+  /**
+   * Atomically replaces an order's explicit PRE_SCHEDULE_HOLD occupancies inside the caller's tx.
+   * Follows strict lock order: student -> releaseHolds -> conflictChecker.assertNoOverlap -> reserveExplicitHolds.
+   */
+  async swapExplicitHolds(
+    client: PoolClient,
+    params: SwapExplicitHoldsParams
+  ): Promise<ReserveExplicitHoldsResult> {
+    const student = await this.studentProfileMapper.findByIdForUpdate(
+      params.studentProfileId,
+      client
+    );
+    if (!student) {
+      throw new ApiError('Student profile not found', 404, 'STUDENT_NOT_FOUND');
+    }
+
+    await this.releaseHolds(client, params.orderId, params.reason);
+
+    if (params.slots.length === 0) {
+      return { reservedSlots: [] };
+    }
+
+    const expandedSlots = params.slots.map((s) =>
+      TimeSlotClock.computeSlot30m(s.lessonDate, s.slotStartAt)
+    );
+    await this.conflictChecker.assertNoOverlap([params.studentProfileId], expandedSlots, client);
+
+    return this.reserveExplicitHolds(client, {
+      orderId: params.orderId,
+      occupancyKind: params.occupancyKind,
+      teacherId: params.teacherId,
+      studentProfileId: params.studentProfileId,
+      slots: params.slots,
+    });
+  }
+
+  async convertHoldsToScheduledDetailed(
+    client: PoolClient,
+    params: ConvertHoldsDetailedParams
+  ): Promise<ConvertHoldsDetailedResult> {
     const holds = await this.occupancyMapper.lockHoldsByOrderId(params.orderId, client);
     if (holds.length === 0) {
-      return 0;
+      return {
+        convertedCount: 0,
+        convertedSlots: [],
+        expiredFallbackCount: 0,
+        under3hFallbackCount: 0,
+      };
     }
 
     const unscheduled = await this.timeslotMapper.lockUnscheduledByOrderId(params.orderId, client);
     const now = params.nowUtc8 ?? new Date();
+    const nowMs = now.getTime();
+    const scheduleKind = params.scheduleKind ?? 'FIXED';
+    const threeHoursMs = 3 * 3_600_000;
 
     const isGroup = holds.some((h) => h.holdClassId !== null);
     const lessonGroups: TeacherSlotOccupancyRecord[][] = [];
@@ -348,18 +475,38 @@ export class ScheduleHoldService implements ScheduleHoldPort {
     }
 
     let convertedCount = 0;
+    let expiredFallbackCount = 0;
+    let under3hFallbackCount = 0;
+    const convertedSlots: ConvertedSlotInfo[] = [];
     let tsIndex = 0;
-    const expiredHoldIds: string[] = [];
+    const releasedHoldIds: string[] = [];
     let groupClassId: string | null = null;
 
     for (const group of lessonGroups) {
       const first = group[0];
       const last = group[group.length - 1];
       const targetTs = unscheduled[tsIndex];
+      const startMs = first.lessonStartAt.getTime();
 
-      if (first.lessonStartAt <= now || !targetTs) {
+      if (startMs <= nowMs) {
         for (const occ of group) {
-          expiredHoldIds.push(occ.id);
+          releasedHoldIds.push(occ.id);
+        }
+        expiredFallbackCount += 1;
+        continue;
+      }
+
+      if (params.allowUnder3h === false && startMs - nowMs < threeHoursMs) {
+        for (const occ of group) {
+          releasedHoldIds.push(occ.id);
+        }
+        under3hFallbackCount += 1;
+        continue;
+      }
+
+      if (!targetTs) {
+        for (const occ of group) {
+          releasedHoldIds.push(occ.id);
         }
         continue;
       }
@@ -372,7 +519,7 @@ export class ScheduleHoldService implements ScheduleHoldPort {
       await this.timeslotMapper.markScheduled(
         {
           id: targetTs.id,
-          scheduleKind: 'FIXED',
+          scheduleKind,
           lessonDate: first.lessonDate,
           slotStartAt: first.slotStartAt,
           slotEndAt: last.slotEndAt,
@@ -395,16 +542,40 @@ export class ScheduleHoldService implements ScheduleHoldPort {
         client
       );
       convertedCount += 1;
+      convertedSlots.push({
+        timeslotId: targetTs.id,
+        lessonDate: first.lessonDate,
+        slotStartAt: first.slotStartAt,
+        slotEndAt: last.slotEndAt,
+        lessonStartAt: first.lessonStartAt,
+      });
     }
 
-    if (expiredHoldIds.length > 0) {
-      await this.occupancyMapper.deleteByIds(expiredHoldIds, client);
+    if (releasedHoldIds.length > 0) {
+      await this.occupancyMapper.deleteByIds(releasedHoldIds, client);
     }
 
     if (groupClassId && convertedCount > 0 && this.classSchedulePort) {
       await this.classSchedulePort.syncFirstScheduledAt(client, groupClassId);
     }
 
-    return convertedCount;
+    return {
+      convertedCount,
+      convertedSlots,
+      expiredFallbackCount,
+      under3hFallbackCount,
+    };
+  }
+
+  async convertHoldsToScheduled(
+    client: PoolClient,
+    params: { orderId: string; nowUtc8?: Date }
+  ): Promise<number> {
+    const detailed = await this.convertHoldsToScheduledDetailed(client, {
+      orderId: params.orderId,
+      nowUtc8: params.nowUtc8,
+      scheduleKind: 'FIXED',
+    });
+    return detailed.convertedCount;
   }
 }

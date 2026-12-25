@@ -5,7 +5,8 @@ import { request, type ApiResponse } from './auth';
 const API_PREFIX = '/api/dream/v1';
 
 export type OrderKind = 'ONE_ON_ONE' | 'GROUP';
-export type OrderSource = 'MANUAL' | 'AUTO_RENEWAL' | 'QUICK_BOOKING';
+export type OrderSource = 'MANUAL' | 'AUTO_RENEWAL' | 'QUICK_BOOKING' | 'PRE_SCHEDULED';
+export type PreScheduleKind = 'FIXED' | 'TEMP';
 export type OrderStatus = 'PENDING_CONFIRM' | 'PAID' | 'CANCELLED';
 export type DeductionKind = 'ONE_ON_ONE_MANUAL' | 'GROUP_CLASS_DISSOLVE';
 export type DeductionSourceTag = 'DISSOLVE_REFUND' | 'DISSOLVE_CARRYOVER';
@@ -39,6 +40,8 @@ export interface CourseOrderDto {
   renewalTargetKey: string | null;
   overdueCancelAt: string | null;
   holdSkipReason: string | null;
+  preScheduleKind?: PreScheduleKind | null;
+  idempotencyKey?: string | null;
   linkedDissolvedClassId: string | null;
   businessRemark: string | null;
   hasDeduction?: boolean;
@@ -118,6 +121,13 @@ export interface RenewalHoldDto {
   isGroupHold: boolean;
 }
 
+export interface PreScheduleHoldDto {
+  lessonDate: string;
+  slotStartAt: string;
+  slotEndAt: string;
+  lessonStartAt: string;
+}
+
 export interface OrderEditPermissionsDto {
   canEditBilling: boolean;
   canEditSchedule: boolean;
@@ -146,6 +156,9 @@ export interface OrderDetailDto {
   stateLogs: EntityStateLogDto[];
   deductionSlices: CreditDeductionOrderSliceDto[];
   renewalHolds: RenewalHoldDto[];
+  preScheduleKind?: PreScheduleKind | null;
+  preScheduleHolds?: PreScheduleHoldDto[];
+  linkedHybridScheduledCount?: number;
   permissions: OrderEditPermissionsDto;
   referenceLeaveQuota: number;
   reconciliationSummary: OrderReconciliationSummaryDto;
@@ -367,7 +380,9 @@ export async function updateAutoRenewalOrder(
     lessonCount: number;
     receivedPoints: number;
     teacherProfileId?: string;
-    holdSlots: Array<{ weekIndex: number; weekday: number; startSlot: number }>;
+    holdSlots?: Array<{ weekIndex: number; weekday: number; startSlot: number }>;
+    preScheduleSlots?: Array<{ lessonDate: string; slotStartAt: string }>;
+    hasExtraPrepFee?: boolean;
     forceReason?: string;
   }
 ): Promise<CourseOrderDto> {
@@ -381,6 +396,7 @@ export async function updateAutoRenewalOrder(
 export async function submitParentRenewalAction(
   orderId: string,
   payload:
+    | { action: 'ATTACH_PROOF'; proofKeys: string[] }
     | { action: 'REQUEST_ADJUST'; tags: string[]; note: string }
     | { action: 'DECLINE_RENEWAL' }
 ): Promise<CourseOrderDto> {
@@ -395,12 +411,28 @@ export async function submitParentRenewalAction(
 }
 
 export async function confirmOrderPayment(
-  orderId: string
-): Promise<{ order: CourseOrderDto; timeslots: TimeslotDto[]; idempotent: boolean }> {
+  orderId: string,
+  payload?: { expectedEditVersion?: number; confirmUnder3hSlots?: boolean }
+): Promise<{
+  order: CourseOrderDto;
+  timeslots: TimeslotDto[];
+  idempotent: boolean;
+  convertedCount?: number;
+  under3hFallbackCount?: number;
+  unscheduledFallbackCount?: number;
+}> {
   const res = await request<
-    ApiResponse<{ order: CourseOrderDto; timeslots: TimeslotDto[]; idempotent: boolean }>
+    ApiResponse<{
+      order: CourseOrderDto;
+      timeslots: TimeslotDto[];
+      idempotent: boolean;
+      convertedCount?: number;
+      under3hFallbackCount?: number;
+      unscheduledFallbackCount?: number;
+    }>
   >(`${API_PREFIX}/orders/${orderId}/confirm-payment`, {
     method: 'POST',
+    ...(payload ? { body: JSON.stringify(payload) } : {}),
   });
   return res.data!;
 }

@@ -13,6 +13,9 @@ export interface RenewalDraft {
   orderId: string;
   teacherProfileId: string | null;
   slots: RenewalDraftSlot[];
+  preScheduleSlots?: Array<{ lessonDate: string; slotStartAt: string }>;
+  source?: 'AUTO_RENEWAL' | 'PRE_SCHEDULED';
+  preScheduleKind?: 'FIXED' | 'TEMP';
   selectedCount: number;
   updatedAt: number;
 }
@@ -30,6 +33,9 @@ export const useRenewalDraftStore = defineStore('renewalDraft', () => {
     draft.value = {
       ...next,
       slots: next.slots.map((slot) => ({ ...slot })),
+      ...(next.preScheduleSlots
+        ? { preScheduleSlots: next.preScheduleSlots.map((slot) => ({ ...slot })) }
+        : {}),
       updatedAt: next.updatedAt || Date.now(),
     };
   }

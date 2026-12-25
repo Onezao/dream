@@ -152,6 +152,19 @@
           </h3>
         </div>
 
+        <div
+          v-if="isPreScheduled && order?.overdueCancelAt"
+          data-testid="pre-schedule-edit-deadline"
+          class="rounded-xl border border-amber-200 bg-amber-50/80 px-3 py-2 text-[12px] font-medium text-amber-900 space-y-0.5"
+        >
+          <div class="font-bold">
+            {{ t('orders.preScheduleDeadlineLabel') }}: {{ formatDeadline(order.overdueCancelAt) }}
+          </div>
+          <div v-if="isPreScheduledFixed" class="text-[11px]">
+            {{ t('orders.preSchedule48hCapNote') }}
+          </div>
+        </div>
+
         <p
           v-if="!permissions.canEditBilling"
           class="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[12px] font-medium leading-relaxed text-slate-600"
@@ -165,9 +178,27 @@
           inputmode="numeric"
           :disabled="!permissions.canEditBilling"
           :label="t('orders.renewalLessonCountLabel')"
-          :hint="t('orders.renewalLessonCountHint')"
+          :hint="
+            isPreScheduled
+              ? t('orders.preScheduleLessonCountHint')
+              : t('orders.renewalLessonCountHint')
+          "
           :error="fieldErrors.lessonCount"
         />
+
+        <label
+          v-if="isPreScheduled"
+          class="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[12px] font-semibold text-slate-800"
+        >
+          <input
+            v-model="form.hasExtraPrepFee"
+            type="checkbox"
+            :disabled="!permissions.canEditBilling"
+            data-testid="pre-schedule-edit-prep-fee"
+            class="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+          />
+          <span>{{ t('orders.preSchedulePrepFeeCheckbox') }}</span>
+        </label>
 
         <DreamFormInput
           v-model="form.receivedPoints"
@@ -321,6 +352,7 @@ const form = reactive({
   lessonCount: 4,
   receivedPoints: 0,
   forceReason: '',
+  hasExtraPrepFee: false,
 });
 
 const matchingDraft = computed<RenewalDraft | null>(() => {
@@ -331,6 +363,21 @@ const matchingDraft = computed<RenewalDraft | null>(() => {
 const order = computed(() => detail.value?.order ?? null);
 const isGroup = computed(() => order.value?.orderKind === 'GROUP');
 const isOneOnOne = computed(() => order.value?.orderKind === 'ONE_ON_ONE');
+const isPreScheduled = computed(() => order.value?.source === 'PRE_SCHEDULED');
+const preScheduleKind = computed(
+  () => detail.value?.preScheduleKind ?? order.value?.preScheduleKind ?? 'FIXED'
+);
+const isPreScheduledFixed = computed(
+  () => isPreScheduled.value && preScheduleKind.value === 'FIXED'
+);
+const isPreScheduledTemp = computed(
+  () => isPreScheduled.value && preScheduleKind.value === 'TEMP'
+);
+
+function formatDeadline(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  return iso.slice(0, 16).replace('T', ' ');
+}
 const permissions = computed(
   () =>
     detail.value?.permissions ?? {
@@ -470,7 +517,10 @@ const expectedPoints = computed<number | null>(() => {
       ? teacherMap.value.get(draftTeacherId)?.priceTierPoints ?? null
       : null;
   } else if (currentExpected !== null && currentExpected !== undefined && totalLessons.value > 0) {
-    unitPoints = currentExpected / totalLessons.value;
+    unitPoints =
+      isPreScheduled.value && order.value?.hasExtraPrepFee
+        ? Math.max(0, currentExpected - 10) / totalLessons.value
+        : currentExpected / totalLessons.value;
   } else {
     unitPoints = currentPricePoints.value;
   }
@@ -484,7 +534,8 @@ const expectedPoints = computed<number | null>(() => {
   ) {
     return null;
   }
-  return Math.round(unitPoints * lessonCount);
+  const prepFee = isPreScheduled.value && form.hasExtraPrepFee ? 10 : 0;
+  return Math.round(unitPoints * lessonCount) + prepFee;
 });
 
 const isMismatch = computed(
@@ -526,6 +577,7 @@ function syncFormFromDetail(next: OrderDetailDto): void {
   form.lessonCount = next.order.totalLessons;
   form.receivedPoints = next.order.receivedPoints;
   form.forceReason = next.order.forceSubmitReason ?? '';
+  form.hasExtraPrepFee = Boolean(next.order.hasExtraPrepFee);
 }
 
 async function loadDetail(): Promise<void> {
@@ -606,7 +658,11 @@ function goCalendar(): void {
   const current = order.value;
   if (!current) return;
   const query: Record<string, string> = {
-    mode: isGroup.value ? 'GROUP' : 'FIXED',
+    mode: isGroup.value
+      ? 'GROUP'
+      : isPreScheduledTemp.value
+        ? 'TEMP'
+        : 'FIXED',
     renewalOrderId: current.id,
   };
   if (isGroup.value) {
@@ -650,7 +706,11 @@ function validateForm(): boolean {
   const lessonCount = Number(form.lessonCount);
   const receivedPoints = Number(form.receivedPoints);
 
-  if (
+  if (isPreScheduled.value) {
+    if (!Number.isInteger(lessonCount) || lessonCount < 1) {
+      errors.lessonCount = t('orders.preScheduleLessonCountHint');
+    }
+  } else if (
     !Number.isInteger(lessonCount) ||
     lessonCount < 4 ||
     lessonCount % 4 !== 0
@@ -663,10 +723,10 @@ function validateForm(): boolean {
   if (isMismatch.value && !form.forceReason.trim()) {
     errors.forceReason = t('orders.renewalErrorForceReasonRequired');
   }
-  if (
-    matchingDraft.value &&
-    matchingDraft.value.slots.length > lessonCount
-  ) {
+  const draftCount = isPreScheduled.value
+    ? matchingDraft.value?.preScheduleSlots?.length ?? matchingDraft.value?.slots.length ?? 0
+    : matchingDraft.value?.slots.length ?? 0;
+  if (matchingDraft.value && draftCount > lessonCount) {
     errors.lessonCount = t('orders.renewalErrorLessonCountTooLow');
   }
 
@@ -682,18 +742,33 @@ async function handleSave(): Promise<void> {
 
   saving.value = true;
   try {
-    const holdSlots = matchingDraft.value
-      ? draftSlotsToHoldSlots(matchingDraft.value)
-      : [];
+    const teacherProfileId =
+      matchingDraft.value?.teacherProfileId ??
+      current.order.intendedTeacherProfileId ??
+      undefined;
+    const preScheduleSlots = isPreScheduled.value
+      ? matchingDraft.value?.preScheduleSlots ??
+        current.preScheduleHolds?.map((h) => ({
+          lessonDate: h.lessonDate,
+          slotStartAt: h.slotStartAt,
+        }))
+      : undefined;
+    const holdSlots =
+      !isPreScheduled.value && matchingDraft.value
+        ? draftSlotsToHoldSlots(matchingDraft.value)
+        : [];
     const updated = await updateAutoRenewalOrder(current.order.id, {
       expectedEditVersion: current.order.editVersion,
       lessonCount: Number(form.lessonCount),
       receivedPoints: Number(form.receivedPoints),
-      teacherProfileId:
-        matchingDraft.value?.teacherProfileId ??
-        current.order.intendedTeacherProfileId ??
-        undefined,
+      teacherProfileId,
       holdSlots,
+      ...(isPreScheduled.value
+        ? {
+            hasExtraPrepFee: form.hasExtraPrepFee,
+            ...(preScheduleSlots ? { preScheduleSlots } : {}),
+          }
+        : {}),
       ...(form.forceReason.trim()
         ? { forceReason: form.forceReason.trim() }
         : {}),

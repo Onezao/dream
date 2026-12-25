@@ -11,6 +11,7 @@ import type {
   OrderKind,
   OrderSource,
   OrderStatus,
+  PreScheduleKind,
 } from '../modules/orders/orders.types.js';
 
 export interface CreateCourseOrderDbInput {
@@ -32,6 +33,8 @@ export interface CreateCourseOrderDbInput {
   renewalCycleStart?: string | null;
   renewalTargetKey?: string | null;
   overdueCancelAt?: Date | string | null;
+  preScheduleKind?: PreScheduleKind | null;
+  idempotencyKey?: string | null;
   holdSkipReason?: string | null;
   holdSkippedWeeks?: HoldSkippedWeekInfo[] | null;
   linkedDissolvedClassId?: string | null;
@@ -57,6 +60,16 @@ export interface UpdateAutoRenewalOrderDbInput {
   renewalTargetKey?: string | null;
   forceSubmitReason?: string | null;
   holdSkippedWeeks?: HoldSkippedWeekInfo[] | null;
+}
+
+export interface UpdatePreScheduledOrderDbInput {
+  totalLessons: number;
+  expectedPoints: number | null;
+  receivedPoints: number;
+  hasExtraPrepFee?: boolean;
+  intendedTeacherProfileId?: string | null;
+  overdueCancelAt?: Date | string | null;
+  forceSubmitReason?: string | null;
 }
 
 export interface LatestPaidHolderRecord {
@@ -181,6 +194,8 @@ export function mapRowToCourseOrderRecord(row: CourseOrderRow): CourseOrderRecor
     renewalCycleStart: toNullableDateStr(row.renewal_cycle_start),
     renewalTargetKey: row.renewal_target_key ?? null,
     overdueCancelAt: toNullableDate(row.overdue_cancel_at),
+    preScheduleKind: (row.pre_schedule_kind as PreScheduleKind | null) ?? null,
+    idempotencyKey: row.idempotency_key ?? null,
     holdSkipReason: row.hold_skip_reason ?? null,
     holdSkippedWeeks: parseHoldSkippedWeeks(row.hold_skipped_weeks),
     linkedDissolvedClassId: row.linked_dissolved_class_id ?? null,
@@ -227,6 +242,8 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
         renewal_cycle_start,
         renewal_target_key,
         overdue_cancel_at,
+        pre_schedule_kind,
+        idempotency_key,
         hold_skip_reason,
         hold_skipped_weeks,
         linked_dissolved_class_id,
@@ -237,7 +254,7 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
         updated_at
       ) VALUES (
         $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
-        $16, $17, $18, $19, $20, $21, $22, 0, $23, NOW(), NOW()
+        $16, $17, $18, $19, $20, $21, $22, $23, $24, 0, $25, NOW(), NOW()
       )
       RETURNING *;
     `;
@@ -261,6 +278,8 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
       data.renewalCycleStart ?? null,
       data.renewalTargetKey ?? null,
       data.overdueCancelAt ?? null,
+      data.preScheduleKind ?? null,
+      data.idempotencyKey ?? null,
       data.holdSkipReason ?? null,
       data.holdSkippedWeeks ? JSON.stringify(data.holdSkippedWeeks) : null,
       data.linkedDissolvedClassId ?? null,
@@ -298,6 +317,48 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
     `;
     const row = await this.executeQuerySingle<CourseOrderRow>(sql, [id], client);
     return row ? mapRowToCourseOrderRecord(row) : null;
+  }
+
+  async findByIdempotencyKey(
+    idempotencyKey: string,
+    client?: PoolClient
+  ): Promise<CourseOrderRecord | null> {
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE idempotency_key = $1
+      LIMIT 1;
+    `;
+    const row = await this.executeQuerySingle<CourseOrderRow>(sql, [idempotencyKey], client);
+    return row ? mapRowToCourseOrderRecord(row) : null;
+  }
+
+  /**
+   * Finds PENDING_CONFIRM PRE_SCHEDULED orders for the same (student, teacher, kind) tuple.
+   * Used for non-blocking duplicate confirmation reminders before creating a new hold order.
+   */
+  async findActivePreScheduledByStudentTeacher(
+    studentProfileId: string,
+    teacherProfileId: string,
+    preScheduleKind: PreScheduleKind,
+    client?: PoolClient
+  ): Promise<CourseOrderRecord[]> {
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE student_profile_id = $1
+        AND intended_teacher_profile_id = $2
+        AND source = 'PRE_SCHEDULED'
+        AND pre_schedule_kind = $3
+        AND status = 'PENDING_CONFIRM'
+      ORDER BY created_at DESC, id DESC;
+    `;
+    const rows = await this.executeQuery<CourseOrderRow>(
+      sql,
+      [studentProfileId, teacherProfileId, preScheduleKind],
+      client
+    );
+    return rows.map(mapRowToCourseOrderRecord);
   }
 
   async listByFilter(
@@ -367,7 +428,7 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
     const conditions: string[] = [
       `(o.holder_account_id = $1
         OR ($2::varchar IS NOT NULL AND (
-          (o.source = 'AUTO_RENEWAL' AND o.status = 'PENDING_CONFIRM' AND EXISTS (
+          (o.source IN ('AUTO_RENEWAL', 'PRE_SCHEDULED') AND o.status = 'PENDING_CONFIRM' AND EXISTS (
             SELECT 1 FROM dream.teacher_profiles t
             WHERE t.id = o.intended_teacher_profile_id
               AND t.monitor_profile_id = $2
@@ -557,6 +618,59 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
       UPDATE ${this.fullTableName}
       SET ${setClauses.join(', ')}
       WHERE id = $1
+        AND status = 'PENDING_CONFIRM'
+        AND edit_version = $2
+      RETURNING *;
+    `;
+    const row = await this.executeQuerySingle<CourseOrderRow>(sql, params, client);
+    return row ? mapRowToCourseOrderRecord(row) : null;
+  }
+
+  /**
+   * Optimistically updates a PENDING_CONFIRM PRE_SCHEDULED order.
+   */
+  async updatePreScheduledOrder(
+    id: string,
+    expectedEditVersion: number,
+    data: UpdatePreScheduledOrderDbInput,
+    client: PoolClient
+  ): Promise<CourseOrderRecord | null> {
+    const setClauses: string[] = [
+      'total_lessons = $3',
+      'expected_points = $4',
+      'received_points = $5',
+      'force_submit_reason = $6',
+      'edit_version = edit_version + 1',
+      'updated_at = NOW()',
+    ];
+    const params: unknown[] = [
+      id,
+      expectedEditVersion,
+      data.totalLessons,
+      data.expectedPoints,
+      data.receivedPoints,
+      data.forceSubmitReason ?? null,
+    ];
+    let paramIndex = 7;
+
+    if (data.hasExtraPrepFee !== undefined) {
+      setClauses.push(`has_extra_prep_fee = $${paramIndex++}`);
+      params.push(data.hasExtraPrepFee);
+    }
+    if (data.intendedTeacherProfileId !== undefined) {
+      setClauses.push(`intended_teacher_profile_id = $${paramIndex++}`);
+      params.push(data.intendedTeacherProfileId);
+    }
+    if (data.overdueCancelAt !== undefined) {
+      setClauses.push(`overdue_cancel_at = $${paramIndex++}`);
+      params.push(data.overdueCancelAt);
+    }
+
+    const sql = `
+      UPDATE ${this.fullTableName}
+      SET ${setClauses.join(', ')}
+      WHERE id = $1
+        AND source = 'PRE_SCHEDULED'
         AND status = 'PENDING_CONFIRM'
         AND edit_version = $2
       RETURNING *;
@@ -825,6 +939,35 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
   }
 
   /**
+   * Lists overdue PENDING_CONFIRM hold orders (AUTO_RENEWAL and PRE_SCHEDULED) ordered by
+   * overdue_cancel_at ASC, id ASC. Defaults to 200 rows, capped at 500.
+   */
+  async listOverdueHoldOrdersPending(
+    nowUtc8: Date,
+    limit = 200,
+    offset = 0,
+    client?: PoolClient
+  ): Promise<CourseOrderRecord[]> {
+    const safeLimit = Math.min(Math.max(1, Math.floor(limit)), 500);
+    const safeOffset = Math.max(0, Math.floor(offset));
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE source IN ('AUTO_RENEWAL', 'PRE_SCHEDULED')
+        AND status = 'PENDING_CONFIRM'
+        AND overdue_cancel_at <= $1
+      ORDER BY overdue_cancel_at ASC, id ASC
+      LIMIT $2 OFFSET $3;
+    `;
+    const rows = await this.executeQuery<CourseOrderRow>(
+      sql,
+      [nowUtc8, safeLimit, safeOffset],
+      client
+    );
+    return rows.map(mapRowToCourseOrderRecord);
+  }
+
+  /**
    * Lists PENDING_CONFIRM auto-renewal orders whose overdue-cancel boundary falls strictly
    * after `nowUtc8` and on or before `untilUtc8`, ordered by overdue_cancel_at ASC, id ASC.
    * The open lower bound keeps past-due rows from starving the reminder scan. Defaults to
@@ -841,6 +984,35 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
       SELECT *
       FROM ${this.fullTableName}
       WHERE source = 'AUTO_RENEWAL'
+        AND status = 'PENDING_CONFIRM'
+        AND overdue_cancel_at > $1
+        AND overdue_cancel_at <= $2
+      ORDER BY overdue_cancel_at ASC, id ASC
+      LIMIT $3;
+    `;
+    const rows = await this.executeQuery<CourseOrderRow>(
+      sql,
+      [nowUtc8, untilUtc8, safeLimit],
+      client
+    );
+    return rows.map(mapRowToCourseOrderRecord);
+  }
+
+  /**
+   * Lists PENDING_CONFIRM hold orders (AUTO_RENEWAL and PRE_SCHEDULED) whose overdue-cancel
+   * boundary falls strictly after `nowUtc8` and on or before `untilUtc8`.
+   */
+  async listPendingHoldOrdersBetween(
+    nowUtc8: Date,
+    untilUtc8: Date,
+    limit = 200,
+    client?: PoolClient
+  ): Promise<CourseOrderRecord[]> {
+    const safeLimit = Math.min(Math.max(1, Math.floor(limit)), 1000);
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE source IN ('AUTO_RENEWAL', 'PRE_SCHEDULED')
         AND status = 'PENDING_CONFIRM'
         AND overdue_cancel_at > $1
         AND overdue_cancel_at <= $2

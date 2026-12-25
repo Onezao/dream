@@ -34,6 +34,7 @@ import {
   TeacherWeeklyTemplateMapper,
   TimeslotMapper,
   type AttendanceTeacherPricingQueryPort,
+  type AutoRenewalNotificationPort,
   type CandidateTeacherPoolPort,
   type ClassOwnershipQueryPort,
   type ClassSchedulePort,
@@ -62,6 +63,8 @@ export interface M3CompositionDeps {
   anomalyRefundService: AnomalyRefundService;
   slotOverrideService: SlotOverrideService;
   teacherScheduleQueryPort: TeacherScheduleQueryPort;
+  autoRenewalNotificationPort?: AutoRenewalNotificationPort;
+  schedulingNotificationPort?: SchedulingNotificationPort;
   taskDelaySchedulerPort?: TaskDelaySchedulerPort;
   // 可选 mapper 透传（测试用；缺省由适配器自行 new）
   db?: DatabaseService;
@@ -149,15 +152,17 @@ export function createM3Services(deps: M3CompositionDeps): {
     entityDisplayCacheService: deps.entityDisplayCacheService,
   });
 
-  const schedulingNotificationPort = new SchedulingNotificationAdapter({
-    notificationCenterService: deps.notificationCenterService,
-    db: deps.db,
-    teacherProfileMapper: deps.teacherProfileMapper,
-    monitorProfileMapper: deps.monitorProfileMapper,
-    studentProfileMapper: deps.studentProfileMapper,
-    classMapper: deps.classMapper,
-    entityDisplayCacheService: deps.entityDisplayCacheService,
-  });
+  const schedulingNotificationPort =
+    deps.schedulingNotificationPort ??
+    new SchedulingNotificationAdapter({
+      notificationCenterService: deps.notificationCenterService,
+      db: deps.db,
+      teacherProfileMapper: deps.teacherProfileMapper,
+      monitorProfileMapper: deps.monitorProfileMapper,
+      studentProfileMapper: deps.studentProfileMapper,
+      classMapper: deps.classMapper,
+      entityDisplayCacheService: deps.entityDisplayCacheService,
+    });
 
   const teacherNotesPort = new TeacherNotesAdapter({
     db: deps.db,
@@ -200,6 +205,7 @@ export function createM3Services(deps: M3CompositionDeps): {
     classSchedulePort,
     teacherOwnershipPort: attendanceOwnershipPort,
     notificationPort: schedulingNotificationPort,
+    autoRenewalNotificationPort: deps.autoRenewalNotificationPort,
   });
 
   const attendanceService = new AttendanceService({
