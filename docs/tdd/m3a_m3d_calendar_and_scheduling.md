@@ -663,6 +663,10 @@ SELECT indexname FROM pg_indexes WHERE schemaname = 'dream'
    - 7 色卡片严格对齐 `DESIGN.md §2.3` 浅底+深字+语义边框规范（如 `bg-orange-50 text-orange-800 border-orange-300`、`border-dashed` 区分 `HOLD`/`G-HOLD`、`bg-teal-50 text-teal-800 border-teal-300 h-[56px]` 表示小班双格）；
    - 弹窗/抽屉内校验错误（如跨价位提示、`<3h` 确认、并发冲突列表）绑定局部 `modalError`，严禁使用全局 Toast 覆盖遮罩，并在每次打开/重开抽屉时清零 `modalError`。
    - **【Step 1 老师空闲大盘 · 紧凑微格与选人抽屉】**：`/scheduling/availability` 采用子页顶栏（`meta.backTo: '/'`，隐藏底部 TabBar）+ `AvailabilityContextSheet`（规范英文名检索、班长 `>=3` 字符受控补选、`>10` 人默认收起 `A–Z` 索引、原价位待排汇总与小班列表）+ 4 固定时段（默认 `中 10-15`）+ 零空闲过滤 + 7 列×10/12 行 `h-1.5 w-4` 半小时微格矩阵与周几/整点双向叠加聚焦高亮 + 5/20 分页上限。
+     - **2026-12-25 增量扩展（价位筛选标签简化、默认全部回落与移动端多行换行 · 零后端/DB 变更）**：
+       - **标签文案**：筛选栏左侧标签由「原价位档位 / Original Tier」简化为 **`价位` / `Price Tier`**（`scheduling.priceTierFilterLabel`）；Step 2 规则说明与学员上下文条中强调正交口径的业务术语保持不变。
+       - **默认选中与回落契约**：`pickDefaultPriceTierForStudent` 对无选定学员或学员无正数可用原价位待排课次（含 0 课次待认领试课学员）一律返回 **`'all'`**（替换原 `'16'` 硬编码兜底）；单一/多价位学员仍保持“选唯一档 / 选节数最多档（并列升序首档）”；1vN 小班维持按 `feePointsPerLesson` 匹配（不在启用字典中时回落 `'all'`）。主动清空对象或切换为 0 待排学员时自动重置为 `'all'`；同一对象下手动切换价位后，切换 `本周/下周` 或 `早/中/下/晚` 时段不重置 `priceFilter`。
+       - **移动端自适应换行**：价位胶囊容器移除单行定高与 `overflow-x-auto` 横向滚动裁剪，改为 `flex-wrap` 多行自动折行紧凑布局（`价位` 标签独立对齐首行左侧），确保 `390px` 视口下所有启用价位胶囊（含 `>= 8` 档）全量可见、无横向滚动条与尾部裁切；复用既有 `GET /scheduling/availability` 与客户端筛选契约，零 API/DB 变更。
    - **【Step 2 老师课表 · 排课复选态】**：从大盘点「选取」带 `weekOffset`/`mode`/`studentProfileId`/`classId` 定位至对应周，自动开启 `[ 仅看可约 ✓ ]`（关闭展开 `06:00–24:00` 36 行）、高对比顶部模式切换（普通班长面对非本人负责老师物理禁用 `连续 4 周批量`）、1v1 临时课 1–7 天窗与 1~4 节连约抽屉、4 周并行网格穿透（第 1 周模板同步 `FOLLOW_TEMPLATE` 周，支持逐周 `ADJUSTED` 与 `恢复跟随第 1 周`）、小班 56px 连续双格磁吸、学员作息偏好 `★约` 角标及吸底加粗核对栏。
    - **【代学员约课 / 2 步合 1 步快速录单】学员检索核验复用**：`DreamDrawerSelect` 默认列表仅展示当前操作人动态关联学员（无关联时显空态引导，不兜底全校）；搜索输入 `< 3` 字符不发请求并显示字数引导，$\ge 3$ 字符经 `300ms` 防抖调用 `GET /scheduling/student-candidates` 返回最多 `10` 条候选（仅显规范英文名、可用课次与撞课提醒）；选中具体学员后，**L4 `NetworkOnly`** 调用 `GET /orders/students/:studentId/verification-summary` 展示脱敏联系方式后四位（`<=4` 位全显）与上次「已付款」资金持有人，跨班长时展示浅黄温和非阻断提醒。
 2. **单屏 7 列 Excel 网格、Tab 2 自家课表隔离与排课复选态状态机 (`useCalendarStore`)**：

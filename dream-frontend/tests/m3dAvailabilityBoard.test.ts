@@ -150,10 +150,10 @@ describe('M3D Step 1 Availability Board Pure Logic & UI Contracts', () => {
       expect(formatStudentTierSummary({ '16': 0 })).toBe('暂无待排课次');
     });
 
-    it('picks max-count tier, tie-breaks ascending, and falls back to 16 or all', () => {
-      expect(pickDefaultPriceTierForStudent(null)).toBe('16');
+    it('picks max-count tier, tie-breaks ascending, and falls back to all', () => {
+      expect(pickDefaultPriceTierForStudent(null)).toBe('all');
       expect(pickDefaultPriceTierForStudent(null, [18, 21])).toBe('all');
-      expect(pickDefaultPriceTierForStudent(null, [16, 18, 21])).toBe('16');
+      expect(pickDefaultPriceTierForStudent(null, [16, 18, 21])).toBe('all');
 
       const tom = makeStudent({
         id: 'stu_tom',
@@ -177,7 +177,7 @@ describe('M3D Step 1 Availability Board Pure Logic & UI Contracts', () => {
         tiersByPrice: {},
         totalUnscheduledCount: 0,
       });
-      expect(pickDefaultPriceTierForStudent(emptyStudent, [16, 18])).toBe('16');
+      expect(pickDefaultPriceTierForStudent(emptyStudent, [16, 18])).toBe('all');
       expect(pickDefaultPriceTierForStudent(emptyStudent, [18, 21])).toBe('all');
     });
   });
@@ -475,6 +475,22 @@ describe('M3D Step 1 Availability Board Pure Logic & UI Contracts', () => {
     it('supports English formatting in formatStudentTierSummary', () => {
       expect(formatStudentTierSummary({ '16': 4, '21': 2 }, 'en')).toBe('16 Pts×4 · 21 Pts×2');
       expect(formatStudentTierSummary({}, 'en')).toBe('No pending lessons');
+    });
+
+    it('defaults priceFilter to all, wraps price tier pills with flex-wrap, and uses concise priceTierFilterLabel', () => {
+      expect(boardViewSource).toContain("const priceFilter = ref<string>('all');");
+      const priceTierSectionMatch = boardViewSource.match(
+        /<!-- 4\. Original Price Tier Pills -->[\s\S]*?<!-- 5\. Period Window Pills/
+      );
+      expect(priceTierSectionMatch).not.toBeNull();
+      const priceTierSection = priceTierSectionMatch![0];
+      expect(priceTierSection).toContain('flex min-w-0 flex-1 flex-wrap items-center gap-1');
+      expect(priceTierSection).not.toContain('overflow-x-auto');
+
+      setLocale('zh-CN');
+      expect(i18n.global.t('scheduling.priceTierFilterLabel')).toBe('价位');
+      setLocale('en-US');
+      expect(i18n.global.t('scheduling.priceTierFilterLabel')).toBe('Price Tier');
     });
 
     it('defaults periodKey to evening and wires dual 去排课 / 去课表 buttons with proper gating', () => {

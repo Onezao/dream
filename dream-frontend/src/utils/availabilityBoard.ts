@@ -169,20 +169,17 @@ export function getStudentPrimaryTierPoints(
 
 export function pickDefaultPriceTierForStudent(
   student: AvailabilityContextStudentDto | null,
-  availableTierPoints?: number[]
+  _availableTierPoints?: number[]
 ): string {
-  const fallbackDefault =
-    availableTierPoints === undefined || availableTierPoints.includes(16) ? '16' : 'all';
-
   if (!student) {
-    return fallbackDefault;
+    return 'all';
   }
 
   const positiveEntries = Object.entries(student.tiersByPrice).filter(
     ([, count]) => typeof count === 'number' && count > 0
   );
   if (positiveEntries.length === 0) {
-    return fallbackDefault;
+    return 'all';
   }
 
   const maxCount = Math.max(...positiveEntries.map(([, count]) => count));
@@ -191,7 +188,7 @@ export function pickDefaultPriceTierForStudent(
     .map(([price]) => price)
     .sort((a, b) => Number(a) - Number(b))[0];
 
-  return bestTier ?? fallbackDefault;
+  return bestTier ?? 'all';
 }
 
 export function countTeacherOpenSlotsInPeriod(

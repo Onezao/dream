@@ -192,28 +192,30 @@
 
       <!-- 4. Original Price Tier Pills -->
       <div
-        class="mt-1.5 flex h-6 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        class="mt-1.5 flex items-start gap-1.5"
         :aria-label="t('scheduling.priceTierFilterLabel')"
       >
-        <span class="shrink-0 text-[12px] font-medium text-slate-600">
+        <span class="shrink-0 pt-1 text-[12px] font-medium leading-4 text-slate-600">
           {{ t('scheduling.priceTierFilterLabel') }}
         </span>
-        <button
-          v-for="opt in priceTierOptions"
-          :key="opt.value"
-          type="button"
-          :data-testid="`price-pill-${opt.value}`"
-          :aria-pressed="priceFilter === opt.value"
-          :class="[
-            'h-6 shrink-0 rounded-full px-2.5 text-[11px] transition',
-            priceFilter === opt.value
-              ? 'bg-slate-900 font-semibold text-white'
-              : 'bg-slate-100 font-medium text-slate-600 hover:bg-slate-200/80',
-          ]"
-          @click="setPriceFilter(opt.value)"
-        >
-          {{ opt.label }}
-        </button>
+        <div class="flex min-w-0 flex-1 flex-wrap items-center gap-1">
+          <button
+            v-for="opt in priceTierOptions"
+            :key="opt.value"
+            type="button"
+            :data-testid="`price-pill-${opt.value}`"
+            :aria-pressed="priceFilter === opt.value"
+            :class="[
+              'h-6 shrink-0 rounded-full px-2.5 text-[11px] transition',
+              priceFilter === opt.value
+                ? 'bg-slate-900 font-semibold text-white'
+                : 'bg-slate-100 font-medium text-slate-600 hover:bg-slate-200/80',
+            ]"
+            @click="setPriceFilter(opt.value)"
+          >
+            {{ opt.label }}
+          </button>
+        </div>
       </div>
 
       <!-- 5. Period Window Pills (4 Fixed Periods, Default evening, NO All) -->
@@ -505,7 +507,7 @@ const myMonitorProfileId = computed(() => authStore.dreamContext?.monitorProfile
 
 const weekOffset = ref<0 | 1>(route.query.weekOffset === '1' ? 1 : 0);
 const periodKey = ref<PeriodKey>('evening');
-const priceFilter = ref<string>('16');
+const priceFilter = ref<string>('all');
 const shown = ref<number>(BOARD_PAGE_STEP);
 const focusTeacherId = ref<string>(
   typeof route.query.focusTeacherId === 'string' ? route.query.focusTeacherId : ''
@@ -708,7 +710,9 @@ async function loadInitialContextsAndTiers(): Promise<void> {
     if (found) {
       selectedClass.value = found;
       selectedStudent.value = null;
-      priceFilter.value = String(found.feePointsPerLesson);
+      priceFilter.value = availableTierPoints.value.includes(found.feePointsPerLesson)
+        ? String(found.feePointsPerLesson)
+        : 'all';
       return;
     }
   }
