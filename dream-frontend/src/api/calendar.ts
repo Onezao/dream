@@ -166,6 +166,7 @@ export interface CalendarWeekGridDto {
     displayName: string;
     priceTierPoints: number | null;
     monitorProfileId: string | null;
+    status?: string;
   } | null;
   serverNowMs: number;
   isArchivedReadOnly?: boolean;

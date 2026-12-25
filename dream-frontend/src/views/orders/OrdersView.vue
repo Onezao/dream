@@ -455,8 +455,7 @@ const pointsDiff = computed(
 watch(
   [expectedPointsPreview, isTrialStudent],
   ([nextExpected, trial]) => {
-    if (trial) {
-      createKind.value = 'ONE_ON_ONE';
+    if (createKind.value === 'ONE_ON_ONE' && trial) {
       createForm.value.receivedPoints = nextExpected;
       createForm.value.forceSubmit = false;
     }
@@ -464,7 +463,12 @@ watch(
 );
 
 watch(isTrialStudent, (trial) => {
-  if (trial && totalCreateLessons.value > 20 && createForm.value.items[0]) {
+  if (
+    createKind.value === 'ONE_ON_ONE' &&
+    trial &&
+    totalCreateLessons.value > 20 &&
+    createForm.value.items[0]
+  ) {
     createForm.value.items[0].lessonCount = 20;
   }
 });
@@ -1064,7 +1068,6 @@ function goDeductions(): void {
                 v-for="kind in (['ONE_ON_ONE', 'GROUP'] as const)"
                 :key="kind"
                 type="button"
-                :disabled="kind === 'GROUP' && isTrialStudent"
                 :class="[
                   'h-11 rounded-xl border text-[13px] font-semibold transition disabled:opacity-40 disabled:cursor-not-allowed',
                   createKind === kind
@@ -1223,7 +1226,7 @@ function goDeductions(): void {
             v-model="createForm.receivedPoints"
             type="number"
             :label="t('orders.receivedPointsLabel')"
-            :disabled="isTrialStudent"
+            :disabled="createKind === 'ONE_ON_ONE' && isTrialStudent"
             :error="createFieldErrors.receivedPoints"
           />
 
@@ -1414,7 +1417,7 @@ function goDeductions(): void {
         </p>
       </div>
       <template #footer>
-        <div class="flex gap-2">
+        <div class="flex w-full gap-2">
           <DreamButton variant="secondary" class="flex-1" @click="showConfirmModal = false">
             {{ t('common.cancel') }}
           </DreamButton>

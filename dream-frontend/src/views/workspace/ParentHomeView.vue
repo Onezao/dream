@@ -2,7 +2,7 @@
 <template>
   <main class="max-w-2xl mx-auto px-4 py-4 pb-10 space-y-4">
     <!-- Greeting & Teaching Cycle Header -->
-    <section class="flex items-end justify-between gap-2 px-1">
+    <section class="px-1">
       <div class="min-w-0">
         <h2 class="text-[18px] font-bold tracking-tight text-slate-900 truncate">
           {{ greetingTitle }}
@@ -17,12 +17,6 @@
           }}
         </p>
       </div>
-      <router-link
-        to="/policies"
-        class="shrink-0 text-[12px] font-semibold text-indigo-600 hover:underline"
-      >
-        {{ t('policies.linkLabel') }}
-      </router-link>
     </section>
 
     <!-- Parent Quick King Tiles -->

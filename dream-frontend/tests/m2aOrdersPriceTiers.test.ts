@@ -63,4 +63,23 @@ describe('M2A OrdersView Price Tiers Loading (Admin vs Monitor Regression)', () 
     );
     expect(ordersViewSrc).not.toContain('listAdminPriceTiers');
   });
+
+  it('keeps GROUP order kind switchable and receivedPoints editable when default 1v1 student is a trial student', () => {
+    expect(ordersViewSrc).not.toContain(':disabled="kind === \'GROUP\' && isTrialStudent"');
+    expect(ordersViewSrc).toContain(':disabled="createKind === \'ONE_ON_ONE\' && isTrialStudent"');
+    expect(ordersViewSrc).not.toMatch(/:\s*disabled="isTrialStudent"/);
+
+    const watchExpectedBlock = ordersViewSrc.match(
+      /watch\(\s*\[expectedPointsPreview,\s*isTrialStudent\][\s\S]*?\n\);/
+    );
+    expect(watchExpectedBlock).not.toBeNull();
+    expect(watchExpectedBlock![0]).toContain("createKind.value === 'ONE_ON_ONE' && trial");
+    expect(watchExpectedBlock![0]).not.toContain("createKind.value = 'ONE_ON_ONE'");
+
+    const watchTrialBlock = ordersViewSrc.match(
+      /watch\(\s*isTrialStudent,\s*\(trial\)\s*=>\s*\{[\s\S]*?\n\}\);/
+    );
+    expect(watchTrialBlock).not.toBeNull();
+    expect(watchTrialBlock![0]).toContain("createKind.value === 'ONE_ON_ONE'");
+  });
 });

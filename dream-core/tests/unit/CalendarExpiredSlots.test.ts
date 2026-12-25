@@ -322,7 +322,9 @@ describe('CalendarGridService expired slot mapping', () => {
     expect(mon['09:00']?.color).toBe('RED_LEAVE');
     expect(mon['12:00']?.color).toBe('RED_LEAVE');
     expect(mon['13:00']?.color).toBe('ORANGE_FIXED'); // COMPLETED lesson keeps original color
-    expect(grid.minTimeSlot).toBe('09:00');
+    expect(grid.minTimeSlot).toBe('06:00');
+    expect(grid.maxTimeSlot).toBe('24:00');
+    expect(grid.visibleTimeSlots).toHaveLength(36);
     expect(grid.foldedGaps.some((g) => g.startAt === '09:30' && g.endAt === '12:00')).toBe(true);
   });
 

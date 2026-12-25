@@ -1243,7 +1243,7 @@ async function handleAddProof(): Promise<void> {
         </p>
       </div>
       <template #footer>
-        <div class="flex gap-2">
+        <div class="flex w-full gap-2">
           <DreamButton variant="secondary" class="flex-1" @click="showConfirmModal = false">
             {{ t('common.cancel') }}
           </DreamButton>

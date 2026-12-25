@@ -162,6 +162,20 @@ export class SlotOverrideService implements SlotOverridePort {
 
     if (this.teacherScheduleQueryPort) {
       const teacherCtx = await this.teacherScheduleQueryPort.getScheduleContext(input.teacherId);
+      if (teacherCtx.status === 'RESIGNED') {
+        throw new ApiError(
+          'Teacher is resigned and slots are read-only',
+          409,
+          'TEACHER_RESIGNED_READONLY'
+        );
+      }
+      if (teacherCtx.status === 'PENDING_BIND') {
+        throw new ApiError(
+          'Teacher account is pending bind and slots are read-only',
+          409,
+          'TEACHER_PENDING_BIND_READONLY'
+        );
+      }
       if (teacherCtx.resignationDate && input.lessonDate >= teacherCtx.resignationDate) {
         throw new ApiError(
           'Slot is on or after teacher resignation date',
@@ -197,6 +211,13 @@ export class SlotOverrideService implements SlotOverridePort {
       );
 
       if (input.action === 'OPEN') {
+        if (existing?.overrideType === 'LOCKED_UNAVAILABLE' && actor.role === 'TEACHER') {
+          throw new ApiError(
+            'Teachers cannot override a slot locked by staff',
+            403,
+            'FORBIDDEN'
+          );
+        }
         return this.slotOverrideMapper.upsertOverride(
           {
             teacherId: input.teacherId,

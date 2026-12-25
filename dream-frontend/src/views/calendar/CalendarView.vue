@@ -57,6 +57,16 @@ import {
   resolveWeekCellLabel,
 } from '../../utils/calendarAlignment';
 import {
+  areAllGapsExpanded,
+  createFoldState,
+  isGapExpanded as isFoldGapExpanded,
+  isSlotHiddenByFoldGaps,
+  toggleAllFoldGapsState,
+  toggleFoldGapState,
+  type CalendarFoldState,
+  type FoldGapRange,
+} from '../../utils/calendarFoldState';
+import {
   getAvailabilityContexts,
   quickBookAndOrder,
   searchSchedulingStudentCandidates,
@@ -194,8 +204,13 @@ async function handleParentTempBooked(flashKeys: string[]): Promise<void> {
 const teacherOptions = ref<DreamSelectOption[]>([]);
 const studentOptions = ref<DreamSelectOption[]>([]);
 const groupClassOptions = ref<DreamSelectOption[]>([]);
-const expandedGaps = ref<Record<string, boolean>>({});
+const foldState = ref<CalendarFoldState>(createFoldState());
+const expandedGaps = computed<Record<string, boolean>>(() => foldState.value.expandedGaps);
 const suppressGridWatch = ref(false);
+
+function resetFoldState(): void {
+  foldState.value = createFoldState();
+}
 
 // Step 2 scheduling context & overlays
 const contextStudents = ref<AvailabilityContextStudentDto[]>([]);
@@ -694,45 +709,47 @@ const activeFoldedGapAtSlot = computed(() => {
   return map;
 });
 
+function isGapExpandedAt(slotTime: string): boolean {
+  const gap = activeFoldedGapAtSlot.value.get(slotTime);
+  if (!gap) return false;
+  return isFoldGapExpanded(foldState.value, gap);
+}
+
 function isSlotHiddenByFold(slotTime: string): boolean {
-  for (const gap of activeFoldedGapAtSlot.value.values()) {
-    if (expandedGaps.value[gap.startAt]) continue;
-    if (slotTime > gap.startAt && slotTime < gap.endAt) {
-      return true;
-    }
-  }
-  return false;
+  return isSlotHiddenByFoldGaps(
+    foldState.value,
+    activeFoldedGapAtSlot.value.values(),
+    slotTime
+  );
 }
 
 function toggleFoldGap(startAt: string): void {
-  expandedGaps.value[startAt] = !expandedGaps.value[startAt];
+  const gap: FoldGapRange | undefined = activeFoldedGapAtSlot.value.get(startAt);
+  if (!gap) return;
+  foldState.value = toggleFoldGapState(
+    foldState.value,
+    gap,
+    activeFoldedGapAtSlot.value.values()
+  );
 }
 
 const canToggleFullDay = computed(
   () =>
-    calendarStore.viewKind === 'STUDENT' &&
+    (calendarStore.viewKind === 'STUDENT' ||
+      (calendarStore.viewKind === 'TEACHER' && !isParentTeacherPickMode.value)) &&
     !isStep2Draft.value &&
     activeFoldedGapAtSlot.value.size > 0
 );
 
-const isAllGapsExpanded = computed(() => {
-  if (activeFoldedGapAtSlot.value.size === 0) return false;
-  for (const key of activeFoldedGapAtSlot.value.keys()) {
-    if (!expandedGaps.value[key]) return false;
-  }
-  return true;
-});
+const isAllGapsExpanded = computed(() =>
+  areAllGapsExpanded(foldState.value, activeFoldedGapAtSlot.value.values())
+);
 
 function toggleAllFoldGaps(): void {
-  if (isAllGapsExpanded.value) {
-    expandedGaps.value = {};
-    return;
-  }
-  const next: Record<string, boolean> = { ...expandedGaps.value };
-  for (const key of activeFoldedGapAtSlot.value.keys()) {
-    next[key] = true;
-  }
-  expandedGaps.value = next;
+  foldState.value = toggleAllFoldGapsState(
+    foldState.value,
+    activeFoldedGapAtSlot.value.values()
+  );
 }
 
 function effectiveCellColor(cell: CalendarGridCellDto): CalendarCellColor {
@@ -781,8 +798,30 @@ function cellColorClasses(cell: CalendarGridCellDto): string {
       : 'bg-orange-50/70 border-orange-400 border-dashed text-orange-800',
   };
   const baseClass = map[color] ?? 'bg-slate-100 border-slate-200 text-slate-600';
-  return expiredNoLesson ? `${baseClass} opacity-60` : baseClass;
+  if (expiredNoLesson) return `${baseClass} opacity-60`;
+  if (color === 'GRAY_OFF' && cell.isReadOnly) {
+    return `${baseClass} opacity-60 cursor-default`;
+  }
+  return baseClass;
 }
+
+const canManageSelectedTeacherSlot = computed(() => {
+  if (calendarStore.viewKind !== 'TEACHER') return false;
+  if (isFamilyTabMode.value || isParentOnly.value) return false;
+  const cell = selectedCell.value;
+  if (!cell || cell.isReadOnly) return false;
+  const teacherStatus = calendarStore.grid?.teacherMeta?.status;
+  if (teacherStatus === 'PENDING_BIND' || teacherStatus === 'RESIGNED') return false;
+  const resignationDate = calendarStore.grid?.resignationDate;
+  if (resignationDate && cell.lessonDate >= resignationDate) return false;
+  if (isAdmin.value) return true;
+  if (isTeacherScheduleMode.value) return true;
+  if (isStaff.value) {
+    const teacherMonitorId = calendarStore.grid?.teacherMeta?.monitorProfileId ?? null;
+    return Boolean(myMonitorProfileId.value && teacherMonitorId === myMonitorProfileId.value);
+  }
+  return false;
+});
 
 const legendItems = computed(() => [
   { color: 'ORANGE_FIXED', swatch: 'bg-orange-100 border-orange-400' },
@@ -2780,6 +2819,19 @@ watch(
 );
 
 watch(
+  () =>
+    [
+      calendarStore.cycleOffset,
+      calendarStore.weekIndex,
+      calendarStore.targetId,
+      calendarStore.viewKind,
+    ] as const,
+  () => {
+    resetFoldState();
+  }
+);
+
+watch(
   () => [calendarStore.cycleOffset, calendarStore.weekIndex],
   ([nextCycle, nextWeek], [prevCycle]) => {
     if (isFamilyEmpty.value || !calendarStore.targetId || suppressGridWatch.value) return;
@@ -2885,7 +2937,7 @@ async function initRenewalCalendar(orderId: string): Promise<void> {
 }
 
 async function initCalendarView(): Promise<void> {
-  expandedGaps.value = {};
+  resetFoldState();
   extraSelectedStudent.value = null;
   draftSubmitError.value = '';
   renewalOrderHasProof.value = false;
@@ -3990,7 +4042,7 @@ onMounted(() => {
             <template v-for="slotTime in activeVisibleTimeSlots" :key="slotTime">
               <!-- Collapsed Gap Row -->
               <button
-                v-if="activeFoldedGapAtSlot.has(slotTime) && !expandedGaps[slotTime]"
+                v-if="activeFoldedGapAtSlot.has(slotTime) && !isGapExpandedAt(slotTime)"
                 type="button"
                 class="flex h-[24px] w-full items-center justify-center border-b border-slate-200 bg-slate-100/80 text-[11px] font-medium text-slate-600 hover:bg-slate-200/70"
                 @click="toggleFoldGap(slotTime)"
@@ -4007,7 +4059,7 @@ onMounted(() => {
               <template v-else-if="!isSlotHiddenByFold(slotTime)">
                 <!-- Expanded Gap Collapse Bar -->
                 <button
-                  v-if="activeFoldedGapAtSlot.has(slotTime) && expandedGaps[slotTime]"
+                  v-if="activeFoldedGapAtSlot.has(slotTime) && isGapExpandedAt(slotTime)"
                   type="button"
                   class="flex h-[22px] w-full items-center justify-center border-b border-indigo-200 bg-indigo-50/70 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100/70"
                   @click="toggleFoldGap(slotTime)"
@@ -4420,7 +4472,7 @@ onMounted(() => {
 
           <div class="grid grid-cols-2 gap-2">
             <DreamButton
-              v-if="selectedCell.color === 'GRAY_OFF'"
+              v-if="canManageSelectedTeacherSlot && selectedCell.color === 'GRAY_OFF'"
               variant="secondary"
               :disabled="actionSubmitting"
               @click="handleOverrideAction('OPEN')"
@@ -4428,7 +4480,7 @@ onMounted(() => {
               {{ t('calendar.actions.openSlot') }}
             </DreamButton>
             <DreamButton
-              v-if="selectedCell.color === 'GREEN_OPEN' && selectedCell.isTempOpen === true"
+              v-if="canManageSelectedTeacherSlot && selectedCell.color === 'GREEN_OPEN' && selectedCell.isTempOpen === true"
               variant="secondary"
               :disabled="actionSubmitting"
               @click="handleOverrideAction('RESTORE_OFF')"
@@ -4436,7 +4488,7 @@ onMounted(() => {
               {{ t('calendar.actions.restoreOff') }}
             </DreamButton>
             <DreamButton
-              v-if="isStaff && !isFamilyTabMode && selectedCell.color === 'GREEN_OPEN'"
+              v-if="canManageSelectedTeacherSlot && isStaff && !isFamilyTabMode && selectedCell.color === 'GREEN_OPEN'"
               variant="secondary"
               :disabled="actionSubmitting"
               @click="handleOverrideAction('LOCK')"
@@ -4444,7 +4496,7 @@ onMounted(() => {
               {{ t('calendar.actions.lockSlot') }}
             </DreamButton>
             <DreamButton
-              v-if="isStaff && !isFamilyTabMode && selectedCell.color === 'GRAY_OFF'"
+              v-if="canManageSelectedTeacherSlot && isStaff && !isFamilyTabMode && selectedCell.color === 'GRAY_OFF'"
               variant="secondary"
               :disabled="actionSubmitting"
               @click="handleOverrideAction('UNLOCK')"

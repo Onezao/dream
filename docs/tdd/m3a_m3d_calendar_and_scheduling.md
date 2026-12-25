@@ -323,7 +323,8 @@ sequenceDiagram
 - 扫描本周（7 天 × `06:00–24:00` 共 36 个半小时刻度）所有非 `GRAY_OFF` 单元格（即包含任意绿/橙/黄/蓝/紫/红/青绿/虚线）：
   - 取最小刻度索引 $i_{\min}$ 与最大刻度索引 $i_{\max}$ 确定 $[T_{\min}, T_{\max}]$；**若整周全休（老师无课且无开放格，或孩子无任何排课），默认固定返回 `10:00–16:00`（`slotIndex` `20..31` 共 12 个半小时行，且 `foldedGaps = []` 不整段折叠）**，确保空周网格直接可见且避免页面过长；
   - 在 $[i_{\min}, i_{\max}]$ 内部，若存在连续 $\ge 4$ 个刻度（$\ge 2\text{h}$）且周一至周日 7 天均全为 `GRAY_OFF`（或仅含不可约状态），自动聚合为 `foldedGap: { startAt, endAt, slotCount }`；同时 **`visibleTimeSlots` 保留折叠锚点（及展开所需的全部刻度），使前端默认渲染 `22px` 折叠条并支持点击就地展开**；
-  - 组合根（`dream-backend/src/app.ts`）必须注入 `TeacherScheduleQueryAdapter` 实现 `TeacherScheduleQueryPort`，确保老师周模板开放绿格（`GREEN_OPEN`）、离职日与待调价计划在课表网格中实时生效。
+  - 组合根（`dream-backend/src/app.ts`）必须注入 `TeacherScheduleQueryAdapter` 实现 `TeacherScheduleQueryPort`，确保老师周模板开放绿格（`GREEN_OPEN`）、离职日与待调价计划在课表网格中实时生效；
+  - **2026-12-25 增量扩展（全天 `06:00–24:00` 智能折叠）**：学员周课表与非家长视角的教师周课表（老师本人 / 班长 / 平台管理员）均升级为全天 36 刻度智能折叠（教师视角默认保底直接可见 $\ge 6$ 小时且空周兜底 `10:00–16:00`，切换周次/老师自动重置折叠态；M1B 家长单师可约视图、Step 2 选格视图与小班专属周课表保持既有裁剪规则），完整设计与守卫契约见 [m3a_teacher_full_day_fold.md](./m3a_teacher_full_day_fold.md)。
 
 #### 4.3.4 统一并发防超卖与跨模式独占锁序（老师轴 DB 物理占位 + 学员轴行锁串行）
 所有写排期操作（M3D 临约/固定位/小班批量/小班单节补排、M3A 2 步合 1 步、M3B 同师挪位/代课、M2A `reserveHolds`）在 `executeTx` 内严格执行以下加锁与校验顺序（避免 `READ COMMITTED` 空网格幻读与死锁）：

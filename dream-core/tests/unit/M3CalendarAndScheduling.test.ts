@@ -199,7 +199,7 @@ describe('CalendarGridService', () => {
     expect(grid.visibleTimeSlots).toContain('17:30');
   });
 
-  it('returns 10:00-16:00 (12 slots) with no foldedGaps when entire week is GRAY_OFF', async () => {
+  it('returns 06:00-24:00 (36 slots) with morning/evening foldedGaps when entire teacher week is GRAY_OFF', async () => {
     const timeslotMapper = { findTeacherLessonsInRange: jest.fn().mockResolvedValue([]) };
     const occupancyMapper = { findByTeacherInRange: jest.fn().mockResolvedValue([]) };
     const slotOverrideMapper = { findByTeacherInRange: jest.fn().mockResolvedValue([]) };
@@ -231,12 +231,15 @@ describe('CalendarGridService', () => {
       { accountId: 'acc_mon', role: 'MONITOR', monitorProfileId: 'mon_1' }
     );
 
-    expect(grid.minTimeSlot).toBe('10:00');
-    expect(grid.maxTimeSlot).toBe('16:00');
-    expect(grid.visibleTimeSlots).toHaveLength(12);
-    expect(grid.visibleTimeSlots[0]).toBe('10:00');
-    expect(grid.visibleTimeSlots[11]).toBe('15:30');
-    expect(grid.foldedGaps).toEqual([]);
+    expect(grid.minTimeSlot).toBe('06:00');
+    expect(grid.maxTimeSlot).toBe('24:00');
+    expect(grid.visibleTimeSlots).toHaveLength(36);
+    expect(grid.visibleTimeSlots[0]).toBe('06:00');
+    expect(grid.visibleTimeSlots[35]).toBe('23:30');
+    expect(grid.foldedGaps).toEqual([
+      { startAt: '06:00', endAt: '10:00', slotCount: 8 },
+      { startAt: '16:00', endAt: '24:00', slotCount: 16 },
+    ]);
   });
 
   it('enforces TEACHER IDOR check on getTeacherWeekGrid', async () => {
@@ -4154,6 +4157,7 @@ describe('M3D Availability Board Mappers, Calendar teacherMeta & AvailabilityBoa
       displayName: 'Teacher Meta',
       priceTierPoints: 24,
       monitorProfileId: 'mon_9',
+      status: 'ACTIVE',
     });
   });
 

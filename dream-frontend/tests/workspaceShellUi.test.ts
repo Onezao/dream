@@ -524,6 +524,12 @@ describe('Workspace Shell UI Contracts', () => {
       expect(parentHome).toContain('t(item.labelKey)');
       expect(parentHome).not.toContain('home.quick.bookLesson');
       expect(parentHome).not.toContain('home.quick.historyRecords');
+
+      const teacherHome = read('../src/views/workspace/TeacherHomeView.vue');
+      for (const source of [adminHome, monitorHome, teacherHome, parentHome]) {
+        expect(source).not.toContain('/policies');
+        expect(source).not.toContain('policies.linkLabel');
+      }
     });
 
     it('routes TeacherHomeView myCard to /teacher/card, Monitor/Admin scheduling to /scheduling/availability, and ProfileView teacher card & monitor QR', () => {

@@ -71,11 +71,11 @@ const COMPACT_PILL_TONE_MAP: Record<DreamButtonTone, string> = {
 
 const BUTTON_VARIANT_CLASS_MAP: Record<Exclude<DreamButtonVariant, 'compact-pill'>, string> = {
   primary:
-    'bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl h-11 px-5 font-semibold text-[16px] shadow-sm active:scale-[0.98] transition-all inline-flex items-center justify-center gap-1.5 disabled:bg-slate-300 disabled:text-white disabled:cursor-not-allowed',
+    'bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl h-11 px-5 font-semibold text-[16px] whitespace-nowrap shrink-0 shadow-sm active:scale-[0.98] transition-all inline-flex items-center justify-center gap-1.5 disabled:bg-slate-300 disabled:text-white disabled:cursor-not-allowed',
   secondary:
-    'border border-slate-300 bg-white text-slate-800 hover:bg-slate-50 rounded-xl h-11 px-4 font-medium text-[14px] active:bg-slate-100 transition-colors inline-flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed',
+    'border border-slate-300 bg-white text-slate-800 hover:bg-slate-50 rounded-xl h-11 px-4 font-medium text-[14px] whitespace-nowrap shrink-0 active:bg-slate-100 transition-colors inline-flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed',
   danger:
-    'border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 rounded-xl h-11 px-4 font-semibold text-[14px] transition-colors inline-flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed',
+    'border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 rounded-xl h-11 px-4 font-semibold text-[14px] whitespace-nowrap shrink-0 transition-colors inline-flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed',
   'text-link':
     'inline-flex items-center gap-0.5 text-[12px] font-semibold text-indigo-600 hover:text-indigo-700 whitespace-nowrap hover:underline',
 };

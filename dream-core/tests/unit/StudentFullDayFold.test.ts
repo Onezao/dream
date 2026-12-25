@@ -177,16 +177,19 @@ describe('getStudentWeekGrid full-day smart fold (06:00-24:00, min 6h)', () => {
     ]);
   });
 
-  it('keeps teacher week grid behavior unchanged (10:00-16:00, 12 slots, no foldedGaps when empty)', async () => {
+  it('enables full-day smart fold (06:00-24:00, 10:00-16:00 default) for non-parent teacher week grid', async () => {
     const service = createService([]);
     const grid = await service.getTeacherWeekGrid(
       { teacherId: 'tch_00000001', cycleOffset: 0, weekIndex: 1, anchorDate: '2026-12-07' },
       { accountId: 'acc_mon01', role: 'MONITOR', monitorProfileId: 'mon_00000001' }
     );
 
-    expect(grid.minTimeSlot).toBe('10:00');
-    expect(grid.maxTimeSlot).toBe('16:00');
-    expect(grid.visibleTimeSlots).toHaveLength(12);
-    expect(grid.foldedGaps).toEqual([]);
+    expect(grid.minTimeSlot).toBe('06:00');
+    expect(grid.maxTimeSlot).toBe('24:00');
+    expect(grid.visibleTimeSlots).toHaveLength(36);
+    expect(grid.foldedGaps).toEqual([
+      { startAt: '06:00', endAt: '10:00', slotCount: 8 },
+      { startAt: '16:00', endAt: '24:00', slotCount: 16 },
+    ]);
   });
 });

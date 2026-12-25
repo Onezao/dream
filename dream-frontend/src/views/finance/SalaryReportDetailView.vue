@@ -296,16 +296,12 @@ const paidUploadProgress = ref(0);
 const paidModalError = ref('');
 const paidProofKey = ref('');
 const paidNoteInput = ref('');
-const paidWarningInput = ref('');
-const paidSendWarning = ref(false);
 const paidProofFileInputRef = ref<HTMLInputElement | null>(null);
 
 function openPaidSheet(): void {
   paidModalError.value = '';
   paidProofKey.value = '';
   paidNoteInput.value = '';
-  paidWarningInput.value = detail.value?.report.warningMessage ?? '';
-  paidSendWarning.value = false;
   showPaidSheet.value = true;
 }
 
@@ -350,8 +346,6 @@ async function handleMarkPaid(): Promise<void> {
     await markSalaryPaid(reportId.value, {
       proofFileKey: paidProofKey.value || undefined,
       payoutNote: paidNoteInput.value.trim() || undefined,
-      warningMessage: paidWarningInput.value.trim() || undefined,
-      sendWarningNotification: paidSendWarning.value,
     });
     showPaidSheet.value = false;
     await fetchDetail();
@@ -965,11 +959,6 @@ async function handleMarkPaid(): Promise<void> {
         </div>
 
         <DreamFormInput v-model="paidNoteInput" :label="t('m5.payoutNoteLabel')" />
-        <DreamFormInput v-model="paidWarningInput" :label="t('m5.warningMessageLabel')" />
-        <label class="flex items-center gap-2 text-[13px] text-slate-700">
-          <input v-model="paidSendWarning" type="checkbox" class="h-4 w-4 rounded border-slate-300" />
-          <span>{{ t('m5.sendWarningNotificationLabel') }}</span>
-        </label>
       </div>
       <template #footer>
         <div class="flex items-center justify-end gap-2.5">

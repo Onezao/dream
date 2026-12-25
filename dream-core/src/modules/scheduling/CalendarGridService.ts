@@ -241,7 +241,13 @@ export class CalendarGridService {
 
   private applyBoundingBoxAndFold(
     days: Array<{ lessonDate: string; weekday: number; cells: Record<string, CalendarGridCellDto> }>,
-    options?: { fullDayFold?: boolean }
+    options?: {
+      fullDayFold?: boolean;
+      emptyMinIndex?: number;
+      emptyMaxIndex?: number;
+      minVisibleSlots?: number;
+      foldPaddingSlots?: boolean;
+    }
   ): {
     minTimeSlot: string;
     maxTimeSlot: string;
@@ -271,7 +277,12 @@ export class CalendarGridService {
     }
 
     if (options?.fullDayFold) {
-      return this.applyStudentFullDayFold(nonGrayBySlotIndex, minIdx, maxIdx);
+      return this.applyFullDayFold(nonGrayBySlotIndex, minIdx, maxIdx, {
+        emptyMinIndex: options.emptyMinIndex ?? STUDENT_EMPTY_MIN_INDEX,
+        emptyMaxIndex: options.emptyMaxIndex ?? STUDENT_EMPTY_MAX_INDEX,
+        minVisibleSlots: options.minVisibleSlots ?? STUDENT_MIN_WINDOW_SLOTS,
+        foldPaddingSlots: options.foldPaddingSlots ?? true,
+      });
     }
 
     if (!Number.isFinite(minIdx) || !Number.isFinite(maxIdx)) {
@@ -324,10 +335,16 @@ export class CalendarGridService {
     };
   }
 
-  private applyStudentFullDayFold(
+  private applyFullDayFold(
     nonGrayBySlotIndex: Map<number, boolean>,
     minIdx: number,
-    maxIdx: number
+    maxIdx: number,
+    config: {
+      emptyMinIndex: number;
+      emptyMaxIndex: number;
+      minVisibleSlots: number;
+      foldPaddingSlots: boolean;
+    }
   ): {
     minTimeSlot: string;
     maxTimeSlot: string;
@@ -340,18 +357,18 @@ export class CalendarGridService {
     const foldedGaps: FoldedGapDto[] = [];
 
     if (!Number.isFinite(minIdx) || !Number.isFinite(maxIdx)) {
-      if (STUDENT_EMPTY_MIN_INDEX > GRID_MIN_SLOT_INDEX) {
+      if (config.emptyMinIndex > GRID_MIN_SLOT_INDEX) {
         foldedGaps.push({
           startAt: minTimeSlot,
-          endAt: TimeSlotClock.slotIndexToHm(STUDENT_EMPTY_MIN_INDEX),
-          slotCount: STUDENT_EMPTY_MIN_INDEX - GRID_MIN_SLOT_INDEX,
+          endAt: TimeSlotClock.slotIndexToHm(config.emptyMinIndex),
+          slotCount: config.emptyMinIndex - GRID_MIN_SLOT_INDEX,
         });
       }
-      if (STUDENT_EMPTY_MAX_INDEX < GRID_MAX_SLOT_INDEX) {
+      if (config.emptyMaxIndex < GRID_MAX_SLOT_INDEX) {
         foldedGaps.push({
-          startAt: TimeSlotClock.slotIndexToHm(STUDENT_EMPTY_MAX_INDEX + 1),
+          startAt: TimeSlotClock.slotIndexToHm(config.emptyMaxIndex + 1),
           endAt: maxTimeSlot,
-          slotCount: GRID_MAX_SLOT_INDEX - STUDENT_EMPTY_MAX_INDEX,
+          slotCount: GRID_MAX_SLOT_INDEX - config.emptyMaxIndex,
         });
       }
       return {
@@ -365,8 +382,8 @@ export class CalendarGridService {
     let windowStart = minIdx;
     let windowEnd = maxIdx;
     const span = windowEnd - windowStart + 1;
-    if (span < STUDENT_MIN_WINDOW_SLOTS) {
-      let needed = STUDENT_MIN_WINDOW_SLOTS - span;
+    if (span < config.minVisibleSlots) {
+      let needed = config.minVisibleSlots - span;
       const expandAfter = Math.min(needed, GRID_MAX_SLOT_INDEX - windowEnd);
       windowEnd += expandAfter;
       needed -= expandAfter;
@@ -383,14 +400,16 @@ export class CalendarGridService {
       });
     }
 
-    let cursor = windowStart;
-    while (cursor <= windowEnd) {
+    const scanStart = config.foldPaddingSlots ? windowStart : minIdx;
+    const scanEnd = config.foldPaddingSlots ? windowEnd : maxIdx;
+    let cursor = scanStart;
+    while (cursor <= scanEnd) {
       if (nonGrayBySlotIndex.get(cursor)) {
         cursor += 1;
         continue;
       }
       let runEnd = cursor;
-      while (runEnd + 1 <= windowEnd && !nonGrayBySlotIndex.get(runEnd + 1)) {
+      while (runEnd + 1 <= scanEnd && !nonGrayBySlotIndex.get(runEnd + 1)) {
         runEnd += 1;
       }
       const runLength = runEnd - cursor + 1;
@@ -979,6 +998,11 @@ export class CalendarGridService {
     const scheduleCtx = this.teacherScheduleQueryPort
       ? await this.teacherScheduleQueryPort.getScheduleContext(params.teacherId)
       : null;
+    const isNonResponsibleMonitor =
+      actor.role === 'MONITOR' &&
+      (!actor.monitorProfileId || scheduleCtx?.monitorProfileId !== actor.monitorProfileId);
+    const isTeacherInactive =
+      scheduleCtx?.status === 'PENDING_BIND' || scheduleCtx?.status === 'RESIGNED';
 
     if (params.studentProfileId && actor.role === 'MONITOR') {
       await this.assertMonitorStudentScope(params.studentProfileId, actor);
@@ -1210,14 +1234,19 @@ export class CalendarGridService {
           isReadOnly: true,
         };
       }
+      const color = this.resolveExpiredEmptyColor('GREEN_OPEN', lessonDate, slotStartAt, nowMs);
       return {
         lessonDate,
         slotStartAt,
         slotEndAt,
-        color: this.resolveExpiredEmptyColor('GREEN_OPEN', lessonDate, slotStartAt, nowMs),
+        color,
         spanRows: 1,
         isTempOpen,
-        ...(isParent ? { isReadOnly: false } : {}),
+        ...(isParent
+          ? { isReadOnly: false }
+          : isTeacherInactive && color === 'GREEN_OPEN'
+            ? { isReadOnly: true }
+            : {}),
       };
     };
 
@@ -1526,13 +1555,23 @@ export class CalendarGridService {
             slotStartAt,
             nowMs
           );
+          const isLockedForTeacher =
+            override.overrideType === 'LOCKED_UNAVAILABLE' && actor.role === 'TEACHER';
+          const isOverrideReadOnly =
+            isParent ||
+            (color === 'GRAY_OFF' &&
+              (isNonResponsibleMonitor ||
+                isTeacherInactive ||
+                isResignedDate ||
+                isLockedForTeacher)) ||
+            (color === 'RED_LEAVE' && isTeacherInactive);
           cells[slotStartAt] = {
             lessonDate,
             slotStartAt,
             slotEndAt,
             color,
             spanRows: 1,
-            ...(isParent ? { isReadOnly: true } : {}),
+            ...(isOverrideReadOnly ? { isReadOnly: true } : {}),
           };
           continue;
         }
@@ -1548,13 +1587,15 @@ export class CalendarGridService {
             isWithinParentWindow
           );
         } else {
+          const isGrayOffReadOnly =
+            isParent || isNonResponsibleMonitor || isTeacherInactive || isResignedDate;
           cells[slotStartAt] = {
             lessonDate,
             slotStartAt,
             slotEndAt,
             color: this.resolveExpiredEmptyColor('GRAY_OFF', lessonDate, slotStartAt, nowMs),
             spanRows: 1,
-            ...(isParent ? { isReadOnly: true } : {}),
+            ...(isGrayOffReadOnly ? { isReadOnly: true } : {}),
           };
         }
       }
@@ -1562,7 +1603,18 @@ export class CalendarGridService {
       return { lessonDate, weekday, cells };
     });
 
-    const trimmed = this.applyBoundingBoxAndFold(days);
+    const trimmed = this.applyBoundingBoxAndFold(
+      days,
+      !isParent
+        ? {
+            fullDayFold: true,
+            emptyMinIndex: DEFAULT_EMPTY_MIN_INDEX,
+            emptyMaxIndex: DEFAULT_EMPTY_MAX_INDEX,
+            minVisibleSlots: STUDENT_MIN_WINDOW_SLOTS,
+            foldPaddingSlots: false,
+          }
+        : undefined
+    );
 
     const latestUndoableFixedBatch = isParent
       ? null
@@ -1598,6 +1650,7 @@ export class CalendarGridService {
             displayName: scheduleCtx.displayName ?? '',
             priceTierPoints: scheduleCtx.currentPricePoints,
             monitorProfileId: scheduleCtx.monitorProfileId,
+            ...(scheduleCtx.status !== undefined ? { status: scheduleCtx.status } : {}),
           }
         : null,
       serverNowMs: nowMs,

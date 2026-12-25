@@ -380,6 +380,7 @@ export interface CalendarWeekGridDto {
     displayName: string;
     priceTierPoints: number | null;
     monitorProfileId: string | null;
+    status?: string;
   } | null;
   unscheduledSummary?: StudentUnscheduledSummaryItem[];
   serverNowMs: number;
