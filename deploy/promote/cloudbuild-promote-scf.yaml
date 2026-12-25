@@ -1,0 +1,207 @@
+# Dream SCF Artifact Promotion Pipeline (Source Archive COS -> Customer COS -> Customer SCF)
+# (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential.
+#
+# Generic promotion pipeline for SCF Web Functions (dream-backend, dream-worker,
+# delivery-server, task-relay, sse-server, etc.) without rebuilding from source.
+# Configure fixed source/target credentials and _SRC_OBJECT_DIR in a manual GCP
+# Cloud Build Trigger, then supply only _ZIP_FILE_NAME at run time.
+options:
+  logging: CLOUD_LOGGING_ONLY
+
+steps:
+  # 1. Validate _SRC_OBJECT_DIR + _ZIP_FILE_NAME and download archived zip from source COS bucket
+  - name: "amazon/aws-cli"
+    id: "Download-From-Source-COS"
+    secretEnv: ["SRC_COS_SECRET_KEY"]
+    entrypoint: "bash"
+    env:
+      - "AWS_ACCESS_KEY_ID=$_SRC_COS_SECRET_ID"
+      - "SRC_OBJECT_DIR=$_SRC_OBJECT_DIR"
+      - "ZIP_FILE_NAME=$_ZIP_FILE_NAME"
+      - "SRC_COS_BUCKET=$_SRC_COS_BUCKET"
+      - "SRC_COS_REGION=$_SRC_COS_REGION"
+      - "SRC_COS_ENDPOINT=$_SRC_COS_ENDPOINT"
+    args:
+      - "-c"
+      - |
+        set -euo pipefail
+
+        if [ -z "$${ZIP_FILE_NAME}" ] || [ "$${ZIP_FILE_NAME}" = "YOUR_ZIP_FILE_NAME.zip" ]; then
+          echo "❌ _ZIP_FILE_NAME is required (e.g. v0.1.70_1225124300.zip)."
+          exit 1
+        fi
+        case "$${ZIP_FILE_NAME}" in
+          */*|*..*|*" "*)
+            echo "❌ _ZIP_FILE_NAME must be a plain filename without '/' or spaces: '$${ZIP_FILE_NAME}'."
+            exit 1
+            ;;
+          *.zip)
+            ;;
+          *)
+            echo "❌ _ZIP_FILE_NAME must end with .zip: '$${ZIP_FILE_NAME}'."
+            exit 1
+            ;;
+        esac
+
+        CLEAN_DIR="$${SRC_OBJECT_DIR#/}"
+        CLEAN_DIR="$${CLEAN_DIR%/}"
+        case "$${CLEAN_DIR}" in
+          *..*|*" "*)
+            echo "❌ Invalid _SRC_OBJECT_DIR: '$${SRC_OBJECT_DIR}'."
+            exit 1
+            ;;
+        esac
+
+        if [ -n "$${CLEAN_DIR}" ]; then
+          SRC_KEY="$${CLEAN_DIR}/$${ZIP_FILE_NAME}"
+        else
+          SRC_KEY="$${ZIP_FILE_NAME}"
+        fi
+
+        export AWS_SECRET_ACCESS_KEY="$${SRC_COS_SECRET_KEY}"
+        aws configure set default.s3.addressing_style virtual
+
+        echo "⬇️  Downloading s3://$${SRC_COS_BUCKET}/$${SRC_KEY}..."
+        aws s3 cp "s3://$${SRC_COS_BUCKET}/$${SRC_KEY}" /workspace/promote.zip \
+          --endpoint-url "$${SRC_COS_ENDPOINT}" \
+          --region "$${SRC_COS_REGION}"
+
+        echo "$${CLEAN_DIR}" > /workspace/CLEAN_DIR
+        echo "$${ZIP_FILE_NAME}" > /workspace/ZIP_FILE_NAME
+
+  # 2. Verify zip integrity and ensure no local secrets/credentials leaked into package
+  - name: "alpine"
+    id: "Audit-Zip"
+    waitFor: ["Download-From-Source-COS"]
+    entrypoint: "sh"
+    args:
+      - "-c"
+      - |
+        set -eu
+        apk add --no-cache unzip
+
+        echo "🔍 Verifying zip integrity..."
+        unzip -t /workspace/promote.zip >/dev/null
+
+        LEAKED=$(unzip -Z1 /workspace/promote.zip | grep -E '(^|/)\.env(\.|$)|(^|/)\.npmrc$' || true)
+        if [ -n "$${LEAKED}" ]; then
+          echo "❌ Security gate failed: sensitive file(s) found inside SCF zip:"
+          echo "$${LEAKED}"
+          exit 1
+        fi
+
+        if unzip -Z1 /workspace/promote.zip | grep -qx 'scf_bootstrap'; then
+          echo "✅ Verified Custom Runtime scf_bootstrap present."
+        else
+          echo "ℹ️  No root scf_bootstrap in zip (acceptable for standard Node runtime functions)."
+        fi
+        echo "✅ Zip audit passed."
+
+  # 3. Upload verified zip to customer deploy COS bucket
+  - name: "amazon/aws-cli"
+    id: "Upload-To-Target-COS"
+    waitFor: ["Audit-Zip"]
+    secretEnv: ["DST_COS_SECRET_KEY"]
+    entrypoint: "bash"
+    env:
+      - "AWS_ACCESS_KEY_ID=$_DST_COS_SECRET_ID"
+      - "DST_COS_BUCKET=$_DST_COS_BUCKET"
+      - "DST_COS_REGION=$_DST_COS_REGION"
+      - "DST_COS_ENDPOINT=$_DST_COS_ENDPOINT"
+      - "DST_OBJECT_DIR=$_DST_OBJECT_DIR"
+    args:
+      - "-c"
+      - |
+        set -euo pipefail
+
+        SRC_DIR=$(cat /workspace/CLEAN_DIR)
+        FILE_NAME=$(cat /workspace/ZIP_FILE_NAME)
+        TARGET_DIR="$${DST_OBJECT_DIR:-$${SRC_DIR}}"
+        TARGET_DIR="$${TARGET_DIR#/}"
+        TARGET_DIR="$${TARGET_DIR%/}"
+
+        if [ -n "$${TARGET_DIR}" ]; then
+          DST_KEY="$${TARGET_DIR}/$${FILE_NAME}"
+        else
+          DST_KEY="$${FILE_NAME}"
+        fi
+
+        export AWS_SECRET_ACCESS_KEY="$${DST_COS_SECRET_KEY}"
+        aws configure set default.s3.addressing_style virtual
+        aws configure set default.s3.multipart_threshold 64MB
+
+        echo "⬆️  Uploading to s3://$${DST_COS_BUCKET}/$${DST_KEY}..."
+        aws s3 cp /workspace/promote.zip "s3://$${DST_COS_BUCKET}/$${DST_KEY}" \
+          --endpoint-url "$${DST_COS_ENDPOINT}" \
+          --region "$${DST_COS_REGION}"
+
+        echo "$${DST_KEY}" > /workspace/DST_KEY
+
+  # 4. Trigger customer Tencent Cloud SCF UpdateFunctionCode
+  - name: "python:3.10-slim"
+    id: "Update-Target-SCF"
+    waitFor: ["Upload-To-Target-COS"]
+    secretEnv: ["DST_COS_SECRET_KEY"]
+    entrypoint: "bash"
+    env:
+      - "DST_COS_SECRET_ID=$_DST_COS_SECRET_ID"
+      - "DST_COS_BUCKET=$_DST_COS_BUCKET"
+      - "DST_COS_REGION=$_DST_COS_REGION"
+      - "DST_SCF_FUNCTION_NAME=$_DST_SCF_FUNCTION_NAME"
+      - "DST_SCF_REGION=$_DST_SCF_REGION"
+    args:
+      - "-c"
+      - |
+        set -euo pipefail
+
+        DST_KEY=$(cat /workspace/DST_KEY)
+        if [ -z "$${DST_SCF_FUNCTION_NAME}" ] || [ "$${DST_SCF_FUNCTION_NAME}" = "YOUR_CUSTOMER_SCF_FUNCTION_NAME" ]; then
+          echo "❌ _DST_SCF_FUNCTION_NAME is required."
+          exit 1
+        fi
+
+        pip install tccli -q
+        tccli configure set secretId "$${DST_COS_SECRET_ID}"
+        tccli configure set secretKey "$${DST_COS_SECRET_KEY}"
+        tccli configure set region "$${DST_SCF_REGION}"
+
+        echo "🚀 Updating SCF '$${DST_SCF_FUNCTION_NAME}' in $${DST_SCF_REGION} from s3://$${DST_COS_BUCKET}/$${DST_KEY}..."
+        tccli scf UpdateFunctionCode \
+          --FunctionName "$${DST_SCF_FUNCTION_NAME}" \
+          --CosBucketName "$${DST_COS_BUCKET}" \
+          --CosObjectName "$${DST_KEY}" \
+          --CosBucketRegion "$${DST_COS_REGION}"
+
+  # 5. Final Cleanup
+  - name: "bash"
+    id: "Cleanup"
+    waitFor: ["Update-Target-SCF"]
+    args:
+      - "-c"
+      - "rm -f /workspace/promote.zip /workspace/CLEAN_DIR /workspace/ZIP_FILE_NAME /workspace/DST_KEY"
+
+substitutions:
+  _SRC_OBJECT_DIR: "dream-zip-repo/dream-backend"
+  _ZIP_FILE_NAME: "YOUR_ZIP_FILE_NAME.zip"
+  _SRC_COS_BUCKET: "YOUR_SRC_ARCHIVE_COS_BUCKET"
+  _SRC_COS_REGION: "ap-guangzhou"
+  _SRC_COS_ENDPOINT: "https://cos.ap-guangzhou.myqcloud.com"
+  _SRC_COS_SECRET_ID: "YOUR_SRC_COS_SECRET_ID"
+  _SRC_SECRET_VERSION: "projects/YOUR_GCP_PROJECT_NUMBER/secrets/YOUR_SRC_COS_SECRET_KEY/versions/latest"
+  _DST_COS_BUCKET: "CUSTOMER_SCF_DEPLOY_BUCKET"
+  _DST_COS_REGION: "ap-guangzhou"
+  _DST_COS_ENDPOINT: "https://cos.ap-guangzhou.myqcloud.com"
+  _DST_COS_SECRET_ID: "CUSTOMER_DEPLOY_SECRET_ID"
+  _DST_SECRET_VERSION: "projects/YOUR_GCP_PROJECT_NUMBER/secrets/CUSTOMER_DEPLOY_SECRET_KEY/versions/latest"
+  _DST_SCF_FUNCTION_NAME: "YOUR_CUSTOMER_SCF_FUNCTION_NAME"
+  _DST_SCF_REGION: "ap-guangzhou"
+  _DST_OBJECT_DIR: ""
+
+availableSecrets:
+  secretManager:
+    - versionName: $_SRC_SECRET_VERSION
+      env: "SRC_COS_SECRET_KEY"
+    - versionName: $_DST_SECRET_VERSION
+      env: "DST_COS_SECRET_KEY"
+
+timeout: "900s"

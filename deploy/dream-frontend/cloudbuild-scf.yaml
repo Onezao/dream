@@ -23,7 +23,7 @@ steps:
         echo "//$${GAR_REGION}-npm.pkg.dev/$${TARGET_PROJECT}/$${GAR_REPO}/:always-auth=true" >> /workspace/.npmrc
         npx -y google-artifactregistry-auth --repo-config=/workspace/.npmrc --credential-config=/workspace/.npmrc
 
-  # 1. Build Dream Frontend (outputs to dream-frontend/dist/)
+  # 1. Build Dream Frontend (outputs to dream-frontend/dist/; optionally also builds product archive)
   - name: "node:20"
     id: "Build-Frontend"
     waitFor: ["Auth-Setup"]
@@ -36,9 +36,34 @@ steps:
         cp /workspace/.npmrc .npmrc
         npm install --no-workspaces --no-package-lock
         npm run build
+
+        if [ -n "$${ARCHIVE_COS_BUCKET}" ]; then
+          if [ "$${APP_ENV}" = "test" ]; then
+            echo "📦 Building companion product artifact (reusing node_modules, skipping duplicate vue-tsc)..."
+            APP_ENV=product npx vite build --outDir dist-product
+            ARCHIVE_DIR="dist-product"
+          elif [ "$${APP_ENV}" = "product" ]; then
+            ARCHIVE_DIR="dist"
+          else
+            echo "❌ Unsupported APP_ENV '$${APP_ENV}' for product archiving."
+            exit 1
+          fi
+
+          grep -q '"Dream 教务排课"' "$${ARCHIVE_DIR}/manifest.webmanifest" || {
+            echo "❌ Product archive verification failed: manifest name mismatch."
+            exit 1
+          }
+          grep -q '"/dream-product/"' "$${ARCHIVE_DIR}/manifest.webmanifest" || {
+            echo "❌ Product archive verification failed: manifest id mismatch."
+            exit 1
+          }
+          echo "dream-frontend/$${ARCHIVE_DIR}" > /workspace/FRONTEND_ARCHIVE_DIR
+        fi
+
         rm -f .npmrc
     env:
       - "APP_ENV=$_APP_ENV"
+      - "ARCHIVE_COS_BUCKET=$_ARCHIVE_COS_BUCKET"
       - "VITE_API_BASE_URL=$_VITE_API_BASE_URL"
       - "VITE_APP_BASE=$_VITE_APP_BASE"
       - "VITE_ALLOWED_MEDIA_DOMAINS=$_VITE_ALLOWED_MEDIA_DOMAINS"
@@ -83,11 +108,84 @@ steps:
       - "AWS_ACCESS_KEY_ID=$_COS_SECRET_ID"
     secretEnv: ["AWS_SECRET_ACCESS_KEY"]
 
-  # 3. Final Cleanup
+  # 3. Optional: Package product dist into a versioned zip for promotion
+  - name: "alpine"
+    id: "Zip-Product-Archive"
+    waitFor: ["Build-Frontend"]
+    entrypoint: "sh"
+    env:
+      - "ARCHIVE_COS_BUCKET=$_ARCHIVE_COS_BUCKET"
+      - "TAG_NAME=$TAG_NAME"
+    args:
+      - "-c"
+      - |
+        set -e
+        if [ -z "$${ARCHIVE_COS_BUCKET}" ]; then
+          echo "⏭️  _ARCHIVE_COS_BUCKET not set; skipping product zip archive."
+          exit 0
+        fi
+
+        apk add --no-cache zip jq
+        ARCHIVE_DIR=$(cat /workspace/FRONTEND_ARCHIVE_DIR)
+        VERSION=$(jq -r .version dream-frontend/package.json)
+        RELEASE_LABEL="v$${VERSION}"
+        if [ -n "$${TAG_NAME}" ]; then
+          RELEASE_LABEL=$(printf '%s' "$${TAG_NAME}" | tr '/ ' '__')
+        fi
+        TIMESTAMP=$(date +%m%d%H%M%S)
+        ZIP_NAME="product_$${RELEASE_LABEL}_$${TIMESTAMP}.zip"
+        echo "Creating $${ZIP_NAME} from $${ARCHIVE_DIR}..."
+        echo "$${ZIP_NAME}" > /workspace/FRONTEND_PRODUCT_ZIP
+        (cd "$${ARCHIVE_DIR}" && zip -q -r "/workspace/$${ZIP_NAME}" .)
+
+  # 4. Optional: Upload product archive zip to archive COS bucket
+  - name: "amazon/aws-cli"
+    id: "Upload-Product-Archive"
+    waitFor: ["Zip-Product-Archive"]
+    secretEnv: ["AWS_SECRET_ACCESS_KEY"]
+    entrypoint: "bash"
+    env:
+      - "AWS_ACCESS_KEY_ID=$_COS_SECRET_ID"
+      - "ARCHIVE_COS_BUCKET=$_ARCHIVE_COS_BUCKET"
+      - "ARCHIVE_COS_REGION=$_ARCHIVE_COS_REGION"
+      - "ARCHIVE_COS_ENDPOINT=$_ARCHIVE_COS_ENDPOINT"
+      - "COS_REGION=$_COS_REGION"
+      - "COS_ENDPOINT=$_COS_ENDPOINT"
+    args:
+      - "-c"
+      - |
+        set -e
+        if [ -z "$${ARCHIVE_COS_BUCKET}" ]; then
+          echo "⏭️  _ARCHIVE_COS_BUCKET not set; skipping product archive upload."
+          exit 0
+        fi
+
+        ZIP_NAME=$(cat /workspace/FRONTEND_PRODUCT_ZIP)
+        TARGET_REGION="$${ARCHIVE_COS_REGION:-$${COS_REGION}}"
+        TARGET_ENDPOINT="$${ARCHIVE_COS_ENDPOINT:-$${COS_ENDPOINT}}"
+        OBJECT_KEY="dream-zip-repo/dream-frontend/$${ZIP_NAME}"
+
+        aws configure set default.s3.addressing_style virtual
+        aws configure set default.s3.multipart_threshold 64MB
+
+        echo "🚀 Uploading frontend product archive to s3://$${ARCHIVE_COS_BUCKET}/$${OBJECT_KEY}..."
+        aws s3 cp "/workspace/$${ZIP_NAME}" "s3://$${ARCHIVE_COS_BUCKET}/$${OBJECT_KEY}" \
+          --endpoint-url "$${TARGET_ENDPOINT}" \
+          --region "$${TARGET_REGION}"
+        echo "✅ Promote _SRC_OBJECT_DIR=dream-zip-repo/dream-frontend _ZIP_FILE_NAME=$${ZIP_NAME}"
+
+  # 5. Final Cleanup
   - name: "bash"
     id: "Cleanup"
-    waitFor: ["Deploy-COS"]
-    args: ["-c", "rm -f /workspace/.npmrc dream-frontend/.npmrc"]
+    waitFor: ["Deploy-COS", "Upload-Product-Archive"]
+    args:
+      - "-c"
+      - |
+        if [ -f /workspace/FRONTEND_PRODUCT_ZIP ]; then
+          ZIP_NAME=$(cat /workspace/FRONTEND_PRODUCT_ZIP)
+          rm -f "/workspace/$${ZIP_NAME}"
+        fi
+        rm -rf dream-frontend/dist-product /workspace/FRONTEND_ARCHIVE_DIR /workspace/FRONTEND_PRODUCT_ZIP /workspace/.npmrc dream-frontend/.npmrc
 
 substitutions:
   _APP_ENV: "YOUR_APP_ENV"
@@ -101,6 +199,9 @@ substitutions:
   _COS_REGION: "YOUR_COS_REGION"
   _COS_ENDPOINT: "https://cos.YOUR_COS_REGION.myqcloud.com"
   _COS_SECRET_ID: "YOUR_COS_SECRET_ID"
+  _ARCHIVE_COS_BUCKET: ""
+  _ARCHIVE_COS_REGION: ""
+  _ARCHIVE_COS_ENDPOINT: ""
   _SECRET_VERSION: "projects/YOUR_GCP_PROJECT_NUMBER/secrets/YOUR_COS_SECRET_KEY/versions/latest"
 
 availableSecrets:

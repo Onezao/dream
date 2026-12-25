@@ -1,0 +1,194 @@
+# Dream Frontend Product Artifact Promotion Pipeline (Source Archive COS -> Unzip -> Verify -> Customer COS)
+# (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential.
+#
+# Promotes an archived APP_ENV=product frontend zip to the customer's static COS bucket
+# with strict product identity verification and tiered cache headers (never --delete).
+options:
+  logging: CLOUD_LOGGING_ONLY
+
+steps:
+  # 1. Validate _SRC_OBJECT_DIR + _ZIP_FILE_NAME and download archived product zip from source COS bucket
+  - name: "amazon/aws-cli"
+    id: "Download-From-Source-COS"
+    secretEnv: ["SRC_COS_SECRET_KEY"]
+    entrypoint: "bash"
+    env:
+      - "AWS_ACCESS_KEY_ID=$_SRC_COS_SECRET_ID"
+      - "SRC_OBJECT_DIR=$_SRC_OBJECT_DIR"
+      - "ZIP_FILE_NAME=$_ZIP_FILE_NAME"
+      - "SRC_COS_BUCKET=$_SRC_COS_BUCKET"
+      - "SRC_COS_REGION=$_SRC_COS_REGION"
+      - "SRC_COS_ENDPOINT=$_SRC_COS_ENDPOINT"
+    args:
+      - "-c"
+      - |
+        set -euo pipefail
+
+        if [ -z "$${ZIP_FILE_NAME}" ] || [ "$${ZIP_FILE_NAME}" = "YOUR_FRONTEND_PRODUCT_ZIP_FILE_NAME.zip" ]; then
+          echo "❌ _ZIP_FILE_NAME is required (e.g. product_v0.1.70_1225132800.zip)."
+          exit 1
+        fi
+        case "$${ZIP_FILE_NAME}" in
+          */*|*..*|*" "*)
+            echo "❌ _ZIP_FILE_NAME must be a plain filename without '/' or spaces: '$${ZIP_FILE_NAME}'."
+            exit 1
+            ;;
+          *.zip)
+            ;;
+          *)
+            echo "❌ _ZIP_FILE_NAME must end with .zip: '$${ZIP_FILE_NAME}'."
+            exit 1
+            ;;
+        esac
+
+        CLEAN_DIR="$${SRC_OBJECT_DIR#/}"
+        CLEAN_DIR="$${CLEAN_DIR%/}"
+        case "$${CLEAN_DIR}" in
+          *..*|*" "*)
+            echo "❌ Invalid _SRC_OBJECT_DIR: '$${SRC_OBJECT_DIR}'."
+            exit 1
+            ;;
+        esac
+
+        if [ -n "$${CLEAN_DIR}" ]; then
+          SRC_KEY="$${CLEAN_DIR}/$${ZIP_FILE_NAME}"
+        else
+          SRC_KEY="$${ZIP_FILE_NAME}"
+        fi
+
+        export AWS_SECRET_ACCESS_KEY="$${SRC_COS_SECRET_KEY}"
+        aws configure set default.s3.addressing_style virtual
+
+        echo "⬇️  Downloading s3://$${SRC_COS_BUCKET}/$${SRC_KEY}..."
+        aws s3 cp "s3://$${SRC_COS_BUCKET}/$${SRC_KEY}" /workspace/frontend-product.zip \
+          --endpoint-url "$${SRC_COS_ENDPOINT}" \
+          --region "$${SRC_COS_REGION}"
+
+  # 2. Unzip and enforce strict APP_ENV=product identity gate
+  - name: "alpine"
+    id: "Extract-And-Verify-Product"
+    waitFor: ["Download-From-Source-COS"]
+    entrypoint: "sh"
+    args:
+      - "-c"
+      - |
+        set -eu
+        apk add --no-cache unzip jq
+
+        LEAKED=$(unzip -Z1 /workspace/frontend-product.zip | grep -E '(^|/)\.env(\.|$)|(^|/)\.npmrc$' || true)
+        if [ -n "$${LEAKED}" ]; then
+          echo "❌ Security gate failed: sensitive file(s) found inside frontend zip:"
+          echo "$${LEAKED}"
+          exit 1
+        fi
+
+        rm -rf /workspace/fe_dist
+        mkdir -p /workspace/fe_dist
+        unzip -q /workspace/frontend-product.zip -d /workspace/fe_dist
+
+        if [ -f /workspace/fe_dist/manifest.webmanifest ]; then
+          DIST_DIR="/workspace/fe_dist"
+        elif [ -f /workspace/fe_dist/dist/manifest.webmanifest ]; then
+          DIST_DIR="/workspace/fe_dist/dist"
+        else
+          echo "❌ manifest.webmanifest not found in extracted zip."
+          exit 1
+        fi
+
+        for req in index.html sw.js manifest.webmanifest; do
+          if [ ! -f "$${DIST_DIR}/$${req}" ]; then
+            echo "❌ Missing required frontend entry file: $${req}"
+            exit 1
+          fi
+        done
+
+        MANIFEST_ID=$(jq -r '.id // ""' "$${DIST_DIR}/manifest.webmanifest")
+        MANIFEST_NAME=$(jq -r '.name // ""' "$${DIST_DIR}/manifest.webmanifest")
+        if [ "$${MANIFEST_ID}" != "/dream-product/" ] || [ "$${MANIFEST_NAME}" != "Dream 教务排课" ]; then
+          echo "❌ Product identity gate failed! Refusing to deploy non-product build."
+          echo "   Expected id=/dream-product/, name=Dream 教务排课"
+          echo "   Got      id=$${MANIFEST_ID}, name=$${MANIFEST_NAME}"
+          exit 1
+        fi
+
+        echo "$${DIST_DIR}" > /workspace/FE_DIST_DIR
+        echo "✅ Verified product frontend artifact ($${MANIFEST_NAME}, $${MANIFEST_ID})."
+
+  # 3. Tiered sync to customer static COS bucket (strictly NO --delete)
+  - name: "amazon/aws-cli"
+    id: "Sync-To-Customer-COS"
+    waitFor: ["Extract-And-Verify-Product"]
+    secretEnv: ["DST_COS_SECRET_KEY"]
+    entrypoint: "bash"
+    env:
+      - "AWS_ACCESS_KEY_ID=$_DST_COS_SECRET_ID"
+      - "DST_COS_BUCKET=$_DST_COS_BUCKET"
+      - "DST_COS_REGION=$_DST_COS_REGION"
+      - "DST_COS_ENDPOINT=$_DST_COS_ENDPOINT"
+    args:
+      - "-c"
+      - |
+        set -euo pipefail
+
+        DIST_DIR=$(cat /workspace/FE_DIST_DIR)
+        export AWS_SECRET_ACCESS_KEY="$${DST_COS_SECRET_KEY}"
+        aws configure set default.s3.addressing_style virtual
+
+        STRICT_OPTS="--endpoint-url $${DST_COS_ENDPOINT} --region $${DST_COS_REGION}"
+        FAST_OPTS="$${STRICT_OPTS} --size-only"
+
+        echo "🚀 Syncing Frontend Shell (no-cache, strict check, no --delete)..."
+        aws s3 sync "$${DIST_DIR}" "s3://$${DST_COS_BUCKET}/" $${STRICT_OPTS} \
+          --exclude "assets/*" --exclude "libs/*" --exclude "icons/*" \
+          --cache-control "no-cache, no-store, must-revalidate"
+
+        if [ -d "$${DIST_DIR}/assets" ]; then
+          echo "📦 Syncing hashed assets (100-day immutable cache)..."
+          aws s3 sync "$${DIST_DIR}/assets" "s3://$${DST_COS_BUCKET}/assets" $${FAST_OPTS} \
+            --cache-control "public, max-age=8640000, immutable"
+        fi
+
+        if [ -d "$${DIST_DIR}/libs" ]; then
+          echo "📚 Syncing libs (100-day immutable cache)..."
+          aws s3 sync "$${DIST_DIR}/libs" "s3://$${DST_COS_BUCKET}/libs" $${FAST_OPTS} \
+            --cache-control "public, max-age=8640000, immutable"
+        fi
+
+        if [ -d "$${DIST_DIR}/icons" ]; then
+          echo "🎨 Syncing icons (100-day immutable cache)..."
+          aws s3 sync "$${DIST_DIR}/icons" "s3://$${DST_COS_BUCKET}/icons" $${FAST_OPTS} \
+            --cache-control "public, max-age=8640000, immutable"
+        fi
+
+        echo "✅ Frontend product artifact promoted to s3://$${DST_COS_BUCKET}/."
+
+  # 4. Final Cleanup
+  - name: "bash"
+    id: "Cleanup"
+    waitFor: ["Sync-To-Customer-COS"]
+    args:
+      - "-c"
+      - "rm -rf /workspace/frontend-product.zip /workspace/fe_dist /workspace/FE_DIST_DIR"
+
+substitutions:
+  _SRC_OBJECT_DIR: "dream-zip-repo/dream-frontend"
+  _ZIP_FILE_NAME: "YOUR_FRONTEND_PRODUCT_ZIP_FILE_NAME.zip"
+  _SRC_COS_BUCKET: "YOUR_SRC_ARCHIVE_COS_BUCKET"
+  _SRC_COS_REGION: "ap-guangzhou"
+  _SRC_COS_ENDPOINT: "https://cos.ap-guangzhou.myqcloud.com"
+  _SRC_COS_SECRET_ID: "YOUR_SRC_COS_SECRET_ID"
+  _SRC_SECRET_VERSION: "projects/YOUR_GCP_PROJECT_NUMBER/secrets/YOUR_SRC_COS_SECRET_KEY/versions/latest"
+  _DST_COS_BUCKET: "CUSTOMER_WEB_PROD_BUCKET"
+  _DST_COS_REGION: "ap-guangzhou"
+  _DST_COS_ENDPOINT: "https://cos.ap-guangzhou.myqcloud.com"
+  _DST_COS_SECRET_ID: "CUSTOMER_DEPLOY_SECRET_ID"
+  _DST_SECRET_VERSION: "projects/YOUR_GCP_PROJECT_NUMBER/secrets/CUSTOMER_DEPLOY_SECRET_KEY/versions/latest"
+
+availableSecrets:
+  secretManager:
+    - versionName: $_SRC_SECRET_VERSION
+      env: "SRC_COS_SECRET_KEY"
+    - versionName: $_DST_SECRET_VERSION
+      env: "DST_COS_SECRET_KEY"
+
+timeout: "900s"

@@ -13,6 +13,8 @@ Dream 采用 **“动静分离 + EdgeOne 边缘路由收敛 + Serverless 零安�
 | **`dream-backend`** | 腾讯云 SCF Web Function (`PORT=9000`) | [dream-backend/DEPLOY-README.md](./dream-backend/DEPLOY-README.md) |
 | **`dream-worker`** | 腾讯云 SCF Web Function（独立函数 URL） | [dream-worker/DEPLOY-README.md](./dream-worker/DEPLOY-README.md) |
 | **`cron-scheduler-server` 配置** | TaskRelay V2 服务端静态配置 | [cron-scheduler/README.md](./cron-scheduler/README.md)（`cron-jobs.json` / `tenants.json` / `queues.json`） |
+| **产物晋级流水线 (`promote`)** | 跨账号同步测试归档 zip 至客户正式环境（不重编） | [promote/README.md](./promote/README.md)（`cloudbuild-promote-scf.yaml` / `cloudbuild-promote-frontend.yaml`） |
+| **临时正式环境与备案迁移方案** | `dreamvip.engtop.top` → `v.dreamvip.vip` | [docs/DEPLOYMENT_TEMP_PROD_AND_MIGRATION_PLAN.md](../docs/DEPLOYMENT_TEMP_PROD_AND_MIGRATION_PLAN.md) |
 | **工程规范审计脚本** | CI / 发布前门禁校验 | [scripts/audit-conventions.sh](./scripts/audit-conventions.sh) |
 
 ---
@@ -154,6 +156,14 @@ _SECRET_VERSION="projects/YOUR_GCP_PROJECT_NUMBER/secrets/YOUR_COS_SECRET_KEY/ve
 ```
 
 > `_APP_ENV` 只能传 `test` 或 `product`，必须与目标域名/COS 桶/SCF 函数一致；缺省占位值会让 Vite 构建失败，属于刻意保留的防呆门禁。
+> 若需在测试构建时顺带归档一份 `APP_ENV=product` 的 zip 包用于晋级正式环境，追加 `_ARCHIVE_COS_BUCKET="YOUR_ARCHIVE_COS_BUCKET"`（可选 `_ARCHIVE_COS_REGION` / `_ARCHIVE_COS_ENDPOINT`），构建日志末尾将输出 `_SRC_OBJECT_DIR` 与 `_ZIP_FILE_NAME`。
+
+### 第 5 步：跨账号晋级至客户正式环境（不从源码重编）
+
+已通过测试验收的后端/平台 SCF zip 与前端 `product` 归档 zip，可通过手动触发器按 **`_SRC_OBJECT_DIR` + `_ZIP_FILE_NAME`** 直接晋级同步至客户正式环境（约 30–60 秒），详见 [promote/README.md](./promote/README.md)：
+
+- **SCF 服务**（`dream-backend-prod`、`dream-worker-prod`、`delivery-server`、`task-relay`、`sse-server`）：使用 [promote/cloudbuild-promote-scf.yaml](./promote/cloudbuild-promote-scf.yaml)。
+- **前端 `dream-frontend`**：使用 [promote/cloudbuild-promote-frontend.yaml](./promote/cloudbuild-promote-frontend.yaml)（强制校验 `manifest.webmanifest` 为 `product`，分层缓存同步且严禁 `--delete`）。
 
 ---
 

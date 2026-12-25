@@ -76,10 +76,23 @@ _SECRET_VERSION="projects/YOUR_PROJECT_NUMBER/secrets/TENCENT_COS_SECRET_KEY/ver
 | `_COS_REGION` | `YOUR_COS_REGION` | COS 桶所在地域（如 `ap-guangzhou`、`ap-beijing`） |
 | `_COS_ENDPOINT` | `https://cos.YOUR_COS_REGION.myqcloud.com` | COS S3 兼容 Endpoint（亦可使用 `https://cos.accelerate.myqcloud.com`） |
 | `_COS_SECRET_ID` | `YOUR_COS_SECRET_ID` | 具备目标 COS 桶读写权限的腾讯云 SecretId |
+| `_ARCHIVE_COS_BUCKET` | `""`（可选） | 伴随归档 `APP_ENV=product` zip 包的目标 COS 桶名；留空时跳过归档（向后兼容）。配置后会在同次构建中复用 `node_modules` 额外执行 `APP_ENV=product npx vite build --outDir dist-product`，校验 `manifest.webmanifest` 后打包上传至 `dream-zip-repo/dream-frontend/product_<TAG_OR_VER>_<MMDDHHMMSS>.zip` |
+| `_ARCHIVE_COS_REGION` | `""`（可选） | 归档桶所在地域；留空时自动继承 `_COS_REGION` |
+| `_ARCHIVE_COS_ENDPOINT` | `""`（可选） | 归档桶 COS S3 Endpoint；留空时自动继承 `_COS_ENDPOINT` |
 | `_SECRET_VERSION` | `projects/YOUR_GCP_PROJECT_NUMBER/...` | GCP Secret Manager 中存放腾讯云 SecretKey 的版本路径 |
 | `_VITE_API_BASE_URL` | `/api` | 预留构建期 API 基路径变量（当前前端源码默认采用相对路径 `/api` 走同域 EdgeOne 反代，供后续显式配置接入） |
 | `_VITE_APP_BASE` | `/` | 预留 Vue Router `BASE_URL` 构建变量（当前源码默认固定为根路径 `/`） |
 | `_VITE_ALLOWED_MEDIA_DOMAINS` | `dream.engtop.top,st.engtop.top` | 预留媒体域白名单构建变量（供后续显式媒体域校验接入） |
+
+### 跨账号 / 正式环境产物晋级（不从源码重编）
+
+若测试触发器已配置 `_ARCHIVE_COS_BUCKET`，构建日志末尾会输出：
+
+```text
+✅ Promote _SRC_OBJECT_DIR=dream-zip-repo/dream-frontend _ZIP_FILE_NAME=product_v0.1.70_1225132800.zip
+```
+
+发客户正式环境时，无需从源码重新编译，直接使用 [`deploy/promote/cloudbuild-promote-frontend.yaml`](../promote/cloudbuild-promote-frontend.yaml) 填入 `_ZIP_FILE_NAME` 即可完成下载、解压、`product` 身份防呆校验与分层同步（详见 [`deploy/promote/README.md`](../promote/README.md)）。
 
 ---
 

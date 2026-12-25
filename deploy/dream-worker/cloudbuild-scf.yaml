@@ -131,19 +131,25 @@ steps:
         rm -rf scf_deploy/.npmrc
         chmod +x scf_deploy/scf_bootstrap
 
-  # 4. Zip Package with Version + Timestamp
+  # 4. Zip Package with Git Tag (or Package Version) + Timestamp
   - name: "alpine"
     id: "Zip-Package"
     waitFor: ["Prepare-SCF-Package"]
     entrypoint: "sh"
+    env:
+      - "TAG_NAME=$TAG_NAME"
     args:
       - "-c"
       - |
         set -e
         apk add --no-cache zip jq
         VERSION=$(jq -r .version dream-worker/package.json)
+        RELEASE_LABEL="v$${VERSION}"
+        if [ -n "$${TAG_NAME}" ]; then
+          RELEASE_LABEL=$(printf '%s' "$${TAG_NAME}" | tr '/ ' '__')
+        fi
         TIMESTAMP=$(date +%m%d%H%M%S)
-        ZIP_NAME="v$${VERSION}_$${TIMESTAMP}.zip"
+        ZIP_NAME="$${RELEASE_LABEL}_$${TIMESTAMP}.zip"
         echo "Creating $${ZIP_NAME}..."
         echo "$${ZIP_NAME}" > /workspace/ZIP_NAME
         cd scf_deploy && zip -q -r "../$${ZIP_NAME}" .

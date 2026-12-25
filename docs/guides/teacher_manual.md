@@ -1,250 +1,281 @@
-# Dream 教师使用手册 (Teacher User Manual)
+# Dream Teacher User Manual
 
-> **适用对象**：Dream 平台授课老师（包括常规授课与代课老师）  
-> **版本基准**：对齐最新教师端三栏底部导航工作台、7 色周度日历与周度课酬对账规则
+> **Audience**: Dream teachers (regular and substitute teachers)  
+> **Scope**: Covers only the features, schedule rules, and weekly pay reconciliation that teachers use or are directly affected by. Admin, monitor scheduling, and payment-review workflows are excluded.  
+> **Last Updated**: 2026-12-25 (aligned with current business rules)
 
 ---
 
-## 0. 手册导读
+## 0. Quick Guide
 
-本手册按 **Diátaxis 四象限**组织，请根据你当前的需求直接跳转到对应部分：
+Jump straight to the section you need:
 
-| 你现在想做什么？ | 看哪一部分？ | 文档类型 |
+| What do you want to do? | Where to look |
+| :--- | :--- |
+| I am a new teacher and want to walk through my first day from start to finish | [Part 1: Getting Started — Your First Teaching Day](#part-1-getting-started--your-first-teaching-day) |
+| I know my task (open slots, request leave, pick up a sub lesson, log notes, check weekly pay) | [Part 2: Day-to-Day Guides](#part-2-day-to-day-guides) |
+| I want to see how leave requests and substitute handovers flow across the team | [Part 3: Core Workflow Diagram](#part-3-core-workflow-diagram) |
+| I need a quick lookup of navigation tabs, calendar colours, or notification rules | [Part 4: Quick Lookup Tables](#part-4-quick-lookup-tables) |
+| I want to understand why certain rules work the way they do | [Part 5: Why Things Work This Way](#part-5-why-things-work-this-way) |
+
+---
+
+## Part 1: Getting Started — Your First Teaching Day
+
+> **Goal**: Walk through one standard cycle in 5 minutes: **check your schedule and prepare → teach in ClassIn → update Progress Note and Student Note after class**. Follow this main path first; special cases are covered in Part 2.
+
+### 1.1 Sign In and Meet Your Home Screen
+
+1. Open the Dream Teacher app and sign in with the **Email** you registered with. All system emails and schedule-change alerts go to this address, so make sure **notifications are turned on in your phone's Email app**.
+2. After signing in, you land on **Home** (tab 1 at the bottom). From top to bottom you will see 4 areas:
+   - **4 quick shortcuts**: **Availability**, **My Card**, **History**, and **Weekly Pay**.
+   - **Weekly Teaching Stats bar**: Shows this week's progress (for example, `This week 12/30`) and last week's completion (`Last week 25/25`), with a **`Payroll ↗`** link on the right.
+   - **Schedule Change Notice strip** (only shown when you have an unread schedule change; max 1 strip): Alerts you to a recent booking, reschedule, cancellation, or substitute update.
+   - **Upcoming Classes (next 7 days)** and **Recently Completed (last 7 days)**: Each shows the 6 nearest lessons by default. Each standard lesson is **25 minutes (inside a 30-minute slot)**.
+
+### 1.2 5 Minutes Before Class: Check Notes and Open ClassIn
+
+1. Under **Upcoming Classes**, find the next lesson (for example, `Today 19:00 - 19:25 · AliceZ12`; a live countdown appears within 1 hour of start time). Cards show each student's **Canonical English Name** (such as `AliceZ12`) or the **Group Class name**.
+2. Each card shows a collapsed 1-line preview of the main courseware's **Progress Note** (and **Student Note**, if present, on 1v1 cards). Tap the summary area to expand the full text. If a student or group class has 2 or more active courseware items, you will see a **`+N`** badge.
+3. When ready, open **ClassIn** on your device and enter the scheduled classroom to teach.
+
+### 1.3 2 Minutes After Class: Save Your Notes
+
+1. After class, return to Dream **Home** and scroll to **Recently Completed**. The lesson you just finished appears at the top.
+2. Tap **`[ 📚 Progress Note ]`**, choose the courseware item, update its level if needed, add your **Progress Note** (up to **3000 characters**, for example `Unit 3 · Page 24`; English is recommended so any substitute teacher can read it easily), and save.
+3. For 1v1 lessons, also tap **`[ 📝 Student Note ]`** to note classroom performance, preferences, or reminders for the next lesson (up to **3000 characters**; English is recommended), then save.
+
+> **Tip**: You do not need to tap "Complete" after every lesson. Any scheduled lesson that is not cancelled or marked as a no-show is automatically completed at **02:00 the next day** and counted toward your weekly pay statement.
+
+---
+
+## Part 2: Day-to-Day Guides
+
+> **Note**: Each guide addresses one real-world task with direct steps and conditions.
+
+### 2.1 How to Handle Back-to-Back Lessons
+
+When the same student (1v1) or the same Group Class (`[G]`) has 2 or more adjacent lessons on the same day (for example, `19:00 - 19:25` and `19:30 - 19:55`), Dream merges them into a **single card** (such as `19:00 - 19:55 (2 lessons · 50m)`):
+
+- **Teaching in ClassIn**: Teach the full back-to-back duration in ClassIn.
+- **Logging notes**: In **Recently Completed**, tap **`[ 📚 Progress Note ]`** (plus **`[ 📝 Student Note ]`** for 1v1) on the merged card once to update both lessons together.
+- **Viewing on the grid**: In **Schedule**, adjacent slots sit side by side; tap any of them to view details in the drawer.
+
+### 2.2 How to View and Update Courseware & Progress Notes (Including Adding 1v1 Courseware)
+
+1. **Open the drawer**: Tap **`[ 📚 Progress Note ]`** on a Home card, open a lesson slot in **Schedule**, or use the update entry inside **My Students** or **History** (**Teaching History**).
+2. **Check metadata**: For each active courseware item, you can see its level, thumbnail preview, **last updated by**, and **primary updating teacher**. If no teacher has updated it in over 6 months, a **`No update in 6 months`** reminder appears.
+3. **Update the Progress Note**:
+   - Type your update in the multiline box (up to **3000 characters**, with a live `0/3000` counter; English is recommended).
+   - You can also tap quick English chips (such as `Unit 3 · Page 24`, `Lesson 5`, or `Review Unit 2`). If the box is empty, the chip fills it in; if text already exists, it appends on a new line without overwriting previous notes.
+   - Adjust the courseware level if needed, then save.
+4. **Adding courseware for a 1v1 student**:
+   - Each active 1v1 student can link up to **6 distinct courseware items**.
+   - Inside a 1v1 card's **`[ 📚 Progress Note ]`** drawer on **Home**, tap **`[ + Add Courseware ]`**, pick an enabled item with its starting level, and confirm. The Home card refreshes right away, and you can continue writing your note.
+   - Removing existing courseware is **not** available in this drawer; ask your Monitor or an Admin if an item needs to be removed.
+   - For **`[G]` Group Class** cards, **`[ + Add Courseware ]`** is not available — you can only view and update notes on the class's existing courseware.
+
+### 2.3 How to View and Update Student Notes (1v1 Only)
+
+- **Where to open**: Tap **`[ 📝 Student Note ]`** on a 1v1 card on **Home**, inside a 1v1 lesson drawer in **Schedule**, or inside **My Students** / **Teaching History**.
+- **Guidelines**: Plain multiline text, up to **3000 characters**, English recommended. Use it for personality notes, pronunciation gaps, interaction preferences, and classroom reminders that help future or substitute teachers.
+- **Note**: Group Classes (`[G]`) do not have Student Notes — share teaching progress through the class's **Progress Note** instead.
+
+### 2.4 How to Manage Regular Open Slots vs. One-Off Changes
+
+Dream separates your recurring weekly availability from one-off daily changes:
+
+#### Option A: Update Your Recurring Weekly Availability
+1. On **Home**, tap **`Availability`** (opens **My Weekly Availability**).
+2. This page uses a clean **2-colour view** (Open / Off) with **no student names and no booking actions**.
+3. Save your changes to update your standard recurring weekly hours (if a change affects existing lessons, your Monitor will follow up).
+
+#### Option B: Open a One-Off Slot for a Specific Day
+1. Go to **Schedule** (tab 2) and switch to the target week.
+2. Tap any **future, non-expired** grey **`Off`** cell (past slots cannot be opened; slots locked by your Monitor or Admin are read-only for teachers).
+3. Tap **`[ Open Slot ]`** in the drawer. The cell immediately turns green **`Open`**. This applies only to that specific day and slot, does not alter your weekly template, and sends no alert to your Monitor.
+
+#### Option C: Revert a One-Off Opened Slot Back to Off
+- Tap a green **`Open`** cell that you previously opened on a one-off basis. The drawer shows **`[ Restore Off ]`**.
+- Tap it to switch back to grey **`Off`** immediately — **no leave reason needed and not counted as leave**.
+- *Condition*: **`[ Restore Off ]`** appears only on extra slots opened outside your weekly template. To close a regular template slot for one day, use the leave flow below.
+
+### 2.5 How to Request Leave, Add Handover Notes, and Cancel Leave
+
+#### Request Leave (1 to 12 Half-Hour Slots in One Day)
+1. Open **Schedule** (tab 2) and tap any non-expired lesson or green **`Open`** slot on that day.
+2. Choose **`[ Mark Leave ]`**. In the same-day checklist:
+   - Each slot clearly indicates whether it is open or already scheduled. **Expired empty slots cannot be selected.**
+   - Your tapped slot is selected by default. You can select **1 to 12 half-hour slots** on the same day (up to a 6-hour grid span).
+3. Select a reason label (such as power/internet outage, sudden illness, device issue, or personal leave).
+4. **If your selection includes scheduled lessons**, an optional **Handover Info** panel appears below, grouped by affected 1v1 student and `[G]` Group Class:
+   - Update the **Progress Note** first (up to 3000 characters; English recommended).
+   - For 1v1 students, you can expand the secondary optional field to add a **Student Note**.
+   - *Sharing handover notes helps your Monitor arrange cover and lets the substitute teacher prepare smoothly.*
+5. Submit:
+   - Selected green **`Open`** slots turn red **`Leave`** right away and cannot be booked.
+   - Selected scheduled lessons create a substitute-cover task for your Monitor or the Group Class Owner.
+
+> **What if you need to request leave less than 3 hours before class?**  
+> Dream does **not** lock the leave button inside 3 hours so you can always report emergencies right away. However, short-notice leave is recorded in attendance tracking and sends an urgent alert to your Monitor. After submitting, send a quick message in your team chat so your Monitor can respond quickly.
+
+#### Cancel Leave (Restore an Open Slot)
+- If a red **`Leave`** slot (that was originally open) becomes available again, tap it in **Schedule** and choose **`[ Restore Open ]`** to turn it back to green **`Open`**.
+- If a scheduled lesson has already been assigned to a substitute teacher, do not try to revert it yourself — contact your Monitor to coordinate.
+
+### 2.6 How to Pick Up a Substitute Lesson and Review Handover Notes
+
+1. **Spot new substitute alerts**: When you are assigned a substitute lesson (or when one is revoked), a **Schedule Change Notice strip** appears near the top of **Home** (light red urgent card within 3 hours, light yellow reminder card for 3–24 hours or same-day substitute assignments, neutral card beyond 24 hours). Tap `View →` to jump straight to that lesson.
+2. **Identify substitute lessons**: Under **Upcoming Classes**, they carry a **`🟣 Sub`** tag. On the **Schedule** grid, they appear in **purple** with a **`[Sub]`** badge.
+3. **Prepare with handover notes**: Tap the purple cell to open the drawer and read the inline courseware, level, and **Progress Note** (plus **Student Note** for 1v1). If the original teacher updated handover info while requesting leave, the drawer highlights who updated it and when.
+4. **Review past cover history**: Open **History** (**Teaching History**) from **Home**.
+
+### 2.7 How to Mark Attendance After Class Starts
+
+- **When it unlocks**: You can mark attendance inside the **Schedule** lesson drawer only when **current time >= lesson start time**. Future lessons cannot be marked yet.
+- **Available options**: **Present** (also auto-completed at 02:00 the next day if you do nothing) and **Student No-show**.
+- **Teacher attendance**: Teachers cannot self-mark **Teacher No-show**, **Late**, or **Early Leave**. If you cannot teach before class starts, submit a leave request. If you experience a sudden outage, delay, or early exit after start time, notify your Monitor right away so they or an Admin can record it accurately.
+
+### 2.8 How to Use My Students and Teaching History
+
+#### My Students (Bottom Tab 3)
+- Lists your active students by **Canonical English Name** (such as `AliceZ12`). Student price tiers and total remaining balances are hidden; you see only **`This cycle: X/Y lessons`**, with quick access to **Progress Note** and **Student Note**.
+
+#### Teaching History (Home Shortcut: **History**)
+- **Summary strip**: Displays 4 counts at the top: **Normal / Sub In / Sub Out / Exception**.
+- **3 filters**: Time (`This Week`, `Last Week`, `This Month`, `Last Month`, plus `More Months` covering the last 12 calendar months), Student (only students with lessons in the selected period), and Fulfillment Type (`All`, `Normal`, `Sub In`, `Sub Out`, `Exceptions`).
+- **Post-lesson updates**: Back-to-back lessons are merged and listed newest first, 20 items at a time (tap **`[ Load More ]`** to reach the end). Each item displays its settlement badge plus **`[ Edit Notes ]`** / **`[ View Notes ]`** to update **Student Note** and **Progress Note**.
+- Tap the `ⓘ` icon in the top bar any time for a plain-language summary of the rules.
+
+### 2.9 How to Reconcile Your Weekly Pay Statement
+
+Every **Monday at 03:00** (after Sunday's final lessons auto-complete at 02:00), Dream compiles the previous calendar week's completed lessons (Monday–Sunday operating hours) into your Weekly Pay statement.
+
+1. **Open your statement**: Tap **`Payroll ↗`** on the Home stats bar, tap **`Weekly Pay`** on **Home**, or open **`Weekly Pay`** from **Me**.
+2. **Check the weekly totals**:
+   - Choose a week (such as `2026-W45`). Its status appears on the right: **`Draft`**, **`Pending Payout`**, or **`Paid`**.
+   - **When there are no adjustments**: The compact bar shows `Actual taught total: T lessons`.
+   - **When there is a manual adjustment**: It separates **`Actual taught total | Adjustment | Payable total`** so actual attendance and adjustments never blur together.
+   - Compact badges underneath break down: **`1v1 Regular`**, **`Sub Lessons (incl. Group Class cover)`**, **`Prep Fee (bonus tag, not double-counted)`**, and **`Group Class Regular`**.
+   - *Note*: The teacher statement shows **lesson counts and lesson facts only** — no points, unit rates, or currency amounts.
+3. **Review lesson lines and 0-lesson records**:
+   - Each line lists the date, time, student **Canonical English Name** (Group Classes show the class name only), class type, and whether it was a substitute lesson (highlighted **`🟣 [Sub]`** with `"covering for [Teacher Name]"`).
+   - If you had **0 completed lessons** in a week that still recorded short-notice leave or an exception rollback, a **`0-lesson`** statement is still generated for transparency (archived with no payout email).
+4. **What if a count looks wrong or you have a payout question?**
+   - There is no "Approve" or "Hold" button on the teacher side. If there are no issues, statements automatically move to **`Pending Payout`** by **Tuesday 20:00**.
+   - If a **lesson count** looks incorrect, note the date, time slot, and student Canonical English Name and contact your **Monitor** (tap **`[ 💬 Contact Monitor ]`** at the bottom if a WeChat QR is uploaded).
+   - If you have a question about a **bank/PayPal payout**, contact a platform **Admin**. Confirmed corrections are applied as adjustment items on the current unpaid statement or the next week's statement.
+
+### 2.10 How to Preview Your Card, Contact Your Monitor, Change Password, or Switch Language
+
+- **Preview your public card**: Tap **`My Card`** on **Home** (or **`My Profile Card`** in **Me**) to preview your bio, photos, and ClassIn QR as shown to parents (read-only). Ask your Monitor or an Admin to update card details.
+- **Contact your Monitor**: Open **Me → My Monitor** to see your Monitor's name and WeChat QR shortcut.
+- **Change your password**: Open **Me → Change Password**, verify your current password, and enter a new one. All active sessions sign out immediately; sign back in with your new password.
+- **Switch language**: Open **Me** to toggle between English and 中文 at any time.
+
+### 2.11 How to Sync Schedule Changes to ClassIn
+
+Your Dream schedule and your local ClassIn calendar are **independent**. New bookings, reschedules, cancellations, and substitute assignments in Dream do **not** automatically edit ClassIn.
+
+1. Whenever you receive an **Email notification** or see the **Schedule Change Notice strip** on **Home**, open Dream **Schedule** (or **Upcoming Classes**) to check the latest time, student Canonical English Name, and whether it is back-to-back or a substitute lesson.
+2. Manually add, move, or remove the matching class in **ClassIn** right away so you never miss a lesson or enter the wrong room.
+
+---
+
+## Part 3: Core Workflow Diagram
+
+### 3.1 Leave Request and Substitute Handover Flow
+
+```mermaid
+flowchart TD
+    A["Teacher cannot teach"] --> B["Select 1–12 slots in Schedule<br/>and submit Mark Leave"]
+    B --> C{"Are selected slots booked?"}
+    C -- "Open slots" --> D["Turn red Leave<br/>Stop new bookings"]
+    C -- "Scheduled lessons" --> E["Add optional handover note<br/>(Progress / Student Note)"]
+    E --> F["Notify Monitor or<br/>Group Class Owner"]
+    F --> G["Assign available<br/>substitute teacher"]
+    G --> H["Original teacher sees<br/>blue [SUB]"]
+    G --> I["Substitute sees purple [Sub]<br/>and updates ClassIn"]
+```
+
+**Teacher Action Points**
+- When your leave request includes scheduled lessons, add the latest **Progress Note** (and **Student Note** for 1v1 when helpful) in the handover section.
+- If start time is less than 3 hours away, also alert your Monitor in your team chat. If an originally open **`Leave`** slot frees up later, manually restore it to **`Open`**.
+
+**Linked Effects & Coordination Notes**
+- Once a Monitor or Group Class Owner assigns cover, the original teacher's cell turns **blue `[SUB]`**, and the substitute teacher's cell turns **purple `[Sub]`** with a notification.
+- The substitute teacher sees the handed-over Progress Note directly inside the purple cell drawer. After any new or revoked substitute assignment, both sides should promptly update their own **ClassIn** calendars.
+
+---
+
+## Part 4: Quick Lookup Tables
+
+> **Note**: Objective reference tables only — no step-by-step instructions.
+
+### 4.1 Navigation and Shortcuts Overview
+
+| Location | Label | Purpose |
 | :--- | :--- | :--- |
-| 我是新老师，想跟着走一遍第一天的上课全流程 | [第一部分：入门教程](#第一部分入门教程--从零完成第一天授课-tutorial) | Tutorial（边做边学） |
-| 我知道自己要办什么事（请假、开时段、接代课、对账等），查具体步骤 | [第二部分：日常实操指南](#第二部分日常实操指南-how-to-guides) | How-to Guides（任务指南） |
-| 我想快速查一下课表颜色、底部入口或通知规则 | [第三部分：界面与规则速查手册](#第三部分界面与规则速查手册-reference) | Reference（事实速查） |
-| 我想弄明白为什么这样设计（比如为什么请假分时段统计、代课节数怎么算） | [第四部分：核心机制与规则解析](#第四部分核心机制与规则解析-explanation) | Explanation（原理解析） |
+| **Top right** | **🔔 Bell icon** | Shows unread alert count; opens the notification centre |
+| **Bottom Tab 1** | **Home** | 4 shortcuts, weekly stats bar, max 1 schedule-change strip, next/last 7-day lessons |
+| **Bottom Tab 2** | **Schedule** | 4-week navigator + 7-column weekly grid with in-place drawers |
+| **Bottom Tab 3** | **My Students** | Canonical English Names, `This cycle: X/Y lessons`, and note updates |
+| **Bottom Tab 4** | **Me** | **My Profile Card**, **My Monitor**, **Weekly Pay**, **My Data**, **Change Password**, **Change Email**, **Security Center**, language toggle |
+| **Home Shortcut 1** | **Availability** | Opens **My Weekly Availability** (2-colour view, no student names) |
+| **Home Shortcut 2** | **My Card** | Read-only preview of your profile, photos, and ClassIn QR |
+| **Home Shortcut 3** | **History** | Opens **Teaching History** (lesson log, settlement badges, and note updates) |
+| **Home Shortcut 4** | **Weekly Pay** | Reconcile weekly taught counts, adjustments, and payout status |
 
----
+### 4.2 Weekly Calendar Colours and Badges
 
-## 第一部分：入门教程 · 从零完成第一天授课 (Tutorial)
+The grid automatically trims unused start/end hours and collapses daytime off blocks longer than 2 hours into expandable strips:
 
-> **本节目标**：带你用 5 分钟走通一次标准的“**看课表备课 → 打开 ClassIn 上课 → 课后更新课件与备忘**”全流程。跟着步骤做一遍即可，暂不展开其他特殊情况。
-
-### 1.1 登录并认识你的老师首页
-
-1. 使用注册时的 **Email** 打开 Dream 老师端并登录你的账号（该 Email 也会作为后续接收所有系统通知与课表变动提醒的邮箱，请先确认手机上对应 **Email App 的通知提醒已开启**），系统会自动进入 **【首页】**（底部导航第 1 个图标）。
-2. 你会看到页面从上到下依次分成 4 块：
-   - **顶部 4 个快捷入口**：**开放时段**、**我的学员**、**学员备忘**、**周课酬单**。
-   - **周授课战报条**：显示本周已授进度（例如 `本周已授: 12/30 节`）和上周完成情况，右侧有一个 `[ 对账 ↗ ]` 链接。
-   - **待上课日程（近 7 天）**：按开课时间从近到远列出你接下来要上的课，默认显示最近 6 条。
-   - **刚结束上课（近 7 天）**：列出你刚刚上完的课，方便课后马上补充记录。
-
-### 1.2 课前 5 分钟：查看教材与备忘，打开 ClassIn 上课
-
-1. 在首页 **【待上课日程】** 中找到即将开始的那一节课（例如今天 `19:00 - 19:25 · Alice`）。距离开课不足 1 小时时，卡片上会直接显示倒计时提示。
-2. 点击卡片右侧的 **【📚 课件进度】**，确认这名学员当前在学的课件名称与级别；再点一下 **【📝 备忘录】**，快速浏览上一位老师留下的课堂进度提示。
-3. 准备就绪后，直接在你本地打开 **ClassIn** 客户端并进入排好的教室开始上课。
-
-### 1.3 课后 2 分钟：完成教学记录闭环
-
-1. 下课后回到 Dream 首页，向下滑到 **【刚结束上课】** 列表，你刚才上的那节课已经自动排在最前面。
-2. 点击该卡片上的 **【📚 记进度】**，在弹出的轻量抽屉中把对应在学课件的**学习进度**更新到最新单元或页码（最多 64 字符，如 `Unit 3 · Page 24`），点击 **【保存调整】**（卡片上会同步显示最后更新人、主力更新老师，若超 6 个月未更新会显示“近 6 个月没有更新”提醒）。
-3. 再点击卡片上的 **【📝 记备忘】**，写下孩子课堂表现、薄弱项或需要提醒家长/教务的事项（与具体教材页码分开记录），保存后即完成一节课的完整闭环。
-
-*(注：若你接手了 **🟣 代上课**，在首页代课卡片、周课表课格抽屉及代课通知中都会直接看到原任老师交接的最新课件学习进度；同样地，你临时请假时也可在「交接信息」置顶处顺手更新一下课件单元/页码，方便接替同事备课。)*
-
----
-
-## 第二部分：日常实操指南 (How-to Guides)
-
-> **说明**：本部分面向已知目标的日常操作，按具体任务拆解，直接给步骤与条件判断。
-
-### 2.1 如何处理多节连上课程
-
-当同一位学员在同一天连续预约了相邻的 2 节或更多课时（例如 `19:00 - 19:25` 与 `19:30 - 19:55` 连约 2 节），系统会自动把它们合并成**单张卡片**（显示为 `19:00 - 19:55 (连续 2 节 · 50m)`）：
-
-- **ClassIn 上课**：在 ClassIn 客户端内连续上完这两节课即可。
-- **课后记录**：在【刚结束上课】中，点击该合并卡片上的 **【📝 记备忘】** 或 **【📚 更新课件】**，只需填写并保存一次，即可同时覆盖这两节连课的教学记录。
-- **在周课表中查看**：切换到 **【课表】** 页后，连堂课会在网格上占满对应长度的格子；点击任意一格打开抽屉，系统会默认连带选中相连的时段。
-
----
-
-### 2.2 如何查阅与填写学员备忘（含留言权限区分）
-
-1. **快速入口**：
-   - 从首页课程卡片点 **【📝 备忘录】 / 【📝 记备忘】**；
-   - 或从 **【课表】** 点击具体课格，在滑出的抽屉顶部直接阅读内联展示的最新学员备注，再点编辑入口补充。
-2. **区分两种留言可见范围**（发布前务必确认）：
-   - **公开留言（家长与老师均可见）**：适合写课堂表现表扬、课后复习建议、下次课需提前准备的物品等。
-   - **内部备注（仅老师、班长与管理员可见，家长不可见）**：适合记录教学交接细节（例如“学员发音薄弱点”“上次上到第几页”“课堂配合度需关注”），方便下一位老师或代课老师快速接手。
-
----
-
-### 2.3 如何更新学员在学课件进度
-
-每一位学员档案最多可同时关联 **6 个**在学课件。老师可在课前或课后随时调整：
-
-1. 点击首页卡片上的 **【📚 课件进度】 / 【📚 更新课件】**（或在【课表】课格抽屉内进入），打开 **【在学课件配置】** 抽屉。
-2. 按实际教学进度执行以下任一操作：
-   - **调整级别/阶段**：在已有课件的级别下拉框中切换至新阶段（例如从 `Stage 1` 升至 `Stage 2`）。
-   - **新增临时课件**：若当前已选数量少于 6 个，点击新增入口，从启用课件库中选择课件并选定对应级别。
-   - **移除不再学习的课件**：点击对应课件旁的移除按钮，释放名额。
-3. 点击 **【保存调整】**，学员课表与各端视图会立即同步最新课件进度。
-
----
-
-### 2.4 如何临时开放或关闭可约时段
-
-常规每周固定可约时间由教务预设，但如果你今天或未来几天临时多出空闲，或想关掉此前临时加开的时段，可在 **【课表】**（底部第 2 个 Tab）直接操作：
-
-#### 临时加开可约时段
-1. 打开 **【课表】**，切换到目标周次。
-2. 点击当天或未来日期的 **⚪ 灰色“休”单元格**（已过去的时间段不可加开）。
-3. 在底部抽屉点击 **【加开时段 (Open Slot)】**。
-4. 默认已勾选你点击的时段；如果同一天还要顺便多开几个休息格，可在同日勾选列表里一并勾上，提交确认。
-5. 目标格子会立即变为 **🟢 绿色“约”**，家长和班长即可预约。
-
-#### 取消此前“临时加开”的时段
-- 点击由你临时加开出来的 **🟢 绿色“约”单元格**，抽屉内会显示 **【恢复为休息】** 按钮。
-- 点击即可一键变回 **⚪ 灰色“休”**，**无需填写请假原因，也不计入请假记录**。
-- *注意*：只有“模板外临时加开的空闲格”才显示【恢复为休息】；常规周模板里的固定空闲格如需关闭，请按下方“请假”流程操作。
-
----
-
-### 2.5 如何请假与销假
-
-#### 发起请假（支持单节或同日 1～12 节批量请假）
-1. 打开 **【课表】**（或从 **【我的】→【请假/销假】** 进入），点击当天任意一个课格。
-2. 在抽屉内选择 **【申请请假 / 突发状况报备】**，你会看到当天的时段勾选列表：
-   - 列表会标明每个时段是“空闲”还是“已排课”；
-   - 默认勾选你刚点的时段，你可以继续勾选同一天内的其他时段，**单次最多连选 12 节（累计最长 6 小时）**。
-3. 选择请假原因标签（如突发停电/断网、突发急病、设备故障、常规事假）。
-4. **如果你的勾选里包含已排课的格子**，请假原因下方会自动出现 **【交接信息（选填）】** 面板，按去重后的受影响学员列出：
-   - 顺手更新该学员当前的**在学课件与级别**；
-   - 顺手补充/更新**学员备注**。
-   *(填写后，班长在为你安排代课时以及代课老师接手时，都能第一时间看到这些交接提示。)*
-5. 点击提交：
-   - 勾选的**空闲绿格**会立即变为 **🔴 红色“假”**，禁止新约；
-   - 勾选的**已排课格**会立即派发给对应班长或小班主理人安排代课或调课。
-
-> **如果离上课不到 3 小时才请假怎么办？**  
-> 老师端**不会**在 3 小时内锁死请假入口，突发情况可照常按上述步骤提交。但本次临期请假会记入你的出勤统计，并向班长发送红色加急提醒。建议提交后同时在工作群里与班长确认一句，以免漏接。
-
-#### 请假后销假恢复
-- 如果原本请假的**空闲时段**又可以正常上课了，在 **【课表】** 中点击对应的 **🔴 红色“假”格**，在抽屉内点击 **【恢复可约 / 销假】**，该时段会立即恢复为 **🟢 绿色“约”**。
-- 如果该节原本有课且已经被班长指派了代课老师，销假或撤销代课需联系班长在调度侧处理。
-
----
-
-### 2.6 如何接手代课任务与交接进度
-
-1. **及时发现代课任务**：
-   - **首页通知条**：当你被指派新的代课（或原代课被撤销）时，首页顶部会出现一条醒目的 **课表变动通知条**（开课不足 24 小时为浅红色紧急卡），点击 `View →` 可直达对应课次。
-   - **课表标识**：在【首页待上课】中，代课任务会高亮显示 **`🟣 代课 (Sub)`** 标签；在【课表】网格中，该课格呈 **🟣 紫色底** 并带有 **`[代上]`** 徽标。
-2. **课前快速接续原老师进度**：
-   - 点击紫色代课格打开抽屉，你会看到**直接内联展示的学员在学课件、级别与最新学员备注**。
-   - 如果原任老师在请假时顺带更新了交接信息，抽屉里会显式标出更新人与时间（例如 `Handover updated by David`），方便你无缝接上教学进度。
-3. **查看代课历史**：
-   - 需要回看自己曾代过哪些课、或自己请假被谁代过时，可进入 **【我的】→【🟣 代课交接】**。
-
----
-
-### 2.7 如何核对每周授课节数（周课酬对账）
-
-系统每周一凌晨自动汇总上一自然周（周一 00:00 至周日 24:00）的授课记录生成周课酬单。
-
-1. **进入对账单**：点击首页周授课战报右侧的 **`[ 对账 ↗ ]`**、首页金刚位 **【💰 周课酬单】**，或通过 **【我的】** 进入个人周课酬对账面板。
-2. **查看当周汇总与明细**：
-   - 在列表中选择对应周次（如 `2026-W45 课酬单`，状态显示 `待发薪` 或 `已发薪`）。
-   - 顶部统计卡会展示：**总授课节数**，并拆分为 **1v1 正课节数**、**代上课节数**、**含额外备课费节数**、**小班课节数**。
-   - 下方流水按日期时段列出每节课的学员昵称与时长，**代上课**会高亮标记 `🟣【代课】`（并注明替哪位老师代上）。
-3. **核对异常备查区**：
-   - 页面下方提供可折叠的 **“当周被代课与出勤异常明细”**，里面记录了被代课次数、本人非常规请假/代课的时段统计，以及管理员的发薪备注或调整说明。
-4. **发现节数有误怎么办？**
-   - 核对流水后如发现漏算或误算（例如某节课系统标记有误），请记录具体日期、时段与学员昵称，点击页面底部的 **【💬 联系负责班长】** 扫码联系班长或管理员核实；管理员可通过差额调整项在当周或下周课酬单中补齐或扣减，打款完成后单据状态会更新为 **`已发薪`**，且你也会收到邮件与站内通知。
-
----
-
-### 2.8 如何预览个人名片、联系负责班长与切换系统语言
-
-- **预览个人名片**：进入 **【我的】→【🪪 我的名片】**，可直接查看你在家长选课大厅中展示的个人介绍只读预览页（包含个人简介、教学风格等展示信息）。如需修改名片资料，请联系班长或管理员更新。
-- **查看负责班长微信二维码**：在 **【我的】** 页面固定展示你的负责班长姓名，点击右侧 **【💬 班长微信二维码】** 即可扫码添加班长微信，方便突发请假或日常沟通。
-- **切换中英文界面**：在 **【我的】** 中可随时切换系统显示语言（中文 / English），切换后全局界面与通知栏即时生效。
-
----
-
-### 2.9 如何及时同步更新 ClassIn 课表或日历
-
-Dream 课表与 ClassIn 客户端日历相互独立，新排课、挪位、取消或代课指派不会自动改写你本地的 ClassIn 日历，因此每次收到课表变动提醒后，请及时同步核对：
-
-1. **查看最新课表**：收到邮件或首页变动通知条后，打开 **【课表】**（或首页【待上课日程】）确认最新的上课时间、学员姓名及是否连课/代课。
-2. **同步更新 ClassIn**：根据 Dream 系统中的最新课表，及时在 **ClassIn** 中手动创建、调整或移除对应时段的课表与日历提醒，避免因两边日历不一致导致漏课、早进或误进教室。
-
----
-
-## 第三部分：界面与规则速查手册 (Reference)
-
-> **说明**：本部分仅提供界面结构、颜色含义与触发规则的客观对照，不含操作步骤。
-
-### 3.1 老师端导航与入口全览
-
-#### 顶栏与底部主导航
-| 位置 | 名称 | 核心用途 |
-| :--- | :--- | :--- |
-| **顶部右侧** | **🔔 消息铃铛** | 显示未读消息数量角标（`1~99` / `99+`），点击进入全站消息中心 |
-| **底部 Tab 1** | **首页** | 4 个快捷入口、周授课战报、1 条近期课表变动条、近 7 天待上课（6 条起）与刚结课（6 条起） |
-| **底部 Tab 2** | **课表** | 4 周轮次导航 + 单屏 7 列 7 色周度日历网格，支持点击任意格子就地处理 |
-| **底部 Tab 3** | **我的** | 个人中心、请假/销假入口、我的名片、代课交接、授课历史、周课酬对账与语言设置 |
-
-#### 首页 4 金刚位 vs “我的” 4 入口
-- **首页顶部 4 金刚位**：`⏰ 开放时段` ｜ `👥 我的学员` ｜ `📝 学员备忘` ｜ `💰 周课酬单`
-- **“我的”常见功能入口**：`🏖️ 请假/销假` ｜ `🪪 我的名片` ｜ `🟣 代课交接` ｜ `📜 授课历史`
-
----
-
-### 3.2 7 色周度日历颜色与徽标速查表
-
-老师端周度日历采用“浅底 + 深字 + 语义边框”设计，并自动裁剪首尾非营业时段、将日间连续 2 小时以上的全休时段折叠为可点击展开的折叠条：
-
-| 课格颜色 | 类别 | 格内显示内容与徽标 | 业务含义 |
+| Colour / Style | Category | Displayed Text & Badge | Meaning |
 | :---: | :--- | :--- | :--- |
-| 🟠 橙色细框 | **1v1 固定位** | 居中显示学员英文名/昵称 | 已排定的常规 1v1 固定位课程 |
-| 🟠 橙色虚线 | **1v1 固定位预占** | 学员规范英文名 + **【预】** | 家长续费或教务先排固定位等待收款确认的临时预占（**暂无需备课，请暂勿安排他事；确认收款后会发新排课邮件；若该时段无法授课请联系负责班长**） |
-| 🟡 黄色细框 | **1v1 临时课** | 居中显示学员规范英文名 | 单次预约的 1v1 临时课或试课 |
-| 🟡 黄色虚线 | **1v1 临时课预占** | 学员规范英文名 + **【预】** | 教务为学员预占等待收款确认的临时课（**暂无需备课，请暂勿安排他事；确认收款后会发新排课邮件；若该时段无法授课请联系负责班长**） |
-| 🔵 蓝色细框 | **1v1 被代课** | 学员名 + 右上角 **`[SUB]`** | 你原本的课已请假并由其他老师代上（该节不计入你的课酬） |
-| 🟣 紫色细框 | **1v1 代上课** | 学员名 + 右上角 **`[代上]`** | 你替其他请假老师代上的课（正常计入你的周课酬单） |
-| 🟩 青绿粗框 | **1vN 小班课** | 双倍高度 + **`[G]`** + 小班简称 + 在读人数（如 `3/4人`） | 固定 1 小时（占 2 个 30 分钟格）的小班课程 |
-| 🔴 红色细框 | **请假时段** | 显示 **“假”** + 原因简写 | 你主动请假或设为不可约的时段，不可被约课 |
-| ⚪ 灰色细框 | **不可约 / 休息** | 显示 **“休”** | 非可约时段或已被教务锁定的休息时段 |
-| 🟢 绿色细框 | **空闲可约** | 显示 **“约”** | 可供家长或班长约课的空闲时段（含模板时段与临时加开时段） |
+| 🟠 Orange solid | **1v1 Fixed Slot** | Student Canonical English Name | Confirmed recurring 1v1 lesson |
+| 🟠 Orange dashed | **1v1 Fixed Slot Hold** | Name + **`[Pre]`** | Temporary reservation awaiting payment confirmation (read-only; no prep needed yet; do not book other plans in this slot; you will get an email once paid; tell your Monitor if unavailable) |
+| 🟡 Yellow solid | **1v1 Temporary Lesson** | Student Canonical English Name | Confirmed single 1v1 or trial lesson |
+| 🟡 Yellow dashed | **1v1 Temporary Hold** | Name + **`[Pre]`** | Temporary reservation awaiting payment confirmation (read-only; no prep needed yet; do not book other plans in this slot; you will get an email once paid; tell your Monitor if unavailable) |
+| 🔵 Blue solid | **1v1 Covered (Subbed Out)** | Name + **`[SUB]`** | Your original lesson is covered by a colleague (0 lessons counted for you) |
+| 🟣 Purple solid | **1v1 Substitute (Subbed In)** | Name + **`[Sub]`** | You are covering for another teacher (counted in your Weekly Pay statement) |
+| 🟩 Teal thick | **1vN Group Class** | Double height + **`[G]`** + class name + headcount | Fixed 1-hour lesson (2 half-hour slots) |
+| 🔴 Red solid | **Leave** | **`Leave`** + short reason | Blocked due to leave; cannot be booked |
+| ⚪ Grey solid | **Off / Locked** | **`Off`** | Outside regular open hours or locked by Monitor/Admin (expired Off slots remain muted **`Off`**, read-only) |
+| 🟢 Green solid | **Open** | **`Open`** | Available for booking (regular template or one-off opened slot) |
+| ⚪ Grey (muted) | **Expired Open Slot** | **`Past`** | **Only originally `Open` slots** turn muted **`Past`** once their start time has passed (read-only) |
 
----
+### 4.3 Notifications and Email Alerts
 
-### 3.3 通知与邮件提醒触发规则表
-
-| 触达渠道 | 覆盖场景 | 展示与状态规则 |
+| Channel | Covered Events | Display & Retention Rules |
 | :--- | :--- | :--- |
-| **首页【近期课表变动通知条】** | 仅限近期课表直接变动：**新代课指派 / 撤销代课**、**已排课次被请假取消或同师挪位**、**新排入近期课程** | 最多只显示 **1 条**（无未读变动时整条隐藏）；`<24h` 变动或新代课用浅红紧急卡，`>=24h` 用浅黄提醒卡；英文优先单行展示；点击查看或标为已读后立即消失 |
-| **顶栏 🔔 消息中心** | 所有系统站内提醒（包括排课变动、学员更新课件、发薪打款通知、警告提醒等） | 未读按轻重呈浅红 / 浅黄 / 中性卡；点击卡片原地展开中英双语正文（**英文在前、中文在后**）并自动标为已读、红点 `-1`；展开态内可点 **`[ 标为未读 ]`** 恢复警示状态；历史保留 **90 天** |
-| **即时邮件提醒** | 老师新排课（含预占确认收款后正式生效的课程）、被挪位、代课变动、周课酬单已打款等关键节点 | 变动发生后即刻发送至老师**注册时使用的 Email**（注：课表上呈虚线 **【预】** 的待付款预占位期间**不会**提前给你发邮件，暂无需备课；只有确认收款、格子变为实线正式排课后才会即时发送新排课提醒与邮件）；请务必保证手机上对应 **Email App 的通知提醒处于开启状态**，收到新排课或调课邮件后及时同步更新 ClassIn 日历 |
+| **Home Schedule Change Strip** | Direct near-term changes only: new/revoked substitute cover, cancelled/rescheduled lessons, newly booked upcoming lessons | Max **1 strip** (hidden when none are unread). **`<3h` urgent change or urgent sub**: light red; **`3–24h` or same-day sub**: light yellow; **`>24h` regular change**: neutral. English first, single line. Hides immediately once viewed or marked read. |
+| **Top Bell Notification Centre** | All teacher-side alerts (schedule changes, courseware updates, weekly pay drafts/payouts) | Filters: **`[ All ]`** and **`[ Unread (N) ]`**. Unread high-priority cards pinned first (light red → light yellow → neutral). Tap to expand **English first, Chinese second** and auto-mark read. Tap **`[ Mark as unread ]`** inside an expanded card to revert. Retained for **90 days**. |
+| **Instant Email Alerts** | Confirmed new bookings (including holds after payment clears), reschedules, substitute updates, and Weekly Pay marked paid (positive payable count) | Sent immediately to your **registered Email** (dashed **`[Pre]`** holds do **not** send emails until confirmed paid). Keep **Email app notifications turned on** and sync changes to ClassIn promptly. |
 
 ---
 
-## 第四部分：核心机制与规则解析 (Explanation)
+## Part 5: Why Things Work This Way
 
-> **说明**：本部分解释制度背后的设计原因与边界逻辑，帮助你理解系统行为。
+> **Note**: Explains the reasoning behind key rules without adding extra instructions.
 
-### 4.1 为什么突发请假不锁入口，但要区分 `<3h` / `3~24h` / `>=24h`？
+### 5.1 Why Doesn't Short-Notice Leave Lock the Button, Yet Still Track Timing?
 
-- **为什么不锁老师端入口？**  
-  一线老师在课前突发断电、断网或急病是真实存在的不可抗力。如果像家长端那样在开课前 3 小时硬锁按钮，老师只能被迫口头找人、系统里却仍然显示“正常上课”，反而会造成家长白等、班长无法及时补救。因此系统允许老师随时提交请假并顺带填写交接备注，第一时间触发班长应急调度。
-- **为什么还要按 `<3h`、`3~24h` 和 `>=24h` 统计？**  
-  放宽前端拦截不等于没有履约管理。开课前不足 3 小时才请假，留给班长找代课和通知家长的时间极短，对教学体验影响最大。系统在周课酬单的异常备查区透明记录各时间窗口的请假次数，是为了让正常履约与突发损耗有据可查，方便团队做合理的发薪核对与排班评估。
+- **Why no hard lock?** Power cuts, internet drops, and sudden illness happen. If the leave button locked 3 hours before class, teachers would not be able to report issues in the app, delaying cover and leaving families waiting.
+- **Why track `<3h`, `3–24h`, and `>=24h`?** Keeping the button open supports fast emergency handling, while tracking notice windows keeps fulfilment transparent so the team can review patterns fairly and keep schedules reliable.
 
-### 4.2 代课与被代课的课酬归属怎么算？
+### 5.2 Who Gets Paid for Substitute Lessons?
 
-Dream 遵循一条简单且绝对统一的原则：**谁实际走进教室完成授课，这一节课的课酬节数就计入谁的周课酬单。**
+One simple rule applies everywhere: **the teacher who actually teaches the lesson gets the lesson count on their Weekly Pay statement.**
 
-- **你是原任老师（被代课，课表显示 🔵 `[SUB]`）**：虽然原本是你排的课，但你请假由同事代上，这节课在你的课酬单中计为 **0 节**（会在异常备查区列出“被代课次数”供核对）。
-- **你是代课老师（代上课，课表显示 🟣 `[代上]`）**：只要实际完成授课且未被标为老师旷课，这节课会正常计入你本人的周课酬单“代上课节数”中，并在流水里标明替哪位老师代上。
-- **如果课前被原任老师或家长“同师挪位”或取消**：只要课次尚未实际授课并被挪走/取消，原代课委任自动解除，系统会发送变动提醒通知你。
+- **Original teacher (`🔵 [SUB]`)**: Counts as **0 lessons** on your Weekly Pay statement (still visible in **Teaching History** for reference).
+- **Substitute teacher (`🟣 [Sub]`)**: Counted on your Weekly Pay statement as long as the lesson is completed and not marked as a teacher no-show (the line notes which teacher you covered for).
+- **Cancelled or rescheduled before class**: The substitute assignment is automatically released, you receive a change alert, and the lesson is not counted.
 
-### 4.3 自动结课（次日凌晨 02:00）与首页“6+6”展示机制说明
+### 5.3 Why Don't Dashed `[Pre]` Holds Send Emails or Need Prep?
 
-- **为什么下课后不用每节都去点“正常出勤”？**  
-  只要一节课已经正常排期、没有被请假或撤排，也没有被教务标记为旷课，系统会在**次日凌晨 02:00** 自动将这节课结课并计入课酬统计。这样设计的目的是把老师从繁琐的打卡操作中解放出来——下课后你只需要把精力放在**更新课件进度**和**写学员备忘**上即可。
-- **为什么首页只展示最近 6 节待上和 6 节刚结课？**  
-  排课密集的老师一周可能有 20～30 节课，如果首页把整周几十张卡片全铺出来，既要一直往下滑，也很难一眼看清“下一节马上要上什么”和“刚刚下课要给谁补备忘”。因此首页采用近 7 天 **“6 + 6”焦点流**（支持点击“加载更多”最多展开至 36 条），把整周全局排期留给底部 Tab 2【课表】的 7 色高密度网格去承载，兼顾“首页快速履约”和“课表全局掌控”。
+A dashed **`[Pre]`** slot means a parent or Monitor is temporarily holding the time while payment is being confirmed. To avoid wasted preparation and unnecessary emails if an order falls through, Dream does **not** send booking emails during the hold window. Simply keep the time clear; once payment clears, the slot turns solid, you receive the confirmation email, and you can prepare and sync ClassIn as usual.
+
+### 5.4 Why Auto-Complete at 02:00 Next Day, and Why "6 + 6" on Home?
+
+- **Auto-complete at 02:00 next day**: Lessons that stay scheduled without cancellation or a no-show mark are automatically completed and included in weekly pay calculations. This saves you from repetitive check-in clicks so you can focus after class on **Progress Notes** and **Student Notes**.
+- **"6 + 6" focus feed on Home**: Busy teachers can have 20–30 lessons a week. Showing every lesson on Home would make it harder to see what is starting next and which lesson just ended. Home therefore highlights the 6 nearest upcoming and 6 most recently completed lessons (each expandable up to 36), while **Schedule** (tab 2) holds the full weekly grid.
