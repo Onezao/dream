@@ -252,7 +252,8 @@ import {
 } from 'tdesign-mobile-vue';
 import { DreamButton } from '../components/ui';
 import { useAuthStore } from '../stores/auth';
-import { getCaptcha, getPolicy, sendCode } from '../api/auth';
+import { getCaptcha, sendCode } from '../api/auth';
+import { loadPolicyDocument } from '../utils/policyLoader';
 import { setLocale } from '../i18n';
 import { extractApiErrorCode, resolveApiErrorMessage } from '../utils/apiError';
 import { isValidEmail, validatePasswordStrength } from '../utils/password';
@@ -353,22 +354,16 @@ async function fetchCaptcha() {
   }
 }
 
-async function loadPolicy(key: PolicyKey) {
+async function loadPolicy(key: PolicyKey): Promise<boolean> {
   try {
-    const res = await getPolicy(key);
-    const data = (res?.data || res || {}) as {
-      title?: string;
-      content?: string;
-      version?: number | string;
-      effectiveDate?: string;
-      effective_date?: string;
-      updatedAt?: string;
-    };
+    const doc = await loadPolicyDocument(key, locale.value);
+    if (!doc) return false;
+    const parsedVersion = parseInt(doc.version, 10);
     policies[key] = {
-      title: data.title || '',
-      content: data.content || '',
-      version: Number(data.version) || 1,
-      effectiveDate: data.effectiveDate || data.effective_date || data.updatedAt || '',
+      title: doc.title,
+      content: '',
+      version: Number.isFinite(parsedVersion) && parsedVersion > 0 ? parsedVersion : 1,
+      effectiveDate: doc.effectiveDate,
     };
     return true;
   } catch {
