@@ -138,14 +138,14 @@ steps:
         echo "$${ZIP_NAME}" > /workspace/FRONTEND_PRODUCT_ZIP
         (cd "$${ARCHIVE_DIR}" && zip -q -r "/workspace/$${ZIP_NAME}" .)
 
-  # 4. Optional: Upload product archive zip to archive COS bucket
+  # 4. Optional: Upload product archive zip to archive COS bucket (supports separate Tencent Cloud account)
   - name: "amazon/aws-cli"
     id: "Upload-Product-Archive"
     waitFor: ["Zip-Product-Archive"]
-    secretEnv: ["AWS_SECRET_ACCESS_KEY"]
+    secretEnv: ["DREAM_AWS_SECRET_ACCESS_KEY"]
     entrypoint: "bash"
     env:
-      - "AWS_ACCESS_KEY_ID=$_COS_SECRET_ID"
+      - "AWS_ACCESS_KEY_ID=$_ARCHIVE_COS_SECRET_ID"
       - "ARCHIVE_COS_BUCKET=$_ARCHIVE_COS_BUCKET"
       - "ARCHIVE_COS_REGION=$_ARCHIVE_COS_REGION"
       - "ARCHIVE_COS_ENDPOINT=$_ARCHIVE_COS_ENDPOINT"
@@ -159,6 +159,11 @@ steps:
           echo "⏭️  _ARCHIVE_COS_BUCKET not set; skipping product archive upload."
           exit 0
         fi
+        if [ -z "$${AWS_ACCESS_KEY_ID}" ]; then
+          echo "❌ _ARCHIVE_COS_SECRET_ID is required when _ARCHIVE_COS_BUCKET is set."
+          exit 1
+        fi
+        export AWS_SECRET_ACCESS_KEY="$${DREAM_AWS_SECRET_ACCESS_KEY}"
 
         ZIP_NAME=$(cat /workspace/FRONTEND_PRODUCT_ZIP)
         TARGET_REGION="$${ARCHIVE_COS_REGION:-$${COS_REGION}}"
@@ -202,11 +207,15 @@ substitutions:
   _ARCHIVE_COS_BUCKET: ""
   _ARCHIVE_COS_REGION: ""
   _ARCHIVE_COS_ENDPOINT: ""
+  _ARCHIVE_COS_SECRET_ID: ""
+  _ARCHIVE_SECRET_VERSION: "projects/YOUR_GCP_PROJECT_NUMBER/secrets/YOUR_ARCHIVE_COS_SECRET_KEY/versions/latest"
   _SECRET_VERSION: "projects/YOUR_GCP_PROJECT_NUMBER/secrets/YOUR_COS_SECRET_KEY/versions/latest"
 
 availableSecrets:
   secretManager:
     - versionName: $_SECRET_VERSION
       env: "AWS_SECRET_ACCESS_KEY"
+    - versionName: $_ARCHIVE_SECRET_VERSION
+      env: "DREAM_AWS_SECRET_ACCESS_KEY"
 
 timeout: "1500s"

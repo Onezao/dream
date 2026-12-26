@@ -15,10 +15,12 @@
 
 ### 1.1 开启前端 `product` 伴随归档
 
-在现有测试触发器 **`cn-COS-dream--frontend`**（使用 `deploy/dream-frontend/cloudbuild-scf.yaml`）中新增 1 个 Substitution 变量：
+在现有测试触发器 **`cn-COS-dream--frontend`**（使用 `deploy/dream-frontend/cloudbuild-scf.yaml`）中新增归档桶与独立凭据变量：
 
-- `_ARCHIVE_COS_BUCKET` = 你方测试归档 COS 桶名（可与后端/Worker 测试部署桶共用）。
-- 若归档桶与测试前端桶同地域，`_ARCHIVE_COS_REGION` 与 `_ARCHIVE_COS_ENDPOINT` 留空即可自动继承。
+- `_ARCHIVE_COS_BUCKET` = 你方归档 COS 桶名（可与后端/Worker 测试部署桶共用）。
+- `_ARCHIVE_COS_SECRET_ID` = 归档桶所属腾讯云账号的 SecretId（与测试前端桶账号隔离）。
+- `_ARCHIVE_SECRET_VERSION` = GCP Secret Manager 中存放归档桶 SecretKey 的完整版本路径（独立于 `_SECRET_VERSION`）。
+- 若归档桶与测试前端桶地域不同，同步填写 `_ARCHIVE_COS_REGION` 与 `_ARCHIVE_COS_ENDPOINT`；同地域可留空自动继承。
 
 开启后，每次测试构建日志末尾会直接打印可复制的目录与文件名：
 

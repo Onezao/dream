@@ -18,9 +18,9 @@
 | **数据库 (PostgreSQL)** | 客户腾讯云 Lighthouse 服务器 | 公网 IP 直连（**不开启 SSL**，`DB_USE_SSL=false` / `DB_SSL=false`）；需配非默认端口 + 强密码 + 定时备份；迁移域名时**零数据搬迁** |
 | **后端 / Worker / 平台服务 (`SCF`)** | 客户腾讯云 SCF Web Function | 含 `dream-backend-prod`、`dream-worker-prod`、`delivery-server`、`task-relay`、`cron-scheduler-server`、`sse-server`（共 6 个）；均使用默认 Function URL，无需备案 |
 | **私有凭证桶 (`S3_PRI_*`)** | 客户腾讯云新建 | 不绑公网域名，仅通过后端签发短期预签名 URL 授权读写 |
-| **公共媒体桶 (`S3_PUB_*`)** | 客户腾讯云新建 | 临时期间通过**我方 EdgeOne `https://dreamvip-st.engtop.top`** 回源加速；备案完成后切换为**客户 EdgeOne `https://st.dreamvip.vip`** |
+| **公共媒体桶 (`S3_PUB_*`)** | 客户腾讯云新建 | 临时期间通过**我方 EdgeOne `https://dst.engtop.top`** 回源加速；备案完成后切换为**客户 EdgeOne `https://st.dreamvip.vip`** |
 | **前端静态桶 (`dream-frontend`)** | 客户腾讯云新建（**公有读 + `cos-website` 源站**） | 开启静态网站托管，EdgeOne 回源 `*.cos-website.<region>.myqcloud.com`，避免默认域名强制下载 `index.html`，迁移零改动 |
-| **EdgeOne 入口网关** | 临时用我方账号；备案后迁至客户账号 | 临时：`dreamvip.engtop.top` + `dreamvip-st.engtop.top`；正式：`v.dreamvip.vip` + `st.dreamvip.vip` |
+| **EdgeOne 入口网关** | 临时用我方账号；备案后迁至客户账号 | 临时：`dreamvip.engtop.top` + `dst.engtop.top`；正式：`v.dreamvip.vip` + `st.dreamvip.vip` |
 | **前端构建环境标识** | `_APP_ENV="product"`（方案 A） | 保留编译期 `APP_ENV`，归档包名加环境前缀区分（`dream-frontend-test-*.zip` / `dream-frontend-product-*.zip`）；同步前校验 `manifest.webmanifest` |
 | **产物发布策略** | 测试产物晋级同步（不从源码重编） | SCF 后端/平台 zip 直接从测试环境归档同步；`cron-scheduler-server` 代码 zip 复用但 JSON 独立渲染；前端同步 `product` 归档包解压后分层上传 |
 
@@ -35,7 +35,7 @@ flowchart LR
     EO -->|"/api/(dream|auth)\nHTTPS + Host 覆盖"| SCF_BE["客户 SCF: dream-backend-prod\n默认 Function URL (PORT=9000)"]
     EO -->|"/api/sse/v1\nHTTPS + Host 覆盖"| SSE["客户 SCF: sse-server\n默认 Function URL (流式/长超时)"]
     U -->|"预签名直传 / 授权下载"| COS_PRI["客户 COS: 私有凭证桶\n(S3_PRI_*, 无公网域名)"]
-    U -->|"公开媒体读取"| EO_ST["临时: 我方 EdgeOne\ndreamvip-st.engtop.top\n备案后: 客户 EdgeOne\nst.dreamvip.vip"]
+    U -->|"公开媒体读取"| EO_ST["临时: 我方 EdgeOne\ndst.engtop.top\n备案后: 客户 EdgeOne\nst.dreamvip.vip"]
     EO_ST --> COS_PUB["客户 COS: 公共媒体桶\n(S3_PUB_*, 新建)"]
     TR["客户 SCF: task-relay\n+ cron-scheduler-server"] -->|"HTTPS + 验签头"| SCF_WK["客户 SCF: dream-worker-prod\n默认 Function URL (PORT=9000)"]
     SCF_BE -->|"HTTPS"| DL["客户 SCF: delivery-server"]
@@ -59,11 +59,11 @@ flowchart LR
 3. **默认 Function URL 仅用于 API 回源与 Webhook**
    - 腾讯云对平台默认域名直接渲染 HTML 页面有安全限制，但作为 JSON API 回源源站和 TaskRelay 回调完全合规，且**无需备案**。
 4. **`S3_PUB_PUBLIC_DOMAIN` 切换兼容性**
-   - 后端 `StaffController` 已基于对象 `key` 动态拼接 `S3_PUB_PUBLIC_DOMAIN`；备案后切域名时，动态拼接的教师照片/视频自动生效。迁移前仍需排查数据库中是否存在写入绝对 URL（含 `dreamvip-st.engtop.top`）的历史记录。
+   - 后端 `StaffController` 已基于对象 `key` 动态拼接 `S3_PUB_PUBLIC_DOMAIN`；备案后切域名时，动态拼接的教师照片/视频自动生效。迁移前仍需排查数据库中是否存在写入绝对 URL（含 `dst.engtop.top`）的历史记录。
 5. **部分密钥在代码中不走 `*_CIPHER` 解密**
    - `dream-backend` 中 **`DELIVERY_PSK`** 与 **`TASK_RELAY_TOKEN`** 直接读取明文（不在 `CIPHER_SECRET_KEYS` 列表内）；`dream-worker` 中 **`DELIVERY_PSK`** 同样直接读取明文。请勿错填为 `*_CIPHER` 或填入密文，否则会导致 401。
 6. **生产登录验证码仅走邮件通道**
-   - `dream-backend` 生产环境已禁用短信登录（`authCore.plugin.ts`），用户注册/登录依赖 `delivery-server` 邮件发信。发信不要求域名 ICP 备案，只需配好发信域名的 DNS（SPF / DKIM / DMARC）与 SMTP/发信通道即可。
+   - `dream-backend` 生产环境已禁用短信登录（`authCore.plugin.ts`），用户注册/登录依赖 `delivery-server` 邮件发信（采用 **AWS SES**，`ap-southeast-2`，发件人 `no-reply@engtop.top` / `DreamVip`）。发信不要求域名 ICP 备案，只需确保 `engtop.top` 的 DNS（SPF / DKIM / DMARC）已验证通过。
 7. **`sse-server` 运行于 SCF 的配置基线**
    - 经测试环境验证，SCF 配置 **`60s` 超时 + `64MB` 内存**即可满足需求；前端 `@topeetop/sse-client` 会在断开后自动重连并通过 `onSyncRequired` 对齐，且低内存档位可将长连接计费控制在极低水平。
 
@@ -120,11 +120,17 @@ flowchart LR
 
 > 以上 6 个服务**均无需在 SCF 上绑定自定义域名**，直接使用各自的默认 Function URL；迁移至 `v.dreamvip.vip` 时全部无需改动。
 
-#### (5) 创建最小权限 CAM 子账号与服务角色
+#### (5) 创建 3 个最小权限 CAM 子账号（仅勾选「编程访问」）与服务角色
 
 - **服务角色确认**：确认客户账号已开通腾讯云 SCF 默认服务角色（`SCF_QcsRole`），具备从同地域 `dream-scf-deploy-<appid>` 桶拉取代码 zip 的权限。
-- **部署子账号（CI/CD）**：仅授予目标 6 个 SCF 函数部署权限（`scf:UpdateFunctionCode` 等）+ `dream-scf-deploy-*` / `dream-web-prod-*` 桶读写权限；将 `SecretKey` 存入我方 GCP Secret Manager。
-- **运行时应用子账号**：用于 `dream-backend-prod` 的 `S3_PUB_*` 与 `S3_PRI_*` 密文凭据（可按公/私桶拆分）。
+
+| 子账号（建议命名） | 访问方式 | 授予权限 | 用途 |
+| :--- | :---: | :--- | :--- |
+| **`dream-prod-deployer`** | 编程访问 | 6 个目标 SCF 函数的 `scf:UpdateFunctionCode`（或 SCF 部署权限）+ `dream-scf-deploy-*` / `dream-web-prod-*` 桶读写 | 给 GCP Cloud Build `promote` 触发器使用（`SecretId` 填 `_DST_COS_SECRET_ID`，`SecretKey` 存入我方 GCP Secret Manager） |
+| **`dream-prod-cos-pub`** | 编程访问 | 仅 `S3_PUB_BUCKET`（公共媒体桶）读写 | 加密写入 `dream-backend-prod` 的 `S3_PUB_ACCESS_KEY_ID_CIPHER` / `S3_PUB_SECRET_ACCESS_KEY_CIPHER` |
+| **`dream-prod-cos-pri`** | 编程访问 | 仅 `S3_PRI_BUCKET`（私有凭证桶）读写 | 加密写入 `dream-backend-prod` 的 `S3_PRI_ACCESS_KEY_ID_CIPHER` / `S3_PRI_SECRET_ACCESS_KEY_CIPHER` |
+
+> 注：因前端静态桶已选定「公有读 + `cos-website` 源站」，**无需**额外为我方 EdgeOne 创建只读回源子账号。
 
 ---
 
@@ -149,7 +155,7 @@ flowchart LR
 | `S3_PUB_BUCKET` | 客户新公共媒体桶名 |
 | `S3_PUB_REGION` | 如 `ap-guangzhou` |
 | `S3_PUB_ENDPOINT` | 如 `https://cos.ap-guangzhou.myqcloud.com` |
-| `S3_PUB_PUBLIC_DOMAIN` | `https://dreamvip-st.engtop.top` |
+| `S3_PUB_PUBLIC_DOMAIN` | `https://dst.engtop.top` |
 | `S3_PUB_ACCESS_KEY_ID_CIPHER` / `S3_PUB_SECRET_ACCESS_KEY_CIPHER` | 公共桶凭据密文 |
 | `S3_PRI_BUCKET` | 客户新私有凭证桶名（**必须与公共桶不同**） |
 | `S3_PRI_REGION` | 如 `ap-guangzhou` |
@@ -159,7 +165,7 @@ flowchart LR
 | `TASK_RELAY_ENDPOINT` / `TASK_RELAY_TOKEN` / `WORKER_PUBLIC_BASE_URL` | 客户 `task-relay` 默认 Function URL、**明文 PSK（不走 `*_CIPHER`）**、客户 `dream-worker-prod` 完整 Function URL（供后端投递 `<3h` 等单次延迟任务） |
 | `TELEMETRY_PROVIDER` | `TENCENT` |
 
-> 注：Dream 生产环境已禁用短信登录验证码，`SMS_*` 无需配置；登录验证码完全走 `delivery-server` 邮件通道（请确保发信域名 DNS 的 SPF / DKIM / DMARC 与发信服务商配置就绪）。
+> 注：Dream 生产环境已禁用短信登录验证码，`SMS_*` 无需配置；登录验证码完全走 `delivery-server` 的 **AWS SES** 邮件通道（`ap-southeast-2`，`no-reply@engtop.top`）。
 
 #### (2) `dream-worker-prod` SCF 环境变量
 
@@ -269,7 +275,7 @@ _DST_SECRET_VERSION="projects/YOUR_GCP_PROJECT_NUMBER/secrets/CUSTOMER_DEPLOY_SE
 - **跨域治理铁律**：禁止在 EdgeOne 手动注入 `Access-Control-Allow-*` 响应头，保持透明回源并尊重源站 `Vary: Origin`。
 - **`cos-website` 回源协议与防强制下载**：确认 `dream-web-prod-*` 桶内 `index.html` 的 `Content-Type` 为 `text/html; charset=utf-8`；若 `cos-website` 默认域使用 HTTPS 回源报证书/握手错误，直接将 EdgeOne 到 `cos-website` 的回源协议设为 **HTTP 回源**即可（客户端到 EdgeOne 仍保持全链路 HTTPS）。若曾误缓存过错误响应头，在 EdgeOne 执行一次缓存刷新（Purge）。
 
-#### (2) 公共媒体域名 `dreamvip-st.engtop.top`（HTTPS）
+#### (2) 公共媒体域名 `dst.engtop.top`（HTTPS）
 
 - **源站类型**：IP/域名，填写客户 `S3_PUB_BUCKET` 域名（公有读）；或选 **对象存储源站 → S3 兼容** + **AWS Signature V4**（若客户将公共桶设为私有读）。
 - **缓存策略**：默认边缘长缓存加速公开媒体。
@@ -287,7 +293,7 @@ _DST_SECRET_VERSION="projects/YOUR_GCP_PROJECT_NUMBER/secrets/CUSTOMER_DEPLOY_SE
 - [ ] 响应头无重复的 `Access-Control-Allow-Origin`；`index.html` / `sw.js` / `workbox-*.js` 未被 EdgeOne 缓存
 - [ ] 实测邮件验证码收发（注册 / 登录收到 `delivery-server` 发出的验证码邮件）
 - [ ] 实测永久主管理员登录进入管理台，管理员列表与 M5A/M5B 资金终审操作可用
-- [ ] 实测媒体与实时链路：头像/教师展示媒体上传到 `S3_PUB_*` 并通过 `dreamvip-st.engtop.top` 正常回显 → 凭证预签名直传 `S3_PRI_*` 并授权查看 → `POST /api/sse/v1/ticket` 与 `GET /api/sse/v1/events` 实时推送连通
+- [ ] 实测媒体与实时链路：头像/教师展示媒体上传到 `S3_PUB_*` 并通过 `dst.engtop.top` 正常回显 → 凭证预签名直传 `S3_PRI_*` 并授权查看 → `POST /api/sse/v1/ticket` 与 `GET /api/sse/v1/events` 实时推送连通
 - [ ] 观察 TaskRelay 至少一次定时任务执行（如每 10 分钟的 `dream:poll-leave-and-hold`），并核对 12 条 cron 任务均正常投递，无 `401` / `403 DOMAIN_NOT_ALLOWED`
 - [ ] *(上线后跟进)* 完成 Lighthouse PG 每日 `pg_dump` 自动备份脚本并验证写入客户私有 COS 桶
 
@@ -301,7 +307,7 @@ _DST_SECRET_VERSION="projects/YOUR_GCP_PROJECT_NUMBER/secrets/CUSTOMER_DEPLOY_SE
 
 - [ ] 确认 `dreamvip.vip` 工信部 ICP 备案状态为**已通过**，且接入商满足腾讯云大陆 EdgeOne 要求。
 - [ ] 确认客户账号已完成 EdgeOne 开通，并确定 DNS 接入模式（推荐 **NS 接入模式**）。
-- [ ] 排查数据库中是否有硬编码的绝对 URL 包含 `dreamvip-st.engtop.top` 或 `dreamvip.engtop.top`（如历史富文本/外部头像字段）；动态拼接的 `S3_PUB_*` key 无需处理。
+- [ ] 排查数据库中是否有硬编码的绝对 URL 包含 `dst.engtop.top` 或 `dreamvip.engtop.top`（如历史富文本/外部头像字段）；动态拼接的 `S3_PUB_*` key 无需处理。
 - [ ] 提前通知运营与用户：切换后需在 `https://v.dreamvip.vip` 重新登录并重新安装 PWA。
 
 ### 5.2 客户腾讯云 EdgeOne 配置
@@ -334,11 +340,62 @@ _DST_SECRET_VERSION="projects/YOUR_GCP_PROJECT_NUMBER/secrets/CUSTOMER_DEPLOY_SE
 | :--- | :--- | :--- |
 | `AUTH_BASE_URL` | `https://dreamvip.engtop.top` | `https://v.dreamvip.vip` |
 | `CORS_ORIGIN` | `https://dreamvip.engtop.top` | `https://v.dreamvip.vip` |
-| `S3_PUB_PUBLIC_DOMAIN` | `https://dreamvip-st.engtop.top` | `https://st.dreamvip.vip` |
+| `S3_PUB_PUBLIC_DOMAIN` | `https://dst.engtop.top` | `https://st.dreamvip.vip` |
 
 > - 前端源码当前默认相对路径 `/api`，且静态包已在客户前端桶中，通常**无需重新构建前端**。
 > - `dream-worker-prod`、`delivery-server`、`task-relay`、`cron-scheduler-server`、`sse-server`、Lighthouse PG、JWT 密钥、`SECRET_MASTER_KEY` 均**无需改动**（全部走默认 Function URL 与数据库内部通信）。
 > - 如有微信/短信/第三方白名单，将 `v.dreamvip.vip` 加入白名单。
+
+### 5.4.1 批量更新数据库中存量媒体 URL（`dst.engtop.top` → `st.dreamvip.vip`）
+
+虽然多数业务媒体（如教师照片/视频）只存对象 `key` 并动态拼接 `S3_PUB_PUBLIC_DOMAIN`，但如 `tauth.users.avatar`、富文本/JSONB 字段等可能存有完整 URL。建议在切域前按以下 **“先全库扫描 → 备份 → 事务内批量替换”** 三步执行：
+
+1. **只读扫描（找出所有含 `dst.engtop.top` 的表与列）**：
+   ```sql
+   DO $$
+   DECLARE
+     rec RECORD;
+     hit_count bigint;
+   BEGIN
+     FOR rec IN
+       SELECT table_schema, table_name, column_name, data_type
+       FROM information_schema.columns
+       WHERE table_schema IN ('dream', 'tauth')
+         AND data_type IN ('character varying', 'text', 'jsonb')
+       ORDER BY table_schema, table_name, column_name
+     LOOP
+       EXECUTE format(
+         'SELECT count(*) FROM %I.%I WHERE %I::text LIKE ''%%dst.engtop.top%%''',
+         rec.table_schema, rec.table_name, rec.column_name
+       ) INTO hit_count;
+       IF hit_count > 0 THEN
+         RAISE NOTICE 'HIT: %.%.% (%) -> % rows',
+           rec.table_schema, rec.table_name, rec.column_name, rec.data_type, hit_count;
+       END IF;
+     END LOOP;
+   END $$;
+   ```
+2. **先备份再事务内替换**（对第 1 步扫出的每一列逐个执行）：
+   - `text` / `character varying` 列：
+     ```sql
+     BEGIN;
+     UPDATE <schema>.<table>
+     SET <col> = replace(<col>, 'https://dst.engtop.top', 'https://st.dreamvip.vip')
+     WHERE <col> LIKE '%https://dst.engtop.top%';
+     -- 核对受影响行数无误后再 COMMIT;
+     COMMIT;
+     ```
+   - `jsonb` 列：
+     ```sql
+     BEGIN;
+     UPDATE <schema>.<table>
+     SET <col> = replace(<col>::text, 'https://dst.engtop.top', 'https://st.dreamvip.vip')::jsonb
+     WHERE <col>::text LIKE '%https://dst.engtop.top%';
+     COMMIT;
+     ```
+3. **复检**：再次运行第 1 步扫描脚本，确认输出 **0 条 HIT**。
+
+*(同时，在过渡期内保留我方 EdgeOne 的 `dst.engtop.top` → `st.dreamvip.vip` 301 重定向，可兜底浏览器缓存和外部已分享的旧链接。)*
 
 ### 5.5 新域名全链路验收（`https://v.dreamvip.vip`）
 
@@ -357,17 +414,17 @@ _DST_SECRET_VERSION="projects/YOUR_GCP_PROJECT_NUMBER/secrets/CUSTOMER_DEPLOY_SE
 1. **发布 kill-switch `sw.js` 到旧域**（避免已装在旧域的 PWA 一直命中旧缓存，详见 [`deploy/dream-frontend/DEPLOY-README.md` §5](../deploy/dream-frontend/DEPLOY-README.md)）：
    - 建议先将 `dreamvip.engtop.top` 的根 `sw.js` 指向一个 kill-switch 文件（通过 EdgeOne 规则或单独小桶），让受控客户端执行 `unregister()` 并仅清理 `dream-*` 与 `workbox-precache-*` 缓存。
    - **不要**直接影响客户前端桶（因为 `v.dreamvip.vip` 共用该前端桶的正式 `sw.js`）。
-2. **配置 301 重定向**：在我方 EdgeOne 将 `https://dreamvip.engtop.top/*` **301 跳转**到 `https://v.dreamvip.vip/*`（或保留 `dreamvip-st.engtop.top` → `st.dreamvip.vip` 301 跳转，防止历史分享链接失效）。
+2. **配置 301 重定向**：在我方 EdgeOne 将 `https://dreamvip.engtop.top/*` **301 跳转**到 `https://v.dreamvip.vip/*`（或保留 `dst.engtop.top` → `st.dreamvip.vip` 301 跳转，防止历史分享链接失效）。
 3. **观察期（1–2 周）**：确认我方 EdgeOne 的 `dreamvip.engtop.top` 流量基本归零。
 4. **最终清理**：
    - 从 `S3_PRI_BUCKET` 与 `S3_PUB_BUCKET` 的 CORS 规则中移除 `https://dreamvip.engtop.top`。
    - 从外部第三方白名单中移除 `dreamvip.engtop.top`。
-   - 下线我方 EdgeOne 上的 `dreamvip.engtop.top` 与 `dreamvip-st.engtop.top` 规则。
+   - 下线我方 EdgeOne 上的 `dreamvip.engtop.top` 与 `dst.engtop.top` 规则。
 
 ### 5.7 应急回滚方案
 
 若切换 `v.dreamvip.vip` 当天发现异常（如 DNS 传播、证书、规则漏配）：
 
-1. 将 `dream-backend-prod` 的 `AUTH_BASE_URL`、`CORS_ORIGIN`、`S3_PUB_PUBLIC_DOMAIN` 改回 `dreamvip.engtop.top` / `dreamvip-st.engtop.top`。
+1. 将 `dream-backend-prod` 的 `AUTH_BASE_URL`、`CORS_ORIGIN`、`S3_PUB_PUBLIC_DOMAIN` 改回 `dreamvip.engtop.top` / `dst.engtop.top`。
 2. 因为我方 EdgeOne 规则与旧 CORS 均保留着，用户访问 `https://dreamvip.engtop.top` 可**秒级恢复**。
 3. 修复 `v.dreamvip.vip` EdgeOne 规则后，重新执行 §5.4–§5.5。

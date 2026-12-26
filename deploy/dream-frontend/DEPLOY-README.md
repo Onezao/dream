@@ -79,6 +79,8 @@ _SECRET_VERSION="projects/YOUR_PROJECT_NUMBER/secrets/TENCENT_COS_SECRET_KEY/ver
 | `_ARCHIVE_COS_BUCKET` | `""`（可选） | 伴随归档 `APP_ENV=product` zip 包的目标 COS 桶名；留空时跳过归档（向后兼容）。配置后会在同次构建中复用 `node_modules` 额外执行 `APP_ENV=product npx vite build --outDir dist-product`，校验 `manifest.webmanifest` 后打包上传至 `dream-zip-repo/dream-frontend/product_<TAG_OR_VER>_<MMDDHHMMSS>.zip` |
 | `_ARCHIVE_COS_REGION` | `""`（可选） | 归档桶所在地域；留空时自动继承 `_COS_REGION` |
 | `_ARCHIVE_COS_ENDPOINT` | `""`（可选） | 归档桶 COS S3 Endpoint；留空时自动继承 `_COS_ENDPOINT` |
+| `_ARCHIVE_COS_SECRET_ID` | `""`（跨账号必填） | 归档桶所属腾讯云账号的 SecretId（启用 `_ARCHIVE_COS_BUCKET` 时必填） |
+| `_ARCHIVE_SECRET_VERSION` | `projects/YOUR_GCP_PROJECT_NUMBER/...` | GCP Secret Manager 中存放归档桶 SecretKey 的版本路径（独立于 `_SECRET_VERSION`；触发器中需填写有效 Secret 版本路径） |
 | `_SECRET_VERSION` | `projects/YOUR_GCP_PROJECT_NUMBER/...` | GCP Secret Manager 中存放腾讯云 SecretKey 的版本路径 |
 | `_VITE_API_BASE_URL` | `/api` | 预留构建期 API 基路径变量（当前前端源码默认采用相对路径 `/api` 走同域 EdgeOne 反代，供后续显式配置接入） |
 | `_VITE_APP_BASE` | `/` | 预留 Vue Router `BASE_URL` 构建变量（当前源码默认固定为根路径 `/`） |
