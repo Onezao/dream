@@ -37,6 +37,31 @@ export function validateContactInfo(raw: string): ContactValidationError {
 }
 
 /**
+ * Resolves a directly renderable public URL for a student's avatar without calling
+ * the private `/files/read-url` endpoint (`student_avatar` is a public asset).
+ * Prefers `student.avatarUrl` when present; otherwise accepts only an already-valid `http(s)` URL.
+ */
+export function resolvePublicStudentAvatarUrl(
+  student:
+    | (Pick<RoleScopedStudentDto, 'avatarKey'> & { avatarUrl?: string | null })
+    | null
+    | undefined
+): string {
+  if (!student) {
+    return '';
+  }
+  const directUrl = typeof student.avatarUrl === 'string' ? student.avatarUrl.trim() : '';
+  if (/^https?:\/\//i.test(directUrl)) {
+    return directUrl;
+  }
+  const keyOrUrl = typeof student.avatarKey === 'string' ? student.avatarKey.trim() : '';
+  if (/^https?:\/\//i.test(keyOrUrl)) {
+    return keyOrUrl;
+  }
+  return '';
+}
+
+/**
  * Fetches a short-lived signed read URL for a student's private ClassIn QR image.
  */
 export async function fetchStudentClassinQrReadUrl(

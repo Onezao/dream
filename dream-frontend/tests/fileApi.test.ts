@@ -1,10 +1,14 @@
 /** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
 
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   FileBizType,
+  PRIVATE_RESOURCE_TYPES,
   getPresignedUploadUrl,
   getPrivateReadUrl,
 } from '../src/api/file';
+import { resolvePublicStudentAvatarUrl } from '../src/utils/studentContact';
 
 describe('file API (getPresignedUploadUrl & getPrivateReadUrl)', () => {
   const origFetch = global.fetch;
@@ -124,5 +128,58 @@ describe('file API (getPresignedUploadUrl & getPrivateReadUrl)', () => {
         resourceId: 'trf000000001',
       })
     ).rejects.toThrow();
+  });
+
+  it('exports the exact PRIVATE_RESOURCE_TYPES allowlist without student_profile', () => {
+    expect(PRIVATE_RESOURCE_TYPES).toEqual([
+      'student_classin_qr',
+      'teacher_classin_qr',
+      'monitor_wechat_qr',
+      'course_order',
+      'credit_deduction',
+      'transfer_order',
+      'salary_report',
+    ]);
+    expect(PRIVATE_RESOURCE_TYPES).not.toContain('student_profile');
+  });
+
+  it('resolves public student avatar URLs without calling /files/read-url', () => {
+    expect(
+      resolvePublicStudentAvatarUrl({
+        avatarKey: 'dream/students/avatars/abc.webp',
+        avatarUrl: 'https://cdn.example.com/dream/students/avatars/abc.webp',
+      })
+    ).toBe('https://cdn.example.com/dream/students/avatars/abc.webp');
+
+    expect(
+      resolvePublicStudentAvatarUrl({
+        avatarKey: 'https://cdn.example.com/dream/students/avatars/direct.webp',
+      })
+    ).toBe('https://cdn.example.com/dream/students/avatars/direct.webp');
+
+    expect(
+      resolvePublicStudentAvatarUrl({
+        avatarKey: 'dream/students/avatars/only-key.webp',
+      })
+    ).toBe('');
+
+    expect(resolvePublicStudentAvatarUrl(null)).toBe('');
+  });
+
+  it('prevents StudentListView and StudentDetailView from using private read-url for student_profile', () => {
+    const listView = fs.readFileSync(
+      path.resolve(__dirname, '../src/views/students/StudentListView.vue'),
+      'utf8'
+    );
+    const detailView = fs.readFileSync(
+      path.resolve(__dirname, '../src/views/students/StudentDetailView.vue'),
+      'utf8'
+    );
+
+    for (const source of [listView, detailView]) {
+      expect(source).not.toContain('student_profile');
+      expect(source).not.toContain('getPrivateReadUrl');
+      expect(source).toContain('resolvePublicStudentAvatarUrl');
+    }
   });
 });

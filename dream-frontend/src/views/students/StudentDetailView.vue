@@ -1135,7 +1135,6 @@ import {
 import { useAuthStore } from '../../stores/auth';
 import { usePageHeaderStore } from '../../stores/pageHeader';
 import { useProfileStore } from '../../stores/profile';
-import { getPrivateReadUrl } from '../../api/file';
 import { uploadProportionalWebpAsset } from '../../api/staff';
 import { extractApiErrorCode, parseApiFormError } from '../../utils/apiError';
 import {
@@ -1145,6 +1144,7 @@ import {
 import {
   copyTextToClipboard,
   fetchStudentClassinQrReadUrl,
+  resolvePublicStudentAvatarUrl,
   resolveStudentContact,
   validateContactInfo,
 } from '../../utils/studentContact';
@@ -1586,23 +1586,8 @@ function releaseBasicAvatarObjectUrl(): void {
 }
 
 async function refreshAvatarPreview(generation = loadGeneration): Promise<void> {
-  const profile = drawer.value?.profile;
-  if (!profile || !profile.avatarKey) {
-    if (generation === loadGeneration) avatarPreviewUrl.value = '';
-    return;
-  }
-  try {
-    const res = await getPrivateReadUrl({
-      key: profile.avatarKey,
-      resourceType: 'student_profile',
-      resourceId: profile.id,
-    });
-    if (generation !== loadGeneration) return;
-    avatarPreviewUrl.value = res.readUrl || '';
-  } catch {
-    if (generation !== loadGeneration) return;
-    avatarPreviewUrl.value = '';
-  }
+  if (generation !== loadGeneration) return;
+  avatarPreviewUrl.value = resolvePublicStudentAvatarUrl(drawer.value?.profile);
 }
 
 function openAvatarPreview(): void {

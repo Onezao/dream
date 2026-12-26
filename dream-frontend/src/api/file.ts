@@ -34,9 +34,21 @@ export interface GetUploadUrlInput {
   fileName?: string;
 }
 
+export const PRIVATE_RESOURCE_TYPES = [
+  'student_classin_qr',
+  'teacher_classin_qr',
+  'monitor_wechat_qr',
+  'course_order',
+  'credit_deduction',
+  'transfer_order',
+  'salary_report',
+] as const;
+
+export type PrivateResourceType = (typeof PRIVATE_RESOURCE_TYPES)[number];
+
 export interface GetPrivateReadUrlInput {
   key: string;
-  resourceType: string;
+  resourceType: PrivateResourceType;
   resourceId: string;
 }
 

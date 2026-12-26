@@ -920,7 +920,6 @@ import {
   DreamImagePreviewModal,
   DreamModal,
 } from '../../components/ui';
-import { getPrivateReadUrl } from '../../api/file';
 import {
   listAdminMonitors,
   uploadProportionalWebpAsset,
@@ -930,6 +929,7 @@ import { parseApiFormError } from '../../utils/apiError';
 import {
   copyTextToClipboard,
   fetchStudentClassinQrReadUrl,
+  resolvePublicStudentAvatarUrl,
   resolveStudentContact,
   validateContactInfo,
 } from '../../utils/studentContact';
@@ -1301,25 +1301,14 @@ function formatShortDate(iso: string | null): string {
   return iso.slice(0, 10);
 }
 
-async function resolveAvatarUrls(list: RoleScopedStudentDto[]) {
-  const pending = list.filter((s) => s.avatarKey && !avatarUrlMap[s.id]);
-  await Promise.all(
-    pending.map(async (student) => {
-      if (!student.avatarKey) return;
-      try {
-        const res = await getPrivateReadUrl({
-          key: student.avatarKey,
-          resourceType: 'student_profile',
-          resourceId: student.id,
-        });
-        if (res.readUrl) {
-          avatarUrlMap[student.id] = res.readUrl;
-        }
-      } catch {
-        // Fallback silently to initial circle when presigned URL is unavailable.
-      }
-    })
-  );
+function resolveAvatarUrls(list: RoleScopedStudentDto[]) {
+  for (const student of list) {
+    if (avatarUrlMap[student.id]) continue;
+    const url = resolvePublicStudentAvatarUrl(student);
+    if (url) {
+      avatarUrlMap[student.id] = url;
+    }
+  }
 }
 
 async function loadStudents() {
@@ -1328,7 +1317,7 @@ async function loadStudents() {
   try {
     if (role.value === 'parent') {
       students.value = await listParentStudents(true);
-      await resolveAvatarUrls(students.value);
+      resolveAvatarUrls(students.value);
     } else if (role.value === 'monitor') {
       const [allList, trialList] = await Promise.all([
         listMonitorStudents().catch(() => [] as MonitorStudentDto[]),
@@ -1339,10 +1328,10 @@ async function loadStudents() {
         merged.set(item.id, item);
       }
       students.value = Array.from(merged.values());
-      await resolveAvatarUrls(students.value);
+      resolveAvatarUrls(students.value);
     } else if (role.value === 'teacher') {
       students.value = await listTeacherStudents();
-      await resolveAvatarUrls(students.value);
+      resolveAvatarUrls(students.value);
     } else {
       const [allList, segments, monitors] = await Promise.all([
         listAdminStudents().catch(() => [] as AdminStudentDto[]),
@@ -1362,7 +1351,7 @@ async function loadStudents() {
         merged.set(item.id, item);
       }
       adminAllStudents.value = Array.from(merged.values());
-      await resolveAvatarUrls(adminAllStudents.value);
+      resolveAvatarUrls(adminAllStudents.value);
     }
   } catch (err) {
     errorMessage.value = err instanceof Error ? err.message : t('common.loadFailed');

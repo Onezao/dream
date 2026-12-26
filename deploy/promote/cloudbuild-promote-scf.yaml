@@ -26,6 +26,10 @@ steps:
       - |
         set -euo pipefail
 
+        # Trim leading/trailing whitespace (including pasted spaces/newlines)
+        ZIP_FILE_NAME=$(printf '%s' "$${ZIP_FILE_NAME}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+        SRC_OBJECT_DIR=$(printf '%s' "$${SRC_OBJECT_DIR}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+
         if [ -z "$${ZIP_FILE_NAME}" ] || [ "$${ZIP_FILE_NAME}" = "YOUR_ZIP_FILE_NAME.zip" ]; then
           echo "❌ _ZIP_FILE_NAME is required (e.g. v0.1.70_1225124300.zip)."
           exit 1
@@ -116,6 +120,7 @@ steps:
 
         SRC_DIR=$(cat /workspace/CLEAN_DIR)
         FILE_NAME=$(cat /workspace/ZIP_FILE_NAME)
+        DST_OBJECT_DIR=$(printf '%s' "$${DST_OBJECT_DIR}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
         TARGET_DIR="$${DST_OBJECT_DIR:-$${SRC_DIR}}"
         TARGET_DIR="$${TARGET_DIR#/}"
         TARGET_DIR="$${TARGET_DIR%/}"
@@ -155,6 +160,7 @@ steps:
         set -euo pipefail
 
         DST_KEY=$(cat /workspace/DST_KEY)
+        DST_SCF_FUNCTION_NAME=$(printf '%s' "$${DST_SCF_FUNCTION_NAME}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
         if [ -z "$${DST_SCF_FUNCTION_NAME}" ] || [ "$${DST_SCF_FUNCTION_NAME}" = "YOUR_CUSTOMER_SCF_FUNCTION_NAME" ]; then
           echo "❌ _DST_SCF_FUNCTION_NAME is required."
           exit 1
