@@ -67,6 +67,8 @@ steps:
       - "VITE_API_BASE_URL=$_VITE_API_BASE_URL"
       - "VITE_APP_BASE=$_VITE_APP_BASE"
       - "VITE_ALLOWED_MEDIA_DOMAINS=$_VITE_ALLOWED_MEDIA_DOMAINS"
+      - "VITE_ICP_NUMBER=$_VITE_ICP_NUMBER"
+      - "VITE_PSB_ICP_NUMBER=$_VITE_PSB_ICP_NUMBER"
 
   # 2. Sync static assets to Tencent Cloud COS with strict/long cache separation
   - name: "amazon/aws-cli"
@@ -200,6 +202,8 @@ substitutions:
   _VITE_API_BASE_URL: "/api"
   _VITE_APP_BASE: "/"
   _VITE_ALLOWED_MEDIA_DOMAINS: "dream.engtop.top,st.engtop.top"
+  _VITE_ICP_NUMBER: ""
+  _VITE_PSB_ICP_NUMBER: ""
   _COS_BUCKET: "YOUR_FRONTEND_COS_BUCKET"
   _COS_REGION: "YOUR_COS_REGION"
   _COS_ENDPOINT: "https://cos.YOUR_COS_REGION.myqcloud.com"

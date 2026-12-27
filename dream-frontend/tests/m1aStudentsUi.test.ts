@@ -865,5 +865,50 @@ describe('Student Profile Frontend API, Route Guards & Visibility Rules', () => 
       );
       setLocale('zh-CN');
     });
+
+    it('routes admin and monitor to /calendar with from=students in StudentDetailView.goToSchedule', () => {
+      const start = detailSrc.indexOf('function goToSchedule(): void {');
+      const end = detailSrc.indexOf('function goToAvailabilityBoard(): void {');
+      expect(start).toBeGreaterThan(-1);
+      expect(end).toBeGreaterThan(start);
+
+      const fnSource = detailSrc
+        .slice(start, end)
+        .replace('function goToSchedule(): void', 'function goToSchedule()');
+
+      const runGoToSchedule = (role: string, studentId: string, profileId?: string) => {
+        const push = jest.fn();
+        const runner = new Function(
+          'props',
+          'drawer',
+          'router',
+          `${fnSource}; goToSchedule();`
+        );
+        runner(
+          { role, studentId },
+          { value: profileId ? { profile: { id: profileId } } : null },
+          { push }
+        );
+        return push;
+      };
+
+      for (const staffRole of ['admin', 'monitor'] as const) {
+        const push = runGoToSchedule(staffRole, 'stu-fallback', 'stu-profile-1');
+        expect(push).toHaveBeenCalledTimes(1);
+        expect(push).toHaveBeenCalledWith({
+          path: '/calendar',
+          query: { studentProfileId: 'stu-profile-1', from: 'students' },
+        });
+      }
+
+      for (const familyOrTeacherRole of ['parent', 'teacher'] as const) {
+        const push = runGoToSchedule(familyOrTeacherRole, 'stu-fallback', 'stu-profile-2');
+        expect(push).toHaveBeenCalledTimes(1);
+        expect(push).toHaveBeenCalledWith({
+          path: `/${familyOrTeacherRole}/schedule`,
+          query: { studentProfileId: 'stu-profile-2' },
+        });
+      }
+    });
   });
 });

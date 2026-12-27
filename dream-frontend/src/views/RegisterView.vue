@@ -231,11 +231,12 @@
       </form>
 
       <!-- Back to Login -->
-      <div class="mt-auto pt-8 text-center max-w-md w-full mx-auto">
+      <div class="mt-6 pt-2 text-center max-w-md w-full mx-auto">
         <router-link to="/login" class="text-[12px] text-indigo-600 font-semibold hover:text-indigo-700">
           {{ t('auth.register.hasAccount') }}
         </router-link>
       </div>
+      <IcpFooter />
     </div>
   </div>
 </template>
@@ -250,7 +251,7 @@ import {
   Checkbox as TCheckbox,
   Icon as TIcon,
 } from 'tdesign-mobile-vue';
-import { DreamButton } from '../components/ui';
+import { DreamButton, IcpFooter } from '../components/ui';
 import { useAuthStore } from '../stores/auth';
 import { getCaptcha, sendCode } from '../api/auth';
 import { loadPolicyDocument } from '../utils/policyLoader';

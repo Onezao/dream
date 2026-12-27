@@ -168,6 +168,7 @@
           </router-link>
         </div>
       </div>
+      <IcpFooter />
     </div>
   </div>
 </template>
@@ -184,6 +185,7 @@ import {
   Icon as TIcon,
 } from 'tdesign-mobile-vue';
 import { useAuthStore } from '../stores/auth';
+import { IcpFooter } from '../components/ui';
 import { getCaptcha, sendCode } from '../api/auth';
 import { setLocale } from '../i18n';
 import { extractApiErrorCode, resolveApiErrorMessage } from '../utils/apiError';

@@ -12,3 +12,4 @@ export { default as DreamFormInput } from './DreamFormInput.vue';
 export { default as DreamFormTextarea } from './DreamFormTextarea.vue';
 export { default as DreamDrawerSelect } from './DreamDrawerSelect.vue';
 export { default as DreamImagePreviewModal } from './DreamImagePreviewModal.vue';
+export { default as IcpFooter } from './IcpFooter.vue';

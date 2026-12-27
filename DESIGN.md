@@ -331,9 +331,9 @@
 #### 1. 按钮与卡内动作分级规范 (Button & In-Card Action Hierarchy)
 | 按钮级别 | 适用场景 | 标准 Tailwind 类名 | 视觉表现与交互规范 |
 | :--- | :--- | :--- | :--- |
-| **主要按钮 (Primary CTA)** | 表单最终提交、确认收款、确认排课、购课结案 | `bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl h-11 px-5 font-semibold text-[16px] shadow-sm active:scale-[0.98] transition-all` | 全屏/弹窗内唯一焦点主按钮；允许极轻 `shadow-sm`，卡片仍 `shadow-none`；严禁单屏多个主按钮并列。 |
-| **次要按钮 (Secondary Action)** | 取消、返回、修改草稿、查看修改日志、重置筛选 | `border border-slate-300 bg-white text-slate-800 hover:bg-slate-50 rounded-xl h-11 px-4 font-medium text-[14px] active:bg-slate-100 transition-colors` | 白底深灰字，与主按钮平权；严禁弱对比灰字。 |
-| **破坏性按钮 (Danger / Destructive)** | 提前结课解散、作废单据、清退课次、拒绝退款 | `border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 rounded-xl h-11 px-4 font-semibold text-[14px]` 或确认终态时的 `bg-rose-600 text-white` | 浅红警示底配深红字；点击强二次确认。 |
+| **主要按钮 (Primary CTA)** | 表单最终提交、确认收款、确认排课、购课结案 | `bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl h-10 px-4 font-semibold text-[14px] shadow-sm active:scale-[0.98] transition-all` | 全屏/弹窗内唯一焦点主按钮；允许极轻 `shadow-sm`，卡片仍 `shadow-none`；严禁单屏多个主按钮并列。 |
+| **次要按钮 (Secondary Action)** | 取消、返回、修改草稿、查看修改日志、重置筛选 | `border border-slate-300 bg-white text-slate-800 hover:bg-slate-50 rounded-xl h-9 px-3.5 font-medium text-[14px] active:bg-slate-100 transition-colors` | 白底深灰字，与主按钮平权；严禁弱对比灰字。 |
+| **破坏性按钮 (Danger / Destructive)** | 提前结课解散、作废单据、清退课次、拒绝退款 | `border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 rounded-xl h-9 px-3.5 font-semibold text-[14px]` 或确认终态时的 `bg-rose-600 text-white` | 浅红警示底配深红字；点击强二次确认。 |
 | **卡内紧凑小按钮 (Compact In-Card Action Pill)** | **卡片内触发待办核销、审批、调度或对象选取等状态变更动作**（如 `指派代课`、`确认收款`、`立即排课`、`选取`） | 统一 `h-7 rounded-lg px-2.5 text-[12px] font-bold whitespace-nowrap transition`：<br>• 浅红紧急卡：`border border-rose-200 bg-white text-rose-700 hover:bg-rose-50`<br>• 浅黄提醒卡：`border border-amber-300 bg-white text-amber-900 hover:bg-amber-50`<br>• 中性卡直接操作：`border border-indigo-200 bg-indigo-50/80 text-indigo-700 hover:bg-indigo-100/70` | 高度固定 `28px`；单张卡片右侧最多 1 个。 |
 | **文字链动作 (Text Link Action)** | **卡片内纯跳转 / 只读查看 / 无业务状态变更**（如 `查看详情 →`、`学员档案 →`、`进入 ClassIn →`） | `inline-flex items-center gap-0.5 text-[12px] font-semibold text-indigo-600 hover:text-indigo-700 whitespace-nowrap hover:underline` | 仅用于只读穿透与跳转；需要审批/核销的待办主动作不得降格为文字链。 |
 

@@ -1598,6 +1598,13 @@ function openAvatarPreview(): void {
 // Navigation shortcuts
 function goToSchedule(): void {
   const studentProfileId = drawer.value?.profile.id ?? props.studentId;
+  if (props.role === 'admin' || props.role === 'monitor') {
+    void router.push({
+      path: '/calendar',
+      query: { studentProfileId, from: 'students' },
+    });
+    return;
+  }
   void router.push({
     path: `/${props.role}/schedule`,
     query: { studentProfileId },

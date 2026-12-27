@@ -92,8 +92,9 @@ describe('Dream UI Primitives Tokens & Contracts', () => {
       const cls = getButtonClasses('primary');
       expect(cls).toContain('bg-indigo-600');
       expect(cls).toContain('hover:bg-indigo-700');
-      expect(cls).toContain('h-11');
-      expect(cls).toContain('text-[16px]');
+      expect(cls).toContain('h-10');
+      expect(cls).toContain('px-4');
+      expect(cls).toContain('text-[14px]');
       expect(cls).toContain('whitespace-nowrap');
       expect(cls).toContain('shrink-0');
       expect(cls).not.toContain('teal');
@@ -104,7 +105,8 @@ describe('Dream UI Primitives Tokens & Contracts', () => {
       expect(cls).toContain('border-slate-300');
       expect(cls).toContain('bg-white');
       expect(cls).toContain('text-slate-800');
-      expect(cls).toContain('h-11');
+      expect(cls).toContain('h-9');
+      expect(cls).toContain('px-3.5');
       expect(cls).toContain('text-[14px]');
       expect(cls).toContain('whitespace-nowrap');
       expect(cls).toContain('shrink-0');
@@ -115,7 +117,9 @@ describe('Dream UI Primitives Tokens & Contracts', () => {
       expect(cls).toContain('border-rose-200');
       expect(cls).toContain('bg-rose-50');
       expect(cls).toContain('text-rose-700');
-      expect(cls).toContain('h-11');
+      expect(cls).toContain('h-9');
+      expect(cls).toContain('px-3.5');
+      expect(cls).toContain('text-[14px]');
       expect(cls).toContain('whitespace-nowrap');
       expect(cls).toContain('shrink-0');
     });
