@@ -1,26 +1,26 @@
 ---
-title: Dream Privacy Policy
-version: "1.0.0"
+title: DreamVip Privacy Policy
+version: "1.0.1"
 effectiveDate: "2026-01-01"
 ---
 
-DreamVIP ("we" or "us") values your personal information and family privacy. This Privacy Policy explains how **Dream** collects, uses, stores, and protects your information, as well as your rights regarding that information.
+DreamVip ("we" or "us") values your personal information and family privacy. This Privacy Policy explains how **DreamVip** collects, uses, stores, and protects your information, as well as your rights regarding that information.
 
 ## 1. Information We Collect
 
-We collect only the minimum information necessary to provide academic scheduling, teaching collaboration, and settlement services:
+We collect only the minimum information necessary to provide academic scheduling and teaching collaboration services:
 
 1. **Account & Identity Information**: Phone number, email address, login credentials, assigned role, and display name/nickname.
 2. **Role-Specific Profile Information**:
    - **Parents & Students**: Student profiles created by parents (name/nickname, study notes, and preferred scheduling slots).
    - **Teachers & Monitors**: Teaching profile summaries, availability schedules, classroom QR codes (e.g., ClassIn), and contact QR codes voluntarily uploaded for authorized scope display.
-3. **Academic & Transaction Records**: Class schedules, leave/reschedule/substitute logs, attendance records, courseware progress, purchase orders, remaining credits, and payout/commission statements.
+3. **Academic & Course Records**: Class schedules, leave/reschedule/substitute logs, attendance records, courseware progress, course orders, and remaining credit records.
 4. **Security & Audit Logs**: Essential operational timestamps, action types, and sanitized diagnostic logs for security and audit traceability. Sensitive fields are masked before logging.
 
 ## 2. How We Use Information
 
 1. **Core Service Delivery**: Enabling class booking, calendar syncing, class reminders, attendance tracking, and multi-child profile switching.
-2. **Billing & Audit Traceability**: Verifying class pack orders, transfers, teacher payouts, and monitor settlements.
+2. **Operational & Audit Traceability**: Verifying course orders, remaining credits, and course transfers for operational reference and compliance retention.
 3. **Role Isolation & Least-Privilege Visibility**:
    - **Workspace Isolation**: Admins, Monitors, Teachers, and Parents can only access data bound to their role and authorized relationships.
    - **Family Data Protection**: Parent phone numbers and billing details are hidden from unrelated teachers or other families. Student "preferred schedule slots" are used solely for scheduling reference and remain hidden from teachers.
@@ -47,7 +47,7 @@ Student profiles for minors must be created and managed by their parents or lega
 Subject to applicable laws and Platform rules, you may:
 1. View and update your account profile, student profiles, and preferences within your workspace;
 2. Replace or clear contact/classroom QR codes you have uploaded at any time;
-3. Request account deletion or removal of non-essential data through a Platform administrator once all active credits and pending settlements are resolved.
+3. Request account deletion or removal of non-essential data through a Platform administrator once all active credits and pending records are resolved.
 
 ## 7. Policy Updates & Contact
 

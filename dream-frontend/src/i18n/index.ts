@@ -2089,7 +2089,7 @@ export const messages = {
       },
       login: {
         title: '欢迎登录',
-        subtitle: 'Dream 教务排课与分账管理系统',
+        subtitle: 'DreamVip 教务排课管理系统',
         rememberMe: '记住我（保持 7 天登录态）',
         submit: '立即登录',
         submitting: '登录中...',
@@ -2107,7 +2107,7 @@ export const messages = {
       },
       register: {
         title: '创建账号',
-        subtitle: '使用电子邮箱注册 Dream 教务与分账管理系统',
+        subtitle: '使用电子邮箱注册 DreamVip 教务排课管理系统',
         nickname: '昵称',
         nicknamePlaceholder: '请输入昵称（1–30 个字符）',
         nicknameRequired: '请输入昵称',
