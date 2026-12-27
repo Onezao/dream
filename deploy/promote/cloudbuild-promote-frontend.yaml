@@ -108,9 +108,9 @@ steps:
 
         MANIFEST_ID=$(jq -r '.id // ""' "$${DIST_DIR}/manifest.webmanifest")
         MANIFEST_NAME=$(jq -r '.name // ""' "$${DIST_DIR}/manifest.webmanifest")
-        if [ "$${MANIFEST_ID}" != "/dream-product/" ] || [ "$${MANIFEST_NAME}" != "Dream 教务排课" ]; then
+        if [ "$${MANIFEST_ID}" != "/dream-product/" ] || [ "$${MANIFEST_NAME}" != "DreamVip" ]; then
           echo "❌ Product identity gate failed! Refusing to deploy non-product build."
-          echo "   Expected id=/dream-product/, name=Dream 教务排课"
+          echo "   Expected id=/dream-product/, name=DreamVip"
           echo "   Got      id=$${MANIFEST_ID}, name=$${MANIFEST_NAME}"
           exit 1
         fi
