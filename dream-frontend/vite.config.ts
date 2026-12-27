@@ -41,9 +41,9 @@ const envIdentity: Record<AppEnv, EnvIdentity> = {
     themeColor: '#0f172a',
     backgroundColor: '#ffffff',
     manifestId: '/dream-product/',
-    icon192: '/icons/pwa-192-v1.png',
-    icon512: '/icons/pwa-512-v1.png',
-    appleIcon: '/icons/apple-touch-v1.png',
+    icon192: '/icons/pwa-192-v2.png',
+    icon512: '/icons/pwa-512-v2.png',
+    appleIcon: '/icons/apple-touch-v2.png',
   },
 };
 

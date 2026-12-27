@@ -148,9 +148,9 @@ describe('M0 PWA build foundation and dual-environment config', () => {
       "shortName: 'Dream'",
       "themeColor: '#0f172a'",
       "manifestId: '/dream-product/'",
-      "icon192: '/icons/pwa-192-v1.png'",
-      "icon512: '/icons/pwa-512-v1.png'",
-      "appleIcon: '/icons/apple-touch-v1.png'",
+      "icon192: '/icons/pwa-192-v2.png'",
+      "icon512: '/icons/pwa-512-v2.png'",
+      "appleIcon: '/icons/apple-touch-v2.png'",
       'id: identity.manifestId',
       "lang: 'zh-CN',",
       'name: identity.name',
@@ -211,11 +211,11 @@ describe('M0 PWA build foundation and dual-environment config', () => {
   it('ships versioned environment-specific icon assets in all required sizes', () => {
     const iconsDir = path.resolve(__dirname, '../public/icons');
     const expectedIcons = [
-      ['pwa-192-v1.png', 192],
-      ['pwa-512-v1.png', 512],
+      ['pwa-192-v2.png', 192],
+      ['pwa-512-v2.png', 512],
       ['pwa-192-test-v1.png', 192],
       ['pwa-512-test-v1.png', 512],
-      ['apple-touch-v1.png', 180],
+      ['apple-touch-v2.png', 180],
       ['apple-touch-test-v1.png', 180],
     ] as const;
 
