@@ -5,6 +5,7 @@ import { clearAccountL3Snapshots, clearL3Snapshots } from '../utils/l3Cache';
 import { beginWrite } from '../utils/pwaLifecycle';
 
 export type BusinessRole = 'admin' | 'monitor' | 'teacher' | 'parent';
+export type AccountGender = 'male' | 'female' | 'unknown';
 
 export interface DreamContext {
   accountId?: string;
@@ -446,7 +447,7 @@ export function updateUser(data: {
   data?: Record<string, unknown>;
   username?: string;
   avatar?: string;
-  gender?: string;
+  gender?: AccountGender;
 }) {
   return request('/api/auth/v1/user', {
     method: 'PUT',

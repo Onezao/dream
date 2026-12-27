@@ -377,7 +377,7 @@
                     ? 'border-indigo-500 bg-indigo-50/60 text-indigo-950 ring-1 ring-indigo-500'
                     : 'border-slate-200 bg-slate-50/60 text-slate-700 hover:bg-slate-100'
                 "
-                @click="editForm.gender = editForm.gender === opt.value ? '' : opt.value"
+                @click="editForm.gender = opt.value"
               >
                 {{ opt.label }}
               </button>
@@ -547,7 +547,7 @@ import { useI18n } from 'vue-i18n';
 import { Toast, Icon as TIcon } from 'tdesign-mobile-vue';
 import { useAuthStore } from '../stores/auth';
 import { useProfileStore } from '../stores/profile';
-import { updateMePreferences, requestAvatarUploadUrl } from '../api/auth';
+import { updateMePreferences, requestAvatarUploadUrl, type AccountGender } from '../api/auth';
 import { getPrivateReadUrl, uploadFileToPresignedUrl } from '../api/file';
 import {
   getMyTeacherProfile,
@@ -715,14 +715,21 @@ const editForm = reactive({
   nickname: '',
   firstName: '',
   lastName: '',
-  gender: '',
+  gender: 'unknown' as AccountGender,
   avatar: '',
 });
 
-const genderOptions = computed(() => [
+function normalizeAccountGender(value?: string): AccountGender {
+  if (value === 'male' || value === 'female' || value === 'unknown') {
+    return value;
+  }
+  return 'unknown';
+}
+
+const genderOptions = computed<Array<{ value: AccountGender; label: string }>>(() => [
   { value: 'male', label: t('auth.profile.genderMale') },
   { value: 'female', label: t('auth.profile.genderFemale') },
-  { value: 'undisclosed', label: t('auth.profile.genderUndisclosed') },
+  { value: 'unknown', label: t('auth.profile.genderUndisclosed') },
 ]);
 
 const kidsDesc = computed(() =>
@@ -1193,7 +1200,7 @@ function openEdit(type: 'nickname' | 'avatar') {
     editForm.firstName =
       authStore.userInfo?.firstName || authStore.userInfo?.first_name || '';
     editForm.lastName = authStore.userInfo?.lastName || authStore.userInfo?.last_name || '';
-    editForm.gender = authStore.userInfo?.gender || '';
+    editForm.gender = normalizeAccountGender(authStore.userInfo?.gender);
   } else if (type === 'avatar') {
     editPopup.title = t('auth.profile.updateAvatar');
     editForm.avatar = authStore.userInfo?.avatar || authStore.userInfo?.avatar_url || '';
@@ -1217,7 +1224,7 @@ async function handleSave() {
         nickname: editForm.nickname.trim(),
         firstName: editForm.firstName.trim() || undefined,
         lastName: editForm.lastName.trim() || undefined,
-        gender: editForm.gender || undefined,
+        gender: normalizeAccountGender(editForm.gender),
       });
       Toast({ message: t('auth.profile.nicknameSuccess'), theme: 'success' });
       editPopup.visible = false;

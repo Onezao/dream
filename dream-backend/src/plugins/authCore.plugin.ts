@@ -26,6 +26,7 @@ import {
 import type { AppConfig } from '../config/env.config.js';
 import { DreamValidationService } from './dreamValidation.service.js';
 import { authBodyPolicyHook } from './authBodyPolicy.js';
+import { dreamEmailTemplateRenderer } from './emailTemplates.js';
 import crypto from 'crypto';
 
 function normalizePem(value: string): string {
@@ -172,34 +173,12 @@ export async function registerAuthCorePlugin(
   const deliveryClient =
     deliveryEndpoint && deliveryPsk ? new DeliveryClient(deliveryEndpoint, deliveryPsk) : null;
 
-  const notificationAdapter = {
-    sendEmail: async (to: string, subject: string, html: string, text?: string) => {
-      if (!deliveryClient) {
-        if (config.NODE_ENV === 'production') {
-          throw new Error(
-            'DELIVERY_ENDPOINT and DELIVERY_PSK are required for production email delivery'
-          );
-        }
-        logger.info(`[DEV EMAIL] to=${to} subject=${subject}`);
-        return { mocked: true };
-      }
-      return deliveryClient.sendEmail(to, subject, html, text);
-    },
-    sendSmsVerificationCode: async (to: string, _code: string, _validMins?: number) => {
-      if (config.NODE_ENV === 'production') {
-        throw new Error('SMS login/verification is disabled in Dream');
-      }
-      logger.info(`[DEV SMS] to=${to}`);
-      return { mocked: true };
-    },
-  };
-
   const verificationCodeService = new VerificationCodeService({
     db: dbAdapter,
     cache,
     delivery: deliveryClient ?? undefined,
-    notification: notificationAdapter,
     systemConfig: systemConfigService,
+    emailTemplateRenderer: dreamEmailTemplateRenderer,
     logger,
   });
 
@@ -209,36 +188,19 @@ export async function registerAuthCorePlugin(
     jwt: jwtProvider,
     captcha: captchaProvider,
     delivery: deliveryClient ?? undefined,
-    notification: notificationAdapter,
     verificationCode: verificationCodeService,
     systemConfig: systemConfigService,
     validation: validationService,
     storage: storageService,
+    emailTemplateRenderer: dreamEmailTemplateRenderer,
     logger,
   });
 
   const authController = new AuthController(authService);
+  // dream 协议正文由前端本地 Markdown 与 /api/dream/v1/policies/current 提供，
+  // 不再依赖 cms.documents；此处仅以零 DB 空实现满足 auth-core 插件签名。
   const policyController = new PolicyController({
-    getByFilename: async (filename: string) => {
-      const rows = await executeQuery<{
-        id: string;
-        filename: string;
-        version: number;
-        title_zh_cn: string;
-        content_zh_cn: string;
-        title_en_us: string;
-        content_en_us: string;
-        updated_at: string;
-      }>(
-        `SELECT id, filename, version, title_zh_cn, content_zh_cn, title_en_us, content_en_us, updated_at 
-         FROM cms.documents 
-         WHERE filename = $1 AND status = 'published' 
-         ORDER BY version DESC 
-         LIMIT 1`,
-        [filename]
-      );
-      return rows[0] || null;
-    },
+    getByFilename: async () => null,
   });
   const verificationCodeController = new VerificationCodeController(
     verificationCodeService,

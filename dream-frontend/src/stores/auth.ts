@@ -13,6 +13,7 @@ import {
   getMeContext as apiGetMeContext,
   deactivateAccount as apiDeactivateAccount,
   clearAuthStorage,
+  type AccountGender,
   type BusinessRole,
   type DreamContext,
 } from '../api/auth';
@@ -252,7 +253,7 @@ export const useAuthStore = defineStore('auth', () => {
     firstName?: string;
     lastName?: string;
     avatar?: string;
-    gender?: string;
+    gender?: AccountGender;
   }) {
     const payload: Parameters<typeof apiUpdateUser>[0] = {
       firstName: data.firstName,
