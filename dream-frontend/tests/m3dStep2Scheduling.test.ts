@@ -212,86 +212,86 @@ describe('M3D Step 2 Teacher Calendar Scheduling Draft Mode', () => {
   });
 
   describe('locateCycleWeekByOffset & isWithinTempWindowUtc8', () => {
-    it('locates cycleOffset and weekIndex matching DEFAULT_CYCLE_ANCHOR 2026-01-05', () => {
-      expect(DEFAULT_CYCLE_ANCHOR).toBe('2026-01-05');
-      // 2026-12-07 is Monday (48 weeks after 2026-01-05 = cycle 12, week 1)
-      const ms = Date.parse('2026-12-09T02:00:00Z'); // 2026-12-09 10:00 UTC+8
+    it('locates cycleOffset and weekIndex matching DEFAULT_CYCLE_ANCHOR 2026-12-28', () => {
+      expect(DEFAULT_CYCLE_ANCHOR).toBe('2026-12-28');
+      // 2026-12-28 is Monday (cycle 0, week 1)
+      const ms = Date.parse('2026-12-30T02:00:00Z'); // 2026-12-30 10:00 UTC+8
       const w0 = locateCycleWeekByOffset(0, ms);
       expect(w0).toEqual({
         cycleOffset: 0,
         weekIndex: 1,
-        targetMonday: '2026-12-07',
+        targetMonday: '2026-12-28',
       });
 
       const w1 = locateCycleWeekByOffset(1, ms);
       expect(w1).toEqual({
         cycleOffset: 0,
         weekIndex: 2,
-        targetMonday: '2026-12-14',
+        targetMonday: '2027-01-04',
       });
 
-      // Crossing cycle boundary from week 4 (2026-12-28) -> next week (2027-01-04) increments cycleOffset
-      const w4Ms = Date.parse('2026-12-30T02:00:00Z');
+      // Crossing cycle boundary from week 4 (2027-01-18) -> next week (2027-01-25) increments cycleOffset
+      const w4Ms = Date.parse('2027-01-20T02:00:00Z');
       expect(locateCycleWeekByOffset(0, w4Ms)).toEqual({
         cycleOffset: 0,
         weekIndex: 4,
-        targetMonday: '2026-12-28',
+        targetMonday: '2027-01-18',
       });
       expect(locateCycleWeekByOffset(1, w4Ms)).toEqual({
         cycleOffset: 1,
         weekIndex: 1,
-        targetMonday: '2027-01-04',
+        targetMonday: '2027-01-25',
       });
     });
 
     it('resolveBatchEntryCycle keeps current cycle when Week 1 still has future days, and jumps to next cycle when in Weeks 2-4', () => {
-      // Week 1 Monday 2026-12-07 (Sunday 2026-12-13 > today 2026-12-07) => stays in cycleOffset 0, weekIndex 1
-      const w1Ms = Date.parse('2026-12-07T02:00:00Z');
+      // Week 1 Monday 2026-12-28 (Sunday 2027-01-03 > today 2026-12-28) => stays in cycleOffset 0, weekIndex 1
+      const w1Ms = Date.parse('2026-12-28T02:00:00Z');
       expect(resolveBatchEntryCycle(0, w1Ms)).toEqual({ cycleOffset: 0, weekIndex: 1 });
 
-      // Week 2 Tuesday 2026-12-15 (Week 1 Sunday 2026-12-13 <= today 2026-12-15) => jumps to cycleOffset 1, weekIndex 1
-      const w2Ms = Date.parse('2026-12-15T02:00:00Z');
+      // Week 2 Tuesday 2027-01-05 (Week 1 Sunday 2027-01-03 <= today 2027-01-05) => jumps to cycleOffset 1, weekIndex 1
+      const w2Ms = Date.parse('2027-01-05T02:00:00Z');
       expect(resolveBatchEntryCycle(0, w2Ms)).toEqual({ cycleOffset: 1, weekIndex: 1 });
       expect(resolveBatchEntryCycle(1, w2Ms)).toEqual({ cycleOffset: 1, weekIndex: 1 });
 
       // resolveBatchCycleOffsetFromGrid handles switching from TEMP_1V1 Week 2 (without Week 1 cached)
       expect(
-        resolveBatchCycleOffsetFromGrid({ weekStartDate: '2026-12-14' }, 2, 0, w2Ms)
+        resolveBatchCycleOffsetFromGrid({ weekStartDate: '2027-01-04' }, 2, 0, w2Ms)
       ).toBe(1);
-      // Keeps future cycleOffset=2 when Week 1 Sunday (2027-02-07) > today (2026-12-15)
+      // Keeps future cycleOffset=2 when Week 1 Sunday (2027-02-28) > today (2027-01-05)
       expect(
-        resolveBatchCycleOffsetFromGrid({ weekStartDate: '2027-02-08' }, 2, 2, w2Ms)
+        resolveBatchCycleOffsetFromGrid({ weekStartDate: '2027-03-01' }, 2, 2, w2Ms)
       ).toBe(2);
       // Falls back safely when grid is null
       expect(resolveBatchCycleOffsetFromGrid(null, 1, 0, w2Ms)).toBe(1);
     });
 
     it('resolveCycleOffsetForDate maps a renewal cycle start to the relative 28-day cycle', () => {
-      // Today 2026-12-09 (cycle 12): same-week Monday stays in offset 0.
-      const nowMs = Date.parse('2026-12-09T02:00:00Z');
-      expect(resolveCycleOffsetForDate('2026-12-07', nowMs)).toBe(0);
+      // Today 2026-12-30 (cycle 0): same-cycle Mondays stay in offset 0.
+      const nowMs = Date.parse('2026-12-30T02:00:00Z');
       expect(resolveCycleOffsetForDate('2026-12-28', nowMs)).toBe(0);
-      // Crossing the cycle boundary into 2027-01-04 is offset 1.
-      expect(resolveCycleOffsetForDate('2027-01-04', nowMs)).toBe(1);
-      expect(resolveCycleOffsetForDate('2027-02-01', nowMs)).toBe(2);
+      expect(resolveCycleOffsetForDate('2027-01-18', nowMs)).toBe(0);
+      // Crossing the cycle boundary into 2027-01-25 is offset 1.
+      expect(resolveCycleOffsetForDate('2027-01-25', nowMs)).toBe(1);
+      expect(resolveCycleOffsetForDate('2027-02-22', nowMs)).toBe(2);
       // From late in week 4, the boundary math still lands on offset 1.
       expect(
-        resolveCycleOffsetForDate('2027-01-04', Date.parse('2026-12-30T02:00:00Z'))
+        resolveCycleOffsetForDate('2027-01-25', Date.parse('2027-01-20T02:00:00Z'))
       ).toBe(1);
     });
 
     it('resolveCycleWeekForDate resolves cycleOffset and weekIndex 1..4 with safe fallback', () => {
-      // Today = 2026-12-21 (UTC+8), which is cycle 12, week 3 (cycle 12: 2026-12-07 ~ 2027-01-03)
-      const nowMs = Date.parse('2026-12-21T02:00:00Z');
-      expect(resolveCycleWeekForDate('2026-12-07', nowMs)).toEqual({ cycleOffset: 0, weekIndex: 1 });
-      expect(resolveCycleWeekForDate('2026-12-14', nowMs)).toEqual({ cycleOffset: 0, weekIndex: 2 });
-      expect(resolveCycleWeekForDate('2026-12-21', nowMs)).toEqual({ cycleOffset: 0, weekIndex: 3 });
-      expect(resolveCycleWeekForDate('2027-01-03', nowMs)).toEqual({ cycleOffset: 0, weekIndex: 4 });
+      // Today = 2027-01-11 (UTC+8), which is cycle 0, week 3 (cycle 0: 2026-12-28 ~ 2027-01-24)
+      const nowMs = Date.parse('2027-01-11T02:00:00Z');
+      expect(resolveCycleWeekForDate('2026-12-28', nowMs)).toEqual({ cycleOffset: 0, weekIndex: 1 });
+      expect(resolveCycleWeekForDate('2027-01-04', nowMs)).toEqual({ cycleOffset: 0, weekIndex: 2 });
+      expect(resolveCycleWeekForDate('2027-01-11', nowMs)).toEqual({ cycleOffset: 0, weekIndex: 3 });
+      expect(resolveCycleWeekForDate('2027-01-24', nowMs)).toEqual({ cycleOffset: 0, weekIndex: 4 });
 
       // Cross-cycle past and future dates
-      expect(resolveCycleWeekForDate('2026-12-06', nowMs)).toEqual({ cycleOffset: -1, weekIndex: 4 });
-      expect(resolveCycleWeekForDate('2027-01-04', nowMs)).toEqual({ cycleOffset: 1, weekIndex: 1 });
-      expect(resolveCycleWeekForDate('2027-02-01', nowMs)).toEqual({ cycleOffset: 2, weekIndex: 1 });
+      expect(resolveCycleWeekForDate('2026-12-27', nowMs)).toEqual({ cycleOffset: -1, weekIndex: 4 });
+      expect(resolveCycleWeekForDate('2027-01-25', nowMs)).toEqual({ cycleOffset: 1, weekIndex: 1 });
+      expect(resolveCycleWeekForDate('2027-02-22', nowMs)).toEqual({ cycleOffset: 2, weekIndex: 1 });
 
       // Invalid / empty / out-of-range dates fall back to today (UTC+8)
       const todayExpected = { cycleOffset: 0, weekIndex: 3 };

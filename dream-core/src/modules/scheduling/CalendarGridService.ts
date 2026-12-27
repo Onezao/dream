@@ -201,7 +201,7 @@ export class CalendarGridService {
     this.scheduleBatchTaskMapper =
       deps.scheduleBatchTaskMapper ?? new ScheduleBatchTaskMapper(this.db);
     this.teacherScheduleQueryPort = deps.teacherScheduleQueryPort;
-    this.defaultAnchorDate = deps.cycleAnchorDate ?? '2026-01-05';
+    this.defaultAnchorDate = deps.cycleAnchorDate ?? '2026-12-28';
     this.now = deps.now ?? (() => Date.now());
     this.entityDisplayCacheService = deps.entityDisplayCacheService;
   }

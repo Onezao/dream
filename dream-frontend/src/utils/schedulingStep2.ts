@@ -14,7 +14,7 @@ import type {
 import { getUtc8TodayIso, getUtc8WeekRange } from './availabilityBoard';
 import { isSlotExpiredUtc8 } from './slotExpiry';
 
-export const DEFAULT_CYCLE_ANCHOR = '2026-01-05';
+export const DEFAULT_CYCLE_ANCHOR = '2026-12-28';
 
 const GRID_MIN_SLOT_INDEX = 12; // 06:00
 const GRID_MAX_SLOT_INDEX = 47; // 23:30
