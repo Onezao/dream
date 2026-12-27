@@ -36,8 +36,8 @@ const envIdentity: Record<AppEnv, EnvIdentity> = {
     appleIcon: '/icons/apple-touch-test-v1.png',
   },
   product: {
-    name: 'Dream 教务排课',
-    shortName: 'Dream',
+    name: 'DreamVip',
+    shortName: 'DreamVip',
     themeColor: '#0f172a',
     backgroundColor: '#ffffff',
     manifestId: '/dream-product/',

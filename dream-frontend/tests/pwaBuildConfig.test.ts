@@ -144,8 +144,8 @@ describe('M0 PWA build foundation and dual-environment config', () => {
       "icon192: '/icons/pwa-192-test-v1.png'",
       "icon512: '/icons/pwa-512-test-v1.png'",
       "appleIcon: '/icons/apple-touch-test-v1.png'",
-      "name: 'Dream 教务排课'",
-      "shortName: 'Dream'",
+      "name: 'DreamVip'",
+      "shortName: 'DreamVip'",
       "themeColor: '#0f172a'",
       "manifestId: '/dream-product/'",
       "icon192: '/icons/pwa-192-v2.png'",
@@ -203,7 +203,7 @@ describe('M0 PWA build foundation and dual-environment config', () => {
     const productStart = config.indexOf('product: {');
     expect(productStart).toBeGreaterThan(-1);
     const productIdentity = config.slice(productStart, productStart + 500);
-    expect(productIdentity).toContain("name: 'Dream 教务排课'");
+    expect(productIdentity).toContain("name: 'DreamVip'");
     expect(productIdentity).toContain("manifestId: '/dream-product/'");
     expect(productIdentity).not.toContain('测试');
   });
