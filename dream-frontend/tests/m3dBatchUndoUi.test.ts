@@ -48,7 +48,7 @@ describe('m3d batch undo & fixed rollback UI', () => {
 
     expect(store.draftMode).toBeNull();
     expect(store.templateSlots).toEqual([]);
-    expect(store.weekAdjusted).toEqual({ 2: false, 3: false, 4: false });
+    expect(store.weekAdjusted).toEqual({ 1: false, 2: false, 3: false, 4: false });
 
     store.restoreDraftSnapshot(snapshot!);
 
@@ -63,8 +63,9 @@ describe('m3d batch undo & fixed rollback UI', () => {
       { weekday: 1, slotStartAt: '18:00' },
       { weekday: 3, slotStartAt: '19:00' },
     ]);
-    expect(store.weekAdjusted).toEqual({ 2: true, 3: false, 4: true });
+    expect(store.weekAdjusted).toEqual({ 1: false, 2: true, 3: false, 4: true });
     expect(store.weekManualSlots).toEqual({
+      1: [],
       2: [{ lessonDate: '2026-12-14', slotStartAt: '20:00' }],
       3: [],
       4: [{ lessonDate: '2026-12-28', slotStartAt: '17:30' }],

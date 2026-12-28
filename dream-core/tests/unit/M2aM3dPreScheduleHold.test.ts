@@ -491,6 +491,8 @@ describe('Phase 2: 1v1 Manual Pre-Schedule Hold', () => {
 
     it('enforces lead times: FIXED < 24h and TEMP < 3h rejected', async () => {
       const { engine } = buildEngine({
+        // Anchor so NOW (2026-12-25) is in Week 1 rather than Week 4, isolating the 24h lead-time guard.
+        cycleAnchorDate: '2026-12-21',
         teacherScheduleQueryPort: {
           getScheduleContext: jest.fn().mockResolvedValue(
             makeTeacherCtx({

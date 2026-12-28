@@ -325,6 +325,12 @@ function handleQuickBookSubmit(): void {
           <div class="text-[14px] font-bold text-slate-900">{{ teacherName }}</div>
           <p class="mt-1">{{ t('dispatch.freeSheet.lockedDesc') }}</p>
         </div>
+        <div
+          data-testid="dispatch-closed-slot-income-hint"
+          class="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] font-medium leading-relaxed text-amber-900"
+        >
+          {{ t('dispatch.freeSheet.closedSlotIncomeHint') }}
+        </div>
         <p v-if="!canMutate" class="text-[12px] font-semibold text-slate-600">
           {{ t('dispatch.freeSheet.readonlyDesc') }}
         </p>

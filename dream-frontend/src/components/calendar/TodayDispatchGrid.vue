@@ -191,7 +191,7 @@ function oneOnOneCellText(col: DispatchGridColumn, cell: TodayDispatchCellDto): 
     case 'RED_LEAVE':
       return t('dispatch.cellLeaveFree');
     case 'GRAY_LOCKED':
-      return t('dispatch.cellLocked');
+      return t('calendar.cell.closed');
     case 'GRAY_EXPIRED':
       return t('calendar.cell.expired');
     case 'GREEN_OPEN':
@@ -294,7 +294,7 @@ function buildCellAriaLabel(col: DispatchGridColumn, cell: TodayDispatchCellDto)
   if (cell.spanRows === 2) {
     return `${groupCodeText(cell)} ${cell.slotStartAt} ${t('dispatch.slotKinds.GROUP')}`;
   }
-  return `${col.title} ${cell.slotStartAt} ${oneOnOneCellText(col, cell) || t('dispatch.cellLocked')}`;
+  return `${col.title} ${cell.slotStartAt} ${oneOnOneCellText(col, cell) || t('calendar.colors.GRAY_OFF')}`;
 }
 
 function scrollToCurrentAnchor(): void {

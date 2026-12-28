@@ -356,7 +356,7 @@ const PostStartConfirmFields = {
 |---|---|---|
 | 约课（代约抽屉 / 学员课表点格） | 老师课表、学员课表、单师可约课表 | 过期格不可选，约课抽屉与表单不出现 |
 | 请假 / 设为不可约 / 恢复为休息 / 加开 / 解锁 / 销假 | 老师课表抽屉、老师端复选卡片、空闲格、休息格、请假格 | 过期格不可勾选、抽屉内零写按钮 |
-| 锁格 / 解锁 / 销假 / 紧急代约 | 今日调度（含「昨天」与「今天已过」） | 过期格仅弹对应只读抽屉，不展示「销假恢复可约」「解锁」「锁定时段」「紧急代约」按钮 |
+| 关闭时段 / 恢复可约 / 销假 / 紧急代约 | 今日调度（含「昨天」与「今天已过」） | 过期格仅弹对应只读抽屉，不展示「销假恢复可约」「恢复可约」「关闭时段」「紧急代约」按钮 |
 | 排课复选选格（两种模式） | M3D 排课 | 原本可约格显「过 / Past」，休息/请假/已结课格保留原标识；上述全部过期格不可复选、不可作为连约或小班双格磁吸起始格；「仅看可约」折叠按不可约处理 |
 | 同师挪位目标格 | M3B 挪位选格 | 仅未过期绿色可约格可选（过期后已变为 `GRAY_EXPIRED`，自然排除） |
 | 撤排（第 3 层） | 老师课表 / 学员课表 / 小班课表 | 过期无课次格无撤排入口；已排/已结课课次沿用既有第 3 层规则 |
@@ -385,8 +385,8 @@ const PostStartConfirmFields = {
 | `calendar.expired.body` | 该时段已过，不可约课、请假或加开 | This slot has passed. Booking, leave and extra slots are unavailable. |
 | `calendar.expired.leaveTitle` | 请假记录（已过期） | Past Leave Slot |
 | `calendar.expired.leaveBody` | 该时段已过，仅作请假记录查看，不可销假或修改 | This slot has passed and is kept as a read-only leave record. |
-| `calendar.expired.lockedTitle` | 锁格记录（已过期） | Past Locked Slot |
-| `calendar.expired.lockedBody` | 该时段已过，仅作锁格记录查看，不可解锁或修改 | This slot has passed and is kept as a read-only lock record. |
+| `calendar.expired.lockedTitle` | 临时关闭记录（已过期） | Past Closed Slot |
+| `calendar.expired.lockedBody` | 该时段已过，仅作临时关闭记录查看，不可恢复或修改 | This slot has passed and is kept as a read-only closed record. |
 | `calendar.postStart.title` | 该课次已开课 {minutes} 分钟 | This lesson started {minutes} minutes ago |
 | `calendar.postStart.body` | 本次操作将记为「开课后操作」并留痕，权限与规则不变。 | This action will be recorded as a post-start action. Permissions and rules are unchanged. |
 | `calendar.postStart.confirm` | 已知情，继续 | I understand, continue |

@@ -1731,8 +1731,8 @@ export class CalendarGridService {
             slotStartAt,
             nowMs
           );
-          const isLockedForTeacher =
-            override.overrideType === 'LOCKED_UNAVAILABLE' && actor.role === 'TEACHER';
+          const isLocked = override.overrideType === 'LOCKED_UNAVAILABLE';
+          const isLockedForTeacher = isLocked && actor.role === 'TEACHER';
           const isOverrideReadOnly =
             isParent ||
             (color === 'GRAY_OFF' &&
@@ -1747,6 +1747,7 @@ export class CalendarGridService {
             slotEndAt,
             color,
             spanRows: 1,
+            ...(isLocked && !isParent ? { isLocked: true } : {}),
             ...(isOverrideReadOnly ? { isReadOnly: true } : {}),
           };
           continue;

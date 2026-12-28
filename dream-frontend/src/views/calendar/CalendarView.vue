@@ -106,6 +106,7 @@ import {
   evaluateTempDurationOptions,
   getWeekdayIso,
   hmToSlotIndex,
+  isCycleBlockedForNewBatch,
   isWithinTempWindowUtc8,
   locateCycleWeekByOffset,
   resolveBatchCycleOffsetFromGrid,
@@ -115,6 +116,7 @@ import {
   slotIndexToHm,
   summarizeBatchConflictWarnings,
   type BatchConflictSummary,
+  type PreSchedulePlanContext,
   type Step2WeekPlanStatus,
   type WeekPlanConflict,
 } from '../../utils/schedulingStep2';
@@ -672,8 +674,23 @@ const currentTargetPlaceholder = computed(() => {
 const uiLocale = computed(() => resolveUiLocale(locale.value));
 const todayUtc8 = computed(() => getUtc8TodayIso(calendarStore.serverNowTickMs));
 
+const templateWeekIdx = computed<number>(() => calendarStore.templateWeekIndex ?? 4);
+
+const isCurrentCycleWeek4Blocked = computed(
+  () =>
+    isBatchDraftMode.value &&
+    isCycleBlockedForNewBatch(
+      calendarStore.cycleOffset,
+      isRenewalMode.value,
+      calendarStore.serverNowTickMs
+    )
+);
+
 const fourWeekPlanResult = computed(() => {
   if (!isStep2Draft.value) return null;
+  if (isBatchDraftMode.value && calendarStore.lastPlanResult) {
+    return calendarStore.lastPlanResult;
+  }
   return computeFourWeekPlans({
     templateSlots: calendarStore.templateSlots,
     cycleGridsByWeek: calendarStore.cycleGridsByWeek,
@@ -685,6 +702,27 @@ const fourWeekPlanResult = computed(() => {
     locale: uiLocale.value,
     studentOccupiedKeys: calendarStore.studentOccupiedKeys,
     renewalOrderId: renewalOrderId.value || undefined,
+    preScheduleContext: step2PreSchedulePlanContext.value,
+  });
+});
+
+const step2SkippedSummaryText = computed(() => {
+  const plan = fourWeekPlanResult.value;
+  if (!plan || !isBatchDraftMode.value) return '';
+  const parts: string[] = [];
+  if (plan.totalExpiredSkippedCount > 0) {
+    parts.push(t('calendar.step2.skippedExpiredPart', { count: plan.totalExpiredSkippedCount }));
+  }
+  if (plan.totalPreScheduleTooCloseSkippedCount > 0) {
+    parts.push(
+      t('calendar.step2.skippedPre24hPart', {
+        count: plan.totalPreScheduleTooCloseSkippedCount,
+      })
+    );
+  }
+  if (parts.length === 0) return '';
+  return t('calendar.step2.skippedSummaryLine', {
+    parts: parts.join(uiLocale.value === 'en' ? ', ' : '、'),
   });
 });
 
@@ -842,6 +880,32 @@ const isResponsibleForCurrentTeacher = computed(() => {
   return Boolean(myMonitorProfileId.value && teacherMonitorId === myMonitorProfileId.value);
 });
 
+const step2PreSchedulePlanContext = computed<PreSchedulePlanContext | null>(() => {
+  if (calendarStore.draftMode !== 'FIXED_4W' || isRenewalMode.value) return null;
+  if (!isResponsibleForCurrentTeacher.value) return null;
+  return {
+    enabled: true,
+    availableSameTierCredits: step2StudentAvailableCredits.value,
+    useExistingCreditsFirst: preScheduleConfirmVisible.value
+      ? preScheduleUseExistingCredits.value
+      : true,
+  };
+});
+
+watch(preScheduleConfirmVisible, (visible) => {
+  if (!visible) {
+    preScheduleUseExistingCredits.value = true;
+  }
+});
+
+watch(
+  step2PreSchedulePlanContext,
+  (ctx) => {
+    calendarStore.setPreScheduleContext(ctx);
+  },
+  { immediate: true, deep: true }
+);
+
 const selectedCellIsPreScheduleHold = computed(() =>
   Boolean(selectedCell.value && isPreScheduleHoldColor(selectedCell.value.color))
 );
@@ -920,6 +984,9 @@ function resolveCellLabel(cell: CalendarGridCellDto): string {
   const color = effectiveCellColor(cell);
   if (color === 'GRAY_EXPIRED') {
     return t('calendar.cell.expired');
+  }
+  if (color === 'GRAY_OFF' && cell.isLocked && !isParentTeacherPickMode.value) {
+    return t('calendar.cell.closed');
   }
   if (isParentTeacherPickMode.value) {
     if (cell.conflictReason === 'CHILD_CONFLICT') {
@@ -1052,10 +1119,13 @@ function willBatchClickRemove(
   weekday: number
 ): boolean {
   const week = calendarStore.weekIndex;
-  if (week <= 1) {
+  if (week === templateWeekIdx.value) {
     return calendarStore.templateSlots.some(
       (s) => s.weekday === weekday && s.slotStartAt === slotStartAt
     );
+  }
+  if (week > templateWeekIdx.value) {
+    return false;
   }
   if (calendarStore.weekAdjusted[week]) {
     return (calendarStore.weekManualSlots[week] ?? []).some(
@@ -1078,7 +1148,9 @@ function projectTemplateSlotsToAdd(weekday: number, slotStartAt: string): number
 function step2SelectedTagLabel(): string {
   if (isClassDraftMode.value) return t('calendar.step2.cellSelectedDouble');
   if (isBatchDraftMode.value) {
-    if (calendarStore.weekIndex === 1) return t('calendar.step2.cellSelectedTemplate');
+    if (calendarStore.weekIndex === templateWeekIdx.value) {
+      return t('calendar.step2.cellSelectedTemplate');
+    }
     if (calendarStore.weekAdjusted[calendarStore.weekIndex]) {
       return t('calendar.step2.cellSelectedAdjusted');
     }
@@ -1106,6 +1178,9 @@ function handleCellClick(cell: CalendarGridCellDto, dayWeekday?: number): void {
     if (cell.color === 'RED_LEAVE') {
       expiredSheetTitle.value = t('calendar.expired.leaveTitle');
       expiredSheetBody.value = t('calendar.expired.leaveBody');
+    } else if (cell.color === 'GRAY_OFF' && cell.isLocked) {
+      expiredSheetTitle.value = t('calendar.expired.lockedTitle');
+      expiredSheetBody.value = t('calendar.expired.lockedBody');
     } else {
       expiredSheetTitle.value = t('calendar.expired.title');
       expiredSheetBody.value = t('calendar.expired.body');
@@ -1186,19 +1261,26 @@ function handleCellClick(cell: CalendarGridCellDto, dayWeekday?: number): void {
       }
 
       if (isBatchDraftMode.value) {
+        if (
+          isCurrentCycleWeek4Blocked.value ||
+          calendarStore.weekIndex > templateWeekIdx.value ||
+          currentStep2WeekPlan.value?.isHardBlockedWeek
+        ) {
+          return;
+        }
         const wd = dayWeekday ?? getWeekdayIso(cell.lessonDate);
         if (!willBatchClickRemove(cell.lessonDate, cell.slotStartAt, wd)) {
           const bookCheck = step2CellBookable(cell.lessonDate, cell.slotStartAt);
           if (!bookCheck.ok) return;
           const slotsToAdd =
-            calendarStore.weekIndex <= 1
+            calendarStore.weekIndex === templateWeekIdx.value
               ? projectTemplateSlotsToAdd(wd, cell.slotStartAt)
               : 1;
           if (!canSelectBatchSlotOrWarn(cell.lessonDate, cell.slotStartAt, slotsToAdd)) return;
         }
         calendarStore.error = '';
         draftSubmitError.value = '';
-        if (calendarStore.weekIndex <= 1) {
+        if (calendarStore.weekIndex === templateWeekIdx.value) {
           calendarStore.toggleTemplateSlot(wd, cell.slotStartAt);
         } else {
           calendarStore.toggleWeekManualSlot(
@@ -1277,19 +1359,26 @@ function handleCellClick(cell: CalendarGridCellDto, dayWeekday?: number): void {
           cell.color === 'PRE_SCHEDULE_FIXED_HOLD')) &&
       calendarStore.draftMode === 'FIXED_4W'
     ) {
+      if (
+        isCurrentCycleWeek4Blocked.value ||
+        calendarStore.weekIndex > templateWeekIdx.value ||
+        currentStep2WeekPlan.value?.isHardBlockedWeek
+      ) {
+        return;
+      }
       const wd = dayWeekday ?? getWeekdayIso(cell.lessonDate);
       if (!willBatchClickRemove(cell.lessonDate, cell.slotStartAt, wd)) {
         const bookCheck = step2CellBookable(cell.lessonDate, cell.slotStartAt);
         if (!bookCheck.ok) return;
         const slotsToAdd =
-          calendarStore.weekIndex <= 1
+          calendarStore.weekIndex === templateWeekIdx.value
             ? projectTemplateSlotsToAdd(wd, cell.slotStartAt)
             : 1;
         if (!canSelectBatchSlotOrWarn(cell.lessonDate, cell.slotStartAt, slotsToAdd)) return;
       }
       calendarStore.error = '';
       draftSubmitError.value = '';
-      if (calendarStore.weekIndex <= 1) {
+      if (calendarStore.weekIndex === templateWeekIdx.value) {
         calendarStore.toggleTemplateSlot(wd, cell.slotStartAt);
       } else {
         calendarStore.toggleWeekManualSlot(
@@ -1948,6 +2037,7 @@ const step2Blocking = computed(() =>
     renewalLessonCount: calendarStore.renewalContext?.lessonCount,
     renewalOrderId: renewalOrderId.value || undefined,
     allowPreSchedule: isResponsibleForCurrentTeacher.value,
+    isCurrentCycleWeek4Blocked: isCurrentCycleWeek4Blocked.value,
   })
 );
 
@@ -2014,11 +2104,20 @@ const step2CycleShortRangeText = computed(() => {
 const step2WeekHintInfo = computed(() => {
   if (!isBatchDraftMode.value || !currentStep2WeekPlan.value) return null;
   const plan = currentStep2WeekPlan.value;
-  if (calendarStore.weekIndex === 1) {
+  if (plan.isHardBlockedWeek) {
+    return {
+      status: plan.status,
+      count: 0,
+      detail: '',
+      isHardBlocked: true,
+    };
+  }
+  if (calendarStore.weekIndex === templateWeekIdx.value || plan.status === 'TEMPLATE') {
     return {
       status: 'TEMPLATE' as Step2WeekPlanStatus,
       count: plan.slots.length,
       detail: '',
+      isHardBlocked: false,
     };
   }
   if (plan.status === 'ADJUSTED') {
@@ -2026,6 +2125,7 @@ const step2WeekHintInfo = computed(() => {
       status: 'ADJUSTED' as Step2WeekPlanStatus,
       count: plan.slots.length,
       detail: '',
+      isHardBlocked: false,
     };
   }
   if (plan.status === 'CONFLICT_PENDING') {
@@ -2036,12 +2136,22 @@ const step2WeekHintInfo = computed(() => {
       status: 'CONFLICT_PENDING' as Step2WeekPlanStatus,
       count: plan.conflicts.length,
       detail,
+      isHardBlocked: false,
+    };
+  }
+  if (plan.status === 'EXPIRED') {
+    return {
+      status: 'EXPIRED' as Step2WeekPlanStatus,
+      count: plan.expiredSkippedCount,
+      detail: '',
+      isHardBlocked: false,
     };
   }
   return {
     status: 'FOLLOW_TEMPLATE' as Step2WeekPlanStatus,
     count: plan.slots.length,
     detail: '',
+    isHardBlocked: false,
   };
 });
 
@@ -2064,18 +2174,29 @@ function step2WeekCapsuleMeta(weekIdx: number): {
     };
   }
   const plan = fourWeekPlanResult.value?.plansByWeek[weekIdx];
-  const status = plan?.status ?? (weekIdx === 1 ? 'TEMPLATE' : 'FOLLOW_TEMPLATE');
+  if (plan?.isHardBlockedWeek) {
+    return {
+      label: t('calendar.step2.hardBlockedWeekTag'),
+      count: 0,
+      dotClass: 'bg-slate-400',
+      toneClass: 'text-slate-500',
+    };
+  }
+  const status =
+    plan?.status ?? (weekIdx === templateWeekIdx.value ? 'TEMPLATE' : 'FOLLOW_TEMPLATE');
   const dotMap: Record<Step2WeekPlanStatus, string> = {
     TEMPLATE: 'bg-indigo-500',
     ADJUSTED: 'bg-amber-500',
     CONFLICT_PENDING: 'bg-rose-500',
     FOLLOW_TEMPLATE: 'bg-emerald-500',
+    EXPIRED: 'bg-slate-300',
   };
   const toneMap: Record<Step2WeekPlanStatus, string> = {
     TEMPLATE: 'text-indigo-700',
     ADJUSTED: 'text-amber-800',
     CONFLICT_PENDING: 'text-rose-700',
     FOLLOW_TEMPLATE: 'text-emerald-700',
+    EXPIRED: 'text-slate-500',
   };
   return {
     label: t(`calendar.step2.weekStatuses.${status}`),
@@ -2117,10 +2238,11 @@ async function handleStep2ModeSwitch(nextMode: SchedulingBatchMode): Promise<voi
     });
     if (nextMode === 'FIXED_4W' || nextMode === 'GROUP_4W') {
       calendarStore.cycleOffset = resolveStep2BatchCycleOffset();
-      calendarStore.weekIndex = 1;
+      calendarStore.weekIndex = 4;
       await calendarStore.fetchAllCycleWeeks(
         calendarStore.targetId,
-        calendarStore.cycleOffset
+        calendarStore.cycleOffset,
+        { snapToTemplateWeek: true, resetBatchDraft: false }
       );
     }
   } finally {
@@ -2166,10 +2288,11 @@ async function handleSelectStep2Class(cls: AvailabilityContextClassDto): Promise
     });
     if (nextMode === 'GROUP_4W') {
       calendarStore.cycleOffset = resolveStep2BatchCycleOffset();
-      calendarStore.weekIndex = 1;
+      calendarStore.weekIndex = 4;
       await calendarStore.fetchAllCycleWeeks(
         calendarStore.targetId,
-        calendarStore.cycleOffset
+        calendarStore.cycleOffset,
+        { snapToTemplateWeek: true, resetBatchDraft: false }
       );
     }
   } finally {
@@ -2738,6 +2861,37 @@ const preScheduleIsPriceMismatch = computed(
     Number(preScheduleReceivedPoints.value) !== preScheduleExpectedPoints.value
 );
 
+const preSchedulePureCancel24hBlockedCount = computed(() => {
+  if (
+    preScheduleKindForModal.value !== 'FIXED' ||
+    preScheduleUseExistingCredits.value ||
+    step2StudentAvailableCredits.value <= 0
+  ) {
+    return 0;
+  }
+  const nowMs = calendarStore.serverNowTickMs;
+  const leadMs = 24 * 3_600_000;
+  let count = 0;
+  for (const slot of preSchedulePendingSlots.value) {
+    const startMs = Date.parse(`${slot.lessonDate}T${slot.slotStartAt}:00+08:00`);
+    if (Number.isFinite(startMs) && startMs - nowMs < leadMs) {
+      count += 1;
+    }
+  }
+  return count;
+});
+
+watch(preSchedulePureCancel24hBlockedCount, (count) => {
+  if (!preScheduleConfirmVisible.value) return;
+  if (count > 0) {
+    preScheduleModalError.value = t('calendar.preSchedule.preSchedulePureCancel24hBlocked', {
+      count,
+    });
+  } else {
+    preScheduleModalError.value = '';
+  }
+});
+
 watch(preScheduleExpectedPoints, (next) => {
   if (preScheduleConfirmVisible.value) {
     preScheduleReceivedPoints.value = next;
@@ -2759,6 +2913,12 @@ function openPreScheduleConfirmModal(slots: DraftSlotItem[]): void {
 
 async function handleSubmitPreScheduleConfirm(forceDuplicate = false): Promise<void> {
   if (preSchedulePendingSlots.value.length === 0 || !calendarStore.draftStudentId) return;
+  if (preSchedulePureCancel24hBlockedCount.value > 0) {
+    preScheduleModalError.value = t('calendar.preSchedule.preSchedulePureCancel24hBlocked', {
+      count: preSchedulePureCancel24hBlockedCount.value,
+    });
+    return;
+  }
   if (preScheduleIsPriceMismatch.value && !preScheduleForceReason.value.trim()) {
     preScheduleFieldErrors.value = {
       forceReason: t('calendar.preSchedule.confirmForceReasonPlaceholder'),
@@ -3204,7 +3364,12 @@ watch(
     if (isFamilyEmpty.value || !calendarStore.targetId || suppressGridWatch.value) return;
     if (isStep2Draft.value && calendarStore.viewKind === 'TEACHER') {
       if (isBatchDraftMode.value) {
-        if (nextCycle !== prevCycle || !calendarStore.cycleGridsByWeek[nextWeek]) {
+        if (nextCycle !== prevCycle) {
+          void calendarStore.fetchAllCycleWeeks(undefined, nextCycle, {
+            snapToTemplateWeek: true,
+            resetBatchDraft: !isRenewalMode.value,
+          });
+        } else if (!calendarStore.cycleGridsByWeek[nextWeek]) {
           void calendarStore.fetchAllCycleWeeks();
         } else {
           calendarStore.grid = calendarStore.cycleGridsByWeek[nextWeek];
@@ -3293,7 +3458,7 @@ async function initRenewalCalendar(orderId: string): Promise<void> {
     calendarStore.cycleOffset = resolveCycleOffsetForDate(cycleStart);
     calendarStore.weekIndex = isPreScheduledTemp
       ? resolveCycleWeekForDate(cycleStart).weekIndex
-      : 1;
+      : 4;
 
     const context: RenewalEditContext = {
       orderId: order.id,
@@ -3310,7 +3475,10 @@ async function initRenewalCalendar(orderId: string): Promise<void> {
     };
     calendarStore.startRenewalDraft(context);
 
-    await calendarStore.fetchAllCycleWeeks(targetTeacherId, calendarStore.cycleOffset);
+    await calendarStore.fetchAllCycleWeeks(targetTeacherId, calendarStore.cycleOffset, {
+      snapToTemplateWeek: !isPreScheduledTemp,
+      resetBatchDraft: false,
+    });
 
     const teacherChanged = Boolean(qTeacher && qTeacher !== originalTeacherId);
     if (!teacherChanged) {
@@ -3431,7 +3599,7 @@ async function initCalendarView(): Promise<void> {
       if (isEffectiveBatch) {
         const batchEntry = resolveBatchEntryCycle(reqWeekOffset);
         calendarStore.cycleOffset = batchEntry.cycleOffset;
-        calendarStore.weekIndex = 1;
+        calendarStore.weekIndex = batchEntry.weekIndex;
 
         calendarStore.startDraft({
           mode: effectiveMode,
@@ -3445,7 +3613,8 @@ async function initCalendarView(): Promise<void> {
         if (resolvedTeacherId) {
           await calendarStore.fetchAllCycleWeeks(
             resolvedTeacherId,
-            batchEntry.cycleOffset
+            batchEntry.cycleOffset,
+            { snapToTemplateWeek: true, resetBatchDraft: false }
           );
           return;
         }
@@ -3999,10 +4168,57 @@ onMounted(() => {
           </div>
         </div>
 
-        <!-- 4. Per-Week Status Hint Banner -->
+        <!-- 4. Option B Current-Cycle Week 4 Block Banner -->
+        <div
+          v-if="isCurrentCycleWeek4Blocked"
+          data-testid="step2-week4-blocked-banner"
+          class="flex flex-col gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] font-medium text-amber-900"
+        >
+          <p class="leading-relaxed">
+            {{ t('calendar.step2.currentCycleWeek4BlockedBanner') }}
+          </p>
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="step2-week4-go-next-cycle-btn"
+              class="inline-flex h-7 items-center rounded-lg border border-amber-400 bg-white px-2.5 text-[11px] font-bold text-amber-900 hover:bg-amber-100"
+              @click="calendarStore.cycleOffset = 1"
+            >
+              {{ t('calendar.step2.goToNextCycleBtn') }}
+            </button>
+            <button
+              type="button"
+              data-testid="step2-week4-switch-mode-btn"
+              class="inline-flex h-7 items-center rounded-lg bg-indigo-600 px-2.5 text-[11px] font-bold text-white hover:bg-indigo-700"
+              @click="
+                handleStep2ModeSwitch(
+                  calendarStore.draftMode === 'GROUP_4W' ? 'GROUP_MAKEUP' : 'TEMP_1V1'
+                )
+              "
+            >
+              {{
+                calendarStore.draftMode === 'GROUP_4W'
+                  ? t('calendar.step2.switchToMakeupBtn')
+                  : t('calendar.step2.switchToTempBtn')
+              }}
+            </button>
+          </div>
+        </div>
+
+        <!-- 5. Per-Week Status Hint Banner -->
         <div v-if="step2WeekHintInfo" data-testid="step2-week-hint">
           <div
-            v-if="step2WeekHintInfo.status === 'TEMPLATE'"
+            v-if="step2WeekHintInfo.isHardBlocked"
+            class="rounded-xl border border-slate-200 bg-slate-100 px-2.5 py-1.5"
+          >
+            <p class="text-[11px] font-medium leading-relaxed text-slate-600">
+              <span class="font-bold">{{ t('calendar.step2.hardBlockedWeekTag') }}</span> ·
+              {{ t('calendar.step2.hardBlockedHintBody') }}
+            </p>
+          </div>
+
+          <div
+            v-else-if="step2WeekHintInfo.status === 'TEMPLATE'"
             class="rounded-xl border border-indigo-200 bg-indigo-50/60 px-2.5 py-1.5"
           >
             <p class="text-[11px] font-medium leading-relaxed text-indigo-900">
@@ -4024,6 +4240,7 @@ onMounted(() => {
               {{ t('calendar.step2.adjustedHintBody', { count: step2WeekHintInfo.count }) }}
             </p>
             <button
+              v-if="calendarStore.weekIndex < templateWeekIdx"
               type="button"
               data-testid="step2-restore-week-btn"
               class="inline-flex h-6 shrink-0 items-center gap-0.5 rounded-md border border-amber-300 bg-white px-1.5 text-[10px] font-bold text-amber-900 hover:bg-amber-100"
@@ -4049,6 +4266,16 @@ onMounted(() => {
           </div>
 
           <div
+            v-else-if="step2WeekHintInfo.status === 'EXPIRED'"
+            class="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5"
+          >
+            <p class="text-[11px] font-medium leading-relaxed text-slate-600">
+              <span class="font-bold">{{ t('calendar.step2.expiredHintTitle') }}</span> ·
+              {{ t('calendar.step2.expiredHintBody') }}
+            </p>
+          </div>
+
+          <div
             v-else
             class="rounded-xl border border-emerald-200 bg-emerald-50/60 px-2.5 py-1.5"
           >
@@ -4057,6 +4284,18 @@ onMounted(() => {
               {{ t('calendar.step2.followHintBody', { count: step2WeekHintInfo.count }) }}
             </p>
           </div>
+
+          <p
+            v-if="(fourWeekPlanResult?.totalPreScheduleTooCloseSkippedCount ?? 0) > 0"
+            data-testid="step2-pre24h-skipped-notice"
+            class="mt-1 rounded-lg border border-amber-200 bg-amber-50/70 px-2.5 py-1 text-[11px] font-medium text-amber-800"
+          >
+            {{
+              t('calendar.step2.preSchedule24hAutoSkippedNotice', {
+                count: fourWeekPlanResult?.totalPreScheduleTooCloseSkippedCount ?? 0,
+              })
+            }}
+          </p>
         </div>
       </div>
 
@@ -4708,6 +4947,13 @@ onMounted(() => {
 
       <!-- Step 2 Draft Footer -->
       <div v-if="!isFamilyTabMode && calendarStore.draftMode">
+        <div
+          v-if="step2SkippedSummaryText"
+          data-testid="step2-skipped-summary-bar"
+          class="mx-2 mb-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-600"
+        >
+          {{ step2SkippedSummaryText }}
+        </div>
         <Step2DraftFooter
           :mode="calendarStore.draftMode"
           :teacher-name="step2TeacherName"
@@ -4743,7 +4989,15 @@ onMounted(() => {
     >
       <div v-if="selectedCell" class="space-y-3">
         <div class="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-[13px] text-slate-700">
-          <div class="font-semibold">{{ t(`calendar.colors.${selectedCell.color}`) }}</div>
+          <div class="font-semibold">
+            {{
+              selectedCell.color === 'GRAY_OFF' && selectedCell.isLocked
+                ? isExpiredNoLessonSlot(selectedCell, calendarStore.serverNowTickMs)
+                  ? t('calendar.expired.lockedTitle')
+                  : t('dispatch.freeSheet.lockedTitle')
+                : t(`calendar.colors.${selectedCell.color}`)
+            }}
+          </div>
           <div v-if="selectedCell.classShortName" class="mt-0.5 text-[12px] text-slate-600">
             {{ selectedCell.classShortName }}
           </div>
@@ -4934,6 +5188,14 @@ onMounted(() => {
         </div>
 
         <template v-else-if="!isFamilyTabMode && calendarStore.viewKind === 'TEACHER' && !quickBookMode && !isExpiredNoLessonSlot(selectedCell, calendarStore.serverNowTickMs)">
+          <div
+            v-if="selectedCell.color === 'GRAY_OFF' && selectedCell.isLocked"
+            data-testid="calendar-closed-slot-income-hint"
+            class="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] font-medium leading-relaxed text-amber-900"
+          >
+            {{ t('dispatch.freeSheet.closedSlotIncomeHint') }}
+          </div>
+
           <DreamFormInput
             v-model="overrideReason"
             :label="t('calendar.overrideReasonLabel')"
@@ -4942,7 +5204,7 @@ onMounted(() => {
 
           <div class="grid grid-cols-2 gap-2">
             <DreamButton
-              v-if="canManageSelectedTeacherSlot && selectedCell.color === 'GRAY_OFF'"
+              v-if="canManageSelectedTeacherSlot && selectedCell.color === 'GRAY_OFF' && !selectedCell.isLocked"
               variant="secondary"
               :disabled="actionSubmitting"
               @click="handleOverrideAction('OPEN')"
@@ -4966,7 +5228,7 @@ onMounted(() => {
               {{ t('calendar.actions.lockSlot') }}
             </DreamButton>
             <DreamButton
-              v-if="canManageSelectedTeacherSlot && isStaff && !isFamilyTabMode && selectedCell.color === 'GRAY_OFF'"
+              v-if="canManageSelectedTeacherSlot && isStaff && !isFamilyTabMode && selectedCell.color === 'GRAY_OFF' && selectedCell.isLocked"
               variant="secondary"
               :disabled="actionSubmitting"
               @click="handleOverrideAction('UNLOCK')"
@@ -5007,7 +5269,9 @@ onMounted(() => {
           {{
             selectedCell.color === 'RED_LEAVE'
               ? t('calendar.expired.leaveBody')
-              : t('calendar.expired.body')
+              : selectedCell.isLocked
+                ? t('calendar.expired.lockedBody')
+                : t('calendar.expired.body')
           }}
         </div>
 
@@ -5342,6 +5606,13 @@ onMounted(() => {
               {{ t('calendar.step2.batchConfirmCountValue', { count: pendingBatchConfirmSlots.length }) }}
             </span>
           </div>
+          <p
+            v-if="step2SkippedSummaryText"
+            data-testid="batch-confirm-skipped-summary"
+            class="pt-0.5 text-[11px] font-medium text-slate-600"
+          >
+            {{ step2SkippedSummaryText }}
+          </p>
         </div>
 
         <div>
@@ -5557,7 +5828,7 @@ onMounted(() => {
             variant="danger"
             class="flex-[1.5]"
             :loading="preScheduleSubmitting"
-            :disabled="quickBookOffline"
+            :disabled="quickBookOffline || preSchedulePureCancel24hBlockedCount > 0"
             data-testid="pre-schedule-duplicate-retry-btn"
             @click="handleSubmitPreScheduleConfirm(true)"
           >
@@ -5568,7 +5839,7 @@ onMounted(() => {
             variant="primary"
             class="flex-[1.5]"
             :loading="preScheduleSubmitting"
-            :disabled="quickBookOffline"
+            :disabled="quickBookOffline || preSchedulePureCancel24hBlockedCount > 0"
             data-testid="pre-schedule-confirm-submit-btn"
             @click="handleSubmitPreScheduleConfirm(false)"
           >

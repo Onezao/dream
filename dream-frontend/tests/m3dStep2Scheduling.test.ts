@@ -23,6 +23,7 @@ import {
   evaluateStep2BlockingReason,
   evaluateTempDurationOptions,
   getWeekdayIso,
+  isCycleBlockedForNewBatch,
   isStudentPreferredSlot,
   isWithinTempWindowUtc8,
   locateCycleWeekByOffset,
@@ -30,6 +31,7 @@ import {
   resolveBatchEntryCycle,
   resolveCycleOffsetForDate,
   resolveCycleWeekForDate,
+  resolveTemplateWeekIndex,
   summarizeBatchConflictWarnings,
 } from '../src/utils/schedulingStep2';
 
@@ -244,26 +246,217 @@ describe('M3D Step 2 Teacher Calendar Scheduling Draft Mode', () => {
       });
     });
 
-    it('resolveBatchEntryCycle keeps current cycle when Week 1 still has future days, and jumps to next cycle when in Weeks 2-4', () => {
-      // Week 1 Monday 2026-12-28 (Sunday 2027-01-03 > today 2026-12-28) => stays in cycleOffset 0, weekIndex 1
+    it('resolveBatchEntryCycle keeps Weeks 1-3 in current cycle, crosses on Week 3 Next Week, and jumps on Week 4', () => {
+      // Week 1 Monday 2026-12-28 => stays in cycleOffset 0, weekIndex 4
       const w1Ms = Date.parse('2026-12-28T02:00:00Z');
-      expect(resolveBatchEntryCycle(0, w1Ms)).toEqual({ cycleOffset: 0, weekIndex: 1 });
+      expect(resolveBatchEntryCycle(0, w1Ms)).toEqual({ cycleOffset: 0, weekIndex: 4 });
+      expect(resolveBatchEntryCycle(1, w1Ms)).toEqual({ cycleOffset: 0, weekIndex: 4 });
 
-      // Week 2 Tuesday 2027-01-05 (Week 1 Sunday 2027-01-03 <= today 2027-01-05) => jumps to cycleOffset 1, weekIndex 1
+      // Week 2 Tuesday 2027-01-05 => stays in cycleOffset 0, weekIndex 4
       const w2Ms = Date.parse('2027-01-05T02:00:00Z');
-      expect(resolveBatchEntryCycle(0, w2Ms)).toEqual({ cycleOffset: 1, weekIndex: 1 });
-      expect(resolveBatchEntryCycle(1, w2Ms)).toEqual({ cycleOffset: 1, weekIndex: 1 });
+      expect(resolveBatchEntryCycle(0, w2Ms)).toEqual({ cycleOffset: 0, weekIndex: 4 });
+      expect(resolveBatchEntryCycle(1, w2Ms)).toEqual({ cycleOffset: 0, weekIndex: 4 });
 
-      // resolveBatchCycleOffsetFromGrid handles switching from TEMP_1V1 Week 2 (without Week 1 cached)
+      // Week 3 Tuesday 2027-01-12 => stays in cycleOffset 0, weekIndex 4
+      const w3Ms = Date.parse('2027-01-12T02:00:00Z');
+      expect(resolveBatchEntryCycle(0, w3Ms)).toEqual({ cycleOffset: 0, weekIndex: 4 });
+      expect(resolveBatchEntryCycle(1, w3Ms)).toEqual({ cycleOffset: 0, weekIndex: 4 });
+
+      // Week 4 Tuesday 2027-01-19 => jumps to next cycle (cycleOffset 1, weekIndex 4)
+      const w4Ms = Date.parse('2027-01-19T02:00:00Z');
+      expect(resolveBatchEntryCycle(0, w4Ms)).toEqual({ cycleOffset: 1, weekIndex: 4 });
+      expect(resolveBatchEntryCycle(1, w4Ms)).toEqual({ cycleOffset: 1, weekIndex: 4 });
+
+      // resolveBatchCycleOffsetFromGrid stays in 0 during Week 2, jumps to 1 during Week 4, clamps < 0
       expect(
         resolveBatchCycleOffsetFromGrid({ weekStartDate: '2027-01-04' }, 2, 0, w2Ms)
+      ).toBe(0);
+      expect(
+        resolveBatchCycleOffsetFromGrid({ weekStartDate: '2027-01-18' }, 4, 0, w4Ms)
       ).toBe(1);
-      // Keeps future cycleOffset=2 when Week 1 Sunday (2027-02-28) > today (2027-01-05)
+      expect(
+        resolveBatchCycleOffsetFromGrid({ weekStartDate: '2026-12-07' }, 1, -1, w2Ms)
+      ).toBe(0);
       expect(
         resolveBatchCycleOffsetFromGrid({ weekStartDate: '2027-03-01' }, 2, 2, w2Ms)
       ).toBe(2);
       // Falls back safely when grid is null
-      expect(resolveBatchCycleOffsetFromGrid(null, 1, 0, w2Ms)).toBe(1);
+      expect(resolveBatchCycleOffsetFromGrid(null, 1, 0, w2Ms)).toBe(0);
+      expect(resolveBatchCycleOffsetFromGrid(null, 1, 0, w4Ms)).toBe(1);
+    });
+
+    it('isCycleBlockedForNewBatch blocks past cycles and Week 4 current cycle unless in renewal mode', () => {
+      const w2Ms = Date.parse('2027-01-05T02:00:00Z');
+      const w4Ms = Date.parse('2027-01-19T02:00:00Z');
+
+      expect(isCycleBlockedForNewBatch(-1, false, w2Ms)).toBe(true);
+      expect(isCycleBlockedForNewBatch(0, false, w2Ms)).toBe(false);
+      expect(isCycleBlockedForNewBatch(0, false, w4Ms)).toBe(true);
+      expect(isCycleBlockedForNewBatch(1, false, w4Ms)).toBe(false);
+      // Renewal mode exempts current-cycle Week 4 block
+      expect(isCycleBlockedForNewBatch(0, true, w4Ms)).toBe(false);
+      expect(isCycleBlockedForNewBatch(-1, true, w4Ms)).toBe(false);
+    });
+
+    it('resolveTemplateWeekIndex falls back 4 -> 3 -> 2 -> 1 on resignation / mid-cycle price change, and keeps 4 when full next cycle is >= effectiveDate', () => {
+      const nowMs = utc8MidnightMs('2026-12-07');
+      const baseGrids = {
+        1: makeMockWeekGrid({ weekStartDate: '2026-12-07', weekInCycle: 1 }),
+        2: makeMockWeekGrid({ weekStartDate: '2026-12-14', weekInCycle: 2 }),
+        3: makeMockWeekGrid({ weekStartDate: '2026-12-21', weekInCycle: 3 }),
+        4: makeMockWeekGrid({ weekStartDate: '2026-12-28', weekInCycle: 4 }),
+      };
+
+      expect(resolveTemplateWeekIndex({ cycleGridsByWeek: baseGrids, serverNowMs: nowMs })).toBe(4);
+
+      // Resignation hits Week 4 entirely => falls back to Week 3
+      const resignW4 = {
+        1: makeMockWeekGrid({ weekStartDate: '2026-12-07', resignationDate: '2026-12-28' }),
+        2: makeMockWeekGrid({ weekStartDate: '2026-12-14', resignationDate: '2026-12-28' }),
+        3: makeMockWeekGrid({ weekStartDate: '2026-12-21', resignationDate: '2026-12-28' }),
+        4: makeMockWeekGrid({ weekStartDate: '2026-12-28', resignationDate: '2026-12-28' }),
+      };
+      expect(resolveTemplateWeekIndex({ cycleGridsByWeek: resignW4, serverNowMs: nowMs })).toBe(3);
+
+      // Mid-cycle pendingPriceSchedule splitting Weeks 1-2 (< 12-21) and Weeks 3-4 (>= 12-21) => falls back to Week 2
+      const midPriceSplit = {
+        1: makeMockWeekGrid({
+          weekStartDate: '2026-12-07',
+          pendingPriceSchedule: { effectiveDate: '2026-12-21', toPriceTierId: 't18', toPricePoints: 18 },
+        }),
+        2: makeMockWeekGrid({
+          weekStartDate: '2026-12-14',
+          pendingPriceSchedule: { effectiveDate: '2026-12-21', toPriceTierId: 't18', toPricePoints: 18 },
+        }),
+        3: makeMockWeekGrid({
+          weekStartDate: '2026-12-21',
+          pendingPriceSchedule: { effectiveDate: '2026-12-21', toPriceTierId: 't18', toPricePoints: 18 },
+        }),
+        4: makeMockWeekGrid({
+          weekStartDate: '2026-12-28',
+          pendingPriceSchedule: { effectiveDate: '2026-12-21', toPriceTierId: 't18', toPricePoints: 18 },
+        }),
+      };
+      expect(resolveTemplateWeekIndex({ cycleGridsByWeek: midPriceSplit, serverNowMs: nowMs })).toBe(2);
+
+      // Full next cycle where ALL 4 weeks are >= pendingPriceSchedule.effectiveDate => MUST return 4 (NOT null!)
+      const nextCycleAfterPrice = {
+        1: makeMockWeekGrid({
+          weekStartDate: '2027-01-25',
+          pendingPriceSchedule: { effectiveDate: '2027-01-25', toPriceTierId: 't18', toPricePoints: 18 },
+        }),
+        2: makeMockWeekGrid({
+          weekStartDate: '2027-02-01',
+          pendingPriceSchedule: { effectiveDate: '2027-01-25', toPriceTierId: 't18', toPricePoints: 18 },
+        }),
+        3: makeMockWeekGrid({
+          weekStartDate: '2027-02-08',
+          pendingPriceSchedule: { effectiveDate: '2027-01-25', toPriceTierId: 't18', toPricePoints: 18 },
+        }),
+        4: makeMockWeekGrid({
+          weekStartDate: '2027-02-15',
+          pendingPriceSchedule: { effectiveDate: '2027-01-25', toPriceTierId: 't18', toPricePoints: 18 },
+        }),
+      };
+      expect(
+        resolveTemplateWeekIndex({ cycleGridsByWeek: nextCycleAfterPrice, serverNowMs: nowMs })
+      ).toBe(4);
+
+      // Mid-week effectiveDate inside Week 3 (Wed 2026-12-23) with Weeks 1-2 < effDate:
+      // Mon/Tue of Week 3 are still eligible (< effDate), so Week 3 is returned (not skipped)
+      const midWeekPriceSplit = {
+        1: makeMockWeekGrid({
+          weekStartDate: '2026-12-07',
+          pendingPriceSchedule: { effectiveDate: '2026-12-23', toPriceTierId: 't18', toPricePoints: 18 },
+        }),
+        2: makeMockWeekGrid({
+          weekStartDate: '2026-12-14',
+          pendingPriceSchedule: { effectiveDate: '2026-12-23', toPriceTierId: 't18', toPricePoints: 18 },
+        }),
+        3: makeMockWeekGrid({
+          weekStartDate: '2026-12-21',
+          pendingPriceSchedule: { effectiveDate: '2026-12-23', toPriceTierId: 't18', toPricePoints: 18 },
+        }),
+        4: makeMockWeekGrid({
+          weekStartDate: '2026-12-28',
+          pendingPriceSchedule: { effectiveDate: '2026-12-23', toPriceTierId: 't18', toPricePoints: 18 },
+        }),
+      };
+      expect(
+        resolveTemplateWeekIndex({ cycleGridsByWeek: midWeekPriceSplit, serverNowMs: nowMs })
+      ).toBe(3);
+
+      // Finding #1: uniform post-price-change cycle allows booking inside computeFourWeekPlans
+      const postPriceCycle = {
+        1: makeMockWeekGrid({
+          weekStartDate: '2027-01-25',
+          openSlotsByWeekday: { 2: ['19:00'] },
+          pendingPriceSchedule: { effectiveDate: '2027-01-25', toPriceTierId: 't18', toPricePoints: 18 },
+        }),
+        2: makeMockWeekGrid({
+          weekStartDate: '2027-02-01',
+          openSlotsByWeekday: { 2: ['19:00'] },
+          pendingPriceSchedule: { effectiveDate: '2027-01-25', toPriceTierId: 't18', toPricePoints: 18 },
+        }),
+        3: makeMockWeekGrid({
+          weekStartDate: '2027-02-08',
+          openSlotsByWeekday: { 2: ['19:00'] },
+          pendingPriceSchedule: { effectiveDate: '2027-01-25', toPriceTierId: 't18', toPricePoints: 18 },
+        }),
+        4: makeMockWeekGrid({
+          weekStartDate: '2027-02-15',
+          openSlotsByWeekday: { 2: ['19:00'] },
+          pendingPriceSchedule: { effectiveDate: '2027-01-25', toPriceTierId: 't18', toPricePoints: 18 },
+        }),
+      };
+      const postPricePlan = computeFourWeekPlans({
+        templateSlots: [{ weekday: 2, slotStartAt: '19:00' }],
+        cycleGridsByWeek: postPriceCycle,
+        weekAdjusted: { 1: false, 2: false, 3: false, 4: false },
+        weekManualSlots: { 1: [], 2: [], 3: [], 4: [] },
+        isClass: false,
+        isBatchMode: true,
+        serverNowMs: utc8MidnightMs('2027-01-19'),
+        preScheduleContext: {
+          enabled: true,
+          availableSameTierCredits: 0,
+          useExistingCreditsFirst: true,
+        },
+      });
+      expect(postPricePlan.templateWeekIndex).toBe(4);
+      expect(postPricePlan.totalSelectedCount).toBe(4);
+      expect(postPricePlan.plansByWeek[4].conflicts).toEqual([]);
+      expect(postPricePlan.plansByWeek[1].conflicts).toEqual([]);
+
+      // Mid-cycle split MUST remain blocked on dates >= effectiveDate
+      const midPriceCycle = {
+        1: makeMockWeekGrid({
+          weekStartDate: '2026-12-07',
+          openSlotsByWeekday: { 2: ['19:00'] },
+          pendingPriceSchedule: { effectiveDate: '2026-12-15', toPriceTierId: 't18', toPricePoints: 18 },
+        }),
+        2: makeMockWeekGrid({
+          weekStartDate: '2026-12-14',
+          openSlotsByWeekday: { 2: ['19:00'] },
+          pendingPriceSchedule: { effectiveDate: '2026-12-15', toPriceTierId: 't18', toPricePoints: 18 },
+        }),
+      };
+      const midPricePlan = computeFourWeekPlans({
+        templateSlots: [{ weekday: 2, slotStartAt: '19:00' }],
+        cycleGridsByWeek: midPriceCycle,
+        weekAdjusted: { 1: false, 2: false, 3: false, 4: false },
+        weekManualSlots: { 1: [], 2: [], 3: [], 4: [] },
+        isClass: false,
+        isBatchMode: true,
+        serverNowMs: utc8MidnightMs('2026-12-07'),
+        preScheduleContext: {
+          enabled: true,
+          availableSameTierCredits: 0,
+          useExistingCreditsFirst: true,
+        },
+      });
+      expect(midPricePlan.plansByWeek[1].slots).toEqual([{ lessonDate: '2026-12-08', slotStartAt: '19:00' }]);
+      expect(midPricePlan.plansByWeek[2].conflicts).toHaveLength(1);
     });
 
     it('resolveCycleOffsetForDate maps a renewal cycle start to the relative 28-day cycle', () => {
@@ -601,7 +794,7 @@ describe('M3D Step 2 Teacher Calendar Scheduling Draft Mode', () => {
   });
 
   describe('computeFourWeekPlans & calendarStore batch draft lifecycle', () => {
-    it('cascades Week 1 template to Weeks 2-4, marks conflicts as CONFLICT_PENDING, and preserves ADJUSTED weeks', () => {
+    it('propagates Week 4 template backward to Weeks 3-1, marks conflicts as CONFLICT_PENDING, skips expired silently as EXPIRED, and preserves ADJUSTED weeks', () => {
       const g1 = makeMockWeekGrid({
         weekStartDate: '2026-12-07',
         weekInCycle: 1,
@@ -627,19 +820,24 @@ describe('M3D Step 2 Teacher Calendar Scheduling Draft Mode', () => {
       const result = computeFourWeekPlans({
         templateSlots: [{ weekday: 2, slotStartAt: '19:00' }],
         cycleGridsByWeek: { 1: g1, 2: g2, 3: g3, 4: g4 },
-        weekAdjusted: { 2: true, 3: false, 4: false },
+        weekAdjusted: { 1: false, 2: true, 3: false, 4: false },
         weekManualSlots: {
+          1: [],
           2: [{ lessonDate: '2026-12-17', slotStartAt: '20:00' }],
           3: [],
           4: [],
         },
         isClass: false,
         isBatchMode: true,
-        serverNowMs: utc8MidnightMs('2026-12-07'),
+        serverNowMs: utc8MidnightMs('2026-12-14'),
       });
 
-      expect(result.plansByWeek[1].status).toBe('TEMPLATE');
-      expect(result.plansByWeek[1].slots).toEqual([{ lessonDate: '2026-12-08', slotStartAt: '19:00' }]);
+      // Week 1 is completely past => silently skipped as EXPIRED (no conflicts!)
+      expect(result.templateWeekIndex).toBe(4);
+      expect(result.plansByWeek[1].status).toBe('EXPIRED');
+      expect(result.plansByWeek[1].slots).toEqual([]);
+      expect(result.plansByWeek[1].conflicts).toEqual([]);
+      expect(result.plansByWeek[1].expiredSkippedCount).toBe(1);
       expect(result.plansByWeek[2].status).toBe('ADJUSTED');
       expect(result.plansByWeek[2].slots).toEqual([{ lessonDate: '2026-12-17', slotStartAt: '20:00' }]);
       expect(result.plansByWeek[3].status).toBe('CONFLICT_PENDING');
@@ -650,13 +848,155 @@ describe('M3D Step 2 Teacher Calendar Scheduling Draft Mode', () => {
         weekday: 2,
         slotStartAt: '19:00',
       });
-      expect(result.plansByWeek[4].status).toBe('FOLLOW_TEMPLATE');
-      expect(result.totalSelectedCount).toBe(3);
+      expect(result.plansByWeek[4].status).toBe('TEMPLATE');
+      expect(result.plansByWeek[4].slots).toEqual([{ lessonDate: '2026-12-29', slotStartAt: '19:00' }]);
+      expect(result.totalSelectedCount).toBe(2);
       expect(result.potentialCount).toBe(4);
-      expect(result.remainingCount).toBe(1);
+      expect(result.remainingCount).toBe(2);
+      expect(result.totalExpiredSkippedCount).toBe(1);
     });
 
-    it('synchronizes store draftSlotsByWeek, preserves ADJUSTED week on template change, and restores via restoreWeekToTemplate', async () => {
+    it('auto-skips <24h earlier-week slots during 1v1 pre-schedule backward propagation based on K and reuse toggle', () => {
+      const g1 = makeMockWeekGrid({
+        weekStartDate: '2026-12-07',
+        weekInCycle: 1,
+        openSlotsByWeekday: { 2: ['19:00'] },
+      });
+      const g2 = makeMockWeekGrid({
+        weekStartDate: '2026-12-14',
+        weekInCycle: 2,
+        openSlotsByWeekday: { 2: ['19:00'] },
+      });
+      const g3 = makeMockWeekGrid({
+        weekStartDate: '2026-12-21',
+        weekInCycle: 3,
+        openSlotsByWeekday: { 2: ['19:00'] },
+      });
+      const g4 = makeMockWeekGrid({
+        weekStartDate: '2026-12-28',
+        weekInCycle: 4,
+        openSlotsByWeekday: { 2: ['19:00'] },
+      });
+
+      // Now is 2026-12-08 01:00 UTC+8 => Week 1 Tuesday 19:00 is 18h ahead (<24h!)
+      const nowMs = Date.parse('2026-12-08T01:00:00+08:00');
+
+      const k0 = computeFourWeekPlans({
+        templateSlots: [{ weekday: 2, slotStartAt: '19:00' }],
+        cycleGridsByWeek: { 1: g1, 2: g2, 3: g3, 4: g4 },
+        weekAdjusted: { 1: false, 2: false, 3: false, 4: false },
+        weekManualSlots: { 1: [], 2: [], 3: [], 4: [] },
+        isClass: false,
+        isBatchMode: true,
+        serverNowMs: nowMs,
+        preScheduleContext: {
+          enabled: true,
+          availableSameTierCredits: 0,
+          useExistingCreditsFirst: true,
+        },
+      });
+      expect(k0.plansByWeek[1].slots).toEqual([]);
+      expect(k0.plansByWeek[1].preScheduleTooCloseSkippedCount).toBe(1);
+      expect(k0.totalPreScheduleTooCloseSkippedCount).toBe(1);
+      expect(k0.totalSelectedCount).toBe(3);
+
+      // K=1 with reuse ON covers the earliest slot (Week 1 Tuesday 19:00) so it is kept
+      const k1Reuse = computeFourWeekPlans({
+        templateSlots: [{ weekday: 2, slotStartAt: '19:00' }],
+        cycleGridsByWeek: { 1: g1, 2: g2, 3: g3, 4: g4 },
+        weekAdjusted: { 1: false, 2: false, 3: false, 4: false },
+        weekManualSlots: { 1: [], 2: [], 3: [], 4: [] },
+        isClass: false,
+        isBatchMode: true,
+        serverNowMs: nowMs,
+        preScheduleContext: {
+          enabled: true,
+          availableSameTierCredits: 1,
+          useExistingCreditsFirst: true,
+        },
+      });
+      expect(k1Reuse.plansByWeek[1].slots).toEqual([{ lessonDate: '2026-12-08', slotStartAt: '19:00' }]);
+      expect(k1Reuse.totalPreScheduleTooCloseSkippedCount).toBe(0);
+
+      // K=1 with reuse OFF skips the <24h slot
+      const k1NoReuse = computeFourWeekPlans({
+        templateSlots: [{ weekday: 2, slotStartAt: '19:00' }],
+        cycleGridsByWeek: { 1: g1, 2: g2, 3: g3, 4: g4 },
+        weekAdjusted: { 1: false, 2: false, 3: false, 4: false },
+        weekManualSlots: { 1: [], 2: [], 3: [], 4: [] },
+        isClass: false,
+        isBatchMode: true,
+        serverNowMs: nowMs,
+        preScheduleContext: {
+          enabled: true,
+          availableSameTierCredits: 1,
+          useExistingCreditsFirst: false,
+        },
+      });
+      expect(k1NoReuse.plansByWeek[1].slots).toEqual([]);
+      expect(k1NoReuse.totalPreScheduleTooCloseSkippedCount).toBe(1);
+
+      // Finding #2: adjusted earlier-week slot consumes chronological share of K=1
+      // without being auto-skipped, so the auto-propagated Week 1 Tuesday 19:00 (<24h)
+      // is NOT covered by K=1 and gets auto-skipped.
+      const k1WithEarlierAdjusted = computeFourWeekPlans({
+        templateSlots: [{ weekday: 2, slotStartAt: '19:00' }],
+        cycleGridsByWeek: { 1: g1, 2: g2, 3: g3, 4: g4 },
+        weekAdjusted: { 1: true, 2: false, 3: false, 4: false },
+        weekManualSlots: {
+          1: [{ lessonDate: '2026-12-08', slotStartAt: '18:00' }],
+          2: [],
+          3: [],
+          4: [],
+        },
+        isClass: false,
+        isBatchMode: true,
+        serverNowMs: nowMs,
+        preScheduleContext: {
+          enabled: true,
+          availableSameTierCredits: 1,
+          useExistingCreditsFirst: true,
+        },
+      });
+      expect(k1WithEarlierAdjusted.plansByWeek[1].slots).toEqual([
+        { lessonDate: '2026-12-08', slotStartAt: '18:00' },
+      ]);
+      // Test with Week 1 adjusted earlier (2026-12-08 18:00) and Week 2 auto-propagated (<24h relative to custom nowMs)
+      const nowBeforeW2Ms = Date.parse('2026-12-15T01:00:00+08:00');
+      const g2Near = makeMockWeekGrid({
+        weekStartDate: '2026-12-14',
+        weekInCycle: 2,
+        openSlotsByWeekday: { 2: ['19:00'] },
+      });
+      const k1ConsumedByAdjusted = computeFourWeekPlans({
+        templateSlots: [{ weekday: 2, slotStartAt: '19:00' }],
+        cycleGridsByWeek: { 1: g1, 2: g2Near, 3: g3, 4: g4 },
+        weekAdjusted: { 1: true, 2: false, 3: false, 4: false },
+        weekManualSlots: {
+          1: [{ lessonDate: '2026-12-15', slotStartAt: '18:00' }],
+          2: [],
+          3: [],
+          4: [],
+        },
+        isClass: false,
+        isBatchMode: true,
+        serverNowMs: nowBeforeW2Ms,
+        preScheduleContext: {
+          enabled: true,
+          availableSameTierCredits: 1,
+          useExistingCreditsFirst: true,
+        },
+      });
+      // Manual 12-15 18:00 consumes K=1 and is preserved; auto-propagated 12-15 19:00 is <24h and skipped
+      expect(k1ConsumedByAdjusted.plansByWeek[1].slots).toEqual([
+        { lessonDate: '2026-12-15', slotStartAt: '18:00' },
+      ]);
+      expect(k1ConsumedByAdjusted.plansByWeek[2].slots).toEqual([]);
+      expect(k1ConsumedByAdjusted.plansByWeek[2].preScheduleTooCloseSkippedCount).toBe(1);
+      expect(k1ConsumedByAdjusted.totalPreScheduleTooCloseSkippedCount).toBe(1);
+    });
+
+    it('synchronizes store draftSlotsByWeek from Week 4 template, preserves ADJUSTED week on template change, and restores via restoreWeekToTemplate', async () => {
       jest.useFakeTimers();
       jest.setSystemTime(new Date('2026-12-07T01:00:00Z'));
       try {
@@ -692,17 +1032,21 @@ describe('M3D Step 2 Teacher Calendar Scheduling Draft Mode', () => {
 
       const store = useCalendarStore();
       store.startDraft({ mode: 'FIXED_4W', studentProfileId: 'stu_001', fromAvailability: true });
+      store.weekIndex = 2;
       await store.fetchAllCycleWeeks('tch_001', 0);
 
       expect(getTeacherMock).toHaveBeenCalledTimes(4);
       expect(store.draftFromAvailability).toBe(true);
+      expect(store.templateWeekIndex).toBe(4);
+      // snapToTemplateWeek defaults to false so user weekIndex is preserved
+      expect(store.weekIndex).toBe(2);
 
-      // Select Tuesday 19:00 in Week 1 template -> Week 3 has conflict
+      // Select Tuesday 19:00 in Week 4 template -> Week 3 has conflict
       store.toggleTemplateSlot(2, '19:00');
-      expect(store.weekStates[1]).toBe('TEMPLATE');
+      expect(store.weekStates[4]).toBe('TEMPLATE');
       expect(store.weekStates[2]).toBe('FOLLOW_TEMPLATE');
       expect(store.weekStates[3]).toBe('CONFLICT_PENDING');
-      expect(store.weekStates[4]).toBe('FOLLOW_TEMPLATE');
+      expect(store.weekStates[1]).toBe('FOLLOW_TEMPLATE');
       expect(store.draftSlotsByWeek[2]).toEqual([{ lessonDate: '2026-12-15', slotStartAt: '19:00' }]);
 
       // Manually adjust Week 2 to add Thursday 20:00
@@ -711,12 +1055,12 @@ describe('M3D Step 2 Teacher Calendar Scheduling Draft Mode', () => {
       expect(store.weekStates[2]).toBe('ADJUSTED');
       expect(store.draftSlotsByWeek[2]).toHaveLength(2);
 
-      // Edit Week 1 template (add Thursday 19:00): Week 2 ADJUSTED must stay untouched!
+      // Edit Week 4 template (add Thursday 19:00): Week 2 ADJUSTED must stay untouched!
       store.toggleTemplateSlot(4, '19:00');
       expect(store.draftSlotsByWeek[2]).toHaveLength(2);
       expect(store.draftSlotsByWeek[4]).toHaveLength(2);
 
-      // Restore Week 2 to follow Week 1 template
+      // Restore Week 2 to follow Week 4 template
       store.restoreWeekToTemplate(2);
       expect(store.weekAdjusted[2]).toBe(false);
       expect(store.weekStates[2]).toBe('FOLLOW_TEMPLATE');
@@ -724,6 +1068,22 @@ describe('M3D Step 2 Teacher Calendar Scheduling Draft Mode', () => {
         { lessonDate: '2026-12-15', slotStartAt: '19:00' },
         { lessonDate: '2026-12-17', slotStartAt: '19:00' },
       ]);
+
+      // resetBatchDraft clears previous cycle manual slots & snapToTemplateWeek moves to Week 4
+      getTeacherMock
+        .mockResolvedValueOnce(g1)
+        .mockResolvedValueOnce(g2)
+        .mockResolvedValueOnce(g3)
+        .mockResolvedValueOnce(g4);
+      store.toggleWeekManualSlot(1, '2026-12-08', 2, '19:00', []);
+      expect(store.weekAdjusted[1]).toBe(true);
+      await store.fetchAllCycleWeeks('tch_001', 1, {
+        resetBatchDraft: true,
+        snapToTemplateWeek: true,
+      });
+      expect(store.templateSlots).toEqual([]);
+      expect(store.weekAdjusted).toEqual({ 1: false, 2: false, 3: false, 4: false });
+      expect(store.weekIndex).toBe(4);
       } finally {
         jest.useRealTimers();
       }
@@ -804,9 +1164,11 @@ describe('M3D Step 2 Teacher Calendar Scheduling Draft Mode', () => {
 
       const result = computeFourWeekPlans({
         templateSlots: [],
+        templateWeekIndex: 4,
         cycleGridsByWeek: { 2: g2 },
-        weekAdjusted: { 2: true, 3: false, 4: false },
+        weekAdjusted: { 1: false, 2: true, 3: false, 4: false },
         weekManualSlots: {
+          1: [],
           2: [{ lessonDate: '2026-12-15', slotStartAt: '19:00' }],
           3: [],
           4: [],
@@ -829,7 +1191,7 @@ describe('M3D Step 2 Teacher Calendar Scheduling Draft Mode', () => {
       ]);
     });
 
-    it('preloads renewal HOLDs into a Week 1 template and adjusted later weeks', () => {
+    it('preloads renewal HOLDs when Week 4 is empty by preserving Weeks 1-3 as ADJUSTED', () => {
       const today = getUtc8TodayIso();
       const w1Mon = addDays(today, 8 - getWeekdayIso(today));
       const w2Mon = addDays(w1Mon, 7);
@@ -914,16 +1276,24 @@ describe('M3D Step 2 Teacher Calendar Scheduling Draft Mode', () => {
         },
       ]);
 
-      expect(store.templateSlots).toEqual([{ weekday: 1, slotStartAt: '18:00' }]);
-      expect(store.weekAdjusted).toEqual({ 2: true, 3: false, 4: true });
+      // Week 4 is empty (skip-gap), so templateSlots is empty and Weeks 1-3 are ALL preserved as ADJUSTED
+      expect(store.templateWeekIndex).toBe(4);
+      expect(store.templateSlots).toEqual([]);
+      expect(store.weekAdjusted).toEqual({ 1: true, 2: true, 3: true, 4: false });
+      expect(store.weekManualSlots[1]).toEqual([{ lessonDate: w1Mon, slotStartAt: '18:00' }]);
       expect(store.weekManualSlots[2]).toEqual([
         { lessonDate: w2Mon, slotStartAt: '18:00' },
         { lessonDate: addDays(w2Mon, 1), slotStartAt: '19:00' },
       ]);
-      expect(store.weekManualSlots[3]).toEqual([]);
+      expect(store.weekManualSlots[3]).toEqual([{ lessonDate: w3Mon, slotStartAt: '18:00' }]);
       expect(store.weekManualSlots[4]).toEqual([]);
       expect(store.draftSlotsByWeek[1]).toEqual([{ lessonDate: w1Mon, slotStartAt: '18:00' }]);
+      expect(store.draftSlotsByWeek[2]).toEqual([
+        { lessonDate: w2Mon, slotStartAt: '18:00' },
+        { lessonDate: addDays(w2Mon, 1), slotStartAt: '19:00' },
+      ]);
       expect(store.draftSlotsByWeek[3]).toEqual([{ lessonDate: w3Mon, slotStartAt: '18:00' }]);
+      expect(store.draftSlotsByWeek[4]).toEqual([]);
 
       // Starting any normal draft clears a stale renewal context.
       store.startDraft({ mode: 'TEMP_1V1' });
@@ -989,7 +1359,7 @@ describe('M3D Step 2 Teacher Calendar Scheduling Draft Mode', () => {
       });
 
       // Week 1 template: occupied cell excluded and reported as conflict
-      expect(result.plansByWeek[1].status).toBe('TEMPLATE');
+      expect(result.plansByWeek[1].status).toBe('CONFLICT_PENDING');
       expect(result.plansByWeek[1].slots).toEqual([]);
       expect(result.plansByWeek[1].conflicts).toEqual([
         {
@@ -1020,8 +1390,8 @@ describe('M3D Step 2 Teacher Calendar Scheduling Draft Mode', () => {
         reason: '学员该时段已有其他课程',
       });
 
-      // Week 4 unaffected
-      expect(result.plansByWeek[4].status).toBe('FOLLOW_TEMPLATE');
+      // Week 4 template unaffected
+      expect(result.plansByWeek[4].status).toBe('TEMPLATE');
       expect(result.plansByWeek[4].slots).toEqual([
         { lessonDate: '2026-12-29', slotStartAt: '19:00' },
       ]);
@@ -1125,11 +1495,12 @@ describe('M3D Step 2 Teacher Calendar Scheduling Draft Mode', () => {
       );
       await store.loadStudentConflicts({ studentProfileId: 'stu_001', cycleOffset: 0 });
 
-      expect(store.weekStates[1]).toBe('TEMPLATE');
+      expect(store.weekStates[1]).toBe('FOLLOW_TEMPLATE');
       expect(store.draftSlotsByWeek[1]).toEqual([
         { lessonDate: tuesdayLessonDate, slotStartAt: '19:00' },
       ]);
       expect(store.weekStates[2]).toBe('FOLLOW_TEMPLATE');
+      expect(store.weekStates[4]).toBe('TEMPLATE');
 
       // An explicitly occupied cell turns the slot into a conflict
       getStudentMock.mockImplementation(async ({ weekIndex }) =>
@@ -1510,14 +1881,32 @@ describe('M3D Step 2 Teacher Calendar Scheduling Draft Mode', () => {
         })
       ).toMatchObject({ canSubmit: false, isWarning: true });
 
-      // Week 1 template is still required.
+      // Empty template week allows independent manual selection on earlier weeks.
       expect(
         evaluateStep2BlockingReason({
           ...base,
           totalSelectedCount: 4,
           templateSlotsCount: 0,
         })
+      ).toMatchObject({ canSubmit: true });
+
+      // Submitting zero total slots is still blocked.
+      expect(
+        evaluateStep2BlockingReason({
+          ...base,
+          totalSelectedCount: 0,
+          templateSlotsCount: 0,
+        })
       ).toMatchObject({ canSubmit: false });
+
+      // Current-cycle Week 4 block stops non-renewal batch scheduling.
+      expect(
+        evaluateStep2BlockingReason({
+          ...base,
+          totalSelectedCount: 4,
+          isCurrentCycleWeek4Blocked: true,
+        })
+      ).toMatchObject({ canSubmit: false, isWarning: true });
 
       // A renewal order id lifts the "select a student/class" precondition,
       // because the order itself carries the target.

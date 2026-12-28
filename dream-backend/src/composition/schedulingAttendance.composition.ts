@@ -42,6 +42,7 @@ import {
   type OrderDeductionPort,
   type SchedulingNotificationPort,
   type StudentOwnershipQueryPort,
+  type SystemConfigService,
   type TaskDelaySchedulerPort,
   type TeacherNotesPort,
   type TeacherOwnershipQueryPort,
@@ -63,6 +64,7 @@ export interface M3CompositionDeps {
   anomalyRefundService: AnomalyRefundService;
   slotOverrideService: SlotOverrideService;
   teacherScheduleQueryPort: TeacherScheduleQueryPort;
+  systemConfigService?: Pick<SystemConfigService, 'getGlobalCycleAnchorMonday'>;
   autoRenewalNotificationPort?: AutoRenewalNotificationPort;
   schedulingNotificationPort?: SchedulingNotificationPort;
   taskDelaySchedulerPort?: TaskDelaySchedulerPort;
@@ -201,6 +203,7 @@ export function createM3Services(deps: M3CompositionDeps): {
     operationRecordMapper: deps.operationRecordMapper,
     scheduleHoldPort: deps.scheduleHoldService,
     teacherScheduleQueryPort: deps.teacherScheduleQueryPort,
+    systemConfigService: deps.systemConfigService,
     orderDeductionPort,
     classSchedulePort,
     teacherOwnershipPort: attendanceOwnershipPort,

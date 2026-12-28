@@ -72,6 +72,7 @@ export interface CalendarGridCellDto {
   attendanceMark?: string | null;
   isNearUnder3h?: boolean;
   isTempOpen?: boolean;
+  isLocked?: boolean;
   isGroupArchivedReadOnly?: boolean;
   coursewareTitle?: string | null;
   coursewareUrl?: string | null;

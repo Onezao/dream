@@ -12,7 +12,7 @@ import type {
   SchedulingBatchMode,
 } from '../api/scheduling';
 import { getUtc8TodayIso, getUtc8WeekRange } from './availabilityBoard';
-import { isSlotExpiredUtc8 } from './slotExpiry';
+import { isSlotExpiredUtc8, parseSlotStartMsUtc8 } from './slotExpiry';
 
 export const DEFAULT_CYCLE_ANCHOR = '2026-12-28';
 
@@ -100,15 +100,78 @@ export function locateCycleWeekByOffset(
 export function resolveBatchEntryCycle(
   weekOffset: 0 | 1,
   nowMs?: number
-): { cycleOffset: number; weekIndex: 1 } {
-  const located = locateCycleWeekByOffset(weekOffset, nowMs);
-  const week1Monday = addDaysIso(located.targetMonday, -(located.weekIndex - 1) * 7);
-  const week1Sunday = addDaysIso(week1Monday, 6);
-  const todayUtc8 = getUtc8TodayIso(nowMs);
-  if (week1Sunday <= todayUtc8) {
-    return { cycleOffset: located.cycleOffset + 1, weekIndex: 1 };
+): { cycleOffset: number; weekIndex: 4 } {
+  const located0 = locateCycleWeekByOffset(0, nowMs);
+  if (located0.weekIndex === 4) {
+    return { cycleOffset: 1, weekIndex: 4 };
   }
-  return { cycleOffset: located.cycleOffset, weekIndex: 1 };
+  const located = locateCycleWeekByOffset(weekOffset, nowMs);
+  if (located.cycleOffset > 0) {
+    return { cycleOffset: located.cycleOffset, weekIndex: 4 };
+  }
+  return { cycleOffset: 0, weekIndex: 4 };
+}
+
+export function isCycleBlockedForNewBatch(
+  cycleOffset: number,
+  isRenewalMode: boolean,
+  nowMs?: number
+): boolean {
+  if (isRenewalMode) return false;
+  if (cycleOffset < 0) return true;
+  if (cycleOffset === 0 && locateCycleWeekByOffset(0, nowMs).weekIndex === 4) {
+    return true;
+  }
+  return false;
+}
+
+function hasPreChangeDateForEffectiveDate(
+  cycleGridsByWeek: Record<number, CalendarWeekGridDto>,
+  effectiveDate: string
+): boolean {
+  for (const w of [1, 2, 3, 4] as const) {
+    const g = cycleGridsByWeek[w];
+    if (g?.days?.some((d) => d.lessonDate < effectiveDate)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function resolveTemplateWeekIndex(params: {
+  cycleGridsByWeek: Record<number, CalendarWeekGridDto>;
+  serverNowMs: number;
+  isClass?: boolean;
+  isRenewalMode?: boolean;
+}): 1 | 2 | 3 | 4 | null {
+  const { cycleGridsByWeek, serverNowMs } = params;
+  const todayUtc8 = getUtc8TodayIso(serverNowMs);
+
+  for (const weekIdx of [4, 3, 2, 1] as const) {
+    const grid = cycleGridsByWeek[weekIdx];
+    if (!grid || !grid.days || grid.days.length === 0) continue;
+
+    // Only reject days >= pendingPriceSchedule.effectiveDate when the cycle is
+    // split by a mid-cycle price change (some loaded week has dates < effDate).
+    // If an entire cycle (e.g. next cycle pre-schedule) is >= effectiveDate,
+    // Week 4 MUST remain eligible.
+    const effDate = grid.pendingPriceSchedule?.effectiveDate;
+    const hasPreChange = effDate
+      ? hasPreChangeDateForEffectiveDate(cycleGridsByWeek, effDate)
+      : false;
+
+    const hasEligibleDay = grid.days.some(
+      (day) =>
+        day.lessonDate >= todayUtc8 &&
+        !(grid.resignationDate && day.lessonDate >= grid.resignationDate) &&
+        !(hasPreChange && effDate && day.lessonDate >= effDate)
+    );
+    if (hasEligibleDay) {
+      return weekIdx;
+    }
+  }
+
+  return null;
 }
 
 /**
@@ -167,20 +230,21 @@ export function resolveCycleWeekForDate(
 
 export function resolveBatchCycleOffsetFromGrid(
   grid: Pick<CalendarWeekGridDto, 'weekStartDate'> | null | undefined,
-  weekIndex: number,
-  cycleOffset: number,
+  _weekIndex: number,
+  currentCycleOffset: number,
   nowMs?: number
 ): number {
   if (!grid?.weekStartDate) {
     return resolveBatchEntryCycle(0, nowMs).cycleOffset;
   }
-  const week1Monday = addDaysIso(grid.weekStartDate, -(weekIndex - 1) * 7);
-  const week1Sunday = addDaysIso(week1Monday, 6);
-  const todayUtc8 = getUtc8TodayIso(nowMs);
-  if (week1Sunday <= todayUtc8) {
-    return resolveBatchEntryCycle(0, nowMs).cycleOffset;
+  const located0 = locateCycleWeekByOffset(0, nowMs);
+  if (located0.weekIndex === 4 && currentCycleOffset <= 0) {
+    return 1;
   }
-  return cycleOffset;
+  if (currentCycleOffset < 0) {
+    return 0;
+  }
+  return currentCycleOffset;
 }
 
 export function isWithinTempWindowUtc8(
@@ -347,7 +411,8 @@ export function checkCellBookable(
   serverNowMs: number,
   locale: 'zh' | 'en' = 'zh',
   renewalOrderId?: string,
-  allowStaffTempWindow = false
+  allowStaffTempWindow = false,
+  allowPostPriceCycle = false
 ): { ok: boolean; reason?: string } {
   const isEn = locale === 'en';
   const todayUtc8 = getUtc8TodayIso(serverNowMs);
@@ -367,7 +432,12 @@ export function checkCellBookable(
     };
   }
 
-  if (!isTempMode && grid.pendingPriceSchedule && lessonDate >= grid.pendingPriceSchedule.effectiveDate) {
+  if (
+    !isTempMode &&
+    !allowPostPriceCycle &&
+    grid.pendingPriceSchedule &&
+    lessonDate >= grid.pendingPriceSchedule.effectiveDate
+  ) {
     return {
       ok: false,
       reason: isEn
@@ -556,7 +626,14 @@ export type Step2WeekPlanStatus =
   | 'TEMPLATE'
   | 'FOLLOW_TEMPLATE'
   | 'ADJUSTED'
-  | 'CONFLICT_PENDING';
+  | 'CONFLICT_PENDING'
+  | 'EXPIRED';
+
+export interface PreSchedulePlanContext {
+  enabled: boolean;
+  availableSameTierCredits: number;
+  useExistingCreditsFirst: boolean;
+}
 
 export interface WeekPlanConflict {
   lessonDate: string;
@@ -570,15 +647,23 @@ export interface WeekPlanSummary {
   status: Step2WeekPlanStatus;
   slots: Step2DraftSlotItem[];
   conflicts: WeekPlanConflict[];
+  expiredSkippedCount: number;
+  preScheduleTooCloseSkippedCount: number;
+  isHardBlockedWeek?: boolean;
 }
 
 export interface FourWeekPlanResult {
   plansByWeek: Record<number, WeekPlanSummary>;
   weeks: WeekPlanSummary[];
+  templateWeekIndex: 1 | 2 | 3 | 4 | null;
   totalSelectedCount: number;
   potentialCount: number;
   remainingCount: number;
+  totalExpiredSkippedCount: number;
+  totalPreScheduleTooCloseSkippedCount: number;
 }
+
+const PRE_SCHEDULE_FIXED_LEAD_MS = 24 * 3_600_000;
 
 export function computeFourWeekPlans(params: {
   templateSlots: TemplateSlotPattern[];
@@ -591,6 +676,8 @@ export function computeFourWeekPlans(params: {
   locale?: 'zh' | 'en';
   studentOccupiedKeys?: Set<string>;
   renewalOrderId?: string;
+  templateWeekIndex?: 1 | 2 | 3 | 4 | null;
+  preScheduleContext?: PreSchedulePlanContext | null;
 }): FourWeekPlanResult {
   const {
     templateSlots,
@@ -603,7 +690,9 @@ export function computeFourWeekPlans(params: {
     locale = 'zh',
     studentOccupiedKeys,
     renewalOrderId,
+    preScheduleContext,
   } = params;
+  const todayUtc8 = getUtc8TodayIso(serverNowMs);
   const fallbackUnavailable = locale === 'en' ? 'Unavailable' : '不可排';
   const studentConflictReason =
     locale === 'en'
@@ -611,6 +700,36 @@ export function computeFourWeekPlans(params: {
       : '学员该时段已有其他课程';
   const isStudentOccupied = (lessonDate: string, slotStartAt: string): boolean =>
     Boolean(studentOccupiedKeys?.has(`${lessonDate}|${slotStartAt}`));
+  const isWeekAllPast = (grid: CalendarWeekGridDto | undefined): boolean =>
+    Boolean(grid && grid.days.length > 0 && grid.days.every((d) => d.lessonDate < todayUtc8));
+  const isTemplateSlotExpired = (lessonDate: string, slotStartAt: string): boolean => {
+    if (lessonDate < todayUtc8) return true;
+    if (isSlotExpiredUtc8(lessonDate, slotStartAt, serverNowMs)) return true;
+    if (isClass) {
+      const startIdx = hmToSlotIndex(slotStartAt);
+      if (startIdx >= 0 && isSlotExpiredUtc8(lessonDate, slotIndexToHm(startIdx + 1), serverNowMs)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const resolvedTemplateWeekIndex: 1 | 2 | 3 | 4 | null =
+    params.templateWeekIndex !== undefined
+      ? params.templateWeekIndex
+      : resolveTemplateWeekIndex({
+          cycleGridsByWeek,
+          serverNowMs,
+          isClass,
+          isRenewalMode: Boolean(renewalOrderId),
+        });
+
+  const canAllowPostPriceCycle = (grid: CalendarWeekGridDto): boolean => {
+    const effDate = grid.pendingPriceSchedule?.effectiveDate;
+    if (!effDate) return false;
+    if (hasPreChangeDateForEffectiveDate(cycleGridsByWeek, effDate)) return false;
+    return Boolean(preScheduleContext?.enabled || !renewalOrderId);
+  };
 
   const plansByWeek: Record<number, WeekPlanSummary> = {};
   const weeks: WeekPlanSummary[] = [];
@@ -621,16 +740,33 @@ export function computeFourWeekPlans(params: {
     if (!isBatchMode) {
       const emptyPlan: WeekPlanSummary = {
         weekIndex: weekIdx,
-        status: weekIdx === 1 ? 'TEMPLATE' : 'FOLLOW_TEMPLATE',
+        status: weekIdx === resolvedTemplateWeekIndex ? 'TEMPLATE' : 'FOLLOW_TEMPLATE',
         slots: [],
         conflicts: [],
+        expiredSkippedCount: 0,
+        preScheduleTooCloseSkippedCount: 0,
       };
       plansByWeek[weekIdx] = emptyPlan;
       weeks.push(emptyPlan);
       continue;
     }
 
-    if (weekIdx === 1) {
+    if (resolvedTemplateWeekIndex === null || weekIdx > resolvedTemplateWeekIndex) {
+      const blockedPlan: WeekPlanSummary = {
+        weekIndex: weekIdx,
+        status: isWeekAllPast(grid) ? 'EXPIRED' : 'CONFLICT_PENDING',
+        slots: [],
+        conflicts: [],
+        expiredSkippedCount: 0,
+        preScheduleTooCloseSkippedCount: 0,
+        isHardBlockedWeek: true,
+      };
+      plansByWeek[weekIdx] = blockedPlan;
+      weeks.push(blockedPlan);
+      continue;
+    }
+
+    if (weekIdx === resolvedTemplateWeekIndex) {
       const slots: Step2DraftSlotItem[] = [];
       const conflicts: WeekPlanConflict[] = [];
       for (const tpl of templateSlots) {
@@ -653,7 +789,9 @@ export function computeFourWeekPlans(params: {
           false,
           serverNowMs,
           locale,
-          renewalOrderId
+          renewalOrderId,
+          false,
+          canAllowPostPriceCycle(grid)
         );
         if (check.ok) {
           slots.push({ lessonDate: day.lessonDate, slotStartAt: tpl.slotStartAt });
@@ -667,16 +805,19 @@ export function computeFourWeekPlans(params: {
         }
       }
       const plan: WeekPlanSummary = {
-        weekIndex: 1,
+        weekIndex: weekIdx,
         status: 'TEMPLATE',
         slots,
         conflicts,
+        expiredSkippedCount: 0,
+        preScheduleTooCloseSkippedCount: 0,
       };
-      plansByWeek[1] = plan;
+      plansByWeek[weekIdx] = plan;
       weeks.push(plan);
       continue;
     }
 
+    // Earlier weeks (weekIdx < resolvedTemplateWeekIndex)
     if (weekAdjusted[weekIdx]) {
       const manual = [...(weekManualSlots[weekIdx] ?? [])];
       const slots: Step2DraftSlotItem[] = [];
@@ -702,7 +843,9 @@ export function computeFourWeekPlans(params: {
             false,
             serverNowMs,
             locale,
-            renewalOrderId
+            renewalOrderId,
+            false,
+            canAllowPostPriceCycle(grid)
           );
           if (!check.ok) {
             conflicts.push({
@@ -721,18 +864,26 @@ export function computeFourWeekPlans(params: {
         status: conflicts.length > 0 ? 'CONFLICT_PENDING' : 'ADJUSTED',
         slots,
         conflicts,
+        expiredSkippedCount: 0,
+        preScheduleTooCloseSkippedCount: 0,
       };
       plansByWeek[weekIdx] = plan;
       weeks.push(plan);
       continue;
     }
 
+    // Backward propagation from template week
     const slots: Step2DraftSlotItem[] = [];
     const conflicts: WeekPlanConflict[] = [];
+    let expiredSkippedCount = 0;
 
     for (const tpl of templateSlots) {
       const day = grid?.days.find((d) => d.weekday === tpl.weekday);
       if (!grid || !day) continue;
+      if (isTemplateSlotExpired(day.lessonDate, tpl.slotStartAt)) {
+        expiredSkippedCount += 1;
+        continue;
+      }
       if (isStudentOccupied(day.lessonDate, tpl.slotStartAt)) {
         conflicts.push({
           lessonDate: day.lessonDate,
@@ -750,7 +901,9 @@ export function computeFourWeekPlans(params: {
         false,
         serverNowMs,
         locale,
-        renewalOrderId
+        renewalOrderId,
+        false,
+        canAllowPostPriceCycle(grid)
       );
       if (check.ok) {
         slots.push({ lessonDate: day.lessonDate, slotStartAt: tpl.slotStartAt });
@@ -764,26 +917,133 @@ export function computeFourWeekPlans(params: {
       }
     }
 
+    let status: Step2WeekPlanStatus = 'FOLLOW_TEMPLATE';
+    if (
+      isWeekAllPast(grid) ||
+      (templateSlots.length > 0 && expiredSkippedCount > 0 && slots.length === 0 && conflicts.length === 0)
+    ) {
+      status = 'EXPIRED';
+    } else if (conflicts.length > 0) {
+      status = 'CONFLICT_PENDING';
+    }
+
     const plan: WeekPlanSummary = {
       weekIndex: weekIdx,
-      status: conflicts.length > 0 ? 'CONFLICT_PENDING' : 'FOLLOW_TEMPLATE',
+      status,
       slots,
       conflicts,
+      expiredSkippedCount,
+      preScheduleTooCloseSkippedCount: 0,
     };
     plansByWeek[weekIdx] = plan;
     weeks.push(plan);
   }
 
+  // 1v1 Pre-schedule <24h auto-skip for auto-propagated earlier-week slots
+  if (
+    isBatchMode &&
+    !isClass &&
+    !renewalOrderId &&
+    preScheduleContext?.enabled &&
+    resolvedTemplateWeekIndex !== null
+  ) {
+    const candidates: Array<{
+      weekIdx: 1 | 2 | 3 | 4;
+      lessonDate: string;
+      slotStartAt: string;
+      isAutoPropagated: boolean;
+    }> = [];
+
+    for (const weekIdx of [1, 2, 3, 4] as const) {
+      const plan = plansByWeek[weekIdx];
+      if (!plan || plan.isHardBlockedWeek) continue;
+      if (weekIdx < resolvedTemplateWeekIndex && !weekAdjusted[weekIdx]) {
+        for (const s of plan.slots) {
+          candidates.push({
+            weekIdx,
+            lessonDate: s.lessonDate,
+            slotStartAt: s.slotStartAt,
+            isAutoPropagated: true,
+          });
+        }
+      } else if (weekIdx < resolvedTemplateWeekIndex && weekAdjusted[weekIdx]) {
+        for (const s of plan.slots) {
+          candidates.push({
+            weekIdx,
+            lessonDate: s.lessonDate,
+            slotStartAt: s.slotStartAt,
+            isAutoPropagated: false,
+          });
+        }
+      } else if (weekIdx === resolvedTemplateWeekIndex) {
+        for (const s of plan.slots) {
+          candidates.push({
+            weekIdx,
+            lessonDate: s.lessonDate,
+            slotStartAt: s.slotStartAt,
+            isAutoPropagated: false,
+          });
+        }
+      }
+    }
+
+    candidates.sort((a, b) => {
+      if (a.lessonDate !== b.lessonDate) {
+        return a.lessonDate.localeCompare(b.lessonDate);
+      }
+      return a.slotStartAt.localeCompare(b.slotStartAt);
+    });
+
+    const coveredCount = preScheduleContext.useExistingCreditsFirst
+      ? Math.max(0, preScheduleContext.availableSameTierCredits)
+      : 0;
+
+    const dropKeysByWeek = new Map<number, Set<string>>();
+    for (let i = 0; i < candidates.length; i += 1) {
+      if (i < coveredCount) continue;
+      const item = candidates[i];
+      if (!item.isAutoPropagated) continue;
+      const startMs = parseSlotStartMsUtc8(item.lessonDate, item.slotStartAt);
+      if (startMs !== null && startMs - serverNowMs < PRE_SCHEDULE_FIXED_LEAD_MS) {
+        let dropSet = dropKeysByWeek.get(item.weekIdx);
+        if (!dropSet) {
+          dropSet = new Set<string>();
+          dropKeysByWeek.set(item.weekIdx, dropSet);
+        }
+        dropSet.add(`${item.lessonDate}|${item.slotStartAt}`);
+      }
+    }
+
+    for (const [weekIdx, dropSet] of dropKeysByWeek.entries()) {
+      const plan = plansByWeek[weekIdx];
+      if (!plan) continue;
+      const beforeLen = plan.slots.length;
+      plan.slots = plan.slots.filter((s) => !dropSet.has(`${s.lessonDate}|${s.slotStartAt}`));
+      plan.preScheduleTooCloseSkippedCount += beforeLen - plan.slots.length;
+    }
+  }
+
   const totalSelectedCount = weeks.reduce((sum, w) => sum + w.slots.length, 0);
-  const potentialCount = isBatchMode ? templateSlots.length * 4 : 0;
+  const potentialCount =
+    isBatchMode && resolvedTemplateWeekIndex !== null
+      ? templateSlots.length * resolvedTemplateWeekIndex
+      : 0;
   const remainingCount = Math.max(0, potentialCount - totalSelectedCount);
+  const totalExpiredSkippedCount = weeks.reduce((sum, w) => sum + w.expiredSkippedCount, 0);
+  const totalPreScheduleTooCloseSkippedCount = weeks.reduce(
+    (sum, w) => sum + w.preScheduleTooCloseSkippedCount,
+    0
+  );
 
   return {
     plansByWeek,
     weeks,
+    templateWeekIndex: resolvedTemplateWeekIndex,
     totalSelectedCount,
     potentialCount,
     remainingCount,
+    totalExpiredSkippedCount,
+    totalPreScheduleTooCloseSkippedCount,
   };
 }
 
@@ -1038,6 +1298,7 @@ export function evaluateStep2BlockingReason(params: {
   renewalLessonCount?: number;
   renewalOrderId?: string;
   allowPreSchedule?: boolean;
+  isCurrentCycleWeek4Blocked?: boolean;
 }): Step2BlockingResult {
   const {
     mode,
@@ -1047,13 +1308,13 @@ export function evaluateStep2BlockingReason(params: {
     teacherPriceTier,
     selectedStudent,
     selectedClass,
-    templateSlotsCount,
     totalSelectedCount,
     hasRenewalProofPending = false,
     isOnline = true,
     locale = 'zh',
     renewalLessonCount,
     allowPreSchedule = false,
+    isCurrentCycleWeek4Blocked = false,
   } = params;
   const isRenewalMode = renewalLessonCount !== undefined;
   const isEn = locale === 'en';
@@ -1064,6 +1325,16 @@ export function evaluateStep2BlockingReason(params: {
   if (!isOnline) {
     return {
       reason: isEn ? 'Cannot submit scheduling while offline' : '离线模式不可提交排课',
+      isWarning: true,
+      canSubmit: false,
+    };
+  }
+
+  if (isBatch && isCurrentCycleWeek4Blocked) {
+    return {
+      reason: isEn
+        ? 'Current cycle is in its final week. Fixed-slot scheduling is disabled for this cycle; book the next cycle or use single-week temporary lessons.'
+        : '本轮已进入最后一周，不支持批量排固定位；请排下一轮固定位，或切至「仅排单周 / 临时课」安排本周课程',
       isWarning: true,
       canSubmit: false,
     };
@@ -1167,13 +1438,6 @@ export function evaluateStep2BlockingReason(params: {
   }
 
   if (isBatch) {
-    if (templateSlotsCount === 0) {
-      return {
-        reason: isEn ? 'Select slots on Week 1 template first' : '请在第 1 周模板周点选时段',
-        isWarning: false,
-        canSubmit: false,
-      };
-    }
     if (totalSelectedCount === 0) {
       return {
         reason: isEn ? 'No bookable slots selected' : '没有可落单的已选时段',
@@ -1286,12 +1550,14 @@ export function buildStep2ConfirmationSummary(params: {
           FOLLOW_TEMPLATE: 'None open',
           ADJUSTED: 'Cleared',
           CONFLICT_PENDING: 'Conflict',
+          EXPIRED: 'Passed',
         }
       : {
           TEMPLATE: '未选',
           FOLLOW_TEMPLATE: '无可用',
           ADJUSTED: '已清空',
           CONFLICT_PENDING: '冲突待补',
+          EXPIRED: '已过',
         };
     for (const weekPlan of planResult.weeks) {
       const weekPrefix = isEn ? `Week ${weekPlan.weekIndex}` : `第${weekPlan.weekIndex}周`;

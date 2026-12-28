@@ -191,14 +191,14 @@ flowchart LR
 ```mermaid
 stateDiagram-v2
     [*] --> TEMP_OPEN: 老师/负责班长/管理员点击休息格【加开时段】(仅当格有效)
-    [*] --> LOCKED_UNAVAILABLE: 负责班长/管理员点击空闲格【锁定时段】
+    [*] --> LOCKED_UNAVAILABLE: 负责班长/管理员点击空闲格【关闭时段】(底层枚举维持 LOCK/LOCKED_UNAVAILABLE)
     [*] --> LEAVE_UNAVAILABLE: 老师/班长空闲格请假 或 老师原因小班暂停
 
     TEMP_OPEN --> [*]: 老师【恢复为休息】 / 到达离职日D清零
     TEMP_OPEN --> LEAVE_UNAVAILABLE: 对临时加开格发起请假覆盖(source_before='TEMP_OPEN')
     LEAVE_UNAVAILABLE --> [*]: 销假还原周常规模板(source_before='TEMPLATE')
     LEAVE_UNAVAILABLE --> TEMP_OPEN: 销假还原临时加开态(source_before='TEMP_OPEN')
-    LOCKED_UNAVAILABLE --> [*]: 点击被锁休息格【加开时段】解锁
+    LOCKED_UNAVAILABLE --> [*]: 点击临时关闭格（「关 / Closed」）【恢复可约】(底层动作 UNLOCK)
 ```
 
 #### 4.2.3 时序图一：M3D 4 周固定位批量排课与“替代未传凭证 HOLD”并发安全事务
@@ -289,7 +289,7 @@ sequenceDiagram
 2. **层 2 — 教师可用性覆盖记录 (`dream.slot_overrides`)**：
    - 无正式课次与 `RENEWAL_HOLD` 时，检查 `dream.slot_overrides`：
      - `LEAVE_UNAVAILABLE` $\rightarrow$ **🔴 请假 (`RED_LEAVE`)**;
-     - `LOCKED_UNAVAILABLE` $\rightarrow$ **⚪ 不可约 (`GRAY_OFF`)**;
+     - `LOCKED_UNAVAILABLE` $\rightarrow$ **⚪ 临时关闭 (`GRAY_OFF` + `isLocked: true`，压缩器无损透传)**；前端周课表格内显示 **`关 / Closed`**，抽屉严格互斥：仅 `isLocked === true` 显示【恢复可约】（`UNLOCK`），普通休息格（`!isLocked`）仅显示【加开时段】（`OPEN`）。
      - `TEMP_OPEN` $\rightarrow$ **🟢 空闲可约 (`GREEN_OPEN`)**。
 3. **层 3 — 周常规可用模板 (`M1B teacher_weekly_templates`) + 离职日熔断**：
    - 通过 `TeacherScheduleQueryPort` 读取真实列 `teacher_profiles.resignation_date`：若 `lesson_date >= teacher.resignationDate`，强制返回 **⚪ 不可约 (`GRAY_OFF`)**（阻断加开与约课）；

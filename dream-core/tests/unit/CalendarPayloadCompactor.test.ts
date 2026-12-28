@@ -211,6 +211,16 @@ describe('CalendarPayloadCompactor', () => {
               conflictReason: 'CHILD_CONFLICT',
               isReadOnly: true,
             },
+            '11:00': {
+              color: 'GRAY_OFF',
+              isLocked: true,
+              isReadOnly: true,
+            },
+            '11:30': {
+              color: 'GRAY_OFF',
+              isLocked: false,
+              isReadOnly: true,
+            },
             '18:00': {
               color: 'TEAL_GROUP',
               spanRows: 2,
@@ -253,18 +263,23 @@ describe('CalendarPayloadCompactor', () => {
     expect(Object.keys(compacted.days[1].cells)).toEqual([
       '10:00',
       '10:30',
+      '11:00',
       '18:00',
       '18:30',
       '23:30',
     ]);
     expect(compacted.days[1].cells['10:00']?.isReadOnly).toBe(false);
     expect(compacted.days[1].cells['10:30']?.conflictReason).toBe('CHILD_CONFLICT');
+    expect(compacted.days[1].cells['11:00']?.isLocked).toBe(true);
+    expect(compacted.days[1].cells['11:30']).toBeUndefined();
     expect(compacted.days[1].cells['18:00']?.spanRows).toBe(2);
 
     const hydrated = hydrateCalendarWeekGrid(compacted);
     expect(hydrated.days[1].cells['10:00']?.isReadOnly).toBe(false);
     expect(hydrated.days[1].cells['10:30']?.conflictReason).toBe('CHILD_CONFLICT');
     expect(hydrated.days[1].cells['10:30']?.isReadOnly).toBe(true);
+    expect(hydrated.days[1].cells['11:00']?.isLocked).toBe(true);
+    expect(hydrated.days[1].cells['11:30']?.isLocked).toBeUndefined();
     expect(hydrated.days[1].cells['18:00']?.slotEndAt).toBe('19:00');
     expect(hydrated.days[1].cells['18:00']?.spanRows).toBe(2);
     expect(hydrated.days[1].cells['18:30']?.coveredByPrevSlot).toBe(true);

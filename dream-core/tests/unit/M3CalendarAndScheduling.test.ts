@@ -199,6 +199,66 @@ describe('CalendarGridService', () => {
     expect(grid.visibleTimeSlots).toContain('17:30');
   });
 
+  it('sets isLocked: true only for LOCKED_UNAVAILABLE overrides in non-parent week grid views', async () => {
+    const fixedNow = () => Date.parse('2026-11-30T01:30:00.000Z');
+    const slotOverrideMapper = {
+      findByTeacherInRange: jest.fn().mockResolvedValue([
+        {
+          teacherId: 'tch_1',
+          lessonDate: '2026-12-01',
+          slotStartAt: '15:00',
+          overrideType: 'LOCKED_UNAVAILABLE',
+        },
+      ]),
+    };
+
+    const service = new CalendarGridService({
+      timeslotMapper: { findTeacherLessonsInRange: jest.fn().mockResolvedValue([]) } as never,
+      occupancyMapper: { findByTeacherInRange: jest.fn().mockResolvedValue([]) } as never,
+      slotOverrideMapper: slotOverrideMapper as never,
+      classMapper: { findById: jest.fn().mockResolvedValue(null) } as never,
+      monitorProfileMapper: { findById: jest.fn().mockResolvedValue(null) } as never,
+      studentProfileMapper: { listByParentAccount: jest.fn().mockResolvedValue([]) } as never,
+      teacherScheduleQueryPort: {
+        getScheduleContext: jest.fn().mockResolvedValue(
+          makeTeacherCtx({
+            weeklyTemplate: { '1': [], '2': ['15:00', '15:30'], '3': [], '4': [], '5': [], '6': [], '7': [] },
+          })
+        ),
+      },
+      now: fixedNow,
+    });
+
+    const params = { teacherId: 'tch_1', cycleOffset: 0, weekIndex: 4, anchorDate: '2026-11-09' };
+    const monGrid = await service.getTeacherWeekGrid(params, {
+      accountId: 'acc_mon',
+      role: 'MONITOR',
+      monitorProfileId: 'mon_1',
+    });
+    expect(monGrid.days[1].cells['15:00'].color).toBe('GRAY_OFF');
+    expect(monGrid.days[1].cells['15:00'].isLocked).toBe(true);
+    expect(monGrid.days[1].cells['15:00'].isReadOnly).toBeUndefined();
+    expect(monGrid.days[1].cells['16:00'].color).toBe('GRAY_OFF');
+    expect(monGrid.days[1].cells['16:00'].isLocked).toBeUndefined();
+
+    const teacherGrid = await service.getTeacherWeekGrid(params, {
+      accountId: 'acc_tch',
+      role: 'TEACHER',
+      teacherProfileId: 'tch_1',
+    });
+    expect(teacherGrid.days[1].cells['15:00'].color).toBe('GRAY_OFF');
+    expect(teacherGrid.days[1].cells['15:00'].isLocked).toBe(true);
+    expect(teacherGrid.days[1].cells['15:00'].isReadOnly).toBe(true);
+
+    const parentGrid = await service.getTeacherWeekGrid(params, {
+      accountId: 'acc_parent',
+      role: 'PARENT',
+    });
+    expect(parentGrid.days[1].cells['15:00'].color).toBe('GRAY_OFF');
+    expect(parentGrid.days[1].cells['15:00'].isLocked).toBeUndefined();
+    expect(parentGrid.days[1].cells['15:00'].isReadOnly).toBe(true);
+  });
+
   it('returns 06:00-24:00 (36 slots) with morning/evening foldedGaps when entire teacher week is GRAY_OFF', async () => {
     const timeslotMapper = { findTeacherLessonsInRange: jest.fn().mockResolvedValue([]) };
     const occupancyMapper = { findByTeacherInRange: jest.fn().mockResolvedValue([]) };
@@ -6725,6 +6785,311 @@ describe('ClassScheduleService & SlotOverrideService leave override lifecycle', 
       levelId: 'lvl_1',
       levelNameEn: 'Level 1 Cached',
       sampleImageKeys: ['lvl/1.webp'],
+    });
+  });
+});
+
+describe('SchedulingEngineService Week-4 current-cycle block guard', () => {
+  const ANCHOR = '2026-12-28';
+  const adminActor = { accountId: 'acc_admin', role: 'ADMIN' as const };
+
+  function makeGuardTestEngine(opts: {
+    nowIsoUtc: string;
+    cycleAnchorDate?: string;
+    systemConfigService?: { getGlobalCycleAnchorMonday: jest.Mock };
+  }) {
+    const { db } = createFakeDb();
+    const teacherCtx = makeTeacherCtx({
+      weeklyTemplate: {
+        '1': ['09:00', '09:30', '10:00', '10:30'],
+        '2': ['09:00', '09:30', '10:00', '10:30'],
+        '3': ['09:00', '09:30', '10:00', '10:30'],
+        '4': ['09:00', '09:30', '10:00', '10:30'],
+        '5': ['09:00', '09:30', '10:00', '10:30'],
+        '6': ['09:00', '09:30', '10:00', '10:30'],
+        '7': ['09:00', '09:30', '10:00', '10:30'],
+      },
+    });
+    const scheduleBatchTaskMapper = {
+      findByIdempotencyKey: jest.fn().mockResolvedValue(null),
+      insert: jest.fn().mockResolvedValue({}),
+    };
+    const studentProfileMapper = {
+      findByIdForUpdate: jest.fn().mockResolvedValue({ id: 'stu_1' }),
+    };
+    const classMapper = {
+      findByIdForShare: jest.fn().mockResolvedValue({
+        id: 'cls_1',
+        teacherProfileId: 'tch_1',
+        monitorProfileId: 'mon_1',
+      }),
+    };
+    const classStudentMapper = {
+      listByClassId: jest.fn().mockResolvedValue([{ studentProfileId: 'stu_1' }]),
+    };
+    const slotOverrideMapper = {
+      lockByTeacherSlots: jest.fn().mockResolvedValue([]),
+    };
+    const timeslotMapper = {
+      lockUnscheduled1v1ForScheduling: jest.fn().mockResolvedValue([makeTimeslot({ id: 'ts_1' })]),
+      lockUnscheduled1v1ForTempCrossTier: jest.fn().mockResolvedValue([makeTimeslot({ id: 'ts_1' })]),
+      lockUnscheduledGroupByClassLimit: jest
+        .fn()
+        .mockResolvedValue([makeTimeslot({ id: 'ts_g1', slotKind: 'GROUP', classId: 'cls_1' })]),
+      markScheduled: jest.fn().mockResolvedValue({}),
+      countEffectiveByStudent: jest.fn().mockResolvedValue(1),
+    };
+    const occupancyMapper = {
+      insertOccupanciesStrict: jest.fn().mockResolvedValue([]),
+    };
+    const entityStateLogMapper = {
+      append: jest.fn().mockResolvedValue({}),
+    };
+    const orderDeductionPort = {
+      checkActiveAutoRenewalOrders: jest
+        .fn()
+        .mockResolvedValue({ hasProofPendingOrder: false, pendingOrderIds: [] }),
+      cancelOrderWithClient: jest.fn().mockResolvedValue(undefined),
+      createPreScheduledOrderWithClient: jest.fn().mockResolvedValue({
+        id: 'ord_pre_1',
+        source: 'PRE_SCHEDULED',
+        preScheduleKind: 'FIXED',
+        status: 'PENDING_PAYMENT',
+        totalLessons: 1,
+        expectedPoints: 100,
+        receivedPoints: 0,
+        overdueCancelAt: null,
+        holderAccountId: 'acc_admin',
+        parentAccountId: null,
+      }),
+    };
+    const scheduleHoldPort = {
+      isReady: jest.fn().mockReturnValue(true),
+      releaseHolds: jest.fn().mockResolvedValue(undefined),
+      reserveExplicitHolds: jest.fn().mockResolvedValue(undefined),
+    };
+    const conflictChecker = {
+      assertNoOverlap: jest.fn().mockResolvedValue(undefined),
+      collectGroupWarnings: jest.fn().mockResolvedValue([]),
+    };
+
+    const engine = new SchedulingEngineService({
+      db,
+      scheduleBatchTaskMapper: scheduleBatchTaskMapper as never,
+      studentProfileMapper: studentProfileMapper as never,
+      classMapper: classMapper as never,
+      classStudentMapper: classStudentMapper as never,
+      slotOverrideMapper: slotOverrideMapper as never,
+      timeslotMapper: timeslotMapper as never,
+      occupancyMapper: occupancyMapper as never,
+      entityStateLogMapper: entityStateLogMapper as never,
+      teacherScheduleQueryPort: {
+        getScheduleContext: jest.fn().mockResolvedValue(teacherCtx),
+      },
+      orderDeductionPort: orderDeductionPort as never,
+      scheduleHoldPort: scheduleHoldPort as never,
+      studentScheduleConflictChecker: conflictChecker as never,
+      cycleAnchorDate: opts.cycleAnchorDate ?? ANCHOR,
+      systemConfigService: opts.systemConfigService as never,
+      now: () => new Date(opts.nowIsoUtc).getTime(),
+    });
+
+    return engine;
+  }
+
+  it.each([
+    { label: 'Week 1', nowIsoUtc: '2026-12-28T02:00:00.000Z', lessonDate: '2026-12-29' },
+    { label: 'Week 2', nowIsoUtc: '2027-01-04T02:00:00.000Z', lessonDate: '2027-01-05' },
+    { label: 'Week 3', nowIsoUtc: '2027-01-11T02:00:00.000Z', lessonDate: '2027-01-12' },
+  ])('allows FIXED_4W and GROUP_4W for current cycle during $label', async ({ nowIsoUtc, lessonDate }) => {
+    const engine = makeGuardTestEngine({ nowIsoUtc });
+
+    await expect(
+      engine.submitBatch(
+        {
+          mode: 'FIXED_4W',
+          teacherId: 'tch_1',
+          studentProfileId: 'stu_1',
+          slots: [{ lessonDate, slotStartAt: '09:00' }],
+        },
+        adminActor
+      )
+    ).resolves.toMatchObject({ scheduledCount: 1 });
+
+    await expect(
+      engine.submitBatch(
+        {
+          mode: 'GROUP_4W',
+          teacherId: 'tch_1',
+          classId: 'cls_1',
+          slots: [{ lessonDate, slotStartAt: '09:00' }],
+        },
+        adminActor
+      )
+    ).resolves.toMatchObject({ scheduledCount: 1 });
+  });
+
+  it('rejects FIXED_4W for current cycle during Week 4 with 400 CURRENT_CYCLE_WEEK4_FIXED_BLOCKED', async () => {
+    const engine = makeGuardTestEngine({ nowIsoUtc: '2027-01-18T02:00:00.000Z' }); // Week 4 Mon
+
+    await expect(
+      engine.submitBatch(
+        {
+          mode: 'FIXED_4W',
+          teacherId: 'tch_1',
+          studentProfileId: 'stu_1',
+          slots: [{ lessonDate: '2027-01-20', slotStartAt: '09:00' }],
+        },
+        adminActor
+      )
+    ).rejects.toMatchObject({
+      statusCode: 400,
+      errorCode: 'CURRENT_CYCLE_WEEK4_FIXED_BLOCKED',
+    });
+  });
+
+  it('rejects GROUP_4W for current cycle during Week 4 with 400 CURRENT_CYCLE_WEEK4_FIXED_BLOCKED', async () => {
+    const engine = makeGuardTestEngine({ nowIsoUtc: '2027-01-18T02:00:00.000Z' }); // Week 4 Mon
+
+    await expect(
+      engine.submitBatch(
+        {
+          mode: 'GROUP_4W',
+          teacherId: 'tch_1',
+          classId: 'cls_1',
+          slots: [{ lessonDate: '2027-01-20', slotStartAt: '09:00' }],
+        },
+        adminActor
+      )
+    ).rejects.toMatchObject({
+      statusCode: 400,
+      errorCode: 'CURRENT_CYCLE_WEEK4_FIXED_BLOCKED',
+    });
+  });
+
+  it('rejects FIXED_4W pre-schedule for current cycle during Week 4 with 400 CURRENT_CYCLE_WEEK4_FIXED_BLOCKED', async () => {
+    const engine = makeGuardTestEngine({ nowIsoUtc: '2027-01-18T02:00:00.000Z' }); // Week 4 Mon
+
+    await expect(
+      engine.submitBatch(
+        {
+          mode: 'FIXED_4W',
+          teacherId: 'tch_1',
+          studentProfileId: 'stu_1',
+          slots: [{ lessonDate: '2027-01-20', slotStartAt: '09:00' }],
+          preSchedule: { enabled: true },
+        },
+        adminActor
+      )
+    ).rejects.toMatchObject({
+      statusCode: 400,
+      errorCode: 'CURRENT_CYCLE_WEEK4_FIXED_BLOCKED',
+    });
+  });
+
+  it('allows FIXED_4W and GROUP_4W for next cycle during Week 4', async () => {
+    const engine = makeGuardTestEngine({ nowIsoUtc: '2027-01-18T02:00:00.000Z' }); // Week 4 Mon
+
+    await expect(
+      engine.submitBatch(
+        {
+          mode: 'FIXED_4W',
+          teacherId: 'tch_1',
+          studentProfileId: 'stu_1',
+          slots: [{ lessonDate: '2027-01-25', slotStartAt: '09:00' }], // Next cycle Week 1
+        },
+        adminActor
+      )
+    ).resolves.toMatchObject({ scheduledCount: 1 });
+
+    await expect(
+      engine.submitBatch(
+        {
+          mode: 'GROUP_4W',
+          teacherId: 'tch_1',
+          classId: 'cls_1',
+          slots: [{ lessonDate: '2027-01-25', slotStartAt: '09:00' }], // Next cycle Week 1
+        },
+        adminActor
+      )
+    ).resolves.toMatchObject({ scheduledCount: 1 });
+  });
+
+  it('allows TEMP_1V1 and GROUP_MAKEUP for current cycle during Week 4', async () => {
+    const engine = makeGuardTestEngine({ nowIsoUtc: '2027-01-18T02:00:00.000Z' }); // Week 4 Mon
+
+    await expect(
+      engine.submitBatch(
+        {
+          mode: 'TEMP_1V1',
+          teacherId: 'tch_1',
+          studentProfileId: 'stu_1',
+          slots: [{ lessonDate: '2027-01-20', slotStartAt: '09:00' }],
+        },
+        adminActor
+      )
+    ).resolves.toMatchObject({ scheduledCount: 1 });
+
+    await expect(
+      engine.submitBatch(
+        {
+          mode: 'GROUP_MAKEUP',
+          teacherId: 'tch_1',
+          classId: 'cls_1',
+          slots: [{ lessonDate: '2027-01-20', slotStartAt: '09:00' }],
+        },
+        adminActor
+      )
+    ).resolves.toMatchObject({ scheduledCount: 1 });
+  });
+
+  it('respects custom injected systemConfigService.getGlobalCycleAnchorMonday()', async () => {
+    const getGlobalCycleAnchorMonday = jest.fn().mockResolvedValue('2027-01-04');
+    // Under default anchor 2026-12-28, 2027-01-25 is Cycle 1 Week 1 (allowed).
+    // Under custom anchor 2027-01-04, 2027-01-25 is Cycle 0 Week 4 (blocked for 2027-01-26).
+    const engine = makeGuardTestEngine({
+      nowIsoUtc: '2027-01-25T02:00:00.000Z',
+      cycleAnchorDate: '2026-12-28',
+      systemConfigService: { getGlobalCycleAnchorMonday },
+    });
+
+    await expect(
+      engine.submitBatch(
+        {
+          mode: 'FIXED_4W',
+          teacherId: 'tch_1',
+          studentProfileId: 'stu_1',
+          slots: [{ lessonDate: '2027-01-26', slotStartAt: '09:00' }],
+        },
+        adminActor
+      )
+    ).rejects.toMatchObject({
+      statusCode: 400,
+      errorCode: 'CURRENT_CYCLE_WEEK4_FIXED_BLOCKED',
+    });
+
+    expect(getGlobalCycleAnchorMonday).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects mixed-cycle slots when at least one slot falls in Week-4 current cycle', async () => {
+    const engine = makeGuardTestEngine({ nowIsoUtc: '2027-01-18T02:00:00.000Z' }); // Week 4 Mon
+
+    await expect(
+      engine.submitBatch(
+        {
+          mode: 'FIXED_4W',
+          teacherId: 'tch_1',
+          studentProfileId: 'stu_1',
+          slots: [
+            { lessonDate: '2027-01-25', slotStartAt: '09:00' }, // Next cycle Week 1
+            { lessonDate: '2027-01-20', slotStartAt: '09:30' }, // Current cycle Week 4
+          ],
+        },
+        adminActor
+      )
+    ).rejects.toMatchObject({
+      statusCode: 400,
+      errorCode: 'CURRENT_CYCLE_WEEK4_FIXED_BLOCKED',
     });
   });
 });

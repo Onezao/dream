@@ -16,7 +16,10 @@ import {
   getWeekdayIso,
   hmToSlotIndex,
   resolveCycleWeekForDate,
+  resolveTemplateWeekIndex,
   slotIndexToHm,
+  type FourWeekPlanResult,
+  type PreSchedulePlanContext,
   type TemplateSlotPattern,
 } from '../utils/schedulingStep2';
 import {
@@ -29,7 +32,12 @@ import {
 } from '../utils/slotExpiry';
 
 export type CalendarViewKind = 'TEACHER' | 'STUDENT' | 'GROUP_CLASS';
-export type WeekDraftState = 'TEMPLATE' | 'FOLLOW_TEMPLATE' | 'ADJUSTED' | 'CONFLICT_PENDING';
+export type WeekDraftState =
+  | 'TEMPLATE'
+  | 'FOLLOW_TEMPLATE'
+  | 'ADJUSTED'
+  | 'CONFLICT_PENDING'
+  | 'EXPIRED';
 
 export interface DraftSlotItem {
   lessonDate: string;
@@ -45,6 +53,7 @@ export interface DraftSnapshot {
   cycleOffset: number;
   weekIndex: number;
   week1Template: TemplateSlotPattern[];
+  templateWeekIndex?: 1 | 2 | 3 | 4 | null;
   adjustedWeeks: {
     weekAdjusted: Record<number, boolean>;
     weekManualSlots: Record<number, DraftSlotItem[]>;
@@ -178,17 +187,20 @@ export const useCalendarStore = defineStore('calendar', () => {
 
   const cycleGridsByWeek = ref<Record<number, CalendarWeekGridDto>>({});
   const templateSlots = ref<TemplateSlotPattern[]>([]);
-  const weekAdjusted = ref<Record<number, boolean>>({ 2: false, 3: false, 4: false });
-  const weekManualSlots = ref<Record<number, DraftSlotItem[]>>({ 2: [], 3: [], 4: [] });
+  const templateWeekIndex = ref<1 | 2 | 3 | 4 | null>(4);
+  const preScheduleContext = ref<PreSchedulePlanContext | null>(null);
+  const lastPlanResult = ref<FourWeekPlanResult | null>(null);
+  const weekAdjusted = ref<Record<number, boolean>>({ 1: false, 2: false, 3: false, 4: false });
+  const weekManualSlots = ref<Record<number, DraftSlotItem[]>>({ 1: [], 2: [], 3: [], 4: [] });
   const selectedMakeupSlots = ref<DraftSlotItem[]>([]);
   const studentOccupiedKeys = ref<Set<string>>(new Set());
   let studentConflictLoadSeq = 0;
 
   const weekStates = ref<Record<number, WeekDraftState>>({
-    1: 'TEMPLATE',
+    1: 'FOLLOW_TEMPLATE',
     2: 'FOLLOW_TEMPLATE',
     3: 'FOLLOW_TEMPLATE',
-    4: 'FOLLOW_TEMPLATE',
+    4: 'TEMPLATE',
   });
   const draftSlotsByWeek = ref<Record<number, DraftSlotItem[]>>({
     1: [],
@@ -197,6 +209,11 @@ export const useCalendarStore = defineStore('calendar', () => {
     4: [],
   });
   const flashSlotKeys = ref<string[]>([]);
+
+  function setPreScheduleContext(ctx: PreSchedulePlanContext | null): void {
+    preScheduleContext.value = ctx;
+    syncDraftDerivedState();
+  }
 
   function syncDraftDerivedState(serverNowMs = serverNowTickMs.value): void {
     const mode = draftMode.value;
@@ -216,7 +233,11 @@ export const useCalendarStore = defineStore('calendar', () => {
         serverNowMs,
         studentOccupiedKeys: studentOccupiedKeys.value,
         renewalOrderId: renewalContext.value?.orderId,
+        preScheduleContext: preScheduleContext.value,
       });
+
+      lastPlanResult.value = result;
+      templateWeekIndex.value = result.templateWeekIndex;
 
       draftSlotsByWeek.value = {
         1: result.plansByWeek[1]?.slots ?? [],
@@ -225,10 +246,10 @@ export const useCalendarStore = defineStore('calendar', () => {
         4: result.plansByWeek[4]?.slots ?? [],
       };
       weekStates.value = {
-        1: result.plansByWeek[1]?.status ?? 'TEMPLATE',
+        1: result.plansByWeek[1]?.status ?? 'FOLLOW_TEMPLATE',
         2: result.plansByWeek[2]?.status ?? 'FOLLOW_TEMPLATE',
         3: result.plansByWeek[3]?.status ?? 'FOLLOW_TEMPLATE',
-        4: result.plansByWeek[4]?.status ?? 'FOLLOW_TEMPLATE',
+        4: result.plansByWeek[4]?.status ?? 'TEMPLATE',
       };
       return;
     }
@@ -342,13 +363,23 @@ export const useCalendarStore = defineStore('calendar', () => {
     }
   }
 
-  async function fetchAllCycleWeeks(teacherId?: string, nextCycleOffset?: number): Promise<void> {
+  async function fetchAllCycleWeeks(
+    teacherId?: string,
+    nextCycleOffset?: number,
+    options?: { snapToTemplateWeek?: boolean; resetBatchDraft?: boolean }
+  ): Promise<void> {
     if (teacherId !== undefined) {
       viewKind.value = 'TEACHER';
       targetId.value = teacherId;
     }
     if (nextCycleOffset !== undefined) {
       cycleOffset.value = nextCycleOffset;
+    }
+    if (options?.resetBatchDraft) {
+      templateSlots.value = [];
+      weekAdjusted.value = { 1: false, 2: false, 3: false, 4: false };
+      weekManualSlots.value = { 1: [], 2: [], 3: [], 4: [] };
+      selectedMakeupSlots.value = [];
     }
     if (!targetId.value) {
       grid.value = null;
@@ -369,9 +400,13 @@ export const useCalendarStore = defineStore('calendar', () => {
         )
       );
       cycleGridsByWeek.value = { 1: g1, 2: g2, 3: g3, 4: g4 };
-      grid.value = cycleGridsByWeek.value[weekIndex.value] ?? g1;
-      updateServerClock(grid.value.serverNowMs);
+      const initialGrid = cycleGridsByWeek.value[weekIndex.value] ?? g4;
+      updateServerClock(initialGrid.serverNowMs);
       syncDraftDerivedState();
+      if (options?.snapToTemplateWeek) {
+        weekIndex.value = templateWeekIndex.value ?? 4;
+      }
+      grid.value = cycleGridsByWeek.value[weekIndex.value] ?? g4;
     } catch (err: unknown) {
       error.value = err instanceof Error ? err.message : 'Failed to load 4-week calendar';
     } finally {
@@ -446,14 +481,16 @@ export const useCalendarStore = defineStore('calendar', () => {
       draftFromAvailability.value = params.fromAvailability;
     }
     templateSlots.value = [];
-    weekAdjusted.value = { 2: false, 3: false, 4: false };
-    weekManualSlots.value = { 2: [], 3: [], 4: [] };
+    templateWeekIndex.value = 4;
+    lastPlanResult.value = null;
+    weekAdjusted.value = { 1: false, 2: false, 3: false, 4: false };
+    weekManualSlots.value = { 1: [], 2: [], 3: [], 4: [] };
     selectedMakeupSlots.value = [];
     weekStates.value = {
-      1: 'TEMPLATE',
+      1: 'FOLLOW_TEMPLATE',
       2: 'FOLLOW_TEMPLATE',
       3: 'FOLLOW_TEMPLATE',
-      4: 'FOLLOW_TEMPLATE',
+      4: 'TEMPLATE',
     };
     draftSlotsByWeek.value = { 1: [], 2: [], 3: [], 4: [] };
   }
@@ -481,31 +518,43 @@ export const useCalendarStore = defineStore('calendar', () => {
   }
 
   /**
-   * Seeds the four-week draft from the renewal order's own HOLDs. Week 1
-   * becomes the template; a later week whose pattern differs (including an
-   * empty week) is marked adjusted with its exact HOLD slots.
+   * Seeds the four-week draft from the renewal order's own HOLDs. The resolved
+   * template week (usually Week 4, falling back 4 -> 3 -> 2 -> 1) becomes the
+   * template; any earlier week whose pattern differs (including when the
+   * template week is empty due to a conflict skip-gap) is marked adjusted with
+   * its exact HOLD slots so no existing hold is lost.
    */
   function preloadRenewalHolds(holds: readonly RenewalHold[]): void {
     const groups = groupRenewalHoldsByWeek(holds);
 
-    const week1 = groups[1].map((hold) => ({
+    const tplWeek =
+      resolveTemplateWeekIndex({
+        cycleGridsByWeek: cycleGridsByWeek.value,
+        serverNowMs: serverNowTickMs.value,
+        isClass: draftMode.value === 'GROUP_4W',
+        isRenewalMode: true,
+      }) ?? 4;
+
+    const tplPatterns = (groups[tplWeek] ?? []).map((hold) => ({
       weekday: hold.weekday,
       slotStartAt: slotIndexToHm(hold.startSlot),
     }));
     const templateKeys = new Set(
-      week1.map((slot) => `${slot.weekday}|${slot.slotStartAt}`)
+      tplPatterns.map((slot) => `${slot.weekday}|${slot.slotStartAt}`)
     );
 
-    const nextAdjusted: Record<number, boolean> = { 2: false, 3: false, 4: false };
-    const nextManual: Record<number, DraftSlotItem[]> = { 2: [], 3: [], 4: [] };
+    const nextAdjusted: Record<number, boolean> = { 1: false, 2: false, 3: false, 4: false };
+    const nextManual: Record<number, DraftSlotItem[]> = { 1: [], 2: [], 3: [], 4: [] };
 
-    for (const week of [2, 3, 4] as const) {
-      const weekSlots = groups[week].map((hold) => ({
+    for (const week of [1, 2, 3, 4] as const) {
+      if (week >= tplWeek) continue;
+      const weekGroup = groups[week] ?? [];
+      const weekSlots = weekGroup.map((hold) => ({
         lessonDate: hold.lessonDate,
         slotStartAt: slotIndexToHm(hold.startSlot),
       }));
       const weekKeys = new Set(
-        groups[week].map((hold) => `${hold.weekday}|${slotIndexToHm(hold.startSlot)}`)
+        weekGroup.map((hold) => `${hold.weekday}|${slotIndexToHm(hold.startSlot)}`)
       );
       const matchesTemplate =
         weekKeys.size === templateKeys.size &&
@@ -516,7 +565,8 @@ export const useCalendarStore = defineStore('calendar', () => {
       }
     }
 
-    templateSlots.value = week1;
+    templateWeekIndex.value = tplWeek;
+    templateSlots.value = tplPatterns;
     weekAdjusted.value = nextAdjusted;
     weekManualSlots.value = nextManual;
     syncDraftDerivedState();
@@ -574,8 +624,13 @@ export const useCalendarStore = defineStore('calendar', () => {
     slotStartAt: string,
     currentPlanSlots: DraftSlotItem[]
   ): void {
-    if (week <= 1) {
+    const tplWeek = templateWeekIndex.value;
+    if (tplWeek === null) return;
+    if (week === tplWeek) {
       toggleTemplateSlot(weekday, slotStartAt);
+      return;
+    }
+    if (week > tplWeek) {
       return;
     }
 
@@ -626,9 +681,11 @@ export const useCalendarStore = defineStore('calendar', () => {
       const weekday =
         grid.value?.days.find((d) => d.lessonDate === lessonDate)?.weekday ??
         getWeekdayIso(lessonDate);
-      if (weekIndex.value <= 1) {
+      const tplWeek = templateWeekIndex.value;
+      if (tplWeek === null) return;
+      if (weekIndex.value === tplWeek) {
         toggleTemplateSlot(weekday, slotStartAt);
-      } else {
+      } else if (weekIndex.value < tplWeek) {
         toggleWeekManualSlot(
           weekIndex.value,
           lessonDate,
@@ -657,7 +714,8 @@ export const useCalendarStore = defineStore('calendar', () => {
   }
 
   function restoreWeekToTemplate(week: number): void {
-    if (week <= 1) return;
+    const tplWeek = templateWeekIndex.value;
+    if (tplWeek === null || week >= tplWeek) return;
     weekAdjusted.value = {
       ...weekAdjusted.value,
       [week]: false,
@@ -675,8 +733,8 @@ export const useCalendarStore = defineStore('calendar', () => {
       return;
     }
 
-    const tplSlots = draftSlotsByWeek.value[1] ?? [];
-    const dayShift = (week - 1) * 7;
+    const tplSlots = draftSlotsByWeek.value[tplWeek] ?? [];
+    const dayShift = (week - tplWeek) * 7;
     draftSlotsByWeek.value[week] = tplSlots.map((slot) => {
       const [y, m, d] = slot.lessonDate.split('-').map(Number);
       const dt = new Date(Date.UTC(y, m - 1, d + dayShift));
@@ -697,7 +755,7 @@ export const useCalendarStore = defineStore('calendar', () => {
       const serverNowMs = serverNowTickMs.value;
       const isClass = mode === 'GROUP_4W';
       const cleanedManual: Record<number, DraftSlotItem[]> = { ...weekManualSlots.value };
-      for (const w of [2, 3, 4] as const) {
+      for (const w of [1, 2, 3, 4] as const) {
         if (!weekAdjusted.value[w]) continue;
         const wGrid = cycleGridsByWeek.value[w];
         if (!wGrid) continue;
@@ -756,6 +814,7 @@ export const useCalendarStore = defineStore('calendar', () => {
       cycleOffset: cycleOffset.value,
       weekIndex: weekIndex.value,
       week1Template: templateSlots.value.map((item) => ({ ...item })),
+      templateWeekIndex: templateWeekIndex.value,
       adjustedWeeks: {
         weekAdjusted: { ...weekAdjusted.value },
         weekManualSlots: clonedManual,
@@ -775,13 +834,17 @@ export const useCalendarStore = defineStore('calendar', () => {
     cycleOffset.value = snapshot.cycleOffset;
     weekIndex.value = snapshot.weekIndex;
     templateSlots.value = snapshot.week1Template.map((item) => ({ ...item }));
+    if (snapshot.templateWeekIndex !== undefined) {
+      templateWeekIndex.value = snapshot.templateWeekIndex;
+    }
     weekAdjusted.value = {
+      1: false,
       2: false,
       3: false,
       4: false,
       ...snapshot.adjustedWeeks.weekAdjusted,
     };
-    const restoredManual: Record<number, DraftSlotItem[]> = { 2: [], 3: [], 4: [] };
+    const restoredManual: Record<number, DraftSlotItem[]> = { 1: [], 2: [], 3: [], 4: [] };
     for (const [k, list] of Object.entries(snapshot.adjustedWeeks.weekManualSlots)) {
       restoredManual[Number(k)] = list.map((item) => ({ ...item }));
     }
@@ -800,14 +863,17 @@ export const useCalendarStore = defineStore('calendar', () => {
     draftFromAvailability.value = false;
     renewalContext.value = null;
     templateSlots.value = [];
-    weekAdjusted.value = { 2: false, 3: false, 4: false };
-    weekManualSlots.value = { 2: [], 3: [], 4: [] };
+    templateWeekIndex.value = 4;
+    preScheduleContext.value = null;
+    lastPlanResult.value = null;
+    weekAdjusted.value = { 1: false, 2: false, 3: false, 4: false };
+    weekManualSlots.value = { 1: [], 2: [], 3: [], 4: [] };
     selectedMakeupSlots.value = [];
     weekStates.value = {
-      1: 'TEMPLATE',
+      1: 'FOLLOW_TEMPLATE',
       2: 'FOLLOW_TEMPLATE',
       3: 'FOLLOW_TEMPLATE',
-      4: 'FOLLOW_TEMPLATE',
+      4: 'TEMPLATE',
     };
     draftSlotsByWeek.value = { 1: [], 2: [], 3: [], 4: [] };
   }
@@ -836,6 +902,9 @@ export const useCalendarStore = defineStore('calendar', () => {
     renewalContext,
     cycleGridsByWeek,
     templateSlots,
+    templateWeekIndex,
+    preScheduleContext,
+    lastPlanResult,
     weekAdjusted,
     weekManualSlots,
     selectedMakeupSlots,
@@ -849,6 +918,7 @@ export const useCalendarStore = defineStore('calendar', () => {
     startClockTick,
     fetchGrid,
     fetchAllCycleWeeks,
+    setPreScheduleContext,
     loadStudentConflicts,
     clearStudentConflicts,
     startDraft,

@@ -41,6 +41,7 @@ const WEEK_CELL_FALSE_OMIT_KEYS = new Set<keyof CalendarGridCellDto>([
   'canAnomalyRefund',
   'isNearUnder3h',
   'isTempOpen',
+  'isLocked',
   'isGroupArchivedReadOnly',
   'isGroupHold',
 ]);
@@ -82,6 +83,7 @@ export interface CompactCalendarGridCellDto {
   attendanceMark?: string;
   isNearUnder3h?: boolean;
   isTempOpen?: boolean;
+  isLocked?: boolean;
   isGroupArchivedReadOnly?: boolean;
   coursewareTitle?: string;
   coursewareUrl?: string;

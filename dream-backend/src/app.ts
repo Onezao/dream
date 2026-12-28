@@ -575,6 +575,7 @@ export async function buildApp(options?: BuildAppOptions) {
     });
 
   // 7.2 组合根装配 M3 端口与 5 个服务（生产注入全部 Port；显式覆盖优先）
+  const systemConfigService = options?.systemConfigService ?? new SystemConfigService();
   const m3 = createM3Services({
     notificationCenterService,
     courseOrderService,
@@ -582,6 +583,7 @@ export async function buildApp(options?: BuildAppOptions) {
     anomalyRefundService,
     slotOverrideService,
     teacherScheduleQueryPort,
+    systemConfigService,
     autoRenewalNotificationPort: autoRenewalNotificationAdapter,
     schedulingNotificationPort,
     taskDelaySchedulerPort,

@@ -4,504 +4,598 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Dream 班长使用手册</title>
-  <meta name="description" content="Dream 班长使用手册：涵盖日常教务、所辖学员与负责老师管理、主理小班、购课续费、课次清退、应急代课、运营报表与周转账单核对。" />
+  <meta name="description" content="Dream 班长使用手册：涵盖日常教务、所辖学员与负责老师管理、1v1 固定位第 4 周模板向前穿透排课、主理小班、购课续费、课次清退、应急代课与周转账单核对。" />
   <script src="https://cdn.tailwindcss.com"></script>
 </head>
-<body class="bg-slate-50 text-slate-800 antialiased">
+<body class="bg-slate-50 font-sans text-slate-800 antialiased">
 
-  <!-- 班长端主题横幅：bg-rose-950 -->
+  <!-- 班长端专属主题横幅：bg-rose-950 -->
   <header class="relative overflow-hidden bg-rose-950 text-white">
-    <div class="mx-auto max-w-5xl px-5 sm:px-8">
-      <div class="relative py-10 sm:py-14">
-        <!-- 四段待办优先级几何母题 -->
-        <div aria-hidden="true" class="pointer-events-none absolute right-2 top-8 hidden w-48 space-y-2 opacity-25 md:block">
-          <div class="h-3.5 w-full rounded bg-rose-400"></div>
-          <div class="h-3.5 w-5/6 rounded bg-rose-300"></div>
-          <div class="h-3.5 w-4/5 rounded bg-amber-300"></div>
-          <div class="h-3.5 w-3/4 rounded bg-amber-200"></div>
+    <div class="mx-auto max-w-6xl px-5 py-10 sm:px-8 sm:py-14">
+      <div class="grid gap-8 md:grid-cols-12 md:items-end">
+        <div class="md:col-span-8">
+          <p class="inline-flex items-center gap-2 rounded-full border border-rose-400/30 bg-rose-900/60 px-3 py-1 text-xs font-medium text-rose-100">
+            <span class="h-1.5 w-1.5 rounded-full bg-amber-300"></span>
+            班长使用手册
+          </p>
+          <h1 class="mt-4 text-3xl font-bold tracking-tight text-white sm:text-4xl">
+            Dream 班长使用手册
+          </h1>
+          <p class="mt-3 max-w-2xl text-sm leading-7 text-rose-100/90 sm:text-base">
+            涵盖日常教务、所辖学员与负责老师管理、主理小班、购课续费、课次清退、应急代课与周转账单核对。兼任家长或小班主理人时同样适用。
+          </p>
         </div>
 
-        <p class="inline-flex items-center rounded-full border border-white/20 bg-white/10 px-3 py-1 text-xs font-medium text-rose-100">
-          Dream 班长工作台
-        </p>
-        <h1 class="mt-4 max-w-2xl text-3xl font-bold tracking-tight sm:text-4xl">
-          Dream 班长使用手册
-        </h1>
-        <p class="mt-3 max-w-xl text-sm leading-relaxed text-rose-100/90 sm:text-base">
-          先处理急事，再管好排课与账单。上公下私分区清晰，每一步操作都有留痕。
-        </p>
-        <p class="mt-2 max-w-xl text-xs leading-relaxed text-rose-200/80">
-          适用对象：带班班长（兼任家长或小班主理人时同样适用）。不含管理员专属的全局配置、调价与发薪流程。
-        </p>
-
-        <dl class="mt-7 grid max-w-xl grid-cols-3 gap-4 border-t border-white/15 pt-5 text-xs">
+        <dl class="grid grid-cols-3 gap-4 border-t border-white/15 pt-5 text-xs md:col-span-4 md:grid-cols-1 md:border-l md:border-t-0 md:pl-6 md:pt-0">
           <div>
-            <dt class="text-rose-200/75">紧急驰援线</dt>
-            <dd class="mt-0.5 text-sm font-semibold text-white">距上课 &lt; 3 小时</dd>
+            <dt class="text-rose-200/75">应急兜底规则</dt>
+            <dd class="mt-0.5 text-sm font-semibold text-white">不锁 3 小时 · 支持跨组急援</dd>
           </div>
           <div>
-            <dt class="text-rose-200/75">周一转账打包</dt>
-            <dd class="mt-0.5 text-sm font-semibold text-white">03:30 汇总 / 08:00 催办</dd>
+            <dt class="text-rose-200/75">周转账节奏</dt>
+            <dd class="mt-0.5 text-sm font-semibold text-white">周一 03:30 汇总 · 08:00 催办</dd>
           </div>
           <div>
             <dt class="text-rose-200/75">更新日期</dt>
-            <dd class="mt-0.5 text-sm font-semibold text-white">2026-12-26</dd>
+            <dd class="mt-0.5 text-sm font-semibold text-white">2026-12-28</dd>
           </div>
         </dl>
       </div>
     </div>
   </header>
 
-  <!-- 吸顶筛选栏 -->
-  <nav aria-label="章节筛选" class="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
-    <div class="mx-auto flex max-w-5xl items-center gap-2 overflow-x-auto px-5 py-3 sm:px-8">
-      <button type="button" data-filter="all" aria-pressed="true" class="filter-btn whitespace-nowrap rounded-full bg-rose-900 px-3.5 py-1.5 text-xs font-semibold text-white transition focus:outline-none focus:ring-2 focus:ring-rose-700 focus:ring-offset-1">
-        全部内容
-      </button>
-      <button type="button" data-filter="start" aria-pressed="false" class="filter-btn whitespace-nowrap rounded-full bg-slate-100 px-3.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-200 focus:outline-none focus:ring-2 focus:ring-rose-700 focus:ring-offset-1">
-        入门教程
-      </button>
-      <button type="button" data-filter="guides" aria-pressed="false" class="filter-btn whitespace-nowrap rounded-full bg-slate-100 px-3.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-200 focus:outline-none focus:ring-2 focus:ring-rose-700 focus:ring-offset-1">
-        日常实操指南
-      </button>
-      <button type="button" data-filter="flow" aria-pressed="false" class="filter-btn whitespace-nowrap rounded-full bg-slate-100 px-3.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-200 focus:outline-none focus:ring-2 focus:ring-rose-700 focus:ring-offset-1">
-        核心业务流转图解
-      </button>
-      <button type="button" data-filter="lookup" aria-pressed="false" class="filter-btn whitespace-nowrap rounded-full bg-slate-100 px-3.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-200 focus:outline-none focus:ring-2 focus:ring-rose-700 focus:ring-offset-1">
-        界面与规则速查
-      </button>
-      <button type="button" data-filter="why" aria-pressed="false" class="filter-btn whitespace-nowrap rounded-full bg-slate-100 px-3.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-200 focus:outline-none focus:ring-2 focus:ring-rose-700 focus:ring-offset-1">
-        核心规则解析
-      </button>
+  <!-- 吸顶导航：板块筛选 + 即时关键词搜索 -->
+  <nav aria-label="章节筛选与检索" class="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
+    <div class="mx-auto flex max-w-6xl flex-col gap-2.5 px-5 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-8">
+      <div class="flex items-center gap-1.5 overflow-x-auto pb-0.5 sm:pb-0">
+        <button type="button" data-filter="all" aria-pressed="true" class="filter-btn whitespace-nowrap rounded-full bg-rose-900 px-3.5 py-1.5 text-xs font-semibold text-white transition focus:outline-none focus:ring-2 focus:ring-rose-700 focus:ring-offset-1">全部内容</button>
+        <button type="button" data-filter="start" aria-pressed="false" class="filter-btn whitespace-nowrap rounded-full bg-slate-100 px-3.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-200 focus:outline-none focus:ring-2 focus:ring-rose-700 focus:ring-offset-1">入门教程</button>
+        <button type="button" data-filter="guides" aria-pressed="false" class="filter-btn whitespace-nowrap rounded-full bg-slate-100 px-3.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-200 focus:outline-none focus:ring-2 focus:ring-rose-700 focus:ring-offset-1">日常实操</button>
+        <button type="button" data-filter="flow" aria-pressed="false" class="filter-btn whitespace-nowrap rounded-full bg-slate-100 px-3.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-200 focus:outline-none focus:ring-2 focus:ring-rose-700 focus:ring-offset-1">流转图解</button>
+        <button type="button" data-filter="lookup" aria-pressed="false" class="filter-btn whitespace-nowrap rounded-full bg-slate-100 px-3.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-200 focus:outline-none focus:ring-2 focus:ring-rose-700 focus:ring-offset-1">速查表</button>
+        <button type="button" data-filter="why" aria-pressed="false" class="filter-btn whitespace-nowrap rounded-full bg-slate-100 px-3.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-200 focus:outline-none focus:ring-2 focus:ring-rose-700 focus:ring-offset-1">规则解析</button>
+      </div>
+      <div class="relative w-full sm:w-56">
+        <label for="manual-search" class="sr-only">搜索手册内容</label>
+        <input id="manual-search" type="search" placeholder="搜索关键词，如：第 4 周、代课" class="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 pr-8 text-xs text-slate-800 placeholder:text-slate-400 focus:border-rose-700 focus:bg-white focus:outline-none focus:ring-2 focus:ring-rose-100" />
+        <button id="manual-search-clear" type="button" aria-label="清除搜索" class="absolute right-2 top-1/2 hidden -translate-y-1/2 text-xs text-slate-400 hover:text-slate-700">✕</button>
+      </div>
     </div>
   </nav>
 
-  <main class="mx-auto max-w-5xl space-y-12 px-5 py-10 sm:px-8">
+  <!-- 主体：左侧吸顶目录 + 右侧高可读正文 -->
+  <div class="mx-auto grid max-w-6xl gap-10 px-5 py-10 sm:px-8 lg:grid-cols-12">
 
-    <!-- 关键提醒条 -->
-    <section aria-label="关键提醒" class="grid gap-3 sm:grid-cols-2">
-      <div class="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3.5">
-        <p class="text-xs font-semibold text-amber-900">保持 Email 通知开启</p>
-        <p class="mt-1 text-xs leading-relaxed text-amber-800">
-          注册时使用的 Email 即为接收系统通知与每周转账催办的邮箱，请确认手机上对应 Email App 通知提醒处于开启状态。
-        </p>
-      </div>
-      <div class="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3.5">
-        <p class="text-xs font-semibold text-rose-900">及时同步更新 ClassIn 日历</p>
-        <p class="mt-1 text-xs leading-relaxed text-rose-800">
-          Dream 课表与 ClassIn 日历相互独立。确认收款转正式排课、挪位或代课指派后，提醒老师同步更新本地 ClassIn 日历。
-        </p>
-      </div>
-    </section>
+    <!-- 左侧吸顶目录（桌面端） -->
+    <aside aria-label="页面目录" class="hidden lg:col-span-3 lg:block">
+      <div class="sticky top-20 space-y-6">
+        <div>
+          <p class="text-xs font-semibold text-slate-500">本页目录</p>
+          <ul class="mt-3 space-y-1.5 border-l border-slate-200 pl-3 text-xs leading-5">
+            <li><a href="#intro" data-jump-filter="all" class="toc-link block py-0.5 text-slate-600 hover:text-rose-900">0. 手册导读</a></li>
+            <li><a href="#part-1" data-jump-filter="start" class="toc-link block py-0.5 text-slate-600 hover:text-rose-900">一、入门教程与第一单闭环</a></li>
+            <li><a href="#part-2" data-jump-filter="guides" class="toc-link block py-0.5 text-slate-600 hover:text-rose-900">二、日常实操指南</a></li>
+            <li><a href="#sec-2-1" data-jump-filter="guides" class="toc-link block py-0.5 pl-3 text-slate-500 hover:text-rose-900">2.1 学员、固定位排课与代约</a></li>
+            <li><a href="#sec-2-2" data-jump-filter="guides" class="toc-link block py-0.5 pl-3 text-slate-500 hover:text-rose-900">2.2 负责老师与主理小班</a></li>
+            <li><a href="#sec-2-3" data-jump-filter="guides" class="toc-link block py-0.5 pl-3 text-slate-500 hover:text-rose-900">2.3 购课续费与课次清退</a></li>
+            <li><a href="#sec-2-4" data-jump-filter="guides" class="toc-link block py-0.5 pl-3 text-slate-500 hover:text-rose-900">2.4 今日调度与一步代课</a></li>
+            <li><a href="#sec-2-5" data-jump-filter="guides" class="toc-link block py-0.5 pl-3 text-slate-500 hover:text-rose-900">2.5 周转账单与托管资产</a></li>
+            <li><a href="#sec-2-6" data-jump-filter="guides" class="toc-link block py-0.5 pl-3 text-slate-500 hover:text-rose-900">2.6 运营报表</a></li>
+            <li><a href="#sec-2-7" data-jump-filter="guides" class="toc-link block py-0.5 pl-3 text-slate-500 hover:text-rose-900">2.7 消息中心与经办记录</a></li>
+            <li><a href="#part-3" data-jump-filter="flow" class="toc-link block py-0.5 text-slate-600 hover:text-rose-900">三、核心业务流转图解</a></li>
+            <li><a href="#part-4" data-jump-filter="lookup" class="toc-link block py-0.5 text-slate-600 hover:text-rose-900">四、界面与规则速查</a></li>
+            <li><a href="#part-5" data-jump-filter="why" class="toc-link block py-0.5 text-slate-600 hover:text-rose-900">五、核心规则解析</a></li>
+          </ul>
+        </div>
 
-    <!-- 0. 手册导读 -->
-    <section id="quick-guide" data-section="all-always" class="rounded-xl border border-slate-200 bg-white p-6 sm:p-7">
-      <h2 class="text-lg font-bold text-slate-900">0. 手册导读</h2>
-      <p class="mt-1 text-sm text-slate-600">请根据你当前的需求，直接跳转到对应章节。</p>
-      <div class="mt-4 overflow-x-auto">
-        <table class="w-full min-w-[520px] border-collapse text-left text-sm">
-          <thead>
-            <tr class="border-b border-slate-200 text-xs font-semibold text-slate-500">
-              <th class="py-2.5 pr-4">你现在想做什么？</th>
-              <th class="py-2.5">看哪一部分？</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-slate-100 text-slate-700">
-            <tr>
-              <td class="py-3 pr-4">我是新任班长，想跟着走一遍“看首页 → 进教务中心处理急单 → 查经办记录”</td>
-              <td class="py-3"><a href="#part-1" data-jump-filter="start" class="font-medium text-rose-900 underline decoration-rose-300 underline-offset-4 hover:text-rose-950">第一部分：入门教程</a></td>
-            </tr>
-            <tr>
-              <td class="py-3 pr-4">我要处理具体工作（排课、约课、管老师/小班、录单续费清退、代课挪位、周一转账、看运营报表等）</td>
-              <td class="py-3"><a href="#part-2" data-jump-filter="guides" class="font-medium text-rose-900 underline decoration-rose-300 underline-offset-4 hover:text-rose-950">第二部分：日常实操指南</a></td>
-            </tr>
-            <tr>
-              <td class="py-3 pr-4">我想用流程图看懂各项业务的流转过程、处理要点与各端联动</td>
-              <td class="py-3"><a href="#part-3" data-jump-filter="flow" class="font-medium text-rose-900 underline decoration-rose-300 underline-offset-4 hover:text-rose-950">第三部分：核心业务流转图解</a></td>
-            </tr>
-            <tr>
-              <td class="py-3 pr-4">我想快速查底部导航分工、教务中心 8 个入口、课表颜色与待办分级</td>
-              <td class="py-3"><a href="#part-4" data-jump-filter="lookup" class="font-medium text-rose-900 underline decoration-rose-300 underline-offset-4 hover:text-rose-950">第四部分：界面与规则速查</a></td>
-            </tr>
-            <tr>
-              <td class="py-3 pr-4">我想了解制度原因（为什么谁收款谁转账、为什么班长不锁 3 小时、为什么允许跨组驰援）</td>
-              <td class="py-3"><a href="#part-5" data-jump-filter="why" class="font-medium text-rose-900 underline decoration-rose-300 underline-offset-4 hover:text-rose-950">第五部分：核心规则解析</a></td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
+        <div class="rounded-lg border border-amber-200 bg-amber-50 p-3.5 text-xs leading-5 text-amber-950">
+          <p class="font-semibold">重要提醒</p>
+          <p class="mt-1 text-amber-900/90">注册时的 <strong>Email</strong> 即为系统通知邮箱，请保持手机 Email App 通知提醒处于开启状态；排课变动后请提醒老师同步本地 ClassIn 日历。</p>
+        </div>
 
-    <!-- 第一部分：入门教程 -->
-    <section id="part-1" data-section="start" class="space-y-6">
-      <div class="border-b border-slate-200 pb-3">
-        <h2 class="text-2xl font-bold tracking-tight text-slate-900">第一部分：入门教程 · 班长的第一单教务闭环</h2>
-        <p class="mt-1 max-w-2xl text-sm text-slate-600">
-          用 5 分钟走通一次“看上公下私首页 → 处理一条紧急代课待办 → 回看经办记录”的完整闭环。
-        </p>
+        <div class="rounded-lg border border-slate-200 bg-white p-3.5 text-xs leading-5 text-slate-600">
+          <p class="font-semibold text-slate-900">适用边界</p>
+          <p class="mt-1">本手册不含管理员专属的全局配置、调价与发薪流程，详见《管理员使用手册》。</p>
+        </div>
+      </div>
+    </aside>
+
+    <!-- 右侧文档正文 -->
+    <main class="min-w-0 space-y-12 lg:col-span-9">
+
+      <div id="search-empty" class="hidden rounded-lg border border-slate-200 bg-white p-8 text-center text-sm text-slate-600">
+        没有找到匹配该关键词的内容，请尝试换一个词语或点击顶部「全部内容」。
       </div>
 
-      <div class="divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white">
-        <article class="p-6 sm:p-7">
-          <div class="flex items-start gap-4">
-            <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-rose-900 text-xs font-semibold text-white">1</span>
-            <div class="min-w-0 max-w-2xl space-y-2.5 text-sm leading-relaxed text-slate-700">
-              <h3 class="text-base font-semibold text-slate-900">1.1 登录并认识“上公下私”首页</h3>
-              <p>使用注册时的 <strong>Email</strong> 登录 Dream，默认进入 <strong>【首页】</strong>（底部第 1 个图标）。如果你兼任自家孩子的家长，首页已自动按上下两块分区：</p>
-              <ul class="list-disc space-y-1.5 pl-5">
-                <li><strong>上半区（教务工作）</strong>：第 1 行是 4 个快捷入口（<code class="rounded bg-slate-100 px-1.5 py-0.5 text-xs">购课续费</code>、<code class="rounded bg-slate-100 px-1.5 py-0.5 text-xs">教务排课</code>、<code class="rounded bg-slate-100 px-1.5 py-0.5 text-xs">今日调度</code>、<code class="rounded bg-slate-100 px-1.5 py-0.5 text-xs">负责老师</code>），紧接着是<strong>教务概览条</strong>（显示所辖学员、所辖老师、负责小班数量及 <strong>[ 进入教务中心 ↗ ]</strong>）。</li>
-                <li><strong>下半区（自家孩子）</strong>：第 2 行是家长快捷入口，下方是 <strong>【自家信息流】</strong>，只展示自家孩子的事项。</li>
+      <!-- 关键提醒（移动端展示） -->
+      <section aria-label="关键提醒" class="grid gap-3 sm:grid-cols-2 lg:hidden">
+        <div class="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs leading-5 text-amber-950">
+          <strong>邮件提醒</strong>：注册时的 <strong>Email</strong> 为系统通知邮箱，请保持手机 Email App 通知开启。
+        </div>
+        <div class="rounded-lg border border-slate-200 bg-white px-4 py-3 text-xs leading-5 text-slate-700">
+          <strong>ClassIn 同步</strong>：排课/代课变动后，请提醒老师同步更新本地 ClassIn 日历。
+        </div>
+      </section>
+
+      <!-- 0. 手册导读 -->
+      <section id="intro" data-section="all" class="searchable-block scroll-mt-20">
+        <div class="border-b border-slate-200 pb-3">
+          <h2 class="text-xl font-bold tracking-tight text-slate-900">0. 手册导读</h2>
+          <p class="mt-1 text-sm text-slate-600">根据你当前的需求，直接跳转到对应章节。</p>
+        </div>
+        <div class="mt-4 overflow-x-auto rounded-lg border border-slate-200 bg-white">
+          <table class="min-w-full divide-y divide-slate-200 text-left text-sm">
+            <thead class="bg-slate-50 text-xs font-semibold text-slate-600">
+              <tr>
+                <th class="px-4 py-3">你现在想做什么？</th>
+                <th class="px-4 py-3 whitespace-nowrap">对应章节</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-100 text-slate-700">
+              <tr class="hover:bg-slate-50/70">
+                <td class="px-4 py-3">我是新任班长，想跟着走一遍“看首页 → 进教务中心处理急单 → 查经办记录”</td>
+                <td class="px-4 py-3 whitespace-nowrap"><a href="#part-1" data-jump-filter="start" class="font-medium text-rose-800 underline decoration-rose-200 underline-offset-4 hover:decoration-rose-800">第一部分：入门教程</a></td>
+              </tr>
+              <tr class="hover:bg-slate-50/70">
+                <td class="px-4 py-3">处理具体工作（排课、约课、管老师/小班、录单续费清退、代课挪位、周一转账、看运营报表）</td>
+                <td class="px-4 py-3 whitespace-nowrap"><a href="#part-2" data-jump-filter="guides" class="font-medium text-rose-800 underline decoration-rose-200 underline-offset-4 hover:decoration-rose-800">第二部分：日常实操</a></td>
+              </tr>
+              <tr class="hover:bg-slate-50/70">
+                <td class="px-4 py-3">用流程图看懂各项业务的流转过程、处理要点与各端联动</td>
+                <td class="px-4 py-3 whitespace-nowrap"><a href="#part-3" data-jump-filter="flow" class="font-medium text-rose-800 underline decoration-rose-200 underline-offset-4 hover:decoration-rose-800">第三部分：流转图解</a></td>
+              </tr>
+              <tr class="hover:bg-slate-50/70">
+                <td class="px-4 py-3">快速查底部导航分工、教务中心 8 个入口、课表颜色与待办分级</td>
+                <td class="px-4 py-3 whitespace-nowrap"><a href="#part-4" data-jump-filter="lookup" class="font-medium text-rose-800 underline decoration-rose-200 underline-offset-4 hover:decoration-rose-800">第四部分：界面与规则速查</a></td>
+              </tr>
+              <tr class="hover:bg-slate-50/70">
+                <td class="px-4 py-3">了解制度原因（为什么谁收款谁转账、为什么班长不锁 3 小时、为什么允许跨组驰援）</td>
+                <td class="px-4 py-3 whitespace-nowrap"><a href="#part-5" data-jump-filter="why" class="font-medium text-rose-800 underline decoration-rose-200 underline-offset-4 hover:decoration-rose-800">第五部分：规则解析</a></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 第一部分：入门教程 -->
+      <section id="part-1" data-section="start" class="scroll-mt-20 space-y-6">
+        <div class="border-b border-slate-200 pb-3">
+          <h2 class="text-xl font-bold tracking-tight text-slate-900">第一部分：入门教程 · 班长的第一单教务闭环</h2>
+          <p class="mt-1 text-sm text-slate-600">用 5 分钟走通一次“看上公下私首页 → 处理一条紧急代课待办 → 回看经办记录”的完整闭环。</p>
+        </div>
+
+        <div class="searchable-block rounded-lg border border-slate-200 bg-white p-6">
+          <h3 class="text-base font-semibold text-slate-900">1.1 登录并认识“上公下私”首页</h3>
+          <ol class="mt-3 max-w-3xl list-decimal space-y-2 pl-5 text-sm leading-7 text-slate-700">
+            <li>使用注册时的 <strong>Email</strong> 登录 Dream（请先确认手机上对应 <strong>Email App 的通知提醒处于开启状态</strong>），默认进入 <strong>【首页】</strong>（底部第 1 个图标）。</li>
+            <li>如果你同时兼任自家孩子的家长，首页已自动按“公事在上、私事在下”清晰分区：
+              <ul class="mt-1.5 list-disc space-y-1 pl-5">
+                <li><strong>上半区（教务工作）</strong>：第 1 行是班长 4 个快捷入口（<code class="rounded bg-slate-100 px-1.5 py-0.5 text-xs">购课续费</code>、<code class="rounded bg-slate-100 px-1.5 py-0.5 text-xs">教务排课</code>、<code class="rounded bg-slate-100 px-1.5 py-0.5 text-xs">今日调度</code>、<code class="rounded bg-slate-100 px-1.5 py-0.5 text-xs">负责老师</code>），紧接着是教务概览条，显示 <code class="rounded bg-slate-100 px-1.5 py-0.5 text-xs">所辖学员</code>、<code class="rounded bg-slate-100 px-1.5 py-0.5 text-xs">所辖老师</code>、<code class="rounded bg-slate-100 px-1.5 py-0.5 text-xs">负责小班</code> 数量，右侧有 <strong>[ 进入教务中心 ↗ ]</strong>。</li>
+                <li><strong>下半区（自家孩子）</strong>：第 2 行是家长快捷入口，下方是 <strong>【自家信息流】</strong>，只展示自家孩子的事项，不会混入外部学员。</li>
+              </ul>
+            </li>
+          </ol>
+        </div>
+
+        <div class="searchable-block rounded-lg border border-slate-200 bg-white p-6">
+          <h3 class="text-base font-semibold text-slate-900">1.2 进入【教务中心】处理第一条紧急待办</h3>
+          <ol class="mt-3 max-w-3xl list-decimal space-y-2 pl-5 text-sm leading-7 text-slate-700">
+            <li>点击首页教务概览条右侧的 <strong>[ 进入教务中心 ↗ ]</strong>，或点击底部第 3 个图标 <strong>【教务中心】</strong>。</li>
+            <li>顶部上方有一条常驻入口 <code class="rounded bg-slate-100 px-1.5 py-0.5 text-xs">运营报表 &gt;</code>；下方是 8 个功能入口，其中需要及时处理的 <code class="rounded bg-slate-100 px-1.5 py-0.5 text-xs">今日调度</code>、<code class="rounded bg-slate-100 px-1.5 py-0.5 text-xs">购课续费</code>、<code class="rounded bg-slate-100 px-1.5 py-0.5 text-xs">退款管理</code>、<code class="rounded bg-slate-100 px-1.5 py-0.5 text-xs">周转账单</code> 在有待办时右上角会亮小红点。</li>
+            <li>往下看待办列表，排在最顶部的<strong>浅红色紧急卡片</strong>就是距上课不足 3 小时最急迫的事项（例如「老师请假待代课」）：点击 <strong>[ 指派代课 ]</strong> 直达对应课格面板，按“曾教过该学员/本班 → 同价位或相近价位 → 本周排课较少”选一位老师确认即可。</li>
+            <li>回到 <strong>【教务中心】</strong>，点击第 2 行最右侧的 <strong>【📜 经办记录】</strong>，确认刚才的代课指派已自动记入流水。</li>
+          </ol>
+        </div>
+      </section>
+
+      <!-- 第二部分：日常实操指南 -->
+      <section id="part-2" data-section="guides" class="scroll-mt-20 space-y-6">
+        <div class="border-b border-slate-200 pb-3">
+          <h2 class="text-xl font-bold tracking-tight text-slate-900">第二部分：日常实操指南</h2>
+          <p class="mt-1 text-sm text-slate-600">按高频工作拆分，直接给出步骤与条件判断。</p>
+        </div>
+
+        <article id="sec-2-1" class="searchable-block scroll-mt-20 border-b border-slate-200 pb-6">
+          <h3 class="text-base font-semibold text-slate-900">2.1 学员档案、固定位排课、代约与换上课学员</h3>
+          <div class="mt-3 max-w-3xl space-y-4 text-sm leading-7 text-slate-700">
+            <div>
+              <p class="font-semibold text-slate-900">1. 查看与维护所辖学员（教务中心 →【👥 所辖学员】）</p>
+              <ul class="mt-1 list-disc space-y-1.5 pl-5">
+                <li>跨场景流水与课表统一显示学员<strong>规范英文名</strong>（如 <code class="rounded bg-slate-100 px-1 py-0.5 text-xs">AliceZ12</code>）；详情页内可维护基础信息、联系方式（选填 ClassIn 二维码）、<strong>学生备注</strong>（上限 <strong>3000 字符</strong>，建议英文）及在学课件 <strong>进度备注</strong>（最多 <strong>6 门</strong>，上限 <strong>3000 字符</strong>，含最后更新人、主力更新老师及“近 6 个月没有更新”提醒）。</li>
+                <li>试课学员的家长已注册账号时，可在试课详情页输入家长注册邮箱协助完成认领绑定。</li>
+                <li><strong>课次划转</strong>：同一家长账号下有两名「正式在读」孩子时，可把其中一个孩子的 1v1 待排课次划转给另一个孩子（价位与原资金持有人不变）。</li>
               </ul>
             </div>
-          </div>
-        </article>
 
-        <article class="p-6 sm:p-7">
-          <div class="flex items-start gap-4">
-            <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-rose-900 text-xs font-semibold text-white">2</span>
-            <div class="min-w-0 max-w-2xl space-y-2.5 text-sm leading-relaxed text-slate-700">
-              <h3 class="text-base font-semibold text-slate-900">1.2 进入【教务中心】处理第一条紧急待办</h3>
-              <ol class="list-decimal space-y-1.5 pl-5">
-                <li>点击首页教务概览条右侧的 <strong>[ 进入教务中心 ↗ ]</strong>，或点击底部第 3 个图标 <strong>【教务中心】</strong>。</li>
-                <li>顶部上方有常驻入口 <strong>运营报表 &gt;</strong>；下方是 8 个功能入口，<code class="rounded bg-slate-100 px-1 py-0.5 text-xs">今日调度</code>、<code class="rounded bg-slate-100 px-1 py-0.5 text-xs">购课续费</code>、<code class="rounded bg-slate-100 px-1 py-0.5 text-xs">退款管理</code>、<code class="rounded bg-slate-100 px-1 py-0.5 text-xs">周转账单</code> 在有待办时会亮小红点。</li>
-                <li>排在最顶部的<strong>浅红色紧急卡片</strong>就是距上课不足 3 小时最急迫的事项（如老师请假待代课）。点击 <strong>[ 指派代课 ]</strong> 直达原任老师周课表并定位到对应课格，按系统排序选一位空闲老师确认。</li>
-                <li>回到 <strong>【教务中心】</strong> 点击第 2 行最右侧的 <strong>【📜 经办记录】</strong>，即可看到刚才那笔代课指派已自动留痕。</li>
-              </ol>
+            <div class="rounded-lg border border-rose-200 bg-rose-50/60 p-4">
+              <p class="font-semibold text-rose-950">2. 1v1 固定位 4 周排课与「先预占档期、确认收款再生效」</p>
+              <ul class="mt-2 list-disc space-y-1.5 pl-5 text-sm leading-7 text-slate-700">
+                <li>1v1 4 周固定位批量排课仅限<strong>本人负责的老师</strong>（或管理员）；小班整班 4 周批量排课规则相同。</li>
+                <li><strong>什么时候排本轮、什么时候排下一轮</strong>：处于<strong>本轮第 1～3 周</strong>时，默认排<strong>本轮</strong>剩余固定位（最早从当天未开始的时间排至本轮结束）；进入<strong>本轮第 4 周（最后一周）</strong>后，不再为本轮新排固定位，切入批量排课默认直接排<strong>下一整轮</strong>（仍可点 <code class="rounded bg-white px-1 py-0.5 text-xs">◀ 上一轮</code> 回看本轮但置灰禁选；本周过渡课请改用「仅排单周 / 临时课」或小班「单节补排」）。</li>
+                <li><strong>先选第 4 周，自动向前同步</strong>：默认在<strong>第 4 周（模板周）</strong>勾好固定时间，系统会自动向前同步到第 3、2、1 周（若第 4 周整周因离职或跨调价不可排，会自动回退至本轮最后一个可排周）。同步时，<strong>已经过去的时间</strong>自动跳过并标 <strong>已过</strong>（不标冲突）；<strong>未过期但被占用/休息/撞课的周</strong>标 <strong>冲突待补</strong>；手动改过的前序周标 <strong>已调整</strong>（不受第 4 周后续改动覆盖，随时可点 <strong>【恢复跟随模板周】</strong>）。即使第 4 周为空、单格被占或周中离职，也可以直接切到前序周手动点选未过期格提交。</li>
+                <li><strong>待排课次不足时（仅限本人负责老师）</strong>：可直接选定可用时段，默认优先用已有同价位待排课次排好最早的几节，仅对缺口节数挂上 <strong>【预】</strong> 预占并生成一张待付款购课单（也可取消勾选，改为全部节数先预占）；向前同步时若遇到距上课不足 <strong>24 小时</strong> 且落入未付款预占的时段，系统会自动跳过并轻提示（避免提交受阻）。其他价位待排课次仅作参考，不自动抵扣。待家长付款、你点击 <strong>【确认收款】</strong> 后，预占才转为正式排课并通知老师。</li>
+              </ul>
+            </div>
+
+            <div>
+              <p class="font-semibold text-slate-900">3. 老师课表空闲格代约 1v1 临时课（全域开放）</p>
+              <ul class="mt-1 list-disc space-y-1.5 pl-5">
+                <li>可在全平台任意在职老师的未来未过期绿色“约”格代约 <strong>1～4 节</strong>连课（<strong>当天未过期时段至未来 14 天</strong>；距上课不足 3 小时有温和确认提示；自动拦截该学员已有 1v1 或已绑定小班撞课时段）。</li>
+                <li>在<strong>本人负责老师</strong>的空闲绿格抽屉中，若同价位待排课次不足且拟预占临时课距上课满 <strong>3 小时</strong>，同样可先预占档期并生成待付款购课单；跨组老师仅支持使用已有待排课次，或勾选“确认已收款”走 2 步合 1 步直约。</li>
+              </ul>
+            </div>
+
+            <div>
+              <p class="font-semibold text-slate-900">4. 更换实际上课学员（仅 1v1，限本人负责老师）</p>
+              <p class="mt-1">在周课表点击已排课格，选 <strong>【换上课学员】</strong>，按<strong>规范英文名</strong>检索新学员。原出资家长与资金归属不变；跨家庭换人须必填 <strong>1–200 字</strong>协调备注并确认已沟通双方家长（系统向原出资家长、新学员家长及老师发送站内中性知会，不发邮件）。</p>
             </div>
           </div>
         </article>
-      </div>
-    </section>
 
-    <!-- 第二部分：日常实操指南 -->
-    <section id="part-2" data-section="guides" class="space-y-6">
-      <div class="border-b border-slate-200 pb-3">
-        <h2 class="text-2xl font-bold tracking-tight text-slate-900">第二部分：日常实操指南</h2>
-        <p class="mt-1 max-w-2xl text-sm text-slate-600">按高频工作拆分，直接给出步骤与条件判断。</p>
-      </div>
-
-      <div class="space-y-4">
-        <article class="rounded-xl border border-slate-200 bg-white p-6">
-          <h3 class="text-base font-semibold text-slate-900">2.1 学员档案、固定位排课、代约与换上课学员</h3>
-          <ul class="mt-2.5 max-w-3xl list-disc space-y-2 pl-5 text-sm leading-relaxed text-slate-700">
-            <li><strong>所辖学员</strong>：跨场景流水与课表统一显示<strong>规范英文名</strong>（如 <code class="rounded bg-slate-100 px-1 py-0.5 text-xs">AliceZ12</code>）。详情页内可维护基础信息、联系方式（选填 ClassIn 二维码）、<strong>学生备注</strong>（上限 <strong>3000 字符</strong>，建议英文）与在学课件<strong>进度备注</strong>（最多 <strong>6 门</strong>，上限 <strong>3000 字符</strong>）。支持为试课生输入家长邮箱协助认领，以及同家长名下两孩 <strong>课次划转</strong>（价位与原资金持有人不变）。</li>
-            <li><strong>1v1 固定位 4 周排课与先预占</strong>：仅限<strong>本人负责的老师</strong>（或管理员）。待排课次不足时，默认优先用已有同价位待排课次排好最早几节，缺口节数挂上 <strong>【预】</strong> 并生成待付款购课单（也可改为全部节数先预占）；确认收款后才转为正式排课并通知老师。</li>
-            <li><strong>老师课表空闲格代约 1v1 临时课（全域开放）</strong>：可在全平台任意在职老师的未来未过期绿格代约 <strong>1～4 节</strong>连课（<strong>当天未过期至未来 14 天</strong>；不足 3 小时弹出温和提示；自动拦截 1v1 与小班撞课）。本人负责老师课表且拟预占距上课满 3 小时时，可先预占并出单；跨组老师仅支持已有课次或 2 步合 1 步确认收款直约。</li>
-            <li><strong>更换实际上课学员（仅 1v1，限本人负责老师）</strong>：按<strong>规范英文名</strong>检索新学员，原出资家长与资金归属不变。跨家庭换人时须必填 <strong>1–200 字</strong>协调备注并确认已沟通双方家长，系统向原出资家长、新家长及老师发送站内中性知会（不发邮件）。</li>
-          </ul>
-        </article>
-
-        <article class="rounded-xl border border-slate-200 bg-white p-6">
+        <article id="sec-2-2" class="searchable-block scroll-mt-20 border-b border-slate-200 pb-6">
           <h3 class="text-base font-semibold text-slate-900">2.2 管理负责老师与主理小班</h3>
           <div class="mt-3 grid gap-4 md:grid-cols-2">
-            <div class="rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs leading-relaxed text-slate-700">
-              <p class="font-semibold text-slate-900">负责老师（教务中心 →【👨‍🏫 负责老师】）</p>
+            <div class="rounded-lg border border-slate-200 bg-white p-4 text-xs leading-6 text-slate-700">
+              <p class="text-sm font-semibold text-slate-900">负责老师（教务中心 →【👨‍🏫 负责老师】）</p>
               <ul class="mt-2 list-disc space-y-1.5 pl-4">
-                <li>录入归属你名下的老师草稿，维护英文名、中英简介、相册、视频及 ClassIn 二维码（绑号、调价、跨班长改绑与离职仅限管理员）。</li>
-                <li>在周课表中可单日 <strong>[ 加开时段 ]</strong>、<strong>[ 锁定时段 / 设为不可约 ]</strong> 或代老师请假/销假；每周固定时间在 2 色模板页维护。</li>
+                <li><strong>录入与维护档案</strong>：录入归属你名下的老师草稿，完善英文展示名、中英双语简介、相册、试讲视频及 ClassIn 二维码（绑号、调价、跨班长改绑与离职仅限管理员）。</li>
+                <li><strong>临时调整可约时段</strong>：灰色“休”格可 <strong>【加开时段】</strong>（仅当天生效），绿色“约”格可 <strong>【关闭时段】</strong>（格内显示 <strong>关</strong>，点击 <strong>【恢复可约】</strong> 还原），或代老师请假/销假。</li>
+                <li><strong>每周固定开放时间</strong>：从老师档案详情进入 2 色可约时段模板页维护（不含学员名，禁止约课）。</li>
               </ul>
             </div>
-            <div class="rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs leading-relaxed text-slate-700">
-              <p class="font-semibold text-slate-900">主理小班（教务中心 →【🏫 主理小班】）</p>
+            <div class="rounded-lg border border-slate-200 bg-white p-4 text-xs leading-6 text-slate-700">
+              <p class="text-sm font-semibold text-slate-900">主理小班（教务中心 →【🏫 主理小班】）</p>
               <ul class="mt-2 list-disc space-y-1.5 pl-4">
-                <li>填写名称、人数上限与<strong>单节待上交积分</strong>即可创建；委任在职老师后方可购课与排课。</li>
-                <li>临时停 1 节选 <strong>[ 暂停待排 ]</strong>（老师原因标红，调休释放为绿）；停办整班点 <strong>[ 提前结课解散 ]</strong>（作废未来课次并生成核销清退记录）；结清后点 <strong>[ 归档小班 ]</strong>。</li>
+                <li><strong>创建与委任</strong>：填写名称、人数上限及<strong>单节待上交积分</strong>即可创建；委任在职老师后方可购课与排课。</li>
+                <li><strong>日常运营</strong>：管理学员进退班、查看小班专属周课表（固定 1 小时双格，显示 <strong>[G]</strong> 与在读人数）。</li>
+                <li><strong>暂停 / 解散 / 归档</strong>：临时停 1 节选 <strong>【暂停待排】</strong>（老师原因标红，调休释放为绿）后再单节补排；停办整班点 <strong>【提前结课解散】</strong>（作废未来课次并生成清退记录）；结清后点 <strong>【归档小班】</strong> 只读留存。</li>
               </ul>
             </div>
           </div>
         </article>
 
-        <article class="rounded-xl border border-slate-200 bg-white p-6">
+        <article id="sec-2-3" class="searchable-block scroll-mt-20 border-b border-slate-200 pb-6">
           <h3 class="text-base font-semibold text-slate-900">2.3 购课录单、续费协商与课次清退</h3>
-          <ul class="mt-2.5 max-w-3xl list-disc space-y-2 pl-5 text-sm leading-relaxed text-slate-700">
-            <li><strong>线下收款与录单</strong>：1v1 固定位必选价位（<code class="rounded bg-slate-100 px-1 py-0.5 text-xs">16/18/21 积分</code>），意向老师选填；1v1 临时课可混选多价位（1～20 节，不可改价）；小班核实到账点确认收款。在空闲绿格代约课次不足时，可勾选 <strong>[ 同步录入 1v1 临时课购课单并确认收款 ]</strong> 一步完成。</li>
-            <li><strong>跟进续费与人工预排单</strong>：确认收款前均可改单（固定位改时段不延长 48 小时上限）。即使家长已上传<strong>打款凭证</strong>，也<strong>必须由你点击 [ 确认收款 ]</strong> 才正式生效并通知老师；若确认瞬间某节距上课不足 3 小时，默认转入待排池。</li>
-            <li><strong>未传凭证自动释放</strong>：自动续费单在 <code class="rounded bg-slate-100 px-1 py-0.5 text-xs">min(上课前 24h, 新轮首日周一 01:00)</code> 释放；固定位人工预排在 <code class="rounded bg-slate-100 px-1 py-0.5 text-xs">min(建单 + 48h, 上课前 24h)</code> 释放；临时课人工预排在 <strong>上课前 3h</strong> 释放。已传凭证豁免自动释放并催核。</li>
-            <li><strong>课次清退（退款管理）</strong>：仅限清退 1v1 未排待排课次，且仅限<strong>当前资金持有人本人</strong>（管理员兜底须传 1～5 张凭证）。<strong>永久不可撤销</strong>，提交前须准确输入<strong>学员规范英文名</strong>与<strong>清退总节数</strong>；争议转线下协商。</li>
+          <div class="mt-3 max-w-3xl space-y-4 text-sm leading-7 text-slate-700">
+            <div>
+              <p class="font-semibold text-slate-900">1. 线下收款与录单（教务中心 →【📋 购课续费】）</p>
+              <ul class="mt-1 list-disc space-y-1.5 pl-5">
+                <li><strong>1v1 固定位录单</strong>：必选价位档位（如 <code class="rounded bg-slate-100 px-1 py-0.5 text-xs">16积分 / 18积分 / 21积分</code>），意向老师选填，确认收款后锁定资金持有人为你本人。</li>
+                <li><strong>1v1 临时课录单（1～20 节，可混选多价位，不可改价）</strong>：空闲绿格代约课次不足时，可勾选 <strong>【同步录入 1v1 临时课购课单并确认收款】</strong> 一步完成收款与约课。</li>
+                <li><strong>小班购课录单</strong>：选定小班核实到账后点击 <strong>【确认收款】</strong>，生成小班待排课次。</li>
+              </ul>
+            </div>
+            <div>
+              <p class="font-semibold text-slate-900">2. 跟进自动续费单与人工预排待付款单</p>
+              <ul class="mt-1 list-disc space-y-1.5 pl-5">
+                <li><strong>自动续费单</strong>：固定位到期前 7 天周一 08:30 自动生成并挂上预占。家长点【申请调整】时置顶并标 <strong>家长申请调整</strong>；确认收款前可改时段、换本人负责老师、增减节数或实收积分。</li>
+                <li><strong>人工预排待付款单</strong>：确认收款前同样支持修改（固定位改时段不延长原建单 48 小时上限）。</li>
+                <li><strong>确认收款唯一生效</strong>：即使家长上传了<strong>打款凭证</strong>，也<strong>不会</strong>自动生效，必须由你核实并点击 <strong>【确认收款】</strong> 后才正式转排并通知老师（若距上课不足 3 小时默认转入待排池）。</li>
+                <li><strong>未传凭证超时自动释放</strong>：自动续费单取 <code class="rounded bg-slate-100 px-1 py-0.5 text-xs">min(上课前 24h, 新轮首日周一 01:00)</code>；固定位人工预排取 <code class="rounded bg-slate-100 px-1 py-0.5 text-xs">min(建单 + 48h, 上课前 24h)</code>；临时课人工预排在 <strong>上课前 3 小时</strong> 释放。已上传凭证豁免自动释放并催核。</li>
+              </ul>
+            </div>
+            <div>
+              <p class="font-semibold text-slate-900">3. 课次清退（教务中心 →【↩️ 退款管理】）</p>
+              <p class="mt-1">仅限清退<strong>尚未排上日程的 1v1 待排课次</strong>，且仅限<strong>当前资金持有人本人</strong>（管理员兜底须传 1～5 张凭证）。<strong>永久不可撤销</strong>，提交前必须准确输入<strong>学员规范英文名</strong>与<strong>清退总节数</strong>双要素确认。</p>
+            </div>
+          </div>
+        </article>
+
+        <article id="sec-2-4" class="searchable-block scroll-mt-20 border-b border-slate-200 pb-6">
+          <h3 class="text-base font-semibold text-slate-900">2.4 今日调度、突发救场与一步代课</h3>
+          <div class="mt-3 max-w-3xl space-y-4 text-sm leading-7 text-slate-700">
+            <div>
+              <p class="font-semibold text-slate-900">1. 【📅 今日调度】与跨组 &lt;3h 紧急驰援</p>
+              <p class="mt-1">同屏查看“今天 / 明天 / 后天”的老师课表。待办流默认 <strong>全部</strong> 同时包含本人全部待办与他人负责/平台直管 <strong>&lt;3 小时</strong> 的浅红紧急卡（可切 <strong>我负责</strong>）；全平台在职班长均可跨组急救，系统标明原负责班长、全量记入【经办记录】并通知原负责方。</p>
+            </div>
+            <div>
+              <p class="font-semibold text-slate-900">2. 快速建试课档并 2 合 1 约课</p>
+              <p class="mt-1">点 <strong>+ 快速建试课档</strong>，填写 <strong>规范英文名</strong>（如 <code class="rounded bg-slate-100 px-1 py-0.5 text-xs">MarkL10</code>）和 <strong>家长联系方式</strong>（≥4 位有效字符），随后可直接勾选确认收款一步完成建档、录单与约课。</p>
+            </div>
+            <div>
+              <p class="font-semibold text-slate-900">3. 周课表 3 层抽屉就地处理（含连堂 1～4 节 &amp; 开课后操作）</p>
+              <ul class="mt-1 list-disc space-y-1.5 pl-5">
+                <li><strong>【请假 / 指派代课】</strong>（1v1 与 <code class="rounded bg-slate-100 px-1 py-0.5 text-xs">[G]</code> 通用）：支持<strong>一步代课</strong>（≥24h 选老师原因或教务/学员调剂，选代课老师并发唯一 1 条合并通知）与<strong>仅请假挂起为 🔴 待代</strong>；已代课面板支持 <strong>【撤销代课指派】</strong>。</li>
+                <li><strong>【请假 / 同师挪位】</strong>：代学员请假 &lt;3h 时弹出温和提示，二选一 <strong>【通融退回待排期】</strong> 或 <strong>【按学员旷课扣课】</strong>；挪位自动避开学员 1v1 与小班撞课，原含代课则自动解除。</li>
+                <li><strong>【考勤 / 旷课标记】</strong>（开课后且未冻结）：正常课次次日 <strong>02:00</strong> 自动结课；异常可标学员旷课、老师旷课、老师迟到或老师早退（误标可恢复为正常出勤）。</li>
+                <li><strong>【撤排退回课次】 / 【异常未上课回退补生】</strong>：未结课显示撤排；已结课且未入已完成入账转账单、未入已打款课酬单时显示异常回退补生。</li>
+                <li><strong>开课后操作强提醒</strong>：对已过开课时间但未结课的课次做改动时弹出阻断式确认提醒，放行后在【经办记录】打上 <strong>开课后操作</strong> 标记。</li>
+              </ul>
+            </div>
+          </div>
+        </article>
+
+        <article id="sec-2-5" class="searchable-block scroll-mt-20 border-b border-slate-200 pb-6">
+          <h3 class="text-base font-semibold text-slate-900">2.5 周转账单与名下托管资产（教务中心 →【💰 周转账单】）</h3>
+          <ul class="mt-2 max-w-3xl list-disc space-y-1.5 pl-5 text-sm leading-7 text-slate-700">
+            <li><strong>周转账单（每周一 03:30 自动打包，08:00 定时催办）</strong>：汇总上周一至上周日已结课且资金持有人为你本人的课次。线下转账后上传 <strong>1～5 张打款凭证</strong> 点击 <strong>【确认已转账】</strong>，由唯一 <strong>永久主管理员</strong> 核验通过（普通管理员只读）；若驳回会保留明细退回草稿。</li>
+            <li><strong>托管资产</strong>：随时盘点你名下<strong>尚未结课</strong>的全部在途课次资产（含待排期与已排期未结课），可穿透去排课或清退。</li>
           </ul>
         </article>
 
-        <article class="rounded-xl border border-slate-200 bg-white p-6">
-          <h3 class="text-base font-semibold text-slate-900">2.4 今日调度、跨组驰援、一步代课与开课后操作</h3>
-          <ul class="mt-2.5 max-w-3xl list-disc space-y-2 pl-5 text-sm leading-relaxed text-slate-700">
-            <li><strong>今日调度与跨组 &lt;3h 驰援</strong>：同屏看今天 / 明天 / 后天的老师课表。待办流默认 <strong>全部</strong> 同时包含本人待办与他组/平台直管 <strong>&lt;3 小时</strong> 浅红急单（可切换 <strong>我负责</strong>）；全平台在职班长均可跨组急救，系统全量留痕并通知原负责方。</li>
-            <li><strong>快速建试课档并 2 合 1 约课</strong>：点 <strong>+ 快速建试课档</strong>，仅填<strong>规范英文名</strong>与<strong>家长联系方式</strong>（≥4 位字符），随后可直接勾选确认收款一步约课。</li>
-            <li><strong>一步代课 + 仅请假挂起双出口</strong>（1v1 与 <code class="rounded bg-slate-100 px-1 py-0.5 text-xs">[G]</code> 通用）：在 <strong>[ 请假 / 指派代课 ]</strong> 面板内一次完成责任归因（≥24h 选老师原因或教务/学员调剂）、选代课老师、写 1 条经办记录并发唯一 1 条合并通知；或切换仅请假挂起为 <strong>待代</strong>。</li>
-            <li><strong>代学员请假 &amp; 同师挪位</strong>：距上课 &lt;3h 代请假弹出温和提示，可二选一 <strong>通融退回待排期</strong> 或 <strong>按学员旷课扣课</strong>。挪位自动避开学员 1v1 与小班占格撞课，若原含代课则自动解除。</li>
-            <li><strong>考勤 / 异常回退 / 开课后操作</strong>：考勤仅在<strong>当前时间 ≥ 开课时间</strong>且未冻结时开放（可标学员旷课、老师旷课、迟到、早退或恢复正常出勤）。未结课底部显示 <strong>[ 撤排退回课次 ]</strong>；已结课未冻结显示 <strong>[ 异常未上课回退补生 ]</strong>。已过开课时间未结课课次做变更时会弹出阻断式提醒，并打上 <strong>开课后操作</strong> 标记。</li>
-          </ul>
+        <article id="sec-2-6" class="searchable-block scroll-mt-20 border-b border-slate-200 pb-6">
+          <h3 class="text-base font-semibold text-slate-900">2.6 运营报表（教务中心顶部 <code class="rounded bg-slate-100 px-1.5 py-0.5 text-xs">运营报表 &gt;</code>）</h3>
+          <p class="mt-2 max-w-3xl text-sm leading-7 text-slate-700">
+            提供<strong>只读</strong>经营汇总，支持切换 <strong>日报</strong> / <strong>周报</strong>（默认）/ <strong>轮报</strong>（4 周轮次），仅统计本人所辖范围（自动排除自家孩子）。页面常驻标注 <strong>数据截至</strong>；未出单结算指标显示 <strong>待结算</strong>（不显示 0）。如与具体单据存在差异，以正式单据为准。
+          </p>
         </article>
 
-        <article class="rounded-xl border border-slate-200 bg-white p-6">
-          <h3 class="text-base font-semibold text-slate-900">2.5 周转账单、托管资产、运营报表、消息与经办记录</h3>
-          <ul class="mt-2.5 max-w-3xl list-disc space-y-2 pl-5 text-sm leading-relaxed text-slate-700">
-            <li><strong>周转账单与托管资产</strong>：每周一 <strong>03:30</strong> 自动汇总上周已结课且归你持有的课次（<strong>08:00</strong> 定时催办）。线下转账后上传 <strong>1～5 张打款凭证</strong> 提交，由唯一<strong>永久主管理员</strong>核验通过或附原因驳回。在 <strong>托管资产</strong> 页签可随时盘点未结在途资产。</li>
-            <li><strong>运营报表</strong>：点击教务中心顶部 <strong>运营报表 &gt;</strong>，只读查看所辖范围（自动排除自家孩子）的 <strong>日报 / 周报（默认） / 轮报</strong>。常驻标注 <strong>数据截至</strong>，未出单指标显示 <strong>待结算</strong>（非 0），与单据不一致时以单据为准。</li>
-            <li><strong>消息中心与经办记录</strong>：顶栏铃铛未读高优置顶，点击展开双语详情并自动已读，展开态可点 <strong>[ 标为未读 ]</strong> 回退，保留 <strong>90 天</strong>。<strong>经办记录</strong>永久只读沉淀你的全部操作流水。</li>
+        <article id="sec-2-7" class="searchable-block scroll-mt-20">
+          <h3 class="text-base font-semibold text-slate-900">2.7 消息中心与经办记录</h3>
+          <ul class="mt-2 max-w-3xl list-disc space-y-1.5 pl-5 text-sm leading-7 text-slate-700">
+            <li><strong>消息中心（顶栏 🔔 铃铛）</strong>：按浅红紧急 / 浅黄提醒 / 中性卡排序，未读高优置顶；点击原地展开中英双语详情并标已读，展开态可点 <strong>[ 标为未读 ]</strong> 回退；默认保留 <strong>90 天</strong>。</li>
+            <li><strong>经办记录（教务中心 →【📜 经办记录】）</strong>：永久只读记录全部排课、约课、请假、挪位、代课、换人、考勤与异常回退流水（含 <code class="rounded bg-slate-100 px-1 py-0.5 text-xs">跨组紧急驰援</code> 与 <code class="rounded bg-slate-100 px-1 py-0.5 text-xs">开课后操作</code> 标记）。</li>
           </ul>
         </article>
-      </div>
-    </section>
+      </section>
 
-    <!-- 第三部分：核心业务流转图解 -->
-    <section id="part-3" data-section="flow" class="space-y-6">
-      <div class="border-b border-slate-200 pb-3">
-        <h2 class="text-2xl font-bold tracking-tight text-slate-900">第三部分：核心业务流转图解</h2>
-        <p class="mt-1 max-w-2xl text-sm text-slate-600">全部流程图采用自上而下的紧凑布局，字号清晰易读。</p>
-      </div>
+      <!-- 第三部分：核心业务流转图解 -->
+      <section id="part-3" data-section="flow" class="scroll-mt-20 space-y-6">
+        <div class="border-b border-slate-200 pb-3">
+          <h2 class="text-xl font-bold tracking-tight text-slate-900">第三部分：核心业务流转图解</h2>
+          <p class="mt-1 text-sm text-slate-600">全部流程图采用自上而下的紧凑布局，并在图下拆解处理要点与联动影响。</p>
+        </div>
 
-      <!-- 3.1 -->
-      <article class="rounded-xl border border-slate-200 bg-white p-6">
-        <h3 class="text-base font-semibold text-slate-900">3.1 购课、自动续费与清退流转</h3>
-        <div class="mt-4 overflow-x-auto rounded-lg border border-slate-200 bg-slate-50 p-5">
-          <div class="mx-auto max-w-2xl">
-            <pre class="mermaid text-sm text-slate-700">flowchart TD
-    A["线下买课 / 先排预占<br/>或到期前 7 天自动续费"] --> B["待确认收款"]
+        <div id="mermaid-fallback" class="hidden rounded-lg border border-amber-200 bg-amber-50 p-4 text-xs leading-6 text-amber-950">
+          当前处于离线环境，流程图脚本未能加载。请参照各图下方的「处理要点」与「联动影响与协作提示」了解完整流程。
+        </div>
+
+        <article class="searchable-block rounded-lg border border-slate-200 bg-white p-5">
+          <h3 class="text-base font-semibold text-slate-900">3.1 购课、自动续费与清退流转</h3>
+          <div class="mt-3 overflow-x-auto py-2">
+            <pre class="mermaid flex justify-center">
+flowchart TD
+    A["线下买课 / 先排预占&lt;br/&gt;或到期前 7 天自动续费"] --> B["待确认收款"]
     B --> C{"后续动作"}
-    C -- "家长传打款凭证" --> D["已传凭证待核<br/>(暂停自动释放)"]
+    C -- "家长传打款凭证" --> D["已传凭证待核&lt;br/&gt;(暂停自动释放)"]
     C -- "超时 / 取消 / 暂不续费" --> X["已作废 · 释放预占"]
     D -- "驳回无效凭证" --> X
     D -- "班长确认收款" --> E["已收款 · 转正式排课并通知老师"]
     B -- "班长确认收款" --> E
-    E -- "待排课次清退(不可逆)" --> E</pre>
+    E -- "待排课次清退(不可逆)" --> E
+            </pre>
           </div>
-        </div>
-        <div class="mt-5 grid gap-5 sm:grid-cols-2">
-          <div>
-            <h4 class="text-sm font-semibold text-slate-900">班长处理要点</h4>
-            <p class="mt-1.5 text-xs leading-relaxed text-slate-700">先在【我的】上传微信二维码；收到转账后及时点击【确认收款】；看到置顶的“家长申请调整”或“已传凭证待核”尽快核实处理。</p>
+          <div class="mt-3 grid gap-3 border-t border-slate-100 pt-3 text-xs leading-6 text-slate-700 sm:grid-cols-2">
+            <div><strong class="text-slate-900">班长处理要点</strong>：建议先在【我的】上传微信二维码；看到置顶的 <strong>家长申请调整</strong> 或 <strong>已传凭证待核</strong> 尽快核实。</div>
+            <div><strong class="text-slate-900">联动影响与协作提示</strong>：确认收款前预占呈虚线 <strong>【预】</strong> 且不发新排课邮件；确认收款后才转实线并通知老师同步 <strong>ClassIn</strong> 日历。</div>
           </div>
-          <div>
-            <h4 class="text-sm font-semibold text-slate-900">联动影响与协作提示</h4>
-            <p class="mt-1.5 text-xs leading-relaxed text-slate-700">确认收款前预占格在老师课表呈虚线【预】，不提前发新排课邮件；转正后提醒老师同步更新本地 ClassIn 日历。</p>
-          </div>
-        </div>
-      </article>
+        </article>
 
-      <!-- 3.2 -->
-      <article class="rounded-xl border border-slate-200 bg-white p-6">
-        <h3 class="text-base font-semibold text-slate-900">3.2 约课、调课与自动结课流转</h3>
-        <div class="mt-4 overflow-x-auto rounded-lg border border-slate-200 bg-slate-50 p-5">
-          <div class="mx-auto max-w-2xl">
-            <pre class="mermaid text-sm text-slate-700">flowchart TD
+        <article class="searchable-block rounded-lg border border-slate-200 bg-white p-5">
+          <h3 class="text-base font-semibold text-slate-900">3.2 约课、调课与自动结课流转</h3>
+          <div class="mt-3 overflow-x-auto py-2">
+            <pre class="mermaid flex justify-center">
+flowchart TD
     A["待排课次池"] --> B["已排定课程"]
     B -- "挪位 / 换学员 / 代课" --> B
     B -- "请假 / 撤排 / 暂停待排" --> A
     A -- "课次清退 / 小班解散" --> X["已作废"]
-    B -- "次日 02:00 自动结课" --> C["已结课<br/>(计入周转账与课酬)"]
-    C -- "核实实际未上且未冻结" --> A</pre>
+    B -- "次日 02:00 自动结课" --> C["已结课&lt;br/&gt;(计入周转账与课酬)"]
+    C -- "核实实际未上且未冻结" --> A
+            </pre>
           </div>
-        </div>
-        <div class="mt-5 grid gap-5 sm:grid-cols-2">
-          <div>
-            <h4 class="text-sm font-semibold text-slate-900">班长处理要点</h4>
-            <p class="mt-1.5 text-xs leading-relaxed text-slate-700">负责 1v1 4 周固定位排课与异常协调；已自动结课但实际未上且未冻结的课次，执行【异常未上课回退补生】。</p>
+          <div class="mt-3 grid gap-3 border-t border-slate-100 pt-3 text-xs leading-6 text-slate-700 sm:grid-cols-2">
+            <div><strong class="text-slate-900">班长处理要点</strong>：负责 1v1 4 周固定位排课与异常协调；已自动结课但实际未上且未冻结的课次，执行【异常未上课回退补生】。</div>
+            <div><strong class="text-slate-900">联动影响与协作提示</strong>：老师下课后无需手动点出勤，次日凌晨 02:00 自动结课；课前不足 3 小时需班长兜底协调。</div>
           </div>
-          <div>
-            <h4 class="text-sm font-semibold text-slate-900">联动影响与协作提示</h4>
-            <p class="mt-1.5 text-xs leading-relaxed text-slate-700">老师下课后无需手动点出勤，次日凌晨 02:00 自动结课；距上课 &lt;3h 需班长兜底协调。</p>
-          </div>
-        </div>
-      </article>
+        </article>
 
-      <!-- 3.3 -->
-      <article class="rounded-xl border border-slate-200 bg-white p-6">
-        <h3 class="text-base font-semibold text-slate-900">3.3 老师请假与一步代课流转</h3>
-        <div class="mt-4 overflow-x-auto rounded-lg border border-slate-200 bg-slate-50 p-5">
-          <div class="mx-auto max-w-2xl">
-            <pre class="mermaid text-sm text-slate-700">flowchart TD
-    A["老师或班长勾选 1~12 格<br/>提交请假"] --> B{"是否含已排课？"}
-    B -- "全是空闲格" --> C["变红【假】· 不可新约<br/>老师可自行销假恢复"]
-    B -- "包含已排课" --> D["生成浅红/浅黄代课待办<br/>或面板内直接一步代课"]
-    D --> E["原师蓝底 [SUB]<br/>代课紫底 [代上]"]
-    D -- "暂无人接手" --> F["挂起 待代 / 小班暂停待排"]
-    E -- "次日 02:00 自动结课" --> G["课酬计入实际代课老师"]</pre>
+        <article class="searchable-block rounded-lg border border-slate-200 bg-white p-5">
+          <h3 class="text-base font-semibold text-slate-900">3.3 老师请假与一步代课流转</h3>
+          <div class="mt-3 overflow-x-auto py-2">
+            <pre class="mermaid flex justify-center">
+flowchart TD
+    A["老师或班长勾选 1~12 格&lt;br/&gt;提交请假"] --> B{"是否含已排课？"}
+    B -- "全是空闲格" --> C["变红【假】· 不可新约&lt;br/&gt;老师可自行销假恢复"]
+    B -- "包含已排课" --> D["生成浅红/浅黄代课待办&lt;br/&gt;或面板内直接一步代课"]
+    D --> E["原师蓝底 [SUB]&lt;br/&gt;代课紫底 [代上]"]
+    D -- "暂无人接手" --> F["挂起 🔴 待代 / 小班暂停待排"]
+    E -- "次日 02:00 自动结课" --> G["课酬计入实际代课老师"]
+            </pre>
           </div>
-        </div>
-        <div class="mt-5 grid gap-5 sm:grid-cols-2">
-          <div>
-            <h4 class="text-sm font-semibold text-slate-900">班长处理要点</h4>
-            <p class="mt-1.5 text-xs leading-relaxed text-slate-700">优先使用【请假 / 指派代课】面板的一步代课，一次完成归因、选师与单条合并通知；&lt;3h 急单支持跨组驰援。</p>
+          <div class="mt-3 grid gap-3 border-t border-slate-100 pt-3 text-xs leading-6 text-slate-700 sm:grid-cols-2">
+            <div><strong class="text-slate-900">班长处理要点</strong>：优先使用一步代课，一次完成归因、选师与单条合并通知；&lt;3h 急单支持全平台班长跨组驰援。</div>
+            <div><strong class="text-slate-900">联动影响与协作提示</strong>：指派或撤销代课后，原任老师与代课老师均收到变动提醒，请及时同步更新本地 <strong>ClassIn</strong> 日历。</div>
           </div>
-          <div>
-            <h4 class="text-sm font-semibold text-slate-900">联动影响与协作提示</h4>
-            <p class="mt-1.5 text-xs leading-relaxed text-slate-700">指派或撤销代课后，原任与代课老师均收到变动提醒，请双方及时同步更新本地 ClassIn 日历。</p>
-          </div>
-        </div>
-      </article>
+        </article>
 
-      <!-- 3.4 -->
-      <article class="rounded-xl border border-slate-200 bg-white p-6">
-        <h3 class="text-base font-semibold text-slate-900">3.4 小班开班、暂停与解散归档流转</h3>
-        <div class="mt-4 overflow-x-auto rounded-lg border border-slate-200 bg-slate-50 p-5">
-          <div class="mx-auto max-w-2xl">
-            <pre class="mermaid text-sm text-slate-700">flowchart TD
-    A["主理人创建小班<br/>(填单节待上交积分)"] --> B["委任在职老师"]
+        <article class="searchable-block rounded-lg border border-slate-200 bg-white p-5">
+          <h3 class="text-base font-semibold text-slate-900">3.4 小班开班、暂停与解散归档流转</h3>
+          <div class="mt-3 overflow-x-auto py-2">
+            <pre class="mermaid flex justify-center">
+flowchart TD
+    A["主理人创建小班&lt;br/&gt;(填单节待上交积分)"] --> B["委任在职老师"]
     B --> C["正式开课 · 排期与招生"]
     C -- "临时停 1 节" --> D["暂停待排 · 退回小班池"]
     D --> C
-    C -- "停办整班" --> E["提前结课解散<br/>作废未来课次并生成清退记录"]
-    C -- "轮次完结且账目结清" --> F["已归档 · 只读留存"]</pre>
+    C -- "停办整班" --> E["提前结课解散&lt;br/&gt;作废未来课次并生成清退记录"]
+    C -- "轮次完结且账目结清" --> F["已归档 · 只读留存"]
+            </pre>
           </div>
-        </div>
-        <div class="mt-5 grid gap-5 sm:grid-cols-2">
-          <div>
-            <h4 class="text-sm font-semibold text-slate-900">主理人处理要点</h4>
-            <p class="mt-1.5 text-xs leading-relaxed text-slate-700">委任执教老师后才可购课与排课；小班固定占 1 小时双格，指派代课时系统仅筛选连续 1 小时空闲老师。</p>
+          <div class="mt-3 grid gap-3 border-t border-slate-100 pt-3 text-xs leading-6 text-slate-700 sm:grid-cols-2">
+            <div><strong class="text-slate-900">主理人处理要点</strong>：委任执教老师后才可购课与排课；小班固定占 1 小时双格，指派代课时仅筛选连续 1 小时空闲老师。</div>
+            <div><strong class="text-slate-900">联动影响与协作提示</strong>：家长端在【自家课表】仅可只读查看已入班小班 [G] 双格与进度备注，请假变动需微信联系主理班长协商。</div>
           </div>
-          <div>
-            <h4 class="text-sm font-semibold text-slate-900">联动影响与协作提示</h4>
-            <p class="mt-1.5 text-xs leading-relaxed text-slate-700">家长端在【自家课表】仅可只读查看已入班小班 [G] 双格与课件进度备注，请假变动需微信联系主理班长。</p>
-          </div>
-        </div>
-      </article>
+        </article>
 
-      <!-- 3.5 -->
-      <article class="rounded-xl border border-slate-200 bg-white p-6">
-        <h3 class="text-base font-semibold text-slate-900">3.5 每周一收款归集与周转账单流转</h3>
-        <div class="mt-4 overflow-x-auto rounded-lg border border-slate-200 bg-slate-50 p-5">
-          <div class="mx-auto max-w-2xl">
-            <pre class="mermaid text-sm text-slate-700">flowchart TD
-    A["每周一 03:30 自动汇总<br/>上周已结课资产"] --> B["待上交草稿<br/>(08:00 定时催办)"]
+        <article class="searchable-block rounded-lg border border-slate-200 bg-white p-5">
+          <h3 class="text-base font-semibold text-slate-900">3.5 每周一收款归集与周转账单流转</h3>
+          <div class="mt-3 overflow-x-auto py-2">
+            <pre class="mermaid flex justify-center">
+flowchart TD
+    A["每周一 03:30 自动汇总&lt;br/&gt;上周已结课资产"] --> B["待上交草稿&lt;br/&gt;(08:00 定时催办)"]
     B -- "线下转账 + 传 1~5 张凭证" --> C["待平台确认"]
-    C -- "永久主管理员核验通过" --> D["已完成入账<br/>(资金归集锁定)"]
-    C -- "附原因驳回" --> B</pre>
+    C -- "永久主管理员核验通过" --> D["已完成入账&lt;br/&gt;(资金归集锁定)"]
+    C -- "附原因驳回" --> B
+            </pre>
           </div>
-        </div>
-        <div class="mt-5 grid gap-5 sm:grid-cols-2">
-          <div>
-            <h4 class="text-sm font-semibold text-slate-900">班长处理要点</h4>
-            <p class="mt-1.5 text-xs leading-relaxed text-slate-700">每周一留意 Email 与【周转账单】红点，核对明细后线下转账并上传 1～5 张打款凭证；若被驳回，按原因补充重交。</p>
+          <div class="mt-3 grid gap-3 border-t border-slate-100 pt-3 text-xs leading-6 text-slate-700 sm:grid-cols-2">
+            <div><strong class="text-slate-900">班长处理要点</strong>：每周一留意 Email 与【周转账单】红点，转账后上传 1～5 张打款凭证提交；驳回后按原因重传。</div>
+            <div><strong class="text-slate-900">联动影响与协作提示</strong>：仅唯一永久主管理员有权确认收款或驳回；周转账单仅核算资金归集，不阻塞老师周课酬单生成。</div>
           </div>
-          <div>
-            <h4 class="text-sm font-semibold text-slate-900">联动影响与协作提示</h4>
-            <p class="mt-1.5 text-xs leading-relaxed text-slate-700">仅唯一永久主管理员有权确认收款或驳回（普通管理员只读）；周转账单不阻塞老师周课酬单生成。</p>
+        </article>
+      </section>
+
+      <!-- 第四部分：界面与规则速查 -->
+      <section id="part-4" data-section="lookup" class="scroll-mt-20 space-y-6">
+        <div class="border-b border-slate-200 pb-3">
+          <h2 class="text-xl font-bold tracking-tight text-slate-900">第四部分：界面与规则速查</h2>
+        </div>
+
+        <article class="searchable-block">
+          <h3 class="text-base font-semibold text-slate-900">4.1 班长端 4 个底部导航分工</h3>
+          <div class="mt-3 overflow-x-auto rounded-lg border border-slate-200 bg-white">
+            <table class="min-w-full divide-y divide-slate-200 text-left text-xs leading-6">
+              <thead class="bg-slate-50 font-semibold text-slate-600">
+                <tr>
+                  <th class="px-4 py-3 whitespace-nowrap">底部导航</th>
+                  <th class="px-4 py-3">页面职责</th>
+                  <th class="px-4 py-3">隔离规则</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-100 text-slate-700">
+                <tr><td class="px-4 py-2.5 font-medium text-slate-900 whitespace-nowrap">首页</td><td class="px-4 py-2.5">上半区：班长 4 入口 + 教务概览条；下半区：家长 4 入口 + 自家信息流</td><td class="px-4 py-2.5">上公下私分区展示，不放教务待办卡片</td></tr>
+                <tr><td class="px-4 py-2.5 font-medium text-slate-900 whitespace-nowrap">自家课表</td><td class="px-4 py-2.5">自家孩子的 7 色周课表（多孩时顶部可切换）</td><td class="px-4 py-2.5">仅限自家孩子，不混入外部学员</td></tr>
+                <tr><td class="px-4 py-2.5 font-medium text-slate-900 whitespace-nowrap">教务中心</td><td class="px-4 py-2.5">运营报表、8 个快捷入口与全部对公待办流</td><td class="px-4 py-2.5">纯对公：不混入自家孩子，不显示正常待上课</td></tr>
+                <tr><td class="px-4 py-2.5 font-medium text-slate-900 whitespace-nowrap">我的</td><td class="px-4 py-2.5">自家多孩档案、自家购课账单、个人微信二维码、改密与语言切换</td><td class="px-4 py-2.5">纯对私：不放周转账单、学员或老师管理入口</td></tr>
+              </tbody>
+            </table>
           </div>
-        </div>
-      </article>
-      <p id="mermaid-fallback" class="hidden rounded-lg border border-slate-200 bg-white p-4 text-xs leading-relaxed text-slate-600">
-        当前处于离线或图表渲染失败状态，请参考上方各节的「处理要点」与「联动影响与协作提示」文字说明。
-      </p>
-    </section>
-
-    <!-- 第四部分：界面与规则速查 -->
-    <section id="part-4" data-section="lookup" class="space-y-6">
-      <div class="border-b border-slate-200 pb-3">
-        <h2 class="text-2xl font-bold tracking-tight text-slate-900">第四部分：界面与规则速查</h2>
-        <p class="mt-1 max-w-2xl text-sm text-slate-600">导航分工、8 个快捷入口与 7 色日历速查。</p>
-      </div>
-
-      <div class="rounded-xl border border-slate-200 bg-white p-6">
-        <h3 class="text-base font-semibold text-slate-900">4.1 班长端 4 个底部导航分工</h3>
-        <div class="mt-3 overflow-x-auto">
-          <table class="w-full min-w-[540px] border-collapse text-left text-xs sm:text-sm">
-            <thead>
-              <tr class="border-b border-slate-200 text-xs font-semibold text-slate-500">
-                <th class="py-2 pr-4">底部导航</th>
-                <th class="py-2 pr-4">页面职责</th>
-                <th class="py-2">隔离规则</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-slate-100 text-slate-700">
-              <tr><td class="py-2.5 pr-4 font-medium">首页</td><td class="py-2.5 pr-4">上半区：班长 4 入口 + 教务概览条；下半区：家长 4 入口 + 自家信息流</td><td class="py-2.5">上公下私分区展示，不放教务待办卡片</td></tr>
-              <tr><td class="py-2.5 pr-4 font-medium">自家课表</td><td class="py-2.5 pr-4">自家孩子的 7 色周课表（多孩时顶部可切换）</td><td class="py-2.5">仅限自家孩子，不混入外部学员</td></tr>
-              <tr><td class="py-2.5 pr-4 font-medium">教务中心</td><td class="py-2.5 pr-4">运营报表 &gt;、8 个快捷入口与全部对公待办流</td><td class="py-2.5">纯对公，不混入自家孩子，不显示正常待上课</td></tr>
-              <tr><td class="py-2.5 pr-4 font-medium">我的</td><td class="py-2.5 pr-4">自家多孩档案、自家购课账单、个人微信二维码、改密与语言切换</td><td class="py-2.5">纯对私，不放周转账单、学员或老师管理入口</td></tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      <div class="rounded-xl border border-slate-200 bg-white p-6">
-        <h3 class="text-base font-semibold text-slate-900">4.2 【教务中心】8 个快捷入口与待办 4 段排序</h3>
-        <div class="mt-3 grid grid-cols-2 gap-2.5 text-xs sm:grid-cols-4">
-          <div class="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 font-medium text-slate-800">所辖学员</div>
-          <div class="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 font-medium text-slate-800">负责老师</div>
-          <div class="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2.5 font-medium text-rose-900">今日调度 <span class="text-rose-600">· 红点</span></div>
-          <div class="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2.5 font-medium text-rose-900">周转账单 <span class="text-rose-600">· 红点</span></div>
-          <div class="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 font-medium text-slate-800">主理小班</div>
-          <div class="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2.5 font-medium text-rose-900">购课续费 <span class="text-rose-600">· 红点</span></div>
-          <div class="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2.5 font-medium text-rose-900">退款管理 <span class="text-rose-600">· 红点</span></div>
-          <div class="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 font-medium text-slate-800">经办记录</div>
-        </div>
-        <p class="mt-3 text-xs leading-relaxed text-slate-600">
-          <strong>待办流 4 段排序</strong>：① 本人负责的浅红紧急卡（&lt;3h） → ② 他人负责的浅红紧急卡（&lt;3h，标注「协助」） → ③ 本人浅黄排课与考勤待办 → ④ 本人浅黄待处理单据。
-        </p>
-      </div>
-
-      <div class="rounded-xl border border-slate-200 bg-white p-6">
-        <h3 class="text-base font-semibold text-slate-900">4.3 7 色周度日历速查表</h3>
-        <div class="mt-3 grid gap-2 text-xs sm:grid-cols-2">
-          <div class="flex items-center gap-2.5 rounded border border-slate-100 px-3 py-2"><span class="h-3.5 w-6 rounded-sm border border-orange-500 bg-orange-50"></span><span>1v1 固定位 / 虚线为固定位预占【预】</span></div>
-          <div class="flex items-center gap-2.5 rounded border border-slate-100 px-3 py-2"><span class="h-3.5 w-6 rounded-sm border border-yellow-500 bg-yellow-50"></span><span>1v1 临时课 / 虚线为临时课预占【预】</span></div>
-          <div class="flex items-center gap-2.5 rounded border border-slate-100 px-3 py-2"><span class="h-3.5 w-6 rounded-sm border border-blue-500 bg-blue-50"></span><span>原师被代课 [SUB]</span></div>
-          <div class="flex items-center gap-2.5 rounded border border-slate-100 px-3 py-2"><span class="h-3.5 w-6 rounded-sm border border-purple-500 bg-purple-50"></span><span>代课老师代上课 [代上]</span></div>
-          <div class="flex items-center gap-2.5 rounded border border-slate-100 px-3 py-2"><span class="h-3.5 w-6 rounded-sm border-2 border-teal-600 bg-teal-50"></span><span>1vN 小班课 [G]（双格 1 小时）</span></div>
-          <div class="flex items-center gap-2.5 rounded border border-slate-100 px-3 py-2"><span class="h-3.5 w-6 rounded-sm border border-rose-500 bg-rose-50"></span><span>请假时段（“假”）</span></div>
-          <div class="flex items-center gap-2.5 rounded border border-slate-100 px-3 py-2"><span class="h-3.5 w-6 rounded-sm border border-slate-300 bg-slate-100"></span><span>不可约 / 休息（“休”）</span></div>
-          <div class="flex items-center gap-2.5 rounded border border-slate-100 px-3 py-2"><span class="h-3.5 w-6 rounded-sm border border-emerald-500 bg-emerald-50"></span><span>空闲可约（“约”）· 过期后显示“过 / Past”只读</span></div>
-        </div>
-      </div>
-    </section>
-
-    <!-- 第五部分：核心规则解析 -->
-    <section id="part-5" data-section="why" class="space-y-6">
-      <div class="border-b border-slate-200 pb-3">
-        <h2 class="text-2xl font-bold tracking-tight text-slate-900">第五部分：核心规则解析</h2>
-        <p class="mt-1 max-w-2xl text-sm text-slate-600">理解制度背后的设计原因与边界。</p>
-      </div>
-
-      <div class="grid gap-4 md:grid-cols-3">
-        <article class="rounded-xl border border-slate-200 bg-white p-6 text-sm leading-relaxed text-slate-700">
-          <h3 class="text-base font-semibold text-slate-900">5.1 为什么“谁收款就由谁转账”？</h3>
-          <p class="mt-2">家长把购课款交给你并由你点击【确认收款】时，资金已进入你的账户。无论后续谁代课或换哪位学员上课，都由原收款班长在周一通过【周转账单】上交平台，确保钱与账单一一对应。</p>
         </article>
 
-        <article class="rounded-xl border border-slate-200 bg-white p-6 text-sm leading-relaxed text-slate-700">
-          <h3 class="text-base font-semibold text-slate-900">5.2 为什么不锁 3 小时且支持跨组驰援？</h3>
-          <p class="mt-2">突发急事需要一线班长立刻拍板兜底，因此不锁 3 小时，仅弹温和提醒；开放跨组 &lt;3h 浅红驰援，避免单人没看手机造成空堂或老师白等。全部操作留痕并通知原负责方。</p>
+        <article class="searchable-block">
+          <h3 class="text-base font-semibold text-slate-900">4.2 【教务中心】8 个快捷入口与待办排序</h3>
+          <div class="mt-3 grid gap-3 sm:grid-cols-2">
+            <div class="rounded-lg border border-rose-200 bg-rose-50/60 p-4 text-xs leading-6">
+              <p class="font-semibold text-rose-950">第 1 行</p>
+              <p class="mt-1.5 text-rose-900">👥 所辖学员 · 👨‍🏫 负责老师<br />📅 今日调度（红点） · 💰 周转账单（红点）</p>
+            </div>
+            <div class="rounded-lg border border-slate-200 bg-white p-4 text-xs leading-6">
+              <p class="font-semibold text-slate-900">第 2 行</p>
+              <p class="mt-1.5 text-slate-700">🏫 主理小班 · 📋 购课续费（红点）<br />↩️ 退款管理（红点） · 📜 经办记录</p>
+            </div>
+          </div>
+          <p class="mt-2.5 text-xs leading-6 text-slate-600">
+            <strong>待办流 4 段排序</strong>：① 本人浅红紧急卡（&lt;3h） → ② 他人浅红紧急卡（&lt;3h，标注「协助」） → ③ 本人浅黄排课与考勤待办 → ④ 本人浅黄待处理单据。
+          </p>
         </article>
 
-        <article class="rounded-xl border border-slate-200 bg-white p-6 text-sm leading-relaxed text-slate-700">
-          <h3 class="text-base font-semibold text-slate-900">5.3 为什么【教务中心】不显正常“待上课”？</h3>
-          <p class="mt-2">把无需干预的正常待上课堆进教务中心会淹没浅红代课与待审单据。正常待上课交给老师首页和各自课表承接，教务中心只聚焦“需要你做决定或经办的事项”。</p>
+        <article class="searchable-block">
+          <h3 class="text-base font-semibold text-slate-900">4.3 7 色周度日历速查表</h3>
+          <div class="mt-3 grid gap-2 text-xs text-slate-700 sm:grid-cols-2">
+            <div class="flex items-center gap-2.5 rounded-md border border-slate-200 bg-white px-3 py-2"><span class="h-3.5 w-6 shrink-0 rounded-sm border border-orange-500 bg-orange-50"></span><span>1v1 固定位（虚线为预占 <strong>【预】</strong>）</span></div>
+            <div class="flex items-center gap-2.5 rounded-md border border-slate-200 bg-white px-3 py-2"><span class="h-3.5 w-6 shrink-0 rounded-sm border border-amber-400 bg-amber-50"></span><span>1v1 临时课 / 试课（虚线为预占 <strong>【预】</strong>）</span></div>
+            <div class="flex items-center gap-2.5 rounded-md border border-slate-200 bg-white px-3 py-2"><span class="h-3.5 w-6 shrink-0 rounded-sm border border-sky-500 bg-sky-50"></span><span>原师被代课 <strong>[SUB]</strong></span></div>
+            <div class="flex items-center gap-2.5 rounded-md border border-slate-200 bg-white px-3 py-2"><span class="h-3.5 w-6 shrink-0 rounded-sm border border-purple-500 bg-purple-50"></span><span>代课老师代上课 <strong>[代上]</strong></span></div>
+            <div class="flex items-center gap-2.5 rounded-md border border-slate-200 bg-white px-3 py-2"><span class="h-3.5 w-6 shrink-0 rounded-sm border-2 border-emerald-600 bg-emerald-50"></span><span>1vN 小班课 <strong>[G]</strong>（双格 1 小时）</span></div>
+            <div class="flex items-center gap-2.5 rounded-md border border-slate-200 bg-white px-3 py-2"><span class="h-3.5 w-6 shrink-0 rounded-sm border border-rose-400 bg-rose-50"></span><span>请假时段（「假」）</span></div>
+            <div class="flex items-center gap-2.5 rounded-md border border-slate-200 bg-white px-3 py-2"><span class="h-3.5 w-6 shrink-0 rounded-sm border border-slate-300 bg-slate-100"></span><span>不可约 / 休息（「休」）</span></div>
+            <div class="flex items-center gap-2.5 rounded-md border border-slate-200 bg-white px-3 py-2"><span class="h-3.5 w-6 shrink-0 rounded-sm border border-emerald-500 bg-emerald-50"></span><span>空闲可约（「约」）</span></div>
+            <div class="flex items-center gap-2.5 rounded-md border border-slate-200 bg-white px-3 py-2 sm:col-span-2"><span class="h-3.5 w-6 shrink-0 rounded-sm border border-slate-300 bg-slate-200/70"></span><span>已过期原“空闲可约”格显示 <strong>过 / Past</strong>（只读）；已过期休息、请假及已排课次保留原标识只读</span></div>
+          </div>
         </article>
-      </div>
-    </section>
+      </section>
 
-  </main>
+      <!-- 第五部分：核心规则解析 -->
+      <section id="part-5" data-section="why" class="scroll-mt-20 space-y-5">
+        <div class="border-b border-slate-200 pb-3">
+          <h2 class="text-xl font-bold tracking-tight text-slate-900">第五部分：核心规则解析</h2>
+        </div>
 
-  <footer class="border-t border-slate-200 bg-white py-6 text-center text-xs text-slate-500">
-    Dream 班长使用手册 · 更新日期 2026-12-26 · 对齐当前业务规则
-  </footer>
+        <article class="searchable-block max-w-3xl border-b border-slate-200 pb-5">
+          <h3 class="text-base font-semibold text-slate-900">5.1 为什么“谁收款就由谁转账”，不随代课或换学员转移？</h3>
+          <p class="mt-2 text-sm leading-7 text-slate-700">家长线下把购课款交给你并由你点击 <strong>【确认收款】</strong> 时，资金已进入你的账户。无论后续由哪位老师代课或换成哪位学员上课，都必须由原收款班长在周一通过 <strong>【周转账单】</strong> 上交平台，才能保证钱与账单一一对应、不出错乱。</p>
+        </article>
 
-  <!-- Mermaid 固定版本 CDN 与离线兜底 -->
-  <script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.3/dist/mermaid.min.js" defer></script>
+        <article class="searchable-block max-w-3xl border-b border-slate-200 pb-5">
+          <h3 class="text-base font-semibold text-slate-900">5.2 为什么班长不锁 3 小时，而且开放跨组 &lt;3h 紧急驰援？</h3>
+          <p class="mt-2 text-sm leading-7 text-slate-700">家长端设置 24 小时请假和 3 小时挪位门槛，是为了减少临时随意旷课；而真正遇到突发急事时，必须由一线班长立刻拍板兜底。因此系统对班长不锁 3 小时，仅弹温和提醒；同时让全平台在职班长都能看到并驰援 &lt;3h 的浅红紧急卡，防止某一位班长暂时没看手机导致空堂或老师白等。所有跨组驰援均完整记入【经办记录】并通知原负责方。</p>
+        </article>
+
+        <article class="searchable-block max-w-3xl">
+          <h3 class="text-base font-semibold text-slate-900">5.3 为什么【教务中心】不显示正常“待上课”？</h3>
+          <p class="mt-2 text-sm leading-7 text-slate-700">班长每天面对几十位学员和多位老师，如果把无需干预的正常待上课也堆进教务中心，真正紧急的浅红代课、续费冲突和待审单据就会被淹没。正常待上课由老师首页和各自课表承接，教务中心只聚焦“需要你做决定或经办的事项”。</p>
+        </article>
+      </section>
+
+      <footer class="border-t border-slate-200 pt-6 text-xs text-slate-500">
+        Dream 班长使用手册 · 更新日期：2026-12-28 · 本页面支持离线浏览器直接打开查阅。
+      </footer>
+    </main>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js" defer></script>
   <script>
     (function () {
       const filterButtons = Array.from(document.querySelectorAll('.filter-btn'));
-      const filterSections = Array.from(document.querySelectorAll('section[data-section]'));
-      const jumpLinks = Array.from(document.querySelectorAll('a[data-jump-filter]'));
+      const sections = Array.from(document.querySelectorAll('section[data-section]'));
+      const jumpLinks = Array.from(document.querySelectorAll('[data-jump-filter]'));
+      const searchInput = document.getElementById('manual-search');
+      const searchClear = document.getElementById('manual-search-clear');
+      const searchEmpty = document.getElementById('search-empty');
+      const searchableBlocks = Array.from(document.querySelectorAll('.searchable-block'));
 
-      function applyFilter(target) {
+      let activeFilter = 'all';
+
+      function applyFilter(filterKey) {
+        activeFilter = filterKey;
         filterButtons.forEach(function (btn) {
-          const isActive = btn.dataset.filter === target;
+          const isActive = btn.dataset.filter === filterKey;
           btn.setAttribute('aria-pressed', String(isActive));
-          if (isActive) {
-            btn.className = 'filter-btn whitespace-nowrap rounded-full bg-rose-900 px-3.5 py-1.5 text-xs font-semibold text-white transition focus:outline-none focus:ring-2 focus:ring-rose-700 focus:ring-offset-1';
-          } else {
-            btn.className = 'filter-btn whitespace-nowrap rounded-full bg-slate-100 px-3.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-200 focus:outline-none focus:ring-2 focus:ring-rose-700 focus:ring-offset-1';
-          }
+          btn.className = isActive
+            ? 'filter-btn whitespace-nowrap rounded-full bg-rose-900 px-3.5 py-1.5 text-xs font-semibold text-white transition focus:outline-none focus:ring-2 focus:ring-rose-700 focus:ring-offset-1'
+            : 'filter-btn whitespace-nowrap rounded-full bg-slate-100 px-3.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-200 focus:outline-none focus:ring-2 focus:ring-rose-700 focus:ring-offset-1';
         });
 
-        filterSections.forEach(function (sec) {
-          const key = sec.dataset.section;
-          if (key === 'all-always' || target === 'all' || key === target) {
-            sec.classList.remove('hidden');
-          } else {
-            sec.classList.add('hidden');
-          }
+        sections.forEach(function (section) {
+          const secKey = section.dataset.section;
+          if (!secKey) return;
+          const visible = filterKey === 'all' || secKey === filterKey;
+          section.classList.toggle('hidden', !visible);
         });
+
+        applySearch();
+      }
+
+      function applySearch() {
+        if (!searchInput) return;
+        const query = searchInput.value.trim().toLowerCase();
+        if (searchClear) {
+          searchClear.classList.toggle('hidden', query.length === 0);
+        }
+
+        if (!query) {
+          searchableBlocks.forEach(function (block) {
+            block.classList.remove('hidden');
+          });
+          if (searchEmpty) searchEmpty.classList.add('hidden');
+          return;
+        }
+
+        let visibleCount = 0;
+        sections.forEach(function (section) {
+          const secKey = section.dataset.section;
+          if (!secKey) return;
+          const inActiveSection = activeFilter === 'all' || secKey === activeFilter;
+          if (!inActiveSection) {
+            section.classList.add('hidden');
+            return;
+          }
+          const blocks = Array.from(section.querySelectorAll('.searchable-block'));
+          if (blocks.length === 0) return;
+          let sectionMatches = 0;
+          blocks.forEach(function (block) {
+            const matched = (block.textContent || '').toLowerCase().includes(query);
+            block.classList.toggle('hidden', !matched);
+            if (matched) sectionMatches += 1;
+          });
+          section.classList.toggle('hidden', sectionMatches === 0);
+          visibleCount += sectionMatches;
+        });
+
+        if (searchEmpty) {
+          searchEmpty.classList.toggle('hidden', visibleCount > 0);
+        }
       }
 
       filterButtons.forEach(function (btn) {
@@ -509,6 +603,18 @@
           applyFilter(btn.dataset.filter || 'all');
         });
       });
+
+      if (searchInput) {
+        searchInput.addEventListener('input', applySearch);
+      }
+
+      if (searchClear && searchInput) {
+        searchClear.addEventListener('click', function () {
+          searchInput.value = '';
+          applySearch();
+          searchInput.focus();
+        });
+      }
 
       jumpLinks.forEach(function (link) {
         link.addEventListener('click', function (event) {
@@ -518,6 +624,9 @@
             return;
           }
           event.preventDefault();
+          if (searchInput && searchInput.value.trim()) {
+            searchInput.value = '';
+          }
           applyFilter(targetFilter);
           const targetEl = document.querySelector(href);
           if (targetEl) {

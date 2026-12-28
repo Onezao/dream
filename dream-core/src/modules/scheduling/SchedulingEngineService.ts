@@ -37,6 +37,8 @@ import {
   assertPostStartConfirmed,
   mergePostStartContext,
 } from '../shared/PostStartConfirmHelper.js';
+import { CycleAnchorCalculator } from '../shared/CycleAnchorCalculator.js';
+import type { SystemConfigService } from '../shared/SystemConfigService.js';
 import { z } from 'zod';
 import {
   type ClassSchedulePort,
@@ -88,6 +90,8 @@ export interface SchedulingEngineServiceDeps {
   notificationPort?: SchedulingNotificationPort;
   autoRenewalNotificationPort?: AutoRenewalNotificationPort;
   studentScheduleConflictChecker?: StudentScheduleConflictChecker;
+  systemConfigService?: Pick<SystemConfigService, 'getGlobalCycleAnchorMonday'>;
+  cycleAnchorDate?: string;
   now?: () => number;
 }
 
@@ -144,6 +148,8 @@ export class SchedulingEngineService {
   private readonly notificationPort?: SchedulingNotificationPort;
   private readonly autoRenewalNotificationPort?: AutoRenewalNotificationPort;
   private readonly conflictChecker: StudentScheduleConflictChecker;
+  private readonly systemConfigService?: Pick<SystemConfigService, 'getGlobalCycleAnchorMonday'>;
+  private readonly defaultCycleAnchorDate: string;
   private readonly now: () => number;
 
   constructor(deps: SchedulingEngineServiceDeps = {}) {
@@ -174,7 +180,37 @@ export class SchedulingEngineService {
         occupancyMapper: this.occupancyMapper,
         classStudentMapper: this.classStudentMapper,
       });
+    this.systemConfigService = deps.systemConfigService;
+    this.defaultCycleAnchorDate = deps.cycleAnchorDate ?? '2026-12-28';
     this.now = deps.now ?? (() => Date.now());
+  }
+
+  private async assertNotCurrentCycleWeek4ForNewBatch(
+    mode: string,
+    slots: Array<{ lessonDate: string }>,
+    nowMs: number
+  ): Promise<void> {
+    if (mode !== 'FIXED_4W' && mode !== 'GROUP_4W') {
+      return;
+    }
+    const todayUtc8 = TimeSlotClock.getTodayDateUtc8(new Date(nowMs));
+    const anchor = this.systemConfigService
+      ? await this.systemConfigService.getGlobalCycleAnchorMonday()
+      : this.defaultCycleAnchorDate;
+    const todayCycle = CycleAnchorCalculator.calculateCycle(anchor, todayUtc8);
+    if (todayCycle.weekInCycle !== 4) {
+      return;
+    }
+    for (const slot of slots) {
+      const slotCycle = CycleAnchorCalculator.calculateCycle(anchor, slot.lessonDate);
+      if (slotCycle.cycleIndex === todayCycle.cycleIndex) {
+        throw new ApiError(
+          'Current cycle is in its final week; new 4-week batch scheduling is not allowed for the current cycle',
+          400,
+          'CURRENT_CYCLE_WEEK4_FIXED_BLOCKED'
+        );
+      }
+    }
   }
 
   private async runTx<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
@@ -436,6 +472,8 @@ export class SchedulingEngineService {
         }
       }
     }
+
+    await this.assertNotCurrentCycleWeek4ForNewBatch(input.mode, input.slots, nowMs);
 
     const teacherCtx = this.teacherScheduleQueryPort
       ? await this.teacherScheduleQueryPort.getScheduleContext(input.teacherId)
@@ -1016,6 +1054,7 @@ export class SchedulingEngineService {
 
     const preScheduleKind: PreScheduleKind = input.mode === 'FIXED_4W' ? 'FIXED' : 'TEMP';
     const nowMs = this.now();
+    await this.assertNotCurrentCycleWeek4ForNewBatch(input.mode, input.slots, nowMs);
     const minLeadMs = preScheduleKind === 'FIXED' ? 24 * 3_600_000 : 3 * 3_600_000;
 
     // Build & sort requested 30m slots chronologically (lessonStartAt ASC)

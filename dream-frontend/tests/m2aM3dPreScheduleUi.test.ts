@@ -336,7 +336,7 @@ describe('m2a/m3d pre-schedule UI helpers', () => {
     calendarStore.preloadPreScheduleHolds([
       { lessonDate: w1Date, slotStartAt: '18:00', slotEndAt: '18:30' },
     ]);
-    if (expectedWeek === 1) {
+    if (expectedWeek === 4) {
       expect(calendarStore.templateSlots).toEqual([{ weekday: 2, slotStartAt: '18:00' }]);
     } else {
       expect(calendarStore.weekAdjusted[expectedWeek]).toBe(true);

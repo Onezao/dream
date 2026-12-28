@@ -139,7 +139,7 @@ describe('Teacher full-day fold wiring & i18n contract', () => {
     expect(calendarViewSource).toContain('const canManageSelectedTeacherSlot = computed(');
     expect(calendarViewSource).toContain("teacherStatus === 'PENDING_BIND' || teacherStatus === 'RESIGNED'");
     expect(calendarViewSource).toContain(
-      "v-if=\"canManageSelectedTeacherSlot && selectedCell.color === 'GRAY_OFF'\""
+      "v-if=\"canManageSelectedTeacherSlot && selectedCell.color === 'GRAY_OFF' && !selectedCell.isLocked\""
     );
     expect(calendarViewSource).toContain(
       "v-if=\"canManageSelectedTeacherSlot && selectedCell.color === 'GREEN_OPEN' && selectedCell.isTempOpen === true\""
@@ -148,7 +148,7 @@ describe('Teacher full-day fold wiring & i18n contract', () => {
       "v-if=\"canManageSelectedTeacherSlot && isStaff && !isFamilyTabMode && selectedCell.color === 'GREEN_OPEN'\""
     );
     expect(calendarViewSource).toContain(
-      "v-if=\"canManageSelectedTeacherSlot && isStaff && !isFamilyTabMode && selectedCell.color === 'GRAY_OFF'\""
+      "v-if=\"canManageSelectedTeacherSlot && isStaff && !isFamilyTabMode && selectedCell.color === 'GRAY_OFF' && selectedCell.isLocked\""
     );
   });
 });
