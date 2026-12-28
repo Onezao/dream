@@ -78,4 +78,70 @@ if [ -f "scripts/sync-core-version.mjs" ]; then
   node scripts/sync-core-version.mjs --check
 fi
 
+# Helper: filter out legacy ratchet allowlist entries (DO NOT add new entries; shrink to zero over time)
+filter_ratchet() {
+  local input="$1"
+  shift
+  if [ -z "$input" ]; then
+    return 0
+  fi
+  local line allowed is_allowed
+  while IFS= read -r line; do
+    [ -z "$line" ] && continue
+    is_allowed=0
+    for allowed in "$@"; do
+      if [ "$line" = "$allowed" ]; then
+        is_allowed=1
+        break
+      fi
+    done
+    if [ "$is_allowed" -eq 0 ]; then
+      echo "$line"
+    fi
+  done <<< "$input"
+}
+
+# 7. Forbid new test files under src/__tests__/ (tests must live under tests/)
+SRC_TESTS_FOUND=$(find dream-core/src dream-backend/src dream-worker/src dream-frontend/src \
+  -path "*/__tests__/*" -type f 2>/dev/null | sort || true)
+SRC_TESTS_VIOLATIONS=$(filter_ratchet "$SRC_TESTS_FOUND" \
+  "dream-core/src/__tests__/parentOpenClassService.test.ts")
+if [ -n "$SRC_TESTS_VIOLATIONS" ]; then
+  echo "❌ Error: Test files must live under tests/, not src/__tests__/ (see docs/ENGINEERING_PLAYBOOK.md §5.2):"
+  echo "$SRC_TESTS_VIOLATIONS"
+  exit 1
+fi
+
+# 8. Forbid new *Controller.ts files from importing/referencing *Mapper directly
+CTRL_MAPPER_FOUND=$(grep -lE "Mapper\b" dream-backend/src/controllers/*Controller.ts 2>/dev/null | sort || true)
+CTRL_MAPPER_VIOLATIONS=$(filter_ratchet "$CTRL_MAPPER_FOUND" \
+  "dream-backend/src/controllers/AttendanceController.ts" \
+  "dream-backend/src/controllers/OrdersController.ts" \
+  "dream-backend/src/controllers/ReportsController.ts" \
+  "dream-backend/src/controllers/SchedulingController.ts")
+if [ -n "$CTRL_MAPPER_VIOLATIONS" ]; then
+  echo "❌ Error: Controller must not import/inject *Mapper directly; delegate via Service/QueryService (see docs/ENGINEERING_PLAYBOOK.md §3.2):"
+  echo "$CTRL_MAPPER_VIOLATIONS"
+  exit 1
+fi
+
+# 9. Enforce role filename suffixes in routes/, middlewares/, adapters/, composition/, jobs/
+SUFFIX_CANDIDATES=$(
+  {
+    find dream-backend/src/routes dream-worker/src/routes -maxdepth 1 -type f -name "*.ts" ! -name "*.routes.ts" ! -name "index.ts" 2>/dev/null || true
+    find dream-backend/src/middlewares -maxdepth 1 -type f -name "*.ts" ! -name "*.middleware.ts" ! -name "index.ts" 2>/dev/null || true
+    find dream-backend/src/adapters dream-worker/src/adapters -maxdepth 1 -type f -name "*.ts" ! -name "*.adapter.ts" ! -name "index.ts" 2>/dev/null || true
+    find dream-backend/src/composition dream-worker/src/composition -maxdepth 1 -type f -name "*.ts" ! -name "*.composition.ts" ! -name "index.ts" 2>/dev/null || true
+    find dream-worker/src/jobs -maxdepth 1 -type f -name "*.ts" ! -name "*.job.ts" ! -name "types.ts" ! -name "index.ts" 2>/dev/null || true
+  } | sort
+)
+SUFFIX_VIOLATIONS=$(filter_ratchet "$SUFFIX_CANDIDATES" \
+  "dream-backend/src/adapters/roleInvalidation.notifier.ts" \
+  "dream-worker/src/jobs/weeklyTransferRemind.ts")
+if [ -n "$SUFFIX_VIOLATIONS" ]; then
+  echo "❌ Error: File does not match mandatory role suffix (*.routes.ts / *.middleware.ts / *.adapter.ts / *.composition.ts / *.job.ts; see docs/ENGINEERING_PLAYBOOK.md §4.1):"
+  echo "$SUFFIX_VIOLATIONS"
+  exit 1
+fi
+
 echo "✅ Audit Passed. Code complies with Dream engineering standards."

@@ -28,6 +28,7 @@
     "core:check": "node scripts/sync-core-version.mjs --check",
     "core:sync": "node scripts/sync-core-version.mjs --sync",
     "docs:check": "node scripts/check-context-map.mjs",
+    "audit:conventions": "bash deploy/scripts/audit-conventions.sh",
     "db:audit": "node scripts/audit-db-invariants.mjs",
     "db:check-migrations": "node scripts/check-db-migrations.mjs --with-schema-baseline --strict-idempotent",
     "db:check-migrations:cold": "node scripts/check-db-migrations.mjs",

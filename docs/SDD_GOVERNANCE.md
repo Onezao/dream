@@ -50,6 +50,17 @@
 - 仅当文件集互不重叠、无共享接口时才并行；否则串行。
 - 默认最多 2 个实施子代理 + 1 个复核子代理；同一 finding 最多 2 轮修复，第 3 次失败停止并升级给用户。
 - 复核子代理只读 brief + 相关 diff + 测试摘要，不得全仓扫描或重跑全量测试。
+- **工程规范强注入（防线 1）**：凡涉及业务源码或测试文件的任务，主会话派发 Implementer（`Context` 段）与 Task Reviewer（`[GLOBAL_CONSTRAINTS]` 段）时，**必须注入下方 §5.1 精简工程约束片段**（严禁整份粘贴文档）；Task Reviewer 发现目录/后缀/分层/测试违规时一律判为 `Important` 阻断通过；Implementer 回报 `DONE` 前及主会话 Final Review 前**必须执行 `npm run audit:conventions`** 并贴出结果。
+
+### 5.1 标准工程约束片段（派发时注入 `[GLOBAL_CONSTRAINTS]`）
+
+```text
+Engineering Playbook Constraints (docs/ENGINEERING_PLAYBOOK.md §2–§5; Dream specifics in docs/CODING_STANDARDS.md §1–§2, §9):
+- Directory & Naming: routes/*.routes.ts, middlewares/*.middleware.ts, adapters/*.adapter.ts, composition/*.composition.ts, jobs/*.job.ts, controllers/*Controller.ts, db/*Mapper.ts; core leaf DB types in src/types/, domain DTO/Zod/Port in src/modules/<domain>/*.types.ts.
+- Layering: SQL ONLY in core/src/db/*Mapper.ts; Controller MUST NOT import/inject *Mapper (read queries go to Service/QueryService); Adapters are pure delegation (no business logic/swallowed errors); cross-domain atomic writes go to core/src/modules/workflows/*Workflow.ts.
+- Testing: Place tests ONLY under tests/ (NEVER src/__tests__/); use constructor DI mocks (no monkey patching); HTTP routes use buildApp/createWorkerApp + app.inject() in *.routes.test.ts; real DB tests go to tests/integration/NN-*.int.test.ts.
+- Gate: Run `npm run audit:conventions` alongside workspace tests/build before reporting DONE.
+```
 
 ## 6. 交付格式与上限
 
@@ -87,3 +98,4 @@
 3. 需要哪些章节（CONTEXT_MAP）？
 4. 测试命令与验收标准是什么？
 5. 台账路径是否建立？是否需要用户授权降档？
+6. Implementer 与 Task Reviewer 的 `[GLOBAL_CONSTRAINTS]` 是否已注入 §5.1 工程约束片段及 `npm run audit:conventions` 门禁？

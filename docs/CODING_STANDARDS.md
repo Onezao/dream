@@ -2,7 +2,9 @@
 
 # Dream 工程与编码规范 (Engineering & Coding Standards)
 
-本文档是 Dream（教务排班与分账管理系统）技术研发的**工程架构与编码唯一真相源（Single Source of Truth）**。收敛整合了原有的 Monorepo 模块边界、依赖红线、三层分层模型与 Mapper 绝对隔离、数据库设计与短 ID 规约、REST API 与 Zod 校验、ApiError 错误码治理、文件预签名上传、云原生遥测与异步中转、以及构建混淆与运维部署规范。
+本文档是 Dream（教务排班与分账管理系统）技术研发的**项目专属工程架构与编码唯一真相源（Single Source of Truth）**。收敛整合了 Monorepo 模块边界、依赖红线、三层分层模型与 Mapper 绝对隔离、数据库设计与短 ID 规约、REST API 与 Zod 校验、ApiError 错误码治理、文件预签名上传、云原生遥测与异步中转、构建混淆与运维部署、以及前端场域隔离规范。
+
+> **跨项目通用底座**：各包内部目录职责（`adapters` / `composition` / `plugins` / `middlewares` / `routes` / `jobs` / `types` / `modules`）、全栈文件与符号命名速查表、以及四层测试金字塔规范已抽离沉淀至零业务耦合的 **[ENGINEERING_PLAYBOOK.md](./ENGINEERING_PLAYBOOK.md)**，新项目可直接复用；Dream 本仓在本文档 §1、§2、§9 中明确项目级映射与收敛约束。
 
 > **TL;DR（6 行速览）**
 > 1. Monorepo 包边界；跨包只用 `@topeetop/*`，禁止相对跨包引用。
@@ -21,15 +23,23 @@
 ```
 dream/
 ├── dream-frontend/             # 前端 Web 应用 (Vue 3 + Vite + Tailwind CSS + TDesign)
+│   └── src/{api,layouts,views,components,composables,stores,router,i18n,pwa,types,utils}/
 ├── dream-backend/              # 核心业务 HTTP API 服务 (Fastify Node.js)
+│   └── src/{app.ts,config,composition,plugins,middlewares,adapters,routes,controllers,types}/
 ├── dream-worker/               # 独立后台调度与异步批处理服务 (02:00 结课、周末周结单、邮件兜底)
+│   └── src/{index.ts,app.ts,scheduler.ts,config,composition,adapters,jobs,routes,types}/
 ├── dream-core/                 # 领域核心与数据共享库 (@topeetop/dream-core)
 │   ├── src/db/                 # 统一数据访问层 (一表一 Mapper 唯一真相源)
-│   ├── src/modules/            # 5 大业务模块领域服务 (状态机编排、纯业务计算器)
-│   └── src/types/              # 实体与领域 DTO 契约
+│   ├── src/types/              # L0 叶子类型 (供 db/ Mapper 直接引用，阻断循环依赖)
+│   └── src/modules/            # L1-L5 无环分层领域模块 (含 shared/、各领域、workflows/)
 ├── db-schema/                  # PostgreSQL 结构定义与版本化迁移脚本 (migration_vxxx.sql)
+├── deploy/                     # Dockerfile、Cloud Build、cron-jobs.json 与规范审计脚本
+├── scripts/                    # 仓库级工程治理脚本 (core:check / docs:check / db:*)
+├── e2e-live/                   # Playwright 端到端活体测试 (setup/smoke/security/journeys)
 └── docs/                       # 需求文档、设计系统与工程规范
 ```
+
+> 各包内部子目录的完整职责对照与易混目录区分（如 `plugins/` vs `middlewares/`、`adapters/` vs `composition/`、`core/src/types/` vs `core/src/modules/<domain>/*.types.ts`），见 **[ENGINEERING_PLAYBOOK.md §2](./ENGINEERING_PLAYBOOK.md#2-各应用内部目录规范与职责说明-package-directory-standards)**。
 
 ### 1.1 核心应用定位与职责
 - **`dream-frontend` (统一多工作台 Web 前端)**：
@@ -89,13 +99,19 @@ dream/
   - **强制覆盖范围**：凡涉及 **动态 `WHERE` 拼接、游标分页（Keyset）、`UNNEST` 批量绑定、多表 `JOIN` 聚合** 的核心 Mapper 方法，必须确保有对应测试覆盖——在 `dream-core/tests/unit/*Mappers.test.ts` 验证入参拼装与行映射，并优先在 `dream-core/tests/integration/*.int.test.ts` 真实 PostgreSQL 中验证 SQL 语法、字段类型强转与索引约束。
 
 ### 2.3 Service 职责
-- 负责复杂业务编排、状态机流转与计算器调度；
-- 负责跨表事务控制（通过传递 `PoolClient` 保证原子性）；
-- 负责 IDOR 纵深防越权校验。
+- 负责单领域复杂业务编排、状态机流转与纯计算器调度；
+- 负责通过 `DatabaseService.executeTx` 控制单域跨表事务（透传同一 `PoolClient` 保证原子性，严禁在事务内调用外部 HTTP/邮件/SSE）；
+- 负责 IDOR 纵深防越权校验与第二道 Zod 入参校验；
+- **红线**：严禁依赖 Fastify `request/reply` 等 HTTP 对象，严禁直接书写 SQL，严禁硬编码中文。
 
 ### 2.4 Controller 职责
-- 仅负责 HTTP 请求参数解析、Zod 入参校验与结果包装分发；
-- 严禁包含复杂业务逻辑或直接触碰数据库。
+- 仅负责从 `FastifyRequest` 解析上下文（`user` / `identity` / `currentProfileId` / `traceId`）、组装 `ActorContext` 调用 Service/Workflow、以及包装统一响应信封与 HTTP 状态码；
+- **红线**：严禁包含复杂业务逻辑、事务控制或直接触碰数据库；**严禁在 Controller 中直接注入或调用 `*Mapper`（含列表/详情只读聚合查询，均须下沉至 `dream-core` 的 Domain Service 或 `*QueryService`）**。若历史上存在早期接口直接拼装 Mapper，新增与重构代码严禁仿效，并应逐步收敛下沉。
+
+### 2.5 跨领域协作：Port 端口反转、Adapter 与 L5 Workflow
+- **只读核验 / 外部 SDK 接入（Port + Adapter）**：领域层在 `<domain>.types.ts` 或 `*Port.ts` 定义 `*Port` 接口（配套 `FailClosed*Stub` 防漏注入），由 `dream-backend/src/adapters/*.adapter.ts`、`dream-worker/src/adapters/*.adapter.ts` 或 `dream-core/src/modules/workflows/*Adapter.ts` 实现；Adapter 必须保持纯委托、零业务逻辑、不吞异常。
+- **跨多领域原子写事务（L5 Workflow）**：凡单事务同时写入多个领域模块（如小班提前解散、班长离职移交、周一自动续费链路），统一收敛在 `dream-core/src/modules/workflows/*Workflow.ts`，保证 L2–L4 领域模块 DAG 零反向耦合。
+- **复杂子域依赖装配（Composition）**：当单域接线依赖超过普通路由规模时，拆出 `dream-backend/src/composition/*.composition.ts` 或 `dream-worker/src/composition/*.composition.ts` 工厂函数，避免 `app.ts` 膨胀并支持单测局部覆写。详细分层边界见 **[ENGINEERING_PLAYBOOK.md §3](./ENGINEERING_PLAYBOOK.md#3-后端分层职责划分与硬边界-layered-responsibilities--boundaries)**。
 
 ---
 
@@ -338,3 +354,23 @@ dream/
 ### 8.4 移动端 4 主 Tab 底部导航与场域穿透锁定规范 (AC-M0-28)
 - 全系统移动端（PWA）统一遵循底部 4 个主 Tab 布局，主 Tab 之间切换不展示返回箭头；
 - **公私隔离穿透锁定**：当班长/管理员在 Tab 3【教务中心】穿透查阅学员课表时，统一路由为 `/calendar?studentProfileId=<id>&from=students`，由 `CalendarView` 注入 `activeTab: 'workbench'`，底栏必须 100% 锁定高亮在 Tab 3，严禁跳切到私域 Tab 2 课表，杜绝公私数据串扰。
+
+---
+
+## 9. 目录命名与四层测试规范 (Directory Naming & Testing Conventions)
+
+Dream 严格遵循 **[ENGINEERING_PLAYBOOK.md §4–§6](./ENGINEERING_PLAYBOOK.md#4-全栈命名规范速查表-naming-conventions)** 的全栈命名规约、四层测试金字塔与静态门禁体系，本节仅记录 Dream 仓库的执行命令与存量收敛约束：
+
+### 9.1 新增与重构代码收敛铁律
+- **禁止在 `src/__tests__/` 新建测试**：所有单测与路由测试统一归口各包 `tests/` 目录（`dream-core/tests/unit/`、`dream-backend/tests/unit/` 与 `dream-backend/tests/routes/`、`dream-worker/tests/unit/`、`dream-frontend/tests/`）。
+- **角色后缀强制统一**：新增文件必须带齐角色后缀——`*.routes.ts`、`*.middleware.ts`、`*.adapter.ts`、`*.plugin.ts`、`*.composition.ts`、`*.job.ts`、`*.config.ts`；新增领域模块目录必须使用英文业务语义名（禁止再新增 `m0/` 等章节编号目录）。
+- **测试命名一致**：单元测试与被测源码文件同名加 `.test.ts`，HTTP 注入路由测试使用 `<domain>.routes.test.ts`，真实 PostgreSQL 集成测试归口 `dream-core/tests/integration/NN-<topic>.int.test.ts`（日常 `npm test` 自动忽略）。
+
+### 9.2 Dream 四层测试与静态门禁命令矩阵
+- **L1 单元 / L2 路由契约测试**：`npm test --workspace=@topeetop/dream-core`（同理 `dream-backend` / `dream-worker` / `dream-frontend`），或根目录 `npm test`。
+- **L3 真实 PostgreSQL 集成测试**：`npm run test:integration`（依托 `pgTestHarness.ts` 临时库隔离与 `assertInvariantsClean()` 退场巡检）。
+- **L4 Playwright 端到端活体测试**：`npm run test:e2e:live:smoke` / `test:e2e:live:security` / `test:e2e:live:journeys`。
+- **仓库级静态门禁**：
+  - 工程规范全量扫描：`./deploy/scripts/audit-conventions.sh`（SQL 隔离、`process.env` 隔离、版权头、零自建 `new Pool`、禁跨包相对路径、`core:check`）；
+  - 前端样式与原语审计：`npm run audit:ui --workspace=@topeetop/dream-frontend`；
+  - 规范索引与迁移门禁：`npm run docs:check`、`npm run db:check-migrations`、`npm run db:audit`。
