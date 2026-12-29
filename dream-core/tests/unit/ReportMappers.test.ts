@@ -461,6 +461,25 @@ describe('ReportPeriodResolver & Catalog & Zod', () => {
     expect(keys).not.toContain('WEEK:2026-W30');
   });
 
+  it('skips negative cycle keys before anchorMonday and in unsettledPeriods', () => {
+    const recompute = ReportPeriodResolver.buildRecomputeSet('2026-01-08', anchorMonday, {
+      windowDays: 7,
+      unsettledPeriods: [
+        { periodType: 'CYCLE', periodKey: 'C-1' },
+        { periodType: 'CYCLE', periodKey: 'C0' },
+      ],
+    });
+    const keys = recompute.map((item) => `${item.periodType}:${item.periodKey}`);
+    expect(keys.filter((k) => k.startsWith('DAY:'))).toHaveLength(7);
+    expect(keys).toContain('WEEK:2026-W01');
+    expect(keys).toContain('WEEK:2026-W02');
+    expect(keys).toContain('CYCLE:C0');
+    expect(keys).not.toContain('CYCLE:C-1');
+    expect(ReportPeriodResolver.isValidCycleKey('C0')).toBe(true);
+    expect(ReportPeriodResolver.isValidCycleKey('C12')).toBe(true);
+    expect(ReportPeriodResolver.isValidCycleKey('C-1')).toBe(false);
+  });
+
   it('validates catalog visibility, removed metrics, CYCLE-only trial conversion, and Zod constraints', () => {
     expect(REPORT_DICT_VERSION).toBe(1);
     expect(REPORT_METRIC_CATALOG.length).toBeGreaterThan(40);

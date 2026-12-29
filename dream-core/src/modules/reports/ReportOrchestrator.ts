@@ -130,24 +130,29 @@ export class ReportOrchestrator {
 
     const cutoffDate = addDaysToIsoDate(input.logicalDate, -(input.maxSettlementDays ?? 84));
     const unsettledStarts = await this.sourceMapper.findUnsettledPeriodBounds(cutoffDate);
-    const unsettledPeriods = unsettledStarts.flatMap((weekStart) => [
-      {
-        periodType: 'WEEK' as const,
-        periodKey: ReportPeriodResolver.resolvePeriodForDate(
-          'WEEK',
-          weekStart,
-          input.anchorMonday
-        ).periodKey,
-      },
-      {
-        periodType: 'CYCLE' as const,
-        periodKey: ReportPeriodResolver.resolvePeriodForDate(
+    const unsettledPeriods = unsettledStarts.flatMap((weekStart) => {
+      const entries: Array<{ periodType: 'WEEK' | 'CYCLE'; periodKey: string }> = [
+        {
+          periodType: 'WEEK',
+          periodKey: ReportPeriodResolver.resolvePeriodForDate(
+            'WEEK',
+            weekStart,
+            input.anchorMonday
+          ).periodKey,
+        },
+      ];
+      if (weekStart >= input.anchorMonday) {
+        const cycleKey = ReportPeriodResolver.resolvePeriodForDate(
           'CYCLE',
           weekStart,
           input.anchorMonday
-        ).periodKey,
-      },
-    ]);
+        ).periodKey;
+        if (ReportPeriodResolver.isValidCycleKey(cycleKey)) {
+          entries.push({ periodType: 'CYCLE', periodKey: cycleKey });
+        }
+      }
+      return entries;
+    });
 
     const periods = ReportPeriodResolver.buildRecomputeSet(input.logicalDate, input.anchorMonday, {
       windowDays: input.windowDays ?? DEFAULT_RECOMPUTE_WINDOW_DAYS,

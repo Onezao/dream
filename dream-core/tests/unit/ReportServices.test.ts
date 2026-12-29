@@ -485,6 +485,25 @@ describe('ReportOrchestrator', () => {
       expect.objectContaining({ error: 'queue down' })
     );
   });
+
+  it('skips negative cycle keys when unsettledStarts fall before anchorMonday', async () => {
+    const { orchestrator, sourceMapper, jobStepMapper } = buildMocks();
+    (sourceMapper.findUnsettledPeriodBounds as jest.Mock).mockResolvedValueOnce(['2026-11-23']);
+
+    const res = await orchestrator.run({
+      logicalDate: '2026-12-21',
+      anchorMonday: '2026-11-30',
+      windowDays: 1,
+    });
+
+    expect(res.status).toBe('COMPLETED');
+    const registeredSteps = (jobStepMapper.registerStepsIdempotent as jest.Mock).mock
+      .calls[0][0] as Array<{ stepKey: string }>;
+    const stepKeys = registeredSteps.map((s) => s.stepKey);
+    expect(stepKeys.some((k) => k.startsWith('CYCLE:C-1:'))).toBe(false);
+    expect(stepKeys.some((k) => k.startsWith('WEEK:2026-W48:'))).toBe(true);
+    expect(stepKeys.some((k) => k.startsWith('CYCLE:C0:'))).toBe(true);
+  });
 });
 
 describe('ReportRollupService capacity_open_slots gating', () => {
@@ -902,6 +921,43 @@ describe('ReportQueryService', () => {
     );
     expect(scopedAdminRes.lists).toEqual({});
     expect(scopedAdminRes.sections.finance?.uncoveredLessons).toBe(2);
+  });
+
+  it('skips historical negative cycle rows in listPeriods without throwing', async () => {
+    const sourceMapper = {
+      checkTablesReady: jest.fn().mockResolvedValue(true),
+    } as unknown as ReportSourceMapper;
+    const periodMapper = {
+      listByType: jest.fn().mockResolvedValue([
+        makePeriodRecord({
+          id: 'rptper0000c0',
+          periodType: 'CYCLE',
+          periodKey: 'C0',
+          periodStart: '2026-11-30',
+          periodEnd: '2026-12-27',
+        }),
+        makePeriodRecord({
+          id: 'rptper000cm1',
+          periodType: 'CYCLE',
+          periodKey: 'C-1',
+          periodStart: '2026-11-02',
+          periodEnd: '2026-11-29',
+        }),
+      ]),
+    } as unknown as ReportPeriodMapper;
+    const factMapper = {} as unknown as ReportMetricFactMapper;
+
+    const service = new ReportQueryService(sourceMapper, periodMapper, factMapper, undefined, {
+      anchorMonday: '2026-11-30',
+      now: fixedNow,
+    });
+
+    const result = await service.listPeriods(
+      { period: 'cycle', limit: 12 },
+      { role: 'PRIMARY_ADMIN', accountId: 'adm000000001' }
+    );
+    expect(result.period).toBe('cycle');
+    expect(result.items.map((item) => item.key)).toEqual(['C0']);
   });
 });
 

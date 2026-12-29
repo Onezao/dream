@@ -98,6 +98,10 @@ function getIsoWeekBoundsByCode(isoWeekCode: string): {
  * Pure UTC+8 period key and date-bounds resolver for Operations Reports.
  */
 export class ReportPeriodResolver {
+  static isValidCycleKey(periodKey: string): boolean {
+    return CYCLE_PATTERN.test(periodKey);
+  }
+
   static apiPeriodToType(apiPeriod: ReportApiPeriod): ReportPeriodType {
     switch (apiPeriod) {
       case 'daily':
@@ -310,12 +314,23 @@ export class ReportPeriodResolver {
       const dateStr = addDaysToIsoDate(validToday, -offset);
       addPeriod(ReportPeriodResolver.resolvePeriodForDate('DAY', dateStr, anchorMonday));
       addPeriod(ReportPeriodResolver.resolvePeriodForDate('WEEK', dateStr, anchorMonday));
-      addPeriod(ReportPeriodResolver.resolvePeriodForDate('CYCLE', dateStr, anchorMonday));
+      if (dateStr >= anchorMonday) {
+        const cycle = ReportPeriodResolver.resolvePeriodForDate('CYCLE', dateStr, anchorMonday);
+        if (ReportPeriodResolver.isValidCycleKey(cycle.periodKey)) {
+          addPeriod(cycle);
+        }
+      }
     }
 
     if (options.unsettledPeriods && options.unsettledPeriods.length > 0) {
       for (const entry of options.unsettledPeriods) {
         if (entry.periodType === 'SNAPSHOT') {
+          continue;
+        }
+        if (
+          entry.periodType === 'CYCLE' &&
+          !ReportPeriodResolver.isValidCycleKey(entry.periodKey)
+        ) {
           continue;
         }
         const resolved = ReportPeriodResolver.resolvePeriodBounds(

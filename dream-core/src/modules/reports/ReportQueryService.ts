@@ -278,14 +278,21 @@ export class ReportQueryService {
     const periodType = ReportPeriodResolver.apiPeriodToType(query.period);
     const records = await this.periodMapper.listByType(periodType, query.limit);
 
-    const items: ReportPeriodSummaryDto[] = records.map((record) => {
+    const items: ReportPeriodSummaryDto[] = [];
+    for (const record of records) {
+      if (
+        record.periodType === 'CYCLE' &&
+        !ReportPeriodResolver.isValidCycleKey(record.periodKey)
+      ) {
+        continue;
+      }
       const resolved = ReportPeriodResolver.resolvePeriodBounds(
         record.periodType,
         record.periodKey,
         this.options.anchorMonday
       );
-      return toPeriodSummaryDto(resolved, record, todayUtc8);
-    });
+      items.push(toPeriodSummaryDto(resolved, record, todayUtc8));
+    }
 
     return {
       period: query.period,
