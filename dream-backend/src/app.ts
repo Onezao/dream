@@ -458,11 +458,12 @@ export async function buildApp(options?: BuildAppOptions) {
       m4NotificationPort: notificationCenterService,
       entityDisplayCacheService,
     });
+  const systemConfigService = options?.systemConfigService ?? new SystemConfigService();
   const transferCollectionService =
     options?.transferCollectionService ??
     new TransferCollectionService({
       authAccountPort: options?.accountLookupPort ?? new AuthAccountAdapter(),
-      systemConfigService: options?.systemConfigService,
+      systemConfigService,
       m4NotificationPort: notificationCenterService,
       entityDisplayCacheService,
     });
@@ -558,6 +559,7 @@ export async function buildApp(options?: BuildAppOptions) {
       classOrderLockPort,
       teacherPricingPort: orderTeacherPricingPort,
       adminAccountPort,
+      systemConfigService,
     });
   const calendarGridService =
     options?.calendarGridService ??
@@ -575,7 +577,6 @@ export async function buildApp(options?: BuildAppOptions) {
     });
 
   // 7.2 组合根装配 M3 端口与 5 个服务（生产注入全部 Port；显式覆盖优先）
-  const systemConfigService = options?.systemConfigService ?? new SystemConfigService();
   const m3 = createM3Services({
     notificationCenterService,
     courseOrderService,
@@ -642,7 +643,7 @@ export async function buildApp(options?: BuildAppOptions) {
     adminGovernanceService: options?.adminGovernanceService,
     identityService: options?.identityService,
     roleInvalidationNotifier,
-    systemConfigService: options?.systemConfigService,
+    systemConfigService,
   });
 
   await app.register(filesRoutes, {
@@ -654,7 +655,7 @@ export async function buildApp(options?: BuildAppOptions) {
   await app.register(workspaceRoutes, {
     prefix: '/api/dream/v1',
     workspaceHomeService: options?.workspaceHomeService,
-    systemConfigService: options?.systemConfigService,
+    systemConfigService,
     parentHomeFeedPort: options?.parentHomeFeedPort,
     teacherDashboardPort: options?.teacherDashboardPort,
     opsCapsulePort: options?.opsCapsulePort,
@@ -669,7 +670,7 @@ export async function buildApp(options?: BuildAppOptions) {
     studentLifecycleService: options?.studentLifecycleService,
     staffAccountCheckPort: options?.staffAccountCheckPort,
     teacherStudentAccessPort,
-    systemConfigService: options?.systemConfigService,
+    systemConfigService,
     studentAssetCheckPort,
     studentArchivePropagationPort: options?.studentArchivePropagationPort,
   });
@@ -697,7 +698,7 @@ export async function buildApp(options?: BuildAppOptions) {
     classLifecycleGuardPort,
     coursewareUsagePort,
     learningProgressAuthPort,
-    systemConfigService: options?.systemConfigService,
+    systemConfigService,
     parentOpenClassService: options?.parentOpenClassService,
   });
 
@@ -710,6 +711,7 @@ export async function buildApp(options?: BuildAppOptions) {
     prefix: '/api/dream/v1',
     courseOrderService,
     creditDeductionService,
+    systemConfigService,
     courseOrderMapper: options?.courseOrderMapper,
     courseOrderItemMapper: options?.courseOrderItemMapper,
     courseOrderProofMapper: options?.courseOrderProofMapper,
@@ -766,7 +768,7 @@ export async function buildApp(options?: BuildAppOptions) {
 
   await app.register(reportsRoutes, {
     prefix: '/api/dream/v1',
-    systemConfigService: options?.systemConfigService,
+    systemConfigService,
     entityDisplayCacheService: options?.entityDisplayCacheService,
   });
 

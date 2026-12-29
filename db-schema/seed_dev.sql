@@ -57,6 +57,12 @@ VALUES
     ('cfg_rnwl_001', 'auto_renewal_urgent_remind_hours', '48'::jsonb, 'Auto-renewal urgent reminder lead hours (24-72)', TRUE, FALSE)
 ON CONFLICT (config_key) WHERE deleted_at IS NULL DO NOTHING;
 
+-- 6a. 系统运营参数 (P0 mutable): 试课学员单次购课/预排节数上限 (1-100)
+INSERT INTO dream.system_configs (id, config_key, value_json, description, is_editable, is_locked_immutable)
+VALUES
+    ('cfg_tril_001', 'trial_order_max_lessons', '50'::jsonb, 'Max lessons per single 1v1 order/pre-schedule for UNBOUND trial student (1-100)', TRUE, FALSE)
+ON CONFLICT (config_key) WHERE deleted_at IS NULL DO NOTHING;
+
 -- 6b. 系统运营参数: 对公收款账号 (可选；未配置时详情页隐藏收款卡)
 INSERT INTO dream.system_configs (id, config_key, value_json, description, is_editable, is_locked_immutable)
 VALUES

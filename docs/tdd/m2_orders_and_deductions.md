@@ -254,7 +254,7 @@ sequenceDiagram
 // expected = Σ lessonCount_i × (tierPoints_i + (hasExtraPrepFee ? 10 : 0))
 function computeExpectedPoints(items: OrderItemInput[], hasExtraPrepFee: boolean): number
 ```
-- 实收 `receivedPoints` 必须为正整数；「正式在读」1v1 实收 ≠ 期望需 `forceSubmit=true` 且 `forceReason` 1–200 字；「待认领试课」总节数 `1–20` 且禁止 `forceSubmit`；小班不计算期望、不校验改价。
+- 实收 `receivedPoints` 必须为正整数；「正式在读」1v1 实收 ≠ 期望需 `forceSubmit=true` 且 `forceReason` 1–200 字；「待认领试课」总节数受系统运营参数 `trial_order_max_lessons`（默认 `50`，可配 `1–100`）约束且禁止 `forceSubmit`；小班不计算期望、不校验改价。
 - 价位 `tierPoints` 由服务端从 `price_tiers` 读取（客户端只传 `priceTierId`），严禁信任客户端传入积分数。
 
 #### 4.3.2 TS 快照裂变与尾差吸收（纯函数 `fissionSnapshots`，可独立单测）

@@ -167,12 +167,15 @@ import {
 import { resolveApiErrorMessage } from '../../utils/apiError';
 import { DreamButton, DreamCard } from '../../components/ui';
 
-type OperationalParamKey = 'auto_renewal_urgent_remind_hours';
+type OperationalParamKey =
+  | 'auto_renewal_urgent_remind_hours'
+  | 'trial_order_max_lessons';
 
 const ANCHOR_KEY = 'global_4week_anchor_monday';
 
 const OPERATIONAL_PARAM_KEYS: readonly OperationalParamKey[] = [
   'auto_renewal_urgent_remind_hours',
+  'trial_order_max_lessons',
 ];
 
 const HIDDEN_KEYS = new Set<string>([
@@ -225,8 +228,11 @@ const anchorDisplayValue = computed(() => {
   return t('adminSettings.notSet');
 });
 
-function formatParamValue(value: unknown): string {
+function formatParamValue(key: OperationalParamKey, value: unknown): string {
   if (typeof value === 'number' && Number.isFinite(value)) {
+    if (key === 'trial_order_max_lessons') {
+      return t('adminSettings.lessonsUnit', { lessons: value });
+    }
     return t('adminSettings.hoursUnit', { hours: value });
   }
   return t('adminSettings.notSet');
@@ -241,7 +247,9 @@ const parameterCards = computed(() =>
       title: t(`adminSettings.params.${key}.title`),
       description: t(`adminSettings.params.${key}.desc`),
       rangeHint: t(`adminSettings.params.${key}.range`),
-      formattedValue: config ? formatParamValue(config.valueJson) : t('adminSettings.notSet'),
+      formattedValue: config
+        ? formatParamValue(key, config.valueJson)
+        : t('adminSettings.notSet'),
     };
   })
 );

@@ -326,4 +326,142 @@ describe('SystemConfigService (Unit Tests)', () => {
 
     expect(mockDb.executeTx).not.toHaveBeenCalled();
   });
+
+  it('should accept valid trial_order_max_lessons values (1, 20, 50, 100) and persist with optional audit reason', async () => {
+    const validCases: Array<{ value: number; reason?: string }> = [
+      { value: 1, reason: 'Minimum cap' },
+      { value: 20, reason: 'Post-promo reset' },
+      { value: 50, reason: undefined },
+      { value: 100, reason: 'Maximum cap' },
+    ];
+
+    for (const { value, reason } of validCases) {
+      const existing = makeRecord({
+        id: 'cfg_tril_001',
+        configKey: 'trial_order_max_lessons',
+        valueJson: 50,
+      });
+      const updated = makeRecord({
+        id: 'cfg_tril_001',
+        configKey: 'trial_order_max_lessons',
+        valueJson: value,
+        updatedBy: 'adm000000001',
+      });
+
+      mockConfigMapper.findByKey.mockResolvedValueOnce(existing);
+      mockConfigMapper.updateMutableValue.mockResolvedValueOnce(updated);
+
+      const res = await service.updateMutableConfig(
+        'trial_order_max_lessons',
+        value,
+        reason,
+        'adm000000001',
+        `trace-tril-${value}`
+      );
+
+      expect(res.valueJson).toBe(value);
+      expect(mockConfigMapper.updateMutableValue).toHaveBeenLastCalledWith(
+        'trial_order_max_lessons',
+        value,
+        'adm000000001',
+        mockClient
+      );
+      expect(mockAuditMapper.append).toHaveBeenLastCalledWith(
+        {
+          actorAccountId: 'adm000000001',
+          module: 'M0A',
+          action: 'SYSTEM_CONFIG_UPDATED',
+          targetType: 'system_config',
+          targetId: 'cfg_tril_001',
+          beforeState: { configKey: 'trial_order_max_lessons', valueJson: 50 },
+          afterState: {
+            configKey: 'trial_order_max_lessons',
+            valueJson: value,
+            ...(reason ? { reason } : {}),
+          },
+          traceId: `trace-tril-${value}`,
+        },
+        mockClient
+      );
+    }
+  });
+
+  it('should reject invalid trial_order_max_lessons payloads with 400 VALIDATION_FAILED', async () => {
+    const invalidPayloads: unknown[] = [0, -1, 20.5, 101, '50'];
+
+    for (const badValue of invalidPayloads) {
+      mockConfigMapper.findByKey.mockResolvedValueOnce(
+        makeRecord({
+          id: 'cfg_tril_001',
+          configKey: 'trial_order_max_lessons',
+          valueJson: 50,
+        })
+      );
+
+      await expect(
+        service.updateMutableConfig(
+          'trial_order_max_lessons',
+          badValue,
+          'Invalid payload',
+          'adm000000001'
+        )
+      ).rejects.toMatchObject({
+        statusCode: 400,
+        errorCode: 'VALIDATION_FAILED',
+      });
+    }
+
+    expect(mockDb.executeTx).not.toHaveBeenCalled();
+  });
+
+  it('should read trial_order_max_lessons, fall back to 50 on missing/malformed values, and rethrow DB errors', async () => {
+    const buildWithRows = (rows: SystemConfigRecord[]) =>
+      new SystemConfigService({
+        db: mockDb,
+        systemConfigMapper: {
+          ...mockConfigMapper,
+          findAllActive: jest.fn().mockResolvedValue(rows),
+        } as unknown as SystemConfigMapper,
+        auditLogMapper: mockAuditMapper as unknown as AuditLogMapper,
+        now: () => nowMs,
+      });
+
+    // Configured valid value
+    const configuredService = buildWithRows([
+      makeRecord({
+        id: 'cfg_tril_001',
+        configKey: 'trial_order_max_lessons',
+        valueJson: 20,
+      }),
+    ]);
+    await expect(configuredService.getTrialOrderMaxLessons()).resolves.toBe(20);
+
+    // Missing key (CONFIG_NOT_FOUND) -> fallback 50
+    const missingService = buildWithRows([]);
+    await expect(missingService.getTrialOrderMaxLessons()).resolves.toBe(50);
+
+    // Malformed / out-of-range values -> fallback 50
+    for (const badValue of [0, 101, 12.5, 'abc', null, true]) {
+      const malformedService = buildWithRows([
+        makeRecord({
+          id: 'cfg_tril_001',
+          configKey: 'trial_order_max_lessons',
+          valueJson: badValue,
+        }),
+      ]);
+      await expect(malformedService.getTrialOrderMaxLessons()).resolves.toBe(50);
+    }
+
+    // DB / infrastructure error must propagate
+    const failingService = new SystemConfigService({
+      db: mockDb,
+      systemConfigMapper: {
+        ...mockConfigMapper,
+        findAllActive: jest.fn().mockRejectedValue(new Error('db connection lost')),
+      } as unknown as SystemConfigMapper,
+      auditLogMapper: mockAuditMapper as unknown as AuditLogMapper,
+      now: () => nowMs,
+    });
+    await expect(failingService.getTrialOrderMaxLessons()).rejects.toThrow('db connection lost');
+  });
 });

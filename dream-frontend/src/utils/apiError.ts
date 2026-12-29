@@ -2,6 +2,11 @@
 
 import { i18n } from '../i18n';
 
+const TRIAL_LIMIT_ERROR_CODES = new Set([
+  'TRIAL_ORDER_LESSON_LIMIT',
+  'TRIAL_LESSON_LIMIT_EXCEEDED',
+]);
+
 /**
  * 解析 API 响应错误并依托 vue-i18n 自动翻译为当前语言
  * 对齐 @topeetop/auth-core 标准错误码规范
@@ -15,9 +20,24 @@ export function resolveApiErrorMessage(
   if (code) {
     const key = `errors.${code}`;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    if ((i18n.global as any).te(key)) {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      return (i18n.global as any).t(key);
+    const globalI18n = i18n.global as any;
+    if (TRIAL_LIMIT_ERROR_CODES.has(String(code))) {
+      const maxLessons = data?.details?.maxLessons;
+      if (typeof maxLessons === 'number' && Number.isFinite(maxLessons) && maxLessons > 0) {
+        if (globalI18n.te(key)) {
+          return globalI18n.t(key, { maxLessons });
+        }
+      }
+      const fallbackKey = `${key}_FALLBACK`;
+      if (globalI18n.te(fallbackKey)) {
+        return globalI18n.t(fallbackKey);
+      }
+    } else if (globalI18n.te(key)) {
+      const details = data?.details;
+      if (details !== null && typeof details === 'object' && !Array.isArray(details)) {
+        return globalI18n.t(key, details);
+      }
+      return globalI18n.t(key);
     }
   }
 

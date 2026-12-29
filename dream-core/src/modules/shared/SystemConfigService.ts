@@ -23,6 +23,10 @@ const AUTO_RENEWAL_URGENT_REMIND_HOURS_KEY = 'auto_renewal_urgent_remind_hours';
 const AUTO_RENEWAL_URGENT_REMIND_HOURS_DEFAULT = 48;
 const AUTO_RENEWAL_URGENT_REMIND_HOURS_MIN = 24;
 const AUTO_RENEWAL_URGENT_REMIND_HOURS_MAX = 72;
+export const TRIAL_ORDER_MAX_LESSONS_KEY = 'trial_order_max_lessons';
+export const TRIAL_ORDER_MAX_LESSONS_DEFAULT = 50;
+const TRIAL_ORDER_MAX_LESSONS_MIN = 1;
+const TRIAL_ORDER_MAX_LESSONS_MAX = 100;
 const GLOBAL_4WEEK_ANCHOR_MONDAY_KEY = 'global_4week_anchor_monday';
 const CORPORATE_COLLECTION_ACCOUNT_KEY = 'corporate_collection_account';
 
@@ -127,6 +131,39 @@ export class SystemConfigService {
       value > AUTO_RENEWAL_URGENT_REMIND_HOURS_MAX
     ) {
       return AUTO_RENEWAL_URGENT_REMIND_HOURS_DEFAULT;
+    }
+    return value;
+  }
+
+  /**
+   * Reads the single-order max lessons limit for UNBOUND trial students (integer, 1-100)
+   * from the cached config map. Falls back to the default 50 only when the key is missing
+   * (CONFIG_NOT_FOUND) or the stored value is malformed/non-integer/out of range;
+   * any other infrastructure error propagates.
+   */
+  async getTrialOrderMaxLessons(): Promise<number> {
+    let raw: unknown;
+    try {
+      raw = await this.getConfigValue(TRIAL_ORDER_MAX_LESSONS_KEY);
+    } catch (error) {
+      if (error instanceof ApiError && error.errorCode === 'CONFIG_NOT_FOUND') {
+        return TRIAL_ORDER_MAX_LESSONS_DEFAULT;
+      }
+      throw error;
+    }
+
+    const value =
+      typeof raw === 'number'
+        ? raw
+        : typeof raw === 'string' && raw.trim() !== ''
+          ? Number(raw)
+          : NaN;
+    if (
+      !Number.isInteger(value) ||
+      value < TRIAL_ORDER_MAX_LESSONS_MIN ||
+      value > TRIAL_ORDER_MAX_LESSONS_MAX
+    ) {
+      return TRIAL_ORDER_MAX_LESSONS_DEFAULT;
     }
     return value;
   }

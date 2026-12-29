@@ -271,6 +271,18 @@ export interface StudentOrderVerificationSummaryDto {
   isCrossMonitor: boolean;
 }
 
+export interface OrderOperationalLimitsDto {
+  trialOrderMaxLessons: number;
+}
+
+export async function fetchOrderOperationalLimits(): Promise<OrderOperationalLimitsDto> {
+  const res = await request<ApiResponse<OrderOperationalLimitsDto>>(
+    `${API_PREFIX}/orders/operational-limits`,
+    { method: 'GET' }
+  );
+  return res.data!;
+}
+
 export async function searchOrderStudentCandidates(
   q: string
 ): Promise<{ items: OrderStudentCandidateDto[] }> {

@@ -25,6 +25,7 @@ import {
   confirmOrderPayment,
   createGroupOrder,
   createOneOnOneOrder,
+  fetchOrderOperationalLimits,
   getOrderDetail,
   getStudentOrderVerificationSummary,
   listOrders,
@@ -74,8 +75,11 @@ function syncOnlineStatus(): void {
   isOffline.value = typeof navigator !== 'undefined' ? !navigator.onLine : false;
 }
 
+const DEFAULT_TRIAL_ORDER_MAX_LESSONS = 50;
+
 const loading = ref(false);
 const pageError = ref('');
+const trialOrderMaxLessons = ref<number>(DEFAULT_TRIAL_ORDER_MAX_LESSONS);
 const orders = ref<CourseOrderDto[]>([]);
 const statusFilter = ref<'ALL' | OrderStatus>('ALL');
 const sourceFilter = ref<'ALL' | 'MANUAL' | 'AUTO_RENEWAL' | 'PRE_SCHEDULED'>('ALL');
@@ -317,10 +321,22 @@ async function fetchReferenceData(): Promise<void> {
   }
 }
 
+async function loadOperationalLimits(): Promise<void> {
+  if (!isStaff.value) return;
+  try {
+    const limits = await fetchOrderOperationalLimits();
+    const parsed = Number(limits?.trialOrderMaxLessons);
+    trialOrderMaxLessons.value =
+      Number.isInteger(parsed) && parsed >= 1 ? parsed : DEFAULT_TRIAL_ORDER_MAX_LESSONS;
+  } catch {
+    trialOrderMaxLessons.value = DEFAULT_TRIAL_ORDER_MAX_LESSONS;
+  }
+}
+
 onMounted(async () => {
   window.addEventListener('online', syncOnlineStatus);
   window.addEventListener('offline', syncOnlineStatus);
-  await Promise.all([fetchOrders(), fetchReferenceData()]);
+  await Promise.all([fetchOrders(), fetchReferenceData(), loadOperationalLimits()]);
   if (route.query.create === '1') {
     const kind: OrderKind = route.query.kind === 'GROUP' ? 'GROUP' : 'ONE_ON_ONE';
     const classId = typeof route.query.classId === 'string' ? route.query.classId : '';
@@ -495,10 +511,10 @@ watch(isTrialStudent, (trial) => {
   if (
     createKind.value === 'ONE_ON_ONE' &&
     trial &&
-    totalCreateLessons.value > 20 &&
+    totalCreateLessons.value > trialOrderMaxLessons.value &&
     createForm.value.items[0]
   ) {
-    createForm.value.items[0].lessonCount = 20;
+    createForm.value.items[0].lessonCount = trialOrderMaxLessons.value;
   }
 });
 
@@ -552,6 +568,7 @@ function openCreateSheet(options?: { kind?: OrderKind; classId?: string }): void
     proofKeys: [],
   };
   showCreateSheet.value = true;
+  void loadOperationalLimits();
   if (firstStudentId) {
     void studentPicker.handleSelectStudent(firstStudentId);
   }
@@ -1166,7 +1183,7 @@ function goDeductions(): void {
               v-if="isTrialStudent"
               class="rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-[12px] font-medium text-amber-900"
             >
-              {{ t('orders.trialRestrictionHint') }}
+              {{ t('orders.trialRestrictionHint', { max: trialOrderMaxLessons }) }}
             </p>
             <DreamDrawerSelect
               v-model="createForm.intendedTeacherProfileId"
@@ -1610,6 +1627,7 @@ function goDeductions(): void {
     <RenewalOrderEditSheet
       :order-id="renewalEditOrderId"
       :open="showRenewalEditSheet"
+      :trial-order-max-lessons="trialOrderMaxLessons"
       @close="handleRenewalSheetClose"
       @saved="handleRenewalSaved"
     />

@@ -873,7 +873,7 @@ describe('Phase 2: 1v1 Manual Pre-Schedule Hold', () => {
       };
     }
 
-    it('createPreScheduledOrderWithClient enforces trial 1..20 cap and forbids price override', async () => {
+    it('createPreScheduledOrderWithClient enforces trial 1..50 cap and forbids price override', async () => {
       const { service, studentProfileMapper } = buildOrderService();
       studentProfileMapper.findById.mockResolvedValue({
         id: 'stu_trial',
@@ -888,7 +888,7 @@ describe('Phase 2: 1v1 Manual Pre-Schedule Hold', () => {
           preScheduleKind: 'TEMP',
           priceTierId: 'tier_20',
           priceTierPoints: 20,
-          lessonCount: 21,
+          lessonCount: 51,
           hasExtraPrepFee: false,
           overdueCancelAt: new Date(NOW_MS + 3_600_000),
           actorAccountId: 'mon_acc_01',
@@ -911,6 +911,154 @@ describe('Phase 2: 1v1 Manual Pre-Schedule Hold', () => {
           actorRole: 'MONITOR',
         })
       ).rejects.toMatchObject({ statusCode: 400, errorCode: 'PRICE_CALCULATION_MISMATCH' });
+    });
+
+    it('uses injected systemConfigService.getTrialOrderMaxLessons dynamically and does not block confirmPayment on existing pending trial orders', async () => {
+      const getTrialOrderMaxLessons = jest.fn().mockResolvedValue(20);
+      const { service, courseOrderMapper, studentProfileMapper } = buildOrderService({
+        systemConfigService: { getTrialOrderMaxLessons },
+      });
+      studentProfileMapper.findById.mockResolvedValue({
+        id: 'stu_trial',
+        status: 'UNBOUND',
+        accountId: null,
+      });
+
+      // 21 lessons rejected with dynamic details.maxLessons = 20
+      await expect(
+        service.createPreScheduledOrderWithClient(mockClient, {
+          studentProfileId: 'stu_trial',
+          teacherProfileId: 'tch_001',
+          preScheduleKind: 'TEMP',
+          priceTierId: 'tier_20',
+          priceTierPoints: 20,
+          lessonCount: 21,
+          hasExtraPrepFee: false,
+          overdueCancelAt: new Date(NOW_MS + 3_600_000),
+          actorAccountId: 'mon_acc_01',
+          actorRole: 'MONITOR',
+        })
+      ).rejects.toMatchObject({
+        statusCode: 400,
+        errorCode: 'TRIAL_ORDER_LESSON_LIMIT',
+        details: { maxLessons: 20 },
+      });
+
+      // 20 lessons allowed
+      const created = await service.createPreScheduledOrderWithClient(mockClient, {
+        studentProfileId: 'stu_trial',
+        teacherProfileId: 'tch_001',
+        preScheduleKind: 'TEMP',
+        priceTierId: 'tier_20',
+        priceTierPoints: 20,
+        lessonCount: 20,
+        hasExtraPrepFee: false,
+        overdueCancelAt: new Date(NOW_MS + 3_600_000),
+        actorAccountId: 'mon_acc_01',
+        actorRole: 'MONITOR',
+      });
+      expect(created.totalLessons).toBe(20);
+
+      // Update pre-scheduled trial order also respects dynamic limit (21 rejected with details.maxLessons = 20)
+      const actor: OrderActorContext = { accountId: 'mon_acc_01', role: 'MONITOR' };
+      courseOrderMapper.findByIdForUpdate.mockResolvedValueOnce(
+        makeOrder({
+          id: 'ord_trial_pre',
+          studentProfileId: 'stu_trial',
+          parentAccountId: null,
+          totalLessons: 10,
+          expectedPoints: 200,
+          receivedPoints: 200,
+        })
+      );
+      await expect(
+        service.updateAutoRenewalOrder(actor, 'ord_trial_pre', {
+          expectedEditVersion: 0,
+          lessonCount: 21,
+          receivedPoints: 420,
+        })
+      ).rejects.toMatchObject({
+        statusCode: 400,
+        errorCode: 'TRIAL_ORDER_LESSON_LIMIT',
+        details: { maxLessons: 20 },
+      });
+
+      // Existing 30-lesson PENDING_CONFIRM trial order MUST still confirmPayment even after limit is lowered to 20
+      getTrialOrderMaxLessons.mockClear();
+      courseOrderMapper.findByIdForUpdate.mockResolvedValueOnce(
+        makeOrder({
+          id: 'ord_trial_30',
+          studentProfileId: 'stu_trial',
+          parentAccountId: null,
+          totalLessons: 30,
+          expectedPoints: 600,
+          receivedPoints: 600,
+        })
+      );
+      const confirmed = await service.confirmPayment(actor, 'ord_trial_30', {
+        confirmUnder3hSlots: false,
+      });
+      expect(confirmed.order.status).toBe('PAID');
+      expect(getTrialOrderMaxLessons).not.toHaveBeenCalled();
+    });
+
+    it('enforces dynamic trial_order_max_lessons in createOneOnOneOrder and createPaidTempOrderAndMintTimeslots and skips lookup for ACTIVE students', async () => {
+      const getTrialOrderMaxLessons = jest.fn().mockResolvedValue(20);
+      const priceTierMapper = {
+        findById: jest.fn().mockResolvedValue({ id: 'tier_20', points: 20, status: 'ACTIVE' }),
+      };
+      const { service, studentProfileMapper } = buildOrderService({
+        systemConfigService: { getTrialOrderMaxLessons },
+        priceTierMapper,
+      });
+      const actor: OrderActorContext = { accountId: 'mon_acc_01', role: 'MONITOR' };
+
+      studentProfileMapper.findById.mockResolvedValue({
+        id: 'stu_trial',
+        status: 'UNBOUND',
+        accountId: null,
+      });
+
+      await expect(
+        service.createOneOnOneOrder(actor, {
+          studentProfileId: 'stu_trial',
+          items: [{ priceTierId: 'tier_20', lessonCount: 21 }],
+          receivedPoints: 420,
+        })
+      ).rejects.toMatchObject({
+        statusCode: 400,
+        errorCode: 'TRIAL_ORDER_LESSON_LIMIT',
+        details: { maxLessons: 20 },
+      });
+
+      await expect(
+        service.createPaidTempOrderAndMintTimeslots(mockClient, {
+          studentProfileId: 'stu_trial',
+          teacherProfileId: 'tch_001',
+          slotCount: 21,
+          lessonDateUtc8: '2026-12-28',
+          actorAccountId: 'mon_acc_01',
+          actorRole: 'MONITOR',
+        })
+      ).rejects.toMatchObject({
+        statusCode: 400,
+        errorCode: 'TRIAL_LESSON_LIMIT_EXCEEDED',
+        details: { maxLessons: 20 },
+      });
+
+      // ACTIVE student must not invoke getTrialOrderMaxLessons
+      getTrialOrderMaxLessons.mockClear();
+      studentProfileMapper.findById.mockResolvedValue({
+        id: 'stu_active',
+        status: 'ACTIVE',
+        accountId: 'par_001',
+      });
+      await service.createOneOnOneOrder(actor, {
+        studentProfileId: 'stu_active',
+        items: [{ priceTierId: 'tier_20', lessonCount: 60 }],
+        receivedPoints: 1200,
+      });
+      expect(getTrialOrderMaxLessons).not.toHaveBeenCalled();
     });
 
     it('confirmPayment on PRE_SCHEDULED notifies teacher once with converted slots and returns fallback counts', async () => {

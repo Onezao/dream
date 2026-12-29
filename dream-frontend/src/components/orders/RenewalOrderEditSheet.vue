@@ -180,7 +180,7 @@
           :label="t('orders.renewalLessonCountLabel')"
           :hint="
             isPreScheduled
-              ? t('orders.preScheduleLessonCountHint')
+              ? t('orders.preScheduleLessonCountHint', { max: effectiveTrialOrderMaxLessons })
               : t('orders.renewalLessonCountHint')
           "
           :error="fieldErrors.lessonCount"
@@ -300,6 +300,7 @@ import { DreamBottomSheet, DreamButton, DreamCard, DreamFormInput, DreamModal } 
 import { parseApiFormError } from '../../utils/apiError';
 import {
   cancelOrder,
+  fetchOrderOperationalLimits,
   getOrderDetail,
   updateAutoRenewalOrder,
   type CourseOrderDto,
@@ -321,9 +322,12 @@ import {
   type RenewalWeekIndex,
 } from '../../utils/renewalSchedule';
 
+const DEFAULT_TRIAL_ORDER_MAX_LESSONS = 50;
+
 const props = defineProps<{
   orderId: string | null;
   open: boolean;
+  trialOrderMaxLessons?: number;
 }>();
 
 const emit = defineEmits<{
@@ -334,6 +338,19 @@ const emit = defineEmits<{
 const { t } = useI18n();
 const router = useRouter();
 const draftStore = useRenewalDraftStore();
+
+const effectiveTrialOrderMaxLessons = ref<number>(
+  props.trialOrderMaxLessons ?? DEFAULT_TRIAL_ORDER_MAX_LESSONS
+);
+
+watch(
+  () => props.trialOrderMaxLessons,
+  (next) => {
+    if (typeof next === 'number' && Number.isInteger(next) && next >= 1) {
+      effectiveTrialOrderMaxLessons.value = next;
+    }
+  }
+);
 
 const detail = ref<OrderDetailDto | null>(null);
 const teachers = ref<PublicTeacherCardDto[]>([]);
@@ -595,6 +612,22 @@ async function loadDetail(): Promise<void> {
     teachers.value = teacherList;
     classes.value = classList;
     syncFormFromDetail(nextDetail);
+    if (
+      nextDetail.order.source === 'PRE_SCHEDULED' &&
+      props.trialOrderMaxLessons === undefined
+    ) {
+      void fetchOrderOperationalLimits()
+        .then((limits) => {
+          const parsed = Number(limits?.trialOrderMaxLessons);
+          effectiveTrialOrderMaxLessons.value =
+            Number.isInteger(parsed) && parsed >= 1
+              ? parsed
+              : DEFAULT_TRIAL_ORDER_MAX_LESSONS;
+        })
+        .catch(() => {
+          effectiveTrialOrderMaxLessons.value = DEFAULT_TRIAL_ORDER_MAX_LESSONS;
+        });
+    }
   } catch (err) {
     detail.value = null;
     modalError.value = parseApiFormError(err).summary;
@@ -708,7 +741,9 @@ function validateForm(): boolean {
 
   if (isPreScheduled.value) {
     if (!Number.isInteger(lessonCount) || lessonCount < 1) {
-      errors.lessonCount = t('orders.preScheduleLessonCountHint');
+      errors.lessonCount = t('orders.preScheduleLessonCountHint', {
+        max: effectiveTrialOrderMaxLessons.value,
+      });
     }
   } else if (
     !Number.isInteger(lessonCount) ||

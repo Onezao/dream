@@ -1479,7 +1479,7 @@
       const leaveBlock = createLeaveBlock();
       const sourceCls = terminatedClassById(f.sourceClassId);
       const usedTiers = (f.items || []).map((it) => Number(it.priceTier));
-      const trialLimitErr = trial && (totalLessons < 1 || totalLessons > 20);
+      const trialLimitErr = trial && (totalLessons < 1 || totalLessons > 50);
       const currentClass = classById(f.classId);
       const currentStudent = STUDENTS.find((s) => s.name === f.student) || STUDENTS[0];
       const currentTeacher = f.teacherId ? teacherById(f.teacherId) : null;
@@ -1553,7 +1553,7 @@
                       ${PRICE_TIERS.map((tier) => { const on = Number(it.priceTier) === tier; const dup = usedTiers.includes(tier) && !on; return `<button type="button" data-action="set-item-tier" data-index="${idx}" data-value="${tier}" ${dup ? 'disabled' : ''} aria-pressed="${on}" class="h-11 flex-1 rounded-xl border text-[14px] font-bold transition ${on ? 'border-indigo-500 bg-indigo-50/60 text-indigo-950 ring-1 ring-indigo-500' : 'border-slate-200 bg-slate-50/60 text-slate-700 hover:bg-slate-100'} disabled:cursor-not-allowed disabled:opacity-40">${tier}<span class="ml-0.5 text-[12px] font-medium">分</span></button>`; }).join('')}
                     </div>
                     <span class="text-[14px] font-bold text-slate-500">×</span>
-                    <input data-action="item-lessons" data-index="${idx}" type="number" min="1" ${trial ? 'max="20"' : ''} value="${esc(it.lessons)}" class="h-11 w-20 rounded-xl border border-slate-200 bg-slate-50/70 px-3 text-center text-[16px] font-bold text-slate-900 outline-none focus:border-indigo-500 focus:bg-white">
+                    <input data-action="item-lessons" data-index="${idx}" type="number" min="1" ${trial ? 'max="50"' : ''} value="${esc(it.lessons)}" class="h-11 w-20 rounded-xl border border-slate-200 bg-slate-50/70 px-3 text-center text-[16px] font-bold text-slate-900 outline-none focus:border-indigo-500 focus:bg-white">
                     <span class="text-[12px] font-medium text-slate-600">节</span>
                     ${f.items.length > 1 ? `<button data-action="remove-item-row" data-index="${idx}" class="grid h-9 w-9 shrink-0 place-items-center rounded-lg text-rose-600 hover:bg-rose-50" aria-label="删除">${icon('trash-2', 'h-4 w-4')}</button>` : ''}
                   </div>`).join('')}
@@ -1562,7 +1562,7 @@
                     <span class="text-[12px] font-medium text-slate-700">含额外备课费（+10积分/节）</span>
                   </label>
                   <p id="createLessonTip" class="${totalLessons > 0 && totalLessons % 4 !== 0 ? '' : 'hidden'} text-[12px] font-medium text-amber-700">非 4 的倍数仅作弱提醒，不影响提交；4 周固定位在排课时确定</p>
-                  <p id="createLimitTip" class="${trialLimitErr ? '' : 'hidden'} text-[12px] font-semibold text-rose-600">试课待认领总节数范围为 1～20 节（当前 ${totalLessons} 节）</p>
+                  <p id="createLimitTip" class="${trialLimitErr ? '' : 'hidden'} text-[12px] font-semibold text-rose-600">试课待认领总节数范围为 1～50 节（当前 ${totalLessons} 节）</p>
                 </div>`}
 
                 <div class="grid grid-cols-2 gap-2">
@@ -1590,7 +1590,7 @@
                   <label class="mt-2 flex h-10 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-dashed border-slate-300 bg-white text-[12px] font-semibold text-slate-600">${icon('upload', 'h-4 w-4 text-slate-500')}选择 JPG/PNG/PDF（≤10MB）<input id="createVoucherInput" type="file" accept="image/jpeg,image/png,application/pdf" multiple class="hidden"></label>
                   <div class="mt-1.5 space-y-1">${f.vouchers.map((v, i) => `<div class="flex items-center justify-between rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[12px]"><span class="truncate">${esc(v.name)}</span><button data-action="remove-voucher" data-index="${i}" class="shrink-0 font-semibold text-rose-600">移除</button></div>`).join('')}</div>
                 </div>
-                <p class="text-[12px] font-medium leading-relaxed text-slate-600">${small ? '小班课由主理人直接录入待上交总积分（录入多少上交多少），资金持有人锁定为小班主理人，对家长端不可见；单节待上交积分按开单时刻 M1C 当前锁定值写入快照。' : trial ? '试课待认领档案仅支持 1v1 课次，总节数 1～20 节，严格按所选价位计价并禁止强制改价；“平台公共待认领占位”不建立真实登录账号，家长认领后全部历史试课单自动归集家长账号。' : '1v1 课次支持 1～N 条价位明细（同一价位不可重复），选填意向老师可自动带出当前价位；非 4 的倍数仅弱提醒。'}</p>
+                <p class="text-[12px] font-medium leading-relaxed text-slate-600">${small ? '小班课由主理人直接录入待上交总积分（录入多少上交多少），资金持有人锁定为小班主理人，对家长端不可见；单节待上交积分按开单时刻 M1C 当前锁定值写入快照。' : trial ? '试课待认领档案仅支持 1v1 课次，总节数 1～50 节，严格按所选价位计价并禁止强制改价；“平台公共待认领占位”不建立真实登录账号，家长认领后全部历史试课单自动归集家长账号。' : '1v1 课次支持 1～N 条价位明细（同一价位不可重复），选填意向老师可自动带出当前价位；非 4 的倍数仅弱提醒。'}</p>
                 ${f.error ? `<div id="createError" class="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[12px] font-medium text-rose-700">${esc(f.error)}</div>` : ''}
               </section>
             </div>
@@ -1638,7 +1638,7 @@
       diffEl.className = `text-[12px] font-semibold ${pending || leaveBlock ? 'text-rose-600' : trial ? 'text-slate-600' : mismatch ? 'text-amber-600' : 'text-emerald-600'}`;
       const forceBox = $('createForceBox');
       if (forceBox) forceBox.classList.toggle('hidden', !mismatch || pending);
-      const trialLimitErr = trial && (totalLessons < 1 || totalLessons > 20);
+      const trialLimitErr = trial && (totalLessons < 1 || totalLessons > 50);
       const submitEl = $('createSubmit');
       if (submitEl) {
         submitEl.disabled = state.online === 'off' || pending || trialLimitErr || !!leaveBlock;
@@ -1648,7 +1648,7 @@
       if (tip) tip.classList.toggle('hidden', !(totalLessons > 0 && totalLessons % 4 !== 0));
       const limitTip = $('createLimitTip');
       if (limitTip) {
-        limitTip.textContent = `试课待认领总节数范围为 1～20 节（当前 ${totalLessons} 节）`;
+        limitTip.textContent = `试课待认领总节数范围为 1～50 节（当前 ${totalLessons} 节）`;
         limitTip.classList.toggle('hidden', !trialLimitErr);
       }
     }
@@ -1980,7 +1980,7 @@
       if (small && f.remarks.trim().length > 200) return failCreate('业务备注不能超过 200 字');
       const lessons = createTotalLessons();
       if (!Number.isInteger(lessons) || lessons <= 0) return failCreate('课次数必须为正整数');
-      if (trial && (lessons < 1 || lessons > 20)) return failCreate('试课待认领总节数严格限制为 1～20 节');
+      if (trial && (lessons < 1 || lessons > 50)) return failCreate('试课待认领总节数严格限制为 1～50 节');
       if (!small) {
         const items = f.items || [];
         if (!items.length) return failCreate('请至少添加一条价位明细');

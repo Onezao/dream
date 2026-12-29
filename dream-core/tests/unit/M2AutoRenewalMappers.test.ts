@@ -1121,4 +1121,18 @@ describe('M2A Auto-Renewal Data Layer (DI White-Box)', () => {
       expect(content).toContain('WHERE NOT EXISTS');
     });
   });
+
+  describe('migration_v022 config seed', () => {
+    it('inserts trial_order_max_lessons idempotently', () => {
+      const migrationPath = path.resolve(
+        __dirname,
+        '../../../db-schema/migration_v022_system_config_trial_order_max_lessons.sql'
+      );
+      const content = fs.readFileSync(migrationPath, 'utf8');
+      expect(content).toContain("'trial_order_max_lessons'");
+      expect(content).toContain("'50'::jsonb");
+      expect(content).toContain("'cfg_tril_001'");
+      expect(content).toContain('WHERE NOT EXISTS');
+    });
+  });
 });

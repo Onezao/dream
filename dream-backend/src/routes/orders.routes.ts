@@ -25,6 +25,7 @@ import {
   SearchOrderStudentCandidatesQuerySchema,
   ShortIdSchema,
   StudentVerificationSummaryParamsSchema,
+  SystemConfigService,
   TeacherSlotOccupancyMapper,
   TimeslotMapper,
   UpdateAutoRenewalOrderSchema,
@@ -39,6 +40,7 @@ import { OrdersController } from '../controllers/OrdersController.js';
 export interface OrdersRouteOptions {
   courseOrderService?: CourseOrderService;
   creditDeductionService?: CreditDeductionService;
+  systemConfigService?: Pick<SystemConfigService, 'getTrialOrderMaxLessons'>;
   courseOrderMapper?: CourseOrderMapper;
   courseOrderItemMapper?: CourseOrderItemMapper;
   courseOrderProofMapper?: CourseOrderProofMapper;
@@ -83,6 +85,7 @@ export const ordersRoutes: FastifyPluginAsync<OrdersRouteOptions> = async (
   const controller = new OrdersController({
     courseOrderService: options?.courseOrderService,
     creditDeductionService: options?.creditDeductionService,
+    systemConfigService: options?.systemConfigService,
     courseOrderMapper: options?.courseOrderMapper,
     courseOrderItemMapper: options?.courseOrderItemMapper,
     courseOrderProofMapper: options?.courseOrderProofMapper,
@@ -154,6 +157,14 @@ export const ordersRoutes: FastifyPluginAsync<OrdersRouteOptions> = async (
       },
     },
     controller.getStudentVerificationSummary
+  );
+
+  server.get(
+    '/orders/operational-limits',
+    {
+      preHandler: [requireRole(['admin', 'monitor'])],
+    },
+    controller.getOperationalLimits
   );
 
   // ==========================================

@@ -13,6 +13,7 @@ import {
   EntityStateLogMapper,
   MonitorProfileMapper,
   ScheduleBatchTaskMapper,
+  SystemConfigService,
   TeacherSlotOccupancyMapper,
   TimeslotMapper,
   TimeSlotClock,
@@ -41,6 +42,7 @@ import type { AuthUser } from '../middlewares/auth.middleware.js';
 export interface OrdersControllerDeps {
   courseOrderService?: CourseOrderService;
   creditDeductionService?: CreditDeductionService;
+  systemConfigService?: Pick<SystemConfigService, 'getTrialOrderMaxLessons'>;
   courseOrderMapper?: CourseOrderMapper;
   courseOrderItemMapper?: CourseOrderItemMapper;
   courseOrderProofMapper?: CourseOrderProofMapper;
@@ -189,6 +191,7 @@ function resolveReferenceLeaveQuota(
 export class OrdersController {
   private readonly courseOrderService: CourseOrderService;
   private readonly creditDeductionService: CreditDeductionService;
+  private readonly systemConfigService: Pick<SystemConfigService, 'getTrialOrderMaxLessons'>;
   private readonly courseOrderMapper: CourseOrderMapper;
   private readonly courseOrderItemMapper: CourseOrderItemMapper;
   private readonly courseOrderProofMapper: CourseOrderProofMapper;
@@ -200,7 +203,10 @@ export class OrdersController {
   private readonly scheduleBatchTaskMapper: ScheduleBatchTaskMapper;
 
   constructor(deps: OrdersControllerDeps = {}) {
-    this.courseOrderService = deps.courseOrderService ?? new CourseOrderService();
+    this.systemConfigService = deps.systemConfigService ?? new SystemConfigService();
+    this.courseOrderService =
+      deps.courseOrderService ??
+      new CourseOrderService({ systemConfigService: this.systemConfigService });
     this.creditDeductionService = deps.creditDeductionService ?? new CreditDeductionService();
     this.courseOrderMapper = deps.courseOrderMapper ?? new CourseOrderMapper();
     this.courseOrderItemMapper = deps.courseOrderItemMapper ?? new CourseOrderItemMapper();
@@ -262,6 +268,14 @@ export class OrdersController {
     const header = request.headers['x-trace-id'];
     return typeof header === 'string' && header ? header : request.id;
   }
+
+  getOperationalLimits = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    this.buildActor(request);
+    const trialOrderMaxLessons = await this.systemConfigService.getTrialOrderMaxLessons();
+    return reply.status(200).send({
+      data: { trialOrderMaxLessons },
+    });
+  };
 
   createOrder = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
     const actor = this.buildActor(request);

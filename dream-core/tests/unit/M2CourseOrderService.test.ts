@@ -326,7 +326,7 @@ describe('CourseOrderService', () => {
     );
   });
 
-  it('rejects trial student orders exceeding 20 lessons or using forceSubmit', async () => {
+  it('rejects trial student orders exceeding dynamic limit (default 50) or using forceSubmit', async () => {
     const { db } = createMockDb();
     const studentProfileMapper = {
       findById: jest.fn().mockResolvedValue(makeStudent({ status: 'UNBOUND', accountId: null })),
@@ -340,10 +340,34 @@ describe('CourseOrderService', () => {
     await expect(
       service.createOneOnOneOrder(monitorActor, {
         studentProfileId: 'stu000000001',
+        items: [{ priceTierId: 'pt1000000001', lessonCount: 51 }],
+        receivedPoints: 5100,
+      })
+    ).rejects.toMatchObject({
+      errorCode: 'TRIAL_ORDER_LESSON_LIMIT',
+      details: { maxLessons: 50 },
+    });
+
+    const dynamicService = new CourseOrderService({
+      db,
+      studentProfileMapper,
+      priceTierMapper,
+      systemConfigService: {
+        getTrialOrderMaxLessons: jest.fn().mockResolvedValue(20),
+      },
+    });
+
+    await expect(
+      dynamicService.createOneOnOneOrder(monitorActor, {
+        studentProfileId: 'stu000000001',
         items: [{ priceTierId: 'pt1000000001', lessonCount: 21 }],
         receivedPoints: 2100,
       })
-    ).rejects.toMatchObject({ errorCode: 'TRIAL_ORDER_LESSON_LIMIT' });
+    ).rejects.toMatchObject({
+      statusCode: 400,
+      errorCode: 'TRIAL_ORDER_LESSON_LIMIT',
+      details: { maxLessons: 20 },
+    });
 
     await expect(
       service.createOneOnOneOrder(monitorActor, {
@@ -1987,23 +2011,62 @@ describe('CourseOrderService', () => {
       service.createPaidTempOrderAndMintTimeslots(client, {
         studentProfileId: 'stu000000001',
         teacherProfileId: 'tch000000001',
+        slotCount: 51,
+        lessonDateUtc8: '2026-12-05',
+        actorAccountId: monitorActor.accountId,
+        actorRole: 'MONITOR',
+      })
+    ).rejects.toMatchObject({
+      statusCode: 400,
+      errorCode: 'TRIAL_LESSON_LIMIT_EXCEEDED',
+      details: { maxLessons: 50 },
+    });
+    expect(courseOrderMapper.create).not.toHaveBeenCalled();
+
+    const dynamicService = new CourseOrderService({
+      db,
+      studentProfileMapper,
+      teacherPricingPort,
+      courseOrderMapper,
+      courseOrderItemMapper: {
+        bulkInsert: jest.fn().mockResolvedValue([]),
+      } as unknown as CourseOrderItemMapper,
+      courseOrderProofMapper: {
+        bulkInsert: jest.fn().mockResolvedValue([]),
+      } as unknown as CourseOrderProofMapper,
+      timeslotMapper,
+      entityStateLogMapper: {
+        append: jest.fn().mockResolvedValue({}),
+      } as unknown as EntityStateLogMapper,
+      systemConfigService: {
+        getTrialOrderMaxLessons: jest.fn().mockResolvedValue(20),
+      },
+    });
+    await expect(
+      dynamicService.createPaidTempOrderAndMintTimeslots(client, {
+        studentProfileId: 'stu000000001',
+        teacherProfileId: 'tch000000001',
         slotCount: 21,
         lessonDateUtc8: '2026-12-05',
         actorAccountId: monitorActor.accountId,
         actorRole: 'MONITOR',
       })
-    ).rejects.toMatchObject({ statusCode: 400, errorCode: 'TRIAL_LESSON_LIMIT_EXCEEDED' });
+    ).rejects.toMatchObject({
+      statusCode: 400,
+      errorCode: 'TRIAL_LESSON_LIMIT_EXCEEDED',
+      details: { maxLessons: 20 },
+    });
     expect(courseOrderMapper.create).not.toHaveBeenCalled();
 
     const result = await service.createPaidTempOrderAndMintTimeslots(client, {
       studentProfileId: 'stu000000001',
       teacherProfileId: 'tch000000001',
-      slotCount: 20,
+      slotCount: 50,
       lessonDateUtc8: '2026-12-05',
       actorAccountId: monitorActor.accountId,
       actorRole: 'MONITOR',
     });
-    expect(result.timeslotIds).toHaveLength(20);
+    expect(result.timeslotIds).toHaveLength(50);
   });
 
   it('deleteOrderProof enforces state/source, 404 for missing key, and resets has_proof on empty', async () => {

@@ -23,6 +23,10 @@ import type { M4NotificationPort } from '../notification/notification.types.js';
 import type { SchedulingNotificationPort } from '../scheduling/scheduling.types.js';
 import { AuditHelper } from '../shared/AuditHelper.js';
 import {
+  SystemConfigService,
+  TRIAL_ORDER_MAX_LESSONS_DEFAULT,
+} from '../shared/SystemConfigService.js';
+import {
   bestEffortCancelDelayedTask,
   buildRenewalExpireIdempotencyKey,
   buildRenewalT48hIdempotencyKey,
@@ -74,7 +78,6 @@ import { FailClosedScheduleHoldStub, ScheduleHoldPort } from './ScheduleHoldPort
 
 const EXTRA_PREP_FEE_POINTS = 10;
 const MAX_ORDER_PROOFS = 5;
-const TRIAL_MAX_LESSONS = 20;
 const LEAVE_QUOTA_RATIO = 0.125;
 const MS_PER_DAY = 86_400_000;
 const MS_PER_HOUR = 3_600_000;
@@ -270,6 +273,7 @@ export interface CourseOrderServiceDeps {
   autoRenewalNotificationPort?: AutoRenewalNotificationPort;
   schedulingNotificationPort?: SchedulingNotificationPort;
   taskDelaySchedulerPort?: TaskDelaySchedulerPort;
+  systemConfigService?: Pick<SystemConfigService, 'getTrialOrderMaxLessons'>;
   now?: () => number;
 }
 
@@ -299,6 +303,7 @@ export class CourseOrderService implements OrderDeductionPort {
   private readonly autoRenewalNotificationPort?: AutoRenewalNotificationPort;
   private readonly schedulingNotificationPort?: SchedulingNotificationPort;
   private readonly taskDelaySchedulerPort?: TaskDelaySchedulerPort;
+  private readonly systemConfigService?: Pick<SystemConfigService, 'getTrialOrderMaxLessons'>;
   private readonly now: () => number;
 
   constructor(deps: CourseOrderServiceDeps = {}) {
@@ -325,7 +330,15 @@ export class CourseOrderService implements OrderDeductionPort {
     this.autoRenewalNotificationPort = deps.autoRenewalNotificationPort;
     this.schedulingNotificationPort = deps.schedulingNotificationPort;
     this.taskDelaySchedulerPort = deps.taskDelaySchedulerPort;
+    this.systemConfigService = deps.systemConfigService;
     this.now = deps.now ?? (() => Date.now());
+  }
+
+  private async resolveTrialMaxLessons(): Promise<number> {
+    if (this.systemConfigService) {
+      return this.systemConfigService.getTrialOrderMaxLessons();
+    }
+    return TRIAL_ORDER_MAX_LESSONS_DEFAULT;
   }
 
   private async runTx<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
@@ -587,11 +600,13 @@ export class CourseOrderService implements OrderDeductionPort {
       const expectedPoints = computeExpectedPoints(lines, data.hasExtraPrepFee);
 
       if (student.status === 'UNBOUND') {
-        if (totalLessons < 1 || totalLessons > TRIAL_MAX_LESSONS) {
+        const trialMaxLessons = await this.resolveTrialMaxLessons();
+        if (totalLessons < 1 || totalLessons > trialMaxLessons) {
           throw new ApiError(
-            'Trial student orders must contain between 1 and 20 lessons',
+            `Trial student orders must contain between 1 and ${trialMaxLessons} lessons`,
             400,
-            'TRIAL_ORDER_LESSON_LIMIT'
+            'TRIAL_ORDER_LESSON_LIMIT',
+            { maxLessons: trialMaxLessons }
           );
         }
         if (data.forceSubmit) {
@@ -1722,12 +1737,16 @@ export class CourseOrderService implements OrderDeductionPort {
     if (!student || student.status === 'ARCHIVED') {
       throw new ApiError('Student profile not found or archived', 404, 'STUDENT_NOT_FOUND');
     }
-    if (student.status === 'UNBOUND' && (data.lessonCount < 1 || data.lessonCount > TRIAL_MAX_LESSONS)) {
-      throw new ApiError(
-        'Trial student orders must contain between 1 and 20 lessons',
-        400,
-        'TRIAL_ORDER_LESSON_LIMIT'
-      );
+    if (student.status === 'UNBOUND') {
+      const trialMaxLessons = await this.resolveTrialMaxLessons();
+      if (data.lessonCount < 1 || data.lessonCount > trialMaxLessons) {
+        throw new ApiError(
+          `Trial student orders must contain between 1 and ${trialMaxLessons} lessons`,
+          400,
+          'TRIAL_ORDER_LESSON_LIMIT',
+          { maxLessons: trialMaxLessons }
+        );
+      }
     }
 
     let nextTeacherId = existing.intendedTeacherProfileId;
@@ -2378,11 +2397,13 @@ export class CourseOrderService implements OrderDeductionPort {
     const forceSubmit = Boolean(params.forceSubmit);
 
     if (student.status === 'UNBOUND') {
-      if (params.lessonCount < 1 || params.lessonCount > TRIAL_MAX_LESSONS) {
+      const trialMaxLessons = await this.resolveTrialMaxLessons();
+      if (params.lessonCount < 1 || params.lessonCount > trialMaxLessons) {
         throw new ApiError(
-          'Trial student orders must contain between 1 and 20 lessons',
+          `Trial student orders must contain between 1 and ${trialMaxLessons} lessons`,
           400,
-          'TRIAL_ORDER_LESSON_LIMIT'
+          'TRIAL_ORDER_LESSON_LIMIT',
+          { maxLessons: trialMaxLessons }
         );
       }
       if (forceSubmit) {
@@ -2552,15 +2573,16 @@ export class CourseOrderService implements OrderDeductionPort {
       throw new ApiError('Student profile not found or archived', 404, 'VALIDATION_FAILED');
     }
 
-    if (
-      student.status === 'UNBOUND' &&
-      (params.slotCount < 1 || params.slotCount > TRIAL_MAX_LESSONS)
-    ) {
-      throw new ApiError(
-        `Trial lessons must be between 1 and ${TRIAL_MAX_LESSONS}`,
-        400,
-        'TRIAL_LESSON_LIMIT_EXCEEDED'
-      );
+    if (student.status === 'UNBOUND') {
+      const trialMaxLessons = await this.resolveTrialMaxLessons();
+      if (params.slotCount < 1 || params.slotCount > trialMaxLessons) {
+        throw new ApiError(
+          `Trial lessons must be between 1 and ${trialMaxLessons}`,
+          400,
+          'TRIAL_LESSON_LIMIT_EXCEEDED',
+          { maxLessons: trialMaxLessons }
+        );
+      }
     }
 
     const effectiveTier = await this.teacherPricingPort.getEffectiveTierOnDate(
