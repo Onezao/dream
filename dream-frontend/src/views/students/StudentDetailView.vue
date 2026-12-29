@@ -85,9 +85,9 @@
             variant="compact-pill"
             tone="rose"
             data-testid="drawer-deduction-entry-btn"
-            @click="goToDeductions"
+            @click="goToRefundableOrders"
           >
-            {{ t('deductions.entryFromStudent') }}
+            {{ t('orders.viewRefundableOrdersBtn') }}
           </DreamButton>
         </div>
       </DreamCard>
@@ -1619,12 +1619,12 @@ function goToAvailabilityBoard(): void {
   });
 }
 
-function goToDeductions(): void {
+function goToRefundableOrders(): void {
   const studentProfileId = drawer.value?.profile.id ?? props.studentId;
-  const path = props.role === 'admin' ? '/admin/deductions' : '/monitor/deductions';
+  const path = props.role === 'admin' ? '/admin/orders' : '/monitor/orders';
   void router.push({
     path,
-    query: { studentProfileId },
+    query: { studentProfileId, refundableOnly: '1' },
   });
 }
 

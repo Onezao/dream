@@ -66,6 +66,7 @@ import {
   ReallocateCreditsSchema,
   ReallocationSliceDetail,
   ReferenceLeaveQuotaResult,
+  ReverseReallocationCandidateDto,
   SearchOrderStudentCandidatesQuerySchema,
   StudentOrderVerificationSummaryDto,
   StudentVerificationSummaryParamsSchema,
@@ -2179,8 +2180,30 @@ export class CourseOrderService implements OrderDeductionPort {
   }
 
   /**
+   * Lists candidate reverse-reallocation buckets where unscheduled 1v1 timeslots currently
+   * assigned to `fromStudentProfileId` originally belong to a PAID 1v1 order owned by
+   * `toStudentProfileId`.
+   */
+  async listReverseReallocationCandidates(
+    fromStudentProfileId: string,
+    toStudentProfileId: string,
+    actor: OrderActorContext
+  ): Promise<ReverseReallocationCandidateDto[]> {
+    if (actor.role !== 'MONITOR' && actor.role !== 'ADMIN') {
+      throw new ApiError('Forbidden', 403, 'FORBIDDEN_NOT_HOLDER');
+    }
+    const holderAccountId = actor.role === 'MONITOR' ? actor.accountId : undefined;
+    return this.timeslotMapper.listReverseReallocationCandidates(
+      fromStudentProfileId,
+      toStudentProfileId,
+      holderAccountId
+    );
+  }
+
+  /**
    * Reallocates UNSCHEDULED 1v1 credits between two ACTIVE sibling profiles in the same family
-   * using FIFO order and ascending profile ID locking. Funds holder and original order_id stay unchanged.
+   * using FIFO order and ascending profile ID locking (optionally scoped to a `sourceOrderId`).
+   * Funds holder and original order_id stay unchanged.
    */
   async reallocateCredits(
     actor: OrderActorContext,
@@ -2212,7 +2235,7 @@ export class CourseOrderService implements OrderDeductionPort {
     }
 
     return this.runTx(async (client) => {
-      // Lock student profiles in ascending ID order to prevent deadlocks
+      // 1. Lock student profiles in ascending ID order to prevent deadlocks
       const [firstId, secondId] =
         data.fromStudentProfileId < data.toStudentProfileId
           ? [data.fromStudentProfileId, data.toStudentProfileId]
@@ -2240,6 +2263,26 @@ export class CourseOrderService implements OrderDeductionPort {
         );
       }
 
+      // 2. When sourceOrderId is specified, lock and validate the order before locking timeslots
+      if (data.sourceOrderId) {
+        const sourceOrder = await this.courseOrderMapper.findByIdForUpdate(
+          data.sourceOrderId,
+          client
+        );
+        if (
+          !sourceOrder ||
+          sourceOrder.orderKind !== 'ONE_ON_ONE' ||
+          sourceOrder.status !== 'PAID' ||
+          sourceOrder.studentProfileId !== data.toStudentProfileId
+        ) {
+          throw new ApiError(
+            'Source order does not match the target student or is not a paid 1v1 order',
+            400,
+            'REALLOCATION_SOURCE_ORDER_MISMATCH'
+          );
+        }
+      }
+
       const sliceMap = new Map<string, ReallocationSliceDetail>();
       const holderSet = new Set<string>();
 
@@ -2250,7 +2293,8 @@ export class CourseOrderService implements OrderDeductionPort {
           group.extraPrepFeePoints,
           group.lessonCount,
           client,
-          actor.role === 'MONITOR' ? actor.accountId : undefined
+          actor.role === 'MONITOR' ? actor.accountId : undefined,
+          data.sourceOrderId
         );
 
         if (lockedSlots.length < group.lessonCount) {
@@ -2313,6 +2357,7 @@ export class CourseOrderService implements OrderDeductionPort {
           afterState: {
             reallocationLogId: log.id,
             toStudentProfileId: data.toStudentProfileId,
+            sourceOrderId: data.sourceOrderId ?? null,
             totalLessons,
             primaryHolderAccountId,
           },

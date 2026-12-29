@@ -243,55 +243,51 @@ describe('M2B CreditDeductionsView source contract', () => {
     expect(viewSource).toContain('matchesDeductionHolder(item, holderFilter.value, currentAccountId.value)');
   });
 
-  it('locks non-owned groups with the exact holder notice and shows refund points hint', () => {
-    expect(viewSource).toContain('deductions.holderLockNotice');
-    expect(viewSource).toContain('g.holderDisplayName');
-    expect(viewSource).toContain('isGroupLocked');
-    expect(viewSource).toContain('isOwnedByActor');
-    expect(viewSource).toContain('deductions.refundPointsHint');
+  it('keeps CreditDeductionsView as a read-only ledger without create-sheet locking', () => {
+    expect(viewSource).toContain('data-testid="deductions-readonly-banner"');
+    expect(viewSource).not.toContain('openCreateSheet');
+    expect(viewSource).not.toContain('previewDeduction(');
+    expect(viewSource).not.toContain('createDeduction(');
   });
 
-  it('renders blocking future slots with calendar navigation and empty-asset copy', () => {
-    expect(viewSource).toContain('blockingFutureSlots');
-    expect(viewSource).toContain('formatBlockingSlot');
-    expect(viewSource).toContain('slot.lessonDate');
-    expect(viewSource).toContain('slot.startTime');
-    expect(viewSource).toContain('slot.teacherName');
-    expect(viewSource).toContain('slot.teacherMonitorName');
-    expect(viewSource).toContain("path: '/calendar'");
-    expect(viewSource).toContain('studentProfileId: selectedStudentId.value');
-    expect(viewSource).toContain('deductions.emptyUnscheduledAssets');
+  it('shows non-blocking future scheduled warnings and empty-state guidance in OrderDeductionSheet', () => {
+    const sheetSource = readSource('src/components/orders/OrderDeductionSheet.vue');
+    expect(sheetSource).toContain('thisOrderFutureScheduledCount');
+    expect(sheetSource).toContain('otherOrdersFutureScheduledCount');
+    expect(sheetSource).toContain("path: '/calendar'");
+    expect(sheetSource).toContain('blockNoRefundableLessons');
   });
 
-  it('validates remark 1–200 and admin-fallback proof 1–5 before opening the blind modal', () => {
-    expect(viewSource).toContain('isValidDeductionRemark');
-    expect(viewSource).toContain('financeRemark.value.trim().length > 200');
-    expect(viewSource).toContain('requiresAdminFallbackProof');
-    expect(viewSource).toContain('validateDeductionPreConfirm');
-    expect(viewSource).toContain('proofKeyCount: uploadedProofKeys.value.length');
-    expect(viewSource).toContain('deductions.proofRequiredError');
-    expect(viewSource).toContain('if (Object.keys(errors).length > 0)');
+  it('validates remark 1–200 and admin-fallback proof 1–5 before opening the blind modal in OrderDeductionSheet', () => {
+    const sheetSource = readSource('src/components/orders/OrderDeductionSheet.vue');
+    expect(sheetSource).toContain('isValidDeductionRemark');
+    expect(sheetSource).toContain('financeRemark.value.trim().length > 200');
+    expect(sheetSource).toContain('requiresFallbackProof');
+    expect(sheetSource).toContain('uploadedProofKeys.value.length');
+    expect(sheetSource).toContain('deductions.proofRequiredError');
+    expect(sheetSource).toContain('if (Object.keys(errors).length > 0)');
   });
 
-  it('never prefills confirmTotalLessons and blocks empty/non-positive blind input', () => {
-    expect(viewSource).toContain('const confirmTotalLessons = ref(\'\')');
-    expect(viewSource).toContain('confirmTotalLessons.value = \'\'');
-    expect(viewSource).not.toContain('Math.max(1, totalSelectedLessons.value)');
-    expect(viewSource).toContain("parseConfirmTotalLessons(confirmTotalLessons.value)");
-    expect(viewSource).toContain('confirmTotalLessons: t(\'deductions.confirmTotalLessonsInvalid\')');
+  it('never prefills confirmTotalLessons and blocks empty/non-positive blind input in OrderDeductionSheet', () => {
+    const sheetSource = readSource('src/components/orders/OrderDeductionSheet.vue');
+    expect(sheetSource).toContain("const confirmTotalLessons = ref('')");
+    expect(sheetSource).toContain("confirmTotalLessons.value = ''");
+    expect(sheetSource).toContain('parseConfirmTotalLessons(confirmTotalLessons.value)');
+    expect(sheetSource).toContain("confirmTotalLessons: t('deductions.confirmTotalLessonsInvalid')");
   });
 
-  it('shows group summary, totals, remark, and irreversible warning in the blind modal', () => {
-    expect(viewSource).toContain('deductions.blindConfirmSummaryLabel');
-    expect(viewSource).toContain('deductions.blindConfirmGroupLine');
-    expect(viewSource).toContain('deductions.blindConfirmTotalsLine');
-    expect(viewSource).toContain('deductions.blindConfirmRemarkLine');
-    expect(viewSource).toContain('deductions.irreversibleWarning');
-    expect(viewSource).toContain('border-rose-200');
-    expect(viewSource).toContain('bg-rose-50');
-    expect(viewSource).toContain('text-rose-700');
-    expect(viewSource).toContain('totalSelectedLessons');
-    expect(viewSource).toContain('totalSelectedPoints');
+  it('shows group summary, totals, remark, and irreversible warning in the OrderDeductionSheet blind modal', () => {
+    const sheetSource = readSource('src/components/orders/OrderDeductionSheet.vue');
+    expect(sheetSource).toContain('deductions.confirmOrderIdLine');
+    expect(sheetSource).toContain('deductions.confirmOriginalStudentLine');
+    expect(sheetSource).toContain('deductions.blindConfirmTotalsLine');
+    expect(sheetSource).toContain('deductions.blindConfirmRemarkLine');
+    expect(sheetSource).toContain('deductions.irreversibleWarning');
+    expect(sheetSource).toContain('border-rose-200');
+    expect(sheetSource).toContain('bg-rose-50');
+    expect(sheetSource).toContain('text-rose-700');
+    expect(sheetSource).toContain('totalDeductLessons');
+    expect(sheetSource).toContain('totalRefundPoints');
   });
 
   it('renders group dissolve card with source tag badge and per-holder breakdown', () => {
@@ -304,15 +300,12 @@ describe('M2B CreditDeductionsView source contract', () => {
     expect(viewSource).toContain('summarizeDeductionDetailByHolder(item.detailJson)');
   });
 
-  it('floors fractional group inputs consistently across totals, modal, and payload', () => {
-    expect(viewSource).toContain('(sum, g) => sum + clampGroupCount(g)');
-    expect(viewSource).toContain('const count = clampGroupCount(g);');
-    expect(viewSource).toContain('lessonCount: clampGroupCount(g)');
-    expect(viewSource).toContain('selectedGroupRows.value.length > 0');
-    expect(viewSource).toContain('createFieldErrors.groups');
-    expect(viewSource).not.toContain(
-      'Math.max(0, Math.min(g.lessonCount, Number(groupCounts.value'
-    );
+  it('bounds line inputs consistently across totals, modal, and payload in OrderDeductionSheet', () => {
+    const sheetSource = readSource('src/components/orders/OrderDeductionSheet.vue');
+    expect(sheetSource).toContain('(sum, line) => sum + clampLineCount(line)');
+    expect(sheetSource).toContain('lessonCount: clampLineCount(line)');
+    expect(sheetSource).toContain('selectedLines.value.length > 0');
+    expect(sheetSource).toContain('fieldErrors.lines');
   });
 
   it('fetches detail slices and proof previews through the credit_deduction private read guard', () => {
@@ -329,16 +322,17 @@ describe('M2B CreditDeductionsView source contract', () => {
     expect(viewSource).not.toContain('fixed inset-0');
   });
 
-  it('auto-opens the create sheet from route query studentProfileId after reference data loads', () => {
-    expect(viewSource).toContain("route.query.studentProfileId");
-    expect(viewSource).toContain('openCreateSheetFromRoute()');
-    expect(viewSource).toContain('await Promise.all([fetchDeductions(), fetchReferenceData()])');
+  it('redirects creation away from CreditDeductionsView to order detail', () => {
+    expect(viewSource).toContain('data-testid="deductions-readonly-banner"');
+    expect(viewSource).toContain('goOrdersList');
+    expect(viewSource).not.toContain('openCreateSheetFromRoute');
   });
 
-  it('blocks submission while offline with an inline hint', () => {
-    expect(viewSource).toContain('deductions.offlineUnavailableHint');
-    expect(viewSource).toContain(':disabled="isOffline"');
-    expect(viewSource).toContain('if (isOffline.value)');
+  it('blocks submission while offline with an inline hint in OrderDeductionSheet', () => {
+    const sheetSource = readSource('src/components/orders/OrderDeductionSheet.vue');
+    expect(sheetSource).toContain('deductions.offlineUnavailableHint');
+    expect(sheetSource).toContain(':disabled="isOffline"');
+    expect(sheetSource).toContain('if (isOffline.value)');
   });
 
   it('ships matching zh/en copy for every new deduction key', () => {

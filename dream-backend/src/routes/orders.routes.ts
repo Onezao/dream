@@ -18,12 +18,15 @@ import {
   CreditDeductionService,
   DeleteOrderProofSchema,
   EntityStateLogMapper,
+  ListOrdersQuerySchema,
   MonitorProfileMapper,
   ParentRenewalActionSchema,
   ReallocateCreditsSchema,
+  ReverseReallocationCandidatesQuerySchema,
   ScheduleBatchTaskMapper,
   SearchOrderStudentCandidatesQuerySchema,
   ShortIdSchema,
+  StudentProfileMapper,
   StudentVerificationSummaryParamsSchema,
   SystemConfigService,
   TeacherSlotOccupancyMapper,
@@ -50,26 +53,14 @@ export interface OrdersRouteOptions {
   teacherSlotOccupancyMapper?: TeacherSlotOccupancyMapper;
   monitorProfileMapper?: MonitorProfileMapper;
   scheduleBatchTaskMapper?: ScheduleBatchTaskMapper;
+  studentProfileMapper?: StudentProfileMapper;
 }
 
 const OrderIdParamsSchema = z.object({
   id: ShortIdSchema,
 });
 
-const ListOrdersQuerySchema = z.object({
-  status: z.enum(['PENDING_CONFIRM', 'PAID', 'CANCELLED']).optional(),
-  orderKind: z.enum(['ONE_ON_ONE', 'GROUP']).optional(),
-  studentProfileId: ShortIdSchema.optional(),
-  holderAccountId: ShortIdSchema.optional(),
-  limit: z.coerce.number().int().min(1).max(200).optional(),
-  offset: z.coerce.number().int().min(0).optional(),
-});
-
 const CreateOrderBodySchema = z.union([CreateOneOnOneOrderSchema, CreateGroupOrderSchema]);
-
-const PreviewDeductionBodySchema = z.object({
-  studentProfileId: ShortIdSchema,
-});
 
 const ListDeductionsQuerySchema = z.object({
   cursorTs: z.string().optional(),
@@ -95,6 +86,7 @@ export const ordersRoutes: FastifyPluginAsync<OrdersRouteOptions> = async (
     teacherSlotOccupancyMapper: options?.teacherSlotOccupancyMapper,
     monitorProfileMapper: options?.monitorProfileMapper,
     scheduleBatchTaskMapper: options?.scheduleBatchTaskMapper,
+    studentProfileMapper: options?.studentProfileMapper,
   });
 
   const server = fastify.withTypeProvider<ZodTypeProvider>();
@@ -124,6 +116,17 @@ export const ordersRoutes: FastifyPluginAsync<OrdersRouteOptions> = async (
       },
     },
     controller.listOrders
+  );
+
+  server.get(
+    '/orders/transfer/reverse-candidates',
+    {
+      preHandler: [requireRole(['admin', 'monitor'])],
+      schema: {
+        querystring: ReverseReallocationCandidatesQuerySchema,
+      },
+    },
+    controller.listReverseReallocationCandidates
   );
 
   server.post(
@@ -175,11 +178,19 @@ export const ordersRoutes: FastifyPluginAsync<OrdersRouteOptions> = async (
     '/orders/deductions/preview',
     {
       preHandler: [requireRole(['admin', 'monitor'])],
+    },
+    controller.previewDeductionLegacy
+  );
+
+  server.post(
+    '/orders/:id/deductions/preview',
+    {
+      preHandler: [requireRole(['admin', 'monitor'])],
       schema: {
-        body: PreviewDeductionBodySchema,
+        params: OrderIdParamsSchema,
       },
     },
-    controller.previewDeduction
+    controller.previewOrderDeduction
   );
 
   server.post(

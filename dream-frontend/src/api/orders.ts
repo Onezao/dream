@@ -10,6 +10,12 @@ export type PreScheduleKind = 'FIXED' | 'TEMP';
 export type OrderStatus = 'PENDING_CONFIRM' | 'PAID' | 'CANCELLED';
 export type DeductionKind = 'ONE_ON_ONE_MANUAL' | 'GROUP_CLASS_DISSOLVE';
 export type DeductionSourceTag = 'DISSOLVE_REFUND' | 'DISSOLVE_CARRYOVER';
+export type DeductionMode = 'ORIGINAL_STUDENT' | 'ARCHIVED_REALLOCATED';
+export type DeductionBlockReason =
+  | 'ONLY_REALLOCATED_REMAINING'
+  | 'ALL_LESSONS_SCHEDULED'
+  | 'NO_REFUNDABLE_LESSONS';
+
 export type DeductionTypeFilter =
   | 'ALL'
   | 'ONE_ON_ONE_MANUAL'
@@ -45,6 +51,7 @@ export interface CourseOrderDto {
   linkedDissolvedClassId: string | null;
   businessRemark: string | null;
   hasDeduction?: boolean;
+  refundableUnscheduledCount?: number;
   editVersion: number;
   createdBy: string;
   createdAt: string;
@@ -142,6 +149,72 @@ export interface OrderReconciliationSummaryDto {
   remainingUnscheduledLessons: number;
 }
 
+export interface OrderLessonDistributionDto {
+  completedCount: number;
+  scheduledCount: number;
+  unscheduledRefundableCount: number;
+  reallocatedCount: number;
+  reallocatedUnscheduledCount: number;
+  deductedCount: number;
+  deductedPoints: number;
+  remainingEffectivePoints: number;
+}
+
+export interface OrderReallocatedHolderSummaryDto {
+  studentProfileId: string;
+  studentCanonicalName: string;
+  totalCount: number;
+  unscheduledCount: number;
+}
+
+export interface OrderReallocatedSummaryDto {
+  totalCount: number;
+  unscheduledCount: number;
+  holders: OrderReallocatedHolderSummaryDto[];
+}
+
+export interface OrderDeductionLineDto {
+  priceTierPoints: number;
+  extraPrepFeePoints: 0 | 10;
+  refundableCount: number;
+  slotPointsFifo: number[];
+}
+
+export interface ArchivedFallbackHolderDto {
+  studentProfileId: string;
+  studentCanonicalName: string;
+  otherOrdersFutureScheduledCount: number;
+  lines: OrderDeductionLineDto[];
+}
+
+export interface OrderDeductionPreviewDto {
+  orderId: string;
+  orderStatus: OrderStatus;
+  orderKind: OrderKind;
+  originalStudentProfileId: string;
+  originalStudentCanonicalName: string;
+  originalStudentStatus: string;
+  holderAccountId: string;
+  holderDisplayName: string;
+  requiresAdminFallbackProof: boolean;
+  distribution: OrderLessonDistributionDto;
+  thisOrderFutureScheduledCount: number;
+  otherOrdersFutureScheduledCount: number;
+  canDeductNormal: boolean;
+  archivedFallbackEligible: boolean;
+  blockReason: DeductionBlockReason | null;
+  normalLines: OrderDeductionLineDto[];
+  reallocatedHolders: OrderReallocatedHolderSummaryDto[];
+  archivedFallbackHolders: ArchivedFallbackHolderDto[];
+}
+
+export interface ReverseReallocationCandidateDto {
+  orderId: string;
+  priceTierPoints: number;
+  extraPrepFeePoints: 0 | 10;
+  refundableCount: number;
+}
+
 export interface OrderHolderMonitorDto {
   id: string;
   displayName: string;
@@ -162,6 +235,9 @@ export interface OrderDetailDto {
   permissions: OrderEditPermissionsDto;
   referenceLeaveQuota: number;
   reconciliationSummary: OrderReconciliationSummaryDto;
+  lessonDistribution?: OrderLessonDistributionDto;
+  originalStudentStatus?: string | null;
+  reallocatedSummary?: OrderReallocatedSummaryDto | null;
   hasForcePriceDiff: boolean;
   isReadOnlyCollaborator: boolean;
   holderMonitor: OrderHolderMonitorDto | null;
@@ -202,6 +278,10 @@ export interface DeductionDetailEntryDto {
   priceTierPoints: number | null;
   extraPrepFeePoints: 0 | 10;
   totalPoints: number;
+  actualStudentProfileId?: string;
+  originalStudentProfileId?: string;
+  originalStudentCanonicalName?: string;
+  isArchivedFallback?: boolean;
 }
 
 export interface CreditDeductionDto {
@@ -301,17 +381,25 @@ export async function getStudentOrderVerificationSummary(
   return res.data!;
 }
 
-export async function listOrders(params: {
+export interface ListOrdersParams {
   status?: OrderStatus;
   orderKind?: OrderKind;
   studentProfileId?: string;
+  hasRefundableUnscheduled?: boolean;
   limit?: number;
   offset?: number;
-} = {}): Promise<{ items: CourseOrderDto[]; limit: number; offset: number }> {
+}
+
+export async function listOrders(
+  params: ListOrdersParams = {}
+): Promise<{ items: CourseOrderDto[]; limit: number; offset: number }> {
   const qs = new URLSearchParams();
   if (params.status) qs.set('status', params.status);
   if (params.orderKind) qs.set('orderKind', params.orderKind);
   if (params.studentProfileId) qs.set('studentProfileId', params.studentProfileId);
+  if (params.hasRefundableUnscheduled === true) {
+    qs.set('hasRefundableUnscheduled', 'true');
+  }
   if (params.limit !== undefined) qs.set('limit', String(params.limit));
   if (params.offset !== undefined) qs.set('offset', String(params.offset));
   const queryStr = qs.toString() ? `?${qs.toString()}` : '';
@@ -464,9 +552,23 @@ export async function cancelOrder(
   return res.data!;
 }
 
+export async function listReverseReallocationCandidates(params: {
+  fromStudentProfileId: string;
+  toStudentProfileId: string;
+}): Promise<ReverseReallocationCandidateDto[]> {
+  const qs = new URLSearchParams();
+  qs.set('fromStudentProfileId', params.fromStudentProfileId);
+  qs.set('toStudentProfileId', params.toStudentProfileId);
+  const res = await request<ApiResponse<ReverseReallocationCandidateDto[]>>(
+    `${API_PREFIX}/orders/transfer/reverse-candidates?${qs.toString()}`
+  );
+  return res.data ?? [];
+}
+
 export async function transferCredits(payload: {
   fromStudentProfileId: string;
   toStudentProfileId: string;
+  sourceOrderId?: string;
   groups: Array<{
     priceTierPoints: number;
     extraPrepFeePoints: 0 | 10;
@@ -484,29 +586,29 @@ export async function transferCredits(payload: {
   return res.data!;
 }
 
-export async function previewDeduction(
-  studentProfileId: string
-): Promise<DeductionPreviewDto> {
-  const res = await request<ApiResponse<DeductionPreviewDto>>(
-    `${API_PREFIX}/orders/deductions/preview`,
+export async function previewOrderDeduction(
+  orderId: string
+): Promise<OrderDeductionPreviewDto> {
+  const res = await request<ApiResponse<OrderDeductionPreviewDto>>(
+    `${API_PREFIX}/orders/${orderId}/deductions/preview`,
     {
       method: 'POST',
-      body: JSON.stringify({ studentProfileId }),
     }
   );
   return res.data!;
 }
 
 export async function createDeduction(payload: {
-  studentProfileId: string;
-  groups: Array<{
+  orderId: string;
+  mode: DeductionMode;
+  targetStudentProfileId?: string;
+  lines: Array<{
     priceTierPoints: number;
     extraPrepFeePoints: 0 | 10;
-    holderId: string;
     lessonCount: number;
   }>;
   financeRemark: string;
-  confirmNickname: string;
+  confirmValue: string;
   confirmTotalLessons: number;
   proofKeys?: string[];
 }): Promise<CreditDeductionDto> {

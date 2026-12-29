@@ -14,6 +14,7 @@ import {
   type DreamCardVariant,
 } from '../../components/ui';
 import RenewalOrderEditSheet from '../../components/orders/RenewalOrderEditSheet.vue';
+import OrderDeductionSheet from '../../components/orders/OrderDeductionSheet.vue';
 import MonitorContactSheet from '../../components/workspace/MonitorContactSheet.vue';
 import { parseApiFormError } from '../../utils/apiError';
 import { formatPriceTierWithPoints } from '../../utils/priceTierDisplay';
@@ -291,7 +292,9 @@ const canShowHolderQr = computed(
   () => isParentOnly.value && Boolean(detail.value?.holderMonitor?.wechatQrKey)
 );
 
-const canEnterDeduction = computed(() => {
+const showDeductionSheet = ref(false);
+
+const canShowDeductionBtn = computed(() => {
   const order = detail.value?.order;
   return (
     isStaff.value &&
@@ -301,11 +304,22 @@ const canEnterDeduction = computed(() => {
   );
 });
 
-function goDeductionEntry(): void {
-  const studentProfileId = detail.value?.order.studentProfileId;
-  if (!studentProfileId) return;
-  const path = isAdmin.value ? '/admin/deductions' : '/monitor/deductions';
-  void router.push({ path, query: { studentProfileId } });
+const canEnterDeduction = computed(
+  () =>
+    canShowDeductionBtn.value &&
+    (isAdmin.value || isOrderHolder.value)
+);
+
+const deductionNonHolderHintText = computed(() => {
+  if (!canShowDeductionBtn.value || canEnterDeduction.value || !detail.value) return '';
+  return t('orders.deductionNonHolderHint', {
+    holder: resolveHolderDisplay(detail.value.order.holderAccountId),
+  });
+});
+
+function openDeductionSheet(): void {
+  if (!canEnterDeduction.value) return;
+  showDeductionSheet.value = true;
 }
 
 // Auto-renewal edit drawer entry
@@ -819,25 +833,108 @@ async function handleAddProof(): Promise<void> {
               </div>
             </div>
           </div>
-          <div v-if="canShowHolderQr || canEnterDeduction" class="flex flex-wrap justify-end gap-2">
-            <DreamButton
-              v-if="canEnterDeduction"
-              variant="secondary"
-              size="sm"
-              data-testid="deduction-entry-btn"
-              @click="goDeductionEntry"
+          <div v-if="canShowHolderQr || canShowDeductionBtn" class="space-y-2">
+            <p
+              v-if="deductionNonHolderHintText"
+              data-testid="deduction-non-holder-hint"
+              class="rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-[12px] font-medium text-amber-900"
             >
-              {{ t('orders.deductionEntryBtn') }}
-            </DreamButton>
-            <DreamButton
-              v-if="canShowHolderQr"
-              variant="secondary"
-              size="sm"
-              data-testid="holder-wechat-qr-btn"
-              @click="showMonitorContactSheet = true"
+              {{ deductionNonHolderHintText }}
+            </p>
+            <div class="flex flex-wrap justify-end gap-2">
+              <DreamButton
+                v-if="canShowDeductionBtn"
+                variant="secondary"
+                size="sm"
+                :disabled="!canEnterDeduction"
+                data-testid="deduction-entry-btn"
+                @click="openDeductionSheet"
+              >
+                {{ t('orders.deductionEntryBtn') }}
+              </DreamButton>
+              <DreamButton
+                v-if="canShowHolderQr"
+                variant="secondary"
+                size="sm"
+                data-testid="holder-wechat-qr-btn"
+                @click="showMonitorContactSheet = true"
+              >
+                {{ t('orders.holderWechatQrBtn') }}
+              </DreamButton>
+            </div>
+          </div>
+        </DreamCard>
+
+        <!-- 5-State Mutually Exclusive Lesson Distribution -->
+        <DreamCard
+          v-if="detail.lessonDistribution && detail.order.orderKind === 'ONE_ON_ONE' && detail.order.status === 'PAID'"
+          variant="neutral"
+          padding="p-4 space-y-2.5"
+          data-testid="lesson-distribution-card"
+        >
+          <div class="flex items-center justify-between gap-2">
+            <h3 class="text-[14px] font-bold text-slate-900">
+              {{ t('orders.distributionTitle') }}
+            </h3>
+            <span
+              v-if="detail.originalStudentStatus === 'ARCHIVED'"
+              class="rounded-full border border-slate-300 bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-600"
             >
-              {{ t('orders.holderWechatQrBtn') }}
-            </DreamButton>
+              {{ t('orders.archivedBadge') }}
+            </span>
+          </div>
+          <div class="grid grid-cols-3 gap-2 rounded-xl bg-white p-3 text-center text-[11px] sm:grid-cols-5">
+            <div>
+              <div class="font-medium text-slate-500">{{ t('orders.distCompleted') }}</div>
+              <div class="mt-0.5 text-[15px] font-bold text-slate-900" data-testid="dist-completed">
+                {{ detail.lessonDistribution.completedCount }}
+              </div>
+            </div>
+            <div>
+              <div class="font-medium text-slate-500">{{ t('orders.distScheduled') }}</div>
+              <div class="mt-0.5 text-[15px] font-bold text-slate-900" data-testid="dist-scheduled">
+                {{ detail.lessonDistribution.scheduledCount }}
+              </div>
+            </div>
+            <div>
+              <div class="font-medium text-slate-500">{{ t('orders.distUnscheduledRefundable') }}</div>
+              <div class="mt-0.5 text-[15px] font-bold text-indigo-700" data-testid="dist-unscheduled">
+                {{ detail.lessonDistribution.unscheduledRefundableCount }}
+              </div>
+            </div>
+            <div>
+              <div class="font-medium text-slate-500">{{ t('orders.distReallocated') }}</div>
+              <div class="mt-0.5 text-[15px] font-bold text-slate-900" data-testid="dist-reallocated">
+                {{ detail.lessonDistribution.reallocatedCount }}
+              </div>
+              <div
+                v-if="detail.lessonDistribution.reallocatedUnscheduledCount > 0"
+                class="text-[10px] font-medium text-amber-800"
+                data-testid="dist-reallocated-unscheduled"
+              >
+                {{
+                  t('orders.distReallocatedUnscheduledNote', {
+                    count: detail.lessonDistribution.reallocatedUnscheduledCount,
+                  })
+                }}
+              </div>
+            </div>
+            <div>
+              <div class="font-medium text-slate-500">{{ t('orders.distDeducted') }}</div>
+              <div class="mt-0.5 text-[15px] font-bold text-rose-700" data-testid="dist-deducted">
+                {{ detail.lessonDistribution.deductedCount }}
+              </div>
+            </div>
+          </div>
+          <div class="flex items-center justify-between text-[12px] font-medium text-slate-600">
+            <span>
+              {{ t('orders.distDeductedPoints') }}:
+              <strong class="text-rose-700">{{ detail.lessonDistribution.deductedPoints }} {{ t('orders.pointsUnit') }}</strong>
+            </span>
+            <span>
+              {{ t('orders.distRemainingEffectivePoints') }}:
+              <strong class="text-slate-900">{{ detail.lessonDistribution.remainingEffectivePoints }} {{ t('orders.pointsUnit') }}</strong>
+            </span>
           </div>
         </DreamCard>
 
@@ -1646,6 +1743,24 @@ async function handleAddProof(): Promise<void> {
       :open="showRenewalEditSheet"
       @close="handleRenewalSheetClose"
       @saved="handleRenewalSaved"
+    />
+
+    <!-- Staff: Order-Scoped Credit Deduction Sheet -->
+    <OrderDeductionSheet
+      v-if="detail"
+      v-model="showDeductionSheet"
+      :order-id="detail.order.id"
+      :order-meta="{
+        createdAt: detail.order.createdAt,
+        totalLessons: detail.order.totalLessons,
+        receivedPoints: detail.order.receivedPoints,
+        hasExtraPrepFee: detail.order.hasExtraPrepFee,
+        items: detail.items.map((item) => ({
+          priceTierPoints: item.priceTierPoints,
+          lessonCount: item.lessonCount,
+        })),
+      }"
+      @submitted="fetchDetail"
     />
   </div>
 </template>

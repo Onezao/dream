@@ -14,12 +14,14 @@ import {
   EntityStateLogMapper,
   IdentityContextService,
   MonitorProfileMapper,
+  StudentProfileMapper,
   TeacherSlotOccupancyMapper,
   TimeslotMapper,
   type CourseOrderRecord,
   type CreditDeductionRecord,
   type RoleResolutionSnapshot,
   type TeacherSlotOccupancyRecord,
+  type TimeslotRecord,
 } from '@topeetop/dream-core';
 import { buildApp } from '../src/app.js';
 import { resetConfigCache } from '../src/config/env.config.js';
@@ -130,12 +132,13 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
       | 'getOrderEditPermissions'
       | 'canViewOrder'
       | 'deleteOrderProof'
+      | 'listReverseReallocationCandidates'
     >
   >;
   let mockCreditDeductionService: jest.Mocked<
     Pick<
       CreditDeductionService,
-      | 'previewDeduction'
+      | 'previewOrderDeduction'
       | 'createManualDeduction'
       | 'syncDeductions'
       | 'getDeductionDetail'
@@ -155,6 +158,7 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
     Pick<TeacherSlotOccupancyMapper, 'listActiveHoldsByOrderId'>
   >;
   let mockMonitorProfileMapper: jest.Mocked<Pick<MonitorProfileMapper, 'findByAccountId'>>;
+  let mockStudentProfileMapper: jest.Mocked<Pick<StudentProfileMapper, 'findById' | 'findByIds'>>;
 
   beforeAll(async () => {
     process.env.CONFIG_PATH = '/dev/null';
@@ -220,10 +224,11 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
       getOrderEditPermissions: jest.fn(),
       canViewOrder: jest.fn(),
       deleteOrderProof: jest.fn(),
+      listReverseReallocationCandidates: jest.fn(),
     };
 
     mockCreditDeductionService = {
-      previewDeduction: jest.fn(),
+      previewOrderDeduction: jest.fn(),
       createManualDeduction: jest.fn(),
       syncDeductions: jest.fn(),
       getDeductionDetail: jest.fn(),
@@ -243,6 +248,10 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
       listActiveHoldsByOrderId: jest.fn().mockResolvedValue([]),
     };
     mockMonitorProfileMapper = { findByAccountId: jest.fn().mockResolvedValue(null) };
+    mockStudentProfileMapper = {
+      findById: jest.fn().mockResolvedValue(null),
+      findByIds: jest.fn().mockResolvedValue(new Map()),
+    };
 
     app = await buildApp({
       skipDbInit: true,
@@ -261,6 +270,7 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
       teacherSlotOccupancyMapper:
         mockTeacherSlotOccupancyMapper as unknown as TeacherSlotOccupancyMapper,
       monitorProfileMapper: mockMonitorProfileMapper as unknown as MonitorProfileMapper,
+      studentProfileMapper: mockStudentProfileMapper as unknown as StudentProfileMapper,
     });
     await app.ready();
   });
@@ -279,6 +289,8 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
     mockDeductionSliceMapper.listDetailedByOrderId.mockResolvedValue([]);
     mockTeacherSlotOccupancyMapper.listActiveHoldsByOrderId.mockResolvedValue([]);
     mockMonitorProfileMapper.findByAccountId.mockResolvedValue(null);
+    mockStudentProfileMapper.findById.mockResolvedValue(null);
+    mockStudentProfileMapper.findByIds.mockResolvedValue(new Map());
     mockCourseOrderService.canViewOrder.mockResolvedValue({
       canView: true,
       isReadOnlyCollaborator: false,
@@ -532,27 +544,8 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
     expect(resTransfer.statusCode).toBe(201);
   });
 
-  it('handles M2B deduction preview, create, and sync', async () => {
-    mockCreditDeductionService.previewDeduction.mockResolvedValue({
-      studentProfileId: 'stu_00000001',
-      studentCanonicalName: 'AliceZ12',
-      hasBlockingFutureSlots: false,
-      blockingFutureSlots: [],
-      groups: [
-        {
-          priceTierPoints: 18,
-          extraPrepFeePoints: 0,
-          holderAccountId: 'acc_mon_1',
-          lessonCount: 4,
-          totalPoints: 72,
-          holderDisplayName: 'Leo',
-          isOwnedByActor: true,
-          requiresAdminFallbackProof: false,
-        },
-      ],
-    });
-
-    const resPreview = await app.inject({
+  it('returns 410 CLIENT_UPGRADE_REQUIRED for legacy POST /orders/deductions/preview even with old payload', async () => {
+    const resLegacy = await app.inject({
       method: 'POST',
       url: '/api/dream/v1/orders/deductions/preview',
       headers: {
@@ -562,19 +555,87 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
       },
       payload: { studentProfileId: 'stu_00000001' },
     });
+    expect(resLegacy.statusCode).toBe(410);
+    expect(resLegacy.json()).toEqual({
+      error: {
+        code: 'CLIENT_UPGRADE_REQUIRED',
+        message: 'Please refresh the app to use order-scoped credit deduction preview',
+      },
+    });
+    expect(mockCreditDeductionService.previewOrderDeduction).not.toHaveBeenCalled();
+  });
+
+  it('handles M2B order-scoped deduction preview, create, and sync', async () => {
+    const previewPayload = {
+      orderId: 'ord_00000001',
+      holderAccountId: 'acc_mon_1',
+      holderDisplayName: 'Leo',
+      isOwnedByActor: true,
+      requiresAdminFallbackProof: false,
+      originalStudentProfileId: 'stu_00000001',
+      originalStudentCanonicalName: 'AliceZ12',
+      originalStudentStatus: 'ACTIVE',
+      hasEverReallocated: false,
+      availableModes: ['ORIGINAL_STUDENT'],
+      distribution: {
+        completedCount: 1,
+        scheduledCount: 1,
+        unscheduledRefundableCount: 4,
+        reallocatedCount: 0,
+        reallocatedUnscheduledCount: 0,
+        deductedCount: 0,
+        deductedPoints: 0,
+        remainingEffectivePoints: 108,
+      },
+      otherOrdersFutureScheduledCount: 0,
+      reallocatedHolders: [],
+      lines: [
+        {
+          priceTierPoints: 18,
+          extraPrepFeePoints: 0,
+          refundableCount: 4,
+          unitPoints: 18,
+        },
+      ],
+      archivedReallocatedTargets: [],
+      blockedReason: null,
+    };
+    mockCreditDeductionService.previewOrderDeduction.mockResolvedValue(previewPayload as never);
+
+    const resPreview = await app.inject({
+      method: 'POST',
+      url: '/api/dream/v1/orders/ord_00000001/deductions/preview',
+      headers: {
+        authorization: 'Bearer mock-monitor-token',
+        'x-account-id': 'acc_mon_1',
+        'x-roles': 'monitor',
+      },
+    });
     expect(resPreview.statusCode).toBe(200);
-    expect(resPreview.json().data.groups).toHaveLength(1);
-    expect(mockCreditDeductionService.previewDeduction).toHaveBeenCalledWith(
-      'stu_00000001',
+    expect(resPreview.json().data.orderId).toBe('ord_00000001');
+    expect(mockCreditDeductionService.previewOrderDeduction).toHaveBeenCalledWith(
+      'ord_00000001',
       expect.objectContaining({
         accountId: 'acc_mon_1',
         role: 'MONITOR',
       })
     );
 
-    const sampleDed = createSampleDeduction();
-    mockCreditDeductionService.createManualDeduction.mockResolvedValue(sampleDed);
-    const resCreateDed = await app.inject({
+    mockCreditDeductionService.previewOrderDeduction.mockRejectedValueOnce(
+      new ApiError('Not authorized to preview deduction for this order', 403, 'FORBIDDEN_NOT_HOLDER')
+    );
+    const resPreviewForbidden = await app.inject({
+      method: 'POST',
+      url: '/api/dream/v1/orders/ord_00000001/deductions/preview',
+      headers: {
+        authorization: 'Bearer mock-monitor-token',
+        'x-account-id': 'acc_mon_1',
+        'x-roles': 'monitor',
+      },
+    });
+    expect(resPreviewForbidden.statusCode).toBe(403);
+
+    const resOldCreate = await app.inject({
       method: 'POST',
       url: '/api/dream/v1/orders/deductions',
       headers: {
@@ -593,7 +654,36 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
         proofKeys: ['private/dream/refunds/proofs/p1.webp'],
       },
     });
+    expect(resOldCreate.statusCode).toBe(400);
+    expect(mockCreditDeductionService.createManualDeduction).not.toHaveBeenCalled();
+
+    const sampleDed = createSampleDeduction();
+    mockCreditDeductionService.createManualDeduction.mockResolvedValue(sampleDed);
+    const newDeductionPayload = {
+      orderId: 'ord_00000001',
+      mode: 'ORIGINAL_STUDENT',
+      lines: [{ priceTierPoints: 18, extraPrepFeePoints: 0, lessonCount: 2 }],
+      financeRemark: 'Offline WeChat refund',
+      confirmValue: 'AliceZ12',
+      confirmTotalLessons: 2,
+      proofKeys: ['private/dream/refunds/proofs/p1.webp'],
+    };
+    const resCreateDed = await app.inject({
+      method: 'POST',
+      url: '/api/dream/v1/orders/deductions',
+      headers: {
+        authorization: 'Bearer mock-admin-token',
+        'x-account-id': 'acc_admin_master',
+        'x-roles': 'admin',
+      },
+      payload: newDeductionPayload,
+    });
     expect(resCreateDed.statusCode).toBe(201);
+    expect(mockCreditDeductionService.createManualDeduction).toHaveBeenCalledWith(
+      { accountId: 'acc_admin_master', role: 'ADMIN', isPermanentMasterAdmin: true },
+      newDeductionPayload,
+      expect.anything()
+    );
 
     mockCreditDeductionService.syncDeductions.mockResolvedValue({
       items: [sampleDed],
@@ -1006,8 +1096,8 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
     expect(data.referenceLeaveQuota).toBe(1);
     expect(data.reconciliationSummary).toEqual({
       originalPoints: 144,
-      deductedPoints: 54,
-      deductedLessons: 2,
+      deductedPoints: 36,
+      deductedLessons: 1,
       remainingEffectivePoints: 288,
       remainingUnscheduledLessons: 7,
     });
@@ -1299,5 +1389,196 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
       canEditSchedule: true,
       canChangeTeacher: true,
     });
+  });
+
+  it('passes hasRefundableUnscheduled filter on GET /orders and returns refundableUnscheduledCount', async () => {
+    mockCourseOrderMapper.listByFilter.mockResolvedValue([
+      createSampleOrder({ id: 'ord_ref_1', refundableUnscheduledCount: 3 }),
+    ]);
+
+    const adminRes = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/orders?hasRefundableUnscheduled=true&limit=10',
+      headers: {
+        authorization: 'Bearer mock-admin-token',
+        'x-account-id': 'acc_admin_master',
+        'x-roles': 'admin',
+      },
+    });
+    expect(adminRes.statusCode).toBe(200);
+    expect(mockCourseOrderMapper.listByFilter).toHaveBeenCalledWith(
+      expect.objectContaining({
+        hasRefundableUnscheduled: true,
+        limit: 10,
+      })
+    );
+    expect(adminRes.json().data.items[0].refundableUnscheduledCount).toBe(3);
+
+    mockMonitorProfileMapper.findByAccountId.mockResolvedValue({ id: 'mon_1' } as never);
+    mockCourseOrderMapper.listByHolderOrTeacherMonitor.mockResolvedValue([
+      createSampleOrder({ id: 'ord_ref_2', refundableUnscheduledCount: 2 }),
+    ]);
+    const monitorRes = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/orders?hasRefundableUnscheduled=true',
+      headers: {
+        authorization: 'Bearer mock-monitor-token',
+        'x-account-id': 'acc_mon_1',
+        'x-roles': 'monitor',
+      },
+    });
+    expect(monitorRes.statusCode).toBe(200);
+    expect(mockCourseOrderMapper.listByHolderOrTeacherMonitor).toHaveBeenCalledWith(
+      'acc_mon_1',
+      'mon_1',
+      expect.objectContaining({ hasRefundableUnscheduled: true })
+    );
+    expect(monitorRes.json().data.items[0].refundableUnscheduledCount).toBe(2);
+  });
+
+  it('returns lessonDistribution, originalStudentStatus, reallocatedSummary, and aligned reconciliationSummary on GET /orders/:id', async () => {
+    const order = createSampleOrder({
+      id: 'ord_dist_1',
+      orderKind: 'ONE_ON_ONE',
+      studentProfileId: 'stu_orig',
+      totalLessons: 5,
+      receivedPoints: 90,
+    });
+    mockCourseOrderMapper.findById.mockResolvedValue(order);
+    mockStudentProfileMapper.findById.mockResolvedValue({
+      id: 'stu_orig',
+      nickname: 'Alice',
+      status: 'ARCHIVED',
+    } as never);
+    mockStudentProfileMapper.findByIds.mockResolvedValue(
+      new Map([['stu_sib', { id: 'stu_sib', nickname: 'Bob', status: 'ACTIVE' }]]) as never
+    );
+    const makeSlot = (
+      id: string,
+      status: TimeslotRecord['status'],
+      studentProfileId: string,
+      cancelledReason: string | null = null
+    ) =>
+      ({
+        id,
+        status,
+        studentProfileId,
+        cancelledReason,
+        totalPoints: 18,
+      }) as unknown as TimeslotRecord;
+
+    mockTimeslotMapper.listByOrderId.mockResolvedValue([
+      makeSlot('ts_1', 'COMPLETED', 'stu_orig'),
+      makeSlot('ts_2', 'SCHEDULED', 'stu_orig'),
+      makeSlot('ts_3', 'UNSCHEDULED', 'stu_orig'),
+      makeSlot('ts_4', 'UNSCHEDULED', 'stu_sib'),
+      makeSlot('ts_5', 'CANCELLED', 'stu_orig', 'MANUAL_DEDUCTION'),
+      makeSlot('ts_6', 'CANCELLED', 'stu_orig', 'ABNORMAL_ROLLBACK'),
+    ]);
+
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/orders/ord_dist_1',
+      headers: {
+        authorization: 'Bearer mock-admin-token',
+        'x-account-id': 'acc_admin_master',
+        'x-roles': 'admin',
+      },
+    });
+    expect(res.statusCode).toBe(200);
+    const data = res.json().data;
+    expect(data.originalStudentStatus).toBe('ARCHIVED');
+    expect(data.lessonDistribution).toEqual({
+      completedCount: 1,
+      scheduledCount: 1,
+      unscheduledRefundableCount: 1,
+      reallocatedCount: 1,
+      reallocatedUnscheduledCount: 1,
+      deductedCount: 1,
+      deductedPoints: 18,
+      remainingEffectivePoints: 72,
+    });
+    expect(data.reconciliationSummary).toEqual({
+      originalPoints: 90,
+      deductedPoints: 18,
+      deductedLessons: 1,
+      remainingEffectivePoints: 72,
+      remainingUnscheduledLessons: 1,
+    });
+    expect(data.reallocatedSummary).toEqual({
+      totalCount: 1,
+      unscheduledCount: 1,
+      holders: [
+        {
+          studentProfileId: 'stu_sib',
+          studentCanonicalName: 'Bob',
+          totalCount: 1,
+          unscheduledCount: 1,
+        },
+      ],
+    });
+  });
+
+  it('serves GET /orders/transfer/reverse-candidates and forwards sourceOrderId on POST /orders/transfer', async () => {
+    const candidates = [
+      {
+        orderId: 'ord_src_1',
+        priceTierPoints: 18,
+        extraPrepFeePoints: 0,
+        refundableCount: 2,
+      },
+    ];
+    mockCourseOrderService.listReverseReallocationCandidates.mockResolvedValue(candidates as never);
+
+    const resCandidates = await app.inject({
+      method: 'GET',
+      url: '/api/dream/v1/orders/transfer/reverse-candidates?fromStudentProfileId=stu_sib&toStudentProfileId=stu_orig',
+      headers: {
+        authorization: 'Bearer mock-monitor-token',
+        'x-account-id': 'acc_mon_1',
+        'x-roles': 'monitor',
+      },
+    });
+    expect(resCandidates.statusCode).toBe(200);
+    expect(resCandidates.json().data).toEqual(candidates);
+    expect(mockCourseOrderService.listReverseReallocationCandidates).toHaveBeenCalledWith(
+      'stu_sib',
+      'stu_orig',
+      { accountId: 'acc_mon_1', role: 'MONITOR' }
+    );
+
+    mockCourseOrderService.reallocateCredits.mockResolvedValue({
+      id: 'ral_00000002',
+      fromStudentProfileId: 'stu_sib',
+      toStudentProfileId: 'stu_orig',
+      primaryHolderAccountId: 'acc_mon_1',
+      totalLessons: 1,
+      detailJson: [],
+      remark: 'Return to original order',
+      createdBy: 'acc_mon_1',
+      createdAt: new Date(),
+    });
+    const resTransfer = await app.inject({
+      method: 'POST',
+      url: '/api/dream/v1/orders/transfer',
+      headers: {
+        authorization: 'Bearer mock-monitor-token',
+        'x-account-id': 'acc_mon_1',
+        'x-roles': 'monitor',
+      },
+      payload: {
+        fromStudentProfileId: 'stu_sib',
+        toStudentProfileId: 'stu_orig',
+        sourceOrderId: 'ord_src_1',
+        groups: [{ priceTierPoints: 18, extraPrepFeePoints: 0, lessonCount: 1 }],
+        remark: 'Return to original order',
+      },
+    });
+    expect(resTransfer.statusCode).toBe(201);
+    expect(mockCourseOrderService.reallocateCredits).toHaveBeenCalledWith(
+      { accountId: 'acc_mon_1', role: 'MONITOR' },
+      expect.objectContaining({ sourceOrderId: 'ord_src_1' }),
+      expect.anything()
+    );
   });
 });

@@ -211,10 +211,47 @@ export type ReallocateGroupInput = z.infer<typeof ReallocateGroupInputSchema>;
 export const ReallocateCreditsSchema = z.object({
   fromStudentProfileId: ShortIdSchema,
   toStudentProfileId: ShortIdSchema,
+  sourceOrderId: ShortIdSchema.optional(),
   groups: z.array(ReallocateGroupInputSchema).min(1),
   remark: z.string().trim().min(1).max(200),
 });
 export type ReallocateCreditsInput = z.infer<typeof ReallocateCreditsSchema>;
+
+export const ReverseReallocationCandidatesQuerySchema = z.object({
+  fromStudentProfileId: ShortIdSchema,
+  toStudentProfileId: ShortIdSchema,
+});
+export type ReverseReallocationCandidatesQueryInput = z.infer<
+  typeof ReverseReallocationCandidatesQuerySchema
+>;
+
+export interface ReverseReallocationCandidateDto {
+  orderId: string;
+  priceTierPoints: number;
+  extraPrepFeePoints: 0 | 10;
+  refundableCount: number;
+}
+
+export const ListOrdersQuerySchema = z.object({
+  status: z.enum(['PENDING_CONFIRM', 'PAID', 'CANCELLED']).optional(),
+  holderAccountId: ShortIdSchema.optional(),
+  studentProfileId: ShortIdSchema.optional(),
+  orderKind: z.enum(['ONE_ON_ONE', 'GROUP']).optional(),
+  hasRefundableUnscheduled: z
+    .enum(['true', 'false'])
+    .optional()
+    .transform((v) => (v === undefined ? undefined : v === 'true')),
+  limit: z.coerce.number().int().min(1).max(200).optional(),
+  offset: z.coerce.number().int().min(0).optional(),
+});
+export type ListOrdersQueryInput = z.infer<typeof ListOrdersQuerySchema>;
+
+export type DeductionMode = 'ORIGINAL_STUDENT' | 'ARCHIVED_REALLOCATED';
+
+export type DeductionBlockReason =
+  | 'ONLY_REALLOCATED_REMAINING'
+  | 'ALL_LESSONS_SCHEDULED'
+  | 'NO_REFUNDABLE_LESSONS';
 
 export const DeductionGroupInputSchema = z.object({
   priceTierPoints: z.number().int().positive(),
@@ -224,27 +261,51 @@ export const DeductionGroupInputSchema = z.object({
 });
 export type DeductionGroupInput = z.infer<typeof DeductionGroupInputSchema>;
 
-export const CreateCreditDeductionSchema = z.object({
-  studentProfileId: ShortIdSchema,
-  groups: z.array(DeductionGroupInputSchema).min(1),
-  financeRemark: z.string().trim().min(1).max(200),
-  confirmNickname: z.string().trim().min(1),
-  confirmTotalLessons: z.number().int().positive(),
-  proofKeys: z
-    .array(
-      z
-        .string()
-        .trim()
-        .min(1)
-        .max(512)
-        .regex(
-          /^private\/dream\/refunds\/proofs\//,
-          'Proof key must be under private/dream/refunds/proofs/'
-        )
-    )
-    .max(5)
-    .default([]),
+export const OrderDeductionLineInputSchema = z.object({
+  priceTierPoints: z.number().int().positive(),
+  extraPrepFeePoints: z.union([z.literal(0), z.literal(10)]),
+  lessonCount: z.number().int().min(0),
 });
+export type OrderDeductionLineInput = z.infer<typeof OrderDeductionLineInputSchema>;
+
+export const CreateCreditDeductionSchema = z
+  .object({
+    orderId: ShortIdSchema,
+    mode: z.enum(['ORIGINAL_STUDENT', 'ARCHIVED_REALLOCATED']).default('ORIGINAL_STUDENT'),
+    targetStudentProfileId: ShortIdSchema.optional(),
+    lines: z.array(OrderDeductionLineInputSchema).min(1),
+    financeRemark: z.string().trim().min(1).max(200),
+    confirmValue: z.string().trim().min(1),
+    confirmTotalLessons: z.number().int().positive(),
+    proofKeys: z
+      .array(
+        z
+          .string()
+          .trim()
+          .min(1)
+          .max(512)
+          .regex(
+            /^private\/dream\/refunds\/proofs\//,
+            'Proof key must be under private/dream/refunds/proofs/'
+          )
+      )
+      .max(5)
+      .default([]),
+  })
+  .superRefine((val, ctx) => {
+    const seen = new Set<string>();
+    for (let i = 0; i < val.lines.length; i += 1) {
+      const key = `${val.lines[i].priceTierPoints}:${val.lines[i].extraPrepFeePoints}`;
+      if (seen.has(key)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['lines', i],
+          message: 'Duplicate (priceTierPoints, extraPrepFeePoints) line is not allowed',
+        });
+      }
+      seen.add(key);
+    }
+  });
 export type CreateCreditDeductionInput = z.input<typeof CreateCreditDeductionSchema>;
 
 export const SearchOrderStudentCandidatesQuerySchema = z.object({
@@ -314,6 +375,7 @@ export interface CourseOrderRow extends QueryResultRow {
   negotiation_note: string | null;
   has_proof: boolean;
   has_deduction?: boolean | string | null;
+  refundable_unscheduled_count?: number | string | null;
   renewal_cycle_start: Date | string | null;
   renewal_target_key: string | null;
   overdue_cancel_at: Date | string | null;
@@ -350,6 +412,7 @@ export interface CourseOrderRecord {
   negotiationNote: string | null;
   hasProof: boolean;
   hasDeduction?: boolean;
+  refundableUnscheduledCount?: number;
   renewalCycleStart: string | null;
   renewalTargetKey: string | null;
   overdueCancelAt: Date | null;
@@ -523,6 +586,10 @@ export interface DeductionDetailEntry {
   priceTierPoints: number | null;
   extraPrepFeePoints: 0 | 10;
   totalPoints: number;
+  actualStudentProfileId?: string;
+  originalStudentProfileId?: string;
+  originalStudentCanonicalName?: string;
+  isArchivedFallback?: boolean;
 }
 
 export interface CreditDeductionRow extends QueryResultRow {
@@ -758,6 +825,59 @@ export interface DeductionPreviewResult {
   hasBlockingFutureSlots: boolean;
   blockingFutureSlots: BlockingFutureSlotDto[];
   groups: UnscheduledTimeslotGroupSummary[];
+}
+
+export interface OrderLessonDistribution {
+  completedCount: number;
+  scheduledCount: number;
+  unscheduledRefundableCount: number;
+  reallocatedCount: number;
+  reallocatedUnscheduledCount: number;
+  deductedCount: number;
+  deductedPoints: number;
+  remainingEffectivePoints: number;
+}
+
+export interface OrderReallocatedHolderSummary {
+  studentProfileId: string;
+  studentCanonicalName: string;
+  totalCount: number;
+  unscheduledCount: number;
+}
+
+export interface OrderDeductionLineDto {
+  priceTierPoints: number;
+  extraPrepFeePoints: 0 | 10;
+  refundableCount: number;
+  slotPointsFifo: number[];
+}
+
+export interface ArchivedFallbackHolderDto {
+  studentProfileId: string;
+  studentCanonicalName: string;
+  otherOrdersFutureScheduledCount: number;
+  lines: OrderDeductionLineDto[];
+}
+
+export interface OrderDeductionPreviewResult {
+  orderId: string;
+  orderStatus: OrderStatus;
+  orderKind: OrderKind;
+  originalStudentProfileId: string;
+  originalStudentCanonicalName: string;
+  originalStudentStatus: string;
+  holderAccountId: string;
+  holderDisplayName: string;
+  requiresAdminFallbackProof: boolean;
+  distribution: OrderLessonDistribution;
+  thisOrderFutureScheduledCount: number;
+  otherOrdersFutureScheduledCount: number;
+  canDeductNormal: boolean;
+  archivedFallbackEligible: boolean;
+  blockReason: DeductionBlockReason | null;
+  normalLines: OrderDeductionLineDto[];
+  reallocatedHolders: OrderReallocatedHolderSummary[];
+  archivedFallbackHolders: ArchivedFallbackHolderDto[];
 }
 
 // --- Auto-Renewal Notification Port ---

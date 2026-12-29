@@ -737,6 +737,7 @@ export async function buildApp(options?: BuildAppOptions) {
       options?.teacherSlotOccupancyMapper ?? new TeacherSlotOccupancyMapper(),
     monitorProfileMapper: options?.monitorProfileMapper ?? new MonitorProfileMapper(),
     scheduleBatchTaskMapper: options?.scheduleBatchTaskMapper,
+    studentProfileMapper: options?.studentProfileMapper,
   });
 
   await app.register(calendarRoutes, {

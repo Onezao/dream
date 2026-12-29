@@ -35,6 +35,7 @@ import {
   getOrderDetail,
   getStudentOrderVerificationSummary,
   listOrders,
+  listReverseReallocationCandidates,
   searchOrderStudentCandidates,
   transferCredits,
   type CourseOrderDto,
@@ -42,6 +43,7 @@ import {
   type OrderSource,
   type OrderStatus,
   type PreScheduleHoldDto,
+  type ReverseReallocationCandidateDto,
 } from '../../api/orders';
 import { hasUnder3hHeldSlot } from '../../utils/preSchedule';
 import {
@@ -88,6 +90,8 @@ const trialOrderMaxLessons = ref<number>(DEFAULT_TRIAL_ORDER_MAX_LESSONS);
 const orders = ref<CourseOrderDto[]>([]);
 const statusFilter = ref<'ALL' | OrderStatus>('ALL');
 const sourceFilter = ref<'ALL' | 'MANUAL' | 'AUTO_RENEWAL' | 'PRE_SCHEDULED'>('ALL');
+const hasRefundableUnscheduled = ref(false);
+const studentProfileIdFilter = ref('');
 const selectedChildFilter = ref<string>('ALL');
 const searchKeyword = ref('');
 
@@ -300,6 +304,8 @@ async function fetchOrders(): Promise<void> {
   try {
     const res = await listOrders({
       status: statusFilter.value === 'ALL' ? undefined : statusFilter.value,
+      studentProfileId: studentProfileIdFilter.value || undefined,
+      hasRefundableUnscheduled: hasRefundableUnscheduled.value ? true : undefined,
       limit: 100,
       offset: 0,
     });
@@ -309,6 +315,16 @@ async function fetchOrders(): Promise<void> {
   } finally {
     loading.value = false;
   }
+}
+
+function toggleRefundableOnly(): void {
+  hasRefundableUnscheduled.value = !hasRefundableUnscheduled.value;
+  void fetchOrders();
+}
+
+function clearStudentFilter(): void {
+  studentProfileIdFilter.value = '';
+  void fetchOrders();
 }
 
 async function fetchReferenceData(): Promise<void> {
@@ -347,6 +363,14 @@ async function loadOperationalLimits(): Promise<void> {
 onMounted(async () => {
   window.addEventListener('online', syncOnlineStatus);
   window.addEventListener('offline', syncOnlineStatus);
+  const queryStudentId =
+    typeof route.query.studentProfileId === 'string' ? route.query.studentProfileId.trim() : '';
+  if (queryStudentId) {
+    studentProfileIdFilter.value = queryStudentId;
+  }
+  if (route.query.refundableOnly === '1') {
+    hasRefundableUnscheduled.value = true;
+  }
   await Promise.all([fetchOrders(), fetchReferenceData(), loadOperationalLimits()]);
   if (route.query.create === '1') {
     const kind: OrderKind = route.query.kind === 'GROUP' ? 'GROUP' : 'ONE_ON_ONE';
@@ -354,6 +378,15 @@ onMounted(async () => {
     if (kind === 'GROUP' || priceTiers.value.some((pt) => pt.status === 'ACTIVE')) {
       openCreateSheet({ kind, classId });
     }
+  }
+  if (route.query.openTransfer === '1' && isStaff.value) {
+    const fromId =
+      typeof route.query.fromStudentId === 'string' ? route.query.fromStudentId.trim() : '';
+    const toId =
+      typeof route.query.toStudentId === 'string' ? route.query.toStudentId.trim() : '';
+    const sourceOrderId =
+      typeof route.query.sourceOrderId === 'string' ? route.query.sourceOrderId.trim() : '';
+    openTransferSheet({ fromStudentProfileId: fromId, toStudentProfileId: toId, sourceOrderId });
   }
 });
 
@@ -774,6 +807,9 @@ const showTransferSheet = ref(false);
 const transferSaving = ref(false);
 const transferModalError = ref('');
 const transferFieldErrors = ref<Record<string, string>>({});
+const reverseCandidates = ref<ReverseReallocationCandidateDto[]>([]);
+const selectedReverseCandidateKey = ref('');
+const pendingPrefillSourceOrderId = ref('');
 const transferForm = ref({
   fromStudentProfileId: '',
   toStudentProfileId: '',
@@ -783,6 +819,33 @@ const transferForm = ref({
   remark: '',
 });
 
+function reverseCandidateKey(c: ReverseReallocationCandidateDto): string {
+  return `${c.orderId}|${c.priceTierPoints}|${c.extraPrepFeePoints}`;
+}
+
+const selectedReverseCandidate = computed<ReverseReallocationCandidateDto | null>(() => {
+  if (!selectedReverseCandidateKey.value) return null;
+  return (
+    reverseCandidates.value.find(
+      (c) => reverseCandidateKey(c) === selectedReverseCandidateKey.value
+    ) ?? null
+  );
+});
+
+const reverseCandidateOptions = computed<DreamSelectOption[]>(() => [
+  { value: '', label: t('orders.transferReverseRegularOption') },
+  ...reverseCandidates.value.map((c) => ({
+    value: reverseCandidateKey(c),
+    label: t('orders.transferReverseCandidateOption', {
+      orderId: c.orderId,
+      tier: formatPriceTierWithPoints(c.priceTierPoints, locale.value),
+      count: c.refundableCount,
+    }),
+  })),
+]);
+
+const isTransferLockedByCandidate = computed(() => selectedReverseCandidate.value !== null);
+
 const transferExtraPrepOptions = computed<DreamFilterOption[]>(() => [
   { value: '0', label: t('orders.transferExtraPrepNone') },
   { value: '10', label: t('orders.transferExtraPrepAdd') },
@@ -791,6 +854,7 @@ const transferExtraPrepOptions = computed<DreamFilterOption[]>(() => [
 const transferExtraPrepValue = computed({
   get: () => String(transferForm.value.extraPrepFeePoints),
   set: (value: string) => {
+    if (isTransferLockedByCandidate.value) return;
     transferForm.value.extraPrepFeePoints = value === '10' ? 10 : 0;
   },
 });
@@ -798,6 +862,7 @@ const transferExtraPrepValue = computed({
 const transferPriceTierValue = computed({
   get: () => String(transferForm.value.priceTierPoints),
   set: (value: string) => {
+    if (isTransferLockedByCandidate.value) return;
     const parsed = Number(value);
     if (Number.isFinite(parsed) && parsed > 0) {
       transferForm.value.priceTierPoints = parsed;
@@ -805,34 +870,112 @@ const transferPriceTierValue = computed({
   },
 });
 
-function openTransferSheet(): void {
+async function loadReverseCandidates(): Promise<void> {
+  const fromId = transferForm.value.fromStudentProfileId;
+  const toId = transferForm.value.toStudentProfileId;
+  if (!fromId || !toId || fromId === toId) {
+    reverseCandidates.value = [];
+    selectedReverseCandidateKey.value = '';
+    return;
+  }
+  try {
+    const candidates = await listReverseReallocationCandidates({
+      fromStudentProfileId: fromId,
+      toStudentProfileId: toId,
+    });
+    reverseCandidates.value = candidates;
+    if (pendingPrefillSourceOrderId.value) {
+      const match = candidates.find(
+        (c) => c.orderId === pendingPrefillSourceOrderId.value
+      );
+      if (match) {
+        selectedReverseCandidateKey.value = reverseCandidateKey(match);
+      }
+      pendingPrefillSourceOrderId.value = '';
+    } else if (
+      selectedReverseCandidateKey.value &&
+      !candidates.some((c) => reverseCandidateKey(c) === selectedReverseCandidateKey.value)
+    ) {
+      selectedReverseCandidateKey.value = '';
+    }
+  } catch {
+    reverseCandidates.value = [];
+    selectedReverseCandidateKey.value = '';
+  }
+}
+
+watch(
+  [
+    () => transferForm.value.fromStudentProfileId,
+    () => transferForm.value.toStudentProfileId,
+  ],
+  () => {
+    if (showTransferSheet.value) {
+      void loadReverseCandidates();
+    }
+  }
+);
+
+watch(selectedReverseCandidate, (candidate) => {
+  if (!candidate) return;
+  transferForm.value.priceTierPoints = candidate.priceTierPoints;
+  transferForm.value.extraPrepFeePoints = candidate.extraPrepFeePoints;
+  if (Number(transferForm.value.lessonCount) > candidate.refundableCount) {
+    transferForm.value.lessonCount = candidate.refundableCount;
+  }
+});
+
+function openTransferSheet(prefill?: {
+  fromStudentProfileId?: string;
+  toStudentProfileId?: string;
+  sourceOrderId?: string;
+}): void {
   transferModalError.value = '';
   transferFieldErrors.value = {};
+  reverseCandidates.value = [];
+  selectedReverseCandidateKey.value = '';
+  pendingPrefillSourceOrderId.value = prefill?.sourceOrderId ?? '';
   const defaultTier = sortPriceTiersAsc(priceTiers.value.filter((pt) => pt.status === 'ACTIVE'))[0];
   transferForm.value = {
-    fromStudentProfileId: '',
-    toStudentProfileId: '',
+    fromStudentProfileId: prefill?.fromStudentProfileId ?? '',
+    toStudentProfileId: prefill?.toStudentProfileId ?? '',
     priceTierPoints: defaultTier?.points ?? 18,
     extraPrepFeePoints: 0,
     lessonCount: 1,
     remark: '',
   };
   showTransferSheet.value = true;
+  if (
+    transferForm.value.fromStudentProfileId &&
+    transferForm.value.toStudentProfileId &&
+    transferForm.value.fromStudentProfileId !== transferForm.value.toStudentProfileId
+  ) {
+    void loadReverseCandidates();
+  }
 }
 
 async function submitTransfer(): Promise<void> {
+  if (isOffline.value) {
+    transferModalError.value = t('orders.transferOfflineHint');
+    return;
+  }
   transferSaving.value = true;
   transferModalError.value = '';
   transferFieldErrors.value = {};
   try {
+    const candidate = selectedReverseCandidate.value;
+    const lessonCount = candidate
+      ? Math.min(Number(transferForm.value.lessonCount), candidate.refundableCount)
+      : Number(transferForm.value.lessonCount);
     await transferCredits({
       fromStudentProfileId: transferForm.value.fromStudentProfileId,
       toStudentProfileId: transferForm.value.toStudentProfileId,
+      ...(candidate ? { sourceOrderId: candidate.orderId } : {}),
       groups: [
         {
           priceTierPoints: Number(transferForm.value.priceTierPoints),
           extraPrepFeePoints: transferForm.value.extraPrepFeePoints,
-          lessonCount: Number(transferForm.value.lessonCount),
+          lessonCount,
         },
       ],
       remark: transferForm.value.remark.trim(),
@@ -946,7 +1089,7 @@ function goDeductions(): void {
           <DreamButton variant="secondary" size="sm" @click="goDeductions">
             {{ t('orders.deductionsLink') }}
           </DreamButton>
-          <DreamButton variant="secondary" size="sm" :disabled="isOffline" @click="openTransferSheet">
+          <DreamButton variant="secondary" size="sm" :disabled="isOffline" @click="openTransferSheet()">
             {{ t('orders.transferBtn') }}
           </DreamButton>
           <DreamButton variant="primary" size="sm" :disabled="isOffline" @click="openCreateSheet()">
@@ -976,6 +1119,36 @@ function goDeductions(): void {
           :options="sourceFilterOptions"
           size="sm"
         />
+        <div v-if="isStaff" class="flex flex-wrap items-center gap-2 pt-0.5">
+          <button
+            type="button"
+            data-testid="filter-refundable-only-btn"
+            :aria-pressed="hasRefundableUnscheduled"
+            :class="[
+              'inline-flex items-center rounded-full border px-3 py-1 text-[12px] font-semibold transition',
+              hasRefundableUnscheduled
+                ? 'border-indigo-500 bg-indigo-50 text-indigo-800'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50',
+            ]"
+            @click="toggleRefundableOnly"
+          >
+            {{ t('orders.filterRefundableOnly') }}
+          </button>
+          <span
+            v-if="studentProfileIdFilter"
+            data-testid="active-student-filter-chip"
+            class="inline-flex items-center gap-1 rounded-full border border-slate-300 bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-700"
+          >
+            {{ studentNameMap.get(studentProfileIdFilter) || studentProfileIdFilter }}
+            <button
+              type="button"
+              class="ml-0.5 text-slate-500 hover:text-slate-800"
+              @click="clearStudentFilter"
+            >
+              ×
+            </button>
+          </span>
+        </div>
       </div>
 
       <!-- Search -->
@@ -1067,6 +1240,17 @@ function goDeductions(): void {
                   <p class="mt-1 text-[12px] font-semibold text-slate-700">
                     {{ order.orderKind === 'GROUP' ? t('orders.kindGroup') : t('orders.kindOneOnOne') }}
                     · {{ order.totalLessons }} {{ t('orders.lessonsUnit') }}
+                    <span
+                      v-if="
+                        order.orderKind === 'ONE_ON_ONE' &&
+                        order.status === 'PAID' &&
+                        (order.refundableUnscheduledCount ?? 0) > 0
+                      "
+                      data-testid="order-refundable-count-note"
+                      class="text-indigo-700"
+                    >
+                      · {{ t('orders.refundableCountNote', { count: order.refundableUnscheduledCount }) }}
+                    </span>
                     <span
                       v-if="order.intendedTeacherProfileId && teacherNameMap.get(order.intendedTeacherProfileId)"
                     >
@@ -1600,21 +1784,41 @@ function goDeductions(): void {
           :error="transferFieldErrors.toStudentProfileId"
           searchable
         />
+        <div v-if="reverseCandidates.length > 0" class="space-y-1.5" data-testid="reverse-candidate-section">
+          <DreamDrawerSelect
+            v-model="selectedReverseCandidateKey"
+            :label="t('orders.transferReverseSourceLabel')"
+            :options="reverseCandidateOptions"
+            data-testid="reverse-candidate-select"
+          />
+          <p
+            v-if="selectedReverseCandidate"
+            class="rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 py-1.5 text-[11px] font-semibold text-indigo-900"
+          >
+            {{
+              t('orders.transferReverseLockedHint', {
+                count: selectedReverseCandidate.refundableCount,
+              })
+            }}
+          </p>
+        </div>
         <div class="grid grid-cols-2 gap-3">
           <DreamDrawerSelect
             v-model="transferPriceTierValue"
             :label="t('orders.tierPointsLabel')"
             :placeholder="t('orders.selectTierPlaceholder')"
             :options="transferTierOptions"
+            :disabled="isTransferLockedByCandidate"
             :error="transferFieldErrors.priceTierPoints"
           />
           <DreamFormInput
             v-model="transferForm.lessonCount"
             type="number"
+            :max="selectedReverseCandidate?.refundableCount"
             :label="t('orders.transferLessonsLabel')"
           />
         </div>
-        <div class="space-y-1.5">
+        <div class="space-y-1.5" :class="isTransferLockedByCandidate ? 'opacity-60 pointer-events-none' : ''">
           <p class="px-0.5 text-[12px] font-bold text-slate-600">
             {{ t('orders.transferExtraPrepLabel') }}
           </p>
@@ -1629,6 +1833,13 @@ function goDeductions(): void {
           :label="t('orders.transferRemarkLabel')"
           :error="transferFieldErrors.remark"
         />
+        <p
+          v-if="isOffline"
+          data-testid="transfer-offline-hint"
+          class="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-[12px] font-semibold text-amber-900"
+        >
+          {{ t('orders.transferOfflineHint') }}
+        </p>
       </div>
 
       <template #footer>
@@ -1640,6 +1851,8 @@ function goDeductions(): void {
             variant="primary"
             class="flex-1"
             :loading="transferSaving"
+            :disabled="isOffline"
+            data-testid="submit-transfer-btn"
             @click="submitTransfer"
           >
             {{ t('orders.submitTransferBtn') }}

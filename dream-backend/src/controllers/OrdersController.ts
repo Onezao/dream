@@ -13,26 +13,28 @@ import {
   EntityStateLogMapper,
   MonitorProfileMapper,
   ScheduleBatchTaskMapper,
+  StudentProfileMapper,
   SystemConfigService,
   TeacherSlotOccupancyMapper,
   TimeslotMapper,
   TimeSlotClock,
+  computeOrderLessonDistribution,
   computeReferenceLeaveQuota,
+  resolveOrderReconciliationSummary,
   type AddOrderProofsInput,
   type CancelOrderInput,
   type ConfirmPaymentInput,
-  type CreditDeductionOrderSliceRecord,
   type CourseOrderRecord,
   type CreateCreditDeductionInput,
   type CreateGroupOrderInput,
   type CreateOneOnOneOrderInput,
   type OrderActorContext,
-  type OrderEditPermissions,
   type OrderKind,
-  type OrderReconciliationSummary,
   type OrderStatus,
   type ParentRenewalActionInput,
   type ReallocateCreditsInput,
+  type ReverseReallocationCandidatesQueryInput,
+  type StudentProfileRecord,
   type TeacherSlotOccupancyRecord,
   type TimeslotRecord,
   type UpdateAutoRenewalOrderInput,
@@ -52,6 +54,7 @@ export interface OrdersControllerDeps {
   teacherSlotOccupancyMapper?: TeacherSlotOccupancyMapper;
   monitorProfileMapper?: MonitorProfileMapper;
   scheduleBatchTaskMapper?: ScheduleBatchTaskMapper;
+  studentProfileMapper?: StudentProfileMapper;
 }
 
 export interface ListOrdersQuery {
@@ -59,6 +62,7 @@ export interface ListOrdersQuery {
   orderKind?: OrderKind;
   studentProfileId?: string;
   holderAccountId?: string;
+  hasRefundableUnscheduled?: boolean;
   limit?: number;
   offset?: number;
 }
@@ -133,42 +137,6 @@ function sanitizeOrderForParent(order: CourseOrderRecord): CourseOrderRecord {
 }
 
 /**
- * AC-2A-26: reconciles purchased points against deduction slices and remaining timeslots.
- */
-function buildReconciliationSummary(
-  order: CourseOrderRecord,
-  timeslots: TimeslotRecord[],
-  deductionSlices: CreditDeductionOrderSliceRecord[]
-): OrderReconciliationSummary {
-  let deductedPoints = 0;
-  let deductedLessons = 0;
-  for (const slice of deductionSlices) {
-    deductedPoints += slice.points;
-    deductedLessons += slice.lessonCount;
-  }
-
-  let remainingEffectivePoints = 0;
-  let remainingUnscheduledLessons = 0;
-  for (const slot of timeslots) {
-    if (slot.status === 'CANCELLED') {
-      continue;
-    }
-    remainingEffectivePoints += slot.totalPoints;
-    if (slot.status === 'UNSCHEDULED') {
-      remainingUnscheduledLessons += 1;
-    }
-  }
-
-  return {
-    originalPoints: order.receivedPoints,
-    deductedPoints,
-    deductedLessons,
-    remainingEffectivePoints,
-    remainingUnscheduledLessons,
-  };
-}
-
-/**
  * AC-2A-09: 1v1 soft reference leave quota over the order's effective slots for the original
  * student. Group orders always return 0.
  */
@@ -201,6 +169,7 @@ export class OrdersController {
   private readonly teacherSlotOccupancyMapper: TeacherSlotOccupancyMapper;
   private readonly monitorProfileMapper: MonitorProfileMapper;
   private readonly scheduleBatchTaskMapper: ScheduleBatchTaskMapper;
+  private readonly studentProfileMapper: StudentProfileMapper;
 
   constructor(deps: OrdersControllerDeps = {}) {
     this.systemConfigService = deps.systemConfigService ?? new SystemConfigService();
@@ -219,6 +188,7 @@ export class OrdersController {
       deps.teacherSlotOccupancyMapper ?? new TeacherSlotOccupancyMapper();
     this.monitorProfileMapper = deps.monitorProfileMapper ?? new MonitorProfileMapper();
     this.scheduleBatchTaskMapper = deps.scheduleBatchTaskMapper ?? new ScheduleBatchTaskMapper();
+    this.studentProfileMapper = deps.studentProfileMapper ?? new StudentProfileMapper();
   }
 
   private getAuthenticatedAccountId(request: FastifyRequest): string {
@@ -315,6 +285,7 @@ export class OrdersController {
           items: items.map((item) => ({
             ...sanitizeOrderForParent(item),
             hasDeduction: Boolean(item.hasDeduction),
+            refundableUnscheduledCount: Number(item.refundableUnscheduledCount ?? 0),
           })),
           limit,
           offset,
@@ -331,6 +302,7 @@ export class OrdersController {
           status: query.status,
           orderKind: query.orderKind,
           studentProfileId: query.studentProfileId,
+          hasRefundableUnscheduled: query.hasRefundableUnscheduled,
           limit,
           offset,
         }
@@ -340,6 +312,7 @@ export class OrdersController {
           items: items.map((item) => ({
             ...item,
             hasDeduction: Boolean(item.hasDeduction),
+            refundableUnscheduledCount: Number(item.refundableUnscheduledCount ?? 0),
           })),
           limit,
           offset,
@@ -352,6 +325,7 @@ export class OrdersController {
       orderKind: query.orderKind,
       studentProfileId: query.studentProfileId,
       holderAccountId: query.holderAccountId,
+      hasRefundableUnscheduled: query.hasRefundableUnscheduled,
       limit,
       offset,
     });
@@ -361,6 +335,7 @@ export class OrdersController {
         items: items.map((item) => ({
           ...item,
           hasDeduction: Boolean(item.hasDeduction),
+          refundableUnscheduledCount: Number(item.refundableUnscheduledCount ?? 0),
         })),
         limit,
         offset,
@@ -393,6 +368,7 @@ export class OrdersController {
     const permissions = await this.courseOrderService.getOrderEditPermissions(actor, order);
 
     const isPreScheduled = order.source === 'PRE_SCHEDULED';
+    const isOneOnOneWithStudent = order.orderKind === 'ONE_ON_ONE' && order.studentProfileId !== null;
     const [
       items,
       proofs,
@@ -402,6 +378,7 @@ export class OrdersController {
       renewalHoldRecords,
       holderMonitor,
       linkedHybridBatch,
+      originalStudent,
     ] = await Promise.all([
       this.courseOrderItemMapper.listByOrderId(id),
       this.courseOrderProofMapper.listByOrderId(id),
@@ -413,7 +390,80 @@ export class OrdersController {
       isPreScheduled
         ? this.scheduleBatchTaskMapper.findByPreScheduledOrderId(id)
         : Promise.resolve(null),
+      isOneOnOneWithStudent
+        ? this.studentProfileMapper.findById(order.studentProfileId!)
+        : Promise.resolve(null),
     ]);
+
+    const lessonDistribution = computeOrderLessonDistribution(order, timeslots, deductionSlices);
+    const reconciliationSummary = resolveOrderReconciliationSummary(
+      order,
+      timeslots,
+      deductionSlices
+    );
+
+    let reallocatedSummary: {
+      totalCount: number;
+      unscheduledCount: number;
+      holders: Array<{
+        studentProfileId: string;
+        studentCanonicalName: string;
+        totalCount: number;
+        unscheduledCount: number;
+      }>;
+    } | null = null;
+
+    if (isOneOnOneWithStudent) {
+      const reallocatedByStudent = new Map<string, { totalCount: number; unscheduledCount: number }>();
+      for (const slot of timeslots) {
+        if (slot.status === 'CANCELLED') {
+          continue;
+        }
+        if (!slot.studentProfileId || slot.studentProfileId === order.studentProfileId) {
+          continue;
+        }
+        const entry = reallocatedByStudent.get(slot.studentProfileId) ?? {
+          totalCount: 0,
+          unscheduledCount: 0,
+        };
+        entry.totalCount += 1;
+        if (slot.status === 'UNSCHEDULED') {
+          entry.unscheduledCount += 1;
+        }
+        reallocatedByStudent.set(slot.studentProfileId, entry);
+      }
+
+      const otherStudentIds = Array.from(reallocatedByStudent.keys());
+      const otherStudentMap: Map<string, StudentProfileRecord> =
+        otherStudentIds.length > 0
+          ? await this.studentProfileMapper.findByIds(otherStudentIds)
+          : new Map<string, StudentProfileRecord>();
+
+      const holders = otherStudentIds
+        .filter((studentProfileId) => {
+          if (actor.role !== 'PARENT') {
+            return true;
+          }
+          const student = otherStudentMap.get(studentProfileId);
+          return student?.accountId === actor.accountId;
+        })
+        .map((studentProfileId) => {
+          const counts = reallocatedByStudent.get(studentProfileId)!;
+          const student = otherStudentMap.get(studentProfileId);
+          return {
+            studentProfileId,
+            studentCanonicalName: student?.nickname ?? studentProfileId,
+            totalCount: counts.totalCount,
+            unscheduledCount: counts.unscheduledCount,
+          };
+        });
+
+      reallocatedSummary = {
+        totalCount: lessonDistribution.reallocatedCount,
+        unscheduledCount: lessonDistribution.reallocatedUnscheduledCount,
+        holders,
+      };
+    }
 
     const preScheduleHolds: PreScheduleHoldDto[] = isPreScheduled
       ? renewalHoldRecords.map((hold) => ({
@@ -440,7 +490,10 @@ export class OrdersController {
         linkedHybridScheduledCount: linkedHybridBatch?.scheduledCount ?? 0,
         permissions,
         referenceLeaveQuota: resolveReferenceLeaveQuota(order, timeslots),
-        reconciliationSummary: buildReconciliationSummary(order, timeslots, deductionSlices),
+        lessonDistribution,
+        reconciliationSummary,
+        originalStudentStatus: originalStudent?.status ?? null,
+        reallocatedSummary,
         hasForcePriceDiff:
           order.expectedPoints !== null && order.receivedPoints !== order.expectedPoints,
         isReadOnlyCollaborator,
@@ -557,10 +610,36 @@ export class OrdersController {
     return reply.status(200).send({ data });
   };
 
-  previewDeduction = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+  listReverseReallocationCandidates = async (
+    request: FastifyRequest,
+    reply: FastifyReply
+  ): Promise<void> => {
     const actor = this.buildActor(request);
-    const body = request.body as { studentProfileId: string };
-    const data = await this.creditDeductionService.previewDeduction(body.studentProfileId, actor);
+    const query = request.query as ReverseReallocationCandidatesQueryInput;
+    const data = await this.courseOrderService.listReverseReallocationCandidates(
+      query.fromStudentProfileId,
+      query.toStudentProfileId,
+      actor
+    );
+    return reply.status(200).send({ data });
+  };
+
+  previewDeductionLegacy = async (
+    _request: FastifyRequest,
+    reply: FastifyReply
+  ): Promise<void> => {
+    return reply.status(410).send({
+      error: {
+        code: 'CLIENT_UPGRADE_REQUIRED',
+        message: 'Please refresh the app to use order-scoped credit deduction preview',
+      },
+    });
+  };
+
+  previewOrderDeduction = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    const actor = this.buildActor(request);
+    const { id } = request.params as { id: string };
+    const data = await this.creditDeductionService.previewOrderDeduction(id, actor);
     return reply.status(200).send({ data });
   };
 

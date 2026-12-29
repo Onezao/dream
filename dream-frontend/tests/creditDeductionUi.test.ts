@@ -64,15 +64,14 @@ describe('M2B CreditDeductionsView [ 全部清零 ] & reset logic', () => {
     expect(reset[deductionGroupKey(groups[1])]).toBe(0);
   });
 
-  it('wires fillPermittedGroupCounts and resetInputsBtn into CreditDeductionsView.vue', () => {
+  it('wires order-scoped clear-all and reset buttons into OrderDeductionSheet.vue', () => {
     const content = fs.readFileSync(
-      path.resolve(__dirname, '..', 'src/views/orders/CreditDeductionsView.vue'),
+      path.resolve(__dirname, '..', 'src/components/orders/OrderDeductionSheet.vue'),
       'utf-8'
     );
-    expect(content).toContain('fillPermittedGroupCounts');
-    expect(content).toContain('resetAllGroupCounts');
-    expect(content).toContain("t('deductions.clearAllBtn')");
-    expect(content).toContain("t('deductions.resetInputsBtn')");
-    expect(content).toContain('canOperateGroup(g)');
+    expect(content).toContain('fillAllLines');
+    expect(content).toContain('resetLineInputs');
+    expect(content).toContain("t('deductions.orderClearAllBtn')");
+    expect(content).toContain("t('deductions.orderResetBtn')");
   });
 });

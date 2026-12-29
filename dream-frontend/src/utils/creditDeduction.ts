@@ -104,11 +104,11 @@ export function sortDeductionsDesc<T extends DeductionSortable>(items: readonly 
 interface DeductionKeywordTarget {
   id: string;
   financeRemark: string;
-  detailJson?: readonly Pick<DeductionDetailEntryDto, 'orderId'>[] | null;
+  detailJson?: readonly Pick<DeductionDetailEntryDto, 'orderId' | 'originalStudentCanonicalName'>[] | null;
 }
 
 /**
- * 搜索命中：学员/小班名称、财务备注、清退单号，以及 `detailJson[].orderId` 关联购课单号。
+ * 搜索命中：学员/小班名称、财务备注、清退单号，以及 `detailJson[].orderId` 与 `detailJson[].originalStudentCanonicalName`。
  */
 export function matchesDeductionKeyword(
   item: DeductionKeywordTarget,
@@ -120,8 +120,34 @@ export function matchesDeductionKeyword(
   const haystacks: string[] = [subjectName, item.financeRemark, item.id];
   for (const entry of item.detailJson ?? []) {
     if (entry.orderId) haystacks.push(entry.orderId);
+    if (entry.originalStudentCanonicalName) haystacks.push(entry.originalStudentCanonicalName);
   }
   return haystacks.some((value) => (value ?? '').toLowerCase().includes(normalized));
+}
+
+/**
+ * 从 `detailJson` 提取去重后的购课单号列表。
+ */
+export function collectDistinctOrderIds(
+  detailJson?: readonly Pick<DeductionDetailEntryDto, 'orderId'>[] | null
+): string[] {
+  const seen = new Set<string>();
+  for (const entry of detailJson ?? []) {
+    if (entry.orderId) seen.add(entry.orderId);
+  }
+  return Array.from(seen);
+}
+
+/**
+ * 单内 FIFO 逐节实付积分前缀和：严禁用均价乘节数估算。
+ */
+export function sumFifoPrefixPoints(slotPointsFifo: readonly number[], count: number): number {
+  const safeCount = Math.max(0, Math.min(slotPointsFifo.length, Math.floor(count)));
+  let total = 0;
+  for (let i = 0; i < safeCount; i += 1) {
+    total += slotPointsFifo[i] ?? 0;
+  }
+  return total;
 }
 
 export function matchesDeductionType(

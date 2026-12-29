@@ -48,6 +48,8 @@ export interface CourseOrderListFilter {
   studentProfileId?: string;
   parentAccountId?: string;
   orderKind?: OrderKind;
+  hasRefundableUnscheduled?: boolean;
+  actorHolderAccountId?: string;
   limit?: number;
   offset?: number;
 }
@@ -191,6 +193,11 @@ export function mapRowToCourseOrderRecord(row: CourseOrderRow): CourseOrderRecor
     negotiationNote: row.negotiation_note ?? null,
     hasProof: Boolean(row.has_proof),
     hasDeduction: Boolean(row.has_deduction),
+    refundableUnscheduledCount:
+      row.refundable_unscheduled_count !== undefined &&
+      row.refundable_unscheduled_count !== null
+        ? Number(row.refundable_unscheduled_count)
+        : undefined,
     renewalCycleStart: toNullableDateStr(row.renewal_cycle_start),
     renewalTargetKey: row.renewal_target_key ?? null,
     overdueCancelAt: toNullableDate(row.overdue_cancel_at),
@@ -377,9 +384,9 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
       conditions.push(`o.holder_account_id = $${paramIndex++}`);
       params.push(filter.holderAccountId);
     }
-    if (filter.studentProfileId !== undefined) {
-      conditions.push(`o.student_profile_id = $${paramIndex++}`);
-      params.push(filter.studentProfileId);
+    if (filter.actorHolderAccountId !== undefined && filter.hasRefundableUnscheduled === true) {
+      conditions.push(`o.holder_account_id = $${paramIndex++}`);
+      params.push(filter.actorHolderAccountId);
     }
     if (filter.parentAccountId !== undefined) {
       conditions.push(`o.parent_account_id = $${paramIndex++}`);
@@ -388,6 +395,34 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
     if (filter.orderKind !== undefined) {
       conditions.push(`o.order_kind = $${paramIndex++}`);
       params.push(filter.orderKind);
+    }
+
+    if (filter.hasRefundableUnscheduled === true) {
+      conditions.push(`o.order_kind = 'ONE_ON_ONE'`);
+      conditions.push(`o.status = 'PAID'`);
+      if (filter.studentProfileId !== undefined) {
+        const studentParam = paramIndex++;
+        params.push(filter.studentProfileId);
+        conditions.push(
+          `(o.student_profile_id = $${studentParam} OR (orig_sp.status = 'ARCHIVED' AND EXISTS (
+            SELECT 1 FROM dream.timeslots ts2
+            WHERE ts2.order_id = o.id
+              AND ts2.status = 'UNSCHEDULED'
+              AND ts2.slot_kind = 'ONE_ON_ONE'
+              AND ts2.student_profile_id = $${studentParam}
+          )))`
+        );
+      }
+      conditions.push(`EXISTS (
+        SELECT 1 FROM dream.timeslots ts
+        WHERE ts.order_id = o.id
+          AND ts.status = 'UNSCHEDULED'
+          AND ts.slot_kind = 'ONE_ON_ONE'
+          AND (ts.student_profile_id = o.student_profile_id OR orig_sp.status = 'ARCHIVED')
+      )`);
+    } else if (filter.studentProfileId !== undefined) {
+      conditions.push(`o.student_profile_id = $${paramIndex++}`);
+      params.push(filter.studentProfileId);
     }
 
     const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
@@ -400,8 +435,20 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
       SELECT o.*,
         EXISTS (
           SELECT 1 FROM dream.credit_deduction_order_slices cdo WHERE cdo.order_id = o.id
-        ) AS has_deduction
+        ) AS has_deduction,
+        CASE
+          WHEN o.order_kind = 'ONE_ON_ONE' AND o.status = 'PAID' THEN (
+            SELECT COUNT(*)::int
+            FROM dream.timeslots ts
+            WHERE ts.order_id = o.id
+              AND ts.status = 'UNSCHEDULED'
+              AND ts.slot_kind = 'ONE_ON_ONE'
+              AND (ts.student_profile_id = o.student_profile_id OR orig_sp.status = 'ARCHIVED')
+          )
+          ELSE 0
+        END AS refundable_unscheduled_count
       FROM ${this.fullTableName} o
+      LEFT JOIN dream.student_profiles orig_sp ON orig_sp.id = o.student_profile_id
       ${whereClause}
       ORDER BY o.created_at DESC, o.id DESC
       LIMIT $${paramIndex++} OFFSET $${paramIndex++};
@@ -416,6 +463,7 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
    * collaborator:
    * - `AUTO_RENEWAL` + `PENDING_CONFIRM` whose intended teacher belongs to the monitor, or
    * - `ONE_ON_ONE` whose intended teacher or any active timeslot teacher belongs to the monitor.
+   * When `filter.hasRefundableUnscheduled === true`, visibility narrows strictly to holder orders.
    * Collaborator visibility uses `EXISTS` semi-joins so the holder query never fans out rows.
    * `teacherMonitorProfileId = null` disables every collaborator branch.
    */
@@ -425,46 +473,77 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
     filter: CourseOrderListFilter = {},
     client?: PoolClient
   ): Promise<CourseOrderRecord[]> {
-    const conditions: string[] = [
-      `(o.holder_account_id = $1
-        OR ($2::varchar IS NOT NULL AND (
-          (o.source IN ('AUTO_RENEWAL', 'PRE_SCHEDULED') AND o.status = 'PENDING_CONFIRM' AND EXISTS (
-            SELECT 1 FROM dream.teacher_profiles t
-            WHERE t.id = o.intended_teacher_profile_id
-              AND t.monitor_profile_id = $2
-          ))
-          OR (o.order_kind = 'ONE_ON_ONE' AND (
-            EXISTS (
-              SELECT 1 FROM dream.teacher_profiles t
-              WHERE t.id = o.intended_teacher_profile_id
-                AND t.monitor_profile_id = $2
-            )
-            OR EXISTS (
-              SELECT 1
-              FROM dream.timeslots ts
-              JOIN dream.teacher_profiles tt
-                ON tt.id = COALESCE(ts.current_teacher_id, ts.original_teacher_id)
-              WHERE ts.student_profile_id = o.student_profile_id
-                AND ts.status IN ('UNSCHEDULED', 'SCHEDULED')
-                AND tt.monitor_profile_id = $2
-            )
-          ))
-        )))`,
-    ];
-    const params: unknown[] = [holderAccountId, teacherMonitorProfileId];
-    let paramIndex = 3;
+    const params: unknown[] =
+      filter.hasRefundableUnscheduled === true
+        ? [holderAccountId]
+        : [holderAccountId, teacherMonitorProfileId];
+    let paramIndex = params.length + 1;
+
+    const conditions: string[] =
+      filter.hasRefundableUnscheduled === true
+        ? [`o.holder_account_id = $1`]
+        : [
+            `(o.holder_account_id = $1
+              OR ($2::varchar IS NOT NULL AND (
+                (o.source IN ('AUTO_RENEWAL', 'PRE_SCHEDULED') AND o.status = 'PENDING_CONFIRM' AND EXISTS (
+                  SELECT 1 FROM dream.teacher_profiles t
+                  WHERE t.id = o.intended_teacher_profile_id
+                    AND t.monitor_profile_id = $2
+                ))
+                OR (o.order_kind = 'ONE_ON_ONE' AND (
+                  EXISTS (
+                    SELECT 1 FROM dream.teacher_profiles t
+                    WHERE t.id = o.intended_teacher_profile_id
+                      AND t.monitor_profile_id = $2
+                  )
+                  OR EXISTS (
+                    SELECT 1
+                    FROM dream.timeslots ts
+                    JOIN dream.teacher_profiles tt
+                      ON tt.id = COALESCE(ts.current_teacher_id, ts.original_teacher_id)
+                    WHERE ts.student_profile_id = o.student_profile_id
+                      AND ts.status IN ('UNSCHEDULED', 'SCHEDULED')
+                      AND tt.monitor_profile_id = $2
+                  )
+                ))
+              )))`,
+          ];
 
     if (filter.status !== undefined) {
       conditions.push(`o.status = $${paramIndex++}`);
       params.push(filter.status);
     }
-    if (filter.studentProfileId !== undefined) {
-      conditions.push(`o.student_profile_id = $${paramIndex++}`);
-      params.push(filter.studentProfileId);
-    }
     if (filter.orderKind !== undefined) {
       conditions.push(`o.order_kind = $${paramIndex++}`);
       params.push(filter.orderKind);
+    }
+
+    if (filter.hasRefundableUnscheduled === true) {
+      conditions.push(`o.order_kind = 'ONE_ON_ONE'`);
+      conditions.push(`o.status = 'PAID'`);
+      if (filter.studentProfileId !== undefined) {
+        const studentParam = paramIndex++;
+        params.push(filter.studentProfileId);
+        conditions.push(
+          `(o.student_profile_id = $${studentParam} OR (orig_sp.status = 'ARCHIVED' AND EXISTS (
+            SELECT 1 FROM dream.timeslots ts2
+            WHERE ts2.order_id = o.id
+              AND ts2.status = 'UNSCHEDULED'
+              AND ts2.slot_kind = 'ONE_ON_ONE'
+              AND ts2.student_profile_id = $${studentParam}
+          )))`
+        );
+      }
+      conditions.push(`EXISTS (
+        SELECT 1 FROM dream.timeslots ts
+        WHERE ts.order_id = o.id
+          AND ts.status = 'UNSCHEDULED'
+          AND ts.slot_kind = 'ONE_ON_ONE'
+          AND (ts.student_profile_id = o.student_profile_id OR orig_sp.status = 'ARCHIVED')
+      )`);
+    } else if (filter.studentProfileId !== undefined) {
+      conditions.push(`o.student_profile_id = $${paramIndex++}`);
+      params.push(filter.studentProfileId);
     }
 
     const limit = Math.min(Math.max(1, filter.limit ?? 50), 200);
@@ -475,8 +554,20 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
       SELECT o.*,
         EXISTS (
           SELECT 1 FROM dream.credit_deduction_order_slices cdo WHERE cdo.order_id = o.id
-        ) AS has_deduction
+        ) AS has_deduction,
+        CASE
+          WHEN o.order_kind = 'ONE_ON_ONE' AND o.status = 'PAID' THEN (
+            SELECT COUNT(*)::int
+            FROM dream.timeslots ts
+            WHERE ts.order_id = o.id
+              AND ts.status = 'UNSCHEDULED'
+              AND ts.slot_kind = 'ONE_ON_ONE'
+              AND (ts.student_profile_id = o.student_profile_id OR orig_sp.status = 'ARCHIVED')
+          )
+          ELSE 0
+        END AS refundable_unscheduled_count
       FROM ${this.fullTableName} o
+      LEFT JOIN dream.student_profiles orig_sp ON orig_sp.id = o.student_profile_id
       WHERE ${conditions.join(' AND ')}
       ORDER BY o.created_at DESC, o.id DESC
       LIMIT $${paramIndex++} OFFSET $${paramIndex++};

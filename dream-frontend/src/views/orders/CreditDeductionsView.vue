@@ -2,7 +2,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { useRoute, useRouter } from 'vue-router';
+import { useRouter } from 'vue-router';
 import { useAuthStore } from '../../stores/auth';
 import {
   DreamBottomSheet,
@@ -17,40 +17,22 @@ import {
   type DreamSelectOption,
 } from '../../components/ui';
 import { parseApiFormError } from '../../utils/apiError';
-import { formatPriceTierIconOnly } from '../../utils/priceTierDisplay';
 import {
-  createDeduction,
   getDeductionDetail,
-  previewDeduction,
   syncDeductions,
-  type BlockingFutureSlotDto,
   type CreditDeductionDetailDto,
   type CreditDeductionDto,
-  type DeductionPreviewDto,
   type DeductionTypeFilter,
-  type UnscheduledTimeslotGroupDto,
 } from '../../api/orders';
+import { getPrivateReadUrl } from '../../api/file';
 import {
-  getPresignedUploadUrl,
-  getPrivateReadUrl,
-  uploadFileToPresignedUrl,
-  type AllowedFileContentType,
-} from '../../api/file';
-import { MAX_PROOF_FILES, prepareProofUploadFile } from '../../utils/proofUpload';
-import {
-  canOperateDeductionGroup,
   collectDeductionHolderOptions,
-  deductionGroupKey,
-  fillPermittedGroupCounts,
-  isValidDeductionRemark,
+  collectDistinctOrderIds,
   matchesDeductionHolder,
   matchesDeductionKeyword,
   matchesDeductionType,
-  parseConfirmTotalLessons,
-  resetAllGroupCounts,
   sortDeductionsDesc,
   summarizeDeductionDetailByHolder,
-  validateDeductionPreConfirm,
 } from '../../utils/creditDeduction';
 import {
   listAdminStudents,
@@ -63,7 +45,6 @@ import { listAdminMonitors, type MonitorProfileDto } from '../../api/staff';
 
 const { t } = useI18n();
 const authStore = useAuthStore();
-const route = useRoute();
 const router = useRouter();
 
 const isStaff = computed(() => authStore.hasAnyRole(['admin', 'monitor']));
@@ -146,15 +127,6 @@ const monitorAccountNameMap = computed(() => {
   return map;
 });
 
-const studentOptions = computed<DreamSelectOption[]>(() =>
-  students.value
-    .filter((s) => s.status !== 'ARCHIVED')
-    .map((s) => ({
-      value: s.id,
-      label: s.nickname,
-    }))
-);
-
 function resolveSubjectName(item: CreditDeductionDto): string {
   if (item.studentProfileId) {
     return studentNameMap.value.get(item.studentProfileId) ?? t('deductions.unnamedStudent');
@@ -181,6 +153,19 @@ function sourceTagLabel(tag: string | null): string {
 function deductionCardVariant(item: CreditDeductionDto): DreamCardVariant {
   if (item.isAdminFallback) return 'amber';
   return 'neutral';
+}
+
+function formatOrderIdsSummary(item: CreditDeductionDto): string {
+  const orderIds = collectDistinctOrderIds(item.detailJson);
+  if (orderIds.length === 1) return orderIds[0];
+  if (orderIds.length > 1) {
+    return t('deductions.multiOrderJointBadge', { count: orderIds.length });
+  }
+  return '';
+}
+
+function goOrdersList(): void {
+  void router.push(isAdmin.value ? '/admin/orders' : '/monitor/orders');
 }
 
 function formatDateTime(iso: string | null): string {
@@ -258,18 +243,7 @@ onMounted(async () => {
   window.addEventListener('online', syncOnlineStatus);
   window.addEventListener('offline', syncOnlineStatus);
   await Promise.all([fetchDeductions(), fetchReferenceData()]);
-  openCreateSheetFromRoute();
 });
-
-/**
- * 路由 query `studentProfileId`：参考数据加载完成后自动打开创建抽屉并预览该学员。
- */
-function openCreateSheetFromRoute(): void {
-  const queryStudentId =
-    typeof route.query.studentProfileId === 'string' ? route.query.studentProfileId : '';
-  if (!queryStudentId) return;
-  openCreateSheet(queryStudentId);
-}
 
 onUnmounted(() => {
   window.removeEventListener('online', syncOnlineStatus);
@@ -409,358 +383,6 @@ async function retryPreviewProof(): Promise<void> {
     await loadProofPreview(previewProofKey.value);
   }
 }
-
-// Create Deduction BottomSheet + Step-2 Blind Confirmation Modal
-const showCreateSheet = ref(false);
-const showBlindConfirmModal = ref(false);
-const createSaving = ref(false);
-const previewLoading = ref(false);
-const createModalError = ref('');
-const blindConfirmError = ref('');
-const createFieldErrors = ref<Record<string, string>>({});
-const selectedStudentId = ref('');
-const previewData = ref<DeductionPreviewDto | null>(null);
-const groupCounts = ref<Record<string, number>>({});
-const financeRemark = ref('');
-const confirmNickname = ref('');
-const confirmTotalLessons = ref('');
-const uploadedProofKeys = ref<string[]>([]);
-const proofUploading = ref(false);
-const proofUploadProgress = ref(0);
-const proofFileInputRef = ref<HTMLInputElement | null>(null);
-
-function groupKey(g: {
-  priceTierPoints: number | null;
-  extraPrepFeePoints: number;
-  holderAccountId: string;
-}): string {
-  return deductionGroupKey(g);
-}
-
-function canOperateGroup(g: Pick<UnscheduledTimeslotGroupDto, 'holderAccountId'>): boolean {
-  return canOperateDeductionGroup(g, {
-    isAdmin: isAdmin.value,
-    currentAccountId: currentAccountId.value,
-  });
-}
-
-/**
- * 非本人持资分组对班长置灰锁定；管理员可代为清退（走兜底凭证）。
- */
-function isGroupLocked(g: UnscheduledTimeslotGroupDto): boolean {
-  if (isAdmin.value) return false;
-  return !g.isOwnedByActor;
-}
-
-const holderGroupedPreview = computed(() => {
-  if (!previewData.value) return [];
-  const map = new Map<string, { holderAccountId: string; holderName: string; groups: UnscheduledTimeslotGroupDto[] }>();
-  for (const g of previewData.value.groups) {
-    const existing = map.get(g.holderAccountId);
-    if (existing) {
-      existing.groups.push(g);
-    } else {
-      map.set(g.holderAccountId, {
-        holderAccountId: g.holderAccountId,
-        holderName: g.holderDisplayName || resolveHolderName(g.holderAccountId),
-        groups: [g],
-      });
-    }
-  }
-  return Array.from(map.values());
-});
-
-const totalAvailableLessons = computed(() => {
-  if (!previewData.value) return 0;
-  return previewData.value.groups.reduce((sum, g) => sum + g.lessonCount, 0);
-});
-
-const totalSelectedLessons = computed(() => {
-  if (!previewData.value) return 0;
-  return previewData.value.groups.reduce(
-    (sum, g) => sum + clampGroupCount(g),
-    0
-  );
-});
-
-const totalSelectedPoints = computed(() => {
-  if (!previewData.value) return 0;
-  return previewData.value.groups.reduce((sum, g) => {
-    const count = clampGroupCount(g);
-    const unit = (g.priceTierPoints ?? 0) + g.extraPrepFeePoints;
-    return sum + count * unit;
-  }, 0);
-});
-
-const remainingLessonsAfterDeduct = computed(() =>
-  Math.max(0, totalAvailableLessons.value - totalSelectedLessons.value)
-);
-
-interface SelectedGroupRow {
-  group: UnscheduledTimeslotGroupDto;
-  lessonCount: number;
-  holderName: string;
-}
-
-function clampGroupCount(g: UnscheduledTimeslotGroupDto): number {
-  const count = Number(groupCounts.value[groupKey(g)] ?? 0);
-  if (!Number.isFinite(count)) return 0;
-  return Math.max(0, Math.min(g.lessonCount, Math.floor(count)));
-}
-
-const selectedGroupRows = computed<SelectedGroupRow[]>(() => {
-  if (!previewData.value) return [];
-  return previewData.value.groups
-    .map((group) => ({
-      group,
-      lessonCount: clampGroupCount(group),
-      holderName: group.holderDisplayName || resolveHolderName(group.holderAccountId),
-    }))
-    .filter((row) => row.lessonCount > 0);
-});
-
-const selectedRequiresFallbackProof = computed(() =>
-  selectedGroupRows.value.some((row) => row.group.requiresAdminFallbackProof)
-);
-
-const blockingFutureSlots = computed<BlockingFutureSlotDto[]>(
-  () => previewData.value?.blockingFutureSlots ?? []
-);
-
-const financeRemarkTooLong = computed(
-  () => financeRemark.value.trim().length > 200
-);
-
-const financeRemarkDisplayError = computed(() => {
-  if (createFieldErrors.value.financeRemark) return createFieldErrors.value.financeRemark;
-  if (financeRemarkTooLong.value) return t('deductions.financeRemarkTooLong');
-  return '';
-});
-
-const canProceedToBlindConfirm = computed(
-  () =>
-    Boolean(previewData.value) &&
-    previewData.value?.hasBlockingFutureSlots !== true &&
-    selectedGroupRows.value.length > 0 &&
-    totalSelectedLessons.value > 0 &&
-    !isOffline.value &&
-    isValidDeductionRemark(financeRemark.value)
-);
-
-function formatBlockingSlot(slot: BlockingFutureSlotDto): string {
-  const monthDay = slot.lessonDate ? slot.lessonDate.slice(5, 10) : '';
-  return `${monthDay} ${slot.startTime} · ${slot.teacherName} · ${slot.teacherMonitorName}`;
-}
-
-function goToCalendarForLeave(): void {
-  if (!selectedStudentId.value) return;
-  void router.push({
-    path: '/calendar',
-    query: { studentProfileId: selectedStudentId.value },
-  });
-}
-
-function clearGroupSelectionError(): void {
-  if (!createFieldErrors.value.groups) return;
-  const next = { ...createFieldErrors.value };
-  delete next.groups;
-  createFieldErrors.value = next;
-}
-
-watch(groupCounts, () => clearGroupSelectionError(), { deep: true });
-
-function stepGroupCount(g: UnscheduledTimeslotGroupDto, delta: number): void {
-  if (!canOperateGroup(g)) return;
-  const key = groupKey(g);
-  const current = Number(groupCounts.value[key] ?? 0);
-  const next = Math.max(0, Math.min(g.lessonCount, current + delta));
-  groupCounts.value[key] = next;
-  clearGroupSelectionError();
-}
-
-function clearAllGroupCounts(): void {
-  if (!previewData.value) return;
-  groupCounts.value = fillPermittedGroupCounts(
-    previewData.value.groups,
-    groupCounts.value,
-    {
-      isAdmin: isAdmin.value,
-      currentAccountId: currentAccountId.value,
-    }
-  );
-}
-
-function resetGroupCounts(): void {
-  if (!previewData.value) return;
-  groupCounts.value = resetAllGroupCounts(previewData.value.groups);
-}
-
-async function handlePreview(): Promise<void> {
-  if (!selectedStudentId.value) return;
-  previewLoading.value = true;
-  createModalError.value = '';
-  try {
-    const res = await previewDeduction(selectedStudentId.value);
-    previewData.value = res;
-    const nextCounts: Record<string, number> = {};
-    for (const g of res.groups) {
-      nextCounts[groupKey(g)] = 0;
-    }
-    groupCounts.value = nextCounts;
-  } catch (err) {
-    createModalError.value = parseApiFormError(err).summary;
-  } finally {
-    previewLoading.value = false;
-  }
-}
-
-watch(selectedStudentId, (nextId, prevId) => {
-  if (showCreateSheet.value && nextId && nextId !== prevId) {
-    void handlePreview();
-  }
-});
-
-function openCreateSheet(prefillStudentId?: string): void {
-  createModalError.value = '';
-  blindConfirmError.value = '';
-  createFieldErrors.value = {};
-  const prefill = typeof prefillStudentId === 'string' ? prefillStudentId : '';
-  const defaultStudentId = studentOptions.value[0]?.value
-    ? String(studentOptions.value[0].value)
-    : '';
-  selectedStudentId.value = '';
-  previewData.value = null;
-  groupCounts.value = {};
-  financeRemark.value = '';
-  confirmNickname.value = '';
-  confirmTotalLessons.value = '';
-  uploadedProofKeys.value = [];
-  showCreateSheet.value = true;
-  const studentId = prefill || defaultStudentId;
-  if (studentId) {
-    selectedStudentId.value = studentId;
-  }
-}
-
-function triggerProofFileSelect(): void {
-  proofFileInputRef.value?.click();
-}
-
-async function handleProofFileSelected(event: Event): Promise<void> {
-  const input = event.target as HTMLInputElement;
-  const file = input.files?.[0];
-  input.value = '';
-  if (!file) return;
-  if (uploadedProofKeys.value.length >= MAX_PROOF_FILES) {
-    createModalError.value = t('m5.proofMaxFiveError');
-    return;
-  }
-
-  proofUploading.value = true;
-  proofUploadProgress.value = 0;
-  createModalError.value = '';
-  try {
-    const preparedFile = await prepareProofUploadFile(file);
-    const contentType = preparedFile.type as AllowedFileContentType;
-    const presigned = await getPresignedUploadUrl({
-      bizType: 'refund_proof',
-      contentType,
-      fileSizeBytes: preparedFile.size,
-      fileName: preparedFile.name,
-    });
-    await uploadFileToPresignedUrl(presigned.uploadUrl, preparedFile, contentType, (pct) => {
-      proofUploadProgress.value = pct;
-    });
-    uploadedProofKeys.value.push(presigned.key);
-  } catch (err) {
-    createModalError.value = parseApiFormError(err).summary;
-  } finally {
-    proofUploading.value = false;
-  }
-}
-
-function openBlindConfirmStep(): void {
-  createModalError.value = '';
-  blindConfirmError.value = '';
-  createFieldErrors.value = {};
-  if (isOffline.value) {
-    createModalError.value = t('deductions.offlineUnavailableHint');
-    return;
-  }
-  const validation = validateDeductionPreConfirm({
-    financeRemark: financeRemark.value,
-    selectedGroups: selectedGroupRows.value.map((row) => ({
-      lessonCount: row.lessonCount,
-      requiresAdminFallbackProof: row.group.requiresAdminFallbackProof,
-    })),
-    proofKeyCount: uploadedProofKeys.value.length,
-  });
-  const errors: Record<string, string> = {};
-  if (!validation.hasSelection) {
-    errors.groups = t('deductions.noSelectionError');
-  }
-  if (!validation.remarkValid) {
-    errors.financeRemark = financeRemarkTooLong.value
-      ? t('deductions.financeRemarkTooLong')
-      : t('deductions.financeRemarkRequired');
-  }
-  if (!validation.proofValid) {
-    errors.proofKeys = t('deductions.proofRequiredError');
-  }
-  if (Object.keys(errors).length > 0) {
-    createFieldErrors.value = errors;
-    return;
-  }
-  confirmNickname.value = '';
-  confirmTotalLessons.value = '';
-  showBlindConfirmModal.value = true;
-}
-
-async function handleCreateDeduction(): Promise<void> {
-  if (!previewData.value) return;
-  blindConfirmError.value = '';
-  createFieldErrors.value = {};
-  if (isOffline.value) {
-    blindConfirmError.value = t('deductions.offlineUnavailableHint');
-    return;
-  }
-  const parsedTotalLessons = parseConfirmTotalLessons(confirmTotalLessons.value);
-  if (parsedTotalLessons === null) {
-    createFieldErrors.value = {
-      confirmTotalLessons: t('deductions.confirmTotalLessonsInvalid'),
-    };
-    return;
-  }
-  createSaving.value = true;
-  try {
-    const groups = previewData.value.groups
-      .map((g) => ({
-        priceTierPoints: g.priceTierPoints ?? 0,
-        extraPrepFeePoints: g.extraPrepFeePoints,
-        holderId: g.holderAccountId,
-        lessonCount: clampGroupCount(g),
-      }))
-      .filter((g) => g.lessonCount > 0 && g.priceTierPoints > 0);
-
-    await createDeduction({
-      studentProfileId: selectedStudentId.value,
-      groups,
-      financeRemark: financeRemark.value.trim(),
-      confirmNickname: confirmNickname.value.trim(),
-      confirmTotalLessons: parsedTotalLessons,
-      proofKeys: uploadedProofKeys.value,
-    });
-    showBlindConfirmModal.value = false;
-    showCreateSheet.value = false;
-    await fetchDeductions();
-  } catch (err) {
-    const parsed = parseApiFormError(err);
-    blindConfirmError.value = parsed.summary;
-    createFieldErrors.value = parsed.fieldErrors;
-  } finally {
-    createSaving.value = false;
-  }
-}
 </script>
 
 <template>
@@ -776,20 +398,22 @@ async function handleCreateDeduction(): Promise<void> {
             {{ t('deductions.syncedAtLabel') }}: {{ formatDateTime(serverTime) }}
           </span>
         </div>
-        <div v-if="isStaff">
-          <DreamButton
-            variant="primary"
-            size="sm"
-            :disabled="isOffline"
-            @click="openCreateSheet()"
-          >
-            {{ t('deductions.newDeductionBtn') }}
-          </DreamButton>
-        </div>
       </div>
     </div>
 
     <div class="mx-auto max-w-3xl px-4 py-4 space-y-3">
+      <!-- Read-only Ledger Banner -->
+      <div
+        v-if="isStaff"
+        data-testid="deductions-readonly-banner"
+        class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50/70 px-4 py-2.5 text-[12px] font-medium text-indigo-900"
+      >
+        <span class="min-w-0 flex-1">{{ t('deductions.ledgerReadonlyBanner') }}</span>
+        <DreamButton variant="compact-pill" tone="indigo" @click="goOrdersList">
+          {{ t('deductions.goOrdersBtn') }}
+        </DreamButton>
+      </div>
+
       <!-- Offline Readonly Banner -->
       <div
         v-if="isOffline"
@@ -897,7 +521,11 @@ async function handleCreateDeduction(): Promise<void> {
                     · {{ item.totalLessons }} {{ t('orders.lessonsUnit') }}
                   </p>
                   <p class="mt-0.5 text-[12px] font-medium text-slate-600">
-                    {{ item.id }} · {{ formatDateTime(item.createdAt) }}
+                    {{ item.id }}
+                    <span v-if="formatOrderIdsSummary(item)" data-testid="deduction-order-id-summary">
+                      · {{ formatOrderIdsSummary(item) }}
+                    </span>
+                    · {{ formatDateTime(item.createdAt) }}
                   </p>
                 </div>
                 <div class="text-right shrink-0">
@@ -1129,338 +757,5 @@ async function handleCreateDeduction(): Promise<void> {
         </DreamButton>
       </template>
     </DreamModal>
-
-    <!-- Create Deduction BottomSheet -->
-    <DreamBottomSheet
-      v-model:visible="showCreateSheet"
-      :title="t('deductions.createSheetTitle')"
-      :error-message="createModalError"
-    >
-      <div class="space-y-4">
-        <div class="flex items-end gap-2">
-          <div class="flex-1">
-            <DreamDrawerSelect
-              v-model="selectedStudentId"
-              :label="t('deductions.studentLabel')"
-              :placeholder="t('deductions.selectStudentPlaceholder')"
-              :options="studentOptions"
-              :error="createFieldErrors.studentProfileId"
-              searchable
-            />
-          </div>
-          <DreamButton variant="secondary" size="sm" :loading="previewLoading" @click="handlePreview">
-            {{ t('deductions.previewBtn') }}
-          </DreamButton>
-        </div>
-
-        <div
-          v-if="previewData && previewData.hasBlockingFutureSlots"
-          class="space-y-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2.5 text-[12px] font-medium text-rose-700"
-        >
-          <p>{{ t('deductions.blockingAlert') }}</p>
-          <div class="space-y-1">
-            <div class="text-[11px] font-bold">{{ t('deductions.blockingListTitle') }}</div>
-            <div
-              v-for="slot in blockingFutureSlots"
-              :key="slot.timeslotId"
-              class="rounded-lg bg-white px-2.5 py-1.5 text-[12px] font-semibold text-rose-800"
-            >
-              {{ formatBlockingSlot(slot) }}
-            </div>
-          </div>
-          <DreamButton variant="secondary" size="sm" @click="goToCalendarForLeave">
-            {{ t('deductions.goCalendarLeaveBtn') }}
-          </DreamButton>
-        </div>
-        <div
-          v-else-if="previewData && previewData.groups.length === 0"
-          class="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-[12px] font-medium text-slate-700"
-        >
-          {{ t('deductions.emptyUnscheduledAssets') }}
-        </div>
-
-        <div v-if="previewData && previewData.groups.length > 0" class="space-y-3">
-          <div class="flex items-center justify-between">
-            <label class="block text-[12px] font-semibold text-slate-700">
-              {{ t('deductions.groupTierLabel') }}
-            </label>
-            <div class="flex items-center gap-3">
-              <DreamButton variant="text-link" @click="resetGroupCounts">
-                {{ t('deductions.resetInputsBtn') }}
-              </DreamButton>
-              <DreamButton variant="text-link" @click="clearAllGroupCounts">
-                {{ t('deductions.clearAllBtn') }}
-              </DreamButton>
-            </div>
-          </div>
-
-          <p
-            v-if="createFieldErrors.groups"
-            class="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[12px] font-medium text-rose-700"
-          >
-            {{ createFieldErrors.groups }}
-          </p>
-
-          <div
-            v-for="holderGroup in holderGroupedPreview"
-            :key="holderGroup.holderAccountId"
-            class="rounded-2xl border border-slate-200 bg-slate-50/70 p-3 space-y-2"
-          >
-            <div class="text-[12px] font-bold text-slate-800">
-              {{ t('orders.holderLabel') }}: {{ holderGroup.holderName }}
-            </div>
-
-            <div
-              v-for="g in holderGroup.groups"
-              :key="groupKey(g)"
-              :class="[
-                'flex items-center justify-between gap-3 rounded-xl bg-white px-3 py-2.5 border border-slate-200/80',
-                isGroupLocked(g)
-                  ? 'opacity-60 bg-slate-100 border-dashed border-slate-300'
-                  : '',
-              ]"
-            >
-              <div class="text-[12px]">
-                <div class="font-semibold text-slate-900">
-                  {{ formatPriceTierIconOnly(g.priceTierPoints) }}
-                  <span v-if="g.extraPrepFeePoints > 0">(+{{ g.extraPrepFeePoints }})</span>
-                </div>
-                <div class="text-slate-600">
-                  {{ g.lessonCount }} {{ t('orders.lessonsUnit') }} · {{ holderGroup.holderName }}
-                </div>
-                <div
-                  v-if="isGroupLocked(g)"
-                  class="mt-1 text-[11px] font-semibold text-slate-600"
-                >
-                  {{
-                    t('deductions.holderLockNotice', {
-                      holder: g.holderDisplayName || holderGroup.holderName,
-                    })
-                  }}
-                </div>
-                <div
-                  v-else-if="g.requiresAdminFallbackProof"
-                  class="mt-1 text-[11px] font-semibold text-amber-800"
-                >
-                  {{ t('deductions.fallbackProofRequiredHint') }}
-                </div>
-              </div>
-
-              <div class="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  :disabled="isGroupLocked(g)"
-                  class="grid h-8 w-8 place-items-center rounded-lg border border-slate-300 bg-white text-[14px] font-bold text-slate-800 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
-                  @click="stepGroupCount(g, -1)"
-                >
-                  −
-                </button>
-                <div class="w-16">
-                  <DreamFormInput
-                    v-model="groupCounts[groupKey(g)]"
-                    type="number"
-                    :disabled="isGroupLocked(g)"
-                    :placeholder="t('deductions.deductCountLabel')"
-                  />
-                </div>
-                <button
-                  type="button"
-                  :disabled="isGroupLocked(g)"
-                  class="grid h-8 w-8 place-items-center rounded-lg border border-slate-300 bg-white text-[14px] font-bold text-slate-800 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
-                  @click="stepGroupCount(g, 1)"
-                >
-                  +
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <!-- Sticky 3-col Live Summary -->
-          <div class="grid grid-cols-3 gap-2 rounded-2xl border border-indigo-200 bg-indigo-50/60 p-3 text-center">
-            <div>
-              <div class="text-[12px] font-medium text-slate-600">{{ t('deductions.summaryDeductLessons') }}</div>
-              <div class="text-[15px] font-bold text-slate-900">
-                {{ totalSelectedLessons }} {{ t('orders.lessonsUnit') }}
-              </div>
-            </div>
-            <div>
-              <div class="text-[12px] font-medium text-slate-600">{{ t('deductions.summaryRefundPoints') }}</div>
-              <div class="text-[15px] font-bold text-indigo-700">
-                {{ totalSelectedPoints }} {{ t('orders.pointsUnit') }}
-              </div>
-            </div>
-            <div>
-              <div class="text-[12px] font-medium text-slate-600">{{ t('deductions.summaryRemainingLessons') }}</div>
-              <div class="text-[15px] font-bold text-slate-900">
-                {{ remainingLessonsAfterDeduct }} {{ t('orders.lessonsUnit') }}
-              </div>
-            </div>
-          </div>
-          <p class="text-center text-[11px] font-medium text-slate-600">
-            {{ t('deductions.refundPointsHint') }}
-          </p>
-        </div>
-
-        <DreamFormInput
-          v-model="financeRemark"
-          :label="t('deductions.financeRemarkLabel')"
-          :placeholder="t('deductions.financeRemarkPlaceholder')"
-          :error="financeRemarkDisplayError"
-        />
-
-        <!-- Proof File Upload -->
-        <div class="space-y-2">
-          <label class="block text-[12px] font-semibold text-slate-700">
-            {{ t('deductions.proofKeysLabel') }}
-          </label>
-          <input
-            ref="proofFileInputRef"
-            type="file"
-            accept="image/webp,image/jpeg,image/png,application/pdf"
-            class="hidden"
-            @change="handleProofFileSelected"
-          />
-          <div class="flex items-center justify-between gap-2">
-            <DreamButton
-              variant="secondary"
-              size="sm"
-              :loading="proofUploading"
-              @click="triggerProofFileSelect"
-            >
-              {{
-                proofUploading
-                  ? t('orders.uploadingProof', { percent: proofUploadProgress })
-                  : t('deductions.uploadProofBtn')
-              }}
-            </DreamButton>
-            <span v-if="uploadedProofKeys.length > 0" class="text-[12px] font-semibold text-emerald-700">
-              {{ t('orders.uploadedProofCount', { count: uploadedProofKeys.length }) }}
-            </span>
-          </div>
-          <p
-            v-if="selectedRequiresFallbackProof"
-            class="text-[11px] font-semibold text-amber-800"
-          >
-            {{ t('deductions.fallbackProofRequiredHint') }}
-          </p>
-          <p
-            v-if="createFieldErrors.proofKeys"
-            class="text-[11px] font-medium text-rose-600"
-          >
-            {{ createFieldErrors.proofKeys }}
-          </p>
-        </div>
-      </div>
-
-      <template #footer>
-        <p
-          v-if="previewData?.hasBlockingFutureSlots === true"
-          data-testid="blocking-slots-footer-hint"
-          class="mb-2 text-center text-[12px] font-medium text-rose-600"
-        >
-          {{ t('deductions.blockingSlotsFooterHint') }}
-        </p>
-        <div class="flex gap-2">
-          <DreamButton variant="secondary" class="flex-1" @click="showCreateSheet = false">
-            {{ t('common.cancel') }}
-          </DreamButton>
-          <DreamButton
-            variant="danger"
-            class="flex-1"
-            :disabled="!canProceedToBlindConfirm"
-            @click="openBlindConfirmStep"
-          >
-            {{ t('deductions.proceedConfirmBtn') }}
-          </DreamButton>
-        </div>
-      </template>
-    </DreamBottomSheet>
-
-    <!-- Step-2 Double-Factor Blind Confirmation Modal -->
-    <DreamModal
-      v-model:visible="showBlindConfirmModal"
-      :title="t('deductions.blindConfirmTitle')"
-      :error-message="blindConfirmError"
-    >
-      <div class="space-y-3">
-        <p class="text-[12px] text-slate-700">{{ t('deductions.blindConfirmDesc') }}</p>
-
-        <div class="space-y-1.5 rounded-xl border border-slate-200 bg-slate-50 p-3 text-[12px]">
-          <div class="font-semibold text-slate-700">
-            {{ t('deductions.blindConfirmSummaryLabel') }}
-          </div>
-          <div
-            v-for="row in selectedGroupRows"
-            :key="groupKey(row.group)"
-            class="text-slate-700"
-          >
-            {{
-              t('deductions.blindConfirmGroupLine', {
-                holder: row.holderName,
-                points: (row.group.priceTierPoints ?? 0) + row.group.extraPrepFeePoints,
-                lessons: row.lessonCount,
-              })
-            }}
-          </div>
-          <div class="pt-1 font-bold text-slate-900">
-            {{
-              t('deductions.blindConfirmTotalsLine', {
-                lessons: totalSelectedLessons,
-                points: totalSelectedPoints,
-              })
-            }}
-          </div>
-          <div class="text-slate-700">
-            {{
-              t('deductions.blindConfirmRemarkLine', {
-                remark: financeRemark.trim(),
-              })
-            }}
-          </div>
-        </div>
-
-        <div
-          class="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2.5 text-[12px] font-semibold text-rose-700"
-        >
-          {{ t('deductions.irreversibleWarning') }}
-        </div>
-
-        <p
-          v-if="isOffline"
-          class="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-[12px] font-semibold text-amber-900"
-        >
-          {{ t('deductions.offlineUnavailableHint') }}
-        </p>
-
-        <DreamFormInput
-          v-model="confirmNickname"
-          :label="t('deductions.confirmNicknameLabel')"
-          :error="createFieldErrors.confirmNickname"
-        />
-        <DreamFormInput
-          v-model="confirmTotalLessons"
-          type="number"
-          :label="t('deductions.confirmTotalLessonsLabel')"
-          :error="createFieldErrors.confirmTotalLessons"
-        />
-      </div>
-      <template #footer>
-        <div class="flex gap-2">
-          <DreamButton variant="secondary" class="flex-1" @click="showBlindConfirmModal = false">
-            {{ t('common.cancel') }}
-          </DreamButton>
-          <DreamButton
-            variant="danger"
-            class="flex-1"
-            :loading="createSaving"
-            :disabled="isOffline"
-            @click="handleCreateDeduction"
-          >
-            {{ t('deductions.submitDeductionBtn') }}
-          </DreamButton>
-        </div>
-      </template>
-    </DreamModal>
-
   </div>
 </template>

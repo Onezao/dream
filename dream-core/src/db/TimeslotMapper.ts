@@ -5,7 +5,7 @@ import { DatabaseService, generateShortUuid } from '@topeetop/shared-core';
 import { BaseMapper } from './BaseMapper.js';
 import { formatDateOnly } from '../types/teacherProfile.types.js';
 import type {
-  FutureScheduledLessonItem,
+  ReverseReallocationCandidateDto,
   TimeslotCancelledReason,
   TimeslotKind,
   TimeslotLeaveState,
@@ -240,7 +240,138 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
   }
 
   /**
-   * Locks UNSCHEDULED 1v1 timeslots for FIFO reallocation (across holders if holderAccountId omitted).
+   * Lists UNSCHEDULED 1v1 timeslots for an order in FIFO creation order.
+   */
+  async listUnscheduledByOrder(
+    orderId: string,
+    client?: PoolClient
+  ): Promise<TimeslotRecord[]> {
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE order_id = $1
+        AND status = 'UNSCHEDULED'
+        AND slot_kind = 'ONE_ON_ONE'
+      ORDER BY created_at ASC, id ASC;
+    `;
+    const rows = await this.executeQuery<TimeslotRow>(sql, [orderId], client);
+    return rows.map(mapRowToTimeslotRecord);
+  }
+
+  /**
+   * Locks UNSCHEDULED 1v1 timeslots for FIFO deduction strictly scoped to a single order,
+   * student, price tier, and extra prep fee.
+   */
+  async lockUnscheduledForOrderFifo(
+    orderId: string,
+    studentProfileId: string,
+    priceTierPoints: number,
+    extraPrepFeePoints: 0 | 10,
+    limit: number,
+    client: PoolClient
+  ): Promise<TimeslotRecord[]> {
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE order_id = $1
+        AND student_profile_id = $2
+        AND status = 'UNSCHEDULED'
+        AND slot_kind = 'ONE_ON_ONE'
+        AND price_tier_points = $3
+        AND extra_prep_fee_points = $4
+      ORDER BY created_at ASC, id ASC
+      LIMIT $5
+      FOR UPDATE;
+    `;
+    const rows = await this.executeQuery<TimeslotRow>(
+      sql,
+      [orderId, studentProfileId, priceTierPoints, extraPrepFeePoints, limit],
+      client
+    );
+    return rows.map(mapRowToTimeslotRecord);
+  }
+
+  /**
+   * Counts future SCHEDULED 1v1 timeslots for a student belonging to orders other than `excludeOrderId`.
+   */
+  async countFutureScheduledOtherOrders(
+    studentProfileId: string,
+    excludeOrderId: string,
+    fromDateUtc8: string,
+    client?: PoolClient
+  ): Promise<number> {
+    const sql = `
+      SELECT COUNT(*)::int AS cnt
+      FROM ${this.fullTableName}
+      WHERE student_profile_id = $1
+        AND order_id <> $2
+        AND status = 'SCHEDULED'
+        AND slot_kind = 'ONE_ON_ONE'
+        AND lesson_date >= $3::date;
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow & { cnt: number | string }>(
+      sql,
+      [studentProfileId, excludeOrderId, fromDateUtc8],
+      client
+    );
+    return row ? Number(row.cnt) : 0;
+  }
+
+  /**
+   * Lists candidate reverse-reallocation buckets where timeslots currently assigned to
+   * `fromStudentProfileId` originally came from a PAID 1v1 order owned by `toStudentProfileId`.
+   */
+  async listReverseReallocationCandidates(
+    fromStudentProfileId: string,
+    toStudentProfileId: string,
+    holderAccountId?: string,
+    client?: PoolClient
+  ): Promise<ReverseReallocationCandidateDto[]> {
+    const params: unknown[] = [fromStudentProfileId, toStudentProfileId];
+    let holderFilter = '';
+    if (holderAccountId !== undefined) {
+      params.push(holderAccountId);
+      holderFilter = `\n        AND ts.holder_account_id = $${params.length}`;
+    }
+
+    const sql = `
+      SELECT
+        ts.order_id,
+        ts.price_tier_points,
+        ts.extra_prep_fee_points,
+        COUNT(*)::int AS refundable_count
+      FROM ${this.fullTableName} ts
+      JOIN dream.course_orders o ON o.id = ts.order_id
+      WHERE ts.student_profile_id = $1
+        AND ts.status = 'UNSCHEDULED'
+        AND ts.slot_kind = 'ONE_ON_ONE'
+        AND o.student_profile_id = $2
+        AND o.status = 'PAID'
+        AND o.order_kind = 'ONE_ON_ONE'${holderFilter}
+      GROUP BY ts.order_id, ts.price_tier_points, ts.extra_prep_fee_points
+      ORDER BY ts.order_id ASC, ts.price_tier_points ASC, ts.extra_prep_fee_points ASC;
+    `;
+
+    const rows = await this.executeQuery<
+      QueryResultRow & {
+        order_id: string;
+        price_tier_points: number | string;
+        extra_prep_fee_points: number | string;
+        refundable_count: number | string;
+      }
+    >(sql, params, client);
+
+    return rows.map((row) => ({
+      orderId: row.order_id,
+      priceTierPoints: Number(row.price_tier_points),
+      extraPrepFeePoints: Number(row.extra_prep_fee_points) === 10 ? 10 : 0,
+      refundableCount: Number(row.refundable_count),
+    }));
+  }
+
+  /**
+   * Locks UNSCHEDULED 1v1 timeslots for FIFO reallocation (across holders if holderAccountId omitted,
+   * optionally restricted to a specific source order).
    */
   async lockUnscheduledForReallocation(
     studentProfileId: string,
@@ -248,13 +379,19 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
     extraPrepFeePoints: 0 | 10,
     limit: number,
     client: PoolClient,
-    holderAccountId?: string
+    holderAccountId?: string,
+    sourceOrderId?: string
   ): Promise<TimeslotRecord[]> {
     const params: unknown[] = [studentProfileId, priceTierPoints, extraPrepFeePoints];
     let holderFilter = '';
     if (holderAccountId !== undefined) {
       params.push(holderAccountId);
       holderFilter = `\n        AND holder_account_id = $${params.length}`;
+    }
+    let orderFilter = '';
+    if (sourceOrderId !== undefined) {
+      params.push(sourceOrderId);
+      orderFilter = `\n        AND order_id = $${params.length}`;
     }
     params.push(limit);
     const limitParamIndex = params.length;
@@ -266,44 +403,12 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
         AND status = 'UNSCHEDULED'
         AND slot_kind = 'ONE_ON_ONE'
         AND price_tier_points = $2
-        AND extra_prep_fee_points = $3${holderFilter}
+        AND extra_prep_fee_points = $3${holderFilter}${orderFilter}
       ORDER BY created_at ASC, id ASC
       LIMIT $${limitParamIndex}
       FOR UPDATE;
     `;
     const rows = await this.executeQuery<TimeslotRow>(sql, params, client);
-    return rows.map(mapRowToTimeslotRecord);
-  }
-
-  /**
-   * Locks UNSCHEDULED 1v1 timeslots for FIFO deduction scoped to a specific holder.
-   */
-  async lockUnscheduledForFifo(
-    studentProfileId: string,
-    priceTierPoints: number,
-    extraPrepFeePoints: 0 | 10,
-    holderAccountId: string,
-    limit: number,
-    client: PoolClient
-  ): Promise<TimeslotRecord[]> {
-    const sql = `
-      SELECT *
-      FROM ${this.fullTableName}
-      WHERE student_profile_id = $1
-        AND status = 'UNSCHEDULED'
-        AND slot_kind = 'ONE_ON_ONE'
-        AND price_tier_points = $2
-        AND extra_prep_fee_points = $3
-        AND holder_account_id = $4
-      ORDER BY created_at ASC, id ASC
-      LIMIT $5
-      FOR UPDATE;
-    `;
-    const rows = await this.executeQuery<TimeslotRow>(
-      sql,
-      [studentProfileId, priceTierPoints, extraPrepFeePoints, holderAccountId, limit],
-      client
-    );
     return rows.map(mapRowToTimeslotRecord);
   }
 
@@ -709,27 +814,6 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
     return row ? Number(row.cnt) : 0;
   }
 
-  async hasFutureScheduledByStudent(
-    studentProfileId: string,
-    fromDateUtc8: string,
-    client?: PoolClient
-  ): Promise<boolean> {
-    const sql = `
-      SELECT 1
-      FROM ${this.fullTableName}
-      WHERE student_profile_id = $1
-        AND status = 'SCHEDULED'
-        AND lesson_date >= $2::date
-      LIMIT 1;
-    `;
-    const row = await this.executeQuerySingle<QueryResultRow>(
-      sql,
-      [studentProfileId, fromDateUtc8],
-      client
-    );
-    return Boolean(row);
-  }
-
   /**
    * Whether the class has any SCHEDULED lesson on or after the given UTC+8 date.
    * Used by the overdue auto-renewal release sweep to only pause auto-renewal when the
@@ -789,47 +873,6 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
       holderDisplayName: '',
       isOwnedByActor: false,
       requiresAdminFallbackProof: false,
-    }));
-  }
-
-  /**
-   * Lists future SCHEDULED lessons for a student on or after the given UTC+8 date
-   * with the assigned teacher ID to explain deduction blocking.
-   */
-  async listFutureScheduledByStudent(
-    studentProfileId: string,
-    fromDateUtc8: string,
-    client?: PoolClient
-  ): Promise<FutureScheduledLessonItem[]> {
-    const sql = `
-      SELECT
-        ts.id AS timeslot_id,
-        ts.lesson_date,
-        TO_CHAR(ts.slot_start_at, 'HH24:MI') AS start_time,
-        TO_CHAR(ts.slot_end_at, 'HH24:MI') AS end_time,
-        COALESCE(ts.current_teacher_id, ts.original_teacher_id) AS teacher_id
-      FROM ${this.fullTableName} ts
-      WHERE ts.student_profile_id = $1
-        AND ts.status = 'SCHEDULED'
-        AND ts.lesson_date >= $2::date
-      ORDER BY ts.lesson_date ASC, ts.slot_start_at ASC, ts.id ASC;
-    `;
-    const rows = await this.executeQuery<
-      QueryResultRow & {
-        timeslot_id: string;
-        lesson_date: Date | string;
-        start_time: string | null;
-        end_time: string | null;
-        teacher_id: string | null;
-      }
-    >(sql, [studentProfileId, fromDateUtc8], client);
-
-    return rows.map((row) => ({
-      timeslotId: row.timeslot_id,
-      lessonDate: normalizeDateOnly(row.lesson_date) ?? '',
-      startTime: normalizeTimeHm(row.start_time) ?? '',
-      endTime: normalizeTimeHm(row.end_time) ?? '',
-      teacherId: row.teacher_id ?? null,
     }));
   }
 

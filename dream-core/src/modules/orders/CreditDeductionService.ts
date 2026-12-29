@@ -9,11 +9,14 @@ import {
 import { AdminAccountMapper } from '../../db/AdminAccountMapper.js';
 import { AuditLogMapper } from '../../db/AuditLogMapper.js';
 import { ClassMapper } from '../../db/ClassMapper.js';
+import { CourseOrderItemMapper } from '../../db/CourseOrderItemMapper.js';
+import { CourseOrderMapper } from '../../db/CourseOrderMapper.js';
 import { CreditDeductionMapper } from '../../db/CreditDeductionMapper.js';
 import { CreditDeductionOrderSliceMapper } from '../../db/CreditDeductionOrderSliceMapper.js';
 import { CreditDeductionProofMapper } from '../../db/CreditDeductionProofMapper.js';
 import { EntityStateLogMapper } from '../../db/EntityStateLogMapper.js';
 import { MonitorProfileMapper } from '../../db/MonitorProfileMapper.js';
+import { PriceTierMapper } from '../../db/PriceTierMapper.js';
 import { StudentProfileMapper } from '../../db/StudentProfileMapper.js';
 import { TeacherProfileMapper } from '../../db/TeacherProfileMapper.js';
 import { TeacherSlotOccupancyMapper } from '../../db/TeacherSlotOccupancyMapper.js';
@@ -32,22 +35,28 @@ import { KeysetSyncHelper } from '../shared/KeysetSyncHelper.js';
 import { KeysetSyncPage, KeysetSyncQuery, KeysetSyncQuerySchema } from '../shared/keyset.types.js';
 import {
   type AdminAccountPort,
-  BlockingFutureSlotDto,
+  ArchivedFallbackHolderDto,
   CreateCreditDeductionInput,
   CreateCreditDeductionSchema,
   CreditDeductionDetailResult,
   CreditDeductionRecord,
   CreditDeductionSliceDetailRecord,
+  DeductionBlockReason,
   DeductionDetailEntry,
-  DeductionPreviewResult,
   DeductionSourceTag,
-  FutureScheduledLessonItem,
   OrderActorContext,
+  OrderDeductionLineDto,
+  OrderDeductionPreviewResult,
+  OrderReallocatedHolderSummary,
   TimeslotRecord,
 } from './orders.types.js';
+import { computeOrderLessonDistribution } from './orderLessonDistribution.js';
 
 export interface CreditDeductionServiceDeps {
   db?: DatabaseService;
+  courseOrderMapper?: CourseOrderMapper;
+  courseOrderItemMapper?: CourseOrderItemMapper;
+  priceTierMapper?: PriceTierMapper;
   creditDeductionMapper?: CreditDeductionMapper;
   sliceMapper?: CreditDeductionOrderSliceMapper;
   proofMapper?: CreditDeductionProofMapper;
@@ -72,6 +81,9 @@ export interface CreditDeductionServiceDeps {
  */
 export class CreditDeductionService {
   private readonly db?: DatabaseService;
+  private readonly courseOrderMapper: CourseOrderMapper;
+  private readonly courseOrderItemMapper: CourseOrderItemMapper;
+  private readonly priceTierMapper: PriceTierMapper;
   private readonly creditDeductionMapper: CreditDeductionMapper;
   private readonly sliceMapper: CreditDeductionOrderSliceMapper;
   private readonly proofMapper: CreditDeductionProofMapper;
@@ -91,6 +103,9 @@ export class CreditDeductionService {
 
   constructor(deps: CreditDeductionServiceDeps = {}) {
     this.db = deps.db;
+    this.courseOrderMapper = deps.courseOrderMapper ?? new CourseOrderMapper(deps.db);
+    this.courseOrderItemMapper = deps.courseOrderItemMapper ?? new CourseOrderItemMapper(deps.db);
+    this.priceTierMapper = deps.priceTierMapper ?? new PriceTierMapper(deps.db);
     this.creditDeductionMapper =
       deps.creditDeductionMapper ?? new CreditDeductionMapper(deps.db);
     this.sliceMapper = deps.sliceMapper ?? new CreditDeductionOrderSliceMapper(deps.db);
@@ -118,178 +133,253 @@ export class CreditDeductionService {
     return defaultExecuteTx(fn);
   }
 
-  /**
-   * Returns unscheduled 1v1 credit summary grouped by `(priceTierPoints, extraPrepFeePoints, holderAccountId)`,
-   * holder display names, admin-fallback flags, and the future scheduled lessons that block deduction.
-   * Enforces monitor-student IDOR scoping (`AC-2B-05`).
-   */
-  async previewDeduction(
-    studentProfileId: string,
-    actor: OrderActorContext
-  ): Promise<DeductionPreviewResult> {
-    if (actor.role !== 'MONITOR' && actor.role !== 'ADMIN') {
-      throw new ApiError('Forbidden', 403, 'FORBIDDEN_STUDENT_ACCESS');
-    }
-
-    const student = await this.studentProfileMapper.findById(studentProfileId);
-    if (!student) {
-      throw new ApiError('Student profile not found', 404, 'STUDENT_NOT_FOUND');
-    }
-
-    if (actor.role === 'MONITOR') {
-      const holdsTimeslot = await this.timeslotMapper.hasHeldOneOnOneTimeslotForStudent(
-        actor.accountId,
-        studentProfileId
-      );
-      if (!holdsTimeslot) {
-        const monitorProfile = await this.monitorProfileMapper.findByAccountId(actor.accountId);
-        const hasDynamicAccess =
-          monitorProfile && monitorProfile.status !== 'RESIGNED'
-            ? await this.studentProfileMapper.hasMonitorDynamicAccess(
-                monitorProfile.id,
-                actor.accountId,
-                studentProfileId
-              )
-            : false;
-        if (!hasDynamicAccess) {
-          throw new ApiError(
-            'Monitor is not authorized to access this student profile',
-            403,
-            'FORBIDDEN_STUDENT_ACCESS'
-          );
-        }
-      }
-    }
-
-    const fromDateUtc8 = this.resolveUtc8Date();
-    const [rawBlockingFutureSlots, rawGroups] = await Promise.all([
-      this.timeslotMapper.listFutureScheduledByStudent(student.id, fromDateUtc8),
-      this.timeslotMapper.listUnscheduledSummaryByStudent(student.id),
-    ]);
-    const blockingFutureSlots = await this.resolveBlockingFutureSlots(rawBlockingFutureSlots);
-
-    const holderInfo = new Map<string, { displayName: string; hasMonitorProfile: boolean }>();
-    const distinctHolders = Array.from(new Set(rawGroups.map((g) => g.holderAccountId)));
-    await Promise.all(
-      distinctHolders.map(async (holderAccountId) => {
-        const monitorProfile = await this.monitorProfileMapper.findByAccountId(holderAccountId);
-        if (monitorProfile) {
-          holderInfo.set(holderAccountId, {
-            displayName: monitorProfile.displayName,
-            hasMonitorProfile: true,
-          });
-          return;
-        }
-        const adminProfile = await this.adminAccountMapper.findByAccountId(holderAccountId);
-        holderInfo.set(holderAccountId, {
-          displayName: adminProfile?.displayName ?? holderAccountId,
-          hasMonitorProfile: false,
-        });
-      })
-    );
-
-    const groups = rawGroups.map((group) => {
-      const info = holderInfo.get(group.holderAccountId);
-      return {
-        ...group,
-        holderDisplayName: info?.displayName ?? group.holderAccountId,
-        isOwnedByActor: group.holderAccountId === actor.accountId,
-        requiresAdminFallbackProof:
-          actor.role === 'ADMIN' &&
-          group.holderAccountId !== actor.accountId &&
-          (info?.hasMonitorProfile ?? false),
-      };
-    });
-
-    return {
-      studentProfileId,
-      studentCanonicalName: student.nickname,
-      hasBlockingFutureSlots: blockingFutureSlots.length > 0,
-      blockingFutureSlots,
-      groups,
-    };
-  }
-
   private resolveUtc8Date(referenceMs?: number): string {
     const shifted = new Date((referenceMs ?? this.now()) + 8 * 60 * 60 * 1000);
     return shifted.toISOString().slice(0, 10);
   }
 
-  private async resolveBlockingFutureSlots(
-    rawSlots: FutureScheduledLessonItem[]
-  ): Promise<BlockingFutureSlotDto[]> {
-    if (rawSlots.length === 0) {
-      return [];
-    }
-
-    const teacherIds = Array.from(
-      new Set(rawSlots.map((slot) => slot.teacherId).filter((id): id is string => Boolean(id)))
-    );
-
-    const teacherMap = new Map<string, { displayName: string; monitorProfileId: string | null }>();
-    if (teacherIds.length > 0) {
-      if (this.entityDisplayCacheService) {
-        const cachedTeachers =
-          await this.entityDisplayCacheService.getTeacherDisplayByIds(teacherIds);
-        for (const [id, teacher] of cachedTeachers.entries()) {
-          teacherMap.set(id, {
-            displayName: teacher.displayName,
-            monitorProfileId: teacher.monitorProfileId ?? null,
-          });
-        }
+  /**
+   * Builds FIFO-ordered deduction line previews grouped by `(priceTierPoints, extraPrepFeePoints)`.
+   */
+  private buildOrderDeductionLines(slots: ReadonlyArray<TimeslotRecord>): OrderDeductionLineDto[] {
+    const grouped = new Map<string, OrderDeductionLineDto>();
+    for (const slot of slots) {
+      if (slot.priceTierPoints === null) {
+        continue;
+      }
+      const key = `${slot.priceTierPoints}:${slot.extraPrepFeePoints}`;
+      const existing = grouped.get(key);
+      if (existing) {
+        existing.refundableCount += 1;
+        existing.slotPointsFifo.push(slot.totalPoints);
       } else {
-        const teachers = await this.teacherProfileMapper.findByIds(teacherIds);
-        for (const [id, teacher] of teachers.entries()) {
-          teacherMap.set(id, {
-            displayName: teacher.displayName,
-            monitorProfileId: teacher.monitorProfileId ?? null,
-          });
-        }
+        grouped.set(key, {
+          priceTierPoints: slot.priceTierPoints,
+          extraPrepFeePoints: slot.extraPrepFeePoints,
+          refundableCount: 1,
+          slotPointsFifo: [slot.totalPoints],
+        });
       }
     }
-
-    const monitorIds = Array.from(
-      new Set(
-        Array.from(teacherMap.values())
-          .map((teacher) => teacher.monitorProfileId)
-          .filter((id): id is string => Boolean(id))
-      )
+    return Array.from(grouped.values()).sort(
+      (a, b) =>
+        a.priceTierPoints - b.priceTierPoints ||
+        a.extraPrepFeePoints - b.extraPrepFeePoints
     );
+  }
 
-    const monitorMap = new Map<string, { displayName: string }>();
-    if (monitorIds.length > 0) {
-      if (this.entityDisplayCacheService) {
-        const cachedMonitors =
-          await this.entityDisplayCacheService.getMonitorDisplayByIds(monitorIds);
-        for (const [id, monitor] of cachedMonitors.entries()) {
-          monitorMap.set(id, { displayName: monitor.displayName });
-        }
-      } else {
-        const monitors = await this.monitorProfileMapper.findByIds(monitorIds);
-        for (const [id, monitor] of monitors.entries()) {
-          monitorMap.set(id, { displayName: monitor.displayName });
-        }
-      }
+  private async resolveHolderInfo(
+    holderAccountId: string,
+    client?: PoolClient
+  ): Promise<{ displayName: string; hasMonitorProfile: boolean }> {
+    const monitorProfile = await this.monitorProfileMapper.findByAccountId(holderAccountId, client);
+    if (monitorProfile) {
+      return { displayName: monitorProfile.displayName, hasMonitorProfile: true };
     }
-
-    return rawSlots.map((slot) => {
-      const teacher = slot.teacherId ? teacherMap.get(slot.teacherId) : undefined;
-      const monitor = teacher?.monitorProfileId
-        ? monitorMap.get(teacher.monitorProfileId)
-        : undefined;
-      return {
-        timeslotId: slot.timeslotId,
-        lessonDate: slot.lessonDate,
-        startTime: slot.startTime,
-        endTime: slot.endTime,
-        teacherName: teacher?.displayName ?? '',
-        teacherMonitorName: monitor?.displayName ?? '',
-      };
-    });
+    const adminProfile = await this.adminAccountMapper.findByAccountId(holderAccountId, client);
+    return {
+      displayName: adminProfile?.displayName ?? holderAccountId,
+      hasMonitorProfile: false,
+    };
   }
 
   /**
-   * Executes an irreversible manual 1v1 credit deduction with blind two-factor verification.
+   * Order-scoped deduction preview returning the 5-state conservation distribution,
+   * FIFO per-slot point sequences, non-blocking future scheduled counts, block reason,
+   * and archived fallback holder candidates when applicable.
+   */
+  async previewOrderDeduction(
+    orderId: string,
+    actor: OrderActorContext
+  ): Promise<OrderDeductionPreviewResult> {
+    if (actor.role !== 'ADMIN' && actor.role !== 'MONITOR') {
+      throw new ApiError('Forbidden', 403, 'FORBIDDEN_NOT_HOLDER');
+    }
+
+    const order = await this.courseOrderMapper.findById(orderId);
+    if (!order) {
+      throw new ApiError('Course order not found', 404, 'ORDER_NOT_FOUND');
+    }
+
+    if (order.orderKind !== 'ONE_ON_ONE' || order.status !== 'PAID' || !order.studentProfileId) {
+      throw new ApiError(
+        'Only paid 1v1 course orders support manual credit deduction',
+        409,
+        'ORDER_NOT_REFUNDABLE'
+      );
+    }
+
+    if (actor.role === 'MONITOR' && order.holderAccountId !== actor.accountId) {
+      throw new ApiError(
+        'Only the funds holder or an administrator can deduct from this order',
+        403,
+        'FORBIDDEN_NOT_HOLDER'
+      );
+    }
+
+    const fromDateUtc8 = this.resolveUtc8Date();
+    const [originalStudent, timeslots, slices, holderInfo, otherOrdersFutureScheduledCount] =
+      await Promise.all([
+        this.studentProfileMapper.findById(order.studentProfileId),
+        this.timeslotMapper.listByOrderId(order.id),
+        this.sliceMapper.listByOrderId(order.id),
+        this.resolveHolderInfo(order.holderAccountId),
+        this.timeslotMapper.countFutureScheduledOtherOrders(
+          order.studentProfileId,
+          order.id,
+          fromDateUtc8
+        ),
+      ]);
+
+    if (!originalStudent) {
+      throw new ApiError('Student profile not found', 404, 'STUDENT_NOT_FOUND');
+    }
+
+    const distribution = computeOrderLessonDistribution(order, timeslots, slices);
+
+    const thisOrderFutureScheduledCount = timeslots.filter(
+      (ts) =>
+        ts.status === 'SCHEDULED' &&
+        ts.slotKind === 'ONE_ON_ONE' &&
+        ts.studentProfileId === originalStudent.id &&
+        Boolean(ts.lessonDate && ts.lessonDate >= fromDateUtc8)
+    ).length;
+
+    const normalUnscheduledSlots = timeslots.filter(
+      (ts) =>
+        ts.status === 'UNSCHEDULED' &&
+        ts.slotKind === 'ONE_ON_ONE' &&
+        ts.studentProfileId === originalStudent.id
+    );
+    const normalLines = this.buildOrderDeductionLines(normalUnscheduledSlots);
+
+    // Collect reallocated holders (all non-CANCELLED slots owned by someone other than original student)
+    const reallocatedByStudent = new Map<string, { totalCount: number; unscheduledCount: number }>();
+    const archivedUnscheduledByStudent = new Map<string, TimeslotRecord[]>();
+    for (const ts of timeslots) {
+      if (ts.status === 'CANCELLED') {
+        continue;
+      }
+      if (!ts.studentProfileId || ts.studentProfileId === originalStudent.id) {
+        continue;
+      }
+      const entry = reallocatedByStudent.get(ts.studentProfileId) ?? {
+        totalCount: 0,
+        unscheduledCount: 0,
+      };
+      entry.totalCount += 1;
+      if (ts.status === 'UNSCHEDULED' && ts.slotKind === 'ONE_ON_ONE') {
+        entry.unscheduledCount += 1;
+        const list = archivedUnscheduledByStudent.get(ts.studentProfileId) ?? [];
+        list.push(ts);
+        archivedUnscheduledByStudent.set(ts.studentProfileId, list);
+      }
+      reallocatedByStudent.set(ts.studentProfileId, entry);
+    }
+
+    const otherStudentIds = Array.from(reallocatedByStudent.keys());
+    const otherStudentMap = new Map<string, { nickname: string; status: string; accountId: string | null }>();
+    await Promise.all(
+      otherStudentIds.map(async (sid) => {
+        const s = await this.studentProfileMapper.findById(sid);
+        if (s) {
+          otherStudentMap.set(sid, {
+            nickname: s.nickname,
+            status: s.status,
+            accountId: s.accountId ?? null,
+          });
+        }
+      })
+    );
+
+    const reallocatedHolders: OrderReallocatedHolderSummary[] = otherStudentIds.map((sid) => {
+      const counts = reallocatedByStudent.get(sid)!;
+      return {
+        studentProfileId: sid,
+        studentCanonicalName: otherStudentMap.get(sid)?.nickname ?? sid,
+        totalCount: counts.totalCount,
+        unscheduledCount: counts.unscheduledCount,
+      };
+    });
+
+    const archivedFallbackHolders: ArchivedFallbackHolderDto[] = [];
+    if (originalStudent.status === 'ARCHIVED') {
+      const fallbackEntries = await Promise.all(
+        Array.from(archivedUnscheduledByStudent.entries()).map(async ([sid, slots]) => {
+          const sibling = otherStudentMap.get(sid);
+          if (
+            !sibling ||
+            sibling.status !== 'ACTIVE' ||
+            !originalStudent.accountId ||
+            sibling.accountId !== originalStudent.accountId
+          ) {
+            return null;
+          }
+          const siblingOtherFuture = await this.timeslotMapper.countFutureScheduledOtherOrders(
+            sid,
+            order.id,
+            fromDateUtc8
+          );
+          return {
+            studentProfileId: sid,
+            studentCanonicalName: sibling.nickname,
+            otherOrdersFutureScheduledCount: siblingOtherFuture,
+            lines: this.buildOrderDeductionLines(slots),
+          };
+        })
+      );
+      for (const entry of fallbackEntries) {
+        if (entry && entry.lines.length > 0) {
+          archivedFallbackHolders.push(entry);
+        }
+      }
+    }
+
+    const canDeductNormal = originalStudent.status !== 'ARCHIVED' && normalLines.length > 0;
+    const archivedFallbackEligible =
+      originalStudent.status === 'ARCHIVED' && archivedFallbackHolders.length > 0;
+
+    let blockReason: DeductionBlockReason | null = null;
+    if (!canDeductNormal && !archivedFallbackEligible) {
+      if (originalStudent.status !== 'ARCHIVED' && distribution.reallocatedUnscheduledCount > 0) {
+        blockReason = 'ONLY_REALLOCATED_REMAINING';
+      } else if (thisOrderFutureScheduledCount > 0) {
+        blockReason = 'ALL_LESSONS_SCHEDULED';
+      } else {
+        blockReason = 'NO_REFUNDABLE_LESSONS';
+      }
+    }
+
+    const requiresAdminFallbackProof =
+      actor.role === 'ADMIN' &&
+      order.holderAccountId !== actor.accountId &&
+      holderInfo.hasMonitorProfile;
+
+    return {
+      orderId: order.id,
+      orderStatus: order.status,
+      orderKind: order.orderKind,
+      originalStudentProfileId: originalStudent.id,
+      originalStudentCanonicalName: originalStudent.nickname,
+      originalStudentStatus: originalStudent.status,
+      holderAccountId: order.holderAccountId,
+      holderDisplayName: holderInfo.displayName,
+      requiresAdminFallbackProof,
+      distribution,
+      thisOrderFutureScheduledCount,
+      otherOrdersFutureScheduledCount,
+      canDeductNormal,
+      archivedFallbackEligible,
+      blockReason,
+      normalLines,
+      reallocatedHolders,
+      archivedFallbackHolders,
+    };
+  }
+
+  /**
+   * Executes an irreversible order-scoped manual 1v1 credit deduction with blind two-factor verification
+   * and strict deadlock-free locking order (`student_profiles` ASC -> `course_orders` -> `timeslots`).
    */
   async createManualDeduction(
     actor: OrderActorContext,
@@ -297,7 +387,7 @@ export class CreditDeductionService {
     traceId?: string
   ): Promise<CreditDeductionRecord> {
     if (actor.role !== 'MONITOR' && actor.role !== 'ADMIN') {
-      throw new ApiError('Forbidden', 403, 'DEDUCTION_HOLDER_FORBIDDEN');
+      throw new ApiError('Forbidden', 403, 'FORBIDDEN_NOT_HOLDER');
     }
 
     const parsed = CreateCreditDeductionSchema.safeParse(input);
@@ -306,91 +396,165 @@ export class CreditDeductionService {
     }
     const data = parsed.data;
 
-    const activeGroups = data.groups.filter((g) => g.lessonCount > 0);
-    const totalLessons = activeGroups.reduce((sum, g) => sum + g.lessonCount, 0);
+    const activeLines = data.lines.filter((line) => line.lessonCount > 0);
+    const totalLessons = activeLines.reduce((sum, line) => sum + line.lessonCount, 0);
     if (totalLessons < 1) {
       throw new ApiError('At least one lesson must be deducted', 400, 'VALIDATION_FAILED');
     }
 
-    const hasOtherHolder = activeGroups.some((g) => g.holderId !== actor.accountId);
-    if (hasOtherHolder && actor.role !== 'ADMIN') {
+    if (data.confirmTotalLessons !== totalLessons) {
       throw new ApiError(
-        'Monitors can only deduct lessons for which they are the funds holder',
-        403,
-        'DEDUCTION_HOLDER_FORBIDDEN'
+        'Two-factor confirmation total lesson count mismatch',
+        400,
+        'DEDUCTION_CONFIRM_MISMATCH'
       );
     }
 
-    // An admin fallback only applies to holders bound to a monitor profile; platform-held
-    // credits and the acting admin's own holdings do not require fallback proof.
-    const fallbackHolders = new Map<string, string>();
-    if (actor.role === 'ADMIN') {
-      for (const group of activeGroups) {
-        if (group.holderId === actor.accountId || fallbackHolders.has(group.holderId)) {
-          continue;
-        }
-        const holderMonitor = await this.monitorProfileMapper.findByAccountId(group.holderId);
-        if (holderMonitor) {
-          fallbackHolders.set(group.holderId, holderMonitor.displayName);
-        }
-      }
-    }
-    const isAdminFallback = fallbackHolders.size > 0;
-    if (isAdminFallback && data.proofKeys.length < 1) {
+    if (data.mode === 'ARCHIVED_REALLOCATED' && !data.targetStudentProfileId) {
       throw new ApiError(
-        'Admin fallback deduction requires at least one proof attachment',
+        'Target student profile ID is required for archived fallback deduction',
         400,
-        'DEDUCTION_PROOF_REQUIRED'
+        'REALLOCATION_TARGET_INVALID'
       );
     }
+
+    // Pre-read order without lock to determine student profile IDs for strict ASC locking
+    const preReadOrder = await this.courseOrderMapper.findById(data.orderId);
+    if (!preReadOrder) {
+      throw new ApiError('Course order not found', 404, 'ORDER_NOT_FOUND');
+    }
+    if (
+      preReadOrder.orderKind !== 'ONE_ON_ONE' ||
+      preReadOrder.status !== 'PAID' ||
+      !preReadOrder.studentProfileId
+    ) {
+      throw new ApiError(
+        'Only paid 1v1 course orders support manual credit deduction',
+        409,
+        'ORDER_NOT_REFUNDABLE'
+      );
+    }
+
+    const originalStudentId = preReadOrder.studentProfileId;
+    const studentIdsToLock =
+      data.mode === 'ARCHIVED_REALLOCATED' &&
+      data.targetStudentProfileId &&
+      data.targetStudentProfileId !== originalStudentId
+        ? [originalStudentId, data.targetStudentProfileId].sort((a, b) =>
+            a < b ? -1 : a > b ? 1 : 0
+          )
+        : [originalStudentId];
 
     let preparedNotification: PreparedDispatchHandle | null = null;
 
     const deduction = await this.runTx(async (client) => {
-      const student = await this.studentProfileMapper.findByIdForUpdate(
-        data.studentProfileId,
-        client
-      );
-      if (!student) {
-        throw new ApiError('Student profile not found', 404, 'VALIDATION_FAILED');
+      // 1. Lock student_profiles in ascending ID order
+      const lockedStudents = new Map<string, Awaited<ReturnType<StudentProfileMapper['findByIdForUpdate']>>>();
+      for (const sid of studentIdsToLock) {
+        const stu = await this.studentProfileMapper.findByIdForUpdate(sid, client);
+        lockedStudents.set(sid, stu);
       }
 
-      if (
-        data.confirmNickname !== student.nickname ||
-        data.confirmTotalLessons !== totalLessons
-      ) {
-        throw new ApiError(
-          'Two-factor confirmation nickname or total lesson count mismatch',
-          400,
-          'DEDUCTION_CONFIRM_MISMATCH'
-        );
+      // 2. Lock course_order
+      const order = await this.courseOrderMapper.findByIdForUpdate(data.orderId, client);
+      if (!order) {
+        throw new ApiError('Course order not found', 404, 'ORDER_NOT_FOUND');
       }
-
-      const hasFuture = await this.timeslotMapper.hasFutureScheduledByStudent(
-        student.id,
-        this.resolveUtc8Date(),
-        client
-      );
-      if (hasFuture) {
+      if (order.orderKind !== 'ONE_ON_ONE' || order.status !== 'PAID' || !order.studentProfileId) {
         throw new ApiError(
-          'Cannot deduct credits while future scheduled lessons exist',
+          'Only paid 1v1 course orders support manual credit deduction',
           409,
-          'DEDUCTION_FUTURE_SLOTS_BLOCKING'
+          'ORDER_NOT_REFUNDABLE'
         );
       }
 
+      // 3. Validate holder permission
+      if (actor.role === 'MONITOR' && order.holderAccountId !== actor.accountId) {
+        throw new ApiError(
+          'Only the funds holder or an administrator can deduct from this order',
+          403,
+          'FORBIDDEN_NOT_HOLDER'
+        );
+      }
+
+      // 4. Determine admin fallback proof requirement
+      const holderInfo = await this.resolveHolderInfo(order.holderAccountId, client);
+      const isAdminFallback =
+        actor.role === 'ADMIN' &&
+        order.holderAccountId !== actor.accountId &&
+        holderInfo.hasMonitorProfile;
+      if (isAdminFallback && data.proofKeys.length < 1) {
+        throw new ApiError(
+          'Admin fallback deduction requires at least one proof attachment',
+          400,
+          'DEDUCTION_PROOF_REQUIRED'
+        );
+      }
+
+      // 5. Validate mode & blind confirmation
+      const originalStudent = lockedStudents.get(order.studentProfileId) ?? null;
+      if (!originalStudent) {
+        throw new ApiError('Student profile not found', 404, 'STUDENT_NOT_FOUND');
+      }
+
+      let actualStudent = originalStudent;
+      const isArchivedFallback = data.mode === 'ARCHIVED_REALLOCATED';
+
+      if (isArchivedFallback) {
+        if (originalStudent.status !== 'ARCHIVED') {
+          throw new ApiError(
+            'Archived fallback deduction is only allowed when the original student is archived',
+            409,
+            'ARCHIVED_FALLBACK_NOT_ALLOWED'
+          );
+        }
+        const targetId = data.targetStudentProfileId!;
+        const targetStudent = lockedStudents.get(targetId) ?? null;
+        if (
+          !targetStudent ||
+          targetStudent.status !== 'ACTIVE' ||
+          !originalStudent.accountId ||
+          targetStudent.accountId !== originalStudent.accountId ||
+          targetStudent.id === originalStudent.id
+        ) {
+          throw new ApiError(
+            'Target student must be an active sibling in the same family',
+            400,
+            'REALLOCATION_TARGET_INVALID'
+          );
+        }
+        if (data.confirmValue !== order.id) {
+          throw new ApiError(
+            'Two-factor confirmation order ID mismatch',
+            400,
+            'DEDUCTION_CONFIRM_MISMATCH'
+          );
+        }
+        actualStudent = targetStudent;
+      } else {
+        if (data.confirmValue !== originalStudent.nickname) {
+          throw new ApiError(
+            'Two-factor confirmation nickname mismatch',
+            400,
+            'DEDUCTION_CONFIRM_MISMATCH'
+          );
+        }
+      }
+
+      // 6. Lock & cancel UNSCHEDULED timeslots strictly scoped to this order in FIFO order.
+      // Future scheduled lessons intentionally do NOT block order-scoped deduction.
       const cancelledSlots: TimeslotRecord[] = [];
-      for (const group of activeGroups) {
-        const locked = await this.timeslotMapper.lockUnscheduledForFifo(
-          student.id,
-          group.priceTierPoints,
-          group.extraPrepFeePoints,
-          group.holderId,
-          group.lessonCount,
+      for (const line of activeLines) {
+        const locked = await this.timeslotMapper.lockUnscheduledForOrderFifo(
+          order.id,
+          actualStudent.id,
+          line.priceTierPoints,
+          line.extraPrepFeePoints,
+          line.lessonCount,
           client
         );
 
-        if (locked.length < group.lessonCount) {
+        if (locked.length < line.lessonCount) {
           throw new ApiError(
             'Insufficient unscheduled lessons for deduction',
             409,
@@ -414,32 +578,16 @@ export class CreditDeductionService {
         priceTierPoints: s.priceTierPoints,
         extraPrepFeePoints: s.extraPrepFeePoints,
         totalPoints: s.totalPoints,
+        actualStudentProfileId: actualStudent.id,
+        originalStudentProfileId: originalStudent.id,
+        originalStudentCanonicalName: originalStudent.nickname,
+        isArchivedFallback,
       }));
-
-      const sliceMap = new Map<
-        string,
-        { orderId: string; holderAccountId: string; lessonCount: number; points: number }
-      >();
-      for (const slot of cancelledSlots) {
-        const key = `${slot.orderId}:${slot.holderAccountId}`;
-        const existing = sliceMap.get(key);
-        if (existing) {
-          existing.lessonCount += 1;
-          existing.points += slot.totalPoints;
-        } else {
-          sliceMap.set(key, {
-            orderId: slot.orderId,
-            holderAccountId: slot.holderAccountId,
-            lessonCount: 1,
-            points: slot.totalPoints,
-          });
-        }
-      }
 
       const deduction = await this.creditDeductionMapper.create(
         {
           deductionKind: 'ONE_ON_ONE_MANUAL',
-          studentProfileId: student.id,
+          studentProfileId: actualStudent.id,
           totalLessons: cancelledSlots.length,
           totalPoints,
           financeRemark: data.financeRemark,
@@ -452,7 +600,14 @@ export class CreditDeductionService {
 
       await this.sliceMapper.bulkInsert(
         deduction.id,
-        Array.from(sliceMap.values()),
+        [
+          {
+            orderId: order.id,
+            holderAccountId: order.holderAccountId,
+            lessonCount: cancelledSlots.length,
+            points: totalPoints,
+          },
+        ],
         client
       );
 
@@ -468,7 +623,15 @@ export class CreditDeductionService {
           toStatus: 'EFFECTIVE',
           actorAccountId: actor.accountId,
           reason: 'ONE_ON_ONE_MANUAL_DEDUCTION',
-          contextJson: { totalLessons: deduction.totalLessons, totalPoints, isAdminFallback },
+          contextJson: {
+            orderId: order.id,
+            deductionMode: data.mode,
+            originalStudentProfileId: originalStudent.id,
+            actualStudentProfileId: actualStudent.id,
+            totalLessons: deduction.totalLessons,
+            totalPoints,
+            isAdminFallback,
+          },
           traceId: traceId ?? null,
         },
         client
@@ -482,7 +645,10 @@ export class CreditDeductionService {
           targetType: 'CREDIT_DEDUCTION',
           targetId: deduction.id,
           afterState: {
-            studentProfileId: student.id,
+            orderId: order.id,
+            deductionMode: data.mode,
+            originalStudentProfileId: originalStudent.id,
+            studentProfileId: actualStudent.id,
             totalLessons: deduction.totalLessons,
             totalPoints,
             isAdminFallback,
@@ -493,32 +659,54 @@ export class CreditDeductionService {
       );
 
       if (isAdminFallback && this.m4NotificationPort?.isReady()) {
-        const notificationItems: NotificationDispatchItem[] = [];
-        for (const [holderAccountId, holderDisplayName] of fallbackHolders) {
-          notificationItems.push(
-            this.buildAdminFallbackNotification({
-              recipientAccountId: holderAccountId,
-              businessView: 'MONITOR',
-              holderDisplayName,
-              studentNickname: student.nickname,
-              deduction,
-              financeRemark: data.financeRemark,
-            })
-          );
+        const distinctTierPoints = Array.from(
+          new Set(
+            cancelledSlots
+              .map((s) => s.priceTierPoints)
+              .filter((p): p is number => p !== null)
+          )
+        );
+        let priceTierIcon: string | null = null;
+        if (distinctTierPoints.length === 1) {
+          try {
+            const tiers = await this.priceTierMapper.listAll(client);
+            const matched = tiers.find((t) => t.points === distinctTierPoints[0]);
+            priceTierIcon = matched?.icon ?? null;
+          } catch {
+            priceTierIcon = null;
+          }
         }
+
+        const studentDisplay = isArchivedFallback
+          ? `${actualStudent.nickname} (order student: ${originalStudent.nickname})`
+          : actualStudent.nickname;
+        const notificationItems: NotificationDispatchItem[] = [
+          this.buildAdminFallbackNotification({
+            recipientAccountId: order.holderAccountId,
+            businessView: 'MONITOR',
+            holderDisplayName: holderInfo.displayName,
+            studentNickname: studentDisplay,
+            orderId: order.id,
+            deduction,
+            financeRemark: data.financeRemark,
+            priceTierIcon,
+          }),
+        ];
 
         if (actor.isPermanentMasterAdmin !== true && this.adminAccountPort) {
           const masterAccountId =
             await this.adminAccountPort.getPermanentMasterAdminAccountId(client);
-          if (masterAccountId && !fallbackHolders.has(masterAccountId)) {
+          if (masterAccountId && masterAccountId !== order.holderAccountId) {
             notificationItems.push(
               this.buildAdminFallbackNotification({
                 recipientAccountId: masterAccountId,
                 businessView: 'ADMIN',
-                holderDisplayName: Array.from(fallbackHolders.values()).join(', '),
-                studentNickname: student.nickname,
+                holderDisplayName: holderInfo.displayName,
+                studentNickname: studentDisplay,
+                orderId: order.id,
                 deduction,
                 financeRemark: data.financeRemark,
+                priceTierIcon,
               })
             );
           }
@@ -547,16 +735,20 @@ export class CreditDeductionService {
     businessView: 'MONITOR' | 'ADMIN';
     holderDisplayName: string;
     studentNickname: string;
+    orderId: string;
     deduction: CreditDeductionRecord;
     financeRemark: string;
+    priceTierIcon?: string | null;
   }): NotificationDispatchItem {
     const {
       recipientAccountId,
       businessView,
       holderDisplayName,
       studentNickname,
+      orderId,
       deduction,
       financeRemark,
+      priceTierIcon,
     } = params;
     const tierPoints =
       deduction.totalLessons > 0 && deduction.totalPoints % deduction.totalLessons === 0
@@ -564,6 +756,7 @@ export class CreditDeductionService {
         : null;
     const price: PriceDisplayInput = {
       tierPoints,
+      priceTierIcon: priceTierIcon ?? null,
       totalLessons: deduction.totalLessons,
       totalPoints: deduction.totalPoints,
     };
@@ -575,7 +768,7 @@ export class CreditDeductionService {
       businessView,
       isGroupClass: false,
       payload: {
-        orderNo: deduction.id,
+        orderNo: orderId,
         student: { canonicalEnglishName: studentNickname },
         holderDisplayName,
         deductedLessonCount: deduction.totalLessons,
