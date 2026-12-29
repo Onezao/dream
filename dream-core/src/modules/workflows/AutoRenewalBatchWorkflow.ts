@@ -475,6 +475,7 @@ export class AutoRenewalBatchWorkflow {
     // Resolve the effective unit price and line-item tier id.
     let priceTierId: string | null = null;
     let itemTierPoints: number | null = null;
+    let itemTierIcon: string | null = null;
     let pricing: { expectedPoints: number } | { error: 'NO_EFFECTIVE_TIER' };
 
     if (kind === 'ONE_ON_ONE') {
@@ -484,6 +485,14 @@ export class AutoRenewalBatchWorkflow {
       );
       priceTierId = tier.priceTierId;
       itemTierPoints = tier.pricePoints;
+      if (priceTierId && typeof this.priceTierMapper.findById === 'function') {
+        try {
+          const tierRecord = await this.priceTierMapper.findById(priceTierId);
+          itemTierIcon = tierRecord?.icon ?? null;
+        } catch {
+          itemTierIcon = null;
+        }
+      }
       pricing = computeRenewalPricing({
         kind,
         lessonCount: pattern.lessonCount,
@@ -653,6 +662,8 @@ export class AutoRenewalBatchWorkflow {
     summary.generatedOrderCount += 1;
     summary.reservedHoldCount += transactionResult.reservedCount;
 
+    const iconPatch = itemTierIcon ? { priceTierIcon: itemTierIcon } : {};
+
     await this.notifyAfterCommit({
       type: 'FIRST_BILL',
       orderId: transactionResult.orderId,
@@ -661,6 +672,7 @@ export class AutoRenewalBatchWorkflow {
       holderAccountId,
       parentAccountId,
       classId,
+      ...iconPatch,
     });
 
     if (transactionResult.holdSkipReason === 'ZERO_FREE_WEEKS') {
@@ -673,6 +685,7 @@ export class AutoRenewalBatchWorkflow {
         parentAccountId,
         classId,
         cycleStart: nextCycleStartDate,
+        ...iconPatch,
       });
     } else if (
       transactionResult.holdSkipReason === 'PARTIAL_CONFLICT_SKIPPED' &&
@@ -689,6 +702,7 @@ export class AutoRenewalBatchWorkflow {
         classId,
         skippedWeeks: transactionResult.holdSkippedWeeks,
         teacherMonitorAccountId: monitorAccountId,
+        ...iconPatch,
       });
     }
 

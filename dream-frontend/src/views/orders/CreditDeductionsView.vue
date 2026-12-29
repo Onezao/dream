@@ -17,6 +17,7 @@ import {
   type DreamSelectOption,
 } from '../../components/ui';
 import { parseApiFormError } from '../../utils/apiError';
+import { formatPriceTierIconOnly } from '../../utils/priceTierDisplay';
 import {
   createDeduction,
   getDeductionDetail,
@@ -1221,7 +1222,7 @@ async function handleCreateDeduction(): Promise<void> {
             >
               <div class="text-[12px]">
                 <div class="font-semibold text-slate-900">
-                  {{ g.priceTierPoints ?? 0 }} {{ t('orders.pointsUnit') }}
+                  {{ formatPriceTierIconOnly(g.priceTierPoints) }}
                   <span v-if="g.extraPrepFeePoints > 0">(+{{ g.extraPrepFeePoints }})</span>
                 </div>
                 <div class="text-slate-600">
@@ -1352,6 +1353,13 @@ async function handleCreateDeduction(): Promise<void> {
       </div>
 
       <template #footer>
+        <p
+          v-if="previewData?.hasBlockingFutureSlots === true"
+          data-testid="blocking-slots-footer-hint"
+          class="mb-2 text-center text-[12px] font-medium text-rose-600"
+        >
+          {{ t('deductions.blockingSlotsFooterHint') }}
+        </p>
         <div class="flex gap-2">
           <DreamButton variant="secondary" class="flex-1" @click="showCreateSheet = false">
             {{ t('common.cancel') }}

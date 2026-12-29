@@ -9,6 +9,7 @@ export interface UserPreferenceRow extends QueryResultRow {
   account_id: string;
   locale: 'zh-CN' | 'en-US';
   timezone: string;
+  parent_browse_unlocked_at: Date | null;
   created_at: Date;
   updated_at: Date;
 }
@@ -18,6 +19,7 @@ export interface UserPreferenceRecord {
   accountId: string;
   locale: 'zh-CN' | 'en-US';
   timezone: string;
+  parentBrowseUnlockedAt: Date | null;
 }
 
 export class UserPreferenceMapper extends BaseMapper<UserPreferenceRow> {
@@ -28,14 +30,14 @@ export class UserPreferenceMapper extends BaseMapper<UserPreferenceRow> {
   }
 
   /**
-   * 按账号 ID 查询用户语言与时区偏好
+   * Finds user locale, timezone, and persisted browse unlock preference by account ID.
    */
   async findByAccountId(
     accountId: string,
     client?: PoolClient
   ): Promise<UserPreferenceRecord | null> {
     const sql = `
-      SELECT id, account_id, locale, timezone, created_at, updated_at
+      SELECT id, account_id, locale, timezone, parent_browse_unlocked_at, created_at, updated_at
       FROM ${this.fullTableName}
       WHERE account_id = $1
       LIMIT 1;
@@ -51,11 +53,12 @@ export class UserPreferenceMapper extends BaseMapper<UserPreferenceRow> {
       accountId: row.account_id,
       locale: row.locale,
       timezone: row.timezone,
+      parentBrowseUnlockedAt: row.parent_browse_unlocked_at ?? null,
     };
   }
 
   /**
-   * 创建或更新用户语言与时区偏好
+   * Creates or updates user locale and timezone preferences without overwriting parent_browse_unlocked_at.
    */
   async upsertPreference(
     accountId: string,
@@ -98,6 +101,36 @@ export class UserPreferenceMapper extends BaseMapper<UserPreferenceRow> {
       accountId: row.account_id,
       locale: row.locale,
       timezone: row.timezone,
+      parentBrowseUnlockedAt: row.parent_browse_unlocked_at ?? null,
     };
+  }
+
+  /**
+   * Idempotently persists the irreversible parent browse unlock timestamp for an account.
+   */
+  async markParentBrowseUnlocked(
+    accountId: string,
+    defaultLocale: 'zh-CN' | 'en-US' = 'zh-CN',
+    client?: PoolClient
+  ): Promise<void> {
+    const id = generateShortUuid();
+    const sql = `
+      INSERT INTO ${this.fullTableName} (
+        id,
+        account_id,
+        locale,
+        timezone,
+        parent_browse_unlocked_at,
+        created_at,
+        updated_at
+      ) VALUES (
+        $1, $2, $3, 'Asia/Shanghai', NOW(), NOW(), NOW()
+      )
+      ON CONFLICT (account_id) DO UPDATE SET
+        parent_browse_unlocked_at = COALESCE(dream.user_preferences.parent_browse_unlocked_at, NOW()),
+        updated_at = NOW();
+    `;
+
+    await this.executeQuery(sql, [id, accountId, defaultLocale], client);
   }
 }

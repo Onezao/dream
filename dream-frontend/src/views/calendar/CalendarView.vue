@@ -5,6 +5,8 @@ import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { Icon as TIcon } from 'tdesign-mobile-vue';
 import { useAuthStore } from '../../stores/auth';
+import { formatPriceTierIconOnly } from '../../utils/priceTierDisplay';
+import { useParentBrowseGateStore } from '../../stores/parentBrowseGate';
 import { useProfileStore } from '../../stores/profile';
 import { usePageHeaderStore } from '../../stores/pageHeader';
 import {
@@ -131,6 +133,7 @@ const { t, tm, locale } = useI18n();
 const route = useRoute();
 const router = useRouter();
 const authStore = useAuthStore();
+const gateStore = useParentBrowseGateStore();
 const profileStore = useProfileStore();
 const pageHeaderStore = usePageHeaderStore();
 const calendarStore = useCalendarStore();
@@ -442,7 +445,7 @@ const quickBookHasCrossTierMismatch = computed(() => {
 
 const quickBookCrossTierLabel = computed(() =>
   quickBookStudentTiers.value
-    .map((tier) => `${tier.priceTierPoints} Pts × ${tier.unscheduledCount}`)
+    .map((tier) => `${formatPriceTierIconOnly(tier.priceTierPoints)} × ${tier.unscheduledCount}`)
     .join(' / ')
 );
 
@@ -960,16 +963,11 @@ const studentUnscheduledItems = computed<StudentUnscheduledSummaryItem[]>(() => 
 });
 
 function formatUnscheduledSummaryItem(item: StudentUnscheduledSummaryItem): string {
+  const icon = formatPriceTierIconOnly(item.priceTierPoints);
   if (item.extraPrepFeePoints === 10) {
-    return t('calendar.unscheduledSummaryItemWithPrep', {
-      points: item.priceTierPoints,
-      count: item.count,
-    });
+    return `${icon} (+${item.extraPrepFeePoints}) × ${item.count}`;
   }
-  return t('calendar.unscheduledSummaryItem', {
-    points: item.priceTierPoints,
-    count: item.count,
-  });
+  return `${icon} × ${item.count}`;
 }
 
 const studentNameMap = computed(() => {
@@ -1395,15 +1393,21 @@ function handleCellClick(cell: CalendarGridCellDto, dayWeekday?: number): void {
 
   if (isParentTeacherPickMode.value) {
     if (cell.color === 'GREEN_OPEN' && !cell.isReadOnly && !cell.conflictReason) {
-      parentTempTarget.value = { lessonDate: cell.lessonDate, slotStartAt: cell.slotStartAt };
-      parentTempSheetVisible.value = true;
+      const target = { lessonDate: cell.lessonDate, slotStartAt: cell.slotStartAt };
+      void gateStore.requestBrowseAction(() => {
+        parentTempTarget.value = target;
+        parentTempSheetVisible.value = true;
+      });
     }
     return;
   }
 
   if (isParentStudentTempBookable(cell)) {
-    parentTempTarget.value = { lessonDate: cell.lessonDate, slotStartAt: cell.slotStartAt };
-    parentTempSheetVisible.value = true;
+    const target = { lessonDate: cell.lessonDate, slotStartAt: cell.slotStartAt };
+    void gateStore.requestBrowseAction(() => {
+      parentTempTarget.value = target;
+      parentTempSheetVisible.value = true;
+    });
     return;
   }
 
@@ -3256,7 +3260,7 @@ async function loadOptions(): Promise<void> {
       teacherOptions.value = teachers.map((item) => ({
         value: item.id,
         label: item.displayName,
-        subLabel: item.priceTierPoints ? `${item.priceTierPoints} Pts` : undefined,
+        subLabel: item.priceTierPoints ? formatPriceTierIconOnly(item.priceTierPoints, item.priceTierIcon) : undefined,
       }));
       studentOptions.value = students.map((item) => ({
         value: item.id,
@@ -3768,7 +3772,7 @@ onMounted(() => {
           type="button"
           data-testid="parent-teacher-pick-back"
           class="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-[12px] font-semibold text-indigo-800 hover:bg-indigo-100"
-          @click="router.push('/parent/teachers')"
+          @click="gateStore.requestBrowseNavigation(router, '/parent/teachers')"
         >
           &lt; {{ t('calendar.parentBooking.backToTeachers') }}
         </button>
@@ -4389,11 +4393,7 @@ onMounted(() => {
               v-if="calendarStore.grid?.teacherMeta?.priceTierPoints !== null && calendarStore.grid?.teacherMeta?.priceTierPoints !== undefined"
               class="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-indigo-700"
             >
-              {{
-                t('calendar.teachersLoad.stickyTierBadge', {
-                  points: calendarStore.grid.teacherMeta.priceTierPoints,
-                })
-              }}
+              {{ formatPriceTierIconOnly(calendarStore.grid.teacherMeta.priceTierPoints) }}
             </span>
           </div>
           <div v-if="currentTeacherLoadItem" class="flex items-center gap-2">
@@ -5765,7 +5765,7 @@ onMounted(() => {
           {{
             t('calendar.preSchedule.otherTiersReference', {
               summary: preScheduleOtherTiersRef
-                .map((item) => `${item.priceTierPoints}×${item.count}`)
+                .map((item) => `${formatPriceTierIconOnly(item.priceTierPoints)}×${item.count}`)
                 .join(' / '),
             })
           }}

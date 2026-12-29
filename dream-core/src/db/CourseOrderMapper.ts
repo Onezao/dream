@@ -1200,6 +1200,33 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
     return this.hasPaidOrderByParentAccountWithKind(parentAccountId, 'ONE_ON_ONE', client);
   }
 
+  /**
+   * Finds the holder account ID from the latest PENDING_CONFIRM order belonging to the given students.
+   * Single-table probe used for parent browse gate monitor contact resolution.
+   */
+  async findLatestPendingHolderAccountIdByStudentIds(
+    studentProfileIds: string[],
+    client?: PoolClient
+  ): Promise<string | null> {
+    if (studentProfileIds.length === 0) {
+      return null;
+    }
+    const sql = `
+      SELECT holder_account_id
+      FROM ${this.fullTableName}
+      WHERE status = 'PENDING_CONFIRM'
+        AND student_profile_id = ANY($1::varchar[])
+      ORDER BY created_at DESC, id DESC
+      LIMIT 1;
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow & { holder_account_id: string }>(
+      sql,
+      [studentProfileIds],
+      client
+    );
+    return row ? row.holder_account_id : null;
+  }
+
   private async hasPaidOrderByParentAccountWithKind(
     parentAccountId: string,
     orderKind: OrderKind | null,

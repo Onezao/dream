@@ -7,6 +7,8 @@ import DreamCard from '../../components/ui/DreamCard.vue';
 import DreamFormInput from '../../components/ui/DreamFormInput.vue';
 import DreamModal from '../../components/ui/DreamModal.vue';
 import { parseApiFormError } from '../../utils/apiError';
+import { usePriceTierStore } from '../../stores/priceTier';
+import { formatPriceTierWithPoints } from '../../utils/priceTierDisplay';
 import {
   createAdminPriceTier,
   deleteAdminPriceTier,
@@ -15,7 +17,10 @@ import {
   type PriceTierDto,
 } from '../../api/staff';
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
+const priceTierStore = usePriceTierStore();
+
+const RECOMMENDED_ICONS = ['🍬', '🍭', '⭐', '💎', '👑', '🔥', '🚀', '🌸', '🎯', '🏅'];
 
 const loading = ref(false);
 const saving = ref(false);
@@ -42,6 +47,7 @@ const createModalError = ref('');
 const createFieldErrors = ref<Record<string, string>>({});
 const createForm = ref({
   points: 10,
+  icon: '🍬',
 });
 
 type ConfirmActionType = 'disable' | 'enable' | 'delete';
@@ -63,7 +69,7 @@ async function loadTiers(): Promise<void> {
 }
 
 function openCreateModal(): void {
-  createForm.value = { points: 10 };
+  createForm.value = { points: 10, icon: '🍬' };
   createModalError.value = '';
   createFieldErrors.value = {};
   showCreateModal.value = true;
@@ -73,8 +79,12 @@ async function submitCreate(): Promise<void> {
   createModalError.value = '';
   const errors: Record<string, string> = {};
   const pts = Number(createForm.value.points);
+  const icon = createForm.value.icon.trim();
   if (!Number.isInteger(pts) || pts < 1 || pts > 200) {
     errors.points = t('staff.validationPointsRange');
+  }
+  if (!icon || /\d/.test(icon)) {
+    errors.icon = t('errors.INVALID_PRICE_TIER_ICON');
   }
   if (Object.keys(errors).length > 0) {
     createFieldErrors.value = errors;
@@ -88,16 +98,18 @@ async function submitCreate(): Promise<void> {
   try {
     await createAdminPriceTier({
       points: pts,
+      icon,
       labelZh: `${pts}积分`,
       labelEn: `${pts} Pts`,
     });
     showCreateModal.value = false;
-    createForm.value = { points: 10 };
+    createForm.value = { points: 10, icon: '🍬' };
     successMessage.value = t('staff.tierCreated');
-    await loadTiers();
+    await Promise.all([loadTiers(), priceTierStore.forceRefresh()]);
   } catch (err) {
     const parsed = parseApiFormError(err, {
       points: t('staff.pointsLabel'),
+      icon: t('staff.tierIconLabel'),
     });
     createFieldErrors.value = parsed.fieldErrors;
     createModalError.value =
@@ -122,7 +134,9 @@ const confirmModalTitle = computed(() => {
 
 const confirmModalDesc = computed(() => {
   const tier = confirmTargetTier.value;
-  const label = tier ? `${tier.labelZh} / ${tier.labelEn}` : '';
+  const label = tier
+    ? formatPriceTierWithPoints(tier.points, locale.value, tier.icon)
+    : '';
   if (confirmActionType.value === 'disable') {
     return t('staff.tierDisableConfirmDesc', { label });
   }
@@ -150,7 +164,7 @@ async function submitConfirmAction(): Promise<void> {
     }
     showConfirmModal.value = false;
     confirmTargetTier.value = null;
-    await loadTiers();
+    await Promise.all([loadTiers(), priceTierStore.forceRefresh()]);
   } catch (err) {
     confirmModalError.value = err instanceof Error ? err.message : t('common.saveFailed');
   } finally {
@@ -217,10 +231,7 @@ onMounted(() => {
               <div class="min-w-0">
                 <div class="flex flex-wrap items-center gap-2">
                   <span class="text-[16px] font-bold text-slate-900">
-                    {{ tier.labelZh }}
-                  </span>
-                  <span class="text-[12px] font-semibold text-slate-500">
-                    ({{ tier.labelEn }})
+                    {{ formatPriceTierWithPoints(tier.points, locale, tier.icon) }}
                   </span>
                   <span
                     class="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[12px] font-bold text-emerald-700"
@@ -282,10 +293,7 @@ onMounted(() => {
               <div class="min-w-0">
                 <div class="flex flex-wrap items-center gap-2">
                   <span class="text-[16px] font-bold text-slate-900">
-                    {{ tier.labelZh }}
-                  </span>
-                  <span class="text-[12px] font-semibold text-slate-500">
-                    ({{ tier.labelEn }})
+                    {{ formatPriceTierWithPoints(tier.points, locale, tier.icon) }}
                   </span>
                   <span
                     class="rounded-full border border-slate-300 bg-white px-2.5 py-0.5 text-[12px] font-bold text-slate-600"
@@ -350,12 +358,41 @@ onMounted(() => {
           </span>
         </div>
 
+        <div class="space-y-2">
+          <div class="px-0.5 text-[12px] font-bold text-slate-600">
+            {{ t('staff.tierIconQuickPickLabel') }}
+          </div>
+          <div class="flex flex-wrap gap-1.5">
+            <button
+              v-for="emoji in RECOMMENDED_ICONS"
+              :key="emoji"
+              type="button"
+              :class="[
+                'flex h-10 w-10 items-center justify-center rounded-xl border text-[18px] transition',
+                createForm.icon === emoji
+                  ? 'border-indigo-500 bg-indigo-50 ring-1 ring-indigo-500'
+                  : 'border-slate-200 bg-white hover:bg-slate-50',
+              ]"
+              @click="createForm.icon = emoji"
+            >
+              {{ emoji }}
+            </button>
+          </div>
+          <DreamFormInput
+            v-model="createForm.icon"
+            required
+            :label="t('staff.tierIconLabel')"
+            :placeholder="t('staff.tierIconPlaceholder')"
+            :error="createFieldErrors.icon"
+          />
+        </div>
+
         <div class="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-[12px] text-slate-600">
           <div class="font-medium text-slate-500">
             {{ t('staff.tierPreviewLabel') }}
           </div>
           <div class="mt-0.5 text-[14px] font-bold text-slate-900">
-            {{ Number(createForm.points) || 0 }}{{ t('orders.pointsUnit') }} / {{ Number(createForm.points) || 0 }} Pts
+            {{ formatPriceTierWithPoints(Number(createForm.points) || 0, locale, createForm.icon) }}
           </div>
         </div>
 

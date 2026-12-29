@@ -102,6 +102,21 @@ describe('M1 Phase 0 default composition-root wiring', () => {
         if (accountId === 'accTeacher01') return teacherSnapshot;
         return adminSnapshot;
       }),
+      verifyPermanentMasterAdminFromDb: jest.fn(async (accountId: string) => {
+        if (accountId !== 'accAdmin0001') {
+          throw Object.assign(new Error('Permanent master admin privilege required'), {
+            statusCode: 403,
+            code: 'PERMANENT_MASTER_ADMIN_REQUIRED',
+          });
+        }
+        return {
+          id: 'admAcc000001',
+          accountId: 'accAdmin0001',
+          displayName: 'Admin A',
+          isPermanentPrimary: true,
+          status: 'ACTIVE',
+        };
+      }),
     } as unknown as jest.Mocked<IdentityContextService>;
 
     app = await buildApp({

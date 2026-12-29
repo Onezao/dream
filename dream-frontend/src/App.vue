@@ -14,19 +14,22 @@
       <router-view />
     </div>
     <BottomTabBar />
+    <ParentBrowseLockedModal />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, watch } from 'vue';
+import { computed, onMounted, onUnmounted, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { Toast } from 'tdesign-mobile-vue';
 import { useI18n } from 'vue-i18n';
 import WorkspaceHeader from './components/WorkspaceHeader.vue';
 import BottomTabBar from './components/BottomTabBar.vue';
+import ParentBrowseLockedModal from './components/workspace/ParentBrowseLockedModal.vue';
 import { useAuthStore } from './stores/auth';
 import { useBadgeStore } from './stores/badge';
 import { usePageHeaderStore } from './stores/pageHeader';
+import { usePriceTierStore } from './stores/priceTier';
 import { UPDATE_NOTICE_KEY } from './utils/pwaLifecycle';
 import { shouldShowTestEnvBanner } from './utils/pwaUiLogic';
 
@@ -39,6 +42,7 @@ const router = useRouter();
 const authStore = useAuthStore();
 const badgeStore = useBadgeStore();
 const pageHeaderStore = usePageHeaderStore();
+const priceTierStore = usePriceTierStore();
 
 const showBottomTabs = computed(
   () =>
@@ -63,10 +67,35 @@ watch(
       void badgeStore.refresh('all');
     } else {
       badgeStore.destroyRealtimeBadges();
+      priceTierStore.reset();
     }
   },
   { immediate: true }
 );
+
+watch(
+  () => authStore.primaryRole,
+  (role) => {
+    if (role === 'teacher') {
+      priceTierStore.reset();
+    } else if (authStore.isLoggedIn) {
+      void priceTierStore.ensureLoaded();
+    }
+  },
+  { immediate: true }
+);
+
+function handleVisibilityChange(): void {
+  if (
+    typeof document !== 'undefined' &&
+    document.visibilityState === 'visible' &&
+    authStore.isLoggedIn &&
+    authStore.dreamContextStatus === 'ready' &&
+    !authStore.canBrowseParentHall
+  ) {
+    void authStore.fetchDreamContext();
+  }
+}
 
 onMounted(() => {
   // A forced version reload lands on the role home page, so the one-shot
@@ -78,6 +107,16 @@ onMounted(() => {
     }
   } catch {
     // A blocked session store must not break the app shell.
+  }
+
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+  }
+});
+
+onUnmounted(() => {
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', handleVisibilityChange);
   }
 });
 </script>

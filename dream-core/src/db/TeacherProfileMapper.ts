@@ -142,6 +142,7 @@ export class TeacherProfileMapper extends BaseMapper<TeacherProfileRow> {
         tp.*,
         mp.display_name AS monitor_display_name,
         pt.points AS price_tier_points,
+        pt.icon AS price_tier_icon,
         pt.label_zh AS price_tier_label_zh,
         pt.label_en AS price_tier_label_en
       FROM ${this.fullTableName} tp
@@ -559,6 +560,7 @@ export class TeacherProfileMapper extends BaseMapper<TeacherProfileRow> {
         tp.*,
         mp.display_name AS monitor_display_name,
         pt.points AS price_tier_points,
+        pt.icon AS price_tier_icon,
         pt.label_zh AS price_tier_label_zh,
         pt.label_en AS price_tier_label_en
       FROM ${this.fullTableName} tp
@@ -593,6 +595,7 @@ export class TeacherProfileMapper extends BaseMapper<TeacherProfileRow> {
         tp.*,
         mp.display_name AS monitor_display_name,
         pt.points AS price_tier_points,
+        pt.icon AS price_tier_icon,
         pt.label_zh AS price_tier_label_zh,
         pt.label_en AS price_tier_label_en
       FROM ${this.fullTableName} tp
@@ -617,6 +620,7 @@ export class TeacherProfileMapper extends BaseMapper<TeacherProfileRow> {
         tp.*,
         mp.display_name AS monitor_display_name,
         pt.points AS price_tier_points,
+        pt.icon AS price_tier_icon,
         pt.label_zh AS price_tier_label_zh,
         pt.label_en AS price_tier_label_en
       FROM ${this.fullTableName} tp

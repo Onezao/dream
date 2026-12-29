@@ -17,6 +17,7 @@ import {
   DissolveGroupClassSchema,
   LearningProgressAuthPort,
   LearningProgressService,
+  ParentBrowseGateService,
   ParentOpenClassService,
   SaveLearningProgressConfigSchema,
   SearchClassStudentCandidatesQuerySchema,
@@ -29,6 +30,7 @@ import {
 } from '@topeetop/dream-core';
 import {
   authenticateAndResolveProfile,
+  createRequireParentBrowseUnlocked,
   requireRole,
   verifyActiveAccount,
 } from '../middlewares/auth.middleware.js';
@@ -45,6 +47,7 @@ export interface ClassesCoursewareRouteOptions {
   learningProgressAuthPort?: LearningProgressAuthPort;
   systemConfigService?: SystemConfigService;
   parentOpenClassService?: ParentOpenClassService;
+  parentBrowseGateService?: ParentBrowseGateService;
 }
 
 const IdParamsSchema = z.object({
@@ -112,6 +115,9 @@ export const classesCoursewareRoutes: FastifyPluginAsync<ClassesCoursewareRouteO
     parentOpenClassService: options?.parentOpenClassService,
   });
 
+  const requireParentBrowseUnlocked = createRequireParentBrowseUnlocked(
+    options?.parentBrowseGateService ?? new ParentBrowseGateService()
+  );
   const server = fastify.withTypeProvider<ZodTypeProvider>();
   server.addHook('preHandler', authenticateAndResolveProfile);
 
@@ -119,11 +125,18 @@ export const classesCoursewareRoutes: FastifyPluginAsync<ClassesCoursewareRouteO
   // Parent Open Group Classes (M1C)
   // ==========================================
 
-  server.get('/parent/open-classes', controller.listParentOpenClasses);
+  server.get(
+    '/parent/open-classes',
+    {
+      preHandler: [requireParentBrowseUnlocked],
+    },
+    controller.listParentOpenClasses
+  );
 
   server.get(
     '/parent/open-classes/:id/contact',
     {
+      preHandler: [requireParentBrowseUnlocked],
       schema: { params: ParentOpenClassIdParamsSchema },
     },
     controller.getParentOpenClassContact

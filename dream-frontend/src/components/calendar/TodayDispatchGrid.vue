@@ -12,6 +12,7 @@ import {
 } from '../../utils/todayDispatch';
 import { isExpiredNoLessonSlot, resolveEffectiveEmptyColor } from '../../utils/slotExpiry';
 import { DreamButton } from '../ui';
+import { formatPriceTierIconOnly } from '../../utils/priceTierDisplay';
 
 const props = defineProps<{
   visibleTimeSlots: string[];
@@ -285,7 +286,7 @@ function formatCompareTierText(col: DispatchGridColumn): string {
     : t('dispatch.compareNotTaught');
   const tierText =
     meta.priceTierPoints !== null
-      ? t('dispatch.compareTierPoints', { points: meta.priceTierPoints })
+      ? formatPriceTierIconOnly(meta.priceTierPoints)
       : t('dispatch.compareTierUnset');
   return `${taughtText} · ${tierText}`;
 }

@@ -5,7 +5,13 @@ import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { useAuthStore } from '../../stores/auth';
 import { usePageHeaderStore } from '../../stores/pageHeader';
+import { usePriceTierStore } from '../../stores/priceTier';
 import { useProfileStore } from '../../stores/profile';
+import {
+  formatPriceTierIconOnly,
+  formatPriceTierWithPoints,
+  sortPriceTiersAsc,
+} from '../../utils/priceTierDisplay';
 import ParentOpenClassesSection from '../../components/classes/ParentOpenClassesSection.vue';
 import { DreamImagePreviewModal } from '../../components/ui';
 import DreamBottomSheet from '../../components/ui/DreamBottomSheet.vue';
@@ -30,9 +36,7 @@ import {
   getTeacherClassinQrKey,
   ImageUploadValidationError,
   listAdminMonitors,
-  listAdminPriceTiers,
   listAdminTeachers,
-  listMonitorPriceTiers,
   listMonitorTeachers,
   lookupTeacherAccountByEmail,
   resignAdminTeacher,
@@ -482,12 +486,29 @@ function createEmptySlots(): SlotsByDayMap {
 
 function formatTierLabel(
   points?: number | null,
-  labelZh?: string | null,
-  labelEn?: string | null
+  _labelZh?: string | null,
+  _labelEn?: string | null,
+  directIcon?: string | null
+): string {
+  if (!points && !directIcon) return '';
+  return formatPriceTierIconOnly(points, directIcon);
+}
+
+function formatTierDualLabel(
+  points?: number | null,
+  directIcon?: string | null
 ): string {
   if (!points) return '';
-  return locale.value === 'en-US' ? labelEn || `${points}` : labelZh || `${points}`;
+  return formatPriceTierWithPoints(points, locale.value, directIcon);
 }
+
+const isEditingUnboundDraft = computed(() =>
+  Boolean(
+    editingTeacherObj.value &&
+      editingTeacherObj.value.status === 'PENDING_BIND' &&
+      !editingTeacherObj.value.accountId
+  )
+);
 
 function teacherCardVariant(status: string): DreamCardVariant {
   if (status === 'RESIGNING' || status === 'PENDING_RESIGN' || status === 'PENDING_BIND') {
@@ -840,18 +861,20 @@ async function loadData(): Promise<void> {
       templateVersion.value = tpl.version;
       showTemplateEditor.value = true;
     } else if (viewMode.value === 'admin') {
+      const priceTierStore = usePriceTierStore();
       const [teachers, tiers, monitorList] = await Promise.all([
         listAdminTeachers(),
-        listAdminPriceTiers(),
+        priceTierStore.ensureLoaded(),
         listAdminMonitors(),
       ]);
       staffTeachers.value = teachers;
       priceTiers.value = tiers;
       monitors.value = monitorList;
     } else if (viewMode.value === 'monitor') {
+      const priceTierStore = usePriceTierStore();
       const [teachers, tiers] = await Promise.all([
         listMonitorTeachers(),
-        listMonitorPriceTiers(),
+        priceTierStore.ensureLoaded(),
       ]);
       staffTeachers.value = teachers;
       priceTiers.value = tiers;
@@ -1186,6 +1209,9 @@ async function saveTeacher(): Promise<void> {
         galleryPhotos: galleryPhotosPayload,
         classinQrKey: teacherForm.value.classinQrKey,
         videoKey: teacherForm.value.videoKey,
+        ...(isEditingUnboundDraft.value && teacherForm.value.currentPriceTierId
+          ? { currentPriceTierId: teacherForm.value.currentPriceTierId }
+          : {}),
       };
       if (viewMode.value === 'monitor') {
         await updateMonitorTeacher(editingTeacherId.value, basePayload);
@@ -1423,22 +1449,14 @@ function formatTierById(tierId?: string | null): string {
   if (!tierId) return '';
   const tier = priceTiers.value.find((item) => item.id === tierId);
   if (!tier) return '';
-  return formatTierLabel(tier.points, tier.labelZh, tier.labelEn);
+  return formatTierDualLabel(tier.points, tier.icon);
 }
 
 function formatPendingTierOnly(schedule: PendingTeacherPriceScheduleSummary): string {
-  return (
-    formatTierLabel(
-      schedule.toPriceTierPoints,
-      schedule.toPriceTierLabelZh,
-      schedule.toPriceTierLabelEn
-    ) ||
-    (locale.value === 'en-US'
-      ? schedule.toPriceTierLabelEn || schedule.toPriceTierLabelZh
-      : schedule.toPriceTierLabelZh || schedule.toPriceTierLabelEn) ||
-    formatTierById(schedule.toPriceTierId) ||
-    schedule.toPriceTierId
-  );
+  if (schedule.toPriceTierPoints) {
+    return formatTierDualLabel(schedule.toPriceTierPoints, schedule.toPriceTierIcon);
+  }
+  return formatTierById(schedule.toPriceTierId) || schedule.toPriceTierId;
 }
 
 function formatPendingScheduleSummary(schedule: PendingTeacherPriceScheduleSummary): string {
@@ -1655,7 +1673,7 @@ onBeforeUnmount(() => {
           class="flex flex-wrap items-center gap-2"
         >
           <DreamButton
-            v-if="viewMode === 'admin'"
+            v-if="viewMode === 'admin' && authStore.isPermanentPrimary"
             variant="secondary"
             @click="router.push('/admin/price-tiers')"
           >
@@ -1940,7 +1958,8 @@ onBeforeUnmount(() => {
                 formatTierLabel(
                   teacher.priceTierPoints,
                   teacher.priceTierLabelZh,
-                  teacher.priceTierLabelEn
+                  teacher.priceTierLabelEn,
+                  teacher.priceTierIcon
                 )
               }}
             </span>
@@ -2123,7 +2142,8 @@ onBeforeUnmount(() => {
                         formatTierLabel(
                           teacher.priceTierPoints,
                           teacher.priceTierLabelZh,
-                          teacher.priceTierLabelEn
+                          teacher.priceTierLabelEn,
+                          teacher.priceTierIcon
                         )
                       }}
                     </span>
@@ -2208,7 +2228,7 @@ onBeforeUnmount(() => {
               {{ t('staff.weeklyTemplateBtn') }}
             </DreamButton>
             <DreamButton
-              v-if="viewMode === 'admin'"
+              v-if="viewMode === 'admin' && authStore.isPermanentPrimary"
               variant="compact-pill"
               tone="indigo"
               @click="openPricingModal(teacher)"
@@ -2337,24 +2357,24 @@ onBeforeUnmount(() => {
             :error="teacherFieldErrors.displayName"
           />
 
-          <div v-if="!editingTeacherId && (viewMode === 'admin' || viewMode === 'monitor')">
+          <div v-if="(!editingTeacherId || isEditingUnboundDraft) && (viewMode === 'admin' || viewMode === 'monitor')">
             <DreamDrawerSelect
               v-model="teacherForm.currentPriceTierId"
               required
-              :label="t('staff.priceTier')"
+              :label="isEditingUnboundDraft ? t('staff.draftPriceTierEditableLabel') : t('staff.priceTier')"
               :placeholder="t('staff.selectPriceTier')"
               :error="teacherFieldErrors.currentPriceTierId"
               :options="
-                priceTiers.map((tier) => ({
+                sortPriceTiersAsc(priceTiers).map((tier) => ({
                   value: tier.id,
-                  label: formatTierLabel(tier.points, tier.labelZh, tier.labelEn),
+                  label: formatTierLabel(tier.points, tier.labelZh, tier.labelEn, tier.icon),
                 }))
               "
             />
           </div>
 
           <div
-            v-else-if="editingTeacherId && viewMode === 'admin'"
+            v-else-if="editingTeacherId && (viewMode === 'admin' || viewMode === 'monitor')"
             class="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5"
           >
             <div class="min-w-0">
@@ -2367,13 +2387,19 @@ onBeforeUnmount(() => {
                     ? formatTierLabel(
                         editingTeacherObj.priceTierPoints,
                         editingTeacherObj.priceTierLabelZh,
-                        editingTeacherObj.priceTierLabelEn
+                        editingTeacherObj.priceTierLabelEn,
+                        editingTeacherObj.priceTierIcon
                       )
                     : '—'
                 }}
               </div>
             </div>
-            <DreamButton variant="compact-pill" tone="indigo" @click="openPricingFromEdit">
+            <DreamButton
+              v-if="viewMode === 'admin' && authStore.isPermanentPrimary"
+              variant="compact-pill"
+              tone="indigo"
+              @click="openPricingFromEdit"
+            >
               {{ t('staff.adjustPriceQuickBtn') }}
             </DreamButton>
           </div>
@@ -2738,10 +2764,9 @@ onBeforeUnmount(() => {
             <span class="font-bold text-slate-900">
               {{
                 pricingTeacherObj?.priceTierPoints
-                  ? formatTierLabel(
+                  ? formatTierDualLabel(
                       pricingTeacherObj.priceTierPoints,
-                      pricingTeacherObj.priceTierLabelZh,
-                      pricingTeacherObj.priceTierLabelEn
+                      pricingTeacherObj.priceTierIcon
                     )
                   : '—'
               }}
@@ -2772,9 +2797,9 @@ onBeforeUnmount(() => {
           :placeholder="t('staff.selectPriceTier')"
           :error="pricingFieldErrors.priceTierId"
           :options="
-            priceTiers.map((tier) => ({
+            sortPriceTiersAsc(priceTiers).map((tier) => ({
               value: tier.id,
-              label: formatTierLabel(tier.points, tier.labelZh, tier.labelEn),
+              label: formatTierDualLabel(tier.points, tier.icon),
             }))
           "
         />

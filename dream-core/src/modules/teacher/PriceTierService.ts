@@ -20,16 +20,61 @@ export interface PriceTierServiceDeps {
   priceTierMapper?: PriceTierMapper;
   auditLogMapper?: AuditLogMapper;
   priceTierUsageCheckPort?: PriceTierUsageCheckPort;
+  now?: () => number;
+}
+
+const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+const EXTENDED_PICTOGRAPHIC_REGEX = /\p{Extended_Pictographic}/u;
+const KEYCAP_FORBIDDEN_REGEX = /[0-9#*]/;
+const VARIATION_SELECTOR_REGEX = /\uFE0F/g;
+
+/**
+ * Strips variation selector U+FE0F so visually identical emoji variants collide on uniqueness checks.
+ */
+export function normalizePriceTierIcon(icon: string): string {
+  return icon.trim().replace(VARIATION_SELECTOR_REGEX, '');
 }
 
 /**
- * Domain service managing teacher price tiers, uniqueness, active-tier protection, and fail-closed deletion.
+ * Validates that a price tier icon is exactly one non-numeric emoji grapheme.
+ */
+export function validateAndNormalizePriceTierIcon(rawIcon: string): {
+  icon: string;
+  normalizedIcon: string;
+} {
+  const trimmed = rawIcon.trim();
+  const segments = Array.from(GRAPHEME_SEGMENTER.segment(trimmed));
+  if (
+    segments.length !== 1 ||
+    !EXTENDED_PICTOGRAPHIC_REGEX.test(trimmed) ||
+    KEYCAP_FORBIDDEN_REGEX.test(trimmed)
+  ) {
+    throw new ApiError(
+      'Price tier icon must be a single non-numeric emoji',
+      400,
+      'INVALID_PRICE_TIER_ICON'
+    );
+  }
+  return {
+    icon: trimmed,
+    normalizedIcon: normalizePriceTierIcon(trimmed),
+  };
+}
+
+/**
+ * Domain service managing teacher price tiers, uniqueness, active-tier protection,
+ * fail-closed deletion, and serverless-safe minute-bucket catalog caching.
  */
 export class PriceTierService {
   private readonly db?: DatabaseService;
   private readonly priceTierMapper: PriceTierMapper;
   private readonly auditLogMapper: AuditLogMapper;
   private readonly priceTierUsageCheckPort: PriceTierUsageCheckPort;
+  private readonly now: () => number;
+
+  private catalogCache: { bucket: number; data: PriceTierRecord[] } | null = null;
+  private catalogInflight: { bucket: number; epoch: number; promise: Promise<PriceTierRecord[]> } | null = null;
+  private catalogEpoch = 0;
 
   constructor(deps: PriceTierServiceDeps = {}) {
     this.db = deps.db;
@@ -37,6 +82,7 @@ export class PriceTierService {
     this.auditLogMapper = deps.auditLogMapper ?? new AuditLogMapper(deps.db);
     this.priceTierUsageCheckPort =
       deps.priceTierUsageCheckPort ?? new FailClosedPriceTierUsageCheckStub();
+    this.now = deps.now ?? (() => Date.now());
   }
 
   private async runTx<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
@@ -47,10 +93,59 @@ export class PriceTierService {
   }
 
   /**
-   * Lists all non-deleted price tiers ordered by points ascending.
+   * Invalidates the in-memory minute-bucket catalog cache for this instance.
+   */
+  invalidateCatalogCache(): void {
+    this.catalogEpoch += 1;
+    this.catalogCache = null;
+    this.catalogInflight = null;
+  }
+
+  /**
+   * Lists all non-deleted price tiers directly from DB ordered by points ascending (never cached).
    */
   async listAll(): Promise<PriceTierRecord[]> {
     return this.priceTierMapper.listAll();
+  }
+
+  /**
+   * Lists all non-deleted price tiers ordered by points ascending via serverless-safe
+   * minute-bucket memory cache with single-flight deduplication.
+   */
+  async listCatalog(): Promise<PriceTierRecord[]> {
+    const minuteBucket = Math.floor(this.now() / 60_000);
+    if (this.catalogCache && this.catalogCache.bucket === minuteBucket) {
+      return this.catalogCache.data;
+    }
+    if (
+      this.catalogInflight &&
+      this.catalogInflight.bucket === minuteBucket &&
+      this.catalogInflight.epoch === this.catalogEpoch
+    ) {
+      return this.catalogInflight.promise;
+    }
+
+    const epochAtStart = this.catalogEpoch;
+    const loadPromise = this.priceTierMapper
+      .listAll()
+      .then((rows) => {
+        if (this.catalogEpoch === epochAtStart) {
+          this.catalogCache = { bucket: minuteBucket, data: rows };
+        }
+        return rows;
+      })
+      .finally(() => {
+        if (
+          this.catalogInflight &&
+          this.catalogInflight.bucket === minuteBucket &&
+          this.catalogInflight.epoch === epochAtStart
+        ) {
+          this.catalogInflight = null;
+        }
+      });
+
+    this.catalogInflight = { bucket: minuteBucket, epoch: epochAtStart, promise: loadPromise };
+    return loadPromise;
   }
 
   /**
@@ -61,7 +156,8 @@ export class PriceTierService {
   }
 
   /**
-   * Creates a new price tier after validating points uniqueness.
+   * Creates a new price tier after validating single non-numeric emoji, points uniqueness,
+   * and normalized icon uniqueness.
    */
   async createTier(
     actorAccountId: string,
@@ -70,10 +166,20 @@ export class PriceTierService {
   ): Promise<PriceTierRecord> {
     const parsed = CreatePriceTierSchema.safeParse(rawInput);
     if (!parsed.success) {
+      const iconIssue = parsed.error.issues.some((issue) => issue.path[0] === 'icon');
+      if (iconIssue && parsed.error.issues.length === 1) {
+        throw new ApiError(
+          'Price tier icon must be a single non-numeric emoji',
+          400,
+          'INVALID_PRICE_TIER_ICON'
+        );
+      }
       throw new ApiError('Validation failed', 400, 'VALIDATION_FAILED', parsed.error.flatten());
     }
 
-    return this.runTx(async (client) => {
+    const { icon, normalizedIcon } = validateAndNormalizePriceTierIcon(parsed.data.icon);
+
+    const created = await this.runTx(async (client) => {
       const existing = await this.priceTierMapper.listAll(client);
       if (existing.some((tier) => tier.points === parsed.data.points)) {
         throw new ApiError(
@@ -83,11 +189,27 @@ export class PriceTierService {
         );
       }
 
-      let created: PriceTierRecord;
+      const iconExistsInList = existing.some(
+        (tier) => normalizePriceTierIcon(tier.icon ?? '') === normalizedIcon
+      );
+      const iconExistsInDb =
+        typeof this.priceTierMapper.existsByIcon === 'function'
+          ? await this.priceTierMapper.existsByIcon(normalizedIcon, client)
+          : false;
+      if (iconExistsInList || iconExistsInDb) {
+        throw new ApiError(
+          'Price tier icon is already in use',
+          409,
+          'PRICE_TIER_ICON_EXISTS'
+        );
+      }
+
+      let record: PriceTierRecord;
       try {
-        created = await this.priceTierMapper.create(
+        record = await this.priceTierMapper.create(
           {
             points: parsed.data.points,
+            icon,
             labelZh: parsed.data.labelZh,
             labelEn: parsed.data.labelEn,
             status: 'ACTIVE',
@@ -96,8 +218,16 @@ export class PriceTierService {
           client
         );
       } catch (err: unknown) {
-        const pgErr = err as { code?: string };
+        const pgErr = err as { code?: string; constraint?: string; message?: string };
         if (pgErr?.code === '23505') {
+          const hint = `${pgErr.constraint ?? ''} ${pgErr.message ?? ''}`.toLowerCase();
+          if (hint.includes('icon')) {
+            throw new ApiError(
+              'Price tier icon is already in use',
+              409,
+              'PRICE_TIER_ICON_EXISTS'
+            );
+          }
           throw new ApiError(
             `Price tier with ${parsed.data.points} points already exists`,
             409,
@@ -113,21 +243,25 @@ export class PriceTierService {
           module: 'M1B',
           action: 'PRICE_TIER_CREATED',
           targetType: 'price_tier',
-          targetId: created.id,
+          targetId: record.id,
           beforeState: null,
           afterState: {
-            points: created.points,
-            labelZh: created.labelZh,
-            labelEn: created.labelEn,
-            status: created.status,
+            points: record.points,
+            icon: record.icon,
+            labelZh: record.labelZh,
+            labelEn: record.labelEn,
+            status: record.status,
           },
           traceId: traceId ?? null,
         },
         client
       );
 
-      return created;
+      return record;
     });
+
+    this.invalidateCatalogCache();
+    return created;
   }
 
   /**
@@ -144,7 +278,7 @@ export class PriceTierService {
       throw new ApiError('Validation failed', 400, 'VALIDATION_FAILED', parsed.error.flatten());
     }
 
-    return this.runTx(async (client) => {
+    const result = await this.runTx(async (client) => {
       const existing = await this.priceTierMapper.findById(tierId, client);
       if (!existing) {
         throw new ApiError('Price tier not found', 404, 'PRICE_TIER_NOT_FOUND');
@@ -175,7 +309,7 @@ export class PriceTierService {
       }
 
       if (existing.status === parsed.data.status) {
-        return existing;
+        return { record: existing, changed: false };
       }
 
       const updated = await this.priceTierMapper.updateStatus(tierId, parsed.data.status, client);
@@ -190,15 +324,20 @@ export class PriceTierService {
           action: 'PRICE_TIER_STATUS_UPDATED',
           targetType: 'price_tier',
           targetId: tierId,
-          beforeState: { status: existing.status },
-          afterState: { status: updated.status },
+          beforeState: { status: existing.status, icon: existing.icon },
+          afterState: { status: updated.status, icon: updated.icon },
           traceId: traceId ?? null,
         },
         client
       );
 
-      return updated;
+      return { record: updated, changed: true };
     });
+
+    if (result.changed) {
+      this.invalidateCatalogCache();
+    }
+    return result.record;
   }
 
   /**
@@ -253,6 +392,7 @@ export class PriceTierService {
           targetId: tierId,
           beforeState: {
             points: existing.points,
+            icon: existing.icon,
             status: existing.status,
           },
           afterState: { deleted: true },
@@ -261,5 +401,7 @@ export class PriceTierService {
         client
       );
     });
+
+    this.invalidateCatalogCache();
   }
 }

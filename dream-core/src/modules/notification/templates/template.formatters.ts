@@ -203,6 +203,8 @@ export function formatPricePoints(
     });
   }
 
+  const iconPrefix = input.priceTierIcon?.trim() ? `${input.priceTierIcon.trim()} ` : '';
+
   if (
     input.tierPoints !== undefined &&
     input.tierPoints !== null &&
@@ -211,11 +213,11 @@ export function formatPricePoints(
     input.totalPoints !== undefined &&
     input.totalPoints !== null
   ) {
-    return interpolateSimple(formats.perLessonAndTotal, {
+    return `${iconPrefix}${interpolateSimple(formats.perLessonAndTotal, {
       tierPoints: String(input.tierPoints),
       totalLessons: String(input.totalLessons),
       totalPoints: String(input.totalPoints),
-    });
+    })}`;
   }
 
   if (input.totalPoints !== undefined && input.totalPoints !== null) {
@@ -225,9 +227,9 @@ export function formatPricePoints(
   }
 
   if (input.tierPoints !== undefined && input.tierPoints !== null) {
-    return interpolateSimple(formats.perLessonOnly, {
+    return `${iconPrefix}${interpolateSimple(formats.perLessonOnly, {
       tierPoints: String(input.tierPoints),
-    });
+    })}`;
   }
 
   return '';

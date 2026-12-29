@@ -248,6 +248,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { formatPriceTierIconOnly } from '../../utils/priceTierDisplay';
 import { Icon as TIcon } from 'tdesign-mobile-vue';
 import { getMyTeacherProfile, type TeacherSelfProfileDto } from '../../api/staff';
 import { getPrivateReadUrl } from '../../api/file';
@@ -306,21 +307,14 @@ const primaryPhotoUrl = computed(
 
 const priceTierLabel = computed(() => {
   const p = profile.value;
-  if (!p) return '';
-  if (locale.value === 'en-US') {
-    return p.priceTierLabelEn || (p.priceTierPoints ? `${p.priceTierPoints} Pts` : '');
-  }
-  return p.priceTierLabelZh || (p.priceTierPoints ? `${p.priceTierPoints} 积分` : '');
+  if (!p || !p.priceTierPoints) return '';
+  return formatPriceTierIconOnly(p.priceTierPoints, p.priceTierIcon);
 });
 
 const pendingPriceText = computed(() => {
   const pending = profile.value?.pendingPriceSchedule;
-  if (!pending) return '';
-  const tierText =
-    locale.value === 'en-US'
-      ? pending.toPriceTierLabelEn || (pending.toPriceTierPoints ? `${pending.toPriceTierPoints} Pts` : '')
-      : pending.toPriceTierLabelZh || (pending.toPriceTierPoints ? `${pending.toPriceTierPoints} 积分` : '');
-  if (!tierText) return '';
+  if (!pending || !pending.toPriceTierPoints) return '';
+  const tierText = formatPriceTierIconOnly(pending.toPriceTierPoints, pending.toPriceTierIcon);
   return `${t('staff.pendingPriceLabel')}: ${tierText} (${pending.effectiveDate} ${t('staff.effectiveDateSuffix')})`;
 });
 

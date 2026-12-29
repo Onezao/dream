@@ -454,4 +454,26 @@ export class ClassStudentMapper extends BaseMapper<ClassStudentRow> {
       studentProfileId: row.student_profile_id,
     }));
   }
+
+  /**
+   * Checks whether any of the given students has ever been bound to a group class
+   * regardless of membership status (ACTIVE, CLASS_ARCHIVED_READONLY, REMOVED).
+   * Single-table probe used by ParentBrowseGateService.
+   */
+  async hasAnyBindingByStudentIds(
+    studentProfileIds: string[],
+    client?: PoolClient
+  ): Promise<boolean> {
+    if (studentProfileIds.length === 0) {
+      return false;
+    }
+    const sql = `
+      SELECT 1
+      FROM ${this.fullTableName}
+      WHERE student_profile_id = ANY($1::varchar[])
+      LIMIT 1;
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow>(sql, [studentProfileIds], client);
+    return Boolean(row);
+  }
 }

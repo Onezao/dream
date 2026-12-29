@@ -42,11 +42,8 @@
           >
             {{
               (tiersByPrice[String(tier)] ?? 0) > 0
-                ? t('calendar.parentBooking.tierOption', {
-                    points: tier,
-                    count: tiersByPrice[String(tier)] ?? 0,
-                  })
-                : t('calendar.parentBooking.tierOptionEmpty', { points: tier })
+                ? `${formatPriceTierIconOnly(tier)} × ${tiersByPrice[String(tier)] ?? 0}`
+                : formatPriceTierIconOnly(tier)
             }}
           </button>
         </div>
@@ -123,7 +120,7 @@
               </span>
             </span>
             <span class="shrink-0 text-[11px] font-semibold text-indigo-700">
-              {{ selectedPriceTier ?? teacher.priceTierPoints }} Pts
+              {{ formatPriceTierIconOnly(selectedPriceTier ?? teacher.priceTierPoints) }}
             </span>
           </button>
         </div>
@@ -193,6 +190,7 @@ import {
 import { fetchParentHomeFeed } from '../../api/workspace';
 import { useAuthStore } from '../../stores/auth';
 import { parseApiFormError } from '../../utils/apiError';
+import { formatPriceTierIconOnly } from '../../utils/priceTierDisplay';
 import { buildIdempotencyKey } from '../../utils/idempotencyKey';
 import { hmToSlotIndex, slotIndexToHm } from '../../utils/schedulingStep2';
 import { DreamBottomSheet, DreamButton } from '../ui';

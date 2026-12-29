@@ -4,6 +4,7 @@ import { FastifyRequest, FastifyReply } from 'fastify';
 import { ApiError, JwtAuthHook } from '@topeetop/shared-core';
 import {
   IdentityContextService,
+  ParentBrowseGateService,
   RoleResolutionSnapshot,
   MeContextDto,
   BusinessRole,
@@ -186,6 +187,24 @@ export function requireRole(allowedRoles: string | string[]) {
     if (!hasRole) {
       throw new ApiError('Forbidden: Insufficient permissions', 403, 'FORBIDDEN');
     }
+  };
+}
+
+/**
+ * 校验家长是否已解锁浏览老师与公开小班权限 (M0-T7)
+ * 必须显式传入共享 ParentBrowseGateService 实例，严禁使用模块级隐藏单例。
+ */
+export function createRequireParentBrowseUnlocked(
+  gateService: ParentBrowseGateService
+) {
+  return async (request: FastifyRequest, _reply: FastifyReply): Promise<void> => {
+    if (!request.user) {
+      throw new ApiError('Authentication token is required', 401, 'UNAUTHORIZED');
+    }
+    const user = request.user as AuthUser;
+    const accountId = request.identity?.accountId ?? user.id;
+    const effectiveRoles = request.identity?.effectiveRoles ?? user.roles ?? [];
+    await gateService.assertCanBrowse({ accountId, effectiveRoles });
   };
 }
 

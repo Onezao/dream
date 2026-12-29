@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS dream.user_preferences (
     account_id VARCHAR(12) NOT NULL,
     locale VARCHAR(16) NOT NULL DEFAULT 'zh-CN',
     timezone VARCHAR(64) NOT NULL DEFAULT 'Asia/Shanghai',
+    parent_browse_unlocked_at TIMESTAMP WITH TIME ZONE DEFAULT NULL,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
     CONSTRAINT chk_user_pref_locale CHECK (locale IN ('zh-CN', 'en-US'))
@@ -166,6 +167,7 @@ WHERE deleted_at IS NULL;
 CREATE TABLE IF NOT EXISTS dream.price_tiers (
     id VARCHAR(12) PRIMARY KEY,
     points INTEGER NOT NULL CHECK (points >= 1 AND points <= 200),
+    icon VARCHAR(16) NOT NULL,
     label_zh VARCHAR(32) NOT NULL,
     label_en VARCHAR(32) NOT NULL,
     status VARCHAR(16) NOT NULL DEFAULT 'ACTIVE',
@@ -173,11 +175,16 @@ CREATE TABLE IF NOT EXISTS dream.price_tiers (
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
     deleted_at TIMESTAMP WITH TIME ZONE DEFAULT NULL,
-    CONSTRAINT chk_price_tier_status CHECK (status IN ('ACTIVE', 'DISABLED'))
+    CONSTRAINT chk_price_tier_status CHECK (status IN ('ACTIVE', 'DISABLED')),
+    CONSTRAINT chk_price_tier_icon_nonempty CHECK (btrim(icon) <> '')
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS uq_price_tiers_points_active
 ON dream.price_tiers (points)
+WHERE deleted_at IS NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_price_tiers_icon_active
+ON dream.price_tiers (icon)
 WHERE deleted_at IS NULL;
 
 -- 3. 教师档案表 (支持班长负责或平台直管/未划拨 NULL)

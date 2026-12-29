@@ -428,6 +428,7 @@ const router = createRouter({
       meta: {
         requiresAuth: true,
         allowedRoles: ['admin'],
+        requiresPermanentPrimary: true,
         activeTab: 'profile',
         titleKey: 'staff.priceTierTitle',
         backTo: '/profile',
@@ -531,6 +532,7 @@ const router = createRouter({
       meta: {
         requiresAuth: true,
         allowedRoles: ['parent'],
+        requiresParentBrowseUnlocked: true,
         activeTab: 'assets',
         titleKey: 'staff.teacherDirectoryTitle',
         backTo: '/parent/assets',
@@ -657,6 +659,7 @@ const router = createRouter({
       meta: {
         requiresAuth: true,
         allowedRoles: ['admin', 'monitor', 'parent'],
+        requiresParentBrowseUnlocked: true,
         activeTab: 'workbench',
         titleKey: 'scheduling.boardTitle',
         backTo: '/',

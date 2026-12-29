@@ -5,6 +5,7 @@ import type { BusinessView } from '../notification.types.js';
 const FINANCE_FIELD_KEYS = new Set<string>([
   'price',
   'tierPoints',
+  'priceTierIcon',
   'totalPoints',
   'cashDuePoints',
   'unitPrice',

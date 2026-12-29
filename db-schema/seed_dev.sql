@@ -68,3 +68,19 @@ INSERT INTO dream.system_configs (id, config_key, value_json, description, is_ed
 VALUES
     ('cfg_corp_001', 'corporate_collection_account', '{"accountName":"Dream Education","bankName":"Bank of China","accountNumber":"0000000000000000","remark":"Dev seed"}'::jsonb, 'Corporate collection bank account shown on transfer order detail', TRUE, FALSE)
 ON CONFLICT (config_key) WHERE deleted_at IS NULL DO NOTHING;
+
+-- 7. 全局老师价位字典 (7 档标准价位与唯一 Emoji 图标)
+INSERT INTO dream.price_tiers (id, points, label_zh, label_en, icon, status, created_by)
+VALUES
+    ('prtDev000016', 16, '16积分', '16 Pts', '🍬', 'ACTIVE', NULL),
+    ('prtDev000018', 18, '18积分', '18 Pts', '🍭', 'ACTIVE', NULL),
+    ('prtDev000021', 21, '21积分', '21 Pts', '🍫', 'ACTIVE', NULL),
+    ('prtDev000026', 26, '26积分', '26 Pts', '🍰', 'ACTIVE', NULL),
+    ('prtDev000031', 31, '31积分', '31 Pts', '🧃', 'ACTIVE', NULL),
+    ('prtDev000039', 39, '39积分', '39 Pts', '🍸', 'ACTIVE', NULL),
+    ('prtDev000045', 45, '45积分', '45 Pts', '🍹', 'ACTIVE', NULL)
+ON CONFLICT (points) WHERE deleted_at IS NULL
+DO UPDATE SET
+    icon = EXCLUDED.icon,
+    updated_at = NOW()
+WHERE dream.price_tiers.icon IS NULL OR btrim(dream.price_tiers.icon) = '';

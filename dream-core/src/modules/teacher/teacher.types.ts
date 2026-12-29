@@ -24,6 +24,7 @@ export const CreatePriceTierSchema = z.object({
     .int('Points must be an integer')
     .min(1, 'Points must be at least 1')
     .max(200, 'Points cannot exceed 200'),
+  icon: z.string().trim().min(1, 'Icon is required').max(16),
   labelZh: z.string().trim().min(1, 'Chinese label is required').max(64),
   labelEn: z.string().trim().min(1, 'English label is required').max(64),
 });
@@ -104,6 +105,7 @@ export const UpdateTeacherProfileSchema = z.object({
   displayName: z.string().trim().min(1).max(64).optional(),
   monitorProfileId: z.string().trim().min(1).max(12).nullable().optional(),
   nationalityTimezone: z.string().trim().min(1).max(64).optional(),
+  currentPriceTierId: z.string().trim().min(1).max(12).optional(),
   introZh: z.string().trim().max(2000).optional(),
   introEn: z.string().trim().max(2000).optional(),
   photoKey: z.string().trim().max(255).nullable().optional(),
@@ -317,6 +319,7 @@ export interface PendingTeacherPriceScheduleSummary {
   id: string;
   toPriceTierId: string;
   toPriceTierPoints: number | null;
+  toPriceTierIcon?: string | null;
   toPriceTierLabelZh: string | null;
   toPriceTierLabelEn: string | null;
   effectiveDate: string;
@@ -368,6 +371,7 @@ export interface PublicTeacherCardDto {
   nationalityTimezone: string;
   currentPriceTierId: string | null;
   priceTierPoints: number | null;
+  priceTierIcon: string | null;
   priceTierLabelZh: string | null;
   priceTierLabelEn: string | null;
   introZh: string;
@@ -392,6 +396,7 @@ export function mapRecordToPublicTeacherCardDto(
     nationalityTimezone: record.nationalityTimezone,
     currentPriceTierId: record.currentPriceTierId,
     priceTierPoints: record.priceTierPoints,
+    priceTierIcon: record.priceTierIcon ?? null,
     priceTierLabelZh: record.priceTierLabelZh,
     priceTierLabelEn: record.priceTierLabelEn,
     introZh: record.introZh,

@@ -795,6 +795,7 @@ export interface AutoRenewalNotificationEvent {
   skippedWeeks?: HoldSkippedWeekInfo[];
   overdueCancelAt?: Date | null;
   cycleStart?: string | null;
+  priceTierIcon?: string | null;
   editVersion?: number;
   eventVersion?: number;
   teacherMonitorAccountId?: string | null;

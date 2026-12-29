@@ -16,6 +16,7 @@ import {
 import RenewalOrderEditSheet from '../../components/orders/RenewalOrderEditSheet.vue';
 import MonitorContactSheet from '../../components/workspace/MonitorContactSheet.vue';
 import { parseApiFormError } from '../../utils/apiError';
+import { formatPriceTierWithPoints } from '../../utils/priceTierDisplay';
 import {
   addOrderProofs,
   cancelOrder,
@@ -46,7 +47,7 @@ import { listClasses, type GroupClassDto } from '../../api/classesCourseware';
 import { listAdminMonitors, type MonitorProfileDto } from '../../api/staff';
 import { hasUnder3hHeldSlot } from '../../utils/preSchedule';
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
 const route = useRoute();
 const router = useRouter();
 const authStore = useAuthStore();
@@ -891,7 +892,12 @@ async function handleAddProof(): Promise<void> {
 
         <!-- Conditional: Renewal / Pre-schedule HOLD -->
         <DreamCard
-          v-if="detail.order.source === 'AUTO_RENEWAL' || detail.order.source === 'PRE_SCHEDULED'"
+          v-if="
+            (detail.order.source === 'AUTO_RENEWAL' || detail.order.source === 'PRE_SCHEDULED') &&
+            (detail.order.status === 'PENDING_CONFIRM' ||
+              Boolean(detail.order.renewalCycleStart) ||
+              Boolean(detail.order.holdSkipReason))
+          "
           variant="neutral"
           padding="p-4 space-y-2"
         >
@@ -926,7 +932,7 @@ async function handleAddProof(): Promise<void> {
               <span class="text-slate-600">{{ t('orders.renewalCycleLabel') }}:</span>
               <span class="ml-1 font-semibold text-slate-900">{{ detail.order.renewalCycleStart }}</span>
             </div>
-            <div v-if="detail.order.overdueCancelAt">
+            <div v-if="detail.order.status === 'PENDING_CONFIRM' && detail.order.overdueCancelAt">
               <span class="text-slate-600">{{ t('orders.overdueCancelLabel') }}:</span>
               <span class="ml-1 font-semibold text-rose-700">
                 {{ formatDateTime(detail.order.overdueCancelAt) }}
@@ -934,7 +940,11 @@ async function handleAddProof(): Promise<void> {
             </div>
           </div>
           <div
-            v-if="isPreScheduledOrder && preScheduleHolds.length > 0"
+            v-if="
+              detail.order.status === 'PENDING_CONFIRM' &&
+              isPreScheduledOrder &&
+              preScheduleHolds.length > 0
+            "
             data-testid="pre-schedule-holds-list"
             class="space-y-1 pt-1"
           >
@@ -1030,7 +1040,7 @@ async function handleAddProof(): Promise<void> {
               class="flex items-center justify-between rounded-xl bg-white px-3 py-2 text-[12px]"
             >
               <span class="font-semibold text-slate-800">
-                {{ item.priceTierPoints }} {{ t('orders.pointsUnit') }} × {{ item.lessonCount }} {{ t('orders.lessonsUnit') }}
+                {{ formatPriceTierWithPoints(item.priceTierPoints, locale) }} × {{ item.lessonCount }} {{ t('orders.lessonsUnit') }}
               </span>
               <span class="font-bold text-slate-900">
                 {{ item.allocatedPoints }} {{ t('orders.pointsUnit') }}
@@ -1121,7 +1131,7 @@ async function handleAddProof(): Promise<void> {
                 </div>
                 <div class="mt-0.5 text-[12px] font-medium text-slate-600">
                   <span v-if="ts.priceTierPoints !== null">
-                    {{ ts.priceTierPoints }} {{ t('orders.pointsUnit') }}
+                    {{ formatPriceTierWithPoints(ts.priceTierPoints, locale) }}
                   </span>
                   <span v-if="ts.extraPrepFeePoints > 0" class="ml-1.5 text-indigo-700 font-semibold">
                     {{ t('orders.tsPrepFeeBadge', { points: ts.extraPrepFeePoints }) }}

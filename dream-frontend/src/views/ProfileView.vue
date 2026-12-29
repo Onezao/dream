@@ -820,13 +820,17 @@ const roleSections = computed<MenuSection[]>(() => {
         key: 'admin-dicts',
         title: t('profileMenu.sectionBaseDict'),
         items: [
-          {
-            key: 'price-tiers',
-            icon: 'currency-exchange',
-            title: t('profileMenu.priceTierDict'),
-            desc: t('profileMenu.priceTierDictDesc'),
-            to: '/admin/price-tiers',
-          },
+          ...(authStore.isPermanentPrimary
+            ? [
+                {
+                  key: 'price-tiers',
+                  icon: 'currency-exchange',
+                  title: t('profileMenu.priceTierDict'),
+                  desc: t('profileMenu.priceTierDictDesc'),
+                  to: '/admin/price-tiers',
+                },
+              ]
+            : []),
           {
             key: 'coursewares',
             icon: 'book',

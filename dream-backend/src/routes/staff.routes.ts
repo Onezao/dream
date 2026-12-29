@@ -16,6 +16,7 @@ import {
   MonitorHandoverWorkflow,
   MonitorResignBodySchema,
   MonitorService,
+  ParentBrowseGateService,
   PriceTierService,
   PriceTierUsageCheckPort,
   StaffLifecycleGuardPort,
@@ -29,6 +30,8 @@ import {
 } from '@topeetop/dream-core';
 import {
   authenticateAndResolveProfile,
+  createRequireParentBrowseUnlocked,
+  requirePermanentMasterAdmin,
   requireRole,
   verifyActiveAccount,
 } from '../middlewares/auth.middleware.js';
@@ -44,6 +47,7 @@ export interface StaffRouteOptions {
   staffRoleInvalidationPort?: StaffRoleInvalidationPort;
   accountLookupPort?: AuthAccountPort;
   m4NotificationPort?: M4NotificationPort;
+  parentBrowseGateService?: ParentBrowseGateService;
 }
 
 const IdParamsSchema = z.object({
@@ -93,6 +97,9 @@ export const staffRoutes: FastifyPluginAsync<StaffRouteOptions> = async (
     m4NotificationPort: options?.m4NotificationPort,
   });
 
+  const requireParentBrowseUnlocked = createRequireParentBrowseUnlocked(
+    options?.parentBrowseGateService ?? new ParentBrowseGateService()
+  );
   const server = fastify.withTypeProvider<ZodTypeProvider>();
   server.addHook('preHandler', authenticateAndResolveProfile);
 
@@ -103,6 +110,7 @@ export const staffRoutes: FastifyPluginAsync<StaffRouteOptions> = async (
   server.get(
     '/teachers/public',
     {
+      preHandler: [requireParentBrowseUnlocked],
       schema: { querystring: PublicTeacherQuerySchema },
     },
     controller.getPublicTeachers
@@ -111,19 +119,34 @@ export const staffRoutes: FastifyPluginAsync<StaffRouteOptions> = async (
   server.get(
     '/teachers/:id/classin-qr-key',
     {
+      preHandler: [requireParentBrowseUnlocked],
       schema: { params: IdParamsSchema },
     },
     controller.getTeacherClassinQrKey
   );
 
   // ==========================================
-  // Admin Price Tiers
+  // Shared Price Tier Catalog (Non-Teacher Roles)
+  // ==========================================
+
+  // Intentionally NOT gated by requireParentBrowseUnlocked: unpurchased parents
+  // need generic tier icons for orders and assets.
+  server.get(
+    '/price-tiers/catalog',
+    {
+      preHandler: [requireRole(['admin', 'monitor', 'parent'])],
+    },
+    controller.listPriceTierCatalog
+  );
+
+  // ==========================================
+  // Admin Price Tiers (Permanent Master Admin Only)
   // ==========================================
 
   server.get(
     '/admin/price-tiers',
     {
-      preHandler: [requireRole('admin')],
+      preHandler: [requirePermanentMasterAdmin],
     },
     controller.listPriceTiers
   );
@@ -131,7 +154,7 @@ export const staffRoutes: FastifyPluginAsync<StaffRouteOptions> = async (
   server.post(
     '/admin/price-tiers',
     {
-      preHandler: [requireRole('admin'), verifyActiveAccount],
+      preHandler: [requirePermanentMasterAdmin, verifyActiveAccount],
       schema: { body: CreatePriceTierSchema },
     },
     controller.createPriceTier
@@ -140,7 +163,7 @@ export const staffRoutes: FastifyPluginAsync<StaffRouteOptions> = async (
   server.patch(
     '/admin/price-tiers/:id/status',
     {
-      preHandler: [requireRole('admin'), verifyActiveAccount],
+      preHandler: [requirePermanentMasterAdmin, verifyActiveAccount],
       schema: { params: IdParamsSchema, body: UpdatePriceTierStatusSchema },
     },
     controller.togglePriceTierStatus
@@ -149,7 +172,7 @@ export const staffRoutes: FastifyPluginAsync<StaffRouteOptions> = async (
   server.delete(
     '/admin/price-tiers/:id',
     {
-      preHandler: [requireRole('admin'), verifyActiveAccount],
+      preHandler: [requirePermanentMasterAdmin, verifyActiveAccount],
       schema: { params: IdParamsSchema },
     },
     controller.deletePriceTier
@@ -206,7 +229,7 @@ export const staffRoutes: FastifyPluginAsync<StaffRouteOptions> = async (
   server.put(
     '/admin/teachers/:id/price/immediate',
     {
-      preHandler: [requireRole('admin'), verifyActiveAccount],
+      preHandler: [requirePermanentMasterAdmin, verifyActiveAccount],
       schema: { params: IdParamsSchema, body: TeacherPriceChangeBodySchema },
     },
     controller.updateTeacherImmediatePrice
@@ -215,7 +238,7 @@ export const staffRoutes: FastifyPluginAsync<StaffRouteOptions> = async (
   server.post(
     '/admin/teachers/:id/price/schedule',
     {
-      preHandler: [requireRole('admin'), verifyActiveAccount],
+      preHandler: [requirePermanentMasterAdmin, verifyActiveAccount],
       schema: { params: IdParamsSchema, body: TeacherPriceChangeBodySchema },
     },
     controller.scheduleTeacherPrice
@@ -224,7 +247,7 @@ export const staffRoutes: FastifyPluginAsync<StaffRouteOptions> = async (
   server.delete(
     '/admin/teachers/:id/price/schedule',
     {
-      preHandler: [requireRole('admin'), verifyActiveAccount],
+      preHandler: [requirePermanentMasterAdmin, verifyActiveAccount],
       schema: { params: IdParamsSchema, body: CancelPriceScheduleBodySchema.nullish() },
     },
     controller.cancelScheduledTeacherPrice

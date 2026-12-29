@@ -6,6 +6,7 @@ import { z } from 'zod';
 import {
   CalendarGridService,
   IsoDateSchema,
+  ParentBrowseGateService,
   ShortIdSchema,
   SlotOverrideService,
 } from '@topeetop/dream-core';
@@ -19,6 +20,7 @@ import { CalendarController } from '../controllers/CalendarController.js';
 export interface CalendarRouteOptions {
   calendarGridService?: CalendarGridService;
   slotOverrideService?: SlotOverrideService;
+  parentBrowseGateService?: ParentBrowseGateService;
 }
 
 const CompactQueryParamSchema = z
@@ -83,6 +85,7 @@ export const calendarRoutes: FastifyPluginAsync<CalendarRouteOptions> = async (
   const controller = new CalendarController({
     calendarGridService: options?.calendarGridService,
     slotOverrideService: options?.slotOverrideService,
+    parentBrowseGateService: options?.parentBrowseGateService,
   });
 
   const server = fastify.withTypeProvider<ZodTypeProvider>();

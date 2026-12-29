@@ -764,39 +764,73 @@ export class TeacherService
         );
       }
 
+      let previousTierIcon: string | null | undefined;
+      let nextTierIcon: string | null | undefined;
+      if (
+        input.currentPriceTierId !== undefined &&
+        input.currentPriceTierId !== existing.currentPriceTierId
+      ) {
+        if (existing.status !== 'PENDING_BIND' || existing.accountId !== null) {
+          throw new ApiError(
+            'Changing price tier for a bound or active teacher requires permanent master admin',
+            403,
+            'TEACHER_PRICE_CHANGE_REQUIRES_PERMANENT_ADMIN'
+          );
+        }
+        const targetTier = await this.priceTierMapper.findById(input.currentPriceTierId, client);
+        if (!targetTier) {
+          throw new ApiError('Price tier not found', 404, 'PRICE_TIER_NOT_FOUND');
+        }
+        if (targetTier.status !== 'ACTIVE') {
+          throw new ApiError('Price tier is disabled', 409, 'PRICE_TIER_DISABLED');
+        }
+        dbUpdate.currentPriceTierId = input.currentPriceTierId;
+        nextTierIcon = targetTier.icon ?? null;
+        if (existing.currentPriceTierId) {
+          const prevTier = await this.priceTierMapper.findById(existing.currentPriceTierId, client);
+          previousTierIcon = prevTier?.icon ?? null;
+        }
+      }
+
       const updated = await this.teacherProfileMapper.update(teacherId, dbUpdate, client);
       if (!updated) {
         throw new ApiError('Teacher profile not found', 404, 'TEACHER_NOT_FOUND');
       }
 
-      const diff = AuditHelper.computeFieldDiff(
-        {
-          displayName: existing.displayName,
-          monitorProfileId: existing.monitorProfileId,
-          nationalityTimezone: existing.nationalityTimezone,
-          introZh: existing.introZh,
-          introEn: existing.introEn,
-          photoKey: existing.photoKey,
-          avatarCropKey: existing.avatarCropKey,
-          avatarCropSourceKey: existing.avatarCropSourceKey,
-          galleryPhotos: existing.galleryPhotos,
-          videoKey: existing.videoKey,
-          classinQrKey: existing.classinQrKey,
-        },
-        {
-          displayName: updated.displayName,
-          monitorProfileId: updated.monitorProfileId,
-          nationalityTimezone: updated.nationalityTimezone,
-          introZh: updated.introZh,
-          introEn: updated.introEn,
-          photoKey: updated.photoKey,
-          avatarCropKey: updated.avatarCropKey,
-          avatarCropSourceKey: updated.avatarCropSourceKey,
-          galleryPhotos: updated.galleryPhotos,
-          videoKey: updated.videoKey,
-          classinQrKey: updated.classinQrKey,
-        }
-      );
+      const beforeAudit: Record<string, unknown> = {
+        displayName: existing.displayName,
+        monitorProfileId: existing.monitorProfileId,
+        nationalityTimezone: existing.nationalityTimezone,
+        currentPriceTierId: existing.currentPriceTierId,
+        introZh: existing.introZh,
+        introEn: existing.introEn,
+        photoKey: existing.photoKey,
+        avatarCropKey: existing.avatarCropKey,
+        avatarCropSourceKey: existing.avatarCropSourceKey,
+        galleryPhotos: existing.galleryPhotos,
+        videoKey: existing.videoKey,
+        classinQrKey: existing.classinQrKey,
+      };
+      const afterAudit: Record<string, unknown> = {
+        displayName: updated.displayName,
+        monitorProfileId: updated.monitorProfileId,
+        nationalityTimezone: updated.nationalityTimezone,
+        currentPriceTierId: updated.currentPriceTierId,
+        introZh: updated.introZh,
+        introEn: updated.introEn,
+        photoKey: updated.photoKey,
+        avatarCropKey: updated.avatarCropKey,
+        avatarCropSourceKey: updated.avatarCropSourceKey,
+        galleryPhotos: updated.galleryPhotos,
+        videoKey: updated.videoKey,
+        classinQrKey: updated.classinQrKey,
+      };
+      if (nextTierIcon !== undefined) {
+        beforeAudit.priceTierIcon = previousTierIcon ?? null;
+        afterAudit.priceTierIcon = nextTierIcon;
+      }
+
+      const diff = AuditHelper.computeFieldDiff(beforeAudit, afterAudit);
 
       if (Object.keys(diff.afterState).length > 0) {
         await this.auditLogMapper.append(
@@ -1102,6 +1136,7 @@ export class TeacherService
     actorAccountId: string;
     teacher: TeacherProfileRecord;
     tierPoints: number;
+    tierIcon?: string | null;
     effectiveDate: string;
     scheduled: boolean;
     cycleStartDate: string;
@@ -1124,7 +1159,10 @@ export class TeacherService
       isGroupClass: false,
       payload: {
         teacherName: params.teacher.displayName,
-        price: { tierPoints: params.tierPoints },
+        price: {
+          tierPoints: params.tierPoints,
+          priceTierIcon: params.tierIcon ?? null,
+        },
         effectiveDate: params.effectiveDate,
       },
     });
@@ -1376,6 +1414,7 @@ export class TeacherService
           actorAccountId,
           teacher,
           tierPoints: tier.points,
+          tierIcon: tier.icon ?? null,
           effectiveDate: formatUtc8Date(nowMs),
           scheduled: false,
           cycleStartDate: cycleMeta.cycleStartDate,
@@ -1538,6 +1577,7 @@ export class TeacherService
           actorAccountId,
           teacher,
           tierPoints: tier.points,
+          tierIcon: tier.icon ?? null,
           effectiveDate: schedule.effectiveDate,
           scheduled: true,
           cycleStartDate: cycleMeta.cycleStartDate,
@@ -2318,6 +2358,7 @@ export class TeacherService
         id: schedule.id,
         toPriceTierId: schedule.toPriceTierId,
         toPriceTierPoints: targetTier ? targetTier.points : null,
+        toPriceTierIcon: targetTier ? targetTier.icon : null,
         toPriceTierLabelZh: targetTier ? targetTier.labelZh : null,
         toPriceTierLabelEn: targetTier ? targetTier.labelEn : null,
         effectiveDate: schedule.effectiveDate,
@@ -2431,6 +2472,7 @@ export class TeacherService
           ...base,
           monitorDisplayName: null,
           priceTierPoints: null,
+          priceTierIcon: null,
           priceTierLabelZh: null,
           priceTierLabelEn: null,
         };
@@ -2450,16 +2492,13 @@ export class TeacherService
     );
     let pendingPriceSchedule: PendingTeacherPriceScheduleSummary | null = null;
     if (pendingSchedule) {
-      const targetTier = await this.priceTierMapper.findById(
-        pendingSchedule.toPriceTierId,
-        client
-      );
       pendingPriceSchedule = {
         id: pendingSchedule.id,
         toPriceTierId: pendingSchedule.toPriceTierId,
-        toPriceTierPoints: targetTier ? targetTier.points : null,
-        toPriceTierLabelZh: targetTier ? targetTier.labelZh : null,
-        toPriceTierLabelEn: targetTier ? targetTier.labelEn : null,
+        toPriceTierPoints: null,
+        toPriceTierIcon: null,
+        toPriceTierLabelZh: null,
+        toPriceTierLabelEn: null,
         effectiveDate: pendingSchedule.effectiveDate,
       };
     }
@@ -2481,6 +2520,11 @@ export class TeacherService
 
     return {
       ...teacher,
+      currentPriceTierId: null,
+      priceTierPoints: null,
+      priceTierIcon: null,
+      priceTierLabelZh: null,
+      priceTierLabelEn: null,
       pendingPriceSchedule,
       monitor,
     };

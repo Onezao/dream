@@ -168,6 +168,7 @@ function makeTier(overrides: Partial<PriceTierRecord> = {}): PriceTierRecord {
   return {
     id: 'prt000000001',
     points: 120,
+    icon: '🍭',
     labelZh: '120',
     labelEn: '120',
     status: 'ACTIVE',

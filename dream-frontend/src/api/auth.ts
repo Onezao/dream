@@ -7,6 +7,27 @@ import { beginWrite } from '../utils/pwaLifecycle';
 export type BusinessRole = 'admin' | 'monitor' | 'teacher' | 'parent';
 export type AccountGender = 'male' | 'female' | 'unknown';
 
+export type ParentBrowseUnlockSource =
+  | 'STAFF_EXEMPT'
+  | 'PERSISTED_UNLOCK'
+  | 'PAID_ONE_ON_ONE_ORDER'
+  | 'SCHEDULED_OR_COMPLETED_TIMESLOT'
+  | 'HISTORICAL_SCHEDULE_LOG'
+  | 'GROUP_CLASS_BINDING'
+  | 'LOCKED';
+
+export interface ParentBrowseMonitorContactDto {
+  monitorProfileId: string;
+  monitorDisplayName: string;
+  monitorWechatQrKey: string;
+}
+
+export interface ParentBrowseAccessDto {
+  canBrowse: boolean;
+  unlockSource: ParentBrowseUnlockSource;
+  monitorContact: ParentBrowseMonitorContactDto | null;
+}
+
 export interface DreamContext {
   accountId?: string;
   emailMasked?: string;
@@ -20,6 +41,7 @@ export interface DreamContext {
   studentProfiles: Array<{ id: string; nickname: string; avatarKey: string | null }>;
   preferences: { locale: 'zh-CN' | 'en-US'; timezone: string };
   currentStudentProfileId?: string;
+  parentBrowseAccess?: ParentBrowseAccessDto;
 }
 
 export interface AdminAccountItem {

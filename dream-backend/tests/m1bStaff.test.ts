@@ -11,6 +11,7 @@ import {
   IdentityContextService,
   MonitorHandoverWorkflow,
   MonitorService,
+  ParentBrowseGateService,
   PriceTierService,
   RoleResolutionSnapshot,
   TeacherService,
@@ -74,6 +75,15 @@ describe('M1B Teacher & Monitor Routes & Role Guards', () => {
     teacherProfile: null,
   };
 
+  const normalAdminSnapshot: RoleResolutionSnapshot = {
+    accountId: 'accNormalAdm',
+    primaryRole: 'admin',
+    effectiveRoles: ['admin'],
+    adminAccount: { id: 'admAcc000002', displayName: 'Normal Admin', isPermanentPrimary: false },
+    monitorProfile: null,
+    teacherProfile: null,
+  };
+
   beforeAll(async () => {
     resetConfigCache();
     resetIdentityContextService();
@@ -85,12 +95,28 @@ describe('M1B Teacher & Monitor Routes & Role Guards', () => {
         if (accountId === 'accFrozenMon') return frozenMonitorSnapshot;
         if (accountId === 'accTeacher01') return teacherSnapshot;
         if (accountId === 'accAdmin0001') return adminSnapshot;
+        if (accountId === 'accNormalAdm') return normalAdminSnapshot;
         return parentSnapshot;
       }),
       resolveContext: jest.fn(),
       updatePreferences: jest.fn(),
       invalidateRoleDirectoryCache: jest.fn(),
-      verifyPermanentMasterAdminFromDb: jest.fn(),
+      verifyPermanentMasterAdminFromDb: jest.fn(async (accountId: string) => {
+        if (accountId === 'accAdmin0001') {
+          return {
+            id: 'admAcc000001',
+            accountId: 'accAdmin0001',
+            displayName: 'Admin A',
+            isPermanentPrimary: true,
+            status: 'ACTIVE',
+          };
+        }
+        throw new ApiError(
+          'Permanent master admin privilege required',
+          403,
+          'PERMANENT_MASTER_ADMIN_REQUIRED'
+        );
+      }),
     } as unknown as jest.Mocked<IdentityContextService>;
 
     const failClosedTierUsage = new FailClosedPriceTierUsageCheckStub();
@@ -98,6 +124,7 @@ describe('M1B Teacher & Monitor Routes & Role Guards', () => {
 
     mockPriceTierService = {
       listAll: jest.fn(),
+      listCatalog: jest.fn(),
       listActive: jest.fn(),
       createTier: jest.fn(),
       toggleStatus: jest.fn(),
@@ -150,8 +177,16 @@ describe('M1B Teacher & Monitor Routes & Role Guards', () => {
       cancelHandover: jest.fn(),
     } as unknown as jest.Mocked<MonitorHandoverWorkflow>;
 
+    const mockParentBrowseGateService = new ParentBrowseGateService();
+    jest.spyOn(mockParentBrowseGateService, 'assertCanBrowse').mockResolvedValue({
+      canBrowse: true,
+      unlockSource: 'PAID_ONE_ON_ONE_ORDER',
+      monitorContact: null,
+    });
+
     app = await buildApp({
       identityService: mockIdentityService,
+      parentBrowseGateService: mockParentBrowseGateService,
       priceTierService: mockPriceTierService,
       teacherService: mockTeacherService,
       monitorService: mockMonitorService,
@@ -194,6 +229,7 @@ describe('M1B Teacher & Monitor Routes & Role Guards', () => {
           nationalityTimezone: 'Asia/Manila',
           currentPriceTierId: 'tier00000001',
           priceTierPoints: 10,
+          priceTierIcon: '🍬',
           priceTierLabelZh: '10点/节',
           priceTierLabelEn: '10 pts/class',
           introZh: '擅长自然拼读',
@@ -1399,6 +1435,7 @@ describe('M1B Teacher & Monitor Routes & Role Guards', () => {
             nationalityTimezone: 'Asia/Manila',
             currentPriceTierId: 'tier00000001',
             priceTierPoints: 10,
+            priceTierIcon: '🍬',
             priceTierLabelZh: '10点/节',
             priceTierLabelEn: '10 pts/class',
             introZh: 'Phonics',
@@ -1456,6 +1493,7 @@ describe('M1B Teacher & Monitor Routes & Role Guards', () => {
           deletedAt: null,
           monitorDisplayName: 'Monitor A',
           priceTierPoints: 10,
+          priceTierIcon: null,
           priceTierLabelZh: '10 pts',
           priceTierLabelEn: '10 pts',
           pendingPriceSchedule: null,
@@ -1515,6 +1553,7 @@ describe('M1B Teacher & Monitor Routes & Role Guards', () => {
         {
           id: 'prt000000001',
           points: 18,
+          icon: '🍭',
           labelZh: '18 pts',
           labelEn: '18 pts',
           status: 'ACTIVE',
@@ -1533,6 +1572,7 @@ describe('M1B Teacher & Monitor Routes & Role Guards', () => {
       expect(res.statusCode).toBe(200);
       expect(res.json().data).toHaveLength(1);
       expect(res.json().data[0].id).toBe('prt000000001');
+      expect(res.json().data[0].icon).toBe('🍭');
       expect(mockPriceTierService.listActive).toHaveBeenCalledTimes(1);
     });
 
@@ -1738,6 +1778,214 @@ describe('M1B Teacher & Monitor Routes & Role Guards', () => {
         expect.any(String),
         { confirmConflicts: true }
       );
+    });
+  });
+
+  describe('M1B-Icons Price Tier Catalog & Permanent Master Admin Governance Matrix', () => {
+    const catalogRows = [
+      {
+        id: 'prtDev000016',
+        points: 16,
+        icon: '🍬',
+        labelZh: '16积分',
+        labelEn: '16 Pts',
+        status: 'ACTIVE' as const,
+        createdBy: null,
+        createdAt: new Date('2026-12-29T00:00:00.000Z'),
+        updatedAt: new Date('2026-12-29T00:00:00.000Z'),
+        deletedAt: null,
+      },
+      {
+        id: 'prtDev000018',
+        points: 18,
+        icon: '🍭',
+        labelZh: '18积分',
+        labelEn: '18 Pts',
+        status: 'ACTIVE' as const,
+        createdBy: null,
+        createdAt: new Date('2026-12-29T00:00:00.000Z'),
+        updatedAt: new Date('2026-12-29T00:00:00.000Z'),
+        deletedAt: null,
+      },
+    ];
+
+    it('GET /price-tiers/catalog returns 200 with icon for admin, normal admin, monitor, and parent, and 403 for pure teacher', async () => {
+      for (const accountId of ['accAdmin0001', 'accNormalAdm', 'accMonitor01', 'accParent001']) {
+        mockPriceTierService.listCatalog.mockResolvedValueOnce(catalogRows);
+        const res = await app.inject({
+          method: 'GET',
+          url: '/api/dream/v1/price-tiers/catalog',
+          headers: authHeaders(accountId),
+        });
+        expect(res.statusCode).toBe(200);
+        const data = res.json().data;
+        expect(data).toHaveLength(2);
+        expect(data.map((row: { points: number }) => row.points)).toEqual([16, 18]);
+        expect(data.map((row: { icon: string }) => row.icon)).toEqual(['🍬', '🍭']);
+      }
+
+      const teacherRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/price-tiers/catalog',
+        headers: authHeaders('accTeacher01'),
+      });
+      expect(teacherRes.statusCode).toBe(403);
+      expect(teacherRes.json().code).toBe('FORBIDDEN');
+    });
+
+    it('blocks normal admin with 403 PERMANENT_MASTER_ADMIN_REQUIRED on all /admin/price-tiers* and /admin/teachers/:id/price/* routes', async () => {
+      const checks = [
+        { method: 'GET' as const, url: '/api/dream/v1/admin/price-tiers' },
+        {
+          method: 'POST' as const,
+          url: '/api/dream/v1/admin/price-tiers',
+          payload: { points: 30, icon: '🍮', labelZh: '30积分', labelEn: '30 Pts' },
+        },
+        {
+          method: 'PATCH' as const,
+          url: '/api/dream/v1/admin/price-tiers/prtDev000016/status',
+          payload: { status: 'DISABLED' },
+        },
+        { method: 'DELETE' as const, url: '/api/dream/v1/admin/price-tiers/prtDev000016' },
+        {
+          method: 'PUT' as const,
+          url: '/api/dream/v1/admin/teachers/tchProf00001/price/immediate',
+          payload: { priceTierId: 'prtDev000018', reason: 'Try override' },
+        },
+        {
+          method: 'POST' as const,
+          url: '/api/dream/v1/admin/teachers/tchProf00001/price/schedule',
+          payload: { priceTierId: 'prtDev000018', reason: 'Try schedule' },
+        },
+        {
+          method: 'DELETE' as const,
+          url: '/api/dream/v1/admin/teachers/tchProf00001/price/schedule',
+        },
+      ];
+
+      for (const req of checks) {
+        const res = await app.inject({
+          method: req.method,
+          url: req.url,
+          headers: authHeaders('accNormalAdm'),
+          ...(req.payload !== undefined ? { payload: req.payload } : {}),
+        });
+        expect(res.statusCode).toBe(403);
+        expect(res.json().code).toBe('PERMANENT_MASTER_ADMIN_REQUIRED');
+      }
+
+      expect(mockPriceTierService.listAll).not.toHaveBeenCalled();
+      expect(mockPriceTierService.createTier).not.toHaveBeenCalled();
+      expect(mockPriceTierService.toggleStatus).not.toHaveBeenCalled();
+      expect(mockPriceTierService.softDeleteUnusedTier).not.toHaveBeenCalled();
+      expect(mockTeacherService.updateImmediatePrice).not.toHaveBeenCalled();
+      expect(mockTeacherService.scheduleNextCyclePrice).not.toHaveBeenCalled();
+      expect(mockTeacherService.cancelScheduledPrice).not.toHaveBeenCalled();
+    });
+
+    it('allows permanent master admin on GET/POST /admin/price-tiers (with icon) and PUT /admin/teachers/:id/price/immediate', async () => {
+      mockPriceTierService.listAll.mockResolvedValueOnce(catalogRows);
+      const listRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/admin/price-tiers',
+        headers: authHeaders('accAdmin0001'),
+      });
+      expect(listRes.statusCode).toBe(200);
+      expect(listRes.json().data[0].icon).toBe('🍬');
+
+      mockPriceTierService.createTier.mockResolvedValueOnce({
+        id: 'prtDev000030',
+        points: 30,
+        icon: '🍮',
+        labelZh: '30积分',
+        labelEn: '30 Pts',
+        status: 'ACTIVE',
+        createdBy: 'accAdmin0001',
+        createdAt: new Date('2026-12-29T00:00:00.000Z'),
+        updatedAt: new Date('2026-12-29T00:00:00.000Z'),
+        deletedAt: null,
+      });
+      const createRes = await app.inject({
+        method: 'POST',
+        url: '/api/dream/v1/admin/price-tiers',
+        headers: authHeaders('accAdmin0001'),
+        payload: { points: 30, icon: '🍮', labelZh: '30积分', labelEn: '30 Pts' },
+      });
+      expect(createRes.statusCode).toBe(201);
+      expect(createRes.json().data.icon).toBe('🍮');
+
+      mockTeacherService.updateImmediatePrice.mockResolvedValueOnce({
+        id: 'tchProf00001',
+        currentPriceTierId: 'prtDev000018',
+      } as never);
+      const immediateRes = await app.inject({
+        method: 'PUT',
+        url: '/api/dream/v1/admin/teachers/tchProf00001/price/immediate',
+        headers: authHeaders('accAdmin0001'),
+        payload: { priceTierId: 'prtDev000018', reason: 'Tier adjustment' },
+      });
+      expect(immediateRes.statusCode).toBe(200);
+      expect(mockTeacherService.updateImmediatePrice).toHaveBeenCalledWith(
+        'accAdmin0001',
+        'tchProf00001',
+        'prtDev000018',
+        'Tier adjustment',
+        expect.any(String)
+      );
+    });
+
+    it('forwards currentPriceTierId on draft edit and propagates 403 TEACHER_PRICE_CHANGE_REQUIRES_PERMANENT_ADMIN for bound teachers', async () => {
+      mockTeacherService.updateProfile.mockResolvedValueOnce({
+        id: 'tchDraft0001',
+        status: 'PENDING_BIND',
+        accountId: null,
+        currentPriceTierId: 'prtDev000018',
+      } as never);
+      const monitorDraftRes = await app.inject({
+        method: 'PATCH',
+        url: '/api/dream/v1/monitor/teachers/tchDraft0001',
+        headers: authHeaders('accMonitor01'),
+        payload: { currentPriceTierId: 'prtDev000018' },
+      });
+      expect(monitorDraftRes.statusCode).toBe(200);
+      expect(mockTeacherService.updateProfile).toHaveBeenCalledWith(
+        'accMonitor01',
+        'tchDraft0001',
+        { currentPriceTierId: 'prtDev000018' },
+        expect.any(String)
+      );
+
+      mockTeacherService.updateProfile.mockRejectedValueOnce(
+        new ApiError(
+          'Changing price tier of a bound teacher requires permanent master admin',
+          403,
+          'TEACHER_PRICE_CHANGE_REQUIRES_PERMANENT_ADMIN'
+        )
+      );
+      const monitorBoundRes = await app.inject({
+        method: 'PATCH',
+        url: '/api/dream/v1/monitor/teachers/tchProf00001',
+        headers: authHeaders('accMonitor01'),
+        payload: { currentPriceTierId: 'prtDev000018' },
+      });
+      expect(monitorBoundRes.statusCode).toBe(403);
+      expect(monitorBoundRes.json().code).toBe('TEACHER_PRICE_CHANGE_REQUIRES_PERMANENT_ADMIN');
+
+      mockTeacherService.updateProfile.mockRejectedValueOnce(
+        new ApiError(
+          'Changing price tier of a bound teacher requires permanent master admin',
+          403,
+          'TEACHER_PRICE_CHANGE_REQUIRES_PERMANENT_ADMIN'
+        )
+      );
+      const normalAdminBoundRes = await app.inject({
+        method: 'PATCH',
+        url: '/api/dream/v1/admin/teachers/tchProf00001',
+        headers: authHeaders('accNormalAdm'),
+        payload: { currentPriceTierId: 'prtDev000018' },
+      });
+      expect(normalAdminBoundRes.statusCode).toBe(403);
+      expect(normalAdminBoundRes.json().code).toBe('TEACHER_PRICE_CHANGE_REQUIRES_PERMANENT_ADMIN');
     });
   });
 });

@@ -6,6 +6,7 @@ import { AdminAccountMapper } from '../../db/AdminAccountMapper.js';
 import { ClassMapper } from '../../db/ClassMapper.js';
 import { CourseOrderMapper } from '../../db/CourseOrderMapper.js';
 import { MonitorProfileMapper } from '../../db/MonitorProfileMapper.js';
+import { PriceTierMapper } from '../../db/PriceTierMapper.js';
 import { StudentProfileMapper } from '../../db/StudentProfileMapper.js';
 import { TeacherProfileMapper } from '../../db/TeacherProfileMapper.js';
 import { TimeslotMapper } from '../../db/TimeslotMapper.js';
@@ -41,6 +42,7 @@ export interface AutoRenewalNotificationAdapterDeps {
   timeslotMapper?: TimeslotMapper;
   monitorProfileMapper?: MonitorProfileMapper;
   adminAccountMapper?: AdminAccountMapper;
+  priceTierMapper?: PriceTierMapper;
   entityDisplayCacheService?: EntityDisplayCacheService;
   logger?: Pick<Console, 'error'>;
 }
@@ -219,6 +221,7 @@ export class AutoRenewalNotificationAdapter implements AutoRenewalNotificationPo
   private readonly timeslotMapper: TimeslotMapper;
   private readonly monitorProfileMapper: MonitorProfileMapper;
   private readonly adminAccountMapper: AdminAccountMapper;
+  private readonly priceTierMapper: PriceTierMapper;
   private readonly entityDisplayCacheService?: EntityDisplayCacheService;
   private readonly logger: Pick<Console, 'error'>;
 
@@ -232,6 +235,7 @@ export class AutoRenewalNotificationAdapter implements AutoRenewalNotificationPo
     this.timeslotMapper = deps.timeslotMapper ?? new TimeslotMapper(deps.db);
     this.monitorProfileMapper = deps.monitorProfileMapper ?? new MonitorProfileMapper(deps.db);
     this.adminAccountMapper = deps.adminAccountMapper ?? new AdminAccountMapper(deps.db);
+    this.priceTierMapper = deps.priceTierMapper ?? new PriceTierMapper(deps.db);
     this.entityDisplayCacheService = deps.entityDisplayCacheService;
     this.logger = deps.logger ?? console;
   }
@@ -382,8 +386,24 @@ export class AutoRenewalNotificationAdapter implements AutoRenewalNotificationPo
         totalPoints !== null && totalLessons > 0 && totalPoints % totalLessons === 0
           ? totalPoints / totalLessons
           : null;
+      let priceTierIcon: string | null = event.priceTierIcon ?? null;
+      if (
+        !priceTierIcon &&
+        event.kind === 'ONE_ON_ONE' &&
+        tierPoints !== null &&
+        typeof this.priceTierMapper.listAll === 'function'
+      ) {
+        try {
+          const tiers = await this.priceTierMapper.listAll();
+          const matchedTier = tiers.find((tier) => tier.points === tierPoints);
+          priceTierIcon = matchedTier?.icon ?? null;
+        } catch {
+          priceTierIcon = null;
+        }
+      }
       price = {
         tierPoints,
+        priceTierIcon,
         totalLessons,
         totalPoints,
       };

@@ -9,6 +9,7 @@ export type PriceTierStatus = 'ACTIVE' | 'DISABLED';
 export interface PriceTierRow extends QueryResultRow {
   id: string;
   points: number;
+  icon: string;
   label_zh: string;
   label_en: string;
   status: PriceTierStatus | string;
@@ -21,6 +22,7 @@ export interface PriceTierRow extends QueryResultRow {
 export interface PriceTierRecord {
   id: string;
   points: number;
+  icon: string;
   labelZh: string;
   labelEn: string;
   status: PriceTierStatus;
@@ -33,6 +35,7 @@ export interface PriceTierRecord {
 export interface CreatePriceTierDbInput {
   id?: string;
   points: number;
+  icon: string;
   labelZh: string;
   labelEn: string;
   status?: PriceTierStatus;
@@ -47,6 +50,7 @@ export function mapRowToPriceTierRecord(row: PriceTierRow): PriceTierRecord {
   return {
     id: row.id,
     points: Number(row.points),
+    icon: row.icon ?? '',
     labelZh: row.label_zh,
     labelEn: row.label_en,
     status: parsePriceTierStatus(row.status),
@@ -135,6 +139,23 @@ export class PriceTierMapper extends BaseMapper<PriceTierRow> {
   }
 
   /**
+   * Checks whether any non-deleted price tier uses the normalized icon
+   * (stripping Unicode variation selector U+FE0F so variants collide properly).
+   */
+  async existsByIcon(normalizedIcon: string, client?: PoolClient): Promise<boolean> {
+    const sql = `
+      SELECT 1
+      FROM ${this.fullTableName}
+      WHERE deleted_at IS NULL
+        AND replace(icon, chr(65039), '') = replace($1, chr(65039), '')
+      LIMIT 1;
+    `;
+
+    const row = await this.executeQuerySingle<QueryResultRow>(sql, [normalizedIcon], client);
+    return Boolean(row);
+  }
+
+  /**
    * Creates a new price tier record.
    */
   async create(data: CreatePriceTierDbInput, client?: PoolClient): Promise<PriceTierRecord> {
@@ -146,6 +167,7 @@ export class PriceTierMapper extends BaseMapper<PriceTierRow> {
       INSERT INTO ${this.fullTableName} (
         id,
         points,
+        icon,
         label_zh,
         label_en,
         status,
@@ -153,7 +175,7 @@ export class PriceTierMapper extends BaseMapper<PriceTierRow> {
         created_at,
         updated_at
       ) VALUES (
-        $1, $2, $3, $4, $5, $6, NOW(), NOW()
+        $1, $2, $3, $4, $5, $6, $7, NOW(), NOW()
       )
       RETURNING *;
     `;
@@ -161,6 +183,7 @@ export class PriceTierMapper extends BaseMapper<PriceTierRow> {
     const params: unknown[] = [
       id,
       data.points,
+      data.icon,
       data.labelZh,
       data.labelEn,
       status,

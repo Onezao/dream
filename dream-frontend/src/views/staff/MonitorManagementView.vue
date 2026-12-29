@@ -595,7 +595,11 @@ onBeforeUnmount(() => {
           {{ t('staff.monitorManagementTitle') }}
         </h1>
         <div v-if="!isMonitorSelf" class="flex flex-wrap items-center gap-2">
-          <DreamButton variant="secondary" @click="router.push('/admin/price-tiers')">
+          <DreamButton
+            v-if="authStore.isPermanentPrimary"
+            variant="secondary"
+            @click="router.push('/admin/price-tiers')"
+          >
             {{ t('staff.priceTierDictAction') }}
           </DreamButton>
           <DreamButton variant="primary" @click="openAppointModal">

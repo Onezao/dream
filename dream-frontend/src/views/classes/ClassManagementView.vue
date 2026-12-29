@@ -17,6 +17,7 @@ import {
   type DreamSelectOption,
 } from '../../components/ui';
 import { parseApiFormError } from '../../utils/apiError';
+import { formatPriceTierIconOnly } from '../../utils/priceTierDisplay';
 import {
   buildTeacherFilterOptions,
   compareGroupClasses,
@@ -230,11 +231,11 @@ const teacherSelectOptions = computed<DreamSelectOption[]>(() => {
   };
   const items = teacherOptionsSource.value.map((teacher): DreamSelectOption => {
     const isUnavailable = teacher.status !== 'ACTIVE' || Boolean(teacher.resignationDate);
-    const pointsText =
+    const tierIcon =
       teacher.priceTierPoints !== null && teacher.priceTierPoints !== undefined
-        ? `${teacher.priceTierPoints} ${t('classes.pointsUnit')}`
+        ? formatPriceTierIconOnly(teacher.priceTierPoints, teacher.priceTierIcon)
         : '';
-    const label = pointsText ? `${teacher.displayName} · ${pointsText}` : teacher.displayName;
+    const label = tierIcon ? `${teacher.displayName} · ${tierIcon}` : teacher.displayName;
     let description: string | undefined;
     if (teacher.resignationDate) {
       description = t('classes.teacherResigningTag', { date: teacher.resignationDate });

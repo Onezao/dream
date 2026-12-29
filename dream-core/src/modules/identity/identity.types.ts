@@ -100,11 +100,33 @@ export interface RoleResolutionSnapshot {
   teacherProfile: { id: string; displayName: string; status: string } | null;
 }
 
+export type ParentBrowseUnlockSource =
+  | 'STAFF_EXEMPT'
+  | 'PERSISTED_UNLOCK'
+  | 'PAID_ONE_ON_ONE_ORDER'
+  | 'SCHEDULED_OR_COMPLETED_TIMESLOT'
+  | 'HISTORICAL_SCHEDULE_LOG'
+  | 'GROUP_CLASS_BINDING'
+  | 'LOCKED';
+
+export interface ParentBrowseMonitorContactDto {
+  monitorProfileId: string;
+  monitorDisplayName: string;
+  monitorWechatQrKey: string;
+}
+
+export interface ParentBrowseAccessDto {
+  canBrowse: boolean;
+  unlockSource: ParentBrowseUnlockSource;
+  monitorContact: ParentBrowseMonitorContactDto | null;
+}
+
 export interface MeContextDto extends RoleResolutionSnapshot {
   emailMasked: string;
   nickname: string | null;
   studentProfiles: Array<{ id: string; nickname: string; avatarKey: string | null }>;
   preferences: { locale: 'zh-CN' | 'en-US'; timezone: string };
+  parentBrowseAccess: ParentBrowseAccessDto;
   currentStudentProfileId?: string;
 }
 

@@ -6,12 +6,14 @@ import { z } from 'zod';
 import {
   GroupPauseSchema,
   OneStepSubstitutionSchema,
+  ParentBrowseGateService,
   PendingReleaseSchema,
   ShortIdSchema,
   SubstitutionService,
 } from '@topeetop/dream-core';
 import {
   authenticateAndResolveProfile,
+  createRequireParentBrowseUnlocked,
   requireRole,
   verifyActiveAccount,
 } from '../middlewares/auth.middleware.js';
@@ -19,6 +21,7 @@ import { SubstitutionController } from '../controllers/SubstitutionController.js
 
 export interface SubstitutionRouteOptions {
   substitutionService?: SubstitutionService;
+  parentBrowseGateService?: ParentBrowseGateService;
 }
 
 const CandidatesQuerySchema = z.object({
@@ -53,13 +56,16 @@ export const substitutionRoutes: FastifyPluginAsync<SubstitutionRouteOptions> = 
     substitutionService: options?.substitutionService,
   });
 
+  const requireParentBrowseUnlocked = createRequireParentBrowseUnlocked(
+    options?.parentBrowseGateService ?? new ParentBrowseGateService()
+  );
   const server = fastify.withTypeProvider<ZodTypeProvider>();
   server.addHook('preHandler', authenticateAndResolveProfile);
 
   server.get(
     '/substitution/candidates',
     {
-      preHandler: [requireRole(['parent', 'monitor', 'admin'])],
+      preHandler: [requireRole(['parent', 'monitor', 'admin']), requireParentBrowseUnlocked],
       schema: {
         querystring: CandidatesQuerySchema,
       },

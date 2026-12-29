@@ -427,4 +427,20 @@ describe('m2a/m3d pre-schedule UI helpers', () => {
     expect(calendarViewSrc).toContain("cell.color === 'PRE_SCHEDULE_TEMP_HOLD'");
     expect(calendarViewSrc).toContain("cell.color === 'PRE_SCHEDULE_FIXED_HOLD'");
   });
+
+  it('OrderDetailView gates HOLD card, overdueCancelAt, and preScheduleHolds on PENDING_CONFIRM', () => {
+    const orderDetailSrc = fs.readFileSync(
+      path.resolve(__dirname, '../src/views/orders/OrderDetailView.vue'),
+      'utf8'
+    );
+    expect(orderDetailSrc).toContain(
+      "v-if=\"detail.order.status === 'PENDING_CONFIRM' && detail.order.overdueCancelAt\""
+    );
+    expect(orderDetailSrc).toContain(
+      "detail.order.status === 'PENDING_CONFIRM' &&\n              isPreScheduledOrder &&\n              preScheduleHolds.length > 0"
+    );
+    expect(orderDetailSrc).toContain(
+      "(detail.order.source === 'AUTO_RENEWAL' || detail.order.source === 'PRE_SCHEDULED') &&\n            (detail.order.status === 'PENDING_CONFIRM' ||\n              Boolean(detail.order.renewalCycleStart) ||\n              Boolean(detail.order.holdSkipReason))"
+    );
+  });
 });

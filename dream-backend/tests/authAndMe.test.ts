@@ -47,6 +47,11 @@ describe('Auth Middleware, JWKS & /me/* Routes Integration Tests', () => {
       locale: 'zh-CN',
       timezone: 'Asia/Shanghai',
     },
+    parentBrowseAccess: {
+      canBrowse: true,
+      unlockSource: 'STAFF_EXEMPT',
+      monitorContact: null,
+    },
   };
 
   beforeAll(async () => {
@@ -186,6 +191,7 @@ describe('Auth Middleware, JWKS & /me/* Routes Integration Tests', () => {
         accountId,
         locale: 'en-US' as const,
         timezone: 'America/New_York',
+        parentBrowseUnlockedAt: null,
         createdAt: '2026-11-19T00:00:00.000Z',
         updatedAt: '2026-11-19T00:00:00.000Z',
       };

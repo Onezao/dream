@@ -12,6 +12,8 @@ import {
   AuthAccountPort,
   AuthAccountSummary,
   IdentityContextService,
+  ParentBrowseAccessDto,
+  ParentBrowseGateService,
 } from '../../src/modules/identity/index.js';
 
 describe('IdentityContextService (Unit Tests)', () => {
@@ -24,9 +26,17 @@ describe('IdentityContextService (Unit Tests)', () => {
   let mockPreferenceMapper: jest.Mocked<
     Pick<UserPreferenceMapper, 'findByAccountId' | 'upsertPreference'>
   >;
+  let mockParentBrowseGateService: jest.Mocked<
+    Pick<ParentBrowseGateService, 'resolveBrowseAccess'>
+  >;
   let mockAuthAccountPort: jest.Mocked<AuthAccountPort>;
   let currentTimeMs: number;
   let service: IdentityContextService;
+  const defaultLockedAccess: ParentBrowseAccessDto = {
+    canBrowse: false,
+    unlockSource: 'LOCKED',
+    monitorContact: null,
+  };
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -49,6 +59,9 @@ describe('IdentityContextService (Unit Tests)', () => {
       findByAccountId: jest.fn().mockResolvedValue(null),
       upsertPreference: jest.fn(),
     };
+    mockParentBrowseGateService = {
+      resolveBrowseAccess: jest.fn().mockResolvedValue(defaultLockedAccess),
+    };
     mockAuthAccountPort = {
       findByEmail: jest.fn(),
       findByIds: jest.fn().mockResolvedValue(new Map<string, AuthAccountSummary>()),
@@ -61,6 +74,8 @@ describe('IdentityContextService (Unit Tests)', () => {
       teacherProfileMapper: mockTeacherMapper as unknown as TeacherProfileMapper,
       studentProfileMapper: mockStudentMapper as unknown as StudentProfileMapper,
       userPreferenceMapper: mockPreferenceMapper as unknown as UserPreferenceMapper,
+      parentBrowseGateService:
+        mockParentBrowseGateService as unknown as ParentBrowseGateService,
       authAccountPort: mockAuthAccountPort,
       now: () => currentTimeMs,
     });
@@ -93,6 +108,13 @@ describe('IdentityContextService (Unit Tests)', () => {
           locale: 'zh-CN',
           timezone: 'Asia/Shanghai',
         },
+        parentBrowseAccess: defaultLockedAccess,
+      });
+      expect(mockParentBrowseGateService.resolveBrowseAccess).toHaveBeenCalledWith({
+        accountId: 'accParent0001',
+        effectiveRoles: ['parent'],
+        includeMonitorContact: true,
+        prefetchedUnlockedAt: null,
       });
     });
 
@@ -164,7 +186,8 @@ describe('IdentityContextService (Unit Tests)', () => {
       });
     });
 
-    it('should honor persisted user preferences over role defaults', async () => {
+    it('should honor persisted user preferences over role defaults and pass prefetchedUnlockedAt', async () => {
+      const unlockedAt = new Date('2026-12-15T08:00:00Z');
       mockTeacherMapper.findAllActiveMinimal.mockResolvedValueOnce([
         { id: 'tch123456789', accountId: 'accTeacher01', displayName: 'Sarah', status: 'ACTIVE' },
       ]);
@@ -173,6 +196,12 @@ describe('IdentityContextService (Unit Tests)', () => {
         accountId: 'accTeacher01',
         locale: 'zh-CN',
         timezone: 'America/New_York',
+        parentBrowseUnlockedAt: unlockedAt,
+      });
+      mockParentBrowseGateService.resolveBrowseAccess.mockResolvedValueOnce({
+        canBrowse: true,
+        unlockSource: 'PERSISTED_UNLOCK',
+        monitorContact: null,
       });
 
       const ctx = await service.resolveContext('accTeacher01', 'sarah@topee.top');
@@ -180,6 +209,17 @@ describe('IdentityContextService (Unit Tests)', () => {
       expect(ctx.preferences).toEqual({
         locale: 'zh-CN',
         timezone: 'America/New_York',
+      });
+      expect(ctx.parentBrowseAccess).toEqual({
+        canBrowse: true,
+        unlockSource: 'PERSISTED_UNLOCK',
+        monitorContact: null,
+      });
+      expect(mockParentBrowseGateService.resolveBrowseAccess).toHaveBeenCalledWith({
+        accountId: 'accTeacher01',
+        effectiveRoles: ['teacher', 'parent'],
+        includeMonitorContact: true,
+        prefetchedUnlockedAt: unlockedAt,
       });
     });
   });
@@ -454,6 +494,7 @@ describe('IdentityContextService (Unit Tests)', () => {
         accountId: 'acc001',
         locale: 'en-US' as const,
         timezone: 'America/Los_Angeles',
+        parentBrowseUnlockedAt: null,
       };
       mockPreferenceMapper.upsertPreference.mockResolvedValueOnce(updatedRecord);
 
@@ -535,6 +576,8 @@ describe('IdentityContextService (Unit Tests)', () => {
         teacherProfileMapper: mockTeacherMapper as unknown as TeacherProfileMapper,
         studentProfileMapper: mockStudentMapper as unknown as StudentProfileMapper,
         userPreferenceMapper: mockPreferenceMapper as unknown as UserPreferenceMapper,
+        parentBrowseGateService:
+          mockParentBrowseGateService as unknown as ParentBrowseGateService,
         now: () => currentTimeMs,
       });
 

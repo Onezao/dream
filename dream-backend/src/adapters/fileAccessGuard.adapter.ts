@@ -12,6 +12,7 @@ import {
   FileAccessGuardPort,
   IdentityContextService,
   MonitorProfileMapper,
+  ParentBrowseGateService,
   RoleResolutionSnapshot,
   StudentProfileMapper,
   TeacherProfileMapper,
@@ -33,6 +34,7 @@ export const denyAllPrivateFileGuard: FileAccessGuardPort = {
 
 export interface DreamFileAccessGuardDeps {
   identityService?: IdentityContextService;
+  parentBrowseGateService?: ParentBrowseGateService;
   studentProfileMapper?: StudentProfileMapper;
   monitorProfileMapper?: MonitorProfileMapper;
   teacherProfileMapper?: TeacherProfileMapper;
@@ -67,6 +69,8 @@ export function createDreamFileAccessGuard(
   deps: DreamFileAccessGuardDeps = {}
 ): FileAccessGuardPort {
   const studentProfileMapper = deps.studentProfileMapper ?? new StudentProfileMapper();
+  const parentBrowseGateService =
+    deps.parentBrowseGateService ?? new ParentBrowseGateService();
   const monitorProfileMapper = deps.monitorProfileMapper ?? new MonitorProfileMapper();
   const teacherProfileMapper = deps.teacherProfileMapper ?? new TeacherProfileMapper();
   const courseOrderMapper = deps.courseOrderMapper ?? new CourseOrderMapper();
@@ -215,8 +219,19 @@ export function createDreamFileAccessGuard(
       }
     }
 
-    if (effectiveRoles.includes('parent') && monitor.status !== 'RESIGNED') {
-      return undefined;
+    if (monitor.status !== 'RESIGNED' && effectiveRoles.includes('parent')) {
+      const access = await parentBrowseGateService.resolveBrowseAccess({
+        accountId: input.actorAccountId,
+        effectiveRoles,
+        includeMonitorContact: true,
+      });
+      if (access.canBrowse) {
+        return undefined;
+      }
+      if (access.monitorContact?.monitorProfileId === monitor.id) {
+        return undefined;
+      }
+      throw forbiddenFileAccessError();
     }
 
     throw forbiddenError();

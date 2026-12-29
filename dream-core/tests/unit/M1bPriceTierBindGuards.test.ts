@@ -56,6 +56,7 @@ function buildPriceTierRecord(overrides: Partial<PriceTierRecord> = {}): PriceTi
   return {
     id: 'prt000000001',
     points: 18,
+    icon: '🍭',
     labelZh: '18 Points',
     labelEn: '18 Points',
     status: 'ACTIVE',
@@ -237,11 +238,12 @@ describe('M1B price tier disable guard & teacher account binding', () => {
     });
 
     it('listAll, listActive, and createTier enforce uniqueness and log audit', async () => {
-      const existing = buildPriceTierRecord({ points: 25 });
+      const existing = buildPriceTierRecord({ points: 25, icon: '🍬' });
       priceTierMapper.listAll = jest.fn().mockResolvedValue([existing]);
       priceTierMapper.listActive = jest.fn().mockResolvedValue([existing]);
+      priceTierMapper.existsByIcon = jest.fn().mockResolvedValue(false);
       priceTierMapper.create = jest.fn().mockResolvedValue(
-        buildPriceTierRecord({ id: 'pt_new_30', points: 30, labelZh: '30点', labelEn: '30 pts' })
+        buildPriceTierRecord({ id: 'pt_new_30', points: 30, icon: '🍮', labelZh: '30点', labelEn: '30 pts' })
       );
 
       const svc = buildService();
@@ -249,39 +251,153 @@ describe('M1B price tier disable guard & teacher account binding', () => {
       await expect(svc.listActive()).resolves.toEqual([existing]);
 
       await expectApiError(
-        svc.createTier('adm01', { points: -1, labelZh: '', labelEn: '' }),
+        svc.createTier('adm01', { points: -1, icon: '🍮', labelZh: '', labelEn: '' }),
         400,
         'VALIDATION_FAILED'
       );
 
       await expectApiError(
-        svc.createTier('adm01', { points: 25, labelZh: '25点', labelEn: '25 pts' }),
+        svc.createTier('adm01', { points: 25, icon: '🍮', labelZh: '25点', labelEn: '25 pts' }),
         409,
         'PRICE_TIER_POINTS_EXISTS'
       );
 
       (priceTierMapper.create as jest.Mock).mockRejectedValueOnce(
-        Object.assign(new Error('duplicate key'), { code: '23505' })
+        Object.assign(new Error('duplicate key'), { code: '23505', constraint: 'uq_price_tiers_points_active' })
       );
       await expectApiError(
-        svc.createTier('adm01', { points: 30, labelZh: '30点', labelEn: '30 pts' }),
+        svc.createTier('adm01', { points: 30, icon: '🍮', labelZh: '30点', labelEn: '30 pts' }),
         409,
         'PRICE_TIER_POINTS_EXISTS'
       );
 
+      (priceTierMapper.create as jest.Mock).mockRejectedValueOnce(
+        Object.assign(new Error('duplicate key'), { code: '23505', constraint: 'uq_price_tiers_icon_active' })
+      );
+      await expectApiError(
+        svc.createTier('adm01', { points: 30, icon: '🍮', labelZh: '30点', labelEn: '30 pts' }),
+        409,
+        'PRICE_TIER_ICON_EXISTS'
+      );
+
       const created = await svc.createTier(
         'adm01',
-        { points: 30, labelZh: '30点', labelEn: '30 pts' },
+        { points: 30, icon: '🍮', labelZh: '30点', labelEn: '30 pts' },
         'trc_pt_new'
       );
       expect(created.points).toBe(30);
+      expect(created.icon).toBe('🍮');
       expect(auditLogMapper.append).toHaveBeenCalledWith(
         expect.objectContaining({
           action: 'PRICE_TIER_CREATED',
           targetId: 'pt_new_30',
+          afterState: expect.objectContaining({ icon: '🍮' }),
         }),
         mockClient
       );
+    });
+
+    it('rejects invalid price tier icons (empty, plain text, multi-emoji, keycap digits)', async () => {
+      priceTierMapper.listAll = jest.fn().mockResolvedValue([]);
+      priceTierMapper.existsByIcon = jest.fn().mockResolvedValue(false);
+      priceTierMapper.create = jest.fn();
+      const svc = buildService();
+
+      for (const badIcon of ['', '   ', 'abc', '🍬🍭', '1️⃣', '9', '#️⃣']) {
+        await expectApiError(
+          svc.createTier('adm01', { points: 35, icon: badIcon, labelZh: '35', labelEn: '35' }),
+          400,
+          'INVALID_PRICE_TIER_ICON'
+        );
+      }
+      expect(priceTierMapper.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects duplicate icon including U+FE0F variant and disabled tiers, and allows reuse after soft delete', async () => {
+      let rows: PriceTierRecord[] = [
+        buildPriceTierRecord({ id: 'prtHeart', points: 25, icon: '❤️', status: 'DISABLED' }),
+      ];
+      priceTierMapper.listAll = jest.fn().mockImplementation(async () => rows);
+      priceTierMapper.findById = jest.fn().mockImplementation(async (id: string) => rows.find((r) => r.id === id) ?? null);
+      priceTierMapper.existsByIcon = jest.fn().mockResolvedValue(false);
+      priceTierMapper.softDelete = jest.fn().mockImplementation(async (id: string) => {
+        rows = rows.filter((r) => r.id !== id);
+        return true;
+      });
+      priceTierMapper.create = jest.fn().mockResolvedValue(
+        buildPriceTierRecord({ id: 'prtNewH', points: 30, icon: '❤', labelZh: '30', labelEn: '30' })
+      );
+
+      const svc = buildService();
+      await expectApiError(
+        svc.createTier('adm01', { points: 30, icon: '❤', labelZh: '30', labelEn: '30' }),
+        409,
+        'PRICE_TIER_ICON_EXISTS'
+      );
+
+      await svc.softDeleteUnusedTier('adm01', 'prtHeart');
+      const created = await svc.createTier('adm01', {
+        points: 30,
+        icon: '❤',
+        labelZh: '30',
+        labelEn: '30',
+      });
+      expect(created.id).toBe('prtNewH');
+    });
+
+    it('caches listCatalog by minute bucket with single-flight, invalidates on write, and bypasses cache in listAll', async () => {
+      let currentNow = 60_000 * 100;
+      const tierA = buildPriceTierRecord({ id: 'prtA', points: 16, icon: '🍬' });
+      const tierB = buildPriceTierRecord({ id: 'prtB', points: 18, icon: '🍭' });
+      let resolvePending: ((v: PriceTierRecord[]) => void) | null = null;
+      priceTierMapper.listAll = jest
+        .fn()
+        .mockImplementationOnce(
+          () =>
+            new Promise<PriceTierRecord[]>((resolve) => {
+              resolvePending = resolve;
+            })
+        )
+        .mockResolvedValue([tierA, tierB]);
+      priceTierMapper.existsByIcon = jest.fn().mockResolvedValue(false);
+      priceTierMapper.create = jest.fn().mockResolvedValue(tierB);
+
+      const svc = new PriceTierService({
+        db: mockDb,
+        priceTierMapper,
+        auditLogMapper,
+        priceTierUsageCheckPort: usagePort,
+        now: () => currentNow,
+      });
+
+      // Single-flight deduplication within the same minute bucket
+      const p1 = svc.listCatalog();
+      const p2 = svc.listCatalog();
+      expect(priceTierMapper.listAll).toHaveBeenCalledTimes(1);
+      resolvePending!([tierA]);
+      const [r1, r2] = await Promise.all([p1, p2]);
+      expect(r1).toEqual([tierA]);
+      expect(r2).toEqual([tierA]);
+
+      // Subsequent read in same minute hits cache
+      await expect(svc.listCatalog()).resolves.toEqual([tierA]);
+      expect(priceTierMapper.listAll).toHaveBeenCalledTimes(1);
+
+      // listAll ALWAYS bypasses cache
+      await expect(svc.listAll()).resolves.toEqual([tierA, tierB]);
+      expect(priceTierMapper.listAll).toHaveBeenCalledTimes(2);
+
+      // Next minute bucket refreshes catalog
+      currentNow += 60_000;
+      await expect(svc.listCatalog()).resolves.toEqual([tierA, tierB]);
+      expect(priceTierMapper.listAll).toHaveBeenCalledTimes(3);
+
+      // Write invalidates cache immediately within the same minute
+      priceTierMapper.listAll.mockResolvedValueOnce([tierA]); // inside createTier tx
+      priceTierMapper.listAll.mockResolvedValueOnce([tierA, tierB]); // next listCatalog
+      await svc.createTier('adm01', { points: 18, icon: '🍭', labelZh: '18', labelEn: '18' });
+      await expect(svc.listCatalog()).resolves.toEqual([tierA, tierB]);
+      expect(priceTierMapper.listAll).toHaveBeenCalledTimes(5);
     });
   });
 
@@ -599,6 +715,94 @@ describe('M1B price tier disable guard & teacher account binding', () => {
         })
       );
       warnSpy.mockRestore();
+    });
+  });
+
+  // =========================================================================
+  // TeacherService.updateProfile (Draft price tier correction vs bound lock)
+  // =========================================================================
+  describe('TeacherService.updateProfile draft price tier correction', () => {
+    let teacherProfileMapper: jest.Mocked<TeacherProfileMapper>;
+    let priceTierMapper: jest.Mocked<PriceTierMapper>;
+    let auditLogMapper: jest.Mocked<AuditLogMapper>;
+
+    beforeEach(() => {
+      teacherProfileMapper = {
+        findByIdForUpdate: jest.fn(),
+        update: jest.fn(),
+      } as unknown as jest.Mocked<TeacherProfileMapper>;
+      priceTierMapper = {
+        findById: jest.fn(),
+      } as unknown as jest.Mocked<PriceTierMapper>;
+      auditLogMapper = {
+        append: jest.fn().mockResolvedValue({}),
+      } as unknown as jest.Mocked<AuditLogMapper>;
+    });
+
+    function buildTeacherService(): TeacherService {
+      return new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        priceTierMapper,
+        auditLogMapper,
+        now: () => nowMs,
+      });
+    }
+
+    it('allows changing currentPriceTierId when teacher is PENDING_BIND and accountId is null', async () => {
+      const draftTeacher = buildTeacherRecord({
+        status: 'PENDING_BIND',
+        accountId: null,
+        currentPriceTierId: 'prt000000016',
+      });
+      const prevTier = buildPriceTierRecord({ id: 'prt000000016', points: 16, icon: '🍬' });
+      const nextTier = buildPriceTierRecord({ id: 'prt000000021', points: 21, icon: '🍫' });
+      const updatedTeacher = { ...draftTeacher, currentPriceTierId: 'prt000000021' };
+
+      teacherProfileMapper.findByIdForUpdate.mockResolvedValue(draftTeacher);
+      priceTierMapper.findById.mockImplementation(async (id: string) => {
+        if (id === 'prt000000021') return nextTier;
+        if (id === 'prt000000016') return prevTier;
+        return null;
+      });
+      teacherProfileMapper.update.mockResolvedValue(updatedTeacher);
+
+      const result = await buildTeacherService().updateProfile('mon01', draftTeacher.id, {
+        currentPriceTierId: 'prt000000021',
+      });
+
+      expect(result.currentPriceTierId).toBe('prt000000021');
+      expect(teacherProfileMapper.update).toHaveBeenCalledWith(
+        draftTeacher.id,
+        expect.objectContaining({ currentPriceTierId: 'prt000000021' }),
+        mockClient
+      );
+      expect(auditLogMapper.append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'TEACHER_PROFILE_UPDATED',
+          beforeState: expect.objectContaining({ currentPriceTierId: 'prt000000016', priceTierIcon: '🍬' }),
+          afterState: expect.objectContaining({ currentPriceTierId: 'prt000000021', priceTierIcon: '🍫' }),
+        }),
+        mockClient
+      );
+    });
+
+    it('rejects changing currentPriceTierId on bound/active teachers with 403 TEACHER_PRICE_CHANGE_REQUIRES_PERMANENT_ADMIN', async () => {
+      const activeTeacher = buildTeacherRecord({
+        status: 'ACTIVE',
+        accountId: 'accTeacher01',
+        currentPriceTierId: 'prt000000016',
+      });
+      teacherProfileMapper.findByIdForUpdate.mockResolvedValue(activeTeacher);
+
+      await expectApiError(
+        buildTeacherService().updateProfile('adm01', activeTeacher.id, {
+          currentPriceTierId: 'prt000000021',
+        }),
+        403,
+        'TEACHER_PRICE_CHANGE_REQUIRES_PERMANENT_ADMIN'
+      );
+      expect(teacherProfileMapper.update).not.toHaveBeenCalled();
     });
   });
 });

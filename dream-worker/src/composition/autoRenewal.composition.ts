@@ -74,6 +74,7 @@ export function createAutoRenewalRuntime(deps: AutoRenewalRuntimeDeps): AutoRene
     classMapper,
     monitorProfileMapper,
     adminAccountMapper,
+    priceTierMapper,
     logger,
   });
 

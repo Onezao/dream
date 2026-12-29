@@ -6,6 +6,7 @@ import {
   CalendarGridService,
   compactCalendarWeekGrid,
   compactTodayDispatch,
+  ParentBrowseGateService,
   SlotOverrideService,
   type DispatchScope,
   type SchedulingActorContext,
@@ -18,6 +19,7 @@ import type { AuthUser } from '../middlewares/auth.middleware.js';
 export interface CalendarControllerDeps {
   calendarGridService?: CalendarGridService;
   slotOverrideService?: SlotOverrideService;
+  parentBrowseGateService?: ParentBrowseGateService;
 }
 
 export interface TeacherWeekQuery {
@@ -114,10 +116,13 @@ function matchesDispatchCellKeyword(cell: TodayDispatchCellDto, needle: string):
 export class CalendarController {
   private readonly calendarGridService: CalendarGridService;
   private readonly slotOverrideService: SlotOverrideService;
+  private readonly parentBrowseGateService: ParentBrowseGateService;
 
   constructor(deps: CalendarControllerDeps = {}) {
     this.calendarGridService = deps.calendarGridService ?? new CalendarGridService();
     this.slotOverrideService = deps.slotOverrideService ?? new SlotOverrideService();
+    this.parentBrowseGateService =
+      deps.parentBrowseGateService ?? new ParentBrowseGateService();
   }
 
   private getAuthenticatedAccountId(request: FastifyRequest): string {
@@ -191,6 +196,16 @@ export class CalendarController {
   getTeacherWeek = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
     const actor = this.buildActor(request);
     const query = request.query as TeacherWeekQuery;
+    if (actor.role === 'TEACHER') {
+      if (!actor.teacherProfileId || query.teacherId !== actor.teacherProfileId) {
+        throw new ApiError('Forbidden: Teachers can only view their own schedule', 403, 'FORBIDDEN');
+      }
+    } else if (actor.role === 'PARENT') {
+      await this.parentBrowseGateService.assertCanBrowse({
+        accountId: actor.accountId,
+        effectiveRoles: this.getEffectiveRoles(request),
+      });
+    }
     const grid = await this.calendarGridService.getTeacherWeekGrid(
       {
         teacherId: query.teacherId,

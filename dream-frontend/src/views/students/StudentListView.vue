@@ -64,7 +64,8 @@
       <section v-if="role !== 'parent'" class="space-y-2.5">
         <DreamFormInput
           v-model="searchQuery"
-          type="search"
+          type="text"
+          inputmode="search"
           clearable
           :placeholder="role === 'teacher' ? t('students.searchPlaceholder') : t('students.searchTrialPlaceholder')"
         />
@@ -962,14 +963,14 @@ import {
   type TeacherStudentDto,
 } from '../../api/students';
 
-type AdminTabKey = 'all' | keyof AdminTrialSegmentsDto;
+type AdminTabKey = 'all' | 'active' | 'inTrial' | 'pendingClaim' | 'archived';
 type MonitorTabKey = 'all' | 'trial' | 'group' | 'holder';
 
 const VALID_ADMIN_TABS: readonly AdminTabKey[] = [
   'all',
-  'pendingClaim',
+  'active',
   'inTrial',
-  'converted',
+  'pendingClaim',
   'archived',
 ];
 const VALID_MONITOR_TABS: readonly MonitorTabKey[] = ['all', 'trial', 'group', 'holder'];
@@ -1014,8 +1015,9 @@ function parseQueryString(value: unknown): string {
 function syncFiltersFromQuery() {
   searchQuery.value = parseQueryString(route.query.q);
   const rawSegment = parseQueryString(route.query.segment);
-  activeAdminTab.value = VALID_ADMIN_TABS.includes(rawSegment as AdminTabKey)
-    ? (rawSegment as AdminTabKey)
+  const normalizedSegment = rawSegment === 'converted' ? 'active' : rawSegment;
+  activeAdminTab.value = VALID_ADMIN_TABS.includes(normalizedSegment as AdminTabKey)
+    ? (normalizedSegment as AdminTabKey)
     : 'all';
   const rawTab = parseQueryString(route.query.tab);
   activeMonitorTab.value = VALID_MONITOR_TABS.includes(rawTab as MonitorTabKey)
@@ -1151,12 +1153,36 @@ const parentChildSwitcherOptions = computed(() => [
   })),
 ]);
 
+const adminPartitionedSegments = computed<
+  Record<Exclude<AdminTabKey, 'all'>, AdminStudentDto[]>
+>(() => {
+  const inTrialIds = new Set(adminSegments.value.inTrial.map((student) => student.id));
+  const pendingClaim: AdminStudentDto[] = [];
+  const inTrial: AdminStudentDto[] = [];
+  const active: AdminStudentDto[] = [];
+  const archived: AdminStudentDto[] = [];
+
+  for (const student of adminAllStudents.value) {
+    if (student.status === 'ACTIVE') {
+      active.push(student);
+    } else if (student.status === 'ARCHIVED') {
+      archived.push(student);
+    } else if (student.status === 'UNBOUND' && inTrialIds.has(student.id)) {
+      inTrial.push(student);
+    } else if (student.status === 'UNBOUND') {
+      pendingClaim.push(student);
+    }
+  }
+
+  return { active, inTrial, pendingClaim, archived };
+});
+
 const adminSegmentTabs = computed(() => [
   { value: 'all', label: `${t('students.tabs.all')} (${adminAllStudents.value.length})` },
-  { value: 'pendingClaim', label: `${t('students.tabs.pendingClaim')} (${adminSegments.value.pendingClaim.length})` },
-  { value: 'inTrial', label: `${t('students.tabs.inTrial')} (${adminSegments.value.inTrial.length})` },
-  { value: 'converted', label: `${t('students.tabs.converted')} (${adminSegments.value.converted.length})` },
-  { value: 'archived', label: `${t('students.tabs.archived')} (${adminSegments.value.archived.length})` },
+  { value: 'active', label: `${t('students.status.ACTIVE')} (${adminPartitionedSegments.value.active.length})` },
+  { value: 'inTrial', label: `${t('students.tabs.inTrial')} (${adminPartitionedSegments.value.inTrial.length})` },
+  { value: 'pendingClaim', label: `${t('students.tabs.pendingClaim')} (${adminPartitionedSegments.value.pendingClaim.length})` },
+  { value: 'archived', label: `${t('students.tabs.archived')} (${adminPartitionedSegments.value.archived.length})` },
 ]);
 
 const monitorRelationTabs = computed(() => {
@@ -1241,12 +1267,6 @@ function matchesSearchQuery(student: RoleScopedStudentDto, query: string): boole
   ) {
     return true;
   }
-  if (visibility.value.canSeeContactInfo) {
-    const contact = resolveStudentContact(student);
-    if (contact && contact.toLowerCase().includes(q)) {
-      return true;
-    }
-  }
   return false;
 }
 
@@ -1263,7 +1283,7 @@ const displayedStudents = computed<RoleScopedStudentDto[]>(() => {
     base =
       activeAdminTab.value === 'all'
         ? adminAllStudents.value
-        : (adminSegments.value[activeAdminTab.value] ?? []);
+        : (adminPartitionedSegments.value[activeAdminTab.value] ?? []);
   } else if (role.value === 'monitor') {
     const list = students.value as MonitorStudentDto[];
     if (activeMonitorTab.value === 'trial') {

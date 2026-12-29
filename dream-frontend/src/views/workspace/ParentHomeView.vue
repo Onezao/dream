@@ -27,12 +27,19 @@
           :key="item.id"
           type="button"
           class="relative flex flex-col items-center gap-1 rounded-xl border border-slate-200 bg-slate-50/70 px-0.5 py-2 transition active:scale-95"
-          @click="router.push(item.to)"
+          @click="handleTileClick(item.to)"
         >
           <span
-            class="grid h-8 w-8 place-items-center rounded-full border border-slate-200 bg-white text-indigo-600"
+            class="relative grid h-8 w-8 place-items-center rounded-full border border-slate-200 bg-white text-indigo-600"
           >
             <t-icon :name="item.icon" size="16px" />
+            <span
+              v-if="item.to === '/parent/teachers' && !authStore.canBrowseParentHall"
+              data-testid="home-tile-book-lock"
+              class="absolute -right-1 -top-1 grid h-4 w-4 place-items-center rounded-full border border-slate-200 bg-white text-slate-600"
+            >
+              <t-icon name="lock-on" size="10px" />
+            </span>
           </span>
           <span class="max-w-full truncate text-[12px] font-semibold text-slate-700">
             {{ t(item.labelKey) }}
@@ -52,6 +59,7 @@ import { useI18n } from 'vue-i18n';
 import { useRouter } from 'vue-router';
 import { Icon as TIcon } from 'tdesign-mobile-vue';
 import { useAuthStore } from '../../stores/auth';
+import { useParentBrowseGateStore } from '../../stores/parentBrowseGate';
 import {
   fetchTeachingCycle,
   type TeachingCycleDto,
@@ -62,6 +70,15 @@ import { buildFamilyQuickTiles } from '../../components/workspace/quickTiles';
 const { t } = useI18n();
 const router = useRouter();
 const authStore = useAuthStore();
+const gateStore = useParentBrowseGateStore();
+
+function handleTileClick(targetPath: string): void {
+  if (targetPath === '/parent/teachers') {
+    void gateStore.requestBrowseNavigation(router, targetPath);
+    return;
+  }
+  void router.push(targetPath);
+}
 
 const cycle = ref<TeachingCycleDto | null>(null);
 

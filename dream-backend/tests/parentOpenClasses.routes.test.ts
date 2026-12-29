@@ -6,6 +6,7 @@ import type { FastifyInstance } from 'fastify';
 import { ApiError } from '@topeetop/shared-core';
 import {
   IdentityContextService,
+  ParentBrowseGateService,
   ParentOpenClassService,
   type ParentOpenClassContactDto,
   type ParentOpenClassesResponseDto,
@@ -45,6 +46,16 @@ const adminThreeInOneSnapshot: RoleResolutionSnapshot = {
 function createMockIdentityService(snapshot: RoleResolutionSnapshot): IdentityContextService {
   const service = new IdentityContextService();
   jest.spyOn(service, 'resolveRolesFromCache').mockResolvedValue(snapshot);
+  return service;
+}
+
+function createAllowBrowseGateService(): ParentBrowseGateService {
+  const service = new ParentBrowseGateService();
+  jest.spyOn(service, 'assertCanBrowse').mockResolvedValue({
+    canBrowse: true,
+    unlockSource: 'PAID_ONE_ON_ONE_ORDER',
+    monitorContact: null,
+  });
   return service;
 }
 
@@ -116,6 +127,7 @@ describe('Parent Open Group Classes Routes (M1C)', () => {
       skipDbInit: true,
       enableCompression: false,
       identityService: createMockIdentityService(parentSnapshot),
+      parentBrowseGateService: createAllowBrowseGateService(),
       parentOpenClassService,
     });
 
@@ -146,6 +158,7 @@ describe('Parent Open Group Classes Routes (M1C)', () => {
       skipDbInit: true,
       enableCompression: false,
       identityService: createMockIdentityService(parentSnapshot),
+      parentBrowseGateService: createAllowBrowseGateService(),
       parentOpenClassService,
     });
 
@@ -236,6 +249,7 @@ describe('Parent Open Group Classes Routes (M1C)', () => {
       skipDbInit: true,
       enableCompression: false,
       identityService: createMockIdentityService(parentSnapshot),
+      parentBrowseGateService: createAllowBrowseGateService(),
       parentOpenClassService,
     });
 
@@ -264,6 +278,7 @@ describe('Parent Open Group Classes Routes (M1C)', () => {
       skipDbInit: true,
       enableCompression: false,
       identityService: createMockIdentityService(parentSnapshot),
+      parentBrowseGateService: createAllowBrowseGateService(),
       parentOpenClassService,
     });
 
@@ -294,6 +309,7 @@ describe('Parent Open Group Classes Routes (M1C)', () => {
       skipDbInit: true,
       enableCompression: false,
       identityService: createMockIdentityService(parentSnapshot),
+      parentBrowseGateService: createAllowBrowseGateService(),
       parentOpenClassService,
     });
 
@@ -329,6 +345,7 @@ describe('Parent Open Group Classes Routes (M1C)', () => {
       skipDbInit: true,
       enableCompression: false,
       identityService: createMockIdentityService(parentSnapshot),
+      parentBrowseGateService: createAllowBrowseGateService(),
       parentOpenClassService,
     });
 

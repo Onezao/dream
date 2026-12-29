@@ -141,4 +141,29 @@ export class EntityStateLogMapper extends BaseMapper<EntityStateLogRow> {
     );
     return rows.length > 0;
   }
+
+  /**
+   * Checks whether any of the given entities has ever transitioned to the specified status.
+   * Single-table probe used by ParentBrowseGateService for historical schedule log fallback.
+   */
+  async hasAnyTransitionToStatus(
+    entityType: string,
+    entityIds: string[],
+    toStatus: string,
+    client?: PoolClient
+  ): Promise<boolean> {
+    if (entityIds.length === 0) {
+      return false;
+    }
+    const sql = `
+      SELECT 1
+      FROM ${this.fullTableName}
+      WHERE entity_type = $1
+        AND entity_id = ANY($2::varchar[])
+        AND to_status = $3
+      LIMIT 1;
+    `;
+    const row = await this.executeQuerySingle(sql, [entityType, entityIds, toStatus], client);
+    return Boolean(row);
+  }
 }

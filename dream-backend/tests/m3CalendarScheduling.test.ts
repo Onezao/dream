@@ -9,6 +9,7 @@ import {
   CalendarGridService,
   ClassMapper,
   IdentityContextService,
+  ParentBrowseGateService,
   SchedulingEngineService,
   SlotOverrideMapper,
   SlotOverrideService,
@@ -26,6 +27,16 @@ import {
 import { buildApp } from '../src/app.js';
 import { resetConfigCache } from '../src/config/env.config.js';
 import { resetIdentityContextService } from '../src/middlewares/auth.middleware.js';
+
+function createAllowBrowseGateService(): ParentBrowseGateService {
+  const service = new ParentBrowseGateService();
+  jest.spyOn(service, 'assertCanBrowse').mockResolvedValue({
+    canBrowse: true,
+    unlockSource: 'PAID_ONE_ON_ONE_ORDER',
+    monitorContact: null,
+  });
+  return service;
+}
 
 function createMockIdentityService(snapshot: RoleResolutionSnapshot): IdentityContextService {
   const service = new IdentityContextService();
@@ -296,6 +307,7 @@ describe('M3A & M3D Calendar & Scheduling HTTP Routes', () => {
       mountAuthPlugin: false,
       mountNotificationPlugin: false,
       identityService,
+      parentBrowseGateService: createAllowBrowseGateService(),
       calendarGridService,
     });
 
@@ -451,6 +463,7 @@ describe('M3A & M3D Calendar & Scheduling HTTP Routes', () => {
       mountAuthPlugin: false,
       mountNotificationPlugin: false,
       identityService,
+      parentBrowseGateService: createAllowBrowseGateService(),
       calendarGridService,
     });
 
@@ -1211,6 +1224,7 @@ describe('M3A & M3D Calendar & Scheduling HTTP Routes', () => {
       mountAuthPlugin: false,
       mountNotificationPlugin: false,
       identityService,
+      parentBrowseGateService: createAllowBrowseGateService(),
       availabilityBoardService,
       calendarGridService,
     });
@@ -1412,6 +1426,7 @@ describe('M3A & M3D Calendar & Scheduling HTTP Routes', () => {
       enableCompression: false,
       calendarGridService: gridService,
       identityService,
+      parentBrowseGateService: createAllowBrowseGateService(),
     });
     await app.ready();
 

@@ -245,7 +245,7 @@
               <DreamButton
                 variant="compact-pill"
                 tone="indigo"
-                @click="router.push('/parent/teachers')"
+                @click="gateStore.requestBrowseNavigation(router, '/parent/teachers')"
               >
                 {{ t('workspaceShell.feed.bookNowAction') }}
               </DreamButton>
@@ -384,7 +384,7 @@
             <div v-if="feed?.assetCard.tierBreakdown.length" class="truncate text-[12px] text-slate-600">
               {{
                 feed.assetCard.tierBreakdown
-                  .map((tier) => `${tier.priceTierPoints} ${t('orders.pointsUnit')} × ${tier.count}`)
+                  .map((tier) => `${formatPriceTierIconOnly(tier.priceTierPoints)} × ${tier.count}`)
                   .join(' · ')
               }}
             </div>
@@ -604,6 +604,7 @@ import { useRouter } from 'vue-router';
 import { Icon as TIcon } from 'tdesign-mobile-vue';
 import { useBadgeStore } from '../../stores/badge';
 import { useProfileStore } from '../../stores/profile';
+import { useParentBrowseGateStore } from '../../stores/parentBrowseGate';
 import { getPrivateReadUrl } from '../../api/file';
 import {
   fetchParentHomeFeed,
@@ -619,11 +620,13 @@ import {
 } from '../ui';
 import MonitorContactSheet from './MonitorContactSheet.vue';
 import { resolveParentNotificationCard } from './workspaceNav';
+import { formatPriceTierIconOnly } from '../../utils/priceTierDisplay';
 
 const { t, locale } = useI18n();
 const router = useRouter();
 const badgeStore = useBadgeStore();
 const profileStore = useProfileStore();
+const gateStore = useParentBrowseGateStore();
 
 const selectedStudentId = ref<string>('ALL');
 const feed = ref<ParentHomeFeedDto | null>(null);

@@ -260,11 +260,13 @@ describe('Identity & Preference Mappers (DI Unit Tests)', () => {
     });
 
     it('findByAccountId should query dream.user_preferences and return camelCase record', async () => {
+      const unlockedAt = new Date('2026-11-18T12:00:00Z');
       mockDb.getOne.mockResolvedValueOnce({
         id: 'upf123456789',
         account_id: 'acc123456789',
         locale: 'en-US',
         timezone: 'America/New_York',
+        parent_browse_unlocked_at: unlockedAt,
         created_at: new Date('2026-11-18T10:00:00Z'),
         updated_at: new Date('2026-11-18T10:00:00Z'),
       });
@@ -276,8 +278,10 @@ describe('Identity & Preference Mappers (DI Unit Tests)', () => {
         accountId: 'acc123456789',
         locale: 'en-US',
         timezone: 'America/New_York',
+        parentBrowseUnlockedAt: unlockedAt,
       });
       const [sql, params] = mockDb.getOne.mock.calls[0];
+      expect(sql).toContain('parent_browse_unlocked_at');
       expect(sql).toContain('FROM dream.user_preferences');
       expect(sql).toContain('WHERE account_id = $1');
       expect(params).toEqual(['acc123456789']);
@@ -296,6 +300,7 @@ describe('Identity & Preference Mappers (DI Unit Tests)', () => {
         account_id: 'acc123456789',
         locale: 'en-US',
         timezone: 'Asia/Shanghai',
+        parent_browse_unlocked_at: null,
         created_at: new Date('2026-11-18T10:00:00Z'),
         updated_at: new Date('2026-11-18T10:00:00Z'),
       });
@@ -309,6 +314,7 @@ describe('Identity & Preference Mappers (DI Unit Tests)', () => {
         accountId: 'acc123456789',
         locale: 'en-US',
         timezone: 'Asia/Shanghai',
+        parentBrowseUnlockedAt: null,
       });
 
       expect(mockDb.getOne).toHaveBeenCalledTimes(1);
@@ -318,6 +324,7 @@ describe('Identity & Preference Mappers (DI Unit Tests)', () => {
       expect(sql).toContain('ON CONFLICT (account_id) DO UPDATE SET');
       expect(sql).toContain('locale = COALESCE($3, dream.user_preferences.locale)');
       expect(sql).toContain('timezone = COALESCE($4, dream.user_preferences.timezone)');
+      expect(sql).not.toContain('parent_browse_unlocked_at');
       expect(sql).toContain('RETURNING *');
 
       expect(typeof params[0]).toBe('string');
@@ -333,6 +340,24 @@ describe('Identity & Preference Mappers (DI Unit Tests)', () => {
       await expect(
         mapper.upsertPreference('acc123456789', { timezone: 'UTC' })
       ).rejects.toThrow('Failed to upsert user preference record: no row returned');
+    });
+
+    it('markParentBrowseUnlocked should idempotently upsert parent_browse_unlocked_at with COALESCE', async () => {
+      mockDb.executeQuery.mockResolvedValueOnce([]);
+
+      await mapper.markParentBrowseUnlocked('acc123456789');
+
+      expect(mockDb.executeQuery).toHaveBeenCalledTimes(1);
+      const [sql, rawParams] = mockDb.executeQuery.mock.calls[0];
+      const params = rawParams ?? [];
+      expect(sql).toContain('INSERT INTO dream.user_preferences');
+      expect(sql).toContain(
+        'parent_browse_unlocked_at = COALESCE(dream.user_preferences.parent_browse_unlocked_at, NOW())'
+      );
+      expect(typeof params[0]).toBe('string');
+      expect((params[0] as string).length).toBe(12);
+      expect(params[1]).toBe('acc123456789');
+      expect(params[2]).toBe('zh-CN');
     });
   });
 

@@ -39,7 +39,7 @@
               v-if="teacher.priceTierPoints !== null"
               class="shrink-0 rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-bold text-indigo-800"
             >
-              {{ t('calendar.teachersLoad.stickyTierBadge', { points: teacher.priceTierPoints }) }}
+              {{ formatPriceTierIconOnly(teacher.priceTierPoints) }}
             </span>
             <span
               v-if="teacher.resignationDate"
@@ -75,6 +75,7 @@
 import { useI18n } from 'vue-i18n';
 import { DreamBottomSheet } from '../ui';
 import type { MonitorTeacherWeeklyLoadItem } from '../../api/calendar';
+import { formatPriceTierIconOnly } from '../../utils/priceTierDisplay';
 
 defineProps<{
   visible: boolean;

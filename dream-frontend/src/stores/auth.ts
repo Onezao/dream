@@ -16,13 +16,16 @@ import {
   type AccountGender,
   type BusinessRole,
   type DreamContext,
+  type ParentBrowseAccessDto,
 } from '../api/auth';
 import { setLocale } from '../i18n';
 import { clearAccountL3Snapshots } from '../utils/l3Cache';
 import { useBadgeStore } from './badge';
+import { usePriceTierStore } from './priceTier';
 import { useWorkspaceStore } from './workspace';
 
 export type { BusinessRole, DreamContext };
+export type DreamContextStatus = 'idle' | 'loading' | 'ready' | 'error';
 
 export interface UserInfo {
   id: string;
@@ -67,6 +70,7 @@ export const useAuthStore = defineStore('auth', () => {
   const token = ref<string>(readStoredString('access_token'));
   const userInfo = ref<UserInfo | null>(readStoredJson<UserInfo>('user_info'));
   const dreamContext = ref<DreamContext | null>(readStoredJson<DreamContext>('dream_context'));
+  const dreamContextStatus = ref<DreamContextStatus>('idle');
 
   const sysConfig = ref<{ allowRegister: boolean }>({
     allowRegister: false,
@@ -78,6 +82,14 @@ export const useAuthStore = defineStore('auth', () => {
   );
   const primaryRole = computed<BusinessRole>(
     () => dreamContext.value?.primaryRole ?? 'parent'
+  );
+  const parentBrowseAccess = computed<ParentBrowseAccessDto | null>(
+    () => dreamContext.value?.parentBrowseAccess ?? null
+  );
+  const canBrowseParentHall = computed<boolean>(
+    () =>
+      dreamContextStatus.value === 'ready' &&
+      dreamContext.value?.parentBrowseAccess?.canBrowse === true
   );
   const isPermanentPrimary = computed<boolean>(
     () => Boolean(dreamContext.value?.adminAccount?.isPermanentPrimary)
@@ -120,6 +132,9 @@ export const useAuthStore = defineStore('auth', () => {
 
   function setDreamContext(context: DreamContext | null) {
     dreamContext.value = context;
+    if (!context) {
+      dreamContextStatus.value = 'idle';
+    }
     if (typeof localStorage !== 'undefined') {
       if (context && typeof localStorage.setItem === 'function') {
         localStorage.setItem('dream_context', JSON.stringify(context));
@@ -141,11 +156,13 @@ export const useAuthStore = defineStore('auth', () => {
 
   async function fetchDreamContext(): Promise<DreamContext | null> {
     if (!token.value) return null;
+    dreamContextStatus.value = 'loading';
     try {
       const res = await apiGetMeContext();
       const ctx = ((res as { data?: DreamContext })?.data ?? res) as DreamContext | null;
       if (ctx && Array.isArray(ctx.effectiveRoles)) {
         setDreamContext(ctx);
+        dreamContextStatus.value = 'ready';
         try {
           useWorkspaceStore().switchWorkspace(ctx.primaryRole);
         } catch {
@@ -156,8 +173,10 @@ export const useAuthStore = defineStore('auth', () => {
         }
         return ctx;
       }
+      dreamContextStatus.value = 'error';
       return null;
     } catch (e) {
+      dreamContextStatus.value = 'error';
       console.warn('[AuthStore] fetchDreamContext failed:', e);
       return null;
     }
@@ -290,9 +309,15 @@ export const useAuthStore = defineStore('auth', () => {
     await apiDeactivateAccount({ confirmEmail });
     const accountId = dreamContext.value?.accountId || userInfo.value?.id;
     useBadgeStore().destroyRealtimeBadges();
+    try {
+      usePriceTierStore().reset();
+    } catch {
+      // ignore if store unavailable in isolated test
+    }
     token.value = '';
     userInfo.value = null;
     dreamContext.value = null;
+    dreamContextStatus.value = 'idle';
     clearAuthStorage();
     await clearAccountL3Snapshots(accountId);
   }
@@ -301,11 +326,17 @@ export const useAuthStore = defineStore('auth', () => {
     const accountId = dreamContext.value?.accountId || userInfo.value?.id;
     useBadgeStore().destroyRealtimeBadges();
     try {
+      usePriceTierStore().reset();
+    } catch {
+      // ignore if store unavailable in isolated test
+    }
+    try {
       await apiLogout().catch(() => {});
     } finally {
       token.value = '';
       userInfo.value = null;
       dreamContext.value = null;
+      dreamContextStatus.value = 'idle';
       clearAuthStorage();
       await clearAccountL3Snapshots(accountId);
     }
@@ -315,10 +346,13 @@ export const useAuthStore = defineStore('auth', () => {
     token,
     userInfo,
     dreamContext,
+    dreamContextStatus,
     sysConfig,
     isLoggedIn,
     effectiveRoles,
     primaryRole,
+    parentBrowseAccess,
+    canBrowseParentHall,
     isPermanentPrimary,
     emailMasked,
     nickname,

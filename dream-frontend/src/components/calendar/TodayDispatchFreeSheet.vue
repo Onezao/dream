@@ -23,6 +23,7 @@ import { parseApiFormError } from '../../utils/apiError';
 import { createControlledStudentPicker } from '../../utils/controlledStudentPicker';
 import { buildIdempotencyKey } from '../../utils/idempotencyKey';
 import { isExpiredNoLessonSlot } from '../../utils/slotExpiry';
+import { formatPriceTierIconOnly } from '../../utils/priceTierDisplay';
 import {
   addMinutesToHm,
   getWeekdayLabel,
@@ -352,7 +353,7 @@ function handleQuickBookSubmit(): void {
           <div class="text-[14px] font-bold text-slate-900">
             {{ teacherName }}
             <span v-if="teacherPriceTierPoints !== null" class="ml-1 text-[12px] font-semibold text-slate-600">
-              ({{ t('dispatch.compareTierPoints', { points: teacherPriceTierPoints }) }})
+              ({{ formatPriceTierIconOnly(teacherPriceTierPoints) }})
             </span>
           </div>
           <p class="mt-1 text-[12px] font-medium text-slate-600">

@@ -464,8 +464,35 @@ describe('NotificationTemplateEngine', () => {
     ).toBe('18 积分/节 × 4 节，共 72 积分');
 
     expect(
+      formatPricePoints(
+        { tierPoints: 18, priceTierIcon: '🍭', totalLessons: 4, totalPoints: 72 },
+        'zh'
+      )
+    ).toBe('🍭 18 积分/节 × 4 节，共 72 积分');
+
+    expect(
+      formatPricePoints({ tierPoints: 18, priceTierIcon: '🍭' }, 'en')
+    ).toBe('🍭 18 pts/lesson');
+
+    expect(
       formatPricePoints({ totalPoints: 360, cashDuePoints: 0, isFullyPrePooled: true }, 'zh')
     ).toBe('总计 360 积分，待上交 0 积分（已全额预入池）');
+
+    expect(
+      sanitizePayloadForView('TEACHER', false, {
+        teacherName: 'Emma',
+        priceTierIcon: '🍭',
+        price: { tierPoints: 18, priceTierIcon: '🍭' },
+      })
+    ).toEqual({ teacherName: 'Emma' });
+
+    expect(
+      sanitizePayloadForView('PARENT', true, {
+        className: 'Group A',
+        priceTierIcon: '🍭',
+        price: { tierPoints: 18, priceTierIcon: '🍭' },
+      })
+    ).toEqual({ className: 'Group A' });
 
     expect(
       formatStudentName({ canonicalEnglishName: 'AliceZ12', petName: '乐乐' }, 'zh')

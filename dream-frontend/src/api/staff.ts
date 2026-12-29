@@ -44,6 +44,7 @@ export interface PendingTeacherPriceScheduleSummary {
   id: string;
   toPriceTierId: string;
   toPriceTierPoints: number | null;
+  toPriceTierIcon?: string | null;
   toPriceTierLabelZh: string | null;
   toPriceTierLabelEn: string | null;
   effectiveDate: string;
@@ -52,6 +53,7 @@ export interface PendingTeacherPriceScheduleSummary {
 export interface PriceTierDto {
   id: string;
   points: number;
+  icon: string;
   labelZh: string;
   labelEn: string;
   status: PriceTierStatus;
@@ -66,6 +68,7 @@ export interface PublicTeacherCardDto {
   nationalityTimezone: string;
   currentPriceTierId: string | null;
   priceTierPoints: number | null;
+  priceTierIcon?: string | null;
   priceTierLabelZh: string | null;
   priceTierLabelEn: string | null;
   introZh: string;
@@ -103,6 +106,7 @@ export interface TeacherProfileDto {
   emailMasked?: string | null;
   monitorDisplayName?: string | null;
   priceTierPoints?: number | null;
+  priceTierIcon?: string | null;
   priceTierLabelZh?: string | null;
   priceTierLabelEn?: string | null;
   pendingPriceSchedule?: PendingTeacherPriceScheduleSummary | null;
@@ -177,6 +181,7 @@ export interface MonitorHandoverResultDto {
 
 export interface CreatePriceTierPayload {
   points: number;
+  icon: string;
   labelZh: string;
   labelEn: string;
 }
@@ -213,6 +218,7 @@ export interface UpdateTeacherPayload {
   displayName?: string;
   monitorProfileId?: string | null;
   nationalityTimezone?: string;
+  currentPriceTierId?: string;
   introZh?: string;
   introEn?: string;
   photoKey?: string | null;
@@ -395,23 +401,25 @@ export async function resignAdminTeacher(
   return unwrapData(res);
 }
 
+export async function listPriceTierCatalog(): Promise<PriceTierDto[]> {
+  const res = await request<ApiResponse<PriceTierDto[]>>(`${API_PREFIX}/price-tiers/catalog`);
+  return unwrapData(res);
+}
+
 export async function listMonitorPriceTiers(): Promise<PriceTierDto[]> {
   const res = await request<ApiResponse<PriceTierDto[]>>(`${API_PREFIX}/monitor/price-tiers`);
   return unwrapData(res);
 }
 
 /**
- * Resolve selectable price tiers using the endpoint permitted for the caller's staff role.
+ * Resolve selectable price tiers using the read-only catalog endpoint permitted for admin/monitor/parent.
  */
 export async function listStaffPriceTiers(roleFlags: {
   isAdmin: boolean;
   isMonitor: boolean;
 }): Promise<PriceTierDto[]> {
-  if (roleFlags.isAdmin) {
-    return listAdminPriceTiers();
-  }
-  if (roleFlags.isMonitor) {
-    return listMonitorPriceTiers();
+  if (roleFlags.isAdmin || roleFlags.isMonitor) {
+    return listPriceTierCatalog();
   }
   return [];
 }

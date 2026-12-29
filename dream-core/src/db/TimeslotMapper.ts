@@ -2693,4 +2693,59 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
         row.lesson_start_at instanceof Date ? row.lesson_start_at : new Date(row.lesson_start_at),
     }));
   }
+
+  /**
+   * Checks whether any of the given students has a SCHEDULED or COMPLETED timeslot
+   * as either the assigned student or the actual (transferred) student.
+   * Single-table probe used by ParentBrowseGateService.
+   */
+  async hasScheduledOrCompletedByStudentIds(
+    studentProfileIds: string[],
+    client?: PoolClient
+  ): Promise<boolean> {
+    if (studentProfileIds.length === 0) {
+      return false;
+    }
+    const sql = `
+      SELECT 1
+      FROM ${this.fullTableName}
+      WHERE status IN ('SCHEDULED', 'COMPLETED')
+        AND (
+          student_profile_id = ANY($1::varchar[])
+          OR actual_student_profile_id = ANY($1::varchar[])
+        )
+      LIMIT 1;
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow>(sql, [studentProfileIds], client);
+    return Boolean(row);
+  }
+
+  /**
+   * Lists timeslot IDs associated with the given students (assigned or actual), ordered by recency.
+   * Single-table probe used by ParentBrowseGateService for historical schedule log fallback.
+   */
+  async findIdsByStudentIds(
+    studentProfileIds: string[],
+    limit: number = 500,
+    client?: PoolClient
+  ): Promise<string[]> {
+    if (studentProfileIds.length === 0) {
+      return [];
+    }
+    const safeLimit = Math.max(1, Math.trunc(limit));
+    const sql = `
+      SELECT id
+      FROM ${this.fullTableName}
+      WHERE student_profile_id = ANY($1::varchar[])
+         OR actual_student_profile_id = ANY($1::varchar[])
+      ORDER BY updated_at DESC, id DESC
+      LIMIT $2;
+    `;
+    const rows = await this.executeQuery<QueryResultRow & { id: string }>(
+      sql,
+      [studentProfileIds, safeLimit],
+      client
+    );
+    return rows.map((row) => row.id);
+  }
 }

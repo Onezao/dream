@@ -330,6 +330,7 @@ export function mapRowToTeacherProfileRecord(row: TeacherProfileRow): TeacherPro
 export interface TeacherProfileWithDetailsRow extends TeacherProfileRow {
   monitor_display_name: string | null;
   price_tier_points?: number | null;
+  price_tier_icon?: string | null;
   price_tier_label_zh?: string | null;
   price_tier_label_en?: string | null;
 }
@@ -337,6 +338,7 @@ export interface TeacherProfileWithDetailsRow extends TeacherProfileRow {
 export interface TeacherProfileWithDetailsRecord extends TeacherProfileRecord {
   monitorDisplayName: string | null;
   priceTierPoints: number | null;
+  priceTierIcon: string | null;
   priceTierLabelZh: string | null;
   priceTierLabelEn: string | null;
 }
@@ -352,6 +354,7 @@ export function mapRowToTeacherProfileWithDetailsRecord(
       row.price_tier_points !== undefined && row.price_tier_points !== null
         ? Number(row.price_tier_points)
         : null,
+    priceTierIcon: row.price_tier_icon ?? null,
     priceTierLabelZh: row.price_tier_label_zh ?? null,
     priceTierLabelEn: row.price_tier_label_en ?? null,
   };

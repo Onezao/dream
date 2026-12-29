@@ -100,6 +100,7 @@ export interface ScheduleDisplayInput {
 
 export interface PriceDisplayInput {
   tierPoints?: number | null;
+  priceTierIcon?: string | null;
   totalLessons?: number | null;
   totalPoints?: number | null;
   cashDuePoints?: number | null;

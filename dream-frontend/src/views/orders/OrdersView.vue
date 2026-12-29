@@ -4,6 +4,12 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { useAuthStore } from '../../stores/auth';
+import { usePriceTierStore } from '../../stores/priceTier';
+import {
+  formatPriceTierIconOnly,
+  formatPriceTierWithPoints,
+  sortPriceTiersAsc,
+} from '../../utils/priceTierDisplay';
 import {
   DreamBottomSheet,
   DreamButton,
@@ -54,13 +60,12 @@ import { listClasses, type GroupClassDto } from '../../api/classesCourseware';
 import {
   getPublicTeachers,
   listAdminMonitors,
-  listStaffPriceTiers,
   type MonitorProfileDto,
   type PriceTierDto,
   type PublicTeacherCardDto,
 } from '../../api/staff';
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
 const route = useRoute();
 const router = useRouter();
 const authStore = useAuthStore();
@@ -188,12 +193,17 @@ const teacherOptions = computed<DreamSelectOption[]>(() => [
 ]);
 
 const priceTierOptions = computed<DreamSelectOption[]>(() =>
-  priceTiers.value
-    .filter((pt) => pt.status === 'ACTIVE')
-    .map((pt) => ({
-      value: pt.id,
-      label: `${pt.points} ${t('orders.pointsUnit')}`,
-    }))
+  sortPriceTiersAsc(priceTiers.value.filter((pt) => pt.status === 'ACTIVE')).map((pt) => ({
+    value: pt.id,
+    label: formatPriceTierWithPoints(pt.points, locale.value, pt.icon),
+  }))
+);
+
+const transferTierOptions = computed<DreamSelectOption[]>(() =>
+  sortPriceTiersAsc(priceTiers.value.filter((pt) => pt.status === 'ACTIVE')).map((pt) => ({
+    value: String(pt.points),
+    label: formatPriceTierIconOnly(pt.points, pt.icon),
+  }))
 );
 
 const priceTierMap = computed(() => {
@@ -304,11 +314,12 @@ async function fetchOrders(): Promise<void> {
 async function fetchReferenceData(): Promise<void> {
   if (!isStaff.value) return;
   try {
+    const priceTierStore = usePriceTierStore();
     const [stuList, clsList, tcList, tierList, monList] = await Promise.all([
       isAdmin.value ? listAdminStudents() : listMonitorStudents(),
       listClasses().catch(() => []),
       getPublicTeachers().catch(() => []),
-      listStaffPriceTiers({ isAdmin: isAdmin.value, isMonitor: isMonitor.value }).catch(() => []),
+      priceTierStore.ensureLoaded().catch(() => []),
       isAdmin.value ? listAdminMonitors().catch(() => []) : Promise.resolve([]),
     ]);
     students.value = stuList;
@@ -784,13 +795,24 @@ const transferExtraPrepValue = computed({
   },
 });
 
+const transferPriceTierValue = computed({
+  get: () => String(transferForm.value.priceTierPoints),
+  set: (value: string) => {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      transferForm.value.priceTierPoints = parsed;
+    }
+  },
+});
+
 function openTransferSheet(): void {
   transferModalError.value = '';
   transferFieldErrors.value = {};
+  const defaultTier = sortPriceTiersAsc(priceTiers.value.filter((pt) => pt.status === 'ACTIVE'))[0];
   transferForm.value = {
     fromStudentProfileId: '',
     toStudentProfileId: '',
-    priceTierPoints: 18,
+    priceTierPoints: defaultTier?.points ?? 18,
     extraPrepFeePoints: 0,
     lessonCount: 1,
     remark: '',
@@ -1579,10 +1601,12 @@ function goDeductions(): void {
           searchable
         />
         <div class="grid grid-cols-2 gap-3">
-          <DreamFormInput
-            v-model="transferForm.priceTierPoints"
-            type="number"
+          <DreamDrawerSelect
+            v-model="transferPriceTierValue"
             :label="t('orders.tierPointsLabel')"
+            :placeholder="t('orders.selectTierPlaceholder')"
+            :options="transferTierOptions"
+            :error="transferFieldErrors.priceTierPoints"
           />
           <DreamFormInput
             v-model="transferForm.lessonCount"

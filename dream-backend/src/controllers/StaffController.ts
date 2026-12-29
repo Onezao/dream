@@ -209,6 +209,18 @@ export class StaffController {
   };
 
   // ==========================================
+  // Shared Price Tier Catalog (Non-Teacher Roles)
+  // ==========================================
+
+  listPriceTierCatalog = async (
+    _request: FastifyRequest,
+    reply: FastifyReply
+  ): Promise<void> => {
+    const data = await this.priceTierService.listCatalog();
+    return reply.status(200).send({ data });
+  };
+
+  // ==========================================
   // Admin Price Tiers
   // ==========================================
 

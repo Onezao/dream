@@ -31,7 +31,7 @@
           :key="tier.priceTierPoints"
           class="rounded-md bg-white border border-slate-200 px-2 py-0.5 text-[12px] font-medium text-slate-700"
         >
-          {{ tier.priceTierPoints }} {{ t('orders.pointsUnit') }} × {{ tier.count }}
+          {{ formatPriceTierWithPoints(tier.priceTierPoints, locale) }} × {{ tier.count }}
         </span>
       </div>
     </DreamCard>
@@ -64,7 +64,7 @@
               </span>
             </div>
             <div class="flex items-center justify-between text-[12px] text-slate-600">
-              <span>{{ order.studentNickname }} · {{ order.priceTierPoints }} {{ t('orders.pointsUnit') }}</span>
+              <span>{{ order.studentNickname }} · {{ formatPriceTierWithPoints(order.priceTierPoints, locale) }}</span>
               <span>{{ formatOrderStatus(order.status) }}</span>
             </div>
           </div>
@@ -122,9 +122,14 @@
 
     <!-- Footer Links -->
     <div class="flex items-center justify-between px-1 pt-1 text-[12px] font-semibold">
-      <router-link to="/parent/teachers" class="text-indigo-600 hover:underline">
+      <button
+        type="button"
+        data-testid="parent-assets-browse-btn"
+        class="text-indigo-600 hover:underline"
+        @click="gateStore.requestBrowseNavigation(router, '/parent/teachers')"
+      >
         {{ t('workspaceShell.parent.contactMonitor') }}
-      </router-link>
+      </button>
       <router-link to="/parent/orders" class="text-indigo-600 hover:underline">
         {{ t('workspaceShell.parent.allOrdersLink') }} →
       </router-link>
@@ -133,17 +138,22 @@
 </template>
 
 <script setup lang="ts">
+import { formatPriceTierWithPoints } from '../../utils/priceTierDisplay';
 import { computed, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { useRouter } from 'vue-router';
 import { useProfileStore } from '../../stores/profile';
+import { useParentBrowseGateStore } from '../../stores/parentBrowseGate';
 import {
   fetchParentAssetsAndBills,
   type ParentAssetsAndBillsDto,
 } from '../../api/workspace';
 import { DreamCard, DreamFilterPills, type DreamFilterOption } from '../../components/ui';
 
-const { t, te } = useI18n();
+const { t, te, locale } = useI18n();
+const router = useRouter();
 const profileStore = useProfileStore();
+const gateStore = useParentBrowseGateStore();
 
 function formatOrderStatus(status: string): string {
   const key = `workspaceShell.parent.orderStatus.${status}`;

@@ -7,6 +7,7 @@ import {
   AvailabilityBoardService,
   ClassMapper,
   IsoDateSchema,
+  ParentBrowseGateService,
   PreScheduleSubmitConfigSchema,
   SchedulingEngineService,
   SearchSchedulingStudentCandidatesQuerySchema,
@@ -21,6 +22,7 @@ import {
 } from '@topeetop/dream-core';
 import {
   authenticateAndResolveProfile,
+  createRequireParentBrowseUnlocked,
   requireRole,
   verifyActiveAccount,
 } from '../middlewares/auth.middleware.js';
@@ -37,6 +39,7 @@ export interface SchedulingRouteOptions {
   timeslotMapper?: TimeslotMapper;
   studentProfileMapper?: StudentProfileMapper;
   classMapper?: ClassMapper;
+  parentBrowseGateService?: ParentBrowseGateService;
 }
 
 const AvailabilityBoardQuerySchema = z.object({
@@ -122,13 +125,16 @@ export const schedulingRoutes: FastifyPluginAsync<SchedulingRouteOptions> = asyn
     classMapper: options?.classMapper,
   });
 
+  const requireParentBrowseUnlocked = createRequireParentBrowseUnlocked(
+    options?.parentBrowseGateService ?? new ParentBrowseGateService()
+  );
   const server = fastify.withTypeProvider<ZodTypeProvider>();
   server.addHook('preHandler', authenticateAndResolveProfile);
 
   server.get(
     '/scheduling/availability-board',
     {
-      preHandler: [requireRole(['parent', 'monitor', 'admin'])],
+      preHandler: [requireRole(['parent', 'monitor', 'admin']), requireParentBrowseUnlocked],
       schema: {
         querystring: AvailabilityBoardQuerySchema,
       },
@@ -139,7 +145,7 @@ export const schedulingRoutes: FastifyPluginAsync<SchedulingRouteOptions> = asyn
   server.get(
     '/scheduling/availability-contexts',
     {
-      preHandler: [requireRole(['parent', 'monitor', 'admin'])],
+      preHandler: [requireRole(['parent', 'monitor', 'admin']), requireParentBrowseUnlocked],
       schema: {
         querystring: AvailabilityContextsQuerySchema,
       },

@@ -63,6 +63,7 @@ import {
   OpsTodoAggregateAdapter,
   type OpsTodoAggregatePort,
   type OrderTeacherPricingPort,
+  ParentBrowseGateService,
   ParentHomeFeedPort,
   ParentOpenClassService,
   PriceTierService,
@@ -154,6 +155,7 @@ export {
 
 export interface BuildAppOptions {
   identityService?: IdentityContextService;
+  parentBrowseGateService?: ParentBrowseGateService;
   adminGovernanceService?: AdminGovernanceService;
   accountLifecycleService?: AccountLifecycleService;
   avatarUploadService?: AvatarUploadService;
@@ -285,10 +287,16 @@ export async function buildApp(options?: BuildAppOptions) {
     });
   }
 
-  // 2. 初始化身份上下文服务单例 (共享 0-60s 整点分钟角色目录缓存)
-  if (options?.identityService) {
-    setIdentityContextService(options.identityService);
-  }
+  // 2. 初始化共享家长浏览门禁服务与身份上下文服务单例 (共享 0-60s 整点分钟角色目录缓存)
+  const sharedParentBrowseGateService =
+    options?.parentBrowseGateService ?? new ParentBrowseGateService();
+  const sharedIdentityService =
+    options?.identityService ??
+    new IdentityContextService({
+      authAccountPort: options?.accountLookupPort ?? new AuthAccountAdapter(),
+      parentBrowseGateService: sharedParentBrowseGateService,
+    });
+  setIdentityContextService(sharedIdentityService);
 
   // 3. 初始化 Fastify 实例并挂载 Zod Type Provider
   const app = Fastify({
@@ -430,6 +438,11 @@ export async function buildApp(options?: BuildAppOptions) {
     options?.teacherStudentAccessPort ?? new TeacherStudentAccessAdapter();
   const priceTierUsageCheckPort =
     options?.priceTierUsageCheckPort ?? new PriceTierUsageAdapter();
+  const sharedPriceTierService =
+    options?.priceTierService ??
+    new PriceTierService({
+      priceTierUsageCheckPort,
+    });
   const coursewareUsagePort =
     options?.coursewareUsagePort ?? new CoursewareUsageAdapter();
   const learningProgressAuthPort =
@@ -629,7 +642,7 @@ export async function buildApp(options?: BuildAppOptions) {
   // 8. 挂载业务路由
   await app.register(meRoutes, {
     prefix: '/api/dream/v1',
-    service: options?.identityService,
+    service: sharedIdentityService,
     accountLifecycleService: options?.accountLifecycleService,
     avatarUploadService: options?.avatarUploadService,
     fileStorageService,
@@ -677,7 +690,7 @@ export async function buildApp(options?: BuildAppOptions) {
 
   await app.register(staffRoutes, {
     prefix: '/api/dream/v1',
-    priceTierService: options?.priceTierService,
+    priceTierService: sharedPriceTierService,
     teacherService: options?.teacherService,
     monitorService: options?.monitorService,
     monitorHandoverWorkflow: options?.monitorHandoverWorkflow,
@@ -686,6 +699,7 @@ export async function buildApp(options?: BuildAppOptions) {
     staffRoleInvalidationPort,
     accountLookupPort: options?.accountLookupPort,
     m4NotificationPort: notificationCenterService,
+    parentBrowseGateService: sharedParentBrowseGateService,
   });
 
   await app.register(classesCoursewareRoutes, {
@@ -700,6 +714,7 @@ export async function buildApp(options?: BuildAppOptions) {
     learningProgressAuthPort,
     systemConfigService,
     parentOpenClassService: options?.parentOpenClassService,
+    parentBrowseGateService: sharedParentBrowseGateService,
   });
 
   await app.register(notificationsRoutes, {
@@ -728,6 +743,7 @@ export async function buildApp(options?: BuildAppOptions) {
     prefix: '/api/dream/v1',
     calendarGridService,
     slotOverrideService,
+    parentBrowseGateService: sharedParentBrowseGateService,
   });
 
   await app.register(schedulingRoutes, {
@@ -742,6 +758,7 @@ export async function buildApp(options?: BuildAppOptions) {
     timeslotMapper: options?.timeslotMapper,
     studentProfileMapper: options?.studentProfileMapper,
     classMapper: options?.classMapper,
+    parentBrowseGateService: sharedParentBrowseGateService,
   });
 
   await app.register(attendanceRoutes, {
@@ -757,6 +774,7 @@ export async function buildApp(options?: BuildAppOptions) {
   await app.register(substitutionRoutes, {
     prefix: '/api/dream/v1',
     substitutionService,
+    parentBrowseGateService: sharedParentBrowseGateService,
   });
 
   await app.register(financeRoutes, {
@@ -779,8 +797,12 @@ export async function buildApp(options?: BuildAppOptions) {
 if (process.env.NODE_ENV !== 'test') {
   const start = async () => {
     const config = loadConfig();
+    const sharedParentBrowseGateService = new ParentBrowseGateService();
     const app = await buildApp({
-      fileAccessGuard: createDreamFileAccessGuard(),
+      parentBrowseGateService: sharedParentBrowseGateService,
+      fileAccessGuard: createDreamFileAccessGuard({
+        parentBrowseGateService: sharedParentBrowseGateService,
+      }),
     });
 
     try {

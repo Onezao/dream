@@ -82,6 +82,7 @@ function buildPriceTierRecord(overrides: Partial<PriceTierRecord> = {}): PriceTi
   return {
     id: 'prt000000001',
     points: 18,
+    icon: '🍭',
     labelZh: '18 Points',
     labelEn: '18 Points',
     status: 'ACTIVE',
@@ -130,6 +131,7 @@ function buildTeacherDetailsRecord(
     ...buildTeacherRecord(),
     monitorDisplayName: 'Sarah Monitor',
     priceTierPoints: 18,
+    priceTierIcon: '🍭',
     priceTierLabelZh: '18 Points',
     priceTierLabelEn: '18 Points',
     ...overrides,
@@ -226,7 +228,7 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
       });
 
       await expectApiError(
-        service.createTier('adm01', { points: 20, labelZh: '20', labelEn: '20' }),
+        service.createTier('adm01', { points: 20, icon: '🍬', labelZh: '20', labelEn: '20' }),
         409,
         'PRICE_TIER_POINTS_EXISTS'
       );
@@ -2484,6 +2486,7 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
         id: 'tps000000001',
         toPriceTierId: 'prt000000002',
         toPriceTierPoints: 24,
+        toPriceTierIcon: '🍭',
         toPriceTierLabelZh: '24点',
         toPriceTierLabelEn: '24 pts',
         effectiveDate: '2026-12-28',
@@ -2605,12 +2608,18 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
 
       const selfProfile = await service.getSelfProfile('tp0000000001');
       expect(selfProfile.status).toBe('ON_LEAVE');
+      expect(selfProfile.currentPriceTierId).toBeNull();
+      expect(selfProfile.priceTierPoints).toBeNull();
+      expect(selfProfile.priceTierIcon).toBeNull();
+      expect(selfProfile.priceTierLabelZh).toBeNull();
+      expect(selfProfile.priceTierLabelEn).toBeNull();
       expect(selfProfile.pendingPriceSchedule).toEqual({
         id: 'tps000000001',
         toPriceTierId: 'prt000000002',
-        toPriceTierPoints: 24,
-        toPriceTierLabelZh: '24 pts',
-        toPriceTierLabelEn: '24 pts',
+        toPriceTierPoints: null,
+        toPriceTierIcon: null,
+        toPriceTierLabelZh: null,
+        toPriceTierLabelEn: null,
         effectiveDate: '2026-12-28',
       });
       expect(selfProfile.monitor).toEqual({

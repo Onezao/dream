@@ -471,7 +471,8 @@ import {
   type AvailabilityContextStudentDto,
   type AvailabilityTeacherSummary,
 } from '../../api/scheduling';
-import { listAdminPriceTiers } from '../../api/staff';
+import { usePriceTierStore } from '../../stores/priceTier';
+import { formatPriceTierIconOnly } from '../../utils/priceTierDisplay';
 import { getOrderDetail } from '../../api/orders';
 import { parseApiFormError } from '../../utils/apiError';
 import {
@@ -613,7 +614,7 @@ const priceTierOptions = computed(() => [
   { value: 'all', label: t('scheduling.allPriceTiers') },
   ...availableTierPoints.value.map((points) => ({
     value: String(points),
-    label: t('scheduling.priceTierCompact', { points }),
+    label: formatPriceTierIconOnly(points),
   })),
 ]);
 
@@ -682,12 +683,10 @@ async function loadInitialContextsAndTiers(): Promise<void> {
     .filter((pts) => typeof pts === 'number' && Number.isFinite(pts))
     .sort((a, b) => a - b);
 
-  if (activePoints.length === 0 && boardRole.value === 'admin') {
-    const tiers = await listAdminPriceTiers().catch(() => []);
-    activePoints = tiers
-      .filter((tier) => tier.status === 'ACTIVE')
-      .map((tier) => tier.points)
-      .sort((a, b) => a - b);
+  if (activePoints.length === 0) {
+    const priceTierStore = usePriceTierStore();
+    await priceTierStore.ensureLoaded().catch(() => []);
+    activePoints = priceTierStore.activeTiers.map((tier) => tier.points);
   }
   adminTierPoints.value = activePoints;
 

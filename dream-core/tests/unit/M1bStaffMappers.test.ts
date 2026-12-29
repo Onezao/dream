@@ -137,6 +137,7 @@ describe('M1B Staff Mappers (DI Unit Tests)', () => {
       mockDb.getOne.mockResolvedValueOnce({
         id: 'prt000000025',
         points: 25,
+        icon: '🍬',
         label_zh: '25积分',
         label_en: '25 Pts',
         status: 'ACTIVE',
@@ -148,17 +149,20 @@ describe('M1B Staff Mappers (DI Unit Tests)', () => {
       const created = await mapper.create({
         id: 'prt000000025',
         points: 25,
+        icon: '🍬',
         labelZh: '25积分',
         labelEn: '25 Pts',
         createdBy: 'adm000000001',
       });
       expect(created.id).toBe('prt000000025');
       expect(created.points).toBe(25);
+      expect(created.icon).toBe('🍬');
       expect(mockDb.getOne.mock.calls[1][0]).toContain('INSERT INTO dream.price_tiers');
 
       mockDb.getOne.mockResolvedValueOnce({
         id: 'prt000000025',
         points: 25,
+        icon: '🍬',
         label_zh: '25积分',
         label_en: '25 Pts',
         status: 'DISABLED',

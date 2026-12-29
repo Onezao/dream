@@ -15,6 +15,7 @@ import {
   UpdatePreferencesSchema,
   maskEmailAddress,
 } from './identity.types.js';
+import { ParentBrowseGateService } from './ParentBrowseGateService.js';
 
 export interface IdentityContextServiceDeps {
   adminAccountMapper?: AdminAccountMapper;
@@ -22,6 +23,7 @@ export interface IdentityContextServiceDeps {
   teacherProfileMapper?: TeacherProfileMapper;
   studentProfileMapper?: StudentProfileMapper;
   userPreferenceMapper?: UserPreferenceMapper;
+  parentBrowseGateService?: ParentBrowseGateService;
   authAccountPort?: AuthAccountPort;
   now?: () => number;
 }
@@ -32,6 +34,7 @@ export class IdentityContextService {
   private readonly teacherProfileMapper: TeacherProfileMapper;
   private readonly studentProfileMapper: StudentProfileMapper;
   private readonly userPreferenceMapper: UserPreferenceMapper;
+  private readonly parentBrowseGateService: ParentBrowseGateService;
   private readonly authAccountPort?: AuthAccountPort;
   private readonly now: () => number;
 
@@ -45,6 +48,7 @@ export class IdentityContextService {
     this.teacherProfileMapper = deps.teacherProfileMapper ?? new TeacherProfileMapper();
     this.studentProfileMapper = deps.studentProfileMapper ?? new StudentProfileMapper();
     this.userPreferenceMapper = deps.userPreferenceMapper ?? new UserPreferenceMapper();
+    this.parentBrowseGateService = deps.parentBrowseGateService ?? new ParentBrowseGateService();
     this.authAccountPort = deps.authAccountPort;
     this.now = deps.now ?? (() => Date.now());
   }
@@ -262,6 +266,13 @@ export class IdentityContextService {
       timezone: userPreference?.timezone ?? 'Asia/Shanghai',
     };
 
+    const parentBrowseAccess = await this.parentBrowseGateService.resolveBrowseAccess({
+      accountId,
+      effectiveRoles: roleSnapshot.effectiveRoles,
+      includeMonitorContact: true,
+      prefetchedUnlockedAt: userPreference?.parentBrowseUnlockedAt ?? null,
+    });
+
     return {
       ...roleSnapshot,
       emailMasked: maskEmailAddress(email),
@@ -272,6 +283,7 @@ export class IdentityContextService {
         avatarKey: profile.avatarKey,
       })),
       preferences,
+      parentBrowseAccess,
       ...(requestedProfileId !== undefined ? { currentStudentProfileId: requestedProfileId } : {}),
     };
   }

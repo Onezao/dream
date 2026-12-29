@@ -1382,4 +1382,46 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
 
     return super.softDelete(id, client);
   }
+
+  /**
+   * Lists IDs of all non-deleted student profiles owned by the given account (includes ACTIVE and ARCHIVED).
+   * Single-table probe used by ParentBrowseGateService.
+   */
+  async findAllNonDeletedIdsByAccountId(
+    accountId: string,
+    client?: PoolClient
+  ): Promise<string[]> {
+    const sql = `
+      SELECT id
+      FROM ${this.fullTableName}
+      WHERE account_id = $1 AND deleted_at IS NULL;
+    `;
+    const rows = await this.executeQuery<QueryResultRow & { id: string }>(sql, [accountId], client);
+    return rows.map((row) => row.id);
+  }
+
+  /**
+   * Finds the trial owner monitor profile ID from the most recently updated non-deleted profile of the account.
+   * Single-table probe used by ParentBrowseGateService.
+   */
+  async findLatestTrialOwnerMonitorIdByAccountId(
+    accountId: string,
+    client?: PoolClient
+  ): Promise<string | null> {
+    const sql = `
+      SELECT trial_owner_monitor_id
+      FROM ${this.fullTableName}
+      WHERE account_id = $1
+        AND deleted_at IS NULL
+        AND trial_owner_monitor_id IS NOT NULL
+      ORDER BY updated_at DESC, id DESC
+      LIMIT 1;
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow & { trial_owner_monitor_id: string }>(
+      sql,
+      [accountId],
+      client
+    );
+    return row ? row.trial_owner_monitor_id : null;
+  }
 }

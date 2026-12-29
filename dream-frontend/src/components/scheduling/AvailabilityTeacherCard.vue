@@ -17,7 +17,7 @@
             v-if="teacher.priceTierPoints !== null"
             class="rounded bg-slate-100 px-1 py-0.5 text-[12px] font-bold leading-none text-slate-700"
           >
-            {{ t('scheduling.priceTierCompact', { points: teacher.priceTierPoints }) }}
+            {{ formatPriceTierIconOnly(teacher.priceTierPoints) }}
           </span>
           <template v-if="role === 'monitor'">
             <span
@@ -138,6 +138,7 @@ import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { AvailabilityTeacherSummary } from '../../api/scheduling';
 import { getPeriodRowTimes, PERIODS, type PeriodKey } from '../../utils/availabilityBoard';
+import { formatPriceTierIconOnly } from '../../utils/priceTierDisplay';
 
 const props = defineProps<{
   teacher: AvailabilityTeacherSummary;
