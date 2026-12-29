@@ -77,6 +77,7 @@ export interface ClassStudentCandidateDto {
   id: string;
   nickname: string;
   age: number;
+  status: 'ACTIVE' | 'UNBOUND';
 }
 
 export interface ParentOpenClassScheduleSummary {

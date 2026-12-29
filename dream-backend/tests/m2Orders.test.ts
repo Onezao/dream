@@ -1581,4 +1581,50 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
       expect.anything()
     );
   });
+
+  it('allows monitor trial force-submit POST /orders (201) and accepts trialForceSubmitAuditPort wiring', async () => {
+    const mockAuditPort = { notifyAfterCommit: jest.fn().mockResolvedValue(undefined) };
+    const wiredApp = await buildApp({
+      skipDbInit: true,
+      mountAuthPlugin: false,
+      enableCompression: false,
+      identityService: mockIdentityService,
+      courseOrderService: mockCourseOrderService as unknown as CourseOrderService,
+      trialForceSubmitAuditPort: mockAuditPort,
+    });
+    mockCourseOrderService.createOneOnOneOrder.mockResolvedValueOnce({
+      id: 'ord_trial_01',
+      status: 'PENDING_PAYMENT',
+      forceSubmitReason: 'Approved intro promo',
+      expectedPoints: 36,
+      receivedPoints: 30,
+    } as never);
+
+    try {
+      const res = await wiredApp.inject({
+        method: 'POST',
+        url: '/api/dream/v1/orders',
+        headers: {
+          authorization: 'Bearer mock-monitor-token',
+          'x-account-id': 'acc_mon_1',
+          'x-roles': 'monitor',
+        },
+        payload: {
+          studentProfileId: 'stu_trial_01',
+          items: [{ priceTierId: 'tier_18', lessonCount: 2 }],
+          receivedPoints: 30,
+          forceSubmit: true,
+          forceReason: 'Approved intro promo',
+        },
+      });
+      expect(res.statusCode).toBe(201);
+      expect(res.json().data).toMatchObject({
+        id: 'ord_trial_01',
+        receivedPoints: 30,
+        forceSubmitReason: 'Approved intro promo',
+      });
+    } finally {
+      await wiredApp.close();
+    }
+  });
 });

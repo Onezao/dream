@@ -5,6 +5,7 @@ import { ApiError, DatabaseService } from '@topeetop/shared-core';
 import {
   AdminStudentDto,
   AuditLogMapper,
+  ClassStudentMapper,
   CourseOrderMapper,
   FailClosedStudentAssetCheckStub,
   MonitorProfileMapper,
@@ -687,6 +688,45 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
         'PROFILE_ACCESS_DENIED'
       );
       expect(studentProfileMapper.hasMonitorDynamicAccess).not.toHaveBeenCalled();
+
+      // Dynamic-association non-owner monitor CAN read UNBOUND trial profile detail
+      const unboundTrial = buildProfileRecord({
+        id: 'sp_trial_dyn_read',
+        accountId: null,
+        status: 'UNBOUND',
+        trialOwnerMonitorId: 'mon_owner',
+      });
+      studentProfileMapper.findById.mockResolvedValueOnce(unboundTrial);
+      monitorProfileMapper.findById.mockResolvedValueOnce(
+        buildMonitorRecord({ id: 'mon_dyn', accountId: 'acc_mon_dyn', status: 'ACTIVE' })
+      );
+      studentProfileMapper.hasMonitorDynamicAccess.mockResolvedValueOnce(true);
+      const dynTrialDrawer = await service.getDrawerDto(
+        { accountId: 'acc_mon_dyn', role: 'monitor', monitorProfileId: 'mon_dyn' },
+        unboundTrial.id
+      );
+      expect(dynTrialDrawer.profile.id).toBe(unboundTrial.id);
+      expect(studentProfileMapper.hasMonitorDynamicAccess).toHaveBeenCalledWith(
+        'mon_dyn',
+        'acc_mon_dyn',
+        unboundTrial.id,
+        undefined
+      );
+
+      // Unrelated non-owner monitor still gets 403 PROFILE_ACCESS_DENIED on UNBOUND trial profile
+      studentProfileMapper.findById.mockResolvedValueOnce(unboundTrial);
+      monitorProfileMapper.findById.mockResolvedValueOnce(
+        buildMonitorRecord({ id: 'mon_unrelated', accountId: 'acc_mon_unrelated', status: 'ACTIVE' })
+      );
+      studentProfileMapper.hasMonitorDynamicAccess.mockResolvedValueOnce(false);
+      await expectApiError(
+        service.getDrawerDto(
+          { accountId: 'acc_mon_unrelated', role: 'monitor', monitorProfileId: 'mon_unrelated' },
+          unboundTrial.id
+        ),
+        403,
+        'PROFILE_ACCESS_DENIED'
+      );
     });
 
     it('fails closed with 403 FORBIDDEN when a teacher actor reads a profile without the access port', async () => {
@@ -750,6 +790,64 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
           { accountId: 'acc_mon_other', role: 'monitor', monitorProfileId: 'mon_other' },
           'sp0000000001',
           { contactInfo: '13800138999' }
+        ),
+        403,
+        'PROFILE_ACCESS_DENIED'
+      );
+
+      // Non-owner monitor with dynamic access CAN edit an UNBOUND trial profile
+      studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(
+        buildProfileRecord({
+          id: 'sp_unbound_dyn',
+          status: 'UNBOUND',
+          accountId: null,
+          trialOwnerMonitorId: 'mon_owner',
+        })
+      );
+      monitorProfileMapper.findById.mockResolvedValueOnce(
+        buildMonitorRecord({ id: 'mon_dyn', accountId: 'acc_mon_dyn', status: 'ACTIVE' })
+      );
+      studentProfileMapper.hasMonitorDynamicAccess.mockResolvedValueOnce(true);
+      studentProfileMapper.updateById.mockResolvedValueOnce(
+        buildProfileRecord({
+          id: 'sp_unbound_dyn',
+          status: 'UNBOUND',
+          accountId: null,
+          trialOwnerMonitorId: 'mon_owner',
+          contactInfo: '13900139000',
+        })
+      );
+      const dynUpdated = await service.updateProfileByStaff(
+        { accountId: 'acc_mon_dyn', role: 'monitor', monitorProfileId: 'mon_dyn' },
+        'sp_unbound_dyn',
+        { contactInfo: '13900139000' }
+      );
+      expect(dynUpdated.contactInfo).toBe('13900139000');
+      expect(studentProfileMapper.hasMonitorDynamicAccess).toHaveBeenCalledWith(
+        'mon_dyn',
+        'acc_mon_dyn',
+        'sp_unbound_dyn',
+        mockClient
+      );
+
+      // Non-owner monitor WITHOUT dynamic access gets 403 on UNBOUND trial profile
+      studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(
+        buildProfileRecord({
+          id: 'sp_unbound_denied',
+          status: 'UNBOUND',
+          accountId: null,
+          trialOwnerMonitorId: 'mon_owner',
+        })
+      );
+      monitorProfileMapper.findById.mockResolvedValueOnce(
+        buildMonitorRecord({ id: 'mon_other', accountId: 'acc_mon_other', status: 'ACTIVE' })
+      );
+      studentProfileMapper.hasMonitorDynamicAccess.mockResolvedValueOnce(false);
+      await expectApiError(
+        service.updateProfileByStaff(
+          { accountId: 'acc_mon_other', role: 'monitor', monitorProfileId: 'mon_other' },
+          'sp_unbound_denied',
+          { contactInfo: '13900139001' }
         ),
         403,
         'PROFILE_ACCESS_DENIED'
@@ -1791,6 +1889,7 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
     let systemConfigService: jest.Mocked<SystemConfigService>;
     let assetCheckPort: jest.Mocked<StudentAssetCheckPort>;
     let propagationPort: jest.Mocked<StudentArchivePropagationPort>;
+    let classStudentMapper: jest.Mocked<ClassStudentMapper>;
     let warnMock: jest.Mock;
     let lifecycleService: StudentLifecycleService;
 
@@ -1798,6 +1897,11 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
       systemConfigService = {
         getConfigValue: jest.fn().mockResolvedValue(30),
       } as unknown as jest.Mocked<SystemConfigService>;
+
+      classStudentMapper = {
+        hasActiveGroupClassMembership: jest.fn().mockResolvedValue(false),
+        findLatestClassExitAtByStudentIds: jest.fn().mockResolvedValue(new Map<string, Date>()),
+      } as unknown as jest.Mocked<ClassStudentMapper>;
 
       assetCheckPort = {
         isReady: jest.fn().mockReturnValue(true),
@@ -1822,6 +1926,7 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
         studentProfileMapper,
         studentProfileStatusLogMapper: statusLogMapper,
         auditLogMapper,
+        classStudentMapper,
         systemConfigService,
         studentAssetCheckPort: assetCheckPort,
         studentArchivePropagationPort: propagationPort,
@@ -2491,6 +2596,149 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
           archiveReasonType: 'TRIAL_EXPIRED',
         }),
         mockClient
+      );
+      expect(classStudentMapper.findLatestClassExitAtByStudentIds).toHaveBeenCalledWith([
+        'sp_exp_1',
+        'sp_fresh_1',
+      ]);
+      expect(classStudentMapper.hasActiveGroupClassMembership).toHaveBeenCalledWith(
+        'sp_exp_1',
+        mockClient
+      );
+    });
+
+    it('pauses daily trial expiry when student has an active group class membership inside locked tx', async () => {
+      const candidate = buildProfileRecord({
+        id: 'sp_in_class',
+        accountId: null,
+        status: 'UNBOUND',
+        createdAt: new Date('2026-10-01T00:00:00Z'),
+      });
+      studentProfileMapper.findUnboundTrialCandidatesForExpiry.mockResolvedValueOnce([candidate]);
+      studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(candidate);
+      classStudentMapper.hasActiveGroupClassMembership.mockResolvedValueOnce(true);
+
+      const batchResult = await lifecycleService.runDailyTrialExpiryBatch(
+        new Date('2026-11-20T02:30:00+08:00')
+      );
+
+      expect(batchResult).toEqual({
+        skipped: false,
+        archivedCount: 0,
+        skippedActiveAssetsCount: 1,
+      });
+      expect(studentProfileMapper.archiveProfile).not.toHaveBeenCalled();
+    });
+
+    it('uses latestClassExitAt from batched query in 30-day expiry baseline calculation', async () => {
+      const candidate = buildProfileRecord({
+        id: 'sp_exited_recent',
+        accountId: null,
+        status: 'UNBOUND',
+        createdAt: new Date('2026-09-01T00:00:00Z'),
+      });
+      studentProfileMapper.findUnboundTrialCandidatesForExpiry.mockResolvedValueOnce([candidate]);
+      classStudentMapper.findLatestClassExitAtByStudentIds.mockResolvedValueOnce(
+        new Map([['sp_exited_recent', new Date('2026-11-01T00:00:00Z')]])
+      );
+
+      // 2026-11-20 minus 2026-11-01 = 19 days <= 30 days -> NOT archived
+      const batchResult = await lifecycleService.runDailyTrialExpiryBatch(
+        new Date('2026-11-20T02:30:00+08:00')
+      );
+
+      expect(batchResult).toEqual({
+        skipped: false,
+        archivedCount: 0,
+        skippedActiveAssetsCount: 0,
+      });
+      expect(studentProfileMapper.findByIdForUpdate).not.toHaveBeenCalled();
+      expect(studentProfileMapper.archiveProfile).not.toHaveBeenCalled();
+    });
+
+    it('denies dynamic-association non-owner monitor (403) on archive, reactivate, soft-delete, and claimByEmail', async () => {
+      // Dynamic-access monitor is NOT trialOwnerMonitorId
+      studentProfileMapper.hasMonitorDynamicAccess.mockResolvedValue(true);
+      const nonOwnerMonitor = {
+        accountId: 'acc_mon_dyn',
+        role: 'monitor' as const,
+        monitorProfileId: 'mon_dyn',
+      };
+
+      // 1. archiveProfile -> 403
+      studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(
+        buildProfileRecord({
+          id: 'sp_trial_own',
+          accountId: null,
+          status: 'UNBOUND',
+          trialOwnerMonitorId: 'mon_owner',
+        })
+      );
+      await expectApiError(
+        lifecycleService.archiveProfile(nonOwnerMonitor, 'sp_trial_own'),
+        403,
+        'PROFILE_ACCESS_DENIED'
+      );
+
+      // 2. reactivateProfile -> 403
+      studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(
+        buildProfileRecord({
+          id: 'sp_trial_arch',
+          accountId: null,
+          status: 'ARCHIVED',
+          archiveReasonType: 'TRIAL_EXPIRED',
+          trialOwnerMonitorId: 'mon_owner',
+        })
+      );
+      await expectApiError(
+        lifecycleService.reactivateProfile(nonOwnerMonitor, 'sp_trial_arch'),
+        403,
+        'PROFILE_ACCESS_DENIED'
+      );
+
+      // 3. softDeleteEmptyProfileForActor -> 403
+      studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(
+        buildProfileRecord({
+          id: 'sp_trial_own',
+          accountId: null,
+          status: 'UNBOUND',
+          trialOwnerMonitorId: 'mon_owner',
+        })
+      );
+      await expectApiError(
+        lifecycleService.softDeleteEmptyProfileForActor(nonOwnerMonitor, 'sp_trial_own'),
+        403,
+        'PROFILE_ACCESS_DENIED'
+      );
+
+      // 4. TrialStudentService.claimByEmail -> 403
+      const localTrialService = new TrialStudentService({
+        db: mockDb,
+        studentProfileMapper,
+        studentProfileStatusLogMapper: statusLogMapper,
+        auditLogMapper,
+        studentClaimGuardMapper: {} as unknown as StudentClaimGuardMapper,
+        staffAccountCheckPort: {
+          checkEmailForTrialClaim: jest.fn().mockResolvedValue({
+            exists: true,
+            isForbiddenStaff: false,
+            accountId: 'acc_parent_target',
+            accountStatus: 'ACTIVE',
+          }),
+        } as unknown as StaffAccountCheckPort,
+      });
+      studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(
+        buildProfileRecord({
+          id: 'sp_trial_own',
+          accountId: null,
+          status: 'UNBOUND',
+          trialOwnerMonitorId: 'mon_owner',
+        })
+      );
+      await expectApiError(
+        localTrialService.claimByEmail(nonOwnerMonitor, 'sp_trial_own', 'parent@example.com'),
+        403,
+        'PROFILE_ACCESS_DENIED'
       );
     });
   });

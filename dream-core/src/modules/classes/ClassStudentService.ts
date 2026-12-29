@@ -86,11 +86,11 @@ export class ClassStudentService {
       if (!student) {
         throw new ApiError('Student profile not found', 404, 'STUDENT_NOT_FOUND');
       }
-      if (student.status !== 'ACTIVE') {
+      if (student.status !== 'ACTIVE' && student.status !== 'UNBOUND') {
         throw new ApiError(
-          'Only ACTIVE formal students can be bound to a class',
+          'Only ACTIVE or UNBOUND students can be bound to a class',
           400,
-          'CLASS_BIND_UNBOUND_STUDENT_FORBIDDEN',
+          'STUDENT_NOT_ACTIVE_FOR_CLASS',
           { studentProfileId, status: student.status }
         );
       }
@@ -214,12 +214,13 @@ export class ClassStudentService {
         ...member,
         studentNickname: profile ? profile.nickname : null,
         studentAge: profile ? profile.age : null,
+        studentStatus: profile ? profile.status : null,
       };
     });
   }
 
   /**
-   * Searches platform-wide ACTIVE student binding candidates by canonical nickname prefix.
+   * Searches platform-wide ACTIVE or UNBOUND student binding candidates by canonical nickname prefix.
    */
   async searchBindableStudents(
     rawQuery: string

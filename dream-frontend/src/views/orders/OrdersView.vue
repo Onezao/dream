@@ -544,9 +544,8 @@ const pointsDiff = computed(
 watch(
   [expectedPointsPreview, isTrialStudent],
   ([nextExpected, trial]) => {
-    if (createKind.value === 'ONE_ON_ONE' && trial) {
+    if (createKind.value === 'ONE_ON_ONE' && trial && !createForm.value.forceSubmit) {
       createForm.value.receivedPoints = nextExpected;
-      createForm.value.forceSubmit = false;
     }
   }
 );
@@ -1506,7 +1505,6 @@ function goDeductions(): void {
             v-model="createForm.receivedPoints"
             type="number"
             :label="t('orders.receivedPointsLabel')"
-            :disabled="createKind === 'ONE_ON_ONE' && isTrialStudent"
             :error="createFieldErrors.receivedPoints"
           />
 
@@ -1557,7 +1555,7 @@ function goDeductions(): void {
             </div>
           </div>
 
-          <template v-if="createKind === 'ONE_ON_ONE' && !isTrialStudent && pointsDiff !== 0">
+          <template v-if="createKind === 'ONE_ON_ONE' && pointsDiff !== 0">
             <button
               type="button"
               role="switch"

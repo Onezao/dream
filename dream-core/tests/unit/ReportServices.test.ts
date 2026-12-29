@@ -215,13 +215,20 @@ describe('ReportCalculators', () => {
         unscheduledPool: [],
         renewalHoldCounts: [],
         sleepingStudentIds: [],
-        unclaimedTrialIds: [],
+        unclaimedTrialIds: ['stu_t1'],
+        unclaimedTrialExpiringIds: ['stu_t1'],
         overdueTransferPoints: [],
         activeClasses: [],
       },
       now,
       [{ teacherProfileId: 'tch000000001', band1: 1, band2: 2, band3: 3, todayOpenSlots: 4 }]
     );
+    const studentSnapFacts = snapSlices.find((s) => s.domain === 'STUDENT')?.facts ?? [];
+    expect(
+      studentSnapFacts.find(
+        (f) => f.scopeType === 'PLATFORM' && f.metricKey === 'unclaimed_trial_expiring_ids'
+      )?.valueJson
+    ).toEqual(['stu_t1']);
     const teacherSnapFacts = snapSlices.find((s) => s.domain === 'TEACHER')?.facts ?? [];
     expect(
       teacherSnapFacts.find((f) => f.scopeType === 'PLATFORM' && f.metricKey === 'capacity_open_slots')?.valueNum

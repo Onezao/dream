@@ -286,7 +286,7 @@
                 </DreamButton>
 
                 <DreamButton
-                  v-if="visibility.canClaimByEmail && student.status === 'UNBOUND'"
+                  v-if="visibility.canClaimByEmail && student.status === 'UNBOUND' && isTrialOwnerOrAdmin(student)"
                   variant="compact-pill"
                   tone="indigo"
                   @click.stop="openClaimByEmailModal(student.id)"
@@ -989,6 +989,21 @@ const role = computed<StudentRole>(() => {
 });
 
 const visibility = computed(() => getStudentRoleVisibility(role.value));
+
+const currentMonitorProfileId = computed(
+  () => authStore.dreamContext?.monitorProfile?.id ?? null
+);
+
+function isTrialOwnerOrAdmin(student: RoleScopedStudentDto): boolean {
+  if (role.value === 'admin') return true;
+  if (role.value !== 'monitor') return false;
+  if (!('trialOwnerMonitorId' in student)) return false;
+  return Boolean(
+    student.trialOwnerMonitorId &&
+      currentMonitorProfileId.value &&
+      student.trialOwnerMonitorId === currentMonitorProfileId.value
+  );
+}
 
 const loading = ref(false);
 const errorMessage = ref('');

@@ -71,6 +71,8 @@ import {
   StudentOrderVerificationSummaryDto,
   StudentVerificationSummaryParamsSchema,
   TimeslotRecord,
+  TrialForceSubmitAuditPayload,
+  TrialForceSubmitAuditPort,
   UpdateAutoRenewalOrderInput,
   UpdateAutoRenewalOrderSchema,
 } from './orders.types.js';
@@ -272,6 +274,7 @@ export interface CourseOrderServiceDeps {
   teacherProfileMapper?: TeacherProfileMapper;
   classMapper?: ClassMapper;
   autoRenewalNotificationPort?: AutoRenewalNotificationPort;
+  trialForceSubmitAuditPort?: TrialForceSubmitAuditPort;
   schedulingNotificationPort?: SchedulingNotificationPort;
   taskDelaySchedulerPort?: TaskDelaySchedulerPort;
   systemConfigService?: Pick<SystemConfigService, 'getTrialOrderMaxLessons'>;
@@ -302,6 +305,7 @@ export class CourseOrderService implements OrderDeductionPort {
   private readonly teacherProfileMapper: TeacherProfileMapper;
   private readonly classMapper: ClassMapper;
   private readonly autoRenewalNotificationPort?: AutoRenewalNotificationPort;
+  private readonly trialForceSubmitAuditPort?: TrialForceSubmitAuditPort;
   private readonly schedulingNotificationPort?: SchedulingNotificationPort;
   private readonly taskDelaySchedulerPort?: TaskDelaySchedulerPort;
   private readonly systemConfigService?: Pick<SystemConfigService, 'getTrialOrderMaxLessons'>;
@@ -329,6 +333,7 @@ export class CourseOrderService implements OrderDeductionPort {
     this.teacherProfileMapper = deps.teacherProfileMapper ?? new TeacherProfileMapper(deps.db);
     this.classMapper = deps.classMapper ?? new ClassMapper(deps.db);
     this.autoRenewalNotificationPort = deps.autoRenewalNotificationPort;
+    this.trialForceSubmitAuditPort = deps.trialForceSubmitAuditPort;
     this.schedulingNotificationPort = deps.schedulingNotificationPort;
     this.taskDelaySchedulerPort = deps.taskDelaySchedulerPort;
     this.systemConfigService = deps.systemConfigService;
@@ -340,6 +345,19 @@ export class CourseOrderService implements OrderDeductionPort {
       return this.systemConfigService.getTrialOrderMaxLessons();
     }
     return TRIAL_ORDER_MAX_LESSONS_DEFAULT;
+  }
+
+  private async dispatchTrialForceSubmitAudit(
+    payload: TrialForceSubmitAuditPayload | null
+  ): Promise<void> {
+    if (!payload || payload.actorRole !== 'MONITOR' || !this.trialForceSubmitAuditPort) {
+      return;
+    }
+    try {
+      await this.trialForceSubmitAuditPort.notifyAfterCommit(payload);
+    } catch {
+      // Audit notification failures are logged upstream and never roll back committed orders.
+    }
   }
 
   private async runTx<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
@@ -590,7 +608,7 @@ export class CourseOrderService implements OrderDeductionPort {
     const data = parsed.data;
     this.assertUniqueProofKeys(data.proofKeys);
 
-    return this.runTx(async (client) => {
+    const txResult = await this.runTx(async (client) => {
       const student = await this.studentProfileMapper.findById(data.studentProfileId, client);
       if (!student || student.status === 'ARCHIVED') {
         throw new ApiError('Student profile not found or archived', 404, 'VALIDATION_FAILED');
@@ -610,21 +628,11 @@ export class CourseOrderService implements OrderDeductionPort {
             { maxLessons: trialMaxLessons }
           );
         }
-        if (data.forceSubmit) {
-          throw new ApiError(
-            'Force submit is not allowed for trial student orders',
-            400,
-            'TRIAL_ORDER_FORCE_SUBMIT_FORBIDDEN'
-          );
-        }
-        if (data.receivedPoints !== expectedPoints) {
-          throw new ApiError(
-            'Received points must equal expected points',
-            400,
-            'PRICE_CALCULATION_MISMATCH'
-          );
-        }
-      } else if (data.receivedPoints !== expectedPoints) {
+      }
+
+      const trimmedForceReason = data.forceReason?.trim() ?? '';
+      const isPriceOverridden = data.receivedPoints !== expectedPoints;
+      if (isPriceOverridden) {
         if (!data.forceSubmit) {
           throw new ApiError(
             'Received points do not match expected points',
@@ -632,7 +640,7 @@ export class CourseOrderService implements OrderDeductionPort {
             'PRICE_CALCULATION_MISMATCH'
           );
         }
-        if (!data.forceReason) {
+        if (trimmedForceReason.length < 1 || trimmedForceReason.length > 200) {
           throw new ApiError('Force submit reason is required', 400, 'FORCE_REASON_REQUIRED');
         }
       }
@@ -656,7 +664,7 @@ export class CourseOrderService implements OrderDeductionPort {
           totalLessons,
           expectedPoints,
           receivedPoints: data.receivedPoints,
-          forceSubmitReason: data.forceSubmit ? (data.forceReason ?? null) : null,
+          forceSubmitReason: data.forceSubmit ? (trimmedForceReason || null) : null,
           hasProof: data.proofKeys.length > 0,
           createdBy: actor.accountId,
         },
@@ -701,8 +709,35 @@ export class CourseOrderService implements OrderDeductionPort {
         client
       );
 
-      return order;
+      let auditPayload: TrialForceSubmitAuditPayload | null = null;
+      if (
+        actor.role === 'MONITOR' &&
+        student.status === 'UNBOUND' &&
+        isPriceOverridden &&
+        data.forceSubmit === true
+      ) {
+        const monitor = await this.monitorProfileMapper.findByAccountId(actor.accountId, client);
+        auditPayload = {
+          orderId: order.id,
+          studentProfileId: student.id,
+          studentCanonicalName: student.nickname,
+          actorAccountId: actor.accountId,
+          actorRole: 'MONITOR',
+          monitorName: monitor?.displayName ?? actor.accountId,
+          totalLessons,
+          expectedPoints,
+          receivedPoints: data.receivedPoints,
+          pointsDelta: data.receivedPoints - expectedPoints,
+          forceReason: trimmedForceReason,
+          traceId: traceId ?? null,
+        };
+      }
+
+      return { order, auditPayload };
     });
+
+    await this.dispatchTrialForceSubmitAudit(txResult.auditPayload);
+    return txResult.order;
   }
 
   /**
@@ -1286,7 +1321,7 @@ export class CourseOrderService implements OrderDeductionPort {
       }
 
       if (existing.source === 'PRE_SCHEDULED') {
-        const updated = await this.updatePreScheduledOrderTx(
+        const { updated, trialForceSubmitAuditPayload } = await this.updatePreScheduledOrderTx(
           client,
           actor,
           existing,
@@ -1297,6 +1332,7 @@ export class CourseOrderService implements OrderDeductionPort {
           updated,
           existingTargetKey: existing.renewalTargetKey,
           isPreScheduled: true,
+          trialForceSubmitAuditPayload,
         };
       }
 
@@ -1368,6 +1404,29 @@ export class CourseOrderService implements OrderDeductionPort {
             403,
             'FORBIDDEN_NOT_HOLDER'
           );
+        }
+      }
+
+      let autoRenewalStudent: { id: string; nickname: string; status: string } | null = null;
+      if (
+        (billingChanged || teacherChanged || forceReasonChanged) &&
+        existing.orderKind === 'ONE_ON_ONE' &&
+        existing.studentProfileId
+      ) {
+        autoRenewalStudent = await this.studentProfileMapper.findById(
+          existing.studentProfileId,
+          client
+        );
+        if (autoRenewalStudent && autoRenewalStudent.status === 'UNBOUND') {
+          const trialMaxLessons = await this.resolveTrialMaxLessons();
+          if (data.lessonCount < 1 || data.lessonCount > trialMaxLessons) {
+            throw new ApiError(
+              `Trial student orders must contain between 1 and ${trialMaxLessons} lessons`,
+              400,
+              'TRIAL_ORDER_LESSON_LIMIT',
+              { maxLessons: trialMaxLessons }
+            );
+          }
         }
       }
 
@@ -1500,7 +1559,11 @@ export class CourseOrderService implements OrderDeductionPort {
             existing.hasExtraPrepFee
           );
 
-          if (data.receivedPoints !== nextExpectedPoints && !data.forceReason) {
+          const trimmedForceReason = data.forceReason?.trim() ?? '';
+          if (
+            data.receivedPoints !== nextExpectedPoints &&
+            (trimmedForceReason.length < 1 || trimmedForceReason.length > 200)
+          ) {
             throw new ApiError('Force submit reason is required', 400, 'FORCE_REASON_REQUIRED');
           }
 
@@ -1563,7 +1626,10 @@ export class CourseOrderService implements OrderDeductionPort {
             intendedTeacherProfileId:
               existing.orderKind === 'ONE_ON_ONE' ? nextTeacherId : null,
             renewalTargetKey: nextRenewalTargetKey,
-            forceSubmitReason: data.forceReason ?? existing.forceSubmitReason,
+            forceSubmitReason:
+              data.forceReason !== undefined
+                ? (data.forceReason.trim() || null)
+                : existing.forceSubmitReason,
           },
           client
         );
@@ -1625,14 +1691,42 @@ export class CourseOrderService implements OrderDeductionPort {
         client
       );
 
+      let trialForceSubmitAuditPayload: TrialForceSubmitAuditPayload | null = null;
+      if (
+        actor.role === 'MONITOR' &&
+        autoRenewalStudent?.status === 'UNBOUND' &&
+        nextExpectedPoints !== null &&
+        data.receivedPoints !== nextExpectedPoints &&
+        (data.forceReason?.trim() ?? '').length > 0
+      ) {
+        const monitor = await this.monitorProfileMapper.findByAccountId(actor.accountId, client);
+        trialForceSubmitAuditPayload = {
+          orderId,
+          studentProfileId: autoRenewalStudent.id,
+          studentCanonicalName: autoRenewalStudent.nickname,
+          actorAccountId: actor.accountId,
+          actorRole: 'MONITOR',
+          monitorName: monitor?.displayName ?? actor.accountId,
+          totalLessons: data.lessonCount,
+          expectedPoints: nextExpectedPoints,
+          receivedPoints: data.receivedPoints,
+          pointsDelta: data.receivedPoints - nextExpectedPoints,
+          forceReason: data.forceReason!.trim(),
+          editVersion: latest.editVersion,
+          traceId: traceId ?? null,
+        };
+      }
+
       return {
         updated: latest,
         existingTargetKey: existing.renewalTargetKey,
         isPreScheduled: false,
+        trialForceSubmitAuditPayload,
       };
     });
 
-    const { updated, existingTargetKey, isPreScheduled } = txResult;
+    const { updated, existingTargetKey, isPreScheduled, trialForceSubmitAuditPayload } = txResult;
+    await this.dispatchTrialForceSubmitAudit(trialForceSubmitAuditPayload);
     if (isPreScheduled) {
       await this.cancelAutoRenewalDelayedTasks(orderId, true);
       if (updated.parentAccountId) {
@@ -1684,7 +1778,10 @@ export class CourseOrderService implements OrderDeductionPort {
       forceReason?: string;
     },
     traceId?: string
-  ): Promise<CourseOrderRecord> {
+  ): Promise<{
+    updated: CourseOrderRecord;
+    trialForceSubmitAuditPayload: TrialForceSubmitAuditPayload | null;
+  }> {
     const permissions = await this.resolveOrderEditPermissions(actor, existing, client);
     const nextHasExtraPrepFee = data.hasExtraPrepFee ?? existing.hasExtraPrepFee;
     const billingChanged =
@@ -1931,14 +2028,11 @@ export class CourseOrderService implements OrderDeductionPort {
         nextHasExtraPrepFee
       );
 
-      if (student.status === 'UNBOUND' && data.receivedPoints !== nextExpectedPoints) {
-        throw new ApiError(
-          'Received points must equal expected points',
-          400,
-          'PRICE_CALCULATION_MISMATCH'
-        );
-      }
-      if (data.receivedPoints !== nextExpectedPoints && !data.forceReason) {
+      const trimmedForceReason = data.forceReason?.trim() ?? '';
+      if (
+        data.receivedPoints !== nextExpectedPoints &&
+        (trimmedForceReason.length < 1 || trimmedForceReason.length > 200)
+      ) {
         throw new ApiError('Force submit reason is required', 400, 'FORCE_REASON_REQUIRED');
       }
 
@@ -1974,7 +2068,10 @@ export class CourseOrderService implements OrderDeductionPort {
         hasExtraPrepFee: nextHasExtraPrepFee,
         intendedTeacherProfileId: nextTeacherId,
         overdueCancelAt: nextOverdueCancelAt,
-        forceSubmitReason: data.forceReason ?? existing.forceSubmitReason,
+        forceSubmitReason:
+          data.forceReason !== undefined
+            ? (data.forceReason.trim() || null)
+            : existing.forceSubmitReason,
       },
       client
     );
@@ -2000,7 +2097,34 @@ export class CourseOrderService implements OrderDeductionPort {
       client
     );
 
-    return updated;
+    let trialForceSubmitAuditPayload: TrialForceSubmitAuditPayload | null = null;
+    const trimmedForceReason = data.forceReason?.trim() ?? '';
+    if (
+      actor.role === 'MONITOR' &&
+      student.status === 'UNBOUND' &&
+      nextExpectedPoints !== null &&
+      data.receivedPoints !== nextExpectedPoints &&
+      trimmedForceReason.length > 0
+    ) {
+      const monitor = await this.monitorProfileMapper.findByAccountId(actor.accountId, client);
+      trialForceSubmitAuditPayload = {
+        orderId: existing.id,
+        studentProfileId: student.id,
+        studentCanonicalName: student.nickname,
+        actorAccountId: actor.accountId,
+        actorRole: 'MONITOR',
+        monitorName: monitor?.displayName ?? actor.accountId,
+        totalLessons: data.lessonCount,
+        expectedPoints: nextExpectedPoints,
+        receivedPoints: data.receivedPoints,
+        pointsDelta: data.receivedPoints - nextExpectedPoints,
+        forceReason: trimmedForceReason,
+        editVersion: updated.editVersion,
+        traceId: traceId ?? null,
+      };
+    }
+
+    return { updated, trialForceSubmitAuditPayload };
   }
 
   /**
@@ -2440,6 +2564,7 @@ export class CourseOrderService implements OrderDeductionPort {
     );
     const receivedPoints = params.receivedPoints ?? expectedPoints;
     const forceSubmit = Boolean(params.forceSubmit);
+    const trimmedForceReason = params.forceReason?.trim() ?? '';
 
     if (student.status === 'UNBOUND') {
       const trialMaxLessons = await this.resolveTrialMaxLessons();
@@ -2451,21 +2576,9 @@ export class CourseOrderService implements OrderDeductionPort {
           { maxLessons: trialMaxLessons }
         );
       }
-      if (forceSubmit) {
-        throw new ApiError(
-          'Force submit is not allowed for trial student orders',
-          400,
-          'TRIAL_ORDER_FORCE_SUBMIT_FORBIDDEN'
-        );
-      }
-      if (receivedPoints !== expectedPoints) {
-        throw new ApiError(
-          'Received points must equal expected points',
-          400,
-          'PRICE_CALCULATION_MISMATCH'
-        );
-      }
-    } else if (receivedPoints !== expectedPoints) {
+    }
+
+    if (receivedPoints !== expectedPoints) {
       if (!forceSubmit) {
         throw new ApiError(
           'Received points do not match expected points',
@@ -2473,7 +2586,7 @@ export class CourseOrderService implements OrderDeductionPort {
           'PRICE_CALCULATION_MISMATCH'
         );
       }
-      if (!params.forceReason || params.forceReason.trim().length === 0) {
+      if (trimmedForceReason.length < 1 || trimmedForceReason.length > 200) {
         throw new ApiError('Force submit reason is required', 400, 'FORCE_REASON_REQUIRED');
       }
     }
@@ -2502,7 +2615,7 @@ export class CourseOrderService implements OrderDeductionPort {
         totalLessons: params.lessonCount,
         expectedPoints,
         receivedPoints,
-        forceSubmitReason: forceSubmit ? (params.forceReason ?? null) : null,
+        forceSubmitReason: forceSubmit ? (trimmedForceReason || null) : null,
         hasProof: false,
         overdueCancelAt: params.overdueCancelAt,
         preScheduleKind: params.preScheduleKind,

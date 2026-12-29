@@ -30,6 +30,7 @@ import type {
   PreScheduleKind,
   PreScheduledOrderSummaryDto,
   TimeslotRecord,
+  TrialForceSubmitAuditPort,
 } from '../orders/orders.types.js';
 import type { ScheduleHoldPort } from '../orders/ScheduleHoldPort.js';
 import type { TeacherOwnershipQueryPort } from '../attendance/attendance.types.js';
@@ -89,6 +90,7 @@ export interface SchedulingEngineServiceDeps {
   teacherOwnershipPort?: TeacherOwnershipQueryPort;
   notificationPort?: SchedulingNotificationPort;
   autoRenewalNotificationPort?: AutoRenewalNotificationPort;
+  trialForceSubmitAuditPort?: TrialForceSubmitAuditPort;
   studentScheduleConflictChecker?: StudentScheduleConflictChecker;
   systemConfigService?: Pick<SystemConfigService, 'getGlobalCycleAnchorMonday'>;
   cycleAnchorDate?: string;
@@ -147,6 +149,7 @@ export class SchedulingEngineService {
   private readonly teacherOwnershipPort?: TeacherOwnershipQueryPort;
   private readonly notificationPort?: SchedulingNotificationPort;
   private readonly autoRenewalNotificationPort?: AutoRenewalNotificationPort;
+  private readonly trialForceSubmitAuditPort?: TrialForceSubmitAuditPort;
   private readonly conflictChecker: StudentScheduleConflictChecker;
   private readonly systemConfigService?: Pick<SystemConfigService, 'getGlobalCycleAnchorMonday'>;
   private readonly defaultCycleAnchorDate: string;
@@ -173,6 +176,7 @@ export class SchedulingEngineService {
     this.teacherOwnershipPort = deps.teacherOwnershipPort;
     this.notificationPort = deps.notificationPort;
     this.autoRenewalNotificationPort = deps.autoRenewalNotificationPort;
+    this.trialForceSubmitAuditPort = deps.trialForceSubmitAuditPort;
     this.conflictChecker =
       deps.studentScheduleConflictChecker ??
       new StudentScheduleConflictChecker({
@@ -1114,6 +1118,8 @@ export class SchedulingEngineService {
             } satisfies SubmitSchedulingBatchResult,
             createdOrder: null as CourseOrderRecord | null,
             scheduledUnits: [] as ExpandedSlot30m[],
+            studentStatus: null as string | null,
+            studentCanonicalName: null as string | null,
           };
         }
       }
@@ -1398,6 +1404,8 @@ export class SchedulingEngineService {
         } satisfies SubmitSchedulingBatchResult,
         createdOrder,
         scheduledUnits: formalUnits,
+        studentStatus: student.status,
+        studentCanonicalName: student.nickname,
       };
     });
 
@@ -1456,6 +1464,37 @@ export class SchedulingEngineService {
         });
       } catch {
         // Post-commit parent notification must not fail committed transaction
+      }
+    }
+
+    // Dispatch R3A trial force-submit audit notification to active admins (post-commit only)
+    if (
+      !txResult.result.idempotent &&
+      txResult.createdOrder &&
+      txResult.createdOrder.forceSubmitReason &&
+      txResult.createdOrder.expectedPoints !== null &&
+      txResult.createdOrder.receivedPoints !== txResult.createdOrder.expectedPoints &&
+      actor.role === 'MONITOR' &&
+      txResult.studentStatus === 'UNBOUND' &&
+      this.trialForceSubmitAuditPort
+    ) {
+      try {
+        await this.trialForceSubmitAuditPort.notifyAfterCommit({
+          orderId: txResult.createdOrder.id,
+          studentProfileId: txResult.createdOrder.studentProfileId ?? input.studentProfileId!,
+          studentCanonicalName: txResult.studentCanonicalName ?? input.studentProfileId!,
+          actorAccountId: actor.accountId,
+          actorRole: 'MONITOR',
+          monitorName: actor.accountName ?? actor.accountId,
+          totalLessons: txResult.createdOrder.totalLessons,
+          expectedPoints: txResult.createdOrder.expectedPoints,
+          receivedPoints: txResult.createdOrder.receivedPoints,
+          pointsDelta:
+            txResult.createdOrder.receivedPoints - txResult.createdOrder.expectedPoints,
+          forceReason: txResult.createdOrder.forceSubmitReason,
+        });
+      } catch {
+        // Post-commit audit notification must not fail committed scheduling transaction
       }
     }
 

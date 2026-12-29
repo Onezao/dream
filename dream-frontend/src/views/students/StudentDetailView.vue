@@ -1348,17 +1348,35 @@ const canEditIdentity = computed(() => {
   return false;
 });
 
-const canClaimByEmail = computed(
-  () => isUnbound.value && (props.role === 'monitor' || props.role === 'admin')
+const currentMonitorProfileId = computed(
+  () => authStore.dreamContext?.monitorProfile?.id ?? null
 );
 
-const canArchive = computed(
-  () => !isArchived.value && props.role !== 'teacher'
+const isTrialOwnerOrAdmin = computed(() => {
+  if (props.role === 'admin') return true;
+  if (props.role !== 'monitor') return false;
+  const profile = drawer.value?.profile;
+  if (!profile || !('trialOwnerMonitorId' in profile)) return false;
+  return Boolean(
+    profile.trialOwnerMonitorId &&
+      currentMonitorProfileId.value &&
+      profile.trialOwnerMonitorId === currentMonitorProfileId.value
+  );
+});
+
+const canClaimByEmail = computed(
+  () => isUnbound.value && isTrialOwnerOrAdmin.value
 );
+
+const canArchive = computed(() => {
+  if (isArchived.value || props.role === 'teacher') return false;
+  if (isUnbound.value && props.role === 'monitor') return isTrialOwnerOrAdmin.value;
+  return true;
+});
 
 const canDelete = computed(() => {
   if (props.role === 'parent') return true;
-  if (props.role === 'monitor') return isUnbound.value;
+  if (props.role === 'monitor') return isUnbound.value && isTrialOwnerOrAdmin.value;
   if (props.role === 'admin') return !isArchived.value;
   return false;
 });
@@ -1368,7 +1386,7 @@ const canReactivate = computed(() => {
   const reason =
     'archiveReasonType' in drawer.value.profile ? drawer.value.profile.archiveReasonType : null;
   if (reason === 'TRIAL_EXPIRED') {
-    return props.role === 'monitor' || props.role === 'admin';
+    return isTrialOwnerOrAdmin.value;
   }
   return props.role === 'parent' || props.role === 'admin';
 });
@@ -1417,7 +1435,7 @@ const activeLearningProgress = computed(() =>
 const canEditCourseware = computed(
   () =>
     !isArchived.value &&
-    isActive.value &&
+    (isActive.value || isUnbound.value) &&
     (props.role === 'admin' || props.role === 'monitor' || props.role === 'parent')
 );
 const boundCoursewareIdSet = computed(

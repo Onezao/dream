@@ -556,7 +556,7 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
         JOIN dream.monitor_profiles mp ON mp.id = tp.monitor_profile_id
         WHERE sp.id = ANY($1::text[])
           AND sp.deleted_at IS NULL
-          AND sp.status = 'ACTIVE'
+          AND sp.status IN ('ACTIVE', 'UNBOUND')
           AND ts.slot_kind = 'ONE_ON_ONE'
           AND ts.status <> 'CANCELLED'
           AND tp.deleted_at IS NULL
@@ -580,7 +580,7 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
         JOIN dream.monitor_profiles mp ON mp.account_id = ts.holder_account_id
         WHERE sp.id = ANY($1::text[])
           AND sp.deleted_at IS NULL
-          AND sp.status = 'ACTIVE'
+          AND sp.status IN ('ACTIVE', 'UNBOUND')
           AND ts.slot_kind = 'ONE_ON_ONE'
           AND ts.status IN ('UNSCHEDULED', 'SCHEDULED')
           AND mp.deleted_at IS NULL
@@ -674,11 +674,22 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
       FROM ${this.fullTableName} sp
       WHERE sp.status = 'UNBOUND'
         AND sp.deleted_at IS NULL
-        AND EXISTS (
-          SELECT 1
-          FROM dream.timeslots ts
-          WHERE (ts.student_profile_id = sp.id OR ts.actual_student_profile_id = sp.id)
-            AND ts.status IN ('UNSCHEDULED', 'SCHEDULED')
+        AND (
+          EXISTS (
+            SELECT 1
+            FROM dream.timeslots ts
+            WHERE (ts.student_profile_id = sp.id OR ts.actual_student_profile_id = sp.id)
+              AND ts.status IN ('UNSCHEDULED', 'SCHEDULED')
+          )
+          OR EXISTS (
+            SELECT 1
+            FROM dream.class_students cs
+            JOIN dream.classes c ON c.id = cs.class_id
+            WHERE cs.student_profile_id = sp.id
+              AND cs.status = 'ACTIVE'
+              AND c.status = 'ACTIVE'
+              AND c.deleted_at IS NULL
+          )
         )
 
       UNION ALL
@@ -692,6 +703,15 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
           FROM dream.timeslots ts
           WHERE (ts.student_profile_id = sp.id OR ts.actual_student_profile_id = sp.id)
             AND ts.status IN ('UNSCHEDULED', 'SCHEDULED')
+        )
+        AND NOT EXISTS (
+          SELECT 1
+          FROM dream.class_students cs
+          JOIN dream.classes c ON c.id = cs.class_id
+          WHERE cs.student_profile_id = sp.id
+            AND cs.status = 'ACTIVE'
+            AND c.status = 'ACTIVE'
+            AND c.deleted_at IS NULL
         )
 
       UNION ALL
@@ -1125,14 +1145,14 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
   }
 
   /**
-   * Searches ACTIVE, non-deleted formal student profiles by canonical nickname prefix
-   * (>= 3 chars, limit clamped to 1..10). Projects only id, nickname, and age (zero PII).
+   * Searches ACTIVE or UNBOUND, non-deleted student profiles by canonical nickname prefix
+   * (>= 3 chars, limit clamped to 1..10). Projects only id, nickname, age, and status (zero PII).
    */
   async searchClassBindingCandidatesByNickname(
     prefix: string,
     limit: number = 10,
     client?: PoolClient
-  ): Promise<Array<{ id: string; nickname: string; age: number }>> {
+  ): Promise<Array<{ id: string; nickname: string; age: number; status: 'ACTIVE' | 'UNBOUND' }>> {
     const trimmed = prefix.trim();
     if (trimmed.length < 3) {
       return [];
@@ -1142,22 +1162,23 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
     const safeLimit = Math.min(Math.max(1, Math.trunc(limit)), 10);
 
     const sql = `
-      SELECT id, nickname, age
+      SELECT id, nickname, age, status
       FROM ${this.fullTableName}
       WHERE deleted_at IS NULL
-        AND status = 'ACTIVE'
+        AND status IN ('ACTIVE', 'UNBOUND')
         AND LOWER(nickname) LIKE LOWER($1) || '%' ESCAPE '\\'
       ORDER BY LOWER(nickname) ASC, id ASC
       LIMIT $2;
     `;
 
     const rows = await this.executeQuery<
-      QueryResultRow & { id: string; nickname: string; age: number }
+      QueryResultRow & { id: string; nickname: string; age: number; status: 'ACTIVE' | 'UNBOUND' }
     >(sql, [escaped, safeLimit], client);
     return rows.map((row) => ({
       id: row.id,
       nickname: row.nickname,
       age: Number(row.age),
+      status: row.status,
     }));
   }
 
@@ -1165,9 +1186,9 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
    * Builds the shared SQL predicate (referencing table alias `sp`, $1 = monitorProfileId,
    * $2 = monitorAccountId) for dynamic monitor student access across 4 conditions:
    * 1) UNBOUND trial student owned by monitorProfileId (sp.trial_owner_monitor_id = $1), OR
-   * 2) ACTIVE student with a non-cancelled 1v1 timeslot whose original/current teacher belongs
+   * 2) ACTIVE or UNBOUND student with a non-cancelled 1v1 timeslot whose original/current teacher belongs
    *    to monitorProfileId (lesson_date >= CURRENT_DATE - INTERVAL '90 days' OR status IN ('SCHEDULED', 'UNSCHEDULED')), OR
-   * 3) ACTIVE student with an uncompleted 1v1 timeslot held by monitorAccountId
+   * 3) ACTIVE or UNBOUND student with an uncompleted 1v1 timeslot held by monitorAccountId
    *    (holder_account_id = $2 AND status IN ('UNSCHEDULED', 'SCHEDULED')), OR
    * 4) ACTIVE student whose parent account is monitorAccountId (sp.account_id = $2).
    * Pending-payment course orders (PENDING_CONFIRM) do NOT grant access until confirmed and minted.
@@ -1178,7 +1199,7 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
       AND (
         (sp.status = 'UNBOUND' AND sp.trial_owner_monitor_id = $1)
         OR (
-          sp.status = 'ACTIVE'
+          sp.status IN ('ACTIVE', 'UNBOUND')
           AND (
             EXISTS (
               SELECT 1
@@ -1206,9 +1227,9 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
                   AND ts.status IN ('UNSCHEDULED', 'SCHEDULED')
               )
             )
-            OR ($2::varchar IS NOT NULL AND sp.account_id = $2)
           )
         )
+        OR (sp.status = 'ACTIVE' AND $2::varchar IS NOT NULL AND sp.account_id = $2)
       )
     `.trim();
   }

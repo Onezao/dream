@@ -670,29 +670,24 @@ describe('AutoRenewalBatchWorkflow', () => {
     });
   });
 
-  it.each(['ARCHIVED', 'UNBOUND'] as const)(
-    'skips 1v1 renewal with STUDENT_NOT_ACTIVE when the student status is %s',
-    async (status) => {
-      const h = buildWorkflow();
-      h.timeslotMapper.listFixedCycleLessonsForRenewal.mockResolvedValue(oneOnOneLessons());
-      h.teacherProfileMapper.findById.mockResolvedValue(
-        makeTeacher({ monitorProfileId: 'mon000000001' })
-      );
-      h.monitorProfileMapper.findById.mockResolvedValue(
-        makeMonitor({ accountId: 'accMon00001' })
-      );
-      h.studentProfileMapper.findById.mockResolvedValue(makeStudent({ status }));
+  it('skips 1v1 renewal with STUDENT_NOT_ACTIVE when the student status is ARCHIVED', async () => {
+    const h = buildWorkflow();
+    h.timeslotMapper.listFixedCycleLessonsForRenewal.mockResolvedValue(oneOnOneLessons());
+    h.teacherProfileMapper.findById.mockResolvedValue(
+      makeTeacher({ monitorProfileId: 'mon000000001' })
+    );
+    h.monitorProfileMapper.findById.mockResolvedValue(makeMonitor({ accountId: 'accMon00001' }));
+    h.studentProfileMapper.findById.mockResolvedValue(makeStudent({ status: 'ARCHIVED' }));
 
-      const result = await h.workflow.runMondayAutoRenewalScan(WEEK4_NOW);
+    const result = await h.workflow.runMondayAutoRenewalScan(WEEK4_NOW);
 
-      expect(result.skippedReasons).toEqual({ STUDENT_NOT_ACTIVE: 1 });
-      expect(result.generatedOrderCount).toBe(0);
-      expect(result.reservedHoldCount).toBe(0);
-      expect(h.courseOrderMapper.createAutoRenewalOrderIdempotent).not.toHaveBeenCalled();
-      expect(h.scheduleHoldPort.reserveHolds).not.toHaveBeenCalled();
-      expect(h.notificationPort.dispatchAfterCommit).not.toHaveBeenCalled();
-    }
-  );
+    expect(result.skippedReasons).toEqual({ STUDENT_NOT_ACTIVE: 1 });
+    expect(result.generatedOrderCount).toBe(0);
+    expect(result.reservedHoldCount).toBe(0);
+    expect(h.courseOrderMapper.createAutoRenewalOrderIdempotent).not.toHaveBeenCalled();
+    expect(h.scheduleHoldPort.reserveHolds).not.toHaveBeenCalled();
+    expect(h.notificationPort.dispatchAfterCommit).not.toHaveBeenCalled();
+  });
 
   it('skips 1v1 renewal with STUDENT_NOT_ACTIVE when the student profile is missing', async () => {
     const h = buildWorkflow();
@@ -1066,6 +1061,87 @@ describe('AutoRenewalBatchWorkflow', () => {
       classId: null,
       skippedWeeks: expectedSkippedWeeks,
       teacherMonitorAccountId: 'accMon00001',
+    });
+  });
+
+  it('generates 1v1 auto-renewal for UNBOUND trial student when within trial lesson limit', async () => {
+    const h = buildWorkflow({
+      systemConfigService: {
+        getTrialOrderMaxLessons: jest.fn().mockResolvedValue(5),
+        getGlobalCycleAnchorMonday: jest.fn().mockResolvedValue('2026-01-05'),
+        getUrgentRemindHours: jest.fn().mockResolvedValue(24),
+      } as never,
+    });
+    h.timeslotMapper.listFixedCycleLessonsForRenewal.mockResolvedValue(oneOnOneLessons());
+    h.teacherProfileMapper.findById.mockResolvedValue(
+      makeTeacher({ monitorProfileId: 'mon000000001' })
+    );
+    h.monitorProfileMapper.findById.mockResolvedValue(makeMonitor({ accountId: 'accMon00001' }));
+    h.monitorProfileMapper.findByAccountId.mockResolvedValue(
+      makeMonitor({ accountId: 'accHolder001', handoverFrozenAt: null })
+    );
+    h.studentProfileMapper.findById.mockResolvedValue(
+      makeStudent({ status: 'UNBOUND', accountId: null })
+    );
+    h.courseOrderMapper.findAutoRenewalNonCancelled.mockResolvedValue(null);
+    h.teacherPricingPort.getEffectiveTierOnDate.mockResolvedValue({
+      priceTierId: 'prt000000001',
+      pricePoints: 120,
+    });
+    h.courseOrderMapper.createAutoRenewalOrderIdempotent.mockResolvedValue({
+      order: { id: 'ord_trial_ren1', editVersion: 0 },
+      created: true,
+    });
+    h.scheduleHoldPort.reserveHolds.mockResolvedValue({
+      reservedSlots: [{ lessonStartAtUtc8: new Date('2026-02-02T01:00:00Z') }],
+      skippedWeeks: [],
+    });
+
+    const result = await h.workflow.runMondayAutoRenewalScan(WEEK4_NOW);
+
+    expect(result.generatedOrderCount).toBe(1);
+    expect(result.skippedCount).toBe(0);
+    expect(h.courseOrderMapper.createAutoRenewalOrderIdempotent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        parentAccountId: null,
+        holderAccountId: 'accHolder001',
+      }),
+      h.client
+    );
+  });
+
+  it('skips UNBOUND 1v1 auto-renewal with TRIAL_ORDER_LESSON_LIMIT using total 4-week lessonCount and scheduleSummary', async () => {
+    const h = buildWorkflow({
+      systemConfigService: {
+        getTrialOrderMaxLessons: jest.fn().mockResolvedValue(3),
+        getGlobalCycleAnchorMonday: jest.fn().mockResolvedValue('2026-01-05'),
+        getUrgentRemindHours: jest.fn().mockResolvedValue(24),
+      } as never,
+    });
+    h.timeslotMapper.listFixedCycleLessonsForRenewal.mockResolvedValue(oneOnOneLessons());
+    h.teacherProfileMapper.findById.mockResolvedValue(
+      makeTeacher({ monitorProfileId: 'mon000000001' })
+    );
+    h.monitorProfileMapper.findById.mockResolvedValue(makeMonitor({ accountId: 'accMon00001' }));
+    h.studentProfileMapper.findById.mockResolvedValue(
+      makeStudent({ status: 'UNBOUND', accountId: null })
+    );
+
+    const result = await h.workflow.runMondayAutoRenewalScan(WEEK4_NOW);
+
+    expect(result.skippedReasons).toEqual({ TRIAL_ORDER_LESSON_LIMIT: 1 });
+    expect(result.generatedOrderCount).toBe(0);
+    expect(h.courseOrderMapper.createAutoRenewalOrderIdempotent).not.toHaveBeenCalled();
+    expect(h.notificationPort.dispatchAfterCommit).toHaveBeenCalledWith({
+      type: 'SKIPPED_TRIAL_LIMIT',
+      targetKey: '1v1:stu000000001:tch000000001',
+      kind: 'ONE_ON_ONE',
+      holderAccountId: 'accHolder001',
+      parentAccountId: null,
+      classId: null,
+      reason: 'Mon 09:00',
+      lessonCount: 4,
+      maxLessons: 3,
     });
   });
 });

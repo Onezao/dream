@@ -826,4 +826,108 @@ describe('AutoRenewalNotificationAdapter', () => {
     expect(monitorItem.bodyEn).not.toContain('XiaoBao');
     expect(monitorItem.bodyZh).not.toContain('XiaoBao');
   });
+
+  it('routes 1v1 T24H_REMINDER to holder monitor (no email) when parentAccountId is null (UNBOUND trial)', async () => {
+    const h = buildAdapter();
+    h.courseOrderMapper.findById.mockResolvedValue(
+      makeOrder({ parentAccountId: null, holderAccountId: 'accHolder001' })
+    );
+    h.studentProfileMapper.findById.mockResolvedValue({
+      id: 'stu000000001',
+      nickname: 'Leo',
+      realName: null,
+      accountId: null,
+      status: 'UNBOUND',
+    });
+
+    await h.adapter.dispatchAfterCommit(
+      makeEvent({
+        type: 'T24H_REMINDER',
+        kind: 'ONE_ON_ONE',
+        parentAccountId: null,
+        holderAccountId: 'accHolder001',
+      })
+    );
+
+    const items = enqueuedItems(h);
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({
+      recipientAccountId: 'accHolder001',
+      businessView: 'MONITOR',
+      controlledTag: 'RENEWAL_REMINDER',
+      sendEmail: false,
+    });
+  });
+
+  it('routes SKIPPED_TRIAL_LIMIT to holder monitor (no email) with M2A_SKIPPED_TRIAL_LIMIT template', async () => {
+    const h = buildAdapter();
+    h.studentProfileMapper.findById.mockResolvedValue({
+      id: 'stu000000001',
+      nickname: 'Leo',
+      realName: 'XiaoBao',
+      accountId: null,
+      status: 'UNBOUND',
+    });
+
+    await h.adapter.dispatchAfterCommit(
+      makeEvent({
+        type: 'SKIPPED_TRIAL_LIMIT',
+        orderId: undefined,
+        kind: 'ONE_ON_ONE',
+        targetKey: '1v1:stu000000001:tch000000001',
+        holderAccountId: 'accHolder001',
+        parentAccountId: null,
+        lessonCount: 6,
+        maxLessons: 4,
+      })
+    );
+
+    const items = enqueuedItems(h);
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({
+      recipientAccountId: 'accHolder001',
+      businessView: 'MONITOR',
+      controlledTag: 'RENEWAL_REMINDER',
+      cardSurface: 'WARNING_YELLOW',
+      sendEmail: false,
+    });
+    expect(items[0].bodyZh).toContain('6');
+    expect(items[0].bodyZh).toContain('4');
+    expect(items[0].bodyEn).toContain('6');
+    expect(items[0].bodyEn).toContain('4');
+    expect(items[0].bodyZh).not.toContain('XiaoBao');
+  });
+
+  it('skips parent and notifies holder for FIRST_BILL, OVERDUE_RELEASED, and RENEWAL_UPDATED when parentAccountId is null', async () => {
+    for (const type of ['FIRST_BILL', 'OVERDUE_RELEASED', 'RENEWAL_UPDATED'] as const) {
+      const h = buildAdapter();
+      h.courseOrderMapper.findById.mockResolvedValue(
+        makeOrder({ parentAccountId: null, holderAccountId: 'accHolder001' })
+      );
+      h.studentProfileMapper.findById.mockResolvedValue({
+        id: 'stu000000001',
+        nickname: 'Leo',
+        realName: null,
+        accountId: null,
+        status: 'UNBOUND',
+      });
+
+      await h.adapter.dispatchAfterCommit(
+        makeEvent({
+          type,
+          kind: 'ONE_ON_ONE',
+          parentAccountId: null,
+          holderAccountId: 'accHolder001',
+        })
+      );
+
+      const items = enqueuedItems(h);
+      expect(items).toHaveLength(1);
+      expect(items[0]).toMatchObject({
+        recipientAccountId: 'accHolder001',
+        businessView: 'MONITOR',
+        sendEmail: false,
+      });
+    }
+  });
 });

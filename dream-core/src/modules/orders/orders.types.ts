@@ -889,6 +889,7 @@ export interface AutoRenewalNotificationEvent {
     | 'SKIPPED_RESIGNATION'
     | 'SKIPPED_HANDOVER_FROZEN'
     | 'SKIPPED_NO_EFFECTIVE_TIER'
+    | 'SKIPPED_TRIAL_LIMIT'
     | 'OVERDUE_RELEASED'
     | 'PROOF_PENDING_URGENT'
     | 'GROUP_RENEWAL_PAUSED'
@@ -919,10 +920,34 @@ export interface AutoRenewalNotificationEvent {
   editVersion?: number;
   eventVersion?: number;
   teacherMonitorAccountId?: string | null;
+  lessonCount?: number;
+  maxLessons?: number;
 }
 
 export interface AutoRenewalNotificationPort {
   dispatchAfterCommit(event: AutoRenewalNotificationEvent): Promise<void>;
+}
+
+// --- R3A Trial Force-Submit Audit Port ---
+
+export interface TrialForceSubmitAuditPayload {
+  orderId: string;
+  studentProfileId: string;
+  studentCanonicalName: string;
+  actorAccountId: string;
+  actorRole: 'MONITOR' | 'ADMIN';
+  monitorName: string;
+  totalLessons: number;
+  expectedPoints: number;
+  receivedPoints: number;
+  pointsDelta: number;
+  forceReason: string;
+  editVersion?: number;
+  traceId?: string | null;
+}
+
+export interface TrialForceSubmitAuditPort {
+  notifyAfterCommit(payload: TrialForceSubmitAuditPayload): Promise<void>;
 }
 
 export interface OrderEditPermissions {

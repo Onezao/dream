@@ -1,10 +1,12 @@
 /** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
 
 import type { PoolClient } from 'pg';
-import { DatabaseService, generateShortUuid } from '@topeetop/shared-core';
+import { ApiError, DatabaseService, generateShortUuid } from '@topeetop/shared-core';
 import { ReportMetricFactMapper } from '../../db/ReportMetricFactMapper.js';
 import { ReportPeriodMapper } from '../../db/ReportPeriodMapper.js';
 import { ReportSourceMapper } from '../../db/ReportSourceMapper.js';
+import { SystemConfigService } from '../shared/SystemConfigService.js';
+import { DEFAULT_TRIAL_PROFILE_ARCHIVE_DAYS } from '../student/StudentLifecycleService.js';
 import { buildSnapshotFacts, type TeacherOpenSlotsBand } from './ReportCalculators.js';
 import { REPORT_DICT_VERSION } from './ReportMetricCatalog.js';
 
@@ -42,8 +44,29 @@ export class ReportSnapshotService {
     private readonly periodMapper: ReportPeriodMapper,
     private readonly factMapper: ReportMetricFactMapper,
     private readonly availabilityPort?: ReportTeacherAvailabilityPort,
-    private readonly db?: DatabaseService
+    private readonly db?: DatabaseService,
+    private readonly systemConfigService?: SystemConfigService
   ) {}
+
+  private async resolveTrialArchiveDays(): Promise<number> {
+    if (!this.systemConfigService) {
+      return DEFAULT_TRIAL_PROFILE_ARCHIVE_DAYS;
+    }
+    try {
+      const raw = await this.systemConfigService.getConfigValue<unknown>(
+        'trial_profile_archive_days'
+      );
+      if (typeof raw === 'number' && Number.isInteger(raw) && raw > 0) {
+        return raw;
+      }
+    } catch (error) {
+      if (ApiError.isApiError(error) && error.errorCode === 'CONFIG_NOT_FOUND') {
+        return DEFAULT_TRIAL_PROFILE_ARCHIVE_DAYS;
+      }
+      throw error;
+    }
+    return DEFAULT_TRIAL_PROFILE_ARCHIVE_DAYS;
+  }
 
   async runDailySnapshot(
     snapshotDate: string,
@@ -53,7 +76,12 @@ export class ReportSnapshotService {
     const resolvedRunId = runId || generateShortUuid();
     const asOfSnapshotAt = new Date(runStartedAt.getTime());
 
-    const snapshotData = await this.sourceMapper.findDailySnapshotData(snapshotDate);
+    const archiveDays = await this.resolveTrialArchiveDays();
+    const snapshotData = await this.sourceMapper.findDailySnapshotData(
+      snapshotDate,
+      undefined,
+      archiveDays
+    );
     let openSlots: TeacherOpenSlotsBand[] | undefined;
     if (this.availabilityPort) {
       openSlots = await this.availabilityPort.computeOpenSlotsBands(snapshotDate);

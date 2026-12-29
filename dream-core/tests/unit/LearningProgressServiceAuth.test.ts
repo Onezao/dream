@@ -106,6 +106,7 @@ function makeService(deps: {
   progress?: Partial<LearningProgressMapper>;
   student?: Partial<StudentProfileMapper>;
   groupClass?: Partial<ClassMapper>;
+  classStudent?: Partial<ClassStudentMapper>;
   authPort?: ReturnType<typeof makeAuthPort>;
   audit?: Partial<AuditLogMapper>;
 } = {}) {
@@ -158,7 +159,7 @@ function makeService(deps: {
     classMapper,
     coursewareMapper,
     coursewareLevelMapper,
-    classStudentMapper: {} as ClassStudentMapper,
+    classStudentMapper: (deps.classStudent ?? {}) as ClassStudentMapper,
     auditLogMapper,
     learningProgressAuthPort: deps.authPort,
     now: () => Date.parse('2026-12-14T10:00:00Z'),
@@ -353,25 +354,67 @@ describe('LearningProgressService ownership and read-only lock', () => {
     expect(learningProgressMapper.removeBinding).not.toHaveBeenCalled();
   });
 
-  it('rejects teacher bindCourseware on UNBOUND student with LEARNING_PROGRESS_READ_ONLY', async () => {
+  it('allows teacher bindCourseware on UNBOUND student when authPort allows bind', async () => {
     const authPort = makeAuthPort({ manage: false, bind: true });
     const { service, learningProgressMapper } = makeService({
       authPort,
       student: { findById: jest.fn().mockResolvedValue(makeStudent({ status: 'UNBOUND' })) },
     });
 
+    const bound = await service.bindCourseware(
+      { accountId: 'accTeacher01', role: 'teacher', teacherProfileId: 'tp0000000001' },
+      'STUDENT',
+      'stu000000001',
+      { coursewareId: 'cw0000000001', processNote: '', sortOrder: 0 }
+    );
+
+    expect(bound.targetId).toBe('stu000000001');
+    expect(authPort.assertCanBindCourseware).toHaveBeenCalled();
+    expect(learningProgressMapper.bindCourseware).toHaveBeenCalledTimes(1);
+  });
+
+  it('scans UNBOUND class member name in ProcessNotePrivacyScanner when writing class process note', async () => {
+    const authPort = makeAuthPort({ manage: true, bind: true });
+    const unboundMemberProfile = makeStudent({
+      id: 'stuUnbound01',
+      status: 'UNBOUND',
+      realName: '小宝',
+      englishName: 'Sunny',
+      nickname: 'SunnyT08',
+    });
+    const { service, learningProgressMapper } = makeService({
+      authPort,
+      student: { findById: jest.fn().mockResolvedValue(unboundMemberProfile) },
+      classStudent: {
+        listByClassId: jest.fn().mockResolvedValue([
+          {
+            id: 'cs0000000001',
+            classId: 'cls000000001',
+            studentProfileId: 'stuUnbound01',
+            status: 'ACTIVE',
+            boundBy: 'accMonitor01',
+            boundAt: new Date('2026-11-01T00:00:00Z'),
+            unboundBy: null,
+            unboundAt: null,
+            createdAt: new Date('2026-11-01T00:00:00Z'),
+            updatedAt: new Date('2026-11-01T00:00:00Z'),
+          },
+        ]),
+      },
+    });
+
     await expect(
       service.bindCourseware(
-        { accountId: 'accTeacher01', role: 'teacher', teacherProfileId: 'tp0000000001' },
-        'STUDENT',
-        'stu000000001',
-        { coursewareId: 'cw0000000001', processNote: '', sortOrder: 0 }
+        { accountId: 'accMonitor01', role: 'monitor' },
+        'CLASS',
+        'cls000000001',
+        { coursewareId: 'cw0000000001', processNote: 'Great job Sunny today!', sortOrder: 0 }
       )
     ).rejects.toMatchObject({
-      statusCode: 403,
-      errorCode: 'LEARNING_PROGRESS_READ_ONLY',
+      statusCode: 409,
+      errorCode: 'PROCESS_NOTE_PRIVACY_CONFIRM_REQUIRED',
+      details: { matchedWords: ['Sunny'] },
     });
-    expect(authPort.assertCanBindCourseware).not.toHaveBeenCalled();
     expect(learningProgressMapper.bindCourseware).not.toHaveBeenCalled();
   });
 
@@ -488,11 +531,11 @@ describe('LearningProgressService ownership and read-only lock', () => {
     expect(learningProgressMapper.removeBinding).not.toHaveBeenCalled();
   });
 
-  it('denies DELETE for a terminal STUDENT target', async () => {
+  it('denies DELETE for a terminal ARCHIVED STUDENT target', async () => {
     const authPort = makeAuthPort({ manage: true });
     const { service } = makeService({
       authPort,
-      student: { findById: jest.fn().mockResolvedValue(makeStudent({ status: 'UNBOUND' })) },
+      student: { findById: jest.fn().mockResolvedValue(makeStudent({ status: 'ARCHIVED' })) },
     });
 
     await expect(
@@ -504,6 +547,21 @@ describe('LearningProgressService ownership and read-only lock', () => {
       statusCode: 403,
       errorCode: 'LEARNING_PROGRESS_READ_ONLY',
     });
+  });
+
+  it('allows DELETE for an UNBOUND STUDENT target when authPort allows manage', async () => {
+    const authPort = makeAuthPort({ manage: true });
+    const { service, learningProgressMapper } = makeService({
+      authPort,
+      student: { findById: jest.fn().mockResolvedValue(makeStudent({ status: 'UNBOUND' })) },
+    });
+
+    const removed = await service.removeProgress(
+      { accountId: 'accMonitor01', role: 'monitor' },
+      'lp0000000001'
+    );
+    expect(removed.status).toBe('REMOVED');
+    expect(learningProgressMapper.removeBinding).toHaveBeenCalledTimes(1);
   });
   describe('updateProgress internal options', () => {
     it('reuses a provided client without opening a new transaction', async () => {

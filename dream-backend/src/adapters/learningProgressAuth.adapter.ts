@@ -31,14 +31,16 @@ export interface LearningProgressAuthAdapterDeps {
  * Ownership rules:
  * - STUDENT read: admin, the owning parent, trial-owning monitor, or the monitor/teacher
  *   linked through a current/historical non-cancelled 1v1 lesson or an active group class.
- * - STUDENT manage: admin, the parent of an ACTIVE student, trial-owning monitor, or the
- *   monitor of an active class the student belongs to. Teachers never manage/unbind bindings.
- * - STUDENT bind: manage permission, or a teacher on an ACTIVE student holding an uncompleted
- *   SCHEDULED 1v1 lesson or a COMPLETED 1v1 lesson within the trailing 7 days (never via
- *   group class membership).
- * - STUDENT update: manage permission, or a teacher holding an uncompleted SCHEDULED 1v1
- *   lesson, a COMPLETED 1v1 lesson within the trailing 7 days, or teaching the student's
- *   active group class.
+ * - STUDENT manage: admin, the parent of an ACTIVE student, trial-owning monitor,
+ *   dynamically-associated monitor (1v1 dynamic access or non-cancelled 1v1 lesson), or
+ *   the monitor of an active class the student belongs to (for ACTIVE or UNBOUND students).
+ *   Teachers never manage/unbind bindings.
+ * - STUDENT bind: manage permission, or a teacher on an ACTIVE or UNBOUND student holding
+ *   an uncompleted SCHEDULED 1v1 lesson or a COMPLETED 1v1 lesson within the trailing 7 days
+ *   (never via group class membership).
+ * - STUDENT update: manage permission, or a teacher on an ACTIVE or UNBOUND student holding
+ *   an uncompleted SCHEDULED 1v1 lesson, a COMPLETED 1v1 lesson within the trailing 7 days,
+ *   or teaching the student's active group class.
  * - CLASS read: admin, the owning monitor, the primary teacher, a scheduled or former
  *   substitute teacher who taught the class, or the parent of an ACTIVE/archived-read-only
  *   class member.
@@ -48,7 +50,7 @@ export interface LearningProgressAuthAdapterDeps {
  *   an uncompleted SCHEDULED lesson.
  *
  * Non-admin writes are always denied for terminal targets (archived/dissolved classes and
- * non-ACTIVE students); the service maps that to `LEARNING_PROGRESS_READ_ONLY`.
+ * ARCHIVED students); the service maps that to `LEARNING_PROGRESS_READ_ONLY`.
  */
 export class LearningProgressAuthAdapter implements LearningProgressAuthPort {
   private readonly studentProfileMapper: StudentProfileMapper;
@@ -294,7 +296,7 @@ export class LearningProgressAuthAdapter implements LearningProgressAuthPort {
 
     if (actor.role === 'monitor') {
       const student = await this.studentProfileMapper.findById(studentProfileId, client);
-      if (!student || student.status !== 'ACTIVE') {
+      if (!student || (student.status !== 'ACTIVE' && student.status !== 'UNBOUND')) {
         return false;
       }
       const monitor = await this.resolveMonitorProfile(actor, client);
@@ -309,6 +311,15 @@ export class LearningProgressAuthAdapter implements LearningProgressAuthPort {
           monitor.id,
           monitor.accountId ?? actor.accountId,
           studentProfileId,
+          client
+        )
+      ) {
+        return true;
+      }
+      if (
+        await this.timeslotMapper.hasNonCancelledLessonUnderMonitor(
+          studentProfileId,
+          monitor.id,
           client
         )
       ) {
@@ -363,7 +374,7 @@ export class LearningProgressAuthAdapter implements LearningProgressAuthPort {
     }
 
     const student = await this.studentProfileMapper.findById(studentProfileId, client);
-    if (!student || student.status !== 'ACTIVE') {
+    if (!student || (student.status !== 'ACTIVE' && student.status !== 'UNBOUND')) {
       return false;
     }
 
@@ -394,7 +405,7 @@ export class LearningProgressAuthAdapter implements LearningProgressAuthPort {
     client?: PoolClient
   ): Promise<boolean> {
     const student = await this.studentProfileMapper.findById(studentProfileId, client);
-    if (!student || student.status !== 'ACTIVE') {
+    if (!student || (student.status !== 'ACTIVE' && student.status !== 'UNBOUND')) {
       return false;
     }
 

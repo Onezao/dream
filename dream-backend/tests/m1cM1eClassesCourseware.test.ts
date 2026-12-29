@@ -898,7 +898,7 @@ describe('M1C/M1E Group Classes, Courseware & Learning Progress Routes', () => {
     });
 
     it('lets monitor and admin search class student candidates with 200 items', async () => {
-      const items = [{ id: 'stu000000001', nickname: 'AliceZ12', age: 9 }];
+      const items = [{ id: 'stu000000001', nickname: 'AliceZ12', age: 9, status: 'ACTIVE' as const }];
       mockClassStudentService.searchBindableStudents
         .mockResolvedValueOnce({ items })
         .mockResolvedValueOnce({ items });
@@ -943,6 +943,95 @@ describe('M1C/M1E Group Classes, Courseware & Learning Progress Routes', () => {
       });
       expect(invalidRes.statusCode).toBe(400);
       expect(mockClassStudentService.searchBindableStudents).not.toHaveBeenCalled();
+    });
+
+    it('preserves status for UNBOUND candidates without PII and studentStatus in member lists', async () => {
+      const candidateItems: Array<{
+        id: string;
+        nickname: string;
+        age: number;
+        status: 'ACTIVE' | 'UNBOUND';
+      }> = [
+        { id: 'stuTrial0001', nickname: 'LucasZ8', age: 8, status: 'UNBOUND' },
+        { id: 'stuActv00001', nickname: 'AliceZ12', age: 9, status: 'ACTIVE' },
+      ];
+      mockClassStudentService.searchBindableStudents.mockResolvedValueOnce({
+        items: candidateItems,
+      });
+
+      const candRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/classes/student-candidates?q=Luc',
+        headers: monitorAHeaders,
+      });
+      expect(candRes.statusCode).toBe(200);
+      expect(candRes.json()).toEqual({ data: { items: candidateItems } });
+      expect(candRes.json().data.items[0]).not.toHaveProperty('realName');
+      expect(candRes.json().data.items[0]).not.toHaveProperty('contactInfo');
+      expect(candRes.json().data.items[0]).not.toHaveProperty('accountId');
+
+      mockClassService.getClassById.mockResolvedValueOnce(
+        makeClassRecord({ id: 'cls000000001', monitorProfileId: 'monProf00001' })
+      );
+      const memberItems = [
+        {
+          id: 'cs0000000001',
+          classId: 'cls000000001',
+          studentProfileId: 'stuTrial0001',
+          studentStatus: 'UNBOUND',
+          status: 'ACTIVE',
+        },
+      ];
+      mockClassStudentService.listMembers.mockResolvedValueOnce(memberItems as never);
+
+      const membersRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/classes/cls000000001/students',
+        headers: monitorAHeaders,
+      });
+      expect(membersRes.statusCode).toBe(200);
+      expect(membersRes.json().data[0]).toMatchObject({
+        studentProfileId: 'stuTrial0001',
+        studentStatus: 'UNBOUND',
+      });
+    });
+
+    it('allows POST /classes/:id/students to bind UNBOUND and returns 400 STUDENT_NOT_ACTIVE_FOR_CLASS for ARCHIVED', async () => {
+      mockClassService.getClassById
+        .mockResolvedValueOnce(
+          makeClassRecord({ id: 'cls000000001', monitorProfileId: 'monProf00001' })
+        )
+        .mockResolvedValueOnce(
+          makeClassRecord({ id: 'cls000000001', monitorProfileId: 'monProf00001' })
+        );
+      mockClassStudentService.bindStudent
+        .mockResolvedValueOnce({
+          id: 'cs0000000002',
+          classId: 'cls000000001',
+          studentProfileId: 'stuTrial0001',
+          status: 'ACTIVE',
+        } as never)
+        .mockRejectedValueOnce(
+          new ApiError('Student is not active for class binding', 400, 'STUDENT_NOT_ACTIVE_FOR_CLASS')
+        );
+
+      const okRes = await app.inject({
+        method: 'POST',
+        url: '/api/dream/v1/classes/cls000000001/students',
+        headers: monitorAHeaders,
+        payload: { studentProfileId: 'stuTrial0001' },
+      });
+      expect(okRes.statusCode).toBe(201);
+      expect(okRes.json().data.studentProfileId).toBe('stuTrial0001');
+
+      const badRes = await app.inject({
+        method: 'POST',
+        url: '/api/dream/v1/classes/cls000000001/students',
+        headers: monitorAHeaders,
+        payload: { studentProfileId: 'stuArch00001' },
+      });
+      expect(badRes.statusCode).toBe(400);
+      expect(badRes.json()).toMatchObject({ code: 'STUDENT_NOT_ACTIVE_FOR_CLASS' });
     });
   });
 });

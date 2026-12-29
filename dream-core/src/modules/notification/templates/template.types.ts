@@ -24,6 +24,8 @@ export const NOTIFICATION_TEMPLATE_KEYS = [
   'M2A_SKIPPED_RESIGNATION',
   'M2A_SKIPPED_HANDOVER_FROZEN',
   'M2A_SKIPPED_NO_EFFECTIVE_TIER',
+  'M2A_SKIPPED_TRIAL_LIMIT',
+  'M2A_TRIAL_FORCE_SUBMIT_AUDIT',
   'M2A_GROUP_RENEWAL_PAUSED',
   'M2A_RENEWAL_UPDATED',
   'M2A_PARENT_REQUEST',
@@ -165,6 +167,20 @@ export interface M2aRenewalPayload {
   rejectReason?: string;
   skippedWeeksText?: string;
   consecutiveOverdueRounds?: number;
+  lessonCount?: number;
+  maxLessons?: number;
+  scheduleSummary?: string;
+}
+
+export interface M2aTrialForceSubmitAuditPayload {
+  orderId: string;
+  studentCanonicalName: string;
+  monitorName: string;
+  totalLessons: number;
+  expectedPoints: number;
+  receivedPoints: number;
+  pointsDelta: number;
+  forceReason: string;
 }
 
 export interface M2aAdminFallbackDeductionPayload {
@@ -255,6 +271,8 @@ export interface NotificationTemplatePayloadMap {
   M2A_SKIPPED_RESIGNATION: M2aRenewalPayload;
   M2A_SKIPPED_HANDOVER_FROZEN: M2aRenewalPayload;
   M2A_SKIPPED_NO_EFFECTIVE_TIER: M2aRenewalPayload;
+  M2A_SKIPPED_TRIAL_LIMIT: M2aRenewalPayload;
+  M2A_TRIAL_FORCE_SUBMIT_AUDIT: M2aTrialForceSubmitAuditPayload;
   M2A_GROUP_RENEWAL_PAUSED: M2aRenewalPayload;
   M2A_RENEWAL_UPDATED: M2aRenewalPayload;
   M2A_PARENT_REQUEST: M2aRenewalPayload;

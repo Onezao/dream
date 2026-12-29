@@ -32,7 +32,7 @@ import {
 import type { StudentProfileRecord } from '../../src/types/studentProfile.types.js';
 
 function createMockDb(): { db: DatabaseService; client: PoolClient } {
-  const client = { query: jest.fn() } as unknown as PoolClient;
+  const client = { query: jest.fn().mockResolvedValue({ rows: [] }) } as unknown as PoolClient;
   const db = {
     executeTx: jest.fn(async (fn: (c: PoolClient) => Promise<unknown>) => fn(client)),
   } as unknown as DatabaseService;
@@ -99,6 +99,8 @@ function makeOrder(overrides: Partial<CourseOrderRecord> = {}): CourseOrderRecor
     renewalCycleStart: null,
     renewalTargetKey: null,
     overdueCancelAt: null,
+    preScheduleKind: null,
+    idempotencyKey: null,
     holdSkipReason: null,
     holdSkippedWeeks: null,
     linkedDissolvedClassId: null,
@@ -369,15 +371,98 @@ describe('CourseOrderService', () => {
       details: { maxLessons: 20 },
     });
 
+    const trialForceSubmitAuditPort = {
+      notifyAfterCommit: jest.fn().mockResolvedValue(undefined),
+    };
+    const courseOrderMapper = {
+      create: jest.fn().mockImplementation(async (input) =>
+        makeOrder({
+          id: 'ord_trial_fs',
+          parentAccountId: null,
+          totalLessons: input.totalLessons,
+          expectedPoints: input.expectedPoints,
+          receivedPoints: input.receivedPoints,
+          forceSubmitReason: input.forceSubmitReason,
+        })
+      ),
+    } as unknown as CourseOrderMapper;
+    const courseOrderItemMapper = {
+      bulkInsert: jest.fn().mockResolvedValue(undefined),
+    } as unknown as CourseOrderItemMapper;
+    const entityStateLogMapper = {
+      append: jest.fn().mockResolvedValue({}),
+    } as unknown as EntityStateLogMapper;
+    const monitorProfileMapper = {
+      findByAccountId: jest.fn().mockResolvedValue({ id: 'mon000000001', displayName: 'Monitor Lin' }),
+    } as unknown as MonitorProfileMapper;
+
+    const auditService = new CourseOrderService({
+      db,
+      studentProfileMapper,
+      priceTierMapper,
+      courseOrderMapper,
+      courseOrderItemMapper,
+      entityStateLogMapper,
+      monitorProfileMapper,
+      trialForceSubmitAuditPort,
+    });
+
+    // Price override without forceSubmit is rejected
     await expect(
-      service.createOneOnOneOrder(monitorActor, {
+      auditService.createOneOnOneOrder(monitorActor, {
+        studentProfileId: 'stu000000001',
+        items: [{ priceTierId: 'pt1000000001', lessonCount: 2 }],
+        receivedPoints: 180,
+      })
+    ).rejects.toMatchObject({ errorCode: 'PRICE_CALCULATION_MISMATCH' });
+
+    // Price override with forceSubmit=true and missing forceReason is rejected
+    await expect(
+      auditService.createOneOnOneOrder(monitorActor, {
         studentProfileId: 'stu000000001',
         items: [{ priceTierId: 'pt1000000001', lessonCount: 2 }],
         receivedPoints: 180,
         forceSubmit: true,
-        forceReason: 'Discount',
+        forceReason: '   ',
       })
-    ).rejects.toMatchObject({ errorCode: 'TRIAL_ORDER_FORCE_SUBMIT_FORBIDDEN' });
+    ).rejects.toMatchObject({ errorCode: 'VALIDATION_FAILED' });
+
+    // MONITOR force submit on UNBOUND succeeds and dispatches R3A audit post-commit
+    const monitorOrder = await auditService.createOneOnOneOrder(monitorActor, {
+      studentProfileId: 'stu000000001',
+      items: [{ priceTierId: 'pt1000000001', lessonCount: 2 }],
+      receivedPoints: 180,
+      forceSubmit: true,
+      forceReason: 'Trial discount',
+    });
+    expect(monitorOrder.receivedPoints).toBe(180);
+    expect(monitorOrder.forceSubmitReason).toBe('Trial discount');
+    expect(trialForceSubmitAuditPort.notifyAfterCommit).toHaveBeenCalledTimes(1);
+    expect(trialForceSubmitAuditPort.notifyAfterCommit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orderId: 'ord_trial_fs',
+        studentProfileId: 'stu000000001',
+        actorRole: 'MONITOR',
+        monitorName: 'Monitor Lin',
+        totalLessons: 2,
+        expectedPoints: 200,
+        receivedPoints: 180,
+        pointsDelta: -20,
+        forceReason: 'Trial discount',
+      })
+    );
+
+    // ADMIN force submit on UNBOUND succeeds and does NOT dispatch R3A audit
+    trialForceSubmitAuditPort.notifyAfterCommit.mockClear();
+    const adminActor: OrderActorContext = { accountId: 'accAdmin0001', role: 'ADMIN' };
+    await auditService.createOneOnOneOrder(adminActor, {
+      studentProfileId: 'stu000000001',
+      items: [{ priceTierId: 'pt1000000001', lessonCount: 2 }],
+      receivedPoints: 180,
+      forceSubmit: true,
+      forceReason: 'Admin override',
+    });
+    expect(trialForceSubmitAuditPort.notifyAfterCommit).not.toHaveBeenCalled();
   });
 
   it('createGroupOrder acquires ClassOrderLockPort lock and creates GROUP order with owner holder', async () => {
@@ -695,6 +780,9 @@ describe('CourseOrderService', () => {
       swapHolds: jest.fn(),
       releaseHolds: jest.fn().mockResolvedValue(4),
       convertHoldsToScheduled: jest.fn(),
+      reserveExplicitHolds: jest.fn(),
+      swapExplicitHolds: jest.fn(),
+      convertHoldsToScheduledDetailed: jest.fn(),
     };
     const classOrderLockPort: ClassOrderLockPort = {
       lockForOrder: jest.fn(),
@@ -2595,5 +2683,131 @@ describe('CourseOrderService', () => {
     expect(rows[0].studentNickname).toBe('');
     expect(rows[0].monitorProfileId).toBe('mon_001');
     expect(rows[0].monitorWechatQrKey).toBe('qr_mon');
+  });
+
+  it('updateAutoRenewalOrder triggers R3A audit with editVersion and trimmed forceReason when only teacherProfileId changes to a different tier for UNBOUND student', async () => {
+    const { db } = createMockDb();
+    const existing = makeOrder({
+      id: 'ord_ren_tch_01',
+      source: 'AUTO_RENEWAL',
+      status: 'PENDING_CONFIRM',
+      orderKind: 'ONE_ON_ONE',
+      studentProfileId: 'stu000000001',
+      parentAccountId: null,
+      holderAccountId: 'accMonitor01',
+      intendedTeacherProfileId: 'tch000000001',
+      totalLessons: 4,
+      expectedPoints: 400,
+      receivedPoints: 400,
+      renewalCycleStart: '2026-02-02',
+      renewalTargetKey: '1v1:stu000000001:tch000000001',
+      editVersion: 0,
+    });
+    const updated = {
+      ...existing,
+      intendedTeacherProfileId: 'tch000000002',
+      expectedPoints: 480,
+      receivedPoints: 400,
+      forceSubmitReason: 'Keep quoted price',
+      editVersion: 1,
+    };
+    const trialForceSubmitAuditPort = {
+      notifyAfterCommit: jest.fn().mockResolvedValue(undefined),
+    };
+    const courseOrderMapper = {
+      findByIdForUpdate: jest.fn().mockResolvedValue(existing),
+      updateAutoRenewalOrder: jest.fn().mockResolvedValue(updated),
+      updateAutoRenewalBoundary: jest.fn().mockResolvedValue(updated),
+      markNegotiationHandled: jest.fn().mockResolvedValue(updated),
+    } as unknown as CourseOrderMapper;
+    const scheduleHoldPort: ScheduleHoldPort = {
+      isReady: () => true,
+      hasActiveHolds: jest.fn().mockResolvedValue(true),
+      reserveHolds: jest.fn(),
+      swapHolds: jest.fn().mockResolvedValue({
+        reservedSlots: [{ lessonStartAtUtc8: new Date('2026-02-02T01:00:00Z') }],
+      }),
+      releaseHolds: jest.fn(),
+      convertHoldsToScheduled: jest.fn(),
+      reserveExplicitHolds: jest.fn(),
+      swapExplicitHolds: jest.fn(),
+      convertHoldsToScheduledDetailed: jest.fn(),
+    };
+    const teacherProfileMapper = {
+      findById: jest.fn().mockResolvedValue({
+        id: 'tch000000002',
+        status: 'ACTIVE',
+        monitorProfileId: 'mon000000001',
+        resignationDate: null,
+      }),
+    } as unknown as TeacherProfileMapper;
+    const monitorProfileMapper = {
+      findByAccountId: jest.fn().mockResolvedValue({
+        id: 'mon000000001',
+        displayName: 'Monitor Lin',
+      }),
+    } as unknown as MonitorProfileMapper;
+    const studentProfileMapper = {
+      findById: jest.fn().mockResolvedValue(
+        makeStudent({ id: 'stu000000001', nickname: 'LeoZ12', status: 'UNBOUND', accountId: null })
+      ),
+    } as unknown as StudentProfileMapper;
+    const teacherPricingPort: OrderTeacherPricingPort = {
+      getEffectiveTierOnDate: jest.fn().mockResolvedValue({ tierId: 'pt2000000001', points: 120 }),
+    };
+
+    const service = new CourseOrderService({
+      db,
+      courseOrderMapper,
+      courseOrderItemMapper: {
+        deleteByOrderId: jest.fn().mockResolvedValue(undefined),
+        bulkInsert: jest.fn().mockResolvedValue(undefined),
+      } as unknown as CourseOrderItemMapper,
+      auditLogMapper: { append: jest.fn().mockResolvedValue({}) } as unknown as AuditLogMapper,
+      scheduleHoldPort,
+      teacherProfileMapper,
+      monitorProfileMapper,
+      studentProfileMapper,
+      teacherPricingPort,
+      trialForceSubmitAuditPort,
+      systemConfigService: {
+        getTrialOrderMaxLessons: jest.fn().mockResolvedValue(10),
+      },
+    });
+
+    const result = await service.updateAutoRenewalOrder(
+      { accountId: 'accMonitor01', role: 'MONITOR' },
+      'ord_ren_tch_01',
+      {
+        expectedEditVersion: 0,
+        lessonCount: 4,
+        receivedPoints: 400,
+        teacherProfileId: 'tch000000002',
+        holdSlots: [{ weekday: 2, startSlot: 4 }],
+        forceReason: '  Keep quoted price  ',
+      }
+    );
+
+    expect(result.editVersion).toBe(1);
+    expect(courseOrderMapper.updateAutoRenewalOrder).toHaveBeenCalledWith(
+      'ord_ren_tch_01',
+      0,
+      expect.objectContaining({ forceSubmitReason: 'Keep quoted price' }),
+      expect.anything()
+    );
+    expect(trialForceSubmitAuditPort.notifyAfterCommit).toHaveBeenCalledTimes(1);
+    expect(trialForceSubmitAuditPort.notifyAfterCommit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orderId: 'ord_ren_tch_01',
+        studentProfileId: 'stu000000001',
+        studentCanonicalName: 'LeoZ12',
+        actorRole: 'MONITOR',
+        expectedPoints: 480,
+        receivedPoints: 400,
+        pointsDelta: -80,
+        forceReason: 'Keep quoted price',
+        editVersion: 1,
+      })
+    );
   });
 });

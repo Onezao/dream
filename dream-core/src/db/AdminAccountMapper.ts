@@ -127,6 +127,25 @@ export class AdminAccountMapper extends BaseMapper<AdminAccountRow> {
   }
 
   /**
+   * Lists account IDs for all ACTIVE and non-deleted admin accounts.
+   */
+  async listActiveAccountIds(client?: PoolClient): Promise<string[]> {
+    const sql = `
+      SELECT account_id
+      FROM ${this.fullTableName}
+      WHERE status = 'ACTIVE' AND deleted_at IS NULL
+      ORDER BY is_permanent_primary DESC, granted_at ASC, id ASC;
+    `;
+
+    const rows = await this.executeQuery<QueryResultRow & { account_id: string }>(
+      sql,
+      [],
+      client
+    );
+    return rows.map((row) => row.account_id);
+  }
+
+  /**
    * Finds an ACTIVE admin account by account_id (used by high-risk guards bypassing cache).
    */
   async findActiveByAccountId(

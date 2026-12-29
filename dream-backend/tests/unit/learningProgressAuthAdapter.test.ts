@@ -622,22 +622,21 @@ describe('LearningProgressAuthAdapter', () => {
       ).toHaveBeenCalledWith('stu000000001', 'tp0000000001', 7, client);
     });
 
-    it.each(['UNBOUND', 'ARCHIVED'] as const)(
-      'denies a teacher from binding courseware to a %s student',
-      async (status) => {
-        mocks.studentProfileMapper.findById.mockResolvedValueOnce(makeStudent({ status }));
-        mocks.timeslotMapper.hasScheduledOneOnOneForTeacher.mockResolvedValue(true);
-        mocks.timeslotMapper.hasRecentCompletedOneOnOneForTeacher.mockResolvedValue(true);
+    it('denies a teacher from binding courseware to an ARCHIVED student', async () => {
+      mocks.studentProfileMapper.findById.mockResolvedValueOnce(
+        makeStudent({ status: 'ARCHIVED' })
+      );
+      mocks.timeslotMapper.hasScheduledOneOnOneForTeacher.mockResolvedValue(true);
+      mocks.timeslotMapper.hasRecentCompletedOneOnOneForTeacher.mockResolvedValue(true);
 
-        await expect(
-          mocks.adapter.assertCanBindCourseware(teacher, 'STUDENT', 'stu000000001', client)
-        ).resolves.toBe(false);
-        expect(mocks.timeslotMapper.hasScheduledOneOnOneForTeacher).not.toHaveBeenCalled();
-        expect(
-          mocks.timeslotMapper.hasRecentCompletedOneOnOneForTeacher
-        ).not.toHaveBeenCalled();
-      }
-    );
+      await expect(
+        mocks.adapter.assertCanBindCourseware(teacher, 'STUDENT', 'stu000000001', client)
+      ).resolves.toBe(false);
+      expect(mocks.timeslotMapper.hasScheduledOneOnOneForTeacher).not.toHaveBeenCalled();
+      expect(
+        mocks.timeslotMapper.hasRecentCompletedOneOnOneForTeacher
+      ).not.toHaveBeenCalled();
+    });
 
     it('denies a teacher with no scheduled or recent 1v1 even when teaching a group class containing the student', async () => {
       mocks.studentProfileMapper.findById.mockResolvedValueOnce(makeStudent());
@@ -687,6 +686,74 @@ describe('LearningProgressAuthAdapter', () => {
       mocks.classStudentMapper.hasActiveMembershipUnderMonitor.mockResolvedValueOnce(false);
       await expect(
         mocks.adapter.assertCanBindCourseware(monitor, 'STUDENT', 'stu000000001', client)
+      ).resolves.toBe(false);
+    });
+  });
+
+  describe('UNBOUND trial student parity', () => {
+    it('allows a teacher with a 1v1 lesson to bind and update UNBOUND students, but never manage bindings', async () => {
+      mocks.studentProfileMapper.findById.mockResolvedValue(
+        makeStudent({ status: 'UNBOUND', accountId: null, trialOwnerMonitorId: 'mpOwner00001' })
+      );
+      mocks.timeslotMapper.hasScheduledOneOnOneForTeacher.mockResolvedValue(true);
+
+      await expect(
+        mocks.adapter.assertCanBindCourseware(teacher, 'STUDENT', 'stu000000001', client)
+      ).resolves.toBe(true);
+      await expect(
+        mocks.adapter.assertCanUpdateProgress(teacher, 'STUDENT', 'stu000000001', client)
+      ).resolves.toBe(true);
+      await expect(
+        mocks.adapter.assertCanManageBindings(teacher, 'STUDENT', 'stu000000001', client)
+      ).resolves.toBe(false);
+    });
+
+    it('denies teacher bind on UNBOUND via group class membership alone', async () => {
+      mocks.studentProfileMapper.findById.mockResolvedValue(
+        makeStudent({ status: 'UNBOUND', accountId: null, trialOwnerMonitorId: 'mpOwner00001' })
+      );
+      mocks.timeslotMapper.hasScheduledOneOnOneForTeacher.mockResolvedValue(false);
+      mocks.timeslotMapper.hasRecentCompletedOneOnOneForTeacher.mockResolvedValue(false);
+      mocks.classStudentMapper.hasActiveMembershipUnderTeacher.mockResolvedValue(true);
+
+      await expect(
+        mocks.adapter.assertCanBindCourseware(teacher, 'STUDENT', 'stu000000001', client)
+      ).resolves.toBe(false);
+      expect(mocks.classStudentMapper.hasActiveMembershipUnderTeacher).not.toHaveBeenCalled();
+    });
+
+    it('allows dynamic-association monitor to manage UNBOUND student bindings via dynamic access or non-cancelled 1v1 lesson', async () => {
+      mocks.studentProfileMapper.findById.mockResolvedValue(
+        makeStudent({ status: 'UNBOUND', accountId: null, trialOwnerMonitorId: 'mpOther00001' })
+      );
+      mocks.studentProfileMapper.hasMonitorDynamicAccess.mockResolvedValueOnce(true);
+
+      await expect(
+        mocks.adapter.assertCanManageBindings(monitor, 'STUDENT', 'stu000000001', client)
+      ).resolves.toBe(true);
+
+      mocks.studentProfileMapper.hasMonitorDynamicAccess.mockResolvedValueOnce(false);
+      mocks.timeslotMapper.hasNonCancelledLessonUnderMonitor.mockResolvedValueOnce(true);
+
+      await expect(
+        mocks.adapter.assertCanManageBindings(monitor, 'STUDENT', 'stu000000001', client)
+      ).resolves.toBe(true);
+    });
+
+    it('denies unrelated monitor and parent on UNBOUND students', async () => {
+      mocks.studentProfileMapper.findById.mockResolvedValue(
+        makeStudent({ status: 'UNBOUND', accountId: null, trialOwnerMonitorId: 'mpOther00001' })
+      );
+      mocks.studentProfileMapper.hasMonitorDynamicAccess.mockResolvedValue(false);
+      mocks.timeslotMapper.hasNonCancelledLessonUnderMonitor.mockResolvedValue(false);
+      mocks.classStudentMapper.hasActiveMembershipUnderMonitor.mockResolvedValue(false);
+      mocks.studentProfileMapper.isOwnedByAccount.mockResolvedValue(false);
+
+      await expect(
+        mocks.adapter.assertCanManageBindings(monitor, 'STUDENT', 'stu000000001', client)
+      ).resolves.toBe(false);
+      await expect(
+        mocks.adapter.assertCanManageBindings(parent, 'STUDENT', 'stu000000001', client)
       ).resolves.toBe(false);
     });
   });

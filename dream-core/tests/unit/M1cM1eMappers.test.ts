@@ -790,24 +790,73 @@ describe('M1C & M1E Single-Table Mappers (DI Unit Tests)', () => {
       expect(mockDb.executeQuery).not.toHaveBeenCalled();
     });
 
-    it('searchClassBindingCandidatesByNickname escapes wildcards, clamps limit, filters ACTIVE, and returns minimum fields', async () => {
+    it('searchClassBindingCandidatesByNickname escapes wildcards, clamps limit, filters ACTIVE/UNBOUND, and returns minimum fields', async () => {
       mockDb.executeQuery.mockResolvedValueOnce([
-        { id: 'stu000000001', nickname: 'AliceZ12', age: 9 },
+        { id: 'stu000000001', nickname: 'AliceZ12', age: 9, status: 'ACTIVE' },
+        { id: 'stu000000002', nickname: 'AliceT08', age: 8, status: 'UNBOUND' },
       ]);
 
       const result = await mapper.searchClassBindingCandidatesByNickname('A%_', 50);
 
-      expect(result).toEqual([{ id: 'stu000000001', nickname: 'AliceZ12', age: 9 }]);
-      expect(Object.keys(result[0]).sort()).toEqual(['age', 'id', 'nickname']);
+      expect(result).toEqual([
+        { id: 'stu000000001', nickname: 'AliceZ12', age: 9, status: 'ACTIVE' },
+        { id: 'stu000000002', nickname: 'AliceT08', age: 8, status: 'UNBOUND' },
+      ]);
+      expect(Object.keys(result[0]).sort()).toEqual(['age', 'id', 'nickname', 'status']);
       const [sql, params] = mockDb.executeQuery.mock.calls[0];
-      expect(sql).toContain('SELECT id, nickname, age');
+      expect(sql).toContain('SELECT id, nickname, age, status');
       expect(sql).toContain('FROM dream.student_profiles');
       expect(sql).toContain('deleted_at IS NULL');
-      expect(sql).toContain("status = 'ACTIVE'");
+      expect(sql).toContain("status IN ('ACTIVE', 'UNBOUND')");
       expect(sql).toContain("LOWER(nickname) LIKE LOWER($1) || '%' ESCAPE '\\'");
       expect(sql).toContain('ORDER BY LOWER(nickname) ASC, id ASC');
       expect(sql).toContain('LIMIT $2');
       expect(params).toEqual(['A\\%\\_', 10]);
+    });
+  });
+
+  describe('ClassStudentMapper trial parity helpers', () => {
+    it('hasActiveGroupClassMembership checks ACTIVE membership in ACTIVE non-deleted class', async () => {
+      const mapper = new ClassStudentMapper(mockDb);
+      mockDb.getOne.mockResolvedValueOnce({ '?column?': 1 });
+
+      const active = await mapper.hasActiveGroupClassMembership('stu000000001');
+      expect(active).toBe(true);
+      const [sql, params] = mockDb.getOne.mock.calls[0];
+      expect(sql).toContain('FROM dream.class_students cs');
+      expect(sql).toContain('JOIN dream.classes c ON c.id = cs.class_id');
+      expect(sql).toContain("cs.status = 'ACTIVE'");
+      expect(sql).toContain("c.status = 'ACTIVE'");
+      expect(sql).toContain('c.deleted_at IS NULL');
+      expect(params).toEqual(['stu000000001']);
+
+      mockDb.getOne.mockResolvedValueOnce(null);
+      expect(await mapper.hasActiveGroupClassMembership('stu000000002')).toBe(false);
+    });
+
+    it('findLatestClassExitAtByStudentIds batches MAX(unbound_at) and returns empty map for []', async () => {
+      const mapper = new ClassStudentMapper(mockDb);
+      const empty = await mapper.findLatestClassExitAtByStudentIds([]);
+      expect(empty.size).toBe(0);
+      expect(mockDb.executeQuery).not.toHaveBeenCalled();
+
+      const exitDate = new Date('2026-12-10T08:00:00.000Z');
+      mockDb.executeQuery.mockResolvedValueOnce([
+        { student_profile_id: 'stu000000001', latest_exit_at: exitDate.toISOString() },
+      ]);
+
+      const map = await mapper.findLatestClassExitAtByStudentIds([
+        'stu000000001',
+        'stu000000002',
+      ]);
+      expect(map.get('stu000000001')).toEqual(exitDate);
+      expect(map.has('stu000000002')).toBe(false);
+      const [sql, params] = mockDb.executeQuery.mock.calls[0];
+      expect(sql).toContain('MAX(unbound_at) AS latest_exit_at');
+      expect(sql).toContain("status IN ('REMOVED', 'CLASS_ARCHIVED_READONLY')");
+      expect(sql).toContain('unbound_at IS NOT NULL');
+      expect(sql).toContain('GROUP BY student_profile_id');
+      expect(params).toEqual([['stu000000001', 'stu000000002']]);
     });
   });
 });

@@ -317,8 +317,8 @@ describe('M1A Student Mappers (DI Unit Tests)', () => {
       expect(sql).toContain("sp.status = 'ACTIVE'");
       expect(sql).toContain('mp.account_id = sp.account_id');
 
-      // Formal-student relations (TEACHER/HOLDER) are ACTIVE-only, matching the PRD "正式学员"
-      // semantics and buildMonitorDynamicAccessPredicate.
+      // Dynamic-access relations (TEACHER/HOLDER) cover both ACTIVE and UNBOUND students,
+      // matching buildMonitorDynamicAccessPredicate.
       const teacherBranch = String(sql).slice(
         String(sql).indexOf("'TEACHER'::text"),
         String(sql).indexOf("'HOLDER'::text")
@@ -327,8 +327,8 @@ describe('M1A Student Mappers (DI Unit Tests)', () => {
         String(sql).indexOf("'HOLDER'::text"),
         String(sql).indexOf("'OWN_CHILD'::text")
       );
-      expect(teacherBranch).toContain("sp.status = 'ACTIVE'");
-      expect(holderBranch).toContain("sp.status = 'ACTIVE'");
+      expect(teacherBranch).toContain("sp.status IN ('ACTIVE', 'UNBOUND')");
+      expect(holderBranch).toContain("sp.status IN ('ACTIVE', 'UNBOUND')");
 
       // Student and monitor lifecycle filters must be pushed into all four branches.
       expect((String(sql).match(/sp\.deleted_at IS NULL/g) ?? []).length).toBe(4);
@@ -405,6 +405,10 @@ describe('M1A Student Mappers (DI Unit Tests)', () => {
       expect(sql).toContain('EXISTS (');
       expect(sql).toContain('NOT EXISTS (');
       expect(sql).toContain("ts.status IN ('UNSCHEDULED', 'SCHEDULED')");
+      expect(sql).toContain('FROM dream.class_students cs');
+      expect(sql).toContain("cs.status = 'ACTIVE'");
+      expect(sql).toContain("c.status = 'ACTIVE'");
+      expect(sql).toContain('c.deleted_at IS NULL');
       expect(sql).toContain("sp.status = 'ACTIVE'");
       expect(sql).toContain('sp.claimed_at IS NOT NULL');
       expect(sql).toContain("sp.claimed_at >= NOW() - INTERVAL '30 days'");
@@ -674,9 +678,12 @@ describe('M1A Student Mappers (DI Unit Tests)', () => {
       expect(sql).toContain('FROM dream.timeslots ts');
       expect(sql).toContain('JOIN dream.teacher_profiles tp');
       expect(sql).toContain("sp.status = 'UNBOUND' AND sp.trial_owner_monitor_id = $1");
+      expect(sql).toContain("sp.status IN ('ACTIVE', 'UNBOUND')");
       expect(sql).toContain("ts.slot_kind = 'ONE_ON_ONE'");
       expect(sql).toContain("INTERVAL '90 days'");
-      expect(sql).toContain('($2::varchar IS NOT NULL AND sp.account_id = $2)');
+      expect(sql).toContain(
+        "(sp.status = 'ACTIVE' AND $2::varchar IS NOT NULL AND sp.account_id = $2)"
+      );
       expect(sql).not.toContain('PENDING_CONFIRM');
       expect(sql).not.toContain('dream.course_orders');
       expect(sql).not.toContain('ts.deleted_at');
@@ -709,7 +716,9 @@ describe('M1A Student Mappers (DI Unit Tests)', () => {
       const [dynSql, dynParams] = mockDb.executeQuery.mock.calls[0];
       expect(dynSql).toContain('SELECT sp.*');
       expect(dynSql).toContain('FROM dream.student_profiles sp');
-      expect(dynSql).toContain('($2::varchar IS NOT NULL AND sp.account_id = $2)');
+      expect(dynSql).toContain(
+        "(sp.status = 'ACTIVE' AND $2::varchar IS NOT NULL AND sp.account_id = $2)"
+      );
       expect(dynSql).toContain('ORDER BY sp.created_at DESC');
       expect(dynSql).not.toContain('PENDING_CONFIRM');
       expect(dynSql).not.toContain('dream.course_orders');
@@ -731,7 +740,9 @@ describe('M1A Student Mappers (DI Unit Tests)', () => {
       expect(availList).toHaveLength(1);
       expect(availList[0].id).toBe('sp_own_child');
       const [availSql, availParams] = mockDb.executeQuery.mock.calls[1];
-      expect(availSql).toContain('($2::varchar IS NOT NULL AND sp.account_id = $2)');
+      expect(availSql).toContain(
+        "(sp.status = 'ACTIVE' AND $2::varchar IS NOT NULL AND sp.account_id = $2)"
+      );
       expect(availSql).not.toContain('PENDING_CONFIRM');
       expect(availSql).not.toContain('dream.course_orders');
       expect(availParams).toEqual(['mon_00000001', 'acc_mon_0001']);

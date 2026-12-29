@@ -68,12 +68,14 @@ export interface ClassStudentDto {
   removedBy: string | null;
   studentNickname?: string | null;
   studentAge?: number | null;
+  studentStatus?: 'UNBOUND' | 'ACTIVE' | 'ARCHIVED' | null;
 }
 
 export interface ClassStudentCandidateDto {
   id: string;
   nickname: string;
   age: number;
+  status?: 'UNBOUND' | 'ACTIVE' | 'ARCHIVED';
 }
 
 export interface CoursewareDto {

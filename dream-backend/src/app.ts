@@ -100,6 +100,8 @@ import {
   TeacherSalaryService,
   TimeslotMapper,
   TransferCollectionService,
+  TrialForceSubmitAuditAdapter,
+  type TrialForceSubmitAuditPort,
   TrialStudentService,
   WorkspaceHomeService,
 } from '@topeetop/dream-core';
@@ -237,6 +239,7 @@ export interface BuildAppOptions {
   teacherSalaryService?: TeacherSalaryService;
   entityDisplayCacheService?: EntityDisplayCacheService;
   taskDelaySchedulerPort?: TaskDelaySchedulerPort;
+  trialForceSubmitAuditPort?: TrialForceSubmitAuditPort;
   mountAuthPlugin?: boolean;
   /** @deprecated SSE gateway moved to standalone sse-server; kept for test option compatibility. */
   mountNotificationPlugin?: boolean;
@@ -561,6 +564,14 @@ export async function buildApp(options?: BuildAppOptions) {
     entityDisplayCacheService,
   });
 
+  const trialForceSubmitAuditPort =
+    options?.trialForceSubmitAuditPort ??
+    new TrialForceSubmitAuditAdapter({
+      notificationCenterService,
+      adminAccountMapper: options?.adminAccountMapper,
+      monitorProfileMapper: options?.monitorProfileMapper,
+    });
+
   const courseOrderService =
     options?.courseOrderService ??
     new CourseOrderService({
@@ -573,6 +584,7 @@ export async function buildApp(options?: BuildAppOptions) {
       teacherPricingPort: orderTeacherPricingPort,
       adminAccountPort,
       systemConfigService,
+      trialForceSubmitAuditPort,
     });
   const calendarGridService =
     options?.calendarGridService ??
@@ -601,6 +613,7 @@ export async function buildApp(options?: BuildAppOptions) {
     autoRenewalNotificationPort: autoRenewalNotificationAdapter,
     schedulingNotificationPort,
     taskDelaySchedulerPort,
+    trialForceSubmitAuditPort,
     teacherProfileMapper: options?.teacherProfileMapper,
     classMapper: options?.classMapper,
     studentProfileMapper: options?.studentProfileMapper,

@@ -766,7 +766,7 @@ export function buildSnapshotFacts(
       'PLATFORM',
       PLATFORM_SCOPE_ID,
       'unclaimed_trial_expiring_ids',
-      [],
+      data.unclaimedTrialExpiringIds,
       asOfAt
     ),
   ];

@@ -230,6 +230,11 @@ export function createReportRollupPort(
   const periodMapper = deps.periodMapper ?? new ReportPeriodMapper(deps.db);
   const factMapper = deps.factMapper ?? new ReportMetricFactMapper(deps.db);
   const jobStepMapper = deps.jobStepMapper ?? new ReportJobStepMapper(deps.db);
+  const systemConfigService = deps.systemConfigService ?? new SystemConfigService();
+  const snapshotSystemConfigService =
+    typeof systemConfigService.getConfigValue === 'function'
+      ? (systemConfigService as SystemConfigService)
+      : undefined;
   const snapshotService =
     deps.snapshotService ??
     new ReportSnapshotService(
@@ -237,12 +242,12 @@ export function createReportRollupPort(
       periodMapper,
       factMapper,
       createSqlAvailabilityPort(sourceMapper),
-      deps.db
+      deps.db,
+      snapshotSystemConfigService
     );
   const rollupService =
     deps.rollupService ??
     new ReportRollupService(sourceMapper, periodMapper, factMapper, deps.db);
-  const systemConfigService = deps.systemConfigService ?? new SystemConfigService();
 
   const orchestrator = new ReportOrchestrator(
     sourceMapper,

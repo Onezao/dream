@@ -967,18 +967,30 @@ describe('M1C & M1E L2 Services, Privacy Scanner & ClassDissolveWorkflow', () =>
       expect(auditLogMapper.append).not.toHaveBeenCalled();
     });
 
-    it('throws 400 CLASS_BIND_UNBOUND_STUDENT_FORBIDDEN for non-ACTIVE students with zero writes', async () => {
+    it('allows binding UNBOUND trial students to an ACTIVE group class', async () => {
       const { db } = createMockDb();
       const classMapper = {
         findByIdForUpdate: jest.fn().mockResolvedValue(makeGroupClass()),
       } as unknown as ClassMapper;
+      const boundRecord = {
+        id: 'cstUnbound01',
+        classId: 'cls000000001',
+        studentProfileId: 'stuUnbound01',
+        status: 'ACTIVE' as const,
+        boundBy: 'accMonitor01',
+        boundAt: new Date('2026-12-01T00:00:00Z'),
+        unboundBy: null,
+        unboundAt: null,
+        createdAt: new Date('2026-12-01T00:00:00Z'),
+        updatedAt: new Date('2026-12-01T00:00:00Z'),
+      };
       const classStudentMapper = {
-        listByClassId: jest.fn(),
-        countActiveByClassId: jest.fn(),
-        bindStudent: jest.fn(),
+        listByClassId: jest.fn().mockResolvedValue([]),
+        countActiveByClassId: jest.fn().mockResolvedValue(0),
+        bindStudent: jest.fn().mockResolvedValue(boundRecord),
       } as unknown as ClassStudentMapper;
       const auditLogMapper = {
-        append: jest.fn(),
+        append: jest.fn().mockResolvedValue(undefined),
       } as unknown as AuditLogMapper;
       const studentProfileMapper = {
         findById: jest.fn().mockResolvedValue(
@@ -994,14 +1006,49 @@ describe('M1C & M1E L2 Services, Privacy Scanner & ClassDissolveWorkflow', () =>
         auditLogMapper,
       });
 
+      const result = await service.bindStudent('accMonitor01', 'cls000000001', {
+        studentProfileId: 'stuUnbound01',
+      });
+      expect(result).toEqual(boundRecord);
+      expect(classStudentMapper.bindStudent).toHaveBeenCalledTimes(1);
+      expect(auditLogMapper.append).toHaveBeenCalledTimes(1);
+    });
+
+    it('throws 400 STUDENT_NOT_ACTIVE_FOR_CLASS for ARCHIVED students with zero writes', async () => {
+      const { db } = createMockDb();
+      const classMapper = {
+        findByIdForUpdate: jest.fn().mockResolvedValue(makeGroupClass()),
+      } as unknown as ClassMapper;
+      const classStudentMapper = {
+        listByClassId: jest.fn(),
+        countActiveByClassId: jest.fn(),
+        bindStudent: jest.fn(),
+      } as unknown as ClassStudentMapper;
+      const auditLogMapper = {
+        append: jest.fn(),
+      } as unknown as AuditLogMapper;
+      const studentProfileMapper = {
+        findById: jest.fn().mockResolvedValue(
+          makeStudentProfile({ id: 'stuArchived1', status: 'ARCHIVED' })
+        ),
+      } as unknown as StudentProfileMapper;
+
+      const service = new ClassStudentService({
+        db,
+        classMapper,
+        classStudentMapper,
+        studentProfileMapper,
+        auditLogMapper,
+      });
+
       await expect(
         service.bindStudent('accMonitor01', 'cls000000001', {
-          studentProfileId: 'stuUnbound01',
+          studentProfileId: 'stuArchived1',
         })
       ).rejects.toMatchObject({
         statusCode: 400,
-        errorCode: 'CLASS_BIND_UNBOUND_STUDENT_FORBIDDEN',
-        details: { studentProfileId: 'stuUnbound01', status: 'UNBOUND' },
+        errorCode: 'STUDENT_NOT_ACTIVE_FOR_CLASS',
+        details: { studentProfileId: 'stuArchived1', status: 'ARCHIVED' },
       });
       expect(classStudentMapper.listByClassId).not.toHaveBeenCalled();
       expect(classStudentMapper.countActiveByClassId).not.toHaveBeenCalled();
@@ -1058,9 +1105,21 @@ describe('M1C & M1E L2 Services, Privacy Scanner & ClassDissolveWorkflow', () =>
         'cst000000002',
         'cst000000003',
       ]);
-      expect(members[0]).toMatchObject({ studentNickname: 'AliceZ12', studentAge: 9 });
-      expect(members[1]).toMatchObject({ studentNickname: null, studentAge: null });
-      expect(members[2]).toMatchObject({ studentNickname: 'AliceZ12', studentAge: 9 });
+      expect(members[0]).toMatchObject({
+        studentNickname: 'AliceZ12',
+        studentAge: 9,
+        studentStatus: 'ACTIVE',
+      });
+      expect(members[1]).toMatchObject({
+        studentNickname: null,
+        studentAge: null,
+        studentStatus: null,
+      });
+      expect(members[2]).toMatchObject({
+        studentNickname: 'AliceZ12',
+        studentAge: 9,
+        studentStatus: 'ACTIVE',
+      });
     });
 
     it('validates searchBindableStudents query and delegates to mapper with limit 10', async () => {

@@ -6,6 +6,7 @@ export * from './ScheduleHoldPort.js';
 export * from './AutoRenewalService.js';
 export * from './AutoRenewalReleaseService.js';
 export * from './AutoRenewalNotificationAdapter.js';
+export * from './TrialForceSubmitAuditAdapter.js';
 export * from './RenewalReminderService.js';
 export * from './CourseOrderService.js';
 export * from './CreditDeductionService.js';

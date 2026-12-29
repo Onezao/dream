@@ -285,6 +285,37 @@
       "actionLabel": "前往核对价位",
       "emailSubject": "缺少生效价位跳过自动续费通知"
     },
+    "M2A_SKIPPED_TRIAL_LIMIT": {
+      "title": "超出试课单次节数上限，自动续费已跳过",
+      "summary": "{{studentName}} · {{teacherName}} · 排课 {{lessonCount}} 节超出上限 {{maxLessons}} 节",
+      "lead": "待认领试课学员本周期固定位排课节数超出系统试课单上限，系统已跳过本周期自动续费，请调整节数或手工建单。",
+      "bullets": [
+        { "key": "student", "label": "学员", "value": "**{{studentName}}**" },
+        { "key": "teacher", "label": "授课老师", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "排期概况", "value": "**{{scheduleSummary}}**" },
+        { "key": "lessonCount", "label": "本周期节数", "value": "**{{lessonCount}} 节**" },
+        { "key": "maxLessons", "label": "试课单上限", "value": "**{{maxLessons}} 节**" }
+      ],
+      "actionLabel": "前往处理",
+      "emailSubject": "超出试课单次节数上限跳过自动续费通知"
+    },
+    "M2A_TRIAL_FORCE_SUBMIT_AUDIT": {
+      "title": "试课购课单强提改价审计提醒",
+      "summary": "{{studentCanonicalName}} · {{monitorName}} · 实收 {{receivedPoints}}（差额 {{pointsDelta}}）",
+      "lead": "班长已为待认领试课学员提交强提改价购课单，请管理员知悉并留痕核查。",
+      "bullets": [
+        { "key": "orderId", "label": "购课单号", "value": "**{{orderId}}**" },
+        { "key": "student", "label": "学员英文名", "value": "**{{studentCanonicalName}}**" },
+        { "key": "monitor", "label": "经办班长", "value": "**{{monitorName}}**" },
+        { "key": "totalLessons", "label": "节数", "value": "**{{totalLessons}} 节**" },
+        { "key": "expectedPoints", "label": "应收积分", "value": "**{{expectedPoints}}**" },
+        { "key": "receivedPoints", "label": "实收积分", "value": "**{{receivedPoints}}**" },
+        { "key": "pointsDelta", "label": "积分差额", "value": "**{{pointsDelta}}**" },
+        { "key": "forceReason", "label": "强提原因", "value": "{{forceReason}}" }
+      ],
+      "actionLabel": "查看购课单",
+      "emailSubject": "试课购课单强提改价审计提醒"
+    },
     "M2A_GROUP_RENEWAL_PAUSED": {
       "title": "小班连续逾期，自动续费已暂停",
       "summary": "{{className}} · {{teacherName}} · 已连续逾期 {{consecutiveOverdueRounds}} 轮",

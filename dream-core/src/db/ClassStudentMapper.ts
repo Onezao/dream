@@ -476,4 +476,57 @@ export class ClassStudentMapper extends BaseMapper<ClassStudentRow> {
     const row = await this.executeQuerySingle<QueryResultRow>(sql, [studentProfileIds], client);
     return Boolean(row);
   }
+
+  /**
+   * Checks whether a student currently holds an ACTIVE membership in any
+   * ACTIVE, non-deleted group class.
+   */
+  async hasActiveGroupClassMembership(
+    studentProfileId: string,
+    client?: PoolClient
+  ): Promise<boolean> {
+    const sql = `
+      SELECT 1
+      FROM ${this.fullTableName} cs
+      JOIN dream.classes c ON c.id = cs.class_id
+      WHERE cs.student_profile_id = $1
+        AND cs.status = 'ACTIVE'
+        AND c.status = 'ACTIVE'
+        AND c.deleted_at IS NULL
+      LIMIT 1;
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow>(sql, [studentProfileId], client);
+    return Boolean(row);
+  }
+
+  /**
+   * Batch-fetches the latest group-class exit timestamp (`unbound_at`) per student
+   * across REMOVED and CLASS_ARCHIVED_READONLY memberships.
+   */
+  async findLatestClassExitAtByStudentIds(
+    studentProfileIds: string[],
+    client?: PoolClient
+  ): Promise<Map<string, Date>> {
+    const result = new Map<string, Date>();
+    if (studentProfileIds.length === 0) {
+      return result;
+    }
+    const sql = `
+      SELECT student_profile_id, MAX(unbound_at) AS latest_exit_at
+      FROM ${this.fullTableName}
+      WHERE student_profile_id = ANY($1::varchar[])
+        AND status IN ('REMOVED', 'CLASS_ARCHIVED_READONLY')
+        AND unbound_at IS NOT NULL
+      GROUP BY student_profile_id;
+    `;
+    const rows = await this.executeQuery<
+      QueryResultRow & { student_profile_id: string; latest_exit_at: Date | string }
+    >(sql, [studentProfileIds], client);
+    for (const row of rows) {
+      const date =
+        row.latest_exit_at instanceof Date ? row.latest_exit_at : new Date(row.latest_exit_at);
+      result.set(row.student_profile_id, date);
+    }
+    return result;
+  }
 }

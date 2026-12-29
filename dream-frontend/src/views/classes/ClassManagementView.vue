@@ -354,7 +354,10 @@ function handleStudentSearch(q: string): void {
       studentCandidateOptions.value = res.items.map((item) => ({
         value: item.id,
         label: item.nickname,
-        description: t('classes.studentAgeLabel', { age: item.age }),
+        description:
+          item.status === 'UNBOUND'
+            ? `${t('classes.studentAgeLabel', { age: item.age })} · [${t('classes.trialPendingBadge')}]`
+            : t('classes.studentAgeLabel', { age: item.age }),
       }));
     } catch {
       if (seq !== studentSearchSeq) return;
@@ -1349,8 +1352,17 @@ onBeforeUnmount(() => {
             class="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2.5 text-[14px]"
           >
             <div class="min-w-0">
-              <div class="truncate font-semibold text-slate-900">
-                {{ m.studentNickname || $t('classes.unknownStudent') }}
+              <div class="flex items-center gap-1.5 min-w-0">
+                <span class="truncate font-semibold text-slate-900">
+                  {{ m.studentNickname || $t('classes.unknownStudent') }}
+                </span>
+                <span
+                  v-if="m.studentStatus === 'UNBOUND'"
+                  class="shrink-0 rounded-full border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[11px] font-bold text-amber-800"
+                  :data-testid="`class-member-trial-badge-${m.studentProfileId}`"
+                >
+                  {{ $t('classes.trialPendingBadge') }}
+                </span>
               </div>
               <div
                 v-if="m.studentAge !== null && m.studentAge !== undefined"

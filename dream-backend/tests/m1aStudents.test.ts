@@ -1120,5 +1120,63 @@ describe('M1A Student Profile Routes & Role Isolation', () => {
       expect(monitorRes.statusCode).toBe(503);
       expect(monitorRes.json().code).toBe('GUARD_NOT_READY');
     });
+
+    it('denies non-owner monitor high-risk actions (claim-by-email, archive, reactivate, delete) on UNBOUND student with 403', async () => {
+      const harness = createWiredLifecycleHarness();
+      harness.studentProfileMapper.findByIdForUpdate.mockResolvedValue(
+        buildProfileRecord({
+          id: 'stuTrialOther',
+          accountId: null,
+          status: 'UNBOUND',
+          trialOwnerMonitorId: 'monOwner0009',
+        })
+      );
+      mockTrialService.claimByEmail.mockRejectedValueOnce(
+        new ApiError('Only owning monitor or admin can claim trial student', 403, 'PROFILE_ACCESS_DENIED')
+      );
+      const wiredApp = await buildLifecycleApp(harness.lifecycle);
+
+      try {
+        const claimRes = await app.inject({
+          method: 'POST',
+          url: '/api/dream/v1/monitor/student-profiles/stuTrialOther/claim-by-email',
+          headers: authHeaders('accMonitor01'),
+          payload: { email: 'parent@example.com' },
+        });
+        expect(claimRes.statusCode).toBe(403);
+
+        const archiveRes = await wiredApp.inject({
+          method: 'POST',
+          url: '/api/dream/v1/monitor/student-profiles/stuTrialOther/archive',
+          headers: authHeaders('accMonitor01'),
+        });
+        expect(archiveRes.statusCode).toBe(403);
+
+        const deleteRes = await wiredApp.inject({
+          method: 'DELETE',
+          url: '/api/dream/v1/monitor/student-profiles/stuTrialOther',
+          headers: authHeaders('accMonitor01'),
+        });
+        expect(deleteRes.statusCode).toBe(403);
+
+        harness.studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(
+          buildProfileRecord({
+            id: 'stuTrialOther',
+            accountId: null,
+            status: 'ARCHIVED',
+            archiveReasonType: 'TRIAL_EXPIRED',
+            trialOwnerMonitorId: 'monOwner0009',
+          })
+        );
+        const reactivateRes = await wiredApp.inject({
+          method: 'POST',
+          url: '/api/dream/v1/monitor/student-profiles/stuTrialOther/reactivate',
+          headers: authHeaders('accMonitor01'),
+        });
+        expect(reactivateRes.statusCode).toBe(403);
+      } finally {
+        await wiredApp.close();
+      }
+    });
   });
 });

@@ -351,9 +351,32 @@ export class AutoRenewalBatchWorkflow {
       const student = await this.studentProfileMapper.findById(studentProfileId);
       parentAccountId = student?.accountId ?? null;
 
-      if (!student || student.status !== 'ACTIVE') {
+      if (!student || (student.status !== 'ACTIVE' && student.status !== 'UNBOUND')) {
         this.recordSkip(summary, 'STUDENT_NOT_ACTIVE');
         return;
+      }
+
+      if (student.status === 'UNBOUND') {
+        const maxLessons = await this.systemConfigService.getTrialOrderMaxLessons();
+        if (pattern.lessonCount > maxLessons) {
+          const weekdayLabels = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+          const scheduleSummary = pattern.slots
+            .map((slot) => `${weekdayLabels[slot.weekday - 1] ?? `D${slot.weekday}`} ${slot.slotStartAt}`)
+            .join(', ');
+          this.recordSkip(summary, 'TRIAL_ORDER_LESSON_LIMIT');
+          await this.notifyAfterCommit({
+            type: 'SKIPPED_TRIAL_LIMIT',
+            targetKey,
+            kind,
+            holderAccountId,
+            parentAccountId: null,
+            classId: null,
+            reason: scheduleSummary,
+            lessonCount: pattern.lessonCount,
+            maxLessons,
+          });
+          return;
+        }
       }
 
       if (teacher?.resignationDate) {

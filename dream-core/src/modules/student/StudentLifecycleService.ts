@@ -7,6 +7,7 @@ import {
   executeTx as defaultExecuteTx,
 } from '@topeetop/shared-core';
 import { AuditLogMapper } from '../../db/AuditLogMapper.js';
+import { ClassStudentMapper } from '../../db/ClassStudentMapper.js';
 import { StudentProfileMapper } from '../../db/StudentProfileMapper.js';
 import { StudentProfileStatusLogMapper } from '../../db/StudentProfileStatusLogMapper.js';
 import type {
@@ -41,6 +42,7 @@ export interface StudentLifecycleServiceDeps {
   studentProfileMapper?: StudentProfileMapper;
   studentProfileStatusLogMapper?: StudentProfileStatusLogMapper;
   auditLogMapper?: AuditLogMapper;
+  classStudentMapper?: ClassStudentMapper;
   systemConfigService?: SystemConfigService;
   studentAssetCheckPort?: StudentAssetCheckPort;
   studentArchivePropagationPort?: StudentArchivePropagationPort;
@@ -72,13 +74,19 @@ export function getShanghaiDayIndex(date: Date): number {
   return Math.floor(utcMs / 86_400_000);
 }
 
-function getTrialExpiryBaselineDate(profile: StudentProfileRecord): Date {
+function getTrialExpiryBaselineDate(
+  profile: StudentProfileRecord,
+  latestClassExitAt?: Date
+): Date {
   const candidates = [profile.createdAt];
   if (profile.reactivatedAt) {
     candidates.push(profile.reactivatedAt);
   }
   if (profile.lastTrialTsSettledAt) {
     candidates.push(profile.lastTrialTsSettledAt);
+  }
+  if (latestClassExitAt) {
+    candidates.push(latestClassExitAt);
   }
   return candidates.reduce((latest, current) =>
     current.getTime() > latest.getTime() ? current : latest
@@ -90,6 +98,7 @@ export class StudentLifecycleService {
   private readonly studentProfileMapper: StudentProfileMapper;
   private readonly studentProfileStatusLogMapper: StudentProfileStatusLogMapper;
   private readonly auditLogMapper: AuditLogMapper;
+  private readonly classStudentMapper: ClassStudentMapper;
   private readonly systemConfigService: SystemConfigService;
   private readonly studentAssetCheckPort: StudentAssetCheckPort;
   private readonly studentArchivePropagationPort: StudentArchivePropagationPort;
@@ -101,6 +110,7 @@ export class StudentLifecycleService {
     this.studentProfileStatusLogMapper =
       deps.studentProfileStatusLogMapper ?? new StudentProfileStatusLogMapper(deps.db);
     this.auditLogMapper = deps.auditLogMapper ?? new AuditLogMapper(deps.db);
+    this.classStudentMapper = deps.classStudentMapper ?? new ClassStudentMapper(deps.db);
     this.systemConfigService =
       deps.systemConfigService ?? new SystemConfigService({ db: deps.db });
     this.studentAssetCheckPort =
@@ -560,12 +570,18 @@ export class StudentLifecycleService {
     const archiveDays = await this.resolveTrialArchiveDays();
     const todayDayIndex = getShanghaiDayIndex(now);
     const candidates = await this.studentProfileMapper.findUnboundTrialCandidatesForExpiry();
+    const latestClassExitMap =
+      candidates.length > 0
+        ? await this.classStudentMapper.findLatestClassExitAtByStudentIds(
+            candidates.map((candidate) => candidate.id)
+          )
+        : new Map<string, Date>();
 
     let archivedCount = 0;
     let skippedActiveAssetsCount = 0;
 
     for (const candidate of candidates) {
-      const baseline = getTrialExpiryBaselineDate(candidate);
+      const baseline = getTrialExpiryBaselineDate(candidate, latestClassExitMap.get(candidate.id));
       const elapsedDays = todayDayIndex - getShanghaiDayIndex(baseline);
       if (elapsedDays <= archiveDays) {
         continue;
@@ -582,6 +598,14 @@ export class StudentLifecycleService {
           client
         );
         if (hasBlockingAssets(assetCounts)) {
+          return 'blocked' as const;
+        }
+
+        const hasActiveClass = await this.classStudentMapper.hasActiveGroupClassMembership(
+          locked.id,
+          client
+        );
+        if (hasActiveClass) {
           return 'blocked' as const;
         }
 

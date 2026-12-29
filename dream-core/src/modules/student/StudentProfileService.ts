@@ -309,10 +309,7 @@ export class StudentProfileService {
     }
 
     if (actor.role === 'monitor') {
-      if (
-        profile.status === 'UNBOUND' ||
-        (profile.status === 'ARCHIVED' && profile.archiveReasonType === 'TRIAL_EXPIRED')
-      ) {
+      if (profile.status === 'ARCHIVED' && profile.archiveReasonType === 'TRIAL_EXPIRED') {
         if (!actor.monitorProfileId || profile.trialOwnerMonitorId !== actor.monitorProfileId) {
           throw new ApiError('Access denied to trial student profile', 403, 'PROFILE_ACCESS_DENIED');
         }
@@ -322,6 +319,14 @@ export class StudentProfileService {
       if (!actor.monitorProfileId) {
         throw new ApiError('Access denied to student profile', 403, 'PROFILE_ACCESS_DENIED');
       }
+
+      if (
+        profile.status === 'UNBOUND' &&
+        profile.trialOwnerMonitorId === actor.monitorProfileId
+      ) {
+        return;
+      }
+
       const hasAccess = await this.hasMonitorStudentAccess(
         actor.monitorProfileId,
         profile.id,
@@ -638,7 +643,11 @@ export class StudentProfileService {
         }
 
         if (existing.status === 'UNBOUND') {
-          if (existing.trialOwnerMonitorId !== actor.monitorProfileId) {
+          const isOwner = existing.trialOwnerMonitorId === actor.monitorProfileId;
+          const hasAccess =
+            isOwner ||
+            (await this.hasMonitorStudentAccess(actor.monitorProfileId, profileId, client));
+          if (!hasAccess) {
             throw new ApiError(
               'Access denied to trial student profile',
               403,

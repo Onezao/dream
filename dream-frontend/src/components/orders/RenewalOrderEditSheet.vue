@@ -213,6 +213,7 @@
         <DreamFormInput
           v-if="showForceReason"
           v-model="form.forceReason"
+          :maxlength="200"
           :disabled="!permissions.canEditBilling"
           :label="t('orders.renewalForceReasonLabel')"
           :placeholder="t('orders.renewalForceReasonPlaceholder')"
@@ -755,7 +756,10 @@ function validateForm(): boolean {
   if (!Number.isInteger(receivedPoints) || receivedPoints <= 0) {
     errors.receivedPoints = t('orders.renewalReceivedInvalid');
   }
-  if (isMismatch.value && !form.forceReason.trim()) {
+  if (
+    isMismatch.value &&
+    (!form.forceReason.trim() || form.forceReason.trim().length > 200)
+  ) {
     errors.forceReason = t('orders.renewalErrorForceReasonRequired');
   }
   const draftCount = isPreScheduled.value

@@ -285,6 +285,37 @@
       "actionLabel": "Check Price Tier",
       "emailSubject": "Auto-Renewal Skipped (No Effective Tier)"
     },
+    "M2A_SKIPPED_TRIAL_LIMIT": {
+      "title": "Auto-Renewal Skipped (Trial Lesson Limit Exceeded)",
+      "summary": "{{studentName}} · {{teacherName}} · {{lessonCount}} lessons exceeds limit {{maxLessons}}",
+      "lead": "Auto-renewal was skipped for this unclaimed trial student because the recurring lesson count exceeds the configured trial order limit. Please adjust the schedule or create a manual order.",
+      "bullets": [
+        { "key": "student", "label": "Student", "value": "**{{studentName}}**" },
+        { "key": "teacher", "label": "Teacher", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "Schedule Summary", "value": "**{{scheduleSummary}}**" },
+        { "key": "lessonCount", "label": "Planned Lessons", "value": "**{{lessonCount}}**" },
+        { "key": "maxLessons", "label": "Trial Order Limit", "value": "**{{maxLessons}}**" }
+      ],
+      "actionLabel": "Review & Handle",
+      "emailSubject": "Auto-Renewal Skipped (Trial Lesson Limit Exceeded)"
+    },
+    "M2A_TRIAL_FORCE_SUBMIT_AUDIT": {
+      "title": "Trial Order Force-Submit Price Override Audit",
+      "summary": "{{studentCanonicalName}} · {{monitorName}} · Received {{receivedPoints}} pts (delta {{pointsDelta}})",
+      "lead": "A monitor submitted a force-override course order for an unclaimed trial student. Please review for audit visibility.",
+      "bullets": [
+        { "key": "orderId", "label": "Order ID", "value": "**{{orderId}}**" },
+        { "key": "student", "label": "Student", "value": "**{{studentCanonicalName}}**" },
+        { "key": "monitor", "label": "Monitor", "value": "**{{monitorName}}**" },
+        { "key": "totalLessons", "label": "Lessons", "value": "**{{totalLessons}}**" },
+        { "key": "expectedPoints", "label": "Expected Points", "value": "**{{expectedPoints}}**" },
+        { "key": "receivedPoints", "label": "Received Points", "value": "**{{receivedPoints}}**" },
+        { "key": "pointsDelta", "label": "Points Delta", "value": "**{{pointsDelta}}**" },
+        { "key": "forceReason", "label": "Force Reason", "value": "{{forceReason}}" }
+      ],
+      "actionLabel": "View Order",
+      "emailSubject": "Trial Order Force-Submit Price Override Audit"
+    },
     "M2A_GROUP_RENEWAL_PAUSED": {
       "title": "Group Class Auto-Renewal Paused After Consecutive Overdue Cycles",
       "summary": "{{className}} · {{teacherName}} · {{consecutiveOverdueRounds}} overdue rounds",

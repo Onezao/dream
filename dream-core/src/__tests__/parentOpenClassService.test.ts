@@ -557,5 +557,30 @@ describe('ParentOpenClassService', () => {
         monitorWechatQrKey: 'private/dream/monitors/qr/mon_001.png',
       });
     });
+
+    it('counts active UNBOUND trial members toward remaining seats and full-class exclusion', async () => {
+      const { service, mocks } = buildService();
+      mocks.listByFilter.mockResolvedValueOnce([
+        makeGroupClass({ id: 'cls_mixed', maxStudents: 3 }),
+        makeGroupClass({ id: 'cls_full', maxStudents: 2 }),
+      ]);
+      // Active counts include both formal ACTIVE and UNBOUND trial members (status = 'ACTIVE' in class_students)
+      mocks.countActiveByClassIds.mockResolvedValueOnce(
+        new Map([
+          ['cls_mixed', 2], // 1 formal + 1 UNBOUND trial
+          ['cls_full', 2], // 1 formal + 1 UNBOUND trial -> full, excluded
+        ])
+      );
+      mocks.findTeachersByIds.mockResolvedValueOnce(new Map([['tch_001', makeTeacher()]]));
+      mocks.findMonitorsByIds.mockResolvedValueOnce(new Map([['mon_001', makeMonitor()]]));
+
+      const response = await service.listOpenClassesForParent('acc_parent');
+      expect(response.items).toHaveLength(1);
+      expect(response.items[0]).toMatchObject({
+        id: 'cls_mixed',
+        maxStudents: 3,
+        remainingSeats: 1,
+      });
+    });
   });
 });

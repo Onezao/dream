@@ -144,9 +144,9 @@ export class LearningProgressService {
     }
 
     const student = await this.studentProfileMapper.findById(targetId, client);
-    if (student && student.status !== 'ACTIVE') {
+    if (student && student.status !== 'ACTIVE' && student.status !== 'UNBOUND') {
       throw new ApiError(
-        'Learning progress is read-only for non-active students',
+        'Learning progress is read-only for archived or non-writable students',
         403,
         'LEARNING_PROGRESS_READ_ONLY'
       );

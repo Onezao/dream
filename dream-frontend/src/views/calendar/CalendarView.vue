@@ -2814,10 +2814,6 @@ const preScheduleKindForModal = computed<'FIXED' | 'TEMP'>(() =>
   calendarStore.draftMode === 'TEMP_1V1' ? 'TEMP' : 'FIXED'
 );
 
-const preScheduleIsTrialStudent = computed(
-  () => selectedContextStudent.value?.status === 'UNBOUND'
-);
-
 const preScheduleHybridSplit = computed(() =>
   computeHybridSplit({
     slots: preSchedulePendingSlots.value,
@@ -2860,7 +2856,6 @@ const preScheduleDeadlineLabel = computed(() => {
 
 const preScheduleIsPriceMismatch = computed(
   () =>
-    !preScheduleIsTrialStudent.value &&
     preScheduleExpectedPoints.value > 0 &&
     Number(preScheduleReceivedPoints.value) !== preScheduleExpectedPoints.value
 );
@@ -2953,9 +2948,7 @@ async function handleSubmitPreScheduleConfirm(forceDuplicate = false): Promise<v
         useExistingSameTierCredits: preScheduleUseExistingCredits.value,
         confirmDuplicatePreSchedule: forceDuplicate || preScheduleDuplicateConfirmed.value,
         hasExtraPrepFee: preScheduleHasExtraPrepFee.value,
-        receivedPoints: preScheduleIsTrialStudent.value
-          ? preScheduleExpectedPoints.value
-          : Number(preScheduleReceivedPoints.value),
+        receivedPoints: Number(preScheduleReceivedPoints.value),
         forceSubmit: preScheduleIsPriceMismatch.value,
         ...(preScheduleIsPriceMismatch.value
           ? { forceReason: preScheduleForceReason.value.trim() }
@@ -5785,14 +5778,11 @@ onMounted(() => {
           v-model="preScheduleReceivedPoints"
           type="number"
           inputmode="numeric"
-          :disabled="preScheduleIsTrialStudent"
           :label="t('calendar.preSchedule.confirmReceivedLabel')"
           :hint="
-            preScheduleIsTrialStudent
-              ? t('calendar.preSchedule.confirmTrialLockedHint')
-              : preScheduleKindForModal === 'FIXED'
-                ? t('calendar.preSchedule.confirmDeadlineFixedNote')
-                : t('calendar.preSchedule.confirmDeadlineTempNote')
+            preScheduleKindForModal === 'FIXED'
+              ? t('calendar.preSchedule.confirmDeadlineFixedNote')
+              : t('calendar.preSchedule.confirmDeadlineTempNote')
           "
           :error="preScheduleFieldErrors.receivedPoints"
         />

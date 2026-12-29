@@ -154,6 +154,8 @@ function resolveTemplateKey(type: AutoRenewalNotificationEvent['type']): Notific
       return 'M2A_SKIPPED_HANDOVER_FROZEN';
     case 'SKIPPED_NO_EFFECTIVE_TIER':
       return 'M2A_SKIPPED_NO_EFFECTIVE_TIER';
+    case 'SKIPPED_TRIAL_LIMIT':
+      return 'M2A_SKIPPED_TRIAL_LIMIT';
     case 'GROUP_RENEWAL_PAUSED':
       return 'M2A_GROUP_RENEWAL_PAUSED';
     case 'RENEWAL_UPDATED':
@@ -191,6 +193,8 @@ function cardSurfaceFor(type: AutoRenewalNotificationEvent['type']): CardSurface
     case 'SKIPPED_NO_EFFECTIVE_TIER':
     case 'PRE_SCHEDULE_PARENT_CANCELLED':
       return 'NEUTRAL';
+    case 'SKIPPED_TRIAL_LIMIT':
+      return 'WARNING_YELLOW';
     case 'PARENT_PROOF_UPLOADED':
     case 'PARENT_DECLINED':
     case 'PROOF_REJECTED':
@@ -311,7 +315,14 @@ export class AutoRenewalNotificationAdapter implements AutoRenewalNotificationPo
 
     let parentAccountId = event.parentAccountId ?? order?.parentAccountId ?? null;
     let studentDisplay: StudentDisplayInput | undefined;
-    const studentId = event.kind === 'ONE_ON_ONE' ? (order?.studentProfileId ?? null) : null;
+    const parsedTargetParts =
+      event.kind === 'ONE_ON_ONE' && event.targetKey.startsWith('1v1:')
+        ? event.targetKey.split(':')
+        : [];
+    const studentId =
+      event.kind === 'ONE_ON_ONE'
+        ? (order?.studentProfileId ?? parsedTargetParts[1] ?? null)
+        : null;
     if (event.kind === 'ONE_ON_ONE' && studentId) {
       if (this.entityDisplayCacheService && parentAccountId) {
         const cached = (
@@ -358,7 +369,7 @@ export class AutoRenewalNotificationAdapter implements AutoRenewalNotificationPo
       classTeacherProfileId ??
       orderTimeslots[0]?.originalTeacherId ??
       orderTimeslots[0]?.currentTeacherId ??
-      null;
+      (parsedTargetParts[2] || null);
     let teacherName: string | undefined;
     if (teacherProfileId) {
       try {
@@ -429,6 +440,9 @@ export class AutoRenewalNotificationAdapter implements AutoRenewalNotificationPo
           : undefined,
       rejectReason: event.reason ?? order?.cancelReason ?? undefined,
       skippedWeeksText,
+      lessonCount: event.lessonCount,
+      maxLessons: event.maxLessons,
+      scheduleSummary: event.reason,
     };
 
     const templateKey = resolveTemplateKey(event.type);
@@ -508,9 +522,14 @@ export class AutoRenewalNotificationAdapter implements AutoRenewalNotificationPo
         }
         break;
       case 'T24H_REMINDER':
-        // T-24h is 1v1-only and addressed to the parent; a group never receives it.
+        // T-24h is 1v1-only: formal students notify parent (with email); UNBOUND trial students
+        // (parentAccountId === null) notify the funds holder monitor in-app without email.
         if (event.kind === 'ONE_ON_ONE') {
-          add(parentAccountId, 'PARENT', true);
+          if (parentAccountId) {
+            add(parentAccountId, 'PARENT', true);
+          } else {
+            add(holderAccountId, 'MONITOR', false);
+          }
         }
         break;
       case 'GROUP_T48H_REMINDER':
@@ -531,6 +550,7 @@ export class AutoRenewalNotificationAdapter implements AutoRenewalNotificationPo
       case 'SKIPPED_RESIGNATION':
       case 'SKIPPED_HANDOVER_FROZEN':
       case 'SKIPPED_NO_EFFECTIVE_TIER':
+      case 'SKIPPED_TRIAL_LIMIT':
       case 'GROUP_RENEWAL_PAUSED':
         add(holderAccountId, 'MONITOR', false);
         break;

@@ -324,24 +324,34 @@ describe('ReportSourceMapper', () => {
     expect(renewalsSql).toContain('renewal_pending_count');
   });
 
-  it('includes both RENEWAL_HOLD and PRE_SCHEDULE_HOLD in daily snapshot hold counts', async () => {
+  it('includes both RENEWAL_HOLD and PRE_SCHEDULE_HOLD in daily snapshot hold counts and queries unclaimedTrialExpiringIds', async () => {
     const executeQuery = jest
       .fn()
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([{ holder_account_id: 'mon000000001', hold_count: '4' }])
       .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ student_profile_id: 'stu_trial_01' }])
+      .mockResolvedValueOnce([{ student_profile_id: 'stu_exp_001' }])
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([]);
     const mapper = new ReportSourceMapper(createMockDb({ executeQuery }));
 
-    const result = await mapper.findDailySnapshotData('2026-12-20');
+    const result = await mapper.findDailySnapshotData('2026-12-20', undefined, 30);
 
     expect(result.renewalHoldCounts).toEqual([
       { holderAccountId: 'mon000000001', holdCount: 4 },
     ]);
+    expect(result.unclaimedTrialIds).toEqual(['stu_trial_01']);
+    expect(result.unclaimedTrialExpiringIds).toEqual(['stu_exp_001']);
     const [holdSql] = executeQuery.mock.calls[1] as [string];
     expect(holdSql).toContain("occ.occupancy_kind IN ('RENEWAL_HOLD', 'PRE_SCHEDULE_HOLD')");
+    const [expiringSql, expiringParams] = executeQuery.mock.calls[4] as [string, unknown[]];
+    expect(expiringSql).toContain('latest_class_exit_at');
+    expect(expiringSql).toContain('GREATEST(');
+    expect(expiringSql).toContain("ts.slot_kind = 'ONE_ON_ONE'");
+    expect(expiringSql).toContain("cs.status = 'ACTIVE'");
+    expect(expiringSql).toContain('<= 5');
+    expect(expiringParams).toEqual(['2026-12-20', 30]);
   });
 
   it('windows paid_events CTE by date range and computes covered_consumed_points_sum', async () => {

@@ -47,6 +47,7 @@ import {
   type TeacherNotesPort,
   type TeacherOwnershipQueryPort,
   type TeacherScheduleQueryPort,
+  type TrialForceSubmitAuditPort,
 } from '@topeetop/dream-core';
 import { AttendanceOwnershipAdapter } from '../adapters/attendanceOwnership.adapter.js';
 import { AttendanceTeacherPricingAdapter } from '../adapters/attendanceTeacherPricing.adapter.js';
@@ -68,6 +69,7 @@ export interface M3CompositionDeps {
   autoRenewalNotificationPort?: AutoRenewalNotificationPort;
   schedulingNotificationPort?: SchedulingNotificationPort;
   taskDelaySchedulerPort?: TaskDelaySchedulerPort;
+  trialForceSubmitAuditPort?: TrialForceSubmitAuditPort;
   // 可选 mapper 透传（测试用；缺省由适配器自行 new）
   db?: DatabaseService;
   teacherProfileMapper?: TeacherProfileMapper;
@@ -209,6 +211,7 @@ export function createM3Services(deps: M3CompositionDeps): {
     teacherOwnershipPort: attendanceOwnershipPort,
     notificationPort: schedulingNotificationPort,
     autoRenewalNotificationPort: deps.autoRenewalNotificationPort,
+    trialForceSubmitAuditPort: deps.trialForceSubmitAuditPort,
   });
 
   const attendanceService = new AttendanceService({

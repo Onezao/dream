@@ -1,6 +1,7 @@
 /** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
 
 import type { QueryResultRow } from 'pg';
+import type { StudentProfileStatus } from './studentProfile.types.js';
 
 function parseOptionalDate(val: Date | string | null | undefined): Date | null {
   if (!val) {
@@ -197,6 +198,7 @@ export interface ClassStudentRecord {
 export interface ClassStudentMemberRecord extends ClassStudentRecord {
   studentNickname: string | null;
   studentAge: number | null;
+  studentStatus: StudentProfileStatus | null;
 }
 
 export interface BindClassStudentDbInput {

@@ -118,6 +118,7 @@ export interface DailySnapshotData {
   }>;
   sleepingStudentIds: string[];
   unclaimedTrialIds: string[];
+  unclaimedTrialExpiringIds: string[];
   overdueTransferPoints: Array<{
     holderAccountId: string;
     overduePoints: number;
@@ -610,7 +611,8 @@ export class ReportSourceMapper extends BaseMapper<QueryResultRow> {
    */
   async findDailySnapshotData(
     snapshotDate: string,
-    client?: PoolClient
+    client?: PoolClient,
+    archiveDays: number = 30
   ): Promise<DailySnapshotData> {
     const assetPoolSql = `
       SELECT
@@ -659,6 +661,50 @@ export class ReportSourceMapper extends BaseMapper<QueryResultRow> {
         AND sp.status = 'UNBOUND';
     `;
 
+    const unclaimedTrialExpiringSql = `
+      SELECT sp.id AS student_profile_id
+      FROM dream.student_profiles sp
+      LEFT JOIN (
+        SELECT
+          cs.student_profile_id,
+          MAX(cs.unbound_at) AS latest_class_exit_at
+        FROM dream.class_students cs
+        WHERE cs.status IN ('REMOVED', 'CLASS_ARCHIVED_READONLY')
+          AND cs.unbound_at IS NOT NULL
+        GROUP BY cs.student_profile_id
+      ) exit_agg ON exit_agg.student_profile_id = sp.id
+      WHERE sp.deleted_at IS NULL
+        AND sp.status = 'UNBOUND'
+        AND NOT EXISTS (
+          SELECT 1
+          FROM dream.timeslots ts
+          WHERE (ts.student_profile_id = sp.id OR ts.actual_student_profile_id = sp.id)
+            AND ts.slot_kind = 'ONE_ON_ONE'
+            AND ts.status IN ('UNSCHEDULED', 'SCHEDULED')
+        )
+        AND NOT EXISTS (
+          SELECT 1
+          FROM dream.class_students cs
+          JOIN dream.classes c ON c.id = cs.class_id
+          WHERE cs.student_profile_id = sp.id
+            AND cs.status = 'ACTIVE'
+            AND c.status = 'ACTIVE'
+            AND c.deleted_at IS NULL
+        )
+        AND (
+          $2::int - (
+            $1::date - (
+              GREATEST(
+                sp.created_at,
+                COALESCE(sp.reactivated_at, sp.created_at),
+                COALESCE(sp.last_trial_ts_settled_at, sp.created_at),
+                COALESCE(exit_agg.latest_class_exit_at, sp.created_at)
+              ) AT TIME ZONE 'Asia/Shanghai'
+            )::date
+          )
+        ) <= 5;
+    `;
+
     const overdueTransferSql = `
       SELECT
         to_ord.holder_account_id,
@@ -690,7 +736,15 @@ export class ReportSourceMapper extends BaseMapper<QueryResultRow> {
         AND c.status = 'ACTIVE';
     `;
 
-    const [assetRows, holdRows, sleepingRows, unclaimedRows, overdueRows, classRows] =
+    const [
+      assetRows,
+      holdRows,
+      sleepingRows,
+      unclaimedRows,
+      unclaimedExpiringRows,
+      overdueRows,
+      classRows,
+    ] =
       await Promise.all([
         this.executeQuery<{
           holder_account_id: string;
@@ -702,6 +756,11 @@ export class ReportSourceMapper extends BaseMapper<QueryResultRow> {
         this.executeQuery<{ holder_account_id: string; hold_count: string }>(holdSql, [], client),
         this.executeQuery<{ student_profile_id: string }>(sleepingSql, [snapshotDate], client),
         this.executeQuery<{ student_profile_id: string }>(unclaimedTrialSql, [], client),
+        this.executeQuery<{ student_profile_id: string }>(
+          unclaimedTrialExpiringSql,
+          [snapshotDate, archiveDays],
+          client
+        ),
         this.executeQuery<{ holder_account_id: string; overdue_points: string }>(
           overdueTransferSql,
           [snapshotDate],
@@ -730,6 +789,7 @@ export class ReportSourceMapper extends BaseMapper<QueryResultRow> {
       })),
       sleepingStudentIds: sleepingRows.map((row) => row.student_profile_id),
       unclaimedTrialIds: unclaimedRows.map((row) => row.student_profile_id),
+      unclaimedTrialExpiringIds: unclaimedExpiringRows.map((row) => row.student_profile_id),
       overdueTransferPoints: overdueRows.map((row) => ({
         holderAccountId: row.holder_account_id,
         overduePoints: Number(row.overdue_points),
