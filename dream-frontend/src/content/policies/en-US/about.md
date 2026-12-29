@@ -10,7 +10,7 @@ effectiveDate: "2026-01-01"
 
 - **Role-Isolated Workspaces**: Dedicated views and strict data boundaries for Admins, Monitors, Teachers, and Parents.
 - **Flexible Scheduling & Dispatch**: Fixed-slot plans, ad-hoc bookings, leave make-up credits, rescheduling, and one-step substitutes.
-- **Multi-Child & Learning Tracking**: Unified family management for student profiles, calendars, courseware progress, and class access.
+- **Multi-Student & Learning Tracking**: Unified family management for student profiles, calendars, courseware progress, and class access.
 - **Traceable Credits & Records**: End-to-end audit trails across scheduling, leave, rescheduling, transfers, and session completion.
 
 © 2024-2026 DreamVip ([https://dreamvip.vip](https://dreamvip.vip)). All rights reserved.

@@ -11,7 +11,7 @@ Welcome to the **DreamVip Academic Scheduling Platform** ("DreamVip" or the "Pla
 1. DreamVip provides online academic scheduling and collaboration services for administrators, monitors, teachers, and parents, including:
    - **Scheduling & Booking**: Fixed-slot scheduling, ad-hoc bookings, teacher availability management, and daily/weekly calendars.
    - **Attendance & Dispatch**: Leave requests, same-teacher rescheduling, substitute teaching, pending make-up credits, and attendance exception review.
-   - **Students & Courseware**: Multi-child family profiles, small-group classes, courseware management, and learning progress tracking.
+   - **Students & Courseware**: Multi-student profiles, small-group classes, courseware management, and learning progress tracking.
    - **Credits & Records**: Course order management, remaining credit lookup, course transfers, and session completion records.
 2. The Platform enforces strict workspace isolation across **Admin, Monitor, Teacher, and Parent** roles. Each role may only access features and records authorized for its scope.
 
@@ -19,7 +19,7 @@ Welcome to the **DreamVip Academic Scheduling Platform** ("DreamVip" or the "Pla
 
 1. You must register with accurate, valid contact details and safeguard your login credentials and verification codes. You are responsible for activities conducted under your account.
 2. You may not rent, lend, bulk-register accounts, or attempt to bypass workspace isolation or access unauthorized data.
-3. Parents or legal guardians creating and managing student profiles for minors are responsible for the accuracy and lawful authorization of those profiles.
+3. Account holders or authorized contacts creating and managing student profiles are responsible for the accuracy and lawful authorization of those profiles.
 
 ## 3. Operational & Usage Rules
 

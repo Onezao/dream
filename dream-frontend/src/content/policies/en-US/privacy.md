@@ -19,7 +19,7 @@ We collect only the minimum information necessary to provide academic scheduling
 
 ## 2. How We Use Information
 
-1. **Core Service Delivery**: Enabling class booking, calendar syncing, class reminders, attendance tracking, and multi-child profile switching.
+1. **Core Service Delivery**: Enabling class booking, calendar syncing, class reminders, attendance tracking, and multi-student profile switching.
 2. **Operational & Audit Traceability**: Verifying course orders, remaining credits, and course transfers for operational reference and compliance retention.
 3. **Role Isolation & Least-Privilege Visibility**:
    - **Workspace Isolation**: Admins, Monitors, Teachers, and Parents can only access data bound to their role and authorized relationships.
@@ -38,9 +38,9 @@ We collect only the minimum information necessary to provide academic scheduling
 1. We protect data through HTTPS encryption in transit, role-based access control (RBAC), workspace data isolation, and log sanitization.
 2. Information is retained only as long as necessary to provide services or comply with legal and financial record-keeping obligations. Upon account deletion or expiration of retention periods, non-exempt data is deleted or anonymized.
 
-## 5. Children's Privacy
+## 5. Student Data Protection
 
-Student profiles for minors must be created and managed by their parents or legal guardians. We do not knowingly collect personal information from minors beyond what is necessary for parent-managed class scheduling and learning records.
+Student profiles must be created and managed by their account holder or authorized contact. We do not knowingly collect personal information from students beyond what is necessary for class scheduling and learning records.
 
 ## 6. Your Rights
 
