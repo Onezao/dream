@@ -133,7 +133,7 @@ import QuickTrialBookSheet, {
   type PreselectedQuickTrialStudent,
 } from '../../components/scheduling/QuickTrialBookSheet.vue';
 import {
-  formatGroupGridLabel,
+  formatGroupGridFullLabel,
   getTeacherCellNameClasses,
 } from '../../utils/scheduleNameDisplay';
 import { addMinutesToHm } from '../../utils/todayDispatch';
@@ -1031,7 +1031,7 @@ function resolveWeekCellNameClasses(cell: CalendarGridCellDto): string {
       cell.currentTeacherName || cell.originalTeacherName || cell.teacherShortName;
     if (teacherName) return getTeacherCellNameClasses(teacherName);
   }
-  return 'text-[10px] leading-tight truncate';
+  return 'text-[10px] leading-tight overflow-hidden whitespace-nowrap text-clip';
 }
 
 function resolveCellBadge(cell: CalendarGridCellDto): string {
@@ -4857,7 +4857,7 @@ onMounted(() => {
                   <div
                     v-for="day in calendarStore.grid.days"
                     :key="`${day.lessonDate}-${slotTime}`"
-                    class="relative border-l border-slate-100 p-0.5"
+                    class="relative border-l border-slate-100 p-px"
                   >
                     <template v-if="isStep2Draft">
                       <div
@@ -4982,14 +4982,14 @@ onMounted(() => {
                             'flex overflow-hidden rounded-md border font-semibold',
                             day.cells[slotTime].spanRows === 2
                               ? 'absolute inset-x-0.5 top-0.5 z-10 h-[52px] flex-col items-center justify-center px-0.5 py-0.5'
-                              : 'relative h-[24px] w-full items-center justify-center px-1 text-left',
+                              : 'relative h-[24px] w-full items-center justify-center px-0.5 text-left',
                             cellColorClasses(day.cells[slotTime]),
                             isFlashSlot(day.lessonDate, slotTime) ? 'animate-pulse ring-2 ring-emerald-500' : '',
                           ]"
                         >
                           <template v-if="isGroupWeekCell(day.cells[slotTime])">
-                            <span class="line-clamp-2 w-full break-all text-center text-[9.5px] font-bold leading-[12px]">
-                              {{ formatGroupGridLabel(resolveCellLabel(day.cells[slotTime])) }}
+                            <span class="max-h-full w-full overflow-hidden break-all text-center text-[9.5px] font-bold leading-[11.5px]">
+                              {{ formatGroupGridFullLabel(resolveCellLabel(day.cells[slotTime])) }}
                             </span>
                             <span
                               v-if="isSubbedWeekCell(day.cells[slotTime])"
@@ -5033,7 +5033,7 @@ onMounted(() => {
                             : 'transition',
                           day.cells[slotTime].spanRows === 2
                             ? 'absolute inset-x-0.5 top-0.5 z-10 h-[52px] flex-col items-center justify-center px-0.5 py-0.5'
-                            : 'relative h-[24px] w-full items-center justify-center px-1 text-left',
+                            : 'relative h-[24px] w-full items-center justify-center px-0.5 text-left',
                           gridMoveState
                             ? gridMoveState.targetKeys.has(`${day.lessonDate}|${slotTime}`)
                               ? 'border-emerald-400 bg-emerald-100/90 text-emerald-900 ring-2 ring-inset ring-emerald-500 hover:bg-emerald-200'
@@ -5047,8 +5047,8 @@ onMounted(() => {
                         @click="handleCellClick(day.cells[slotTime])"
                       >
                         <template v-if="isGroupWeekCell(day.cells[slotTime])">
-                          <span class="line-clamp-2 w-full break-all text-center text-[9.5px] font-bold leading-[12px]">
-                            {{ formatGroupGridLabel(resolveCellLabel(day.cells[slotTime])) }}
+                          <span class="max-h-full w-full overflow-hidden break-all text-center text-[9.5px] font-bold leading-[11.5px]">
+                            {{ formatGroupGridFullLabel(resolveCellLabel(day.cells[slotTime])) }}
                           </span>
                           <span
                             v-if="isSubbedWeekCell(day.cells[slotTime])"

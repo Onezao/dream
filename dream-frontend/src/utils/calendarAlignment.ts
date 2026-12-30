@@ -1,7 +1,6 @@
 /** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
 
 import type { CalendarGridCellDto, CalendarWeekGridDto } from '../api/calendar';
-import { formatGridShortName } from './scheduleNameDisplay';
 import { addMinutesToHm, hasLessonStarted, hmToMinutes } from './todayDispatch';
 
 function isSameConsecutiveWeekCell(
@@ -137,13 +136,14 @@ export function resolveWeekCellLabel(params: {
   if (viewKind === 'STUDENT') {
     const teacherName =
       cell.currentTeacherName || cell.originalTeacherName || cell.teacherShortName;
-    if (teacherName) return formatGridShortName(teacherName, 5);
+    if (teacherName && teacherName.trim()) return teacherName.trim();
   } else {
     const studentName = cell.studentNickname || cell.studentEnglishName;
-    if (studentName) return formatGridShortName(studentName, 5);
+    if (studentName && studentName.trim()) return studentName.trim();
   }
   if (cell.studentProfileId && studentNameMap.has(cell.studentProfileId)) {
-    return formatGridShortName(studentNameMap.get(cell.studentProfileId)!, 5);
+    const mapped = studentNameMap.get(cell.studentProfileId)!.trim();
+    if (mapped) return mapped;
   }
   return colorLabel;
 }

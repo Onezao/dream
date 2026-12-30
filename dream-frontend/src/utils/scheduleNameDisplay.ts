@@ -33,6 +33,18 @@ export function formatGroupGridLabel(
 }
 
 /**
+ * Formats a group class name for calendar grid cells as `G-Name` without hard length slicing.
+ * Strips any existing leading `G-`/`g-` so wide screens reveal the full name while narrow
+ * mobile cells clip cleanly via CSS `overflow-hidden`.
+ */
+export function formatGroupGridFullLabel(raw: string | null | undefined): string {
+  if (!raw) return 'G';
+  const stripped = raw.trim().replace(/^[gG]-/, '').trim();
+  if (!stripped) return 'G';
+  return `G-${stripped}`;
+}
+
+/**
  * True when the string contains any CJK ideograph, kana, or Hangul character.
  * Used to apply compact 2-line wrapping on teacher names inside tight calendar cells.
  */
@@ -44,9 +56,10 @@ export function containsCjkChars(raw: string | null | undefined): boolean {
 /**
  * Returns Tailwind classes for teacher name display inside 1v1 schedule cells.
  * CJK names wrap cleanly up to 2 lines without expanding row height.
+ * Non-CJK names auto-clip cleanly by cell width with zero ellipsis.
  */
 export function getTeacherCellNameClasses(raw: string | null | undefined): string {
   return containsCjkChars(raw)
     ? 'text-[9px] leading-[10px] line-clamp-2 break-all'
-    : 'text-[11px] leading-none truncate';
+    : 'text-[10px] leading-none overflow-hidden whitespace-nowrap text-clip';
 }

@@ -12,8 +12,7 @@ import {
 } from '../../utils/todayDispatch';
 import { isExpiredNoLessonSlot, resolveEffectiveEmptyColor } from '../../utils/slotExpiry';
 import {
-  formatGridShortName,
-  formatGroupGridLabel,
+  formatGroupGridFullLabel,
   getTeacherCellNameClasses,
 } from '../../utils/scheduleNameDisplay';
 import { DreamButton } from '../ui';
@@ -174,19 +173,19 @@ function oneOnOneCellText(col: DispatchGridColumn, cell: TodayDispatchCellDto): 
     case 'ORANGE_FIXED':
     case 'YELLOW_TEMP':
       return col.kind === 'TEACHER'
-        ? formatGridShortName(cell.studentNickname, 5) || t('dispatch.studentFallback')
-        : formatGridShortName(cell.currentTeacherName || cell.originalTeacherName, 5) ||
+        ? cell.studentNickname?.trim() || t('dispatch.studentFallback')
+        : (cell.currentTeacherName || cell.originalTeacherName)?.trim() ||
             t('dispatch.teacherFallback');
     case 'RED_LEAVE_PENDING':
       return t('dispatch.cellPendingSub');
     case 'PURPLE_SUB_COVER':
       return col.kind === 'TEACHER'
-        ? formatGridShortName(cell.studentNickname, 5) || t('dispatch.cellSubCover')
-        : formatGridShortName(cell.currentTeacherName, 5) || t('dispatch.cellSubCover');
+        ? cell.studentNickname?.trim() || t('dispatch.cellSubCover')
+        : cell.currentTeacherName?.trim() || t('dispatch.cellSubCover');
     case 'BLUE_SUBBED':
       return col.kind === 'TEACHER'
-        ? formatGridShortName(cell.studentNickname, 5) || t('dispatch.cellSubCover')
-        : formatGridShortName(cell.currentTeacherName || cell.originalTeacherName, 5) ||
+        ? cell.studentNickname?.trim() || t('dispatch.cellSubCover')
+        : (cell.currentTeacherName || cell.originalTeacherName)?.trim() ||
             t('dispatch.cellSubCover');
     case 'RED_LEAVE':
       return t('dispatch.cellLeaveFree');
@@ -198,12 +197,12 @@ function oneOnOneCellText(col: DispatchGridColumn, cell: TodayDispatchCellDto): 
       return t('dispatch.cellOpen');
     case 'RENEWAL_HOLD':
       return col.kind === 'TEACHER'
-        ? formatGridShortName(cell.studentNickname, 5) || t('dispatch.cellHold')
-        : formatGridShortName(cell.currentTeacherName || cell.originalTeacherName, 5) ||
+        ? cell.studentNickname?.trim() || t('dispatch.cellHold')
+        : (cell.currentTeacherName || cell.originalTeacherName)?.trim() ||
             t('dispatch.cellHold');
     case 'PRE_SCHEDULE_FIXED_HOLD':
     case 'PRE_SCHEDULE_TEMP_HOLD':
-      return formatGridShortName(cell.studentNickname, 5) || t('dispatch.cellHold');
+      return cell.studentNickname?.trim() || t('dispatch.cellHold');
     default:
       return '';
   }
@@ -229,7 +228,7 @@ function oneOnOneNameClasses(col: DispatchGridColumn, cell: TodayDispatchCellDto
     const teacherName = cell.currentTeacherName || cell.originalTeacherName;
     if (teacherName) return getTeacherCellNameClasses(teacherName);
   }
-  return 'text-[11px] leading-none truncate';
+  return 'text-[10px] leading-none overflow-hidden whitespace-nowrap text-clip';
 }
 
 function groupDisplayText(cell: TodayDispatchCellDto): string {
@@ -428,7 +427,7 @@ defineExpose({
                 <span
                   v-if="isNowInSlot(slot)"
                   data-testid="dispatch-now-dot"
-                  class="absolute right-0.5 top-[21px] h-1.5 w-1.5 -translate-y-1/2 rounded-full bg-rose-600"
+                  class="absolute right-0 top-[24px] h-1.5 w-1.5 -translate-y-1/2 rounded-full bg-rose-600"
                 />
               </div>
             </div>
@@ -440,7 +439,7 @@ defineExpose({
                 :key="`${col.kind}-${col.key}`"
                 :data-testid="`dispatch-col-${col.key}`"
                 :class="[
-                  col.compareMeta ? 'w-[96px]' : 'w-[68px]',
+                  col.compareMeta ? 'w-[96px]' : 'w-[68px] sm:w-[88px] lg:w-[116px]',
                   'shrink-0 border-r border-slate-200 last:border-r-0',
                 ]"
               >
@@ -459,7 +458,7 @@ defineExpose({
                     >
                       {{ t('dispatch.cellGroupBadge') }}
                     </span>
-                    <span class="truncate text-[12px] font-bold text-slate-900">
+                    <span class="min-w-0 overflow-hidden whitespace-nowrap text-clip text-[12px] font-bold text-slate-900">
                       {{ col.title }}
                     </span>
                     <span
@@ -527,8 +526,8 @@ defineExpose({
                         :aria-label="buildCellAriaLabel(col, col.cells[slot])"
                         @click="handleCellClick(col, col.cells[slot])"
                       >
-                        <span class="line-clamp-2 w-full break-all text-center text-[9.5px] font-bold leading-[12px]">
-                          {{ formatGroupGridLabel(groupDisplayText(col.cells[slot])) }}
+                        <span class="max-h-full w-full overflow-hidden break-all text-center text-[9.5px] font-bold leading-[11.5px]">
+                          {{ formatGroupGridFullLabel(groupDisplayText(col.cells[slot])) }}
                         </span>
 
                         <!-- Top-right micro status badges -->

@@ -5,6 +5,7 @@ import path from 'node:path';
 import {
   containsCjkChars,
   formatGridShortName,
+  formatGroupGridFullLabel,
   formatGroupGridLabel,
   getTeacherCellNameClasses,
 } from '../src/utils/scheduleNameDisplay';
@@ -43,16 +44,30 @@ describe('scheduleNameDisplay utilities', () => {
     expect(formatGroupGridLabel('阅读理解强化提高班一')).toBe('G-阅读理解强化提高');
   });
 
-  it('detects CJK characters accurately for compact 2-line wrapping', () => {
+  it('formats full group grid labels as G-Name without slicing at 8 chars', () => {
+    expect(formatGroupGridFullLabel('JenTueSat2100')).toBe('G-JenTueSat2100');
+    expect(formatGroupGridFullLabel('KidsA')).toBe('G-KidsA');
+    expect(formatGroupGridFullLabel('G-Reading')).toBe('G-Reading');
+    expect(formatGroupGridFullLabel('g-PhonicsClub')).toBe('G-PhonicsClub');
+    expect(formatGroupGridFullLabel('')).toBe('G');
+    expect(formatGroupGridFullLabel('   ')).toBe('G');
+    expect(formatGroupGridFullLabel(null)).toBe('G');
+    expect(formatGroupGridFullLabel(undefined)).toBe('G');
+    expect(formatGroupGridFullLabel('G-')).toBe('G');
+    expect(formatGroupGridFullLabel('阅读理解强化提高班一')).toBe('G-阅读理解强化提高班一');
+  });
+
+  it('detects CJK characters accurately for compact 2-line wrapping and clips non-CJK without ellipsis', () => {
     expect(containsCjkChars('王老师')).toBe(true);
     expect(containsCjkChars('Emily老师')).toBe(true);
     expect(containsCjkChars('Christopher')).toBe(false);
     expect(containsCjkChars(null)).toBe(false);
     expect(getTeacherCellNameClasses('王老师')).toContain('line-clamp-2');
-    expect(getTeacherCellNameClasses('David')).toContain('truncate');
+    expect(getTeacherCellNameClasses('David')).toContain('text-clip');
+    expect(getTeacherCellNameClasses('David')).not.toContain('truncate');
   });
 
-  it('prioritizes studentNickname and className in resolveWeekCellLabel', () => {
+  it('prioritizes full studentNickname and className in resolveWeekCellLabel', () => {
     const oneOnOneCell = {
       lessonDate: '2026-12-30',
       slotStartAt: '19:00',
@@ -70,7 +85,7 @@ describe('scheduleNameDisplay utilities', () => {
         studentNameMap: new Map(),
         colorLabel: 'Fixed',
       })
-    ).toBe('Chris');
+    ).toBe('ChristopherW10');
 
     const groupCell = {
       lessonDate: '2026-12-30',
@@ -95,20 +110,27 @@ describe('scheduleNameDisplay utilities', () => {
 });
 
 describe('schedule grid & popup full-name wiring', () => {
-  it('TodayDispatchGrid uses 5-char truncation, corner badges, and locked group double cell', () => {
+  it('TodayDispatchGrid auto-clips full names with zero ellipsis, responsive widths, and full group label', () => {
     const src = readSource('src/components/calendar/TodayDispatchGrid.vue');
-    expect(src).toContain('formatGridShortName(cell.studentNickname, 5)');
-    expect(src).toContain('formatGroupGridLabel(groupDisplayText(col.cells[slot]))');
-    expect(src).toContain('line-clamp-2 w-full break-all text-center text-[9.5px] font-bold leading-[12px]');
+    expect(src).not.toContain('formatGridShortName(');
+    expect(src).toContain('formatGroupGridFullLabel(groupDisplayText(col.cells[slot]))');
+    expect(src).toContain('max-h-full w-full overflow-hidden break-all text-center text-[9.5px] font-bold leading-[11.5px]');
+    expect(src).toContain('text-[10px] leading-none overflow-hidden whitespace-nowrap text-clip');
+    expect(src).toContain('min-w-0 overflow-hidden whitespace-nowrap text-clip text-[12px] font-bold text-slate-900');
+    expect(src).toContain("w-[68px] sm:w-[88px] lg:w-[116px]");
+    expect(src).toContain('right-0 top-[24px]');
     expect(src).not.toContain('groupTeacherLabel');
   });
 
-  it('CalendarView overlays spanRows === 2 group cells cleanly without inflating row height', () => {
+  it('CalendarView overlays spanRows === 2 group cells cleanly with full label, zero ellipsis, and tight padding', () => {
     const src = readSource('src/views/calendar/CalendarView.vue');
     expect(src).toContain(
       "'absolute inset-x-0.5 top-0.5 z-10 h-[52px] flex-col items-center justify-center px-0.5 py-0.5'"
     );
-    expect(src).toContain('formatGroupGridLabel(resolveCellLabel(day.cells[slotTime]))');
+    expect(src).toContain('formatGroupGridFullLabel(resolveCellLabel(day.cells[slotTime]))');
+    expect(src).toContain('text-[10px] leading-tight overflow-hidden whitespace-nowrap text-clip');
+    expect(src).toContain('relative border-l border-slate-100 p-px');
+    expect(src).toContain('max-h-full w-full overflow-hidden break-all text-center text-[9.5px] font-bold leading-[11.5px]');
     expect(src).not.toContain("h-[54px] flex-col justify-start gap-0.5 py-0.5");
   });
 
