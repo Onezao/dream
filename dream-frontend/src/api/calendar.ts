@@ -61,6 +61,7 @@ export interface CalendarGridCellDto {
   leaveState?: 'NONE' | 'PENDING_REASSIGN';
   studentProfileId?: string | null;
   studentEnglishName?: string | null;
+  studentNickname?: string | null;
   teacherShortName?: string | null;
   originalTeacherId?: string | null;
   currentTeacherId?: string | null;
@@ -82,6 +83,7 @@ export interface CalendarGridCellDto {
   teacherClassinQrKey?: string | null;
   classId?: string | null;
   classShortName?: string | null;
+  className?: string | null;
   monitorDisplayName?: string | null;
   isGroupHold?: boolean;
   preScheduleKind?: 'FIXED' | 'TEMP' | null;

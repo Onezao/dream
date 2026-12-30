@@ -1971,7 +1971,8 @@ describe('CourseOrderService', () => {
       0,
       2,
       client,
-      'accMonitor01'
+      'accMonitor01',
+      undefined
     );
     expect(timeslotMapper.transferStudentByIds).toHaveBeenCalledWith(
       ['ts1', 'ts2'],
@@ -1993,6 +1994,7 @@ describe('CourseOrderService', () => {
       0,
       2,
       client,
+      undefined,
       undefined
     );
   });

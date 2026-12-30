@@ -125,13 +125,13 @@
           </div>
           <div>
             <label for="student-age" class="block text-xs font-semibold text-slate-700 mb-1.5 text-center">
-              {{ t('profile.modal.age') }} <span class="text-rose-500">*</span>
+              {{ t('profile.modal.age') }}
             </label>
             <input
               id="student-age"
               v-model.number="form.age"
               type="number"
-              min="1"
+              min="0"
               max="99"
               :placeholder="t('profile.modal.agePlaceholder')"
               class="w-full h-11 px-2 rounded-xl border border-slate-200 bg-slate-50/70 focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-500/15 outline-none text-[16px] text-slate-900 text-center transition"
@@ -351,12 +351,17 @@ const availabilityResult = ref<NicknameAvailabilityResult | null>(null);
 
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
+function normalizeAge(raw: number | string | null): number | null {
+  if (raw === null || raw === '') return 0;
+  return Number(raw);
+}
+
 const canPreview = computed(() => {
+  const age = normalizeAge(form.age as number | string | null);
   return (
     form.englishName.trim().length > 0 &&
     form.surnameInitial.trim().length === 1 &&
-    form.age !== null &&
-    form.age > 0
+    (age === null || (Number.isInteger(age) && age >= 0 && age <= 99))
   );
 });
 
@@ -364,7 +369,7 @@ const previewNickname = computed(() => {
   if (!canPreview.value) return '';
   const en = form.englishName.trim();
   const ini = form.surnameInitial.trim().toUpperCase();
-  const age = form.age ?? '';
+  const age = normalizeAge(form.age as number | string | null) ?? 0;
   const sfx = form.nicknameSuffix.trim().toLowerCase();
   return `${en}${ini}${age}${sfx}`;
 });
@@ -475,7 +480,7 @@ function resetForm() {
     form.realName = props.editProfile.realName || '';
     form.englishName = props.editProfile.englishName || '';
     form.surnameInitial = props.editProfile.surnameInitial || '';
-    form.age = props.editProfile.age || null;
+    form.age = props.editProfile.age ?? null;
     form.nicknameSuffix = '';
     form.gender = props.editProfile.gender || 'undisclosed';
     form.birthDate = props.editProfile.birthDate || '';
@@ -541,7 +546,7 @@ async function handleSubmit() {
     if (isEditMode.value && props.editProfile) {
       const updatePayload: UpdateStudentProfileInput = {
         realName: form.realName.trim(),
-        age: form.age || undefined,
+        age: normalizeAge(form.age as number | string | null) ?? 0,
         nicknameSuffix: form.nicknameSuffix.trim() || undefined,
         gender: form.gender,
         birthDate: form.birthDate || undefined,
@@ -555,7 +560,7 @@ async function handleSubmit() {
         realName: form.realName.trim(),
         englishName: form.englishName.trim(),
         surnameInitial: form.surnameInitial.trim().toUpperCase(),
-        age: form.age || 1,
+        age: normalizeAge(form.age as number | string | null) ?? 0,
         nicknameSuffix: form.nicknameSuffix.trim() || undefined,
         gender: form.gender,
         birthDate: form.birthDate || undefined,

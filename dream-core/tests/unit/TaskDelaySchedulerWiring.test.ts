@@ -61,6 +61,8 @@ function makeOrder(overrides: Partial<CourseOrderRecord> = {}): CourseOrderRecor
     negotiationTags: null,
     negotiationNote: null,
     hasProof: false,
+    preScheduleKind: null,
+    idempotencyKey: null,
     renewalCycleStart: '2026-02-02',
     renewalTargetKey: '1v1:stu000000001:tch000000001',
     holdSkippedWeeks: null,

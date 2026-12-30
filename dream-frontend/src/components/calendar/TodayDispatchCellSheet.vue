@@ -266,9 +266,8 @@ const studentSearchHint = computed(() => {
   return '';
 });
 
-function shortName(full?: string | null): string {
-  if (!full) return '';
-  return (full.trim().split(/\s+/)[0] || full.trim()).slice(0, 12);
+function teacherDisplayName(full?: string | null): string {
+  return full ? full.trim() : '';
 }
 
 const sheetTitle = computed(() => {
@@ -302,7 +301,7 @@ const alertBannerText = computed(() => {
   }
   if (isSubbed.value) {
     return t('dispatch.sheet.alertSubbed', {
-      teacher: shortName(c.currentTeacherName) || t('dispatch.teacherFallback'),
+      teacher: teacherDisplayName(c.currentTeacherName) || t('dispatch.teacherFallback'),
       target,
     });
   }
@@ -320,12 +319,12 @@ const alertBannerText = computed(() => {
     }
     return t('dispatch.sheet.contextGroupFull', {
       name: c.className || c.classShortName || t('dispatch.groupFallback'),
-      teacher: shortName(c.originalTeacherName) || t('dispatch.teacherFallback'),
+      teacher: teacherDisplayName(c.originalTeacherName) || t('dispatch.teacherFallback'),
     });
   }
   return t('dispatch.sheet.contextOneOnOne', {
     student: c.studentNickname || t('dispatch.studentFallback'),
-    teacher: shortName(c.originalTeacherName) || t('dispatch.teacherFallback'),
+    teacher: teacherDisplayName(c.originalTeacherName) || t('dispatch.teacherFallback'),
   });
 });
 
@@ -340,7 +339,7 @@ const contextDetailLine = computed(() => {
     }
     const base = t('dispatch.sheet.contextGroupFull', {
       name: c.className || c.classShortName || t('dispatch.groupFallback'),
-      teacher: shortName(c.originalTeacherName) || t('dispatch.teacherFallback'),
+      teacher: teacherDisplayName(c.originalTeacherName) || t('dispatch.teacherFallback'),
     });
     return c.monitorDisplayName
       ? `${base} · ${t('dispatch.monitorLabel', { name: c.monitorDisplayName })}`
@@ -348,7 +347,7 @@ const contextDetailLine = computed(() => {
   }
   const base = t('dispatch.sheet.contextOneOnOne', {
     student: c.studentNickname || t('dispatch.studentFallback'),
-    teacher: shortName(c.originalTeacherName) || t('dispatch.teacherFallback'),
+    teacher: teacherDisplayName(c.originalTeacherName) || t('dispatch.teacherFallback'),
   });
   return c.monitorDisplayName
     ? `${base} · ${t('dispatch.monitorLabel', { name: c.monitorDisplayName })}`
@@ -747,8 +746,20 @@ async function handleChangeStudent(confirmPostStart = false): Promise<void> {
   }
 }
 
+const unscheduleConfirmVisible = ref(false);
+
+function promptUnschedule(): void {
+  if (effectiveTimeslotIds.value.length === 0) return;
+  if (started.value) {
+    void handleUnschedule();
+    return;
+  }
+  unscheduleConfirmVisible.value = true;
+}
+
 async function handleUnschedule(confirmPostStart = false): Promise<void> {
   if (effectiveTimeslotIds.value.length === 0) return;
+  unscheduleConfirmVisible.value = false;
   submitting.value = true;
   modalError.value = '';
   try {
@@ -1318,7 +1329,7 @@ function goOrderDetail(): void {
               v-if="!started && cell.status === 'SCHEDULED'"
               variant="danger"
               :loading="submitting"
-              @click="handleUnschedule()"
+              @click="promptUnschedule()"
             >
               {{
                 isGroup
@@ -1811,6 +1822,23 @@ function goOrderDetail(): void {
             @click="submitOneStepSub(true)"
           >
             {{ t('common.confirm') }}
+          </DreamButton>
+        </div>
+      </template>
+    </DreamModal>
+
+    <DreamModal
+      v-model:visible="unscheduleConfirmVisible"
+      :title="t('m3b.drawer.confirmUnscheduleTitle')"
+      :subtitle="t('m3b.drawer.confirmUnscheduleDesc')"
+    >
+      <template #footer>
+        <div class="flex items-center justify-end gap-2">
+          <DreamButton variant="secondary" @click="unscheduleConfirmVisible = false">
+            {{ t('common.cancel') }}
+          </DreamButton>
+          <DreamButton variant="danger" :loading="submitting" @click="handleUnschedule()">
+            {{ t('m3b.drawer.confirmUnscheduleBtn') }}
           </DreamButton>
         </div>
       </template>

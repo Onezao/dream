@@ -699,7 +699,7 @@ describe('M1C/M1E Classes, Courseware & Learning Progress Frontend UI', () => {
 
       for (const mutation of [
         'submitBindStudent',
-        'handleRemoveStudent',
+        'confirmRemoveStudent',
         'submitBindProgress',
         'submitUpdateProgress',
       ]) {
@@ -1189,7 +1189,7 @@ describe('M1C/M1E Classes, Courseware & Learning Progress Frontend UI', () => {
       expect(viewSrc).toContain('seq !== studentSearchSeq');
       expect(viewSrc).toContain('value: item.id');
       expect(viewSrc).toContain('label: item.nickname');
-      expect(viewSrc).toContain("t('classes.studentAgeLabel', { age: item.age })");
+      expect(viewSrc).toContain("formatStudentAge(item.age, t, 'classes.studentAgeLabel')");
       expect(viewSrc).toContain('resetStudentSearch()');
     });
 

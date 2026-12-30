@@ -482,12 +482,28 @@
           block
           :loading="clearingWechatQr"
           :disabled="uploadingWechatQr"
-          @click="handleClearWechatQr"
+          @click="clearQrConfirmVisible = true"
         >
           {{ t('profileMenu.wechatQrClearBtn') }}
         </DreamButton>
       </div>
     </DreamBottomSheet>
+
+    <!-- Clear WeChat QR Confirmation Modal -->
+    <DreamModal
+      v-model:visible="clearQrConfirmVisible"
+      :title="t('profileMenu.confirmClearQrTitle')"
+      :subtitle="t('profileMenu.confirmClearQrDesc')"
+    >
+      <template #footer>
+        <DreamButton variant="secondary" :disabled="clearingWechatQr" @click="clearQrConfirmVisible = false">
+          {{ t('common.cancel') }}
+        </DreamButton>
+        <DreamButton variant="danger" :loading="clearingWechatQr" @click="handleClearWechatQr">
+          {{ t('profileMenu.confirmClearQrBtn') }}
+        </DreamButton>
+      </template>
+    </DreamModal>
 
     <!-- Sign Out Confirmation Modal -->
     <DreamModal
@@ -1171,6 +1187,8 @@ async function handleWechatQrUpload(event: Event): Promise<void> {
   }
 }
 
+const clearQrConfirmVisible = ref(false);
+
 async function handleClearWechatQr(): Promise<void> {
   if (clearingWechatQr.value) return;
   clearingWechatQr.value = true;
@@ -1179,6 +1197,7 @@ async function handleClearWechatQr(): Promise<void> {
     revokeQrPreviewUrl();
     wechatQrPreviewUrl.value = '';
     wechatQrUploaded.value = false;
+    clearQrConfirmVisible.value = false;
     Toast({ message: t('profileMenu.wechatQrClearedSuccess'), theme: 'success' });
   } catch (error: unknown) {
     const errData = (error as { response?: { data?: unknown } })?.response?.data;

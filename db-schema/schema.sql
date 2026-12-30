@@ -59,7 +59,7 @@ CREATE TABLE IF NOT EXISTS dream.student_profiles (
     real_name VARCHAR(32) NOT NULL,
     english_name VARCHAR(24) NOT NULL,
     surname_initial CHAR(1) NOT NULL,
-    age SMALLINT NOT NULL,
+    age SMALLINT NOT NULL DEFAULT 0,
     nickname VARCHAR(30) NOT NULL,
     nickname_suffix VARCHAR(2) NOT NULL DEFAULT '',
     gender VARCHAR(12) NOT NULL DEFAULT 'undisclosed',
@@ -85,7 +85,7 @@ CREATE TABLE IF NOT EXISTS dream.student_profiles (
     deleted_at TIMESTAMP WITH TIME ZONE DEFAULT NULL,
     CONSTRAINT chk_student_status CHECK (status IN ('ACTIVE', 'UNBOUND', 'ARCHIVED')),
     CONSTRAINT chk_student_gender CHECK (gender IN ('male', 'female', 'undisclosed')),
-    CONSTRAINT chk_student_age CHECK (age >= 1 AND age <= 99),
+    CONSTRAINT chk_student_age CHECK (age >= 0 AND age <= 99),
     CONSTRAINT chk_student_archive_reason_type CHECK (
         (status <> 'ARCHIVED' AND archive_reason_type IS NULL)
         OR (status = 'ARCHIVED' AND archive_reason_type IN ('OFFICIAL_PAUSED', 'TRIAL_EXPIRED'))

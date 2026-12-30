@@ -42,6 +42,10 @@ describe('M1A Frontend Family Context Sync (StudentListView & CalendarView)', ()
     path.resolve(__dirname, '../src/views/students/StudentListView.vue'),
     'utf8'
   );
+  const studentDetailViewSrc = fs.readFileSync(
+    path.resolve(__dirname, '../src/views/students/StudentDetailView.vue'),
+    'utf8'
+  );
   const calendarViewSrc = fs.readFileSync(
     path.resolve(__dirname, '../src/views/calendar/CalendarView.vue'),
     'utf8'
@@ -67,12 +71,11 @@ describe('M1A Frontend Family Context Sync (StudentListView & CalendarView)', ()
     });
   });
 
-  it('StudentListView refreshes authStore.fetchDreamContext after official child create/update', () => {
+  it('StudentListView refreshes authStore.fetchDreamContext after official child create', () => {
     expect(studentListViewSrc).toContain("import { useAuthStore } from '../../stores/auth'");
     expect(studentListViewSrc).toContain('const authStore = useAuthStore()');
 
     const body = extractFunctionBody(studentListViewSrc, 'async function submitOfficialModal()');
-    expect(body).toContain('updateParentStudent');
     expect(body).toContain('createParentStudent');
     expect(body).toContain('await loadStudents()');
     expect(body).toContain('await authStore.fetchDreamContext().catch(() => null)');
@@ -91,16 +94,16 @@ describe('M1A Frontend Family Context Sync (StudentListView & CalendarView)', ()
     );
   });
 
-  it('StudentListView refreshes authStore.fetchDreamContext after parent archive/reactivate or child delete', () => {
-    const body = extractFunctionBody(studentListViewSrc, 'async function executeConfirmAction()');
+  it('StudentDetailView refreshes authStore.fetchDreamContext after parent archive/reactivate or child delete', () => {
+    const body = extractFunctionBody(
+      studentDetailViewSrc,
+      'async function executeConfirmAction(): Promise<void>'
+    );
     expect(body).toContain('archiveStudent');
     expect(body).toContain('reactivateStudent');
     expect(body).toContain('deleteParentStudent');
-    expect(body).toContain("if (role.value === 'parent' || action === 'delete')");
+    expect(body).toContain("if (props.role === 'parent')");
     expect(body).toContain('await authStore.fetchDreamContext().catch(() => null)');
-    expect(body.indexOf('await loadStudents()')).toBeLessThan(
-      body.indexOf("if (role.value === 'parent' || action === 'delete')")
-    );
   });
 
   it('CalendarView refreshes authStore.fetchDreamContext in initCalendarView for family tab mode before checking familyChildren length', () => {

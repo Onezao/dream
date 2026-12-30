@@ -144,6 +144,7 @@ describe('M3 port query adapters', () => {
       await expect(adapter.getTeacherOwnership('tch_1', client)).resolves.toEqual({
         teacherId: 'tch_1',
         monitorProfileId: 'mon_1',
+        monitorDisplayName: null,
         status: 'ACTIVE',
         resignationDate: '2027-01-01',
         displayName: 'Teacher One',
@@ -151,6 +152,7 @@ describe('M3 port query adapters', () => {
       await expect(adapter.getClassOwnership('cls_1', client)).resolves.toEqual({
         classId: 'cls_1',
         monitorProfileId: 'mon_1',
+        monitorDisplayName: null,
         name: 'Class One',
       });
       await expect(adapter.getStudentOwnership('stu_1', client)).resolves.toEqual({

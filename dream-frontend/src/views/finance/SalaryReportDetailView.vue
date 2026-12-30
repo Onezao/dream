@@ -203,19 +203,28 @@ async function handleSaveRates(): Promise<void> {
 
 // Release / Archive Zero (Permanent Master Admin Only)
 const releaseSaving = ref(false);
+const showReleaseModal = ref(false);
+const releaseError = ref('');
 const showArchiveZeroModal = ref(false);
 const archiveZeroError = ref('');
+
+function openReleaseModal(): void {
+  releaseError.value = '';
+  showReleaseModal.value = true;
+}
 
 async function handleRelease(): Promise<void> {
   if (!isPermanentSuperAdmin.value) return;
   releaseSaving.value = true;
+  releaseError.value = '';
   pageError.value = '';
   try {
     await batchReleaseSalaryReports([reportId.value]);
+    showReleaseModal.value = false;
     Toast({ message: t('m5.releaseSuccessToast') });
     await fetchDetail();
   } catch (err) {
-    pageError.value = parseApiFormError(err).summary;
+    releaseError.value = parseApiFormError(err).summary;
   } finally {
     releaseSaving.value = false;
   }
@@ -744,7 +753,7 @@ async function handleMarkPaid(): Promise<void> {
           v-if="detail.report.status === 'DRAFT_REVIEW'"
           variant="primary"
           :loading="releaseSaving"
-          @click="handleRelease"
+          @click="openReleaseModal"
         >
           {{ t('m5.releaseToPayBtn') }}
         </DreamButton>
@@ -787,6 +796,25 @@ async function handleMarkPaid(): Promise<void> {
       <template #footer>
         <DreamButton variant="secondary" block @click="showProofPreviewModal = false">
           {{ t('common.close') }}
+        </DreamButton>
+      </template>
+    </DreamModal>
+
+    <!-- Release Confirmation Modal -->
+    <DreamModal
+      v-model:visible="showReleaseModal"
+      :title="t('m5.confirmReleaseSingleTitle')"
+      :error-message="releaseError"
+    >
+      <p class="text-[14px] leading-relaxed text-slate-700">
+        {{ t('m5.confirmReleaseSingleDesc', { teacher: teacherDisplayName }) }}
+      </p>
+      <template #footer>
+        <DreamButton variant="secondary" :disabled="releaseSaving" @click="showReleaseModal = false">
+          {{ t('m5.cancel') }}
+        </DreamButton>
+        <DreamButton variant="primary" :loading="releaseSaving" @click="handleRelease">
+          {{ releaseSaving ? t('m5.submitting') : t('m5.confirmReleaseBtn') }}
         </DreamButton>
       </template>
     </DreamModal>

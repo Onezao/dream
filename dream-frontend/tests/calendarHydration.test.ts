@@ -161,4 +161,48 @@ describe('calendarHydration', () => {
     expect(hydrateCalendarWeekGrid(plainWeek)).toBe(plainWeek);
     expect(hydrateTodayDispatch(plainDispatch)).toBe(plainDispatch);
   });
+
+  it('hydrates studentNickname and className and stays backward compatible when omitted', () => {
+    const compact: CompactCalendarWeekGridPayload = {
+      compactVersion: 1,
+      weekStartDate: '2026-12-28',
+      weekEndDate: '2027-01-03',
+      cycleIndex: 0,
+      weekInCycle: 1,
+      minTimeSlot: '10:00',
+      maxTimeSlot: '12:00',
+      visibleTimeSlots: ['10:00', '10:30', '11:00'],
+      foldedGaps: [],
+      serverNowMs: 1798243200000,
+      days: [
+        {
+          lessonDate: '2026-12-28',
+          weekday: 1,
+          cells: {
+            '10:00': {
+              color: 'ORANGE_FIXED',
+              timeslotId: 'ts0000000001',
+              studentNickname: 'BobL8',
+            },
+            '10:30': {
+              color: 'ORANGE_FIXED',
+              timeslotId: 'ts0000000002',
+            },
+            '11:00': {
+              color: 'TEAL_GROUP',
+              spanRows: 2,
+              timeslotId: 'ts0000000003',
+              className: 'Super Reading Club',
+            },
+          },
+        },
+      ],
+    };
+
+    const hydrated = hydrateCalendarWeekGrid(compact);
+    const cells = hydrated.days[0].cells;
+    expect(cells['10:00'].studentNickname).toBe('BobL8');
+    expect(cells['10:30'].studentNickname).toBeUndefined();
+    expect(cells['11:00'].className).toBe('Super Reading Club');
+  });
 });

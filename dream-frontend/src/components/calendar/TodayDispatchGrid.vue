@@ -11,6 +11,10 @@ import {
   type DispatchGridColumn,
 } from '../../utils/todayDispatch';
 import { isExpiredNoLessonSlot, resolveEffectiveEmptyColor } from '../../utils/slotExpiry';
+import {
+  formatGridShortName,
+  getTeacherCellNameClasses,
+} from '../../utils/scheduleNameDisplay';
 import { DreamButton } from '../ui';
 import { formatPriceTierIconOnly } from '../../utils/priceTierDisplay';
 
@@ -43,12 +47,6 @@ const emit = defineEmits<{
 
 const { t } = useI18n();
 const gridRootRef = ref<HTMLElement | null>(null);
-
-function shortTeacherName(fullOrNull?: string | null): string {
-  if (!fullOrNull) return '';
-  const first = fullOrNull.trim().split(/\s+/)[0];
-  return (first || fullOrNull.trim()).slice(0, 10);
-}
 
 function effectiveCellColor(cell: TodayDispatchCellDto): TodayDispatchCellDto['color'] {
   if (typeof props.serverNowMs !== 'number' || !Number.isFinite(props.serverNowMs)) {
@@ -174,21 +172,20 @@ function oneOnOneCellText(col: DispatchGridColumn, cell: TodayDispatchCellDto): 
     case 'ORANGE_FIXED':
     case 'YELLOW_TEMP':
       return col.kind === 'TEACHER'
-        ? cell.studentNickname || t('dispatch.studentFallback')
-        : shortTeacherName(cell.currentTeacherName || cell.originalTeacherName) ||
+        ? formatGridShortName(cell.studentNickname, 5) || t('dispatch.studentFallback')
+        : formatGridShortName(cell.currentTeacherName || cell.originalTeacherName, 5) ||
             t('dispatch.teacherFallback');
     case 'RED_LEAVE_PENDING':
       return t('dispatch.cellPendingSub');
     case 'PURPLE_SUB_COVER':
       return col.kind === 'TEACHER'
-        ? t('dispatch.cellSubCover')
-        : shortTeacherName(cell.currentTeacherName) || t('dispatch.cellSubCover');
+        ? formatGridShortName(cell.studentNickname, 5) || t('dispatch.cellSubCover')
+        : formatGridShortName(cell.currentTeacherName, 5) || t('dispatch.cellSubCover');
     case 'BLUE_SUBBED':
-      return (
-        shortTeacherName(cell.currentTeacherName) ||
-        shortTeacherName(cell.originalTeacherName) ||
-        t('dispatch.cellSubCover')
-      );
+      return col.kind === 'TEACHER'
+        ? formatGridShortName(cell.studentNickname, 5) || t('dispatch.cellSubCover')
+        : formatGridShortName(cell.currentTeacherName || cell.originalTeacherName, 5) ||
+            t('dispatch.cellSubCover');
     case 'RED_LEAVE':
       return t('dispatch.cellLeaveFree');
     case 'GRAY_LOCKED':
@@ -198,20 +195,46 @@ function oneOnOneCellText(col: DispatchGridColumn, cell: TodayDispatchCellDto): 
     case 'GREEN_OPEN':
       return t('dispatch.cellOpen');
     case 'RENEWAL_HOLD':
-      return t('dispatch.cellHold');
+      return col.kind === 'TEACHER'
+        ? formatGridShortName(cell.studentNickname, 5) || t('dispatch.cellHold')
+        : formatGridShortName(cell.currentTeacherName || cell.originalTeacherName, 5) ||
+            t('dispatch.cellHold');
     case 'PRE_SCHEDULE_FIXED_HOLD':
     case 'PRE_SCHEDULE_TEMP_HOLD':
-      return cell.studentNickname
-        ? `${t('calendar.badges.hold')}${cell.studentNickname}`
-        : t('dispatch.cellHold');
+      return formatGridShortName(cell.studentNickname, 5) || t('dispatch.cellHold');
     default:
       return '';
   }
 }
 
-function groupTeacherLabel(cell: TodayDispatchCellDto): string {
-  if (cell.isCrossGroupMasked) return '';
-  return shortTeacherName(cell.currentTeacherName || cell.originalTeacherName);
+function oneOnOneCornerBadge(cell: TodayDispatchCellDto): string {
+  const color = effectiveCellColor(cell);
+  if (
+    color === 'RENEWAL_HOLD' ||
+    color === 'PRE_SCHEDULE_FIXED_HOLD' ||
+    color === 'PRE_SCHEDULE_TEMP_HOLD'
+  ) {
+    return t('calendar.badges.hold');
+  }
+  if (color === 'PURPLE_SUB_COVER' || color === 'BLUE_SUBBED') {
+    return t('calendar.badges.sub');
+  }
+  return '';
+}
+
+function oneOnOneNameClasses(col: DispatchGridColumn, cell: TodayDispatchCellDto): string {
+  if (col.kind !== 'TEACHER') {
+    const teacherName = cell.currentTeacherName || cell.originalTeacherName;
+    if (teacherName) return getTeacherCellNameClasses(teacherName);
+  }
+  return 'text-[11px] leading-none truncate';
+}
+
+function groupDisplayText(cell: TodayDispatchCellDto): string {
+  if (!cell.isCrossGroupMasked && cell.className) return cell.className;
+  const raw = cell.classShortName || '';
+  if (raw.startsWith('[G]')) return raw.slice(3).trim();
+  return raw || t('dispatch.groupFallback');
 }
 
 function groupCodeText(cell: TodayDispatchCellDto): string {
@@ -476,53 +499,37 @@ defineExpose({
                         type="button"
                         :data-testid="`dispatch-cell-${col.key}-${slot}`"
                         :class="[
-                          'relative flex h-full w-full min-w-0 flex-col items-center justify-center gap-1 overflow-hidden rounded-md border px-0.5 leading-none transition active:scale-95',
+                          'relative flex h-full w-full min-w-0 flex-col justify-start gap-0.5 overflow-hidden rounded-md border px-1 py-0.5 text-left transition active:scale-95',
                           cellButtonClasses(col, col.cells[slot]),
                         ]"
                         :aria-label="buildCellAriaLabel(col, col.cells[slot])"
                         @click="handleCellClick(col, col.cells[slot])"
                       >
-                        <template v-if="col.cells[slot].color === 'RED_LEAVE_PENDING'">
-                          <span class="text-[11px] font-bold leading-none">
-                            {{ t('dispatch.cellPendingSub') }}
-                          </span>
-                          <span class="max-w-full truncate text-[11px] font-semibold leading-none">
-                            {{ t('dispatch.cellGroupBadge') }} {{ groupCodeText(col.cells[slot]) }}
-                          </span>
-                        </template>
-                        <template
-                          v-else-if="
-                            col.cells[slot].color === 'PURPLE_SUB_COVER' ||
-                            col.cells[slot].color === 'BLUE_SUBBED'
-                          "
-                        >
-                          <span class="text-[11px] font-bold leading-none">
-                            {{ t('dispatch.cellSubCover') }}
-                          </span>
-                          <span class="max-w-full truncate text-[11px] font-semibold leading-none">
-                            {{ t('dispatch.cellGroupBadge') }} {{ groupCodeText(col.cells[slot])
-                            }}{{
-                              groupTeacherLabel(col.cells[slot])
-                                ? ` · ${groupTeacherLabel(col.cells[slot])}`
-                                : ''
-                            }}
-                          </span>
-                        </template>
-                        <template v-else>
+                        <span class="flex w-full items-center gap-0.5">
                           <span
-                            class="shrink-0 rounded-sm bg-teal-600 px-1 text-[11px] font-bold leading-none text-white"
+                            class="shrink-0 rounded-sm bg-teal-600 px-1 text-[9px] font-bold leading-[12px] text-white"
                           >
                             {{ t('dispatch.cellGroupBadge') }}
                           </span>
-                          <span class="max-w-full truncate text-[11px] font-bold leading-none">
-                            {{ groupCodeText(col.cells[slot])
-                            }}{{
-                              groupTeacherLabel(col.cells[slot])
-                                ? ` · ${groupTeacherLabel(col.cells[slot])}`
-                                : ''
-                            }}
+                          <span
+                            v-if="col.cells[slot].color === 'RED_LEAVE_PENDING'"
+                            class="shrink-0 rounded-sm bg-rose-600 px-0.5 text-[8px] font-bold leading-[12px] text-white"
+                          >
+                            {{ t('dispatch.cellPendingSub') }}
                           </span>
-                        </template>
+                          <span
+                            v-else-if="
+                              col.cells[slot].color === 'PURPLE_SUB_COVER' ||
+                              col.cells[slot].color === 'BLUE_SUBBED'
+                            "
+                            class="shrink-0 rounded-sm bg-purple-600 px-0.5 text-[8px] font-bold leading-[12px] text-white"
+                          >
+                            {{ t('calendar.badges.sub') }}
+                          </span>
+                        </span>
+                        <span class="line-clamp-3 w-full break-all text-[9.5px] font-bold leading-[11px]">
+                          {{ groupDisplayText(col.cells[slot]) }}
+                        </span>
 
                         <!-- Top-right micro badge -->
                         <span
@@ -576,21 +583,32 @@ defineExpose({
                         :aria-label="buildCellAriaLabel(col, col.cells[slot])"
                         @click="handleCellClick(col, col.cells[slot])"
                       >
-                        <span class="truncate text-[11px] font-bold leading-none">
+                        <span
+                          class="max-w-full font-bold"
+                          :class="oneOnOneNameClasses(col, col.cells[slot])"
+                        >
                           {{ oneOnOneCellText(col, col.cells[slot]) }}
                         </span>
 
-                        <!-- Top-right micro badge -->
+                        <!-- Top-right corner micro badge (does not consume horizontal space) -->
+                        <span
+                          v-if="oneOnOneCornerBadge(col.cells[slot])"
+                          class="pointer-events-none absolute right-0 top-0 rounded-bl bg-white/85 px-0.5 text-[8px] font-bold leading-none text-slate-800"
+                        >
+                          {{ oneOnOneCornerBadge(col.cells[slot]) }}
+                        </span>
+
+                        <!-- Top-left alert micro badge (avoids overlap with top-right corner badge) -->
                         <span
                           v-if="col.cells[slot].attendanceMark"
-                          class="pointer-events-none absolute right-0.5 top-0.5 text-[11px] leading-none"
+                          class="pointer-events-none absolute left-0.5 top-0.5 text-[10px] leading-none"
                           :aria-label="t('dispatch.attendanceAlertAria')"
                         >
                           ⚠️
                         </span>
                         <span
-                          v-else-if="col.cells[slot].isNearUnder3h"
-                          class="pointer-events-none absolute right-0.5 top-0.5 text-[11px] leading-none"
+                          v-else-if="col.cells[slot].isNearUnder3h && !oneOnOneCornerBadge(col.cells[slot])"
+                          class="pointer-events-none absolute right-0.5 top-0.5 text-[10px] leading-none"
                         >
                           ⚡
                         </span>

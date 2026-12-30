@@ -33,7 +33,10 @@ import type {
   TrialForceSubmitAuditPort,
 } from '../orders/orders.types.js';
 import type { ScheduleHoldPort } from '../orders/ScheduleHoldPort.js';
-import type { TeacherOwnershipQueryPort } from '../attendance/attendance.types.js';
+import type {
+  ClassOwnershipQueryPort,
+  TeacherOwnershipQueryPort,
+} from '../attendance/attendance.types.js';
 import {
   assertPostStartConfirmed,
   mergePostStartContext,
@@ -88,6 +91,7 @@ export interface SchedulingEngineServiceDeps {
   orderDeductionPort?: OrderDeductionPort;
   scheduleHoldPort?: ScheduleHoldPort;
   teacherOwnershipPort?: TeacherOwnershipQueryPort;
+  classOwnershipPort?: ClassOwnershipQueryPort;
   notificationPort?: SchedulingNotificationPort;
   autoRenewalNotificationPort?: AutoRenewalNotificationPort;
   trialForceSubmitAuditPort?: TrialForceSubmitAuditPort;
@@ -147,6 +151,7 @@ export class SchedulingEngineService {
   private readonly orderDeductionPort?: OrderDeductionPort;
   private readonly scheduleHoldPort?: ScheduleHoldPort;
   private readonly teacherOwnershipPort?: TeacherOwnershipQueryPort;
+  private readonly classOwnershipPort?: ClassOwnershipQueryPort;
   private readonly notificationPort?: SchedulingNotificationPort;
   private readonly autoRenewalNotificationPort?: AutoRenewalNotificationPort;
   private readonly trialForceSubmitAuditPort?: TrialForceSubmitAuditPort;
@@ -174,6 +179,7 @@ export class SchedulingEngineService {
     this.orderDeductionPort = deps.orderDeductionPort;
     this.scheduleHoldPort = deps.scheduleHoldPort;
     this.teacherOwnershipPort = deps.teacherOwnershipPort;
+    this.classOwnershipPort = deps.classOwnershipPort;
     this.notificationPort = deps.notificationPort;
     this.autoRenewalNotificationPort = deps.autoRenewalNotificationPort;
     this.trialForceSubmitAuditPort = deps.trialForceSubmitAuditPort;
@@ -1089,7 +1095,148 @@ export class SchedulingEngineService {
     }
     const resolvedTier = effectiveTier!;
 
-    const txResult = await this.runTx(async (client) => {
+    const txResult = await this.runTx((client) =>
+      this.submitPreScheduleBatchWithClient(client, {
+        input,
+        actor,
+        teacherCtx,
+        isAdminActor,
+        preScheduleKind,
+        lessonUnits,
+        resolvedTier,
+        minLeadMs,
+        nowMs,
+      })
+    );
+
+    // 9. Post-commit notifications
+    // Only formally scheduled K slots notify the teacher. Held gap slots NEVER notify teacher.
+    if (
+      !txResult.result.idempotent &&
+      txResult.result.scheduledCount > 0 &&
+      txResult.result.batchId &&
+      this.notificationPort
+    ) {
+      const slotSummary =
+        txResult.scheduledUnits
+          .slice(0, 3)
+          .map((s) => `${s.lessonDate} ${s.slotStartAt}-${s.slotEndAt}`)
+          .join('; ') +
+        (txResult.scheduledUnits.length > 3 ? ` (+${txResult.scheduledUnits.length - 3})` : '');
+      try {
+        await this.notificationPort.notifyBatchScheduled({
+          teacherId: input.teacherId,
+          batchId: txResult.result.batchId,
+          mode: input.mode,
+          scheduledCount: txResult.result.scheduledCount,
+          crossGroup: false,
+          targetMonitorProfileId: teacherCtx?.monitorProfileId ?? null,
+          actorAccountId: actor.accountId,
+          actorName: actor.accountName ?? actor.accountId,
+          studentProfileId: input.studentProfileId ?? null,
+          slotSummary,
+          classId: null,
+          replacedRenewalOrderId: txResult.result.replacedRenewalOrderId,
+          firstLessonStartAtMs: txResult.scheduledUnits[0]?.lessonStartAt.getTime() ?? null,
+        });
+      } catch {
+        // Post-commit notification must not fail committed scheduling transaction
+      }
+    }
+
+    // Dispatch PRE_SCHEDULE_CREATED to formal student's parent (trial student skips parent notification)
+    if (
+      !txResult.result.idempotent &&
+      txResult.createdOrder &&
+      txResult.createdOrder.parentAccountId &&
+      this.autoRenewalNotificationPort
+    ) {
+      try {
+        await this.autoRenewalNotificationPort.dispatchAfterCommit({
+          type: 'PRE_SCHEDULE_CREATED',
+          orderId: txResult.createdOrder.id,
+          targetKey: `PRE_SCHED_CREATED:${txResult.createdOrder.id}`,
+          kind: 'ONE_ON_ONE',
+          holderAccountId: txResult.createdOrder.holderAccountId,
+          parentAccountId: txResult.createdOrder.parentAccountId,
+          classId: null,
+          overdueCancelAt: txResult.createdOrder.overdueCancelAt,
+        });
+      } catch {
+        // Post-commit parent notification must not fail committed transaction
+      }
+    }
+
+    // Dispatch R3A trial force-submit audit notification to active admins (post-commit only)
+    if (
+      !txResult.result.idempotent &&
+      txResult.createdOrder &&
+      txResult.createdOrder.forceSubmitReason &&
+      txResult.createdOrder.expectedPoints !== null &&
+      txResult.createdOrder.receivedPoints !== txResult.createdOrder.expectedPoints &&
+      actor.role === 'MONITOR' &&
+      txResult.studentStatus === 'UNBOUND' &&
+      this.trialForceSubmitAuditPort
+    ) {
+      try {
+        await this.trialForceSubmitAuditPort.notifyAfterCommit({
+          orderId: txResult.createdOrder.id,
+          studentProfileId: txResult.createdOrder.studentProfileId ?? input.studentProfileId!,
+          studentCanonicalName: txResult.studentCanonicalName ?? input.studentProfileId!,
+          actorAccountId: actor.accountId,
+          actorRole: 'MONITOR',
+          monitorName: actor.accountName ?? actor.accountId,
+          totalLessons: txResult.createdOrder.totalLessons,
+          expectedPoints: txResult.createdOrder.expectedPoints,
+          receivedPoints: txResult.createdOrder.receivedPoints,
+          pointsDelta:
+            txResult.createdOrder.receivedPoints - txResult.createdOrder.expectedPoints,
+          forceReason: txResult.createdOrder.forceSubmitReason,
+        });
+      } catch {
+        // Post-commit audit notification must not fail committed scheduling transaction
+      }
+    }
+
+    return txResult.result;
+  }
+
+  /**
+   * Executes a pre-schedule batch (pure HOLD or hybrid K>0) inside an existing DB transaction client.
+   * Reused by {@link submitPreScheduleBatch} and atomic cross-module workflows.
+   */
+  async submitPreScheduleBatchWithClient(
+    client: PoolClient,
+    params: {
+      input: ReturnType<typeof SubmitSchedulingBatchSchema.parse>;
+      actor: SchedulingActorContext;
+      teacherCtx: TeacherScheduleContext | null;
+      isAdminActor: boolean;
+      preScheduleKind: PreScheduleKind;
+      lessonUnits: ExpandedSlot30m[];
+      resolvedTier: { tierId: string; points: number };
+      minLeadMs: number;
+      nowMs: number;
+    }
+  ): Promise<{
+    result: SubmitSchedulingBatchResult;
+    createdOrder: CourseOrderRecord | null;
+    scheduledUnits: ExpandedSlot30m[];
+    studentStatus: string | null;
+    studentCanonicalName: string | null;
+  }> {
+    const {
+      input,
+      actor,
+      teacherCtx,
+      isAdminActor,
+      preScheduleKind,
+      lessonUnits,
+      resolvedTier,
+      minLeadMs,
+      nowMs,
+    } = params;
+    const preConfig = input.preSchedule!;
       // 1. Idempotency check FIRST (handles both pure pre-schedule K=0 and hybrid K>0)
       if (input.idempotencyKey) {
         const existingOrder = this.orderDeductionPort!.findPreScheduledByIdempotencyKey
@@ -1407,99 +1554,7 @@ export class SchedulingEngineService {
         studentStatus: student.status,
         studentCanonicalName: student.nickname,
       };
-    });
-
-    // 9. Post-commit notifications
-    // Only formally scheduled K slots notify the teacher. Held gap slots NEVER notify teacher.
-    if (
-      !txResult.result.idempotent &&
-      txResult.result.scheduledCount > 0 &&
-      txResult.result.batchId &&
-      this.notificationPort
-    ) {
-      const slotSummary =
-        txResult.scheduledUnits
-          .slice(0, 3)
-          .map((s) => `${s.lessonDate} ${s.slotStartAt}-${s.slotEndAt}`)
-          .join('; ') +
-        (txResult.scheduledUnits.length > 3 ? ` (+${txResult.scheduledUnits.length - 3})` : '');
-      try {
-        await this.notificationPort.notifyBatchScheduled({
-          teacherId: input.teacherId,
-          batchId: txResult.result.batchId,
-          mode: input.mode,
-          scheduledCount: txResult.result.scheduledCount,
-          crossGroup: false,
-          targetMonitorProfileId: teacherCtx?.monitorProfileId ?? null,
-          actorAccountId: actor.accountId,
-          actorName: actor.accountName ?? actor.accountId,
-          studentProfileId: input.studentProfileId ?? null,
-          slotSummary,
-          classId: null,
-          replacedRenewalOrderId: txResult.result.replacedRenewalOrderId,
-          firstLessonStartAtMs: txResult.scheduledUnits[0]?.lessonStartAt.getTime() ?? null,
-        });
-      } catch {
-        // Post-commit notification must not fail committed scheduling transaction
-      }
     }
-
-    // Dispatch PRE_SCHEDULE_CREATED to formal student's parent (trial student skips parent notification)
-    if (
-      !txResult.result.idempotent &&
-      txResult.createdOrder &&
-      txResult.createdOrder.parentAccountId &&
-      this.autoRenewalNotificationPort
-    ) {
-      try {
-        await this.autoRenewalNotificationPort.dispatchAfterCommit({
-          type: 'PRE_SCHEDULE_CREATED',
-          orderId: txResult.createdOrder.id,
-          targetKey: `PRE_SCHED_CREATED:${txResult.createdOrder.id}`,
-          kind: 'ONE_ON_ONE',
-          holderAccountId: txResult.createdOrder.holderAccountId,
-          parentAccountId: txResult.createdOrder.parentAccountId,
-          classId: null,
-          overdueCancelAt: txResult.createdOrder.overdueCancelAt,
-        });
-      } catch {
-        // Post-commit parent notification must not fail committed transaction
-      }
-    }
-
-    // Dispatch R3A trial force-submit audit notification to active admins (post-commit only)
-    if (
-      !txResult.result.idempotent &&
-      txResult.createdOrder &&
-      txResult.createdOrder.forceSubmitReason &&
-      txResult.createdOrder.expectedPoints !== null &&
-      txResult.createdOrder.receivedPoints !== txResult.createdOrder.expectedPoints &&
-      actor.role === 'MONITOR' &&
-      txResult.studentStatus === 'UNBOUND' &&
-      this.trialForceSubmitAuditPort
-    ) {
-      try {
-        await this.trialForceSubmitAuditPort.notifyAfterCommit({
-          orderId: txResult.createdOrder.id,
-          studentProfileId: txResult.createdOrder.studentProfileId ?? input.studentProfileId!,
-          studentCanonicalName: txResult.studentCanonicalName ?? input.studentProfileId!,
-          actorAccountId: actor.accountId,
-          actorRole: 'MONITOR',
-          monitorName: actor.accountName ?? actor.accountId,
-          totalLessons: txResult.createdOrder.totalLessons,
-          expectedPoints: txResult.createdOrder.expectedPoints,
-          receivedPoints: txResult.createdOrder.receivedPoints,
-          pointsDelta:
-            txResult.createdOrder.receivedPoints - txResult.createdOrder.expectedPoints,
-          forceReason: txResult.createdOrder.forceSubmitReason,
-        });
-      } catch {
-        // Post-commit audit notification must not fail committed scheduling transaction
-      }
-    }
-
-    return txResult.result;
-  }
 
   async quickBookWithTempOrder(
     rawInput: QuickBookAndOrderInput,
@@ -1574,7 +1629,63 @@ export class SchedulingEngineService {
         targetMonitorProfileId !== actor.monitorProfileId) ||
       (actor.role === 'ADMIN' && targetMonitorProfileId !== null);
 
-    const txResult = await this.runTx(async (client) => {
+    const txResult = await this.runTx((client) =>
+      this.quickBookWithTempOrderWithClient(client, {
+        input,
+        actor,
+        expandedSlots,
+        teacherCtx,
+        crossGroup,
+      })
+    );
+
+    if (!txResult.idempotent && this.notificationPort) {
+      const quickBookSlotSummary =
+        expandedSlots.length > 0
+          ? expandedSlots
+              .slice(0, 3)
+              .map((s) => `${s.lessonDate} ${s.slotStartAt}-${s.slotEndAt}`)
+              .join('; ') + (expandedSlots.length > 3 ? ` (+${expandedSlots.length - 3})` : '')
+          : null;
+      try {
+        await this.notificationPort.notifyBatchScheduled({
+          teacherId: input.teacherId,
+          batchId: txResult.batchId,
+          mode: 'QUICK_BOOK_ORDER',
+          scheduledCount: txResult.slotIds.length,
+          crossGroup: txResult.crossGroup,
+          targetMonitorProfileId,
+          actorAccountId: actor.accountId,
+          actorName: actor.accountName ?? actor.accountId,
+          studentProfileId: input.studentProfileId,
+          slotSummary: quickBookSlotSummary,
+          classId: null,
+          replacedRenewalOrderId: null,
+          firstLessonStartAtMs: expandedSlots[0]?.lessonStartAt.getTime() ?? null,
+        });
+      } catch {
+        // Post-commit notification must not fail committed scheduling transaction
+      }
+    }
+
+    return txResult;
+  }
+
+  /**
+   * Executes quick-book-and-order inside an existing DB transaction client.
+   * Reused by {@link quickBookWithTempOrder} and atomic cross-module workflows.
+   */
+  async quickBookWithTempOrderWithClient(
+    client: PoolClient,
+    params: {
+      input: QuickBookAndOrderInput;
+      actor: SchedulingActorContext;
+      expandedSlots: ExpandedSlot30m[];
+      teacherCtx: TeacherScheduleContext | null;
+      crossGroup: boolean;
+    }
+  ): Promise<QuickBookAndOrderResult> {
+    const { input, actor, expandedSlots, teacherCtx, crossGroup } = params;
       const existingInTx = await this.scheduleBatchTaskMapper.findByIdempotencyKey(
         input.idempotencyKey,
         client
@@ -1729,39 +1840,7 @@ export class SchedulingEngineService {
         crossGroup,
         idempotent: false,
       };
-    });
-
-    if (!txResult.idempotent && this.notificationPort) {
-      const quickBookSlotSummary =
-        expandedSlots.length > 0
-          ? expandedSlots
-              .slice(0, 3)
-              .map((s) => `${s.lessonDate} ${s.slotStartAt}-${s.slotEndAt}`)
-              .join('; ') + (expandedSlots.length > 3 ? ` (+${expandedSlots.length - 3})` : '')
-          : null;
-      try {
-        await this.notificationPort.notifyBatchScheduled({
-          teacherId: input.teacherId,
-          batchId: txResult.batchId,
-          mode: 'QUICK_BOOK_ORDER',
-          scheduledCount: txResult.slotIds.length,
-          crossGroup: txResult.crossGroup,
-          targetMonitorProfileId,
-          actorAccountId: actor.accountId,
-          actorName: actor.accountName ?? actor.accountId,
-          studentProfileId: input.studentProfileId,
-          slotSummary: quickBookSlotSummary,
-          classId: null,
-          replacedRenewalOrderId: null,
-          firstLessonStartAtMs: expandedSlots[0]?.lessonStartAt.getTime() ?? null,
-        });
-      } catch {
-        // Post-commit notification must not fail committed scheduling transaction
-      }
     }
-
-    return txResult;
-  }
 
   async unscheduleTimeslot(
     timeslotId: string,
@@ -1900,6 +1979,14 @@ export class SchedulingEngineService {
           contextJson: mergePostStartContext(
             {
               timeslotId: ts.id,
+              lessonDate: ts.lessonDate,
+              slotStartAt: ts.slotStartAt,
+              slotEndAt: ts.slotEndAt,
+              slotCount: 1,
+              slotKind: ts.slotKind,
+              studentProfileId: ts.actualStudentProfileId ?? ts.studentProfileId,
+              classId: ts.classId,
+              teacherId: ts.originalTeacherId ?? null,
               hadActiveSubstitution: Boolean(activeTicket),
               cancelledTicketId: activeTicket?.id ?? null,
             },
@@ -1972,9 +2059,16 @@ export class SchedulingEngineService {
         batch.batchMode === 'GROUP_4W' || batch.batchMode === 'GROUP_MAKEUP';
 
       let targetMonitorProfileId: string | null = null;
+      let targetMonitorDisplayName: string | null = null;
       if (isGroupBatch && batch.classId) {
-        const cls = await this.classMapper.findByIdForShare(batch.classId, client);
-        targetMonitorProfileId = cls?.monitorProfileId ?? null;
+        if (this.classOwnershipPort) {
+          const ownership = await this.classOwnershipPort.getClassOwnership(batch.classId, client);
+          targetMonitorProfileId = ownership.monitorProfileId;
+          targetMonitorDisplayName = ownership.monitorDisplayName ?? null;
+        } else {
+          const cls = await this.classMapper.findByIdForShare(batch.classId, client);
+          targetMonitorProfileId = cls?.monitorProfileId ?? null;
+        }
       } else if (batch.teacherId) {
         if (this.teacherOwnershipPort) {
           const ownership = await this.teacherOwnershipPort.getTeacherOwnership(
@@ -1982,6 +2076,7 @@ export class SchedulingEngineService {
             client
           );
           targetMonitorProfileId = ownership.monitorProfileId;
+          targetMonitorDisplayName = ownership.monitorDisplayName ?? null;
         } else if (this.teacherScheduleQueryPort) {
           const ctx = await this.teacherScheduleQueryPort.getScheduleContext(
             batch.teacherId,
@@ -2109,6 +2204,8 @@ export class SchedulingEngineService {
         await this.classSchedulePort.syncFirstScheduledAt(client, batch.classId);
       }
 
+      const firstUndoTs = evaluated.undoable[0];
+      const lastUndoTs = evaluated.undoable[evaluated.undoable.length - 1];
       await this.operationRecordMapper.append(
         {
           operatorId: actor.accountId,
@@ -2120,10 +2217,23 @@ export class SchedulingEngineService {
           responsibleTeacherId: batch.teacherId,
           isUnder3h: evaluated.hasUnder3h,
           isCrossGroupRescue: isCrossGroupOriginalOperator,
+          origOwnerName: isCrossGroupOriginalOperator ? targetMonitorDisplayName : null,
           reason: 'BATCH_UNDO',
           contextJson: {
             batchId: batch.id,
             batchMode: batch.batchMode,
+            lessonDate: firstUndoTs?.lessonDate ?? null,
+            slotStartAt: firstUndoTs?.slotStartAt ?? null,
+            slotEndAt: lastUndoTs?.slotEndAt ?? null,
+            slotCount: undoneSlots.length,
+            slotKind: firstUndoTs?.slotKind ?? batch.batchMode,
+            studentProfileId:
+              batch.studentProfileId ??
+              firstUndoTs?.actualStudentProfileId ??
+              firstUndoTs?.studentProfileId ??
+              null,
+            classId: batch.classId ?? firstUndoTs?.classId ?? null,
+            teacherId: batch.teacherId ?? firstUndoTs?.originalTeacherId ?? null,
             undoneCount: undoneSlots.length,
             skippedCount: evaluated.skippedReasons.length,
             undoneSlotIds,

@@ -89,7 +89,7 @@
                     {{ profileStore.activeProfile.nickname }}
                   </span>
                   <span class="text-[12px] px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-100 font-bold shrink-0">
-                    {{ formatGender(profileStore.activeProfile.gender) }} · {{ profileStore.activeProfile.age }}{{ t('profile.switcher.ageSuffix') }}
+                    {{ formatGender(profileStore.activeProfile.gender) }} · {{ formatStudentAge(profileStore.activeProfile.age, t) }}
                   </span>
                 </div>
                 <div class="text-[12px] font-medium text-slate-600 mt-0.5 truncate">
@@ -162,6 +162,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatStudentAge } from '../utils/studentAge';
 import { computed, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRouter } from 'vue-router';

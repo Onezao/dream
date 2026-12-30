@@ -315,6 +315,19 @@ export interface StaffRoleInvalidationPort {
   invalidateAccounts(accountIds: string[]): Promise<void>;
 }
 
+export interface TeacherWeeklyTemplateDto {
+  id: string;
+  teacherProfileId: string;
+  slotsByDay: SlotsByDayMap;
+  version: number;
+  updatedBy: string | null;
+  createdAt: Date | string;
+  updatedAt: Date | string;
+  teacherDisplayName?: string;
+  teacherStatus?: TeacherProfileStatus;
+  resignationDate?: string | null;
+}
+
 export interface PendingTeacherPriceScheduleSummary {
   id: string;
   toPriceTierId: string;

@@ -105,13 +105,24 @@
         </span>
       </button>
     </div>
+
+    <div v-if="!isParentRole" class="mt-3 border-t border-slate-100 pt-3">
+      <DreamButton
+        variant="secondary"
+        block
+        data-testid="step2-temp-open-quick-trial-btn"
+        @click="emit('open-quick-trial')"
+      >
+        {{ t('quickTrial.step2EntryBtn') }}
+      </DreamButton>
+    </div>
   </DreamBottomSheet>
 </template>
 
 <script setup lang="ts">
 import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { DreamBottomSheet } from '../ui';
+import { DreamBottomSheet, DreamButton } from '../ui';
 import type { AvailabilityContextStudentDto } from '../../api/scheduling';
 import type { TempDurationOption } from '../../utils/schedulingStep2';
 import { formatStudentTierSummary, resolveUiLocale } from '../../utils/availabilityBoard';
@@ -138,6 +149,7 @@ const props = withDefaults(
 const emit = defineEmits<{
   'update:visible': [value: boolean];
   'confirm-count': [count: 1 | 2 | 3 | 4];
+  'open-quick-trial': [];
 }>();
 
 const { t, locale } = useI18n();

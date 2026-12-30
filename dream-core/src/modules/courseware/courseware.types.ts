@@ -12,8 +12,8 @@ import type {
 export const CreateCoursewareSchema = z.object({
   nameZh: z.string().trim().min(1, 'Chinese name is required').max(64),
   nameEn: z.string().trim().min(1, 'English name is required').max(64),
-  introZh: z.string().trim().max(2000).optional().default(''),
-  introEn: z.string().trim().max(2000).optional().default(''),
+  introZh: z.string().trim().max(3000).optional().default(''),
+  introEn: z.string().trim().max(3000).optional().default(''),
   coverKey: z.string().trim().max(255).nullable().optional(),
 });
 export type CreateCoursewareInput = z.infer<typeof CreateCoursewareSchema>;
@@ -21,8 +21,8 @@ export type CreateCoursewareInput = z.infer<typeof CreateCoursewareSchema>;
 export const UpdateCoursewareSchema = z.object({
   nameZh: z.string().trim().min(1).max(64).optional(),
   nameEn: z.string().trim().min(1).max(64).optional(),
-  introZh: z.string().trim().max(2000).optional(),
-  introEn: z.string().trim().max(2000).optional(),
+  introZh: z.string().trim().max(3000).optional(),
+  introEn: z.string().trim().max(3000).optional(),
   coverKey: z.string().trim().max(255).nullable().optional(),
 });
 export type UpdateCoursewareInput = z.infer<typeof UpdateCoursewareSchema>;

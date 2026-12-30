@@ -4,6 +4,7 @@ import type { PoolClient } from 'pg';
 import { ApiError, type DatabaseService } from '@topeetop/shared-core';
 import {
   ClassMapper,
+  EntityDisplayCacheService,
   StudentProfileMapper,
   TeacherProfileMapper,
   type ClassOwnershipInfo,
@@ -19,6 +20,7 @@ export interface AttendanceOwnershipAdapterDeps {
   teacherProfileMapper?: TeacherProfileMapper;
   classMapper?: ClassMapper;
   studentProfileMapper?: StudentProfileMapper;
+  entityDisplayCacheService?: EntityDisplayCacheService;
 }
 
 /**
@@ -31,11 +33,25 @@ export class AttendanceOwnershipAdapter
   private readonly teacherProfileMapper: TeacherProfileMapper;
   private readonly classMapper: ClassMapper;
   private readonly studentProfileMapper: StudentProfileMapper;
+  private readonly entityDisplayCacheService?: EntityDisplayCacheService;
 
   constructor(deps: AttendanceOwnershipAdapterDeps = {}) {
     this.teacherProfileMapper = deps.teacherProfileMapper ?? new TeacherProfileMapper(deps.db);
     this.classMapper = deps.classMapper ?? new ClassMapper(deps.db);
     this.studentProfileMapper = deps.studentProfileMapper ?? new StudentProfileMapper(deps.db);
+    this.entityDisplayCacheService = deps.entityDisplayCacheService;
+  }
+
+  private async resolveMonitorDisplayName(monitorProfileId: string | null): Promise<string | null> {
+    if (!monitorProfileId || !this.entityDisplayCacheService) {
+      return null;
+    }
+    try {
+      const map = await this.entityDisplayCacheService.getMonitorDisplayByIds([monitorProfileId]);
+      return map.get(monitorProfileId)?.displayName ?? null;
+    } catch {
+      return null;
+    }
   }
 
   async getTeacherOwnership(
@@ -46,9 +62,11 @@ export class AttendanceOwnershipAdapter
     if (!teacher) {
       throw new ApiError('Teacher profile not found', 404, 'TEACHER_NOT_FOUND');
     }
+    const monitorDisplayName = await this.resolveMonitorDisplayName(teacher.monitorProfileId);
     return {
       teacherId: teacher.id,
       monitorProfileId: teacher.monitorProfileId,
+      monitorDisplayName,
       status: teacher.status,
       resignationDate: teacher.resignationDate,
       displayName: teacher.displayName,
@@ -60,9 +78,11 @@ export class AttendanceOwnershipAdapter
     if (!cls) {
       throw new ApiError('Class not found', 404, 'CLASS_NOT_FOUND');
     }
+    const monitorDisplayName = await this.resolveMonitorDisplayName(cls.monitorProfileId);
     return {
       classId: cls.id,
       monitorProfileId: cls.monitorProfileId,
+      monitorDisplayName,
       name: cls.name,
     };
   }

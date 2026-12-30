@@ -16,6 +16,7 @@ import {
 import {
   TeacherSlotOccupancyMapper,
 } from '../../db/TeacherSlotOccupancyMapper.js';
+import type { TeacherOwnershipQueryPort } from '../attendance/attendance.types.js';
 import {
   type SchedulingActorContext,
   type SlotOverrideAction,
@@ -41,6 +42,7 @@ export interface SlotOverrideServiceDeps {
   occupancyMapper?: TeacherSlotOccupancyMapper;
   operationRecordMapper?: OperationRecordMapper;
   teacherScheduleQueryPort?: TeacherScheduleQueryPort;
+  teacherOwnershipPort?: TeacherOwnershipQueryPort;
   now?: () => number;
 }
 
@@ -53,6 +55,7 @@ export class SlotOverrideService implements SlotOverridePort {
   private readonly occupancyMapper: TeacherSlotOccupancyMapper;
   private readonly operationRecordMapper: OperationRecordMapper;
   private readonly teacherScheduleQueryPort?: TeacherScheduleQueryPort;
+  private readonly teacherOwnershipPort?: TeacherOwnershipQueryPort;
   private readonly now: () => number;
 
   constructor(deps: SlotOverrideServiceDeps = {}) {
@@ -61,6 +64,7 @@ export class SlotOverrideService implements SlotOverridePort {
     this.occupancyMapper = deps.occupancyMapper ?? new TeacherSlotOccupancyMapper(this.db);
     this.operationRecordMapper = deps.operationRecordMapper ?? new OperationRecordMapper(this.db);
     this.teacherScheduleQueryPort = deps.teacherScheduleQueryPort;
+    this.teacherOwnershipPort = deps.teacherOwnershipPort;
     this.now = deps.now ?? (() => Date.now());
   }
 
@@ -88,6 +92,14 @@ export class SlotOverrideService implements SlotOverridePort {
     if (!actionType) {
       return;
     }
+    let origOwnerName: string | null = null;
+    if (params.isCrossGroupRescue && this.teacherOwnershipPort) {
+      const ownership = await this.teacherOwnershipPort.getTeacherOwnership(
+        params.input.teacherId,
+        client
+      );
+      origOwnerName = ownership.monitorDisplayName ?? null;
+    }
     await this.operationRecordMapper.append(
       {
         operatorId: params.actor.accountId,
@@ -99,6 +111,7 @@ export class SlotOverrideService implements SlotOverridePort {
         responsibleTeacherId: params.input.teacherId,
         isUnder3h: params.isUnder3h,
         isCrossGroupRescue: params.isCrossGroupRescue,
+        origOwnerName,
         reason: params.input.reason ?? null,
         contextJson: {
           teacherId: params.input.teacherId,

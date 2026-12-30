@@ -6,6 +6,7 @@ import { ApiError } from '@topeetop/shared-core';
 import {
   AvailabilityBoardService,
   ClassMapper,
+  QuickTrialBookingWorkflow,
   SchedulingEngineService,
   SearchSchedulingStudentCandidatesQuerySchema,
   SlotOverrideMapper,
@@ -18,6 +19,7 @@ import {
   type AvailabilityBoardQuery,
   type AvailabilityTeacherSummary,
   type QuickBookAndOrderInput,
+  type QuickTrialBookInput,
   type SchedulingActorContext,
   type SubmitSchedulingBatchInput,
 } from '@topeetop/dream-core';
@@ -27,6 +29,7 @@ export type { AvailabilityBoardQuery, AvailabilityTeacherSummary };
 
 export interface SchedulingControllerDeps {
   schedulingEngineService?: SchedulingEngineService;
+  quickTrialBookingWorkflow?: QuickTrialBookingWorkflow;
   availabilityBoardService?: AvailabilityBoardService;
   teacherProfileMapper?: TeacherProfileMapper;
   teacherPriceScheduleMapper?: TeacherPriceScheduleMapper;
@@ -43,10 +46,12 @@ export interface SchedulingControllerDeps {
  */
 export class SchedulingController {
   private readonly schedulingEngineService: SchedulingEngineService;
+  private readonly quickTrialBookingWorkflow?: QuickTrialBookingWorkflow;
   private readonly availabilityBoardService: AvailabilityBoardService;
 
   constructor(deps: SchedulingControllerDeps = {}) {
     this.schedulingEngineService = deps.schedulingEngineService ?? new SchedulingEngineService();
+    this.quickTrialBookingWorkflow = deps.quickTrialBookingWorkflow;
     this.availabilityBoardService =
       deps.availabilityBoardService ??
       new AvailabilityBoardService({
@@ -154,6 +159,20 @@ export class SchedulingController {
     const actor = this.buildActor(request);
     const body = request.body as QuickBookAndOrderInput;
     const result = await this.schedulingEngineService.quickBookWithTempOrder(body, actor);
+    return reply.status(201).send(result);
+  };
+
+  quickTrialBook = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    if (!this.quickTrialBookingWorkflow) {
+      throw new ApiError(
+        'Quick trial booking workflow is not configured',
+        503,
+        'GUARD_NOT_READY'
+      );
+    }
+    const actor = this.buildActor(request);
+    const body = request.body as QuickTrialBookInput;
+    const result = await this.quickTrialBookingWorkflow.execute(body, actor);
     return reply.status(201).send(result);
   };
 

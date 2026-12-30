@@ -210,6 +210,7 @@ export type CrossMonitorRescueAction = (typeof CROSS_MONITOR_RESCUE_ACTIONS)[num
 export interface TeacherOwnershipInfo {
   teacherId: string;
   monitorProfileId: string | null;
+  monitorDisplayName?: string | null;
   status: string;
   resignationDate: string | null;
   displayName?: string;
@@ -218,6 +219,7 @@ export interface TeacherOwnershipInfo {
 export interface ClassOwnershipInfo {
   classId: string;
   monitorProfileId: string | null;
+  monitorDisplayName?: string | null;
   name?: string;
 }
 

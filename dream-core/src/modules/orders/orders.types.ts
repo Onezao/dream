@@ -922,6 +922,7 @@ export interface AutoRenewalNotificationEvent {
   teacherMonitorAccountId?: string | null;
   lessonCount?: number;
   maxLessons?: number;
+  isTrialNoParent?: boolean;
 }
 
 export interface AutoRenewalNotificationPort {

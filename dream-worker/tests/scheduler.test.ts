@@ -33,6 +33,11 @@ import {
   type DailyMaintenanceCleanupPort,
 } from '../src/jobs/dailyMaintenanceCleanup.job.js';
 import {
+  REPORT_ROLLUP_CRON,
+  REPORT_ROLLUP_JOB_KEY,
+  REPORT_ROLLUP_TIMEZONE,
+} from '../src/jobs/reportRollup.job.js';
+import {
   getWorkerConfig,
   resetWorkerConfigCache,
   resolveInboundSecret,
@@ -47,11 +52,11 @@ describe('dream-worker TaskRelay JobRegistry & env config', () => {
     jest.restoreAllMocks();
   });
 
-  it('registers all 12 default jobs with 5-field minute expressions in Asia/Shanghai and RUN_ONCE policy', () => {
+  it('registers all 13 default jobs with 5-field minute expressions in Asia/Shanghai and RUN_ONCE policy', () => {
     const registry = createJobRegistry();
     const jobs = registry.listJobs();
 
-    expect(jobs).toHaveLength(12);
+    expect(jobs).toHaveLength(13);
     expect(
       jobs.map((job) => ({
         jobKey: job.jobKey,
@@ -155,6 +160,14 @@ describe('dream-worker TaskRelay JobRegistry & env config', () => {
         cronName: 'dream:weekly-tuesday-release',
         expression: '0 20 * * 2',
         timezone: 'Asia/Shanghai',
+        misfirePolicy: 'RUN_ONCE',
+        executionMode: 'async_callback',
+      },
+      {
+        jobKey: REPORT_ROLLUP_JOB_KEY,
+        cronName: `dream:${REPORT_ROLLUP_JOB_KEY}`,
+        expression: REPORT_ROLLUP_CRON,
+        timezone: REPORT_ROLLUP_TIMEZONE,
         misfirePolicy: 'RUN_ONCE',
         executionMode: 'async_callback',
       },

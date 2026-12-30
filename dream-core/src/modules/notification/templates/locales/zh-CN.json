@@ -473,6 +473,21 @@
       "actionLabel": "立即处理付款",
       "emailSubject": "预占档期即将到期提醒：{{studentName}}"
     },
+    "M4B_PRE_SCHEDULE_TRIAL_HOLDER_REMINDER": {
+      "title": "待认领试课预占即将自动释放",
+      "summary": "{{studentName}} · 截止 {{deadlineAt}} · {{priceText}}",
+      "lead": "待认领试课学员 {{studentName}} 的预占档期将于 {{deadlineAt}} 自动释放，请及时跟进收款并确认订单",
+      "bullets": [
+        { "key": "orderNo", "label": "订单号", "value": "**{{orderNo}}**" },
+        { "key": "student", "label": "学员档案", "value": "**{{studentName}}**" },
+        { "key": "teacher", "label": "授课老师", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "预占时段", "value": "**{{scheduleText}}**" },
+        { "key": "price", "label": "价位与金额", "value": "**{{priceText}}**" },
+        { "key": "deadline", "label": "释放时间", "value": "**{{deadlineAt}}**" }
+      ],
+      "actionLabel": "去跟进确认",
+      "emailSubject": "待认领试课预占即将释放提醒：{{studentName}}"
+    },
     "M4B_PRE_SCHEDULE_UPDATED": {
       "title": "预排订单档期或金额已更新",
       "summary": "{{studentName}} · {{scheduleText}} · {{priceText}}",

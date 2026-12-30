@@ -56,7 +56,7 @@
               </span>
             </div>
             <p class="text-[12px] font-medium text-slate-600">
-              {{ t('students.ageYears', { age: drawer.profile.age }) }}
+              {{ formatStudentAge(drawer.profile.age, t) }}
               · {{ t(`students.gender.${drawer.profile.gender}`) }}
             </p>
           </div>
@@ -178,9 +178,10 @@
             v-model="basicDraft.age"
             name="age"
             type="number"
-            required
+            inputmode="numeric"
             data-testid="detail-basic-age-input"
             :label="t('students.fields.age')"
+            :hint="t('students.ageHintOptional')"
             :error="basicFieldErrors.age"
           />
 
@@ -228,7 +229,7 @@
           </div>
           <div>
             <dt class="font-medium text-slate-600">{{ t('students.fields.age') }}</dt>
-            <dd class="font-semibold text-slate-900">{{ drawer.profile.age }}</dd>
+            <dd class="font-semibold text-slate-900">{{ formatStudentAge(drawer.profile.age, t) }}</dd>
           </div>
           <div v-if="visibility.canSeeRealName && 'realName' in drawer.profile">
             <dt class="font-medium text-slate-600">{{ t('students.fields.realName') }}</dt>
@@ -1137,6 +1138,7 @@ import { usePageHeaderStore } from '../../stores/pageHeader';
 import { useProfileStore } from '../../stores/profile';
 import { uploadProportionalWebpAsset } from '../../api/staff';
 import { extractApiErrorCode, parseApiFormError } from '../../utils/apiError';
+import { formatStudentAge } from '../../utils/studentAge';
 import {
   buildProgressLevelOptions,
   resolveLocalizedCoursewareName,
@@ -1655,7 +1657,7 @@ function startBasicEdit(): void {
   basicFeedback.value = '';
   releaseBasicAvatarObjectUrl();
   basicDraft.realName = 'realName' in profile ? (profile.realName ?? '') : '';
-  basicDraft.age = String(profile.age);
+  basicDraft.age = profile.age === 0 ? '' : String(profile.age);
   basicDraft.gender = profile.gender ?? 'undisclosed';
   basicDraft.avatarKey = profile.avatarKey ?? null;
   basicAvatarPreviewUrl.value = avatarPreviewUrl.value;
@@ -1702,8 +1704,9 @@ async function handleAvatarCropped(payload: { blob: Blob; fileName: string }): P
 
 async function handleSaveBasic(): Promise<void> {
   if (!drawer.value || !canEditIdentity.value || savingBasic.value) return;
-  const parsedAge = Number(basicDraft.age);
-  if (!Number.isInteger(parsedAge) || parsedAge < 1 || parsedAge > 99) {
+  const ageStr = String(basicDraft.age ?? '').trim();
+  const parsedAge = ageStr === '' ? 0 : Number(ageStr);
+  if (!Number.isInteger(parsedAge) || parsedAge < 0 || parsedAge > 99) {
     const msg = t('students.validation.ageRange');
     basicFieldErrors.value = { age: msg };
     basicError.value = msg;

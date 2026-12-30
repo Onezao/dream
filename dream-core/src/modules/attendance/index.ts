@@ -6,3 +6,4 @@ export * from './LeaveAndRescheduleService.js';
 export * from './SubstitutionService.js';
 export * from './AttendanceService.js';
 export * from './TeacherHistoryService.js';
+export * from './OperationRecordQueryService.js';

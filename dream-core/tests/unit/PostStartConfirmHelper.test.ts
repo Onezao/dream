@@ -257,7 +257,11 @@ describe('LeaveAndRescheduleService post-start confirmation & audit trail', () =
     );
     expect(operationRecordMapper.append).toHaveBeenCalledWith(
       expect.objectContaining({
-        contextJson: { timeslotIds: ['ts-00000001'], postStart: true, minutesSinceStart: 25 },
+        contextJson: expect.objectContaining({
+          timeslotIds: ['ts-00000001'],
+          postStart: true,
+          minutesSinceStart: 25,
+        }),
       }),
       mockClient
     );
@@ -325,13 +329,13 @@ describe('LeaveAndRescheduleService post-start confirmation & audit trail', () =
     );
     expect(confirmed.operationRecordMapper.append).toHaveBeenCalledWith(
       expect.objectContaining({
-        contextJson: {
+        contextJson: expect.objectContaining({
           timeslotId: 'ts-00000001',
           toStudentProfileId: 'stu-00000002',
           isCrossFamily: false,
           postStart: true,
           minutesSinceStart: 25,
-        },
+        }),
       }),
       mockClient
     );
@@ -443,7 +447,12 @@ describe('SubstitutionService post-start confirmation & audit trail', () => {
     );
     expect(confirmed.operationRecordMapper.append).toHaveBeenCalledWith(
       expect.objectContaining({
-        contextJson: { timeslotId: 'ts-00000001', isCrossHighTier: false, postStart: true, minutesSinceStart: 15 },
+        contextJson: expect.objectContaining({
+          timeslotId: 'ts-00000001',
+          isCrossHighTier: false,
+          postStart: true,
+          minutesSinceStart: 15,
+        }),
       }),
       mockClient
     );
@@ -463,7 +472,11 @@ describe('SubstitutionService post-start confirmation & audit trail', () => {
     );
     expect(confirmed.operationRecordMapper.append).toHaveBeenCalledWith(
       expect.objectContaining({
-        contextJson: { timeslotId: 'ts-00000001', postStart: true, minutesSinceStart: 15 },
+        contextJson: expect.objectContaining({
+          timeslotId: 'ts-00000001',
+          postStart: true,
+          minutesSinceStart: 15,
+        }),
       }),
       mockClient
     );
@@ -579,13 +592,13 @@ describe('SchedulingEngineService.unscheduleTimeslot post-start confirmation', (
     );
     expect(confirmed.operationRecordMapper.append).toHaveBeenCalledWith(
       expect.objectContaining({
-        contextJson: {
+        contextJson: expect.objectContaining({
           timeslotId: 'ts-00000001',
           hadActiveSubstitution: false,
           cancelledTicketId: null,
           postStart: true,
           minutesSinceStart: 20,
-        },
+        }),
       }),
       mockClient
     );

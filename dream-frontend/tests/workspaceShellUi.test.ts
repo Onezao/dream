@@ -477,7 +477,7 @@ describe('Workspace Shell UI Contracts', () => {
       ]);
       expect(buildFamilyQuickTiles().map((item) => i18n.global.t(item.labelKey))).toEqual([
         '约课大厅',
-        '自家孩子',
+        '自家学员',
         '自家课表',
         '购课/账单',
       ]);

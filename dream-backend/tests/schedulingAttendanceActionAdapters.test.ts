@@ -197,7 +197,9 @@ describe('M3 port action adapters', () => {
       ]);
       expect(items.every((item) => item.controlledTag === 'ATTENDANCE_ALERT')).toBe(true);
       expect(items.every((item) => item.cardSurface === 'NEUTRAL')).toBe(true);
-      expect(items.every((item) => item.sendEmail === false)).toBe(true);
+      expect(items.find((item) => item.businessView === 'TEACHER')?.sendEmail).toBe(true);
+      expect(items.find((item) => item.businessView === 'MONITOR')?.sendEmail).toBe(false);
+      expect(items.find((item) => item.businessView === 'PARENT')?.sendEmail).toBe(false);
       expect(items.every((item) => item.dedupKey === 'ASSIGN_SUBSTITUTION:ts_a:2026-12-20')).toBe(
         true
       );
@@ -239,6 +241,7 @@ describe('M3 port action adapters', () => {
         studentProfileId: null,
         originalTeacherId: 'tch_orig',
         currentTeacherId: null,
+        lessonStartAt: new Date(Date.now() + 12 * 60 * 60 * 1000),
       });
       const { adapter, notificationService } = buildAdapter({ timeslots: [groupTimeslot] });
 

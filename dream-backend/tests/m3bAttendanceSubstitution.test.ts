@@ -26,6 +26,14 @@ function createMockIdentityService(snapshot: RoleResolutionSnapshot): IdentityCo
   return service;
 }
 
+function createMockEntityDisplayCacheService() {
+  return {
+    getTeacherDisplayByIds: jest.fn().mockResolvedValue(new Map()),
+    getStudentDisplayByIds: jest.fn().mockResolvedValue(new Map()),
+    getClassDisplayByIds: jest.fn().mockResolvedValue(new Map()),
+  };
+}
+
 const monitorSnapshot: RoleResolutionSnapshot = {
   accountId: 'acc_mon_0001',
   primaryRole: 'monitor',
@@ -274,6 +282,7 @@ describe('M3B Attendance, Leave & Substitution API routes', () => {
       identityService: createMockIdentityService(monitorSnapshot),
       operationRecordMapper,
       attendanceAnomalyMapper,
+      entityDisplayCacheService: createMockEntityDisplayCacheService() as never,
     });
 
     const monRes = await app.inject({
@@ -343,6 +352,7 @@ describe('M3B Attendance, Leave & Substitution API routes', () => {
       identityService: createMockIdentityService(adminSnapshot),
       operationRecordMapper,
       attendanceAnomalyMapper,
+      entityDisplayCacheService: createMockEntityDisplayCacheService() as never,
     });
 
     const admRes = await app.inject({
@@ -366,10 +376,12 @@ describe('M3B Attendance, Leave & Substitution API routes', () => {
     };
     expect(adminFilter.operatorId).toBe('acc_mon_0002');
     expect(adminFilter.actionTypes).toEqual([
-      'ASSIGN_SUB',
       'ONE_STEP_SUB_ASSIGN',
+      'ONE_STEP_LEAVE_ONLY',
+      'ASSIGN_SUB',
       'REVOKE_SUB',
       'GROUP_PAUSE',
+      'PARENT_PENDING_RELEASE',
     ]);
     expect(adminFilter.sort).toBe('oldest');
     expect(adminFilter.limit).toBe(10);
@@ -443,6 +455,7 @@ describe('M3B Attendance, Leave & Substitution API routes', () => {
       identityService: createMockIdentityService(adminSnapshot),
       operationRecordMapper,
       timeslotMapper,
+      entityDisplayCacheService: createMockEntityDisplayCacheService() as never,
     });
 
     const res = await app.inject({
@@ -460,11 +473,15 @@ describe('M3B Attendance, Leave & Substitution API routes', () => {
     expect(findByIdsSpy).toHaveBeenCalledWith(['ts_00000001', 'ts_00000002']);
     expect(body.items[0].navigation).toEqual({
       studentProfileId: 'stu_00000001',
+      classId: null,
+      teacherId: 'tch_00000001',
       timeslotId: 'ts_00000001',
       lessonDate: '2026-12-10',
     });
     expect(body.items[1].navigation).toEqual({
+      studentProfileId: null,
       classId: 'cls_00000001',
+      teacherId: 'tch_00000001',
       timeslotId: 'ts_00000002',
       lessonDate: '2026-12-11',
     });
@@ -547,6 +564,7 @@ describe('M3B Attendance, Leave & Substitution API routes', () => {
       identityService: createMockIdentityService(adminSnapshot),
       operationRecordMapper,
       timeslotMapper,
+      entityDisplayCacheService: createMockEntityDisplayCacheService() as never,
     });
 
     const res = await app.inject({
@@ -568,17 +586,22 @@ describe('M3B Attendance, Leave & Substitution API routes', () => {
     expect(body.items.map((item: { navigation: unknown }) => item.navigation)).toEqual([
       {
         studentProfileId: 'stu_00000001',
+        classId: null,
+        teacherId: 'tch_00000001',
         timeslotId: 'ts_assign01',
         lessonDate: '2026-12-01',
       },
       {
         studentProfileId: 'stu_00000002',
         classId: 'cls_00000001',
+        teacherId: 'tch_00000001',
         timeslotId: 'ts_revoke01',
         lessonDate: '2026-12-02',
       },
       {
         studentProfileId: 'stu_00000003',
+        classId: null,
+        teacherId: 'tch_00000001',
         timeslotId: 'ts_refund01',
         lessonDate: '2026-12-03',
       },
@@ -616,6 +639,7 @@ describe('M3B Attendance, Leave & Substitution API routes', () => {
       identityService: createMockIdentityService(adminSnapshot),
       operationRecordMapper,
       timeslotMapper,
+      entityDisplayCacheService: createMockEntityDisplayCacheService() as never,
     });
 
     const res = await app.inject({

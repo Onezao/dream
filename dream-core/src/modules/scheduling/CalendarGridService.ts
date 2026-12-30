@@ -525,11 +525,24 @@ export class CalendarGridService {
   private async loadStudentsMetaMap(
     studentIds: string[]
   ): Promise<
-    Map<string, { englishName: string | null; studentNote: string | null; status?: string | null }>
+    Map<
+      string,
+      {
+        englishName: string | null;
+        nickname: string | null;
+        studentNote: string | null;
+        status?: string | null;
+      }
+    >
   > {
     const result = new Map<
       string,
-      { englishName: string | null; studentNote: string | null; status?: string | null }
+      {
+        englishName: string | null;
+        nickname: string | null;
+        studentNote: string | null;
+        status?: string | null;
+      }
     >();
     const uniqueIds = [...new Set(studentIds.filter(Boolean))];
     if (uniqueIds.length === 0) {
@@ -544,6 +557,7 @@ export class CalendarGridService {
       for (const [id, rec] of records.entries()) {
         result.set(id, {
           englishName: rec.englishName ?? null,
+          nickname: rec.nickname ?? null,
           studentNote: rec.studentNote ?? null,
           status: rec.status ?? null,
         });
@@ -559,6 +573,7 @@ export class CalendarGridService {
       for (const [id, rec] of names.entries()) {
         result.set(id, {
           englishName: rec.englishName ?? null,
+          nickname: rec.nickname ?? null,
           studentNote: null,
         });
       }
@@ -635,6 +650,7 @@ export class CalendarGridService {
     };
     actor: SchedulingActorContext;
     studentEnglishName: string | null;
+    studentNickname?: string | null;
     isResponsibleTeacherMonitor: boolean;
   }): CalendarGridCellDto {
     const {
@@ -645,6 +661,7 @@ export class CalendarGridService {
       order,
       actor,
       studentEnglishName,
+      studentNickname,
       isResponsibleTeacherMonitor,
     } = params;
     const kind: 'FIXED' | 'TEMP' = order?.preScheduleKind === 'TEMP' ? 'TEMP' : 'FIXED';
@@ -660,6 +677,7 @@ export class CalendarGridService {
         color,
         spanRows: 1,
         studentEnglishName,
+        studentNickname: studentNickname ?? null,
         isReadOnly: true,
         isGroupHold: false,
       };
@@ -692,6 +710,7 @@ export class CalendarGridService {
       orderId: hold.renewalOrderId ?? undefined,
       studentProfileId: hold.holdStudentProfileId,
       studentEnglishName,
+      studentNickname: studentNickname ?? null,
       preScheduleKind: kind,
       overdueCancelAt: order?.overdueCancelAt ? order.overdueCancelAt.toISOString() : null,
       hasProof: order?.hasProof === true,
@@ -1182,13 +1201,20 @@ export class CalendarGridService {
       : [
           ...new Set(lessons.map((l) => l.classId).filter((id): id is string => Boolean(id))),
         ];
-    const classMap = new Map<string, { shortName: string; monitorProfileId: string }>();
+    const classMap = new Map<
+      string,
+      { shortName: string; name: string; monitorProfileId: string }
+    >();
     const monitorNameMap = new Map<string, string>();
 
     for (const cid of classIds) {
       const cls = await this.classMapper.findById(cid);
       if (cls) {
-        classMap.set(cid, { shortName: cls.shortName, monitorProfileId: cls.monitorProfileId });
+        classMap.set(cid, {
+          shortName: cls.shortName,
+          name: cls.name,
+          monitorProfileId: cls.monitorProfileId,
+        });
         if (!monitorNameMap.has(cls.monitorProfileId)) {
           const monitor = await this.monitorProfileMapper.findById(cls.monitorProfileId);
           if (monitor) {
@@ -1530,6 +1556,7 @@ export class CalendarGridService {
                 leaveState: lesson.leaveState ?? 'NONE',
                 studentProfileId: targetStudentId,
                 studentEnglishName: studentMeta?.englishName ?? null,
+                studentNickname: studentMeta?.nickname ?? null,
                 teacherShortName,
                 originalTeacherId: lesson.originalTeacherId ?? null,
                 currentTeacherId: lesson.currentTeacherId ?? null,
@@ -1617,6 +1644,9 @@ export class CalendarGridService {
             studentProfileId: targetStudentId,
             studentEnglishName:
               isGroup || isCrossGroupMasked ? null : (studentMeta?.englishName ?? null),
+            ...(isGroup || isCrossGroupMasked
+              ? {}
+              : { studentNickname: studentMeta?.nickname ?? null }),
             teacherShortName,
             originalTeacherId: lesson.originalTeacherId ?? null,
             currentTeacherId: lesson.currentTeacherId ?? null,
@@ -1636,6 +1666,7 @@ export class CalendarGridService {
             teacherClassinQrKey,
             classId: lesson.classId,
             classShortName: clsInfo?.shortName ?? null,
+            ...(isCrossGroupMasked || !isGroup ? {} : { className: clsInfo?.name ?? null }),
             monitorDisplayName,
             subRole,
           };
@@ -1661,6 +1692,9 @@ export class CalendarGridService {
               const holdStudentEnglishName = hold.holdStudentProfileId
                 ? (studentMetaMap.get(hold.holdStudentProfileId)?.englishName ?? null)
                 : null;
+              const holdStudentNickname = hold.holdStudentProfileId
+                ? (studentMetaMap.get(hold.holdStudentProfileId)?.nickname ?? null)
+                : null;
               const isResponsibleTeacherMonitor =
                 actor.role === 'MONITOR' &&
                 Boolean(actor.monitorProfileId) &&
@@ -1673,6 +1707,7 @@ export class CalendarGridService {
                 order,
                 actor,
                 studentEnglishName: holdStudentEnglishName,
+                studentNickname: holdStudentNickname,
                 isResponsibleTeacherMonitor,
               });
             }
@@ -2330,6 +2365,7 @@ export class CalendarGridService {
             leaveState: lesson1v1.leaveState ?? 'NONE',
             studentProfileId: params.studentProfileId,
             studentEnglishName: studentMeta?.englishName ?? null,
+            studentNickname: studentMeta?.nickname ?? null,
             teacherShortName: currTeacher?.displayName ?? origTeacher?.displayName ?? null,
             originalTeacherId: lesson1v1.originalTeacherId ?? null,
             currentTeacherId: lesson1v1.currentTeacherId ?? null,
@@ -2381,6 +2417,7 @@ export class CalendarGridService {
               order,
               actor,
               studentEnglishName: studentMeta?.englishName ?? null,
+              studentNickname: studentMeta?.nickname ?? null,
               isResponsibleTeacherMonitor,
             });
             continue;
@@ -2456,6 +2493,7 @@ export class CalendarGridService {
               timeslotId: grp.lesson.id,
               classId: grp.lesson.classId,
               classShortName: cls?.shortName ?? null,
+              className: cls?.name ?? null,
               teacherShortName: currTeacher?.displayName ?? origTeacher?.displayName ?? null,
               originalTeacherId: grp.lesson.originalTeacherId ?? null,
               currentTeacherId: grp.lesson.currentTeacherId ?? null,
@@ -2799,6 +2837,7 @@ export class CalendarGridService {
             timeslotId: lesson.id,
             classId: cls.id,
             classShortName: cls.shortName,
+            className: cls.name,
             leaveState: lesson.leaveState ?? 'NONE',
             status: lesson.status,
             originalTeacherId: lesson.originalTeacherId ?? null,
@@ -2828,6 +2867,7 @@ export class CalendarGridService {
             orderId: hold.renewalOrderId ?? undefined,
             classId: cls.id,
             classShortName: cls.shortName,
+            className: cls.name,
             isGroupHold: true,
             ...(isArchivedReadOnly ? { isReadOnly: true } : {}),
           };

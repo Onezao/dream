@@ -251,22 +251,28 @@ export class SubstitutionService {
     ];
   }
 
-  private async resolveOwnerMonitorId(
+  private async resolveOwner(
     ts: TimeslotRecord,
     client: PoolClient
-  ): Promise<string | null> {
+  ): Promise<{ monitorProfileId: string | null; monitorDisplayName: string | null }> {
     if (ts.slotKind === 'GROUP' && ts.classId && this.classOwnershipPort) {
       const cls = await this.classOwnershipPort.getClassOwnership(ts.classId, client);
-      return cls.monitorProfileId;
+      return {
+        monitorProfileId: cls.monitorProfileId,
+        monitorDisplayName: cls.monitorDisplayName ?? null,
+      };
     }
     if (ts.originalTeacherId && this.teacherOwnershipPort) {
       const info = await this.teacherOwnershipPort.getTeacherOwnership(
         ts.originalTeacherId,
         client
       );
-      return info.monitorProfileId;
+      return {
+        monitorProfileId: info.monitorProfileId,
+        monitorDisplayName: info.monitorDisplayName ?? null,
+      };
     }
-    return null;
+    return { monitorProfileId: null, monitorDisplayName: null };
   }
 
   /**
@@ -662,7 +668,8 @@ export class SubstitutionService {
         }
       }
 
-      const ownerMonitorId = await this.resolveOwnerMonitorId(timeslots[0], client);
+      const owner = await this.resolveOwner(timeslots[0], client);
+      const ownerMonitorId = owner.monitorProfileId;
       const guard = CrossMonitorRescueGuard.evaluate({
         actor,
         action: input.mode === 'ASSIGN' ? 'ASSIGN_SUB' : 'TEACHER_LEAVE_PROXY',
@@ -962,6 +969,7 @@ export class SubstitutionService {
         }
       }
 
+      const firstSubTs = timeslots[0];
       const op = await this.operationRecordMapper.append(
         {
           operatorId: actor.accountId,
@@ -970,12 +978,26 @@ export class SubstitutionService {
           actionType: input.mode === 'ASSIGN' ? 'ONE_STEP_SUB_ASSIGN' : 'ONE_STEP_LEAVE_ONLY',
           targetSummary: `Timeslots x${timeslots.length}`,
           detailSummary: `${input.mode} for ${timeslots.length} slot(s)`,
-          responsibleTeacherId: timeslots[0].originalTeacherId,
+          responsibleTeacherId: firstSubTs.originalTeacherId,
           isUnder3h: timeslots.some((ts) => computeHoursBeforeStart(ts.lessonStartAt!, now) < 3),
           isCrossGroupRescue: guard.isCrossGroupRescue,
+          origOwnerName: guard.isCrossGroupRescue ? owner.monitorDisplayName : null,
           reason: input.reason,
           contextJson: mergePostStartContext(
-            { timeslotIds: uniqueIds, ticketIds, isCrossHighTier: crossTierMarked },
+            {
+              timeslotIds: uniqueIds,
+              ticketIds,
+              isCrossHighTier: crossTierMarked,
+              subTeacherId: input.mode === 'ASSIGN' ? (input.subTeacherId ?? null) : null,
+              origTeacherId: firstSubTs.originalTeacherId,
+              lessonDate: firstSubTs.lessonDate,
+              slotStartAt: firstSubTs.slotStartAt,
+              slotCount: timeslots.length,
+              slotKind: firstSubTs.slotKind,
+              studentProfileId:
+                firstSubTs.actualStudentProfileId ?? firstSubTs.studentProfileId,
+              classId: firstSubTs.classId,
+            },
             postStartResult
           ),
         },
@@ -1059,7 +1081,8 @@ export class SubstitutionService {
 
       const hoursBefore = computeHoursBeforeStart(ts.lessonStartAt, now);
       let isCrossGroupRescue = false;
-      const ownerMonitorId = await this.resolveOwnerMonitorId(ts, client);
+      const owner = await this.resolveOwner(ts, client);
+      const ownerMonitorId = owner.monitorProfileId;
 
       if (actor.role === 'PARENT') {
         if (hoursBefore < 3) {
@@ -1170,9 +1193,20 @@ export class SubstitutionService {
           responsibleTeacherId: ts.originalTeacherId,
           isUnder3h: hoursBefore < 3,
           isCrossGroupRescue,
+          origOwnerName: isCrossGroupRescue ? owner.monitorDisplayName : null,
           reason: input.reason ?? null,
           contextJson: mergePostStartContext(
-            { timeslotId: ts.id, isCrossHighTier: false },
+            {
+              timeslotId: ts.id,
+              isCrossHighTier: false,
+              subTeacherId: input.subTeacherId,
+              origTeacherId: ts.originalTeacherId,
+              lessonDate: ts.lessonDate,
+              slotStartAt: ts.slotStartAt,
+              slotKind: ts.slotKind,
+              studentProfileId: ts.actualStudentProfileId ?? ts.studentProfileId,
+              classId: ts.classId,
+            },
             postStartResult
           ),
         },
@@ -1247,7 +1281,8 @@ export class SubstitutionService {
         throw new ApiError('Timeslot is not in a valid scheduled state', 409, 'INVALID_TIMESLOT_STATE');
       }
 
-      const ownerMonitorId = await this.resolveOwnerMonitorId(ts, client);
+      const owner = await this.resolveOwner(ts, client);
+      const ownerMonitorId = owner.monitorProfileId;
       const guard = CrossMonitorRescueGuard.evaluate({
         actor,
         action: 'REVOKE_SUB',
@@ -1337,8 +1372,21 @@ export class SubstitutionService {
           responsibleTeacherId: ts.originalTeacherId,
           isUnder3h: ts.lessonStartAt ? computeHoursBeforeStart(ts.lessonStartAt, now) < 3 : false,
           isCrossGroupRescue: guard.isCrossGroupRescue,
+          origOwnerName: guard.isCrossGroupRescue ? owner.monitorDisplayName : null,
           reason: input.reason,
-          contextJson: mergePostStartContext({ timeslotId: ts.id }, postStartResult),
+          contextJson: mergePostStartContext(
+            {
+              timeslotId: ts.id,
+              subTeacherId: ticket.substituteTeacherId ?? null,
+              origTeacherId: ts.originalTeacherId,
+              lessonDate: ts.lessonDate,
+              slotStartAt: ts.slotStartAt,
+              slotKind: ts.slotKind,
+              studentProfileId: ts.actualStudentProfileId ?? ts.studentProfileId,
+              classId: ts.classId,
+            },
+            postStartResult
+          ),
         },
         client
       );
@@ -1445,7 +1493,8 @@ export class SubstitutionService {
         }
       }
 
-      const ownerMonitorId = await this.resolveOwnerMonitorId(firstTs, client);
+      const owner = await this.resolveOwner(firstTs, client);
+      const ownerMonitorId = owner.monitorProfileId;
       const guard = CrossMonitorRescueGuard.evaluate({
         actor,
         action: 'GROUP_PAUSE',
@@ -1540,12 +1589,16 @@ export class SubstitutionService {
           responsibleTeacherId: originalTeacherId,
           isUnder3h,
           isCrossGroupRescue: guard.isCrossGroupRescue,
+          origOwnerName: guard.isCrossGroupRescue ? owner.monitorDisplayName : null,
           reason: input.reason,
           contextJson: mergePostStartContext(
             {
               classId,
               timeslotIds: uniqueIds,
+              teacherId: originalTeacherId,
               lessonDate,
+              slotStartAt: firstTs.slotStartAt,
+              slotCount: timeslots.length,
               slotStarts,
               affectedStudentProfileIds,
             },
@@ -1630,7 +1683,8 @@ export class SubstitutionService {
         );
       }
 
-      const ownerMonitorId = await this.resolveOwnerMonitorId(ts, client);
+      const owner = await this.resolveOwner(ts, client);
+      const ownerMonitorId = owner.monitorProfileId;
       let isCrossGroupRescue = false;
 
       if (actor.role === 'PARENT') {
@@ -1727,8 +1781,18 @@ export class SubstitutionService {
           responsibleTeacherId: ts.originalTeacherId,
           isUnder3h: ts.lessonStartAt ? computeHoursBeforeStart(ts.lessonStartAt, now) < 3 : false,
           isCrossGroupRescue,
+          origOwnerName: isCrossGroupRescue ? owner.monitorDisplayName : null,
           reason: releaseReason,
-          contextJson: { timeslotId: ts.id, ticketId: activeTicket.id },
+          contextJson: {
+            timeslotId: ts.id,
+            ticketId: activeTicket.id,
+            teacherId: ts.originalTeacherId,
+            lessonDate: ts.lessonDate,
+            slotStartAt: ts.slotStartAt,
+            slotKind: ts.slotKind,
+            studentProfileId: ts.actualStudentProfileId ?? ts.studentProfileId,
+            classId: ts.classId,
+          },
         },
         client
       );

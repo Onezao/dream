@@ -11,6 +11,17 @@ export type ScheduleBatchMode =
   | 'GROUP_MAKEUP'
   | 'QUICK_BOOK_ORDER';
 
+export interface QuickTrialBatchMeta {
+  createdTrialProfile: boolean;
+  paymentMode: 'PAID' | 'HOLD';
+  consumedExistingCount: number;
+  newlyOrderedCount: number;
+  crossGroup: boolean;
+  studentNickname: string;
+  orderId?: string | null;
+  slotIds?: string[];
+}
+
 export interface ScheduleBatchSlotSnapshot {
   timeslotId: string;
   lessonDate: string;
@@ -33,7 +44,10 @@ export interface ScheduleBatchTaskRow extends QueryResultRow {
   remaining_unscheduled_count: number;
   replaced_renewal_order_id: string | null;
   pre_scheduled_order_id: string | null;
-  slot_snapshots_json: ScheduleBatchSlotSnapshot[] | string;
+  slot_snapshots_json:
+    | ScheduleBatchSlotSnapshot[]
+    | { slots?: ScheduleBatchSlotSnapshot[]; quickTrialMeta?: QuickTrialBatchMeta }
+    | string;
   created_at: Date | string;
 }
 
@@ -52,6 +66,7 @@ export interface ScheduleBatchTaskRecord {
   replacedRenewalOrderId: string | null;
   preScheduledOrderId: string | null;
   slotSnapshotsJson: ScheduleBatchSlotSnapshot[];
+  quickTrialMeta?: QuickTrialBatchMeta | null;
   createdAt: Date;
 }
 
@@ -70,26 +85,41 @@ export interface CreateScheduleBatchTaskDbInput {
   replacedRenewalOrderId?: string | null;
   preScheduledOrderId?: string | null;
   slotSnapshotsJson: ScheduleBatchSlotSnapshot[];
+  quickTrialMeta?: QuickTrialBatchMeta | null;
 }
 
-function parseSnapshots(raw: unknown): ScheduleBatchSlotSnapshot[] {
-  if (Array.isArray(raw)) {
-    return raw as ScheduleBatchSlotSnapshot[];
-  }
-  if (typeof raw === 'string') {
+function parseSnapshotsEnvelope(raw: unknown): {
+  slots: ScheduleBatchSlotSnapshot[];
+  quickTrialMeta: QuickTrialBatchMeta | null;
+} {
+  let value = raw;
+  if (typeof value === 'string') {
     try {
-      const parsed: unknown = JSON.parse(raw);
-      return Array.isArray(parsed) ? (parsed as ScheduleBatchSlotSnapshot[]) : [];
+      value = JSON.parse(value);
     } catch {
-      return [];
+      return { slots: [], quickTrialMeta: null };
     }
   }
-  return [];
+  if (Array.isArray(value)) {
+    return { slots: value as ScheduleBatchSlotSnapshot[], quickTrialMeta: null };
+  }
+  if (value && typeof value === 'object') {
+    const obj = value as {
+      slots?: unknown;
+      quickTrialMeta?: QuickTrialBatchMeta | null;
+    };
+    return {
+      slots: Array.isArray(obj.slots) ? (obj.slots as ScheduleBatchSlotSnapshot[]) : [],
+      quickTrialMeta: obj.quickTrialMeta ?? null,
+    };
+  }
+  return { slots: [], quickTrialMeta: null };
 }
 
 export function mapRowToScheduleBatchTaskRecord(
   row: ScheduleBatchTaskRow
 ): ScheduleBatchTaskRecord {
+  const envelope = parseSnapshotsEnvelope(row.slot_snapshots_json);
   return {
     id: row.id,
     idempotencyKey: row.idempotency_key ?? null,
@@ -104,7 +134,8 @@ export function mapRowToScheduleBatchTaskRecord(
     remainingUnscheduledCount: Number(row.remaining_unscheduled_count),
     replacedRenewalOrderId: row.replaced_renewal_order_id ?? null,
     preScheduledOrderId: row.pre_scheduled_order_id ?? null,
-    slotSnapshotsJson: parseSnapshots(row.slot_snapshots_json),
+    slotSnapshotsJson: envelope.slots,
+    quickTrialMeta: envelope.quickTrialMeta,
     createdAt: row.created_at instanceof Date ? row.created_at : new Date(row.created_at),
   };
 }
@@ -248,7 +279,11 @@ export class ScheduleBatchTaskMapper extends BaseMapper<ScheduleBatchTaskRow> {
         input.remainingUnscheduledCount,
         input.replacedRenewalOrderId ?? null,
         input.preScheduledOrderId ?? null,
-        JSON.stringify(input.slotSnapshotsJson),
+        JSON.stringify(
+          input.quickTrialMeta
+            ? { slots: input.slotSnapshotsJson, quickTrialMeta: input.quickTrialMeta }
+            : input.slotSnapshotsJson
+        ),
       ],
       client
     );

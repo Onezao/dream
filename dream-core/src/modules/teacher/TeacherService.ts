@@ -77,6 +77,7 @@ import {
   TeacherResignationSchema,
   TeacherSelfMonitorInfo,
   TeacherSelfProfileDto,
+  TeacherWeeklyTemplateDto,
   UpdateTeacherProfileSchema,
   UpdateTeacherWeeklyTemplateSchema,
   mapRecordToPublicTeacherCardDto,
@@ -2421,38 +2422,43 @@ export class TeacherService
   }
 
   /**
-   * Returns a teacher's full weekly availability template record (or an empty version-0 default).
+   * Returns a teacher's full weekly availability template record (or an empty version-0 default)
+   * enriched with optional teacher header metadata.
    */
   async getWeeklyTemplateRecord(
     teacherProfileId: string,
     client?: PoolClient
-  ): Promise<
-    | TeacherWeeklyTemplateRecord
-    | {
-        id: string;
-        teacherProfileId: string;
-        slotsByDay: SlotsByDayMap;
-        version: number;
-        updatedBy: string | null;
-        createdAt: string;
-        updatedAt: string;
-      }
-  > {
+  ): Promise<TeacherWeeklyTemplateDto> {
     const existing = await this.teacherWeeklyTemplateMapper.findByTeacherId(
       teacherProfileId,
       client
     );
-    return (
-      existing ?? {
-        id: '',
-        teacherProfileId,
-        slotsByDay: createEmptySlotsByDay(),
-        version: 0,
-        updatedBy: null,
-        createdAt: '',
-        updatedAt: '',
-      }
-    );
+    const teacher = await this.teacherProfileMapper.findById(teacherProfileId, client);
+    const metadata = teacher
+      ? {
+          teacherDisplayName: teacher.displayName,
+          teacherStatus: teacher.status,
+          resignationDate: teacher.resignationDate,
+        }
+      : {};
+
+    if (existing) {
+      return {
+        ...existing,
+        ...metadata,
+      };
+    }
+
+    return {
+      id: '',
+      teacherProfileId,
+      slotsByDay: createEmptySlotsByDay(),
+      version: 0,
+      updatedBy: null,
+      createdAt: '',
+      updatedAt: '',
+      ...metadata,
+    };
   }
 
   /**

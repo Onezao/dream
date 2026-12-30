@@ -49,21 +49,19 @@ describe('M2B contextual deduction entries and parent transparency', () => {
     expect(orderDetailView).toContain("order?.status === 'PAID'");
     expect(orderDetailView).toContain('Boolean(order?.studentProfileId)');
     expect(orderDetailView).toContain('canEnterDeduction');
-    expect(orderDetailView).toContain('goDeductionEntry');
-    expect(orderDetailView).toContain("'/admin/deductions'");
-    expect(orderDetailView).toContain("'/monitor/deductions'");
-    expect(orderDetailView).toContain('query: { studentProfileId }');
+    expect(orderDetailView).toContain('openDeductionSheet');
+    expect(orderDetailView).toContain('OrderDeductionSheet');
   });
 
   it('exposes the student detail deduction entry for admin/monitor on active profiles', () => {
     expect(studentDetail).toContain("props.role === 'admin' || props.role === 'monitor'");
     expect(studentDetail).toContain('canEnterDeductions');
     expect(studentDetail).toContain('drawer-deduction-entry-btn');
-    expect(studentDetail).toContain('deductions.entryFromStudent');
-    expect(studentDetail).toContain('goToDeductions');
-    expect(studentDetail).toContain("'/admin/deductions'");
-    expect(studentDetail).toContain("'/monitor/deductions'");
-    expect(studentDetail).toContain('query: { studentProfileId }');
+    expect(studentDetail).toContain('orders.viewRefundableOrdersBtn');
+    expect(studentDetail).toContain('goToRefundableOrders');
+    expect(studentDetail).toContain("'/admin/orders'");
+    expect(studentDetail).toContain("'/monitor/orders'");
+    expect(studentDetail).toContain("query: { studentProfileId, refundableOnly: '1' }");
   });
 
   it('adds totalPoints and financeRemark to workspace movements', () => {

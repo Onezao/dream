@@ -378,10 +378,30 @@ async function handleEditQrUpload(event: Event): Promise<void> {
   }
 }
 
+const showClearQrConfirmModal = ref(false);
+const pendingClearQrMode = ref<'self' | 'edit' | null>(null);
+
+function promptClearSelfQr(): void {
+  pendingClearQrMode.value = 'self';
+  showClearQrConfirmModal.value = true;
+}
+
 function clearEditQr(): void {
-  revokeUrl(editQrPreviewUrl.value);
-  editQrPreviewUrl.value = '';
-  editForm.value.wechatQrKey = null;
+  pendingClearQrMode.value = 'edit';
+  showClearQrConfirmModal.value = true;
+}
+
+function confirmClearQr(): void {
+  const mode = pendingClearQrMode.value;
+  showClearQrConfirmModal.value = false;
+  pendingClearQrMode.value = null;
+  if (mode === 'self') {
+    void handleClearSelfQr();
+  } else if (mode === 'edit') {
+    revokeUrl(editQrPreviewUrl.value);
+    editQrPreviewUrl.value = '';
+    editForm.value.wechatQrKey = null;
+  }
 }
 
 function closeEditModal(): void {
@@ -674,7 +694,7 @@ onBeforeUnmount(() => {
               variant="compact-pill"
               tone="neutral"
               :disabled="uploadingQr"
-              @click="handleClearSelfQr"
+              @click="promptClearSelfQr"
             >
               {{ t('staff.wechatQrClear') }}
             </DreamButton>
@@ -1127,6 +1147,24 @@ onBeforeUnmount(() => {
         >
           {{ saving ? t('common.saving') : t('common.confirm') }}
         </DreamButton>
+      </template>
+    </DreamModal>
+
+    <!-- Clear WeChat QR Confirmation Modal -->
+    <DreamModal
+      v-model:visible="showClearQrConfirmModal"
+      :title="t('profileMenu.confirmClearQrTitle')"
+      :subtitle="t('profileMenu.confirmClearQrDesc')"
+    >
+      <template #footer>
+        <div class="flex items-center justify-end gap-2">
+          <DreamButton variant="secondary" @click="showClearQrConfirmModal = false">
+            {{ t('common.cancel') }}
+          </DreamButton>
+          <DreamButton variant="danger" :loading="uploadingQr" @click="confirmClearQr">
+            {{ t('profileMenu.confirmClearQrBtn') }}
+          </DreamButton>
+        </div>
       </template>
     </DreamModal>
 

@@ -58,6 +58,7 @@ import {
   NotificationCenterService,
   NotificationMapper,
   OperationRecordMapper,
+  OperationRecordQueryService,
   type OpsBadgeProbePorts,
   OpsCapsulePort,
   OpsTodoAggregateAdapter,
@@ -70,6 +71,7 @@ import {
   PriceTierUsageCheckPort,
   ScheduleHoldService,
   ScheduleBatchTaskMapper,
+  QuickTrialBookingWorkflow,
   SchedulingEngineService,
   SlotOverrideMapper,
   SlotOverrideService,
@@ -115,7 +117,11 @@ import { PriceTierUsageAdapter } from './adapters/priceTierUsage.adapter.js';
 import { CoursewareUsageAdapter } from './adapters/coursewareUsage.adapter.js';
 import { LearningProgressAuthAdapter } from './adapters/learningProgressAuth.adapter.js';
 import { StaffRoleInvalidationAdapter } from './adapters/staffRoleInvalidation.adapter.js';
-import { AuthAccountAdapter } from './adapters/authAccount.adapter.js';
+import { AttendanceOwnershipAdapter } from './adapters/attendanceOwnership.adapter.js';
+import {
+  AuthAccountAdapter,
+  AuthStaffAccountCheckAdapter,
+} from './adapters/authAccount.adapter.js';
 import { ClassScheduleAdapter } from './adapters/classSchedule.adapter.js';
 import { AdminAccountPortAdapter } from './adapters/adminAccount.adapter.js';
 import { OrderTeacherPricingAdapter } from './adapters/orderTeacherPricing.adapter.js';
@@ -212,6 +218,7 @@ export interface BuildAppOptions {
   calendarGridService?: CalendarGridService;
   slotOverrideService?: SlotOverrideService;
   schedulingEngineService?: SchedulingEngineService;
+  quickTrialBookingWorkflow?: QuickTrialBookingWorkflow;
   availabilityBoardService?: AvailabilityBoardService;
   teacherScheduleQueryPort?: TeacherScheduleQueryPort;
   teacherProfileMapper?: TeacherProfileMapper;
@@ -434,6 +441,9 @@ export async function buildApp(options?: BuildAppOptions) {
   const autoRenewalNotificationAdapter = new AutoRenewalNotificationAdapter({
     notificationCenterService,
     entityDisplayCacheService,
+    onTelemetryEvent: (event) => {
+      app.log.info(event, event.event);
+    },
   });
 
   // 7.1 跨模块真实适配器装配 (Composition Root Cross-Module Wiring)
@@ -595,10 +605,17 @@ export async function buildApp(options?: BuildAppOptions) {
       coursewareLevelMapper: options?.coursewareLevelMapper,
       entityDisplayCacheService,
     });
+  const slotOverrideOwnershipPort = new AttendanceOwnershipAdapter({
+    teacherProfileMapper: options?.teacherProfileMapper,
+    classMapper: options?.classMapper,
+    studentProfileMapper: options?.studentProfileMapper,
+    entityDisplayCacheService,
+  });
   const slotOverrideService =
     options?.slotOverrideService ??
     new SlotOverrideService({
       teacherScheduleQueryPort,
+      teacherOwnershipPort: slotOverrideOwnershipPort,
     });
 
   // 7.2 组合根装配 M3 端口与 5 个服务（生产注入全部 Port；显式覆盖优先）
@@ -763,6 +780,29 @@ export async function buildApp(options?: BuildAppOptions) {
   await app.register(schedulingRoutes, {
     prefix: '/api/dream/v1',
     schedulingEngineService,
+    quickTrialBookingWorkflow:
+      options?.quickTrialBookingWorkflow ??
+      new QuickTrialBookingWorkflow({
+        trialStudentService:
+          options?.trialStudentService ??
+          new TrialStudentService({
+            staffAccountCheckPort: options?.staffAccountCheckPort ?? new AuthStaffAccountCheckAdapter(),
+          }),
+        studentProfileMapper: options?.studentProfileMapper,
+        timeslotMapper: options?.timeslotMapper,
+        occupancyMapper: options?.teacherSlotOccupancyMapper,
+        slotOverrideMapper: options?.slotOverrideMapper,
+        entityStateLogMapper: options?.entityStateLogMapper,
+        teacherScheduleQueryPort,
+        orderDeductionPort: m3.ports.orderDeductionPort,
+        scheduleHoldPort: scheduleHoldService,
+        systemConfigService,
+        notificationPort: m3.ports.schedulingNotificationPort,
+        autoRenewalNotificationPort: autoRenewalNotificationAdapter,
+        onTelemetryEvent: (event) => {
+          app.log.info(event, event.event);
+        },
+      }),
     availabilityBoardService: options?.availabilityBoardService,
     teacherProfileMapper: options?.teacherProfileMapper,
     teacherPriceScheduleMapper: options?.teacherPriceScheduleMapper,
@@ -775,11 +815,17 @@ export async function buildApp(options?: BuildAppOptions) {
     parentBrowseGateService: sharedParentBrowseGateService,
   });
 
+  const operationRecordQueryService = new OperationRecordQueryService({
+    operationRecordMapper: options?.operationRecordMapper,
+    timeslotMapper: options?.timeslotMapper,
+    entityDisplayCacheService,
+  });
   await app.register(attendanceRoutes, {
     prefix: '/api/dream/v1',
     leaveAndRescheduleService,
     attendanceService,
     teacherHistoryService,
+    operationRecordQueryService,
     operationRecordMapper: options?.operationRecordMapper,
     attendanceAnomalyMapper: options?.attendanceAnomalyMapper,
     timeslotMapper: options?.timeslotMapper,

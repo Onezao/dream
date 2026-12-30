@@ -1,6 +1,7 @@
 /** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
 
 import type { CalendarGridCellDto, CalendarWeekGridDto } from '../api/calendar';
+import { formatGridShortName } from './scheduleNameDisplay';
 import { addMinutesToHm, hasLessonStarted, hmToMinutes } from './todayDispatch';
 
 function isSameConsecutiveWeekCell(
@@ -128,16 +129,21 @@ export function resolveWeekCellLabel(params: {
   colorLabel: string;
 }): string {
   const { cell, viewKind, studentNameMap, colorLabel } = params;
+  if (cell.classId || cell.spanRows === 2) {
+    if (cell.className) return cell.className;
+    if (cell.classShortName) return cell.classShortName;
+  }
   if (cell.classShortName) return cell.classShortName;
   if (viewKind === 'STUDENT') {
-    if (cell.teacherShortName) return cell.teacherShortName;
-    if (cell.currentTeacherName) return cell.currentTeacherName;
-    if (cell.originalTeacherName) return cell.originalTeacherName;
-  } else if (cell.studentEnglishName) {
-    return cell.studentEnglishName;
+    const teacherName =
+      cell.currentTeacherName || cell.originalTeacherName || cell.teacherShortName;
+    if (teacherName) return formatGridShortName(teacherName, 5);
+  } else {
+    const studentName = cell.studentNickname || cell.studentEnglishName;
+    if (studentName) return formatGridShortName(studentName, 5);
   }
   if (cell.studentProfileId && studentNameMap.has(cell.studentProfileId)) {
-    return studentNameMap.get(cell.studentProfileId)!;
+    return formatGridShortName(studentNameMap.get(cell.studentProfileId)!, 5);
   }
   return colorLabel;
 }

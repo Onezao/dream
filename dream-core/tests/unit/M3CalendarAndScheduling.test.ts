@@ -2611,11 +2611,15 @@ describe('SchedulingEngineService', () => {
         isUnder3h: true,
         isCrossGroupRescue: false,
         reason: 'UNSCHEDULE_TO_POOL',
-        contextJson: {
+        contextJson: expect.objectContaining({
           timeslotId: 'ts_sub_1',
+          lessonDate: '2026-12-01',
+          slotStartAt: '11:00',
+          slotKind: 'ONE_ON_ONE',
+          teacherId: 'tch_1',
           hadActiveSubstitution: true,
           cancelledTicketId: 'tkt_1',
-        },
+        }),
       }),
       client
     );

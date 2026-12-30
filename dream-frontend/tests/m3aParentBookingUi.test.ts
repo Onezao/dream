@@ -43,11 +43,11 @@ describe('M3A-2 Parent 06:00-24:00 Temp Booking & M1B Single-Teacher Penetration
 
     expect(src).toContain('ParentTempBookingSheet');
     expect(src).toContain('isParentStudentTempBookable');
-    expect(src).toContain('isWithinTempWindowUtc8(cell.lessonDate, calendarStore.grid?.serverNowMs)');
+    expect(src).toContain('isWithinTempWindowUtc8(cell.lessonDate, calendarStore.serverNowTickMs)');
     expect(src).toContain("route.query.mode === 'parent-teacher-book'");
     expect(src).toContain("bookingMode: 'PARENT_TEACHER_PICK'");
     expect(src).toContain('parent-teacher-pick-back');
-    expect(src).toContain("router.push('/parent/teachers')");
+    expect(src).toContain("gateStore.requestBrowseNavigation(router, '/parent/teachers')");
     expect(src).toContain("cell.conflictReason === 'CHILD_CONFLICT'");
     expect(src).toContain("t('calendar.parentBooking.childConflictCell')");
     expect(src).toContain("t('calendar.parentBooking.unavailableCell')");
@@ -73,13 +73,13 @@ describe('M3A-2 Parent 06:00-24:00 Temp Booking & M1B Single-Teacher Penetration
   it('provides zh-CN and en-US i18n keys for parentBooking and teacher directory action', () => {
     setLocale('zh-CN');
     expect(i18n.global.t('staff.bookTeacherSchedule')).toBe('预约 / 查看可约课表');
-    expect(i18n.global.t('calendar.parentBooking.childConflictCell')).toBe('⚠️ 撞课不可约');
+    expect(i18n.global.t('calendar.parentBooking.childConflictCell')).toBe('有课');
     expect(i18n.global.t('calendar.parentBooking.unavailableCell')).toBe('不可约');
     expect(i18n.global.t('calendar.parentBooking.backToTeachers')).toBe('返回选老师');
 
     setLocale('en-US');
     expect(i18n.global.t('staff.bookTeacherSchedule')).toBe('Book / View Schedule');
-    expect(i18n.global.t('calendar.parentBooking.childConflictCell')).toBe('⚠️ Conflict');
+    expect(i18n.global.t('calendar.parentBooking.childConflictCell')).toBe('Busy');
     expect(i18n.global.t('calendar.parentBooking.unavailableCell')).toBe('Unavailable');
     expect(i18n.global.t('calendar.parentBooking.backToTeachers')).toBe('Back to Teachers');
     setLocale('zh-CN');

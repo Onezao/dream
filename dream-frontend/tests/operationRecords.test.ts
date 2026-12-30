@@ -4,10 +4,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   buildOperationRecordsQuery,
+  formatOperationRecordCard,
+  hasOperationRecordScheduleTarget,
+  OPERATION_RECORD_CARD_VARIANTS,
+  resolveOperationRecordCardVariant,
   resolveOperationRecordRange,
   shouldShowMonitorExpand,
   visibleMonitorFacets,
 } from '../src/utils/operationRecords';
+import type { OperationRecordItem } from '../src/api/attendance';
+import { createI18n } from 'vue-i18n';
+import { i18n } from '../src/i18n';
 
 const readSource = (relativePath: string): string =>
   fs.readFileSync(path.resolve(__dirname, '..', relativePath), 'utf8');
@@ -185,5 +192,163 @@ describe('operation records view wiring', () => {
     expect(source).not.toContain('listAdminMonitors');
     expect(source).not.toContain('DreamDrawerSelect');
     expect(source).not.toContain('monitorOptions');
+  });
+
+  it('omits origOwnerName suffix when origOwnerName is null on cross-group records', () => {
+    expect(source).toContain('operationRecordsCrossGroupNoOwner');
+    expect(source).not.toContain("name: rec.origOwnerName || '—'");
+  });
+});
+
+describe('formatOperationRecordCard 24 variants (zh-CN & en-US)', () => {
+  const makeRecord = (variant: string, overrides: Partial<OperationRecordItem> = {}): OperationRecordItem => ({
+    id: 'opr_12345678',
+    operatorId: 'acc_12345678',
+    operatorName: '李班长',
+    operatorRole: 'MONITOR',
+    actionType: variant,
+    cardVariant: variant,
+    targetSummary: 'raw target',
+    detailSummary: 'Timeslot ts_99999999 ONE_ON_ONE STUDENT_ABSENT UNSCHEDULE_TO_POOL',
+    responsibleTeacherId: 'tch_12345678',
+    isUnder3h: false,
+    isPostStart: false,
+    isCrossGroupRescue: false,
+    isCrossHighTier: false,
+    origOwnerName: null,
+    reason: null,
+    createdAt: '2026-12-30T10:00:00.000Z',
+    display: {
+      lessonDate: '2026-12-30',
+      slotStartAt: '19:00',
+      slotEndAt: '19:30',
+      slotCount: 1,
+      slotKind: 'ONE_ON_ONE',
+      studentNickname: 'AliceZ12',
+      teacherName: 'David',
+      subTeacherName: 'Emma',
+      className: 'Super Reading Club',
+      classShortName: 'SRC',
+      responsibility: 'TEACHER_FAULT',
+      targetDate: '2026-12-31',
+      targetSlotStartAt: '20:00',
+      targetStudentNickname: 'BobL8',
+      isCrossFamily: false,
+      returnedToPool: true,
+      counts: { unscheduledCount: 2 },
+      legacyFallbackText: null,
+    },
+    navigation: {
+      timeslotId: 'ts_12345678',
+      studentProfileId: 'stu_12345678',
+      teacherId: 'tch_12345678',
+      classId: null,
+      lessonDate: '2026-12-30',
+    },
+    ...overrides,
+  });
+
+  const makeTranslator = (locale: 'zh-CN' | 'en-US') => {
+    const local = createI18n({
+      legacy: false,
+      locale,
+      messages: i18n.global.messages.value,
+    });
+    return (key: string, params?: Record<string, string | number>) =>
+      params ? local.global.t(key, params) : local.global.t(key);
+  };
+
+  it('covers all 24 card variants without raw IDs or uppercase enums in zh-CN and en-US', () => {
+    expect(OPERATION_RECORD_CARD_VARIANTS).toHaveLength(24);
+    const forbiddenTokens = [
+      'Timeslot ',
+      'ONE_ON_ONE',
+      'STUDENT_ABSENT',
+      'UNSCHEDULE_TO_POOL',
+      'TEACHER_FAULT',
+      'ts_99999999',
+    ];
+
+    for (const locale of ['zh-CN', 'en-US'] as const) {
+      const t = makeTranslator(locale);
+      for (const variant of OPERATION_RECORD_CARD_VARIANTS) {
+        const card = formatOperationRecordCard(makeRecord(variant), t);
+        expect(card.title.length).toBeGreaterThan(0);
+        expect(card.detail.length).toBeGreaterThan(0);
+        expect(card.detail).not.toContain('m3b.cards.');
+        for (const token of forbiddenTokens) {
+          expect(card.title).not.toContain(token);
+          expect(card.detail).not.toContain(token);
+        }
+      }
+    }
+  });
+
+  it('enforces 3-tier border priority: rose > amber > neutral', () => {
+    expect(
+      resolveOperationRecordCardVariant({
+        isUnder3h: true,
+        isPostStart: false,
+        isCrossGroupRescue: true,
+        isCrossHighTier: true,
+      })
+    ).toBe('rose');
+    expect(
+      resolveOperationRecordCardVariant({
+        isUnder3h: false,
+        isPostStart: true,
+        isCrossGroupRescue: true,
+        isCrossHighTier: false,
+      })
+    ).toBe('rose');
+    expect(
+      resolveOperationRecordCardVariant({
+        isUnder3h: false,
+        isPostStart: false,
+        isCrossGroupRescue: true,
+        isCrossHighTier: false,
+      })
+    ).toBe('amber');
+    expect(
+      resolveOperationRecordCardVariant({
+        isUnder3h: false,
+        isPostStart: false,
+        isCrossGroupRescue: false,
+        isCrossHighTier: true,
+      })
+    ).toBe('amber');
+    expect(
+      resolveOperationRecordCardVariant({
+        isUnder3h: false,
+        isPostStart: false,
+        isCrossGroupRescue: false,
+        isCrossHighTier: false,
+      })
+    ).toBe('neutral');
+  });
+
+  it('supports single-slot navigation via teacherId + lessonDate', () => {
+    expect(
+      hasOperationRecordScheduleTarget({
+        navigation: {
+          teacherId: 'tch_12345678',
+          lessonDate: '2026-12-30',
+          studentProfileId: null,
+          classId: null,
+          timeslotId: null,
+        },
+      })
+    ).toBe(true);
+    expect(
+      hasOperationRecordScheduleTarget({
+        navigation: {
+          teacherId: null,
+          lessonDate: null,
+          studentProfileId: null,
+          classId: null,
+          timeslotId: null,
+        },
+      })
+    ).toBe(false);
   });
 });

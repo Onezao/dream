@@ -197,7 +197,7 @@ describe('prepareProofUploadFile & 5-view integration', () => {
   it('wires prepareProofUploadFile into all 5 proof-uploading views and enforces MAX_PROOF_FILES=5', () => {
     expect(MAX_PROOF_FILES).toBe(5);
     const viewFiles = [
-      'src/views/orders/CreditDeductionsView.vue',
+      'src/components/orders/OrderDeductionSheet.vue',
       'src/views/finance/TransferOrderDetailView.vue',
       'src/views/finance/SalaryReportDetailView.vue',
       'src/views/orders/OrdersView.vue',
@@ -210,7 +210,7 @@ describe('prepareProofUploadFile & 5-view integration', () => {
     }
 
     const multiProofViews = [
-      'src/views/orders/CreditDeductionsView.vue',
+      'src/components/orders/OrderDeductionSheet.vue',
       'src/views/finance/TransferOrderDetailView.vue',
       'src/views/orders/OrdersView.vue',
       'src/views/orders/OrderDetailView.vue',

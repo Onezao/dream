@@ -11,6 +11,7 @@ import {
   type DreamSelectOption,
 } from '../ui';
 import StudentVerificationCard from '../orders/StudentVerificationCard.vue';
+import QuickTrialBookSheet from '../scheduling/QuickTrialBookSheet.vue';
 import Under3hConfirmModal from './Under3hConfirmModal.vue';
 import { useUnder3hConfirm } from '../../composables/useUnder3hConfirm';
 import { upsertSlotOverride, type TodayDispatchCellDto } from '../../api/calendar';
@@ -65,6 +66,7 @@ const modalError = ref('');
 const submitting = ref(false);
 const overrideReason = ref('');
 const quickBookMode = ref(false);
+const quickTrialVisible = ref(false);
 const quickBookStudentId = ref('');
 const quickBookCount = ref('1');
 const sheetSessionNonce = ref('');
@@ -179,6 +181,17 @@ const sheetSubtitle = computed(() => {
 
 function closeSheet(): void {
   emit('update:visible', false);
+}
+
+function openQuickTrial(): void {
+  modalError.value = '';
+  quickTrialVisible.value = true;
+}
+
+function handleQuickTrialSuccess(): void {
+  quickTrialVisible.value = false;
+  closeSheet();
+  emit('done');
 }
 
 function enterQuickBook(): void {
@@ -365,6 +378,17 @@ function handleQuickBookSubmit(): void {
           {{ t('dispatch.freeSheet.readonlyDesc') }}
         </p>
 
+        <div v-if="!canMutate && !isExpired" class="pt-1">
+          <DreamButton
+            variant="secondary"
+            block
+            data-testid="dispatch-open-quick-trial-blocked-btn"
+            @click="openQuickTrial"
+          >
+            {{ t('quickTrial.title') }}
+          </DreamButton>
+        </div>
+
         <template v-else-if="!quickBookMode">
           <p
             v-if="isSlotPastToday"
@@ -382,6 +406,15 @@ function handleQuickBookSubmit(): void {
               @click="enterQuickBook"
             >
               {{ t('dispatch.freeSheet.quickBookBtn') }}
+            </DreamButton>
+            <DreamButton
+              variant="secondary"
+              block
+              :disabled="isSlotPastToday || submitting"
+              data-testid="dispatch-open-quick-trial-btn"
+              @click="openQuickTrial"
+            >
+              {{ t('quickTrial.openEntryBtn') }}
             </DreamButton>
             <DreamFormInput
               v-model="overrideReason"
@@ -464,5 +497,20 @@ function handleQuickBookSubmit(): void {
     :slots="under3hConfirmSlots"
     @confirm="confirmUnder3h"
     @cancel="cancelUnder3h"
+  />
+
+  <QuickTrialBookSheet
+    v-if="cell"
+    v-model:visible="quickTrialVisible"
+    entry-source="TODAY_DISPATCH"
+    :teacher-id="teacherId"
+    :teacher-display-name="teacherName"
+    :effective-price-tier-points="teacherPriceTierPoints"
+    :lesson-date="cell.lessonDate"
+    :slot-start-at="cell.slotStartAt"
+    :max-consecutive-open-slots="maxConsecutiveOpen"
+    :can-pre-schedule-hold="isAdmin || isManagedByActor"
+    :is-cross-group-blocked="!isAdmin && !isManagedByActor"
+    @success="handleQuickTrialSuccess"
   />
 </template>
