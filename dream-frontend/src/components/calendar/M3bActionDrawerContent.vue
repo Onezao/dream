@@ -880,8 +880,20 @@ async function submitOneStepSub(
   }
 }
 
+const unscheduleConfirmVisible = ref(false);
+
+function promptUnschedule(): void {
+  if (effectiveTimeslotIds.value.length === 0) return;
+  if (started.value) {
+    void handleUnschedule();
+    return;
+  }
+  unscheduleConfirmVisible.value = true;
+}
+
 async function handleUnschedule(confirmPostStart = false): Promise<void> {
   if (effectiveTimeslotIds.value.length === 0) return;
+  unscheduleConfirmVisible.value = false;
   submitting.value = true;
   emit('error', '');
   try {
@@ -1206,7 +1218,7 @@ async function handleAttendanceMark(action: AttendanceExceptionAction): Promise<
           variant="danger"
           size="sm"
           :loading="submitting"
-          @click="handleUnschedule()"
+          @click="promptUnschedule()"
         >
           {{ t('calendar.actions.unschedule') }}
         </DreamButton>
@@ -1869,6 +1881,23 @@ async function handleAttendanceMark(action: AttendanceExceptionAction): Promise<
       :qr-key="monitorWechatQrKey ?? null"
       :monitor-name="monitorName ?? null"
     />
+
+    <DreamModal
+      v-model:visible="unscheduleConfirmVisible"
+      :title="t('m3b.drawer.confirmUnscheduleTitle')"
+      :subtitle="t('m3b.drawer.confirmUnscheduleDesc')"
+    >
+      <template #footer>
+        <div class="flex items-center justify-end gap-2">
+          <DreamButton variant="secondary" @click="unscheduleConfirmVisible = false">
+            {{ t('common.cancel') }}
+          </DreamButton>
+          <DreamButton variant="danger" :loading="submitting" @click="handleUnschedule()">
+            {{ t('m3b.drawer.confirmUnscheduleBtn') }}
+          </DreamButton>
+        </div>
+      </template>
+    </DreamModal>
 
     <PostStartConfirmModal
       v-model:visible="postStartVisible"

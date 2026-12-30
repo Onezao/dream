@@ -194,7 +194,7 @@
                     {{ student.realName }} ·
                   </span>
                   <span>{{ t(`students.gender.${student.gender}`) }}</span>
-                  <span> · {{ t('students.ageYears', { age: student.age }) }}</span>
+                  <span> · {{ formatStudentAge(student.age, t) }}</span>
                 </p>
 
                 <div
@@ -472,8 +472,8 @@
               v-model="officialForm.age"
               type="number"
               inputmode="numeric"
-              required
               :label="t('students.fields.age')"
+              :hint="t('students.ageHintOptional')"
               :error="officialFieldErrors.age"
             />
           </div>
@@ -649,6 +649,7 @@
             v-model="selfClaimForm.nickname"
             required
             :label="t('students.fields.nickname')"
+            :placeholder="t('students.selfClaimNicknamePlaceholder')"
             :error="selfClaimFieldErrors.nickname"
           />
           <DreamFormInput
@@ -673,7 +674,7 @@
               </span>
             </div>
             <p class="text-[12px] font-medium text-slate-600">
-              {{ t(`students.gender.${selfClaimPreview.gender}`) }} · {{ t('students.ageYears', { age: selfClaimPreview.age }) }}
+              {{ t(`students.gender.${selfClaimPreview.gender}`) }} · {{ formatStudentAge(selfClaimPreview.age, t) }}
             </p>
           </DreamCard>
 
@@ -786,8 +787,8 @@
                 v-model="trialForm.age"
                 type="number"
                 inputmode="numeric"
-                required
                 :label="t('students.fields.age')"
+                :hint="t('students.ageHintOptional')"
                 :error="trialFieldErrors.age"
               />
             </div>
@@ -927,6 +928,7 @@ import {
   type MonitorProfileDto,
 } from '../../api/staff';
 import { parseApiFormError } from '../../utils/apiError';
+import { formatStudentAge } from '../../utils/studentAge';
 import {
   copyTextToClipboard,
   fetchStudentClassinQrReadUrl,
@@ -1127,10 +1129,10 @@ let nicknameDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 const previewCanonicalNickname = computed(() => {
   const en = officialForm.englishName.trim();
   const initial = officialForm.surnameInitial.trim().toUpperCase();
-  const ageStr = String(officialForm.age ?? '').trim();
-  if (!en || !initial || !ageStr) {
+  if (!en || !initial) {
     return '';
   }
+  const ageStr = String(officialForm.age ?? '').trim() || '0';
   const suffix = officialForm.nicknameSuffix.trim().toLowerCase();
   return `${en}${initial}${suffix}${ageStr}`;
 });
@@ -1138,10 +1140,10 @@ const previewCanonicalNickname = computed(() => {
 const previewTrialNickname = computed(() => {
   const en = trialForm.englishName.trim();
   const initial = trialForm.surnameInitial.trim().toUpperCase();
-  const ageStr = String(trialForm.age ?? '').trim();
-  if (!en || !initial || !ageStr) {
+  if (!en || !initial) {
     return '';
   }
+  const ageStr = String(trialForm.age ?? '').trim() || '0';
   const suffix = trialForm.nicknameSuffix.trim().toLowerCase();
   return `${en}${initial}${suffix}${ageStr}`;
 });
@@ -1509,8 +1511,9 @@ function validateOfficialForm(): boolean {
   if (!officialForm.surnameInitial.trim()) {
     errors.surnameInitial = t('common.fieldRequired', { field: t('students.fields.surnameInitial') });
   }
-  const ageNum = Number(officialForm.age);
-  if (officialForm.age === '' || !Number.isFinite(ageNum) || ageNum < 1 || ageNum > 99) {
+  const ageStr = String(officialForm.age ?? '').trim();
+  const ageNum = ageStr === '' ? 0 : Number(ageStr);
+  if (!Number.isInteger(ageNum) || ageNum < 0 || ageNum > 99) {
     errors.age = t('students.validation.ageRange');
   }
   const contactErr = validateContactInfo(officialForm.contactInfo);
@@ -1540,7 +1543,7 @@ async function submitOfficialModal() {
       englishName: officialForm.englishName.trim(),
       surnameInitial: officialForm.surnameInitial.trim().toUpperCase(),
       nicknameSuffix: officialForm.nicknameSuffix.trim().toLowerCase(),
-      age: Number(officialForm.age),
+      age: String(officialForm.age ?? '').trim() === '' ? 0 : Number(officialForm.age),
       gender: officialForm.gender,
       contactInfo: officialForm.contactInfo.trim(),
       ...(officialForm.classinQrKey ? { classinQrKey: officialForm.classinQrKey } : {}),
@@ -1670,8 +1673,9 @@ function validateTrialForm(): boolean {
     if (!trialForm.surnameInitial.trim()) {
       errors.surnameInitial = t('common.fieldRequired', { field: t('students.fields.surnameInitial') });
     }
-    const ageNum = Number(trialForm.age);
-    if (trialForm.age === '' || !Number.isFinite(ageNum) || ageNum < 1 || ageNum > 99) {
+    const ageStr = String(trialForm.age ?? '').trim();
+    const ageNum = ageStr === '' ? 0 : Number(ageStr);
+    if (!Number.isInteger(ageNum) || ageNum < 0 || ageNum > 99) {
       errors.age = t('students.validation.ageRange');
     }
   }
@@ -1712,7 +1716,7 @@ async function submitTrialModal() {
             englishName: trialForm.englishName.trim(),
             surnameInitial: trialForm.surnameInitial.trim().toUpperCase(),
             nicknameSuffix: trialForm.nicknameSuffix.trim().toLowerCase(),
-            age: Number(trialForm.age),
+            age: String(trialForm.age ?? '').trim() === '' ? 0 : Number(trialForm.age),
             contactInfo: trimmedContact,
             trialContact: trimmedContact,
             ...(trialForm.classinQrKey ? { classinQrKey: trialForm.classinQrKey } : {}),

@@ -323,7 +323,8 @@ describe('M1B Staff Frontend API, Route Guards & 768px WebP Upload', () => {
       const teacherSource = fs.readFileSync(teacherViewPath, 'utf8');
 
       expect(monitorSource).not.toMatch(/accountId/);
-      expect(teacherSource).not.toMatch(/accountId/);
+      expect(teacherSource).not.toMatch(/v-model[^"\n]*accountId/);
+      expect(teacherSource).not.toMatch(/accountId\s*:/);
     });
   });
 
@@ -727,7 +728,11 @@ describe('M1B Staff Frontend API, Route Guards & 768px WebP Upload', () => {
     });
 
     it('distinguishes card weekly template button copy from editor heading copy in both locales', () => {
-      expect(teacherViewSource).toContain("t('staff.weeklyTemplateTitle')");
+      const availabilityViewSource = fs.readFileSync(
+        path.resolve(__dirname, '../src/views/staff/TeacherWeeklyAvailabilityView.vue'),
+        'utf-8'
+      );
+      expect(availabilityViewSource).toContain("t('staff.weeklyTemplateTitle')");
       expect(teacherViewSource).toContain("t('staff.weeklyTemplateBtn')");
 
       const [zhPart, enPart] = i18nSource.split("  'en-US': {");
@@ -816,14 +821,22 @@ describe('M1B Staff Frontend API, Route Guards & 768px WebP Upload', () => {
     });
 
     it('renders full 06:00-24:00 (36 half-hour slots) in weekly availability template grid', () => {
+      const availabilityViewSource = fs.readFileSync(
+        path.resolve(__dirname, '../src/views/staff/TeacherWeeklyAvailabilityView.vue'),
+        'utf-8'
+      );
       expect(ALL_36_SLOTS).toHaveLength(36);
       expect(ALL_36_SLOTS[0]).toBe('06:00');
       expect(ALL_36_SLOTS[ALL_36_SLOTS.length - 1]).toBe('23:30');
-      expect(teacherViewSource).toContain('ALL_36_SLOTS');
-      expect(teacherViewSource).toContain('const TIME_SLOTS = ALL_36_SLOTS;');
+      expect(availabilityViewSource).toContain('ALL_36_SLOTS');
+      expect(availabilityViewSource).toContain('const TIME_SLOTS = ALL_36_SLOTS;');
     });
 
     it('wires monitor teacher draft creation, weekly template collaboration, freeze readonly, and conflict/stale handling', () => {
+      const availabilityViewSource = fs.readFileSync(
+        path.resolve(__dirname, '../src/views/staff/TeacherWeeklyAvailabilityView.vue'),
+        'utf-8'
+      );
       expect(staffApiSource).toContain('export interface CreateMonitorTeacherPayload');
       expect(staffApiSource).toContain('export async function listMonitorPriceTiers');
       expect(staffApiSource).toContain('export async function createMonitorTeacher');
@@ -834,19 +847,18 @@ describe('M1B Staff Frontend API, Route Guards & 768px WebP Upload', () => {
       expect(teacherViewSource).toContain("status === 'HANDOVER_FROZEN'");
       expect(teacherViewSource).toContain("t('staff.handoverFrozenBanner')");
       expect(teacherViewSource).toContain("viewMode === 'admin' || viewMode === 'monitor'");
-      expect(teacherViewSource).toContain('listMonitorPriceTiers()');
       expect(teacherViewSource).toContain('createMonitorTeacher(');
       expect(teacherViewSource).toContain("t('staff.monitorCreateNoAccountHint')");
-      expect(teacherViewSource).toContain('getMonitorTeacherWeeklyTemplate(');
-      expect(teacherViewSource).toContain('updateMonitorTeacherWeeklyTemplate(');
       expect(teacherViewSource).toContain("teacher.status !== 'RESIGNED'");
       expect(teacherViewSource).toContain(':disabled="isMonitorFrozen"');
-      expect(teacherViewSource).toContain('WEEKLY_TEMPLATE_CONFLICTS');
-      expect(teacherViewSource).toContain('v-model:visible="showTemplateConflictConfirm"');
-      expect(teacherViewSource).toContain('saveWeeklyTemplate(true)');
-      expect(teacherViewSource).toContain('STALE_DATA_CONFLICT');
-      expect(teacherViewSource).toContain('refreshWeeklyTemplate');
-      expect(teacherViewSource).toContain("t('staff.refreshTemplateBtn')");
+      expect(availabilityViewSource).toContain('getMonitorTeacherWeeklyTemplate(');
+      expect(availabilityViewSource).toContain('updateMonitorTeacherWeeklyTemplate(');
+      expect(availabilityViewSource).toContain('WEEKLY_TEMPLATE_CONFLICTS');
+      expect(availabilityViewSource).toContain('v-model:visible="showTemplateConflictConfirm"');
+      expect(availabilityViewSource).toContain('saveTemplate(true)');
+      expect(availabilityViewSource).toContain('STALE_DATA_CONFLICT');
+      expect(availabilityViewSource).toContain('refreshTemplate');
+      expect(availabilityViewSource).toContain("t('staff.refreshTemplateBtn')");
 
       const [zhPart, enPart] = i18nSource.split("  'en-US': {");
       const zhErrors = zhPart.slice(
@@ -1313,26 +1325,26 @@ describe('M1B Staff Frontend API, Route Guards & 768px WebP Upload', () => {
     });
 
     it('copies one day slots to weekdays or full week locally with cloned arrays', () => {
-      expect(teacherViewSource).toContain(
-        "const WEEKDAY_KEYS: Array<keyof SlotsByDayMap> = ['1', '2', '3', '4', '5'];"
+      const weeklyUtilSource = fs.readFileSync(
+        path.resolve(__dirname, '../src/utils/weeklyAvailability.ts'),
+        'utf-8'
       );
-      const copySection = teacherViewSource.slice(
-        teacherViewSource.indexOf('function copyDaySlotsTo'),
-        teacherViewSource.indexOf('async function fetchCurrentWeeklyTemplate')
+      const availabilityViewSource = fs.readFileSync(
+        path.resolve(__dirname, '../src/views/staff/TeacherWeeklyAvailabilityView.vue'),
+        'utf-8'
       );
-      expect(copySection).toContain('const source = slotsByDay.value[sourceDay] ?? [];');
-      expect(copySection).toContain('for (const day of targetDays) {');
-      expect(copySection).toContain('next[day] = [...source];');
-      expect(copySection).toContain('slotsByDay.value = next;');
-      expect(copySection).toContain('copyDaySlotsTo(day, WEEKDAY_KEYS);');
-      expect(copySection).toContain('copyDaySlotsTo(day, WEEKDAYS);');
-      expect(copySection).not.toContain('await');
-      expect(copySection).not.toContain('WeeklyTemplate(');
-
-      expect(teacherViewSource).toContain('@click="copyDayToWeekdays(day)"');
-      expect(teacherViewSource).toContain('@click="copyDayToFullWeek(day)"');
-      expect(teacherViewSource).toContain("t('staff.copyToWeekdays')");
-      expect(teacherViewSource).toContain("t('staff.copyToFullWeek')");
+      expect(weeklyUtilSource).toContain(
+        "export const WEEKLY_WORKDAYS: ReadonlyArray<keyof SlotsByDayMap> = ['1', '2', '3', '4', '5'];"
+      );
+      expect(weeklyUtilSource).toContain('export function copyDaySlotsToTargets(');
+      expect(weeklyUtilSource).toContain('next[day] = [...source];');
+      expect(weeklyUtilSource).not.toContain('await');
+      expect(availabilityViewSource).toContain('copyDaySlotsToTargets(slotsByDay.value, day, WEEKLY_WORKDAYS)');
+      expect(availabilityViewSource).toContain('copyDaySlotsToTargets(slotsByDay.value, day, WEEKLY_DAYS)');
+      expect(availabilityViewSource).toContain('@click="copyDayToWeekdays(copySourceDay)"');
+      expect(availabilityViewSource).toContain('@click="copyDayToFullWeek(copySourceDay)"');
+      expect(availabilityViewSource).toContain("t('staff.copyToWeekdaysShort')");
+      expect(availabilityViewSource).toContain("t('staff.copyToFullWeekShort')");
       expect(zhStaff).toContain("copyToWeekdays: '复制到工作日'");
       expect(zhStaff).toContain("copyToFullWeek: '复制到全周'");
       expect(enStaff).toContain('copyToWeekdays:');

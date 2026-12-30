@@ -124,6 +124,64 @@ export interface QuickBookAndOrderResult {
   idempotent: boolean;
 }
 
+export type QuickTrialEntrySource = 'TEACHER_CALENDAR' | 'STEP2_TEMP' | 'TODAY_DISPATCH';
+export type QuickTrialStudentMode = 'EXISTING' | 'NEW_TRIAL';
+export type QuickTrialPaymentMode = 'PAID' | 'HOLD';
+
+export interface QuickTrialProfilePayload {
+  englishName: string;
+  surnameInitial: string;
+  age?: number;
+  suffix?: string;
+  contactInfo: string;
+  trialOwnerMonitorId?: string;
+}
+
+export interface QuickTrialBookPayload {
+  entrySource: QuickTrialEntrySource;
+  studentMode: QuickTrialStudentMode;
+  studentProfileId?: string;
+  trialProfile?: QuickTrialProfilePayload;
+  teacherId: string;
+  lessonDate: string;
+  slotStartAt: string;
+  count: number;
+  paymentMode: QuickTrialPaymentMode;
+  paymentConfirmed?: boolean;
+  useExistingSameTierCredits?: boolean;
+  proofKeys?: string[];
+  confirmDuplicatePreSchedule?: boolean;
+  idempotencyKey: string;
+}
+
+export interface QuickTrialBookResult {
+  studentProfileId: string;
+  studentNickname: string;
+  createdTrialProfile: boolean;
+  paymentMode: QuickTrialPaymentMode;
+  orderId: string | null;
+  batchId: string;
+  slotIds: string[];
+  consumedExistingCount: number;
+  newlyOrderedCount: number;
+  priceTierPoints: number;
+  crossGroup: boolean;
+  idempotent: boolean;
+}
+
+export async function quickTrialBook(
+  payload: QuickTrialBookPayload
+): Promise<QuickTrialBookResult> {
+  const res = await request<ApiResponse<QuickTrialBookResult>>(
+    '/api/dream/v1/scheduling/quick-trial-book',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }
+  );
+  return res.data!;
+}
+
 export interface SchedulingStudentCandidateDto {
   id: string;
   nickname: string;

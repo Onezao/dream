@@ -570,12 +570,17 @@ describe('Infra Files & System Configs Routes Tests', () => {
         listByFilter: jest.fn(),
       } as unknown as jest.Mocked<CourseOrderMapper>;
 
+      const mockParentBrowseGateService = {
+        resolveBrowseAccess: jest.fn().mockResolvedValue({ canBrowse: true }),
+      };
+
       const dreamGuard = createDreamFileAccessGuard({
         identityService: mockIdentityService,
         studentProfileMapper: mockStudentMapper,
         monitorProfileMapper: mockMonitorMapper,
         teacherProfileMapper: mockTeacherMapper,
         courseOrderMapper: mockOrderMapper,
+        parentBrowseGateService: mockParentBrowseGateService as never,
       });
 
       const guardedApp = await buildApp({

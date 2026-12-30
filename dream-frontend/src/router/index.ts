@@ -23,6 +23,7 @@ import WorkspaceScheduleView from '../views/workspace/WorkspaceScheduleView.vue'
 import StudentListView from '../views/students/StudentListView.vue';
 import StudentDetailView from '../views/students/StudentDetailView.vue';
 import TeacherDirectoryView from '../views/staff/TeacherDirectoryView.vue';
+import TeacherWeeklyAvailabilityView from '../views/staff/TeacherWeeklyAvailabilityView.vue';
 import TeacherCardView from '../views/staff/TeacherCardView.vue';
 import MonitorManagementView from '../views/staff/MonitorManagementView.vue';
 import PriceTierSettingsView from '../views/staff/PriceTierSettingsView.vue';
@@ -436,6 +437,19 @@ const router = createRouter({
       },
     },
     {
+      path: '/admin/teachers/:teacherId/availability',
+      name: 'admin-teacher-availability',
+      component: TeacherWeeklyAvailabilityView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['admin'],
+        activeTab: 'workbench',
+        titleKey: 'staff.weeklyTemplateTitle',
+        backTo: '/admin/teachers',
+        helpKey: 'scheduling-availability',
+      },
+    },
+    {
       path: '/monitor/teachers',
       name: 'monitor-teachers',
       component: TeacherDirectoryView,
@@ -446,6 +460,19 @@ const router = createRouter({
         titleKey: 'staff.teacherManagementTitle',
         backTo: '/monitor/ops-todos',
         helpKey: 'teachers',
+      },
+    },
+    {
+      path: '/monitor/teachers/:teacherId/availability',
+      name: 'monitor-teacher-availability',
+      component: TeacherWeeklyAvailabilityView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['monitor'],
+        activeTab: 'workbench',
+        titleKey: 'staff.weeklyTemplateTitle',
+        backTo: '/monitor/teachers',
+        helpKey: 'scheduling-availability',
       },
     },
     {
@@ -503,7 +530,7 @@ const router = createRouter({
     {
       path: '/teacher/availability',
       name: 'teacher-availability',
-      component: TeacherDirectoryView,
+      component: TeacherWeeklyAvailabilityView,
       meta: {
         requiresAuth: true,
         allowedRoles: ['teacher'],

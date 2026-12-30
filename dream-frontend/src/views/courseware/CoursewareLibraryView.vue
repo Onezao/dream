@@ -286,6 +286,12 @@ function validateCoursewareForm(): boolean {
   if (!cwForm.value.nameEn.trim()) {
     errors.nameEn = t('common.fieldRequired', { field: t('courseware.nameEnLabel') });
   }
+  if (cwForm.value.introZh.length > 3000) {
+    errors.introZh = t('courseware.introMaxLengthError');
+  }
+  if (cwForm.value.introEn.length > 3000) {
+    errors.introEn = t('courseware.introMaxLengthError');
+  }
   coursewareFieldErrors.value = errors;
   const firstError = Object.values(errors)[0];
   if (firstError) {
@@ -751,12 +757,23 @@ onMounted(() => {
             :error="coursewareFieldErrors.nameEn"
           />
           <div class="space-y-1.5">
-            <label class="block px-0.5 text-[12px] font-bold text-slate-600">
-              {{ $t('courseware.introZhLabel') }}
-            </label>
+            <div class="flex items-center justify-between px-0.5">
+              <label class="block text-[12px] font-bold text-slate-600">
+                {{ $t('courseware.introZhLabel') }}
+              </label>
+              <span
+                :class="[
+                  'font-mono text-[11px] font-medium',
+                  cwForm.introZh.length > 3000 ? 'text-rose-600' : 'text-slate-500',
+                ]"
+              >
+                {{ cwForm.introZh.length }}/3000
+              </span>
+            </div>
             <textarea
               v-model="cwForm.introZh"
               rows="2"
+              maxlength="3000"
               :class="[
                 'w-full rounded-xl border bg-slate-50/70 px-3.5 py-2.5 text-[16px] text-slate-900 outline-none transition focus:bg-white focus:ring-2',
                 coursewareFieldErrors.introZh
@@ -769,12 +786,23 @@ onMounted(() => {
             </p>
           </div>
           <div class="space-y-1.5">
-            <label class="block px-0.5 text-[12px] font-bold text-slate-600">
-              {{ $t('courseware.introEnLabel') }}
-            </label>
+            <div class="flex items-center justify-between px-0.5">
+              <label class="block text-[12px] font-bold text-slate-600">
+                {{ $t('courseware.introEnLabel') }}
+              </label>
+              <span
+                :class="[
+                  'font-mono text-[11px] font-medium',
+                  cwForm.introEn.length > 3000 ? 'text-rose-600' : 'text-slate-500',
+                ]"
+              >
+                {{ cwForm.introEn.length }}/3000
+              </span>
+            </div>
             <textarea
               v-model="cwForm.introEn"
               rows="2"
+              maxlength="3000"
               :class="[
                 'w-full rounded-xl border bg-slate-50/70 px-3.5 py-2.5 text-[16px] text-slate-900 outline-none transition focus:bg-white focus:ring-2',
                 coursewareFieldErrors.introEn

@@ -36,6 +36,7 @@ export interface StudentParentDisplayProjection extends StudentDisplayProjection
 export interface ClassDisplayProjection {
   id: string;
   className: string;
+  shortName: string;
 }
 
 export interface MonitorDisplayProjection {
@@ -162,6 +163,7 @@ export class EntityDisplayCacheService {
           mapped.set(id, {
             id: record.id,
             className: record.name,
+            shortName: record.shortName,
           });
         }
         return mapped;

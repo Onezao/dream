@@ -72,6 +72,7 @@ export interface CompactCalendarGridCellDto {
   leaveState?: 'PENDING_REASSIGN';
   studentProfileId?: string;
   studentEnglishName?: string;
+  studentNickname?: string;
   teacherShortName?: string;
   originalTeacherId?: string;
   currentTeacherId?: string;
@@ -93,6 +94,7 @@ export interface CompactCalendarGridCellDto {
   teacherClassinQrKey?: string;
   classId?: string;
   classShortName?: string;
+  className?: string;
   monitorDisplayName?: string;
   isGroupHold?: boolean;
   isReadOnly?: boolean;

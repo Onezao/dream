@@ -17,6 +17,7 @@ const PRE_SCHEDULE_FIXED_REMIND_LEAD_HOURS = 12;
 const PRE_SCHEDULE_FIXED_MIN_CREATE_LEAD_HOURS = 12;
 const PRE_SCHEDULE_TEMP_REMIND_LEAD_HOURS = 1;
 const PRE_SCHEDULE_TEMP_MIN_CREATE_LEAD_HOURS = 2;
+const PRE_SCHEDULE_TRIAL_TEMP_MIN_CREATE_LEAD_HOURS = 1;
 
 export interface RenewalReminderLogger {
   warn(message: string, meta?: Record<string, unknown>): void;
@@ -194,15 +195,13 @@ export class RenewalReminderService {
       return { reminded: false, skippedReason: 'PROOF_PENDING' };
     }
 
-    // Trial students have no formal parent account to remind.
-    if (!order.parentAccountId) {
-      return { reminded: false, skippedReason: 'TRIAL_STUDENT_NO_PARENT' };
-    }
-
+    const isTrialNoParent = !order.parentAccountId;
     const totalLeadMs = overdueCancelAt.getTime() - order.createdAt.getTime();
     const isTemp = order.preScheduleKind === 'TEMP';
     const minCreateLeadHours = isTemp
-      ? PRE_SCHEDULE_TEMP_MIN_CREATE_LEAD_HOURS
+      ? isTrialNoParent
+        ? PRE_SCHEDULE_TRIAL_TEMP_MIN_CREATE_LEAD_HOURS
+        : PRE_SCHEDULE_TEMP_MIN_CREATE_LEAD_HOURS
       : PRE_SCHEDULE_FIXED_MIN_CREATE_LEAD_HOURS;
     if (totalLeadMs < minCreateLeadHours * MS_PER_HOUR) {
       return { reminded: false, skippedReason: 'SHORT_LEAD_TIME_SKIPPED' };
@@ -213,7 +212,11 @@ export class RenewalReminderService {
       : PRE_SCHEDULE_FIXED_REMIND_LEAD_HOURS;
     const remindAtMs = overdueCancelAt.getTime() - remindLeadHours * MS_PER_HOUR;
     if (nowUtc8.getTime() >= remindAtMs) {
-      await this.dispatch(this.buildEvent(order, 'PRE_SCHEDULE_REMINDER'));
+      const event = this.buildEvent(order, 'PRE_SCHEDULE_REMINDER');
+      if (isTrialNoParent) {
+        event.isTrialNoParent = true;
+      }
+      await this.dispatch(event);
       return { reminded: true };
     }
 

@@ -17,6 +17,7 @@ import {
   type DreamSelectOption,
 } from '../../components/ui';
 import { parseApiFormError } from '../../utils/apiError';
+import { formatStudentAge } from '../../utils/studentAge';
 import { formatPriceTierIconOnly } from '../../utils/priceTierDisplay';
 import {
   buildTeacherFilterOptions,
@@ -356,8 +357,8 @@ function handleStudentSearch(q: string): void {
         label: item.nickname,
         description:
           item.status === 'UNBOUND'
-            ? `${t('classes.studentAgeLabel', { age: item.age })} · [${t('classes.trialPendingBadge')}]`
-            : t('classes.studentAgeLabel', { age: item.age }),
+            ? `${formatStudentAge(item.age, t, 'classes.studentAgeLabel')} · [${t('classes.trialPendingBadge')}]`
+            : formatStudentAge(item.age, t, 'classes.studentAgeLabel'),
       }));
     } catch {
       if (seq !== studentSearchSeq) return;
@@ -789,17 +790,30 @@ async function submitBindStudent(): Promise<void> {
   }
 }
 
-async function handleRemoveStudent(studentProfileId: string): Promise<void> {
-  if (!activeClass.value) return;
+const showRemoveStudentConfirmModal = ref(false);
+const removeStudentTarget = ref<ClassStudentDto | null>(null);
+const removeStudentModalError = ref('');
+
+function promptRemoveStudent(member: ClassStudentDto): void {
+  removeStudentTarget.value = member;
+  removeStudentModalError.value = '';
+  showRemoveStudentConfirmModal.value = true;
+}
+
+async function confirmRemoveStudent(): Promise<void> {
+  if (!activeClass.value || !removeStudentTarget.value) return;
   saving.value = true;
+  removeStudentModalError.value = '';
   membersModalError.value = '';
   try {
-    await removeClassStudent(activeClass.value.id, studentProfileId);
+    await removeClassStudent(activeClass.value.id, removeStudentTarget.value.studentProfileId);
     members.value = await listClassStudents(activeClass.value.id, 'ACTIVE');
+    showRemoveStudentConfirmModal.value = false;
+    removeStudentTarget.value = null;
     await refreshClassesAfterMutation();
   } catch (err) {
     const parsed = parseApiFormError(err);
-    membersModalError.value = parsed.summary || (err instanceof Error ? err.message : t('common.saveFailed'));
+    removeStudentModalError.value = parsed.summary || (err instanceof Error ? err.message : t('common.saveFailed'));
   } finally {
     saving.value = false;
   }
@@ -1368,7 +1382,7 @@ onBeforeUnmount(() => {
                 v-if="m.studentAge !== null && m.studentAge !== undefined"
                 class="text-[12px] font-medium text-slate-600"
               >
-                {{ $t('classes.studentAgeLabel', { age: m.studentAge }) }}
+                {{ formatStudentAge(m.studentAge, t, 'classes.studentAgeLabel') }}
               </div>
             </div>
             <div class="flex shrink-0 items-center gap-1.5">
@@ -1384,7 +1398,7 @@ onBeforeUnmount(() => {
                 variant="compact-pill"
                 tone="rose"
                 :disabled="saving"
-                @click="handleRemoveStudent(m.studentProfileId)"
+                @click="promptRemoveStudent(m)"
               >
                 {{ $t('classes.removeStudentBtn') }}
               </DreamButton>
@@ -1393,6 +1407,27 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </DreamBottomSheet>
+
+    <!-- Remove Student Confirmation Modal -->
+    <DreamModal
+      v-model:visible="showRemoveStudentConfirmModal"
+      :title="$t('classes.confirmRemoveStudentTitle')"
+      :error-message="removeStudentModalError"
+    >
+      <p class="text-[14px] leading-relaxed text-slate-700">
+        {{ $t('classes.confirmRemoveStudentDesc', { name: removeStudentTarget?.studentNickname || '' }) }}
+      </p>
+      <template #footer>
+        <div class="flex items-center justify-end gap-2">
+          <DreamButton variant="secondary" :disabled="saving" @click="showRemoveStudentConfirmModal = false">
+            {{ $t('common.cancel') }}
+          </DreamButton>
+          <DreamButton variant="danger" :loading="saving" @click="confirmRemoveStudent">
+            {{ $t('classes.confirmRemoveStudentBtn') }}
+          </DreamButton>
+        </div>
+      </template>
+    </DreamModal>
 
     <!-- Archive Confirmation Modal -->
     <DreamModal

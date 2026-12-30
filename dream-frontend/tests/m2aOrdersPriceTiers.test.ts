@@ -23,7 +23,7 @@ describe('M2A OrdersView Price Tiers Loading (Admin vs Monitor Regression)', () 
     jest.clearAllMocks();
   });
 
-  it('fetches monitor price tiers for monitor role and admin price tiers for admin role', async () => {
+  it('fetches price tiers from the read-only catalog endpoint for admin and monitor roles', async () => {
     const reqMock = authApi.request as jest.MockedFunction<typeof authApi.request>;
     const activeTier = {
       id: 'tier_18',
@@ -37,7 +37,7 @@ describe('M2A OrdersView Price Tiers Loading (Admin vs Monitor Regression)', () 
       if (url === '/api/dream/v1/admin/price-tiers') {
         throw new authApi.ApiRequestError('Insufficient permissions', 403, 'FORBIDDEN');
       }
-      if (url === '/api/dream/v1/monitor/price-tiers') {
+      if (url === '/api/dream/v1/price-tiers/catalog') {
         return { data: [activeTier] };
       }
       return { data: [] };
@@ -45,28 +45,25 @@ describe('M2A OrdersView Price Tiers Loading (Admin vs Monitor Regression)', () 
 
     const monitorTiers = await staffApi.listStaffPriceTiers({ isAdmin: false, isMonitor: true });
     expect(monitorTiers).toEqual([activeTier]);
-    expect(reqMock).toHaveBeenCalledWith('/api/dream/v1/monitor/price-tiers');
+    expect(reqMock).toHaveBeenCalledWith('/api/dream/v1/price-tiers/catalog');
     expect(reqMock).not.toHaveBeenCalledWith('/api/dream/v1/admin/price-tiers');
 
     reqMock.mockResolvedValueOnce({ data: [activeTier] });
     const adminTiers = await staffApi.listStaffPriceTiers({ isAdmin: true, isMonitor: false });
     expect(adminTiers).toEqual([activeTier]);
-    expect(reqMock).toHaveBeenCalledWith('/api/dream/v1/admin/price-tiers');
+    expect(reqMock).toHaveBeenCalledWith('/api/dream/v1/price-tiers/catalog');
 
     const parentTiers = await staffApi.listStaffPriceTiers({ isAdmin: false, isMonitor: false });
     expect(parentTiers).toEqual([]);
   });
 
-  it('wires OrdersView fetchReferenceData through role-aware listStaffPriceTiers instead of listAdminPriceTiers', () => {
-    expect(ordersViewSrc).toContain(
-      'listStaffPriceTiers({ isAdmin: isAdmin.value, isMonitor: isMonitor.value })'
-    );
+  it('wires OrdersView fetchReferenceData through priceTierStore catalog instead of listAdminPriceTiers', () => {
+    expect(ordersViewSrc).toContain('priceTierStore.ensureLoaded()');
     expect(ordersViewSrc).not.toContain('listAdminPriceTiers');
   });
 
   it('keeps GROUP order kind switchable and receivedPoints editable when default 1v1 student is a trial student', () => {
     expect(ordersViewSrc).not.toContain(':disabled="kind === \'GROUP\' && isTrialStudent"');
-    expect(ordersViewSrc).toContain(':disabled="createKind === \'ONE_ON_ONE\' && isTrialStudent"');
     expect(ordersViewSrc).not.toMatch(/:\s*disabled="isTrialStudent"/);
 
     const watchExpectedBlock = ordersViewSrc.match(

@@ -14,7 +14,7 @@ import type {
 import type { StudentProfileStatusLogRecord } from '../../db/StudentProfileStatusLogMapper.js';
 import type { ExternalAccountStatus } from '../identity/identity.types.js';
 
-export const CANONICAL_NICKNAME_REGEX = /^[A-Za-z]{1,24}[A-Z][a-z]{0,2}\d{1,2}$/;
+export const CANONICAL_NICKNAME_REGEX = /^[A-Za-z]{1,24}[A-Z][a-z]{0,2}(0|[1-9]\d?)$/;
 
 export const SchedulePeriodEnum = z.enum([
   'MORNING_06_11',
@@ -47,7 +47,7 @@ export const CreateOfficialStudentSchema = z.object({
     .regex(/^[a-z]{0,2}$/, 'Suffix must be 0-2 lowercase letters')
     .optional()
     .default(''),
-  age: z.number().int().min(1).max(99),
+  age: z.number().int().min(0).max(99).optional().default(0),
   gender: z.enum(['male', 'female', 'undisclosed']).optional().default('undisclosed'),
   birthDate: z
     .string()
@@ -64,7 +64,7 @@ export type CreateOfficialStudentInput = z.infer<typeof CreateOfficialStudentSch
 
 export const UpdateOfficialStudentSchema = z.object({
   realName: z.string().trim().max(32).optional(),
-  age: z.number().int().min(1).max(99).optional(),
+  age: z.number().int().min(0).max(99).optional(),
   gender: z.enum(['male', 'female', 'undisclosed']).optional(),
   birthDate: z
     .string()
@@ -83,7 +83,7 @@ export const UpdateStaffStudentProfileSchema = z.object({
   classinQrKey: z.string().trim().max(255).nullable().optional(),
   avatarKey: z.string().trim().max(255).nullable().optional(),
   realName: z.string().trim().max(32).optional(),
-  age: z.number().int().min(1).max(99).optional(),
+  age: z.number().int().min(0).max(99).optional(),
   gender: z.enum(['male', 'female', 'undisclosed']).optional(),
   preferredScheduleSlots: z.array(ScheduleSlotPreferenceSchema).max(28).optional(),
 });

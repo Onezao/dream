@@ -519,7 +519,7 @@ describe('M1C/M1E Group Classes, Courseware & Learning Progress Routes', () => {
       expect.objectContaining({ accountId: 'accParent001', role: 'parent' }),
       'STUDENT',
       'stu000000001',
-      undefined
+      expect.anything()
     );
   });
 

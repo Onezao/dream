@@ -468,8 +468,8 @@ describe('M3D Step 1 Availability Board Pure Logic & UI Contracts', () => {
 
     it('uses activePriceTiers from availability-contexts and never calls listAdminPriceTiers for monitor role', () => {
       expect(boardViewSource).toContain('contexts.activePriceTiers');
-      expect(boardViewSource).toContain("activePoints.length === 0 && boardRole.value === 'admin'");
-      expect(boardViewSource).not.toContain("boardRole.value === 'monitor'");
+      expect(boardViewSource).toContain('priceTierStore.ensureLoaded()');
+      expect(boardViewSource).not.toContain('listAdminPriceTiers');
     });
 
     it('supports English formatting in formatStudentTierSummary', () => {

@@ -228,7 +228,7 @@ describe('Phase 3: RenewalReminderService (PRE_SCHEDULED)', () => {
     );
   });
 
-  it('skips parent reminder for trial student (parentAccountId=null) but still sends PROOF_PENDING_URGENT', async () => {
+  it('reminds holder for parentless trial student (parentAccountId=null) with isTrialNoParent=true and still sends PROOF_PENDING_URGENT', async () => {
     const trialNoProof = makePreOrder({
       id: 'ord_trial_1',
       parentAccountId: null,
@@ -256,8 +256,16 @@ describe('Phase 3: RenewalReminderService (PRE_SCHEDULED)', () => {
     });
 
     const res = await svc.sendT24hRenewalReminders(NOW);
-    expect(res.remindedCount).toBe(0);
-    expect(notify).toHaveBeenCalledTimes(1);
+    expect(res.remindedCount).toBe(1);
+    expect(notify).toHaveBeenCalledTimes(2);
+    expect(notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'PRE_SCHEDULE_REMINDER',
+        orderId: 'ord_trial_1',
+        parentAccountId: null,
+        isTrialNoParent: true,
+      })
+    );
     expect(notify).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'PROOF_PENDING_URGENT', orderId: 'ord_trial_2' })
     );

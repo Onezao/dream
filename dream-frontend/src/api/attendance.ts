@@ -128,11 +128,33 @@ export interface MarkAttendanceExceptionResponse {
   operationRecordId: string;
 }
 
+export interface OperationRecordDisplayDto {
+  lessonDate: string | null;
+  slotStartAt: string | null;
+  slotEndAt: string | null;
+  slotCount: number | null;
+  slotKind: string | null;
+  studentNickname: string | null;
+  teacherName: string | null;
+  subTeacherName: string | null;
+  className: string | null;
+  classShortName: string | null;
+  responsibility: string | null;
+  targetDate: string | null;
+  targetSlotStartAt: string | null;
+  targetStudentNickname: string | null;
+  isCrossFamily: boolean;
+  returnedToPool: boolean;
+  counts: Record<string, number> | null;
+  legacyFallbackText: string | null;
+}
+
 export interface OperationRecordNavigation {
-  studentProfileId?: string;
-  classId?: string;
-  timeslotId?: string;
-  lessonDate?: string;
+  studentProfileId?: string | null;
+  classId?: string | null;
+  teacherId?: string | null;
+  timeslotId?: string | null;
+  lessonDate?: string | null;
 }
 
 export interface OperationRecordItem {
@@ -141,17 +163,19 @@ export interface OperationRecordItem {
   operatorName: string;
   operatorRole: string;
   actionType: string;
+  cardVariant?: string;
   targetSummary: string;
   detailSummary: string;
   responsibleTeacherId: string | null;
   isUnder3h: boolean;
+  isPostStart?: boolean;
   isCrossGroupRescue: boolean;
   isCrossHighTier: boolean;
   origOwnerName: string | null;
   reason: string | null;
   createdAt: string;
+  display?: OperationRecordDisplayDto;
   navigation: OperationRecordNavigation;
-  contextJson?: Record<string, unknown> | null;
 }
 
 export interface MonitorRecordFacet {

@@ -81,7 +81,7 @@ describe('EntityDisplayCacheService (Unit Tests)', () => {
 
     const classFindByIds = jest.fn(async () => {
       return new Map<string, GroupClassRecord>([
-        ['cls1', { id: 'cls1', name: 'Phonics G2' } as GroupClassRecord],
+        ['cls1', { id: 'cls1', name: 'Phonics G2', shortName: 'PG2' } as GroupClassRecord],
       ]);
     });
 
@@ -135,9 +135,11 @@ describe('EntityDisplayCacheService (Unit Tests)', () => {
     );
     expect(teacherFindByIds).toHaveBeenCalledTimes(1);
 
-    expect((await service.getClassDisplayByIds(['cls1'])).get('cls1')?.className).toBe(
-      'Phonics G2'
-    );
+    expect((await service.getClassDisplayByIds(['cls1'])).get('cls1')).toEqual({
+      id: 'cls1',
+      className: 'Phonics G2',
+      shortName: 'PG2',
+    });
     expect((await service.getMonitorDisplayByIds(['mon1'])).get('mon1')?.displayName).toBe(
       'Monitor Lin'
     );

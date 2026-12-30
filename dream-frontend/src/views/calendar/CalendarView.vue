@@ -88,6 +88,7 @@ import {
   computePreScheduleDeadlineIso,
   computePreScheduleExpectedPoints,
   formatOtherPriceTiersReference,
+  hasUnder3hHeldSlot,
   isPreScheduleHoldColor,
 } from '../../utils/preSchedule';
 import { extractApiErrorCode, parseApiFormError } from '../../utils/apiError';
@@ -128,6 +129,11 @@ import AvailabilityContextSheet from '../../components/scheduling/AvailabilityCo
 import AvailabilityRulesSheet from '../../components/scheduling/AvailabilityRulesSheet.vue';
 import Step2TempDurationSheet from '../../components/scheduling/Step2TempDurationSheet.vue';
 import Step2DraftFooter from '../../components/scheduling/Step2DraftFooter.vue';
+import QuickTrialBookSheet, {
+  type PreselectedQuickTrialStudent,
+} from '../../components/scheduling/QuickTrialBookSheet.vue';
+import { getTeacherCellNameClasses } from '../../utils/scheduleNameDisplay';
+import { addMinutesToHm } from '../../utils/todayDispatch';
 
 const { t, tm, locale } = useI18n();
 const route = useRoute();
@@ -1003,6 +1009,28 @@ function resolveCellLabel(cell: CalendarGridCellDto): string {
   });
 }
 
+function isGroupWeekCell(cell: CalendarGridCellDto): boolean {
+  return cell.spanRows === 2 || cell.color === 'TEAL_GROUP' || Boolean(cell.classId);
+}
+
+function isSubbedWeekCell(cell: CalendarGridCellDto): boolean {
+  return (
+    cell.subRole === 'ORIGINAL' ||
+    cell.subRole === 'COVER' ||
+    cell.color === 'BLUE_SUBBED' ||
+    cell.color === 'PURPLE_SUB_COVER'
+  );
+}
+
+function resolveWeekCellNameClasses(cell: CalendarGridCellDto): string {
+  if (calendarStore.viewKind === 'STUDENT') {
+    const teacherName =
+      cell.currentTeacherName || cell.originalTeacherName || cell.teacherShortName;
+    if (teacherName) return getTeacherCellNameClasses(teacherName);
+  }
+  return 'text-[10px] leading-tight truncate';
+}
+
 function resolveCellBadge(cell: CalendarGridCellDto): string {
   if (cell.color === 'RENEWAL_HOLD' || isPreScheduleHoldColor(cell.color)) {
     return t('calendar.badges.hold');
@@ -1467,6 +1495,90 @@ function handleCellClick(cell: CalendarGridCellDto, dayWeekday?: number): void {
   modalError.value = '';
   coursewareNoteExpanded.value = {};
   cellSheetVisible.value = true;
+}
+
+// Shared QuickTrialBookSheet state (Teacher Calendar & Step 2 Temp 1v1)
+const quickTrialSheetVisible = ref(false);
+const quickTrialEntrySource = ref<'TEACHER_CALENDAR' | 'STEP2_TEMP'>('TEACHER_CALENDAR');
+const quickTrialLessonDate = ref('');
+const quickTrialSlotStartAt = ref('');
+const quickTrialMaxOpenSlots = ref(1);
+const quickTrialPreselectedStudent = ref<PreselectedQuickTrialStudent | null>(null);
+const quickTrialInitialStudentMode = ref<'EXISTING' | 'NEW_TRIAL'>('EXISTING');
+
+function computeMaxConsecutiveOpenInWeekGrid(lessonDate: string, slotStartAt: string): number {
+  const day = calendarStore.grid?.days.find((d) => d.lessonDate === lessonDate);
+  if (!day) return 1;
+  let count = 0;
+  let cursor: string | null = slotStartAt;
+  while (cursor && count < 4) {
+    if (day.cells[cursor]?.color !== 'GREEN_OPEN') break;
+    count += 1;
+    cursor = addMinutesToHm(cursor, 30);
+  }
+  return Math.max(1, count);
+}
+
+function openQuickTrialFromTeacherCalendar(): void {
+  if (!selectedCell.value || !calendarStore.targetId) return;
+  quickTrialEntrySource.value = 'TEACHER_CALENDAR';
+  quickTrialLessonDate.value = selectedCell.value.lessonDate;
+  quickTrialSlotStartAt.value = selectedCell.value.slotStartAt;
+  quickTrialMaxOpenSlots.value = computeMaxConsecutiveOpenInWeekGrid(
+    selectedCell.value.lessonDate,
+    selectedCell.value.slotStartAt
+  );
+  quickTrialPreselectedStudent.value = null;
+  quickTrialInitialStudentMode.value = 'EXISTING';
+  cellSheetVisible.value = false;
+  quickTrialSheetVisible.value = true;
+}
+
+function openQuickTrialFromStep2Temp(): void {
+  const slot = tempSelectedSlot.value;
+  if (!slot) return;
+  quickTrialEntrySource.value = 'STEP2_TEMP';
+  quickTrialLessonDate.value = slot.lessonDate;
+  quickTrialSlotStartAt.value = slot.slotStartAt;
+  quickTrialMaxOpenSlots.value = computeMaxConsecutiveOpenInWeekGrid(
+    slot.lessonDate,
+    slot.slotStartAt
+  );
+  quickTrialPreselectedStudent.value = selectedContextStudent.value
+    ? {
+        id: selectedContextStudent.value.id,
+        nickname: selectedContextStudent.value.nickname,
+        tiersByPrice: selectedContextStudent.value.tiersByPrice,
+      }
+    : null;
+  quickTrialInitialStudentMode.value = 'EXISTING';
+  tempSheetVisible.value = false;
+  quickTrialSheetVisible.value = true;
+}
+
+function openQuickTrialFromContextSheet(): void {
+  contextSheetVisible.value = false;
+  const firstOpenDay = calendarStore.grid?.days[0];
+  const slot = tempSelectedSlot.value;
+  const lessonDate = slot?.lessonDate || firstOpenDay?.lessonDate || '';
+  const slotStartAt = slot?.slotStartAt || '18:00';
+  quickTrialEntrySource.value = 'STEP2_TEMP';
+  quickTrialLessonDate.value = lessonDate;
+  quickTrialSlotStartAt.value = slotStartAt;
+  quickTrialMaxOpenSlots.value = lessonDate
+    ? computeMaxConsecutiveOpenInWeekGrid(lessonDate, slotStartAt)
+    : 1;
+  quickTrialPreselectedStudent.value = null;
+  quickTrialInitialStudentMode.value = 'NEW_TRIAL';
+  quickTrialSheetVisible.value = true;
+}
+
+async function handleQuickTrialSuccess(): Promise<void> {
+  quickTrialSheetVisible.value = false;
+  await calendarStore.fetchGrid({
+    kind: calendarStore.viewKind,
+    id: calendarStore.targetId,
+  });
 }
 
 function enterQuickBookMode(): void {
@@ -2623,6 +2735,7 @@ interface RecentUndoBannerState {
   scheduledCount: number;
   teacherId: string;
   snapshot: DraftSnapshot;
+  slots: Array<{ lessonDate: string; slotStartAt: string }>;
   wasBatch: boolean;
   expiresAt: number;
 }
@@ -2631,6 +2744,11 @@ const recentUndoBanner = ref<RecentUndoBannerState | null>(null);
 const recentUndoSecondsLeft = ref(0);
 const recentUndoSubmitting = ref(false);
 const recentUndoError = ref('');
+const recentUndoModalVisible = ref(false);
+const recentUndoPendingBanner = ref<RecentUndoBannerState | null>(null);
+const recentUndoRemainingMs = ref(0);
+const recentUndoHasUnder3h = ref(false);
+const recentUndoModalError = ref('');
 let recentUndoTimer: ReturnType<typeof setInterval> | null = null;
 
 const dismissedFixedUndoBatchId = ref<string | null>(null);
@@ -2677,20 +2795,15 @@ function formatUndoSlotLabel(slot: { lessonDate: string; slotStartAt: string }):
   return weekdayLabel ? `${mmdd} (${weekdayLabel}) ${slot.slotStartAt}` : `${mmdd} ${slot.slotStartAt}`;
 }
 
-function clearRecentUndoBanner(): void {
+function pauseRecentUndoTimer(): void {
   if (recentUndoTimer !== null) {
     clearInterval(recentUndoTimer);
     recentUndoTimer = null;
   }
-  recentUndoBanner.value = null;
-  recentUndoSecondsLeft.value = 0;
-  recentUndoError.value = '';
 }
 
-function startRecentUndoBanner(next: RecentUndoBannerState): void {
-  clearRecentUndoBanner();
-  recentUndoBanner.value = next;
-  recentUndoSecondsLeft.value = Math.max(0, Math.ceil((next.expiresAt - Date.now()) / 1000));
+function startRecentUndoTimerLoop(): void {
+  pauseRecentUndoTimer();
   recentUndoTimer = setInterval(() => {
     const current = recentUndoBanner.value;
     if (!current) {
@@ -2703,6 +2816,25 @@ function startRecentUndoBanner(next: RecentUndoBannerState): void {
       clearRecentUndoBanner();
     }
   }, 1000);
+}
+
+function clearRecentUndoBanner(): void {
+  pauseRecentUndoTimer();
+  recentUndoBanner.value = null;
+  recentUndoSecondsLeft.value = 0;
+  recentUndoError.value = '';
+  recentUndoModalVisible.value = false;
+  recentUndoPendingBanner.value = null;
+  recentUndoRemainingMs.value = 0;
+  recentUndoHasUnder3h.value = false;
+  recentUndoModalError.value = '';
+}
+
+function startRecentUndoBanner(next: RecentUndoBannerState): void {
+  clearRecentUndoBanner();
+  recentUndoBanner.value = next;
+  recentUndoSecondsLeft.value = Math.max(0, Math.ceil((next.expiresAt - Date.now()) / 1000));
+  startRecentUndoTimerLoop();
 }
 
 watch(
@@ -2723,13 +2855,48 @@ function openFixedUndoModal(): void {
   fixedUndoModalVisible.value = true;
 }
 
-async function handleRecentUndoReschedule(): Promise<void> {
+function handleRecentUndoReschedule(): void {
   const banner = recentUndoBanner.value;
   if (!banner || recentUndoSubmitting.value) return;
-  recentUndoSubmitting.value = true;
+  recentUndoRemainingMs.value = Math.max(0, banner.expiresAt - Date.now());
+  pauseRecentUndoTimer();
+  recentUndoPendingBanner.value = banner;
+  recentUndoHasUnder3h.value = hasUnder3hHeldSlot(
+    banner.slots.map((s) => ({ ...s, lessonStartAt: '' })),
+    calendarStore.grid?.serverNowMs ?? Date.now()
+  );
+  recentUndoModalError.value = '';
   recentUndoError.value = '';
+  recentUndoModalVisible.value = true;
+}
+
+function handleCancelRecentUndoModal(): void {
+  if (recentUndoSubmitting.value) return;
+  const remainingMs = recentUndoRemainingMs.value;
+  recentUndoModalVisible.value = false;
+  recentUndoModalError.value = '';
+  recentUndoPendingBanner.value = null;
+  if (!recentUndoBanner.value || remainingMs <= 0) {
+    clearRecentUndoBanner();
+    return;
+  }
+  recentUndoBanner.value = {
+    ...recentUndoBanner.value,
+    expiresAt: Date.now() + remainingMs,
+  };
+  recentUndoSecondsLeft.value = Math.max(1, Math.ceil(remainingMs / 1000));
+  startRecentUndoTimerLoop();
+}
+
+async function handleConfirmRecentUndo(): Promise<void> {
+  const banner = recentUndoPendingBanner.value;
+  if (!banner || recentUndoSubmitting.value) return;
+  recentUndoSubmitting.value = true;
+  recentUndoModalError.value = '';
   try {
-    await undoSchedulingBatch(banner.batchId, {});
+    await undoSchedulingBatch(banner.batchId, {
+      confirmUnder3h: recentUndoHasUnder3h.value,
+    });
     const { teacherId, snapshot, wasBatch } = banner;
     clearRecentUndoBanner();
     await Promise.all([
@@ -2741,36 +2908,11 @@ async function handleRecentUndoReschedule(): Promise<void> {
     calendarStore.restoreDraftSnapshot(snapshot);
   } catch (err: unknown) {
     if (extractApiErrorCode(err) === 'BATCH_UNDO_UNDER_3H_CONFIRM_REQUIRED') {
-      const fallbackBatch = calendarStore.grid?.latestUndoableFixedBatch;
-      fixedUndoPendingBatch.value =
-        fallbackBatch && fallbackBatch.batchId === banner.batchId
-          ? { ...fallbackBatch, hasUnder3h: true }
-          : {
-              batchId: banner.batchId,
-              teacherId: banner.teacherId,
-              teacherDisplayName: step2TeacherName.value,
-              studentProfileId: banner.snapshot.studentProfileId,
-              studentNickname:
-                studentNameMap.value.get(banner.snapshot.studentProfileId) ?? '',
-              createdAt: new Date().toISOString(),
-              expiresAt: new Date(banner.expiresAt).toISOString(),
-              originalScheduledCount: banner.scheduledCount,
-              undoableCount: banner.scheduledCount,
-              skippedCount: 0,
-              hasUnder3h: true,
-              replacedRenewalOrderId: null,
-              undoableSlots: [],
-            };
-      fixedUndoRestoreSnapshot.value = {
-        teacherId: banner.teacherId,
-        snapshot: banner.snapshot,
-        wasBatch: banner.wasBatch,
-      };
-      fixedUndoModalError.value = '';
-      fixedUndoModalVisible.value = true;
+      recentUndoHasUnder3h.value = true;
+      recentUndoModalError.value = '';
       return;
     }
-    recentUndoError.value = parseApiFormError(err).summary;
+    recentUndoModalError.value = parseApiFormError(err).summary;
   } finally {
     recentUndoSubmitting.value = false;
   }
@@ -3054,6 +3196,7 @@ async function handleSubmitDraftBatch(): Promise<void> {
         scheduledCount: result.scheduledCount,
         teacherId: submittedTeacherId,
         snapshot: capturedSnapshot,
+        slots: allSlots.map((s) => ({ lessonDate: s.lessonDate, slotStartAt: s.slotStartAt })),
         wasBatch,
         expiresAt: Date.now() + 30_000,
       });
@@ -4833,19 +4976,41 @@ onMounted(() => {
                         <div
                           v-else
                           :class="[
-                            'flex w-full items-center justify-between gap-0.5 rounded-md border px-1 text-left text-[10px] font-semibold leading-tight',
-                            day.cells[slotTime].spanRows === 2 ? 'h-[54px]' : 'h-[24px]',
+                            'relative flex w-full overflow-hidden rounded-md border px-1 text-left font-semibold',
+                            day.cells[slotTime].spanRows === 2
+                              ? 'h-[54px] flex-col justify-start gap-0.5 py-0.5'
+                              : 'h-[24px] items-center justify-center',
                             cellColorClasses(day.cells[slotTime]),
                             isFlashSlot(day.lessonDate, slotTime) ? 'animate-pulse ring-2 ring-emerald-500' : '',
                           ]"
                         >
-                          <span class="truncate">{{ resolveCellLabel(day.cells[slotTime]) }}</span>
-                          <span
-                            v-if="resolveCellBadge(day.cells[slotTime])"
-                            class="shrink-0 text-[9px] font-bold opacity-85"
-                          >
-                            {{ resolveCellBadge(day.cells[slotTime]) }}
-                          </span>
+                          <template v-if="isGroupWeekCell(day.cells[slotTime])">
+                            <span class="flex w-full items-center gap-0.5">
+                              <span class="shrink-0 rounded-sm bg-teal-600 px-1 text-[8px] font-bold leading-[11px] text-white">
+                                {{ t('calendar.badges.group') }}
+                              </span>
+                              <span
+                                v-if="isSubbedWeekCell(day.cells[slotTime])"
+                                class="shrink-0 rounded-sm bg-purple-600 px-0.5 text-[8px] font-bold leading-[11px] text-white"
+                              >
+                                {{ t('calendar.badges.sub') }}
+                              </span>
+                            </span>
+                            <span class="line-clamp-3 w-full break-all text-[9.5px] font-bold leading-[11px]">
+                              {{ resolveCellLabel(day.cells[slotTime]) }}
+                            </span>
+                          </template>
+                          <template v-else>
+                            <span :class="['max-w-full', resolveWeekCellNameClasses(day.cells[slotTime])]">
+                              {{ resolveCellLabel(day.cells[slotTime]) }}
+                            </span>
+                            <span
+                              v-if="resolveCellBadge(day.cells[slotTime])"
+                              class="pointer-events-none absolute right-0 top-0 rounded-bl bg-white/85 px-0.5 text-[8px] font-bold leading-none text-slate-800"
+                            >
+                              {{ resolveCellBadge(day.cells[slotTime]) }}
+                            </span>
+                          </template>
                         </div>
                       </template>
                       <span
@@ -4863,12 +5028,14 @@ onMounted(() => {
                           !gridMoveState?.targetKeys.has(`${day.lessonDate}|${slotTime}`)
                         "
                         :class="[
-                          'w-full rounded-md border px-1 text-left text-[10px] font-semibold leading-tight',
+                          'relative flex w-full overflow-hidden rounded-md border px-1 text-left font-semibold',
                           effectiveCellColor(day.cells[slotTime]) === 'GRAY_EXPIRED' ||
                           isExpiredNoLessonSlot(day.cells[slotTime], calendarStore.serverNowTickMs)
                             ? ''
                             : 'transition',
-                          day.cells[slotTime].spanRows === 2 ? 'h-[54px]' : 'h-[24px]',
+                          day.cells[slotTime].spanRows === 2
+                            ? 'h-[54px] flex-col justify-start gap-0.5 py-0.5'
+                            : 'h-[24px] items-center justify-center',
                           gridMoveState
                             ? gridMoveState.targetKeys.has(`${day.lessonDate}|${slotTime}`)
                               ? 'border-emerald-400 bg-emerald-100/90 text-emerald-900 ring-2 ring-inset ring-emerald-500 hover:bg-emerald-200'
@@ -4881,15 +5048,33 @@ onMounted(() => {
                         ]"
                         @click="handleCellClick(day.cells[slotTime])"
                       >
-                        <span class="flex items-center justify-between gap-0.5">
-                          <span class="truncate">{{ resolveCellLabel(day.cells[slotTime]) }}</span>
+                        <template v-if="isGroupWeekCell(day.cells[slotTime])">
+                          <span class="flex w-full items-center gap-0.5">
+                            <span class="shrink-0 rounded-sm bg-teal-600 px-1 text-[8px] font-bold leading-[11px] text-white">
+                              {{ t('calendar.badges.group') }}
+                            </span>
+                            <span
+                              v-if="isSubbedWeekCell(day.cells[slotTime])"
+                              class="shrink-0 rounded-sm bg-purple-600 px-0.5 text-[8px] font-bold leading-[11px] text-white"
+                            >
+                              {{ t('calendar.badges.sub') }}
+                            </span>
+                          </span>
+                          <span class="line-clamp-3 w-full break-all text-[9.5px] font-bold leading-[11px]">
+                            {{ resolveCellLabel(day.cells[slotTime]) }}
+                          </span>
+                        </template>
+                        <template v-else>
+                          <span :class="['max-w-full', resolveWeekCellNameClasses(day.cells[slotTime])]">
+                            {{ resolveCellLabel(day.cells[slotTime]) }}
+                          </span>
                           <span
                             v-if="resolveCellBadge(day.cells[slotTime])"
-                            class="shrink-0 text-[9px] font-bold opacity-85"
+                            class="pointer-events-none absolute right-0 top-0 rounded-bl bg-white/85 px-0.5 text-[8px] font-bold leading-none text-slate-800"
                           >
                             {{ resolveCellBadge(day.cells[slotTime]) }}
                           </span>
-                        </span>
+                        </template>
                       </button>
                     </template>
                   </div>
@@ -4991,8 +5176,44 @@ onMounted(() => {
                 : t(`calendar.colors.${selectedCell.color}`)
             }}
           </div>
-          <div v-if="selectedCell.classShortName" class="mt-0.5 text-[12px] text-slate-600">
-            {{ selectedCell.classShortName }}
+          <div
+            v-if="selectedCell.studentNickname || selectedCell.studentEnglishName"
+            data-testid="calendar-cell-full-student-name"
+            class="mt-0.5 break-words text-[12px] font-semibold text-slate-800"
+          >
+            {{ t('calendar.detailFullStudentLabel') }}:
+            {{ selectedCell.studentNickname || selectedCell.studentEnglishName }}
+          </div>
+          <div
+            v-if="selectedCell.originalTeacherName || selectedCell.currentTeacherName"
+            data-testid="calendar-cell-full-teacher-name"
+            class="mt-0.5 break-words text-[12px] text-slate-700"
+          >
+            {{ t('calendar.detailFullTeacherLabel') }}:
+            <template
+              v-if="
+                selectedCell.originalTeacherName &&
+                selectedCell.currentTeacherName &&
+                selectedCell.originalTeacherName !== selectedCell.currentTeacherName
+              "
+            >
+              {{ selectedCell.originalTeacherName }} → {{ selectedCell.currentTeacherName }}
+            </template>
+            <template v-else>
+              {{ selectedCell.currentTeacherName || selectedCell.originalTeacherName }}
+            </template>
+          </div>
+          <div
+            v-if="selectedCell.className || selectedCell.classShortName"
+            data-testid="calendar-cell-full-class-name"
+            class="mt-0.5 break-words text-[12px] text-slate-700"
+          >
+            <template v-if="selectedCell.className && selectedCell.classShortName">
+              {{ selectedCell.className }} ({{ selectedCell.classShortName }})
+            </template>
+            <template v-else>
+              {{ selectedCell.className || selectedCell.classShortName }}
+            </template>
           </div>
           <div v-if="selectedCell.monitorDisplayName" class="mt-0.5 text-[12px] text-slate-500">
             {{ selectedCell.monitorDisplayName }}
@@ -5252,6 +5473,20 @@ onMounted(() => {
             >
               {{ t('calendar.actions.quickBook') }}
             </DreamButton>
+            <DreamButton
+              v-if="
+                isStaff &&
+                !isFamilyTabMode &&
+                calendarStore.viewKind === 'TEACHER' &&
+                selectedCell.color === 'GREEN_OPEN'
+              "
+              variant="secondary"
+              :disabled="actionSubmitting"
+              data-testid="calendar-open-quick-trial-btn"
+              @click="openQuickTrialFromTeacherCalendar"
+            >
+              {{ t('quickTrial.openEntryBtn') }}
+            </DreamButton>
           </div>
         </template>
         <div
@@ -5474,6 +5709,7 @@ onMounted(() => {
       @select-student="handleSelectStep2Student"
       @select-class="handleSelectStep2Class"
       @clear-context="handleClearStep2Context"
+      @create-trial-student="openQuickTrialFromContextSheet"
       @search-query="handleContextSearchQuery"
     />
 
@@ -5493,6 +5729,29 @@ onMounted(() => {
       :error-message="tempSheetError"
       :is-parent-role="step2Role === 'parent'"
       @confirm-count="handleConfirmTempDuration"
+      @open-quick-trial="openQuickTrialFromStep2Temp"
+    />
+
+    <!-- Shared 3-in-1 Quick Trial Booking Sheet -->
+    <QuickTrialBookSheet
+      v-model:visible="quickTrialSheetVisible"
+      :entry-source="quickTrialEntrySource"
+      :teacher-id="calendarStore.targetId"
+      :teacher-display-name="step2TeacherName || ''"
+      :effective-price-tier-points="
+        (quickTrialLessonDate &&
+          calendarStore.grid?.dateEffectivePriceMap?.[quickTrialLessonDate]) ||
+        step2TeacherPriceTier ||
+        null
+      "
+      :lesson-date="quickTrialLessonDate"
+      :slot-start-at="quickTrialSlotStartAt"
+      :max-consecutive-open-slots="quickTrialMaxOpenSlots"
+      :can-pre-schedule-hold="isResponsibleForCurrentTeacher"
+      :is-cross-group-blocked="false"
+      :preselected-student="quickTrialPreselectedStudent"
+      :initial-student-mode="quickTrialInitialStudentMode"
+      @success="handleQuickTrialSuccess"
     />
 
     <!-- Batch submitted with student conflict warnings (informational, non-blocking) -->
@@ -5834,6 +6093,60 @@ onMounted(() => {
             @click="handleSubmitPreScheduleConfirm(false)"
           >
             {{ t('calendar.preSchedule.confirmSubmitBtn') }}
+          </DreamButton>
+        </div>
+      </template>
+    </DreamModal>
+
+    <!-- 30s In-Place Undo Confirmation Modal -->
+    <DreamModal
+      :visible="recentUndoModalVisible"
+      :title="t('calendar.step2.recentUndoModalTitle')"
+      :error-message="recentUndoModalError"
+      @update:visible="(v) => { if (!v) handleCancelRecentUndoModal(); }"
+    >
+      <div v-if="recentUndoPendingBanner" data-testid="recent-undo-confirm-modal" class="space-y-3 text-[13px] text-slate-700">
+        <p class="leading-relaxed">
+          {{ t('calendar.step2.recentUndoModalDesc', { count: recentUndoPendingBanner.scheduledCount }) }}
+        </p>
+
+        <ul
+          v-if="recentUndoPendingBanner.slots.length > 0"
+          class="max-h-44 space-y-1 overflow-y-auto rounded-xl border border-slate-200 bg-white p-2"
+        >
+          <li
+            v-for="slot in recentUndoPendingBanner.slots"
+            :key="`${slot.lessonDate}|${slot.slotStartAt}`"
+            class="rounded-lg bg-slate-50 px-2.5 py-1.5 font-mono text-[12px] font-medium text-slate-800"
+          >
+            {{ formatUndoSlotLabel(slot) }}
+          </li>
+        </ul>
+
+        <div
+          v-if="recentUndoHasUnder3h"
+          data-testid="recent-undo-under3h-warning"
+          class="rounded-xl border border-orange-300 bg-orange-50 px-3 py-2 text-[12px] font-medium leading-relaxed text-orange-900"
+        >
+          {{ t('calendar.step2.fixedUndoUnder3hWarning') }}
+        </div>
+      </div>
+      <template #footer>
+        <div class="flex items-center justify-end gap-2">
+          <DreamButton
+            variant="secondary"
+            :disabled="recentUndoSubmitting"
+            @click="handleCancelRecentUndoModal"
+          >
+            {{ t('calendar.step2.recentUndoCancelBtn') }}
+          </DreamButton>
+          <DreamButton
+            variant="primary"
+            :loading="recentUndoSubmitting"
+            data-testid="recent-undo-confirm-submit-btn"
+            @click="handleConfirmRecentUndo"
+          >
+            {{ t('calendar.step2.recentUndoConfirmBtn') }}
           </DreamButton>
         </div>
       </template>

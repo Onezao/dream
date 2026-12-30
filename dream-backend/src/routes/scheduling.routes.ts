@@ -9,6 +9,8 @@ import {
   IsoDateSchema,
   ParentBrowseGateService,
   PreScheduleSubmitConfigSchema,
+  QuickTrialBookingWorkflow,
+  QuickTrialBookSchema,
   SchedulingEngineService,
   SearchSchedulingStudentCandidatesQuerySchema,
   ShortIdSchema,
@@ -30,6 +32,7 @@ import { SchedulingController } from '../controllers/SchedulingController.js';
 
 export interface SchedulingRouteOptions {
   schedulingEngineService?: SchedulingEngineService;
+  quickTrialBookingWorkflow?: QuickTrialBookingWorkflow;
   availabilityBoardService?: AvailabilityBoardService;
   teacherProfileMapper?: TeacherProfileMapper;
   teacherPriceScheduleMapper?: TeacherPriceScheduleMapper;
@@ -114,6 +117,7 @@ export const schedulingRoutes: FastifyPluginAsync<SchedulingRouteOptions> = asyn
 ): Promise<void> => {
   const controller = new SchedulingController({
     schedulingEngineService: options?.schedulingEngineService,
+    quickTrialBookingWorkflow: options?.quickTrialBookingWorkflow,
     availabilityBoardService: options?.availabilityBoardService,
     teacherProfileMapper: options?.teacherProfileMapper,
     teacherPriceScheduleMapper: options?.teacherPriceScheduleMapper,
@@ -173,6 +177,17 @@ export const schedulingRoutes: FastifyPluginAsync<SchedulingRouteOptions> = asyn
       },
     },
     controller.quickBookAndOrder
+  );
+
+  server.post(
+    '/scheduling/quick-trial-book',
+    {
+      preHandler: [requireRole(['monitor', 'admin']), verifyActiveAccount],
+      schema: {
+        body: QuickTrialBookSchema,
+      },
+    },
+    controller.quickTrialBook
   );
 
   server.post(

@@ -92,22 +92,28 @@ export class AttendanceService {
     return defaultExecuteTx(fn);
   }
 
-  private async resolveOwnerMonitorId(
+  private async resolveOwner(
     ts: TimeslotRecord,
     client: PoolClient
-  ): Promise<string | null> {
+  ): Promise<{ monitorProfileId: string | null; monitorDisplayName: string | null }> {
     if (ts.slotKind === 'GROUP' && ts.classId && this.classOwnershipPort) {
       const cls = await this.classOwnershipPort.getClassOwnership(ts.classId, client);
-      return cls.monitorProfileId;
+      return {
+        monitorProfileId: cls.monitorProfileId,
+        monitorDisplayName: cls.monitorDisplayName ?? null,
+      };
     }
     if (ts.originalTeacherId && this.teacherOwnershipPort) {
       const info = await this.teacherOwnershipPort.getTeacherOwnership(
         ts.originalTeacherId,
         client
       );
-      return info.monitorProfileId;
+      return {
+        monitorProfileId: info.monitorProfileId,
+        monitorDisplayName: info.monitorDisplayName ?? null,
+      };
     }
-    return null;
+    return { monitorProfileId: null, monitorDisplayName: null };
   }
 
   /**
@@ -167,7 +173,8 @@ export class AttendanceService {
         );
       }
 
-      const ownerMonitorId = await this.resolveOwnerMonitorId(ts, client);
+      const owner = await this.resolveOwner(ts, client);
+      const ownerMonitorId = owner.monitorProfileId;
       let isCrossGroupRescue = false;
 
       if (actor.role === 'TEACHER') {
@@ -384,10 +391,20 @@ export class AttendanceService {
           responsibleTeacherId: attributedTeacherId,
           isUnder3h: hoursBefore < 3,
           isCrossGroupRescue,
+          origOwnerName: isCrossGroupRescue ? owner.monitorDisplayName : null,
           reason,
-          contextJson: returnedToPool
-            ? { timeslotId: ts.id, anomalyId, returnedToPool: true }
-            : { timeslotId: ts.id, anomalyId },
+          contextJson: {
+            timeslotId: ts.id,
+            anomalyId,
+            lessonDate: ts.lessonDate,
+            slotStartAt: ts.slotStartAt,
+            slotEndAt: ts.slotEndAt,
+            slotKind: ts.slotKind,
+            teacherId: attributedTeacherId,
+            studentProfileId: ts.actualStudentProfileId ?? ts.studentProfileId,
+            classId: ts.classId,
+            ...(returnedToPool ? { returnedToPool: true } : {}),
+          },
         },
         client
       );
@@ -472,7 +489,8 @@ export class AttendanceService {
         );
       }
 
-      const ownerMonitorId = await this.resolveOwnerMonitorId(ts, client);
+      const owner = await this.resolveOwner(ts, client);
+      const ownerMonitorId = owner.monitorProfileId;
       CrossMonitorRescueGuard.evaluate({
         actor,
         action: 'ANOMALY_REFUND_UNATTENDED',
@@ -545,7 +563,19 @@ export class AttendanceService {
           detailSummary: `Anomaly unattended refund (${input.responsibility})`,
           responsibleTeacherId: input.responsibility === 'TEACHER' ? attributedTeacherId : null,
           reason: input.reason,
-          contextJson: { timeslotId: ts.id, cancelledTicketId, anomalyId },
+          contextJson: {
+            timeslotId: ts.id,
+            cancelledTicketId,
+            anomalyId,
+            lessonDate: ts.lessonDate,
+            slotStartAt: ts.slotStartAt,
+            slotEndAt: ts.slotEndAt,
+            slotKind: ts.slotKind,
+            teacherId: attributedTeacherId,
+            studentProfileId: ts.actualStudentProfileId ?? ts.studentProfileId,
+            classId: ts.classId,
+            responsibility: input.responsibility,
+          },
         },
         client
       );

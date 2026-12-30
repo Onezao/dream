@@ -473,6 +473,21 @@
       "actionLabel": "Complete Payment",
       "emailSubject": "Reserved Slots Expiring Soon: {{studentName}}"
     },
+    "M4B_PRE_SCHEDULE_TRIAL_HOLDER_REMINDER": {
+      "title": "Unclaimed Trial Hold Expiring Soon",
+      "summary": "{{studentName}} · Releases {{deadlineAt}} · {{priceText}}",
+      "lead": "The reserved hold for unclaimed trial student {{studentName}} will automatically release at {{deadlineAt}}. Please follow up on payment and confirm the order.",
+      "bullets": [
+        { "key": "orderNo", "label": "Order No.", "value": "**{{orderNo}}**" },
+        { "key": "student", "label": "Student", "value": "**{{studentName}}**" },
+        { "key": "teacher", "label": "Teacher", "value": "**{{teacherName}}**" },
+        { "key": "schedule", "label": "Reserved Slots", "value": "**{{scheduleText}}**" },
+        { "key": "price", "label": "Rate & Total", "value": "**{{priceText}}**" },
+        { "key": "deadline", "label": "Auto-Release At", "value": "**{{deadlineAt}}**" }
+      ],
+      "actionLabel": "Follow Up & Confirm",
+      "emailSubject": "Unclaimed Trial Hold Expiring Soon: {{studentName}}"
+    },
     "M4B_PRE_SCHEDULE_UPDATED": {
       "title": "Pre-Scheduled Order Updated",
       "summary": "{{studentName}} · {{scheduleText}} · {{priceText}}",

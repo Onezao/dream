@@ -153,6 +153,9 @@ export interface TeacherWeeklyTemplateDto {
   updatedBy: string | null;
   createdAt: string;
   updatedAt: string;
+  teacherDisplayName?: string;
+  teacherStatus?: TeacherProfileStatus;
+  resignationDate?: string | null;
 }
 
 export interface MonitorProfileDto {

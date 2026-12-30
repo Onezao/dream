@@ -183,6 +183,16 @@
     </template>
 
     <button
+      v-if="role !== 'parent'"
+      type="button"
+      data-testid="context-create-trial-btn"
+      class="mt-3 flex h-11 w-full items-center justify-center gap-1.5 rounded-xl border border-indigo-300 bg-indigo-50 text-[14px] font-bold text-indigo-700 transition hover:bg-indigo-100"
+      @click="emit('create-trial-student')"
+    >
+      <span>{{ t('quickTrial.createTrialEntryBtn') }}</span>
+    </button>
+
+    <button
       type="button"
       data-testid="context-clear-btn"
       class="mt-3 flex h-11 w-full items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white text-[14px] font-semibold text-slate-800 transition hover:bg-slate-50"
@@ -230,6 +240,7 @@ const emit = defineEmits<{
   'select-student': [student: AvailabilityContextStudentDto];
   'select-class': [cls: AvailabilityContextClassDto];
   'clear-context': [];
+  'create-trial-student': [];
   'search-query': [query: string];
 }>();
 

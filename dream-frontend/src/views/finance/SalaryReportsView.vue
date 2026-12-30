@@ -10,6 +10,7 @@ import {
   DreamCard,
   DreamDrawerSelect,
   DreamFilterPills,
+  DreamModal,
   type DreamCardVariant,
   type DreamFilterOption,
   type DreamSelectOption,
@@ -169,46 +170,79 @@ async function fetchReports(): Promise<void> {
 onMounted(fetchReports);
 watch([onlyIrregular, selectedWeekStart], fetchReports);
 
+const showBatchReleaseModal = ref(false);
+const batchReleaseError = ref('');
+const releaseTargetReport = ref<TeacherSalaryReportDto | null>(null);
+const releaseSingleError = ref('');
+const archiveZeroTargetReport = ref<TeacherSalaryReportDto | null>(null);
+const archiveZeroError = ref('');
+
+function promptBatchRelease(): void {
+  if (!isPermanentSuperAdmin.value || draftReportIds.value.length === 0) return;
+  batchReleaseError.value = '';
+  showBatchReleaseModal.value = true;
+}
+
 async function handleBatchRelease(): Promise<void> {
   if (!isPermanentSuperAdmin.value || draftReportIds.value.length === 0) return;
   releasing.value = true;
+  batchReleaseError.value = '';
   pageError.value = '';
   try {
     await batchReleaseSalaryReports(draftReportIds.value);
+    showBatchReleaseModal.value = false;
     Toast({ message: t('m5.batchReleaseSuccessToast', { count: draftReportIds.value.length }) });
     await fetchReports();
   } catch (err) {
-    pageError.value = parseApiFormError(err).summary;
+    batchReleaseError.value = parseApiFormError(err).summary;
   } finally {
     releasing.value = false;
   }
 }
 
-async function handleQuickRelease(report: TeacherSalaryReportDto): Promise<void> {
+function promptQuickRelease(report: TeacherSalaryReportDto): void {
   if (!isPermanentSuperAdmin.value) return;
+  releaseSingleError.value = '';
+  releaseTargetReport.value = report;
+}
+
+async function handleQuickRelease(): Promise<void> {
+  const report = releaseTargetReport.value;
+  if (!isPermanentSuperAdmin.value || !report) return;
   actionBusyId.value = report.id;
+  releaseSingleError.value = '';
   pageError.value = '';
   try {
     await batchReleaseSalaryReports([report.id]);
+    releaseTargetReport.value = null;
     Toast({ message: t('m5.releaseSuccessToast') });
     await fetchReports();
   } catch (err) {
-    pageError.value = parseApiFormError(err).summary;
+    releaseSingleError.value = parseApiFormError(err).summary;
   } finally {
     actionBusyId.value = null;
   }
 }
 
-async function handleQuickArchiveZero(report: TeacherSalaryReportDto): Promise<void> {
+function promptQuickArchiveZero(report: TeacherSalaryReportDto): void {
   if (!isPermanentSuperAdmin.value) return;
+  archiveZeroError.value = '';
+  archiveZeroTargetReport.value = report;
+}
+
+async function handleQuickArchiveZero(): Promise<void> {
+  const report = archiveZeroTargetReport.value;
+  if (!isPermanentSuperAdmin.value || !report) return;
   actionBusyId.value = report.id;
+  archiveZeroError.value = '';
   pageError.value = '';
   try {
     await markSalaryPaid(report.id, {});
+    archiveZeroTargetReport.value = null;
     Toast({ message: t('m5.archiveZeroSuccessToast') });
     await fetchReports();
   } catch (err) {
-    pageError.value = parseApiFormError(err).summary;
+    archiveZeroError.value = parseApiFormError(err).summary;
   } finally {
     actionBusyId.value = null;
   }
@@ -388,7 +422,7 @@ function goDetail(id: string): void {
         </div>
 
         <div v-if="isPermanentSuperAdmin && draftReportIds.length > 0" class="flex justify-end">
-          <DreamButton variant="primary" :loading="releasing" @click="handleBatchRelease">
+          <DreamButton variant="primary" :loading="releasing" @click="promptBatchRelease">
             {{ t('m5.batchRelease', { count: draftReportIds.length }) }}
           </DreamButton>
         </div>
@@ -502,7 +536,7 @@ function goDetail(id: string): void {
               variant="compact-pill"
               tone="amber"
               :loading="actionBusyId === report.id"
-              @click.stop="handleQuickRelease(report)"
+              @click.stop="promptQuickRelease(report)"
             >
               {{ t('m5.releaseActionShort') }}
             </DreamButton>
@@ -511,7 +545,7 @@ function goDetail(id: string): void {
               variant="compact-pill"
               tone="neutral"
               :loading="actionBusyId === report.id"
-              @click.stop="handleQuickArchiveZero(report)"
+              @click.stop="promptQuickArchiveZero(report)"
             >
               {{ t('m5.archiveZeroShort') }}
             </DreamButton>
@@ -527,5 +561,70 @@ function goDetail(id: string): void {
         </DreamCard>
       </div>
     </div>
+
+    <!-- Batch Release Confirmation Modal -->
+    <DreamModal
+      v-model:visible="showBatchReleaseModal"
+      :title="t('m5.confirmBatchReleaseTitle')"
+      :error-message="batchReleaseError"
+    >
+      <p class="text-[14px] leading-relaxed text-slate-700">
+        {{ t('m5.confirmBatchReleaseDesc', { count: draftReportIds.length }) }}
+      </p>
+      <template #footer>
+        <div class="flex items-center justify-end gap-2">
+          <DreamButton variant="secondary" :disabled="releasing" @click="showBatchReleaseModal = false">
+            {{ t('m5.cancel') }}
+          </DreamButton>
+          <DreamButton variant="primary" :loading="releasing" @click="handleBatchRelease">
+            {{ releasing ? t('m5.submitting') : t('m5.confirmReleaseBtn') }}
+          </DreamButton>
+        </div>
+      </template>
+    </DreamModal>
+
+    <!-- Single Quick Release Confirmation Modal -->
+    <DreamModal
+      :visible="releaseTargetReport !== null"
+      :title="t('m5.confirmReleaseSingleTitle')"
+      :error-message="releaseSingleError"
+      @update:visible="(v) => { if (!v) releaseTargetReport = null; }"
+    >
+      <p class="text-[14px] leading-relaxed text-slate-700">
+        {{ t('m5.confirmReleaseSingleDesc', { teacher: releaseTargetReport ? resolveTeacherName(releaseTargetReport.teacherId) : '' }) }}
+      </p>
+      <template #footer>
+        <div class="flex items-center justify-end gap-2">
+          <DreamButton variant="secondary" :disabled="actionBusyId !== null" @click="releaseTargetReport = null">
+            {{ t('m5.cancel') }}
+          </DreamButton>
+          <DreamButton variant="primary" :loading="actionBusyId !== null" @click="handleQuickRelease">
+            {{ actionBusyId !== null ? t('m5.submitting') : t('m5.confirmReleaseBtn') }}
+          </DreamButton>
+        </div>
+      </template>
+    </DreamModal>
+
+    <!-- Quick Archive Zero Confirmation Modal -->
+    <DreamModal
+      :visible="archiveZeroTargetReport !== null"
+      :title="t('m5.confirmArchiveZeroBtn')"
+      :error-message="archiveZeroError"
+      @update:visible="(v) => { if (!v) archiveZeroTargetReport = null; }"
+    >
+      <p class="text-[14px] leading-relaxed text-slate-700">
+        {{ t('m5.confirmArchiveZeroDesc') }}
+      </p>
+      <template #footer>
+        <div class="flex items-center justify-end gap-2">
+          <DreamButton variant="secondary" :disabled="actionBusyId !== null" @click="archiveZeroTargetReport = null">
+            {{ t('m5.cancel') }}
+          </DreamButton>
+          <DreamButton variant="primary" :loading="actionBusyId !== null" @click="handleQuickArchiveZero">
+            {{ actionBusyId !== null ? t('m5.submitting') : t('m5.confirm') }}
+          </DreamButton>
+        </div>
+      </template>
+    </DreamModal>
   </div>
 </template>

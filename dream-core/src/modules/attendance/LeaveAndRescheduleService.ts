@@ -165,15 +165,26 @@ export class LeaveAndRescheduleService {
     return defaultExecuteTx(fn);
   }
 
+  private async resolveTeacherOwner(
+    teacherId: string | null,
+    client: PoolClient
+  ): Promise<{ monitorProfileId: string | null; monitorDisplayName: string | null }> {
+    if (!teacherId || !this.teacherOwnershipPort) {
+      return { monitorProfileId: null, monitorDisplayName: null };
+    }
+    const info = await this.teacherOwnershipPort.getTeacherOwnership(teacherId, client);
+    return {
+      monitorProfileId: info.monitorProfileId,
+      monitorDisplayName: info.monitorDisplayName ?? null,
+    };
+  }
+
   private async resolveTeacherOwnerMonitorId(
     teacherId: string | null,
     client: PoolClient
   ): Promise<string | null> {
-    if (!teacherId || !this.teacherOwnershipPort) {
-      return null;
-    }
-    const info = await this.teacherOwnershipPort.getTeacherOwnership(teacherId, client);
-    return info.monitorProfileId;
+    const owner = await this.resolveTeacherOwner(teacherId, client);
+    return owner.monitorProfileId;
   }
 
   private async assertParentOwnsTimeslots(
@@ -230,10 +241,11 @@ export class LeaveAndRescheduleService {
       }
 
       let isCrossGroupRescue = false;
-      const ownerMonitorId = await this.resolveTeacherOwnerMonitorId(
+      const teacherOwner = await this.resolveTeacherOwner(
         timeslots[0].originalTeacherId ?? null,
         client
       );
+      const ownerMonitorId = teacherOwner.monitorProfileId;
 
       if (actor.role === 'PARENT') {
         await this.assertParentOwnsTimeslots(timeslots, actor, client);
@@ -378,6 +390,8 @@ export class LeaveAndRescheduleService {
         }
       }
 
+      const firstLeaveTs = timeslots[0];
+      const lastLeaveTs = timeslots[timeslots.length - 1];
       const op = await this.operationRecordMapper.append(
         {
           operatorId: actor.accountId,
@@ -386,11 +400,26 @@ export class LeaveAndRescheduleService {
           actionType: isStudentAbsentDeduct ? 'STUDENT_ABSENT_DEDUCT' : 'ONE_ON_ONE_LEAVE',
           targetSummary: `1v1 x${timeslots.length}`,
           detailSummary: `${isStudentAbsentDeduct ? 'Deducted' : 'Returned'} ${timeslots.length} slot(s)`,
-          responsibleTeacherId: timeslots[0].originalTeacherId,
+          responsibleTeacherId: firstLeaveTs.originalTeacherId,
           isUnder3h: hasUnder3h,
           isCrossGroupRescue,
+          origOwnerName: isCrossGroupRescue ? teacherOwner.monitorDisplayName : null,
           reason,
-          contextJson: mergePostStartContext({ timeslotIds: uniqueIds }, postStartResult),
+          contextJson: mergePostStartContext(
+            {
+              timeslotIds: uniqueIds,
+              lessonDate: firstLeaveTs.lessonDate,
+              slotStartAt: firstLeaveTs.slotStartAt,
+              slotEndAt: lastLeaveTs.slotEndAt,
+              slotCount: timeslots.length,
+              slotKind: firstLeaveTs.slotKind,
+              studentProfileId:
+                firstLeaveTs.actualStudentProfileId ?? firstLeaveTs.studentProfileId,
+              classId: firstLeaveTs.classId,
+              teacherId: firstLeaveTs.originalTeacherId,
+            },
+            postStartResult
+          ),
         },
         client
       );
@@ -752,6 +781,11 @@ export class LeaveAndRescheduleService {
     );
 
     const hoursBefore = computeHoursBeforeStart(ts.lessonStartAt, now);
+    const groupOrigOwnerName =
+      isCrossGroupRescue && this.classOwnershipPort
+        ? ((await this.classOwnershipPort.getClassOwnership(ts.classId, client))
+            .monitorDisplayName ?? null)
+        : null;
     const op = await this.operationRecordMapper.append(
       {
         operatorId: actor.accountId,
@@ -763,9 +797,19 @@ export class LeaveAndRescheduleService {
         responsibleTeacherId: teacherId,
         isUnder3h: hoursBefore < 3,
         isCrossGroupRescue,
+        origOwnerName: groupOrigOwnerName,
         reason,
         contextJson: mergePostStartContext(
-          { timeslotIds: [ts.id], classId: ts.classId },
+          {
+            timeslotIds: [ts.id],
+            origLessonDate: ts.lessonDate,
+            origSlotStartAt: ts.slotStartAt,
+            targetLessonDate: slot60.first.lessonDate,
+            targetSlotStartAt: slot60.first.slotStartAt,
+            slotCount: 1,
+            classId: ts.classId,
+            teacherId,
+          },
           postStartResult
         ),
       },
@@ -823,10 +867,11 @@ export class LeaveAndRescheduleService {
       }
 
       let isCrossGroupRescue = false;
-      const ownerMonitorId = await this.resolveTeacherOwnerMonitorId(
+      const teacherOwner = await this.resolveTeacherOwner(
         timeslots[0].originalTeacherId ?? null,
         client
       );
+      const ownerMonitorId = teacherOwner.monitorProfileId;
 
       if (actor.role === 'PARENT') {
         if (timeslots.length > 1) {
@@ -1043,6 +1088,7 @@ export class LeaveAndRescheduleService {
         );
       }
 
+      const firstMoveTs = timeslots[0];
       const op = await this.operationRecordMapper.append(
         {
           operatorId: actor.accountId,
@@ -1054,8 +1100,22 @@ export class LeaveAndRescheduleService {
           responsibleTeacherId: teacherId,
           isUnder3h: hasUnder3h,
           isCrossGroupRescue,
+          origOwnerName: isCrossGroupRescue ? teacherOwner.monitorDisplayName : null,
           reason,
-          contextJson: mergePostStartContext({ timeslotIds: uniqueIds }, postStartResult),
+          contextJson: mergePostStartContext(
+            {
+              timeslotIds: uniqueIds,
+              origLessonDate: firstMoveTs.lessonDate,
+              origSlotStartAt: firstMoveTs.slotStartAt,
+              targetLessonDate: input.targetLessonDate,
+              targetSlotStartAt: input.targetSlotStartAt,
+              slotCount: timeslots.length,
+              studentProfileId:
+                firstMoveTs.actualStudentProfileId ?? firstMoveTs.studentProfileId,
+              teacherId,
+            },
+            postStartResult
+          ),
         },
         client
       );
@@ -1210,7 +1270,11 @@ export class LeaveAndRescheduleService {
           contextJson: mergePostStartContext(
             {
               timeslotId: ts.id,
+              fromStudentProfileId: currentStudentId,
               toStudentProfileId: input.targetStudentProfileId,
+              lessonDate: ts.lessonDate,
+              slotStartAt: ts.slotStartAt,
+              teacherId: ts.originalTeacherId,
               isCrossFamily,
             },
             postStartResult
@@ -1314,7 +1378,8 @@ export class LeaveAndRescheduleService {
         }
       }
 
-      const ownerMonitorId = await this.resolveTeacherOwnerMonitorId(input.teacherId, client);
+      const teacherOwner = await this.resolveTeacherOwner(input.teacherId, client);
+      const ownerMonitorId = teacherOwner.monitorProfileId;
       let isCrossGroupRescue = false;
 
       if (actor.role === 'MONITOR') {
@@ -1462,9 +1527,13 @@ export class LeaveAndRescheduleService {
             (ts) => ts.lessonStartAt && computeHoursBeforeStart(ts.lessonStartAt, now) < 3
           ),
           isCrossGroupRescue,
+          origOwnerName: isCrossGroupRescue ? teacherOwner.monitorDisplayName : null,
           reason: input.reason,
           contextJson: mergePostStartContext(
             {
+              teacherId: input.teacherId,
+              lessonDate: input.lessonDate,
+              slotCount: uniqueSlotStarts.length,
               leaveRequestId,
               affectedTimeslotIds,
               idleSlotStarts,
@@ -1895,6 +1964,8 @@ export class LeaveAndRescheduleService {
           detailSummary: `Resumed ${resumedTimeslotIds.length} scheduled, ${restoredIdleSlots.length} idle; kept ${skippedAssignedTimeslotIds.length} assigned`,
           responsibleTeacherId: input.teacherId,
           contextJson: {
+            teacherId: input.teacherId,
+            lessonDate: input.lessonDate,
             resumedTimeslotIds,
             skippedAssignedTimeslotIds,
             restoredIdleSlots,

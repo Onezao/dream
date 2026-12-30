@@ -32,6 +32,14 @@ import type {
   TimeslotRecord,
 } from './orders.types.js';
 
+export interface TrialHolderReminderTelemetryEvent {
+  event: 'pre_schedule_reminder.trial_holder_dispatched';
+  orderId: string | null;
+  holderAccountId: string | null;
+  kind: 'ONE_ON_ONE' | 'GROUP';
+  businessView: BusinessView;
+}
+
 export interface AutoRenewalNotificationAdapterDeps {
   db?: DatabaseService;
   notificationCenterService: M4NotificationPort;
@@ -44,6 +52,7 @@ export interface AutoRenewalNotificationAdapterDeps {
   adminAccountMapper?: AdminAccountMapper;
   priceTierMapper?: PriceTierMapper;
   entityDisplayCacheService?: EntityDisplayCacheService;
+  onTelemetryEvent?: (event: TrialHolderReminderTelemetryEvent) => void;
   logger?: Pick<Console, 'error'>;
 }
 
@@ -134,7 +143,10 @@ function buildScheduleFromTimeslots(
   };
 }
 
-function resolveTemplateKey(type: AutoRenewalNotificationEvent['type']): NotificationTemplateKey {
+function resolveTemplateKey(
+  type: AutoRenewalNotificationEvent['type'],
+  isTrialNoParentReminder = false
+): NotificationTemplateKey {
   switch (type) {
     case 'FIRST_BILL':
       return 'M2A_RENEWAL_FIRST_BILL';
@@ -173,7 +185,9 @@ function resolveTemplateKey(type: AutoRenewalNotificationEvent['type']): Notific
     case 'PRE_SCHEDULE_CREATED':
       return 'M4B_PRE_SCHEDULE_CREATED';
     case 'PRE_SCHEDULE_REMINDER':
-      return 'M4B_PRE_SCHEDULE_REMINDER';
+      return isTrialNoParentReminder
+        ? 'M4B_PRE_SCHEDULE_TRIAL_HOLDER_REMINDER'
+        : 'M4B_PRE_SCHEDULE_REMINDER';
     case 'PRE_SCHEDULE_UPDATED':
       return 'M4B_PRE_SCHEDULE_UPDATED';
     case 'PRE_SCHEDULE_PARENT_CANCELLED':
@@ -227,6 +241,7 @@ export class AutoRenewalNotificationAdapter implements AutoRenewalNotificationPo
   private readonly adminAccountMapper: AdminAccountMapper;
   private readonly priceTierMapper: PriceTierMapper;
   private readonly entityDisplayCacheService?: EntityDisplayCacheService;
+  private readonly onTelemetryEvent?: (event: TrialHolderReminderTelemetryEvent) => void;
   private readonly logger: Pick<Console, 'error'>;
 
   constructor(deps: AutoRenewalNotificationAdapterDeps) {
@@ -241,6 +256,7 @@ export class AutoRenewalNotificationAdapter implements AutoRenewalNotificationPo
     this.adminAccountMapper = deps.adminAccountMapper ?? new AdminAccountMapper(deps.db);
     this.priceTierMapper = deps.priceTierMapper ?? new PriceTierMapper(deps.db);
     this.entityDisplayCacheService = deps.entityDisplayCacheService;
+    this.onTelemetryEvent = deps.onTelemetryEvent;
     this.logger = deps.logger ?? console;
   }
 
@@ -274,6 +290,26 @@ export class AutoRenewalNotificationAdapter implements AutoRenewalNotificationPo
         this.notificationCenterService.enqueueInTx(client, items)
       );
       await this.notificationCenterService.flushPostCommit(handle);
+
+      if (
+        this.onTelemetryEvent &&
+        event.type === 'PRE_SCHEDULE_REMINDER' &&
+        (!event.parentAccountId || event.isTrialNoParent === true)
+      ) {
+        for (const item of items) {
+          try {
+            this.onTelemetryEvent({
+              event: 'pre_schedule_reminder.trial_holder_dispatched',
+              orderId: event.orderId ?? null,
+              holderAccountId: item.recipientAccountId ?? null,
+              kind: event.kind,
+              businessView: item.businessView,
+            });
+          } catch {
+            // Telemetry must never break notification dispatch
+          }
+        }
+      }
     } catch (error) {
       this.logger.error('[AutoRenewalNotification] dispatch failed', {
         type: event.type,
@@ -350,7 +386,9 @@ export class AutoRenewalNotificationAdapter implements AutoRenewalNotificationPo
     }
 
     let adminAccountId: string | null = null;
-    if (event.type === 'PROOF_PENDING_URGENT') {
+    const isTrialNoParentPreScheduleReminder =
+      event.type === 'PRE_SCHEDULE_REMINDER' && (!parentAccountId || event.isTrialNoParent === true);
+    if (event.type === 'PROOF_PENDING_URGENT' || isTrialNoParentPreScheduleReminder) {
       const admin = await this.adminAccountMapper.findPermanentPrimaryActive();
       adminAccountId = admin?.accountId ?? null;
     }
@@ -445,11 +483,16 @@ export class AutoRenewalNotificationAdapter implements AutoRenewalNotificationPo
       scheduleSummary: event.reason,
     };
 
-    const templateKey = resolveTemplateKey(event.type);
+    const templateKey = resolveTemplateKey(event.type, isTrialNoParentPreScheduleReminder);
     const cycleStart = order?.renewalCycleStart ?? event.cycleStart ?? null;
     const isPreScheduled =
       order?.source === 'PRE_SCHEDULED' || event.type.startsWith('PRE_SCHEDULE_');
-    const dedupKey = this.buildDedupKey(event, cycleStart, isPreScheduled);
+    const dedupKey = this.buildDedupKey(
+      event,
+      cycleStart,
+      isPreScheduled,
+      isTrialNoParentPreScheduleReminder
+    );
     const cardSurface = cardSurfaceFor(event.type);
     const route = event.orderId ? `/orders/${event.orderId}` : '/workspace/ops-todos';
 
@@ -579,8 +622,21 @@ export class AutoRenewalNotificationAdapter implements AutoRenewalNotificationPo
         add(event.teacherMonitorAccountId ?? null, 'MONITOR', true);
         add(holderAccountId, 'MONITOR', true);
         break;
-      case 'PRE_SCHEDULE_CREATED':
       case 'PRE_SCHEDULE_REMINDER':
+        if (!parentAccountId || event.isTrialNoParent === true) {
+          // Parentless trial HOLD: remind the holder in-app (WARNING_YELLOW, email: false)
+          // routed dynamically to ADMIN when holder is the permanent primary active admin.
+          const holderView: BusinessView =
+            holderAccountId && adminAccountId && holderAccountId === adminAccountId
+              ? 'ADMIN'
+              : 'MONITOR';
+          add(holderAccountId, holderView, false);
+        } else if (event.kind === 'ONE_ON_ONE') {
+          // Formal parent only (Email + in-app light yellow card); zero teacher notification.
+          add(parentAccountId, 'PARENT', true);
+        }
+        break;
+      case 'PRE_SCHEDULE_CREATED':
       case 'PRE_SCHEDULE_UPDATED':
         // Formal parent only (Email + in-app light yellow card); zero teacher notification.
         if (event.kind === 'ONE_ON_ONE') {
@@ -608,7 +664,8 @@ export class AutoRenewalNotificationAdapter implements AutoRenewalNotificationPo
   private buildDedupKey(
     event: AutoRenewalNotificationEvent,
     cycleStart: string | null,
-    isPreScheduled = false
+    isPreScheduled = false,
+    isTrialNoParentPreScheduleReminder = false
   ): string {
     if (isPreScheduled) {
       const orderAnchor = event.orderId ?? event.targetKey;
@@ -616,7 +673,9 @@ export class AutoRenewalNotificationAdapter implements AutoRenewalNotificationPo
         case 'PRE_SCHEDULE_CREATED':
           return `PRE_SCHED_CREATED:${orderAnchor}`;
         case 'PRE_SCHEDULE_REMINDER':
-          return `PRE_SCHED_REMIND:${orderAnchor}`;
+          return isTrialNoParentPreScheduleReminder
+            ? `PRE_SCHED_REMIND:${orderAnchor}:HOLDER`
+            : `PRE_SCHED_REMIND:${orderAnchor}`;
         case 'PRE_SCHEDULE_UPDATED':
           return `PRE_SCHED_UPDATED:${orderAnchor}:${event.editVersion ?? 0}`;
         case 'PRE_SCHEDULE_PARENT_CANCELLED':

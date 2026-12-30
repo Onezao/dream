@@ -884,15 +884,15 @@ describe('M2A Auto-Renewal Data Layer (DI White-Box)', () => {
       expect(sql).toContain('FROM dream.timeslots ts');
       expect(sql).toContain('COALESCE(ts.current_teacher_id, ts.original_teacher_id)');
       expect(sql).toContain('o.status = $3');
-      expect(sql).toContain('o.student_profile_id = $4');
-      expect(sql).toContain('o.order_kind = $5');
+      expect(sql).toContain('o.order_kind = $4');
+      expect(sql).toContain('o.student_profile_id = $5');
       expect(sql).toContain('ORDER BY o.created_at DESC, o.id DESC');
       expect(mockDb.executeQuery.mock.calls[0][1]).toEqual([
         'mon000000001',
         'mpr000000001',
         'PENDING_CONFIRM',
-        'stu000000001',
         'ONE_ON_ONE',
+        'stu000000001',
         20,
         5,
       ]);

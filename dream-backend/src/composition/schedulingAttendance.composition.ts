@@ -132,6 +132,7 @@ export function createM3Services(deps: M3CompositionDeps): {
     teacherProfileMapper: deps.teacherProfileMapper,
     classMapper: deps.classMapper,
     studentProfileMapper: deps.studentProfileMapper,
+    entityDisplayCacheService: deps.entityDisplayCacheService,
   });
 
   const attendanceTeacherPricingPort = new AttendanceTeacherPricingAdapter({
@@ -209,6 +210,7 @@ export function createM3Services(deps: M3CompositionDeps): {
     orderDeductionPort,
     classSchedulePort,
     teacherOwnershipPort: attendanceOwnershipPort,
+    classOwnershipPort: attendanceOwnershipPort,
     notificationPort: schedulingNotificationPort,
     autoRenewalNotificationPort: deps.autoRenewalNotificationPort,
     trialForceSubmitAuditPort: deps.trialForceSubmitAuditPort,

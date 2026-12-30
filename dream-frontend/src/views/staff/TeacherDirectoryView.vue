@@ -22,16 +22,12 @@ import DreamFilterPills from '../../components/ui/DreamFilterPills.vue';
 import DreamFormInput from '../../components/ui/DreamFormInput.vue';
 import DreamModal from '../../components/ui/DreamModal.vue';
 import type { DreamCardVariant, DreamFilterOption } from '../../components/ui/uiTokens';
-import { extractApiErrorCode, parseApiFormError } from '../../utils/apiError';
+import { parseApiFormError, extractApiErrorCode } from '../../utils/apiError';
 import { getActiveFormalChildrenFromContext } from '../../utils/parentOpenClasses';
-import { ALL_36_SLOTS } from '../../utils/schedulingStep2';
 import { getPrivateReadUrl } from '../../api/file';
 import {
   createAdminTeacher,
   createMonitorTeacher,
-  getAdminTeacherWeeklyTemplate,
-  getMonitorTeacherWeeklyTemplate,
-  getMyWeeklyTemplate,
   getPublicTeachers,
   getTeacherClassinQrKey,
   ImageUploadValidationError,
@@ -42,10 +38,7 @@ import {
   resignAdminTeacher,
   scheduleTeacherPrice,
   updateAdminTeacher,
-  updateAdminTeacherWeeklyTemplate,
   updateMonitorTeacher,
-  updateMonitorTeacherWeeklyTemplate,
-  updateMyWeeklyTemplate,
   updateTeacherImmediatePrice,
   uploadOriginalImageAsset,
   uploadProportionalWebpAsset,
@@ -55,7 +48,6 @@ import {
   type PendingTeacherPriceScheduleSummary,
   type PriceTierDto,
   type PublicTeacherCardDto,
-  type SlotsByDayMap,
   type StaffAccountLookupResult,
   type TeacherProfileDto,
 } from '../../api/staff';
@@ -82,24 +74,6 @@ function openParentTeacherSchedule(teacherId: string): void {
       mode: 'parent-teacher-book',
     },
   });
-}
-
-const TIME_SLOTS = ALL_36_SLOTS;
-const WEEKDAYS: Array<keyof SlotsByDayMap> = ['1', '2', '3', '4', '5', '6', '7'];
-const WEEKDAY_KEYS: Array<keyof SlotsByDayMap> = ['1', '2', '3', '4', '5'];
-const copySourceDay = ref<(typeof WEEKDAYS)[number]>('1');
-const copySourceDayOptions = computed(() =>
-  WEEKDAYS.map((day) => ({
-    value: day,
-    label: t(`staff.weekdays.${day}`),
-  }))
-);
-
-function onCopySourceDayChange(value: string): void {
-  const matched = WEEKDAYS.find((day) => day === value);
-  if (matched) {
-    copySourceDay.value = matched;
-  }
 }
 
 const viewMode = computed<'admin' | 'monitor' | 'teacher' | 'parent'>(() => {
@@ -406,26 +380,6 @@ const isTeacherEmailStale = computed(() => {
   return Boolean(current && teacherLookupResult.value && teacherVerifiedEmail.value !== current);
 });
 
-// Weekly template editor
-const showTemplateEditor = ref(false);
-const templateTeacherId = ref<string | null>(null);
-const templateTeacherName = ref('');
-const templateVersion = ref(0);
-const templateErrorMessage = ref('');
-const showStaleTemplateRefresh = ref(false);
-const showTemplateConflictConfirm = ref(false);
-const templateConflictError = ref('');
-const templateConflictSummary = ref({ conflictCount: 0, closedSlotCount: 0 });
-const slotsByDay = ref<SlotsByDayMap>({
-  '1': [],
-  '2': [],
-  '3': [],
-  '4': [],
-  '5': [],
-  '6': [],
-  '7': [],
-});
-
 // Pricing / resignation modal
 const showPricingModal = ref(false);
 const pricingTeacherId = ref<string | null>(null);
@@ -479,10 +433,6 @@ const resignDateOptions = computed(() => {
   }
   return options;
 });
-
-function createEmptySlots(): SlotsByDayMap {
-  return { '1': [], '2': [], '3': [], '4': [], '5': [], '6': [], '7': [] };
-}
 
 function formatTierLabel(
   points?: number | null,
@@ -850,16 +800,8 @@ async function loadData(): Promise<void> {
   errorMessage.value = '';
   try {
     if (viewMode.value === 'teacher') {
-      const tpl = await getMyWeeklyTemplate();
-      templateTeacherId.value = null;
-      templateTeacherName.value = '';
-      templateErrorMessage.value = '';
-      showStaleTemplateRefresh.value = false;
-      showTemplateConflictConfirm.value = false;
-      templateConflictError.value = '';
-      slotsByDay.value = tpl.slotsByDay;
-      templateVersion.value = tpl.version;
-      showTemplateEditor.value = true;
+      void router.replace('/teacher/availability');
+      return;
     } else if (viewMode.value === 'admin') {
       const priceTierStore = usePriceTierStore();
       const [teachers, tiers, monitorList] = await Promise.all([
@@ -1284,165 +1226,12 @@ function openTeacherWeekSchedule(teacher: TeacherProfileDto, event?: MouseEvent)
   });
 }
 
-async function openTeacherTemplate(teacherId: string): Promise<void> {
-  loading.value = true;
-  errorMessage.value = '';
-  templateErrorMessage.value = '';
-  showStaleTemplateRefresh.value = false;
-  showTemplateConflictConfirm.value = false;
-  templateConflictError.value = '';
-  templateConflictSummary.value = { conflictCount: 0, closedSlotCount: 0 };
-  try {
-    const tpl =
-      viewMode.value === 'monitor'
-        ? await getMonitorTeacherWeeklyTemplate(teacherId)
-        : await getAdminTeacherWeeklyTemplate(teacherId);
-    templateTeacherId.value = teacherId;
-    templateTeacherName.value =
-      staffTeachers.value.find((item) => item.id === teacherId)?.displayName ?? '';
-    slotsByDay.value = tpl.slotsByDay ?? createEmptySlots();
-    templateVersion.value = tpl.version;
-    showTemplateEditor.value = true;
-  } catch (err) {
-    errorMessage.value = err instanceof Error ? err.message : t('common.loadFailed');
-  } finally {
-    loading.value = false;
-  }
-}
-
-function isSlotSelected(day: keyof SlotsByDayMap, slot: string): boolean {
-  return slotsByDay.value[day]?.includes(slot) ?? false;
-}
-
-function toggleSlot(day: keyof SlotsByDayMap, slot: string): void {
-  const current = slotsByDay.value[day] ?? [];
-  if (current.includes(slot)) {
-    slotsByDay.value = {
-      ...slotsByDay.value,
-      [day]: current.filter((item) => item !== slot),
-    };
-  } else {
-    slotsByDay.value = {
-      ...slotsByDay.value,
-      [day]: [...current, slot].sort(),
-    };
-  }
-}
-
-function copyDaySlotsTo(
-  sourceDay: keyof SlotsByDayMap,
-  targetDays: Array<keyof SlotsByDayMap>
-): void {
-  const source = slotsByDay.value[sourceDay] ?? [];
-  const next: SlotsByDayMap = { ...slotsByDay.value };
-  for (const day of targetDays) {
-    next[day] = [...source];
-  }
-  slotsByDay.value = next;
-}
-
-function copyDayToWeekdays(day: keyof SlotsByDayMap): void {
-  copyDaySlotsTo(day, WEEKDAY_KEYS);
-}
-
-function copyDayToFullWeek(day: keyof SlotsByDayMap): void {
-  copyDaySlotsTo(day, WEEKDAYS);
-}
-
-async function fetchCurrentWeeklyTemplate() {
-  if (viewMode.value === 'teacher') {
-    return getMyWeeklyTemplate();
-  }
-  if (viewMode.value === 'monitor') {
-    return getMonitorTeacherWeeklyTemplate(templateTeacherId.value!);
-  }
-  return getAdminTeacherWeeklyTemplate(templateTeacherId.value!);
-}
-
-async function refreshWeeklyTemplate(): Promise<void> {
-  saving.value = true;
-  templateErrorMessage.value = '';
-  templateConflictError.value = '';
-  try {
-    const tpl = await fetchCurrentWeeklyTemplate();
-    slotsByDay.value = tpl.slotsByDay ?? createEmptySlots();
-    templateVersion.value = tpl.version;
-    showStaleTemplateRefresh.value = false;
-    showTemplateConflictConfirm.value = false;
-  } catch (err) {
-    const parsed = parseApiFormError(err);
-    templateErrorMessage.value =
-      parsed.summary || (err instanceof Error ? err.message : t('common.loadFailed'));
-  } finally {
-    saving.value = false;
-  }
-}
-
-async function saveWeeklyTemplate(confirmConflicts = false): Promise<void> {
-  const confirmed = confirmConflicts === true;
-  saving.value = true;
-  errorMessage.value = '';
-  successMessage.value = '';
-  templateErrorMessage.value = '';
-  templateConflictError.value = '';
-  showStaleTemplateRefresh.value = false;
-  try {
-    const updated =
-      viewMode.value === 'teacher'
-        ? await updateMyWeeklyTemplate(slotsByDay.value, templateVersion.value, confirmed)
-        : viewMode.value === 'monitor'
-          ? await updateMonitorTeacherWeeklyTemplate(
-              templateTeacherId.value!,
-              slotsByDay.value,
-              templateVersion.value,
-              confirmed
-            )
-          : await updateAdminTeacherWeeklyTemplate(
-              templateTeacherId.value!,
-              slotsByDay.value,
-              templateVersion.value,
-              confirmed
-            );
-    slotsByDay.value = updated.slotsByDay;
-    templateVersion.value = updated.version;
-    showTemplateConflictConfirm.value = false;
-    successMessage.value = t('staff.templateSaved');
-    if (viewMode.value === 'admin' || viewMode.value === 'monitor') {
-      showTemplateEditor.value = false;
-    }
-  } catch (err) {
-    const code = extractApiErrorCode(err);
-    if (code === 'WEEKLY_TEMPLATE_CONFLICTS') {
-      const errData = err as {
-        response?: {
-          data?: { details?: { conflictCount?: unknown; closedSlotCount?: unknown } };
-        };
-        details?: { conflictCount?: unknown; closedSlotCount?: unknown };
-      };
-      const details = errData?.response?.data?.details ?? errData?.details;
-      const conflictCount = typeof details?.conflictCount === 'number' ? details.conflictCount : 0;
-      const closedSlotCount =
-        typeof details?.closedSlotCount === 'number' ? details.closedSlotCount : 0;
-      templateConflictSummary.value = { conflictCount, closedSlotCount };
-      showTemplateConflictConfirm.value = true;
-      return;
-    }
-    if (code === 'STALE_DATA_CONFLICT') {
-      showTemplateConflictConfirm.value = false;
-      showStaleTemplateRefresh.value = true;
-      templateErrorMessage.value = t('staff.staleTemplateConflictHint');
-      return;
-    }
-    const parsed = parseApiFormError(err);
-    const msg = parsed.summary || (err instanceof Error ? err.message : t('common.saveFailed'));
-    if (showTemplateConflictConfirm.value) {
-      templateConflictError.value = msg;
-    } else {
-      templateErrorMessage.value = msg;
-    }
-  } finally {
-    saving.value = false;
-  }
+function openTeacherTemplate(teacherId: string): void {
+  const path =
+    viewMode.value === 'monitor'
+      ? `/monitor/teachers/${encodeURIComponent(teacherId)}/availability`
+      : `/admin/teachers/${encodeURIComponent(teacherId)}/availability`;
+  void router.push(path);
 }
 
 function formatTierById(tierId?: string | null): string {
@@ -1708,145 +1497,6 @@ onBeforeUnmount(() => {
 
     <div v-if="loading" class="py-8 text-center text-sm text-slate-500">
       {{ t('common.loading') }}
-    </div>
-
-    <!-- Weekly Availability 2-Color Template Editor -->
-    <div
-      v-if="!loading && showTemplateEditor"
-      class="space-y-4 rounded-2xl border border-slate-200 bg-white p-5"
-    >
-      <div class="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <div class="flex items-center gap-1.5">
-            <button
-              v-if="viewMode === 'admin' || viewMode === 'monitor'"
-              type="button"
-              :aria-label="t('common.back')"
-              class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900"
-              @click="showTemplateEditor = false"
-            >
-              <t-icon name="chevron-left" size="16px" />
-            </button>
-            <h2 class="text-base font-semibold text-slate-900">
-              {{ t('staff.weeklyTemplateTitle') }}
-            </h2>
-          </div>
-          <p v-if="templateTeacherName" class="mt-0.5 text-xs font-medium text-slate-600">
-            {{ templateTeacherName }}
-          </p>
-          <div class="mt-1 flex items-center gap-4 text-xs text-slate-600">
-            <span class="inline-flex items-center gap-1.5">
-              <span class="h-3 w-3 rounded bg-emerald-500"></span>
-              {{ t('staff.slotAvailable') }}
-            </span>
-            <span class="inline-flex items-center gap-1.5">
-              <span class="h-3 w-3 rounded border border-slate-300 bg-slate-100"></span>
-              {{ t('staff.slotUnavailable') }}
-            </span>
-          </div>
-        </div>
-        <div class="flex items-center gap-2">
-          <button
-            v-if="viewMode === 'admin' || viewMode === 'monitor'"
-            type="button"
-            class="rounded-lg border border-slate-200 px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-50"
-            @click="showTemplateEditor = false"
-          >
-            {{ t('common.close') }}
-          </button>
-          <button
-            type="button"
-            :disabled="saving"
-            class="rounded-lg bg-emerald-600 px-4 py-1.5 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
-            @click="saveWeeklyTemplate(false)"
-          >
-            {{ saving ? t('common.saving') : t('staff.saveTemplate') }}
-          </button>
-        </div>
-      </div>
-
-      <div
-        v-if="templateErrorMessage"
-        class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700"
-      >
-        <span>{{ templateErrorMessage }}</span>
-        <DreamButton
-          v-if="showStaleTemplateRefresh"
-          variant="compact-pill"
-          tone="neutral"
-          :disabled="saving"
-          @click="refreshWeeklyTemplate"
-        >
-          {{ t('staff.refreshTemplateBtn') }}
-        </DreamButton>
-      </div>
-
-      <div class="flex flex-wrap items-center gap-2">
-        <span class="text-xs font-medium text-slate-600">
-          {{ t('staff.copyFromLabel') }}
-        </span>
-        <DreamDrawerSelect
-          :model-value="copySourceDay"
-          variant="pill"
-          :title="t('staff.copyFromLabel')"
-          :options="copySourceDayOptions"
-          @update:model-value="onCopySourceDayChange"
-        />
-        <DreamButton
-          variant="compact-pill"
-          tone="neutral"
-          @click="copyDayToWeekdays(copySourceDay)"
-        >
-          {{ t('staff.copyToWeekdaysShort') }}
-        </DreamButton>
-        <DreamButton
-          variant="compact-pill"
-          tone="neutral"
-          @click="copyDayToFullWeek(copySourceDay)"
-        >
-          {{ t('staff.copyToFullWeekShort') }}
-        </DreamButton>
-      </div>
-
-      <div class="overflow-x-auto">
-        <table class="w-full border-collapse text-xs">
-          <thead>
-            <tr>
-              <th class="border border-slate-200 bg-slate-50 px-2 py-2 text-left text-slate-600 whitespace-nowrap">
-                {{ t('staff.timeColumnLabel') }}
-              </th>
-              <th
-                v-for="day in WEEKDAYS"
-                :key="day"
-                class="border border-slate-200 bg-slate-50 px-2 py-2 text-center font-medium text-slate-700 whitespace-nowrap"
-              >
-                {{ t(`staff.weekdays.${day}`) }}
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="slot in TIME_SLOTS" :key="slot">
-              <td class="border border-slate-200 bg-slate-50 px-2 py-1.5 font-mono text-slate-700">
-                {{ slot }}
-              </td>
-              <td v-for="day in WEEKDAYS" :key="`${day}-${slot}`" class="border border-slate-200 p-1">
-                <button
-                  type="button"
-                  :class="
-                    isSlotSelected(day, slot)
-                      ? 'bg-emerald-500 text-white hover:bg-emerald-600'
-                      : 'bg-slate-100 text-slate-500 hover:bg-slate-200'
-                  "
-                  class="w-full rounded py-1.5 font-medium transition-colors"
-                  @click="toggleSlot(day, slot)"
-                >
-                  {{ isSlotSelected(day, slot) ? t('staff.slotAvailable') : '—' }}
-                </button>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
     </div>
 
     <!-- Public Directory (Parent Booking Hall) -->
@@ -2939,39 +2589,6 @@ onBeforeUnmount(() => {
         </div>
       </template>
     </DreamBottomSheet>
-
-    <!-- Weekly Template Conflict Confirmation Modal -->
-    <DreamModal
-      v-model:visible="showTemplateConflictConfirm"
-      :title="t('staff.weeklyTemplateCloseConfirmTitle')"
-      :subtitle="templateTeacherName"
-      :error-message="templateConflictError"
-    >
-      <div
-        class="rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-[13px] font-medium leading-relaxed text-amber-900"
-      >
-        {{
-          t('staff.weeklyTemplateCloseConfirmDesc', {
-            conflictCount: templateConflictSummary.conflictCount,
-            closedSlotCount: templateConflictSummary.closedSlotCount,
-          })
-        }}
-      </div>
-
-      <template #footer>
-        <DreamButton variant="secondary" @click="showTemplateConflictConfirm = false">
-          {{ t('common.cancel') }}
-        </DreamButton>
-        <DreamButton
-          variant="danger"
-          :disabled="saving"
-          :loading="saving"
-          @click="saveWeeklyTemplate(true)"
-        >
-          {{ t('staff.confirmSaveTemplateBtn') }}
-        </DreamButton>
-      </template>
-    </DreamModal>
 
     <!-- Fullscreen Image Preview Lightbox -->
     <DreamImagePreviewModal

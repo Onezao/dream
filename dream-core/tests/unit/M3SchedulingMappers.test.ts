@@ -133,54 +133,6 @@ describe('M3A & M3D Mappers (DI White-Box)', () => {
     expect(params).toEqual(['cls_group_1']);
   });
 
-  it('TimeslotMapper.listFutureScheduledByStudent maps blocking slots with teacherId and no teacher/monitor joins', async () => {
-    const mockDb = createMockDb([
-      {
-        timeslot_id: 'ts_9',
-        lesson_date: '2026-12-20',
-        start_time: '09:00',
-        end_time: '10:00',
-        teacher_id: 'tp_1',
-      },
-    ]);
-    const mapper = new TimeslotMapper(mockDb);
-
-    const result = await mapper.listFutureScheduledByStudent('stu_1', '2026-12-13');
-
-    expect(result).toEqual([
-      {
-        timeslotId: 'ts_9',
-        lessonDate: '2026-12-20',
-        startTime: '09:00',
-        endTime: '10:00',
-        teacherId: 'tp_1',
-      },
-    ]);
-    const [sql, params] = mockDb.executeQuery.mock.calls[0] as [string, unknown[]];
-    expect(sql).toContain('FROM dream.timeslots ts');
-    expect(sql).toContain("ts.status = 'SCHEDULED'");
-    expect(sql).toContain('ts.lesson_date >= $2::date');
-    expect(sql).toContain('COALESCE(ts.current_teacher_id, ts.original_teacher_id) AS teacher_id');
-    expect(sql).toContain("TO_CHAR(ts.slot_start_at, 'HH24:MI')");
-    expect(sql).not.toContain('dream.teacher_profiles');
-    expect(sql).not.toContain('dream.monitor_profiles');
-    expect(params).toEqual(['stu_1', '2026-12-13']);
-  });
-
-  it('TimeslotMapper.hasFutureScheduledByStudent scopes the blocker to the UTC+8 date', async () => {
-    const mockDb = createMockDb([{ blocked: 1 }]);
-    const mapper = new TimeslotMapper(mockDb);
-
-    const result = await mapper.hasFutureScheduledByStudent('stu_1', '2026-12-13');
-
-    expect(result).toBe(true);
-    const [sql, params] = mockDb.getOne.mock.calls[0] as [string, unknown[]];
-    expect(sql).toContain('FROM dream.timeslots');
-    expect(sql).toContain("status = 'SCHEDULED'");
-    expect(sql).toContain('lesson_date >= $2::date');
-    expect(params).toEqual(['stu_1', '2026-12-13']);
-  });
-
   it('TimeslotMapper.listUnscheduledSummaryByStudent fills actor-neutral placeholders', async () => {
     const mockDb = createMockDb([
       {

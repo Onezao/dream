@@ -12,6 +12,7 @@ import {
   MarkAttendanceExceptionSchema,
   OneOnOneLeaveSchema,
   OperationRecordMapper,
+  OperationRecordQueryService,
   SameTeacherMoveSchema,
   ShortIdSchema,
   TeacherHistoryRangeSchema,
@@ -35,6 +36,7 @@ export interface AttendanceRouteOptions {
   leaveAndRescheduleService?: LeaveAndRescheduleService;
   attendanceService?: AttendanceService;
   teacherHistoryService?: TeacherHistoryService;
+  operationRecordQueryService?: OperationRecordQueryService;
   operationRecordMapper?: OperationRecordMapper;
   attendanceAnomalyMapper?: AttendanceAnomalyMapper;
   timeslotMapper?: TimeslotMapper;
@@ -85,6 +87,7 @@ export const attendanceRoutes: FastifyPluginAsync<AttendanceRouteOptions> = asyn
     leaveAndRescheduleService: options?.leaveAndRescheduleService,
     attendanceService: options?.attendanceService,
     teacherHistoryService: options?.teacherHistoryService,
+    operationRecordQueryService: options?.operationRecordQueryService,
     operationRecordMapper: options?.operationRecordMapper,
     attendanceAnomalyMapper: options?.attendanceAnomalyMapper,
     timeslotMapper: options?.timeslotMapper,

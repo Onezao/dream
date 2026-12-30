@@ -466,6 +466,11 @@ describe('Phase 4: Pre-schedule backend API contracts & adapter wiring', () => {
         scheduledCount: 3,
       } as never);
 
+      const mockStudentProfileMapper = {
+        findById: jest.fn().mockResolvedValue(null),
+        findByIds: jest.fn().mockResolvedValue(new Map()),
+      };
+
       app = await buildApp({
         skipDbInit: true,
         enableCompression: false,
@@ -480,6 +485,7 @@ describe('Phase 4: Pre-schedule backend API contracts & adapter wiring', () => {
         teacherSlotOccupancyMapper: occMapper,
         monitorProfileMapper: monitorMapper,
         scheduleBatchTaskMapper: batchMapper,
+        studentProfileMapper: mockStudentProfileMapper as never,
       });
 
       const res = await app.inject({

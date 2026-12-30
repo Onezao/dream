@@ -1,19 +1,19 @@
 {
   "name": "@topeetop/dream-backend",
-  "version": "0.1.67",
+  "version": "0.1.68",
   "description": "Dream Backend - Fastify HTTP API Service",
   "main": "dist/app.js",
   "scripts": {
     "dev": "tsx watch src/app.ts",
     "build": "tsup",
     "start": "node dist/app.js",
-    "test": "jest"
+    "test": "NODE_OPTIONS=--experimental-vm-modules jest"
   },
   "dependencies": {
     "@fastify/cors": "^10.0.1",
     "@topeetop/auth-core": "^0.9.117",
     "@topeetop/delivery-client": "^0.9.0",
-    "@topeetop/dream-core": "^0.1.67",
+    "@topeetop/dream-core": "^0.1.68",
     "@topeetop/env-secure-conf": "^0.9.110",
     "@topeetop/security-core": "^0.9.111",
     "@topeetop/sse-core": "^0.9.113",

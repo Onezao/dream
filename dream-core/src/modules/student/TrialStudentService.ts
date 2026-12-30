@@ -89,15 +89,16 @@ export class TrialStudentService {
   }
 
   /**
-   * Creates an UNBOUND trial student profile owned by the creating monitor.
-   * Supports both full profile creation and quick canonicalNickname creation.
+   * Creates an UNBOUND trial student profile inside an existing DB transaction client.
+   * Reused by both {@link createTrialProfile} and atomic cross-module workflows.
    */
-  async createTrialProfile(
+  async createTrialProfileWithClient(
+    client: PoolClient,
     monitorProfileId: string,
     actorAccountId: string,
     rawInput: unknown,
     traceId?: string
-  ): Promise<MonitorStudentDto> {
+  ): Promise<StudentProfileRecord> {
     const parsed = CreateTrialStudentSchema.safeParse(rawInput);
     if (!parsed.success) {
       throw new ApiError('Validation failed', 400, 'VALIDATION_FAILED', parsed.error.flatten());
@@ -126,78 +127,91 @@ export class TrialStudentService {
 
     const contactInfo = (input.contactInfo ?? input.trialContact ?? '').trim();
 
-    const created = await this.runTx(async (client) => {
-      const nicknameExists = await this.studentProfileMapper.existsByNicknameCaseInsensitive(
+    const nicknameExists = await this.studentProfileMapper.existsByNicknameCaseInsensitive(
+      nickname,
+      undefined,
+      client
+    );
+    if (nicknameExists) {
+      throw new ApiError('Canonical nickname already exists', 409, 'NICKNAME_ALREADY_EXISTS');
+    }
+
+    const profile = await this.studentProfileMapper.create(
+      {
+        accountId: null,
+        status: 'UNBOUND',
+        realName: fullInput ? fullInput.realName : '',
+        englishName: identity.englishName,
+        surnameInitial: identity.surnameInitial,
+        nicknameSuffix: identity.nicknameSuffix,
+        age: identity.age,
         nickname,
-        undefined,
-        client
-      );
-      if (nicknameExists) {
-        throw new ApiError('Canonical nickname already exists', 409, 'NICKNAME_ALREADY_EXISTS');
-      }
+        gender: fullInput ? fullInput.gender : 'undisclosed',
+        birthDate: fullInput ? (fullInput.birthDate ?? null) : null,
+        avatarKey: fullInput ? (fullInput.avatarKey ?? null) : null,
+        preferredCourseTypeIds: fullInput ? fullInput.preferredCourseTypeIds : [],
+        preferredScheduleSlots: fullInput
+          ? mapScheduleSlotPreferencesToDb(fullInput.preferredScheduleSlots)
+          : [],
+        trialOwnerMonitorId: monitorProfileId,
+        contactInfo,
+        trialContact: contactInfo,
+        classinQrKey: input.classinQrKey ?? null,
+      },
+      client
+    );
 
-      const profile = await this.studentProfileMapper.create(
-        {
-          accountId: null,
+    await this.studentProfileStatusLogMapper.append(
+      {
+        studentProfileId: profile.id,
+        fromStatus: null,
+        toStatus: 'UNBOUND',
+        triggerSource: 'TRIAL_CREATE',
+        actorAccountId,
+        metadata: {
+          nickname: profile.nickname,
+          mode: quickInput ? 'quick' : 'full',
+          monitorProfileId,
+        },
+        traceId: traceId ?? null,
+      },
+      client
+    );
+
+    await this.auditLogMapper.append(
+      {
+        actorAccountId,
+        module: 'M1A',
+        action: 'TRIAL_STUDENT_CREATED',
+        targetType: 'student_profile',
+        targetId: profile.id,
+        beforeState: null,
+        afterState: {
+          nickname: profile.nickname,
           status: 'UNBOUND',
-          realName: fullInput ? fullInput.realName : '',
-          englishName: identity.englishName,
-          surnameInitial: identity.surnameInitial,
-          nicknameSuffix: identity.nicknameSuffix,
-          age: identity.age,
-          nickname,
-          gender: fullInput ? fullInput.gender : 'undisclosed',
-          birthDate: fullInput ? (fullInput.birthDate ?? null) : null,
-          avatarKey: fullInput ? (fullInput.avatarKey ?? null) : null,
-          preferredCourseTypeIds: fullInput ? fullInput.preferredCourseTypeIds : [],
-          preferredScheduleSlots: fullInput
-            ? mapScheduleSlotPreferencesToDb(fullInput.preferredScheduleSlots)
-            : [],
           trialOwnerMonitorId: monitorProfileId,
-          contactInfo,
-          trialContact: contactInfo,
-          classinQrKey: input.classinQrKey ?? null,
         },
-        client
-      );
+        traceId: traceId ?? null,
+      },
+      client
+    );
 
-      await this.studentProfileStatusLogMapper.append(
-        {
-          studentProfileId: profile.id,
-          fromStatus: null,
-          toStatus: 'UNBOUND',
-          triggerSource: 'TRIAL_CREATE',
-          actorAccountId,
-          metadata: {
-            nickname: profile.nickname,
-            mode: quickInput ? 'quick' : 'full',
-            monitorProfileId,
-          },
-          traceId: traceId ?? null,
-        },
-        client
-      );
+    return profile;
+  }
 
-      await this.auditLogMapper.append(
-        {
-          actorAccountId,
-          module: 'M1A',
-          action: 'TRIAL_STUDENT_CREATED',
-          targetType: 'student_profile',
-          targetId: profile.id,
-          beforeState: null,
-          afterState: {
-            nickname: profile.nickname,
-            status: 'UNBOUND',
-            trialOwnerMonitorId: monitorProfileId,
-          },
-          traceId: traceId ?? null,
-        },
-        client
-      );
-
-      return profile;
-    });
+  /**
+   * Creates an UNBOUND trial student profile owned by the creating monitor.
+   * Supports both full profile creation and quick canonicalNickname creation.
+   */
+  async createTrialProfile(
+    monitorProfileId: string,
+    actorAccountId: string,
+    rawInput: unknown,
+    traceId?: string
+  ): Promise<MonitorStudentDto> {
+    const created = await this.runTx((client) =>
+      this.createTrialProfileWithClient(client, monitorProfileId, actorAccountId, rawInput, traceId)
+    );
 
     return mapRecordToMonitorDto(created);
   }

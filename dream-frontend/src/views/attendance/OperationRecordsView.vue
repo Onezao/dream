@@ -20,12 +20,14 @@ import { parseApiFormError } from '../../utils/apiError';
 import { getUtc8TodayIso } from '../../utils/availabilityBoard';
 import {
   buildOperationRecordsQuery,
+  formatOperationRecordCard,
+  hasOperationRecordScheduleTarget,
+  resolveOperationRecordCardVariant,
   shouldShowMonitorExpand,
   visibleMonitorFacets,
   type OperationRecordCategory,
   type OperationRecordRange,
 } from '../../utils/operationRecords';
-import { isPostStartOperationRecord } from '../../utils/slotExpiry';
 
 const { t } = useI18n();
 const authStore = useAuthStore();
@@ -124,11 +126,12 @@ function isCrossHighTier(rec: OperationRecordItem): boolean {
   return rec.isCrossHighTier === true;
 }
 
+function isPostStartRecord(rec: OperationRecordItem): boolean {
+  return rec.isPostStart === true;
+}
+
 function hasScheduleTarget(rec: OperationRecordItem): boolean {
-  const nav = rec.navigation;
-  if (!nav) return false;
-  const hasTimePointer = Boolean(nav.timeslotId || nav.lessonDate);
-  return hasTimePointer && Boolean(nav.studentProfileId || nav.classId);
+  return hasOperationRecordScheduleTarget(rec);
 }
 
 function goToStudent(rec: OperationRecordItem): void {
@@ -151,6 +154,7 @@ function goToSchedule(rec: OperationRecordItem): void {
   const nav = rec.navigation;
   if (!nav || !hasScheduleTarget(rec)) return;
   const query: Record<string, string> = { from: 'operation-records' };
+  if (nav.teacherId) query.teacherId = nav.teacherId;
   if (nav.studentProfileId) query.studentProfileId = nav.studentProfileId;
   if (nav.classId) query.classId = nav.classId;
   if (nav.lessonDate) query.lessonDate = nav.lessonDate;
@@ -183,9 +187,11 @@ function localizeOperatorRole(role: string): string {
 }
 
 function resolveCardVariant(rec: OperationRecordItem): 'rose' | 'amber' | 'neutral' {
-  if (rec.isUnder3h) return 'rose';
-  if (rec.isCrossGroupRescue) return 'amber';
-  return 'neutral';
+  return resolveOperationRecordCardVariant(rec);
+}
+
+function renderCard(rec: OperationRecordItem) {
+  return formatOperationRecordCard(rec, t);
 }
 
 function formatCreatedAt(val: string): string {
@@ -335,7 +341,11 @@ onMounted(() => {
                 v-if="rec.isCrossGroupRescue"
                 class="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-900 border border-amber-300"
               >
-                {{ t('m3b.operationRecordsCrossGroup', { name: rec.origOwnerName || '—' }) }}
+                {{
+                  rec.origOwnerName
+                    ? t('m3b.operationRecordsCrossGroup', { name: rec.origOwnerName })
+                    : t('m3b.operationRecordsCrossGroupNoOwner')
+                }}
               </span>
               <span
                 v-if="isCrossHighTier(rec)"
@@ -344,8 +354,8 @@ onMounted(() => {
                 {{ t('m3b.operationRecordsCrossHigh') }}
               </span>
               <span
-                v-if="isPostStartOperationRecord(rec)"
-                class="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-700 border border-slate-300"
+                v-if="isPostStartRecord(rec)"
+                class="rounded-full bg-rose-50 px-2 py-0.5 text-[11px] font-bold text-rose-700 border border-rose-200"
               >
                 {{ t('calendar.postStart.marker') }}
               </span>
@@ -356,11 +366,11 @@ onMounted(() => {
           </div>
 
           <div class="mt-2 text-[14px] font-bold text-slate-900">
-            {{ rec.targetSummary }}
+            {{ renderCard(rec).title }}
           </div>
 
           <div class="mt-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-[12px] font-medium text-slate-800">
-            {{ rec.detailSummary }}
+            {{ renderCard(rec).detail }}
           </div>
 
           <div class="mt-2 flex flex-wrap items-center justify-between gap-2 text-[12px] text-slate-600">

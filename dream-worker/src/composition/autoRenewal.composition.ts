@@ -75,6 +75,9 @@ export function createAutoRenewalRuntime(deps: AutoRenewalRuntimeDeps): AutoRene
     monitorProfileMapper,
     adminAccountMapper,
     priceTierMapper,
+    onTelemetryEvent: (event) => {
+      console.info(event.event, event);
+    },
     logger,
   });
 

@@ -460,7 +460,7 @@ describe('M0-T7 Parent Browse Gate (Frontend)', () => {
         '完成首次购课后即可浏览老师与小班'
       );
       expect(i18n.global.t('parentBrowseGate.lockedTitle')).toBe('完成首购后解锁约课大厅');
-      expect(i18n.global.t('parentBrowseGate.manageChildrenAction')).toBe('管理 / 认领自家孩子');
+      expect(i18n.global.t('parentBrowseGate.manageChildrenAction')).toBe('管理 / 认领自家学员');
       expect(i18n.global.t('parentBrowseGate.viewOrdersAction')).toBe('查看我的购课单');
       expect(i18n.global.t('parentBrowseGate.contactMonitorAction')).toBe('联系班长');
       expect(i18n.global.t('parentBrowseGate.noMonitorFallback')).toBe(

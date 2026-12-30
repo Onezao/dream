@@ -1336,6 +1336,7 @@ describe('M3A & M3D Calendar & Scheduling HTTP Routes', () => {
       displayName: 'Teacher Alice',
       priceTierPoints: 18,
       monitorProfileId: 'mon_00000001',
+      status: 'ACTIVE',
     });
   });
 

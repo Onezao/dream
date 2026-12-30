@@ -56,12 +56,12 @@ describe('M3A Calendar Tab 2 Isolation, Multi-Child Switcher & 10:00-16:00 Grid'
     expect(calendarViewSource).toContain("router.push('/profile')");
 
     setLocale('zh-CN');
-    expect(i18n.global.t('calendar.familyNoChildrenTitle')).toBe('暂无自家孩子档案');
-    expect(i18n.global.t('calendar.goManageChildren')).toBe('前往管理多孩档案');
+    expect(i18n.global.t('calendar.familyNoChildrenTitle')).toBe('暂无自家学员档案');
+    expect(i18n.global.t('calendar.goManageChildren')).toBe('前往管理多学员档案');
 
     setLocale('en-US');
-    expect(i18n.global.t('calendar.familyNoChildrenTitle')).toBe('No Child Profiles Yet');
-    expect(i18n.global.t('calendar.goManageChildren')).toBe('Manage Child Profiles');
+    expect(i18n.global.t('calendar.familyNoChildrenTitle')).toBe('No Student Profiles Yet');
+    expect(i18n.global.t('calendar.goManageChildren')).toBe('Manage Student Profiles');
   });
 
   it('preserves /scheduling/availability and /calendar management routes in router/index.ts', () => {

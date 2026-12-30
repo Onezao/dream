@@ -125,12 +125,12 @@ export function generateCanonicalNickname(
  */
 export function parseCanonicalNickname(nickname: string): ParsedCanonicalNickname {
   const trimmed = nickname.trim();
-  const match = /^([A-Za-z]{1,24})([A-Z])([a-z]{0,2})(\d{1,2})$/.exec(trimmed);
+  const match = /^([A-Za-z]{1,24})([A-Z])([a-z]{0,2})(0|[1-9]\d?)$/.exec(trimmed);
   if (!match) {
     throw new ApiError('Invalid canonical nickname format', 400, 'INVALID_CANONICAL_NICKNAME');
   }
   const age = Number(match[4]);
-  if (!Number.isInteger(age) || age < 1 || age > 99) {
+  if (!Number.isInteger(age) || age < 0 || age > 99) {
     throw new ApiError('Invalid age in canonical nickname', 400, 'INVALID_CANONICAL_NICKNAME');
   }
   return {
