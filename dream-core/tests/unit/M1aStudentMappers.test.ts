@@ -776,6 +776,44 @@ describe('M1A Student Mappers (DI Unit Tests)', () => {
       expect(sql).not.toContain('real_name');
       expect(params).toEqual(['Ali\\%\\_\\\\', 10]);
     });
+
+    it('updateCanonicalNicknameById should update only canonical identity columns without touching age', async () => {
+      mockDb.getOne.mockResolvedValueOnce(
+        buildStudentRow({
+          id: 'sp0000000001',
+          english_name: 'Bob',
+          surname_initial: 'L',
+          nickname_suffix: 'a',
+          nickname: 'BobLa10',
+          age: 8,
+        })
+      );
+
+      const updated = await mapper.updateCanonicalNicknameById('sp0000000001', {
+        englishName: 'Bob',
+        surnameInitial: 'L',
+        nicknameSuffix: 'a',
+        nickname: 'BobLa10',
+      });
+
+      expect(updated?.nickname).toBe('BobLa10');
+      expect(updated?.englishName).toBe('Bob');
+      expect(updated?.surnameInitial).toBe('L');
+      expect(updated?.nicknameSuffix).toBe('a');
+      expect(updated?.age).toBe(8);
+
+      const [sql, params] = mockDb.getOne.mock.calls[0];
+      expect(sql).toContain('UPDATE dream.student_profiles');
+      expect(sql).toContain('english_name = $1');
+      expect(sql).toContain('surname_initial = $2');
+      expect(sql).toContain('nickname_suffix = $3');
+      expect(sql).toContain('nickname = $4');
+      expect(sql).toContain('updated_at = NOW()');
+      expect(sql).toContain('WHERE id = $5 AND deleted_at IS NULL');
+      expect(sql).toContain('RETURNING *;');
+      expect(sql).not.toContain('age =');
+      expect(params).toEqual(['Bob', 'L', 'a', 'BobLa10', 'sp0000000001']);
+    });
   });
 
   // ===========================================================================

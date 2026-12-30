@@ -31,6 +31,12 @@ export interface RevokeTicketBody {
   confirmPostStart?: boolean;
 }
 
+export interface PendingReleaseBody {
+  timeslotId?: string;
+  timeslotIds?: string[];
+  reason?: string;
+}
+
 /**
  * HTTP controller for M3B substitute candidate ranking, one-step substitution, and ticket assignment/revocation.
  */
@@ -169,9 +175,30 @@ export class SubstitutionController {
 
   releasePendingTimeslot = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
     const actor = this.buildActor(request);
-    const body = request.body as { timeslotId: string; reason?: string };
-    const result = await this.substitutionService.releasePendingTimeslotForParent(body, actor);
-    reply.status(200).send(result);
+    const body = (request.body ?? {}) as PendingReleaseBody;
+    const rawIds = [
+      ...(typeof body.timeslotId === 'string' && body.timeslotId.trim().length > 0
+        ? [body.timeslotId.trim()]
+        : []),
+      ...(Array.isArray(body.timeslotIds)
+        ? body.timeslotIds
+            .map((id) => (typeof id === 'string' ? id.trim() : ''))
+            .filter((id) => id.length > 0)
+        : []),
+    ];
+    const timeslotIds = Array.from(new Set(rawIds));
+    const result = await this.substitutionService.releasePendingTimeslots(
+      { timeslotIds, reason: body.reason },
+      actor
+    );
+    reply.status(200).send({
+      timeslotId: result.timeslotId,
+      ticketId: result.ticketId,
+      timeslotIds: result.timeslotIds,
+      ticketIds: result.ticketIds,
+      releasedCount: result.releasedCount,
+      operationRecordId: result.operationRecordId,
+    });
   };
 
   pauseGroupTimeslots = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {

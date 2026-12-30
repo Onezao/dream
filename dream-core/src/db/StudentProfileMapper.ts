@@ -1097,6 +1097,44 @@ export class StudentProfileMapper extends BaseMapper<StudentProfileRow> {
   }
 
   /**
+   * Controlled narrow update for canonical English name identity fields only.
+   * Deliberately does not touch age or any other profile field.
+   */
+  async updateCanonicalNicknameById(
+    id: string,
+    identity: {
+      englishName: string;
+      surnameInitial: string;
+      nicknameSuffix: string;
+      nickname: string;
+    },
+    client?: PoolClient
+  ): Promise<StudentProfileRecord | null> {
+    const sql = `
+      UPDATE ${this.fullTableName}
+      SET
+        english_name = $1,
+        surname_initial = $2,
+        nickname_suffix = $3,
+        nickname = $4,
+        updated_at = NOW()
+      WHERE id = $5 AND deleted_at IS NULL
+      RETURNING *;
+    `;
+
+    const params: unknown[] = [
+      identity.englishName,
+      identity.surnameInitial,
+      identity.nicknameSuffix,
+      identity.nickname,
+      id,
+    ];
+
+    const row = await this.executeQuerySingle<StudentProfileRow>(sql, params, client);
+    return row ? mapRowToStudentProfileRecord(row) : null;
+  }
+
+  /**
    * Searches active or unbound student profiles by canonical nickname prefix (>= 3 chars, max 10).
    * Projects only id, nickname, and status (never contact PII or real_name).
    */

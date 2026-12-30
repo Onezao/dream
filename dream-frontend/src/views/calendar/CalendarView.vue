@@ -136,7 +136,8 @@ import {
   formatGroupGridFullLabel,
   getTeacherCellNameClasses,
 } from '../../utils/scheduleNameDisplay';
-import { addMinutesToHm } from '../../utils/todayDispatch';
+import { addMinutesToHm, hasLessonStarted } from '../../utils/todayDispatch';
+import { getIsoMonday } from '../../utils/sameTeacherMoveSlots';
 
 const { t, tm, locale } = useI18n();
 const route = useRoute();
@@ -551,6 +552,21 @@ const myMonitorProfileId = computed(
   () => authStore.dreamContext?.monitorProfile?.id ?? null
 );
 const effectiveServerNowMs = computed(() => calendarStore.grid?.serverNowMs ?? Date.now());
+
+const isSelectedCellStaffPendingReassign = computed(() => {
+  const cell = selectedCell.value;
+  if (!cell || !cell.timeslotId) return false;
+  if (isParentOnly.value || isFamilyTabMode.value || !isStaff.value) return false;
+  if (cell.leaveState !== 'PENDING_REASSIGN') return false;
+  if (cell.status && cell.status !== 'SCHEDULED') return false;
+  if (cell.lessonStartAt) {
+    const startMs = Date.parse(cell.lessonStartAt);
+    if (!Number.isNaN(startMs) && effectiveServerNowMs.value >= startMs) return false;
+  } else if (hasLessonStarted(cell.lessonDate, cell.slotStartAt, effectiveServerNowMs.value)) {
+    return false;
+  }
+  return true;
+});
 
 const step2TeacherName = computed(() => {
   if (calendarStore.grid?.teacherMeta?.displayName) {
@@ -3658,7 +3674,9 @@ async function initCalendarView(): Promise<void> {
   }
 
   const qWeek = typeof route.query.week === 'string' ? route.query.week : '';
-  const targetCycleWeek = resolveCycleWeekForDate(qWeek || undefined);
+  const qLessonDate = typeof route.query.lessonDate === 'string' ? route.query.lessonDate : '';
+  const resolvedWeekAnchor = qWeek || (qLessonDate ? getIsoMonday(qLessonDate) : '');
+  const targetCycleWeek = resolveCycleWeekForDate(resolvedWeekAnchor || undefined);
 
   if (isFamilyTabMode.value) {
     calendarStore.clearDraft();
@@ -3879,6 +3897,7 @@ watch(
     route.query.studentProfileId,
     route.query.mode,
     route.query.week,
+    route.query.lessonDate,
     route.query.weekOffset,
     route.query.renewalOrderId,
     route.query.classId,
@@ -5404,6 +5423,7 @@ onMounted(() => {
           </div>
 
           <DreamFormInput
+            v-if="!isSelectedCellStaffPendingReassign"
             v-model="overrideReason"
             :label="t('calendar.overrideReasonLabel')"
             :placeholder="t('calendar.overrideReasonLabel')"
@@ -5503,6 +5523,7 @@ onMounted(() => {
           :lesson-date="selectedCell.lessonDate"
           :slot-start-at="selectedCell.slotStartAt"
           :teacher-id="calendarStore.viewKind === 'TEACHER' ? calendarStore.targetId : null"
+          :original-teacher-id="selectedCell.originalTeacherId ?? null"
           :student-profile-id="
             selectedCell.studentProfileId ||
             (calendarStore.viewKind === 'STUDENT' ? calendarStore.targetId : null)

@@ -505,7 +505,10 @@ describe('M3D Step 2 Teacher Calendar Scheduling Draft Mode', () => {
         "const qWeek = typeof route.query.week === 'string' ? route.query.week : '';"
       );
       expect(calendarViewSource).toContain(
-        'const targetCycleWeek = resolveCycleWeekForDate(qWeek || undefined);'
+        "const qLessonDate = typeof route.query.lessonDate === 'string' ? route.query.lessonDate : '';"
+      );
+      expect(calendarViewSource).toContain(
+        'const targetCycleWeek = resolveCycleWeekForDate(resolvedWeekAnchor || undefined);'
       );
       expect(calendarViewSource).toContain('route.query.week,');
       expect(calendarViewSource).toContain('cycleOffset: targetCycleWeek.cycleOffset,');

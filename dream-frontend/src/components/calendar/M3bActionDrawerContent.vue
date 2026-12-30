@@ -17,6 +17,7 @@ import {
   markAttendanceException,
   moveSameTeacher,
   releasePendingTimeslot,
+  releasePendingTimeslots,
   resumeTeacherLeave,
   submitOneOnOneLeave,
   submitTeacherLeave,
@@ -40,7 +41,10 @@ import {
   unscheduleTimeslot,
 } from '../../api/scheduling';
 import { executeAnomalyRefund, type AnomalyResponsibility } from '../../api/finance';
-import type { CalendarGridCellDto } from '../../api/calendar';
+import {
+  getTeacherWeekGrid,
+  type CalendarGridCellDto,
+} from '../../api/calendar';
 import MonitorContactSheet from '../workspace/MonitorContactSheet.vue';
 import PostStartConfirmModal from './PostStartConfirmModal.vue';
 import { parseApiFormError } from '../../utils/apiError';
@@ -59,6 +63,12 @@ import {
   type HandoffDraftContent,
 } from '../../utils/leaveHandoff';
 import { resolveParentLessonActions } from '../../utils/parentLessonActions';
+import { getUtc8TodayIso } from '../../utils/availabilityBoard';
+import {
+  computeInlineMoveSlots,
+  filterContiguousPendingCells,
+  getWeekStartDatesCovering14Days,
+} from '../../utils/sameTeacherMoveSlots';
 
 const props = defineProps<{
   timeslotId?: string | null;
@@ -67,8 +77,11 @@ const props = defineProps<{
   lessonDate: string;
   slotStartAt: string;
   teacherId?: string | null;
+  originalTeacherId?: string | null;
   studentProfileId?: string | null;
   isGroup?: boolean;
+  slotEndAt?: string | null;
+  showViewCalendarLink?: boolean;
   isParentOnly?: boolean;
   isTeacherOnly?: boolean;
   isStaff?: boolean;
@@ -96,6 +109,8 @@ const emit = defineEmits<{
   done: [];
   error: [message: string];
   startGridMove: [payload: { timeslotIds: string[]; isGroup: boolean; count: number }];
+  viewCalendar: [payload: { teacherId: string; lessonDate: string }];
+  openCalendarWeek: [payload: { teacherId: string; lessonDate: string }];
 }>();
 
 const { t } = useI18n();
@@ -224,9 +239,31 @@ const isCrossRescue = computed(
 
 const isCrossReadonly = computed(() => isCrossOther.value && !isCrossRescue.value);
 
+const isStaffPendingReassign = computed(
+  () =>
+    Boolean(props.isStaff) &&
+    !isCrossReadonly.value &&
+    props.leaveState === 'PENDING_REASSIGN' &&
+    isScheduled.value &&
+    !started.value
+);
+
+const resolvedMoveTeacherId = computed(
+  () => props.originalTeacherId || props.teacherId || ''
+);
+
 const selectableCells = computed<CalendarGridCellDto[]>(() => {
   const cells = props.consecutiveCells ?? [];
   if (cells.length === 0) return [];
+  if (isStaffPendingReassign.value) {
+    return filterContiguousPendingCells(
+      cells,
+      props.timeslotId,
+      isCrossRescue.value
+        ? (c) => Boolean(c.isNearUnder3h) || c.timeslotId === props.timeslotId
+        : undefined
+    );
+  }
   if (isCrossRescue.value) {
     return cells.filter((c) => c.isNearUnder3h || c.timeslotId === props.timeslotId);
   }
@@ -240,14 +277,18 @@ const effectiveTimeslotIds = computed<string[]>(() => {
 });
 
 watch(
-  () => [props.timeslotId, props.timeslotIds, props.consecutiveCells] as const,
-  ([tsId, tsIds]) => {
+  () => [props.timeslotId, props.timeslotIds, props.consecutiveCells, isStaffPendingReassign.value] as const,
+  ([tsId, tsIds, , pendingMode]) => {
     activePanel.value = 'NONE';
     reasonDraft.value = '';
     targetStudentId.value = '';
     studentSearchQuery.value = '';
     remoteStudentOptions.value = [];
-    if (tsIds && tsIds.length > 0) {
+    if (pendingMode && selectableCells.value.length > 0) {
+      selectedTimeslotIds.value = selectableCells.value
+        .map((c) => c.timeslotId)
+        .filter((id): id is string => Boolean(id));
+    } else if (tsIds && tsIds.length > 0) {
       selectedTimeslotIds.value = [...tsIds];
     } else if (tsId) {
       selectedTimeslotIds.value = [tsId];
@@ -386,7 +427,46 @@ const candidates = ref<CandidateTeacherRankedItem[]>([]);
 const unavailableCandidates = ref<UnavailableCandidateTeacherItem[]>([]);
 const selectedSubTeacherId = ref('');
 const loadingCandidates = ref(false);
+const candidatesLoadedOnce = ref(false);
+const candidatesLoadError = ref(false);
+const showUnavailableCandidates = ref(false);
 const highTierConfirmVisible = ref(false);
+let subCandidatesRequestToken = 0;
+let lastLoadedSubKey = '';
+
+// Unified 3-tab state for staff PENDING_REASSIGN drawer
+type PendingReassignTab = 'ASSIGN' | 'MOVE' | 'RELEASE';
+const pendingTab = ref<PendingReassignTab>('ASSIGN');
+const showManualMoveInputs = ref(false);
+const moveGridLoading = ref(false);
+const moveGridError = ref(false);
+const moveGridCells = ref<CalendarGridCellDto[]>([]);
+const moveServerNowMs = ref<number | null>(null);
+const moveGridCache = new Map<string, { cells: CalendarGridCellDto[]; serverNowMs: number }>();
+let moveGridRequestToken = 0;
+
+const effectiveMoveNowMs = computed(
+  () => moveServerNowMs.value ?? props.serverNowMs ?? Date.now()
+);
+const moveTodayUtc8 = computed(() => getUtc8TodayIso(effectiveMoveNowMs.value));
+
+const inlineMoveDateGroups = computed(() => {
+  if (!isStaffPendingReassign.value) return [];
+  return computeInlineMoveSlots({
+    cells: moveGridCells.value,
+    count: Math.max(1, effectiveTimeslotIds.value.length),
+    isGroup: Boolean(props.isGroup),
+    nowMs: effectiveMoveNowMs.value,
+    todayUtc8: moveTodayUtc8.value,
+    maxDays: 14,
+  });
+});
+
+const selectedMoveSlotEnd = computed(() => {
+  if (!targetDate.value || !targetSlot.value) return '';
+  const group = inlineMoveDateGroups.value.find((g) => g.lessonDate === targetDate.value);
+  return group?.slots.find((s) => s.startTime === targetSlot.value)?.endTime ?? '';
+});
 
 const selectedCandidate = computed(() =>
   candidates.value.find((c) => c.teacherId === selectedSubTeacherId.value) ?? null
@@ -456,21 +536,36 @@ async function loadHandoffContext(teacherId: string, lessonDate: string): Promis
 }
 
 watch(
-  () => [props.timeslotId, props.lessonDate, props.slotStartAt],
+  () => [props.timeslotId, props.lessonDate, props.slotStartAt, isStaffPendingReassign.value],
   () => {
     activePanel.value = 'NONE';
     reasonDraft.value = '';
-    targetDate.value = props.lessonDate;
-    targetSlot.value = props.slotStartAt;
+    targetDate.value = isStaffPendingReassign.value ? '' : props.lessonDate;
+    targetSlot.value = isStaffPendingReassign.value ? '' : props.slotStartAt;
     targetStudentId.value = '';
     isCrossFamily.value = false;
     crossFamilyNote.value = '';
     selectedLeaveSlots.value = props.slotStartAt ? [props.slotStartAt] : [];
     resetHandoffState();
     subMode.value = 'ASSIGN';
+    subAttribution.value = 'TEACHER_REASON';
+    pendingTab.value = 'ASSIGN';
+    candidateKeyword.value = '';
     candidates.value = [];
     unavailableCandidates.value = [];
     selectedSubTeacherId.value = '';
+    candidatesLoadedOnce.value = false;
+    candidatesLoadError.value = false;
+    showUnavailableCandidates.value = false;
+    showManualMoveInputs.value = false;
+    subCandidatesRequestToken += 1;
+    lastLoadedSubKey = '';
+    moveGridRequestToken += 1;
+    moveGridLoading.value = false;
+    moveGridError.value = false;
+    moveGridCells.value = [];
+    moveServerNowMs.value = null;
+    moveGridCache.clear();
     studentChangeStats.value = null;
     studentChangeStatsLoading.value = false;
     studentStatsRequestToken += 1;
@@ -731,23 +826,240 @@ async function handleResumeTeacherLeave(): Promise<void> {
   }
 }
 
-async function loadSubCandidates(): Promise<void> {
+async function loadSubCandidates(force = false): Promise<void> {
   if (effectiveTimeslotIds.value.length === 0) return;
+  const requestKey = `${[...effectiveTimeslotIds.value].sort().join(',')}|${candidateKeyword.value.trim()}`;
+  if (!force && requestKey === lastLoadedSubKey && candidatesLoadedOnce.value) {
+    return;
+  }
+  const token = (subCandidatesRequestToken += 1);
   loadingCandidates.value = true;
+  candidatesLoadError.value = false;
   emit('error', '');
   try {
     const res = await getSubstitutionCandidates({
       timeslotIds: effectiveTimeslotIds.value,
       keyword: candidateKeyword.value.trim() || undefined,
     });
+    if (token !== subCandidatesRequestToken) return;
     candidates.value = res.candidates;
     unavailableCandidates.value = res.unavailableCandidates ?? [];
+    candidatesLoadedOnce.value = true;
+    lastLoadedSubKey = requestKey;
+    if (
+      selectedSubTeacherId.value &&
+      !res.candidates.some((c) => c.teacherId === selectedSubTeacherId.value)
+    ) {
+      selectedSubTeacherId.value = '';
+    }
+  } catch (err: unknown) {
+    if (token !== subCandidatesRequestToken) return;
+    candidatesLoadError.value = true;
+    emit('error', parseApiFormError(err).summary);
+  } finally {
+    if (token === subCandidatesRequestToken) {
+      loadingCandidates.value = false;
+    }
+  }
+}
+
+async function loadInlineMoveGrids(force = false): Promise<void> {
+  const teacherId = resolvedMoveTeacherId.value;
+  if (!teacherId) {
+    moveGridCells.value = [];
+    moveGridError.value = false;
+    return;
+  }
+  const nowMs = props.serverNowMs ?? Date.now();
+  const todayUtc8 = getUtc8TodayIso(nowMs);
+  const studentKey = !props.isGroup && props.studentProfileId ? props.studentProfileId : 'G';
+  const cacheKey = `${teacherId}|${studentKey}|${todayUtc8}`;
+  const cached = moveGridCache.get(cacheKey);
+  if (!force && cached) {
+    moveGridCells.value = cached.cells;
+    moveServerNowMs.value = cached.serverNowMs;
+    moveGridError.value = false;
+    return;
+  }
+
+  const mondays = getWeekStartDatesCovering14Days(todayUtc8, 14);
+  if (mondays.length === 0) {
+    moveGridCells.value = [];
+    return;
+  }
+
+  const token = (moveGridRequestToken += 1);
+  moveGridLoading.value = true;
+  moveGridError.value = false;
+  try {
+    const grids = await Promise.all(
+      mondays.map((anchorDate) =>
+        getTeacherWeekGrid({
+          teacherId,
+          anchorDate,
+          ...(!props.isGroup && props.studentProfileId
+            ? { studentProfileId: props.studentProfileId }
+            : {}),
+        })
+      )
+    );
+    if (token !== moveGridRequestToken) return;
+    const flattened = grids.flatMap((grid) =>
+      grid.days.flatMap((day) => Object.values(day.cells))
+    );
+    const serverNow = grids[0]?.serverNowMs ?? nowMs;
+    moveGridCache.set(cacheKey, { cells: flattened, serverNowMs: serverNow });
+    moveGridCells.value = flattened;
+    moveServerNowMs.value = serverNow;
+  } catch {
+    if (token !== moveGridRequestToken) return;
+    moveGridError.value = true;
+    moveGridCells.value = [];
+  } finally {
+    if (token === moveGridRequestToken) {
+      moveGridLoading.value = false;
+    }
+  }
+}
+
+function selectPendingTab(tab: PendingReassignTab): void {
+  emit('error', '');
+  pendingTab.value = tab;
+  if (tab === 'ASSIGN') {
+    subMode.value = 'ASSIGN';
+    subAttribution.value = 'TEACHER_REASON';
+    void loadSubCandidates();
+  } else if (tab === 'MOVE') {
+    void loadInlineMoveGrids();
+  }
+}
+
+function selectInlineMoveSlot(lessonDate: string, startTime: string): void {
+  targetDate.value = lessonDate;
+  targetSlot.value = startTime;
+  showManualMoveInputs.value = false;
+}
+
+function toggleManualMoveInputs(): void {
+  showManualMoveInputs.value = !showManualMoveInputs.value;
+  if (showManualMoveInputs.value && !targetDate.value) {
+    targetDate.value = props.lessonDate;
+  }
+}
+
+function handleViewCalendar(): void {
+  emit('viewCalendar', {
+    teacherId: resolvedMoveTeacherId.value,
+    lessonDate: props.lessonDate,
+  });
+}
+
+function handleOpenMoveCalendar(): void {
+  if (props.canGridMove) {
+    handleMoveButtonClick();
+    return;
+  }
+  emit('openCalendarWeek', {
+    teacherId: resolvedMoveTeacherId.value,
+    lessonDate: targetDate.value || props.lessonDate,
+  });
+}
+
+async function handleReleasePendingSlots(): Promise<void> {
+  if (effectiveTimeslotIds.value.length === 0) return;
+  submitting.value = true;
+  emit('error', '');
+  try {
+    await releasePendingTimeslots({
+      timeslotIds: effectiveTimeslotIds.value,
+      reason: reasonDraft.value.trim() || undefined,
+    });
+    emit('done');
   } catch (err: unknown) {
     emit('error', parseApiFormError(err).summary);
   } finally {
-    loadingCandidates.value = false;
+    submitting.value = false;
   }
 }
+
+async function handlePendingGroupPause(confirmPostStart = false): Promise<void> {
+  if (effectiveTimeslotIds.value.length === 0) return;
+  const reason = reasonDraft.value.trim();
+  if (!reason) {
+    emit('error', t('m3b.drawer.groupPauseReasonRequired'));
+    return;
+  }
+  submitting.value = true;
+  emit('error', '');
+  try {
+    await pauseGroupTimeslots({
+      timeslotIds: effectiveTimeslotIds.value,
+      reason,
+      ...(confirmPostStart ? { confirmPostStart: true } : {}),
+    });
+    emit('done');
+  } catch (err: unknown) {
+    handlePotentialPostStartError(
+      err,
+      () => handlePendingGroupPause(true),
+      confirmPostStart
+    );
+  } finally {
+    submitting.value = false;
+  }
+}
+
+async function submitPendingPrimaryAction(): Promise<void> {
+  if (pendingTab.value === 'ASSIGN') {
+    subMode.value = 'ASSIGN';
+    subAttribution.value = 'TEACHER_REASON';
+    await submitOneStepSub(false);
+  } else if (pendingTab.value === 'MOVE') {
+    await handleSameTeacherMove();
+  } else if (props.isGroup) {
+    await handlePendingGroupPause();
+  } else {
+    await handleReleasePendingSlots();
+  }
+}
+
+watch(
+  () => [isStaffPendingReassign.value, props.timeslotId, props.lessonDate] as const,
+  ([pendingMode]) => {
+    if (pendingMode && pendingTab.value === 'ASSIGN') {
+      subMode.value = 'ASSIGN';
+      subAttribution.value = 'TEACHER_REASON';
+      void loadSubCandidates();
+    }
+  },
+  { immediate: true }
+);
+
+watch(
+  () => [...effectiveTimeslotIds.value].sort().join(','),
+  () => {
+    if (!isStaffPendingReassign.value) return;
+    if (pendingTab.value === 'ASSIGN') {
+      void loadSubCandidates();
+    }
+    if (
+      targetDate.value &&
+      targetSlot.value &&
+      !showManualMoveInputs.value &&
+      inlineMoveDateGroups.value.length > 0
+    ) {
+      const stillAvailable = inlineMoveDateGroups.value.some(
+        (g) =>
+          g.lessonDate === targetDate.value &&
+          g.slots.some((s) => s.startTime === targetSlot.value)
+      );
+      if (!stillAvailable) {
+        targetDate.value = '';
+        targetSlot.value = '';
+      }
+    }
+  }
+);
 
 async function loadParentCandidates(): Promise<void> {
   if (!props.timeslotId) return;
@@ -1032,7 +1344,7 @@ async function handleAttendanceMark(action: AttendanceExceptionAction): Promise<
               c.isNearUnder3h
                 ? '⚡ <3h'
                 : c.leaveState === 'PENDING_REASSIGN'
-                  ? t('dispatch.cellPendingSub')
+                  ? t('m3b.drawer.pendingSlotStatusTag')
                   : t(`dispatch.statuses.${c.status || 'SCHEDULED'}`)
             }}
           </span>
@@ -1040,6 +1352,339 @@ async function handleAttendanceMark(action: AttendanceExceptionAction): Promise<
       </div>
     </div>
 
+    <!-- Staff PENDING_REASSIGN focused 3-tab workflow -->
+    <div
+      v-if="isStaffPendingReassign"
+      data-testid="m3b-pending-reassign-panel"
+      class="space-y-3"
+    >
+      <div
+        v-if="showViewCalendarLink"
+        class="flex items-center justify-end"
+      >
+        <button
+          type="button"
+          data-testid="m3b-pending-view-calendar-link"
+          class="text-[12px] font-semibold text-indigo-600 transition hover:text-indigo-800"
+          @click="handleViewCalendar"
+        >
+          {{ t('m3b.drawer.pendingViewCalendar') }}
+        </button>
+      </div>
+
+      <!-- Unified 3-tab segmented switcher -->
+      <div
+        data-testid="m3b-pending-tabs"
+        class="grid grid-cols-3 gap-1 rounded-xl bg-slate-100 p-1"
+      >
+        <button
+          type="button"
+          data-testid="m3b-pending-tab-assign"
+          :class="[
+            'min-h-[36px] rounded-lg px-2 text-[12px] font-bold transition',
+            pendingTab === 'ASSIGN'
+              ? 'bg-white text-purple-900 shadow-sm'
+              : 'text-slate-600 hover:text-slate-900',
+          ]"
+          @click="selectPendingTab('ASSIGN')"
+        >
+          {{ t('m3b.drawer.pendingTabAssign') }}
+        </button>
+        <button
+          type="button"
+          data-testid="m3b-pending-tab-move"
+          :class="[
+            'min-h-[36px] rounded-lg px-2 text-[12px] font-bold transition',
+            pendingTab === 'MOVE'
+              ? 'bg-white text-indigo-900 shadow-sm'
+              : 'text-slate-600 hover:text-slate-900',
+          ]"
+          @click="selectPendingTab('MOVE')"
+        >
+          {{ t('m3b.drawer.pendingTabMove') }}
+        </button>
+        <button
+          type="button"
+          data-testid="m3b-pending-tab-release"
+          :class="[
+            'min-h-[36px] rounded-lg px-2 text-[12px] font-bold transition',
+            pendingTab === 'RELEASE'
+              ? 'bg-white text-rose-900 shadow-sm'
+              : 'text-slate-600 hover:text-slate-900',
+          ]"
+          @click="selectPendingTab('RELEASE')"
+        >
+          {{ isGroup ? t('m3b.drawer.subModeGroupPause') : t('m3b.drawer.pendingReturn') }}
+        </button>
+      </div>
+
+      <!-- Tab 1: Assign Substitute -->
+      <div v-if="pendingTab === 'ASSIGN'" class="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3">
+        <div class="flex gap-2">
+          <DreamFormInput
+            v-model="candidateKeyword"
+            class="flex-1"
+            :placeholder="t('common.search')"
+            @keydown.enter="loadSubCandidates(true)"
+          />
+          <DreamButton variant="secondary" :loading="loadingCandidates" @click="loadSubCandidates(true)">
+            {{ t('m3b.drawer.loadCandidates') }}
+          </DreamButton>
+        </div>
+
+        <div
+          v-if="loadingCandidates && candidates.length === 0"
+          class="py-4 text-center text-[12px] font-medium text-slate-600"
+        >
+          {{ t('common.loading') }}
+        </div>
+
+        <div
+          v-else-if="candidatesLoadError && candidates.length === 0"
+          class="space-y-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-3 text-center"
+        >
+          <p class="text-[12px] font-medium text-rose-700">
+            {{ t('m3b.drawer.pendingLoadCandidatesError') }}
+          </p>
+          <DreamButton variant="secondary" @click="loadSubCandidates(true)">
+            {{ t('common.retry') }}
+          </DreamButton>
+        </div>
+
+        <div v-else-if="candidates.length > 0" class="max-h-48 space-y-1.5 overflow-y-auto">
+          <button
+            v-for="cand in candidates"
+            :key="cand.teacherId"
+            type="button"
+            :class="[
+              'flex w-full items-center justify-between rounded-xl border px-3 py-2 text-left text-[12px] transition',
+              selectedSubTeacherId === cand.teacherId
+                ? 'border-purple-500 bg-purple-50 text-purple-900'
+                : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50',
+            ]"
+            @click="selectedSubTeacherId = cand.teacherId"
+          >
+            <div>
+              <div class="font-bold">{{ cand.displayName }}</div>
+              <div class="text-[11px] text-slate-500">
+                <span v-if="cand.hasTaughtBefore" class="mr-1.5 font-semibold text-emerald-700">
+                  {{ t('m3b.drawer.taughtBefore') }}
+                </span>
+                <span>{{ t('m3b.drawer.weeklyLoad', { n: cand.weeklyBookedCount }) }}</span>
+                <span v-if="cand.tierDelta !== null" class="ml-1.5">
+                  {{ t('m3b.drawer.tierDelta', { d: cand.tierDelta >= 0 ? `+${cand.tierDelta}` : cand.tierDelta }) }}
+                </span>
+              </div>
+            </div>
+            <span
+              v-if="cand.isCrossHighTier"
+              class="rounded-full border border-yellow-300 bg-yellow-100 px-2 py-0.5 text-[10px] font-bold text-yellow-900"
+            >
+              {{ t('m3b.operationRecordsCrossHigh') }}
+            </span>
+          </button>
+        </div>
+
+        <div
+          v-else-if="candidatesLoadedOnce"
+          data-testid="m3b-pending-empty-candidates"
+          class="space-y-2 rounded-xl border border-slate-200 bg-white px-3 py-3 text-center"
+        >
+          <p class="text-[12px] font-medium text-slate-600">
+            {{ t('m3b.drawer.pendingEmptyCandidatesHint') }}
+          </p>
+          <div class="flex flex-wrap justify-center gap-2">
+            <DreamButton variant="secondary" @click="selectPendingTab('MOVE')">
+              {{ t('m3b.drawer.pendingTabMove') }}
+            </DreamButton>
+            <DreamButton variant="secondary" @click="selectPendingTab('RELEASE')">
+              {{ isGroup ? t('m3b.drawer.subModeGroupPause') : t('m3b.drawer.pendingReturn') }}
+            </DreamButton>
+          </div>
+        </div>
+
+        <!-- Collapsed Unavailable Teachers -->
+        <div v-if="unavailableCandidates.length > 0" class="space-y-1 pt-1">
+          <button
+            type="button"
+            data-testid="m3b-pending-unavailable-toggle"
+            class="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[11px] font-semibold text-slate-500 transition hover:bg-slate-200/60"
+            @click="showUnavailableCandidates = !showUnavailableCandidates"
+          >
+            <span>{{ t('m3b.drawer.pendingUnavailableToggle', { n: unavailableCandidates.length }) }}</span>
+            <span>{{ showUnavailableCandidates ? '▴' : '▾' }}</span>
+          </button>
+          <div v-if="showUnavailableCandidates" class="max-h-36 space-y-1 overflow-y-auto">
+            <div
+              v-for="cand in unavailableCandidates"
+              :key="`pending-unavail-${cand.teacherId}`"
+              class="flex cursor-not-allowed items-center justify-between rounded-xl border border-slate-200 bg-slate-100 px-3 py-1.5 text-[11px] text-slate-500 opacity-65"
+            >
+              <span class="font-semibold">{{ cand.displayName }}</span>
+              <span class="text-right">
+                {{ t(`m3b.drawer.disabledReason.${cand.disabledReasonCode}`) }}
+                <template v-if="cand.conflictSlots.length > 0">
+                  ({{ cand.conflictSlots.join(', ') }})
+                </template>
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 2: Same-Teacher Inline 14-Day Move -->
+      <div v-else-if="pendingTab === 'MOVE'" class="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50 p-3">
+        <div class="flex items-center justify-between gap-2 text-[12px]">
+          <button
+            type="button"
+            data-testid="m3b-pending-manual-move-toggle"
+            class="font-semibold text-slate-600 transition hover:text-slate-900"
+            @click="toggleManualMoveInputs"
+          >
+            {{
+              showManualMoveInputs
+                ? t('m3b.drawer.pendingManualTimeHide')
+                : t('m3b.drawer.pendingManualTimeToggle')
+            }}
+          </button>
+          <button
+            type="button"
+            data-testid="m3b-pending-pick-calendar-link"
+            class="font-semibold text-indigo-600 transition hover:text-indigo-800"
+            @click="handleOpenMoveCalendar"
+          >
+            {{ t('m3b.drawer.pendingPickOnCalendar') }}
+          </button>
+        </div>
+
+        <div
+          v-if="!resolvedMoveTeacherId"
+          class="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-[12px] font-medium text-amber-900"
+        >
+          {{ t('m3b.drawer.pendingMoveMissingTeacher') }}
+        </div>
+
+        <div
+          v-else-if="moveGridLoading"
+          class="py-4 text-center text-[12px] font-medium text-slate-600"
+        >
+          {{ t('m3b.drawer.pendingMoveLoading') }}
+        </div>
+
+        <div
+          v-else-if="moveGridError"
+          class="space-y-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-3 text-center"
+        >
+          <p class="text-[12px] font-medium text-rose-700">
+            {{ t('m3b.drawer.pendingMoveError') }}
+          </p>
+          <DreamButton variant="secondary" @click="loadInlineMoveGrids(true)">
+            {{ t('common.retry') }}
+          </DreamButton>
+        </div>
+
+        <div
+          v-else-if="inlineMoveDateGroups.length === 0"
+          data-testid="m3b-pending-move-empty"
+          class="rounded-xl border border-slate-200 bg-white px-3 py-3 text-center text-[12px] font-medium text-slate-600"
+        >
+          {{ t('m3b.drawer.pendingMoveEmpty') }}
+        </div>
+
+        <div
+          v-else
+          data-testid="m3b-pending-move-slots"
+          class="max-h-56 space-y-2.5 overflow-y-auto pr-0.5"
+        >
+          <div
+            v-for="group in inlineMoveDateGroups"
+            :key="group.lessonDate"
+            class="space-y-1"
+          >
+            <div class="text-[11px] font-bold text-slate-600">
+              {{ group.lessonDate }}
+            </div>
+            <div class="flex flex-wrap gap-1.5">
+              <button
+                v-for="slot in group.slots"
+                :key="`${group.lessonDate}-${slot.startTime}`"
+                type="button"
+                :class="[
+                  'rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold transition',
+                  targetDate === group.lessonDate && targetSlot === slot.startTime
+                    ? 'border-indigo-600 bg-indigo-600 text-white'
+                    : 'border-slate-200 bg-white text-slate-700 hover:border-indigo-300 hover:bg-indigo-50',
+                ]"
+                @click="selectInlineMoveSlot(group.lessonDate, slot.startTime)"
+              >
+                {{ slot.startTime }}–{{ slot.endTime }}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div
+          v-if="targetDate && targetSlot && selectedMoveSlotEnd && !showManualMoveInputs"
+          class="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-[12px] font-semibold text-indigo-900"
+        >
+          {{
+            t('m3b.drawer.pendingMoveSelectedSummary', {
+              date: targetDate,
+              start: targetSlot,
+              end: selectedMoveSlotEnd,
+            })
+          }}
+        </div>
+
+        <div v-if="showManualMoveInputs" class="grid grid-cols-2 gap-2 pt-1">
+          <DreamFormInput v-model="targetDate" :label="t('m3b.drawer.targetDate')" placeholder="YYYY-MM-DD" />
+          <DreamFormInput v-model="targetSlot" :label="t('m3b.drawer.targetSlot')" placeholder="19:00" />
+        </div>
+      </div>
+
+      <!-- Tab 3: Return to Unscheduled Pool / Group Pause -->
+      <div v-else class="rounded-xl border border-rose-200 bg-rose-50/70 p-3">
+        <p class="text-[12px] font-medium leading-relaxed text-rose-900">
+          {{ isGroup ? t('m3b.drawer.groupPauseHint') : t('m3b.drawer.pendingReturnStaffHint') }}
+        </p>
+      </div>
+
+      <!-- Single shared reason input -->
+      <DreamFormInput
+        v-model="reasonDraft"
+        data-testid="m3b-pending-reason-input"
+        :label="
+          pendingTab === 'RELEASE' && isGroup
+            ? t('m3b.drawer.pendingReasonRequiredLabel')
+            : t('m3b.drawer.pendingReasonOptionalLabel')
+        "
+        :placeholder="t('m3b.drawer.reasonPlaceholder')"
+      />
+
+      <DreamButton
+        :variant="pendingTab === 'RELEASE' ? 'danger' : 'primary'"
+        block
+        :disabled="
+          (pendingTab === 'ASSIGN' && !selectedSubTeacherId) ||
+          (pendingTab === 'MOVE' && (!targetDate.trim() || !targetSlot.trim())) ||
+          (pendingTab === 'RELEASE' && isGroup && !reasonDraft.trim())
+        "
+        :loading="submitting"
+        @click="submitPendingPrimaryAction"
+      >
+        {{
+          pendingTab === 'ASSIGN'
+            ? t('m3b.drawer.pendingAssignConfirmBtn')
+            : pendingTab === 'MOVE'
+              ? t('m3b.drawer.pendingMoveConfirmBtn')
+              : isGroup
+                ? t('m3b.drawer.pendingGroupPauseConfirmBtn')
+                : t('m3b.drawer.pendingReturnConfirmBtn')
+        }}
+      </DreamButton>
+    </div>
+
+    <template v-else>
     <!-- Cross-group read-only notice -->
     <div
       v-if="isCrossReadonly && timeslotId"
@@ -1610,7 +2255,7 @@ async function handleAttendanceMark(action: AttendanceExceptionAction): Promise<
       <div v-if="subMode === 'ASSIGN'" class="space-y-2">
         <div class="flex gap-2">
           <DreamFormInput v-model="candidateKeyword" class="flex-1" :placeholder="t('common.search')" />
-          <DreamButton variant="secondary" size="sm" :loading="loadingCandidates" @click="loadSubCandidates">
+          <DreamButton variant="secondary" size="sm" :loading="loadingCandidates" @click="loadSubCandidates(true)">
             {{ t('m3b.drawer.loadCandidates') }}
           </DreamButton>
         </div>
@@ -1777,6 +2422,7 @@ async function handleAttendanceMark(action: AttendanceExceptionAction): Promise<
         {{ t('dispatch.sheet.btnAnomalyRefund') }}
       </DreamButton>
     </div>
+    </template>
 
     <!-- Cross High-Tier Warning Modal (>= +2 tiers) -->
     <DreamModal

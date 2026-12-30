@@ -327,17 +327,44 @@ export async function resumeTeacherLeave(
   });
 }
 
-export async function releasePendingTimeslot(payload: {
-  timeslotId: string;
+export interface ReleasePendingTimeslotsPayload {
+  timeslotIds: string[];
   reason?: string;
-}): Promise<{ timeslotId: string; ticketId: string }> {
-  return request<{ timeslotId: string; ticketId: string }>(
+}
+
+export interface ReleasePendingTimeslotsResponse {
+  timeslotId: string;
+  ticketId: string;
+  timeslotIds: string[];
+  ticketIds: string[];
+  releasedCount: number;
+  operationRecordId: string;
+}
+
+export async function releasePendingTimeslots(
+  payload: ReleasePendingTimeslotsPayload
+): Promise<ReleasePendingTimeslotsResponse> {
+  return request<ReleasePendingTimeslotsResponse>(
     '/api/dream/v1/attendance/pending-release',
     {
       method: 'POST',
       body: JSON.stringify(payload),
     }
   );
+}
+
+export async function releasePendingTimeslot(payload: {
+  timeslotId: string;
+  reason?: string;
+}): Promise<{ timeslotId: string; ticketId: string }> {
+  const result = await releasePendingTimeslots({
+    timeslotIds: [payload.timeslotId],
+    ...(payload.reason !== undefined ? { reason: payload.reason } : {}),
+  });
+  return {
+    timeslotId: result.timeslotId,
+    ticketId: result.ticketId,
+  };
 }
 
 export async function markAttendanceException(

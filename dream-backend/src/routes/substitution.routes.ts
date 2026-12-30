@@ -7,7 +7,6 @@ import {
   GroupPauseSchema,
   OneStepSubstitutionSchema,
   ParentBrowseGateService,
-  PendingReleaseSchema,
   ShortIdSchema,
   SubstitutionService,
 } from '@topeetop/dream-core';
@@ -47,6 +46,32 @@ const RevokeTicketBodySchema = z.object({
   reason: z.string().trim().min(1).max(200),
   confirmPostStart: z.boolean().optional(),
 });
+
+const PendingReleaseBodySchema = z
+  .object({
+    timeslotId: ShortIdSchema.optional(),
+    timeslotIds: z.array(ShortIdSchema).min(1).max(4).optional(),
+    reason: z.string().trim().max(200).optional(),
+  })
+  .refine(
+    (data) => Boolean(data.timeslotId) || (Array.isArray(data.timeslotIds) && data.timeslotIds.length > 0),
+    {
+      message: 'Either timeslotId or timeslotIds must be provided',
+    }
+  )
+  .refine(
+    (data) => {
+      const combined = [
+        ...(data.timeslotId ? [data.timeslotId] : []),
+        ...(data.timeslotIds ?? []),
+      ];
+      const uniqueCount = new Set(combined).size;
+      return uniqueCount >= 1 && uniqueCount <= 4;
+    },
+    {
+      message: 'At most 4 unique timeslotIds may be released at once',
+    }
+  );
 
 export const substitutionRoutes: FastifyPluginAsync<SubstitutionRouteOptions> = async (
   fastify,
@@ -113,7 +138,7 @@ export const substitutionRoutes: FastifyPluginAsync<SubstitutionRouteOptions> = 
     {
       preHandler: [requireRole(['parent', 'monitor', 'admin']), verifyActiveAccount],
       schema: {
-        body: PendingReleaseSchema,
+        body: PendingReleaseBodySchema,
       },
     },
     controller.releasePendingTimeslot

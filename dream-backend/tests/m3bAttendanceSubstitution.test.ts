@@ -902,11 +902,18 @@ describe('M3B Attendance, Leave & Substitution API routes', () => {
     expect(parentGroupPauseRes.statusCode).toBe(403);
   });
 
-  it('handles parent pending-release with role, ownership, and body validation', async () => {
+  it('handles parent pending-release with single, batch, role, ownership, and body validation', async () => {
     const substitutionService = new SubstitutionService();
     const releaseSpy = jest
-      .spyOn(substitutionService, 'releasePendingTimeslotForParent')
-      .mockResolvedValue({ timeslotId: 'ts_00000001', ticketId: 'sub_00000001' });
+      .spyOn(substitutionService, 'releasePendingTimeslots')
+      .mockResolvedValue({
+        timeslotId: 'ts_00000001',
+        ticketId: 'sub_00000001',
+        timeslotIds: ['ts_00000001'],
+        ticketIds: ['sub_00000001'],
+        releasedCount: 1,
+        operationRecordId: 'op_00000001',
+      });
 
     app = await buildApp({
       skipDbInit: true,
@@ -914,7 +921,7 @@ describe('M3B Attendance, Leave & Substitution API routes', () => {
       substitutionService,
     });
 
-    const okRes = await app.inject({
+    const singleRes = await app.inject({
       method: 'POST',
       url: '/api/dream/v1/attendance/pending-release',
       headers: {
@@ -924,8 +931,78 @@ describe('M3B Attendance, Leave & Substitution API routes', () => {
       },
       payload: { timeslotId: 'ts_00000001', reason: 'Family trip' },
     });
-    expect(okRes.statusCode).toBe(200);
-    expect(okRes.json()).toEqual({ timeslotId: 'ts_00000001', ticketId: 'sub_00000001' });
+    expect(singleRes.statusCode).toBe(200);
+    expect(singleRes.json()).toEqual({
+      timeslotId: 'ts_00000001',
+      ticketId: 'sub_00000001',
+      timeslotIds: ['ts_00000001'],
+      ticketIds: ['sub_00000001'],
+      releasedCount: 1,
+      operationRecordId: 'op_00000001',
+    });
+    expect(releaseSpy).toHaveBeenCalledWith(
+      { timeslotIds: ['ts_00000001'], reason: 'Family trip' },
+      expect.objectContaining({ accountId: parentSnapshot.accountId, role: 'PARENT' })
+    );
+
+    releaseSpy.mockResolvedValueOnce({
+      timeslotId: 'ts_00000001',
+      ticketId: 'sub_00000001',
+      timeslotIds: ['ts_00000001', 'ts_00000002'],
+      ticketIds: ['sub_00000001', 'sub_00000002'],
+      releasedCount: 2,
+      operationRecordId: 'op_00000002',
+    });
+
+    const batchRes = await app.inject({
+      method: 'POST',
+      url: '/api/dream/v1/attendance/pending-release',
+      headers: {
+        authorization: 'Bearer mock-parent-token',
+        'x-account-id': parentSnapshot.accountId,
+        'x-roles': 'parent',
+      },
+      payload: { timeslotIds: ['ts_00000001', 'ts_00000002', 'ts_00000001'], reason: 'Batch release' },
+    });
+    expect(batchRes.statusCode).toBe(200);
+    expect(batchRes.json()).toEqual({
+      timeslotId: 'ts_00000001',
+      ticketId: 'sub_00000001',
+      timeslotIds: ['ts_00000001', 'ts_00000002'],
+      ticketIds: ['sub_00000001', 'sub_00000002'],
+      releasedCount: 2,
+      operationRecordId: 'op_00000002',
+    });
+    expect(releaseSpy).toHaveBeenLastCalledWith(
+      { timeslotIds: ['ts_00000001', 'ts_00000002'], reason: 'Batch release' },
+      expect.objectContaining({ accountId: parentSnapshot.accountId, role: 'PARENT' })
+    );
+
+    const emptyRes = await app.inject({
+      method: 'POST',
+      url: '/api/dream/v1/attendance/pending-release',
+      headers: {
+        authorization: 'Bearer mock-parent-token',
+        'x-account-id': parentSnapshot.accountId,
+        'x-roles': 'parent',
+      },
+      payload: {},
+    });
+    expect(emptyRes.statusCode).toBe(400);
+
+    const tooManyRes = await app.inject({
+      method: 'POST',
+      url: '/api/dream/v1/attendance/pending-release',
+      headers: {
+        authorization: 'Bearer mock-parent-token',
+        'x-account-id': parentSnapshot.accountId,
+        'x-roles': 'parent',
+      },
+      payload: {
+        timeslotIds: ['ts_00000001', 'ts_00000002', 'ts_00000003', 'ts_00000004', 'ts_00000005'],
+      },
+    });
+    expect(tooManyRes.statusCode).toBe(400);
 
     const badRes = await app.inject({
       method: 'POST',

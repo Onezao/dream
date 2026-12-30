@@ -249,10 +249,15 @@ export async function updateParentStudent(
 }
 
 export async function checkNicknameAvailability(
-  nickname: string
+  nickname: string,
+  excludeProfileId?: string
 ): Promise<NicknameAvailabilityDto> {
+  const params = new URLSearchParams({ nickname });
+  if (excludeProfileId && excludeProfileId.trim()) {
+    params.set('excludeProfileId', excludeProfileId.trim());
+  }
   const res = await request<ApiResponse<NicknameAvailabilityDto>>(
-    `/api/dream/v1/parent/nicknames/availability?nickname=${encodeURIComponent(nickname)}`
+    `/api/dream/v1/parent/nicknames/availability?${params.toString()}`
   );
   return unwrapData(res);
 }
@@ -370,6 +375,21 @@ export async function updateAdminStudent(
     {
       method: 'PATCH',
       body: JSON.stringify(payload),
+    }
+  );
+  return unwrapData(res);
+}
+
+export async function updateStaffStudentNickname(
+  role: 'monitor' | 'admin',
+  id: string,
+  nickname: string
+): Promise<MonitorStudentDto | AdminStudentDto> {
+  const res = await request<ApiResponse<MonitorStudentDto | AdminStudentDto>>(
+    `/api/dream/v1/${role}/student-profiles/${encodeURIComponent(id)}/nickname`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ nickname }),
     }
   );
   return unwrapData(res);

@@ -7,6 +7,7 @@ import {
   ClaimByEmailSchema,
   CreateOfficialStudentSchema,
   CreateTrialStudentSchema,
+  EntityDisplayCacheService,
   SelfClaimSchema,
   StaffAccountCheckPort,
   StudentArchivePropagationPort,
@@ -19,6 +20,7 @@ import {
   UpdateOfficialStudentSchema,
   UpdateSchedulePrefsSchema,
   UpdateStaffStudentProfileSchema,
+  UpdateStudentNicknameSchema,
   UpdateStudentNoteSchema,
 } from '@topeetop/dream-core';
 import {
@@ -37,6 +39,7 @@ export interface StudentRouteOptions {
   systemConfigService?: SystemConfigService;
   studentAssetCheckPort?: StudentAssetCheckPort;
   studentArchivePropagationPort?: StudentArchivePropagationPort;
+  entityDisplayCacheService?: EntityDisplayCacheService;
 }
 
 const StudentIdParamsSchema = z.object({
@@ -49,6 +52,7 @@ const ParentListQuerySchema = z.object({
 
 const NicknameAvailabilityQuerySchema = z.object({
   nickname: z.string().trim().min(1).max(64),
+  excludeProfileId: z.string().trim().min(1).max(32).optional(),
 });
 
 export const studentsRoutes: FastifyPluginAsync<StudentRouteOptions> = async (
@@ -64,6 +68,7 @@ export const studentsRoutes: FastifyPluginAsync<StudentRouteOptions> = async (
     systemConfigService: options?.systemConfigService,
     studentAssetCheckPort: options?.studentAssetCheckPort,
     studentArchivePropagationPort: options?.studentArchivePropagationPort,
+    entityDisplayCacheService: options?.entityDisplayCacheService,
   });
 
   const server = fastify.withTypeProvider<ZodTypeProvider>();
@@ -262,6 +267,18 @@ export const studentsRoutes: FastifyPluginAsync<StudentRouteOptions> = async (
         },
       },
       controller.updateStaffStudent(role)
+    );
+
+    server.patch(
+      `/${role}/student-profiles/:id/nickname`,
+      {
+        preHandler: [requireRole(role), verifyActiveAccount],
+        schema: {
+          params: StudentIdParamsSchema,
+          body: UpdateStudentNicknameSchema,
+        },
+      },
+      controller.updateStaffStudentNickname(role)
     );
 
     server.delete(

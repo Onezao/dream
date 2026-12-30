@@ -134,11 +134,18 @@
           </div>
 
           <div class="flex flex-wrap items-center justify-between gap-2 text-[12px] text-slate-700">
-            <span v-if="item.studentNickname || item.teacherDisplayName" class="font-semibold">
-              {{ [item.studentNickname, item.teacherDisplayName].filter(Boolean).join(' · ') }}
+            <span v-if="formatTodoSubject(item)" class="font-semibold">
+              {{ formatTodoSubject(item) }}
             </span>
-            <span v-if="item.lessonDate" class="text-slate-600">
-              {{ item.lessonDate }} {{ item.startTime ?? '' }}–{{ item.endTime ?? '' }}
+            <span v-if="item.lessonDate" class="flex flex-wrap items-center gap-1.5 text-slate-600">
+              <span>{{ item.lessonDate }} {{ item.startTime ?? '' }}–{{ item.endTime ?? '' }}</span>
+              <span
+                v-if="item.lessonCount && item.lessonCount > 1"
+                data-testid="ops-todo-lesson-count-pill"
+                class="rounded-full bg-rose-100 px-2 py-0.5 text-[11px] font-bold text-rose-800"
+              >
+                {{ t('workspaceShell.ops.lessonCountPill', { n: item.lessonCount }) }}
+              </span>
             </span>
           </div>
         </DreamCard>
@@ -156,6 +163,47 @@
         </p>
       </DreamCard>
     </section>
+
+    <DreamBottomSheet
+      v-model:visible="subSheetVisible"
+      :title="subSheetTitle"
+      :subtitle="subSheetSubtitle"
+      :error-message="subSheetError"
+      destroy-on-close
+    >
+      <M3bActionDrawerContent
+        v-if="activeSubTodo"
+        :timeslot-id="activeSubTodo.tsId ?? activeSubTodo.timeslotIds?.[0] ?? null"
+        :timeslot-ids="
+          activeSubTodo.timeslotIds && activeSubTodo.timeslotIds.length > 0
+            ? activeSubTodo.timeslotIds
+            : activeSubTodo.tsId
+              ? [activeSubTodo.tsId]
+              : undefined
+        "
+        :consecutive-cells="activeSubConsecutiveCells"
+        :lesson-date="activeSubTodo.lessonDate ?? ''"
+        :slot-start-at="activeSubTodo.startTime ?? ''"
+        :slot-end-at="activeSubTodo.endTime ?? ''"
+        :teacher-id="activeSubTodo.teacherId ?? null"
+        :original-teacher-id="activeSubTodo.teacherId ?? null"
+        :student-profile-id="activeSubTodo.studentProfileId ?? null"
+        :is-group="Boolean(activeSubTodo.isGroup)"
+        :is-staff="true"
+        :is-admin="isAdmin"
+        :my-monitor-profile-id="myMonitorProfileId"
+        :leave-state="'PENDING_REASSIGN'"
+        :ticket-id="activeSubTodo.todoId"
+        :status="'SCHEDULED'"
+        :color="'RED_LEAVE_PENDING'"
+        :is-cross-group-rescue="Boolean(activeSubTodo.isCrossGroupRescue)"
+        :show-view-calendar-link="true"
+        @done="handleSubTodoDone"
+        @error="(msg) => (subSheetError = msg)"
+        @view-calendar="handleViewSubCalendar"
+        @open-calendar-week="handleViewSubCalendar"
+      />
+    </DreamBottomSheet>
   </main>
 </template>
 
@@ -176,6 +224,7 @@ import {
 import { listAdminMonitors } from '../../api/staff';
 import { Icon as TIcon } from 'tdesign-mobile-vue';
 import {
+  DreamBottomSheet,
   DreamButton,
   DreamCard,
   DreamDrawerSelect,
@@ -184,6 +233,8 @@ import {
   type DreamFilterOption,
   type DreamSelectOption,
 } from '../../components/ui';
+import M3bActionDrawerContent from '../../components/calendar/M3bActionDrawerContent.vue';
+import type { CalendarGridCellDto } from '../../api/calendar';
 import OpsRedDot from '../../components/workspace/OpsRedDot.vue';
 import {
   buildOpsQuickRows,
@@ -227,6 +278,67 @@ const hasMore = ref(false);
 const loading = ref(false);
 const monitorOptions = ref<DreamSelectOption[]>([]);
 const selectedMonitorId = ref<string>('');
+const subSheetVisible = ref(false);
+const activeSubTodo = ref<OpsTodoItemDto | null>(null);
+const subSheetError = ref('');
+
+const myMonitorProfileId = computed(
+  () => authStore.dreamContext?.monitorProfile?.id ?? null
+);
+
+const subSheetTitle = computed(() => {
+  const item = activeSubTodo.value;
+  if (!item) return '';
+  return formatTodoSubject(item) || formatTodoType(item.todoType);
+});
+
+const subSheetSubtitle = computed(() => {
+  const item = activeSubTodo.value;
+  if (!item?.lessonDate) return '';
+  const timeRange = [item.startTime, item.endTime].filter(Boolean).join('–');
+  const countPart =
+    item.lessonCount && item.lessonCount > 1
+      ? ` · ${t('workspaceShell.ops.lessonCountPill', { n: item.lessonCount })}`
+      : '';
+  return `${item.lessonDate}${timeRange ? ` ${timeRange}` : ''}${countPart}`;
+});
+
+const activeSubConsecutiveCells = computed<CalendarGridCellDto[]>(() => {
+  const item = activeSubTodo.value;
+  if (!item || !item.lessonDate) return [];
+  const isGroup = Boolean(item.isGroup);
+  const rawSlots =
+    item.slots && item.slots.length > 0
+      ? item.slots
+      : item.tsId && item.startTime && item.endTime
+        ? [
+            {
+              tsId: item.tsId,
+              ticketId: item.todoId,
+              startTime: item.startTime,
+              endTime: item.endTime,
+            },
+          ]
+        : [];
+  return rawSlots.map((slot) => ({
+    lessonDate: item.lessonDate!,
+    slotStartAt: slot.startTime,
+    slotEndAt: slot.endTime,
+    color: 'RED_LEAVE_PENDING',
+    spanRows: isGroup ? 2 : 1,
+    timeslotId: slot.tsId,
+    ticketId: slot.ticketId,
+    leaveState: 'PENDING_REASSIGN',
+    status: 'SCHEDULED',
+    studentProfileId: item.studentProfileId ?? null,
+    studentNickname: item.studentNickname ?? null,
+    classId: item.classId ?? null,
+    className: item.className ?? null,
+    originalTeacherId: item.teacherId ?? null,
+    currentTeacherId: item.teacherId ?? null,
+    isReadOnly: false,
+  }));
+});
 
 const ADMIN_CATEGORIES: OpsTodoCategory[] = [
   'ALL',
@@ -252,15 +364,60 @@ function formatTodoType(todoType: string): string {
   return te(key) ? t(key) : t('workspaceShell.ops.todoTypes.SCHEDULING');
 }
 
+function formatTodoSubject(item: OpsTodoItemDto): string {
+  const primary = item.isGroup
+    ? item.className || item.studentNickname
+    : item.studentNickname;
+  return [primary, item.teacherDisplayName].filter(Boolean).join(' · ');
+}
+
+function isInPlaceSubTodo(item: OpsTodoItemDto): boolean {
+  if (item.todoType !== 'SUB_REQUIRED') return false;
+  const ids =
+    item.timeslotIds && item.timeslotIds.length > 0
+      ? item.timeslotIds
+      : item.tsId
+        ? [item.tsId]
+        : [];
+  return ids.length > 0 && Boolean(item.lessonDate) && Boolean(item.startTime);
+}
+
 function todoTarget(item: OpsTodoItemDto): string | null {
   return resolveOpsTodoTarget(item, isAdmin.value ? 'admin' : 'monitor');
 }
 
 function openTodo(item: OpsTodoItemDto): void {
+  if (isInPlaceSubTodo(item)) {
+    activeSubTodo.value = item;
+    subSheetError.value = '';
+    subSheetVisible.value = true;
+    return;
+  }
   const target = todoTarget(item);
   if (target) {
     void router.push(target);
   }
+}
+
+function handleSubTodoDone(): void {
+  subSheetVisible.value = false;
+  activeSubTodo.value = null;
+  subSheetError.value = '';
+  void fetchTodos(false);
+}
+
+function handleViewSubCalendar(payload: { teacherId: string; lessonDate: string }): void {
+  subSheetVisible.value = false;
+  activeSubTodo.value = null;
+  subSheetError.value = '';
+  void router.push({
+    path: '/calendar',
+    query: {
+      ...(payload.teacherId ? { teacherId: payload.teacherId } : {}),
+      ...(payload.lessonDate ? { lessonDate: payload.lessonDate } : {}),
+      from: 'ops',
+    },
+  });
 }
 
 const scopeOptions = computed<DreamFilterOption[]>(() =>

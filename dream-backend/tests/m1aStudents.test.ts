@@ -164,9 +164,11 @@ describe('M1A Student Profile Routes & Role Isolation', () => {
     mockProfileService = {
       listByRole: jest.fn(),
       checkNicknameAvailability: jest.fn(),
+      assertCanAccessProfile: jest.fn(),
       createOfficialProfile: jest.fn(),
       updateOfficialProfile: jest.fn(),
       updateProfileByStaff: jest.fn(),
+      updateCanonicalNicknameByStaff: jest.fn(),
       updateStudentNote: jest.fn(),
       updateSchedulePrefs: jest.fn(),
       getDrawerDto: jest.fn(),
@@ -1177,6 +1179,242 @@ describe('M1A Student Profile Routes & Role Isolation', () => {
       } finally {
         await wiredApp.close();
       }
+    });
+  });
+
+  describe('Controlled Canonical Nickname Editing & Availability excludeProfileId', () => {
+    it('PATCH /admin/student-profiles/:id/nickname returns 200 and forwards to service', async () => {
+      mockProfileService.updateCanonicalNicknameByStaff.mockResolvedValueOnce({
+        ...sampleMonitorDto,
+        id: 'stuProf00001',
+        accountId: 'accParent001',
+        status: 'ACTIVE',
+        nickname: 'LeoW9',
+        englishName: 'Leo',
+        surnameInitial: 'W',
+        age: 9,
+      });
+
+      const res = await app.inject({
+        method: 'PATCH',
+        url: '/api/dream/v1/admin/student-profiles/stuProf00001/nickname',
+        headers: authHeaders('accAdmin0001'),
+        payload: { nickname: 'LeoW9' },
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.json().data.nickname).toBe('LeoW9');
+      expect(mockProfileService.updateCanonicalNicknameByStaff).toHaveBeenCalledWith(
+        expect.objectContaining({
+          accountId: 'accAdmin0001',
+          role: 'admin',
+        }),
+        'stuProf00001',
+        { nickname: 'LeoW9' },
+        expect.any(String)
+      );
+    });
+
+    it('PATCH /monitor/student-profiles/:id/nickname returns 200 and surfaces 403/409 errors', async () => {
+      mockProfileService.updateCanonicalNicknameByStaff
+        .mockResolvedValueOnce({
+          ...sampleMonitorDto,
+          nickname: 'MiaL7',
+        })
+        .mockRejectedValueOnce(
+          new ApiError('Monitor is frozen during handover', 403, 'MONITOR_HANDOVER_FROZEN')
+        )
+        .mockRejectedValueOnce(
+          new ApiError('Access denied to student profile', 403, 'PROFILE_ACCESS_DENIED')
+        )
+        .mockRejectedValueOnce(
+          new ApiError('Canonical nickname already exists', 409, 'NICKNAME_ALREADY_EXISTS')
+        );
+
+      const okRes = await app.inject({
+        method: 'PATCH',
+        url: '/api/dream/v1/monitor/student-profiles/stuTrial0001/nickname',
+        headers: authHeaders('accMonitor01'),
+        payload: { nickname: 'MiaL7' },
+      });
+      expect(okRes.statusCode).toBe(200);
+      expect(okRes.json().data.nickname).toBe('MiaL7');
+      expect(mockProfileService.updateCanonicalNicknameByStaff).toHaveBeenCalledWith(
+        expect.objectContaining({
+          accountId: 'accMonitor01',
+          role: 'monitor',
+          monitorProfileId: 'monProf00001',
+        }),
+        'stuTrial0001',
+        { nickname: 'MiaL7' },
+        expect.any(String)
+      );
+
+      const frozenRes = await app.inject({
+        method: 'PATCH',
+        url: '/api/dream/v1/monitor/student-profiles/stuTrial0001/nickname',
+        headers: authHeaders('accMonitor01'),
+        payload: { nickname: 'MiaL7' },
+      });
+      expect(frozenRes.statusCode).toBe(403);
+      expect(frozenRes.json().code).toBe('MONITOR_HANDOVER_FROZEN');
+
+      const deniedRes = await app.inject({
+        method: 'PATCH',
+        url: '/api/dream/v1/monitor/student-profiles/stuTrial0001/nickname',
+        headers: authHeaders('accMonitor01'),
+        payload: { nickname: 'MiaL7' },
+      });
+      expect(deniedRes.statusCode).toBe(403);
+      expect(deniedRes.json().code).toBe('PROFILE_ACCESS_DENIED');
+
+      const conflictRes = await app.inject({
+        method: 'PATCH',
+        url: '/api/dream/v1/monitor/student-profiles/stuTrial0001/nickname',
+        headers: authHeaders('accMonitor01'),
+        payload: { nickname: 'MiaL7' },
+      });
+      expect(conflictRes.statusCode).toBe(409);
+      expect(conflictRes.json().code).toBe('NICKNAME_ALREADY_EXISTS');
+    });
+
+    it('returns 400 VALIDATION_ERROR for invalid nickname body format', async () => {
+      const res = await app.inject({
+        method: 'PATCH',
+        url: '/api/dream/v1/admin/student-profiles/stuProf00001/nickname',
+        headers: authHeaders('accAdmin0001'),
+        payload: { nickname: 'not valid!' },
+      });
+
+      expect(res.statusCode).toBe(400);
+      expect(res.json().code).toBe('VALIDATION_ERROR');
+      expect(mockProfileService.updateCanonicalNicknameByStaff).not.toHaveBeenCalled();
+    });
+
+    it('does not mount PATCH nickname route for parent or teacher (404)', async () => {
+      const parentRes = await app.inject({
+        method: 'PATCH',
+        url: '/api/dream/v1/parent/student-profiles/stuProf00001/nickname',
+        headers: authHeaders('accParent001'),
+        payload: { nickname: 'LeoW9' },
+      });
+      expect(parentRes.statusCode).toBe(404);
+
+      const teacherRes = await app.inject({
+        method: 'PATCH',
+        url: '/api/dream/v1/teacher/student-profiles/stuProf00001/nickname',
+        headers: authHeaders('accTeacher01'),
+        payload: { nickname: 'LeoW9' },
+      });
+      expect(teacherRes.statusCode).toBe(404);
+    });
+
+    it('guards excludeProfileId in GET /parent/nicknames/availability against parent-only and unauthorized monitor callers', async () => {
+      // Parent-only caller with excludeProfileId -> 403 PROFILE_ACCESS_DENIED
+      const parentDeniedRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/parent/nicknames/availability?nickname=LucasZ8&excludeProfileId=stuProf00001',
+        headers: authHeaders('accParent001'),
+      });
+      expect(parentDeniedRes.statusCode).toBe(403);
+      expect(parentDeniedRes.json().code).toBe('PROFILE_ACCESS_DENIED');
+      expect(mockProfileService.assertCanAccessProfile).not.toHaveBeenCalled();
+      expect(mockProfileService.checkNicknameAvailability).not.toHaveBeenCalled();
+
+      // Authorized monitor -> calls assertCanAccessProfile & passes excludeProfileId as 5th arg
+      mockProfileService.assertCanAccessProfile.mockResolvedValueOnce(
+        {} as unknown as StudentProfileRecord
+      );
+      mockProfileService.checkNicknameAvailability.mockResolvedValueOnce({
+        nickname: 'LucasZ8',
+        available: true,
+        suggestions: [],
+      });
+      const monitorOkRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/parent/nicknames/availability?nickname=LucasZ8&excludeProfileId=stuTrial0001',
+        headers: authHeaders('accMonitor01'),
+      });
+      expect(monitorOkRes.statusCode).toBe(200);
+      expect(monitorOkRes.json().data.available).toBe(true);
+      expect(mockProfileService.assertCanAccessProfile).toHaveBeenCalledWith(
+        expect.objectContaining({
+          accountId: 'accMonitor01',
+          role: 'monitor',
+          monitorProfileId: 'monProf00001',
+        }),
+        'stuTrial0001'
+      );
+      expect(mockProfileService.checkNicknameAvailability).toHaveBeenCalledWith(
+        'Lucas',
+        'Z',
+        8,
+        '',
+        'stuTrial0001'
+      );
+
+      // Authorized admin -> calls assertCanAccessProfile with role admin & passes excludeProfileId
+      mockProfileService.assertCanAccessProfile.mockResolvedValueOnce(
+        {} as unknown as StudentProfileRecord
+      );
+      mockProfileService.checkNicknameAvailability.mockResolvedValueOnce({
+        nickname: 'LucasZ8',
+        available: true,
+        suggestions: [],
+      });
+      const adminOkRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/parent/nicknames/availability?nickname=LucasZ8&excludeProfileId=stuProf00001',
+        headers: authHeaders('accAdmin0001'),
+      });
+      expect(adminOkRes.statusCode).toBe(200);
+      expect(mockProfileService.assertCanAccessProfile).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          accountId: 'accAdmin0001',
+          role: 'admin',
+        }),
+        'stuProf00001'
+      );
+      expect(mockProfileService.checkNicknameAvailability).toHaveBeenLastCalledWith(
+        'Lucas',
+        'Z',
+        8,
+        '',
+        'stuProf00001'
+      );
+
+      // Unauthorized monitor -> 403 PROFILE_ACCESS_DENIED, does not call checkNicknameAvailability
+      mockProfileService.assertCanAccessProfile.mockRejectedValueOnce(
+        new ApiError('Access denied to student profile', 403, 'PROFILE_ACCESS_DENIED')
+      );
+      const monitorDeniedRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/parent/nicknames/availability?nickname=LucasZ8&excludeProfileId=stuTrialOther',
+        headers: authHeaders('accMonitor01'),
+      });
+      expect(monitorDeniedRes.statusCode).toBe(403);
+      expect(monitorDeniedRes.json().code).toBe('PROFILE_ACCESS_DENIED');
+      expect(mockProfileService.checkNicknameAvailability).toHaveBeenCalledTimes(2);
+
+      // Without excludeProfileId continues to work for parent
+      mockProfileService.checkNicknameAvailability.mockResolvedValueOnce({
+        nickname: 'LucasZ8',
+        available: false,
+        suggestions: ['LucasZa8'],
+      });
+      const parentNoExcludeRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/parent/nicknames/availability?nickname=LucasZ8',
+        headers: authHeaders('accParent001'),
+      });
+      expect(parentNoExcludeRes.statusCode).toBe(200);
+      expect(parentNoExcludeRes.json().data.available).toBe(false);
+      expect(mockProfileService.checkNicknameAvailability).toHaveBeenLastCalledWith(
+        'Lucas',
+        'Z',
+        8,
+        ''
+      );
     });
   });
 });

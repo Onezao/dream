@@ -89,6 +89,14 @@ export const UpdateStaffStudentProfileSchema = z.object({
 });
 export type UpdateStaffStudentProfileInput = z.infer<typeof UpdateStaffStudentProfileSchema>;
 
+export const UpdateStudentNicknameSchema = z.object({
+  nickname: z
+    .string()
+    .trim()
+    .regex(CANONICAL_NICKNAME_REGEX, 'Invalid canonical nickname format'),
+});
+export type UpdateStudentNicknameInput = z.infer<typeof UpdateStudentNicknameSchema>;
+
 const TrialFullStudentSchema = CreateOfficialStudentSchema.omit({ contactInfo: true })
   .extend({
     contactInfo: z.string().trim().min(3, 'Contact info must be 3-64 characters').max(64).optional(),

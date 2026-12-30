@@ -273,6 +273,12 @@ function sanitizeOpsTodoItem(item: OpsTodoRawItem): OpsTodoItemDto {
   return {
     todoId: item.todoId,
     ...(item.tsId !== undefined ? { tsId: item.tsId } : {}),
+    ...(item.timeslotIds !== undefined ? { timeslotIds: item.timeslotIds } : {}),
+    ...(item.ticketIds !== undefined ? { ticketIds: item.ticketIds } : {}),
+    ...(item.lessonCount !== undefined ? { lessonCount: item.lessonCount } : {}),
+    ...(item.slots !== undefined ? { slots: item.slots } : {}),
+    ...(item.isGroup !== undefined ? { isGroup: item.isGroup } : {}),
+    ...(item.className !== undefined ? { className: item.className } : {}),
     tierRank: item.tierRank,
     severity: item.severity,
     todoType: item.todoType,

@@ -558,5 +558,121 @@ describe('WorkspaceHomeService', () => {
       expect(item.phone).toBeUndefined();
       expect(item.trialContact).toBeUndefined();
     });
+
+    it('forwards merged SUB_REQUIRED fields for monitor, admin, and cross-group <3h items while stripping PII', async () => {
+      const nowMs = Date.parse('2026-03-15T10:00:00.000Z');
+      const mergedSlots = [
+        { tsId: 'ts_000000001', ticketId: 'tk_000000001', startTime: '18:00', endTime: '18:30' },
+        { tsId: 'ts_000000002', ticketId: 'tk_000000002', startTime: '18:30', endTime: '19:00' },
+      ];
+      const crossSlot = [
+        { tsId: 'ts_000000003', ticketId: 'tk_000000003', startTime: '12:00', endTime: '12:30' },
+      ];
+      const mockTodoPort: OpsTodoAggregatePort = {
+        getOpsTodos: jest.fn(async (): Promise<OpsTodoAggregateRawData> => ({
+          counts: { ALL: 2, SCHEDULING: 2 },
+          items: [
+            {
+              todoId: 'tk_000000001',
+              tsId: 'ts_000000001',
+              timeslotIds: ['ts_000000001', 'ts_000000002'],
+              ticketIds: ['tk_000000001', 'tk_000000002'],
+              lessonCount: 2,
+              slots: mergedSlots,
+              isGroup: true,
+              className: 'Class Alpha',
+              tierRank: 1,
+              severity: 'urgent',
+              todoType: 'SUB_REQUIRED',
+              isCrossGroupRescue: false,
+              ownerMonitorName: 'Monitor One',
+              studentNickname: 'Leo',
+              realName: 'Secret Real',
+              phone: '13800138000',
+              rescueAllowed: true,
+              category: 'SCHEDULING',
+              classId: 'cls_00000001',
+              teacherId: 'tch_00000001',
+            },
+            {
+              todoId: 'tk_000000003',
+              tsId: 'ts_000000003',
+              timeslotIds: ['ts_000000003'],
+              ticketIds: ['tk_000000003'],
+              lessonCount: 1,
+              slots: crossSlot,
+              isGroup: false,
+              className: 'Cross Group Label',
+              tierRank: 2,
+              severity: 'urgent',
+              todoType: 'SUB_REQUIRED',
+              isCrossGroupRescue: true,
+              ownerMonitorName: 'Monitor Two',
+              studentNickname: 'Mia',
+              studentRealName: 'Hidden Name',
+              parentPhone: '13900139000',
+              trialContact: 'wx_secret',
+              rescueAllowed: true,
+              category: 'SCHEDULING',
+              lessonStartAtMs: nowMs + 2 * 3_600_000,
+            },
+          ],
+          nextCursor: null,
+          hasMore: false,
+        })),
+      };
+
+      const service = new WorkspaceHomeService({
+        opsTodoAggregatePort: mockTodoPort,
+        now: () => nowMs,
+      });
+
+      const monitorRes = await service.getMonitorOpsTodos(makeSnapshot('monitor'), {
+        ownership: 'all',
+        category: 'ALL',
+        limit: 20,
+      });
+      expect(monitorRes.items).toHaveLength(2);
+      expect(monitorRes.items[0]).toMatchObject({
+        timeslotIds: ['ts_000000001', 'ts_000000002'],
+        ticketIds: ['tk_000000001', 'tk_000000002'],
+        lessonCount: 2,
+        slots: mergedSlots,
+        isGroup: true,
+        className: 'Class Alpha',
+      });
+      expect((monitorRes.items[0] as unknown as Record<string, unknown>).realName).toBeUndefined();
+      expect((monitorRes.items[0] as unknown as Record<string, unknown>).phone).toBeUndefined();
+
+      expect(monitorRes.items[1]).toMatchObject({
+        timeslotIds: ['ts_000000003'],
+        ticketIds: ['tk_000000003'],
+        lessonCount: 1,
+        slots: crossSlot,
+        isGroup: false,
+        className: 'Cross Group Label',
+        isCrossGroupRescue: true,
+      });
+      expect((monitorRes.items[1] as unknown as Record<string, unknown>).studentRealName).toBeUndefined();
+      expect((monitorRes.items[1] as unknown as Record<string, unknown>).parentPhone).toBeUndefined();
+      expect((monitorRes.items[1] as unknown as Record<string, unknown>).trialContact).toBeUndefined();
+
+      const adminRes = await service.getAdminOpsTodos(makeSnapshot('admin'), {
+        monitorScope: 'ALL',
+        category: 'ALL',
+        limit: 20,
+      });
+      expect(adminRes.items).toHaveLength(2);
+      expect(adminRes.items[0]).toMatchObject({
+        timeslotIds: ['ts_000000001', 'ts_000000002'],
+        ticketIds: ['tk_000000001', 'tk_000000002'],
+        lessonCount: 2,
+        slots: mergedSlots,
+        isGroup: true,
+        className: 'Class Alpha',
+      });
+      expect((adminRes.items[0] as unknown as Record<string, unknown>).realName).toBeUndefined();
+      expect((adminRes.items[0] as unknown as Record<string, unknown>).phone).toBeUndefined();
+    });
   });
 });

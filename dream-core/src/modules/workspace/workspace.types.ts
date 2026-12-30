@@ -287,9 +287,22 @@ export interface OpsCapsuleDto {
 export type MonitorHomeCapsuleDto = OpsCapsuleDto;
 export type AdminHomeCapsuleDto = OpsCapsuleDto;
 
+export interface OpsTodoSlotItemDto {
+  tsId: string;
+  ticketId: string;
+  startTime: string;
+  endTime: string;
+}
+
 export interface OpsTodoItemDto {
   todoId: string;
   tsId?: string;
+  timeslotIds?: string[];
+  ticketIds?: string[];
+  lessonCount?: number;
+  slots?: OpsTodoSlotItemDto[];
+  isGroup?: boolean;
+  className?: string;
   tierRank: 1 | 2 | 3 | 4;
   severity: 'urgent' | 'warning';
   todoType: string;

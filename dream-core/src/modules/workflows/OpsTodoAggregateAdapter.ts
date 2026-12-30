@@ -27,6 +27,7 @@ import type {
   OpsTodoAggregateRawData,
   OpsTodoKeysetCursor,
   OpsTodoRawItem,
+  OpsTodoSlotItemDto,
 } from '../workspace/workspace.types.js';
 
 const MS_PER_HOUR = 3_600_000;
@@ -283,7 +284,8 @@ export class OpsTodoAggregateAdapter implements OpsTodoAggregatePort {
     }
 
     const scoped = this.applyScope(candidates, role, scope, nowMs);
-    const normalized = this.mergeGroupDoubleSlots(scoped);
+    const mergedSub = this.mergeSubRequiredSlots(scoped);
+    const normalized = this.mergeGroupDoubleSlots(mergedSub);
 
     const keyword = query.keyword?.trim().toLowerCase();
     const keywordFiltered = keyword
@@ -476,10 +478,29 @@ export class OpsTodoAggregateAdapter implements OpsTodoAggregatePort {
       const teacherName = this.resolveTeacherName(ts, teacherById);
       const studentId = ts.actualStudentProfileId ?? ts.studentProfileId ?? undefined;
       const student = studentId ? studentNames.get(studentId) : undefined;
+      const isGroup = ts.slotKind === 'GROUP';
+      const cls = isGroup && ts.classId ? classById.get(ts.classId) : undefined;
+      const slots: OpsTodoSlotItemDto[] | undefined =
+        ts.slotStartAt && ts.slotEndAt
+          ? [
+              {
+                tsId: ts.id,
+                ticketId: ticket.id,
+                startTime: ts.slotStartAt,
+                endTime: ts.slotEndAt,
+              },
+            ]
+          : undefined;
 
       const raw: OpsTodoRawItem = {
         todoId: ticket.id,
         tsId: ts.id,
+        timeslotIds: [ts.id],
+        ticketIds: [ticket.id],
+        lessonCount: 1,
+        ...(slots ? { slots } : {}),
+        isGroup,
+        ...(cls?.name ? { className: cls.name } : {}),
         tierRank: 1,
         severity: 'urgent',
         todoType: 'SUB_REQUIRED',
@@ -897,13 +918,74 @@ export class OpsTodoAggregateAdapter implements OpsTodoAggregatePort {
     candidate.raw.severity = 'warning';
   }
 
+  private mergeSubRequiredSlots(candidates: OpsTodoCandidate[]): OpsTodoCandidate[] {
+    const others = candidates.filter((c) => c.raw.todoType !== 'SUB_REQUIRED');
+    const subItems = candidates.filter((c) => c.raw.todoType === 'SUB_REQUIRED');
+
+    const buckets = new Map<string, OpsTodoCandidate[]>();
+    const nonMergeable: OpsTodoCandidate[] = [];
+
+    for (const candidate of subItems) {
+      const slotKindKey = candidate.raw.isGroup ? 'GROUP' : 'ONE_ON_ONE';
+      const targetId = candidate.raw.isGroup
+        ? candidate.raw.classId
+        : candidate.raw.studentProfileId;
+      if (
+        !candidate.raw.teacherId ||
+        !candidate.raw.lessonDate ||
+        !targetId ||
+        !candidate.raw.startTime ||
+        !candidate.raw.endTime
+      ) {
+        nonMergeable.push(candidate);
+        continue;
+      }
+      // Include visibility scope in the bucket key so cross-group <3h cards never merge with own slots.
+      const scopeKey = candidate.isCrossGroup ? 'CROSS' : 'OWN';
+      const key = `${scopeKey}|${candidate.raw.teacherId}|${candidate.raw.lessonDate}|${slotKindKey}|${targetId}`;
+      const bucket = buckets.get(key) ?? [];
+      bucket.push(candidate);
+      buckets.set(key, bucket);
+    }
+
+    const merged: OpsTodoCandidate[] = [];
+    for (const bucket of buckets.values()) {
+      bucket.sort(compareSubRequiredByStartThenTicketId);
+      let run: OpsTodoCandidate[] = [];
+      for (const candidate of bucket) {
+        const prev = run[run.length - 1];
+        if (prev && prev.raw.endTime === candidate.raw.startTime) {
+          run.push(candidate);
+        } else {
+          if (run.length > 0) {
+            merged.push(mergeOneSubRequiredRun(run));
+          }
+          run = [candidate];
+        }
+      }
+      if (run.length > 0) {
+        merged.push(mergeOneSubRequiredRun(run));
+      }
+    }
+
+    return [...merged, ...nonMergeable, ...others];
+  }
+
   private mergeGroupDoubleSlots(candidates: OpsTodoCandidate[]): OpsTodoCandidate[] {
-    const others = candidates.filter((c) => !c.isScheduling);
+    const others = candidates.filter(
+      (c) => !c.isScheduling || c.raw.todoType === 'SUB_REQUIRED'
+    );
     const groupable = candidates.filter(
-      (c) => c.isScheduling && Boolean(c.raw.classId && c.raw.lessonDate && c.raw.startTime)
+      (c) =>
+        c.isScheduling &&
+        c.raw.todoType !== 'SUB_REQUIRED' &&
+        Boolean(c.raw.classId && c.raw.lessonDate && c.raw.startTime)
     );
     const nonGroupable = candidates.filter(
-      (c) => c.isScheduling && !(c.raw.classId && c.raw.lessonDate && c.raw.startTime)
+      (c) =>
+        c.isScheduling &&
+        c.raw.todoType !== 'SUB_REQUIRED' &&
+        !(c.raw.classId && c.raw.lessonDate && c.raw.startTime)
     );
 
     const buckets = new Map<string, OpsTodoCandidate[]>();
@@ -1229,6 +1311,65 @@ function compareCandidates(a: OpsTodoCandidate, b: OpsTodoCandidate): number {
     return a.sortTsMs - b.sortTsMs;
   }
   return a.raw.todoId < b.raw.todoId ? -1 : a.raw.todoId > b.raw.todoId ? 1 : 0;
+}
+
+function compareSubRequiredByStartThenTicketId(a: OpsTodoCandidate, b: OpsTodoCandidate): number {
+  const startA = a.raw.lessonStartAtMs ?? 0;
+  const startB = b.raw.lessonStartAtMs ?? 0;
+  if (startA !== startB) {
+    return startA - startB;
+  }
+  return a.raw.todoId < b.raw.todoId ? -1 : a.raw.todoId > b.raw.todoId ? 1 : 0;
+}
+
+function mergeOneSubRequiredRun(run: OpsTodoCandidate[]): OpsTodoCandidate {
+  const first = run[0];
+  const last = run[run.length - 1];
+  const slots: OpsTodoSlotItemDto[] = [];
+  const timeslotIds: string[] = [];
+  const ticketIds: string[] = [];
+  let minTierRank = first.raw.tierRank;
+  let hasUrgent = false;
+
+  for (const candidate of run) {
+    if (candidate.raw.tsId) {
+      timeslotIds.push(candidate.raw.tsId);
+      if (candidate.raw.startTime && candidate.raw.endTime) {
+        slots.push({
+          tsId: candidate.raw.tsId,
+          ticketId: candidate.raw.todoId,
+          startTime: candidate.raw.startTime,
+          endTime: candidate.raw.endTime,
+        });
+      }
+    }
+    ticketIds.push(candidate.raw.todoId);
+    if (candidate.raw.tierRank < minTierRank) {
+      minTierRank = candidate.raw.tierRank;
+    }
+    if (candidate.raw.severity === 'urgent') {
+      hasUrgent = true;
+    }
+  }
+
+  return {
+    ...first,
+    raw: {
+      ...first.raw,
+      todoId: first.raw.todoId,
+      tsId: first.raw.tsId,
+      startTime: first.raw.startTime,
+      endTime: last.raw.endTime,
+      lessonCount: run.length,
+      timeslotIds,
+      ticketIds,
+      ...(slots.length > 0 ? { slots } : {}),
+      isGroup: first.raw.isGroup,
+      ...(first.raw.className ? { className: first.raw.className } : {}),
+      tierRank: minTierRank,
+      severity: hasUrgent ? 'urgent' : 'warning',
+    },
+  };
 }
 
 function mergeOneRun(run: OpsTodoCandidate[]): OpsTodoCandidate {

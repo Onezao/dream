@@ -15,6 +15,7 @@ import { StudentProfileMapper } from '../../db/StudentProfileMapper.js';
 import {
   type SubstitutionAttribution,
   SubstitutionTicketMapper,
+  type SubstitutionTicketRecord,
 } from '../../db/SubstitutionTicketMapper.js';
 import { TeacherLeaveRequestMapper } from '../../db/TeacherLeaveRequestMapper.js';
 import { TeacherLeaveSlotMapper } from '../../db/TeacherLeaveSlotMapper.js';
@@ -1666,157 +1667,363 @@ export class SubstitutionService {
     rawInput: { timeslotId: string; reason?: string },
     actor: AttendanceActorContext
   ): Promise<{ timeslotId: string; ticketId: string }> {
-    const now = this.now();
+    const result = await this.releasePendingTimeslots(
+      { timeslotIds: [rawInput.timeslotId], reason: rawInput.reason },
+      actor
+    );
+    return { timeslotId: result.timeslotId, ticketId: result.ticketId };
+  }
 
-    const txResult = await this.runTx(async (client) => {
-      const ts = await this.timeslotMapper.findByIdForUpdate(rawInput.timeslotId, client);
-      if (
-        !ts ||
-        ts.slotKind !== 'ONE_ON_ONE' ||
-        ts.status !== 'SCHEDULED' ||
-        ts.leaveState !== 'PENDING_REASSIGN'
-      ) {
+  /**
+   * Atomically releases 1..4 teacher-leave PENDING_REASSIGN 1v1 lessons back to the unscheduled
+   * pool inside a single transaction, writing one merged operation record and dispatching one
+   * merged after-commit M4 notification per student recipient group.
+   */
+  async releasePendingTimeslots(
+    rawInput: { timeslotIds: string[]; reason?: string },
+    actor: AttendanceActorContext
+  ): Promise<{
+    timeslotId: string;
+    ticketId: string;
+    timeslotIds: string[];
+    ticketIds: string[];
+    releasedCount: number;
+    operationRecordId: string;
+  }> {
+    if (!Array.isArray(rawInput?.timeslotIds)) {
+      throw new ApiError('timeslotIds must be an array of 1 to 4 IDs', 400, 'VALIDATION_FAILED');
+    }
+
+    const normalizedIds: string[] = [];
+    for (const rawId of rawInput.timeslotIds) {
+      if (typeof rawId !== 'string') {
+        throw new ApiError('Each timeslotId must be a non-empty string', 400, 'VALIDATION_FAILED');
+      }
+      const trimmed = rawId.trim();
+      if (trimmed.length === 0 || trimmed.length > 12) {
         throw new ApiError(
-          'Timeslot is not in a valid pending reassignment state',
-          409,
-          'INVALID_TIMESLOT_STATE'
+          'Each timeslotId must be between 1 and 12 characters',
+          400,
+          'VALIDATION_FAILED'
         );
       }
+      normalizedIds.push(trimmed);
+    }
 
-      const owner = await this.resolveOwner(ts, client);
-      const ownerMonitorId = owner.monitorProfileId;
+    const uniqueIds = Array.from(new Set(normalizedIds)).sort();
+    if (uniqueIds.length < 1 || uniqueIds.length > 4) {
+      throw new ApiError(
+        'timeslotIds must contain between 1 and 4 unique IDs',
+        400,
+        'VALIDATION_FAILED'
+      );
+    }
+
+    let trimmedReason: string | undefined;
+    if (rawInput.reason !== undefined) {
+      if (typeof rawInput.reason !== 'string') {
+        throw new ApiError('reason must be a string', 400, 'VALIDATION_FAILED');
+      }
+      const cleaned = rawInput.reason.trim();
+      if (cleaned.length > 200) {
+        throw new ApiError('reason must be at most 200 characters', 400, 'VALIDATION_FAILED');
+      }
+      if (cleaned.length > 0) {
+        trimmedReason = cleaned;
+      }
+    }
+
+    if (actor.role !== 'PARENT' && actor.role !== 'MONITOR' && actor.role !== 'ADMIN') {
+      throw new ApiError('Teachers cannot release pending lessons', 403, 'FORBIDDEN');
+    }
+
+    const now = this.now();
+    const releaseReason =
+      trimmedReason ??
+      (actor.role === 'PARENT' ? 'Parent returned pending lesson' : 'Pending lesson released to pool');
+
+    const txResult = await this.runTx(async (client) => {
+      // Lock timeslots in ascending id order to avoid deadlocks across concurrent requests.
+      const timeslots: TimeslotRecord[] = [];
+      for (const timeslotId of uniqueIds) {
+        const ts = await this.timeslotMapper.findByIdForUpdate(timeslotId, client);
+        if (
+          !ts ||
+          ts.slotKind !== 'ONE_ON_ONE' ||
+          ts.status !== 'SCHEDULED' ||
+          ts.leaveState !== 'PENDING_REASSIGN'
+        ) {
+          throw new ApiError(
+            'Timeslot is not in a valid pending reassignment state',
+            409,
+            'INVALID_TIMESLOT_STATE'
+          );
+        }
+        timeslots.push(ts);
+      }
+
+      const ownersByTsId = new Map<
+        string,
+        { monitorProfileId: string | null; monitorDisplayName: string | null }
+      >();
       let isCrossGroupRescue = false;
+      let rescueOwnerMonitorId: string | null = null;
+      let rescueOwnerName: string | null = null;
 
       if (actor.role === 'PARENT') {
-        const targetStudentId = ts.actualStudentProfileId ?? ts.studentProfileId;
-        if (!targetStudentId) {
-          throw new ApiError('Student profile does not belong to current parent', 403, 'FORBIDDEN');
+        let sharedStudentId: string | null = null;
+        for (const ts of timeslots) {
+          const targetStudentId = ts.actualStudentProfileId ?? ts.studentProfileId;
+          if (!targetStudentId) {
+            throw new ApiError(
+              'Student profile does not belong to current parent',
+              403,
+              'FORBIDDEN'
+            );
+          }
+          if (sharedStudentId === null) {
+            sharedStudentId = targetStudentId;
+          } else if (targetStudentId !== sharedStudentId) {
+            throw new ApiError(
+              'All released timeslots must belong to the same student',
+              400,
+              'VALIDATION_FAILED'
+            );
+          }
+          ownersByTsId.set(ts.id, await this.resolveOwner(ts, client));
         }
         const owned = await this.studentProfileMapper.isOwnedByAccount(
-          targetStudentId,
+          sharedStudentId!,
           actor.accountId,
           client
         );
         if (!owned) {
-          throw new ApiError('Student profile does not belong to current parent', 403, 'FORBIDDEN');
+          throw new ApiError(
+            'Student profile does not belong to current parent',
+            403,
+            'FORBIDDEN'
+          );
         }
-      } else if (actor.role === 'MONITOR' || actor.role === 'ADMIN') {
-        const guard = CrossMonitorRescueGuard.evaluate({
-          actor,
-          action: 'RETURN_UNSCHEDULED_UNDER_3H',
-          ownerMonitorProfileId: ownerMonitorId,
-          timeslots: [ts],
-          now,
-        });
-        isCrossGroupRescue = guard.isCrossGroupRescue;
       } else {
-        throw new ApiError('Teachers cannot release pending lessons', 403, 'FORBIDDEN');
+        const timeslotsByOwnerKey = new Map<
+          string,
+          {
+            monitorProfileId: string | null;
+            monitorDisplayName: string | null;
+            timeslots: TimeslotRecord[];
+          }
+        >();
+        for (const ts of timeslots) {
+          const owner = await this.resolveOwner(ts, client);
+          ownersByTsId.set(ts.id, owner);
+          const ownerKey = owner.monitorProfileId ?? '__NONE__';
+          let bucket = timeslotsByOwnerKey.get(ownerKey);
+          if (!bucket) {
+            bucket = {
+              monitorProfileId: owner.monitorProfileId,
+              monitorDisplayName: owner.monitorDisplayName,
+              timeslots: [],
+            };
+            timeslotsByOwnerKey.set(ownerKey, bucket);
+          }
+          bucket.timeslots.push(ts);
+        }
+        for (const bucket of timeslotsByOwnerKey.values()) {
+          const guard = CrossMonitorRescueGuard.evaluate({
+            actor,
+            action: 'RETURN_UNSCHEDULED_UNDER_3H',
+            ownerMonitorProfileId: bucket.monitorProfileId,
+            timeslots: bucket.timeslots,
+            now,
+          });
+          if (guard.isCrossGroupRescue && !isCrossGroupRescue) {
+            isCrossGroupRescue = true;
+            rescueOwnerMonitorId = bucket.monitorProfileId;
+            rescueOwnerName = bucket.monitorDisplayName;
+          }
+        }
       }
 
-      const activeTicket = await this.substitutionTicketMapper.findActiveByTimeslotIdForUpdate(
-        ts.id,
-        client
-      );
-      if (!activeTicket || activeTicket.status !== 'PENDING_ASSIGN') {
-        throw new ApiError(
-          'Substitution ticket is not in PENDING_ASSIGN state',
-          409,
-          'INVALID_TICKET_STATE'
+      // Validate every active ticket before applying any mutation.
+      const activeTickets: SubstitutionTicketRecord[] = [];
+      for (const ts of timeslots) {
+        const activeTicket = await this.substitutionTicketMapper.findActiveByTimeslotIdForUpdate(
+          ts.id,
+          client
+        );
+        if (!activeTicket || activeTicket.status !== 'PENDING_ASSIGN') {
+          throw new ApiError(
+            'Substitution ticket is not in PENDING_ASSIGN state',
+            409,
+            'INVALID_TICKET_STATE'
+          );
+        }
+        activeTickets.push(activeTicket);
+      }
+
+      for (let i = 0; i < timeslots.length; i += 1) {
+        const ts = timeslots[i];
+        const activeTicket = activeTickets[i];
+
+        await this.occupancyMapper.deleteByTimeslotId(ts.id, client);
+
+        const unscheduled = await this.timeslotMapper.unscheduleToPool(ts.id, client);
+        if (!unscheduled) {
+          throw new ApiError(
+            'Timeslot is not in a valid scheduled state',
+            409,
+            'INVALID_TIMESLOT_STATE'
+          );
+        }
+
+        await this.substitutionTicketMapper.markCancelled(
+          {
+            id: activeTicket.id,
+            cancelCode: 'RETURNED_OR_MOVED',
+            cancelReason: releaseReason,
+            handledBy: actor.accountId,
+            handledByName: actor.accountName ?? actor.accountId,
+          },
+          client
         );
       }
 
-      await this.occupancyMapper.deleteByTimeslotId(ts.id, client);
+      await this.releaseLeaveLocksForTimeslots(uniqueIds, client);
 
-      const unscheduled = await this.timeslotMapper.unscheduleToPool(ts.id, client);
-      if (!unscheduled) {
-        throw new ApiError('Timeslot is not in a valid scheduled state', 409, 'INVALID_TIMESLOT_STATE');
+      for (let i = 0; i < timeslots.length; i += 1) {
+        const ts = timeslots[i];
+        const activeTicket = activeTickets[i];
+        await this.entityStateLogMapper.append(
+          {
+            entityType: 'SUBSTITUTION_TICKET',
+            entityId: activeTicket.id,
+            fromStatus: 'PENDING_ASSIGN',
+            toStatus: 'CANCELLED',
+            actorAccountId: actor.accountId,
+            reason: releaseReason,
+            contextJson: { timeslotId: ts.id, cancelCode: 'RETURNED_OR_MOVED' },
+          },
+          client
+        );
+        await this.entityStateLogMapper.append(
+          {
+            entityType: 'TIMESLOT',
+            entityId: ts.id,
+            fromStatus: 'SCHEDULED',
+            toStatus: 'UNSCHEDULED',
+            actorAccountId: actor.accountId,
+            reason: releaseReason,
+          },
+          client
+        );
       }
 
-      await this.substitutionTicketMapper.markCancelled(
-        {
-          id: activeTicket.id,
-          cancelCode: 'RETURNED_OR_MOVED',
-          cancelReason: rawInput.reason ?? 'Parent returned pending lesson',
-          handledBy: actor.accountId,
-          handledByName: actor.accountName ?? actor.accountId,
-        },
-        client
+      const firstTs = timeslots[0];
+      const ticketIds = activeTickets.map((ticket) => ticket.id);
+      const isBatch = timeslots.length > 1;
+      const isUnder3h = timeslots.some((ts) =>
+        ts.lessonStartAt ? computeHoursBeforeStart(ts.lessonStartAt, now) < 3 : false
       );
 
-      await this.releaseLeaveLocksForTimeslots([ts.id], client);
-
-      const releaseReason = rawInput.reason ?? 'Parent returned pending lesson';
-      await this.entityStateLogMapper.append(
-        {
-          entityType: 'SUBSTITUTION_TICKET',
-          entityId: activeTicket.id,
-          fromStatus: 'PENDING_ASSIGN',
-          toStatus: 'CANCELLED',
-          actorAccountId: actor.accountId,
-          reason: releaseReason,
-          contextJson: { timeslotId: ts.id, cancelCode: 'RETURNED_OR_MOVED' },
-        },
-        client
-      );
-      await this.entityStateLogMapper.append(
-        {
-          entityType: 'TIMESLOT',
-          entityId: ts.id,
-          fromStatus: 'SCHEDULED',
-          toStatus: 'UNSCHEDULED',
-          actorAccountId: actor.accountId,
-          reason: releaseReason,
-        },
-        client
-      );
-
-      await this.operationRecordMapper.append(
+      const op = await this.operationRecordMapper.append(
         {
           operatorId: actor.accountId,
           operatorName: actor.accountName ?? actor.accountId,
           operatorRole: actor.role,
           actionType: 'PARENT_PENDING_RELEASE',
-          targetSummary: `Timeslot ${ts.id}`,
-          detailSummary: `Released pending lesson ${ts.id} back to pool`,
-          responsibleTeacherId: ts.originalTeacherId,
-          isUnder3h: ts.lessonStartAt ? computeHoursBeforeStart(ts.lessonStartAt, now) < 3 : false,
+          targetSummary: isBatch ? `Timeslots x${timeslots.length}` : `Timeslot ${firstTs.id}`,
+          detailSummary: isBatch
+            ? `Released ${timeslots.length} pending lessons back to pool`
+            : `Released pending lesson ${firstTs.id} back to pool`,
+          responsibleTeacherId: firstTs.originalTeacherId,
+          isUnder3h,
           isCrossGroupRescue,
-          origOwnerName: isCrossGroupRescue ? owner.monitorDisplayName : null,
+          origOwnerName: isCrossGroupRescue ? rescueOwnerName : null,
           reason: releaseReason,
           contextJson: {
-            timeslotId: ts.id,
-            ticketId: activeTicket.id,
-            teacherId: ts.originalTeacherId,
-            lessonDate: ts.lessonDate,
-            slotStartAt: ts.slotStartAt,
-            slotKind: ts.slotKind,
-            studentProfileId: ts.actualStudentProfileId ?? ts.studentProfileId,
-            classId: ts.classId,
+            timeslotId: firstTs.id,
+            ticketId: ticketIds[0],
+            timeslotIds: uniqueIds,
+            ticketIds,
+            releasedCount: timeslots.length,
+            teacherId: firstTs.originalTeacherId,
+            lessonDate: firstTs.lessonDate,
+            slotStartAt: firstTs.slotStartAt,
+            slotKind: firstTs.slotKind,
+            studentProfileId: firstTs.actualStudentProfileId ?? firstTs.studentProfileId,
+            classId: firstTs.classId,
           },
         },
         client
       );
 
+      const notificationGroupsMap = new Map<
+        string,
+        {
+          timeslotIds: string[];
+          ticketIds: string[];
+          isCrossGroupRescue: boolean;
+          origOwnerMonitorId: string | null;
+        }
+      >();
+      for (let i = 0; i < timeslots.length; i += 1) {
+        const ts = timeslots[i];
+        const ticket = activeTickets[i];
+        const owner = ownersByTsId.get(ts.id);
+        const studentKey = ts.actualStudentProfileId ?? ts.studentProfileId ?? '__NONE__';
+        let group = notificationGroupsMap.get(studentKey);
+        if (!group) {
+          group = {
+            timeslotIds: [],
+            ticketIds: [],
+            isCrossGroupRescue: false,
+            origOwnerMonitorId: owner?.monitorProfileId ?? rescueOwnerMonitorId,
+          };
+          notificationGroupsMap.set(studentKey, group);
+        }
+        group.timeslotIds.push(ts.id);
+        group.ticketIds.push(ticket.id);
+        if (isCrossGroupRescue) {
+          group.isCrossGroupRescue = true;
+          group.origOwnerMonitorId = rescueOwnerMonitorId ?? group.origOwnerMonitorId;
+        }
+      }
+
       return {
-        timeslotId: ts.id,
-        ticketId: activeTicket.id,
-        isCrossGroupRescue,
-        ownerMonitorId,
+        timeslotId: uniqueIds[0],
+        ticketId: ticketIds[0],
+        timeslotIds: uniqueIds,
+        ticketIds,
+        releasedCount: uniqueIds.length,
+        operationRecordId: op.id,
+        notificationGroups: Array.from(notificationGroupsMap.values()),
       };
     });
 
     if (this.notificationPort) {
-      await this.notificationPort.dispatchAfterCommit({
-        eventType: 'PARENT_PENDING_RELEASE',
-        actorAccountId: actor.accountId,
-        timeslotIds: [txResult.timeslotId],
-        isCrossGroupRescue: txResult.isCrossGroupRescue,
-        origOwnerMonitorId: txResult.ownerMonitorId,
-        payload: { ticketId: txResult.ticketId },
-      });
+      for (const group of txResult.notificationGroups) {
+        await this.notificationPort.dispatchAfterCommit({
+          eventType: 'PARENT_PENDING_RELEASE',
+          actorAccountId: actor.accountId,
+          timeslotIds: group.timeslotIds,
+          isCrossGroupRescue: group.isCrossGroupRescue,
+          origOwnerMonitorId: group.origOwnerMonitorId,
+          payload: {
+            ticketId: group.ticketIds[0],
+            ticketIds: group.ticketIds,
+          },
+        });
+      }
     }
 
-    return { timeslotId: txResult.timeslotId, ticketId: txResult.ticketId };
+    return {
+      timeslotId: txResult.timeslotId,
+      ticketId: txResult.ticketId,
+      timeslotIds: txResult.timeslotIds,
+      ticketIds: txResult.ticketIds,
+      releasedCount: txResult.releasedCount,
+      operationRecordId: txResult.operationRecordId,
+    };
   }
 
   /**

@@ -19,6 +19,7 @@ import type {
 } from '../../types/studentProfile.types.js';
 import { AuditHelper } from '../shared/AuditHelper.js';
 import { CycleAnchorCalculator } from '../shared/CycleAnchorCalculator.js';
+import { EntityDisplayCacheService } from '../shared/EntityDisplayCacheService.js';
 import { SystemConfigService } from '../shared/SystemConfigService.js';
 import {
   AdminStudentDto,
@@ -35,6 +36,7 @@ import {
   UpdateOfficialStudentSchema,
   UpdateSchedulePrefsSchema,
   UpdateStaffStudentProfileSchema,
+  UpdateStudentNicknameSchema,
   UpdateStudentNoteSchema,
   mapRecordToAdminDto,
   mapRecordToMonitorDto,
@@ -98,6 +100,7 @@ export interface StudentProfileServiceDeps {
   timeslotMapper?: TimeslotMapper;
   systemConfigService?: SystemConfigService;
   teacherStudentAccessPort?: TeacherStudentAccessPort;
+  entityDisplayCacheService?: EntityDisplayCacheService;
   now?: () => number;
 }
 
@@ -156,6 +159,7 @@ export class StudentProfileService {
   private readonly timeslotMapper: TimeslotMapper;
   private readonly systemConfigService: SystemConfigService;
   private readonly teacherStudentAccessPort?: TeacherStudentAccessPort;
+  private readonly entityDisplayCacheService?: EntityDisplayCacheService;
   private readonly now: () => number;
 
   constructor(deps: StudentProfileServiceDeps = {}) {
@@ -169,6 +173,7 @@ export class StudentProfileService {
     this.systemConfigService =
       deps.systemConfigService ?? new SystemConfigService({ db: deps.db });
     this.teacherStudentAccessPort = deps.teacherStudentAccessPort;
+    this.entityDisplayCacheService = deps.entityDisplayCacheService;
     this.now = deps.now ?? (() => Date.now());
   }
 
@@ -361,10 +366,14 @@ export class StudentProfileService {
     englishName: string,
     surnameInitial: string,
     age: number,
-    nicknameSuffix: string = ''
+    nicknameSuffix: string = '',
+    excludeProfileId?: string
   ): Promise<NicknameAvailabilityResult> {
     const nickname = generateCanonicalNickname(englishName, surnameInitial, nicknameSuffix, age);
-    const exists = await this.studentProfileMapper.existsByNicknameCaseInsensitive(nickname);
+    const exists = await this.studentProfileMapper.existsByNicknameCaseInsensitive(
+      nickname,
+      excludeProfileId
+    );
     if (!exists) {
       return { nickname, available: true, suggestions: [] };
     }
@@ -375,7 +384,10 @@ export class StudentProfileService {
         continue;
       }
       const candidate = generateCanonicalNickname(englishName, surnameInitial, candidateSuffix, age);
-      const taken = await this.studentProfileMapper.existsByNicknameCaseInsensitive(candidate);
+      const taken = await this.studentProfileMapper.existsByNicknameCaseInsensitive(
+        candidate,
+        excludeProfileId
+      );
       if (!taken) {
         suggestions.push(candidate);
         if (suggestions.length >= 3) {
@@ -750,6 +762,170 @@ export class StudentProfileService {
 
       return nextRecord;
     });
+
+    return actor.role === 'admin' ? mapRecordToAdminDto(updated) : mapRecordToMonitorDto(updated);
+  }
+
+  /**
+   * Controlled canonical English name update by monitor or admin.
+   * Only updates english_name, surname_initial, nickname_suffix, and nickname (never age).
+   */
+  async updateCanonicalNicknameByStaff(
+    actor: StudentActor,
+    profileId: string,
+    rawInput: unknown,
+    traceId?: string
+  ): Promise<MonitorStudentDto | AdminStudentDto> {
+    if (actor.role !== 'monitor' && actor.role !== 'admin') {
+      throw new ApiError(
+        'Only monitors or admins can update canonical English name',
+        403,
+        'PROFILE_ACCESS_DENIED'
+      );
+    }
+
+    const parsed = UpdateStudentNicknameSchema.safeParse(rawInput);
+    if (!parsed.success) {
+      throw new ApiError('Validation failed', 400, 'VALIDATION_FAILED', parsed.error.flatten());
+    }
+
+    const nextNickname = parsed.data.nickname;
+    const { englishName, surnameInitial, nicknameSuffix } = parseCanonicalNickname(nextNickname);
+
+    const { record: updated, changed } = await this.runTx(async (client) => {
+      const existing = await this.studentProfileMapper.findByIdForUpdate(profileId, client);
+      if (!existing) {
+        throw new ApiError('Student profile not found', 404, 'PROFILE_NOT_FOUND');
+      }
+
+      if (actor.role === 'monitor') {
+        if (!actor.monitorProfileId) {
+          throw new ApiError('Access denied to student profile', 403, 'PROFILE_ACCESS_DENIED');
+        }
+
+        const monitorProfile = await this.monitorProfileMapper.findById(
+          actor.monitorProfileId,
+          client
+        );
+        if (!monitorProfile || monitorProfile.status === 'RESIGNED') {
+          throw new ApiError('Access denied to student profile', 403, 'PROFILE_ACCESS_DENIED');
+        }
+        if (monitorProfile.status === 'HANDOVER_FROZEN') {
+          throw new ApiError(
+            'Monitor is currently frozen for handover',
+            403,
+            'MONITOR_HANDOVER_FROZEN'
+          );
+        }
+
+        let hasAccess = false;
+        if (existing.status === 'ACTIVE') {
+          hasAccess = await this.studentProfileMapper.hasMonitorDynamicAccess(
+            actor.monitorProfileId,
+            monitorProfile.accountId,
+            profileId,
+            client
+          );
+        } else if (existing.status === 'UNBOUND') {
+          hasAccess =
+            existing.trialOwnerMonitorId === actor.monitorProfileId ||
+            (await this.studentProfileMapper.hasMonitorDynamicAccess(
+              actor.monitorProfileId,
+              monitorProfile.accountId,
+              profileId,
+              client
+            ));
+        } else if (existing.status === 'ARCHIVED') {
+          if (existing.archiveReasonType === 'TRIAL_EXPIRED') {
+            hasAccess = existing.trialOwnerMonitorId === actor.monitorProfileId;
+          } else {
+            hasAccess = await this.studentProfileMapper.hasMonitorDynamicAccess(
+              actor.monitorProfileId,
+              monitorProfile.accountId,
+              profileId,
+              client
+            );
+          }
+        }
+
+        if (!hasAccess) {
+          throw new ApiError('Access denied to student profile', 403, 'PROFILE_ACCESS_DENIED');
+        }
+      }
+
+      if (nextNickname === existing.nickname) {
+        return { record: existing, changed: false };
+      }
+
+      const exists = await this.studentProfileMapper.existsByNicknameCaseInsensitive(
+        nextNickname,
+        profileId,
+        client
+      );
+      if (exists) {
+        throw new ApiError('Canonical nickname already exists', 409, 'NICKNAME_ALREADY_EXISTS');
+      }
+
+      let nextRecord: StudentProfileRecord | null;
+      try {
+        nextRecord = await this.studentProfileMapper.updateCanonicalNicknameById(
+          profileId,
+          {
+            englishName,
+            surnameInitial,
+            nicknameSuffix,
+            nickname: nextNickname,
+          },
+          client
+        );
+      } catch (err) {
+        if ((err as { code?: unknown } | null)?.code === '23505') {
+          throw new ApiError('Canonical nickname already exists', 409, 'NICKNAME_ALREADY_EXISTS');
+        }
+        throw err;
+      }
+
+      if (!nextRecord) {
+        throw new ApiError('Student profile not found', 404, 'PROFILE_NOT_FOUND');
+      }
+
+      const diff = AuditHelper.computeFieldDiff(
+        {
+          nickname: existing.nickname,
+          englishName: existing.englishName,
+          surnameInitial: existing.surnameInitial,
+          nicknameSuffix: existing.nicknameSuffix,
+        },
+        {
+          nickname: nextRecord.nickname,
+          englishName: nextRecord.englishName,
+          surnameInitial: nextRecord.surnameInitial,
+          nicknameSuffix: nextRecord.nicknameSuffix,
+        }
+      );
+
+      if (Object.keys(diff.afterState).length > 0) {
+        await this.auditLogMapper.append(
+          {
+            actorAccountId: actor.accountId,
+            module: 'M1A',
+            action: 'STUDENT_PROFILE_UPDATED',
+            targetType: 'student_profile',
+            targetId: profileId,
+            beforeState: diff.beforeState,
+            afterState: diff.afterState,
+            traceId: traceId ?? null,
+          },
+          client
+        );
+      }
+
+      return { record: nextRecord, changed: true };
+    });
+
+    if (changed) {
+      this.entityDisplayCacheService?.invalidate('student', [profileId]);
+    }
 
     return actor.role === 'admin' ? mapRecordToAdminDto(updated) : mapRecordToMonitorDto(updated);
   }

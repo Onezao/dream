@@ -348,6 +348,48 @@ sequenceDiagram
    - 退回待排期走新增 `POST /attendance/pending-release`：校验家长归属 + `PENDING_REASSIGN` + 活跃 `PENDING_ASSIGN` 工单；同事务删除占格、TS 置 `UNSCHEDULED`、工单置 `CANCELLED`（复用 `RETURNED_OR_MOVED`，不新增 DB CHECK 枚举）、释放请假槽并收敛请假单，事务后发 M4 中性卡；若直至下课仍无人处理，由 worker 超时释放兜底。
 3. **候选接口 IDOR**：`PARENT` 调用 `/substitution/candidates` 时，必须逐节校验 `student_profiles.account_id === currentUser.id`，非本人学员直接 `403`；同价位校验继续由 `assignTicket` 服务端强制。
 
+#### 4.3.6 班长/管理员「🔴 待代」专属精简处置、14 天内嵌同师挪位与多节退池（2026-12-30 增补 · 对齐 `AC-3B-17a`）
+
+1. **交互架构与数据流（零新 DDL、零新增查询接口）**：
+   - 当 `actor` 为 `MONITOR` / `ADMIN`（非跨组只读态）且目标课次满足 `status = 'SCHEDULED' AND leave_state = 'PENDING_REASSIGN'` 且未开课时，抽屉（无论挂载于 M3A 周课表或 M0【教务中心】就地 `DreamBottomSheet`）统一进入**形态 A「🔴 待代」专属精简态**；正常已排课 / 已结课维持既有形态 B。
+   - **同日连堂严格过滤**：仅展示与主课次属于同一 `originalTeacherId`、同一 `lessonDate`、同一 `studentProfileId`（或 `classId`）且 `leaveState === 'PENDING_REASSIGN'` 的首尾连续课次（默认全选，允许取消勾选逐节分拆）；严禁混入同日 `leaveState === 'NONE'` 正常已排课或其他学员课次。
+   - **3 项一级分段切换与降噪**：顶部分段条仅提供 **`指派代课`**（默认激活，自动调 `GET /substitution/candidates`；隐藏「仅请假」「责任归属」切换；`unavailableCandidates` 默认折叠，点击展开；`candidates.length === 0` 时给出快捷切至「同师挪位」/「退回待排期」引导）、**`同师挪位`**、**`退回待排期`**（小班文案 `暂停待排`）。外层与内层去重为**全局唯一 1 个选填原因框**，物理隐藏 `老师批量请假`、`更换上课学员`、`1v1 请假退期待排` 与 `未开课禁考勤`。
+
+```mermaid
+sequenceDiagram
+    actor Staff as 班长 / 管理员
+    participant Ops as 教务中心 / 周课表抽屉
+    participant Cal as GET /calendar/grid (复用)
+    participant Svc as M3B 既有写端点
+    Staff->>Ops: 点击「待指派代课」卡片（就地弹出）
+    Ops->>Svc: 自动拉取 GET /substitution/candidates
+    alt 切至「同师挪位」
+        Ops->>Cal: 并行拉取原老师未来 14 天周课表 (1v1 附带 studentProfileId 避撞)
+        Cal-->>Ops: 返回各格 color + studentConflict 标记
+        Ops-->>Staff: 按日期分组渲染满足当前连续 N 节的可用绿格胶囊
+        Staff->>Ops: 点选空档 + 提交
+        Ops->>Svc: POST /attendance/same-teacher-move (原子挪位并取消待代工单)
+    else 选代课老师提交
+        Ops->>Svc: POST /substitution/one-step (mode='ASSIGN', timeslotIds[1..4])
+    else 切至「退回待排期 / 暂停待排」
+        Ops->>Svc: 1v1 调 POST /attendance/pending-release / 小班调 POST /substitution/group-pause
+    end
+    Svc-->>Ops: 事务提交 + 合并经办记录 + 核销待办谓词
+    Ops-->>Staff: 关闭抽屉、原地消卡留在教务中心
+```
+
+2. **「同师挪位」14 天内嵌连续可用格推导策略**：
+   - 前端复用既有 `GET /api/dream/v1/calendar/grid`（`viewMode = 'teacher'`、`teacherId = originalTeacherId`，1v1 同步携带 `studentProfileId` 触发服务端既有 `loadStudentConflictSlotKeys` 学员防撞计算），按覆盖「今天起连续 14 天」所需的自然周（2～3 周）并行拉取。
+   - 纯函数过滤规则：仅纳入日期落于 `[todayUtc8, todayUtc8 + 13d]`、时间晚于 `nowUtc8`、连续 `count`（等于当前勾选节数，小班按每节 2 格 = 60 分钟计）个单元格均满足 `color === 'GREEN_OPEN'` 且无学员撞课冲突的起始时段；切换连选节数时在内存即时重算，无需重发请求；同时保留轻量 `去周课表挑格 ›` 兜底入口（跳转到目标周课表并保持来源 Tab 锁定）。
+3. **1v1 多节「🔴 待代」原子退回待排期契约扩展（向后兼容）**：
+   - `POST /api/dream/v1/attendance/pending-release` 保持既有单节 `{ timeslotId, reason? }` 兼容，同时扩展支持 `{ timeslotIds?: string[1..4], reason? }`（两者二选一；`PARENT` / `MONITOR` / `ADMIN` 均可用，跨组 `<3h` 逐节过 `CrossMonitorRescueGuard`）。
+   - 多节退池在同一数据库事务内按 `timeslot_id` 升序加 `FOR UPDATE` 锁批量执行占格删除、TS 置 `UNSCHEDULED`、工单 `CANCELLED (RETURNED_OR_MOVED)`、请假槽释放与 `TeacherLeaveRequest` 收敛，**合并写入 1 条经办记录并向受影响家长发送 1 条合并站内中性卡**，彻底避免循环调用产生多条碎片流水与重复通知。
+   - 1vN 小班直接复用既有原子批量接口 `POST /api/dream/v1/substitution/group-pause`（`{ timeslotIds[1..4], reason }`）。
+4. **风险、监控与回滚**：
+   - **风险 1（14 天跨 3 周请求延迟）**：仅在用户切换到「同师挪位」Tab 时懒加载并行拉取 2～3 周网格，且按 `(teacherId, studentProfileId)` 做抽屉生命周期内内存缓存，切回 Tab 零重复请求；加载失败提供重试与 `去周课表挑格 ›` 降级入口。
+   - **风险 2（并发已被他人抢单或状态变化）**：沿用既有 `FOR UPDATE` 行锁与 `HANDLED_BY_OTHER_MONITOR` / `INVALID_TIMESLOT_STATE` 错误码，前端捕获后提示并自动关闭抽屉刷新待办列表。
+   - **回滚策略**：零 DDL 变更；回滚前端/后端容器镜像即可无损恢复旧交互，已落盘的排课/代课/退池单据 100% 兼容。
+
 ---
 
 ### 4.4 API 契约、Zod 校验与标准 ErrorCode (`dream-backend`)
@@ -356,7 +398,7 @@ sequenceDiagram
 | :--- | :---: | :--- | :--- |
 | `/attendance/1v1-leave` | `POST` | `PARENT` / `MONITOR` / `ADMIN` | `{ timeslotIds[1..4], under3hDisposition?: 'LENIENT_RETURN'\|'STUDENT_ABSENT_DEDUCT', reason? }`；家长 `<24h` 逐节禁用；班长 `<3h` 支持二选一整节处置 |
 | `/attendance/same-teacher-move` | `POST` | `PARENT` / `MONITOR` / `ADMIN` | `{ timeslotIds[1..4], targetLessonDate, targetSlotStartAt }`；家长 `<3h` 禁用；通过 `dream.teacher_slot_occupancies` 释放旧格并抢占新格 `LESSON_PRIMARY`（含学员防撞），解除关联代课 |
-| `/attendance/pending-release` | `POST` | `PARENT` / `MONITOR` / `ADMIN` | `{ timeslotId }`；仅 `ONE_ON_ONE + SCHEDULED + leave_state='PENDING_REASSIGN'` 且活跃 `PENDING_ASSIGN` 工单；PARENT 必须为学员归属家长；同事务退池、工单 `CANCELLED(RETURNED_OR_MOVED)`、释放请假槽并收敛请假单，事务后发 M4 中性卡 |
+| `/attendance/pending-release` | `POST` | `PARENT` / `MONITOR` / `ADMIN` | `{ timeslotId?, timeslotIds?[1..4], reason? }`（单/多节向后兼容）；仅 `ONE_ON_ONE + SCHEDULED + leave_state='PENDING_REASSIGN'` 且活跃 `PENDING_ASSIGN` 工单；PARENT 校验归属、跨组 `<3h` 逐节过驰援守卫；单事务批量退池、工单 `CANCELLED(RETURNED_OR_MOVED)`、释放请假槽并收敛请假单，合并写 1 条经办记录并在事务后发 1 条合并 M4 中性卡 |
 | `/attendance/change-student` | `POST` | `MONITOR` / `ADMIN` | `{ timeslotId, targetStudentProfileId, crossFamilyNote? }`；仅限原师负责班长/管理员（禁跨组）；跨家庭必填 `1–200 字` 备注 |
 | `/attendance/teacher-leave` | `POST` | `TEACHER` / `MONITOR` / `ADMIN` | `{ teacherId, lessonDate, slotStartAts[1..12], reason, handoffNotes?: Array<{ targetType:'STUDENT'\|'CLASS', targetKey, processNote?, studentNote? }> }`；备注各 ≤3000 且同事务落库；空闲格经 `SlotOverridePort` 写覆盖；已排格建 `TeacherLeaveRequest` + `teacher_leave_slots` + `SubstitutionTicket` |
 | `/attendance/teacher-leave/handoff-context` | `GET` | `TEACHER` / `MONITOR` / `ADMIN` | `?teacherId&lessonDate`；返回该老师当日 `current_teacher_id` 已排课次去重后的受影响学员/小班 `[{ targetType, targetId, displayName, slotStarts[] }]`，供请假抽屉分组填写交接备注；前端必须按本次提交的 `slotStartAts` 过滤分组，避免对未勾选课次填写备注导致 `INVALID_HANDOFF_TARGET`；老师仅本人 |
@@ -615,6 +657,7 @@ SELECT indexname FROM pg_indexes WHERE schemaname = 'dream'
 - [x] **`dream-core` 语言中立**：全部 `ApiError` 使用标准英文诊断与大写 `ErrorCode`，前端 `vue-i18n` 映射翻译。
 - [x] **100% Tailwind CSS 与组件复用**：复用 `components/ui/` 抽屉与弹窗；`modalError` 局部分离；禁用 `<style>` 与 `fixed inset-0`。
 - [x] **异步任务边界**：10 分钟超时释放统一走 `dream-worker` + `TaskRelay`（`*/10 * * * *`），零进程内 `node-cron`。
+- [x] **「🔴 待代」精简处置与 14 天内嵌挪位（2026-12-30）**：零新 DDL、零新增查询接口（复用 `/calendar/grid` + `studentProfileId` 服务端避撞）；`pending-release` 向后兼容支持 `timeslotIds[1..4]` 单事务原子退池与合并通知；抽屉严格隔离 `PENDING_REASSIGN` 连堂、100% Tailwind + 复用 `DreamBottomSheet` 且无 `fixed inset-0`。
 
 ---
 

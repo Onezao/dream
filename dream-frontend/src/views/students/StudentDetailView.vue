@@ -217,7 +217,18 @@
         <dl v-else class="grid grid-cols-2 gap-x-3 gap-y-2.5 text-[12px]">
           <div>
             <dt class="font-medium text-slate-600">{{ t('students.fields.nickname') }}</dt>
-            <dd class="font-mono font-bold text-slate-900">{{ drawer.profile.nickname }}</dd>
+            <dd class="flex flex-wrap items-center gap-1.5 font-mono font-bold text-slate-900">
+              <span class="min-w-0 break-all">{{ drawer.profile.nickname }}</span>
+              <DreamButton
+                v-if="canEditCanonicalNickname"
+                variant="compact-pill"
+                tone="indigo"
+                data-testid="detail-edit-nickname-btn"
+                @click="openNicknameModal"
+              >
+                {{ t('students.nicknameEdit.btnLabel') }}
+              </DreamButton>
+            </dd>
           </div>
           <div>
             <dt class="font-medium text-slate-600">{{ t('students.fields.englishName') }}</dt>
@@ -762,6 +773,105 @@
       </template>
     </DreamModal>
 
+    <!-- Edit Canonical English Name Modal (Monitor / Admin) -->
+    <DreamModal
+      v-model:visible="nicknameModalVisible"
+      data-testid="edit-nickname-modal"
+      :title="t('students.nicknameEdit.title')"
+      :subtitle="drawer ? `${t('students.nicknameEdit.currentLabel')}: ${drawer.profile.nickname}` : ''"
+      :error-message="nicknameModalError"
+      :z-index="2500"
+    >
+      <div class="space-y-3">
+        <DreamFormInput
+          v-model="nicknameDraft"
+          required
+          data-testid="edit-nickname-input"
+          :label="t('students.nicknameEdit.newLabel')"
+          :placeholder="t('students.nicknamePlaceholderHint')"
+          :error="nicknameFieldError"
+        />
+
+        <p
+          v-if="nicknameCheckState === 'unchanged'"
+          data-testid="nickname-check-unchanged"
+          class="text-[12px] font-medium text-slate-600"
+        >
+          {{ t('students.nicknameEdit.unchanged') }}
+        </p>
+        <p
+          v-else-if="nicknameCheckState === 'checking'"
+          data-testid="nickname-check-loading"
+          class="text-[12px] font-medium text-slate-600"
+        >
+          {{ t('students.nicknameEdit.checking') }}
+        </p>
+        <p
+          v-else-if="nicknameCheckState === 'available'"
+          data-testid="nickname-check-available"
+          class="text-[12px] font-semibold text-emerald-700"
+        >
+          {{ t('students.nicknameEdit.available') }}
+          <span v-if="parsedNicknameEnglishName" class="ml-1 font-mono font-medium text-emerald-600">
+            ({{ parsedNicknameEnglishName }})
+          </span>
+        </p>
+        <div
+          v-else-if="nicknameCheckState === 'taken'"
+          data-testid="nickname-check-taken"
+          class="space-y-1.5"
+        >
+          <p class="text-[12px] font-semibold text-rose-700">
+            {{ t('students.nicknameEdit.taken') }}
+          </p>
+          <div v-if="nicknameSuggestions.length > 0" class="flex flex-wrap items-center gap-1.5">
+            <span class="text-[11px] font-medium text-slate-600">
+              {{ t('students.nicknameEdit.suggestionsLabel') }}
+            </span>
+            <button
+              v-for="suggestion in nicknameSuggestions.slice(0, 3)"
+              :key="suggestion"
+              type="button"
+              data-testid="nickname-suggestion-pill"
+              class="rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 font-mono text-[11px] font-bold text-indigo-700 transition hover:bg-indigo-100"
+              @click="selectNicknameSuggestion(suggestion)"
+            >
+              {{ suggestion }}
+            </button>
+          </div>
+        </div>
+
+        <div class="space-y-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] leading-relaxed text-slate-600">
+          <p>{{ t('students.nicknameEdit.releaseHint') }}</p>
+          <p v-if="isUnbound" class="font-medium text-amber-800">
+            {{ t('students.nicknameEdit.trialClaimHint') }}
+          </p>
+          <p v-if="isArchived" class="font-medium text-slate-700">
+            {{ t('students.nicknameEdit.archivedHint') }}
+          </p>
+        </div>
+      </div>
+
+      <template #footer>
+        <DreamButton
+          variant="secondary"
+          :disabled="savingNickname"
+          @click="nicknameModalVisible = false"
+        >
+          {{ t('common.cancel') }}
+        </DreamButton>
+        <DreamButton
+          variant="primary"
+          :loading="savingNickname"
+          :disabled="!canSubmitNickname"
+          data-testid="edit-nickname-submit-btn"
+          @click="handleSaveNickname"
+        >
+          {{ savingNickname ? t('common.saving') : t('common.confirm') }}
+        </DreamButton>
+      </template>
+    </DreamModal>
+
     <!-- Claim By Email Modal (Monitor / Admin) -->
     <DreamModal
       v-model:visible="claimEmailModalVisible"
@@ -1165,6 +1275,7 @@ import {
 } from '../../api/classesCourseware';
 import {
   archiveStudent,
+  checkNicknameAvailability,
   claimByEmail,
   deleteParentStudent,
   deleteStaffStudent,
@@ -1174,6 +1285,7 @@ import {
   updateAdminStudent,
   updateMonitorStudent,
   updateParentStudent,
+  updateStaffStudentNickname,
   updateStudentNote,
   type StudentDrawerDto,
   type StudentGender,
@@ -1218,6 +1330,18 @@ const basicDraft = reactive({
   gender: 'undisclosed' as StudentGender,
   avatarKey: null as string | null,
 });
+
+// Controlled canonical nickname edit modal state
+const CANONICAL_NICKNAME_REGEX = /^([A-Za-z]{1,24})[A-Z][a-z]{0,2}(0|[1-9]\d?)$/;
+const nicknameModalVisible = ref(false);
+const nicknameDraft = ref('');
+const nicknameModalError = ref('');
+const nicknameFieldError = ref('');
+const savingNickname = ref(false);
+const nicknameCheckState = ref<'idle' | 'unchanged' | 'invalid' | 'checking' | 'available' | 'taken'>('idle');
+const nicknameSuggestions = ref<string[]>([]);
+let nicknameDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+let nicknameCheckSeq = 0;
 
 // Contact & QR inline edit state
 const contactCopied = ref(false);
@@ -1334,6 +1458,37 @@ const visibility = computed(() => getStudentRoleVisibility(props.role));
 const isArchived = computed(() => drawer.value?.profile.status === 'ARCHIVED');
 const isUnbound = computed(() => drawer.value?.profile.status === 'UNBOUND');
 const isActive = computed(() => drawer.value?.profile.status === 'ACTIVE');
+
+const canEditCanonicalNickname = computed(() => {
+  if (!drawer.value) return false;
+  if (props.role === 'admin') return true;
+  if (props.role === 'monitor') {
+    const status = authStore.dreamContext?.monitorProfile?.status;
+    if (status === 'HANDOVER_FROZEN' || status === 'RESIGNED') return false;
+    return true;
+  }
+  return false;
+});
+
+const trimmedNicknameDraft = computed(() => nicknameDraft.value.trim());
+
+const parsedNicknameEnglishName = computed(() => {
+  const match = CANONICAL_NICKNAME_REGEX.exec(trimmedNicknameDraft.value);
+  return match ? match[1] : '';
+});
+
+const canSubmitNickname = computed(() => {
+  if (!drawer.value || savingNickname.value) return false;
+  const trimmed = trimmedNicknameDraft.value;
+  if (!trimmed) return false;
+  if (trimmed === drawer.value.profile.nickname) return true;
+  return (
+    CANONICAL_NICKNAME_REGEX.test(trimmed) &&
+    nicknameCheckState.value !== 'invalid' &&
+    nicknameCheckState.value !== 'checking' &&
+    nicknameCheckState.value !== 'taken'
+  );
+});
 
 const canEnterDeductions = computed(
   () => (props.role === 'admin' || props.role === 'monitor') && !isArchived.value
@@ -2401,6 +2556,160 @@ async function handleSaveNote(): Promise<void> {
   }
 }
 
+// Controlled canonical nickname edit modal
+function clearNicknameDebounce(): void {
+  if (nicknameDebounceTimer) {
+    clearTimeout(nicknameDebounceTimer);
+    nicknameDebounceTimer = null;
+  }
+}
+
+function openNicknameModal(): void {
+  if (!drawer.value || !canEditCanonicalNickname.value) return;
+  clearNicknameDebounce();
+  nicknameCheckSeq += 1;
+  nicknameDraft.value = drawer.value.profile.nickname;
+  nicknameModalError.value = '';
+  nicknameFieldError.value = '';
+  nicknameSuggestions.value = [];
+  nicknameCheckState.value = 'unchanged';
+  nicknameModalVisible.value = true;
+}
+
+async function runNicknameAvailabilityCheck(rawValue: string): Promise<void> {
+  if (!drawer.value || !nicknameModalVisible.value) return;
+  const trimmed = rawValue.trim();
+  const seq = ++nicknameCheckSeq;
+  nicknameModalError.value = '';
+  nicknameSuggestions.value = [];
+
+  if (!trimmed) {
+    nicknameFieldError.value = '';
+    nicknameCheckState.value = 'idle';
+    return;
+  }
+  if (trimmed === drawer.value.profile.nickname) {
+    nicknameFieldError.value = '';
+    nicknameCheckState.value = 'unchanged';
+    return;
+  }
+  if (!CANONICAL_NICKNAME_REGEX.test(trimmed)) {
+    nicknameFieldError.value = t('students.nicknameEdit.invalidFormat');
+    nicknameCheckState.value = 'invalid';
+    return;
+  }
+
+  nicknameFieldError.value = '';
+  nicknameCheckState.value = 'checking';
+  try {
+    const res = await checkNicknameAvailability(trimmed, drawer.value.profile.id);
+    if (seq !== nicknameCheckSeq || !nicknameModalVisible.value) return;
+    if (res.available) {
+      nicknameCheckState.value = 'available';
+      nicknameSuggestions.value = [];
+      nicknameFieldError.value = '';
+    } else {
+      nicknameCheckState.value = 'taken';
+      nicknameSuggestions.value = (res.suggestions ?? []).slice(0, 3);
+      nicknameFieldError.value = '';
+    }
+  } catch (err) {
+    if (seq !== nicknameCheckSeq || !nicknameModalVisible.value) return;
+    nicknameCheckState.value = 'idle';
+    const parsed = parseApiFormError(err);
+    nicknameModalError.value =
+      parsed.summary || (err instanceof Error ? err.message : t('common.loadFailed'));
+  }
+}
+
+function selectNicknameSuggestion(suggestion: string): void {
+  clearNicknameDebounce();
+  nicknameDraft.value = suggestion;
+  void runNicknameAvailabilityCheck(suggestion);
+}
+
+async function handleSaveNickname(): Promise<void> {
+  if (!drawer.value || !canEditCanonicalNickname.value || savingNickname.value) return;
+  if (props.role !== 'monitor' && props.role !== 'admin') return;
+  const trimmed = nicknameDraft.value.trim();
+  if (trimmed === drawer.value.profile.nickname) {
+    nicknameModalVisible.value = false;
+    return;
+  }
+  if (!CANONICAL_NICKNAME_REGEX.test(trimmed)) {
+    nicknameFieldError.value = t('students.nicknameEdit.invalidFormat');
+    nicknameCheckState.value = 'invalid';
+    return;
+  }
+  if (nicknameCheckState.value === 'taken' || nicknameCheckState.value === 'checking') {
+    return;
+  }
+
+  savingNickname.value = true;
+  nicknameModalError.value = '';
+  nicknameFieldError.value = '';
+  const profileId = drawer.value.profile.id;
+  const profileAccountId =
+    'accountId' in drawer.value.profile ? drawer.value.profile.accountId : null;
+  try {
+    await updateStaffStudentNickname(props.role, profileId, trimmed);
+    nicknameModalVisible.value = false;
+    await loadDetail();
+    basicFeedback.value = t('students.nicknameEdit.saved');
+    if (props.role === 'monitor' && profileAccountId && profileAccountId === authStore.userInfo?.id) {
+      await authStore.fetchDreamContext().catch(() => null);
+    }
+  } catch (err) {
+    const parsed = parseApiFormError(err, {
+      nickname: 'nickname',
+    });
+    nicknameModalError.value =
+      parsed.summary || (err instanceof Error ? err.message : t('common.saveFailed'));
+    nicknameFieldError.value =
+      parsed.fieldErrors.nickname ||
+      (parsed.code === 'NICKNAME_ALREADY_EXISTS' || parsed.code === 'INVALID_CANONICAL_NICKNAME'
+        ? parsed.summary
+        : '');
+  } finally {
+    savingNickname.value = false;
+  }
+}
+
+watch(
+  () => nicknameDraft.value,
+  (nextValue) => {
+    if (!nicknameModalVisible.value || !drawer.value) return;
+    clearNicknameDebounce();
+    const trimmed = nextValue.trim();
+    if (!trimmed) {
+      nicknameCheckSeq += 1;
+      nicknameFieldError.value = '';
+      nicknameSuggestions.value = [];
+      nicknameCheckState.value = 'idle';
+      return;
+    }
+    if (trimmed === drawer.value.profile.nickname) {
+      nicknameCheckSeq += 1;
+      nicknameFieldError.value = '';
+      nicknameSuggestions.value = [];
+      nicknameCheckState.value = 'unchanged';
+      return;
+    }
+    if (!CANONICAL_NICKNAME_REGEX.test(trimmed)) {
+      nicknameCheckSeq += 1;
+      nicknameFieldError.value = t('students.nicknameEdit.invalidFormat');
+      nicknameSuggestions.value = [];
+      nicknameCheckState.value = 'invalid';
+      return;
+    }
+    nicknameFieldError.value = '';
+    nicknameCheckState.value = 'checking';
+    nicknameDebounceTimer = setTimeout(() => {
+      void runNicknameAvailabilityCheck(trimmed);
+    }, 300);
+  }
+);
+
 // Lifecycle actions
 function openClaimEmailModal(): void {
   claimEmailDraft.value = '';
@@ -2581,5 +2890,6 @@ onBeforeUnmount(() => {
   pageHeaderStore.reset();
   releaseBasicAvatarObjectUrl();
   if (copyResetTimer) clearTimeout(copyResetTimer);
+  clearNicknameDebounce();
 });
 </script>

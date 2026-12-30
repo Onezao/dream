@@ -4,6 +4,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import { ApiError } from '@topeetop/shared-core';
 import { telemetryContext } from '@topeetop/telemetry-core';
 import {
+  EntityDisplayCacheService,
   ListStudentsByRoleOptions,
   parseCanonicalNickname,
   StudentArchiveClassCleanupAdapter,
@@ -30,6 +31,7 @@ export interface StudentControllerDeps {
   systemConfigService?: SystemConfigService;
   studentAssetCheckPort?: StudentAssetCheckPort;
   studentArchivePropagationPort?: StudentArchivePropagationPort;
+  entityDisplayCacheService?: EntityDisplayCacheService;
 }
 
 export class StudentController {
@@ -43,6 +45,7 @@ export class StudentController {
       new StudentProfileService({
         teacherStudentAccessPort: deps.teacherStudentAccessPort,
         systemConfigService: deps.systemConfigService,
+        entityDisplayCacheService: deps.entityDisplayCacheService,
       });
 
     this.trialService =
@@ -111,18 +114,40 @@ export class StudentController {
     reply: FastifyReply
   ): Promise<void> => {
     this.getAuthenticatedUser(request);
-    const query = (request.query ?? {}) as { nickname?: string };
+    const query = (request.query ?? {}) as { nickname?: string; excludeProfileId?: string };
     const rawNickname = typeof query.nickname === 'string' ? query.nickname.trim() : '';
     if (!rawNickname) {
       throw new ApiError('Nickname query parameter is required', 400, 'VALIDATION_FAILED');
     }
+    const excludeProfileId =
+      typeof query.excludeProfileId === 'string' && query.excludeProfileId.trim()
+        ? query.excludeProfileId.trim()
+        : undefined;
+    if (excludeProfileId) {
+      const effectiveRoles = request.identity?.effectiveRoles ?? [];
+      const isAdmin = effectiveRoles.includes('admin');
+      const isMonitor = effectiveRoles.includes('monitor');
+      if (!isAdmin && !isMonitor) {
+        throw new ApiError('Access denied to student profile', 403, 'PROFILE_ACCESS_DENIED');
+      }
+      const actor = this.buildActor(request, isAdmin ? 'admin' : 'monitor');
+      await this.profileService.assertCanAccessProfile(actor, excludeProfileId);
+    }
     const parsed = parseCanonicalNickname(rawNickname);
-    const data = await this.profileService.checkNicknameAvailability(
-      parsed.englishName,
-      parsed.surnameInitial,
-      parsed.age,
-      parsed.nicknameSuffix
-    );
+    const data = excludeProfileId
+      ? await this.profileService.checkNicknameAvailability(
+          parsed.englishName,
+          parsed.surnameInitial,
+          parsed.age,
+          parsed.nicknameSuffix,
+          excludeProfileId
+        )
+      : await this.profileService.checkNicknameAvailability(
+          parsed.englishName,
+          parsed.surnameInitial,
+          parsed.age,
+          parsed.nicknameSuffix
+        );
     return reply.status(200).send({ data });
   };
 
@@ -297,6 +322,20 @@ export class StudentController {
       const actor = this.buildActor(request, role);
       const params = request.params as { id: string };
       const data = await this.profileService.updateProfileByStaff(
+        actor,
+        params.id,
+        request.body,
+        this.resolveTraceId(request)
+      );
+      return reply.status(200).send({ data });
+    };
+  };
+
+  updateStaffStudentNickname = (role: 'monitor' | 'admin') => {
+    return async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+      const actor = this.buildActor(request, role);
+      const params = request.params as { id: string };
+      const data = await this.profileService.updateCanonicalNicknameByStaff(
         actor,
         params.id,
         request.body,

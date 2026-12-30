@@ -369,7 +369,11 @@ export interface OpsTodosResponseDto {
 - **数据源**：`SUB_REQUIRED`（`substitution_tickets.status='PENDING_ASSIGN'` + `timeslots`）、`DAILY_DISPATCH`（`attendance_anomalies.status='ACTIVE'` + `timeslots`）、`COURSE_ORDER`/`RENEWAL`（`course_orders.status='PENDING_CONFIRM'`，含 `AUTO_RENEWAL` 通用单）、`TRANSFER_SUBMIT`/`TRANSFER_AUDIT`（`transfer_orders` 待提交/待审核）、`WEEKLY_SETTLEMENT`（`teacher_salary_reports` `DRAFT_REVIEW`/`READY_TO_PAY`）。
 - **明确降级**：`REFUND` 计数恒 0、不产 item、红点恒 false（M2B 无退款审批流，禁用废弃 `dispute_status`）；`RENEWAL_HOLD` 可依赖通用 `PENDING_CONFIRM` 单，自动续费出单链属 A 类，未实现前允许为空；`PENDING_SCHEDULING`（UNSCHEDULED 待排池）本轮不纳入。
 - **异常回退**：`ABNORMAL_ROLLBACK` 仅驱动管理员金刚位红点，不进入待办列表；「已传凭证待核」保持 tier 4 浅黄 warning + `badgeCode`，不升级浅红。
-- **DTO 导航**：`OpsTodoItemDto` 追加 `category/studentProfileId/classId/teacherId/orderId/transferOrderId/salaryReportId/overdueAt/badgeCode`；`todoId` 复用源 12 位主键。
+- **DTO 导航与待代连续段聚合（2026-12-30 V1.6 增补 · 对齐 `AC-M0-07(2a)`）**：
+  - `OpsTodoItemDto` 在既有导航字段基础上向后兼容扩展：`timeslotIds?: string[]`、`ticketIds?: string[]`、`lessonCount?: number`、`slots?: Array<{ tsId: string; ticketId: string; startTime: string; endTime: string }>`、`isGroup?: boolean`、`className?: string`；`todoId` 沿用连续段首张 `SubstitutionTicket` 12 位主键、`tsId` 沿用首节 `timeslot` 主键、`startTime` / `endTime` 为整段起止时刻，保持 Keyset 游标 `(tierRank ASC, sortTs ASC, itemId ASC)` 稳定不变。
+  - **连续段聚合算法（`OpsTodoAggregateAdapter.collectSubRequired`）**：对有效 `SCHEDULED + PENDING_REASSIGN` 工单按 `(teacherId, lessonDate, slotKind, studentProfileId ?? classId, lessonStartAtMs)` 分组排序，仅将同组内首尾紧邻（`prev.endTime === next.startTime`）的课次归并为 1 条 `SUB_REQUIRED` 候选（同师同日不同学员、不同小班或非连续时段分别拆为独立卡片）；聚合后的 `counts.SCHEDULING` 与合并后的待办卡片数严格一致，并与 `OpsBadgeProbePorts` 红点同源。
+  - **教务中心就地弹窗与按需跳周课表**：点击 `SUB_REQUIRED` 卡片不再默认路由跳转周课表，而是在【教务中心】页内复用 `DreamBottomSheet` 就地挂载 M3B「🔴 待代」专属精简处置抽屉（详见 [m3b_attendance_and_substitution.md §4.3.6](./m3b_attendance_and_substitution.md)），处置成功后关闭抽屉并原地刷新待办列表消卡；抽屉内保留轻量 `查看周课表 ›` 跳转入口，携带 `teacherId` 与 `lessonDate`（目标自然周）精准落位对应周课表。
+  - **他组 `<3h` 跨组白名单约束不变**：跨组 `<3h` 连续待代段严格逐节校验 `(lessonStartAtMs - serverNowMs) < 3 * 3600_000`（不把 `>= 3h` 后续课次混入跨组驰援卡片），且继续遵守最小脱敏字段白名单（禁返 `realName` / 联系方式）。
 - **计数与分页**：`counts` 受 scope + keyword 影响、不受 category 影响；keyset 统一 `(tierRank ASC, sortTs ASC, itemId ASC)`，`limit` 默认 20；tier 1/2 为 urgent，tier 3/4 为 warning。
 - **红点同源**：`OpsBadgeProbePorts` 与待办列表复用同一查询；`refundOrders` 恒 false；`weeklySettlements/adminTransferAudit` 仅永久主管理员；`monitorTransferSubmit` 按资金持有人。
 - **归属**：1v1 按原任老师 `monitor_profile_id`，小班按 `classes.monitor_profile_id`；订单/转账按 `holder_account_id`；他组 `<3h` 白名单字段与 `rescueAllowed` 不变。
@@ -488,6 +492,7 @@ M0 严格遵循 `Zero Business Entity SSOT` 原则，**不新建任何数据库�
 | **ClassIn 与媒体安全** | 敏感二维码禁走公开域名，需已购课门禁 + 短效预签名 | 通过 `/files/read-url` 校验购课状态后签发短效 `GetObject` URL | **通过** |
 | **UI 样式与去技术词** | 100% Tailwind CSS、零 `<style>`、零研发代号与数字等级 | 全部基于 `Dream*` 哑组件 + Tailwind，`vue-i18n` 严控零工程黑话 | **通过** |
 | **学员卡片课表穿透与来源 Tab** | `AC-1A-29`：`/calendar?studentProfileId&from=students` 锁定 Tab 3，家长 `/parent/schedule` 锁定 Tab 2，MONITOR `student-week` 动态关联校验 | `CalendarView.vue` pageHeader override + M3A `getStudentWeekGrid` 守卫 | **通过** |
+| **待指派代课连续段聚合与就地抽屉（2026-12-30）** | 零新 DDL、L4 `NetworkOnly`、`<3h` 跨组白名单隔离、胶囊计数与合卡一致 | `OpsTodoAggregateAdapter` 内存同生/同班连续段归并 + 保持 Keyset 稳定；他组 `<3h` 逐节过窗不越界；【教务中心】就地 `DreamBottomSheet` 闭环不强制跳周课表 | **通过** |
 
 ---
 

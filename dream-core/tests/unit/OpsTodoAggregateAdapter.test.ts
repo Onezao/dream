@@ -320,7 +320,7 @@ describe('OpsTodoAggregateAdapter', () => {
       actualStudentProfileId: null,
       leaveState: 'PENDING_REASSIGN',
       slotStartAt: '18:00',
-      slotEndAt: '18:50',
+      slotEndAt: '19:00',
       lessonStartAt: new Date(NOW_MS + 2 * MS_PER_HOUR),
     });
     const tsG2 = makeTs('ts_000000011', {
@@ -330,7 +330,7 @@ describe('OpsTodoAggregateAdapter', () => {
       actualStudentProfileId: null,
       leaveState: 'PENDING_REASSIGN',
       slotStartAt: '19:00',
-      slotEndAt: '19:50',
+      slotEndAt: '20:00',
       lessonStartAt: new Date(NOW_MS + 3 * MS_PER_HOUR),
     });
 
@@ -381,8 +381,283 @@ describe('OpsTodoAggregateAdapter', () => {
     const subItems = result.items.filter((i) => i.todoType === 'SUB_REQUIRED');
     expect(subItems).toHaveLength(1);
     expect(subItems[0].startTime).toBe('18:00');
-    expect(subItems[0].endTime).toBe('19:50');
+    expect(subItems[0].endTime).toBe('20:00');
+    expect(subItems[0].lessonCount).toBe(2);
+    expect(subItems[0].isGroup).toBe(true);
+    expect(subItems[0].className).toBe('Class A');
+    expect(subItems[0].timeslotIds).toEqual([tsG1.id, tsG2.id]);
+    expect(subItems[0].ticketIds).toEqual(['tk_000000010', 'tk_000000011']);
+    expect(subItems[0].slots).toEqual([
+      { tsId: tsG1.id, ticketId: 'tk_000000010', startTime: '18:00', endTime: '19:00' },
+      { tsId: tsG2.id, ticketId: 'tk_000000011', startTime: '19:00', endTime: '20:00' },
+    ]);
     expect(result.items.filter((i) => i.todoType === 'DAILY_DISPATCH')).toHaveLength(1);
+    expect(result.counts.SCHEDULING).toBe(2);
+  });
+
+  it('merges strictly consecutive 1v1 SUB_REQUIRED slots for the same student and splits non-consecutive or different-student slots', async () => {
+    const stu2 = 'stu_00000002';
+    const tsS1A = makeTs('ts_000001001', {
+      studentProfileId: STU_ID,
+      actualStudentProfileId: STU_ID,
+      leaveState: 'PENDING_REASSIGN',
+      slotStartAt: '18:00',
+      slotEndAt: '18:30',
+      lessonStartAt: new Date(NOW_MS + 2 * MS_PER_HOUR),
+    });
+    const tsS1B = makeTs('ts_000001002', {
+      studentProfileId: STU_ID,
+      actualStudentProfileId: STU_ID,
+      leaveState: 'PENDING_REASSIGN',
+      slotStartAt: '18:30',
+      slotEndAt: '19:00',
+      lessonStartAt: new Date(NOW_MS + 2.5 * MS_PER_HOUR),
+    });
+    const tsS1Gap = makeTs('ts_000001003', {
+      studentProfileId: STU_ID,
+      actualStudentProfileId: STU_ID,
+      leaveState: 'PENDING_REASSIGN',
+      slotStartAt: '19:30',
+      slotEndAt: '20:00',
+      lessonStartAt: new Date(NOW_MS + 3.5 * MS_PER_HOUR),
+    });
+    const tsS2 = makeTs('ts_000001004', {
+      studentProfileId: stu2,
+      actualStudentProfileId: stu2,
+      leaveState: 'PENDING_REASSIGN',
+      slotStartAt: '19:00',
+      slotEndAt: '19:30',
+      lessonStartAt: new Date(NOW_MS + 3 * MS_PER_HOUR),
+    });
+
+    const { adapter } = buildAdapter({
+      substitutionTicketMapper: {
+        findActivePendingTicketsForTab3: jest.fn(async () => [
+          { id: 'tk_000001002', timeslotId: tsS1B.id },
+          { id: 'tk_000001004', timeslotId: tsS2.id },
+          { id: 'tk_000001001', timeslotId: tsS1A.id },
+          { id: 'tk_000001003', timeslotId: tsS1Gap.id },
+        ]),
+      },
+      timeslotMapper: {
+        findByIds: jest.fn(async () => [tsS1A, tsS1B, tsS1Gap, tsS2]),
+      },
+      teacherProfileMapper: {
+        findAllWithDetails: jest.fn(async () => [makeTeacher(TCH_ID, MON_ID, 'Teacher One')]),
+        findById: jest.fn(async () => null),
+      },
+      monitorProfileMapper: {
+        findAllActiveMinimal: jest.fn(async () => [makeMonitor()]),
+        findById: jest.fn(async () => makeMonitor()),
+      },
+      studentProfileMapper: {
+        findNamesByIds: jest.fn(async () =>
+          new Map([
+            [STU_ID, { englishName: 'Leo Zhang', nickname: 'Leo' }],
+            [stu2, { englishName: 'Mia Chen', nickname: 'Mia' }],
+          ])
+        ),
+      },
+    });
+
+    const result = await adapter.getOpsTodos({
+      role: 'monitor',
+      accountId: MON_ACCOUNT,
+      monitorProfileId: MON_ID,
+      nowMs: NOW_MS,
+      query: { ownership: 'mine', category: 'SCHEDULING', limit: 20 },
+    });
+
+    expect(result.counts.SCHEDULING).toBe(3);
+    expect(result.counts.ALL).toBe(3);
+    expect(result.items).toHaveLength(3);
+
+    const mergedCard = result.items.find((i) => i.todoId === 'tk_000001001');
+    expect(mergedCard).toMatchObject({
+      todoId: 'tk_000001001',
+      tsId: tsS1A.id,
+      startTime: '18:00',
+      endTime: '19:00',
+      lessonCount: 2,
+      timeslotIds: [tsS1A.id, tsS1B.id],
+      ticketIds: ['tk_000001001', 'tk_000001002'],
+      isGroup: false,
+      slots: [
+        { tsId: tsS1A.id, ticketId: 'tk_000001001', startTime: '18:00', endTime: '18:30' },
+        { tsId: tsS1B.id, ticketId: 'tk_000001002', startTime: '18:30', endTime: '19:00' },
+      ],
+    });
+
+    const gapCard = result.items.find((i) => i.todoId === 'tk_000001003');
+    expect(gapCard).toMatchObject({
+      lessonCount: 1,
+      startTime: '19:30',
+      endTime: '20:00',
+      timeslotIds: [tsS1Gap.id],
+      ticketIds: ['tk_000001003'],
+    });
+
+    const stu2Card = result.items.find((i) => i.todoId === 'tk_000001004');
+    expect(stu2Card).toMatchObject({
+      lessonCount: 1,
+      startTime: '19:00',
+      endTime: '19:30',
+      studentProfileId: stu2,
+      timeslotIds: [tsS2.id],
+      ticketIds: ['tk_000001004'],
+    });
+  });
+
+  it('keeps non-consecutive GROUP SUB_REQUIRED slots split even when gap is within 30 minutes', async () => {
+    const tsG1 = makeTs('ts_000001010', {
+      slotKind: 'GROUP',
+      classId: CLS_ID,
+      studentProfileId: null,
+      actualStudentProfileId: null,
+      leaveState: 'PENDING_REASSIGN',
+      slotStartAt: '18:00',
+      slotEndAt: '19:00',
+      lessonStartAt: new Date(NOW_MS + 2 * MS_PER_HOUR),
+    });
+    const tsG2 = makeTs('ts_000001011', {
+      slotKind: 'GROUP',
+      classId: CLS_ID,
+      studentProfileId: null,
+      actualStudentProfileId: null,
+      leaveState: 'PENDING_REASSIGN',
+      slotStartAt: '19:30',
+      slotEndAt: '20:30',
+      lessonStartAt: new Date(NOW_MS + 3.5 * MS_PER_HOUR),
+    });
+
+    const { adapter } = buildAdapter({
+      substitutionTicketMapper: {
+        findActivePendingTicketsForTab3: jest.fn(async () => [
+          { id: 'tk_000001010', timeslotId: tsG1.id },
+          { id: 'tk_000001011', timeslotId: tsG2.id },
+        ]),
+      },
+      timeslotMapper: { findByIds: jest.fn(async () => [tsG1, tsG2]) },
+      classMapper: {
+        findByIds: jest.fn(
+          async () =>
+            new Map([
+              [CLS_ID, { id: CLS_ID, monitorProfileId: MON_ID, name: 'Class Alpha', shortName: 'A', teacherProfileId: TCH_ID }],
+            ])
+        ),
+        findById: jest.fn(async () => ({ id: CLS_ID, monitorProfileId: MON_ID })),
+      },
+      teacherProfileMapper: {
+        findAllWithDetails: jest.fn(async () => [makeTeacher(TCH_ID, MON_ID, 'Teacher One')]),
+        findById: jest.fn(async () => null),
+      },
+      monitorProfileMapper: {
+        findAllActiveMinimal: jest.fn(async () => [makeMonitor()]),
+        findById: jest.fn(async () => makeMonitor()),
+      },
+      studentProfileMapper: { findNamesByIds: jest.fn(async () => new Map()) },
+    });
+
+    const result = await adapter.getOpsTodos({
+      role: 'monitor',
+      accountId: MON_ACCOUNT,
+      monitorProfileId: MON_ID,
+      nowMs: NOW_MS,
+      query: { ownership: 'mine', category: 'SCHEDULING', limit: 20 },
+    });
+
+    expect(result.counts.SCHEDULING).toBe(2);
+    expect(result.items).toHaveLength(2);
+    expect(result.items.every((i) => i.isGroup === true && i.className === 'Class Alpha' && i.lessonCount === 1)).toBe(true);
+  });
+
+  it('does not leak an adjacent >=3h slot into a cross-group <3h rescue card', async () => {
+    const tsUnder3h = makeTs('ts_000001020', {
+      currentTeacherId: TCH_ID_2,
+      originalTeacherId: TCH_ID_2,
+      leaveState: 'PENDING_REASSIGN',
+      slotStartAt: '18:00',
+      slotEndAt: '18:30',
+      lessonStartAt: new Date(NOW_MS + 2 * MS_PER_HOUR + 40 * 60 * 1000),
+    });
+    const tsAt3hPlus = makeTs('ts_000001021', {
+      currentTeacherId: TCH_ID_2,
+      originalTeacherId: TCH_ID_2,
+      leaveState: 'PENDING_REASSIGN',
+      slotStartAt: '18:30',
+      slotEndAt: '19:00',
+      lessonStartAt: new Date(NOW_MS + 3 * MS_PER_HOUR + 10 * 60 * 1000),
+    });
+
+    const { adapter } = buildAdapter({
+      substitutionTicketMapper: {
+        findActivePendingTicketsForTab3: jest.fn(async () => [
+          { id: 'tk_000001020', timeslotId: tsUnder3h.id },
+          { id: 'tk_000001021', timeslotId: tsAt3hPlus.id },
+        ]),
+      },
+      timeslotMapper: { findByIds: jest.fn(async () => [tsUnder3h, tsAt3hPlus]) },
+      teacherProfileMapper: {
+        findAllWithDetails: jest.fn(async () => [
+          makeTeacher(TCH_ID_2, 'mon_00000002', 'Teacher Two', 'Monitor Two'),
+        ]),
+        findById: jest.fn(async () => null),
+      },
+      monitorProfileMapper: {
+        findAllActiveMinimal: jest.fn(async () => [
+          makeMonitor(MON_ID, MON_ACCOUNT, 'Monitor One'),
+          makeMonitor('mon_00000002', 'acc_mon_0002', 'Monitor Two'),
+        ]),
+        findById: jest.fn(async (id: string) =>
+          id === 'mon_00000002'
+            ? makeMonitor('mon_00000002', 'acc_mon_0002', 'Monitor Two')
+            : makeMonitor()
+        ),
+      },
+      studentProfileMapper: { findNamesByIds: jest.fn(async () => new Map()) },
+    });
+
+    const crossResult = await adapter.getOpsTodos({
+      role: 'monitor',
+      accountId: MON_ACCOUNT,
+      monitorProfileId: MON_ID,
+      nowMs: NOW_MS,
+      query: { ownership: 'all', category: 'SCHEDULING', limit: 20 },
+    });
+    expect(crossResult.counts.SCHEDULING).toBe(1);
+    expect(crossResult.items).toHaveLength(1);
+    expect(crossResult.items[0]).toMatchObject({
+      todoId: 'tk_000001020',
+      tsId: tsUnder3h.id,
+      startTime: '18:00',
+      endTime: '18:30',
+      lessonCount: 1,
+      timeslotIds: [tsUnder3h.id],
+      ticketIds: ['tk_000001020'],
+      isCrossGroupRescue: true,
+      tierRank: 2,
+    });
+    expect(crossResult.items[0].studentProfileId).toBeUndefined();
+    expect(crossResult.items[0].teacherId).toBeUndefined();
+
+    const ownerResult = await adapter.getOpsTodos({
+      role: 'monitor',
+      accountId: 'acc_mon_0002',
+      monitorProfileId: 'mon_00000002',
+      nowMs: NOW_MS,
+      query: { ownership: 'mine', category: 'SCHEDULING', limit: 20 },
+    });
+    expect(ownerResult.counts.SCHEDULING).toBe(1);
+    expect(ownerResult.items[0]).toMatchObject({
+      todoId: 'tk_000001020',
+      startTime: '18:00',
+      endTime: '19:00',
+      lessonCount: 2,
+      timeslotIds: [tsUnder3h.id, tsAt3hPlus.id],
+      ticketIds: ['tk_000001020', 'tk_000001021'],
+      isCrossGroupRescue: false,
+      tierRank: 1,
+    });
   });
 
   it('applies <3h boundary: other-group visible at 2h59m, invisible at 3h, own 3-24h is tier 3', async () => {

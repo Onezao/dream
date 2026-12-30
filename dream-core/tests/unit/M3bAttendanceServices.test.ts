@@ -1057,6 +1057,385 @@ describe('M3B SubstitutionService', () => {
     ).rejects.toMatchObject({ statusCode: 409, errorCode: 'INVALID_TIMESLOT_STATE' });
   });
 
+  it('releasePendingTimeslots atomically releases 2 consecutive PENDING_REASSIGN slots with 1 op record and 1 notification', async () => {
+    const db = createMockDb();
+    const ts1 = makeTimeslot({
+      id: 'ts_001',
+      leaveState: 'PENDING_REASSIGN',
+      slotStartAt: '18:00',
+      slotEndAt: '18:30',
+      lessonStartAt: new Date('2026-12-02T01:30:00.000Z'),
+      lessonEndAt: new Date('2026-12-02T02:00:00.000Z'),
+    });
+    const ts2 = makeTimeslot({
+      id: 'ts_002',
+      leaveState: 'PENDING_REASSIGN',
+      slotStartAt: '18:30',
+      slotEndAt: '19:00',
+      lessonStartAt: new Date('2026-12-02T02:00:00.000Z'),
+      lessonEndAt: new Date('2026-12-02T02:30:00.000Z'),
+    });
+    const lockOrder: string[] = [];
+
+    const timeslotMapper = {
+      findByIdForUpdate: jest.fn(async (id: string) => {
+        lockOrder.push(id);
+        return id === 'ts_001' ? ts1 : id === 'ts_002' ? ts2 : null;
+      }),
+      unscheduleToPool: jest.fn(async (id: string) => (id === 'ts_001' ? ts1 : ts2)),
+    } as unknown as TimeslotMapper;
+    const occupancyMapper = {
+      deleteByTimeslotId: jest.fn().mockResolvedValue(undefined),
+    } as unknown as TeacherSlotOccupancyMapper;
+    const ticketMapper = {
+      findActiveByTimeslotIdForUpdate: jest.fn(async (id: string) => ({
+        id: id === 'ts_001' ? 'sub_1' : 'sub_2',
+        timeslotId: id,
+        status: 'PENDING_ASSIGN',
+      })),
+      markCancelled: jest.fn().mockResolvedValue(undefined),
+    } as unknown as SubstitutionTicketMapper;
+    const leaveSlotMapper = {
+      findActiveByTimeslotIdForUpdate: jest.fn(async (id: string) => ({
+        id: id === 'ts_001' ? 'tls_1' : 'tls_2',
+        leaveRequestId: 'tlr_1',
+      })),
+      deactivateByTimeslotIds: jest.fn().mockResolvedValue([{ leaveRequestId: 'tlr_1' }]),
+      countActiveByLeaveRequestId: jest.fn().mockResolvedValue(0),
+    } as unknown as TeacherLeaveSlotMapper;
+    const teacherLeaveRequestMapper = {
+      findByIdForUpdate: jest.fn().mockResolvedValue({ id: 'tlr_1', status: 'ACTIVE' }),
+      updateStatus: jest.fn().mockResolvedValue(undefined),
+    } as unknown as TeacherLeaveRequestMapper;
+    const entityStateLogMapper = {
+      append: jest.fn().mockResolvedValue(undefined),
+    } as unknown as EntityStateLogMapper;
+    const operationRecordMapper = {
+      append: jest.fn().mockResolvedValue({ id: 'opr_batch_1' }),
+    } as unknown as OperationRecordMapper;
+    const teacherOwnershipPort = {
+      getTeacherOwnership: jest.fn().mockResolvedValue({
+        teacherId: 'tch_1',
+        monitorProfileId: 'mon_1',
+        monitorDisplayName: 'Monitor One',
+        status: 'ACTIVE',
+        resignationDate: null,
+      }),
+    };
+    const notificationPort = {
+      dispatchAfterCommit: jest.fn().mockResolvedValue(undefined),
+    };
+
+    const service = new SubstitutionService({
+      db,
+      timeslotMapper,
+      occupancyMapper,
+      substitutionTicketMapper: ticketMapper,
+      teacherLeaveSlotMapper: leaveSlotMapper,
+      teacherLeaveRequestMapper,
+      entityStateLogMapper,
+      operationRecordMapper,
+      teacherOwnershipPort,
+      notificationPort,
+      now: () => new Date('2026-12-02T00:00:00.000Z'),
+    });
+
+    // Pass IDs in descending order to verify ascending lock order.
+    const res = await service.releasePendingTimeslots(
+      { timeslotIds: ['ts_002', 'ts_001'], reason: 'Teacher emergency' },
+      { accountId: 'mon_acc_1', accountName: 'Monitor One', role: 'MONITOR', monitorProfileId: 'mon_1' }
+    );
+
+    expect(lockOrder).toEqual(['ts_001', 'ts_002']);
+    expect(res).toEqual({
+      timeslotId: 'ts_001',
+      ticketId: 'sub_1',
+      timeslotIds: ['ts_001', 'ts_002'],
+      ticketIds: ['sub_1', 'sub_2'],
+      releasedCount: 2,
+      operationRecordId: 'opr_batch_1',
+    });
+    expect(occupancyMapper.deleteByTimeslotId).toHaveBeenCalledTimes(2);
+    expect(timeslotMapper.unscheduleToPool).toHaveBeenCalledTimes(2);
+    expect(ticketMapper.markCancelled).toHaveBeenCalledTimes(2);
+    expect(leaveSlotMapper.deactivateByTimeslotIds).toHaveBeenCalledWith(
+      ['ts_001', 'ts_002'],
+      expect.anything()
+    );
+    expect(teacherLeaveRequestMapper.updateStatus).toHaveBeenCalledWith(
+      'tlr_1',
+      'CLOSED',
+      expect.anything()
+    );
+    expect(entityStateLogMapper.append).toHaveBeenCalledTimes(4);
+    expect(operationRecordMapper.append).toHaveBeenCalledTimes(1);
+    expect(operationRecordMapper.append).toHaveBeenCalledWith(
+      expect.objectContaining({
+        actionType: 'PARENT_PENDING_RELEASE',
+        isUnder3h: true,
+        isCrossGroupRescue: false,
+        contextJson: expect.objectContaining({
+          timeslotIds: ['ts_001', 'ts_002'],
+          ticketIds: ['sub_1', 'sub_2'],
+          releasedCount: 2,
+        }),
+      }),
+      expect.anything()
+    );
+    expect(notificationPort.dispatchAfterCommit).toHaveBeenCalledTimes(1);
+    expect(notificationPort.dispatchAfterCommit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        eventType: 'PARENT_PENDING_RELEASE',
+        timeslotIds: ['ts_001', 'ts_002'],
+        payload: { ticketId: 'sub_1', ticketIds: ['sub_1', 'sub_2'] },
+      })
+    );
+  });
+
+  it('releasePendingTimeslots rejects mixed invalid states without partial mutation and enforces validation/cross-group guards', async () => {
+    const db = createMockDb();
+    const validTs = makeTimeslot({
+      id: 'ts_001',
+      leaveState: 'PENDING_REASSIGN',
+      lessonStartAt: new Date('2026-12-02T02:00:00.000Z'),
+    });
+    const invalidStateTs = makeTimeslot({
+      id: 'ts_002',
+      leaveState: 'NONE',
+      lessonStartAt: new Date('2026-12-02T02:30:00.000Z'),
+    });
+    const assignedTicketTs = makeTimeslot({
+      id: 'ts_003',
+      leaveState: 'PENDING_REASSIGN',
+      lessonStartAt: new Date('2026-12-02T02:30:00.000Z'),
+    });
+    const over3hTs = makeTimeslot({
+      id: 'ts_004',
+      leaveState: 'PENDING_REASSIGN',
+      lessonStartAt: new Date('2026-12-02T03:00:00.000Z'),
+    });
+    const otherStudentTs = makeTimeslot({
+      id: 'ts_005',
+      studentProfileId: 'stu_002',
+      actualStudentProfileId: 'stu_002',
+      leaveState: 'PENDING_REASSIGN',
+      lessonStartAt: new Date('2026-12-02T02:30:00.000Z'),
+    });
+
+    const tsMap: Record<string, ReturnType<typeof makeTimeslot>> = {
+      ts_001: validTs,
+      ts_002: invalidStateTs,
+      ts_003: assignedTicketTs,
+      ts_004: over3hTs,
+      ts_005: otherStudentTs,
+    };
+
+    const deleteByTimeslotId = jest.fn();
+    const unscheduleToPool = jest.fn();
+    const markCancelled = jest.fn();
+    const appendOp = jest.fn();
+    const dispatchAfterCommit = jest.fn();
+
+    const service = new SubstitutionService({
+      db,
+      timeslotMapper: {
+        findByIdForUpdate: jest.fn(async (id: string) => tsMap[id] ?? null),
+        unscheduleToPool,
+      } as unknown as TimeslotMapper,
+      occupancyMapper: { deleteByTimeslotId } as unknown as TeacherSlotOccupancyMapper,
+      substitutionTicketMapper: {
+        findActiveByTimeslotIdForUpdate: jest.fn(async (id: string) => ({
+          id: `sub_${id}`,
+          timeslotId: id,
+          status: id === 'ts_003' ? 'ASSIGNED' : 'PENDING_ASSIGN',
+        })),
+        markCancelled,
+      } as unknown as SubstitutionTicketMapper,
+      operationRecordMapper: { append: appendOp } as unknown as OperationRecordMapper,
+      studentProfileMapper: {
+        isOwnedByAccount: jest.fn().mockResolvedValue(true),
+      } as unknown as StudentProfileMapper,
+      teacherOwnershipPort: {
+        getTeacherOwnership: jest.fn().mockResolvedValue({
+          teacherId: 'tch_1',
+          monitorProfileId: 'mon_owner',
+          monitorDisplayName: 'Owner Monitor',
+          status: 'ACTIVE',
+          resignationDate: null,
+        }),
+      },
+      notificationPort: { dispatchAfterCommit },
+      now: () => new Date('2026-12-02T00:00:00.000Z'),
+    });
+
+    // Empty / >4 unique / blank IDs -> 400 VALIDATION_FAILED
+    await expect(
+      service.releasePendingTimeslots(
+        { timeslotIds: [] },
+        { accountId: 'mon_acc_1', role: 'MONITOR', monitorProfileId: 'mon_owner' }
+      )
+    ).rejects.toMatchObject({ statusCode: 400, errorCode: 'VALIDATION_FAILED' });
+
+    await expect(
+      service.releasePendingTimeslots(
+        { timeslotIds: ['ts_1', 'ts_2', 'ts_3', 'ts_4', 'ts_5'] },
+        { accountId: 'mon_acc_1', role: 'MONITOR', monitorProfileId: 'mon_owner' }
+      )
+    ).rejects.toMatchObject({ statusCode: 400, errorCode: 'VALIDATION_FAILED' });
+
+    await expect(
+      service.releasePendingTimeslots(
+        { timeslotIds: ['   '] },
+        { accountId: 'mon_acc_1', role: 'MONITOR', monitorProfileId: 'mon_owner' }
+      )
+    ).rejects.toMatchObject({ statusCode: 400, errorCode: 'VALIDATION_FAILED' });
+
+    // Mixed valid + invalid leaveState -> 409 INVALID_TIMESLOT_STATE, zero mutations
+    await expect(
+      service.releasePendingTimeslots(
+        { timeslotIds: ['ts_001', 'ts_002'] },
+        { accountId: 'mon_acc_1', role: 'MONITOR', monitorProfileId: 'mon_owner' }
+      )
+    ).rejects.toMatchObject({ statusCode: 409, errorCode: 'INVALID_TIMESLOT_STATE' });
+
+    // Mixed valid PENDING_ASSIGN + ASSIGNED ticket -> 409 INVALID_TICKET_STATE, zero mutations
+    await expect(
+      service.releasePendingTimeslots(
+        { timeslotIds: ['ts_001', 'ts_003'] },
+        { accountId: 'mon_acc_1', role: 'MONITOR', monitorProfileId: 'mon_owner' }
+      )
+    ).rejects.toMatchObject({ statusCode: 409, errorCode: 'INVALID_TICKET_STATE' });
+
+    // Cross-group monitor where one slot is >= 3h -> 403 FORBIDDEN_CROSS_MONITOR_ACTION
+    await expect(
+      service.releasePendingTimeslots(
+        { timeslotIds: ['ts_001', 'ts_004'] },
+        { accountId: 'mon_other', role: 'MONITOR', monitorProfileId: 'mon_other' }
+      )
+    ).rejects.toMatchObject({ statusCode: 403, errorCode: 'FORBIDDEN_CROSS_MONITOR_ACTION' });
+
+    // Parent attempting to release slots from different students -> 400 VALIDATION_FAILED
+    await expect(
+      service.releasePendingTimeslots(
+        { timeslotIds: ['ts_001', 'ts_005'] },
+        { accountId: 'par_acc_1', role: 'PARENT' }
+      )
+    ).rejects.toMatchObject({ statusCode: 400, errorCode: 'VALIDATION_FAILED' });
+
+    expect(deleteByTimeslotId).not.toHaveBeenCalled();
+    expect(unscheduleToPool).not.toHaveBeenCalled();
+    expect(markCancelled).not.toHaveBeenCalled();
+    expect(appendOp).not.toHaveBeenCalled();
+    expect(dispatchAfterCommit).not.toHaveBeenCalled();
+  });
+
+  it('releasePendingTimeslots deduplicates IDs, allows cross-group <3h batch, and groups notifications by student', async () => {
+    const db = createMockDb();
+    const ts1 = makeTimeslot({
+      id: 'ts_001',
+      studentProfileId: 'stu_001',
+      actualStudentProfileId: 'stu_001',
+      leaveState: 'PENDING_REASSIGN',
+      lessonStartAt: new Date('2026-12-02T01:30:00.000Z'),
+    });
+    const ts2 = makeTimeslot({
+      id: 'ts_002',
+      studentProfileId: 'stu_002',
+      actualStudentProfileId: 'stu_002',
+      leaveState: 'PENDING_REASSIGN',
+      lessonStartAt: new Date('2026-12-02T02:00:00.000Z'),
+    });
+    const tsMap: Record<string, ReturnType<typeof makeTimeslot>> = {
+      ts_001: ts1,
+      ts_002: ts2,
+    };
+
+    const appendOp = jest.fn().mockResolvedValue({ id: 'opr_rescue_1' });
+    const dispatchAfterCommit = jest.fn().mockResolvedValue(undefined);
+
+    const service = new SubstitutionService({
+      db,
+      timeslotMapper: {
+        findByIdForUpdate: jest.fn(async (id: string) => tsMap[id] ?? null),
+        unscheduleToPool: jest.fn(async (id: string) => tsMap[id] ?? null),
+      } as unknown as TimeslotMapper,
+      occupancyMapper: {
+        deleteByTimeslotId: jest.fn().mockResolvedValue(undefined),
+      } as unknown as TeacherSlotOccupancyMapper,
+      substitutionTicketMapper: {
+        findActiveByTimeslotIdForUpdate: jest.fn(async (id: string) => ({
+          id: id === 'ts_001' ? 'sub_1' : 'sub_2',
+          timeslotId: id,
+          status: 'PENDING_ASSIGN',
+        })),
+        markCancelled: jest.fn().mockResolvedValue(undefined),
+      } as unknown as SubstitutionTicketMapper,
+      teacherLeaveSlotMapper: {
+        findActiveByTimeslotIdForUpdate: jest.fn().mockResolvedValue(null),
+      } as unknown as TeacherLeaveSlotMapper,
+      entityStateLogMapper: {
+        append: jest.fn().mockResolvedValue(undefined),
+      } as unknown as EntityStateLogMapper,
+      operationRecordMapper: { append: appendOp } as unknown as OperationRecordMapper,
+      teacherOwnershipPort: {
+        getTeacherOwnership: jest.fn().mockResolvedValue({
+          teacherId: 'tch_1',
+          monitorProfileId: 'mon_owner',
+          monitorDisplayName: 'Owner Monitor',
+          status: 'ACTIVE',
+          resignationDate: null,
+        }),
+      },
+      notificationPort: { dispatchAfterCommit },
+      now: () => new Date('2026-12-02T00:00:00.000Z'),
+    });
+
+    const dedupRes = await service.releasePendingTimeslots(
+      { timeslotIds: ['ts_001', 'ts_001'] },
+      { accountId: 'mon_other', role: 'MONITOR', monitorProfileId: 'mon_other' }
+    );
+    expect(dedupRes.releasedCount).toBe(1);
+    expect(dedupRes.timeslotIds).toEqual(['ts_001']);
+    expect(appendOp).toHaveBeenCalledWith(
+      expect.objectContaining({
+        isCrossGroupRescue: true,
+        origOwnerName: 'Owner Monitor',
+      }),
+      expect.anything()
+    );
+
+    appendOp.mockClear();
+    dispatchAfterCommit.mockClear();
+
+    const multiStudentRes = await service.releasePendingTimeslots(
+      { timeslotIds: ['ts_001', 'ts_002'] },
+      { accountId: 'mon_other', role: 'MONITOR', monitorProfileId: 'mon_other' }
+    );
+    expect(multiStudentRes.releasedCount).toBe(2);
+    expect(appendOp).toHaveBeenCalledTimes(1);
+    expect(dispatchAfterCommit).toHaveBeenCalledTimes(2);
+    expect(dispatchAfterCommit).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        eventType: 'PARENT_PENDING_RELEASE',
+        timeslotIds: ['ts_001'],
+        isCrossGroupRescue: true,
+        origOwnerMonitorId: 'mon_owner',
+        payload: { ticketId: 'sub_1', ticketIds: ['sub_1'] },
+      })
+    );
+    expect(dispatchAfterCommit).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        eventType: 'PARENT_PENDING_RELEASE',
+        timeslotIds: ['ts_002'],
+        isCrossGroupRescue: true,
+        origOwnerMonitorId: 'mon_owner',
+        payload: { ticketId: 'sub_2', ticketIds: ['sub_2'] },
+      })
+    );
+  });
+
   it('assignTicket releases leave locks and closes the request when active slots reach zero', async () => {
     const db = createMockDb();
     const ts = makeTimeslot({ originalTeacherId: 'tch_1', currentTeacherId: 'tch_1' });

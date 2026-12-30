@@ -716,6 +716,7 @@ export async function buildApp(options?: BuildAppOptions) {
     systemConfigService,
     studentAssetCheckPort,
     studentArchivePropagationPort: options?.studentArchivePropagationPort,
+    entityDisplayCacheService,
   });
 
   await app.register(staffRoutes, {

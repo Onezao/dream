@@ -7,6 +7,7 @@ import {
   AuditLogMapper,
   ClassStudentMapper,
   CourseOrderMapper,
+  EntityDisplayCacheService,
   FailClosedStudentAssetCheckStub,
   MonitorProfileMapper,
   MonitorProfileRecord,
@@ -155,6 +156,7 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
       touchLastTrialTsSettledAt: jest.fn().mockResolvedValue(0),
       update: jest.fn(),
       updateById: jest.fn(),
+      updateCanonicalNicknameById: jest.fn(),
       updateNoteOptimistic: jest.fn(),
       updateSchedulePrefsOptimistic: jest.fn(),
       atomicClaimToParent: jest.fn(),
@@ -193,6 +195,7 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
     let teacherAccessPort: jest.Mocked<TeacherStudentAccessPort>;
     let systemConfigService: jest.Mocked<SystemConfigService>;
     let timeslotMapper: jest.Mocked<TimeslotMapper>;
+    let entityDisplayCacheService: jest.Mocked<EntityDisplayCacheService>;
     let nowMs: number;
     let now: () => number;
     let service: StudentProfileService;
@@ -207,6 +210,9 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
       timeslotMapper = {
         countTeacherStudentCycleLessons: jest.fn().mockResolvedValue(new Map()),
       } as unknown as jest.Mocked<TimeslotMapper>;
+      entityDisplayCacheService = {
+        invalidate: jest.fn(),
+      } as unknown as jest.Mocked<EntityDisplayCacheService>;
       nowMs = Date.parse('2026-11-20T00:00:00.000Z');
       now = () => nowMs;
       service = new StudentProfileService({
@@ -218,6 +224,7 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
         timeslotMapper,
         systemConfigService,
         teacherStudentAccessPort: teacherAccessPort,
+        entityDisplayCacheService,
         now,
       });
     });
@@ -1357,6 +1364,385 @@ describe('M1A Student L2 Services (DI Unit Tests)', () => {
         'INVALID_SYSTEM_CONFIG'
       );
       expect(studentProfileMapper.listByTeacher).not.toHaveBeenCalled();
+    });
+
+    it('checkNicknameAvailability passes excludeProfileId through and returns available for own name', async () => {
+      studentProfileMapper.existsByNicknameCaseInsensitive.mockResolvedValueOnce(false);
+
+      const res = await service.checkNicknameAvailability('Alice', 'Z', 8, '', 'sp_own_1');
+
+      expect(res).toEqual({ nickname: 'AliceZ8', available: true, suggestions: [] });
+      expect(studentProfileMapper.existsByNicknameCaseInsensitive).toHaveBeenCalledWith(
+        'AliceZ8',
+        'sp_own_1'
+      );
+    });
+
+    it('checkNicknameAvailability passes excludeProfileId when checking suggestions', async () => {
+      studentProfileMapper.existsByNicknameCaseInsensitive
+        .mockResolvedValueOnce(true)
+        .mockResolvedValue(false);
+
+      const res = await service.checkNicknameAvailability('Alice', 'Z', 8, '', 'sp_own_1');
+
+      expect(res.available).toBe(false);
+      expect(res.suggestions).toHaveLength(3);
+      expect(studentProfileMapper.existsByNicknameCaseInsensitive).toHaveBeenCalledWith(
+        'AliceZ8',
+        'sp_own_1'
+      );
+      expect(studentProfileMapper.existsByNicknameCaseInsensitive).toHaveBeenCalledWith(
+        'AliceZa8',
+        'sp_own_1'
+      );
+    });
+
+    it('updateCanonicalNicknameByStaff allows admin across ACTIVE, UNBOUND, and ARCHIVED statuses without changing age', async () => {
+      const adminActor = { accountId: 'acc_admin_1', role: 'admin' as const };
+      const cases: Array<Partial<StudentProfileRecord>> = [
+        { id: 'sp_act', status: 'ACTIVE', archiveReasonType: null },
+        { id: 'sp_unb', status: 'UNBOUND', accountId: null, archiveReasonType: null },
+        {
+          id: 'sp_arch_trial',
+          status: 'ARCHIVED',
+          accountId: null,
+          archiveReasonType: 'TRIAL_EXPIRED',
+        },
+        {
+          id: 'sp_arch_off',
+          status: 'ARCHIVED',
+          archiveReasonType: 'OFFICIAL_PAUSED',
+        },
+      ];
+
+      for (const overrides of cases) {
+        const existing = buildProfileRecord({
+          englishName: 'Alice',
+          surnameInitial: 'Z',
+          nicknameSuffix: '',
+          nickname: 'AliceZ8',
+          age: 8,
+          ...overrides,
+        });
+        const updated = buildProfileRecord({
+          ...existing,
+          englishName: 'Alicia',
+          surnameInitial: 'W',
+          nicknameSuffix: 'a',
+          nickname: 'AliciaWa12',
+          age: 8,
+        });
+
+        studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(existing);
+        studentProfileMapper.existsByNicknameCaseInsensitive.mockResolvedValueOnce(false);
+        studentProfileMapper.updateCanonicalNicknameById.mockResolvedValueOnce(updated);
+
+        const dto = await service.updateCanonicalNicknameByStaff(
+          adminActor,
+          existing.id,
+          { nickname: 'AliciaWa12' },
+          'trace-nick-admin'
+        );
+
+        expect(dto.nickname).toBe('AliciaWa12');
+        expect(dto.englishName).toBe('Alicia');
+        expect(dto.surnameInitial).toBe('W');
+        expect(dto.nicknameSuffix).toBe('a');
+        expect(dto.age).toBe(8);
+        expect(studentProfileMapper.updateCanonicalNicknameById).toHaveBeenCalledWith(
+          existing.id,
+          {
+            englishName: 'Alicia',
+            surnameInitial: 'W',
+            nicknameSuffix: 'a',
+            nickname: 'AliciaWa12',
+          },
+          mockClient
+        );
+        expect(auditLogMapper.append).toHaveBeenCalledWith(
+          expect.objectContaining({
+            actorAccountId: 'acc_admin_1',
+            module: 'M1A',
+            action: 'STUDENT_PROFILE_UPDATED',
+            targetType: 'student_profile',
+            targetId: existing.id,
+            beforeState: {
+              nickname: 'AliceZ8',
+              englishName: 'Alice',
+              surnameInitial: 'Z',
+              nicknameSuffix: '',
+            },
+            afterState: {
+              nickname: 'AliciaWa12',
+              englishName: 'Alicia',
+              surnameInitial: 'W',
+              nicknameSuffix: 'a',
+            },
+            traceId: 'trace-nick-admin',
+          }),
+          mockClient
+        );
+        expect(entityDisplayCacheService.invalidate).toHaveBeenCalledWith('student', [existing.id]);
+      }
+    });
+
+    it('updateCanonicalNicknameByStaff treats exact same string as no-op', async () => {
+      const existing = buildProfileRecord({
+        id: 'sp_noop',
+        englishName: 'Alice',
+        surnameInitial: 'Z',
+        nicknameSuffix: '',
+        nickname: 'AliceZ12',
+        age: 8,
+      });
+      studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(existing);
+
+      const dto = await service.updateCanonicalNicknameByStaff(
+        { accountId: 'acc_admin_1', role: 'admin' },
+        'sp_noop',
+        { nickname: 'AliceZ12' }
+      );
+
+      expect(dto.nickname).toBe('AliceZ12');
+      expect(studentProfileMapper.existsByNicknameCaseInsensitive).not.toHaveBeenCalled();
+      expect(studentProfileMapper.updateCanonicalNicknameById).not.toHaveBeenCalled();
+      expect(auditLogMapper.append).not.toHaveBeenCalled();
+      expect(entityDisplayCacheService.invalidate).not.toHaveBeenCalled();
+    });
+
+    it('updateCanonicalNicknameByStaff allows case-only change using excludeId and invalidates cache', async () => {
+      const existing = buildProfileRecord({
+        id: 'sp_case',
+        englishName: 'alice',
+        surnameInitial: 'Z',
+        nicknameSuffix: '',
+        nickname: 'aliceZ12',
+        age: 12,
+      });
+      const updated = buildProfileRecord({
+        ...existing,
+        englishName: 'Alice',
+        nickname: 'AliceZ12',
+      });
+      studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(existing);
+      studentProfileMapper.existsByNicknameCaseInsensitive.mockResolvedValueOnce(false);
+      studentProfileMapper.updateCanonicalNicknameById.mockResolvedValueOnce(updated);
+
+      const dto = await service.updateCanonicalNicknameByStaff(
+        { accountId: 'acc_admin_1', role: 'admin' },
+        'sp_case',
+        { nickname: 'AliceZ12' },
+        'trace-case'
+      );
+
+      expect(dto.nickname).toBe('AliceZ12');
+      expect(studentProfileMapper.existsByNicknameCaseInsensitive).toHaveBeenCalledWith(
+        'AliceZ12',
+        'sp_case',
+        mockClient
+      );
+      expect(auditLogMapper.append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          beforeState: { nickname: 'aliceZ12', englishName: 'alice' },
+          afterState: { nickname: 'AliceZ12', englishName: 'Alice' },
+        }),
+        mockClient
+      );
+      expect(entityDisplayCacheService.invalidate).toHaveBeenCalledWith('student', ['sp_case']);
+    });
+
+    it('updateCanonicalNicknameByStaff throws 409 NICKNAME_ALREADY_EXISTS on pre-check conflict and PG 23505', async () => {
+      const existing = buildProfileRecord({ id: 'sp_dup', nickname: 'AliceZ8' });
+
+      // Pre-check conflict
+      studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(existing);
+      studentProfileMapper.existsByNicknameCaseInsensitive.mockResolvedValueOnce(true);
+      await expectApiError(
+        service.updateCanonicalNicknameByStaff(
+          { accountId: 'acc_admin_1', role: 'admin' },
+          'sp_dup',
+          { nickname: 'BobZ8' }
+        ),
+        409,
+        'NICKNAME_ALREADY_EXISTS'
+      );
+      expect(studentProfileMapper.updateCanonicalNicknameById).not.toHaveBeenCalled();
+      expect(entityDisplayCacheService.invalidate).not.toHaveBeenCalled();
+
+      // PG 23505 unique violation
+      studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(existing);
+      studentProfileMapper.existsByNicknameCaseInsensitive.mockResolvedValueOnce(false);
+      studentProfileMapper.updateCanonicalNicknameById.mockRejectedValueOnce(
+        Object.assign(new Error('duplicate key value violates unique constraint'), {
+          code: '23505',
+        })
+      );
+      await expectApiError(
+        service.updateCanonicalNicknameByStaff(
+          { accountId: 'acc_admin_1', role: 'admin' },
+          'sp_dup',
+          { nickname: 'BobZ8' }
+        ),
+        409,
+        'NICKNAME_ALREADY_EXISTS'
+      );
+      expect(entityDisplayCacheService.invalidate).not.toHaveBeenCalled();
+    });
+
+    it('updateCanonicalNicknameByStaff throws 404 PROFILE_NOT_FOUND for missing or soft-deleted profile', async () => {
+      studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(null);
+
+      await expectApiError(
+        service.updateCanonicalNicknameByStaff(
+          { accountId: 'acc_admin_1', role: 'admin' },
+          'sp_deleted',
+          { nickname: 'AliceZ8' }
+        ),
+        404,
+        'PROFILE_NOT_FOUND'
+      );
+    });
+
+    it('updateCanonicalNicknameByStaff rejects parent and teacher roles with 403 PROFILE_ACCESS_DENIED', async () => {
+      await expectApiError(
+        service.updateCanonicalNicknameByStaff(
+          { accountId: 'acc_parent_1', role: 'parent' },
+          'sp_1',
+          { nickname: 'AliceZ8' }
+        ),
+        403,
+        'PROFILE_ACCESS_DENIED'
+      );
+      await expectApiError(
+        service.updateCanonicalNicknameByStaff(
+          { accountId: 'acc_teacher_1', role: 'teacher', teacherProfileId: 'tch_1' },
+          'sp_1',
+          { nickname: 'AliceZ8' }
+        ),
+        403,
+        'PROFILE_ACCESS_DENIED'
+      );
+    });
+
+    it('updateCanonicalNicknameByStaff validates monitor status (HANDOVER_FREEZE / RESIGNED) and access matrix', async () => {
+      const monitorActor = {
+        accountId: 'acc_mon_1',
+        role: 'monitor' as const,
+        monitorProfileId: 'mon_1',
+      };
+      const existingActive = buildProfileRecord({ id: 'sp_m_act', status: 'ACTIVE', nickname: 'AliceZ8' });
+      const existingUnbound = buildProfileRecord({
+        id: 'sp_m_unb',
+        status: 'UNBOUND',
+        accountId: null,
+        trialOwnerMonitorId: 'mon_1',
+        nickname: 'AliceZ8',
+      });
+      const existingTrialExpired = buildProfileRecord({
+        id: 'sp_m_exp',
+        status: 'ARCHIVED',
+        accountId: null,
+        archiveReasonType: 'TRIAL_EXPIRED',
+        trialOwnerMonitorId: 'mon_1',
+        nickname: 'AliceZ8',
+      });
+
+      // HANDOVER_FROZEN -> 403 MONITOR_HANDOVER_FROZEN
+      studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(existingActive);
+      monitorProfileMapper.findById.mockResolvedValueOnce(
+        buildMonitorRecord({ id: 'mon_1', status: 'HANDOVER_FROZEN' })
+      );
+      await expectApiError(
+        service.updateCanonicalNicknameByStaff(monitorActor, 'sp_m_act', { nickname: 'BobZ8' }),
+        403,
+        'MONITOR_HANDOVER_FROZEN'
+      );
+
+      // RESIGNED -> 403 PROFILE_ACCESS_DENIED
+      studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(existingActive);
+      monitorProfileMapper.findById.mockResolvedValueOnce(
+        buildMonitorRecord({ id: 'mon_1', status: 'RESIGNED' })
+      );
+      await expectApiError(
+        service.updateCanonicalNicknameByStaff(monitorActor, 'sp_m_act', { nickname: 'BobZ8' }),
+        403,
+        'PROFILE_ACCESS_DENIED'
+      );
+
+      // ACTIVE without dynamic access -> 403 PROFILE_ACCESS_DENIED
+      studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(existingActive);
+      monitorProfileMapper.findById.mockResolvedValueOnce(buildMonitorRecord({ id: 'mon_1', status: 'ACTIVE' }));
+      studentProfileMapper.hasMonitorDynamicAccess.mockResolvedValueOnce(false);
+      await expectApiError(
+        service.updateCanonicalNicknameByStaff(monitorActor, 'sp_m_act', { nickname: 'BobZ8' }),
+        403,
+        'PROFILE_ACCESS_DENIED'
+      );
+
+      // ACTIVE with dynamic access -> succeeds
+      studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(existingActive);
+      monitorProfileMapper.findById.mockResolvedValueOnce(buildMonitorRecord({ id: 'mon_1', status: 'ACTIVE' }));
+      studentProfileMapper.hasMonitorDynamicAccess.mockResolvedValueOnce(true);
+      studentProfileMapper.existsByNicknameCaseInsensitive.mockResolvedValueOnce(false);
+      studentProfileMapper.updateCanonicalNicknameById.mockResolvedValueOnce(
+        buildProfileRecord({ ...existingActive, englishName: 'Bob', nickname: 'BobZ8' })
+      );
+      const activeDto = await service.updateCanonicalNicknameByStaff(monitorActor, 'sp_m_act', {
+        nickname: 'BobZ8',
+      });
+      expect(activeDto.nickname).toBe('BobZ8');
+
+      // UNBOUND owned by monitor -> succeeds
+      studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(existingUnbound);
+      monitorProfileMapper.findById.mockResolvedValueOnce(buildMonitorRecord({ id: 'mon_1', status: 'ACTIVE' }));
+      studentProfileMapper.existsByNicknameCaseInsensitive.mockResolvedValueOnce(false);
+      studentProfileMapper.updateCanonicalNicknameById.mockResolvedValueOnce(
+        buildProfileRecord({ ...existingUnbound, englishName: 'Carol', nickname: 'CarolZ8' })
+      );
+      const unboundDto = await service.updateCanonicalNicknameByStaff(monitorActor, 'sp_m_unb', {
+        nickname: 'CarolZ8',
+      });
+      expect(unboundDto.nickname).toBe('CarolZ8');
+
+      // TRIAL_EXPIRED owned by monitor -> succeeds
+      studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(existingTrialExpired);
+      monitorProfileMapper.findById.mockResolvedValueOnce(buildMonitorRecord({ id: 'mon_1', status: 'ACTIVE' }));
+      studentProfileMapper.existsByNicknameCaseInsensitive.mockResolvedValueOnce(false);
+      studentProfileMapper.updateCanonicalNicknameById.mockResolvedValueOnce(
+        buildProfileRecord({ ...existingTrialExpired, englishName: 'Dan', nickname: 'DanZ8' })
+      );
+      const expiredDto = await service.updateCanonicalNicknameByStaff(monitorActor, 'sp_m_exp', {
+        nickname: 'DanZ8',
+      });
+      expect(expiredDto.nickname).toBe('DanZ8');
+    });
+
+    it('updateCanonicalNicknameByStaff invalidates student display cache only after transaction commits', async () => {
+      const order: string[] = [];
+      mockDb.executeTx.mockImplementationOnce(async (fn) => {
+        order.push('tx:start');
+        const result = await fn(mockClient);
+        order.push('tx:commit');
+        return result;
+      });
+      entityDisplayCacheService.invalidate.mockImplementationOnce(() => {
+        order.push('cache:invalidate');
+      });
+
+      const existing = buildProfileRecord({ id: 'sp_order', nickname: 'AliceZ8' });
+      studentProfileMapper.findByIdForUpdate.mockResolvedValueOnce(existing);
+      studentProfileMapper.existsByNicknameCaseInsensitive.mockResolvedValueOnce(false);
+      studentProfileMapper.updateCanonicalNicknameById.mockResolvedValueOnce(
+        buildProfileRecord({ ...existing, englishName: 'Eva', nickname: 'EvaZ8' })
+      );
+
+      await service.updateCanonicalNicknameByStaff(
+        { accountId: 'acc_admin_1', role: 'admin' },
+        'sp_order',
+        { nickname: 'EvaZ8' }
+      );
+
+      expect(order).toEqual(['tx:start', 'tx:commit', 'cache:invalidate']);
     });
   });
 
