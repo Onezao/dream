@@ -815,3 +815,41 @@ describe('CourseOrderService reverse reallocation & sourceOrderId', () => {
     );
   });
 });
+
+describe('CreditDeductionService platform direct holder', () => {
+  it('sets requiresAdminFallbackProof to false and falls back to admin displayName when holder monitor is platform direct', async () => {
+    const order = makeOrder({ holderAccountId: 'accAdminPlat', totalLessons: 1, receivedPoints: 100 });
+    const service = new CreditDeductionService({
+      courseOrderMapper: { findById: jest.fn().mockResolvedValue(order) } as unknown as CourseOrderMapper,
+      studentProfileMapper: { findById: jest.fn().mockResolvedValue(makeStudent()) } as unknown as StudentProfileMapper,
+      timeslotMapper: {
+        listByOrderId: jest.fn().mockResolvedValue([makeTimeslot({ id: 't1', status: 'UNSCHEDULED' })]),
+        countFutureScheduledOtherOrders: jest.fn().mockResolvedValue(0),
+      } as unknown as TimeslotMapper,
+      sliceMapper: { listByOrderId: jest.fn().mockResolvedValue([]) } as unknown as CreditDeductionOrderSliceMapper,
+      monitorProfileMapper: {
+        findByAccountId: jest.fn().mockResolvedValue({
+          id: 'monPlat00001',
+          accountId: 'accAdminPlat',
+          displayName: 'Platform Direct',
+          status: 'ACTIVE',
+          isPlatformDirect: true,
+        }),
+      } as unknown as MonitorProfileMapper,
+      adminAccountMapper: {
+        findByAccountId: jest.fn().mockResolvedValue({
+          id: 'admPlat00001',
+          accountId: 'accAdminPlat',
+          displayName: 'Platform Owner',
+          status: 'ACTIVE',
+          isPermanentPrimary: true,
+        }),
+      } as unknown as AdminAccountMapper,
+      now: () => new Date('2026-12-29T00:00:00Z').getTime(),
+    });
+
+    const preview = await service.previewOrderDeduction('ord000000001', adminActor);
+    expect(preview.requiresAdminFallbackProof).toBe(false);
+    expect(preview.holderDisplayName).toBe('Platform Owner');
+  });
+});

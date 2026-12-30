@@ -83,7 +83,13 @@ export interface CachedRoleDirectory {
   >;
   monitorByAccountId: Map<
     string,
-    { id: string; accountId: string; displayName: string; status: string }
+    {
+      id: string;
+      accountId: string;
+      displayName: string;
+      status: string;
+      isPlatformDirect?: boolean;
+    }
   >;
   teacherByAccountId: Map<
     string,
@@ -96,7 +102,12 @@ export interface RoleResolutionSnapshot {
   primaryRole: BusinessRole;
   effectiveRoles: BusinessRole[];
   adminAccount: { id: string; displayName: string; isPermanentPrimary: boolean } | null;
-  monitorProfile: { id: string; displayName: string; status: string } | null;
+  monitorProfile: {
+    id: string;
+    displayName: string;
+    status: string;
+    isPlatformDirect?: boolean;
+  } | null;
   teacherProfile: { id: string; displayName: string; status: string } | null;
 }
 

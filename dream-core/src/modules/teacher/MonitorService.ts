@@ -488,6 +488,13 @@ export class MonitorService {
       if (!existing) {
         throw new ApiError('Monitor profile not found', 404, 'MONITOR_NOT_FOUND');
       }
+      if (existing.isPlatformDirect === true) {
+        throw new ApiError(
+          'Platform direct monitor profile is protected and cannot resign',
+          409,
+          'MONITOR_PLATFORM_DIRECT_PROTECTED'
+        );
+      }
       // PRD AC-1B-24: an administrator may not resign their own monitor profile.
       // Runs before the fail-closed guard so the ban holds even while guards are unwired.
       if (existing.accountId === actorAccountId) {

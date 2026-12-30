@@ -154,6 +154,7 @@ CREATE TABLE IF NOT EXISTS dream.monitor_profiles (
     handover_expires_at TIMESTAMP WITH TIME ZONE DEFAULT NULL,
     resigned_at TIMESTAMP WITH TIME ZONE DEFAULT NULL,
     resigned_by VARCHAR(12) DEFAULT NULL,
+    is_platform_direct BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
     deleted_at TIMESTAMP WITH TIME ZONE DEFAULT NULL,
@@ -162,6 +163,10 @@ CREATE TABLE IF NOT EXISTS dream.monitor_profiles (
 CREATE UNIQUE INDEX IF NOT EXISTS uq_monitor_profiles_account 
 ON dream.monitor_profiles (account_id) 
 WHERE deleted_at IS NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_monitor_profiles_platform_direct
+ON dream.monitor_profiles (is_platform_direct)
+WHERE is_platform_direct = TRUE AND deleted_at IS NULL;
 
 -- 2. 全局老师价位字典表 (points 创建后不可改，未用可软删，已用仅停用/启用)
 CREATE TABLE IF NOT EXISTS dream.price_tiers (
@@ -187,13 +192,13 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_price_tiers_icon_active
 ON dream.price_tiers (icon)
 WHERE deleted_at IS NULL;
 
--- 3. 教师档案表 (支持班长负责或平台直管/未划拨 NULL)
+-- 3. 教师档案表 (Scheme B: 归属班长或平台直管班长档案，NOT NULL)
 CREATE TABLE IF NOT EXISTS dream.teacher_profiles (
     id VARCHAR(12) PRIMARY KEY,
     account_id VARCHAR(12) DEFAULT NULL,
     status VARCHAR(16) NOT NULL DEFAULT 'ACTIVE',
     display_name VARCHAR(64) NOT NULL,
-    monitor_profile_id VARCHAR(12) DEFAULT NULL REFERENCES dream.monitor_profiles(id),
+    monitor_profile_id VARCHAR(12) NOT NULL REFERENCES dream.monitor_profiles(id),
     nationality_timezone VARCHAR(64) NOT NULL DEFAULT '',
     current_price_tier_id VARCHAR(12) DEFAULT NULL REFERENCES dream.price_tiers(id),
     intro_zh TEXT NOT NULL,

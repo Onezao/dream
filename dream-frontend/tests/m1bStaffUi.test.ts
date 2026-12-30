@@ -1376,27 +1376,46 @@ describe('M1B Staff Frontend API, Route Guards & 768px WebP Upload', () => {
       expect(filteredSection).not.toContain('staffTeachers.value.sort(');
     });
 
-    it('adds the admin-only MINE filter before ALL and matches own or platform-direct teachers', () => {
+    it('adds the admin-only MINE filter before ALL and matches own or platform-direct monitors strictly by ID', () => {
       const ownSection = teacherViewSource.slice(
         teacherViewSource.indexOf('const ownMonitorProfileId'),
         teacherViewSource.indexOf('const monitorFilterOptions')
       );
       expect(ownSection).toContain('authStore.dreamContext?.monitorProfile?.id ?? null');
       expect(ownSection).toContain(
-        'teacher.monitorProfileId === ownMonitorProfileId.value || teacher.monitorProfileId === null'
+        'Boolean(ownMonitorProfileId.value) &&'
       );
+      expect(ownSection).toContain('teacher.monitorProfileId === ownMonitorProfileId.value');
+      expect(ownSection).not.toContain('teacher.monitorProfileId === null');
+
+      const platformIdSection = teacherViewSource.slice(
+        teacherViewSource.indexOf('const platformDirectMonitorId'),
+        teacherViewSource.indexOf('function resolveTeacherMonitorName')
+      );
+      expect(platformIdSection).toContain('monitors.value.find((m) => m.isPlatformDirect)?.id ?? null');
 
       const optionsSection = teacherViewSource.slice(
         teacherViewSource.indexOf('const monitorFilterOptions'),
         teacherViewSource.indexOf('const statusFilterOptions')
       );
-      expect(optionsSection).toContain("if (viewMode.value === 'admin') {");
+      expect(optionsSection).toContain("if (viewMode.value === 'admin' && ownMonitorProfileId.value) {");
       expect(optionsSection).toContain("{ value: 'MINE', label: t('staff.mineManagedTeachers') }");
       const mineIdx = optionsSection.indexOf("value: 'MINE'");
       const allIdx = optionsSection.indexOf("value: 'ALL'");
       expect(mineIdx).toBeGreaterThan(-1);
       expect(allIdx).toBeGreaterThan(mineIdx);
       expect(optionsSection).toContain("{ value: 'PLATFORM', label: t('staff.platformDirect') }");
+      expect(optionsSection).toContain('.filter((monitor) => !monitor.isPlatformDirect)');
+
+      const selectOptionsSection = teacherViewSource.slice(
+        teacherViewSource.indexOf('const monitorSelectOptions'),
+        teacherViewSource.indexOf('const filteredStaffTeachers')
+      );
+      expect(selectOptionsSection).not.toContain("value: ''");
+      expect(selectOptionsSection).toContain('.sort((a, b) => (a.isPlatformDirect ? 0 : 1) - (b.isPlatformDirect ? 0 : 1))');
+      expect(selectOptionsSection).toContain(
+        "monitor.isPlatformDirect ? t('staff.platformDirect') : monitor.displayName"
+      );
 
       const filteredSection = teacherViewSource.slice(
         teacherViewSource.indexOf('const filteredStaffTeachers'),
@@ -1406,12 +1425,45 @@ describe('M1B Staff Frontend API, Route Guards & 768px WebP Upload', () => {
         "selectedMonitorFilter.value === 'MINE' && !isOwnMonitorTeacher(teacher)"
       );
       expect(filteredSection).toContain(
-        "selectedMonitorFilter.value === 'PLATFORM' && teacher.monitorProfileId"
+        'Boolean(platformDirectMonitorId.value) &&'
+      );
+      expect(filteredSection).toContain(
+        'teacher.monitorProfileId === platformDirectMonitorId.value'
       );
       expect(filteredSection).toContain('teacher.monitorProfileId !== selectedMonitorFilter.value');
 
+      const saveSection = teacherViewSource.slice(
+        teacherViewSource.indexOf('async function saveTeacher'),
+        teacherViewSource.indexOf('function openTeacherWeekSchedule')
+      );
+      expect(saveSection).not.toContain('monitorProfileId: teacherForm.value.monitorProfileId || null');
+
+      const staffApiSource = fs.readFileSync(
+        path.resolve(__dirname, '../src/api/staff.ts'),
+        'utf8'
+      );
+      expect(staffApiSource).toContain('isPlatformDirect?: boolean;');
+
+      const monitorViewSource = fs.readFileSync(
+        path.resolve(__dirname, '../src/views/staff/MonitorManagementView.vue'),
+        'utf8'
+      );
+      expect(monitorViewSource).toContain(
+        '.sort((a, b) => (a.isPlatformDirect === true ? 0 : 1) - (b.isPlatformDirect === true ? 0 : 1))'
+      );
+      expect(monitorViewSource).toContain('v-if="monitor.isPlatformDirect === true"');
+      expect(monitorViewSource).toContain("t('staff.platformDirectProtected')");
+      expect(monitorViewSource).toContain(
+        "v-if=\"monitor.status === 'ACTIVE' && monitor.isPlatformDirect !== true\""
+      );
+      expect(monitorViewSource).toContain(
+        "v-if=\"monitor.status !== 'RESIGNED' && monitor.isPlatformDirect !== true\""
+      );
+
       expect(zhStaff).toContain("mineManagedTeachers: '⭐ 我亲自管的'");
       expect(enStaff).toContain('mineManagedTeachers:');
+      expect(zhStaff).toContain("platformDirectProtected: '受保护'");
+      expect(enStaff).toContain("platformDirectProtected: 'Protected'");
     });
   });
 });

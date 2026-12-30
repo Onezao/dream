@@ -152,6 +152,7 @@ function buildMonitorRecord(overrides: Partial<MonitorProfileRecord> = {}): Moni
     handoverExpiresAt: null,
     resignedAt: null,
     resignedBy: null,
+    isPlatformDirect: false,
     createdAt: new Date('2026-12-01T00:00:00Z'),
     updatedAt: new Date('2026-12-01T00:00:00Z'),
     deletedAt: null,
@@ -316,6 +317,7 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
   // =========================================================================
   describe('TeacherService', () => {
     let teacherProfileMapper: jest.Mocked<TeacherProfileMapper>;
+    let monitorProfileMapper: jest.Mocked<MonitorProfileMapper>;
     let courseOrderMapper: jest.Mocked<CourseOrderMapper>;
     let priceTierMapper: jest.Mocked<PriceTierMapper>;
     let teacherPriceScheduleMapper: jest.Mocked<TeacherPriceScheduleMapper>;
@@ -337,6 +339,18 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
         findByMonitorProfileId: jest.fn(),
         findResigningDueByDate: jest.fn(),
       } as unknown as jest.Mocked<TeacherProfileMapper>;
+
+      monitorProfileMapper = {
+        findById: jest.fn(),
+        findPlatformDirect: jest.fn().mockResolvedValue(
+          buildMonitorRecord({
+            id: 'monPlat00001',
+            accountId: 'accAdminPlat',
+            displayName: 'Platform Direct',
+            isPlatformDirect: true,
+          })
+        ),
+      } as unknown as jest.Mocked<MonitorProfileMapper>;
 
       priceTierMapper = {
         findById: jest.fn(),
@@ -1265,6 +1279,7 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
       const service = new TeacherService({
         db: mockDb,
         teacherProfileMapper,
+        monitorProfileMapper,
         priceTierMapper,
         teacherPriceScheduleMapper,
         teacherWeeklyTemplateMapper,
@@ -1279,6 +1294,11 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
         galleryPhotos: sixPhotos,
       });
       expect(createdSix.galleryPhotos).toHaveLength(6);
+      expect(monitorProfileMapper.findPlatformDirect).toHaveBeenCalledWith(mockClient);
+      expect(teacherProfileMapper.create).toHaveBeenCalledWith(
+        expect.objectContaining({ monitorProfileId: 'monPlat00001' }),
+        mockClient
+      );
 
       const updatedZero = await service.updateProfile('adm01', 'tp0000000001', {
         galleryPhotos: [],
@@ -1301,6 +1321,163 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
         }),
         400,
         'VALIDATION_FAILED'
+      );
+    });
+
+    it('defaults omitted monitorProfileId to platform direct, fails 500 when missing, and rejects null', async () => {
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        monitorProfileMapper,
+        priceTierMapper,
+        teacherPriceScheduleMapper,
+        teacherWeeklyTemplateMapper,
+        staffStatusLogMapper,
+        auditLogMapper,
+        systemConfigService,
+      });
+
+      teacherProfileMapper.findByAccountId.mockResolvedValue(null);
+      teacherProfileMapper.create.mockResolvedValue(
+        buildTeacherRecord({ id: 'tpPlat000001', monitorProfileId: 'monPlat00001' })
+      );
+
+      const created = await service.createTeacher('adm01', {
+        accountId: 'accNewTch001',
+        displayName: 'Default Monitor Teacher',
+      });
+      expect(created.monitorProfileId).toBe('monPlat00001');
+      expect(monitorProfileMapper.findPlatformDirect).toHaveBeenCalledWith(mockClient);
+
+      monitorProfileMapper.findPlatformDirect.mockResolvedValueOnce(null);
+      await expectApiError(
+        service.createTeacher('adm01', {
+          accountId: 'accNewTch002',
+          displayName: 'Missing Platform Direct',
+        }),
+        500,
+        'PLATFORM_DIRECT_MONITOR_MISSING'
+      );
+
+      await expectApiError(
+        service.createTeacher('adm01', {
+          accountId: 'accNewTch003',
+          displayName: 'Null Monitor',
+          monitorProfileId: null,
+        }),
+        400,
+        'VALIDATION_FAILED'
+      );
+
+      monitorProfileMapper.findById.mockResolvedValueOnce(null);
+      await expectApiError(
+        service.createTeacher('adm01', {
+          accountId: 'accNewTch004',
+          displayName: 'Unknown Monitor',
+          monitorProfileId: 'monMissing01',
+        }),
+        404,
+        'MONITOR_NOT_FOUND'
+      );
+
+      monitorProfileMapper.findById.mockResolvedValueOnce(
+        buildMonitorRecord({ id: 'monFrozen001', status: 'HANDOVER_FROZEN' })
+      );
+      await expectApiError(
+        service.createTeacher('adm01', {
+          accountId: 'accNewTch005',
+          displayName: 'Frozen Monitor',
+          monitorProfileId: 'monFrozen001',
+        }),
+        409,
+        'MONITOR_NOT_ACTIVE'
+      );
+    });
+
+    it('updateProfile rejects monitorProfileId null and non-ACTIVE or missing target monitors', async () => {
+      teacherProfileMapper.findByIdForUpdate.mockResolvedValue(buildTeacherRecord());
+      teacherProfileMapper.update.mockResolvedValue(
+        buildTeacherRecord({ monitorProfileId: 'mp0000000002' })
+      );
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        monitorProfileMapper,
+        priceTierMapper,
+        teacherPriceScheduleMapper,
+        teacherWeeklyTemplateMapper,
+        staffStatusLogMapper,
+        auditLogMapper,
+        systemConfigService,
+      });
+
+      await expectApiError(
+        service.updateProfile('adm01', 'tp0000000001', {
+          monitorProfileId: null,
+        }),
+        400,
+        'VALIDATION_FAILED'
+      );
+
+      monitorProfileMapper.findById.mockResolvedValueOnce(null);
+      await expectApiError(
+        service.updateProfile('adm01', 'tp0000000001', {
+          monitorProfileId: 'monMissing01',
+        }),
+        404,
+        'MONITOR_NOT_FOUND'
+      );
+
+      monitorProfileMapper.findById.mockResolvedValueOnce(
+        buildMonitorRecord({ id: 'monFrozen001', status: 'HANDOVER_FROZEN' })
+      );
+      await expectApiError(
+        service.updateProfile('adm01', 'tp0000000001', {
+          monitorProfileId: 'monFrozen001',
+        }),
+        409,
+        'MONITOR_NOT_ACTIVE'
+      );
+
+      monitorProfileMapper.findById.mockResolvedValueOnce(
+        buildMonitorRecord({ id: 'monResigned1', status: 'RESIGNED' })
+      );
+      await expectApiError(
+        service.updateProfile('adm01', 'tp0000000001', {
+          monitorProfileId: 'monResigned1',
+        }),
+        409,
+        'MONITOR_NOT_ACTIVE'
+      );
+
+      monitorProfileMapper.findById.mockResolvedValueOnce(
+        buildMonitorRecord({ id: 'mp0000000002', status: 'ACTIVE' })
+      );
+      const updated = await service.updateProfile('adm01', 'tp0000000001', {
+        monitorProfileId: 'mp0000000002',
+      });
+      expect(updated.monitorProfileId).toBe('mp0000000002');
+      expect(teacherProfileMapper.update).toHaveBeenCalledWith(
+        'tp0000000001',
+        { monitorProfileId: 'mp0000000002' },
+        mockClient
+      );
+
+      monitorProfileMapper.findById.mockClear();
+      teacherProfileMapper.update.mockClear();
+      teacherProfileMapper.update.mockResolvedValueOnce(
+        buildTeacherRecord({ displayName: 'Renamed Teacher' })
+      );
+      await service.updateProfile('adm01', 'tp0000000001', {
+        monitorProfileId: 'mp0000000001',
+        displayName: 'Renamed Teacher',
+      });
+      expect(monitorProfileMapper.findById).not.toHaveBeenCalled();
+      expect(teacherProfileMapper.update).toHaveBeenCalledWith(
+        'tp0000000001',
+        { displayName: 'Renamed Teacher' },
+        mockClient
       );
     });
 
@@ -3189,6 +3366,27 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
       });
     }
 
+    it('rejects resigning the platform direct monitor with 409 MONITOR_PLATFORM_DIRECT_PROTECTED', async () => {
+      monitorProfileMapper.findByIdForUpdate.mockResolvedValue(
+        buildMonitorRecord({
+          id: 'monPlat00001',
+          accountId: 'adm000000001',
+          isPlatformDirect: true,
+        })
+      );
+
+      const service = buildService(new FailClosedStaffLifecycleGuardStub());
+
+      await expectApiError(
+        service.startOrCompleteResignation('adm000000001', 'monPlat00001', 'Attempt resign'),
+        409,
+        'MONITOR_PLATFORM_DIRECT_PROTECTED'
+      );
+      expect(monitorProfileMapper.update).not.toHaveBeenCalled();
+      expect(staffStatusLogMapper.append).not.toHaveBeenCalled();
+      expect(auditLogMapper.append).not.toHaveBeenCalled();
+    });
+
     it('rejects admin self-resignation with 409 before the fail-closed guard and writes nothing', async () => {
       monitorProfileMapper.findByIdForUpdate.mockResolvedValue(
         buildMonitorRecord({ accountId: 'adm000000001' })
@@ -4069,6 +4267,58 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
       );
     });
 
+    it('rejects handover when source monitor is platform direct, while allowing it as target', async () => {
+      const platformDirect = buildMonitorRecord({
+        id: 'mp0000000001',
+        accountId: 'accAdminPlat',
+        displayName: 'Platform Direct',
+        isPlatformDirect: true,
+      });
+      monitorProfileMapper.findByIdForUpdate = jest
+        .fn()
+        .mockResolvedValueOnce(platformDirect)
+        .mockResolvedValueOnce(toMonitor);
+
+      await expectApiError(
+        buildWorkflow().executeHandover('adm01', 'mp0000000001', 'mp0000000002', 'Blocked'),
+        409,
+        'MONITOR_PLATFORM_DIRECT_PROTECTED'
+      );
+      expect(monitorProfileMapper.update).not.toHaveBeenCalled();
+      expect(teacherProfileMapper.reassignTeachersToMonitor).not.toHaveBeenCalled();
+      expect(classMapper.reassignActiveClassesToMonitor).not.toHaveBeenCalled();
+      expect(studentProfileMapper.reassignTrialOwner).not.toHaveBeenCalled();
+
+      monitorProfileMapper.findByIdForUpdate = jest
+        .fn()
+        .mockResolvedValueOnce(fromMonitor)
+        .mockResolvedValueOnce(
+          buildMonitorRecord({
+            id: 'mp0000000002',
+            accountId: 'accAdminPlat',
+            displayName: 'Platform Direct',
+            isPlatformDirect: true,
+          })
+        );
+      monitorProfileMapper.update.mockResolvedValueOnce(
+        buildMonitorRecord({
+          id: 'mp0000000001',
+          status: 'HANDOVER_FROZEN',
+          handoverFrozenAt: new Date(NOW),
+          handoverExpiresAt: new Date(NOW + 7 * MS_PER_DAY),
+        })
+      );
+
+      const allowed = await buildWorkflow().executeHandover(
+        'adm01',
+        'mp0000000001',
+        'mp0000000002',
+        'Handover to platform direct'
+      );
+      expect(allowed.toMonitor.isPlatformDirect).toBe(true);
+      expect(allowed.fromMonitor.status).toBe('HANDOVER_FROZEN');
+    });
+
     it('rejects a RESIGNED source or non-ACTIVE target with 409 MONITOR_NOT_ACTIVE and writes nothing', async () => {
       const resignedSource = buildMonitorRecord({
         id: 'mp0000000001',
@@ -4578,6 +4828,15 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
           .fn()
           .mockResolvedValue(buildTeacherRecord({ id: 'tp0000000099', accountId: 'accLookup001' })),
       } as unknown as jest.Mocked<TeacherProfileMapper>;
+      const monitorProfileMapper = {
+        findPlatformDirect: jest.fn().mockResolvedValue(
+          buildMonitorRecord({
+            id: 'monPlat00001',
+            accountId: 'accAdminPlat',
+            isPlatformDirect: true,
+          })
+        ),
+      } as unknown as jest.Mocked<MonitorProfileMapper>;
       const staffStatusLogMapper = {
         append: jest.fn().mockResolvedValue({}),
       } as unknown as jest.Mocked<StaffStatusLogMapper>;
@@ -4588,6 +4847,7 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
       const service = new TeacherService({
         db: mockDb,
         teacherProfileMapper,
+        monitorProfileMapper,
         staffStatusLogMapper,
         auditLogMapper,
         accountLookupPort,

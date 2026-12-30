@@ -142,7 +142,13 @@ describe('IdentityContextService (Unit Tests)', () => {
 
     it('should resolve monitor role with zh-CN default locale', async () => {
       mockMonitorMapper.findAllActiveMinimal.mockResolvedValueOnce([
-        { id: 'mon123456789', accountId: 'accMonitor01', displayName: 'Monitor Lin', status: 'ACTIVE' },
+        {
+          id: 'mon123456789',
+          accountId: 'accMonitor01',
+          displayName: 'Monitor Lin',
+          status: 'ACTIVE',
+          isPlatformDirect: false,
+        },
       ]);
 
       const ctx = await service.resolveContext('accMonitor01', 'lin@topee.top');
@@ -153,10 +159,34 @@ describe('IdentityContextService (Unit Tests)', () => {
         id: 'mon123456789',
         displayName: 'Monitor Lin',
         status: 'ACTIVE',
+        isPlatformDirect: false,
       });
       expect(ctx.preferences).toEqual({
         locale: 'zh-CN',
         timezone: 'Asia/Shanghai',
+      });
+    });
+
+    it('should NOT add monitor role to effectiveRoles for platform direct monitor while populating monitorProfile', async () => {
+      mockMonitorMapper.findAllActiveMinimal.mockResolvedValueOnce([
+        {
+          id: 'monPlat00001',
+          accountId: 'accAdminPlat',
+          displayName: 'Platform Direct',
+          status: 'ACTIVE',
+          isPlatformDirect: true,
+        },
+      ]);
+
+      const snapshot = await service.resolveRolesFromCache('accAdminPlat');
+
+      expect(snapshot.primaryRole).toBe('parent');
+      expect(snapshot.effectiveRoles).toEqual(['parent']);
+      expect(snapshot.monitorProfile).toEqual({
+        id: 'monPlat00001',
+        displayName: 'Platform Direct',
+        status: 'ACTIVE',
+        isPlatformDirect: true,
       });
     });
 
@@ -230,7 +260,13 @@ describe('IdentityContextService (Unit Tests)', () => {
   describe('Multi-role priority resolution', () => {
     it('should prioritize monitor over parent when account holds monitor + parent', async () => {
       mockMonitorMapper.findAllActiveMinimal.mockResolvedValueOnce([
-        { id: 'mon123456789', accountId: 'accMulti0001', displayName: 'Monitor Chen', status: 'ACTIVE' },
+        {
+          id: 'mon123456789',
+          accountId: 'accMulti0001',
+          displayName: 'Monitor Chen',
+          status: 'ACTIVE',
+          isPlatformDirect: false,
+        },
       ]);
 
       const snapshot = await service.resolveRolesFromCache('accMulti0001');
@@ -241,6 +277,7 @@ describe('IdentityContextService (Unit Tests)', () => {
         id: 'mon123456789',
         displayName: 'Monitor Chen',
         status: 'ACTIVE',
+        isPlatformDirect: false,
       });
     });
 
@@ -255,7 +292,13 @@ describe('IdentityContextService (Unit Tests)', () => {
         },
       ]);
       mockMonitorMapper.findAllActiveMinimal.mockResolvedValueOnce([
-        { id: 'mon123456789', accountId: 'accSuper0001', displayName: 'Monitor Super', status: 'ACTIVE' },
+        {
+          id: 'mon123456789',
+          accountId: 'accSuper0001',
+          displayName: 'Monitor Super',
+          status: 'ACTIVE',
+          isPlatformDirect: false,
+        },
       ]);
       mockTeacherMapper.findAllActiveMinimal.mockResolvedValueOnce([
         { id: 'tch123456789', accountId: 'accSuper0001', displayName: 'Teacher Super', status: 'ACTIVE' },
@@ -274,6 +317,7 @@ describe('IdentityContextService (Unit Tests)', () => {
         id: 'mon123456789',
         displayName: 'Monitor Super',
         status: 'ACTIVE',
+        isPlatformDirect: false,
       });
       expect(snapshot.teacherProfile).toEqual({
         id: 'tch123456789',
@@ -284,7 +328,13 @@ describe('IdentityContextService (Unit Tests)', () => {
 
     it('should prioritize monitor > teacher > parent when account is both monitor and teacher', async () => {
       mockMonitorMapper.findAllActiveMinimal.mockResolvedValueOnce([
-        { id: 'mon123456789', accountId: 'accMonTch001', displayName: 'MonTch', status: 'ACTIVE' },
+        {
+          id: 'mon123456789',
+          accountId: 'accMonTch001',
+          displayName: 'MonTch',
+          status: 'ACTIVE',
+          isPlatformDirect: false,
+        },
       ]);
       mockTeacherMapper.findAllActiveMinimal.mockResolvedValueOnce([
         { id: 'tch123456789', accountId: 'accMonTch001', displayName: 'MonTch', status: 'ON_LEAVE' },
@@ -340,7 +390,13 @@ describe('IdentityContextService (Unit Tests)', () => {
       currentTimeMs = 59_999;
 
       mockMonitorMapper.findAllActiveMinimal.mockResolvedValueOnce([
-        { id: 'mon001', accountId: 'acc001', displayName: 'M1', status: 'ACTIVE' },
+        {
+          id: 'mon001',
+          accountId: 'acc001',
+          displayName: 'M1',
+          status: 'ACTIVE',
+          isPlatformDirect: false,
+        },
       ]);
 
       const beforeBoundary = await service.resolveRolesFromCache('acc001');
@@ -350,8 +406,20 @@ describe('IdentityContextService (Unit Tests)', () => {
       // Cross :00 boundary -> new minute bucket
       currentTimeMs = 60_000;
       mockMonitorMapper.findAllActiveMinimal.mockResolvedValueOnce([
-        { id: 'mon001', accountId: 'acc001', displayName: 'M1', status: 'ACTIVE' },
-        { id: 'mon002', accountId: 'acc002', displayName: 'M2', status: 'ACTIVE' },
+        {
+          id: 'mon001',
+          accountId: 'acc001',
+          displayName: 'M1',
+          status: 'ACTIVE',
+          isPlatformDirect: false,
+        },
+        {
+          id: 'mon002',
+          accountId: 'acc002',
+          displayName: 'M2',
+          status: 'ACTIVE',
+          isPlatformDirect: false,
+        },
       ]);
 
       const afterBoundary = await service.resolveRolesFromCache('acc002');

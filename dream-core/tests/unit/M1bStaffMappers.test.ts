@@ -533,6 +533,9 @@ describe('M1B Staff Mappers (DI Unit Tests)', () => {
       });
       expect(created.wechatQrKey).toBe('dream/monitors/qr/2026/12/01/sarah.png');
       expect(created.appointedBy).toBe('adm000000001');
+      expect(created.isPlatformDirect).toBe(false);
+      expect(mockDb.getOne.mock.calls[0][0]).toContain('is_platform_direct');
+      expect(mockDb.getOne.mock.calls[0][1]?.[8]).toBe(false);
 
       const { client, queryMock } = createMockClient();
       queryMock.mockResolvedValueOnce({ rows: [buildMonitorRow()] });
@@ -600,6 +603,28 @@ describe('M1B Staff Mappers (DI Unit Tests)', () => {
       expect(updated?.appointedBy).toBe('adm000000002');
       expect(updated?.appointedAt).toBeInstanceOf(Date);
       expect(updated?.displayName).toBe('Sarah Rehired');
+    });
+
+    it('findPlatformDirect filters is_platform_direct = TRUE and listAll orders platform direct first', async () => {
+      mockDb.getOne.mockResolvedValueOnce(
+        buildMonitorRow({ id: 'monPlat00001', is_platform_direct: true })
+      );
+      const platformDirect = await mapper.findPlatformDirect();
+      expect(platformDirect?.id).toBe('monPlat00001');
+      expect(platformDirect?.isPlatformDirect).toBe(true);
+      const [platSql] = mockDb.getOne.mock.calls[0];
+      expect(platSql).toContain(
+        "WHERE is_platform_direct = TRUE AND status = 'ACTIVE' AND deleted_at IS NULL"
+      );
+
+      mockDb.executeQuery.mockResolvedValueOnce([
+        buildMonitorRow({ id: 'monPlat00001', is_platform_direct: true }),
+        buildMonitorRow({ id: 'mp0000000002' }),
+      ]);
+      const all = await mapper.listAll();
+      expect(all.map((m) => m.isPlatformDirect)).toEqual([true, false]);
+      const [listSql] = mockDb.executeQuery.mock.calls[0];
+      expect(listSql).toContain('ORDER BY is_platform_direct DESC, created_at ASC');
     });
   });
 });

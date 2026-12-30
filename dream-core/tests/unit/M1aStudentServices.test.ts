@@ -97,6 +97,7 @@ function buildMonitorRecord(
     handoverExpiresAt: null,
     resignedAt: null,
     resignedBy: null,
+    isPlatformDirect: false,
     createdAt: new Date('2026-10-01T00:00:00Z'),
     updatedAt: new Date('2026-10-01T00:00:00Z'),
     deletedAt: null,

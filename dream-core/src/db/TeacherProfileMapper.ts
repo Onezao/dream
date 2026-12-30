@@ -54,7 +54,7 @@ export class TeacherProfileMapper extends BaseMapper<TeacherProfileRow> {
     const id = data.id || generateShortUuid();
     const accountId = data.accountId ?? null;
     const status = data.status ?? (accountId ? 'ACTIVE' : 'PENDING_BIND');
-    const monitorProfileId = data.monitorProfileId ?? null;
+    const monitorProfileId = data.monitorProfileId;
     const nationalityTimezone = data.nationalityTimezone ?? '';
     const currentPriceTierId = data.currentPriceTierId ?? null;
     const photoKey = data.photoKey ?? null;
@@ -656,11 +656,11 @@ export class TeacherProfileMapper extends BaseMapper<TeacherProfileRow> {
   }
 
   /**
-   * Batch-reassigns all non-deleted teachers from one monitor to another (or null for platform-managed).
+   * Batch-reassigns all non-deleted teachers from one monitor to another active monitor.
    */
   async reassignTeachersToMonitor(
     fromMonitorId: string,
-    toMonitorId: string | null,
+    toMonitorId: string,
     client?: PoolClient
   ): Promise<TeacherProfileRecord[]> {
     const sql = `

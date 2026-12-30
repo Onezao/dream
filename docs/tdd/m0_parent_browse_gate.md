@@ -157,7 +157,7 @@ flowchart LR
 5. **Step 4 — 判定锁定与最小化关联班长解析（精确列名与 ID 域映射）**：
    - 当全部条件均未命中，判定为 `LOCKED`。
    - **仅当 `includeMonitorContact = true` 时**（`/me/context` 及 `assertMonitorQrAccess` 校验时传 `true`；其余 API 拦截守卫 `assertCanBrowse` 传 `false`，免除多余查询）：
-     - **优先级 1（待确认购课单资金持有人）**：调用 `CourseOrderMapper.findLatestPendingHolderAccountIdByStudentIds(studentIds)` 读取 `dream.course_orders.holder_account_id`（注意该列是 **`account_id`**）；经 `MonitorProfileMapper.findByAccountId(holderAccountId)` 校验存在在职班长（`status !== 'RESIGNED'`）且 `wechatQrKey != null`。*（若该待确认单为平台直收、`holder_account_id` 对应管理员账号不在 `dream.monitor_profiles` 中，自动跳过并回退至优先级 2！）*
+     - **优先级 1（待确认购课单资金持有人）**：调用 `CourseOrderMapper.findLatestPendingHolderAccountIdByStudentIds(studentIds)` 读取 `dream.course_orders.holder_account_id`（注意该列是 **`account_id`**）；经 `MonitorProfileMapper.findByAccountId(holderAccountId)` 校验存在在职班长（`status !== 'RESIGNED'`）且 `wechatQrKey != null`。*（V1.6 方案 B 同步：平台直收订单的 `holder_account_id` 对应唯一永久主管理员受保护班长档案 `is_platform_direct = TRUE`——若其已上传官方微信二维码则直接返回展示；若未上传二维码，则 `toContactDto` 返回 `null` 并自动回退至优先级 2！）*
      - **优先级 2（已认领试课档案归属班长）**：若优先级 1 未命中，调用 `StudentProfileMapper.findLatestTrialOwnerMonitorIdByAccountId(accountId)` 读取 `dream.student_profiles.trial_owner_monitor_id`（注意该列是 **`monitor_profiles.id`**）；经 `MonitorProfileMapper.findById(trialOwnerMonitorId)` 校验 `status !== 'RESIGNED'` 且 `wechatQrKey != null`。
      - 任一优先级命中则投影 `{ monitorProfileId, monitorDisplayName, monitorWechatQrKey }`，均未命中返回 `null`（严禁扩散查询全校班长）。
 

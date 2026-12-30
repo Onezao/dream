@@ -173,12 +173,12 @@ export class CreditDeductionService {
     client?: PoolClient
   ): Promise<{ displayName: string; hasMonitorProfile: boolean }> {
     const monitorProfile = await this.monitorProfileMapper.findByAccountId(holderAccountId, client);
-    if (monitorProfile) {
+    if (monitorProfile && !monitorProfile.isPlatformDirect) {
       return { displayName: monitorProfile.displayName, hasMonitorProfile: true };
     }
     const adminProfile = await this.adminAccountMapper.findByAccountId(holderAccountId, client);
     return {
-      displayName: adminProfile?.displayName ?? holderAccountId,
+      displayName: adminProfile?.displayName ?? monitorProfile?.displayName ?? holderAccountId,
       hasMonitorProfile: false,
     };
   }

@@ -10,10 +10,11 @@ VALUES
 ON CONFLICT (account_id) WHERE deleted_at IS NULL DO NOTHING;
 
 -- 2. 班长档案 (monitor_profiles)
-INSERT INTO dream.monitor_profiles (id, account_id, status, display_name, phone)
+INSERT INTO dream.monitor_profiles (id, account_id, status, display_name, phone, is_platform_direct)
 VALUES
-    ('monDev000001', 'IZ3VGJCTN6DA', 'ACTIVE', 'Leo (班长)', '+8613800000001'),
-    ('monDev000002', 'R4TQV2dtR22J', 'ACTIVE', 'Mia (班长)', '+8613800000002')
+    ('monDev000000', '89753001', 'ACTIVE', 'Master Admin', NULL, TRUE),
+    ('monDev000001', 'IZ3VGJCTN6DA', 'ACTIVE', 'Leo (班长)', '+8613800000001', FALSE),
+    ('monDev000002', 'R4TQV2dtR22J', 'ACTIVE', 'Mia (班长)', '+8613800000002', FALSE)
 ON CONFLICT (account_id) WHERE deleted_at IS NULL DO NOTHING;
 
 -- 3. 教师档案 (teacher_profiles)

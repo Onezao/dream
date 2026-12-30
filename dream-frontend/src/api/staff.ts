@@ -162,6 +162,7 @@ export interface MonitorProfileDto {
   id: string;
   accountId: string;
   status: MonitorProfileStatus;
+  isPlatformDirect?: boolean;
   displayName: string;
   emailMasked?: string | null;
   phone: string | null;
@@ -192,7 +193,7 @@ export interface CreatePriceTierPayload {
 export interface CreateTeacherPayload {
   accountEmail?: string;
   displayName: string;
-  monitorProfileId?: string | null;
+  monitorProfileId?: string;
   nationalityTimezone?: string;
   currentPriceTierId?: string | null;
   introZh?: string;
@@ -219,7 +220,7 @@ export interface CreateMonitorTeacherPayload {
 
 export interface UpdateTeacherPayload {
   displayName?: string;
-  monitorProfileId?: string | null;
+  monitorProfileId?: string;
   nationalityTimezone?: string;
   currentPriceTierId?: string;
   introZh?: string;

@@ -98,6 +98,7 @@ function makeMonitor(overrides: Partial<MonitorProfileRecord> = {}): MonitorProf
     handoverExpiresAt: null,
     resignedAt: null,
     resignedBy: null,
+    isPlatformDirect: false,
     createdAt: now,
     updatedAt: now,
     deletedAt: null,

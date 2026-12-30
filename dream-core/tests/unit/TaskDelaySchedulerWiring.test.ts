@@ -187,6 +187,7 @@ describe('TaskDelaySchedulerPort & Phase 3A Wiring', () => {
         handoverExpiresAt: null,
         resignedAt: null,
         resignedBy: null,
+        isPlatformDirect: false,
         createdAt: new Date(),
         updatedAt: new Date(),
         deletedAt: null,

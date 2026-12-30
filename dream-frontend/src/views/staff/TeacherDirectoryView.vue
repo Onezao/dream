@@ -202,9 +202,19 @@ const monitorNameMap = computed(() => {
   return map;
 });
 
+const platformDirectMonitorId = computed<string | null>(
+  () => monitors.value.find((m) => m.isPlatformDirect)?.id ?? null
+);
+
 function resolveTeacherMonitorName(teacher: TeacherProfileDto): string {
-  if (!teacher.monitorProfileId) {
+  if (
+    platformDirectMonitorId.value &&
+    teacher.monitorProfileId === platformDirectMonitorId.value
+  ) {
     return t('staff.platformDirect');
+  }
+  if (!teacher.monitorProfileId) {
+    return teacher.monitorDisplayName || t('staff.platformDirect');
   }
   return (
     monitorNameMap.value.get(teacher.monitorProfileId) ||
@@ -219,7 +229,8 @@ const ownMonitorProfileId = computed<string | null>(
 
 function isOwnMonitorTeacher(teacher: Pick<TeacherProfileDto, 'monitorProfileId'>): boolean {
   return (
-    teacher.monitorProfileId === ownMonitorProfileId.value || teacher.monitorProfileId === null
+    Boolean(ownMonitorProfileId.value) &&
+    teacher.monitorProfileId === ownMonitorProfileId.value
   );
 }
 
@@ -241,17 +252,19 @@ function compareStaffTeachers(a: TeacherProfileDto, b: TeacherProfileDto): numbe
 
 const monitorFilterOptions = computed<DreamFilterOption[]>(() => {
   const options: DreamFilterOption[] = [];
-  if (viewMode.value === 'admin') {
+  if (viewMode.value === 'admin' && ownMonitorProfileId.value) {
     options.push({ value: 'MINE', label: t('staff.mineManagedTeachers') });
   }
   return [
     ...options,
     { value: 'ALL', label: t('staff.allTeachers') },
     { value: 'PLATFORM', label: t('staff.platformDirect') },
-    ...monitors.value.map((monitor) => ({
-      value: monitor.id,
-      label: monitor.displayName,
-    })),
+    ...monitors.value
+      .filter((monitor) => !monitor.isPlatformDirect)
+      .map((monitor) => ({
+        value: monitor.id,
+        label: monitor.displayName,
+      })),
   ];
 });
 
@@ -263,15 +276,16 @@ const statusFilterOptions = computed<DreamFilterOption[]>(() => [
   { value: 'RESIGNED', label: t('staff.statusResigned') },
 ]);
 
-const monitorSelectOptions = computed(() => [
-  { value: '', label: t('staff.platformDirect') },
-  ...monitors.value
+const monitorSelectOptions = computed(() =>
+  monitors.value
     .filter((monitor) => monitor.status === 'ACTIVE')
+    .slice()
+    .sort((a, b) => (a.isPlatformDirect ? 0 : 1) - (b.isPlatformDirect ? 0 : 1))
     .map((monitor) => ({
       value: monitor.id,
-      label: monitor.displayName,
-    })),
-]);
+      label: monitor.isPlatformDirect ? t('staff.platformDirect') : monitor.displayName,
+    }))
+);
 
 const filteredStaffTeachers = computed(() => {
   const query = searchQuery.value.trim().toLowerCase();
@@ -280,7 +294,13 @@ const filteredStaffTeachers = computed(() => {
       if (selectedMonitorFilter.value === 'MINE' && !isOwnMonitorTeacher(teacher)) {
         return false;
       }
-      if (selectedMonitorFilter.value === 'PLATFORM' && teacher.monitorProfileId) {
+      if (
+        selectedMonitorFilter.value === 'PLATFORM' &&
+        !(
+          Boolean(platformDirectMonitorId.value) &&
+          teacher.monitorProfileId === platformDirectMonitorId.value
+        )
+      ) {
         return false;
       }
       if (
@@ -851,10 +871,11 @@ function openCreateTeacher(): void {
   videoUploadToken += 1;
   uploadingVideo.value = false;
   revokePreviewUrls();
+  const firstActiveMonitorId = monitors.value.find((m) => m.status === 'ACTIVE')?.id ?? '';
   teacherForm.value = {
     accountEmail: '',
     displayName: '',
-    monitorProfileId: '',
+    monitorProfileId: platformDirectMonitorId.value || firstActiveMonitorId || '',
     nationalityTimezone: 'UTC+8',
     currentPriceTierId: priceTiers.value[0]?.id ?? '',
     introZh: '',
@@ -1151,6 +1172,7 @@ async function saveTeacher(): Promise<void> {
     }));
     teacherForm.value.photoKey = primaryPhotoKey;
 
+    const normalizedMonitorProfileId = teacherForm.value.monitorProfileId.trim();
     if (editingTeacherId.value) {
       const basePayload = {
         displayName: teacherForm.value.displayName.trim(),
@@ -1170,7 +1192,10 @@ async function saveTeacher(): Promise<void> {
       } else {
         await updateAdminTeacher(editingTeacherId.value, {
           ...basePayload,
-          monitorProfileId: teacherForm.value.monitorProfileId || null,
+          ...(normalizedMonitorProfileId &&
+          normalizedMonitorProfileId !== editingTeacherObj.value?.monitorProfileId
+            ? { monitorProfileId: normalizedMonitorProfileId }
+            : {}),
         });
       }
     } else if (viewMode.value === 'monitor') {
@@ -1189,7 +1214,7 @@ async function saveTeacher(): Promise<void> {
       await createAdminTeacher({
         accountEmail: teacherForm.value.accountEmail.trim().toLowerCase(),
         displayName: teacherForm.value.displayName.trim(),
-        monitorProfileId: teacherForm.value.monitorProfileId || null,
+        ...(normalizedMonitorProfileId ? { monitorProfileId: normalizedMonitorProfileId } : {}),
         nationalityTimezone: teacherForm.value.nationalityTimezone.trim() || 'UTC+8',
         currentPriceTierId: teacherForm.value.currentPriceTierId || null,
         introZh: teacherForm.value.introZh,

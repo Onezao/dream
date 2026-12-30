@@ -366,11 +366,30 @@ export class TeacherService
         }
       }
 
+      let resolvedMonitorProfileId: string;
+      if (input.monitorProfileId !== undefined) {
+        const targetMonitor = await this.assertTargetMonitorActive(
+          input.monitorProfileId,
+          client
+        );
+        resolvedMonitorProfileId = targetMonitor.id;
+      } else {
+        const platformDirect = await this.monitorProfileMapper.findPlatformDirect(client);
+        if (!platformDirect) {
+          throw new ApiError(
+            'Platform direct monitor profile is missing',
+            500,
+            'PLATFORM_DIRECT_MONITOR_MISSING'
+          );
+        }
+        resolvedMonitorProfileId = platformDirect.id;
+      }
+
       const created = await this.teacherProfileMapper.create(
         {
           accountId: resolvedAccountId,
           displayName: input.displayName,
-          monitorProfileId: input.monitorProfileId ?? null,
+          monitorProfileId: resolvedMonitorProfileId,
           nationalityTimezone: input.nationalityTimezone,
           currentPriceTierId: input.currentPriceTierId ?? null,
           introZh: input.introZh,
@@ -420,6 +439,23 @@ export class TeacherService
 
       return created;
     });
+  }
+
+  /**
+   * Ensures a target monitor profile exists and is ACTIVE before assigning a teacher to it.
+   */
+  private async assertTargetMonitorActive(
+    monitorProfileId: string,
+    client: PoolClient
+  ): Promise<MonitorProfileRecord> {
+    const monitor = await this.monitorProfileMapper.findById(monitorProfileId, client);
+    if (!monitor) {
+      throw new ApiError('Monitor profile not found', 404, 'MONITOR_NOT_FOUND');
+    }
+    if (monitor.status !== 'ACTIVE') {
+      throw new ApiError('Target monitor profile must be ACTIVE', 409, 'MONITOR_NOT_ACTIVE');
+    }
+    return monitor;
   }
 
   /**
@@ -737,7 +773,6 @@ export class TeacherService
 
     const dbUpdate: UpdateTeacherProfileDbInput = {};
     if (input.displayName !== undefined) dbUpdate.displayName = input.displayName;
-    if (input.monitorProfileId !== undefined) dbUpdate.monitorProfileId = input.monitorProfileId;
     if (input.nationalityTimezone !== undefined) {
       dbUpdate.nationalityTimezone = input.nationalityTimezone;
     }
@@ -763,6 +798,14 @@ export class TeacherService
           409,
           'TEACHER_RESIGNED_READONLY'
         );
+      }
+
+      if (
+        input.monitorProfileId !== undefined &&
+        input.monitorProfileId !== existing.monitorProfileId
+      ) {
+        await this.assertTargetMonitorActive(input.monitorProfileId, client);
+        dbUpdate.monitorProfileId = input.monitorProfileId;
       }
 
       let previousTierIcon: string | null | undefined;

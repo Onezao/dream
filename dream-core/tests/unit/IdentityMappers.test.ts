@@ -378,6 +378,7 @@ describe('Identity & Preference Mappers (DI Unit Tests)', () => {
           account_id: 'acc123456789',
           display_name: 'Sarah 班长',
           status: 'ACTIVE',
+          is_platform_direct: false,
         },
       ]);
 
@@ -389,10 +390,11 @@ describe('Identity & Preference Mappers (DI Unit Tests)', () => {
           accountId: 'acc123456789',
           displayName: 'Sarah 班长',
           status: 'ACTIVE',
+          isPlatformDirect: false,
         },
       ]);
       const [sql, params] = mockDb.executeQuery.mock.calls[0];
-      expect(sql).toContain('SELECT id, account_id, display_name, status');
+      expect(sql).toContain('SELECT id, account_id, display_name, status, is_platform_direct');
       expect(sql).toContain('FROM dream.monitor_profiles');
       expect(sql).toContain("WHERE status IN ('ACTIVE', 'HANDOVER_FROZEN') AND deleted_at IS NULL");
       expect(params).toEqual([]);

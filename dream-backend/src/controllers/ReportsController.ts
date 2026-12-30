@@ -46,7 +46,7 @@ function parseQueryOrThrow<T>(
   return result.data;
 }
 
-function createEntityDisplayAdapter(
+export function createEntityDisplayAdapter(
   cacheService: EntityDisplayCacheService,
   monitorProfileMapper: MonitorProfileMapper
 ): ReportEntityDisplayPort {
@@ -86,7 +86,7 @@ function createEntityDisplayAdapter(
         const requestedSet = new Set(accountIds);
         const monitors = await monitorProfileMapper.listAll();
         for (const monitor of monitors) {
-          if (requestedSet.has(monitor.accountId)) {
+          if (requestedSet.has(monitor.accountId) && !monitor.isPlatformDirect) {
             result.set(monitor.accountId, {
               displayName: monitor.displayName,
               isMonitor: true,

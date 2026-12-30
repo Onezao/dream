@@ -369,7 +369,7 @@ describe('M2A Auto-Renewal Data Layer (DI White-Box)', () => {
         accountId: 'acc000000001',
         status: 'ACTIVE',
         displayName: 'Teacher A',
-        monitorProfileId: null,
+        monitorProfileId: 'monPlat00001',
         nationalityTimezone: 'Asia/Shanghai',
         currentPriceTierId: 'prt000000001',
         introZh: '',

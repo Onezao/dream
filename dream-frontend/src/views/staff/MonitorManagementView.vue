@@ -62,16 +62,19 @@ const statusFilterOptions = computed<DreamFilterOption[]>(() => {
 
 const filteredMonitors = computed(() => {
   const q = searchQuery.value.trim().toLowerCase();
-  return monitors.value.filter((monitor) => {
-    if (statusFilter.value !== 'ALL' && monitor.status !== statusFilter.value) {
-      return false;
-    }
-    if (!q) return true;
-    const name = (monitor.displayName || '').toLowerCase();
-    const email = (monitor.emailMasked || '').toLowerCase();
-    const phone = (monitor.phone || '').toLowerCase();
-    return name.includes(q) || email.includes(q) || phone.includes(q);
-  });
+  return monitors.value
+    .filter((monitor) => {
+      if (statusFilter.value !== 'ALL' && monitor.status !== statusFilter.value) {
+        return false;
+      }
+      if (!q) return true;
+      const name = (monitor.displayName || '').toLowerCase();
+      const email = (monitor.emailMasked || '').toLowerCase();
+      const phone = (monitor.phone || '').toLowerCase();
+      return name.includes(q) || email.includes(q) || phone.includes(q);
+    })
+    .slice()
+    .sort((a, b) => (a.isPlatformDirect === true ? 0 : 1) - (b.isPlatformDirect === true ? 0 : 1));
 });
 
 // Appoint modal
@@ -454,6 +457,9 @@ async function submitEdit(): Promise<void> {
 }
 
 function openHandoverModal(fromMonitorId: string): void {
+  if (monitors.value.find((m) => m.id === fromMonitorId)?.isPlatformDirect === true) {
+    return;
+  }
   handoverFromId.value = fromMonitorId;
   handoverModalError.value = '';
   handoverFieldErrors.value = {};
@@ -512,6 +518,9 @@ async function submitHandover(): Promise<void> {
 }
 
 function openResignConfirmModal(monitor: MonitorProfileDto): void {
+  if (monitor.isPlatformDirect === true) {
+    return;
+  }
   resignTargetMonitor.value = monitor;
   showResignConfirmModal.value = true;
 }
@@ -752,6 +761,13 @@ onBeforeUnmount(() => {
                     {{ monitor.displayName }}
                   </h3>
                   <span
+                    v-if="monitor.isPlatformDirect === true"
+                    class="shrink-0 rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[12px] font-bold text-indigo-700"
+                    :title="t('staff.platformDirectProtected')"
+                  >
+                    {{ t('staff.platformDirect') }}
+                  </span>
+                  <span
                     :class="statusBadgeClass(monitor.status)"
                     class="shrink-0 rounded-full border px-2 py-0.5 text-[12px] font-bold"
                   >
@@ -796,7 +812,7 @@ onBeforeUnmount(() => {
               {{ t('staff.editMonitor') }}
             </DreamButton>
             <DreamButton
-              v-if="monitor.status === 'ACTIVE'"
+              v-if="monitor.status === 'ACTIVE' && monitor.isPlatformDirect !== true"
               variant="compact-pill"
               tone="amber"
               @click="openHandoverModal(monitor.id)"
@@ -804,7 +820,7 @@ onBeforeUnmount(() => {
               {{ t('staff.handoverAction') }}
             </DreamButton>
             <DreamButton
-              v-if="monitor.status !== 'RESIGNED'"
+              v-if="monitor.status !== 'RESIGNED' && monitor.isPlatformDirect !== true"
               variant="compact-pill"
               tone="rose"
               :disabled="saving"

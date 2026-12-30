@@ -7,9 +7,9 @@
 | **技术负责人 (Tech Lead)** | @Dream-Architecture |
 | **关联需求 / PRD** | [m1b_teacher_profile.md](../prd/m1b_teacher_profile.md) / [Prd-v5.md](../Prd-v5.md) / [m0a_auth_and_account.md](../prd/m0a_auth_and_account.md) |
 | **关联底座 / 规范 TDD** | [TECHNICAL_MODULE_ARCHITECTURE.md](../TECHNICAL_MODULE_ARCHITECTURE.md) / [infra_shared_foundations.md](./infra_shared_foundations.md) / [m0a_auth_and_roles.md](./m0a_auth_and_roles.md) / [m0_workspace_shell.md](./m0_workspace_shell.md) / [m1a_student_profile.md](./m1a_student_profile.md) |
-| **文档状态** | 已评审定稿 (Approved - 含 V1.5 班长权限收口与周模板协同定稿) |
+| **文档状态** | 已评审定稿 (Approved - 含 V1.6 方案 B「平台直管」受保护槽位与强制 `NOT NULL` 修订) |
 | **适用工程规范** | [GEMINI.md](../../GEMINI.md) / [TDD_STANDARDS.md](../TDD_STANDARDS.md) / [CODING_STANDARDS.md](../CODING_STANDARDS.md) / [BUSINESS_RULES.md](../BUSINESS_RULES.md) / [DESIGN.md](../../DESIGN.md) |
-| **创建与更新日期** | 2026-12-01 (红队修复并确认决策 A/B/C 默认方案定稿：落实 Fail-Closed `503 GUARD_NOT_READY` 装配断言、确立 `TeacherPricingQueryPort` 唯一有效价位真相源与 `00:00:05` 延迟容忍说明、`DELETE /price-schedule` 对齐 `08:30` 截点、`dismiss` 硬前置 `HANDOVER_FROZEN`、明确 `price_tiers` 标签派生契约、服务端主图裁切不变量校验及修正 `MonitorProfileMapper` 诊断表述) / 2026-12-02 (V1.2 补齐老师/班长管理卡片 `emailMasked` 列表契约、批量聚合与降级口径) / 2026-12-03 (V1.3 补充管理员编辑班长档案设计：`PATCH /admin/monitors/:id` 支持 `displayName` / `phone` / `wechatQrKey` 修改与私有二维码代传、字段级审计留痕) / 2026-12-07 (V1.5 权限收口与班长全流程对齐：明确老师 M0A 账号绑定/换绑仅限 `admin`；新增班长录入新老师草稿、读取启用价位及读写所辖老师每周常规可约模板契约；补齐 `HANDOVER_FROZEN` 班长写拦截 `403 MONITOR_HANDOVER_FROZEN` 与 `RESIGNED` 老师只读拦截 `409 TEACHER_RESIGNED_READONLY`；周模板强制 `06:00–23:30` 36 格校验、关闭未来占用时段 `409 WEEKLY_TEMPLATE_CONFLICTS` 二次确认及 `M4NotificationPort` 同步提醒老师本人与相关方) |
+| **创建与更新日期** | 2026-12-01 (红队修复并确认决策 A/B/C 默认方案定稿：落实 Fail-Closed `503 GUARD_NOT_READY` 装配断言、确立 `TeacherPricingQueryPort` 唯一有效价位真相源与 `00:00:05` 延迟容忍说明、`DELETE /price-schedule` 对齐 `08:30` 截点、`dismiss` 硬前置 `HANDOVER_FROZEN`、明确 `price_tiers` 标签派生契约、服务端主图裁切不变量校验及修正 `MonitorProfileMapper` 诊断表述) / 2026-12-02 (V1.2 补齐老师/班长管理卡片 `emailMasked` 列表契约、批量聚合与降级口径) / 2026-12-03 (V1.3 补充管理员编辑班长档案设计：`PATCH /admin/monitors/:id` 支持 `displayName` / `phone` / `wechatQrKey` 修改与私有二维码代传、字段级审计留痕) / 2026-12-07 (V1.5 权限收口与班长全流程对齐：明确老师 M0A 账号绑定/换绑仅限 `admin`；新增班长录入新老师草稿、读取启用价位及读写所辖老师每周常规可约模板契约；补齐 `HANDOVER_FROZEN` 班长写拦截 `403 MONITOR_HANDOVER_FROZEN` 与 `RESIGNED` 老师只读拦截 `409 TEACHER_RESIGNED_READONLY`；周模板强制 `06:00–23:30` 36 格校验、关闭未来占用时段 `409 WEEKLY_TEMPLATE_CONFLICTS` 二次确认及 `M4NotificationPort` 同步提醒老师本人与相关方) / 2026-12-30 (V1.6 方案 B 与 Red-Team 收口：`dream.monitor_profiles` 新增显式 `is_platform_direct` 受保护标记列与唯一部分索引，由唯一永久主管理员持有；`dream.teacher_profiles.monitor_profile_id` 经 `migration_v026` 恢复 `NOT NULL` 并回填存量空值，取消「平台未划拨」游离态；显式收口 M0A 角色隔离、M2B 兜底清退凭证、运营报表「平台托管」归类与班长冻结/离职守卫) |
 
 ---
 
@@ -17,7 +17,7 @@
 
 老师与班长档案管理（`m1b`）是 Dream 系统的**教学供给侧与教务经纪人主数据中枢**（实体生命周期、字段可编/锁定与留痕 SSOT 唯一归口于 [m1b_teacher_profile.md §4.7](../prd/m1b_teacher_profile.md#47-老师班长与价位字典唯一归口四支柱生命周期字段锁定留痕与跨实体联动-entity--log-ssot)）。本模块涵盖四大核心域：
 1. **班长职务档案 (`MonitorProfile`)**：基于 M0A 账号委任（支持兼任家长/老师/管理员，不写入认证中心角色）、`wechat_qr_key` 私有二维码维护（班长本人自助 + 管理员在 `/admin/monitors` 代传/更换/清除）、委任后仍可由管理员编辑 `display_name` / `phone` / `wechat_qr_key`（账号归属不可编辑，改绑仍走既有 `rebind` 流程）、交接冻结期（上限 7 天）与「资金清算 + 教务交接」双防线解除职务（含账号封禁兜底）；
-2. **老师档案与多媒体履历 (`TeacherProfile`)**：支持 `1:1 归属班长` 或管理员直录未划拨时的 `平台直管/未划拨`（`monitor_profile_id IS NULL`）、先建档后补绑 M0A 账号的 `待绑定账号` 内部草稿门禁、1~6 张风采相册 + 独立 1:1 裁切主头像（删主头像自动顺延居中裁切）、MP4 试讲视频、私有 ClassIn 二维码，以及「公开下架 + 未来日期 `D` 四防线清零 + 历史课酬正常周结 + 二次入职复用」；
+2. **老师档案与多媒体履历 (`TeacherProfile`)**：遵循 V1.6 方案 B 强制 `1:1 归属班长`（`monitor_profile_id NOT NULL`，与 `dream.classes` 对齐；仅归属唯一永久主管理员受保护班长档案 `is_platform_direct = TRUE` 的老师定义为「平台直管」，取消「平台未划拨」空值态）、先建档后补绑 M0A 账号的 `待绑定账号` 内部草稿门禁、1~6 张风采相册 + 独立 1:1 裁切主头像（删主头像自动顺延居中裁切）、MP4 试讲视频、私有 ClassIn 二维码，以及「公开下架 + 未来日期 `D` 四防线清零 + 历史课酬正常周结 + 二次入职复用」；
 3. **老师价位字典与预约定时调价 (`PriceTier` & `TeacherPriceSchedule`)**：管理员维护 `1–200` 正整数积分数价位字典（创建即锁定积分数，未用错档可软删留痕、已用仅可三防线停用与重新启用）；单师支持「立即改价（自动作废待生效计划）」与「预约下轮首日定时调价（基于 `CycleAnchorCalculator` 自动锁定下一轮首日且受本轮第 4 周周一 `08:30 UTC+8` 截点管控）」；
 4. **老师常规可约时段独立模板 (`TeacherWeeklyTemplate`)**：`周一~周日 × 06:00–24:00`（`UTC+8`）纯 2 色（`🟢 开放可约 / ⚪ 休息`）独立设置页，零学员名字、禁预约交互，支持连续 `>= 2h` 全休折叠及关闭已排固定位时的无姓名冲突提醒。
 
@@ -222,7 +222,7 @@ export const CreateTeacherSchema = z.object({
   displayName: z.string().trim().min(1).max(64),
   nationalityTimezone: z.string().trim().min(1).max(64),
   currentPriceTierId: z.string().length(12),
-  monitorProfileId: z.string().length(12).nullable().optional(), // null = 平台直管/未划拨 (仅 admin 可传 null 或他组)
+  monitorProfileId: z.string().length(12).optional(), // V1.6 方案 B：禁止传 null；admin 缺省时由服务端解析为唯一 is_platform_direct = TRUE 受保护班长档案 ID
   accountEmail: z.string().trim().email().transform((v) => v.toLowerCase()).optional(),
   introZh: z.string().trim().min(1).max(2000),
   introEn: z.string().trim().min(1).max(2000),
@@ -352,7 +352,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_price_tiers_points_active
 ON dream.price_tiers (points)
 WHERE deleted_at IS NULL;
 
--- 3. 升级 dream.teacher_profiles（清理旧 V0 概念，支持平台直管/未划拨 NULL、相册/裁剪头像、价位与离职日 D）
+-- 3. 升级 dream.teacher_profiles（历史 migration_v008 曾放开为可空；V1.6 方案 B 已由 migration_v026 回填并恢复 NOT NULL，详见下方增量迁移）
 ALTER TABLE dream.teacher_profiles
     ALTER COLUMN monitor_profile_id DROP NOT NULL,
     ADD COLUMN IF NOT EXISTS nationality_timezone VARCHAR(64) NOT NULL DEFAULT '',
@@ -563,6 +563,25 @@ V1.3 班长档案编辑新增用例并入各包既有的 M1B 测试套件，不�
 | **PII 脱敏与列表投影** | Email 必须在服务端 DTO 层脱敏；管理列表展示 `emailMasked`，家长公开列表零 Email | 老师/班长管理列表经 `AuthAccountPort.findByIds` 批量聚合后 `maskEmailAddress()`；公开列表与 L3 快照物理不含 Email 字段 | **通过** |
 | **V1.3 班长档案编辑可审计与私有隔离** | 写操作须验活 + 角色门禁 + 字段级审计；私有 QR 不得经公开域名读取 | `PATCH /admin/monitors/:id` 仅 `admin` + 策略 B，字段级差异审计写 `MONITOR_PROFILE_UPDATED`；二维码复用 `monitor_wechat_qr` 私有策略并以合法 `resourceType` 走 `/files/read-url` | **通过** |
 | **V1.5 班长老师管理与周模板协同** | 角色隔离 + 冻结拦截 + 冲突确认 + M4 通知 | `POST /monitor/teachers` 禁绑账号锁 `monitorProfileId`；`HANDOVER_FROZEN` 拦截 `403`；`RESIGNED` 拦截 `409`；`06:00–23:30` 36 格；关闭未来占用时段 `409 WEEKLY_TEMPLATE_CONFLICTS` 零姓名二次确认 + `M4NotificationPort` 通知老师本人及相关方 | **通过** |
+| **V1.6 方案 B「平台直管」受保护槽位与跨模块契约收口** | `is_platform_direct` 显式标记 + `monitor_profile_id NOT NULL` + 跨模块防误判 | `dream.monitor_profiles` 新增 `is_platform_direct` 唯一部分索引（`migration_v026` 幂等回填存量空值后恢复 `NOT NULL`）；`MonitorService` / `MonitorHandoverWorkflow` 阻断冻结/离职该槽位（`409 MONITOR_PLATFORM_DIRECT_PROTECTED`）；`IdentityContextService` 不为其自动追加 `'monitor'` 角色；`CreditDeductionService` 不误触发兜底清退凭证；`ReportsController` 将其归入 `PLATFORM_CUSTODY` | **通过** |
+
+### V1.6 增量架构与数据契约补充（方案 B · 2026-12-30）
+
+1. **DDL 增量契约（`migration_v026_teacher_monitor_not_null.sql`）**：
+   - `dream.monitor_profiles` 新增列 `is_platform_direct BOOLEAN NOT NULL DEFAULT FALSE`，并建立唯一部分索引 `uq_monitor_profiles_platform_direct ON dream.monitor_profiles (is_platform_direct) WHERE is_platform_direct = TRUE AND deleted_at IS NULL`。
+   - 迁移脚本针对已上线存量库幂等保证唯一永久主管理员（`dream.admin_accounts WHERE is_permanent_primary = TRUE AND status = 'ACTIVE' AND deleted_at IS NULL`）拥有 1 条 `ACTIVE` 且 `is_platform_direct = TRUE` 的班长档案，将所有 `dream.teacher_profiles WHERE monitor_profile_id IS NULL` 回填至该档案 ID 后，执行 `ALTER TABLE dream.teacher_profiles ALTER COLUMN monitor_profile_id SET NOT NULL`。
+2. **领域服务与写校验契约**：
+   - **老师创建与改绑**：`CreateTeacherSchema` / `UpdateTeacherProfileSchema` 禁用 `monitorProfileId: null`；管理员创建未显式传 `monitorProfileId` 时，服务端通过 `MonitorProfileMapper.findPlatformDirect()` 解析并绑定平台直管槽位（缺失时 Fail-Closed 返回 `500 PLATFORM_DIRECT_MONITOR_MISSING`）；显式传值或改绑时校验目标班长存在且为 `ACTIVE`。
+   - **受保护槽位守卫**：`MonitorService.startOrCompleteResignation` 与 `MonitorHandoverWorkflow.executeHandover`（作为转出方 `fromMonitorId`）前置拦截 `isPlatformDirect === true` 并返回 `409 MONITOR_PLATFORM_DIRECT_PROTECTED`；允许作为转入方 `toMonitorId` 接手离职班长资产；允许管理员经既有 `PATCH /admin/monitors/:id` 维护其显示名、电话与官方微信二维码（不可篡改 `is_platform_direct`）。
+   - **班长列表排序与 DTO**：`MonitorProfileMapper.listAll` 按 `is_platform_direct DESC, created_at ASC` 排序使「平台直管」置顶，DTO 透出 `isPlatformDirect: boolean`。
+3. **跨模块隐式契约显式收口（Red-Team 防回退）**：
+   - **M0A 身份与工作台隔离**：`IdentityContextService.resolveRolesFromCache` 对 `monitor.isPlatformDirect === true` **不**自动追加 `'monitor'` 至 `effectiveRoles`（维持永久主管理员工作台物理隔离），同时保留 `monitorProfile`（含 `isPlatformDirect: true`）供前端识别 `ownMonitorProfileId` 与「⭐ 我亲自管的」。
+   - **M2B 课次清退凭证判定**：`CreditDeductionService.resolveHolderInfo` 仅当 `monitorProfile && !monitorProfile.isPlatformDirect` 时返回 `hasMonitorProfile: true`，避免普通管理员清退平台直收订单时误触发兜底凭证拦截。
+   - **运营报表「平台托管」口径**：同步见 [operations_reports.md](./operations_reports.md#L273)，`resolveMonitorDisplayByAccountIds` 排除 `isPlatformDirect === true`，保证永久主管理员资产统一归入 `PLATFORM_CUSTODY`。
+   - **M0 家长浏览门禁二维码**：同步见 [m0_parent_browse_gate.md](./m0_parent_browse_gate.md#L160)，永久主管理员已上传微信二维码时优先展示，未上传时按既有空值守卫自动回退优先级 2（试课班长二维码）。
+4. **回滚与验证策略**：
+   - 若上线后需回滚，可在保留 `is_platform_direct` 列与已回填数据的前提下仅回滚应用镜像（向后兼容非空 `monitor_profile_id`）；仅在确需允许空值写入时再执行 `ALTER COLUMN monitor_profile_id DROP NOT NULL`。
+   - 测试覆盖：`dream-core` 单测（老师缺省归平台直管、改绑拒 `null`、受保护槽位拒冻结/离职、`IdentityContextService` 角色隔离、`CreditDeductionService` 凭证判定）、`dream-backend` 单测（运营报表排除 `isPlatformDirect`）及 `dream-frontend` UI 审计与构建。
 
 ---
 

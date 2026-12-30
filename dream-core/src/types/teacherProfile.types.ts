@@ -127,6 +127,7 @@ export interface MonitorProfileRow extends QueryResultRow {
   handover_expires_at: Date | string | null;
   resigned_at: Date | string | null;
   resigned_by: string | null;
+  is_platform_direct?: boolean;
   created_at: Date | string;
   updated_at: Date | string;
   deleted_at: Date | string | null;
@@ -145,6 +146,7 @@ export interface MonitorProfileRecord {
   handoverExpiresAt: Date | null;
   resignedAt: Date | null;
   resignedBy: string | null;
+  isPlatformDirect: boolean;
   createdAt: Date;
   updatedAt: Date;
   deletedAt: Date | null;
@@ -159,6 +161,7 @@ export interface CreateMonitorProfileDbInput {
   wechatQrKey?: string | null;
   appointedBy?: string | null;
   appointedAt?: Date | string | null;
+  isPlatformDirect?: boolean;
 }
 
 export interface UpdateMonitorProfileDbInput {
@@ -189,6 +192,7 @@ export function mapRowToMonitorProfileRecord(row: MonitorProfileRow): MonitorPro
     handoverExpiresAt: parseOptionalDate(row.handover_expires_at),
     resignedAt: parseOptionalDate(row.resigned_at),
     resignedBy: row.resigned_by ?? null,
+    isPlatformDirect: Boolean(row.is_platform_direct),
     createdAt,
     updatedAt: row.updated_at instanceof Date ? row.updated_at : new Date(row.updated_at),
     deletedAt: parseOptionalDate(row.deleted_at),
@@ -204,7 +208,7 @@ export interface TeacherProfileRow extends QueryResultRow {
   account_id: string | null;
   status: TeacherProfileStatus | string;
   display_name: string;
-  monitor_profile_id: string | null;
+  monitor_profile_id: string;
   nationality_timezone: string;
   current_price_tier_id: string | null;
   intro_zh: string;
@@ -231,7 +235,7 @@ export interface TeacherProfileRecord {
   accountId: string | null;
   status: TeacherProfileStatus;
   displayName: string;
-  monitorProfileId: string | null;
+  monitorProfileId: string;
   nationalityTimezone: string;
   currentPriceTierId: string | null;
   introZh: string;
@@ -258,7 +262,7 @@ export interface CreateTeacherProfileDbInput {
   accountId?: string | null;
   status?: TeacherProfileStatus;
   displayName: string;
-  monitorProfileId?: string | null;
+  monitorProfileId: string;
   nationalityTimezone?: string;
   currentPriceTierId?: string | null;
   introZh: string;
@@ -275,7 +279,7 @@ export interface UpdateTeacherProfileDbInput {
   accountId?: string | null;
   status?: TeacherProfileStatus;
   displayName?: string;
-  monitorProfileId?: string | null;
+  monitorProfileId?: string;
   nationalityTimezone?: string;
   currentPriceTierId?: string | null;
   introZh?: string;
@@ -300,7 +304,7 @@ export function mapRowToTeacherProfileRecord(row: TeacherProfileRow): TeacherPro
     accountId: row.account_id ?? null,
     status: parseTeacherStatus(row.status),
     displayName: row.display_name,
-    monitorProfileId: row.monitor_profile_id ?? null,
+    monitorProfileId: row.monitor_profile_id,
     nationalityTimezone: row.nationality_timezone ?? '',
     currentPriceTierId: row.current_price_tier_id ?? null,
     introZh: row.intro_zh,

@@ -16,6 +16,7 @@ export interface MonitorProfileMinimal {
   accountId: string;
   displayName: string;
   status: string;
+  isPlatformDirect: boolean;
 }
 
 interface MonitorProfileMinimalRow extends QueryResultRow {
@@ -23,6 +24,7 @@ interface MonitorProfileMinimalRow extends QueryResultRow {
   account_id: string;
   display_name: string;
   status: string;
+  is_platform_direct?: boolean;
 }
 
 export class MonitorProfileMapper extends BaseMapper<MonitorProfileRow> {
@@ -45,6 +47,7 @@ export class MonitorProfileMapper extends BaseMapper<MonitorProfileRow> {
     const wechatQrKey = data.wechatQrKey ?? null;
     const appointedBy = data.appointedBy ?? null;
     const appointedAt = data.appointedAt ?? new Date();
+    const isPlatformDirect = Boolean(data.isPlatformDirect);
 
     const sql = `
       INSERT INTO ${this.fullTableName} (
@@ -56,10 +59,11 @@ export class MonitorProfileMapper extends BaseMapper<MonitorProfileRow> {
         wechat_qr_key,
         appointed_by,
         appointed_at,
+        is_platform_direct,
         created_at,
         updated_at
       ) VALUES (
-        $1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW()
+        $1, $2, $3, $4, $5, $6, $7, $8, $9, NOW(), NOW()
       )
       RETURNING *;
     `;
@@ -73,6 +77,7 @@ export class MonitorProfileMapper extends BaseMapper<MonitorProfileRow> {
       wechatQrKey,
       appointedBy,
       appointedAt,
+      isPlatformDirect,
     ];
     const row = await this.executeQuerySingle<MonitorProfileRow>(sql, params, client);
     if (!row) {
@@ -171,11 +176,26 @@ export class MonitorProfileMapper extends BaseMapper<MonitorProfileRow> {
   }
 
   /**
+   * Finds the ACTIVE, non-deleted protected platform direct monitor profile.
+   */
+  async findPlatformDirect(client?: PoolClient): Promise<MonitorProfileRecord | null> {
+    const sql = `
+      SELECT *
+      FROM ${this.fullTableName}
+      WHERE is_platform_direct = TRUE AND status = 'ACTIVE' AND deleted_at IS NULL
+      LIMIT 1;
+    `;
+
+    const row = await this.executeQuerySingle<MonitorProfileRow>(sql, [], client);
+    return row ? mapRowToMonitorProfileRecord(row) : null;
+  }
+
+  /**
    * Lists minimal summaries for all ACTIVE or HANDOVER_FROZEN monitors.
    */
   async findAllActiveMinimal(client?: PoolClient): Promise<MonitorProfileMinimal[]> {
     const sql = `
-      SELECT id, account_id, display_name, status
+      SELECT id, account_id, display_name, status, is_platform_direct
       FROM ${this.fullTableName}
       WHERE status IN ('ACTIVE', 'HANDOVER_FROZEN') AND deleted_at IS NULL
       ORDER BY created_at ASC;
@@ -187,6 +207,7 @@ export class MonitorProfileMapper extends BaseMapper<MonitorProfileRow> {
       accountId: row.account_id,
       displayName: row.display_name,
       status: row.status,
+      isPlatformDirect: Boolean(row.is_platform_direct),
     }));
   }
 
@@ -215,7 +236,7 @@ export class MonitorProfileMapper extends BaseMapper<MonitorProfileRow> {
       SELECT *
       FROM ${this.fullTableName}
       WHERE deleted_at IS NULL
-      ORDER BY created_at ASC;
+      ORDER BY is_platform_direct DESC, created_at ASC;
     `;
 
     const rows = await this.executeQuery<MonitorProfileRow>(sql, [], client);

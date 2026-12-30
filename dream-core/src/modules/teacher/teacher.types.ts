@@ -68,7 +68,7 @@ export const CreateTeacherSchema = z
       .transform((v) => v.toLowerCase())
       .optional(),
     displayName: z.string().trim().min(1, 'Display name is required').max(64),
-    monitorProfileId: z.string().trim().min(1).max(12).nullable().optional(),
+    monitorProfileId: z.string().trim().min(1).max(12).optional(),
     nationalityTimezone: z.string().trim().min(1).max(64).optional().default('UTC'),
     currentPriceTierId: z.string().trim().min(1).max(12).nullable().optional(),
     introZh: z.string().trim().max(2000).optional().default(''),
@@ -103,7 +103,7 @@ export type CreateMonitorTeacherInput = z.infer<typeof CreateMonitorTeacherSchem
 
 export const UpdateTeacherProfileSchema = z.object({
   displayName: z.string().trim().min(1).max(64).optional(),
-  monitorProfileId: z.string().trim().min(1).max(12).nullable().optional(),
+  monitorProfileId: z.string().trim().min(1).max(12).optional(),
   nationalityTimezone: z.string().trim().min(1).max(64).optional(),
   currentPriceTierId: z.string().trim().min(1).max(12).optional(),
   introZh: z.string().trim().max(2000).optional(),

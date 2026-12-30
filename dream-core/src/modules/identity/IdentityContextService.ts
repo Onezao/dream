@@ -108,7 +108,13 @@ export class IdentityContextService {
 
         const monitorByAccountId = new Map<
           string,
-          { id: string; accountId: string; displayName: string; status: string }
+          {
+            id: string;
+            accountId: string;
+            displayName: string;
+            status: string;
+            isPlatformDirect?: boolean;
+          }
         >();
         for (const monitor of monitors) {
           monitorByAccountId.set(monitor.accountId, {
@@ -116,6 +122,7 @@ export class IdentityContextService {
             accountId: monitor.accountId,
             displayName: monitor.displayName,
             status: monitor.status,
+            isPlatformDirect: Boolean(monitor.isPlatformDirect),
           });
         }
 
@@ -170,7 +177,7 @@ export class IdentityContextService {
     if (admin) {
       effectiveRoles.push('admin');
     }
-    if (monitor) {
+    if (monitor && !monitor.isPlatformDirect) {
       effectiveRoles.push('monitor');
     }
     if (teacher) {
@@ -192,7 +199,12 @@ export class IdentityContextService {
           }
         : null,
       monitorProfile: monitor
-        ? { id: monitor.id, displayName: monitor.displayName, status: monitor.status }
+        ? {
+            id: monitor.id,
+            displayName: monitor.displayName,
+            status: monitor.status,
+            isPlatformDirect: Boolean(monitor.isPlatformDirect),
+          }
         : null,
       teacherProfile: teacher
         ? { id: teacher.id, displayName: teacher.displayName, status: teacher.status }

@@ -160,6 +160,14 @@ export class MonitorHandoverWorkflow {
         throw new ApiError('Monitor profile not found', 404, 'MONITOR_NOT_FOUND');
       }
 
+      if (fromMonitor.isPlatformDirect === true) {
+        throw new ApiError(
+          'Platform direct monitor profile is protected and cannot be frozen or handed over',
+          409,
+          'MONITOR_PLATFORM_DIRECT_PROTECTED'
+        );
+      }
+
       const sourceIsHandoverEligible =
         fromMonitor.status === 'ACTIVE' || fromMonitor.status === 'HANDOVER_FROZEN';
       if (!sourceIsHandoverEligible || toMonitor.status !== 'ACTIVE') {

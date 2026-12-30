@@ -270,7 +270,7 @@ sequenceDiagram
 | 课酬成本 | `salary_cost_points` | 期内各周 `teacher_salary_reports.trial_total_points` 之和，不重算公式 | 实际授课老师 | 周 / 轮 | 可实现 |
 | 覆盖率与已覆盖课消 | `salary_covered_lessons` / `salary_covered_consumed_points` | 已录入当期内部单价的课酬单所覆盖的已结课课次节数及对应实付积分之和 | 平台 | 周 / 轮 | 已定案（2026-12-21） |
 | 参考毛利 | 读时计算 | `salary_covered_consumed_points` − `salary_cost_points`（同口径已覆盖毛利） | 平台 | 周 / 轮 | 已定案（2026-12-21） |
-| 班长运营对比 | `sections.finance.monitorComparison[]`（按 `HOLDER` 组合，无匹配班长档案的平台直收/移交资产归「平台托管」） | 资金持有人 | 资金持有人 | 周 / 轮 | 已定案（2026-12-21） |
+| 班长运营对比 | `sections.finance.monitorComparison[]`（按 `HOLDER` 组合；无匹配班长档案或命中 `is_platform_direct = TRUE` 受保护槽位的平台直收/直管/移交资产统一归「平台托管」，`resolveMonitorDisplayByAccountIds` 对 `isPlatformDirect === true` 返回 `isMonitor: false`） | 资金持有人 | 资金持有人 | 周 / 轮 | 已定案（2026-12-30 V1.6 同步） |
 | 结算就绪标记 | `settlement_ready` | `1` 表示结算类单据已生成；`0` 表示「待结算」 | 平台 | 周 / 轮 | 可实现 |
 
 #### 4.3.3 比率、环比与「待结算」
