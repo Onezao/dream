@@ -229,7 +229,7 @@ function mapTeacherColumn(
     isManagedByActor: t.isManagedByActor,
     isIncidentColumn: options?.isIncidentColumn ?? false,
     title: t.shortName || t.displayName,
-    subtitle: `${t.displayName} · ${unitLabel}`,
+    subtitle: unitLabel,
     lessonCount,
     abnormalCount: t.abnormalCount,
     earliestAbnormalSlot: t.earliestAbnormalSlot,

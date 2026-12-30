@@ -18,6 +18,21 @@ export function formatGridShortName(
 }
 
 /**
+ * Formats a group class name for compact 2-row calendar grid cells as `G-Name`.
+ * Strips any existing leading `G-`/`g-`, slices by Unicode code points to at most
+ * `maxNameChars` (default 8, so max 10 chars total including `G-`).
+ */
+export function formatGroupGridLabel(
+  raw: string | null | undefined,
+  maxNameChars = 8
+): string {
+  if (!raw) return 'G';
+  const stripped = raw.trim().replace(/^[gG]-/, '').trim();
+  if (!stripped || maxNameChars <= 0) return 'G';
+  return `G-${Array.from(stripped).slice(0, maxNameChars).join('')}`;
+}
+
+/**
  * True when the string contains any CJK ideograph, kana, or Hangul character.
  * Used to apply compact 2-line wrapping on teacher names inside tight calendar cells.
  */

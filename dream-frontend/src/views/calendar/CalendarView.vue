@@ -132,7 +132,10 @@ import Step2DraftFooter from '../../components/scheduling/Step2DraftFooter.vue';
 import QuickTrialBookSheet, {
   type PreselectedQuickTrialStudent,
 } from '../../components/scheduling/QuickTrialBookSheet.vue';
-import { getTeacherCellNameClasses } from '../../utils/scheduleNameDisplay';
+import {
+  formatGroupGridLabel,
+  getTeacherCellNameClasses,
+} from '../../utils/scheduleNameDisplay';
 import { addMinutesToHm } from '../../utils/todayDispatch';
 
 const { t, tm, locale } = useI18n();
@@ -4976,28 +4979,23 @@ onMounted(() => {
                         <div
                           v-else
                           :class="[
-                            'relative flex w-full overflow-hidden rounded-md border px-1 text-left font-semibold',
+                            'flex overflow-hidden rounded-md border font-semibold',
                             day.cells[slotTime].spanRows === 2
-                              ? 'h-[54px] flex-col justify-start gap-0.5 py-0.5'
-                              : 'h-[24px] items-center justify-center',
+                              ? 'absolute inset-x-0.5 top-0.5 z-10 h-[52px] flex-col items-center justify-center px-0.5 py-0.5'
+                              : 'relative h-[24px] w-full items-center justify-center px-1 text-left',
                             cellColorClasses(day.cells[slotTime]),
                             isFlashSlot(day.lessonDate, slotTime) ? 'animate-pulse ring-2 ring-emerald-500' : '',
                           ]"
                         >
                           <template v-if="isGroupWeekCell(day.cells[slotTime])">
-                            <span class="flex w-full items-center gap-0.5">
-                              <span class="shrink-0 rounded-sm bg-teal-600 px-1 text-[8px] font-bold leading-[11px] text-white">
-                                {{ t('calendar.badges.group') }}
-                              </span>
-                              <span
-                                v-if="isSubbedWeekCell(day.cells[slotTime])"
-                                class="shrink-0 rounded-sm bg-purple-600 px-0.5 text-[8px] font-bold leading-[11px] text-white"
-                              >
-                                {{ t('calendar.badges.sub') }}
-                              </span>
+                            <span class="line-clamp-2 w-full break-all text-center text-[9.5px] font-bold leading-[12px]">
+                              {{ formatGroupGridLabel(resolveCellLabel(day.cells[slotTime])) }}
                             </span>
-                            <span class="line-clamp-3 w-full break-all text-[9.5px] font-bold leading-[11px]">
-                              {{ resolveCellLabel(day.cells[slotTime]) }}
+                            <span
+                              v-if="isSubbedWeekCell(day.cells[slotTime])"
+                              class="pointer-events-none absolute right-0 top-0 rounded-bl bg-purple-600 px-0.5 text-[7.5px] font-bold leading-[10px] text-white"
+                            >
+                              {{ t('calendar.badges.sub') }}
                             </span>
                           </template>
                           <template v-else>
@@ -5028,14 +5026,14 @@ onMounted(() => {
                           !gridMoveState?.targetKeys.has(`${day.lessonDate}|${slotTime}`)
                         "
                         :class="[
-                          'relative flex w-full overflow-hidden rounded-md border px-1 text-left font-semibold',
+                          'flex overflow-hidden rounded-md border font-semibold',
                           effectiveCellColor(day.cells[slotTime]) === 'GRAY_EXPIRED' ||
                           isExpiredNoLessonSlot(day.cells[slotTime], calendarStore.serverNowTickMs)
                             ? ''
                             : 'transition',
                           day.cells[slotTime].spanRows === 2
-                            ? 'h-[54px] flex-col justify-start gap-0.5 py-0.5'
-                            : 'h-[24px] items-center justify-center',
+                            ? 'absolute inset-x-0.5 top-0.5 z-10 h-[52px] flex-col items-center justify-center px-0.5 py-0.5'
+                            : 'relative h-[24px] w-full items-center justify-center px-1 text-left',
                           gridMoveState
                             ? gridMoveState.targetKeys.has(`${day.lessonDate}|${slotTime}`)
                               ? 'border-emerald-400 bg-emerald-100/90 text-emerald-900 ring-2 ring-inset ring-emerald-500 hover:bg-emerald-200'
@@ -5049,19 +5047,14 @@ onMounted(() => {
                         @click="handleCellClick(day.cells[slotTime])"
                       >
                         <template v-if="isGroupWeekCell(day.cells[slotTime])">
-                          <span class="flex w-full items-center gap-0.5">
-                            <span class="shrink-0 rounded-sm bg-teal-600 px-1 text-[8px] font-bold leading-[11px] text-white">
-                              {{ t('calendar.badges.group') }}
-                            </span>
-                            <span
-                              v-if="isSubbedWeekCell(day.cells[slotTime])"
-                              class="shrink-0 rounded-sm bg-purple-600 px-0.5 text-[8px] font-bold leading-[11px] text-white"
-                            >
-                              {{ t('calendar.badges.sub') }}
-                            </span>
+                          <span class="line-clamp-2 w-full break-all text-center text-[9.5px] font-bold leading-[12px]">
+                            {{ formatGroupGridLabel(resolveCellLabel(day.cells[slotTime])) }}
                           </span>
-                          <span class="line-clamp-3 w-full break-all text-[9.5px] font-bold leading-[11px]">
-                            {{ resolveCellLabel(day.cells[slotTime]) }}
+                          <span
+                            v-if="isSubbedWeekCell(day.cells[slotTime])"
+                            class="pointer-events-none absolute right-0 top-0 rounded-bl bg-purple-600 px-0.5 text-[7.5px] font-bold leading-[10px] text-white"
+                          >
+                            {{ t('calendar.badges.sub') }}
                           </span>
                         </template>
                         <template v-else>

@@ -173,6 +173,34 @@ describe('TodayDispatch Pure Logic & UI Contract', () => {
       items: [],
     };
 
+    it('does not duplicate teacher name in column subtitle', () => {
+      const sameNameTeacher = makeTeacherCol('tch_same', 'T-Navi', {
+        shortName: 'T-Navi',
+        isManagedByActor: true,
+      });
+      const cols = buildDispatchColumns({
+        dispatch: { ...dispatch, teachers: [sameNameTeacher] },
+        viewMode: 'TEACHER',
+        scope: 'ALL',
+        onlyAnomaly: false,
+        keyword: '',
+      });
+      expect(cols).toHaveLength(1);
+      expect(cols[0].title).toBe('T-Navi');
+      expect(cols[0].subtitle).toBe('0 节');
+      expect(cols[0].subtitle).not.toContain('T-Navi');
+
+      const diffNameCols = buildDispatchColumns({
+        dispatch: { ...dispatch, teachers: [t1] },
+        viewMode: 'TEACHER',
+        scope: 'ALL',
+        onlyAnomaly: false,
+        keyword: '',
+      });
+      expect(diffNameCols[0].subtitle).toBe('1 节');
+      expect(diffNameCols[0].subtitle).not.toContain('Emma Stone');
+    });
+
     it('filters teacher scope MANAGED vs ALL and keyword instantaneously', () => {
       const managedCols = buildDispatchColumns({
         dispatch,

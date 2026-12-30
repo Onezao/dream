@@ -5,6 +5,7 @@ import path from 'node:path';
 import {
   buildOperationRecordsQuery,
   formatOperationRecordCard,
+  formatOperationRecordReason,
   hasOperationRecordScheduleTarget,
   OPERATION_RECORD_CARD_VARIANTS,
   resolveOperationRecordCardVariant,
@@ -198,6 +199,11 @@ describe('operation records view wiring', () => {
     expect(source).toContain('operationRecordsCrossGroupNoOwner');
     expect(source).not.toContain("name: rec.origOwnerName || '—'");
   });
+
+  it('localizes action badge by cardVariant fallback and formats reason through helper', () => {
+    expect(source).toContain('localizeActionType(rec.cardVariant || rec.actionType)');
+    expect(source).toContain('formatOperationRecordReason(rec)');
+  });
 });
 
 describe('formatOperationRecordCard 24 variants (zh-CN & en-US)', () => {
@@ -350,5 +356,70 @@ describe('formatOperationRecordCard 24 variants (zh-CN & en-US)', () => {
         },
       })
     ).toBe(false);
+  });
+
+  it('localizes all 24 actionType badges in both zh-CN and en-US without raw enum fallback', () => {
+    for (const locale of ['zh-CN', 'en-US'] as const) {
+      const t = makeTranslator(locale);
+      for (const variant of OPERATION_RECORD_CARD_VARIANTS) {
+        const key = `m3b.actionTypes.${variant}`;
+        const label = t(key);
+        expect(label.length).toBeGreaterThan(0);
+        expect(label).not.toBe(key);
+        expect(label).not.toBe(variant);
+      }
+    }
+  });
+
+  it('suppresses raw internal enum strings in reason while preserving real user reasons', () => {
+    expect(
+      formatOperationRecordReason({
+        actionType: 'UNSCHEDULE_TO_POOL',
+        cardVariant: 'UNSCHEDULE_TO_POOL',
+        reason: 'UNSCHEDULE_TO_POOL',
+      })
+    ).toBeNull();
+    expect(
+      formatOperationRecordReason({
+        actionType: 'ANOMALY_REFUND',
+        cardVariant: 'ANOMALY_REFUND_UNATTENDED',
+        reason: 'ANOMALY_REFUND',
+      })
+    ).toBeNull();
+    expect(
+      formatOperationRecordReason({
+        actionType: 'ANOMALY_REFUND',
+        cardVariant: 'ANOMALY_REFUND_UNATTENDED',
+        reason: 'ANOMALY_REFUND_UNATTENDED',
+      })
+    ).toBeNull();
+    expect(
+      formatOperationRecordReason({
+        actionType: 'SAME_TEACHER_MOVE',
+        cardVariant: 'SAME_TEACHER_MOVE',
+        reason: 'UNSCHEDULE_TO_POOL',
+      })
+    ).toBeNull();
+    expect(
+      formatOperationRecordReason({
+        actionType: 'SAME_TEACHER_MOVE',
+        cardVariant: 'SAME_TEACHER_MOVE',
+        reason: '   ',
+      })
+    ).toBeNull();
+    expect(
+      formatOperationRecordReason({
+        actionType: 'SAME_TEACHER_MOVE',
+        cardVariant: 'SAME_TEACHER_MOVE',
+        reason: null,
+      })
+    ).toBeNull();
+    expect(
+      formatOperationRecordReason({
+        actionType: 'SAME_TEACHER_MOVE',
+        cardVariant: 'SAME_TEACHER_MOVE',
+        reason: '原老师临时断网',
+      })
+    ).toBe('原老师临时断网');
   });
 });

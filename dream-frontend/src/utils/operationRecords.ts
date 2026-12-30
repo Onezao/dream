@@ -45,6 +45,8 @@ export const OPERATION_RECORD_CARD_VARIANTS = [
 
 export type OperationRecordCardVariant = (typeof OPERATION_RECORD_CARD_VARIANTS)[number];
 
+const OPERATION_RECORD_CARD_VARIANT_SET = new Set<string>(OPERATION_RECORD_CARD_VARIANTS);
+
 export interface OperationRecordsQueryInput {
   range?: OperationRecordRange;
   category?: OperationRecordCategory;
@@ -155,6 +157,21 @@ export function resolveOperationRecordCardVariant(
   if (rec.isUnder3h || rec.isPostStart === true) return 'rose';
   if (rec.isCrossGroupRescue || rec.isCrossHighTier) return 'amber';
   return 'neutral';
+}
+
+/**
+ * Returns a display-safe reason string for an operation record, or `null` when
+ * the reason is blank or merely duplicates an internal action/variant enum key
+ * (e.g. legacy rows storing `"UNSCHEDULE_TO_POOL"` in `reason`).
+ */
+export function formatOperationRecordReason(
+  rec: Pick<OperationRecordItem, 'reason' | 'actionType' | 'cardVariant'>
+): string | null {
+  const trimmed = rec.reason?.trim();
+  if (!trimmed) return null;
+  if (trimmed === rec.actionType || trimmed === rec.cardVariant) return null;
+  if (OPERATION_RECORD_CARD_VARIANT_SET.has(trimmed)) return null;
+  return trimmed;
 }
 
 /** True when the operation record has enough navigation fields to jump to `/calendar`. */

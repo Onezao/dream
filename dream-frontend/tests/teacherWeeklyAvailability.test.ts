@@ -70,4 +70,30 @@ describe('TeacherWeeklyAvailabilityView wiring & routes', () => {
     expect(dirView).not.toContain('showTemplateEditor');
     expect(dirView).toContain('/availability');
   });
+
+  it('prevents back-button ping-pong between TeacherDirectoryView and TeacherWeeklyAvailabilityView', () => {
+    const dirView = readSource('src/views/staff/TeacherDirectoryView.vue');
+    expect(dirView).toContain("if (viewMode.value === 'admin' || viewMode.value === 'monitor')");
+    expect(dirView).toContain("activeTab: 'workbench'");
+    expect(dirView).toContain(
+      "void router.push(viewMode.value === 'admin' ? '/admin/ops-todos' : '/monitor/ops-todos')"
+    );
+    expect(dirView).toMatch(/onBeforeUnmount\(\(\) => \{\s*pageHeaderStore\.reset\(\);/);
+
+    const availabilityView = readSource('src/views/staff/TeacherWeeklyAvailabilityView.vue');
+    const handleBackSection = availabilityView.slice(
+      availabilityView.indexOf('function handleBackClick'),
+      availabilityView.indexOf('function cancelLeave')
+    );
+    expect(handleBackSection).toContain('router.replace(backTarget.value)');
+    expect(handleBackSection).not.toContain('router.push(');
+
+    const confirmLeaveSection = availabilityView.slice(
+      availabilityView.indexOf('function confirmLeave'),
+      availabilityView.indexOf('onBeforeRouteLeave(')
+    );
+    expect(confirmLeaveSection).toContain('if (target === backTarget.value)');
+    expect(confirmLeaveSection).toContain('router.replace(target)');
+    expect(confirmLeaveSection).toContain('router.push(target)');
+  });
 });

@@ -123,7 +123,7 @@ function handleBackClick(): void {
     showLeaveConfirmModal.value = true;
     return;
   }
-  void router.push(backTarget.value);
+  void router.replace(backTarget.value);
 }
 
 function cancelLeave(): void {
@@ -136,6 +136,10 @@ function confirmLeave(): void {
   const target = pendingNavigation ?? backTarget.value;
   pendingNavigation = null;
   bypassLeaveGuardOnce = true;
+  if (target === backTarget.value) {
+    void router.replace(target);
+    return;
+  }
   void router.push(target);
 }
 

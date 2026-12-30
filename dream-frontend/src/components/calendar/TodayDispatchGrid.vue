@@ -1,7 +1,7 @@
 <!-- (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. -->
 <!-- dream-ui-allow: group-class-teal -->
 <script setup lang="ts">
-import { nextTick, ref, watch } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { TodayDispatchCellDto } from '../../api/calendar';
 import {
@@ -13,6 +13,7 @@ import {
 import { isExpiredNoLessonSlot, resolveEffectiveEmptyColor } from '../../utils/slotExpiry';
 import {
   formatGridShortName,
+  formatGroupGridLabel,
   getTeacherCellNameClasses,
 } from '../../utils/scheduleNameDisplay';
 import { DreamButton } from '../ui';
@@ -47,6 +48,7 @@ const emit = defineEmits<{
 
 const { t } = useI18n();
 const gridRootRef = ref<HTMLElement | null>(null);
+const hasCompareColumns = computed(() => props.columns.some((c) => Boolean(c.compareMeta)));
 
 function effectiveCellColor(cell: TodayDispatchCellDto): TodayDispatchCellDto['color'] {
   if (typeof props.serverNowMs !== 'number' || !Number.isFinite(props.serverNowMs)) {
@@ -406,7 +408,10 @@ defineExpose({
             <!-- Sticky Left Time Axis -->
             <div class="sticky left-0 z-20 w-10 shrink-0 border-r border-slate-200 bg-white">
               <div
-                class="flex h-14 items-center justify-center border-b border-slate-200 bg-slate-50 font-mono text-[12px] font-semibold text-slate-500"
+                :class="[
+                  'flex items-center justify-center border-b border-slate-200 bg-slate-50 font-mono text-[12px] font-semibold text-slate-500',
+                  hasCompareColumns ? 'h-14' : 'h-12',
+                ]"
               >
                 {{ t('dispatch.timeColHeader') }}
               </div>
@@ -434,11 +439,20 @@ defineExpose({
                 v-for="col in columns"
                 :key="`${col.kind}-${col.key}`"
                 :data-testid="`dispatch-col-${col.key}`"
-                class="w-[92px] shrink-0 border-r border-slate-200 last:border-r-0"
+                :class="[
+                  col.compareMeta ? 'w-[96px]' : 'w-[68px]',
+                  'shrink-0 border-r border-slate-200 last:border-r-0',
+                ]"
               >
-                <!-- Column Header (h-14) -->
-                <div class="flex h-14 flex-col justify-center border-b border-slate-200 bg-slate-50 px-1">
-                  <div class="flex items-center gap-1">
+                <!-- Column Header -->
+                <div
+                  :title="col.title"
+                  :class="[
+                    'flex flex-col justify-center border-b border-slate-200 bg-slate-50 px-1',
+                    hasCompareColumns ? 'h-14' : 'h-12',
+                  ]"
+                >
+                  <div class="flex items-center gap-0.5">
                     <span
                       v-if="col.isClass"
                       class="shrink-0 rounded bg-teal-600 px-1 text-[11px] font-bold leading-none text-white"
@@ -449,10 +463,10 @@ defineExpose({
                       {{ col.title }}
                     </span>
                     <span
-                      v-if="col.abnormalCount > 0"
-                      class="shrink-0 rounded-full bg-rose-50 px-1 text-[11px] font-bold leading-none text-rose-700"
+                      v-if="col.compareMeta && col.abnormalCount > 0"
+                      class="shrink-0 rounded-full bg-rose-50 px-0.5 text-[10px] font-bold leading-none text-rose-700"
                     >
-                      🔴 {{ col.abnormalCount }}
+                      🔴{{ col.abnormalCount }}
                     </span>
                   </div>
 
@@ -479,9 +493,17 @@ defineExpose({
                       </button>
                     </div>
                   </template>
-                  <span v-else class="truncate text-[11px] font-medium text-slate-600">
-                    {{ col.subtitle }}
-                  </span>
+                  <div v-else class="flex items-center justify-between gap-0.5">
+                    <span class="truncate text-[11px] font-medium text-slate-600">
+                      {{ col.subtitle }}
+                    </span>
+                    <span
+                      v-if="col.abnormalCount > 0"
+                      class="shrink-0 rounded-full bg-rose-50 px-0.5 text-[10px] font-bold leading-none text-rose-700"
+                    >
+                      🔴{{ col.abnormalCount }}
+                    </span>
+                  </div>
                 </div>
 
                 <!-- Column Cells -->
@@ -499,41 +521,34 @@ defineExpose({
                         type="button"
                         :data-testid="`dispatch-cell-${col.key}-${slot}`"
                         :class="[
-                          'relative flex h-full w-full min-w-0 flex-col justify-start gap-0.5 overflow-hidden rounded-md border px-1 py-0.5 text-left transition active:scale-95',
+                          'relative flex h-full w-full min-w-0 flex-col items-center justify-center overflow-hidden rounded-md border px-0.5 py-0.5 text-center transition active:scale-95',
                           cellButtonClasses(col, col.cells[slot]),
                         ]"
                         :aria-label="buildCellAriaLabel(col, col.cells[slot])"
                         @click="handleCellClick(col, col.cells[slot])"
                       >
-                        <span class="flex w-full items-center gap-0.5">
-                          <span
-                            class="shrink-0 rounded-sm bg-teal-600 px-1 text-[9px] font-bold leading-[12px] text-white"
-                          >
-                            {{ t('dispatch.cellGroupBadge') }}
-                          </span>
-                          <span
-                            v-if="col.cells[slot].color === 'RED_LEAVE_PENDING'"
-                            class="shrink-0 rounded-sm bg-rose-600 px-0.5 text-[8px] font-bold leading-[12px] text-white"
-                          >
-                            {{ t('dispatch.cellPendingSub') }}
-                          </span>
-                          <span
-                            v-else-if="
-                              col.cells[slot].color === 'PURPLE_SUB_COVER' ||
-                              col.cells[slot].color === 'BLUE_SUBBED'
-                            "
-                            class="shrink-0 rounded-sm bg-purple-600 px-0.5 text-[8px] font-bold leading-[12px] text-white"
-                          >
-                            {{ t('calendar.badges.sub') }}
-                          </span>
-                        </span>
-                        <span class="line-clamp-3 w-full break-all text-[9.5px] font-bold leading-[11px]">
-                          {{ groupDisplayText(col.cells[slot]) }}
+                        <span class="line-clamp-2 w-full break-all text-center text-[9.5px] font-bold leading-[12px]">
+                          {{ formatGroupGridLabel(groupDisplayText(col.cells[slot])) }}
                         </span>
 
-                        <!-- Top-right micro badge -->
+                        <!-- Top-right micro status badges -->
                         <span
-                          v-if="col.cells[slot].attendanceMark"
+                          v-if="col.cells[slot].color === 'RED_LEAVE_PENDING'"
+                          class="pointer-events-none absolute right-0 top-0 rounded-bl bg-rose-600 px-0.5 text-[7.5px] font-bold leading-[10px] text-white"
+                        >
+                          {{ t('dispatch.cellPendingSub') }}
+                        </span>
+                        <span
+                          v-else-if="
+                            col.cells[slot].color === 'PURPLE_SUB_COVER' ||
+                            col.cells[slot].color === 'BLUE_SUBBED'
+                          "
+                          class="pointer-events-none absolute right-0 top-0 rounded-bl bg-purple-600 px-0.5 text-[7.5px] font-bold leading-[10px] text-white"
+                        >
+                          {{ t('calendar.badges.sub') }}
+                        </span>
+                        <span
+                          v-else-if="col.cells[slot].attendanceMark"
                           class="pointer-events-none absolute right-0.5 top-0.5 text-[11px] leading-none"
                           :aria-label="t('dispatch.attendanceAlertAria')"
                         >

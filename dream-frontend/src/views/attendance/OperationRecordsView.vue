@@ -21,6 +21,7 @@ import { getUtc8TodayIso } from '../../utils/availabilityBoard';
 import {
   buildOperationRecordsQuery,
   formatOperationRecordCard,
+  formatOperationRecordReason,
   hasOperationRecordScheduleTarget,
   resolveOperationRecordCardVariant,
   shouldShowMonitorExpand,
@@ -329,7 +330,7 @@ onMounted(() => {
           <div class="flex items-start justify-between gap-2">
             <div class="flex flex-wrap items-center gap-1.5">
               <span class="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-700">
-                {{ localizeActionType(rec.actionType) }}
+                {{ localizeActionType(rec.cardVariant || rec.actionType) }}
               </span>
               <span
                 v-if="rec.isUnder3h"
@@ -375,7 +376,9 @@ onMounted(() => {
 
           <div class="mt-2 flex flex-wrap items-center justify-between gap-2 text-[12px] text-slate-600">
             <span>{{ rec.operatorName }} ({{ localizeOperatorRole(rec.operatorRole) }})</span>
-            <span v-if="rec.reason" class="truncate max-w-[220px]">{{ rec.reason }}</span>
+            <span v-if="formatOperationRecordReason(rec)" class="truncate max-w-[220px]">
+              {{ formatOperationRecordReason(rec) }}
+            </span>
           </div>
 
           <div

@@ -102,6 +102,16 @@ const canShowParentGroupTab = computed(
 );
 
 function syncParentHallHeaderOverride(): void {
+  if (viewMode.value === 'admin' || viewMode.value === 'monitor') {
+    pageHeaderStore.setOverride({
+      showBack: true,
+      activeTab: 'workbench',
+      onBack: () => {
+        void router.push(viewMode.value === 'admin' ? '/admin/ops-todos' : '/monitor/ops-todos');
+      },
+    });
+    return;
+  }
   if (viewMode.value !== 'parent') return;
   const role = authStore.primaryRole;
   if (role === 'monitor' || role === 'admin') {
@@ -1436,9 +1446,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
-  if (viewMode.value === 'parent') {
-    pageHeaderStore.reset();
-  }
+  pageHeaderStore.reset();
   revokePreviewUrls();
 });
 </script>
