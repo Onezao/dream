@@ -224,6 +224,29 @@ describe('Workspace Shell UI Contracts', () => {
       expect(monitorTabs[2].hasRedDot).toBe(true);
       expect(adminTabs[2].hasRedDot).toBe(true);
     });
+
+    it('ensures top-level tab routes do not define meta.backTo so bottom navigation stays visible', () => {
+      const routerSource = fs.readFileSync(
+        path.resolve(__dirname, '../src/router/index.ts'),
+        'utf8'
+      );
+      const roles = ['parent', 'teacher', 'monitor', 'admin'] as const;
+      const tabPaths = Array.from(
+        new Set(roles.flatMap((role) => getRoleTabItems(role, null, true).map((tab) => tab.to)))
+      );
+
+      expect(tabPaths).toContain('/parent/teachers');
+      expect(tabPaths).toContain('/teacher/students');
+
+      for (const tabPath of tabPaths) {
+        const escapedPath = tabPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const routeMatch = routerSource.match(
+          new RegExp(`path:\\s*'${escapedPath}',[\\s\\S]*?meta:\\s*\\{([^}]*)\\}`)
+        );
+        expect(routeMatch).not.toBeNull();
+        expect(routeMatch?.[1]).not.toMatch(/\bbackTo\s*:/);
+      }
+    });
   });
 
   describe('Parent multi-child notificationCard override', () => {
