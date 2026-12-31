@@ -105,6 +105,11 @@ export interface ApiRequestError extends Error {
 
 const API_BASE = '';
 const AUTH_STORAGE_KEYS = ['access_token', 'refresh_token', 'user_info', 'dream_context'] as const;
+
+export function normalizeEmail(email: string): string {
+  return email.trim().toLowerCase();
+}
+
 const sessionClearHooks = new Set<() => void>();
 
 export function registerSessionClearHook(hook: () => void): () => void {
@@ -375,9 +380,16 @@ export function login(data: {
   captchaText?: string;
   rememberMe?: boolean;
 }) {
+  const payload = {
+    ...data,
+    ...(data.email !== undefined ? { email: normalizeEmail(data.email) } : {}),
+    ...(data.account !== undefined && data.account.includes('@')
+      ? { account: normalizeEmail(data.account) }
+      : {}),
+  };
   return request('/api/auth/v1/token?grant_type=password', {
     method: 'POST',
-    body: JSON.stringify(data),
+    body: JSON.stringify(payload),
   });
 }
 
@@ -418,9 +430,11 @@ export function sendCode(data: {
   captchaId?: string;
   captchaText?: string;
 }) {
+  const payload =
+    data.channel === 'email' ? { ...data, receiver: normalizeEmail(data.receiver) } : data;
   return request('/api/auth/v1/send-code', {
     method: 'POST',
-    body: JSON.stringify(data),
+    body: JSON.stringify(payload),
   });
 }
 
@@ -434,9 +448,13 @@ export function signup(data: {
   agreements?: Array<{ key: string; version: number }>;
   data?: Record<string, unknown>;
 }) {
+  const payload = {
+    ...data,
+    ...(data.email !== undefined ? { email: normalizeEmail(data.email) } : {}),
+  };
   return request('/api/auth/v1/signup', {
     method: 'POST',
-    body: JSON.stringify(data),
+    body: JSON.stringify(payload),
   });
 }
 
@@ -447,9 +465,13 @@ export function resetPassword(data: {
   code: string;
   newPassword: string;
 }) {
+  const payload = {
+    ...data,
+    ...(data.email !== undefined ? { email: normalizeEmail(data.email) } : {}),
+  };
   return request('/api/auth/v1/reset-password', {
     method: 'POST',
-    body: JSON.stringify(data),
+    body: JSON.stringify(payload),
   });
 }
 
@@ -489,7 +511,7 @@ export function verifyCurrentEmail(data: { code: string }): Promise<{ securityTo
 export function changeEmail(data: { newEmail: string; code: string; securityToken: string }) {
   return request('/api/auth/v1/user/change-email', {
     method: 'POST',
-    body: JSON.stringify(data),
+    body: JSON.stringify({ ...data, newEmail: normalizeEmail(data.newEmail) }),
   });
 }
 
@@ -548,7 +570,7 @@ export function listAdmins(): Promise<ApiResponse<AdminListResult>> {
 export function lookupAdminCandidate(email: string): Promise<ApiResponse<AdminLookupResult>> {
   return request('/api/dream/v1/admin/admins/lookup', {
     method: 'POST',
-    body: JSON.stringify({ email }),
+    body: JSON.stringify({ email: normalizeEmail(email) }),
   });
 }
 
@@ -559,7 +581,7 @@ export function grantAdmin(data: {
 }): Promise<ApiResponse<AdminAccountItem>> {
   return request('/api/dream/v1/admin/admins', {
     method: 'POST',
-    body: JSON.stringify(data),
+    body: JSON.stringify({ ...data, email: normalizeEmail(data.email) }),
   });
 }
 

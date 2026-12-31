@@ -1,6 +1,6 @@
 /** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
 
-import { request, type ApiResponse } from './auth';
+import { normalizeEmail, request, type ApiResponse } from './auth';
 import { getPresignedUploadUrl, uploadFileToPresignedUrl, type FileBizType } from './file';
 import {
   compressImageToWebpMaxWidth,
@@ -327,7 +327,7 @@ export async function lookupTeacherAccountByEmail(
     `${API_PREFIX}/admin/teachers/lookup`,
     {
       method: 'POST',
-      body: JSON.stringify({ email }),
+      body: JSON.stringify({ email: normalizeEmail(email) }),
     }
   );
   return unwrapData(res);
@@ -564,7 +564,7 @@ export async function lookupMonitorAccountByEmail(
     `${API_PREFIX}/admin/monitors/lookup`,
     {
       method: 'POST',
-      body: JSON.stringify({ email }),
+      body: JSON.stringify({ email: normalizeEmail(email) }),
     }
   );
   return unwrapData(res);

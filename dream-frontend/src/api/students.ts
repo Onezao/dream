@@ -1,6 +1,6 @@
 /** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
 
-import { request, type ApiResponse } from './auth';
+import { normalizeEmail, request, type ApiResponse } from './auth';
 
 export type StudentRole = 'parent' | 'monitor' | 'teacher' | 'admin';
 export type StudentProfileStatus = 'UNBOUND' | 'ACTIVE' | 'ARCHIVED';
@@ -409,7 +409,7 @@ export async function claimByEmail(
     `/api/dream/v1/${role}/student-profiles/${encodeURIComponent(id)}/claim-by-email`,
     {
       method: 'POST',
-      body: JSON.stringify({ email }),
+      body: JSON.stringify({ email: normalizeEmail(email) }),
     }
   );
   return unwrapData(res);
