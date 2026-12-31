@@ -18,7 +18,11 @@ import {
 } from '@topeetop/dream-core';
 import { buildApp } from '../src/app.js';
 import { resetConfigCache } from '../src/config/env.config.js';
-import { resetIdentityContextService } from '../src/middlewares/auth.middleware.js';
+import {
+  resetIdentityContextService,
+  setActiveAccountLookup,
+  resetActiveAccountLookup,
+} from '../src/middlewares/auth.middleware.js';
 
 function createMockIdentityService(snapshot: RoleResolutionSnapshot): IdentityContextService {
   const service = new IdentityContextService();
@@ -72,20 +76,24 @@ const parentSnapshot: RoleResolutionSnapshot = {
 
 describe('M3B Attendance, Leave & Substitution API routes', () => {
   let app: FastifyInstance | null = null;
-  const originalFetch = global.fetch;
 
   beforeEach(() => {
     resetConfigCache();
     resetIdentityContextService();
-    global.fetch = jest.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: async () => ({ user: { id: 'acc_test_0001' } }),
-    } as unknown as Response);
+    setActiveAccountLookup(async (id) => ({
+      id,
+      email: `${id}@topee.top`,
+      nickname: null,
+      emailConfirmedAt: new Date('2026-01-01T00:00:00.000Z'),
+      bannedUntil: null,
+      lockedUntil: null,
+      deletedAt: null,
+      accountStatus: 'ACTIVE',
+    }));
   });
 
   afterEach(async () => {
-    global.fetch = originalFetch;
+    resetActiveAccountLookup();
     if (app) {
       await app.close();
       app = null;
@@ -1159,36 +1167,44 @@ describe('M3B Attendance, Leave & Substitution API routes', () => {
     };
     const url = '/api/dream/v1/teacher/teaching-history?range=THIS_MONTH&offset=0&limit=20';
 
-    // Normal active user (default fetch mock from beforeEach) -> 200
+    // Normal active user (default lookup mock from beforeEach) -> 200
     const okRes = await app.inject({ method: 'GET', url, headers });
     expect(okRes.statusCode).toBe(200);
 
     // banned_until in the future -> 403 ACCOUNT_BANNED
-    (global.fetch as jest.Mock).mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: async () => ({
-        user: { id: teacherSnapshot.accountId, banned_until: '2099-01-01T00:00:00.000Z' },
-      }),
-    } as unknown as Response);
+    setActiveAccountLookup(async (id) => ({
+      id,
+      email: `${id}@topee.top`,
+      nickname: null,
+      emailConfirmedAt: new Date('2026-01-01T00:00:00.000Z'),
+      bannedUntil: new Date('2099-01-01T00:00:00.000Z'),
+      lockedUntil: null,
+      deletedAt: null,
+      accountStatus: 'BANNED',
+    }));
     const bannedRes = await app.inject({ method: 'GET', url, headers });
     expect(bannedRes.statusCode).toBe(403);
     expect(bannedRes.json().code).toBe('ACCOUNT_BANNED');
 
     // deleted_at present -> 403 ACCOUNT_BANNED
-    (global.fetch as jest.Mock).mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: async () => ({
-        user: { id: teacherSnapshot.accountId, deleted_at: '2026-01-01T00:00:00.000Z' },
-      }),
-    } as unknown as Response);
+    setActiveAccountLookup(async (id) => ({
+      id,
+      email: `${id}@topee.top`,
+      nickname: null,
+      emailConfirmedAt: new Date('2026-01-01T00:00:00.000Z'),
+      bannedUntil: null,
+      lockedUntil: null,
+      deletedAt: new Date('2026-01-01T00:00:00.000Z'),
+      accountStatus: 'DEACTIVATED',
+    }));
     const deletedRes = await app.inject({ method: 'GET', url, headers });
     expect(deletedRes.statusCode).toBe(403);
     expect(deletedRes.json().code).toBe('ACCOUNT_BANNED');
 
-    // fetch throws -> 503 AUTH_SERVICE_UNAVAILABLE
-    (global.fetch as jest.Mock).mockRejectedValue(new Error('network down'));
+    // lookup throws -> 503 AUTH_SERVICE_UNAVAILABLE
+    setActiveAccountLookup(async () => {
+      throw new Error('database unavailable');
+    });
     const unavailableRes = await app.inject({ method: 'GET', url, headers });
     expect(unavailableRes.statusCode).toBe(503);
     expect(unavailableRes.json().code).toBe('AUTH_SERVICE_UNAVAILABLE');

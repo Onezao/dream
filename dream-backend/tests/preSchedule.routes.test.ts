@@ -33,7 +33,11 @@ import { buildApp } from '../src/app.js';
 import { OrderDeductionAdapter } from '../src/adapters/orderDeduction.adapter.js';
 import { createM3Services } from '../src/composition/schedulingAttendance.composition.js';
 import { resetConfigCache } from '../src/config/env.config.js';
-import { resetIdentityContextService } from '../src/middlewares/auth.middleware.js';
+import {
+  resetIdentityContextService,
+  setActiveAccountLookup,
+  resetActiveAccountLookup,
+} from '../src/middlewares/auth.middleware.js';
 
 const monitorSnapshot: RoleResolutionSnapshot = {
   accountId: 'acc_mon_0001',
@@ -115,21 +119,25 @@ function makePreScheduledOrder(overrides: Partial<CourseOrderRecord> = {}): Cour
 }
 
 describe('Phase 4: Pre-schedule backend API contracts & adapter wiring', () => {
-  const originalFetch = global.fetch;
   let app: FastifyInstance | null = null;
 
   beforeEach(() => {
     resetConfigCache();
     resetIdentityContextService();
-    global.fetch = jest.fn().mockImplementation(async () => ({
-      ok: true,
-      status: 200,
-      json: async () => ({ user: { id: 'acc_mon_0001' } }),
-    })) as unknown as typeof fetch;
+    setActiveAccountLookup(async (id) => ({
+      id,
+      email: `${id}@topee.top`,
+      nickname: null,
+      emailConfirmedAt: new Date('2026-01-01T00:00:00.000Z'),
+      bannedUntil: null,
+      lockedUntil: null,
+      deletedAt: null,
+      accountStatus: 'ACTIVE',
+    }));
   });
 
   afterEach(async () => {
-    global.fetch = originalFetch;
+    resetActiveAccountLookup();
     if (app) {
       await app.close();
       app = null;
@@ -683,11 +691,16 @@ describe('Phase 4: Pre-schedule backend API contracts & adapter wiring', () => {
         ],
       } as never);
 
-      global.fetch = jest.fn().mockResolvedValue({
-        ok: true,
-        status: 200,
-        json: async () => ({ user: { id: teacherSnapshot.accountId } }),
-      } as unknown as Response);
+      setActiveAccountLookup(async (id) => ({
+        id,
+        email: `${id}@topee.top`,
+        nickname: null,
+        emailConfirmedAt: new Date('2026-01-01T00:00:00.000Z'),
+        bannedUntil: null,
+        lockedUntil: null,
+        deletedAt: null,
+        accountStatus: 'ACTIVE',
+      }));
 
       app = await buildApp({
         skipDbInit: true,

@@ -19,6 +19,8 @@ import {
   requirePermanentMasterAdmin,
   verifyActiveAccount,
   resetIdentityContextService,
+  setActiveAccountLookup,
+  resetActiveAccountLookup,
 } from '../src/middlewares/auth.middleware.js';
 
 describe('Auth Middleware, JWKS & /me/* Routes Integration Tests', () => {
@@ -307,125 +309,189 @@ describe('Auth Middleware, JWKS & /me/* Routes Integration Tests', () => {
     });
   });
 
-  describe('4. verifyActiveAccount Guard (Strategy B)', () => {
+  describe('4. verifyActiveAccount Guard (Strategy B - In-Process Lookup)', () => {
     const originalFetch = global.fetch;
 
+    const makeAccountSummary = (
+      accountStatus: 'ACTIVE' | 'UNVERIFIED' | 'BANNED' | 'LOCKED' | 'DEACTIVATED'
+    ) => ({
+      id: accountId,
+      email: 'alice@topee.top',
+      nickname: 'Alice',
+      emailConfirmedAt: new Date('2026-01-01T00:00:00.000Z'),
+      bannedUntil:
+        accountStatus === 'BANNED' ? new Date(Date.now() + 60 * 60 * 1000) : null,
+      lockedUntil:
+        accountStatus === 'LOCKED' ? new Date(Date.now() + 60 * 60 * 1000) : null,
+      deletedAt: accountStatus === 'DEACTIVATED' ? new Date('2026-06-01T00:00:00.000Z') : null,
+      accountStatus,
+    });
+
+    beforeEach(() => {
+      global.fetch = jest.fn();
+    });
+
     afterEach(() => {
+      resetActiveAccountLookup();
       global.fetch = originalFetch;
     });
 
-    it('should pass when auth-core /api/auth/v1/user returns active user', async () => {
-      global.fetch = jest.fn().mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({
-          user: { id: accountId, email: 'alice@topee.top', banned_until: null },
-        }),
-      } as unknown as Response);
+    it('should pass when active account lookup returns ACTIVE user without calling fetch', async () => {
+      const lookup = jest.fn().mockResolvedValueOnce(makeAccountSummary('ACTIVE'));
+      setActiveAccountLookup(lookup);
 
       const req = {
         headers: { authorization: 'Bearer valid-jwt' },
+        identity: sampleRoleSnapshot,
+        user: { id: accountId, email: 'alice@topee.top', roles: ['monitor', 'parent'] },
       } as unknown as FastifyRequest;
 
       await expect(verifyActiveAccount(req, {} as FastifyReply)).resolves.toBeUndefined();
-      expect(global.fetch).toHaveBeenCalledWith(
-        'http://127.0.0.1:8070/api/auth/v1/user',
-        expect.objectContaining({
-          method: 'GET',
-          headers: { authorization: 'Bearer valid-jwt' },
-        })
-      );
+      expect(lookup).toHaveBeenCalledWith(accountId);
+      expect(global.fetch).not.toHaveBeenCalled();
     });
 
-    it('should throw 403 ACCOUNT_BANNED when user banned_until is in the future', async () => {
-      const futureIso = new Date(Date.now() + 60 * 60 * 1000).toISOString();
-      global.fetch = jest.fn().mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({
-          user: { id: accountId, banned_until: futureIso },
-        }),
-      } as unknown as Response);
+    it('should resolve accountId from request.user.id when request.identity is absent', async () => {
+      const lookup = jest.fn().mockResolvedValueOnce(makeAccountSummary('ACTIVE'));
+      setActiveAccountLookup(lookup);
 
       const req = {
         headers: { authorization: 'Bearer valid-jwt' },
+        user: { id: accountId, email: 'alice@topee.top', roles: ['parent'] },
+      } as unknown as FastifyRequest;
+
+      await expect(verifyActiveAccount(req, {} as FastifyReply)).resolves.toBeUndefined();
+      expect(lookup).toHaveBeenCalledWith(accountId);
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it('should throw 403 ACCOUNT_BANNED when accountStatus is BANNED', async () => {
+      setActiveAccountLookup(jest.fn().mockResolvedValueOnce(makeAccountSummary('BANNED')));
+
+      const req = {
+        headers: { authorization: 'Bearer valid-jwt' },
+        user: { id: accountId, email: 'alice@topee.top', roles: ['parent'] },
       } as unknown as FastifyRequest;
 
       await expect(verifyActiveAccount(req, {} as FastifyReply)).rejects.toMatchObject({
         statusCode: 403,
         errorCode: 'ACCOUNT_BANNED',
       });
+      expect(global.fetch).not.toHaveBeenCalled();
     });
 
-    it('should throw 401 UNAUTHORIZED when auth-core returns 401', async () => {
-      global.fetch = jest.fn().mockResolvedValueOnce({
-        ok: false,
-        status: 401,
-      } as unknown as Response);
+    it('should throw 403 ACCOUNT_BANNED when accountStatus is LOCKED', async () => {
+      setActiveAccountLookup(jest.fn().mockResolvedValueOnce(makeAccountSummary('LOCKED')));
 
       const req = {
-        headers: { authorization: 'Bearer invalid-jwt' },
+        headers: { authorization: 'Bearer valid-jwt' },
+        user: { id: accountId, email: 'alice@topee.top', roles: ['parent'] },
+      } as unknown as FastifyRequest;
+
+      await expect(verifyActiveAccount(req, {} as FastifyReply)).rejects.toMatchObject({
+        statusCode: 403,
+        errorCode: 'ACCOUNT_BANNED',
+      });
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it('should throw 403 ACCOUNT_BANNED when accountStatus is DEACTIVATED', async () => {
+      setActiveAccountLookup(jest.fn().mockResolvedValueOnce(makeAccountSummary('DEACTIVATED')));
+
+      const req = {
+        headers: { authorization: 'Bearer valid-jwt' },
+        user: { id: accountId, email: 'alice@topee.top', roles: ['parent'] },
+      } as unknown as FastifyRequest;
+
+      await expect(verifyActiveAccount(req, {} as FastifyReply)).rejects.toMatchObject({
+        statusCode: 403,
+        errorCode: 'ACCOUNT_BANNED',
+      });
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it('should throw 401 UNAUTHORIZED when account is not found (null)', async () => {
+      setActiveAccountLookup(jest.fn().mockResolvedValueOnce(null));
+
+      const req = {
+        headers: { authorization: 'Bearer valid-jwt' },
+        user: { id: accountId, email: 'alice@topee.top', roles: ['parent'] },
       } as unknown as FastifyRequest;
 
       await expect(verifyActiveAccount(req, {} as FastifyReply)).rejects.toMatchObject({
         statusCode: 401,
         errorCode: 'UNAUTHORIZED',
       });
+      expect(global.fetch).not.toHaveBeenCalled();
     });
 
-    it('should map response.json() TimeoutError to 503 AUTH_SERVICE_UNAVAILABLE', async () => {
-      const timeoutError = Object.assign(
-        new Error('The operation was aborted due to timeout'),
-        { name: 'TimeoutError' }
+    it('should throw 401 UNAUTHORIZED when authorization header is missing', async () => {
+      const lookup = jest.fn();
+      setActiveAccountLookup(lookup);
+
+      const req = {
+        headers: {},
+        user: { id: accountId, email: 'alice@topee.top', roles: ['parent'] },
+      } as unknown as FastifyRequest;
+
+      await expect(verifyActiveAccount(req, {} as FastifyReply)).rejects.toMatchObject({
+        statusCode: 401,
+        errorCode: 'UNAUTHORIZED',
+      });
+      expect(lookup).not.toHaveBeenCalled();
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it('should throw 401 UNAUTHORIZED when request.user and request.identity are missing', async () => {
+      const lookup = jest.fn();
+      setActiveAccountLookup(lookup);
+
+      const req = {
+        headers: { authorization: 'Bearer valid-jwt' },
+      } as unknown as FastifyRequest;
+
+      await expect(verifyActiveAccount(req, {} as FastifyReply)).rejects.toMatchObject({
+        statusCode: 401,
+        errorCode: 'UNAUTHORIZED',
+      });
+      expect(lookup).not.toHaveBeenCalled();
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it('should log structured error without token and throw 503 AUTH_SERVICE_UNAVAILABLE on lookup rejection', async () => {
+      const secretToken = 'eyJhbGciOiJSUzI1NiJ9.super-secret-jwt-token';
+      const dbError = Object.assign(new Error('connection terminated unexpectedly'), {
+        code: 'ECONNRESET',
+      });
+      setActiveAccountLookup(jest.fn().mockRejectedValueOnce(dbError));
+
+      const logError = jest.fn();
+      const req = {
+        headers: { authorization: `Bearer ${secretToken}` },
+        user: { id: accountId, email: 'alice@topee.top', roles: ['parent'] },
+        log: { error: logError },
+      } as unknown as FastifyRequest;
+
+      await expect(verifyActiveAccount(req, {} as FastifyReply)).rejects.toMatchObject({
+        statusCode: 503,
+        errorCode: 'AUTH_SERVICE_UNAVAILABLE',
+      });
+
+      expect(global.fetch).not.toHaveBeenCalled();
+      expect(logError).toHaveBeenCalledTimes(1);
+      expect(logError).toHaveBeenCalledWith(
+        {
+          accountId,
+          error: {
+            name: 'Error',
+            message: 'connection terminated unexpectedly',
+            code: 'ECONNRESET',
+          },
+        },
+        'verifyActiveAccount lookup failed'
       );
-      global.fetch = jest.fn().mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: jest.fn().mockRejectedValueOnce(timeoutError),
-      } as unknown as Response);
-
-      const req = {
-        headers: { authorization: 'Bearer valid-jwt' },
-      } as unknown as FastifyRequest;
-
-      await expect(verifyActiveAccount(req, {} as FastifyReply)).rejects.toMatchObject({
-        statusCode: 503,
-        errorCode: 'AUTH_SERVICE_UNAVAILABLE',
-      });
-    });
-
-    it('should map response.json() SyntaxError (malformed body) to 503 AUTH_SERVICE_UNAVAILABLE', async () => {
-      global.fetch = jest.fn().mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: jest.fn().mockRejectedValueOnce(new SyntaxError('Unexpected token < in JSON')),
-      } as unknown as Response);
-
-      const req = {
-        headers: { authorization: 'Bearer valid-jwt' },
-      } as unknown as FastifyRequest;
-
-      await expect(verifyActiveAccount(req, {} as FastifyReply)).rejects.toMatchObject({
-        statusCode: 503,
-        errorCode: 'AUTH_SERVICE_UNAVAILABLE',
-      });
-    });
-
-    it('should map fetch TimeoutError rejection to 503 AUTH_SERVICE_UNAVAILABLE', async () => {
-      const timeoutError = Object.assign(
-        new Error('The operation was aborted due to timeout'),
-        { name: 'TimeoutError' }
-      );
-      global.fetch = jest.fn().mockRejectedValueOnce(timeoutError);
-
-      const req = {
-        headers: { authorization: 'Bearer valid-jwt' },
-      } as unknown as FastifyRequest;
-
-      await expect(verifyActiveAccount(req, {} as FastifyReply)).rejects.toMatchObject({
-        statusCode: 503,
-        errorCode: 'AUTH_SERVICE_UNAVAILABLE',
-      });
+      expect(JSON.stringify(logError.mock.calls)).not.toContain(secretToken);
+      expect(JSON.stringify(logError.mock.calls)).not.toContain('authorization');
     });
   });
 

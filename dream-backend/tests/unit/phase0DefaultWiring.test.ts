@@ -21,7 +21,11 @@ import {
 } from '@topeetop/dream-core';
 import { buildApp } from '../../src/app.js';
 import { resetConfigCache } from '../../src/config/env.config.js';
-import { resetIdentityContextService } from '../../src/middlewares/auth.middleware.js';
+import {
+  resetIdentityContextService,
+  setActiveAccountLookup,
+  resetActiveAccountLookup,
+} from '../../src/middlewares/auth.middleware.js';
 import { CoursewareUsageAdapter } from '../../src/adapters/coursewareUsage.adapter.js';
 import { PriceTierUsageAdapter } from '../../src/adapters/priceTierUsage.adapter.js';
 import { StaffRoleInvalidationAdapter } from '../../src/adapters/staffRoleInvalidation.adapter.js';
@@ -90,7 +94,6 @@ function studentProfileRecord() {
 describe('M1 Phase 0 default composition-root wiring', () => {
   let app: FastifyInstance;
   let mockIdentityService: jest.Mocked<IdentityContextService>;
-  const originalFetch = global.fetch;
 
   beforeAll(async () => {
     resetConfigCache();
@@ -131,21 +134,26 @@ describe('M1 Phase 0 default composition-root wiring', () => {
 
   afterAll(async () => {
     await app.close();
-    global.fetch = originalFetch;
+    resetActiveAccountLookup();
     resetIdentityContextService();
     resetConfigCache();
   });
 
   beforeEach(() => {
-    global.fetch = jest.fn(async () =>
-      new Response(
-        JSON.stringify({ user: { id: 'active-user', banned_until: null, deleted_at: null } }),
-        { status: 200, headers: { 'content-type': 'application/json' } }
-      )
-    ) as unknown as typeof fetch;
+    setActiveAccountLookup(async (id) => ({
+      id,
+      email: 'active@topee.top',
+      nickname: null,
+      emailConfirmedAt: new Date('2026-01-01T00:00:00.000Z'),
+      bannedUntil: null,
+      lockedUntil: null,
+      deletedAt: null,
+      accountStatus: 'ACTIVE',
+    }));
   });
 
   afterEach(() => {
+    resetActiveAccountLookup();
     jest.restoreAllMocks();
   });
 

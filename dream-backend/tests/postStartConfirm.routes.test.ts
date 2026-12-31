@@ -13,7 +13,11 @@ import {
 } from '@topeetop/dream-core';
 import { buildApp } from '../src/app.js';
 import { resetConfigCache } from '../src/config/env.config.js';
-import { resetIdentityContextService } from '../src/middlewares/auth.middleware.js';
+import {
+  resetIdentityContextService,
+  setActiveAccountLookup,
+  resetActiveAccountLookup,
+} from '../src/middlewares/auth.middleware.js';
 
 const monitorSnapshot: RoleResolutionSnapshot = {
   accountId: 'acc_mon_0001',
@@ -31,21 +35,25 @@ function createMockIdentityService(snapshot: RoleResolutionSnapshot): IdentityCo
 }
 
 describe('Post-start confirmation route schemas & 409 serialization', () => {
-  const originalFetch = global.fetch;
   let app: FastifyInstance | null = null;
 
   beforeEach(() => {
     resetConfigCache();
     resetIdentityContextService();
-    global.fetch = jest.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: async () => ({ user: { id: 'acc_mon_0001' } }),
-    } as unknown as Response);
+    setActiveAccountLookup(async (id) => ({
+      id,
+      email: `${id}@topee.top`,
+      nickname: null,
+      emailConfirmedAt: new Date('2026-01-01T00:00:00.000Z'),
+      bannedUntil: null,
+      lockedUntil: null,
+      deletedAt: null,
+      accountStatus: 'ACTIVE',
+    }));
   });
 
   afterEach(async () => {
-    global.fetch = originalFetch;
+    resetActiveAccountLookup();
     if (app) {
       await app.close();
       app = null;

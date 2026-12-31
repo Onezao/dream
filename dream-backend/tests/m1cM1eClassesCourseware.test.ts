@@ -19,7 +19,11 @@ import {
 import type { GroupClassListItemRecord, GroupClassRecord } from '@topeetop/dream-core';
 import { buildApp } from '../src/app.js';
 import { resetConfigCache } from '../src/config/env.config.js';
-import { resetIdentityContextService } from '../src/middlewares/auth.middleware.js';
+import {
+  resetIdentityContextService,
+  setActiveAccountLookup,
+  resetActiveAccountLookup,
+} from '../src/middlewares/auth.middleware.js';
 
 function makeClassRecord(
   overrides: Partial<GroupClassRecord> = {}
@@ -73,8 +77,6 @@ describe('M1C/M1E Group Classes, Courseware & Learning Progress Routes', () => {
   let realFailClosedClassService: ClassService;
   let realFailClosedDissolveWorkflow: ClassDissolveWorkflow;
   let realFailClosedCoursewareService: CoursewareService;
-
-  const originalFetch = global.fetch;
 
   const parentSnapshot: RoleResolutionSnapshot = {
     accountId: 'accParent001',
@@ -216,19 +218,23 @@ describe('M1C/M1E Group Classes, Courseware & Learning Progress Routes', () => {
   });
 
   afterAll(async () => {
-    global.fetch = originalFetch;
+    resetActiveAccountLookup();
     await app.close();
     resetIdentityContextService();
   });
 
   beforeEach(() => {
     jest.clearAllMocks();
-    global.fetch = jest.fn(async () => {
-      return new Response(
-        JSON.stringify({ user: { id: 'active-user', banned_until: null, deleted_at: null } }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      );
-    }) as typeof fetch;
+    setActiveAccountLookup(async (id) => ({
+      id,
+      email: `${id}@topee.top`,
+      nickname: null,
+      emailConfirmedAt: new Date('2026-01-01T00:00:00.000Z'),
+      bannedUntil: null,
+      lockedUntil: null,
+      deletedAt: null,
+      accountStatus: 'ACTIVE',
+    }));
   });
 
   it('returns 409 CLASS_SHORT_NAME_TAKEN on duplicate shortName and 403 for non-monitor/admin', async () => {

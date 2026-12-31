@@ -14,7 +14,11 @@ import {
 } from '@topeetop/dream-core';
 import { buildApp } from '../src/app.js';
 import { resetConfigCache } from '../src/config/env.config.js';
-import { resetIdentityContextService } from '../src/middlewares/auth.middleware.js';
+import {
+  resetIdentityContextService,
+  setActiveAccountLookup,
+  resetActiveAccountLookup,
+} from '../src/middlewares/auth.middleware.js';
 
 const parentSnapshot: RoleResolutionSnapshot = {
   accountId: 'acc_par_0001',
@@ -89,7 +93,6 @@ const sampleContactResponse: ParentOpenClassContactDto = {
 };
 
 describe('Parent Open Group Classes Routes (M1C)', () => {
-  const originalFetch = global.fetch;
   let app: FastifyInstance | null = null;
 
   beforeEach(() => {
@@ -98,7 +101,7 @@ describe('Parent Open Group Classes Routes (M1C)', () => {
   });
 
   afterEach(async () => {
-    global.fetch = originalFetch;
+    resetActiveAccountLookup();
     if (app) {
       await app.close();
       app = null;
@@ -107,11 +110,16 @@ describe('Parent Open Group Classes Routes (M1C)', () => {
   });
 
   function mockAuthFetch(accountId: string): void {
-    global.fetch = jest.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: async () => ({ user: { id: accountId } }),
-    } as unknown as Response);
+    setActiveAccountLookup(async (id) => ({
+      id: id || accountId,
+      email: `${accountId}@topee.top`,
+      nickname: null,
+      emailConfirmedAt: new Date('2026-01-01T00:00:00.000Z'),
+      bannedUntil: null,
+      lockedUntil: null,
+      deletedAt: null,
+      accountStatus: 'ACTIVE',
+    }));
   }
 
   it('rejects unauthenticated requests with 401', async () => {

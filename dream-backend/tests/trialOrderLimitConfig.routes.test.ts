@@ -16,7 +16,11 @@ import {
 } from '@topeetop/dream-core';
 import { buildApp } from '../src/app.js';
 import { resetConfigCache } from '../src/config/env.config.js';
-import { resetIdentityContextService } from '../src/middlewares/auth.middleware.js';
+import {
+  resetIdentityContextService,
+  setActiveAccountLookup,
+  resetActiveAccountLookup,
+} from '../src/middlewares/auth.middleware.js';
 
 const masterAdminSnapshot: RoleResolutionSnapshot = {
   accountId: 'acc_mst_0001',
@@ -167,27 +171,25 @@ function createInMemorySystemConfigService(initialValue: number): SystemConfigSe
 }
 
 describe('Trial order max lessons operational config routes', () => {
-  const originalFetch = global.fetch;
   let app: FastifyInstance | null = null;
 
   beforeEach(() => {
     resetConfigCache();
     resetIdentityContextService();
-    global.fetch = jest.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: async () => ({
-        user: {
-          id: masterAdminSnapshot.accountId,
-          banned_until: null,
-          deleted_at: null,
-        },
-      }),
-    }) as unknown as typeof fetch;
+    setActiveAccountLookup(async (id) => ({
+      id,
+      email: `${id}@topee.top`,
+      nickname: null,
+      emailConfirmedAt: new Date('2026-01-01T00:00:00.000Z'),
+      bannedUntil: null,
+      lockedUntil: null,
+      deletedAt: null,
+      accountStatus: 'ACTIVE',
+    }));
   });
 
   afterEach(async () => {
-    global.fetch = originalFetch;
+    resetActiveAccountLookup();
     if (app) {
       await app.close();
       app = null;

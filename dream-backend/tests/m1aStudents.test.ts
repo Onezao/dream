@@ -24,7 +24,11 @@ import {
 import { buildApp } from '../src/app.js';
 import { StudentController } from '../src/controllers/StudentController.js';
 import { resetConfigCache } from '../src/config/env.config.js';
-import { resetIdentityContextService } from '../src/middlewares/auth.middleware.js';
+import {
+  resetIdentityContextService,
+  setActiveAccountLookup,
+  resetActiveAccountLookup,
+} from '../src/middlewares/auth.middleware.js';
 
 describe('M1A Student Profile Routes & Role Isolation', () => {
   let app: FastifyInstance;
@@ -32,8 +36,6 @@ describe('M1A Student Profile Routes & Role Isolation', () => {
   let mockProfileService: jest.Mocked<StudentProfileService>;
   let mockTrialService: jest.Mocked<TrialStudentService>;
   let lifecycleService: StudentLifecycleService;
-
-  const originalFetch = global.fetch;
 
   const parentSnapshot: RoleResolutionSnapshot = {
     accountId: 'accParent001',
@@ -200,16 +202,20 @@ describe('M1A Student Profile Routes & Role Isolation', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    global.fetch = jest.fn(async () => {
-      return new Response(
-        JSON.stringify({ user: { id: 'active-user', banned_until: null, deleted_at: null } }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      );
-    }) as typeof fetch;
+    setActiveAccountLookup(async (id) => ({
+      id,
+      email: `${id}@topee.top`,
+      nickname: null,
+      emailConfirmedAt: new Date('2026-01-01T00:00:00.000Z'),
+      bannedUntil: null,
+      lockedUntil: null,
+      deletedAt: null,
+      accountStatus: 'ACTIVE',
+    }));
   });
 
   afterAll(async () => {
-    global.fetch = originalFetch;
+    resetActiveAccountLookup();
     await app.close();
   });
 

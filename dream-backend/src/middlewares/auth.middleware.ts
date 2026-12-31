@@ -3,13 +3,13 @@
 import { FastifyRequest, FastifyReply } from 'fastify';
 import { ApiError, JwtAuthHook } from '@topeetop/shared-core';
 import {
+  type AuthAccountSummary,
   IdentityContextService,
   ParentBrowseGateService,
   RoleResolutionSnapshot,
   MeContextDto,
   BusinessRole,
 } from '@topeetop/dream-core';
-import { getConfig } from '../config/env.config.js';
 import { AuthAccountAdapter } from '../adapters/authAccount.adapter.js';
 
 export interface AuthUser {
@@ -33,8 +33,43 @@ const LEGACY_TEST_MOCK_TOKENS = new Set([
   'mock-parent-token',
 ]);
 
+export type ActiveAccountLookupFn = (
+  accountId: string
+) => Promise<AuthAccountSummary | null>;
+
 let identityContextService: IdentityContextService | null = null;
 let isIdentityServiceOverridden = false;
+let activeAccountLookup: ActiveAccountLookupFn | null = null;
+let defaultAccountAdapter: AuthAccountAdapter | null = null;
+
+/**
+ * 注入全局共享的实时验活账号查询函数（仅用于测试隔离或显式覆盖）
+ */
+export function setActiveAccountLookup(lookup: ActiveAccountLookupFn): void {
+  activeAccountLookup = lookup;
+}
+
+/**
+ * 获取实时验活账号查询函数，默认进程内调用 AuthAccountAdapter.findById
+ */
+export function getActiveAccountLookup(): ActiveAccountLookupFn {
+  if (activeAccountLookup) {
+    return activeAccountLookup;
+  }
+  if (!defaultAccountAdapter) {
+    defaultAccountAdapter = new AuthAccountAdapter();
+  }
+  const adapter = defaultAccountAdapter;
+  return (accountId: string) => adapter.findById(accountId);
+}
+
+/**
+ * 重置实时验活账号查询函数（仅用于测试隔离）
+ */
+export function resetActiveAccountLookup(): void {
+  activeAccountLookup = null;
+  defaultAccountAdapter = null;
+}
 
 /**
  * 注入全局共享的 IdentityContextService 实例（共享 0-60s 整点分钟角色目录缓存）
@@ -226,66 +261,54 @@ export async function requirePermanentMasterAdmin(
 }
 
 /**
- * 高危操作实时验活守卫 (Strategy B)：调用 auth-core /api/auth/v1/user 实时核验账号未封禁
+ * 高危操作实时验活守卫 (Strategy B)：通过进程内 AuthAccountAdapter.findById
+ * （底层委托 @topeetop/auth-core UserProvider.findUserById）实时核验账号存在且未封禁/锁定/注销
  */
 export async function verifyActiveAccount(
   request: FastifyRequest,
   _reply: FastifyReply
 ): Promise<void> {
-  const authHeader = request.headers.authorization;
-  if (!authHeader) {
+  if (!request.headers.authorization) {
     throw new ApiError('Authentication token is required', 401, 'UNAUTHORIZED');
   }
 
-  const authBaseUrl = getConfig().AUTH_BASE_URL.replace(/\/+$/, '');
-  let response: Response;
+  const accountId =
+    request.identity?.accountId ?? (request.user as AuthUser | undefined)?.id;
+  if (!accountId) {
+    throw new ApiError('Authentication token is required', 401, 'UNAUTHORIZED');
+  }
+
+  const lookup = getActiveAccountLookup();
+  let account: AuthAccountSummary | null;
   try {
-    response = await fetch(`${authBaseUrl}/api/auth/v1/user`, {
-      method: 'GET',
-      headers: {
-        authorization: authHeader,
-      },
-      signal: AbortSignal.timeout(5000),
-    });
-  } catch {
+    account = await lookup(accountId);
+  } catch (error) {
+    const errObj = error && typeof error === 'object' ? (error as Record<string, unknown>) : null;
+    const name = typeof errObj?.name === 'string' ? errObj.name : undefined;
+    const message =
+      error instanceof Error
+        ? error.message
+        : typeof errObj?.message === 'string'
+          ? errObj.message
+          : String(error);
+    const code = typeof errObj?.code === 'string' ? errObj.code : undefined;
+
+    request.log?.error?.(
+      { accountId, error: { name, message, code } },
+      'verifyActiveAccount lookup failed'
+    );
     throw new ApiError('Authentication service unavailable', 503, 'AUTH_SERVICE_UNAVAILABLE');
   }
 
-  if (response.status === 403) {
-    throw new ApiError('Account is banned', 403, 'ACCOUNT_BANNED');
-  }
-
-  if (response.status === 401 || response.status === 404) {
+  if (!account) {
     throw new ApiError('Authentication token is invalid or expired', 401, 'UNAUTHORIZED');
   }
 
-  if (!response.ok) {
-    throw new ApiError('Unable to verify account status', 503, 'AUTH_SERVICE_UNAVAILABLE');
-  }
-
-  let payload: {
-    user?: {
-      id?: string;
-      banned_until?: string | Date | null;
-      deleted_at?: string | Date | null;
-    };
-  };
-  try {
-    payload = (await response.json()) as typeof payload;
-  } catch {
-    throw new ApiError('Authentication service unavailable', 503, 'AUTH_SERVICE_UNAVAILABLE');
-  }
-
-  const user = payload?.user;
-  if (!user) {
-    throw new ApiError('Authentication token is invalid or expired', 401, 'UNAUTHORIZED');
-  }
-
-  if (user.banned_until && new Date(user.banned_until).getTime() > Date.now()) {
-    throw new ApiError('Account is banned', 403, 'ACCOUNT_BANNED');
-  }
-
-  if (user.deleted_at) {
+  if (
+    account.accountStatus === 'DEACTIVATED' ||
+    account.accountStatus === 'BANNED' ||
+    account.accountStatus === 'LOCKED'
+  ) {
     throw new ApiError('Account is banned', 403, 'ACCOUNT_BANNED');
   }
 }

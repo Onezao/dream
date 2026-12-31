@@ -29,13 +29,15 @@ import { buildApp } from '../../src/app.js';
 import { AdminAccountPortAdapter } from '../../src/adapters/adminAccount.adapter.js';
 import { OrderTeacherPricingAdapter } from '../../src/adapters/orderTeacherPricing.adapter.js';
 import { resetConfigCache } from '../../src/config/env.config.js';
-import { resetIdentityContextService } from '../../src/middlewares/auth.middleware.js';
+import {
+  resetIdentityContextService,
+  setActiveAccountLookup,
+  resetActiveAccountLookup,
+} from '../../src/middlewares/auth.middleware.js';
 
 describe('Composition Root Wiring & Order/Workflow Adapters', () => {
-  const originalFetch = global.fetch;
-
   afterEach(() => {
-    global.fetch = originalFetch;
+    resetActiveAccountLookup();
     jest.restoreAllMocks();
     resetIdentityContextService();
     resetConfigCache();
@@ -107,14 +109,16 @@ describe('Composition Root Wiring & Order/Workflow Adapters', () => {
   });
 
   it('buildApp wires ClassOrderLockAdapter into CourseOrderService and cross-entity deps into ClassDissolveWorkflow', async () => {
-    global.fetch = jest.fn(async () =>
-      new Response(
-        JSON.stringify({
-          user: { id: 'acc_admin_1', banned_until: null, deleted_at: null },
-        }),
-        { status: 200, headers: { 'content-type': 'application/json' } }
-      )
-    ) as unknown as typeof fetch;
+    setActiveAccountLookup(async (id) => ({
+      id,
+      email: 'admin@topee.top',
+      nickname: null,
+      emailConfirmedAt: new Date('2026-01-01T00:00:00.000Z'),
+      bannedUntil: null,
+      lockedUntil: null,
+      deletedAt: null,
+      accountStatus: 'ACTIVE',
+    }));
 
     const lockForOrderSpy = jest.spyOn(ClassOrderLockAdapter.prototype, 'lockForOrder');
     jest

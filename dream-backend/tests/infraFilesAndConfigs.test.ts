@@ -24,15 +24,17 @@ import {
   denyAllPrivateFileGuard,
 } from '../src/app.js';
 import { resetConfigCache } from '../src/config/env.config.js';
-import { resetIdentityContextService } from '../src/middlewares/auth.middleware.js';
+import {
+  resetIdentityContextService,
+  setActiveAccountLookup,
+  resetActiveAccountLookup,
+} from '../src/middlewares/auth.middleware.js';
 
 describe('Infra Files & System Configs Routes Tests', () => {
   let app: FastifyInstance;
   let mockIdentityService: jest.Mocked<IdentityContextService>;
   let mockFileStorageService: jest.Mocked<FileStorageService>;
   let mockSystemConfigService: jest.Mocked<SystemConfigService>;
-
-  const originalFetch = global.fetch;
 
   const masterSnapshot: RoleResolutionSnapshot = {
     accountId: 'accMaster001',
@@ -97,7 +99,7 @@ describe('Infra Files & System Configs Routes Tests', () => {
   });
 
   afterAll(async () => {
-    global.fetch = originalFetch;
+    resetActiveAccountLookup();
     await app.close();
     resetIdentityContextService();
     resetConfigCache();
@@ -105,7 +107,7 @@ describe('Infra Files & System Configs Routes Tests', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    global.fetch = originalFetch;
+    resetActiveAccountLookup();
   });
 
   describe('1. /api/dream/v1/files/upload-url', () => {
@@ -890,11 +892,16 @@ describe('Infra Files & System Configs Routes Tests', () => {
       };
       mockIdentityService.resolveRolesFromCache.mockResolvedValueOnce(masterSnapshot);
       mockIdentityService.verifyPermanentMasterAdminFromDb.mockResolvedValueOnce(masterAdminMinimal);
-      global.fetch = jest.fn().mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({ user: { id: 'accMaster001', banned_until: null } }),
-      }) as unknown as typeof fetch;
+      setActiveAccountLookup(async (id) => ({
+        id,
+        email: `${id}@topee.top`,
+        nickname: null,
+        emailConfirmedAt: new Date('2026-01-01T00:00:00.000Z'),
+        bannedUntil: null,
+        lockedUntil: null,
+        deletedAt: null,
+        accountStatus: 'ACTIVE',
+      }));
       mockSystemConfigService.updateMutableConfig.mockRejectedValueOnce(
         new ApiError("System config 'leave_quota_ratio' is immutable", 403, 'CONFIG_IMMUTABLE')
       );
@@ -916,11 +923,16 @@ describe('Infra Files & System Configs Routes Tests', () => {
 
       mockIdentityService.resolveRolesFromCache.mockResolvedValueOnce(masterSnapshot);
       mockIdentityService.verifyPermanentMasterAdminFromDb.mockResolvedValueOnce(masterAdminMinimal);
-      global.fetch = jest.fn().mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({ user: { id: 'accMaster001', banned_until: null } }),
-      }) as unknown as typeof fetch;
+      setActiveAccountLookup(async (id) => ({
+        id,
+        email: `${id}@topee.top`,
+        nickname: null,
+        emailConfirmedAt: new Date('2026-01-01T00:00:00.000Z'),
+        bannedUntil: null,
+        lockedUntil: null,
+        deletedAt: null,
+        accountStatus: 'ACTIVE',
+      }));
       mockSystemConfigService.updateMutableConfig.mockResolvedValueOnce({
         id: 'cfg000000001',
         configKey: 'parent_leave_cutoff_hours',

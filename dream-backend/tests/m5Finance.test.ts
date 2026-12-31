@@ -18,7 +18,11 @@ import {
 } from '@topeetop/dream-core';
 import { buildApp } from '../src/app.js';
 import { resetConfigCache } from '../src/config/env.config.js';
-import { resetIdentityContextService } from '../src/middlewares/auth.middleware.js';
+import {
+  resetIdentityContextService,
+  setActiveAccountLookup,
+  resetActiveAccountLookup,
+} from '../src/middlewares/auth.middleware.js';
 
 function createMockIdentityService(snapshot: RoleResolutionSnapshot): IdentityContextService {
   const service = new IdentityContextService();
@@ -118,20 +122,24 @@ const fullSalaryReport: TeacherSalaryReportRecord = {
 
 describe('M5 Finance Settlement & Reconciliation API routes', () => {
   let app: FastifyInstance | null = null;
-  const originalFetch = global.fetch;
 
   beforeEach(() => {
     resetConfigCache();
     resetIdentityContextService();
-    global.fetch = jest.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: async () => ({ user: { id: 'acc_test_0001' } }),
-    } as unknown as Response);
+    setActiveAccountLookup(async (id) => ({
+      id,
+      email: `${id}@topee.top`,
+      nickname: null,
+      emailConfirmedAt: new Date('2026-01-01T00:00:00.000Z'),
+      bannedUntil: null,
+      lockedUntil: null,
+      deletedAt: null,
+      accountStatus: 'ACTIVE',
+    }));
   });
 
   afterEach(async () => {
-    global.fetch = originalFetch;
+    resetActiveAccountLookup();
     if (app) {
       await app.close();
       app = null;

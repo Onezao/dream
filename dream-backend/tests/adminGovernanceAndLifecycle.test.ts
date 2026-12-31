@@ -16,7 +16,24 @@ import {
 import { buildApp } from '../src/app.js';
 import { AuthAccountAdapter } from '../src/adapters/authAccount.adapter.js';
 import { resetConfigCache } from '../src/config/env.config.js';
-import { resetIdentityContextService } from '../src/middlewares/auth.middleware.js';
+import {
+  resetIdentityContextService,
+  setActiveAccountLookup,
+  resetActiveAccountLookup,
+} from '../src/middlewares/auth.middleware.js';
+
+function makeActiveAccount(accountId: string) {
+  return {
+    id: accountId,
+    email: `${accountId}@topee.top`,
+    nickname: null,
+    emailConfirmedAt: new Date('2026-01-01T00:00:00.000Z'),
+    bannedUntil: null,
+    lockedUntil: null,
+    deletedAt: null,
+    accountStatus: 'ACTIVE' as const,
+  };
+}
 
 describe('Admin Governance, Account Lifecycle, Avatar Upload & SSE Ticket Tests', () => {
   let app: FastifyInstance;
@@ -24,8 +41,6 @@ describe('Admin Governance, Account Lifecycle, Avatar Upload & SSE Ticket Tests'
   let mockAdminGovernanceService: jest.Mocked<AdminGovernanceService>;
   let mockAccountLifecycleService: jest.Mocked<AccountLifecycleService>;
   let mockAvatarUploadService: jest.Mocked<AvatarUploadService>;
-
-  const originalFetch = global.fetch;
 
   const masterSnapshot: RoleResolutionSnapshot = {
     accountId: 'accMaster001',
@@ -85,7 +100,7 @@ describe('Admin Governance, Account Lifecycle, Avatar Upload & SSE Ticket Tests'
   });
 
   afterAll(async () => {
-    global.fetch = originalFetch;
+    resetActiveAccountLookup();
     await app.close();
     resetIdentityContextService();
     resetConfigCache();
@@ -93,7 +108,7 @@ describe('Admin Governance, Account Lifecycle, Avatar Upload & SSE Ticket Tests'
 
   beforeEach(() => {
     jest.clearAllMocks();
-    global.fetch = originalFetch;
+    resetActiveAccountLookup();
   });
 
   describe('1. /api/dream/v1/admin/admins Governance Routes', () => {
@@ -177,16 +192,11 @@ describe('Admin Governance, Account Lifecycle, Avatar Upload & SSE Ticket Tests'
         status: 'ACTIVE',
         isPermanentPrimary: true,
       });
-      global.fetch = jest.fn().mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({
-          user: {
-            id: 'accMaster001',
-            banned_until: new Date(Date.now() + 60_000).toISOString(),
-          },
-        }),
-      } as unknown as Response);
+      setActiveAccountLookup(async (id) => ({
+        ...makeActiveAccount(id),
+        bannedUntil: new Date(Date.now() + 60_000),
+        accountStatus: 'BANNED' as const,
+      }));
 
       const res = await app.inject({
         method: 'POST',
@@ -230,11 +240,7 @@ describe('Admin Governance, Account Lifecycle, Avatar Upload & SSE Ticket Tests'
           status: 'ACTIVE',
           isPermanentPrimary: true,
         });
-        global.fetch = jest.fn().mockResolvedValueOnce({
-          ok: true,
-          status: 200,
-          json: async () => ({ user: { id: 'accMaster001', banned_until: null } }),
-        } as unknown as Response);
+        setActiveAccountLookup(async (id) => makeActiveAccount(id));
       };
 
       setupActiveMaster();
@@ -326,11 +332,7 @@ describe('Admin Governance, Account Lifecycle, Avatar Upload & SSE Ticket Tests'
         monitorProfile: null,
         teacherProfile: null,
       });
-      global.fetch = jest.fn().mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({ user: { id: 'accParent001', banned_until: null } }),
-      } as unknown as Response);
+      setActiveAccountLookup(async (id) => makeActiveAccount(id));
       mockAccountLifecycleService.deactivateSelf.mockResolvedValueOnce({ deactivated: true });
 
       const res = await app.inject({

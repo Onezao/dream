@@ -25,7 +25,11 @@ import {
 } from '@topeetop/dream-core';
 import { buildApp } from '../src/app.js';
 import { resetConfigCache } from '../src/config/env.config.js';
-import { resetIdentityContextService } from '../src/middlewares/auth.middleware.js';
+import {
+  resetIdentityContextService,
+  setActiveAccountLookup,
+  resetActiveAccountLookup,
+} from '../src/middlewares/auth.middleware.js';
 
 function createSampleOrder(overrides: Partial<CourseOrderRecord> = {}): CourseOrderRecord {
   const now = new Date('2026-12-01T10:00:00.000Z');
@@ -113,7 +117,6 @@ function createSampleDeduction(
 
 describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
   const originalEnv = { ...process.env };
-  const originalFetch = global.fetch;
   let app: FastifyInstance;
   let mockIdentityService: jest.Mocked<IdentityContextService>;
   let mockCourseOrderService: jest.Mocked<
@@ -277,11 +280,16 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    global.fetch = jest.fn(async () => ({
-      ok: true,
-      status: 200,
-      json: async () => ({ user: { id: 'acc_active', banned_until: null, deleted_at: null } }),
-    })) as unknown as typeof fetch;
+    setActiveAccountLookup(async (id) => ({
+      id,
+      email: `${id}@topee.top`,
+      nickname: null,
+      emailConfirmedAt: new Date('2026-01-01T00:00:00.000Z'),
+      bannedUntil: null,
+      lockedUntil: null,
+      deletedAt: null,
+      accountStatus: 'ACTIVE',
+    }));
     mockCourseOrderItemMapper.listByOrderId.mockResolvedValue([]);
     mockCourseOrderProofMapper.listByOrderId.mockResolvedValue([]);
     mockTimeslotMapper.listByOrderId.mockResolvedValue([]);
@@ -304,7 +312,7 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
   });
 
   afterAll(async () => {
-    global.fetch = originalFetch;
+    resetActiveAccountLookup();
     await app.close();
     resetIdentityContextService();
     process.env = originalEnv;

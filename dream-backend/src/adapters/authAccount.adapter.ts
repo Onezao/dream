@@ -150,6 +150,18 @@ export class AuthAccountAdapter implements AuthAccountPort {
     return preferred ? mapUserRow(preferred) : null;
   }
 
+  async findById(accountId: string, client?: PoolClient): Promise<AuthAccountSummary | null> {
+    if (!accountId) {
+      return null;
+    }
+    const userProvider = this.createUserProvider(client);
+    const rows = (await userProvider.findUserById(accountId)) as AuthCoreUserRow[];
+    if (!rows || rows.length === 0) {
+      return null;
+    }
+    return mapUserRow(rows[0]);
+  }
+
   async findByIds(
     accountIds: string[],
     client?: PoolClient
