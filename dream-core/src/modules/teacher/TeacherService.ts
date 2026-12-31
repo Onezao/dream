@@ -2342,11 +2342,14 @@ export class TeacherService
 
   /**
    * Aggregates masked account emails for staff teacher list projections in a single batch call.
-   * Missing port, missing account, or a failing batch degrades each `emailMasked` to `null`.
+   * `emailPlaintext` is only populated when `includePlaintext` is true and the account email
+   * is non-empty; otherwise it is `null`. Missing port, missing account, or a failing batch
+   * degrades both email fields to `null`.
    */
-  private async attachEmailMasked<T extends { accountId: string | null }>(
-    records: T[]
-  ): Promise<Array<T & { emailMasked: string | null }>> {
+  private async attachEmailProjection<T extends { accountId: string | null }>(
+    records: T[],
+    includePlaintext: boolean
+  ): Promise<Array<T & { emailMasked: string | null; emailPlaintext: string | null }>> {
     const accountIds = Array.from(
       new Set(
         records
@@ -2369,17 +2372,27 @@ export class TeacherService
       return {
         ...record,
         emailMasked: account ? maskEmailAddress(account.email) : null,
+        emailPlaintext:
+          includePlaintext && account && account.email && account.email.trim()
+            ? account.email
+            : null,
       };
     });
   }
 
   /**
    * Lists all non-deleted teachers with monitor and price tier details (Admin view),
-   * enriched with server-side masked account emails.
+   * enriched with server-side masked account emails and optionally plaintext emails.
    */
-  async listAdminTeachers(client?: PoolClient): Promise<StaffTeacherListItemDto[]> {
+  async listAdminTeachers(
+    options: { client?: PoolClient; includePlaintextEmail?: boolean } = {}
+  ): Promise<StaffTeacherListItemDto[]> {
+    const client = options.client;
     const records = await this.teacherProfileMapper.findAllWithDetails(client);
-    const enriched = await this.attachEmailMasked(records);
+    const enriched = await this.attachEmailProjection(
+      records,
+      options.includePlaintextEmail === true
+    );
     const pendingSchedules = (await this.teacherPriceScheduleMapper.findAllPending(client)) ?? [];
 
     if (pendingSchedules.length === 0) {
@@ -2427,7 +2440,11 @@ export class TeacherService
       monitorProfileId,
       client
     );
-    return this.attachEmailMasked(records);
+    const enriched = await this.attachEmailProjection(records, false);
+    return enriched.map((item) => {
+      const { emailPlaintext: _ignoredPlaintext, ...rest } = item;
+      return rest;
+    });
   }
 
   /**

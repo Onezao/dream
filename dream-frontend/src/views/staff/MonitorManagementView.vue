@@ -13,6 +13,7 @@ import DreamFilterPills from '../../components/ui/DreamFilterPills.vue';
 import DreamFormInput from '../../components/ui/DreamFormInput.vue';
 import DreamImagePreviewModal from '../../components/ui/DreamImagePreviewModal.vue';
 import DreamModal from '../../components/ui/DreamModal.vue';
+import DreamRevealableEmail from '../../components/ui/DreamRevealableEmail.vue';
 import { type DreamCardVariant, type DreamFilterOption } from '../../components/ui/uiTokens';
 import { parseApiFormError } from '../../utils/apiError';
 import { getPrivateReadUrl } from '../../api/file';
@@ -69,7 +70,11 @@ const filteredMonitors = computed(() => {
       }
       if (!q) return true;
       const name = (monitor.displayName || '').toLowerCase();
-      const email = (monitor.emailMasked || '').toLowerCase();
+      const emailSource =
+        authStore.isPermanentPrimary && !isMonitorSelf.value
+          ? monitor.emailPlaintext || monitor.emailMasked || ''
+          : monitor.emailMasked || '';
+      const email = emailSource.toLowerCase();
       const phone = (monitor.phone || '').toLowerCase();
       return name.includes(q) || email.includes(q) || phone.includes(q);
     })
@@ -774,9 +779,11 @@ onBeforeUnmount(() => {
                     {{ statusLabel(monitor.status) }}
                   </span>
                 </div>
-                <p v-if="monitor.emailMasked" class="mt-0.5 truncate text-[12px] font-medium text-slate-500">
-                  {{ monitor.emailMasked }}
-                </p>
+                <DreamRevealableEmail
+                  class="mt-0.5 text-[12px] font-medium text-slate-500"
+                  :masked="monitor.emailMasked"
+                  :plaintext="authStore.isPermanentPrimary && !isMonitorSelf ? monitor.emailPlaintext : null"
+                />
                 <p v-if="monitor.phone" class="truncate font-mono text-[12px] font-medium text-slate-500">
                   {{ monitor.phone }}
                 </p>

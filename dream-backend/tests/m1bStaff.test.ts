@@ -1384,6 +1384,196 @@ describe('M1B Teacher & Monitor Routes & Role Guards', () => {
     });
   });
 
+  describe('Admin Plaintext Email Reveal (V1.3)', () => {
+    it('GET /admin/teachers returns emailPlaintext for the permanent master admin', async () => {
+      mockTeacherService.listAdminTeachers.mockResolvedValueOnce([
+        {
+          id: 'tchProf00001',
+          displayName: 'Teacher Alice',
+          accountId: 'accTeacher01',
+          emailMasked: 'Te***@example.com',
+          emailPlaintext: 'Teacher@Example.com',
+        },
+      ] as never);
+
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/admin/teachers',
+        headers: authHeaders('accAdmin0001'),
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(mockTeacherService.listAdminTeachers).toHaveBeenCalledWith({
+        includePlaintextEmail: true,
+      });
+      const item = res.json().data[0];
+      expect(item.emailPlaintext).toBe('Teacher@Example.com');
+      expect(item.emailMasked).toBe('Te***@example.com');
+      expect(item.email).toBeUndefined();
+    });
+
+    it('GET /admin/teachers strips emailPlaintext for ordinary admins even if the service leaks it', async () => {
+      mockTeacherService.listAdminTeachers.mockResolvedValueOnce([
+        {
+          id: 'tchProf00001',
+          displayName: 'Teacher Alice',
+          accountId: 'accTeacher01',
+          emailMasked: 'te***@example.com',
+          emailPlaintext: 'leak@example.com',
+        },
+      ] as never);
+
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/admin/teachers',
+        headers: authHeaders('accNormalAdm'),
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(mockTeacherService.listAdminTeachers).toHaveBeenCalledWith({
+        includePlaintextEmail: false,
+      });
+      const item = res.json().data[0];
+      expect(item.emailPlaintext).toBeNull();
+      expect(item.emailMasked).toBe('te***@example.com');
+      expect(item.email).toBeUndefined();
+    });
+
+    it('GET /admin/teachers fails closed when the permanent admin check throws unexpectedly', async () => {
+      mockIdentityService.verifyPermanentMasterAdminFromDb.mockRejectedValueOnce(
+        new Error('identity store unavailable')
+      );
+      mockTeacherService.listAdminTeachers.mockResolvedValueOnce([
+        {
+          id: 'tchProf00001',
+          displayName: 'Teacher Alice',
+          accountId: 'accTeacher01',
+          emailMasked: 'te***@example.com',
+          emailPlaintext: 'leak@example.com',
+        },
+      ] as never);
+
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/admin/teachers',
+        headers: authHeaders('accAdmin0001'),
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(mockTeacherService.listAdminTeachers).toHaveBeenCalledWith({
+        includePlaintextEmail: false,
+      });
+      expect(res.json().data[0].emailPlaintext).toBeNull();
+      expect(res.json().data[0].emailMasked).toBe('te***@example.com');
+    });
+
+    it('GET /admin/monitors returns emailPlaintext for the permanent master admin', async () => {
+      mockMonitorService.listMonitors.mockResolvedValueOnce([
+        {
+          id: 'monProf00001',
+          displayName: 'Monitor A',
+          accountId: 'accMonitor01',
+          emailMasked: 'Mo***@example.com',
+          emailPlaintext: 'Monitor@Example.com',
+        },
+      ] as never);
+
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/admin/monitors',
+        headers: authHeaders('accAdmin0001'),
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(mockMonitorService.listMonitors).toHaveBeenCalledWith({
+        includePlaintextEmail: true,
+      });
+      const item = res.json().data[0];
+      expect(item.emailPlaintext).toBe('Monitor@Example.com');
+      expect(item.emailMasked).toBe('Mo***@example.com');
+      expect(item.email).toBeUndefined();
+    });
+
+    it('GET /admin/monitors strips emailPlaintext for ordinary admins even if the service leaks it', async () => {
+      mockMonitorService.listMonitors.mockResolvedValueOnce([
+        {
+          id: 'monProf00001',
+          displayName: 'Monitor A',
+          accountId: 'accMonitor01',
+          emailMasked: 'mo***@example.com',
+          emailPlaintext: 'leak@example.com',
+        },
+      ] as never);
+
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/admin/monitors',
+        headers: authHeaders('accNormalAdm'),
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(mockMonitorService.listMonitors).toHaveBeenCalledWith({
+        includePlaintextEmail: false,
+      });
+      const item = res.json().data[0];
+      expect(item.emailPlaintext).toBeNull();
+      expect(item.emailMasked).toBe('mo***@example.com');
+      expect(item.email).toBeUndefined();
+    });
+
+    it('GET /admin/monitors fails closed when the permanent admin check throws unexpectedly', async () => {
+      mockIdentityService.verifyPermanentMasterAdminFromDb.mockRejectedValueOnce(
+        new Error('identity store unavailable')
+      );
+      mockMonitorService.listMonitors.mockResolvedValueOnce([
+        {
+          id: 'monProf00001',
+          displayName: 'Monitor A',
+          accountId: 'accMonitor01',
+          emailMasked: 'mo***@example.com',
+          emailPlaintext: 'leak@example.com',
+        },
+      ] as never);
+
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/admin/monitors',
+        headers: authHeaders('accAdmin0001'),
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(mockMonitorService.listMonitors).toHaveBeenCalledWith({
+        includePlaintextEmail: false,
+      });
+      expect(res.json().data[0].emailPlaintext).toBeNull();
+    });
+
+    it('GET /monitor/teachers strips emailPlaintext even when the service returns it', async () => {
+      mockTeacherService.listMonitorTeachers.mockResolvedValueOnce([
+        {
+          id: 'tchProf00001',
+          displayName: 'Teacher Alice',
+          accountId: 'accTeacher01',
+          monitorProfileId: 'monProf00001',
+          emailMasked: 'te***@example.com',
+          emailPlaintext: 'leak@example.com',
+        },
+      ] as never);
+
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/monitor/teachers',
+        headers: authHeaders('accMonitor01'),
+      });
+
+      expect(res.statusCode).toBe(200);
+      const item = res.json().data[0];
+      expect(item.emailMasked).toBe('te***@example.com');
+      expect('emailPlaintext' in item).toBe(false);
+      expect(item).not.toHaveProperty('emailPlaintext');
+    });
+  });
+
   describe('Teacher Media URL Hydration (Bug 3b)', () => {
     it('hydrates photoUrl and galleryPhotos[].url from S3_PUB_PUBLIC_DOMAIN while keeping photoKey untouched', async () => {
       const originalDomain = process.env.S3_PUB_PUBLIC_DOMAIN;

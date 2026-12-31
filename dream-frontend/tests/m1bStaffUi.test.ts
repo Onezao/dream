@@ -282,7 +282,7 @@ describe('M1B Staff Frontend API, Route Guards & 768px WebP Upload', () => {
       expect(staffApiSource).toContain('export interface UpdateMonitorProfilePayload');
     });
 
-    it('renders emailMasked on the staff/admin teacher card but never on the public parent card', () => {
+    it('renders DreamRevealableEmail on the admin staff teacher card but never email fields or the component on the public parent card', () => {
       const teacherViewPath = path.resolve(
         __dirname,
         '../src/views/staff/TeacherDirectoryView.vue'
@@ -297,17 +297,44 @@ describe('M1B Staff Frontend API, Route Guards & 768px WebP Upload', () => {
       const publicCard = teacherSource.slice(publicStart, staffStart);
       const staffCard = teacherSource.slice(staffStart);
 
-      expect(staffCard).toContain('v-if="teacher.emailMasked"');
-      expect(staffCard).toContain('{{ teacher.emailMasked }}');
       expect(publicCard).not.toContain('emailMasked');
+      expect(publicCard).not.toContain('emailPlaintext');
+      expect(publicCard).not.toContain('DreamRevealableEmail');
+
+      expect(staffCard).toContain('<DreamRevealableEmail');
+      expect(staffCard).toContain(':masked="teacher.emailMasked"');
+      expect(staffCard).toContain(
+        ":plaintext=\"viewMode === 'admin' && authStore.isPermanentPrimary ? teacher.emailPlaintext : null\""
+      );
+      expect(staffCard).not.toContain('{{ teacher.emailMasked }}');
+      expect(staffCard).not.toContain('{{ teacher.emailPlaintext }}');
+      expect(staffCard).not.toContain('v-if="teacher.emailMasked"');
     });
 
-    it('declares emailMasked on the staff TeacherProfileDto list contract', () => {
+    it('declares emailMasked and emailPlaintext on the staff teacher and monitor DTOs but not the public teacher DTO', () => {
       const staffApiSource = fs.readFileSync(
         path.resolve(__dirname, '../src/api/staff.ts'),
         'utf8'
       );
-      expect(staffApiSource).toMatch(/emailMasked\?: string \| null;/);
+      const publicStart = staffApiSource.indexOf('export interface PublicTeacherCardDto');
+      const teacherStart = staffApiSource.indexOf('export interface TeacherProfileDto');
+      const teacherEnd = staffApiSource.indexOf('export interface TeacherSelfMonitorInfo');
+      const monitorStart = staffApiSource.indexOf('export interface MonitorProfileDto');
+      const monitorEnd = staffApiSource.indexOf('export interface MonitorHandoverResultDto');
+      expect(publicStart).toBeGreaterThan(-1);
+      expect(teacherStart).toBeGreaterThan(publicStart);
+      expect(teacherEnd).toBeGreaterThan(teacherStart);
+      expect(monitorStart).toBeGreaterThan(teacherEnd);
+      expect(monitorEnd).toBeGreaterThan(monitorStart);
+
+      const publicDto = staffApiSource.slice(publicStart, teacherStart);
+      const teacherDto = staffApiSource.slice(teacherStart, teacherEnd);
+      const monitorDto = staffApiSource.slice(monitorStart, monitorEnd);
+      expect(publicDto).not.toContain('emailPlaintext');
+      expect(teacherDto).toMatch(/emailMasked\?: string \| null;/);
+      expect(teacherDto).toMatch(/emailPlaintext\?: string \| null;/);
+      expect(monitorDto).toMatch(/emailMasked\?: string \| null;/);
+      expect(monitorDto).toMatch(/emailPlaintext\?: string \| null;/);
     });
 
     it('ensures MonitorManagementView and TeacherDirectoryView contain no manual accountId input', () => {
@@ -911,6 +938,136 @@ describe('M1B Staff Frontend API, Route Guards & 768px WebP Upload', () => {
       expect(teacherViewSource).toContain("path: '/calendar'");
       expect(teacherViewSource).toContain("viewMode.value === 'admin' ? 'admin-teachers' : 'monitor-teachers'");
       expect(teacherViewSource).toContain('event?.stopPropagation()');
+    });
+  });
+
+  describe('M1B Admin Plaintext Email Reveal', () => {
+    const revealablePath = path.resolve(
+      __dirname,
+      '../src/components/ui/DreamRevealableEmail.vue'
+    );
+    const teacherViewPath = path.resolve(
+      __dirname,
+      '../src/views/staff/TeacherDirectoryView.vue'
+    );
+    const monitorViewPath = path.resolve(
+      __dirname,
+      '../src/views/staff/MonitorManagementView.vue'
+    );
+
+    it('implements DreamRevealableEmail with masked default, reveal/hide, copy, dash fallback and no auto-hide timer', () => {
+      expect(fs.existsSync(revealablePath)).toBe(true);
+      const source = fs.readFileSync(revealablePath, 'utf8');
+
+      expect(source).toContain(
+        '(c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential.'
+      );
+      expect(source).not.toContain('<style');
+      expect(source).not.toContain('fixed inset-0');
+      expect(source).not.toContain('setTimeout');
+      expect(source).not.toContain('setInterval');
+      expect(source).not.toContain('DreamModal');
+      expect(source).not.toContain('accountId');
+      expect(source).not.toMatch(/from '\.\.\/\.\.\/api\//);
+
+      expect(source).toContain("from '../../utils/studentContact'");
+      expect(source).toContain('copyTextToClipboard');
+      expect(source).toContain('useI18n');
+      expect(source).toContain('Icon as TIcon');
+      expect(source).toContain('Toast');
+
+      expect(source).toContain("t('staff.revealEmail')");
+      expect(source).toContain("t('staff.hideEmail')");
+      expect(source).toContain("t('staff.copyEmail')");
+      expect(source).toContain("t('staff.emailCopied')");
+      expect(source).toContain("t('staff.emailCopyFailed')");
+
+      expect(source).toContain('<t-icon name="browse" size="14px" />');
+      expect(source).toContain('<t-icon name="browse-off" size="14px" />');
+      expect(source).toContain('<t-icon name="copy" size="14px" />');
+      expect(source).toContain('—');
+      expect(source).toContain('aria-label');
+      expect(source).toContain(':title');
+
+      expect(source).toContain('const revealed = ref(false);');
+      expect(source).toMatch(/watch\(\s*\(\) => \[props\.plaintext, props\.masked\]/);
+      expect(source).toContain('revealed.value = false;');
+      expect(source).toContain("Toast({ message: t('staff.emailCopied'), theme: 'success' })");
+      expect(source).toContain("Toast({ message: t('staff.emailCopyFailed'), theme: 'error' })");
+      expect(source).toMatch(/await copyTextToClipboard\(props\.plaintext\)/);
+    });
+
+    it('wires DreamRevealableEmail and permanent-admin gated plaintext search in MonitorManagementView', () => {
+      const source = fs.readFileSync(monitorViewPath, 'utf8');
+      expect(source).not.toMatch(/accountId/);
+      expect(source).toContain(
+        "import DreamRevealableEmail from '../../components/ui/DreamRevealableEmail.vue';"
+      );
+      expect(source).toContain('<DreamRevealableEmail');
+      expect(source).toContain(':masked="monitor.emailMasked"');
+      expect(source).toContain(
+        ':plaintext="authStore.isPermanentPrimary && !isMonitorSelf ? monitor.emailPlaintext : null"'
+      );
+      expect(source).not.toContain('{{ monitor.emailMasked }}');
+      expect(source).not.toContain('v-if="monitor.emailMasked"');
+
+      const searchSection = source.slice(
+        source.indexOf('const filteredMonitors'),
+        source.indexOf('// Appoint modal')
+      );
+      expect(searchSection).toContain('authStore.isPermanentPrimary && !isMonitorSelf.value');
+      expect(searchSection).toContain("? monitor.emailPlaintext || monitor.emailMasked || ''");
+      expect(searchSection).toContain(": monitor.emailMasked || ''");
+    });
+
+    it('wires DreamRevealableEmail and permanent-admin gated plaintext search in TeacherDirectoryView', () => {
+      const source = fs.readFileSync(teacherViewPath, 'utf8');
+      expect(source).toContain(
+        "import DreamRevealableEmail from '../../components/ui/DreamRevealableEmail.vue';"
+      );
+
+      const filteredSection = source.slice(
+        source.indexOf('const filteredStaffTeachers'),
+        source.indexOf('// Teacher form modal')
+      );
+      expect(filteredSection).toContain(
+        "viewMode.value === 'admin' && authStore.isPermanentPrimary"
+      );
+      expect(filteredSection).toContain("? teacher.emailPlaintext || teacher.emailMasked || ''");
+      expect(filteredSection).toContain(": teacher.emailMasked || ''");
+      expect(filteredSection).not.toContain('accountEmail');
+      expect(filteredSection).not.toContain('extra.');
+    });
+
+    it('declares the five reveal/copy email i18n keys with matching copy in zh-CN and en-US', () => {
+      const i18nSource = fs.readFileSync(
+        path.resolve(__dirname, '../src/i18n/index.ts'),
+        'utf8'
+      );
+      const localeParts = i18nSource.split("  'en-US': {");
+      expect(localeParts).toHaveLength(2);
+      const [zhPart, enPart] = localeParts;
+      const zhStaff = zhPart.slice(
+        zhPart.indexOf('    staff: {'),
+        zhPart.indexOf('\n    courseware: {')
+      );
+      const enStaff = enPart.slice(
+        enPart.indexOf('    staff: {'),
+        enPart.indexOf('\n    courseware: {')
+      );
+      const expected: Array<[string, string, string]> = [
+        ['revealEmail', '显示完整邮箱', 'Show full email'],
+        ['hideEmail', '隐藏完整邮箱', 'Hide full email'],
+        ['copyEmail', '复制邮箱', 'Copy email'],
+        ['emailCopied', '已复制', 'Copied'],
+        ['emailCopyFailed', '复制失败，请手动复制', 'Copy failed, please copy manually'],
+      ];
+      for (const [key, zh, en] of expected) {
+        expect(zhStaff).toContain(`${key}: '${zh}'`);
+        expect(enStaff).toContain(`${key}: '${en}'`);
+        expect(zhStaff.split(`${key}:`).length - 1).toBe(1);
+        expect(enStaff.split(`${key}:`).length - 1).toBe(1);
+      }
     });
   });
 

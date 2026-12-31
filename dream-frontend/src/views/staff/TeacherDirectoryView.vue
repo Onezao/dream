@@ -21,6 +21,7 @@ import DreamDrawerSelect from '../../components/ui/DreamDrawerSelect.vue';
 import DreamFilterPills from '../../components/ui/DreamFilterPills.vue';
 import DreamFormInput from '../../components/ui/DreamFormInput.vue';
 import DreamModal from '../../components/ui/DreamModal.vue';
+import DreamRevealableEmail from '../../components/ui/DreamRevealableEmail.vue';
 import type { DreamCardVariant, DreamFilterOption } from '../../components/ui/uiTokens';
 import { parseApiFormError, extractApiErrorCode } from '../../utils/apiError';
 import { getActiveFormalChildrenFromContext } from '../../utils/parentOpenClasses';
@@ -333,8 +334,11 @@ const filteredStaffTeachers = computed(() => {
 
     if (!query) return true;
     const monitorName = resolveTeacherMonitorName(teacher).toLowerCase();
-    const extra = teacher as TeacherProfileDto & { accountEmail?: string; emailMasked?: string };
-    const email = (extra.accountEmail || extra.emailMasked || '').toLowerCase();
+    const emailSource =
+      viewMode.value === 'admin' && authStore.isPermanentPrimary
+        ? teacher.emailPlaintext || teacher.emailMasked || ''
+        : teacher.emailMasked || '';
+    const email = emailSource.toLowerCase();
     return (
       teacher.displayName.toLowerCase().includes(query) ||
       monitorName.includes(query) ||
@@ -1837,12 +1841,11 @@ onBeforeUnmount(() => {
                       {{ resolveTeacherMonitorName(teacher) }}
                     </span>
                   </p>
-                  <p
-                    v-if="teacher.emailMasked"
-                    class="mt-0.5 truncate text-[12px] font-medium text-slate-500"
-                  >
-                    {{ teacher.emailMasked }}
-                  </p>
+                  <DreamRevealableEmail
+                    class="mt-0.5 text-[12px] font-medium text-slate-500"
+                    :masked="teacher.emailMasked"
+                    :plaintext="viewMode === 'admin' && authStore.isPermanentPrimary ? teacher.emailPlaintext : null"
+                  />
                 </div>
               </div>
               <span

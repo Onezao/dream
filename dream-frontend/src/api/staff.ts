@@ -104,6 +104,7 @@ export interface TeacherProfileDto {
   classinQrKey: string | null;
   resignationDate: string | null;
   emailMasked?: string | null;
+  emailPlaintext?: string | null;
   monitorDisplayName?: string | null;
   priceTierPoints?: number | null;
   priceTierIcon?: string | null;
@@ -165,6 +166,7 @@ export interface MonitorProfileDto {
   isPlatformDirect?: boolean;
   displayName: string;
   emailMasked?: string | null;
+  emailPlaintext?: string | null;
   phone: string | null;
   wechatQrKey: string | null;
   handoverFrozenAt: string | null;

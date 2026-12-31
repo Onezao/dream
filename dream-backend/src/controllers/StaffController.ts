@@ -17,7 +17,7 @@ import {
   TeacherService,
   UpdateTeacherProfileInput,
 } from '@topeetop/dream-core';
-import type { AuthUser } from '../middlewares/auth.middleware.js';
+import { getIdentityContextService, type AuthUser } from '../middlewares/auth.middleware.js';
 import { AuthAccountAdapter } from '../adapters/authAccount.adapter.js';
 import { getConfig } from '../config/env.config.js';
 
@@ -78,6 +78,19 @@ export class StaffController {
       throw new ApiError('Authentication token is required', 401, 'UNAUTHORIZED');
     }
     return user;
+  }
+
+  /**
+   * Fail-closed permanent master admin check backed by a live DB read.
+   * Ordinary admins (403) or any identity service error degrade to `false`.
+   */
+  private async resolveIncludePlaintextEmail(accountId: string): Promise<boolean> {
+    try {
+      await getIdentityContextService().verifyPermanentMasterAdminFromDb(accountId);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   private resolveTraceId(request: FastifyRequest): string | undefined {
@@ -266,9 +279,14 @@ export class StaffController {
   // Admin Teacher Management
   // ==========================================
 
-  listAdminTeachers = async (_request: FastifyRequest, reply: FastifyReply): Promise<void> => {
-    const list = await this.teacherService.listAdminTeachers();
-    const data = list.map((item) => this.hydrateTeacherMediaUrls(item));
+  listAdminTeachers = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    const user = this.getAuthenticatedUser(request);
+    const includePlaintextEmail = await this.resolveIncludePlaintextEmail(user.id);
+    const list = await this.teacherService.listAdminTeachers({ includePlaintextEmail });
+    const projected = includePlaintextEmail
+      ? list
+      : list.map((item) => ({ ...item, emailPlaintext: null }));
+    const data = projected.map((item) => this.hydrateTeacherMediaUrls(item));
     return reply.status(200).send({ data });
   };
 
@@ -471,7 +489,13 @@ export class StaffController {
   listMonitorTeachers = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
     const monitorProfileId = this.getMonitorProfileId(request);
     const list = await this.teacherService.listMonitorTeachers(monitorProfileId);
-    const data = list.map((item) => this.hydrateTeacherMediaUrls(item));
+    const stripped = list.map((item) => {
+      const { emailPlaintext: _ignoredPlaintext, ...rest } = item as typeof item & {
+        emailPlaintext?: unknown;
+      };
+      return rest;
+    });
+    const data = stripped.map((item) => this.hydrateTeacherMediaUrls(item));
     return reply.status(200).send({ data });
   };
 
@@ -622,8 +646,13 @@ export class StaffController {
   // Admin Monitor Governance
   // ==========================================
 
-  listMonitors = async (_request: FastifyRequest, reply: FastifyReply): Promise<void> => {
-    const data = await this.monitorService.listMonitors();
+  listMonitors = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    const user = this.getAuthenticatedUser(request);
+    const includePlaintextEmail = await this.resolveIncludePlaintextEmail(user.id);
+    const list = await this.monitorService.listMonitors({ includePlaintextEmail });
+    const data = includePlaintextEmail
+      ? list
+      : list.map((item) => ({ ...item, emailPlaintext: null }));
     return reply.status(200).send({ data });
   };
 
