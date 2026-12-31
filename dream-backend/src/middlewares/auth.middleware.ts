@@ -263,13 +263,18 @@ export async function verifyActiveAccount(
     throw new ApiError('Unable to verify account status', 503, 'AUTH_SERVICE_UNAVAILABLE');
   }
 
-  const payload = (await response.json()) as {
+  let payload: {
     user?: {
       id?: string;
       banned_until?: string | Date | null;
       deleted_at?: string | Date | null;
     };
   };
+  try {
+    payload = (await response.json()) as typeof payload;
+  } catch {
+    throw new ApiError('Authentication service unavailable', 503, 'AUTH_SERVICE_UNAVAILABLE');
+  }
 
   const user = payload?.user;
   if (!user) {

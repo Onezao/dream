@@ -372,6 +372,61 @@ describe('Auth Middleware, JWKS & /me/* Routes Integration Tests', () => {
         errorCode: 'UNAUTHORIZED',
       });
     });
+
+    it('should map response.json() TimeoutError to 503 AUTH_SERVICE_UNAVAILABLE', async () => {
+      const timeoutError = Object.assign(
+        new Error('The operation was aborted due to timeout'),
+        { name: 'TimeoutError' }
+      );
+      global.fetch = jest.fn().mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: jest.fn().mockRejectedValueOnce(timeoutError),
+      } as unknown as Response);
+
+      const req = {
+        headers: { authorization: 'Bearer valid-jwt' },
+      } as unknown as FastifyRequest;
+
+      await expect(verifyActiveAccount(req, {} as FastifyReply)).rejects.toMatchObject({
+        statusCode: 503,
+        errorCode: 'AUTH_SERVICE_UNAVAILABLE',
+      });
+    });
+
+    it('should map response.json() SyntaxError (malformed body) to 503 AUTH_SERVICE_UNAVAILABLE', async () => {
+      global.fetch = jest.fn().mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: jest.fn().mockRejectedValueOnce(new SyntaxError('Unexpected token < in JSON')),
+      } as unknown as Response);
+
+      const req = {
+        headers: { authorization: 'Bearer valid-jwt' },
+      } as unknown as FastifyRequest;
+
+      await expect(verifyActiveAccount(req, {} as FastifyReply)).rejects.toMatchObject({
+        statusCode: 503,
+        errorCode: 'AUTH_SERVICE_UNAVAILABLE',
+      });
+    });
+
+    it('should map fetch TimeoutError rejection to 503 AUTH_SERVICE_UNAVAILABLE', async () => {
+      const timeoutError = Object.assign(
+        new Error('The operation was aborted due to timeout'),
+        { name: 'TimeoutError' }
+      );
+      global.fetch = jest.fn().mockRejectedValueOnce(timeoutError);
+
+      const req = {
+        headers: { authorization: 'Bearer valid-jwt' },
+      } as unknown as FastifyRequest;
+
+      await expect(verifyActiveAccount(req, {} as FastifyReply)).rejects.toMatchObject({
+        statusCode: 503,
+        errorCode: 'AUTH_SERVICE_UNAVAILABLE',
+      });
+    });
   });
 
   describe('5. Real RS256 JWT Verification & Auth-Core / JWKS Plugin Mount', () => {
