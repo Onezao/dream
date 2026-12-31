@@ -221,7 +221,7 @@ describe('TodayDispatch Pure Logic & UI Contract', () => {
       expect(searchedAll.map((c) => c.key)).toEqual(['tch_3']);
     });
 
-    it('sorts anomaly columns ascending by earliestAbnormalSlot', () => {
+    it('sorts anomaly columns by tier then earliest slot in that tier', () => {
       const anomalyCols = buildDispatchColumns({
         dispatch,
         viewMode: 'TEACHER',
@@ -229,7 +229,8 @@ describe('TodayDispatch Pure Logic & UI Contract', () => {
         onlyAnomaly: true,
         keyword: '',
       });
-      expect(anomalyCols.map((c) => c.key)).toEqual(['tch_3', 'tch_1']);
+      // tch_1 has PENDING_REASSIGN (tier 1) vs tch_3 fallback abnormalCount (tier 3)
+      expect(anomalyCols.map((c) => c.key)).toEqual(['tch_1', 'tch_3']);
     });
 
     it('merges student and class columns in STUDENT_CLASS mode', () => {
@@ -451,6 +452,7 @@ describe('TodayDispatch Pure Logic & UI Contract', () => {
         'dispatch.scopeAll',
         'dispatch.emptyAnomalyToday',
         'dispatch.emptySearch',
+        'dispatch.emptyNormalBrowse',
         'dispatch.compareEmpty',
         'dispatch.sheet.btnAttendanceDisabled',
         'dispatch.sheet.btnAnomalyRefund',

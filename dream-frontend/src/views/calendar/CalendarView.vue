@@ -568,6 +568,46 @@ const isSelectedCellStaffPendingReassign = computed(() => {
   return true;
 });
 
+const selectedCellStudentQuickLinkId = computed<string | null>(() => {
+  const cell = selectedCell.value;
+  if (!cell) return null;
+  return (
+    cell.studentProfileId ||
+    (calendarStore.viewKind === 'STUDENT' ? calendarStore.targetId : null) ||
+    null
+  );
+});
+
+const canNavigateStudentQuickLinks = computed(() => {
+  const cell = selectedCell.value;
+  if (!cell || !isStaff.value || isFamilyTabMode.value) return false;
+  if (cell.classId || calendarStore.viewKind === 'GROUP_CLASS') return false;
+  const sid = selectedCellStudentQuickLinkId.value;
+  if (!sid) return false;
+  if (isAdmin.value) return true;
+  if (calendarStore.viewKind === 'STUDENT') return true;
+  return Boolean(
+    myMonitorProfileId.value &&
+      cell.monitorProfileId === myMonitorProfileId.value &&
+      !cell.isReadOnly
+  );
+});
+
+function goToSelectedStudentProfile(): void {
+  const sid = selectedCellStudentQuickLinkId.value;
+  if (!sid) return;
+  void router.push(`/${isAdmin.value ? 'admin' : 'monitor'}/students/${sid}`);
+}
+
+function goToSelectedStudentSchedule(): void {
+  const sid = selectedCellStudentQuickLinkId.value;
+  if (!sid) return;
+  void router.push({
+    path: '/calendar',
+    query: { studentProfileId: sid, from: 'students' },
+  });
+}
+
 const step2TeacherName = computed(() => {
   if (calendarStore.grid?.teacherMeta?.displayName) {
     return calendarStore.grid.teacherMeta.displayName;
@@ -5190,11 +5230,37 @@ onMounted(() => {
           </div>
           <div
             v-if="selectedCell.studentNickname || selectedCell.studentEnglishName"
-            data-testid="calendar-cell-full-student-name"
-            class="mt-0.5 break-words text-[12px] font-semibold text-slate-800"
+            class="mt-0.5 flex flex-wrap items-center justify-between gap-2"
           >
-            {{ t('calendar.detailFullStudentLabel') }}:
-            {{ selectedCell.studentNickname || selectedCell.studentEnglishName }}
+            <div
+              data-testid="calendar-cell-full-student-name"
+              class="min-w-0 break-words text-[12px] font-semibold text-slate-800"
+            >
+              {{ t('calendar.detailFullStudentLabel') }}:
+              {{ selectedCell.studentNickname || selectedCell.studentEnglishName }}
+            </div>
+            <div
+              v-if="canNavigateStudentQuickLinks"
+              class="flex shrink-0 items-center gap-2 text-[11px] font-semibold"
+            >
+              <button
+                type="button"
+                data-testid="calendar-cell-view-profile-link"
+                class="text-indigo-600 transition hover:text-indigo-800"
+                @click="goToSelectedStudentProfile"
+              >
+                {{ t('calendar.summaryViewProfile') }}
+              </button>
+              <button
+                v-if="calendarStore.viewKind !== 'STUDENT'"
+                type="button"
+                data-testid="calendar-cell-view-schedule-link"
+                class="text-indigo-600 transition hover:text-indigo-800"
+                @click="goToSelectedStudentSchedule"
+              >
+                {{ t('calendar.summaryViewSchedule') }}
+              </button>
+            </div>
           </div>
           <div
             v-if="selectedCell.originalTeacherName || selectedCell.currentTeacherName"
@@ -5423,7 +5489,7 @@ onMounted(() => {
           </div>
 
           <DreamFormInput
-            v-if="!isSelectedCellStaffPendingReassign"
+            v-if="!selectedCell.timeslotId"
             v-model="overrideReason"
             :label="t('calendar.overrideReasonLabel')"
             :placeholder="t('calendar.overrideReasonLabel')"
@@ -5528,6 +5594,7 @@ onMounted(() => {
             selectedCell.studentProfileId ||
             (calendarStore.viewKind === 'STUDENT' ? calendarStore.targetId : null)
           "
+          :student-nickname="selectedCell.studentNickname || selectedCell.studentEnglishName || null"
           :is-group="Boolean(selectedCell.classId || calendarStore.viewKind === 'GROUP_CLASS')"
           :is-parent-only="isParentOnly || isFamilyTabMode"
           :is-teacher-only="isTeacherScheduleMode"
@@ -5546,7 +5613,7 @@ onMounted(() => {
           :can-anomaly-refund="Boolean(selectedCell.canAnomalyRefund)"
           :attendance-mark="selectedCell.attendanceMark ?? null"
           :is-near-under-3h="Boolean(selectedCell.isNearUnder3h)"
-          :is-cross-group-rescue="Boolean(selectedCell.isNearUnder3h)"
+          :is-cross-group-rescue="Boolean(isStaff && !isAdmin && !isFamilyTabMode && selectedCell.isNearUnder3h && (selectedCell.monitorProfileId ? selectedCell.monitorProfileId !== myMonitorProfileId : calendarStore.viewKind === 'TEACHER' && calendarStore.grid?.teacherMeta?.monitorProfileId !== myMonitorProfileId))"
           :my-monitor-profile-id="myMonitorProfileId"
           :can-grid-move="calendarStore.viewKind === 'TEACHER' || calendarStore.viewKind === 'GROUP_CLASS' || Boolean(selectedCell.originalTeacherId)"
           :color="selectedCell.color"

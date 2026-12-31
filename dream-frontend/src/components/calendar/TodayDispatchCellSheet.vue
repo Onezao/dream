@@ -37,6 +37,7 @@ import { executeAnomalyRefund, type AnomalyResponsibility } from '../../api/fina
 import { parseApiFormError } from '../../utils/apiError';
 import { extractPostStartConfirmDetails } from '../../utils/slotExpiry';
 import PostStartConfirmModal from './PostStartConfirmModal.vue';
+import ConsecutiveLessonsBar, { type ConsecutiveLessonItem } from './ConsecutiveLessonsBar.vue';
 import {
   addMinutesToHm,
   getWeekdayLabel,
@@ -45,6 +46,7 @@ import {
 
 type ActivePanel =
   | 'NONE'
+  | 'MOVE'
   | 'ONE_STEP_SUB'
   | 'LEAVE_1V1'
   | 'TEACHER_LEAVE'
@@ -203,6 +205,23 @@ const isCrossRescue = computed(
 );
 const isCrossReadonly = computed(() => isCrossOther.value && !isCrossRescue.value);
 
+const canNavigateStudentQuickLinks = computed(
+  () =>
+    !isGroup.value &&
+    Boolean(props.cell?.studentProfileId) &&
+    (props.isAdmin || (isOwnOwner.value && !isCrossReadonly.value))
+);
+
+const showSummaryScheduleQuickLink = computed(
+  () =>
+    canNavigateStudentQuickLinks.value &&
+    !(
+      props.viewMode === 'STUDENT_CLASS' &&
+      props.cell?.studentProfileId &&
+      router.currentRoute.value.query.studentProfileId === props.cell.studentProfileId
+    )
+);
+
 const started = computed(() => {
   if (!props.cell) return false;
   if (isYesterday.value) return true;
@@ -231,6 +250,74 @@ const selectedCells = computed<TodayDispatchCellDto[]>(() => {
 const effectiveTimeslotIds = computed<string[]>(() =>
   selectedCells.value.map((c) => c.timeslotId).filter((id): id is string => Boolean(id))
 );
+
+const consecutiveBarItems = computed<ConsecutiveLessonItem[]>(() =>
+  selectableCells.value
+    .filter((c): c is TodayDispatchCellDto & { timeslotId: string } => Boolean(c.timeslotId))
+    .map((c) => ({
+      id: c.timeslotId,
+      startHm: c.slotStartAt,
+      endHm: c.slotEndAt,
+      statusLabel: c.isNearUnder3h
+        ? '⚡ <3h'
+        : c.leaveState === 'PENDING_REASSIGN'
+          ? t('dispatch.cellPendingSub')
+          : t(`dispatch.statuses.${c.status || 'SCHEDULED'}`),
+    }))
+);
+
+function handleConsecutiveSelectionUpdate(ids: string[]): void {
+  if (ids.length > 0) {
+    selectedTimeslotIds.value = ids;
+  }
+}
+
+const activePanelSupportsMultiSlot = computed(() =>
+  ['LEAVE_1V1', 'ONE_STEP_SUB', 'REVOKE_SUB', 'TEACHER_LEAVE', 'MOVE'].includes(
+    activePanel.value
+  )
+);
+
+const activePanelTitle = computed(() => {
+  switch (activePanel.value) {
+    case 'MOVE':
+      return isGroup.value
+        ? t('dispatch.sheet.sameDayGroupMoveTitle')
+        : t('m3b.drawer.sameTeacherMove');
+    case 'LEAVE_1V1':
+      return t('dispatch.sheet.btnProxyStudentLeave', {
+        name: props.cell?.studentNickname || t('dispatch.studentFallback'),
+      });
+    case 'ONE_STEP_SUB':
+      return isGroup.value
+        ? t('dispatch.sheet.btnGroupSubPause')
+        : t('dispatch.sheet.btnSubAndLeave');
+    case 'REVOKE_SUB':
+      return t('dispatch.sheet.btnRevokeSub');
+    case 'CHANGE_STUDENT':
+      return t('dispatch.sheet.btnChangeStudent');
+    case 'TEACHER_LEAVE':
+      return t('dispatch.sheet.btnProxyTeacherLeave');
+    case 'ATTENDANCE':
+      return t('dispatch.sheet.btnAttendance');
+    case 'ANOMALY_REFUND':
+      return t('dispatch.sheet.btnAnomalyRefund');
+    default:
+      return '';
+  }
+});
+
+const hasStreamlinedSecondaryActions = computed(() => {
+  const c = props.cell;
+  if (!c) return false;
+  if (c.status === 'SCHEDULED') {
+    const hasChangeStudent = !isGroup.value && !isCrossRescue.value;
+    const hasTeacherLeave = !isPendingSub.value && !isSubbed.value;
+    const hasAttendance = started.value;
+    return hasChangeStudent || hasTeacherLeave || hasAttendance;
+  }
+  return started.value && Boolean(c.canAnomalyRefund);
+});
 
 const hasUnder24hSelected = computed(() =>
   selectedCells.value.some((c) => {
@@ -430,23 +517,6 @@ watch(
   { immediate: true }
 );
 
-function selectConsecutiveCount(count: number): void {
-  const slice = selectableCells.value.slice(0, count);
-  selectedTimeslotIds.value = slice
-    .map((c) => c.timeslotId)
-    .filter((id): id is string => Boolean(id));
-}
-
-function toggleCellSelection(timeslotId: string): void {
-  const exists = selectedTimeslotIds.value.includes(timeslotId);
-  if (exists) {
-    if (selectedTimeslotIds.value.length <= 1) return;
-    selectedTimeslotIds.value = selectedTimeslotIds.value.filter((id) => id !== timeslotId);
-  } else {
-    selectedTimeslotIds.value = [...selectedTimeslotIds.value, timeslotId];
-  }
-}
-
 function openPanel(panel: ActivePanel): void {
   modalError.value = '';
   activePanel.value = activePanel.value === panel ? 'NONE' : panel;
@@ -501,6 +571,14 @@ function handleStartGridMove(): void {
     isGroup: isGroup.value,
     count: effectiveTimeslotIds.value.length,
   });
+}
+
+function handleMoveButtonClick(): void {
+  if (props.viewMode === 'TEACHER' && props.sameDayFreeSlots.length > 0) {
+    handleStartGridMove();
+  } else {
+    openPanel('MOVE');
+  }
 }
 
 async function handleQuickSameDayMove(
@@ -823,6 +901,13 @@ function goWeekCalendar(kind: 'TEACHER' | 'STUDENT' | 'GROUP'): void {
   void router.push({ path: '/calendar', query: { classId, fromTab: 'ops' } });
 }
 
+function goStudentProfile(): void {
+  const studentProfileId = props.cell?.studentProfileId;
+  if (!studentProfileId) return;
+  emit('update:visible', false);
+  void router.push(`/${props.isAdmin ? 'admin' : 'monitor'}/students/${studentProfileId}`);
+}
+
 function goClassDetail(): void {
   emit('update:visible', false);
   void router.push(props.isAdmin ? '/admin/classes' : '/monitor/classes');
@@ -950,72 +1035,27 @@ function goOrderDetail(): void {
           >
             {{ contextDetailLine }}
           </p>
-        </div>
-
-        <!-- Layer 1: Consecutive 1..4 Multi-Select -->
-        <div
-          v-if="
-            selectableCells.length > 1 &&
-            dayOffset >= 0 &&
-            !isCrossReadonly &&
-            cell.status === 'SCHEDULED'
-          "
-          data-testid="sheet-consecutive-section"
-          class="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 space-y-2"
-        >
-          <div class="text-[12px] font-bold text-slate-800">
-            {{
-              t('dispatch.sheet.consecutiveLabel', {
-                selected: selectedTimeslotIds.length,
-                total: selectableCells.length,
-              })
-            }}
-          </div>
-          <div class="flex flex-wrap gap-1.5">
+          <div
+            v-if="canNavigateStudentQuickLinks"
+            class="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] font-bold"
+          >
             <button
-              v-for="idx in selectableCells.length"
-              :key="`consec-pill-${idx}`"
               type="button"
-              :class="[
-                'h-7 rounded-full px-2.5 text-[11px] font-bold transition',
-                selectedTimeslotIds.length === idx
-                  ? 'bg-slate-900 text-white'
-                  : 'border border-slate-200 bg-white text-slate-700',
-              ]"
-              @click="selectConsecutiveCount(idx)"
+              data-testid="dispatch-cell-view-profile-link"
+              class="text-indigo-700 hover:underline"
+              @click="goStudentProfile"
             >
-              {{
-                idx === 1
-                  ? t('dispatch.sheet.consecutiveSingle')
-                  : t('dispatch.sheet.consecutiveN', { n: idx })
-              }}
+              {{ t('calendar.summaryViewProfile') }}
             </button>
-          </div>
-          <div class="space-y-1">
-            <label
-              v-for="c in selectableCells"
-              :key="`consec-row-${c.timeslotId}`"
-              class="flex cursor-pointer items-center justify-between rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[12px]"
+            <button
+              v-if="showSummaryScheduleQuickLink"
+              type="button"
+              data-testid="dispatch-cell-view-schedule-link"
+              class="text-indigo-700 hover:underline"
+              @click="goWeekCalendar('STUDENT')"
             >
-              <span class="flex items-center gap-2 font-mono font-semibold text-slate-800">
-                <input
-                  type="checkbox"
-                  :checked="Boolean(c.timeslotId && selectedTimeslotIds.includes(c.timeslotId))"
-                  class="h-4 w-4 rounded border-slate-300 text-indigo-600"
-                  @change="c.timeslotId && toggleCellSelection(c.timeslotId)"
-                />
-                <span>{{ c.slotStartAt }}-{{ c.slotEndAt }}</span>
-              </span>
-              <span class="text-[11px] font-medium text-slate-600">
-                {{
-                  c.isNearUnder3h
-                    ? '⚡ <3h'
-                    : c.leaveState === 'PENDING_REASSIGN'
-                      ? t('dispatch.cellPendingSub')
-                      : t(`dispatch.statuses.${c.status || 'SCHEDULED'}`)
-                }}
-              </span>
-            </label>
+              {{ t('calendar.summaryViewSchedule') }}
+            </button>
           </div>
         </div>
 
@@ -1044,7 +1084,7 @@ function goOrderDetail(): void {
 
         <!-- Inline Ranked Candidates when RED_LEAVE_PENDING -->
         <div
-          v-if="isPendingSub && !isYesterday && !isCrossReadonly && activePanel !== 'ONE_STEP_SUB'"
+          v-if="isPendingSub && !isYesterday && !isCrossReadonly && activePanel === 'NONE'"
           class="rounded-xl border border-slate-300 bg-slate-50/70 p-2.5 space-y-2"
         >
           <div class="flex items-center justify-between gap-2">
@@ -1206,176 +1246,315 @@ function goOrderDetail(): void {
         <!-- ACTIVE OWNER / ADMIN / <3H RESCUE ACTIONS (dayOffset >= 0)       -->
         <!-- ================================================================ -->
         <template v-else>
-          <!-- Same-day free slot quick-move pills -->
+          <!-- 3-Tier Streamlined Entry View (activePanel === 'NONE') -->
           <div
-            v-if="cell.status === 'SCHEDULED' && (sameDayFreeSlots.length > 0 || viewMode === 'TEACHER')"
-            class="rounded-xl border border-emerald-200 bg-emerald-50/70 p-2.5 space-y-1.5"
+            v-if="activePanel === 'NONE'"
+            data-testid="dispatch-streamlined-entry"
+            class="space-y-3"
           >
-            <div class="flex items-center justify-between gap-2 text-[12px]">
-              <span class="font-bold text-emerald-900">
-                {{
-                  isGroup
-                    ? t('dispatch.sheet.sameDayGroupMoveTitle')
-                    : t('dispatch.sheet.sameDayMoveTitle')
-                }}
-              </span>
-              <button
-                type="button"
-                class="font-semibold text-indigo-700 underline"
-                @click="goWeekCalendar(isGroup && !isCrossRescue ? 'GROUP' : 'TEACHER')"
-              >
-                {{
-                  isGroup && !isCrossRescue
-                    ? t('dispatch.sheet.crossDayClassLink')
-                    : t('dispatch.sheet.crossDayTeacherLink')
-                }}
-              </button>
+            <ConsecutiveLessonsBar
+              v-if="consecutiveBarItems.length > 1 && cell.status === 'SCHEDULED'"
+              :items="consecutiveBarItems"
+              :model-value="effectiveTimeslotIds"
+              :anchor-id="cell.timeslotId ?? undefined"
+              @update:model-value="handleConsecutiveSelectionUpdate"
+            />
+
+            <!-- Primary Actions Section -->
+            <div
+              v-if="cell.status === 'SCHEDULED'"
+              data-testid="dispatch-streamlined-primary"
+              class="space-y-2"
+            >
+              <div class="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+                {{ t('m3b.drawer.sectionPrimary') }}
+              </div>
+              <template v-if="!isGroup">
+                <template v-if="isPendingSub">
+                  <div class="grid grid-cols-2 gap-2">
+                    <DreamButton
+                      variant="primary"
+                      size="sm"
+                      data-testid="dispatch-btn-one-step-sub"
+                      @click="openPanel('ONE_STEP_SUB')"
+                    >
+                      {{ t('dispatch.sheet.oneStepAssignAction') }}
+                    </DreamButton>
+                    <DreamButton
+                      variant="secondary"
+                      size="sm"
+                      data-testid="dispatch-btn-move"
+                      @click="handleMoveButtonClick"
+                    >
+                      {{ t('m3b.drawer.sameTeacherMove') }}
+                    </DreamButton>
+                  </div>
+                </template>
+                <template v-else>
+                  <div class="grid grid-cols-2 gap-2">
+                    <DreamButton
+                      variant="secondary"
+                      size="sm"
+                      data-testid="dispatch-btn-move"
+                      @click="handleMoveButtonClick"
+                    >
+                      {{ t('m3b.drawer.sameTeacherMove') }}
+                    </DreamButton>
+                    <DreamButton
+                      variant="secondary"
+                      size="sm"
+                      data-testid="dispatch-btn-leave-1v1"
+                      @click="openPanel('LEAVE_1V1')"
+                    >
+                      {{
+                        t('dispatch.sheet.btnProxyStudentLeave', {
+                          name: cell.studentNickname || t('dispatch.studentFallback'),
+                        })
+                      }}
+                    </DreamButton>
+                  </div>
+                  <DreamButton
+                    v-if="isSubbed && cell.ticketId"
+                    variant="danger"
+                    size="sm"
+                    block
+                    data-testid="dispatch-btn-revoke-sub"
+                    @click="openPanel('REVOKE_SUB')"
+                  >
+                    {{ t('dispatch.sheet.btnRevokeSub') }}
+                  </DreamButton>
+                  <DreamButton
+                    v-else
+                    variant="primary"
+                    size="sm"
+                    block
+                    data-testid="dispatch-btn-one-step-sub"
+                    @click="openPanel('ONE_STEP_SUB')"
+                  >
+                    {{ t('dispatch.sheet.btnSubAndLeave') }}
+                  </DreamButton>
+                </template>
+              </template>
+              <template v-else>
+                <div class="grid grid-cols-2 gap-2">
+                  <DreamButton
+                    variant="secondary"
+                    size="sm"
+                    data-testid="dispatch-btn-move"
+                    @click="handleMoveButtonClick"
+                  >
+                    {{ t('m3b.drawer.sameTeacherMove') }}
+                  </DreamButton>
+                  <DreamButton
+                    v-if="isSubbed && cell.ticketId"
+                    variant="danger"
+                    size="sm"
+                    data-testid="dispatch-btn-revoke-sub"
+                    @click="openPanel('REVOKE_SUB')"
+                  >
+                    {{ t('dispatch.sheet.btnRevokeSub') }}
+                  </DreamButton>
+                  <DreamButton
+                    v-else
+                    variant="primary"
+                    size="sm"
+                    data-testid="dispatch-btn-one-step-sub"
+                    @click="openPanel('ONE_STEP_SUB')"
+                  >
+                    {{ t('dispatch.sheet.btnGroupSubPause') }}
+                  </DreamButton>
+                </div>
+              </template>
             </div>
-            <div v-if="sameDayFreeSlots.length > 0" class="flex flex-wrap gap-1">
+
+            <!-- Secondary Actions Section -->
+            <div
+              v-if="hasStreamlinedSecondaryActions"
+              data-testid="dispatch-streamlined-secondary"
+              class="space-y-2"
+            >
+              <div class="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+                {{ t('m3b.drawer.sectionSecondary') }}
+              </div>
+              <div class="flex flex-wrap gap-2">
+                <DreamButton
+                  v-if="!isGroup && !isCrossRescue && cell.status === 'SCHEDULED'"
+                  variant="secondary"
+                  size="sm"
+                  data-testid="dispatch-btn-change-student"
+                  @click="openPanel('CHANGE_STUDENT')"
+                >
+                  {{ t('dispatch.sheet.btnChangeStudent') }}
+                </DreamButton>
+                <DreamButton
+                  v-if="cell.status === 'SCHEDULED' && !isPendingSub && !isSubbed"
+                  variant="secondary"
+                  size="sm"
+                  data-testid="dispatch-btn-teacher-leave"
+                  @click="openPanel('TEACHER_LEAVE')"
+                >
+                  {{ t('dispatch.sheet.btnProxyTeacherLeave') }}
+                </DreamButton>
+                <DreamButton
+                  v-if="started"
+                  variant="secondary"
+                  size="sm"
+                  data-testid="dispatch-btn-attendance"
+                  @click="openPanel('ATTENDANCE')"
+                >
+                  {{ t('dispatch.sheet.btnAttendance') }}
+                </DreamButton>
+                <DreamButton
+                  v-if="started && cell.status !== 'SCHEDULED' && cell.canAnomalyRefund"
+                  variant="danger"
+                  size="sm"
+                  data-testid="dispatch-btn-anomaly-refund"
+                  @click="openPanel('ANOMALY_REFUND')"
+                >
+                  {{ t('dispatch.sheet.btnAnomalyRefund') }}
+                </DreamButton>
+              </div>
+            </div>
+
+            <!-- Danger Footer (Unschedule Oops Link) -->
+            <div
+              v-if="cell.status === 'SCHEDULED'"
+              class="border-t border-slate-200 pt-2.5 text-center"
+            >
               <button
-                v-for="freeSlot in sameDayFreeSlots"
-                :key="`quick-move-${freeSlot}`"
                 type="button"
+                data-testid="dispatch-btn-unschedule-oops"
                 :disabled="submitting"
-                class="h-7 rounded-lg border border-emerald-300 bg-white px-2 text-[12px] font-bold text-emerald-800 hover:bg-emerald-100"
-                @click="handleQuickSameDayMove(freeSlot)"
-              >
-                {{ freeSlot }}
-              </button>
-            </div>
-            <p v-else class="text-[11px] font-medium text-slate-600">
-              {{ t('dispatch.sheet.noSameDayFree') }}
-            </p>
-            <button
-              v-if="viewMode === 'TEACHER' && sameDayFreeSlots.length > 0"
-              type="button"
-              class="text-[11px] font-semibold text-indigo-700 hover:underline"
-              @click="handleStartGridMove"
-            >
-              {{ t('dispatch.sheet.pickOnGridMove') }}
-            </button>
-          </div>
-
-          <!-- Layer 2 + Layer 3 Grid -->
-          <div class="grid grid-cols-2 gap-1.5">
-            <!-- Sub / Revoke Sub -->
-            <template v-if="cell.status === 'SCHEDULED'">
-              <DreamButton
-                v-if="isSubbed && cell.ticketId"
-                variant="danger"
-                @click="openPanel('REVOKE_SUB')"
-              >
-                {{ t('dispatch.sheet.btnRevokeSub') }}
-              </DreamButton>
-              <DreamButton
-                v-else
-                variant="secondary"
-                @click="openPanel('ONE_STEP_SUB')"
+                class="text-[12px] font-semibold text-rose-600 transition hover:text-rose-800 disabled:opacity-50"
+                @click="promptUnschedule()"
               >
                 {{
                   isGroup
-                    ? t('dispatch.sheet.btnGroupSubPause')
-                    : t('dispatch.sheet.btnSubAndLeave')
+                    ? t('m3b.drawer.unscheduleOopsGroup')
+                    : t('m3b.drawer.unscheduleOops')
                 }}
-              </DreamButton>
+              </button>
+            </div>
 
-              <!-- Proxy Student Leave (1v1 ONLY - physically hidden for GROUP) -->
+            <!-- Week Calendar & Class Navigation Links (Entry View only) -->
+            <div data-testid="dispatch-entry-nav-links" class="grid grid-cols-2 gap-1.5">
               <DreamButton
-                v-if="!isGroup"
+                v-if="cell.originalTeacherId || cell.currentTeacherId"
                 variant="secondary"
-                @click="openPanel('LEAVE_1V1')"
+                @click="goWeekCalendar('TEACHER')"
               >
-                {{
-                  t('dispatch.sheet.btnProxyStudentLeave', {
-                    name: cell.studentNickname || t('dispatch.studentFallback'),
-                  })
-                }}
+                {{ t('dispatch.sheet.linkTeacherSchedule') }}
               </DreamButton>
-
-              <!-- Proxy Teacher Leave -->
               <DreamButton
-                v-if="!isPendingSub && !isSubbed"
+                v-if="!isGroup && cell.studentProfileId"
                 variant="secondary"
-                @click="openPanel('TEACHER_LEAVE')"
+                @click="goWeekCalendar('STUDENT')"
               >
-                {{ t('dispatch.sheet.btnProxyTeacherLeave') }}
+                {{ t('dispatch.sheet.linkStudentSchedule') }}
               </DreamButton>
-            </template>
-
-            <!-- Attendance / Exception (disabled before lesson starts) -->
-            <DreamButton
-              variant="secondary"
-              :disabled="!started"
-              @click="openPanel('ATTENDANCE')"
-            >
-              {{
-                started
-                  ? t('dispatch.sheet.btnAttendance')
-                  : t('dispatch.sheet.btnAttendanceDisabled')
-              }}
-            </DreamButton>
-
-            <!-- Change Student (1v1 ONLY & NOT cross-group rescue) -->
-            <DreamButton
-              v-if="!isGroup && !isCrossRescue && cell.status === 'SCHEDULED'"
-              variant="secondary"
-              @click="openPanel('CHANGE_STUDENT')"
-            >
-              {{ t('dispatch.sheet.btnChangeStudent') }}
-            </DreamButton>
-
-            <!-- Layer 3 Mutually Exclusive: Unschedule (<started) OR Anomaly Refund (>=started & canAnomalyRefund) -->
-            <DreamButton
-              v-if="!started && cell.status === 'SCHEDULED'"
-              variant="danger"
-              :loading="submitting"
-              @click="promptUnschedule()"
-            >
-              {{
-                isGroup
-                  ? t('dispatch.sheet.btnGroupUnschedule')
-                  : t('dispatch.sheet.btnUnschedule')
-              }}
-            </DreamButton>
-            <DreamButton
-              v-else-if="started && cell.canAnomalyRefund"
-              variant="danger"
-              @click="openPanel('ANOMALY_REFUND')"
-            >
-              {{ t('dispatch.sheet.btnAnomalyRefund') }}
-            </DreamButton>
+              <template v-if="isGroup && !isCrossRescue && cell.classId">
+                <DreamButton variant="secondary" @click="goClassDetail">
+                  {{ t('dispatch.sheet.linkClassDetail') }}
+                </DreamButton>
+                <DreamButton variant="secondary" @click="goWeekCalendar('GROUP')">
+                  {{ t('dispatch.sheet.linkClassSchedule') }}
+                </DreamButton>
+              </template>
+            </div>
           </div>
 
-          <!-- Week Calendar & Class Navigation Links -->
-          <div class="grid grid-cols-2 gap-1.5">
-            <DreamButton
-              v-if="cell.originalTeacherId || cell.currentTeacherId"
-              variant="secondary"
-              @click="goWeekCalendar('TEACHER')"
+          <!-- Focused Sub-Panel Header (replaces entry buttons when activePanel !== 'NONE') -->
+          <div
+            v-else
+            data-testid="dispatch-subpanel-header-wrap"
+            class="space-y-2"
+          >
+            <div
+              data-testid="dispatch-subpanel-header"
+              class="sticky top-0 z-10 flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white/95 px-2.5 py-2 backdrop-blur"
             >
-              {{ t('dispatch.sheet.linkTeacherSchedule') }}
-            </DreamButton>
-            <DreamButton
-              v-if="!isGroup && cell.studentProfileId"
-              variant="secondary"
-              @click="goWeekCalendar('STUDENT')"
-            >
-              {{ t('dispatch.sheet.linkStudentSchedule') }}
-            </DreamButton>
-            <template v-if="isGroup && !isCrossRescue && cell.classId">
-              <DreamButton variant="secondary" @click="goClassDetail">
-                {{ t('dispatch.sheet.linkClassDetail') }}
-              </DreamButton>
-              <DreamButton variant="secondary" @click="goWeekCalendar('GROUP')">
-                {{ t('dispatch.sheet.linkClassSchedule') }}
-              </DreamButton>
-            </template>
+              <button
+                type="button"
+                data-testid="dispatch-subpanel-back-btn"
+                class="shrink-0 text-[12px] font-bold text-indigo-600 transition hover:text-indigo-800"
+                @click="activePanel = 'NONE'"
+              >
+                ‹ {{ t('m3b.drawer.backToActions') }}
+              </button>
+              <span class="truncate text-[12px] font-bold text-slate-900">
+                {{ activePanelTitle }}
+              </span>
+            </div>
+            <ConsecutiveLessonsBar
+              v-if="
+                consecutiveBarItems.length > 1 &&
+                cell.status === 'SCHEDULED' &&
+                activePanelSupportsMultiSlot
+              "
+              compact
+              :items="consecutiveBarItems"
+              :model-value="effectiveTimeslotIds"
+              :anchor-id="cell.timeslotId ?? undefined"
+              @update:model-value="handleConsecutiveSelectionUpdate"
+            />
           </div>
         </template>
 
         <!-- ================================================================ -->
         <!-- EXPANDABLE SUB-PANELS                                            -->
         <!-- ================================================================ -->
+
+        <!-- Same-Teacher Move Sub-Panel -->
+        <div
+          v-if="activePanel === 'MOVE'"
+          data-testid="dispatch-move-subpanel"
+          class="space-y-2.5 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3"
+        >
+          <div class="flex items-center justify-between gap-2 text-[12px]">
+            <span class="font-bold text-emerald-900">
+              {{
+                isGroup
+                  ? t('dispatch.sheet.sameDayGroupMoveTitle')
+                  : t('dispatch.sheet.sameDayMoveTitle')
+              }}
+            </span>
+            <button
+              type="button"
+              data-testid="dispatch-move-crossday-link"
+              class="font-semibold text-indigo-700 underline"
+              @click="goWeekCalendar(isGroup && !isCrossRescue ? 'GROUP' : 'TEACHER')"
+            >
+              {{
+                isGroup && !isCrossRescue
+                  ? t('dispatch.sheet.crossDayClassLink')
+                  : t('dispatch.sheet.crossDayTeacherLink')
+              }}
+            </button>
+          </div>
+          <div v-if="sameDayFreeSlots.length > 0" class="flex flex-wrap gap-1.5">
+            <button
+              v-for="freeSlot in sameDayFreeSlots"
+              :key="`quick-move-${freeSlot}`"
+              type="button"
+              :disabled="submitting"
+              class="h-8 rounded-lg border border-emerald-300 bg-white px-2.5 text-[12px] font-bold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
+              @click="handleQuickSameDayMove(freeSlot)"
+            >
+              {{ freeSlot }}
+            </button>
+          </div>
+          <p v-else data-testid="dispatch-move-no-free" class="text-[12px] font-medium text-slate-600">
+            {{ t('dispatch.sheet.noSameDayFree') }}
+          </p>
+          <button
+            v-if="viewMode === 'TEACHER' && sameDayFreeSlots.length > 0"
+            type="button"
+            class="text-[11px] font-semibold text-indigo-700 hover:underline"
+            @click="handleStartGridMove"
+          >
+            {{ t('dispatch.sheet.pickOnGridMove') }}
+          </button>
+        </div>
 
         <!-- One-Step Substitution / Group Pause Panel -->
         <div

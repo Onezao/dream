@@ -10,6 +10,7 @@ import type {
   TodayDispatchTeacherColumnDto,
 } from '../api/calendar';
 import type { CandidateTeacherRankedItem } from '../api/substitution';
+import { isExpiredNoLessonSlot } from './slotExpiry';
 
 const UTC8_OFFSET_MS = 8 * 3600_000;
 const MS_PER_DAY = 24 * 3600_000;
@@ -39,6 +40,11 @@ export interface DispatchCompareState {
   timeslotIds?: string[];
 }
 
+export interface DispatchColumnAnomalyRank {
+  tier: 1 | 2 | 3 | 4;
+  earliestSlot: string;
+}
+
 export interface DispatchGridColumn {
   kind: 'TEACHER' | 'STUDENT' | 'CLASS';
   key: string;
@@ -53,6 +59,7 @@ export interface DispatchGridColumn {
   lessonCount: number;
   abnormalCount: number;
   earliestAbnormalSlot: string | null;
+  anomalyRank?: DispatchColumnAnomalyRank;
   cells: Record<string, TodayDispatchCellDto>;
   compareMeta?: DispatchCompareMeta | null;
 }
@@ -211,6 +218,100 @@ function countColumnLessons(cells: Record<string, TodayDispatchCellDto>): number
   return count;
 }
 
+const HOLD_CELL_COLORS = new Set<TodayDispatchCellColor>([
+  'RENEWAL_HOLD',
+  'PRE_SCHEDULE_FIXED_HOLD',
+  'PRE_SCHEDULE_TEMP_HOLD',
+]);
+
+/**
+ * Compute column anomaly priority tier (1 = pending reassign, 2 = emergency rescue / <3h,
+ * 3 = attendance anomaly, 4 = normal) and the earliest slot within that highest tier.
+ */
+export function computeColumnAnomalyRank(col: {
+  cells: Record<string, TodayDispatchCellDto>;
+  abnormalCount: number;
+  earliestAbnormalSlot: string | null;
+}): DispatchColumnAnomalyRank {
+  let bestTier: 1 | 2 | 3 | 4 = 4;
+  let earliestSlot = '99:99';
+
+  for (const cell of Object.values(col.cells)) {
+    if (cell.coveredByPrevSlot) continue;
+
+    let cellTier: 1 | 2 | 3 | null = null;
+    if (
+      cell.leaveState === 'PENDING_REASSIGN' ||
+      cell.color === 'RED_LEAVE_PENDING' ||
+      cell.anomalyType === 'PENDING_REASSIGN'
+    ) {
+      cellTier = 1;
+    } else if (
+      cell.anomalyType === 'EMERGENCY_RESCUE' ||
+      Boolean(cell.isNearUnder3h)
+    ) {
+      cellTier = 2;
+    } else if (
+      cell.anomalyType === 'ATTENDANCE_ANOMALY' ||
+      Boolean(cell.attendanceMark)
+    ) {
+      cellTier = 3;
+    }
+
+    if (cellTier === null) continue;
+
+    if (cellTier < bestTier) {
+      bestTier = cellTier;
+      earliestSlot = cell.slotStartAt;
+    } else if (cellTier === bestTier && cell.slotStartAt < earliestSlot) {
+      earliestSlot = cell.slotStartAt;
+    }
+  }
+
+  if (bestTier === 4 && col.abnormalCount > 0) {
+    return {
+      tier: 3,
+      earliestSlot: col.earliestAbnormalSlot ?? '99:99',
+    };
+  }
+
+  return {
+    tier: bestTier,
+    earliestSlot,
+  };
+}
+
+/**
+ * Determine whether a teacher column should be shown during normal browse (no search keyword
+ * and not filtered to anomalies only).
+ */
+export function shouldDisplayTeacherInNormalBrowse(
+  t: TodayDispatchTeacherColumnDto,
+  dayOffset: number,
+  serverNowMs: number
+): boolean {
+  if (t.abnormalCount > 0) return true;
+  if (countColumnLessons(t.cells) > 0) return true;
+
+  for (const cell of Object.values(t.cells)) {
+    if (HOLD_CELL_COLORS.has(cell.color)) {
+      return true;
+    }
+    if (
+      dayOffset >= 0 &&
+      cell.color === 'GREEN_OPEN' &&
+      !isExpiredNoLessonSlot(cell, serverNowMs)
+    ) {
+      return true;
+    }
+    if (cell.color === 'RED_LEAVE') {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 function mapTeacherColumn(
   t: TodayDispatchTeacherColumnDto,
   locale: string,
@@ -233,6 +334,7 @@ function mapTeacherColumn(
     lessonCount,
     abnormalCount: t.abnormalCount,
     earliestAbnormalSlot: t.earliestAbnormalSlot,
+    anomalyRank: computeColumnAnomalyRank(t),
     cells: t.cells,
     compareMeta: options?.compareMeta ?? null,
   };
@@ -240,7 +342,8 @@ function mapTeacherColumn(
 
 function mapStudentColumn(
   s: TodayDispatchStudentColumnDto,
-  locale: string
+  locale: string,
+  isManagedByActor = false
 ): DispatchGridColumn {
   const lessonCount = countColumnLessons(s.cells);
   const unitLabel = locale.startsWith('zh') ? `${lessonCount} 节` : `${lessonCount} ls`;
@@ -250,11 +353,13 @@ function mapStudentColumn(
     key: s.studentProfileId,
     studentProfileId: s.studentProfileId,
     isClass: false,
+    isManagedByActor,
     title: s.nickname,
     subtitle: `${kindLabel} · ${unitLabel}`,
     lessonCount,
     abnormalCount: s.abnormalCount,
     earliestAbnormalSlot: s.earliestAbnormalSlot,
+    anomalyRank: computeColumnAnomalyRank(s),
     cells: s.cells,
   };
 }
@@ -271,11 +376,13 @@ function mapClassColumn(
     key: c.classId,
     classId: c.classId,
     isClass: true,
+    isManagedByActor: c.isOwnClass,
     title: c.shortName || c.name,
     subtitle: `${ownerLabel} · ${unitLabel}`,
     lessonCount,
     abnormalCount: c.abnormalCount,
     earliestAbnormalSlot: c.earliestAbnormalSlot,
+    anomalyRank: computeColumnAnomalyRank(c),
     cells: c.cells,
   };
 }
@@ -308,9 +415,20 @@ export function buildDispatchColumns(params: {
   keyword: string;
   compareState?: DispatchCompareState | null;
   locale?: string;
+  isAdmin?: boolean;
+  myMonitorProfileId?: string | null;
+  serverNowMs?: number;
 }): DispatchGridColumn[] {
   const { dispatch, viewMode, scope, onlyAnomaly, keyword, compareState } = params;
   const locale = params.locale ?? 'zh-CN';
+  const isAdmin = params.isAdmin ?? false;
+  const myMonitorProfileId = params.myMonitorProfileId ?? null;
+  const fallbackServerNowMs = Number.isFinite(dispatch.serverNowMs)
+    ? dispatch.serverNowMs
+    : Date.parse(dispatch.serverNowUtc8);
+  const effectiveServerNowMs =
+    params.serverNowMs ??
+    (Number.isFinite(fallbackServerNowMs) ? fallbackServerNowMs : Date.now());
   const query = keyword.trim().toLowerCase();
 
   if (compareState && viewMode === 'TEACHER') {
@@ -373,16 +491,33 @@ export function buildDispatchColumns(params: {
     return result;
   }
 
+  const managedTeacherIdSet = new Set(
+    dispatch.teachers.filter((t) => t.isManagedByActor).map((t) => t.teacherId)
+  );
+
   let cols: DispatchGridColumn[];
   if (viewMode === 'TEACHER') {
     cols = dispatch.teachers
       .filter((t) => (scope === 'MANAGED' ? t.isManagedByActor : true))
+      .filter((t) =>
+        !query && !onlyAnomaly
+          ? shouldDisplayTeacherInNormalBrowse(t, dispatch.dayOffset, effectiveServerNowMs)
+          : true
+      )
       .map((t) => mapTeacherColumn(t, locale));
   } else {
-    cols = [
-      ...dispatch.students.map((s) => mapStudentColumn(s, locale)),
-      ...dispatch.groupClasses.map((c) => mapClassColumn(c, locale)),
-    ];
+    const studentCols = dispatch.students.map((s) => {
+      const isManaged =
+        (Boolean(myMonitorProfileId) && s.monitorProfileId === myMonitorProfileId) ||
+        Object.values(s.cells).some(
+          (cell) =>
+            Boolean(cell.originalTeacherId && managedTeacherIdSet.has(cell.originalTeacherId)) ||
+            Boolean(cell.currentTeacherId && managedTeacherIdSet.has(cell.currentTeacherId))
+        );
+      return mapStudentColumn(s, locale, isManaged);
+    });
+    const classCols = dispatch.groupClasses.map((c) => mapClassColumn(c, locale));
+    cols = [...studentCols, ...classCols];
   }
 
   if (query) {
@@ -390,14 +525,33 @@ export function buildDispatchColumns(params: {
   }
 
   if (onlyAnomaly) {
-    cols = cols
-      .filter((col) => col.abnormalCount > 0)
-      .sort((a, b) => {
-        const aTime = a.earliestAbnormalSlot ?? '99:99';
-        const bTime = b.earliestAbnormalSlot ?? '99:99';
-        return aTime.localeCompare(bTime);
-      });
+    cols = cols.filter((col) => col.abnormalCount > 0);
   }
+
+  cols.sort((a, b) => {
+    const aRank = a.anomalyRank ?? computeColumnAnomalyRank(a);
+    const bRank = b.anomalyRank ?? computeColumnAnomalyRank(b);
+    if (aRank.tier !== bRank.tier) {
+      return aRank.tier - bRank.tier;
+    }
+    if (aRank.tier < 4) {
+      const slotCmp = aRank.earliestSlot.localeCompare(bRank.earliestSlot);
+      if (slotCmp !== 0) return slotCmp;
+    }
+    if (!isAdmin) {
+      const ownerDiff = (b.isManagedByActor ? 1 : 0) - (a.isManagedByActor ? 1 : 0);
+      if (ownerDiff !== 0) return ownerDiff;
+    }
+    const hasLessonDiff = (b.lessonCount > 0 ? 1 : 0) - (a.lessonCount > 0 ? 1 : 0);
+    if (hasLessonDiff !== 0) return hasLessonDiff;
+    if (b.lessonCount !== a.lessonCount) {
+      return b.lessonCount - a.lessonCount;
+    }
+    return (
+      a.title.localeCompare(b.title, undefined, { sensitivity: 'base' }) ||
+      a.key.localeCompare(b.key)
+    );
+  });
 
   return cols;
 }

@@ -86,7 +86,7 @@ describe('Pending-Reassignment UX contracts', () => {
     const src = readSource('src/views/calendar/CalendarView.vue');
 
     expect(src).toContain('isSelectedCellStaffPendingReassign');
-    expect(src).toContain('v-if="!isSelectedCellStaffPendingReassign"');
+    expect(src).toContain('v-if="!selectedCell.timeslotId"');
     expect(src).toContain(':original-teacher-id="selectedCell.originalTeacherId ?? null"');
     expect(src).toContain("const qLessonDate = typeof route.query.lessonDate === 'string' ? route.query.lessonDate : '';");
     expect(src).toContain('getIsoMonday(qLessonDate)');
@@ -124,6 +124,34 @@ describe('Pending-Reassignment UX contracts', () => {
       setLocale(loc);
       for (const key of keys) {
         const val = i18n.global.t(key, { n: 2, date: '2027-01-01', start: '09:00', end: '09:30' });
+        expect(val).not.toBe(key);
+        expect(val.length).toBeGreaterThan(0);
+      }
+    }
+    setLocale('zh-CN');
+  });
+
+  it('uses valid zh-CN and en-US i18n keys in the Anomaly Refund panel of M3bActionDrawerContent.vue', () => {
+    const src = readSource('src/components/calendar/M3bActionDrawerContent.vue');
+
+    expect(src).not.toContain('dispatch.sheet.anomalyHint');
+    expect(src).not.toContain('dispatch.sheet.anomalyRespTeacher');
+    expect(src).not.toContain('dispatch.sheet.anomalyRespPlatform');
+
+    const keys = [
+      'dispatch.sheet.anomalyRefundHint',
+      'dispatch.sheet.respTeacher',
+      'dispatch.sheet.respPlatform',
+    ];
+
+    for (const key of keys) {
+      expect(src).toContain(key);
+    }
+
+    for (const loc of ['zh-CN', 'en-US'] as const) {
+      setLocale(loc);
+      for (const key of keys) {
+        const val = i18n.global.t(key);
         expect(val).not.toBe(key);
         expect(val.length).toBeGreaterThan(0);
       }

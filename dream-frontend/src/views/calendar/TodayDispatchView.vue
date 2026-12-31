@@ -166,6 +166,9 @@ const visibleColumns = computed<DispatchGridColumn[]>(() => {
     keyword: keyword.value,
     compareState: compareState.value,
     locale: locale.value,
+    isAdmin: isAdmin.value,
+    myMonitorProfileId: myMonitorProfileId.value,
+    serverNowMs: serverNowMs.value,
   });
 });
 

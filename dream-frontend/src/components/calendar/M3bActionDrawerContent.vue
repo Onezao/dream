@@ -47,6 +47,7 @@ import {
 } from '../../api/calendar';
 import MonitorContactSheet from '../workspace/MonitorContactSheet.vue';
 import PostStartConfirmModal from './PostStartConfirmModal.vue';
+import ConsecutiveLessonsBar, { type ConsecutiveLessonItem } from './ConsecutiveLessonsBar.vue';
 import { parseApiFormError } from '../../utils/apiError';
 import {
   extractPostStartConfirmDetails,
@@ -79,6 +80,7 @@ const props = defineProps<{
   teacherId?: string | null;
   originalTeacherId?: string | null;
   studentProfileId?: string | null;
+  studentNickname?: string | null;
   isGroup?: boolean;
   slotEndAt?: string | null;
   showViewCalendarLink?: boolean;
@@ -247,6 +249,79 @@ const isStaffPendingReassign = computed(
     isScheduled.value &&
     !started.value
 );
+
+const isStreamlinedStaffDrawer = computed(
+  () =>
+    Boolean(props.isStaff) &&
+    !isCrossReadonly.value &&
+    !isStaffPendingReassign.value &&
+    !props.isParentOnly &&
+    !props.isTeacherOnly &&
+    Boolean(props.timeslotId)
+);
+
+const consecutiveBarItems = computed<ConsecutiveLessonItem[]>(() =>
+  selectableCells.value
+    .filter((c): c is CalendarGridCellDto & { timeslotId: string } => Boolean(c.timeslotId))
+    .map((c) => ({
+      id: c.timeslotId,
+      startHm: c.slotStartAt,
+      endHm: c.slotEndAt,
+      statusLabel: c.isNearUnder3h
+        ? '⚡ <3h'
+        : c.leaveState === 'PENDING_REASSIGN'
+          ? t('m3b.drawer.pendingSlotStatusTag')
+          : t(`dispatch.statuses.${c.status || 'SCHEDULED'}`),
+    }))
+);
+
+function handleConsecutiveSelectionUpdate(ids: string[]): void {
+  if (ids.length > 0) {
+    selectedTimeslotIds.value = ids;
+  }
+}
+
+const activePanelSupportsMultiSlot = computed(() =>
+  ['LEAVE_1V1', 'ONE_STEP_SUB', 'REVOKE_SUB', 'MOVE', 'TEACHER_LEAVE'].includes(activePanel.value)
+);
+
+const activePanelTitle = computed(() => {
+  switch (activePanel.value) {
+    case 'LEAVE_1V1':
+      return t('dispatch.sheet.btnProxyStudentLeave', {
+        name: props.studentNickname || t('dispatch.studentFallback'),
+      });
+    case 'MOVE':
+      return t('m3b.drawer.sameTeacherMove');
+    case 'CHANGE_STUDENT':
+      return t('m3b.drawer.changeStudent');
+    case 'TEACHER_LEAVE':
+      return t('m3b.drawer.teacherBatchLeave');
+    case 'ONE_STEP_SUB':
+      return t('m3b.drawer.oneStepSub');
+    case 'REVOKE_SUB':
+      return t('dispatch.sheet.btnRevokeSub');
+    case 'ATTENDANCE':
+      return t('m3b.drawer.attendanceMark');
+    case 'ANOMALY_REFUND':
+      return t('dispatch.sheet.btnAnomalyRefund');
+    default:
+      return '';
+  }
+});
+
+const hasStreamlinedSecondaryActions = computed(() => {
+  if (isScheduled.value) {
+    const hasChangeStudent = !props.isGroup && !isCrossRescue.value;
+    const hasTeacherLeave = Boolean(props.teacherId);
+    const hasAttendance = started.value && !props.isGroup;
+    return hasChangeStudent || hasTeacherLeave || hasAttendance;
+  }
+  if (started.value) {
+    return !props.isGroup || Boolean(props.canAnomalyRefund);
+  }
+  return false;
+});
 
 const resolvedMoveTeacherId = computed(
   () => props.originalTeacherId || props.teacherId || ''
@@ -1290,9 +1365,9 @@ async function handleAttendanceMark(action: AttendanceExceptionAction): Promise<
 
 <template>
   <div v-if="!isReadOnly" class="space-y-2 border-t border-slate-200 pt-3">
-    <!-- Consecutive 2~4 slots quick selector -->
+    <!-- Consecutive 2~4 slots quick selector (legacy/non-streamlined views) -->
     <div
-      v-if="selectableCells.length > 1 && !isParentOnly && !isCrossReadonly && isScheduled"
+      v-if="selectableCells.length > 1 && !isParentOnly && !isCrossReadonly && isScheduled && !isStreamlinedStaffDrawer"
       data-testid="m3b-consecutive-section"
       class="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-2.5"
     >
@@ -1694,7 +1769,209 @@ async function handleAttendanceMark(action: AttendanceExceptionAction): Promise<
       {{ t('dispatch.sheet.crossReadonlyHint') }}
     </div>
 
-    <div class="grid grid-cols-2 gap-2">
+    <!-- Streamlined Staff Scheduled/Completed Drawer (3-tier entry + focused sub-panel) -->
+    <template v-if="isStreamlinedStaffDrawer">
+      <div
+        v-if="activePanel === 'NONE'"
+        data-testid="m3b-streamlined-entry"
+        class="space-y-3"
+      >
+        <ConsecutiveLessonsBar
+          v-if="consecutiveBarItems.length > 1 && isScheduled"
+          :items="consecutiveBarItems"
+          :model-value="effectiveTimeslotIds"
+          :anchor-id="timeslotId ?? undefined"
+          @update:model-value="handleConsecutiveSelectionUpdate"
+        />
+
+        <!-- Primary Actions Section (max 3 buttons) -->
+        <div
+          v-if="isScheduled"
+          data-testid="m3b-streamlined-primary"
+          class="space-y-2"
+        >
+          <div class="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+            {{ t('m3b.drawer.sectionPrimary') }}
+          </div>
+          <template v-if="!isGroup">
+            <div class="grid grid-cols-2 gap-2">
+              <DreamButton
+                variant="secondary"
+                size="sm"
+                data-testid="m3b-btn-move"
+                @click="handleMoveButtonClick"
+              >
+                {{ t('m3b.drawer.sameTeacherMove') }}
+              </DreamButton>
+              <DreamButton
+                variant="secondary"
+                size="sm"
+                data-testid="m3b-btn-leave-1v1"
+                @click="openPanel('LEAVE_1V1')"
+              >
+                {{
+                  t('dispatch.sheet.btnProxyStudentLeave', {
+                    name: studentNickname || t('dispatch.studentFallback'),
+                  })
+                }}
+              </DreamButton>
+            </div>
+            <DreamButton
+              v-if="isSubbed && ticketId"
+              variant="danger"
+              size="sm"
+              block
+              data-testid="m3b-btn-revoke-sub"
+              @click="openPanel('REVOKE_SUB')"
+            >
+              {{ t('dispatch.sheet.btnRevokeSub') }}
+            </DreamButton>
+            <DreamButton
+              v-else
+              variant="primary"
+              size="sm"
+              block
+              data-testid="m3b-btn-one-step-sub"
+              @click="openPanel('ONE_STEP_SUB')"
+            >
+              {{ t('m3b.drawer.oneStepSub') }}
+            </DreamButton>
+          </template>
+          <template v-else>
+            <div class="grid grid-cols-2 gap-2">
+              <DreamButton
+                v-if="canGridMove"
+                variant="secondary"
+                size="sm"
+                data-testid="m3b-btn-move"
+                @click="handleMoveButtonClick"
+              >
+                {{ t('m3b.drawer.sameTeacherMove') }}
+              </DreamButton>
+              <DreamButton
+                v-if="isSubbed && ticketId"
+                variant="danger"
+                size="sm"
+                :class="canGridMove ? '' : 'col-span-2'"
+                data-testid="m3b-btn-revoke-sub"
+                @click="openPanel('REVOKE_SUB')"
+              >
+                {{ t('dispatch.sheet.btnRevokeSub') }}
+              </DreamButton>
+              <DreamButton
+                v-else
+                variant="primary"
+                size="sm"
+                :class="canGridMove ? '' : 'col-span-2'"
+                data-testid="m3b-btn-one-step-sub"
+                @click="openPanel('ONE_STEP_SUB')"
+              >
+                {{ t('m3b.drawer.oneStepSub') }}
+              </DreamButton>
+            </div>
+          </template>
+        </div>
+
+        <!-- Secondary Actions Section -->
+        <div
+          v-if="hasStreamlinedSecondaryActions"
+          data-testid="m3b-streamlined-secondary"
+          class="space-y-2"
+        >
+          <div class="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+            {{ t('m3b.drawer.sectionSecondary') }}
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <DreamButton
+              v-if="isScheduled && !isGroup && !isCrossRescue"
+              variant="secondary"
+              size="sm"
+              data-testid="m3b-btn-change-student"
+              @click="openPanel('CHANGE_STUDENT')"
+            >
+              {{ t('m3b.drawer.changeStudent') }}
+            </DreamButton>
+            <DreamButton
+              v-if="isScheduled && teacherId"
+              variant="secondary"
+              size="sm"
+              data-testid="m3b-btn-teacher-leave"
+              @click="openPanel('TEACHER_LEAVE')"
+            >
+              {{ t('m3b.drawer.teacherBatchLeave') }}
+            </DreamButton>
+            <DreamButton
+              v-if="started && !isGroup"
+              variant="secondary"
+              size="sm"
+              data-testid="m3b-btn-attendance"
+              @click="openPanel('ATTENDANCE')"
+            >
+              {{ t('m3b.drawer.attendanceMark') }}
+            </DreamButton>
+            <DreamButton
+              v-if="!isScheduled && started && canAnomalyRefund"
+              variant="danger"
+              size="sm"
+              data-testid="m3b-btn-anomaly-refund"
+              @click="openPanel('ANOMALY_REFUND')"
+            >
+              {{ t('dispatch.sheet.btnAnomalyRefund') }}
+            </DreamButton>
+          </div>
+        </div>
+
+        <!-- Danger Footer (Unschedule Oops Link) -->
+        <div
+          v-if="isScheduled"
+          class="border-t border-slate-200 pt-2.5 text-center"
+        >
+          <button
+            type="button"
+            data-testid="m3b-btn-unschedule-oops"
+            :disabled="submitting"
+            class="text-[12px] font-semibold text-rose-600 transition hover:text-rose-800 disabled:opacity-50"
+            @click="promptUnschedule()"
+          >
+            {{ isGroup ? t('m3b.drawer.unscheduleOopsGroup') : t('m3b.drawer.unscheduleOops') }}
+          </button>
+        </div>
+      </div>
+
+      <!-- Focused Sub-Panel Header (replaces entry buttons when activePanel !== 'NONE') -->
+      <div
+        v-else
+        data-testid="m3b-subpanel-header-wrap"
+        class="space-y-2"
+      >
+        <div
+          data-testid="m3b-subpanel-header"
+          class="sticky top-0 z-10 flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white/95 px-2.5 py-2 backdrop-blur"
+        >
+          <button
+            type="button"
+            data-testid="m3b-subpanel-back-btn"
+            class="shrink-0 text-[12px] font-bold text-indigo-600 transition hover:text-indigo-800"
+            @click="activePanel = 'NONE'"
+          >
+            ‹ {{ t('m3b.drawer.backToActions') }}
+          </button>
+          <span class="truncate text-[12px] font-bold text-slate-900">
+            {{ activePanelTitle }}
+          </span>
+        </div>
+        <ConsecutiveLessonsBar
+          v-if="consecutiveBarItems.length > 1 && isScheduled && activePanelSupportsMultiSlot"
+          compact
+          :items="consecutiveBarItems"
+          :model-value="effectiveTimeslotIds"
+          :anchor-id="timeslotId ?? undefined"
+          @update:model-value="handleConsecutiveSelectionUpdate"
+        />
+      </div>
+    </template>
+
+    <div v-else class="grid grid-cols-2 gap-2">
       <template v-if="isParentOnly && timeslotId">
         <template v-if="isGroup">
           <div
@@ -2386,7 +2663,7 @@ async function handleAttendanceMark(action: AttendanceExceptionAction): Promise<
     <!-- Anomaly Refund Panel -->
     <div v-if="activePanel === 'ANOMALY_REFUND'" class="space-y-2 rounded-xl border border-rose-200 bg-rose-50/70 p-3">
       <p class="text-[12px] font-medium text-rose-800">
-        {{ t('dispatch.sheet.anomalyHint') }}
+        {{ t('dispatch.sheet.anomalyRefundHint') }}
       </p>
       <div v-if="isAdmin" class="grid grid-cols-2 gap-1.5">
         <button
@@ -2399,7 +2676,7 @@ async function handleAttendanceMark(action: AttendanceExceptionAction): Promise<
           ]"
           @click="anomalyResponsibility = 'TEACHER'"
         >
-          {{ t('dispatch.sheet.anomalyRespTeacher') }}
+          {{ t('dispatch.sheet.respTeacher') }}
         </button>
         <button
           type="button"
@@ -2411,7 +2688,7 @@ async function handleAttendanceMark(action: AttendanceExceptionAction): Promise<
           ]"
           @click="anomalyResponsibility = 'PLATFORM'"
         >
-          {{ t('dispatch.sheet.anomalyRespPlatform') }}
+          {{ t('dispatch.sheet.respPlatform') }}
         </button>
       </div>
       <DreamFormInput

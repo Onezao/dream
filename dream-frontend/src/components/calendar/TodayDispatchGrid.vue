@@ -365,9 +365,24 @@ defineExpose({
 
 <template>
   <div ref="gridRootRef" class="space-y-2">
-    <!-- Empty States -->
+    <!-- Empty States (3-tier mutually exclusive priority: search > anomaly > normal browse) -->
     <div
-      v-if="onlyAnomaly && columns.length === 0"
+      v-if="hasKeyword && columns.length === 0"
+      data-testid="dispatch-empty-search"
+      class="rounded-xl border border-slate-300 bg-slate-50/70 px-4 py-6 text-center"
+    >
+      <p class="text-[14px] font-bold text-slate-900">
+        {{ t('dispatch.emptySearch') }}
+      </p>
+      <div class="mt-3 flex justify-center">
+        <DreamButton variant="secondary" @click="emit('clearSearch')">
+          {{ t('dispatch.clearSearchBtn') }}
+        </DreamButton>
+      </div>
+    </div>
+
+    <div
+      v-else-if="onlyAnomaly && columns.length === 0"
       data-testid="dispatch-empty-anomaly"
       class="rounded-xl border border-slate-300 bg-slate-50/70 px-4 py-6 text-center"
     >
@@ -383,17 +398,12 @@ defineExpose({
 
     <div
       v-else-if="columns.length === 0"
-      data-testid="dispatch-empty-search"
+      data-testid="dispatch-empty-normal"
       class="rounded-xl border border-slate-300 bg-slate-50/70 px-4 py-6 text-center"
     >
       <p class="text-[14px] font-bold text-slate-900">
-        {{ t('dispatch.emptySearch') }}
+        {{ t('dispatch.emptyNormalBrowse') }}
       </p>
-      <div v-if="hasKeyword" class="mt-3 flex justify-center">
-        <DreamButton variant="secondary" @click="emit('clearSearch')">
-          {{ t('dispatch.clearSearchBtn') }}
-        </DreamButton>
-      </div>
     </div>
 
     <!-- Multi-Column Excel Grid -->
