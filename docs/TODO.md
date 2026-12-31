@@ -31,6 +31,14 @@
 | M0-D3 | 编写 M0 技术方案 | 待定 | ✅ 已完成 | 包含工作台路由隔离、待办计数、账号偏好存储、ClassIn 唤醒；已落地 `docs/tdd/m0_workspace_shell.md` 与 `docs/tdd/m0a_auth_and_roles.md` |
 | M0A-D1 | 账号认证、安全中心与业务身份解耦 PRD（[m0a_auth_and_account.md](./prd/m0a_auth_and_account.md)） | 待定 | ✅ 已完成 PRD | 2026-11-18 已定稿：仅开放 Email 注册与密码登录、纯自助注册后按 Email 绑定、复用协议版本留痕、零 `auth-core` 角色依赖；待后续技术方案与原型对齐 |
 
+### M0 PWA 安装引导与版本更新
+
+来源：[m0_pwa_install_and_update.md](./prd/m0_pwa_install_and_update.md)
+
+| ID | 待办事项 | 影响 | 负责人 | 状态 | 备注 |
+|---|---|---|---|---|---|
+| M0-T8 | 【优化】「添加到桌面」引导文案需按不同机型与浏览器差异化优化 | 各端用户安装引导的准确性与可读性：不同机型/浏览器（iOS Safari、微信内置、三星 Internet、安卓各浏览器、桌面浏览器）的菜单入口与名称不同，当前通用步骤仅「浏览器菜单 → 添加到桌面」一行，底部「文字教程」为一整段无分行的长说明，难以对应具体机型 | 待定 | ✅ 已完成 | 2026-12-31 已完成：`pwaInstallEnv.ts` 按浏览器标识优先于设备品牌细化 `xiaomi`/`huawei`/`vivo`/`oppo`/`android-chrome` 等变体；`pwaUiLogic.ts` 为每个变体提供结构化 `tutorialKeys`（含安卓应用权限提示）；`PwaInstallGuide.vue` 新增结构化文字教程区块（`pwa-install-guide-tutorial`），中英 i18n 同步；同步更新 `docs/tdd/m0_pwa_install_and_update.md` §4.4/§4.6 |
+
 ---
 
 ## M1A 学生档案管理
@@ -52,6 +60,8 @@
 | M1B-T1 | 教师价位调整与关键档案变更写入 `dream.audit_logs` 审计规范 | 教师课酬发薪标准追溯、杜绝调价财务审计盲区 | 待定 | ✅ 已完成 | 2026-11-08 讨论确定；2026-12-16 盘点确认：`TeacherService`（`TEACHER_PRICE_UPDATED_IMMEDIATE` / `TEACHER_PRICE_SCHEDULED` / `TEACHER_PRICE_SCHEDULE_CANCELLED` / `TEACHER_PRICE_SCHEDULE_APPLIED` 等）、`PriceTierService` 与 `MonitorService` 均已同事务写 `dream.audit_logs` 含 `beforeState/afterState` 快照 |
 | M1B-T2 | 教师级别（定级）体系重构为“价位”（价格档位） | 全站术语（[GLOSSARY.md](./GLOSSARY.md)）、M1B 教师档案与价位字典、M2A 购课计价、M3D 空闲大盘筛选、M5B 课酬结算及探索页原型 | 中 | 已完成 | 2026-11-15 已完成 PRD 与术语收敛：统一为 `价位`（`Price Tier`，`16积分`/`18积分`/`21积分`，英文 `16 Pts`/`18 Pts`/`21 Pts`），全端老师可见；管理员管价位字典、小班课单独填积分；调价不影响已生成购课单、跨价位不线上补退差价（由班长线下协调） |
 | M1B-T3 | 老师出勤异常数联动影响排课量机制 | `M1B` 老师档案/接单上限、`M3D` 空闲大盘筛选与排序、`M5B` 出勤异常预警 | 待定 | 已取消 | 2026-11-18 产品决策取消：一期不做排课联动限流，已由 `M5B` 当周非常规标红预警（`<24h` 老师责任类异常或旷课/迟到/早退/异常未上课回退，不含近 30 天 `>12.5%` / `>=4节`）、发薪差额扣减/警告及班长线下调度闭环覆盖 |
+| M1B-T4 | 【交互优化】全校老师页「负责班长」筛选胶囊随班长数量增多出现横向滚动条 | 管理员在「老师管理与可约时段」页按班长筛选老师的效率：当前把全部班长平铺为筛选胶囊，班长多时一排横向滚动、查找困难 | 待定 | ✅ 已完成 | 2026-12-31 已完成：`TeacherDirectoryView.vue` 常显「我亲自管的 / 全部老师 / 平台直管」基础胶囊（`DreamFilterPills` 启用 `wrap` 换行），其余班长收口到可搜索的 `DreamDrawerSelect` 抽屉选择（选中即筛选、重置回全部）；`DreamDrawerSelect` pill 宽度保护、失效班长 id 自动回退 `ALL` |
+| M1B-T5 | 【Bug】新增/编辑老师档案「已注册邮箱查验」失败时不清空旧查验结果，且错误横幅位于抽屉底部 | 管理员在「新增老师档案」抽屉查验邮箱失败（网络/5xx 等）时，界面仍显示上一次的「未找到」结果（且会回退展示当前表单邮箱），真正的错误提示在 `DreamBottomSheet` 底部不可见，容易误判为「刚注册的账号仍查不到」 | 待定 | ✅ 已完成 | 2026-12-31 已完成：`handleLookupTeacherEmail` 请求前及失败时清空 `teacherLookupResult` / `teacherVerifiedEmail`，错误直接内联显示在邮箱输入框下方（`teacher-lookup-error`），邮箱修改与弹窗重开时一并清理旧错误；网络错误文案兜底 `staff.lookupFailed` |
 
 ---
 
@@ -63,6 +73,7 @@
 |---|---|---|---|---|---|
 | M1E-T1 | 课件主数据与级别字典表设计（`dream.coursewares`, `dream.courseware_levels`）及数据库迁移脚本 | 课件中英文多级目录、封面图与内页展示 | 待定 | ✅ 已完成 | 2026-11-09 PRD 完成；2026-12-16 盘点确认：`migration_v009_m1c_m1e_classes_courseware.sql` + `CoursewareMapper` 已落地 |
 | M1E-T2 | 学员在学课件关联与审计表设计（`dream.student_coursewares`, `dream.audit_logs`） | 学员档案在学课件展示、外教备课日历穿透、代课教材对齐 | 待定 | ✅ 已完成 | 2026-11-09 PRD 完成；2026-12-16 盘点确认：`migration_v009` `dream.learning_progress` + `LearningProgressService` + 审计日志已落地 |
+| M1E-T3 | 【Bug】课件库页面（课件与级别库）宽度未自适应，窄屏下整页横向溢出、左右内容被裁切 | 管理员/班长在窄屏访问 `/courseware` 时的可用性：顶栏「返回」与标题、筛选胶囊、课件卡片标题/简介、卡片操作按钮（级别管理/编辑课件/停用/删除）及顶部导航右端均被截断，需横向滚动才能看全 | 待定 | ✅ 已完成 | 2026-12-31 已完成：根因为卡片网格 `grid gap-3 md:grid-cols-2` 在窄屏无显式单列轨道，被不换行的超长标题撑宽整页；已改为 `grid-cols-1 gap-3 md:grid-cols-2`，卡片加 `min-w-0`，根容器补 `w-full min-w-0`，390px 下正常截断不再横向溢出 |
 | M1E-D1 | 产出 M1E 课件管理与学员绑定原型 | 交互视觉对齐 | 待定 | ✅ 已完成 | 2026-11-18 已完成 `prototype/m1e_courseware.html`，包含课件库管理（默认停用）、学员在学课件配置、独立轻量学习进度更新抽屉与移除确认弹窗 |
 
 ---
@@ -146,6 +157,7 @@
 | M3B-T1 | 【高优先级】老师请假时顺便更新学生课件与级别、补录学生备注（非必填），同步传递代课老师 | `M3B` / `M3A` 老师请假抽屉、`M1E` 在学课件进度、`M1A` 学员备注与代课课格直览 | 待定 | ✅ 已完成 | 2026-11-15 PRD 完成；2026-12-16 盘点确认：`M3bActionDrawerContent.vue`（`handoffDrafts` 交接 `processNote`/`studentNote`）与后端联动已落地 |
 | M3B-T2 | 统一时段覆盖模型（`SlotOverride`）设计与持久化落地（合并原 `RenewalHoldLease`） | `M3A` 加开时段/锁定时段/销假/续费 `HOLD`、`M3B` 纯空闲格请假与小班老师原因暂停待排 | 待定 | ✅ 已完成 | 2026-11-16 PRD 完成；2026-12-16 盘点确认：`migration_v011` `dream.slot_overrides` + `SlotOverrideMapper` + `SlotOverrideService` 已落地 |
 | M3B-T3 | 同师挪位改为跳转老师课表选择目标时段，支持连选 `1–4` 节一起挪位 | `M3B` 同师挪位交互、`M3A` 老师课表选择；批量挪位的事务与通知口径 | 待定 | ✅ 已完成 | 2026-12-21 已拍板并完成 PRD / TDD（[m3a_t3_m3b_t3_booking_window_and_batch_move.md](./tdd/m3a_t3_m3b_t3_booking_window_and_batch_move.md)）与前后端代码落地：后端补齐家长禁批量（`PARENT_BATCH_MOVE_FORBIDDEN`）、批量同日同师同生连续守卫（`INVALID_BATCH_MOVE_SELECTION`）与目标时段小班 `[G]` 重叠拦截（`STUDENT_SLOT_CONFLICT`）；前端 `v0.1.62` 已修复家长端按钮改走 `handleMoveButtonClick` 并监听 `moveTimeslotIds`。2026-12-21 已确认完成 |
+| M3B-T4 | 【交互优化】老师端「授课历史」页筛选胶囊在窄屏下被裁切（本周/上周/本月/更多月份 与 履约类型胶囊溢出） | 老师端「授课历史」（`TeachingHistoryView.vue`）在 390px 等窄屏下筛选体验：时间范围快捷胶囊行溢出后隐藏滚动条，「本月」只露一半；履约类型胶囊行「异常/未计薪」右侧被裁切，用户难以发现与点选 | 待定 | ✅ 已完成 | 2026-12-31 已完成：`DreamFilterPills` 新增可选 `wrap` 属性（默认关闭，其他页面行为不变）；`TeachingHistoryView.vue` 时间范围行改为 `flex-wrap`，时间范围与履约类型两组胶囊均开启 `wrap`，窄屏自动换行不再裁切 |
 
 ---
 
