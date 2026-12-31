@@ -353,10 +353,13 @@ export interface TeacherSelfProfileDto extends TeacherProfileWithDetailsRecord {
 
 /**
  * Staff management list projection for teachers (admin/monitor views).
- * `emailMasked` is aggregated via AuthAccountPort.findByIds and must never expose plaintext email.
+ * `emailMasked` is aggregated via AuthAccountPort.findByIds.
+ * `emailPlaintext` is populated only when the caller requests it with `includePlaintextEmail=true`;
+ * otherwise it is always `null`.
  */
 export interface StaffTeacherListItemDto extends TeacherProfileWithDetailsRecord {
   emailMasked: string | null;
+  emailPlaintext: string | null;
   photoUrl?: string | null;
   pendingPriceSchedule?: PendingTeacherPriceScheduleSummary | null;
 }
@@ -371,10 +374,13 @@ export interface MonitorTeacherListItemDto extends TeacherProfileRecord {
 
 /**
  * Staff management list projection for monitors (admin view).
- * `emailMasked` is aggregated via AuthAccountPort.findByIds and must never expose plaintext email.
+ * `emailMasked` is aggregated via AuthAccountPort.findByIds.
+ * `emailPlaintext` is populated only when the caller requests it with `includePlaintextEmail=true`;
+ * otherwise it is always `null`.
  */
 export interface MonitorListItemDto extends MonitorProfileRecord {
   emailMasked: string | null;
+  emailPlaintext: string | null;
 }
 
 export interface PublicTeacherCardDto {

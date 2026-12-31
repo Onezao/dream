@@ -444,9 +444,14 @@ export class MonitorService {
 
   /**
    * Lists all non-deleted monitor profiles enriched with server-side masked account emails.
-   * Missing port, missing account, or a failing batch degrades each `emailMasked` to `null`.
+   * `emailPlaintext` is only populated when `includePlaintextEmail === true` and the account
+   * email is non-empty; otherwise it is `null`. Missing port, missing account, or a failing
+   * batch degrades both email fields to `null`.
    */
-  async listMonitors(): Promise<MonitorListItemDto[]> {
+  async listMonitors(
+    options: { includePlaintextEmail?: boolean } = {}
+  ): Promise<MonitorListItemDto[]> {
+    const includePlaintext = options.includePlaintextEmail === true;
     const records = await this.monitorProfileMapper.listAll();
     const accountIds = Array.from(
       new Set(
@@ -466,10 +471,14 @@ export class MonitorService {
     }
 
     return records.map((record) => {
-      const account = accounts.get(record.accountId);
+      const account = record.accountId ? accounts.get(record.accountId) : undefined;
       return {
         ...record,
         emailMasked: account ? maskEmailAddress(account.email) : null,
+        emailPlaintext:
+          includePlaintext && account && account.email && account.email.trim()
+            ? account.email
+            : null,
       };
     });
   }

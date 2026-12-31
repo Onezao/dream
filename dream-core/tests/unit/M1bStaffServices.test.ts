@@ -2582,6 +2582,125 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
       expect(list[0].emailMasked).toBeNull();
     });
 
+    it('listAdminTeachers defaults emailPlaintext to null for every item while keeping emailMasked', async () => {
+      teacherProfileMapper.findAllWithDetails.mockResolvedValue([
+        buildTeacherDetailsRecord({ id: 'tpA', accountId: 'accA' }),
+        buildTeacherDetailsRecord({ id: 'tpB', accountId: 'accB' }),
+        buildTeacherDetailsRecord({ id: 'tpC', accountId: null }),
+      ]);
+      const accountLookupPort = buildAccountLookupPort([
+        buildAuthSummary('accA', 'Alice@Example.com'),
+      ]);
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        accountLookupPort,
+      });
+
+      const list = await service.listAdminTeachers();
+
+      expect(list.map((item) => item.emailPlaintext)).toEqual([null, null, null]);
+      expect(list.map((item) => item.emailMasked)).toEqual(['Al***@Example.com', null, null]);
+    });
+
+    it('listAdminTeachers returns original-case plaintext emails when includePlaintextEmail is true', async () => {
+      teacherProfileMapper.findAllWithDetails.mockResolvedValue([
+        buildTeacherDetailsRecord({ id: 'tpA', accountId: 'accA' }),
+        buildTeacherDetailsRecord({ id: 'tpB', accountId: 'accMissing' }),
+        buildTeacherDetailsRecord({ id: 'tpC', accountId: 'accBlank' }),
+        buildTeacherDetailsRecord({ id: 'tpD', accountId: null }),
+      ]);
+      const accountLookupPort = buildAccountLookupPort([
+        buildAuthSummary('accA', 'Alice@Example.com'),
+        buildAuthSummary('accBlank', '   '),
+      ]);
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        accountLookupPort,
+      });
+
+      const list = await service.listAdminTeachers({ includePlaintextEmail: true });
+
+      expect(list.map((item) => item.emailPlaintext)).toEqual([
+        'Alice@Example.com',
+        null,
+        null,
+        null,
+      ]);
+      expect(list.map((item) => item.emailMasked)).toEqual([
+        'Al***@Example.com',
+        null,
+        '***',
+        null,
+      ]);
+      expect(accountLookupPort.findByIds).toHaveBeenCalledTimes(1);
+      expect(accountLookupPort.findByIds).toHaveBeenCalledWith(['accA', 'accMissing', 'accBlank']);
+    });
+
+    it('listAdminTeachers degrades emailPlaintext to null when the batch lookup fails', async () => {
+      teacherProfileMapper.findAllWithDetails.mockResolvedValue([
+        buildTeacherDetailsRecord({ id: 'tpA', accountId: 'accA' }),
+      ]);
+      const accountLookupPort = buildAccountLookupPort([]);
+      accountLookupPort.findByIds.mockRejectedValueOnce(new Error('auth-core unavailable'));
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        accountLookupPort,
+      });
+
+      const list = await service.listAdminTeachers({ includePlaintextEmail: true });
+
+      expect(list[0].emailMasked).toBeNull();
+      expect(list[0].emailPlaintext).toBeNull();
+    });
+
+    it('listAdminTeachers degrades emailPlaintext to null when the account lookup port is absent', async () => {
+      teacherProfileMapper.findAllWithDetails.mockResolvedValue([
+        buildTeacherDetailsRecord({ id: 'tpA', accountId: 'accA' }),
+      ]);
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+      });
+
+      const list = await service.listAdminTeachers({ includePlaintextEmail: true });
+
+      expect(list[0].emailMasked).toBeNull();
+      expect(list[0].emailPlaintext).toBeNull();
+    });
+
+    it('listMonitorTeachers never exposes an emailPlaintext key', async () => {
+      teacherProfileMapper.findByMonitorProfileId.mockResolvedValue([
+        buildTeacherRecord({
+          id: 'tpC',
+          accountId: 'accC',
+          monitorProfileId: 'mp0000000001',
+          createdAt: new Date('2026-12-01T00:00:00Z'),
+        }),
+      ]);
+      const accountLookupPort = buildAccountLookupPort([
+        buildAuthSummary('accC', 'Carol@Example.com'),
+      ]);
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        accountLookupPort,
+      });
+
+      const list = await service.listMonitorTeachers('mp0000000001');
+
+      expect(list[0].emailMasked).toBe('Ca***@Example.com');
+      expect('emailPlaintext' in list[0]).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(list[0], 'emailPlaintext')).toBe(false);
+    });
+
     it('listMonitorTeachers uses the targeted monitor query and attaches masked emails', async () => {
       teacherProfileMapper.findByMonitorProfileId.mockResolvedValue([
         buildTeacherRecord({
@@ -3301,6 +3420,90 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
       accountLookupPort.findByIds.mockRejectedValueOnce(new Error('auth-core unavailable'));
       const degraded = await service.listMonitors();
       expect(degraded.map((item) => item.emailMasked)).toEqual([null, null]);
+    });
+
+    it('listMonitors defaults emailPlaintext to null and populates it only when requested', async () => {
+      const monitorProfileMapper = {
+        listAll: jest.fn().mockResolvedValue([
+          buildMonitorRecord({ id: 'mp1', accountId: 'accM1' }),
+          buildMonitorRecord({ id: 'mp2', accountId: 'accM2' }),
+        ]),
+      } as unknown as jest.Mocked<MonitorProfileMapper>;
+
+      const accountLookupPort: jest.Mocked<AuthAccountPort> = {
+        findByEmail: jest.fn(),
+        findByIds: jest.fn().mockResolvedValue(
+          new Map<string, AuthAccountSummary>([
+            [
+              'accM1',
+              {
+                id: 'accM1',
+                email: 'Monitor.One@Example.com',
+                nickname: null,
+                emailConfirmedAt: new Date('2026-11-01T00:00:00Z'),
+                bannedUntil: null,
+                lockedUntil: null,
+                deletedAt: null,
+                accountStatus: 'ACTIVE',
+              },
+            ],
+          ])
+        ),
+        deactivateAccountAndRevokeSessions: jest.fn(),
+      };
+
+      const service = new MonitorService({
+        db: mockDb,
+        monitorProfileMapper,
+        accountLookupPort,
+      });
+
+      const defaultList = await service.listMonitors();
+      expect(defaultList.map((item) => item.emailPlaintext)).toEqual([null, null]);
+      expect(defaultList.map((item) => item.emailMasked)).toEqual(['Mo***@Example.com', null]);
+
+      const authorizedList = await service.listMonitors({ includePlaintextEmail: true });
+      expect(authorizedList.map((item) => item.emailPlaintext)).toEqual([
+        'Monitor.One@Example.com',
+        null,
+      ]);
+      expect(authorizedList.map((item) => item.emailMasked)).toEqual([
+        'Mo***@Example.com',
+        null,
+      ]);
+      expect(accountLookupPort.findByIds).toHaveBeenCalledTimes(2);
+      expect(accountLookupPort.findByIds).toHaveBeenCalledWith(['accM1', 'accM2']);
+    });
+
+    it('listMonitors degrades emailPlaintext to null on batch failure and missing port', async () => {
+      const monitorProfileMapper = {
+        listAll: jest
+          .fn()
+          .mockResolvedValue([buildMonitorRecord({ id: 'mp1', accountId: 'accM1' })]),
+      } as unknown as jest.Mocked<MonitorProfileMapper>;
+
+      const failingPort: jest.Mocked<AuthAccountPort> = {
+        findByEmail: jest.fn(),
+        findByIds: jest.fn().mockRejectedValue(new Error('auth-core unavailable')),
+        deactivateAccountAndRevokeSessions: jest.fn(),
+      };
+      const failingService = new MonitorService({
+        db: mockDb,
+        monitorProfileMapper,
+        accountLookupPort: failingPort,
+      });
+
+      const degraded = await failingService.listMonitors({ includePlaintextEmail: true });
+      expect(degraded[0].emailMasked).toBeNull();
+      expect(degraded[0].emailPlaintext).toBeNull();
+
+      const missingPortService = new MonitorService({
+        db: mockDb,
+        monitorProfileMapper,
+      });
+      const noPort = await missingPortService.listMonitors({ includePlaintextEmail: true });
+      expect(noPort[0].emailMasked).toBeNull();
+      expect(noPort[0].emailPlaintext).toBeNull();
     });
 
     it('listMonitors degrades to null emailMasked when the account lookup port is absent', async () => {
