@@ -22,7 +22,11 @@ import DreamFilterPills from '../../components/ui/DreamFilterPills.vue';
 import DreamFormInput from '../../components/ui/DreamFormInput.vue';
 import DreamModal from '../../components/ui/DreamModal.vue';
 import DreamRevealableEmail from '../../components/ui/DreamRevealableEmail.vue';
-import type { DreamCardVariant, DreamFilterOption } from '../../components/ui/uiTokens';
+import type {
+  DreamCardVariant,
+  DreamFilterOption,
+  DreamSelectOption,
+} from '../../components/ui/uiTokens';
 import { parseApiFormError, extractApiErrorCode } from '../../utils/apiError';
 import { getActiveFormalChildrenFromContext } from '../../utils/parentOpenClasses';
 import { getPrivateReadUrl } from '../../api/file';
@@ -260,14 +264,27 @@ const monitorFilterOptions = computed<DreamFilterOption[]>(() => {
     ...options,
     { value: 'ALL', label: t('staff.allTeachers') },
     { value: 'PLATFORM', label: t('staff.platformDirect') },
-    ...monitors.value
-      .filter((monitor) => !monitor.isPlatformDirect)
-      .map((monitor) => ({
-        value: monitor.id,
-        label: monitor.displayName,
-      })),
   ];
 });
+
+const monitorFilterSelectOptions = computed<DreamSelectOption[]>(() =>
+  monitors.value
+    .filter((monitor) => !monitor.isPlatformDirect)
+    .map((monitor) => ({
+      value: monitor.id,
+      label: monitor.displayName,
+    }))
+);
+
+const selectedMonitorPickerId = computed(() => {
+  const current = selectedMonitorFilter.value;
+  if (current === 'MINE' || current === 'ALL' || current === 'PLATFORM') return '';
+  return monitorFilterSelectOptions.value.some((option) => option.value === current) ? current : '';
+});
+
+function handleMonitorFilterPick(value: string): void {
+  selectedMonitorFilter.value = value || 'ALL';
+}
 
 const statusFilterOptions = computed<DreamFilterOption[]>(() => [
   { value: 'ALL', label: t('staff.allStatuses') },
@@ -391,6 +408,7 @@ const imagePreview = ref({
 const lookingUpAccount = ref(false);
 const teacherLookupResult = ref<StaffAccountLookupResult | null>(null);
 const teacherVerifiedEmail = ref('');
+const teacherLookupError = ref('');
 
 const editingTeacherObj = computed(() =>
   editingTeacherId.value
@@ -890,6 +908,7 @@ function openCreateTeacher(): void {
   };
   teacherLookupResult.value = null;
   teacherVerifiedEmail.value = '';
+  teacherLookupError.value = '';
   showTeacherModal.value = true;
 }
 
@@ -922,6 +941,7 @@ function openEditTeacher(teacher: TeacherProfileDto): void {
   videoPreviewUrl.value = resolveTeacherVideoUrl(teacher) || null;
   teacherLookupResult.value = null;
   teacherVerifiedEmail.value = '';
+  teacherLookupError.value = '';
   showTeacherModal.value = true;
 
   if (teacher.classinQrKey) {
@@ -957,6 +977,7 @@ function openEditTeacher(teacher: TeacherProfileDto): void {
 async function handleLookupTeacherEmail(): Promise<void> {
   const email = teacherForm.value.accountEmail.trim().toLowerCase();
   if (!email) {
+    teacherLookupError.value = '';
     teacherFieldErrors.value = {
       ...teacherFieldErrors.value,
       accountEmail: t('staff.validationEmailRequired'),
@@ -966,6 +987,9 @@ async function handleLookupTeacherEmail(): Promise<void> {
   }
   lookingUpAccount.value = true;
   teacherModalError.value = '';
+  teacherLookupError.value = '';
+  teacherLookupResult.value = null;
+  teacherVerifiedEmail.value = '';
   if (teacherFieldErrors.value.accountEmail) {
     const { accountEmail: _ignored, ...rest } = teacherFieldErrors.value;
     teacherFieldErrors.value = rest;
@@ -985,12 +1009,22 @@ async function handleLookupTeacherEmail(): Promise<void> {
     const parsed = parseApiFormError(err, {
       accountEmail: t('staff.registeredEmailRequired'),
     });
+    teacherLookupResult.value = null;
+    teacherVerifiedEmail.value = '';
     teacherFieldErrors.value = {
       ...teacherFieldErrors.value,
       ...parsed.fieldErrors,
     };
-    teacherModalError.value =
-      parsed.summary || (err instanceof Error ? err.message : t('common.loadFailed'));
+    const rawSummary = (parsed.summary || '').trim();
+    const isGenericSummary =
+      !rawSummary ||
+      rawSummary === 'Request failed' ||
+      rawSummary.startsWith('Request failed with ') ||
+      rawSummary === 'Network Error' ||
+      rawSummary === 'Failed to fetch' ||
+      rawSummary === 'Load failed';
+    const message = isGenericSummary ? t('staff.lookupFailed') : rawSummary;
+    teacherLookupError.value = message;
   } finally {
     lookingUpAccount.value = false;
   }
@@ -1455,6 +1489,30 @@ watch(showTeacherModal, (visible) => {
 });
 
 watch(
+  () => teacherForm.value.accountEmail,
+  () => {
+    teacherLookupError.value = '';
+    teacherModalError.value = '';
+    if (teacherFieldErrors.value.accountEmail) {
+      const { accountEmail: _ignored, ...rest } = teacherFieldErrors.value;
+      teacherFieldErrors.value = rest;
+    }
+  }
+);
+
+watch(monitorFilterSelectOptions, (options) => {
+  const current = selectedMonitorFilter.value;
+  if (
+    current !== 'MINE' &&
+    current !== 'ALL' &&
+    current !== 'PLATFORM' &&
+    !options.some((option) => option.value === current)
+  ) {
+    selectedMonitorFilter.value = 'ALL';
+  }
+});
+
+watch(
   () => [route.query.tab, activeFormalChildren.value.length, viewMode.value] as const,
   () => {
     syncParentHallTabFromQuery();
@@ -1774,12 +1832,28 @@ onBeforeUnmount(() => {
         :placeholder="t('staff.teacherSearchPlaceholder')"
       />
 
-      <DreamFilterPills
-        v-if="viewMode === 'admin'"
-        v-model="selectedMonitorFilter"
-        :options="monitorFilterOptions"
-        size="md"
-      />
+      <div v-if="viewMode === 'admin'" class="flex flex-wrap items-center gap-1.5">
+        <DreamFilterPills
+          v-model="selectedMonitorFilter"
+          class="min-w-0 max-w-full"
+          :options="monitorFilterOptions"
+          size="md"
+          wrap
+        />
+        <DreamDrawerSelect
+          v-if="monitorFilterSelectOptions.length > 0"
+          :model-value="selectedMonitorPickerId"
+          variant="pill"
+          searchable
+          allow-reset
+          :title="t('staff.filterMonitorLabel')"
+          :placeholder="t('staff.monitorFilterPlaceholder')"
+          :reset-label="t('staff.allTeachers')"
+          :options="monitorFilterSelectOptions"
+          data-testid="admin-monitor-filter"
+          @update:model-value="handleMonitorFilterPick"
+        />
+      </div>
 
       <DreamFilterPills
         v-model="selectedStatusFilter"
@@ -1993,6 +2067,13 @@ onBeforeUnmount(() => {
                 {{ lookingUpAccount ? t('staff.lookupChecking') : t('staff.lookupVerify') }}
               </DreamButton>
             </div>
+            <p
+              v-if="teacherLookupError"
+              class="px-0.5 text-xs font-medium text-rose-600"
+              data-testid="teacher-lookup-error"
+            >
+              {{ teacherLookupError }}
+            </p>
             <p v-if="isTeacherEmailStale" class="px-0.5 text-xs font-medium text-amber-700">
               {{ t('staff.lookupReverifyHint') }}
             </p>

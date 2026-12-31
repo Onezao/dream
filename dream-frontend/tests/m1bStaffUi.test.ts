@@ -1623,4 +1623,135 @@ describe('M1B Staff Frontend API, Route Guards & 768px WebP Upload', () => {
       expect(enStaff).toContain("platformDirectProtected: 'Protected'");
     });
   });
+
+  describe('M1B-T4/T5 Monitor Filter Drawer & Email Lookup State', () => {
+    const teacherViewSource = fs.readFileSync(
+      path.resolve(__dirname, '../src/views/staff/TeacherDirectoryView.vue'),
+      'utf8'
+    );
+    const i18nSource = fs.readFileSync(
+      path.resolve(__dirname, '../src/i18n/index.ts'),
+      'utf8'
+    );
+    const [zhPart, enPart] = i18nSource.split("  'en-US': {");
+    const zhStaff = zhPart.slice(
+      zhPart.indexOf('    staff: {'),
+      zhPart.indexOf('\n    courseware: {')
+    );
+    const enStaff = enPart.slice(
+      enPart.indexOf('    staff: {'),
+      enPart.indexOf('\n    courseware: {')
+    );
+
+    it('keeps only base monitor filter pills and moves per-monitor selection into a searchable drawer pill in a wrapping row', () => {
+      const baseSection = teacherViewSource.slice(
+        teacherViewSource.indexOf('const monitorFilterOptions'),
+        teacherViewSource.indexOf('const monitorFilterSelectOptions')
+      );
+      expect(baseSection).toContain("if (viewMode.value === 'admin' && ownMonitorProfileId.value) {");
+      expect(baseSection).toContain("{ value: 'MINE', label: t('staff.mineManagedTeachers') }");
+      expect(baseSection).toContain("{ value: 'ALL', label: t('staff.allTeachers') }");
+      expect(baseSection).toContain("{ value: 'PLATFORM', label: t('staff.platformDirect') }");
+      expect(baseSection).not.toContain('monitor.id');
+      expect(baseSection).not.toContain('monitor.displayName');
+
+      const pickerSection = teacherViewSource.slice(
+        teacherViewSource.indexOf('const monitorFilterSelectOptions'),
+        teacherViewSource.indexOf('const statusFilterOptions')
+      );
+      expect(pickerSection).toContain('.filter((monitor) => !monitor.isPlatformDirect)');
+      expect(pickerSection).toContain('value: monitor.id');
+      expect(pickerSection).toContain('label: monitor.displayName');
+      expect(pickerSection).toContain(
+        'monitorFilterSelectOptions.value.some((option) => option.value === current)'
+      );
+      expect(teacherViewSource).toContain('function handleMonitorFilterPick');
+      expect(teacherViewSource).toContain("selectedMonitorFilter.value = value || 'ALL';");
+      expect(teacherViewSource).toContain('const selectedMonitorPickerId');
+
+      const staleMonitorWatch = teacherViewSource.slice(
+        teacherViewSource.indexOf('watch(monitorFilterSelectOptions'),
+        teacherViewSource.indexOf('() => [route.query.tab')
+      );
+      expect(staleMonitorWatch).toContain("selectedMonitorFilter.value = 'ALL';");
+
+      const templateStart = teacherViewSource.indexOf('v-model="selectedMonitorFilter"');
+      const filterBlock = teacherViewSource.slice(templateStart - 250, templateStart + 700);
+      expect(filterBlock).toContain('flex flex-wrap items-center gap-1.5');
+      expect(filterBlock).toContain('<DreamFilterPills');
+      expect(filterBlock).toMatch(
+        /<DreamFilterPills[\s\S]*?v-model="selectedMonitorFilter"[\s\S]*?wrap[\s\S]*?\/>/
+      );
+      expect(filterBlock).toContain('<DreamDrawerSelect');
+      expect(filterBlock).toContain('variant="pill"');
+      expect(filterBlock).toContain('searchable');
+      expect(filterBlock).toContain('allow-reset');
+      expect(filterBlock).toContain(':model-value="selectedMonitorPickerId"');
+      expect(filterBlock).toContain(':options="monitorFilterSelectOptions"');
+      expect(filterBlock).toContain(":placeholder=\"t('staff.monitorFilterPlaceholder')\"");
+
+      const drawerSelectSource = fs.readFileSync(
+        path.resolve(__dirname, '../src/components/ui/DreamDrawerSelect.vue'),
+        'utf8'
+      );
+      expect(drawerSelectSource).toContain("'inline-block min-w-0 max-w-full'");
+      expect(drawerSelectSource).toContain('min-w-0 max-w-full shrink-0');
+      expect(drawerSelectSource).toContain('class="min-w-0 truncate"');
+
+      expect(zhStaff).toContain("monitorFilterPlaceholder: '选择班长'");
+      expect(enStaff).toContain("monitorFilterPlaceholder: 'Select monitor'");
+    });
+
+    it('clears stale lookup results before each request and surfaces lookup errors under the email input', () => {
+      const lookupSection = teacherViewSource.slice(
+        teacherViewSource.indexOf('async function handleLookupTeacherEmail'),
+        teacherViewSource.indexOf('function isPrimaryGalleryPhoto')
+      );
+      const requestIdx = lookupSection.indexOf('await lookupTeacherAccountByEmail(email)');
+      const clearResultIdx = lookupSection.indexOf('teacherLookupResult.value = null;');
+      const clearVerifiedIdx = lookupSection.indexOf("teacherVerifiedEmail.value = '';");
+      expect(requestIdx).toBeGreaterThan(-1);
+      expect(clearResultIdx).toBeGreaterThan(-1);
+      expect(clearVerifiedIdx).toBeGreaterThan(clearResultIdx);
+      expect(clearVerifiedIdx).toBeLessThan(requestIdx);
+      expect(lookupSection).toContain("teacherLookupError.value = '';");
+      expect(lookupSection).toContain('teacherLookupError.value = message;');
+      expect(lookupSection).toContain("rawSummary === 'Request failed'");
+      expect(lookupSection).toContain("rawSummary.startsWith('Request failed with ')");
+      expect(lookupSection).toContain("rawSummary === 'Failed to fetch'");
+      expect(lookupSection).toContain("rawSummary === 'Load failed'");
+      expect(lookupSection).toContain('isGenericSummary ? t(\'staff.lookupFailed\') : rawSummary');
+      expect(lookupSection).not.toContain('teacherModalError.value = message');
+
+      const createSection = teacherViewSource.slice(
+        teacherViewSource.indexOf('function openCreateTeacher'),
+        teacherViewSource.indexOf('function openEditTeacher')
+      );
+      const editSection = teacherViewSource.slice(
+        teacherViewSource.indexOf('function openEditTeacher'),
+        teacherViewSource.indexOf('async function handleLookupTeacherEmail')
+      );
+      expect(createSection).toContain("teacherLookupError.value = '';");
+      expect(editSection).toContain("teacherLookupError.value = '';");
+
+      const emailWatch = teacherViewSource.slice(
+        teacherViewSource.indexOf('() => teacherForm.value.accountEmail'),
+        teacherViewSource.indexOf('watch(monitorFilterSelectOptions')
+      );
+      expect(emailWatch).toContain("teacherLookupError.value = '';");
+      expect(emailWatch).toContain("teacherModalError.value = '';");
+      expect(emailWatch).toContain('teacherFieldErrors.value.accountEmail');
+      expect(emailWatch).toContain('teacherFieldErrors.value = rest;');
+
+      const emailBlockStart = teacherViewSource.indexOf("t('staff.registeredEmailPlaceholder')");
+      const emailBlock = teacherViewSource.slice(emailBlockStart, emailBlockStart + 2600);
+      expect(emailBlock).toContain('v-if="teacherLookupError"');
+      expect(emailBlock).toContain('text-rose-600');
+      expect(emailBlock).toContain('{{ teacherLookupError }}');
+      expect(emailBlock).toContain('isTeacherEmailStale');
+
+      expect(zhStaff).toContain("lookupFailed: '查验失败，请稍后重试'");
+      expect(enStaff).toContain("lookupFailed: 'Verification failed. Please try again.'");
+    });
+  });
 });

@@ -345,11 +345,45 @@ const zhPwaInstall = {
   stepsWechatThen: '再按浏览器提示添加到桌面',
   stepsIosShare: '点击底部“分享”',
   stepsIosAdd: '选择“添加到主屏幕”',
+  stepsIosChromeShare: '点击地址栏右侧的“分享”图标',
+  stepsIosChromeAdd: '选择“添加到主屏幕”',
   stepsNative: '点击安装，按设备提示完成',
   stepsSamsung: '打开三星浏览器菜单 → 添加到主屏幕',
   stepsChinese: '打开浏览器菜单 → 添加到桌面',
+  stepsXiaomi: '打开小米浏览器菜单 → 添加到桌面',
+  stepsHuawei: '打开华为浏览器菜单 → 添加到桌面',
+  stepsVivo: '打开 vivo 浏览器菜单 → 添加到桌面',
+  stepsOppo: '打开 OPPO 浏览器菜单 → 添加到桌面',
+  stepsAndroidChrome: '点击浏览器右上角菜单（⋮）→ 添加到主屏幕',
   stepsDesktop: '浏览器菜单 → 安装应用',
   stepsGeneric: '浏览器菜单 → 添加到桌面',
+  tutorialTitle: '文字教程',
+  tutorialWechatMenu: '若没有看到“在浏览器中打开”，请点击右上角“···”后选择。',
+  tutorialWechatIos: 'iPhone：在浏览器打开后，点击底部“分享” → “添加到主屏幕”。',
+  tutorialWechatAndroid: '安卓：在浏览器打开后，点击浏览器菜单 → 添加到桌面。',
+  tutorialIosSafari: '请使用 Safari 打开本页面；若在其它浏览器中，请先复制链接到 Safari。',
+  tutorialIosShareScroll: '在分享面板中向上滑动，找到并选择“添加到主屏幕”。',
+  tutorialIosName: '可修改桌面图标名称，确认后点击右上角“添加”。',
+  tutorialIosChromeShare: '在 Chrome 中打开 Dream 页面，点击地址栏右侧的“分享”图标。',
+  tutorialIosChromeMenu: '在分享菜单中向下滑动，选择“添加到主屏幕”。',
+  tutorialIosChromeDone: '点击右上角“添加”，桌面即会出现 Dream 图标。',
+  tutorialNativeConfirm: '点击“安装”后，在浏览器弹出的确认框中选择“安装”。',
+  tutorialNativeFallback: '若没有弹出确认框，请打开浏览器菜单 → 添加到桌面。',
+  tutorialPermission:
+    '若桌面未出现图标，请打开手机“设置” → “应用管理” → “权限管理”，允许该浏览器创建桌面快捷方式。',
+  tutorialSamsungMenu: '在三星浏览器中点击底部菜单（≡）。',
+  tutorialSamsungAlternate: '也可选择“添加页面到” → “主屏幕”。',
+  tutorialXiaomiMenu: '在小米浏览器中点击菜单按钮（≡）→ 添加到桌面。',
+  tutorialHuaweiMenu: '在华为浏览器中点击底部菜单（≡）→ 添加到桌面。',
+  tutorialVivoMenu: '在 vivo 浏览器中点击菜单按钮（≡）→ 添加到桌面。',
+  tutorialOppoMenu: '在 OPPO 浏览器中点击菜单按钮（≡）→ 添加到桌面。',
+  tutorialAndroidChromeMenu: '点击浏览器右上角“⋮”菜单，选择“添加到主屏幕”。',
+  tutorialMenuAlternates:
+    '不同版本的菜单可能写作“添加到桌面”“添加到主屏幕”或“安装应用”。',
+  tutorialDesktopMenu: '在浏览器右上角菜单中找到“安装应用”或“安装 Dream”。',
+  tutorialDesktopAddressBar: 'Chrome / Edge 也可点击地址栏右侧的安装图标。',
+  tutorialDesktopSafari: 'Mac 上的 Safari：选择菜单栏“文件” → “添加到程序坞”。',
+  tutorialGenericMenu: '在浏览器右上角或右下角找到“···”菜单按钮。',
 };
 
 const enPwaInstall = {
@@ -365,11 +399,64 @@ const enPwaInstall = {
   stepsWechatThen: 'Then follow the browser steps to add it to your desktop',
   stepsIosShare: 'Tap Share at the bottom',
   stepsIosAdd: 'Choose Add to Home Screen',
+  stepsIosChromeShare: 'Tap the Share icon next to the address bar',
+  stepsIosChromeAdd: 'Choose Add to Home Screen',
   stepsNative: 'Tap Install and follow the on-screen steps',
   stepsSamsung: 'Open the Samsung Internet menu → Add to Home Screen',
   stepsChinese: 'Open the browser menu → Add to Home Screen',
+  stepsXiaomi: 'Open the Xiaomi Browser menu → Add to Home Screen',
+  stepsHuawei: 'Open the Huawei Browser menu → Add to Home Screen',
+  stepsVivo: 'Open the vivo Browser menu → Add to Home Screen',
+  stepsOppo: 'Open the OPPO Browser menu → Add to Home Screen',
+  stepsAndroidChrome: 'Tap the browser menu (⋮) in the top right → Add to Home Screen',
   stepsDesktop: 'Browser menu → Install app',
   stepsGeneric: 'Browser menu → Add to Home Screen',
+  tutorialTitle: 'Written steps',
+  tutorialWechatMenu:
+    'If you do not see Open in browser, tap ··· in the top right and choose it.',
+  tutorialWechatIos:
+    'iPhone: once in the browser, tap Share at the bottom → Add to Home Screen.',
+  tutorialWechatAndroid:
+    'Android: once in the browser, open the browser menu → Add to Home Screen.',
+  tutorialIosSafari:
+    'Open this page in Safari; if you are in another browser, copy the link into Safari first.',
+  tutorialIosShareScroll:
+    'Swipe up in the share sheet to find and choose Add to Home Screen.',
+  tutorialIosName: 'You can edit the icon name, then tap Add in the top right.',
+  tutorialIosChromeShare:
+    'Open the Dream page in Chrome and tap the Share icon next to the address bar.',
+  tutorialIosChromeMenu:
+    'Swipe down in the share sheet and choose Add to Home Screen.',
+  tutorialIosChromeDone:
+    'Tap Add in the top right, and the Dream icon appears on your home screen.',
+  tutorialNativeConfirm: 'After tapping Install, confirm in the browser prompt.',
+  tutorialNativeFallback:
+    'If no prompt appears, open the browser menu → Add to Home Screen.',
+  tutorialPermission:
+    'If no icon appears, open Settings → Apps → Permissions and allow the browser to create home screen shortcuts.',
+  tutorialSamsungMenu:
+    'Tap the menu button (≡) at the bottom of Samsung Internet.',
+  tutorialSamsungAlternate: 'You can also choose Add page to → Home screen.',
+  tutorialXiaomiMenu:
+    'In Xiaomi Browser, tap the menu button (≡) → Add to Home Screen.',
+  tutorialHuaweiMenu:
+    'In Huawei Browser, tap the bottom menu (≡) → Add to Home Screen.',
+  tutorialVivoMenu:
+    'In vivo Browser, tap the menu button (≡) → Add to Home Screen.',
+  tutorialOppoMenu:
+    'In OPPO Browser, tap the menu button (≡) → Add to Home Screen.',
+  tutorialAndroidChromeMenu:
+    'Tap the ⋮ menu in the top right of the browser and choose Add to Home Screen.',
+  tutorialMenuAlternates:
+    'Depending on the version, the menu item may say Add to Home Screen, Add to desktop, or Install app.',
+  tutorialDesktopMenu:
+    'Find Install app or Install Dream in the browser menu at the top right.',
+  tutorialDesktopAddressBar:
+    'In Chrome or Edge you can also click the install icon in the address bar.',
+  tutorialDesktopSafari:
+    'Safari on Mac: choose File → Add to Dock in the menu bar.',
+  tutorialGenericMenu:
+    'Find the ··· menu button at the top right or bottom right of the browser.',
 };
 
 const zhPwaUpdate = {
@@ -2457,6 +2544,7 @@ export const messages = {
       lookupVerify: '查验',
       lookupChecking: '查验中...',
       lookupReverifyHint: '邮箱已变更，请重新查验',
+      lookupFailed: '查验失败，请稍后重试',
       lookupEligibility: {
         ELIGIBLE: '账号可用，可任命或绑定',
         ELIGIBLE_REHIRE: '曾任人员账号，支持重新启用',
@@ -2512,6 +2600,7 @@ export const messages = {
       platformDirectProtected: '受保护',
       attributionMonitor: '归属班长',
       filterMonitorLabel: '归属筛选',
+      monitorFilterPlaceholder: '选择班长',
       sectionBasicInfo: '基本信息',
       sectionBilingualIntro: '中英双语简介',
       sectionMediaProfile: '多媒体档案',
@@ -5980,6 +6069,7 @@ export const messages = {
       lookupVerify: 'Verify',
       lookupChecking: 'Verifying...',
       lookupReverifyHint: 'Email changed, please re-verify',
+      lookupFailed: 'Verification failed. Please try again.',
       lookupEligibility: {
         ELIGIBLE: 'Account eligible for appointment or binding',
         ELIGIBLE_REHIRE: 'Former staff account eligible for rehire',
@@ -6035,6 +6125,7 @@ export const messages = {
       platformDirectProtected: 'Protected',
       attributionMonitor: 'Monitor',
       filterMonitorLabel: 'Monitor Filter',
+      monitorFilterPlaceholder: 'Select monitor',
       sectionBasicInfo: 'Basic Info',
       sectionBilingualIntro: 'Bilingual Intro',
       sectionMediaProfile: 'Media Profile',

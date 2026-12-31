@@ -570,7 +570,7 @@ onMounted(() => {
 
 <template>
   <div class="min-h-full bg-white">
-    <div class="mx-auto max-w-4xl space-y-4 px-4 py-4">
+    <div class="mx-auto w-full min-w-0 max-w-4xl space-y-4 px-4 py-4">
       <!-- Header directly on bg-white -->
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div class="min-w-0">
@@ -648,12 +648,12 @@ onMounted(() => {
         {{ $t('courseware.empty') }}
       </div>
 
-      <div v-else class="grid gap-3 md:grid-cols-2">
+      <div v-else class="grid w-full min-w-0 grid-cols-1 gap-3 md:grid-cols-2">
         <DreamCard
           v-for="item in filteredCoursewares"
           :key="item.id"
           :variant="item.status === 'ACTIVE' ? 'neutral' : 'archived'"
-          class="flex flex-col justify-between"
+          class="flex min-w-0 flex-col justify-between"
         >
           <div class="space-y-2.5">
             <div class="flex items-start gap-3">

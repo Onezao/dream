@@ -789,6 +789,15 @@ describe('M1C/M1E Classes, Courseware & Learning Progress Frontend UI', () => {
       setLocale('en-US');
       expect(i18n.global.t('courseware.removeSampleBtn')).toBe('Remove');
     });
+
+    it('keeps the courseware page and card grid within narrow viewport width', () => {
+      expect(cwSrc).toContain('mx-auto w-full min-w-0 max-w-4xl space-y-4 px-4 py-4');
+      expect(cwSrc).toContain('grid w-full min-w-0 grid-cols-1 gap-3 md:grid-cols-2');
+      expect(cwSrc).not.toContain('class="grid gap-3 md:grid-cols-2"');
+      expect(cwSrc).toContain('class="flex min-w-0 flex-col justify-between"');
+      expect(cwSrc).toContain('<h2 class="truncate text-[16px] font-bold text-slate-900">');
+      expect(cwSrc).toContain('<p class="truncate text-[12px] font-medium text-slate-600">');
+    });
   });
 
   describe('M1E Courseware ordering + TeacherNoteEditorSheet upgrade', () => {

@@ -16,9 +16,14 @@ export type PwaBrowserVendor =
 export type InstallGuideVariant =
   | 'wechat'
   | 'ios'
+  | 'ios-chrome'
   | 'android'
   | 'samsung'
-  | 'chinese-browser'
+  | 'xiaomi'
+  | 'huawei'
+  | 'vivo'
+  | 'oppo'
+  | 'android-chrome'
   | 'desktop'
   | 'generic';
 
@@ -52,13 +57,20 @@ export const GUIDE_SUPPRESSION_MS = 7 * 24 * 60 * 60 * 1000;
 
 function detectVendor(userAgent: string, isWechat: boolean): PwaBrowserVendor {
   if (isWechat) return 'wechat';
+  // Browser-specific tokens always win so Chrome/Edge on a vendor-branded
+  // device is not mistaken for the vendor's own browser.
   if (/SamsungBrowser/i.test(userAgent)) return 'samsung';
-  if (/MiuiBrowser|MIUI|MIX|Redmi|XiaoMi|MiPad/i.test(userAgent)) return 'xiaomi';
-  if (/HuaweiBrowser|Huawei|Honor|EMUI|HarmonyOS/i.test(userAgent)) return 'huawei';
-  if (/VivoBrowser|vivo/i.test(userAgent)) return 'vivo';
-  if (/OppoBrowser|OPPO|Realme/i.test(userAgent)) return 'oppo';
+  if (/MiuiBrowser/i.test(userAgent)) return 'xiaomi';
+  if (/HuaweiBrowser/i.test(userAgent)) return 'huawei';
+  if (/VivoBrowser/i.test(userAgent)) return 'vivo';
+  if (/OppoBrowser/i.test(userAgent)) return 'oppo';
   if (/CriOS|Chrome|Chromium/i.test(userAgent)) return 'chrome';
   if (/Safari/i.test(userAgent)) return 'safari';
+  // Bare device-brand tokens are a fallback only when no browser token matched.
+  if (/MIUI|MIX|Redmi|XiaoMi|MiPad/i.test(userAgent)) return 'xiaomi';
+  if (/Huawei|Honor|EMUI|HarmonyOS/i.test(userAgent)) return 'huawei';
+  if (/vivo/i.test(userAgent)) return 'vivo';
+  if (/OPPO|Realme/i.test(userAgent)) return 'oppo';
   return 'unknown';
 }
 
@@ -90,24 +102,24 @@ export function detectPwaInstallEnv(
 }
 
 /**
- * Priority is fixed: Wechat -> iOS -> Android native -> Samsung Internet ->
- * Chinese vendor browser -> desktop -> generic. A Samsung browser with native
- * install capability takes the earlier Android-native branch; otherwise it
- * receives the Samsung-specific manual menu steps.
+ * Priority is fixed: Wechat -> iOS (iOS Chrome -> `ios-chrome`, all other iOS
+ * browsers -> `ios`) -> Android native -> Samsung Internet ->
+ * Chinese vendor browsers -> Android Chrome/Chromium -> desktop -> generic.
+ * A Samsung browser with native install capability takes the earlier
+ * Android-native branch; otherwise it receives the Samsung-specific manual
+ * menu steps. Android browsers whose vendor cannot be identified fall back to
+ * the generic manual steps.
  */
 export function resolveInstallGuideVariant(env: PwaInstallEnv): InstallGuideVariant {
   if (env.isWechat) return 'wechat';
-  if (env.isIOS) return 'ios';
+  if (env.isIOS) return env.vendor === 'chrome' ? 'ios-chrome' : 'ios';
   if (env.isAndroid && env.canPromptNative) return 'android';
   if (env.vendor === 'samsung') return env.canPromptNative ? 'android' : 'samsung';
-  if (
-    env.vendor === 'xiaomi' ||
-    env.vendor === 'huawei' ||
-    env.vendor === 'vivo' ||
-    env.vendor === 'oppo'
-  ) {
-    return 'chinese-browser';
-  }
+  if (env.vendor === 'xiaomi') return 'xiaomi';
+  if (env.vendor === 'huawei') return 'huawei';
+  if (env.vendor === 'vivo') return 'vivo';
+  if (env.vendor === 'oppo') return 'oppo';
+  if (env.isAndroid && env.vendor === 'chrome') return 'android-chrome';
   if (env.isDesktop) return 'desktop';
   return 'generic';
 }

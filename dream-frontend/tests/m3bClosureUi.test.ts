@@ -79,6 +79,20 @@ describe('M3B-3/4/5 frontend integration', () => {
     expect(src).not.toContain("fulfillmentFilter.value === 'EXCEPTION'\n          ? undefined");
   });
 
+  it('wraps filter pills instead of clipping them on narrow screens in DreamFilterPills.vue and TeachingHistoryView.vue', () => {
+    const pillsSrc = readSource('src/components/ui/DreamFilterPills.vue');
+    expect(pillsSrc).toContain('wrap?: boolean;');
+    expect(pillsSrc).toContain('wrap: false,');
+    expect(pillsSrc).toContain("'flex flex-wrap items-center gap-1.5 py-0.5'");
+    expect(pillsSrc).toContain("'flex items-center gap-1.5 overflow-x-auto py-0.5'");
+
+    const historySrc = readSource('src/views/teacher/TeachingHistoryView.vue');
+    expect(historySrc).toContain('flex flex-wrap items-center gap-1.5');
+    expect(historySrc).not.toContain('overflow-x-auto no-scrollbar');
+    expect(historySrc).toMatch(/<DreamFilterPills[\s\S]*?:options="quickRangeOptions"[\s\S]*?(?::wrap="true"|wrap)[\s\S]*?\/>/);
+    expect(historySrc).toMatch(/<DreamFilterPills[\s\S]*?v-model="fulfillmentFilter"[\s\S]*?(?::wrap="true"|wrap)[\s\S]*?\/>/);
+  });
+
   it('provides zh-CN and en-US i18n translations for all new M3B keys', () => {
     const keys = [
       'm3b.operationRecordsCategoryScheduling',

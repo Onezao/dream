@@ -12,11 +12,80 @@ import {
 export const GUIDE_STEP_KEYS: Record<InstallGuideVariant, string[]> = {
   wechat: ['pwaInstall.stepsWechatBrowser', 'pwaInstall.stepsWechatThen'],
   ios: ['pwaInstall.stepsIosShare', 'pwaInstall.stepsIosAdd'],
+  'ios-chrome': ['pwaInstall.stepsIosChromeShare', 'pwaInstall.stepsIosChromeAdd'],
   android: ['pwaInstall.stepsNative'],
   samsung: ['pwaInstall.stepsSamsung'],
-  'chinese-browser': ['pwaInstall.stepsChinese'],
+  xiaomi: ['pwaInstall.stepsXiaomi'],
+  huawei: ['pwaInstall.stepsHuawei'],
+  vivo: ['pwaInstall.stepsVivo'],
+  oppo: ['pwaInstall.stepsOppo'],
+  'android-chrome': ['pwaInstall.stepsAndroidChrome'],
   desktop: ['pwaInstall.stepsDesktop'],
   generic: ['pwaInstall.stepsGeneric'],
+};
+
+/** Structured per-device/browser tutorial bullets shown under the numbered steps. */
+export const GUIDE_TUTORIAL_KEYS: Record<InstallGuideVariant, string[]> = {
+  wechat: [
+    'pwaInstall.tutorialWechatMenu',
+    'pwaInstall.tutorialWechatIos',
+    'pwaInstall.tutorialWechatAndroid',
+  ],
+  ios: [
+    'pwaInstall.tutorialIosSafari',
+    'pwaInstall.tutorialIosShareScroll',
+    'pwaInstall.tutorialIosName',
+  ],
+  'ios-chrome': [
+    'pwaInstall.tutorialIosChromeShare',
+    'pwaInstall.tutorialIosChromeMenu',
+    'pwaInstall.tutorialIosChromeDone',
+  ],
+  android: [
+    'pwaInstall.tutorialNativeConfirm',
+    'pwaInstall.tutorialNativeFallback',
+    'pwaInstall.tutorialPermission',
+  ],
+  samsung: [
+    'pwaInstall.tutorialSamsungMenu',
+    'pwaInstall.tutorialSamsungAlternate',
+    'pwaInstall.tutorialPermission',
+  ],
+  xiaomi: [
+    'pwaInstall.tutorialXiaomiMenu',
+    'pwaInstall.tutorialMenuAlternates',
+    'pwaInstall.tutorialPermission',
+  ],
+  huawei: [
+    'pwaInstall.tutorialHuaweiMenu',
+    'pwaInstall.tutorialMenuAlternates',
+    'pwaInstall.tutorialPermission',
+  ],
+  vivo: [
+    'pwaInstall.tutorialVivoMenu',
+    'pwaInstall.tutorialMenuAlternates',
+    'pwaInstall.tutorialPermission',
+  ],
+  oppo: [
+    'pwaInstall.tutorialOppoMenu',
+    'pwaInstall.tutorialMenuAlternates',
+    'pwaInstall.tutorialPermission',
+  ],
+  'android-chrome': [
+    'pwaInstall.tutorialAndroidChromeMenu',
+    'pwaInstall.tutorialMenuAlternates',
+    'pwaInstall.tutorialPermission',
+  ],
+  desktop: [
+    'pwaInstall.tutorialDesktopMenu',
+    'pwaInstall.tutorialDesktopAddressBar',
+    'pwaInstall.tutorialDesktopSafari',
+  ],
+  generic: [
+    'pwaInstall.tutorialGenericMenu',
+    'pwaInstall.tutorialMenuAlternates',
+    'pwaInstall.tutorialPermission',
+  ],
 };
 
 export interface InstallHintVisibilityInput {
@@ -36,12 +105,14 @@ export interface GuidePresentation {
   variant: InstallGuideVariant;
   canInstallNatively: boolean;
   stepKeys: string[];
+  tutorialKeys: string[];
   primaryCopyKey: 'pwaInstall.install' | 'pwaInstall.gotIt';
 }
 
 /**
  * Native install is offered only while the guide is open and a deferred prompt
- * was captured. WeChat and iOS always keep their manual instructions.
+ * was captured. WeChat and all iOS browsers always keep their manual
+ * instructions.
  */
 export function resolveGuidePresentation(input: {
   visible: boolean;
@@ -49,12 +120,17 @@ export function resolveGuidePresentation(input: {
 }): GuidePresentation {
   const variant = resolveInstallGuideVariant(input.env);
   const canInstallNatively =
-    input.visible && input.env.canPromptNative && variant !== 'wechat' && variant !== 'ios';
+    input.visible &&
+    input.env.canPromptNative &&
+    variant !== 'wechat' &&
+    variant !== 'ios' &&
+    variant !== 'ios-chrome';
 
   return {
     variant,
     canInstallNatively,
     stepKeys: GUIDE_STEP_KEYS[variant],
+    tutorialKeys: GUIDE_TUTORIAL_KEYS[variant],
     primaryCopyKey: canInstallNatively ? 'pwaInstall.install' : 'pwaInstall.gotIt',
   };
 }

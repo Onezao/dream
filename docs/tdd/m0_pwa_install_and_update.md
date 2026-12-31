@@ -198,7 +198,7 @@ flowchart TD
 | 契约 | 字段 / 取值 | 约束 |
 |---|---|---|
 | 安装能力事件 | 延迟安装对象（可调用安装、可读取用户选择） | 仅代表浏览器能力，不代表业务权限 |
-| 安装环境判定 | 独立模式、微信、iOS、安卓、三星、桌面、国产浏览器、原生可用 | 分支优先级固定：微信 → iOS → 安卓原生 → Samsung Internet（UA 含 `SamsungBrowser`）→ 国产浏览器（小米/华为/vivo/OPPO）→ 桌面 → 通用；三星分支优先原生安装，不支持时给菜单手动步骤 |
+| 安装环境判定 | 独立模式、微信、iOS Safari（`ios`）、iOS Chrome（`ios-chrome`）、安卓、三星、桌面、国产浏览器、安卓 Chrome/Chromium、原生可用 | 分支优先级固定：微信 → iOS（iOS Chrome 归 `ios-chrome`，其余 iOS 浏览器归 `ios`）→ 安卓原生 → Samsung Internet（UA 含 `SamsungBrowser`，原生可用时仍归入安卓原生）→ 国产浏览器分厂商变体（`xiaomi` / `huawei` / `vivo` / `oppo`，按浏览器标识优先于设备品牌识别）→ 安卓 Chrome/Chromium（`android-chrome`，文案保持浏览器通用）→ 桌面 → 通用；三星分支优先原生安装，不支持时给菜单手动步骤；安卓未识别厂商回退通用 |
 | 更新检查结果 | `available` / `current` / `unsupported` / `error` | 不改页面内容；错误分支仅提示稍后重试 |
 | 提示抑制时间戳 | 毫秒时间戳字符串 | 非法值按未抑制处理；周期为 168 小时 |
 | 一次性核对标记 | 会话级标记 | 强制切换后下次进入展示一次，不跨会话常驻 |
@@ -226,7 +226,7 @@ flowchart TD
 | 安装环境纯逻辑 | 平台分支、7 天抑制、状态优先级 | 不依赖浏览器全局对象，便于单测 |
 | 更新生命周期纯逻辑 | 首次安装判定、刷新守卫、在途写排空、超时兜底、手动检查 | 不依赖 UI 框架；不清理 L3 |
 | 轻提示组件 | 「我的」页内联可关闭提示 | 非模态、不遮挡业务、无全局入口 |
-| 安装引导组件 | 平台分步说明与原生安装按钮 | 完全受控，由「我的」页显式打开 |
+| 安装引导组件 | 平台分步说明（`stepKeys`，iOS Safari 使用 `stepsIosShare` / `stepsIosAdd`，iOS Chrome 使用 `stepsIosChromeShare` / `stepsIosChromeAdd`）、编号步骤下方的结构化文字教程（`tutorialKeys`，容器标识 `pwa-install-guide-tutorial`，含 iOS Chrome 专属教程键与安卓创建快捷方式权限提示）与原生安装按钮 | 完全受控，由「我的」页显式打开 |
 | 设置三行 | 安装入口、检查更新、清理离线数据 | 版本展示使用构建注入值 |
 | 请求层接线 | 为在途写计数提供信号 | 不改变 401 刷新队列与错误翻译 |
 

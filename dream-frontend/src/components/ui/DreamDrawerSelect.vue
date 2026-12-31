@@ -1,6 +1,6 @@
 <!-- (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. -->
 <template>
-  <div :class="variant === 'field' ? 'space-y-1.5' : 'inline-block'">
+  <div :class="variant === 'field' ? 'space-y-1.5' : 'inline-block min-w-0 max-w-full'">
     <label v-if="label && variant === 'field'" class="block px-0.5 text-[12px] font-bold text-slate-600">
       <span>{{ label }}</span>
       <span v-if="required" class="ml-0.5 text-rose-600">*</span>
@@ -13,7 +13,7 @@
       :class="triggerClasses"
       @click="openDrawer"
     >
-      <span class="truncate">{{ displayLabel }}</span>
+      <span class="min-w-0 truncate">{{ displayLabel }}</span>
       <t-icon
         name="chevron-down"
         :size="variant === 'field' ? '16px' : '14px'"
@@ -203,7 +203,7 @@ const triggerClasses = computed(() => {
     ? 'border-indigo-500 bg-indigo-50/50 text-indigo-700'
     : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-700';
   return [
-    'inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-full border px-3 py-1.5 text-[12px] font-medium transition',
+    'inline-flex min-h-[36px] min-w-0 max-w-full shrink-0 items-center gap-1 rounded-full border px-3 py-1.5 text-[12px] font-medium transition',
     pillState,
     disabledCls,
   ];

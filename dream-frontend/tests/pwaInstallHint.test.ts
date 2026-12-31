@@ -2,6 +2,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import i18n from '../src/i18n';
 import { readGuideDismissedAt, suppressInstallGuide } from '../src/utils/pwaGuidePrefs';
 import {
   detectPwaInstallEnv,
@@ -9,7 +10,12 @@ import {
   PWA_INSTALL_GUIDE_DISMISSED_AT_KEY,
   type PwaInstallEnv,
 } from '../src/utils/pwaInstallEnv';
-import { resolveGuidePresentation, shouldShowInstallHint } from '../src/utils/pwaUiLogic';
+import {
+  GUIDE_STEP_KEYS,
+  GUIDE_TUTORIAL_KEYS,
+  resolveGuidePresentation,
+  shouldShowInstallHint,
+} from '../src/utils/pwaUiLogic';
 
 const ROOT = path.resolve(__dirname, '..');
 
@@ -63,6 +69,9 @@ describe('PWA install hint and guide wiring', () => {
     expect(guide).toContain('subscribeInstallEvents');
     expect(guide).toContain('suppressInstallGuide');
     expect(guide).toContain('pwaInstall.gotIt');
+    expect(guide).toContain('data-testid="pwa-install-guide-tutorial"');
+    expect(guide).toContain("t('pwaInstall.tutorialTitle')");
+    expect(guide).toContain('tutorialKeys');
     expect(guide).not.toContain('fixed inset-0');
     expect(guide).not.toContain('<style');
   });
@@ -185,6 +194,7 @@ describe('Install guide presentation behavior (pure branch resolution)', () => {
     variant: string;
     native: boolean;
     firstStep: string;
+    firstTutorial: string;
     primaryCopyKey: string;
   }> = [
     {
@@ -194,6 +204,7 @@ describe('Install guide presentation behavior (pure branch resolution)', () => {
       variant: 'wechat',
       native: false,
       firstStep: 'pwaInstall.stepsWechatBrowser',
+      firstTutorial: 'pwaInstall.tutorialWechatMenu',
       primaryCopyKey: 'pwaInstall.gotIt',
     },
     {
@@ -203,6 +214,18 @@ describe('Install guide presentation behavior (pure branch resolution)', () => {
       variant: 'ios',
       native: false,
       firstStep: 'pwaInstall.stepsIosShare',
+      firstTutorial: 'pwaInstall.tutorialIosSafari',
+      primaryCopyKey: 'pwaInstall.gotIt',
+    },
+    {
+      name: 'iOS Chrome uses manual Chrome share steps',
+      userAgent:
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/120.0.6099.119 Mobile/15E148 Safari/604.1',
+      canPromptNative: true,
+      variant: 'ios-chrome',
+      native: false,
+      firstStep: 'pwaInstall.stepsIosChromeShare',
+      firstTutorial: 'pwaInstall.tutorialIosChromeShare',
       primaryCopyKey: 'pwaInstall.gotIt',
     },
     {
@@ -212,6 +235,7 @@ describe('Install guide presentation behavior (pure branch resolution)', () => {
       variant: 'android',
       native: true,
       firstStep: 'pwaInstall.stepsNative',
+      firstTutorial: 'pwaInstall.tutorialNativeConfirm',
       primaryCopyKey: 'pwaInstall.install',
     },
     {
@@ -221,6 +245,7 @@ describe('Install guide presentation behavior (pure branch resolution)', () => {
       variant: 'android',
       native: true,
       firstStep: 'pwaInstall.stepsNative',
+      firstTutorial: 'pwaInstall.tutorialNativeConfirm',
       primaryCopyKey: 'pwaInstall.install',
     },
     {
@@ -230,15 +255,57 @@ describe('Install guide presentation behavior (pure branch resolution)', () => {
       variant: 'samsung',
       native: false,
       firstStep: 'pwaInstall.stepsSamsung',
+      firstTutorial: 'pwaInstall.tutorialSamsungMenu',
       primaryCopyKey: 'pwaInstall.gotIt',
     },
     {
-      name: 'Chinese vendor browser gets its own manual steps',
+      name: 'Xiaomi browser gets its own manual steps and tutorial',
       userAgent: 'Mozilla/5.0 (Linux; Android 13) MiuiBrowser/14',
       canPromptNative: false,
-      variant: 'chinese-browser',
+      variant: 'xiaomi',
       native: false,
-      firstStep: 'pwaInstall.stepsChinese',
+      firstStep: 'pwaInstall.stepsXiaomi',
+      firstTutorial: 'pwaInstall.tutorialXiaomiMenu',
+      primaryCopyKey: 'pwaInstall.gotIt',
+    },
+    {
+      name: 'Huawei browser gets its own manual steps and tutorial',
+      userAgent: 'Mozilla/5.0 (Linux; Android 13) HuaweiBrowser/12',
+      canPromptNative: false,
+      variant: 'huawei',
+      native: false,
+      firstStep: 'pwaInstall.stepsHuawei',
+      firstTutorial: 'pwaInstall.tutorialHuaweiMenu',
+      primaryCopyKey: 'pwaInstall.gotIt',
+    },
+    {
+      name: 'vivo browser gets its own manual steps and tutorial',
+      userAgent: 'Mozilla/5.0 (Linux; Android 13) VivoBrowser/15',
+      canPromptNative: false,
+      variant: 'vivo',
+      native: false,
+      firstStep: 'pwaInstall.stepsVivo',
+      firstTutorial: 'pwaInstall.tutorialVivoMenu',
+      primaryCopyKey: 'pwaInstall.gotIt',
+    },
+    {
+      name: 'OPPO browser gets its own manual steps and tutorial',
+      userAgent: 'Mozilla/5.0 (Linux; Android 13) OppoBrowser/12',
+      canPromptNative: false,
+      variant: 'oppo',
+      native: false,
+      firstStep: 'pwaInstall.stepsOppo',
+      firstTutorial: 'pwaInstall.tutorialOppoMenu',
+      primaryCopyKey: 'pwaInstall.gotIt',
+    },
+    {
+      name: 'Android Chrome without a deferred prompt gets manual Chrome steps',
+      userAgent: 'Mozilla/5.0 (Linux; Android 13) Chrome/120',
+      canPromptNative: false,
+      variant: 'android-chrome',
+      native: false,
+      firstStep: 'pwaInstall.stepsAndroidChrome',
+      firstTutorial: 'pwaInstall.tutorialAndroidChromeMenu',
       primaryCopyKey: 'pwaInstall.gotIt',
     },
     {
@@ -248,6 +315,7 @@ describe('Install guide presentation behavior (pure branch resolution)', () => {
       variant: 'desktop',
       native: true,
       firstStep: 'pwaInstall.stepsDesktop',
+      firstTutorial: 'pwaInstall.tutorialDesktopMenu',
       primaryCopyKey: 'pwaInstall.install',
     },
     {
@@ -257,6 +325,7 @@ describe('Install guide presentation behavior (pure branch resolution)', () => {
       variant: 'generic',
       native: false,
       firstStep: 'pwaInstall.stepsGeneric',
+      firstTutorial: 'pwaInstall.tutorialGenericMenu',
       primaryCopyKey: 'pwaInstall.gotIt',
     },
   ];
@@ -271,6 +340,7 @@ describe('Install guide presentation behavior (pure branch resolution)', () => {
       variant: testCase.variant,
       canInstallNatively: testCase.native,
       stepKeys: expect.arrayContaining([testCase.firstStep]),
+      tutorialKeys: expect.arrayContaining([testCase.firstTutorial]),
       primaryCopyKey: testCase.primaryCopyKey,
     });
   });
@@ -278,5 +348,58 @@ describe('Install guide presentation behavior (pure branch resolution)', () => {
   it('never offers the native action while the guide is closed', () => {
     const env = envFor('Mozilla/5.0 (Linux; Android 13) Chrome/120', true);
     expect(resolveGuidePresentation({ visible: false, env }).canInstallNatively).toBe(false);
+  });
+
+  it('gives iOS Chrome two Chrome-specific steps and three tutorial bullets', () => {
+    const env = envFor(
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/120.0.6099.119 Mobile/15E148 Safari/604.1',
+      true
+    );
+    const presentation = resolveGuidePresentation({ visible: true, env });
+
+    expect(presentation).toEqual({
+      variant: 'ios-chrome',
+      canInstallNatively: false,
+      stepKeys: ['pwaInstall.stepsIosChromeShare', 'pwaInstall.stepsIosChromeAdd'],
+      tutorialKeys: [
+        'pwaInstall.tutorialIosChromeShare',
+        'pwaInstall.tutorialIosChromeMenu',
+        'pwaInstall.tutorialIosChromeDone',
+      ],
+      primaryCopyKey: 'pwaInstall.gotIt',
+    });
+    expect(presentation.tutorialKeys).toHaveLength(3);
+  });
+
+  it('gives every variant 2-4 concise tutorial bullets with a permission hint on Android', () => {
+    for (const keys of Object.values(GUIDE_TUTORIAL_KEYS)) {
+      expect(keys.length).toBeGreaterThanOrEqual(2);
+      expect(keys.length).toBeLessThanOrEqual(4);
+    }
+    for (const variant of [
+      'android',
+      'samsung',
+      'xiaomi',
+      'huawei',
+      'vivo',
+      'oppo',
+      'android-chrome',
+    ] as const) {
+      expect(GUIDE_TUTORIAL_KEYS[variant]).toContain('pwaInstall.tutorialPermission');
+    }
+  });
+
+  it('ships every step and tutorial key in both locales', () => {
+    for (const locale of ['zh-CN', 'en-US'] as const) {
+      for (const keys of [
+        ...Object.values(GUIDE_STEP_KEYS),
+        ...Object.values(GUIDE_TUTORIAL_KEYS),
+      ]) {
+        for (const key of keys) {
+          expect(i18n.global.te(key, locale)).toBe(true);
+        }
+      }
+      expect(i18n.global.te('pwaInstall.tutorialTitle', locale)).toBe(true);
+    }
   });
 });

@@ -23,6 +23,26 @@
       </li>
     </ol>
 
+    <section
+      data-testid="pwa-install-guide-tutorial"
+      class="mt-4 rounded-xl bg-slate-50 px-3.5 py-3"
+    >
+      <p class="text-[12px] font-bold text-slate-500">
+        {{ t('pwaInstall.tutorialTitle') }}
+      </p>
+      <ul class="mt-2 space-y-1.5">
+        <li
+          v-for="(line, index) in tutorialKeys"
+          :key="line"
+          :data-testid="`pwa-install-guide-tutorial-${index}`"
+          class="flex items-start gap-2 text-[13px] leading-5 text-slate-600"
+        >
+          <span class="mt-[7px] h-1 w-1 shrink-0 rounded-full bg-slate-500" />
+          <span>{{ t(line) }}</span>
+        </li>
+      </ul>
+    </section>
+
     <template #footer>
       <DreamButton
         v-if="canInstallNatively"
@@ -86,6 +106,7 @@ const presentation = computed(() =>
   resolveGuidePresentation({ visible: props.visible, env: env.value })
 );
 const stepKeys = computed(() => presentation.value.stepKeys);
+const tutorialKeys = computed(() => presentation.value.tutorialKeys);
 const canInstallNatively = computed(() => presentation.value.canInstallNatively);
 
 watch(

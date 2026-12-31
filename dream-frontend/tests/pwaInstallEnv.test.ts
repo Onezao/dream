@@ -15,6 +15,8 @@ const UA = {
     'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MicroMessenger/8.0.40(0x18002823) NetType/WIFI Language/zh_CN',
   iosSafari:
     'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+  iosChrome:
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/120.0.6099.119 Mobile/15E148 Safari/604.1',
   androidChrome:
     'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
   samsung:
@@ -82,7 +84,34 @@ describe('PWA install environment detection', () => {
     expect(androidNative.variant).toBe('android');
 
     const androidManual = envFor({ userAgent: UA.androidChrome });
-    expect(androidManual.variant).toBe('generic');
+    expect(androidManual.env.vendor).toBe('chrome');
+    expect(androidManual.variant).toBe('android-chrome');
+  });
+
+  it('splits iOS Safari and iOS Chrome into distinct manual guide variants', () => {
+    const iosSafari = envFor({ userAgent: UA.iosSafari });
+    expect(iosSafari.env).toMatchObject({
+      isIOS: true,
+      vendor: 'safari',
+      canPromptNative: false,
+    });
+    expect(iosSafari.variant).toBe('ios');
+
+    const iosChrome = envFor({ userAgent: UA.iosChrome });
+    expect(iosChrome.env).toMatchObject({
+      isIOS: true,
+      vendor: 'chrome',
+      canPromptNative: false,
+    });
+    expect(iosChrome.variant).toBe('ios-chrome');
+
+    // iOS browsers never support the deferred install prompt; the iOS branch
+    // still wins over any native capability flag supplied by the caller.
+    const iosChromeWithPrompt = envFor({
+      userAgent: UA.iosChrome,
+      canPromptNative: true,
+    });
+    expect(iosChromeWithPrompt.variant).toBe('ios-chrome');
   });
 
   it('detects Samsung Internet and uses its manual menu steps without native capability', () => {
@@ -102,11 +131,13 @@ describe('PWA install environment detection', () => {
     expect(variant).toBe('android');
   });
 
-  it('holds WeChat and iOS above Samsung and Samsung above Chinese browsers', () => {
+  it('holds WeChat and iOS above Samsung, Samsung above vendor and Android Chrome browsers', () => {
     expect(envFor({ userAgent: `${UA.samsung} MicroMessenger/8.0.40` }).variant).toBe('wechat');
     expect(envFor({ userAgent: `${UA.iosSafari} SamsungBrowser/21.0` }).variant).toBe('ios');
     expect(envFor({ userAgent: UA.samsung }).variant).toBe('samsung');
-    expect(envFor({ userAgent: UA.miui }).variant).toBe('chinese-browser');
+    expect(envFor({ userAgent: UA.miui }).variant).toBe('xiaomi');
+    expect(envFor({ userAgent: UA.androidChrome }).variant).toBe('android-chrome');
+    expect(envFor({ userAgent: UA.desktopSafari }).variant).toBe('desktop');
   });
 
   it.each([
@@ -114,15 +145,68 @@ describe('PWA install environment detection', () => {
     ['huawei', UA.huawei],
     ['vivo', UA.vivo],
     ['oppo', UA.oppo],
-  ] as const)('routes the %s browser to the Chinese-browser guide', (vendor, userAgent) => {
+  ] as const)('routes the %s browser to its own guide variant', (vendor, userAgent) => {
     const { env, variant } = envFor({ userAgent });
     expect(env.vendor).toBe(vendor);
-    expect(variant).toBe('chinese-browser');
+    expect(variant).toBe(vendor);
   });
 
-  it('keeps Android native above Chinese vendor browsers in the priority chain', () => {
-    const { variant } = envFor({ userAgent: UA.miui, canPromptNative: true });
-    expect(variant).toBe('android');
+  it.each([
+    [
+      'Huawei device',
+      'Mozilla/5.0 (Linux; Android 12; HUAWEI P50 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/100.0.4896.58 Mobile Safari/537.36',
+    ],
+    [
+      'Redmi device',
+      'Mozilla/5.0 (Linux; Android 13; Redmi Note 12) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
+    ],
+    [
+      'vivo device',
+      'Mozilla/5.0 (Linux; Android 13; vivo V2219A) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/110.0.0.0 Mobile Safari/537.36',
+    ],
+    [
+      'OPPO device',
+      'Mozilla/5.0 (Linux; Android 13; OPPO CPH2451) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/110.0.0.0 Mobile Safari/537.36',
+    ],
+    [
+      'Android Edge',
+      'Mozilla/5.0 (Linux; Android 13; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36 EdgA/120.0.0.0',
+    ],
+    [
+      'Android Opera',
+      'Mozilla/5.0 (Linux; Android 13; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36 OPR/80.0.0.0',
+    ],
+  ] as const)(
+    'treats Chrome-based Android browser on a %s as Chrome, not the vendor browser',
+    (_device, userAgent) => {
+      const { env, variant } = envFor({ userAgent });
+      expect(env.vendor).toBe('chrome');
+      expect(variant).toBe('android-chrome');
+    }
+  );
+
+  it('falls back to bare device-brand tokens only when no browser token matched', () => {
+    expect(
+      envFor({ userAgent: 'Mozilla/5.0 (Linux; Android 12; HUAWEI P50 Pro) custom-client/1.0' })
+        .env.vendor
+    ).toBe('huawei');
+    expect(
+      envFor({ userAgent: 'Mozilla/5.0 (Linux; Android 13; Redmi Note 12) custom-client/1.0' }).env
+        .vendor
+    ).toBe('xiaomi');
+  });
+
+  it('keeps Android native above Chinese vendor and Android Chrome browsers', () => {
+    expect(envFor({ userAgent: UA.miui, canPromptNative: true }).variant).toBe('android');
+    expect(envFor({ userAgent: UA.androidChrome, canPromptNative: true }).variant).toBe('android');
+  });
+
+  it('falls back to generic when an Android vendor cannot be identified', () => {
+    const { env, variant } = envFor({
+      userAgent: 'Mozilla/5.0 (Linux; Android 13; CustomPhone) custom-client/1.0',
+    });
+    expect(env).toMatchObject({ isAndroid: true, vendor: 'unknown', canPromptNative: false });
+    expect(variant).toBe('generic');
   });
 
   it('falls back to desktop and generic variants', () => {

@@ -303,11 +303,12 @@ onMounted(() => {
 
       <!-- Filters -->
       <div class="rounded-2xl border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
-        <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+        <div class="flex flex-wrap items-center gap-1.5">
           <DreamFilterPills
             :model-value="selectedCustomMonth ? '' : rangeFilter"
             :options="quickRangeOptions"
             size="md"
+            :wrap="true"
             @update:model-value="handleQuickRangeChange"
           />
           <button
@@ -341,6 +342,7 @@ onMounted(() => {
           v-model="fulfillmentFilter"
           :options="fulfillmentOptions"
           size="md"
+          wrap
         />
       </div>
 

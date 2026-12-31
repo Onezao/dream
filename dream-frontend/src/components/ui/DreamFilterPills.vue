@@ -1,6 +1,13 @@
 <!-- (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. -->
 <template>
-  <div class="flex items-center gap-1.5 overflow-x-auto py-0.5" role="tablist">
+  <div
+    :class="
+      wrap
+        ? 'flex flex-wrap items-center gap-1.5 py-0.5'
+        : 'flex items-center gap-1.5 overflow-x-auto py-0.5'
+    "
+    role="tablist"
+  >
     <button
       v-for="option in options"
       :key="option.value"
@@ -29,9 +36,11 @@ withDefaults(
     modelValue: string;
     options: DreamFilterOption[];
     size?: DreamFilterSize;
+    wrap?: boolean;
   }>(),
   {
     size: 'md',
+    wrap: false,
   }
 );
 
