@@ -1,6 +1,6 @@
 {
   "name": "@topeetop/dream-core",
-  "version": "0.1.71",
+  "version": "0.1.72",
   "description": "Dream Core - Domain and Data Shared Library",
   "main": "dist/index.js",
   "module": "dist/index.mjs",
@@ -15,7 +15,7 @@
     "test:integration": "jest -c jest.integration.config.js"
   },
   "dependencies": {
-    "@topeetop/auth-core": "^0.9.117",
+    "@topeetop/auth-core": "^0.9.118",
     "@topeetop/env-secure-conf": "^0.9.110",
     "@topeetop/security-core": "^0.9.111",
     "@topeetop/shared-core": "^0.9.112",
