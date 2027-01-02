@@ -810,6 +810,13 @@ const roleSections = computed<MenuSection[]>(() => {
             to: '/admin/monitors',
           },
           {
+            key: 'invites',
+            icon: 'link',
+            title: t('profileMenu.accountInviteManagement'),
+            desc: t('profileMenu.accountInviteManagementDesc'),
+            to: '/admin/invites',
+          },
+          {
             key: 'teachers',
             icon: 'user-circle',
             title: t('profileMenu.teacherManagement'),
@@ -922,6 +929,13 @@ const roleSections = computed<MenuSection[]>(() => {
         key: 'monitor-card',
         title: t('profileMenu.sectionMonitorCard'),
         items: [
+          {
+            key: 'monitor-invites',
+            icon: 'link',
+            title: t('profileMenu.monitorInviteManagement'),
+            desc: t('profileMenu.monitorInviteManagementDesc'),
+            to: '/monitor/invites',
+          },
           {
             key: 'wechat-qr',
             icon: 'qrcode',

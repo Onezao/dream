@@ -7,7 +7,6 @@ import {
   AppointMonitorSchema,
   AuthAccountPort,
   BindTeacherAccountSchema,
-  CreateMonitorTeacherSchema,
   CreatePriceTierSchema,
   CreateTeacherSchema,
   LookupStaffAccountByEmailSchema,
@@ -337,12 +336,21 @@ export const staffRoutes: FastifyPluginAsync<StaffRouteOptions> = async (
   );
 
   server.post(
-    '/monitor/teachers',
+    '/staff/teachers/:id/activate',
     {
-      preHandler: [requireRole('monitor'), verifyActiveAccount],
-      schema: { body: CreateMonitorTeacherSchema },
+      preHandler: [requireRole(['admin', 'monitor']), verifyActiveAccount],
+      schema: { params: IdParamsSchema },
     },
-    controller.createMonitorTeacher
+    controller.activateInactiveTeacher
+  );
+
+  server.delete(
+    '/staff/teachers/:id/inactive',
+    {
+      preHandler: [requireRole(['admin', 'monitor']), verifyActiveAccount],
+      schema: { params: IdParamsSchema },
+    },
+    controller.deleteInactiveTeacher
   );
 
   server.patch(

@@ -9,6 +9,8 @@ import {
   StudentProfileMapper,
   SubstitutionTicketMapper,
   TeacherProfileMapper,
+  TeacherSalaryItemMapper,
+  TeacherSalaryReportMapper,
   TeacherSlotOccupancyMapper,
   TimeSlotClock,
   TimeslotMapper,
@@ -23,6 +25,8 @@ interface AdapterMocks {
   courseOrderMapper: CourseOrderMapper;
   classMapper: ClassMapper;
   substitutionTicketMapper: SubstitutionTicketMapper;
+  teacherSalaryReportMapper: TeacherSalaryReportMapper;
+  teacherSalaryItemMapper: TeacherSalaryItemMapper;
 }
 
 function buildMocks(
@@ -53,11 +57,13 @@ function buildMocks(
       hasScheduledTeacherLessonFromDate: jest.fn().mockResolvedValue(false),
       hasBlockingGroupTsByClass: jest.fn().mockResolvedValue(false),
       hasBlockingTimeslotsForMonitorResign: jest.fn().mockResolvedValue(false),
+      existsAnyByTeacherId: jest.fn().mockResolvedValue(false),
       ...overrides.timeslotMapper,
     } as unknown as TimeslotMapper,
     occupancyMapper: {
       countHoldsByTeacher: jest.fn().mockResolvedValue(0),
       hasHoldsByHolderAccount: jest.fn().mockResolvedValue(false),
+      existsAnyByTeacherId: jest.fn().mockResolvedValue(false),
       ...overrides.occupancyMapper,
     } as unknown as TeacherSlotOccupancyMapper,
     courseOrderMapper: {
@@ -68,12 +74,22 @@ function buildMocks(
       countActiveByTeacher: jest.fn().mockResolvedValue(0),
       countActiveByMonitor: jest.fn().mockResolvedValue(0),
       listByFilter: jest.fn().mockResolvedValue([]),
+      existsAnyByTeacherId: jest.fn().mockResolvedValue(false),
       ...overrides.classMapper,
     } as unknown as ClassMapper,
     substitutionTicketMapper: {
       countAssignedByTeacher: jest.fn().mockResolvedValue(0),
+      existsAnyByTeacherId: jest.fn().mockResolvedValue(false),
       ...overrides.substitutionTicketMapper,
     } as unknown as SubstitutionTicketMapper,
+    teacherSalaryReportMapper: {
+      existsAnyByTeacherId: jest.fn().mockResolvedValue(false),
+      ...overrides.teacherSalaryReportMapper,
+    } as unknown as TeacherSalaryReportMapper,
+    teacherSalaryItemMapper: {
+      existsAnyByTeacherId: jest.fn().mockResolvedValue(false),
+      ...overrides.teacherSalaryItemMapper,
+    } as unknown as TeacherSalaryItemMapper,
   };
 }
 
@@ -443,6 +459,96 @@ describe('StaffLifecycleGuardAdapter', () => {
       await expect(
         adapter.hasBlockingAssetsForMonitorResign('monProf00001', mockClient)
       ).resolves.toBe(false);
+    });
+  });
+
+  describe('hasAnyBusinessRecordsForTeacherDelete', () => {
+    it('returns false when all 6 all-time business record checks are empty and passes client through', async () => {
+      const mocks = buildMocks();
+      const adapter = new StaffLifecycleGuardAdapter(mocks);
+
+      await expect(
+        adapter.hasAnyBusinessRecordsForTeacherDelete('tchProf00001', mockClient)
+      ).resolves.toBe(false);
+
+      expect(
+        (mocks.timeslotMapper as unknown as jest.Mocked<TimeslotMapper>).existsAnyByTeacherId
+      ).toHaveBeenCalledWith('tchProf00001', mockClient);
+      expect(
+        (mocks.classMapper as unknown as jest.Mocked<ClassMapper>).existsAnyByTeacherId
+      ).toHaveBeenCalledWith('tchProf00001', mockClient);
+      expect(
+        (mocks.substitutionTicketMapper as unknown as jest.Mocked<SubstitutionTicketMapper>)
+          .existsAnyByTeacherId
+      ).toHaveBeenCalledWith('tchProf00001', mockClient);
+      expect(
+        (mocks.occupancyMapper as unknown as jest.Mocked<TeacherSlotOccupancyMapper>)
+          .existsAnyByTeacherId
+      ).toHaveBeenCalledWith('tchProf00001', mockClient);
+      expect(
+        (mocks.teacherSalaryReportMapper as unknown as jest.Mocked<TeacherSalaryReportMapper>)
+          .existsAnyByTeacherId
+      ).toHaveBeenCalledWith('tchProf00001', mockClient);
+      expect(
+        (mocks.teacherSalaryItemMapper as unknown as jest.Mocked<TeacherSalaryItemMapper>)
+          .existsAnyByTeacherId
+      ).toHaveBeenCalledWith('tchProf00001', mockClient);
+    });
+
+    it.each([
+      ['timeslotMapper'],
+      ['classMapper'],
+      ['substitutionTicketMapper'],
+      ['occupancyMapper'],
+      ['teacherSalaryReportMapper'],
+      ['teacherSalaryItemMapper'],
+    ] as const)('returns true when %s reports an existing record', async (mapperKey) => {
+      const mocks = buildMocks({
+        [mapperKey]: {
+          existsAnyByTeacherId: jest.fn().mockResolvedValue(true),
+        },
+      });
+      const adapter = new StaffLifecycleGuardAdapter(mocks);
+
+      await expect(
+        adapter.hasAnyBusinessRecordsForTeacherDelete('tchProf00001', mockClient)
+      ).resolves.toBe(true);
+    });
+
+    it('short-circuits sequentially without querying remaining mappers once a match is found', async () => {
+      const mocks = buildMocks({
+        classMapper: {
+          existsAnyByTeacherId: jest.fn().mockResolvedValue(true),
+        },
+      });
+      const adapter = new StaffLifecycleGuardAdapter(mocks);
+
+      await expect(
+        adapter.hasAnyBusinessRecordsForTeacherDelete('tchProf00001', mockClient)
+      ).resolves.toBe(true);
+
+      expect(
+        (mocks.timeslotMapper as unknown as jest.Mocked<TimeslotMapper>).existsAnyByTeacherId
+      ).toHaveBeenCalledTimes(1);
+      expect(
+        (mocks.classMapper as unknown as jest.Mocked<ClassMapper>).existsAnyByTeacherId
+      ).toHaveBeenCalledTimes(1);
+      expect(
+        (mocks.substitutionTicketMapper as unknown as jest.Mocked<SubstitutionTicketMapper>)
+          .existsAnyByTeacherId
+      ).not.toHaveBeenCalled();
+      expect(
+        (mocks.occupancyMapper as unknown as jest.Mocked<TeacherSlotOccupancyMapper>)
+          .existsAnyByTeacherId
+      ).not.toHaveBeenCalled();
+      expect(
+        (mocks.teacherSalaryReportMapper as unknown as jest.Mocked<TeacherSalaryReportMapper>)
+          .existsAnyByTeacherId
+      ).not.toHaveBeenCalled();
+      expect(
+        (mocks.teacherSalaryItemMapper as unknown as jest.Mocked<TeacherSalaryItemMapper>)
+          .existsAnyByTeacherId
+      ).not.toHaveBeenCalled();
     });
   });
 });

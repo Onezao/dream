@@ -23,6 +23,7 @@ import WorkspaceScheduleView from '../views/workspace/WorkspaceScheduleView.vue'
 import StudentListView from '../views/students/StudentListView.vue';
 import StudentDetailView from '../views/students/StudentDetailView.vue';
 import TeacherDirectoryView from '../views/staff/TeacherDirectoryView.vue';
+import AccountInviteManagementView from '../views/staff/AccountInviteManagementView.vue';
 import TeacherWeeklyAvailabilityView from '../views/staff/TeacherWeeklyAvailabilityView.vue';
 import TeacherCardView from '../views/staff/TeacherCardView.vue';
 import MonitorManagementView from '../views/staff/MonitorManagementView.vue';
@@ -432,6 +433,30 @@ const router = createRouter({
         titleKey: 'students.detailTitle',
         backTo: '/admin/students',
         helpKey: 'students',
+      },
+    },
+    {
+      path: '/admin/invites',
+      name: 'admin-invites',
+      component: AccountInviteManagementView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['admin'],
+        activeTab: 'workbench',
+        titleKey: 'invites.pageTitle',
+        backTo: '/admin/ops-todos',
+      },
+    },
+    {
+      path: '/monitor/invites',
+      name: 'monitor-invites',
+      component: AccountInviteManagementView,
+      meta: {
+        requiresAuth: true,
+        allowedRoles: ['monitor'],
+        activeTab: 'workbench',
+        titleKey: 'invites.pageTitle',
+        backTo: '/monitor/ops-todos',
       },
     },
     {

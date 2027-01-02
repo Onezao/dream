@@ -61,7 +61,6 @@ import type {
 import {
   BindTeacherAccountInput,
   BindTeacherAccountSchema,
-  CreateMonitorTeacherSchema,
   CreateTeacherSchema,
   FailClosedStaffLifecycleGuardStub,
   MonitorTeacherListItemDto,
@@ -343,6 +342,9 @@ export class TeacherService
       !input.accountId && input.accountEmail
         ? await resolveActiveAccountIdByEmail(this.accountLookupPort, input.accountEmail)
         : input.accountId ?? null;
+    if (!resolvedAccountId) {
+      throw new ApiError('Teacher account is required', 400, 'VALIDATION_FAILED');
+    }
 
     return this.runTx(async (client) => {
       if (resolvedAccountId) {
@@ -482,60 +484,120 @@ export class TeacherService
     return monitor;
   }
 
+  private async resolveActorMonitorForInactiveAction(
+    actor: { accountId: string; role: 'admin' | 'monitor'; monitorProfileId?: string | null },
+    client: PoolClient
+  ): Promise<MonitorProfileRecord | null> {
+    if (actor.role === 'admin') {
+      return null;
+    }
+    if (actor.monitorProfileId) {
+      return this.assertMonitorActiveForWrite(actor.monitorProfileId, client);
+    }
+    const monitor = await this.monitorProfileMapper.findByAccountId(actor.accountId, client);
+    if (!monitor || monitor.deletedAt) {
+      throw new ApiError('Monitor profile not found', 403, 'FORBIDDEN');
+    }
+    return this.assertMonitorActiveForWrite(monitor.id, client);
+  }
+
   /**
-   * Creates an unbound teacher draft owned by an active monitor using an ACTIVE price tier.
+   * Activates an INACTIVE teacher profile to ACTIVE after checking all 7 readiness requirements.
    */
-  async createMonitorTeacher(
-    actorAccountId: string,
-    monitorProfileId: string,
-    rawInput: unknown,
+  async activateInactiveTeacher(
+    actor: { accountId: string; role: 'admin' | 'monitor'; monitorProfileId?: string | null },
+    teacherId: string,
     traceId?: string
   ): Promise<TeacherProfileRecord> {
-    const parsed = CreateMonitorTeacherSchema.safeParse(rawInput);
-    if (!parsed.success) {
-      throw new ApiError('Validation failed', 400, 'VALIDATION_FAILED', parsed.error.flatten());
-    }
-
-    const input = parsed.data;
-
-    return this.runTx(async (client) => {
-      await this.assertMonitorActiveForWrite(monitorProfileId, client);
-
-      const tier = await this.priceTierMapper.findById(input.currentPriceTierId, client);
-      if (!tier) {
-        throw new ApiError('Price tier not found', 404, 'PRICE_TIER_NOT_FOUND');
+    const result = await this.runTx(async (client) => {
+      const actorMonitor = await this.resolveActorMonitorForInactiveAction(actor, client);
+      const teacher = await this.teacherProfileMapper.findByIdForUpdate(teacherId, client);
+      if (!teacher) {
+        throw new ApiError('Teacher profile not found', 404, 'TEACHER_NOT_FOUND');
       }
-      if (tier.status !== 'ACTIVE') {
-        throw new ApiError('Price tier is disabled', 409, 'PRICE_TIER_DISABLED');
+      if (actorMonitor && teacher.monitorProfileId !== actorMonitor.id) {
+        throw new ApiError(
+          'Monitors can only activate teachers assigned to them',
+          403,
+          'FORBIDDEN'
+        );
+      }
+      if (teacher.status !== 'INACTIVE') {
+        throw new ApiError('Teacher profile is not inactive', 409, 'TEACHER_NOT_INACTIVE');
       }
 
-      const created = await this.teacherProfileMapper.create(
-        {
-          accountId: null,
-          displayName: input.displayName,
-          monitorProfileId,
-          nationalityTimezone: input.nationalityTimezone,
-          currentPriceTierId: input.currentPriceTierId,
-          introZh: input.introZh,
-          introEn: input.introEn,
-          photoKey: input.photoKey ?? null,
-          avatarCropKey: input.avatarCropKey ?? null,
-          avatarCropSourceKey: input.avatarCropSourceKey ?? null,
-          galleryPhotos: input.galleryPhotos,
-          videoKey: input.videoKey ?? null,
-          classinQrKey: input.classinQrKey ?? null,
-        },
+      const missingFields: string[] = [];
+
+      const trimmedName = teacher.displayName.trim();
+      if (trimmedName.length < 1 || trimmedName.length > 64) {
+        missingFields.push('displayName');
+      }
+
+      if (!teacher.currentPriceTierId) {
+        missingFields.push('currentPriceTierId');
+      } else {
+        const tier = await this.priceTierMapper.findById(teacher.currentPriceTierId, client);
+        if (!tier || tier.status !== 'ACTIVE') {
+          missingFields.push('currentPriceTierId');
+        }
+      }
+
+      const assignedMonitor = await this.monitorProfileMapper.findById(
+        teacher.monitorProfileId,
         client
       );
+      if (!assignedMonitor || assignedMonitor.deletedAt || assignedMonitor.status !== 'ACTIVE') {
+        missingFields.push('monitorProfileId');
+      }
+
+      const trimmedIntroZh = teacher.introZh.trim();
+      if (trimmedIntroZh.length === 0 || trimmedIntroZh.length > 2000) {
+        missingFields.push('introZh');
+      }
+
+      const trimmedIntroEn = teacher.introEn.trim();
+      if (trimmedIntroEn.length === 0 || trimmedIntroEn.length > 2000) {
+        missingFields.push('introEn');
+      }
+
+      if (!teacher.photoKey || teacher.photoKey.trim().length === 0) {
+        missingFields.push('photoKey');
+      }
+      if (!Array.isArray(teacher.galleryPhotos) || teacher.galleryPhotos.length < 1) {
+        missingFields.push('galleryPhotos');
+      }
+
+      if (this.accountLookupPort) {
+        const accounts = await this.accountLookupPort.findByIds([teacher.accountId], client);
+        const account = accounts.get(teacher.accountId);
+        if (!account || account.accountStatus !== 'ACTIVE' || account.deletedAt) {
+          missingFields.push('accountStatus');
+        }
+      }
+
+      if (missingFields.length > 0) {
+        throw new ApiError(
+          'Teacher does not meet activation requirements',
+          400,
+          'TEACHER_ACTIVATION_REQUIREMENTS_UNMET',
+          { missingFields }
+        );
+      }
+
+      const activated = await this.teacherProfileMapper.activateFromInactive(teacherId, client);
+      if (!activated) {
+        throw new ApiError('Teacher profile is not inactive', 409, 'TEACHER_NOT_INACTIVE');
+      }
 
       await this.staffStatusLogMapper.append(
         {
           entityType: 'TEACHER',
-          entityId: created.id,
-          fromStatus: null,
-          toStatus: created.status,
-          triggerSource: 'TEACHER_CREATED',
-          actorAccountId,
+          entityId: teacherId,
+          fromStatus: 'INACTIVE',
+          toStatus: 'ACTIVE',
+          triggerSource: 'STAFF_ACTIVATE_INACTIVE',
+          actorAccountId: actor.accountId,
+          metadata: { accountId: teacher.accountId },
           traceId: traceId ?? null,
         },
         client
@@ -543,26 +605,124 @@ export class TeacherService
 
       await this.auditLogMapper.append(
         {
-          actorAccountId,
+          actorAccountId: actor.accountId,
           module: 'M1B',
-          action: 'TEACHER_CREATED',
+          action: 'TEACHER_ACTIVATED',
           targetType: 'teacher_profile',
-          targetId: created.id,
-          beforeState: null,
-          afterState: {
-            accountId: created.accountId,
-            status: created.status,
-            displayName: created.displayName,
-            monitorProfileId: created.monitorProfileId,
-            currentPriceTierId: created.currentPriceTierId,
-          },
+          targetId: teacherId,
+          beforeState: { status: 'INACTIVE' },
+          afterState: { status: 'ACTIVE', accountId: teacher.accountId },
           traceId: traceId ?? null,
         },
         client
       );
 
-      return created;
+      return { activated, accountId: teacher.accountId };
     });
+
+    if (this.staffRoleInvalidationPort) {
+      try {
+        await this.staffRoleInvalidationPort.invalidateAccounts([result.accountId]);
+      } catch (err: unknown) {
+        console.warn({
+          event: 'STAFF_ROLE_INVALIDATION_FAILED',
+          accountId: result.accountId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
+    return result.activated;
+  }
+
+  /**
+   * Soft-deletes an INACTIVE teacher profile only when zero business records exist across all domains.
+   */
+  async deleteInactiveTeacher(
+    actor: { accountId: string; role: 'admin' | 'monitor'; monitorProfileId?: string | null },
+    teacherId: string,
+    traceId?: string
+  ): Promise<void> {
+    if (!this.staffLifecycleGuardPort.isReady()) {
+      throw new ApiError('Staff lifecycle guard is not ready', 503, 'GUARD_NOT_READY');
+    }
+
+    const accountId = await this.runTx(async (client) => {
+      const actorMonitor = await this.resolveActorMonitorForInactiveAction(actor, client);
+      const teacher = await this.teacherProfileMapper.findByIdForUpdate(teacherId, client);
+      if (!teacher) {
+        throw new ApiError('Teacher profile not found', 404, 'TEACHER_NOT_FOUND');
+      }
+      if (actorMonitor && teacher.monitorProfileId !== actorMonitor.id) {
+        throw new ApiError(
+          'Monitors can only delete teachers assigned to them',
+          403,
+          'FORBIDDEN'
+        );
+      }
+      if (teacher.status !== 'INACTIVE') {
+        throw new ApiError('Teacher profile is not inactive', 409, 'TEACHER_NOT_INACTIVE');
+      }
+
+      const hasRecords = await this.staffLifecycleGuardPort.hasAnyBusinessRecordsForTeacherDelete(
+        teacherId,
+        client
+      );
+      if (hasRecords) {
+        throw new ApiError(
+          'Teacher has existing business records and cannot be deleted',
+          409,
+          'TEACHER_HAS_BUSINESS_RECORDS'
+        );
+      }
+
+      const deleted = await this.teacherProfileMapper.softDeleteInactive(teacherId, client);
+      if (!deleted) {
+        throw new ApiError('Teacher profile is not inactive', 409, 'TEACHER_NOT_INACTIVE');
+      }
+
+      await this.staffStatusLogMapper.append(
+        {
+          entityType: 'TEACHER',
+          entityId: teacherId,
+          fromStatus: 'INACTIVE',
+          toStatus: 'DELETED',
+          triggerSource: 'STAFF_DELETE_INACTIVE',
+          actorAccountId: actor.accountId,
+          metadata: { accountId: teacher.accountId },
+          traceId: traceId ?? null,
+        },
+        client
+      );
+
+      await this.auditLogMapper.append(
+        {
+          actorAccountId: actor.accountId,
+          module: 'M1B',
+          action: 'TEACHER_INACTIVE_DELETED',
+          targetType: 'teacher_profile',
+          targetId: teacherId,
+          beforeState: { status: 'INACTIVE', accountId: teacher.accountId },
+          afterState: { status: 'DELETED' },
+          traceId: traceId ?? null,
+        },
+        client
+      );
+
+      return teacher.accountId;
+    });
+
+    if (this.staffRoleInvalidationPort) {
+      try {
+        await this.staffRoleInvalidationPort.invalidateAccounts([accountId]);
+      } catch (err: unknown) {
+        console.warn({
+          event: 'STAFF_ROLE_INVALIDATION_FAILED',
+          accountId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
   }
 
   /**
@@ -635,12 +795,9 @@ export class TeacherService
   }
 
   /**
-   * Binds an M0A account to a PENDING_BIND teacher draft or rebinds an already-bound,
-   * non-resigned teacher. The teacher row is locked, the target account must be normally
-   * active and not bound to another non-deleted teacher.
-   *
-   * A PENDING_BIND teacher transitions to ACTIVE; rebinding preserves the current status.
-   * Repeated binding of the same account to the same teacher is idempotent (no new logs).
+   * Rebinds a non-resigned teacher profile to a different active M0A account.
+   * Preserves the teacher's current status. Repeated binding of the same account
+   * to the same teacher is idempotent (no new logs).
    */
   async bindAccount(
     actorAccountId: string,
@@ -677,8 +834,7 @@ export class TeacherService
         );
       }
 
-      const nextStatus: TeacherProfileStatus =
-        teacher.status === 'PENDING_BIND' ? 'ACTIVE' : teacher.status;
+      const nextStatus: TeacherProfileStatus = teacher.status;
       const isIdempotent = teacher.accountId === account.id && nextStatus === teacher.status;
       if (isIdempotent) {
         return { record: teacher, accountId: account.id, changed: false };
@@ -814,9 +970,9 @@ export class TeacherService
         input.currentPriceTierId !== undefined &&
         input.currentPriceTierId !== existing.currentPriceTierId
       ) {
-        if (existing.status !== 'PENDING_BIND' || existing.accountId !== null) {
+        if (existing.status !== 'INACTIVE') {
           throw new ApiError(
-            'Changing price tier for a bound or active teacher requires permanent master admin',
+            'Changing price tier for an active teacher requires permanent master admin',
             403,
             'TEACHER_PRICE_CHANGE_REQUIRES_PERMANENT_ADMIN'
           );
@@ -1394,6 +1550,13 @@ export class TeacherService
       if (teacher.status === 'RESIGNED') {
         throw new ApiError('Cannot update price for a resigned teacher', 409, 'TEACHER_RESIGNED');
       }
+      if (teacher.status === 'INACTIVE') {
+        throw new ApiError(
+          'Operation is not allowed for an inactive teacher',
+          409,
+          'TEACHER_INACTIVE_OPERATION_NOT_ALLOWED'
+        );
+      }
       if (toPriceTierId === teacher.currentPriceTierId) {
         throw new ApiError(
           'Requested price tier is already the teacher current price tier',
@@ -1509,6 +1672,13 @@ export class TeacherService
       }
       if (teacher.status === 'RESIGNED') {
         throw new ApiError('Cannot schedule price for a resigned teacher', 409, 'TEACHER_RESIGNED');
+      }
+      if (teacher.status === 'INACTIVE') {
+        throw new ApiError(
+          'Operation is not allowed for an inactive teacher',
+          409,
+          'TEACHER_INACTIVE_OPERATION_NOT_ALLOWED'
+        );
       }
       if (!teacher.currentPriceTierId) {
         throw new ApiError(
@@ -1750,6 +1920,13 @@ export class TeacherService
       if (teacher.status === 'RESIGNED') {
         throw new ApiError('Teacher is already resigned', 409, 'TEACHER_ALREADY_RESIGNED');
       }
+      if (teacher.status === 'INACTIVE') {
+        throw new ApiError(
+          'Operation is not allowed for an inactive teacher',
+          409,
+          'TEACHER_INACTIVE_OPERATION_NOT_ALLOWED'
+        );
+      }
 
       const hasBlocking = await this.staffLifecycleGuardPort.hasBlockingAssetsForTeacherResign(
         teacherId,
@@ -1884,6 +2061,13 @@ export class TeacherService
       }
       if (teacher.status === 'RESIGNED') {
         throw new ApiError('Teacher is already resigned', 409, 'TEACHER_ALREADY_RESIGNED');
+      }
+      if (teacher.status === 'INACTIVE') {
+        throw new ApiError(
+          'Operation is not allowed for an inactive teacher',
+          409,
+          'TEACHER_INACTIVE_OPERATION_NOT_ALLOWED'
+        );
       }
       if (teacher.status !== 'RESIGNING') {
         throw new ApiError(

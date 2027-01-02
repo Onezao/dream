@@ -18,6 +18,7 @@ import {
   AttendanceAnomalyMapper,
   AttendanceService,
   AuthAccountPort,
+  AuthSignupPort,
   AutoRenewalNotificationAdapter,
   AvailabilityBoardService,
   AvatarUploadService,
@@ -48,6 +49,8 @@ import {
   FileStorageService,
   HomeBadgeService,
   IdentityContextService,
+  InviteLinkService,
+  InviteRegistrationOrchestrator,
   LearningProgressAuthPort,
   LearningProgressMapper,
   LearningProgressService,
@@ -146,6 +149,8 @@ import { filesRoutes } from './routes/files.routes.js';
 import { workspaceRoutes } from './routes/workspace.routes.js';
 import { studentsRoutes } from './routes/students.routes.js';
 import { staffRoutes } from './routes/staff.routes.js';
+import { inviteRoutes } from './routes/invite.routes.js';
+import type { InviteRateLimitCache } from './controllers/invite.controller.js';
 import { classesCoursewareRoutes } from './routes/classesCourseware.routes.js';
 import { notificationsRoutes } from './routes/notifications.routes.js';
 import { ordersRoutes } from './routes/orders.routes.js';
@@ -194,6 +199,10 @@ export interface BuildAppOptions {
   staffLifecycleGuardPort?: StaffLifecycleGuardPort;
   staffRoleInvalidationPort?: StaffRoleInvalidationPort;
   accountLookupPort?: AuthAccountPort;
+  inviteLinkService?: InviteLinkService;
+  inviteRegistrationOrchestrator?: InviteRegistrationOrchestrator;
+  authSignupPort?: AuthSignupPort;
+  inviteRateLimitCache?: InviteRateLimitCache;
   classService?: ClassService;
   classStudentService?: ClassStudentService;
   coursewareService?: CoursewareService;
@@ -719,6 +728,16 @@ export async function buildApp(options?: BuildAppOptions) {
     studentAssetCheckPort,
     studentArchivePropagationPort: options?.studentArchivePropagationPort,
     entityDisplayCacheService,
+  });
+
+  await app.register(inviteRoutes, {
+    prefix: '/api/dream/v1',
+    inviteLinkService: options?.inviteLinkService,
+    inviteRegistrationOrchestrator: options?.inviteRegistrationOrchestrator,
+    authAccountPort: options?.accountLookupPort,
+    authSignupPort: options?.authSignupPort,
+    staffRoleInvalidationPort,
+    rateLimitCache: options?.inviteRateLimitCache,
   });
 
   await app.register(staffRoutes, {

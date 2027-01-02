@@ -8,6 +8,8 @@ import { MonitorProfileMapper } from '../../db/MonitorProfileMapper.js';
 import { StudentProfileMapper } from '../../db/StudentProfileMapper.js';
 import { SubstitutionTicketMapper } from '../../db/SubstitutionTicketMapper.js';
 import { TeacherProfileMapper } from '../../db/TeacherProfileMapper.js';
+import { TeacherSalaryItemMapper } from '../../db/TeacherSalaryItemMapper.js';
+import { TeacherSalaryReportMapper } from '../../db/TeacherSalaryReportMapper.js';
 import { TeacherSlotOccupancyMapper } from '../../db/TeacherSlotOccupancyMapper.js';
 import { TimeslotMapper } from '../../db/TimeslotMapper.js';
 import { TimeSlotClock } from '../scheduling/scheduling.types.js';
@@ -23,6 +25,8 @@ export interface StaffLifecycleGuardAdapterDeps {
   courseOrderMapper?: CourseOrderMapper;
   classMapper?: ClassMapper;
   substitutionTicketMapper?: SubstitutionTicketMapper;
+  teacherSalaryReportMapper?: TeacherSalaryReportMapper;
+  teacherSalaryItemMapper?: TeacherSalaryItemMapper;
 }
 
 /**
@@ -54,6 +58,8 @@ export class StaffLifecycleGuardAdapter implements StaffLifecycleGuardPort {
   private readonly courseOrderMapper: CourseOrderMapper;
   private readonly classMapper: ClassMapper;
   private readonly substitutionTicketMapper: SubstitutionTicketMapper;
+  private readonly teacherSalaryReportMapper: TeacherSalaryReportMapper;
+  private readonly teacherSalaryItemMapper: TeacherSalaryItemMapper;
 
   constructor(deps: StaffLifecycleGuardAdapterDeps = {}) {
     this.teacherProfileMapper = deps.teacherProfileMapper ?? new TeacherProfileMapper(deps.db);
@@ -65,6 +71,10 @@ export class StaffLifecycleGuardAdapter implements StaffLifecycleGuardPort {
     this.classMapper = deps.classMapper ?? new ClassMapper(deps.db);
     this.substitutionTicketMapper =
       deps.substitutionTicketMapper ?? new SubstitutionTicketMapper(deps.db);
+    this.teacherSalaryReportMapper =
+      deps.teacherSalaryReportMapper ?? new TeacherSalaryReportMapper(deps.db);
+    this.teacherSalaryItemMapper =
+      deps.teacherSalaryItemMapper ?? new TeacherSalaryItemMapper(deps.db);
   }
 
   isReady(): boolean {
@@ -171,5 +181,31 @@ export class StaffLifecycleGuardAdapter implements StaffLifecycleGuardPort {
     }
 
     return trialStudents.some((student) => student.status === 'UNBOUND');
+  }
+
+  async hasAnyBusinessRecordsForTeacherDelete(
+    teacherId: string,
+    client?: PoolClient
+  ): Promise<boolean> {
+    if (await this.timeslotMapper.existsAnyByTeacherId(teacherId, client)) {
+      return true;
+    }
+    if (await this.classMapper.existsAnyByTeacherId(teacherId, client)) {
+      return true;
+    }
+    if (await this.substitutionTicketMapper.existsAnyByTeacherId(teacherId, client)) {
+      return true;
+    }
+    if (await this.occupancyMapper.existsAnyByTeacherId(teacherId, client)) {
+      return true;
+    }
+    if (await this.teacherSalaryReportMapper.existsAnyByTeacherId(teacherId, client)) {
+      return true;
+    }
+    if (await this.teacherSalaryItemMapper.existsAnyByTeacherId(teacherId, client)) {
+      return true;
+    }
+
+    return false;
   }
 }

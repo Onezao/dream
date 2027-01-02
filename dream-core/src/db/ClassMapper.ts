@@ -449,4 +449,19 @@ export class ClassMapper extends BaseMapper<GroupClassRow> {
     const row = await this.executeQuerySingle<GroupClassRow>(sql, params, client);
     return row ? mapRowToGroupClassRecord(row) : null;
   }
+
+  /**
+   * Checks whether any group class references the teacher (all-time, including soft-deleted).
+   * Used by inactive teacher deletion guard.
+   */
+  async existsAnyByTeacherId(teacherId: string, client?: PoolClient): Promise<boolean> {
+    const sql = `
+      SELECT 1
+      FROM ${this.fullTableName}
+      WHERE teacher_profile_id = $1
+      LIMIT 1;
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow>(sql, [teacherId], client);
+    return Boolean(row);
+  }
 }

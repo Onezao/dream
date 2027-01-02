@@ -540,4 +540,19 @@ export class TeacherSalaryReportMapper extends BaseMapper<TeacherSalaryReportRow
     );
     return row ? mapRowToTeacherSalaryReportRecord(row) : null;
   }
+
+  /**
+   * Checks whether any salary report exists for the teacher (all-time, any status).
+   * Used by inactive teacher deletion guard.
+   */
+  async existsAnyByTeacherId(teacherId: string, client?: PoolClient): Promise<boolean> {
+    const sql = `
+      SELECT 1
+      FROM ${this.fullTableName}
+      WHERE teacher_id = $1
+      LIMIT 1;
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow>(sql, [teacherId], client);
+    return Boolean(row);
+  }
 }

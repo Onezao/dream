@@ -1,6 +1,15 @@
 <!-- (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. -->
 <template>
   <main class="max-w-2xl mx-auto px-4 py-4 pb-10 space-y-4">
+    <!-- Inactive Teacher Banner -->
+    <section
+      v-if="isTeacherInactive"
+      data-testid="teacher-inactive-banner"
+      class="rounded-2xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-[13px] font-medium leading-relaxed text-amber-900"
+    >
+      {{ t('workspaceShell.teacher.inactiveBanner') }}
+    </section>
+
     <!-- Greeting & Teaching Cycle -->
     <section class="px-1">
       <div class="min-w-0">
@@ -450,6 +459,10 @@ const noteEditor = ref<{
   studentNickname: '',
   initialNote: '',
 });
+
+const isTeacherInactive = computed(
+  () => authStore.dreamContext?.teacherProfile?.status === 'INACTIVE'
+);
 
 const greetingTitle = computed(() => {
   const displayName =

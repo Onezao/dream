@@ -5,7 +5,7 @@ import type { QueryResultRow } from 'pg';
 export type MonitorProfileStatus = 'ACTIVE' | 'HANDOVER_FROZEN' | 'RESIGNED';
 
 export type TeacherProfileStatus =
-  | 'PENDING_BIND'
+  | 'INACTIVE'
   | 'ACTIVE'
   | 'ON_LEAVE'
   | 'RESIGNING'
@@ -63,7 +63,7 @@ function parseMonitorStatus(val: unknown): MonitorProfileStatus {
 
 function parseTeacherStatus(val: unknown): TeacherProfileStatus {
   if (
-    val === 'PENDING_BIND' ||
+    val === 'INACTIVE' ||
     val === 'ACTIVE' ||
     val === 'ON_LEAVE' ||
     val === 'RESIGNING' ||
@@ -205,7 +205,7 @@ export function mapRowToMonitorProfileRecord(row: MonitorProfileRow): MonitorPro
 
 export interface TeacherProfileRow extends QueryResultRow {
   id: string;
-  account_id: string | null;
+  account_id: string;
   status: TeacherProfileStatus | string;
   display_name: string;
   monitor_profile_id: string;
@@ -232,7 +232,7 @@ export interface TeacherProfileRow extends QueryResultRow {
 
 export interface TeacherProfileRecord {
   id: string;
-  accountId: string | null;
+  accountId: string;
   status: TeacherProfileStatus;
   displayName: string;
   monitorProfileId: string;
@@ -259,7 +259,7 @@ export interface TeacherProfileRecord {
 
 export interface CreateTeacherProfileDbInput {
   id?: string;
-  accountId?: string | null;
+  accountId: string;
   status?: TeacherProfileStatus;
   displayName: string;
   monitorProfileId: string;
@@ -276,7 +276,7 @@ export interface CreateTeacherProfileDbInput {
 }
 
 export interface UpdateTeacherProfileDbInput {
-  accountId?: string | null;
+  accountId?: string;
   status?: TeacherProfileStatus;
   displayName?: string;
   monitorProfileId?: string;
@@ -301,7 +301,7 @@ export interface UpdateTeacherProfileDbInput {
 export function mapRowToTeacherProfileRecord(row: TeacherProfileRow): TeacherProfileRecord {
   return {
     id: row.id,
-    accountId: row.account_id ?? null,
+    accountId: row.account_id,
     status: parseTeacherStatus(row.status),
     displayName: row.display_name,
     monitorProfileId: row.monitor_profile_id,

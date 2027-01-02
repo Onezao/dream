@@ -148,8 +148,9 @@ describe('M1B Teacher & Monitor Routes & Role Guards', () => {
       assertMonitorOwnsTeacher: jest.fn(),
       getWeeklyTemplateRecord: jest.fn(),
       createTeacher: jest.fn(),
-      createMonitorTeacher: jest.fn(),
       bindAccount: jest.fn(),
+      activateInactiveTeacher: jest.fn(),
+      deleteInactiveTeacher: jest.fn(),
       updateProfile: jest.fn(),
       updateImmediatePrice: jest.fn(),
       scheduleNextCyclePrice: jest.fn(),
@@ -1779,39 +1780,46 @@ describe('M1B Teacher & Monitor Routes & Role Guards', () => {
       expect(mockPriceTierService.listActive).toHaveBeenCalledTimes(1);
     });
 
-    it('POST /monitor/teachers creates teacher draft for active monitor, rejects frozen monitor (403 MONITOR_HANDOVER_FROZEN) and parent (403)', async () => {
-      const parentRes = await app.inject({
+    it('POST /monitor/teachers is removed (404) and replaced by invite flow', async () => {
+      const res = await app.inject({
         method: 'POST',
         url: '/api/dream/v1/monitor/teachers',
+        headers: authHeaders('accMonitor01'),
+        payload: { displayName: 'New Teacher', currentPriceTierId: 'prt000000001' },
+      });
+      expect(res.statusCode).toBe(404);
+    });
+
+    it('POST /staff/teachers/:id/activate and DELETE /staff/teachers/:id/inactive enforce RBAC and delegate to TeacherService', async () => {
+      const parentActivate = await app.inject({
+        method: 'POST',
+        url: '/api/dream/v1/staff/teachers/tchInactive1/activate',
         headers: authHeaders('accParent001'),
-        payload: { displayName: 'New Teacher', currentPriceTierId: 'prt000000001' },
       });
-      expect(parentRes.statusCode).toBe(403);
+      expect(parentActivate.statusCode).toBe(403);
 
-      const frozenRes = await app.inject({
+      const frozenActivate = await app.inject({
         method: 'POST',
-        url: '/api/dream/v1/monitor/teachers',
+        url: '/api/dream/v1/staff/teachers/tchInactive1/activate',
         headers: authHeaders('accFrozenMon'),
-        payload: { displayName: 'New Teacher', currentPriceTierId: 'prt000000001' },
       });
-      expect(frozenRes.statusCode).toBe(403);
-      expect(frozenRes.json().code).toBe('MONITOR_HANDOVER_FROZEN');
-      expect(mockTeacherService.createMonitorTeacher).not.toHaveBeenCalled();
+      expect(frozenActivate.statusCode).toBe(403);
+      expect(frozenActivate.json().code).toBe('MONITOR_HANDOVER_FROZEN');
 
-      mockTeacherService.createMonitorTeacher.mockResolvedValueOnce({
-        id: 'tchDraft0001',
-        accountId: null,
-        status: 'PENDING_BIND',
-        displayName: 'New Draft Teacher',
+      mockTeacherService.activateInactiveTeacher.mockResolvedValueOnce({
+        id: 'tchInactive1',
+        accountId: 'accTeacher99',
+        status: 'ACTIVE',
+        displayName: 'Activated Teacher',
         monitorProfileId: 'monProf00001',
         nationalityTimezone: 'UTC+8',
         currentPriceTierId: 'prt000000001',
-        introZh: '',
-        introEn: '',
-        photoKey: null,
+        introZh: '你好',
+        introEn: 'Hello',
+        photoKey: 'avatars/t.jpg',
         avatarCropKey: null,
         avatarCropSourceKey: null,
-        galleryPhotos: [],
+        galleryPhotos: [{ key: 'avatars/t.jpg', isPrimary: true }],
         videoKey: null,
         classinQrKey: null,
         resignationDate: null,
@@ -1823,24 +1831,32 @@ describe('M1B Teacher & Monitor Routes & Role Guards', () => {
         createdAt: new Date('2026-12-07T00:00:00Z'),
         updatedAt: new Date('2026-12-07T00:00:00Z'),
         deletedAt: null,
-      });
+      } as never);
 
-      const okRes = await app.inject({
+      const okActivate = await app.inject({
         method: 'POST',
-        url: '/api/dream/v1/monitor/teachers',
+        url: '/api/dream/v1/staff/teachers/tchInactive1/activate',
         headers: authHeaders('accMonitor01'),
-        payload: { displayName: 'New Draft Teacher', currentPriceTierId: 'prt000000001' },
       });
-      expect(okRes.statusCode).toBe(201);
-      expect(okRes.json().data.id).toBe('tchDraft0001');
-      expect(okRes.json().data.accountId).toBeNull();
-      expect(mockTeacherService.createMonitorTeacher).toHaveBeenCalledWith(
-        'accMonitor01',
-        'monProf00001',
-        expect.objectContaining({
-          displayName: 'New Draft Teacher',
-          currentPriceTierId: 'prt000000001',
-        }),
+      expect(okActivate.statusCode).toBe(200);
+      expect(okActivate.json().data.status).toBe('ACTIVE');
+      expect(mockTeacherService.activateInactiveTeacher).toHaveBeenCalledWith(
+        { accountId: 'accMonitor01', role: 'monitor', monitorProfileId: 'monProf00001' },
+        'tchInactive1',
+        expect.any(String)
+      );
+
+      mockTeacherService.deleteInactiveTeacher.mockResolvedValueOnce(undefined);
+      const okDelete = await app.inject({
+        method: 'DELETE',
+        url: '/api/dream/v1/staff/teachers/tchInactive1/inactive',
+        headers: authHeaders('accAdmin0001'),
+      });
+      expect(okDelete.statusCode).toBe(200);
+      expect(okDelete.json().data).toEqual({ deleted: true });
+      expect(mockTeacherService.deleteInactiveTeacher).toHaveBeenCalledWith(
+        expect.objectContaining({ accountId: 'accAdmin0001', role: 'admin' }),
+        'tchInactive1',
         expect.any(String)
       );
     });
@@ -2137,23 +2153,23 @@ describe('M1B Teacher & Monitor Routes & Role Guards', () => {
       );
     });
 
-    it('forwards currentPriceTierId on draft edit and propagates 403 TEACHER_PRICE_CHANGE_REQUIRES_PERMANENT_ADMIN for bound teachers', async () => {
+    it('forwards currentPriceTierId on INACTIVE teacher edit and propagates 403 TEACHER_PRICE_CHANGE_REQUIRES_PERMANENT_ADMIN for active teachers', async () => {
       mockTeacherService.updateProfile.mockResolvedValueOnce({
-        id: 'tchDraft0001',
-        status: 'PENDING_BIND',
-        accountId: null,
+        id: 'tchInactive1',
+        status: 'INACTIVE',
+        accountId: 'accTeacher99',
         currentPriceTierId: 'prtDev000018',
       } as never);
       const monitorDraftRes = await app.inject({
         method: 'PATCH',
-        url: '/api/dream/v1/monitor/teachers/tchDraft0001',
+        url: '/api/dream/v1/monitor/teachers/tchInactive1',
         headers: authHeaders('accMonitor01'),
         payload: { currentPriceTierId: 'prtDev000018' },
       });
       expect(monitorDraftRes.statusCode).toBe(200);
       expect(mockTeacherService.updateProfile).toHaveBeenCalledWith(
         'accMonitor01',
-        'tchDraft0001',
+        'tchInactive1',
         { currentPriceTierId: 'prtDev000018' },
         expect.any(String)
       );

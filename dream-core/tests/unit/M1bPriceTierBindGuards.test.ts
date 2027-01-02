@@ -71,8 +71,8 @@ function buildPriceTierRecord(overrides: Partial<PriceTierRecord> = {}): PriceTi
 function buildTeacherRecord(overrides: Partial<TeacherProfileRecord> = {}): TeacherProfileRecord {
   return {
     id: 'tp0000000001',
-    accountId: null,
-    status: 'PENDING_BIND',
+    accountId: 'accInit00001',
+    status: 'INACTIVE',
     displayName: 'Emma Johnson',
     monitorProfileId: 'mp0000000001',
     nationalityTimezone: 'America/New_York',
@@ -454,7 +454,7 @@ describe('M1B price tier disable guard & teacher account binding', () => {
       );
     }
 
-    it('binds a PENDING_BIND teacher, transitions to ACTIVE, and invalidates roles', async () => {
+    it('rebinds an INACTIVE teacher while preserving INACTIVE status and invalidating roles', async () => {
       const teacher = buildTeacherRecord();
       const account = buildAccount();
       mockAccountById(account);
@@ -462,7 +462,7 @@ describe('M1B price tier disable guard & teacher account binding', () => {
       teacherProfileMapper.findByAccountId.mockResolvedValue(null);
       const updated = buildTeacherRecord({
         accountId: account.id,
-        status: 'ACTIVE',
+        status: 'INACTIVE',
       });
       teacherProfileMapper.update.mockResolvedValue(updated);
 
@@ -480,15 +480,15 @@ describe('M1B price tier disable guard & teacher account binding', () => {
       );
       expect(teacherProfileMapper.update).toHaveBeenCalledWith(
         teacher.id,
-        { accountId: account.id, status: 'ACTIVE' },
+        { accountId: account.id },
         mockClient
       );
       expect(staffStatusLogMapper.append).toHaveBeenCalledWith(
         expect.objectContaining({
           entityType: 'TEACHER',
           entityId: teacher.id,
-          fromStatus: 'PENDING_BIND',
-          toStatus: 'ACTIVE',
+          fromStatus: 'INACTIVE',
+          toStatus: 'INACTIVE',
           triggerSource: 'ADMIN_BIND_ACCOUNT',
           actorAccountId: 'adm01',
           traceId: 'trace-bind',
@@ -499,7 +499,7 @@ describe('M1B price tier disable guard & teacher account binding', () => {
         expect.objectContaining({
           action: 'TEACHER_ACCOUNT_BOUND',
           targetId: teacher.id,
-          afterState: { accountId: account.id, status: 'ACTIVE' },
+          afterState: { accountId: account.id, status: 'INACTIVE' },
         }),
         mockClient
       );
@@ -749,10 +749,10 @@ describe('M1B price tier disable guard & teacher account binding', () => {
       });
     }
 
-    it('allows changing currentPriceTierId when teacher is PENDING_BIND and accountId is null', async () => {
+    it('allows changing currentPriceTierId when teacher is INACTIVE', async () => {
       const draftTeacher = buildTeacherRecord({
-        status: 'PENDING_BIND',
-        accountId: null,
+        status: 'INACTIVE',
+        accountId: 'accInit00001',
         currentPriceTierId: 'prt000000016',
       });
       const prevTier = buildPriceTierRecord({ id: 'prt000000016', points: 16, icon: '🍬' });

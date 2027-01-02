@@ -22,7 +22,7 @@
             type="button"
             class="rounded-lg px-2.5 py-1 text-[12px] font-semibold transition"
             :class="currentLocale === 'zh-CN' ? 'bg-white text-indigo-700 shadow-sm' : 'text-white/80 hover:bg-white/10'"
-            @click="setLocale('zh-CN')"
+            @click="handleManualLocale('zh-CN')"
           >
             中文
           </button>
@@ -30,7 +30,7 @@
             type="button"
             class="rounded-lg px-2.5 py-1 text-[12px] font-semibold transition"
             :class="currentLocale === 'en-US' ? 'bg-white text-indigo-700 shadow-sm' : 'text-white/80 hover:bg-white/10'"
-            @click="setLocale('en-US')"
+            @click="handleManualLocale('en-US')"
           >
             English
           </button>
@@ -43,9 +43,59 @@
         {{ t('auth.register.subtitle') }}
       </p>
 
-      <!-- Registration Disabled Notice -->
+      <!-- Invite Inspection Loading -->
       <div
-        v-if="configLoaded && !authStore.sysConfig.allowRegister"
+        v-if="inviteChecking"
+        class="max-w-md w-full mx-auto mb-4 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-[13px] font-medium text-slate-600"
+      >
+        {{ t('auth.register.inviteLoading') }}
+      </div>
+
+      <!-- Active Invite Banner with Escape Hatch -->
+      <div
+        v-else-if="isInviteValid && inviteMeta"
+        data-testid="invite-active-banner"
+        class="max-w-md w-full mx-auto mb-4 flex items-center justify-between gap-2 rounded-2xl border border-indigo-200 bg-indigo-50/80 px-4 py-2.5"
+      >
+        <span class="min-w-0 truncate text-[12px] font-bold text-indigo-900">
+          {{
+            inviteMeta.targetRoleHint === 'teacher'
+              ? t('auth.register.inviteBadgeTeacher')
+              : t('auth.register.inviteBadgeParent')
+          }}
+        </span>
+        <button
+          type="button"
+          data-testid="invite-escape-btn"
+          class="shrink-0 whitespace-nowrap text-[12px] font-semibold text-indigo-700 underline decoration-indigo-300 underline-offset-2 hover:text-indigo-900"
+          @click="switchToRegularRegistration"
+        >
+          {{ t('auth.register.inviteSwitchToRegular') }}
+        </button>
+      </div>
+
+      <!-- Invalid / Used / Revoked Invite Card -->
+      <div
+        v-else-if="inviteInvalidState"
+        role="alert"
+        data-testid="invite-invalid-card"
+        class="max-w-md w-full mx-auto mb-4 rounded-2xl border border-amber-300 bg-amber-50/80 px-4 py-4 space-y-2.5"
+      >
+        <p class="text-[14px] font-bold text-amber-950">{{ inviteInvalidTitle }}</p>
+        <p class="text-[12px] leading-relaxed text-amber-900">{{ inviteInvalidDesc }}</p>
+        <div class="flex flex-wrap items-center gap-2 pt-1">
+          <DreamButton variant="primary" size="sm" @click="router.push('/login')">
+            {{ t('auth.register.inviteGoToLogin') }}
+          </DreamButton>
+          <DreamButton variant="secondary" size="sm" @click="switchToRegularRegistration">
+            {{ t('auth.register.inviteSwitchToRegular') }}
+          </DreamButton>
+        </div>
+      </div>
+
+      <!-- Registration Disabled Notice (Only when NOT using a valid invite link) -->
+      <div
+        v-if="configLoaded && !authStore.sysConfig.allowRegister && !isInviteValid && !inviteInvalidState"
         role="alert"
         class="max-w-md w-full mx-auto mb-4 rounded-2xl border border-amber-300 bg-amber-50/70 px-4 py-3 text-[12px] text-amber-900 space-y-1"
       >
@@ -88,13 +138,16 @@
           <div v-if="emailError" class="text-rose-700 text-[12px] px-0.5">{{ emailError }}</div>
         </div>
 
-        <!-- Dynamic Graphic Captcha (Shown when CAPTCHA_REQUIRED) -->
-        <div v-if="showCaptcha" class="space-y-1.5 rounded-2xl border border-amber-300 bg-amber-50/50 p-3">
-          <div class="flex items-center justify-between">
-            <label class="text-[12px] font-semibold text-amber-900">{{ t('auth.register.captchaModalTitle') }}</label>
-            <span class="text-[12px] text-slate-600">{{ t('auth.register.captchaPrompt') }}</span>
+        <!-- Preloaded Inline Graphic Captcha (Mandatory before send-code) -->
+        <div
+          data-testid="inline-captcha-box"
+          class="space-y-1.5 rounded-2xl border border-slate-200 bg-slate-50/70 p-3"
+        >
+          <div class="flex items-center justify-between gap-2">
+            <label class="text-[12px] font-semibold text-slate-700">{{ t('auth.register.captchaInlineTitle') }}</label>
+            <span class="text-[11px] text-slate-500">{{ t('auth.register.captchaInlineHint') }}</span>
           </div>
-          <div class="flex gap-2 mt-2">
+          <div class="flex gap-2 mt-1.5">
             <t-input
               v-model="formData.captchaText"
               :placeholder="t('auth.common.captchaPlaceholder')"
@@ -102,6 +155,7 @@
             />
             <button
               type="button"
+              data-testid="captcha-refresh-btn"
               class="w-28 h-11 rounded-xl overflow-hidden cursor-pointer bg-slate-100 flex items-center justify-center shrink-0 border border-slate-200 active:scale-95 transition-transform"
               :title="t('auth.common.captchaRefresh')"
               @click="fetchCaptcha"
@@ -133,7 +187,7 @@
             />
             <DreamButton
               variant="secondary"
-              :disabled="cooldown > 0 || !authStore.sysConfig.allowRegister"
+              :disabled="cooldown > 0 || !canRegister"
               :loading="sendingCode"
               class="shrink-0"
               @click="handleSendCode"
@@ -223,7 +277,8 @@
 
         <button
           type="submit"
-          :disabled="!authStore.sysConfig.allowRegister || loading"
+          data-testid="register-submit-btn"
+          :disabled="!canRegister || loading"
           class="mt-1 h-11 w-full rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-[16px] shadow-sm active:scale-[0.98] transition-all disabled:bg-slate-300 disabled:cursor-not-allowed"
         >
           {{ loading ? t('auth.register.submitting') : t('auth.register.submit') }}
@@ -243,7 +298,7 @@
 
 <script setup lang="ts">
 import { computed, reactive, ref, onMounted, onUnmounted } from 'vue';
-import { useRouter } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import {
   Toast,
@@ -254,12 +309,20 @@ import {
 import { DreamButton, IcpFooter } from '../components/ui';
 import { useAuthStore } from '../stores/auth';
 import { getCaptcha, sendCode } from '../api/auth';
+import {
+  inspectInvitePublic,
+  registerWithInvite,
+  type PublicInviteCheckDto,
+} from '../api/invites';
 import { loadPolicyDocument } from '../utils/policyLoader';
-import { setLocale } from '../i18n';
+import { setLocale, type SupportedLocale } from '../i18n';
 import { extractApiErrorCode, resolveApiErrorMessage } from '../utils/apiError';
 import { isValidEmail, validatePasswordStrength } from '../utils/password';
 
+const PENDING_INVITE_STORAGE_KEY = 'dream_pending_invite_token';
+
 type PolicyKey = 'user_agreement' | 'privacy_policy';
+type InviteInvalidKind = 'USED' | 'REVOKED' | 'NOT_FOUND' | null;
 
 interface PolicyRecord {
   title: string;
@@ -268,11 +331,13 @@ interface PolicyRecord {
   effectiveDate?: string;
 }
 
+const route = useRoute();
 const router = useRouter();
 const { t, locale } = useI18n();
 const authStore = useAuthStore();
 
 const currentLocale = computed(() => locale.value);
+const userManuallyChangedLocale = ref(false);
 
 const formData = reactive({
   nickname: '',
@@ -291,10 +356,37 @@ const cooldown = ref(0);
 const sendingCode = ref(false);
 const loading = ref(false);
 
-const showCaptcha = ref(false);
 const captchaImage = ref('');
 const captchaId = ref('');
 let timer: ReturnType<typeof setInterval> | null = null;
+
+// Invite state
+const activeInviteToken = ref('');
+const inviteChecking = ref(false);
+const inviteMeta = ref<PublicInviteCheckDto | null>(null);
+const inviteInvalidState = ref<InviteInvalidKind>(null);
+
+const isInviteValid = computed(
+  () => Boolean(activeInviteToken.value && inviteMeta.value?.valid && inviteMeta.value.status === 'UNUSED')
+);
+
+const canRegister = computed(() => {
+  if (inviteInvalidState.value) return false;
+  if (isInviteValid.value) return true;
+  return authStore.sysConfig.allowRegister;
+});
+
+const inviteInvalidTitle = computed(() => {
+  if (inviteInvalidState.value === 'USED') return t('auth.register.inviteUsedTitle');
+  if (inviteInvalidState.value === 'REVOKED') return t('auth.register.inviteRevokedTitle');
+  return t('auth.register.inviteInvalidTitle');
+});
+
+const inviteInvalidDesc = computed(() => {
+  if (inviteInvalidState.value === 'USED') return t('auth.register.inviteUsedDesc');
+  if (inviteInvalidState.value === 'REVOKED') return t('auth.register.inviteRevokedDesc');
+  return t('auth.register.inviteInvalidDesc');
+});
 
 const policies = reactive<Record<PolicyKey, PolicyRecord>>({
   user_agreement: { title: '', content: '', version: 1, effectiveDate: '' },
@@ -311,9 +403,115 @@ const captchaImageSrc = computed(() => {
   return `data:image/png;base64,${val}`;
 });
 
-function toggleLanguage() {
-  const next = currentLocale.value === 'zh-CN' ? 'en-US' : 'zh-CN';
+function readStoredInviteToken(): string {
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      return (sessionStorage.getItem(PENDING_INVITE_STORAGE_KEY) || '').trim();
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  return '';
+}
+
+function saveStoredInviteToken(token: string): void {
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.setItem(PENDING_INVITE_STORAGE_KEY, token);
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
+function clearStoredInviteToken(): void {
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.removeItem(PENDING_INVITE_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
+function handleManualLocale(next: SupportedLocale): void {
+  userManuallyChangedLocale.value = true;
   setLocale(next);
+}
+
+async function switchToRegularRegistration(): Promise<void> {
+  clearStoredInviteToken();
+  activeInviteToken.value = '';
+  inviteMeta.value = null;
+  inviteInvalidState.value = null;
+  if ('inv' in route.query) {
+    const nextQuery = { ...route.query };
+    delete nextQuery.inv;
+    await router.replace({ query: nextQuery });
+  }
+}
+
+async function resolveAndInspectInvite(): Promise<void> {
+  const queryInv = typeof route.query.inv === 'string' ? route.query.inv.trim() : '';
+  const storedInv = readStoredInviteToken();
+  let token = '';
+
+  if (queryInv) {
+    token = queryInv;
+    saveStoredInviteToken(token);
+  } else if (storedInv) {
+    token = storedInv;
+    await router.replace({ query: { ...route.query, inv: savedOrToken(token) } });
+  }
+
+  if (!token) return;
+
+  activeInviteToken.value = token;
+  inviteChecking.value = true;
+  inviteInvalidState.value = null;
+  inviteMeta.value = null;
+
+  try {
+    const result = await inspectInvitePublic(token);
+    if (result.status === 'USED') {
+      clearStoredInviteToken();
+      inviteInvalidState.value = 'USED';
+      return;
+    }
+    if (result.status === 'REVOKED') {
+      clearStoredInviteToken();
+      inviteInvalidState.value = 'REVOKED';
+      return;
+    }
+    if (!result.valid) {
+      clearStoredInviteToken();
+      inviteInvalidState.value = 'NOT_FOUND';
+      return;
+    }
+    inviteMeta.value = result;
+    if (result.targetRoleHint === 'teacher' && !userManuallyChangedLocale.value) {
+      setLocale('en-US');
+    }
+  } catch (error: unknown) {
+    const status = (error as { response?: { status?: number } })?.response?.status;
+    const code = extractApiErrorCode(error);
+    clearStoredInviteToken();
+    if (code === 'INVITE_LINK_ALREADY_USED') {
+      inviteInvalidState.value = 'USED';
+    } else if (code === 'INVITE_LINK_REVOKED') {
+      inviteInvalidState.value = 'REVOKED';
+    } else if (status === 404 || code === 'INVITE_LINK_NOT_FOUND') {
+      inviteInvalidState.value = 'NOT_FOUND';
+    } else {
+      inviteInvalidState.value = 'NOT_FOUND';
+    }
+  } finally {
+    inviteChecking.value = false;
+  }
+}
+
+function savedOrToken(token: string): string {
+  return token;
 }
 
 function validateNickname(): boolean {
@@ -385,12 +583,17 @@ function startCooldown() {
 }
 
 async function handleSendCode() {
-  if (!authStore.sysConfig.allowRegister) {
-    Toast({ message: t('auth.register.disabledNotice'), theme: 'warning' });
+  if (!canRegister.value) {
+    Toast({
+      message: inviteInvalidState.value
+        ? inviteInvalidTitle.value
+        : t('auth.register.disabledNotice'),
+      theme: 'warning',
+    });
     return;
   }
   if (!validateEmail()) return;
-  if (showCaptcha.value && !formData.captchaText.trim()) {
+  if (!formData.captchaText.trim()) {
     Toast({ message: t('auth.common.captchaRequired'), theme: 'error' });
     return;
   }
@@ -402,18 +605,20 @@ async function handleSendCode() {
       receiver: formData.email.trim(),
       channel: 'email',
       scenario: 'signup',
-      captchaId: showCaptcha.value ? captchaId.value : undefined,
-      captchaText: showCaptcha.value ? formData.captchaText.trim() : undefined,
+      captchaId: captchaId.value,
+      captchaText: formData.captchaText.trim(),
+      ...(isInviteValid.value && activeInviteToken.value
+        ? { inviteToken: activeInviteToken.value }
+        : {}),
     });
     Toast({ message: t('auth.common.codeSent'), theme: 'success' });
     startCooldown();
   } catch (error: unknown) {
     const errCode = extractApiErrorCode(error);
     const errData = (error as { response?: { data?: unknown } })?.response?.data;
+    formData.captchaText = '';
+    await fetchCaptcha();
     if (errCode === 'CAPTCHA_REQUIRED' || errCode === 'INVALID_CAPTCHA') {
-      showCaptcha.value = true;
-      formData.captchaText = '';
-      await fetchCaptcha();
       Toast({
         message:
           errCode === 'INVALID_CAPTCHA'
@@ -436,8 +641,13 @@ async function handleSendCode() {
 
 async function onSubmit() {
   if (loading.value) return;
-  if (!authStore.sysConfig.allowRegister) {
-    Toast({ message: t('auth.register.disabledNotice'), theme: 'error' });
+  if (!canRegister.value) {
+    Toast({
+      message: inviteInvalidState.value
+        ? inviteInvalidTitle.value
+        : t('auth.register.disabledNotice'),
+      theme: 'error',
+    });
     return;
   }
   if (!validateNickname()) return;
@@ -461,25 +671,56 @@ async function onSubmit() {
 
   loading.value = true;
   try {
-    await authStore.register({
-      email: formData.email.trim(),
-      password: formData.password,
-      verificationCode: formData.verificationCode.trim(),
-      agreements: [
-        { key: 'user_agreement', version: policies.user_agreement.version },
-        { key: 'privacy_policy', version: policies.privacy_policy.version },
-      ],
-      data: { nickname: formData.nickname.trim() },
-    });
+    const agreements: Array<{ key: PolicyKey; version: number }> = [
+      { key: 'user_agreement', version: policies.user_agreement.version },
+      { key: 'privacy_policy', version: policies.privacy_policy.version },
+    ];
+
+    if (isInviteValid.value && activeInviteToken.value) {
+      await registerWithInvite(activeInviteToken.value, {
+        nickname: formData.nickname.trim(),
+        email: formData.email.trim(),
+        password: formData.password,
+        verificationCode: formData.verificationCode.trim(),
+        agreements,
+      });
+      clearStoredInviteToken();
+    } else {
+      await authStore.register({
+        email: formData.email.trim(),
+        password: formData.password,
+        verificationCode: formData.verificationCode.trim(),
+        agreements,
+        data: { nickname: formData.nickname.trim() },
+      });
+    }
+
     Toast({ message: t('auth.register.success'), theme: 'success' });
     await router.push('/login');
   } catch (error: unknown) {
+    const errCode = extractApiErrorCode(error);
     const errData = (error as { response?: { data?: unknown } })?.response?.data;
-    const msg = resolveApiErrorMessage(
-      errData,
-      undefined,
-      error instanceof Error ? error.message : t('auth.register.failed')
-    );
+    if (errCode === 'INVITE_LINK_ALREADY_USED') {
+      clearStoredInviteToken();
+      inviteMeta.value = null;
+      inviteInvalidState.value = 'USED';
+    } else if (errCode === 'INVITE_LINK_REVOKED') {
+      clearStoredInviteToken();
+      inviteMeta.value = null;
+      inviteInvalidState.value = 'REVOKED';
+    } else if (errCode === 'INVITE_LINK_NOT_FOUND') {
+      clearStoredInviteToken();
+      inviteMeta.value = null;
+      inviteInvalidState.value = 'NOT_FOUND';
+    }
+    const msg =
+      errCode === 'INVITE_REGISTRATION_FINALIZE_FAILED'
+        ? t('auth.register.inviteFinalizeFallback')
+        : resolveApiErrorMessage(
+            errData,
+            undefined,
+            error instanceof Error ? error.message : t('auth.register.failed')
+          );
     Toast({ message: msg, theme: 'error' });
   } finally {
     loading.value = false;
@@ -493,6 +734,8 @@ onMounted(async () => {
     }),
     loadPolicy('user_agreement'),
     loadPolicy('privacy_policy'),
+    fetchCaptcha(),
+    resolveAndInspectInvite(),
   ]);
 });
 

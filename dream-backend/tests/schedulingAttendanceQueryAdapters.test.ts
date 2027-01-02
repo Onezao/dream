@@ -43,10 +43,10 @@ describe('M3 port query adapters', () => {
           priceTierPoints: 90,
         },
         {
-          id: 'tch_pending',
-          displayName: 'Pending Teacher',
+          id: 'tch_inactive',
+          displayName: 'Inactive Teacher',
           monitorProfileId: null,
-          status: 'PENDING_BIND',
+          status: 'INACTIVE',
           resignationDate: null,
           currentPriceTierId: null,
           priceTierPoints: null,

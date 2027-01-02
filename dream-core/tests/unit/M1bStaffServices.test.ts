@@ -338,6 +338,8 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
         findAllWithDetails: jest.fn(),
         findByMonitorProfileId: jest.fn(),
         findResigningDueByDate: jest.fn(),
+        activateFromInactive: jest.fn(),
+        softDeleteInactive: jest.fn(),
       } as unknown as jest.Mocked<TeacherProfileMapper>;
 
       monitorProfileMapper = {
@@ -1537,6 +1539,7 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
         isReady: () => true,
         hasBlockingAssetsForTeacherResign: jest.fn().mockResolvedValue(false),
         hasBlockingAssetsForMonitorResign: jest.fn().mockResolvedValue(false),
+        hasAnyBusinessRecordsForTeacherDelete: jest.fn().mockResolvedValue(false),
       };
       teacherProfileMapper.findByIdForUpdate.mockResolvedValue(buildTeacherRecord());
       teacherProfileMapper.update.mockResolvedValue(
@@ -1593,6 +1596,7 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
         isReady: () => true,
         hasBlockingAssetsForTeacherResign: jest.fn().mockResolvedValue(false),
         hasBlockingAssetsForMonitorResign: jest.fn().mockResolvedValue(false),
+        hasAnyBusinessRecordsForTeacherDelete: jest.fn().mockResolvedValue(false),
       };
       const invalidationPort: StaffRoleInvalidationPort = {
         invalidateAccounts: jest.fn().mockResolvedValue(undefined),
@@ -1676,6 +1680,7 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
         isReady: () => true,
         hasBlockingAssetsForTeacherResign: jest.fn().mockResolvedValue(false),
         hasBlockingAssetsForMonitorResign: jest.fn().mockResolvedValue(false),
+        hasAnyBusinessRecordsForTeacherDelete: jest.fn().mockResolvedValue(false),
       };
       const invalidationPort: StaffRoleInvalidationPort = {
         invalidateAccounts: jest.fn().mockRejectedValue(new Error('auth adapter unavailable')),
@@ -1717,6 +1722,7 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
         isReady: () => true,
         hasBlockingAssetsForTeacherResign: jest.fn().mockResolvedValue(false),
         hasBlockingAssetsForMonitorResign: jest.fn().mockResolvedValue(false),
+        hasAnyBusinessRecordsForTeacherDelete: jest.fn().mockResolvedValue(false),
       };
       const service = new TeacherService({
         db: mockDb,
@@ -1751,6 +1757,7 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
         isReady: () => true,
         hasBlockingAssetsForTeacherResign: jest.fn().mockResolvedValue(false),
         hasBlockingAssetsForMonitorResign: jest.fn().mockResolvedValue(false),
+        hasAnyBusinessRecordsForTeacherDelete: jest.fn().mockResolvedValue(false),
       };
       const service = new TeacherService({
         db: mockDb,
@@ -1785,6 +1792,7 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
         isReady: () => true,
         hasBlockingAssetsForTeacherResign: jest.fn().mockResolvedValue(false),
         hasBlockingAssetsForMonitorResign: jest.fn().mockResolvedValue(false),
+        hasAnyBusinessRecordsForTeacherDelete: jest.fn().mockResolvedValue(false),
       };
       const service = new TeacherService({
         db: mockDb,
@@ -1819,6 +1827,7 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
         isReady: () => true,
         hasBlockingAssetsForTeacherResign: jest.fn().mockResolvedValue(false),
         hasBlockingAssetsForMonitorResign: jest.fn().mockResolvedValue(false),
+        hasAnyBusinessRecordsForTeacherDelete: jest.fn().mockResolvedValue(false),
       };
       teacherProfileMapper.findByIdForUpdate.mockResolvedValue(buildTeacherRecord());
       teacherProfileMapper.update.mockResolvedValue(
@@ -1854,6 +1863,7 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
         isReady: () => true,
         hasBlockingAssetsForTeacherResign: jest.fn().mockResolvedValue(false),
         hasBlockingAssetsForMonitorResign: jest.fn().mockResolvedValue(false),
+        hasAnyBusinessRecordsForTeacherDelete: jest.fn().mockResolvedValue(false),
       };
       const longReason = 'r'.repeat(300);
       teacherProfileMapper.findByIdForUpdate.mockResolvedValue(buildTeacherRecord());
@@ -1898,6 +1908,7 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
         isReady: () => true,
         hasBlockingAssetsForTeacherResign: jest.fn().mockResolvedValue(false),
         hasBlockingAssetsForMonitorResign: jest.fn().mockResolvedValue(false),
+        hasAnyBusinessRecordsForTeacherDelete: jest.fn().mockResolvedValue(false),
       };
       const invalidationPort: StaffRoleInvalidationPort = {
         invalidateAccounts: jest.fn().mockResolvedValue(undefined),
@@ -1976,6 +1987,7 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
         isReady: () => true,
         hasBlockingAssetsForTeacherResign: jest.fn().mockResolvedValue(false),
         hasBlockingAssetsForMonitorResign: jest.fn().mockResolvedValue(false),
+        hasAnyBusinessRecordsForTeacherDelete: jest.fn().mockResolvedValue(false),
       };
       teacherProfileMapper.findByIdForUpdate.mockResolvedValue(
         buildTeacherRecord({ status: 'RESIGNING', resignationDate: '2026-12-20' })
@@ -2033,6 +2045,7 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
         isReady: () => true,
         hasBlockingAssetsForTeacherResign: jest.fn().mockResolvedValue(true),
         hasBlockingAssetsForMonitorResign: jest.fn().mockResolvedValue(false),
+        hasAnyBusinessRecordsForTeacherDelete: jest.fn().mockResolvedValue(false),
       };
       const invalidationPort: StaffRoleInvalidationPort = {
         invalidateAccounts: jest.fn().mockResolvedValue(undefined),
@@ -2079,6 +2092,7 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
         isReady: () => true,
         hasBlockingAssetsForTeacherResign: jest.fn().mockResolvedValue(false),
         hasBlockingAssetsForMonitorResign: jest.fn().mockResolvedValue(false),
+        hasAnyBusinessRecordsForTeacherDelete: jest.fn().mockResolvedValue(false),
       };
       const invalidationPort: StaffRoleInvalidationPort = {
         invalidateAccounts: jest.fn().mockResolvedValue(undefined),
@@ -2115,6 +2129,7 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
         isReady: () => true,
         hasBlockingAssetsForTeacherResign: jest.fn().mockResolvedValue(false),
         hasBlockingAssetsForMonitorResign: jest.fn().mockResolvedValue(false),
+        hasAnyBusinessRecordsForTeacherDelete: jest.fn().mockResolvedValue(false),
       };
       const invalidationPort: StaffRoleInvalidationPort = {
         invalidateAccounts: jest.fn().mockResolvedValue(undefined),
@@ -2317,6 +2332,7 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
         isReady: () => true,
         hasBlockingAssetsForTeacherResign: jest.fn().mockResolvedValue(false),
         hasBlockingAssetsForMonitorResign: jest.fn().mockResolvedValue(false),
+        hasAnyBusinessRecordsForTeacherDelete: jest.fn().mockResolvedValue(false),
       };
       const invalidationPort: StaffRoleInvalidationPort = {
         invalidateAccounts: jest.fn().mockResolvedValue(undefined),
@@ -2392,6 +2408,7 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
         isReady: () => true,
         hasBlockingAssetsForTeacherResign: jest.fn().mockResolvedValue(false),
         hasBlockingAssetsForMonitorResign: jest.fn().mockResolvedValue(false),
+        hasAnyBusinessRecordsForTeacherDelete: jest.fn().mockResolvedValue(false),
       };
       const invalidationPort: StaffRoleInvalidationPort = {
         invalidateAccounts: jest.fn().mockResolvedValue(undefined),
@@ -2524,7 +2541,7 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
       teacherProfileMapper.findAllWithDetails.mockResolvedValue([
         buildTeacherDetailsRecord({ id: 'tpA', accountId: 'accA' }),
         buildTeacherDetailsRecord({ id: 'tpB', accountId: 'accB' }),
-        buildTeacherDetailsRecord({ id: 'tpC', accountId: null }),
+        buildTeacherDetailsRecord({ id: 'tpC', accountId: 'accMissing' }),
       ]);
       const accountLookupPort = buildAccountLookupPort([
         buildAuthSummary('accA', 'alice@example.com'),
@@ -2545,7 +2562,7 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
         null,
       ]);
       expect(accountLookupPort.findByIds).toHaveBeenCalledTimes(1);
-      expect(accountLookupPort.findByIds).toHaveBeenCalledWith(['accA', 'accB']);
+      expect(accountLookupPort.findByIds).toHaveBeenCalledWith(['accA', 'accB', 'accMissing']);
     });
 
     it('listAdminTeachers degrades every emailMasked to null when the batch lookup fails', async () => {
@@ -2586,7 +2603,7 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
       teacherProfileMapper.findAllWithDetails.mockResolvedValue([
         buildTeacherDetailsRecord({ id: 'tpA', accountId: 'accA' }),
         buildTeacherDetailsRecord({ id: 'tpB', accountId: 'accB' }),
-        buildTeacherDetailsRecord({ id: 'tpC', accountId: null }),
+        buildTeacherDetailsRecord({ id: 'tpC', accountId: 'accMissing' }),
       ]);
       const accountLookupPort = buildAccountLookupPort([
         buildAuthSummary('accA', 'Alice@Example.com'),
@@ -2609,7 +2626,7 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
         buildTeacherDetailsRecord({ id: 'tpA', accountId: 'accA' }),
         buildTeacherDetailsRecord({ id: 'tpB', accountId: 'accMissing' }),
         buildTeacherDetailsRecord({ id: 'tpC', accountId: 'accBlank' }),
-        buildTeacherDetailsRecord({ id: 'tpD', accountId: null }),
+        buildTeacherDetailsRecord({ id: 'tpD', accountId: 'accMissing2' }),
       ]);
       const accountLookupPort = buildAccountLookupPort([
         buildAuthSummary('accA', 'Alice@Example.com'),
@@ -2637,7 +2654,7 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
         null,
       ]);
       expect(accountLookupPort.findByIds).toHaveBeenCalledTimes(1);
-      expect(accountLookupPort.findByIds).toHaveBeenCalledWith(['accA', 'accMissing', 'accBlank']);
+      expect(accountLookupPort.findByIds).toHaveBeenCalledWith(['accA', 'accMissing', 'accBlank', 'accMissing2']);
     });
 
     it('listAdminTeachers degrades emailPlaintext to null when the batch lookup fails', async () => {
@@ -2745,8 +2762,8 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
 
     it('listAdminTeachers attaches pendingPriceSchedule summary when pending schedules exist', async () => {
       teacherProfileMapper.findAllWithDetails.mockResolvedValue([
-        buildTeacherDetailsRecord({ id: 'tpA', accountId: null }),
-        buildTeacherDetailsRecord({ id: 'tpB', accountId: null }),
+        buildTeacherDetailsRecord({ id: 'tpA', accountId: 'accA' }),
+        buildTeacherDetailsRecord({ id: 'tpB', accountId: 'accB' }),
       ]);
       teacherPriceScheduleMapper.findAllPending.mockResolvedValue([
         {
@@ -2939,12 +2956,21 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
     });
 
     // -----------------------------------------------------------------------
-    // V1.5 Monitor teacher draft, RESIGNED guard, 36-slot schema & conflict sync
+    // M0A/M1B INACTIVE activation, deletion & operation guards
     // -----------------------------------------------------------------------
-    it('createMonitorTeacher locks monitorProfileId, forces accountId=null, and enforces active monitor & tier', async () => {
+    it('activateInactiveTeacher validates all 7 requirements and activates INACTIVE teacher', async () => {
       const monitorProfileMapper = {
         findById: jest.fn(),
+        findByAccountId: jest.fn(),
       } as unknown as jest.Mocked<MonitorProfileMapper>;
+      const accountLookupPort = {
+        findByEmail: jest.fn(),
+        findByIds: jest.fn(),
+        deactivateAccountAndRevokeSessions: jest.fn(),
+      } as unknown as jest.Mocked<AuthAccountPort>;
+      const staffRoleInvalidationPort = {
+        invalidateAccounts: jest.fn().mockResolvedValue(undefined),
+      };
 
       const service = new TeacherService({
         db: mockDb,
@@ -2953,86 +2979,241 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
         priceTierMapper,
         staffStatusLogMapper,
         auditLogMapper,
+        accountLookupPort,
+        staffRoleInvalidationPort,
       });
 
-      // 1. HANDOVER_FROZEN monitor -> 403 MONITOR_HANDOVER_FROZEN
-      monitorProfileMapper.findById.mockResolvedValueOnce(
-        buildMonitorRecord({ id: 'mpFrozen0001', status: 'HANDOVER_FROZEN' })
-      );
-      await expectApiError(
-        service.createMonitorTeacher('accMonitor01', 'mpFrozen0001', {
-          displayName: 'Draft Teacher',
-          currentPriceTierId: 'prt000000001',
-        }),
-        403,
-        'MONITOR_HANDOVER_FROZEN'
-      );
-      expect(teacherProfileMapper.create).not.toHaveBeenCalled();
-
-      // 2. DISABLED price tier -> 409 PRICE_TIER_DISABLED
-      monitorProfileMapper.findById.mockResolvedValueOnce(
+      const incompleteTeacher = buildTeacherRecord({
+        id: 'tpInact00001',
+        accountId: 'accTeach0001',
+        status: 'INACTIVE',
+        monitorProfileId: 'mp0000000001',
+        currentPriceTierId: null,
+        introZh: '',
+        introEn: '',
+        photoKey: null,
+        galleryPhotos: [],
+      });
+      monitorProfileMapper.findById.mockResolvedValue(
         buildMonitorRecord({ id: 'mp0000000001', status: 'ACTIVE' })
       );
-      priceTierMapper.findById.mockResolvedValueOnce(
-        buildPriceTierRecord({ id: 'prtDisabled1', status: 'DISABLED' })
+      teacherProfileMapper.findByIdForUpdate.mockResolvedValueOnce(incompleteTeacher);
+      accountLookupPort.findByIds.mockResolvedValueOnce(
+        new Map([
+          [
+            'accTeach0001',
+            {
+              id: 'accTeach0001',
+              email: 't@example.com',
+              nickname: 'Teacher',
+              emailConfirmedAt: new Date(),
+              bannedUntil: null,
+              lockedUntil: null,
+              deletedAt: null,
+              accountStatus: 'BANNED',
+            },
+          ],
+        ])
       );
-      await expectApiError(
-        service.createMonitorTeacher('accMonitor01', 'mp0000000001', {
-          displayName: 'Draft Teacher',
-          currentPriceTierId: 'prtDisabled1',
-        }),
-        409,
-        'PRICE_TIER_DISABLED'
-      );
-      expect(teacherProfileMapper.create).not.toHaveBeenCalled();
 
-      // 3. Active monitor & active tier -> strips accountId/monitorProfileId overrides and forces accountId=null
-      monitorProfileMapper.findById.mockResolvedValueOnce(
-        buildMonitorRecord({ id: 'mp0000000001', status: 'ACTIVE' })
-      );
+      try {
+        await service.activateInactiveTeacher(
+          { accountId: 'accMonitor01', role: 'monitor', monitorProfileId: 'mp0000000001' },
+          'tpInact00001'
+        );
+        throw new Error('Expected TEACHER_ACTIVATION_REQUIREMENTS_UNMET');
+      } catch (err: unknown) {
+        expect((err as ApiError).statusCode).toBe(400);
+        expect((err as ApiError).errorCode).toBe('TEACHER_ACTIVATION_REQUIREMENTS_UNMET');
+        const details = (err as ApiError).details as { missingFields: string[] };
+        expect(details.missingFields).toEqual(
+          expect.arrayContaining([
+            'currentPriceTierId',
+            'introZh',
+            'introEn',
+            'photoKey',
+            'galleryPhotos',
+            'accountStatus',
+          ])
+        );
+      }
+
+      const readyTeacher = buildTeacherRecord({
+        id: 'tpInact00002',
+        accountId: 'accTeach0002',
+        status: 'INACTIVE',
+        displayName: 'Ready Teacher',
+        monitorProfileId: 'mp0000000001',
+        currentPriceTierId: 'prt000000001',
+        introZh: 'Chinese intro',
+        introEn: 'English intro',
+        photoKey: 'teachers/photo.webp',
+        galleryPhotos: [{ key: 'teachers/gallery1.webp', sortOrder: 0 }],
+      });
+      const activeTeacher = { ...readyTeacher, status: 'ACTIVE' as const };
+      teacherProfileMapper.findByIdForUpdate.mockResolvedValueOnce(readyTeacher);
       priceTierMapper.findById.mockResolvedValueOnce(
         buildPriceTierRecord({ id: 'prt000000001', status: 'ACTIVE' })
       );
-      const createdDraft = buildTeacherRecord({
-        id: 'tpDraft00001',
-        accountId: null,
-        status: 'PENDING_BIND',
-        displayName: 'Monitor Draft Teacher',
-        monitorProfileId: 'mp0000000001',
-      });
-      teacherProfileMapper.create.mockResolvedValueOnce(createdDraft);
+      accountLookupPort.findByIds.mockResolvedValueOnce(
+        new Map([
+          [
+            'accTeach0002',
+            {
+              id: 'accTeach0002',
+              email: 't2@example.com',
+              nickname: 'Ready Teacher',
+              emailConfirmedAt: new Date(),
+              bannedUntil: null,
+              lockedUntil: null,
+              deletedAt: null,
+              accountStatus: 'ACTIVE',
+            },
+          ],
+        ])
+      );
+      teacherProfileMapper.activateFromInactive.mockResolvedValueOnce(activeTeacher);
 
-      const res = await service.createMonitorTeacher(
-        'accMonitor01',
-        'mp0000000001',
-        {
-          displayName: 'Monitor Draft Teacher',
-          currentPriceTierId: 'prt000000001',
-          accountId: 'accHijack001',
-          accountEmail: 'hijack@example.com',
-          monitorProfileId: 'mpOther00001',
-        },
-        'trace-mon-create'
+      const activated = await service.activateInactiveTeacher(
+        { accountId: 'accMonitor01', role: 'monitor', monitorProfileId: 'mp0000000001' },
+        'tpInact00002',
+        'trace-activate'
       );
 
-      expect(res.id).toBe('tpDraft00001');
-      expect(teacherProfileMapper.create).toHaveBeenCalledWith(
-        expect.objectContaining({
-          accountId: null,
-          monitorProfileId: 'mp0000000001',
-          currentPriceTierId: 'prt000000001',
-          displayName: 'Monitor Draft Teacher',
-        }),
+      expect(activated.status).toBe('ACTIVE');
+      expect(teacherProfileMapper.activateFromInactive).toHaveBeenCalledWith(
+        'tpInact00002',
         mockClient
       );
       expect(staffStatusLogMapper.append).toHaveBeenCalledWith(
         expect.objectContaining({
           entityType: 'TEACHER',
-          entityId: 'tpDraft00001',
-          toStatus: 'PENDING_BIND',
-          triggerSource: 'TEACHER_CREATED',
+          entityId: 'tpInact00002',
+          fromStatus: 'INACTIVE',
+          toStatus: 'ACTIVE',
+          triggerSource: 'STAFF_ACTIVATE_INACTIVE',
         }),
         mockClient
+      );
+      expect(staffRoleInvalidationPort.invalidateAccounts).toHaveBeenCalledWith(['accTeach0002']);
+    });
+
+    it('deleteInactiveTeacher blocks when records exist and soft-deletes when clean', async () => {
+      const monitorProfileMapper = {
+        findById: jest.fn().mockResolvedValue(buildMonitorRecord({ id: 'mp0000000001', status: 'ACTIVE' })),
+      } as unknown as jest.Mocked<MonitorProfileMapper>;
+      const staffLifecycleGuardPort = {
+        isReady: jest.fn().mockReturnValue(true),
+        hasBlockingAssetsForTeacherResign: jest.fn().mockResolvedValue(false),
+        hasBlockingAssetsForMonitorResign: jest.fn().mockResolvedValue(false),
+        hasAnyBusinessRecordsForTeacherDelete: jest.fn(),
+      };
+      const staffRoleInvalidationPort = {
+        invalidateAccounts: jest.fn().mockResolvedValue(undefined),
+      };
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        monitorProfileMapper,
+        staffStatusLogMapper,
+        auditLogMapper,
+        staffLifecycleGuardPort,
+        staffRoleInvalidationPort,
+      });
+
+      const inactiveTeacher = buildTeacherRecord({
+        id: 'tpInactDel01',
+        accountId: 'accTeachDel1',
+        status: 'INACTIVE',
+        monitorProfileId: 'mp0000000001',
+      });
+
+      teacherProfileMapper.findByIdForUpdate.mockResolvedValueOnce(inactiveTeacher);
+      staffLifecycleGuardPort.hasAnyBusinessRecordsForTeacherDelete.mockResolvedValueOnce(true);
+
+      await expectApiError(
+        service.deleteInactiveTeacher(
+          { accountId: 'accMonitor01', role: 'monitor', monitorProfileId: 'mp0000000001' },
+          'tpInactDel01'
+        ),
+        409,
+        'TEACHER_HAS_BUSINESS_RECORDS'
+      );
+      expect(teacherProfileMapper.softDeleteInactive).not.toHaveBeenCalled();
+
+      teacherProfileMapper.findByIdForUpdate.mockResolvedValueOnce(inactiveTeacher);
+      staffLifecycleGuardPort.hasAnyBusinessRecordsForTeacherDelete.mockResolvedValueOnce(false);
+      teacherProfileMapper.softDeleteInactive.mockResolvedValueOnce(true);
+
+      await service.deleteInactiveTeacher(
+        { accountId: 'accMonitor01', role: 'monitor', monitorProfileId: 'mp0000000001' },
+        'tpInactDel01',
+        'trace-del'
+      );
+
+      expect(teacherProfileMapper.softDeleteInactive).toHaveBeenCalledWith(
+        'tpInactDel01',
+        mockClient
+      );
+      expect(staffStatusLogMapper.append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          entityType: 'TEACHER',
+          entityId: 'tpInactDel01',
+          fromStatus: 'INACTIVE',
+          toStatus: 'DELETED',
+          triggerSource: 'STAFF_DELETE_INACTIVE',
+        }),
+        mockClient
+      );
+      expect(staffRoleInvalidationPort.invalidateAccounts).toHaveBeenCalledWith(['accTeachDel1']);
+    });
+
+    it('rejects price changes and resignation for INACTIVE teacher (409 TEACHER_INACTIVE_OPERATION_NOT_ALLOWED)', async () => {
+      const inactiveTeacher = buildTeacherRecord({
+        id: 'tpInactOp001',
+        accountId: 'accTeachOp01',
+        status: 'INACTIVE',
+      });
+      const staffLifecycleGuardPort = {
+        isReady: jest.fn().mockReturnValue(true),
+        hasBlockingAssetsForTeacherResign: jest.fn().mockResolvedValue(false),
+        hasBlockingAssetsForMonitorResign: jest.fn().mockResolvedValue(false),
+        hasAnyBusinessRecordsForTeacherDelete: jest.fn().mockResolvedValue(false),
+      };
+      const systemConfigService = {
+        getConfigValue: jest.fn().mockResolvedValue({ anchorMonday: '2026-12-07' }),
+      } as unknown as jest.Mocked<SystemConfigService>;
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        staffLifecycleGuardPort,
+        systemConfigService,
+        now: () => Date.UTC(2026, 11, 10, 4, 0, 0),
+      });
+
+      teacherProfileMapper.findByIdForUpdate.mockResolvedValueOnce(inactiveTeacher);
+      await expectApiError(
+        service.updateImmediatePrice('adm01', inactiveTeacher.id, 'prt000000002'),
+        409,
+        'TEACHER_INACTIVE_OPERATION_NOT_ALLOWED'
+      );
+
+      teacherProfileMapper.findByIdForUpdate.mockResolvedValueOnce(inactiveTeacher);
+      await expectApiError(
+        service.scheduleNextCyclePrice('adm01', inactiveTeacher.id, 'prt000000002'),
+        409,
+        'TEACHER_INACTIVE_OPERATION_NOT_ALLOWED'
+      );
+
+      teacherProfileMapper.findByIdForUpdate.mockResolvedValueOnce(inactiveTeacher);
+      await expectApiError(
+        service.scheduleResignation('adm01', inactiveTeacher.id, {
+          resignationDate: '2026-12-15',
+        }),
+        409,
+        'TEACHER_INACTIVE_OPERATION_NOT_ALLOWED'
       );
     });
 
@@ -3550,6 +3731,7 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
         isReady: jest.fn().mockReturnValue(true),
         hasBlockingAssetsForTeacherResign: jest.fn().mockResolvedValue(false),
         hasBlockingAssetsForMonitorResign: jest.fn().mockResolvedValue(false),
+        hasAnyBusinessRecordsForTeacherDelete: jest.fn().mockResolvedValue(false),
       };
       invalidationPort = {
         invalidateAccounts: jest.fn().mockResolvedValue(undefined),

@@ -25,6 +25,7 @@ declare module '@topeetop/auth-core' {
   export class SystemConfigService {
     constructor(deps: { db: AuthDbAdapter });
     getInt(key: string, fallback?: number): Promise<number>;
+    getConfigs(): Promise<Record<string, string | undefined>>;
   }
 
   export class ValidationService {
@@ -108,6 +109,21 @@ declare module '@topeetop/auth-core' {
       emailTemplateRenderer?: EmailTemplateRenderer;
       logger: ILogger;
     });
+    signup(
+      email?: string,
+      phone?: string,
+      password?: string,
+      data?: Record<string, unknown>,
+      ip?: string,
+      captchaId?: string,
+      captchaText?: string,
+      verificationCode?: string,
+      username?: string,
+      gender?: string,
+      agreements?: Array<{ key: string; version: number }>,
+      userAgent?: string,
+      locale?: string
+    ): Promise<{ userId: string; email?: string; phone?: string }>;
   }
 
   export class AuthController {

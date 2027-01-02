@@ -520,17 +520,58 @@ export class StaffController {
     return reply.status(200).send({ data });
   };
 
-  createMonitorTeacher = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+  private resolveStaffActor(request: FastifyRequest): {
+    accountId: string;
+    role: 'admin' | 'monitor';
+    monitorProfileId?: string | null;
+  } {
     const user = this.getAuthenticatedUser(request);
-    const monitorProfileId = this.assertMonitorNotFrozenFast(request);
-    const created = await this.teacherService.createMonitorTeacher(
-      user.id,
-      monitorProfileId,
-      request.body,
+    const effectiveRoles = request.identity?.effectiveRoles ?? [];
+    if (effectiveRoles.includes('admin')) {
+      return {
+        accountId: user.id,
+        role: 'admin',
+        monitorProfileId: request.identity?.monitorProfile?.id ?? null,
+      };
+    }
+    if (effectiveRoles.includes('monitor')) {
+      const monitorProfileId = this.assertMonitorNotFrozenFast(request);
+      return {
+        accountId: user.id,
+        role: 'monitor',
+        monitorProfileId,
+      };
+    }
+    throw new ApiError('Insufficient permissions', 403, 'FORBIDDEN');
+  }
+
+  activateInactiveTeacher = async (
+    request: FastifyRequest,
+    reply: FastifyReply
+  ): Promise<void> => {
+    const actor = this.resolveStaffActor(request);
+    const { id } = request.params as { id: string };
+    const updated = await this.teacherService.activateInactiveTeacher(
+      actor,
+      id,
       this.resolveTraceId(request)
     );
-    const data = this.hydrateTeacherMediaUrls(created);
-    return reply.status(201).send({ data });
+    const data = this.hydrateTeacherMediaUrls(updated);
+    return reply.status(200).send({ data });
+  };
+
+  deleteInactiveTeacher = async (
+    request: FastifyRequest,
+    reply: FastifyReply
+  ): Promise<void> => {
+    const actor = this.resolveStaffActor(request);
+    const { id } = request.params as { id: string };
+    await this.teacherService.deleteInactiveTeacher(
+      actor,
+      id,
+      this.resolveTraceId(request)
+    );
+    return reply.status(200).send({ data: { deleted: true } });
   };
 
   updateMonitorTeacher = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {

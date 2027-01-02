@@ -47,3 +47,4 @@ export * from './ReportMetricFactMapper.js';
 export * from './ReportJobStepMapper.js';
 export * from './ReportSourceMapper.js';
 export * from './HomeBadgeReadMapper.js';
+export * from './RegistrationInviteLinkMapper.js';

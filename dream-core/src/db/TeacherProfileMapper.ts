@@ -52,8 +52,8 @@ export class TeacherProfileMapper extends BaseMapper<TeacherProfileRow> {
     client?: PoolClient
   ): Promise<TeacherProfileRecord> {
     const id = data.id || generateShortUuid();
-    const accountId = data.accountId ?? null;
-    const status = data.status ?? (accountId ? 'ACTIVE' : 'PENDING_BIND');
+    const accountId = data.accountId;
+    const status = data.status ?? 'ACTIVE';
     const monitorProfileId = data.monitorProfileId;
     const nationalityTimezone = data.nationalityTimezone ?? '';
     const currentPriceTierId = data.currentPriceTierId ?? null;
@@ -240,14 +240,14 @@ export class TeacherProfileMapper extends BaseMapper<TeacherProfileRow> {
   }
 
   /**
-   * Lists minimal summaries for all bound teachers in ACTIVE / ON_LEAVE / RESIGNING status.
+   * Lists minimal summaries for all bound teachers in INACTIVE / ACTIVE / ON_LEAVE / RESIGNING status.
    */
   async findAllActiveMinimal(client?: PoolClient): Promise<TeacherProfileMinimal[]> {
     const sql = `
       SELECT id, account_id, display_name, status
       FROM ${this.fullTableName}
       WHERE account_id IS NOT NULL
-        AND status IN ('ACTIVE', 'ON_LEAVE', 'RESIGNING')
+        AND status IN ('INACTIVE', 'ACTIVE', 'ON_LEAVE', 'RESIGNING')
         AND deleted_at IS NULL
       ORDER BY created_at ASC;
     `;
@@ -262,14 +262,14 @@ export class TeacherProfileMapper extends BaseMapper<TeacherProfileRow> {
   }
 
   /**
-   * Checks whether an account has an ACTIVE / ON_LEAVE / RESIGNING teacher profile blocking deactivation.
+   * Checks whether an account has an INACTIVE / ACTIVE / ON_LEAVE / RESIGNING teacher profile blocking deactivation.
    */
   async hasBlockingByAccountId(accountId: string, client?: PoolClient): Promise<boolean> {
     const sql = `
       SELECT 1
       FROM ${this.fullTableName}
       WHERE account_id = $1
-        AND status IN ('ACTIVE', 'ON_LEAVE', 'RESIGNING')
+        AND status IN ('INACTIVE', 'ACTIVE', 'ON_LEAVE', 'RESIGNING')
         AND deleted_at IS NULL
       LIMIT 1;
     `;
@@ -279,7 +279,7 @@ export class TeacherProfileMapper extends BaseMapper<TeacherProfileRow> {
   }
 
   /**
-   * Checks whether any non-deleted active staff teacher currently uses the price tier.
+   * Checks whether any non-deleted INACTIVE / ACTIVE / ON_LEAVE / RESIGNING teacher currently uses the price tier.
    * RESIGNED and soft-deleted rows are excluded because they no longer block tier removal.
    */
   async existsByCurrentPriceTier(tierId: string, client?: PoolClient): Promise<boolean> {
@@ -287,7 +287,7 @@ export class TeacherProfileMapper extends BaseMapper<TeacherProfileRow> {
       SELECT 1
       FROM ${this.fullTableName}
       WHERE current_price_tier_id = $1
-        AND status IN ('ACTIVE', 'ON_LEAVE', 'RESIGNING')
+        AND status IN ('INACTIVE', 'ACTIVE', 'ON_LEAVE', 'RESIGNING')
         AND deleted_at IS NULL
       LIMIT 1;
     `;
@@ -508,6 +508,39 @@ export class TeacherProfileMapper extends BaseMapper<TeacherProfileRow> {
 
     const row = await this.executeQuerySingle<TeacherProfileRow>(sql, params, client);
     return row ? mapRowToTeacherProfileRecord(row) : null;
+  }
+
+  /**
+   * Atomically transitions a teacher profile from INACTIVE to ACTIVE.
+   */
+  async activateFromInactive(
+    id: string,
+    client?: PoolClient
+  ): Promise<TeacherProfileRecord | null> {
+    const sql = `
+      UPDATE ${this.fullTableName}
+      SET status = 'ACTIVE', updated_at = NOW()
+      WHERE id = $1 AND status = 'INACTIVE' AND deleted_at IS NULL
+      RETURNING *;
+    `;
+
+    const row = await this.executeQuerySingle<TeacherProfileRow>(sql, [id], client);
+    return row ? mapRowToTeacherProfileRecord(row) : null;
+  }
+
+  /**
+   * Soft-deletes a teacher profile only while it is still INACTIVE.
+   */
+  async softDeleteInactive(id: string, client?: PoolClient): Promise<boolean> {
+    const sql = `
+      UPDATE ${this.fullTableName}
+      SET deleted_at = NOW(), updated_at = NOW()
+      WHERE id = $1 AND status = 'INACTIVE' AND deleted_at IS NULL
+      RETURNING id;
+    `;
+
+    const rows = await this.executeQuery(sql, [id], client);
+    return rows.length > 0;
   }
 
   /**

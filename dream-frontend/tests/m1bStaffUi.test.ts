@@ -138,22 +138,14 @@ describe('M1B Staff Frontend API, Route Guards & 768px WebP Upload', () => {
       await staffApi.listMonitorPriceTiers();
       expect(reqMock).toHaveBeenCalledWith('/api/dream/v1/monitor/price-tiers');
 
-      await staffApi.createMonitorTeacher({
-        displayName: 'Monitor Draft Teacher',
-        nationalityTimezone: 'UTC+8',
-        currentPriceTierId: 'tier00000001',
-        introZh: '中文',
-        introEn: 'English',
-      });
-      expect(reqMock).toHaveBeenCalledWith('/api/dream/v1/monitor/teachers', {
+      await staffApi.activateInactiveTeacher('tch001');
+      expect(reqMock).toHaveBeenCalledWith('/api/dream/v1/staff/teachers/tch001/activate', {
         method: 'POST',
-        body: JSON.stringify({
-          displayName: 'Monitor Draft Teacher',
-          nationalityTimezone: 'UTC+8',
-          currentPriceTierId: 'tier00000001',
-          introZh: '中文',
-          introEn: 'English',
-        }),
+      });
+
+      await staffApi.deleteInactiveTeacher('tch001');
+      expect(reqMock).toHaveBeenCalledWith('/api/dream/v1/staff/teachers/tch001/inactive', {
+        method: 'DELETE',
       });
 
       await staffApi.getMonitorTeacherWeeklyTemplate('tch001');
@@ -871,9 +863,10 @@ describe('M1B Staff Frontend API, Route Guards & 768px WebP Upload', () => {
         path.resolve(__dirname, '../src/views/staff/TeacherWeeklyAvailabilityView.vue'),
         'utf-8'
       );
-      expect(staffApiSource).toContain('export interface CreateMonitorTeacherPayload');
+      expect(staffApiSource).toContain('export async function activateInactiveTeacher');
+      expect(staffApiSource).toContain('export async function deleteInactiveTeacher');
       expect(staffApiSource).toContain('export async function listMonitorPriceTiers');
-      expect(staffApiSource).toContain('export async function createMonitorTeacher');
+      expect(staffApiSource).not.toContain('export async function createMonitorTeacher');
       expect(staffApiSource).toContain('export async function getMonitorTeacherWeeklyTemplate');
       expect(staffApiSource).toContain('export async function updateMonitorTeacherWeeklyTemplate');
 
@@ -881,8 +874,9 @@ describe('M1B Staff Frontend API, Route Guards & 768px WebP Upload', () => {
       expect(teacherViewSource).toContain("status === 'HANDOVER_FROZEN'");
       expect(teacherViewSource).toContain("t('staff.handoverFrozenBanner')");
       expect(teacherViewSource).toContain("viewMode === 'admin' || viewMode === 'monitor'");
-      expect(teacherFormSource).toContain('createMonitorTeacher(');
-      expect(teacherFormSource).toContain("t('staff.monitorCreateNoAccountHint')");
+      expect(teacherViewSource).toContain('openInviteTeacher');
+      expect(teacherFormSource).toContain('activateInactiveTeacher(');
+      expect(teacherFormSource).toContain('deleteInactiveTeacher(');
       expect(teacherViewSource).toContain("teacher.status !== 'RESIGNED'");
       expect(teacherViewSource).toContain(':disabled="isMonitorFrozen"');
       expect(availabilityViewSource).toContain('getMonitorTeacherWeeklyTemplate(');
@@ -1220,9 +1214,8 @@ describe('M1B Staff Frontend API, Route Guards & 768px WebP Upload', () => {
       const saveSection = teacherFormSource.slice(saveStart, saveEnd);
       expect(saveSection).toContain('updateMonitorTeacher(');
       expect(saveSection).toContain('updateAdminTeacher(');
-      expect(saveSection).toContain('createMonitorTeacher(');
       expect(saveSection).toContain('createAdminTeacher(');
-      expect(saveSection.match(/videoKey: teacherForm\.value\.videoKey/g) ?? []).toHaveLength(3);
+      expect(saveSection.match(/videoKey: teacherForm\.value\.videoKey/g) ?? []).toHaveLength(2);
     });
 
     it('declares MP4 validation, iPhone compatibility hint and parent fallback copy in both locales', () => {

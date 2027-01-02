@@ -429,6 +429,7 @@ export function sendCode(data: {
   scenario: SendCodeScenario;
   captchaId?: string;
   captchaText?: string;
+  inviteToken?: string;
 }) {
   const payload =
     data.channel === 'email' ? { ...data, receiver: normalizeEmail(data.receiver) } : data;

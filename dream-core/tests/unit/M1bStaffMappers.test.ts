@@ -510,6 +510,21 @@ describe('M1B Staff Mappers (DI Unit Tests)', () => {
       expect(reassigned).toHaveLength(1);
       expect(reassigned[0].monitorProfileId).toBe('mp0000000002');
     });
+
+    it('activateFromInactive and softDeleteInactive strictly guard status = INACTIVE', async () => {
+      const { client, queryMock } = createMockClient();
+      queryMock.mockResolvedValueOnce({ rows: [buildTeacherRow({ status: 'ACTIVE' })] });
+      const activated = await mapper.activateFromInactive('tp0000000001', client);
+      expect(activated?.status).toBe('ACTIVE');
+      expect(queryMock.mock.calls[0][0]).toContain("status = 'ACTIVE'");
+      expect(queryMock.mock.calls[0][0]).toContain("AND status = 'INACTIVE'");
+
+      queryMock.mockResolvedValueOnce({ rows: [{ id: 'tp0000000001' }] });
+      const deleted = await mapper.softDeleteInactive('tp0000000001', client);
+      expect(deleted).toBe(true);
+      expect(queryMock.mock.calls[1][0]).toContain('deleted_at = NOW()');
+      expect(queryMock.mock.calls[1][0]).toContain("AND status = 'INACTIVE'");
+    });
   });
 
   // ===========================================================================

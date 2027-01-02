@@ -1154,7 +1154,7 @@ export class CalendarGridService {
       actor.role === 'MONITOR' &&
       (!actor.monitorProfileId || scheduleCtx?.monitorProfileId !== actor.monitorProfileId);
     const isTeacherInactive =
-      scheduleCtx?.status === 'PENDING_BIND' || scheduleCtx?.status === 'RESIGNED';
+      scheduleCtx?.status === 'INACTIVE' || scheduleCtx?.status === 'RESIGNED';
 
     if (params.studentProfileId && actor.role === 'MONITOR') {
       await this.assertMonitorStudentScope(params.studentProfileId, actor);

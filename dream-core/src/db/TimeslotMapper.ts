@@ -2791,4 +2791,20 @@ export class TimeslotMapper extends BaseMapper<TimeslotRow> {
     );
     return rows.map((row) => row.id);
   }
+
+  /**
+   * Checks whether any timeslot references the teacher (all-time, any status)
+   * as either original or current teacher. Used by inactive teacher deletion guard.
+   */
+  async existsAnyByTeacherId(teacherId: string, client?: PoolClient): Promise<boolean> {
+    const sql = `
+      SELECT 1
+      FROM ${this.fullTableName}
+      WHERE original_teacher_id = $1
+         OR current_teacher_id = $1
+      LIMIT 1;
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow>(sql, [teacherId], client);
+    return Boolean(row);
+  }
 }

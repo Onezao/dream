@@ -10,7 +10,7 @@ import {
 
 export type PriceTierStatus = 'ACTIVE' | 'DISABLED';
 export type TeacherProfileStatus =
-  | 'PENDING_BIND'
+  | 'INACTIVE'
   | 'ACTIVE'
   | 'ON_LEAVE'
   | 'RESIGNING'
@@ -201,20 +201,6 @@ export interface CreateTeacherPayload {
   introZh?: string;
   introEn?: string;
   photoKey?: string | null;
-  galleryPhotos?: TeacherGalleryPhotoDto[];
-  videoKey?: string | null;
-  classinQrKey?: string | null;
-}
-
-export interface CreateMonitorTeacherPayload {
-  displayName: string;
-  nationalityTimezone: string;
-  currentPriceTierId: string;
-  introZh?: string;
-  introEn?: string;
-  photoKey?: string | null;
-  avatarCropKey?: string | null;
-  avatarCropSourceKey?: string | null;
   galleryPhotos?: TeacherGalleryPhotoDto[];
   videoKey?: string | null;
   classinQrKey?: string | null;
@@ -449,13 +435,23 @@ export async function getMonitorTeacherById(id: string): Promise<TeacherProfileD
   return unwrapData(res);
 }
 
-export async function createMonitorTeacher(
-  payload: CreateMonitorTeacherPayload
-): Promise<TeacherProfileDto> {
-  const res = await request<ApiResponse<TeacherProfileDto>>(`${API_PREFIX}/monitor/teachers`, {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  });
+export async function activateInactiveTeacher(teacherId: string): Promise<TeacherProfileDto> {
+  const res = await request<ApiResponse<TeacherProfileDto>>(
+    `${API_PREFIX}/staff/teachers/${encodeURIComponent(teacherId)}/activate`,
+    {
+      method: 'POST',
+    }
+  );
+  return unwrapData(res);
+}
+
+export async function deleteInactiveTeacher(teacherId: string): Promise<{ deleted: boolean }> {
+  const res = await request<ApiResponse<{ deleted: boolean }>>(
+    `${API_PREFIX}/staff/teachers/${encodeURIComponent(teacherId)}/inactive`,
+    {
+      method: 'DELETE',
+    }
+  );
   return unwrapData(res);
 }
 

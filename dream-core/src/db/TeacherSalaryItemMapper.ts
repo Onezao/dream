@@ -214,4 +214,21 @@ export class TeacherSalaryItemMapper extends BaseMapper<TeacherSalaryItemRow> {
     const row = await this.executeQuerySingle<TeacherSalaryItemRow>(sql, [timeslotId], client);
     return row ? mapRowToTeacherSalaryItemRecord(row) : null;
   }
+
+  /**
+   * Checks whether any salary item references the teacher (either as original_teacher_id
+   * or through its parent salary report). Used by inactive teacher deletion guard.
+   */
+  async existsAnyByTeacherId(teacherId: string, client?: PoolClient): Promise<boolean> {
+    const sql = `
+      SELECT 1
+      FROM ${this.fullTableName} tsi
+      LEFT JOIN dream.teacher_salary_reports tsr ON tsr.id = tsi.salary_report_id
+      WHERE tsi.original_teacher_id = $1
+         OR tsr.teacher_id = $1
+      LIMIT 1;
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow>(sql, [teacherId], client);
+    return Boolean(row);
+  }
 }

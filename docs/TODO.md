@@ -38,6 +38,7 @@
 | ID | 待办事项 | 影响 | 负责人 | 状态 | 备注 |
 |---|---|---|---|---|---|
 | M0-T8 | 【优化】「添加到桌面」引导文案需按不同机型与浏览器差异化优化 | 各端用户安装引导的准确性与可读性：不同机型/浏览器（iOS Safari、微信内置、三星 Internet、安卓各浏览器、桌面浏览器）的菜单入口与名称不同，当前通用步骤仅「浏览器菜单 → 添加到桌面」一行，底部「文字教程」为一整段无分行的长说明，难以对应具体机型 | 待定 | ✅ 已完成 | 2026-12-31 已完成：`pwaInstallEnv.ts` 按浏览器标识优先于设备品牌细化 `xiaomi`/`huawei`/`vivo`/`oppo`/`android-chrome` 等变体；`pwaUiLogic.ts` 为每个变体提供结构化 `tutorialKeys`（含安卓应用权限提示）；`PwaInstallGuide.vue` 新增结构化文字教程区块（`pwa-install-guide-tutorial`），中英 i18n 同步；同步更新 `docs/tdd/m0_pwa_install_and_update.md` §4.4/§4.6 |
+| M0-T9 | 首次登录成功进入主页时，弹窗引导用户安装 PWA（添加到桌面） | 新用户（家长/老师/班长/管理员）首次登录到达工作台首页时的桌面安装转化率：当前仅在「我的」页（`ProfileView.vue`）展示轻提示与设置入口，主页无自动安装弹窗 | 待定 | 未开始 | 2027-01-02 新增待办：需复用现有 `PwaInstallGuide` 机型/浏览器差异化引导，仅在未安装（非 standalone）且首次登录到达主页时触发一次（含关闭抑制机制，避免打扰已安装或老用户）；实施前需同步修订 [m0_pwa_install_and_update.md](./prd/m0_pwa_install_and_update.md) §4.1 与 `AC-01`（原规范限制主页不弹引导） |
 
 ---
 

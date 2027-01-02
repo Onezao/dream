@@ -186,7 +186,7 @@ const monitors = ref<MonitorProfileDto[]>([]);
 const selectedTierFilter = ref('');
 const searchQuery = ref('');
 const selectedMonitorFilter = ref('ALL');
-const selectedStatusFilter = ref<'ALL' | 'PENDING_BIND' | 'ACTIVE' | 'RESIGNING' | 'RESIGNED'>('ALL');
+const selectedStatusFilter = ref<'ALL' | 'INACTIVE' | 'ACTIVE' | 'RESIGNING' | 'RESIGNED'>('ALL');
 
 const monitorNameMap = computed(() => {
   const map = new Map<string, string>();
@@ -278,7 +278,7 @@ function handleMonitorFilterPick(value: string): void {
 const statusFilterOptions = computed<DreamFilterOption[]>(() => [
   { value: 'ALL', label: t('staff.allStatuses') },
   { value: 'ACTIVE', label: t('staff.statusActive') },
-  { value: 'PENDING_BIND', label: t('staff.statusPendingBind') },
+  { value: 'INACTIVE', label: t('staff.statusInactive') },
   { value: 'RESIGNING', label: t('staff.statusResigning') },
   { value: 'RESIGNED', label: t('staff.statusResigned') },
 ]);
@@ -310,7 +310,7 @@ const filteredStaffTeachers = computed(() => {
     }
 
     const rawStatus = teacher.status as string;
-    if (selectedStatusFilter.value === 'PENDING_BIND' && rawStatus !== 'PENDING_BIND') {
+    if (selectedStatusFilter.value === 'INACTIVE' && rawStatus !== 'INACTIVE') {
       return false;
     }
     if (selectedStatusFilter.value === 'ACTIVE' && rawStatus !== 'ACTIVE') {
@@ -432,7 +432,7 @@ function formatTierDualLabel(
 }
 
 function teacherCardVariant(status: string): DreamCardVariant {
-  if (status === 'RESIGNING' || status === 'PENDING_RESIGN' || status === 'PENDING_BIND') {
+  if (status === 'RESIGNING' || status === 'PENDING_RESIGN' || status === 'INACTIVE') {
     return 'amber';
   }
   if (status === 'RESIGNED') return 'archived';
@@ -441,7 +441,7 @@ function teacherCardVariant(status: string): DreamCardVariant {
 
 function statusBadgeClass(status: string): string {
   if (status === 'ACTIVE') return 'bg-emerald-50 text-emerald-700 border-emerald-200';
-  if (status === 'PENDING_BIND') return 'bg-sky-50 text-sky-700 border-sky-200';
+  if (status === 'INACTIVE') return 'bg-sky-50 text-sky-700 border-sky-200';
   if (status === 'RESIGNING' || status === 'PENDING_RESIGN') {
     return 'bg-amber-100 text-amber-900 border-amber-300';
   }
@@ -450,7 +450,7 @@ function statusBadgeClass(status: string): string {
 
 function statusLabel(status: string): string {
   if (status === 'ACTIVE') return t('staff.statusActive');
-  if (status === 'PENDING_BIND') return t('staff.statusPendingBind');
+  if (status === 'INACTIVE') return t('staff.statusInactive');
   if (status === 'RESIGNING' || status === 'PENDING_RESIGN') return t('staff.statusResigning');
   if (status === 'RESIGNED') return t('staff.statusResigned');
   return status;
@@ -744,6 +744,11 @@ function openCreateTeacher(): void {
   void router.push(`/${rolePrefix}/teachers/new`);
 }
 
+function openInviteTeacher(): void {
+  const rolePrefix = viewMode.value === 'monitor' ? 'monitor' : 'admin';
+  void router.push({ path: `/${rolePrefix}/invites`, query: { preset: 'teacher' } });
+}
+
 function openEditTeacher(teacher: TeacherProfileDto): void {
   const rolePrefix = viewMode.value === 'monitor' ? 'monitor' : 'admin';
   void router.push(`/${rolePrefix}/teachers/${encodeURIComponent(teacher.id)}/edit`);
@@ -1003,7 +1008,19 @@ onBeforeUnmount(() => {
           >
             {{ t('staff.priceTierDictAction') }}
           </DreamButton>
-          <DreamButton variant="primary" :disabled="isMonitorFrozen" @click="openCreateTeacher">
+          <DreamButton
+            variant="secondary"
+            :disabled="isMonitorFrozen"
+            data-testid="invite-new-teacher-btn"
+            @click="openInviteTeacher"
+          >
+            {{ t('staff.inviteNewTeacherBtn') }}
+          </DreamButton>
+          <DreamButton
+            v-if="viewMode === 'admin'"
+            variant="primary"
+            @click="openCreateTeacher"
+          >
             {{ t('staff.addTeacher') }}
           </DreamButton>
         </div>
@@ -1347,6 +1364,12 @@ onBeforeUnmount(() => {
                           teacher.priceTierIcon
                         )
                       }}
+                    </span>
+                    <span
+                      v-else-if="teacher.status === 'INACTIVE'"
+                      class="shrink-0 rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-800"
+                    >
+                      {{ t('staff.priceTierPendingBadge') }}
                     </span>
                   </div>
                   <p class="mt-0.5 text-[12px] font-medium text-slate-600">

@@ -44,7 +44,7 @@ function formatUtc8DateOnly(now: Date): string {
 /**
  * Teacher filter pills are restricted to in-service teachers:
  * ACTIVE teachers and RESIGNING teachers whose resignation date has not yet been reached
- * (in UTC+8 calendar days). PENDING_BIND, ON_LEAVE, RESIGNED, and D-day/past RESIGNING
+ * (in UTC+8 calendar days). INACTIVE, ON_LEAVE, RESIGNED, and D-day/past RESIGNING
  * teachers are excluded from the pills.
  */
 export function isTeacherInService(

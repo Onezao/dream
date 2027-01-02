@@ -195,7 +195,7 @@ WHERE deleted_at IS NULL;
 -- 3. 教师档案表 (Scheme B: 归属班长或平台直管班长档案，NOT NULL)
 CREATE TABLE IF NOT EXISTS dream.teacher_profiles (
     id VARCHAR(12) PRIMARY KEY,
-    account_id VARCHAR(12) DEFAULT NULL,
+    account_id VARCHAR(12) NOT NULL,
     status VARCHAR(16) NOT NULL DEFAULT 'ACTIVE',
     display_name VARCHAR(64) NOT NULL,
     monitor_profile_id VARCHAR(12) NOT NULL REFERENCES dream.monitor_profiles(id),
@@ -218,7 +218,7 @@ CREATE TABLE IF NOT EXISTS dream.teacher_profiles (
     created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
     deleted_at TIMESTAMP WITH TIME ZONE DEFAULT NULL,
-    CONSTRAINT chk_teacher_status CHECK (status IN ('PENDING_BIND', 'ACTIVE', 'ON_LEAVE', 'RESIGNING', 'RESIGNED'))
+    CONSTRAINT chk_teacher_status CHECK (status IN ('INACTIVE', 'ACTIVE', 'ON_LEAVE', 'RESIGNING', 'RESIGNED'))
 );
 
 CREATE INDEX IF NOT EXISTS idx_teacher_profiles_monitor 
@@ -227,11 +227,45 @@ WHERE deleted_at IS NULL;
 
 CREATE INDEX IF NOT EXISTS idx_teacher_profiles_account 
 ON dream.teacher_profiles (account_id) 
-WHERE deleted_at IS NULL AND account_id IS NOT NULL;
+WHERE deleted_at IS NULL;
 
 CREATE UNIQUE INDEX IF NOT EXISTS uq_teacher_profiles_account_unique
 ON dream.teacher_profiles (account_id)
-WHERE account_id IS NOT NULL AND deleted_at IS NULL;
+WHERE deleted_at IS NULL;
+
+-- 3b. 专属邀请注册链接表 (一次性链接 + 30s 原子租约)
+CREATE TABLE IF NOT EXISTS dream.registration_invite_links (
+    id VARCHAR(12) PRIMARY KEY,
+    invite_token VARCHAR(48) NOT NULL,
+    target_role_hint VARCHAR(16) NOT NULL,
+    internal_note VARCHAR(50) NOT NULL,
+    created_by_account_id VARCHAR(12) NOT NULL,
+    created_by_monitor_id VARCHAR(12) DEFAULT NULL REFERENCES dream.monitor_profiles(id),
+    status VARCHAR(16) NOT NULL DEFAULT 'UNUSED',
+    claiming_token VARCHAR(32) DEFAULT NULL,
+    claiming_expires_at TIMESTAMP WITH TIME ZONE DEFAULT NULL,
+    registered_account_id VARCHAR(12) DEFAULT NULL,
+    registered_email VARCHAR(255) DEFAULT NULL,
+    registered_nickname VARCHAR(64) DEFAULT NULL,
+    teacher_profile_id VARCHAR(12) DEFAULT NULL REFERENCES dream.teacher_profiles(id),
+    used_at TIMESTAMP WITH TIME ZONE DEFAULT NULL,
+    revoked_by_account_id VARCHAR(12) DEFAULT NULL,
+    revoked_at TIMESTAMP WITH TIME ZONE DEFAULT NULL,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    CONSTRAINT chk_invite_target_role_hint CHECK (target_role_hint IN ('parent', 'teacher')),
+    CONSTRAINT chk_invite_status CHECK (status IN ('UNUSED', 'USED', 'REVOKED')),
+    CONSTRAINT chk_invite_internal_note_nonempty CHECK (btrim(internal_note) <> '')
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_registration_invite_links_token
+ON dream.registration_invite_links (invite_token);
+
+CREATE INDEX IF NOT EXISTS idx_registration_invite_links_status_created
+ON dream.registration_invite_links (status, created_at DESC, id DESC);
+
+CREATE INDEX IF NOT EXISTS idx_registration_invite_links_creator_status
+ON dream.registration_invite_links (created_by_account_id, status, created_at DESC, id DESC);
 
 CREATE INDEX IF NOT EXISTS idx_teacher_profiles_price_tier
 ON dream.teacher_profiles (current_price_tier_id)

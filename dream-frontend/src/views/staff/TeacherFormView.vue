@@ -23,8 +23,9 @@ import { parseApiFormError } from '../../utils/apiError';
 import { formatPriceTierIconOnly, sortPriceTiersAsc } from '../../utils/priceTierDisplay';
 import { getPrivateReadUrl } from '../../api/file';
 import {
+  activateInactiveTeacher,
   createAdminTeacher,
-  createMonitorTeacher,
+  deleteInactiveTeacher,
   getAdminTeacherById,
   getMonitorTeacherById,
   ImageUploadValidationError,
@@ -145,13 +146,69 @@ const priceTierSelectOptions = computed<DreamSelectOption[]>(() =>
   }))
 );
 
-const isEditingUnboundDraft = computed(() =>
-  Boolean(
-    editingTeacher.value &&
-      editingTeacher.value.status === 'PENDING_BIND' &&
-      !editingTeacher.value.accountId
-  )
+const isEditingInactiveTeacher = computed(
+  () => editingTeacher.value?.status === 'INACTIVE'
 );
+
+const isMonitorFrozen = computed(
+  () =>
+    viewMode.value === 'monitor' &&
+    authStore.dreamContext?.monitorProfile?.status === 'HANDOVER_FROZEN'
+);
+
+const activatingTeacher = ref(false);
+const activationMissingFields = ref<string[]>([]);
+const showDeleteInactiveConfirm = ref(false);
+const deletingInactive = ref(false);
+const deleteInactiveError = ref('');
+
+function missingFieldLabel(fieldKey: string): string {
+  const key = `staff.activateMissingFieldLabels.${fieldKey}`;
+  const translated = t(key);
+  return translated === key ? fieldKey : translated;
+}
+
+async function handleActivateTeacher(): Promise<void> {
+  if (!editingTeacherId.value || activatingTeacher.value || isMonitorFrozen.value) return;
+  formError.value = '';
+  activationMissingFields.value = [];
+  activatingTeacher.value = true;
+  try {
+    await activateInactiveTeacher(editingTeacherId.value);
+    markClean();
+    Toast({ message: t('staff.activateTeacherSuccess'), theme: 'success' });
+    navigateBackToList();
+  } catch (err) {
+    const errObj = err as { response?: { data?: { details?: { missingFields?: unknown } } } };
+    const missing = errObj?.response?.data?.details?.missingFields;
+    if (Array.isArray(missing)) {
+      activationMissingFields.value = missing.filter((v): v is string => typeof v === 'string');
+    }
+    const parsed = parseApiFormError(err);
+    formError.value = parsed.summary || (err instanceof Error ? err.message : t('common.failed'));
+  } finally {
+    activatingTeacher.value = false;
+  }
+}
+
+async function handleDeleteInactiveTeacher(): Promise<void> {
+  if (!editingTeacherId.value || deletingInactive.value || isMonitorFrozen.value) return;
+  deleteInactiveError.value = '';
+  deletingInactive.value = true;
+  try {
+    await deleteInactiveTeacher(editingTeacherId.value);
+    showDeleteInactiveConfirm.value = false;
+    markClean();
+    Toast({ message: t('staff.deleteInactiveSuccess'), theme: 'success' });
+    navigateBackToList();
+  } catch (err) {
+    const parsed = parseApiFormError(err);
+    deleteInactiveError.value =
+      parsed.summary || (err instanceof Error ? err.message : t('common.failed'));
+  } finally {
+    deletingInactive.value = false;
+  }
+}
 
 const isTeacherLookupReady = computed(() => {
   if (!teacherLookupResult.value) return false;
@@ -688,7 +745,7 @@ async function saveTeacher(): Promise<void> {
         galleryPhotos: galleryPhotosPayload,
         classinQrKey: teacherForm.value.classinQrKey,
         videoKey: teacherForm.value.videoKey,
-        ...(isEditingUnboundDraft.value && teacherForm.value.currentPriceTierId
+        ...(isEditingInactiveTeacher.value && teacherForm.value.currentPriceTierId
           ? { currentPriceTierId: teacherForm.value.currentPriceTierId }
           : {}),
       };
@@ -703,18 +760,6 @@ async function saveTeacher(): Promise<void> {
             : {}),
         });
       }
-    } else if (viewMode.value === 'monitor') {
-      await createMonitorTeacher({
-        displayName: teacherForm.value.displayName.trim(),
-        nationalityTimezone: teacherForm.value.nationalityTimezone.trim() || 'UTC+8',
-        currentPriceTierId: teacherForm.value.currentPriceTierId,
-        introZh: teacherForm.value.introZh,
-        introEn: teacherForm.value.introEn,
-        photoKey: primaryPhotoKey,
-        galleryPhotos: galleryPhotosPayload,
-        classinQrKey: teacherForm.value.classinQrKey,
-        videoKey: teacherForm.value.videoKey,
-      });
     } else {
       await createAdminTeacher({
         accountEmail: teacherForm.value.accountEmail.trim().toLowerCase(),
@@ -808,6 +853,56 @@ onUnmounted(() => {
       >
         {{ formError }}
       </div>
+
+      <!-- INACTIVE Teacher Activation / Cleanup Card -->
+      <DreamCard
+        v-if="isEditingInactiveTeacher"
+        variant="amber"
+        padding="p-4 space-y-3"
+        data-testid="inactive-teacher-panel"
+      >
+        <p class="text-[13px] font-medium leading-relaxed text-amber-900">
+          {{ t('staff.inactiveTeacherNotice') }}
+        </p>
+        <div
+          v-if="activationMissingFields.length > 0"
+          data-testid="activate-missing-fields"
+          class="rounded-xl border border-rose-200 bg-rose-50/90 px-3.5 py-2.5 text-[12px] text-rose-800 space-y-1"
+        >
+          <p class="font-bold">{{ t('staff.activateMissingFieldsTitle') }}</p>
+          <ul class="list-disc pl-4 space-y-0.5">
+            <li v-for="fieldKey in activationMissingFields" :key="fieldKey">
+              {{ missingFieldLabel(fieldKey) }}
+            </li>
+          </ul>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <DreamButton
+            variant="primary"
+            size="sm"
+            type="button"
+            data-testid="activate-teacher-btn"
+            :disabled="isMonitorFrozen || activatingTeacher || saving"
+            :loading="activatingTeacher"
+            @click="handleActivateTeacher"
+          >
+            {{ activatingTeacher ? t('staff.activatingTeacher') : t('staff.activateTeacherBtn') }}
+          </DreamButton>
+          <DreamButton
+            variant="danger"
+            size="sm"
+            type="button"
+            data-testid="delete-inactive-teacher-btn"
+            :disabled="isMonitorFrozen || deletingInactive || saving"
+            @click="
+              deleteInactiveError = '';
+              showDeleteInactiveConfirm = true;
+            "
+          >
+            {{ t('staff.deleteInactiveTeacherBtn') }}
+          </DreamButton>
+        </div>
+      </DreamCard>
 
       <!-- Section 1: Account Binding & Basic Info -->
       <DreamCard variant="form-section" padding="p-4 space-y-3.5">
@@ -904,14 +999,14 @@ onUnmounted(() => {
         />
 
         <div
-          v-if="(!editingTeacherId || isEditingUnboundDraft) && (viewMode === 'admin' || viewMode === 'monitor')"
+          v-if="(!editingTeacherId || isEditingInactiveTeacher) && (viewMode === 'admin' || viewMode === 'monitor')"
         >
           <DreamDrawerSelect
             v-model="teacherForm.currentPriceTierId"
             required
             :label="
-              isEditingUnboundDraft
-                ? t('staff.draftPriceTierEditableLabel')
+              isEditingInactiveTeacher
+                ? t('staff.inactivePriceTierEditableLabel')
                 : t('staff.priceTier')
             "
             :placeholder="t('staff.selectPriceTier')"
@@ -1303,6 +1398,34 @@ onUnmounted(() => {
       :loading="imagePreview.loading"
       :error-message="imagePreview.errorMessage"
     />
+
+    <!-- Delete Inactive Teacher Confirmation Modal -->
+    <DreamModal
+      v-model:visible="showDeleteInactiveConfirm"
+      :title="t('staff.deleteInactiveConfirmTitle')"
+      :error-message="deleteInactiveError"
+    >
+      <p class="text-[13px] leading-relaxed text-slate-700">
+        {{
+          t('staff.deleteInactiveConfirmDesc', {
+            name: editingTeacher?.displayName || teacherForm.displayName,
+          })
+        }}
+      </p>
+      <template #footer>
+        <DreamButton variant="secondary" @click="showDeleteInactiveConfirm = false">
+          {{ t('common.cancel') }}
+        </DreamButton>
+        <DreamButton
+          variant="danger"
+          :disabled="deletingInactive"
+          :loading="deletingInactive"
+          @click="handleDeleteInactiveTeacher"
+        >
+          {{ t('staff.deleteInactiveTeacherBtn') }}
+        </DreamButton>
+      </template>
+    </DreamModal>
 
     <!-- Unsaved Changes Guard Modal -->
     <DreamModal v-model:visible="showLeaveModal" :title="t('unsavedChanges.title')">

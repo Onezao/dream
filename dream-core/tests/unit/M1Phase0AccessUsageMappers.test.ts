@@ -175,7 +175,7 @@ describe('M1 Phase 0 access and usage mapper queries (DI Unit Tests)', () => {
       const [sql, params] = mockDb.getOne.mock.calls[0];
       expect(sql).toContain('FROM dream.teacher_profiles');
       expect(sql).toContain('current_price_tier_id = $1');
-      expect(sql).toContain("status IN ('ACTIVE', 'ON_LEAVE', 'RESIGNING')");
+      expect(sql).toContain("status IN ('INACTIVE', 'ACTIVE', 'ON_LEAVE', 'RESIGNING')");
       expect(sql).toContain('deleted_at IS NULL');
       expect(params).toEqual(['tier00000001']);
     });

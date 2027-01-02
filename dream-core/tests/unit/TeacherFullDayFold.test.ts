@@ -293,7 +293,7 @@ describe('getTeacherWeekGrid full-day smart fold (AC-3A-33)', () => {
     expect(ownerMonGrid.days[1].cells['15:00'].isReadOnly).toBeUndefined();
   });
 
-  it.each(['PENDING_BIND', 'RESIGNED'] as const)(
+  it.each(['INACTIVE', 'RESIGNED'] as const)(
     'marks GRAY_OFF, GREEN_OPEN, and RED_LEAVE read-only and exposes teacherMeta.status=%s',
     async (status) => {
       const service = createCalendarService({
@@ -420,14 +420,14 @@ describe('SlotOverrideService guards (AC-3A-33)', () => {
     expect(slotOverrideMapper.upsertOverride).not.toHaveBeenCalled();
   });
 
-  it('rejects OPEN for PENDING_BIND teacher with 409 TEACHER_PENDING_BIND_READONLY', async () => {
-    const { service, db } = createOverrideService({ status: 'PENDING_BIND' });
+  it('rejects OPEN for INACTIVE teacher with 409 TEACHER_INACTIVE_READONLY', async () => {
+    const { service, db } = createOverrideService({ status: 'INACTIVE' });
     await expect(
       service.applyAction(
         { teacherId: 'tch_00000001', lessonDate: '2026-12-08', slotStartAt: '07:00', action: 'OPEN' },
         { accountId: 'acc_adm001', role: 'ADMIN' }
       )
-    ).rejects.toMatchObject({ statusCode: 409, errorCode: 'TEACHER_PENDING_BIND_READONLY' });
+    ).rejects.toMatchObject({ statusCode: 409, errorCode: 'TEACHER_INACTIVE_READONLY' });
     expect(db.executeTx).not.toHaveBeenCalled();
   });
 

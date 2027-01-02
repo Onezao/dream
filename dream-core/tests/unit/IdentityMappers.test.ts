@@ -442,7 +442,7 @@ describe('Identity & Preference Mappers (DI Unit Tests)', () => {
       mapper = new TeacherProfileMapper(mockDb);
     });
 
-    it('findAllActiveMinimal should filter account_id IS NOT NULL, status IN (ACTIVE, ON_LEAVE, RESIGNING), deleted_at IS NULL', async () => {
+    it('findAllActiveMinimal should filter account_id IS NOT NULL, status IN (INACTIVE, ACTIVE, ON_LEAVE, RESIGNING), deleted_at IS NULL', async () => {
       mockDb.executeQuery.mockResolvedValueOnce([
         {
           id: 'tp1234567890',
@@ -466,18 +466,18 @@ describe('Identity & Preference Mappers (DI Unit Tests)', () => {
       expect(sql).toContain('SELECT id, account_id, display_name, status');
       expect(sql).toContain('FROM dream.teacher_profiles');
       expect(sql).toContain('account_id IS NOT NULL');
-      expect(sql).toContain("status IN ('ACTIVE', 'ON_LEAVE', 'RESIGNING')");
+      expect(sql).toContain("status IN ('INACTIVE', 'ACTIVE', 'ON_LEAVE', 'RESIGNING')");
       expect(sql).toContain('deleted_at IS NULL');
       expect(params).toEqual([]);
     });
 
-    it('hasBlockingByAccountId should return true when ACTIVE, ON_LEAVE, or RESIGNING teacher exists', async () => {
+    it('hasBlockingByAccountId should return true when INACTIVE, ACTIVE, ON_LEAVE, or RESIGNING teacher exists', async () => {
       mockDb.getOne.mockResolvedValueOnce({ '?column?': 1 });
 
       const blocking = await mapper.hasBlockingByAccountId('acc999999999');
       expect(blocking).toBe(true);
       const [sql, params] = mockDb.getOne.mock.calls[0];
-      expect(sql).toContain("status IN ('ACTIVE', 'ON_LEAVE', 'RESIGNING')");
+      expect(sql).toContain("status IN ('INACTIVE', 'ACTIVE', 'ON_LEAVE', 'RESIGNING')");
       expect(params).toEqual(['acc999999999']);
     });
   });

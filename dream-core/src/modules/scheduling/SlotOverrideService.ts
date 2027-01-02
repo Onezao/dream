@@ -182,11 +182,11 @@ export class SlotOverrideService implements SlotOverridePort {
           'TEACHER_RESIGNED_READONLY'
         );
       }
-      if (teacherCtx.status === 'PENDING_BIND') {
+      if (teacherCtx.status === 'INACTIVE') {
         throw new ApiError(
-          'Teacher account is pending bind and slots are read-only',
+          'Teacher is inactive and slots are read-only',
           409,
-          'TEACHER_PENDING_BIND_READONLY'
+          'TEACHER_INACTIVE_READONLY'
         );
       }
       if (teacherCtx.resignationDate && input.lessonDate >= teacherCtx.resignationDate) {

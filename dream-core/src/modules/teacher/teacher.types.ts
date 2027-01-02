@@ -252,6 +252,7 @@ export interface StaffLifecycleGuardPort {
     effectiveResignationDate?: string
   ): Promise<boolean>;
   hasBlockingAssetsForMonitorResign(monitorId: string, client?: PoolClient): Promise<boolean>;
+  hasAnyBusinessRecordsForTeacherDelete(teacherId: string, client?: PoolClient): Promise<boolean>;
 }
 
 /**
@@ -272,6 +273,13 @@ export class FailClosedStaffLifecycleGuardStub implements StaffLifecycleGuardPor
 
   async hasBlockingAssetsForMonitorResign(
     _monitorId: string,
+    _client?: PoolClient
+  ): Promise<boolean> {
+    throw new ApiError('Staff lifecycle guard is not ready', 503, 'GUARD_NOT_READY');
+  }
+
+  async hasAnyBusinessRecordsForTeacherDelete(
+    _teacherId: string,
     _client?: PoolClient
   ): Promise<boolean> {
     throw new ApiError('Staff lifecycle guard is not ready', 503, 'GUARD_NOT_READY');

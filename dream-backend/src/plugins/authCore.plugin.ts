@@ -23,9 +23,16 @@ import {
   createAuthFastifyPlugin,
   createJwksFastifyPlugin,
 } from '@topeetop/auth-core';
+import {
+  RegistrationInviteLinkMapper,
+  type AuthSignupInput,
+  type AuthSignupPort,
+  type AuthSignupResult,
+} from '@topeetop/dream-core';
 import type { AppConfig } from '../config/env.config.js';
+import { AuthAccountAdapter } from '../adapters/authAccount.adapter.js';
 import { DreamValidationService } from './dreamValidation.service.js';
-import { authBodyPolicyHook } from './authBodyPolicy.js';
+import { createAuthBodyPolicyHook } from './authBodyPolicy.js';
 import { dreamEmailTemplateRenderer } from './emailTemplates.js';
 import crypto from 'crypto';
 
@@ -194,6 +201,65 @@ export async function registerAuthCorePlugin(
     storage: storageService,
     emailTemplateRenderer: dreamEmailTemplateRenderer,
     logger,
+  });
+
+  // Dedicated invite-only AuthService instance that overrides global.allow_register
+  // to 'true' without modifying @topeetop/auth-core internals.
+  const inviteSystemConfigProxy = Object.create(systemConfigService) as SystemConfigService;
+  inviteSystemConfigProxy.getConfigs = async () => {
+    const configs = await systemConfigService.getConfigs();
+    return { ...configs, 'global.allow_register': 'true' };
+  };
+
+  const inviteAuthService = new AuthService({
+    db: dbAdapter,
+    cache,
+    jwt: jwtProvider,
+    captcha: captchaProvider,
+    delivery: deliveryClient ?? undefined,
+    verificationCode: verificationCodeService,
+    systemConfig: inviteSystemConfigProxy,
+    validation: validationService,
+    storage: storageService,
+    emailTemplateRenderer: dreamEmailTemplateRenderer,
+    logger,
+  });
+
+  const inviteAuthSignupPort: AuthSignupPort = {
+    async signup(input: AuthSignupInput): Promise<AuthSignupResult> {
+      const result = await inviteAuthService.signup(
+        input.email,
+        undefined,
+        input.password,
+        { nickname: input.nickname },
+        '0.0.0.0',
+        undefined,
+        undefined,
+        input.verificationCode,
+        undefined,
+        input.gender,
+        input.agreements
+      );
+      return {
+        accountId: result.userId,
+        email: result.email ?? input.email,
+        nickname: input.nickname,
+      };
+    },
+  };
+
+  if (!app.hasDecorator('inviteAuthSignupPort')) {
+    app.decorate('inviteAuthSignupPort', inviteAuthSignupPort);
+  }
+
+  const authAccountAdapter = new AuthAccountAdapter();
+  const inviteLinkMapper = new RegistrationInviteLinkMapper();
+  const authBodyPolicyHook = createAuthBodyPolicyHook({
+    captchaProvider,
+    cache,
+    systemConfigService,
+    authAccountPort: authAccountAdapter,
+    inviteLinkMapper,
   });
 
   const authController = new AuthController(authService);

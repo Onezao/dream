@@ -990,7 +990,7 @@ const canManageSelectedTeacherSlot = computed(() => {
   const cell = selectedCell.value;
   if (!cell || cell.isReadOnly) return false;
   const teacherStatus = calendarStore.grid?.teacherMeta?.status;
-  if (teacherStatus === 'PENDING_BIND' || teacherStatus === 'RESIGNED') return false;
+  if (teacherStatus === 'INACTIVE' || teacherStatus === 'RESIGNED') return false;
   const resignationDate = calendarStore.grid?.resignationDate;
   if (resignationDate && cell.lessonDate >= resignationDate) return false;
   if (isAdmin.value) return true;

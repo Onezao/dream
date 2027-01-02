@@ -112,14 +112,14 @@ describe('Teacher full-day fold wiring & i18n contract', () => {
     'utf8'
   );
 
-  it('adds TEACHER_PENDING_BIND_READONLY error messages in both zh-CN and en-US', () => {
+  it('adds TEACHER_INACTIVE_READONLY error messages in both zh-CN and en-US', () => {
     setLocale('zh-CN');
-    expect(i18n.global.t('errors.TEACHER_PENDING_BIND_READONLY')).toBe(
-      '待绑定账号老师暂不可调整时段'
+    expect(i18n.global.t('errors.TEACHER_INACTIVE_READONLY')).toBe(
+      '未启用老师暂不可调整时段'
     );
     setLocale('en-US');
-    expect(i18n.global.t('errors.TEACHER_PENDING_BIND_READONLY')).toBe(
-      'Teacher account is pending bind and slots are read-only'
+    expect(i18n.global.t('errors.TEACHER_INACTIVE_READONLY')).toBe(
+      'Inactive teacher profile is read-only for schedule changes'
     );
   });
 
@@ -137,7 +137,7 @@ describe('Teacher full-day fold wiring & i18n contract', () => {
     expect(calendarViewSource).toContain('calendarStore.targetId');
     expect(calendarViewSource).toContain('calendarStore.viewKind');
     expect(calendarViewSource).toContain('const canManageSelectedTeacherSlot = computed(');
-    expect(calendarViewSource).toContain("teacherStatus === 'PENDING_BIND' || teacherStatus === 'RESIGNED'");
+    expect(calendarViewSource).toContain("teacherStatus === 'INACTIVE' || teacherStatus === 'RESIGNED'");
     expect(calendarViewSource).toContain(
       "v-if=\"canManageSelectedTeacherSlot && selectedCell.color === 'GRAY_OFF' && !selectedCell.isLocked\""
     );

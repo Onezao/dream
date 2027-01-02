@@ -596,7 +596,7 @@ describe('M1C/M1E Classes, Courseware & Learning Progress Frontend UI', () => {
     it('treats only ACTIVE and future RESIGNING teachers as in service (UTC+8 calendar day)', () => {
       const nowUtc8Midnight = new Date('2026-06-15T16:30:00Z'); // 2026-06-16 in UTC+8
       expect(isTeacherInService({ status: 'ACTIVE' }, nowUtc8Midnight)).toBe(true);
-      expect(isTeacherInService({ status: 'PENDING_BIND' }, nowUtc8Midnight)).toBe(false);
+      expect(isTeacherInService({ status: 'INACTIVE' }, nowUtc8Midnight)).toBe(false);
       expect(isTeacherInService({ status: 'ON_LEAVE' }, nowUtc8Midnight)).toBe(false);
       expect(isTeacherInService({ status: 'RESIGNED' }, nowUtc8Midnight)).toBe(false);
       expect(
