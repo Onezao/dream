@@ -7,6 +7,7 @@ import {
   CourseOrderItemMapper,
   CourseOrderMapper,
   CourseOrderProofMapper,
+  CourseOrderQueryService,
   CourseOrderService,
   CreditDeductionOrderSliceMapper,
   CreditDeductionService,
@@ -28,9 +29,8 @@ import {
   type CreateCreditDeductionInput,
   type CreateGroupOrderInput,
   type CreateOneOnOneOrderInput,
+  type ListOrdersQueryInput,
   type OrderActorContext,
-  type OrderKind,
-  type OrderStatus,
   type ParentRenewalActionInput,
   type ReallocateCreditsInput,
   type ReverseReallocationCandidatesQueryInput,
@@ -43,6 +43,7 @@ import type { AuthUser } from '../middlewares/auth.middleware.js';
 
 export interface OrdersControllerDeps {
   courseOrderService?: CourseOrderService;
+  courseOrderQueryService?: CourseOrderQueryService;
   creditDeductionService?: CreditDeductionService;
   systemConfigService?: Pick<SystemConfigService, 'getTrialOrderMaxLessons'>;
   courseOrderMapper?: CourseOrderMapper;
@@ -57,15 +58,7 @@ export interface OrdersControllerDeps {
   studentProfileMapper?: StudentProfileMapper;
 }
 
-export interface ListOrdersQuery {
-  status?: OrderStatus;
-  orderKind?: OrderKind;
-  studentProfileId?: string;
-  holderAccountId?: string;
-  hasRefundableUnscheduled?: boolean;
-  limit?: number;
-  offset?: number;
-}
+export type ListOrdersQuery = ListOrdersQueryInput;
 
 export interface SyncDeductionsQuery {
   cursorTs?: string;
@@ -158,6 +151,7 @@ function resolveReferenceLeaveQuota(
  */
 export class OrdersController {
   private readonly courseOrderService: CourseOrderService;
+  private readonly courseOrderQueryService: CourseOrderQueryService;
   private readonly creditDeductionService: CreditDeductionService;
   private readonly systemConfigService: Pick<SystemConfigService, 'getTrialOrderMaxLessons'>;
   private readonly courseOrderMapper: CourseOrderMapper;
@@ -187,6 +181,12 @@ export class OrdersController {
     this.teacherSlotOccupancyMapper =
       deps.teacherSlotOccupancyMapper ?? new TeacherSlotOccupancyMapper();
     this.monitorProfileMapper = deps.monitorProfileMapper ?? new MonitorProfileMapper();
+    this.courseOrderQueryService =
+      deps.courseOrderQueryService ??
+      new CourseOrderQueryService({
+        courseOrderMapper: this.courseOrderMapper,
+        monitorProfileMapper: this.monitorProfileMapper,
+      });
     this.scheduleBatchTaskMapper = deps.scheduleBatchTaskMapper ?? new ScheduleBatchTaskMapper();
     this.studentProfileMapper = deps.studentProfileMapper ?? new StudentProfileMapper();
   }
@@ -268,77 +268,36 @@ export class OrdersController {
   listOrders = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
     const actor = this.buildActor(request);
     const query = (request.query ?? {}) as ListOrdersQuery;
-    const limit = Math.min(Math.max(1, Number(query.limit ?? 50)), 200);
-    const offset = Math.max(0, Number(query.offset ?? 0));
+    const result = await this.courseOrderQueryService.listOrders(actor, query);
 
     if (actor.role === 'PARENT') {
-      const items = await this.courseOrderMapper.listByFilter({
-        status: query.status,
-        orderKind: 'ONE_ON_ONE',
-        studentProfileId: query.studentProfileId,
-        parentAccountId: actor.accountId,
-        limit,
-        offset,
-      });
       return reply.status(200).send({
         data: {
-          items: items.map((item) => ({
+          items: result.items.map((item) => ({
             ...sanitizeOrderForParent(item),
             hasDeduction: Boolean(item.hasDeduction),
             refundableUnscheduledCount: Number(item.refundableUnscheduledCount ?? 0),
           })),
-          limit,
-          offset,
+          limit: result.limit,
+          offset: result.offset,
+          total: result.total,
+          hasMore: result.hasMore,
         },
       });
     }
-
-    if (actor.role === 'MONITOR') {
-      const monitorProfile = await this.monitorProfileMapper.findByAccountId(actor.accountId);
-      const items = await this.courseOrderMapper.listByHolderOrTeacherMonitor(
-        actor.accountId,
-        monitorProfile?.id ?? null,
-        {
-          status: query.status,
-          orderKind: query.orderKind,
-          studentProfileId: query.studentProfileId,
-          hasRefundableUnscheduled: query.hasRefundableUnscheduled,
-          limit,
-          offset,
-        }
-      );
-      return reply.status(200).send({
-        data: {
-          items: items.map((item) => ({
-            ...item,
-            hasDeduction: Boolean(item.hasDeduction),
-            refundableUnscheduledCount: Number(item.refundableUnscheduledCount ?? 0),
-          })),
-          limit,
-          offset,
-        },
-      });
-    }
-
-    const items = await this.courseOrderMapper.listByFilter({
-      status: query.status,
-      orderKind: query.orderKind,
-      studentProfileId: query.studentProfileId,
-      holderAccountId: query.holderAccountId,
-      hasRefundableUnscheduled: query.hasRefundableUnscheduled,
-      limit,
-      offset,
-    });
 
     return reply.status(200).send({
       data: {
-        items: items.map((item) => ({
+        items: result.items.map((item) => ({
           ...item,
           hasDeduction: Boolean(item.hasDeduction),
           refundableUnscheduledCount: Number(item.refundableUnscheduledCount ?? 0),
         })),
-        limit,
-        offset,
+        limit: result.limit,
+        offset: result.offset,
+        total: result.total,
+        hasMore: result.hasMore,
+        ...(result.pendingCount !== undefined ? { pendingCount: result.pendingCount } : {}),
       },
     });
   };

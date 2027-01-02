@@ -234,6 +234,12 @@ export interface ReverseReallocationCandidateDto {
 
 export const ListOrdersQuerySchema = z.object({
   status: z.enum(['PENDING_CONFIRM', 'PAID', 'CANCELLED']).optional(),
+  source: z.enum(['MANUAL', 'AUTO_RENEWAL', 'QUICK_BOOKING', 'PRE_SCHEDULED']).optional(),
+  month: z
+    .string()
+    .regex(/^\d{4}-(0[1-9]|1[0-2])$/)
+    .optional(),
+  keyword: z.string().trim().max(64).optional(),
   holderAccountId: ShortIdSchema.optional(),
   studentProfileId: ShortIdSchema.optional(),
   orderKind: z.enum(['ONE_ON_ONE', 'GROUP']).optional(),
@@ -241,10 +247,23 @@ export const ListOrdersQuerySchema = z.object({
     .enum(['true', 'false'])
     .optional()
     .transform((v) => (v === undefined ? undefined : v === 'true')),
+  includePendingCount: z
+    .enum(['true', 'false'])
+    .optional()
+    .transform((v) => (v === undefined ? undefined : v === 'true')),
   limit: z.coerce.number().int().min(1).max(200).optional(),
   offset: z.coerce.number().int().min(0).optional(),
 });
 export type ListOrdersQueryInput = z.infer<typeof ListOrdersQuerySchema>;
+
+export interface ListOrdersPageResult {
+  items: CourseOrderRecord[];
+  limit: number;
+  offset: number;
+  total: number;
+  hasMore: boolean;
+  pendingCount?: number;
+}
 
 export type DeductionMode = 'ORIGINAL_STUDENT' | 'ARCHIVED_REALLOCATED';
 

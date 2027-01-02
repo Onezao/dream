@@ -33,6 +33,7 @@ import {
   CourseOrderItemMapper,
   CourseOrderMapper,
   CourseOrderProofMapper,
+  CourseOrderQueryService,
   CourseOrderService,
   CoursewareLevelMapper,
   CoursewareMapper,
@@ -204,6 +205,7 @@ export interface BuildAppOptions {
   parentOpenClassService?: ParentOpenClassService;
   notificationCenterService?: NotificationCenterService;
   courseOrderService?: CourseOrderService;
+  courseOrderQueryService?: CourseOrderQueryService;
   creditDeductionService?: CreditDeductionService;
   classOrderLockPort?: ClassOrderLockPort;
   orderTeacherPricingPort?: OrderTeacherPricingPort;
@@ -756,6 +758,7 @@ export async function buildApp(options?: BuildAppOptions) {
   await app.register(ordersRoutes, {
     prefix: '/api/dream/v1',
     courseOrderService,
+    courseOrderQueryService: options?.courseOrderQueryService,
     creditDeductionService,
     systemConfigService,
     courseOrderMapper: options?.courseOrderMapper,

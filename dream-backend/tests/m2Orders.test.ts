@@ -148,7 +148,16 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
     >
   >;
   let mockCourseOrderMapper: jest.Mocked<
-    Pick<CourseOrderMapper, 'listByFilter' | 'findById' | 'listByHolderOrTeacherMonitor'>
+    Pick<
+      CourseOrderMapper,
+      | 'listByFilter'
+      | 'listPageByFilter'
+      | 'findById'
+      | 'listByHolderOrTeacherMonitor'
+      | 'listPageByHolderOrTeacherMonitor'
+      | 'countPendingByFilter'
+      | 'countPendingByHolderOrTeacherMonitor'
+    >
   >;
   let mockCourseOrderItemMapper: jest.Mocked<Pick<CourseOrderItemMapper, 'listByOrderId'>>;
   let mockCourseOrderProofMapper: jest.Mocked<Pick<CourseOrderProofMapper, 'listByOrderId'>>;
@@ -239,8 +248,12 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
 
     mockCourseOrderMapper = {
       listByFilter: jest.fn(),
+      listPageByFilter: jest.fn(),
       findById: jest.fn(),
       listByHolderOrTeacherMonitor: jest.fn(),
+      listPageByHolderOrTeacherMonitor: jest.fn(),
+      countPendingByFilter: jest.fn(),
+      countPendingByHolderOrTeacherMonitor: jest.fn(),
     };
     mockCourseOrderItemMapper = { listByOrderId: jest.fn().mockResolvedValue([]) };
     mockCourseOrderProofMapper = { listByOrderId: jest.fn().mockResolvedValue([]) };
@@ -392,7 +405,7 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
 
   it('enforces parent IDOR & strips forceSubmitReason on GET /orders and GET /orders/:id', async () => {
     const order = createSampleOrder({ forceSubmitReason: 'Secret reason' });
-    mockCourseOrderMapper.listByFilter.mockResolvedValue([order]);
+    mockCourseOrderMapper.listPageByFilter.mockResolvedValue({ items: [order], total: 1 });
 
     const resList = await app.inject({
       method: 'GET',
@@ -404,7 +417,7 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
       },
     });
     expect(resList.statusCode).toBe(200);
-    expect(mockCourseOrderMapper.listByFilter).toHaveBeenCalledWith(
+    expect(mockCourseOrderMapper.listPageByFilter).toHaveBeenCalledWith(
       expect.objectContaining({
         orderKind: 'ONE_ON_ONE',
         parentAccountId: 'acc_parent_1',
@@ -747,11 +760,14 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
   });
 
   it('emits a boolean hasDeduction on every order list item', async () => {
-    mockCourseOrderMapper.listByFilter.mockResolvedValue([
-      createSampleOrder({ id: 'ord_has_ded', hasDeduction: true }),
-      createSampleOrder({ id: 'ord_no_ded', hasDeduction: false }),
-      createSampleOrder({ id: 'ord_undefined_ded' }),
-    ]);
+    mockCourseOrderMapper.listPageByFilter.mockResolvedValue({
+      items: [
+        createSampleOrder({ id: 'ord_has_ded', hasDeduction: true }),
+        createSampleOrder({ id: 'ord_no_ded', hasDeduction: false }),
+        createSampleOrder({ id: 'ord_undefined_ded' }),
+      ],
+      total: 3,
+    });
 
     const adminRes = await app.inject({
       method: 'GET',
@@ -767,10 +783,13 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
       adminRes.json().data.items.map((item: { hasDeduction: unknown }) => item.hasDeduction)
     ).toEqual([true, false, false]);
 
-    mockCourseOrderMapper.listByHolderOrTeacherMonitor.mockResolvedValue([
-      createSampleOrder({ id: 'ord_mon_has_ded', hasDeduction: true }),
-      createSampleOrder({ id: 'ord_mon_no_ded', hasDeduction: false }),
-    ]);
+    mockCourseOrderMapper.listPageByHolderOrTeacherMonitor.mockResolvedValue({
+      items: [
+        createSampleOrder({ id: 'ord_mon_has_ded', hasDeduction: true }),
+        createSampleOrder({ id: 'ord_mon_no_ded', hasDeduction: false }),
+      ],
+      total: 2,
+    });
     mockMonitorProfileMapper.findByAccountId.mockResolvedValue({ id: 'mon_1' } as never);
 
     const monitorRes = await app.inject({
@@ -1232,20 +1251,23 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
 
   it('lists holder and collaborator orders for a monitor without duplicates', async () => {
     mockMonitorProfileMapper.findByAccountId.mockResolvedValue({ id: 'mon_1' } as never);
-    mockCourseOrderMapper.listByHolderOrTeacherMonitor.mockResolvedValue([
-      createSampleOrder({
-        id: 'ord_holder_manual',
-        source: 'MANUAL',
-        status: 'PENDING_CONFIRM',
-        holderAccountId: 'acc_mon_1',
-      }),
-      createSampleOrder({
-        id: 'ord_collab_renewal',
-        source: 'AUTO_RENEWAL',
-        status: 'PENDING_CONFIRM',
-        holderAccountId: 'acc_mon_other',
-      }),
-    ]);
+    mockCourseOrderMapper.listPageByHolderOrTeacherMonitor.mockResolvedValue({
+      items: [
+        createSampleOrder({
+          id: 'ord_holder_manual',
+          source: 'MANUAL',
+          status: 'PENDING_CONFIRM',
+          holderAccountId: 'acc_mon_1',
+        }),
+        createSampleOrder({
+          id: 'ord_collab_renewal',
+          source: 'AUTO_RENEWAL',
+          status: 'PENDING_CONFIRM',
+          holderAccountId: 'acc_mon_other',
+        }),
+      ],
+      total: 2,
+    });
 
     const res = await app.inject({
       method: 'GET',
@@ -1259,7 +1281,7 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
 
     expect(res.statusCode).toBe(200);
     expect(mockMonitorProfileMapper.findByAccountId).toHaveBeenCalledWith('acc_mon_1');
-    expect(mockCourseOrderMapper.listByHolderOrTeacherMonitor).toHaveBeenCalledWith(
+    expect(mockCourseOrderMapper.listPageByHolderOrTeacherMonitor).toHaveBeenCalledWith(
       'acc_mon_1',
       'mon_1',
       expect.objectContaining({
@@ -1271,7 +1293,7 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
     const ids = res.json().data.items.map((item: { id: string }) => item.id);
     expect(ids).toEqual(['ord_holder_manual', 'ord_collab_renewal']);
     expect(new Set(ids).size).toBe(ids.length);
-    expect(mockCourseOrderMapper.listByFilter).not.toHaveBeenCalled();
+    expect(mockCourseOrderMapper.listPageByFilter).not.toHaveBeenCalled();
   });
 
   it('keeps parent order detail restricted and sanitized', async () => {
@@ -1400,9 +1422,10 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
   });
 
   it('passes hasRefundableUnscheduled filter on GET /orders and returns refundableUnscheduledCount', async () => {
-    mockCourseOrderMapper.listByFilter.mockResolvedValue([
-      createSampleOrder({ id: 'ord_ref_1', refundableUnscheduledCount: 3 }),
-    ]);
+    mockCourseOrderMapper.listPageByFilter.mockResolvedValue({
+      items: [createSampleOrder({ id: 'ord_ref_1', refundableUnscheduledCount: 3 })],
+      total: 1,
+    });
 
     const adminRes = await app.inject({
       method: 'GET',
@@ -1414,7 +1437,7 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
       },
     });
     expect(adminRes.statusCode).toBe(200);
-    expect(mockCourseOrderMapper.listByFilter).toHaveBeenCalledWith(
+    expect(mockCourseOrderMapper.listPageByFilter).toHaveBeenCalledWith(
       expect.objectContaining({
         hasRefundableUnscheduled: true,
         limit: 10,
@@ -1423,9 +1446,10 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
     expect(adminRes.json().data.items[0].refundableUnscheduledCount).toBe(3);
 
     mockMonitorProfileMapper.findByAccountId.mockResolvedValue({ id: 'mon_1' } as never);
-    mockCourseOrderMapper.listByHolderOrTeacherMonitor.mockResolvedValue([
-      createSampleOrder({ id: 'ord_ref_2', refundableUnscheduledCount: 2 }),
-    ]);
+    mockCourseOrderMapper.listPageByHolderOrTeacherMonitor.mockResolvedValue({
+      items: [createSampleOrder({ id: 'ord_ref_2', refundableUnscheduledCount: 2 })],
+      total: 1,
+    });
     const monitorRes = await app.inject({
       method: 'GET',
       url: '/api/dream/v1/orders?hasRefundableUnscheduled=true',
@@ -1436,7 +1460,7 @@ describe('M2 Orders & Deductions HTTP API (dream-backend)', () => {
       },
     });
     expect(monitorRes.statusCode).toBe(200);
-    expect(mockCourseOrderMapper.listByHolderOrTeacherMonitor).toHaveBeenCalledWith(
+    expect(mockCourseOrderMapper.listPageByHolderOrTeacherMonitor).toHaveBeenCalledWith(
       'acc_mon_1',
       'mon_1',
       expect.objectContaining({ hasRefundableUnscheduled: true })

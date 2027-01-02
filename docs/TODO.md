@@ -85,7 +85,7 @@
 | ID | 待办事项 | 影响 | 负责人 | 状态 | 备注 |
 |---|---|---|---|---|---|
 | M2A-T1 | 固定位提前 7 天（最后一周周一 08:30）自动续费跑批与阶梯提醒实现 | `dream-worker` 自动预排、家长首封账单与开课前 48h 临期催办 | 待定 | ✅ 已完成 | 2026-11-09 决策确定；2026-12-16 盘点确认：`AutoRenewalBatchWorkflow` + `dream-worker/src/composition/autoRenewal.composition.ts` + `weeklyMondayPipeline.job.ts` 已落地 |
-| M2A-T2 | 【交互优化】管理员/班长购课续费卡片列表增加月份时间筛选与分页加载 | 管理员/班长在「购课单列表」（`OrdersView.vue`）查看购课/续费单的效率：当前一次性拉取 `limit: 100, offset: 0`，无法按时间范围收窄，单据多时首屏冗长 | 待定 | 未开始 | 2026-12-31 记录需求：① 列表顶部增加时间筛选——常显「本月」「上月」胶囊，其余月份通过弹出抽屉选择「近 12 个月」，默认选中「本月」；② 列表默认显示 20 条，底部提供「加载更多」每次追加 20 条，可反复点击直至加载完；③ 需同步评估后端购课单列表接口的月份范围过滤与分页（`limit/offset` 及总数/是否还有更多）支持 |
+| M2A-T2 | 【交互优化】管理员/班长购课续费卡片列表增加月份时间筛选与分页加载 | 管理员/班长在「购课单列表」（`OrdersView.vue`）查看购课/续费单的效率：当前一次性拉取 `limit: 100, offset: 0`，无法按时间范围收窄，单据多时首屏冗长 | 待定 | ✅ 已完成（待落库/提交） | 2027-01-02 已完成 PRD（`m2a_course_orders.md` `US-2A-17`/`AC-2A-28b`）、TDD V2（[m2a_orders_month_filter_and_pagination.md](./tdd/m2a_orders_month_filter_and_pagination.md)，含 Red-Team 审校）与全栈 SDD 实施及独立复核（`APPROVED`）：① `migration_v028_course_orders_created_at_index.sql`（`CONCURRENTLY` 索引）；② `CourseOrderMapper` 新增 CTE 分页（禁止 `COUNT(*) OVER()`）、纯 `SELECT COUNT(*)`、4 级 SQL 优先级排序、安全 `keyword` 检索（排除 `real_name`）及 `CourseOrderQueryService`（`UTC+8` 月份边界、三角色隔离、全时间 `pendingCount`）；③ `OrdersController.listOrders` 下沉委托 `CourseOrderQueryService`；④ `OrdersView.vue`（仅管理/班长）新增本月/上月/`DreamDrawerSelect` 近 12 月 + 全部时间、防漏不限月、一键「在全部时间中搜索」、直出服务端顺序与 20 条/页加载更多。验证通过：`dream-core` 77/77（1497 用例）、`dream-backend` 38/38（533 用例）、`dream-frontend` 81/81（1053 用例）+ `build` + `audit:ui`。待目标库执行 `migration_v028`、`npm run core:sync` 后提交 |
 
 ---
 

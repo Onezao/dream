@@ -384,28 +384,46 @@ export async function getStudentOrderVerificationSummary(
 export interface ListOrdersParams {
   status?: OrderStatus;
   orderKind?: OrderKind;
+  source?: OrderSource;
+  month?: string;
+  keyword?: string;
   studentProfileId?: string;
   hasRefundableUnscheduled?: boolean;
+  includePendingCount?: boolean;
   limit?: number;
   offset?: number;
 }
 
+export interface ListOrdersResponse {
+  items: CourseOrderDto[];
+  limit: number;
+  offset: number;
+  total?: number;
+  hasMore?: boolean;
+  pendingCount?: number;
+}
+
 export async function listOrders(
   params: ListOrdersParams = {}
-): Promise<{ items: CourseOrderDto[]; limit: number; offset: number }> {
+): Promise<ListOrdersResponse> {
   const qs = new URLSearchParams();
   if (params.status) qs.set('status', params.status);
   if (params.orderKind) qs.set('orderKind', params.orderKind);
+  if (params.source) qs.set('source', params.source);
+  if (params.month) qs.set('month', params.month);
+  const trimmedKeyword = params.keyword?.trim();
+  if (trimmedKeyword) qs.set('keyword', trimmedKeyword);
   if (params.studentProfileId) qs.set('studentProfileId', params.studentProfileId);
   if (params.hasRefundableUnscheduled === true) {
     qs.set('hasRefundableUnscheduled', 'true');
   }
+  if (params.includePendingCount === true) {
+    qs.set('includePendingCount', 'true');
+  }
   if (params.limit !== undefined) qs.set('limit', String(params.limit));
   if (params.offset !== undefined) qs.set('offset', String(params.offset));
   const queryStr = qs.toString() ? `?${qs.toString()}` : '';
-  const res = await request<
-    ApiResponse<{ items: CourseOrderDto[]; limit: number; offset: number }>
-  >(`${API_PREFIX}/orders${queryStr}`);
+  const res = await request<ApiResponse<ListOrdersResponse>>(`${API_PREFIX}/orders${queryStr}`);
   return res.data!;
 }
 

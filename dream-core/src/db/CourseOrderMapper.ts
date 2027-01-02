@@ -44,6 +44,10 @@ export interface CreateCourseOrderDbInput {
 
 export interface CourseOrderListFilter {
   status?: OrderStatus;
+  source?: OrderSource;
+  createdFrom?: Date;
+  createdTo?: Date;
+  keyword?: string;
   holderAccountId?: string;
   studentProfileId?: string;
   parentAccountId?: string;
@@ -52,6 +56,208 @@ export interface CourseOrderListFilter {
   actorHolderAccountId?: string;
   limit?: number;
   offset?: number;
+}
+
+export interface CourseOrderPageResult {
+  items: CourseOrderRecord[];
+  total: number;
+}
+
+/**
+ * Escapes LIKE/ILIKE wildcard characters so user keywords match literally.
+ */
+export function escapeLikePattern(raw: string): string {
+  return raw.replace(/[\\%_]/g, '\\$&');
+}
+
+const ORDER_LIST_PRIORITY_ORDER_BY = `
+  CASE o.status
+    WHEN 'PENDING_CONFIRM' THEN 0
+    WHEN 'PAID' THEN 1
+    ELSE 2
+  END ASC,
+  CASE
+    WHEN o.status = 'PENDING_CONFIRM' AND (
+      (o.source = 'PRE_SCHEDULED' AND o.has_proof = TRUE AND o.overdue_cancel_at IS NOT NULL AND o.overdue_cancel_at <= NOW())
+      OR (o.source <> 'PRE_SCHEDULED' AND (o.overdue_cancel_at IS NOT NULL OR o.hold_skip_reason IS NOT NULL OR o.negotiation_status = 'PENDING_MONITOR'))
+    ) THEN 0
+    ELSE 1
+  END ASC,
+  CASE
+    WHEN o.status = 'PENDING_CONFIRM' AND o.source IN ('AUTO_RENEWAL', 'PRE_SCHEDULED') THEN 0
+    ELSE 1
+  END ASC,
+  o.created_at DESC,
+  o.id DESC`;
+
+interface BuiltWhereClause {
+  conditions: string[];
+  params: unknown[];
+  nextParamIndex: number;
+  needsStudentJoin: boolean;
+  needsClassJoin: boolean;
+}
+
+function appendCommonOrderConditions(
+  filter: CourseOrderListFilter,
+  conditions: string[],
+  params: unknown[],
+  startIndex: number
+): { nextParamIndex: number; needsStudentJoin: boolean; needsClassJoin: boolean } {
+  let paramIndex = startIndex;
+  let needsStudentJoin = false;
+  let needsClassJoin = false;
+
+  if (filter.status !== undefined) {
+    conditions.push(`o.status = $${paramIndex++}`);
+    params.push(filter.status);
+  }
+  if (filter.source !== undefined) {
+    conditions.push(`o.source = $${paramIndex++}`);
+    params.push(filter.source);
+  }
+  if (filter.createdFrom !== undefined) {
+    conditions.push(`o.created_at >= $${paramIndex++}`);
+    params.push(filter.createdFrom);
+  }
+  if (filter.createdTo !== undefined) {
+    conditions.push(`o.created_at < $${paramIndex++}`);
+    params.push(filter.createdTo);
+  }
+  if (filter.orderKind !== undefined) {
+    conditions.push(`o.order_kind = $${paramIndex++}`);
+    params.push(filter.orderKind);
+  }
+
+  if (filter.hasRefundableUnscheduled === true) {
+    needsStudentJoin = true;
+    conditions.push(`o.order_kind = 'ONE_ON_ONE'`);
+    conditions.push(`o.status = 'PAID'`);
+    if (filter.studentProfileId !== undefined) {
+      const studentParam = paramIndex++;
+      params.push(filter.studentProfileId);
+      conditions.push(
+        `(o.student_profile_id = $${studentParam} OR (orig_sp.status = 'ARCHIVED' AND EXISTS (
+          SELECT 1 FROM dream.timeslots ts2
+          WHERE ts2.order_id = o.id
+            AND ts2.status = 'UNSCHEDULED'
+            AND ts2.slot_kind = 'ONE_ON_ONE'
+            AND ts2.student_profile_id = $${studentParam}
+        )))`
+      );
+    }
+    conditions.push(`EXISTS (
+      SELECT 1 FROM dream.timeslots ts
+      WHERE ts.order_id = o.id
+        AND ts.status = 'UNSCHEDULED'
+        AND ts.slot_kind = 'ONE_ON_ONE'
+        AND (ts.student_profile_id = o.student_profile_id OR orig_sp.status = 'ARCHIVED')
+    )`);
+  } else if (filter.studentProfileId !== undefined) {
+    conditions.push(`o.student_profile_id = $${paramIndex++}`);
+    params.push(filter.studentProfileId);
+  }
+
+  const trimmedKeyword = filter.keyword?.trim();
+  if (trimmedKeyword) {
+    needsStudentJoin = true;
+    needsClassJoin = true;
+    const kwParam = paramIndex++;
+    params.push(`%${escapeLikePattern(trimmedKeyword)}%`);
+    conditions.push(
+      `(o.id ILIKE $${kwParam} ESCAPE '\\' OR orig_sp.nickname ILIKE $${kwParam} ESCAPE '\\' OR orig_sp.english_name ILIKE $${kwParam} ESCAPE '\\' OR grp_cls.name ILIKE $${kwParam} ESCAPE '\\' OR grp_cls.short_name ILIKE $${kwParam} ESCAPE '\\')`
+    );
+  }
+
+  return { nextParamIndex: paramIndex, needsStudentJoin, needsClassJoin };
+}
+
+function buildFilterWhereClause(filter: CourseOrderListFilter): BuiltWhereClause {
+  const conditions: string[] = [];
+  const params: unknown[] = [];
+  let paramIndex = 1;
+
+  if (filter.holderAccountId !== undefined) {
+    conditions.push(`o.holder_account_id = $${paramIndex++}`);
+    params.push(filter.holderAccountId);
+  }
+  if (filter.actorHolderAccountId !== undefined && filter.hasRefundableUnscheduled === true) {
+    conditions.push(`o.holder_account_id = $${paramIndex++}`);
+    params.push(filter.actorHolderAccountId);
+  }
+  if (filter.parentAccountId !== undefined) {
+    conditions.push(`o.parent_account_id = $${paramIndex++}`);
+    params.push(filter.parentAccountId);
+  }
+
+  const common = appendCommonOrderConditions(filter, conditions, params, paramIndex);
+  return {
+    conditions,
+    params,
+    nextParamIndex: common.nextParamIndex,
+    needsStudentJoin: common.needsStudentJoin,
+    needsClassJoin: common.needsClassJoin,
+  };
+}
+
+function buildMonitorWhereClause(
+  holderAccountId: string,
+  teacherMonitorProfileId: string | null,
+  filter: CourseOrderListFilter
+): BuiltWhereClause {
+  const params: unknown[] =
+    filter.hasRefundableUnscheduled === true
+      ? [holderAccountId]
+      : [holderAccountId, teacherMonitorProfileId];
+  const conditions: string[] =
+    filter.hasRefundableUnscheduled === true
+      ? [`o.holder_account_id = $1`]
+      : [
+          `(o.holder_account_id = $1
+            OR ($2::varchar IS NOT NULL AND (
+              (o.source IN ('AUTO_RENEWAL', 'PRE_SCHEDULED') AND o.status = 'PENDING_CONFIRM' AND EXISTS (
+                SELECT 1 FROM dream.teacher_profiles t
+                WHERE t.id = o.intended_teacher_profile_id
+                  AND t.monitor_profile_id = $2
+              ))
+              OR (o.order_kind = 'ONE_ON_ONE' AND (
+                EXISTS (
+                  SELECT 1 FROM dream.teacher_profiles t
+                  WHERE t.id = o.intended_teacher_profile_id
+                    AND t.monitor_profile_id = $2
+                )
+                OR EXISTS (
+                  SELECT 1
+                  FROM dream.timeslots ts
+                  JOIN dream.teacher_profiles tt
+                    ON tt.id = COALESCE(ts.current_teacher_id, ts.original_teacher_id)
+                  WHERE ts.student_profile_id = o.student_profile_id
+                    AND ts.status IN ('UNSCHEDULED', 'SCHEDULED')
+                    AND tt.monitor_profile_id = $2
+                )
+              ))
+            )))`,
+        ];
+
+  const common = appendCommonOrderConditions(filter, conditions, params, params.length + 1);
+  return {
+    conditions,
+    params,
+    nextParamIndex: common.nextParamIndex,
+    needsStudentJoin: common.needsStudentJoin,
+    needsClassJoin: common.needsClassJoin,
+  };
+}
+
+function buildJoinClause(needsStudentJoin: boolean, needsClassJoin: boolean): string {
+  const joins: string[] = [];
+  if (needsStudentJoin) {
+    joins.push('LEFT JOIN dream.student_profiles orig_sp ON orig_sp.id = o.student_profile_id');
+  }
+  if (needsClassJoin) {
+    joins.push('LEFT JOIN dream.classes grp_cls ON grp_cls.id = o.class_id');
+  }
+  return joins.join('\n      ');
 }
 
 export interface UpdateAutoRenewalOrderDbInput {
@@ -575,6 +781,147 @@ export class CourseOrderMapper extends BaseMapper<CourseOrderRow> {
 
     const rows = await this.executeQuery<CourseOrderRow>(sql, params, client);
     return rows.map(mapRowToCourseOrderRecord);
+  }
+
+  /**
+   * Paginated list query with 4-level priority ordering and exact total count.
+   * Locks page rows in a CTE first so correlated subqueries only evaluate for <= limit rows.
+   */
+  async listPageByFilter(
+    filter: CourseOrderListFilter = {},
+    client?: PoolClient
+  ): Promise<CourseOrderPageResult> {
+    const built = buildFilterWhereClause(filter);
+    return this.executePagedOrderQuery(built, filter, client);
+  }
+
+  /**
+   * Paginated monitor query (funds holder + read-only collaborator) with 4-level priority
+   * ordering and exact total count. Locks page rows in a CTE first.
+   */
+  async listPageByHolderOrTeacherMonitor(
+    holderAccountId: string,
+    teacherMonitorProfileId: string | null,
+    filter: CourseOrderListFilter = {},
+    client?: PoolClient
+  ): Promise<CourseOrderPageResult> {
+    const built = buildMonitorWhereClause(holderAccountId, teacherMonitorProfileId, filter);
+    return this.executePagedOrderQuery(built, filter, client);
+  }
+
+  /**
+   * Counts all-time PENDING_CONFIRM orders matching optional scope filters.
+   */
+  async countPendingByFilter(
+    filter: Pick<CourseOrderListFilter, 'orderKind' | 'parentAccountId' | 'holderAccountId'> = {},
+    client?: PoolClient
+  ): Promise<number> {
+    const built = buildFilterWhereClause({
+      ...filter,
+      status: 'PENDING_CONFIRM',
+    });
+    const whereClause = built.conditions.length > 0 ? `WHERE ${built.conditions.join(' AND ')}` : '';
+    const sql = `
+      SELECT COUNT(*)::int AS cnt
+      FROM ${this.fullTableName} o
+      ${whereClause};
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow & { cnt: number | string }>(
+      sql,
+      built.params,
+      client
+    );
+    return row ? Number(row.cnt) : 0;
+  }
+
+  /**
+   * Counts all-time PENDING_CONFIRM orders visible to a monitor (holder or collaborator).
+   */
+  async countPendingByHolderOrTeacherMonitor(
+    holderAccountId: string,
+    teacherMonitorProfileId: string | null,
+    client?: PoolClient
+  ): Promise<number> {
+    const built = buildMonitorWhereClause(holderAccountId, teacherMonitorProfileId, {
+      status: 'PENDING_CONFIRM',
+    });
+    const whereClause = built.conditions.length > 0 ? `WHERE ${built.conditions.join(' AND ')}` : '';
+    const sql = `
+      SELECT COUNT(*)::int AS cnt
+      FROM ${this.fullTableName} o
+      ${whereClause};
+    `;
+    const row = await this.executeQuerySingle<QueryResultRow & { cnt: number | string }>(
+      sql,
+      built.params,
+      client
+    );
+    return row ? Number(row.cnt) : 0;
+  }
+
+  private async executePagedOrderQuery(
+    built: BuiltWhereClause,
+    filter: CourseOrderListFilter,
+    client?: PoolClient
+  ): Promise<CourseOrderPageResult> {
+    const whereClause = built.conditions.length > 0 ? `WHERE ${built.conditions.join(' AND ')}` : '';
+    const joinClause = buildJoinClause(built.needsStudentJoin, built.needsClassJoin);
+    const limit = Math.min(Math.max(1, filter.limit ?? 50), 200);
+    const offset = Math.max(0, filter.offset ?? 0);
+
+    const limitParam = built.nextParamIndex;
+    const offsetParam = built.nextParamIndex + 1;
+    const pageParams = [...built.params, limit, offset];
+
+    const pageSql = `
+      WITH paged AS (
+        SELECT o.*
+        FROM ${this.fullTableName} o
+        ${joinClause}
+        ${whereClause}
+        ORDER BY ${ORDER_LIST_PRIORITY_ORDER_BY}
+        LIMIT $${limitParam} OFFSET $${offsetParam}
+      )
+      SELECT o.*,
+        EXISTS (
+          SELECT 1 FROM dream.credit_deduction_order_slices cdo WHERE cdo.order_id = o.id
+        ) AS has_deduction,
+        CASE
+          WHEN o.order_kind = 'ONE_ON_ONE' AND o.status = 'PAID' THEN (
+            SELECT COUNT(*)::int
+            FROM dream.timeslots ts
+            WHERE ts.order_id = o.id
+              AND ts.status = 'UNSCHEDULED'
+              AND ts.slot_kind = 'ONE_ON_ONE'
+              AND (ts.student_profile_id = o.student_profile_id OR orig_sp.status = 'ARCHIVED')
+          )
+          ELSE 0
+        END AS refundable_unscheduled_count
+      FROM paged o
+      LEFT JOIN dream.student_profiles orig_sp ON orig_sp.id = o.student_profile_id
+      ORDER BY ${ORDER_LIST_PRIORITY_ORDER_BY};
+    `;
+
+    const countSql = `
+      SELECT COUNT(*)::int AS cnt
+      FROM ${this.fullTableName} o
+      ${joinClause}
+      ${whereClause};
+    `;
+
+    const [rows, countRow] = await Promise.all([
+      this.executeQuery<CourseOrderRow>(pageSql, pageParams, client),
+      this.executeQuerySingle<QueryResultRow & { cnt: number | string }>(
+        countSql,
+        built.params,
+        client
+      ),
+    ]);
+
+    return {
+      items: rows.map(mapRowToCourseOrderRecord),
+      total: countRow ? Number(countRow.cnt) : 0,
+    };
   }
 
   async markPaid(

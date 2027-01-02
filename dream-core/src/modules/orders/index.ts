@@ -9,4 +9,5 @@ export * from './AutoRenewalNotificationAdapter.js';
 export * from './TrialForceSubmitAuditAdapter.js';
 export * from './RenewalReminderService.js';
 export * from './CourseOrderService.js';
+export * from './CourseOrderQueryService.js';
 export * from './CreditDeductionService.js';

@@ -47,6 +47,13 @@ import {
 } from '../../api/orders';
 import { hasUnder3hHeldSlot } from '../../utils/preSchedule';
 import {
+  getCurrentUtc8Month,
+  getOffsetUtc8Month,
+  getRecentUtc8Months,
+  isOrderMonthFilterBypassed,
+  mergeUniqueOrdersById,
+} from '../../utils/orderMonthFilter';
+import {
   getPresignedUploadUrl,
   uploadFileToPresignedUrl,
   type AllowedFileContentType,
@@ -83,6 +90,7 @@ function syncOnlineStatus(): void {
 }
 
 const DEFAULT_TRIAL_ORDER_MAX_LESSONS = 50;
+const STAFF_ORDERS_PAGE_SIZE = 20;
 
 const loading = ref(false);
 const pageError = ref('');
@@ -94,6 +102,17 @@ const hasRefundableUnscheduled = ref(false);
 const studentProfileIdFilter = ref('');
 const selectedChildFilter = ref<string>('ALL');
 const searchKeyword = ref('');
+
+// Staff month filter & pagination state (parent view remains unchanged)
+const selectedMonth = ref<string>(getCurrentUtc8Month());
+const total = ref(0);
+const hasMore = ref(false);
+const offset = ref(0);
+const loadingMore = ref(false);
+const loadMoreError = ref('');
+const serverPendingCount = ref<number | null>(null);
+let requestSeq = 0;
+let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
 const students = ref<Array<MonitorStudentDto | AdminStudentDto>>([]);
 const classesList = ref<GroupClassDto[]>([]);
@@ -164,9 +183,79 @@ const roleContextLabel = computed(() => {
   return t('orders.roleParent');
 });
 
-const pendingCount = computed(
-  () => orders.value.filter((o) => o.status === 'PENDING_CONFIRM').length
+const thisMonthValue = computed(() => getCurrentUtc8Month());
+const lastMonthValue = computed(() => getOffsetUtc8Month(thisMonthValue.value, -1));
+
+const isMonthBypassed = computed(() =>
+  isOrderMonthFilterBypassed({
+    statusFilter: statusFilter.value,
+    hasRefundableUnscheduled: hasRefundableUnscheduled.value,
+    studentProfileIdFilter: studentProfileIdFilter.value,
+  })
 );
+
+const monthQuickOptions = computed<DreamFilterOption[]>(() => [
+  { value: thisMonthValue.value, label: t('orders.monthThis') },
+  { value: lastMonthValue.value, label: t('orders.monthLast') },
+]);
+
+const isCustomOrAllMonth = computed(
+  () =>
+    selectedMonth.value === 'ALL' ||
+    (selectedMonth.value !== thisMonthValue.value &&
+      selectedMonth.value !== lastMonthValue.value)
+);
+
+const monthQuickModelValue = computed({
+  get: () =>
+    selectedMonth.value === thisMonthValue.value ||
+    selectedMonth.value === lastMonthValue.value
+      ? selectedMonth.value
+      : '',
+  set: (value: string) => {
+    if (value) {
+      selectedMonth.value = value;
+    }
+  },
+});
+
+const monthDrawerModelValue = computed({
+  get: () => (isCustomOrAllMonth.value ? selectedMonth.value : ''),
+  set: (value: string) => {
+    if (value) {
+      selectedMonth.value = value;
+    }
+  },
+});
+
+const monthDrawerOptions = computed<DreamSelectOption[]>(() => [
+  ...getRecentUtc8Months(12).map((month) => ({
+    value: month,
+    label: month,
+  })),
+  { value: 'ALL', label: t('orders.monthAllTime') },
+]);
+
+const moreMonthButtonLabel = computed(() => {
+  if (selectedMonth.value === 'ALL') return t('orders.monthAllTime');
+  if (isCustomOrAllMonth.value) return selectedMonth.value;
+  return t('orders.monthMore');
+});
+
+const showSearchAllTimeShortcut = computed(
+  () =>
+    isStaff.value &&
+    !isMonthBypassed.value &&
+    selectedMonth.value !== 'ALL' &&
+    searchKeyword.value.trim().length > 0
+);
+
+const pendingCount = computed(() => {
+  if (isStaff.value && serverPendingCount.value !== null) {
+    return serverPendingCount.value;
+  }
+  return orders.value.filter((o) => o.status === 'PENDING_CONFIRM').length;
+});
 
 const studentOptions = computed<DreamSelectOption[]>(() =>
   students.value
@@ -298,24 +387,107 @@ const filteredOrders = computed(() => {
     });
 });
 
-async function fetchOrders(): Promise<void> {
-  loading.value = true;
-  pageError.value = '';
-  try {
-    const res = await listOrders({
-      status: statusFilter.value === 'ALL' ? undefined : statusFilter.value,
-      studentProfileId: studentProfileIdFilter.value || undefined,
-      hasRefundableUnscheduled: hasRefundableUnscheduled.value ? true : undefined,
-      limit: 100,
-      offset: 0,
-    });
-    orders.value = res.items;
-  } catch (err) {
-    pageError.value = parseApiFormError(err).summary;
-  } finally {
-    loading.value = false;
+const displayedOrders = computed(() =>
+  isStaff.value ? orders.value : filteredOrders.value
+);
+
+function clearSearchDebounce(): void {
+  if (searchDebounceTimer !== null) {
+    clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = null;
   }
 }
+
+async function fetchOrders(options?: { append?: boolean }): Promise<void> {
+  const append = Boolean(options?.append) && isStaff.value;
+  const seq = ++requestSeq;
+
+  if (append) {
+    loadingMore.value = true;
+    loadMoreError.value = '';
+  } else {
+    loading.value = true;
+    pageError.value = '';
+    loadMoreError.value = '';
+  }
+
+  try {
+    const res = isStaff.value
+      ? await listOrders({
+          status: statusFilter.value === 'ALL' ? undefined : statusFilter.value,
+          source: sourceFilter.value === 'ALL' ? undefined : sourceFilter.value,
+          month:
+            isMonthBypassed.value || selectedMonth.value === 'ALL'
+              ? undefined
+              : selectedMonth.value,
+          keyword: searchKeyword.value.trim() || undefined,
+          studentProfileId: studentProfileIdFilter.value || undefined,
+          hasRefundableUnscheduled: hasRefundableUnscheduled.value ? true : undefined,
+          includePendingCount: !append,
+          limit: STAFF_ORDERS_PAGE_SIZE,
+          offset: append ? orders.value.length : 0,
+        })
+      : await listOrders({
+          status: statusFilter.value === 'ALL' ? undefined : statusFilter.value,
+          studentProfileId: studentProfileIdFilter.value || undefined,
+          hasRefundableUnscheduled: hasRefundableUnscheduled.value ? true : undefined,
+          limit: 100,
+          offset: 0,
+        });
+
+    if (seq !== requestSeq) return;
+
+    if (isStaff.value) {
+      orders.value = append
+        ? mergeUniqueOrdersById(orders.value, res.items)
+        : res.items;
+      total.value = res.total ?? orders.value.length;
+      hasMore.value = res.hasMore ?? orders.value.length < total.value;
+      offset.value = orders.value.length;
+      if (typeof res.pendingCount === 'number') {
+        serverPendingCount.value = res.pendingCount;
+      }
+    } else {
+      orders.value = res.items;
+    }
+  } catch (err) {
+    if (seq !== requestSeq) return;
+    if (append) {
+      loadMoreError.value = t('orders.loadMoreFailed');
+    } else {
+      pageError.value = parseApiFormError(err).summary;
+    }
+  } finally {
+    if (seq === requestSeq) {
+      loading.value = false;
+      loadingMore.value = false;
+    }
+  }
+}
+
+function searchAllTime(): void {
+  clearSearchDebounce();
+  if (selectedMonth.value !== 'ALL') {
+    selectedMonth.value = 'ALL';
+    return;
+  }
+  void fetchOrders();
+}
+
+watch([sourceFilter, selectedMonth], () => {
+  if (!isStaff.value) return;
+  clearSearchDebounce();
+  void fetchOrders();
+});
+
+watch(searchKeyword, () => {
+  if (!isStaff.value) return;
+  clearSearchDebounce();
+  searchDebounceTimer = setTimeout(() => {
+    searchDebounceTimer = null;
+    void fetchOrders();
+  }, 300);
+});
 
 function toggleRefundableOnly(): void {
   hasRefundableUnscheduled.value = !hasRefundableUnscheduled.value;
@@ -391,6 +563,7 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
+  clearSearchDebounce();
   window.removeEventListener('online', syncOnlineStatus);
   window.removeEventListener('offline', syncOnlineStatus);
 });
@@ -1105,7 +1278,7 @@ function goDeductions(): void {
         size="md"
       />
 
-      <!-- Status & Source Filters -->
+      <!-- Status, Source & Staff Month Filters -->
       <div class="space-y-1.5">
         <DreamFilterPills
           v-model="statusFilter"
@@ -1118,6 +1291,38 @@ function goDeductions(): void {
           :options="sourceFilterOptions"
           size="sm"
         />
+        <div v-if="isStaff" class="space-y-1">
+          <div
+            data-testid="orders-month-filter-bar"
+            :class="[
+              'flex flex-wrap items-center gap-1.5 transition-opacity',
+              isMonthBypassed ? 'opacity-50' : '',
+            ]"
+          >
+            <DreamFilterPills
+              v-model="monthQuickModelValue"
+              :options="monthQuickOptions"
+              size="sm"
+              wrap
+            />
+            <DreamDrawerSelect
+              v-model="monthDrawerModelValue"
+              :options="monthDrawerOptions"
+              :placeholder="t('orders.monthMore')"
+              :selected-label-fallback="moreMonthButtonLabel"
+              :title="t('orders.monthDrawerTitle')"
+              :active="isCustomOrAllMonth"
+              variant="pill"
+            />
+          </div>
+          <p
+            v-if="isMonthBypassed"
+            data-testid="orders-month-bypass-hint"
+            class="text-[11px] font-medium text-amber-800 bg-amber-50/80 border border-amber-200 rounded-lg px-2.5 py-1"
+          >
+            {{ t('orders.monthBypassHint') }}
+          </p>
+        </div>
         <div v-if="isStaff" class="flex flex-wrap items-center gap-2 pt-0.5">
           <button
             type="button"
@@ -1151,11 +1356,22 @@ function goDeductions(): void {
       </div>
 
       <!-- Search -->
-      <DreamFormInput
-        v-model="searchKeyword"
-        :placeholder="t('orders.searchPlaceholder')"
-        type="search"
-      />
+      <div class="space-y-1.5">
+        <DreamFormInput
+          v-model="searchKeyword"
+          :placeholder="t('orders.searchPlaceholder')"
+          type="search"
+        />
+        <div v-if="showSearchAllTimeShortcut" class="flex items-center justify-end">
+          <DreamButton
+            variant="text-link"
+            data-testid="search-all-time-btn"
+            @click="searchAllTime"
+          >
+            {{ t('orders.searchAllTimeAction') }} →
+          </DreamButton>
+        </div>
+      </div>
 
       <!-- Error Banner -->
       <div
@@ -1171,16 +1387,26 @@ function goDeductions(): void {
       </div>
 
       <!-- Empty -->
-      <DreamCard v-else-if="filteredOrders.length === 0" variant="neutral" padding="p-8">
-        <p class="text-center text-[13px] font-medium text-slate-600">
-          {{ t('orders.empty') }}
-        </p>
+      <DreamCard v-else-if="displayedOrders.length === 0" variant="neutral" padding="p-8">
+        <div class="text-center space-y-2">
+          <p class="text-[13px] font-medium text-slate-600">
+            {{ isStaff ? t('orders.emptyMonthHint') : t('orders.empty') }}
+          </p>
+          <DreamButton
+            v-if="isStaff && !isMonthBypassed && selectedMonth !== 'ALL'"
+            variant="text-link"
+            data-testid="empty-search-all-time-btn"
+            @click="searchAllTime"
+          >
+            {{ t('orders.monthAllTime') }} →
+          </DreamButton>
+        </div>
       </DreamCard>
 
       <!-- Orders List -->
       <div v-else class="space-y-3 md:grid md:grid-cols-2 md:gap-2 md:space-y-0">
         <DreamCard
-          v-for="order in filteredOrders"
+          v-for="order in displayedOrders"
           :key="order.id"
           :variant="orderCardVariant(order)"
           padding="p-4"
@@ -1320,6 +1546,45 @@ function goDeductions(): void {
             </div>
           </div>
         </DreamCard>
+      </div>
+
+      <!-- Staff Pagination Footer -->
+      <div
+        v-if="isStaff && orders.length > 0 && !loading"
+        data-testid="orders-pagination-footer"
+        class="flex flex-col items-center gap-2 pt-2"
+      >
+        <div
+          v-if="loadMoreError"
+          class="flex flex-wrap items-center justify-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-[12px] font-medium text-rose-700"
+        >
+          <span>{{ loadMoreError }}</span>
+          <DreamButton
+            variant="compact-pill"
+            tone="rose"
+            :disabled="loadingMore"
+            @click="fetchOrders({ append: true })"
+          >
+            {{ t('orders.loadMore') }}
+          </DreamButton>
+        </div>
+        <template v-else-if="hasMore">
+          <DreamButton
+            variant="secondary"
+            :loading="loadingMore"
+            :disabled="loadingMore"
+            data-testid="orders-load-more-btn"
+            @click="fetchOrders({ append: true })"
+          >
+            {{ loadingMore ? t('orders.loadingMore') : t('orders.loadMore') }}
+          </DreamButton>
+          <p class="text-[12px] font-medium text-slate-500">
+            {{ t('orders.loadedProgress', { shown: orders.length, total }) }}
+          </p>
+        </template>
+        <p v-else class="text-[12px] font-medium text-slate-500">
+          {{ t('orders.allLoaded', { total }) }}
+        </p>
       </div>
     </div>
 

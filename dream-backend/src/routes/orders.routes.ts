@@ -10,6 +10,7 @@ import {
   CourseOrderItemMapper,
   CourseOrderMapper,
   CourseOrderProofMapper,
+  CourseOrderQueryService,
   CourseOrderService,
   CreateCreditDeductionSchema,
   CreateGroupOrderSchema,
@@ -42,6 +43,7 @@ import { OrdersController } from '../controllers/OrdersController.js';
 
 export interface OrdersRouteOptions {
   courseOrderService?: CourseOrderService;
+  courseOrderQueryService?: CourseOrderQueryService;
   creditDeductionService?: CreditDeductionService;
   systemConfigService?: Pick<SystemConfigService, 'getTrialOrderMaxLessons'>;
   courseOrderMapper?: CourseOrderMapper;
@@ -75,6 +77,7 @@ export const ordersRoutes: FastifyPluginAsync<OrdersRouteOptions> = async (
 ): Promise<void> => {
   const controller = new OrdersController({
     courseOrderService: options?.courseOrderService,
+    courseOrderQueryService: options?.courseOrderQueryService,
     creditDeductionService: options?.creditDeductionService,
     systemConfigService: options?.systemConfigService,
     courseOrderMapper: options?.courseOrderMapper,

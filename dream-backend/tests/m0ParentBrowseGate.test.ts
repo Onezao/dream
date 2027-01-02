@@ -311,6 +311,7 @@ describe('M0-T7 Parent Browse Gate Integration Tests', () => {
 
     mockCourseOrderMapper = {
       listByFilter: jest.fn().mockResolvedValue([]),
+      listPageByFilter: jest.fn().mockResolvedValue({ items: [], total: 0 }),
     } as unknown as jest.Mocked<CourseOrderMapper>;
 
     mockNotificationCenterService = new NotificationCenterService();
