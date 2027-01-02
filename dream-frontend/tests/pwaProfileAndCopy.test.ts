@@ -58,7 +58,7 @@ describe('PWA profile settings and bilingual copy', () => {
 
   it('keeps the exact required zh-CN and en-US user-facing strings', () => {
     setLocale('zh-CN');
-    expect(i18n.global.t('pwaInstall.hintTitle')).toBe('把 Dream 放到桌面，打开更方便');
+    expect(i18n.global.t('pwaInstall.hintTitle')).toBe('把 DreamVip 放到桌面，打开更方便');
     expect(i18n.global.t('pwaInstall.hintView')).toBe('查看方法');
     expect(i18n.global.t('pwaInstall.hintDismiss')).toBe('暂不');
     expect(i18n.global.t('pwaInstall.stepsWechatBrowser')).toBe('右上角 → 在浏览器中打开');

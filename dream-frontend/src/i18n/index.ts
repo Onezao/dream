@@ -6,6 +6,9 @@ export type SupportedLocale = 'zh-CN' | 'en-US';
 
 const LOCALE_KEY = 'dream_locale';
 
+const appDisplayName =
+  typeof APP_ENV !== 'undefined' && APP_ENV === 'test' ? 'DreamVip Test' : 'DreamVip';
+
 const zhAccountSecurity = {
   menuTitle: '账号与安全设置',
   changePasswordTitle: '修改登录密码',
@@ -333,7 +336,7 @@ const enAdminSettings = {
 };
 
 const zhPwaInstall = {
-  hintTitle: '把 Dream 放到桌面，打开更方便',
+  hintTitle: '把 DreamVip 放到桌面，打开更方便',
   hintView: '查看方法',
   hintDismiss: '暂不',
   guideTitle: '添加到桌面',
@@ -364,9 +367,9 @@ const zhPwaInstall = {
   tutorialIosSafari: '请使用 Safari 打开本页面；若在其它浏览器中，请先复制链接到 Safari。',
   tutorialIosShareScroll: '在分享面板中向上滑动，找到并选择“添加到主屏幕”。',
   tutorialIosName: '可修改桌面图标名称，确认后点击右上角“添加”。',
-  tutorialIosChromeShare: '在 Chrome 中打开 Dream 页面，点击地址栏右侧的“分享”图标。',
+  tutorialIosChromeShare: '在 Chrome 中打开 DreamVip 页面，点击地址栏右侧的“分享”图标。',
   tutorialIosChromeMenu: '在分享菜单中向下滑动，选择“添加到主屏幕”。',
-  tutorialIosChromeDone: '点击右上角“添加”，桌面即会出现 Dream 图标。',
+  tutorialIosChromeDone: '点击右上角“添加”，桌面即会出现 DreamVip 图标。',
   tutorialNativeConfirm: '点击“安装”后，在浏览器弹出的确认框中选择“安装”。',
   tutorialNativeFallback: '若没有弹出确认框，请打开浏览器菜单 → 添加到桌面。',
   tutorialPermission:
@@ -380,14 +383,14 @@ const zhPwaInstall = {
   tutorialAndroidChromeMenu: '点击浏览器右上角“⋮”菜单，选择“添加到主屏幕”。',
   tutorialMenuAlternates:
     '不同版本的菜单可能写作“添加到桌面”“添加到主屏幕”或“安装应用”。',
-  tutorialDesktopMenu: '在浏览器右上角菜单中找到“安装应用”或“安装 Dream”。',
+  tutorialDesktopMenu: '在浏览器右上角菜单中找到“安装应用”或“安装 DreamVip”。',
   tutorialDesktopAddressBar: 'Chrome / Edge 也可点击地址栏右侧的安装图标。',
   tutorialDesktopSafari: 'Mac 上的 Safari：选择菜单栏“文件” → “添加到程序坞”。',
   tutorialGenericMenu: '在浏览器右上角或右下角找到“···”菜单按钮。',
 };
 
 const enPwaInstall = {
-  hintTitle: 'Add Dream to your desktop for quicker access',
+  hintTitle: 'Add DreamVip to your desktop for quicker access',
   hintView: 'How to',
   hintDismiss: 'Not now',
   guideTitle: 'Add to desktop',
@@ -424,11 +427,11 @@ const enPwaInstall = {
     'Swipe up in the share sheet to find and choose Add to Home Screen.',
   tutorialIosName: 'You can edit the icon name, then tap Add in the top right.',
   tutorialIosChromeShare:
-    'Open the Dream page in Chrome and tap the Share icon next to the address bar.',
+    'Open the DreamVip page in Chrome and tap the Share icon next to the address bar.',
   tutorialIosChromeMenu:
     'Swipe down in the share sheet and choose Add to Home Screen.',
   tutorialIosChromeDone:
-    'Tap Add in the top right, and the Dream icon appears on your home screen.',
+    'Tap Add in the top right, and the DreamVip icon appears on your home screen.',
   tutorialNativeConfirm: 'After tapping Install, confirm in the browser prompt.',
   tutorialNativeFallback:
     'If no prompt appears, open the browser menu → Add to Home Screen.',
@@ -450,7 +453,7 @@ const enPwaInstall = {
   tutorialMenuAlternates:
     'Depending on the version, the menu item may say Add to Home Screen, Add to desktop, or Install app.',
   tutorialDesktopMenu:
-    'Find Install app or Install Dream in the browser menu at the top right.',
+    'Find Install app or Install DreamVip in the browser menu at the top right.',
   tutorialDesktopAddressBar:
     'In Chrome or Edge you can also click the install icon in the address bar.',
   tutorialDesktopSafari:
@@ -461,7 +464,7 @@ const enPwaInstall = {
 
 const zhPwaUpdate = {
   entryInstall: '安装到桌面',
-  entryInstallDesc: '把 Dream 放到桌面，打开更方便',
+  entryInstallDesc: '把 DreamVip 放到桌面，打开更方便',
   entryInstalledDesc: '已添加到桌面',
   entryCheck: '检查更新',
   entryCheckDesc: '当前版本 {version}',
@@ -478,7 +481,7 @@ const zhPwaUpdate = {
 
 const enPwaUpdate = {
   entryInstall: 'Add to desktop',
-  entryInstallDesc: 'Add Dream to your desktop for quicker access',
+  entryInstallDesc: 'Add DreamVip to your desktop for quicker access',
   entryInstalledDesc: 'Added to desktop',
   entryCheck: 'Check for updates',
   entryCheckDesc: 'Current version {version}',
@@ -543,7 +546,7 @@ export const messages = {
       },
     },
     common: {
-      appName: 'Dream 教务系统',
+      appName: appDisplayName,
       confirm: '确认',
       cancel: '取消',
       save: '保存',
@@ -634,7 +637,7 @@ export const messages = {
       parentSummary: '已绑定 {count} 位学员档案',
       parentEmptySummary: '暂未绑定学员档案 · 可随时浏览名师排期',
       roleSummary: '{workspace} · 今日事务与排期',
-      emptyChildTitle: '欢迎来到 Dream 教务排课系统',
+      emptyChildTitle: '欢迎来到 DreamVip 教务排课系统',
       emptyChildDesc: '当前账号暂未绑定学员档案。您可以随时浏览名师与排期，预约课程前系统将引导您添加学员档案。',
       addFirstChild: '添加第一个学员档案',
       manageChildren: '管理多学员 ({count}/10)',
@@ -773,7 +776,7 @@ export const messages = {
       termsOfServiceDesc: '固定位、请假退改与授课保障期',
       privacyPolicy: '隐私保护政策',
       privacyPolicyDesc: '学员信息保护与跨境脱敏',
-      aboutDream: '关于 Dream',
+      aboutDream: '关于 DreamVip',
       aboutDreamDesc: '版本信息与官方支持',
       wechatQrModalTitle: '我的微信二维码',
       wechatQrModalHint: '上传后将展示给所辖老师与学员家长扫码添加联系',
@@ -1327,7 +1330,7 @@ export const messages = {
       nextPage: '下一页',
       pageSummary: '第 {page}/{totalPages} 页 · 共 {total} 条',
       parentInviteGuide: '您好！请点击以下专属链接完成 DreamVip 家长账号注册（每个链接仅限使用一次）：\n{url}',
-      teacherInviteGuide: 'Hi! Please use this personal invite link to create your Dream teacher account (single-use only):\n{url}',
+      teacherInviteGuide: 'Hi! Please use this personal invite link to create your DreamVip teacher account (single-use only):\n{url}',
     },
     adminSettings: zhAdminSettings,
     pwaInstall: zhPwaInstall,
@@ -2571,7 +2574,7 @@ export const messages = {
       nextPage: '下一页',
       pageSummary: '第 {page}/{totalPages} 页 · 共 {total} 条',
       parentInviteGuide: '您好！请点击以下专属链接完成 DreamVip 家长账号注册（每个链接仅限使用一次）：\n{url}',
-      teacherInviteGuide: 'Hi! Please use this personal invite link to create your Dream teacher account (single-use only):\n{url}',
+      teacherInviteGuide: 'Hi! Please use this personal invite link to create your DreamVip teacher account (single-use only):\n{url}',
     },
       adminSettings: zhAdminSettings,
       profile: {
@@ -4276,7 +4279,7 @@ export const messages = {
       },
     },
     common: {
-      appName: 'Dream Edu System',
+      appName: appDisplayName,
       confirm: 'Confirm',
       cancel: 'Cancel',
       save: 'Save',
@@ -4367,7 +4370,7 @@ export const messages = {
       parentSummary: '{count} student profile(s) linked',
       parentEmptySummary: 'No student profile yet · Browse teachers anytime',
       roleSummary: '{workspace} · Daily overview & quick links',
-      emptyChildTitle: 'Welcome to Dream',
+      emptyChildTitle: 'Welcome to DreamVip',
       emptyChildDesc: 'No student profile is linked yet. You can browse teachers and schedules anytime, or add a student profile before booking.',
       addFirstChild: 'Add First Student Profile',
       manageChildren: 'Manage ({count}/10)',
@@ -4506,7 +4509,7 @@ export const messages = {
       termsOfServiceDesc: 'Fixed slots, leave/reschedule & coverage window',
       privacyPolicy: 'Privacy Policy',
       privacyPolicyDesc: 'Student data protection & cross-border masking',
-      aboutDream: 'About Dream',
+      aboutDream: 'About DreamVip',
       aboutDreamDesc: 'Version info & official support',
       wechatQrModalTitle: 'My WeChat QR',
       wechatQrModalHint: 'Teachers and parents in your scope can scan to add you on WeChat',
@@ -5064,7 +5067,7 @@ export const messages = {
       nextPage: 'Next',
       pageSummary: 'Page {page}/{totalPages} · {total} total',
       parentInviteGuide: '您好！请点击以下专属链接完成 DreamVip 家长账号注册（每个链接仅限使用一次）：\n{url}',
-      teacherInviteGuide: 'Hi! Please use this personal invite link to create your Dream teacher account (single-use only):\n{url}',
+      teacherInviteGuide: 'Hi! Please use this personal invite link to create your DreamVip teacher account (single-use only):\n{url}',
     },
     adminSettings: enAdminSettings,
     pwaInstall: enPwaInstall,
@@ -6185,7 +6188,7 @@ export const messages = {
       },
       login: {
         title: 'Welcome Back',
-        subtitle: 'Dream Edu Scheduling & Settlement System',
+        subtitle: 'DreamVip Edu Scheduling & Settlement System',
         rememberMe: 'Remember me (keep session for 7 days)',
         submit: 'Sign In',
         submitting: 'Signing in...',
@@ -6203,7 +6206,7 @@ export const messages = {
       },
       register: {
         title: 'Create Account',
-        subtitle: 'Register with your email for Dream Edu System',
+        subtitle: 'Register with your email for DreamVip Edu System',
         nickname: 'Nickname',
         nicknamePlaceholder: 'Enter a nickname (1–30 characters)',
         nicknameRequired: 'Please enter a nickname',
@@ -6319,7 +6322,7 @@ export const messages = {
       nextPage: 'Next',
       pageSummary: 'Page {page}/{totalPages} · {total} total',
       parentInviteGuide: '您好！请点击以下专属链接完成 DreamVip 家长账号注册（每个链接仅限使用一次）：\n{url}',
-      teacherInviteGuide: 'Hi! Please use this personal invite link to create your Dream teacher account (single-use only):\n{url}',
+      teacherInviteGuide: 'Hi! Please use this personal invite link to create your DreamVip teacher account (single-use only):\n{url}',
     },
       adminSettings: enAdminSettings,
       profile: {
