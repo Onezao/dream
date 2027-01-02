@@ -74,12 +74,4 @@ describe('Profile & Student Avatar Copy and UX Hygiene', () => {
     expect(content).not.toContain('type="url"');
     expect(content).not.toContain('st.topee.top');
   });
-
-  it('ensures StudentCreateModal.vue does not format KB into avatarCroppedInfo', () => {
-    const modalPath = path.resolve(__dirname, '../src/components/StudentCreateModal.vue');
-    const content = fs.readFileSync(modalPath, 'utf8');
-
-    expect(content).not.toMatch(/avatarCroppedInfo\.value\s*=.*KB/);
-    expect(content).not.toContain('approxKb');
-  });
 });

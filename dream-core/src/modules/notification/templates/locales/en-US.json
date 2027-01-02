@@ -33,7 +33,7 @@
   "studentNameWithPetFormat": "{{name}} ({{petName}})",
   "emailFooter": {
     "appGuidance": "Please open the Dream app to view and handle this.",
-    "teamSignOff": "The Dream Team"
+    "teamSignOff": "The DreamVip Team"
   },
   "enums": {
     "responsibility": {

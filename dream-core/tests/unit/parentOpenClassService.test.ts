@@ -1,29 +1,29 @@
 /** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
 
 import { describe, expect, it, jest } from '@jest/globals';
-import { ParentOpenClassService } from '../modules/classes/ParentOpenClassService.js';
-import type { StudentProfileMapper, StudentProfileMinimal } from '../db/StudentProfileMapper.js';
-import type { ClassMapper } from '../db/ClassMapper.js';
-import type { ClassStudentMapper } from '../db/ClassStudentMapper.js';
+import { ParentOpenClassService } from '../../src/modules/classes/ParentOpenClassService.js';
+import type { StudentProfileMapper, StudentProfileMinimal } from '../../src/db/StudentProfileMapper.js';
+import type { ClassMapper } from '../../src/db/ClassMapper.js';
+import type { ClassStudentMapper } from '../../src/db/ClassStudentMapper.js';
 import type {
   FutureScheduledGroupSlotRowRecord,
   TimeslotMapper,
-} from '../db/TimeslotMapper.js';
-import type { TeacherProfileMapper } from '../db/TeacherProfileMapper.js';
-import type { MonitorProfileMapper } from '../db/MonitorProfileMapper.js';
-import type { LearningProgressMapper } from '../db/LearningProgressMapper.js';
-import type { CoursewareMapper } from '../db/CoursewareMapper.js';
-import type { CoursewareLevelMapper } from '../db/CoursewareLevelMapper.js';
+} from '../../src/db/TimeslotMapper.js';
+import type { TeacherProfileMapper } from '../../src/db/TeacherProfileMapper.js';
+import type { MonitorProfileMapper } from '../../src/db/MonitorProfileMapper.js';
+import type { LearningProgressMapper } from '../../src/db/LearningProgressMapper.js';
+import type { CoursewareMapper } from '../../src/db/CoursewareMapper.js';
+import type { CoursewareLevelMapper } from '../../src/db/CoursewareLevelMapper.js';
 import type {
   CoursewareLevelRecord,
   CoursewareRecord,
   GroupClassRecord,
   LearningProgressRecord,
-} from '../types/classCourseware.types.js';
+} from '../../src/types/classCourseware.types.js';
 import type {
   MonitorProfileRecord,
   TeacherProfileRecord,
-} from '../types/teacherProfile.types.js';
+} from '../../src/types/teacherProfile.types.js';
 
 function makeGroupClass(overrides: Partial<GroupClassRecord> = {}): GroupClassRecord {
   const now = new Date('2026-12-20T00:00:00.000Z');

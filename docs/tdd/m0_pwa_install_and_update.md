@@ -9,7 +9,7 @@
 | **团队** | TBD |
 | **Epic / Ticket** | TBD |
 | **关联 PRD** | [m0_pwa_install_and_update.md](../prd/m0_pwa_install_and_update.md) |
-| **关联规范** | [TDD_STANDARDS.md](../TDD_STANDARDS.md) §2 / §2.1a / §3；[DESIGN.md](../DESIGN.md) §5 / §6 / §7；[GEMINI.md](../../GEMINI.md) §1 / §3 |
+| **关联规范** | [TDD_STANDARDS.md](../TDD_STANDARDS.md) §2 / §2.1a / §3；[DESIGN.md](../../DESIGN.md) §5 / §6 / §7；[GEMINI.md](../../GEMINI.md) §1 / §3 |
 | **文档状态** | 草案待评审 (Draft for Review) |
 | **创建日期** | 2026-12-04 |
 | **适用工程** | `dream-frontend`；不涉及后端、数据库与迁移脚本 |

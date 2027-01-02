@@ -211,6 +211,7 @@ steps:
         rm -rf scf_deploy
         [ -n "$${ZIP_NAME}" ] && rm -f "$${ZIP_NAME}"
         rm -f /workspace/ZIP_NAME /workspace/CORE_VERSION /workspace/.npmrc .npmrc dream-worker/.npmrc
+        [ -n "$${ZIP_NAME:-}" ] && echo "$${ZIP_NAME}"
 
 substitutions:
   _GAR_PROJECT_ID: ""

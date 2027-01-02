@@ -84,7 +84,7 @@ describe('parseNotificationBody & buildNotificationEmailContent', () => {
     expect(legacy.bullets).toEqual([]);
   });
 
-  it('renders Chinese-first email for PARENT view with tag pill, bullets, app guidance, and Dream Team sign-off', () => {
+  it('renders Chinese-first email for PARENT view with tag pill, bullets, app guidance, and DreamVip Team sign-off', () => {
     const { subject, html, text } = buildNotificationEmailContent(makeRecord());
 
     expect(subject).toBe('新一期自动续费账单待确认');
@@ -95,12 +95,12 @@ describe('parseNotificationBody & buildNotificationEmailContent', () => {
     expect(html).toContain('<hr ');
     expect(html).toContain('请打开 Dream 应用查看并处理。');
     expect(html).toContain('Please open the Dream app to view and handle this.');
-    expect(html).toContain('Dream 团队');
-    expect(html).toContain('The Dream Team');
+    expect(html).toContain('DreamVip 团队');
+    expect(html).toContain('The DreamVip Team');
     expect(html.indexOf('新一期自动续费账单已生成')).toBeLessThan(
       html.indexOf('A new auto-renewal bill has been generated')
     );
-    expect(html.indexOf('Dream 团队')).toBeLessThan(html.indexOf('The Dream Team'));
+    expect(html.indexOf('DreamVip 团队')).toBeLessThan(html.indexOf('The DreamVip Team'));
 
     expect(html).not.toContain('<a href');
     expect(html).not.toContain('<button');
@@ -108,7 +108,7 @@ describe('parseNotificationBody & buildNotificationEmailContent', () => {
     expect(text).toContain('- 学员/小班：AliceZ12（乐乐）');
     expect(text).not.toContain('**');
     expect(text).toContain('请打开 Dream 应用查看并处理。');
-    expect(text).toContain('Dream 团队');
+    expect(text).toContain('DreamVip 团队');
   });
 
   it('renders English-first email for TEACHER view', () => {
@@ -124,7 +124,7 @@ describe('parseNotificationBody & buildNotificationEmailContent', () => {
     expect(html.indexOf('A new auto-renewal bill has been generated')).toBeLessThan(
       html.indexOf('新一期自动续费账单已生成')
     );
-    expect(html.indexOf('The Dream Team')).toBeLessThan(html.indexOf('Dream 团队'));
+    expect(html.indexOf('The DreamVip Team')).toBeLessThan(html.indexOf('DreamVip 团队'));
     expect(text.indexOf('Please open the Dream app')).toBeLessThan(
       text.indexOf('请打开 Dream 应用')
     );

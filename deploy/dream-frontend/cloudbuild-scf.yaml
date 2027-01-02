@@ -193,6 +193,7 @@ steps:
           rm -f "/workspace/$${ZIP_NAME}"
         fi
         rm -rf dream-frontend/dist-product /workspace/FRONTEND_ARCHIVE_DIR /workspace/FRONTEND_PRODUCT_ZIP /workspace/.npmrc dream-frontend/.npmrc
+        [ -n "$${ZIP_NAME:-}" ] && echo "$${ZIP_NAME}"
 
 substitutions:
   _APP_ENV: "YOUR_APP_ENV"

@@ -76,13 +76,13 @@
 | **M1A** | [m1a_student_profile.md](./prd/m1a_student_profile.md) | **保留 + 吸收备注** | 保留学员/多孩档案与购课汇总；**吸收原 M1D**，仅保留可随时修改的「学员备注」字段 |
 | **M1B** | [m1b_teacher_profile.md](./prd/m1b_teacher_profile.md) | **小幅瘦身** | 保留教师/班长档案、时薪阶梯与可排时间窗；移除班长-老师排课绑定限制 |
 | **M1C** | [m1c_classes.md](./prd/m1c_classes.md) | **保留并聚焦** | 保留统一班级与小班 4 周滚动周期管控，专注小班开班、成员与周期延续 |
-| **M1D** | [m1d_profile_messages.md](./prd/m1d_profile_messages.md) | **彻底移除** | 砍掉独立留言板与双权限流；需求收口至 M1A「学员备注」 |
+| **M1D** | `m1d_profile_messages.md`（已删除归档） | **彻底移除** | 砍掉独立留言板与双权限流；需求收口至 M1A「学员备注」 |
 | **M1E** | [m1e_courseware.md](./prd/m1e_courseware.md) | **保留** | 保留课件库与学员在学课件进度管理，支撑外教备课与教学对齐 |
 | **M2A** | [m2a_course_orders.md](./prd/m2a_course_orders.md) | **保留并聚焦** | 保留购课录单、防呆校验、TS 裂变与资金持有人锁定（算清课酬与分账的源头） |
 | **M2B** | [m2b_refund_orders.md](./prd/m2b_refund_orders.md) | **大幅简化** | 移除 10% 违约金公式与多级审批单；简化为「扣减/清零剩余未排课时 + 退款备注」 |
 | **M3A** | [m3a_calendar_grid.md](./prd/m3a_calendar_grid.md) | **保留并做强** | 保留 7 色周度日历，**重点增强**日维度应急调度网格（老师/学员竖条切换、当前时间线） |
 | **M3B** | [m3b_attendance_substitution.md](./prd/m3b_attendance_substitution.md) | **大幅简化** | 移除请假配额、3h/24h 硬熔断；保留考勤打卡、请假挪位、快速代课，并在课酬单透出出勤/异常提示 |
-| **M3C** | [m3c_course_transfer.md](./prd/m3c_course_transfer.md) | **彻底移除** | 砍掉独立课程转让单与交割审批；简化为在课节上直接「更换实际上课学员」 |
+| **M3C** | `m3c_course_transfer.md`（已删除归档） | **彻底移除** | 砍掉独立课程转让单与交割审批；简化为在课节上直接「更换实际上课学员」 |
 | **M3D** | [m3d_course_scheduling.md](./prd/m3d_course_scheduling.md) | **保留并放权** | 保留全场景排课/续费预占 HOLD/小班 4 周批排；放开班长全局约课权限 |
 | **M4** | [m4_notification.md](./prd/m4_notification.md) | **大幅简化** | 移除三级通知矩阵与 30 分钟未读邮件兜底；仅保留关键日程/变动轻量提醒 |
 | **M5A** | [m5a_transfer_collection.md](./prd/m5a_transfer_collection.md) | **保留并聚焦** | 保留自动结课跑批、异常回退补生与周度转账单归集（核心财务闭环） |

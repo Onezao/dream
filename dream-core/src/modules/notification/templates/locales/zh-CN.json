@@ -33,7 +33,7 @@
   "studentNameWithPetFormat": "{{name}}（{{petName}}）",
   "emailFooter": {
     "appGuidance": "请打开 Dream 应用查看并处理。",
-    "teamSignOff": "Dream 团队"
+    "teamSignOff": "DreamVip 团队"
   },
   "enums": {
     "responsibility": {
