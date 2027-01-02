@@ -134,7 +134,7 @@ describe('M2A renewal edit drawer and parent actions', () => {
 
   it('wires the list edit entry, query watch, and shared drawer', () => {
     expect(ordersViewSource).toContain('route.query.editOrderId');
-    expect(ordersViewSource).toContain('delete nextQuery.editOrderId');
+    expect(ordersViewSource).toContain('router.replace(`/${rolePrefix.value}/orders/${nextId}/edit`)');
     expect(ordersViewSource).toContain('RenewalOrderEditSheet');
     expect(ordersViewSource).toContain('canEditRenewalOrder');
     expect(ordersViewSource).toContain('renewalEditActionLabel');
@@ -235,7 +235,7 @@ describe('M2A renewal edit drawer and parent actions', () => {
     expect(renewalSubmitBody).not.toContain('submitSchedulingBatch');
     expect(renewalSubmitBody).toContain('renewalDraftStore.setDraft');
     expect(renewalSubmitBody).toContain('calendarStore.clearDraft()');
-    expect(renewalSubmitBody).toContain('path: renewalOrdersPath()');
+    expect(renewalSubmitBody).toContain('path: `${renewalOrdersPath()}/${context.orderId}/edit`');
 
     expect(footerSource).toContain('renewalSelectedSummary');
     expect(footerSource).toContain('renewalConfirmBtn');

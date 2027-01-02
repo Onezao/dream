@@ -16,23 +16,24 @@ function openingButtonTagFor(source: string, marker: string): string {
   return source.slice(start, end + 1);
 }
 
-describe('M2A closure — OrdersView and RenewalOrderEditSheet', () => {
-  const ordersViewSource = readSource('src/views/orders/OrdersView.vue');
+describe('M2A closure — OrderCreateView, OrderTransferView and RenewalOrderEditSheet', () => {
+  const orderCreateSource = readSource('src/views/orders/OrderCreateView.vue');
+  const orderTransferSource = readSource('src/views/orders/OrderTransferView.vue');
   const drawerSource = readSource('src/components/orders/RenewalOrderEditSheet.vue');
   const apiSource = readSource('src/api/orders.ts');
 
   it('renders one non-blocking weak warning when total lessons are not a multiple of 4', () => {
-    expect(ordersViewSource).toContain('showNonMultipleOfFourWarning');
-    expect(ordersViewSource).toContain(
+    expect(orderCreateSource).toContain('showNonMultipleOfFourWarning');
+    expect(orderCreateSource).toContain(
       'totalCreateLessons.value > 0 && totalCreateLessons.value % 4 !== 0'
     );
-    expect(ordersViewSource).toContain('data-testid="create-non-multiple-warning"');
-    expect(ordersViewSource).toContain('border-amber-200 bg-amber-50/70');
+    expect(orderCreateSource).toContain('data-testid="create-non-multiple-warning"');
+    expect(orderCreateSource).toContain('border-amber-200 bg-amber-50/70');
 
     // The warning never gates submission.
     const submitTag = openingButtonTagFor(
-      ordersViewSource,
-      '@click="submitCreateOrder"'
+      orderCreateSource,
+      'data-testid="order-form-submit-btn"'
     );
     expect(submitTag).toContain(':disabled="isOffline"');
     expect(submitTag).not.toContain('showNonMultipleOfFourWarning');
@@ -40,30 +41,28 @@ describe('M2A closure — OrdersView and RenewalOrderEditSheet', () => {
   });
 
   it('hides expected/diff/force blocks for GROUP and shows the read-only note', () => {
-    expect(ordersViewSource).toContain('groupExpectedNote');
-    expect(ordersViewSource).toContain(
+    expect(orderCreateSource).toContain('groupExpectedNote');
+    expect(orderCreateSource).toContain(
       "v-if=\"createKind === 'GROUP'\"\n            class=\"rounded-xl border border-slate-200 bg-slate-50/70"
     );
 
     // Expected and diff rows are only rendered for 1v1.
-    const summaryStart = ordersViewSource.indexOf('<!-- Live Calculation Summary -->');
-    const summaryEnd = ordersViewSource.indexOf(
-      "createKind === 'ONE_ON_ONE' && !isTrialStudent && pointsDiff !== 0"
-    );
-    const summary = ordersViewSource.slice(summaryStart, summaryEnd);
+    const summaryStart = orderCreateSource.indexOf('<!-- Live Summary Card -->');
+    const summaryEnd = orderCreateSource.indexOf('<!-- EDIT MODE', summaryStart);
+    const summary = orderCreateSource.slice(summaryStart, summaryEnd);
     expect(summary).toContain("v-if=\"createKind === 'ONE_ON_ONE'\"");
     expect(summary).toContain('expectedPointsPreview');
     expect(summary).toContain('pointsDiff');
     expect(summary).toContain('leaveQuotaPreview');
 
     // GROUP payload stays on classId/lessonCount/receivedPoints only.
-    const submitStart = ordersViewSource.indexOf('async function submitCreateOrder');
-    const groupStart = ordersViewSource.indexOf(
-      "if (createKind.value === 'GROUP')",
+    const submitStart = orderCreateSource.indexOf('async function submitCreate');
+    const groupStart = orderCreateSource.indexOf(
+      "createKind.value === 'GROUP'",
       submitStart
     );
-    const oneOnOneStart = ordersViewSource.indexOf('} else {', groupStart);
-    const groupPayload = ordersViewSource.slice(groupStart, oneOnOneStart);
+    const oneOnOneStart = orderCreateSource.indexOf(': await createOneOnOneOrder', groupStart);
+    const groupPayload = orderCreateSource.slice(groupStart, oneOnOneStart);
     expect(groupPayload).toContain('classId: createForm.value.classId');
     expect(groupPayload).toContain('lessonCount: Number(createForm.value.lessonCount)');
     expect(groupPayload).toContain('receivedPoints: Number(createForm.value.receivedPoints)');
@@ -73,57 +72,57 @@ describe('M2A closure — OrdersView and RenewalOrderEditSheet', () => {
   });
 
   it('shows a gentle non-blocking hint for a group class without a teacher', () => {
-    expect(ordersViewSource).toContain('groupUnassignedTeacherHint');
-    expect(ordersViewSource).toContain('selectedGroupClass.teacherProfileId === null');
-    expect(ordersViewSource).toContain('data-testid="group-unassigned-teacher-hint"');
+    expect(orderCreateSource).toContain('groupUnassignedTeacherHint');
+    expect(orderCreateSource).toContain('selectedGroupClass.teacherProfileId === null');
+    expect(orderCreateSource).toContain('data-testid="group-unassigned-teacher-hint"');
 
     const submitTag = openingButtonTagFor(
-      ordersViewSource,
-      '@click="submitCreateOrder"'
+      orderCreateSource,
+      'data-testid="order-form-submit-btn"'
     );
     expect(submitTag).not.toContain('teacherProfileId');
   });
 
   it('auto-fills the first tier from the intended teacher without overwriting user edits', () => {
-    expect(ordersViewSource).toContain('defaultFirstTierId');
-    expect(ordersViewSource).toContain(
+    expect(orderCreateSource).toContain('defaultFirstTierId');
+    expect(orderCreateSource).toContain(
       '() => createForm.value.intendedTeacherProfileId'
     );
-    expect(ordersViewSource).toContain('teacher?.currentPriceTierId');
-    expect(ordersViewSource).toContain(
+    expect(orderCreateSource).toContain('teacher?.currentPriceTierId');
+    expect(orderCreateSource).toContain(
       '!firstRow.priceTierId || firstRow.priceTierId === defaultFirstTierId.value'
     );
-    expect(ordersViewSource).toContain('firstRow.priceTierId = tierId');
+    expect(orderCreateSource).toContain('firstRow.priceTierId = tierId');
     // Only the first row is touched by the auto-fill.
-    expect(ordersViewSource).not.toContain('items[1].priceTierId = tierId');
+    expect(orderCreateSource).not.toContain('items[1].priceTierId = tierId');
   });
 
   it('floors leave quota to an integer at 12.5%', () => {
-    expect(ordersViewSource).toContain(
+    expect(orderCreateSource).toContain(
       'String(Math.floor(totalCreateLessons.value * 0.125))'
     );
-    expect(ordersViewSource).not.toContain('toFixed(1)');
+    expect(orderCreateSource).not.toContain('toFixed(1)');
   });
 
   it('renders removable proof chips and still enforces five receipts', () => {
-    expect(ordersViewSource).toContain('removeProofKey');
-    expect(ordersViewSource).toContain('createForm.value.proofKeys.splice(index, 1)');
-    expect(ordersViewSource).toContain('data-testid="proof-chip"');
-    expect(ordersViewSource).toContain('proofChipRemoveAria');
-    expect(ordersViewSource).toContain('MAX_PROOF_FILES');
-    expect(ordersViewSource).toContain("t('m5.proofMaxFiveError')");
+    expect(orderCreateSource).toContain('removeProofKey');
+    expect(orderCreateSource).toContain('createForm.value.proofKeys.splice(index, 1)');
+    expect(orderCreateSource).toContain('data-testid="proof-chip"');
+    expect(orderCreateSource).toContain('proofChipRemoveAria');
+    expect(orderCreateSource).toContain('MAX_PROOF_FILES');
+    expect(orderCreateSource).toContain("t('m5.proofMaxFiveError')");
   });
 
-  it('exposes an extra prep fee control on the transfer sheet and submits it', () => {
-    expect(ordersViewSource).toContain('transferExtraPrepValue');
-    expect(ordersViewSource).toContain('transferExtraPrepOptions');
-    expect(ordersViewSource).toContain('extraPrepFeePoints');
-    expect(ordersViewSource).toContain("value === '10' ? 10 : 0");
-    expect(ordersViewSource).toContain('transferExtraPrepAdd');
+  it('exposes an extra prep fee control on the transfer page and submits it', () => {
+    expect(orderTransferSource).toContain('transferExtraPrepValue');
+    expect(orderTransferSource).toContain('transferExtraPrepOptions');
+    expect(orderTransferSource).toContain('extraPrepFeePoints');
+    expect(orderTransferSource).toContain("value === '10' ? 10 : 0");
+    expect(orderTransferSource).toContain('transferExtraPrepAdd');
 
-    const transferStart = ordersViewSource.indexOf('async function submitTransfer');
-    const transferEnd = ordersViewSource.indexOf('function goDetail', transferStart);
-    const transferSubmit = ordersViewSource.slice(transferStart, transferEnd);
+    const transferStart = orderTransferSource.indexOf('async function submitTransfer');
+    const transferEnd = orderTransferSource.indexOf('async function initPage', transferStart);
+    const transferSubmit = orderTransferSource.slice(transferStart, transferEnd);
     expect(transferSubmit).toContain(
       'extraPrepFeePoints: transferForm.value.extraPrepFeePoints'
     );

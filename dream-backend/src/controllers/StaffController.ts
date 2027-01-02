@@ -290,6 +290,16 @@ export class StaffController {
     return reply.status(200).send({ data });
   };
 
+  getAdminTeacherById = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    const user = this.getAuthenticatedUser(request);
+    const { id } = request.params as { id: string };
+    const includePlaintextEmail = await this.resolveIncludePlaintextEmail(user.id);
+    const item = await this.teacherService.getAdminTeacherById(id, { includePlaintextEmail });
+    const projected = includePlaintextEmail ? item : { ...item, emailPlaintext: null };
+    const data = this.hydrateTeacherMediaUrls(projected);
+    return reply.status(200).send({ data });
+  };
+
   lookupTeacherAccount = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
     this.getAuthenticatedUser(request);
     const data = await this.teacherService.lookupAccountByEmail(request.body);
@@ -496,6 +506,17 @@ export class StaffController {
       return rest;
     });
     const data = stripped.map((item) => this.hydrateTeacherMediaUrls(item));
+    return reply.status(200).send({ data });
+  };
+
+  getMonitorTeacherById = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    const monitorProfileId = this.getMonitorProfileId(request);
+    const { id } = request.params as { id: string };
+    const item = await this.teacherService.getMonitorTeacherById(monitorProfileId, id);
+    const { emailPlaintext: _ignoredPlaintext, ...rest } = item as typeof item & {
+      emailPlaintext?: unknown;
+    };
+    const data = this.hydrateTeacherMediaUrls(rest);
     return reply.status(200).send({ data });
   };
 

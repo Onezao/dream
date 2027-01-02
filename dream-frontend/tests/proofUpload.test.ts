@@ -200,7 +200,7 @@ describe('prepareProofUploadFile & 5-view integration', () => {
       'src/components/orders/OrderDeductionSheet.vue',
       'src/views/finance/TransferOrderDetailView.vue',
       'src/views/finance/SalaryReportDetailView.vue',
-      'src/views/orders/OrdersView.vue',
+      'src/views/orders/OrderCreateView.vue',
       'src/views/orders/OrderDetailView.vue',
     ];
     for (const rel of viewFiles) {
@@ -212,7 +212,7 @@ describe('prepareProofUploadFile & 5-view integration', () => {
     const multiProofViews = [
       'src/components/orders/OrderDeductionSheet.vue',
       'src/views/finance/TransferOrderDetailView.vue',
-      'src/views/orders/OrdersView.vue',
+      'src/views/orders/OrderCreateView.vue',
       'src/views/orders/OrderDetailView.vue',
     ];
     for (const rel of multiProofViews) {

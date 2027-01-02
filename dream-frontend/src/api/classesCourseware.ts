@@ -221,6 +221,16 @@ export async function listClasses(filter?: {
   return res.data ?? [];
 }
 
+export async function getClassById(id: string): Promise<GroupClassDto> {
+  const res = await request<ApiResponse<GroupClassDto>>(
+    `/api/dream/v1/classes/${encodeURIComponent(id)}`
+  );
+  if (!res.data) {
+    throw new Error('Unexpected empty API response');
+  }
+  return res.data;
+}
+
 export async function createClass(payload: CreateGroupClassPayload): Promise<GroupClassDto> {
   const res = await request<ApiResponse<GroupClassDto>>('/api/dream/v1/classes', {
     method: 'POST',
@@ -317,6 +327,16 @@ export async function listCoursewares(status?: CoursewareStatus): Promise<Course
   const qs = status ? `?status=${encodeURIComponent(status)}` : '';
   const res = await request<ApiResponse<CoursewareDto[]>>(`/api/dream/v1/coursewares${qs}`);
   return res.data ?? [];
+}
+
+export async function getCoursewareById(id: string): Promise<CoursewareDto> {
+  const res = await request<ApiResponse<CoursewareDto>>(
+    `/api/dream/v1/coursewares/${encodeURIComponent(id)}`
+  );
+  if (!res.data) {
+    throw new Error('Unexpected empty API response');
+  }
+  return res.data;
 }
 
 export async function createCourseware(

@@ -42,6 +42,10 @@ describe('M1A Frontend Family Context Sync (StudentListView & CalendarView)', ()
     path.resolve(__dirname, '../src/views/students/StudentListView.vue'),
     'utf8'
   );
+  const studentCreateViewSrc = fs.readFileSync(
+    path.resolve(__dirname, '../src/views/students/StudentCreateView.vue'),
+    'utf8'
+  );
   const studentDetailViewSrc = fs.readFileSync(
     path.resolve(__dirname, '../src/views/students/StudentDetailView.vue'),
     'utf8'
@@ -71,17 +75,18 @@ describe('M1A Frontend Family Context Sync (StudentListView & CalendarView)', ()
     });
   });
 
-  it('StudentListView refreshes authStore.fetchDreamContext after official child create', () => {
-    expect(studentListViewSrc).toContain("import { useAuthStore } from '../../stores/auth'");
-    expect(studentListViewSrc).toContain('const authStore = useAuthStore()');
+  it('StudentCreateView refreshes authStore.fetchDreamContext after official child create', () => {
+    expect(studentCreateViewSrc).toContain("import { useAuthStore } from '../../stores/auth'");
+    expect(studentCreateViewSrc).toContain('const authStore = useAuthStore()');
 
-    const body = extractFunctionBody(studentListViewSrc, 'async function submitOfficialModal()');
-    expect(body).toContain('createParentStudent');
-    expect(body).toContain('await loadStudents()');
-    expect(body).toContain('await authStore.fetchDreamContext().catch(() => null)');
-    expect(body.indexOf('await loadStudents()')).toBeLessThan(
-      body.indexOf('await authStore.fetchDreamContext().catch(() => null)')
+    const body = extractFunctionBody(
+      studentCreateViewSrc,
+      'async function submitOfficialStudent(): Promise<void>'
     );
+    expect(body).toContain('createParentStudent');
+    expect(body).toContain('await authStore.fetchDreamContext().catch(() => null)');
+    expect(body).toContain('markClean()');
+    expect(body).toContain('await router.replace(`/${role.value}/students/${created.id}`)');
   });
 
   it('StudentListView refreshes authStore.fetchDreamContext after self-claim', () => {

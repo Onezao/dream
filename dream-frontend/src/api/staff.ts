@@ -320,6 +320,13 @@ export async function listAdminTeachers(): Promise<TeacherProfileDto[]> {
   return unwrapData(res);
 }
 
+export async function getAdminTeacherById(id: string): Promise<TeacherProfileDto> {
+  const res = await request<ApiResponse<TeacherProfileDto>>(
+    `${API_PREFIX}/admin/teachers/${encodeURIComponent(id)}`
+  );
+  return unwrapData(res);
+}
+
 export async function lookupTeacherAccountByEmail(
   email: string
 ): Promise<StaffAccountLookupResult> {
@@ -432,6 +439,13 @@ export async function listStaffPriceTiers(roleFlags: {
 
 export async function listMonitorTeachers(): Promise<TeacherProfileDto[]> {
   const res = await request<ApiResponse<TeacherProfileDto[]>>(`${API_PREFIX}/monitor/teachers`);
+  return unwrapData(res);
+}
+
+export async function getMonitorTeacherById(id: string): Promise<TeacherProfileDto> {
+  const res = await request<ApiResponse<TeacherProfileDto>>(
+    `${API_PREFIX}/monitor/teachers/${encodeURIComponent(id)}`
+  );
   return unwrapData(res);
 }
 

@@ -313,50 +313,60 @@ describe('M1C/M1E Classes, Courseware & Learning Progress Frontend UI', () => {
     });
   });
 
-  describe('ClassManagementView UI & Error Isolation Contracts', () => {
+  describe('ClassManagementView / ClassDetailView / ClassFormView UI & Error Isolation Contracts', () => {
     const viewPath = path.resolve(__dirname, '../src/views/classes/ClassManagementView.vue');
+    const detailPath = path.resolve(__dirname, '../src/views/classes/ClassDetailView.vue');
+    const formPath = path.resolve(__dirname, '../src/views/classes/ClassFormView.vue');
     const viewSrc = fs.readFileSync(viewPath, 'utf8');
+    const detailSrc = fs.readFileSync(detailPath, 'utf8');
+    const formSrc = fs.readFileSync(formPath, 'utf8');
 
     it('eliminates all raw fixed inset-0 overlays and adheres to UI hygiene', () => {
-      expect(viewSrc).not.toContain('fixed inset-0');
-      expect(viewSrc).not.toMatch(/<style[\s>]/i);
-      expect(viewSrc).not.toContain('text-slate-400');
-      expect(viewSrc).not.toMatch(/:\s*any\b|\bas\s+any\b|<any>/);
+      for (const src of [viewSrc, detailSrc, formSrc]) {
+        expect(src).not.toContain('fixed inset-0');
+        expect(src).not.toMatch(/<style[\s>]/i);
+        expect(src).not.toContain('text-slate-400');
+        expect(src).not.toMatch(/:\s*any\b|\bas\s+any\b|<any>/);
+      }
     });
 
-    it('uses DreamBottomSheet, DreamModal, DreamDrawerSelect, DreamFormInput, and DreamButton', () => {
-      expect(viewSrc).toContain('DreamBottomSheet');
-      expect(viewSrc).toContain('DreamModal');
-      expect(viewSrc).toContain('DreamDrawerSelect');
-      expect(viewSrc).toContain('DreamFormInput');
-      expect(viewSrc).toContain('DreamButton');
-      expect(viewSrc).toContain('body-tone="muted"');
+    it('uses DreamModal, DreamDrawerSelect, DreamFormInput, and DreamButton without heavy drawers', () => {
+      expect(viewSrc).not.toContain('DreamBottomSheet');
+      expect(detailSrc).not.toContain('DreamBottomSheet');
+      expect(detailSrc).toContain('DreamModal');
+      expect(detailSrc).toContain('DreamDrawerSelect');
+      expect(detailSrc).toContain('DreamButton');
+      expect(formSrc).toContain('DreamDrawerSelect');
+      expect(formSrc).toContain('DreamFormInput');
+      expect(formSrc).toContain('DreamButton');
+      expect(formSrc).toContain('DreamModal');
     });
 
     it('uses DreamDrawerSelect for teacherProfileId and monitorProfileId with locked fallback for monitor role', () => {
-      expect(viewSrc).toContain('v-model="classForm.teacherProfileId"');
-      expect(viewSrc).toContain('v-model="classForm.monitorProfileId"');
-      expect(viewSrc).toContain('teacherSelectOptions');
-      expect(viewSrc).toContain('monitorSelectOptions');
-      expect(viewSrc).toContain('listAdminTeachers');
-      expect(viewSrc).toContain('getPublicTeachers');
-      expect(viewSrc).toContain('listAdminMonitors');
-      expect(viewSrc).toContain('lockedMonitorDisplayName');
-      expect(viewSrc).toContain('name="lock-on"');
-      expect(viewSrc).toContain('teacher.resignationDate');
+      expect(formSrc).toContain('v-model="classForm.teacherProfileId"');
+      expect(formSrc).toContain('v-model="classForm.monitorProfileId"');
+      expect(formSrc).toContain('teacherSelectOptions');
+      expect(formSrc).toContain('monitorSelectOptions');
+      expect(formSrc).toContain('listAdminTeachers');
+      expect(formSrc).toContain('getPublicTeachers');
+      expect(formSrc).toContain('listAdminMonitors');
+      expect(formSrc).toContain('lockedMonitorDisplayName');
+      expect(formSrc).toContain('name="lock-on"');
+      expect(formSrc).toContain('teacher.resignationDate');
     });
 
     it('renders 3-section create/edit form and isolates modal errors from page-level errorMessage', () => {
-      expect(viewSrc).toContain("classes.sectionBasicInfo");
-      expect(viewSrc).toContain("classes.sectionCapacity");
-      expect(viewSrc).toContain("classes.sectionFinance");
-      expect(viewSrc).toContain(':error-message="classModalError"');
-      expect(viewSrc).toContain(':error-message="membersModalError"');
-      expect(viewSrc).toContain(':error-message="archiveModalError"');
-      expect(viewSrc).toContain(':error-message="dissolveModalError"');
-      expect(viewSrc).toContain(':error-message="progressModalError"');
-      expect(viewSrc).toContain(':error-message="sensitiveModalError"');
-      expect(viewSrc).toContain('parseApiFormError');
+      expect(formSrc).toContain("classes.sectionBasicInfo");
+      expect(formSrc).toContain("classes.sectionCapacity");
+      expect(formSrc).toContain("classes.sectionFinance");
+      expect(formSrc).toContain('formError');
+      expect(detailSrc).toContain('membersError');
+      expect(detailSrc).toContain(':error-message="archiveModalError"');
+      expect(detailSrc).toContain(':error-message="dissolveModalError"');
+      expect(detailSrc).toContain('progressError');
+      expect(detailSrc).toContain(':error-message="sensitiveModalError"');
+      expect(detailSrc).toContain('parseApiFormError');
+      expect(formSrc).toContain('parseApiFormError');
 
       // Only loadClasses (page-level action) may set errorMessage.value
       const errorMessageAssignments = viewSrc.match(/errorMessage\.value\s*=/g) ?? [];
@@ -364,15 +374,14 @@ describe('M1C/M1E Classes, Courseware & Learning Progress Frontend UI', () => {
     });
 
     it('uses DreamModal confirmation before archiving a group class and isolates archive errors inside modal', () => {
-      expect(viewSrc).toContain('openArchiveConfirm(item)');
-      expect(viewSrc).not.toContain('@click="handleArchive(item)"');
-      expect(viewSrc).toContain('showArchiveConfirmModal');
-      expect(viewSrc).toContain('archiveTargetClass');
-      expect(viewSrc).toContain('archiveModalError');
-      expect(viewSrc).toContain("classes.confirmArchiveTitle");
-      expect(viewSrc).toContain("classes.confirmArchiveDesc");
-      expect(viewSrc).toContain('confirmArchive');
-      expect(viewSrc).toContain('variant="danger"');
+      expect(detailSrc).toContain('openArchiveConfirm');
+      expect(detailSrc).not.toContain('@click="handleArchive(item)"');
+      expect(detailSrc).toContain('showArchiveConfirmModal');
+      expect(detailSrc).toContain('archiveModalError');
+      expect(detailSrc).toContain("classes.confirmArchiveTitle");
+      expect(detailSrc).toContain("classes.confirmArchiveDesc");
+      expect(detailSrc).toContain('confirmArchive');
+      expect(detailSrc).toContain('variant="danger"');
     });
 
     it('defines required classes.* i18n keys in both locales using 积分 / Pts', () => {
@@ -676,26 +685,25 @@ describe('M1C/M1E Classes, Courseware & Learning Progress Frontend UI', () => {
       expect(viewSrc).toContain('classes.purchaseBtn');
       expect(viewSrc).toContain('class-purchase-btn-');
       expect(viewSrc).toContain('@click="openClassPurchase(item)"');
-      expect(viewSrc).toContain("path: isAdmin.value ? '/admin/orders' : '/monitor/orders'");
-      expect(viewSrc).toContain("create: '1'");
+      expect(viewSrc).toContain("path: isAdmin.value ? '/admin/orders/new' : '/monitor/orders/new'");
       expect(viewSrc).toContain("kind: 'GROUP'");
       expect(viewSrc).toContain('classId: item.id');
     });
 
-    it('ClassManagementView reloads classes after roster and progress mutations', () => {
-      const viewSrc = fs.readFileSync(
-        path.resolve(__dirname, '../src/views/classes/ClassManagementView.vue'),
+    it('ClassDetailView refreshes class detail after roster and progress mutations', () => {
+      const detailSrc = fs.readFileSync(
+        path.resolve(__dirname, '../src/views/classes/ClassDetailView.vue'),
         'utf8'
       );
       const fnBody = (name: string): string => {
-        const start = viewSrc.indexOf(`async function ${name}`);
+        const start = detailSrc.indexOf(`async function ${name}`);
         expect(start).toBeGreaterThan(-1);
-        const next = viewSrc.indexOf('\nasync function ', start + 1);
-        return viewSrc.slice(start, next === -1 ? undefined : next);
+        const next = detailSrc.indexOf('\nasync function ', start + 1);
+        return detailSrc.slice(start, next === -1 ? undefined : next);
       };
 
-      const refreshBody = fnBody('refreshClassesAfterMutation');
-      expect(refreshBody).toContain('await loadClasses()');
+      const refreshBody = fnBody('refreshDetailInPlace');
+      expect(refreshBody).toContain('await getClassById(id)');
 
       for (const mutation of [
         'submitBindStudent',
@@ -703,28 +711,29 @@ describe('M1C/M1E Classes, Courseware & Learning Progress Frontend UI', () => {
         'submitBindProgress',
         'submitUpdateProgress',
       ]) {
-        expect(fnBody(mutation)).toContain('await refreshClassesAfterMutation()');
+        expect(fnBody(mutation)).toContain('refreshDetailInPlace()');
       }
-      expect((viewSrc.match(/await refreshClassesAfterMutation\(\)/g) ?? []).length).toBeGreaterThanOrEqual(4);
+      expect((detailSrc.match(/refreshDetailInPlace\(\)/g) ?? []).length).toBeGreaterThanOrEqual(4);
     });
 
-    it('OrdersView openCreateSheet accepts deep-link kind/classId and mount reads route query', () => {
+    it('OrderCreateView accepts deep-link kind/classId query and OrdersView keeps legacy create redirect', () => {
       const ordersViewSrc = fs.readFileSync(
         path.resolve(__dirname, '../src/views/orders/OrdersView.vue'),
         'utf8'
       );
-      expect(ordersViewSrc).toContain(
-        'function openCreateSheet(options?: { kind?: OrderKind; classId?: string }): void'
+      const orderCreateSrc = fs.readFileSync(
+        path.resolve(__dirname, '../src/views/orders/OrderCreateView.vue'),
+        'utf8'
       );
-      expect(ordersViewSrc).toContain("route.query.kind === 'GROUP' ? 'GROUP' : 'ONE_ON_ONE'");
-      expect(ordersViewSrc).toContain("typeof route.query.classId === 'string'");
-      expect(ordersViewSrc).toContain('openCreateSheet({ kind, classId })');
-      expect(ordersViewSrc).toContain("kind === 'GROUP' || priceTiers.value.some((pt) => pt.status === 'ACTIVE')");
-      expect(ordersViewSrc).toContain("createKind.value = options?.kind ?? 'ONE_ON_ONE'");
-      expect(ordersViewSrc).toContain('classId: options?.classId || defaultClassId');
-      expect(ordersViewSrc).not.toContain('fixed inset-0');
-      expect(ordersViewSrc).not.toMatch(/<style[\s>]/i);
-      expect(ordersViewSrc).not.toMatch(/:\s*any\b|\bas\s+any\b|<any>/);
+      expect(ordersViewSrc).toContain("route.query.create === '1'");
+      expect(ordersViewSrc).toContain('router.replace({ path: `/${rolePrefix.value}/orders/new`, query: nextQuery })');
+      expect(orderCreateSrc).toContain("route.query.kind === 'GROUP' ? 'GROUP' : 'ONE_ON_ONE'");
+      expect(orderCreateSrc).toContain("typeof route.query.classId === 'string'");
+      expect(orderCreateSrc).toContain('createKind.value = queryKind');
+      expect(orderCreateSrc).toContain('classId: initialClassId');
+      expect(orderCreateSrc).not.toContain('fixed inset-0');
+      expect(orderCreateSrc).not.toMatch(/<style[\s>]/i);
+      expect(orderCreateSrc).not.toMatch(/:\s*any\b|\bas\s+any\b|<any>/);
     });
 
     it('classBoard helper has copyright header, no raw any, and new i18n keys exist in both locales', () => {
@@ -760,29 +769,35 @@ describe('M1C/M1E Classes, Courseware & Learning Progress Frontend UI', () => {
     });
   });
 
-  describe('CoursewareLibraryView Cover & Level Sample Lightbox Contracts', () => {
+  describe('CoursewareLibraryView, CoursewareFormView & CoursewareLevelsView Lightbox Contracts', () => {
     const cwPath = path.resolve(__dirname, '../src/views/courseware/CoursewareLibraryView.vue');
+    const cwFormPath = path.resolve(__dirname, '../src/views/courseware/CoursewareFormView.vue');
+    const cwLevelsPath = path.resolve(__dirname, '../src/views/courseware/CoursewareLevelsView.vue');
     const cwSrc = fs.readFileSync(cwPath, 'utf8');
+    const cwFormSrc = fs.readFileSync(cwFormPath, 'utf8');
+    const cwLevelsSrc = fs.readFileSync(cwLevelsPath, 'utf8');
 
     it('adheres to UI hygiene and integrates DreamImagePreviewModal', () => {
-      expect(cwSrc).not.toContain('fixed inset-0');
-      expect(cwSrc).not.toMatch(/<style[\s>]/i);
-      expect(cwSrc).not.toContain('text-slate-400');
-      expect(cwSrc).not.toMatch(/:\s*any\b|\bas\s+any\b|<any>/);
-      expect(cwSrc).toContain('DreamImagePreviewModal');
-      expect(cwSrc).toContain(':images="imagePreview.images"');
-      expect(cwSrc).toContain(':initial-index="imagePreview.initialIndex"');
+      for (const src of [cwSrc, cwFormSrc, cwLevelsSrc]) {
+        expect(src).not.toContain('fixed inset-0');
+        expect(src).not.toMatch(/<style[\s>]/i);
+        expect(src).not.toContain('text-slate-400');
+        expect(src).not.toMatch(/:\s*any\b|\bas\s+any\b|<any>/);
+        expect(src).toContain('DreamImagePreviewModal');
+        expect(src).toContain(':images="imagePreview.images"');
+        expect(src).toContain(':initial-index="imagePreview.initialIndex"');
+      }
     });
 
     it('supports clicking courseware card cover, editor cover, and level sample thumbnails with remove button', () => {
       expect(cwSrc).toContain('openImagePreview([resolveImageUrl(item.coverKey)!]');
-      expect(cwSrc).toContain('openImagePreview([editorCoverPreviewUrl]');
-      expect(cwSrc).toContain('levelForm.sampleImageKeys');
-      expect(cwSrc).toContain('removeLevelSampleKey');
-      expect(cwSrc).toContain('openLevelSamplePreview(levelForm.sampleImageKeys, idx');
-      expect(cwSrc).toContain('openLevelSamplePreview(lvl.sampleImageKeys, idx');
-      expect(cwSrc).toContain('h-10 w-10');
-      expect(cwSrc).toContain('courseware.removeSampleBtn');
+      expect(cwFormSrc).toContain('openImagePreview([editorCoverPreviewUrl]');
+      expect(cwLevelsSrc).toContain('levelForm.sampleImageKeys');
+      expect(cwLevelsSrc).toContain('removeLevelSampleKey');
+      expect(cwLevelsSrc).toContain('openLevelSamplePreview(levelForm.sampleImageKeys, idx');
+      expect(cwLevelsSrc).toContain('openLevelSamplePreview(lvl.sampleImageKeys, sIdx');
+      expect(cwLevelsSrc).toContain('h-10 w-10');
+      expect(cwLevelsSrc).toContain('courseware.removeSampleBtn');
 
       setLocale('zh-CN');
       expect(i18n.global.t('courseware.removeSampleBtn')).toBe('移除');
@@ -801,8 +816,8 @@ describe('M1C/M1E Classes, Courseware & Learning Progress Frontend UI', () => {
   });
 
   describe('M1E Courseware ordering + TeacherNoteEditorSheet upgrade', () => {
-    const cwSrc = fs.readFileSync(
-      path.resolve(__dirname, '../src/views/courseware/CoursewareLibraryView.vue'),
+    const cwLevelsSrc = fs.readFileSync(
+      path.resolve(__dirname, '../src/views/courseware/CoursewareLevelsView.vue'),
       'utf8'
     );
     const noteSheetSrc = fs.readFileSync(
@@ -952,27 +967,27 @@ describe('M1C/M1E Classes, Courseware & Learning Progress Frontend UI', () => {
       ).toHaveLength(2);
     });
 
-    it('CoursewareLibraryView wires level up/down persistence and sample reorder controls', () => {
-      expect(cwSrc).toContain('buildLevelReorderPlan');
-      expect(cwSrc).toContain('async function moveLevel');
-      expect(cwSrc).toContain("moveLevel(lvl, 'up')");
-      expect(cwSrc).toContain("moveLevel(lvl, 'down')");
-      expect(cwSrc).toContain('updateCoursewareLevel(activeCourseware.value.id, update.levelId');
-      expect(cwSrc).toContain('sortOrder: update.sortOrder');
-      expect(cwSrc).toContain('listCoursewareLevels(activeCourseware.value.id, !isAdmin.value)');
-      expect(cwSrc).toContain('reorderingLevels');
-      expect(cwSrc).toContain('levelsModalError.value =');
-      expect(cwSrc).toContain(':data-testid="`level-move-up-${lvl.id}`"');
-      expect(cwSrc).toContain(':data-testid="`level-move-down-${lvl.id}`"');
-      expect(cwSrc).toContain('idx === 0');
-      expect(cwSrc).toContain('idx === sortedLevels.length - 1');
+    it('CoursewareLevelsView wires level up/down persistence and sample reorder controls', () => {
+      expect(cwLevelsSrc).toContain('buildLevelReorderPlan');
+      expect(cwLevelsSrc).toContain('async function moveLevel');
+      expect(cwLevelsSrc).toContain("moveLevel(lvl, 'up')");
+      expect(cwLevelsSrc).toContain("moveLevel(lvl, 'down')");
+      expect(cwLevelsSrc).toContain('updateCoursewareLevel(courseware.value.id, update.levelId');
+      expect(cwLevelsSrc).toContain('sortOrder: update.sortOrder');
+      expect(cwLevelsSrc).toContain('listCoursewareLevels(coursewareId.value, false)');
+      expect(cwLevelsSrc).toContain('reorderingLevels');
+      expect(cwLevelsSrc).toContain('actionError.value =');
+      expect(cwLevelsSrc).toContain(':data-testid="`level-move-up-${lvl.id}`"');
+      expect(cwLevelsSrc).toContain(':data-testid="`level-move-down-${lvl.id}`"');
+      expect(cwLevelsSrc).toContain('idx === 0');
+      expect(cwLevelsSrc).toContain('idx === sortedLevels.length - 1');
 
-      expect(cwSrc).toContain('function moveSampleKey');
-      expect(cwSrc).toContain('moveItemByDirection');
-      expect(cwSrc).toContain(':data-testid="`sample-move-up-${idx}`"');
-      expect(cwSrc).toContain(':data-testid="`sample-move-down-${idx}`"');
-      expect(cwSrc).toContain('idx === levelForm.sampleImageKeys.length - 1');
-      expect(cwSrc).toContain('sampleImageKeys: levelForm.value.sampleImageKeys');
+      expect(cwLevelsSrc).toContain('function moveSampleKey');
+      expect(cwLevelsSrc).toContain('moveItemByDirection');
+      expect(cwLevelsSrc).toContain(':data-testid="`sample-move-up-${idx}`"');
+      expect(cwLevelsSrc).toContain(':data-testid="`sample-move-down-${idx}`"');
+      expect(cwLevelsSrc).toContain('idx === levelForm.sampleImageKeys.length - 1');
+      expect(cwLevelsSrc).toContain('sampleImageKeys: levelForm.value.sampleImageKeys');
 
       setLocale('zh-CN');
       expect(i18n.global.t('courseware.moveUp')).toBe('上移');
@@ -1149,8 +1164,10 @@ describe('M1C/M1E Classes, Courseware & Learning Progress Frontend UI', () => {
   });
 
   describe('M1C roster search, view schedule & carry-over create UI contracts', () => {
-    const viewPath = path.resolve(__dirname, '../src/views/classes/ClassManagementView.vue');
+    const viewPath = path.resolve(__dirname, '../src/views/classes/ClassDetailView.vue');
+    const formPath = path.resolve(__dirname, '../src/views/classes/ClassFormView.vue');
     const viewSrc = fs.readFileSync(viewPath, 'utf8');
+    const formSrc = fs.readFileSync(formPath, 'utf8');
     const apiSrc = fs.readFileSync(
       path.resolve(__dirname, '../src/api/classesCourseware.ts'),
       'utf8'
@@ -1218,13 +1235,6 @@ describe('M1C/M1E Classes, Courseware & Learning Progress Frontend UI', () => {
       expect(resetMatch?.[0]).toContain('studentCandidateOptions.value = []');
       expect(resetMatch?.[0]).toContain("selectedStudentLabel.value = ''");
       expect(resetMatch?.[0]).toContain("studentSearchHint.value = ''");
-
-      const closeWatchMatch = viewSrc.match(
-        /watch\(showMembersDrawer, \(visible\) => \{[\s\S]*?\}\);/
-      );
-      expect(closeWatchMatch?.[0]).toContain('if (!visible)');
-      expect(closeWatchMatch?.[0]).toContain("newStudentId.value = ''");
-      expect(closeWatchMatch?.[0]).toContain('resetStudentSearch()');
     });
 
     it('renders member canonical nickname/age and a view-schedule action to /calendar', () => {
@@ -1235,28 +1245,28 @@ describe('M1C/M1E Classes, Courseware & Learning Progress Frontend UI', () => {
       expect(viewSrc).toContain('selectedStudentLabel');
       expect(viewSrc).toContain('openStudentSchedule(m)');
       expect(viewSrc).toContain("path: '/calendar'");
-      expect(viewSrc).toContain('studentProfileId: m.studentProfileId');
+      expect(viewSrc).toContain('studentProfileId: member.studentProfileId');
       expect(viewSrc).toContain("from: 'students'");
     });
 
     it('provides create-only carry-over source select filtered by dissolved status and monitor, with preview and payload', () => {
-      expect(viewSrc).toContain('carryOverSourceClassId');
-      expect(viewSrc).toContain('v-if="!editingClassId"');
-      expect(viewSrc).toContain("classes.carryOverSourceLabel");
-      expect(viewSrc).toContain('classes.carryOverSourcePlaceholder');
-      expect(viewSrc).toContain("c.status === 'DISSOLVED_EARLY'");
-      expect(viewSrc).toContain('c.monitorProfileId === monitorId');
-      expect(viewSrc).toContain('label: `${c.name} (${c.shortName})`');
-      expect(viewSrc).toContain("listLearningProgress('CLASS', sourceClassId)");
-      expect(viewSrc).toContain("t('classes.carryOverHint')");
-      expect(viewSrc).toContain("t('classes.carryOverCount', { count: carryOverCount.value })");
-      expect(viewSrc).toContain('selected.monitorProfileId !== monitorId');
-      expect(viewSrc).toContain("classForm.value.carryOverSourceClassId = ''");
-      expect(viewSrc).toContain('classFieldErrors.carryOverLearningProgress');
-      expect(viewSrc).toContain("classFieldErrors['carryOverLearningProgress.sourceClassId']");
+      expect(formSrc).toContain('carryOverSourceClassId');
+      expect(formSrc).toContain('v-if="!isEditMode"');
+      expect(formSrc).toContain("classes.carryOverSourceLabel");
+      expect(formSrc).toContain('classes.carryOverSourcePlaceholder');
+      expect(formSrc).toContain("c.status === 'DISSOLVED_EARLY'");
+      expect(formSrc).toContain('c.monitorProfileId === monitorId');
+      expect(formSrc).toContain('label: `${c.name} (${c.shortName})`');
+      expect(formSrc).toContain("listLearningProgress('CLASS', sourceClassId)");
+      expect(formSrc).toContain("t('classes.carryOverHint')");
+      expect(formSrc).toContain("t('classes.carryOverCount', { count: carryOverCount.value })");
+      expect(formSrc).toContain('selected.monitorProfileId !== monitorId');
+      expect(formSrc).toContain("classForm.value.carryOverSourceClassId = ''");
+      expect(formSrc).toContain('fieldErrors.carryOverLearningProgress');
+      expect(formSrc).toContain("fieldErrors['carryOverLearningProgress.sourceClassId']");
 
-      const updateBlock = viewSrc.match(/await updateClass\(editingClassId\.value, \{[\s\S]*?\}\);/);
-      const createBlock = viewSrc.match(/await createClass\(\{[\s\S]*?\}\);/);
+      const updateBlock = formSrc.match(/await updateClass\(editingClassId\.value, \{[\s\S]*?\}\);/);
+      const createBlock = formSrc.match(/await createClass\(\{[\s\S]*?\}\);/);
       expect(updateBlock?.[0]).toBeTruthy();
       expect(updateBlock?.[0]).not.toContain('carryOverLearningProgress');
       expect(createBlock?.[0]).toBeTruthy();

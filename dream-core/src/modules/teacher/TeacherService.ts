@@ -2380,6 +2380,21 @@ export class TeacherService
     });
   }
 
+  private buildPendingPriceScheduleSummary(
+    schedule: TeacherPriceScheduleRecord,
+    targetTier?: { points: number; icon: string; labelZh: string; labelEn: string } | null
+  ): PendingTeacherPriceScheduleSummary {
+    return {
+      id: schedule.id,
+      toPriceTierId: schedule.toPriceTierId,
+      toPriceTierPoints: targetTier ? targetTier.points : null,
+      toPriceTierIcon: targetTier ? targetTier.icon : null,
+      toPriceTierLabelZh: targetTier ? targetTier.labelZh : null,
+      toPriceTierLabelEn: targetTier ? targetTier.labelEn : null,
+      effectiveDate: schedule.effectiveDate,
+    };
+  }
+
   /**
    * Lists all non-deleted teachers with monitor and price tier details (Admin view),
    * enriched with server-side masked account emails and optionally plaintext emails.
@@ -2410,22 +2425,54 @@ export class TeacherService
       if (pendingByTeacherId.has(schedule.teacherProfileId)) {
         continue;
       }
-      const targetTier = tierById.get(schedule.toPriceTierId);
-      pendingByTeacherId.set(schedule.teacherProfileId, {
-        id: schedule.id,
-        toPriceTierId: schedule.toPriceTierId,
-        toPriceTierPoints: targetTier ? targetTier.points : null,
-        toPriceTierIcon: targetTier ? targetTier.icon : null,
-        toPriceTierLabelZh: targetTier ? targetTier.labelZh : null,
-        toPriceTierLabelEn: targetTier ? targetTier.labelEn : null,
-        effectiveDate: schedule.effectiveDate,
-      });
+      pendingByTeacherId.set(
+        schedule.teacherProfileId,
+        this.buildPendingPriceScheduleSummary(schedule, tierById.get(schedule.toPriceTierId))
+      );
     }
 
     return enriched.map((item) => ({
       ...item,
       pendingPriceSchedule: pendingByTeacherId.get(item.id) ?? null,
     }));
+  }
+
+  /**
+   * Retrieves a single non-deleted teacher with monitor and price tier details (Admin view),
+   * matching the projection returned by `listAdminTeachers`.
+   */
+  async getAdminTeacherById(
+    teacherProfileId: string,
+    options: { client?: PoolClient; includePlaintextEmail?: boolean } = {}
+  ): Promise<StaffTeacherListItemDto> {
+    const client = options.client;
+    const record = await this.teacherProfileMapper.findByIdWithDetails(teacherProfileId, client);
+    if (!record) {
+      throw new ApiError('Teacher profile not found', 404, 'TEACHER_NOT_FOUND');
+    }
+
+    const [enriched] = await this.attachEmailProjection(
+      [record],
+      options.includePlaintextEmail === true
+    );
+
+    const pendingSchedule = await this.teacherPriceScheduleMapper.findPendingByTeacherId(
+      teacherProfileId,
+      client
+    );
+    let pendingPriceSchedule: PendingTeacherPriceScheduleSummary | null = null;
+    if (pendingSchedule) {
+      const targetTier = await this.priceTierMapper.findById(
+        pendingSchedule.toPriceTierId,
+        client
+      );
+      pendingPriceSchedule = this.buildPendingPriceScheduleSummary(pendingSchedule, targetTier);
+    }
+
+    return {
+      ...enriched,
+      pendingPriceSchedule,
+    };
   }
 
   /**
@@ -2445,6 +2492,31 @@ export class TeacherService
       const { emailPlaintext: _ignoredPlaintext, ...rest } = item;
       return rest;
     });
+  }
+
+  /**
+   * Retrieves a single non-deleted teacher profile owned by the specified monitor,
+   * returning 404 if missing and 403 if assigned to another monitor.
+   */
+  async getMonitorTeacherById(
+    monitorProfileId: string,
+    teacherProfileId: string,
+    client?: PoolClient
+  ): Promise<MonitorTeacherListItemDto> {
+    const existing = await this.teacherProfileMapper.findById(teacherProfileId, client);
+    if (!existing) {
+      throw new ApiError('Teacher profile not found', 404, 'TEACHER_NOT_FOUND');
+    }
+    if (existing.monitorProfileId !== monitorProfileId) {
+      throw new ApiError(
+        'Cannot access a teacher not assigned to your monitor profile',
+        403,
+        'FORBIDDEN'
+      );
+    }
+    const [enriched] = await this.attachEmailProjection([existing], false);
+    const { emailPlaintext: _ignoredPlaintext, ...rest } = enriched;
+    return rest;
   }
 
   /**

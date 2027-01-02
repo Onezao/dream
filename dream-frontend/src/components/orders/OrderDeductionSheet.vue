@@ -344,9 +344,8 @@ function goToDirectedReverse(): void {
   if (!holder || !preview.value) return;
   closeSheet();
   void router.push({
-    path: `/${rolePrefix.value}/orders`,
+    path: `/${rolePrefix.value}/orders/transfer`,
     query: {
-      openTransfer: '1',
       fromStudentId: holder.studentProfileId,
       toStudentId: preview.value.originalStudentProfileId,
       sourceOrderId: preview.value.orderId,

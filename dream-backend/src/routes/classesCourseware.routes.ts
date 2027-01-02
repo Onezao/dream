@@ -155,6 +155,15 @@ export const classesCoursewareRoutes: FastifyPluginAsync<ClassesCoursewareRouteO
     controller.listClasses
   );
 
+  server.get(
+    '/classes/:id',
+    {
+      preHandler: [requireRole(['monitor', 'admin'])],
+      schema: { params: IdParamsSchema },
+    },
+    controller.getClassById
+  );
+
   server.post(
     '/classes',
     {
@@ -237,6 +246,15 @@ export const classesCoursewareRoutes: FastifyPluginAsync<ClassesCoursewareRouteO
       schema: { querystring: ListCoursewaresQuerySchema },
     },
     controller.listCoursewares
+  );
+
+  server.get(
+    '/coursewares/:id',
+    {
+      preHandler: [requireRole('admin')],
+      schema: { params: IdParamsSchema },
+    },
+    controller.getCoursewareById
   );
 
   server.post(

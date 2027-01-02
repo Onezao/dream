@@ -140,7 +140,9 @@ describe('M1B Teacher & Monitor Routes & Role Guards', () => {
       getClassinQrKeyForParent: jest.fn(),
       getSelfProfile: jest.fn(),
       listAdminTeachers: jest.fn(),
+      getAdminTeacherById: jest.fn(),
       listMonitorTeachers: jest.fn(),
+      getMonitorTeacherById: jest.fn(),
       lookupAccountByEmail: jest.fn(),
       assertMonitorActiveForWrite: jest.fn(),
       assertMonitorOwnsTeacher: jest.fn(),
@@ -2187,6 +2189,130 @@ describe('M1B Teacher & Monitor Routes & Role Guards', () => {
       });
       expect(normalAdminBoundRes.statusCode).toBe(403);
       expect(normalAdminBoundRes.json().code).toBe('TEACHER_PRICE_CHANGE_REQUIRES_PERMANENT_ADMIN');
+    });
+  });
+
+  describe('UI-T2 single-entity teacher detail routes', () => {
+    it('GET /admin/teachers/:id requires admin role, masks email for normal admin, and returns 404 when missing', async () => {
+      const monitorRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/admin/teachers/tchProf00001',
+        headers: authHeaders('accMonitor01'),
+      });
+      expect(monitorRes.statusCode).toBe(403);
+
+      const parentRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/admin/teachers/tchProf00001',
+        headers: authHeaders('accParent001'),
+      });
+      expect(parentRes.statusCode).toBe(403);
+
+      mockTeacherService.getAdminTeacherById.mockResolvedValueOnce({
+        id: 'tchProf00001',
+        displayName: 'Teacher A',
+        emailMasked: 'te***@example.com',
+        emailPlaintext: 'teacher@example.com',
+        photoKey: null,
+        videoKey: null,
+        galleryPhotos: [],
+        pendingPriceSchedule: null,
+      } as never);
+
+      const normalAdminRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/admin/teachers/tchProf00001',
+        headers: authHeaders('accNormalAdm'),
+      });
+      expect(normalAdminRes.statusCode).toBe(200);
+      expect(normalAdminRes.json().data.emailPlaintext).toBeNull();
+      expect(normalAdminRes.json().data.emailMasked).toBe('te***@example.com');
+
+      mockTeacherService.getAdminTeacherById.mockResolvedValueOnce({
+        id: 'tchProf00001',
+        displayName: 'Teacher A',
+        emailMasked: 'te***@example.com',
+        emailPlaintext: 'teacher@example.com',
+        photoKey: null,
+        videoKey: null,
+        galleryPhotos: [],
+        pendingPriceSchedule: null,
+      } as never);
+
+      const masterAdminRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/admin/teachers/tchProf00001',
+        headers: authHeaders('accAdmin0001'),
+      });
+      expect(masterAdminRes.statusCode).toBe(200);
+      expect(masterAdminRes.json().data.emailPlaintext).toBe('teacher@example.com');
+
+      mockTeacherService.getAdminTeacherById.mockRejectedValueOnce(
+        new ApiError('Teacher profile not found', 404, 'TEACHER_NOT_FOUND')
+      );
+      const notFoundRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/admin/teachers/tchMissing01',
+        headers: authHeaders('accAdmin0001'),
+      });
+      expect(notFoundRes.statusCode).toBe(404);
+      expect(notFoundRes.json().code).toBe('TEACHER_NOT_FOUND');
+    });
+
+    it('GET /monitor/teachers/:id requires monitor role, returns owned teacher, 403 for non-owner, and 404 when missing', async () => {
+      const parentRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/monitor/teachers/tchProf00001',
+        headers: authHeaders('accParent001'),
+      });
+      expect(parentRes.statusCode).toBe(403);
+
+      const teacherRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/monitor/teachers/tchProf00001',
+        headers: authHeaders('accTeacher01'),
+      });
+      expect(teacherRes.statusCode).toBe(403);
+
+      mockTeacherService.getMonitorTeacherById.mockResolvedValueOnce({
+        id: 'tchProf00001',
+        displayName: 'Teacher A',
+        emailMasked: 'te***@example.com',
+        photoKey: null,
+        videoKey: null,
+        galleryPhotos: [],
+      } as never);
+
+      const okRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/monitor/teachers/tchProf00001',
+        headers: authHeaders('accMonitor01'),
+      });
+      expect(okRes.statusCode).toBe(200);
+      expect(okRes.json().data.id).toBe('tchProf00001');
+      expect(okRes.json().data.emailPlaintext).toBeUndefined();
+
+      mockTeacherService.getMonitorTeacherById.mockRejectedValueOnce(
+        new ApiError('Cannot access a teacher not assigned to your monitor profile', 403, 'FORBIDDEN')
+      );
+      const forbiddenRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/monitor/teachers/tchOther0001',
+        headers: authHeaders('accMonitor01'),
+      });
+      expect(forbiddenRes.statusCode).toBe(403);
+      expect(forbiddenRes.json().code).toBe('FORBIDDEN');
+
+      mockTeacherService.getMonitorTeacherById.mockRejectedValueOnce(
+        new ApiError('Teacher profile not found', 404, 'TEACHER_NOT_FOUND')
+      );
+      const notFoundRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/monitor/teachers/tchMissing01',
+        headers: authHeaders('accMonitor01'),
+      });
+      expect(notFoundRes.statusCode).toBe(404);
+      expect(notFoundRes.json().code).toBe('TEACHER_NOT_FOUND');
     });
   });
 });

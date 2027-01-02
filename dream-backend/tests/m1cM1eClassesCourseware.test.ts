@@ -161,6 +161,7 @@ describe('M1C/M1E Group Classes, Courseware & Learning Progress Routes', () => {
     mockClassService = {
       listClasses: jest.fn(async () => []),
       getClassById: jest.fn(async (classId: string) => makeClassRecord({ id: classId })),
+      getClassDetailById: jest.fn(async (classId: string) => makeClassListItem({ id: classId })),
       createClass: jest.fn(async () => makeClassRecord({ id: 'cls000000001' })),
       updateClass: jest.fn(async (_actor, classId) => makeClassRecord({ id: classId })),
       archiveClass: jest.fn((actorAccountId, classId, traceId) =>
@@ -183,6 +184,7 @@ describe('M1C/M1E Group Classes, Courseware & Learning Progress Routes', () => {
 
     mockCoursewareService = {
       listCoursewares: jest.fn(async () => []),
+      getCoursewareById: jest.fn(),
       createCourseware: jest.fn(),
       updateCourseware: jest.fn(),
       toggleStatus: jest.fn(),
@@ -1038,6 +1040,144 @@ describe('M1C/M1E Group Classes, Courseware & Learning Progress Routes', () => {
       });
       expect(badRes.statusCode).toBe(400);
       expect(badRes.json()).toMatchObject({ code: 'STUDENT_NOT_ACTIVE_FOR_CLASS' });
+    });
+  });
+
+  describe('UI-T2 single-entity detail routes (GET /classes/:id & GET /coursewares/:id)', () => {
+    const parentHeaders = {
+      authorization: 'Bearer mock-parent-token',
+      'x-account-id': 'accParent001',
+      'x-roles': 'parent',
+    };
+    const teacherHeaders = {
+      authorization: 'Bearer mock-access-token',
+      'x-account-id': 'accTeacher01',
+      'x-roles': 'teacher',
+    };
+    const monitorAHeaders = {
+      authorization: 'Bearer mock-monitor-token',
+      'x-account-id': 'accMonitor01',
+      'x-roles': 'monitor',
+    };
+    const adminHeaders = {
+      authorization: 'Bearer mock-admin-token',
+      'x-account-id': 'accAdmin0001',
+      'x-roles': 'admin',
+    };
+
+    it('GET /classes/:id enforces admin/monitor role, returns enriched detail, 404 when missing, and 403 for non-owner monitor', async () => {
+      const parentRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/classes/cls000000001',
+        headers: parentHeaders,
+      });
+      expect(parentRes.statusCode).toBe(403);
+
+      const teacherRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/classes/cls000000001',
+        headers: teacherHeaders,
+      });
+      expect(teacherRes.statusCode).toBe(403);
+
+      const detail = makeClassListItem({
+        id: 'cls000000001',
+        monitorProfileId: 'monProf00001',
+        activeStudentCount: 2,
+        unscheduledCount: 1,
+        scheduledCount: 3,
+        remainingLessonCount: 4,
+      });
+      mockClassService.getClassById.mockResolvedValueOnce(
+        makeClassRecord({ id: 'cls000000001', monitorProfileId: 'monProf00001' })
+      );
+      mockClassService.getClassDetailById.mockResolvedValueOnce(detail);
+
+      const okRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/classes/cls000000001',
+        headers: monitorAHeaders,
+      });
+      expect(okRes.statusCode).toBe(200);
+      expect(okRes.json().data).toMatchObject({
+        id: 'cls000000001',
+        activeStudentCount: 2,
+        remainingLessonCount: 4,
+      });
+
+      mockClassService.getClassById.mockResolvedValueOnce(
+        makeClassRecord({ id: 'cls000000001', monitorProfileId: 'monProf00002' })
+      );
+      const crossMonitorRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/classes/cls000000001',
+        headers: monitorAHeaders,
+      });
+      expect(crossMonitorRes.statusCode).toBe(403);
+      expect(crossMonitorRes.json().code).toBe('FORBIDDEN');
+
+      mockClassService.getClassById.mockRejectedValueOnce(
+        new ApiError('Class not found', 404, 'CLASS_NOT_FOUND')
+      );
+      const notFoundRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/classes/clsMissing01',
+        headers: adminHeaders,
+      });
+      expect(notFoundRes.statusCode).toBe(404);
+      expect(notFoundRes.json().code).toBe('CLASS_NOT_FOUND');
+    });
+
+    it('GET /coursewares/:id requires admin role and returns 200 or 404 COURSEWARE_NOT_FOUND', async () => {
+      const monitorRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/coursewares/cw0000000001',
+        headers: monitorAHeaders,
+      });
+      expect(monitorRes.statusCode).toBe(403);
+
+      const parentRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/coursewares/cw0000000001',
+        headers: parentHeaders,
+      });
+      expect(parentRes.statusCode).toBe(403);
+
+      mockCoursewareService.getCoursewareById.mockResolvedValueOnce({
+        id: 'cw0000000001',
+        nameZh: '牛津阅读',
+        nameEn: 'Oxford Reading',
+        introZh: '',
+        introEn: '',
+        coverKey: null,
+        status: 'ACTIVE',
+        createdBy: 'accAdmin0001',
+        createdAt: new Date('2026-12-01T00:00:00Z'),
+        updatedAt: new Date('2026-12-01T00:00:00Z'),
+        deletedAt: null,
+      } as never);
+
+      const okRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/coursewares/cw0000000001',
+        headers: adminHeaders,
+      });
+      expect(okRes.statusCode).toBe(200);
+      expect(okRes.json().data).toMatchObject({
+        id: 'cw0000000001',
+        nameEn: 'Oxford Reading',
+      });
+
+      mockCoursewareService.getCoursewareById.mockRejectedValueOnce(
+        new ApiError('Courseware not found', 404, 'COURSEWARE_NOT_FOUND')
+      );
+      const notFoundRes = await app.inject({
+        method: 'GET',
+        url: '/api/dream/v1/coursewares/cwMissing001',
+        headers: adminHeaders,
+      });
+      expect(notFoundRes.statusCode).toBe(404);
+      expect(notFoundRes.json().code).toBe('COURSEWARE_NOT_FOUND');
     });
   });
 });

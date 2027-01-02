@@ -327,12 +327,18 @@ describe('Student Profile Frontend API, Route Guards & Visibility Rules', () => 
 
     it('StudentListView preserves card-qr-lightbox-img and opens DreamImagePreviewModal for student avatars', () => {
       const src = readView('students/StudentListView.vue');
+      const createSrc = readView('students/StudentCreateView.vue');
       expect(src).toContain('data-testid="card-qr-lightbox-img"');
       expect(src).toContain('DreamImagePreviewModal');
       expect(src).toContain('openAvatarPreview(avatarUrlMap[student.id], student.nickname)');
-      expect(src).toContain('openAvatarPreview(officialAvatarPreviewUrl');
       expect(src).not.toContain('fixed inset-0');
       expect(src).not.toContain('text-slate-400');
+
+      expect(createSrc).toContain('DreamImagePreviewModal');
+      expect(createSrc).toContain('openAvatarPreview(');
+      expect(createSrc).toContain('officialAvatarPreviewUrl');
+      expect(createSrc).not.toContain('fixed inset-0');
+      expect(createSrc).not.toContain('text-slate-400');
     });
 
     it('StudentDetailView triggers openQrLightbox on QR thumbnail click and StudentClassinQrField opens DreamImagePreviewModal', () => {
@@ -707,6 +713,10 @@ describe('Student Profile Frontend API, Route Guards & Visibility Rules', () => 
       path.resolve(__dirname, '../src/views/students/StudentListView.vue'),
       'utf8'
     );
+    const createSrc = fs.readFileSync(
+      path.resolve(__dirname, '../src/views/students/StudentCreateView.vue'),
+      'utf8'
+    );
     const detailSrc = fs.readFileSync(
       path.resolve(__dirname, '../src/views/students/StudentDetailView.vue'),
       'utf8'
@@ -718,9 +728,9 @@ describe('Student Profile Frontend API, Route Guards & Visibility Rules', () => 
     const apiSrc = fs.readFileSync(path.resolve(__dirname, '../src/api/students.ts'), 'utf8');
 
     it('keeps realName optional on the official create form while retaining the 32-character cap', () => {
-      expect(viewSrc).toContain(':maxlength="32"');
-      expect(viewSrc).toContain('v-model="officialForm.realName"');
-      expect(viewSrc).not.toContain('errors.realName =');
+      expect(createSrc).toContain(':maxlength="32"');
+      expect(createSrc).toContain('v-model="officialForm.realName"');
+      expect(createSrc).not.toContain('errors.realName =');
       expect(viewSrc).not.toContain('openEditOfficialModal');
       expect(viewSrc).not.toContain('card-staff-edit-btn');
       expect(viewSrc).not.toContain('preferredScheduleSlots');

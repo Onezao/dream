@@ -169,7 +169,7 @@
 | ID | 待办事项 | 影响 | 负责人 | 状态 | 备注 |
 |---|---|---|---|---|---|
 | UI-T1 | 按钮与筛选器组件样式统一规范落地 | 解决当前筛选按钮多样式不统一问题，对齐全站交互一致性 | 待定 | 未开始 | 2026-11-12 已在 [DESIGN.md](../DESIGN.md) §8.1 定义四级按钮层级与 `h-9` 横向分段筛选胶囊规范；待前端及原型按规范收口替换 |
-| UI-T2 | 单据详情页「去弹窗化」改造与弹窗边界收敛 | 消除复杂单据（M2A/M2B/M5A/M5B/M1C 等）在 Modal 中展示导致的滚动与层级混乱 | 待定 | 未开始 | 2026-11-12 已在 [DESIGN.md](../DESIGN.md) §8.2 确立 Modal / Bottom Sheet / Dedicated Page 三级承载矩阵；单据详情强制使用独立页面承载 |
+| UI-T2 | 单据详情页「去弹窗化」改造与弹窗边界收敛 | 消除复杂单据（M2A/M2B/M5A/M5B/M1C 等）与重度多字段表单在弹窗/抽屉中展示导致的滚动与层级混乱 | 待定 | ✅ 已完成（待提交） | 2026-11-12 已在 [DESIGN.md](../DESIGN.md) §8.2 确立三级承载矩阵（M2A/M5A/M5B 详情已独立页化）；2027-01-02 已完成 PRD V2 [ui_t2_dedicated_pages_and_forms.md](./prd/ui_t2_dedicated_pages_and_forms.md)、TDD V2 [ui_t2_dedicated_pages_and_forms.md](./tdd/ui_t2_dedicated_pages_and_forms.md) 及全栈 4 阶段 SDD 实施与独立复核（`APPROVED`，0 Critical / 0 Important / 2 Minor）：① 后端补齐 4 个只读单条详情 API（`GET /classes/:id`、`GET /coursewares/:id`、`GET /admin/teachers/:id`、`GET /monitor/teachers/:id`）；② 前端沉淀 `useUnsavedChangesGuard`（基线快照防回填误判）与 `DreamEntityErrorState`；③ 落地 8 项独立页改造（M2B 退款单详情、M1C 小班详情含隐私确认闭环、F1 新增/编辑购课单、F2 新增/编辑老师含 M1B-T5 修复、F3 家长正式/管理班长试课建档隔离、F4 新建/编辑小班、F5 课次划转、F6 课件表单与级别管理）及历史 query 兼容转发。验证通过：`dream-frontend` 88/88（1099 用例）+ `audit:ui` 7/7 + `build`；`dream-core` / `dream-backend` 目标套件与 `build` 通过；`docs:check` 通过。待 `npm run core:sync` 后提交 |
 
 ---
 
@@ -222,6 +222,20 @@
 | ID | 待办事项 | 影响 | 负责人 | 状态 | 备注 |
 |---|---|---|---|---|---|
 | SEC-T1 | 实现真实 `FileAccessGuardPort`：按 `resourceType + resourceId + key` 校验登录账号对私有对象的归属/角色权限 | 私有二维码、凭证等对象读取的越权防线；生产环境从「登录即可读」升级为按归属放行 | 待定 | ✅ 已完成 | 2026-12-21 收口完成：默认 `fallbackGuard` 已切为 `denyAllPrivateFileGuard`（未登记类型 Fail-Closed 返回 `403 FORBIDDEN_FILE_ACCESS`），并移除 `app.ts` 宽松 `authenticatedUserFileGuard` 导出；按业务确认将 `student_classin_qr`、`course_order`、`credit_deduction` 放宽至所有在职班长（`status !== 'RESIGNED'`）可读，其余 4 类维持原精细规则 |
+
+---
+
+## 代码与文档死链 / 冗余清理 (Dead Code & Dead Links Cleanup)
+
+来源：2027-01-02 全仓静态只读扫描（`dream-frontend` 195 文件 / 79 路由、`dream-core` 175 文件、`dream-backend` 60 文件、`dream-worker` 21 文件、88 份 Markdown）
+
+| ID | 待办事项 | 影响 | 负责人 | 状态 | 备注 |
+|---|---|---|---|---|---|
+| CLEAN-T1 | 清理完全零引用的 `.vue` 孤儿文件：[RoleWorkspaceLayout.vue](../dream-frontend/src/layouts/RoleWorkspaceLayout.vue)（`src` 与 `tests` 均 0 引用） | 减少无效布局文件干扰 | 待定 | 未开始 | 2027-01-02 扫描确认：仅存在于 `dream-frontend/src/layouts/`，全仓无任何 `import` 或测试引用；删除前需复核 `vite`/`tsconfig` 无隐式引用并跑 `build` + `audit:ui` |
+| CLEAN-T2 | 评估并清理仅被单测引用的 2 个前端文件：[StudentCreateModal.vue](../dream-frontend/src/components/StudentCreateModal.vue) 与 [utils/l3Sync/index.ts](../dream-frontend/src/utils/l3Sync/index.ts) | 清理废弃弹窗组件与未接线引擎，降低维护与测试负担 | 待定 | 未开始 | 2027-01-02 扫描确认：① `StudentCreateModal.vue` 在 `src/` 零引用，仅被 `tests/profileAvatarCopy.test.ts` 读取校验文案（UI-T2 完成 F3 独立建档页后需先迁移/移除该测试断言再删组件）；② `utils/l3Sync/index.ts`（`l3SyncEngine`）在 `src/` 零引用，仅被 `tests/l3SyncAndCache.test.ts` 引用，需确认是待接线底座还是已废弃后再决定保留或清理 |
+| CLEAN-T3 | 规范 `dream-core/src/__tests__/parentOpenClassService.test.ts` 位置 | 消除 `src/` 目录下混放测试文件（与 `dream-core/tests/unit/` 目录规范不一致） | 待定 | 未开始 | 2027-01-02 扫描确认：全仓仅该 1 个测试位于 `src/__tests__/`，需确认 Jest/Vitest 是否已执行并按工程规范评估迁至 `dream-core/tests/unit/` |
+| CLEAN-T4 | 修复 `docs/` 中 5 处 Markdown 相对死链 | 文档跳转可达性 | 待定 | 未开始 | 2027-01-02 扫描确认：① `docs/PRD_SLIMMING_PLAN.md` L79/L85 指向已删归档文件 `./prd/m1d_profile_messages.md`、`./prd/m3c_course_transfer.md`（建议改纯文本历史标注）；② `docs/prd/m0_pwa_install_and_update.md` L11/L189 与 `docs/tdd/m0_pwa_install_and_update.md` L12 误写 `../DESIGN.md`（正确相对路径应为 `../../DESIGN.md`） |
+| CLEAN-T5 | 核查 2 条静态无直链命中路由（`/teacher/classes`、`/teacher/coursewares`）及 UI-T2 收尾后复扫 | 确认是否存在孤儿路由或重构残留未引用状态/组件 | 待定 | 未开始 | 2027-01-02 扫描确认：79 条前端路由中代码内部跳转 **0 条硬编码死链**；`/teacher/classes` 与 `/teacher/coursewares` 无精确字符串跳转命中（需复核是否通过动态模板或外链使用）；另待主线 UI-T2 全部收口后重新执行一次死链/未引用文件复扫 |
 
 ---
 

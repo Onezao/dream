@@ -60,7 +60,7 @@ describe('M2B v2.1 order-scoped deductions frontend suite', () => {
     expect(source).toContain('data-testid="other-orders-future-warning"');
     expect(source).toContain('data-testid="reallocated-info-strip"');
     expect(source).toContain('data-testid="go-directed-reverse-btn"');
-    expect(source).toContain('openTransfer: \'1\'');
+    expect(source).toContain('path: `/${rolePrefix.value}/orders/transfer`');
     expect(source).toContain('data-testid="archived-fallback-panel"');
     expect(source).toContain('if (!res.canDeductNormal && res.archivedFallbackEligible)');
     expect(source).toContain("mode === 'ARCHIVED_REALLOCATED'");
@@ -95,18 +95,22 @@ describe('M2B v2.1 order-scoped deductions frontend suite', () => {
     expect(source).not.toContain('openCreateSheet');
   });
 
-  it('wires OrdersView refundableOnly filter to server, card note, openTransfer prefill, and reverse candidate lock', () => {
+  it('wires OrdersView refundableOnly filter to server, card note, and legacy openTransfer redirect', () => {
     const source = readSource('src/views/orders/OrdersView.vue');
     expect(source).toContain('hasRefundableUnscheduled: hasRefundableUnscheduled.value ? true : undefined');
     expect(source).toContain('studentProfileId: studentProfileIdFilter.value || undefined');
     expect(source).toContain('data-testid="filter-refundable-only-btn"');
     expect(source).toContain('data-testid="order-refundable-count-note"');
     expect(source).toContain("route.query.openTransfer === '1'");
-    expect(source).toContain('listReverseReallocationCandidates');
-    expect(source).toContain('sourceOrderId: candidate.orderId');
-    expect(source).toContain(':disabled="isTransferLockedByCandidate"');
-    expect(source).toContain('data-testid="submit-transfer-btn"');
+    expect(source).toContain('router.replace({ path: `/${rolePrefix.value}/orders/transfer`, query: nextQuery })');
     expect(source).toContain(':disabled="isOffline"');
+
+    const transferSource = readSource('src/views/orders/OrderTransferView.vue');
+    expect(transferSource).toContain('listReverseReallocationCandidates');
+    expect(transferSource).toContain('sourceOrderId: candidate.orderId');
+    expect(transferSource).toContain(':disabled="isTransferLockedByCandidate"');
+    expect(transferSource).toContain('data-testid="submit-transfer-btn"');
+    expect(transferSource).toContain(':disabled="isOffline"');
   });
 
   it('wires StudentDetailView refundable orders shortcut to /(admin|monitor)/orders?studentProfileId=...&refundableOnly=1', () => {

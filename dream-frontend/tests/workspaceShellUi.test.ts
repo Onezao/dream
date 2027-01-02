@@ -363,7 +363,7 @@ describe('Workspace Shell UI Contracts', () => {
         '/admin/deductions',
         '/admin/operation-records',
         '/scheduling/availability',
-        '/admin/orders?create=1',
+        '/admin/orders/new',
         '/finance/salary-reports',
         '/admin/coursewares',
       ]);

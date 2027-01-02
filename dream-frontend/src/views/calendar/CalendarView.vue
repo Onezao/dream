@@ -2694,8 +2694,7 @@ function handleRenewalSubmit(): void {
   // so a later normal draft cannot inherit renewal state.
   calendarStore.clearDraft();
   void router.push({
-    path: renewalOrdersPath(),
-    query: { editOrderId: context.orderId },
+    path: `${renewalOrdersPath()}/${context.orderId}/edit`,
   });
 }
 
@@ -2708,8 +2707,7 @@ function handleRenewalBack(): void {
   calendarStore.clearDraft();
   if (context) {
     void router.push({
-      path: renewalOrdersPath(),
-      query: { editOrderId: context.orderId },
+      path: `${renewalOrdersPath()}/${context.orderId}/edit`,
     });
   }
 }

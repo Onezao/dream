@@ -190,6 +190,15 @@ export const staffRoutes: FastifyPluginAsync<StaffRouteOptions> = async (
     controller.listAdminTeachers
   );
 
+  server.get(
+    '/admin/teachers/:id',
+    {
+      preHandler: [requireRole('admin')],
+      schema: { params: IdParamsSchema },
+    },
+    controller.getAdminTeacherById
+  );
+
   server.post(
     '/admin/teachers/lookup',
     {
@@ -316,6 +325,15 @@ export const staffRoutes: FastifyPluginAsync<StaffRouteOptions> = async (
       preHandler: [requireRole('monitor')],
     },
     controller.listMonitorTeachers
+  );
+
+  server.get(
+    '/monitor/teachers/:id',
+    {
+      preHandler: [requireRole('monitor')],
+      schema: { params: IdParamsSchema },
+    },
+    controller.getMonitorTeacherById
   );
 
   server.post(

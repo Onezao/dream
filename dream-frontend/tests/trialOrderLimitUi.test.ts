@@ -106,12 +106,17 @@ describe('Trial order max lessons dynamic UI & error interpolation', () => {
     const ordersSource = fs.readFileSync(ordersViewPath, 'utf-8');
     const sheetSource = fs.readFileSync(renewalEditSheetPath, 'utf-8');
 
-    it('wires live trialOrderMaxLessons in OrdersView without LocalStorage persistence', () => {
+    it('wires live trialOrderMaxLessons in OrdersView and OrderCreateView without LocalStorage persistence', () => {
+      const orderCreateSource = fs.readFileSync(
+        path.resolve(__dirname, '../src/views/orders/OrderCreateView.vue'),
+        'utf-8'
+      );
       expect(ordersSource).toContain('fetchOrderOperationalLimits');
-      expect(ordersSource).toContain("t('orders.trialRestrictionHint', { max: trialOrderMaxLessons })");
       expect(ordersSource).toContain(':trial-order-max-lessons="trialOrderMaxLessons"');
       expect(ordersSource).not.toContain('localStorage');
       expect(ordersSource).not.toContain('indexedDB');
+      expect(orderCreateSource).toContain('fetchOrderOperationalLimits');
+      expect(orderCreateSource).toContain("t('orders.trialRestrictionHint', { max: trialOrderMaxLessons })");
     });
 
     it('wires effectiveTrialOrderMaxLessons in RenewalOrderEditSheet with OrderDetailView fallback fetch', () => {

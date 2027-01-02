@@ -3110,4 +3110,138 @@ describe('M1C & M1E L2 Services, Privacy Scanner & ClassDissolveWorkflow', () =>
       expect(harness.m4NotificationPort?.flushPostCommit).not.toHaveBeenCalled();
     });
   });
+
+  describe('UI-T2 single-entity detail queries (ClassService & CoursewareService)', () => {
+    it('returns enriched group class detail matching listClasses projection', async () => {
+      const record = {
+        id: 'clsDetail001',
+        name: 'Reading Club',
+        shortName: 'RC-1',
+        monitorProfileId: 'monProf00001',
+        teacherProfileId: 'tchProf00001',
+        maxStudents: 4,
+        feePointsPerLesson: 50,
+        status: 'ACTIVE' as const,
+        hasEverOrdered: true,
+        firstScheduledAt: null,
+        autoRenewalPaused: false,
+        dissolveReason: null,
+        dissolveDisposition: null,
+        dissolveRemark: null,
+        dissolvedAt: null,
+        archivedAt: null,
+        createdBy: 'accMonitor01',
+        createdAt: new Date('2026-12-01T00:00:00Z'),
+        updatedAt: new Date('2026-12-01T00:00:00Z'),
+        deletedAt: null,
+      };
+
+      const classMapper = {
+        findById: jest.fn().mockResolvedValue(record),
+        listByFilter: jest.fn().mockResolvedValue([record]),
+      } as unknown as jest.Mocked<ClassMapper>;
+      const classStudentMapper = {
+        countActiveByClassIds: jest.fn().mockResolvedValue(new Map([['clsDetail001', 3]])),
+      } as unknown as jest.Mocked<ClassStudentMapper>;
+      const learningProgressMapper = {
+        listActiveByTargets: jest.fn().mockResolvedValue([
+          {
+            id: 'lp0000000001',
+            targetType: 'CLASS',
+            targetId: 'clsDetail001',
+            coursewareId: 'cw0000000001',
+            currentLevelId: 'lvl000000001',
+            processNote: 'Unit 2 completed well',
+          },
+        ]),
+      } as unknown as jest.Mocked<LearningProgressMapper>;
+      const timeslotMapper = {
+        countLessonSummaryByClasses: jest
+          .fn()
+          .mockResolvedValue(new Map([['clsDetail001', { unscheduledCount: 2, scheduledCount: 5 }]])),
+      } as unknown as jest.Mocked<TimeslotMapper>;
+      const coursewareMapper = {
+        listAll: jest
+          .fn()
+          .mockResolvedValue([{ id: 'cw0000000001', nameZh: '牛津阅读', nameEn: 'Oxford Reading' }]),
+      } as unknown as jest.Mocked<CoursewareMapper>;
+      const coursewareLevelMapper = {
+        findByIds: jest
+          .fn()
+          .mockResolvedValue(new Map([['lvl000000001', { id: 'lvl000000001', nameEn: 'Level 2' }]])),
+      } as unknown as jest.Mocked<CoursewareLevelMapper>;
+
+      const { db } = createMockDb();
+      const service = new ClassService({
+        db,
+        classMapper,
+        classStudentMapper,
+        learningProgressMapper,
+        timeslotMapper,
+        coursewareMapper,
+        coursewareLevelMapper,
+      });
+
+      const detail = await service.getClassDetailById('clsDetail001');
+      expect(detail).toMatchObject({
+        id: 'clsDetail001',
+        activeStudentCount: 3,
+        unscheduledCount: 2,
+        scheduledCount: 5,
+        remainingLessonCount: 7,
+        activeCoursewares: [
+          {
+            coursewareId: 'cw0000000001',
+            nameZh: '牛津阅读',
+            nameEn: 'Oxford Reading',
+            currentLevelId: 'lvl000000001',
+            levelNameEn: 'Level 2',
+            processNoteExcerpt: 'Unit 2 completed well',
+          },
+        ],
+      });
+    });
+
+    it('throws 404 CLASS_NOT_FOUND when class does not exist or is soft-deleted', async () => {
+      const classMapper = {
+        findById: jest.fn().mockResolvedValue(null),
+      } as unknown as jest.Mocked<ClassMapper>;
+      const { db } = createMockDb();
+      const service = new ClassService({ db, classMapper });
+
+      await expect(service.getClassDetailById('clsMissing01')).rejects.toMatchObject({
+        statusCode: 404,
+        errorCode: 'CLASS_NOT_FOUND',
+      });
+    });
+
+    it('returns courseware by id and throws 404 COURSEWARE_NOT_FOUND when missing', async () => {
+      const cwRecord = {
+        id: 'cw0000000001',
+        nameZh: '自然拼读',
+        nameEn: 'Phonics',
+        introZh: 'Intro ZH',
+        introEn: 'Intro EN',
+        coverKey: null,
+        status: 'ACTIVE' as const,
+        createdBy: 'accAdmin0001',
+        createdAt: new Date('2026-12-01T00:00:00Z'),
+        updatedAt: new Date('2026-12-01T00:00:00Z'),
+        deletedAt: null,
+      };
+      const coursewareMapper = {
+        findById: jest.fn().mockResolvedValueOnce(cwRecord).mockResolvedValueOnce(null),
+      } as unknown as jest.Mocked<CoursewareMapper>;
+      const { db } = createMockDb();
+      const service = new CoursewareService({ db, coursewareMapper });
+
+      const found = await service.getCoursewareById('cw0000000001');
+      expect(found).toEqual(cwRecord);
+
+      await expect(service.getCoursewareById('cwMissing001')).rejects.toMatchObject({
+        statusCode: 404,
+        errorCode: 'COURSEWARE_NOT_FOUND',
+      });
+    });
+  });
 });

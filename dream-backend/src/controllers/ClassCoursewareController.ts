@@ -203,6 +203,13 @@ export class ClassCoursewareController {
     return reply.status(200).send({ data });
   };
 
+  getClassById = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    const { id } = request.params as { id: string };
+    await this.assertClassAccess(request, id);
+    const data = await this.classService.getClassDetailById(id);
+    return reply.status(200).send({ data });
+  };
+
   createClass = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
     const user = this.getAuthenticatedUser(request);
     const body = request.body as CreateGroupClassInput;
@@ -313,6 +320,12 @@ export class ClassCoursewareController {
       ? query.status ?? null
       : 'ACTIVE';
     const data = await this.coursewareService.listCoursewares(statusFilter);
+    return reply.status(200).send({ data });
+  };
+
+  getCoursewareById = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    const { id } = request.params as { id: string };
+    const data = await this.coursewareService.getCoursewareById(id);
     return reply.status(200).send({ data });
   };
 

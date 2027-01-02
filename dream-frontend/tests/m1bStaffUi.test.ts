@@ -577,7 +577,7 @@ describe('M1B Staff Frontend API, Route Guards & 768px WebP Upload', () => {
 
     it('uses the lossless helper for teacher ClassIn QR while photos stay on the 768px WebP path', () => {
       const teacherSource = fs.readFileSync(
-        path.resolve(__dirname, '../src/views/staff/TeacherDirectoryView.vue'),
+        path.resolve(__dirname, '../src/views/staff/TeacherFormView.vue'),
         'utf8'
       );
       expect(teacherSource).toContain("uploadOriginalImageAsset(file, 'teacher_classin_qr', file.name)");
@@ -714,6 +714,10 @@ describe('M1B Staff Frontend API, Route Guards & 768px WebP Upload', () => {
       path.resolve(__dirname, '../src/views/staff/TeacherDirectoryView.vue'),
       'utf8'
     );
+    const teacherFormSource = fs.readFileSync(
+      path.resolve(__dirname, '../src/views/staff/TeacherFormView.vue'),
+      'utf8'
+    );
     const staffApiSource = fs.readFileSync(
       path.resolve(__dirname, '../src/api/staff.ts'),
       'utf8'
@@ -741,16 +745,19 @@ describe('M1B Staff Frontend API, Route Guards & 768px WebP Upload', () => {
       expect(staffApiSource).toContain('photoUrl?: string | null;');
       expect(teacherViewSource).toContain("from '../../components/ui'");
       expect(teacherViewSource).toContain('<DreamImagePreviewModal');
-      expect(teacherViewSource).toContain('galleryPhotosDraft');
-      expect(teacherViewSource).toContain('galleryPhotos: galleryPhotosPayload');
-      expect(teacherViewSource).toContain('galleryPhotosDraft.length >= 6');
-      expect(teacherViewSource).toContain('removeGalleryPhoto(');
+      expect(teacherFormSource).toContain('<DreamImagePreviewModal');
+      expect(teacherFormSource).toContain('galleryPhotosDraft');
+      expect(teacherFormSource).toContain('galleryPhotos: galleryPhotosPayload');
+      expect(teacherFormSource).toContain('galleryPhotosDraft.length >= 6');
+      expect(teacherFormSource).toContain('removeGalleryPhoto(');
       expect(teacherViewSource).toContain('resolveTeacherGalleryItems(');
+      expect(teacherFormSource).toContain('resolveTeacherGalleryItems(');
       expect(teacherViewSource).toContain('resolveTeacherPrimaryPhotoUrl(');
       expect(teacherViewSource).toContain('openTeacherGalleryPreview(');
-      expect(teacherViewSource).toContain('openEditGalleryPreview(');
+      expect(teacherFormSource).toContain('openEditGalleryPreview(');
       expect(teacherViewSource).toContain("resourceType: 'teacher_classin_qr'");
-      expect(teacherViewSource).toContain('qrRestoreToken');
+      expect(teacherFormSource).toContain("resourceType: 'teacher_classin_qr'");
+      expect(teacherFormSource).toContain('qrRestoreToken');
       expect(teacherViewSource).toContain("t('staff.viewClassinQr')");
     });
 
@@ -874,8 +881,8 @@ describe('M1B Staff Frontend API, Route Guards & 768px WebP Upload', () => {
       expect(teacherViewSource).toContain("status === 'HANDOVER_FROZEN'");
       expect(teacherViewSource).toContain("t('staff.handoverFrozenBanner')");
       expect(teacherViewSource).toContain("viewMode === 'admin' || viewMode === 'monitor'");
-      expect(teacherViewSource).toContain('createMonitorTeacher(');
-      expect(teacherViewSource).toContain("t('staff.monitorCreateNoAccountHint')");
+      expect(teacherFormSource).toContain('createMonitorTeacher(');
+      expect(teacherFormSource).toContain("t('staff.monitorCreateNoAccountHint')");
       expect(teacherViewSource).toContain("teacher.status !== 'RESIGNED'");
       expect(teacherViewSource).toContain(':disabled="isMonitorFrozen"');
       expect(availabilityViewSource).toContain('getMonitorTeacherWeeklyTemplate(');
@@ -1076,6 +1083,10 @@ describe('M1B Staff Frontend API, Route Guards & 768px WebP Upload', () => {
       path.resolve(__dirname, '../src/views/staff/TeacherDirectoryView.vue'),
       'utf8'
     );
+    const teacherFormSource = fs.readFileSync(
+      path.resolve(__dirname, '../src/views/staff/TeacherFormView.vue'),
+      'utf8'
+    );
     const staffApiSource = fs.readFileSync(
       path.resolve(__dirname, '../src/api/staff.ts'),
       'utf8'
@@ -1186,23 +1197,27 @@ describe('M1B Staff Frontend API, Route Guards & 768px WebP Upload', () => {
     });
 
     it('wires the edit form video upload control, 50MB/WebM validation, hint and payload persistence', () => {
-      expect(teacherViewSource).toContain('videoKey: null as string | null');
-      expect(teacherViewSource).toContain('accept="video/mp4"');
-      expect(teacherViewSource).toContain('@change="handleVideoSelected"');
-      expect(teacherViewSource).toContain('uploadTeacherVideoAsset(');
-      expect(teacherViewSource).toContain('VideoUploadValidationError');
-      expect(teacherViewSource).toContain("t('staff.videoUploadInvalid')");
-      expect(teacherViewSource).toContain("t('staff.videoUploadTooLarge')");
-      expect(teacherViewSource).toContain("t('staff.videoIphoneHint')");
-      expect(teacherViewSource).toContain('function removeVideo');
-      expect(teacherViewSource).toContain('removeVideo');
-      expect(teacherViewSource).toContain('videoPreviewUrl');
+      const teacherFormSource = fs.readFileSync(
+        path.resolve(__dirname, '../src/views/staff/TeacherFormView.vue'),
+        'utf8'
+      );
+      expect(teacherFormSource).toContain('videoKey: null as string | null');
+      expect(teacherFormSource).toContain('accept="video/mp4"');
+      expect(teacherFormSource).toContain('@change="handleVideoSelected"');
+      expect(teacherFormSource).toContain('uploadTeacherVideoAsset(');
+      expect(teacherFormSource).toContain('VideoUploadValidationError');
+      expect(teacherFormSource).toContain("t('staff.videoUploadInvalid')");
+      expect(teacherFormSource).toContain("t('staff.videoUploadTooLarge')");
+      expect(teacherFormSource).toContain("t('staff.videoIphoneHint')");
+      expect(teacherFormSource).toContain('function removeVideo');
+      expect(teacherFormSource).toContain('removeVideo');
+      expect(teacherFormSource).toContain('videoPreviewUrl');
+      expect(teacherFormSource).toContain('videoKey: teacher.videoKey ?? null');
       expect(teacherViewSource).toContain('function openEditTeacher');
-      expect(teacherViewSource).toContain('videoKey: teacher.videoKey ?? null');
 
-      const saveStart = teacherViewSource.indexOf('async function saveTeacher');
-      const saveEnd = teacherViewSource.indexOf('function openTeacherWeekSchedule');
-      const saveSection = teacherViewSource.slice(saveStart, saveEnd);
+      const saveStart = teacherFormSource.indexOf('async function saveTeacher');
+      const saveEnd = teacherFormSource.indexOf('watch(');
+      const saveSection = teacherFormSource.slice(saveStart, saveEnd);
       expect(saveSection).toContain('updateMonitorTeacher(');
       expect(saveSection).toContain('updateAdminTeacher(');
       expect(saveSection).toContain('createMonitorTeacher(');
@@ -1342,29 +1357,38 @@ describe('M1B Staff Frontend API, Route Guards & 768px WebP Upload', () => {
       expect(assignIdx).toBeGreaterThan(resetPlayingIdx);
       expect(assignIdx).toBeGreaterThan(resetErrorIdx);
 
-      const videoHandler = teacherViewSource.slice(
-        teacherViewSource.indexOf('async function handleVideoSelected'),
-        teacherViewSource.indexOf('function removeVideo')
+      const teacherFormSource = fs.readFileSync(
+        path.resolve(__dirname, '../src/views/staff/TeacherFormView.vue'),
+        'utf8'
+      );
+      const videoHandler = teacherFormSource.slice(
+        teacherFormSource.indexOf('async function handleVideoSelected'),
+        teacherFormSource.indexOf('function removeVideo')
       );
       expect(videoHandler).toContain('videoUploadToken += 1');
       expect(videoHandler).toContain('const currentToken = videoUploadToken');
       expect(videoHandler).toContain('const expectedTeacherId = editingTeacherId.value');
       expect(videoHandler).toContain('currentToken !== videoUploadToken');
-      expect(videoHandler).toContain('!showTeacherModal.value');
+      expect(videoHandler).toContain('!isAlive');
       expect(videoHandler).toContain('editingTeacherId.value !== expectedTeacherId');
       expect(videoHandler).toContain('revokeIfBlobUrl(previewUrl)');
 
-      const closeWatch = teacherViewSource.slice(
-        teacherViewSource.indexOf('watch(showTeacherModal'),
-        teacherViewSource.indexOf('onMounted(')
+      const unmountHook = teacherFormSource.slice(
+        teacherFormSource.indexOf('onUnmounted('),
+        teacherFormSource.indexOf('</script>')
       );
-      expect(closeWatch).toContain('videoUploadToken += 1');
+      expect(unmountHook).toContain('videoUploadToken += 1');
+      expect(unmountHook).toContain('isAlive = false');
     });
   });
 
   describe('Album Controls, Weekly Template Copy, Default Sorting & MINE Filter', () => {
     const teacherViewSource = fs.readFileSync(
       path.resolve(__dirname, '../src/views/staff/TeacherDirectoryView.vue'),
+      'utf8'
+    );
+    const teacherFormSource = fs.readFileSync(
+      path.resolve(__dirname, '../src/views/staff/TeacherFormView.vue'),
       'utf8'
     );
     const i18nSource = fs.readFileSync(
@@ -1382,26 +1406,26 @@ describe('M1B Staff Frontend API, Route Guards & 768px WebP Upload', () => {
     );
 
     it('sets a primary avatar from thumbnail or set-primary control and shows the primary badge', () => {
-      const setterSection = teacherViewSource.slice(
-        teacherViewSource.indexOf('function setPrimaryGalleryPhoto'),
-        teacherViewSource.indexOf('function moveGalleryPhoto')
+      const setterSection = teacherFormSource.slice(
+        teacherFormSource.indexOf('function setPrimaryGalleryPhoto'),
+        teacherFormSource.indexOf('function moveGalleryPhoto')
       );
       expect(setterSection).toContain('galleryPhotosDraft.value.some((item) => item.key === key)');
       expect(setterSection).toContain('teacherForm.value.photoKey = key;');
 
-      expect(teacherViewSource).toContain('function isPrimaryGalleryPhoto');
-      expect(teacherViewSource).toContain('isPrimaryGalleryPhoto(photo.key)');
-      expect(teacherViewSource).toContain("t('staff.primaryPhotoBadge')");
-      expect(teacherViewSource).toContain("t('staff.setPrimaryPhoto')");
-      expect(teacherViewSource.match(/setPrimaryGalleryPhoto\(photo\.key\)/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
+      expect(teacherFormSource).toContain('function isPrimaryGalleryPhoto');
+      expect(teacherFormSource).toContain('isPrimaryGalleryPhoto(photo.key)');
+      expect(teacherFormSource).toContain("t('staff.primaryPhotoBadge')");
+      expect(teacherFormSource).toContain("t('staff.setPrimaryPhoto')");
+      expect(teacherFormSource.match(/setPrimaryGalleryPhoto\(photo\.key\)/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
 
-      const openEditSection = teacherViewSource.slice(
-        teacherViewSource.indexOf('function openEditTeacher'),
-        teacherViewSource.indexOf('async function handleLookupTeacherEmail')
+      const initSection = teacherFormSource.slice(
+        teacherFormSource.indexOf('async function initForm'),
+        teacherFormSource.indexOf('async function handleLookupTeacherEmail')
       );
-      expect(openEditSection).toContain('teacher.photoKey &&');
-      expect(openEditSection).toContain('galleryPhotosDraft.value.some((item) => item.key === teacher.photoKey)');
-      expect(openEditSection).toContain('photoKey: initialPrimaryPhotoKey');
+      expect(initSection).toContain('teacher.photoKey &&');
+      expect(initSection).toContain('galleryPhotosDraft.value.some((item) => item.key === teacher.photoKey)');
+      expect(initSection).toContain('photoKey: initialPrimaryPhotoKey');
 
       for (const key of ['primaryPhotoBadge', 'setPrimaryPhoto', 'previewPhoto']) {
         expect(zhStaff).toContain(`${key}:`);
@@ -1413,9 +1437,9 @@ describe('M1B Staff Frontend API, Route Guards & 768px WebP Upload', () => {
     });
 
     it('reorders gallery photos with end-disabled move controls and persists sortOrder', () => {
-      const moveSection = teacherViewSource.slice(
-        teacherViewSource.indexOf('function moveGalleryPhoto'),
-        teacherViewSource.indexOf('function removeGalleryPhoto')
+      const moveSection = teacherFormSource.slice(
+        teacherFormSource.indexOf('function moveGalleryPhoto'),
+        teacherFormSource.indexOf('function removeGalleryPhoto')
       );
       expect(moveSection).toContain('const next = [...galleryPhotosDraft.value];');
       expect(moveSection).toContain('const [moved] = next.splice(index, 1);');
@@ -1423,14 +1447,14 @@ describe('M1B Staff Frontend API, Route Guards & 768px WebP Upload', () => {
       expect(moveSection).toContain('galleryPhotosDraft.value = next;');
       expect(moveSection).not.toContain('teacherForm.value.photoKey');
 
-      expect(teacherViewSource).toContain('@click="moveGalleryPhoto(idx, -1)"');
-      expect(teacherViewSource).toContain('@click="moveGalleryPhoto(idx, 1)"');
-      expect(teacherViewSource).toContain(':disabled="idx === 0"');
-      expect(teacherViewSource).toContain(':disabled="idx === galleryPhotosDraft.length - 1"');
+      expect(teacherFormSource).toContain('@click="moveGalleryPhoto(idx, -1)"');
+      expect(teacherFormSource).toContain('@click="moveGalleryPhoto(idx, 1)"');
+      expect(teacherFormSource).toContain(':disabled="idx === 0"');
+      expect(teacherFormSource).toContain(':disabled="idx === galleryPhotosDraft.length - 1"');
 
-      const saveSection = teacherViewSource.slice(
-        teacherViewSource.indexOf('async function saveTeacher'),
-        teacherViewSource.indexOf('function openTeacherWeekSchedule')
+      const saveSection = teacherFormSource.slice(
+        teacherFormSource.indexOf('async function saveTeacher'),
+        teacherFormSource.indexOf('watch(')
       );
       expect(saveSection).toContain('teacherForm.value.photoKey &&');
       expect(saveSection).toContain(
@@ -1447,9 +1471,9 @@ describe('M1B Staff Frontend API, Route Guards & 768px WebP Upload', () => {
     });
 
     it('promotes the first remaining photo only when deleting the current primary', () => {
-      const removeSection = teacherViewSource.slice(
-        teacherViewSource.indexOf('function removeGalleryPhoto'),
-        teacherViewSource.indexOf('async function handlePhotoSelected')
+      const removeSection = teacherFormSource.slice(
+        teacherFormSource.indexOf('function removeGalleryPhoto'),
+        teacherFormSource.indexOf('async function handlePhotoSelected')
       );
       expect(removeSection).toContain(
         'const wasPrimary = teacherForm.value.photoKey === target.key;'
@@ -1461,9 +1485,9 @@ describe('M1B Staff Frontend API, Route Guards & 768px WebP Upload', () => {
     });
 
     it('retains an explicitly chosen primary when adding photos and defaults only when missing', () => {
-      const addSection = teacherViewSource.slice(
-        teacherViewSource.indexOf('async function handlePhotoSelected'),
-        teacherViewSource.indexOf('async function handleClassinQrSelected')
+      const addSection = teacherFormSource.slice(
+        teacherFormSource.indexOf('async function handlePhotoSelected'),
+        teacherFormSource.indexOf('async function handleClassinQrSelected')
       );
       expect(addSection).toContain(
         'galleryPhotosDraft.value = [...galleryPhotosDraft.value, { key, previewUrl }];'
@@ -1527,7 +1551,7 @@ describe('M1B Staff Frontend API, Route Guards & 768px WebP Upload', () => {
 
       const filteredSection = teacherViewSource.slice(
         teacherViewSource.indexOf('const filteredStaffTeachers'),
-        teacherViewSource.indexOf('// Teacher form modal')
+        teacherViewSource.indexOf('const parentVideoPlaying')
       );
       expect(filteredSection).toContain('return filtered.slice().sort(compareStaffTeachers);');
       expect(filteredSection).not.toContain('staffTeachers.value.sort(');
@@ -1564,9 +1588,9 @@ describe('M1B Staff Frontend API, Route Guards & 768px WebP Upload', () => {
       expect(optionsSection).toContain("{ value: 'PLATFORM', label: t('staff.platformDirect') }");
       expect(optionsSection).toContain('.filter((monitor) => !monitor.isPlatformDirect)');
 
-      const selectOptionsSection = teacherViewSource.slice(
-        teacherViewSource.indexOf('const monitorSelectOptions'),
-        teacherViewSource.indexOf('const filteredStaffTeachers')
+      const selectOptionsSection = teacherFormSource.slice(
+        teacherFormSource.indexOf('const monitorSelectOptions'),
+        teacherFormSource.indexOf('const priceTierSelectOptions')
       );
       expect(selectOptionsSection).not.toContain("value: ''");
       expect(selectOptionsSection).toContain('.sort((a, b) => (a.isPlatformDirect ? 0 : 1) - (b.isPlatformDirect ? 0 : 1))');
@@ -1576,7 +1600,7 @@ describe('M1B Staff Frontend API, Route Guards & 768px WebP Upload', () => {
 
       const filteredSection = teacherViewSource.slice(
         teacherViewSource.indexOf('const filteredStaffTeachers'),
-        teacherViewSource.indexOf('// Teacher form modal')
+        teacherViewSource.indexOf('const parentVideoPlaying')
       );
       expect(filteredSection).toContain(
         "selectedMonitorFilter.value === 'MINE' && !isOwnMonitorTeacher(teacher)"
@@ -1589,9 +1613,9 @@ describe('M1B Staff Frontend API, Route Guards & 768px WebP Upload', () => {
       );
       expect(filteredSection).toContain('teacher.monitorProfileId !== selectedMonitorFilter.value');
 
-      const saveSection = teacherViewSource.slice(
-        teacherViewSource.indexOf('async function saveTeacher'),
-        teacherViewSource.indexOf('function openTeacherWeekSchedule')
+      const saveSection = teacherFormSource.slice(
+        teacherFormSource.indexOf('async function saveTeacher'),
+        teacherFormSource.indexOf('watch(')
       );
       expect(saveSection).not.toContain('monitorProfileId: teacherForm.value.monitorProfileId || null');
 
@@ -1627,6 +1651,10 @@ describe('M1B Staff Frontend API, Route Guards & 768px WebP Upload', () => {
   describe('M1B-T4/T5 Monitor Filter Drawer & Email Lookup State', () => {
     const teacherViewSource = fs.readFileSync(
       path.resolve(__dirname, '../src/views/staff/TeacherDirectoryView.vue'),
+      'utf8'
+    );
+    const teacherFormSource = fs.readFileSync(
+      path.resolve(__dirname, '../src/views/staff/TeacherFormView.vue'),
       'utf8'
     );
     const i18nSource = fs.readFileSync(
@@ -1703,9 +1731,13 @@ describe('M1B Staff Frontend API, Route Guards & 768px WebP Upload', () => {
     });
 
     it('clears stale lookup results before each request and surfaces lookup errors under the email input', () => {
-      const lookupSection = teacherViewSource.slice(
-        teacherViewSource.indexOf('async function handleLookupTeacherEmail'),
-        teacherViewSource.indexOf('function isPrimaryGalleryPhoto')
+      const teacherFormSource = fs.readFileSync(
+        path.resolve(__dirname, '../src/views/staff/TeacherFormView.vue'),
+        'utf8'
+      );
+      const lookupSection = teacherFormSource.slice(
+        teacherFormSource.indexOf('async function handleLookupTeacherEmail'),
+        teacherFormSource.indexOf('function isPrimaryGalleryPhoto')
       );
       const requestIdx = lookupSection.indexOf('await lookupTeacherAccountByEmail(email)');
       const clearResultIdx = lookupSection.indexOf('teacherLookupResult.value = null;');
@@ -1721,30 +1753,25 @@ describe('M1B Staff Frontend API, Route Guards & 768px WebP Upload', () => {
       expect(lookupSection).toContain("rawSummary === 'Failed to fetch'");
       expect(lookupSection).toContain("rawSummary === 'Load failed'");
       expect(lookupSection).toContain('isGenericSummary ? t(\'staff.lookupFailed\') : rawSummary');
-      expect(lookupSection).not.toContain('teacherModalError.value = message');
+      expect(lookupSection).not.toContain('formError.value = message');
 
-      const createSection = teacherViewSource.slice(
-        teacherViewSource.indexOf('function openCreateTeacher'),
-        teacherViewSource.indexOf('function openEditTeacher')
+      const initSection = teacherFormSource.slice(
+        teacherFormSource.indexOf('async function initForm'),
+        teacherFormSource.indexOf('async function handleLookupTeacherEmail')
       );
-      const editSection = teacherViewSource.slice(
-        teacherViewSource.indexOf('function openEditTeacher'),
-        teacherViewSource.indexOf('async function handleLookupTeacherEmail')
-      );
-      expect(createSection).toContain("teacherLookupError.value = '';");
-      expect(editSection).toContain("teacherLookupError.value = '';");
+      expect(initSection).toContain("teacherLookupError.value = '';");
 
-      const emailWatch = teacherViewSource.slice(
-        teacherViewSource.indexOf('() => teacherForm.value.accountEmail'),
-        teacherViewSource.indexOf('watch(monitorFilterSelectOptions')
+      const emailWatch = teacherFormSource.slice(
+        teacherFormSource.indexOf('() => teacherForm.value.accountEmail'),
+        teacherFormSource.indexOf('watch([editingTeacherId, viewMode]')
       );
       expect(emailWatch).toContain("teacherLookupError.value = '';");
-      expect(emailWatch).toContain("teacherModalError.value = '';");
-      expect(emailWatch).toContain('teacherFieldErrors.value.accountEmail');
-      expect(emailWatch).toContain('teacherFieldErrors.value = rest;');
+      expect(emailWatch).toContain("formError.value = '';");
+      expect(emailWatch).toContain('fieldErrors.value.accountEmail');
+      expect(emailWatch).toContain('fieldErrors.value = rest;');
 
-      const emailBlockStart = teacherViewSource.indexOf("t('staff.registeredEmailPlaceholder')");
-      const emailBlock = teacherViewSource.slice(emailBlockStart, emailBlockStart + 2600);
+      const emailBlockStart = teacherFormSource.indexOf("t('staff.registeredEmailPlaceholder')");
+      const emailBlock = teacherFormSource.slice(emailBlockStart, emailBlockStart + 2600);
       expect(emailBlock).toContain('v-if="teacherLookupError"');
       expect(emailBlock).toContain('text-rose-600');
       expect(emailBlock).toContain('{{ teacherLookupError }}');

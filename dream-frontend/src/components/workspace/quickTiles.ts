@@ -140,7 +140,7 @@ export function buildOpsQuickRows(role: OpsQuickRole): QuickTileRow[] {
             icon: 'creditcard',
             labelKey: 'home.ops.platformDirect',
             // TODO: replace with a dedicated platform-direct collection view.
-            to: '/admin/orders?create=1',
+            to: '/admin/orders/new',
           },
           {
             id: 'payroll',

@@ -255,6 +255,17 @@ export class CoursewareService {
   }
 
   /**
+   * Retrieves a single non-deleted courseware catalog entry by ID.
+   */
+  async getCoursewareById(coursewareId: string): Promise<CoursewareRecord> {
+    const found = await this.coursewareMapper.findById(coursewareId);
+    if (!found) {
+      throw new ApiError('Courseware not found', 404, 'COURSEWARE_NOT_FOUND');
+    }
+    return found;
+  }
+
+  /**
    * Creates a new level under a courseware (0..9 sample images).
    */
   async createLevel(

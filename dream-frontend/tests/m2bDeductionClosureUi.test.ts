@@ -308,16 +308,21 @@ describe('M2B CreditDeductionsView source contract', () => {
     expect(sheetSource).toContain('fieldErrors.lines');
   });
 
-  it('fetches detail slices and proof previews through the credit_deduction private read guard', () => {
+  it('fetches detail slices and proof previews through DeductionDetailView and navigates from CreditDeductionsView', () => {
+    const detailSource = readSource('src/views/orders/DeductionDetailView.vue');
     expect(apiSource).toContain('export async function getDeductionDetail');
     expect(apiSource).toContain('/orders/deductions/${id}');
-    expect(viewSource).toContain('getDeductionDetail(id)');
-    expect(viewSource).toContain("resourceType: 'credit_deduction'");
-    expect(viewSource).toContain('resourceId: deductionId');
-    expect(viewSource).toContain('isPdfObjectKey');
-    expect(viewSource).toContain('previewProofUrl');
-    expect(viewSource).not.toContain('{{ proof.objectKey }}');
-    expect(viewSource).not.toContain('{{ p.objectKey }}');
+    expect(viewSource).toContain('router.push(`/deductions/${item.id}`)');
+    expect(viewSource).not.toContain('showDetailSheet');
+    expect(detailSource).toContain('getDeductionDetail(id)');
+    expect(detailSource).toContain("resourceType: 'credit_deduction'");
+    expect(detailSource).toContain('resourceId: id');
+    expect(detailSource).toContain('isPdfObjectKey');
+    expect(detailSource).toContain('previewProofUrl');
+    expect(detailSource).not.toContain('{{ proof.objectKey }}');
+    expect(detailSource).not.toContain('{{ p.objectKey }}');
+    expect(detailSource).not.toContain('<style');
+    expect(detailSource).not.toContain('fixed inset-0');
     expect(viewSource).not.toContain('<style');
     expect(viewSource).not.toContain('fixed inset-0');
   });

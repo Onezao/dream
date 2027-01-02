@@ -212,11 +212,15 @@ describe('M2A Controlled Student Search & Verification UI Contracts', () => {
       }
     );
 
-    it('mounts StudentVerificationCard and remote-search DreamDrawerSelect in both OrdersView and CalendarView', () => {
-      expect(ordersViewSrc).toContain('StudentVerificationCard');
-      expect(ordersViewSrc).toContain('remote-search');
-      expect(ordersViewSrc).toContain('selected-label-fallback');
-      expect(ordersViewSrc).toContain('searchOrderStudentCandidates');
+    it('mounts StudentVerificationCard and remote-search DreamDrawerSelect in both OrderCreateView and CalendarView', () => {
+      const orderCreateSrc = fs.readFileSync(
+        path.resolve(__dirname, '../src/views/orders/OrderCreateView.vue'),
+        'utf8'
+      );
+      expect(orderCreateSrc).toContain('StudentVerificationCard');
+      expect(orderCreateSrc).toContain('remote-search');
+      expect(orderCreateSrc).toContain('selected-label-fallback');
+      expect(orderCreateSrc).toContain('searchOrderStudentCandidates');
 
       expect(calendarViewSrc).toContain('StudentVerificationCard');
       expect(calendarViewSrc).toContain('remote-search');

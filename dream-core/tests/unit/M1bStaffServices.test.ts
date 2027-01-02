@@ -5105,4 +5105,167 @@ describe('M1B Staff Services & MonitorHandoverWorkflow (Unit Tests)', () => {
       expect(teacherProfileMapper.create).not.toHaveBeenCalled();
     });
   });
+
+  describe('UI-T2 single-entity teacher detail queries', () => {
+    it('returns admin teacher detail with email projection and pending price schedule', async () => {
+      const detailRecord = {
+        id: 'tchDetail001',
+        accountId: 'accTeacher01',
+        monitorProfileId: 'monProf00001',
+        status: 'ACTIVE' as const,
+        displayName: 'Teacher Detail',
+        nationalityTimezone: 'UTC+8',
+        currentPriceTierId: 'tier00000001',
+        introZh: 'Intro',
+        introEn: 'Intro',
+        photoKey: null,
+        avatarCropKey: null,
+        avatarCropSourceKey: null,
+        galleryPhotos: [],
+        videoKey: null,
+        classinQrKey: null,
+        resignationDate: null,
+        monitorDisplayName: 'Monitor A',
+        priceTierPoints: 50,
+        priceTierIcon: '⭐',
+        priceTierLabelZh: 'Standard',
+        priceTierLabelEn: 'Standard',
+        createdAt: new Date('2026-12-01T00:00:00Z'),
+        updatedAt: new Date('2026-12-01T00:00:00Z'),
+        deletedAt: null,
+      };
+      const teacherProfileMapper = {
+        findByIdWithDetails: jest.fn().mockResolvedValue(detailRecord),
+      } as unknown as jest.Mocked<TeacherProfileMapper>;
+      const teacherPriceScheduleMapper = {
+        findPendingByTeacherId: jest.fn().mockResolvedValue({
+          id: 'tps000000001',
+          teacherProfileId: 'tchDetail001',
+          fromPriceTierId: 'tier00000001',
+          toPriceTierId: 'tier00000002',
+          effectiveDate: '2027-02-01',
+          status: 'PENDING',
+        }),
+      } as unknown as jest.Mocked<TeacherPriceScheduleMapper>;
+      const priceTierMapper = {
+        findById: jest.fn().mockResolvedValue({
+          id: 'tier00000002',
+          points: 60,
+          icon: '🌟',
+          labelZh: 'Senior',
+          labelEn: 'Senior',
+          status: 'ACTIVE',
+        }),
+      } as unknown as jest.Mocked<PriceTierMapper>;
+      const accountLookupPort = {
+        findByIds: jest.fn().mockResolvedValue(
+          new Map([
+            [
+              'accTeacher01',
+              {
+                id: 'accTeacher01',
+                email: 'teacher@example.com',
+                accountStatus: 'ACTIVE',
+                bannedUntil: null,
+                lockedUntil: null,
+                deletedAt: null,
+              },
+            ],
+          ])
+        ),
+      } as unknown as AuthAccountPort;
+
+      const service = new TeacherService({
+        db: mockDb,
+        teacherProfileMapper,
+        teacherPriceScheduleMapper,
+        priceTierMapper,
+        accountLookupPort,
+      });
+
+      const masked = await service.getAdminTeacherById('tchDetail001', {
+        includePlaintextEmail: false,
+      });
+      expect(masked.emailPlaintext).toBeNull();
+      expect(masked.emailMasked).toBe('te***@example.com');
+      expect(masked.pendingPriceSchedule).toEqual({
+        id: 'tps000000001',
+        toPriceTierId: 'tier00000002',
+        toPriceTierPoints: 60,
+        toPriceTierIcon: '🌟',
+        toPriceTierLabelZh: 'Senior',
+        toPriceTierLabelEn: 'Senior',
+        effectiveDate: '2027-02-01',
+      });
+
+      const plain = await service.getAdminTeacherById('tchDetail001', {
+        includePlaintextEmail: true,
+      });
+      expect(plain.emailPlaintext).toBe('teacher@example.com');
+    });
+
+    it('throws 404 TEACHER_NOT_FOUND when admin teacher detail is missing or soft-deleted', async () => {
+      const teacherProfileMapper = {
+        findByIdWithDetails: jest.fn().mockResolvedValue(null),
+      } as unknown as jest.Mocked<TeacherProfileMapper>;
+      const service = new TeacherService({ db: mockDb, teacherProfileMapper });
+
+      await expectApiError(
+        service.getAdminTeacherById('tchMissing01'),
+        404,
+        'TEACHER_NOT_FOUND'
+      );
+    });
+
+    it('enforces ownership on getMonitorTeacherById (200 owner, 403 non-owner, 404 missing)', async () => {
+      const owned = {
+        id: 'tchOwned0001',
+        accountId: 'accTeacher01',
+        monitorProfileId: 'monProf00001',
+        status: 'ACTIVE' as const,
+        displayName: 'Owned Teacher',
+        nationalityTimezone: 'UTC+8',
+        currentPriceTierId: 'tier00000001',
+        introZh: '',
+        introEn: '',
+        photoKey: null,
+        avatarCropKey: null,
+        avatarCropSourceKey: null,
+        galleryPhotos: [],
+        videoKey: null,
+        classinQrKey: null,
+        resignationDate: null,
+        createdAt: new Date('2026-12-01T00:00:00Z'),
+        updatedAt: new Date('2026-12-01T00:00:00Z'),
+        deletedAt: null,
+      };
+      const other = { ...owned, id: 'tchOther0001', monitorProfileId: 'monProf00002' };
+
+      const teacherProfileMapper = {
+        findById: jest
+          .fn()
+          .mockResolvedValueOnce(owned)
+          .mockResolvedValueOnce(other)
+          .mockResolvedValueOnce(null),
+      } as unknown as jest.Mocked<TeacherProfileMapper>;
+
+      const service = new TeacherService({ db: mockDb, teacherProfileMapper });
+
+      const result = await service.getMonitorTeacherById('monProf00001', 'tchOwned0001');
+      expect(result.id).toBe('tchOwned0001');
+      expect((result as { emailPlaintext?: unknown }).emailPlaintext).toBeUndefined();
+
+      await expectApiError(
+        service.getMonitorTeacherById('monProf00001', 'tchOther0001'),
+        403,
+        'FORBIDDEN'
+      );
+
+      await expectApiError(
+        service.getMonitorTeacherById('monProf00001', 'tchMissing01'),
+        404,
+        'TEACHER_NOT_FOUND'
+      );
+    });
+  });
 });

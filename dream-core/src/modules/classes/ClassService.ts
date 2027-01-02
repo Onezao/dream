@@ -422,6 +422,16 @@ export class ClassService {
     filter: GroupClassListFilter = {}
   ): Promise<GroupClassListItemRecord[]> {
     const records = await this.classMapper.listByFilter(filter);
+    return this.enrichClasses(records);
+  }
+
+  /**
+   * Enriches group class records with active student counts, lesson summaries,
+   * and active courseware summaries.
+   */
+  private async enrichClasses(
+    records: GroupClassRecord[]
+  ): Promise<GroupClassListItemRecord[]> {
     if (records.length === 0) {
       return [];
     }
@@ -504,6 +514,16 @@ export class ClassService {
       throw new ApiError('Class not found', 404, 'CLASS_NOT_FOUND');
     }
     return found;
+  }
+
+  /**
+   * Retrieves a single non-deleted group class by ID enriched with the same
+   * aggregated fields returned by `listClasses`.
+   */
+  async getClassDetailById(classId: string): Promise<GroupClassListItemRecord> {
+    const found = await this.getClassById(classId);
+    const [enriched] = await this.enrichClasses([found]);
+    return enriched;
   }
 
   /**

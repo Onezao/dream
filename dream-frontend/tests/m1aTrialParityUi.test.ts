@@ -47,8 +47,8 @@ describe('Trial student parity frontend contracts (Task 4)', () => {
     });
   });
 
-  describe('ClassManagementView.vue UNBOUND candidate & member badges', () => {
-    const source = readSrc('views/classes/ClassManagementView.vue');
+  describe('ClassDetailView.vue UNBOUND candidate & member badges', () => {
+    const source = readSrc('views/classes/ClassDetailView.vue');
 
     it('keeps >= 3 char candidate search and marks UNBOUND candidates and members', () => {
       expect(source).toContain('if (trimmed.length < 3)');
@@ -60,12 +60,12 @@ describe('Trial student parity frontend contracts (Task 4)', () => {
     });
   });
 
-  describe('OrdersView.vue, CalendarView.vue & RenewalOrderEditSheet.vue force-submit parity', () => {
-    const ordersSource = readSrc('views/orders/OrdersView.vue');
+  describe('OrderCreateView.vue, CalendarView.vue & RenewalOrderEditSheet.vue force-submit parity', () => {
+    const ordersSource = readSrc('views/orders/OrderCreateView.vue');
     const calendarSource = readSrc('views/calendar/CalendarView.vue');
     const renewalSource = readSrc('components/orders/RenewalOrderEditSheet.vue');
 
-    it('enables force-submit price override for UNBOUND trial students in OrdersView while keeping maxLessons clamp', () => {
+    it('enables force-submit price override for UNBOUND trial students in OrderCreateView while keeping maxLessons clamp', () => {
       expect(ordersSource).not.toContain(":disabled=\"createKind === 'ONE_ON_ONE' && isTrialStudent\"");
       expect(ordersSource).not.toContain("createKind === 'ONE_ON_ONE' && !isTrialStudent && pointsDiff !== 0");
       expect(ordersSource).toContain("createKind === 'ONE_ON_ONE' && pointsDiff !== 0");
