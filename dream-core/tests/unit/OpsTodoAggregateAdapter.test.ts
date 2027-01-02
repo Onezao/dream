@@ -107,6 +107,10 @@ interface MockMappers {
     findById: jest.Mock;
   };
   studentProfileMapper: { findNamesByIds: jest.Mock };
+  homeBadgeReadMapper?: {
+    queryAdminOpsBadges: jest.Mock;
+    queryMonitorOpsBadges: jest.Mock;
+  };
 }
 
 function buildAdapter(overrides: Partial<MockMappers> = {}) {
@@ -1166,6 +1170,82 @@ describe('OpsTodoAggregateAdapter', () => {
     );
     await expect(adapter.opsBadgeProbes.courseOrders!.hasPendingBadge(MON_ID)).resolves.toBe(true);
     await expect(adapter.opsBadgeProbes.refundOrders!.hasPendingBadge(MON_ID)).resolves.toBe(false);
+  });
+
+  it('delegates resolveOpsBadges fast path to HomeBadgeReadMapper for admin and monitor scopes', async () => {
+    const queryAdminOpsBadges = jest.fn(async () => ({
+      hasPendingDispatchTicket: false,
+      hasTodayDispatchAnomaly: true,
+      hasPendingCourseOrder: true,
+      hasPendingAdminTransferAudit: true,
+      hasPendingSalaryPayout: false,
+      hasAbnormalRollback: true,
+    }));
+    const queryMonitorOpsBadges = jest.fn(async () => ({
+      hasPendingDispatchTicket: true,
+      hasTodayDispatchAnomaly: false,
+      hasPendingCourseOrder: false,
+      hasPendingMonitorTransfer: true,
+    }));
+
+    const { adapter } = buildAdapter({
+      homeBadgeReadMapper: {
+        queryAdminOpsBadges,
+        queryMonitorOpsBadges,
+      } as unknown as never,
+    });
+
+    const adminResult = await adapter.opsBadgeProbes.resolveOpsBadges!({
+      kind: 'admin',
+      isMasterAdmin: true,
+    });
+    expect(queryAdminOpsBadges).toHaveBeenCalledWith({
+      isMasterAdmin: true,
+      minLessonStartAt: new Date(NOW_MS - MS_PER_HOUR),
+      todayUtc8: '2026-03-15',
+      dispatchAnomalyTypes: [
+        'TEACHER_ABSENT',
+        'TEACHER_LATE',
+        'TEACHER_EARLY_LEAVE',
+        'STUDENT_ABSENT',
+      ],
+    });
+    expect(adminResult).toEqual({
+      dailyDispatch: true,
+      courseOrders: true,
+      refundOrders: false,
+      monitorTransferSubmit: false,
+      adminTransferAudit: true,
+      weeklySettlements: false,
+      abnormalRollback: true,
+    });
+
+    const monitorResult = await adapter.opsBadgeProbes.resolveOpsBadges!({
+      kind: 'monitor',
+      monitorProfileId: MON_ID,
+      accountId: MON_ACCOUNT,
+    });
+    expect(queryMonitorOpsBadges).toHaveBeenCalledWith({
+      monitorProfileId: MON_ID,
+      holderAccountId: MON_ACCOUNT,
+      minLessonStartAt: new Date(NOW_MS - MS_PER_HOUR),
+      todayUtc8: '2026-03-15',
+      dispatchAnomalyTypes: [
+        'TEACHER_ABSENT',
+        'TEACHER_LATE',
+        'TEACHER_EARLY_LEAVE',
+        'STUDENT_ABSENT',
+      ],
+    });
+    expect(monitorResult).toEqual({
+      dailyDispatch: true,
+      courseOrders: false,
+      refundOrders: false,
+      monitorTransferSubmit: true,
+      adminTransferAudit: false,
+      weeklySettlements: false,
+      abnormalRollback: false,
+    });
   });
 
   it('emits GROUP_MAKEUP urgent todo when active group classes have unscheduled timeslots and urgent RENEWAL todo for PARTIAL_CONFLICT_SKIPPED', async () => {

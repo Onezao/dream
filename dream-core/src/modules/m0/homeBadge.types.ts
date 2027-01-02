@@ -43,7 +43,12 @@ export interface NotificationBadgePort {
   ): Promise<NotificationBadgeSummary>;
 }
 
+export type OpsBadgeScopeInput =
+  | { kind: 'admin'; isMasterAdmin: boolean }
+  | { kind: 'monitor'; monitorProfileId: string; accountId: string };
+
 export interface OpsBadgeProbePorts {
+  resolveOpsBadges?(input: OpsBadgeScopeInput): Promise<OpsBadgesDto>;
   dispatch?: {
     hasPendingDispatchBadge(monitorProfileId?: string): Promise<boolean>;
   };
@@ -71,6 +76,21 @@ export interface OpsBadgesDto {
   adminTransferAudit: boolean;
   weeklySettlements: boolean;
   abnormalRollback: boolean;
+}
+
+export type HomeBadgeRoleTier = 'admin:master' | 'admin:regular' | 'monitor' | 'non_ops';
+
+export interface HomeBadgeFetchMetrics {
+  scope: 'notifications' | 'all';
+  roleTier: HomeBadgeRoleTier;
+  notificationsMs: number;
+  opsBadgesMs: number | null;
+  totalMs: number;
+}
+
+export interface HomeBadgeFetchResult {
+  data: HomeBadgesDto;
+  metrics: HomeBadgeFetchMetrics;
 }
 
 export interface HomeBadgesDto {

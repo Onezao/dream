@@ -1,9 +1,10 @@
 /** (c) 2024-2026 Topee (https://topee.top). All rights reserved. Proprietary and confidential. */
 
 import type { DatabaseService } from '@topeetop/shared-core';
-import { AttendanceAnomalyMapper, type AttendanceAnomalyRecord } from '../../db/AttendanceAnomalyMapper.js';
+import { AttendanceAnomalyMapper, type AnomalyType, type AttendanceAnomalyRecord } from '../../db/AttendanceAnomalyMapper.js';
 import { ClassMapper } from '../../db/ClassMapper.js';
 import { CourseOrderMapper } from '../../db/CourseOrderMapper.js';
+import { HomeBadgeReadMapper } from '../../db/HomeBadgeReadMapper.js';
 import { MonitorProfileMapper, type MonitorProfileMinimal } from '../../db/MonitorProfileMapper.js';
 import { StudentProfileMapper } from '../../db/StudentProfileMapper.js';
 import { SubstitutionTicketMapper, type SubstitutionTicketRecord } from '../../db/SubstitutionTicketMapper.js';
@@ -18,7 +19,11 @@ import type {
   TeacherSalaryReportRecord,
   TransferOrderRecord,
 } from '../settlement/settlement.types.js';
-import type { OpsBadgeProbePorts } from '../m0/homeBadge.types.js';
+import type {
+  OpsBadgeProbePorts,
+  OpsBadgeScopeInput,
+  OpsBadgesDto,
+} from '../m0/homeBadge.types.js';
 import type { EntityDisplayCacheService } from '../shared/EntityDisplayCacheService.js';
 import type {
   AdminOpsTodosQueryInput,
@@ -36,12 +41,14 @@ const SUB_REQUIRED_HISTORY_GRACE_MS = 1 * MS_PER_HOUR;
 const UTC8_OFFSET_MS = 8 * MS_PER_HOUR;
 const ADJACENT_MAX_GAP_MINUTES = 30;
 
-const DISPATCH_ANOMALY_TYPES = new Set([
+const DISPATCH_ANOMALY_TYPE_LIST: readonly AnomalyType[] = [
   'TEACHER_ABSENT',
   'TEACHER_LATE',
   'TEACHER_EARLY_LEAVE',
   'STUDENT_ABSENT',
-]);
+];
+
+const DISPATCH_ANOMALY_TYPES = new Set<string>(DISPATCH_ANOMALY_TYPE_LIST);
 
 type OpsTodoCategory = 'SCHEDULING' | 'RENEWAL' | 'TRANSFER' | 'SALARY' | 'REFUND';
 
@@ -69,6 +76,7 @@ export interface OpsTodoAggregateAdapterDeps {
   classMapper?: ClassMapper;
   monitorProfileMapper?: MonitorProfileMapper;
   studentProfileMapper?: StudentProfileMapper;
+  homeBadgeReadMapper?: HomeBadgeReadMapper;
   now?: () => number;
   entityDisplayCacheService?: EntityDisplayCacheService;
 }
@@ -141,6 +149,7 @@ export class OpsTodoAggregateAdapter implements OpsTodoAggregatePort {
   private readonly classMapper: ClassMapper;
   private readonly monitorProfileMapper: MonitorProfileMapper;
   private readonly studentProfileMapper: StudentProfileMapper;
+  private readonly homeBadgeReadMapper: HomeBadgeReadMapper;
   private readonly now: () => number;
   private readonly entityDisplayCacheService?: EntityDisplayCacheService;
 
@@ -160,10 +169,12 @@ export class OpsTodoAggregateAdapter implements OpsTodoAggregatePort {
     this.classMapper = deps.classMapper ?? new ClassMapper(deps.db);
     this.monitorProfileMapper = deps.monitorProfileMapper ?? new MonitorProfileMapper(deps.db);
     this.studentProfileMapper = deps.studentProfileMapper ?? new StudentProfileMapper(deps.db);
+    this.homeBadgeReadMapper = deps.homeBadgeReadMapper ?? new HomeBadgeReadMapper(deps.db);
     this.now = deps.now ?? (() => Date.now());
     this.entityDisplayCacheService = deps.entityDisplayCacheService;
 
     this.opsBadgeProbes = {
+      resolveOpsBadges: (input: OpsBadgeScopeInput) => this.resolveOpsBadges(input),
       dispatch: {
         hasPendingDispatchBadge: (monitorProfileId?: string) =>
           this.hasPendingDispatchBadge(monitorProfileId),
@@ -1169,6 +1180,49 @@ export class OpsTodoAggregateAdapter implements OpsTodoAggregatePort {
   // =========================================================================
   // Badge probes (same source as the aggregate list)
   // =========================================================================
+
+  private async resolveOpsBadges(input: OpsBadgeScopeInput): Promise<OpsBadgesDto> {
+    const nowMs = this.now();
+    const minLessonStartAt = new Date(nowMs - SUB_REQUIRED_HISTORY_GRACE_MS);
+    const todayUtc8 = toUtc8Date(nowMs);
+
+    if (input.kind === 'admin') {
+      const flags = await this.homeBadgeReadMapper.queryAdminOpsBadges({
+        isMasterAdmin: input.isMasterAdmin,
+        minLessonStartAt,
+        todayUtc8,
+        dispatchAnomalyTypes: DISPATCH_ANOMALY_TYPE_LIST,
+      });
+
+      return {
+        dailyDispatch: flags.hasPendingDispatchTicket || flags.hasTodayDispatchAnomaly,
+        courseOrders: flags.hasPendingCourseOrder,
+        refundOrders: false,
+        monitorTransferSubmit: false,
+        adminTransferAudit: flags.hasPendingAdminTransferAudit,
+        weeklySettlements: flags.hasPendingSalaryPayout,
+        abnormalRollback: flags.hasAbnormalRollback,
+      };
+    }
+
+    const flags = await this.homeBadgeReadMapper.queryMonitorOpsBadges({
+      monitorProfileId: input.monitorProfileId,
+      holderAccountId: input.accountId,
+      minLessonStartAt,
+      todayUtc8,
+      dispatchAnomalyTypes: DISPATCH_ANOMALY_TYPE_LIST,
+    });
+
+    return {
+      dailyDispatch: flags.hasPendingDispatchTicket || flags.hasTodayDispatchAnomaly,
+      courseOrders: flags.hasPendingCourseOrder,
+      refundOrders: false,
+      monitorTransferSubmit: flags.hasPendingMonitorTransfer,
+      adminTransferAudit: false,
+      weeklySettlements: false,
+      abnormalRollback: false,
+    };
+  }
 
   private async hasPendingDispatchBadge(monitorProfileId?: string): Promise<boolean> {
     const nowMs = this.now();

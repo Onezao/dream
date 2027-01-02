@@ -268,4 +268,192 @@ describe('HomeBadgeService', () => {
       abnormalRollback: false,
     });
   });
+
+  it('uses resolveOpsBadges fast path for master admin, regular admin, and monitor without calling legacy probes', async () => {
+    const notificationBadgePort = createMockNotificationPort();
+    const legacyProbes = createMockProbes();
+    const resolveOpsBadges = jest.fn(async () => ({
+      dailyDispatch: true,
+      courseOrders: false,
+      refundOrders: false,
+      monitorTransferSubmit: false,
+      adminTransferAudit: true,
+      weeklySettlements: true,
+      abnormalRollback: false,
+    }));
+    const service = new HomeBadgeService({
+      notificationBadgePort,
+      opsBadgeProbes: {
+        ...legacyProbes,
+        resolveOpsBadges,
+      },
+    });
+
+    const masterAdmin: RoleResolutionSnapshot = {
+      accountId: 'acc_master03',
+      primaryRole: 'admin',
+      effectiveRoles: ['admin', 'monitor'],
+      adminAccount: { id: 'adm_master03', displayName: 'Primary', isPermanentPrimary: true },
+      monitorProfile: { id: 'mon_master03', displayName: 'Co-Mon', status: 'ACTIVE' },
+      teacherProfile: null,
+    };
+
+    const masterResult = await service.getHomeBadges(masterAdmin, 'all');
+    expect(resolveOpsBadges).toHaveBeenCalledWith({ kind: 'admin', isMasterAdmin: true });
+    expect(masterResult.opsBadges?.adminTransferAudit).toBe(true);
+    expect(legacyProbes.dispatch.hasPendingDispatchBadge).not.toHaveBeenCalled();
+    expect(legacyProbes.courseOrders.hasPendingBadge).not.toHaveBeenCalled();
+    expect(legacyProbes.refundOrders.hasPendingBadge).not.toHaveBeenCalled();
+    expect(legacyProbes.transfers.hasPendingMonitorBadge).not.toHaveBeenCalled();
+    expect(legacyProbes.transfers.hasPendingAdminAuditBadge).not.toHaveBeenCalled();
+    expect(legacyProbes.transfers.hasAbnormalRollbackBadge).not.toHaveBeenCalled();
+    expect(legacyProbes.weeklySettlements.hasPendingPayoutBadge).not.toHaveBeenCalled();
+
+    resolveOpsBadges.mockClear();
+    const regularAdmin: RoleResolutionSnapshot = {
+      accountId: 'acc_ord_0003',
+      primaryRole: 'admin',
+      effectiveRoles: ['admin'],
+      adminAccount: { id: 'adm_ord_0003', displayName: 'Ordinary', isPermanentPrimary: false },
+      monitorProfile: null,
+      teacherProfile: null,
+    };
+    await service.getHomeBadges(regularAdmin, 'all');
+    expect(resolveOpsBadges).toHaveBeenCalledWith({ kind: 'admin', isMasterAdmin: false });
+
+    resolveOpsBadges.mockClear();
+    const monitorIdentity: RoleResolutionSnapshot = {
+      accountId: 'acc_mon_0003',
+      primaryRole: 'monitor',
+      effectiveRoles: ['monitor'],
+      adminAccount: null,
+      monitorProfile: { id: 'mon_00000003', displayName: 'Monitor C', status: 'ACTIVE' },
+      teacherProfile: null,
+    };
+    await service.getHomeBadges(monitorIdentity, 'all');
+    expect(resolveOpsBadges).toHaveBeenCalledWith({
+      kind: 'monitor',
+      monitorProfileId: 'mon_00000003',
+      accountId: 'acc_mon_0003',
+    });
+
+    resolveOpsBadges.mockClear();
+    const monitorWithoutProfile: RoleResolutionSnapshot = {
+      accountId: 'acc_mon_none',
+      primaryRole: 'monitor',
+      effectiveRoles: ['monitor'],
+      adminAccount: null,
+      monitorProfile: null,
+      teacherProfile: null,
+    };
+    const emptyMonResult = await service.getHomeBadges(monitorWithoutProfile, 'all');
+    expect(resolveOpsBadges).not.toHaveBeenCalled();
+    expect(emptyMonResult.opsBadges).toEqual({
+      dailyDispatch: false,
+      courseOrders: false,
+      refundOrders: false,
+      monitorTransferSubmit: false,
+      adminTransferAudit: false,
+      weeklySettlements: false,
+      abnormalRollback: false,
+    });
+
+    resolveOpsBadges.mockClear();
+    const notifOnlyResult = await service.getHomeBadges(masterAdmin, 'notifications');
+    expect(notifOnlyResult.opsBadges).toBeNull();
+    expect(resolveOpsBadges).not.toHaveBeenCalled();
+
+    const parentIdentity: RoleResolutionSnapshot = {
+      accountId: 'acc_par_0003',
+      primaryRole: 'parent',
+      effectiveRoles: ['parent'],
+      adminAccount: null,
+      monitorProfile: null,
+      teacherProfile: null,
+    };
+    const parentResult = await service.getHomeBadges(parentIdentity, 'all');
+    expect(parentResult.opsBadges).toBeNull();
+    expect(resolveOpsBadges).not.toHaveBeenCalled();
+  });
+
+  it('returns accurate timing metrics with zero PII from getHomeBadgesWithMetrics', async () => {
+    const notificationBadgePort = createMockNotificationPort();
+    const resolveOpsBadges = jest.fn(async () => ({
+      dailyDispatch: false,
+      courseOrders: true,
+      refundOrders: false,
+      monitorTransferSubmit: false,
+      adminTransferAudit: false,
+      weeklySettlements: false,
+      abnormalRollback: false,
+    }));
+    const service = new HomeBadgeService({
+      notificationBadgePort,
+      opsBadgeProbes: { resolveOpsBadges },
+    });
+
+    const masterAdmin: RoleResolutionSnapshot = {
+      accountId: 'acc_secret_01',
+      primaryRole: 'admin',
+      effectiveRoles: ['admin'],
+      adminAccount: { id: 'adm_secret_01', displayName: 'Master Name', isPermanentPrimary: true },
+      monitorProfile: null,
+      teacherProfile: null,
+    };
+
+    const masterAll = await service.getHomeBadgesWithMetrics(masterAdmin, 'all');
+    expect(Object.keys(masterAll.metrics).sort()).toEqual([
+      'notificationsMs',
+      'opsBadgesMs',
+      'roleTier',
+      'scope',
+      'totalMs',
+    ]);
+    expect(masterAll.metrics.scope).toBe('all');
+    expect(masterAll.metrics.roleTier).toBe('admin:master');
+    expect(masterAll.metrics.notificationsMs).toBeGreaterThanOrEqual(0);
+    expect(masterAll.metrics.opsBadgesMs).toBeGreaterThanOrEqual(0);
+    expect(masterAll.metrics.totalMs).toBeGreaterThanOrEqual(0);
+    expect(JSON.stringify(masterAll.metrics)).not.toContain('acc_secret_01');
+    expect(JSON.stringify(masterAll.metrics)).not.toContain('Master Name');
+
+    const masterNotifOnly = await service.getHomeBadgesWithMetrics(masterAdmin, 'notifications');
+    expect(masterNotifOnly.metrics.scope).toBe('notifications');
+    expect(masterNotifOnly.metrics.roleTier).toBe('admin:master');
+    expect(masterNotifOnly.metrics.opsBadgesMs).toBeNull();
+    expect(masterNotifOnly.data.opsBadges).toBeNull();
+
+    const regularAdmin: RoleResolutionSnapshot = {
+      ...masterAdmin,
+      adminAccount: { id: 'adm_reg_01', displayName: 'Regular', isPermanentPrimary: false },
+    };
+    const regularAll = await service.getHomeBadgesWithMetrics(regularAdmin, 'all');
+    expect(regularAll.metrics.roleTier).toBe('admin:regular');
+    expect(regularAll.metrics.opsBadgesMs).toBeGreaterThanOrEqual(0);
+
+    const monitorIdentity: RoleResolutionSnapshot = {
+      accountId: 'acc_mon_met1',
+      primaryRole: 'monitor',
+      effectiveRoles: ['monitor'],
+      adminAccount: null,
+      monitorProfile: { id: 'mon_met_0001', displayName: 'Monitor', status: 'ACTIVE' },
+      teacherProfile: null,
+    };
+    const monitorAll = await service.getHomeBadgesWithMetrics(monitorIdentity, 'all');
+    expect(monitorAll.metrics.roleTier).toBe('monitor');
+    expect(monitorAll.metrics.opsBadgesMs).toBeGreaterThanOrEqual(0);
+
+    const parentIdentity: RoleResolutionSnapshot = {
+      accountId: 'acc_par_met1',
+      primaryRole: 'parent',
+      effectiveRoles: ['parent'],
+      adminAccount: null,
+      monitorProfile: null,
+      teacherProfile: null,
+    };
+    const parentAll = await service.getHomeBadgesWithMetrics(parentIdentity, 'all');
+    expect(parentAll.metrics.roleTier).toBe('non_ops');
+    expect(parentAll.metrics.opsBadgesMs).toBeNull();
+    expect(parentAll.data.opsBadges).toBeNull();
+  });
 });

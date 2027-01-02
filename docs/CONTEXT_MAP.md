@@ -18,6 +18,6 @@
 | **用户手册** | `docs/USER_GUIDE_STANDARDS.md` §1–§4；`docs/GLOSSARY.md` §1–§5；对应模块 PRD §4 + §6 | `write-guide`（`writing-documentation-with-diataxis`）；生成 `.html` 时同步 `frontend-design` |
 | **运营报表** | `docs/prd/operations_reports.md` §4.5（指标口径字典）、§4.6（权限与可见范围）、§4.7（数据时点与回溯）、§6（AC）；`docs/GLOSSARY.md` §4（报表术语） | `docs/BUSINESS_RULES.md` §3.2、§4.0；`docs/PAGE_ROUTING_AND_NAVIGATION_TOPOLOGY.md` §3（报表路由）；各实体归口 PRD 见 `docs/prd/operations_reports.md` §4.8；`docs/tdd/operations_reports.md` §4（读模型、指标可实现性、调度与续跑、API 契约） |
 | **目录 / 命名 / 测试规范** | `docs/ENGINEERING_PLAYBOOK.md` §1–§6（通用 Monorepo 目录、分层边界、全栈命名、四层测试、静态门禁）；`docs/CODING_STANDARDS.md` §1、§2、§9（Dream 落地约束与命令） | 新项目复用可直接复制 `docs/ENGINEERING_PLAYBOOK.md`；提交前按需执行 `./deploy/scripts/audit-conventions.sh` 与 `npm run docs:check` |
-| **任何任务（执行策略）** | `GEMINI.md` §3「Token 成本与上下文治理」 | 按风险档位选择内联 / SDD；子代理 brief/report、台账与会话阈值见 `docs/SDD_GOVERNANCE.md` |
+| **任何任务（执行策略）** | `AGENTS.md` §3「Token 成本与上下文治理」 | 按风险档位选择内联 / SDD；子代理 brief/report、台账与会话阈值见 `docs/SDD_GOVERNANCE.md` |
 
 **维护**：章节号以标题文字为准；修改被引用文档的章节标题或编号后，必须同步更新本表，并在收尾前运行 `npm run docs:check`；未通过不得声称完成。禁止在本表复制规范正文。

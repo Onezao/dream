@@ -13,6 +13,7 @@ import {
   type RoleResolutionSnapshot,
 } from '@topeetop/dream-core';
 import { buildApp } from '../src/app.js';
+import { MeController } from '../src/controllers/MeController.js';
 import { NotificationSseAdapter } from '../src/adapters/notificationSse.adapter.js';
 import { NotificationRoleInvalidationNotifier } from '../src/adapters/roleInvalidation.notifier.js';
 import { resetConfigCache } from '../src/config/env.config.js';
@@ -337,5 +338,91 @@ describe('Home Badges & SSE Signaling (M0/M4)', () => {
     } finally {
       await wiredApp.close();
     }
+  });
+
+  it('logs structured zero-PII home_badges_fetched timing metrics via MeController', async () => {
+    const logInfo = jest.fn();
+    const status = jest.fn().mockReturnThis();
+    const send = jest.fn();
+    const homeBadgeService = new HomeBadgeService({
+      notificationBadgePort: mockNotificationPort,
+      opsBadgeProbes: {
+        resolveOpsBadges: jest.fn(async () => ({
+          dailyDispatch: true,
+          courseOrders: false,
+          refundOrders: false,
+          monitorTransferSubmit: false,
+          adminTransferAudit: false,
+          weeklySettlements: false,
+          abnormalRollback: false,
+        })),
+      },
+    });
+    const controller = new MeController({
+      identityService: mockIdentityService,
+      homeBadgeService,
+    });
+
+    const masterIdentity = snapshotsByAccount.get('acc_master_1')!;
+    await controller.getHomeBadges(
+      {
+        id: 'req_test_1',
+        headers: { 'x-trace-id': 'trace_badge_001' },
+        user: { id: 'acc_master_1', email: 'master@example.com' },
+        identity: masterIdentity,
+        query: { scope: 'all' },
+        log: { info: logInfo },
+      } as never,
+      { status, send } as never
+    );
+
+    expect(status).toHaveBeenCalledWith(200);
+    expect(logInfo).toHaveBeenCalledTimes(1);
+    const [payload, message] = logInfo.mock.calls[0] as [Record<string, unknown>, string];
+    expect(message).toBe('home_badges_fetched');
+    expect(Object.keys(payload).sort()).toEqual([
+      'event',
+      'notificationsMs',
+      'opsBadgesMs',
+      'roleTier',
+      'scope',
+      'totalMs',
+      'trace_id',
+    ]);
+    expect(payload).toMatchObject({
+      event: 'home_badges_fetched',
+      trace_id: 'trace_badge_001',
+      scope: 'all',
+      roleTier: 'admin:master',
+    });
+    expect(typeof payload.notificationsMs).toBe('number');
+    expect(typeof payload.opsBadgesMs).toBe('number');
+    expect(typeof payload.totalMs).toBe('number');
+    const serialized = JSON.stringify(payload);
+    expect(serialized).not.toContain('acc_master_1');
+    expect(serialized).not.toContain('master@example.com');
+    expect(serialized).not.toContain('Primary Admin');
+
+    logInfo.mockClear();
+    await controller.getHomeBadges(
+      {
+        id: 'req_test_2',
+        headers: { 'x-trace-id': 'trace_badge_002' },
+        user: { id: 'acc_master_1', email: 'master@example.com' },
+        identity: masterIdentity,
+        query: { scope: 'notifications' },
+        log: { info: logInfo },
+      } as never,
+      { status, send } as never
+    );
+
+    const [notifPayload] = logInfo.mock.calls[0] as [Record<string, unknown>];
+    expect(notifPayload).toMatchObject({
+      event: 'home_badges_fetched',
+      trace_id: 'trace_badge_002',
+      scope: 'notifications',
+      roleTier: 'admin:master',
+      opsBadgesMs: null,
+    });
   });
 });

@@ -2,11 +2,38 @@
 
 import type { RoleResolutionSnapshot } from '../identity/identity.types.js';
 import type {
+  HomeBadgeFetchResult,
+  HomeBadgeRoleTier,
   HomeBadgesDto,
   NotificationBadgePort,
   NotificationBadgeSummary,
   OpsBadgeProbePorts,
+  OpsBadgesDto,
 } from './homeBadge.types.js';
+
+const EMPTY_OPS_BADGES: OpsBadgesDto = {
+  dailyDispatch: false,
+  courseOrders: false,
+  refundOrders: false,
+  monitorTransferSubmit: false,
+  adminTransferAudit: false,
+  weeklySettlements: false,
+  abnormalRollback: false,
+};
+
+function resolveRoleTier(identity: RoleResolutionSnapshot): HomeBadgeRoleTier {
+  if (identity.effectiveRoles.includes('admin')) {
+    return identity.adminAccount?.isPermanentPrimary ? 'admin:master' : 'admin:regular';
+  }
+  if (identity.effectiveRoles.includes('monitor')) {
+    return 'monitor';
+  }
+  return 'non_ops';
+}
+
+function roundMs(durationMs: number): number {
+  return Math.round(durationMs * 10) / 10;
+}
 
 export interface HomeBadgeServiceDeps {
   notificationBadgePort?: NotificationBadgePort;
@@ -40,46 +67,96 @@ export class HomeBadgeService {
     identity: RoleResolutionSnapshot,
     scope: 'notifications' | 'all' = 'all'
   ): Promise<HomeBadgesDto> {
-    const noticePromise = this.notificationBadgePort.getUnreadBadgeSummary(
-      identity.accountId,
-      identity.effectiveRoles
-    );
+    const { data } = await this.getHomeBadgesWithMetrics(identity, scope);
+    return data;
+  }
 
-    const isOpsUser =
-      identity.effectiveRoles.includes('monitor') ||
-      identity.effectiveRoles.includes('admin');
+  async getHomeBadgesWithMetrics(
+    identity: RoleResolutionSnapshot,
+    scope: 'notifications' | 'all' = 'all'
+  ): Promise<HomeBadgeFetchResult> {
+    const totalStart = performance.now();
+    const roleTier = resolveRoleTier(identity);
+    const noticeStart = performance.now();
+    let notificationsMs = 0;
 
-    if (scope === 'notifications' || !isOpsUser) {
+    const noticePromise = this.notificationBadgePort
+      .getUnreadBadgeSummary(identity.accountId, identity.effectiveRoles)
+      .finally(() => {
+        notificationsMs = roundMs(performance.now() - noticeStart);
+      });
+
+    if (scope === 'notifications' || roleTier === 'non_ops') {
       const notices = await noticePromise;
       return {
-        notificationBell: {
-          unreadTotal: notices.unreadCount,
+        data: {
+          notificationBell: {
+            unreadTotal: notices.unreadCount,
+          },
+          homeNotices: {
+            parentUrgentCard: notices.parentUrgentCard,
+            teacherScheduleNotice: notices.teacherRecentCard,
+          },
+          opsBadges: null,
+          serverTime: new Date().toISOString(),
         },
-        homeNotices: {
-          parentUrgentCard: notices.parentUrgentCard,
-          teacherScheduleNotice: notices.teacherRecentCard,
+        metrics: {
+          scope,
+          roleTier,
+          notificationsMs,
+          opsBadgesMs: null,
+          totalMs: roundMs(performance.now() - totalStart),
         },
-        opsBadges: null,
-        serverTime: new Date().toISOString(),
       };
     }
 
-    const isAdmin = identity.effectiveRoles.includes('admin');
-    const isMasterAdmin = Boolean(identity.adminAccount?.isPermanentPrimary);
+    const isAdmin = roleTier === 'admin:master' || roleTier === 'admin:regular';
+    const isMasterAdmin = roleTier === 'admin:master';
     const monitorId = identity.monitorProfile?.id;
-    const scopeMonitorId = isAdmin ? undefined : monitorId;
+    const opsStart = performance.now();
+    let opsBadgesMs: number | null = null;
 
-    const [
-      notices,
-      dailyDispatch,
-      courseOrders,
-      refundOrders,
-      monitorTransferSubmit,
-      adminTransferAudit,
-      weeklySettlements,
-      abnormalRollback,
-    ] = await Promise.all([
-      noticePromise,
+    if (this.opsBadgeProbes.resolveOpsBadges) {
+      const resolveOpsBadges = this.opsBadgeProbes.resolveOpsBadges;
+      const opsPromise: Promise<OpsBadgesDto> = (
+        isAdmin
+          ? resolveOpsBadges({ kind: 'admin', isMasterAdmin })
+          : monitorId
+            ? resolveOpsBadges({
+                kind: 'monitor',
+                monitorProfileId: monitorId,
+                accountId: identity.accountId,
+              })
+            : Promise.resolve({ ...EMPTY_OPS_BADGES })
+      ).finally(() => {
+        opsBadgesMs = roundMs(performance.now() - opsStart);
+      });
+
+      const [notices, opsBadges] = await Promise.all([noticePromise, opsPromise]);
+      return {
+        data: {
+          notificationBell: {
+            unreadTotal: notices.unreadCount,
+          },
+          homeNotices: {
+            parentUrgentCard: notices.parentUrgentCard,
+            teacherScheduleNotice: notices.teacherRecentCard,
+          },
+          opsBadges,
+          serverTime: new Date().toISOString(),
+        },
+        metrics: {
+          scope,
+          roleTier,
+          notificationsMs,
+          opsBadgesMs,
+          totalMs: roundMs(performance.now() - totalStart),
+        },
+      };
+    }
+
+    const scopeMonitorId = isAdmin ? undefined : monitorId;
+    const opsPromise = Promise.all([
       this.opsBadgeProbes.dispatch?.hasPendingDispatchBadge(scopeMonitorId) ??
         Promise.resolve(false),
       this.opsBadgeProbes.courseOrders?.hasPendingBadge(scopeMonitorId) ??
@@ -102,26 +179,51 @@ export class HomeBadgeService {
         ? (this.opsBadgeProbes.transfers?.hasAbnormalRollbackBadge() ??
           Promise.resolve(false))
         : Promise.resolve(false),
-    ]);
+    ])
+      .then(
+        ([
+          dailyDispatch,
+          courseOrders,
+          refundOrders,
+          monitorTransferSubmit,
+          adminTransferAudit,
+          weeklySettlements,
+          abnormalRollback,
+        ]): OpsBadgesDto => ({
+          dailyDispatch,
+          courseOrders,
+          refundOrders,
+          monitorTransferSubmit,
+          adminTransferAudit,
+          weeklySettlements,
+          abnormalRollback,
+        })
+      )
+      .finally(() => {
+        opsBadgesMs = roundMs(performance.now() - opsStart);
+      });
+
+    const [notices, opsBadges] = await Promise.all([noticePromise, opsPromise]);
 
     return {
-      notificationBell: {
-        unreadTotal: notices.unreadCount,
+      data: {
+        notificationBell: {
+          unreadTotal: notices.unreadCount,
+        },
+        homeNotices: {
+          parentUrgentCard: notices.parentUrgentCard,
+          teacherScheduleNotice: notices.teacherRecentCard,
+        },
+        opsBadges,
+        serverTime: new Date().toISOString(),
       },
-      homeNotices: {
-        parentUrgentCard: notices.parentUrgentCard,
-        teacherScheduleNotice: notices.teacherRecentCard,
+      metrics: {
+        scope,
+        roleTier,
+        notificationsMs,
+        opsBadgesMs,
+        totalMs: roundMs(performance.now() - totalStart),
       },
-      opsBadges: {
-        dailyDispatch,
-        courseOrders,
-        refundOrders,
-        monitorTransferSubmit,
-        adminTransferAudit,
-        weeklySettlements,
-        abnormalRollback,
-      },
-      serverTime: new Date().toISOString(),
     };
   }
 }

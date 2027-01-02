@@ -6,7 +6,7 @@
 |---|---|
 | **技术负责人 (Tech Lead)** | @Dream-Architecture |
 | **关联需求 / PRD** | [m0_workspace_and_home.md](../prd/m0_workspace_and_home.md) / [m4_notification.md](../prd/m4_notification.md) / [m0a_auth_and_account.md](../prd/m0a_auth_and_account.md) |
-| **关联 TDD** | [m0a_auth_and_roles.md](./m0a_auth_and_roles.md) |
+| **关联 TDD** | [m0a_auth_and_roles.md](./m0a_auth_and_roles.md) / [m0_home_badges_query_optimization.md](./m0_home_badges_query_optimization.md)（`M0-T6` 单往返只读聚合与索引优化） |
 | **文档状态** | 专题基线已定稿 (Approved Baseline · 准实时触达专项) |
 | **适用工程规范** | [GEMINI.md](../../GEMINI.md) / [TDD_STANDARDS.md](../TDD_STANDARDS.md) / [CODING_STANDARDS.md](../CODING_STANDARDS.md) / [DESIGN.md](../../DESIGN.md) |
 | **创建与更新日期** | 2026-11-24 |

@@ -154,7 +154,23 @@ export class MeController {
       throw new ApiError('Authentication token is required', 401, 'UNAUTHORIZED');
     }
     const query = (request.query ?? {}) as HomeBadgesQueryInput;
-    const data = await this.homeBadgeService.getHomeBadges(request.identity, query.scope);
+    const scope = query.scope ?? 'all';
+    const { data, metrics } = await this.homeBadgeService.getHomeBadgesWithMetrics(
+      request.identity,
+      scope
+    );
+    request.log.info(
+      {
+        event: 'home_badges_fetched',
+        trace_id: this.resolveTraceId(request),
+        scope: metrics.scope,
+        roleTier: metrics.roleTier,
+        notificationsMs: metrics.notificationsMs,
+        opsBadgesMs: metrics.opsBadgesMs,
+        totalMs: metrics.totalMs,
+      },
+      'home_badges_fetched'
+    );
     return reply.status(200).send({ data });
   };
 }
